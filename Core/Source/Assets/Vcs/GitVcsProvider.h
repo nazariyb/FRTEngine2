@@ -40,23 +40,29 @@ public:
 	// Under a pre-commit hook (FRT_HOOK_TOPLEVEL set), only the provider of the committing repository keeps the hook's
 	// GIT_INDEX_FILE; every other one's git runs without it, and its GetStaged lists nothing: that repository's staged
 	// files are not in this commit, and its own commit's hook checks them.
-	bool Detect (const FString& MountRoot) override;
-	bool IsBusy () const override;
-	bool IsRewritingTree () const override;
-	SVcsResult CheckOut (std::span<const FString> Files) override;
-	SVcsResult Add (std::span<const FString> Files) override { (void)Files; return {}; }
-	SVcsResult Move (std::span<const SVcsMove> Moves) override;
-	SVcsResult Delete (std::span<const FString> Files) override;
+	virtual bool Detect (const FString& MountRoot) override;
+	virtual bool IsBusy () const override;
+	virtual bool IsRewritingTree () const override;
+	virtual SVcsResult CheckOut (std::span<const FString> Files) override;
+
+	virtual SVcsResult Add (std::span<const FString> Files) override
+	{
+		(void)Files;
+		return {};
+	}
+
+	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override;
+	virtual SVcsResult Delete (std::span<const FString> Files) override;
 	// In HEAD, under the portable fold, so a file renamed in another case outside git still counts. An unborn HEAD
 	// (`FRT.bat new` commits nothing) means nothing is committed, not an error.
-	SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted) override;
+	virtual SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted) override;
 	// A file git ignores is Untracked: it will not travel with the commit, which is what a status is asked for. A file git
 	// does not list and that is not on disk is Untracked too.
-	SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override;
-	SVcsResult GetStaged (std::vector<FString>& OutFiles) override;
-	[[nodiscard]] FStringView GetName () const override { return "Git"; }
-	[[nodiscard]] FString GetRestoreCommand (const FString& File) const override;
-	[[nodiscard]] FString GetAddCommand (const FString& File) const override;
+	virtual SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override;
+	virtual SVcsResult GetStaged (std::vector<FString>& OutFiles) override;
+	[[nodiscard]] virtual FStringView GetName () const override { return "Git"; }
+	[[nodiscard]] virtual FString GetRestoreCommand (const FString& File) const override;
+	[[nodiscard]] virtual FString GetAddCommand (const FString& File) const override;
 
 	// What Detect resolved, absolute. The git dir is this work tree's own: a worktree's or a submodule's, not the common one.
 	[[nodiscard]] const std::filesystem::path& GetTopLevel () const { return TopLevel; }
@@ -71,13 +77,21 @@ public:
 private:
 	// Which of the two locks git holds: none, one that rewrites the tree, or index.lock kept by a commit that waits for its
 	// message (CheckLocks says how it tells). Stats only, and warns once of a lock held too long.
-	enum class ELockHeld : uint8 { None, Rewriting, CommitMessage };
+	enum class ELockHeld : uint8
+	{
+		None,
+		Rewriting,
+		CommitMessage
+	};
+
 	[[nodiscard]] ELockHeld CheckLocks () const;
 	// The mount root, or while it does not exist the nearest folder above it that did at Detect (git cannot start in a folder
 	// that is not there). RunGit runs there; RunGitIn where it is told.
 	[[nodiscard]] std::filesystem::path GetWorkingDir () const;
 	[[nodiscard]] platform::SToolProcessResult RunGit (std::vector<FString> Arguments) const;
-	[[nodiscard]] platform::SToolProcessResult RunGitIn (const std::filesystem::path& WorkingDir, std::vector<FString> Arguments) const;
+	[[nodiscard]] platform::SToolProcessResult RunGitIn (
+		const std::filesystem::path& WorkingDir,
+		std::vector<FString> Arguments) const;
 	// A case-only rename of a file below a gitlink is the submodule's to make: git here does not know the file.
 	[[nodiscard]] SVcsResult MoveOne (const SVcsMove& Move);
 	// The gitlinks (mode 160000) the index holds below the working directory, as git names ("/"-ended). Whatever the
@@ -96,30 +110,36 @@ private:
 	[[nodiscard]] CGitVcsProvider* FindNested (const FString& Gitlink);
 	// Takes from InOutOwn the files below one of Gitlinks and asks each one's provider about them, Ask(provider, indices).
 	template <typename TAsk>
-	[[nodiscard]] SVcsResult AskNested (std::span<const FString> Files, std::span<const FString> Gitlinks,
-		std::vector<size_t>& InOutOwn, TAsk&& Ask);
+	[[nodiscard]] SVcsResult AskNested (
+		std::span<const FString> Files,
+		std::span<const FString> Gitlinks,
+		std::vector<size_t>& InOutOwn,
+		TAsk&& Ask);
+
 
 	struct SNested
 	{
 		FString Gitlink;
 		std::unique_ptr<CGitVcsProvider> Provider;   // null: not checked out
 	};
+
+
 	mutable std::mutex NestedMutex;   // IsBusy reads Nested on the owner thread while a worker may add to it
 	std::vector<SNested> Nested;
 
-	std::filesystem::path Git;        // empty until Detect succeeds
+	std::filesystem::path Git;   // empty until Detect succeeds
 	std::filesystem::path MountRoot;
 	std::filesystem::path TopLevel;
 	std::filesystem::path GitDir;
 	std::filesystem::path CommonDir;
-	FString Prefix;                   // the mount below the top level: "" or "Content/"
-	FString MissingTail;              // the part of the prefix that did not exist at Detect, "/"-ended; "" when it all did
+	FString Prefix;                                 // the mount below the top level: "" or "Content/"
+	FString MissingTail;                            // the part of the prefix that did not exist at Detect, "/"-ended; "" when it all did
 	std::filesystem::path WorkingDirWhileMissing;   // the folder above it that did; empty when the mount root existed
 	std::vector<std::filesystem::path> OtherBusyFiles;
 	std::filesystem::path IndexLock;
 	std::filesystem::path HeadLock;
-	std::filesystem::path CommitMessage;   // COMMIT_EDITMSG
-	std::vector<FString> UnsetEnvironment;   // GIT_INDEX_FILE when a hook gave it for another repository (Detect)
+	std::filesystem::path CommitMessage;           // COMMIT_EDITMSG
+	std::vector<FString> UnsetEnvironment;         // GIT_INDEX_FILE when a hook gave it for another repository (Detect)
 	bool bAnotherRepositoryIsCommitting = false;   // and then GetStaged lists nothing
 	uint32 LockWarningMs = StaleLockWarningMs;
 	mutable std::atomic<uint64> LockHeldSinceMs = 0u;   // 0: not held at the last look

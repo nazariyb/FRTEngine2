@@ -30,15 +30,18 @@ enum class EFunctionOp : uint8
 };
 
 // One per stored callable type and storage kind, instantiated in the module that built the function.
-using ManagerFunction = const void* (*) (EFunctionOp Op, void* Self, void* Other) noexcept;
+using ManagerFunction = const void* (*)(EFunctionOp Op, void* Self, void* Other) noexcept;
+
 
 template <typename T>
 struct TIsUniqueFunction : std::false_type
 {};
 
+
 template <typename TSignature>
 struct TIsUniqueFunction<TUniqueFunction<TSignature>> : std::true_type
 {};
+
 
 // A function pointer (what a function name decays to).
 template <typename T>
@@ -75,7 +78,7 @@ namespace frt
  * (moving a function to another thread is fine).
  */
 template <typename TRet, typename... TArgs>
-class TUniqueFunction<TRet (TArgs...)>
+class TUniqueFunction<TRet(TArgs...)>
 {
 public:
 	static constexpr size_t InlineSize = 4u * sizeof(void*);
@@ -87,13 +90,13 @@ public:
 		&& std::is_nothrow_move_constructible_v<TCallable>;
 
 	TUniqueFunction () noexcept = default;
-	TUniqueFunction (std::nullptr_t) noexcept
-	{}
+	TUniqueFunction (std::nullptr_t) noexcept {}
 
 	// Any callable invocable with TArgs whose result converts to TRet (anything, for void). A null
 	// function pointer gives an empty function.
 	template <typename F>
-		requires (!detail::TIsUniqueFunction<std::remove_cvref_t<F>>::value
+		requires (
+			!detail::TIsUniqueFunction<std::remove_cvref_t<F>>::value
 			&& std::is_constructible_v<std::decay_t<F>, F>
 			&& std::is_invocable_r_v<TRet, std::decay_t<F>&, TArgs...>)
 	TUniqueFunction (F&& Callable)
@@ -125,10 +128,7 @@ public:
 	TUniqueFunction (const TUniqueFunction&) = delete;
 	TUniqueFunction& operator= (const TUniqueFunction&) = delete;
 
-	TUniqueFunction (TUniqueFunction&& Other) noexcept
-	{
-		TakeFrom(Other);
-	}
+	TUniqueFunction (TUniqueFunction&& Other) noexcept { TakeFrom(Other); }
 
 	TUniqueFunction& operator= (TUniqueFunction&& Other) noexcept
 	{
@@ -146,10 +146,7 @@ public:
 		return *this;
 	}
 
-	~TUniqueFunction ()
-	{
-		Reset();
-	}
+	~TUniqueFunction () { Reset(); }
 
 	TRet operator() (TArgs... Args) const
 	{
@@ -159,6 +156,7 @@ public:
 
 	[[nodiscard]] explicit operator bool () const noexcept { return Invoker != nullptr; }
 	[[nodiscard]] bool IsSet () const noexcept { return Invoker != nullptr; }
+
 	[[nodiscard]] friend bool operator== (const TUniqueFunction& Function, std::nullptr_t) noexcept
 	{
 		return Function.Invoker == nullptr;
@@ -178,17 +176,16 @@ public:
 	}
 
 	// The call thunk, instantiated in the module that built this function; nullptr when empty.
-	[[nodiscard]] const void* GetInvoker () const noexcept
-	{
-		return reinterpret_cast<const void*>(Invoker);
-	}
+	[[nodiscard]] const void* GetInvoker () const noexcept { return reinterpret_cast<const void*>(Invoker); }
 
 	// The function a function-pointer callable points to; nullptr for any other callable, and when
 	// empty. A pointer to a game function built into a function by engine code has an engine
 	// invoker: the target is what lies in the game's image.
 	[[nodiscard]] const void* GetTarget () const noexcept
 	{
-		return Manager != nullptr ? Manager(detail::EFunctionOp::Target, const_cast<std::byte*>(Storage), nullptr) : nullptr;
+		return Manager != nullptr
+			? Manager(detail::EFunctionOp::Target, const_cast<std::byte*>(Storage), nullptr)
+			: nullptr;
 	}
 
 	// The function would run code of the module whose image is Image: its invoker or manager lies
@@ -206,11 +203,12 @@ public:
 	// The callable lives inside this object (no heap block). False when empty. For tests and stats.
 	[[nodiscard]] bool IsInline () const noexcept
 	{
-		return Manager != nullptr && Manager(detail::EFunctionOp::IsOnHeap, const_cast<std::byte*>(Storage), nullptr) == nullptr;
+		return Manager != nullptr
+			&& Manager(detail::EFunctionOp::IsOnHeap, const_cast<std::byte*>(Storage), nullptr) == nullptr;
 	}
 
 private:
-	using InvokerFunction = TRet (*) (void* Storage, TArgs&&...);
+	using InvokerFunction = TRet (*)(void* Storage, TArgs&&...);
 
 	void TakeFrom (TUniqueFunction& Other) noexcept
 	{
@@ -269,20 +267,18 @@ private:
 	{
 		switch (Op)
 		{
-		case detail::EFunctionOp::Relocate:
-		{
-			TCallable* source = std::launder(static_cast<TCallable*>(Other));
-			::new (Self) TCallable(std::move(*source));
-			source->~TCallable();
-			return nullptr;
-		}
-		case detail::EFunctionOp::Destroy:
-			std::launder(static_cast<TCallable*>(Self))->~TCallable();
-			return nullptr;
-		case detail::EFunctionOp::Target:
-			return TargetOf(*std::launder(static_cast<TCallable*>(Self)));
-		case detail::EFunctionOp::IsOnHeap:
-			return nullptr;
+			case detail::EFunctionOp::Relocate:
+			{
+				TCallable* source = std::launder(static_cast<TCallable*>(Other));
+				::new (Self) TCallable(std::move(*source));
+				source->~TCallable();
+				return nullptr;
+			}
+			case detail::EFunctionOp::Destroy:
+				std::launder(static_cast<TCallable*>(Self))->~TCallable();
+				return nullptr;
+			case detail::EFunctionOp::Target: return TargetOf(*std::launder(static_cast<TCallable*>(Self)));
+			case detail::EFunctionOp::IsOnHeap: return nullptr;
 		}
 		return nullptr;
 	}
@@ -292,17 +288,13 @@ private:
 	{
 		switch (Op)
 		{
-		case detail::EFunctionOp::Relocate:
-			// The block changes owner; the callable itself never moves.
-			::new (Self) TCallable*(*std::launder(static_cast<TCallable**>(Other)));
-			return nullptr;
-		case detail::EFunctionOp::Destroy:
-			delete *std::launder(static_cast<TCallable**>(Self));
-			return nullptr;
-		case detail::EFunctionOp::Target:
-			return TargetOf(**std::launder(static_cast<TCallable**>(Self)));
-		case detail::EFunctionOp::IsOnHeap:
-			return *std::launder(static_cast<TCallable**>(Self));
+			case detail::EFunctionOp::Relocate:
+				// The block changes owner; the callable itself never moves.
+				::new (Self) TCallable*(*std::launder(static_cast<TCallable**>(Other)));
+				return nullptr;
+			case detail::EFunctionOp::Destroy: delete *std::launder(static_cast<TCallable**>(Self)); return nullptr;
+			case detail::EFunctionOp::Target: return TargetOf(**std::launder(static_cast<TCallable**>(Self)));
+			case detail::EFunctionOp::IsOnHeap: return *std::launder(static_cast<TCallable**>(Self));
 		}
 		return nullptr;
 	}
@@ -312,9 +304,10 @@ private:
 	detail::ManagerFunction Manager = nullptr;
 };
 
+
 // ABI: inline code compiled into every module that builds one (game modules too, once a game-facing
 // interface takes one). A change of its layout or storage rule bumps FRT_GAME_API_VERSION
 // (Engine/GameModule.h).
-static_assert(sizeof(TUniqueFunction<void ()>) == 6u * sizeof(void*));
-static_assert(alignof(TUniqueFunction<void ()>) == alignof(void*));
+static_assert(sizeof(TUniqueFunction<void()>) == 6u * sizeof(void*));
+static_assert(alignof(TUniqueFunction<void()>) == alignof(void*));
 }

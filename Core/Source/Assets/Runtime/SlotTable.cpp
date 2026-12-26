@@ -64,6 +64,7 @@ constexpr uint32 NextGeneration (uint32 Generation) noexcept
 	return Generation + 1u != 0u ? Generation + 1u : 1u;
 }
 
+
 // The cold record of a slot: strings and lists by handle into the table's CRT pools (0: none).
 struct SSlotCold
 {
@@ -80,6 +81,7 @@ struct SSlotCold
 	reflect::TypeId RowType = reflect::InvalidTypeId;
 };
 
+
 template <typename T>
 void ConstructElements (void* Base, size_t From, size_t To) noexcept
 {
@@ -90,6 +92,7 @@ void ConstructElements (void* Base, size_t From, size_t To) noexcept
 	}
 }
 
+
 // One column of the range.
 struct SColumn
 {
@@ -97,8 +100,9 @@ struct SColumn
 	uint32 ElementSize = 0u;
 	uint64 ReservedBytes = 0u;
 	uint64 CommittedBytes = 0u;
-	void (*Construct) (void* Base, size_t From, size_t To) noexcept = nullptr;
+	void (*Construct)(void* Base, size_t From, size_t To) noexcept = nullptr;
 };
+
 
 // Owned strings (debug names, error texts), each released with its slot, and interned ones (requester files), kept for
 // the session. std::deque: an element never moves when others are added, so views stay valid.
@@ -173,6 +177,7 @@ private:
 	std::unordered_map<FStringView, uint32, SStringHash, SStringEqual> InternIndex;
 };
 
+
 // Small per-slot lists by handle (0: empty), each released with its slot.
 template <typename T>
 class TListPool
@@ -210,10 +215,7 @@ public:
 		return Handle != 0u ? std::span<const T>(Lists[Handle - 1u]) : std::span<const T>();
 	}
 
-	[[nodiscard]] std::vector<T>& GetMutable (uint32 Handle) noexcept
-	{
-		return Lists[Handle - 1u];
-	}
+	[[nodiscard]] std::vector<T>& GetMutable (uint32 Handle) noexcept { return Lists[Handle - 1u]; }
 
 	void Release (uint32 Handle)
 	{
@@ -247,6 +249,7 @@ private:
 	std::vector<uint32> Free;
 };
 
+
 // The column indices, in reservation order.
 enum EColumn : uint32
 {
@@ -272,12 +275,14 @@ enum EColumn : uint32
 
 // ---- CSlotIdMap ----
 
+
 struct CSlotIdMap::SEntry
 {
 	uint64 Key = 0u;     // 0: empty or a tombstone (SAssetId64 0 means none, so no id is 0)
 	uint32 Value = 0u;   // the slot index; for Key 0, 0 is empty and Tombstone a tombstone
 	uint32 Padding = 0u;
 };
+
 
 namespace
 {
@@ -290,6 +295,7 @@ uint32 HomeOf (uint64 Key, uint32 Capacity) noexcept
 	return static_cast<uint32>((Key * 0x9E3779B97F4A7C15ull) >> 32u) & (Capacity - 1u);
 }
 }
+
 
 CSlotIdMap::CSlotIdMap () noexcept = default;
 
@@ -405,7 +411,7 @@ void CSlotIdMap::Clear () noexcept
 	Tombstones = 0u;
 }
 
-void CSlotIdMap::ForEach (TFunctionRef<void (SAssetId64, uint32)> Visit) const
+void CSlotIdMap::ForEach (TFunctionRef<void(SAssetId64, uint32)> Visit) const
 {
 	for (uint32 i = 0u; i < Capacity; ++i)
 	{
@@ -440,6 +446,7 @@ void CSlotIdMap::Rehash (uint32 NewCapacity)
 
 
 // ---- CSlotTable ----
+
 
 struct CSlotTable::SImpl
 {
@@ -487,6 +494,7 @@ struct CSlotTable::SImpl
 	}
 };
 
+
 CSlotTable& CSlotTable::Get ()
 {
 	// Constructed in place in static storage and never destroyed: the range, and the table a late TAssetPtr destructor
@@ -514,7 +522,7 @@ CSlotTable::CSlotTable (uint32 InCapacity)
 	struct SLayout
 	{
 		uint32 ElementSize;
-		void (*Construct) (void*, size_t, size_t) noexcept;
+		void (*Construct)(void*, size_t, size_t) noexcept;
 	};
 	const SLayout layout[ColumnCount] = {
 		{ sizeof(std::atomic<uint32>), &ConstructElements<std::atomic<uint32>> },        // Generation
@@ -533,7 +541,8 @@ CSlotTable::CSlotTable (uint32 InCapacity)
 		{ sizeof(uint8), &ConstructElements<uint8> },                                     // Flags
 		{ sizeof(SSlotCold), &ConstructElements<SSlotCold> },                             // Cold
 	};
-	static_assert(std::atomic<uint32>::is_always_lock_free && std::atomic<uint8>::is_always_lock_free
+	static_assert(
+		std::atomic<uint32>::is_always_lock_free && std::atomic<uint8>::is_always_lock_free
 		&& std::atomic<uint64>::is_always_lock_free && std::atomic<const void*>::is_always_lock_free);
 
 	uint64 total = 0u;
@@ -541,13 +550,15 @@ CSlotTable::CSlotTable (uint32 InCapacity)
 	{
 		Impl->Columns[c].ElementSize = layout[c].ElementSize;
 		Impl->Columns[c].Construct = layout[c].Construct;
-		Impl->Columns[c].ReservedBytes = RoundUp(static_cast<uint64>(Capacity) * layout[c].ElementSize, CommitStepBytes);
+		Impl->Columns[c].ReservedBytes =
+			RoundUp(static_cast<uint64>(Capacity) * layout[c].ElementSize, CommitStepBytes);
 		total += Impl->Columns[c].ReservedBytes;
 	}
 	Impl->Range = Capacity > 0u ? platform::ReserveVirtual(total) : nullptr;
 	if (Impl->Range == nullptr)
 	{
-		log::Error(log::Assets, "slot table: could not reserve {} bytes of address space for {} slots", total, Capacity);
+		log::Error(
+			log::Assets, "slot table: could not reserve {} bytes of address space for {} slots", total, Capacity);
 		Capacity = 0u;
 		return;
 	}
@@ -650,7 +661,8 @@ bool CSlotTable::EnsureCommitted (uint32 SlotCount)
 {
 	for (SColumn& column : Impl->Columns)
 	{
-		const uint64 needed = std::min(RoundUp(static_cast<uint64>(SlotCount) * column.ElementSize, CommitStepBytes), column.ReservedBytes);
+		const uint64 needed = std::min(
+			RoundUp(static_cast<uint64>(SlotCount) * column.ElementSize, CommitStepBytes), column.ReservedBytes);
 		if (needed <= column.CommittedBytes)
 		{
 			continue;
@@ -660,7 +672,8 @@ bool CSlotTable::EnsureCommitted (uint32 SlotCount)
 			log::Error(log::Assets, "slot table: out of memory committing {} slots", SlotCount);
 			return false;
 		}
-		column.Construct(column.Base, static_cast<size_t>(column.CommittedBytes / column.ElementSize),
+		column.Construct(
+			column.Base, static_cast<size_t>(column.CommittedBytes / column.ElementSize),
 			static_cast<size_t>(needed / column.ElementSize));
 		column.CommittedBytes = needed;
 	}
@@ -734,7 +747,7 @@ HAsset CSlotTable::CreateSlot (const SSlotInit& Init)
 	return HAsset { index, generation };
 }
 
-bool CSlotTable::MountCooked (uint32 Count, TFunctionRef<void (uint32 Index, SSlotInit& Out)> Describe)
+bool CSlotTable::MountCooked (uint32 Count, TFunctionRef<void(uint32 Index, SSlotInit& Out)> Describe)
 {
 	frt_assert(IsMainThread());
 	if (!IsStarted() || HighWater.load() != 0u || Count > Capacity || !EnsureCommitted(Count))
@@ -814,7 +827,7 @@ HAsset CSlotTable::Find (SAssetId64 Id) const noexcept
 	return index != CSlotIdMap::NotFound ? GetHandle(index) : HAsset {};
 }
 
-void CSlotTable::ForEachLive (TFunctionRef<void (HAsset)> Visit) const
+void CSlotTable::ForEachLive (TFunctionRef<void(HAsset)> Visit) const
 {
 	frt_assert(IsMainThread());
 	const uint32 highWater = HighWater.load();
@@ -948,7 +961,8 @@ void CSlotTable::ArmZero (uint32 Index) noexcept
 	// Settled and Stale only change on the main thread, so a failed exchange means the state was Armed or Queued, which
 	// a raise leaves as it is.
 	uint8 settled = ZeroSettled;
-	if (!ZeroStates[Index].compare_exchange_strong(settled, ZeroArmed, std::memory_order_seq_cst) && settled == ZeroStale)
+	if (!ZeroStates[Index].compare_exchange_strong(settled, ZeroArmed, std::memory_order_seq_cst)
+		&& settled == ZeroStale)
 	{
 		ZeroStates[Index].store(ZeroQueued, std::memory_order_seq_cst);   // the entry in the queue is this occupant's now
 	}
@@ -970,7 +984,8 @@ void CSlotTable::SettleZero (uint32 Index) noexcept
 
 bool CSlotTable::AreCountsZero (uint32 Index) const noexcept
 {
-	return Counts[0][Index].load(std::memory_order_seq_cst) == 0u && Counts[1][Index].load(std::memory_order_seq_cst) == 0u
+	return Counts[0][Index].load(std::memory_order_seq_cst) == 0u
+		&& Counts[1][Index].load(std::memory_order_seq_cst) == 0u
 		&& Counts[2][Index].load(std::memory_order_seq_cst) == 0u;
 }
 
@@ -980,7 +995,7 @@ void CSlotTable::SetZeroReleaseHookForTest (FZeroReleaseHook Hook, void* Context
 	Impl->ZeroReleaseHook.store(Hook, std::memory_order_release);
 }
 
-uint32 CSlotTable::DrainZeroQueue (TFunctionRef<void (HAsset)> Visit)
+uint32 CSlotTable::DrainZeroQueue (TFunctionRef<void(HAsset)> Visit)
 {
 	frt_assert(IsMainThread());
 	uint32 visited = 0u;
@@ -1068,7 +1083,8 @@ void CSlotTable::SetDependencyGone (HAsset Slot, bool bGone) noexcept
 		return;   // a stale handle: the slot's next occupant starts clear
 	}
 	const uint8 current = States[Slot.Index].load(std::memory_order_relaxed);
-	States[Slot.Index].store(static_cast<uint8>(bGone ? current | StateDependencyGone : current & StateMask), std::memory_order_release);
+	States[Slot.Index].store(
+		static_cast<uint8>(bGone ? current | StateDependencyGone : current & StateMask), std::memory_order_release);
 }
 
 void CSlotTable::SetPayload (HAsset Slot, const void* Payload) noexcept
@@ -1203,7 +1219,8 @@ bool CSlotTable::SetFirstRequester (HAsset Slot, FStringView File, uint32 Line)
 bool CSlotTable::SetFirstRequester (HAsset Slot, const std::source_location& Where)
 {
 	const char* const file = Where.file_name();
-	return file != nullptr && SetFirstRequester(Slot, FStringView(file, std::char_traits<char>::length(file)), Where.line());
+	return file != nullptr
+		&& SetFirstRequester(Slot, FStringView(file, std::char_traits<char>::length(file)), Where.line());
 }
 
 uint64 CSlotTable::GetLastUsedFrame (HAsset Slot) const noexcept

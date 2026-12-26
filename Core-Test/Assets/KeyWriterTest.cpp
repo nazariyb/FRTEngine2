@@ -45,18 +45,22 @@ std::vector<uint8> WriteSample (std::span<const int32> Order)
 	{
 		switch (index)
 		{
-		case 0: key.WriteBool("A", true); break;
-		case 1: key.WriteBytes("B", bytes); break;
-		case 2: key.WriteF64("D", -0.0); break;
-		case 3: key.WriteEnum("E", "Linear"); break;
-		case 4: key.WriteF32("F", 1.5f); break;
-		case 5: key.WriteGuid("G", MakeSampleGuid()); break;
-		case 6: key.WriteHash160("H", MakeSampleHash()); break;
-		case 7: key.WriteI64("I", -2); break;
-		case 8: key.BeginRecord("R"); key.WriteU64("x", 300u); key.EndRecord(); break;
-		case 9: key.WriteStr("S", "Tex"); break;
-		case 10: key.WriteU64("U", 1u); break;
-		default: ADD_FAILURE() << "no sample field " << index; break;
+			case 0: key.WriteBool("A", true); break;
+			case 1: key.WriteBytes("B", bytes); break;
+			case 2: key.WriteF64("D", -0.0); break;
+			case 3: key.WriteEnum("E", "Linear"); break;
+			case 4: key.WriteF32("F", 1.5f); break;
+			case 5: key.WriteGuid("G", MakeSampleGuid()); break;
+			case 6: key.WriteHash160("H", MakeSampleHash()); break;
+			case 7: key.WriteI64("I", -2); break;
+			case 8:
+				key.BeginRecord("R");
+				key.WriteU64("x", 300u);
+				key.EndRecord();
+				break;
+			case 9: key.WriteStr("S", "Tex"); break;
+			case 10: key.WriteU64("U", 1u); break;
+			default: ADD_FAILURE() << "no sample field " << index; break;
 		}
 	}
 	FString error;
@@ -66,8 +70,7 @@ std::vector<uint8> WriteSample (std::span<const int32> Order)
 }
 
 // The sample blob, encoded by hand from the format in KeyWriter.h.
-const std::vector<uint8> SampleGolden =
-{
+const std::vector<uint8> SampleGolden = {
 	0x0B,                                                    // 11 fields
 	0x07, 0x01, 'A', 0x01,                                   // Bool A = true
 	0x0B, 0x01, 'B', 0x02, 0x00, 0xFF,                       // Bytes B = 00 FF
@@ -77,7 +80,8 @@ const std::vector<uint8> SampleGolden =
 	0x02, 0x01, 'G',                                         // Guid G
 	0x9F, 0xC0, 0xD4, 0x01, 0x0B, 0xBF, 0x28, 0xB4, 0x59, 0x40, 0x72, 0xE7, 0x2B, 0x86, 0x55, 0xAB,
 	0x04, 0x01, 'H',                                         // Hash160 H = 01..14
-	0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14,
+	0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+	0x11, 0x12, 0x13, 0x14,
 	0x06, 0x01, 'I', 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,     // I64 I = -2
 	0x03, 0x01, 'R',                                         // Record R
 		0x01,                                                //   1 field

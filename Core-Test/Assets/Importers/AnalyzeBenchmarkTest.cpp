@@ -41,12 +41,13 @@ namespace
 struct SKind
 {
 	FStringLiteral Name;
-	FStringLiteral Source;      // below Templates/Demo/Content; empty: the file is Literal
+	FStringLiteral Source;   // below Templates/Demo/Content; empty: the file is Literal
 	FStringLiteral Extension;
 	uint32 Copies;
 	FStringLiteral Literal = {};
-	std::vector<uint8> (*Make) () = nullptr;   // M9c: the file's bytes, written by test code (DccFixtures)
+	std::vector<uint8> (*Make)() = nullptr;   // M9c: the file's bytes, written by test code (DccFixtures)
 };
+
 
 // BASE's bytes of Models/Duck/Duck_mat0.frtmat.yml (v2) and Models/Sponza/Sponza_mat12.frtmat.yml (v3), and Duck_mat0 as the
 // canonical `.frt` the content migrations make of it.
@@ -149,7 +150,9 @@ constexpr SKind Kinds[] = {
 
 // §5.11's cold scan per file of one thread (see above); the guard is twice it in either optimized build.
 constexpr double CeilingMicroseconds = 4800.0;
-constexpr bench::SBudget PerFileBudget { CeilingMicroseconds, -1.0, 2.0 * CeilingMicroseconds, 2.0 * CeilingMicroseconds };
+constexpr bench::SBudget PerFileBudget {
+	CeilingMicroseconds, -1.0, 2.0 * CeilingMicroseconds, 2.0 * CeilingMicroseconds
+};
 constexpr uint32 Passes = FRT_BUILD_DEBUG ? 1u : 3u;   // Debug prints only
 }
 
@@ -179,7 +182,8 @@ TEST(AnalyzeBenchmarkTest, ColdAnalyzeCostPerFileKind)
 				}
 				else
 				{
-					std::filesystem::copy_file(demo / Kinds[k].Source.ToPath(), file, std::filesystem::copy_options::overwrite_existing, ec);
+					std::filesystem::copy_file(
+						demo / Kinds[k].Source.ToPath(), file, std::filesystem::copy_options::overwrite_existing, ec);
 				}
 			}
 		}
@@ -207,11 +211,13 @@ TEST(AnalyzeBenchmarkTest, ColdAnalyzeCostPerFileKind)
 	for (uint32 k = 0u; k < std::size(Kinds); ++k)
 	{
 		const SKind& kind = Kinds[k];
-		const SEffectiveFileSettings settings = MakeSettings(FindImporterForFile(FString::Format("x{}", kind.Extension)));
+		const SEffectiveFileSettings settings =
+			MakeSettings(FindImporterForFile(FString::Format("x{}", kind.Extension)));
 		std::vector<SAnalyzeInput> inputs;
 		for (uint32 i = 0u; i < kind.Copies; ++i)
 		{
-			inputs.push_back(*SAnalyzeInput::FromMount(project, CImporterTree::MountPath(FString::Format("K{}/f{}{}", k, i, kind.Extension))));
+			inputs.push_back(*SAnalyzeInput::FromMount(
+				project, CImporterTree::MountPath(FString::Format("K{}/f{}{}", k, i, kind.Extension))));
 		}
 
 		SAnalyzeResult result;
@@ -224,11 +230,15 @@ TEST(AnalyzeBenchmarkTest, ColdAnalyzeCostPerFileKind)
 			{
 				analyzed += AnalyzeFile(input, settings, result) ? 1u : 0u;
 			}
-			best = std::min(best, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / kind.Copies);
+			best = std::min(
+				best,
+				std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count()
+					/ kind.Copies);
 			EXPECT_EQ(analyzed, kind.Copies) << kind.Name.GetData() << DescribeDiagnostics(result).CStr();
 		}
 		const FString name = FString::Format("AnalyzeUs.K{}", k);
-		const FString note = FString::Format("({}, over {} files, best of {} passes)", FStringView(kind.Name), kind.Copies, Passes);
+		const FString note =
+			FString::Format("({}, over {} files, best of {} passes)", FStringView(kind.Name), kind.Copies, Passes);
 		bench::CheckBudget("[importers]", name.CStr(), best, PerFileBudget, "us/file", note.CStr());
 	}
 }

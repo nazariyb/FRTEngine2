@@ -45,14 +45,26 @@
  */
 namespace frt::assets
 {
-enum class EAssetOpStep : uint8 { WriteFile, CopyFile, Move, Trash };
+enum class EAssetOpStep : uint8
+{
+	WriteFile,
+	CopyFile,
+	Move,
+	Trash
+};
 
 /**
  * A WriteFile's precondition. Absent is the default, so a planner that forgets to say what it read can only create, never
  * replace. Unchecked is what a step of a journal written before preconditions existed (payload format 1) reads back as: a
  * replay writes it as that build would have, and a first run refuses it.
  */
-enum class EAssetOpPrior : uint8 { Absent, Holds, Unchecked };
+enum class EAssetOpPrior : uint8
+{
+	Absent,
+	Holds,
+	Unchecked
+};
+
 
 struct SAssetOpStep
 {
@@ -64,6 +76,7 @@ struct SAssetOpStep
 	EAssetOpPrior Prior = EAssetOpPrior::Absent;   // WriteFile only
 	hash::SContentHash PriorHash;                  // Prior Holds: hash::HashContent of the bytes the planner read
 };
+
 
 struct SAssetOp
 {
@@ -93,6 +106,7 @@ struct SOpJournalEntry
 	std::vector<FString> AddFiles;
 };
 
+
 struct SOpJournalContents
 {
 	std::optional<SOpJournalEntry> Unfinished;   // begun, every step logged, no End
@@ -100,8 +114,13 @@ struct SOpJournalContents
 	bool bDroppedTail = false;                   // bytes after the last whole frame, or an op whose frames were incomplete
 };
 
+
 // What File holds. A missing file is empty. False only when it exists and cannot be read (OutError says why).
-[[nodiscard]] FRT_CORE_API bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool ReadOpJournal (
+	const std::filesystem::path& File,
+	SOpJournalContents& Out,
+	FString* OutError = nullptr);
+
 
 class FRT_CORE_API COpJournal
 {
@@ -126,6 +145,7 @@ private:
 	std::filesystem::path File;
 	platform::CAppendFile Writer;
 };
+
 
 // Whether Step's frame stays within record_frames::MaxPayloadBytes, past which a reader takes it for garbage (a torn
 // tail). CAssetWriter refuses an op with a step that does not fit, and Begin fails one before writing anything.

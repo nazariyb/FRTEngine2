@@ -98,6 +98,7 @@ FRT_REFLECT_STRUCT(walktest::STreeNode, meta::DataAsset)
 	FRT_FIELD(Children)
 FRT_REFLECT_END()
 
+
 // A keyed array whose C++ default is out of key order, a distinct value per element, reached only through element
 // defaults: a new element of Entries (its Shots absent) and a new element of Holders (its Entry absent, the keyed array
 // one struct deeper). (Its elements held references until M6 decision 7 refused references in C++ defaults; that
@@ -110,15 +111,18 @@ struct SShot
 	int32 Rounds = 0;
 };
 
+
 struct SEntry
 {
 	TArray<SShot> Shots { SShot { "Single", 1 }, SShot { "Auto", 3 } };
 };
 
+
 struct SHolder
 {
 	SEntry Entry;
 };
+
 
 struct SPack
 {
@@ -126,6 +130,7 @@ struct SPack
 	TArray<SHolder> Holders;
 };
 }
+
 
 FRT_DECLARE_TYPE(walkdefault::SShot, "WalkDefault.Shot");
 FRT_DECLARE_TYPE(walkdefault::SEntry, "WalkDefault.Entry");
@@ -230,8 +235,9 @@ void ExpectCookAgreesWithTheEffectiveValue (TypeId Kit, FStringView Defaults, FS
 		EXPECT_TRUE(WriteCookedFromTree(Kit, layers, sink, bytes, variant, {}, &report)) << Messages(report).CStr();
 		SRecordingSink typedSink;
 		std::vector<uint8> typedBytes;
-		EXPECT_TRUE(cooked::WriteValue(CTypeRegistry::Get(), Kit, &effective, variant,
-			cooked::SReferenceSink { &typedSink, &ForwardToRecorder }, typedBytes));
+		EXPECT_TRUE(cooked::WriteValue(
+			CTypeRegistry::Get(), Kit, &effective, variant, cooked::SReferenceSink { &typedSink, &ForwardToRecorder },
+			typedBytes));
 		EXPECT_EQ(bytes, typedBytes);
 		EXPECT_EQ(sink.Calls, typedSink.Calls);
 		if (variant == cooked::EVariant::Dev)
@@ -249,6 +255,7 @@ constexpr FStringView FireModesText =
 	"  Auto: { Rate: 900, Burst: 3 }\n";
 }
 
+
 TEST(TreeWalkersTest, EveryKindRoundTripsFromTypedToTreeToTyped)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -263,15 +270,15 @@ TEST(TreeWalkersTest, EveryKindRoundTripsFromTypedToTreeToTyped)
 	CDataTree tree;
 	SWalkReport report;
 	ASSERT_TRUE(WriteTree(types.Loadout, &original, nullptr, tree, options, &report)) << Messages(report).CStr();
-	EXPECT_EQ(tree.Find("Damage").GetText(), "0.1");                  // the float's own shortest text, not double noise
+	EXPECT_EQ(tree.Find("Damage").GetText(), "0.1");   // the float's own shortest text, not double noise
 	EXPECT_EQ(tree.Find("Big").GetText(), "18446744073709551615");
 	EXPECT_EQ(tree.Find("DamageType").GetText(), "Shock");
 	EXPECT_EQ(tree.Find("Modes").GetCount(), 2u);
 	EXPECT_EQ(tree.Find("Modes.0").GetText(), "Burst");
 	EXPECT_EQ(tree.Find("Muzzle.$asset").GetText(), TargetGuid);
 	EXPECT_EQ(tree.Find("AmmoRow.row").GetText(), "Rifle556");
-	EXPECT_EQ(tree.Find("Counts").GetKey(0), "a");                    // a string map in its keys' byte order
-	EXPECT_TRUE(tree.Find("FireModes").IsMap());                     // keyed by Name, sorted, the key not repeated
+	EXPECT_EQ(tree.Find("Counts").GetKey(0), "a");   // a string map in its keys' byte order
+	EXPECT_TRUE(tree.Find("FireModes").IsMap());     // keyed by Name, sorted, the key not repeated
 	EXPECT_EQ(tree.Find("FireModes").GetKey(0), "Auto");
 	EXPECT_FALSE(tree.Find("FireModes.Auto.Name").IsValid());
 
@@ -324,7 +331,8 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 		"ClipSize: 12\n"
 		"Notes: only in dev\n"
 		"Parts: {{ $00000000000000b2: {{ Max: 5 }} }}\n"
-		"Unknown: [kept, out]\n", TargetGuid, TargetGuid, TableGuid);
+		"Unknown: [kept, out]\n",
+		TargetGuid, TargetGuid, TableGuid);
 	text += FireModesText;
 	const CDataTree tree = Parse(text.View());
 	const HDataNode document[] = { tree.GetRoot() };
@@ -332,9 +340,9 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 	SLoadout typed;
 	SWalkReport report;
 	ASSERT_TRUE(ReadTyped(types.Loadout, tree.GetRoot(), &typed, {}, &report)) << Messages(report).CStr();
-	EXPECT_TRUE(report.bThroughRedirect);                            // ClipSize is MagazineSize's former name
+	EXPECT_TRUE(report.bThroughRedirect);   // ClipSize is MagazineSize's former name
 	EXPECT_EQ(typed.MagazineSize, 12);
-	EXPECT_EQ(typed.Recoil.Pitch, 1.f);                              // the struct's default where the tree says nothing
+	EXPECT_EQ(typed.Recoil.Pitch, 1.f);   // the struct's default where the tree says nothing
 	EXPECT_EQ(typed.Recoil.Yaw, 9.f);
 	EXPECT_EQ(typed.Precise, 0.5);
 
@@ -353,7 +361,7 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 		EXPECT_EQ(sink.Calls[1].second, assets::EDepFlags::Bundle);
 		EXPECT_EQ(sink.Calls[2].first, RowKeyOf("Rifle556").Table);
 		EXPECT_EQ(sink.Calls[2].second, assets::EDepFlags::Row);
-		EXPECT_EQ(sink.BulkBegins, 1u);                               // Ammo's 3 elements, at the threshold
+		EXPECT_EQ(sink.BulkBegins, 1u);   // Ammo's 3 elements, at the threshold
 		EXPECT_EQ(sink.BulkEnds, 1u);
 		EXPECT_EQ(sink.LastBulkCount, 3u);
 
@@ -362,7 +370,7 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 		EXPECT_EQ(read, bytes.size());
 		if (variant == cooked::EVariant::Cook)
 		{
-			EXPECT_EQ(cooked.Notes, "");                              // stripped from the cook
+			EXPECT_EQ(cooked.Notes, "");   // stripped from the cook
 			cooked.Notes = typed.Notes;
 		}
 		EXPECT_EQ(Fingerprint(types.Loadout, &cooked), Fingerprint(types.Loadout, &typed));
@@ -377,7 +385,8 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 			}
 		};
 		SRecordingSink typedSink;
-		ASSERT_TRUE(cooked::WriteValue(CTypeRegistry::Get(), types.Loadout, &typed, variant,
+		ASSERT_TRUE(cooked::WriteValue(
+			CTypeRegistry::Get(), types.Loadout, &typed, variant,
 			cooked::SReferenceSink { &typedSink, &SForward::Import }, typedBytes));
 		EXPECT_EQ(typedBytes, bytes);
 		EXPECT_EQ(typedSink.Calls, sink.Calls);
@@ -388,8 +397,9 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 	std::vector<uint8> bytes;
 	ASSERT_TRUE(WriteCookedFromTree(types.Loadout, document, sink, bytes));
 	SLoadout partial;
-	EXPECT_EQ(ReadCooked(types.Loadout, std::span<const uint8>(bytes.data(), bytes.size() - 1u), &partial, sink.Imports), 0u);
-	EXPECT_EQ(ReadCooked(types.Loadout, bytes, &partial, {}), 0u);    // import indices without an import table
+	EXPECT_EQ(
+		ReadCooked(types.Loadout, std::span<const uint8>(bytes.data(), bytes.size() - 1u), &partial, sink.Imports), 0u);
+	EXPECT_EQ(ReadCooked(types.Loadout, bytes, &partial, {}), 0u);   // import indices without an import table
 }
 
 TEST(TreeWalkersTest, ATableRowsEffectiveValueIsItsDefaultThenTheTablesDefaultsThenItsOwnKeysAndATombstoneRemovesOne)
@@ -423,7 +433,7 @@ TEST(TreeWalkersTest, ATableRowsEffectiveValueIsItsDefaultThenTheTablesDefaultsT
 	EXPECT_EQ(rifle.Penetration, 0.25f);
 	EXPECT_EQ(rifle.Caliber, "556");
 	const SRow pistol = effective("Pistol");
-	EXPECT_EQ(pistol.Damage, 10);                // `~` removed what Defaults gave: the C++ default
+	EXPECT_EQ(pistol.Damage, 10);   // `~` removed what Defaults gave: the C++ default
 	EXPECT_EQ(pistol.Caliber, "");
 	EXPECT_EQ(pistol.Penetration, 0.25f);
 	const SRow plain = effective("Plain");
@@ -466,7 +476,7 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergePerKey)
 	EXPECT_EQ(loadout.Counts.size(), 3u);
 	EXPECT_EQ(loadout.Counts[FString("a")], 1);
 	EXPECT_EQ(loadout.Counts[FString("b")], 3);
-	ASSERT_EQ(loadout.Ammo.Count(), 1u);       // a plain array replaces whole
+	ASSERT_EQ(loadout.Ammo.Count(), 1u);   // a plain array replaces whole
 	EXPECT_EQ(loadout.Ammo[0], 9);
 }
 
@@ -489,12 +499,12 @@ TEST(TreeWalkersTest, AnInstanceableStructAndAComponentMergePerSubFieldAndAPlain
 	SLoadout loadout;
 	ASSERT_TRUE(ReadEffective(types.Loadout, layers, &loadout));
 	EXPECT_EQ(loadout.Recoil.Pitch, 7.f);
-	EXPECT_EQ(loadout.Recoil.Yaw, 2.f);       // replaced whole: Yaw is the C++ default again, not Defaults' 6
+	EXPECT_EQ(loadout.Recoil.Yaw, 2.f);   // replaced whole: Yaw is the C++ default again, not Defaults' 6
 	EXPECT_EQ(loadout.Sway.Pitch, 7.f);
-	EXPECT_EQ(loadout.Sway.Yaw, 6.f);         // Instanceable: per sub-field
-	EXPECT_EQ(loadout.Health.Current, 80.f);  // a component merges per field
+	EXPECT_EQ(loadout.Sway.Yaw, 6.f);          // Instanceable: per sub-field
+	EXPECT_EQ(loadout.Health.Current, 80.f);   // a component merges per field
 	EXPECT_EQ(loadout.Health.Max, 95.f);
-	ASSERT_EQ(loadout.Parts.size(), 2u);      // a map of components: per key, then per field
+	ASSERT_EQ(loadout.Parts.size(), 2u);   // a map of components: per key, then per field
 	EXPECT_EQ(loadout.Parts[FString("$00000000000000a1")].Current, 1.f);
 	EXPECT_EQ(loadout.Parts[FString("$00000000000000a1")].Max, 3.f);
 	EXPECT_EQ(loadout.Parts[FString("$00000000000000a2")].Current, 4.f);
@@ -510,11 +520,13 @@ TEST(TreeWalkersTest, TheMergeUnitIsChosenByKindRoleAndFieldInOnePlace)
 	EXPECT_EQ(GetMergeUnit(types.Recoil, EFieldFlags::Instanceable, false), EMergeUnit::PerField);
 	EXPECT_EQ(GetMergeUnit(types.Health, EFieldFlags::None, false), EMergeUnit::PerField);   // role Component
 	EXPECT_EQ(GetMergeUnit(registry.Find("Array<int32>").Type, EFieldFlags::None, false), EMergeUnit::Whole);
-	EXPECT_EQ(GetMergeUnit(registry.Find("Array<WalkTest.FireMode>").Type, EFieldFlags::None, true), EMergeUnit::PerKey);
+	EXPECT_EQ(
+		GetMergeUnit(registry.Find("Array<WalkTest.FireMode>").Type, EFieldFlags::None, true), EMergeUnit::PerKey);
 	EXPECT_EQ(GetMergeUnit(registry.Find("StringMap<int32>").Type, EFieldFlags::None, false), EMergeUnit::PerKey);
 	EXPECT_EQ(GetMergeUnit(registry.Find("Optional<int32>").Type, EFieldFlags::None, false), EMergeUnit::Whole);
 	EXPECT_EQ(GetMergeUnit(registry.Find("float").Type, EFieldFlags::None, false), EMergeUnit::Whole);
-	EXPECT_EQ(GetMergeUnit(registry.Find("SoftAssetRef<WalkTest.Target>").Type, EFieldFlags::None, false), EMergeUnit::Whole);
+	EXPECT_EQ(
+		GetMergeUnit(registry.Find("SoftAssetRef<WalkTest.Target>").Type, EFieldFlags::None, false), EMergeUnit::Whole);
 	EXPECT_EQ(GetMergeUnit(InvalidTypeId, EFieldFlags::None, false), EMergeUnit::Whole);
 	EXPECT_TRUE(IsDollarIdKey("$4c1f9e27a05d3b68"));
 	EXPECT_FALSE(IsDollarIdKey("$4C1F9E27A05D3B68"));
@@ -522,7 +534,8 @@ TEST(TreeWalkersTest, TheMergeUnitIsChosenByKindRoleAndFieldInOnePlace)
 	EXPECT_FALSE(IsDollarIdKey("4c1f9e27a05d3b68x"));
 
 	// An untyped mapping keyed by $-ids (an unknown key) merges per key; any other unknown value replaces whole.
-	const CDataTree lower = Parse("Entities: { $00000000000000a1: { A: 1 }, $00000000000000a2: { B: 2 } }\nOther: { x: 1, y: 2 }\n");
+	const CDataTree lower =
+		Parse("Entities: { $00000000000000a1: { A: 1 }, $00000000000000a2: { B: 2 } }\nOther: { x: 1, y: 2 }\n");
 	const CDataTree upper = Parse("Entities: { $00000000000000a2: ~, $00000000000000a3: { C: 3 } }\nOther: { x: 5 }\n");
 	const HDataNode layers[] = { lower.GetRoot(), upper.GetRoot() };
 	const CDataTree merged = MergeLayers(types.Loadout, layers);
@@ -558,7 +571,7 @@ TEST(TreeWalkersTest, ThreeLayersMergeAndTheInverseDiffRoundTrips)
 	EXPECT_EQ(baseline.Find("Damage").GetText(), "14");
 	EXPECT_EQ(baseline.Find("Sway.Yaw").GetText(), "8");
 	EXPECT_EQ(baseline.Find("Sway.Pitch").GetText(), "1");
-	EXPECT_EQ(baseline.Find("MagazineSize").GetText(), "20");          // a former name lands on the field's name
+	EXPECT_EQ(baseline.Find("MagazineSize").GetText(), "20");   // a former name lands on the field's name
 	EXPECT_FALSE(baseline.Find("ClipSize").IsValid());
 	EXPECT_FALSE(baseline.Find("Counts.b").IsValid());
 	EXPECT_EQ(baseline.Find("Entities").GetCount(), 2u);
@@ -577,17 +590,19 @@ TEST(TreeWalkersTest, ThreeLayersMergeAndTheInverseDiffRoundTrips)
 
 	const CDataTree overrides = MakeOverrides(types.Loadout, baseline.GetRoot(), edited.GetRoot());
 	EXPECT_EQ(overrides.Find("Damage").GetText(), "15");
-	EXPECT_EQ(overrides.Find("Sway.Pitch").GetText(), "9");            // Instanceable: just the sub-field
+	EXPECT_EQ(overrides.Find("Sway.Pitch").GetText(), "9");   // Instanceable: just the sub-field
 	EXPECT_FALSE(overrides.Find("Sway.Yaw").IsValid());
-	EXPECT_TRUE(overrides.Find("Counts.a").IsNull());                  // per key: a tombstone for the removed key
+	EXPECT_TRUE(overrides.Find("Counts.a").IsNull());   // per key: a tombstone for the removed key
 	EXPECT_EQ(overrides.Find("Counts.d").GetText(), "4");
 	EXPECT_FALSE(overrides.Find("Counts.c").IsValid());
 	EXPECT_TRUE(overrides.Find("Tint").IsNull());
-	EXPECT_FALSE(overrides.Find("Recoil").IsValid());                  // unchanged values are not written
+	EXPECT_FALSE(overrides.Find("Recoil").IsValid());                                        // unchanged values are not written
 	EXPECT_EQ(overrides.Find("Entities.$00000000000000c2").GetKind(), EDataNodeKind::Map);   // untyped: whole per key
 	EXPECT_FALSE(overrides.Find("Health").IsValid());
 
-	const HDataNode withOverrides[] = { cppDefaults.GetRoot(), prefab.GetRoot(), variant.GetRoot(), overrides.GetRoot() };
+	const HDataNode withOverrides[] = {
+		cppDefaults.GetRoot(), prefab.GetRoot(), variant.GetRoot(), overrides.GetRoot()
+	};
 	const CDataTree remerged = MergeLayers(types.Loadout, withOverrides);
 	EXPECT_TRUE(SameIgnoringNulls(remerged.GetRoot(), edited.GetRoot()));
 	// No edit, no overrides.
@@ -632,9 +647,10 @@ TEST(TreeWalkersTest, WriteTreeAgainstABaselineWritesTheOverridesTheInverseDiffG
 	SWalkReport missing;
 	EXPECT_FALSE(WriteTree(types.Loadout, &object, &baseline, overrides, {}, &missing));
 	EXPECT_EQ(missing.Diagnostics.size(), 1u);
-	EXPECT_TRUE(overrides.Find("Muzzle").IsNull());                    // a tombstone needs no text
-	EXPECT_TRUE(overrides.Find("Icon").IsNull());                      // the unknown one is written as null
+	EXPECT_TRUE(overrides.Find("Muzzle").IsNull());   // a tombstone needs no text
+	EXPECT_TRUE(overrides.Find("Icon").IsNull());     // the unknown one is written as null
 }
+
 
 // A field marked meta::Deprecated is read, never written (TypeDesc.h): the inspector's Save of M6 and every writer of a
 // typed value drop its key.
@@ -646,6 +662,7 @@ struct SArmor
 	int32 OldRating = 1;
 };
 }
+
 
 FRT_DECLARE_TYPE(walkdeprecated::SArmor, "WalkTest.Armor");
 
@@ -664,7 +681,8 @@ TEST(TreeWalkersTest, ADeprecatedFieldIsReadButNeverWritten)
 	// Read: a file that still says it fills the member.
 	walkdeprecated::SArmor read;
 	SWalkReport report;
-	ASSERT_TRUE(ReadTyped(armor, Parse("Rating: 7\nOldRating: 3\n").GetRoot(), &read, {}, &report)) << Messages(report).CStr();
+	ASSERT_TRUE(ReadTyped(armor, Parse("Rating: 7\nOldRating: 3\n").GetRoot(), &read, {}, &report))
+		<< Messages(report).CStr();
 	EXPECT_EQ(read.Rating, 7);
 	EXPECT_EQ(read.OldRating, 3);
 
@@ -678,17 +696,19 @@ TEST(TreeWalkersTest, ADeprecatedFieldIsReadButNeverWritten)
 	ASSERT_TRUE(WriteTree(armor, &read, &baseline, overrides, {}, &report)) << Messages(report).CStr();
 	EXPECT_EQ(overrides.GetRoot().GetCount(), 1u);
 	EXPECT_FALSE(overrides.Find("OldRating").IsValid());
-	const CDataTree diff = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(),
-		Parse("Rating: 5\nOldRating: 3\n").GetRoot());
+	const CDataTree diff = MakeOverrides(
+		armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), Parse("Rating: 5\nOldRating: 3\n").GetRoot());
 	EXPECT_EQ(diff.GetRoot().GetCount(), 0u) << "a changed deprecated value is no override to write";
 	// The usual save: Edited comes from WriteTree, so it lacks the deprecated key the baseline (a parent's effective
 	// tree, a table's Defaults) still holds. That is no `~` to write either.
 	const CDataTree dropped = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), full.GetRoot());
 	EXPECT_EQ(dropped.GetRoot().GetCount(), 1u);
 	EXPECT_FALSE(dropped.Find("OldRating").IsValid()) << "no tombstone for a deprecated key";
-	const CDataTree same = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), Parse("Rating: 5\n").GetRoot());
+	const CDataTree same =
+		MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), Parse("Rating: 5\n").GetRoot());
 	EXPECT_EQ(same.GetRoot().GetCount(), 0u);
 }
+
 
 // The edge flags of a reference: the registry's edge (gathering) and the cook sink's import (tree -> cooked) follow one
 // rule (cooked::GetReferenceDepFlags), so the same field gives the same flags on both paths, Declared aside.
@@ -704,6 +724,7 @@ struct SEdgeKinds
 	assets::TSoftAssetRef<walktest::STarget> BundledSoft;
 };
 }
+
 
 FRT_DECLARE_TYPE(walkedges::SEdgeKinds, "WalkTest.EdgeKinds");
 
@@ -729,7 +750,8 @@ TEST(TreeWalkersTest, AGatheredEdgeHasTheFlagsTheCookSinkSeesForTheSameField)
 	for (uint32 i = 0u; i < std::size(fields); ++i)
 	{
 		const bool bRow = FStringView(fields[i]) == "NoCookRow";
-		text += FString::Format("{}: {{ $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8{:02x}{} }}\n", fields[i], i, bRow ? ", row: Rifle556" : "");
+		text += FString::Format(
+			"{}: {{ $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8{:02x}{} }}\n", fields[i], i, bRow ? ", row: Rifle556" : "");
 	}
 	const CDataTree document = Parse(text.View());
 
@@ -748,7 +770,8 @@ TEST(TreeWalkersTest, AGatheredEdgeHasTheFlagsTheCookSinkSeesForTheSameField)
 	assets::GatherFromTree(kinds, InvalidTypeId, document, input, result);
 	for (uint32 i = 0u; i < std::size(fields); ++i)
 	{
-		const auto edge = std::find_if(result.Edges.begin(), result.Edges.end(),
+		const auto edge = std::find_if(
+			result.Edges.begin(), result.Edges.end(),
 			[&] (const assets::SEdgeDecl& Edge) { return Edge.FieldPath == fields[i]; });
 		ASSERT_NE(edge, result.Edges.end()) << fields[i];
 		EXPECT_EQ(edge->Flags & ~assets::EDepFlags::Declared, sink.Calls[i].second) << fields[i];
@@ -839,7 +862,7 @@ TEST(TreeWalkersTest, AValueItsFieldCannotTakeIsAnErrorNamingItsFieldPathAndTheF
 	EXPECT_NE(find("Counts.a"), nullptr);
 	EXPECT_NE(find("Muzzle"), nullptr);
 	EXPECT_NE(find("FireModes.Burst.Rate"), nullptr) << Messages(report).CStr();
-	EXPECT_NE(find("FireModes.Burst.Name"), nullptr);                  // the key field disagrees with the entry's key
+	EXPECT_NE(find("FireModes.Burst.Name"), nullptr);   // the key field disagrees with the entry's key
 	EXPECT_EQ(report.Diagnostics.front().Severity, ESeverity::Error);
 }
 
@@ -881,11 +904,11 @@ TEST(TreeWalkersTest, ScalarsConvertByTheBuiltInTableAndNothingElse)
 	EXPECT_FALSE(read("float", EKind::Int32, bits, &message));
 	EXPECT_TRUE(message.View().Contains("upgrader")) << message.CStr();
 	EXPECT_FALSE(read("yes", EKind::Float, bits));
-	EXPECT_FALSE(read("quoted", EKind::Int32, bits));                  // a quoted '5' is text
+	EXPECT_FALSE(read("quoted", EKind::Int32, bits));   // a quoted '5' is text
 	EXPECT_FALSE(read("word", EKind::Double, bits));
 	EXPECT_FALSE(read("nil", EKind::Int32, bits));
 	EXPECT_FALSE(read("map", EKind::Int32, bits));
-	EXPECT_FALSE(read("int", EKind::String, bits));                    // not a scalar kind of this function
+	EXPECT_FALSE(read("int", EKind::String, bits));   // not a scalar kind of this function
 
 	EXPECT_EQ(InferScalarKind(tree.Find("int")), EScalarSense::Integer);
 	EXPECT_EQ(InferScalarKind(tree.Find("big")), EScalarSense::Integer);
@@ -910,8 +933,9 @@ TEST(TreeWalkersTest, AnEnumReadsByNameQuotedOrNotAndAStringTakesAnyScalar)
 	ASSERT_TRUE(types.Types.IsRegistered());
 	SLoadout loadout;
 	SWalkReport report;
-	ASSERT_TRUE(ReadTyped(types.Loadout, Parse("DamageType: \"Fire\"\nDisplayName: 2024\nModes: []\n").GetRoot(), &loadout, {},
-		&report)) << Messages(report).CStr();
+	ASSERT_TRUE(ReadTyped(
+		types.Loadout, Parse("DamageType: \"Fire\"\nDisplayName: 2024\nModes: []\n").GetRoot(), &loadout, {}, &report))
+		<< Messages(report).CStr();
 	EXPECT_EQ(loadout.DamageType, EDamage::Fire);
 	EXPECT_EQ(loadout.DisplayName, "2024");
 	EXPECT_EQ(loadout.Modes, EModes::None);
@@ -927,7 +951,8 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	{
 		SKit kit;
 		SWalkReport report;
-		EXPECT_TRUE(ReadEffective(types.Kit, std::span<const HDataNode>(Layers.begin(), Layers.size()), &kit, {}, &report))
+		EXPECT_TRUE(
+			ReadEffective(types.Kit, std::span<const HDataNode>(Layers.begin(), Layers.size()), &kit, {}, &report))
 			<< Messages(report).CStr();
 		return kit;
 	};
@@ -951,7 +976,8 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	// C++ default holds a reference).
 	const FString kitDefaults = KitDefaults();
 	const CDataTree defaultsLayer = Parse(kitDefaults.View());
-	const FString iconsText = FString::Format("Icons: {{ Ice: {{ $asset: {}, path: /Project/Data/Target.frt }} }}\n", TargetGuid);
+	const FString iconsText =
+		FString::Format("Icons: {{ Ice: {{ $asset: {}, path: /Project/Data/Target.frt }} }}\n", TargetGuid);
 	const CDataTree icons = Parse(iconsText.View());
 	kit = effective({ defaultsLayer.GetRoot(), icons.GetRoot() });
 	ASSERT_EQ(kit.Icons.size(), 2u);
@@ -995,7 +1021,9 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	const HDataNode emptyLayers[] = { defaultsLayer.GetRoot(), empty.GetRoot() };
 	ASSERT_TRUE(WriteCookedFromTree(types.Kit, emptyLayers, sink, bytes, cooked::EVariant::Dev));
 	ASSERT_GE(sink.Calls.size(), 2u);
-	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::Hard | assets::EDepFlags::EditorOnly));
+	EXPECT_EQ(
+		sink.Calls[sink.Calls.size() - 2u],
+		std::make_pair(TargetId(), assets::EDepFlags::Hard | assets::EDepFlags::EditorOnly));
 	EXPECT_EQ(sink.Calls.back(), std::make_pair(IconId(), assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle));
 }
 
@@ -1009,8 +1037,10 @@ TEST(TreeWalkersTest, AKeyedArrayTakenFromAnElementsDefaultIsCookedInKeyOrder)
 	const test::CScopedTestTypes packTypes { test::TypeDescOf<walkdefault::SPack>() };
 	ASSERT_TRUE(packTypes.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const TypeId pack = test::CScopedTestTypes::Find<walkdefault::SPack>();
-	for (const FStringView text : { FStringView("Entries: [ {} ]\n"), FStringView("Holders: [ {} ]\n"),
-		FStringView("Entries: [ {}, {} ]\nHolders: [ { Entry: {} }, {} ]\n") })
+	for (const FStringView text : {
+		FStringView("Entries: [ {} ]\n"), FStringView("Holders: [ {} ]\n"),
+		FStringView("Entries: [ {}, {} ]\nHolders: [ { Entry: {} }, {} ]\n")
+	})
 	{
 		SCOPED_TRACE(::testing::Message() << "document: " << FString(text).CStr());
 		const CDataTree document = Parse(text);
@@ -1022,16 +1052,19 @@ TEST(TreeWalkersTest, AKeyedArrayTakenFromAnElementsDefaultIsCookedInKeyOrder)
 		{
 			SRecordingSink sink;
 			std::vector<uint8> bytes;
-			EXPECT_TRUE(WriteCookedFromTree(pack, layers, sink, bytes, variant, {}, &report)) << Messages(report).CStr();
+			EXPECT_TRUE(WriteCookedFromTree(pack, layers, sink, bytes, variant, {}, &report))
+				<< Messages(report).CStr();
 			SRecordingSink typedSink;
 			std::vector<uint8> typedBytes;
-			ASSERT_TRUE(cooked::WriteValue(CTypeRegistry::Get(), pack, &effective, variant,
+			ASSERT_TRUE(cooked::WriteValue(
+				CTypeRegistry::Get(), pack, &effective, variant,
 				cooked::SReferenceSink { &typedSink, &ForwardToRecorder }, typedBytes));
 			EXPECT_EQ(bytes, typedBytes);
 			EXPECT_TRUE(sink.Calls.empty() && typedSink.Calls.empty());
 			walkdefault::SPack cooked;
 			ASSERT_EQ(ReadCooked(pack, bytes, &cooked, {}, variant), bytes.size());
-			const TArray<walkdefault::SShot>& shots = !cooked.Entries.IsEmpty() ? cooked.Entries[0].Shots : cooked.Holders[0].Entry.Shots;
+			const TArray<walkdefault::SShot>& shots =
+				!cooked.Entries.IsEmpty() ? cooked.Entries[0].Shots : cooked.Holders[0].Entry.Shots;
 			ASSERT_EQ(shots.Count(), 2u);
 			EXPECT_EQ(shots[0].Name, "Auto") << "the key order";
 			EXPECT_EQ(shots[0].Rounds, 3);

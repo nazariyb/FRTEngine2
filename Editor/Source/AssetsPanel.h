@@ -60,6 +60,7 @@ private:
 		FString Problems;
 	};
 
+
 	void Refresh (assets::CAssetRegistry& Registry);
 
 	FString Query;
@@ -67,9 +68,9 @@ private:
 	uint64 RanAt = NeverRan;
 	uint32 Matched = 0u;
 	std::vector<SRow> Rows;
-	FString Error;                 // "column <n>: <message>", empty when the query ran
-	uint32 ErrorColumn = 0u;       // 1-based byte column of the error in Query, 0 when none
-	std::vector<FString> Notes;    // terms that match nothing until their milestone
+	FString Error;                // "column <n>: <message>", empty when the query ran
+	uint32 ErrorColumn = 0u;      // 1-based byte column of the error in Query, 0 when none
+	std::vector<FString> Notes;   // terms that match nothing until their milestone
 	double QueryMilliseconds = 0.0;
 };
 }

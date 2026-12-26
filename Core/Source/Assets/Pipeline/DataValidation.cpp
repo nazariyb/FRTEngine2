@@ -40,18 +40,27 @@ FString JoinPath (FStringView Prefix, FStringView Name)
 }
 
 // What a validator said, as a diagnostic about the file.
-void Report (const SAnalyzeInput& In, const reflect::SValidateContext& Context, FStringView DefaultPath, std::vector<SDiagnostic>& Out)
+void Report (
+	const SAnalyzeInput& In,
+	const reflect::SValidateContext& Context,
+	FStringView DefaultPath,
+	std::vector<SDiagnostic>& Out)
 {
-	SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Context.Severity,
-		Context.Message.IsEmpty() ? FString("validation failed") : Context.Message, Context.Code != 0u ? Context.Code : Data007);
+	SDiagnostic diagnostic = importers::MakeFileDiagnostic(
+		In, Context.Severity, Context.Message.IsEmpty() ? FString("validation failed") : Context.Message,
+		Context.Code != 0u ? Context.Code : Data007);
 	diagnostic.FieldPath = Context.FieldPath.IsEmpty() ? FString(DefaultPath) : Context.FieldPath;
 	Out.push_back(std::move(diagnostic));
 }
 
+
 class CValidatorWalk
 {
 public:
-	CValidatorWalk (const reflect::SValidateLookup* InLookup, const SAnalyzeInput& InInput, std::vector<SDiagnostic>& InOut)
+	CValidatorWalk (
+		const reflect::SValidateLookup* InLookup,
+		const SAnalyzeInput& InInput,
+		std::vector<SDiagnostic>& InOut)
 		: Lookup(InLookup)
 		, In(InInput)
 		, Out(InOut)
@@ -126,30 +135,37 @@ private:
 		}
 		switch (info->Kind)
 		{
-		case EKind::Struct:
-			Struct(Type, Object, Path, Depth);
-			break;
-		case EKind::Array: case EKind::Optional: case EKind::StringMap:
-		{
-			const reflect::SContainerOps* ops = info->Desc->Container;
-			const STypeInfo* element = GetBound(info->Element);
-			if (ops == nullptr || ops->ForEach == nullptr || element == nullptr || element->Kind != EKind::Struct && !reflect::detail::IsContainerKind(element->Kind))
+			case EKind::Struct: Struct(Type, Object, Path, Depth); break;
+			case EKind::Array:
+			case EKind::Optional:
+			case EKind::StringMap:
 			{
+				const reflect::SContainerOps* ops = info->Desc->Container;
+				const STypeInfo* element = GetBound(info->Element);
+				if (ops == nullptr || ops->ForEach == nullptr || element == nullptr
+					|| element->Kind != EKind::Struct && !reflect::detail::IsContainerKind(element->Kind))
+				{
+					break;
+				}
+				struct SVisit
+				{
+					CValidatorWalk* Walk;
+					TypeId Element;
+					FStringView Path;
+					uint32 Depth;
+					uint32 Index;
+				};
+				SVisit visit { this, info->Element, Path, Depth, 0u };
+				ops->ForEach(Object, &visit, [] (void* User, FStringView Key, const void* Element)
+				{
+					SVisit& v = *static_cast<SVisit*>(User);
+					const FString path = JoinPath(v.Path, Key.IsEmpty() ? FString::FromNumber(v.Index).View() : Key);
+					++v.Index;
+					v.Walk->Value(v.Element, Element, path.View(), v.Depth + 1u);
+				});
 				break;
 			}
-			struct SVisit { CValidatorWalk* Walk; TypeId Element; FStringView Path; uint32 Depth; uint32 Index; };
-			SVisit visit { this, info->Element, Path, Depth, 0u };
-			ops->ForEach(Object, &visit, [] (void* User, FStringView Key, const void* Element)
-			{
-				SVisit& v = *static_cast<SVisit*>(User);
-				const FString path = JoinPath(v.Path, Key.IsEmpty() ? FString::FromNumber(v.Index).View() : Key);
-				++v.Index;
-				v.Walk->Value(v.Element, Element, path.View(), v.Depth + 1u);
-			});
-			break;
-		}
-		default:
-			break;
+			default: break;
 		}
 	}
 
@@ -157,6 +173,7 @@ private:
 	const SAnalyzeInput& In;
 	std::vector<SDiagnostic>& Out;
 };
+
 
 bool HasValidators (TypeId Type) noexcept
 {
@@ -200,7 +217,9 @@ SAssetId FindWholeId (const SRegistryTables& Tables, SAssetId64 Asset, uint64 Ro
 	if (const uint32 value = FindRecordValueById64(Tables, Asset.Value); value != InvalidRow)
 	{
 		const uint32 entry = value & ~SubEntryBit;
-		return value == entry ? SAssetId { Tables.Assets.Guid[value], 0u } : SAssetId { Tables.Assets.Guid[Tables.SubEntries.Owner[entry]], Tables.SubEntries.SubId[entry] };
+		return value == entry
+			? SAssetId { Tables.Assets.Guid[value], 0u }
+			: SAssetId { Tables.Assets.Guid[Tables.SubEntries.Owner[entry]], Tables.SubEntries.SubId[entry] };
 	}
 	for (uint32 i = 0u; i < Tables.AliasEntries.Size(); ++i)
 	{
@@ -252,7 +271,9 @@ std::optional<SRecordId> FindNamed (const CRegistryView& View, SAssetId64 Asset,
 		const uint32 row = FindTableRowRedirected(tables, value, Key, bRedirected);
 		value = row != InvalidRow ? SubEntryBit | row : InvalidRow;
 	}
-	return value != InvalidRow ? std::optional<SRecordId>(SRecordId { value, static_cast<uint32>(View.GetRevision()) }) : std::nullopt;
+	return value != InvalidRow
+		? std::optional<SRecordId>(SRecordId { value, static_cast<uint32>(View.GetRevision()) })
+		: std::nullopt;
 }
 
 // The primary directory (CRegistryView::FindPrimary, the per-commit Alias:Name index).
@@ -372,7 +393,8 @@ CTemporaryInstance::CTemporaryInstance (TypeId InType) noexcept
 	: Type(InType)
 {
 	const STypeInfo* info = GetBound(Type);
-	if (info == nullptr || info->Kind != EKind::Struct || info->Desc->Construct == nullptr || info->Desc->Destruct == nullptr)
+	if (info == nullptr || info->Kind != EKind::Struct || info->Desc->Construct == nullptr
+		|| info->Desc->Destruct == nullptr)
 	{
 		return;
 	}
@@ -432,7 +454,12 @@ void ComputeTags (TypeId Type, const void* Object, std::vector<STagDecl>& Out)
 	}
 }
 
-void RunValidators (TypeId Type, const void* Object, const reflect::SValidateLookup* Lookup, FStringView FieldPrefix, const SAnalyzeInput& In,
+void RunValidators (
+	TypeId Type,
+	const void* Object,
+	const reflect::SValidateLookup* Lookup,
+	FStringView FieldPrefix,
+	const SAnalyzeInput& In,
 	std::vector<SDiagnostic>& Out)
 {
 	if (Object != nullptr)

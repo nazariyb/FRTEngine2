@@ -13,13 +13,14 @@ struct SKeyAlias
 	KeyCode Key;
 };
 
+
 // Short spellings people write. The first alias of a key is also its display name.
-constexpr SKeyAlias KeyAliases[] =
-{
+constexpr SKeyAlias KeyAliases[] = {
 	{ "0", KeyCode::Digit0 }, { "1", KeyCode::Digit1 }, { "2", KeyCode::Digit2 }, { "3", KeyCode::Digit3 },
 	{ "4", KeyCode::Digit4 }, { "5", KeyCode::Digit5 }, { "6", KeyCode::Digit6 }, { "7", KeyCode::Digit7 },
 	{ "8", KeyCode::Digit8 }, { "9", KeyCode::Digit9 },
-	{ "Up", KeyCode::ArrowUp }, { "Down", KeyCode::ArrowDown }, { "Left", KeyCode::ArrowLeft }, { "Right", KeyCode::ArrowRight },
+	{ "Up", KeyCode::ArrowUp }, { "Down", KeyCode::ArrowDown },
+	{ "Left", KeyCode::ArrowLeft }, { "Right", KeyCode::ArrowRight },
 	{ "Esc", KeyCode::Escape },
 	{ "Del", KeyCode::Delete },
 	{ "Ins", KeyCode::Insert },
@@ -31,8 +32,7 @@ constexpr SKeyAlias KeyAliases[] =
 };
 
 // Aliases that read better than the KeyCode name when shown in a menu.
-constexpr KeyCode DisplayAliased[] =
-{
+constexpr KeyCode DisplayAliased[] = {
 	KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4,
 	KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9,
 	KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight,
@@ -64,10 +64,10 @@ bool ParseModifier (FStringView Text, EInputModifier& OutModifier)
 	return true;
 }
 
-constexpr uint8 ChordModifierMask =
-	static_cast<uint8>(EInputModifier::Shift) | static_cast<uint8>(EInputModifier::Ctrl) |
-	static_cast<uint8>(EInputModifier::Alt) | static_cast<uint8>(EInputModifier::Super);
+constexpr uint8 ChordModifierMask = static_cast<uint8>(EInputModifier::Shift) | static_cast<uint8>(EInputModifier::Ctrl)
+	| static_cast<uint8>(EInputModifier::Alt) | static_cast<uint8>(EInputModifier::Super);
 }
+
 
 bool ParseKeyName (FStringView Text, KeyCode& OutKey)
 {

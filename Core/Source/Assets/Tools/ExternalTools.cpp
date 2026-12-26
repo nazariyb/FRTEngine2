@@ -46,12 +46,13 @@ struct CExternalTools::SImpl
 		SToolStatus Status;
 	};
 
+
 	mutable std::mutex Mutex;
 	SToolSettings Settings;
-	std::vector<SToolState> Tools;              // the code list's, in its order, then the seam's tool when it is not one of them
+	std::vector<SToolState> Tools;   // the code list's, in its order, then the seam's tool when it is not one of them
 	std::atomic<uint64> Generation { 0u };
-	uint64 Locates = 0u;                        // locate passes (the other counters are the bridges')
-	std::unique_ptr<CBlenderTool> Blender;      // the code list's Blender; never replaced, so its address is stable
+	uint64 Locates = 0u;                     // locate passes (the other counters are the bridges')
+	std::unique_ptr<CBlenderTool> Blender;   // the code list's Blender; never replaced, so its address is stable
 #if FRT_WITH_DEV_TOOLS
 	IExternalTool* TestTool = nullptr;
 	std::optional<SToolLocatorRoots> LocatorRoots;
@@ -126,7 +127,8 @@ struct CExternalTools::SImpl
 
 	[[nodiscard]] SToolState* FindState (FStringView Name) noexcept
 	{
-		const auto state = std::find_if(Tools.begin(), Tools.end(), [Name] (const SToolState& Tool) { return SameName(Tool.Info.Name, Name); });
+		const auto state = std::find_if(
+			Tools.begin(), Tools.end(), [Name] (const SToolState& Tool) { return SameName(Tool.Info.Name, Name); });
 		return state != Tools.end() ? &*state : nullptr;
 	}
 
@@ -160,10 +162,13 @@ struct CExternalTools::SImpl
 	// reason, executable, identity or script hash bumps the generation.
 	void Publish (SToolState& State, SToolStatus Status)
 	{
-		const bool bChanged = State.bLocated && (Status.bAvailable != State.Status.bAvailable || Status.Reason != State.Status.Reason
-			|| Status.Exe != State.Status.Exe || Status.Identity != State.Status.Identity || Status.ScriptHash != State.Status.ScriptHash);
+		const bool bChanged = State.bLocated
+			&& (Status.bAvailable != State.Status.bAvailable || Status.Reason != State.Status.Reason
+				|| Status.Exe != State.Status.Exe || Status.Identity != State.Status.Identity
+				|| Status.ScriptHash != State.Status.ScriptHash);
 		Status.Generation = bChanged ? Generation.fetch_add(1u, std::memory_order_acq_rel) + 1u
-			: State.bLocated ? State.Status.Generation : Generation.load(std::memory_order_acquire);
+			: State.bLocated ? State.Status.Generation
+			: Generation.load(std::memory_order_acquire);
 		State.Status = std::move(Status);
 		State.bLocated = true;
 	}
@@ -183,7 +188,11 @@ struct CExternalTools::SImpl
 	// Whether Identity, which a process of Tool reported, may become the status's (Mutex held): the seam's always (S0's
 	// seam); the code list's tool's only when it names the executable the status located - a request of an executable a
 	// Reconfigure replaced while it ran says nothing of the new one (decision 38).
-	[[nodiscard]] bool IsCurrentIdentity (FStringView Name, const IExternalTool* Tool, const SToolState& State, const SToolIdentity& Identity) const
+	[[nodiscard]] bool IsCurrentIdentity (
+		FStringView Name,
+		const IExternalTool* Tool,
+		const SToolState& State,
+		const SToolIdentity& Identity) const
 	{
 		return FindTestTool(Name) == Tool || Identity.Exe == State.Status.Exe;
 	}
@@ -223,18 +232,14 @@ struct CExternalTools::SImpl
 	}
 
 	// The seam's own state goes when it is not one of the code list's (Mutex held).
-	void RemoveTestToolState ()
-	{
-		Tools.resize(std::size(ToolInfos));
-	}
+	void RemoveTestToolState () { Tools.resize(std::size(ToolInfos)); }
 #endif
 };
 
 
 CExternalTools::CExternalTools ()
 	: Impl(std::make_unique<SImpl>())
-{
-}
+{}
 
 // Never joins or waits (see the class comment): a bridge that was not shut down leaves its processes to their jobs.
 CExternalTools::~CExternalTools () = default;
@@ -433,7 +438,8 @@ SExternalToolCounters CExternalTools::GetCounters () const
 void CExternalTools::SetToolForTest (IExternalTool* Tool)
 {
 	const std::lock_guard lock(Impl->Mutex);
-	if (Impl->TestTool != nullptr && Tool != nullptr && SImpl::SameName(Impl->TestTool->GetInfo().Name, Tool->GetInfo().Name))
+	if (Impl->TestTool != nullptr && Tool != nullptr
+		&& SImpl::SameName(Impl->TestTool->GetInfo().Name, Tool->GetInfo().Name))
 	{
 		Impl->TestTool = Tool;   // the same tool's stand-in: its state stays, located again below
 	}
@@ -490,6 +496,7 @@ FString DescribeToolUnavailable (const SToolStatus& Status)
 	{
 		return FString("the external tool is not available");
 	}
-	return FString::Format("{} not found: set `[Tools] {}=` in `Local/UserSettings.ini`", Status.Info.Name, Status.Info.ExeSetting);
+	return FString::Format(
+		"{} not found: set `[Tools] {}=` in `Local/UserSettings.ini`", Status.Info.Name, Status.Info.ExeSetting);
 }
 }

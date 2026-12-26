@@ -29,7 +29,9 @@ FString ReadRawBytes (const std::filesystem::path& Path)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
 	EXPECT_TRUE(bytes.has_value()) << FString::FromPath(Path).CStr();
-	return bytes ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+	return bytes
+		? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+		: FString();
 }
 
 void ExpectReemitsByteForByte (FStringView Bytes, FStringView What)
@@ -53,22 +55,19 @@ std::vector<FString> MakeSpellings (const SSettingsField& Field)
 {
 	switch (Field.Kind)
 	{
-	case ETagType::Double:
-		return { FString("2.20"), FString("1.0e0"), FString("+0.50"), FString("1."), FString("1e999") };
-	case ETagType::Int64:
-		return { FString("+3"), FString("007"), FString("-0") };
-	case ETagType::Bool:
-		return { FString("true"), FString("false") };
-	case ETagType::Enum:
-		return { Field.EnumValues.empty() ? FString(Field.Default) : FString(Field.EnumValues.back()) };
-	default:
-		return { FString("Some Text"), FString("1.50") };
+		case ETagType::Double:
+			return { FString("2.20"), FString("1.0e0"), FString("+0.50"), FString("1."), FString("1e999") };
+		case ETagType::Int64: return { FString("+3"), FString("007"), FString("-0") };
+		case ETagType::Bool: return { FString("true"), FString("false") };
+		case ETagType::Enum:
+			return { Field.EnumValues.empty() ? FString(Field.Default) : FString(Field.EnumValues.back()) };
+		default: return { FString("Some Text"), FString("1.50") };
 	}
 }
 }
 
 
-TEST (MetaReemitTest, EveryCommittedMetaOfTheEngineAndBothTemplatesReemitsByteForByte)
+TEST(MetaReemitTest, EveryCommittedMetaOfTheEngineAndBothTemplatesReemitsByteForByte)
 {
 	const std::filesystem::path engine = paths::GetEngineDir();
 	const std::filesystem::path roots[] = {
@@ -97,7 +96,7 @@ TEST (MetaReemitTest, EveryCommittedMetaOfTheEngineAndBothTemplatesReemitsByteFo
 	EXPECT_GE(total, 100u);
 }
 
-TEST (MetaReemitTest, SettingsInAnUndeclaredOrderWithNonCanonicalNumbersAreCanonicalAsWritten)
+TEST(MetaReemitTest, SettingsInAnUndeclaredOrderWithNonCanonicalNumbersAreCanonicalAsWritten)
 {
 	// Every settings field of every importer's settings type; the CSV table's four strings with spellings of their own
 	// (the meta emitter never consults a settings type: decision 14).
@@ -120,13 +119,15 @@ TEST (MetaReemitTest, SettingsInAnUndeclaredOrderWithNonCanonicalNumbersAreCanon
 		}
 		tables.emplace_back(FString(importer.Name), std::move(fields));
 	}
-	tables.emplace_back(FString("DataTable.Csv"), std::vector<SNamedField> {
-		// Each in its canonical quoting: `;` and `.` need none, `,` (an indicator) and a tab do.
-		{ FString("Delimiter"), { FString(";"), FString("\",\""), FString("\"\\t\"") } },
-		{ FString("DecimalSeparator"), { FString("\",\""), FString(".") } },
-		{ FString("KeyColumn"), { FString("Id"), FString("\"007\"") } },
-		{ FString("RowType"), { FString("Game.AmmoRow") } },
-	});
+	tables.emplace_back(
+		FString("DataTable.Csv"),
+		std::vector<SNamedField> {
+			// Each in its canonical quoting: `;` and `.` need none, `,` (an indicator) and a tab do.
+			{ FString("Delimiter"), { FString(";"), FString("\",\""), FString("\"\\t\"") } },
+			{ FString("DecimalSeparator"), { FString("\",\""), FString(".") } },
+			{ FString("KeyColumn"), { FString("Id"), FString("\"007\"") } },
+			{ FString("RowType"), { FString("Game.AmmoRow") } },
+		});
 	ASSERT_GE(tables.size(), 3u);   // Texture, Model.Gltf, the CSV table
 
 	uint32 metas = 0u;
@@ -141,10 +142,12 @@ TEST (MetaReemitTest, SettingsInAnUndeclaredOrderWithNonCanonicalNumbersAreCanon
 		for (size_t variant = 0u; variant < spellings; ++variant)
 		{
 			// The fields in reverse of their declared order, each with one of its spellings.
-			FString bytes = FString::Format("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nImporter: {}\nSettings:\n", importer.View());
+			FString bytes = FString::Format(
+				"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nImporter: {}\nSettings:\n", importer.View());
 			for (auto field = fields.rbegin(); field != fields.rend(); ++field)
 			{
-				bytes.AppendFormat("  {}: {}\n", field->Name.View(), field->Spellings[variant % field->Spellings.size()].View());
+				bytes.AppendFormat(
+					"  {}: {}\n", field->Name.View(), field->Spellings[variant % field->Spellings.size()].View());
 			}
 			ExpectReemitsByteForByte(bytes.View(), importer.View());
 			++metas;

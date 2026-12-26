@@ -78,7 +78,7 @@ void ExpectText (FStringView Text, FStringView Expected, const SEmitPolicy& Poli
 
 // ---- Key order ----
 
-TEST (CanonicalEmitterTest, DollarKeysComeFirstInTheirFixedOrderEvenWhenTheFileHasThemElsewhere)
+TEST(CanonicalEmitterTest, DollarKeysComeFirstInTheirFixedOrderEvenWhenTheFileHasThemElsewhere)
 {
 	ExpectText(
 		"Damage: 24\n$note: keep it\n$rowVersion: 2\nName: Rifle\n$rowType: Game.Row\n$version: 3\n$type: Game.Data\n",
@@ -87,14 +87,18 @@ TEST (CanonicalEmitterTest, DollarKeysComeFirstInTheirFixedOrderEvenWhenTheFileH
 	ExpectText(
 		"Rows: {}\n$note: keep\n$rowIdMode: Random\n$rowVersion: 2\n$rowType: Game.Row\n$type: frt.DataTable\n",
 		"$type: frt.DataTable\n$rowType: Game.Row\n$rowVersion: 2\n$rowIdMode: Random\n$note: keep\nRows: {}\n");
-	ExpectText("Damage: 9\n$note: Pellets\n$id: $4c1f9e27a05d3b68\n", "$id: $4c1f9e27a05d3b68\n$note: Pellets\nDamage: 9\n");
+	ExpectText(
+		"Damage: 9\n$note: Pellets\n$id: $4c1f9e27a05d3b68\n", "$id: $4c1f9e27a05d3b68\n$note: Pellets\nDamage: 9\n");
 }
 
-TEST (CanonicalEmitterTest, AnyDollarKeyLeadsItsMapAtAnyDepthAfterTheFixedOnes)
+TEST(CanonicalEmitterTest, AnyDollarKeyLeadsItsMapAtAnyDepthAfterTheFixedOnes)
 {
 	// A world of entities with ids three maps down (the gameplay reservation G5): every map's $-keys come first, the
 	// unnamed ones in the order the tree has them, and a sorted path sorts its other keys after them.
-	const SEmitRule rules[] = { { .Path = "Entities", .bSortKeys = true }, { .Path = "Entities.*.Components", .bSortKeys = true } };
+	const SEmitRule rules[] = {
+		{ .Path = "Entities", .bSortKeys = true },
+		{ .Path = "Entities.*.Components", .bSortKeys = true }
+	};
 	ExpectText(
 		"$type: Game.World\n"
 		"Entities:\n"
@@ -129,7 +133,7 @@ TEST (CanonicalEmitterTest, AnyDollarKeyLeadsItsMapAtAnyDepthAfterTheFixedOnes)
 		{ .Rules = rules });
 }
 
-TEST (CanonicalEmitterTest, ASortedMapKeyedByDollarIdsIsSortedSoParallelAdditionsMerge)
+TEST(CanonicalEmitterTest, ASortedMapKeyedByDollarIdsIsSortedSoParallelAdditionsMerge)
 {
 	// Gameplay reservation G4: a mapping keyed by `$`-ids merges per key and is emitted sorted by key, so two people who
 	// add entities in parallel get the same bytes whatever order the tree holds them in. The fixed lead keys still lead,
@@ -147,21 +151,21 @@ TEST (CanonicalEmitterTest, ASortedMapKeyedByDollarIdsIsSortedSoParallelAddition
 		{ .Rules = rules });
 	ExpectText(
 		"Entities:\n  Zed: 1\n  $b: 2\n  $note: hi\n  Alpha: 3\n  $a: 4\n  $type: T\n",
-		"Entities:\n  $type: T\n  $note: hi\n  $a: 4\n  $b: 2\n  Alpha: 3\n  Zed: 1\n",
-		{ .Rules = rules });
+		"Entities:\n  $type: T\n  $note: hi\n  $a: 4\n  $b: 2\n  Alpha: 3\n  Zed: 1\n", { .Rules = rules });
 	// Without the rule they keep the tree's order.
 	ExpectText("Entities:\n  $b: 1\n  $a: 2\n", "Entities:\n  $b: 1\n  $a: 2\n");
 }
 
-TEST (CanonicalEmitterTest, DeclaredKeysFollowTheDollarKeysAndUnknownKeysKeepTheirOriginalOrder)
+TEST(CanonicalEmitterTest, DeclaredKeysFollowTheDollarKeysAndUnknownKeysKeepTheirOriginalOrder)
 {
 	static constexpr FStringLiteral Order[] = { "Alpha", "Beta", "NotInTheFile", "Gamma" };
 	const SEmitRule rules[] = { { .Path = "", .KeyOrder = Order } };
-	ExpectText("Zed: 1\nGamma: 2\nYak: 3\nBeta: 4\n$type: T\nAlpha: 5\n",
+	ExpectText(
+		"Zed: 1\nGamma: 2\nYak: 3\nBeta: 4\n$type: T\nAlpha: 5\n",
 		"$type: T\nAlpha: 5\nBeta: 4\nGamma: 2\nZed: 1\nYak: 3\n", { .Rules = rules });
 }
 
-TEST (CanonicalEmitterTest, ARuleAppliesOnlyWhereItsPathSays)
+TEST(CanonicalEmitterTest, ARuleAppliesOnlyWhereItsPathSays)
 {
 	static constexpr FStringLiteral Order[] = { "B", "A" };
 	const SEmitRule rules[] = {
@@ -181,14 +185,15 @@ TEST (CanonicalEmitterTest, ARuleAppliesOnlyWhereItsPathSays)
 		{ .Rules = rules });
 }
 
-TEST (CanonicalEmitterTest, AKeyedMapIsSortedByBytesSoParallelAdditionsMerge)
+TEST(CanonicalEmitterTest, AKeyedMapIsSortedByBytesSoParallelAdditionsMerge)
 {
 	const SEmitRule rules[] = { { .Path = "Rows", .bSortKeys = true } };
 	// Ordinal: 'Z' before 'a', and a Cyrillic key after every ASCII one.
-	ExpectText("Rows:\n  b: 1\n  Яр: 2\n  Z: 3\n  a: 4\n", "Rows:\n  Z: 3\n  a: 4\n  b: 1\n  Яр: 2\n", { .Rules = rules });
+	ExpectText(
+		"Rows:\n  b: 1\n  Яр: 2\n  Z: 3\n  a: 4\n", "Rows:\n  Z: 3\n  a: 4\n  b: 1\n  Яр: 2\n", { .Rules = rules });
 }
 
-TEST (CanonicalEmitterTest, ASortedMapStillLeadsWithItsDeclaredKeys)
+TEST(CanonicalEmitterTest, ASortedMapStillLeadsWithItsDeclaredKeys)
 {
 	static constexpr FStringLiteral Order[] = { "z" };
 	const SEmitRule rules[] = { { .Path = "", .KeyOrder = Order, .bSortKeys = true } };
@@ -198,23 +203,24 @@ TEST (CanonicalEmitterTest, ASortedMapStillLeadsWithItsDeclaredKeys)
 
 // ---- Style ----
 
-TEST (CanonicalEmitterTest, BlockStyleIndentsTwoSpacesWithSequenceItemsUnderTheirKey)
+TEST(CanonicalEmitterTest, BlockStyleIndentsTwoSpacesWithSequenceItemsUnderTheirKey)
 {
 	ExpectText("A:\n  B:\n    C: 1\n  L:\n  - x\n  - z\n", "A:\n  B:\n    C: 1\n  L:\n    - x\n    - z\n");
 }
 
-TEST (CanonicalEmitterTest, MapsAndSequencesInASequenceStartOnTheDashLine)
+TEST(CanonicalEmitterTest, MapsAndSequencesInASequenceStartOnTheDashLine)
 {
-	ExpectText("L:\n- a: 1\n  b:\n    c: 2\n- - x\n  - z\n- plain\n",
+	ExpectText(
+		"L:\n- a: 1\n  b:\n    c: 2\n- - x\n  - z\n- plain\n",
 		"L:\n  - a: 1\n    b:\n      c: 2\n  - - x\n    - z\n  - plain\n");
 }
 
-TEST (CanonicalEmitterTest, TheStyleATreeCameInIsIgnored)
+TEST(CanonicalEmitterTest, TheStyleATreeCameInIsIgnored)
 {
 	ExpectText("A: { B: 1, C: [ x, z ] }\n", "A:\n  B: 1\n  C:\n    - x\n    - z\n");
 }
 
-TEST (CanonicalEmitterTest, AReferenceIsFlowWithItsKeysInTheirFixedOrderAnywhereInADocument)
+TEST(CanonicalEmitterTest, AReferenceIsFlowWithItsKeysInTheirFixedOrderAnywhereInADocument)
 {
 	ExpectText(
 		"Ref:\n  path: /Project/A.png\n  $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50\n"
@@ -225,11 +231,13 @@ TEST (CanonicalEmitterTest, AReferenceIsFlowWithItsKeysInTheirFixedOrderAnywhere
 		"List:\n  - { $asset: 1b2c3d4e5f604182a3b4c5d6e7f80912, row: Rifle556, id: abc, path: /Project/C.frt }\n");
 }
 
-TEST (CanonicalEmitterTest, TheRootIsADocumentEvenWhenItHoldsAnAssetKey)
+TEST(CanonicalEmitterTest, TheRootIsADocumentEvenWhenItHoldsAnAssetKey)
 {
 	// $type stays the first line, since routing a .frt reads only that (§3.7), and the block form stays line per key.
 	ExpectText("$type: T\n$asset: x\n", "$type: T\n$asset: x\n");
-	ExpectText("$asset: x\npath: p\n$version: 2\n$type: T\nDamage: 24\n", "$type: T\n$version: 2\n$asset: x\npath: p\nDamage: 24\n");
+	ExpectText(
+		"$asset: x\npath: p\n$version: 2\n$type: T\nDamage: 24\n",
+		"$type: T\n$version: 2\n$asset: x\npath: p\nDamage: 24\n");
 	// Only $asset's own value holds an id there: the root's other keys are not a reference's.
 	ExpectText("$asset: 1.50\nOther: 1.50\nid: 1.50\n", "$asset: \"1.50\"\nOther: 1.50\nid: 1.50\n");
 	// One level down it is a reference again, in a sequence item as under a key.
@@ -237,10 +245,13 @@ TEST (CanonicalEmitterTest, TheRootIsADocumentEvenWhenItHoldsAnAssetKey)
 	ExpectText("$asset: x\nRef:\n  path: p\n  $asset: z\n", "$asset: x\nRef: { $asset: z, path: p }\n");
 }
 
-TEST (CanonicalEmitterTest, OnlyAReferencesOwnKeysAreTextItsOtherValuesKeepTheirTypes)
+TEST(CanonicalEmitterTest, OnlyAReferencesOwnKeysAreTextItsOtherValuesKeepTheirTypes)
 {
-	const FString out = EmitText("A: { count: 3, scale: 1.50, flag: true, row: 007, $asset: x, more: { v: 2.50 }, id: { v: 1.50 } }\n");
-	EXPECT_EQ(out.View(), "A: { $asset: x, row: \"007\", id: { v: \"1.50\" }, count: 3, scale: 1.50, flag: true, more: { v: 2.50 } }\n");
+	const FString out =
+		EmitText("A: { count: 3, scale: 1.50, flag: true, row: 007, $asset: x, more: { v: 2.50 }, id: { v: 1.50 } }\n");
+	EXPECT_EQ(
+		out.View(),
+		"A: { $asset: x, row: \"007\", id: { v: \"1.50\" }, count: 3, scale: 1.50, flag: true, more: { v: 2.50 } }\n");
 
 	const CDataTree read = Parse(out.View());
 	EXPECT_EQ(read.Find("A.count").AsInt64().value_or(0), 3);
@@ -251,16 +262,19 @@ TEST (CanonicalEmitterTest, OnlyAReferencesOwnKeysAreTextItsOtherValuesKeepTheir
 	EXPECT_TRUE(IsSameContent(Parse(Emit(canonical).View()), canonical));
 }
 
-TEST (CanonicalEmitterTest, ARuleCanTakeAwayTheLeadKeysSoAFormatWithItsOwnOrderKeepsIt)
+TEST(CanonicalEmitterTest, ARuleCanTakeAwayTheLeadKeysSoAFormatWithItsOwnOrderKeepsIt)
 {
 	static constexpr FStringLiteral Order[] = { "Alpha", "Beta" };
 	const SEmitRule rules[] = { { .Path = "", .KeyOrder = Order, .bKeyOrderOnly = true } };
-	ExpectText("$note: x\nZed: 1\nBeta: 2\n$type: T\nAlpha: 3\n", "Alpha: 3\nBeta: 2\n$note: x\nZed: 1\n$type: T\n", { .Rules = rules });
+	ExpectText(
+		"$note: x\nZed: 1\nBeta: 2\n$type: T\nAlpha: 3\n", "Alpha: 3\nBeta: 2\n$note: x\nZed: 1\n$type: T\n",
+		{ .Rules = rules });
 	// Text keys are still text: the rule moves them and no more. And it ends where its path does.
-	ExpectText("Sub:\n  B: 1\n  $type: T\n$note: 1.50\n", "Sub:\n  $type: T\n  B: 1\n$note: \"1.50\"\n", { .Rules = rules });
+	ExpectText(
+		"Sub:\n  B: 1\n  $type: T\n$note: 1.50\n", "Sub:\n  $type: T\n  B: 1\n$note: \"1.50\"\n", { .Rules = rules });
 }
 
-TEST (CanonicalEmitterTest, ARuleCanMakeARecordFlowAndEverythingBelowItFollows)
+TEST(CanonicalEmitterTest, ARuleCanMakeARecordFlowAndEverythingBelowItFollows)
 {
 	const SEmitRule rules[] = {
 		{ .Path = "Color", .bFlow = true },
@@ -277,12 +291,12 @@ TEST (CanonicalEmitterTest, ARuleCanMakeARecordFlowAndEverythingBelowItFollows)
 		{ .Rules = rules });
 }
 
-TEST (CanonicalEmitterTest, EmptyCollectionsHaveOnlyAFlowForm)
+TEST(CanonicalEmitterTest, EmptyCollectionsHaveOnlyAFlowForm)
 {
 	ExpectText("A: {}\nB: []\nC:\n  - {}\n  - []\n", "A: {}\nB: []\nC:\n  - {}\n  - []\n");
 }
 
-TEST (CanonicalEmitterTest, ARootOfAnyKindIsWritten)
+TEST(CanonicalEmitterTest, ARootOfAnyKindIsWritten)
 {
 	ExpectText("[ a, b ]\n", "- a\n- b\n");
 	ExpectText("just text\n", "just text\n");
@@ -290,18 +304,18 @@ TEST (CanonicalEmitterTest, ARootOfAnyKindIsWritten)
 	ExpectText("{ $asset: 1b2c3d4e5f604182a3b4c5d6e7f80912 }\n", "$asset: 1b2c3d4e5f604182a3b4c5d6e7f80912\n");
 }
 
-TEST (CanonicalEmitterTest, AnEmptyTreeIsNoBytesAtAll)
+TEST(CanonicalEmitterTest, AnEmptyTreeIsNoBytesAtAll)
 {
 	EXPECT_TRUE(Emit(CDataTree()).IsEmpty());
 }
 
-TEST (CanonicalEmitterTest, TheOutputIsLfWithAFinalNewlineAndNoBomWhateverTheInputHad)
+TEST(CanonicalEmitterTest, TheOutputIsLfWithAFinalNewlineAndNoBomWhateverTheInputHad)
 {
 	const FString out = EmitText("\xEF\xBB\xBF" "A: 1\r\nB:\r\n  - x\r\n");
 	EXPECT_EQ(out.View(), "A: 1\nB:\n  - x\n");
 }
 
-TEST (CanonicalEmitterTest, CommentsAreNeverWritten)
+TEST(CanonicalEmitterTest, CommentsAreNeverWritten)
 {
 	ExpectText("# a file comment\nA: 1 # a line comment\n# another\nB: 2\n", "A: 1\nB: 2\n");
 }
@@ -309,13 +323,14 @@ TEST (CanonicalEmitterTest, CommentsAreNeverWritten)
 
 // ---- Numbers, booleans, null ----
 
-TEST (CanonicalEmitterTest, APlainNumberKeepsItsTextSinceTheEmitterNeverRetextsAScalar)
+TEST(CanonicalEmitterTest, APlainNumberKeepsItsTextSinceTheEmitterNeverRetextsAScalar)
 {
 	// M5 decision 14: without a descriptor nothing says which spelling is meant, so every plain number is written as it was
 	// read, and only EmitDocument, which knows the field's type, gives a value its one spelling (AppendCanonicalNumber).
 	static constexpr FStringLiteral Spellings[] = {
-		"0.1", "1.50", "1.0", "+5", "-12", "100000", "1e5", "10000.0", "2.5e-3", ".5", "1.", "1e21", "1E-7", "0.30000000000000004",
-		"0.1000000000000000055", ".inf", "+.inf", "-.inf", ".nan", "-9223372036854775808", "2.20", "1.0e0", "true", "false",
+		"0.1", "1.50", "1.0", "+5", "-12", "100000", "1e5", "10000.0", "2.5e-3", ".5", "1.", "1e21", "1E-7",
+		"0.30000000000000004", "0.1000000000000000055", ".inf", "+.inf", "-.inf", ".nan", "-9223372036854775808",
+		"2.20", "1.0e0", "true", "false",
 		// Past what a double or an int64 holds: still a number's spelling, so the typed read reports the range.
 		"1e400", "1e999", "-1E+999", "99999999999999999999999",
 	};
@@ -325,7 +340,7 @@ TEST (CanonicalEmitterTest, APlainNumberKeepsItsTextSinceTheEmitterNeverRetextsA
 	}
 }
 
-TEST (CanonicalEmitterTest, ATypedValuesOneSpellingComesFromAppendCanonicalNumber)
+TEST(CanonicalEmitterTest, ATypedValuesOneSpellingComesFromAppendCanonicalNumber)
 {
 	// to_chars takes the shorter of fixed and exponent form, fixed on a tie: 1e5 as a double is "1e+05", 10000.0 "10000".
 	struct SCase
@@ -334,8 +349,17 @@ TEST (CanonicalEmitterTest, ATypedValuesOneSpellingComesFromAppendCanonicalNumbe
 		FStringLiteral Expected;
 	};
 	static constexpr SCase Cases[] = {
-		{ 0.1, "0.1" }, { 1.5, "1.5" }, { 1.0, "1" }, { 1e5, "1e+05" }, { 10000.0, "10000" }, { 2.5e-3, "0.0025" }, { 1e21, "1e+21" },
-		{ 1e-7, "1e-07" }, { 0.30000000000000004, "0.30000000000000004" }, { -0.0, "-0" }, { 2.2, "2.2" },
+		{ 0.1, "0.1" },
+		{ 1.5, "1.5" },
+		{ 1.0, "1" },
+		{ 1e5, "1e+05" },
+		{ 10000.0, "10000" },
+		{ 2.5e-3, "0.0025" },
+		{ 1e21, "1e+21" },
+		{ 1e-7, "1e-07" },
+		{ 0.30000000000000004, "0.30000000000000004" },
+		{ -0.0, "-0" },
+		{ 2.2, "2.2" },
 	};
 	for (const SCase& testCase : Cases)
 	{
@@ -358,26 +382,27 @@ TEST (CanonicalEmitterTest, ATypedValuesOneSpellingComesFromAppendCanonicalNumbe
 	EXPECT_EQ(text.View(), "-9223372036854775808 18446744073709551615 -7 4000000000 200");
 }
 
-TEST (CanonicalEmitterTest, NegativeZeroKeepsItsTextLikeAnyNumber)
+TEST(CanonicalEmitterTest, NegativeZeroKeepsItsTextLikeAnyNumber)
 {
 	EXPECT_EQ(EmitScalar("-0.0", EScalarStyle::Plain).View(), "-0.0");
 	EXPECT_EQ(EmitScalar("-0", EScalarStyle::Plain).View(), "-0");
 	EXPECT_EQ(EmitScalar("+0", EScalarStyle::Plain).View(), "+0");
 }
 
-TEST (CanonicalEmitterTest, ANonCanonicalNumberSurvivesAReemitByteForByte)
+TEST(CanonicalEmitterTest, ANonCanonicalNumberSurvivesAReemitByteForByte)
 {
 	// What a meta's Settings and a document's unknown keys rely on: no META005 for `Gamma: 2.20`, no churn on a re-save.
-	static constexpr FStringLiteral Text = "Settings:\n  Gamma: 2.20\n  Scale: 1.0e0\n  Count: +3\n  Prefix: 007\nFlag: true\n";
+	static constexpr FStringLiteral Text =
+		"Settings:\n  Gamma: 2.20\n  Scale: 1.0e0\n  Count: +3\n  Prefix: 007\nFlag: true\n";
 	EXPECT_EQ(EmitText(Text).View(), FStringView(Text));
 }
 
-TEST (CanonicalEmitterTest, AnIntegerPastInt64IsKeptVerbatimSinceNoNumberTypeHereHoldsItsDigits)
+TEST(CanonicalEmitterTest, AnIntegerPastInt64IsKeptVerbatimSinceNoNumberTypeHereHoldsItsDigits)
 {
 	EXPECT_EQ(EmitScalar("18446744073709551615", EScalarStyle::Plain).View(), "18446744073709551615");
 }
 
-TEST (CanonicalEmitterTest, AnIntegerWithLeadingZerosIsKeptVerbatimSinceNothingSaysItIsANumberAndTheyWouldGo)
+TEST(CanonicalEmitterTest, AnIntegerWithLeadingZerosIsKeptVerbatimSinceNothingSaysItIsANumberAndTheyWouldGo)
 {
 	static constexpr FStringLiteral Spellings[] = { "007", "-007", "+007", "00", "-00", "0123456789" };
 	for (const FStringLiteral text : Spellings)
@@ -396,13 +421,14 @@ TEST (CanonicalEmitterTest, AnIntegerWithLeadingZerosIsKeptVerbatimSinceNothingS
 	EXPECT_EQ(EmitScalar("70", EScalarStyle::Plain).View(), "70");
 }
 
-TEST (CanonicalEmitterTest, EveryDoubleSurvivesItsShortestFormBitForBit)
+TEST(CanonicalEmitterTest, EveryDoubleSurvivesItsShortestFormBitForBit)
 {
 	std::mt19937_64 random(0x46525432u);
 	for (uint32 i = 0u; i < 2000u; ++i)
 	{
 		const double value = std::bit_cast<double>(random());
-		if (value != value || value == std::numeric_limits<double>::infinity() || value == -std::numeric_limits<double>::infinity())
+		if (value != value || value == std::numeric_limits<double>::infinity()
+			|| value == -std::numeric_limits<double>::infinity())
 		{
 			continue;
 		}
@@ -414,11 +440,12 @@ TEST (CanonicalEmitterTest, EveryDoubleSurvivesItsShortestFormBitForBit)
 		EXPECT_EQ(std::bit_cast<uint64>(*read), std::bit_cast<uint64>(value)) << text.CStr();
 		// Emitting that text again does not move it.
 		const CDataTree reread = Parse(Emit(tree).View());
-		EXPECT_EQ(std::bit_cast<uint64>(*reread.GetRoot().FindChild("Value").AsDouble()), std::bit_cast<uint64>(value)) << text.CStr();
+		EXPECT_EQ(std::bit_cast<uint64>(*reread.GetRoot().FindChild("Value").AsDouble()), std::bit_cast<uint64>(value))
+			<< text.CStr();
 	}
 }
 
-TEST (CanonicalEmitterTest, AFloatPrintsAtItsOwnPrecisionNotADoublesNoise)
+TEST(CanonicalEmitterTest, AFloatPrintsAtItsOwnPrecisionNotADoublesNoise)
 {
 	FString text;
 	AppendCanonicalNumber(text, 0.1f);
@@ -431,17 +458,18 @@ TEST (CanonicalEmitterTest, AFloatPrintsAtItsOwnPrecisionNotADoublesNoise)
 	EXPECT_EQ(text.View(), ".inf");
 }
 
-TEST (CanonicalEmitterTest, BooleansAreTrueAndFalseAndEverySpellingOfNullIsNull)
+TEST(CanonicalEmitterTest, BooleansAreTrueAndFalseAndEverySpellingOfNullIsNull)
 {
 	ExpectText("A: true\nB: false\nC: ~\nD:\nE: null\n", "A: true\nB: false\nC: null\nD: null\nE: null\n");
 	EXPECT_EQ(Emit(MakeScalarTree("", EScalarStyle::Plain)).View(), "Value: null\n");
 	EXPECT_EQ(Emit(MakeScalarTree("~", EScalarStyle::Plain)).View(), "Value: null\n");
 }
 
-TEST (CanonicalEmitterTest, TheScalarsOfAReferenceAndTextKeysAreNeverNumbers)
+TEST(CanonicalEmitterTest, TheScalarsOfAReferenceAndTextKeysAreNeverNumbers)
 {
 	// An all-digit id must keep its digits. Shortening it as a number would change identity.
-	ExpectText("A: { $asset: 12345678901234567890123456789012, row: 007 }\n",
+	ExpectText(
+		"A: { $asset: 12345678901234567890123456789012, row: 007 }\n",
 		"A: { $asset: \"12345678901234567890123456789012\", row: \"007\" }\n");
 	ExpectText("$type: 1.50\n$note: 1.50\nOther: 1.50\n", "$type: \"1.50\"\n$note: \"1.50\"\nOther: 1.50\n");
 	// A row's pin and the table's id mode are text too.
@@ -452,11 +480,11 @@ TEST (CanonicalEmitterTest, TheScalarsOfAReferenceAndTextKeysAreNeverNumbers)
 
 // ---- Strings ----
 
-TEST (CanonicalEmitterTest, TextThatYamlWouldRetypeIsQuotedWhateverTheStyleItCameIn)
+TEST(CanonicalEmitterTest, TextThatYamlWouldRetypeIsQuotedWhateverTheStyleItCameIn)
 {
 	static constexpr FStringLiteral Retyped[] = {
-		"yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF", "y", "Y", "n", "N", "True", "TRUE", "False", "FALSE",
-		"Null", "NULL", "0x1F", "0o17", "0b101", "1_000", ".Inf", "-.INF", ".NaN", ".NAN",
+		"yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF", "y", "Y", "n", "N", "True",
+		"TRUE", "False", "FALSE", "Null", "NULL", "0x1F", "0o17", "0b101", "1_000", ".Inf", "-.INF", ".NaN", ".NAN",
 	};
 	for (const FStringLiteral text : Retyped)
 	{
@@ -472,7 +500,7 @@ TEST (CanonicalEmitterTest, TextThatYamlWouldRetypeIsQuotedWhateverTheStyleItCam
 	}
 }
 
-TEST (CanonicalEmitterTest, TextThatNeedsNoQuotesLosesThemSoAFileHasOneForm)
+TEST(CanonicalEmitterTest, TextThatNeedsNoQuotesLosesThemSoAFileHasOneForm)
 {
 	EXPECT_EQ(EmitScalar("Assault Rifle", EScalarStyle::DoubleQuoted).View(), "Assault Rifle");
 	EXPECT_EQ(EmitScalar("Assault Rifle", EScalarStyle::SingleQuoted).View(), "Assault Rifle");
@@ -482,7 +510,7 @@ TEST (CanonicalEmitterTest, TextThatNeedsNoQuotesLosesThemSoAFileHasOneForm)
 	EXPECT_EQ(EmitScalar("a, b [c] {d}", EScalarStyle::DoubleQuoted).View(), "a, b [c] {d}");
 }
 
-TEST (CanonicalEmitterTest, ColonsAndHashesAlwaysQuote)
+TEST(CanonicalEmitterTest, ColonsAndHashesAlwaysQuote)
 {
 	EXPECT_EQ(EmitScalar("mesh:Body", EScalarStyle::Plain).View(), "\"mesh:Body\"");
 	EXPECT_EQ(EmitScalar("image:#0", EScalarStyle::DoubleQuoted).View(), "\"image:#0\"");
@@ -490,11 +518,11 @@ TEST (CanonicalEmitterTest, ColonsAndHashesAlwaysQuote)
 	ExpectText("\"mesh:Body\": \"mesh:Torso\"\n\"image:#0\": x\n", "\"mesh:Body\": \"mesh:Torso\"\n\"image:#0\": x\n");
 }
 
-TEST (CanonicalEmitterTest, LeadingIndicatorsAndOuterSpacesQuote)
+TEST(CanonicalEmitterTest, LeadingIndicatorsAndOuterSpacesQuote)
 {
 	static constexpr FStringLiteral Texts[] = {
-		"-x", "?x", ":x", ",x", "[x", "]x", "{x", "}x", "#x", "&x", "*x", "!x", "|x", ">x", "'x", "\"x", "%x", "@x", "`x", " x", "x ",
-		"<<", "=", "...", "---",
+		"-x", "?x", ":x", ",x", "[x", "]x", "{x", "}x", "#x", "&x", "*x", "!x", "|x", ">x", "'x", "\"x", "%x", "@x",
+		"`x", " x", "x ", "<<", "=", "...", "---",
 	};
 	for (const FStringLiteral text : Texts)
 	{
@@ -505,7 +533,7 @@ TEST (CanonicalEmitterTest, LeadingIndicatorsAndOuterSpacesQuote)
 	}
 }
 
-TEST (CanonicalEmitterTest, ControlCharactersAndLineBreaksAreEscapedOnOneLine)
+TEST(CanonicalEmitterTest, ControlCharactersAndLineBreaksAreEscapedOnOneLine)
 {
 	EXPECT_EQ(EmitScalar("a\nb\tc\rd", EScalarStyle::Literal).View(), "\"a\\nb\\tc\\rd\"");
 	EXPECT_EQ(EmitScalar("a\"b\\c\n", EScalarStyle::Literal).View(), "\"a\\\"b\\\\c\\n\"");
@@ -516,7 +544,7 @@ TEST (CanonicalEmitterTest, ControlCharactersAndLineBreaksAreEscapedOnOneLine)
 	EXPECT_EQ(EmitScalar("\xF0\x9F\xBF\xBE", EScalarStyle::DoubleQuoted).View(), "\"\\U0001FFFE\"");   // a noncharacter
 }
 
-TEST (CanonicalEmitterTest, AKeyFollowsTheSameQuotingRuleAsAString)
+TEST(CanonicalEmitterTest, AKeyFollowsTheSameQuotingRuleAsAString)
 {
 	static constexpr FStringLiteral Keys[] = { "plain key", "true", "null", "12", "1.5", "a:b" };
 	CDataTreeBuilder builder;
@@ -534,17 +562,19 @@ TEST (CanonicalEmitterTest, AKeyFollowsTheSameQuotingRuleAsAString)
 	EXPECT_TRUE(IsSameContent(Parse(out.View()), tree));
 }
 
-TEST (CanonicalEmitterTest, HostileTextSurvivesExactlyOrIsRefusedNeverAltered)
+TEST(CanonicalEmitterTest, HostileTextSurvivesExactlyOrIsRefusedNeverAltered)
 {
 	// Short strings of what breaks a YAML writer, in every style. The emitter's own read-back is under test here too, so
 	// a refusal is a finding: any valid UTF-8 must be writable, or a meta holding it could never be saved.
 	static constexpr FStringLiteral Pieces[] = {
-		" ", "  ", "\t", "\n", "\r", ":", ": ", " #", "#", "-", "- ", "?", "? ", ",", "[", "]", "{", "}", "&", "*", "!", "|", ">",
-		"'", "''", "\"", "\\", "\\n", "%", "@", "`", "~", "null", "true", "1", "0x", ".", "..", "...", "---", "e", "_", "=", "<<",
-		"Я", "游", "💎", "\xC2\x85", "\xE2\x80\xA8", "\xEF\xBB\xBF", "\xEF\xBF\xBE", "a", "$asset",
+		" ", "  ", "\t", "\n", "\r", ":", ": ", " #", "#", "-", "- ", "?", "? ", ",", "[", "]", "{", "}", "&", "*", "!",
+		"|", ">", "'", "''", "\"", "\\", "\\n", "%", "@", "`", "~", "null", "true", "1", "0x", ".", "..", "...", "---",
+		"e", "_", "=", "<<", "Я", "游", "💎", "\xC2\x85", "\xE2\x80\xA8", "\xEF\xBB\xBF", "\xEF\xBF\xBE", "a", "$asset",
 	};
 	const uint32 pieceCount = static_cast<uint32>(std::size(Pieces));
-	const std::array<EScalarStyle, 3u> styles = { EScalarStyle::DoubleQuoted, EScalarStyle::SingleQuoted, EScalarStyle::Literal };
+	const std::array<EScalarStyle, 3u> styles = {
+		EScalarStyle::DoubleQuoted, EScalarStyle::SingleQuoted, EScalarStyle::Literal
+	};
 	std::mt19937 random(0x46525433u);
 	for (uint32 round = 0u; round < 1500u; ++round)
 	{
@@ -572,7 +602,8 @@ TEST (CanonicalEmitterTest, HostileTextSurvivesExactlyOrIsRefusedNeverAltered)
 		const SEmitRule rules[] = { { .Path = "*", .bFlow = true } };
 		FString out;
 		SDiagnostic error;
-		ASSERT_TRUE(EmitCanonical(tree, { .Rules = rules }, out, &error)) << "[" << text.CStr() << "]: " << error.Message.CStr();
+		ASSERT_TRUE(EmitCanonical(tree, { .Rules = rules }, out, &error))
+			<< "[" << text.CStr() << "]: " << error.Message.CStr();
 		const CDataTree read = Parse(out.View());
 		ASSERT_EQ(read.GetRoot().GetCount(), 2u) << out.CStr();
 		EXPECT_EQ(read.GetRoot().GetKey(0u), text.View()) << out.CStr();
@@ -583,7 +614,7 @@ TEST (CanonicalEmitterTest, HostileTextSurvivesExactlyOrIsRefusedNeverAltered)
 	}
 }
 
-TEST (CanonicalEmitterTest, ANulByteIsEscapedAndComesBack)
+TEST(CanonicalEmitterTest, ANulByteIsEscapedAndComesBack)
 {
 	const FStringView text("a\0b", 3u);
 	const FString out = Emit(MakeScalarTree(text, EScalarStyle::DoubleQuoted));
@@ -594,7 +625,7 @@ TEST (CanonicalEmitterTest, ANulByteIsEscapedAndComesBack)
 
 // ---- Refusals ----
 
-TEST (CanonicalEmitterTest, InvalidUtf8InAScalarIsRefusedAtItsPosition)
+TEST(CanonicalEmitterTest, InvalidUtf8InAScalarIsRefusedAtItsPosition)
 {
 	CDataTreeBuilder builder;
 	builder.BeginMap(1u, 1u);
@@ -616,7 +647,7 @@ TEST (CanonicalEmitterTest, InvalidUtf8InAScalarIsRefusedAtItsPosition)
 	EXPECT_TRUE(error.Message.View().Contains(FStringView("UTF-8"))) << error.Message.CStr();
 }
 
-TEST (CanonicalEmitterTest, InvalidUtf8InAKeyIsRefused)
+TEST(CanonicalEmitterTest, InvalidUtf8InAKeyIsRefused)
 {
 	CDataTreeBuilder builder;
 	builder.BeginMap(0u, 0u);
@@ -630,7 +661,7 @@ TEST (CanonicalEmitterTest, InvalidUtf8InAKeyIsRefused)
 	EXPECT_TRUE(out.IsEmpty());
 }
 
-TEST (CanonicalEmitterTest, ARawNodeIsRefusedSinceNothingSaysItsTextFitsWhereItWouldLand)
+TEST(CanonicalEmitterTest, ARawNodeIsRefusedSinceNothingSaysItsTextFitsWhereItWouldLand)
 {
 	CDataTreeBuilder builder;
 	builder.BeginMap(0u, 0u);
@@ -646,7 +677,7 @@ TEST (CanonicalEmitterTest, ARawNodeIsRefusedSinceNothingSaysItsTextFitsWhereItW
 	EXPECT_TRUE(out.IsEmpty());
 }
 
-TEST (CanonicalEmitterTest, TextThatWouldNotParseBackIsRefusedNotWritten)
+TEST(CanonicalEmitterTest, TextThatWouldNotParseBackIsRefusedNotWritten)
 {
 	// yaml-cpp allows a simple key of at most 1024 bytes: past it, the output is no YAML the parser would read.
 	const std::vector<char> longKey(2000u, 'k');
@@ -670,7 +701,7 @@ TEST (CanonicalEmitterTest, TextThatWouldNotParseBackIsRefusedNotWritten)
 
 // ---- Whole documents and fixed points ----
 
-TEST (CanonicalEmitterTest, ReemittingCanonicalBytesReproducesThem)
+TEST(CanonicalEmitterTest, ReemittingCanonicalBytesReproducesThem)
 {
 	// The material and the data asset of §3.2, without their comments.
 	static constexpr FStringLiteral Material =
@@ -702,20 +733,21 @@ TEST (CanonicalEmitterTest, ReemittingCanonicalBytesReproducesThem)
 	EXPECT_EQ(EmitText(DataAsset, { .Rules = rules }).View(), FStringView(DataAsset));
 }
 
-TEST (CanonicalEmitterTest, AReparseOfCanonicalBytesHoldsTheSameContent)
+TEST(CanonicalEmitterTest, AReparseOfCanonicalBytesHoldsTheSameContent)
 {
-	const CDataTree original = Parse("$type: T\nA: 1\nB:\n  - x\n  - y: 2.5\nC: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50 }\nD: \"12\"\nE: null\n");
+	const CDataTree original = Parse(
+		"$type: T\nA: 1\nB:\n  - x\n  - y: 2.5\nC: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50 }\nD: \"12\"\nE: null\n");
 	EXPECT_TRUE(IsSameContent(Parse(Emit(original).View()), original));
 }
 
-TEST (CanonicalEmitterTest, EmittingTwiceIsEmittingOnce)
+TEST(CanonicalEmitterTest, EmittingTwiceIsEmittingOnce)
 {
 	const FString once = EmitText("B: 'x y'\nA: { c: 1.50, d: [ 'q', ~ ] }\nC: 1e5\n");
 	EXPECT_EQ(once.View(), "B: x y\nA:\n  c: 1.50\n  d:\n    - q\n    - null\nC: 1e5\n");
 	EXPECT_EQ(EmitText(once.View()).View(), once.View());
 }
 
-TEST (CanonicalEmitterTest, NestingAsDeepAsATreeMayBeIsWritten)
+TEST(CanonicalEmitterTest, NestingAsDeepAsATreeMayBeIsWritten)
 {
 	CDataTreeBuilder builder;
 	for (uint32 i = 0u; i < CDataTreeBuilder::DefaultMaxDepth; ++i)
@@ -737,14 +769,14 @@ TEST (CanonicalEmitterTest, NestingAsDeepAsATreeMayBeIsWritten)
 
 // ---- IsSameContent and Subtree, the two additions to the tree that this file leans on ----
 
-TEST (DataTreeContentTest, PositionsAndCollectionStylesAndQuoteKindsAreNotContent)
+TEST(DataTreeContentTest, PositionsAndCollectionStylesAndQuoteKindsAreNotContent)
 {
 	EXPECT_TRUE(IsSameContent(Parse("A: 1\nB: [ x ]\nC: 'q'\n"), Parse("# moved\n\nA:   1\nB:\n  - x\nC: \"q\"\n")));
 	EXPECT_TRUE(IsSameContent(Parse("A: ~\n"), Parse("A:\n")));
 	EXPECT_TRUE(IsSameContent(CDataTree(), CDataTree()));
 }
 
-TEST (DataTreeContentTest, TextKeysOrderAndPlainVersusQuotedAreContent)
+TEST(DataTreeContentTest, TextKeysOrderAndPlainVersusQuotedAreContent)
 {
 	EXPECT_FALSE(IsSameContent(Parse("A: 1\n"), Parse("A: 2\n")));
 	EXPECT_FALSE(IsSameContent(Parse("A: 1\n"), Parse("B: 1\n")));
@@ -756,7 +788,7 @@ TEST (DataTreeContentTest, TextKeysOrderAndPlainVersusQuotedAreContent)
 	EXPECT_FALSE(IsSameContent(Parse("A: ~\n"), Parse("A: x\n")));
 }
 
-TEST (DataTreeContentTest, ASubtreeCopiesStylesPositionsAndChildren)
+TEST(DataTreeContentTest, ASubtreeCopiesStylesPositionsAndChildren)
 {
 	const CDataTree source = Parse("Keep:\n  A: 'q'\n  B: [ 1, { c: ~ } ]\nDrop: 1\n");
 	CDataTreeBuilder builder;
@@ -772,7 +804,7 @@ TEST (DataTreeContentTest, ASubtreeCopiesStylesPositionsAndChildren)
 	EXPECT_EQ(copy.GetRoot().GetCount(), 2u);
 }
 
-TEST (DataTreeContentTest, ASubtreeOfNoNodeFailsTheBuilder)
+TEST(DataTreeContentTest, ASubtreeOfNoNodeFailsTheBuilder)
 {
 	CDataTreeBuilder builder;
 	EXPECT_FALSE(builder.Subtree(HDataNode()));

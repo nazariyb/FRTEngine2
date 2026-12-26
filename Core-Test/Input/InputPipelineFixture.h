@@ -72,7 +72,8 @@ public:
 	void Write (FStringView Relative, FStringView Text, FStringView Guid) const
 	{
 		Tree.WriteProjectContent(Relative, Text);
-		Tree.WriteProjectContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
+		Tree.WriteProjectContent(
+			FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
 	}
 
 	void WriteFlyInput () const
@@ -99,7 +100,12 @@ public:
 
 	void Settle ()
 	{
-		EXPECT_TRUE(WaitUntil([this] { Pool.PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		EXPECT_TRUE(WaitUntil([this]
+		{
+			Pool.PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 	}
 
 	void Rescan (FStringView MountPath)
@@ -115,7 +121,8 @@ public:
 		const assets::CRegistryView& view = Registry->Live();
 		std::vector<assets::SRecordId> records;
 		SDiagnostic error;
-		EXPECT_TRUE(view.RunText(Text, records, &error).has_value()) << FString(Text).CStr() << ": " << error.Message.CStr();
+		EXPECT_TRUE(view.RunText(Text, records, &error).has_value())
+			<< FString(Text).CStr() << ": " << error.Message.CStr();
 		std::vector<FString> paths;
 		for (const assets::SRecordId record : records)
 		{
@@ -128,13 +135,18 @@ public:
 	}
 
 	// The validation's DATA010 results, over the whole project or limited to Paths.
-	[[nodiscard]] std::vector<SDiagnostic> ValidateKinds (std::optional<std::vector<FString>> Paths = std::nullopt, bool bQuick = false) const
+	[[nodiscard]] std::vector<SDiagnostic> ValidateKinds (
+		std::optional<std::vector<FString>> Paths = std::nullopt,
+		bool bQuick = false) const
 	{
 		return ValidateFor(assets::Data010, std::move(Paths), bQuick);
 	}
 
 	// The validation's results of one code.
-	[[nodiscard]] std::vector<SDiagnostic> ValidateFor (uint32 Code, std::optional<std::vector<FString>> Paths = std::nullopt, bool bQuick = false) const
+	[[nodiscard]] std::vector<SDiagnostic> ValidateFor (
+		uint32 Code,
+		std::optional<std::vector<FString>> Paths = std::nullopt,
+		bool bQuick = false) const
 	{
 		assets::SValidateOptions options;
 		options.Mounts = Mounts.get();
@@ -152,7 +164,8 @@ public:
 		const assets::CRegistryView& view = Registry->Live();
 		assets::SAssetData data;
 		const std::optional<assets::SRecordId> record = view.FindByPath(MountPath);
-		EXPECT_TRUE(record.has_value() && view.GetRecord(*record, data)) << FString(MountPath).CStr() << " has no record";
+		EXPECT_TRUE(record.has_value() && view.GetRecord(*record, data))
+			<< FString(MountPath).CStr() << " has no record";
 		return data.Id64;
 	}
 
@@ -204,6 +217,7 @@ public:
 		return why;
 	}
 
+
 	struct SKeyResult
 	{
 		bool bLoaded = false;   // the map, with every action it names
@@ -211,12 +225,18 @@ public:
 		input::SInputActionState State;
 	};
 
+
 	/**
 	 * What a host makes of a key: a manager over Catalog, Io and Builds (null: a cooked host) loads the map a game names
 	 * InputMap:<Map>, and an evaluator reads the frame in which Key goes down. Action's state in it.
 	 */
-	[[nodiscard]] SKeyResult PressKeyThroughMap (assets::ICatalog& Catalog, assets::CIoDispatcher& Io, assets::IBuildProvider* Builds, FStringView Map,
-		input::KeyCode Key, FStringView Action)
+	[[nodiscard]] SKeyResult PressKeyThroughMap (
+		assets::ICatalog& Catalog,
+		assets::CIoDispatcher& Io,
+		assets::IBuildProvider* Builds,
+		FStringView Map,
+		input::KeyCode Key,
+		FStringView Action)
 	{
 		SKeyResult result;
 		assets::CSlotTable table { 1024u };
@@ -235,7 +255,8 @@ public:
 			if (id)
 			{
 				const assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("the input map");
-				input::CInputMapEvaluator evaluator(manager.LoadNow(assets::TSoftAssetRef<input::SInputActionMapData> { *id }));
+				input::CInputMapEvaluator evaluator(
+					manager.LoadNow(assets::TSoftAssetRef<input::SInputActionMapData> { *id }));
 				input::CInputSystem device;
 				device.Clear();
 				device.SetDefaultWindow(7u);

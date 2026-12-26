@@ -46,19 +46,21 @@ FString MakeUtf16LeFile (FStringView Ascii)
 	return bytes;
 }
 
+
 // In a directory with a non-ASCII name, of this process's own.
 class LegacyMaterialReader : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Легасі 材质 {}", platform::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Легасі 材质 {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -72,8 +74,12 @@ protected:
 	}
 
 	// Bytes in a file Name, read over Default; the read's result in bOutRead.
-	[[nodiscard]] SMaterialFields Read (FStringView Name, FStringView Bytes, const SMaterialFields& Default = SMaterialFields(),
-		bool* bOutRead = nullptr, FString* OutError = nullptr) const
+	[[nodiscard]] SMaterialFields Read (
+		FStringView Name,
+		FStringView Bytes,
+		const SMaterialFields& Default = SMaterialFields(),
+		bool* bOutRead = nullptr,
+		FString* OutError = nullptr) const
 	{
 		const std::filesystem::path file = Write(Name, Bytes);
 		SMaterialFields read;
@@ -97,6 +103,7 @@ protected:
 	std::filesystem::path Dir;
 };
 
+
 // The words material files spell the raster state with: every project's files hold them.
 struct SCullModeWord
 {
@@ -104,17 +111,20 @@ struct SCullModeWord
 	FStringLiteral Word;
 };
 
+
 constexpr SCullModeWord CullModeWords[] = {
 	{ ELegacyCullMode::None, "none" },
 	{ ELegacyCullMode::Front, "front" },
 	{ ELegacyCullMode::Back, "back" },
 };
 
+
 struct SCompareFuncWord
 {
 	ELegacyCompareFunc Func;
 	FStringLiteral Word;
 };
+
 
 // Every value but NotEqual, which the YAML format has no word for.
 constexpr SCompareFuncWord YamlCompareFuncWords[] = {
@@ -147,14 +157,16 @@ constexpr SCompareFuncWord LegacyCompareFuncWords[] = {
 TEST_F(LegacyMaterialReader, AYamlVersionWithATrailingCommentIsRead)
 {
 	FRT_TEST_MEMORY_POOL();
-	const SMaterialFields read = Read("Цегла.frtmat.yml", "version: 3  # bumped for v3\nname: Цегла\nroughness: 0.25\n");
+	const SMaterialFields read =
+		Read("Цегла.frtmat.yml", "version: 3  # bumped for v3\nname: Цегла\nroughness: 0.25\n");
 	EXPECT_EQ(read.Name, "Цегла");
 	EXPECT_EQ(read.Roughness, 0.25f);
 }
 
 TEST_F(LegacyMaterialReader, AVersionOneUtf16FileIsReadAsItsVersionWasProbed)
 {
-	const SMaterialFields read = Read("Brick.frtmat", MakeUtf16LeFile("version: 1\r\nname: Brick\r\nroughness: 0.25\r\nalpha_blend: yes\r\n"));
+	const SMaterialFields read =
+		Read("Brick.frtmat", MakeUtf16LeFile("version: 1\r\nname: Brick\r\nroughness: 0.25\r\nalpha_blend: yes\r\n"));
 	EXPECT_EQ(read.Name, "Brick") << "read as UTF-16 bytes, no key matches";
 	EXPECT_EQ(read.Roughness, 0.25f);
 	EXPECT_TRUE(read.bAlphaBlend);
@@ -163,14 +175,17 @@ TEST_F(LegacyMaterialReader, AVersionOneUtf16FileIsReadAsItsVersionWasProbed)
 TEST_F(LegacyMaterialReader, NonAsciiTextAndTheNamedValuesAreReadAsWritten)
 {
 	FRT_TEST_MEMORY_POOL();
-	const SMaterialFields read = Read(FStringView(u8"Стіна.frtmat.yml"), "version: 3\nname: Цегляна стіна\nalbedo:\n  texture: 纹理/砖墙.png\n"
+	const SMaterialFields read = Read(
+		FStringView(u8"Стіна.frtmat.yml"),
+		"version: 3\nname: Цегляна стіна\nalbedo:\n  texture: 纹理/砖墙.png\n"
 		"alpha:\n  mode: mask\ndepth:\n  func: greater_equal\ncull: back\n");
 	EXPECT_EQ(read.Name, "Цегляна стіна");
 	EXPECT_EQ(read.BaseColorTexturePath, "纹理/砖墙.png");
 	EXPECT_EQ(read.AlphaMode, EAlphaMode::Mask);
 	EXPECT_EQ(read.DepthFunc, ELegacyCompareFunc::GreaterEqual);
 	EXPECT_EQ(read.CullMode, ELegacyCullMode::Back);
-	EXPECT_EQ(assets::ResolveLegacyTexturePath(Dir / FStringView(u8"Стіна.frtmat.yml").ToPath(), read.BaseColorTexturePath),
+	EXPECT_EQ(
+		assets::ResolveLegacyTexturePath(Dir / FStringView(u8"Стіна.frtmat.yml").ToPath(), read.BaseColorTexturePath),
 		(Dir / u8"纹理" / u8"砖墙.png").lexically_normal());
 	EXPECT_TRUE(read.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 }
@@ -178,7 +193,8 @@ TEST_F(LegacyMaterialReader, NonAsciiTextAndTheNamedValuesAreReadAsWritten)
 TEST_F(LegacyMaterialReader, TheNamedValuesIgnoreAsciiCase)
 {
 	FRT_TEST_MEMORY_POOL();
-	const SMaterialFields read = Read("Glass.frtmat.yml", "version: 2\nalpha:\n  mode: Blend\ndepth:\n  func: ALWAYS\ncull: Front\n");
+	const SMaterialFields read =
+		Read("Glass.frtmat.yml", "version: 2\nalpha:\n  mode: Blend\ndepth:\n  func: ALWAYS\ncull: Front\n");
 	EXPECT_EQ(read.AlphaMode, EAlphaMode::Blend);
 	EXPECT_TRUE(read.bAlphaBlend) << "derived from the blend mode";
 	EXPECT_EQ(read.DepthFunc, ELegacyCompareFunc::Always);
@@ -193,19 +209,23 @@ TEST_F(LegacyMaterialReader, EachRasterStateWordOfTheYamlFormatIsReadAndNotEqual
 		// No word reads as NotEqual, so a value read replaces it.
 		SMaterialFields initial;
 		initial.DepthFunc = ELegacyCompareFunc::NotEqual;
-		const SMaterialFields read = Read("State.frtmat.yml", FString::Format("version: 3\ndepth:\n  func: {}\n", entry.Word), initial);
+		const SMaterialFields read =
+			Read("State.frtmat.yml", FString::Format("version: 3\ndepth:\n  func: {}\n", entry.Word), initial);
 		EXPECT_EQ(read.DepthFunc, entry.Func) << entry.Word.CStr();
 	}
 	// not_equal is no word of this format: the field keeps what it held.
 	SMaterialFields always;
 	always.DepthFunc = ELegacyCompareFunc::Always;
-	EXPECT_EQ(Read("State.frtmat.yml", "version: 3\ndepth:\n  func: not_equal\n", always).DepthFunc, ELegacyCompareFunc::Always);
+	EXPECT_EQ(
+		Read("State.frtmat.yml", "version: 3\ndepth:\n  func: not_equal\n", always).DepthFunc,
+		ELegacyCompareFunc::Always);
 
 	for (const SCullModeWord& entry : CullModeWords)
 	{
 		SMaterialFields initial;
 		initial.CullMode = entry.Mode == ELegacyCullMode::Back ? ELegacyCullMode::Front : ELegacyCullMode::Back;
-		const SMaterialFields read = Read("State.frtmat.yml", FString::Format("version: 3\ncull: {}\n", entry.Word), initial);
+		const SMaterialFields read =
+			Read("State.frtmat.yml", FString::Format("version: 3\ncull: {}\n", entry.Word), initial);
 		EXPECT_EQ(read.CullMode, entry.Mode) << entry.Word.CStr();
 	}
 }
@@ -215,15 +235,18 @@ TEST_F(LegacyMaterialReader, EachRasterStateWordOfTheVersionOneFormatIsRead)
 	for (const SCompareFuncWord& entry : LegacyCompareFuncWords)
 	{
 		SMaterialFields initial;
-		initial.DepthFunc = entry.Func == ELegacyCompareFunc::Always ? ELegacyCompareFunc::Never : ELegacyCompareFunc::Always;
-		const SMaterialFields read = Read("State.frtmat", FString::Format("version: 1\ndepth_func: {}\n", entry.Word), initial);
+		initial.DepthFunc =
+			entry.Func == ELegacyCompareFunc::Always ? ELegacyCompareFunc::Never : ELegacyCompareFunc::Always;
+		const SMaterialFields read =
+			Read("State.frtmat", FString::Format("version: 1\ndepth_func: {}\n", entry.Word), initial);
 		EXPECT_EQ(read.DepthFunc, entry.Func) << entry.Word.CStr();
 	}
 	for (const SCullModeWord& entry : CullModeWords)
 	{
 		SMaterialFields initial;
 		initial.CullMode = entry.Mode == ELegacyCullMode::Back ? ELegacyCullMode::Front : ELegacyCullMode::Back;
-		const SMaterialFields read = Read("State.frtmat", FString::Format("version: 1\ncull: {}\n", entry.Word), initial);
+		const SMaterialFields read =
+			Read("State.frtmat", FString::Format("version: 1\ncull: {}\n", entry.Word), initial);
 		EXPECT_EQ(read.CullMode, entry.Mode) << entry.Word.CStr();
 	}
 }
@@ -233,8 +256,11 @@ TEST_F(LegacyMaterialReader, AVersionOneValueThatDoesNotParseKeepsTheField)
 	SMaterialFields initial;
 	initial.Metallic = 0.75f;
 	initial.EmissiveIntensity = 3.0f;
-	const SMaterialFields read = Read("Brick.frtmat", "version: 1\nname: Цегла\nmetallic: shiny\nroughness: 0.25\nemissive_intensity: 2x\n"
-		"color: RGBA(0.5, 0.25, 1, 1)\ncull: BACK\ndepth_func: gequal\ndepth_write: maybe\n", initial);
+	const SMaterialFields read = Read(
+		"Brick.frtmat",
+		"version: 1\nname: Цегла\nmetallic: shiny\nroughness: 0.25\nemissive_intensity: 2x\n"
+		"color: RGBA(0.5, 0.25, 1, 1)\ncull: BACK\ndepth_func: gequal\ndepth_write: maybe\n",
+		initial);
 	EXPECT_EQ(read.Name, "Цегла");
 	EXPECT_EQ(read.Metallic, 0.75f);
 	EXPECT_EQ(read.Roughness, 0.25f);
@@ -247,7 +273,9 @@ TEST_F(LegacyMaterialReader, AVersionOneValueThatDoesNotParseKeepsTheField)
 
 TEST_F(LegacyMaterialReader, AVersionOneValueWithATrailingCommentIsRead)
 {
-	const SMaterialFields read = Read("Brick.frtmat", "version: 1  # old\nname: Brick # 2\nroughness: 0.25  # glossy\nmetallic: \"0.5\"\t# quoted\n"
+	const SMaterialFields read = Read(
+		"Brick.frtmat",
+		"version: 1  # old\nname: Brick # 2\nroughness: 0.25  # glossy\nmetallic: \"0.5\"\t# quoted\n"
 		"emissive_intensity: 2 # lamp\ncolor: #FF8000  # orange\ncull: back  # x\ndepth_func: gequal # x\n"
 		"depth_write: no # x\nalpha_blend: yes # x\nbase_color_texture: textures/C# 2.png\n");
 	EXPECT_EQ(read.Roughness, 0.25f);
@@ -275,9 +303,12 @@ TEST_F(LegacyMaterialReader, EveryYamlCppNullSpellingLeavesItsFieldGroupOrCompon
 	initial.EmissiveIntensity = 2.0f;
 	initial.NormalTexturePath = "normal.png";
 	initial.bDoubleSided = true;
-	const SMaterialFields read = Read(FStringView("Нулі.frtmat.yml"), "version: 3\nname: NULL\nalbedo:\n  color: { r: 0.9, g: null, b: Null, a: NULL }\n"
+	const SMaterialFields read = Read(
+		FStringView("Нулі.frtmat.yml"),
+		"version: 3\nname: NULL\nalbedo:\n  color: { r: 0.9, g: null, b: Null, a: NULL }\n"
 		"  texture: Null\nmetallic: ~\nroughness: NULL\nemissive:\nnormal: Null\ndoubleSided: null\n"
-		"occlusion:\n  texture: \"Null\"\n", initial);
+		"occlusion:\n  texture: \"Null\"\n",
+		initial);
 	EXPECT_EQ(read.Name, "Нулі.frtmat") << "a null name keeps the default's, and the stem names an unnamed material";
 	EXPECT_EQ(read.BaseColorTexturePath, "imported.png");
 	EXPECT_EQ(read.DiffuseAlbedo.R, 0.9f) << "the component written is read";
@@ -296,20 +327,26 @@ TEST_F(LegacyMaterialReader, EveryYamlCppNullSpellingLeavesItsFieldGroupOrCompon
 TEST_F(LegacyMaterialReader, BooleansTakeYamlCppsWordsInAFlexibleCase)
 {
 	FRT_TEST_MEMORY_POOL();
-	constexpr FStringLiteral truths[] = { "true", "True", "TRUE", "yes", "Yes", "YES", "y", "Y", "on", "On", "ON", "\"yes\"" };
+	constexpr FStringLiteral truths[] = {
+		"true", "True", "TRUE", "yes", "Yes", "YES", "y", "Y", "on", "On", "ON", "\"yes\""
+	};
 	for (const FStringLiteral word : truths)
 	{
-		const SMaterialFields read = Read("Bool.frtmat.yml", FString::Format("version: 3\ndoubleSided: {}\nblend:\n  enable: {}\n", word, word));
+		const SMaterialFields read =
+			Read("Bool.frtmat.yml", FString::Format("version: 3\ndoubleSided: {}\nblend:\n  enable: {}\n", word, word));
 		EXPECT_TRUE(read.bDoubleSided) << word.CStr();
 		EXPECT_TRUE(read.bAlphaBlend) << word.CStr();
 	}
 	SMaterialFields set;
 	set.bDoubleSided = true;
 	set.bDepthWrite = true;
-	constexpr FStringLiteral falsehoods[] = { "false", "False", "FALSE", "no", "No", "NO", "n", "N", "off", "Off", "OFF" };
+	constexpr FStringLiteral falsehoods[] = {
+		"false", "False", "FALSE", "no", "No", "NO", "n", "N", "off", "Off", "OFF"
+	};
 	for (const FStringLiteral word : falsehoods)
 	{
-		const SMaterialFields read = Read("Bool.frtmat.yml", FString::Format("version: 3\ndoubleSided: {}\ndepth:\n  write: {}\n", word, word), set);
+		const SMaterialFields read = Read(
+			"Bool.frtmat.yml", FString::Format("version: 3\ndoubleSided: {}\ndepth:\n  write: {}\n", word, word), set);
 		EXPECT_FALSE(read.bDoubleSided) << word.CStr();
 		EXPECT_FALSE(read.bDepthWrite) << word.CStr();
 	}
@@ -317,7 +354,8 @@ TEST_F(LegacyMaterialReader, BooleansTakeYamlCppsWordsInAFlexibleCase)
 	constexpr FStringLiteral others[] = { "yES", "tRUE", "1", "maybe" };
 	for (const FStringLiteral word : others)
 	{
-		EXPECT_TRUE(Read("Bool.frtmat.yml", FString::Format("version: 3\ndoubleSided: {}\n", word), set).bDoubleSided) << word.CStr();
+		EXPECT_TRUE(Read("Bool.frtmat.yml", FString::Format("version: 3\ndoubleSided: {}\n", word), set).bDoubleSided)
+			<< word.CStr();
 	}
 }
 
@@ -335,7 +373,8 @@ TEST_F(LegacyMaterialReader, ANumberOnlyYamlCppTookKeepsTheDefault)
 TEST_F(LegacyMaterialReader, TheTextFormReadsWhatTheFileFormReadsWithoutOpeningTheFile)
 {
 	FRT_TEST_MEMORY_POOL();
-	constexpr FStringLiteral bytes = "version: 2\nname: blinn3-fx\n\nalbedo:\n  texture: DuckCM.png\n  color: { r: 0.5, g: 0.25 }\n\nroughness: 0.9\n";
+	constexpr FStringLiteral bytes =
+		"version: 2\nname: blinn3-fx\n\nalbedo:\n  texture: DuckCM.png\n  color: { r: 0.5, g: 0.25 }\n\nroughness: 0.9\n";
 	SMaterialFields initial;
 	initial.DiffuseAlbedo = SColor(1.0f, 1.0f, 0.75f, 0.5f);
 	const SMaterialFields fromFile = Read("Duck_mat0.frtmat.yml", bytes, initial);
@@ -353,7 +392,9 @@ TEST_F(LegacyMaterialReader, TheTextFormReadsWhatTheFileFormReadsWithoutOpeningT
 	EXPECT_EQ(fromText.DiffuseAlbedo.G, 0.25f);
 	EXPECT_EQ(fromText.DiffuseAlbedo.B, 0.75f) << "and keeps the default's others";
 	EXPECT_EQ(fromText.DiffuseAlbedo.A, 0.5f);
-	EXPECT_EQ(fromText.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture), fromFile.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	EXPECT_EQ(
+		fromText.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture),
+		fromFile.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 }
 
 TEST_F(LegacyMaterialReader, AVersionNoReaderTakesAndYamlFrtsParserRefusesAreTheNamedDefault)
@@ -361,8 +402,10 @@ TEST_F(LegacyMaterialReader, AVersionNoReaderTakesAndYamlFrtsParserRefusesAreThe
 	FRT_TEST_MEMORY_POOL();
 	SMaterialFields initial;
 	initial.Roughness = 0.7f;
-	constexpr FStringLiteral files[] = { "version: 4\nname: Body\n$type: frt.Material\n$version: 4\nroughness: 0.5\n", "roughness: 0.5\n",
-		"version: 3\nroughness: [ 0.5\n" };
+	constexpr FStringLiteral files[] = {
+		"version: 4\nname: Body\n$type: frt.Material\n$version: 4\nroughness: 0.5\n", "roughness: 0.5\n",
+		"version: 3\nroughness: [ 0.5\n"
+	};
 	for (const FStringLiteral bytes : files)
 	{
 		bool bRead = true;
@@ -377,7 +420,8 @@ TEST_F(LegacyMaterialReader, AVersionNoReaderTakesAndYamlFrtsParserRefusesAreThe
 #else
 TEST(LegacyMaterialReader, IsADevTool)
 {
-	GTEST_SKIP() << "the legacy material read is a dev tool since D7 (only the migrations and the field golden read a legacy "
-		"file)";
+	GTEST_SKIP()
+		<< "the legacy material read is a dev tool since D7 (only the migrations and the field golden read a legacy "
+			"file)";
 }
 #endif

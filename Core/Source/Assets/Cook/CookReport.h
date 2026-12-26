@@ -32,14 +32,15 @@ namespace frt::assets
 inline constexpr uint32 CookReportFormat = 1u;
 inline constexpr uint32 CookReportLargestCount = 50u;
 
+
 struct SCookReportAsset
 {
-	FString Id;              // 16 hex digits
-	FString Guid;            // 32 hex digits
-	FString Path;            // mount path ("file#label" for a cooked sub-asset)
-	FString AssetType;       // frt.Raw, frt.Texture
-	FString Type;            // the reflected type
-	uint32 Chunk = 0u;       // the chunk it is cooked into (§11.2): 0 in M6 (decision 32), whatever a rule's Chunk: says
+	FString Id;          // 16 hex digits
+	FString Guid;        // 32 hex digits
+	FString Path;        // mount path ("file#label" for a cooked sub-asset)
+	FString AssetType;   // frt.Raw, frt.Texture
+	FString Type;        // the reflected type
+	uint32 Chunk = 0u;   // the chunk it is cooked into (§11.2): 0 in M6 (decision 32), whatever a rule's Chunk: says
 	uint32 Chunks = 0u;
 	uint64 RawBytes = 0u;
 	uint64 StoredBytes = 0u;
@@ -53,31 +54,35 @@ struct SCookReportAsset
 	FString ToolVersion;
 };
 
+
 struct SCookReportExcluded
 {
 	FString Path;
 	FString AssetType;
-	FString Reason;          // "the Texture builder needs an RHI", "Cook: Never (Config/Assets.yml:7)"
+	FString Reason;   // "the Texture builder needs an RHI", "Cook: Never (Config/Assets.yml:7)"
 };
+
 
 // A section of AssetRegistry.bin (Assets/Catalog/CookedRegistry.h).
 struct SCookReportRegistrySection
 {
-	FString Name;            // "IDS", "TYPETABLES"
+	FString Name;   // "IDS", "TYPETABLES"
 	uint32 Entries = 0u;
 	uint64 Bytes = 0u;
 };
+
 
 struct SCookReport
 {
 	uint32 Format = CookReportFormat;
 	FString Target;
-	FString CookId;          // 40 hex digits
+	FString CookId;   // 40 hex digits
 	bool bDevelopmentContent = false;
 	std::vector<SCookReportAsset> Assets;
 	std::vector<SCookReportExcluded> Excluded;
 	std::vector<SCookReportRegistrySection> RegistrySections;   // empty: the cook failed before it wrote one
 };
+
 
 // A totals row (per asset type, or per chunk with Name its number).
 struct SCookReportTotal
@@ -89,10 +94,13 @@ struct SCookReportTotal
 	uint64 FileBytes = 0u;
 };
 
+
 // The report's per-type and per-chunk totals and its largest assets (the order the file lists them in).
 [[nodiscard]] FRT_CORE_API std::vector<SCookReportTotal> GetCookReportTypeTotals (const SCookReport& Report);
 [[nodiscard]] FRT_CORE_API std::vector<SCookReportTotal> GetCookReportChunkTotals (const SCookReport& Report);
-[[nodiscard]] FRT_CORE_API std::vector<const SCookReportAsset*> GetCookReportLargest (const SCookReport& Report, uint32 Count);
+[[nodiscard]] FRT_CORE_API std::vector<const SCookReportAsset*> GetCookReportLargest (
+	const SCookReport& Report,
+	uint32 Count);
 
 // Sorts the report's lists into the file's order (see above); WriteCookReport does it on a copy.
 FRT_CORE_API void SortCookReport (SCookReport& Report);

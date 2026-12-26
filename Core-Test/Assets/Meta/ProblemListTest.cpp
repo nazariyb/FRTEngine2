@@ -71,7 +71,10 @@ SGuid MakeGuid (FStringView Text)
 std::vector<uint8> MakePng (uint32 Size)
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(Size);
@@ -97,6 +100,7 @@ FString P (FStringView Relative)
 	return FString::Format("/Project/{}", Relative);
 }
 
+
 class CProblemTree : public CRulesTree
 {
 public:
@@ -104,59 +108,85 @@ public:
 		: CRulesTree(Name)
 	{}
 
-	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Tree.ProjectContent() / Relative.ToPath(); }
+	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const
+	{
+		return Tree.ProjectContent() / Relative.ToPath();
+	}
+
 	void WritePng (FStringView Relative, uint32 Size = 4u) const
 	{
 		frt::test::rules::MakeDirectories(Abs(Relative).parent_path());
 		ASSERT_TRUE(platform::WriteFileBytes(Abs(Relative), MakePng(Size)));
 	}
+
 	void WriteEnginePng (FStringView Relative, uint32 Size = 4u) const
 	{
 		const std::filesystem::path path = Tree.EngineContent() / Relative.ToPath();
 		frt::test::rules::MakeDirectories(path.parent_path());
 		ASSERT_TRUE(platform::WriteFileBytes(path, MakePng(Size)));
 	}
+
 	void WriteMeta (FStringView Relative, FStringView Text) const { WriteProjectContent(GetMetaPath(Relative), Text); }
+
 	void Remove (FStringView Relative) const
 	{
 		std::error_code ec;
 		std::filesystem::remove(Abs(Relative), ec);
 	}
+
 	void Rename (FStringView From, FStringView To) const
 	{
 		std::error_code ec;
 		std::filesystem::rename(Abs(From), Abs(To), ec);
 		ASSERT_FALSE(ec) << ec.message();
 	}
+
 	[[nodiscard]] bool Exists (FStringView Relative) const
 	{
 		std::error_code ec;
 		return std::filesystem::is_regular_file(Abs(Relative), ec);
 	}
+
 	// Automatic repairs off, so each problem stays for its fix-it.
 	void StopAutoRepairs () const { WriteProjectRules("FormatVersion: 1\nSafety:\n  AutoRepairMetas: false\n"); }
 	[[nodiscard]] FString Vcs (FStringView Relative) const { return FString::FromPath(Abs(Relative).make_preferred()); }
 };
 
+
 // The recording provider with the two commands a person is shown, as Git has them.
 class CCommandProvider final : public IVcsProvider
 {
 public:
-	bool Detect (const FString& Root) override { return Inner.Detect(Root); }
-	bool IsBusy () const override { return Inner.IsBusy(); }
-	SVcsResult CheckOut (std::span<const FString> Files) override { return Inner.CheckOut(Files); }
-	SVcsResult Add (std::span<const FString> Files) override { return Inner.Add(Files); }
-	SVcsResult Move (std::span<const SVcsMove> Moves) override { return Inner.Move(Moves); }
-	SVcsResult Delete (std::span<const FString> Files) override { return Inner.Delete(Files); }
-	SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& Out) override { return Inner.GetCommittedFacts(Files, Out); }
-	SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override { return Inner.StatusOf(Files, Out); }
-	SVcsResult GetStaged (std::vector<FString>& Out) override { return Inner.GetStaged(Out); }
-	[[nodiscard]] FStringView GetName () const override { return "Probe"; }
-	[[nodiscard]] FString GetRestoreCommand (const FString& File) const override { return "probe restore " + File; }
-	[[nodiscard]] FString GetAddCommand (const FString& File) const override { return "probe add " + File; }
+	virtual bool Detect (const FString& Root) override { return Inner.Detect(Root); }
+	virtual bool IsBusy () const override { return Inner.IsBusy(); }
+	virtual SVcsResult CheckOut (std::span<const FString> Files) override { return Inner.CheckOut(Files); }
+	virtual SVcsResult Add (std::span<const FString> Files) override { return Inner.Add(Files); }
+	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override { return Inner.Move(Moves); }
+	virtual SVcsResult Delete (std::span<const FString> Files) override { return Inner.Delete(Files); }
+
+	virtual SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& Out) override
+	{
+		return Inner.GetCommittedFacts(Files, Out);
+	}
+
+	virtual SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override
+	{
+		return Inner.StatusOf(Files, Out);
+	}
+
+	virtual SVcsResult GetStaged (std::vector<FString>& Out) override { return Inner.GetStaged(Out); }
+	[[nodiscard]] virtual FStringView GetName () const override { return "Probe"; }
+
+	[[nodiscard]] virtual FString GetRestoreCommand (const FString& File) const override
+	{
+		return "probe restore " + File;
+	}
+
+	[[nodiscard]] virtual FString GetAddCommand (const FString& File) const override { return "probe add " + File; }
 
 	CRecordingVcsProvider Inner;
 };
+
 
 jobs::SWorkerPoolDesc MakePoolDesc ()
 {
@@ -166,6 +196,7 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 	return desc;
 }
 
+
 /**
  * A registry with a lifecycle over a tree, as the editor will open one: the provider on /Project, the project salt, a writer
  * that repairs (unless Configure says otherwise), the clock moved only by the test.
@@ -173,7 +204,7 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 class CRig
 {
 public:
-	using FConfigure = std::function<void (SLifecycleDesc&, SAssetRegistryDesc&)>;
+	using FConfigure = std::function<void(SLifecycleDesc&, SAssetRegistryDesc&)>;
 
 	CRig (const CProblemTree& InTree, IVcsProvider& Provider, const FConfigure& Configure = {})
 		: Tree(InTree)
@@ -198,10 +229,7 @@ public:
 		Now = GetLifecycleNowMs();
 	}
 
-	~CRig ()
-	{
-		Registry->ShutDown();
-	}
+	~CRig () { Registry->ShutDown(); }
 
 	void Settle (uint64 AdvanceMs = 0u)
 	{
@@ -216,9 +244,15 @@ public:
 	}
 
 	// What the panel lists: on this thread here, on a worker in the editor.
-	[[nodiscard]] std::vector<SProblemEntry> List () const { return ListAssetProblems(*Registry->Acquire(), MakeProblemListOptions(*Registry)); }
+	[[nodiscard]] std::vector<SProblemEntry> List () const
+	{
+		return ListAssetProblems(*Registry->Acquire(), MakeProblemListOptions(*Registry));
+	}
 
-	[[nodiscard]] SProblemFixContext Context () const { return { &Registry->GetMounts(), Registry->GetRepairs(), &Registry->Live() }; }
+	[[nodiscard]] SProblemFixContext Context () const
+	{
+		return { &Registry->GetMounts(), Registry->GetRepairs(), &Registry->Live() };
+	}
 
 	const CProblemTree& Tree;
 	jobs::CWorkerPool Pool;
@@ -229,12 +263,12 @@ public:
 	bool bOpened = false;
 };
 
+
 const SProblemEntry* Find (std::span<const SProblemEntry> Entries, uint32 Code, FStringView Asset)
 {
-	const auto found = std::find_if(Entries.begin(), Entries.end(), [&] (const SProblemEntry& Entry)
-	{
-		return Entry.Problem.Code == Code && Entry.Asset == Asset;
-	});
+	const auto found = std::find_if(
+		Entries.begin(), Entries.end(),
+		[&] (const SProblemEntry& Entry) { return Entry.Problem.Code == Code && Entry.Asset == Asset; });
 	return found != Entries.end() ? &*found : nullptr;
 }
 
@@ -243,7 +277,9 @@ FString Describe (std::span<const SProblemEntry> Entries)
 	FString text;
 	for (const SProblemEntry& entry : Entries)
 	{
-		text += FString::Format("{} {} [{}] {}\n", FormatDiagnosticCode(entry.Problem.Code), entry.Problem.Subject, entry.Asset, entry.Problem.Message);
+		text += FString::Format(
+			"{} {} [{}] {}\n", FormatDiagnosticCode(entry.Problem.Code), entry.Problem.Subject, entry.Asset,
+			entry.Problem.Message);
 	}
 	return text;
 }
@@ -299,18 +335,26 @@ TEST(ProblemList, TheListIsValidatesWithEachProblemsAssetAndTypeGroupedByAssetAn
 
 	// Grouped by asset, in the registry's order (the portable fold, then bytes), the worst severity first in mind.
 	const std::vector<SProblemGroup> all = GroupProblems(entries, SProblemFilter {});
-	EXPECT_EQ(AssetsOf(all), (std::vector<FString> { "/Engine", "/Project", P("Other/c.png"), P("Textures/a.png"), P("Textures/b.png") }));
-	const auto group = [&] (FStringView Asset) { return *std::find_if(all.begin(), all.end(), [&] (const SProblemGroup& G) { return G.Asset == Asset; }); };
+	EXPECT_EQ(
+		AssetsOf(all),
+		(std::vector<FString> { "/Engine", "/Project", P("Other/c.png"), P("Textures/a.png"), P("Textures/b.png") }));
+	const auto group = [&] (FStringView Asset)
+	{
+		return *std::find_if(all.begin(), all.end(), [&] (const SProblemGroup& G) { return G.Asset == Asset; });
+	};
 	EXPECT_EQ(group(P("Textures/a.png")).Worst, ESeverity::Error);
 	EXPECT_EQ(group(P("Textures/b.png")).Worst, ESeverity::Warning);
 	EXPECT_EQ(group(P("Textures/b.png")).Type, a->Type);
 
 	SProblemFilter filter;
 	filter.bErrors = false;
-	EXPECT_EQ(AssetsOf(GroupProblems(entries, filter)), (std::vector<FString> { P("Textures/b.png") })) << "warnings and infos only";
+	EXPECT_EQ(AssetsOf(GroupProblems(entries, filter)), (std::vector<FString> { P("Textures/b.png") }))
+		<< "warnings and infos only";
 	filter = {};
 	filter.Code = "meta00";
-	EXPECT_EQ(AssetsOf(GroupProblems(entries, filter)), (std::vector<FString> { P("Other/c.png"), P("Textures/a.png"), P("Textures/b.png") }))
+	EXPECT_EQ(
+		AssetsOf(GroupProblems(entries, filter)),
+		(std::vector<FString> { P("Other/c.png"), P("Textures/a.png"), P("Textures/b.png") }))
 		<< "a code's start, in any case";
 	filter.Code = "META005";
 	EXPECT_EQ(AssetsOf(GroupProblems(entries, filter)), (std::vector<FString> { P("Textures/b.png") }));
@@ -324,7 +368,8 @@ TEST(ProblemList, TheListIsValidatesWithEachProblemsAssetAndTypeGroupedByAssetAn
 	EXPECT_TRUE(GroupProblems(entries, filter).empty());
 	filter = {};
 	filter.Folder = "/project/textures/";
-	EXPECT_EQ(AssetsOf(GroupProblems(entries, filter)), (std::vector<FString> { P("Textures/a.png"), P("Textures/b.png") }))
+	EXPECT_EQ(
+		AssetsOf(GroupProblems(entries, filter)), (std::vector<FString> { P("Textures/a.png"), P("Textures/b.png") }))
 		<< "a folder under the fold, a trailing slash ignored";
 	EXPECT_EQ(GetProblemTypes(entries), std::vector<FString> { a->Type });
 }
@@ -335,7 +380,11 @@ TEST(ProblemList, GoToListsTheAssetItsFolderOrAnOrphansFolderAndOpenNamesTheProb
 	tree.WritePng("Textures/a.png");
 	tree.WritePng("Textures/b.png", 5u);
 	CRecordingVcsProvider vcs;
-	CRig rig(tree, vcs, [] (SLifecycleDesc&, SAssetRegistryDesc& Desc) { Desc.Lifecycle = nullptr; Desc.bWriter = false; });
+	CRig rig(tree, vcs, [] (SLifecycleDesc&, SAssetRegistryDesc& Desc)
+	{
+		Desc.Lifecycle = nullptr;
+		Desc.bWriter = false;
+	});
 	ASSERT_TRUE(rig.bOpened);
 	const CRegistryView& view = rig.Registry->Live();
 
@@ -370,11 +419,16 @@ TEST(ProblemList, GoToListsTheAssetItsFolderOrAnOrphansFolderAndOpenNamesTheProb
 	SDiagnostic meta001;
 	meta001.Subject = P("Textures/a.png");
 	meta001.File = "Content/Textures/a.png";
-	EXPECT_EQ(GetProblemFilePath(meta001, mounts), std::optional<std::filesystem::path>((tree.Tree.ProjectContent() / "Textures" / "a.png").lexically_normal()));
+	EXPECT_EQ(
+		GetProblemFilePath(meta001, mounts),
+		std::optional<std::filesystem::path>((tree.Tree.ProjectContent() / "Textures" / "a.png").lexically_normal()));
 	SDiagnostic mig001;
 	mig001.Subject = "/Project";
 	mig001.File = "Schemas/Migrations.yml";
-	EXPECT_EQ(GetProblemFilePath(mig001, mounts), std::optional<std::filesystem::path>((tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml").lexically_normal()));
+	EXPECT_EQ(
+		GetProblemFilePath(mig001, mounts),
+		std::optional<std::filesystem::path>(
+			(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml").lexically_normal()));
 	SDiagnostic broken;
 	broken.Subject = P("Textures/a.png.meta");
 	const std::optional<std::filesystem::path> asset = GetProblemFilePath(broken, mounts);
@@ -391,11 +445,16 @@ TEST(ProblemList, FixItsAreTheLifecyclesActionsDisabledWhereThisProcessWritesNot
 	tree.StopAutoRepairs();
 	tree.WritePng("a.png");
 	tree.WriteEnginePng("Fonts/x.png", 9u);
-	const FString engineCommand = FString::Format("\"{}\" assets fix --engine", FString::FromPath((tree.Tree.EngineDir() / "FRT.bat").make_preferred()));
+	const FString engineCommand = FString::Format(
+		"\"{}\" assets fix --engine", FString::FromPath((tree.Tree.EngineDir() / "FRT.bat").make_preferred()));
 	{
 		// A reader (a read-only editor, a guest): every action disabled.
 		CRecordingVcsProvider vcs;
-		CRig rig(tree, vcs, [] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc& Desc) { Lifecycle.bRepairs = false; Desc.bWriter = false; });
+		CRig rig(tree, vcs, [] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc& Desc)
+		{
+			Lifecycle.bRepairs = false;
+			Desc.bWriter = false;
+		});
 		ASSERT_TRUE(rig.bOpened);
 		rig.Settle();
 		rig.Settle(1600u);
@@ -482,12 +541,17 @@ TEST(ProblemList, AFixAppliedInALiveHostOnlyQueuesAndItsOutcomeComesFromTheLifec
 	EXPECT_TRUE(tree.Exists("a.png.meta"));
 	EXPECT_EQ(repairs.GetFixResult(queued.Ticket), EFixResult::Applied);
 	// A list made before the op ran says nothing; one made after it without the problem says fixed.
-	EXPECT_EQ(ResolvePendingFix(pendingA, EFixResult::Applied, {}, before, rig.Now - 1u, rig.Now), EFixOutcome::Pending);
+	EXPECT_EQ(
+		ResolvePendingFix(pendingA, EFixResult::Applied, {}, before, rig.Now - 1u, rig.Now), EFixOutcome::Pending);
 	EXPECT_EQ(pendingA.DoneMs, rig.Now);
 	SPendingFix stuck = pendingA;
-	EXPECT_EQ(ResolvePendingFix(stuck, EFixResult::Applied, {}, before, rig.Now + 1u, rig.Now + 1u), EFixOutcome::Pending);
-	EXPECT_EQ(ResolvePendingFix(stuck, EFixResult::Applied, {}, before, rig.Now + FixOutcomeTimeoutMs, rig.Now + FixOutcomeTimeoutMs),
-		EFixOutcome::NoChange) << "applied, and still reported by a list made long after";
+	EXPECT_EQ(
+		ResolvePendingFix(stuck, EFixResult::Applied, {}, before, rig.Now + 1u, rig.Now + 1u), EFixOutcome::Pending);
+	EXPECT_EQ(
+		ResolvePendingFix(
+			stuck, EFixResult::Applied, {}, before, rig.Now + FixOutcomeTimeoutMs, rig.Now + FixOutcomeTimeoutMs),
+		EFixOutcome::NoChange)
+		<< "applied, and still reported by a list made long after";
 	EXPECT_EQ(ResolvePendingFix(pendingA, EFixResult::Applied, {}, rig.List(), rig.Now, rig.Now), EFixOutcome::Fixed);
 
 	// Refused by the VCS: the lifecycle says so, with the refusal's message.
@@ -502,7 +566,9 @@ TEST(ProblemList, AFixAppliedInALiveHostOnlyQueuesAndItsOutcomeComesFromTheLifec
 	FString resultMessage;
 	EXPECT_EQ(repairs.GetFixResult(queuedB.Ticket, &resultMessage), EFixResult::Refused);
 	FString message;
-	EXPECT_EQ(ResolvePendingFix(pendingB, EFixResult::Refused, resultMessage, after, rig.Now, rig.Now, &message), EFixOutcome::Refused)
+	EXPECT_EQ(
+		ResolvePendingFix(pendingB, EFixResult::Refused, resultMessage, after, rig.Now, rig.Now, &message),
+		EFixOutcome::Refused)
 		<< Describe(after).CStr();
 	EXPECT_FALSE(message.IsEmpty());
 
@@ -522,7 +588,9 @@ TEST(ProblemList, AFixAppliedInALiveHostOnlyQueuesAndItsOutcomeComesFromTheLifec
 	const std::vector<SProblemEntry> again = rig.List();
 	EXPECT_NE(Find(again, Vcs002, P("b.png")), nullptr) << Describe(again).CStr();
 	EXPECT_EQ(repairs.GetFixResult(queuedRetry.Ticket, &resultMessage), EFixResult::Refused);
-	EXPECT_EQ(ResolvePendingFix(pendingRetry, EFixResult::Refused, resultMessage, again, rig.Now, rig.Now, &message), EFixOutcome::Refused);
+	EXPECT_EQ(
+		ResolvePendingFix(pendingRetry, EFixResult::Refused, resultMessage, again, rig.Now, rig.Now, &message),
+		EFixOutcome::Refused);
 
 	// Let through: applied, and the VCS002 goes.
 	vcs.Refuse("CheckOut", EVcsError::None);
@@ -535,7 +603,8 @@ TEST(ProblemList, AFixAppliedInALiveHostOnlyQueuesAndItsOutcomeComesFromTheLifec
 	rig.Settle();
 	EXPECT_TRUE(tree.Exists("b.png.meta"));
 	EXPECT_EQ(repairs.GetFixResult(queuedLast.Ticket), EFixResult::Applied);
-	EXPECT_EQ(ResolvePendingFix(pendingLast, EFixResult::Applied, {}, rig.List(), rig.Now, rig.Now), EFixOutcome::Fixed) << Describe(rig.List()).CStr();
+	EXPECT_EQ(ResolvePendingFix(pendingLast, EFixResult::Applied, {}, rig.List(), rig.Now, rig.Now), EFixOutcome::Fixed)
+		<< Describe(rig.List()).CStr();
 	EXPECT_EQ(repairs.GetFixResult(queuedLast.Ticket + 1u), EFixResult::Forgotten) << "never queued";
 }
 
@@ -547,7 +616,9 @@ TEST(ProblemList, TheProvidersCommandsAreShownForALostMetaAndAnUntrackedHalfAndA
 	tree.WriteMeta("a.png", MetaText(GuidA));
 	tree.WritePng("c.png", 5u);
 	tree.WriteMeta("c.png", MetaText(GuidB));
-	tree.WriteProjectContent("Big.png", "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n");
+	tree.WriteProjectContent(
+		"Big.png",
+		"version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n");
 	CCommandProvider vcs;
 	vcs.Inner.SetStatus(tree.Vcs("c.png"), SVcsStatus { EVcsState::Clean, {} });   // the source tracked, its meta not: VCS003
 	CRig rig(tree, vcs);
@@ -626,7 +697,8 @@ TEST(ProblemList, AMetaSwapsOldSourceOffersRelinkAndANewGuidButNoVcsRestore)
 	};
 	EXPECT_TRUE(has("Relink b.png.meta", ELifecycleAction::MoveMeta)) << labels.CStr();
 	EXPECT_TRUE(has("Give it a new GUID", ELifecycleAction::CreateMeta)) << labels.CStr();
-	EXPECT_TRUE(std::none_of(fixIts.begin(), fixIts.end(), [] (const SProblemFixIt& Fix) { return Fix.Kind == EProblemFixKind::Copy; }))
+	EXPECT_TRUE(std::none_of(
+		fixIts.begin(), fixIts.end(), [] (const SProblemFixIt& Fix) { return Fix.Kind == EProblemFixKind::Copy; }))
 		<< "a restore from the VCS would bring back a second meta with GuidA: " << labels.CStr();
 }
 
@@ -647,7 +719,8 @@ TEST(ProblemList, EachFixItsLabelSaysWhatItsActionDoes)
 	rig.Settle(1600u);
 	const std::vector<SProblemEntry> entries = rig.List();
 
-	const auto copy = std::find_if(entries.begin(), entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Meta003; });
+	const auto copy = std::find_if(
+		entries.begin(), entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Meta003; });
 	ASSERT_NE(copy, entries.end()) << Describe(entries).CStr();
 	const std::vector<SProblemFixIt> reGuid = GetProblemFixIts(copy->Problem, rig.Context());
 	ASSERT_FALSE(reGuid.empty()) << Describe(entries).CStr();
@@ -721,7 +794,8 @@ TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002NamingTheMigrateSt
 	CProblemTree tree("Залишок");
 	tree.WriteProjectContent("Materials/Камінь.frtmat.yml", "version: 3\nname: Stone\nroughness: 0.5\n");
 	tree.WriteMeta("Materials/Камінь.frtmat.yml", MetaText(GuidA));
-	tree.WriteProjectContent("Materials/Глина.frtmat.yml", "version: 4\nname: Clay\n$type: frt.Material\n$version: 4\nroughness: 0.75\n");
+	tree.WriteProjectContent(
+		"Materials/Глина.frtmat.yml", "version: 4\nname: Clay\n$type: frt.Material\n$version: 4\nroughness: 0.75\n");
 	tree.WriteMeta("Materials/Глина.frtmat.yml", MetaText(GuidD));
 	tree.WriteProjectContent("Materials/Мох.frt", "$type: frt.Material\n$version: 4\nroughness: 0.25\n");
 	tree.WriteMeta("Materials/Мох.frt", MetaText(GuidB));
@@ -736,7 +810,10 @@ TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002NamingTheMigrateSt
 	ASSERT_TRUE(rig.bOpened);
 	rig.Settle();
 	const std::vector<SProblemEntry> before = rig.List();
-	EXPECT_EQ(std::count_if(before.begin(), before.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }), 0)
+	EXPECT_EQ(
+		std::count_if(
+			before.begin(), before.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }),
+		0)
 		<< "no root records documents.material yet: " << Describe(before).CStr();
 
 	test::rules::WriteFile(projectLedger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - metas\n");
@@ -746,23 +823,33 @@ TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002NamingTheMigrateSt
 	EXPECT_EQ(stray->Problem.Severity, ESeverity::Warning);
 	EXPECT_EQ(stray->Problem.Subject, P("Materials/Камінь.frtmat.yml"));
 	EXPECT_EQ(stray->Problem.File, "Content/Materials/Камінь.frtmat.yml");
-	EXPECT_EQ(stray->Problem.Message, "'/Project/Materials/Камінь.frtmat.yml' is a legacy material document, and Schemas/Migrations.yml records "
+	EXPECT_EQ(
+		stray->Problem.Message,
+		"'/Project/Materials/Камінь.frtmat.yml' is a legacy material document, and Schemas/Migrations.yml records "
 		"documents.material: run FRT.bat assets migrate material-refs, then FRT.bat assets migrate documents, to make it a .frt (documents "
 		"refuses one with a .frt beside it)");
 	const SProblemEntry* converted = Find(project, Mig002, P("Materials/Глина.frtmat.yml"));
 	ASSERT_NE(converted, nullptr) << Describe(project).CStr();
-	EXPECT_EQ(converted->Problem.Message, "'/Project/Materials/Глина.frtmat.yml' is a legacy material document, and Schemas/Migrations.yml "
+	EXPECT_EQ(
+		converted->Problem.Message,
+		"'/Project/Materials/Глина.frtmat.yml' is a legacy material document, and Schemas/Migrations.yml "
 		"records documents.material: run FRT.bat assets migrate documents to make it a .frt (it refuses one with a .frt beside it)");
 	EXPECT_EQ(Find(project, Mig002, P("Materials/Мох.frt")), nullptr) << Describe(project).CStr();
-	EXPECT_EQ(Find(project, Mig002, "/Engine/Materials/Old.frtmat.yml"), nullptr) << "the engine's root has not migrated: " << Describe(project).CStr();
+	EXPECT_EQ(Find(project, Mig002, "/Engine/Materials/Old.frtmat.yml"), nullptr)
+		<< "the engine's root has not migrated: " << Describe(project).CStr();
 
 	test::rules::WriteFile(engineLedger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - metas\n");
 	const std::vector<SProblemEntry> engine = rig.List();
 	const SProblemEntry* engineStray = Find(engine, Mig002, "/Engine/Materials/Old.frtmat.yml");
 	ASSERT_NE(engineStray, nullptr) << Describe(engine).CStr();
-	EXPECT_TRUE(engineStray->Problem.Message.Contains("run FRT.bat assets migrate material-refs --engine, then FRT.bat assets migrate documents "
-		"--engine, to make it a .frt")) << engineStray->Problem.Message.CStr();
-	EXPECT_EQ(std::count_if(engine.begin(), engine.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }), 3);
+	EXPECT_TRUE(engineStray->Problem.Message.Contains(
+		"run FRT.bat assets migrate material-refs --engine, then FRT.bat assets migrate documents "
+		"--engine, to make it a .frt"))
+		<< engineStray->Problem.Message.CStr();
+	EXPECT_EQ(
+		std::count_if(
+			engine.begin(), engine.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }),
+		3);
 }
 
 // MIG002's colour-space pattern (M8 decision 28; Validation.h): a normal map (its meta: ColorSpace Normal, Variants Srgb)
@@ -773,29 +860,46 @@ TEST(ProblemList, ATextureUsedInAnotherSpaceThanItsSlotsIsMig002OnceTheRootRecor
 {
 	CProblemTree tree("Простір кольору");
 	tree.WritePng("Textures/Нормаль.png");
-	tree.WriteMeta("Textures/Нормаль.png", FString::Format("FormatVersion: 1\nGuid: {}\nSettingsVersion: 1\nSettings:\n  ColorSpace: Normal\n"
-		"  Variants: Srgb\n", GuidA));
-	const auto material = [] (FStringView Body) { return FString::Format("$type: frt.Material\n$version: 4\n{}", Body); };
-	tree.WriteProjectContent("Materials/Стіна.frt", material(FString::Format("albedo:\n  texture: {{ $asset: {}, path: /Project/Textures/Нормаль.png }}\n",
-		GuidA)));
+	tree.WriteMeta(
+		"Textures/Нормаль.png",
+		FString::Format(
+			"FormatVersion: 1\nGuid: {}\nSettingsVersion: 1\nSettings:\n  ColorSpace: Normal\n"
+			"  Variants: Srgb\n",
+			GuidA));
+	const auto material = [] (FStringView Body)
+	{
+		return FString::Format("$type: frt.Material\n$version: 4\n{}", Body);
+	};
+	tree.WriteProjectContent(
+		"Materials/Стіна.frt",
+		material(
+			FString::Format("albedo:\n  texture: {{ $asset: {}, path: /Project/Textures/Нормаль.png }}\n", GuidA)));
 	tree.WriteMeta("Materials/Стіна.frt", MetaText(GuidB));
-	tree.WriteProjectContent("Materials/Рельєф.frt", material(FString::Format("albedo:\n  texture: {{ $asset: {}, sub: \"variant:Srgb\", path: "
-		"/Project/Textures/Нормаль.png }}\nnormal:\n  texture: {{ $asset: {}, path: /Project/Textures/Нормаль.png }}\n", GuidA, GuidA)));
+	tree.WriteProjectContent(
+		"Materials/Рельєф.frt",
+		material(FString::Format(
+			"albedo:\n  texture: {{ $asset: {}, sub: \"variant:Srgb\", path: "
+			"/Project/Textures/Нормаль.png }}\nnormal:\n  texture: {{ $asset: {}, path: /Project/Textures/Нормаль.png }}\n",
+			GuidA, GuidA)));
 	tree.WriteMeta("Materials/Рельєф.frt", MetaText(GuidC));
 	const std::filesystem::path ledger = tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml";
-	test::rules::WriteFile(ledger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n");
+	test::rules::WriteFile(
+		ledger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n");
 	CRecordingVcsProvider vcs;
 	CRig rig(tree, vcs);
 	ASSERT_TRUE(rig.bOpened);
 	rig.Settle();
 	const auto count = [] (std::span<const SProblemEntry> Entries)
 	{
-		return std::count_if(Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
+		return std::count_if(
+			Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
 	};
 	const std::vector<SProblemEntry> before = rig.List();
 	EXPECT_EQ(count(before), 0) << "the root does not record texture-colorspaces: " << Describe(before).CStr();
 
-	test::rules::WriteFile(ledger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n");
+	test::rules::WriteFile(
+		ledger,
+		"FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n");
 	const std::vector<SProblemEntry> migrated = rig.List();
 	EXPECT_EQ(count(migrated), 1) << Describe(migrated).CStr();
 	const SProblemEntry* wall = Find(migrated, Mig002, P("Materials/Стіна.frt"));
@@ -804,9 +908,12 @@ TEST(ProblemList, ATextureUsedInAnotherSpaceThanItsSlotsIsMig002OnceTheRootRecor
 	EXPECT_EQ(wall->Problem.FieldPath, "albedo.texture");
 	EXPECT_EQ(wall->Problem.File, "Content/Materials/Стіна.frt");
 	EXPECT_EQ(wall->Problem.Line, 4u);
-	EXPECT_EQ(wall->Problem.Message, "'/Project/Materials/Стіна.frt': albedo.texture, a Srgb slot, uses '/Project/Textures/Нормаль.png', which is built as "
+	EXPECT_EQ(
+		wall->Problem.Message,
+		"'/Project/Materials/Стіна.frt': albedo.texture, a Srgb slot, uses '/Project/Textures/Нормаль.png', which is built as "
 		"Normal, and Schemas/Migrations.yml records texture-colorspaces: run FRT.bat assets migrate texture-colorspaces to give it the space its uses need");
-	EXPECT_EQ(Find(migrated, Mig002, P("Materials/Рельєф.frt")), nullptr) << "the variant in albedo and the main asset in normal: " << Describe(migrated).CStr();
+	EXPECT_EQ(Find(migrated, Mig002, P("Materials/Рельєф.frt")), nullptr)
+		<< "the variant in albedo and the main asset in normal: " << Describe(migrated).CStr();
 }
 
 // The colour-space pattern across repository roots (Validation.h): an engine texture (no settings: Srgb) in a project
@@ -818,13 +925,18 @@ TEST(ProblemList, ATextureOfAnotherRootUsedInAnotherSpaceIsMig002NamingThatRootA
 	CProblemTree tree("Чужий простір");
 	tree.WriteEnginePng("Textures/Шум.png");
 	tree.WriteEngineContent("Textures/Шум.png.meta", MetaText(GuidD));
-	const auto material = [] (FStringView Body) { return FString::Format("$type: frt.Material\n$version: 4\n{}", Body); };
+	const auto material = [] (FStringView Body)
+	{
+		return FString::Format("$type: frt.Material\n$version: 4\n{}", Body);
+	};
 	const FString engineNoise = FString::Format("{{ $asset: {}, path: /Engine/Textures/Шум.png }}", GuidD);
-	tree.WriteProjectContent("Materials/Рельєф.frt", material(FString::Format("normal:\n  texture: {}\n", engineNoise)));
+	tree.WriteProjectContent(
+		"Materials/Рельєф.frt", material(FString::Format("normal:\n  texture: {}\n", engineNoise)));
 	tree.WriteMeta("Materials/Рельєф.frt", MetaText(GuidB));
 	tree.WriteProjectContent("Materials/Фарба.frt", material(FString::Format("albedo:\n  texture: {}\n", engineNoise)));
 	tree.WriteMeta("Materials/Фарба.frt", MetaText(GuidC));
-	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml",
+	test::rules::WriteFile(
+		tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml",
 		"FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n");
 	CRecordingVcsProvider vcs;
 	CRig rig(tree, vcs);
@@ -832,7 +944,8 @@ TEST(ProblemList, ATextureOfAnotherRootUsedInAnotherSpaceIsMig002NamingThatRootA
 	rig.Settle();
 	const auto count = [] (std::span<const SProblemEntry> Entries)
 	{
-		return std::count_if(Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
+		return std::count_if(
+			Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
 	};
 	const std::vector<SProblemEntry> entries = rig.List();
 	EXPECT_EQ(count(entries), 1) << Describe(entries).CStr();
@@ -840,20 +953,28 @@ TEST(ProblemList, ATextureOfAnotherRootUsedInAnotherSpaceIsMig002NamingThatRootA
 	ASSERT_NE(relief, nullptr) << Describe(entries).CStr();
 	EXPECT_EQ(relief->Problem.Severity, ESeverity::Warning);
 	EXPECT_EQ(relief->Problem.FieldPath, "normal.texture");
-	EXPECT_EQ(relief->Problem.Message, "'/Project/Materials/Рельєф.frt': normal.texture, a Normal slot, uses '/Engine/Textures/Шум.png', which is built as "
+	EXPECT_EQ(
+		relief->Problem.Message,
+		"'/Project/Materials/Рельєф.frt': normal.texture, a Normal slot, uses '/Engine/Textures/Шум.png', which is built as "
 		"Srgb, and that texture is of another repository root (/Engine), whose migrate texture-colorspaces counts that root's uses alone: list Normal in "
 		"its meta's Settings.Variants and claim it here with sub: \"variant:Normal\", or use a texture of this root");
 	EXPECT_FALSE(relief->Problem.Message.Contains("run FRT.bat assets migrate")) << "this root's step cannot settle it";
 
-	tree.WriteProjectContent("Materials/Рельєф.frt", material(FString::Format("normal:\n  texture: {{ $asset: {}, sub: \"variant:Normal\", path: "
-		"/Engine/Textures/Шум.png }}\n", GuidD)));
+	tree.WriteProjectContent(
+		"Materials/Рельєф.frt",
+		material(FString::Format(
+			"normal:\n  texture: {{ $asset: {}, sub: \"variant:Normal\", path: "
+			"/Engine/Textures/Шум.png }}\n",
+			GuidD)));
 	const std::vector<SProblemEntry> claimed = rig.List();
 	EXPECT_EQ(count(claimed), 0) << "the field claims the Normal variant: " << Describe(claimed).CStr();
 }
 
+
 namespace
 {
-constexpr FStringLiteral ModelMaterialLedger = "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n";
+constexpr FStringLiteral ModelMaterialLedger =
+	"FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n";
 constexpr FStringLiteral MaterialDocument = "$type: frt.Material\n$version: 4\n";
 
 // Both primitives are reached through the default scene, so Assimp imports both materials before appending its default.
@@ -882,7 +1003,8 @@ void WriteModelMaterialSource (const CProblemTree& Tree, FStringView Path)
 	if (!bGlb)
 	{
 		Tree.WriteProjectContent(Path, json);
-		ASSERT_TRUE(platform::WriteFileBytes(Tree.Abs(Path).parent_path() / FStringView("Качка.bin").ToPath(), triangle));
+		ASSERT_TRUE(
+			platform::WriteFileBytes(Tree.Abs(Path).parent_path() / FStringView("Качка.bin").ToPath(), triangle));
 		return;
 	}
 
@@ -916,12 +1038,17 @@ void WriteModelMaterialSource (const CProblemTree& Tree, FStringView Path)
 void WriteRemappedDuck (const CProblemTree& Tree)
 {
 	WriteModelMaterialSource(Tree, "Models/Качка/Качка.gltf");
-	Tree.WriteMeta("Models/Качка/Качка.gltf", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
-		"{{ $asset: {}, path: /Project/Models/Качка/Качка_mat0.frt }}\n", MetaText(GuidA), GuidB));
+	Tree.WriteMeta(
+		"Models/Качка/Качка.gltf",
+		FString::Format(
+			"{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+			"{{ $asset: {}, path: /Project/Models/Качка/Качка_mat0.frt }}\n",
+			MetaText(GuidA), GuidB));
 	Tree.WriteProjectContent("Models/Качка/Качка_mat0.frt", MaterialDocument);
 	Tree.WriteMeta("Models/Качка/Качка_mat0.frt", MetaText(GuidB));
 }
 }
+
 
 // MIG002's `_mat<N>` pattern (M9a decision 42; Validation.h): beside a model whose meta's SubAssets.Remap names only
 // Качка_mat0, the documents named as its material 1 (`material:#1`) and as Assimp's appended default (`material:#default`)
@@ -947,7 +1074,8 @@ TEST(ProblemList, ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002Once
 	rig.Settle();
 	const auto count = [] (std::span<const SProblemEntry> Entries)
 	{
-		return std::count_if(Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
+		return std::count_if(
+			Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
 	};
 	const std::vector<SProblemEntry> before = rig.List();
 	EXPECT_EQ(count(before), 0) << Describe(before).CStr();
@@ -974,10 +1102,13 @@ TEST(ProblemList, AModelMaterialDocumentWhoseBaseNamesTheModelsMaterialIsNoMig00
 {
 	CProblemTree tree("Базовий матеріал");
 	WriteRemappedDuck(tree);
-	tree.WriteProjectContent("Models/Качка/Качка_mat1.frt", FString::Format("{}base: {{ $asset: {}, sub: \"material:#1\" }}\n",
-		MaterialDocument, GuidA));
+	tree.WriteProjectContent(
+		"Models/Качка/Качка_mat1.frt",
+		FString::Format("{}base: {{ $asset: {}, sub: \"material:#1\" }}\n", MaterialDocument, GuidA));
 	tree.WriteMeta("Models/Качка/Качка_mat1.frt", MetaText(GuidC));
-	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	test::rules::WriteFile(
+		tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml",
+		FString::Format("{}  - model-materials\n", ModelMaterialLedger));
 	CRecordingVcsProvider vcs;
 	CRig rig(tree, vcs);
 	ASSERT_TRUE(rig.bOpened);
@@ -995,7 +1126,9 @@ TEST(ProblemList, AModelMaterialDocumentBesideAModelWithNoRemapBlockIsNoMig002)
 	tree.WriteMeta("Models/Куб.gltf", MetaText(GuidA));
 	tree.WriteProjectContent("Models/Куб_mat0.frt", MaterialDocument);
 	tree.WriteMeta("Models/Куб_mat0.frt", MetaText(GuidB));
-	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	test::rules::WriteFile(
+		tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml",
+		FString::Format("{}  - model-materials\n", ModelMaterialLedger));
 	CRecordingVcsProvider vcs;
 	CRig rig(tree, vcs);
 	ASSERT_TRUE(rig.bOpened);
@@ -1012,13 +1145,19 @@ TEST(ProblemList, AGlbSiblingWithARemapBlockReportsMig002WhenTheGltfSiblingHasNo
 	WriteModelMaterialSource(tree, "Models/Качка.gltf");
 	tree.WriteMeta("Models/Качка.gltf", MetaText(GuidA));
 	WriteModelMaterialSource(tree, "Models/Качка.glb");
-	tree.WriteMeta("Models/Качка.glb", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
-		"{{ $asset: {}, path: /Project/Models/Качка_mat0.frt }}\n", MetaText(GuidB), GuidD));
+	tree.WriteMeta(
+		"Models/Качка.glb",
+		FString::Format(
+			"{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+			"{{ $asset: {}, path: /Project/Models/Качка_mat0.frt }}\n",
+			MetaText(GuidB), GuidD));
 	tree.WriteProjectContent("Models/Качка_mat0.frt", MaterialDocument);
 	tree.WriteMeta("Models/Качка_mat0.frt", MetaText(GuidD));
 	tree.WriteProjectContent("Models/Качка_mat1.frt", MaterialDocument);
 	tree.WriteMeta("Models/Качка_mat1.frt", MetaText(GuidC));
-	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	test::rules::WriteFile(
+		tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml",
+		FString::Format("{}  - model-materials\n", ModelMaterialLedger));
 	CRecordingVcsProvider vcs;
 	CRig rig(tree, vcs);
 	ASSERT_TRUE(rig.bOpened);
@@ -1027,7 +1166,8 @@ TEST(ProblemList, AGlbSiblingWithARemapBlockReportsMig002WhenTheGltfSiblingHasNo
 	const SProblemEntry* leftover = Find(entries, Mig002, P("Models/Качка_mat1.frt"));
 	ASSERT_NE(leftover, nullptr) << Describe(entries).CStr();
 	EXPECT_EQ(leftover->Problem.Severity, ESeverity::Warning);
-	EXPECT_TRUE(leftover->Problem.Message.Contains("'/Project/Models/Качка.glb' (material:#1)")) << Describe(entries).CStr();
+	EXPECT_TRUE(leftover->Problem.Message.Contains("'/Project/Models/Качка.glb' (material:#1)"))
+		<< Describe(entries).CStr();
 }
 
 // A model's former path cannot make it a sibling of a `_mat<N>` document left behind when the model moved.
@@ -1036,13 +1176,19 @@ TEST(ProblemList, AModelMaterialDocumentAtAModelsFormerPathIsNoMig002)
 {
 	CProblemTree tree("Переміщена качка");
 	WriteModelMaterialSource(tree, "Models/New/Качка.gltf");
-	tree.WriteMeta("Models/New/Качка.gltf", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
-		"{{ $asset: {}, path: /Project/Models/New/Качка_mat0.frt }}\nFormerPaths:\n  - /Project/Models/Old/Качка.gltf\n", MetaText(GuidA), GuidB));
+	tree.WriteMeta(
+		"Models/New/Качка.gltf",
+		FString::Format(
+			"{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+			"{{ $asset: {}, path: /Project/Models/New/Качка_mat0.frt }}\nFormerPaths:\n  - /Project/Models/Old/Качка.gltf\n",
+			MetaText(GuidA), GuidB));
 	tree.WriteProjectContent("Models/New/Качка_mat0.frt", MaterialDocument);
 	tree.WriteMeta("Models/New/Качка_mat0.frt", MetaText(GuidB));
 	tree.WriteProjectContent("Models/Old/Качка_mat1.frt", MaterialDocument);
 	tree.WriteMeta("Models/Old/Качка_mat1.frt", MetaText(GuidC));
-	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	test::rules::WriteFile(
+		tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml",
+		FString::Format("{}  - model-materials\n", ModelMaterialLedger));
 	CRecordingVcsProvider vcs;
 	CRig rig(tree, vcs);
 	ASSERT_TRUE(rig.bOpened);

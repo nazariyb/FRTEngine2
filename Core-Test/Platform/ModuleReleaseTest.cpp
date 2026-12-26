@@ -33,8 +33,10 @@ struct SEvent
 	bool operator== (const SEvent&) const = default;
 };
 
+
 constexpr int32 DrainStep = -1;
 constexpr int32 UnloadStep = -2;
+
 
 class CRecordingListener final : public IModuleReleaseListener
 {
@@ -44,12 +46,9 @@ public:
 		, Events(InEvents)
 	{}
 
-	~CRecordingListener () override
-	{
-		RemoveModuleReleaseListener(*this);
-	}
+	virtual ~CRecordingListener () override { RemoveModuleReleaseListener(*this); }
 
-	void OnModuleRelease (EModuleReleasePhase Phase, const SModuleImage& Image) override
+	virtual void OnModuleRelease (EModuleReleasePhase Phase, const SModuleImage& Image) override
 	{
 		LastImage = Image;
 		Events.push_back({ Who, Phase });
@@ -59,7 +58,7 @@ public:
 		}
 	}
 
-	void OnModuleLoaded (const SModuleLoadInfo& Info) override
+	virtual void OnModuleLoaded (const SModuleLoadInfo& Info) override
 	{
 		LoadedTypes.assign(Info.ChangedTypes.begin(), Info.ChangedTypes.end());
 	}
@@ -68,8 +67,9 @@ public:
 	std::vector<SEvent>& Events;
 	SModuleImage LastImage;
 	std::vector<uint16> LoadedTypes;
-	std::function<void (EModuleReleasePhase)> OnPhase;
+	std::function<void(EModuleReleasePhase)> OnPhase;
 };
+
 
 std::vector<EModuleReleasePhase> GetExpectedPhases ()
 {

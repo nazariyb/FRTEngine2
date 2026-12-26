@@ -28,6 +28,7 @@ FRT_CORE_API uint32 InternPrimaryAlias (FStringView Alias);
 // The alias as it was first interned, valid for the process's life; empty for an index that was never given. Any thread, no lock.
 [[nodiscard]] FRT_CORE_API FStringView GetPrimaryAliasName (uint32 AliasId) noexcept;
 
+
 struct FRT_CORE_API SPrimaryAssetId
 {
 	uint32 AliasId = ~0u;   // an index into the process-wide alias table; never reused
@@ -46,6 +47,7 @@ struct FRT_CORE_API SPrimaryAssetId
 	// The same alias, and names equal under the portable fold.
 	[[nodiscard]] bool operator== (const SPrimaryAssetId& Other) const noexcept;
 };
+
 
 static_assert(sizeof(SPrimaryAssetId) == 32u);
 }

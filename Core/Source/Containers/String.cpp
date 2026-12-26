@@ -60,7 +60,7 @@ SStringMatch FindForReplace (FStringView Text, FStringView Needle, uint32 Start,
 	if (Case == ESearchCase::CaseSensitive)
 	{
 		const uint32 index = Text.Find(Needle, Start);
-		return index == FStringView::NotFound ? SStringMatch() : SStringMatch{ index, Needle.Len() };
+		return index == FStringView::NotFound ? SStringMatch() : SStringMatch { index, Needle.Len() };
 	}
 	return string_impl::FindFolded(Text, Needle, Start, Case);
 }
@@ -71,12 +71,10 @@ bool IsEscapedCodePoint (char32_t CodePoint) noexcept
 {
 	switch (unicode::tables::LookupGeneralCategory(CodePoint))
 	{
-	case unicode::EGeneralCategory::Control:
-	case unicode::EGeneralCategory::LineSeparator:
-	case unicode::EGeneralCategory::ParagraphSeparator:
-		return true;
-	default:
-		break;
+		case unicode::EGeneralCategory::Control:
+		case unicode::EGeneralCategory::LineSeparator:
+		case unicode::EGeneralCategory::ParagraphSeparator: return true;
+		default: break;
 	}
 	return CodePoint == 0x061Cu || CodePoint == 0x200Eu || CodePoint == 0x200Fu
 		|| (CodePoint >= 0x202Au && CodePoint <= 0x202Eu) || (CodePoint >= 0x2066u && CodePoint <= 0x2069u);
@@ -106,16 +104,18 @@ constexpr char ReplacementCharacterUtf8[] = "\xEF\xBF\xBD";
 // reserved scratch string.
 constexpr uint32 FormatStackBytes = 256u;
 
+
 // Where VAppendFormat formats: a stack buffer, and a heap string the output moves to once it outgrows the
 // buffer (one pass either way). Never the string itself: an argument may view it, and vformat_to reads
 // the arguments while it writes.
 struct SFormatScratch
 {
 	char Stack[FormatStackBytes];
-	uint32 Count = 0u;      // bytes in Stack
-	FString Heap;           // all of the output, once bSpilled
+	uint32 Count = 0u;   // bytes in Stack
+	FString Heap;        // all of the output, once bSpilled
 	bool bSpilled = false;
 };
+
 
 class FFormatScratchIterator
 {
@@ -224,7 +224,8 @@ void FString::ChangeCapacity (uint32 NewCapacity) noexcept
 	frt_assert(NewCapacity > InlineCapacity && NewCapacity >= Len())
 	if (IsHeapAllocated())
 	{
-		Storage.Heap.Data = static_cast<char*>(string_detail::Reallocate(Storage.Heap.Data, static_cast<size_t>(NewCapacity) + 1u));
+		Storage.Heap.Data =
+			static_cast<char*>(string_detail::Reallocate(Storage.Heap.Data, static_cast<size_t>(NewCapacity) + 1u));
 		Storage.Heap.Capacity = NewCapacity;
 		return;
 	}
@@ -265,7 +266,7 @@ void FString::ShrinkToFit () noexcept
 	if (length <= InlineCapacity)
 	{
 		char* block = Storage.Heap.Data;
-		UStorage storage{};
+		UStorage storage {};
 		std::memcpy(storage.Inline.Data, block, length);
 		storage.Inline.Tag = static_cast<uint8>(length);
 		Storage = storage;
@@ -435,7 +436,8 @@ uint32 FString::ReplaceImpl (FStringView From, FStringView To, ESearchCase Case)
 
 	const uint32 newLength = string_detail::CheckLength(outLength);
 	const uint32 shift = string_detail::CheckLength(lead);
-	EnsureCapacity(string_detail::CheckLength(newLength > length + static_cast<uint64>(shift) ? newLength - length : shift));
+	EnsureCapacity(
+		string_detail::CheckLength(newLength > length + static_cast<uint64>(shift) ? newLength - length : shift));
 
 	// Pass 2, in place: the text moves up by the largest lead, so writing from the front never reaches
 	// bytes still to be read. The block stays the same whenever it is large enough.
@@ -654,7 +656,9 @@ FString& FString::ConvertCase (unicode::ECaseMapping Mapping) noexcept
 	for (uint32 i = read; i < length;)
 	{
 		const unicode::SDecodedCodePoint unit = unicode::DecodeUtf8(data + i, length - i);
-		remaining += unit.bWellFormed ? unicode::Utf8Length(unicode::tables::LookupMapCase(unit.CodePoint, Mapping)) : unit.Length;
+		remaining += unit.bWellFormed
+			? unicode::Utf8Length(unicode::tables::LookupMapCase(unit.CodePoint, Mapping))
+			: unit.Length;
 		i += unit.Length;
 	}
 
@@ -792,7 +796,10 @@ FString FString::FromUtf8Lossy (FStringView Bytes) noexcept
 	for (uint32 i = 0u; i < Bytes.Len();)
 	{
 		const unicode::SDecodedCodePoint unit = unicode::DecodeUtf8(Bytes.GetData() + i, Bytes.Len() - i);
-		result.Append(unit.bWellFormed ? FStringView(Bytes.GetData() + i, unit.Length) : FStringView(ReplacementCharacterUtf8, 3u));
+		result.Append(
+			unit.bWellFormed
+				? FStringView(Bytes.GetData() + i, unit.Length)
+				: FStringView(ReplacementCharacterUtf8, 3u));
 		i += unit.Length;
 	}
 	return result;
@@ -835,22 +842,22 @@ FString FString::Escape (FStringView Text) noexcept
 		{
 			switch (byte)
 			{
-			case '\\': result.Append("\\\\"); break;
-			case '"': result.Append("\\\""); break;
-			case '\n': result.Append("\\n"); break;
-			case '\r': result.Append("\\r"); break;
-			case '\t': result.Append("\\t"); break;
-			case '\0': result.Append("\\0"); break;
-			default:
-				if (ascii::IsControl(byte))
-				{
-					AppendHexEscape(result, byte);
-				}
-				else
-				{
-					result.AppendChar(byte);
-				}
-				break;
+				case '\\': result.Append("\\\\"); break;
+				case '"': result.Append("\\\""); break;
+				case '\n': result.Append("\\n"); break;
+				case '\r': result.Append("\\r"); break;
+				case '\t': result.Append("\\t"); break;
+				case '\0': result.Append("\\0"); break;
+				default:
+					if (ascii::IsControl(byte))
+					{
+						AppendHexEscape(result, byte);
+					}
+					else
+					{
+						result.AppendChar(byte);
+					}
+					break;
 			}
 			++i;
 			continue;
@@ -894,31 +901,30 @@ std::optional<FString> FString::Unescape (FStringView Text) noexcept
 		}
 		switch (data[i])
 		{
-		case '\\': result.AppendChar('\\'); break;
-		case '"': result.AppendChar('"'); break;
-		case '\'': result.AppendChar('\''); break;
-		case 'n': result.AppendChar('\n'); break;
-		case 'r': result.AppendChar('\r'); break;
-		case 't': result.AppendChar('\t'); break;
-		case '0': result.AppendChar('\0'); break;
-		case 'x':
-		{
-			if (length - i < 3u)
+			case '\\': result.AppendChar('\\'); break;
+			case '"': result.AppendChar('"'); break;
+			case '\'': result.AppendChar('\''); break;
+			case 'n': result.AppendChar('\n'); break;
+			case 'r': result.AppendChar('\r'); break;
+			case 't': result.AppendChar('\t'); break;
+			case '0': result.AppendChar('\0'); break;
+			case 'x':
 			{
-				return std::nullopt;
+				if (length - i < 3u)
+				{
+					return std::nullopt;
+				}
+				const int32 high = ascii::HexValue(data[i + 1u]);
+				const int32 low = ascii::HexValue(data[i + 2u]);
+				if (high < 0 || low < 0)
+				{
+					return std::nullopt;
+				}
+				result.AppendChar(static_cast<char>((high << 4) | low));
+				i += 2u;
+				break;
 			}
-			const int32 high = ascii::HexValue(data[i + 1u]);
-			const int32 low = ascii::HexValue(data[i + 2u]);
-			if (high < 0 || low < 0)
-			{
-				return std::nullopt;
-			}
-			result.AppendChar(static_cast<char>((high << 4) | low));
-			i += 2u;
-			break;
-		}
-		default:
-			return std::nullopt;
+			default: return std::nullopt;
 		}
 	}
 	return result;

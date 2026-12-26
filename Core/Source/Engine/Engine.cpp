@@ -58,7 +58,8 @@ struct CEngine::SGraphics
 	std::unique_ptr<CImGuiLayer> Ui;
 };
 #else
-struct CEngine::SGraphics {};
+struct CEngine::SGraphics
+{};
 #endif
 
 CCoreModuleReleaseListener::CCoreModuleReleaseListener ()
@@ -73,7 +74,9 @@ CCoreModuleReleaseListener::~CCoreModuleReleaseListener ()
 	platform::RemoveModuleReleaseListener(*this);
 }
 
-void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
+void CCoreModuleReleaseListener::OnModuleRelease (
+	platform::EModuleReleasePhase Phase,
+	const platform::SModuleImage& Image)
 {
 	switch (Phase)
 	{
@@ -102,9 +105,7 @@ void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase 
 #endif
 			CComponentRegistry::Get().ReleaseModule(Image);
 			break;
-		case platform::EModuleReleasePhase::Verify:
-			reflect::CTypeRegistry::Get().VerifyReleased(Image);
-			break;
+		case platform::EModuleReleasePhase::Verify: reflect::CTypeRegistry::Get().VerifyReleased(Image); break;
 		case platform::EModuleReleasePhase::AfterUnload:
 			// Unloading still ran the module's code (DLL_PROCESS_DETACH, its static destructors), which may have recorded
 			// scopes after the collection above: collected again, without reading their names.
@@ -114,8 +115,7 @@ void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase 
 		case platform::EModuleReleasePhase::Discard:
 		case platform::EModuleReleasePhase::Callbacks:
 		case platform::EModuleReleasePhase::ReleaseImage:
-		case platform::EModuleReleasePhase::ReleaseTypes:
-			break;
+		case platform::EModuleReleasePhase::ReleaseTypes: break;
 	}
 }
 
@@ -143,8 +143,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	//    library, and everything below may read settings. Layers, weakest first: engine,
 	//    project, user, then -Section:Key=Value launch arguments (never saved).
 	Config.LoadDefaultLayers();
-	if (const uint32 applied = Config.ApplyCommandLineArguments(platform::GetCommandLineArguments()); applied > 0u
-		&& !Desc.bToolHost)
+	if (const uint32 applied = Config.ApplyCommandLineArguments(platform::GetCommandLineArguments());
+		applied > 0u && !Desc.bToolHost)
 	{
 		std::printf("[config] %u command-line override(s)\n", applied);
 	}
@@ -176,7 +176,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	GameModule = std::make_unique<CGameModule>(WorkerPool.get());
 	// A tool host's standard output is its own (a --json stream): it reports a failure itself.
 	GameModule->SetQuiet(Desc.bToolHost);
-	if (const FString module = Desc.bConfiguredGameModule ? CGameModule::GetConfiguredName(Config) : Desc.GameModule; !module.IsEmpty())
+	if (const FString module = Desc.bConfiguredGameModule ? CGameModule::GetConfiguredName(Config) : Desc.GameModule;
+		!module.IsEmpty())
 	{
 		GameModule->Load(module);
 	}
@@ -226,8 +227,9 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	// subscribes: one handle per mount, so that the folders below stay free to rename while the editor runs.
 	{
 		std::vector<SDiagnostic> diagnostics;
-		MountTable = std::make_shared<const assets::CMountTable>(assets::CMountTable::Resolve(paths::GetEngineContentDir(),
-			paths::GetEngineConfigPath().parent_path(), paths::HasProject() ? paths::GetProjectDir() : std::filesystem::path(), &diagnostics));
+		MountTable = std::make_shared<const assets::CMountTable>(assets::CMountTable::Resolve(
+			paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
+			paths::HasProject() ? paths::GetProjectDir() : std::filesystem::path(), &diagnostics));
 		for (const SDiagnostic& diagnostic : diagnostics)
 		{
 			log::Warning(log::Assets, "{}: {}", assets::ToDisplayText(diagnostic.Subject), diagnostic.Message);
@@ -240,7 +242,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		paths::SetMountTable(MountTable);
 		// Safety.BuilderSourceGuard (§4.8) of the rule file that governs this process, the project's (the engine's with no
 		// project), before anything keys a builder's step (assets::ApplySafetyOfRuleFile).
-		const assets::SMount* governing = MountTable->Find(paths::HasProject() ? assets::ProjectMountId : assets::EngineMountId);
+		const assets::SMount* governing =
+			MountTable->Find(paths::HasProject() ? assets::ProjectMountId : assets::EngineMountId);
 		if (governing != nullptr)
 		{
 			(void)assets::ApplySafetyOfRuleFile(governing->RulesFile);
@@ -251,8 +254,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	// /Project at its Content, no rule file read and no plugin looked for (CMountTable::ForPackage), installed for
 	// paths::ToMountPath and FromMountPath as in dev, so a path means one asset in every host. A Release host is a package's
 	// game: it always has a project.
-	MountTable = std::make_shared<const assets::CMountTable>(assets::CMountTable::ForPackage(paths::GetEngineContentDir(),
-		paths::GetProjectContentDir()));
+	MountTable = std::make_shared<const assets::CMountTable>(
+		assets::CMountTable::ForPackage(paths::GetEngineContentDir(), paths::GetProjectContentDir()));
 	paths::SetMountTable(MountTable);
 #endif
 
@@ -327,8 +330,9 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		{
 			const bool bVisible = Config.Get("Automation", "Visible", false);
 			params.Presence = bVisible ? EWindowPresence::NoActivate : EWindowPresence::OffScreen;
-			log::Info("window", "scripted run: never activated, {}", bVisible ? "on the screen ([Automation] Visible=1)"
-				: "on no monitor (-Automation:Visible=1 shows it)");
+			log::Info(
+				"window", "scripted run: never activated, {}",
+				bVisible ? "on the screen ([Automation] Visible=1)" : "on no monitor (-Automation:Visible=1 shows it)");
 		}
 		ImGui_ImplWin32_EnableDpiAwareness();
 		Graphics = std::make_unique<SGraphics>();
@@ -360,7 +364,9 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		}
 		else
 		{
-			log::Warning("shader", "[Render] ShaderRoot \"{}\" is no directory; the engine's shaders are used", FString::FromUtf8Lossy(shaderRoot));
+			log::Warning(
+				"shader", "[Render] ShaderRoot \"{}\" is no directory; the engine's shaders are used",
+				FString::FromUtf8Lossy(shaderRoot));
 		}
 	}
 #endif
@@ -372,8 +378,10 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	DisplayOptions = Graphics->Renderer->GetDisplayOptions();
 	// Clamp the config's monitor index before anything indexes per-monitor data with it.
 	display.MonitorIndex = DisplayOptions.ClampMonitorIndex(display.MonitorIndex);
-	display.ResolutionIndex = DisplayOptions.GetResolutionIndex(static_cast<uint8>(display.MonitorIndex), display.GetResolution());
-	display.RefreshRateIndex = DisplayOptions.GetRefreshRateIndex(static_cast<uint8>(display.MonitorIndex), display.RefreshRateTxt);
+	display.ResolutionIndex =
+		DisplayOptions.GetResolutionIndex(static_cast<uint8>(display.MonitorIndex), display.GetResolution());
+	display.RefreshRateIndex =
+		DisplayOptions.GetRefreshRateIndex(static_cast<uint8>(display.MonitorIndex), display.RefreshRateTxt);
 	Graphics->Renderer->bVSyncEnabled = display.bVSync;
 	if (Desc.bMaximizeWindow)
 	{
@@ -711,7 +719,8 @@ void CEngine::ApplyDisplaySettings ()
 	{
 		uint32 numerator = 0u;
 		uint32 denominator = 0u;
-		math::DecodeTwoFromOne(refreshRates[math::ClampIndex(display.RefreshRateIndex, refreshRates.size())], numerator, denominator);
+		math::DecodeTwoFromOne(
+			refreshRates[math::ClampIndex(display.RefreshRateIndex, refreshRates.size())], numerator, denominator);
 		Graphics->Renderer->DisplayRefreshRate = { numerator, denominator };
 	}
 

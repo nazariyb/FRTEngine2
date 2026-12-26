@@ -20,6 +20,7 @@ namespace frt::graphics
 class CRenderContext;
 }
 
+
 namespace frt::reflect
 {
 struct SRegisterContext;
@@ -84,6 +85,7 @@ enum class ETrimReason : uint8
 	Shutdown,        // the stage's ShutDown: everything Cached
 };
 
+
 /**
  * A load's place in issue order (§8.10; M8 decision 7): the sequence of the request whose closure walk reached it first
  * or lowest, then (entry index << 32) | the walk's post-order index, compared lexicographically, so dependencies order
@@ -98,6 +100,7 @@ struct SIssueOrder
 	constexpr auto operator<=> (const SIssueOrder&) const noexcept = default;
 };
 
+
 // Decode's input: a slot's chunks as raw bytes (decompressed and checked by the pipeline), Header first.
 struct SDecodeInput
 {
@@ -110,6 +113,7 @@ struct SDecodeInput
 	CAssetHeap* Heap = nullptr;                         // where Decode allocates; never null
 	SAssetHeapTag Tag;                                  // the tag Decode's blocks carry (its slot's asset type and set)
 };
+
 
 /**
  * Decode's output, a message from a worker to the main thread: CAssetHeap blocks and plain numbers. Blocks are what
@@ -127,6 +131,7 @@ struct SDecodeOutput
 	uint32 ErrorCode = 0u;
 	FString ErrorText;
 };
+
 
 /**
  * What Finalize may use and report (main thread). Step counts the calls before this one for this load (Continue); with
@@ -162,8 +167,8 @@ struct SFinalizeContext
 	double DeadlineSeconds = 0.0;
 
 	void* Manager = nullptr;
-	SAssetId64 (*ResolveIdFn) (void* Manager, const SAssetId& Authored) = nullptr;
-	HAsset (*FindSlotFn) (void* Manager, SAssetId64 Canonical) = nullptr;
+	SAssetId64 (*ResolveIdFn)(void* Manager, const SAssetId& Authored) = nullptr;
+	HAsset (*FindSlotFn)(void* Manager, SAssetId64 Canonical) = nullptr;
 
 	uint32 ErrorCode = 0u;
 	FString ErrorText;
@@ -174,11 +179,13 @@ struct SFinalizeContext
 	{
 		return ResolveIdFn != nullptr ? ResolveIdFn(Manager, Authored) : SAssetId64 {};
 	}
+
 	[[nodiscard]] HAsset FindSlot (SAssetId64 Canonical) const
 	{
 		return FindSlotFn != nullptr ? FindSlotFn(Manager, Canonical) : HAsset {};
 	}
 };
+
 
 /**
  * Unload's context (main thread). bReleasingImage: the barrier's ReleaseImage step (§6.7) unloads a payload of a module
@@ -200,6 +207,7 @@ struct SUnloadContext
 	bool bSwapped = false;
 };
 
+
 // A pool tick's context (inside the CPU Pump, or the GPU tick inside the renderer's recording).
 struct SResidencyContext
 {
@@ -207,6 +215,7 @@ struct SResidencyContext
 	bool bDeterministic = false;
 	uint32 SoftCacheMinFrames = 120u;
 };
+
 
 class IAssetType
 {
@@ -240,11 +249,20 @@ public:
 	 * (a data asset's type's default instance) and RowType (a table's empty table): never null for a bound type. Taken
 	 * when the slot is created, so Payload is valid before anyone can Get().
 	 */
-	[[nodiscard]] virtual const void* GetPlaceholder (EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const = 0;
+	[[nodiscard]] virtual const void* GetPlaceholder (
+		EPlaceholder Kind,
+		reflect::TypeId Type,
+		reflect::TypeId RowType) const = 0;
 	[[nodiscard]] virtual IResidencyPool* GetPool () const = 0;
+
 	// The eviction tie-break (§8.7): what reloading the payload would cost, in bytes.
-	[[nodiscard]] virtual uint64 GetReloadCost (const void* Payload) const { (void)Payload; return 0u; }
+	[[nodiscard]] virtual uint64 GetReloadCost (const void* Payload) const
+	{
+		(void)Payload;
+		return 0u;
+	}
 };
+
 
 class IResidencyPool
 {
@@ -256,6 +274,7 @@ public:
 	// The bytes the pool charges: the input of its budget, eviction and admission. A GPU pool's are its slots' GPU bytes;
 	// CpuData's are every slot's CPU bytes, a GPU pool's slots' included (M9a decision 23; one sum from M9b decision 9).
 	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
+
 	/**
 	 * Whether the pool's copy of Owner's payload (a GPU pool's resource, written from what its type's Finalize admitted)
 	 * shows the payload Owner holds, or is on its way to: false from a failed write of that copy, or from a replacement that
@@ -263,7 +282,12 @@ public:
 	 * manager's reload cutoff asks it (M9a amendment G4): a reload that would make the same payload is still the retry of
 	 * an upload that failed. Main thread. A pool that keeps no copy of its own (CpuData) answers true.
 	 */
-	[[nodiscard]] virtual bool IsCopyCurrent (HAsset Owner) const { (void)Owner; return true; }
+	[[nodiscard]] virtual bool IsCopyCurrent (HAsset Owner) const
+	{
+		(void)Owner;
+		return true;
+	}
+
 	// Inside the CPU Pump (step 8): the pool's own bookkeeping, and the first step of the one pressure sequence of every pool
 	// (M9b decision 5): while it is over budget (assets::IsOverBudget, EvictionOrder.h) a GPU pool may release its own copies
 	// of loaded (Ready or Cached) slots, lowest rank first by EvictsBefore - the GpuGeometry pool's kept buffers from M9b,
@@ -273,9 +297,15 @@ public:
 	// pool of any of their entries is over budget. A pool's charge drops synchronously in its type's Unload, so an eviction
 	// frees its bytes at once.
 	virtual void TickCpu (const SResidencyContext& Context) = 0;
+
 	// Inside the renderer's recording (decision 40), for every registered pool: a GPU pool's issue, writes and
 	// publication (the GpuTextures pool, which the renderer registers, M8 decision 5); CpuData has none.
-	virtual void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render) { (void)Context; (void)Render; }
+	virtual void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render)
+	{
+		(void)Context;
+		(void)Render;
+	}
+
 	// Frees up to BytesToFree under pressure, lowest rank first (EvictsBefore), and returns the bytes freed: a GPU pool
 	// releases its own copies of loaded (Ready or Cached) slots as in TickCpu (0 where it keeps none to release), and
 	// CpuData runs the manager's eviction walk over its Cached slots. The same pressure sequence as Pump step 8 (M9b
@@ -285,6 +315,7 @@ public:
 	// No queued, in-flight or unpublished work (GPU reads, BLAS builds).
 	[[nodiscard]] virtual bool IsIdle () const = 0;
 };
+
 
 /**
  * The registrar member SGameTypeRegistrar::AssetTypes (SAssetTypeRegistrar, Engine/GameTypes.h) for the module Context

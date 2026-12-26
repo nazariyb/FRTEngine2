@@ -85,11 +85,13 @@ constexpr double kAssetsDetachTimeoutSlackSeconds = 0.016;
 DirectX::XMMATRIX MakeReversedInfinitePerspective (float FovY, float Aspect, float Near)
 {
 	const float f = 1.0f / std::tan(0.5f * FovY);
+	// clang-format off
 	return DirectX::XMMATRIX(
 		f / Aspect, 0.0f, 0.0f, 0.0f,
 		0.0f, f, 0.0f, 0.0f,
 		0.0f, 0.0f, 0.0f, 1.0f,
 		0.0f, 0.0f, Near, 0.0f);
+	// clang-format on
 }
 
 uint64 HashBytes (uint64 Hash, const void* Data, size_t Size)
@@ -129,7 +131,9 @@ void ConfigureDumps (CFrameCapture& Capture)
 		const std::optional<std::filesystem::path> path = directoryValue->TryToPath();
 		if (!path)
 		{
-			log::Warning("rhi", "warning: FRT_DUMP_DIR={} is not a path: no pass dumps", FString::FromUtf8Lossy(*directoryValue));
+			log::Warning(
+				"rhi", "warning: FRT_DUMP_DIR={} is not a path: no pass dumps",
+				FString::FromUtf8Lossy(*directoryValue));
 			return;
 		}
 		directory = *path;
@@ -141,6 +145,7 @@ void ConfigureDumps (CFrameCapture& Capture)
 		log::Warning("rhi", "warning: switch FRT_DUMP_DIR={} active", *directoryValue);
 	}
 }
+
 
 // One output a pass dump copies: the texture, in the state the frame left it in at that point. Not const: the dump's
 // round trip to CopySource and back goes through the texture's state.
@@ -155,8 +160,13 @@ struct SDumpTarget
 	{}
 };
 
+
 // On the dump frame, raw copies of Targets as the frame's recording has left them at this point.
-void DumpTargets (CFrameCapture& Capture, CRenderContext& Context, const CRenderView& View, std::initializer_list<SDumpTarget> Targets)
+void DumpTargets (
+	CFrameCapture& Capture,
+	CRenderContext& Context,
+	const CRenderView& View,
+	std::initializer_list<SDumpTarget> Targets)
 {
 	if (!Capture.IsDumpFrame(Context.FrameNumber + 1u))
 	{
@@ -175,7 +185,11 @@ void DumpTargets (CFrameCapture& Capture, CRenderContext& Context, const CRender
 }
 }
 
-CRenderer::CRenderer (CWindow* InWindow, const rhi::SShaderCacheSettings& ShaderCacheSettings, assets::CFileWatcherService* FileWatcher)
+
+CRenderer::CRenderer (
+	CWindow* InWindow,
+	const rhi::SShaderCacheSettings& ShaderCacheSettings,
+	assets::CFileWatcherService* FileWatcher)
 {
 	// The device, its queue and fence, and the window's swap chain (brief 6.1: created first,
 	// released last).
@@ -190,10 +204,10 @@ CRenderer::CRenderer (CWindow* InWindow, const rhi::SShaderCacheSettings& Shader
 	Rhi.Init(Backend->GetDevice(), Backend->GetCaps(), Backend->GetLiveObjects());
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
 	{
-		std::fprintf(stdout, "[renderer] %s | SM %s | DXR tier %d.%d | SER %s%s | bindless tier %d\n",
+		std::fprintf(
+			stdout, "[renderer] %s | SM %s | DXR tier %d.%d | SER %s%s | bindless tier %d\n",
 			FString(Backend->GetAdapterName()).CStr(), rhi::ShaderModelName(caps.HighestShaderModel),
-			caps.RaytracingTier / 10, caps.RaytracingTier % 10,
-			caps.bShaderExecutionReordering ? "yes" : "no",
+			caps.RaytracingTier / 10, caps.RaytracingTier % 10, caps.bShaderExecutionReordering ? "yes" : "no",
 			caps.bShaderExecutionReordering ? (caps.bSerActuallyReorders ? " (reorders)" : " (no-op)") : "",
 			static_cast<int>(caps.ResourceBindingTier));
 		std::fflush(stdout);
@@ -251,9 +265,18 @@ CRenderer::~CRenderer ()
 		ShutdownView(*view);
 	}
 	Views.clear();
-	if (Capture) { Capture->Shutdown(); }
-	if (ReferenceResampler) { ReferenceResampler->Shutdown(Rhi); }
-	if (Scene) { Scene->Shutdown(); }
+	if (Capture)
+	{
+		Capture->Shutdown();
+	}
+	if (ReferenceResampler)
+	{
+		ReferenceResampler->Shutdown(Rhi);
+	}
+	if (Scene)
+	{
+		Scene->Shutdown();
+	}
 	// The UI renderer, when CImGuiLayer::ShutDown did not release it (ShutdownUi): its textures and buffers through the
 	// fence-keyed queue, without one ImGui call, as ImGui's context may be gone by now (brief 6.1 step 2).
 	if (UiRenderer)
@@ -309,7 +332,10 @@ void CRenderer::Resize (bool bNewFullscreenState)
 	bResizing = false;
 }
 
-SDisplayOptions CRenderer::GetDisplayOptions () const { return Backend->GetDisplayOptions(); }
+SDisplayOptions CRenderer::GetDisplayOptions () const
+{
+	return Backend->GetDisplayOptions();
+}
 
 void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 {
@@ -337,8 +363,8 @@ void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 		// any frame, so a full pump each round: a Wait-scope pump publishes nothing (design §8.11), and a slot it finalized
 		// would keep the manager from ever reporting idle.
 		const uint64 waitStart = platform::ReadTimestamp();
-		const bool bIdle = attached->PumpUntil([attached] { return attached->IsIdle(); }, kAssetsDetachTimeoutSeconds,
-			assets::EPumpScope::Frame);
+		const bool bIdle = attached->PumpUntil(
+			[attached] { return attached->IsIdle(); }, kAssetsDetachTimeoutSeconds, assets::EPumpScope::Frame);
 		if (!bIdle)
 		{
 			// PumpUntil ends false for two reasons (decision 53): the timeout, which is decision 6's line, or a predicate
@@ -417,7 +443,10 @@ void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 		Scene->SetAssets(Manager);
 		// Through the same pointer the device went through (decision 40). The lambda is the renderer's, so it may make the
 		// manager's engine access, which the scene may not.
-		Scene->SetResidencyTick([streamable] (CRenderContext& Context) { CEngineAccess { *streamable }.TickGpu(Context); });
+		Scene->SetResidencyTick([streamable] (CRenderContext& Context)
+		{
+			CEngineAccess { *streamable }.TickGpu(Context);
+		});
 	}
 }
 
@@ -588,10 +617,16 @@ void CRenderer::ShutdownView (CRenderView& View)
 	View.Upscaler->Shutdown(Rhi);
 	View.Denoiser->Shutdown(Rhi);
 	View.PathTracer->Shutdown();
-	if (View.DisplayColor.IsValid()) { Rhi.Destroy(View.DisplayColor); }
+	if (View.DisplayColor.IsValid())
+	{
+		Rhi.Destroy(View.DisplayColor);
+	}
 	Rhi.DeferRelease(View.OutputFramebuffer.Get());
 	View.OutputFramebuffer = nullptr;
-	if (View.Output.IsValid()) { Rhi.Destroy(View.Output); }
+	if (View.Output.IsValid())
+	{
+		Rhi.Destroy(View.Output);
+	}
 	View.TextureId = 0u;
 }
 
@@ -602,7 +637,8 @@ void CRenderer::DestroyView (CRenderView* View)
 		return;
 	}
 	frt_assert(!bCommandListRecording);
-	const auto it = std::find_if(Views.begin(), Views.end(), [View](const std::unique_ptr<CRenderView>& v) { return v.get() == View; });
+	const auto it = std::find_if(
+		Views.begin(), Views.end(), [View] (const std::unique_ptr<CRenderView>& v) { return v.get() == View; });
 	frt_assert(it != Views.end());
 	if (it != Views.end())
 	{
@@ -636,7 +672,8 @@ void CRenderer::SetViewSize (CRenderView& View, uint32 Width, uint32 Height)
 	}
 	View.Output = Rhi.CreateTexture(MakeViewOutputDesc(Width, Height));
 	// The final pass draws into it through a framebuffer of its own: nvrhi makes the RTV (d3d12-graphics.cpp:218-269).
-	View.OutputFramebuffer = Backend->GetDevice()->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(View.Output.Texture));
+	View.OutputFramebuffer =
+		Backend->GetDevice()->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(View.Output.Texture));
 	if (!View.OutputFramebuffer)
 	{
 		throw std::runtime_error("nvrhi: a view's output framebuffer could not be created");
@@ -651,8 +688,13 @@ nvrhi::TextureDesc CRenderer::MakeViewOutputDesc (uint32 Width, uint32 Height)
 {
 	// A 2D texture of one mip, typed, so its SRV and the final pass's RTV are RGBA8_UNORM; the UI samples it as it is.
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::RGBA8_UNORM).setIsRenderTarget(true)
-		.setInitialState(kViewOutputIdleState).setKeepInitialState(false).setDebugName("ViewOutput");
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setIsRenderTarget(true)
+		.setInitialState(kViewOutputIdleState)
+		.setKeepInitialState(false)
+		.setDebugName("ViewOutput");
 	desc.isShaderResource = true;
 	return desc;
 }
@@ -666,12 +708,13 @@ void CRenderer::UpdateResolution (CRenderView& View)
 		displayW = View.Output.Width;
 		displayH = View.Output.Height;
 	}
-	const bool bReference = Profile.Frame.Mode == EPathTracingMode::Reference && View.GetRenderMode() == ERenderMode::Raytracing;
+	const bool bReference =
+		Profile.Frame.Mode == EPathTracingMode::Reference && View.GetRenderMode() == ERenderMode::Raytracing;
 	const float scale = bReference ? 1.0f : std::clamp(Profile.Frame.RenderScale, 0.25f, 1.0f);
 	const uint32 renderW = (std::max)(1u, static_cast<uint32>(std::lround(displayW * scale)));
 	const uint32 renderH = (std::max)(1u, static_cast<uint32>(std::lround(displayH * scale)));
-	if (renderW == View.RenderWidth && renderH == View.RenderHeight && View.DisplayColor.IsValid() &&
-		View.DisplayColor.Width == displayW && View.DisplayColor.Height == displayH)
+	if (renderW == View.RenderWidth && renderH == View.RenderHeight && View.DisplayColor.IsValid()
+		&& View.DisplayColor.Width == displayW && View.DisplayColor.Height == displayH)
 	{
 		return;
 	}
@@ -694,14 +737,23 @@ void CRenderer::UpdateResolution (CRenderView& View)
 	// The upscaler's output and the final pass's input: RGBA16_FLOAT with a UAV and an SRV slot, created in
 	// UnorderedAccess, where its first request starts.
 	nvrhi::TextureDesc desc;
-	desc.setWidth(View.DisplayWidth).setHeight(View.DisplayHeight).setFormat(nvrhi::Format::RGBA16_FLOAT).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName("DisplayColor");
+	desc.setWidth(View.DisplayWidth)
+		.setHeight(View.DisplayHeight)
+		.setFormat(nvrhi::Format::RGBA16_FLOAT)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess)
+		.setKeepInitialState(false)
+		.setDebugName("DisplayColor");
 	desc.isShaderResource = true;
 	View.DisplayColor = Rhi.CreateTexture(desc);
 	View.bForceReset = true;
 }
 
-void CRenderer::BuildFrameConstants (CRenderView& View, const SCameraView& CameraView, gpu::SFrameConstants& Out, bool bSceneValid) const
+void CRenderer::BuildFrameConstants (
+	CRenderView& View,
+	const SCameraView& CameraView,
+	gpu::SFrameConstants& Out,
+	bool bSceneValid) const
 {
 	using namespace DirectX;
 	Out = {};
@@ -722,7 +774,8 @@ void CRenderer::BuildFrameConstants (CRenderView& View, const SCameraView& Camer
 
 	float jitterX = 0.0f;
 	float jitterY = 0.0f;
-	const bool bReference = View.GetRenderMode() == ERenderMode::Raytracing && Profile.Frame.Mode == EPathTracingMode::Reference;
+	const bool bReference =
+		View.GetRenderMode() == ERenderMode::Raytracing && Profile.Frame.Mode == EPathTracingMode::Reference;
 	if (!bReference && View.Upscaler && View.Upscaler->GetKind() != EUpscalerKind::None)
 	{
 		View.Upscaler->GetJitter(FrameNumber, RenderWidth, DisplayWidth, jitterX, jitterY);
@@ -734,7 +787,8 @@ void CRenderer::BuildFrameConstants (CRenderView& View, const SCameraView& Camer
 	// (y, NDC up) here. With the opposite sign every raster frame was misregistered by 2 J render
 	// pixels in the TAA (up to 2 display px per frame at RenderScale 0.5: combed, stair-stepped
 	// edges) and depth edges failed its reprojection test.
-	proj.r[2] = XMVectorAdd(proj.r[2], XMVectorSet(-2.0f * jitterX / RenderWidth, 2.0f * jitterY / RenderHeight, 0.0f, 0.0f));
+	proj.r[2] =
+		XMVectorAdd(proj.r[2], XMVectorSet(-2.0f * jitterX / RenderWidth, 2.0f * jitterY / RenderHeight, 0.0f, 0.0f));
 
 	const XMMATRIX viewProj = XMMatrixMultiply(view, proj);
 	const XMMATRIX viewProjNoJitter = XMMatrixMultiply(view, projNoJitter);
@@ -775,8 +829,14 @@ void CRenderer::BuildFrameConstants (CRenderView& View, const SCameraView& Camer
 	Out.AccumulationIndex = View.AccumulationFrames;
 	Out.PreExposure = 1.0f;
 	Out.Flags = 0u;
-	if (bReference) { Out.Flags |= gpu::FrameFlag_ReferenceMode; }
-	if (View.bHasPrevFrame) { Out.Flags |= gpu::FrameFlag_HistoryValid; }
+	if (bReference)
+	{
+		Out.Flags |= gpu::FrameFlag_ReferenceMode;
+	}
+	if (View.bHasPrevFrame)
+	{
+		Out.Flags |= gpu::FrameFlag_HistoryValid;
+	}
 	if (Profile.Frame.bCollectRayCounters && (!CountersView || CountersView == &View))
 	{
 		Out.Flags |= gpu::FrameFlag_CountersEnabled;
@@ -788,7 +848,8 @@ void CRenderer::BuildFrameConstants (CRenderView& View, const SCameraView& Camer
 	}
 	Out.BlueNoiseTexture = FRT_INVALID_INDEX;
 	Out.InstanceBuffer = Out.GeometryBuffer = Out.MaterialBuffer = Out.LightBuffer = FRT_INVALID_INDEX;
-	Out.EmissiveTriangleBuffer = Out.LightAliasTable = Out.SkyEnvironmentMap = Out.SkyLuminancePyramid = FRT_INVALID_INDEX;
+	Out.EmissiveTriangleBuffer = Out.LightAliasTable = Out.SkyEnvironmentMap = Out.SkyLuminancePyramid =
+		FRT_INVALID_INDEX;
 	Out.PortalBuffer = Out.EnergyCompensationLut = FRT_INVALID_INDEX;
 	Out.SunLightIndex = Out.SkyLightIndex = FRT_INVALID_INDEX;
 	if (bSceneValid)
@@ -820,7 +881,7 @@ void CRenderer::ApplyProfile (CRenderView& View)
 			View.Upscaler->Shutdown(Rhi);
 			View.Upscaler = std::move(next);
 			View.Upscaler->Initialize(Rhi, Pipelines);
-			View.RenderWidth = 0u; // force a resize
+			View.RenderWidth = 0u;   // force a resize
 			View.bForceReset = true;
 		}
 	}
@@ -874,7 +935,8 @@ void CRenderer::PrepareScene ()
 	// Before any view traces: the path tracer's ray-tracing pipelines and their shader tables, Base, then SER where the
 	// device has it, built in the first frame a view traces and again after a hot reload of their library
 	// (CPipelineLibrary::GetShaderTable). Building records nothing on the frame list.
-	const bool bAnyTracing = std::any_of(Views.begin(), Views.end(),
+	const bool bAnyTracing = std::any_of(
+		Views.begin(), Views.end(),
 		[] (const std::unique_ptr<CRenderView>& v) { return v->GetRenderMode() == ERenderMode::Raytracing; });
 	if (CanTrace() && bAnyTracing)
 	{
@@ -891,7 +953,7 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	frt_assert(bCommandListRecording);
 	if (View.GetTarget() == EViewTarget::Texture && !View.Output.IsValid())
 	{
-		return; // no size yet (SetViewSize)
+		return;   // no size yet (SetViewSize)
 	}
 	ApplyProfile(View);
 	UpdateResolution(View);
@@ -937,7 +999,8 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 			++View.AccumulationFrames;
 		}
 		View.FrameConstants.AccumulationIndex = View.AccumulationFrames;
-		View.AccumulatedSamples = (View.AccumulationFrames + 1u) * (std::max)(View.PathTracer->Settings.SamplesPerPixel, 1u);
+		View.AccumulatedSamples =
+			(View.AccumulationFrames + 1u) * (std::max)(View.PathTracer->Settings.SamplesPerPixel, 1u);
 	}
 	context.SetFrameConstants(View.FrameConstants);
 	// t0: the TLAS this frame's PrepareScene built and returned home, bound by the view's compute sets, which ray tracing
@@ -945,7 +1008,8 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	// (d3d12-raytracing.cpp:477-484).
 	context.SceneTlas = Scene->GetTlas();
 
-	const bool bResetHistory = View.bForceReset || !View.bHasPrevFrame || View.PrevMode != Profile.Frame.Mode || View.PrevRenderMode != View.GetRenderMode();
+	const bool bResetHistory = View.bForceReset || !View.bHasPrevFrame || View.PrevMode != Profile.Frame.Mode
+		|| View.PrevRenderMode != View.GetRenderMode();
 	if (IsTracing(View))
 	{
 		RecordRaytracing(View, context, bResetHistory);
@@ -1005,24 +1069,32 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 		cacheSettings.AccumulationFrames = 1u;
 	}
 
-	const bool bTargetReached = bReference && Profile.Frame.ReferenceSampleTarget > 0u &&
-		View.AccumulationFrames > 0u && View.AccumulatedSamples > Profile.Frame.ReferenceSampleTarget;
+	const bool bTargetReached = bReference && Profile.Frame.ReferenceSampleTarget > 0u && View.AccumulationFrames > 0u
+		&& View.AccumulatedSamples > Profile.Frame.ReferenceSampleTarget;
 	if (!bTargetReached)
 	{
 		View.PathTracer->Dispatch(Context, bReference, bReference);
 	}
 	else if (View.AccumulationFrames > 0u)
 	{
-		--View.AccumulationFrames; // hold the counter at the target
+		--View.AccumulationFrames;   // hold the counter at the target
 	}
 	cacheSettings.AccumulationFrames = cacheAccumulationFrames;
-	DumpTargets(*Capture, Context, View, {
-		{ "PathTracer.Diffuse", &targets.Diffuse }, { "PathTracer.Specular", &targets.Specular },
-		{ "PathTracer.NormalRoughness", &targets.NormalRoughness }, { "PathTracer.ViewZ", &targets.ViewZ },
-		{ "PathTracer.MotionVectors", &targets.MotionVectors }, { "PathTracer.DiffuseAlbedo", &targets.DiffuseAlbedo },
-		{ "PathTracer.SpecularAlbedo", &targets.SpecularAlbedo }, { "PathTracer.Emission", &targets.Emission },
-		{ "PathTracer.Composite", &targets.Composite }, { "PathTracer.Accumulation", &targets.Accumulation },
-		{ "PathTracer.Debug", &targets.Debug } });
+	DumpTargets(
+		*Capture, Context, View,
+		{
+			{ "PathTracer.Diffuse", &targets.Diffuse },
+			{ "PathTracer.Specular", &targets.Specular },
+			{ "PathTracer.NormalRoughness", &targets.NormalRoughness },
+			{ "PathTracer.ViewZ", &targets.ViewZ },
+			{ "PathTracer.MotionVectors", &targets.MotionVectors },
+			{ "PathTracer.DiffuseAlbedo", &targets.DiffuseAlbedo },
+			{ "PathTracer.SpecularAlbedo", &targets.SpecularAlbedo },
+			{ "PathTracer.Emission", &targets.Emission },
+			{ "PathTracer.Composite", &targets.Composite },
+			{ "PathTracer.Accumulation", &targets.Accumulation },
+			{ "PathTracer.Debug", &targets.Debug }
+		});
 
 	rhi::SGpuTexture* hdr = &targets.Composite;
 	if (bReference)
@@ -1041,10 +1113,15 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 			inputs.MotionVectors = &targets.MotionVectors;
 			inputs.bResetHistory = bResetTracedHistory;
 			View.Denoiser->Execute(Context, inputs);
-			DumpTargets(*Capture, Context, View, { { "Denoiser.DiffOutput", &View.Denoiser->GetDiffuseOutput() },
-				{ "Denoiser.SpecOutput", &View.Denoiser->GetSpecularOutput() },
-				{ "Denoiser.HistoryLength", View.Denoiser->GetHistoryLengthTexture() } });
-			View.PathTracer->Remodulate(Context, View.Denoiser->GetDiffuseOutput(), View.Denoiser->GetSpecularOutput(), targets.Composite);
+			DumpTargets(
+				*Capture, Context, View,
+				{
+					{ "Denoiser.DiffOutput", &View.Denoiser->GetDiffuseOutput() },
+					{ "Denoiser.SpecOutput", &View.Denoiser->GetSpecularOutput() },
+					{ "Denoiser.HistoryLength", View.Denoiser->GetHistoryLengthTexture() }
+				});
+			View.PathTracer->Remodulate(
+				Context, View.Denoiser->GetDiffuseOutput(), View.Denoiser->GetSpecularOutput(), targets.Composite);
 		}
 		else
 		{
@@ -1077,7 +1154,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	rhi::SGpuTexture* debug = View.PathTracer->Settings.DebugMode != gpu::PathDebug_None ? &targets.Debug : nullptr;
 	if (debug)
 	{
-		View.LastHdrForCapture = debug; // HDR captures of a debug view hold the raw linear values
+		View.LastHdrForCapture = debug;   // HDR captures of a debug view hold the raw linear values
 	}
 	RecordPost(View, Context, debug, bResetHistory);
 }
@@ -1086,9 +1163,14 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 {
 	const float mipBias = View.Upscaler ? View.Upscaler->GetMipBias(View.RenderWidth, View.DisplayWidth) : 0.0f;
 	View.RasterPreview->Execute(Context, *Scene, mipBias);
-	DumpTargets(*Capture, Context, View, { { "Raster.Color", &View.RasterPreview->GetColor() },
-		{ "Raster.Motion", &View.RasterPreview->GetMotionVectors() }, { "Raster.ViewZ", &View.RasterPreview->GetViewZ() },
-		{ "Raster.AO", &View.RasterPreview->GetAmbientOcclusion() } });
+	DumpTargets(
+		*Capture, Context, View,
+		{
+			{ "Raster.Color", &View.RasterPreview->GetColor() },
+			{ "Raster.Motion", &View.RasterPreview->GetMotionVectors() },
+			{ "Raster.ViewZ", &View.RasterPreview->GetViewZ() },
+			{ "Raster.AO", &View.RasterPreview->GetAmbientOcclusion() }
+		});
 
 	SUpscalerInputs up;
 	up.Color = &View.RasterPreview->GetColor();
@@ -1109,8 +1191,8 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 	const bool bBackBuffer = View.GetTarget() == EViewTarget::BackBuffer;
 	rhi::SGpuTexture& target = bBackBuffer ? Backend->GetBackBuffer(CurrentBackBuffer) : View.Output;
 	// The current back buffer's framebuffer, never another one's, which DXGI may be presenting; or the view's own.
-	nvrhi::IFramebuffer* framebuffer = bBackBuffer ? Backend->GetBackBufferFramebuffer(CurrentBackBuffer)
-		: View.OutputFramebuffer.Get();
+	nvrhi::IFramebuffer* framebuffer =
+		bBackBuffer ? Backend->GetBackBufferFramebuffer(CurrentBackBuffer) : View.OutputFramebuffer.Get();
 	if (!bBackBuffer)
 	{
 		// The back buffer is already a render target (BeginRecording); the view's texture is
@@ -1280,8 +1362,8 @@ void CRenderer::EndFrame ()
 		}
 		if (counters.VerifyCompiles > 0u)
 		{
-			line << FString::Format(", {} verified, {} differed (BUILD002)", counters.VerifyCompiles,
-				counters.VerifyMismatches);
+			line << FString::Format(
+				", {} verified, {} differed (BUILD002)", counters.VerifyCompiles, counters.VerifyMismatches);
 		}
 		log::Info("shader", "{}", line);
 	}
@@ -1303,10 +1385,15 @@ bool CRenderer::HasPendingCaptures () const
 void CRenderer::DrawRendererUi (CRenderView& Inspected)
 {
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
-	ImGui::Text("SM %s  DXR %d.%d  SER %s", rhi::ShaderModelName(caps.HighestShaderModel),
-		caps.RaytracingTier / 10, caps.RaytracingTier % 10,
-		Inspected.PathTracer->IsSerActive() ? (caps.bSerActuallyReorders ? "active" : "active (no-op on this GPU)") : "off");
-	ImGui::Text("%s: render %ux%u -> display %ux%u", Inspected.GetName().CStr(), Inspected.RenderWidth, Inspected.RenderHeight, Inspected.DisplayWidth, Inspected.DisplayHeight);
+	ImGui::Text(
+		"SM %s  DXR %d.%d  SER %s", rhi::ShaderModelName(caps.HighestShaderModel), caps.RaytracingTier / 10,
+		caps.RaytracingTier % 10,
+		Inspected.PathTracer->IsSerActive()
+			? (caps.bSerActuallyReorders ? "active" : "active (no-op on this GPU)")
+			: "off");
+	ImGui::Text(
+		"%s: render %ux%u -> display %ux%u", Inspected.GetName().CStr(), Inspected.RenderWidth, Inspected.RenderHeight,
+		Inspected.DisplayWidth, Inspected.DisplayHeight);
 
 	int mode = static_cast<int>(Inspected.GetRenderMode() == ERenderMode::Raster ? 0 : 1);
 	const char* renderModes[] = { "Raster preview", "Path tracing" };
@@ -1376,10 +1463,15 @@ void CRenderer::DrawRendererUi (CRenderView& Inspected)
 	if (ImGui::CollapsingHeader("Scene"))
 	{
 		const SSceneStats& s = Scene->GetStats();
-		ImGui::Text("Instances %u  models %u  triangles %llu", s.Instances, s.Models, static_cast<unsigned long long>(s.Triangles));
-		ImGui::Text("Materials %u  lights %u  emissive triangles %u", s.Materials, s.AnalyticLights, s.EmissiveTriangles);
+		ImGui::Text(
+			"Instances %u  models %u  triangles %llu", s.Instances, s.Models,
+			static_cast<unsigned long long>(s.Triangles));
+		ImGui::Text(
+			"Materials %u  lights %u  emissive triangles %u", s.Materials, s.AnalyticLights, s.EmissiveTriangles);
 		ImGui::Text("BLAS %.1f MB (%u compacted)", s.BlasBytes / (1024.0 * 1024.0), s.BlasCompacted);
-		ImGui::Text("Textures %u resident (%.1f MB), %u streaming", s.TexturesResident, s.TextureBytes / (1024.0 * 1024.0), s.TexturesPending);
+		ImGui::Text(
+			"Textures %u resident (%.1f MB), %u streaming", s.TexturesResident, s.TextureBytes / (1024.0 * 1024.0),
+			s.TexturesPending);
 		ImGui::Text("Bindless descriptors %u / %u", Rhi.GetBindless().GetInUse(), Rhi.GetBindless().GetCapacity());
 	}
 	const std::vector<FString>& errors = Pipelines.GetErrors();

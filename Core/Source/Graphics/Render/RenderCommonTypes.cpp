@@ -7,7 +7,7 @@
 #include "Math/Transform.h"
 
 
-frt::graphics::SResolution frt::graphics::SDisplayOptions::GetFullscreenResolution(uint8 OutputIndex) const
+frt::graphics::SResolution frt::graphics::SDisplayOptions::GetFullscreenResolution (uint8 OutputIndex) const
 {
 	frt_assert(OutputIndex > -1);
 	frt_assert(OutputIndex < OutputsNum);
@@ -26,19 +26,21 @@ std::span<const frt::graphics::SResolution> frt::graphics::SDisplayOptions::GetR
 
 	const uint8 resolutionsNum = ResolutionOptionNums[OutputIndex];
 	const auto prevOutputsResolutions = std::span(ResolutionOptionNums).subspan(0, OutputIndex);
-	const uint16 prevResolutionsNum = static_cast<uint16>(std::accumulate(prevOutputsResolutions.begin(), prevOutputsResolutions.end(), 0u));
+	const uint16 prevResolutionsNum =
+		static_cast<uint16>(std::accumulate(prevOutputsResolutions.begin(), prevOutputsResolutions.end(), 0u));
 	return std::span(Resolutions).subspan(prevResolutionsNum, resolutionsNum);
 }
 
-std::span<const uint64> frt::graphics::SDisplayOptions::GetRefreshRates(uint8 OutputIndex, int32 ResolutionIndex) const
+std::span<const uint64> frt::graphics::SDisplayOptions::GetRefreshRates (uint8 OutputIndex, int32 ResolutionIndex) const
 {
 	frt_assert(OutputIndex < OutputsNum);
 
 	const auto prevOutputsResoultionsNums = std::span(ResolutionOptionNums).subspan(0, OutputIndex);
-	const uint16 prevResolutionsNum = static_cast<uint16>(std::accumulate(prevOutputsResoultionsNums.begin(), prevOutputsResoultionsNums.end(), 0u));
+	const uint16 prevResolutionsNum =
+		static_cast<uint16>(std::accumulate(prevOutputsResoultionsNums.begin(), prevOutputsResoultionsNums.end(), 0u));
 
 	uint16 offset = 0u;
-	for (uint16 idx : std::views::iota(uint16{0}, prevResolutionsNum))
+	for (uint16 idx : std::views::iota(uint16 { 0 }, prevResolutionsNum))
 	{
 		offset += RefreshRateOptionNums[static_cast<uint8>(idx)];
 	}
@@ -55,7 +57,8 @@ int32 frt::graphics::SDisplayOptions::GetResolutionIndex (uint8 OutputIndex, con
 			return static_cast<int32>(idx);
 		}
 	}
-	return DefaultIndex;}
+	return DefaultIndex;
+}
 
 int32 frt::graphics::SDisplayOptions::GetResolutionIndex (uint8 OutputIndex, uint16 Width, uint16 Height) const
 {
@@ -76,7 +79,9 @@ int32 frt::graphics::SDisplayOptions::GetRefreshRateIndex (uint8 OutputIndex, FS
 }
 
 // TODO: OutputIndex and RefreshRate are currently ignored; this always returns DefaultIndex.
-int32 frt::graphics::SDisplayOptions::GetRefreshRateIndex ([[maybe_unused]] uint8 OutputIndex, [[maybe_unused]] uint32 RefreshRate) const
+int32 frt::graphics::SDisplayOptions::GetRefreshRateIndex (
+	[[maybe_unused]] uint8 OutputIndex,
+	[[maybe_unused]] uint32 RefreshRate) const
 {
 	// for (const auto&& [idx, modeInfo] : std::views::enumerate(OutputsModes[OutputIndex]))
 	// {
@@ -90,7 +95,10 @@ int32 frt::graphics::SDisplayOptions::GetRefreshRateIndex ([[maybe_unused]] uint
 }
 
 // TODO: the parameters are currently ignored; this always returns DefaultIndex.
-int32 frt::graphics::SDisplayOptions::GetRefreshRateIndex ([[maybe_unused]] uint8 OutputIndex, [[maybe_unused]] uint32 Numerator, [[maybe_unused]] uint32 Denominator) const
+int32 frt::graphics::SDisplayOptions::GetRefreshRateIndex (
+	[[maybe_unused]] uint8 OutputIndex,
+	[[maybe_unused]] uint32 Numerator,
+	[[maybe_unused]] uint32 Denominator) const
 {
 	// for (const auto&& [idx, modeInfo] : std::views::enumerate(OutputsModes[OutputIndex]))
 	// {

@@ -126,13 +126,13 @@ constexpr const char* TextureGuids[] = {
 constexpr FStringLiteral MaterialPath = "/Project/Materials/Rock.frt";
 // The KeyBlob part the Material builder decides (TheKeyGolden...), as hex in KeyWriter's encoding (fields sorted by name):
 // 4 fields; BuildSystem = the build system's GUID; Builder = "Material"; Settings = an empty record; Version = the Material
-// row's GUID 21ab136fc4794a64927fe4a936cd5b9e.
+// row's GUID a20c7e1a71b94cc39cde72836c3c18fc.
 constexpr FStringLiteral MaterialKeyGolden =
 	"04"
 	"020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235"
 	"01074275696c646572" "084d6174657269616c"
 	"030853657474696e6773" "00"
-	"020756657273696f6e" "21ab136fc4794a64927fe4a936cd5b9e";
+	"020756657273696f6e" "a20c7e1a71b94cc39cde72836c3c18fc";
 constexpr FStringLiteral BasePath = "/Project/Materials/Base.frt";
 
 reflect::TypeId MaterialType ()
@@ -151,6 +151,7 @@ CFakeBuildContext MakeContext (const FString& Text, FStringView Path = MaterialP
 	return CFakeBuildContext(Text.View(), Path, MakeGuid(Guid), MaterialType());
 }
 
+
 // A built Header read back: its mask, its imports (a zero GUID given the asset's own) and its stream as a tree.
 struct SReadBack
 {
@@ -159,6 +160,7 @@ struct SReadBack
 	std::vector<SAssetId> Imports;
 	reflect::CDataTree Tree;
 };
+
 
 SReadBack ReadBack (const std::vector<uint8>& Header, const SGuid& Self)
 {
@@ -180,6 +182,7 @@ SReadBack ReadBack (const std::vector<uint8>& Header, const SGuid& Self)
 	return out;
 }
 
+
 // Typed references as ReadCookedTree writes them: the GUID (and a sub-asset's native id), no path hint.
 class CTextureText final : public reflect::IReferenceText
 {
@@ -195,7 +198,8 @@ public:
 			Add(SAssetId { MakeGuid(guid), 0u });
 		}
 	}
-	bool AssetToText (SAssetId64 Id, SArchiveRef& Out) const override
+
+	virtual bool AssetToText (SAssetId64 Id, SArchiveRef& Out) const override
 	{
 		const auto found = Ids.find(Id.Value);
 		if (found == Ids.end())
@@ -206,12 +210,14 @@ public:
 		Out.Id = found->second;
 		return true;
 	}
-	bool RowToText (const SRowKey&, SArchiveRef&) const override { return false; }
+
+	virtual bool RowToText (const SRowKey&, SArchiveRef&) const override { return false; }
 
 private:
 	void Add (const SAssetId& Id) { Ids.emplace(MakeAssetId64(Id).Value, Id); }
 	std::map<uint64, SAssetId> Ids;
 };
+
 
 // The effective value of a material document's body (its own layer over the C++ defaults: ReadEffective), as the full tree
 // ReadCookedTree gives of a cooked stream.
@@ -240,12 +246,14 @@ FString TreeText (const reflect::CDataTree& Tree)
 	return text;
 }
 
+
 // A leaf's present value in a document (decision 2's order), and the key it is written under in its group or the root.
 struct SLeafValue
 {
 	FStringView Key;
 	FString Value;
 };
+
 
 std::vector<SLeafValue> LeafValues ()
 {
@@ -315,10 +323,9 @@ FString BodyOf (uint64 Mask, bool bNull)
 
 bool HasMessage (const CFakeBuildContext& Context, uint32 Code, FStringView Part)
 {
-	return std::any_of(Context.Diagnostics.begin(), Context.Diagnostics.end(), [&] (const SDiagnostic& Diagnostic)
-	{
-		return Diagnostic.Code == Code && Diagnostic.Message.Contains(Part);
-	});
+	return std::any_of(
+		Context.Diagnostics.begin(), Context.Diagnostics.end(),
+		[&] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Code && Diagnostic.Message.Contains(Part); });
 }
 
 // A base's Header, built from its body.
@@ -330,9 +337,14 @@ std::vector<uint8> BuildBase (FStringView Body, const char* Guid = BaseGuid, FSt
 	return header.value_or(std::vector<uint8> {});
 }
 
-void ServeBase (CFakeBuildContext& Context, const char* Guid, std::vector<uint8> Header, EInputResult Result = EInputResult::Ok)
+void ServeBase (
+	CFakeBuildContext& Context,
+	const char* Guid,
+	std::vector<uint8> Header,
+	EInputResult Result = EInputResult::Ok)
 {
-	Context.Upstreams.push_back(CFakeBuildContext::SUpstream { SAssetId { MakeGuid(Guid), 0u }, FString("Header"), std::move(Header), Result });
+	Context.Upstreams.push_back(
+		CFakeBuildContext::SUpstream { SAssetId { MakeGuid(Guid), 0u }, FString("Header"), std::move(Header), Result });
 }
 
 FString BaseLine (const char* Guid, FStringView Path = BasePath)
@@ -352,9 +364,10 @@ void AppendFloat (std::vector<uint8>& Out, float Value)
 TEST(MaterialBuilderTest, TheHeaderIsTheCookedContainerAndThePayloadIsTheMaskThenTheStreamInGoldenBytes)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	const FString text = Document(FString::Format(
-		"albedo: {{ color: [0.5, 0.25, 1, 1], texture: {{ $asset: {}, path: /Project/T/Rock.png }} }}\nroughness: 0.5\nalpha: {{ mode: mask }}\n",
-		TextureGuids[0]).View());
+	const FString text = Document(
+		FString::Format(
+			"albedo: {{ color: [0.5, 0.25, 1, 1], texture: {{ $asset: {}, path: /Project/T/Rock.png }} }}\nroughness: 0.5\nalpha: {{ mode: mask }}\n",
+			TextureGuids[0]).View());
 	CFakeBuildContext context = MakeContext(text);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context);
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
@@ -362,16 +375,18 @@ TEST(MaterialBuilderTest, TheHeaderIsTheCookedContainerAndThePayloadIsTheMaskThe
 	EXPECT_EQ(context.SourceReads, 1u);
 
 	const reflect::STypeInfo& info = *reflect::CTypeRegistry::Get().Get(MaterialType());
-	std::vector<uint8> expected = { 'F', 'R', 'T', 'C', 1, 0, static_cast<uint8>(graphics::MaterialTypeVersion), 0, 0, 0, 0, 0, 1, 0, 0, 0 };
+	std::vector<uint8> expected = {
+		'F', 'R', 'T', 'C', 1, 0, static_cast<uint8>(graphics::MaterialTypeVersion), 0, 0, 0, 0, 0, 1, 0, 0, 0
+	};
 	AppendCookedLe(expected, hash::Xxh3_64(FStringView("frt.Material")), 8u);
 	AppendCookedLe(expected, ReadCookedLe(std::span<const uint8>(info.Schema.SchemaHashCook.Bytes), 0u, 8u), 8u);
-	AppendCookedLe(expected, 0u, 8u);     // LayoutHash
-	AppendCookedLe(expected, 0u, 4u);     // BulkCount
-	AppendCookedLe(expected, 80u, 4u);    // PayloadOffset: 52 + one 24-byte import, rounded up to 16
-	AppendCookedLe(expected, 98u, 4u);    // PayloadSize: the mask and a 90-byte stream
+	AppendCookedLe(expected, 0u, 8u);    // LayoutHash
+	AppendCookedLe(expected, 0u, 4u);    // BulkCount
+	AppendCookedLe(expected, 80u, 4u);   // PayloadOffset: 52 + one 24-byte import, rounded up to 16
+	AppendCookedLe(expected, 98u, 4u);   // PayloadSize: the mask and a 90-byte stream
 	const SGuid texture = MakeGuid(TextureGuids[0]);
 	expected.insert(expected.end(), std::begin(texture.Bytes), std::end(texture.Bytes));
-	AppendCookedLe(expected, 0u, 8u);     // its SubId
+	AppendCookedLe(expected, 0u, 8u);   // its SubId
 	expected.resize(80u, 0u);
 	// The mask: albedo.color (0), albedo.texture (1), roughness (3), alpha.mode (12).
 	AppendCookedLe(expected, 0x100Bu, 8u);
@@ -380,26 +395,26 @@ TEST(MaterialBuilderTest, TheHeaderIsTheCookedContainerAndThePayloadIsTheMaskThe
 	{
 		AppendFloat(expected, channel);
 	}
-	AppendCookedLe(expected, 0u, 4u);              // albedo.texture: import 0
-	AppendFloat(expected, 0.f);                    // metallic
-	AppendFloat(expected, 0.5f);                   // roughness
+	AppendCookedLe(expected, 0u, 4u);   // albedo.texture: import 0
+	AppendFloat(expected, 0.f);         // metallic
+	AppendFloat(expected, 0.5f);        // roughness
 	for (const float channel : { 0.f, 0.f, 0.f, 1.f })
 	{
-		AppendFloat(expected, channel);            // emissive.color: black
+		AppendFloat(expected, channel);   // emissive.color: black
 	}
-	AppendFloat(expected, 0.f);                    // emissive.intensity
-	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);     // emissive.texture: null
-	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);     // metallicRoughnessTexture
-	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);     // normal.texture
-	AppendFloat(expected, 1.f);                    // normal.scale
-	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);     // occlusion.texture
-	AppendFloat(expected, 1.f);                    // occlusion.strength
-	AppendCookedLe(expected, 1u, 1u);              // alpha.mode: mask
-	AppendFloat(expected, 0.5f);                   // alpha.cutoff
-	AppendCookedLe(expected, 0u, 1u);              // doubleSided
+	AppendFloat(expected, 0.f);                  // emissive.intensity
+	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);   // emissive.texture: null
+	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);   // metallicRoughnessTexture
+	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);   // normal.texture
+	AppendFloat(expected, 1.f);                  // normal.scale
+	AppendCookedLe(expected, 0xFFFFFFFFu, 4u);   // occlusion.texture
+	AppendFloat(expected, 1.f);                  // occlusion.strength
+	AppendCookedLe(expected, 1u, 1u);            // alpha.mode: mask
+	AppendFloat(expected, 0.5f);                 // alpha.cutoff
+	AppendCookedLe(expected, 0u, 1u);            // doubleSided
 	for (const float value : { 1.f, 1.5f, 0.f })
 	{
-		AppendFloat(expected, value);              // specular: factor, ior, transmission
+		AppendFloat(expected, value);   // specular: factor, ior, transmission
 	}
 	EXPECT_EQ(*header, expected);
 
@@ -407,7 +422,8 @@ TEST(MaterialBuilderTest, TheHeaderIsTheCookedContainerAndThePayloadIsTheMaskThe
 	EXPECT_EQ(context.References[0].first, (SAssetId { texture, 0u }));
 	EXPECT_FALSE(HasAnyFlags(context.References[0].second, EDepFlags::Hard)) << "material textures are soft imports";
 	ASSERT_EQ(context.TypesAsked.size(), 1u);
-	EXPECT_EQ(context.TypesAsked[0], FStringView("frt.Material")) << "a recorded Schema input: the key follows the type's DefaultsHash";
+	EXPECT_EQ(context.TypesAsked[0], FStringView("frt.Material"))
+		<< "a recorded Schema input: the key follows the type's DefaultsHash";
 	EXPECT_TRUE(context.UpstreamsAsked.empty()) << "no base: nothing upstream";
 }
 
@@ -447,9 +463,11 @@ TEST(MaterialBuilderTest, TheStreamReadsBackAsTheDocumentsEffectiveTreeForEveryL
 			++builds;
 			const SReadBack read = ReadBack(*header, MakeGuid(MaterialGuid));
 			EXPECT_EQ(read.Mask, mask) << "each present key's bit, a null one's included";
-			EXPECT_EQ(read.Mask, graphics::ComputeMaterialPresentMask(ParseText(Document(body.View()).View()).GetRoot()));
+			EXPECT_EQ(
+				read.Mask, graphics::ComputeMaterialPresentMask(ParseText(Document(body.View()).View()).GetRoot()));
 			const reflect::CDataTree expected = EffectiveTree(body.View());
-			EXPECT_TRUE(reflect::IsSameContent(read.Tree, expected)) << "read back:\n" << TreeText(read.Tree).CStr() << "effective:\n"
+			EXPECT_TRUE(reflect::IsSameContent(read.Tree, expected)) << "read back:\n"
+				<< TreeText(read.Tree).CStr() << "effective:\n"
 				<< TreeText(expected).CStr();
 		}
 	}
@@ -463,8 +481,11 @@ TEST(MaterialBuilderTest, ANullTextureKeySetsItsBitAndOverridesAndANullGroupDeci
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context);
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 	const SReadBack read = ReadBack(*header, MakeGuid(MaterialGuid));
-	EXPECT_EQ(read.Mask, graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::MetallicRoughnessTexture)
-		| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoColor) | graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoTexture))
+	EXPECT_EQ(
+		read.Mask,
+		graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::MetallicRoughnessTexture)
+			| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoColor)
+			| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoTexture))
 		<< "a null texture and a null group are present keys; an empty group map decides nothing";
 	EXPECT_TRUE(read.Tree.GetRoot().FindChild("metallicRoughnessTexture").IsNull());
 	EXPECT_TRUE(reflect::IsSameContent(read.Tree, EffectiveTree(""))) << "every value is the C++ default's";
@@ -474,7 +495,8 @@ TEST(MaterialBuilderTest, ANullTextureKeySetsItsBitAndOverridesAndANullGroupDeci
 TEST(MaterialBuilderTest, ABaseLayersUnderTheDocumentPrunedToItsMaskAndTheOutputMaskIsTheUnion)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	const std::vector<uint8> base = BuildBase("albedo: { color: [1, 0, 0, 1] }\nroughness: 0.25\nemissive: { intensity: 2 }\n");
+	const std::vector<uint8> base =
+		BuildBase("albedo: { color: [1, 0, 0, 1] }\nroughness: 0.25\nemissive: { intensity: 2 }\n");
 	ASSERT_FALSE(base.empty());
 	const uint64 baseMask = ReadBack(base, MakeGuid(BaseGuid)).Mask;
 	EXPECT_EQ(baseMask, 0x29u) << "albedo.color, roughness, emissive.intensity";
@@ -490,19 +512,22 @@ TEST(MaterialBuilderTest, ABaseLayersUnderTheDocumentPrunedToItsMaskAndTheOutput
 
 	const SReadBack read = ReadBack(*header, MakeGuid(MaterialGuid));
 	EXPECT_EQ(read.Mask, baseMask | 0xCu) << "the base's leaves and the document's own: metallic, roughness";
-	const reflect::CDataTree expected = EffectiveTree("albedo: { color: [1, 0, 0, 1] }\nmetallic: 1\nroughness: 0.75\nemissive: { intensity: 2 }\n");
+	const reflect::CDataTree expected =
+		EffectiveTree("albedo: { color: [1, 0, 0, 1] }\nmetallic: 1\nroughness: 0.75\nemissive: { intensity: 2 }\n");
 	EXPECT_TRUE(reflect::IsSameContent(read.Tree, expected)) << "read back:\n" << TreeText(read.Tree).CStr();
 }
 
 TEST(MaterialBuilderTest, ANullGroupInTheDocumentDropsTheBasesValuesForThatGroupAndAChainKeepsItDecided)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	const FString textured = FString::Format("albedo: {{ color: [1, 0, 0, 1], texture: {{ $asset: {} }} }}\nroughness: 0.25\n", TextureGuids[0]);
+	const FString textured = FString::Format(
+		"albedo: {{ color: [1, 0, 0, 1], texture: {{ $asset: {} }} }}\nroughness: 0.25\n", TextureGuids[0]);
 	const std::vector<uint8> a = BuildBase(textured.View(), RootGuid, "/Project/Materials/A.frt");
 	ASSERT_FALSE(a.empty());
 
 	// B: base A, `albedo: ~`: the group's leaves decided, as the C++ defaults; A's texture not imported.
-	CFakeBuildContext b = MakeContext(Document((BaseLine(RootGuid, "/Project/Materials/A.frt") + "albedo: ~\n").View()), BasePath, BaseGuid);
+	CFakeBuildContext b = MakeContext(
+		Document((BaseLine(RootGuid, "/Project/Materials/A.frt") + "albedo: ~\n").View()), BasePath, BaseGuid);
 	ServeBase(b, RootGuid, a);
 	const std::optional<std::vector<uint8>> bHeader = BuildHeader(GetMaterialBuilder(), b);
 	ASSERT_TRUE(bHeader.has_value()) << b.Describe().CStr();
@@ -522,21 +547,28 @@ TEST(MaterialBuilderTest, ANullGroupInTheDocumentDropsTheBasesValuesForThatGroup
 	EXPECT_TRUE(reflect::IsSameContent(cRead.Tree, bRead.Tree));
 
 	// The control: a group the document overrides per leaf keeps the base's other leaves (A's texture, imported).
-	CFakeBuildContext d = MakeContext(Document((BaseLine(RootGuid, "/Project/Materials/A.frt") + "albedo: { color: [0, 1, 0, 1] }\n").View()));
+	CFakeBuildContext d = MakeContext(
+		Document((BaseLine(RootGuid, "/Project/Materials/A.frt") + "albedo: { color: [0, 1, 0, 1] }\n").View()));
 	ServeBase(d, RootGuid, a);
 	const std::optional<std::vector<uint8>> dHeader = BuildHeader(GetMaterialBuilder(), d);
 	ASSERT_TRUE(dHeader.has_value()) << d.Describe().CStr();
 	const SReadBack dRead = ReadBack(*dHeader, MakeGuid(MaterialGuid));
 	EXPECT_EQ(dRead.Mask, 0xBu);
-	EXPECT_TRUE(reflect::IsSameContent(dRead.Tree, EffectiveTree(FString::Format(
-		"albedo: {{ color: [0, 1, 0, 1], texture: {{ $asset: {} }} }}\nroughness: 0.25\n", TextureGuids[0]).View()))) << TreeText(dRead.Tree).CStr();
+	EXPECT_TRUE(reflect::IsSameContent(
+		dRead.Tree,
+		EffectiveTree(
+			FString::Format(
+				"albedo: {{ color: [0, 1, 0, 1], texture: {{ $asset: {} }} }}\nroughness: 0.25\n", TextureGuids[0])
+				.View())))
+		<< TreeText(dRead.Tree).CStr();
 }
 
 TEST(MaterialBuilderTest, ABasesSurvivingTexturesMergeIntoTheImportTableAndItsSelfImportNamesTheBase)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	// The base imports a texture and itself (a zero GUID in its table).
-	const std::vector<uint8> base = BuildBase(FString::Format("albedo: {{ texture: {{ $asset: {} }} }}\nnormal: {{ texture: {{ $asset: {} }} }}\n",
+	const std::vector<uint8> base = BuildBase(FString::Format(
+		"albedo: {{ texture: {{ $asset: {} }} }}\nnormal: {{ texture: {{ $asset: {} }} }}\n",
 		TextureGuids[0], BaseGuid).View());
 	ASSERT_FALSE(base.empty());
 	SCookedDataView baseView;
@@ -544,8 +576,8 @@ TEST(MaterialBuilderTest, ABasesSurvivingTexturesMergeIntoTheImportTableAndItsSe
 	ASSERT_EQ(baseView.ImportCount, 2u);
 	EXPECT_EQ(baseView.GetImport(1u), (SCookedImport { SGuid {}, 0u })) << "the base names itself with a zero GUID";
 
-	CFakeBuildContext context = MakeContext(Document((BaseLine(BaseGuid) + FString::Format("emissive: {{ texture: {{ $asset: {} }} }}\n",
-		TextureGuids[1])).View()));
+	CFakeBuildContext context = MakeContext(Document(
+		(BaseLine(BaseGuid) + FString::Format("emissive: {{ texture: {{ $asset: {} }} }}\n", TextureGuids[1])).View()));
 	ServeBase(context, BaseGuid, base);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context);
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
@@ -555,7 +587,8 @@ TEST(MaterialBuilderTest, ABasesSurvivingTexturesMergeIntoTheImportTableAndItsSe
 	ASSERT_EQ(view.ImportCount, 3u);
 	EXPECT_EQ(view.GetImport(0u), (SCookedImport { MakeGuid(TextureGuids[0]), 0u }));
 	EXPECT_EQ(view.GetImport(1u), (SCookedImport { MakeGuid(TextureGuids[1]), 0u }));
-	EXPECT_EQ(view.GetImport(2u), (SCookedImport { MakeGuid(BaseGuid), 0u })) << "under this material the base is no zero GUID";
+	EXPECT_EQ(view.GetImport(2u), (SCookedImport { MakeGuid(BaseGuid), 0u }))
+		<< "under this material the base is no zero GUID";
 	ASSERT_EQ(context.References.size(), 3u);
 	EXPECT_EQ(context.References[2].first, (SAssetId { MakeGuid(BaseGuid), 0u }));
 }
@@ -604,7 +637,8 @@ TEST(MaterialBuilderTest, ABaseWhoseOutputCannotBeHandedOverFailsWithOneBuild001
 	ASSERT_EQ(context.Diagnostics.size(), 1u) << context.Describe().CStr();
 	EXPECT_TRUE(HasMessage(context, Build001, FStringView(BaseGuid))) << context.Describe().CStr();
 	EXPECT_TRUE(HasMessage(context, Build001, BasePath));
-	EXPECT_TRUE(HasMessage(context, Build001, "built in memory only (the build service's error names it) or gone from the DDC"));
+	EXPECT_TRUE(HasMessage(
+		context, Build001, "built in memory only (the build service's error names it) or gone from the DDC"));
 	EXPECT_EQ(context.Diagnostics[0].FieldPath, FStringView("base"));
 	EXPECT_EQ(context.UpstreamsAsked.size(), 1u);
 	EXPECT_TRUE(context.References.empty());
@@ -644,20 +678,27 @@ TEST(MaterialBuilderTest, ABaseWhoseOutputIsNoMaterialOrNotThisBuildsFailsWithBu
 // sub-asset's, which MaterialFromModelTest builds from an intermediate and MaterialBuildServiceTest through the build
 // service). A sub-asset of another kind, or one named by its native id (whose kind the builder cannot tell), is BUILD001
 // at `base`, asking for nothing.
-TEST(MaterialBuilderTest, ABaseNamingAModelsMaterialSubAssetReadsItsHeaderAndAnotherKindOrANativeIdFailsWithoutAskingForIt)
+TEST(
+	MaterialBuilderTest,
+	ABaseNamingAModelsMaterialSubAssetReadsItsHeaderAndAnotherKindOrANativeIdFailsWithoutAskingForIt)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	{
-		CFakeBuildContext context = MakeContext(Document(FString::Format("base: {{ $asset: {}, sub: material:Body }}\nmetallic: 1\n", BaseGuid).View()));
+		CFakeBuildContext context = MakeContext(
+			Document(FString::Format("base: {{ $asset: {}, sub: material:Body }}\nmetallic: 1\n", BaseGuid).View()));
 		const SAssetId sub { MakeGuid(BaseGuid), MakeSubId("material:Body") };
-		context.Upstreams.push_back(CFakeBuildContext::SUpstream { sub, FString("Header"), BuildBase("roughness: 0.25\n") });
+		context.Upstreams.push_back(
+			CFakeBuildContext::SUpstream { sub, FString("Header"), BuildBase("roughness: 0.25\n") });
 		const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context);
 		ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 		ASSERT_EQ(context.UpstreamsAsked.size(), 1u);
 		EXPECT_EQ(context.UpstreamsAsked[0].first, sub) << "by the sub-asset's own id";
 		EXPECT_EQ(context.UpstreamsAsked[0].second, FStringView("Header"));
 		const SReadBack read = ReadBack(*header, MakeGuid(MaterialGuid));
-		EXPECT_EQ(read.Mask, graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Metallic) | graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
+		EXPECT_EQ(
+			read.Mask,
+			graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Metallic)
+				| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
 		EXPECT_EQ(read.Tree.Find("roughness").AsDouble(), std::optional<double>(0.25)) << "the base's";
 		EXPECT_EQ(read.Tree.Find("metallic").AsDouble(), std::optional<double>(1.0)) << "the document's own";
 	}
@@ -667,7 +708,8 @@ TEST(MaterialBuilderTest, ABaseNamingAModelsMaterialSubAssetReadsItsHeaderAndAno
 	};
 	for (const auto& [sub, message] : refused)
 	{
-		CFakeBuildContext context = MakeContext(Document(FString::Format("base: {{ $asset: {}, sub: {} }}\n", BaseGuid, sub).View()));
+		CFakeBuildContext context =
+			MakeContext(Document(FString::Format("base: {{ $asset: {}, sub: {} }}\n", BaseGuid, sub).View()));
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
@@ -698,7 +740,8 @@ TEST(MaterialBuilderTest, ABaseThatIsNoAssetReferenceIsData009AndADocumentOfAnot
 	}
 	{
 		CFakeBuildContext context = MakeContext(Document("base: ~\nroughness: 0.5\n"));
-		EXPECT_TRUE(BuildHeader(GetMaterialBuilder(), context).has_value()) << "a null base is none: " << context.Describe().CStr();
+		EXPECT_TRUE(BuildHeader(GetMaterialBuilder(), context).has_value())
+			<< "a null base is none: " << context.Describe().CStr();
 		EXPECT_TRUE(context.UpstreamsAsked.empty());
 	}
 	{
@@ -736,7 +779,8 @@ TEST(MaterialBuilderTest, TheBuilderCarriesItsRowsVersionAndIsACoreBuilder)
 	EXPECT_TRUE(info.Version.IsValid());
 	for (const SBuilderInfo& other : GetBuilders())
 	{
-		EXPECT_TRUE(FStringView(other.Name) == FStringView(row->Name) || other.Version != row->Version) << "a fresh GUID: " << other.Name.CStr();
+		EXPECT_TRUE(FStringView(other.Name) == FStringView(row->Name) || other.Version != row->Version)
+			<< "a fresh GUID: " << other.Name.CStr();
 	}
 #if FRT_WITH_DEV_TOOLS
 	const std::optional<SRegisteredBuilder> registered = CBuilderRegistry::Get().Find(MaterialBuilderName);
@@ -790,6 +834,7 @@ TEST(MaterialBuilderTest, TheKeyGoldenIsTheRowsVersionNoSettingsForEveryTargetAn
 
 // ---------------- A legacy material, driven directly: no legacy input ----------------
 
+
 namespace
 {
 // BASE's (0b338aa) bytes of a committed legacy material at its mount path: Sponza_mat3 (v3, three textures, the empty
@@ -834,6 +879,7 @@ constexpr FStringLiteral SponzaMat3Bytes =
 	"blend:\n"
 	"  enable: false\n";
 
+
 // The textures Sponza_mat3 names, with their committed GUIDs (their metas at BASE).
 struct SLegacyTexture
 {
@@ -841,10 +887,21 @@ struct SLegacyTexture
 	FStringLiteral MountPath;
 	const char* Guid;
 };
+
+
 constexpr SLegacyTexture SponzaTextures[] = {
-	{ "Models/Sponza/8750083169368950601.jpg", "/Project/Models/Sponza/8750083169368950601.jpg", "fdd77f721b614f5db7440f2e03de9ef6" },
-	{ "Models/Sponza/16885566240357350108.jpg", "/Project/Models/Sponza/16885566240357350108.jpg", "3700d2cae60d48deb910806ae28b320f" },
-	{ "Models/Sponza/13982482287905699490.jpg", "/Project/Models/Sponza/13982482287905699490.jpg", "fae272afa5f548188abfb85d9e446475" },
+	{
+		"Models/Sponza/8750083169368950601.jpg", "/Project/Models/Sponza/8750083169368950601.jpg",
+		"fdd77f721b614f5db7440f2e03de9ef6"
+	},
+	{
+		"Models/Sponza/16885566240357350108.jpg", "/Project/Models/Sponza/16885566240357350108.jpg",
+		"3700d2cae60d48deb910806ae28b320f"
+	},
+	{
+		"Models/Sponza/13982482287905699490.jpg", "/Project/Models/Sponza/13982482287905699490.jpg",
+		"fae272afa5f548188abfb85d9e446475"
+	},
 };
 
 // Sponza_mat3's migrated twin: the canonical `.frt` `migrate documents` writes for it (its v4 tree, emitted).
@@ -902,6 +959,7 @@ TEST(MaterialBuilderTest, ALegacyMaterialsBytesAreNoDocumentToTheBuilderWhichAsk
 
 
 // ---------------- Through the build service, over a scratch project ----------------
+
 
 namespace
 {
@@ -962,7 +1020,8 @@ constexpr FStringLiteral ChainAOwn = "albedo: { color: [1, 0, 0, 1] }\nroughness
 constexpr uint64 ChainAMask = 0x9u;    // albedo.color, roughness
 constexpr uint64 ChainBMask = 0xDu;    // ... and metallic
 constexpr uint64 ChainCMask = 0x2Du;   // ... and emissive.intensity
-constexpr FStringLiteral ChainCEffective = "albedo: { color: [1, 0, 0, 1] }\nmetallic: 1\nroughness: 0.25\nemissive: { intensity: 2 }\n";
+constexpr FStringLiteral ChainCEffective =
+	"albedo: { color: [1, 0, 0, 1] }\nmetallic: 1\nroughness: 0.25\nemissive: { intensity: 2 }\n";
 
 SAssetId64 IdOfGuid (const char* Guid)
 {
@@ -971,14 +1030,18 @@ SAssetId64 IdOfGuid (const char* Guid)
 
 std::vector<uint8> TextBytes (FStringView Text)
 {
-	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+	return std::vector<uint8>(
+		reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
 }
 
 // A PNG's and a JPEG's header as stb_image's info reads them (the Texture importer's Analyze): a 1x1 image each.
 std::vector<uint8> MakePng ()
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(1u);
@@ -997,8 +1060,10 @@ std::vector<uint8> MakePng ()
 std::vector<uint8> MakeJpeg ()
 {
 	// SOI, then SOF0: 8-bit, 1x1, three components sampled 1x1 with quantisation tables 0; EOI.
-	return { 0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
-		0xFF, 0xD9 };
+	return {
+		0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00,
+		0x03, 0x11, 0x00, 0xFF, 0xD9
+	};
 }
 
 // A chunk's raw bytes as a loader reads them: through the chunk source's location, from its file (a zstd value inflated).
@@ -1024,7 +1089,8 @@ std::optional<std::vector<uint8>> ReadHeaderChunk (const CDdcChunkSource& Chunks
 	{
 		return std::nullopt;
 	}
-	std::vector<uint8> stored(file->begin() + static_cast<ptrdiff_t>(location.Offset),
+	std::vector<uint8> stored(
+		file->begin() + static_cast<ptrdiff_t>(location.Offset),
 		file->begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
 	if (location.Codec == EChunkCodec::Zstd)
 	{
@@ -1043,6 +1109,7 @@ constexpr FStringLiteral ModelMaterialsTranslateName = "Translate:Test.ModelMate
 constexpr FStringLiteral ModelMaterialsExtensions[] = { ".tmatmodel" };
 constexpr FStringLiteral ModelBodyLabel = "material:Body";
 
+
 class CModelMaterialsImporter final : public IAssetImporter
 {
 public:
@@ -1055,9 +1122,12 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& Out) const override
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(In.Path);
 		if (!bytes)
@@ -1072,7 +1142,7 @@ public:
 		return true;
 	}
 
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		for (const SSubEntryDecl& sub : Analysis.SubEntries)
 		{
@@ -1083,7 +1153,10 @@ public:
 		}
 	}
 
-	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Translate (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		const std::span<const uint8> source = Context.ReadSource();
 		SModelMaterial material;
@@ -1103,7 +1176,8 @@ public:
 		const uint32 indices[] = { 0u, 1u, 2u };
 		const SModelSection sections[] = { { 0u, 3u, 0u, 3u, 0u } };
 		FString error;
-		const bool bWritten = WriteModelIntermediate(SModelSettingsEcho {}, vertices, indices, sections, std::span<const SModelMaterial>(&material, 1u),
+		const bool bWritten = WriteModelIntermediate(
+			SModelSettingsEcho {}, vertices, indices, sections, std::span<const SModelMaterial>(&material, 1u),
 			Out.Add(ModelIntermediateValue), &error);
 		EXPECT_TRUE(bWritten) << error.CStr();
 		return bWritten ? EBuildResult::Ok : EBuildResult::Failed;
@@ -1113,12 +1187,14 @@ private:
 	SImporterDesc Desc {};
 };
 
+
 const CModelMaterialsImporter GModelMaterialsImporter;
+
 
 class MaterialBuildServiceTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the Material builder and the build service are dev tools: Release builds no asset";
@@ -1135,7 +1211,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Catalog.reset();
 		Services.clear();
@@ -1191,7 +1267,9 @@ protected:
 
 	void WriteMeta (FStringView Relative, const char* Guid) const
 	{
-		WriteContent(FString::Format("{}.meta", Relative).View(), TextBytes(FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View()));
+		WriteContent(
+			FString::Format("{}.meta", Relative).View(),
+			TextBytes(FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View()));
 	}
 
 	// A file and its meta (so its GUID is known up front).
@@ -1223,7 +1301,12 @@ protected:
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
-		EXPECT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		EXPECT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 		return *Registry;
 	}
 
@@ -1247,11 +1330,13 @@ protected:
 		}
 	}
 
+
 	struct SServiceOptions
 	{
 		bool bState = true;   // false: no StateRoot, every entry in memory
 		ETarget Target = ETarget::Win64_D3D12;
 	};
+
 
 	CBuildService& MakeService (const SServiceOptions& Options)
 	{
@@ -1361,7 +1446,8 @@ TEST_F(MaterialBuildServiceTest, AColdBaseChainRestartsEachDependentOnceAndAWarm
 	EXPECT_EQ(RunsOf(RootGuid), 1u) << "A: no base, built once";
 	EXPECT_EQ(RunsOf(UnrelatedGuid), 0u);
 	const SBuildServiceCounters coldCounters = cold.GetCounters();
-	EXPECT_EQ(coldCounters.Restarts, 1u) << "the service counts the requested step's restarts: C's; B's restart is its upstream step's";
+	EXPECT_EQ(coldCounters.Restarts, 1u)
+		<< "the service counts the requested step's restarts: C's; B's restart is its upstream step's";
 	EXPECT_EQ(coldCounters.Failed, 0u);
 
 	const std::vector<uint8> header = HeaderOf(c);   // the read-back's view points into it
@@ -1374,7 +1460,8 @@ TEST_F(MaterialBuildServiceTest, AColdBaseChainRestartsEachDependentOnceAndAWarm
 
 	ResetRuns();
 	CBuildService& warm = MakeService();
-	EXPECT_EQ(warm.Ensure(c, EBuildPriority::Visible), EEnsureResult::Ready) << "Ready from Ensure itself: " << Failure(warm, c).CStr();
+	EXPECT_EQ(warm.Ensure(c, EBuildPriority::Visible), EEnsureResult::Ready)
+		<< "Ready from Ensure itself: " << Failure(warm, c).CStr();
 	EXPECT_EQ(warm.GetLocations(c), coldLocations) << "the same output, served";
 	EXPECT_EQ(RunsOf(RootGuid), 0u) << "A: its entry current";
 	EXPECT_EQ(RunsOf(BaseGuid), 0u) << "B: its entry current, its Upstream input on A's judged on the main thread";
@@ -1414,14 +1501,16 @@ TEST_F(MaterialBuildServiceTest, AnEditOfTheRootsSourceRebuildsTheChainForItsHea
 	ResetRuns();
 	{
 		CBuildService& edited = MakeService();
-		EXPECT_EQ(edited.Ensure(c, EBuildPriority::Visible), EEnsureResult::Building) << "not current on the main thread";
+		EXPECT_EQ(edited.Ensure(c, EBuildPriority::Visible), EEnsureResult::Building)
+			<< "not current on the main thread";
 		ASSERT_EQ(Build(edited, c), EEnsureResult::Ready) << Failure(edited, c).CStr();
 		EXPECT_EQ(RunsOf(RootGuid), 1u) << "A: its source changed";
 		EXPECT_EQ(RunsOf(BaseGuid), 2u) << "B: NeedInputs, then rebuilt over A's new output";
 		EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "C: NeedInputs, then rebuilt over B's";
 		EXPECT_EQ(edited.GetCounters().StateHits, 0u);
 		const std::vector<uint8> cHeader = HeaderOf(c);
-		EXPECT_EQ(ReadBack(cHeader, MakeGuid(MaterialGuid)).Tree.Find("roughness").AsDouble(), std::optional<double>(0.5))
+		EXPECT_EQ(
+			ReadBack(cHeader, MakeGuid(MaterialGuid)).Tree.Find("roughness").AsDouble(), std::optional<double>(0.5))
 			<< "A's new roughness, through B";
 		EXPECT_NE(EntryOf(BaseGuid)->Key, bBefore->Key) << "B, built only as C's upstream, recorded its new entry";
 		EXPECT_NE(EntryOf(MaterialGuid)->Key, cBefore->Key);
@@ -1434,7 +1523,8 @@ TEST_F(MaterialBuildServiceTest, AnEditOfTheRootsSourceRebuildsTheChainForItsHea
 	EXPECT_EQ(next.GetCounters().StateHits, 3u);
 	EXPECT_EQ(next.GetCounters().Steps, 0u);
 	EXPECT_EQ(RunsOf(RootGuid) + RunsOf(BaseGuid) + RunsOf(MaterialGuid), 0u);
-	EXPECT_EQ(ReadBack(HeaderOf(c), MakeGuid(MaterialGuid)).Tree.Find("roughness").AsDouble(), std::optional<double>(0.5));
+	EXPECT_EQ(
+		ReadBack(HeaderOf(c), MakeGuid(MaterialGuid)).Tree.Find("roughness").AsDouble(), std::optional<double>(0.5));
 }
 
 // M7 decision 13's propagation, end to end: L7's gathered `base:` edges, the build service and the catalog. An edit of A
@@ -1446,7 +1536,9 @@ TEST_F(MaterialBuildServiceTest, ABaseEditRebuildsItsDependentsAndTheCatalogList
 	WriteChain();
 	StartRegistry();
 	Catalog = std::make_unique<CRegistryCatalog>(*Registry);
-	const SAssetId64 ids[] = { IdOfGuid(RootGuid), IdOfGuid(BaseGuid), IdOfGuid(MaterialGuid), IdOfGuid(UnrelatedGuid) };
+	const SAssetId64 ids[] = {
+		IdOfGuid(RootGuid), IdOfGuid(BaseGuid), IdOfGuid(MaterialGuid), IdOfGuid(UnrelatedGuid)
+	};
 	const SAssetId64 a = ids[0];
 	const SAssetId64 b = ids[1];
 	const SAssetId64 c = ids[2];
@@ -1472,7 +1564,8 @@ TEST_F(MaterialBuildServiceTest, ABaseEditRebuildsItsDependentsAndTheCatalogList
 
 	WriteMaterial(ChainA, RootGuid, "albedo: { color: [1, 0, 0, 1] }\nroughness: 0.5\n");
 	Rescan(ChainAPath);
-	EXPECT_EQ(drain(), (std::set<uint64> { a.Value, b.Value, c.Value })) << "A, and what reaches it through `base:`; never U";
+	EXPECT_EQ(drain(), (std::set<uint64> { a.Value, b.Value, c.Value }))
+		<< "A, and what reaches it through `base:`; never U";
 
 	ResetRuns();
 	service.ResetCounters();
@@ -1481,7 +1574,8 @@ TEST_F(MaterialBuildServiceTest, ABaseEditRebuildsItsDependentsAndTheCatalogList
 		ASSERT_EQ(Build(service, id), EEnsureResult::Ready) << Failure(service, id).CStr();
 	}
 	EXPECT_EQ(RunsOf(RootGuid), 1u) << "A: its source changed";
-	EXPECT_EQ(RunsOf(BaseGuid), 3u) << "B: NeedInputs, then rebuilt over A's new output; then NeedInputs again as C's upstream step";
+	EXPECT_EQ(RunsOf(BaseGuid), 3u)
+		<< "B: NeedInputs, then rebuilt over A's new output; then NeedInputs again as C's upstream step";
 	EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "C: NeedInputs, then rebuilt over B's";
 	EXPECT_EQ(RunsOf(UnrelatedGuid), 0u) << "U: nothing it reads changed";
 	EXPECT_EQ(service.GetCounters().StateHits, 1u) << "U, judged on the main thread";
@@ -1501,7 +1595,8 @@ TEST_F(MaterialBuildServiceTest, ABaseEditRebuildsItsDependentsAndTheCatalogList
 // scheduler or the service to code it.
 TEST_F(MaterialBuildServiceTest, ACycleOfBasesFailsWithTheSchedulersErrorNamingTheChainAndNothingWaits)
 {
-	WriteMaterial("Цикл/Self.frt", MaterialGuid, (BaseLine(MaterialGuid, "/Project/Цикл/Self.frt") + "roughness: 0.5\n").View());
+	WriteMaterial(
+		"Цикл/Self.frt", MaterialGuid, (BaseLine(MaterialGuid, "/Project/Цикл/Self.frt") + "roughness: 0.5\n").View());
 	WriteMaterial("Цикл/X.frt", BaseGuid, BaseLine(RootGuid, "/Project/Цикл/Y.frt").View());
 	WriteMaterial("Цикл/Y.frt", RootGuid, BaseLine(BaseGuid, "/Project/Цикл/X.frt").View());
 	StartRegistry();
@@ -1512,7 +1607,8 @@ TEST_F(MaterialBuildServiceTest, ACycleOfBasesFailsWithTheSchedulersErrorNamingT
 	const auto key = [] (SAssetId64 Id) { return FString::Format("A:{:016x}", Id.Value); };
 
 	EXPECT_EQ(Build(service, self), EEnsureResult::Failed);
-	EXPECT_TRUE(Failure(service, self).Contains(FString::Format("cycle: {} -> {}", key(self), key(self)).View())) << Failure(service, self).CStr();
+	EXPECT_TRUE(Failure(service, self).Contains(FString::Format("cycle: {} -> {}", key(self), key(self)).View()))
+		<< Failure(service, self).CStr();
 
 	EXPECT_EQ(service.Ensure(x, EBuildPriority::Escalated), EEnsureResult::Building);
 	EXPECT_EQ(service.Ensure(y, EBuildPriority::Escalated), EEnsureResult::Building);
@@ -1524,7 +1620,8 @@ TEST_F(MaterialBuildServiceTest, ACycleOfBasesFailsWithTheSchedulersErrorNamingT
 	EXPECT_TRUE(both.Contains(key(x).View()) && both.Contains(key(y).View())) << both.CStr();
 	EXPECT_FALSE(both.Contains("BUILD001")) << "the scheduler's line has no code";
 	EXPECT_TRUE(service.IsIdle());
-	EXPECT_FALSE(EntryOf(MaterialGuid).has_value()) << "a scheduler's failure is not recorded: the next Ensure plans anew";
+	EXPECT_FALSE(EntryOf(MaterialGuid).has_value())
+		<< "a scheduler's failure is not recorded: the next Ensure plans anew";
 }
 
 // Decision 13: a base that names nothing is BUILD001 naming its id and path hint, at the `base` field. The failure is
@@ -1532,14 +1629,17 @@ TEST_F(MaterialBuildServiceTest, ACycleOfBasesFailsWithTheSchedulersErrorNamingT
 // build, and the material builds without a Retry once a record has that GUID.
 TEST_F(MaterialBuildServiceTest, ABaseNamingNothingFailsWithBuild001AndBuildsOnceTheTargetIsAdded)
 {
-	WriteMaterial("Матеріали/C.frt", MaterialGuid, (BaseLine(LateGuid, "/Project/Матеріали/Late.frt") + "metallic: 1\n").View());
+	WriteMaterial(
+		"Матеріали/C.frt", MaterialGuid, (BaseLine(LateGuid, "/Project/Матеріали/Late.frt") + "metallic: 1\n").View());
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const SAssetId64 c = IdOfGuid(MaterialGuid);
 	EXPECT_EQ(Build(service, c), EEnsureResult::Failed);
 	const FString why = Failure(service, c);
-	EXPECT_TRUE(why.Contains(FString::Format("BUILD001 error base: base: names nothing ({}, path hint /Project/Матеріали/Late.frt)",
-		MakeGuid(LateGuid).ToString()).View())) << why.CStr();
+	EXPECT_TRUE(why.Contains(FString::Format(
+		"BUILD001 error base: base: names nothing ({}, path hint /Project/Матеріали/Late.frt)",
+		MakeGuid(LateGuid).ToString()).View()))
+		<< why.CStr();
 	const std::optional<SBuildStateEntry> failed = EntryOf(MaterialGuid);
 	ASSERT_TRUE(failed.has_value());
 	EXPECT_EQ(failed->Status, EBuildStatus::Failed);
@@ -1559,8 +1659,10 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingNothingFailsWithBuild001AndBuildsOnc
 	ASSERT_EQ(Build(service, c), EEnsureResult::Ready) << Failure(service, c).CStr();
 	EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "NeedInputs once (the base not built yet), then built";
 	EXPECT_EQ(RunsOf(LateGuid), 1u);
-	EXPECT_EQ(ReadBack(HeaderOf(c), MakeGuid(MaterialGuid)).Mask, graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Metallic)
-		| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
+	EXPECT_EQ(
+		ReadBack(HeaderOf(c), MakeGuid(MaterialGuid)).Mask,
+		graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Metallic)
+			| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
 	EXPECT_TRUE(service.GetProblems().empty());
 }
 
@@ -1592,12 +1694,17 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingATextureBuildsTheTextureAndTheBuilde
 			a = (a + byte) % 65521u;
 			b = (b + a) % 65521u;
 		}
-		std::vector<uint8> zlib = { 0x78, 0x01, 0x01, uint8(raw.size()), uint8(raw.size() >> 8u), uint8(~raw.size()), uint8(~raw.size() >> 8u) };
+		std::vector<uint8> zlib = {
+			0x78, 0x01, 0x01, uint8(raw.size()), uint8(raw.size() >> 8u), uint8(~raw.size()), uint8(~raw.size() >> 8u)
+		};
 		zlib.insert(zlib.end(), raw.begin(), raw.end());
 		const uint32 adler = (b << 16u) | a;
 		zlib.insert(zlib.end(), { uint8(adler >> 24u), uint8(adler >> 16u), uint8(adler >> 8u), uint8(adler) });
 		std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-		const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+		const auto u32 = [&] (uint32 Value)
+		{
+			png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+		};
 		const auto chunk = [&] (const char* Type, std::span<const uint8> Data)
 		{
 			u32(static_cast<uint32>(Data.size()));
@@ -1630,12 +1737,18 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingATextureBuildsTheTextureAndTheBuilde
 	const SAssetId64 c = IdOfGuid(MaterialGuid);
 	EXPECT_EQ(Build(service, c), EEnsureResult::Failed);
 	const FString why = Failure(service, c);
-	EXPECT_TRUE(why.Contains(FString::Format("BUILD001 error base: base: the output of {} is no cooked Header: a reflected payload has bulk "
-		"chunks", MakeGuid(PictureGuid).ToString()).View())) << why.CStr();
+	EXPECT_TRUE(why.Contains(
+		FString::Format(
+			"BUILD001 error base: base: the output of {} is no cooked Header: a reflected payload has bulk "
+			"chunks",
+			MakeGuid(PictureGuid).ToString()).View()))
+		<< why.CStr();
 	EXPECT_FALSE(why.Contains("no build step")) << why.CStr();
-	EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "NeedInputs once (the texture not built yet), then the run that refused its header";
+	EXPECT_EQ(RunsOf(MaterialGuid), 2u)
+		<< "NeedInputs once (the texture not built yet), then the run that refused its header";
 	EXPECT_EQ(RunsOf(PictureGuid), 1u) << "the texture built once";
-	EXPECT_EQ(Build(service, IdOfGuid(PictureGuid)), EEnsureResult::Ready) << Failure(service, IdOfGuid(PictureGuid)).CStr();
+	EXPECT_EQ(Build(service, IdOfGuid(PictureGuid)), EEnsureResult::Ready)
+		<< Failure(service, IdOfGuid(PictureGuid)).CStr();
 	EXPECT_EQ(RunsOf(PictureGuid), 1u) << "and is current";
 }
 
@@ -1650,7 +1763,9 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingAModelsMaterialSubAssetBuildsFromThe
 	constexpr FStringLiteral modelFile = "Моделі/Тіло.tmatmodel";
 	constexpr FStringLiteral modelPath = "/Project/Моделі/Тіло.tmatmodel";
 	WriteAsset(modelFile, ModelGuid, TextBytes("0.25"));
-	WriteMaterial("Матеріали/C.frt", MaterialGuid, FString::Format("base: {{ $asset: {}, sub: {} }}\nmetallic: 1\n", ModelGuid, ModelBodyLabel).View());
+	WriteMaterial(
+		"Матеріали/C.frt", MaterialGuid,
+		FString::Format("base: {{ $asset: {}, sub: {} }}\nmetallic: 1\n", ModelGuid, ModelBodyLabel).View());
 	UseModelMaterialsImporter();
 	StartRegistry();
 	ExpectRecord(modelPath, ModelGuid, false);
@@ -1661,7 +1776,8 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingAModelsMaterialSubAssetBuildsFromThe
 	{
 		const SReadBack read = ReadBack(HeaderOf(c), MakeGuid(MaterialGuid));
 		EXPECT_EQ(read.Mask, graphics::MaterialAllLeavesMask) << "the sub-asset decides every leaf";
-		EXPECT_EQ(read.Tree.Find("roughness").AsDouble(), std::optional<double>(Roughness)) << "the model's, through its intermediate";
+		EXPECT_EQ(read.Tree.Find("roughness").AsDouble(), std::optional<double>(Roughness))
+			<< "the model's, through its intermediate";
 		EXPECT_EQ(read.Tree.Find("metallic").AsDouble(), std::optional<double>(1.0)) << "C's own";
 		// The sub-asset, built only as C's upstream, publishes nothing until requested (current: nothing builds again).
 		const uint64 builds = Service.GetCounters().Builds;
@@ -1687,7 +1803,8 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingAModelsMaterialSubAssetBuildsFromThe
 	ResetRuns();
 	{
 		CBuildService& edited = MakeService();
-		EXPECT_EQ(edited.Ensure(c, EBuildPriority::Visible), EEnsureResult::Building) << "not current on the main thread";
+		EXPECT_EQ(edited.Ensure(c, EBuildPriority::Visible), EEnsureResult::Building)
+			<< "not current on the main thread";
 		ASSERT_EQ(Build(edited, c), EEnsureResult::Ready) << Failure(edited, c).CStr();
 		EXPECT_EQ(edited.GetCounters().Translated, 1u) << "its source changed";
 		EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "NeedInputs, then rebuilt over the sub-asset's new output";
@@ -1728,7 +1845,9 @@ TEST_F(MaterialBuildServiceTest, ALegacyMaterialRecordIsNeverBuiltAsItsImporterN
 	EXPECT_TRUE(service.HasBuild(twin));
 	EXPECT_EQ(Build(service, legacy), EEnsureResult::Failed);
 	const FString why = Failure(service, legacy);
-	EXPECT_TRUE(why.Contains(FString::Format("{}: its importer Material.Legacy names no build for it", FStringView(SponzaMat3Path)).View())) << why.CStr();
+	EXPECT_TRUE(why.Contains(
+		FString::Format("{}: its importer Material.Legacy names no build for it", FStringView(SponzaMat3Path)).View()))
+		<< why.CStr();
 	EXPECT_FALSE(service.FindStep(legacy).has_value()) << "no step was planned";
 	ASSERT_EQ(Build(service, twin), EEnsureResult::Ready) << Failure(service, twin).CStr();
 	EXPECT_EQ(service.FindStep(twin)->Builder, FStringView(MaterialBuilderName));
@@ -1783,7 +1902,8 @@ TEST_F(MaterialBuildServiceTest, TheKeyFollowsTheSchemaInputTheRowsGuidAndTheBas
 	{
 		input.Hash = input.Kind == "Schema" ? hashSchema(record) : input.Hash;
 	}
-	EXPECT_NE(CDerivedDataCache::ComputeKey(entry->StaticKey, otherDefaults), entry->Key) << "another DefaultsHash, another Key";
+	EXPECT_NE(CDerivedDataCache::ComputeKey(entry->StaticKey, otherDefaults), entry->Key)
+		<< "another DefaultsHash, another Key";
 
 	// The Upstream input: B's Header, by its content hash.
 	const std::vector<SDdcInput> upstream = InputsOfKind(*entry, "Upstream");
@@ -1796,7 +1916,8 @@ TEST_F(MaterialBuildServiceTest, TheKeyFollowsTheSchemaInputTheRowsGuidAndTheBas
 	{
 		input.Hash = input.Kind == "Upstream" ? hash::HashContent(TextBytes("another base output")) : input.Hash;
 	}
-	EXPECT_NE(CDerivedDataCache::ComputeKey(entry->StaticKey, otherBase), entry->Key) << "another base output, another Key";
+	EXPECT_NE(CDerivedDataCache::ComputeKey(entry->StaticKey, otherBase), entry->Key)
+		<< "another base output, another Key";
 
 	// The KeyBlob: the Material row's GUID as its Version field (KeyWriter's encoding, as MaterialKeyGolden spells it).
 	{
@@ -1813,7 +1934,8 @@ TEST_F(MaterialBuildServiceTest, TheKeyFollowsTheSchemaInputTheRowsGuidAndTheBas
 		ASSERT_NE(at, blob->end()) << "the KeyBlob holds Version = the Material row's GUID";
 		std::vector<uint8> otherGuid = *blob;
 		otherGuid[static_cast<size_t>(at - blob->begin()) + field.size() - 1u] ^= 0x01u;
-		EXPECT_NE(MakeStaticKey(otherGuid), entry->StaticKey) << "another row GUID, another StaticKey and so another Key";
+		EXPECT_NE(MakeStaticKey(otherGuid), entry->StaticKey)
+			<< "another row GUID, another StaticKey and so another Key";
 		log.Close();
 	}
 
@@ -1824,7 +1946,8 @@ TEST_F(MaterialBuildServiceTest, TheKeyFollowsTheSchemaInputTheRowsGuidAndTheBas
 	CBuildService& again = MakeService();
 	ASSERT_EQ(Build(again, c), EEnsureResult::Ready) << Failure(again, c).CStr();
 	EXPECT_EQ(EntryOf(MaterialGuid)->Key, entry->Key);
-	EXPECT_EQ(RunsOf(MaterialGuid), 0u) << "a main-thread state hit: its Upstream input judged current from B's entry (M9a decision 12)";
+	EXPECT_EQ(RunsOf(MaterialGuid), 0u)
+		<< "a main-thread state hit: its Upstream input judged current from B's entry (M9a decision 12)";
 }
 
 // Facet None (decision 13): one key for Win64-D3D12 and Win64-Headless, so a Headless service is served the D3D12 build

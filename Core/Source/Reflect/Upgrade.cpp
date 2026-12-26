@@ -13,7 +13,11 @@ namespace
 class CUpgrader
 {
 public:
-	CUpgrader (CTypeRegistry& InRegistry, CDataTreeEdit& InTree, const SUpgradeOptions& InOptions, SUpgradeResult& InResult)
+	CUpgrader (
+		CTypeRegistry& InRegistry,
+		CDataTreeEdit& InTree,
+		const SUpgradeOptions& InOptions,
+		SUpgradeResult& InResult)
 		: Registry(InRegistry)
 		, Tree(InTree)
 		, Options(InOptions)
@@ -175,7 +179,9 @@ private:
 		const std::optional<int64> value = Tree.AsInt64(node);
 		if (!value || *value < 1 || *value > 0x7FFFFFFF)
 		{
-			Report(ESeverity::Error, 0u, node, Key, FString::Format("{} is '{}', not a positive integer", Key, Tree.GetText(node)));
+			Report(
+				ESeverity::Error, 0u, node, Key,
+				FString::Format("{} is '{}', not a positive integer", Key, Tree.GetText(node)));
 			Result.bOk = false;
 			return false;
 		}
@@ -191,9 +197,12 @@ private:
 			return true;
 		}
 		Result.bNewerVersion = true;
-		Report(ESeverity::Warning, assets::Type005, Tree.FindChild(Tree.GetRoot(), Key), Key,
-			FString::Format("written by a newer build: {} {} is above {}'s version {} (read by the fields that match, without "
-				"upgraders; no writer rewrites it)", Key, Version, Info.Name, Info.Version));
+		Report(
+			ESeverity::Warning, assets::Type005, Tree.FindChild(Tree.GetRoot(), Key), Key,
+			FString::Format(
+				"written by a newer build: {} {} is above {}'s version {} (read by the fields that match, without "
+				"upgraders; no writer rewrites it)",
+				Key, Version, Info.Name, Info.Version));
 		return false;
 	}
 
@@ -250,8 +259,9 @@ private:
 			// An upgrader that failed without an error of its own (a warning does not say it failed) gets one said for it.
 			if (!run.bReportedError)
 			{
-				Report(ESeverity::Error, 0u, Object, FieldPrefix, FString::Format("the upgrader of {} from version {} failed",
-					Info.Name, Version));
+				Report(
+					ESeverity::Error, 0u, Object, FieldPrefix,
+					FString::Format("the upgrader of {} from version {} failed", Info.Name, Version));
 			}
 			Result.bOk = false;
 			return false;
@@ -286,6 +296,7 @@ private:
 	SUpgradeResult& Result;
 };
 }
+
 
 namespace
 {
@@ -368,66 +379,65 @@ private:
 		}
 		switch (info->Kind)
 		{
-		case EKind::Struct:
-			for (uint32 i = 0u; Node.IsMap() && i < Node.GetCount(); ++i)
-			{
-				const FStringView key = Node.GetKey(i);
-				if (key.StartsWith('$'))
+			case EKind::Struct:
+				for (uint32 i = 0u; Node.IsMap() && i < Node.GetCount(); ++i)
 				{
-					continue;
-				}
-				bool bFormer = false;
-				const SFieldInfo* field = FindSerializedField(Registry, Type, key, &bFormer);
-				if (field == nullptr)
-				{
-					continue;
-				}
-				if (bFormer)
-				{
-					if (!Node.FindChild(field->Name).IsValid())
+					const FStringView key = Node.GetKey(i);
+					if (key.StartsWith('$'))
+					{
+						continue;
+					}
+					bool bFormer = false;
+					const SFieldInfo* field = FindSerializedField(Registry, Type, key, &bFormer);
+					if (field == nullptr)
+					{
+						continue;
+					}
+					if (bFormer)
+					{
+						if (!Node.FindChild(field->Name).IsValid())
+						{
+							return true;
+						}
+						continue;   // the current name stands beside it: an unknown key
+					}
+					if (HasFormerKeys(field->Type, Node.GetValue(i), !field->KeyField.IsEmpty(), Level + 1u))
 					{
 						return true;
 					}
-					continue;   // the current name stands beside it: an unknown key
 				}
-				if (HasFormerKeys(field->Type, Node.GetValue(i), !field->KeyField.IsEmpty(), Level + 1u))
-				{
-					return true;
-				}
-			}
-			return false;
-		case EKind::Array:
-			if (!(Node.IsMap() && bKeyed) && !Node.IsSequence())
-			{
 				return false;
-			}
-			for (uint32 i = 0u; i < Node.GetCount(); ++i)
-			{
-				if (HasFormerKeys(info->Element, Node.GetValue(i), false, Level + 1u))
+			case EKind::Array:
+				if (!(Node.IsMap() && bKeyed) && !Node.IsSequence())
 				{
-					return true;
+					return false;
 				}
-			}
-			return false;
-		case EKind::StringMap:
-			for (uint32 i = 0u; Node.IsMap() && i < Node.GetCount(); ++i)
-			{
-				if (HasFormerKeys(info->Element, Node.GetValue(i), false, Level + 1u))
+				for (uint32 i = 0u; i < Node.GetCount(); ++i)
 				{
-					return true;
+					if (HasFormerKeys(info->Element, Node.GetValue(i), false, Level + 1u))
+					{
+						return true;
+					}
 				}
-			}
-			return false;
-		case EKind::Optional:
-			return HasFormerKeys(info->Element, Node, bKeyed, Level + 1u);
-		default:
-			return false;
+				return false;
+			case EKind::StringMap:
+				for (uint32 i = 0u; Node.IsMap() && i < Node.GetCount(); ++i)
+				{
+					if (HasFormerKeys(info->Element, Node.GetValue(i), false, Level + 1u))
+					{
+						return true;
+					}
+				}
+				return false;
+			case EKind::Optional: return HasFormerKeys(info->Element, Node, bKeyed, Level + 1u);
+			default: return false;
 		}
 	}
 
 	const CTypeRegistry& Registry;
 };
 }
+
 
 bool NeedsUpgraders (TypeId Type, HDataNode Root, const SUpgradeOptions& Options)
 {

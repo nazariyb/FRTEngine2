@@ -42,6 +42,7 @@ namespace frt::assets::query_bench
 {
 // ---- The bench types (registered by CBenchTypes) ----
 
+
 // The stand-in's row, reflected: five Int64 fields.
 struct SBenchRow
 {
@@ -52,7 +53,15 @@ struct SBenchRow
 	int64 TriangleCount = 0;
 };
 
-enum class EBenchKind : uint8 { Common, Rare, Epic, Legendary };
+
+enum class EBenchKind : uint8
+{
+	Common,
+	Rare,
+	Epic,
+	Legendary
+};
+
 
 // A richer row, measured once and reported (not budgeted): an enum, a name, a float, a row and an asset reference. Next
 // names the next rich row of its table, so it is a row reference to this very type (REF003 compares the two, K5).
@@ -65,6 +74,7 @@ struct SBenchRichRow
 	assets::TSoftAssetRef<graphics::STexture> Icon;
 };
 
+
 // A data asset whose computed tag and validator need a typed instance it cannot build on a worker (a TArray field:
 // not bWorkerConstructible), so its computed columns take the deferred main-thread path (decision 11).
 struct SBenchWeapon
@@ -76,6 +86,7 @@ struct SBenchWeapon
 	assets::TSoftRowRef<SBenchRow> Ammo;
 };
 
+
 // A row type of the same kind (a TArray field, a computed tag, a validator).
 struct SBenchRowDeferred
 {
@@ -83,8 +94,10 @@ struct SBenchRowDeferred
 	TArray<int32> Tags;
 };
 
+
 [[nodiscard]] double ComputeBenchDps (const SBenchWeapon& Weapon);
 [[nodiscard]] int64 ComputeBenchTagCount (const SBenchRowDeferred& Row);
+
 
 /**
  * The bench types in the process-wide type registry for a scope (test::CScopedTestTypes): Bench.Row, Bench.RichRow,
@@ -113,6 +126,7 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
 // The row type tables take.
 enum class EBenchRows : uint8
 {
@@ -121,18 +135,20 @@ enum class EBenchRows : uint8
 	RowDeferred,   // Bench.RowDeferred (a deferred type: the table edit row)
 };
 
+
 struct SGeneratorSpec
 {
-	uint32 Assets = 10000u;          // asset records, tables and data assets included
-	uint32 Rows = 0u;                // table rows (sub-entries), 500 per table
-	uint32 DataAssets = 0u;          // Bench.Weapon records (needs CBenchTypes; 0 keeps every M3/M4 figure)
+	uint32 Assets = 10000u;   // asset records, tables and data assets included
+	uint32 Rows = 0u;         // table rows (sub-entries), 500 per table
+	uint32 DataAssets = 0u;   // Bench.Weapon records (needs CBenchTypes; 0 keeps every M3/M4 figure)
 	EBenchRows RowType = EBenchRows::Row;
 	uint32 Seed = 20261026u;
-	uint32 ChunkWeight = 50000u;     // records + sub-entries per committed delta
+	uint32 ChunkWeight = 50000u;   // records + sub-entries per committed delta
 	// M4 (edit [63]): every asset record gets a meta - its GUID, its file's meta columns (Paired), a FILES row of class
 	// Meta beside it and a METAS copy of the meta's canonical text (EmitMeta: the GUID, the importer, the labels).
 	bool bMetas = false;
 };
+
 
 struct SGeneratorReport
 {
@@ -146,16 +162,18 @@ struct SGeneratorReport
 	uint32 Rows = 0u;
 	uint32 DataAssets = 0u;
 	uint32 Metas = 0u;
-	uint64 MetaBytes = 0u;            // the copies' bytes, all of them
+	uint64 MetaBytes = 0u;   // the copies' bytes, all of them
 	uint32 Commits = 0u;
-	double CommitMilliseconds = 0.0;  // every Commit, publication included
-	double BuildMilliseconds = 0.0;   // generating the deltas
-	bool bRealRows = false;           // the rows are of a reflected bench type (CBenchTypes registered), not the stand-in
+	double CommitMilliseconds = 0.0;   // every Commit, publication included
+	double BuildMilliseconds = 0.0;    // generating the deltas
+	bool bRealRows = false;            // the rows are of a reflected bench type (CBenchTypes registered), not the stand-in
 };
+
 
 // Commits the generated project into an empty store (mounts included). A store that holds records already
 // gets the same records again (re-upserts).
 SGeneratorReport Generate (CRegistryStore& Store, const SGeneratorSpec& Spec);
+
 
 // One generated Bench.Row's values, as the generator draws them.
 struct SGeneratedRow
@@ -167,9 +185,12 @@ struct SGeneratedRow
 	int64 TriangleCount = 0;
 };
 
+
 // How many generated rows of Spec satisfy Predicate, from the generator's draws alone (no store): what a row query's
 // Matched must equal.
-[[nodiscard]] uint32 CountGeneratedRows (const SGeneratorSpec& Spec, const std::function<bool (const SGeneratedRow&)>& Predicate);
+[[nodiscard]] uint32 CountGeneratedRows (
+	const SGeneratorSpec& Spec,
+	const std::function<bool(const SGeneratedRow&)>& Predicate);
 
 // Mount paths the benchmarks query by (k: the category-local index).
 FString GetTexturePath (uint32 K);
@@ -183,12 +204,26 @@ FString GetDataAssetName (uint32 K);
 
 // Every row of table K as the generator writes it (Bench.Row's tags, the per-row texture edge): the 5k-row table edit
 // re-upserts it. Rows: how many; Seed: the spec's; TextureCount: the report's.
-SRecordUpsert MakeTableRecord (const CBenchTypes& Types, uint32 K, uint32 Rows, uint32 Seed, uint32 TextureCount, EBenchRows RowType = EBenchRows::Row);
+SRecordUpsert MakeTableRecord (
+	const CBenchTypes& Types,
+	uint32 K,
+	uint32 Rows,
+	uint32 Seed,
+	uint32 TextureCount,
+	EBenchRows RowType = EBenchRows::Row);
 // Data asset K as the generator writes it, its Damage given (the data-asset edit changes it).
-SRecordUpsert MakeDataAssetRecord (const CBenchTypes& Types, uint32 K, double Damage, uint32 Seed, uint32 TextureCount, uint32 Rows);
+SRecordUpsert MakeDataAssetRecord (
+	const CBenchTypes& Types,
+	uint32 K,
+	double Damage,
+	uint32 Seed,
+	uint32 TextureCount,
+	uint32 Rows);
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::assets::query_bench::EBenchKind,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::assets::query_bench::EBenchKind,
 	FRT_ENUM_ENTRY(frt::assets::query_bench::EBenchKind, Common),
 	FRT_ENUM_ENTRY(frt::assets::query_bench::EBenchKind, Rare),
 	FRT_ENUM_ENTRY(frt::assets::query_bench::EBenchKind, Epic),

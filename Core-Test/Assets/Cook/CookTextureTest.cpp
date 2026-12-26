@@ -131,8 +131,10 @@ std::vector<uint8> MakeNoise (uint32 Width, uint32 Height, uint64 Seed)
 // the texels stored BGRA. stb_image decodes it back to Texels exactly.
 std::vector<uint8> MakeTga (uint32 Width, uint32 Height, std::span<const uint8> Texels)
 {
-	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, uint8(Width), uint8(Width >> 8u), uint8(Height), uint8(Height >> 8u),
-		32u, 0x28u };
+	std::vector<uint8> tga = {
+		0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, uint8(Width), uint8(Width >> 8u), uint8(Height),
+		uint8(Height >> 8u), 32u, 0x28u
+	};
 	for (size_t i = 0u; i < Texels.size(); i += 4u)
 	{
 		tga.insert(tga.end(), { Texels[i + 2u], Texels[i + 1u], Texels[i], Texels[i + 3u] });
@@ -144,8 +146,10 @@ std::vector<uint8> MakeTga (uint32 Width, uint32 Height, std::span<const uint8> 
 // builder's decode fails.
 std::vector<uint8> MakeUndecodablePng ()
 {
-	return { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0,
-		0, 0, 0, 0, 0, 0, 0, 0, 'I', 'D', 'A', 'T', 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0 };
+	return {
+		0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'D', 'A', 'T', 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0
+	};
 }
 
 std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
@@ -163,10 +167,13 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	{
 		if (it->is_regular_file(ec))
 		{
-			files.push_back(FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
+			files.push_back(
+				FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
 		}
 	}
-	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	std::sort(
+		files.begin(), files.end(),
+		[] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
 	return files;
 }
 
@@ -176,7 +183,8 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	const std::vector<FString> files = ListFiles(A);
 	if (files != ListFiles(B))
 	{
-		return ::testing::AssertionFailure() << "the file lists differ: " << files.size() << " and " << ListFiles(B).size() << " files";
+		return ::testing::AssertionFailure()
+			<< "the file lists differ: " << files.size() << " and " << ListFiles(B).size() << " files";
 	}
 	if (files.empty())
 	{
@@ -197,14 +205,18 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 	FString text;
 	for (const SDiagnostic& problem : Problems)
 	{
-		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+		text.AppendFormat(
+			"\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath,
+			problem.Message);
 	}
 	return text;
 }
 
 const SCookReportAsset* FindAsset (const SCookResult& Result, FStringView Path)
 {
-	const auto it = std::find_if(Result.Report.Assets.begin(), Result.Report.Assets.end(), [&] (const SCookReportAsset& Asset) { return Asset.Path == Path; });
+	const auto it = std::find_if(
+		Result.Report.Assets.begin(), Result.Report.Assets.end(),
+		[&] (const SCookReportAsset& Asset) { return Asset.Path == Path; });
 	return it != Result.Report.Assets.end() ? &*it : nullptr;
 }
 
@@ -212,7 +224,10 @@ const SCookReportAsset* FindAsset (const SCookResult& Result, FStringView Path)
  * A cooked asset's chunks as the package ships them: each read from its chunk file at the offset CHUNKS gives, decoded
  * (zstd) to its raw bytes and checked against its raw hash. Empty, with a failure recorded, when anything does not read.
  */
-std::vector<std::vector<uint8>> ReadCookedChunks (const CCookedRegistry& Registry, const std::filesystem::path& Content, SAssetId64 Id)
+std::vector<std::vector<uint8>> ReadCookedChunks (
+	const CCookedRegistry& Registry,
+	const std::filesystem::path& Content,
+	SAssetId64 Id)
 {
 	std::vector<std::vector<uint8>> chunks;
 	const std::optional<uint32> record = Registry.FindRecord(Id);
@@ -232,7 +247,8 @@ std::vector<std::vector<uint8>> ReadCookedChunks (const CCookedRegistry& Registr
 			return {};
 		}
 		const std::span<const uint8> stored(file.data() + chunk.Offset, chunk.StoredSize);
-		std::optional<std::vector<uint8>> raw = chunk.Codec == EChunkCodec::Zstd ? compression::DecompressZstd(stored, chunk.RawSize)
+		std::optional<std::vector<uint8>> raw = chunk.Codec == EChunkCodec::Zstd
+			? compression::DecompressZstd(stored, chunk.RawSize)
 			: std::optional<std::vector<uint8>>(std::vector<uint8>(stored.begin(), stored.end()));
 		if (!raw || hash::HashContent(*raw) != chunk.RawHash)
 		{
@@ -269,14 +285,14 @@ public:
 		bRegistered = RegisterGameImporter(*this, context);
 	}
 
-	~CScopedUnbuiltFileWithTextureImporter () override { (void)UnregisterGameImporter(*this); }
+	virtual ~CScopedUnbuiltFileWithTextureImporter () override { (void)UnregisterGameImporter(*this); }
 
 	CScopedUnbuiltFileWithTextureImporter (const CScopedUnbuiltFileWithTextureImporter&) = delete;
 	CScopedUnbuiltFileWithTextureImporter& operator= (const CScopedUnbuiltFileWithTextureImporter&) = delete;
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
 
-	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult& Out) const override
+	virtual bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult& Out) const override
 	{
 		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
 		sub.Label = FString(Label);
@@ -286,7 +302,7 @@ public:
 	}
 
 	// The Texture builder for the sub-asset alone: nothing builds the main asset.
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		for (const SSubEntryDecl& sub : Analysis.SubEntries)
 		{
@@ -305,13 +321,15 @@ private:
 
 // ---------------- The fixture ----------------
 
+
 class CookTextureTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
-		GTEST_SKIP() << "the cooker and the Texture builder are dev tools: Release hosts mount a cook, they never make one";
+		GTEST_SKIP()
+			<< "the cooker and the Texture builder are dev tools: Release hosts mount a cook, they never make one";
 #else
 		// Named after the test's line, as CookTest's trees are: the copies stay well inside MAX_PATH.
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
@@ -324,7 +342,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Services.clear();
 		Chunks.clear();
@@ -343,7 +361,11 @@ protected:
 
 	// A file at Mount path /Project/<Relative> with its meta: that GUID, MetaLines (a `FormerPaths:` line) and Settings' lines
 	// under `Settings:` when given.
-	void WriteAsset (FStringView MountPath, const char* Guid, std::span<const uint8> Bytes, FStringView Settings = {},
+	void WriteAsset (
+		FStringView MountPath,
+		const char* Guid,
+		std::span<const uint8> Bytes,
+		FStringView Settings = {},
 		FStringView MetaLines = {}) const
 	{
 		ASSERT_TRUE(MountPath.StartsWith("/Project/"));
@@ -368,14 +390,19 @@ protected:
 	// image), its normal the tile.
 	void WriteTexturedProject (FStringView Settings, bool bMaterial, FStringView NoiseMetaLines = {}) const
 	{
-		WriteAsset(NoisePath, NoiseGuid, MakeTga(NoiseWidth, NoiseHeight, MakeNoise(NoiseWidth, NoiseHeight, 7u)), Settings, NoiseMetaLines);
+		WriteAsset(
+			NoisePath, NoiseGuid, MakeTga(NoiseWidth, NoiseHeight, MakeNoise(NoiseWidth, NoiseHeight, 7u)), Settings,
+			NoiseMetaLines);
 		WriteAsset(TilePath, TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 8u)));
 		if (bMaterial)
 		{
 			const FString variant = Settings.Contains("Linear") ? FString(", sub: \"variant:Linear\"") : FString();
-			WriteAsset(MaterialPath, MaterialGuid, FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n"
-				"metallicRoughnessTexture: {{ $asset: {}{}, path: {} }}\nnormal: {{ texture: {{ $asset: {}, path: {} }} }}\n", NoiseGuid, NoisePath,
-				NoiseGuid, variant, NoisePath, TileGuid, TilePath).View().AsBytes());
+			WriteAsset(
+				MaterialPath, MaterialGuid,
+				FString::Format(
+					"$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n"
+					"metallicRoughnessTexture: {{ $asset: {}{}, path: {} }}\nnormal: {{ texture: {{ $asset: {}, path: {} }} }}\n",
+					NoiseGuid, NoisePath, NoiseGuid, variant, NoisePath, TileGuid, TilePath).View().AsBytes());
 		}
 	}
 
@@ -385,10 +412,16 @@ protected:
 	{
 		Tree->WriteProjectRules(NeverRules);
 		WriteAsset(TexturePath, TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 8u)));
-		WriteAsset(BasePath, BaseGuid, FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n", TileGuid,
-			TexturePath).View().AsBytes());
-		WriteAsset(DerivedPath, DerivedGuid, FString::Format("$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: {} }}\nroughness: 0.5\n",
-			BaseGuid, BasePath).View().AsBytes());
+		WriteAsset(
+			BasePath, BaseGuid,
+			FString::Format(
+				"$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n", TileGuid,
+				TexturePath).View().AsBytes());
+		WriteAsset(
+			DerivedPath, DerivedGuid,
+			FString::Format(
+				"$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: {} }}\nroughness: 0.5\n", BaseGuid,
+				BasePath).View().AsBytes());
 	}
 
 	CAssetRegistry& StartRegistry ()
@@ -399,9 +432,15 @@ protected:
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
-		EXPECT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		EXPECT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 		return *Registry;
 	}
+
 
 	struct SServiceOptions
 	{
@@ -409,6 +448,7 @@ protected:
 		bool bState = true;                 // false: no BuildState (an empty-DDC cook of --verify)
 		ETarget Target = ETarget::Win64_D3D12;
 	};
+
 
 	CBuildService& MakeService (const SServiceOptions& Options = {})
 	{
@@ -458,13 +498,20 @@ protected:
 	std::vector<std::unique_ptr<CBuildService>> Services;
 };
 
+
 /**
  * Checks the cooked texture Id against Width x Height in Space: its Header through ReadCookedContainer and
  * ReadCookedTexturePayload, its bulk chunks at 4 KiB boundaries with PlanTextureChunks' sizes (the bulk table and CHUNKS
  * agreeing), and its mip 0 gathered back from them equal to Texels. Returns the mip 0 tight bytes read back.
  */
-std::vector<uint8> ExpectCookedTexture (const CCookedRegistry& Registry, const std::filesystem::path& Content, SAssetId64 Id, uint32 Width,
-	uint32 Height, ETextureColorSpace Space, std::span<const uint8> Texels)
+std::vector<uint8> ExpectCookedTexture (
+	const CCookedRegistry& Registry,
+	const std::filesystem::path& Content,
+	SAssetId64 Id,
+	uint32 Width,
+	uint32 Height,
+	ETextureColorSpace Space,
+	std::span<const uint8> Texels)
 {
 	const std::optional<uint32> record = Registry.FindRecord(Id);
 	if (!record)
@@ -483,7 +530,8 @@ std::vector<uint8> ExpectCookedTexture (const CCookedRegistry& Registry, const s
 		const SCookedChunk& chunk = Registry.GetChunks()[first + c];
 		EXPECT_EQ(chunk.Id.Kind, EIoChunkKind::Bulk) << "chunk " << c;
 		EXPECT_EQ(chunk.Offset % LooseChunkAlignment, 0u) << "chunk " << c << " starts at a 4 KiB boundary";
-		EXPECT_EQ(chunk.RawSize, plan.Chunks[c - 1u].RawSize) << "chunk " << c << " (" << GetTextureChunkName(plan.Chunks[c - 1u]).CStr()
+		EXPECT_EQ(chunk.RawSize, plan.Chunks[c - 1u].RawSize)
+			<< "chunk " << c << " (" << GetTextureChunkName(plan.Chunks[c - 1u]).CStr()
 			<< ") is its range's footprint total";
 	}
 	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(Registry, Content, Id);
@@ -507,7 +555,8 @@ std::vector<uint8> ExpectCookedTexture (const CCookedRegistry& Registry, const s
 		const SCookedBulkEntry entry = container.GetBulk(b);
 		EXPECT_EQ(entry.Index, b + 1u);
 		EXPECT_EQ(entry.Destination, CookedDestinationGpuTexture);
-		EXPECT_EQ(entry.RawSize, Registry.GetChunks()[first + 1u + b].RawSize) << "the bulk table names the chunk CHUNKS has";
+		EXPECT_EQ(entry.RawSize, Registry.GetChunks()[first + 1u + b].RawSize)
+			<< "the bulk table names the chunk CHUNKS has";
 	}
 	std::vector<std::span<const uint8>> bulk;
 	for (uint32 c = 1u; c < chunks.size(); ++c)
@@ -516,7 +565,8 @@ std::vector<uint8> ExpectCookedTexture (const CCookedRegistry& Registry, const s
 	}
 	std::vector<uint8> mip0;
 	EXPECT_TRUE(ReadTextureMipTight(plan, 0u, bulk, mip0));
-	EXPECT_TRUE(std::equal(mip0.begin(), mip0.end(), Texels.begin(), Texels.end())) << "mip 0 as shipped is the image's texels";
+	EXPECT_TRUE(std::equal(mip0.begin(), mip0.end(), Texels.begin(), Texels.end()))
+		<< "mip 0 as shipped is the image's texels";
 	return mip0;
 }
 }
@@ -541,24 +591,31 @@ TEST_F(CookTextureTest, TexturesAreCookedChunksWithFootprintSizesReadableHeaders
 		EXPECT_GT(asset->StoredBytes, 0u);
 	}
 	const std::vector<SCookReportTotal> totals = GetCookReportTypeTotals(result.Report);
-	const auto texturesTotal = std::find_if(totals.begin(), totals.end(), [] (const SCookReportTotal& Total) { return Total.Name == "frt.Texture"; });
+	const auto texturesTotal = std::find_if(
+		totals.begin(), totals.end(), [] (const SCookReportTotal& Total) { return Total.Name == "frt.Texture"; });
 	ASSERT_NE(texturesTotal, totals.end());
 	EXPECT_EQ(texturesTotal->Assets, 2u);
 	EXPECT_EQ(texturesTotal->RawBytes, FindAsset(result, NoisePath)->RawBytes + FindAsset(result, TilePath)->RawBytes);
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath), FString(NoisePath) })) << "the images, in byte order";
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath), FString(NoisePath) }))
+		<< "the images, in byte order";
 
 	CCookedRegistry registry;
 	SDiagnostic error;
 	ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
 	const std::vector<uint8> noise = MakeNoise(NoiseWidth, NoiseHeight, 7u);
-	(void)ExpectCookedTexture(registry, output / "Content", IdOfGuid(NoiseGuid), NoiseWidth, NoiseHeight, ETextureColorSpace::Srgb, noise);
-	(void)ExpectCookedTexture(registry, output / "Content", IdOfGuid(TileGuid), 4u, 4u, ETextureColorSpace::Srgb, MakeNoise(4u, 4u, 8u));
-	EXPECT_EQ(registry.GetChunkRange(*registry.FindRecord(IdOfGuid(NoiseGuid))).second, 4u) << "Header, Mip0, Mip1, Tail";
+	(void)ExpectCookedTexture(
+		registry, output / "Content", IdOfGuid(NoiseGuid), NoiseWidth, NoiseHeight, ETextureColorSpace::Srgb, noise);
+	(void)ExpectCookedTexture(
+		registry, output / "Content", IdOfGuid(TileGuid), 4u, 4u, ETextureColorSpace::Srgb, MakeNoise(4u, 4u, 8u));
+	EXPECT_EQ(registry.GetChunkRange(*registry.FindRecord(IdOfGuid(NoiseGuid))).second, 4u)
+		<< "Header, Mip0, Mip1, Tail";
 	EXPECT_EQ(registry.ResolvePath(NoisePath), IdOfGuid(NoiseGuid));
 	EXPECT_EQ(registry.ResolvePath(TilePath), IdOfGuid(TileGuid));
 }
 
-TEST_F(CookTextureTest, AVariantIsCookedAsItsOwnAssetWithItsOwnChunkFileAndPathAndAMaterialsImportsResolveToTheCookedTextures)
+TEST_F(
+	CookTextureTest,
+	AVariantIsCookedAsItsOwnAssetWithItsOwnChunkFileAndPathAndAMaterialsImportsResolveToTheCookedTextures)
 {
 	// The image was moved here from Старі/ (its meta keeps the old path): dev resolves the old path, and with the label its
 	// variant, to them; so does the cook.
@@ -578,7 +635,8 @@ TEST_F(CookTextureTest, AVariantIsCookedAsItsOwnAssetWithItsOwnChunkFileAndPathA
 	EXPECT_EQ(variant->Id, FString::Format("{:016x}", IdOfGuid(NoiseGuid, "variant:Linear").Value));
 	EXPECT_EQ(variant->Instigator, "AllIncluded");
 	EXPECT_EQ(result.Report.Assets.size(), 4u);
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(MaterialPath), FString(TilePath), FString(NoisePath) }));
+	EXPECT_EQ(
+		result.CookedSources, (std::vector<FString> { FString(MaterialPath), FString(TilePath), FString(NoisePath) }));
 
 	CCookedRegistry registry;
 	SDiagnostic error;
@@ -587,16 +645,21 @@ TEST_F(CookTextureTest, AVariantIsCookedAsItsOwnAssetWithItsOwnChunkFileAndPathA
 	const SAssetId64 image = IdOfGuid(NoiseGuid);
 	const SAssetId64 linear = IdOfGuid(NoiseGuid, "variant:Linear");
 	const std::vector<uint8> noise = MakeNoise(NoiseWidth, NoiseHeight, 7u);
-	const std::vector<uint8> imageMip0 = ExpectCookedTexture(registry, output / "Content", image, NoiseWidth, NoiseHeight, ETextureColorSpace::Srgb, noise);
-	const std::vector<uint8> linearMip0 = ExpectCookedTexture(registry, output / "Content", linear, NoiseWidth, NoiseHeight, ETextureColorSpace::Linear,
-		noise);
+	const std::vector<uint8> imageMip0 = ExpectCookedTexture(
+		registry, output / "Content", image, NoiseWidth, NoiseHeight, ETextureColorSpace::Srgb, noise);
+	const std::vector<uint8> linearMip0 = ExpectCookedTexture(
+		registry, output / "Content", linear, NoiseWidth, NoiseHeight, ETextureColorSpace::Linear, noise);
 	EXPECT_EQ(imageMip0, linearMip0) << "the same mip 0 bytes in either space";
-	EXPECT_TRUE(std::filesystem::exists(output / "Content" / GetLooseChunkPath(linear).ToPath())) << "its own chunk file";
+	EXPECT_TRUE(std::filesystem::exists(output / "Content" / GetLooseChunkPath(linear).ToPath()))
+		<< "its own chunk file";
 	EXPECT_NE(GetLooseChunkPath(linear), GetLooseChunkPath(image));
-	EXPECT_EQ(registry.GetAssetId(*registry.FindRecord(linear)), (SAssetId { MakeGuid(NoiseGuid), MakeSubId("variant:Linear") }));
+	EXPECT_EQ(
+		registry.GetAssetId(*registry.FindRecord(linear)),
+		(SAssetId { MakeGuid(NoiseGuid), MakeSubId("variant:Linear") }));
 	EXPECT_EQ(registry.ResolvePath(variantPath.View()), linear) << "its own PATHS entry, file#label";
 	EXPECT_EQ(registry.ResolvePath(NoisePath), image);
-	EXPECT_EQ(registry.ResolvePath("/Project/Старі/Шум.tga#variant:Linear"), linear) << "its file's former path, with the label";
+	EXPECT_EQ(registry.ResolvePath("/Project/Старі/Шум.tga#variant:Linear"), linear)
+		<< "its file's former path, with the label";
 	EXPECT_EQ(registry.ResolvePath("/project/старі/шум.TGA#variant:Linear"), linear) << "under the portable fold";
 	EXPECT_EQ(registry.ResolvePath("/Project/Старі/Шум.tga"), image);
 	const CRegistryView& view = Registry->Live();
@@ -607,7 +670,8 @@ TEST_F(CookTextureTest, AVariantIsCookedAsItsOwnAssetWithItsOwnChunkFileAndPathA
 	EXPECT_FALSE(registry.ResolvePath(FString::Format("{}#variant:Normal", NoisePath).View()).has_value());
 
 	// The material's Header imports the image, its variant and the tile: each a cooked texture record of the package.
-	const std::vector<std::vector<uint8>> material = ReadCookedChunks(registry, output / "Content", IdOfGuid(MaterialGuid));
+	const std::vector<std::vector<uint8>> material =
+		ReadCookedChunks(registry, output / "Content", IdOfGuid(MaterialGuid));
 	ASSERT_EQ(material.size(), 1u);
 	SCookedContainerView container;
 	FString readError;
@@ -638,10 +702,15 @@ TEST_F(CookTextureTest, AVariantNamedThroughItsTexturesConsolidatedGuidResolvesI
 	// authored, so the material's Header imports {Retired, 0} and {Retired, variant:Linear}, and a payload's ids are
 	// ResolveAlias of those. Dev resolves both (a whole-GUID alias covers every sub-entry, §4.6's SAssetId{B,*});
 	// the package must resolve both to the same cooked records.
-	WriteAsset(TilePath, TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 8u)), "Variants: Linear",
+	WriteAsset(
+		TilePath, TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 8u)), "Variants: Linear",
 		FString::Format("Aliases: [ {} ]\n", RetiredGuid).View());
-	WriteAsset(MaterialPath, MaterialGuid, FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n"
-		"metallicRoughnessTexture: {{ $asset: {}, sub: \"variant:Linear\", path: {} }}\n", RetiredGuid, TilePath, RetiredGuid, TilePath).View().AsBytes());
+	WriteAsset(
+		MaterialPath, MaterialGuid,
+		FString::Format(
+			"$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n"
+			"metallicRoughnessTexture: {{ $asset: {}, sub: \"variant:Linear\", path: {} }}\n",
+			RetiredGuid, TilePath, RetiredGuid, TilePath).View().AsBytes());
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
@@ -663,12 +732,15 @@ TEST_F(CookTextureTest, AVariantNamedThroughItsTexturesConsolidatedGuidResolvesI
 	ASSERT_TRUE(registry.FindRecord(image).has_value());
 	ASSERT_TRUE(registry.FindRecord(linear).has_value()) << "the variant is cooked";
 	EXPECT_EQ(registry.ResolveAlias(retiredImage), image) << "the consolidated GUID";
-	EXPECT_EQ(registry.ResolveAlias(retiredLinear), linear) << "the consolidated GUID with the variant's label: the cooked variant, as in dev";
-	EXPECT_FALSE(registry.ResolveAlias(IdOfGuid(RetiredGuid, "variant:Normal")).IsValid()) << "a variant the texture does not have";
+	EXPECT_EQ(registry.ResolveAlias(retiredLinear), linear)
+		<< "the consolidated GUID with the variant's label: the cooked variant, as in dev";
+	EXPECT_FALSE(registry.ResolveAlias(IdOfGuid(RetiredGuid, "variant:Normal")).IsValid())
+		<< "a variant the texture does not have";
 	EXPECT_FALSE(registry.FindRecord(retiredLinear).has_value()) << "an alias is no record";
 
 	// Every import of the material's Header resolves in the package to the cooked record dev resolves it to.
-	const std::vector<std::vector<uint8>> material = ReadCookedChunks(registry, output / "Content", IdOfGuid(MaterialGuid));
+	const std::vector<std::vector<uint8>> material =
+		ReadCookedChunks(registry, output / "Content", IdOfGuid(MaterialGuid));
 	ASSERT_EQ(material.size(), 1u);
 	SCookedContainerView container;
 	FString readError;
@@ -708,25 +780,27 @@ TEST_F(CookTextureTest, AHeadlessCookAfterAD3D12CookCooksNoTextureDecodesNoImage
 	CBuildService& service = MakeService({ .Target = ETarget::Win64_Headless });
 	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_Headless);
 	const SCookResult result = Cook(service, output);
-	ASSERT_TRUE(result.bSucceeded) << "the material's texture imports are target-excluded, which passes COOK001:" << DescribeProblems(result.Problems).CStr();
+	ASSERT_TRUE(result.bSucceeded) << "the material's texture imports are target-excluded, which passes COOK001:"
+		<< DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(GetImagesDecodedCount(), decodedBefore) << "no texture is built for Win64-Headless";
 
 	// The material alone is cooked; the image, its variant and the tile are excluded by the target, each saying why.
 	ASSERT_EQ(result.Report.Assets.size(), 1u);
 	EXPECT_EQ(result.Report.Assets[0].Path, MaterialPath);
-	for (const FString& path : { FString(NoisePath), FString::Format("{}#variant:Linear", NoisePath), FString(TilePath) })
+	for (const FString& path :
+		{ FString(NoisePath), FString::Format("{}#variant:Linear", NoisePath), FString(TilePath) })
 	{
-		const auto excluded = std::find_if(result.Report.Excluded.begin(), result.Report.Excluded.end(), [&] (const SCookReportExcluded& Entry)
-		{
-			return Entry.Path == path;
-		});
+		const auto excluded = std::find_if(
+			result.Report.Excluded.begin(), result.Report.Excluded.end(),
+			[&] (const SCookReportExcluded& Entry) { return Entry.Path == path; });
 		ASSERT_NE(excluded, result.Report.Excluded.end()) << path.CStr();
 		EXPECT_EQ(excluded->AssetType, "frt.Texture");
 		EXPECT_EQ(excluded->Reason, "the Texture builder needs an RHI, and target Win64-Headless has none");
 	}
 	EXPECT_EQ(result.Report.Excluded.size(), 3u);
 	// CookedSources.txt lists the images with the material: the target needs them in no form, so the packager copies none.
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(MaterialPath), FString(TilePath), FString(NoisePath) }));
+	EXPECT_EQ(
+		result.CookedSources, (std::vector<FString> { FString(MaterialPath), FString(TilePath), FString(NoisePath) }));
 
 	CCookedRegistry registry;
 	SDiagnostic error;
@@ -766,8 +840,10 @@ TEST_F(CookTextureTest, ATextureWhoseImageDoesNotDecodeFailsTheCookWithBuild001A
 	ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Problems[0].Code, Build001);
 	EXPECT_EQ(result.Problems[0].Subject, "/Project/Текстури/Зламана.png");
-	EXPECT_TRUE(result.Problems[0].Message.View().StartsWith("its build failed: ")) << result.Problems[0].Message.CStr();
-	EXPECT_TRUE(result.Problems[0].Message.Contains("stb_image cannot decode the image")) << "the builder's text: " << result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.View().StartsWith("its build failed: "))
+		<< result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains("stb_image cannot decode the image"))
+		<< "the builder's text: " << result.Problems[0].Message.CStr();
 	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
 }
 
@@ -782,14 +858,21 @@ TEST_F(CookTextureTest, ATextureWhoseImageDoesNotDecodeFailsTheCookWithBuild001A
 TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCook001)
 {
 	WriteAsset("/Project/Моделі/Пісок.tga", TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 9u)));
-	WriteAsset(ModelPath, ModelGuid, FStringView(R"({"asset":{"version":"2.0"},"images":[{"name":"Sand","uri":"Пісок.tga"},)"
-		R"({"name":"Packed","uri":"data:image/ktx2;base64,q0tUWCAyMLsNChoK"}]})").AsBytes());
-	WriteAsset(MaterialPath, MaterialGuid, FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, sub: \"image:Sand\", "
-		"path: {} }} }}\nnormal: {{ texture: {{ $asset: {}, sub: \"image:Packed\", path: {} }} }}\n", ModelGuid, ModelPath, ModelGuid, ModelPath)
-		.View().AsBytes());
+	WriteAsset(
+		ModelPath, ModelGuid,
+		FStringView(R"({"asset":{"version":"2.0"},"images":[{"name":"Sand","uri":"Пісок.tga"},)"
+			R"({"name":"Packed","uri":"data:image/ktx2;base64,q0tUWCAyMLsNChoK"}]})").AsBytes());
+	WriteAsset(
+		MaterialPath, MaterialGuid,
+		FString::Format(
+			"$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, sub: \"image:Sand\", "
+			"path: {} }} }}\nnormal: {{ texture: {{ $asset: {}, sub: \"image:Packed\", path: {} }} }}\n",
+			ModelGuid, ModelPath, ModelGuid, ModelPath).View().AsBytes());
 	StartRegistry();
-	ASSERT_TRUE(Registry->Live().Find(IdOfGuid(ModelGuid, "image:Sand")).has_value()) << "the premise: the model's image sub-entry";
-	ASSERT_TRUE(Registry->Live().Find(IdOfGuid(ModelGuid, "image:Packed")).has_value()) << "the premise: the model's embedded image's sub-entry";
+	ASSERT_TRUE(Registry->Live().Find(IdOfGuid(ModelGuid, "image:Sand")).has_value())
+		<< "the premise: the model's image sub-entry";
+	ASSERT_TRUE(Registry->Live().Find(IdOfGuid(ModelGuid, "image:Packed")).has_value())
+		<< "the premise: the model's embedded image's sub-entry";
 	CBuildService& service = MakeService();
 	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
 	SCookOptions options;
@@ -806,17 +889,24 @@ TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCoo
 	const auto cook001 = cook001At("albedo.texture");
 	ASSERT_NE(cook001, result.Problems.end()) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(cook001->Subject, MaterialPath);
-	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#image:Sand: reference the image file /Project/Моделі/Пісок.tga (its texture record)",
-		ModelPath).View()))
+	EXPECT_TRUE(cook001->Message.Contains(
+		FString::Format(
+			"{}#image:Sand: reference the image file /Project/Моделі/Пісок.tga (its texture record)", ModelPath)
+			.View()))
 		<< cook001->Message.CStr();
 	const auto embedded = cook001At("normal.texture");
 	ASSERT_NE(embedded, result.Problems.end()) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(embedded->Subject, MaterialPath);
-	EXPECT_TRUE(embedded->Message.Contains(FString::Format("{}#image:Packed: image:Packed has no build: an image embedded in the model that no "
-		"built material uses or that is no PNG or JPEG, or a file no importer claims", ModelPath).View()))
+	EXPECT_TRUE(embedded->Message.Contains(
+		FString::Format(
+			"{}#image:Packed: image:Packed has no build: an image embedded in the model that no "
+			"built material uses or that is no PNG or JPEG, or a file no importer claims",
+			ModelPath).View()))
 		<< embedded->Message.CStr();
-	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Sand", ModelPath).View()), nullptr) << "no member of the cook set";
-	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Packed", ModelPath).View()), nullptr) << "no member of the cook set";
+	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Sand", ModelPath).View()), nullptr)
+		<< "no member of the cook set";
+	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Packed", ModelPath).View()), nullptr)
+		<< "no member of the cook set";
 	EXPECT_NE(FindAsset(result, "/Project/Моделі/Пісок.tga"), nullptr) << "the image file itself is cooked";
 	EXPECT_FALSE(std::filesystem::exists(output));
 }
@@ -826,7 +916,9 @@ TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCoo
 // stays out of the list whether its built frt.Texture sub-asset is cooked (Win64-D3D12) or target-excluded
 // (Win64-Headless, the builder needs an RHI), while a texture's image is listed in both (decision 34: a Win64-Headless
 // package ships no image).
-TEST_F(CookTextureTest, AFileWhoseMainAssetNothingBuildsIsInCookedSourcesNeitherForItsCookedNorForItsTargetExcludedSubAsset)
+TEST_F(
+	CookTextureTest,
+	AFileWhoseMainAssetNothingBuildsIsInCookedSourcesNeitherForItsCookedNorForItsTargetExcludedSubAsset)
 {
 	const CScopedUnbuiltFileWithTextureImporter importer;
 	ASSERT_TRUE(importer.bRegistered);
@@ -837,10 +929,12 @@ TEST_F(CookTextureTest, AFileWhoseMainAssetNothingBuildsIsInCookedSourcesNeither
 	StartRegistry();
 	const CRegistryView& view = Registry->Live();
 	const std::optional<SRecordId> file = view.FindByPath(rawPath);
-	const std::optional<SRecordId> sub = view.Find(SAssetId { MakeGuid(ModelGuid), MakeLabelSubId(CScopedUnbuiltFileWithTextureImporter::Label) });
+	const std::optional<SRecordId> sub =
+		view.Find(SAssetId { MakeGuid(ModelGuid), MakeLabelSubId(CScopedUnbuiltFileWithTextureImporter::Label) });
 	SAssetData fileData;
 	SAssetData subData;
-	ASSERT_TRUE(file && view.GetRecord(*file, fileData) && sub && view.GetRecord(*sub, subData)) << "the premise: the file and its sub-entry";
+	ASSERT_TRUE(file && view.GetRecord(*file, fileData) && sub && view.GetRecord(*sub, subData))
+		<< "the premise: the file and its sub-entry";
 	ASSERT_EQ(fileData.AssetType, EAssetTypeIndex::Material);
 	ASSERT_EQ(subData.AssetType, EAssetTypeIndex::Texture);
 	const FString subPath = FString::Format("{}#{}", rawPath, CScopedUnbuiltFileWithTextureImporter::Label);
@@ -853,11 +947,13 @@ TEST_F(CookTextureTest, AFileWhoseMainAssetNothingBuildsIsInCookedSourcesNeither
 		ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 		EXPECT_NE(FindAsset(result, subPath.View()), nullptr) << "the premise: the sub-asset is cooked";
 		EXPECT_EQ(FindAsset(result, rawPath), nullptr) << "the main asset is no member of the cook set";
-		EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath) })) << "the tile's image, not the file the packager copies raw";
+		EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath) }))
+			<< "the tile's image, not the file the packager copies raw";
 		CCookedRegistry registry;
 		SDiagnostic error;
 		ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
-		(void)ExpectCookedTexture(registry, output / "Content", IdOfGuid(ModelGuid, CScopedUnbuiltFileWithTextureImporter::Label), 4u, 4u,
+		(void)ExpectCookedTexture(
+			registry, output / "Content", IdOfGuid(ModelGuid, CScopedUnbuiltFileWithTextureImporter::Label), 4u, 4u,
 			ETextureColorSpace::Linear, texels);
 		Services.clear();   // its BuildState is committed and closed before the next service reads it
 	}
@@ -866,13 +962,13 @@ TEST_F(CookTextureTest, AFileWhoseMainAssetNothingBuildsIsInCookedSourcesNeither
 	CBuildService& service = MakeService({ .Target = ETarget::Win64_Headless });
 	const SCookResult result = Cook(service, GetCookedDir(ProjectDir(), ETarget::Win64_Headless));
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
-	const auto excluded = std::find_if(result.Report.Excluded.begin(), result.Report.Excluded.end(), [&] (const SCookReportExcluded& Entry)
-	{
-		return Entry.Path == subPath;
-	});
+	const auto excluded = std::find_if(
+		result.Report.Excluded.begin(), result.Report.Excluded.end(),
+		[&] (const SCookReportExcluded& Entry) { return Entry.Path == subPath; });
 	ASSERT_NE(excluded, result.Report.Excluded.end()) << "the premise: the sub-asset is target-excluded";
 	EXPECT_EQ(excluded->Reason, "the Texture builder needs an RHI, and target Win64-Headless has none");
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath) })) << "the tile's image, not the file the packager copies raw";
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath) }))
+		<< "the tile's image, not the file the packager copies raw";
 }
 
 // A material's Header imports the textures it inherits through `base:` as well as its own (the Material builder merges the
@@ -894,9 +990,11 @@ TEST_F(CookTextureTest, AMaterialsTextureImportThroughItsBaseIsCook001WhenTheTex
 	ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Problems[0].Code, Cook001);
 	EXPECT_EQ(result.Problems[0].Subject, DerivedPath);
-	EXPECT_TRUE(result.Problems[0].Message.Contains(FString::Format("{} → {}: Cook: Never (", DerivedPath, NeverTexturePath).View()))
+	EXPECT_TRUE(result.Problems[0].Message.Contains(
+		FString::Format("{} → {}: Cook: Never (", DerivedPath, NeverTexturePath).View()))
 		<< result.Problems[0].Message.CStr();
-	EXPECT_TRUE(result.Problems[0].Message.Contains("base:")) << "it says where the import comes from: " << result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains("base:"))
+		<< "it says where the import comes from: " << result.Problems[0].Message.CStr();
 	EXPECT_NE(FindAsset(result, DerivedPath), nullptr) << "the derived material itself is cooked";
 	EXPECT_EQ(FindAsset(result, NeverTexturePath), nullptr);
 	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
@@ -918,7 +1016,8 @@ TEST_F(CookTextureTest, AMaterialsTextureImportThroughItsBasePassesWhenTheTextur
 		CCookedRegistry registry;
 		SDiagnostic error;
 		ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
-		const std::vector<std::vector<uint8>> derived = ReadCookedChunks(registry, output / "Content", IdOfGuid(DerivedGuid));
+		const std::vector<std::vector<uint8>> derived =
+			ReadCookedChunks(registry, output / "Content", IdOfGuid(DerivedGuid));
 		ASSERT_EQ(derived.size(), 1u);
 		SCookedContainerView container;
 		FString readError;
@@ -928,7 +1027,8 @@ TEST_F(CookTextureTest, AMaterialsTextureImportThroughItsBasePassesWhenTheTextur
 		{
 			imports.push_back(MakeAssetId64(SAssetId { container.GetImport(i).Guid, container.GetImport(i).SubId }));
 		}
-		EXPECT_EQ(imports, std::vector<SAssetId64> { IdOfGuid(TileGuid) }) << "the premise: the derived material imports its base's texture alone";
+		EXPECT_EQ(imports, std::vector<SAssetId64> { IdOfGuid(TileGuid) })
+			<< "the premise: the derived material imports its base's texture alone";
 		EXPECT_TRUE(registry.FindRecord(IdOfGuid(TileGuid)).has_value());
 		Services.clear();   // its BuildState is committed and closed before the next service reads it
 	}

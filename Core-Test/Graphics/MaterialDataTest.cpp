@@ -96,8 +96,10 @@ TEST(MaterialDataTest, TheCppDefaultsEqualSMaterialsMemberForMemberBitForBit)
 	EXPECT_EQ(BitsOf(data.Specular.Ior), BitsOf(material.Ior));
 	EXPECT_EQ(BitsOf(data.Specular.Transmission), BitsOf(material.Transmission));
 	// SMaterial's textures start null (since module ABI 10 its texture fields are ids): the same "no texture".
-	EXPECT_TRUE(material.BaseColorTexture.IsNull() && material.EmissiveTexture.IsNull() && material.MetallicRoughnessTexture.IsNull()
-		&& material.NormalTexture.IsNull() && material.OcclusionTexture.IsNull());
+	EXPECT_TRUE(
+		material.BaseColorTexture.IsNull() && material.EmissiveTexture.IsNull()
+		&& material.MetallicRoughnessTexture.IsNull() && material.NormalTexture.IsNull()
+		&& material.OcclusionTexture.IsNull());
 }
 
 TEST(MaterialDataTest, FrtMaterialIsADataAssetOfVersionFourInTheImportFactsSlotWithInstanceableGroups)
@@ -108,8 +110,10 @@ TEST(MaterialDataTest, FrtMaterialIsADataAssetOfVersionFourInTheImportFactsSlotW
 	ASSERT_NE(found.Type, reflect::InvalidTypeId);
 	EXPECT_FALSE(found.bThroughRedirect);
 	EXPECT_EQ(found.Type, ids.Material);
-	EXPECT_LT(static_cast<uint32>(ids.Mesh), static_cast<uint32>(ids.Material)) << "the import-facts slot: after frt.Mesh";
-	EXPECT_LT(static_cast<uint32>(ids.Material), static_cast<uint32>(ids.InputActionMap)) << "and before frt.InputActionMap";
+	EXPECT_LT(static_cast<uint32>(ids.Mesh), static_cast<uint32>(ids.Material))
+		<< "the import-facts slot: after frt.Mesh";
+	EXPECT_LT(static_cast<uint32>(ids.Material), static_cast<uint32>(ids.InputActionMap))
+		<< "and before frt.InputActionMap";
 
 	const reflect::STypeInfo& info = *registry.Get(found.Type);
 	EXPECT_TRUE(info.bCore && info.bBound && info.bFinalized && !info.bRefused);
@@ -148,7 +152,8 @@ TEST(MaterialDataTest, FrtMaterialIsADataAssetOfVersionFourInTheImportFactsSlotW
 		const reflect::STypeInfo* type = registry.Get(field.Type);
 		ASSERT_NE(type, nullptr) << expected[i].Name;
 		EXPECT_EQ(type->Name, FStringView(expected[i].Type)) << expected[i].Name;
-		EXPECT_EQ(reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::Instanceable), expected[i].bGroup) << expected[i].Name;
+		EXPECT_EQ(reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::Instanceable), expected[i].bGroup)
+			<< expected[i].Name;
 		if (expected[i].bGroup)
 		{
 			EXPECT_EQ(type->Role, reflect::ETypeRole::Plain) << expected[i].Type;
@@ -232,7 +237,8 @@ TEST(MaterialDataTest, EveryLeafPathNamesTheMemberOfItsLeaf)
 	{
 		const FStringView path = MaterialLeafPaths[leaf];
 		const uint32 dot = path.Find('.');
-		const reflect::SFieldInfo* field = reflect::FindSerializedField(registry, material, dot == FStringView::NotFound ? path : path.Left(dot));
+		const reflect::SFieldInfo* field =
+			reflect::FindSerializedField(registry, material, dot == FStringView::NotFound ? path : path.Left(dot));
 		ASSERT_NE(field, nullptr) << FString(path).CStr();
 		uint32 offset = field->Offset;
 		if (dot != FStringView::NotFound)
@@ -277,14 +283,20 @@ TEST(MaterialDataTest, TheGenericReadersReadADocumentThroughTheSerializedNames)
 	reflect::SWalkReport report;
 	ASSERT_TRUE(reflect::ReadTyped(material, tree.GetRoot(), &data, {}, &report)) << report.Diagnostics.size();
 	ExpectSameColor(data.Albedo.Color, SColor(0.25f, 0.5f, 0.75f, 1.0f), "albedo.color");
-	EXPECT_EQ(data.Albedo.Texture.Id, assets::MakeAssetId64(assets::SAssetId { *assets::SGuid::Parse("0a1b2c3d4e5f40718293a4b5c6d7e8f9"), 0u }));
+	EXPECT_EQ(
+		data.Albedo.Texture.Id,
+		assets::MakeAssetId64(assets::SAssetId { *assets::SGuid::Parse("0a1b2c3d4e5f40718293a4b5c6d7e8f9"), 0u }));
 	EXPECT_EQ(BitsOf(data.Metallic), BitsOf(0.125f));
 	EXPECT_EQ(BitsOf(data.Roughness), BitsOf(0.375f));
 	ExpectSameColor(data.Emissive.Color, SColor(1.0f, 0.5f, 0.0f, 1.0f), "emissive.color");
 	EXPECT_EQ(BitsOf(data.Emissive.Intensity), BitsOf(4.0f));
 	EXPECT_TRUE(data.Emissive.Texture.IsNull());
-	EXPECT_EQ(data.MetallicRoughnessTexture.Id, assets::MakeAssetId64(assets::SAssetId { *assets::SGuid::Parse("1b2c3d4e5f6041828394a5b6c7d8e9f0"), 0u }));
-	EXPECT_EQ(data.Normal.Texture.Id, assets::MakeAssetId64(assets::SAssetId { *assets::SGuid::Parse("2c3d4e5f607142939405a6b7c8d9e0f1"), 0u }));
+	EXPECT_EQ(
+		data.MetallicRoughnessTexture.Id,
+		assets::MakeAssetId64(assets::SAssetId { *assets::SGuid::Parse("1b2c3d4e5f6041828394a5b6c7d8e9f0"), 0u }));
+	EXPECT_EQ(
+		data.Normal.Texture.Id,
+		assets::MakeAssetId64(assets::SAssetId { *assets::SGuid::Parse("2c3d4e5f607142939405a6b7c8d9e0f1"), 0u }));
 	EXPECT_EQ(BitsOf(data.Normal.Scale), BitsOf(0.5f));
 	EXPECT_TRUE(data.Occlusion.Texture.IsNull());
 	EXPECT_EQ(BitsOf(data.Occlusion.Strength), BitsOf(0.25f));
@@ -311,7 +323,8 @@ TEST(MaterialDataTest, EachLeafKeyAloneSetsOnlyItsBit)
 	{
 		const FStringView path = MaterialLeafPaths[leaf];
 		const uint32 dot = path.Find('.');
-		const FString text = dot == FStringView::NotFound ? FString::Format("$type: frt.Material\n{}: 1\n", path)
+		const FString text = dot == FStringView::NotFound
+			? FString::Format("$type: frt.Material\n{}: 1\n", path)
 			: FString::Format("$type: frt.Material\n{}:\n  {}: 1\n", path.Left(dot), path.RightChop(dot + 1u));
 		EXPECT_EQ(MaskOf(text.View()), uint64 { 1u } << leaf) << text.CStr();
 	}
@@ -319,39 +332,48 @@ TEST(MaterialDataTest, EachLeafKeyAloneSetsOnlyItsBit)
 
 TEST(MaterialDataTest, AllLeafKeysSetEveryBitAndNoLeafKeySetsNone)
 {
-	EXPECT_EQ(MaskOf(
-		"$type: frt.Material\n"
-		"$version: 4\n"
-		"albedo: { color: [1, 1, 1, 1], texture: ~ }\n"
-		"metallic: 0\n"
-		"roughness: 1\n"
-		"emissive: { color: [0, 0, 0, 1], intensity: 0, texture: ~ }\n"
-		"metallicRoughnessTexture: ~\n"
-		"normal: { texture: ~, scale: 1 }\n"
-		"occlusion: { texture: ~, strength: 1 }\n"
-		"alpha: { mode: opaque, cutoff: 0.5 }\n"
-		"doubleSided: false\n"
-		"specular: { factor: 1, ior: 1.5, transmission: 0 }\n"), MaterialAllLeavesMask);
+	EXPECT_EQ(
+		MaskOf("$type: frt.Material\n"
+			"$version: 4\n"
+			"albedo: { color: [1, 1, 1, 1], texture: ~ }\n"
+			"metallic: 0\n"
+			"roughness: 1\n"
+			"emissive: { color: [0, 0, 0, 1], intensity: 0, texture: ~ }\n"
+			"metallicRoughnessTexture: ~\n"
+			"normal: { texture: ~, scale: 1 }\n"
+			"occlusion: { texture: ~, strength: 1 }\n"
+			"alpha: { mode: opaque, cutoff: 0.5 }\n"
+			"doubleSided: false\n"
+			"specular: { factor: 1, ior: 1.5, transmission: 0 }\n"),
+		MaterialAllLeavesMask);
 	EXPECT_EQ(MaskOf("$type: frt.Material\n$version: 4\n"), 0u);
 	// `$`-keys, `base`, unknown keys and the legacy keys the conversion drops decide nothing.
-	EXPECT_EQ(MaskOf("$type: frt.Material\n$version: 4\n$note: a note\n"
-		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\nname: Duck\nshaders: { vertex: a, pixel: b }\ncull: front\n"
-		"albedo: { colour: [1, 1, 1, 1] }\n"), 0u);
+	EXPECT_EQ(
+		MaskOf(
+			"$type: frt.Material\n$version: 4\n$note: a note\n"
+			"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\nname: Duck\nshaders: { vertex: a, pixel: b }\ncull: front\n"
+			"albedo: { colour: [1, 1, 1, 1] }\n"),
+		0u);
 }
 
 TEST(MaterialDataTest, ANullOrATombstoneLeafValueSetsItsBit)
 {
-	EXPECT_EQ(MaskOf("metallicRoughnessTexture: ~\nalbedo: { texture: null }\nroughness: ~\nnormal:\n  scale:\n"),
+	EXPECT_EQ(
+		MaskOf("metallicRoughnessTexture: ~\nalbedo: { texture: null }\nroughness: ~\nnormal:\n  scale:\n"),
 		GetMaterialLeafBit(EMaterialLeaf::MetallicRoughnessTexture) | GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture)
 			| GetMaterialLeafBit(EMaterialLeaf::Roughness) | GetMaterialLeafBit(EMaterialLeaf::NormalScale));
 }
 
 TEST(MaterialDataTest, AGroupThatIsNullOrATombstoneDecidesAllItsLeaves)
 {
-	EXPECT_EQ(MaskOf("albedo: ~\n"), GetMaterialLeafBit(EMaterialLeaf::AlbedoColor) | GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture));
-	EXPECT_EQ(MaskOf("specular: null\nnormal:\n"), GetMaterialLeafBit(EMaterialLeaf::SpecularFactor)
-		| GetMaterialLeafBit(EMaterialLeaf::SpecularIor) | GetMaterialLeafBit(EMaterialLeaf::SpecularTransmission)
-		| GetMaterialLeafBit(EMaterialLeaf::NormalTexture) | GetMaterialLeafBit(EMaterialLeaf::NormalScale));
+	EXPECT_EQ(
+		MaskOf("albedo: ~\n"),
+		GetMaterialLeafBit(EMaterialLeaf::AlbedoColor) | GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture));
+	EXPECT_EQ(
+		MaskOf("specular: null\nnormal:\n"),
+		GetMaterialLeafBit(EMaterialLeaf::SpecularFactor) | GetMaterialLeafBit(EMaterialLeaf::SpecularIor)
+			| GetMaterialLeafBit(EMaterialLeaf::SpecularTransmission) | GetMaterialLeafBit(EMaterialLeaf::NormalTexture)
+			| GetMaterialLeafBit(EMaterialLeaf::NormalScale));
 }
 
 TEST(MaterialDataTest, AGroupThatIsEmptyOrAnotherNonMapValueAndADocumentThatIsNotAMapDecideNothing)

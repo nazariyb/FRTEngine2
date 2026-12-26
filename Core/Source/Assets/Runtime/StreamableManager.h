@@ -26,16 +26,19 @@ namespace frt
 class CAssetStage;   // Engine/AssetStage.h (K6)
 }
 
+
 namespace frt::graphics
 {
 class CRenderContext;
 class CRenderer;
 }
 
+
 namespace frt::jobs
 {
 class CWorkerPool;
 }
+
 
 namespace frt::test
 {
@@ -94,11 +97,13 @@ enum class ESyncLoadPolicy : uint8
 	Fail,
 };
 
+
 struct SPumpParams
 {
 	uint64 Frame = 0u;
 	double FinalizeBudgetMs = 2.0;   // [Assets] FinalizeBudgetMs; ignored in deterministic mode
 };
+
 
 // What the last full Pump published (GetChanges), in order. §9.1's OnAssetsReloaded is this list (decision 37).
 //
@@ -112,8 +117,9 @@ enum class EAssetChange : uint8
 	Reloaded,    // a reload's payload swapped into the same slot (ContentVersion + 1)
 	Failed,
 	Unloaded,
-	Unbound,     // its type's module was released (§6.7)
+	Unbound,   // its type's module was released (§6.7)
 };
+
 
 struct SStreamableChange
 {
@@ -123,30 +129,32 @@ struct SStreamableChange
 	uint32 ContentVersion = 0u;
 };
 
+
 // The manager's numbers (the Loaded assets window, decision 29; N6's benchmarks). Counts are at the moment of the call
 // unless named total.
 struct SStreamingStats
 {
 	uint32 SlotsPerState[AssetStateCapacity] = {};   // by EAssetState; the entries from AssetStateCount on stay 0
-	uint32 Requests = 0u;               // open requests (handles not released)
-	uint32 ReadsInFlight = 0u;          // I/O groups
+	uint32 Requests = 0u;                            // open requests (handles not released)
+	uint32 ReadsInFlight = 0u;                       // I/O groups
 	uint64 BytesInFlight = 0u;
-	uint32 DecodesQueued = 0u;          // decode tasks queued or running
+	uint32 DecodesQueued = 0u;   // decode tasks queued or running
 	uint32 FinalizePending = 0u;
 	uint64 CpuDataResidentBytes = 0u;
 	uint64 CpuDataBudgetBytes = 0u;
-	uint32 SoftCacheCount = 0u;         // Cached slots
+	uint32 SoftCacheCount = 0u;   // Cached slots
 	uint64 SoftCacheBytes = 0u;
-	uint32 AdmissionWaiting = 0u;       // requests held back by admission control
-	uint64 PublishedTotal = 0u;         // distinct loads published since construction
+	uint32 AdmissionWaiting = 0u;   // requests held back by admission control
+	uint64 PublishedTotal = 0u;     // distinct loads published since construction
 	uint64 FailedTotal = 0u;
 	uint64 EvictionsTotal = 0u;
 	uint64 AdmissionWaitsTotal = 0u;
-	uint64 LoadNowTotal = 0u;           // serial LoadNow calls
-	uint64 SyncLoadsInGameplay = 0u;    // synchronous loads outside a loading phase
-	uint64 DeterministicWaitsTotal = 0u;// deterministic Pump step 4 actually blocked
-	uint64 ReadFailuresTotal = 0u;      // DDC misses sent back to Building (decision 36)
+	uint64 LoadNowTotal = 0u;              // serial LoadNow calls
+	uint64 SyncLoadsInGameplay = 0u;       // synchronous loads outside a loading phase
+	uint64 DeterministicWaitsTotal = 0u;   // deterministic Pump step 4 actually blocked
+	uint64 ReadFailuresTotal = 0u;         // DDC misses sent back to Building (decision 36)
 };
+
 
 // A transient asset's derived identity (§8.14): the GUID is MakeDerivedGuid of (Generator, ParamsHash), a UUIDv8.
 struct SDerivedIdentity
@@ -154,6 +162,7 @@ struct SDerivedIdentity
 	FStringView Generator;
 	uint64 ParamsHash = 0u;
 };
+
 
 /**
  * One import of a transient (§8.14; M9a decision 34): a hard dependency named by the slot the caller holds, which the
@@ -168,6 +177,7 @@ struct STransientImport
 	HAsset Slot;
 };
 
+
 // When a transient publishes (M9a decision 34). Pump: its Decode on a worker and its Finalize in a later Pump or wait
 // round, once its imports settled, like a read load (M6's form). Now: Decode and Finalize on the calling (main) thread
 // before RegisterTransient returns, so the handle is complete - Ready, or Failed with its Failed placeholder and one LOAD001
@@ -178,6 +188,7 @@ enum class ETransientPublish : uint8
 	Pump,
 	Now,
 };
+
 
 /**
  * A stretch of main-thread code that must register no transient (M9b decisions 25, 34), RAII: render extraction opens one
@@ -198,6 +209,7 @@ private:
 	FStringLiteral Outer;   // the enclosing scope's Where (empty: none), the innermost again when this one closes
 #endif
 };
+
 
 /**
  * A request's handle (§8.4): { uint32 Index; uint32 Generation; } into the manager's request table, 8 bytes, module ABI
@@ -251,7 +263,7 @@ public:
 	[[nodiscard]] TAssetPtr<T> Get (uint32 Index = 0u) const { return TAssetPtr<T>::FromSlot(GetSlot(Index)); }
 	// Runs once, inside the full Pump in the frame the request completes (at once in the next Pump when complete now). One that
 	// has not run when its request ends is dropped, as the last thing the request does: it may own this handle.
-	void OnComplete (TUniqueFunction<void (CStreamableHandle&)> Callback);
+	void OnComplete (TUniqueFunction<void(CStreamableHandle&)> Callback);
 	// "MyGame.cpp:142": the requester's location (empty in Release).
 	[[nodiscard]] FStringView GetDebugName () const;
 	// One request over everything Handles hold now, in their order: the same slots (a transient's too), with the closures that
@@ -265,7 +277,9 @@ private:
 	uint32 Generation = 0u;
 };
 
+
 static_assert(sizeof(CStreamableHandle) == 8u);
+
 
 /**
  * A loading phase (§8.11), RAII: requests issued inside it are batched, and its end waits (one PumpUntil, escalated) for
@@ -294,6 +308,7 @@ private:
 	uint32 Phase = 0u;
 };
 
+
 // The loading phases that have ended and held a request (CEngineAccess::GetLoadingPhaseTotals). Not module ABI.
 struct SLoadingPhaseTotals
 {
@@ -301,6 +316,7 @@ struct SLoadingPhaseTotals
 	double Seconds = 0.0;         // from each one's begin to the end of its wait
 	std::vector<FString> Names;   // each once, in the order they first ended
 };
+
 
 /**
  * The GPU pools' settings (M8 decision 35), read once by the asset stage from [Assets] (code defaults; documented in
@@ -312,13 +328,14 @@ struct SLoadingPhaseTotals
  */
 struct SGpuResidencyDesc
 {
-	uint32 UploadBudgetMB = 96u;              // [Assets] UploadBudgetMB
-	uint32 DeterministicGpuBudgetMB = 2048u;  // [Assets] DeterministicGpuBudgetMB
-	float GpuTextureShare = 0.7f;             // [Assets] GpuTextureShare
-	uint32 IoStagingMB = 128u;                // [Assets] IoStagingMB
-	uint32 BlasBuildsPerFrame = 16u;          // [Assets] BlasBuildsPerFrame: BLAS builds per Update through the GpuGeometry
-	                                          // pool's FIFO; 0 = unlimited (M9b decision 16)
+	uint32 UploadBudgetMB = 96u;               // [Assets] UploadBudgetMB
+	uint32 DeterministicGpuBudgetMB = 2048u;   // [Assets] DeterministicGpuBudgetMB
+	float GpuTextureShare = 0.7f;              // [Assets] GpuTextureShare
+	uint32 IoStagingMB = 128u;                 // [Assets] IoStagingMB
+	uint32 BlasBuildsPerFrame = 16u;           // [Assets] BlasBuildsPerFrame: BLAS builds per Update through the GpuGeometry
+											   // pool's FIFO; 0 = unlimited (M9b decision 16)
 };
+
 
 // The GPU pools' budgets in bytes (M9a decision 24): what ComputeGpuPoolBudgets gives the GpuTextures and GpuGeometry
 // pools. Not module ABI.
@@ -328,6 +345,7 @@ struct SGpuPoolBudgets
 	uint64 Geometry = 0u;
 };
 
+
 /**
  * The one split of the GPU total between the GPU pools (M9a decision 24; until M13 the total is DeterministicGpuBudgetMB
  * in every mode, M8 decision 8): the total is DeterministicGpuBudgetMB - IoStagingMB (0 when the staging takes it all);
@@ -336,6 +354,7 @@ struct SGpuPoolBudgets
  * changes this one function.
  */
 [[nodiscard]] FRT_CORE_API SGpuPoolBudgets ComputeGpuPoolBudgets (const SGpuResidencyDesc& Desc) noexcept;
+
 
 /**
  * What a manager is built over (decision 2: tests inject fakes). Catalog, Dispatcher and WorkerPool are required and
@@ -352,16 +371,17 @@ struct SStreamableDesc
 	IBuildProvider* BuildProvider = nullptr;
 	const CAssetTypeRegistry* AssetTypes = nullptr;
 	jobs::CWorkerPool* WorkerPool = nullptr;
-	CAssetHeap* Heap = nullptr;                          // null: CAssetHeap::Get()
+	CAssetHeap* Heap = nullptr;   // null: CAssetHeap::Get()
 	uint64 MainThreadId = 0u;
 	CLoadSet* ModuleSet = nullptr;
 	CLoadSet* GlobalSet = nullptr;
-	uint64 CpuDataBudgetBytes = 512ull * 1024u * 1024u;  // [Assets] CpuDataBudgetMB
-	double FinalizeBudgetMs = 2.0;                       // [Assets] FinalizeBudgetMs
-	uint32 SoftCacheMinFrames = 120u;                    // [Assets] SoftCacheMinFrames
+	uint64 CpuDataBudgetBytes = 512ull * 1024u * 1024u;   // [Assets] CpuDataBudgetMB
+	double FinalizeBudgetMs = 2.0;                        // [Assets] FinalizeBudgetMs
+	uint32 SoftCacheMinFrames = 120u;                     // [Assets] SoftCacheMinFrames
 	ESyncLoadPolicy SyncLoadPolicy = ESyncLoadPolicy::Count;
-	SGpuResidencyDesc Gpu;                               // the GPU pools' [Assets] settings (M8 decision 35)
+	SGpuResidencyDesc Gpu;   // the GPU pools' [Assets] settings (M8 decision 35)
 };
+
 
 class FRT_CORE_API CStreamableManager final
 {
@@ -375,11 +395,15 @@ public:
 
 	// Main thread. Resolves, pins the hard closure at admission (decision 20) and issues one I/O batch for the request's
 	// new reads. Null ids are skipped; an empty request is a completed handle.
-	CStreamableHandle Request (std::span<const SAssetId64> Ids, ELoadPriority Priority = ELoadPriority::Normal,
+	CStreamableHandle Request (
+		std::span<const SAssetId64> Ids,
+		ELoadPriority Priority = ELoadPriority::Normal,
 		std::source_location Where = std::source_location::current());
 
 	template <typename T>
-	CStreamableHandle Request (const TSoftAssetRef<T>& Ref, ELoadPriority Priority = ELoadPriority::Normal,
+	CStreamableHandle Request (
+		const TSoftAssetRef<T>& Ref,
+		ELoadPriority Priority = ELoadPriority::Normal,
 		std::source_location Where = std::source_location::current())
 	{
 		const SAssetId64 id = Ref.Id;
@@ -393,6 +417,7 @@ public:
 	{
 		return TAssetPtr<T>::FromSlot(LoadNowSlot(Ref.Id, Where));
 	}
+
 	// LoadNow's untyped half: the slot, kept loaded only until the next full Pump unless the caller takes a ref.
 	HAsset LoadNowSlot (SAssetId64 Id, std::source_location Where = std::source_location::current());
 
@@ -405,12 +430,14 @@ public:
 
 	// The one blocking primitive (see the comment above). True when Done() holds; false at the timeout (negative: none)
 	// or when nothing can change Done() ("[assets] wait cannot progress", logged once with DumpLoaded).
-	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0, EPumpScope Scope = EPumpScope::Wait);
+	bool PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds = -1.0, EPumpScope Scope = EPumpScope::Wait);
 	// Nothing queued, building, reading, decoding, unpublished or reloading, and every registered pool idle.
 	[[nodiscard]] bool IsIdle () const;
 	// What the last full Pump published, in order; valid until the next full Pump.
 	[[nodiscard]] std::span<const SStreamableChange> GetChanges () const;
-	[[nodiscard]] SLoadingPhaseScope BeginLoadingPhase (FStringView Name, std::source_location Where = std::source_location::current());
+	[[nodiscard]] SLoadingPhaseScope BeginLoadingPhase (
+		FStringView Name,
+		std::source_location Where = std::source_location::current());
 	[[nodiscard]] bool IsInLoadingPhase () const;
 	[[nodiscard]] bool IsDeterministic () const;
 	[[nodiscard]] SStreamingStats GetStats () const;
@@ -423,6 +450,7 @@ public:
 	void ExplainResidency (SAssetId64 Id, FString& Out) const;
 	// Every slot with its state, counts, bytes and first requester, appended to Out.
 	void DumpLoaded (FString& Out) const;
+
 
 	/**
 	 * The engine's operations (decision 2). Only CAssetStage, the renderer and Core-Test's fixture construct one:
@@ -465,7 +493,7 @@ public:
 		// records of the types that changed (CAssetRegistry::WaitUntilSettled).
 		void OnModuleLoaded ();
 		// K6: re-runs the transient build of every dirty document after a module load (decision 25).
-		void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
+		void SetDirtyDocumentsHook (TUniqueFunction<void()> Hook);
 
 		/**
 		 * §8.14 for engine use and tests (CAssetManager::RegisterTransient<T> is the public, typed form over this one; M9a
@@ -486,9 +514,14 @@ public:
 		 * with one LOAD001. Where: the place the handle's request is named by (CStreamableHandle::GetDebugName, and
 		 * ExplainResidency's line for an import the request still pins), and a new slot's first requester.
 		 */
-		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
-			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports = {},
-			ETransientPublish Publish = ETransientPublish::Pump, ELoadPriority Priority = ELoadPriority::High,
+		CStreamableHandle RegisterTransient (
+			const SDerivedIdentity& Identity,
+			EAssetTypeIndex AssetType,
+			reflect::TypeId Type,
+			std::span<const SAssetHeapBlock> Chunks,
+			std::span<const STransientImport> Imports = {},
+			ETransientPublish Publish = ETransientPublish::Pump,
+			ELoadPriority Priority = ELoadPriority::High,
 			std::source_location Where = std::source_location::current());
 
 		// CAssetStage::ShutDown (decision 50): the leak report - one line per slot a public ref still holds, with its
@@ -509,6 +542,7 @@ public:
 
 		CStreamableManager& Manager;
 	};
+
 
 	struct SImpl;
 

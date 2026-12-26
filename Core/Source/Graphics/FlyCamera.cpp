@@ -27,10 +27,10 @@ void UpdateFlyCamera (CCamera& Camera, const SFlyCameraInput& Input, float Delta
 
 	// Move, in camera space
 	using namespace DirectX;
-	const Vector3f rot = Camera.Transform.GetRotation(); // pitch, yaw, roll (radians)
+	const Vector3f rot = Camera.Transform.GetRotation();   // pitch, yaw, roll (radians)
 	const XMMATRIX rotM = XMMatrixRotationRollPitchYaw(rot.x, rot.y, rot.z);
 	const XMVECTOR local = XMLoadFloat3(reinterpret_cast<const XMFLOAT3*>(&Input.Move));
-	Vector3f worldMove{};
+	Vector3f worldMove {};
 	XMStoreFloat3(reinterpret_cast<XMFLOAT3*>(&worldMove), XMVector3TransformNormal(local, rotM));
 
 	Camera.MovementSpeed = math::Max(Camera.MovementSpeed + Input.Wheel * 0.3f, 0.001f);

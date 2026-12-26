@@ -52,10 +52,21 @@ public:
 	virtual ~IReferenceTextResolver () = default;
 	// Text as the reference it names, of type Target (a row of a table of row type Target when bRow); false with OutError
 	// ("nothing is at ...", "... is a X, not a Y") otherwise.
-	virtual bool Resolve (FStringView Text, reflect::TypeId Target, bool bRow, assets::SArchiveRef& Out, FString& OutError) const = 0;
+	virtual bool Resolve (
+		FStringView Text,
+		reflect::TypeId Target,
+		bool bRow,
+		assets::SArchiveRef& Out,
+		FString& OutError) const = 0;
+
 	// Ref's target as a person reads it, its current mount path ("#Row" for a row); empty: the path hint Ref holds is shown.
-	[[nodiscard]] virtual FString Describe (const assets::SArchiveRef& Ref) const { (void)Ref; return {}; }
+	[[nodiscard]] virtual FString Describe (const assets::SArchiveRef& Ref) const
+	{
+		(void)Ref;
+		return {};
+	}
 };
+
 
 struct SReflectedObjectOptions
 {
@@ -70,6 +81,7 @@ struct SReflectedObjectOptions
 	// Nested structs, lists and maps start open (a read-only view of a payload; a test that draws every row).
 	bool bDefaultOpen = false;
 };
+
 
 FRT_CORE_API void DrawReflectedObject (reflect::IReflectedAccess& Access, const SReflectedObjectOptions& Options = {});
 

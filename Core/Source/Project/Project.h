@@ -15,6 +15,7 @@ inline constexpr FStringLiteral EngineFileName = "Engine.frtengine";
 // <Name>.frtpackage beside a packaged game's executable (FindRunningPackage).
 inline constexpr FStringLiteral PackageFileExtension = ".frtpackage";
 
+
 /**
  * A project: a game in its own directory - its own repository - with the engine elsewhere
  * (registered once and shared by many projects) or inside it (a git submodule, pinned per
@@ -38,11 +39,11 @@ inline constexpr FStringLiteral PackageFileExtension = ".frtpackage";
  */
 struct FRT_CORE_API SProjectDescriptor
 {
-	std::filesystem::path File;          // absolute
+	std::filesystem::path File;   // absolute
 	FString Name;
-	FString Module;                      // defaults to Name
+	FString Module;   // defaults to Name
 	FString Engine;
-	FString AssetSalt;                   // usually empty: GetAssetSalt
+	FString AssetSalt;   // usually empty: GetAssetSalt
 
 	std::filesystem::path GetDir () const { return File.parent_path(); }
 	FStringView GetAssetSalt () const { return AssetSalt.IsEmpty() ? Name.View() : AssetSalt.View(); }
@@ -51,6 +52,7 @@ struct FRT_CORE_API SProjectDescriptor
 	static bool Load (const std::filesystem::path& File, SProjectDescriptor& Out, FString* Error = nullptr);
 	bool Save () const;
 };
+
 
 // An engine checkout: <Dir>/Engine.frtengine, [Engine] Name and Version. The name is what
 // projects using a shared engine refer to; two checkouts registered side by side (a fork, a
@@ -64,6 +66,7 @@ struct FRT_CORE_API SEngineDescriptor
 	static bool Load (const std::filesystem::path& Dir, SEngineDescriptor& Out);
 	static bool IsEngineDir (const std::filesystem::path& Dir);
 };
+
 
 // The project file directly in Dir - the only *.frtproject there - or empty.
 FRT_CORE_API std::filesystem::path FindProjectFile (const std::filesystem::path& Dir);

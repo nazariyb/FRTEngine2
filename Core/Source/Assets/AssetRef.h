@@ -41,6 +41,7 @@ namespace frt::assets
 template <typename TRow>
 class TDataTable;
 
+
 namespace detail
 {
 /**
@@ -50,6 +51,7 @@ namespace detail
  */
 FRT_CORE_API const void* FindTableRow (HAsset Table, reflect::TypeId RowType, uint64 RowId) noexcept;
 }
+
 
 // A row of a table, for saves and network messages: the table's 64-bit id and the row's stable RowId (§4.3).
 struct SRowKey
@@ -61,6 +63,7 @@ struct SRowKey
 
 	constexpr bool operator== (const SRowKey&) const noexcept = default;
 };
+
 
 template <typename T>
 struct TAssetRef
@@ -85,6 +88,7 @@ struct TAssetRef
 	constexpr bool operator== (const TAssetRef&) const noexcept = default;
 };
 
+
 template <typename T>
 struct TSoftAssetRef
 {
@@ -98,6 +102,7 @@ struct TSoftAssetRef
 
 	constexpr bool operator== (const TSoftAssetRef&) const noexcept = default;
 };
+
 
 template <typename TRow>
 struct TRowRef
@@ -115,6 +120,7 @@ struct TRowRef
 		const HAsset table = detail::FindLoaded(Table);
 		return static_cast<const TRow*>(detail::FindTableRow(table, detail::TRefTypeIds<TRow>::GetType(), RowId));
 	}
+
 	// Main thread: the loaded table's strong handle (a failed one's empty placeholder), or empty. Include
 	// Assets/Types/DataTable.h to call it.
 	[[nodiscard]] TAssetPtr<TDataTable<TRow>> GetTable () const noexcept
@@ -124,6 +130,7 @@ struct TRowRef
 
 	constexpr bool operator== (const TRowRef&) const noexcept = default;
 };
+
 
 template <typename TRow>
 struct TSoftRowRef
@@ -141,6 +148,7 @@ struct TSoftRowRef
 		const HAsset table = detail::FindResident(Table);
 		return static_cast<const TRow*>(detail::FindTableRow(table, detail::TRefTypeIds<TRow>::GetType(), RowId));
 	}
+
 	// Main thread: the table's strong handle when resident or soft-cached, else empty. Include Assets/Types/DataTable.h.
 	[[nodiscard]] TAssetPtr<TDataTable<TRow>> GetTable () const noexcept
 	{

@@ -93,7 +93,10 @@ SGuid MakeGuid (FStringView Text)
 std::vector<uint8> MakePng (uint32 Size)
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(Size);
@@ -120,6 +123,7 @@ FString P (FStringView Relative)
 	return FString::Format("/Project/{}", Relative);
 }
 
+
 class CRepairTree : public CRulesTree
 {
 public:
@@ -127,18 +131,25 @@ public:
 		: CRulesTree(Name)
 	{}
 
-	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Tree.ProjectContent() / Relative.ToPath(); }
+	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const
+	{
+		return Tree.ProjectContent() / Relative.ToPath();
+	}
+
 	void WritePng (FStringView Relative, uint32 Size = 4u) const
 	{
 		frt::test::rules::MakeDirectories(Abs(Relative).parent_path());
 		ASSERT_TRUE(platform::WriteFileBytes(Abs(Relative), MakePng(Size)));
 	}
+
 	void WriteMeta (FStringView Relative, FStringView Text) const { WriteProjectContent(GetMetaPath(Relative), Text); }
+
 	void Remove (FStringView Relative) const
 	{
 		std::error_code ec;
 		std::filesystem::remove(Abs(Relative), ec);
 	}
+
 	void Rename (FStringView From, FStringView To) const
 	{
 		std::error_code ec;
@@ -146,16 +157,21 @@ public:
 		std::filesystem::rename(Abs(From), Abs(To), ec);
 		ASSERT_FALSE(ec) << ec.message();
 	}
+
 	[[nodiscard]] bool Exists (FStringView Relative) const
 	{
 		std::error_code ec;
 		return std::filesystem::is_regular_file(Abs(Relative), ec);
 	}
+
 	[[nodiscard]] FString Read (FStringView Relative) const
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Abs(Relative));
-		return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+		return bytes.has_value()
+			? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			: FString();
 	}
+
 	[[nodiscard]] std::optional<SAssetMeta> ReadMeta (FStringView Relative) const
 	{
 		if (!Exists(GetMetaPath(Relative)))
@@ -166,14 +182,21 @@ public:
 		ParseMeta(Read(GetMetaPath(Relative)), parsed);
 		return parsed.State == EMetaParseState::Ok ? std::optional<SAssetMeta>(std::move(parsed.Meta)) : std::nullopt;
 	}
+
 	[[nodiscard]] SGuid MetaGuid (FStringView Relative) const
 	{
 		const std::optional<SAssetMeta> meta = ReadMeta(Relative);
 		return meta.has_value() ? meta->Guid : SGuid {};
 	}
-	[[nodiscard]] std::shared_ptr<const CMountTable> Mounts () const { return std::make_shared<const CMountTable>(Resolve()); }
+
+	[[nodiscard]] std::shared_ptr<const CMountTable> Mounts () const
+	{
+		return std::make_shared<const CMountTable>(Resolve());
+	}
+
 	[[nodiscard]] FString Vcs (FStringView Relative) const { return FString::FromPath(Abs(Relative).make_preferred()); }
 };
+
 
 jobs::SWorkerPoolDesc MakePoolDesc ()
 {
@@ -183,6 +206,7 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 	return desc;
 }
 
+
 /**
  * A registry with a lifecycle over a tree: the recording provider on /Project, the default delays, the project salt, a
  * writer that repairs. Configure changes the desc before the registry opens; the clock starts at the wall clock (so the
@@ -191,7 +215,7 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 class CRig
 {
 public:
-	using FConfigure = std::function<void (SLifecycleDesc&, SAssetRegistryDesc&)>;
+	using FConfigure = std::function<void(SLifecycleDesc&, SAssetRegistryDesc&)>;
 
 	explicit CRig (const CRepairTree& InTree, const FConfigure& Configure = {})
 		: Tree(InTree)
@@ -274,7 +298,8 @@ public:
 		FString text;
 		for (const SDiagnostic& problem : Problems())
 		{
-			text += FString::Format("{} {}: {}\n", FormatDiagnosticCode(problem.Code), problem.Subject, problem.Message);
+			text +=
+				FString::Format("{} {}: {}\n", FormatDiagnosticCode(problem.Code), problem.Subject, problem.Message);
 		}
 		return text;
 	}
@@ -287,6 +312,7 @@ public:
 	std::unique_ptr<CAssetRegistry> Registry;
 	uint64 Now = 0u;
 };
+
 
 SGuid DerivedGuid (FStringView MountPath, uint32 PngSize = 4u)
 {
@@ -436,24 +462,46 @@ TEST(AssetRepairs, TheWatchersHoldAsksWhetherAProviderRewritesTheTreeOnlyWhileTh
 		tree.WritePng(name);
 		if (!bWaitForVcs)
 		{
-			EXPECT_TRUE(test::WaitUntil([&] { pump(); return FindStoredFile(rig.View(), P(name)).has_value(); }))
-				<< "with WaitForVcs off the watcher does not hold for a rewriting VCS";
+			EXPECT_TRUE(test::WaitUntil([&]
+			{
+				pump();
+				return FindStoredFile(rig.View(), P(name)).has_value();
+			})) << "with WaitForVcs off the watcher does not hold for a rewriting VCS";
 			EXPECT_FALSE(watcher.GetStats().bHolding);
 			rig.Registry->ShutDown();
 			rig.Registry.reset();
 			return;
 		}
-		ASSERT_TRUE(test::WaitUntil([&] { pump(); return watcher.GetStats().bHolding; })) << "held while the provider rewrites the tree";
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pump();
+			return watcher.GetStats().bHolding;
+		})) << "held while the provider rewrites the tree";
 		rig.Vcs.SetBusy(false, false);
-		ASSERT_TRUE(test::WaitUntil([&] { pump(); return !watcher.GetStats().bHolding; })) << "and no longer once it does not";
-		ASSERT_TRUE(test::WaitUntil([&] { pump(); return FindStoredFile(rig.View(), P(name)).has_value(); }));
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pump();
+			return !watcher.GetStats().bHolding;
+		})) << "and no longer once it does not";
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pump();
+			return FindStoredFile(rig.View(), P(name)).has_value();
+		}));
 
 		rig.Vcs.SetBusy(true, true);
 		tree.WritePng(FString::Format("again-{}", name), 5u);
-		ASSERT_TRUE(test::WaitUntil([&] { pump(); return watcher.GetStats().bHolding; }));
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pump();
+			return watcher.GetStats().bHolding;
+		}));
 		rig.Registry->ShutDown();
-		EXPECT_TRUE(test::WaitUntil([&] { watcher.Pump(); return !watcher.GetStats().bHolding; }))
-			<< "the provider still rewrites, but nothing asks it any more";
+		EXPECT_TRUE(test::WaitUntil([&]
+		{
+			watcher.Pump();
+			return !watcher.GetStats().bHolding;
+		})) << "the provider still rewrites, but nothing asks it any more";
 		rig.Registry.reset();
 	};
 	run(true);
@@ -468,12 +516,16 @@ TEST(AssetRepairs, ABusyProviderOfAMountThisProcessDoesNotRepairHoldsNothing)
 	CRepairTree tree("Чужий рушій");
 	tree.WritePng("a.png");
 	CRecordingVcsProvider engineVcs;
-	CRig rig(tree, [&engineVcs] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc&) { Lifecycle.Providers.emplace_back(EngineMountId, &engineVcs); });
+	CRig rig(tree, [&engineVcs] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc&)
+	{
+		Lifecycle.Providers.emplace_back(EngineMountId, &engineVcs);
+	});
 	rig.Open();
 	engineVcs.SetBusy(true);
 	rig.Settle();
 	rig.Settle(1600u);
-	EXPECT_EQ(tree.MetaGuid("a.png"), DerivedGuid(P("a.png"))) << "the busy provider is /Engine's, which this process does not write";
+	EXPECT_EQ(tree.MetaGuid("a.png"), DerivedGuid(P("a.png")))
+		<< "the busy provider is /Engine's, which this process does not write";
 	EXPECT_TRUE(engineVcs.GetWriteCalls().empty());
 }
 
@@ -486,10 +538,12 @@ TEST(AssetRepairs, WaitForVcsOffIgnoresABusyProvider)
 	rig.Vcs.SetBusy(true);
 	rig.Settle();
 	rig.Settle(1600u);
-	EXPECT_EQ(tree.MetaGuid("a.png"), DerivedGuid(P("a.png"))) << "with WaitForVcs off, repairs wait only for their own delays";
+	EXPECT_EQ(tree.MetaGuid("a.png"), DerivedGuid(P("a.png")))
+		<< "with WaitForVcs off, repairs wait only for their own delays";
 }
 
 // ---------------- Copies, moves, deletes ----------------
+
 
 namespace
 {
@@ -497,7 +551,9 @@ namespace
 void WritePack (const CRepairTree& Tree)
 {
 	Tree.WritePng("Pack/Rock.png", 4u);
-	Tree.WriteMeta("Pack/Rock.png", MetaText(GuidA, FString::Format("SubAssets:\n  Remap:\n    \"material:Skin\": {{ $asset: {} }}\n", GuidB)));
+	Tree.WriteMeta(
+		"Pack/Rock.png",
+		MetaText(GuidA, FString::Format("SubAssets:\n  Remap:\n    \"material:Skin\": {{ $asset: {} }}\n", GuidB)));
 	Tree.WritePng("Pack/Skin.png", 5u);
 	Tree.WriteMeta("Pack/Skin.png", MetaText(GuidB));
 }
@@ -514,6 +570,7 @@ void CopyPack (const CRepairTree& Tree)
 	return FString(Meta.SubAssets.GetRoot().Find("Remap").FindChild("material:Skin").FindChild("$asset").GetText());
 }
 }
+
 
 TEST(AssetRepairs, AFolderCopyReGuidsTheCopiesInOneOpAndTheCopyReferencesOnlyTheCopy)
 {
@@ -560,8 +617,8 @@ TEST(AssetRepairs, AFolderCopysDedupeRemapsAMaterialsBaseToTheCopiedBase)
 	CRepairTree tree("Копія основи");
 	tree.WriteProjectContent("Mats/Base.frt", "$type: frt.Material\n$version: 4\nroughness: 0.5\n");
 	tree.WriteMeta("Mats/Base.frt", MetaText(GuidA));
-	const FString child = FString::Format("$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Mats/Base.frt }}\nmetallic: 1\n",
-		GuidA);
+	const FString child = FString::Format(
+		"$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Mats/Base.frt }}\nmetallic: 1\n", GuidA);
 	tree.WriteProjectContent("Mats/Child.frt", child);
 	tree.WriteMeta("Mats/Child.frt", MetaText(GuidB));
 	CRig rig(tree);
@@ -579,7 +636,8 @@ TEST(AssetRepairs, AFolderCopysDedupeRemapsAMaterialsBaseToTheCopiedBase)
 	EXPECT_EQ(tree.MetaGuid("Mats/Base.frt"), MakeGuid(GuidA));
 	EXPECT_EQ(tree.MetaGuid("Mats2/Base.frt"), base);
 	EXPECT_EQ(tree.MetaGuid("Mats2/Child.frt"), copiedChild);
-	EXPECT_EQ(tree.Read("Mats2/Child.frt"), child.Replace(GuidA, base.ToString())) << "the copy's base names the copied base";
+	EXPECT_EQ(tree.Read("Mats2/Child.frt"), child.Replace(GuidA, base.ToString()))
+		<< "the copy's base names the copied base";
 	EXPECT_EQ(tree.Read("Mats/Child.frt"), child) << "the original keeps its base";
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
@@ -592,9 +650,13 @@ TEST(AssetRepairs, ADedupeLoserGivesItsAliasesAndFormerPathsToTheWinner)
 	CRepairTree tree("Перенаправлення");
 	constexpr FStringLiteral GuidC = "9a0b1c2d3e4f40518293a4b5c6d7e8f9";
 	tree.WritePng("Pack/Rock.png", 4u);
-	tree.WriteMeta("Pack/Rock.png", MetaText(GuidA, FString::Format("Aliases: [ {} ]\nFormerPaths: [ /Project/Old/Rock.png ]\n", GuidC)));
+	tree.WriteMeta(
+		"Pack/Rock.png",
+		MetaText(GuidA, FString::Format("Aliases: [ {} ]\nFormerPaths: [ /Project/Old/Rock.png ]\n", GuidC)));
 	tree.WritePng("Pack/Skin.png", 5u);
-	tree.WriteMeta("Pack/Skin.png", MetaText(GuidB, FString::Format("SubAssets:\n  Remap:\n    \"material:Skin\": {{ $asset: {} }}\n", GuidC)));
+	tree.WriteMeta(
+		"Pack/Skin.png",
+		MetaText(GuidB, FString::Format("SubAssets:\n  Remap:\n    \"material:Skin\": {{ $asset: {} }}\n", GuidC)));
 	CRig rig(tree);
 	rig.Open();
 	const FString committed[] = { tree.Vcs("Pack/Rock.png.meta"), tree.Vcs("Pack/Skin.png.meta") };
@@ -616,8 +678,10 @@ TEST(AssetRepairs, ADedupeLoserGivesItsAliasesAndFormerPathsToTheWinner)
 	EXPECT_TRUE(copy->Aliases.empty());
 	EXPECT_TRUE(copy->FormerPaths.empty());
 	EXPECT_TRUE(copy->FormerNames.empty());
-	EXPECT_EQ(tree.ReadMeta("Pack/Rock.png")->Aliases, std::vector<SGuid> { MakeGuid(GuidC) }) << "the winner keeps them";
-	EXPECT_EQ(RemapTarget(*tree.ReadMeta("Pack - Copy/Skin.png")), rockCopy.ToString()) << "the copied referrer references the copy";
+	EXPECT_EQ(tree.ReadMeta("Pack/Rock.png")->Aliases, std::vector<SGuid> { MakeGuid(GuidC) })
+		<< "the winner keeps them";
+	EXPECT_EQ(RemapTarget(*tree.ReadMeta("Pack - Copy/Skin.png")), rockCopy.ToString())
+		<< "the copied referrer references the copy";
 	EXPECT_EQ(RemapTarget(*tree.ReadMeta("Pack/Skin.png")), FString(GuidC));
 
 	const std::optional<SRecordId> original = rig.View().FindByPath(P("Pack/Rock.png"));
@@ -649,7 +713,8 @@ TEST(AssetRepairs, AnExplorerMovePairsTheOrphanMetaByFileIdAndMovesIt)
 	const std::vector<CRecordingVcsProvider::SCall> writes = rig.Vcs.GetWriteCalls();
 	ASSERT_EQ(writes.size(), 1u);
 	EXPECT_EQ(writes[0].Name, "Move");
-	EXPECT_EQ(writes[0].Files, (std::vector<FString> { tree.Vcs("Textures/a.png.meta"), tree.Vcs("Moved/a.png.meta") }));
+	EXPECT_EQ(
+		writes[0].Files, (std::vector<FString> { tree.Vcs("Textures/a.png.meta"), tree.Vcs("Moved/a.png.meta") }));
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
 
@@ -774,7 +839,9 @@ TEST(AssetRepairs, AutoResolveDuplicatesOffReportsMeta003WithReGuidFixItsApplied
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
 	const std::vector<SDiagnostic> meta003 = rig.Problems(Meta003);
 	ASSERT_EQ(meta003.size(), 2u) << rig.DescribeProblems().CStr();
-	const auto rockProblem = std::find_if(meta003.begin(), meta003.end(), [] (const SDiagnostic& Problem) { return Problem.Subject == P("Pack2/Rock.png"); });
+	const auto rockProblem = std::find_if(
+		meta003.begin(), meta003.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Subject == P("Pack2/Rock.png"); });
 	ASSERT_NE(rockProblem, meta003.end());
 	const std::vector<SLifecycleAction> fixIts = rig.Repairs().GetFixIts(*rockProblem);
 	ASSERT_EQ(fixIts.size(), 1u);
@@ -865,13 +932,21 @@ TEST(AssetRepairs, NoMetaIsCreatedWhileTheWatcherHoldsABurst)
 
 	// a.png arrives on its own; then a sync's burst starts, which the watcher holds (its meta may be in it).
 	tree.WritePng("a.png");
-	ASSERT_TRUE(test::WaitUntil([&] { pump(); return FindStoredFile(rig.View(), P("a.png")).has_value(); }));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pump();
+		return FindStoredFile(rig.View(), P("a.png")).has_value();
+	}));
 	rig.Settle();
 	for (uint32 i = 0u; i < 12u; ++i)
 	{
 		tree.WritePng(FString::Format("Sync/{}.png", i), 10u + i);
 	}
-	ASSERT_TRUE(test::WaitUntil([&] { watcher.Pump(); return watcher.GetStats().bHolding; }));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		watcher.Pump();
+		return watcher.GetStats().bHolding;
+	}));
 	rig.Settle(3000u);
 	EXPECT_FALSE(tree.Exists("a.png.meta")) << "the tree the watcher holds back is not the final one";
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
@@ -975,6 +1050,7 @@ TEST(AssetRepairs, ARefusedCheckOutStaysAProposalWithVcs002UntilAnEventOnThePath
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
 
+
 namespace
 {
 // A copied pack whose dedupe the VCS refused, with DerivedAutoGuids off: the losers' maps hold stand-ins only the whole set
@@ -996,9 +1072,11 @@ void ExpectPackRemappedToItsCopies (const CRepairTree& Tree, FStringView Context
 	const SGuid skin = Tree.MetaGuid("Pack2/Skin.png");
 	EXPECT_NE(rock->Guid, MakeGuid(GuidA)) << FString(Context).CStr();
 	EXPECT_NE(skin, MakeGuid(GuidB)) << FString(Context).CStr();
-	EXPECT_EQ(RemapTarget(*rock), skin.ToString()) << FString(Context).CStr() << ": the GUID Skin's meta holds, never a stand-in";
+	EXPECT_EQ(RemapTarget(*rock), skin.ToString())
+		<< FString(Context).CStr() << ": the GUID Skin's meta holds, never a stand-in";
 }
 }
+
 
 TEST(AssetRepairs, ARefusedDedupeShowsVcs002OnEveryLoserAndItsFixItRetriesTheWholeSet)
 {
@@ -1014,13 +1092,16 @@ TEST(AssetRepairs, ARefusedDedupeShowsVcs002OnEveryLoserAndItsFixItRetriesTheWho
 	ASSERT_EQ(vcs002.size(), 2u) << rig.DescribeProblems().CStr();
 	for (const FStringView subject : { "Pack2/Rock.png", "Pack2/Skin.png" })
 	{
-		const auto found = std::find_if(vcs002.begin(), vcs002.end(), [&] (const SDiagnostic& Problem) { return Problem.Subject == P(subject); });
+		const auto found = std::find_if(
+			vcs002.begin(), vcs002.end(), [&] (const SDiagnostic& Problem) { return Problem.Subject == P(subject); });
 		ASSERT_NE(found, vcs002.end()) << FString(subject).CStr();
 		EXPECT_FALSE(found->File.IsEmpty());
 		EXPECT_FALSE(rig.Repairs().GetFixIts(*found).empty()) << FString(subject).CStr();
 	}
 
-	const auto skinProblem = std::find_if(vcs002.begin(), vcs002.end(), [] (const SDiagnostic& Problem) { return Problem.Subject == P("Pack2/Skin.png"); });
+	const auto skinProblem = std::find_if(
+		vcs002.begin(), vcs002.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Subject == P("Pack2/Skin.png"); });
 	const std::vector<SLifecycleAction> fixIts = rig.Repairs().GetFixIts(*skinProblem);
 	ASSERT_EQ(fixIts.size(), 1u);
 	const SRepairReport fixed = rig.Repairs().ApplyFix(fixIts.front());
@@ -1050,14 +1131,18 @@ TEST(AssetRepairs, AnEventOnOneLoserOfARefusedDedupeProposesTheWholeSetAgain)
 	EXPECT_TRUE(rig.Problems(Vcs002).empty()) << rig.DescribeProblems().CStr();
 }
 
+
 namespace
 {
 void SetReadOnly (const std::filesystem::path& File, bool bReadOnly)
 {
-	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write;
-	std::filesystem::permissions(File, write, bReadOnly ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add);
+	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+		| std::filesystem::perms::others_write;
+	std::filesystem::permissions(
+		File, write, bReadOnly ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add);
 }
 }
+
 
 TEST(AssetRepairs, AReadOnlySourceGetsMeta001AndNoMetaAndItsFixItEndsInVcs002KeepingTheAttribute)
 {
@@ -1078,7 +1163,9 @@ TEST(AssetRepairs, AReadOnlySourceGetsMeta001AndNoMetaAndItsFixItEndsInVcs002Kee
 	ASSERT_EQ(fixIts.size(), 1u);
 	const SRepairReport report = rig.Repairs().ApplyFix(fixIts.front());
 	EXPECT_EQ(report.Refused, 1u);
-	EXPECT_TRUE(std::any_of(report.Problems.begin(), report.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Vcs002; }));
+	EXPECT_TRUE(std::any_of(
+		report.Problems.begin(), report.Problems.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Code == Vcs002; }));
 	EXPECT_FALSE(tree.Exists("a.png.meta")) << "the providers refuse a read-only file, and so does the recording one";
 	EXPECT_TRUE(platform::Stat(tree.Abs("a.png"))->bReadOnly);
 	SetReadOnly(tree.Abs("a.png"), false);
@@ -1095,10 +1182,9 @@ TEST(AssetRepairs, AReadOnlyMetaInAnotherCaseIsReportedAndNotRenamed)
 	rig.Settle();
 	rig.Settle(1100u);
 	bool bOld = false;
-	platform::EnumerateDirectory(tree.Tree.ProjectContent(), [&] (const platform::SDirectoryEntry& Entry)
-	{
-		bOld = bOld || Entry.Name == FStringView("a.PNG.meta");
-	});
+	platform::EnumerateDirectory(
+		tree.Tree.ProjectContent(),
+		[&] (const platform::SDirectoryEntry& Entry) { bOld = bOld || Entry.Name == FStringView("a.PNG.meta"); });
 	EXPECT_TRUE(bOld) << "a read-only meta is not renamed";
 	EXPECT_EQ(rig.Problems(Meta006).size(), 1u) << rig.DescribeProblems().CStr();
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
@@ -1147,10 +1233,7 @@ TEST(AssetRepairs, RunNowsReportSaysARepairGivenBackStaleWasNotRun)
 	CRig rig(tree);
 	rig.Open();
 	rig.Settle();
-	rig.Repairs().GetWriter()->SetBeforeRunForTest([&] (const SAssetOp&)
-	{
-		tree.WriteMeta("a.png", MetaText(GuidA));
-	});
+	rig.Repairs().GetWriter()->SetBeforeRunForTest([&] (const SAssetOp&) { tree.WriteMeta("a.png", MetaText(GuidA)); });
 	const SRepairReport report = rig.Repairs().RunNow(SRepairOptions {});
 	ASSERT_EQ(report.Planned.size(), 1u);
 	EXPECT_EQ(report.Applied, 0u);
@@ -1351,7 +1434,8 @@ TEST(AssetRepairs, AReadOnlyRunAndAMountTheWriterDoesNotOwnReportMeta001AndWrite
 		rig.Settle(1600u);
 		EXPECT_TRUE(tree.Exists("a.png.meta")) << "the project's own file is repaired";
 		std::error_code ec;
-		EXPECT_FALSE(std::filesystem::exists(GetMetaPath(FString::FromPath(engineFont)).ToPath(), ec)) << "/Engine is not this writer's";
+		EXPECT_FALSE(std::filesystem::exists(GetMetaPath(FString::FromPath(engineFont)).ToPath(), ec))
+			<< "/Engine is not this writer's";
 		const std::vector<SDiagnostic> meta001 = rig.Problems(Meta001);
 		ASSERT_EQ(meta001.size(), 1u) << rig.DescribeProblems().CStr();
 		EXPECT_EQ(meta001[0].Subject, "/Engine/Fonts/x.png");
@@ -1387,10 +1471,9 @@ TEST(AssetRepairs, RunNowHasNoDelaysAndHonoursItsKindsAndItsDryRun)
 	EXPECT_EQ(created.Applied, 1u);
 	EXPECT_EQ(tree.MetaGuid("a.png"), DerivedGuid(P("a.png")));
 	EXPECT_FALSE(tree.Exists("b.png.meta")) << "a restore is not a CreateMeta";
-	const auto lost = std::find_if(created.Problems.begin(), created.Problems.end(), [] (const SDiagnostic& Problem)
-	{
-		return Problem.Code == Meta008 && Problem.Subject == P("b.png");
-	});
+	const auto lost = std::find_if(
+		created.Problems.begin(), created.Problems.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Code == Meta008 && Problem.Subject == P("b.png"); });
 	EXPECT_NE(lost, created.Problems.end()) << "a repair the run's Kinds leave out is reported, not dropped";
 	ASSERT_EQ(rig.Problems(Meta008).size(), 1u) << rig.DescribeProblems().CStr();
 	const std::vector<SLifecycleAction> restore = rig.Repairs().GetFixIts(rig.Problems(Meta008)[0]);
@@ -1413,7 +1496,8 @@ TEST(AssetRepairs, OneFileWhoseContentCannotBeReadIsNamedAndStopsNoOtherFilesMet
 	tree.WritePng("b.png", 5u);
 	CRig rig(tree);
 	rig.Open();
-	const HANDLE holder = CreateFileW(tree.Abs("b.png").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder = CreateFileW(
+		tree.Abs("b.png").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 	const SRepairReport report = rig.Repairs().RunNow(SRepairOptions {});
 	CloseHandle(holder);
@@ -1450,11 +1534,13 @@ TEST(AssetRepairs, AnEngineOwnerRunRepairsEngineFilesWithTheEngineSalt)
 	rig.Open();
 	rig.Settle();
 	rig.Settle(1600u);
-	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(GetMetaPath(FString::FromPath(font)).ToPath());
+	const std::optional<std::vector<uint8>> bytes =
+		platform::ReadFileBytes(GetMetaPath(FString::FromPath(font)).ToPath());
 	ASSERT_TRUE(bytes.has_value());
 	SMetaParseResult parsed;
 	ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), parsed);
-	EXPECT_EQ(parsed.Meta.Guid, MakeCreateMetaGuid(EngineAssetSalt, "/Engine/Fonts/x.png", hash::HashContent(MakePng(9u))));
+	EXPECT_EQ(
+		parsed.Meta.Guid, MakeCreateMetaGuid(EngineAssetSalt, "/Engine/Fonts/x.png", hash::HashContent(MakePng(9u))));
 	EXPECT_EQ(rig.GuidAt("/Engine/Fonts/x.png"), parsed.Meta.Guid);
 }
 
@@ -1469,10 +1555,9 @@ TEST(AssetRepairs, AMetaSpelledInAnotherCaseIsRenamedToItsSourcesCaseAfterTheGra
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty()) << "a hand rename's second half is not raced";
 	rig.Settle(1100u);
 	bool bExact = false;
-	platform::EnumerateDirectory(tree.Tree.ProjectContent(), [&] (const platform::SDirectoryEntry& Entry)
-	{
-		bExact = bExact || Entry.Name == FStringView("a.png.meta");
-	});
+	platform::EnumerateDirectory(
+		tree.Tree.ProjectContent(),
+		[&] (const platform::SDirectoryEntry& Entry) { bExact = bExact || Entry.Name == FStringView("a.png.meta"); });
 	EXPECT_TRUE(bExact);
 	EXPECT_EQ(tree.MetaGuid("a.png"), MakeGuid(GuidA));
 	const std::vector<CRecordingVcsProvider::SCall> writes = rig.Vcs.GetWriteCalls();
@@ -1553,7 +1638,8 @@ TEST(AssetRepairs, ARebaseConflictKeepsTheRecordsGuidFirstAndItsFixRestoresTheSe
 	rig.Settle();
 	ASSERT_EQ(rig.StateOf(P("a.png")), EMetaState::Paired);
 
-	tree.WriteMeta("a.png",
+	tree.WriteMeta(
+		"a.png",
 		FString::Format("FormatVersion: 1\n<<<<<<< HEAD\nGuid: {}\n=======\nGuid: {}\n>>>>>>> local\n", GuidA, GuidB));
 	rig.Scan();
 	rig.Settle();
@@ -1639,6 +1725,7 @@ TEST(AssetRepairs, KeepAliasBNeverOverwritesAMetaResolvedByHandAfterTheFixItWasO
 
 // ---------------- Start-up ----------------
 
+
 namespace
 {
 // An op of the create-meta command stopped after its journal's Begin, as a crash there leaves it.
@@ -1659,6 +1746,7 @@ SGuid LeaveUnfinishedCreate (const CRepairTree& Tree, FStringView Relative)
 	return request.Meta.Guid;
 }
 }
+
 
 TEST(AssetRepairs, AnUnfinishedOperationIsRolledForwardBeforeTheFirstScanCommits)
 {
@@ -1745,6 +1833,7 @@ TEST(AssetRepairs, ARollForwardDetectsItsProvidersOnlyOnceTheLockIsHeldAndAnOper
 
 // ---------------- Second processes and engine-owner mode ----------------
 
+
 namespace
 {
 // A scratch engine checkout with a project inside it, as Templates/* lie in the engine (§4.7): <root>/Core/Content and
@@ -1755,7 +1844,8 @@ struct SScratchEngine
 		: Root(Tree.Tree.Root / FStringView("Рушій 引擎").ToPath())
 		, ProjectDir(Root / "Templates" / Project.ToPath())
 	{
-		for (const std::filesystem::path& dir : { Content(), Root / "Core" / "Config", ProjectDir / "Content", ProjectDir / "Config" })
+		for (const std::filesystem::path& dir :
+			{ Content(), Root / "Core" / "Config", ProjectDir / "Content", ProjectDir / "Config" })
 		{
 			frt::test::rules::MakeDirectories(dir);
 		}
@@ -1763,6 +1853,7 @@ struct SScratchEngine
 
 	[[nodiscard]] std::filesystem::path Content () const { return Root / "Core" / "Content"; }
 	[[nodiscard]] std::filesystem::path Font (FStringView Name) const { return Content() / "Fonts" / Name.ToPath(); }
+
 	void WriteFont (FStringView Name, uint32 Size) const
 	{
 		frt::test::rules::MakeDirectories(Font(Name).parent_path());
@@ -1795,10 +1886,13 @@ struct SScratchEngine
 	std::filesystem::path ProjectDir;
 };
 
+
 [[nodiscard]] FString ReadBytes (const std::filesystem::path& Path)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
-	return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+	return bytes.has_value()
+		? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+		: FString();
 }
 
 [[nodiscard]] SGuid ReadMetaGuidAt (const std::filesystem::path& Source)
@@ -1808,6 +1902,7 @@ struct SScratchEngine
 	return parsed.State == EMetaParseState::Ok ? parsed.Meta.Guid : SGuid {};
 }
 }
+
 
 // §5.9: one writer per mount. A second process that wants to write is refused and told who owns the root (the M3
 // deviation, an editor that stayed open writing nothing, is over); a read-only run never asks for the lock; once the
@@ -1884,11 +1979,13 @@ TEST(AssetRepairs, SafetyGuestProcessesMakesASecondProcessAReadOnlyGuestThatWrit
 		ASSERT_EQ(meta001.size(), 2u) << rig.DescribeProblems().CStr();
 		for (const SDiagnostic& problem : meta001)
 		{
-			EXPECT_TRUE(problem.Message.Contains(guest.Root.Owner + " owns /Project: it creates the meta")) << problem.Message.CStr();
+			EXPECT_TRUE(problem.Message.Contains(guest.Root.Owner + " owns /Project: it creates the meta"))
+				<< problem.Message.CStr();
 		}
 	}
 	std::error_code ec;
-	EXPECT_FALSE(std::filesystem::exists(GetRegistrySnapshotPath(tree.Tree.ProjectDir()), ec)) << "a guest writes no snapshot";
+	EXPECT_FALSE(std::filesystem::exists(GetRegistrySnapshotPath(tree.Tree.ProjectDir()), ec))
+		<< "a guest writes no snapshot";
 	EXPECT_FALSE(tree.Exists("a.png.meta"));
 }
 
@@ -1900,10 +1997,13 @@ TEST(AssetRepairs, EngineOwnerModeIsAProjectInsideTheEngineCheckoutOrEngineWrita
 	const std::filesystem::path engine = tree.Tree.Root / "Engine";
 	EXPECT_TRUE(IsEngineOwnerMode(engine, engine / "Templates" / "Demo", false));
 	EXPECT_FALSE(IsEngineOwnerMode(engine, tree.Tree.Root / "Game", false));
-	EXPECT_FALSE(IsEngineOwnerMode(engine, tree.Tree.Root / "Engine2" / "Game", false)) << "a sibling whose name starts alike";
-	EXPECT_FALSE(IsEngineOwnerMode(engine, engine.parent_path(), false)) << "an engine inside the project (a submodule)";
+	EXPECT_FALSE(IsEngineOwnerMode(engine, tree.Tree.Root / "Engine2" / "Game", false))
+		<< "a sibling whose name starts alike";
+	EXPECT_FALSE(IsEngineOwnerMode(engine, engine.parent_path(), false))
+		<< "an engine inside the project (a submodule)";
 	EXPECT_TRUE(IsEngineOwnerMode(engine, tree.Tree.Root / "Game", true));
-	EXPECT_FALSE(IsEngineOwnerMode(engine, std::filesystem::path(), true)) << "no project: an --engine run, which owns /Engine itself";
+	EXPECT_FALSE(IsEngineOwnerMode(engine, std::filesystem::path(), true))
+		<< "no project: an --engine run, which owns /Engine itself";
 
 	// The host claims the engine's lock only for a registry whose lifecycle repairs: without one, bEngineMetasWritable does
 	// nothing and the lock would only keep --engine runs out while the editor is open.
@@ -1974,7 +2074,8 @@ TEST(AssetRepairs, AFileAddedUnderAScratchEnginesCoreContentGetsAMetaInEngineOwn
 	engine.WriteFont("x.png", 9u);
 	rig.Scan("/Engine");
 	rig.Settle();
-	EXPECT_FALSE(std::filesystem::exists(GetMetaPath(FString::FromPath(engine.Font("x.png"))).ToPath())) << "its delay first";
+	EXPECT_FALSE(std::filesystem::exists(GetMetaPath(FString::FromPath(engine.Font("x.png"))).ToPath()))
+		<< "its delay first";
 	rig.Settle(1600u);
 	const SGuid expected = MakeCreateMetaGuid(EngineAssetSalt, "/Engine/Fonts/x.png", hash::HashContent(MakePng(9u)));
 	EXPECT_EQ(ReadMetaGuidAt(engine.Font("x.png")), expected);
@@ -1988,11 +2089,15 @@ TEST(AssetRepairs, AFileAddedUnderAScratchEnginesCoreContentGetsAMetaInEngineOwn
 	rig.Registry->ShutDown();
 	rig.Registry.reset();
 	std::error_code ec;
-	EXPECT_TRUE(std::filesystem::exists(GetRegistrySnapshotPath(engine.ProjectDir), ec)) << "the project's own snapshot";
+	EXPECT_TRUE(std::filesystem::exists(GetRegistrySnapshotPath(engine.ProjectDir), ec))
+		<< "the project's own snapshot";
 	EXPECT_FALSE(std::filesystem::exists(GetEngineSnapshotPath(engine.Root), ec));
-	EXPECT_TRUE(!std::filesystem::exists(GetEngineSnapshotPath(engine.Root).parent_path(), ec)
-		|| std::filesystem::is_empty(GetEngineSnapshotPath(engine.Root).parent_path(), ec)) << "no journal of /Engine either";
+	EXPECT_TRUE(
+		!std::filesystem::exists(GetEngineSnapshotPath(engine.Root).parent_path(), ec)
+		|| std::filesystem::is_empty(GetEngineSnapshotPath(engine.Root).parent_path(), ec))
+		<< "no journal of /Engine either";
 }
+
 
 namespace
 {
@@ -2012,6 +2117,7 @@ void LeaveUnfinishedCreateAt (const CMountTable& Mounts, const std::filesystem::
 	EXPECT_TRUE(writer.GetUnfinished().has_value()) << FString::FromPath(Root).CStr();
 }
 }
+
 
 // Edit [15]: at start-up a host reports every root whose journal holds an unfinished operation, whatever its role. A writer
 // that took the lock alone (no Mounts: nothing rolled forward yet) says the lifecycle finishes it, unless its registry runs
@@ -2041,7 +2147,8 @@ TEST(AssetRepairs, EveryRootWithAnUnfinishedOperationIsReportedAtStartUpWhatever
 	EXPECT_TRUE(lines[0].Contains("finished when the lifecycle starts")) << lines[0].CStr();
 	EXPECT_TRUE(lines[1].Contains(engineJournal)) << lines[1].CStr();
 	EXPECT_TRUE(lines[1].Contains("finished when the lifecycle starts")) << lines[1].CStr();
-	EXPECT_TRUE(DescribeUnfinishedOperations(request, owner, true).empty()) << "a repairing lifecycle finishes both at its Start";
+	EXPECT_TRUE(DescribeUnfinishedOperations(request, owner, true).empty())
+		<< "a repairing lifecycle finishes both at its Start";
 
 	// A second writer of the same project is refused: its report names the owner, and it never asked for the engine.
 	const SAssetOwnership refused = ClaimAssetOwnership(request);
@@ -2115,7 +2222,9 @@ TEST(AssetRepairs, CrLfInAMetaIsVcs001AndAGitLfsPointerIsVcs004WithoutAMeta)
 	CRepairTree tree("Байти");
 	tree.WritePng("a.png");
 	tree.WriteMeta("a.png", "FormatVersion: 1\r\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\r\n");
-	tree.WriteProjectContent("Big.png", "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n");
+	tree.WriteProjectContent(
+		"Big.png",
+		"version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n");
 	CRig rig(tree);
 	rig.Open();
 	rig.Settle();
@@ -2139,6 +2248,7 @@ TEST(AssetRepairs, CrLfInAMetaIsVcs001AndAGitLfsPointerIsVcs004WithoutAMeta)
 
 // ---------------- The dedupe op's crash points ----------------
 
+
 namespace
 {
 // The ReGuid repairs a copied pack makes, as RunLifecycle proposes them (planned through a dry run).
@@ -2155,8 +2265,10 @@ void ExpectPackDeduped (const CRepairTree& Tree, FStringView Context)
 	const std::optional<SAssetMeta> rock = Tree.ReadMeta("Pack2/Rock.png");
 	ASSERT_TRUE(rock.has_value()) << FString(Context).CStr();
 	EXPECT_EQ(rock->Guid, MakeDedupeGuid(Salt, MakeGuid(GuidA), P("Pack2/Rock.png"))) << FString(Context).CStr();
-	EXPECT_EQ(RemapTarget(*rock), MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Pack2/Skin.png")).ToString()) << FString(Context).CStr();
-	EXPECT_EQ(Tree.MetaGuid("Pack2/Skin.png"), MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Pack2/Skin.png"))) << FString(Context).CStr();
+	EXPECT_EQ(RemapTarget(*rock), MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Pack2/Skin.png")).ToString())
+		<< FString(Context).CStr();
+	EXPECT_EQ(Tree.MetaGuid("Pack2/Skin.png"), MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Pack2/Skin.png")))
+		<< FString(Context).CStr();
 }
 
 // "<engine dir> <engine content> <engine config> <project dir> <stop after> then <meta path> <old> <new> per loser": runs
@@ -2168,7 +2280,8 @@ int RunDedupeKill (std::span<const FString> Arguments)
 	{
 		return 2;
 	}
-	const CMountTable mounts = test::meta::ResolveMounts(Arguments[0].ToPath(), Arguments[1].ToPath(), Arguments[2].ToPath(), Arguments[3].ToPath());
+	const CMountTable mounts = test::meta::ResolveMounts(
+		Arguments[0].ToPath(), Arguments[1].ToPath(), Arguments[2].ToPath(), Arguments[3].ToPath());
 	CRecordingVcsProvider vcs;
 	SAssetWriterDesc desc;
 	desc.Mounts = &mounts;
@@ -2220,6 +2333,7 @@ int RunDedupeKill (std::span<const FString> Arguments)
 const bool bDedupeKillRegistered = test::RegisterChildMode("repair-dedupe-kill", &RunDedupeKill);
 }
 
+
 TEST(AssetRepairs, EveryCrashPointOfTheDedupeOpRollsForwardToBothLosersAndOneRealKillDoesToo)
 {
 	CRepairTree tree("Збій дедуплікації");
@@ -2259,8 +2373,11 @@ TEST(AssetRepairs, EveryCrashPointOfTheDedupeOpRollsForwardToBothLosersAndOneRea
 	// One real kill, mid-op: after the first loser's write.
 	tree.WriteProjectContent("Pack2/Rock.png.meta", rockMeta);
 	tree.WriteProjectContent("Pack2/Skin.png.meta", skinMeta);
-	std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "repair-dedupe-kill", FString::FromPath(tree.Tree.EngineDir()),
-		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()), FString::FromPath(tree.Tree.ProjectDir()), "1" };
+	std::vector<FString> arguments = {
+		FString(test::ChildModeSwitch) + "repair-dedupe-kill", FString::FromPath(tree.Tree.EngineDir()),
+		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()),
+		FString::FromPath(tree.Tree.ProjectDir()), "1"
+	};
 	for (const SLifecycleAction& action : actions)
 	{
 		arguments.push_back(action.Path);
@@ -2270,7 +2387,8 @@ TEST(AssetRepairs, EveryCrashPointOfTheDedupeOpRollsForwardToBothLosersAndOneRea
 	test::CTestProcess child;
 	FString error;
 	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
-	ASSERT_TRUE(test::WaitUntil([&child] { return child.ReadOutput().Contains("stopped") || !child.IsRunning(); })) << child.ReadErrors().CStr();
+	ASSERT_TRUE(test::WaitUntil([&child] { return child.ReadOutput().Contains("stopped") || !child.IsRunning(); }))
+		<< child.ReadErrors().CStr();
 	ASSERT_TRUE(child.ReadOutput().Contains("stopped")) << child.ReadOutput().CStr() << child.ReadErrors().CStr();
 	child.Kill();
 	child.Wait();
@@ -2326,23 +2444,31 @@ TEST(AssetRepairs, AStartUpRollForwardKeepsAMetaPulledAfterTheCrash)
 	EXPECT_FALSE(rig.Repairs().GetWriter()->GetUnfinished().has_value()) << "the op is finished";
 }
 
+
 namespace
 {
 // Two copies that reference each other, so either loser of their dedupe holds a reference to the other.
 void WriteTwins (const CRepairTree& Tree)
 {
 	Tree.WritePng("Twins/Rock.png", 4u);
-	Tree.WriteMeta("Twins/Rock.png", MetaText(GuidA, FString::Format("SubAssets:\n  Remap:\n    \"material:Other\": {{ $asset: {} }}\n", GuidB)));
+	Tree.WriteMeta(
+		"Twins/Rock.png",
+		MetaText(GuidA, FString::Format("SubAssets:\n  Remap:\n    \"material:Other\": {{ $asset: {} }}\n", GuidB)));
 	Tree.WritePng("Twins/Skin.png", 5u);
-	Tree.WriteMeta("Twins/Skin.png", MetaText(GuidB, FString::Format("SubAssets:\n  Remap:\n    \"material:Other\": {{ $asset: {} }}\n", GuidA)));
+	Tree.WriteMeta(
+		"Twins/Skin.png",
+		MetaText(GuidB, FString::Format("SubAssets:\n  Remap:\n    \"material:Other\": {{ $asset: {} }}\n", GuidA)));
 }
 
 [[nodiscard]] FString OtherTarget (const CRepairTree& Tree, FStringView Relative)
 {
 	const std::optional<SAssetMeta> meta = Tree.ReadMeta(Relative);
-	return meta.has_value() ? FString(meta->SubAssets.GetRoot().Find("Remap").FindChild("material:Other").FindChild("$asset").GetText()) : FString();
+	return meta.has_value()
+		? FString(meta->SubAssets.GetRoot().Find("Remap").FindChild("material:Other").FindChild("$asset").GetText())
+		: FString();
 }
 }
+
 
 // A dedupe op over two losers is left in the journal after its first write (a sharing violation on the second, say). The
 // next run sees only the second loser as a duplicate and plans it alone, with a narrower map; the writer finishes the first

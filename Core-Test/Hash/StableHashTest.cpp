@@ -36,6 +36,7 @@ std::vector<uint8> MakeXxhSanityBuffer (size_t Length)
 	return buffer;
 }
 
+
 struct SXxh3Vector
 {
 	uint32 Length;
@@ -43,9 +44,9 @@ struct SXxh3Vector
 	uint64 Hash;
 };
 
+
 // XSUM_XXH3_testdata: every length class of XXH3's implementation, with and without a seed.
-constexpr SXxh3Vector Xxh3Vectors[] =
-{
+constexpr SXxh3Vector Xxh3Vectors[] = {
 	{    0u,       0u, 0x2D06800538D394C2ull },
 	{    0u, Prime64, 0xA8A6B918B2F0364Aull },
 	{    1u,       0u, 0xC44BDFF4074EECDBull },
@@ -92,6 +93,7 @@ std::vector<uint8> MakeBlake3Input (size_t Length)
 
 constexpr FStringLiteral Blake3TestContext = "BLAKE3 2019-12-27 16:29:52 test vectors context";
 
+
 struct SBlake3Vector
 {
 	uint32 Length;
@@ -99,36 +101,62 @@ struct SBlake3Vector
 	FStringLiteral DeriveKey;   // first 32 bytes of "derive_key"
 };
 
+
 // The lengths that cross BLAKE3's block (64) and chunk (1024) boundaries, and long inputs that take
 // the SIMD paths with many chunks in parallel.
-constexpr SBlake3Vector Blake3Vectors[] =
-{
-	{ 0u, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-		"2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d" },
-	{ 1u, "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213",
-		"b3e2e340a117a499c6cf2398a19ee0d29cca2bb7404c73063382693bf66cb06c" },
-	{ 63u, "e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b",
-		"b6451e30b953c206e34644c6803724e9d2725e0893039cfc49584f991f451af3" },
-	{ 64u, "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98",
-		"a5c4a7053fa86b64746d4bb688d06ad1f02a18fce9afd3e818fefaa7126bf73e" },
-	{ 65u, "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee",
-		"51fd05c3c1cfbc8ed67d139ad76f5cf8236cd2acd26627a30c104dfd9d3ff8a8" },
-	{ 1023u, "10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11",
-		"74a16c1c3d44368a86e1ca6df64be6a2f64cce8f09220787450722d85725dea5" },
-	{ 1024u, "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7",
-		"7356cd7720d5b66b6d0697eb3177d9f8d73a4a5c5e968896eb6a689684302706" },
-	{ 1025u, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
-		"effaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb" },
-	{ 2048u, "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a",
-		"7b2945cb4fef70885cc5d78a87bf6f6207dd901ff239201351ffac04e1088a23" },
-	{ 3073u, "7124b49501012f81cc7f11ca069ec9226cecb8a2c850cfe644e327d22d3e1cd3",
-		"72613c9ec9ff7e40f8f5c173784c532ad852e827dba2bf85b2ab4b76f7079081" },
-	{ 8193u, "bab6c09cb8ce8cf459261398d2e7aef35700bf488116ceb94a36d0f5f1b7bc3b",
-		"af1e0346e389b17c23200270a64aa4e1ead98c61695d917de7d5b00491c9b0f1" },
-	{ 31744u, "62b6960e1a44bcc1eb1a611a8d6235b6b4b78f32e7abc4fb4c6cdcce94895c47",
-		"39772aef80e0ebe60596361e45b061e8f417429d529171b6764468c22928e28e" },
-	{ 102400u, "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085",
-		"4652cff7a3f385a6103b5c260fc1593e13c778dbe608efb092fe7ee69df6e9c6" },
+constexpr SBlake3Vector Blake3Vectors[] = {
+	{
+		0u, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+		"2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d"
+	},
+	{
+		1u, "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213",
+		"b3e2e340a117a499c6cf2398a19ee0d29cca2bb7404c73063382693bf66cb06c"
+	},
+	{
+		63u, "e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b",
+		"b6451e30b953c206e34644c6803724e9d2725e0893039cfc49584f991f451af3"
+	},
+	{
+		64u, "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98",
+		"a5c4a7053fa86b64746d4bb688d06ad1f02a18fce9afd3e818fefaa7126bf73e"
+	},
+	{
+		65u, "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee",
+		"51fd05c3c1cfbc8ed67d139ad76f5cf8236cd2acd26627a30c104dfd9d3ff8a8"
+	},
+	{
+		1023u, "10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11",
+		"74a16c1c3d44368a86e1ca6df64be6a2f64cce8f09220787450722d85725dea5"
+	},
+	{
+		1024u, "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7",
+		"7356cd7720d5b66b6d0697eb3177d9f8d73a4a5c5e968896eb6a689684302706"
+	},
+	{
+		1025u, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
+		"effaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb"
+	},
+	{
+		2048u, "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a",
+		"7b2945cb4fef70885cc5d78a87bf6f6207dd901ff239201351ffac04e1088a23"
+	},
+	{
+		3073u, "7124b49501012f81cc7f11ca069ec9226cecb8a2c850cfe644e327d22d3e1cd3",
+		"72613c9ec9ff7e40f8f5c173784c532ad852e827dba2bf85b2ab4b76f7079081"
+	},
+	{
+		8193u, "bab6c09cb8ce8cf459261398d2e7aef35700bf488116ceb94a36d0f5f1b7bc3b",
+		"af1e0346e389b17c23200270a64aa4e1ead98c61695d917de7d5b00491c9b0f1"
+	},
+	{
+		31744u, "62b6960e1a44bcc1eb1a611a8d6235b6b4b78f32e7abc4fb4c6cdcce94895c47",
+		"39772aef80e0ebe60596361e45b061e8f417429d529171b6764468c22928e28e"
+	},
+	{
+		102400u, "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085",
+		"4652cff7a3f385a6103b5c260fc1593e13c778dbe608efb092fe7ee69df6e9c6"
+	},
 };
 
 // The full 131-byte outputs for 1025 bytes: the extendable output past the first 32 bytes.
@@ -200,7 +228,8 @@ TEST(StableHashTest, Blake3DeriveKeyMatchesTheOfficialVectors)
 		hash::DeriveKeyBytes(Blake3TestContext, input, full);
 		EXPECT_EQ(ToHex(full), kat.DeriveKey) << "length " << kat.Length;
 
-		EXPECT_EQ(hash::DeriveKey(Blake3TestContext, input).ToString(), First160(kat.DeriveKey)) << "length " << kat.Length;
+		EXPECT_EQ(hash::DeriveKey(Blake3TestContext, input).ToString(), First160(kat.DeriveKey))
+			<< "length " << kat.Length;
 	}
 }
 
@@ -300,11 +329,11 @@ TEST(StableHashTest, ContentHashTextRoundTrip)
 TEST(StableHashTest, ContentHashParseRejectsEverythingElse)
 {
 	EXPECT_FALSE(hash::SContentHash::Parse(""));
-	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87a"));       // 39
-	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87a70"));     // 41
-	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87ag"));      // not hex
-	EXPECT_FALSE(hash::SContentHash::Parse(" 2d3adedff11b61f14c886e35afa036736dcd87a"));      // space
-	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87я"));       // 40 bytes, not hex
+	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87a"));     // 39
+	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87a70"));   // 41
+	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87ag"));    // not hex
+	EXPECT_FALSE(hash::SContentHash::Parse(" 2d3adedff11b61f14c886e35afa036736dcd87a"));    // space
+	EXPECT_FALSE(hash::SContentHash::Parse("2d3adedff11b61f14c886e35afa036736dcd87я"));     // 40 bytes, not hex
 }
 
 TEST(StableHashTest, ContentHashComparesAsBytes)

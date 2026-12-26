@@ -85,6 +85,7 @@ namespace
 {
 // ---------------- The in-process world ----------------
 
+
 /**
  * G6's test world (CStreamableTestWorld: its heap, fake I/O, slot table, worker pool, chunk source, dispatcher and fake
  * catalog) with its manager made again over Core's asset types (SStreamableDesc::AssetTypes null: CAssetTypeRegistry::Get(),
@@ -107,10 +108,17 @@ struct SDataWorld
 
 	// Publishes Header as Id's only chunk (stored as is, or as one zstd frame) and describes Id to the catalog: Core's
 	// AssetType, the reflected Type and RowType, and Path, its debug name (the instigator chain's).
-	void AddCooked (SAssetId64 Id, EAssetTypeIndex AssetType, reflect::TypeId Type, reflect::TypeId RowType, FStringView Path,
-		std::span<const uint8> Header, EChunkCodec Codec = EChunkCodec::None)
+	void AddCooked (
+		SAssetId64 Id,
+		EAssetTypeIndex AssetType,
+		reflect::TypeId Type,
+		reflect::TypeId RowType,
+		FStringView Path,
+		std::span<const uint8> Header,
+		EChunkCodec Codec = EChunkCodec::None)
 	{
-		Base.AddAsset(Id, AssetType, { FString(reinterpret_cast<const char*>(Header.data()), Header.size()) }, Codec, Type);
+		Base.AddAsset(
+			Id, AssetType, { FString(reinterpret_cast<const char*>(Header.data()), Header.size()) }, Codec, Type);
 		Base.Catalog.Add(Id, AssetType, Type, Path, RowType);
 	}
 
@@ -138,6 +146,7 @@ struct SDataWorld
 	test::CStreamableTestWorld Base;
 };
 
+
 /**
  * The empty tables DataTableType keeps by row type, process-wide (DataTableType.cpp): released when a test that loads tables
  * starts, so no test before it changes what it counts, and when it ends, however it ends (an ASSERT's return included), so
@@ -152,6 +161,7 @@ struct STablePlaceholderScope
 	STablePlaceholderScope& operator= (const STablePlaceholderScope&) = delete;
 };
 
+
 // The canonical id of an asset whose documents name it by GUID Text (sub-id 0): what self-imports resolve to.
 SAssetId64 IdOfGuid (const char* Text)
 {
@@ -160,7 +170,8 @@ SAssetId64 IdOfGuid (const char* Text)
 
 std::vector<uint8> BuildTable (FStringView Text, const char* Guid, reflect::TypeId RowType)
 {
-	CFakeBuildContext context(Text, "/Project/Data/Table.frt", MakeGuid(Guid), reflect::core_types::Get().DataTable, RowType);
+	CFakeBuildContext context(
+		Text, "/Project/Data/Table.frt", MakeGuid(Guid), reflect::core_types::Get().DataTable, RowType);
 	std::optional<std::vector<uint8>> header = BuildHeader(GetDataTableBuilder(), context);
 	EXPECT_TRUE(header.has_value()) << context.Describe().CStr();
 	return header.value_or(std::vector<uint8> {});
@@ -262,10 +273,14 @@ TEST(DataTypesLoadTest, PodRowsLoadInPlaceInTheBlockTheHeaderChunkWasReadIntoAnd
 
 	{
 		SDataWorld world;
-		world.AddCooked(IdOfGuid(PodGuid), EAssetTypeIndex::DataTable, tableType, types.PodRow, "/Project/Data/Набої.frt", pod);
-		world.AddCooked(IdOfGuid(PodZstdGuid), EAssetTypeIndex::DataTable, tableType, types.PodRow, "/Project/Data/Набої.zstd.frt", podZstd,
-			EChunkCodec::Zstd);
-		world.AddCooked(IdOfGuid(LabelGuid), EAssetTypeIndex::DataTable, tableType, types.LabelRow, "/Project/Data/Мітки.frt", label);
+		world.AddCooked(
+			IdOfGuid(PodGuid), EAssetTypeIndex::DataTable, tableType, types.PodRow, "/Project/Data/Набої.frt", pod);
+		world.AddCooked(
+			IdOfGuid(PodZstdGuid), EAssetTypeIndex::DataTable, tableType, types.PodRow, "/Project/Data/Набої.zstd.frt",
+			podZstd, EChunkCodec::Zstd);
+		world.AddCooked(
+			IdOfGuid(LabelGuid), EAssetTypeIndex::DataTable, tableType, types.LabelRow, "/Project/Data/Мітки.frt",
+			label);
 
 		for (const char* guid : { PodGuid, PodZstdGuid })
 		{
@@ -287,9 +302,11 @@ TEST(DataTypesLoadTest, PodRowsLoadInPlaceInTheBlockTheHeaderChunkWasReadIntoAnd
 			const uint8* const chunk = rows - rowsAt;
 			const uint64 rowsSerial = CAssetHeap::GetLiveSerial(rows, 3u * sizeof(SPodRow));
 			EXPECT_NE(rowsSerial, 0u) << "the rows lie in a live CAssetHeap block";
-			EXPECT_EQ(CAssetHeap::GetLiveSerial(chunk, header.size()), rowsSerial) << "the block the Header chunk is in";
+			EXPECT_EQ(CAssetHeap::GetLiveSerial(chunk, header.size()), rowsSerial)
+				<< "the block the Header chunk is in";
 			EXPECT_EQ(std::memcmp(chunk, header.data(), header.size()), 0) << "its bytes are the Header chunk's";
-			EXPECT_EQ(table->GetResidentBytes(), header.size() + sizeof(CDataTable)) << "the chunk and the table object: no row block";
+			EXPECT_EQ(table->GetResidentBytes(), header.size() + sizeof(CDataTable))
+				<< "the chunk and the table object: no row block";
 		}
 
 		// A row type a worker constructs but that is no POD: its rows are built into a row block of their own.
@@ -298,7 +315,8 @@ TEST(DataTypesLoadTest, PodRowsLoadInPlaceInTheBlockTheHeaderChunkWasReadIntoAnd
 		ASSERT_TRUE(table.IsReady()) << FString(world.Base.Table.GetErrorText(table.GetSlot())).CStr();
 		ASSERT_EQ(table->GetCount(), 20u);
 		EXPECT_EQ(table->Find("L07")->Label, FStringView("Мітка 7"));
-		EXPECT_EQ(table->GetResidentBytes(), label.size() + sizeof(CDataTable) + 20u * sizeof(SLabelRow)) << "the chunk, the table and a row block";
+		EXPECT_EQ(table->GetResidentBytes(), label.size() + sizeof(CDataTable) + 20u * sizeof(SLabelRow))
+			<< "the chunk, the table and a row block";
 	}
 	EXPECT_EQ(GetTablePlaceholderCount(), 2u) << "PodRow's and LabelRow's empty tables served while they loaded";
 }
@@ -312,12 +330,17 @@ TEST(DataTypesLoadTest, AnEmptyTableLoadsAsATableOfItsRowType)
 	ASSERT_TRUE(types.Scope.IsRegistered());
 	const STablePlaceholderScope placeholders;
 	const reflect::TypeId tableType = reflect::core_types::Get().DataTable;
-	const std::vector<uint8> pod = BuildTable("$type: frt.DataTable\n$rowType: H6Test.PodRow\n", PodGuid, reflect::InvalidTypeId);
-	const std::vector<uint8> label = BuildTable("$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows: {}\n", LabelGuid, reflect::InvalidTypeId);
+	const std::vector<uint8> pod =
+		BuildTable("$type: frt.DataTable\n$rowType: H6Test.PodRow\n", PodGuid, reflect::InvalidTypeId);
+	const std::vector<uint8> label =
+		BuildTable("$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows: {}\n", LabelGuid, reflect::InvalidTypeId);
 	ASSERT_FALSE(pod.empty() || label.empty());
 	SDataWorld world;
-	world.AddCooked(IdOfGuid(PodGuid), EAssetTypeIndex::DataTable, tableType, types.PodRow, "/Project/Data/Порожня.frt", pod);
-	world.AddCooked(IdOfGuid(LabelGuid), EAssetTypeIndex::DataTable, tableType, types.LabelRow, "/Project/Data/Порожня 2.frt", label);
+	world.AddCooked(
+		IdOfGuid(PodGuid), EAssetTypeIndex::DataTable, tableType, types.PodRow, "/Project/Data/Порожня.frt", pod);
+	world.AddCooked(
+		IdOfGuid(LabelGuid), EAssetTypeIndex::DataTable, tableType, types.LabelRow, "/Project/Data/Порожня 2.frt",
+		label);
 
 	const CStreamableHandle podHandle = world.Load(IdOfGuid(PodGuid));
 	const TAssetPtr<TDataTable<SPodRow>> podTable = podHandle.Get<TDataTable<SPodRow>>();
@@ -353,11 +376,13 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 	constexpr uint32 RowCount = FRT_BUILD_DEBUG ? 400u : 2000u;   // Debug's rows cost more: 400 give it the same margin
 	constexpr double FinalizeBudgetMs = 0.02;
 	FString text = FString::Format(
-		"$type: frt.DataTable\n$rowType: H6Test.GearRow\nDefaults: {{ Target: {{ $asset: {0} }}, Parts: [7] }}\nRows:\n", TargetGuid);
+		"$type: frt.DataTable\n$rowType: H6Test.GearRow\nDefaults: {{ Target: {{ $asset: {0} }}, Parts: [7] }}\nRows:\n",
+		TargetGuid);
 	for (uint32 i = 0u; i < RowCount; ++i)
 	{
-		text.AppendFormat("  G{:04}: {{ Name: \"Деталь {}\", Count: {}, Parts: [{}, {}], Link: {{ $asset: {}, row: L{} }}, Notes: hidden }}\n", i, i,
-			i, i, i + 1u, TableGuid, i);
+		text.AppendFormat(
+			"  G{:04}: {{ Name: \"Деталь {}\", Count: {}, Parts: [{}, {}], Link: {{ $asset: {}, row: L{} }}, Notes: hidden }}\n",
+			i, i, i, i, i + 1u, TableGuid, i);
 	}
 	const std::vector<uint8> header = BuildTable(text.View(), TableGuid, types.GearRow);
 	ASSERT_FALSE(header.empty());
@@ -367,11 +392,13 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 
 	{
 		SDataWorld world;
-		world.AddCooked(id, EAssetTypeIndex::DataTable, tableType, types.GearRow, "/Project/Data/Спорядження.frt", header);
+		world.AddCooked(
+			id, EAssetTypeIndex::DataTable, tableType, types.GearRow, "/Project/Data/Спорядження.frt", header);
 		// Decision 22 through the manager: the rows' Target names an alias of another record, so their payload holds it.
 		world.Base.Catalog.Add(canonical, EAssetTypeIndex::DataAsset, types.Target, "/Project/Data/Ціль.frt");
 		world.Base.Catalog.AddAlias(TargetId(), canonical);
-		const void* const placeholder = GetDataTableType().GetPlaceholder(EPlaceholder::Loading, tableType, types.GearRow);
+		const void* const placeholder =
+			GetDataTableType().GetPlaceholder(EPlaceholder::Loading, tableType, types.GearRow);
 
 		CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&id, 1u));
 		const HAsset slot = handle.GetSlot();
@@ -404,7 +431,8 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 				break;
 			}
 		}
-		std::printf("[          ] %u frame(s) ended with the table Finalizing (Continue), about %u rows a frame; %u reading or decoding\n",
+		std::printf(
+			"[          ] %u frame(s) ended with the table Finalizing (Continue), about %u rows a frame; %u reading or decoding\n",
 			framesFinalizing, RowCount / (framesFinalizing + 1u), framesBuilding);
 		ASSERT_TRUE(table.IsReady()) << FString(world.Base.Table.GetErrorText(slot)).CStr();
 		EXPECT_EQ(published, 1u) << "published once, in the frame its last Continue ended";
@@ -417,7 +445,8 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 			ASSERT_EQ(row.Count, static_cast<int32>(i));
 			ASSERT_EQ(row.Parts.Count(), 2u);
 			EXPECT_EQ(row.Parts[1], static_cast<int32>(i + 1u));
-			EXPECT_EQ(row.Target.Id, canonical) << "Defaults: gives the reference, the catalog's alias makes it canonical";
+			EXPECT_EQ(row.Target.Id, canonical)
+				<< "Defaults: gives the reference, the catalog's alias makes it canonical";
 			EXPECT_EQ(row.Link.Table, id) << "its own table: the zero-GUID import, resolved to the slot's id";
 			EXPECT_EQ(row.Link.RowId, RowIdOf(FString::Format("L{}", i).View()));
 			EXPECT_TRUE(row.Notes.IsEmpty()) << "EditorOnly";
@@ -437,7 +466,8 @@ TEST(DataTypesLoadTest, AWorkerConstructibleDataAssetIsBuiltOnAWorkerAndTheOther
 	ASSERT_TRUE(reflect::CTypeRegistry::Get().Get(types.Probe)->bWorkerConstructible);
 	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(types.HeavyProbe)->bWorkerConstructible);
 	const std::vector<uint8> probe = BuildDataAsset("$type: H6Test.Probe\nValue: 5\n", ProbeGuid, types.Probe);
-	const std::vector<uint8> heavy = BuildDataAsset("$type: H6Test.HeavyProbe\nValues: [1, 2, 3]\n", HeavyProbeGuid, types.HeavyProbe);
+	const std::vector<uint8> heavy =
+		BuildDataAsset("$type: H6Test.HeavyProbe\nValues: [1, 2, 3]\n", HeavyProbeGuid, types.HeavyProbe);
 	ASSERT_FALSE(probe.empty() || heavy.empty());
 	const uint64 main = HashThisThread();
 
@@ -445,8 +475,12 @@ TEST(DataTypesLoadTest, AWorkerConstructibleDataAssetIsBuiltOnAWorkerAndTheOther
 	const std::set<uint64> workers = CollectWorkerThreads(world.Base.Pool);
 	ASSERT_EQ(workers.size(), world.Base.Pool.GetThreadCount());
 	ASSERT_FALSE(workers.contains(main));
-	world.AddCooked(IdOfGuid(ProbeGuid), EAssetTypeIndex::DataAsset, types.Probe, reflect::InvalidTypeId, "/Project/Data/Зонд.frt", probe);
-	world.AddCooked(IdOfGuid(HeavyProbeGuid), EAssetTypeIndex::DataAsset, types.HeavyProbe, reflect::InvalidTypeId, "/Project/Data/Важкий.frt", heavy);
+	world.AddCooked(
+		IdOfGuid(ProbeGuid), EAssetTypeIndex::DataAsset, types.Probe, reflect::InvalidTypeId, "/Project/Data/Зонд.frt",
+		probe);
+	world.AddCooked(
+		IdOfGuid(HeavyProbeGuid), EAssetTypeIndex::DataAsset, types.HeavyProbe, reflect::InvalidTypeId,
+		"/Project/Data/Важкий.frt", heavy);
 
 	GetProbeThread().store(0u);
 	{
@@ -454,7 +488,8 @@ TEST(DataTypesLoadTest, AWorkerConstructibleDataAssetIsBuiltOnAWorkerAndTheOther
 		const TAssetPtr<SProbe> payload = handle.Get<SProbe>();
 		ASSERT_TRUE(payload.IsReady()) << FString(world.Base.Table.GetErrorText(payload.GetSlot())).CStr();
 		EXPECT_EQ(payload->Value, 5);
-		EXPECT_TRUE(workers.contains(GetProbeThread().load())) << "constructed in Decode, on one of the manager's workers";
+		EXPECT_TRUE(workers.contains(GetProbeThread().load()))
+			<< "constructed in Decode, on one of the manager's workers";
 	}
 	GetProbeThread().store(0u);
 	{
@@ -474,8 +509,9 @@ TEST(DataTypesLoadTest, Load004IsLoggedOnceWithItsInstigatorChainAndTheFailedSlo
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
 	// The rifle's stream names import 0 (its Muzzle), but its table says it has none: a stream that does not read.
-	std::vector<uint8> rifle = BuildDataAsset(FString::Format("$type: H6Test.Weapon\nDisplayName: Гвинтівка\nMuzzle: {{ $asset: {0} }}\n",
-		TargetGuid).View(), RifleGuid, types.Weapon);
+	std::vector<uint8> rifle = BuildDataAsset(
+		FString::Format("$type: H6Test.Weapon\nDisplayName: Гвинтівка\nMuzzle: {{ $asset: {0} }}\n", TargetGuid).View(),
+		RifleGuid, types.Weapon);
 	ASSERT_EQ(ReadCookedLe(rifle, 12u, 4u), 1u);
 	rifle[12] = 0u;
 	const std::vector<uint8> arsenal = BuildDataAsset("$type: H6Test.Target\nValue: 3\n", ArsenalGuid, types.Target);
@@ -484,8 +520,10 @@ TEST(DataTypesLoadTest, Load004IsLoggedOnceWithItsInstigatorChainAndTheFailedSlo
 	const SAssetId64 bad = IdOfGuid(RifleGuid);
 
 	SDataWorld world;
-	world.AddCooked(owner, EAssetTypeIndex::DataAsset, types.Target, reflect::InvalidTypeId, "/Project/Data/Арсенал.frt", arsenal);
-	world.AddCooked(bad, EAssetTypeIndex::DataAsset, types.Weapon, reflect::InvalidTypeId, "/Project/Data/Гвинтівка.frt", rifle);
+	world.AddCooked(
+		owner, EAssetTypeIndex::DataAsset, types.Target, reflect::InvalidTypeId, "/Project/Data/Арсенал.frt", arsenal);
+	world.AddCooked(
+		bad, EAssetTypeIndex::DataAsset, types.Weapon, reflect::InvalidTypeId, "/Project/Data/Гвинтівка.frt", rifle);
 	world.Base.Catalog.AddHardDependency(owner, bad);
 	test::CLogCapture capture;
 
@@ -609,8 +647,12 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 	registryDesc.Pool = &pool;
 	auto* registry = new CAssetRegistry(std::move(registryDesc));   // never deleted: the process exits holding it
 	registry->Start();
-	if (!registry->WaitForInitialScan(60.0)
-		|| !test::WaitUntil([&] { pool.PumpCompletions(); registry->Pump(); return registry->IsIdle(); }, std::chrono::seconds(60)))
+	if (!registry->WaitForInitialScan(60.0) || !test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry->Pump();
+			return registry->IsIdle();
+		}, std::chrono::seconds(60)))
 	{
 		ExitChild(5, "the registry did not settle");
 	}
@@ -648,10 +690,7 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 	};
 	std::unique_ptr<CStreamableManager> manager = makeManager();
 	uint64 frame = 0u;
-	const auto pump = [&] ()
-	{
-		test::CStreamableTestAccess::Engine(*manager).Pump(SPumpParams { ++frame, 1000.0 });
-	};
+	const auto pump = [&] () { test::CStreamableTestAccess::Engine(*manager).Pump(SPumpParams { ++frame, 1000.0 }); };
 
 	std::vector<SAssetId64> ids;
 	std::vector<std::vector<uint8>> reversed;
@@ -676,12 +715,20 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 		for (uint32 i = 0u; i < static_cast<uint32>(ids.size()); ++i)
 		{
 			const HAsset slot = Handle.GetSlot(i);
-			const auto* payload = assets::detail::IsReady(slot) ? static_cast<const SRawPayload*>(assets::detail::GetPayload(slot)) : nullptr;
-			count += payload != nullptr && std::equal(payload->Bytes.begin(), payload->Bytes.end(), reversed[i].begin(), reversed[i].end()) ? 1u : 0u;
+			const auto* payload = assets::detail::IsReady(slot)
+				? static_cast<const SRawPayload*>(assets::detail::GetPayload(slot))
+				: nullptr;
+			count += payload != nullptr
+					&& std::equal(payload->Bytes.begin(), payload->Bytes.end(), reversed[i].begin(), reversed[i].end())
+				? 1u
+				: 0u;
 		}
 		return count;
 	};
-	const auto countHits = [] (const SBuildServiceCounters& Counters) { return Counters.StateHits + Counters.WorkerStateHits + Counters.DdcHits; };
+	const auto countHits = [] (const SBuildServiceCounters& Counters)
+	{
+		return Counters.StateHits + Counters.WorkerStateHits + Counters.DdcHits;
+	};
 
 	// 1. Cold.
 	CStreamableHandle first = manager->Request(ids, ELoadPriority::High);
@@ -699,9 +746,10 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 	{
 		versions.push_back(assets::detail::GetContentVersion(first.GetSlot(i)));
 	}
-	std::printf("cold: blobs=%u raw=%u complete=%d failures=%d builder=%u reversed=%u builds=%llu\n", static_cast<unsigned>(ids.size()),
-		rawRecords, bFirstComplete ? 1 : 0, first.HasFailures() ? 1 : 0, byBlobBuilder, countReversed(first),
-		static_cast<unsigned long long>(cold.Builds));
+	std::printf(
+		"cold: blobs=%u raw=%u complete=%d failures=%d builder=%u reversed=%u builds=%llu\n",
+		static_cast<unsigned>(ids.size()), rawRecords, bFirstComplete ? 1 : 0, first.HasFailures() ? 1 : 0,
+		byBlobBuilder, countReversed(first), static_cast<unsigned long long>(cold.Builds));
 	std::fflush(stdout);   // what it saw so far survives a crash in the reload
 
 	// 2. The same image again, the blobs held.
@@ -738,12 +786,16 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 	uint32 sameVersion = 0u;
 	for (uint32 i = 0u; i < static_cast<uint32>(ids.size()); ++i)
 	{
-		sameVersion += assets::detail::IsReady(first.GetSlot(i)) && assets::detail::GetContentVersion(first.GetSlot(i)) == versions[i] ? 1u : 0u;
+		sameVersion += assets::detail::IsReady(first.GetSlot(i))
+				&& assets::detail::GetContentVersion(first.GetSlot(i)) == versions[i]
+			? 1u
+			: 0u;
 	}
 	const SBuildServiceCounters afterReload = service->GetCounters();
-	std::printf("reload: same-stamp=%d frames=%u idle=%d unbound=%u reloaded=%u failed=%u same-version=%u reversed=%u builds=%llu\n",
-		bSameStamp ? 1 : 0, frames, registry->IsIdle() && manager->IsIdle() && service->IsIdle() ? 1 : 0, unbound, reloaded, failed, sameVersion,
-		countReversed(first),
+	std::printf(
+		"reload: same-stamp=%d frames=%u idle=%d unbound=%u reloaded=%u failed=%u same-version=%u reversed=%u builds=%llu\n",
+		bSameStamp ? 1 : 0, frames, registry->IsIdle() && manager->IsIdle() && service->IsIdle() ? 1 : 0, unbound,
+		reloaded, failed, sameVersion, countReversed(first),
 		static_cast<unsigned long long>(afterReload.Builds - cold.Builds));
 	std::fflush(stdout);
 
@@ -756,8 +808,10 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 	const bool bAgainComplete = again.WaitUntilComplete(30.0);
 	pump();
 	const SBuildServiceCounters fresh = service->GetCounters();
-	std::printf("fresh: complete=%d failures=%d reversed=%u builds=%llu hits=%llu\n", bAgainComplete ? 1 : 0, again.HasFailures() ? 1 : 0,
-		countReversed(again), static_cast<unsigned long long>(fresh.Builds - afterReload.Builds),
+	std::printf(
+		"fresh: complete=%d failures=%d reversed=%u builds=%llu hits=%llu\n", bAgainComplete ? 1 : 0,
+		again.HasFailures() ? 1 : 0, countReversed(again),
+		static_cast<unsigned long long>(fresh.Builds - afterReload.Builds),
 		static_cast<unsigned long long>(countHits(fresh) - countHits(afterReload)));
 	std::fflush(stdout);
 	game.Unload();   // a barrier like the reload's; it also removes the hot-reload copy of the DLL
@@ -768,9 +822,11 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 const bool bTestBlobReloadRegistered = test::RegisterChildMode("data-types-testblob-reload", &RunTestBlobReload);
 }
 
+
 TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfTheSameImageRebuildsNone)
 {
-	const std::filesystem::path module = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+	const std::filesystem::path module =
+		test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
 	std::error_code ec;
 	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec)) << FString::FromPath(module).CStr() << " is missing";
 	const test::rules::CRulesTree tree("Тестові блоби 块");
@@ -779,12 +835,15 @@ TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfThe
 	for (uint32 i = 0u; i < std::size(BlobFiles); ++i)
 	{
 		const std::vector<uint8> bytes = BlobBytes(i);
-		tree.WriteProjectContent(BlobFiles[i], FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())));
+		tree.WriteProjectContent(
+			BlobFiles[i], FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())));
 	}
 	const std::filesystem::path ddc = tree.Tree.Root / FStringView("Кеш DDC 缓存").ToPath();
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "data-types-testblob-reload", FString::FromPath(tree.Tree.EngineDir()),
-		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()), FString::FromPath(tree.Tree.ProjectDir()),
-		FString::FromPath(tree.Tree.ProjectContent()), FString::FromPath(ddc) };
+	const std::vector<FString> arguments = {
+		FString(test::ChildModeSwitch) + "data-types-testblob-reload", FString::FromPath(tree.Tree.EngineDir()),
+		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()),
+		FString::FromPath(tree.Tree.ProjectDir()), FString::FromPath(tree.Tree.ProjectContent()), FString::FromPath(ddc)
+	};
 	test::CTestProcess child;
 	FString error;
 	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
@@ -793,7 +852,8 @@ TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfThe
 	if (code == -1)
 	{
 		child.Kill();
-		FAIL() << "the child did not end within 60 s: a deadlock\n" << child.ReadOutput().CStr() << child.ReadErrors().CStr();
+		FAIL() << "the child did not end within 60 s: a deadlock\n"
+			<< child.ReadOutput().CStr() << child.ReadErrors().CStr();
 	}
 	// One fact line per phase; the child's standard output is a text stream (CRLF), so its lines are taken without CRs.
 	const FString output = child.ReadOutput().Replace("\r\n", "\n");
@@ -804,14 +864,17 @@ TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfThe
 	EXPECT_TRUE(output.Contains("reload: same-stamp=1 ")) << "the same image, the same CodeStamp: " << output.CStr();
 	EXPECT_TRUE(output.Contains(" idle=1 unbound=0 reloaded=0 failed=0 same-version=3 reversed=3 builds=0\n"))
 		<< "the barrier (frt.Raw is Core's type) leaves the held blobs Ready and unchanged and builds nothing, once the registry, the "
-		"build service and the manager are idle; the same CodeStamp makes nothing stale, so nothing reloads: " << output.CStr();
+			"build service and the manager are idle; the same CodeStamp makes nothing stale, so nothing reloads: "
+		<< output.CStr();
 	EXPECT_TRUE(output.Contains("fresh: complete=1 failures=0 reversed=3 builds=0 hits=3\n"))
-		<< "decision 55: ensured anew after the reload of the same image, every step keys as before it, so nothing builds: " << output.CStr();
+		<< "decision 55: ensured anew after the reload of the same image, every step keys as before it, so nothing builds: "
+		<< output.CStr();
 }
 #else
 TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfTheSameImageRebuildsNone)
 {
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
-		"Development only, so the tests that load them run there";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+			"Development only, so the tests that load them run there";
 }
 #endif

@@ -23,6 +23,7 @@ namespace
 // GetYamlParseCount's counter. Relaxed: it orders nothing, and a test reads it after the work it counts has joined.
 std::atomic<uint64> YamlParseCount = 0u;
 
+
 // yaml-cpp reads an std::istream; this one reads the caller's bytes in place instead of copying them into an
 // std::istringstream. putback (yaml-cpp's encoding probe) works because the whole text is the get area.
 class CMemoryStreamBuffer final : public std::streambuf
@@ -35,10 +36,12 @@ public:
 	}
 };
 
+
 // Thrown inside the event handler after it failed the builder. Inside an override's Guard it starts the draining
 // (yaml-cpp reads on, the handler ignores the events); outside Guard it stops yaml-cpp, caught in ParseYaml.
 struct SAbortParse
 {};
+
 
 [[nodiscard]] uint32 ToLine (const YAML::Mark& Mark) noexcept
 {
@@ -108,6 +111,7 @@ struct SAbortParse
 	return {};
 }
 
+
 /**
  * yaml-cpp's events -> CDataTreeBuilder. The builder tracks where keys are due (IsExpectingKey), so a scalar event
  * becomes a Key or a value without a second state machine here. Every rule of FRT's subset that yaml-cpp does not
@@ -126,69 +130,87 @@ public:
 		, Builder(InBuilder)
 	{}
 
-	void OnDocumentStart (const YAML::Mark& Mark) override
+	virtual void OnDocumentStart (const YAML::Mark& Mark) override
 	{
 		if (bDocumentSeen)
 		{
 			// Stops yaml-cpp (outside Guard): YAML::Load reads the first document only, so the rest is not checked.
 			if (!bDraining)
 			{
-				Builder.Fail("a second YAML document in one file ('---' starts a new document)", ToLine(Mark), ToColumn(Mark));
+				Builder.Fail(
+					"a second YAML document in one file ('---' starts a new document)", ToLine(Mark), ToColumn(Mark));
 			}
 			throw SAbortParse();
 		}
 		bDocumentSeen = true;
 	}
 
-	void OnDocumentEnd () override
-	{}
+	virtual void OnDocumentEnd () override {}
 
-	void OnNull (const YAML::Mark& Mark, YAML::anchor_t Anchor) override
+	virtual void OnNull (const YAML::Mark& Mark, YAML::anchor_t Anchor) override
 	{
 		Guard([&] { AddNull(Mark, Anchor); });
 	}
 
-	void OnAlias (const YAML::Mark& Mark, YAML::anchor_t /*Anchor*/) override
+	virtual void OnAlias (const YAML::Mark& Mark, YAML::anchor_t /*Anchor*/) override
 	{
 		Guard([&] { Abort("aliases (*name) are not supported", Mark); });
 	}
 
-	void OnScalar (const YAML::Mark& Mark, const std::string& Tag, YAML::anchor_t Anchor, const std::string& Value) override
+	virtual void OnScalar (
+		const YAML::Mark& Mark,
+		const std::string& Tag,
+		YAML::anchor_t Anchor,
+		const std::string& Value) override
 	{
 		Guard([&] { AddScalar(Mark, FStringView(Tag), Anchor, FStringView(Value)); });
 	}
 
-	void OnSequenceStart (const YAML::Mark& Mark, const std::string& Tag, YAML::anchor_t Anchor, YAML::EmitterStyle::value Style) override
+	virtual void OnSequenceStart (
+		const YAML::Mark& Mark,
+		const std::string& Tag,
+		YAML::anchor_t Anchor,
+		YAML::EmitterStyle::value Style) override
 	{
 		EnterCollection();
-		Guard([&] {
+		Guard([&]
+		{
 			CheckCollection(Mark, FStringView(Tag), Anchor, "a sequence");
-			Check(Builder.BeginSequence(ToLine(Mark), ToColumn(Mark), Style == YAML::EmitterStyle::Flow ? ECollectionStyle::Flow : ECollectionStyle::Block));
+			Check(Builder.BeginSequence(
+				ToLine(Mark), ToColumn(Mark),
+				Style == YAML::EmitterStyle::Flow ? ECollectionStyle::Flow : ECollectionStyle::Block));
 		});
 	}
 
-	void OnSequenceEnd () override
+	virtual void OnSequenceEnd () override
 	{
 		--Depth;
 		Guard([&] { Check(Builder.End()); });
 	}
 
-	void OnMapStart (const YAML::Mark& Mark, const std::string& Tag, YAML::anchor_t Anchor, YAML::EmitterStyle::value Style) override
+	virtual void OnMapStart (
+		const YAML::Mark& Mark,
+		const std::string& Tag,
+		YAML::anchor_t Anchor,
+		YAML::EmitterStyle::value Style) override
 	{
 		EnterCollection();
-		Guard([&] {
+		Guard([&]
+		{
 			CheckCollection(Mark, FStringView(Tag), Anchor, "a map");
-			Check(Builder.BeginMap(ToLine(Mark), ToColumn(Mark), Style == YAML::EmitterStyle::Flow ? ECollectionStyle::Flow : ECollectionStyle::Block));
+			Check(Builder.BeginMap(
+				ToLine(Mark), ToColumn(Mark),
+				Style == YAML::EmitterStyle::Flow ? ECollectionStyle::Flow : ECollectionStyle::Block));
 		});
 	}
 
-	void OnMapEnd () override
+	virtual void OnMapEnd () override
 	{
 		--Depth;
 		Guard([&] { Check(Builder.End()); });
 	}
 
-	void OnAnchor (const YAML::Mark& Mark, const std::string& /*Name*/) override
+	virtual void OnAnchor (const YAML::Mark& Mark, const std::string& /*Name*/) override
 	{
 		Guard([&] { Abort("anchors (&name) are not supported", Mark); });
 	}
@@ -332,13 +354,12 @@ private:
 		{
 			switch (GetByteAt(Source, Mark.pos))
 			{
-			case '\'': return EScalarStyle::SingleQuoted;
-			case '"':  return EScalarStyle::DoubleQuoted;
-			case '|':  return EScalarStyle::Literal;
-			case '>':  return EScalarStyle::Folded;
-			case '!':  break;   // "! text": an explicit non-specific tag
-			default:
-				Abort("cannot tell how this scalar is quoted", Mark);
+				case '\'': return EScalarStyle::SingleQuoted;
+				case '"': return EScalarStyle::DoubleQuoted;
+				case '|': return EScalarStyle::Literal;
+				case '>': return EScalarStyle::Folded;
+				case '!': break;   // "! text": an explicit non-specific tag
+				default: Abort("cannot tell how this scalar is quoted", Mark);
 			}
 		}
 		Abort("tags (!name, !!type) are not supported", Mark);
@@ -438,7 +459,8 @@ bool ParseYamlUncounted (FStringView Text, CDataTree& Out, SDiagnostic* OutError
 		catch (const YAML::Exception& exception)
 		{
 			bSyntaxError = true;
-			syntaxMessage = WithQuoteHint(FString::FromUtf8Lossy(FStringView(exception.msg)).View(), source, exception.mark);
+			syntaxMessage =
+				WithQuoteHint(FString::FromUtf8Lossy(FStringView(exception.msg)).View(), source, exception.mark);
 			syntaxLine = ToLine(exception.mark);
 			syntaxColumn = ToColumn(exception.mark);
 		}

@@ -10,6 +10,7 @@
 
 using namespace frt;
 
+
 namespace
 {
 EntityId E (uint32 InIndex)
@@ -27,7 +28,7 @@ void CheckListIntegrity (const CHierarchy& InH, EntityId InParent)
 	uint32 forward = 0u;
 	EntityId last = InvalidEntity;
 
-	InH.ForEachChild(InParent, [&](EntityId InChild)
+	InH.ForEachChild(InParent, [&] (EntityId InChild)
 	{
 		++forward;
 		EXPECT_EQ(InH.GetParent(InChild), InParent) << "child does not point back at parent";
@@ -90,15 +91,15 @@ TEST(Hierarchy, RemovalFromHeadMiddleAndTail)
 	CheckListIntegrity(h, E(0));
 
 	// Children are inserted at the head, so the list reads 5,4,3,2,1.
-	h.DetachFromParent(E(5)); // head
+	h.DetachFromParent(E(5));   // head
 	EXPECT_EQ(h.GetChildCount(E(0)), 4u);
 	CheckListIntegrity(h, E(0));
 
-	h.DetachFromParent(E(3)); // middle
+	h.DetachFromParent(E(3));   // middle
 	EXPECT_EQ(h.GetChildCount(E(0)), 3u);
 	CheckListIntegrity(h, E(0));
 
-	h.DetachFromParent(E(1)); // tail
+	h.DetachFromParent(E(1));   // tail
 	EXPECT_EQ(h.GetChildCount(E(0)), 2u);
 	CheckListIntegrity(h, E(0));
 
@@ -154,10 +155,10 @@ TEST(Hierarchy, ReparentShiftsWholeSubtree)
 
 	ASSERT_TRUE(h.SetParent(E(10), E(100)));
 
-	EXPECT_EQ(h.GetDepth(E(10)), 1u)  << "moved node";
-	EXPECT_EQ(h.GetDepth(E(11)), 2u)  << "its child followed";
+	EXPECT_EQ(h.GetDepth(E(10)), 1u) << "moved node";
+	EXPECT_EQ(h.GetDepth(E(11)), 2u) << "its child followed";
 	EXPECT_EQ(h.GetDepth(E(20)), 11u) << "whole subtree followed";
-	EXPECT_EQ(h.GetDepth(E(9)),  9u)  << "nodes above are untouched";
+	EXPECT_EQ(h.GetDepth(E(9)), 9u) << "nodes above are untouched";
 
 	h.DetachFromParent(E(10));
 	EXPECT_EQ(h.GetDepth(E(10)), 0u);
@@ -312,8 +313,7 @@ TEST(Hierarchy, DepthOrderedIndexPartitionsByLevel)
 
 		for (uint32 i = start; i < end; ++i)
 		{
-			EXPECT_EQ(h.GetDepth(h.GetDepthOrdered()[i]), depth)
-				<< "entity is outside the range for its own depth";
+			EXPECT_EQ(h.GetDepth(h.GetDepthOrdered()[i]), depth) << "entity is outside the range for its own depth";
 		}
 	}
 
@@ -350,15 +350,15 @@ TEST(Hierarchy, DescendantWalkIsScoped)
 	h.SetParent(E(4), E(3));
 
 	uint32 fromRoot = 0u;
-	h.ForEachDescendant(E(0), [&](EntityId) { ++fromRoot; });
+	h.ForEachDescendant(E(0), [&] (EntityId) { ++fromRoot; });
 	EXPECT_EQ(fromRoot, 4u);
 
 	uint32 fromMid = 0u;
-	h.ForEachDescendant(E(1), [&](EntityId) { ++fromMid; });
+	h.ForEachDescendant(E(1), [&] (EntityId) { ++fromMid; });
 	EXPECT_EQ(fromMid, 2u);
 
 	uint32 fromLeaf = 0u;
-	h.ForEachDescendant(E(4), [&](EntityId) { ++fromLeaf; });
+	h.ForEachDescendant(E(4), [&] (EntityId) { ++fromLeaf; });
 	EXPECT_EQ(fromLeaf, 0u);
 }
 
@@ -371,7 +371,11 @@ TEST(Hierarchy, RandomizedReparentingStaysConsistent)
 	constexpr uint32 entityCount = 200u;
 
 	uint32 seed = 12345u;
-	auto next = [&seed]() { seed = seed * 1664525u + 1013904223u; return seed; };
+	auto next = [&seed] ()
+	{
+		seed = seed * 1664525u + 1013904223u;
+		return seed;
+	};
 
 	for (uint32 iteration = 0u; iteration < 4000u; ++iteration)
 	{
@@ -384,7 +388,7 @@ TEST(Hierarchy, RandomizedReparentingStaysConsistent)
 		}
 		else
 		{
-			h.SetParent(E(child), E(parent)); // may legitimately be rejected as a cycle
+			h.SetParent(E(child), E(parent));   // may legitimately be rejected as a cycle
 		}
 	}
 

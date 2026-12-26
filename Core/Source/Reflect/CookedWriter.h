@@ -44,6 +44,7 @@ class CTypeRegistry;
 struct STypeInfo;
 }
 
+
 namespace frt::reflect::cooked
 {
 inline constexpr uint32 NullImportIndex = ~0u;
@@ -53,7 +54,10 @@ inline constexpr uint32 NullImportIndex = ~0u;
 // The flags a reference inherits from a field above it (FieldFlags: the field's, or with SReferenceInfo the field's and
 // its enclosing fields' EditorOnly and NoCook): EditorOnly under an EditorOnly or NoCook field (the cook does not follow
 // it), Bundle under a field with meta::Bundle (bBundle).
-[[nodiscard]] inline assets::EDepFlags GetFieldDepFlags (assets::EDepFlags Inherited, EFieldFlags FieldFlags, bool bBundle) noexcept
+[[nodiscard]] inline assets::EDepFlags GetFieldDepFlags (
+	assets::EDepFlags Inherited,
+	EFieldFlags FieldFlags,
+	bool bBundle) noexcept
 {
 	assets::EDepFlags flags = Inherited;
 	if (HasAnyFlags(FieldFlags, EFieldFlags::EditorOnly | EFieldFlags::NoCook))
@@ -204,11 +208,16 @@ inline void WriteRowId (std::vector<uint8>& Out, uint64 RowId)
 struct SReferenceSink
 {
 	void* User = nullptr;
-	uint32 (*ImportIndex) (void* User, assets::SAssetId64 Target, assets::EDepFlags Flags) = nullptr;
+	uint32 (*ImportIndex)(void* User, assets::SAssetId64 Target, assets::EDepFlags Flags) = nullptr;
 };
 
+
 // Dev keeps EditorOnly fields; Cook strips them (the cook SchemaHash, §6.3.1).
-enum class EVariant : uint8 { Dev, Cook };
+enum class EVariant : uint8
+{
+	Dev,
+	Cook
+};
 
 /**
  * Appends the cooked bytes of the value of registered type Type at Value. Reads only the registry's STypeInfo and the
@@ -217,8 +226,14 @@ enum class EVariant : uint8 { Dev, Cook };
  * KeyField: the meta::Keyed key of the field Value is held in, when Type is that field's array (a field's own KeyField
  * reaches its value this way; a top-level value has none): its elements go out in GetElementsInCookedOrder's order.
  */
-FRT_CORE_API bool WriteValue (const CTypeRegistry& Registry, TypeId Type, const void* Value, EVariant Variant,
-	const SReferenceSink& Sink, std::vector<uint8>& Out, FStringView KeyField = {});
+FRT_CORE_API bool WriteValue (
+	const CTypeRegistry& Registry,
+	TypeId Type,
+	const void* Value,
+	EVariant Variant,
+	const SReferenceSink& Sink,
+	std::vector<uint8>& Out,
+	FStringView KeyField = {});
 
 /**
  * The elements of the array Array at Value in the order WriteValue writes them, into Out (replaced): a plain array's in
@@ -227,6 +242,10 @@ FRT_CORE_API bool WriteValue (const CTypeRegistry& Registry, TypeId Type, const 
  * array as cooked (the tree-to-cooked walker's reference visit) goes through it. False when Array has no container ops
  * or the element has no string field named KeyField (registration refuses that).
  */
-FRT_CORE_API bool GetElementsInCookedOrder (const CTypeRegistry& Registry, const STypeInfo& Array, const void* Value,
-	FStringView KeyField, std::vector<const void*>& Out);
+FRT_CORE_API bool GetElementsInCookedOrder (
+	const CTypeRegistry& Registry,
+	const STypeInfo& Array,
+	const void* Value,
+	FStringView KeyField,
+	std::vector<const void*>& Out);
 }

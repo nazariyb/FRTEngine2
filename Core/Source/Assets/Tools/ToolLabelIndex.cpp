@@ -14,7 +14,8 @@ namespace frt::assets
 namespace
 {
 // The record's Version: the index has no builder code to version (its versions are in the key), so it is fixed.
-constexpr SGuid ToolLabelsRecordVersion = SGuid { { 0x3d, 0x8a, 0x51, 0xc6, 0x0e, 0x72, 0x4b, 0x9f, 0xa2, 0x14, 0x6c, 0xe0, 0x95, 0x37, 0xbb, 0x48 } };
+constexpr SGuid ToolLabelsRecordVersion =
+	SGuid { { 0x3d, 0x8a, 0x51, 0xc6, 0x0e, 0x72, 0x4b, 0x9f, 0xa2, 0x14, 0x6c, 0xe0, 0x95, 0x37, 0xbb, 0x48 } };
 // The value layout's own version, in every key: a new layout misses every old record.
 constexpr uint64 ToolLabelsFormat = 1u;
 constexpr uint8 TrailerMagic[4] = { 'F', 'R', 'T', 'L' };
@@ -40,8 +41,15 @@ void AppendLe (std::vector<uint8>& Out, uint64 Value, uint32 Bytes)
 }
 
 
-hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilderKeyVersion& TranslateVersion, const hash::SContentHash& ScriptHash,
-	uint64 AnalyzeHash, FStringView FileMountPath, const platform::SFileIdentity& Identity, uint64 Size, int64 LastWriteTime)
+hash::SContentHash MakeToolLabelKey (
+	const SGuid& AnalyzeVersion,
+	const SBuilderKeyVersion& TranslateVersion,
+	const hash::SContentHash& ScriptHash,
+	uint64 AnalyzeHash,
+	FStringView FileMountPath,
+	const platform::SFileIdentity& Identity,
+	uint64 Size,
+	int64 LastWriteTime)
 {
 	CKeyWriter key;
 	key.WriteStr("Builder", ToolLabelsBuilderName);
@@ -88,7 +96,8 @@ bool DecodeToolLabelRecord (std::span<const uint8> Bytes, SToolLabelRecord& Out)
 {
 	Out = SToolLabelRecord {};
 	constexpr size_t trailer = 4u + 4u + sizeof(TrailerMagic);
-	if (Bytes.size() < trailer || std::memcmp(Bytes.data() + Bytes.size() - sizeof(TrailerMagic), TrailerMagic, sizeof(TrailerMagic)) != 0)
+	if (Bytes.size() < trailer
+		|| std::memcmp(Bytes.data() + Bytes.size() - sizeof(TrailerMagic), TrailerMagic, sizeof(TrailerMagic)) != 0)
 	{
 		return false;
 	}
@@ -116,7 +125,8 @@ bool DecodeToolLabelRecord (std::span<const uint8> Bytes, SToolLabelRecord& Out)
 			return false;
 		}
 		SBuildFileStamp& stamp = record.Inputs.emplace_back();
-		stamp.Name = FString(FStringView(reinterpret_cast<const char*>(Bytes.data() + at), static_cast<uint32>(nameBytes)));
+		stamp.Name =
+			FString(FStringView(reinterpret_cast<const char*>(Bytes.data() + at), static_cast<uint32>(nameBytes)));
 		at += nameBytes;
 		stamp.Size = ReadLe(Bytes, at, 8u);
 		at += 8u;
@@ -150,7 +160,11 @@ bool ReadToolLabels (const CDerivedDataCache& Ddc, const hash::SContentHash& Key
 	return DecodeToolLabelRecord(value->Bytes, Out);
 }
 
-bool WriteToolLabels (CDerivedDataCache& Ddc, const hash::SContentHash& Key, const SToolLabelRecord& Record, FString* OutError)
+bool WriteToolLabels (
+	CDerivedDataCache& Ddc,
+	const hash::SContentHash& Key,
+	const SToolLabelRecord& Record,
+	FString* OutError)
 {
 	if (!Ddc.IsOpen())
 	{

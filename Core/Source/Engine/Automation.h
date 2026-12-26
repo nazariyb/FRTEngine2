@@ -16,10 +16,12 @@ class CEngine;
 class CWorldScene;
 }
 
+
 namespace frt::graphics
 {
 class CRenderView;
 }
+
 
 namespace frt::config
 {
@@ -107,13 +109,18 @@ public:
 	// SmokeTestEdits on, a project (ProjectDir; empty: none) and a [Render] ShaderRoot directory (a dev build's, which
 	// alone reads it) both outside EngineDir as the disk resolves them (platform::IsAtOrBelowResolved). The one run
 	// ApplyScriptedRunRules leaves writable, and the one whose files the smoke test edits.
-	[[nodiscard]] static bool IsScratchEditRun (const config::CConfig& Config, const std::filesystem::path& ProjectDir,
+	[[nodiscard]] static bool IsScratchEditRun (
+		const config::CConfig& Config,
+		const std::filesystem::path& ProjectDir,
 		const std::filesystem::path& EngineDir);
 	// Forces what every scripted run runs with, as overrides (never saved): [Assets] Watch=0, [Assets] EngineWritable=0
 	// and, unless IsScratchEditRun, [Assets] ReadOnly=1. Before anything reads them (CEngine::StartUp, right after the
 	// command line), for the opened project and this engine (the paths overload; the other passes them explicitly).
 	static void ApplyScriptedRunRules (config::CConfig& Config);
-	static void ApplyScriptedRunRules (config::CConfig& Config, const std::filesystem::path& ProjectDir, const std::filesystem::path& EngineDir);
+	static void ApplyScriptedRunRules (
+		config::CConfig& Config,
+		const std::filesystem::path& ProjectDir,
+		const std::filesystem::path& EngineDir);
 	// The run streams deterministically: an [Automation] key that makes it scripted, and DeterministicStreaming (default
 	// true). CEngine::StartUp switches the asset stage's manager to deterministic mode with it, before anything loads.
 	[[nodiscard]] static bool IsDeterministicStreaming (const config::CConfig& Config);
@@ -124,8 +131,12 @@ public:
 
 	// True when any [Automation] key is set: the run is scripted.
 	bool IsActive () const { return bActive; }
+
 	// [Automation] ReloadGameModuleAtFrame names Frame (M6 decision 27): the host reloads the game module now.
-	[[nodiscard]] bool IsReloadFrame (uint64 Frame) const { return ReloadGameModuleAtFrame >= 0 && static_cast<uint64>(ReloadGameModuleAtFrame) == Frame; }
+	[[nodiscard]] bool IsReloadFrame (uint64 Frame) const
+	{
+		return ReloadGameModuleAtFrame >= 0 && static_cast<uint64>(ReloadGameModuleAtFrame) == Frame;
+	}
 
 	// View may be null (headless): captures and GPU profiling are then skipped.
 	void Update (CEngine& Engine, CWorldScene& World, graphics::CRenderView* View, float RealDeltaSeconds);
@@ -139,16 +150,16 @@ private:
 	bool bCaptureRequested = false;
 	std::filesystem::path CapturePath;
 	int64 ProfileFrames = 0;
-	Vector3f CameraMove = Vector3f::ZeroVector;     // camera-local metres per frame
-	Vector3f CameraTurn = Vector3f::ZeroVector;     // pitch, yaw, roll radians per frame
+	Vector3f CameraMove = Vector3f::ZeroVector;   // camera-local metres per frame
+	Vector3f CameraTurn = Vector3f::ZeroVector;   // pitch, yaw, roll radians per frame
 	int64 MotionStartFrame = 0;
-	int64 MotionEndFrame = -1;                       // -1: until exit
+	int64 MotionEndFrame = -1;   // -1: until exit
 	bool bMotion = false;
 	int64 TimeOfDayFrame = -1;
 	float TimeOfDayValue = 0.5f;
 	int64 ReloadGameModuleAtFrame = -1;
-	bool bDeterministic = false;           // DeterministicStreaming in a scripted run (Configure)
-	uint32 SeenReportTimeouts = 0u;        // the GpuTextures pool's ReportTimeouts at the last Update (decision 9)
+	bool bDeterministic = false;      // DeterministicStreaming in a scripted run (Configure)
+	uint32 SeenReportTimeouts = 0u;   // the GpuTextures pool's ReportTimeouts at the last Update (decision 9)
 	std::vector<std::pair<FString, std::pair<double, uint32>>> Profile;
 	double CpuFrameMs = 0.0;
 	uint32 CpuFrames = 0u;

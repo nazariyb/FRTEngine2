@@ -76,7 +76,8 @@ TEST(AssetQueryParseTest, FoldersLabelsAndNegation)
 TEST(AssetQueryParseTest, TypedComparisonsAndSetMembership)
 {
 	EXPECT_EQ(Lower("Damage>=20 Rarity=Epic Name:Rif"), "where:Damage Ge 20 where:Rarity Eq Epic where:Name Match Rif");
-	EXPECT_EQ(Lower("Width>4096 Width<8192 Height<=10 Height!=3"),
+	EXPECT_EQ(
+		Lower("Width>4096 Width<8192 Height<=10 Height!=3"),
 		"where:Width Gt 4096 where:Width Lt 8192 where:Height Le 10 where:Height Ne 3");
 	EXPECT_EQ(Lower("Rarity in (Rare,Epic)"), "where:Rarity In (Rare,Epic)");
 	EXPECT_EQ(Lower("Rarity IN ( Rare , 'Very Epic' ,x)"), "where:Rarity In (Rare,'Very Epic',x)");
@@ -108,8 +109,9 @@ TEST(AssetQueryParseTest, RowsTablesAndGraphTerms)
 
 TEST(AssetQueryParseTest, SystemPredicatesParseAndThreeWaitForTheirMilestone)
 {
-	EXPECT_EQ(Lower("is:broken-ref is:unused is:redirected is:unsaved is:primary is:problem is:legacy-ref is:stale-tags "
-		"is:pending-meta is:excluded"),
+	EXPECT_EQ(
+		Lower("is:broken-ref is:unused is:redirected is:unsaved is:primary is:problem is:legacy-ref is:stale-tags "
+			"is:pending-meta is:excluded"),
 		"is:broken-ref is:unused is:redirected is:unsaved is:primary is:problem is:legacy-ref is:stale-tags "
 		"is:pending-meta is:excluded");
 	EXPECT_EQ(Lower("is:Broken-Ref"), "is:broken-ref");
@@ -138,9 +140,11 @@ TEST(AssetQueryParseTest, OrderAndLimitApplyToTheWholeQuery)
 
 TEST(AssetQueryParseTest, SpecExamplesLowerAsDescribed)
 {
-	EXPECT_EQ(Lower("rows type:EnemyRow Level>10 Biome=Desert order:XP desc"),
+	EXPECT_EQ(
+		Lower("rows type:EnemyRow Level>10 Biome=Desert order:XP desc"),
 		"type:EnemyRow records:Rows where:Level Gt 10 where:Biome Eq Desert order:XP desc");
-	EXPECT_EQ(Lower("type:WeaponData ref:~/Project/UI/Icons/rifle.png"), "type:WeaponData ref:~/Project/UI/Icons/rifle.png");
+	EXPECT_EQ(
+		Lower("type:WeaponData ref:~/Project/UI/Icons/rifle.png"), "type:WeaponData ref:~/Project/UI/Icons/rifle.png");
 	EXPECT_EQ(Lower("type:Texture Width>=4096 -label:Hero"), "type:Texture -label:Hero where:Width Ge 4096");
 }
 
@@ -151,7 +155,8 @@ TEST(AssetQueryParseTest, OrAndParenthesesBecomeAnyOfGroups)
 {
 	EXPECT_EQ(Lower("type:Texture or type:Model"), "any(type:Texture | type:Model)");
 	EXPECT_EQ(Lower("label:A OR label:B or rifle"), "any(label:A | label:B | text:\"rifle\")");
-	EXPECT_EQ(Lower("dir:/Project/Data (label:Boss or Damage>50)"), "dir:/Project/Data any(label:Boss | where:Damage Gt 50)");
+	EXPECT_EQ(
+		Lower("dir:/Project/Data (label:Boss or Damage>50)"), "dir:/Project/Data any(label:Boss | where:Damage Gt 50)");
 	// Parentheses without `or` only group.
 	EXPECT_EQ(Lower("(type:Texture Width>1)"), "type:Texture where:Width Gt 1");
 	EXPECT_EQ(Lower("((a))"), "text:\"a\"");
@@ -189,8 +194,10 @@ TEST(AssetQueryParseTest, BuilderMakesTheSameQueryAsTheText)
 		.Text("rifle")
 		.OrderBy("Damage", false)
 		.Limit(50u);
-	EXPECT_EQ(built.Describe(), Lower("rifle type:WeaponData dir:/Project/Data label:Boss -label:Debug Damage>=20 "
-		"Rarity in (Rare,Epic) ref:~T_Rock is:primary order:Damage desc limit:50"));
+	EXPECT_EQ(
+		built.Describe(),
+		Lower("rifle type:WeaponData dir:/Project/Data label:Boss -label:Debug Damage>=20 "
+			"Rarity in (Rare,Epic) ref:~T_Rock is:primary order:Damage desc limit:50"));
 
 	SAssetQuery either;
 	either.AnyOf({ SAssetQuery().OfType("Texture"), SAssetQuery().OfType("Model") });
@@ -209,7 +216,8 @@ TEST(AssetQueryParseTest, BuilderMakesTheSameQueryAsTheText)
 
 TEST(AssetQueryParseTest, TermsRecordTheirColumns)
 {
-	const std::optional<SAssetQuery> query = SAssetQuery::Parse("type:Texture  Width>=4096 (ref:~X or -label:Ä) камінь Y");
+	const std::optional<SAssetQuery> query =
+		SAssetQuery::Parse("type:Texture  Width>=4096 (ref:~X or -label:Ä) камінь Y");
 	ASSERT_TRUE(query.has_value());
 	ASSERT_EQ(query->Types.size(), 1u);
 	EXPECT_EQ(query->Types[0].Column, 1u);
@@ -356,8 +364,8 @@ TEST(AssetQueryParseTest, RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition)
 {
 	static constexpr const char* tokens[] = {
 		"type:", "t:", "type=", "dir:", "dir=", "/Project", "/Project/Data", "label:", "-label:", "-", "table:", "rows",
-		"ref:", "ref:~", "dep:", "is:", "broken-ref", "pending-meta", "order:", "limit:", "50", "0", "desc", "asc", "or",
-		"OR", "in", "(", ")", ",", "\"", "'", "\\", "~", "Damage", ">=", "<", "!=", "=", ":", "Texture", "rifle",
+		"ref:", "ref:~", "dep:", "is:", "broken-ref", "pending-meta", "order:", "limit:", "50", "0", "desc", "asc",
+		"or", "OR", "in", "(", ")", ",", "\"", "'", "\\", "~", "Damage", ">=", "<", "!=", "=", ":", "Texture", "rifle",
 		"камінь", "😀", "$Size", "1.5", "-5", "\xFF", "\xC3", "#", "mesh:Body", "\t", "\n",
 	};
 	std::mt19937 random(8675309u);

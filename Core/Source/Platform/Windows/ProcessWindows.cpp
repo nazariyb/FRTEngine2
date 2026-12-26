@@ -81,7 +81,8 @@ void WriteCrashLine (const char* What, uint32 Code) noexcept
 
 LONG WINAPI OnUnhandledException (EXCEPTION_POINTERS* Exception)
 {
-	const DWORD code = Exception != nullptr && Exception->ExceptionRecord != nullptr ? Exception->ExceptionRecord->ExceptionCode : 0u;
+	const DWORD code =
+		Exception != nullptr && Exception->ExceptionRecord != nullptr ? Exception->ExceptionRecord->ExceptionCode : 0u;
 	WriteCrashLine("unhandled exception", code);
 	EndProcess();
 }
@@ -177,6 +178,7 @@ void AppendToolArgument (FString& Out, FStringView Argument)
 	return CompareNames(Name, Entry) == CSTR_EQUAL;
 }
 
+
 // One NAME=value of an environment block, without its nul.
 struct SEnvironmentEntry
 {
@@ -185,6 +187,7 @@ struct SEnvironmentEntry
 
 	[[nodiscard]] FWideSpan GetName () const noexcept { return FWideSpan(Text.data(), NameLength); }
 };
+
 
 /**
  * The child's environment block as CreateProcessW takes it - each NAME=value ends with a nul, and one more ends the block -
@@ -214,8 +217,10 @@ struct SEnvironmentEntry
 	{
 		if (name.IsEmpty() || name.View().Contains('=') || name.View().Contains('\0') || value.View().Contains('\0'))
 		{
-			OutError = FString::Format("the environment variable '{}' cannot be set: its name must be non-empty without '=', and "
-				"neither its name nor its value may hold a nul", name);
+			OutError = FString::Format(
+				"the environment variable '{}' cannot be set: its name must be non-empty without '=', and "
+				"neither its name nor its value may hold a nul",
+				name);
 			return std::nullopt;
 		}
 		set.emplace_back(FWideString(name.View()), FWideString(value.View()));
@@ -230,7 +235,7 @@ struct SEnvironmentEntry
 	std::vector<SEnvironmentEntry> entries;
 	if (const LPWCH strings = GetEnvironmentStringsW(); strings != nullptr)
 	{
-		for (const wchar_t* entry = strings; *entry != L'\0'; )
+		for (const wchar_t* entry = strings; *entry != L'\0';)
 		{
 			const size_t length = wcslen(entry);
 			// A name may start with '=' (cmd's per-drive directories, "=C:=C:\..."): its own '=' ends nothing.
@@ -252,7 +257,10 @@ struct SEnvironmentEntry
 
 	for (const auto& [name, value] : set)
 	{
-		std::erase_if(entries, [&name] (const SEnvironmentEntry& Entry) { return CompareNames(Entry.GetName(), ToSpan(name)) == CSTR_EQUAL; });
+		std::erase_if(entries, [&name] (const SEnvironmentEntry& Entry)
+		{
+			return CompareNames(Entry.GetName(), ToSpan(name)) == CSTR_EQUAL;
+		});
 		SEnvironmentEntry& entry = entries.emplace_back();
 		entry.Text.assign(name.CStr(), name.CStr() + name.Len());
 		entry.Text.push_back(L'=');
@@ -282,12 +290,14 @@ struct SEnvironmentEntry
 	return block;
 }
 
+
 // A started tool process: its handle and, when it is in one, its job's. Both are closed with it.
 struct SStartedTool
 {
 	SStartedTool () = default;
 	SStartedTool (const SStartedTool&) = delete;
 	SStartedTool& operator= (const SStartedTool&) = delete;
+
 	~SStartedTool ()
 	{
 		if (Job != nullptr)
@@ -301,9 +311,10 @@ struct SStartedTool
 	}
 
 	HANDLE Process = nullptr;
-	HANDLE Job = nullptr;      // null: it runs without one (StartTool's bJobRequired false only)
+	HANDLE Job = nullptr;   // null: it runs without one (StartTool's bJobRequired false only)
 	uint32 ProcessId = 0u;
 };
+
 
 /**
  * The one spawn routine of RunToolProcess and SpawnToolProcess (M9c decision 19, [19]). Desc's executable runs with Desc's
@@ -318,8 +329,15 @@ struct SStartedTool
  * never runs without one); otherwise it runs without a job, and its caller can kill only the tool itself (RunToolProcess's
  * fallback). False, with "<what> '<executable>': <reason>" in OutError, when it did not start.
  */
-bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDLE Error, DWORD JobLimits, bool bJobRequired,
-	SStartedTool& Out, FString& OutError)
+bool StartTool (
+	const SToolProcessDesc& Desc,
+	HANDLE Input,
+	HANDLE Output,
+	HANDLE Error,
+	DWORD JobLimits,
+	bool bJobRequired,
+	SStartedTool& Out,
+	FString& OutError)
 {
 	const FString executable = FString::FromPath(Desc.Executable);
 	const auto fail = [&OutError, &executable] (FStringView What, DWORD Code)
@@ -339,7 +357,8 @@ bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDL
 	CScopedHandle job(CreateJobObjectW(nullptr, nullptr));
 	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
 	limits.BasicLimitInformation.LimitFlags = JobLimits;
-	if (job.IsValid() && !SetInformationJobObject(job.Get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+	if (job.IsValid()
+		&& !SetInformationJobObject(job.Get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
 	{
 		const DWORD limitsError = GetLastError();
 		job.Reset();
@@ -382,10 +401,13 @@ bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDL
 		startup.StartupInfo.hStdOutput = Output;
 		startup.StartupInfo.hStdError = Error;
 		startup.lpAttributeList = attributes;
-		const bool bStarted = UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
-				nullptr, nullptr)
-			&& (!bInJob || UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr))
-			&& CreateProcessW(Desc.Executable.c_str(), wideCommandLine.GetData(), nullptr, nullptr, TRUE,
+		const bool bStarted = UpdateProcThreadAttribute(
+			attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr)
+			&& (!bInJob
+				|| UpdateProcThreadAttribute(
+					attributes, 0u, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr))
+			&& CreateProcessW(
+				Desc.Executable.c_str(), wideCommandLine.GetData(), nullptr, nullptr, TRUE,
 				CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
 				environment->empty() ? nullptr : const_cast<wchar_t*>(environment->data()),
 				Desc.WorkingDir.empty() ? nullptr : Desc.WorkingDir.c_str(), &startup.StartupInfo, &process);
@@ -421,6 +443,7 @@ bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDL
 	return true;
 }
 
+
 /**
  * The read end of one of the tool's output streams. Overlapped, so that one thread can wait on both streams, the process
  * and the timeout together: with blocking reads each stream needs a thread of its own, and a stream some other process
@@ -432,7 +455,7 @@ bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDL
 class COutputPipe
 {
 public:
-	using FSink = std::function<void (std::span<const uint8>)>;
+	using FSink = std::function<void(std::span<const uint8>)>;
 
 	// The pipe is named only because anonymous pipes cannot be overlapped; the name is this process's own and the pipe takes
 	// one client.
@@ -440,8 +463,15 @@ public:
 		: Sink(std::move(InSink))
 		, Buffer(ToolPipeBufferBytes)
 		, Name(FString::Format("\\\\.\\pipe\\FRT-Tool-{}-{}", ::GetCurrentProcessId(), ++gToolPipeCounter).View())
-		, Read(CreateNamedPipeW(Name.CStr(), PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1u, 0u, ToolPipeBufferBytes, 0u, nullptr))
+		, Read(CreateNamedPipeW(
+			Name.CStr(),
+			PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+			1u,
+			0u,
+			ToolPipeBufferBytes,
+			0u,
+			nullptr))
 		, Event(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 	{
 		Overlapped.hEvent = Event.Get();
@@ -470,7 +500,8 @@ public:
 	// Starts the next read (the first, once the child holds the write end); the stream has ended when it cannot.
 	void StartRead ()
 	{
-		bOpen = ReadFile(Read.Get(), Buffer.data(), ToolPipeBufferBytes, nullptr, &Overlapped) || GetLastError() == ERROR_IO_PENDING;
+		bOpen = ReadFile(Read.Get(), Buffer.data(), ToolPipeBufferBytes, nullptr, &Overlapped)
+			|| GetLastError() == ERROR_IO_PENDING;
 		// Otherwise ERROR_BROKEN_PIPE: every write end is closed.
 	}
 
@@ -508,10 +539,7 @@ public:
 	}
 
 private:
-	void Append (DWORD Count)
-	{
-		Sink(std::span<const uint8>(Buffer.data(), Count));
-	}
+	void Append (DWORD Count) { Sink(std::span<const uint8>(Buffer.data(), Count)); }
 
 	FSink Sink;
 	std::vector<uint8> Buffer;
@@ -521,6 +549,7 @@ private:
 	OVERLAPPED Overlapped = {};
 	bool bOpen = false;   // a read is in flight
 };
+
 
 // The null device, inheritable, for a tool's input: a tool that asks a question reads the end of its input rather than
 // waiting for ever.
@@ -535,6 +564,7 @@ private:
 
 // ---------------- SpawnToolProcess ----------------
 
+
 /**
  * One output stream of a long-lived tool, as lines: the newest Capacity complete lines. A line ends at '\n', and a '\r' just
  * before it is dropped; the unended last line counts once the stream ends (Finish). A line longer than ToolLineMaxBytes is
@@ -546,7 +576,9 @@ private:
 class CLineRing
 {
 public:
-	explicit CLineRing (uint32 InCapacity) : Capacity(InCapacity) {}
+	explicit CLineRing (uint32 InCapacity)
+		: Capacity(InCapacity)
+	{}
 
 	void Append (std::span<const uint8> Bytes)
 	{
@@ -554,7 +586,8 @@ public:
 		const char* const end = text + Bytes.size();
 		while (text < end)
 		{
-			const char* const newline = static_cast<const char*>(std::memchr(text, '\n', static_cast<size_t>(end - text)));
+			const char* const newline =
+				static_cast<const char*>(std::memchr(text, '\n', static_cast<size_t>(end - text)));
 			Partial.insert(Partial.end(), text, newline != nullptr ? newline : end);
 			// Cut as it grows, so that no line grows without bound. Once two bytes past the cut have arrived, the last byte -
 			// the only one that could be the '\r' of a "\r\n" ending the line - is one the cut neither takes nor looks at, so
@@ -614,7 +647,10 @@ private:
 		size_t cut = Partial.size();
 		if (cut > ToolLineMaxBytes)
 		{
-			const auto isContinuation = [this] (size_t At) { return (static_cast<uint8>(Partial[At]) & 0xC0u) == 0x80u; };
+			const auto isContinuation = [this] (size_t At)
+			{
+				return (static_cast<uint8>(Partial[At]) & 0xC0u) == 0x80u;
+			};
 			cut = ToolLineMaxBytes;
 			while (cut > ToolLineMaxBytes - 3u && isContinuation(cut))
 			{
@@ -641,6 +677,7 @@ private:
 	std::vector<char> Partial;
 };
 
+
 /**
  * SpawnToolProcess's process (IToolProcess). One drain thread per process reads both streams, overlapped, into the rings:
  * it waits on the two reads, the process and a stop event (WaitForMultipleObjects; no poll, no timeout while the tool
@@ -657,11 +694,10 @@ public:
 		, StopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 		, DrainedEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 		, Rings { CLineRing(OutputLines), CLineRing(OutputLines) }
-	{
-	}
+	{}
 
 	// Kills it and joins the drain. Only a started one has a drain: Start ends what it started when it fails.
-	~CToolProcess () override
+	virtual ~CToolProcess () override
 	{
 		if (Drain.joinable())
 		{
@@ -677,25 +713,29 @@ public:
 		const FString executable = FString::FromPath(Desc.Executable);
 		if (!StopEvent.IsValid() || !DrainedEvent.IsValid())
 		{
-			OutError = FString::Format("Cannot make the events for '{}': {}", executable, GetSystemErrorMessage(GetLastError()));
+			OutError = FString::Format(
+				"Cannot make the events for '{}': {}", executable, GetSystemErrorMessage(GetLastError()));
 			return false;
 		}
 		CScopedHandle outputWrite(Output.OpenWriteEnd());
 		CScopedHandle errorsWrite(Errors.OpenWriteEnd());
 		if (!outputWrite.IsValid() || !errorsWrite.IsValid())
 		{
-			OutError = FString::Format("Cannot create the pipes for '{}': {}", executable, GetSystemErrorMessage(GetLastError()));
+			OutError = FString::Format(
+				"Cannot create the pipes for '{}': {}", executable, GetSystemErrorMessage(GetLastError()));
 			return false;
 		}
 		const CScopedHandle input(OpenNullInput());
 		if (!input.IsValid())
 		{
-			OutError = FString::Format("Cannot open the null device for '{}': {}", executable, GetSystemErrorMessage(GetLastError()));
+			OutError = FString::Format(
+				"Cannot open the null device for '{}': {}", executable, GetSystemErrorMessage(GetLastError()));
 			return false;
 		}
 		// Killed at once on an unhandled exception, never stopped at a crash dialog, whatever error mode this process has; and
 		// killed with everything it started when the job's last handle closes - this process ending however it ends.
-		if (!StartTool(Desc, input.Get(), outputWrite.Get(), errorsWrite.Get(),
+		if (!StartTool(
+			Desc, input.Get(), outputWrite.Get(), errorsWrite.Get(),
 			JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, true, Tool, OutError))
 		{
 			return false;
@@ -709,7 +749,8 @@ public:
 		}
 		catch (const std::system_error& Error)
 		{
-			OutError = FString::Format("Cannot start the output thread of '{}': {}", executable, FString::FromUtf8Lossy(Error.what()));
+			OutError = FString::Format(
+				"Cannot start the output thread of '{}': {}", executable, FString::FromUtf8Lossy(Error.what()));
 			TerminateJobObject(Tool.Job, 1u);
 			WaitForSingleObject(Tool.Process, ToolKillWaitMs);
 			return false;
@@ -717,15 +758,15 @@ public:
 		return true;
 	}
 
-	[[nodiscard]] uint32 GetId () const override { return Tool.ProcessId; }
+	[[nodiscard]] virtual uint32 GetId () const override { return Tool.ProcessId; }
 
-	[[nodiscard]] bool IsRunning () const override
+	[[nodiscard]] virtual bool IsRunning () const override
 	{
 		return WaitForSingleObject(Tool.Process, 0u) == WAIT_TIMEOUT;
 	}
 
 	// Once it has exited, also waits for the drain to have read what it wrote, so that TakeLines after this has its last lines.
-	std::optional<int32> WaitExit (uint32 TimeoutMs) override
+	virtual std::optional<int32> WaitExit (uint32 TimeoutMs) override
 	{
 		if (WaitForSingleObject(Tool.Process, TimeoutMs) != WAIT_OBJECT_0)
 		{
@@ -741,7 +782,7 @@ public:
 	}
 
 	// TerminateJobObject: the tool and everything it started. Its exit code is then 1.
-	void Kill () override
+	virtual void Kill () override
 	{
 		TerminateJobObject(Tool.Job, 1u);
 		WaitForSingleObject(Tool.Process, ToolKillWaitMs);
@@ -749,7 +790,7 @@ public:
 	}
 
 	// Appends to Out.
-	void TakeLines (EToolStream Stream, std::vector<FString>& Out) override
+	virtual void TakeLines (EToolStream Stream, std::vector<FString>& Out) override
 	{
 		const std::lock_guard lock(RingLock);
 		Rings[Stream == EToolStream::Stdout ? 0u : 1u].Take(Out);
@@ -836,6 +877,7 @@ private:
 
 // ---------------- CreateToolPipe ----------------
 
+
 /**
  * CreateToolPipe's pipe (IToolPipe): the server end of a byte-mode duplex named pipe, overlapped, so that every wait has a
  * deadline and Close can end it. Each operation runs under a shared lock and waits on its own event and on ClosedEvent;
@@ -855,24 +897,20 @@ public:
 		, ConnectEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 		, ReadEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 		, WriteEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
-	{
-	}
+	{}
 
 	// Closes it, or waits for the Close another thread is running to finish.
-	~CToolPipe () override
-	{
-		Close();
-	}
+	virtual ~CToolPipe () override { Close(); }
 
 	[[nodiscard]] bool IsReady () const noexcept
 	{
-		return Pipe.IsValid() && ClosedEvent.IsValid() && CloseEndedEvent.IsValid() && ConnectEvent.IsValid() && ReadEvent.IsValid()
-			&& WriteEvent.IsValid();
+		return Pipe.IsValid() && ClosedEvent.IsValid() && CloseEndedEvent.IsValid() && ConnectEvent.IsValid()
+			&& ReadEvent.IsValid() && WriteEvent.IsValid();
 	}
 
-	[[nodiscard]] FStringView GetName () const override { return Name.View(); }
+	[[nodiscard]] virtual FStringView GetName () const override { return Name.View(); }
 
-	bool WaitForClient (uint32 ExpectedPid, uint32 TimeoutMs) override
+	virtual bool WaitForClient (uint32 ExpectedPid, uint32 TimeoutMs) override
 	{
 		const std::shared_lock lock(Lock);
 		if (bClosed.load())
@@ -918,7 +956,7 @@ public:
 		return true;
 	}
 
-	bool Write (std::span<const uint8> Bytes) override
+	virtual bool Write (std::span<const uint8> Bytes) override
 	{
 		const std::shared_lock lock(Lock);
 		size_t done = 0u;
@@ -932,7 +970,8 @@ public:
 			OVERLAPPED overlapped = {};
 			overlapped.hEvent = WriteEvent.Get();
 			ResetEvent(overlapped.hEvent);
-			if (!WriteFile(Pipe.Get(), Bytes.data() + done, chunk, nullptr, &overlapped) && GetLastError() != ERROR_IO_PENDING)
+			if (!WriteFile(Pipe.Get(), Bytes.data() + done, chunk, nullptr, &overlapped)
+				&& GetLastError() != ERROR_IO_PENDING)
 			{
 				return false;   // ERROR_NO_DATA, ERROR_BROKEN_PIPE: the other end closed
 			}
@@ -948,7 +987,7 @@ public:
 		return true;
 	}
 
-	EPipeRead ReadExact (std::span<uint8> Out, uint32 TimeoutMs) override
+	virtual EPipeRead ReadExact (std::span<uint8> Out, uint32 TimeoutMs) override
 	{
 		const std::shared_lock lock(Lock);
 		const uint64 start = GetTickCount64();
@@ -970,7 +1009,8 @@ public:
 			OVERLAPPED overlapped = {};
 			overlapped.hEvent = ReadEvent.Get();
 			ResetEvent(overlapped.hEvent);
-			if (!ReadFile(Pipe.Get(), Out.data() + done, chunk, nullptr, &overlapped) && GetLastError() != ERROR_IO_PENDING)
+			if (!ReadFile(Pipe.Get(), Out.data() + done, chunk, nullptr, &overlapped)
+				&& GetLastError() != ERROR_IO_PENDING)
 			{
 				return ToPipeRead(GetLastError());
 			}
@@ -980,12 +1020,9 @@ public:
 			DWORD result = 0u;
 			switch (Await(overlapped, waitMs, got, result))
 			{
-			case EAwait::Timeout:
-				return EPipeRead::Timeout;
-			case EAwait::Closed:
-				return EPipeRead::Closed;
-			case EAwait::Done:
-				break;
+				case EAwait::Timeout: return EPipeRead::Timeout;
+				case EAwait::Closed: return EPipeRead::Closed;
+				case EAwait::Done: break;
 			}
 			if (result != 0u && result != ERROR_MORE_DATA)
 			{
@@ -999,7 +1036,7 @@ public:
 	// The child reads the rest of what was written, then EOF: CloseHandle, never DisconnectNamedPipe, which would drop what it
 	// has not read yet and give it an error instead of the end of its input. A Close while another runs waits for that one:
 	// returning at once would let the caller destroy the pipe under it (its lock, its handle).
-	void Close () override
+	virtual void Close () override
 	{
 		if (bClosed.exchange(true))
 		{
@@ -1018,9 +1055,9 @@ public:
 private:
 	enum class EAwait : uint8
 	{
-		Done,       // the operation completed, with OutResult its error (0: success)
-		Timeout,    // the deadline passed first; the operation was cancelled
-		Closed,     // Close was called; the operation was cancelled
+		Done,      // the operation completed, with OutResult its error (0: success)
+		Timeout,   // the deadline passed first; the operation was cancelled
+		Closed,    // Close was called; the operation was cancelled
 	};
 
 	// TimeoutMs as a wait takes it: UINT32_MAX waits without a deadline.
@@ -1031,8 +1068,10 @@ private:
 
 	[[nodiscard]] static EPipeRead ToPipeRead (DWORD Error) noexcept
 	{
-		return Error == ERROR_BROKEN_PIPE || Error == ERROR_PIPE_NOT_CONNECTED || Error == ERROR_NO_DATA || Error == ERROR_OPERATION_ABORTED
-			? EPipeRead::Closed : EPipeRead::Error;
+		return Error == ERROR_BROKEN_PIPE || Error == ERROR_PIPE_NOT_CONNECTED || Error == ERROR_NO_DATA
+				|| Error == ERROR_OPERATION_ABORTED
+			? EPipeRead::Closed
+			: EPipeRead::Error;
 	}
 
 	// Waits for an operation started on Pipe with Overlapped until WaitMs or Close; one that did not complete in time is
@@ -1042,7 +1081,9 @@ private:
 	{
 		const HANDLE waits[] = { Overlapped.hEvent, ClosedEvent.Get() };
 		const DWORD signalled = WaitForMultipleObjects(2u, waits, FALSE, WaitMs);
-		EAwait outcome = signalled == WAIT_OBJECT_0 ? EAwait::Done : signalled == WAIT_TIMEOUT ? EAwait::Timeout : EAwait::Closed;
+		EAwait outcome = signalled == WAIT_OBJECT_0 ? EAwait::Done
+			: signalled == WAIT_TIMEOUT ? EAwait::Timeout
+			: EAwait::Closed;
 		if (outcome != EAwait::Done)
 		{
 			CancelIoEx(Pipe.Get(), &Overlapped);
@@ -1099,7 +1140,9 @@ int64 GetProcessStartTime () noexcept
 		FILETIME exit = {};
 		FILETIME kernel = {};
 		FILETIME user = {};
-		return GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user) ? windows::ToFileTime(creation) : 0;
+		return GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)
+			? windows::ToFileTime(creation)
+			: 0;
 	}();
 	return startTime;
 }
@@ -1136,13 +1179,20 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 	SToolProcessResult result;
 	const auto fail = [&result, &Desc] (FStringView What, DWORD Error)
 	{
-		result.Stderr = FString::Format("{} '{}': {}", What, FString::FromPath(Desc.Executable), GetSystemErrorMessage(Error));
+		result.Stderr =
+			FString::Format("{} '{}': {}", What, FString::FromPath(Desc.Executable), GetSystemErrorMessage(Error));
 		return result;
 	};
 
 	std::vector<uint8> errorBytes;
-	COutputPipe output([&result] (std::span<const uint8> Bytes) { result.Stdout.insert(result.Stdout.end(), Bytes.begin(), Bytes.end()); });
-	COutputPipe errors([&errorBytes] (std::span<const uint8> Bytes) { errorBytes.insert(errorBytes.end(), Bytes.begin(), Bytes.end()); });
+	COutputPipe output([&result] (std::span<const uint8> Bytes)
+	{
+		result.Stdout.insert(result.Stdout.end(), Bytes.begin(), Bytes.end());
+	});
+	COutputPipe errors([&errorBytes] (std::span<const uint8> Bytes)
+	{
+		errorBytes.insert(errorBytes.end(), Bytes.begin(), Bytes.end());
+	});
 	CScopedHandle outputWrite(output.OpenWriteEnd());
 	CScopedHandle errorsWrite(errors.OpenWriteEnd());
 	if (!outputWrite.IsValid() || !errorsWrite.IsValid())
@@ -1158,7 +1208,9 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 	// Without a job (the OS refused) only the tool itself can be killed, and the drain's grace covers what it left holding
 	// the pipes.
 	SStartedTool tool;
-	if (!StartTool(Desc, input.Get(), outputWrite.Get(), errorsWrite.Get(), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, false, tool, result.Stderr))
+	if (!StartTool(
+		Desc, input.Get(), outputWrite.Get(), errorsWrite.Get(), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, false, tool,
+		result.Stderr))
 	{
 		return result;
 	}
@@ -1244,8 +1296,8 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 	{
 		result.ExitCode = static_cast<int32>(exitCode);
 	}
-	result.Stderr = FString::FromUtf8Lossy(FStringView(reinterpret_cast<const char*>(errorBytes.data()),
-		static_cast<uint32>(errorBytes.size())));
+	result.Stderr = FString::FromUtf8Lossy(
+		FStringView(reinterpret_cast<const char*>(errorBytes.data()), static_cast<uint32>(errorBytes.size())));
 	return result;
 }
 
@@ -1283,26 +1335,31 @@ std::unique_ptr<IToolPipe> CreateToolPipe (FStringView Name, FString* OutError)
 {
 	const FWideString wideName(Name);
 	if (wideName.Len() <= LocalPipePrefixUnits
-		|| CompareNames(ToSpan(wideName).first(LocalPipePrefixUnits), FWideSpan(LocalPipePrefix, LocalPipePrefixUnits)) != CSTR_EQUAL)
+		|| CompareNames(ToSpan(wideName).first(LocalPipePrefixUnits), FWideSpan(LocalPipePrefix, LocalPipePrefixUnits))
+			!= CSTR_EQUAL)
 	{
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("Cannot create the pipe '{}': a tool pipe's name is a local pipe's, \"\\\\.\\pipe\\<name>\"", Name);
+			*OutError = FString::Format(
+				"Cannot create the pipe '{}': a tool pipe's name is a local pipe's, \"\\\\.\\pipe\\<name>\"", Name);
 		}
 		return nullptr;
 	}
 	// The default DACL; one instance, and only if no pipe of that name exists (no other process can have made it first and
 	// so be the one the child talks to); never a client from another machine, the SMB loopback's included (M9c decision 20).
-	const HANDLE pipe = CreateNamedPipeW(wideName.CStr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-		PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1u, ToolPipeBufferBytes, ToolPipeBufferBytes, 0u,
-		nullptr);
+	const HANDLE pipe = CreateNamedPipeW(
+		wideName.CStr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+		PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1u, ToolPipeBufferBytes,
+		ToolPipeBufferBytes, 0u, nullptr);
 	if (pipe == INVALID_HANDLE_VALUE)
 	{
 		const DWORD error = GetLastError();
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("Cannot create the pipe '{}'{}: {}", Name,
-				error == ERROR_ACCESS_DENIED || error == ERROR_PIPE_BUSY ? " (a pipe of that name exists)" : "", GetSystemErrorMessage(error));
+			*OutError = FString::Format(
+				"Cannot create the pipe '{}'{}: {}", Name,
+				error == ERROR_ACCESS_DENIED || error == ERROR_PIPE_BUSY ? " (a pipe of that name exists)" : "",
+				GetSystemErrorMessage(error));
 		}
 		return nullptr;
 	}
@@ -1311,7 +1368,8 @@ std::unique_ptr<IToolPipe> CreateToolPipe (FStringView Name, FString* OutError)
 	{
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("Cannot make the events of the pipe '{}': {}", Name, GetSystemErrorMessage(GetLastError()));
+			*OutError = FString::Format(
+				"Cannot make the events of the pipe '{}': {}", Name, GetSystemErrorMessage(GetLastError()));
 		}
 		return nullptr;
 	}
@@ -1343,7 +1401,8 @@ std::optional<std::filesystem::path> FindSteamRoot ()
 	for (uint32 attempt = 0u; attempt < 3u; ++attempt)
 	{
 		DWORD bytes = 0u;
-		if (RegGetValueW(HKEY_CURRENT_USER, Key, Value, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS || bytes == 0u)
+		if (RegGetValueW(HKEY_CURRENT_USER, Key, Value, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS
+			|| bytes == 0u)
 		{
 			return std::nullopt;
 		}
@@ -1390,8 +1449,10 @@ std::vector<std::filesystem::path> GetProgramFilesDirs ()
 		bool bListed = false;
 		for (const std::filesystem::path& listed : folders)
 		{
-			bListed = bListed || CompareNames(FWideSpan(listed.native().data(), listed.native().size()),
-				FWideSpan(folder.native().data(), folder.native().size())) == CSTR_EQUAL;
+			bListed = bListed
+				|| CompareNames(
+					FWideSpan(listed.native().data(), listed.native().size()),
+					FWideSpan(folder.native().data(), folder.native().size())) == CSTR_EQUAL;
 		}
 		if (!bListed)
 		{
@@ -1420,7 +1481,8 @@ std::optional<SFileVersion> GetExecutableVersion (const std::filesystem::path& E
 	}
 	void* fixed = nullptr;
 	UINT fixedBytes = 0u;
-	if (!VerQueryValueW(data.data(), L"\\", &fixed, &fixedBytes) || fixed == nullptr || fixedBytes < sizeof(VS_FIXEDFILEINFO))
+	if (!VerQueryValueW(data.data(), L"\\", &fixed, &fixedBytes) || fixed == nullptr
+		|| fixedBytes < sizeof(VS_FIXEDFILEINFO))
 	{
 		return std::nullopt;
 	}

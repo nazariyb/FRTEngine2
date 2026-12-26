@@ -67,20 +67,24 @@ DirectX::XMFLOAT3 EvalProceduralSkyCpu (const SSkyConstants& Sky, float DirY)
 	const float softness = (std::max)(Sky.HorizonSoftness, 1e-4f);
 	const float skyT = smoothstep(-softness, softness, DirY);
 	const float zenithT = std::clamp(DirY, 0.0f, 1.0f);
-	const float sr = (Sky.SkyHorizonColor.R + (Sky.SkyZenithColor.R - Sky.SkyHorizonColor.R) * zenithT) * Sky.SkyIntensity;
-	const float sg = (Sky.SkyHorizonColor.G + (Sky.SkyZenithColor.G - Sky.SkyHorizonColor.G) * zenithT) * Sky.SkyIntensity;
-	const float sb = (Sky.SkyHorizonColor.B + (Sky.SkyZenithColor.B - Sky.SkyHorizonColor.B) * zenithT) * Sky.SkyIntensity;
+	const float sr =
+		(Sky.SkyHorizonColor.R + (Sky.SkyZenithColor.R - Sky.SkyHorizonColor.R) * zenithT) * Sky.SkyIntensity;
+	const float sg =
+		(Sky.SkyHorizonColor.G + (Sky.SkyZenithColor.G - Sky.SkyHorizonColor.G) * zenithT) * Sky.SkyIntensity;
+	const float sb =
+		(Sky.SkyHorizonColor.B + (Sky.SkyZenithColor.B - Sky.SkyHorizonColor.B) * zenithT) * Sky.SkyIntensity;
 	return {
 		Sky.GroundColor.R + (sr - Sky.GroundColor.R) * skyT,
 		Sky.GroundColor.G + (sg - Sky.GroundColor.G) * skyT,
-		Sky.GroundColor.B + (sb - Sky.GroundColor.B) * skyT };
+		Sky.GroundColor.B + (sb - Sky.GroundColor.B) * skyT
+	};
 }
 
 // Walker/Vose alias table. Weights must be >= 0; an all-zero set degrades to uniform.
 void BuildAliasTable (const std::vector<float>& Weights, std::vector<gpu::SAliasEntry>& Out)
 {
 	const uint32 n = static_cast<uint32>(Weights.size());
-	Out.assign(n, gpu::SAliasEntry{});
+	Out.assign(n, gpu::SAliasEntry {});
 	if (n == 0u)
 	{
 		return;
@@ -121,8 +125,16 @@ void BuildAliasTable (const std::vector<float>& Weights, std::vector<gpu::SAlias
 			underfull.push_back(l);
 		}
 	}
-	for (const uint32 i : overfull) { Out[i].Threshold = 1.0f; Out[i].Alias = i; }
-	for (const uint32 i : underfull) { Out[i].Threshold = 1.0f; Out[i].Alias = i; }
+	for (const uint32 i : overfull)
+	{
+		Out[i].Threshold = 1.0f;
+		Out[i].Alias = i;
+	}
+	for (const uint32 i : underfull)
+	{
+		Out[i].Threshold = 1.0f;
+		Out[i].Alias = i;
+	}
 }
 
 void StoreRows (const DirectX::XMFLOAT3X4& M, gpu::float4 Out[3])
@@ -153,7 +165,8 @@ DirectX::XMFLOAT3 TransformPoint (const DirectX::XMFLOAT3X4& M, float X, float Y
 	return {
 		M.m[0][0] * X + M.m[0][1] * Y + M.m[0][2] * Z + M.m[0][3],
 		M.m[1][0] * X + M.m[1][1] * Y + M.m[1][2] * Z + M.m[1][3],
-		M.m[2][0] * X + M.m[2][1] * Y + M.m[2][2] * Z + M.m[2][3] };
+		M.m[2][0] * X + M.m[2][1] * Y + M.m[2][2] * Z + M.m[2][3]
+	};
 }
 
 bool IsMaterialNonOpaque (const SMaterial* Material)
@@ -163,9 +176,14 @@ bool IsMaterialNonOpaque (const SMaterial* Material)
 
 // M8 decision 10: the scene's texture slots are the migration's table (assets::MaterialTextureSlots: base colour Srgb,
 // normal Normal, metallic-roughness Linear, emissive Srgb), in claim order; occlusion has no slot.
-static_assert(std::size(assets::MaterialTextureSlots) == 4u, "CGpuScene::TextureSlotCount names every slot of the table");
-static_assert(assets::MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTexture && assets::MaterialTextureSlots[1].Leaf == EMaterialLeaf::NormalTexture
-	&& assets::MaterialTextureSlots[2].Leaf == EMaterialLeaf::MetallicRoughnessTexture && assets::MaterialTextureSlots[3].Leaf == EMaterialLeaf::EmissiveTexture,
+static_assert(
+	std::size(assets::MaterialTextureSlots) == 4u,
+	"CGpuScene::TextureSlotCount names every slot of the table");
+static_assert(
+	assets::MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTexture
+		&& assets::MaterialTextureSlots[1].Leaf == EMaterialLeaf::NormalTexture
+		&& assets::MaterialTextureSlots[2].Leaf == EMaterialLeaf::MetallicRoughnessTexture
+		&& assets::MaterialTextureSlots[3].Leaf == EMaterialLeaf::EmissiveTexture,
 	"the rows' texture indices (WriteTextureIndices) follow the slots' order");
 
 // The TLAS's flags (brief 4.6), in its description and so in its build call, which passes the description's: the
@@ -194,12 +212,16 @@ nvrhi::rt::AccelStructDesc MakeTlasDesc (size_t MaxInstances)
 nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Format Format, const char* Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName(Name);
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(Format)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
+		.setDebugName(Name);
 	desc.isShaderResource = true;
 	return desc;
 }
-
 }
 
 
@@ -207,7 +229,10 @@ nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Forma
 bool CGpuScene::bKeyBySlotIndexForTest = false;
 #endif
 
-void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::IGpuBackend& Backend, rhi::CLiveNvrhiObjects& InLiveObjects,
+void CGpuScene::Initialize (
+	rhi::CDevice& InDevice,
+	rhi::IGpuBackend& Backend,
+	rhi::CLiveNvrhiObjects& InLiveObjects,
 	rhi::CPipelineLibrary& InPipelines)
 {
 	Device = &InDevice;
@@ -217,26 +242,32 @@ void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::IGpuBackend& Backend, r
 	// M9a decision 24: the GpuGeometry pool's nvrhi device side, with the device's geometry allocator (decision 28).
 	Geometry.Initialize(InDevice, Backend);
 
-	SkyBakePipeline = Pipelines->CreateCompute("SkyBake", MakeShaderDesc("Scene/SkyBake.hlsl", "BakeEnvironment", "cs_6_6"));
-	SkyPyramidPipeline = Pipelines->CreateCompute("SkyPyramid", MakeShaderDesc("Scene/SkyBake.hlsl", "BuildPyramid", "cs_6_6"));
+	SkyBakePipeline =
+		Pipelines->CreateCompute("SkyBake", MakeShaderDesc("Scene/SkyBake.hlsl", "BakeEnvironment", "cs_6_6"));
+	SkyPyramidPipeline =
+		Pipelines->CreateCompute("SkyPyramid", MakeShaderDesc("Scene/SkyBake.hlsl", "BuildPyramid", "cs_6_6"));
 	EnergyLutPipeline = Pipelines->CreateCompute("EnergyLut", MakeShaderDesc("Scene/EnergyLut.hlsl", "main", "cs_6_6"));
-	SkyPrefilterPipeline = Pipelines->CreateCompute("SkyPrefilter", MakeShaderDesc("Scene/SkyBake.hlsl", "PrefilterSpecular", "cs_6_6"));
-	SkyIrradiancePipeline = Pipelines->CreateCompute("SkyIrradiance", MakeShaderDesc("Scene/SkyBake.hlsl", "ConvolveIrradiance", "cs_6_6"));
+	SkyPrefilterPipeline =
+		Pipelines->CreateCompute("SkyPrefilter", MakeShaderDesc("Scene/SkyBake.hlsl", "PrefilterSpecular", "cs_6_6"));
+	SkyIrradiancePipeline =
+		Pipelines->CreateCompute("SkyIrradiance", MakeShaderDesc("Scene/SkyBake.hlsl", "ConvolveIrradiance", "cs_6_6"));
 
-	SkyEnvironment = Device->CreateTexture(MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize,
-		nvrhi::Format::RGBA16_FLOAT, "SkyEnvironment"));
+	SkyEnvironment = Device->CreateTexture(
+		MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize, nvrhi::Format::RGBA16_FLOAT, "SkyEnvironment"));
 	// A UAV slot per mip: BakeSky builds each mip from the one before it.
-	SkyPyramid = Device->CreateTexture(MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize, nvrhi::Format::R32_FLOAT,
-		"SkyLuminancePyramid").setMipLevels(rhi::ComputeMipCount(SkyEnvironmentSize, SkyEnvironmentSize)));
+	SkyPyramid = Device->CreateTexture(
+		MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize, nvrhi::Format::R32_FLOAT, "SkyLuminancePyramid")
+			.setMipLevels(rhi::ComputeMipCount(SkyEnvironmentSize, SkyEnvironmentSize)));
 	EnergyLut = Device->CreateTexture(MakeBakeTargetDesc(32u, 32u, nvrhi::Format::RG16_FLOAT, "GgxEnergyLut"));
 
 	// Image-based lighting for the raster preview: one prefiltered slice per roughness step,
 	// in a 3D texture so that trilinear filtering also interpolates between roughness levels.
-	SkyPrefiltered = Device->CreateTexture(MakeBakeTargetDesc(SkyPrefilterSize, SkyPrefilterSize,
-		nvrhi::Format::RGBA16_FLOAT, "SkyPrefiltered").setDimension(nvrhi::TextureDimension::Texture3D)
-		.setDepth(SkyPrefilterSlices));
-	SkyIrradiance = Device->CreateTexture(MakeBakeTargetDesc(SkyIrradianceSize, SkyIrradianceSize,
-		nvrhi::Format::RGBA16_FLOAT, "SkyIrradiance"));
+	SkyPrefiltered = Device->CreateTexture(
+		MakeBakeTargetDesc(SkyPrefilterSize, SkyPrefilterSize, nvrhi::Format::RGBA16_FLOAT, "SkyPrefiltered")
+			.setDimension(nvrhi::TextureDimension::Texture3D)
+			.setDepth(SkyPrefilterSlices));
+	SkyIrradiance = Device->CreateTexture(
+		MakeBakeTargetDesc(SkyIrradianceSize, SkyIrradianceSize, nvrhi::Format::RGBA16_FLOAT, "SkyIrradiance"));
 
 	// Both TLAS objects from the start (brief Q5, 4.6), so that GetTlas never returns null; each Update builds the next.
 	for (nvrhi::rt::AccelStructHandle& tlas : Tlas)
@@ -259,8 +290,9 @@ void CGpuScene::Shutdown ()
 	// texture pool's Shutdown below).
 	Models.clear();
 	Geometry.Shutdown();
-	for (rhi::SGpuBuffer* buffer : { &MaterialBuffer, &GeometryBuffer, &InstanceBuffer, &LightBuffer, &EmissiveBuffer,
-		&AliasBuffer, &PortalBuffer })
+	for (rhi::SGpuBuffer* buffer : {
+		&MaterialBuffer, &GeometryBuffer, &InstanceBuffer, &LightBuffer, &EmissiveBuffer, &AliasBuffer, &PortalBuffer
+	})
 	{
 		Device->Destroy(*buffer);
 	}
@@ -290,11 +322,12 @@ nvrhi::rt::AccelStructHandle CGpuScene::CreateAccelStruct (const nvrhi::rt::Acce
 		throw std::runtime_error("nvrhi: an acceleration structure could not be created");
 	}
 	// Its data buffer's destructor uses device state (d3d12-buffer.cpp:46-60): no structure may outlive nvrhi's device.
-	LiveObjects->Add(accelStruct.Get(), "acceleration structure", FStringView(Desc.debugName.c_str(), Desc.debugName.size()));
+	LiveObjects->Add(
+		accelStruct.Get(), "acceleration structure", FStringView(Desc.debugName.c_str(), Desc.debugName.size()));
 	return accelStruct;
 }
 
-void CGpuScene::SetResidencyTick (TUniqueFunction<void (CRenderContext&)> Tick)
+void CGpuScene::SetResidencyTick (TUniqueFunction<void(CRenderContext&)> Tick)
 {
 	ResidencyTick = std::move(Tick);
 }
@@ -342,8 +375,11 @@ void CGpuScene::NameUnbackedTextures (assets::CAssetManager& Manager) const
 	});
 	if (unbacked != 0u)
 	{
-		log::Error(log::Assets, "the GPU scene is given an asset manager holding {} texture(s) no GpuTextures pool backs (made resident by a pool "
-			"detached since): they render their materials' factors until they load again", unbacked);
+		log::Error(
+			log::Assets,
+			"the GPU scene is given an asset manager holding {} texture(s) no GpuTextures pool backs (made resident by a pool "
+			"detached since): they render their materials' factors until they load again",
+			unbacked);
 	}
 }
 
@@ -415,8 +451,9 @@ void CGpuScene::UploadTable (
 			capacity *= 2u;
 		}
 		// A structured SRV over the table, in Common as nvrhi creates every buffer of the default heap.
-		Buffer = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(capacity).setStructStride(Stride)
-			.setDebugName(FString(Name).CStr()), rhi::SBufferViews{ .Srv = rhi::EBufferViewKind::Structured });
+		Buffer = Device->CreateBuffer(
+			nvrhi::BufferDesc().setByteSize(capacity).setStructStride(Stride).setDebugName(FString(Name).CStr()),
+			rhi::SBufferViews { .Srv = rhi::EBufferViewKind::Structured });
 	}
 	// Read by every stage: D3D12's NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE, bit for bit.
 	if (Size > 0u)
@@ -463,7 +500,10 @@ void CGpuScene::AddGeometryUses ()
 	}
 }
 
-CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const SSceneInstance& Instance, bool& bOutChanged)
+CGpuScene::SModelEntry& CGpuScene::EnsureModel (
+	CRenderContext& Context,
+	const SSceneInstance& Instance,
+	bool& bOutChanged)
 {
 	SModelEntry& entry = Models[Instance.ModelHandle];
 	entry.LastUsedFrame = FrameNumber;
@@ -488,8 +528,8 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 	const SGeometryBuffers& published = *entry.Published;
 	// The rows follow what they are built from (decision 31's in-place refresh): the published mesh - its HAsset, its version
 	// and its section count - and the model's version (a payload swap that names other materials keeps the mesh).
-	if (entry.SectionCount != published.Sections.size() || entry.MeshContentVersion != published.ContentVersion || entry.RowsMesh != entry.Mesh
-		|| entry.RowsModelVersion != entry.ContentVersion)
+	if (entry.SectionCount != published.Sections.size() || entry.MeshContentVersion != published.ContentVersion
+		|| entry.RowsMesh != entry.Mesh || entry.RowsModelVersion != entry.ContentVersion)
 	{
 		entry.SectionCount = static_cast<uint32>(published.Sections.size());
 		entry.TriangleCount = published.Indices.size() / 3u;
@@ -511,7 +551,8 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 	for (size_t s = 0; s < published.Sections.size(); ++s)
 	{
 		const uint32 mi = published.Sections[s].MaterialIndex;
-		const SMaterial* material = mi < model.Materials.size() ? GetMaterialPayload(model.Materials[mi].Handle) : nullptr;
+		const SMaterial* material =
+			mi < model.Materials.size() ? GetMaterialPayload(model.Materials[mi].Handle) : nullptr;
 		const bool bNonOpaque = IsMaterialNonOpaque(material);
 		opaque[s] = bNonOpaque ? 0u : 1u;
 		signature = HashValue(signature, bNonOpaque);
@@ -575,10 +616,9 @@ void CGpuScene::DropUndrawableInstances ()
 	// Decision 25: a model with nothing published this Update (empty, failed, not published yet) is no instance: no draw, no
 	// TLAS instance. M9b decision 17: one with published buffers stays whatever its BLAS - drawn in raster, and an inactive TLAS
 	// instance (BuildTlas) while its record waits in the queue or after its build failed.
-	std::erase_if(FrameInstances, [this] (const SSceneInstance& Instance)
-	{
-		return Models[Instance.ModelHandle].Published == nullptr;
-	});
+	std::erase_if(
+		FrameInstances,
+		[this] (const SSceneInstance& Instance) { return Models[Instance.ModelHandle].Published == nullptr; });
 }
 
 void CGpuScene::BuildGeometryRows (const std::vector<const SSceneInstance*>& ModelOrder)
@@ -600,7 +640,8 @@ void CGpuScene::BuildGeometryRows (const std::vector<const SSceneInstance*>& Mod
 		{
 			const SMeshSection& section = published.Sections[s];
 			// MaterialIndex bounds-checked (decision 33): out of range is row 0, the default material.
-			const assets::HAsset materialSlot = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
+			const assets::HAsset materialSlot = section.MaterialIndex < model.Materials.size()
+				? model.Materials[section.MaterialIndex].Handle
 				: assets::HAsset {};
 			const SMaterial* material = GetMaterialPayload(materialSlot);
 			bool unused = false;
@@ -612,9 +653,18 @@ void CGpuScene::BuildGeometryRows (const std::vector<const SSceneInstance*>& Mod
 			g.MaterialIndex = EnsureMaterial(materialSlot, unused);
 			g.TriangleCount = section.IndexCount / 3u;
 			g.Flags = 0u;
-			if (material && material->AlphaMode == EAlphaMode::Mask) { g.Flags |= gpu::GeometryFlag_AlphaTested; }
-			if (material && material->AlphaMode == EAlphaMode::Blend) { g.Flags |= gpu::GeometryFlag_AlphaBlend; }
-			if (material && material->bDoubleSided) { g.Flags |= gpu::GeometryFlag_DoubleSided; }
+			if (material && material->AlphaMode == EAlphaMode::Mask)
+			{
+				g.Flags |= gpu::GeometryFlag_AlphaTested;
+			}
+			if (material && material->AlphaMode == EAlphaMode::Blend)
+			{
+				g.Flags |= gpu::GeometryFlag_AlphaBlend;
+			}
+			if (material && material->bDoubleSided)
+			{
+				g.Flags |= gpu::GeometryFlag_DoubleSided;
+			}
 			g.EmissiveLocalBase = FRT_INVALID_INDEX;
 			if (material && material->IsEmissive() && bRtStream)
 			{
@@ -660,7 +710,9 @@ void CGpuScene::ReleaseUndrawnModels ()
 
 void CGpuScene::WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out)
 {
-	Out.BaseColorFactor = { Material.DiffuseAlbedo.R, Material.DiffuseAlbedo.G, Material.DiffuseAlbedo.B, Material.DiffuseAlbedo.A };
+	Out.BaseColorFactor = {
+		Material.DiffuseAlbedo.R, Material.DiffuseAlbedo.G, Material.DiffuseAlbedo.B, Material.DiffuseAlbedo.A
+	};
 	const float e = Material.IsEmissive() ? Material.EmissiveIntensity : 0.0f;
 	Out.EmissiveFactor = { Material.Emissive.R * e, Material.Emissive.G * e, Material.Emissive.B * e };
 	Out.AlphaCutoff = Material.AlphaCutoff;
@@ -669,9 +721,18 @@ void CGpuScene::WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialD
 	Out.NormalScale = Material.NormalScale;
 	Out.SpecularFactor = Material.SpecularFactor;
 	Out.Flags = 0u;
-	if (Material.AlphaMode == EAlphaMode::Mask) { Out.Flags |= gpu::MaterialFlag_AlphaMask; }
-	if (Material.AlphaMode == EAlphaMode::Blend) { Out.Flags |= gpu::MaterialFlag_AlphaBlend; }
-	if (Material.bDoubleSided) { Out.Flags |= gpu::MaterialFlag_DoubleSided; }
+	if (Material.AlphaMode == EAlphaMode::Mask)
+	{
+		Out.Flags |= gpu::MaterialFlag_AlphaMask;
+	}
+	if (Material.AlphaMode == EAlphaMode::Blend)
+	{
+		Out.Flags |= gpu::MaterialFlag_AlphaBlend;
+	}
+	if (Material.bDoubleSided)
+	{
+		Out.Flags |= gpu::MaterialFlag_DoubleSided;
+	}
 	Out.Ior = Material.Ior;
 	Out.Transmission = Material.Transmission;
 	Out.Pad0 = 0.0f;
@@ -744,7 +805,8 @@ void CGpuScene::TakeClaims (const SMaterial& Material, SMaterialEntry& Entry)
 		claim.Id = ResolveClaim(Material, slot);
 		if (claim.Id.IsValid() && Assets != nullptr)
 		{
-			claim.Handle = Assets->GetStreamableManager().Request(std::span<const assets::SAssetId64>(&claim.Id, 1u), assets::ELoadPriority::Normal);
+			claim.Handle = Assets->GetStreamableManager().Request(
+				std::span<const assets::SAssetId64>(&claim.Id, 1u), assets::ELoadPriority::Normal);
 			claim.Slot = claim.Handle.GetSlot(0u);
 		}
 	}
@@ -798,7 +860,10 @@ bool CGpuScene::RefreshClaimSlots (SMaterialEntry& Entry)
 	return bMoved;
 }
 
-void CGpuScene::ReportClaims (const SMaterial& Material, [[maybe_unused]] assets::HAsset MaterialSlot, const SMaterialEntry& Entry)
+void CGpuScene::ReportClaims (
+	const SMaterial& Material,
+	[[maybe_unused]] assets::HAsset MaterialSlot,
+	const SMaterialEntry& Entry)
 {
 	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
 	if (table == nullptr)
@@ -818,15 +883,18 @@ void CGpuScene::ReportClaims (const SMaterial& Material, [[maybe_unused]] assets
 		// so), or its load failed before the pool saw it (its build, read, Decode or Finalize: the slot is Failed and the pool
 		// holds no entry). The pool's or the load's LOAD001 line named the texture; this one names who claims it, once per
 		// (texture, material, slot).
-		const bool bLoadFailed = !state.bFailed && !state.bPublished && table->GetState(claim.Slot) == assets::EAssetState::Failed;
+		const bool bLoadFailed =
+			!state.bFailed && !state.bPublished && table->GetState(claim.Slot) == assets::EAssetState::Failed;
 		if (state.bFailed || bLoadFailed)
 		{
 			const uint64 key = (claim.Id.Value * 31u) ^ (SAssetHash {}(MaterialSlot) * 7u) ^ slot;
 			if (FailedClaimLogged.insert(key).second)
 			{
-				log::Error(log::Assets, "texture {}, whose {} failed, is claimed by material '{}' for {} (a {} slot): it renders the checker",
-					table->GetDebugName(claim.Slot), bLoadFailed ? "load" : "GPU writes", Material.Name, assets::MaterialTextureSlots[slot].Path,
-					assets::GetTextureColorSpaceName(claim.Space));
+				log::Error(
+					log::Assets,
+					"texture {}, whose {} failed, is claimed by material '{}' for {} (a {} slot): it renders the checker",
+					table->GetDebugName(claim.Slot), bLoadFailed ? "load" : "GPU writes", Material.Name,
+					assets::MaterialTextureSlots[slot].Path, assets::GetTextureColorSpaceName(claim.Space));
 			}
 			continue;
 		}
@@ -846,8 +914,11 @@ void CGpuScene::ReportClaims (const SMaterial& Material, [[maybe_unused]] assets
 			continue;
 		}
 		const assets::SMaterialTextureSlot& info = assets::MaterialTextureSlots[slot];
-		log::Warning(log::Assets, "{} {}: material '{}' claims it for {}, a {} slot, and it is built as {}: run FRT.bat assets migrate texture-colorspaces to give it "
-			"the space its uses need", FormatDiagnosticCode(assets::Mig002), table->GetDebugName(claim.Slot), Material.Name, info.Path,
+		log::Warning(
+			log::Assets,
+			"{} {}: material '{}' claims it for {}, a {} slot, and it is built as {}: run FRT.bat assets migrate texture-colorspaces to give it "
+			"the space its uses need",
+			FormatDiagnosticCode(assets::Mig002), table->GetDebugName(claim.Slot), Material.Name, info.Path,
 			assets::GetTextureColorSpaceName(claim.Space), assets::GetTextureColorSpaceName(texture->ColorSpace));
 	}
 }
@@ -875,11 +946,13 @@ CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 		FString mismatch;
 		if (entry.Index >= MaterialTable.size())
 		{
-			mismatch = FString::Format("its entry's table index {} is past the table's {} rows", entry.Index, MaterialTable.size());
+			mismatch = FString::Format(
+				"its entry's table index {} is past the table's {} rows", entry.Index, MaterialTable.size());
 		}
 		else if (entry.ContentVersion != version)
 		{
-			mismatch = FString::Format("its entry's content version is {}, the slot's {}", entry.ContentVersion, version);
+			mismatch =
+				FString::Format("its entry's content version is {}, the slot's {}", entry.ContentVersion, version);
 		}
 		else
 		{
@@ -888,13 +961,15 @@ CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 			WriteMaterialFactors(*material, expected);
 			if (std::memcmp(&expected, &row, sizeof(row)) != 0)
 			{
-				mismatch = FString::Format("its table row {} differs from its values at content version {}", entry.Index, version);
+				mismatch = FString::Format(
+					"its table row {} differs from its values at content version {}", entry.Index, version);
 			}
 		}
 		if (!mismatch.IsEmpty() && check.Mismatched++ == 0u)
 		{
 			const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
-			check.FirstMismatch = FString::Format("material {:016x} ({}): {}", table != nullptr ? table->GetId64(slot).Value : 0u, material->Name,
+			check.FirstMismatch = FString::Format(
+				"material {:016x} ({}): {}", table != nullptr ? table->GetId64(slot).Value : 0u, material->Name,
 				mismatch);
 		}
 	}
@@ -928,7 +1003,9 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 			stale = FString::Format("its entry's content version is {}, the slot's {}", entry.ContentVersion, version);
 		}
 		const gpu::SMaterialData& row = MaterialTable[entry.Index];
-		const uint32 rowSrvs[TextureSlotCount] = { row.BaseColorTexture, row.NormalTexture, row.MetallicRoughnessTexture, row.EmissiveTexture };
+		const uint32 rowSrvs[TextureSlotCount] = {
+			row.BaseColorTexture, row.NormalTexture, row.MetallicRoughnessTexture, row.EmissiveTexture
+		};
 		for (uint32 slot = 0u; slot < TextureSlotCount && stale.IsEmpty(); ++slot)
 		{
 			const STextureClaim& claim = entry.Claims[slot];
@@ -936,7 +1013,8 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 			const assets::SAssetId64 expected = ResolveClaim(*material, slot);
 			if (expected != claim.Id)
 			{
-				stale = FString::Format("its {} claim is {:016x}, the rule gives {:016x}", leaf, claim.Id.Value, expected.Value);
+				stale = FString::Format(
+					"its {} claim is {:016x}, the rule gives {:016x}", leaf, claim.Id.Value, expected.Value);
 			}
 			else if (!claim.Id.IsValid() || Assets == nullptr)
 			{
@@ -956,15 +1034,19 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 			}
 			else if (claim.Slot.IsValid() && table != nullptr && !names(table->GetId64(claim.Slot), claim.Id))
 			{
-				stale = FString::Format("its {} claim's slot holds {:016x}, not {:016x}", leaf, table->GetId64(claim.Slot).Value, claim.Id.Value);
+				stale = FString::Format(
+					"its {} claim's slot holds {:016x}, not {:016x}", leaf, table->GetId64(claim.Slot).Value,
+					claim.Id.Value);
 			}
 			else if (!claim.Slot.IsValid() && bIdle)
 			{
-				stale = FString::Format("its {} claim of {:016x} has no slot with nothing held or loading", leaf, claim.Id.Value);
+				stale = FString::Format(
+					"its {} claim of {:016x} has no slot with nothing held or loading", leaf, claim.Id.Value);
 			}
 			else if (rowSrvs[slot] != Textures.GetSrv(claim.Slot))
 			{
-				stale = FString::Format("its row's {} index is {}, the pool's SRV {}", leaf, rowSrvs[slot], Textures.GetSrv(claim.Slot));
+				stale = FString::Format(
+					"its row's {} index is {}, the pool's SRV {}", leaf, rowSrvs[slot], Textures.GetSrv(claim.Slot));
 			}
 		}
 		if (!stale.IsEmpty() && check.Stale++ == 0u)
@@ -972,7 +1054,8 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 			check.FirstStale = FString::Format("material '{}': {}", material->Name, stale);
 		}
 	}
-	log::Info(log::Assets, "texture claims: {} checked, {} stale{}", check.Checked, check.Stale,
+	log::Info(
+		log::Assets, "texture claims: {} checked, {} stale{}", check.Checked, check.Stale,
 		check.FirstStale.IsEmpty() ? FString() : FString::Format(" (first: {})", check.FirstStale));
 	return check;
 }
@@ -984,7 +1067,7 @@ uint32 CGpuScene::EnsureMaterial (assets::HAsset MaterialSlot, bool& bOutChanged
 	const SMaterial* const material = GetMaterialPayload(MaterialSlot, &version);
 	if (material == nullptr)
 	{
-		return 0u; // table slot 0 is the default material
+		return 0u;   // table slot 0 is the default material
 	}
 	auto it = MaterialEntries.find(MaterialSlot);
 	const bool bNew = it == MaterialEntries.end();
@@ -1098,7 +1181,8 @@ bool CGpuScene::Update (CRenderContext& Context)
 		def.SpecularFactor = 1.0f;
 		def.AlphaCutoff = 0.5f;
 		def.Ior = 1.5f;
-		def.BaseColorTexture = def.NormalTexture = def.MetallicRoughnessTexture = def.EmissiveTexture = FRT_INVALID_INDEX;
+		def.BaseColorTexture = def.NormalTexture = def.MetallicRoughnessTexture = def.EmissiveTexture =
+			FRT_INVALID_INDEX;
 		MaterialTable.push_back(def);
 	}
 
@@ -1195,13 +1279,17 @@ bool CGpuScene::Update (CRenderContext& Context)
 	if (bGeometryTableDirty || bMaterialTableDirty)
 	{
 		BuildGeometryRows(modelOrder);
-		UploadTable(Context, GeometryBuffer, GeometryTable.data(), GeometryTable.size() * sizeof(gpu::SGeometryData), sizeof(gpu::SGeometryData), "GeometryTable");
+		UploadTable(
+			Context, GeometryBuffer, GeometryTable.data(), GeometryTable.size() * sizeof(gpu::SGeometryData),
+			sizeof(gpu::SGeometryData), "GeometryTable");
 		bGeometryTableDirty = false;
 		bChanged = true;
 	}
 	if (bMaterialTableDirty)
 	{
-		UploadTable(Context, MaterialBuffer, MaterialTable.data(), MaterialTable.size() * sizeof(gpu::SMaterialData), sizeof(gpu::SMaterialData), "MaterialTable");
+		UploadTable(
+			Context, MaterialBuffer, MaterialTable.data(), MaterialTable.size() * sizeof(gpu::SMaterialData),
+			sizeof(gpu::SMaterialData), "MaterialTable");
 		bMaterialTableDirty = false;
 		bChanged = true;
 	}
@@ -1226,7 +1314,8 @@ bool CGpuScene::Update (CRenderContext& Context)
 		const bool bNegative = ComputeNormalMatrix(src.ObjectToWorld, dst.NormalToWorld);
 		dst.GeometryBase = model.GeometryBase;
 		dst.GeometryCount = model.SectionCount;
-		dst.Flags = (bNegative ? gpu::InstanceFlag_NegativeDeterminant : 0u) | (src.bHelper ? gpu::InstanceFlag_Helper : 0u);
+		dst.Flags =
+			(bNegative ? gpu::InstanceFlag_NegativeDeterminant : 0u) | (src.bHelper ? gpu::InstanceFlag_Helper : 0u);
 		dst.EmissiveTriangleBase = FRT_INVALID_INDEX;
 		if (model.EmissiveTriangleCount > 0u && !src.bHelper)
 		{
@@ -1244,19 +1333,24 @@ bool CGpuScene::Update (CRenderContext& Context)
 		{
 			for (uint32 c = 0; c < 8u; ++c)
 			{
-				const DirectX::XMFLOAT3 corner = TransformPoint(src.ObjectToWorld,
-					(c & 1u) ? model.BoundsMax.x : model.BoundsMin.x,
-					(c & 2u) ? model.BoundsMax.y : model.BoundsMin.y,
-					(c & 4u) ? model.BoundsMax.z : model.BoundsMin.z);
-				sceneMin = { (std::min)(sceneMin.x, corner.x), (std::min)(sceneMin.y, corner.y), (std::min)(sceneMin.z, corner.z) };
-				sceneMax = { (std::max)(sceneMax.x, corner.x), (std::max)(sceneMax.y, corner.y), (std::max)(sceneMax.z, corner.z) };
+				const DirectX::XMFLOAT3 corner = TransformPoint(
+					src.ObjectToWorld, (c & 1u) ? model.BoundsMax.x : model.BoundsMin.x,
+					(c & 2u) ? model.BoundsMax.y : model.BoundsMin.y, (c & 4u) ? model.BoundsMax.z : model.BoundsMin.z);
+				sceneMin = {
+					(std::min)(sceneMin.x, corner.x), (std::min)(sceneMin.y, corner.y), (std::min)(sceneMin.z, corner.z)
+				};
+				sceneMax = {
+					(std::max)(sceneMax.x, corner.x), (std::max)(sceneMax.y, corner.y), (std::max)(sceneMax.z, corner.z)
+				};
 			}
 		}
 	}
 	PreviousTransforms = std::move(currentTransforms);
 	if (!FrameInstances.empty() && sceneMax.x >= sceneMin.x)
 	{
-		SceneCenter = { 0.5f * (sceneMin.x + sceneMax.x), 0.5f * (sceneMin.y + sceneMax.y), 0.5f * (sceneMin.z + sceneMax.z) };
+		SceneCenter = {
+			0.5f * (sceneMin.x + sceneMax.x), 0.5f * (sceneMin.y + sceneMax.y), 0.5f * (sceneMin.z + sceneMax.z)
+		};
 		SceneMin = sceneMin;
 		SceneMax = sceneMax;
 		const float dx = sceneMax.x - sceneMin.x, dy = sceneMax.y - sceneMin.y, dz = sceneMax.z - sceneMin.z;
@@ -1267,7 +1361,9 @@ bool CGpuScene::Update (CRenderContext& Context)
 		InstanceHash = instanceHash;
 		bChanged = true;
 	}
-	UploadTable(Context, InstanceBuffer, InstanceTable.data(), InstanceTable.size() * sizeof(gpu::SInstanceData), sizeof(gpu::SInstanceData), "InstanceTable");
+	UploadTable(
+		Context, InstanceBuffer, InstanceTable.data(), InstanceTable.size() * sizeof(gpu::SInstanceData),
+		sizeof(gpu::SInstanceData), "InstanceTable");
 
 	// Emissive triangles (rebuilt only when the set of emissive instances changes).
 	emissiveHash = HashValue(emissiveHash, GeometryLayoutHash);
@@ -1300,7 +1396,8 @@ bool CGpuScene::Update (CRenderContext& Context)
 				const gpu::SMaterialData& m = MaterialTable[g.MaterialIndex];
 				const SMeshSection& section = published.Sections[s];
 				// MaterialIndex bounds-checked (decision 33, `:1518` at BASE): out of range has no entry, so white.
-				const assets::HAsset material = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
+				const assets::HAsset material = section.MaterialIndex < model.Materials.size()
+					? model.Materials[section.MaterialIndex].Handle
 					: assets::HAsset {};
 				const DirectX::XMFLOAT4 avg = GetTextureAverage(material, 3u);
 				const float er = m.EmissiveFactor.x * avg.x;
@@ -1334,9 +1431,12 @@ bool CGpuScene::Update (CRenderContext& Context)
 				}
 			}
 		}
-		UploadTable(Context, EmissiveBuffer, EmissiveTriangles.data(), EmissiveTriangles.size() * sizeof(gpu::SEmissiveTriangle), sizeof(gpu::SEmissiveTriangle), "EmissiveTriangles");
+		UploadTable(
+			Context, EmissiveBuffer, EmissiveTriangles.data(),
+			EmissiveTriangles.size() * sizeof(gpu::SEmissiveTriangle), sizeof(gpu::SEmissiveTriangle),
+			"EmissiveTriangles");
 		bChanged = true;
-		LightHash = 0u; // force the alias table to be rebuilt
+		LightHash = 0u;   // force the alias table to be rebuilt
 	}
 	else
 	{
@@ -1364,7 +1464,9 @@ bool CGpuScene::Update (CRenderContext& Context)
 	BuildLightTables(Context);
 
 	// Portals.
-	UploadTable(Context, PortalBuffer, FramePortals.data(), FramePortals.size() * sizeof(gpu::SPortalData), sizeof(gpu::SPortalData), "Portals");
+	UploadTable(
+		Context, PortalBuffer, FramePortals.data(), FramePortals.size() * sizeof(gpu::SPortalData),
+		sizeof(gpu::SPortalData), "Portals");
 
 	BuildTlas(Context);
 
@@ -1387,7 +1489,8 @@ bool CGpuScene::Update (CRenderContext& Context)
 			draw.IndexOffset = section.IndexOffset;
 			draw.VertexOffset = static_cast<int32>(section.VertexOffset);
 			const SMaterial* material = section.MaterialIndex < model.Materials.size()
-											? GetMaterialPayload(model.Materials[section.MaterialIndex].Handle) : nullptr;
+				? GetMaterialPayload(model.Materials[section.MaterialIndex].Handle)
+				: nullptr;
 			draw.bAlphaBlend = material && material->AlphaMode == EAlphaMode::Blend;
 			draw.bAlphaTested = material && material->AlphaMode == EAlphaMode::Mask;
 			draw.bHelper = FrameInstances[i].bHelper;
@@ -1397,9 +1500,17 @@ bool CGpuScene::Update (CRenderContext& Context)
 			draw.BoundsMax = { -1e30f, -1e30f, -1e30f };
 			for (uint32 c = 0; c < 8u; ++c)
 			{
-				const DirectX::XMFLOAT3 p = TransformPoint(FrameInstances[i].ObjectToWorld, (c & 1u) ? hi.x : lo.x, (c & 2u) ? hi.y : lo.y, (c & 4u) ? hi.z : lo.z);
-				draw.BoundsMin = { (std::min)(draw.BoundsMin.x, p.x), (std::min)(draw.BoundsMin.y, p.y), (std::min)(draw.BoundsMin.z, p.z) };
-				draw.BoundsMax = { (std::max)(draw.BoundsMax.x, p.x), (std::max)(draw.BoundsMax.y, p.y), (std::max)(draw.BoundsMax.z, p.z) };
+				const DirectX::XMFLOAT3 p = TransformPoint(
+					FrameInstances[i].ObjectToWorld, (c & 1u) ? hi.x : lo.x, (c & 2u) ? hi.y : lo.y,
+					(c & 4u) ? hi.z : lo.z);
+				draw.BoundsMin = {
+					(std::min)(draw.BoundsMin.x, p.x), (std::min)(draw.BoundsMin.y, p.y),
+					(std::min)(draw.BoundsMin.z, p.z)
+				};
+				draw.BoundsMax = {
+					(std::max)(draw.BoundsMax.x, p.x), (std::max)(draw.BoundsMax.y, p.y),
+					(std::max)(draw.BoundsMax.z, p.z)
+				};
 			}
 			Draws.push_back(draw);
 		}
@@ -1458,7 +1569,12 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 		// SunDirection points from the sun toward the scene; lights store the direction TO it.
 		float dx = -sky.SunDirection.x, dy = -sky.SunDirection.y, dz = -sky.SunDirection.z;
 		const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
-		if (len > 0.0f) { dx /= len; dy /= len; dz /= len; }
+		if (len > 0.0f)
+		{
+			dx /= len;
+			dy /= len;
+			dz /= len;
+		}
 		sun.AxisU = { dx, dy, dz };
 		// SunIntensity is the irradiance at normal incidence; spread it over the disk.
 		const float scale = sky.SunIntensity / sun.SolidAngle;
@@ -1515,7 +1631,8 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 					sunArea = 0.0f;
 					for (const gpu::SPortalData& portal : FramePortals)
 					{
-						const float c = portal.Normal.x * light.AxisU.x + portal.Normal.y * light.AxisU.y + portal.Normal.z * light.AxisU.z;
+						const float c = portal.Normal.x * light.AxisU.x + portal.Normal.y * light.AxisU.y
+							+ portal.Normal.z * light.AxisU.z;
 						sunArea += portal.Area * std::abs(c);
 					}
 				}
@@ -1530,19 +1647,21 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 			case gpu::LightType_Sphere:
 			case gpu::LightType_Spot:
 				power = light.Radius > 0.0f
-							? Luminance(light.Radiance.x, light.Radiance.y, light.Radiance.z) * 4.0f * kPi * kPi * light.Radius * light.Radius
-							: Luminance(light.Radiance.x, light.Radiance.y, light.Radiance.z) * 4.0f * kPi;
+					? Luminance(light.Radiance.x, light.Radiance.y, light.Radiance.z) * 4.0f * kPi * kPi * light.Radius
+						* light.Radius
+					: Luminance(light.Radiance.x, light.Radiance.y, light.Radiance.z) * 4.0f * kPi;
 				break;
 			case gpu::LightType_Rect:
 			{
-				const float u = std::sqrt(light.AxisU.x * light.AxisU.x + light.AxisU.y * light.AxisU.y + light.AxisU.z * light.AxisU.z);
-				const float v = std::sqrt(light.AxisV.x * light.AxisV.x + light.AxisV.y * light.AxisV.y + light.AxisV.z * light.AxisV.z);
+				const float u = std::sqrt(
+					light.AxisU.x * light.AxisU.x + light.AxisU.y * light.AxisU.y + light.AxisU.z * light.AxisU.z);
+				const float v = std::sqrt(
+					light.AxisV.x * light.AxisV.x + light.AxisV.y * light.AxisV.y + light.AxisV.z * light.AxisV.z);
 				const float sides = (light.Flags & gpu::LightFlag_TwoSided) ? 2.0f : 1.0f;
 				power = Luminance(light.Radiance.x, light.Radiance.y, light.Radiance.z) * kPi * 4.0f * u * v * sides;
 				break;
 			}
-			default:
-				break;
+			default: break;
 		}
 		if (light.Type != gpu::LightType_Sun && light.Type != gpu::LightType_Sky)
 		{
@@ -1567,14 +1686,19 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 	{
 		LightHash = hash;
 		const float total = (std::max)(sunPower + skyPower + analyticPower + emissivePower, 1e-30f);
-		std::fprintf(stdout, "[lights] selection: sun %.3f sky %.3f analytic %.3f emissive %.3f (%zu triangles)%s\n",
+		std::fprintf(
+			stdout, "[lights] selection: sun %.3f sky %.3f analytic %.3f emissive %.3f (%zu triangles)%s\n",
 			sunPower / total, skyPower / total, analyticPower / total, emissivePower / total, EmissiveTriangles.size(),
 			portalArea > 0.0f ? " [portal-weighted distant lights]" : "");
 		std::fflush(stdout);
 		BuildAliasTable(weights, AliasTable);
-		UploadTable(Context, AliasBuffer, AliasTable.data(), AliasTable.size() * sizeof(gpu::SAliasEntry), sizeof(gpu::SAliasEntry), "LightAliasTable");
+		UploadTable(
+			Context, AliasBuffer, AliasTable.data(), AliasTable.size() * sizeof(gpu::SAliasEntry),
+			sizeof(gpu::SAliasEntry), "LightAliasTable");
 	}
-	UploadTable(Context, LightBuffer, LightTable.data(), LightTable.size() * sizeof(gpu::SLightData), sizeof(gpu::SLightData), "Lights");
+	UploadTable(
+		Context, LightBuffer, LightTable.data(), LightTable.size() * sizeof(gpu::SLightData), sizeof(gpu::SLightData),
+		"Lights");
 }
 
 nvrhi::rt::AccelStructBuildFlags CGpuScene::TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags)
@@ -1648,7 +1772,8 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 	rhi::CBarrierBatch barriers;
 	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructWrite);
 	barriers.Flush(Context.CommandList);
-	Context.CommandList->buildTopLevelAccelStruct(tlas, TlasInstances.data(), TlasInstances.size(), TlasBuildCallFlags(tlas->getDesc().buildFlags));
+	Context.CommandList->buildTopLevelAccelStruct(
+		tlas, TlasInstances.data(), TlasInstances.size(), TlasBuildCallFlags(tlas->getDesc().buildFlags));
 	// After it, the TLAS home (a UAV barrier), before anything reads it: the views' t0, the radiance cache's ray queries
 	// and DispatchRays come later in the frame.
 	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructRead);
@@ -1667,7 +1792,7 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 		const int rows = 64;
 		for (int r = 0; r < rows; ++r)
 		{
-			const float y = -1.0f + (2.0f * r + 1.0f) / rows; // uniform in cos = uniform in solid angle
+			const float y = -1.0f + (2.0f * r + 1.0f) / rows;   // uniform in cos = uniform in solid angle
 			const DirectX::XMFLOAT3 c = EvalProceduralSkyCpu(sky, y);
 			sum += Luminance(c.x, c.y, c.z);
 		}
@@ -1714,7 +1839,9 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 	{
 		const uint32 filter[4] = { SkyEnvironment.Srv, SkyPrefiltered.Uav, SkyPrefilterSize, SkyPrefilterSlices };
 		Context.SetRootConstants(filter, 4u);
-		Context.Dispatch(SkyPrefilterPipeline, rhi::DivideRoundUp(SkyPrefilterSize, 8u), rhi::DivideRoundUp(SkyPrefilterSize, 8u), SkyPrefilterSlices);
+		Context.Dispatch(
+			SkyPrefilterPipeline, rhi::DivideRoundUp(SkyPrefilterSize, 8u), rhi::DivideRoundUp(SkyPrefilterSize, 8u),
+			SkyPrefilterSlices);
 	}
 	{
 		const uint32 filter[4] = { SkyEnvironment.Srv, SkyIrradiance.Uav, SkyIrradianceSize, 1u };
@@ -1751,7 +1878,7 @@ void CGpuScene::UpdateRasterLighting ()
 	RasterEmitters.clear();
 	struct SSurface
 	{
-		float Area = 0.0f;                  // world area x opacity coverage
+		float Area = 0.0f;   // world area x opacity coverage
 		float Reflectance[3] = {};
 		DirectX::XMFLOAT3 BoundsMin = {};
 		DirectX::XMFLOAT3 BoundsMax = {};
@@ -1773,10 +1900,9 @@ void CGpuScene::UpdateRasterLighting ()
 		// The published version's sections (decision 33): their area, centroid and bounds, as EnsureModel computed them.
 		const assets::TAssetSpan<SMeshSection>& meshSections = entry.Published->Sections;
 		const DirectX::XMFLOAT3X4& xf = instance.ObjectToWorld;
-		const float det =
-			xf.m[0][0] * (xf.m[1][1] * xf.m[2][2] - xf.m[1][2] * xf.m[2][1]) -
-			xf.m[0][1] * (xf.m[1][0] * xf.m[2][2] - xf.m[1][2] * xf.m[2][0]) +
-			xf.m[0][2] * (xf.m[1][0] * xf.m[2][1] - xf.m[1][1] * xf.m[2][0]);
+		const float det = xf.m[0][0] * (xf.m[1][1] * xf.m[2][2] - xf.m[1][2] * xf.m[2][1])
+			- xf.m[0][1] * (xf.m[1][0] * xf.m[2][2] - xf.m[1][2] * xf.m[2][0])
+			+ xf.m[0][2] * (xf.m[1][0] * xf.m[2][1] - xf.m[1][1] * xf.m[2][0]);
 		const float areaScale = std::pow(std::abs(det), 2.0f / 3.0f);
 
 		double emitterArea = 0.0;
@@ -1790,9 +1916,11 @@ void CGpuScene::UpdateRasterLighting ()
 				break;
 			}
 			const gpu::SGeometryData& g = GeometryTable[entry.GeometryBase + s];
-			const gpu::SMaterialData& m = MaterialTable[(std::min)(g.MaterialIndex, static_cast<uint32>(MaterialTable.size() - 1u))];
+			const gpu::SMaterialData& m =
+				MaterialTable[(std::min)(g.MaterialIndex, static_cast<uint32>(MaterialTable.size() - 1u))];
 			const uint32 mi = meshSections[s].MaterialIndex;
-			const assets::HAsset material = mi < model.Materials.size() ? model.Materials[mi].Handle : assets::HAsset {};
+			const assets::HAsset material =
+				mi < model.Materials.size() ? model.Materials[mi].Handle : assets::HAsset {};
 			const DirectX::XMFLOAT4 baseAvg = GetTextureAverage(material, 0u);
 			const DirectX::XMFLOAT4 mrAvg = GetTextureAverage(material, 2u);
 			const DirectX::XMFLOAT4 emissiveAvg = GetTextureAverage(material, 3u);
@@ -1805,7 +1933,9 @@ void CGpuScene::UpdateRasterLighting ()
 			// the diffuse base, mixed with the metal (whose reflectance is its base colour).
 			const float f0 = 0.04f * m.SpecularFactor;
 			const float coat = f0 + (1.0f - f0) / 21.0f;
-			const float base[3] = { m.BaseColorFactor.x * baseAvg.x, m.BaseColorFactor.y * baseAvg.y, m.BaseColorFactor.z * baseAvg.z };
+			const float base[3] = {
+				m.BaseColorFactor.x * baseAvg.x, m.BaseColorFactor.y * baseAvg.y, m.BaseColorFactor.z * baseAvg.z
+			};
 			SSurface surface;
 			surface.Area = area * coverage;
 			for (uint32 c = 0; c < 3u; ++c)
@@ -1826,16 +1956,26 @@ void CGpuScene::UpdateRasterLighting ()
 				surface.BoundsMax = { -1e30f, -1e30f, -1e30f };
 				for (uint32 corner = 0; corner < 8u; ++corner)
 				{
-					const DirectX::XMFLOAT3 w = TransformPoint(xf, (corner & 1u) ? hi.x : lo.x, (corner & 2u) ? hi.y : lo.y, (corner & 4u) ? hi.z : lo.z);
-					surface.BoundsMin = { (std::min)(surface.BoundsMin.x, w.x), (std::min)(surface.BoundsMin.y, w.y), (std::min)(surface.BoundsMin.z, w.z) };
-					surface.BoundsMax = { (std::max)(surface.BoundsMax.x, w.x), (std::max)(surface.BoundsMax.y, w.y), (std::max)(surface.BoundsMax.z, w.z) };
+					const DirectX::XMFLOAT3 w = TransformPoint(
+						xf, (corner & 1u) ? hi.x : lo.x, (corner & 2u) ? hi.y : lo.y, (corner & 4u) ? hi.z : lo.z);
+					surface.BoundsMin = {
+						(std::min)(surface.BoundsMin.x, w.x), (std::min)(surface.BoundsMin.y, w.y),
+						(std::min)(surface.BoundsMin.z, w.z)
+					};
+					surface.BoundsMax = {
+						(std::max)(surface.BoundsMax.x, w.x), (std::max)(surface.BoundsMax.y, w.y),
+						(std::max)(surface.BoundsMax.z, w.z)
+					};
 				}
 			}
 			surfaces.push_back(surface);
 			if ((g.Flags & gpu::GeometryFlag_Emissive) != 0u)
 			{
 				// Same convention as the path tracer's emissive triangles: pi * L per unit area.
-				const float emitted[3] = { m.EmissiveFactor.x * emissiveAvg.x, m.EmissiveFactor.y * emissiveAvg.y, m.EmissiveFactor.z * emissiveAvg.z };
+				const float emitted[3] = {
+					m.EmissiveFactor.x * emissiveAvg.x, m.EmissiveFactor.y * emissiveAvg.y,
+					m.EmissiveFactor.z * emissiveAvg.z
+				};
 				const DirectX::XMFLOAT3& oc = meshSections[s].Centroid;
 				const DirectX::XMFLOAT3 wc = TransformPoint(xf, oc.x, oc.y, oc.z);
 				emitterArea += area;
@@ -1854,14 +1994,18 @@ void CGpuScene::UpdateRasterLighting ()
 			emitter.Position = {
 				static_cast<float>(emitterCentroid[0] / emitterArea),
 				static_cast<float>(emitterCentroid[1] / emitterArea),
-				static_cast<float>(emitterCentroid[2] / emitterArea) };
+				static_cast<float>(emitterCentroid[2] / emitterArea)
+			};
 			// A sphere of the same area and power: radius from 4 pi r^2 = A, radiance = flux / (pi A).
 			emitter.Radius = static_cast<float>(std::sqrt(emitterArea / (4.0 * kPi)));
 			emitter.Radiance = {
 				static_cast<float>(emitterFlux[0] / (kPi * emitterArea)),
 				static_cast<float>(emitterFlux[1] / (kPi * emitterArea)),
-				static_cast<float>(emitterFlux[2] / (kPi * emitterArea)) };
-			emitter.Power = Luminance(static_cast<float>(emitterFlux[0]), static_cast<float>(emitterFlux[1]), static_cast<float>(emitterFlux[2]));
+				static_cast<float>(emitterFlux[2] / (kPi * emitterArea))
+			};
+			emitter.Power = Luminance(
+				static_cast<float>(emitterFlux[0]), static_cast<float>(emitterFlux[1]),
+				static_cast<float>(emitterFlux[2]));
 			emitter.InstanceIndex = static_cast<uint32>(i);
 			if (emitter.Power > 0.0f)
 			{
@@ -1869,7 +2013,8 @@ void CGpuScene::UpdateRasterLighting ()
 			}
 		}
 	}
-	std::stable_sort(RasterEmitters.begin(), RasterEmitters.end(),
+	std::stable_sort(
+		RasterEmitters.begin(), RasterEmitters.end(),
 		[] (const SRasterEmitter& A, const SRasterEmitter& B) { return A.Power > B.Power; });
 
 	// Only a scene that declares portals says it is closed: then the sun and the sky enter
@@ -1891,8 +2036,11 @@ void CGpuScene::UpdateRasterLighting ()
 			bool bAllOutside = true;
 			for (uint32 corner = 0; corner < 8u && bAllOutside; ++corner)
 			{
-				const float x = (corner & 1u) ? Hi.x : Lo.x, y = (corner & 2u) ? Hi.y : Lo.y, z = (corner & 4u) ? Hi.z : Lo.z;
-				bAllOutside = (x - portal.Center.x) * portal.Normal.x + (y - portal.Center.y) * portal.Normal.y + (z - portal.Center.z) * portal.Normal.z < 0.0f;
+				const float x = (corner & 1u) ? Hi.x : Lo.x, y = (corner & 2u) ? Hi.y : Lo.y,
+					z = (corner & 4u) ? Hi.z : Lo.z;
+				bAllOutside = (x - portal.Center.x) * portal.Normal.x + (y - portal.Center.y) * portal.Normal.y
+						+ (z - portal.Center.z) * portal.Normal.z
+					< 0.0f;
 			}
 			if (bAllOutside)
 			{
@@ -1904,13 +2052,13 @@ void CGpuScene::UpdateRasterLighting ()
 	const float inside[3] = {
 		static_cast<float>(surfaceCentroid[0] * surfaceWeight),
 		static_cast<float>(surfaceCentroid[1] * surfaceWeight),
-		static_cast<float>(surfaceCentroid[2] * surfaceWeight) };
+		static_cast<float>(surfaceCentroid[2] * surfaceWeight)
+	};
 	for (gpu::SPortalData portal : FramePortals)
 	{
-		const float side =
-			(inside[0] - portal.Center.x) * portal.Normal.x +
-			(inside[1] - portal.Center.y) * portal.Normal.y +
-			(inside[2] - portal.Center.z) * portal.Normal.z;
+		const float side = (inside[0] - portal.Center.x) * portal.Normal.x
+			+ (inside[1] - portal.Center.y) * portal.Normal.y
+			+ (inside[2] - portal.Center.z) * portal.Normal.z;
 		if (side < 0.0f)
 		{
 			portal.Normal = { -portal.Normal.x, -portal.Normal.y, -portal.Normal.z };
@@ -1949,7 +2097,8 @@ void CGpuScene::UpdateRasterLighting ()
 		{
 			const gpu::SLightData& sun = LightTable[SunLightIndex];
 			// The sun must be on the outer side (portal normals face the interior).
-			const float c = -(portal.Normal.x * sun.AxisU.x + portal.Normal.y * sun.AxisU.y + portal.Normal.z * sun.AxisU.z);
+			const float c =
+				-(portal.Normal.x * sun.AxisU.x + portal.Normal.y * sun.AxisU.y + portal.Normal.z * sun.AxisU.z);
 			if (c > 0.0f)
 			{
 				flux[0] += sun.Radiance.x * sun.SolidAngle * portal.Area * c;
@@ -1972,7 +2121,8 @@ void CGpuScene::UpdateRasterLighting ()
 				for (int k = 0; k < columns; ++k)
 				{
 					const float phi = 2.0f * kPi * (k + 0.5f) / columns;
-					const float cosine = -(portal.Normal.x * ring * std::cos(phi) + portal.Normal.y * y + portal.Normal.z * ring * std::sin(phi));
+					const float cosine = -(portal.Normal.x * ring * std::cos(phi) + portal.Normal.y * y
+						+ portal.Normal.z * ring * std::sin(phi));
 					if (cosine > 0.0f)
 					{
 						e[0] += radiance.x * cosine * cell;
@@ -2000,14 +2150,16 @@ void CGpuScene::UpdateRasterLighting ()
 	if (std::abs(luminance - LoggedAmbientLuminance) > 0.01f * (std::max)(luminance, 1e-12f))
 	{
 		LoggedAmbientLuminance = luminance;
-		std::printf("[raster] enclosure: area %.1f m2, albedo %.3f %.3f %.3f, flux %.2f %.2f %.2f W, ambient radiance %.3g %.3g %.3g, %zu emitter(s)\n",
+		std::printf(
+			"[raster] enclosure: area %.1f m2, albedo %.3f %.3f %.3f, flux %.2f %.2f %.2f W, ambient radiance %.3g %.3g %.3g, %zu emitter(s)\n",
 			RasterAmbient.Area, RasterAmbient.Albedo.x, RasterAmbient.Albedo.y, RasterAmbient.Albedo.z,
-			RasterAmbient.Flux.x, RasterAmbient.Flux.y, RasterAmbient.Flux.z,
-			RasterAmbient.Radiance.x, RasterAmbient.Radiance.y, RasterAmbient.Radiance.z, RasterEmitters.size());
+			RasterAmbient.Flux.x, RasterAmbient.Flux.y, RasterAmbient.Flux.z, RasterAmbient.Radiance.x,
+			RasterAmbient.Radiance.y, RasterAmbient.Radiance.z, RasterEmitters.size());
 		for (const gpu::SPortalData& portal : RasterAmbient.Portals)
 		{
-			std::printf("[raster] portal at %.2f %.2f %.2f, interior normal %.2f %.2f %.2f, %.2f m2\n",
-				portal.Center.x, portal.Center.y, portal.Center.z, portal.Normal.x, portal.Normal.y, portal.Normal.z, portal.Area);
+			std::printf(
+				"[raster] portal at %.2f %.2f %.2f, interior normal %.2f %.2f %.2f, %.2f m2\n", portal.Center.x,
+				portal.Center.y, portal.Center.z, portal.Normal.x, portal.Normal.y, portal.Normal.z, portal.Area);
 		}
 	}
 }

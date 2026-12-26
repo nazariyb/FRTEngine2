@@ -29,14 +29,20 @@
 //
 // No include guard: an X-macro table, included once per use with FRT_BUILDER defined.
 
-FRT_BUILDER("Shader.Dxil", "6356584acd9c41a18b7b695fe38ea7e2", "3afe533586cc96fe",
+FRT_BUILDER(
+	"Shader.Dxil",
+	"cf182bb7ba66491b9903f6e9bcaf6446",
+	"cf33465ef6da86f5",
 	"Core/Source/Graphics/Render/RHI/ShaderCompiler.*;"
 	"Core/Source/Graphics/Render/RHI/ShaderCache.*;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
 // frt.Raw (fonts, a rule file's Raw list): the file's bytes as Data, its size in the §11.3 Header (M6 piece C6), written
 // through the one container codec: its writer, its little-endian encoding and its type ids.
-FRT_BUILDER("Raw", "1a7836e7f6ba482d8a8e977699b268cb", "37ecf248ed04e2a9",
+FRT_BUILDER(
+	"Raw",
+	"f1d9af506da144cab2887f13285458f7",
+	"19cf8988e09ffdba",
 	"Core/Source/Assets/Pipeline/Builders/RawBuilder.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*")
@@ -46,7 +52,10 @@ FRT_BUILDER("Raw", "1a7836e7f6ba482d8a8e977699b268cb", "37ecf248ed04e2a9",
 // (CookedContainer's data chunk and import table over CookedLayout's writer), the YAML parser and the text decoding, the
 // upgraders and the tree edit, the tree <-> cooked walkers with their per-kind encoders, scalar conversions, reference
 // reader and custom value types, the defaults tree (the C++ defaults layer) and the asset ids.
-FRT_BUILDER("DataAsset", "6c1a84dbca3146a8b3562ed5eba2f3ab", "6950adf1728df271",
+FRT_BUILDER(
+	"DataAsset",
+	"490715d8e82c4261b7c2eef588b197a9",
+	"950744e31eab154d",
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
@@ -67,7 +76,10 @@ FRT_BUILDER("DataAsset", "6c1a84dbca3146a8b3562ed5eba2f3ab", "6950adf1728df271",
 // frt.DataTable tables (M6 piece H6): the table payload of §11.3 and §8.13, from a `.frt` document or from the tree a CSV's
 // Translate step wrote (the Translate:DataTable.Csv row). The DataAsset builder's sources (it shares the reading and cooking)
 // and the table builder; the tree's binary form is DataTree.cpp's. The file's row renames come through the build service.
-FRT_BUILDER("DataTable", "1a38804c713d4eba88dc311530db3f9b", "b5b89ff5cafa8913",
+FRT_BUILDER(
+	"DataTable",
+	"017701949b1d4f25a6f6eb3f4b1d47fa",
+	"012cdb7b6c372da8",
 	"Core/Source/Assets/Pipeline/Builders/DataTableBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
@@ -91,7 +103,10 @@ FRT_BUILDER("DataTable", "1a38804c713d4eba88dc311530db3f9b", "b5b89ff5cafa8913",
 // this row, ImporterTable's TranslateBuilder column), which the DataTable builder cooks. The sources are the importer
 // (Translate and the column mapping; Analyze shares the file), the CSV codec, the decoding of a UTF-16 file, and the tree
 // with its binary form.
-FRT_BUILDER("Translate:DataTable.Csv", "8a31294e71ad49019e7740776316f085", "d5b3aefffe7230a0",
+FRT_BUILDER(
+	"Translate:DataTable.Csv",
+	"aae77916faa44795a31cc995e3004bb9",
+	"33087ee565cc26a9",
 	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
 	"Core/Source/Reflect/Csv.cpp;"
 	"Core/Source/Reflect/DataTree.cpp;"
@@ -107,7 +122,10 @@ FRT_BUILDER("Translate:DataTable.Csv", "8a31294e71ad49019e7740776316f085", "d5b3
 // input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built. A model's
 // `material:` sub-assets are built from the model's intermediate (M9a piece B9, decisions 17 and 48): its codec joins the
 // list (the cooked mesh formats, MeshTypes.*, do not: an edit of a runtime reader moves the Mesh and Model rows only).
-FRT_BUILDER("Material", "21ab136fc4794a64927fe4a936cd5b9e", "9556cf2594a83967",
+FRT_BUILDER(
+	"Material",
+	"a20c7e1a71b94cc39cde72836c3c18fc",
+	"b52a07ff0ebb180b",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
@@ -142,7 +160,10 @@ FRT_BUILDER("Material", "21ab136fc4794a64927fe4a936cd5b9e", "9556cf2594a83967",
 // cross-piece fix XF2 (texture-1): the asset ids, whose MakeSubId finds the step's label in a mount path where the file and
 // the label may both hold '#' (`image:#0`, `image:Albedo#2`); and a renamed image's label from the first "#image:" (the
 // XF2 review: `image:Panel#image:Detail`).
-FRT_BUILDER("Texture", "be9af95b73a34e3bb11b71e90bddc0a9", "62fe7520bb369221",
+FRT_BUILDER(
+	"Texture",
+	"97c55672ccb7450b812573632a121d46",
+	"52cd8fc4e0b2164a",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
@@ -161,7 +182,10 @@ FRT_BUILDER("Texture", "be9af95b73a34e3bb11b71e90bddc0a9", "62fe7520bb369221",
 // third-party code, §7.3 "Versions are composite"). M9c's cross-piece fix XF2 (formats-1): the zip reader's refusals from the
 // directory alone are one check (CheckZipEntryExtractable), which Analyze's bounded prefix and whole-entry read share (no
 // extracted byte changes).
-FRT_BUILDER("Translate:Texture.Krita", "ac91fa144eac48cf8b72eccffa5b1539", "197ad0d2afa0168c",
+FRT_BUILDER(
+	"Translate:Texture.Krita",
+	"eb67699b72c5458c837ae0aa31f194df",
+	"815ebe46eebeff4f",
 	"Core/Source/Assets/Pipeline/Importers/KritaTranslate.*;"
 	"Core/Source/Assets/Pipeline/ZipRead.*;"
 	"Core/Source/Hash/Crc32.*;"
@@ -178,7 +202,10 @@ FRT_BUILDER("Translate:Texture.Krita", "ac91fa144eac48cf8b72eccffa5b1539", "197a
 // either moves this GUID (§7.3 "Versions are composite", as the Texture row lists stb_image.h). Since M9c (piece G, decisions
 // 26, 45-47) the translation is TranslateGltf, shared with Model.Blender's Translate, and it also writes each embedded image a
 // built material uses as a value `Image:<label>` in TranslatedImage.h's format, the intermediate being FRMI v2.
-FRT_BUILDER("Translate:Model.Gltf", "baee67d1d36c4eb3bdbe45f48c0597e1", "c3b02291eda6f774",
+FRT_BUILDER(
+	"Translate:Model.Gltf",
+	"ef97fd04cd9b45dc9753c96e6bfb8c66",
+	"bde680d4656ad2b4",
 	"Core/Source/Assets/Pipeline/Importers/GltfImporter.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
@@ -203,7 +230,10 @@ FRT_BUILDER("Translate:Model.Gltf", "baee67d1d36c4eb3bdbe45f48c0597e1", "c3b0229
 // the import and its I/O, the JSON parse, the kernel, the intermediate's codec, the URI decoding, cgltf and Assimp) and the JSON
 // writer the label table's bytes go through. M9c's cross-piece fix XF2 (texture-3): a written image is embedded only when it
 // is a PNG or a JPEG.
-FRT_BUILDER("Translate:Model.Blender", "4b1dcdbb5944414bb4f7f1aecaa6533f", "9ed3a86c30478724",
+FRT_BUILDER(
+	"Translate:Model.Blender",
+	"0161871b16e54a408eb17a9f91eb1993",
+	"d9aaa650614ad665",
 	"Core/Source/Assets/Pipeline/Importers/BlenderTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
@@ -226,7 +256,10 @@ FRT_BUILDER("Translate:Model.Blender", "4b1dcdbb5944414bb4f7f1aecaa6533f", "9ed3
 // cooked mesh format, the intermediate's codec and the cooked container layouts (CookedLayout's writer and
 // CookedContainer's little-endian codec and type ids, which the format writes through). An edit of a runtime reader
 // (MeshTypes.*) moves this row and the Model row only.
-FRT_BUILDER("Mesh", "71367aa315db492fa413e3df64e06d91", "088bbd2c9a98a505",
+FRT_BUILDER(
+	"Mesh",
+	"a53a7d3a76254f14877900fa57c13992",
+	"f7d23984ded9edf6",
 	"Core/Source/Assets/Pipeline/Builders/MeshBuilder.*;"
 	"Core/Source/Assets/Types/MeshDerived.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
@@ -240,7 +273,10 @@ FRT_BUILDER("Mesh", "71367aa315db492fa413e3df64e06d91", "088bbd2c9a98a505",
 // are the builder, the cooked model format, the intermediate's codec, the cooked container layouts (CookedLayout's writer and
 // CookedContainer's little-endian codec and type ids, which the format writes through) and the asset ids (MakeSubId of each
 // label, written into the import table).
-FRT_BUILDER("Model", "4a248b49491d428687c7f4036d224907", "ad553edd41da0d58",
+FRT_BUILDER(
+	"Model",
+	"902000af50b24a1db60d9bfd4a0c2865",
+	"f7dc97e9494bda1d",
 	"Core/Source/Assets/Pipeline/Builders/ModelBuilder.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"

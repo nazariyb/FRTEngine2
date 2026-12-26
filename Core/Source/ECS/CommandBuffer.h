@@ -61,13 +61,13 @@ public:
 	void Add (EntityId InEntity, TArgs&&... InArgs)
 	{
 		void* payload = AllocatePayload(static_cast<uint32>(sizeof(T)), static_cast<uint32>(alignof(T)));
-		new (payload) T{ std::forward<TArgs>(InArgs)... };
+		new (payload) T { std::forward<TArgs>(InArgs)... };
 
 		SCommand& command = Commands.Add();
 		command.Entity = InEntity;
 		command.Payload = payload;
 
-		command.Apply = [](CWorld& InWorld, EntityId InTarget, void* InPayload)
+		command.Apply = [] (CWorld& InWorld, EntityId InTarget, void* InPayload)
 		{
 			// The entity may have been destroyed by an earlier command in this same flush.
 			if (InWorld.IsAlive(InTarget))
@@ -78,10 +78,7 @@ public:
 
 		// Runs even when Apply skipped the command, and after Apply moved out of it - a
 		// moved-from object still has to be destroyed.
-		command.DestroyPayload = [](void* InPayload)
-		{
-			static_cast<T*>(InPayload)->~T();
-		};
+		command.DestroyPayload = [] (void* InPayload) { static_cast<T*>(InPayload)->~T(); };
 	}
 
 	template <class T>
@@ -90,7 +87,7 @@ public:
 		SCommand& command = Commands.Add();
 		command.Entity = InEntity;
 
-		command.Apply = [](CWorld& InWorld, EntityId InTarget, void*)
+		command.Apply = [] (CWorld& InWorld, EntityId InTarget, void*)
 		{
 			if (InWorld.IsAlive(InTarget))
 			{
@@ -106,18 +103,19 @@ public:
 	/** Discards without applying. Queued Add payloads are still destroyed. */
 	void Clear ();
 
-	bool   IsEmpty () const { return Commands.IsEmpty(); }
-	uint32 Count () const   { return Commands.Count(); }
+	bool IsEmpty () const { return Commands.IsEmpty(); }
+	uint32 Count () const { return Commands.Count(); }
 
 private:
 	struct SCommand
 	{
-		EntityId Entity  = InvalidEntity;
-		void*    Payload = nullptr;
+		EntityId Entity = InvalidEntity;
+		void* Payload = nullptr;
 
 		void (*Apply)(CWorld&, EntityId, void*) = nullptr;
 		void (*DestroyPayload)(void*) = nullptr;
 	};
+
 
 	/**
 	 * Payloads live in chunks that are never relocated, so a recorded pointer stays valid
@@ -133,12 +131,12 @@ private:
 	static constexpr uint32 ChunkSize = 4096u;
 
 #pragma warning(push)
-#pragma warning(disable: 4251)
+#pragma warning(disable : 4251)
 	TArray<SCommand> Commands;
-	TArray<uint8*>   Chunks;
+	TArray<uint8*> Chunks;
 #pragma warning(pop)
 
-	uint32 CurrentChunk     = 0u;
+	uint32 CurrentChunk = 0u;
 	uint32 CurrentChunkUsed = 0u;
 };
 }

@@ -9,19 +9,24 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
-bool CompileShader (EBackend Backend, const std::filesystem::path& ShaderDir, const SShaderSource& Source,
-	std::vector<uint8_t>& OutBinary, std::string& OutErrors)
+bool CompileShader (
+	EBackend Backend,
+	const std::filesystem::path& ShaderDir,
+	const SShaderSource& Source,
+	std::vector<uint8_t>& OutBinary,
+	std::string& OutErrors)
 {
 	static ComPtr<IDxcUtils> utils;
 	static ComPtr<IDxcCompiler3> compiler;
 	static ComPtr<IDxcIncludeHandler> includeHandler;
 	if (!compiler)
 	{
-		if (FAILED(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils))) ||
-			FAILED(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))) ||
-			FAILED(utils->CreateDefaultIncludeHandler(&includeHandler)))
+		if (FAILED(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils)))
+			|| FAILED(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))
+			|| FAILED(utils->CreateDefaultIncludeHandler(&includeHandler)))
 		{
 			OutErrors = "DXC could not be created";
 			return false;
@@ -40,7 +45,9 @@ bool CompileShader (EBackend Backend, const std::filesystem::path& ShaderDir, co
 	const std::string bytes = text.str();
 
 	// The engine's fixed arguments (Core/Source/Graphics/Render/RHI/ShaderCompiler.cpp).
-	std::vector<std::wstring> args = { path.wstring(), L"-HV", L"2021", L"-Zpc", L"-O3", L"-I", ShaderDir.wstring(), L"-T", Source.Profile };
+	std::vector<std::wstring> args = {
+		path.wstring(), L"-HV", L"2021", L"-Zpc", L"-O3", L"-I", ShaderDir.wstring(), L"-T", Source.Profile
+	};
 	if (Source.EntryPoint && *Source.EntryPoint)
 	{
 		args.insert(args.end(), { L"-E", Source.EntryPoint });
@@ -53,10 +60,14 @@ bool CompileShader (EBackend Backend, const std::filesystem::path& ShaderDir, co
 	{
 		// nvrhi's Vulkan binding offsets (VulkanBindingOffsets) per register class, in every space;
 		// ResourceDescriptorHeap at set 1 (the bindless layout is the pipeline's second layout).
-		args.insert(args.end(), { L"-spirv", L"-fspv-target-env=vulkan1.3",
-			L"-fvk-t-shift", L"0", L"all", L"-fvk-s-shift", L"128", L"all",
-			L"-fvk-b-shift", L"256", L"all", L"-fvk-u-shift", L"384", L"all",
-			L"-fvk-bind-resource-heap", L"0", L"1", L"-D", L"SPIRV" });
+		args.insert(
+			args.end(),
+			{
+				L"-spirv", L"-fspv-target-env=vulkan1.3",
+				L"-fvk-t-shift", L"0", L"all", L"-fvk-s-shift", L"128", L"all",
+				L"-fvk-b-shift", L"256", L"all", L"-fvk-u-shift", L"384", L"all",
+				L"-fvk-bind-resource-heap", L"0", L"1", L"-D", L"SPIRV"
+			});
 	}
 	std::vector<LPCWSTR> argPointers;
 	for (const std::wstring& arg : args)
@@ -66,7 +77,9 @@ bool CompileShader (EBackend Backend, const std::filesystem::path& ShaderDir, co
 
 	DxcBuffer buffer = { bytes.data(), bytes.size(), DXC_CP_UTF8 };
 	ComPtr<IDxcResult> result;
-	if (FAILED(compiler->Compile(&buffer, argPointers.data(), static_cast<UINT32>(argPointers.size()), includeHandler.Get(), IID_PPV_ARGS(&result))))
+	if (FAILED(compiler->Compile(
+		&buffer, argPointers.data(), static_cast<UINT32>(argPointers.size()), includeHandler.Get(),
+		IID_PPV_ARGS(&result))))
 	{
 		OutErrors = "DXC Compile call failed";
 		return false;

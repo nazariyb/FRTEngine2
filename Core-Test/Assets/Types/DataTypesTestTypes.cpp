@@ -18,6 +18,7 @@ std::atomic<int64>& GetLiveCountedRows () noexcept
 	return live;
 }
 
+
 namespace
 {
 // v1 stored Dmg; v2 calls it DamageBase.
@@ -39,6 +40,7 @@ bool UpgradeWeaponV2 (reflect::SUpgradeContext& /*Context*/, reflect::SDataNodeR
 }
 }
 }
+
 
 FRT_REFLECT_STRUCT(frt::test::datatypes::STarget, meta::DataAsset)
 	FRT_FIELD(Value)
@@ -91,8 +93,12 @@ FRT_REFLECT_STRUCT(frt::test::datatypes::SStats)
 	FRT_FIELD(Armor)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::datatypes::SWeapon, meta::DataAsset, meta::Version(3),
-	meta::Upgrade(1, &frt::test::datatypes::UpgradeWeaponV1), meta::Upgrade(2, &frt::test::datatypes::UpgradeWeaponV2))
+FRT_REFLECT_STRUCT(
+	frt::test::datatypes::SWeapon,
+	meta::DataAsset,
+	meta::Version(3),
+	meta::Upgrade(1, &frt::test::datatypes::UpgradeWeaponV1),
+	meta::Upgrade(2, &frt::test::datatypes::UpgradeWeaponV2))
 	FRT_FIELD(DisplayName)
 	FRT_FIELD(Damage)
 	FRT_FIELD(Recoil)

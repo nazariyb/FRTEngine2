@@ -194,7 +194,12 @@ TEST(TextureImporterTest, JpegWhoseFrameHeaderLiesPastThePrefixIsReadFurther)
 	for (int i = 0; i < 2; ++i)
 	{
 		constexpr uint32 SegmentBytes = 60u * 1024u;
-		padded.insert(padded.end(), { 0xFF, 0xEF, static_cast<uint8>((SegmentBytes + 2u) >> 8u), static_cast<uint8>((SegmentBytes + 2u) & 0xFFu) });
+		padded.insert(
+			padded.end(),
+			{
+				0xFF, 0xEF, static_cast<uint8>((SegmentBytes + 2u) >> 8u),
+				static_cast<uint8>((SegmentBytes + 2u) & 0xFFu)
+			});
 		padded.insert(padded.end(), SegmentBytes, uint8(0x20));
 	}
 	padded.insert(padded.end(), jpeg->begin() + 2, jpeg->end());
@@ -258,7 +263,9 @@ TEST(TextureImporterTest, ALargePngsBadChunkIsNamedAndNotTakenForAFarHeader)
 	tree.WriteBinary("past.png", past);
 	const SAnalyzeResult pastResult = tree.Analyze("past.png");
 	EXPECT_EQ(pastResult.Status, EImportStatus::AnalyzeFailed);
-	const FString text = FString::Format("PNG chunk `tEXt` at byte 33 says {} bytes, {} are left", 0x7F000000u | paddingBytes, past.size() - afterIhdr - 8u);
+	const FString text = FString::Format(
+		"PNG chunk `tEXt` at byte 33 says {} bytes, {} are left", 0x7F000000u | paddingBytes,
+		past.size() - afterIhdr - 8u);
 	EXPECT_NE(FindDiagnostic(pastResult, text.View()), nullptr) << DescribeDiagnostics(pastResult).CStr();
 
 	std::vector<uint8> unknown = whole;
@@ -285,7 +292,12 @@ TEST(TextureImporterTest, LongerReadsStopAtTheCap)
 	constexpr uint32 SegmentBytes = 0xFFF0u;
 	while (jpeg.size() < 17u * 1024u * 1024u)
 	{
-		jpeg.insert(jpeg.end(), { 0xFF, 0xEF, static_cast<uint8>((SegmentBytes + 2u) >> 8u), static_cast<uint8>((SegmentBytes + 2u) & 0xFFu) });
+		jpeg.insert(
+			jpeg.end(),
+			{
+				0xFF, 0xEF, static_cast<uint8>((SegmentBytes + 2u) >> 8u),
+				static_cast<uint8>((SegmentBytes + 2u) & 0xFFu)
+			});
 		jpeg.insert(jpeg.end(), SegmentBytes, uint8(0x20));
 	}
 	std::vector<uint8> misnamed(2u * 1024u * 1024u, uint8(0x5A));
@@ -301,7 +313,8 @@ TEST(TextureImporterTest, LongerReadsStopAtTheCap)
 	const SAnalyzeResult archive = tree.Analyze("archive.png");
 	EXPECT_EQ(archive.Status, EImportStatus::AnalyzeFailed);
 	ASSERT_EQ(CountDiagnostics(archive, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(archive).CStr();
-	EXPECT_NE(FindDiagnostic(archive, "cannot read the image's header"), nullptr) << DescribeDiagnostics(archive).CStr();
+	EXPECT_NE(FindDiagnostic(archive, "cannot read the image's header"), nullptr)
+		<< DescribeDiagnostics(archive).CStr();
 }
 
 TEST(TextureImporterTest, UnreadableImageFailsAndKeepsTheTextureType)
@@ -338,9 +351,11 @@ TEST(TextureImporterTest, MissingFileFailsWithAReason)
 
 // ---------------- Settings since M8 (decisions 25, 26) ----------------
 
+
 namespace
 {
 constexpr FStringLiteral MetaHead = "FormatVersion: 1\nGuid: 6e2f8b4c0d1e4a5f9a8b7c6d5e4f3a21\n";
+
 
 // A rules engine over a tree with a PNG at /Project/T/Rock.png, its meta (when Meta is not empty: its Settings block),
 // and Rules as the project's rule file; the file's effective settings as a scan resolves them.
@@ -350,6 +365,7 @@ struct SResolvedTexture
 	SAnalyzeResult Result;
 	uint64 Stamp = 0u;
 };
+
 
 SResolvedTexture ResolveAndAnalyze (FStringView Name, FStringView Rules, FStringView Meta)
 {
@@ -389,7 +405,8 @@ SResolvedTexture ResolveAndAnalyze (FStringView Name, FStringView Rules, FString
 		out.Stamp = MakeAnalyzeStamp(out.Settings.Importer->AnalyzeVersion, out.Settings.Settings.AnalyzeHash);
 	}
 	const SMount* mount = mounts.Find("Project");
-	const std::optional<SAnalyzeInput> input = mount != nullptr ? SAnalyzeInput::FromMount(*mount, "/Project/T/Rock.png") : std::nullopt;
+	const std::optional<SAnalyzeInput> input =
+		mount != nullptr ? SAnalyzeInput::FromMount(*mount, "/Project/T/Rock.png") : std::nullopt;
 	EXPECT_TRUE(input.has_value());
 	if (input.has_value())
 	{
@@ -398,6 +415,7 @@ SResolvedTexture ResolveAndAnalyze (FStringView Name, FStringView Rules, FString
 	return out;
 }
 }
+
 
 // Decision 26: Settings.Variants names the colour spaces the texture is also built in, each a sub-asset `variant:<Space>`
 // of type frt.Texture (SubId: its label's), in enum order however they are listed - from a meta or a rule alike - beside
@@ -418,10 +436,13 @@ TEST(TextureImporterTest, AVariantsSettingDeclaresOneTextureSubAssetPerOtherSpac
 			EXPECT_EQ(sub.Type, reflect::core_types::Get().Texture);
 		}
 	};
-	const SResolvedTexture meta = ResolveAndAnalyze("Варіанти мета", "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
+	const SResolvedTexture meta =
+		ResolveAndAnalyze("Варіанти мета", "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
 	expectVariants(meta.Result, { "variant:Linear", "variant:Normal" });
-	const SResolvedTexture rule = ResolveAndAnalyze("Варіанти правило",
-		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { ColorSpace: Normal, Variants: Srgb } }\n", "");
+	const SResolvedTexture rule = ResolveAndAnalyze(
+		"Варіанти правило",
+		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { ColorSpace: Normal, Variants: Srgb } }\n",
+		"");
 	expectVariants(rule.Result, { "variant:Srgb" });
 	const SResolvedTexture none = ResolveAndAnalyze("Без варіантів", "FormatVersion: 1\n", "");
 	expectVariants(none.Result, {});
@@ -434,7 +455,8 @@ TEST(TextureImporterTest, ItNamesTheTextureBuilderForTheImageAndEachVariant)
 {
 	const SImporterDesc* const desc = FindImporter("Texture");
 	ASSERT_NE(desc, nullptr);
-	const SResolvedTexture variants = ResolveAndAnalyze("Збірки варіантів", "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
+	const SResolvedTexture variants =
+		ResolveAndAnalyze("Збірки варіантів", "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
 	ASSERT_EQ(variants.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(variants.Result).CStr();
 	SAnalyzeResult analysis = variants.Result;
 	SSubEntryDecl& other = analysis.SubEntries.emplace_back();
@@ -489,11 +511,13 @@ TEST(TextureImporterTest, ABadVariantNameFailsAnalyzeAtTheSettingInTheFileThatSe
 		EXPECT_EQ(error.File, "Content/T/Rock.png.meta") << "the meta sets it";
 		EXPECT_GT(error.Line, 2u) << "at its key, below the meta's head";
 	}
-	const SResolvedTexture rule = ResolveAndAnalyze("Правило",
-		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { Variants: Purple } }\n", "");
+	const SResolvedTexture rule = ResolveAndAnalyze(
+		"Правило", "FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { Variants: Purple } }\n",
+		"");
 	ASSERT_EQ(rule.Result.Diagnostics.size(), 1u) << DescribeDiagnostics(rule.Result).CStr();
 	EXPECT_EQ(rule.Result.Diagnostics[0].FieldPath, "Settings.Variants");
-	EXPECT_EQ(rule.Result.Diagnostics[0].File, "Config/Assets.yml") << "the rule that sets it, by the resolver's provenance";
+	EXPECT_EQ(rule.Result.Diagnostics[0].File, "Config/Assets.yml")
+		<< "the rule that sets it, by the resolver's provenance";
 	EXPECT_EQ(rule.Result.Diagnostics[0].Line, 3u);
 }
 
@@ -506,14 +530,19 @@ TEST(TextureImporterTest, ARuleEditAndAMetaEditOfColorSpaceEachChangeTheAnalyzeS
 	ASSERT_NE(schema, nullptr);
 	EXPECT_TRUE(schema->bAllAnalyzeRelevant);
 	EXPECT_TRUE(FindImporter("Model.Gltf")->GetSettings()->bAllAnalyzeRelevant) << "since M9a (decision 11)";
-	EXPECT_EQ(FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
+	EXPECT_EQ(
+		FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
 
 	const SResolvedTexture plain = ResolveAndAnalyze("Штамп", "FormatVersion: 1\n", "");
-	const SResolvedTexture rule = ResolveAndAnalyze("Штамп правило",
+	const SResolvedTexture rule = ResolveAndAnalyze(
+		"Штамп правило",
 		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { ColorSpace: Linear } }\n", "");
-	const SResolvedTexture meta = ResolveAndAnalyze("Штамп мета", "FormatVersion: 1\n", "Settings:\n  ColorSpace: Linear\n");
-	const SResolvedTexture variants = ResolveAndAnalyze("Штамп варіанти", "FormatVersion: 1\n", "Settings:\n  Variants: Normal\n");
-	const SResolvedTexture spelled = ResolveAndAnalyze("Штамп явно", "FormatVersion: 1\n", "Settings:\n  ColorSpace: Srgb\n");
+	const SResolvedTexture meta =
+		ResolveAndAnalyze("Штамп мета", "FormatVersion: 1\n", "Settings:\n  ColorSpace: Linear\n");
+	const SResolvedTexture variants =
+		ResolveAndAnalyze("Штамп варіанти", "FormatVersion: 1\n", "Settings:\n  Variants: Normal\n");
+	const SResolvedTexture spelled =
+		ResolveAndAnalyze("Штамп явно", "FormatVersion: 1\n", "Settings:\n  ColorSpace: Srgb\n");
 	EXPECT_NE(plain.Settings.Settings.AnalyzeHash, 0u) << "every texture setting enters the hash, defaults included";
 	EXPECT_NE(rule.Stamp, plain.Stamp) << "a rule's ColorSpace";
 	EXPECT_NE(meta.Stamp, plain.Stamp) << "a meta's ColorSpace";

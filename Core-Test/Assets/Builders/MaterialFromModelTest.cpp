@@ -101,6 +101,7 @@ SAssetId SubAsset (FStringView Label)
 	return SAssetId { Guid(ModelGuid), MakeSubId(Label) };
 }
 
+
 /**
  * A build context for one step, recording every call: a document (its text the source) or a model's sub-asset (its source
  * the model's file, which a model material never reads). GetIntermediate plays the record's Translate step.
@@ -109,7 +110,9 @@ class CModelBuildContext final : public IBuildContext
 {
 public:
 	CModelBuildContext (FStringView InSource, FStringView MountPath, const SAssetId& Id)
-		: Source(reinterpret_cast<const uint8*>(InSource.GetData()), reinterpret_cast<const uint8*>(InSource.GetData()) + InSource.Len())
+		: Source(
+			reinterpret_cast<const uint8*>(InSource.GetData()),
+			reinterpret_cast<const uint8*>(InSource.GetData()) + InSource.Len())
 		, Path(MountPath)
 	{
 		Asset.Id = Id;
@@ -118,16 +121,23 @@ public:
 		Asset.Type = MaterialType();
 		Asset.AssetType = EAssetTypeIndex::Material;
 	}
+
 	CModelBuildContext (const CModelBuildContext&) = delete;
 	CModelBuildContext& operator= (const CModelBuildContext&) = delete;
 
-	std::span<const uint8> ReadSource () override { ++SourceReads; return Source; }
-	EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>&) override
+	virtual std::span<const uint8> ReadSource () override
+	{
+		++SourceReads;
+		return Source;
+	}
+
+	virtual EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>&) override
 	{
 		FilesAsked.emplace_back(MountPath);
 		return EInputResult::Missing;
 	}
-	EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) override
+
+	virtual EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) override
 	{
 		UpstreamsAsked.emplace_back(Id, FString(Value));
 		for (const SUpstream& upstream : Upstreams)
@@ -141,13 +151,16 @@ public:
 		}
 		return EInputResult::Missing;
 	}
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView Name) override
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
+
+	virtual reflect::TypeId GetType (FStringView Name) override
 	{
 		TypesAsked.emplace_back(Name);
 		return reflect::CTypeRegistry::Get().Find(Name).Type;
 	}
-	SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
+
+	virtual SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
 	{
 		PathsAsked.emplace_back(FString(MountPath), FString(Label));
 		for (const SRecordPath& record : Records)
@@ -159,18 +172,21 @@ public:
 		}
 		return SAssetId {};
 	}
-	uint32 AddReference (const SAssetId& Id, EDepFlags Kind, FStringView) override
+
+	virtual uint32 AddReference (const SAssetId& Id, EDepFlags Kind, FStringView) override
 	{
 		References.emplace_back(Id, Kind);
 		return static_cast<uint32>(References.size() - 1u);
 	}
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
+
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{
 		IntermediatesAsked.emplace_back(Value);
 		if (IntermediateResult == EInputResult::Ok)
@@ -189,7 +205,8 @@ public:
 		}
 		return IntermediateResult;
 	}
-	bool GetSubAssetRemap (FStringView Label, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView Label, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		RemapsAsked.emplace_back(Label);
 		for (const auto& [label, target] : Remaps)
@@ -207,21 +224,21 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here; the glTF record has a Translate step, whose intermediate its steps read.
-	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	virtual EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
 	{
 		return EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return true;
-	}
+	virtual bool HasTranslate () const override { return true; }
 
 	// A texture record (Label empty: the main asset; else a sub-asset label) that ResolvePath answers.
 	void AddTexture (FStringView MountPath, const char* TextureGuid, FStringView Label = {})
 	{
-		Records.push_back(SRecordPath { FString(MountPath), FString(Label), SAssetId { Guid(TextureGuid), Label.IsEmpty() ? 0u : MakeSubId(Label) } });
+		Records.push_back(SRecordPath {
+			FString(MountPath), FString(Label), SAssetId { Guid(TextureGuid), Label.IsEmpty() ? 0u : MakeSubId(Label) }
+		});
 	}
+
 	void Serve (const SAssetId& Id, std::vector<uint8> Header)
 	{
 		Upstreams.push_back(SUpstream { Id, FString("Header"), std::move(Header) });
@@ -234,15 +251,18 @@ public:
 			return Diagnostic.Code == Code && Diagnostic.Message.Contains(Part);
 		});
 	}
+
 	[[nodiscard]] FString Describe () const
 	{
 		FString text;
 		for (const SDiagnostic& diagnostic : Diagnostics)
 		{
-			text.AppendFormat("[{} {} {}] {}\n", diagnostic.Subject, diagnostic.FieldPath, diagnostic.Code, diagnostic.Message);
+			text.AppendFormat(
+				"[{} {} {}] {}\n", diagnostic.Subject, diagnostic.FieldPath, diagnostic.Code, diagnostic.Message);
 		}
 		return text;
 	}
+
 
 	struct SRecordPath
 	{
@@ -250,12 +270,15 @@ public:
 		FString Label;
 		SAssetId Id;
 	};
+
+
 	struct SUpstream
 	{
 		SAssetId Id;
 		FString Value;
 		std::vector<uint8> Bytes;
 	};
+
 
 	std::vector<uint8> Source;
 	FString Path;
@@ -279,6 +302,7 @@ public:
 	std::vector<SDiagnostic> Diagnostics;
 };
 
+
 // A Translate's output: a one-triangle mesh drawn with material 0, and Materials.
 std::vector<uint8> MakeIntermediate (std::span<const SModelMaterial> Materials)
 {
@@ -287,7 +311,8 @@ std::vector<uint8> MakeIntermediate (std::span<const SModelMaterial> Materials)
 	const SModelSection sections[] = { { 0u, 3u, 0u, 3u, 0u } };
 	std::vector<uint8> bytes;
 	FString error;
-	EXPECT_TRUE(WriteModelIntermediate(SModelSettingsEcho {}, vertices, indices, sections, Materials, bytes, &error)) << error.CStr();
+	EXPECT_TRUE(WriteModelIntermediate(SModelSettingsEcho {}, vertices, indices, sections, Materials, bytes, &error))
+		<< error.CStr();
 	return bytes;
 }
 
@@ -332,8 +357,8 @@ SModelMaterial DefaultMaterial ()
 // A context for the model's sub-asset Label, the intermediate holding Materials.
 std::unique_ptr<CModelBuildContext> MakeSubAssetContext (FStringView Label, std::span<const SModelMaterial> Materials)
 {
-	auto context = std::make_unique<CModelBuildContext>(R"({"asset":{"version":"2.0"}})", FString::Format("{}#{}", ModelPath, Label).View(),
-		SubAsset(Label));
+	auto context = std::make_unique<CModelBuildContext>(
+		R"({"asset":{"version":"2.0"}})", FString::Format("{}#{}", ModelPath, Label).View(), SubAsset(Label));
 	context->Intermediate = MakeIntermediate(Materials);
 	return context;
 }
@@ -349,7 +374,8 @@ void AddMainTextures (CModelBuildContext& Context)
 
 std::unique_ptr<CModelBuildContext> MakeDocumentContext (FStringView Body, const char* AssetGuid = DocumentGuid)
 {
-	return std::make_unique<CModelBuildContext>(FString::Format("$type: frt.Material\n$version: 4\n{}", Body).View(), DocumentPath,
+	return std::make_unique<CModelBuildContext>(
+		FString::Format("$type: frt.Material\n$version: 4\n{}", Body).View(), DocumentPath,
 		SAssetId { Guid(AssetGuid), 0u });
 }
 
@@ -371,6 +397,7 @@ std::optional<std::vector<uint8>> Build (CModelBuildContext& Context, EBuildResu
 	return outputs.Values.empty() ? std::nullopt : std::optional<std::vector<uint8>>(outputs.Values[0].Bytes);
 }
 
+
 // A built Header decoded as the material type decodes it: its mask, its import table and the data.
 struct SDecoded
 {
@@ -378,6 +405,7 @@ struct SDecoded
 	std::vector<SCookedImport> Imports;
 	graphics::SMaterialData Data;
 };
+
 
 SDecoded Decode (const std::vector<uint8>& Header, const SGuid& Self)
 {
@@ -419,11 +447,12 @@ uint32 IntermediateSlotOf (graphics::EMaterialLeaf Leaf)
 {
 	switch (Leaf)
 	{
-	case graphics::EMaterialLeaf::AlbedoTexture: return static_cast<uint32>(EModelMaterialSlot::BaseColor);
-	case graphics::EMaterialLeaf::NormalTexture: return static_cast<uint32>(EModelMaterialSlot::Normal);
-	case graphics::EMaterialLeaf::MetallicRoughnessTexture: return static_cast<uint32>(EModelMaterialSlot::MetallicRoughness);
-	case graphics::EMaterialLeaf::EmissiveTexture: return static_cast<uint32>(EModelMaterialSlot::Emissive);
-	default: return static_cast<uint32>(EModelMaterialSlot::Occlusion);
+		case graphics::EMaterialLeaf::AlbedoTexture: return static_cast<uint32>(EModelMaterialSlot::BaseColor);
+		case graphics::EMaterialLeaf::NormalTexture: return static_cast<uint32>(EModelMaterialSlot::Normal);
+		case graphics::EMaterialLeaf::MetallicRoughnessTexture:
+			return static_cast<uint32>(EModelMaterialSlot::MetallicRoughness);
+		case graphics::EMaterialLeaf::EmissiveTexture: return static_cast<uint32>(EModelMaterialSlot::Emissive);
+		default: return static_cast<uint32>(EModelMaterialSlot::Occlusion);
 	}
 }
 
@@ -431,12 +460,12 @@ SAssetId64 DecodedTexture (const graphics::SMaterialData& Data, uint32 Slot)
 {
 	switch (static_cast<EModelMaterialSlot>(Slot))
 	{
-	case EModelMaterialSlot::BaseColor: return Data.Albedo.Texture.Id;
-	case EModelMaterialSlot::Normal: return Data.Normal.Texture.Id;
-	case EModelMaterialSlot::MetallicRoughness: return Data.MetallicRoughnessTexture.Id;
-	case EModelMaterialSlot::Emissive: return Data.Emissive.Texture.Id;
-	case EModelMaterialSlot::Occlusion:
-	default: return Data.Occlusion.Texture.Id;
+		case EModelMaterialSlot::BaseColor: return Data.Albedo.Texture.Id;
+		case EModelMaterialSlot::Normal: return Data.Normal.Texture.Id;
+		case EModelMaterialSlot::MetallicRoughness: return Data.MetallicRoughnessTexture.Id;
+		case EModelMaterialSlot::Emissive: return Data.Emissive.Texture.Id;
+		case EModelMaterialSlot::Occlusion:
+		default: return Data.Occlusion.Texture.Id;
 	}
 }
 
@@ -476,7 +505,8 @@ TEST(MaterialFromModelTest, EveryFactorAndSlotOfItsLabelsDescriptionLandsBitForB
 		const graphics::SMaterialData& data = decoded.Data;
 		EXPECT_EQ(Bits(data.Albedo.Color.R), Bits(body.BaseColor[0]));
 		EXPECT_EQ(Bits(data.Albedo.Color.G), Bits(body.BaseColor[1]));
-		EXPECT_EQ(Bits(data.Albedo.Color.B), Bits(0.0f)) << "-0 cooks as +0, as every cooked float (Reflect/CookedWriter.h)";
+		EXPECT_EQ(Bits(data.Albedo.Color.B), Bits(0.0f))
+			<< "-0 cooks as +0, as every cooked float (Reflect/CookedWriter.h)";
 		EXPECT_EQ(Bits(data.Albedo.Color.A), Bits(body.BaseColor[3]));
 		EXPECT_EQ(Bits(data.Metallic), Bits(body.Metallic));
 		EXPECT_EQ(Bits(data.Roughness), Bits(body.Roughness));
@@ -500,7 +530,10 @@ TEST(MaterialFromModelTest, EveryFactorAndSlotOfItsLabelsDescriptionLandsBitForB
 
 		// The import table in first-use (descriptor) order, each texture a soft reference.
 		const std::vector<SCookedImport> imports = {
-			{ Guid(TextureGuids[0]), 0u }, { Guid(TextureGuids[3]), 0u }, { Guid(TextureGuids[2]), 0u }, { Guid(TextureGuids[1]), 0u },
+			{ Guid(TextureGuids[0]), 0u },
+			{ Guid(TextureGuids[3]), 0u },
+			{ Guid(TextureGuids[2]), 0u },
+			{ Guid(TextureGuids[1]), 0u },
 			{ Guid(TextureGuids[4]), 0u },
 		};
 		EXPECT_EQ(decoded.Imports, imports);
@@ -520,16 +553,19 @@ TEST(MaterialFromModelTest, EveryFactorAndSlotOfItsLabelsDescriptionLandsBitForB
 			"emissive: {{ color: {}, intensity: {}, texture: {{ $asset: {} }} }}\nmetallicRoughnessTexture: {{ $asset: {} }}\n"
 			"normal: {{ texture: {{ $asset: {} }}, scale: 1 }}\nocclusion: {{ texture: {{ $asset: {} }}, strength: 1 }}\n"
 			"alpha: {{ mode: {}, cutoff: {} }}\ndoubleSided: {}\nspecular: {{ factor: {}, ior: {}, transmission: {} }}\n",
-			colour(body.BaseColor[0], body.BaseColor[1], body.BaseColor[2], body.BaseColor[3]), TextureGuids[0], Number(body.Metallic),
-			Number(body.Roughness), colour(body.Emissive[0], body.Emissive[1], body.Emissive[2], 1.0f), Number(body.EmissiveIntensity),
+			colour(body.BaseColor[0], body.BaseColor[1], body.BaseColor[2], body.BaseColor[3]), TextureGuids[0],
+			Number(body.Metallic), Number(body.Roughness),
+			colour(body.Emissive[0], body.Emissive[1], body.Emissive[2], 1.0f), Number(body.EmissiveIntensity),
 			TextureGuids[3], TextureGuids[2], TextureGuids[1], TextureGuids[4],
-			mode == EModelAlphaMode::Opaque ? "opaque" : mode == EModelAlphaMode::Mask ? "mask" : "blend", Number(body.AlphaCutoff),
-			body.bDoubleSided ? "true" : "false", Number(body.SpecularFactor), Number(body.Ior), Number(body.Transmission));
+			mode == EModelAlphaMode::Opaque ? "opaque" : mode == EModelAlphaMode::Mask ? "mask" : "blend",
+			Number(body.AlphaCutoff), body.bDoubleSided ? "true" : "false", Number(body.SpecularFactor),
+			Number(body.Ior), Number(body.Transmission));
 		const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(body18.View());
 		const std::optional<std::vector<uint8>> documentHeader = Build(*document);
 		ASSERT_TRUE(documentHeader.has_value()) << document->Describe().CStr();
 		EXPECT_EQ(Decode(*documentHeader, Guid(DocumentGuid)).Mask, graphics::MaterialAllLeavesMask);
-		EXPECT_EQ(*header, *documentHeader) << "a model material cooks exactly as a document deciding every leaf the same way";
+		EXPECT_EQ(*header, *documentHeader)
+			<< "a model material cooks exactly as a document deciding every leaf the same way";
 	}
 }
 
@@ -547,7 +583,8 @@ TEST(MaterialFromModelTest, AColourChannelKeepsItsBitsWhereItsShortestTextReadTh
 		double parsed = 0.0;
 		const std::from_chars_result read = std::from_chars(view.GetData(), view.GetData() + view.Len(), parsed);
 		ASSERT_EQ(read.ec, std::errc()) << text.CStr();
-		EXPECT_NE(Bits(static_cast<float>(parsed)), Bits(value)) << "the premise: " << text.CStr() << " rounds twice through a double";
+		EXPECT_NE(Bits(static_cast<float>(parsed)), Bits(value))
+			<< "the premise: " << text.CStr() << " rounds twice through a double";
 	}
 
 	SModelMaterial body = BodyMaterial();
@@ -581,19 +618,31 @@ TEST(MaterialFromModelTest, AMaterialTheImportSetsNothingOfStillDecidesEveryLeaf
 	EXPECT_TRUE(context->Diagnostics.empty()) << context->Describe().CStr();
 	EXPECT_TRUE(context->PathsAsked.empty()) << "no slot holds a texture: nothing is resolved";
 	const SDecoded decoded = Decode(*header, Guid(ModelGuid));
-	EXPECT_EQ(decoded.Mask, graphics::MaterialAllLeavesMask) << "Assimp's appended default decides every leaf too (§14.1)";
+	EXPECT_EQ(decoded.Mask, graphics::MaterialAllLeavesMask)
+		<< "Assimp's appended default decides every leaf too (§14.1)";
 	EXPECT_TRUE(decoded.Imports.empty());
 
 	const graphics::SMaterialData cpp;
 	const graphics::SMaterialData& data = decoded.Data;
 	for (const auto& [got, want] : std::initializer_list<std::pair<float, float>> {
-		{ data.Albedo.Color.R, cpp.Albedo.Color.R }, { data.Albedo.Color.G, cpp.Albedo.Color.G }, { data.Albedo.Color.B, cpp.Albedo.Color.B },
-		{ data.Albedo.Color.A, cpp.Albedo.Color.A }, { data.Metallic, cpp.Metallic }, { data.Roughness, cpp.Roughness },
-		{ data.Emissive.Color.R, cpp.Emissive.Color.R }, { data.Emissive.Color.G, cpp.Emissive.Color.G },
-		{ data.Emissive.Color.B, cpp.Emissive.Color.B }, { data.Emissive.Color.A, cpp.Emissive.Color.A },
-		{ data.Emissive.Intensity, cpp.Emissive.Intensity }, { data.Normal.Scale, cpp.Normal.Scale }, { data.Occlusion.Strength, cpp.Occlusion.Strength },
-		{ data.Alpha.Cutoff, cpp.Alpha.Cutoff }, { data.Specular.Factor, cpp.Specular.Factor }, { data.Specular.Ior, cpp.Specular.Ior },
-		{ data.Specular.Transmission, cpp.Specular.Transmission } })
+		{ data.Albedo.Color.R, cpp.Albedo.Color.R },
+		{ data.Albedo.Color.G, cpp.Albedo.Color.G },
+		{ data.Albedo.Color.B, cpp.Albedo.Color.B },
+		{ data.Albedo.Color.A, cpp.Albedo.Color.A },
+		{ data.Metallic, cpp.Metallic },
+		{ data.Roughness, cpp.Roughness },
+		{ data.Emissive.Color.R, cpp.Emissive.Color.R },
+		{ data.Emissive.Color.G, cpp.Emissive.Color.G },
+		{ data.Emissive.Color.B, cpp.Emissive.Color.B },
+		{ data.Emissive.Color.A, cpp.Emissive.Color.A },
+		{ data.Emissive.Intensity, cpp.Emissive.Intensity },
+		{ data.Normal.Scale, cpp.Normal.Scale },
+		{ data.Occlusion.Strength, cpp.Occlusion.Strength },
+		{ data.Alpha.Cutoff, cpp.Alpha.Cutoff },
+		{ data.Specular.Factor, cpp.Specular.Factor },
+		{ data.Specular.Ior, cpp.Specular.Ior },
+		{ data.Specular.Transmission, cpp.Specular.Transmission }
+	})
 	{
 		EXPECT_EQ(Bits(got), Bits(want));
 	}
@@ -621,7 +670,8 @@ TEST(MaterialFromModelTest, ASlotWhosePathNoRecordAnswersHasNoTextureAndNoErrorA
 	AddMainTextures(*context);   // records at other paths
 	const std::optional<std::vector<uint8>> header = Build(*context);
 	ASSERT_TRUE(header.has_value()) << context->Describe().CStr();
-	EXPECT_TRUE(context->Diagnostics.empty()) << "a texture no record answers is no error: " << context->Describe().CStr();
+	EXPECT_TRUE(context->Diagnostics.empty())
+		<< "a texture no record answers is no error: " << context->Describe().CStr();
 	const SDecoded decoded = Decode(*header, Guid(ModelGuid));
 	EXPECT_EQ(decoded.Mask, graphics::MaterialAllLeavesMask);
 	EXPECT_TRUE(decoded.Imports.empty());
@@ -632,9 +682,11 @@ TEST(MaterialFromModelTest, ASlotWhosePathNoRecordAnswersHasNoTextureAndNoErrorA
 	}
 	// Each probe is a recorded Build:Path input (so the file appearing rebuilds the material); the empty slots ask nothing.
 	const std::vector<std::pair<FString, FString>> asked = {
-		{ FString("/Project/Моделі/Тіло/Gone.png"), FString("variant:Srgb") }, { FString("/Project/Моделі/Тіло/Gone.png"), FString() },
+		{ FString("/Project/Моделі/Тіло/Gone.png"), FString("variant:Srgb") },
 		{ FString("/Project/Моделі/Тіло/Gone.png"), FString() },
-		{ FString("/Project/Моделі/Тіло/Unclaimed.ktx2"), FString("variant:Normal") }, { FString("/Project/Моделі/Тіло/Unclaimed.ktx2"), FString() },
+		{ FString("/Project/Моделі/Тіло/Gone.png"), FString() },
+		{ FString("/Project/Моделі/Тіло/Unclaimed.ktx2"), FString("variant:Normal") },
+		{ FString("/Project/Моделі/Тіло/Unclaimed.ktx2"), FString() },
 	};
 	std::vector<std::pair<FString, FString>> sorted = context->PathsAsked;
 	std::vector<std::pair<FString, FString>> want = asked;
@@ -647,7 +699,9 @@ TEST(MaterialFromModelTest, ASlotTakesTheVariantOfTheSpaceTheSceneClaimsItInElse
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	const SModelMaterial materials[] = { BodyMaterial() };
-	constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
+	constexpr ETextureColorSpace Spaces[] = {
+		ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal
+	};
 
 	// Every texture has every variant: each claimed slot takes its space's, occlusion its main asset.
 	{
@@ -667,17 +721,23 @@ TEST(MaterialFromModelTest, ASlotTakesTheVariantOfTheSpaceTheSceneClaimsItInElse
 		for (const SMaterialTextureSlot& claimed : MaterialTextureSlots)
 		{
 			const uint32 slot = IntermediateSlotOf(claimed.Leaf);
-			EXPECT_EQ(DecodedTexture(decoded.Data, slot), TextureId(slot, TextureVariantLabel(claimed.Space))) << claimed.Path.CStr();
+			EXPECT_EQ(DecodedTexture(decoded.Data, slot), TextureId(slot, TextureVariantLabel(claimed.Space)))
+				<< claimed.Path.CStr();
 		}
 		const uint32 occlusion = static_cast<uint32>(EModelMaterialSlot::Occlusion);
 		EXPECT_EQ(DecodedTexture(decoded.Data, occlusion), TextureId(occlusion)) << "occlusion is claimed in no space";
 		EXPECT_EQ(std::count_if(context->PathsAsked.begin(), context->PathsAsked.end(), [] (const auto& Asked)
-			{ return Asked.first.View() == TexturePaths[static_cast<uint32>(EModelMaterialSlot::Occlusion)]; }), 1)
-			<< "occlusion asks for its main asset only";
-		EXPECT_TRUE(std::find(context->PathsAsked.begin(), context->PathsAsked.end(),
-			std::pair<FString, FString>(FString(TexturePaths[occlusion]), FString())) != context->PathsAsked.end());
+		{
+			return Asked.first.View() == TexturePaths[static_cast<uint32>(EModelMaterialSlot::Occlusion)];
+		}), 1) << "occlusion asks for its main asset only";
+		EXPECT_TRUE(
+			std::find(
+				context->PathsAsked.begin(), context->PathsAsked.end(),
+				std::pair<FString, FString>(FString(TexturePaths[occlusion]), FString())) != context->PathsAsked.end());
 		ASSERT_EQ(decoded.Imports.size(), ModelMaterialSlotCount);
-		EXPECT_EQ(decoded.Imports[0], (SCookedImport { Guid(TextureGuids[0]), MakeSubId(TextureVariantLabel(ETextureColorSpace::Srgb)) }))
+		EXPECT_EQ(
+			decoded.Imports[0],
+			(SCookedImport { Guid(TextureGuids[0]), MakeSubId(TextureVariantLabel(ETextureColorSpace::Srgb)) }))
 			<< "the import keeps the variant's sub-id";
 		EXPECT_TRUE(context->Diagnostics.empty()) << context->Describe().CStr();
 	}
@@ -687,16 +747,20 @@ TEST(MaterialFromModelTest, ASlotTakesTheVariantOfTheSpaceTheSceneClaimsItInElse
 		const std::unique_ptr<CModelBuildContext> context = MakeSubAssetContext(BodyLabel, materials);
 		AddMainTextures(*context);
 		const uint32 normal = static_cast<uint32>(EModelMaterialSlot::Normal);
-		context->AddTexture(TexturePaths[normal], TextureGuids[normal], TextureVariantLabel(ETextureColorSpace::Linear));
+		context->AddTexture(
+			TexturePaths[normal], TextureGuids[normal], TextureVariantLabel(ETextureColorSpace::Linear));
 		const std::optional<std::vector<uint8>> header = Build(*context);
 		ASSERT_TRUE(header.has_value()) << context->Describe().CStr();
 		EXPECT_EQ(DecodedTexture(Decode(*header, Guid(ModelGuid)).Data, normal), TextureId(normal));
 		const auto at = [&] (FStringView Label)
 		{
-			return std::find(context->PathsAsked.begin(), context->PathsAsked.end(),
-				std::pair<FString, FString>(FString(TexturePaths[normal]), FString(Label))) - context->PathsAsked.begin();
+			return std::find(
+				context->PathsAsked.begin(), context->PathsAsked.end(),
+				std::pair<FString, FString>(FString(TexturePaths[normal]), FString(Label)))
+				- context->PathsAsked.begin();
 		};
-		EXPECT_LT(at(TextureVariantLabel(ETextureColorSpace::Normal)), at(FStringView())) << "variant first, then the main asset";
+		EXPECT_LT(at(TextureVariantLabel(ETextureColorSpace::Normal)), at(FStringView()))
+			<< "variant first, then the main asset";
 		EXPECT_LT(at(FStringView()), static_cast<ptrdiff_t>(context->PathsAsked.size()));
 	}
 }
@@ -729,10 +793,13 @@ TEST(MaterialFromModelTest, ALabelledSlotNamesThatSubAssetOfItsFileAloneAndAnUnl
 	ASSERT_TRUE(header.has_value()) << context->Describe().CStr();
 	EXPECT_TRUE(context->Diagnostics.empty()) << context->Describe().CStr();
 	const SDecoded decoded = Decode(*header, Guid(ModelGuid));
-	EXPECT_EQ(DecodedTexture(decoded.Data, baseColor), MakeAssetId64(SAssetId { Guid(ModelGuid), MakeSubId(imageLabel) }));
+	EXPECT_EQ(
+		DecodedTexture(decoded.Data, baseColor), MakeAssetId64(SAssetId { Guid(ModelGuid), MakeSubId(imageLabel) }));
 	EXPECT_FALSE(DecodedTexture(decoded.Data, emissive).IsValid()) << "a label no record answers is no texture";
-	EXPECT_EQ(DecodedTexture(decoded.Data, normal), TextureId(normal, "variant:Normal")) << "an unlabelled slot: its space's variant";
-	const auto import = std::find(decoded.Imports.begin(), decoded.Imports.end(), SCookedImport { SGuid {}, MakeSubId(imageLabel) });
+	EXPECT_EQ(DecodedTexture(decoded.Data, normal), TextureId(normal, "variant:Normal"))
+		<< "an unlabelled slot: its space's variant";
+	const auto import =
+		std::find(decoded.Imports.begin(), decoded.Imports.end(), SCookedImport { SGuid {}, MakeSubId(imageLabel) });
 	EXPECT_NE(import, decoded.Imports.end()) << "the model's own image entry: a zero GUID";
 	// The labelled slots asked for their label alone; nothing of the model's file else.
 	std::vector<std::pair<FString, FString>> asked;
@@ -744,10 +811,17 @@ TEST(MaterialFromModelTest, ALabelledSlotNamesThatSubAssetOfItsFileAloneAndAnUnl
 		}
 	}
 	std::sort(asked.begin(), asked.end());
-	EXPECT_EQ(asked, (std::vector<std::pair<FString, FString>> { { FString(ModelPath), FString("image:Немає") },
-		{ FString(ModelPath), FString(imageLabel) } }));
-	EXPECT_NE(std::find(context->PathsAsked.begin(), context->PathsAsked.end(), std::pair<FString, FString>(FString(TexturePaths[normal]),
-		FString("variant:Normal"))), context->PathsAsked.end());
+	EXPECT_EQ(
+		asked,
+		(std::vector<std::pair<FString, FString>> {
+			{ FString(ModelPath), FString("image:Немає") },
+			{ FString(ModelPath), FString(imageLabel) }
+		}));
+	EXPECT_NE(
+		std::find(
+			context->PathsAsked.begin(), context->PathsAsked.end(),
+			std::pair<FString, FString>(FString(TexturePaths[normal]), FString("variant:Normal"))),
+		context->PathsAsked.end());
 }
 
 TEST(MaterialFromModelTest, ADocumentWhoseBaseIsTheSubAssetOverridesItPerLeafAndKeepsEveryOtherLeafDecided)
@@ -759,9 +833,10 @@ TEST(MaterialFromModelTest, ADocumentWhoseBaseIsTheSubAssetOverridesItPerLeafAnd
 	const std::optional<std::vector<uint8>> base = Build(*sub);
 	ASSERT_TRUE(base.has_value()) << sub->Describe().CStr();
 
-	const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(FString::Format(
-		"base: {{ $asset: {}, sub: \"{}\", path: {} }}\nalbedo: {{ color: [0, 1, 0, 1] }}\nroughness: 0.25\nnormal: {{ texture: ~ }}\n",
-		ModelGuid, BodyLabel, ModelPath).View());
+	const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(
+		FString::Format(
+			"base: {{ $asset: {}, sub: \"{}\", path: {} }}\nalbedo: {{ color: [0, 1, 0, 1] }}\nroughness: 0.25\nnormal: {{ texture: ~ }}\n",
+			ModelGuid, BodyLabel, ModelPath).View());
 	document->Serve(SubAsset(BodyLabel), *base);
 	const std::optional<std::vector<uint8>> header = Build(*document);
 	ASSERT_TRUE(header.has_value()) << document->Describe().CStr();
@@ -789,7 +864,8 @@ TEST(MaterialFromModelTest, ADocumentWhoseBaseIsTheSubAssetOverridesItPerLeafAnd
 	EXPECT_TRUE(data.bDoubleSided);
 	EXPECT_EQ(Bits(data.Specular.Ior), Bits(body.Ior));
 	const std::vector<SCookedImport> imports = {
-		{ Guid(TextureGuids[0]), 0u }, { Guid(TextureGuids[3]), 0u }, { Guid(TextureGuids[2]), 0u }, { Guid(TextureGuids[4]), 0u },
+		{ Guid(TextureGuids[0]), 0u }, { Guid(TextureGuids[3]), 0u }, { Guid(TextureGuids[2]), 0u },
+		{ Guid(TextureGuids[4]), 0u },
 	};
 	EXPECT_EQ(decoded.Imports, imports) << "the base's surviving textures, the nulled normal map dropped";
 }
@@ -797,15 +873,18 @@ TEST(MaterialFromModelTest, ADocumentWhoseBaseIsTheSubAssetOverridesItPerLeafAnd
 TEST(MaterialFromModelTest, ABaseNamingAMeshAnImageOrAVariantIsBuild001NotAMaterialAndAsksForNothing)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	for (const FStringView label : { FStringView("mesh:#flat"), FStringView("mesh:Тіло"), FStringView("image:Колір"), FStringView("variant:Linear") })
+	for (const FStringView label : {
+		FStringView("mesh:#flat"), FStringView("mesh:Тіло"), FStringView("image:Колір"), FStringView("variant:Linear")
+	})
 	{
-		const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(FString::Format("base: {{ $asset: {}, sub: \"{}\" }}\n",
-			ModelGuid, label).View());
+		const std::unique_ptr<CModelBuildContext> document =
+			MakeDocumentContext(FString::Format("base: {{ $asset: {}, sub: \"{}\" }}\n", ModelGuid, label).View());
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(Build(*document, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
 		ASSERT_EQ(document->Diagnostics.size(), 1u) << document->Describe().CStr();
-		EXPECT_TRUE(document->Has(Build001, FString::Format("({}), not a material", label).View())) << document->Describe().CStr();
+		EXPECT_TRUE(document->Has(Build001, FString::Format("({}), not a material", label).View()))
+			<< document->Describe().CStr();
 		EXPECT_EQ(document->Diagnostics[0].FieldPath, FStringView("base"));
 		EXPECT_EQ(document->Diagnostics[0].Subject, FStringView(DocumentPath));
 		EXPECT_TRUE(document->UpstreamsAsked.empty()) << FString(label).CStr();
@@ -818,18 +897,24 @@ TEST(MaterialFromModelTest, ABaseNamingASubAssetByItsNativeIdIsBuild001AskingFor
 	// Asked for, an external `image:` entry (no build) would fail in the scheduler with no code and no field path, and a
 	// `mesh:` entry would build the model's mesh first: the builder cannot tell a native id's kind, so it refuses every one,
 	// a material's own id among them (the label is the way to name it).
-	for (const uint64 id : { uint64 { 0xffu }, MakeSubId(BodyLabel), MakeSubId("mesh:#flat"), MakeSubId("image:Колір") })
+	for (const uint64 id :
+		{ uint64 { 0xffu }, MakeSubId(BodyLabel), MakeSubId("mesh:#flat"), MakeSubId("image:Колір") })
 	{
-		const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(FString::Format(
-			"base: {{ $asset: {}, sub: ${:016x}, path: {} }}\nroughness: 0.5\n", ModelGuid, id, ModelPath).View());
+		const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(
+			FString::Format(
+				"base: {{ $asset: {}, sub: ${:016x}, path: {} }}\nroughness: 0.5\n", ModelGuid, id, ModelPath).View());
 		document->Serve(SubAsset(BodyLabel), {});
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(Build(*document, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
 		ASSERT_EQ(document->Diagnostics.size(), 1u) << document->Describe().CStr();
 		EXPECT_EQ(document->Diagnostics[0].Code, Build001);
-		EXPECT_EQ(document->Diagnostics[0].Message, FString::Format("base: names the sub-asset {}#{:016x} by its native id, which does not "
-			"say it is a material: name a model's material by its label (sub: \"material:<label>\")", Guid(ModelGuid).ToString(), id).View())
+		EXPECT_EQ(
+			document->Diagnostics[0].Message,
+			FString::Format(
+				"base: names the sub-asset {}#{:016x} by its native id, which does not "
+				"say it is a material: name a model's material by its label (sub: \"material:<label>\")",
+				Guid(ModelGuid).ToString(), id).View())
 			<< document->Describe().CStr();
 		EXPECT_EQ(document->Diagnostics[0].FieldPath, FStringView("base"));
 		EXPECT_EQ(document->Diagnostics[0].Subject, FStringView(DocumentPath));
@@ -842,16 +927,22 @@ TEST(MaterialFromModelTest, ABaseNamingALabelTheModelNoLongerHasIsBuild001AtBase
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	const std::pair<FString, FString> cases[] = {
-		{ FString::Format("sub: \"material:Gone\", path: {}", ModelPath), FString::Format("base: names no sub-asset material:Gone of {} (path hint {})",
-			Guid(ModelGuid).ToString(), ModelPath) },
-		{ FString("sub: \"material:Колишній\""), FString::Format("base: names no sub-asset material:Колишній of {} (path hint none)",
-			Guid(ModelGuid).ToString()) },
+		{
+			FString::Format("sub: \"material:Gone\", path: {}", ModelPath),
+			FString::Format(
+				"base: names no sub-asset material:Gone of {} (path hint {})", Guid(ModelGuid).ToString(), ModelPath)
+		},
+		{
+			FString("sub: \"material:Колишній\""),
+			FString::Format(
+				"base: names no sub-asset material:Колишній of {} (path hint none)", Guid(ModelGuid).ToString())
+		},
 	};
 	for (const auto& [reference, message] : cases)
 	{
 		// The model's other material is there; the named one is not (GetUpstream: no record has it).
-		const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(FString::Format("base: {{ $asset: {}, {} }}\nroughness: 0.5\n",
-			ModelGuid, reference).View());
+		const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(
+			FString::Format("base: {{ $asset: {}, {} }}\nroughness: 0.5\n", ModelGuid, reference).View());
 		document->Serve(SubAsset(BodyLabel), {});
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(Build(*document, &result).has_value());
@@ -875,11 +966,13 @@ TEST(MaterialFromModelTest, TheBaseNeverFollowsRemapSoADocumentThatIsItsModelsRe
 	AddMainTextures(*sub);
 	const std::optional<std::vector<uint8>> base = Build(*sub);
 	ASSERT_TRUE(base.has_value()) << sub->Describe().CStr();
-	EXPECT_TRUE(sub->RemapsAsked.empty()) << "the imported material is built from the intermediate, whatever the meta remaps";
+	EXPECT_TRUE(sub->RemapsAsked.empty())
+		<< "the imported material is built from the intermediate, whatever the meta remaps";
 	EXPECT_TRUE(sub->UpstreamsAsked.empty());
 
-	const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(FString::Format(
-		"base: {{ $asset: {}, sub: \"{}\", path: {} }}\nmetallic: 1\n", ModelGuid, BodyLabel, ModelPath).View());
+	const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(
+		FString::Format("base: {{ $asset: {}, sub: \"{}\", path: {} }}\nmetallic: 1\n", ModelGuid, BodyLabel, ModelPath)
+			.View());
 	document->Remaps.push_back(remap);
 	document->Serve(SubAsset(BodyLabel), *base);
 	document->Serve(SAssetId { Guid(DocumentGuid), 0u }, *base);   // were it followed, the document would ask for itself
@@ -887,7 +980,8 @@ TEST(MaterialFromModelTest, TheBaseNeverFollowsRemapSoADocumentThatIsItsModelsRe
 	ASSERT_TRUE(header.has_value()) << document->Describe().CStr();
 	EXPECT_TRUE(document->RemapsAsked.empty()) << "base: never asks for a Remap";
 	ASSERT_EQ(document->UpstreamsAsked.size(), 1u);
-	EXPECT_EQ(document->UpstreamsAsked[0].first, SubAsset(BodyLabel)) << "the imported material, not the document itself: no cycle";
+	EXPECT_EQ(document->UpstreamsAsked[0].first, SubAsset(BodyLabel))
+		<< "the imported material, not the document itself: no cycle";
 	EXPECT_EQ(Bits(Decode(*header, Guid(DocumentGuid)).Data.Metallic), Bits(1.0f));
 }
 
@@ -915,9 +1009,11 @@ TEST(MaterialFromModelTest, AnIntermediateNotCurrentGivesNeedInputsAndOneTheServ
 		bool bServiceReports;
 		FStringLiteral Message;
 	};
-	constexpr FStringLiteral MissingMessage = "a model material is built from its model's intermediate, and this record has none: its "
+	constexpr FStringLiteral MissingMessage =
+		"a model material is built from its model's intermediate, and this record has none: its "
 		"importer has no Translate step (the build service's BUILD001 names it), or that step wrote no 'Intermediate' value";
-	constexpr FStringLiteral FailedMessage = "a model material is built from its model's intermediate, which this build cannot read: "
+	constexpr FStringLiteral FailedMessage =
+		"a model material is built from its model's intermediate, which this build cannot read: "
 		"its Translate step was built in memory only (the build service's BUILD001 names it) or its output is gone from the DDC";
 	const SCase cases[] = {
 		{ EInputResult::Missing, true, MissingMessage }, { EInputResult::Missing, false, MissingMessage },
@@ -932,8 +1028,12 @@ TEST(MaterialFromModelTest, AnIntermediateNotCurrentGivesNeedInputsAndOneTheServ
 		EXPECT_FALSE(Build(*context, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
 		ASSERT_EQ(context->Diagnostics.size(), item.bServiceReports ? 2u : 1u) << context->Describe().CStr();
-		EXPECT_EQ(std::count_if(context->Diagnostics.begin(), context->Diagnostics.end(), [] (const SDiagnostic& Diagnostic)
-			{ return Diagnostic.Code == Build001; }), item.bServiceReports ? 1 : 0) << "one cause, one BUILD001: " << context->Describe().CStr();
+		EXPECT_EQ(
+			std::count_if(
+				context->Diagnostics.begin(), context->Diagnostics.end(),
+				[] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Build001; }),
+			item.bServiceReports ? 1 : 0)
+			<< "one cause, one BUILD001: " << context->Describe().CStr();
 		const SDiagnostic& own = context->Diagnostics.back();
 		EXPECT_EQ(own.Code, 0u);
 		EXPECT_EQ(own.Severity, ESeverity::Error);
@@ -962,8 +1062,12 @@ TEST(MaterialFromModelTest, AnIntermediateThatDoesNotReadOrDescribesNoMaterialOr
 		EXPECT_FALSE(Build(*context, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
 		ASSERT_EQ(context->Diagnostics.size(), 1u) << context->Describe().CStr();
-		EXPECT_TRUE(context->Has(Build001, FString::Format("describes no material of this sub-asset's label (sub-id {:016x}; it describes {}, {})",
-			MakeSubId("material:Other"), BodyLabel, DefaultLabel).View())) << context->Describe().CStr();
+		EXPECT_TRUE(context->Has(
+			Build001,
+			FString::Format(
+				"describes no material of this sub-asset's label (sub-id {:016x}; it describes {}, {})",
+				MakeSubId("material:Other"), BodyLabel, DefaultLabel).View()))
+			<< context->Describe().CStr();
 		EXPECT_TRUE(context->PathsAsked.empty());
 	}
 	{
@@ -972,6 +1076,7 @@ TEST(MaterialFromModelTest, AnIntermediateThatDoesNotReadOrDescribesNoMaterialOr
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(Build(*context, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
-		EXPECT_TRUE(context->Has(Build001, FString::Format("describes 2 materials labelled {}", BodyLabel).View())) << context->Describe().CStr();
+		EXPECT_TRUE(context->Has(Build001, FString::Format("describes 2 materials labelled {}", BodyLabel).View()))
+			<< context->Describe().CStr();
 	}
 }

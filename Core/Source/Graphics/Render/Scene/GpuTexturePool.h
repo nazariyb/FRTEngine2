@@ -21,15 +21,18 @@ class CIoDispatcher;
 struct SGpuResidencyDesc;
 }
 
+
 namespace frt::platform
 {
 struct SNativeFence;
 }
 
+
 namespace frt::graphics
 {
 class CRenderContext;
 }
+
 
 namespace frt::graphics::rhi
 {
@@ -52,6 +55,7 @@ struct STextureCreateDesc
 	FStringView DebugName;
 };
 
+
 // One texture on the device side: the device ops' own index, its SRV's bindless index and its native resource for I/O
 // (what SIoRead::NativeResource takes). A failed Create gives Srv rhi::InvalidDescriptorIndex and NativeForIo null.
 struct STextureGpu
@@ -60,6 +64,7 @@ struct STextureGpu
 	uint32 Srv = ~0u;
 	void* NativeForIo = nullptr;
 };
+
 
 /**
  * The pool's device side (decision 5), in FRT types only, so Core-Test proves the pool over a fake
@@ -80,6 +85,7 @@ public:
 	virtual void Release (STextureGpu Texture) = 0;
 };
 
+
 /**
  * The GpuTextures pool (AssetManager-Design §8.5-§8.7, §8.9, §9.1; M8 decisions 3, 5-9, 12, 13, 16, 18, 19; pieces S0b and
  * R8a): the renderer's residency pool of textures, keyed by the owner slot's HAsset, which replaces CTextureManager. The
@@ -97,7 +103,7 @@ class FRT_CORE_API CGpuTexturePool final : public assets::ITexturePool
 {
 public:
 	CGpuTexturePool ();
-	~CGpuTexturePool () override;
+	virtual ~CGpuTexturePool () override;
 	CGpuTexturePool (const CGpuTexturePool&) = delete;
 	CGpuTexturePool& operator= (const CGpuTexturePool&) = delete;
 
@@ -111,26 +117,30 @@ public:
 	void Shutdown ();
 
 	// ---- assets::IResidencyPool ----
-	[[nodiscard]] FStringLiteral GetName () const override;   // "GpuTextures"
-	[[nodiscard]] uint64 GetBudgetBytes () const override;
-	[[nodiscard]] uint64 GetResidentBytes () const override;
-	void TickCpu (const assets::SResidencyContext& Context) override;
-	void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
-	uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
-	[[nodiscard]] bool IsIdle () const override;
+	[[nodiscard]] virtual FStringLiteral GetName () const override;   // "GpuTextures"
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override;
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override;
+	virtual void TickCpu (const assets::SResidencyContext& Context) override;
+	virtual void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
+	virtual uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
+	[[nodiscard]] virtual bool IsIdle () const override;
 	// False from a failed write of Owner's texture (from its batch's report on, before a tick takes it in), or the cancel of
 	// a replacement that had superseded its pending one, until another replacement is admitted (true while that one is on
 	// its way, and from its publication on). M9a amendment G4: the reload cutoff then lets a reload of the same bytes retry
 	// the upload. A replacement is issued only once its payload took Owner's slot, so a shadow freed unswapped never shows.
-	[[nodiscard]] bool IsCopyCurrent (assets::HAsset Owner) const override;
+	[[nodiscard]] virtual bool IsCopyCurrent (assets::HAsset Owner) const override;
 
 	// ---- assets::ITexturePool ----
-	void Admit (assets::HAsset Owner, assets::SIssueOrder Order, const STexture& Desc, std::span<const assets::SCookedTextureMip> Mips,
+	virtual void Admit (
+		assets::HAsset Owner,
+		assets::SIssueOrder Order,
+		const STexture& Desc,
+		std::span<const assets::SCookedTextureMip> Mips,
 		std::vector<assets::SAssetHeapBlock>&& Bulk) override;
-	void Remove (assets::HAsset Owner) override;
-	void CancelReplacement (assets::HAsset Owner) override;
-	[[nodiscard]] assets::STexturePoolSlotState GetSlotState (assets::HAsset Owner) const override;
-	[[nodiscard]] assets::STexturePoolStats GetStats () const override;
+	virtual void Remove (assets::HAsset Owner) override;
+	virtual void CancelReplacement (assets::HAsset Owner) override;
+	[[nodiscard]] virtual assets::STexturePoolSlotState GetSlotState (assets::HAsset Owner) const override;
+	[[nodiscard]] virtual assets::STexturePoolStats GetStats () const override;
 
 	// Owner's SRV once published; rhi::InvalidDescriptorIndex before, and for a null HAsset (decision 10). Dev builds
 	// answer a Failed texture with the generated checker's SRV (decision 18).

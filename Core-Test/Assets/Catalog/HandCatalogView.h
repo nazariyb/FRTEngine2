@@ -29,18 +29,24 @@ class CHandCatalogView final
 public:
 	using FValues = std::vector<std::pair<FString, std::vector<assets::STagValue>>>;
 
+
 	struct SAsset
 	{
 		assets::SAssetId64 Id;
 		FString Name;
 		FValues Values;
 		bool bSubAsset = false;
-		FString PrimaryName;                // empty: its Name, as a real view has it
+		FString PrimaryName;   // empty: its Name, as a real view has it
 	};
+
 
 	// One value of each kind that has no maker in STagValue.
 	[[nodiscard]] static assets::STagValue Enum (uint64 Number) { return Bits(assets::ETagType::Enum, Number); }
-	[[nodiscard]] static assets::STagValue Ref (assets::SAssetId64 Id) { return Bits(assets::ETagType::AssetRef, Id.Value); }
+
+	[[nodiscard]] static assets::STagValue Ref (assets::SAssetId64 Id)
+	{
+		return Bits(assets::ETagType::AssetRef, Id.Value);
+	}
 
 	// Type's table, which AddAsset makes too: a type with cooked keys and no asset has one. Listed: what Cook.CookedTags adds.
 	void AddType (reflect::TypeId Type, std::initializer_list<FStringView> Listed = {})
@@ -51,7 +57,9 @@ public:
 			table.Listed.emplace_back(key);
 		}
 	}
+
 	void AddAsset (reflect::TypeId Type, SAsset Asset) { Types[Type].Rows.push_back(std::move(Asset)); }
+
 	// A shipped table and its row type; the table asset itself is AddAsset's. A row type whose rows are cooked has a type table
 	// too, without assets, which says which of its keys are.
 	void AddTable (assets::SAssetId64 Owner, reflect::TypeId RowType)
@@ -62,9 +70,12 @@ public:
 			AddType(RowType);
 		}
 	}
+
 	void AddRow (assets::SAssetId64 Owner, FStringView Key, FValues Values, uint64 RowId = 0u)
 	{
-		SAsset row { assets::SAssetId64 { RowId != 0u ? RowId : assets::MakeRowId(Key) }, FString(Key), std::move(Values) };
+		SAsset row {
+			assets::SAssetId64 { RowId != 0u ? RowId : assets::MakeRowId(Key) }, FString(Key), std::move(Values)
+		};
 		Tables[Owner.Value].Rows.push_back(std::move(row));
 	}
 
@@ -80,7 +91,8 @@ public:
 		{
 			TypeTables.push_back(Write(type, table, true));
 		}
-		std::sort(TypeTables.begin(), TypeTables.end(), [] (const assets::SCatalogTable& A, const assets::SCatalogTable& B)
+		std::sort(
+			TypeTables.begin(), TypeTables.end(), [] (const assets::SCatalogTable& A, const assets::SCatalogTable& B)
 		{
 			return assets::GetTypeName(A.Type) < assets::GetTypeName(B.Type);
 		});
@@ -107,6 +119,7 @@ private:
 		std::vector<assets::SCatalogKeyId> KeyIds;
 	};
 
+
 	struct SColumn
 	{
 		FString Name;
@@ -115,6 +128,7 @@ private:
 		std::vector<uint32> Ranges;
 		std::vector<uint64> Pool;
 	};
+
 
 	std::map<reflect::TypeId, STable> Types;
 	std::map<uint64, STable> Tables;
@@ -174,11 +188,13 @@ private:
 				Table.KeyIds.push_back({ assets::MakeRowId(row.Name), row.Id.Value });
 			}
 		}
-		std::sort(Table.KeyIds.begin(), Table.KeyIds.end(),
+		std::sort(
+			Table.KeyIds.begin(), Table.KeyIds.end(),
 			[] (const assets::SCatalogKeyId& A, const assets::SCatalogKeyId& B) { return A.KeyHash < B.KeyHash; });
 
 		std::vector<std::unique_ptr<SColumn>>& columns = Columns.emplace_back();
-		std::vector<assets::SCatalogColumn>& spans = *ColumnSpans.emplace_back(std::make_unique<std::vector<assets::SCatalogColumn>>());
+		std::vector<assets::SCatalogColumn>& spans =
+			*ColumnSpans.emplace_back(std::make_unique<std::vector<assets::SCatalogColumn>>());
 		const auto add = [&] (FStringView Name, assets::ETagType KeyType, bool bMulti, auto&& ReadValues)
 		{
 			SColumn& column = *columns.emplace_back(std::make_unique<SColumn>());
@@ -196,27 +212,35 @@ private:
 				}
 				column.Ranges.push_back(static_cast<uint32>(column.Pool.size()));
 			}
-			spans.push_back({ column.Name.View(), KeyType, bMulti, column.Cells, column.Present,
-				bMulti ? std::span<const uint32>(column.Ranges) : std::span<const uint32>(), bMulti ? std::span<const uint64>(column.Pool) : std::span<const uint64>() });
+			spans.push_back({
+				column.Name.View(), KeyType, bMulti, column.Cells, column.Present,
+				bMulti ? std::span<const uint32>(column.Ranges) : std::span<const uint32>(),
+				bMulti ? std::span<const uint64>(column.Pool) : std::span<const uint64>()
+			});
 		};
 		const auto text = [] (const FString& Text)
 		{
-			return Text.IsEmpty() ? std::vector<assets::STagValue>() : std::vector<assets::STagValue> { assets::STagValue::FromName(Text) };
+			return Text.IsEmpty()
+				? std::vector<assets::STagValue>()
+				: std::vector<assets::STagValue> { assets::STagValue::FromName(Text) };
 		};
 		const auto find = [] (FStringView Key)
 		{
 			return [Key] (const SAsset& Row)
 			{
-				const auto it = std::find_if(Row.Values.begin(), Row.Values.end(), [Key] (const auto& Value) { return Value.first == Key; });
+				const auto it = std::find_if(
+					Row.Values.begin(), Row.Values.end(), [Key] (const auto& Value) { return Value.first == Key; });
 				return it != Row.Values.end() ? it->second : std::vector<assets::STagValue>();
 			};
 		};
 		if (bColumns)
 		{
 			add("$Name", assets::ETagType::Name, false, [&] (const SAsset& Row) { return text(Row.Name); });
-			if (Table.RowType == reflect::InvalidTypeId && !assets::GetPrimaryAlias(assets::GetDefaultAssetType(Type), Type).IsEmpty())
+			if (Table.RowType == reflect::InvalidTypeId
+				&& !assets::GetPrimaryAlias(assets::GetDefaultAssetType(Type), Type).IsEmpty())
 			{
-				add("$PrimaryName", assets::ETagType::Name, false, [&] (const SAsset& Row) { return text(Row.PrimaryName.IsEmpty() ? Row.Name : Row.PrimaryName); });
+				add("$PrimaryName", assets::ETagType::Name, false,
+					[&] (const SAsset& Row) { return text(Row.PrimaryName.IsEmpty() ? Row.Name : Row.PrimaryName); });
 			}
 			for (const reflect::STagKeyInfo& key : assets::GetTagKeys(Type))
 			{

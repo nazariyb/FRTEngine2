@@ -17,7 +17,10 @@ namespace
 // shaderResourceViewHeapSize), so the heap never grows.
 constexpr uint32 kBindlessCapacity = 65536u;
 
-constexpr uint32 Bits (nvrhi::ResourceStates States) { return static_cast<uint32>(States); }
+constexpr uint32 Bits (nvrhi::ResourceStates States)
+{
+	return static_cast<uint32>(States);
+}
 
 // nvrhi's resource states as its legacy barriers convert them into D3D12's (convertResourceStates,
 // d3d12-constants.cpp:243-276), which nvrhi keeps to itself: these masks copy it by hand, so compare them with that
@@ -56,8 +59,15 @@ constexpr nvrhi::ResourceStates kGenericReadStates = static_cast<nvrhi::Resource
 	| Bits(nvrhi::ResourceStates::NonPixelShaderResource) | Bits(nvrhi::ResourceStates::CopySource));
 static_assert(Bits(kGenericReadStates) == 0x207Cu);
 
-FStringView DebugName (const nvrhi::TextureDesc& Desc) { return FStringView(Desc.debugName.c_str(), Desc.debugName.size()); }
-FStringView DebugName (const nvrhi::BufferDesc& Desc) { return FStringView(Desc.debugName.c_str(), Desc.debugName.size()); }
+FStringView DebugName (const nvrhi::TextureDesc& Desc)
+{
+	return FStringView(Desc.debugName.c_str(), Desc.debugName.size());
+}
+
+FStringView DebugName (const nvrhi::BufferDesc& Desc)
+{
+	return FStringView(Desc.debugName.c_str(), Desc.debugName.size());
+}
 
 // A UAV barrier asked for a texture or buffer that does not exist. The replay has no resource to pass to nvrhi, whose
 // tracker cannot express D3D12's UAV barrier over every UAV access. No call site asks for one; Uav's state assertion
@@ -65,8 +75,11 @@ FStringView DebugName (const nvrhi::BufferDesc& Desc) { return FStringView(Desc.
 // gate fails on it there too.
 void ReportUavWithoutResource (FStringView Kind)
 {
-	log::Error("rhi", "error: a UAV barrier was recorded for a {} that does not exist, which the replay into nvrhi's "
-		"tracker cannot pass on", Kind);
+	log::Error(
+		"rhi",
+		"error: a UAV barrier was recorded for a {} that does not exist, which the replay into nvrhi's "
+		"tracker cannot pass on",
+		Kind);
 }
 }
 
@@ -140,7 +153,9 @@ uint32 CLiveNvrhiObjects::ReportAndRelease ()
 			names += names.IsEmpty() ? FStringView() : FStringView(", ");
 			names += entry.Description;
 		}
-		log::Error("rhi", "error: {} nvrhi object(s) outlive nvrhi's device, which their destructors still use: {}", live.size(), names);
+		log::Error(
+			"rhi", "error: {} nvrhi object(s) outlive nvrhi's device, which their destructors still use: {}",
+			live.size(), names);
 	}
 	return static_cast<uint32>(live.size());
 }
@@ -164,15 +179,12 @@ uint32 GetFormatBytesPerPixel (nvrhi::Format Format)
 	switch (Format)
 	{
 		case nvrhi::Format::RGBA32_FLOAT:
-		case nvrhi::Format::RGBA32_UINT:
-			return 16u;
-		case nvrhi::Format::RGB32_FLOAT:
-			return 12u;
+		case nvrhi::Format::RGBA32_UINT: return 16u;
+		case nvrhi::Format::RGB32_FLOAT: return 12u;
 		case nvrhi::Format::RGBA16_FLOAT:
 		case nvrhi::Format::RGBA16_UNORM:
 		case nvrhi::Format::RG32_FLOAT:
-		case nvrhi::Format::RG32_UINT:
-			return 8u;
+		case nvrhi::Format::RG32_UINT: return 8u;
 		case nvrhi::Format::RGBA8_UNORM:
 		case nvrhi::Format::SRGBA8_UNORM:
 		case nvrhi::Format::BGRA8_UNORM:
@@ -183,16 +195,12 @@ uint32 GetFormatBytesPerPixel (nvrhi::Format Format)
 		case nvrhi::Format::RG16_UNORM:
 		case nvrhi::Format::R32_FLOAT:
 		case nvrhi::Format::R32_UINT:
-		case nvrhi::Format::D32:
-			return 4u;
+		case nvrhi::Format::D32: return 4u;
 		case nvrhi::Format::RG8_UNORM:
 		case nvrhi::Format::R16_FLOAT:
-		case nvrhi::Format::R16_UNORM:
-			return 2u;
-		case nvrhi::Format::R8_UNORM:
-			return 1u;
-		default:
-			return 0u;
+		case nvrhi::Format::R16_UNORM: return 2u;
+		case nvrhi::Format::R8_UNORM: return 1u;
+		default: return 0u;
 	}
 }
 
@@ -294,8 +302,11 @@ void CBarrierBatch::Transition (nvrhi::rt::IAccelStruct* AccelStruct, nvrhi::Res
 	// it to: AccelStructRead for a TLAS, AccelStructBuildBlas for a BLAS. Only the assertion reads the home, so
 	// Release, which compiles assertions out, computes none.
 	const bool bWrite = After == nvrhi::ResourceStates::AccelStructWrite;
-	frt_assert(bWrite || After == (AccelStruct->getDesc().isTopLevel ? nvrhi::ResourceStates::AccelStructRead
-		: nvrhi::ResourceStates::AccelStructBuildBlas));
+	frt_assert(
+		bWrite
+		|| After == (AccelStruct->getDesc().isTopLevel
+			? nvrhi::ResourceStates::AccelStructRead
+			: nvrhi::ResourceStates::AccelStructBuildBlas));
 	// A bracket opens and closes in this batch: a Write names a structure that is not in AccelStructWrite here, a
 	// return home one that is.
 	const auto inWrite = std::find(AccelStructsInWrite.begin(), AccelStructsInWrite.end(), AccelStruct);
@@ -359,8 +370,10 @@ void CBarrierBatch::Flush (nvrhi::ICommandList* CommandList)
 		}
 		else if (request.Buffer)
 		{
-			if (request.Before != request.After && std::find(PendingBuffers.begin(), PendingBuffers.end(),
-				static_cast<nvrhi::IResource*>(request.Buffer)) != PendingBuffers.end())
+			if (request.Before != request.After
+				&& std::find(
+					PendingBuffers.begin(), PendingBuffers.end(), static_cast<nvrhi::IResource*>(request.Buffer))
+					!= PendingBuffers.end())
 			{
 				CommandList->commitBarriers();
 				PendingBuffers.clear();
@@ -371,7 +384,8 @@ void CBarrierBatch::Flush (nvrhi::ICommandList* CommandList)
 		}
 		else if (request.AccelStruct)
 		{
-			if (std::find(PendingBuffers.begin(), PendingBuffers.end(), static_cast<nvrhi::IResource*>(request.AccelStruct))
+			if (std::find(
+					PendingBuffers.begin(), PendingBuffers.end(), static_cast<nvrhi::IResource*>(request.AccelStruct))
 				!= PendingBuffers.end())
 			{
 				CommandList->commitBarriers();
@@ -435,8 +449,11 @@ void CDevice::Shutdown ()
 	}
 	if (Abandoned.Resources != 0u)
 	{
-		log::Warning("rhi", "warning: {} resource(s) a GPU write could still reach ({} byte(s) in placement heaps) were abandoned: kept for "
-			"the process, never released", Abandoned.Resources, Abandoned.PlacedBytes);
+		log::Warning(
+			"rhi",
+			"warning: {} resource(s) a GPU write could still reach ({} byte(s) in placement heaps) were abandoned: kept for "
+			"the process, never released",
+			Abandoned.Resources, Abandoned.PlacedBytes);
 	}
 	Abandoned = {};
 	// The placement allocators after the last deferred releases (asset-manager M9a decision 28): every range Destroy retired
@@ -526,9 +543,11 @@ SGpuHeapRange CDevice::Retire (nvrhi::IResource* Object, bool bThroughDestroy)
 	{
 		// Its range returns with its fence, but a placed resource is an SGpuBuffer or SGpuTexture of CreateBuffer or
 		// CreateTexture, whose views only Destroy frees.
-		log::Error("rhi", "error: a placed resource (heap {}, offset {}, {} byte(s)) was released through DeferRelease: its range "
-			"returns with its fence, but a placed resource leaves through CDevice::Destroy, which frees its views too", placed.Heap,
-			placed.Offset, placed.Bytes);
+		log::Error(
+			"rhi",
+			"error: a placed resource (heap {}, offset {}, {} byte(s)) was released through DeferRelease: its range "
+			"returns with its fence, but a placed resource leaves through CDevice::Destroy, which frees its views too",
+			placed.Heap, placed.Offset, placed.Bytes);
 	}
 	return placed;
 }
@@ -658,12 +677,15 @@ namespace
 // SetPlacementFaultsForTest's faults, consumed as they fire (main thread, as placement is).
 struct SPlacementFaults
 {
-	uint32 Binds = 0u;        // binds of placed resources that fail as a bind nvrhi refused
-	bool bProbe = false;      // the placement probe's bind fails too
-	uint32 AfterBind = 0u;    // creations of a placed resource that throw right after their bind
+	uint32 Binds = 0u;       // binds of placed resources that fail as a bind nvrhi refused
+	bool bProbe = false;     // the placement probe's bind fails too
+	uint32 AfterBind = 0u;   // creations of a placed resource that throw right after their bind
 };
+
+
 SPlacementFaults GPlacementFaults;
 }
+
 
 // Dev test seam, declared by its test (GpuPlacementWarpTest; Device.h is S0b's): on every device, the next Binds binds of
 // placed resources fail as a bind nvrhi refused (the placement probe's bind too when bProbe, until set again), and the next
@@ -675,6 +697,7 @@ FRT_CORE_API void SetPlacementFaultsForTest (uint32 Binds, bool bProbe, uint32 A
 }
 #endif
 
+
 namespace
 {
 // A placed resource's range until its creation completes: a creation that throws after the bind returns the range to its
@@ -685,6 +708,7 @@ public:
 	CPlacementRollback () = default;
 	CPlacementRollback (const CPlacementRollback&) = delete;
 	CPlacementRollback& operator= (const CPlacementRollback&) = delete;
+
 	~CPlacementRollback ()
 	{
 		if (Allocator != nullptr)
@@ -718,7 +742,14 @@ private:
 	SGpuHeapRange Range;
 };
 
-bool BindPlaced (nvrhi::IDevice& Device, nvrhi::IBuffer* Buffer, nvrhi::ITexture* Texture, nvrhi::IHeap* Heap, uint64 Offset, bool bProbe)
+
+bool BindPlaced (
+	nvrhi::IDevice& Device,
+	nvrhi::IBuffer* Buffer,
+	nvrhi::ITexture* Texture,
+	nvrhi::IHeap* Heap,
+	uint64 Offset,
+	bool bProbe)
 {
 #if FRT_WITH_DEV_TOOLS
 	if (bProbe ? GPlacementFaults.bProbe : GPlacementFaults.Binds != 0u)
@@ -732,22 +763,32 @@ bool BindPlaced (nvrhi::IDevice& Device, nvrhi::IBuffer* Buffer, nvrhi::ITexture
 #else
 	(void)bProbe;
 #endif
-	return Buffer != nullptr ? Device.bindBufferMemory(Buffer, Heap, Offset) : Device.bindTextureMemory(Texture, Heap, Offset);
+	return Buffer != nullptr
+		? Device.bindBufferMemory(Buffer, Heap, Offset)
+		: Device.bindTextureMemory(Texture, Heap, Offset);
 }
 }
 
-std::optional<SGpuHeapRange> CDevice::Place (nvrhi::IBuffer* Buffer, nvrhi::ITexture* Texture, CGpuHeapAllocator& Allocator, FStringView Name)
+
+std::optional<SGpuHeapRange> CDevice::Place (
+	nvrhi::IBuffer* Buffer,
+	nvrhi::ITexture* Texture,
+	CGpuHeapAllocator& Allocator,
+	FStringView Name)
 {
 	frt_assert((Buffer != nullptr) != (Texture != nullptr));
 	frt_assert(!bPlacementRefused);
 	const FStringView kind = Buffer != nullptr ? FStringView("buffer") : FStringView("texture");
-	const nvrhi::MemoryRequirements requirements = Buffer != nullptr ? NvrhiDevice->getBufferMemoryRequirements(Buffer)
+	const nvrhi::MemoryRequirements requirements = Buffer != nullptr
+		? NvrhiDevice->getBufferMemoryRequirements(Buffer)
 		: NvrhiDevice->getTextureMemoryRequirements(Texture);
 	const CGpuHeapAllocator::SPlacement placement = Allocator.Allocate(requirements);
 	if (placement.Heap == nullptr)
 	{
 		// The allocator or nvrhi has logged why.
-		throw std::runtime_error(FString::Format("the placement allocator '{}' has no room for the {} '{}'", Allocator.GetName(), kind, Name).CStr());
+		throw std::runtime_error(
+			FString::Format("the placement allocator '{}' has no room for the {} '{}'", Allocator.GetName(), kind, Name)
+				.CStr());
 	}
 	if (BindPlaced(*NvrhiDevice, Buffer, Texture, placement.Heap, placement.Offset, false))
 	{
@@ -765,9 +806,12 @@ std::optional<SGpuHeapRange> CDevice::Place (nvrhi::IBuffer* Buffer, nvrhi::ITex
 		if (!ProbePlacement())
 		{
 			bPlacementRefused = true;
-			log::Error("rhi", "error: placement needs resource heap tier 2 (ALLOW_ALL_BUFFERS_AND_TEXTURES): neither the {} '{}' nor a "
+			log::Error(
+				"rhi",
+				"error: placement needs resource heap tier 2 (ALLOW_ALL_BUFFERS_AND_TEXTURES): neither the {} '{}' nor a "
 				"probe buffer could be bound in a heap of this device, so placement is refused on it, and every resource asked to be "
-				"placed is committed from now on", kind, Name);
+				"placed is committed from now on",
+				kind, Name);
 			return std::nullopt;
 		}
 		bPlacementWorks = true;
@@ -784,7 +828,10 @@ bool CDevice::ProbePlacement ()
 	heapDesc.debugName = "FRT placement probe";
 	const nvrhi::HeapHandle heap = NvrhiDevice->createHeap(heapDesc);
 	nvrhi::BufferDesc desc;
-	desc.setByteSize(256u).setIsVirtual(true).setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false)
+	desc.setByteSize(256u)
+		.setIsVirtual(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
 		.setDebugName("FRT placement probe");
 	const nvrhi::BufferHandle buffer = heap ? NvrhiDevice->createBuffer(desc) : nullptr;
 	// Never used by any command list, so both go at once.
@@ -795,7 +842,8 @@ void CDevice::RecordPlaced (nvrhi::IResource* Object, CGpuHeapAllocator& Allocat
 {
 	std::lock_guard lock(ReleaseMutex);
 	// A live object's address is never another's while it is recorded (the record holds it).
-	[[maybe_unused]] const bool bNew = PlacedResources.try_emplace(Object, SPlacedRecord { Object, &Allocator, Range }).second;
+	[[maybe_unused]] const bool bNew =
+		PlacedResources.try_emplace(Object, SPlacedRecord { Object, &Allocator, Range }).second;
 	frt_assert(bNew);
 }
 
@@ -831,7 +879,8 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 	{
 		// Created virtual: its memory is a range of the allocator's, bound at the range's offset, in COMMON (nvrhi creates a
 		// placed default-heap buffer there, d3d12-buffer.cpp:379-381).
-		if (const std::optional<SGpuHeapRange> range = Place(buffer.Buffer.Get(), nullptr, *Placement.Allocator, DebugName(Desc)))
+		if (const std::optional<SGpuHeapRange> range =
+			Place(buffer.Buffer.Get(), nullptr, *Placement.Allocator, DebugName(Desc)))
 		{
 			buffer.Placed = *range;
 			rollback.Hold(*Placement.Allocator, *range);
@@ -874,16 +923,22 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 	if (Views.Srv != EBufferViewKind::None)
 	{
 		buffer.Srv = Bindless.Allocate();
-		Bindless.Write(buffer.Srv, Views.Srv == EBufferViewKind::Raw
-			? nvrhi::BindingSetItem::RawBuffer_SRV(buffer.Srv, buffer.Buffer, range)
-			: nvrhi::BindingSetItem::StructuredBuffer_SRV(buffer.Srv, buffer.Buffer, nvrhi::Format::UNKNOWN, range));
+		Bindless.Write(
+			buffer.Srv,
+			Views.Srv == EBufferViewKind::Raw
+				? nvrhi::BindingSetItem::RawBuffer_SRV(buffer.Srv, buffer.Buffer, range)
+				: nvrhi::BindingSetItem::StructuredBuffer_SRV(
+					buffer.Srv, buffer.Buffer, nvrhi::Format::UNKNOWN, range));
 	}
 	if (Views.Uav != EBufferViewKind::None)
 	{
 		buffer.Uav = Bindless.Allocate();
-		Bindless.Write(buffer.Uav, Views.Uav == EBufferViewKind::Raw
-			? nvrhi::BindingSetItem::RawBuffer_UAV(buffer.Uav, buffer.Buffer, range)
-			: nvrhi::BindingSetItem::StructuredBuffer_UAV(buffer.Uav, buffer.Buffer, nvrhi::Format::UNKNOWN, range));
+		Bindless.Write(
+			buffer.Uav,
+			Views.Uav == EBufferViewKind::Raw
+				? nvrhi::BindingSetItem::RawBuffer_UAV(buffer.Uav, buffer.Buffer, range)
+				: nvrhi::BindingSetItem::StructuredBuffer_UAV(
+					buffer.Uav, buffer.Buffer, nvrhi::Format::UNKNOWN, range));
 	}
 	if (buffer.Placed.IsValid())
 	{
@@ -904,8 +959,10 @@ nvrhi::ResourceStates CDevice::GetCreationState (const nvrhi::TextureDesc& Desc)
 {
 	// nvrhi creates a texture in its initial state (d3d12-texture.cpp:344), Present and Unknown in D3D12's COMMON,
 	// which the engine names Common, as it names every COMMON.
-	const nvrhi::ResourceStates state = (Desc.initialState == nvrhi::ResourceStates::Present
-		|| Desc.initialState == nvrhi::ResourceStates::Unknown) ? nvrhi::ResourceStates::Common : Desc.initialState;
+	const nvrhi::ResourceStates state =
+		(Desc.initialState == nvrhi::ResourceStates::Present || Desc.initialState == nvrhi::ResourceStates::Unknown)
+			? nvrhi::ResourceStates::Common
+			: Desc.initialState;
 	frt_assert(IsEngineState(state));
 	return state;
 }
@@ -938,7 +995,9 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 	frt_assert(!Desc.keepInitialState);
 	const bool b3D = Desc.dimension == nvrhi::TextureDimension::Texture3D;
 	// The dimensions the engine creates, and the only ones DepthOrArraySize describes.
-	frt_assert(b3D || Desc.dimension == nvrhi::TextureDimension::Texture2DArray || Desc.dimension == nvrhi::TextureDimension::Texture2D);
+	frt_assert(
+		b3D || Desc.dimension == nvrhi::TextureDimension::Texture2DArray
+		|| Desc.dimension == nvrhi::TextureDimension::Texture2D);
 	frt_assert(!Desc.isVirtual && !Desc.isTiled);
 
 	nvrhi::TextureDesc creation = Desc;
@@ -956,7 +1015,8 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 	{
 		// Created virtual: its memory is a range of the allocator's (64 KiB aligned, getTextureMemoryRequirements), bound at
 		// the range's offset in its initial state (d3d12-texture.cpp:461-496), as a committed texture is created in it.
-		if (const std::optional<SGpuHeapRange> range = Place(nullptr, texture.Texture.Get(), *Placement.Allocator, DebugName(Desc)))
+		if (const std::optional<SGpuHeapRange> range =
+			Place(nullptr, texture.Texture.Get(), *Placement.Allocator, DebugName(Desc)))
 		{
 			texture.Placed = *range;
 			rollback.Hold(*Placement.Allocator, *range);
@@ -989,8 +1049,10 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 	if (Desc.isShaderResource)
 	{
 		texture.Srv = Bindless.Allocate();
-		Bindless.Write(texture.Srv, nvrhi::BindingSetItem::Texture_SRV(texture.Srv, texture.Texture, GetSrvFormat(Desc, Views),
-			nvrhi::AllSubresources));
+		Bindless.Write(
+			texture.Srv,
+			nvrhi::BindingSetItem::Texture_SRV(
+				texture.Srv, texture.Texture, GetSrvFormat(Desc, Views), nvrhi::AllSubresources));
 	}
 
 	if (Desc.isUAV)
@@ -999,8 +1061,11 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 		for (uint32 mip = 0; mip < mipCount; ++mip)
 		{
 			const uint32 slot = Bindless.Allocate();
-			Bindless.Write(slot, nvrhi::BindingSetItem::Texture_UAV(slot, texture.Texture, Desc.format,
-				nvrhi::TextureSubresourceSet(mip, 1u, 0u, nvrhi::TextureSubresourceSet::AllArraySlices)));
+			Bindless.Write(
+				slot,
+				nvrhi::BindingSetItem::Texture_UAV(
+					slot, texture.Texture, Desc.format,
+					nvrhi::TextureSubresourceSet(mip, 1u, 0u, nvrhi::TextureSubresourceSet::AllArraySlices)));
 			texture.MipUavs[mip] = slot;
 		}
 		texture.Uav = texture.MipUavs[0];
@@ -1055,8 +1120,9 @@ void CDevice::UploadTexture (
 {
 	frt_assert(Destination.Texture);
 	// The rows are tight 4-byte texels (Q13): the textures streaming uploads are RGBA8.
-	frt_assert(nvrhi::getFormatInfo(Destination.Texture->getDesc().format).bytesPerBlock == 4u &&
-		nvrhi::getFormatInfo(Destination.Texture->getDesc().format).blockSize == 1u);
+	frt_assert(
+		nvrhi::getFormatInfo(Destination.Texture->getDesc().format).bytesPerBlock == 4u
+		&& nvrhi::getFormatInfo(Destination.Texture->getDesc().format).blockSize == 1u);
 	MipCount = (std::min<uint32>)(MipCount, MaxTextureMips);
 
 	CBarrierBatch barriers;

@@ -25,7 +25,7 @@ namespace frt::assets
 {
 namespace
 {
-using FMigrateRun = SMigrateResult (*) (const SMigrateContext& Context);
+using FMigrateRun = SMigrateResult (*)(const SMigrateContext& Context);
 
 /**
  * The material migrations, the input one, the texture one and the model one are dev only (MigrateMaterials.h, MigrateInput.h,
@@ -52,8 +52,7 @@ constexpr FMigrateRun ModelMaterialsRun = nullptr;
  * `documents` migrates per kind (M7 decision 19), each part with its function and recorded under its own name. A part
  * counts only while its step is available too.
  */
-constexpr SMigrationPart DocumentsParts[] =
-{
+constexpr SMigrationPart DocumentsParts[] = {
 	{ "material", "documents.material", "M7", true, DocumentsMaterialRun },
 	{ "input", "documents.input", "M10", true, DocumentsInputRun },
 };
@@ -65,8 +64,7 @@ constexpr SMigrationPart DocumentsParts[] =
  * after C9's (2ce29430, which recorded it in the engine's and both templates' Schemas/Migrations.yml), and the part
  * documents.input after the commit that turned the templates' input files into documents.
  */
-constexpr SMigrationStep Steps[] =
-{
+constexpr SMigrationStep Steps[] = {
 	{ "metas", "M4", true, {}, &RunMigrateMetasStep },
 	{ "material-refs", "M7", true, {}, MaterialRefsRun },
 	{ "documents", "M7", true, DocumentsParts },
@@ -84,13 +82,18 @@ std::span<const SMigrationStep> GetCurrentSteps () noexcept
 
 [[nodiscard]] bool IsRecorded (const SMigrationsFile& File, FStringView Name) noexcept
 {
-	return std::any_of(File.Applied.begin(), File.Applied.end(), [&] (const FString& Applied) { return Applied.View().Equals<ESearchCase::IgnoreCaseAscii>(Name); });
+	return std::any_of(
+		File.Applied.begin(), File.Applied.end(),
+		[&] (const FString& Applied) { return Applied.View().Equals<ESearchCase::IgnoreCaseAscii>(Name); });
 }
 
 // Available, and when it migrates per kind, with an available part (Migrations.h: a part counts only while its step is).
 [[nodiscard]] bool IsRunnable (const SMigrationStep& Step) noexcept
 {
-	return Step.bAvailable && (Step.Parts.empty() || std::any_of(Step.Parts.begin(), Step.Parts.end(), [] (const SMigrationPart& Part) { return Part.bAvailable; }));
+	return Step.bAvailable
+		&& (Step.Parts.empty()
+			|| std::any_of(
+				Step.Parts.begin(), Step.Parts.end(), [] (const SMigrationPart& Part) { return Part.bAvailable; }));
 }
 
 // "metas, material-refs" (the runnable steps), for a refusal.
@@ -122,8 +125,11 @@ void Merge (SMigrateResult& Into, SMigrateResult&& Part)
 {
 	Into.bComplete = Into.bComplete && IsComplete(Part);
 	Into.Changed += Part.Changed;
-	Into.Refused.insert(Into.Refused.end(), std::make_move_iterator(Part.Refused.begin()), std::make_move_iterator(Part.Refused.end()));
-	Into.Problems.insert(Into.Problems.end(), std::make_move_iterator(Part.Problems.begin()), std::make_move_iterator(Part.Problems.end()));
+	Into.Refused.insert(
+		Into.Refused.end(), std::make_move_iterator(Part.Refused.begin()), std::make_move_iterator(Part.Refused.end()));
+	Into.Problems.insert(
+		Into.Problems.end(), std::make_move_iterator(Part.Problems.begin()),
+		std::make_move_iterator(Part.Problems.end()));
 	if (!Part.Error.IsEmpty())
 	{
 		Into.Error += Into.Error.IsEmpty() ? "" : "; ";
@@ -139,7 +145,11 @@ void Merge (SMigrateResult& Into, SMigrateResult&& Part)
  * start, so this one could not be finished. Its files are half way (moved and not written, say), and a step that finds
  * nothing left to do among them would be recorded over a root that is not migrated.
  */
-SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral Recorded, const SMigrateContext& Context,
+SMigrateResult RunAndRecord (
+	FStringView What,
+	FMigrateRun Run,
+	FStringLiteral Recorded,
+	const SMigrateContext& Context,
 	std::vector<FStringLiteral>& DryRunRecorded)
 {
 	SMigrateResult result;
@@ -148,10 +158,14 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral R
 		result.Error = FString::Format("{} has no function", What);
 		return result;
 	}
-	if (const std::optional<SOpJournalEntry> unfinished = Context.Writer != nullptr ? Context.Writer->GetUnfinished() : std::nullopt; unfinished.has_value())
+	if (const std::optional<SOpJournalEntry> unfinished =
+		Context.Writer != nullptr ? Context.Writer->GetUnfinished() : std::nullopt;
+		unfinished.has_value())
 	{
-		result.Error = FString::Format("{} was not run: the operation '{}' is unfinished in {}. The next start tries to finish it and says what it cannot "
-			"write; nothing else in the root is written until then", What, unfinished->Op.Verb, unicode::ToDisplayText(FString::FromPath(Context.Writer->GetJournalPath())));
+		result.Error = FString::Format(
+			"{} was not run: the operation '{}' is unfinished in {}. The next start tries to finish it and says what it cannot "
+			"write; nothing else in the root is written until then",
+			What, unfinished->Op.Verb, unicode::ToDisplayText(FString::FromPath(Context.Writer->GetJournalPath())));
 		return result;
 	}
 	SMigrateContext context = Context;
@@ -190,7 +204,10 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral R
  * runs only what the root does not record. The result is complete while every part that ran is, and says of each part what
  * became of it. A dry run adds to DryRunRecorded what each complete function would have recorded (RunAndRecord).
  */
-SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Context, std::vector<FStringLiteral>& DryRunRecorded)
+SMigrateResult RunStep (
+	const SMigrationStep& Step,
+	const SMigrateContext& Context,
+	std::vector<FStringLiteral>& DryRunRecorded)
 {
 	if (!IsRunnable(Step))
 	{
@@ -214,14 +231,17 @@ SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Conte
 		outcome.Name = part.Name;
 		outcome.Recorded = part.Recorded;
 		outcome.bWasRecorded = IsRecordedIn(Context.Root, part.Recorded);
-		if (std::any_of(Context.SkipParts.begin(), Context.SkipParts.end(), [&] (FStringLiteral Name) { return FStringView(Name) == FStringView(part.Recorded); }))
+		if (std::any_of(
+			Context.SkipParts.begin(), Context.SkipParts.end(),
+			[&] (FStringLiteral Name) { return FStringView(Name) == FStringView(part.Recorded); }))
 		{
 			outcome.bSkipped = true;
 			outcome.bComplete = true;
 			outcome.bRecorded = outcome.bWasRecorded;
 			continue;
 		}
-		SMigrateResult ran = RunAndRecord(FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context, DryRunRecorded);
+		SMigrateResult ran = RunAndRecord(
+			FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context, DryRunRecorded);
 		outcome.bComplete = IsComplete(ran);
 		outcome.bRecorded = IsRecordedIn(Context.Root, part.Recorded);
 		outcome.Changed = ran.Changed;
@@ -236,13 +256,16 @@ SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Conte
 {
 	if (Step.Parts.empty())
 	{
-		return Step.Run == nullptr ? FString::Format("migrate {}: the step is available but has no function (an engine bug)", Step.Name) : FString();
+		return Step.Run == nullptr
+			? FString::Format("migrate {}: the step is available but has no function (an engine bug)", Step.Name)
+			: FString();
 	}
 	for (const SMigrationPart& part : Step.Parts)
 	{
 		if (part.bAvailable && part.Run == nullptr)
 		{
-			return FString::Format("migrate {}: the part {} is available but has no function (an engine bug)", Step.Name, part.Recorded);
+			return FString::Format(
+				"migrate {}: the part {} is available but has no function (an engine bug)", Step.Name, part.Recorded);
 		}
 	}
 	return FString();
@@ -306,17 +329,25 @@ bool ReadMigrations (const std::filesystem::path& Root, SMigrationsFile& Out, SD
 	}
 	Out.bExists = true;
 	FString error;
-	const std::optional<std::vector<uint8>> bytes = stat->bDirectory ? std::nullopt : platform::ReadFileBytesUncached(path, &error);
+	const std::optional<std::vector<uint8>> bytes =
+		stat->bDirectory ? std::nullopt : platform::ReadFileBytesUncached(path, &error);
 	if (!bytes.has_value())
 	{
-		return Refuse(OutError, FString::Format("{} cannot be read: {}", unicode::ToDisplayText(FString::FromPath(path)),
-			error.IsEmpty() ? FStringView("a directory") : error.View()));
+		return Refuse(
+			OutError,
+			FString::Format(
+				"{} cannot be read: {}", unicode::ToDisplayText(FString::FromPath(path)),
+				error.IsEmpty() ? FStringView("a directory") : error.View()));
 	}
 	reflect::CDataTree tree;
 	SDiagnostic parseError;
-	if (!reflect::ParseYaml(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), tree, &parseError))
+	if (!reflect::ParseYaml(
+		FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), tree,
+		&parseError))
 	{
-		return Refuse(OutError, FString::Format("{} is not YAML: {}", MigrationsFile, parseError.Message), parseError.Line, parseError.Column);
+		return Refuse(
+			OutError, FString::Format("{} is not YAML: {}", MigrationsFile, parseError.Message), parseError.Line,
+			parseError.Column);
 	}
 	const reflect::HDataNode root = tree.GetRoot();
 	if (!root.IsMap())
@@ -327,13 +358,18 @@ bool ReadMigrations (const std::filesystem::path& Root, SMigrationsFile& Out, SD
 	const std::optional<int64> number = version ? version.AsInt64() : std::nullopt;
 	if (!number.has_value() || *number < 1)
 	{
-		return Refuse(OutError, FString::Format("{} has no FormatVersion", MigrationsFile), version ? version.GetLine() : 0u);
+		return Refuse(
+			OutError, FString::Format("{} has no FormatVersion", MigrationsFile), version ? version.GetLine() : 0u);
 	}
 	if (*number > static_cast<int64>(MigrationsFormatVersion))
 	{
 		Out.bNewerFormat = true;
-		return Refuse(OutError, FString::Format("{} is FormatVersion {}, newer than this engine's {}: written by a newer engine",
-			MigrationsFile, *number, MigrationsFormatVersion), version.GetLine());
+		return Refuse(
+			OutError,
+			FString::Format(
+				"{} is FormatVersion {}, newer than this engine's {}: written by a newer engine", MigrationsFile,
+				*number, MigrationsFormatVersion),
+			version.GetLine());
 	}
 	const reflect::HDataNode applied = root.FindChild("Applied");
 	if (!applied)
@@ -342,15 +378,18 @@ bool ReadMigrations (const std::filesystem::path& Root, SMigrationsFile& Out, SD
 	}
 	if (!applied.IsSequence())
 	{
-		return Refuse(OutError, FString::Format("{}: Applied is not a list of step names", MigrationsFile), applied.GetLine(), applied.GetColumn());
+		return Refuse(
+			OutError, FString::Format("{}: Applied is not a list of step names", MigrationsFile), applied.GetLine(),
+			applied.GetColumn());
 	}
 	for (const reflect::SDataChild& item : applied.GetChildren())
 	{
 		const std::optional<FStringView> name = item.Value.IsScalar() ? item.Value.AsText() : std::nullopt;
 		if (!name.has_value() || name->IsEmpty())
 		{
-			return Refuse(OutError, FString::Format("{}: Applied holds something that is no step name", MigrationsFile), item.Value.GetLine(),
-				item.Value.GetColumn());
+			return Refuse(
+				OutError, FString::Format("{}: Applied holds something that is no step name", MigrationsFile),
+				item.Value.GetLine(), item.Value.GetColumn());
 		}
 		Out.Applied.emplace_back(*name);
 	}
@@ -440,7 +479,8 @@ SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root
 		}
 		if (!IsRunnable(*step))
 		{
-			plan.UsageError = FString::Format("migrate {}: arrives with {}; this engine has {}", step->Name, step->Milestone, DescribeSteps(true));
+			plan.UsageError = FString::Format(
+				"migrate {}: arrives with {}; this engine has {}", step->Name, step->Milestone, DescribeSteps(true));
 			return plan;
 		}
 		plan.Steps.push_back(step);
@@ -464,11 +504,14 @@ SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root
 				continue;
 			}
 			const std::vector<FStringLiteral> names = GetMigrationRecordedNames(step);
-			const bool bRecorded = std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+			const bool bRecorded =
+				std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
 			(bRecorded ? plan.Recorded : plan.Steps).push_back(&step);
 			if (!bRecorded)
 			{
-				std::copy_if(names.begin(), names.end(), std::back_inserter(plan.RecordedParts), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+				std::copy_if(
+					names.begin(), names.end(), std::back_inserter(plan.RecordedParts),
+					[&] (FStringLiteral Name) { return IsRecorded(file, Name); });
 			}
 		}
 	}
@@ -484,8 +527,10 @@ SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root
 	return plan;
 }
 
-bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigrateContext& Context,
-	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep)
+bool RunMigrations (
+	std::span<const SMigrationStep* const> Planned,
+	const SMigrateContext& Context,
+	TFunctionRef<void(const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep)
 {
 	bool bAllComplete = true;
 	// A dry run: the first step that would write. Each later step would preview a tree that step has not written (a dry run
@@ -504,7 +549,8 @@ bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigra
 		{
 			SMigrationsFile file;
 			return ReadMigrations(Context.Root, file) && !names.empty()
-				&& std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+				&& std::all_of(
+					names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
 		};
 		const bool bWasRecorded = listsAll();
 		if (writer != nullptr)
@@ -529,7 +575,11 @@ bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigra
 	return bAllComplete;
 }
 
-bool ParseMaterialUseFiles (FStringView Value, const std::filesystem::path& Base, std::vector<std::filesystem::path>& Out, FString& Error)
+bool ParseMaterialUseFiles (
+	FStringView Value,
+	const std::filesystem::path& Base,
+	std::vector<std::filesystem::path>& Out,
+	FString& Error)
 {
 	Out.clear();
 	if (Value.IsEmpty())
@@ -587,7 +637,9 @@ bool RecordMigration (const std::filesystem::path& Root, FStringView Step, IVcsP
 	{
 		return fail(error.Message);
 	}
-	if (std::any_of(file.Applied.begin(), file.Applied.end(), [&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(Step); }))
+	if (std::any_of(
+		file.Applied.begin(), file.Applied.end(),
+		[&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(Step); }))
 	{
 		return true;
 	}
@@ -610,18 +662,23 @@ bool RecordMigration (const std::filesystem::path& Root, FStringView Step, IVcsP
 	FString writeError;
 	if (!platform::WriteFileAtomic(path, text.View(), true, &writeError))
 	{
-		return fail(FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(path)), writeError));
+		return fail(
+			FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(path)), writeError));
 	}
 	return true;
 }
 
-std::optional<SDiagnostic> FindMigrationGap (const std::filesystem::path& Root, FStringView RootMountPath, bool bEngine,
+std::optional<SDiagnostic> FindMigrationGap (
+	const std::filesystem::path& Root,
+	FStringView RootMountPath,
+	bool bEngine,
 	bool* OutNewerEngine)
 {
 	SMigrationsFile file;
 	SDiagnostic error;
 	FString message;
-	const FStringView command = bEngine ? FStringView("FRT.bat assets migrate --all --engine") : FStringView("FRT.bat assets migrate --all");
+	const FStringView command =
+		bEngine ? FStringView("FRT.bat assets migrate --all --engine") : FStringView("FRT.bat assets migrate --all");
 	if (OutNewerEngine != nullptr)
 	{
 		*OutNewerEngine = false;
@@ -630,7 +687,8 @@ std::optional<SDiagnostic> FindMigrationGap (const std::filesystem::path& Root, 
 	if (!bRead && file.bNewerFormat)
 	{
 		// Ahead of this engine: nothing here can fix the file, and migrate cannot read it either.
-		message = FString::Format("{} needs a newer engine: {}. Open it with that engine; this one writes nothing in it", RootMountPath,
+		message = FString::Format(
+			"{} needs a newer engine: {}. Open it with that engine; this one writes nothing in it", RootMountPath,
 			error.Message);
 		if (OutNewerEngine != nullptr)
 		{
@@ -649,7 +707,8 @@ std::optional<SDiagnostic> FindMigrationGap (const std::filesystem::path& Root, 
 			steps += steps.IsEmpty() ? "" : ", ";
 			steps += step;
 		}
-		message = FString::Format("{} is behind this engine: {} {} not list {} (run {})", RootMountPath, MigrationsFile,
+		message = FString::Format(
+			"{} is behind this engine: {} {} not list {} (run {})", RootMountPath, MigrationsFile,
 			file.bExists ? "does" : "does not exist, so it does", steps, command);
 	}
 	else

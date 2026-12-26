@@ -10,9 +10,10 @@ namespace frt::jobs
 enum class EWorkPriority : uint8;   // Jobs/WorkerPool.h
 }
 
+
 namespace frt::assets
 {
-enum class EBuildPriority : uint8;  // Assets/BuildScheduler.h
+enum class EBuildPriority : uint8;   // Assets/BuildScheduler.h
 }
 
 

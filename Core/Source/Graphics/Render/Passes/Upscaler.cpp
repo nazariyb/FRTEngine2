@@ -72,7 +72,8 @@ void PushRootConstants (CRenderContext& Context, const T& Constants)
 {
 	static_assert(sizeof(T) % sizeof(uint32) == 0u, "root constants are whole DWORDs");
 	static_assert(sizeof(T) / sizeof(uint32) <= rhi::RootConstantCount, "root constants exceed b0");
-	Context.SetRootConstants(reinterpret_cast<const uint32*>(&Constants), static_cast<uint32>(sizeof(T) / sizeof(uint32)));
+	Context.SetRootConstants(
+		reinterpret_cast<const uint32*>(&Constants), static_cast<uint32>(sizeof(T) / sizeof(uint32)));
 }
 
 // Reconstruction kernels of TemporalResolve.hlsl (LanczosKernel / BlackmanHarrisKernel), X2 = squared distance in
@@ -128,13 +129,20 @@ float ComputeMeanConfidence (bool bLanczos, float KernelScaleX, float KernelScal
 	return (std::max)(static_cast<float>(sum / static_cast<double>(grid * grid)), 1e-3f);
 }
 
-void RecordResample (CRenderContext& Context, rhi::HPipeline Pipeline, const rhi::SGpuTexture& Input, rhi::SGpuTexture& Output)
+void RecordResample (
+	CRenderContext& Context,
+	rhi::HPipeline Pipeline,
+	const rhi::SGpuTexture& Input,
+	rhi::SGpuTexture& Output)
 {
 	gpu::SUpscalerResampleConstants constants = {};
 	constants.Input = Input.Srv;
 	constants.Output = Output.Uav;
 	constants.OutputSize = { Output.Width, Output.Height };
-	constants.InvOutputSize = { 1.0f / static_cast<float>((std::max)(Output.Width, 1u)), 1.0f / static_cast<float>((std::max)(Output.Height, 1u)) };
+	constants.InvOutputSize = {
+		1.0f / static_cast<float>((std::max)(Output.Width, 1u)),
+		1.0f / static_cast<float>((std::max)(Output.Height, 1u))
+	};
 	constants.InputSize = { Input.Width, Input.Height };
 
 	PushRootConstants(Context, constants);
@@ -147,8 +155,13 @@ void RecordResample (CRenderContext& Context, rhi::HPipeline Pipeline, const rhi
 rhi::SGpuTexture CreateHistoryTexture (rhi::CDevice& Device, uint32 Width, uint32 Height, const char* Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::RGBA16_FLOAT).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName(Name);
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(nvrhi::Format::RGBA16_FLOAT)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
+		.setDebugName(Name);
 	desc.isShaderResource = true;
 	return Device.CreateTexture(desc);
 }
@@ -158,6 +171,7 @@ rhi::SGpuTexture CreateHistoryTexture (rhi::CDevice& Device, uint32 Width, uint3
 // ---------------------------------------------------------------------------------------------
 // CTemporalUpscaler
 // ---------------------------------------------------------------------------------------------
+
 
 struct CTemporalUpscaler::SImpl
 {
@@ -185,7 +199,7 @@ struct CTemporalUpscaler::SImpl
 	// Same ping-pong index: temporal moments of the working-space input, rgb = E[w], a = Var[w.Y]
 	// (TemporalResolve.hlsl, rectification).
 	rhi::SGpuTexture HistoryMoments[2];
-	uint32 Latest = 0u;                 // History[Latest] holds the most recent resolve
+	uint32 Latest = 0u;   // History[Latest] holds the most recent resolve
 
 	// Copy of last frame's ViewZ for the depth-reprojection disocclusion test.
 	rhi::SGpuTexture PrevViewZ;
@@ -208,6 +222,7 @@ struct CTemporalUpscaler::SImpl
 	float LastKernelScale = 1.0f;
 };
 
+
 void CTemporalUpscaler::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines)
 {
 	(void)Device;
@@ -217,21 +232,24 @@ void CTemporalUpscaler::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary&
 	}
 	if (Impl->Resolve == rhi::InvalidPipelineHandle)
 	{
-		Impl->Resolve = Pipelines.CreateCompute("Upscaler_TemporalResolve", MakeShaderDesc("Upscaler/TemporalResolve.hlsl", "main", "cs_6_6"));
+		Impl->Resolve = Pipelines.CreateCompute(
+			"Upscaler_TemporalResolve", MakeShaderDesc("Upscaler/TemporalResolve.hlsl", "main", "cs_6_6"));
 	}
 	if (Impl->Sharpen == rhi::InvalidPipelineHandle)
 	{
-		Impl->Sharpen = Pipelines.CreateCompute("Upscaler_Sharpen", MakeShaderDesc("Upscaler/Sharpen.hlsl", "main", "cs_6_6"));
+		Impl->Sharpen =
+			Pipelines.CreateCompute("Upscaler_Sharpen", MakeShaderDesc("Upscaler/Sharpen.hlsl", "main", "cs_6_6"));
 	}
 	if (Impl->ResolveIeeeStrict == rhi::InvalidPipelineHandle)
 	{
-		Impl->ResolveIeeeStrict = Pipelines.CreateCompute("Upscaler_TemporalResolve(IeeeStrict)",
+		Impl->ResolveIeeeStrict = Pipelines.CreateCompute(
+			"Upscaler_TemporalResolve(IeeeStrict)",
 			MakeIeeeStrictShaderDesc("Upscaler/TemporalResolve.hlsl", "main", "cs_6_6"));
 	}
 	if (Impl->SharpenIeeeStrict == rhi::InvalidPipelineHandle)
 	{
-		Impl->SharpenIeeeStrict = Pipelines.CreateCompute("Upscaler_Sharpen(IeeeStrict)",
-			MakeIeeeStrictShaderDesc("Upscaler/Sharpen.hlsl", "main", "cs_6_6"));
+		Impl->SharpenIeeeStrict = Pipelines.CreateCompute(
+			"Upscaler_Sharpen(IeeeStrict)", MakeIeeeStrictShaderDesc("Upscaler/Sharpen.hlsl", "main", "cs_6_6"));
 	}
 	// Impl->Fallback is created lazily by Execute, only if the resolve has no PSO: it would
 	// otherwise be compiled for nothing in the common case.
@@ -256,7 +274,12 @@ void CTemporalUpscaler::Shutdown (rhi::CDevice& Device)
 	Impl = nullptr;
 }
 
-void CTemporalUpscaler::Resize (rhi::CDevice& Device, uint32 RenderWidth, uint32 RenderHeight, uint32 DisplayWidth, uint32 DisplayHeight)
+void CTemporalUpscaler::Resize (
+	rhi::CDevice& Device,
+	uint32 RenderWidth,
+	uint32 RenderHeight,
+	uint32 DisplayWidth,
+	uint32 DisplayHeight)
 {
 	if (!Impl)
 	{
@@ -270,9 +293,8 @@ void CTemporalUpscaler::Resize (rhi::CDevice& Device, uint32 RenderWidth, uint32
 
 	// The history lives in display space, so a render-resolution change alone (dynamic
 	// resolution, scale slider) keeps it: only the display size invalidates it.
-	if (DisplayWidth != impl.DisplayWidth || DisplayHeight != impl.DisplayHeight
-		|| !impl.History[0].IsValid() || !impl.History[1].IsValid()
-		|| !impl.HistoryMoments[0].IsValid() || !impl.HistoryMoments[1].IsValid())
+	if (DisplayWidth != impl.DisplayWidth || DisplayHeight != impl.DisplayHeight || !impl.History[0].IsValid()
+		|| !impl.History[1].IsValid() || !impl.HistoryMoments[0].IsValid() || !impl.HistoryMoments[1].IsValid())
 	{
 		for (rhi::SGpuTexture& history : impl.History)
 		{
@@ -305,9 +327,9 @@ void CTemporalUpscaler::Resize (rhi::CDevice& Device, uint32 RenderWidth, uint32
 
 void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs& Inputs, rhi::SGpuTexture& Output)
 {
-	if (!Impl || !Context.Device || !Context.Pipelines || !Context.CommandList
-		|| !HasSrv(Inputs.Color) || !HasSrv(Inputs.ViewZ) || !HasSrv(Inputs.MotionVectors)
-		|| !Output.IsValid() || Output.Uav == rhi::InvalidDescriptorIndex)
+	if (!Impl || !Context.Device || !Context.Pipelines || !Context.CommandList || !HasSrv(Inputs.Color)
+		|| !HasSrv(Inputs.ViewZ) || !HasSrv(Inputs.MotionVectors) || !Output.IsValid()
+		|| Output.Uav == rhi::InvalidDescriptorIndex)
 	{
 		return;
 	}
@@ -324,8 +346,8 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		if (impl.Fallback == rhi::InvalidPipelineHandle)
 		{
 			// Strict for both images: only a broken resolve brings it, so no capture of the raster image has it.
-			impl.Fallback = Context.Pipelines->CreateCompute("Upscaler_ResolveFallback",
-				MakeIeeeStrictShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
+			impl.Fallback = Context.Pipelines->CreateCompute(
+				"Upscaler_ResolveFallback", MakeIeeeStrictShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
 		}
 		FRT_GPU_SCOPE(Context.CommandList, "Upscaler_ResolveFallback");
 		Context.Barriers.Transition(*Inputs.Color, ShaderReadState);
@@ -340,9 +362,8 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	const uint32 renderHeight = Inputs.Color->Height;
 	const uint32 displayWidth = Output.Width;
 	const uint32 displayHeight = Output.Height;
-	if (renderWidth != impl.RenderWidth || renderHeight != impl.RenderHeight
-		|| displayWidth != impl.DisplayWidth || displayHeight != impl.DisplayHeight
-		|| !impl.History[0].IsValid() || !impl.History[1].IsValid()
+	if (renderWidth != impl.RenderWidth || renderHeight != impl.RenderHeight || displayWidth != impl.DisplayWidth
+		|| displayHeight != impl.DisplayHeight || !impl.History[0].IsValid() || !impl.History[1].IsValid()
 		|| !impl.HistoryMoments[0].IsValid() || !impl.HistoryMoments[1].IsValid())
 	{
 		Resize(device, renderWidth, renderHeight, displayWidth, displayHeight);
@@ -353,8 +374,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	// The shader addresses Color, ViewZ and MotionVectors with the same texel coordinates. A
 	// mismatched G-buffer (e.g. a pass resized without the others) would reproject with
 	// out-of-bounds MVs (zero, i.e. ghosting). Degrade to a spatial-only upscale instead.
-	const bool bInputsConsistent =
-		Inputs.ViewZ->Width == renderWidth && Inputs.ViewZ->Height == renderHeight
+	const bool bInputsConsistent = Inputs.ViewZ->Width == renderWidth && Inputs.ViewZ->Height == renderHeight
 		&& Inputs.MotionVectors->Width == renderWidth && Inputs.MotionVectors->Height == renderHeight;
 
 	// The depth copy (copyTexture of mip 0 of slice 0) needs an identical twin of ViewZ, one mip of one slice.
@@ -369,8 +389,13 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		// where its first request starts (brief 4.7).
 		const nvrhi::TextureDesc& viewZ = Inputs.ViewZ->Texture->getDesc();
 		nvrhi::TextureDesc desc;
-		desc.setWidth(viewZ.width).setHeight(viewZ.height).setMipLevels(viewZ.mipLevels).setFormat(viewZ.format)
-			.setIsTypeless(viewZ.isTypeless).setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false)
+		desc.setWidth(viewZ.width)
+			.setHeight(viewZ.height)
+			.setMipLevels(viewZ.mipLevels)
+			.setFormat(viewZ.format)
+			.setIsTypeless(viewZ.isTypeless)
+			.setInitialState(nvrhi::ResourceStates::Common)
+			.setKeepInitialState(false)
 			.setDebugName("Upscaler.PrevViewZ");
 		desc.isShaderResource = true;
 		rhi::STextureViews views;
@@ -382,7 +407,8 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	// History is stale after a camera cut, a skipped frame (upscaler switched off and on, mode
 	// change) or a frame counter restart.
 	bool bReset = Inputs.bResetHistory || impl.bResetRequested || !impl.bHistoryValid || !bInputsConsistent;
-	if (impl.bHasExecuted && (Context.FrameNumber > impl.LastFrameNumber + 1u || Context.FrameNumber < impl.LastFrameNumber))
+	if (impl.bHasExecuted
+		&& (Context.FrameNumber > impl.LastFrameNumber + 1u || Context.FrameNumber < impl.LastFrameNumber))
 	{
 		bReset = true;
 	}
@@ -417,7 +443,8 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	// ones), so it gets the cap for both.
 	const bool bLanczos = settings.bLanczosKernel;
 	const float nativeKernelScale = std::clamp(1.0f / kernelWidth, 1.0f, 2.0f);
-	if (impl.CachedKernelScaleX != kernelScaleX || impl.CachedKernelScaleY != kernelScaleY || impl.CachedNativeKernelScale != nativeKernelScale)
+	if (impl.CachedKernelScaleX != kernelScaleX || impl.CachedKernelScaleY != kernelScaleY
+		|| impl.CachedNativeKernelScale != nativeKernelScale)
 	{
 		impl.CachedKernelScaleX = kernelScaleX;
 		impl.CachedKernelScaleY = kernelScaleY;
@@ -427,9 +454,11 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		impl.CachedNativeConfidenceLanczos = ComputeMeanConfidence(true, nativeKernelScale, nativeKernelScale);
 		impl.CachedNativeConfidenceGaussian = ComputeMeanConfidence(false, nativeKernelScale, nativeKernelScale);
 	}
-	const float historyBlend = std::isfinite(settings.HistoryBlend) ? std::clamp(settings.HistoryBlend, 0.005f, 1.0f) : 0.06f;
+	const float historyBlend =
+		std::isfinite(settings.HistoryBlend) ? std::clamp(settings.HistoryBlend, 0.005f, 1.0f) : 0.06f;
 	const float maxHistoryWeightGaussian = (1.0f / historyBlend - 1.0f) * impl.CachedNativeConfidenceGaussian;
-	const float maxHistoryWeight = bLanczos ? (1.0f / historyBlend - 1.0f) * impl.CachedNativeConfidenceLanczos : maxHistoryWeightGaussian;
+	const float maxHistoryWeight =
+		bLanczos ? (1.0f / historyBlend - 1.0f) * impl.CachedNativeConfidenceLanczos : maxHistoryWeightGaussian;
 
 	const bool bDebug = settings.DebugMode != gpu::UpscalerDebug_None && settings.DebugMode < gpu::UpscalerDebug_Count;
 	const bool bSharpen = !bDebug && std::isfinite(settings.Sharpness) && settings.Sharpness > 0.0f
@@ -502,24 +531,32 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		constants.RenderSize = { static_cast<float>(renderWidth), static_cast<float>(renderHeight) };
 		constants.InvRenderSize = { 1.0f / static_cast<float>(renderWidth), 1.0f / static_cast<float>(renderHeight) };
 		constants.DisplaySize = { static_cast<float>(displayWidth), static_cast<float>(displayHeight) };
-		constants.InvDisplaySize = { 1.0f / static_cast<float>(displayWidth), 1.0f / static_cast<float>(displayHeight) };
+		constants.InvDisplaySize = {
+			1.0f / static_cast<float>(displayWidth), 1.0f / static_cast<float>(displayHeight)
+		};
 		constants.Jitter = { jitterX, jitterY };
 		constants.PrevJitter = { impl.PrevJitterX, impl.PrevJitterY };
 		constants.KernelScale = { kernelScaleX, kernelScaleY };
 		constants.Exposure = exposure;
 		constants.InvExposure = 1.0f / exposure;
 		constants.MaxHistoryWeight = maxHistoryWeight;
-		constants.MotionHistoryScale = std::isfinite(settings.MotionHistoryScale) ? std::clamp(settings.MotionHistoryScale, 0.0f, 1.0f) : 1.0f;
-		constants.InvMotionSpeedRange = 1.0f / (std::isfinite(settings.MotionSpeedRange) ? std::clamp(settings.MotionSpeedRange, 0.5f, 4096.0f) : 32.0f);
-		constants.VarianceGamma = std::isfinite(settings.VarianceGamma) ? std::clamp(settings.VarianceGamma, 0.25f, 8.0f) : 1.25f;
-		constants.DepthTolerance = std::isfinite(settings.DepthTolerance) ? std::clamp(settings.DepthTolerance, 1e-4f, 1.0f) : 0.03f;
+		constants.MotionHistoryScale =
+			std::isfinite(settings.MotionHistoryScale) ? std::clamp(settings.MotionHistoryScale, 0.0f, 1.0f) : 1.0f;
+		constants.InvMotionSpeedRange = 1.0f
+			/ (std::isfinite(settings.MotionSpeedRange) ? std::clamp(settings.MotionSpeedRange, 0.5f, 4096.0f) : 32.0f);
+		constants.VarianceGamma =
+			std::isfinite(settings.VarianceGamma) ? std::clamp(settings.VarianceGamma, 0.25f, 8.0f) : 1.25f;
+		constants.DepthTolerance =
+			std::isfinite(settings.DepthTolerance) ? std::clamp(settings.DepthTolerance, 1e-4f, 1.0f) : 0.03f;
 		constants.DebugMode = bDebug ? settings.DebugMode : gpu::UpscalerDebug_None;
 		constants.RenderScale = {
 			static_cast<float>(static_cast<double>(renderWidth) / static_cast<double>(displayWidth)),
-			static_cast<float>(static_cast<double>(renderHeight) / static_cast<double>(displayHeight)) };
+			static_cast<float>(static_cast<double>(renderHeight) / static_cast<double>(displayHeight))
+		};
 		constants.InHistoryMoments = momentsIn.Srv;
 		constants.OutHistoryMoments = momentsOut.Uav;
-		constants.TemporalGamma = std::isfinite(settings.TemporalGamma) ? std::clamp(settings.TemporalGamma, 0.0f, 16.0f) : 3.0f;
+		constants.TemporalGamma =
+			std::isfinite(settings.TemporalGamma) ? std::clamp(settings.TemporalGamma, 0.0f, 16.0f) : 3.0f;
 		constants.MaxHistoryWeightGaussian = maxHistoryWeightGaussian;
 
 		Context.PushPassConstants(constants);
@@ -558,9 +595,11 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		// CopyResource copied, raw, so the path tracer's mirror flag in the lowest mantissa bit survives (brief 4.7). With
 		// automatic barriers off it requires no state and commits nothing, as the flush above left nothing pending, and it
 		// records nothing behind nvrhi's back.
-		frt_assert(Inputs.ViewZ->MipLevels == 1u && Inputs.ViewZ->DepthOrArraySize == 1u && impl.PrevViewZ.MipLevels == 1u
+		frt_assert(
+			Inputs.ViewZ->MipLevels == 1u && Inputs.ViewZ->DepthOrArraySize == 1u && impl.PrevViewZ.MipLevels == 1u
 			&& impl.PrevViewZ.DepthOrArraySize == 1u);
-		Context.CommandList->copyTexture(impl.PrevViewZ.Texture, nvrhi::TextureSlice(), Inputs.ViewZ->Texture, nvrhi::TextureSlice());
+		Context.CommandList->copyTexture(
+			impl.PrevViewZ.Texture, nvrhi::TextureSlice(), Inputs.ViewZ->Texture, nvrhi::TextureSlice());
 		impl.bPrevViewZValid = true;
 	}
 	else
@@ -578,7 +617,12 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	impl.LastKernelScale = kernelScaleX;
 }
 
-void CTemporalUpscaler::GetJitter (uint64 FrameIndex, uint32 RenderWidth, uint32 DisplayWidth, float& OutX, float& OutY) const
+void CTemporalUpscaler::GetJitter (
+	uint64 FrameIndex,
+	uint32 RenderWidth,
+	uint32 DisplayWidth,
+	float& OutX,
+	float& OutY) const
 {
 	const uint32 phases = ComputeJitterPhaseCount(Settings.JitterPhases, RenderWidth, DisplayWidth);
 	// Halton index 0 is (0, 0) in every base; start at 1 like FSR 2.
@@ -626,7 +670,8 @@ void CTemporalUpscaler::DrawSettingsUi (SRenderProfile& Profile)
 	ImGui::SliderFloat("Variance gamma", &s.VarianceGamma, 0.5f, 3.0f, "%.2f");
 	ImGui::EndDisabled();
 	ImGui::SliderFloat("Temporal gamma", &s.TemporalGamma, 0.0f, 6.0f, "%.2f");
-	ImGui::SetItemTooltip("Rectification slack in temporal standard deviations of the pixel's own input. "
+	ImGui::SetItemTooltip(
+		"Rectification slack in temporal standard deviations of the pixel's own input. "
 		"Keeps noisy / jitter-aliased pixels (path tracing, sub-pixel highlights) from being clipped to black. 0 = classic clipping.");
 	ImGui::Checkbox("Anti-flicker (luminance weights)", &s.bAntiFlicker);
 	ImGui::Checkbox("Depth disocclusion test", &s.bDepthTest);
@@ -644,7 +689,9 @@ void CTemporalUpscaler::DrawSettingsUi (SRenderProfile& Profile)
 	ImGui::SliderFloat("Mip bias offset", &s.MipBiasOffset, -2.0f, 1.0f, "%.2f");
 
 	int debug = static_cast<int>(s.DebugMode);
-	if (ImGui::Combo("Debug view", &debug, "None\0History weight\0Rejection (r) / confidence (g) / clip (b)\0Motion vectors\0Parallax (r) / colour clip (g) / mean clip (b)\0"))
+	if (ImGui::Combo(
+		"Debug view", &debug,
+		"None\0History weight\0Rejection (r) / confidence (g) / clip (b)\0Motion vectors\0Parallax (r) / colour clip (g) / mean clip (b)\0"))
 	{
 		s.DebugMode = static_cast<uint32>(debug);
 	}
@@ -656,11 +703,17 @@ void CTemporalUpscaler::DrawSettingsUi (SRenderProfile& Profile)
 			Impl->bResetRequested = true;
 		}
 		const SImpl& impl = *Impl;
-		const float ratio = impl.RenderWidth > 0u ? static_cast<float>(impl.DisplayWidth) / static_cast<float>(impl.RenderWidth) : 1.0f;
-		ImGui::Text("Render %ux%u -> display %ux%u (%.2fx)", impl.RenderWidth, impl.RenderHeight, impl.DisplayWidth, impl.DisplayHeight, ratio);
-		ImGui::Text("Jitter phases %u, mip bias %.2f", ComputeJitterPhaseCount(s.JitterPhases, impl.RenderWidth, impl.DisplayWidth),
+		const float ratio =
+			impl.RenderWidth > 0u ? static_cast<float>(impl.DisplayWidth) / static_cast<float>(impl.RenderWidth) : 1.0f;
+		ImGui::Text(
+			"Render %ux%u -> display %ux%u (%.2fx)", impl.RenderWidth, impl.RenderHeight, impl.DisplayWidth,
+			impl.DisplayHeight, ratio);
+		ImGui::Text(
+			"Jitter phases %u, mip bias %.2f",
+			ComputeJitterPhaseCount(s.JitterPhases, impl.RenderWidth, impl.DisplayWidth),
 			GetMipBias(impl.RenderWidth, impl.DisplayWidth));
-		ImGui::Text("Kernel scale %.2f, mean confidence %.3f (BH %.3f), history weight cap %.2f", impl.LastKernelScale,
+		ImGui::Text(
+			"Kernel scale %.2f, mean confidence %.3f (BH %.3f), history weight cap %.2f", impl.LastKernelScale,
 			impl.CachedMeanConfidenceLanczos, impl.CachedMeanConfidenceGaussian, impl.LastMaxHistoryWeight);
 	}
 
@@ -677,12 +730,13 @@ void CPassthroughUpscaler::Initialize (rhi::CDevice& Device, rhi::CPipelineLibra
 	(void)Device;
 	if (Resample == rhi::InvalidPipelineHandle)
 	{
-		Resample = Pipelines.CreateCompute("Upscaler_Resample", MakeShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
+		Resample =
+			Pipelines.CreateCompute("Upscaler_Resample", MakeShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
 	}
 	if (ResampleIeeeStrict == rhi::InvalidPipelineHandle)
 	{
-		ResampleIeeeStrict = Pipelines.CreateCompute("Upscaler_Resample(IeeeStrict)",
-			MakeIeeeStrictShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
+		ResampleIeeeStrict = Pipelines.CreateCompute(
+			"Upscaler_Resample(IeeeStrict)", MakeIeeeStrictShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
 	}
 }
 
@@ -709,18 +763,15 @@ std::unique_ptr<IUpscaler> CreateUpscaler (EUpscalerKind Kind)
 {
 	switch (Kind)
 	{
-		case EUpscalerKind::None:
-			return std::make_unique<CPassthroughUpscaler>();
-		case EUpscalerKind::Temporal:
-			return std::make_unique<CTemporalUpscaler>();
+		case EUpscalerKind::None: return std::make_unique<CPassthroughUpscaler>();
+		case EUpscalerKind::Temporal: return std::make_unique<CTemporalUpscaler>();
 		// Extension points: each vendor SDK becomes one more IUpscaler consuming the same
 		// SUpscalerInputs (jitter in render pixels, MVs = previous - current in render pixels,
 		// linear ViewZ) and providing its own GetJitter / GetMipBias. Not built in yet.
 		case EUpscalerKind::Dlss:   // NVIDIA Streamline / NGX DLSS-SR
 		case EUpscalerKind::Fsr:    // AMD FidelityFX FSR 3.1 upscaler
 		case EUpscalerKind::Xess:   // Intel XeSS SR
-		default:
-			return nullptr;
+		default: return nullptr;
 	}
 }
 

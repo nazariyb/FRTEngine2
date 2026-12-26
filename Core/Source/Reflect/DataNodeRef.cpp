@@ -32,6 +32,7 @@ namespace
 }
 }
 
+
 bool SDataNodeRef::IsValid () const noexcept
 {
 	return Tree != nullptr && Tree->IsValid(Node);
@@ -115,7 +116,8 @@ FStringView SDataNodeRef::GetString (FStringView Key, FStringView Default) const
 
 bool SDataNodeRef::SetBool (FStringView Key, bool Value) const
 {
-	return IsValid() && Tree->SetScalar(Node, Key, Value ? FStringView("true") : FStringView("false")) != CDataTreeEdit::InvalidNode;
+	return IsValid()
+		&& Tree->SetScalar(Node, Key, Value ? FStringView("true") : FStringView("false")) != CDataTreeEdit::InvalidNode;
 }
 
 bool SDataNodeRef::SetInt64 (FStringView Key, int64 Value) const
@@ -150,7 +152,8 @@ bool SDataNodeRef::SetSubtree (FStringView Key, SDataNodeRef Source) const
 		return Tree->SetSubtree(Node, Key, Source.Node) != CDataTreeEdit::InvalidNode;
 	}
 	CDataTree copy;
-	return Source.Tree->FinishSubtree(Source.Node, copy) && Tree->SetSubtree(Node, Key, copy.GetRoot()) != CDataTreeEdit::InvalidNode;
+	return Source.Tree->FinishSubtree(Source.Node, copy)
+		&& Tree->SetSubtree(Node, Key, copy.GetRoot()) != CDataTreeEdit::InvalidNode;
 }
 
 bool SDataNodeRef::Remove (FStringView Key) const

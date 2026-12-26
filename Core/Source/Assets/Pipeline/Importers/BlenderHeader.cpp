@@ -137,7 +137,8 @@ std::optional<SBlenderHeader> ReadBlenderHeader (std::span<const uint8> FileStar
 	if (StartsWith(FileStart, ZstdMagic))
 	{
 		// The frame's first bytes only: a bounded decode of its first block, however large the frame is or says it is.
-		const std::optional<std::vector<uint8>> content = compression::DecompressZstdPrefix(FileStart, BlenderHeaderDecodeBytes);
+		const std::optional<std::vector<uint8>> content =
+			compression::DecompressZstdPrefix(FileStart, BlenderHeaderDecodeBytes);
 		if (!content.has_value())
 		{
 			error = EBlenderHeaderError::BadZstd;
@@ -176,10 +177,11 @@ FStringView DescribeBlenderHeaderError (EBlenderHeaderError Error) noexcept
 {
 	switch (Error)
 	{
-	case EBlenderHeaderError::Truncated: return "not a .blend file: it ends inside its header";
-	case EBlenderHeaderError::NotBlend: return "not a .blend file: it starts with neither Blender's header nor a zstd or gzip stream";
-	case EBlenderHeaderError::BadField: return "not a .blend file: its header has a field no Blender header has";
-	case EBlenderHeaderError::BadZstd: return "not a .blend file: its zstd stream cannot be decoded";
+		case EBlenderHeaderError::Truncated: return "not a .blend file: it ends inside its header";
+		case EBlenderHeaderError::NotBlend:
+			return "not a .blend file: it starts with neither Blender's header nor a zstd or gzip stream";
+		case EBlenderHeaderError::BadField: return "not a .blend file: its header has a field no Blender header has";
+		case EBlenderHeaderError::BadZstd: return "not a .blend file: its zstd stream cannot be decoded";
 	}
 	return "not a .blend file";
 }

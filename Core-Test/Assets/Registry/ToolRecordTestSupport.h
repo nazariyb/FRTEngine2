@@ -40,6 +40,7 @@
 #include "Platform/FileSystem.h"
 #include "Reflect/TypeRegistry.h"
 
+
 namespace frt::test::tool_records
 {
 inline constexpr FStringLiteral ImporterName = "Test.ToolRecords";
@@ -48,12 +49,13 @@ inline constexpr FStringLiteral ToolName = "FakeTool";
 inline constexpr FStringLiteral Extensions[] = { ".rtool" };
 inline constexpr FStringLiteral PartWarning = "Test.ToolRecords: the last part warns";
 
+
 // What the importer did, and how its next Translate calls end.
 struct SToolRecordsState
 {
 	std::atomic<uint32> Analyzes { 0u };
 	std::atomic<uint32> Translates { 0u };
-	std::atomic<uint32> SourcesRead { 0u };          // Translates that have read their source (before their hold)
+	std::atomic<uint32> SourcesRead { 0u };   // Translates that have read their source (before their hold)
 	std::atomic<bool> bTranslateFails { false };
 	// While set, a Translate that has read its source waits until the case clears it (at most 60 s, so a regression fails
 	// instead of hanging): an export in flight of the bytes it read, which the case lets go of - an event, never a delay
@@ -86,11 +88,13 @@ struct SToolRecordsState
 	}
 };
 
+
 inline SToolRecordsState& ToolRecordsState ()
 {
 	static SToolRecordsState state;
 	return state;
 }
+
 
 // The label index stand-in: the labels the last export of a file found, with the bytes it was exported from.
 class CToolLabels
@@ -107,7 +111,8 @@ public:
 	{
 		const std::lock_guard lock(Mutex);
 		const auto it = Entries.find(FString(MountPath));
-		if (it == Entries.end() || it->second.Bytes.size() != Bytes.size() || !std::equal(Bytes.begin(), Bytes.end(), it->second.Bytes.begin()))
+		if (it == Entries.end() || it->second.Bytes.size() != Bytes.size()
+			|| !std::equal(Bytes.begin(), Bytes.end(), it->second.Bytes.begin()))
 		{
 			return std::nullopt;
 		}
@@ -126,9 +131,12 @@ private:
 		std::vector<uint8> Bytes;
 		std::vector<FString> Labels;
 	};
+
+
 	mutable std::mutex Mutex;
 	std::map<FString, SEntry> Entries;
 };
+
 
 inline CToolLabels& ToolLabels ()
 {
@@ -153,6 +161,7 @@ inline std::vector<FString> ParseLabels (std::span<const uint8> Bytes)
 	return labels;
 }
 
+
 class CToolRecordsImporter final : public assets::IAssetImporter
 {
 public:
@@ -160,14 +169,19 @@ public:
 	{
 		Desc.Name = ImporterName;
 		Desc.Extensions = Extensions;
-		Desc.AnalyzeVersion = assets::SGuid { { 0x6e, 0x21, 0x9a, 0x47, 0x3c, 0xd8, 0x4b, 0x05, 0x9f, 0x12, 0xa4, 0x7b, 0x30, 0xc6, 0x5e, 0x8d } };
+		Desc.AnalyzeVersion = assets::SGuid {
+			{ 0x6e, 0x21, 0x9a, 0x47, 0x3c, 0xd8, 0x4b, 0x05, 0x9f, 0x12, 0xa4, 0x7b, 0x30, 0xc6, 0x5e, 0x8d }
+		};
 		Desc.MainType = assets::EAssetTypeIndex::Raw;
 		Desc.bAvailable = true;
 	}
 
-	[[nodiscard]] const assets::SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	[[nodiscard]] virtual const assets::SImporterDesc& GetInfo () const noexcept override { return Desc; }
 
-	bool Analyze (const assets::SAnalyzeInput& In, const assets::SResolvedSettings& /*Settings*/, assets::SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const assets::SAnalyzeInput& In,
+		const assets::SResolvedSettings& /*Settings*/,
+		assets::SAnalyzeResult& Out) const override
 	{
 		ToolRecordsState().Analyzes.fetch_add(1u, std::memory_order_acq_rel);
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(In.Path);
@@ -239,7 +253,9 @@ public:
 		return true;
 	}
 
-	void GetBuilds (const assets::SAnalyzeResult& /*Analysis*/, std::vector<assets::SBuildRequest>& Out) const override
+	virtual void GetBuilds (
+		const assets::SAnalyzeResult& /*Analysis*/,
+		std::vector<assets::SBuildRequest>& Out) const override
 	{
 		if (ToolRecordsState().bMainBuild.load(std::memory_order_acquire))
 		{
@@ -247,7 +263,10 @@ public:
 		}
 	}
 
-	assets::EBuildResult Translate (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/, assets::SBuildOutputs& Out) const override
+	virtual assets::EBuildResult Translate (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
+		assets::SBuildOutputs& Out) const override
 	{
 		SToolRecordsState& state = ToolRecordsState();
 		state.Translates.fetch_add(1u, std::memory_order_acq_rel);
@@ -264,7 +283,8 @@ public:
 			state.TranslatesHeld.fetch_sub(1u, std::memory_order_acq_rel);
 		}
 		const FStringView text(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
-		if (state.bTranslateFails.load(std::memory_order_acquire) || text.StartsWith("fail\n") || text.Contains("\nfail\n"))
+		if (state.bTranslateFails.load(std::memory_order_acquire) || text.StartsWith("fail\n")
+			|| text.Contains("\nfail\n"))
 		{
 			SDiagnostic diagnostic;
 			diagnostic.Code = assets::Build001;
@@ -281,13 +301,15 @@ public:
 			value.insert(value.end(), labelBytes.begin(), labelBytes.end());
 			value.push_back('\n');
 		}
-		ToolLabels().Set(Context.GetAsset().MountPath.View(), std::vector<uint8>(source.begin(), source.end()), std::move(labels));
+		ToolLabels().Set(
+			Context.GetAsset().MountPath.View(), std::vector<uint8>(source.begin(), source.end()), std::move(labels));
 		return assets::EBuildResult::Ok;
 	}
 
 private:
 	assets::SImporterDesc Desc {};
 };
+
 
 #if FRT_WITH_DEV_TOOLS
 /**
@@ -310,7 +332,9 @@ public:
 		}
 		bRegistered = assets::RegisterGameImporter(Importer, context);
 		assets::SBuilderKeyVersion version;
-		version.Version = assets::SGuid { { 0x2a, 0x93, 0x5c, 0x1e, 0x77, 0x40, 0x4d, 0xb8, 0x8e, 0x05, 0xc1, 0x6f, 0x29, 0xd3, 0x4a, 0x70 } };
+		version.Version = assets::SGuid {
+			{ 0x2a, 0x93, 0x5c, 0x1e, 0x77, 0x40, 0x4d, 0xb8, 0x8e, 0x05, 0xc1, 0x6f, 0x29, 0xd3, 0x4a, 0x70 }
+		};
 		assets::SetTranslateRowForTest(ImporterName, TranslateBuilderName, version, ToolName);
 		assets::CExternalTools::Get().SetToolForTest(&Tool);
 	}

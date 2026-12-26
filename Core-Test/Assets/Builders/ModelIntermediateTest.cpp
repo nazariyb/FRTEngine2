@@ -77,10 +77,11 @@ SModelMaterial MakeMaterial (FStringView Label, uint32 GltfIndex)
 	material.SlotMountPaths[1] = "/Project/Models/Duck/Duck.glb";   // an embedded image: the model and its entry (FRMI v2)
 	material.SlotLabels[1] = "image:Шкірка";
 	material.SlotMountPaths[2] = "/Project/Models/Duck/Ä mr.png";
-	material.SlotUris[0] = "DuckCM.png";          // ConvertMaterial's: not stored
+	material.SlotUris[0] = "DuckCM.png";   // ConvertMaterial's: not stored
 	material.SlotDecodedUris[2] = "Ä mr.png";
 	return material;
 }
+
 
 struct SIntermediate
 {
@@ -88,13 +89,16 @@ struct SIntermediate
 	std::vector<graphics::SVertex> Vertices = MakeVertices(9u);
 	std::vector<uint32> Indices = { 0u, 1u, 2u, 2u, 1u, 3u, 0u, 1u, 2u };
 	std::vector<SModelSection> Sections = { { 0u, 6u, 0u, 4u, 1u }, { 6u, 3u, 4u, 5u, 0u } };
-	std::vector<SModelMaterial> Materials = { MakeMaterial("material:blinn3-fx", 0u), MakeMaterial("material:#default", NoGltfMaterial) };
+	std::vector<SModelMaterial> Materials = {
+		MakeMaterial("material:blinn3-fx", 0u), MakeMaterial("material:#default", NoGltfMaterial)
+	};
 
 	std::vector<uint8> Write () const
 	{
 		std::vector<uint8> bytes;
 		FString error;
-		EXPECT_TRUE(WriteModelIntermediate(Settings, Vertices, Indices, Sections, Materials, bytes, &error)) << error.CStr();
+		EXPECT_TRUE(WriteModelIntermediate(Settings, Vertices, Indices, Sections, Materials, bytes, &error))
+			<< error.CStr();
 		return bytes;
 	}
 };
@@ -115,7 +119,11 @@ TEST(ModelIntermediateTest, AnIntermediateRoundTripsEveryStoredFieldBitForBit)
 	EXPECT_EQ(ReadCookedLe(bytes, 4u, 4u), ModelIntermediateVersion);
 	// The vertex bytes are the records themselves, at the header's end.
 	ASSERT_GE(bytes.size(), ModelIntermediateHeaderBytes + source.Vertices.size() * sizeof(graphics::SVertex));
-	EXPECT_EQ(std::memcmp(bytes.data() + ModelIntermediateHeaderBytes, source.Vertices.data(), source.Vertices.size() * sizeof(graphics::SVertex)), 0);
+	EXPECT_EQ(
+		std::memcmp(
+			bytes.data() + ModelIntermediateHeaderBytes, source.Vertices.data(),
+			source.Vertices.size() * sizeof(graphics::SVertex)),
+		0);
 
 	SModelIntermediate read;
 	FString error;
@@ -187,7 +195,8 @@ TEST(ModelIntermediateTest, AReaderRefusesEachMalformedFieldOnceNamingIt)
 	const uint64 alpha0 = factors0 + 4u + 16u + 8u + 12u + 4u;
 	// Slot 1's label (FRMI v2): its length field, found by its text ("image:Шкірка", 18 bytes, padded to 20).
 	const FString label = "image:Шкірка";
-	const auto found = std::search(good.begin(), good.end(), label.View().AsBytes().begin(), label.View().AsBytes().end());
+	const auto found =
+		std::search(good.begin(), good.end(), label.View().AsBytes().begin(), label.View().AsBytes().end());
 	ASSERT_NE(found, good.end());
 	const uint64 labelLength = static_cast<uint64>(found - good.begin()) - 4u;
 	const uint64 labelBytes = label.Len();
@@ -261,7 +270,8 @@ TEST(ModelIntermediateTest, TheWriterRefusesWhatTheReaderWouldAndWritesNothing)
 	{
 		std::vector<uint8> bytes { 7u };
 		FString error;
-		EXPECT_FALSE(WriteModelIntermediate(Source.Settings, Source.Vertices, Source.Indices, Source.Sections, Source.Materials, bytes, &error))
+		EXPECT_FALSE(WriteModelIntermediate(
+			Source.Settings, Source.Vertices, Source.Indices, Source.Sections, Source.Materials, bytes, &error))
 			<< Expected;
 		EXPECT_TRUE(error.Contains(Expected)) << error.CStr();
 		EXPECT_EQ(bytes.size(), 1u) << "nothing appended";
@@ -307,7 +317,9 @@ TEST(ModelIntermediateTest, V2IsV1WithAnEmptyLabelAfterEachSlotAndTheReaderRefus
 	// Walk v2's materials as the reader does, copying all but each slot's label field.
 	uint64 at = ModelIntermediateHeaderBytes + source.Vertices.size() * 72u + source.Indices.size() * 4u
 		+ source.Sections.size() * ModelIntermediateSectionBytes;
-	v1.insert(v1.end(), v2.begin() + static_cast<ptrdiff_t>(ModelIntermediateHeaderBytes), v2.begin() + static_cast<ptrdiff_t>(at));
+	v1.insert(
+		v1.end(), v2.begin() + static_cast<ptrdiff_t>(ModelIntermediateHeaderBytes),
+		v2.begin() + static_cast<ptrdiff_t>(at));
 	const auto text = [&] (bool bKeep)
 	{
 		const uint64 length = ReadCookedLe(v2, at, 4u);
@@ -324,7 +336,7 @@ TEST(ModelIntermediateTest, V2IsV1WithAnEmptyLabelAfterEachSlotAndTheReaderRefus
 	};
 	for (size_t m = 0u; m < source.Materials.size(); ++m)
 	{
-		text(true);   // the material's label
+		text(true);                                                     // the material's label
 		constexpr uint64 fixed = 4u + 16u + 8u + 12u + 4u + 4u + 16u;   // GltfIndex, the factors, the alpha block
 		v1.insert(v1.end(), v2.begin() + static_cast<ptrdiff_t>(at), v2.begin() + static_cast<ptrdiff_t>(at + fixed));
 		at += fixed;

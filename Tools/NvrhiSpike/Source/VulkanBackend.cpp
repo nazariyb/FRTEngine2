@@ -15,12 +15,16 @@
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
+
 namespace spike
 {
 namespace
 {
-VKAPI_ATTR VkBool32 VKAPI_CALL OnVulkanMessage (VkDebugUtilsMessageSeverityFlagBitsEXT Severity, VkDebugUtilsMessageTypeFlagsEXT,
-	const VkDebugUtilsMessengerCallbackDataEXT* Data, void*)
+VKAPI_ATTR VkBool32 VKAPI_CALL OnVulkanMessage (
+	VkDebugUtilsMessageSeverityFlagBitsEXT Severity,
+	VkDebugUtilsMessageTypeFlagsEXT,
+	const VkDebugUtilsMessengerCallbackDataEXT* Data,
+	void*)
 {
 	if (Severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
 	{
@@ -41,12 +45,18 @@ void TestCompactionDestinationSize (vk::Device Device, nvrhi::IDevice* NvrhiDevi
 {
 	constexpr vk::DeviceSize kCompactedSize = 65536u;
 	nvrhi::rt::AccelStructDesc desc;
-	desc.setCompactedSize(kCompactedSize).setDebugName("CompactionDestination")
-		.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction);
+	desc.setCompactedSize(kCompactedSize)
+		.setDebugName("CompactionDestination")
+		.setBuildFlags(
+			nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction);
 	nvrhi::rt::AccelStructHandle destination = NvrhiDevice->createAccelStruct(desc);
-	VkBuffer buffer = destination ? static_cast<VkBuffer>(destination->getNativeObject(nvrhi::ObjectTypes::VK_Buffer).pointer) : VK_NULL_HANDLE;
-	const vk::DeviceSize size = buffer != VK_NULL_HANDLE ? Device.getBufferMemoryRequirements(vk::Buffer(buffer)).size : 0u;
-	Report.Check(size >= kCompactedSize && size < 2u * kCompactedSize,
+	VkBuffer buffer = destination
+		? static_cast<VkBuffer>(destination->getNativeObject(nvrhi::ObjectTypes::VK_Buffer).pointer)
+		: VK_NULL_HANDLE;
+	const vk::DeviceSize size =
+		buffer != VK_NULL_HANDLE ? Device.getBufferMemoryRequirements(vk::Buffer(buffer)).size : 0u;
+	Report.Check(
+		size >= kCompactedSize && size < 2u * kCompactedSize,
 		"BLAS compaction (check 2), Vulkan: a structure created with compactedSize %llu has a data buffer of that size (%llu bytes of memory)",
 		(unsigned long long)kCompactedSize, (unsigned long long)size);
 }
@@ -64,12 +74,14 @@ bool HasExtension (const std::vector<vk::ExtensionProperties>& Extensions, const
 }
 }
 
+
 bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CReport& Report)
 {
 	try
 	{
 		vk::detail::DynamicLoader loader;
-		const PFN_vkGetInstanceProcAddr getInstanceProcAddr = loader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
+		const PFN_vkGetInstanceProcAddr getInstanceProcAddr =
+			loader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
 		if (!getInstanceProcAddr)
 		{
 			Report.Info("Vulkan: no vulkan-1.dll");
@@ -89,7 +101,8 @@ bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CRepor
 			}
 		}
 		std::vector<const char*> instanceExtensions;
-		const std::vector<vk::ExtensionProperties> availableInstanceExtensions = vk::enumerateInstanceExtensionProperties();
+		const std::vector<vk::ExtensionProperties> availableInstanceExtensions =
+			vk::enumerateInstanceExtensionProperties();
 		const bool bDebugUtils = HasExtension(availableInstanceExtensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 		if (bDebugUtils)
 		{
@@ -97,20 +110,21 @@ bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CRepor
 		}
 
 		const vk::ApplicationInfo application("NvrhiSpike", 1u, "FRTEngine2", 1u, VK_API_VERSION_1_3);
-		vk::Instance instance = vk::createInstance(vk::InstanceCreateInfo({}, &application, layers, instanceExtensions));
+		vk::Instance instance =
+			vk::createInstance(vk::InstanceCreateInfo({}, &application, layers, instanceExtensions));
 		VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
 
 		vk::DebugUtilsMessengerEXT messenger;
 		if (bDebugUtils)
 		{
-			messenger = instance.createDebugUtilsMessengerEXT(vk::DebugUtilsMessengerCreateInfoEXT({},
+			messenger = instance.createDebugUtilsMessengerEXT(vk::DebugUtilsMessengerCreateInfoEXT(
+				{},
 				vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning | vk::DebugUtilsMessageSeverityFlagBitsEXT::eError,
 				vk::DebugUtilsMessageTypeFlagBitsEXT::eGeneral | vk::DebugUtilsMessageTypeFlagBitsEXT::eValidation,
 				reinterpret_cast<vk::PFN_DebugUtilsMessengerCallbackEXT>(&OnVulkanMessage)));
 		}
 
-		const char* requiredExtensions[] =
-		{
+		const char* requiredExtensions[] = {
 			VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
 			VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
 			VK_KHR_RAY_QUERY_EXTENSION_NAME,
@@ -138,7 +152,8 @@ bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CRepor
 			const std::vector<vk::QueueFamilyProperties> families = candidate.getQueueFamilyProperties();
 			for (uint32_t i = 0u; i < families.size(); ++i)
 			{
-				if ((families[i].queueFlags & vk::QueueFlagBits::eGraphics) && (families[i].queueFlags & vk::QueueFlagBits::eCompute))
+				if ((families[i].queueFlags & vk::QueueFlagBits::eGraphics)
+					&& (families[i].queueFlags & vk::QueueFlagBits::eCompute))
 				{
 					physical = candidate;
 					queueFamily = i;
@@ -157,23 +172,29 @@ bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CRepor
 			return false;
 		}
 		const vk::PhysicalDeviceProperties properties = physical.getProperties();
-		Report.Info("Vulkan on %s, API %u.%u.%u, driver 0x%x, validation layer %s", properties.deviceName.data(),
-			VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion), VK_API_VERSION_PATCH(properties.apiVersion),
-			properties.driverVersion, layers.empty() ? "not installed" : "on");
+		Report.Info(
+			"Vulkan on %s, API %u.%u.%u, driver 0x%x, validation layer %s", properties.deviceName.data(),
+			VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion),
+			VK_API_VERSION_PATCH(properties.apiVersion), properties.driverVersion,
+			layers.empty() ? "not installed" : "on");
 
 		// Every feature the device has in these structures, except robust buffer access.
-		auto features = physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan12Features,
-			vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayTracingPipelineFeaturesKHR,
-			vk::PhysicalDeviceRayQueryFeaturesKHR, vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>();
+		auto features = physical.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan12Features,
+			vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceAccelerationStructureFeaturesKHR,
+			vk::PhysicalDeviceRayTracingPipelineFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
+			vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>();
 		features.get<vk::PhysicalDeviceFeatures2>().features.robustBufferAccess = VK_FALSE;
 		const vk::PhysicalDeviceVulkan12Features& features12 = features.get<vk::PhysicalDeviceVulkan12Features>();
-		const bool bRequired = features12.bufferDeviceAddress && features12.timelineSemaphore && features12.descriptorIndexing &&
-			features.get<vk::PhysicalDeviceVulkan13Features>().synchronization2 &&
-			features.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>().accelerationStructure &&
-			features.get<vk::PhysicalDeviceRayTracingPipelineFeaturesKHR>().rayTracingPipeline &&
-			features.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery &&
-			features.get<vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>().mutableDescriptorType;
-		Report.Check(bRequired, "Vulkan: buffer device address, timeline semaphores, descriptor indexing, synchronization2, RT, ray query, mutable descriptors");
+		const bool bRequired = features12.bufferDeviceAddress && features12.timelineSemaphore
+			&& features12.descriptorIndexing && features.get<vk::PhysicalDeviceVulkan13Features>().synchronization2
+			&& features.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>().accelerationStructure
+			&& features.get<vk::PhysicalDeviceRayTracingPipelineFeaturesKHR>().rayTracingPipeline
+			&& features.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery
+			&& features.get<vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>().mutableDescriptorType;
+		Report.Check(
+			bRequired,
+			"Vulkan: buffer device address, timeline semaphores, descriptor indexing, synchronization2, RT, ray query, mutable descriptors");
 
 		const float priority = 1.0f;
 		const vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1u, &priority);
@@ -196,7 +217,8 @@ bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CRepor
 		deviceDesc.deviceExtensions = deviceExtensions.data();
 		deviceDesc.numDeviceExtensions = deviceExtensions.size();
 		deviceDesc.bufferDeviceAddressSupported = true;
-		deviceDesc.descriptorBindingUniformBufferUpdateAfterBind = features12.descriptorBindingUniformBufferUpdateAfterBind == VK_TRUE;
+		deviceDesc.descriptorBindingUniformBufferUpdateAfterBind =
+			features12.descriptorBindingUniformBufferUpdateAfterBind == VK_TRUE;
 		nvrhi::DeviceHandle nvrhiDevice = nvrhi::vulkan::createDevice(deviceDesc);
 		if (!nvrhiDevice)
 		{

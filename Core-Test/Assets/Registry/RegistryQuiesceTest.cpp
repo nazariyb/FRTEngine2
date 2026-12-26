@@ -41,6 +41,7 @@ namespace
 {
 constexpr FStringView WeaponPath = "/Project/Дані/Rifle.frt";
 
+
 // A file's bytes and last write time: what "not written" compares.
 struct SFileState
 {
@@ -50,6 +51,7 @@ struct SFileState
 
 	[[nodiscard]] bool operator== (const SFileState&) const = default;
 };
+
 
 SFileState ReadFileState (const std::filesystem::path& Path)
 {
@@ -98,7 +100,12 @@ TEST(RegistryQuiesceTest, QuiesceFinishesTheDeferredComputedTagsWritesTheExitSna
 	CAssetRegistry registry(desc);
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
 	const std::filesystem::path snapshot = registry.GetSnapshotPath();
 	const std::filesystem::path journal = GetJournalPath(snapshot);
 	const std::filesystem::path rulesCache = GetRulesCachePath(tree.Tree.ProjectDir());
@@ -109,14 +116,19 @@ TEST(RegistryQuiesceTest, QuiesceFinishesTheDeferredComputedTagsWritesTheExitSna
 	add.FileUpserts.push_back(MakeFile(WeaponPath));
 	SRecordUpsert weapon = MakeRecord(WeaponPath, weaponType, "Document");
 	weapon.Flags = ERecordFlags::Primary | ERecordFlags::TagsPending;
-	weapon.Tags = { STagDecl { "Damage", STagValue::FromDouble(12.0) }, STagDecl { "Rate", STagValue::FromDouble(300.0) } };
+	weapon.Tags = {
+		STagDecl { "Damage", STagValue::FromDouble(12.0) },
+		STagDecl { "Rate", STagValue::FromDouble(300.0) }
+	};
 	add.RecordUpserts.push_back(std::move(weapon));
 	auto document = std::make_shared<reflect::CDataTree>();
 	ASSERT_TRUE(reflect::ParseYaml("$type: Bench.Weapon\nDamage: 12\nRate: 300\nModes: [1]\n", *document));
-	SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(add), WeaponPath, weaponType, reflect::InvalidTypeId, std::move(document));
+	SAssetRegistryTestAccess::QueueAnalyzed(
+		registry, std::move(add), WeaponPath, weaponType, reflect::InvalidTypeId, std::move(document));
 	pool.PumpCompletions();
 	registry.Pump();
-	ASSERT_TRUE(HasAnyFlags(GetFlags(registry.Live(), WeaponPath), ERecordFlags::TagsPending)) << "committed, its step not run yet";
+	ASSERT_TRUE(HasAnyFlags(GetFlags(registry.Live(), WeaponPath), ERecordFlags::TagsPending))
+		<< "committed, its step not run yet";
 	ASSERT_FALSE(GetDouble(registry.Live(), WeaponPath, "DPS").has_value());
 	ASSERT_FALSE(registry.IsIdle());
 	const uint64 snapshotsBefore = registry.GetCounters().SnapshotsWritten;
@@ -127,7 +139,8 @@ TEST(RegistryQuiesceTest, QuiesceFinishesTheDeferredComputedTagsWritesTheExitSna
 	query_bench::SBenchWeapon expected;
 	expected.Damage = 12.f;
 	expected.Rate = 300.f;
-	EXPECT_EQ(GetDouble(registry.Live(), WeaponPath, "DPS"), query_bench::ComputeBenchDps(expected)) << "the step ran before Quiesce returned";
+	EXPECT_EQ(GetDouble(registry.Live(), WeaponPath, "DPS"), query_bench::ComputeBenchDps(expected))
+		<< "the step ran before Quiesce returned";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), WeaponPath), ERecordFlags::TagsPending));
 	EXPECT_EQ(registry.GetCounters().SnapshotsWritten, snapshotsBefore + 1u) << "the exit snapshot";
 	EXPECT_EQ(SAssetRegistryTestAccess::GetJournal(registry), nullptr) << "the journal is closed";
@@ -144,7 +157,8 @@ TEST(RegistryQuiesceTest, QuiesceFinishesTheDeferredComputedTagsWritesTheExitSna
 		ASSERT_EQ(load.Files[0].State, ESnapshotFileState::Loaded) << load.Files[0].Message.CStr();
 		EXPECT_TRUE(load.Files[0].DroppedTypeTables.empty());
 		EXPECT_EQ(GetDouble(loaded.Live(), WeaponPath, "DPS"), query_bench::ComputeBenchDps(expected));
-		EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), WeaponPath), ERecordFlags::StaleTags | ERecordFlags::TagsPending));
+		EXPECT_FALSE(
+			HasAnyFlags(GetFlags(loaded.Live(), WeaponPath), ERecordFlags::StaleTags | ERecordFlags::TagsPending));
 	}
 
 	// The module's barrier, then everything that would write: none does.
@@ -158,11 +172,13 @@ TEST(RegistryQuiesceTest, QuiesceFinishesTheDeferredComputedTagsWritesTheExitSna
 	const FString folder[] = { FString("/Project/Дані") };
 	EXPECT_FALSE(registry.ScanPathsSynchronous(folder, 5.0));
 	EXPECT_TRUE(registry.IsIdle());
-	EXPECT_EQ(GetDouble(registry.Live(), WeaponPath, "DPS"), query_bench::ComputeBenchDps(expected)) << "still readable";
+	EXPECT_EQ(GetDouble(registry.Live(), WeaponPath, "DPS"), query_bench::ComputeBenchDps(expected))
+		<< "still readable";
 	registry.ShutDown();
 	EXPECT_EQ(registry.GetScanState(), EScanState::ShutDown);
 	EXPECT_EQ(registry.GetCounters().SnapshotsWritten, snapshotsBefore + 1u) << "no second snapshot";
-	EXPECT_TRUE(ReadFileState(snapshot) == snapshotState) << "the barrier and ShutDown left the snapshot's bytes as Quiesce wrote them";
+	EXPECT_TRUE(ReadFileState(snapshot) == snapshotState)
+		<< "the barrier and ShutDown left the snapshot's bytes as Quiesce wrote them";
 	EXPECT_TRUE(ReadFileState(journal) == journalState);
 	EXPECT_TRUE(ReadFileState(rulesCache) == rulesState);
 }
@@ -187,7 +203,12 @@ TEST(RegistryQuiesceTest, ShutDownWithoutAQuiesceStillQuiescesAndASecondQuiesceD
 		CAssetRegistry registry(makeDesc());
 		registry.Start();
 		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-		ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(60)));
 		EXPECT_FALSE(registry.IsQuiesced());
 		registry.ShutDown();
 		EXPECT_TRUE(registry.IsQuiesced());
@@ -197,7 +218,12 @@ TEST(RegistryQuiesceTest, ShutDownWithoutAQuiesceStillQuiescesAndASecondQuiesceD
 		CAssetRegistry registry(makeDesc());
 		registry.Start();
 		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-		ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(60)));
 		EXPECT_EQ(registry.GetCounters().Analyzed, 0u) << "the snapshot ShutDown wrote";
 		registry.Quiesce();
 		const uint64 written = registry.GetCounters().SnapshotsWritten;
@@ -228,7 +254,9 @@ TEST(RegistryQuiesceTest, AnInitialScanThatQuiesceCutShortStaysIncompleteAndTheW
 	constexpr uint32 FileCount = 16u;
 	for (uint32 i = 0u; i < FileCount; ++i)
 	{
-		tree.WriteProjectContent(FString::Format("Input/IA_Дія{}.frtinputaction", i), FString::Format("version: 1\naction: IA_Дія{}\ntype: Button\n", i));
+		tree.WriteProjectContent(
+			FString::Format("Input/IA_Дія{}.frtinputaction", i),
+			FString::Format("version: 1\naction: IA_Дія{}\ntype: Button\n", i));
 	}
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	SAssetRegistryDesc desc;
@@ -237,7 +265,10 @@ TEST(RegistryQuiesceTest, AnInitialScanThatQuiesceCutShortStaysIncompleteAndTheW
 	desc.bWriter = true;
 	CAssetRegistry registry(desc);
 	bool bScanCompleted = false;
-	const SDelegateHandle handle = registry.OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { bScanCompleted = bScanCompleted || Changes.bScanCompleted; });
+	const SDelegateHandle handle = registry.OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes)
+	{
+		bScanCompleted = bScanCompleted || Changes.bScanCompleted;
+	});
 	registry.Start();
 	// No pump ran since Start, so no scan batch was taken yet: Quiesce takes each one as the pass's last.
 	registry.Quiesce();

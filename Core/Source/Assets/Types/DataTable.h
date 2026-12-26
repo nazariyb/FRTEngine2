@@ -45,6 +45,7 @@ namespace frt::assets
 {
 class CDataTableType;
 
+
 class FRT_CORE_API CDataTable
 {
 public:
@@ -114,11 +115,12 @@ private:
 	uint32 KeysOffset = 0u;
 	uint32 IndexOffset = 0u;
 	uint32 IndexCount = 0u;
-	SAssetHeapBlock HeaderBlock;      // the decoded Header chunk: the arrays, the keys, in-place rows
-	SAssetHeapBlock RowsBlock;        // constructed rows
-	SAssetHeapBlock Self;             // the block this object lives in (a loaded table; empty for a placeholder)
-	void* Finalizing = nullptr;       // CDataTableType's state while Finalize continues
+	SAssetHeapBlock HeaderBlock;   // the decoded Header chunk: the arrays, the keys, in-place rows
+	SAssetHeapBlock RowsBlock;     // constructed rows
+	SAssetHeapBlock Self;          // the block this object lives in (a loaded table; empty for a placeholder)
+	void* Finalizing = nullptr;    // CDataTableType's state while Finalize continues
 };
+
 
 template <typename TRow>
 class TDataTable final : public CDataTable
@@ -130,12 +132,17 @@ public:
 
 	[[nodiscard]] const TRow* Find (FStringView Key) const noexcept { return static_cast<const TRow*>(FindByKey(Key)); }
 	[[nodiscard]] const TRow* Find (uint64 RowId) const noexcept { return static_cast<const TRow*>(FindById(RowId)); }
+
 	// Contiguous, key order, stride sizeof(TRow).
 	[[nodiscard]] std::span<const TRow> GetRows () const noexcept
 	{
 		return std::span<const TRow>(static_cast<const TRow*>(GetRowData()), GetCount());
 	}
-	[[nodiscard]] const TRow* GetRow (uint32 Index) const noexcept { return static_cast<const TRow*>(CDataTable::GetRow(Index)); }
+
+	[[nodiscard]] const TRow* GetRow (uint32 Index) const noexcept
+	{
+		return static_cast<const TRow*>(CDataTable::GetRow(Index));
+	}
 
 	// The rows whose meta::RuntimeIndex field Field equals Value (row indices, ascending); empty when Field is no
 	// RuntimeIndex field (§8.13: `LootTable->FindAll(&SLootRow::Biome, EBiome::Desert)`).
@@ -146,7 +153,9 @@ public:
 		const TRow* object = reinterpret_cast<const TRow*>(storage);
 		const uint32 offset = static_cast<uint32>(reinterpret_cast<const unsigned char*>(&(object->*Field)) - storage);
 		const int32 index = FindRuntimeIndex(offset, static_cast<uint32>(sizeof(M)));
-		return index >= 0 ? CDataTable::FindAll(static_cast<uint32>(index), MakeValue(Value)) : std::span<const uint32>();
+		return index >= 0
+			? CDataTable::FindAll(static_cast<uint32>(index), MakeValue(Value))
+			: std::span<const uint32>();
 	}
 
 private:
@@ -163,7 +172,8 @@ private:
 		{
 			using TUnderlying = std::underlying_type_t<M>;
 			value.Type = ETagType::Enum;
-			value.Bits = std::is_signed_v<TUnderlying> ? static_cast<uint64>(static_cast<int64>(static_cast<TUnderlying>(Value)))
+			value.Bits = std::is_signed_v<TUnderlying>
+				? static_cast<uint64>(static_cast<int64>(static_cast<TUnderlying>(Value)))
 				: static_cast<uint64>(static_cast<TUnderlying>(Value));
 		}
 		else if constexpr (std::is_floating_point_v<M>)
@@ -184,11 +194,14 @@ private:
 		}
 		else
 		{
-			static_assert(std::is_same_v<M, bool>, "TDataTable::FindAll: a RuntimeIndex field is a number, an enum, bool or FString");
+			static_assert(
+				std::is_same_v<M, bool>,
+				"TDataTable::FindAll: a RuntimeIndex field is a number, an enum, bool or FString");
 		}
 		return value;
 	}
 };
+
 
 namespace detail
 {
@@ -197,10 +210,15 @@ template <typename TRow>
 struct TRefTypeIds<TDataTable<TRow>>
 {
 	[[nodiscard]] static reflect::TypeId GetType () noexcept { return FindRefTypeId("frt.DataTable"); }
-	[[nodiscard]] static reflect::TypeId GetRowType () noexcept { return FindRefTypeId(reflect::TTypeTraits<TRow>::Name); }
+
+	[[nodiscard]] static reflect::TypeId GetRowType () noexcept
+	{
+		return FindRefTypeId(reflect::TTypeTraits<TRow>::Name);
+	}
 };
 }
 }
+
 
 // A table view names frt.DataTable as a reference target and a handle type (TAssetRef<TDataTable<TRow>>).
 template <typename TRow>

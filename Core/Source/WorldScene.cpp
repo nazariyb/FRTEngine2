@@ -77,9 +77,9 @@ void frt::CWorldScene::RunSystemsPhase (EUpdatePhase Phase, const SUpdateContext
 
 		switch (Phase)
 		{
-			case EUpdatePhase::Input:    system->Input(Context);    break;
-			case EUpdatePhase::Prepare:  system->Prepare(Context);  break;
-			case EUpdatePhase::Update:   system->Update(Context);   break;
+			case EUpdatePhase::Input: system->Input(Context); break;
+			case EUpdatePhase::Prepare: system->Prepare(Context); break;
+			case EUpdatePhase::Update: system->Update(Context); break;
 			case EUpdatePhase::Finalize: system->Finalize(Context); break;
 			default: break;
 		}

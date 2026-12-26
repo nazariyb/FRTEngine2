@@ -17,10 +17,12 @@ namespace frt
 class CEngine;
 }
 
+
 namespace frt::config
 {
 class CConfig;
 }
+
 
 namespace frt::graphics
 {
@@ -31,6 +33,7 @@ struct SMaterial;
 namespace frt::editor
 {
 class CEditor;
+
 
 /**
  * A scripted editor session (-Editor:SmokeTest=1): drives the editor through the same commands
@@ -244,56 +247,75 @@ private:
 	float ReleaseSpeed = 0.0f;
 	uint32 GameReloads = 0u;
 	uint32 EditEntities = 0u;
-	FString GoToQuery;                         // the Asset problems panel's "Go to", for CheckProblemsGoTo
-	assets::SProblemEntry GoToEntry;           // its entry
-	bool bGoToListsSomething = false;          // its entry has a record, or is a folder
-	std::vector<int32> NamedEntities;          // edit world indices, for SelectNamedEntity
+	FString GoToQuery;                  // the Asset problems panel's "Go to", for CheckProblemsGoTo
+	assets::SProblemEntry GoToEntry;    // its entry
+	bool bGoToListsSomething = false;   // its entry has a record, or is a folder
+	std::vector<int32> NamedEntities;   // edit world indices, for SelectNamedEntity
 	bool bCanReload = false;
 	bool bFinished = false;
 	// ---- asset-manager M8's run modes ----
-	bool bTexturesOnly = false;                // [Editor] SmokeTestTextures: the texture checks alone
-	bool bOwnerRestart = false;                // [Editor] SmokeTestOwnerRestart: an owner start closed through its window
+	bool bTexturesOnly = false;   // [Editor] SmokeTestTextures: the texture checks alone
+	bool bOwnerRestart = false;   // [Editor] SmokeTestOwnerRestart: an owner start closed through its window
 	// ---- asset-manager M9c's DCC step ----
-	std::filesystem::path DccStage;            // [Editor] SmokeTestDcc: the scratch copy's DCC stage; empty: no DCC step
-	uint32 OwnerIdleFrames = 0u;               // frames the asset manager has been idle in a row
-	uint64 OwnerDeadline = 0u;                 // platform::ReadTimestamp ticks
+	std::filesystem::path DccStage;   // [Editor] SmokeTestDcc: the scratch copy's DCC stage; empty: no DCC step
+	uint32 OwnerIdleFrames = 0u;      // frames the asset manager has been idle in a row
+	uint64 OwnerDeadline = 0u;        // platform::ReadTimestamp ticks
 	// ---- [Editor] SmokeTestEdits ----
-	bool bEditFiles = false;                   // asked for
-	bool bCanEditFiles = false;                // and the files are a scratch copy's
-	assets::SAssetId64 EditedMaterialId;       // the edited material (M9a: its payload swaps at a reload, so it is found by id)
-	std::filesystem::path EditedMaterialFile;  // its document
-	uint32 MaterialVersion = 0u;               // its slot's ContentVersion before the edit
+	bool bEditFiles = false;                    // asked for
+	bool bCanEditFiles = false;                 // and the files are a scratch copy's
+	assets::SAssetId64 EditedMaterialId;        // the edited material (M9a: its payload swaps at a reload, so it is found by id)
+	std::filesystem::path EditedMaterialFile;   // its document
+	uint32 MaterialVersion = 0u;                // its slot's ContentVersion before the edit
 	float EditedRoughness = 0.0f;
-	bool bAwaitingMaterialReload = false;      // EditMaterial wrote it; UpdateMaterialReload polls
-	uint64 MaterialEditFrame = 0u;             // the engine frame it was written in
-	uint64 MaterialDeadline = 0u;              // platform::ReadTimestamp ticks
+	bool bAwaitingMaterialReload = false;   // EditMaterial wrote it; UpdateMaterialReload polls
+	uint64 MaterialEditFrame = 0u;          // the engine frame it was written in
+	uint64 MaterialDeadline = 0u;           // platform::ReadTimestamp ticks
 	// ---- the material entries' check (CGpuScene::CheckMaterialEntries) ----
-	FString EntriesCheckAfter;                 // what it follows ("the world was built"); empty: none armed
-	uint64 EntriesCheckDeadline = 0u;          // platform::ReadTimestamp ticks: no GPU scene Update ran it by then
+	FString EntriesCheckAfter;          // what it follows ("the world was built"); empty: none armed
+	uint64 EntriesCheckDeadline = 0u;   // platform::ReadTimestamp ticks: no GPU scene Update ran it by then
 	// ---- the inspector over materials (M7 decision 26) ----
-	assets::SAssetId FloorMaterial;            // Blank's Floor, while the inspector shows it in place
-	FString FloorMaterialPath;                 // its mount path
-	assets::SAssetId BaseMaterial;             // Demo's Duck_mat1.frt, while the inspector shows its base: line in place (M9a)
+	assets::SAssetId FloorMaterial;   // Blank's Floor, while the inspector shows it in place
+	FString FloorMaterialPath;        // its mount path
+	assets::SAssetId BaseMaterial;    // Demo's Duck_mat1.frt, while the inspector shows its base: line in place (M9a)
 	FString BaseMaterialPath;
-	enum class EInspectorEditStep : uint8 { Idle, AwaitTurn, AwaitDocument, AwaitEdit, AwaitUndo, AwaitSave, Done };
+
+	enum class EInspectorEditStep : uint8
+	{
+		Idle,
+		AwaitTurn,
+		AwaitDocument,
+		AwaitEdit,
+		AwaitUndo,
+		AwaitSave,
+		Done
+	};
+
 	EInspectorEditStep InspectorEditStep = EInspectorEditStep::Idle;
-	uint64 InspectorEditDeadline = 0u;          // platform::ReadTimestamp ticks
+	uint64 InspectorEditDeadline = 0u;         // platform::ReadTimestamp ticks
 	uint64 InspectorEditFrame = 0u;            // the engine frame the step's request went out in
 	assets::SAssetId64 InspectedMaterialId;    // the inspected material, found by id (its payload swaps at each build)
 	assets::SAssetId InspectedMaterialAsset;   // its document's id (the record's)
 	FString InspectedMaterialPath;             // its mount path
 	std::filesystem::path InspectedMaterialFile;
-	FString InspectedMaterialText;             // the file's bytes before the edit
+	FString InspectedMaterialText;                  // the file's bytes before the edit
 	float InspectedRoughness[2] = { 0.0f, 0.0f };   // the live roughness before the edit, the edit's
-	uint32 InspectedVersion = 0u;              // the slot's ContentVersion before the step's request
-	uint64 InspectedRevision = 0u;             // the document's revision before the step's request
+	uint32 InspectedVersion = 0u;                   // the slot's ContentVersion before the step's request
+	uint64 InspectedRevision = 0u;                  // the document's revision before the step's request
 	std::filesystem::path EditedInclude;
-	uint32 IncludePrograms = 0u;               // programs that read EditedInclude
-	uint64 HotReloads = 0u;                    // the pipeline library's count before the edit
-	enum class EMetaStep : uint8 { Idle, AwaitProvider, AwaitMeta, Done };
+	uint32 IncludePrograms = 0u;   // programs that read EditedInclude
+	uint64 HotReloads = 0u;        // the pipeline library's count before the edit
+
+	enum class EMetaStep : uint8
+	{
+		Idle,
+		AwaitProvider,
+		AwaitMeta,
+		Done
+	};
+
 	EMetaStep MetaStep = EMetaStep::Idle;
-	uint64 MetaDeadline = 0u;                  // platform::ReadTimestamp ticks
-	FString MetaProvider;                      // /Project's provider ("Git", "None")
-	std::filesystem::path AddedFile;           // the metaless PNG
+	uint64 MetaDeadline = 0u;          // platform::ReadTimestamp ticks
+	FString MetaProvider;              // /Project's provider ("Git", "None")
+	std::filesystem::path AddedFile;   // the metaless PNG
 };
 }

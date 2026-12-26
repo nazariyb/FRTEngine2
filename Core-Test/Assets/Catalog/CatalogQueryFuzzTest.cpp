@@ -62,8 +62,15 @@ constexpr uint32 RowsPerTable = 500u;
 
 using FRandom = std::mt19937_64;
 
-[[nodiscard]] uint32 Pick (FRandom& Random, uint32 Count) { return static_cast<uint32>(Random() % Count); }
-[[nodiscard]] bool Chance (FRandom& Random, uint32 Percent) { return Pick(Random, 100u) < Percent; }
+[[nodiscard]] uint32 Pick (FRandom& Random, uint32 Count)
+{
+	return static_cast<uint32>(Random() % Count);
+}
+
+[[nodiscard]] bool Chance (FRandom& Random, uint32 Percent)
+{
+	return Pick(Random, 100u) < Percent;
+}
 
 template <typename T, size_t N>
 [[nodiscard]] const T& PickOne (FRandom& Random, const T (&Values)[N])
@@ -72,11 +79,15 @@ template <typename T, size_t N>
 }
 
 // Few distinct values of each kind, so that comparisons meet equal ones; among them the ones the rules are about.
-const double Reals[] = { std::numeric_limits<double>::quiet_NaN(), -0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 7.0, -3.0, 1e300,
-	std::numeric_limits<double>::infinity(), 9007199254740992.0 };
+const double Reals[] = {
+	std::numeric_limits<double>::quiet_NaN(), -0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 7.0, -3.0, 1e300,
+	std::numeric_limits<double>::infinity(), 9007199254740992.0
+};
 const int64 Ints[] = { -3, -1, 0, 1, 2, 3, 5, 7, 9007199254740992, 9007199254740993 };
-constexpr FStringLiteral Texts[] = { "Acme", "ACME", "acme", "acme tools", "Straße", "STRASSE", "strasse", "Žižka", "žIŽKA", "Old", "old", "Gold", "gold ring",
-	"7", "(none)", "a b" };
+constexpr FStringLiteral Texts[] = {
+	"Acme", "ACME", "acme", "acme tools", "Straße", "STRASSE", "strasse", "Žižka", "žIŽKA", "Old", "old", "Gold",
+	"gold ring", "7", "(none)", "a b"
+};
 
 [[nodiscard]] STagDecl EnumTag (FStringView Key, uint64 Number)
 {
@@ -94,7 +105,11 @@ constexpr FStringLiteral Texts[] = { "Acme", "ACME", "acme", "acme tools", "Stra
 	return value;
 }
 
-[[nodiscard]] FString GearPath (uint32 I) { return FString::Format("/Project/Gear/{}{:03}.frt", I % 7u == 0u ? "gear_" : "Gear_", I); }
+[[nodiscard]] FString GearPath (uint32 I)
+{
+	return FString::Format("/Project/Gear/{}{:03}.frt", I % 7u == 0u ? "gear_" : "Gear_", I);
+}
+
 
 // The registry's content, and the same assets in a fake catalog, which resolves the names queries use.
 class CWorld
@@ -146,8 +161,11 @@ public:
 			SRecordUpsert& record = Add(delta, random, FString::Format("/Project/Relics/R{:03}.frt", i), Types.Relic);
 			record.Flags |= ERecordFlags::Primary;
 			// Every fifth has no name of its own: it is called what its file is.
-			const FString name = i % 5u == 0u ? FString::Format("R{:03}", i)
-				: FString::Format("{}_{:03}", PickOne(random, { FStringView("Relic"), FStringView("relic"), FStringView("Idol") }), i);
+			const FString name = i % 5u == 0u
+				? FString::Format("R{:03}", i)
+				: FString::Format(
+					"{}_{:03}", PickOne(random, { FStringView("Relic"), FStringView("relic"), FStringView("Idol") }),
+					i);
 			record.PrimaryName = i % 5u == 0u ? FString() : name;
 			if (Chance(random, 90u))
 			{
@@ -166,7 +184,10 @@ public:
 			record.Tags.push_back({ "bCursed", STagValue::FromBool(Chance(random, 30u)) });
 			if (Chance(random, 70u))
 			{
-				record.Tags.push_back({ "Holder", RefValue(Chance(random, 90u) ? MakeId(GearPath(Pick(random, 40u))) : SAssetId64 { 77u }) });
+				record.Tags.push_back({
+					"Holder",
+					RefValue(Chance(random, 90u) ? MakeId(GearPath(Pick(random, 40u))) : SAssetId64 { 77u })
+				});
 			}
 			record.Tags.push_back(EnumTag("Element", Pick(random, 3u)));
 			record.Tags.push_back({ "Secret", STagValue::FromInt64(static_cast<int64>(i)) });
@@ -175,30 +196,48 @@ public:
 		const reflect::SCoreTypeIds& core = reflect::core_types::Get();
 		for (uint32 i = 0u; i < TextureCount; ++i)
 		{
-			SRecordUpsert& record = Add(delta, random, FString::Format("/Project/Textures/T{:03}.png", i), core.Texture);
+			SRecordUpsert& record =
+				Add(delta, random, FString::Format("/Project/Textures/T{:03}.png", i), core.Texture);
 			record.Importer = "Texture";
-			record.Tags = { Int("Width", int64(1) << (4u + Pick(random, 8u))), Int("Height", 64), Int("Channels", 4), query_test::Bool("HasAlpha", true) };
+			record.Tags = {
+				Int("Width", int64(1) << (4u + Pick(random, 8u))), Int("Height", 64), Int("Channels", 4),
+				query_test::Bool("HasAlpha", true)
+			};
 		}
 		for (uint32 i = 0u; i < ModelCount; ++i)
 		{
 			// Three sub-assets that something builds, and one that nothing does: no asset of a package.
 			SRecordUpsert& record = Add(delta, random, FString::Format("/Project/Models/M{:03}.gltf", i), core.Model);
 			record.Importer = "Model.Gltf";
-			record.SubEntries.push_back(SSubEntryDecl { FString(FlatMeshLabel), 0u, core.Mesh, ERecordFlags::None,
-				{ Int("VertexCount", i % 9u), Int("TriangleCount", i) } });
-			record.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, core.Mesh, ERecordFlags::None, { Int("VertexCount", i % 9u), Int("TriangleCount", i) } });
+			record.SubEntries.push_back(SSubEntryDecl {
+				FString(FlatMeshLabel),
+				0u,
+				core.Mesh,
+				ERecordFlags::None,
+				{ Int("VertexCount", i % 9u), Int("TriangleCount", i) }
+			});
+			record.SubEntries.push_back(SSubEntryDecl {
+				"mesh:Body", 0u, core.Mesh, ERecordFlags::None, { Int("VertexCount", i % 9u), Int("TriangleCount", i) }
+			});
 			record.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, core.Material, ERecordFlags::None, {} });
-			record.SubEntries.push_back(SSubEntryDecl { "image:Skin", 0u, core.Texture, ERecordFlags::Embedded,
-				{ Int("Width", 256), Int("Height", 256), Int("Channels", 3), query_test::Bool("HasAlpha", false) } });
+			record.SubEntries.push_back(SSubEntryDecl {
+				"image:Skin",
+				0u,
+				core.Texture,
+				ERecordFlags::Embedded,
+				{ Int("Width", 256), Int("Height", 256), Int("Channels", 3), query_test::Bool("HasAlpha", false) }
+			});
 			for (const SSubEntryDecl& sub : record.SubEntries)
 			{
-				Catalog.Add(SAssetId { record.Guid, MakeSubId(sub.Label) }, GetDefaultAssetType(sub.Type), sub.Type,
+				Catalog.Add(
+					SAssetId { record.Guid, MakeSubId(sub.Label) }, GetDefaultAssetType(sub.Type), sub.Type,
 					FString::Format("{}#{}", record.FileMountPath, sub.Label));
 			}
 		}
 		for (uint32 t = 0u; t < TableCount; ++t)
 		{
-			SRecordUpsert& record = Add(delta, random, FString::Format("/Project/Tables/Table{:02}.frt", t), core.DataTable);
+			SRecordUpsert& record =
+				Add(delta, random, FString::Format("/Project/Tables/Table{:02}.frt", t), core.DataTable);
 			record.Flags |= ERecordFlags::Primary;
 			const FString name = FString::Format("Table{:02}", t);
 			record.PrimaryName = t % 2u == 0u ? FString() : name;
@@ -206,7 +245,8 @@ public:
 			for (uint32 r = 0u; r < RowsPerTable; ++r)
 			{
 				const FString key = FString::Format("{}_{:03}", r % 5u == 0u ? "row" : "Row", r);
-				SSubEntryDecl& row = record.SubEntries.emplace_back(SSubEntryDecl { key, r % 11u == 0u ? 1000u + r : MakeRowId(key), Types.StatRow });
+				SSubEntryDecl& row = record.SubEntries.emplace_back(
+					SSubEntryDecl { key, r % 11u == 0u ? 1000u + r : MakeRowId(key), Types.StatRow });
 				if (Chance(random, 90u))
 				{
 					row.Tags.push_back({ "Points", STagValue::FromInt64(PickOne(random, Ints)) });
@@ -231,9 +271,14 @@ public:
 		View = Store.Acquire();
 
 		std::vector<SCookedTagsList> listed;
-		for (const auto& [type, keys] : std::initializer_list<std::pair<reflect::TypeId, std::vector<FString>>> { { Types.Gear, { "$Labels" } },
-			{ Types.Shield, { "$Labels" } }, { Types.Relic, { "$Labels" } }, { Types.StatRow, { "$Labels" } }, { core.Texture, { "Width", "$Labels" } },
-			{ core.Mesh, { "VertexCount" } } })
+		for (const auto& [type, keys] : std::initializer_list<std::pair<reflect::TypeId, std::vector<FString>>> {
+			{ Types.Gear, { "$Labels" } },
+			{ Types.Shield, { "$Labels" } },
+			{ Types.Relic, { "$Labels" } },
+			{ Types.StatRow, { "$Labels" } },
+			{ core.Texture, { "Width", "$Labels" } },
+			{ core.Mesh, { "VertexCount" } }
+		})
 		{
 			listed.push_back({ type, FString(GetTypeName(type)), keys });
 		}
@@ -253,7 +298,10 @@ public:
 		});
 	}
 
-	[[nodiscard]] static SAssetId64 MakeId (FStringView Path) { return MakeAssetId64(SAssetId { MakeProvisionalGuid(Path), 0u }); }
+	[[nodiscard]] static SAssetId64 MakeId (FStringView Path)
+	{
+		return MakeAssetId64(SAssetId { MakeProvisionalGuid(Path), 0u });
+	}
 
 	test::catalog::CCatalogTestTypes Types;
 	test::rules::CRulesTree Tree;
@@ -271,7 +319,10 @@ private:
 		Delta.FileUpserts.push_back(MakeFile(Path, 100u));
 		SRecordUpsert& record = Delta.RecordUpserts.emplace_back(MakeRecord(Path, Type, "Test"));
 		const uint32 rule = Pick(Random, 100u);
-		record.CookRule = rule < 75u ? ECookRule::Auto : rule < 80u ? ECookRule::Always : rule < 86u ? ECookRule::Never : rule < 93u ? ECookRule::EditorOnly
+		record.CookRule = rule < 75u ? ECookRule::Auto
+			: rule < 80u ? ECookRule::Always
+			: rule < 86u ? ECookRule::Never
+			: rule < 93u ? ECookRule::EditorOnly
 			: ECookRule::DevelopmentOnly;
 		for (const FStringView label : { FStringView("Boss"), FStringView("boss"), FStringView("Süß") })
 		{
@@ -288,38 +339,87 @@ private:
 
 // ---- Random queries ----
 
+
 struct SKey
 {
 	FStringLiteral Name;
 	ETagType Type = ETagType::None;
 };
 
-constexpr SKey AssetKeys[] = { { "Armor", ETagType::Int64 }, { "Weight", ETagType::Double }, { "Vendor", ETagType::Name }, { "Element", ETagType::Enum },
-	{ "Title", ETagType::String }, { "Traits", ETagType::Name }, { "Power", ETagType::Double }, { "Worth", ETagType::Double }, { "bCursed", ETagType::Bool },
-	{ "Holder", ETagType::AssetRef }, { "Width", ETagType::Int64 }, { "$Name", ETagType::Name }, { "$PrimaryName", ETagType::Name },
-	{ "$Labels", ETagType::Name }, { "$Type", ETagType::None }, { "Secret", ETagType::Int64 }, { "Nope", ETagType::Int64 } };
-constexpr SKey RowKeys[] = { { "Points", ETagType::Int64 }, { "Ratio", ETagType::Double }, { "Title", ETagType::String }, { "Gear", ETagType::AssetRef },
-	{ "$Name", ETagType::Name }, { "$Type", ETagType::None }, { "$Labels", ETagType::Name }, { "Cost", ETagType::Int64 } };
+
+constexpr SKey AssetKeys[] = {
+	{ "Armor", ETagType::Int64 },
+	{ "Weight", ETagType::Double },
+	{ "Vendor", ETagType::Name },
+	{ "Element", ETagType::Enum },
+	{ "Title", ETagType::String },
+	{ "Traits", ETagType::Name },
+	{ "Power", ETagType::Double },
+	{ "Worth", ETagType::Double },
+	{ "bCursed", ETagType::Bool },
+	{ "Holder", ETagType::AssetRef },
+	{ "Width", ETagType::Int64 },
+	{ "$Name", ETagType::Name },
+	{ "$PrimaryName", ETagType::Name },
+	{ "$Labels", ETagType::Name },
+	{ "$Type", ETagType::None },
+	{ "Secret", ETagType::Int64 },
+	{ "Nope", ETagType::Int64 }
+};
+constexpr SKey RowKeys[] = {
+	{ "Points", ETagType::Int64 },
+	{ "Ratio", ETagType::Double },
+	{ "Title", ETagType::String },
+	{ "Gear", ETagType::AssetRef },
+	{ "$Name", ETagType::Name },
+	{ "$Type", ETagType::None },
+	{ "$Labels", ETagType::Name },
+	{ "Cost", ETagType::Int64 }
+};
 // Types and keys that go together: most queries draw from one of these, so that they compile and have something to compare.
-constexpr SKey GearKeys[] = { { "Armor", ETagType::Int64 }, { "Weight", ETagType::Double }, { "Vendor", ETagType::Name }, { "$Name", ETagType::Name },
-	{ "$Labels", ETagType::Name } };
-constexpr SKey RelicKeys[] = { { "Title", ETagType::String }, { "Traits", ETagType::Name }, { "Power", ETagType::Double }, { "Worth", ETagType::Double },
-	{ "bCursed", ETagType::Bool }, { "Holder", ETagType::AssetRef }, { "Element", ETagType::Enum }, { "$PrimaryName", ETagType::Name },
-	{ "$Name", ETagType::Name }, { "$Labels", ETagType::Name } };
-constexpr SKey TextureKeys[] = { { "Width", ETagType::Int64 }, { "$Name", ETagType::Name }, { "$Labels", ETagType::Name }, { "$Type", ETagType::None } };
+constexpr SKey GearKeys[] = {
+	{ "Armor", ETagType::Int64 },
+	{ "Weight", ETagType::Double },
+	{ "Vendor", ETagType::Name },
+	{ "$Name", ETagType::Name },
+	{ "$Labels", ETagType::Name }
+};
+constexpr SKey RelicKeys[] = {
+	{ "Title", ETagType::String },
+	{ "Traits", ETagType::Name },
+	{ "Power", ETagType::Double },
+	{ "Worth", ETagType::Double },
+	{ "bCursed", ETagType::Bool },
+	{ "Holder", ETagType::AssetRef },
+	{ "Element", ETagType::Enum },
+	{ "$PrimaryName", ETagType::Name },
+	{ "$Name", ETagType::Name },
+	{ "$Labels", ETagType::Name }
+};
+constexpr SKey TextureKeys[] = {
+	{ "Width", ETagType::Int64 },
+	{ "$Name", ETagType::Name },
+	{ "$Labels", ETagType::Name },
+	{ "$Type", ETagType::None }
+};
 constexpr FStringLiteral GearTypes[] = { "CatalogTest.Gear", "CatalogTest.Helmet", "Gear" };
 constexpr FStringLiteral RelicTypes[] = { "CatalogTest.Relic", "Relic" };
 constexpr FStringLiteral TextureTypes[] = { "frt.Texture", "Texture" };
+
 
 struct STheme
 {
 	std::span<const SKey> Keys;
 	std::span<const FStringLiteral> Types;
 };
+
+
 constexpr STheme Themes[] = { { GearKeys, GearTypes }, { RelicKeys, RelicTypes }, { TextureKeys, TextureTypes } };
 
-constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helmet", "CatalogTest.Shield", "CatalogTest.Relic", "Relic", "frt.Texture",
-	"frt.Mesh", "frt.Model", "frt.DataAsset", "frt.DataTable" };
+constexpr FStringLiteral AssetTypes[] = {
+	"CatalogTest.Gear", "CatalogTest.Helmet", "CatalogTest.Shield", "CatalogTest.Relic", "Relic", "frt.Texture",
+	"frt.Mesh", "frt.Model", "frt.DataAsset", "frt.DataTable"
+};
 
 [[nodiscard]] STagValue MakeValue (FRandom& Random, const SKey& Key)
 {
@@ -330,43 +430,62 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 	}
 	switch (Key.Type)
 	{
-	case ETagType::Int64:
-	case ETagType::Double:
-		switch (Pick(Random, 4u))
+		case ETagType::Int64:
+		case ETagType::Double:
+			switch (Pick(Random, 4u))
+			{
+				case 0u: return STagValue::FromInt64(PickOne(Random, Ints));
+				case 1u: return STagValue::FromDouble(PickOne(Random, Reals));
+				case 2u: return literal(FString::FromNumber(PickOne(Random, Ints)));
+				default:
+					return literal(PickOne(
+						Random,
+						{
+							FStringView("0.5"), FStringView("1.5"), FStringView("2"), FStringView("-3.0"),
+							FStringView("256")
+						}));
+			}
+		case ETagType::Bool:
+			return Chance(Random, 50u)
+				? STagValue::FromBool(Chance(Random, 50u))
+				: literal(Chance(Random, 50u) ? "true" : "false");
+		case ETagType::Enum:
+			return literal(PickOne(
+				Random,
+				{
+					FStringView("Fire"), FStringView("fire"), FStringView("Burn"), FStringView("Ice"),
+					FStringView("None"), FStringView("Tower"), FStringView("1"), FStringView("3")
+				}));
+		case ETagType::AssetRef:
 		{
-		case 0u: return STagValue::FromInt64(PickOne(Random, Ints));
-		case 1u: return STagValue::FromDouble(PickOne(Random, Reals));
-		case 2u: return literal(FString::FromNumber(PickOne(Random, Ints)));
-		default: return literal(PickOne(Random, { FStringView("0.5"), FStringView("1.5"), FStringView("2"), FStringView("-3.0"), FStringView("256") }));
+			const uint32 gear = Pick(Random, 40u);
+			switch (Pick(Random, 4u))
+			{
+				case 0u: return RefValue(CWorld::MakeId(GearPath(gear)));
+				case 1u: return RefValue(SAssetId64 { 77u });
+				default: return literal(GearPath(gear));
+			}
 		}
-	case ETagType::Bool:
-		return Chance(Random, 50u) ? STagValue::FromBool(Chance(Random, 50u)) : literal(Chance(Random, 50u) ? "true" : "false");
-	case ETagType::Enum:
-		return literal(PickOne(Random, { FStringView("Fire"), FStringView("fire"), FStringView("Burn"), FStringView("Ice"), FStringView("None"),
-			FStringView("Tower"), FStringView("1"), FStringView("3") }));
-	case ETagType::AssetRef:
-	{
-		const uint32 gear = Pick(Random, 40u);
-		switch (Pick(Random, 4u))
-		{
-		case 0u: return RefValue(CWorld::MakeId(GearPath(gear)));
-		case 1u: return RefValue(SAssetId64 { 77u });
-		default: return literal(GearPath(gear));
-		}
-	}
-	case ETagType::None:   // $Type
-		return literal(PickOne(Random, AssetTypes));
-	default:
-		if (Key.Name == FStringView("$Name") || Key.Name == FStringView("$PrimaryName"))
-		{
-			return literal(PickOne(Random, { FStringView("gear_007"), FStringView("GEAR_010"), FStringView("relic_"), FStringView("Idol"),
-				FStringView("row_1"), FStringView("Table03"), FStringView("H0"), FStringView("r01"), FStringView("R020"), FStringView("table04") }));
-		}
-		if (Key.Name == FStringView("$Labels"))
-		{
-			return literal(PickOne(Random, { FStringView("boss"), FStringView("SÜSS"), FStringView("none") }));
-		}
-		return Chance(Random, 50u) ? STagValue::FromLiteral(PickOne(Random, Texts), true) : STagValue::FromString(PickOne(Random, Texts));
+		case ETagType::None:   // $Type
+			return literal(PickOne(Random, AssetTypes));
+		default:
+			if (Key.Name == FStringView("$Name") || Key.Name == FStringView("$PrimaryName"))
+			{
+				return literal(PickOne(
+					Random,
+					{
+						FStringView("gear_007"), FStringView("GEAR_010"), FStringView("relic_"), FStringView("Idol"),
+						FStringView("row_1"), FStringView("Table03"), FStringView("H0"), FStringView("r01"),
+						FStringView("R020"), FStringView("table04")
+					}));
+			}
+			if (Key.Name == FStringView("$Labels"))
+			{
+				return literal(PickOne(Random, { FStringView("boss"), FStringView("SÜSS"), FStringView("none") }));
+			}
+			return Chance(Random, 50u)
+				? STagValue::FromLiteral(PickOne(Random, Texts), true)
+				: STagValue::FromString(PickOne(Random, Texts));
 	}
 }
 
@@ -388,7 +507,9 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 	for (uint32 i = Pick(Random, 4u); i > 0u; --i)
 	{
 		const SKey& key = Theme.Keys[Pick(Random, static_cast<uint32>(Theme.Keys.size()))];
-		constexpr ECompare Ops[] = { ECompare::Eq, ECompare::Ne, ECompare::Lt, ECompare::Le, ECompare::Gt, ECompare::Ge };
+		constexpr ECompare Ops[] = {
+			ECompare::Eq, ECompare::Ne, ECompare::Lt, ECompare::Le, ECompare::Gt, ECompare::Ge
+		};
 		constexpr ECompare EqualityOps[] = { ECompare::Eq, ECompare::Ne, ECompare::Match };
 		const bool bNumber = key.Type == ETagType::Int64 || key.Type == ETagType::Double;
 		const bool bText = key.Type == ETagType::Name || key.Type == ETagType::String;
@@ -408,11 +529,14 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 		}
 		else if (bText && kind < 45u)
 		{
-			(void)query.Where(key.Name, Chance(Random, 50u) ? ECompare::Prefix : ECompare::Contains, MakeValue(Random, key));
+			(void)query.Where(
+				key.Name, Chance(Random, 50u) ? ECompare::Prefix : ECompare::Contains, MakeValue(Random, key));
 		}
 		else
 		{
-			(void)query.Where(key.Name, (bNumber || bText) && kind < 98u ? PickOne(Random, Ops) : PickOne(Random, EqualityOps), MakeValue(Random, key));
+			(void)query.Where(
+				key.Name, (bNumber || bText) && kind < 98u ? PickOne(Random, Ops) : PickOne(Random, EqualityOps),
+				MakeValue(Random, key));
 		}
 	}
 	if (Chance(Random, 8u))
@@ -423,8 +547,13 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 	{
 		for (uint32 i = 0u; i < 4u; ++i)
 		{
-			(void)query.WithId(SAssetId { MakeProvisionalGuid(bRows ? FString::Format("/Project/Tables/Table{:02}.frt", Pick(Random, TableCount))
-				: GearPath(Pick(Random, GearCount))), bRows ? MakeRowId(FString::Format("Row_{:03}", 1u + Pick(Random, 4u))) : 0u });
+			(void)query.WithId(SAssetId {
+				MakeProvisionalGuid(
+					bRows
+						? FString::Format("/Project/Tables/Table{:02}.frt", Pick(Random, TableCount))
+						: GearPath(Pick(Random, GearCount))),
+				bRows ? MakeRowId(FString::Format("Row_{:03}", 1u + Pick(Random, 4u))) : 0u
+			});
 		}
 	}
 	if (bRows && Chance(Random, 40u))
@@ -433,10 +562,10 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 		const FString path = FString::Format("/Project/Tables/Table{:02}.frt", table);
 		switch (Pick(Random, 4u))
 		{
-		case 0u: (void)query.RowsOf(SAssetId { MakeProvisionalGuid(path), 0u }); break;
-		case 1u: (void)query.RowsOf(path); break;
-		case 2u: (void)query.RowsOf(FString::Format("table{:02}", table)); break;
-		default: (void)query.RowsOf(FString::Format("DataTable:Table{:02}", table)); break;
+			case 0u: (void)query.RowsOf(SAssetId { MakeProvisionalGuid(path), 0u }); break;
+			case 1u: (void)query.RowsOf(path); break;
+			case 2u: (void)query.RowsOf(FString::Format("table{:02}", table)); break;
+			default: (void)query.RowsOf(FString::Format("DataTable:Table{:02}", table)); break;
 		}
 	}
 	if (Depth < 3u && Chance(Random, 25u))
@@ -455,7 +584,9 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 {
 	FRandom random(Seed);
 	bOutRows = Chance(random, 30u);
-	const STheme theme = bOutRows ? STheme { RowKeys, AssetTypes } : Chance(random, 75u) ? PickOne(random, Themes) : STheme { AssetKeys, AssetTypes };
+	const STheme theme = bOutRows ? STheme { RowKeys, AssetTypes }
+		: Chance(random, 75u) ? PickOne(random, Themes)
+		: STheme { AssetKeys, AssetTypes };
 	SAssetQuery query = MakeNode(random, bOutRows, theme, 0u);
 	query.Records = bOutRows ? ERecordScope::Rows : Chance(random, 7u) ? ERecordScope::SubAssets : ERecordScope::Assets;
 	if (Chance(random, 60u))
@@ -472,6 +603,7 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 
 // ---- The runtime's order, said again ----
 
+
 // A record's place by a key: absent last, NaN too; numbers, then text by its fold and its bytes.
 struct SPlace
 {
@@ -483,6 +615,7 @@ struct SPlace
 	FString Folded;
 	FString Raw;
 };
+
 
 [[nodiscard]] int32 Compare (const SPlace& A, const SPlace& B, bool bAscending)
 {
@@ -497,7 +630,9 @@ struct SPlace
 	}
 	else if (A.bText)
 	{
-		compared = A.Folded != B.Folded ? (A.Folded < B.Folded ? -1 : 1) : A.Raw != B.Raw ? (A.Raw < B.Raw ? -1 : 1) : 0;
+		compared = A.Folded != B.Folded ? (A.Folded < B.Folded ? -1 : 1)
+			: A.Raw != B.Raw ? (A.Raw < B.Raw ? -1 : 1)
+			: 0;
 	}
 	else if (!A.bReal && !B.bReal)
 	{
@@ -532,6 +667,7 @@ struct SPlace
 	return place;
 }
 
+
 struct SAnswer
 {
 	uint64 Id = 0u;
@@ -540,14 +676,16 @@ struct SAnswer
 	auto operator<=> (const SAnswer&) const = default;
 };
 
+
 struct STotals
 {
-	std::atomic<uint32> Compared = 0u;       // both answered
-	std::atomic<uint32> Refused = 0u;        // neither compiled, with the same words
-	std::atomic<uint32> Uncooked = 0u;       // COOK004
+	std::atomic<uint32> Compared = 0u;   // both answered
+	std::atomic<uint32> Refused = 0u;    // neither compiled, with the same words
+	std::atomic<uint32> Uncooked = 0u;   // COOK004
 	std::atomic<uint32> NotEmpty = 0u;
 	std::atomic<uint64> Hits = 0u;
 };
+
 
 // Every record's place by a key, by its number in the view; and by each key queries order by, read once: ordering a result
 // reads it a few times.
@@ -566,7 +704,12 @@ using FPlaces = std::map<FString, FKeyPlaces>;
 }
 
 // What the runtime answers; false when it refuses the query, and why.
-[[nodiscard]] bool AskRuntime (const CWorld& World, const SAssetQuery& Query, bool bRows, std::vector<SAnswer>& Out, SDiagnostic& OutError)
+[[nodiscard]] bool AskRuntime (
+	const CWorld& World,
+	const SAssetQuery& Query,
+	bool bRows,
+	std::vector<SAnswer>& Out,
+	SDiagnostic& OutError)
 {
 	Out.clear();
 	if (bRows)
@@ -589,7 +732,11 @@ using FPlaces = std::map<FString, FKeyPlaces>;
 }
 
 // Compiles Query for the engine without its limit, which the runtime applies to what ships alone.
-[[nodiscard]] bool CompileWhole (const CWorld& World, const SAssetQuery& Query, SCompiledQuery& Out, SDiagnostic& OutError)
+[[nodiscard]] bool CompileWhole (
+	const CWorld& World,
+	const SAssetQuery& Query,
+	SCompiledQuery& Out,
+	SDiagnostic& OutError)
 {
 	SAssetQuery whole = Query;
 	whole.LimitCount = 0u;
@@ -599,8 +746,13 @@ using FPlaces = std::map<FString, FKeyPlaces>;
 
 // The engine's answer to Query, compiled without its limit (CompileWhole): what ships of it, in the runtime's order (Places: by
 // the query's key, null when it has none), then the limit. Nullopt when a record of it is not in the view.
-[[nodiscard]] std::optional<std::vector<SAnswer>> AskEngine (const CWorld& World, const SAssetQuery& Query, bool bRows, const SCompiledQuery& Compiled,
-	const FKeyPlaces* Places, size_t* OutMatched = nullptr)
+[[nodiscard]] std::optional<std::vector<SAnswer>> AskEngine (
+	const CWorld& World,
+	const SAssetQuery& Query,
+	bool bRows,
+	const SCompiledQuery& Compiled,
+	const FKeyPlaces* Places,
+	size_t* OutMatched = nullptr)
 {
 	const CRegistryView& view = *World.View;
 	std::vector<SRecordId> records;
@@ -614,18 +766,22 @@ using FPlaces = std::map<FString, FKeyPlaces>;
 	{
 		SAssetData data;
 		SAssetData file;
-		if (!view.GetRecord(record, data) || !view.GetRecord(record.IsSubEntry() ? view.GetOwner(record) : record, file))
+		if (!view.GetRecord(record, data)
+			|| !view.GetRecord(record.IsSubEntry() ? view.GetOwner(record) : record, file))
 		{
 			return std::nullopt;
 		}
 		if (World.Shipped.contains(bRows ? file.Id64.Value : data.Id64.Value))
 		{
-			hits.push_back({ bRows ? SAnswer { file.Id64.Value, data.Id.SubId } : SAnswer { data.Id64.Value, 0u }, record });
+			hits.push_back(
+				{ bRows ? SAnswer { file.Id64.Value, data.Id.SubId } : SAnswer { data.Id64.Value, 0u }, record });
 		}
 	}
 	std::sort(hits.begin(), hits.end(), [&] (const auto& A, const auto& B)
 	{
-		const int32 compared = Places != nullptr ? Compare(Places->at(A.second.Value), Places->at(B.second.Value), Query.Order->bAscending) : 0;
+		const int32 compared = Places != nullptr
+			? Compare(Places->at(A.second.Value), Places->at(B.second.Value), Query.Order->bAscending)
+			: 0;
 		return compared != 0 ? compared < 0 : A.first < B.first;
 	});
 	const size_t begin = (std::min)(static_cast<size_t>(Query.OffsetCount), hits.size());
@@ -654,7 +810,8 @@ using FPlaces = std::map<FString, FKeyPlaces>;
 		record = view.Find(SAssetId { data.Id.Guid, Hit.RowId });
 	}
 	const bool bFound = record && view.GetRecord(*record, data);
-	return FString::Format("{} ({:016x}:{:016x})", bFound ? data.MountPath.View() : FStringView("no record"), Hit.Id, Hit.RowId);
+	return FString::Format(
+		"{} ({:016x}:{:016x})", bFound ? data.MountPath.View() : FStringView("no record"), Hit.Id, Hit.RowId);
 }
 
 // The first hit that Own has more often than Other, and how many such hits there are.
@@ -664,7 +821,9 @@ using FPlaces = std::map<FString, FKeyPlaces>;
 	std::sort(Other.begin(), Other.end());
 	std::vector<SAnswer> only;
 	std::set_difference(Own.begin(), Own.end(), Other.begin(), Other.end(), std::back_inserter(only));
-	return only.empty() ? FString("none") : FString::Format("{}, the first {}", only.size(), DescribeHit(World, only.front()));
+	return only.empty()
+		? FString("none")
+		: FString::Format("{}, the first {}", only.size(), DescribeHit(World, only.front()));
 }
 
 /**
@@ -675,34 +834,48 @@ using FPlaces = std::map<FString, FKeyPlaces>;
  * (so does a world that went wrong: then the seed passes in another run); where an answer is right the second time, a value
  * changed on its way: a race, or faulty memory. The caller fails whatever the second answers are.
  */
-[[nodiscard]] FString DescribeDifference (const CWorld& World, const SAssetQuery& Query, bool bRows, const std::vector<SAnswer>& Runtime,
+[[nodiscard]] FString DescribeDifference (
+	const CWorld& World,
+	const SAssetQuery& Query,
+	bool bRows,
+	const std::vector<SAnswer>& Runtime,
 	const std::vector<SAnswer>& Expected)
 {
 	const size_t at = FindDifference(Runtime, Expected);
-	const auto describe = [&] (const std::vector<SAnswer>& Own, const std::vector<SAnswer>& Other, FStringView OtherName)
+	const auto describe =
+		[&] (const std::vector<SAnswer>& Own, const std::vector<SAnswer>& Other, FStringView OtherName)
 	{
 		if (at >= Own.size())
 		{
 			return FString("none");
 		}
 		const auto it = std::find(Other.begin(), Other.end(), Own[at]);
-		return FString::Format("{}, {} {}", DescribeHit(World, Own[at]), it != Other.end() ? FString::Format("hit {}", it - Other.begin()) : FString("no hit"),
-			OtherName);
+		return FString::Format(
+			"{}, {} {}", DescribeHit(World, Own[at]),
+			it != Other.end() ? FString::Format("hit {}", it - Other.begin()) : FString("no hit"), OtherName);
 	};
-	const auto again = [] (const std::vector<SAnswer>& First, const std::vector<SAnswer>& OtherFirst, const std::vector<SAnswer>& Second)
+	const auto again = [] (
+		const std::vector<SAnswer>& First,
+		const std::vector<SAnswer>& OtherFirst,
+		const std::vector<SAnswer>& Second)
 	{
-		return Second == First ? FString("the same") : Second == OtherFirst ? FString("what the other answered the first time")
+		return Second == First ? FString("the same")
+			: Second == OtherFirst ? FString("what the other answered the first time")
 			: FString::Format("something else, from hit {} on", FindDifference(First, Second));
 	};
 	std::vector<SAnswer> runtime;
 	SDiagnostic error;
 	const bool bRuntime = AskRuntime(World, Query, bRows, runtime, error);
-	const std::optional<FKeyPlaces> places = Query.Order ? std::optional<FKeyPlaces>(ReadPlaces(*World.View, Query.Order->Key)) : std::nullopt;
+	const std::optional<FKeyPlaces> places =
+		Query.Order ? std::optional<FKeyPlaces>(ReadPlaces(*World.View, Query.Order->Key)) : std::nullopt;
 	SCompiledQuery compiled;
 	const std::optional<std::vector<SAnswer>> expected = CompileWhole(World, Query, compiled, error)
-		? AskEngine(World, Query, bRows, compiled, places ? &*places : nullptr) : std::nullopt;
-	return FString::Format("hit {}: at run time {}; expected {}.\n  Only at run time: {}; only expected: {}.\n  Asked again at once, the runtime "
-		"answers {} and the engine {}.", at, describe(Runtime, Expected, "of the expected"), describe(Expected, Runtime, "at run time"),
+		? AskEngine(World, Query, bRows, compiled, places ? &*places : nullptr)
+		: std::nullopt;
+	return FString::Format(
+		"hit {}: at run time {}; expected {}.\n  Only at run time: {}; only expected: {}.\n  Asked again at once, the runtime "
+		"answers {} and the engine {}.",
+		at, describe(Runtime, Expected, "of the expected"), describe(Expected, Runtime, "at run time"),
 		DescribeOnlyIn(World, Runtime, Expected), DescribeOnlyIn(World, Expected, Runtime),
 		bRuntime ? again(Runtime, Expected, runtime) : FString::Format("with an error ({})", error.Message),
 		expected ? again(Expected, Runtime, *expected) : FString("with an error or a record that is not there"));
@@ -726,12 +899,18 @@ FString RunOne (const CWorld& World, const FPlaces& Places, uint64 Seed, STotals
 		{
 			++Totals.Uncooked;
 			const auto names = [&runtimeError] (FStringView Key) { return runtimeError.Message.Contains(Key); };
-			return names("`Secret`") || names("`Cost`") || names("`Armor` is not cooked for `CatalogTest.Shield`") || names("`$Labels`") || names("bare name")
-				|| names("ships") || names("rows of `CatalogTest.PlainRow`") ? FString() : FString::Format("refused for no reason: {}", runtimeError.Message);
+			return names("`Secret`") || names("`Cost`") || names("`Armor` is not cooked for `CatalogTest.Shield`")
+					|| names("`$Labels`") || names("bare name") || names("ships")
+					|| names("rows of `CatalogTest.PlainRow`")
+				? FString()
+				: FString::Format("refused for no reason: {}", runtimeError.Message);
 		}
 		++Totals.Refused;
-		return !bEditor && editorError.Message == runtimeError.Message ? FString()
-			: FString::Format("runtime: {}; editor: {}", runtimeError.Message, bEditor ? FStringView("compiles") : editorError.Message.View());
+		return !bEditor && editorError.Message == runtimeError.Message
+			? FString()
+			: FString::Format(
+				"runtime: {}; editor: {}", runtimeError.Message,
+				bEditor ? FStringView("compiles") : editorError.Message.View());
 	}
 	if (!bEditor)
 	{
@@ -739,7 +918,8 @@ FString RunOne (const CWorld& World, const FPlaces& Places, uint64 Seed, STotals
 	}
 
 	size_t matched = 0u;
-	const std::optional<std::vector<SAnswer>> expected = AskEngine(World, query, bRows, compiled, query.Order ? &Places.at(query.Order->Key) : nullptr, &matched);
+	const std::optional<std::vector<SAnswer>> expected =
+		AskEngine(World, query, bRows, compiled, query.Order ? &Places.at(query.Order->Key) : nullptr, &matched);
 	if (!expected)
 	{
 		return "a record of the answer is not there";
@@ -751,7 +931,8 @@ FString RunOne (const CWorld& World, const FPlaces& Places, uint64 Seed, STotals
 	{
 		return FString();
 	}
-	return FString::Format("{} hit(s) at run time, {} expected of {} in the editor; {}", runtime.size(), expected->size(), matched,
+	return FString::Format(
+		"{} hit(s) at run time, {} expected of {} in the editor; {}", runtime.size(), expected->size(), matched,
 		DescribeDifference(World, query, bRows, runtime, *expected));
 }
 }
@@ -802,12 +983,15 @@ TEST(CatalogQueryFuzzTest, TheRuntimeAnswersWhatTheQueryEngineAnswers)
 		thread.join();
 	}
 	std::sort(failures.begin(), failures.end());
-	std::printf("[fuzz] %u compared (%u with hits, %llu hits), %u refused by both, %u not cooked, %zu failed\n", totals.Compared.load(), totals.NotEmpty.load(),
-		static_cast<unsigned long long>(totals.Hits.load()), totals.Refused.load(), totals.Uncooked.load(), failures.size());
+	std::printf(
+		"[fuzz] %u compared (%u with hits, %llu hits), %u refused by both, %u not cooked, %zu failed\n",
+		totals.Compared.load(), totals.NotEmpty.load(), static_cast<unsigned long long>(totals.Hits.load()),
+		totals.Refused.load(), totals.Uncooked.load(), failures.size());
 	for (size_t i = 0u; i < (std::min)(failures.size(), size_t(12u)); ++i)
 	{
 		bool bRows = false;
-		ADD_FAILURE() << "seed " << failures[i].first << ": " << failures[i].second.CStr() << "\n  " << MakeQuery(failures[i].first, bRows).Describe().CStr();
+		ADD_FAILURE() << "seed " << failures[i].first << ": " << failures[i].second.CStr() << "\n  "
+			<< MakeQuery(failures[i].first, bRows).Describe().CStr();
 	}
 	EXPECT_TRUE(failures.empty()) << failures.size() << " queries";
 	// The queries say something: most compile, and many of those find something.

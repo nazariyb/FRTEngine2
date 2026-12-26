@@ -33,45 +33,76 @@ std::vector<SRegistryDelta> MakeContent ()
 	add([] (SRegistryDelta& D) { AddTexture(D, "/Project/Textures/Rock.png", 512, 512); });
 	add([] (SRegistryDelta& D) { AddTexture(D, "/Project/Textures/rock_n.png", 512, 512); });
 	add([] (SRegistryDelta& D) { AddTexture(D, "/Engine/Textures/White.png", 1, 1); });
-	add([] (SRegistryDelta& D) { AddMaterial(D, "/Project/Materials/Rock.frtmat.yml", { "/Project/Textures/Rock.png", "/Project/textures/rock_n.png" }); });
-	add([] (SRegistryDelta& D) { AddMaterial(D, "/Project/Materials/Missing.frtmat.yml", { "/Project/Textures/None.png" }); });
+	add([] (SRegistryDelta& D)
+	{
+		AddMaterial(
+			D, "/Project/Materials/Rock.frtmat.yml", { "/Project/Textures/Rock.png", "/Project/textures/rock_n.png" });
+	});
+	add([] (SRegistryDelta& D)
+	{
+		AddMaterial(D, "/Project/Materials/Missing.frtmat.yml", { "/Project/Textures/None.png" });
+	});
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Models/Hero.gltf", 2000u));
 		SRecordUpsert model = MakeRecord("/Project/Models/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 		model.Tags = { MakeIntTag("MeshCount", 2), MakeIntTag("TriangleCount", 1000) };
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:Legs", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 20) } });
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 10) } });
-		model.SubEntries.push_back(SSubEntryDecl { "image:#0", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });
-		SEdgeDecl image = MakePathEdge("/Project/Textures/Rock.png", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "images[0].uri");
+		model.SubEntries.push_back(SSubEntryDecl {
+			"mesh:Legs", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 20) }
+		});
+		model.SubEntries.push_back(SSubEntryDecl {
+			"mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 10) }
+		});
+		model.SubEntries.push_back(
+			SSubEntryDecl { "image:#0", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });
+		SEdgeDecl image = MakePathEdge(
+			"/Project/Textures/Rock.png", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "images[0].uri");
 		image.FromSub = MakeSubId("image:#0");
-		model.Edges = { MakePathEdge("/Project/Models/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"), image };
+		model.Edges = {
+			MakePathEdge(
+				"/Project/Models/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"),
+			image
+		};
 		model.Companions = { "/Project/Models/Hero.bin" };
 		model.RuleLabels = { "Characters" };
 		model.AnalyzeStamp = 0xABCDEFu;
 		D.RecordUpserts.push_back(std::move(model));
 	});
-	add([] (SRegistryDelta& D) { D.FileUpserts.push_back(MakeFile("/Project/Models/Hero.bin", 4000u, EFileClass::Unclaimed)); });
+	add([] (SRegistryDelta& D)
+	{
+		D.FileUpserts.push_back(MakeFile("/Project/Models/Hero.bin", 4000u, EFileClass::Unclaimed));
+	});
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Input/Player.frtinputmap"));
-		SRecordUpsert map = MakeRecord("/Project/Input/Player.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-		map.Tags = { STagDecl { "Actions.Name", STagValue::FromName("Move") }, STagDecl { "Actions.Name", STagValue::FromName("Jump") } };
+		SRecordUpsert map =
+			MakeRecord("/Project/Input/Player.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
+		map.Tags = {
+			STagDecl { "Actions.Name", STagValue::FromName("Move") },
+			STagDecl { "Actions.Name", STagValue::FromName("Jump") }
+		};
 		map.Flags = ERecordFlags::Primary | ERecordFlags::LegacyReferences;
 		map.PrimaryName = "Player";
-		map.Edges = { MakePathEdge("/Project/Input/Move.frtinputaction", EDepFlags::Path), MakePathEdge("/Project/Input/Jump.frtinputaction", EDepFlags::Path) };
+		map.Edges = {
+			MakePathEdge("/Project/Input/Move.frtinputaction", EDepFlags::Path),
+			MakePathEdge("/Project/Input/Jump.frtinputaction", EDepFlags::Path)
+		};
 		D.RecordUpserts.push_back(std::move(map));
 	});
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Input/Jump.frtinputaction"));
-		SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
+		SRecordUpsert action =
+			MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
 		STagValue kind;
 		kind.Type = ETagType::Enum;
 		action.Tags = { STagDecl { "Kind", kind } };   // Button, the first
 		D.RecordUpserts.push_back(std::move(action));
 	});
-	add([] (SRegistryDelta& D) { D.FileUpserts.push_back(MakeFile("/Project/readme.txt", 7u, EFileClass::Unclaimed)); });
+	add([] (SRegistryDelta& D)
+	{
+		D.FileUpserts.push_back(MakeFile("/Project/readme.txt", 7u, EFileClass::Unclaimed));
+	});
 	// Identity (M4): a texture that moved (its meta's FormerPaths) and absorbed another GUID (its Aliases), and a
 	// material that still names it by the old path and by the absorbed id - resolved through them in any commit order.
 	add([] (SRegistryDelta& D)
@@ -86,8 +117,10 @@ std::vector<SRegistryDelta> MakeContent ()
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Materials/Old.frtmat.yml"));
-		SRecordUpsert material = MakeRecord("/Project/Materials/Old.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
-		material.Edges.push_back(MakePathEdge("/Project/textures/old.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
+		SRecordUpsert material =
+			MakeRecord("/Project/Materials/Old.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+		material.Edges.push_back(
+			MakePathEdge("/Project/textures/old.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
 		SEdgeDecl byId;
 		byId.Target = SAssetId { MakeDerivedGuid(SGuid {}, "dump-test", "absorbed"), 0u };
 		byId.Flags = EDepFlags::Declared;
@@ -124,7 +157,8 @@ FString DumpOf (const std::vector<SRegistryDelta>& Content, std::span<const uint
 			SRegistryDelta part = Content[index];
 			all.FileUpserts.insert(all.FileUpserts.end(), part.FileUpserts.begin(), part.FileUpserts.end());
 			all.FolderUpserts.insert(all.FolderUpserts.end(), part.FolderUpserts.begin(), part.FolderUpserts.end());
-			all.RuleFileUpserts.insert(all.RuleFileUpserts.end(), part.RuleFileUpserts.begin(), part.RuleFileUpserts.end());
+			all.RuleFileUpserts.insert(
+				all.RuleFileUpserts.end(), part.RuleFileUpserts.begin(), part.RuleFileUpserts.end());
 			all.RecordUpserts.insert(all.RecordUpserts.end(), part.RecordUpserts.begin(), part.RecordUpserts.end());
 			all.Problems.insert(all.Problems.end(), part.Problems.begin(), part.Problems.end());
 		}
@@ -140,6 +174,7 @@ FString DumpOf (const std::vector<SRegistryDelta>& Content, std::span<const uint
 	return Dump(store.Live());
 }
 }
+
 
 TEST(RegistryDumpTest, EqualContentDumpsIdenticallyInAnyCommitOrder)
 {
@@ -328,7 +363,10 @@ TEST(RegistryDumpTest, TheJsonLinesCarryTheTextDumpsContentInItsOrder)
 			EXPECT_FALSE(tree.Find("file").IsValid()) << FString(Line).CStr();
 			const FString folder(tree.Find("folder").AsText().value_or(FStringView()));
 			const FString level(tree.Find("level").AsText().value_or(FStringView()));
-			EXPECT_TRUE(level == "Mount" ? folder == FString(tree.Find("mount").AsText().value_or(FStringView())) : level == "Folder")
+			EXPECT_TRUE(
+				level == "Mount"
+					? folder == FString(tree.Find("mount").AsText().value_or(FStringView()))
+					: level == "Folder")
 				<< FString(Line).CStr();
 			key = level == "Mount" ? FString("Config/Assets.yml") : folder + "/Assets.yml";
 		}
@@ -345,7 +383,8 @@ TEST(RegistryDumpTest, TheJsonLinesCarryTheTextDumpsContentInItsOrder)
 		else if (kind == "record")
 		{
 			// The record follows its file, with the record's own columns (a meta-given GUID first, as in the text).
-			key = tree.Find("guid").IsValid() ? "guid=" + FString(tree.Find("guid").AsText().value_or(FStringView()))
+			key = tree.Find("guid").IsValid()
+				? "guid=" + FString(tree.Find("guid").AsText().value_or(FStringView()))
 				: "type=" + FString(tree.Find("type").AsText().value_or(FStringView()));
 			EXPECT_EQ(FString(tree.Find("path").AsText().value_or(FStringView())), lastFile);
 		}

@@ -44,13 +44,17 @@ std::optional<SStoredFile> FindStoredFile (const CRegistryView& View, FStringVie
 		stored.bPendingType = FindPendingTags(tables, assets.AssetId64[record]) != nullptr;
 		for (uint32 i = 0u; i < assets.NumSubs[record] && !stored.bPendingType; ++i)
 		{
-			stored.bPendingType = FindPendingTags(tables, tables.SubEntries.AssetId64[assets.FirstSub[record] + i]) != nullptr;
+			stored.bPendingType =
+				FindPendingTags(tables, tables.SubEntries.AssetId64[assets.FirstSub[record] + i]) != nullptr;
 		}
 	}
 	// A type a module release left a stub (its table kept, Unbound): the record keeps its tags while it waits too (§5.5
 	// step 4), and the Document importer, finding no bound type, would replace them with the schema-free scan's.
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-	const auto isStub = [&types] (reflect::TypeId Type) { return Type != reflect::InvalidTypeId && Type < types.GetCount() && !types.IsBound(Type); };
+	const auto isStub = [&types] (reflect::TypeId Type)
+	{
+		return Type != reflect::InvalidTypeId && Type < types.GetCount() && !types.IsBound(Type);
+	};
 	stored.bPendingType = stored.bPendingType || isStub(stored.Type);
 	for (uint32 i = 0u; i < assets.NumSubs[record] && !stored.bPendingType; ++i)
 	{
@@ -67,14 +71,17 @@ FStringView GetPrimaryName (const CRegistryView& View, SRecordId Record) noexcep
 	}
 	const SRegistryTables& tables = GetTables(View);
 	const uint32 row = Record.Value;
-	return !GetPrimaryAlias(tables.Assets.AssetType[row], tables.Assets.Type[row]).IsEmpty() ? tables.Names.Get(GetPrimaryNameId(tables, row)) : FStringView();
+	return !GetPrimaryAlias(tables.Assets.AssetType[row], tables.Assets.Type[row]).IsEmpty()
+		? tables.Names.Get(GetPrimaryNameId(tables, row))
+		: FStringView();
 }
 
 std::vector<FString> GetStoredFormerNames (const CRegistryView& View, SRecordId Record)
 {
 	std::vector<FString> names;
 	const SRegistryTables& tables = GetTables(View);
-	const uint32 redirect = View.IsValid(Record) && !Record.IsSubEntry() ? tables.Assets.Redirect[Record.Value] : InvalidRow;
+	const uint32 redirect =
+		View.IsValid(Record) && !Record.IsSubEntry() ? tables.Assets.Redirect[Record.Value] : InvalidRow;
 	if (redirect != InvalidRow)
 	{
 		const SPoolRange range = tables.Redirects.FormerNames[redirect];
@@ -86,7 +93,11 @@ std::vector<FString> GetStoredFormerNames (const CRegistryView& View, SRecordId 
 	return names;
 }
 
-bool RuleOutputsDiffer (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings, ERecordFlags Flags)
+bool RuleOutputsDiffer (
+	const CRegistryView& View,
+	SRecordId Record,
+	const SEffectiveFileSettings& Settings,
+	ERecordFlags Flags)
 {
 	if (!View.IsValid(Record) || Record.IsSubEntry())
 	{
@@ -95,7 +106,8 @@ bool RuleOutputsDiffer (const CRegistryView& View, SRecordId Record, const SEffe
 	const SRegistryTables& tables = GetTables(View);
 	const uint32 row = Record.Value;
 	if (tables.Assets.CookRule[row] != Settings.CookRule || tables.Assets.Chunk[row] != Settings.Chunk
-		|| HasAnyFlags(tables.Assets.Flags[row], ERecordFlags::TypeExcluded) != HasAnyFlags(Flags, ERecordFlags::TypeExcluded))
+		|| HasAnyFlags(tables.Assets.Flags[row], ERecordFlags::TypeExcluded)
+			!= HasAnyFlags(Flags, ERecordFlags::TypeExcluded))
 	{
 		return true;
 	}
@@ -112,7 +124,11 @@ bool RuleOutputsDiffer (const CRegistryView& View, SRecordId Record, const SEffe
 	return bChanged || ruleIndex != Settings.RuleLabels.size() || authoredIndex != Settings.AuthoredLabels.size();
 }
 
-SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings, ERecordFlags Flags)
+SRecordUpsert MakeRecordUpsertFromView (
+	const CRegistryView& View,
+	SRecordId Record,
+	const SEffectiveFileSettings& Settings,
+	ERecordFlags Flags)
 {
 	SRecordUpsert upsert;
 	SAssetData data;
@@ -139,7 +155,9 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 	}
 	upsert.ImportStatus = tables.Assets.ImportStatus[row];
 	upsert.AnalyzeStamp = tables.Assets.AnalyzeStamp[row];
-	View.ForEachTag(Record, [&] (FStringView Key, const STagValue& Value) { upsert.Tags.push_back(STagDecl { FString(Key), Value }); });
+	View.ForEachTag(
+		Record,
+		[&] (FStringView Key, const STagValue& Value) { upsert.Tags.push_back(STagDecl { FString(Key), Value }); });
 	if (const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, data.Id64.Value))
 	{
 		upsert.Pending = tables.Pending->Types[pending->Type];
@@ -162,7 +180,9 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 		decl.SubId = subs.SubId[sub];
 		decl.Type = subs.Type[sub];
 		decl.Flags = subs.Flags[sub] & ~ERecordFlags::HasProblems & ~GetPendingAddedFlags(tables.Pending.get(), id64);
-		View.ForEachTag(Sub, [&] (FStringView Key, const STagValue& Value) { decl.Tags.push_back(STagDecl { FString(Key), Value }); });
+		View.ForEachTag(
+			Sub,
+			[&] (FStringView Key, const STagValue& Value) { decl.Tags.push_back(STagDecl { FString(Key), Value }); });
 		if (const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, id64))
 		{
 			decl.Pending = tables.Pending->Types[pending->Type];
@@ -210,8 +230,11 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 				const SBundleRow& member = tables.Bundles[i];
 				if (const auto found = edgeByTarget.find(member.Target); found != edgeByTarget.end())
 				{
-					upsert.Bundles.push_back(SBundleDecl { FString(tables.Names.Get(member.Bundle)),
-						member.Field != InvalidRow ? FString(tables.Names.Get(member.Field)) : FString(), found->second });
+					upsert.Bundles.push_back(SBundleDecl {
+						FString(tables.Names.Get(member.Bundle)),
+						member.Field != InvalidRow ? FString(tables.Names.Get(member.Field)) : FString(),
+						found->second
+					});
 				}
 			}
 		}
@@ -273,6 +296,7 @@ bool MetaRedirectsDiffer (const CRegistryView& View, SRecordId Record, const SAs
 		bDiffers = bDiffers || former >= Meta.FormerPaths.size() || Meta.FormerPaths[former].View() != Stored;
 		++former;
 	});
-	return bDiffers || alias != Meta.Aliases.size() || former != Meta.FormerPaths.size() || GetStoredFormerNames(View, Record) != Meta.FormerNames;
+	return bDiffers || alias != Meta.Aliases.size() || former != Meta.FormerPaths.size()
+		|| GetStoredFormerNames(View, Record) != Meta.FormerNames;
 }
 }

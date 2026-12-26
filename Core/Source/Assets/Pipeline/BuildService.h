@@ -195,14 +195,15 @@ class CDdcChunkSource;
 class CIoDispatcher;
 struct SBuilderKeyVersion;
 
+
 struct SBuildServiceDesc
 {
-	CDerivedDataCache* Ddc = nullptr;            // open; required
-	const CAssetRegistry* Registry = nullptr;    // the records, files, mounts and rules; required
-	jobs::CWorkerPool* Pool = nullptr;           // required; its owner thread is the service's
-	CDdcChunkSource* ChunkSource = nullptr;      // where the locations of Ready assets are published; null: none (a tool)
-	CIoDispatcher* Dispatcher = nullptr;         // closes a failed read's files (decision 36); null in tools
-	CAssetHeap* Heap = nullptr;                  // transient outputs and scratch; null: CAssetHeap::Get()
+	CDerivedDataCache* Ddc = nullptr;           // open; required
+	const CAssetRegistry* Registry = nullptr;   // the records, files, mounts and rules; required
+	jobs::CWorkerPool* Pool = nullptr;          // required; its owner thread is the service's
+	CDdcChunkSource* ChunkSource = nullptr;     // where the locations of Ready assets are published; null: none (a tool)
+	CIoDispatcher* Dispatcher = nullptr;        // closes a failed read's files (decision 36); null in tools
+	CAssetHeap* Heap = nullptr;                 // transient outputs and scratch; null: CAssetHeap::Get()
 	// The owner root whose Local/Assets/BuildState.log and BuildJournal.log hold the steps (the project's, or the engine's
 	// for an engine-owner run); empty: nothing is read or written, every entry lives in memory.
 	std::filesystem::path StateRoot;
@@ -210,10 +211,11 @@ struct SBuildServiceDesc
 	// once and every addition stays in memory (read-only, guest and scripted runs).
 	bool bWriter = false;
 	ETarget Target = GetCurrentTarget();
-	float VerifyPercent = 0.0f;                  // -Ddc:Verify=<percent>
-	uint32 MaxInFlight = 0u;                     // steps on workers at once; 0: the pool's thread count
+	float VerifyPercent = 0.0f;   // -Ddc:Verify=<percent>
+	uint32 MaxInFlight = 0u;      // steps on workers at once; 0: the pool's thread count
 	std::optional<jobs::ECommitOrder> CommitOrder;
 };
+
 
 // Whether a step builds normally or checks itself (`assets build --determinism-check`).
 enum class EBuildCheck : uint8
@@ -222,25 +224,26 @@ enum class EBuildCheck : uint8
 	Determinism,   // built twice with the DDC bypassed and compared; writes nothing
 };
 
+
 struct SBuildServiceCounters
 {
-	uint64 Steps = 0u;                  // scheduler steps run to their end (restarts not counted)
-	uint64 Builds = 0u;                 // builder runs (a determinism check counts two)
-	uint64 StateHits = 0u;              // current BuildState entries published without a step (Ensure on the main thread)
-	uint64 WorkerStateHits = 0u;        // ... found current by a step (the source had to be hashed first)
+	uint64 Steps = 0u;             // scheduler steps run to their end (restarts not counted)
+	uint64 Builds = 0u;            // builder runs (a determinism check counts two)
+	uint64 StateHits = 0u;         // current BuildState entries published without a step (Ensure on the main thread)
+	uint64 WorkerStateHits = 0u;   // ... found current by a step (the source had to be hashed first)
 	uint64 DdcHits = 0u;
-	uint64 Restarts = 0u;               // steps that returned NeedInputs
-	uint64 Misses = 0u;                 // ReportReadFailure calls and upstream repairs (decision 36; M8 decision 2)
+	uint64 Restarts = 0u;   // steps that returned NeedInputs
+	uint64 Misses = 0u;     // ReportReadFailure calls and upstream repairs (decision 36; M8 decision 2)
 	uint64 TransientBuilds = 0u;
-	uint64 Failed = 0u;                 // steps that failed (a crashed step's refusal included)
+	uint64 Failed = 0u;   // steps that failed (a crashed step's refusal included)
 	uint64 CrashedRefusals = 0u;
-	uint64 VerifyChecks = 0u;           // DDC hits rebuilt by -Ddc:Verify
-	uint64 VerifyMismatches = 0u;       // ... that differed (BUILD002)
+	uint64 VerifyChecks = 0u;       // DDC hits rebuilt by -Ddc:Verify
+	uint64 VerifyMismatches = 0u;   // ... that differed (BUILD002)
 	uint64 DeterminismChecks = 0u;
-	uint64 DeterminismMismatches = 0u;  // BUILD002
-	uint64 StateAppends = 0u;           // BuildState.log records written
-	uint64 JournalAppends = 0u;         // BuildJournal.log lines written
-	uint64 Publications = 0u;           // CDdcChunkSource::Publish and PublishTransient calls
+	uint64 DeterminismMismatches = 0u;   // BUILD002
+	uint64 StateAppends = 0u;            // BuildState.log records written
+	uint64 JournalAppends = 0u;          // BuildJournal.log lines written
+	uint64 Publications = 0u;            // CDdcChunkSource::Publish and PublishTransient calls
 	// M9a (decision 12): importer Translate runs (a -Ddc:Verify rebuild of one and a determinism check's two included), not in
 	// Builds. A Translate step the main thread finds current runs none and counts in StateHits - as every upstream step does
 	// that a step published from the main thread rests on, once per Pump; one its own step finds current on a worker runs none
@@ -248,6 +251,7 @@ struct SBuildServiceCounters
 	// count requested steps). A Translate step's determinism check counts in DeterminismChecks (and DeterminismMismatches).
 	uint64 Translated = 0u;
 };
+
 
 // A failed or crashed step, as `assets status` lists it (decision 54).
 struct SBuildStepProblem
@@ -257,24 +261,25 @@ struct SBuildStepProblem
 	std::vector<FString> Diagnostics;
 };
 
+
 class FRT_CORE_API CBuildService final : public IBuildProvider
 {
 public:
-	~CBuildService () override;
+	virtual ~CBuildService () override;
 	CBuildService (const CBuildService&) = delete;
 	CBuildService& operator= (const CBuildService&) = delete;
 
 	// ---- IBuildProvider (BuildProvider.h) ----
-	[[nodiscard]] EEnsureResult Ensure (SAssetId64 Id, ELoadPriority Priority) override;
-	void Escalate (SAssetId64 Id, ELoadPriority Priority) override;
-	void Retry (SAssetId64 Id) override;
-	void Tick (EPumpScope Scope) override;
-	void RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision) override;
-	[[nodiscard]] EEnsureResult ReportReadFailure (SAssetId64 Id) override;
-	bool GetFailure (SAssetId64 Id, FString& Out) const override;
-	[[nodiscard]] double GetNextDeadline () const override;
-	[[nodiscard]] bool IsIdle () const override;
-	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override;
+	[[nodiscard]] virtual EEnsureResult Ensure (SAssetId64 Id, ELoadPriority Priority) override;
+	virtual void Escalate (SAssetId64 Id, ELoadPriority Priority) override;
+	virtual void Retry (SAssetId64 Id) override;
+	virtual void Tick (EPumpScope Scope) override;
+	virtual void RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision) override;
+	[[nodiscard]] virtual EEnsureResult ReportReadFailure (SAssetId64 Id) override;
+	virtual bool GetFailure (SAssetId64 Id, FString& Out) const override;
+	[[nodiscard]] virtual double GetNextDeadline () const override;
+	[[nodiscard]] virtual bool IsIdle () const override;
+	virtual void DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit) override;
 
 	// ---- Tools and tests: build priorities directly (no load priority to convert) ----
 	[[nodiscard]] EEnsureResult Ensure (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check = EBuildCheck::None);
@@ -282,10 +287,13 @@ public:
 	// The scheduler's PumpUntil (it pumps the pool's completions and ticks) until Done() holds (true), TimeoutSeconds runs
 	// out (negative: none), or no request is open any more and no cancelled run still drains (false). The tools' wait; a
 	// host's waits are the streamable manager's PumpUntil.
-	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
+	bool PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds = -1.0);
 	// Ensure, then PumpUntil the answer is no longer Building: Ready or Failed.
-	[[nodiscard]] EEnsureResult EnsureNow (SAssetId64 Id, EBuildPriority Priority = EBuildPriority::Escalated,
-		EBuildCheck Check = EBuildCheck::None, double TimeoutSeconds = -1.0);
+	[[nodiscard]] EEnsureResult EnsureNow (
+		SAssetId64 Id,
+		EBuildPriority Priority = EBuildPriority::Escalated,
+		EBuildCheck Check = EBuildCheck::None,
+		double TimeoutSeconds = -1.0);
 
 	// ---- Hosts: a record's Translate step on its own (M9c decisions 29 and 30) ----
 
@@ -311,7 +319,7 @@ public:
 	 * BuildState entry is recorded. It may call the registry and this service (but SetTranslateReadyHook); a commit made while
 	 * the scheduler resolves a step runs it at the next commit point outside that. Null removes it. Main thread.
 	 */
-	void SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> Hook);
+	void SetTranslateReadyHook (TUniqueFunction<void(SAssetId64 Record, EEnsureResult Result)> Hook);
 	/**
 	 * What the pending-label resolver (CPendingLabels) tells and asks of the record a persistent label miss is judged by (the
 	 * cross-piece review's N1; the XF3 review's label lens 1). IsLabelExportStale: whether the last Translate commit of the
@@ -361,7 +369,7 @@ public:
 	 * Core-Test: Hook runs on the worker inside IBuildContext::ReadSource of every step - inside the builder's Build, after
 	 * the journal's B line - with the step; null removes it. Owner thread, while no step runs.
 	 */
-	void SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& Step));
+	void SetReadSourceHookForTest (void (*Hook)(const SBuildStepId& Step));
 #if FRT_WITH_DEV_TOOLS
 	// Core-Test (dev only, as every M9c test seam): Quiesce's window for the running steps and tool requests to finish,
 	// Seconds instead of 60, so a test of its hard cancel (M9c decision 18) does not wait a minute. Owner thread, before
@@ -376,18 +384,23 @@ public:
 	struct SImpl;
 
 private:
-	friend FRT_CORE_API std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc, FString* OutError);
+	friend FRT_CORE_API std::unique_ptr<CBuildService> CreateBuildService (
+		const SBuildServiceDesc& Desc,
+		FString* OutError);
 	explicit CBuildService (std::unique_ptr<SImpl> InImpl);
 
 	std::unique_ptr<SImpl> Impl;
 };
+
 
 /**
  * The build service over Desc (see the class comment): its scheduler made, and - when Desc names a StateRoot - BuildState
  * and the crash journal read once (an owner opens both for appending; anyone else reads them without writing). Null, with
  * the reason, when a required member is missing or the DDC is not open. Owner thread.
  */
-[[nodiscard]] FRT_CORE_API std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::unique_ptr<CBuildService> CreateBuildService (
+	const SBuildServiceDesc& Desc,
+	FString* OutError = nullptr);
 
 /**
  * The failed and crashed steps of the owner root Root, read from its BuildState.log and BuildJournal.log without opening
@@ -400,5 +413,8 @@ private:
  * through the builders' own lookup (GetBuilderKeyVersion: the source guard included); else, in dev builds, the test seam's
  * (FindTranslateRowForTest); false for a name neither has, with OutError the BUILD003 error its step fails with. Any thread.
  */
-[[nodiscard]] FRT_CORE_API bool FindTranslateKeyVersion (FStringView TranslateBuilder, SBuilderKeyVersion& Out, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool FindTranslateKeyVersion (
+	FStringView TranslateBuilder,
+	SBuilderKeyVersion& Out,
+	FString* OutError = nullptr);
 }

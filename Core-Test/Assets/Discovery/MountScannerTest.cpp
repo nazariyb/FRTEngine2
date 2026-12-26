@@ -70,11 +70,12 @@ std::unique_ptr<jobs::CWorkerPool> MakePool (uint32 Threads)
 	return std::make_unique<jobs::CWorkerPool>(desc);
 }
 
+
 // The known-files seam over a map, byte-exact like the registry's.
 class CKnownMap final : public IKnownFiles
 {
 public:
-	std::optional<SKnownFile> Find (FStringView FileMountPath) const override
+	virtual std::optional<SKnownFile> Find (FStringView FileMountPath) const override
 	{
 		const auto found = Files.find(FileMountPath);
 		return found != Files.end() ? std::optional(found->second) : std::nullopt;
@@ -83,12 +84,14 @@ public:
 	std::unordered_map<FString, SKnownFile, SStringHash, SStringEqual> Files;
 };
 
+
 CKnownMap KnowEverything (const SScanBatch& Batch)
 {
 	CKnownMap known;
 	for (const SScanFile& file : Batch.Files)
 	{
-		known.Files[MakeChildMountPath(Batch.Folders[file.Folder].MountPath, file.Name)] = SKnownFile { file.Size, file.MTime, file.Identity };
+		known.Files[MakeChildMountPath(Batch.Folders[file.Folder].MountPath, file.Name)] =
+			SKnownFile { file.Size, file.MTime, file.Identity };
 	}
 	return known;
 }
@@ -129,12 +132,14 @@ FString DumpBatch (const SScanBatch& Batch)
 	FString text = FString::Format("root {}\n", Batch.RootMountPath);
 	for (const SScanFolder& folder : Batch.Folders)
 	{
-		text.AppendFormat("folder {} parent {} rules {} {:x}\n", folder.MountPath, folder.Parent == ~0u ? -1 : static_cast<int64>(folder.Parent),
-			folder.bHasRuleFile, folder.RulesHash);
+		text.AppendFormat(
+			"folder {} parent {} rules {} {:x}\n", folder.MountPath,
+			folder.Parent == ~0u ? -1 : static_cast<int64>(folder.Parent), folder.bHasRuleFile, folder.RulesHash);
 	}
 	for (const SScanFile& file : Batch.Files)
 	{
-		text.AppendFormat("file {} {} size {} class {} quiet {} state {}\n", file.Folder, file.Name, file.Size,
+		text.AppendFormat(
+			"file {} {} size {} class {} quiet {} state {}\n", file.Folder, file.Name, file.Size,
 			enum_::ToString(file.Verdict.Class), file.Verdict.bQuiet, enum_::ToString(file.State));
 	}
 	for (const FString& failed : Batch.FailedFolders)
@@ -147,13 +152,15 @@ FString DumpBatch (const SScanBatch& Batch)
 	}
 	for (const SDiagnostic& diagnostic : Batch.Diagnostics)
 	{
-		text.AppendFormat("diagnostic {} {} {}: {}\n", FormatDiagnosticCode(diagnostic.Code), GetSeverityName(diagnostic.Severity),
+		text.AppendFormat(
+			"diagnostic {} {} {}: {}\n", FormatDiagnosticCode(diagnostic.Code), GetSeverityName(diagnostic.Severity),
 			diagnostic.Subject, diagnostic.Message);
 	}
 	for (const SDiagnostic& diagnostic : Batch.RuleDiagnostics)
 	{
-		text.AppendFormat("rule diagnostic {} {} {}: {}\n", FormatDiagnosticCode(diagnostic.Code), GetSeverityName(diagnostic.Severity),
-			diagnostic.Subject, diagnostic.Message);
+		text.AppendFormat(
+			"rule diagnostic {} {} {}: {}\n", FormatDiagnosticCode(diagnostic.Code),
+			GetSeverityName(diagnostic.Severity), diagnostic.Subject, diagnostic.Message);
 	}
 	return text;
 }
@@ -190,10 +197,13 @@ struct STestScope final : SScanScope
 	FString Folder;
 };
 
+
 class CRecordingMembership final : public IScanMembership
 {
 public:
-	std::shared_ptr<const SScanScope> OpenScope (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const override
+	virtual std::shared_ptr<const SScanScope> OpenScope (
+		FStringView FolderMountPath,
+		std::vector<SDiagnostic>& OutDiagnostics) const override
 	{
 		Record(FString::Format("open {}", FolderMountPath));
 		if (bOpenScopeDiagnostic)
@@ -209,10 +219,16 @@ public:
 		return scope;
 	}
 
-	std::shared_ptr<const SScanScope> EnterFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-		const std::filesystem::path* RuleFile, uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics) const override
+	virtual std::shared_ptr<const SScanScope> EnterFolder (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		const std::filesystem::path* RuleFile,
+		uint64& OutRulesHash,
+		std::vector<SDiagnostic>& OutDiagnostics) const override
 	{
-		Record(FString::Format("enter {} {}", FolderMountPath, RuleFile != nullptr ? FString::FromPath(RuleFile->filename()) : FString("-")));
+		Record(FString::Format(
+			"enter {} {}", FolderMountPath,
+			RuleFile != nullptr ? FString::FromPath(RuleFile->filename()) : FString("-")));
 		if (OnEnter)
 		{
 			OnEnter(FolderMountPath);
@@ -238,14 +254,14 @@ public:
 		return scope;
 	}
 
-	bool ShouldDescend (const SScanScope& Scope, FStringView FolderMountPath) const override
+	virtual bool ShouldDescend (const SScanScope& Scope, FStringView FolderMountPath) const override
 	{
 		Record(FString::Format("descend {} in {}", FolderMountPath, static_cast<const STestScope&>(Scope).Folder));
 		const FStringView leaf = GetMountPathLeaf(FolderMountPath);
 		return std::find(Excluded.begin(), Excluded.end(), leaf) == Excluded.end();
 	}
 
-	std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const override
+	virtual std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const override
 	{
 		Record(FString::Format("classify {} in {}", FileMountPath, static_cast<const STestScope&>(Scope).Folder));
 		if (FileMountPath.EndsWith(".skip"))
@@ -273,7 +289,7 @@ public:
 
 	std::vector<FString> Excluded;
 	bool bOpenScopeDiagnostic = false;
-	std::function<void (FStringView)> OnEnter;
+	std::function<void(FStringView)> OnEnter;
 
 private:
 	void Record (FString Event) const
@@ -285,6 +301,7 @@ private:
 	mutable std::mutex Mutex;
 	mutable std::vector<FString> Events;
 };
+
 
 ptrdiff_t IndexOf (const std::vector<FString>& Events, FStringView Prefix)
 {
@@ -307,10 +324,14 @@ TEST(MountScannerTest, AGeneratedTreeComesBackInBatchOrderWithoutExcludedNamesOr
 	CDiscoveryTree tree("Order");
 	const CMountTable table = ResolveTree(tree);
 	const std::filesystem::path content = tree.ProjectContent();
-	for (const FStringView file : { FStringView("b.png"), FStringView("A.png"), FStringView("Ґрунт.png"), FStringView("漢字.txt"),
-		FStringView("Thumbs.db"), FStringView("x.tmp"), FStringView("a.png.meta"), FStringView("Assets.yml"), FStringView("Textures/Rock.png"),
-		FStringView("Textures/assets.YML"), FStringView(".git/config"), FStringView("Models/Hero/Hero.gltf"), FStringView("Models/Hero/Hero.bin"),
-		FStringView("Емодзі 😀/файл.png"), FStringView("Models/Hero/Hero.blend1"), FStringView("Models/Old.tmp/kept.png") })
+	for (const FStringView file : {
+		FStringView("b.png"), FStringView("A.png"), FStringView("Ґрунт.png"), FStringView("漢字.txt"),
+		FStringView("Thumbs.db"), FStringView("x.tmp"), FStringView("a.png.meta"), FStringView("Assets.yml"),
+		FStringView("Textures/Rock.png"), FStringView("Textures/assets.YML"), FStringView(".git/config"),
+		FStringView("Models/Hero/Hero.gltf"), FStringView("Models/Hero/Hero.bin"),
+		FStringView("Емодзі 😀/файл.png"), FStringView("Models/Hero/Hero.blend1"),
+		FStringView("Models/Old.tmp/kept.png")
+	})
 	{
 		ASSERT_TRUE(WriteText(content / file.ToPath(), file));
 	}
@@ -318,11 +339,14 @@ TEST(MountScannerTest, AGeneratedTreeComesBackInBatchOrderWithoutExcludedNamesOr
 
 	const auto pool = MakePool(4u);
 	const CDefaultScanMembership membership;
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 
 	EXPECT_EQ(batch.RootMountPath, "/Project");
-	const std::vector<FString> expectedFolders = { "/Project", "/Project/Models", "/Project/Models/Hero", "/Project/Models/Old.tmp",
-		"/Project/Textures", "/Project/textures2", "/Project/Емодзі 😀" };
+	const std::vector<FString> expectedFolders = {
+		"/Project", "/Project/Models", "/Project/Models/Hero", "/Project/Models/Old.tmp", "/Project/Textures",
+		"/Project/textures2", "/Project/Емодзі 😀"
+	};
 	EXPECT_EQ(FolderPaths(batch), expectedFolders);
 	const std::vector<uint32> expectedParents = { ~0u, 0u, 1u, 1u, 0u, 0u, 0u };
 	for (uint32 i = 0u; i < batch.Folders.size() && i < expectedParents.size(); ++i)
@@ -336,9 +360,11 @@ TEST(MountScannerTest, AGeneratedTreeComesBackInBatchOrderWithoutExcludedNamesOr
 	EXPECT_TRUE(batch.Folders[4].bHasRuleFile);   // "assets.YML": the reserved name under the fold
 	EXPECT_FALSE(batch.Folders[1].bHasRuleFile);
 
-	const std::vector<FString> expectedFiles = { "/Project/A.png", "/Project/b.png", "/Project/Ґрунт.png", "/Project/漢字.txt",
-		"/Project/Models/Hero/Hero.bin", "/Project/Models/Hero/Hero.gltf", "/Project/Models/Old.tmp/kept.png", "/Project/Textures/Rock.png",
-		"/Project/Емодзі 😀/файл.png" };
+	const std::vector<FString> expectedFiles = {
+		"/Project/A.png", "/Project/b.png", "/Project/Ґрунт.png", "/Project/漢字.txt", "/Project/Models/Hero/Hero.bin",
+		"/Project/Models/Hero/Hero.gltf", "/Project/Models/Old.tmp/kept.png", "/Project/Textures/Rock.png",
+		"/Project/Емодзі 😀/файл.png"
+	};
 	EXPECT_EQ(FilePaths(batch), expectedFiles);
 	for (const SScanFile& file : batch.Files)
 	{
@@ -366,17 +392,23 @@ TEST(MountScannerTest, MetasAreSplitOutWithTheirSpellingAndPairedWithTheirSource
 	CDiscoveryTree tree("Метадані");
 	const CMountTable table = ResolveTree(tree);
 	const std::filesystem::path content = tree.ProjectContent();
-	for (const FStringView file : { FStringView("Камінь.png"), FStringView("Камінь.png.meta"), FStringView("Rock.png"), FStringView("rock.png.META"),
-		FStringView("x.tmp"), FStringView("x.tmp.meta"), FStringView("Assets.yml"), FStringView("Assets.yml.meta"), FStringView("Gone.png.meta"),
-		FStringView(".hidden.meta"), FStringView("Textures.meta"), FStringView("Textures/Трава.png"), FStringView("Textures/Трава.png.meta") })
+	for (const FStringView file : {
+		FStringView("Камінь.png"), FStringView("Камінь.png.meta"), FStringView("Rock.png"),
+		FStringView("rock.png.META"), FStringView("x.tmp"), FStringView("x.tmp.meta"), FStringView("Assets.yml"),
+		FStringView("Assets.yml.meta"), FStringView("Gone.png.meta"), FStringView(".hidden.meta"),
+		FStringView("Textures.meta"), FStringView("Textures/Трава.png"), FStringView("Textures/Трава.png.meta")
+	})
 	{
 		ASSERT_TRUE(WriteText(content / file.ToPath(), file));
 	}
 
 	const auto pool = MakePool(2u);
 	const CDefaultScanMembership membership;
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
-	const std::vector<FString> expectedFiles = { "/Project/Rock.png", "/Project/Камінь.png", "/Project/Textures/Трава.png" };
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const std::vector<FString> expectedFiles = {
+		"/Project/Rock.png", "/Project/Камінь.png", "/Project/Textures/Трава.png"
+	};
 	EXPECT_EQ(FilePaths(batch), expectedFiles) << "no meta is a file of the batch";
 
 	struct SExpected
@@ -461,10 +493,13 @@ TEST(MountScannerTest, TheBatchIsTheSameWhateverTheThreadCount)
 	{
 		for (uint32 b = 0u; b < 5u; ++b)
 		{
-			const std::filesystem::path folder = content / FString::Format("{} {}", names[a], a).ToPath() / FString::Format("{}{}", names[b + 1u], b).ToPath();
+			const std::filesystem::path folder = content / FString::Format("{} {}", names[a], a).ToPath()
+				/ FString::Format("{}{}", names[b + 1u], b).ToPath();
 			for (uint32 f = 0u; f < 8u; ++f)
 			{
-				ASSERT_TRUE(WriteText(folder / FString::Format("{} файл {}.png", names[f], f).ToPath(), FString::Format("{}", a * b * f)));
+				ASSERT_TRUE(WriteText(
+					folder / FString::Format("{} файл {}.png", names[f], f).ToPath(),
+					FString::Format("{}", a * b * f)));
 			}
 		}
 	}
@@ -477,7 +512,8 @@ TEST(MountScannerTest, TheBatchIsTheSameWhateverTheThreadCount)
 	for (const uint32 threads : { 1u, 3u, 16u })
 	{
 		const auto pool = MakePool(threads);
-		const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+		const SScanBatch batch =
+			CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 		EXPECT_EQ(batch.Files.size(), 6u * 5u * 8u + 2u);
 		const FString dump = DumpBatch(batch);
 		if (reference.IsEmpty())
@@ -502,8 +538,10 @@ TEST(MountScannerTest, KnownFilesDecideUnchangedChangedAndIdentityOnly)
 	CDiscoveryTree tree("Known");
 	const CMountTable table = ResolveTree(tree);
 	const std::filesystem::path content = tree.ProjectContent();
-	for (const FStringView name : { FStringView("Same.png"), FStringView("Older.png"), FStringView("Bigger.png"), FStringView("Moved.png"),
-		FStringView("New.png"), FStringView("Case.png") })
+	for (const FStringView name : {
+		FStringView("Same.png"), FStringView("Older.png"), FStringView("Bigger.png"), FStringView("Moved.png"),
+		FStringView("New.png"), FStringView("Case.png")
+	})
 	{
 		ASSERT_TRUE(WriteText(content / "Тест" / name.ToPath(), "1234"));
 	}
@@ -539,8 +577,10 @@ TEST(MountScannerTest, KnownFilesDecideUnchangedChangedAndIdentityOnly)
 
 	// A rewrite with other bytes of the same length changes the mtime: Changed.
 	ASSERT_TRUE(WriteText(content / "Тест" / "Same.png", "5678"));
-	known.Files["/Project/Тест/Same.png"] = SKnownFile { FindFile(first, "/Project/Тест/Same.png")->Size,
-		FindFile(first, "/Project/Тест/Same.png")->MTime - 10'000'000, FindFile(first, "/Project/Тест/Same.png")->Identity };
+	known.Files["/Project/Тест/Same.png"] = SKnownFile {
+		FindFile(first, "/Project/Тест/Same.png")->Size, FindFile(first, "/Project/Тест/Same.png")->MTime - 10'000'000,
+		FindFile(first, "/Project/Тест/Same.png")->Identity
+	};
 	const SScanBatch third = CMountScanner::ScanBlocking(*pool, project, "/Project", membership, &known);
 	EXPECT_EQ(FindFile(third, "/Project/Тест/Same.png")->State, EScanFileState::Changed);
 }
@@ -583,11 +623,14 @@ TEST(MountScannerTest, ExcludedFoldersAreNeverListedAndTheirRuleFilesNeverRead)
 	CRecordingMembership membership;
 	membership.Excluded = { "Відкинуто" };
 	const auto pool = MakePool(4u);
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 
 	const std::vector<FString> expectedFolders = { "/Project", "/Project/Kept", "/Project/Kept/Inner" };
 	EXPECT_EQ(FolderPaths(batch), expectedFolders);
-	const std::vector<FString> expectedFiles = { "/Project/Kept/a.png", "/Project/Kept/c.unk", "/Project/Kept/d.quiet", "/Project/Kept/Inner/b.raw" };
+	const std::vector<FString> expectedFiles = {
+		"/Project/Kept/a.png", "/Project/Kept/c.unk", "/Project/Kept/d.quiet", "/Project/Kept/Inner/b.raw"
+	};
 	EXPECT_EQ(FilePaths(batch), expectedFiles);
 	EXPECT_EQ(FindFile(batch, "/Project/Kept/Inner/b.raw")->Verdict.Class, EFileClass::Raw);
 	EXPECT_EQ(FindFile(batch, "/Project/Kept/c.unk")->Verdict.Class, EFileClass::Unclaimed);
@@ -622,7 +665,10 @@ TEST(MountScannerTest, ExcludedFoldersAreNeverListedAndTheirRuleFilesNeverRead)
 	EXPECT_GT(descendRoot, open) << all.CStr();
 	EXPECT_GT(enterRoot, descendRoot) << all.CStr();
 	// Every file is classified after its folder was entered, in that folder's scope.
-	for (const FStringView file : { FStringView("/Project/Kept/a.png"), FStringView("/Project/Kept/e.skip"), FStringView("/Project/Kept/Inner/b.raw") })
+	for (const FStringView file : {
+		FStringView("/Project/Kept/a.png"), FStringView("/Project/Kept/e.skip"),
+		FStringView("/Project/Kept/Inner/b.raw")
+	})
 	{
 		const FString folder(GetMountPathParent(file));
 		const ptrdiff_t enter = IndexOf(events, FString::Format("enter {} ", folder));
@@ -651,7 +697,8 @@ TEST(MountScannerTest, TheOraclesDiagnosticsAreInTheBatch)
 	CRecordingMembership membership;
 	membership.bOpenScopeDiagnostic = true;
 	const auto pool = MakePool(2u);
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 	EXPECT_TRUE(FindDiagnostics(batch, Rule001).empty()) << DumpBatch(batch).CStr();
 	const std::vector<SDiagnostic>& rules = batch.RuleDiagnostics;
 	ASSERT_EQ(rules.size(), 2u) << DumpBatch(batch).CStr();
@@ -682,7 +729,8 @@ TEST(MountScannerTest, AFolderThatCannotBeListedIsNamedAndTheRestIsScanned)
 		}
 	};
 	const auto pool = MakePool(2u);
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 	const std::vector<FString> expectedFolders = { "/Project", "/Project/Gone", "/Project/Stays" };
 	EXPECT_EQ(FolderPaths(batch), expectedFolders);
 	ASSERT_EQ(batch.FailedFolders.size(), 1u);
@@ -709,7 +757,8 @@ TEST(MountScannerTest, ASubtreeScanStartsAtItsRootWithTheScopeAboveIt)
 
 	CRecordingMembership membership;
 	const auto pool = MakePool(2u);
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/Моделі", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/Моделі", membership, nullptr);
 	EXPECT_EQ(batch.RootMountPath, "/Project/Моделі");
 	const std::vector<FString> expectedFolders = { "/Project/Моделі", "/Project/Моделі/Hero" };
 	EXPECT_EQ(FolderPaths(batch), expectedFolders);
@@ -724,7 +773,8 @@ TEST(MountScannerTest, ASubtreeScanStartsAtItsRootWithTheScopeAboveIt)
 
 	// An excluded root: nothing, and its rule file is not read.
 	membership.Excluded = { "Моделі" };
-	const SScanBatch excluded = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/Моделі", membership, nullptr);
+	const SScanBatch excluded =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/Моделі", membership, nullptr);
 	EXPECT_TRUE(excluded.Folders.empty());
 	EXPECT_TRUE(excluded.Files.empty());
 	EXPECT_TRUE(excluded.FailedFolders.empty());
@@ -749,8 +799,10 @@ TEST(MountScannerTest, ARootThatIsNotThereHoldsNothingAndAnInvalidOneFails)
 	EXPECT_TRUE(noContent.Folders.empty());
 	EXPECT_TRUE(noContent.FailedFolders.empty());
 
-	for (const FStringView bad : { FStringView("/Engine/A"), FStringView("Project/A"), FStringView("/Project/../Engine"), FStringView("/Project/a\\b"),
-		FStringView("/project/A") })
+	for (const FStringView bad : {
+		FStringView("/Engine/A"), FStringView("Project/A"), FStringView("/Project/../Engine"),
+		FStringView("/Project/a\\b"), FStringView("/project/A")
+	})
 	{
 		const SScanBatch failed = CMountScanner::ScanBlocking(*pool, project, bad, membership, nullptr);
 		EXPECT_EQ(failed.RootMountPath, bad);
@@ -805,14 +857,18 @@ TEST(MountScannerTest, AContentDirectoryThatCannotBeStattedIsAFailedRootNotAnEmp
 	CDiscoveryTree tree("Unstattable root");
 	const CMountTable table = ResolveTree(tree);
 	const SMount& project = *table.Find("Project");
-	const HANDLE handle = CreateFileW(test::discovery::ToVerbatim(tree.ProjectContent()).c_str(), DELETE,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	const HANDLE handle = CreateFileW(
+		test::discovery::ToVerbatim(tree.ProjectContent()).c_str(), DELETE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+		nullptr);
 	ASSERT_NE(handle, INVALID_HANDLE_VALUE);
 	FILE_DISPOSITION_INFO disposition = {};
 	disposition.DeleteFile = TRUE;
 	ASSERT_TRUE(SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition)));
 	bool bListed = false;
-	platform::EnumerateDirectory(tree.ProjectDir(), [&bListed] (const platform::SDirectoryEntry& Entry) { bListed = bListed || Entry.Name == "Content"; });
+	platform::EnumerateDirectory(
+		tree.ProjectDir(),
+		[&bListed] (const platform::SDirectoryEntry& Entry) { bListed = bListed || Entry.Name == "Content"; });
 	const bool bStatted = platform::Stat(tree.ProjectContent()).has_value();
 
 	const auto pool = MakePool(2u);
@@ -833,15 +889,25 @@ TEST(MountScannerTest, ANullScopeFromOpenScopeFailsTheRoot)
 	class CNoScopeMembership final : public IScanMembership
 	{
 	public:
-		std::shared_ptr<const SScanScope> OpenScope (FStringView, std::vector<SDiagnostic>&) const override { return nullptr; }
-		std::shared_ptr<const SScanScope> EnterFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView, const std::filesystem::path*,
-			uint64& OutRulesHash, std::vector<SDiagnostic>&) const override
+		virtual std::shared_ptr<const SScanScope> OpenScope (FStringView, std::vector<SDiagnostic>&) const override
+		{
+			return nullptr;
+		}
+		virtual std::shared_ptr<const SScanScope> EnterFolder (
+			const std::shared_ptr<const SScanScope>& Parent,
+			FStringView,
+			const std::filesystem::path*,
+			uint64& OutRulesHash,
+			std::vector<SDiagnostic>&) const override
 		{
 			OutRulesHash = 0u;
 			return Parent;
 		}
-		bool ShouldDescend (const SScanScope&, FStringView) const override { return true; }
-		std::optional<SFileVerdict> Classify (const SScanScope&, FStringView) const override { return SFileVerdict {}; }
+		virtual bool ShouldDescend (const SScanScope&, FStringView) const override { return true; }
+		virtual std::optional<SFileVerdict> Classify (const SScanScope&, FStringView) const override
+		{
+			return SFileVerdict {};
+		}
 	};
 
 	CDiscoveryTree tree("Null scope");
@@ -898,7 +964,8 @@ TEST(MountScannerTest, JunctionsAreSkippedAndNothingBelowThemIsRecorded)
 
 	const auto pool = MakePool(2u);
 	const CDefaultScanMembership membership;
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 	EXPECT_EQ(FolderPaths(batch), (std::vector<FString> { "/Project", "/Project/Real" }));
 	EXPECT_EQ(FilePaths(batch), std::vector<FString> { "/Project/Real/a.png" });
 	EXPECT_EQ(batch.SkippedLinks, (std::vector<FString> { "/Project/Посилання", "/Project/Real/Loop" }));   // folder order
@@ -907,7 +974,8 @@ TEST(MountScannerTest, JunctionsAreSkippedAndNothingBelowThemIsRecorded)
 	EXPECT_EQ(batch.Diagnostics[0].Subject, "/Project/Посилання");
 	EXPECT_EQ(batch.Diagnostics[1].Subject, "/Project/Real/Loop");
 
-	const SScanBatch rooted = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/Посилання", membership, nullptr);
+	const SScanBatch rooted =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/Посилання", membership, nullptr);
 	EXPECT_TRUE(rooted.Folders.empty());
 	EXPECT_TRUE(rooted.Files.empty());
 	EXPECT_EQ(rooted.SkippedLinks, std::vector<FString> { "/Project/Посилання" });
@@ -945,7 +1013,11 @@ TEST(MountScannerTest, ACaseSensitiveMountScansBothSpellingsAndReportsPath001)
 	const auto pool = MakePool(2u);
 	const SScanBatch first = CMountScanner::ScanBlocking(*pool, project, "/Project", membership, nullptr);
 	EXPECT_EQ(FolderPaths(first), (std::vector<FString> { "/Project", "/Project/Textures", "/Project/textures" }));
-	EXPECT_EQ(FilePaths(first), (std::vector<FString> { "/Project/Rock.png", "/Project/rock.png", "/Project/Textures/a.png", "/Project/textures/b.png" }));
+	EXPECT_EQ(
+		FilePaths(first),
+		(std::vector<FString> {
+			"/Project/Rock.png", "/Project/rock.png", "/Project/Textures/a.png", "/Project/textures/b.png"
+		}));
 	EXPECT_GE(IndexOf(membership.GetEvents(), "enter /Project Assets.yml"), 0);   // the reserved spelling wins
 	const std::vector<const SDiagnostic*> collisions = FindDiagnostics(first, Path001);
 	ASSERT_EQ(collisions.size(), 6u) << DumpBatch(first).CStr();
@@ -981,14 +1053,16 @@ TEST(MountScannerTest, KelvinSignAndKAreAPath001PairOnPlainNtfs)
 	ASSERT_TRUE(WriteText(content / "kelvin" / "b.png"));
 	const auto pool = MakePool(2u);
 	const CDefaultScanMembership membership;
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 	if (FilePaths(batch).size() != 4u)
 	{
 		GTEST_SKIP() << "this volume treats the two names as one";
 	}
 	EXPECT_EQ(FindDiagnostics(batch, Path001).size(), 4u) << DumpBatch(batch).CStr();
 
-	const SScanBatch subtree = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/kelvin", membership, nullptr);
+	const SScanBatch subtree =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project/kelvin", membership, nullptr);
 	const std::vector<const SDiagnostic*> rootCollision = FindDiagnostics(subtree, Path001);
 	ASSERT_EQ(rootCollision.size(), 1u) << DumpBatch(subtree).CStr();
 	EXPECT_EQ(rootCollision[0]->Subject, "/Project/kelvin");
@@ -1012,7 +1086,8 @@ TEST(MountScannerTest, NonPortableNamesAreRecordedUnderTheirSpellingAndReportedA
 
 	const auto pool = MakePool(2u);
 	const CDefaultScanMembership membership;
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 	ASSERT_EQ(batch.Files.size(), 5u) << DumpBatch(batch).CStr();
 	const FString loneName = FString::FromWide(lone.filename().native());
 	EXPECT_FALSE(loneName.View().IsValidUtf8());
@@ -1030,10 +1105,17 @@ TEST(MountScannerTest, NonPortableNamesAreRecordedUnderTheirSpellingAndReportedA
 		EXPECT_EQ(diagnostic->Severity, ESeverity::Error) << "an error from M4";
 	}
 	std::sort(subjects.begin(), subjects.end());
-	EXPECT_EQ(subjects, (std::vector<FString> { FString::Format("/Project/{}", loneName), "/Project/Space ", "/Project/Trailing.", "/Project/aux.txt" }));
-	const auto lonePath002 = std::find_if(names.begin(), names.end(), [&] (const SDiagnostic* D) { return D->Subject == FString::Format("/Project/{}", loneName); });
+	EXPECT_EQ(
+		subjects,
+		(std::vector<FString> {
+			FString::Format("/Project/{}", loneName), "/Project/Space ", "/Project/Trailing.", "/Project/aux.txt"
+		}));
+	const auto lonePath002 = std::find_if(
+		names.begin(), names.end(),
+		[&] (const SDiagnostic* D) { return D->Subject == FString::Format("/Project/{}", loneName); });
 	ASSERT_NE(lonePath002, names.end());
-	EXPECT_TRUE((*lonePath002)->Message.View().Contains(FStringView("Lone\xEF\xBF\xBD.png"))) << (*lonePath002)->Message.CStr();
+	EXPECT_TRUE((*lonePath002)->Message.View().Contains(FStringView("Lone\xEF\xBF\xBD.png")))
+		<< (*lonePath002)->Message.CStr();
 	EXPECT_EQ(ToDisplayText((*lonePath002)->Subject), "/Project/Lone\xEF\xBF\xBD.png");
 }
 
@@ -1058,7 +1140,11 @@ TEST(MountScannerTest, FoldersWhoseNamesWin32RewritesAreFailedNotListedAsAnother
 	const CDefaultScanMembership membership;
 	const SMount& project = *table.Find("Project");
 	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, project, "/Project", membership, nullptr);
-	EXPECT_EQ(FolderPaths(batch), (std::vector<FString> { "/Project", "/Project/aux", "/Project/Space ", "/Project/Trailing", "/Project/Trailing." }));
+	EXPECT_EQ(
+		FolderPaths(batch),
+		(std::vector<FString> {
+			"/Project", "/Project/aux", "/Project/Space ", "/Project/Trailing", "/Project/Trailing."
+		}));
 	EXPECT_EQ(FilePaths(batch), std::vector<FString> { "/Project/Trailing/inner.png" }) << DumpBatch(batch).CStr();
 	EXPECT_EQ(batch.FailedFolders, (std::vector<FString> { "/Project/aux", "/Project/Space ", "/Project/Trailing." }));
 	EXPECT_EQ(FindDiagnostics(batch, Path002).size(), 3u) << DumpBatch(batch).CStr();
@@ -1089,14 +1175,15 @@ TEST(MountScannerTest, LongRelativePathsAreReportedAsPath003)
 		longName += "ж";
 	}
 	const FString folder = longName + "1";
-	const FString file = FString::Format("{}2.png", longName);        // "<folder>/<file>": 121 + 1 + 125 bytes
+	const FString file = FString::Format("{}2.png", longName);   // "<folder>/<file>": 121 + 1 + 125 bytes
 	const FString shortFile = "s.png";
 	ASSERT_TRUE(WriteText(content / folder.ToPath() / file.ToPath()));
 	ASSERT_TRUE(WriteText(content / folder.ToPath() / shortFile.ToPath()));   // 121 + 1 + 5 = 127: fine
 
 	const auto pool = MakePool(2u);
 	const CDefaultScanMembership membership;
-	const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(*pool, *table.Find("Project"), "/Project", membership, nullptr);
 	const std::vector<const SDiagnostic*> longPaths = FindDiagnostics(batch, Path003);
 	ASSERT_EQ(longPaths.size(), 1u) << DumpBatch(batch).CStr();
 	EXPECT_EQ(longPaths[0]->Subject, FString::Format("/Project/{}/{}", folder, file));
@@ -1105,15 +1192,21 @@ TEST(MountScannerTest, LongRelativePathsAreReportedAsPath003)
 
 TEST(MountScannerTest, NonPortableNameReasons)
 {
-	for (const FStringView good : { FStringView("Rock.png"), FStringView("Камінь 漢字 😀.png"), FStringView("COM0"), FStringView("COM10.txt"),
-		FStringView("console.txt"), FStringView("nul_file"), FStringView("a.b.c"), FStringView("LPT"), FStringView(".hidden") })
+	for (const FStringView good : {
+		FStringView("Rock.png"), FStringView("Камінь 漢字 😀.png"), FStringView("COM0"), FStringView("COM10.txt"),
+		FStringView("console.txt"), FStringView("nul_file"), FStringView("a.b.c"), FStringView("LPT"),
+		FStringView(".hidden")
+	})
 	{
 		EXPECT_TRUE(GetNonPortableNameReason(good).IsEmpty()) << good.GetData();
 	}
-	for (const FStringView bad : { FStringView("a<b"), FStringView("a>b"), FStringView("a:b"), FStringView("a\"b"), FStringView("a/b"),
-		FStringView("a\\b"), FStringView("a|b"), FStringView("a?b"), FStringView("a*b"), FStringView("tab\there"), FStringView("Trailing."),
-		FStringView("Space "), FStringView("CON"), FStringView("con.txt"), FStringView("Aux.tar.gz"), FStringView("nul"), FStringView("PRN.x"),
-		FStringView("com1"), FStringView("COM9.png"), FStringView("lpt5"), FStringView("\xED\xA0\x80"), FStringView("\x7F\x01") })
+	for (const FStringView bad : {
+		FStringView("a<b"), FStringView("a>b"), FStringView("a:b"), FStringView("a\"b"), FStringView("a/b"),
+		FStringView("a\\b"), FStringView("a|b"), FStringView("a?b"), FStringView("a*b"), FStringView("tab\there"),
+		FStringView("Trailing."), FStringView("Space "), FStringView("CON"), FStringView("con.txt"),
+		FStringView("Aux.tar.gz"), FStringView("nul"), FStringView("PRN.x"), FStringView("com1"),
+		FStringView("COM9.png"), FStringView("lpt5"), FStringView("\xED\xA0\x80"), FStringView("\x7F\x01")
+	})
 	{
 		EXPECT_FALSE(GetNonPortableNameReason(bad).IsEmpty()) << FString::FromUtf8Lossy(bad).CStr();
 	}
@@ -1124,16 +1217,23 @@ TEST(MountScannerTest, NonPortableNameReasons)
 
 TEST(MountScannerTest, BuiltinExcludesFollowTheSpecList)
 {
-	for (const FStringView excluded : { FStringView(".git"), FStringView(".frt-fence-3"), FStringView(".Rock.png.123-4.tmp"), FStringView("Rock.png~"),
-		FStringView("Rock.kra~"), FStringView("~$Doc.docx"), FStringView("a.tmp"), FStringView("A.TMP"), FStringView("a.orig"), FStringView("Scene.blend1"),
-		FStringView("Scene.blend12"), FStringView("Scene.BLEND3"), FStringView("Scene.blend@"), FStringView("Paint-autosave.kra"), FStringView("Thumbs.db"),
-		FStringView("THUMBS.DB"), FStringView("desktop.ini"), FStringView("Rock.png.meta"), FStringView("Assets.yml"), FStringView("assets.YML") })
+	for (const FStringView excluded : {
+		FStringView(".git"), FStringView(".frt-fence-3"), FStringView(".Rock.png.123-4.tmp"), FStringView("Rock.png~"),
+		FStringView("Rock.kra~"), FStringView("~$Doc.docx"), FStringView("a.tmp"), FStringView("A.TMP"),
+		FStringView("a.orig"), FStringView("Scene.blend1"), FStringView("Scene.blend12"), FStringView("Scene.BLEND3"),
+		FStringView("Scene.blend@"), FStringView("Paint-autosave.kra"), FStringView("Thumbs.db"),
+		FStringView("THUMBS.DB"), FStringView("desktop.ini"), FStringView("Rock.png.meta"), FStringView("Assets.yml"),
+		FStringView("assets.YML")
+	})
 	{
 		EXPECT_TRUE(IsBuiltinExcludedName(excluded, false)) << excluded.GetData();
 	}
-	for (const FStringView kept : { FStringView("Rock.png"), FStringView("Scene.blend"), FStringView("Scene.blend123"), FStringView("Scene.blendx"),
-		FStringView("Paint.kra"), FStringView("meta"), FStringView("a.metadata"), FStringView("Assets.yml.bak"), FStringView("My Assets.yml"),
-		FStringView("tmp"), FStringView("a~b"), FStringView("$~a"), FStringView("autosave.kra"), FStringView("Камінь.png") })
+	for (const FStringView kept : {
+		FStringView("Rock.png"), FStringView("Scene.blend"), FStringView("Scene.blend123"),
+		FStringView("Scene.blendx"), FStringView("Paint.kra"), FStringView("meta"), FStringView("a.metadata"),
+		FStringView("Assets.yml.bak"), FStringView("My Assets.yml"), FStringView("tmp"), FStringView("a~b"),
+		FStringView("$~a"), FStringView("autosave.kra"), FStringView("Камінь.png")
+	})
 	{
 		EXPECT_FALSE(IsBuiltinExcludedName(kept, false)) << kept.GetData();
 	}
@@ -1220,7 +1320,8 @@ TEST(MountScannerTest, AWarmScanOf20kFilesStaysWithinItsBudget)
 	const std::filesystem::path content = tree.ProjectContent();
 	for (uint32 folder = 0u; folder < FolderCount; ++folder)
 	{
-		const std::filesystem::path directory = content / FString::Format("Тека {:02}", folder / 20u).ToPath() / FString::Format("Folder {}", folder).ToPath();
+		const std::filesystem::path directory = content / FString::Format("Тека {:02}", folder / 20u).ToPath()
+			/ FString::Format("Folder {}", folder).ToPath();
 		for (uint32 file = 0u; file < FilesPerFolder; ++file)
 		{
 			ASSERT_TRUE(WriteText(directory / FString::Format("Файл_{}.png", file).ToPath()));
@@ -1242,11 +1343,14 @@ TEST(MountScannerTest, AWarmScanOf20kFilesStaysWithinItsBudget)
 		const double ms = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 		best = (std::min)(best, ms);
 		ASSERT_EQ(warm.Files.size(), FolderCount * FilesPerFolder);
-		const bool bAllUnchanged = std::all_of(warm.Files.begin(), warm.Files.end(), [] (const SScanFile& File) { return File.State == EScanFileState::Unchanged; });
+		const bool bAllUnchanged = std::all_of(
+			warm.Files.begin(), warm.Files.end(),
+			[] (const SScanFile& File) { return File.State == EScanFileState::Unchanged; });
 		EXPECT_TRUE(bAllUnchanged);
 	}
-	std::printf("[ budget ] warm scan of %u files in %u folders, %u threads: %.2f ms (budget 60 ms)\n", FolderCount * FilesPerFolder,
-		FolderCount + (FolderCount + 19u) / 20u + 1u, pool->GetThreadCount(), best);
+	std::printf(
+		"[ budget ] warm scan of %u files in %u folders, %u threads: %.2f ms (budget 60 ms)\n",
+		FolderCount * FilesPerFolder, FolderCount + (FolderCount + 19u) / 20u + 1u, pool->GetThreadCount(), best);
 	RecordProperty("Files", static_cast<int>(FolderCount * FilesPerFolder));
 	RecordProperty("WarmScanMilliseconds", FString::Format("{:.2f}", best).CStr());
 	bench::ReportFigure("mount", "WarmScan20kFilesMs", best, "ms", bench::SBudget { 60.0, -1.0, 120.0, 120.0 }, true);

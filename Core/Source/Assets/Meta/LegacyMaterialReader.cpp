@@ -149,9 +149,21 @@ bool ReadBool (IReadArchive& Ar, FStringLiteral Name, bool& V)
 bool ParseCullMode (FStringView Input, ELegacyCullMode& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("none"))  { Out = ELegacyCullMode::None;  return true; }
-	if (matches("front")) { Out = ELegacyCullMode::Front; return true; }
-	if (matches("back"))  { Out = ELegacyCullMode::Back;  return true; }
+	if (matches("none"))
+	{
+		Out = ELegacyCullMode::None;
+		return true;
+	}
+	if (matches("front"))
+	{
+		Out = ELegacyCullMode::Front;
+		return true;
+	}
+	if (matches("back"))
+	{
+		Out = ELegacyCullMode::Back;
+		return true;
+	}
 	return false;
 }
 
@@ -159,14 +171,46 @@ bool ParseCullMode (FStringView Input, ELegacyCullMode& Out)
 bool ParseDepthFunc (FStringView Input, bool bLegacyWords, ELegacyCompareFunc& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("never"))                                           { Out = ELegacyCompareFunc::Never;        return true; }
-	if (matches("less"))                                            { Out = ELegacyCompareFunc::Less;         return true; }
-	if (matches("equal"))                                           { Out = ELegacyCompareFunc::Equal;        return true; }
-	if (matches("less_equal") || (bLegacyWords && matches("lequal")))    { Out = ELegacyCompareFunc::LessEqual;    return true; }
-	if (matches("greater"))                                         { Out = ELegacyCompareFunc::Greater;      return true; }
-	if (bLegacyWords && (matches("not_equal") || matches("notequal")))   { Out = ELegacyCompareFunc::NotEqual;     return true; }
-	if (matches("greater_equal") || (bLegacyWords && matches("gequal"))) { Out = ELegacyCompareFunc::GreaterEqual; return true; }
-	if (matches("always"))                                          { Out = ELegacyCompareFunc::Always;       return true; }
+	if (matches("never"))
+	{
+		Out = ELegacyCompareFunc::Never;
+		return true;
+	}
+	if (matches("less"))
+	{
+		Out = ELegacyCompareFunc::Less;
+		return true;
+	}
+	if (matches("equal"))
+	{
+		Out = ELegacyCompareFunc::Equal;
+		return true;
+	}
+	if (matches("less_equal") || (bLegacyWords && matches("lequal")))
+	{
+		Out = ELegacyCompareFunc::LessEqual;
+		return true;
+	}
+	if (matches("greater"))
+	{
+		Out = ELegacyCompareFunc::Greater;
+		return true;
+	}
+	if (bLegacyWords && (matches("not_equal") || matches("notequal")))
+	{
+		Out = ELegacyCompareFunc::NotEqual;
+		return true;
+	}
+	if (matches("greater_equal") || (bLegacyWords && matches("gequal")))
+	{
+		Out = ELegacyCompareFunc::GreaterEqual;
+		return true;
+	}
+	if (matches("always"))
+	{
+		Out = ELegacyCompareFunc::Always;
+		return true;
+	}
 	return false;
 }
 
@@ -319,20 +363,62 @@ void ReadKeyValueMaterial (FStringView Text, SMaterialFields& Out)
 		// written, as they always were: a " #" in them is theirs.
 		const FStringView setting = text::StripTrailingComment(value);
 
-		if (key == "name")                    Out.Name = value;
-		else if (key == "vertex_shader")      Out.VertexShaderName = value;
-		else if (key == "pixel_shader")       Out.PixelShaderName = value;
-		else if (key == "color")              Out.DiffuseAlbedo.FillFromString(setting);
-		else if (key == "metallic")           ParseKeyValueFloat(setting, Out.Metallic);
-		else if (key == "roughness")          ParseKeyValueFloat(setting, Out.Roughness);
-		else if (key == "emissive")           Out.Emissive.FillFromString(setting);
-		else if (key == "emissive_intensity") ParseKeyValueFloat(setting, Out.EmissiveIntensity);
-		else if (key == "base_color_texture") Out.BaseColorTexturePath = value;
-		else if (key == "cull")               (void)ParseCullMode(setting, Out.CullMode);
-		else if (key == "depth_enable")       Out.bDepthEnable = setting.TryParseBool().value_or(Out.bDepthEnable);
-		else if (key == "depth_write")        Out.bDepthWrite = setting.TryParseBool().value_or(Out.bDepthWrite);
-		else if (key == "depth_func")         (void)ParseDepthFunc(setting, true, Out.DepthFunc);
-		else if (key == "alpha_blend")        Out.bAlphaBlend = setting.TryParseBool().value_or(Out.bAlphaBlend);
+		if (key == "name")
+		{
+			Out.Name = value;
+		}
+		else if (key == "vertex_shader")
+		{
+			Out.VertexShaderName = value;
+		}
+		else if (key == "pixel_shader")
+		{
+			Out.PixelShaderName = value;
+		}
+		else if (key == "color")
+		{
+			Out.DiffuseAlbedo.FillFromString(setting);
+		}
+		else if (key == "metallic")
+		{
+			ParseKeyValueFloat(setting, Out.Metallic);
+		}
+		else if (key == "roughness")
+		{
+			ParseKeyValueFloat(setting, Out.Roughness);
+		}
+		else if (key == "emissive")
+		{
+			Out.Emissive.FillFromString(setting);
+		}
+		else if (key == "emissive_intensity")
+		{
+			ParseKeyValueFloat(setting, Out.EmissiveIntensity);
+		}
+		else if (key == "base_color_texture")
+		{
+			Out.BaseColorTexturePath = value;
+		}
+		else if (key == "cull")
+		{
+			(void)ParseCullMode(setting, Out.CullMode);
+		}
+		else if (key == "depth_enable")
+		{
+			Out.bDepthEnable = setting.TryParseBool().value_or(Out.bDepthEnable);
+		}
+		else if (key == "depth_write")
+		{
+			Out.bDepthWrite = setting.TryParseBool().value_or(Out.bDepthWrite);
+		}
+		else if (key == "depth_func")
+		{
+			(void)ParseDepthFunc(setting, true, Out.DepthFunc);
+		}
+		else if (key == "alpha_blend")
+		{
+			Out.bAlphaBlend = setting.TryParseBool().value_or(Out.bAlphaBlend);
+		}
 	}
 }
 
@@ -343,7 +429,8 @@ bool ReadYamlText (FStringView Text, const std::filesystem::path& File, SMateria
 	SDiagnostic parseError;
 	if (!reflect::ParseYaml(Text, parsed, &parseError))
 	{
-		Error = FString::Format("{}:{}:{}: the YAML reader refused it: {}", FString::FromPath(File, EPathStyle::Generic), parseError.Line,
+		Error = FString::Format(
+			"{}:{}:{}: the YAML reader refused it: {}", FString::FromPath(File, EPathStyle::Generic), parseError.Line,
 			parseError.Column, parseError.Message);
 		return false;
 	}
@@ -353,13 +440,15 @@ bool ReadYamlText (FStringView Text, const std::filesystem::path& File, SMateria
 	SDiagnostic copyError;
 	if (!builder.Finish(tree, &copyError))
 	{
-		Error = FString::Format("{}: the YAML reader refused it: {}", FString::FromPath(File, EPathStyle::Generic), copyError.Message);
+		Error = FString::Format(
+			"{}: the YAML reader refused it: {}", FString::FromPath(File, EPathStyle::Generic), copyError.Message);
 		return false;
 	}
 	reflect::CTreeReadArchive archive(tree.GetRoot());
 	if (!ReadYamlMaterial(archive, Out))
 	{
-		Error = FString::Format("{}: the YAML reader refused it (its version is not 2 or 3)", FString::FromPath(File, EPathStyle::Generic));
+		Error = FString::Format(
+			"{}: the YAML reader refused it (its version is not 2 or 3)", FString::FromPath(File, EPathStyle::Generic));
 		return false;
 	}
 	return true;
@@ -367,8 +456,12 @@ bool ReadYamlText (FStringView Text, const std::filesystem::path& File, SMateria
 }
 
 
-bool ReadLegacyMaterialText (FStringView Text, const std::filesystem::path& File, const graphics::SMaterialFields& Default,
-	graphics::SMaterialFields& Out, FString& Error)
+bool ReadLegacyMaterialText (
+	FStringView Text,
+	const std::filesystem::path& File,
+	const graphics::SMaterialFields& Default,
+	graphics::SMaterialFields& Out,
+	FString& Error)
 {
 	Error.Clear();
 	Out = Default;
@@ -387,7 +480,8 @@ bool ReadLegacyMaterialText (FStringView Text, const std::filesystem::path& File
 	}
 	else
 	{
-		Error = FString::Format("{}: no legacy material reader takes it (missing, unreadable, or not version 1, 2 or 3)",
+		Error = FString::Format(
+			"{}: no legacy material reader takes it (missing, unreadable, or not version 1, 2 or 3)",
 			FString::FromPath(File, EPathStyle::Generic));
 	}
 
@@ -402,7 +496,10 @@ bool ReadLegacyMaterialText (FStringView Text, const std::filesystem::path& File
 	return bRead;
 }
 
-bool ReadLegacyMaterialFile (const std::filesystem::path& File, const graphics::SMaterialFields& Default, graphics::SMaterialFields& Out,
+bool ReadLegacyMaterialFile (
+	const std::filesystem::path& File,
+	const graphics::SMaterialFields& Default,
+	graphics::SMaterialFields& Out,
 	FString& Error)
 {
 	// Decoded as the legacy readers decoded it (platform::ReadFileText's Detect: a BOM, UTF-16): a UTF-16 file read as bytes

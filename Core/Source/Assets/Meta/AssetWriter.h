@@ -78,13 +78,15 @@ namespace frt::assets
 class CMountTable;
 class CNoneVcsProvider;
 
+
 struct SAssetWriterDesc
 {
 	const CMountTable* Mounts = nullptr;
 	std::filesystem::path OwnerRoot;
 	std::vector<std::pair<MountId, IVcsProvider*>> Providers;   // as SLifecycleDesc's; absent or null: None
-	bool bHoldsLock = false;       // false: every op is refused
+	bool bHoldsLock = false;                                    // false: every op is refused
 };
+
 
 // What one Run or RollForward did, beside its result: what a caller turns into VCS002 and its counters.
 struct SAssetWriteReport
@@ -96,10 +98,11 @@ struct SAssetWriteReport
 	// written; a step skipped while running (a race, a replay) left its file as it was.
 	bool bStale = false;
 	uint32 StepsRun = 0u;
-	uint32 StepsSkipped = 0u;       // already done (a replay), bytes unchanged, or stale
-	std::vector<FString> Changed;          // the mount paths that made it stale (a WriteFile's target, not as planned)
-	std::vector<FString> RolledForward;    // Run: the mount paths of the earlier op it finished first, for a rescan
+	uint32 StepsSkipped = 0u;             // already done (a replay), bytes unchanged, or stale
+	std::vector<FString> Changed;         // the mount paths that made it stale (a WriteFile's target, not as planned)
+	std::vector<FString> RolledForward;   // Run: the mount paths of the earlier op it finished first, for a rescan
 };
+
 
 class FRT_CORE_API CAssetWriter
 {
@@ -142,10 +145,10 @@ public:
 	 * OnStop, when given, runs at that point instead of returning (a child process blocks there to be killed); without it
 	 * Run returns Failed. ~0u turns it off.
 	 */
-	void SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void ()> OnStop = {});
+	void SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void()> OnStop = {});
 	// The next Run calls OnRun once, after it settled the journal and before it looks at the op: what a sync does to the
 	// disk between an op's plan and its run.
-	void SetBeforeRunForTest (TUniqueFunction<void (const SAssetOp&)> OnRun);
+	void SetBeforeRunForTest (TUniqueFunction<void(const SAssetOp&)> OnRun);
 
 private:
 	struct SPlan;
@@ -155,20 +158,28 @@ private:
 	std::unique_ptr<CNoneVcsProvider> NoneProvider;
 	COpJournal Journal;
 	uint32 StopAfterStep = ~0u;
-	TUniqueFunction<void ()> OnStopForTest;
-	TUniqueFunction<void (const SAssetOp&)> OnRunForTest;
+	TUniqueFunction<void()> OnStopForTest;
+	TUniqueFunction<void(const SAssetOp&)> OnRunForTest;
 
 	// MountPath's absolute path and provider, when it names something in a mount of this owner root.
-	[[nodiscard]] bool Resolve (FStringView MountPath, std::filesystem::path& OutAbsolute, IVcsProvider*& OutProvider) const;
+	[[nodiscard]] bool Resolve (
+		FStringView MountPath,
+		std::filesystem::path& OutAbsolute,
+		IVcsProvider*& OutProvider) const;
 	[[nodiscard]] SVcsResult Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, SAssetWriteReport& Report) const;
 	[[nodiscard]] SVcsResult CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult Execute (const SPlan& Plan, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult StopForTest (SAssetWriteReport& Report);
-	[[nodiscard]] FString GetStaleReason (const SAssetOpStep& Step, const std::filesystem::path& Target,
+	[[nodiscard]] FString GetStaleReason (
+		const SAssetOpStep& Step,
+		const std::filesystem::path& Target,
 		const std::optional<std::filesystem::path>& Source) const;
 };
 
+
 // The files of Op whose bytes are in hand, to register with CFileWatcherService::ExpectWrite. A Move has none: nothing is
 // hashed just to rename it.
-FRT_CORE_API void ForEachExpectedWrite (const SAssetOp& Op, TFunctionRef<void (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit);
+FRT_CORE_API void ForEachExpectedWrite (
+	const SAssetOp& Op,
+	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit);
 }

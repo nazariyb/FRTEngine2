@@ -30,11 +30,13 @@ FRT_CORE_API std::filesystem::path FindRegisteredEngine (FStringView Name);
 FRT_CORE_API bool RegisterEngine (FStringView Name, const std::filesystem::path& Dir);
 FRT_CORE_API std::vector<std::pair<FString, std::filesystem::path>> GetRegisteredEngines ();
 
+
 struct SRecentProject
 {
 	std::filesystem::path File;
-	int64 LastOpened = 0;                // seconds since the Unix epoch
+	int64 LastOpened = 0;   // seconds since the Unix epoch
 };
+
 
 // Newest first.
 FRT_CORE_API std::vector<SRecentProject> GetRecentProjects ();

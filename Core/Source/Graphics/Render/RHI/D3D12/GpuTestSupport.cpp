@@ -28,6 +28,7 @@ struct SWarpDevice
 	FString Error;
 };
 
+
 const SWarpDevice& GetWarp ()
 {
 	static const SWarpDevice warp = []
@@ -70,12 +71,17 @@ void* GetWarpDevice (FString* OutError)
 	return warp.Device;
 }
 
-std::optional<uint64> QueryCopyableFootprints (uint32 Width, uint32 Height, uint32 MipCount, uint32 FirstMip, uint32 Count,
+std::optional<uint64> QueryCopyableFootprints (
+	uint32 Width,
+	uint32 Height,
+	uint32 MipCount,
+	uint32 FirstMip,
+	uint32 Count,
 	std::span<assets::STextureFootprint> Out)
 {
 	ID3D12Device* const device = GetWarp().Device;
-	if (device == nullptr || Width == 0u || Height == 0u || MipCount == 0u || MipCount > 0xFFFFu || Count == 0u || FirstMip >= MipCount
-		|| Count > MipCount - FirstMip || Out.size() < Count)
+	if (device == nullptr || Width == 0u || Height == 0u || MipCount == 0u || MipCount > 0xFFFFu || Count == 0u
+		|| FirstMip >= MipCount || Count > MipCount - FirstMip || Out.size() < Count)
 	{
 		return std::nullopt;
 	}
@@ -130,7 +136,8 @@ CTestFence::CTestFence (void* NativeDevice, uint64 InitialValue)
 {
 	ID3D12Fence* fence = nullptr;
 	if (NativeDevice != nullptr
-		&& SUCCEEDED(static_cast<ID3D12Device*>(NativeDevice)->CreateFence(InitialValue, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+		&& SUCCEEDED(static_cast<ID3D12Device*>(NativeDevice)
+			->CreateFence(InitialValue, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
 	{
 		Fence = fence;
 	}
@@ -196,6 +203,7 @@ bool DescribeNativeBuffer (void* NativeResource, uint64& OutBytes)
 
 // ---- Placement (M9a decision 28, piece H9): a test backend on either adapter, with the debug layer when asked ----
 
+
 namespace
 {
 /**
@@ -233,7 +241,8 @@ public:
 			for (UINT index = 0u; !Device; ++index)
 			{
 				ComPtr<IDXGIAdapter1> adapter;
-				if (Factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) == DXGI_ERROR_NOT_FOUND)
+				if (Factory->EnumAdapterByGpuPreference(
+					index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) == DXGI_ERROR_NOT_FOUND)
 				{
 					throw std::runtime_error("no hardware adapter makes a D3D12 device");
 				}
@@ -252,7 +261,8 @@ public:
 			// Before any other call on the device, as the backend's routing does; then what device creation stored.
 			ComPtr<ID3D12InfoQueue1> queue;
 			if (FAILED(Device->QueryInterface(IID_PPV_ARGS(&queue)))
-				|| FAILED(queue->RegisterMessageCallback(&OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, this, &Cookie)))
+				|| FAILED(
+					queue->RegisterMessageCallback(&OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, this, &Cookie)))
 			{
 				throw std::runtime_error("the D3D12 debug layer's messages cannot be read");
 			}
@@ -271,7 +281,7 @@ public:
 		desc.pGraphicsCommandQueue = Queue.Get();
 		desc.shaderResourceViewHeapSize = 131072u;   // the engine's (CD3D12Backend::CreateNvrhiDevice), so CDevice's table fits
 		desc.enableHeapDirectlyIndexed = true;
-		desc.enableEnhancedBarriers = false;          // legacy barriers, as the engine records them
+		desc.enableEnhancedBarriers = false;   // legacy barriers, as the engine records them
 		NvrhiDevice = nvrhi::d3d12::createDevice(desc);
 		if (!NvrhiDevice)
 		{
@@ -282,7 +292,7 @@ public:
 		AdapterName = FString::FromWide(adapterDesc.Description);
 	}
 
-	~CTestGpuBackend () override
+	virtual ~CTestGpuBackend () override
 	{
 		if (NvrhiDevice)
 		{
@@ -313,25 +323,37 @@ public:
 		return std::exchange(Messages, {});
 	}
 
-	nvrhi::IDevice* GetDevice () const override { return NvrhiDevice.Get(); }
-	const SDeviceCaps& GetCaps () const override { return Caps; }
-	FStringView GetAdapterName () const override { return AdapterName; }
-	SDisplayOptions GetDisplayOptions () const override { return {}; }
-	CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
-	void* GetNativeDeviceForIo () const override
+	virtual nvrhi::IDevice* GetDevice () const override { return NvrhiDevice.Get(); }
+	virtual const SDeviceCaps& GetCaps () const override { return Caps; }
+	virtual FStringView GetAdapterName () const override { return AdapterName; }
+	virtual SDisplayOptions GetDisplayOptions () const override { return {}; }
+	virtual CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
+
+	virtual void* GetNativeDeviceForIo () const override
 	{
 		ID3D12Device* const device = Device.Get();
 		return device;
 	}
-	void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const override { return Texture.getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer; }
-	void* GetNativeBufferForIo (nvrhi::IBuffer& Buffer) const override { return Buffer.getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer; }
-	void QueueWaitExternal (const platform::SNativeFence& External) override
+
+	virtual void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const override
+	{
+		return Texture.getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
+	}
+
+	virtual void* GetNativeBufferForIo (nvrhi::IBuffer& Buffer) const override
+	{
+		return Buffer.getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
+	}
+
+	virtual void QueueWaitExternal (const platform::SNativeFence& External) override
 	{
 		frt_assert(External.Fence != nullptr);
 		THROW_IF_FAILED(Queue->Wait(static_cast<ID3D12Fence*>(External.Fence), External.Value));
 	}
-	void Signal (uint64 Value) override { Queue->Signal(Fence.Get(), Value); }
-	void WaitForValue (uint64 Value) override
+
+	virtual void Signal (uint64 Value) override { Queue->Signal(Fence.Get(), Value); }
+
+	virtual void WaitForValue (uint64 Value) override
 	{
 		if (Value == 0u || Fence->GetCompletedValue() >= Value)
 		{
@@ -340,20 +362,23 @@ public:
 		THROW_IF_FAILED(Fence->SetEventOnCompletion(Value, FenceEvent));
 		(void)WaitForSingleObject(FenceEvent, 30000u);
 	}
-	uint64 GetCompletedValue () const override { return Fence->GetCompletedValue(); }
-	bool ResizeSwapChain (bool, SRefreshRate) override { return false; }
-	bool HasBackBuffers () const override { return false; }
-	uint32 GetCurrentBackBufferIndex () const override { return 0u; }
-	SGpuTexture& GetBackBuffer (uint32) override
+
+	virtual uint64 GetCompletedValue () const override { return Fence->GetCompletedValue(); }
+	virtual bool ResizeSwapChain (bool, SRefreshRate) override { return false; }
+	virtual bool HasBackBuffers () const override { return false; }
+	virtual uint32 GetCurrentBackBufferIndex () const override { return 0u; }
+
+	virtual SGpuTexture& GetBackBuffer (uint32) override
 	{
 		frt_assert(HasBackBuffers());
 		return NoBackBuffer;
 	}
-	nvrhi::IFramebuffer* GetBackBufferFramebuffer (uint32) const override { return nullptr; }
-	uint32 GetBackBufferWidth () const override { return 0u; }
-	uint32 GetBackBufferHeight () const override { return 0u; }
-	bool Present (bool) override { return false; }
-	void OnCommandListOpened (nvrhi::ICommandList&) override {}
+
+	virtual nvrhi::IFramebuffer* GetBackBufferFramebuffer (uint32) const override { return nullptr; }
+	virtual uint32 GetBackBufferWidth () const override { return 0u; }
+	virtual uint32 GetBackBufferHeight () const override { return 0u; }
+	virtual bool Present (bool) override { return false; }
+	virtual void OnCommandListOpened (nvrhi::ICommandList&) override {}
 
 private:
 	void CreateDeviceOn (IDXGIAdapter1* On)
@@ -364,7 +389,11 @@ private:
 		}
 	}
 
-	static void CALLBACK OnMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id, LPCSTR Description,
+	static void CALLBACK OnMessage (
+		D3D12_MESSAGE_CATEGORY,
+		D3D12_MESSAGE_SEVERITY Severity,
+		D3D12_MESSAGE_ID Id,
+		LPCSTR Description,
 		void* Context) noexcept
 	{
 		const char* severity = nullptr;
@@ -382,7 +411,8 @@ private:
 		try
 		{
 			auto& backend = *static_cast<CTestGpuBackend*>(Context);
-			FString line = FString::Format("D3D12 {} #{}: {}", severity, static_cast<int32>(Id), Description ? Description : "");
+			FString line =
+				FString::Format("D3D12 {} #{}: {}", severity, static_cast<int32>(Id), Description ? Description : "");
 			const std::scoped_lock lock(backend.Mutex);
 			backend.Messages.push_back(std::move(line));
 		}
@@ -437,9 +467,13 @@ private:
 };
 }
 
+
 // A test backend (CTestGpuBackend above) on the WARP adapter or the hardware one, with the debug layer and GPU-based
 // validation when asked (only in a process of its own); null with the reason. Declared by the placement tests alone.
-FRT_CORE_API std::unique_ptr<IGpuBackend> CreatePlacementTestBackend (bool bHardware, bool bDebugLayer, bool bGpuBasedValidation,
+FRT_CORE_API std::unique_ptr<IGpuBackend> CreatePlacementTestBackend (
+	bool bHardware,
+	bool bDebugLayer,
+	bool bGpuBasedValidation,
 	FString* OutError)
 {
 	try

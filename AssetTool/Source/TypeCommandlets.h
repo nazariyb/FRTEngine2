@@ -50,18 +50,22 @@ namespace frt::assettool::type_verbs
  * computed tag), and every type refused with one because it uses it. BuildSchemaLock leaves each out, so a lock written now
  * would drop its entry. Sorted by name. Main thread.
  */
-[[nodiscard]] inline std::vector<FString> FindRefusedLockTypes (const reflect::CTypeRegistry& Registry, FStringView Module)
+[[nodiscard]] inline std::vector<FString> FindRefusedLockTypes (
+	const reflect::CTypeRegistry& Registry,
+	FStringView Module)
 {
 	std::vector<FString> names;
 	for (uint32 i = 0u, count = Registry.GetCount(); i < count; ++i)
 	{
 		const reflect::STypeInfo* info = Registry.Get(static_cast<reflect::TypeId>(i));
-		if (info == nullptr || !info->bRefused || info->Module != Module || info->Name.IsEmpty() || info->Name.StartsWith('$'))
+		if (info == nullptr || !info->bRefused || info->Module != Module || info->Name.IsEmpty()
+			|| info->Name.StartsWith('$'))
 		{
 			continue;
 		}
 		const reflect::EKind kind = info->Kind;
-		if (kind == reflect::EKind::Struct || kind == reflect::EKind::Enum || kind == reflect::EKind::Flags || kind == reflect::EKind::Custom)
+		if (kind == reflect::EKind::Struct || kind == reflect::EKind::Enum || kind == reflect::EKind::Flags
+			|| kind == reflect::EKind::Custom)
 		{
 			names.emplace_back(info->Name);
 		}
@@ -100,7 +104,11 @@ namespace frt::assettool::type_verbs
  * holds Lock itself, so that a commit of code alone is never refused for a lock its built module may not match yet (the
  * pre-commit hook runs whatever DLL is built), and a run over named paths never checks it.
  */
-[[nodiscard]] inline bool IsProjectLockChecked (bool bLimited, bool bStaged, std::span<const FString> StagedFiles, const std::filesystem::path& Lock)
+[[nodiscard]] inline bool IsProjectLockChecked (
+	bool bLimited,
+	bool bStaged,
+	std::span<const FString> StagedFiles,
+	const std::filesystem::path& Lock)
 {
 	if (!bLimited)
 	{
@@ -113,6 +121,7 @@ namespace frt::assettool::type_verbs
 	});
 }
 
+
 /**
  * What a module's committed schema lock says against the live code (`schema-lock` without --update, and `validate`'s
  * project lock check): the lock at Root/GetSchemaLockPath(Module) read (CRs dropped) and checked (CheckSchemaLock), a
@@ -123,13 +132,19 @@ namespace frt::assettool::type_verbs
 struct SCommittedLockCheck
 {
 	reflect::SSchemaLock Live;
-	std::optional<FString> Current;      // the committed file's text; nullopt when there is none
+	std::optional<FString> Current;   // the committed file's text; nullopt when there is none
 	std::vector<SDiagnostic> Problems;
-	bool bReadable = true;               // the committed file parsed (or there is none)
+	bool bReadable = true;   // the committed file parsed (or there is none)
 };
 
-[[nodiscard]] inline SCommittedLockCheck CheckCommittedLock (const reflect::CTypeRegistry& Registry, FStringView Module,
-	const std::filesystem::path& Root, FStringView Subject, bool bEngine, bool bWithLiveProblems = true)
+
+[[nodiscard]] inline SCommittedLockCheck CheckCommittedLock (
+	const reflect::CTypeRegistry& Registry,
+	FStringView Module,
+	const std::filesystem::path& Root,
+	FStringView Subject,
+	bool bEngine,
+	bool bWithLiveProblems = true)
 {
 	SCommittedLockCheck out;
 	out.Live = reflect::BuildSchemaLock(Registry, Module);
@@ -159,7 +174,8 @@ struct SCommittedLockCheck
 		{
 			if (locked.Module != Module)
 			{
-				out.Problems.push_back(make(FString::Format("the lock is {}'s, not {}'s: run FRT.bat assets schema-lock --update{}", locked.Module, Module,
+				out.Problems.push_back(make(FString::Format(
+					"the lock is {}'s, not {}'s: run FRT.bat assets schema-lock --update{}", locked.Module, Module,
 					bEngine ? " --engine" : "")));
 			}
 			reflect::CheckSchemaLock(locked, out.Live, Subject, out.Problems);
@@ -167,8 +183,10 @@ struct SCommittedLockCheck
 	}
 	else if (typeCount != 0u)
 	{
-		out.Problems.push_back(make(FString::Format("{} registers {} reflected type{} and has no schema lock: FRT.bat assets schema-lock --update{} "
-			"writes it", Module, typeCount, typeCount == 1u ? "" : "s", bEngine ? " --engine" : "")));
+		out.Problems.push_back(make(FString::Format(
+			"{} registers {} reflected type{} and has no schema lock: FRT.bat assets schema-lock --update{} "
+			"writes it",
+			Module, typeCount, typeCount == 1u ? "" : "s", bEngine ? " --engine" : "")));
 	}
 	if (!out.Current.has_value() && bWithLiveProblems)
 	{

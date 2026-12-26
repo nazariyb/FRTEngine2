@@ -7,25 +7,25 @@ namespace frt::profiler
 {
 namespace
 {
-	double SafeRatio (uint64 Num, uint64 Den)
-	{
-		return Den > 0u ? static_cast<double>(Num) / static_cast<double>(Den) : 0.0;
-	}
+double SafeRatio (uint64 Num, uint64 Den)
+{
+	return Den > 0u ? static_cast<double>(Num) / static_cast<double>(Den) : 0.0;
+}
 
-	void DeriveRatios (SFrameMetrics& M, uint32 W, uint32 H)
-	{
-		const uint64 attempted = M.Counters.Values[RC_SkyShadowAttempted];
-		const uint64 rejected = M.Counters.Values[RC_SkyShadowPortalRej];
-		const uint64 reached = M.Counters.Values[RC_SkyShadowReachedSky];
-		const uint64 passed = M.Counters.Values[RC_SkyShadowPortalPass];
-		const double pixels = static_cast<double>(W) * static_cast<double>(H);
+void DeriveRatios (SFrameMetrics& M, uint32 W, uint32 H)
+{
+	const uint64 attempted = M.Counters.Values[RC_SkyShadowAttempted];
+	const uint64 rejected = M.Counters.Values[RC_SkyShadowPortalRej];
+	const uint64 reached = M.Counters.Values[RC_SkyShadowReachedSky];
+	const uint64 passed = M.Counters.Values[RC_SkyShadowPortalPass];
+	const double pixels = static_cast<double>(W) * static_cast<double>(H);
 
-		M.PctFiltered = SafeRatio(rejected, attempted);
-		M.SkyEfficiency = SafeRatio(reached, attempted);
-		M.RaysPerPixel = pixels > 0.0 ? static_cast<double>(attempted) / pixels : 0.0;
-		M.TlasDispatches = static_cast<double>(passed);
-		M.MeanPortalTests = SafeRatio(M.Counters.Values[RC_PortalTests], attempted);
-	}
+	M.PctFiltered = SafeRatio(rejected, attempted);
+	M.SkyEfficiency = SafeRatio(reached, attempted);
+	M.RaysPerPixel = pixels > 0.0 ? static_cast<double>(attempted) / pixels : 0.0;
+	M.TlasDispatches = static_cast<double>(passed);
+	M.MeanPortalTests = SafeRatio(M.Counters.Values[RC_PortalTests], attempted);
+}
 }
 
 
@@ -40,8 +40,8 @@ void CMetricsAggregator::Reset ()
 	Ring.Clear();
 	Head = 0u;
 	Count = 0u;
-	LatestFrame = SFrameMetrics{};
-	AveragedFrame = SFrameMetrics{};
+	LatestFrame = SFrameMetrics {};
+	AveragedFrame = SFrameMetrics {};
 }
 
 void CMetricsAggregator::Sample (
@@ -90,7 +90,7 @@ void CMetricsAggregator::Recompute ()
 {
 	if (Count == 0u)
 	{
-		AveragedFrame = SFrameMetrics{};
+		AveragedFrame = SFrameMetrics {};
 		return;
 	}
 
@@ -129,10 +129,9 @@ void CMetricsAggregator::Recompute ()
 	avg.TlasDispatches = static_cast<double>(avg.Counters.Values[RC_SkyShadowPortalPass]);
 	avg.MeanPortalTests = SafeRatio(avg.Counters.Values[RC_PortalTests], attempted);
 	avg.RaysPerPixel = LatestFrame.RaysPerPixel > 0.0 && LatestFrame.Counters.Values[RC_SkyShadowAttempted] > 0u
-							? (static_cast<double>(attempted)
-								* LatestFrame.RaysPerPixel
-								/ static_cast<double>(LatestFrame.Counters.Values[RC_SkyShadowAttempted]))
-							: LatestFrame.RaysPerPixel;
+		? (static_cast<double>(attempted) * LatestFrame.RaysPerPixel
+			/ static_cast<double>(LatestFrame.Counters.Values[RC_SkyShadowAttempted]))
+		: LatestFrame.RaysPerPixel;
 
 	AveragedFrame = avg;
 }

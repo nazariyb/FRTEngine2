@@ -6,5 +6,6 @@ C++ style: [Docs/CodeStyle.md](Docs/CodeStyle.md). Layout is clang-format 19.1.5
 rename pass.
 
 A hook in `.claude/settings.json` lays out the changed lines of each C++ file you edit and says which lines moved: read
-the file again before editing those lines. The pre-commit hook lays out staged lines and refuses new names that break
-the rules; `FRT.bat style` checks the working tree (`--fix` lays it out).
+the file again before editing those lines. The pre-commit hook lays out staged files, whole, and refuses new names
+that break the rules; where it is off (`git config core.hooksPath` prints nothing), run `FRT.bat style --staged --fix`
+before a commit; `FRT.bat style` checks the working tree (`--fix` lays it out).

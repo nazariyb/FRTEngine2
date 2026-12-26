@@ -24,7 +24,10 @@ TEST(Priorities, EveryLoadPriorityMapsToItsRowOfTheOneTable)
 		{ ELoadPriority::Background, platform::EIoPriority::Low, jobs::EWorkPriority::Low, EBuildPriority::Background },
 		{ ELoadPriority::Normal, platform::EIoPriority::Normal, jobs::EWorkPriority::Normal, EBuildPriority::Visible },
 		{ ELoadPriority::High, platform::EIoPriority::High, jobs::EWorkPriority::High, EBuildPriority::Escalated },
-		{ ELoadPriority::Critical, platform::EIoPriority::Realtime, jobs::EWorkPriority::High, EBuildPriority::Escalated },
+		{
+			ELoadPriority::Critical, platform::EIoPriority::Realtime, jobs::EWorkPriority::High,
+			EBuildPriority::Escalated
+		},
 	};
 	static_assert(std::size(table) == LoadPriorityCount);
 	for (const SRow& row : table)

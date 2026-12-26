@@ -36,6 +36,7 @@ enum class EConstantBuffer : uint8
 	GraphicsPass,   // graphics b2
 };
 
+
 /**
  * The global binding contract every program is compiled against (brief 2.7; Common/Bindings.hlsli): b0 as 64 bytes of
  * push constants, b1 the frame constants and b2 the pass constants as nvrhi volatile constant buffers, s0-s5 as six
@@ -59,9 +60,9 @@ enum class EConstantBuffer : uint8
 class FRT_CORE_API CGlobalBindings
 {
 public:
-	static constexpr uint32 PushConstantBytes = 64u;         // b0: the renderer's 16 root constants
-	static constexpr uint32 FrameConstantBytes = 1024u;      // >= sizeof(gpu::SFrameConstants) = 816
-	static constexpr uint32 PassConstantBytes = 4096u;       // >= sizeof(gpu::SRasterConstants) = 2880, the largest b2
+	static constexpr uint32 PushConstantBytes = 64u;      // b0: the renderer's 16 root constants
+	static constexpr uint32 FrameConstantBytes = 1024u;   // >= sizeof(gpu::SFrameConstants) = 816
+	static constexpr uint32 PassConstantBytes = 4096u;    // >= sizeof(gpu::SRasterConstants) = 2880, the largest b2
 	// D3D12 never reads maxVersions; Vulkan needs it, and nvrhi's validation refuses 0 (validation-device.cpp:420-434).
 	static constexpr uint32 FrameConstantVersions = 64u;
 	static constexpr uint32 PassConstantVersions = 1024u;
@@ -118,6 +119,7 @@ private:
 		nvrhi::rt::AccelStructHandle Tlas;
 		nvrhi::BindingSetHandle Sets[2];   // per EPipelineKind
 	};
+
 
 	nvrhi::IDevice* Device = nullptr;
 	CLiveNvrhiObjects* LiveObjects = nullptr;

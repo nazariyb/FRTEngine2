@@ -60,6 +60,7 @@ namespace
 constexpr FStringLiteral Salt = "Міграції";
 constexpr FStringLiteral GuidA = "5d1e7a3b9c0f42d68e1a2b3c4d5e6f70";
 
+
 // What the fake steps saw, in the order they ran.
 struct SFakeRun
 {
@@ -68,6 +69,7 @@ struct SFakeRun
 	std::vector<std::filesystem::path> MaterialUses;
 	std::vector<FString> DryRunRecorded;
 };
+
 
 std::vector<SFakeRun> FakeRuns;
 
@@ -90,15 +92,50 @@ SMigrateResult RecordRun (FStringView Step, const SMigrateContext& Context, bool
 	return result;
 }
 
-SMigrateResult RunFirst (const SMigrateContext& Context) { return RecordRun("first", Context); }
-SMigrateResult RunDocs (const SMigrateContext& Context) { return RecordRun("docs", Context); }
-SMigrateResult RunDone (const SMigrateContext& Context) { return RecordRun("done", Context); }
-SMigrateResult RunLast (const SMigrateContext& Context) { return RecordRun("last", Context); }
-SMigrateResult RunRefusing (const SMigrateContext& Context) { return RecordRun("refusing", Context, false); }
-SMigrateResult RunNoMaterial (const SMigrateContext& Context) { return RecordRun("no material", Context); }
-SMigrateResult RunNoInput (const SMigrateContext& Context) { return RecordRun("no input", Context); }
-SMigrateResult RunNoTexture (const SMigrateContext& Context) { return RecordRun("no texture", Context); }
-SMigrateResult RunNoModel (const SMigrateContext& Context) { return RecordRun("no model", Context); }
+SMigrateResult RunFirst (const SMigrateContext& Context)
+{
+	return RecordRun("first", Context);
+}
+
+SMigrateResult RunDocs (const SMigrateContext& Context)
+{
+	return RecordRun("docs", Context);
+}
+
+SMigrateResult RunDone (const SMigrateContext& Context)
+{
+	return RecordRun("done", Context);
+}
+
+SMigrateResult RunLast (const SMigrateContext& Context)
+{
+	return RecordRun("last", Context);
+}
+
+SMigrateResult RunRefusing (const SMigrateContext& Context)
+{
+	return RecordRun("refusing", Context, false);
+}
+
+SMigrateResult RunNoMaterial (const SMigrateContext& Context)
+{
+	return RecordRun("no material", Context);
+}
+
+SMigrateResult RunNoInput (const SMigrateContext& Context)
+{
+	return RecordRun("no input", Context);
+}
+
+SMigrateResult RunNoTexture (const SMigrateContext& Context)
+{
+	return RecordRun("no texture", Context);
+}
+
+SMigrateResult RunNoModel (const SMigrateContext& Context)
+{
+	return RecordRun("no model", Context);
+}
 
 // Writes two files (a dry run: would), and is complete.
 SMigrateResult RunPlans (const SMigrateContext& Context)
@@ -121,7 +158,8 @@ SMigrateResult WithProblem (SMigrateResult Result, uint32 Code, FStringView Subj
 // Says it is complete, and leaves a file whose Move the VCS refused (VCS002) for a person.
 SMigrateResult RunCompleteButRefused (const SMigrateContext& Context)
 {
-	SMigrateResult result = WithProblem(RecordRun("complete but refused", Context), Vcs002, "/Project/Камінь.frtmat.yml");
+	SMigrateResult result =
+		WithProblem(RecordRun("complete but refused", Context), Vcs002, "/Project/Камінь.frtmat.yml");
 	result.Refused.push_back(FString("/Project/Камінь.frtmat.yml"));
 	return result;
 }
@@ -133,23 +171,24 @@ SMigrateResult RunCompleteWithAnError (const SMigrateContext& Context)
 }
 
 // One part available, with its function, one a later milestone's.
-constexpr SMigrationPart DocsParts[] =
-{
+constexpr SMigrationPart DocsParts[] = {
 	{ "x", "docs.x", "M7", true, &RunDocs },
 	{ "y", "docs.y", "M10", false },
 };
 
+
 class CCollectedOutput final : public IMigrateOutput
 {
 public:
-	void Print (FStringView Line) override { Lines.emplace_back(Line); }
-	void PrintJson (const json::CJsonObject& Object) override { Json.push_back(Object.ToString()); }
-	void PrintError (FStringView Line) override { Errors.emplace_back(Line); }
+	virtual void Print (FStringView Line) override { Lines.emplace_back(Line); }
+	virtual void PrintJson (const json::CJsonObject& Object) override { Json.push_back(Object.ToString()); }
+	virtual void PrintError (FStringView Line) override { Errors.emplace_back(Line); }
 
 	std::vector<FString> Lines;
 	std::vector<FString> Json;
 	std::vector<FString> Errors;
 };
+
 
 // The engine's table with its M7 steps made available, as C7's builds have it before their availability commits.
 std::vector<SMigrationStep> MakeM7Available ()
@@ -169,7 +208,9 @@ std::vector<SMigrationStep> MakeM7Available ()
 FString ReadText (const std::filesystem::path& Path)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path);
-	return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+	return bytes.has_value()
+		? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+		: FString();
 }
 
 FString Ledger (std::initializer_list<FStringView> Names)
@@ -204,7 +245,10 @@ std::vector<FString> FakeRunNames ()
 std::vector<uint8> MakePng (uint32 Size)
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(Size);
@@ -220,6 +264,7 @@ std::vector<uint8> MakePng (uint32 Size)
 	return png;
 }
 
+
 // Every file below Root: its bytes and modification time.
 struct SFileState
 {
@@ -228,6 +273,7 @@ struct SFileState
 
 	[[nodiscard]] bool operator== (const SFileState& Other) const = default;
 };
+
 
 std::map<std::filesystem::path, SFileState> SnapshotFiles (const std::filesystem::path& Root)
 {
@@ -253,6 +299,7 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 	return desc;
 }
 
+
 /**
  * The registry `migrate` opens in AssetTool (MetaCommandlets.cpp): a lifecycle of its own with the recording provider on
  * /Project and the project salt, a writer that repairs, or for a dry run a reader that writes nothing.
@@ -277,10 +324,7 @@ public:
 		bOpened = Registry->WaitForInitialScan(60.0);
 	}
 
-	~CMigrateRig ()
-	{
-		Registry->ShutDown();
-	}
+	~CMigrateRig () { Registry->ShutDown(); }
 
 	// The context AssetTool builds for /Project.
 	[[nodiscard]] SMigrateContext Context (const std::filesystem::path& Root, IMigrateOutput& Output, bool bDryRun)
@@ -292,7 +336,8 @@ public:
 		context.OwnMounts = OwnMounts;
 		context.Registry = Registry.get();
 		context.Provider = &Vcs;
-		context.Writer = Registry->GetRepairs() != nullptr ? Registry->GetRepairs()->GetWriterOf(ProjectMountId) : nullptr;
+		context.Writer =
+			Registry->GetRepairs() != nullptr ? Registry->GetRepairs()->GetWriterOf(ProjectMountId) : nullptr;
 		context.bDryRun = bDryRun;
 		context.Output = &Output;
 		context.ProjectSalt = Salt;
@@ -308,6 +353,7 @@ public:
 	bool bOpened = false;
 };
 
+
 // A context with no registry: the fake steps read nothing but what it says.
 SMigrateContext FakeContext (const std::filesystem::path& Root, bool bDryRun = false)
 {
@@ -318,16 +364,14 @@ SMigrateContext FakeContext (const std::filesystem::path& Root, bool bDryRun = f
 	return context;
 }
 
+
 // Every step the fake runs saw, each test from none, and the engine's table back after each (a failed assertion included).
 class MigrationsTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
-	{
-		FakeRuns.clear();
-	}
+	virtual void SetUp () override { FakeRuns.clear(); }
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		SetMigrationStepsForTest({});
 		FakeRuns.clear();
@@ -335,7 +379,10 @@ protected:
 
 	// Plans Step over Root and runs the plan as AssetTool does, collecting what each step gave back in order and, for a
 	// step a dry run did not preview, the step it waits for ("" for one that ran).
-	bool PlanAndRun (FStringView Step, const SMigrateContext& Context, std::vector<SMigrateResult>* OutResults = nullptr,
+	bool PlanAndRun (
+		FStringView Step,
+		const SMigrateContext& Context,
+		std::vector<SMigrateResult>* OutResults = nullptr,
 		std::vector<FString>* OutWaitsFor = nullptr)
 	{
 		const SMigratePlan plan = PlanMigrations(Step, Context.Root);
@@ -343,7 +390,9 @@ protected:
 			<< plan.UsageError.CStr() << plan.Error.CStr() << plan.InternalError.CStr();
 		SMigrateContext context = Context;
 		context.SkipParts = plan.RecordedParts;
-		return RunMigrations(plan.Steps, context, [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
+		return RunMigrations(
+			plan.Steps, context,
+			[&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
 		{
 			if (OutResults != nullptr)
 			{
@@ -363,8 +412,7 @@ protected:
 // in full are not run, the latter named); each recorded after its run; a named step runs though the root records it.
 TEST_F(MigrationsTest, AllRunsEveryPendingStepInTheTablesOrderAndNamesTheOnesRecordedAlready)
 {
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationStep table[] = {
 		{ "first", "M4", true, {}, &RunFirst },
 		{ "later", "M8", false },
 		{ "docs", "M7", true, DocsParts },
@@ -381,7 +429,9 @@ TEST_F(MigrationsTest, AllRunsEveryPendingStepInTheTablesOrderAndNamesTheOnesRec
 	EXPECT_EQ(NamesOf(plan.Recorded), (std::vector<FString> { "done" }));
 	std::vector<FString> told;
 	std::vector<SMigrateResult> results;
-	EXPECT_TRUE(RunMigrations(plan.Steps, FakeContext(root), [&] (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
+	EXPECT_TRUE(RunMigrations(
+		plan.Steps, FakeContext(root),
+		[&] (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
 	{
 		EXPECT_EQ(WaitsFor, nullptr) << "no step waits in a run that writes";
 		told.emplace_back(Step.Name);
@@ -413,8 +463,7 @@ TEST_F(MigrationsTest, AllRunsEveryPendingStepInTheTablesOrderAndNamesTheOnesRec
 // complete (AssetTool's exit code 1).
 TEST_F(MigrationsTest, AStepLeftIncompleteIsNotRecordedAndTheNextStepStillRuns)
 {
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationStep table[] = {
 		{ "refusing", "M7", true, {}, &RunRefusing },
 		{ "last", "M7", true, {}, &RunLast },
 	};
@@ -445,8 +494,7 @@ TEST_F(MigrationsTest, AStepLeftIncompleteIsNotRecordedAndTheNextStepStillRuns)
 TEST_F(MigrationsTest, AFileLeftForAPersonKeepsAStepUnrecordedAndProblemsAloneDoNot)
 {
 	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunCompleteButRefused } };
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationStep table[] = {
 		{ "refused", "M7", true, {}, &RunCompleteButRefused },
 		{ "docs", "M7", true, parts },
 		{ "problems", "M7", true, {}, &RunCompleteWithAnError },
@@ -509,9 +557,11 @@ TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 		EXPECT_FALSE(results[1].bRecorded);
 		EXPECT_EQ(waitsFor, (std::vector<FString> { "", "metas" }));
 		ASSERT_EQ(output.Lines.size(), 1u);
-		EXPECT_TRUE(output.Lines[0].StartsWith("  would create  /Project/Textures/Камінь.png.meta  {")) << output.Lines[0].CStr();
+		EXPECT_TRUE(output.Lines[0].StartsWith("  would create  /Project/Textures/Камінь.png.meta  {"))
+			<< output.Lines[0].CStr();
 		ASSERT_EQ(output.Json.size(), 1u);
-		EXPECT_TRUE(output.Json[0].Contains("\"kind\":\"meta\",\"path\":\"/Project/Textures/Камінь.png\"")) << output.Json[0].CStr();
+		EXPECT_TRUE(output.Json[0].Contains("\"kind\":\"meta\",\"path\":\"/Project/Textures/Камінь.png\""))
+			<< output.Json[0].CStr();
 		EXPECT_TRUE(output.Json[0].EndsWith("\"dryRun\":true}")) << output.Json[0].CStr();
 		const FStringView line = output.Lines[0].View();
 		planned = FString(line.Mid(line.Find("{") + 1u, SGuid::TextLength));
@@ -529,7 +579,8 @@ TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 	EXPECT_TRUE(results[0].bRecorded) << results[0].Error.CStr();
 	EXPECT_TRUE(results[0].Refused.empty());
 	ASSERT_EQ(output.Lines.size(), 1u);
-	EXPECT_EQ(output.Lines[0], FString::Format("  created  /Project/Textures/Камінь.png.meta  {{{}}}", planned)) << "what the dry run said";
+	EXPECT_EQ(output.Lines[0], FString::Format("  created  /Project/Textures/Камінь.png.meta  {{{}}}", planned))
+		<< "what the dry run said";
 	EXPECT_TRUE(ReadText(std::filesystem::path(stone) += ".meta").Contains(planned));
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "metas" }));
 	ASSERT_EQ(FakeRuns.size(), 1u);
@@ -543,8 +594,7 @@ TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 // which then sees the tree a run would; a run that writes runs every step.
 TEST_F(MigrationsTest, ADryRunPreviewsNoStepAfterOneThatWouldWrite)
 {
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationStep table[] = {
 		{ "plans", "M4", true, {}, &RunPlans },
 		{ "refusing", "M7", true, {}, &RunRefusing },
 		{ "last", "M7", true, {}, &RunLast },
@@ -567,7 +617,10 @@ TEST_F(MigrationsTest, ADryRunPreviewsNoStepAfterOneThatWouldWrite)
 	}
 	EXPECT_FALSE(std::filesystem::exists(GetMigrationsPath(root)));
 
-	static constexpr SMigrationStep refusingFirst[] = { { "refusing", "M7", true, {}, &RunRefusing }, { "last", "M7", true, {}, &RunLast } };
+	static constexpr SMigrationStep refusingFirst[] = {
+		{ "refusing", "M7", true, {}, &RunRefusing },
+		{ "last", "M7", true, {}, &RunLast }
+	};
 	SetMigrationStepsForTest(refusingFirst);
 	FakeRuns.clear();
 	waitsFor.clear();
@@ -591,9 +644,11 @@ TEST_F(MigrationsTest, ADryRunPreviewsNoStepAfterOneThatWouldWrite)
 // its steps are in the file.
 TEST_F(MigrationsTest, ADryRunTellsEachStepWhatItsEarlierCompleteStepsWouldRecord)
 {
-	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "z", "docs.z", "M7", true, &RunLast } };
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationPart parts[] = {
+		{ "x", "docs.x", "M7", true, &RunDocs },
+		{ "z", "docs.z", "M7", true, &RunLast }
+	};
+	static constexpr SMigrationStep table[] = {
 		{ "first", "M4", true, {}, &RunFirst },
 		{ "refusing", "M7", true, {}, &RunRefusing },
 		{ "docs", "M7", true, parts },
@@ -605,8 +660,15 @@ TEST_F(MigrationsTest, ADryRunTellsEachStepWhatItsEarlierCompleteStepsWouldRecor
 	std::vector<FString> waitsFor;
 	EXPECT_FALSE(PlanAndRun({}, FakeContext(root, true), nullptr, &waitsFor)) << "refusing leaves a file for a person";
 	EXPECT_EQ(waitsFor, (std::vector<FString> { "", "", "", "" })) << "no step would write a file";
-	ASSERT_EQ(FakeRunNames(), (std::vector<FString> { "first", "refusing", "docs", "last", "done" })) << "docs.z runs RunLast";
-	const std::vector<std::vector<FString>> told = { {}, { "first" }, { "first" }, { "first", "docs.x" }, { "first", "docs.x", "docs.z" } };
+	ASSERT_EQ(FakeRunNames(), (std::vector<FString> { "first", "refusing", "docs", "last", "done" }))
+		<< "docs.z runs RunLast";
+	const std::vector<std::vector<FString>> told = {
+		{},
+		{ "first" },
+		{ "first" },
+		{ "first", "docs.x" },
+		{ "first", "docs.x", "docs.z" }
+	};
 	for (size_t i = 0u; i < told.size(); ++i)
 	{
 		EXPECT_EQ(FakeRuns[i].DryRunRecorded, told[i]) << FakeRuns[i].Step.CStr();
@@ -630,23 +692,27 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 {
 	CRulesTree tree("Пізніший крок");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
-	EXPECT_EQ(PlanMigrations("ніщо", root).UsageError, "migrate: no step 'ніщо' (metas, material-refs, documents, texture-colorspaces, model-materials)");
+	EXPECT_EQ(
+		PlanMigrations("ніщо", root).UsageError,
+		"migrate: no step 'ніщо' (metas, material-refs, documents, texture-colorspaces, model-materials)");
 	// The functions only where the migrations are built: a build without dev tools keeps the material migrations' entries,
 	// which the hosts' gate reads, with none (Migrations.cpp), and has no AssetTool to run them.
 	for (const SMigrationStep& step : GetMigrationSteps())
 	{
 		EXPECT_FALSE(FStringView(step.Milestone).IsEmpty()) << FString(step.Name).CStr();
-		EXPECT_TRUE(step.Parts.empty() || step.Run == nullptr) << "a step that migrates per kind runs its parts' functions: " << FString(step.Name).CStr();
+		EXPECT_TRUE(step.Parts.empty() || step.Run == nullptr)
+			<< "a step that migrates per kind runs its parts' functions: " << FString(step.Name).CStr();
 		for (const SMigrationPart& part : step.Parts)
 		{
 			EXPECT_FALSE(FStringView(part.Milestone).IsEmpty()) << FString(part.Recorded).CStr();
 #if FRT_WITH_DEV_TOOLS
-			EXPECT_TRUE(!part.bAvailable || part.Run != nullptr) << "an available part of the engine's has its function: " << FString(part.Recorded).CStr();
+			EXPECT_TRUE(!part.bAvailable || part.Run != nullptr)
+				<< "an available part of the engine's has its function: " << FString(part.Recorded).CStr();
 #endif
 		}
 #if FRT_WITH_DEV_TOOLS
-		EXPECT_TRUE(!step.bAvailable || !step.Parts.empty() || step.Run != nullptr) << "an available step of the engine's has its function: "
-			<< FString(step.Name).CStr();
+		EXPECT_TRUE(!step.bAvailable || !step.Parts.empty() || step.Run != nullptr)
+			<< "an available step of the engine's has its function: " << FString(step.Name).CStr();
 #endif
 	}
 	// M8: texture-colorspaces is available since C8's availability commit, which followed the content commit its function
@@ -682,8 +748,7 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 	// A step this engine cannot run yet, now a test table's (model-materials was the engine's until C9): its milestone and
 	// the runnable steps are named, and nothing is planned.
 	static constexpr SMigrationPart laterParts[] = { { "y", "docs.y", "M10", false, &RunDocs } };
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationStep table[] = {
 		{ "docs", "M7", true, laterParts },
 		{ "bare", "M7", true },
 		{ "later", "M10", false },
@@ -699,14 +764,21 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 
 	// A part made available without its function (M10 flipping `input` and forgetting it) is caught before anything runs,
 	// named or by --all, though the part beside it has one.
-	static constexpr SMigrationPart bareParts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true } };
-	static constexpr SMigrationStep partTable[] = { { "first", "M4", true, {}, &RunFirst }, { "docs", "M7", true, bareParts } };
+	static constexpr SMigrationPart bareParts[] = {
+		{ "x", "docs.x", "M7", true, &RunDocs },
+		{ "y", "docs.y", "M10", true }
+	};
+	static constexpr SMigrationStep partTable[] = {
+		{ "first", "M4", true, {}, &RunFirst },
+		{ "docs", "M7", true, bareParts }
+	};
 	SetMigrationStepsForTest(partTable);
 	for (const FStringView step : { FStringView("docs"), FStringView() })
 	{
 		const SMigratePlan plan = PlanMigrations(step, root);
 		EXPECT_TRUE(plan.Steps.empty()) << FString(step).CStr();
-		EXPECT_EQ(plan.InternalError, "migrate docs: the part docs.y is available but has no function (an engine bug)") << FString(step).CStr();
+		EXPECT_EQ(plan.InternalError, "migrate docs: the part docs.y is available but has no function (an engine bug)")
+			<< FString(step).CStr();
 	}
 	EXPECT_TRUE(FakeRuns.empty());
 }
@@ -743,14 +815,18 @@ TEST_F(MigrationsTest, APartIsRecordedOnceUnderItsOwnNameAndNeverUnderItsSteps)
 // part left; once that part completes, --all runs it - the recorded one not again - and records it beside the other.
 TEST_F(MigrationsTest, EachPartIsRecordedOnItsOwnSoAPartLeftForAPersonKeepsNoOtherBack)
 {
-	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true, &RunRefusing } };
+	static constexpr SMigrationPart parts[] = {
+		{ "x", "docs.x", "M7", true, &RunDocs },
+		{ "y", "docs.y", "M10", true, &RunRefusing }
+	};
 	static constexpr SMigrationStep table[] = { { "docs", "M7", true, parts } };
 	CRulesTree tree("Окремі частини");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
 	SetMigrationStepsForTest(table);
 	std::vector<SMigrateResult> results;
 	EXPECT_FALSE(PlanAndRun({}, FakeContext(root), &results));
-	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "docs", "refusing" })) << "each available part, in the table's order";
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "docs", "refusing" }))
+		<< "each available part, in the table's order";
 	ASSERT_EQ(results.size(), 1u);
 	EXPECT_FALSE(results[0].bComplete);
 	EXPECT_FALSE(results[0].bRecorded) << "not every part of the step is listed";
@@ -758,9 +834,14 @@ TEST_F(MigrationsTest, EachPartIsRecordedOnItsOwnSoAPartLeftForAPersonKeepsNoOth
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x" }));
 	const std::optional<SDiagnostic> gap = FindMigrationGap(root, "/Project", false);
 	ASSERT_TRUE(gap.has_value());
-	EXPECT_EQ(gap->Message, "/Project is behind this engine: Schemas/Migrations.yml does not list docs.y (run FRT.bat assets migrate --all)");
+	EXPECT_EQ(
+		gap->Message,
+		"/Project is behind this engine: Schemas/Migrations.yml does not list docs.y (run FRT.bat assets migrate --all)");
 
-	static constexpr SMigrationPart settled[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true, &RunLast } };
+	static constexpr SMigrationPart settled[] = {
+		{ "x", "docs.x", "M7", true, &RunDocs },
+		{ "y", "docs.y", "M10", true, &RunLast }
+	};
 	static constexpr SMigrationStep settledTable[] = { { "docs", "M7", true, settled } };
 	SetMigrationStepsForTest(settledTable);
 	FakeRuns.clear();
@@ -779,19 +860,21 @@ TEST_F(MigrationsTest, EachPartIsRecordedOnItsOwnSoAPartLeftForAPersonKeepsNoOth
 // the root records. Each part's line has its own counts.
 TEST_F(MigrationsTest, AllRunsOnlyThePartsTheRootLacksAndTheStepByNameRunsEveryPart)
 {
-	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true, &RunPlans },
-		{ "z", "docs.z", "M11", false } };
+	static constexpr SMigrationPart parts[] = {
+		{ "x", "docs.x", "M7", true, &RunDocs },
+		{ "y", "docs.y", "M10", true, &RunPlans },
+		{ "z", "docs.z", "M11", false }
+	};
 	static constexpr SMigrationStep table[] = { { "docs", "M7", true, parts } };
 	SetMigrationStepsForTest(table);
 	struct SCase
 	{
-		FStringView Step;                            // empty: --all
+		FStringView Step;   // empty: --all
 		std::initializer_list<FStringView> Recorded;
 		std::vector<FString> Runs;
-		std::vector<bool> Skipped;                   // per available part; empty: the step is not run
+		std::vector<bool> Skipped;   // per available part; empty: the step is not run
 	};
-	const SCase cases[] =
-	{
+	const SCase cases[] = {
 		{ "", {}, { "docs", "plans" }, { false, false } },
 		{ "", { "docs.x" }, { "plans" }, { true, false } },
 		{ "", { "docs.y" }, { "docs" }, { false, true } },
@@ -831,7 +914,8 @@ TEST_F(MigrationsTest, AllRunsOnlyThePartsTheRootLacksAndTheStepByNameRunsEveryP
 			EXPECT_EQ(FStringView(part.Recorded), i == 0u ? "docs.x" : "docs.y");
 			EXPECT_EQ(part.bSkipped, c.Skipped[i]);
 			EXPECT_TRUE(part.bComplete && part.bRecorded);
-			const bool bWas = std::find(c.Recorded.begin(), c.Recorded.end(), FStringView(part.Recorded)) != c.Recorded.end();
+			const bool bWas =
+				std::find(c.Recorded.begin(), c.Recorded.end(), FStringView(part.Recorded)) != c.Recorded.end();
 			EXPECT_EQ(part.bWasRecorded, bWas);
 			EXPECT_EQ(part.Changed, i == 1u && !part.bSkipped ? 2u : 0u);
 			changed += part.Changed;
@@ -844,7 +928,10 @@ TEST_F(MigrationsTest, AllRunsOnlyThePartsTheRootLacksAndTheStepByNameRunsEveryP
 // moved and not yet written, so a step that finds nothing left to do there says nothing about the root.
 TEST_F(MigrationsTest, AnOperationLeftUnfinishedKeepsEveryStepFromRunningAndFromBeingRecorded)
 {
-	static constexpr SMigrationStep table[] = { { "first", "M4", true, {}, &RunFirst }, { "docs", "M7", true, DocsParts } };
+	static constexpr SMigrationStep table[] = {
+		{ "first", "M4", true, {}, &RunFirst },
+		{ "docs", "M7", true, DocsParts }
+	};
 	SetMigrationStepsForTest(table);
 	CRulesTree tree("Незавершена дія");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
@@ -884,8 +971,7 @@ TEST_F(MigrationsTest, AnOperationLeftUnfinishedKeepsEveryStepFromRunningAndFrom
 // MIG001 naming the part and the command; recording the part brings it up to date.
 TEST_F(MigrationsTest, ARootLackingAnAvailablePartIsMig001InTheGateAndInValidate)
 {
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationStep table[] = {
 		{ "first", "M4", true, {}, &RunFirst },
 		{ "docs", "M7", true, DocsParts },
 	};
@@ -896,7 +982,9 @@ TEST_F(MigrationsTest, ARootLackingAnAvailablePartIsMig001InTheGateAndInValidate
 	const std::optional<SDiagnostic> gap = FindMigrationGap(root, "/Project", false);
 	ASSERT_TRUE(gap.has_value());
 	EXPECT_EQ(gap->Code, Mig001);
-	EXPECT_EQ(gap->Message, "/Project is behind this engine: Schemas/Migrations.yml does not list docs.x (run FRT.bat assets migrate --all)");
+	EXPECT_EQ(
+		gap->Message,
+		"/Project is behind this engine: Schemas/Migrations.yml does not list docs.x (run FRT.bat assets migrate --all)");
 
 	{
 		CMigrateRig rig(tree, false);
@@ -906,7 +994,8 @@ TEST_F(MigrationsTest, ARootLackingAnAvailablePartIsMig001InTheGateAndInValidate
 		options.Scope = { ProjectMountId };
 		std::vector<SDiagnostic> problems;
 		RunValidation(rig.Registry->Live(), options, problems);
-		const auto mig001 = std::find_if(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Mig001; });
+		const auto mig001 = std::find_if(
+			problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Mig001; });
 		ASSERT_NE(mig001, problems.end()) << test::rules::DescribeDiagnostics(problems).CStr();
 		EXPECT_EQ(mig001->Subject, "/Project");
 		EXPECT_EQ(mig001->Message, gap->Message);
@@ -921,8 +1010,7 @@ TEST_F(MigrationsTest, ARootLackingAnAvailablePartIsMig001InTheGateAndInValidate
 // behind, is never run, and stays in the file when another step records itself.
 TEST_F(MigrationsTest, ARecordedStepThisEngineMarksUnavailableIsKeptAndIsNotBehind)
 {
-	static constexpr SMigrationStep table[] =
-	{
+	static constexpr SMigrationStep table[] = {
 		{ "first", "M4", true, {}, &RunFirst },
 		{ "later", "M8", false },
 	};
@@ -971,7 +1059,9 @@ TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 		parts.assign(step.Parts.begin(), step.Parts.end());
 		for (SMigrationPart& part : parts)
 		{
-			part.Run = !part.bAvailable ? nullptr : FStringView(part.Recorded) == "documents.input" ? &RunNoInput : &RunNoMaterial;
+			part.Run = !part.bAvailable ? nullptr
+				: FStringView(part.Recorded) == "documents.input" ? &RunNoInput
+				: &RunNoMaterial;
 		}
 		step.Parts = parts;
 	}
@@ -984,15 +1074,19 @@ TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 	context.bEngine = true;
 	std::vector<SMigrateResult> results;
 	ASSERT_TRUE(PlanAndRun({}, context, &results));
-	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "no material", "no material", "no input", "no texture", "no model" }))
+	EXPECT_EQ(
+		FakeRunNames(), (std::vector<FString> { "no material", "no material", "no input", "no texture", "no model" }))
 		<< "material-refs, documents' two parts, texture-colorspaces, then model-materials";
 	for (const SMigrateResult& result : results)
 	{
 		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(result.bRecorded);
 	}
-	EXPECT_EQ(ReadText(GetMigrationsPath(engine)), Ledger({ "documents.input", "documents.material", "material-refs", "metas",
-		"model-materials", "texture-colorspaces" }));
+	EXPECT_EQ(
+		ReadText(GetMigrationsPath(engine)),
+		Ledger({
+			"documents.input", "documents.material", "material-refs", "metas", "model-materials", "texture-colorspaces"
+		}));
 	EXPECT_FALSE(FindMigrationGap(engine, "/Engine", true).has_value());
 }
 
@@ -1002,11 +1096,15 @@ TEST_F(MigrationsTest, ARootThatRecordsEveryStepButTheInputPartIsBehindAndRunsTh
 {
 	CRulesTree tree("Без вводу");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
-	test::rules::WriteFile(GetMigrationsPath(root), Ledger({ "documents.material", "material-refs", "metas", "model-materials", "texture-colorspaces" }));
+	test::rules::WriteFile(
+		GetMigrationsPath(root),
+		Ledger({ "documents.material", "material-refs", "metas", "model-materials", "texture-colorspaces" }));
 	const std::optional<SDiagnostic> gap = FindMigrationGap(root, "/Project", false);
 	ASSERT_TRUE(gap.has_value());
 	EXPECT_EQ(gap->Code, Mig001);
-	EXPECT_EQ(gap->Message, "/Project is behind this engine: Schemas/Migrations.yml does not list documents.input (run FRT.bat assets migrate --all)");
+	EXPECT_EQ(
+		gap->Message,
+		"/Project is behind this engine: Schemas/Migrations.yml does not list documents.input (run FRT.bat assets migrate --all)");
 
 	std::vector<SMigrationStep> table(GetMigrationSteps().begin(), GetMigrationSteps().end());
 	std::vector<SMigrationPart> parts;
@@ -1027,8 +1125,11 @@ TEST_F(MigrationsTest, ARootThatRecordsEveryStepButTheInputPartIsBehindAndRunsTh
 	SetMigrationStepsForTest(table);
 	ASSERT_TRUE(PlanAndRun({}, FakeContext(root)));
 	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "no input" }));
-	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "documents.input", "documents.material", "material-refs", "metas", "model-materials",
-		"texture-colorspaces" }));
+	EXPECT_EQ(
+		ReadText(GetMigrationsPath(root)),
+		Ledger({
+			"documents.input", "documents.material", "material-refs", "metas", "model-materials", "texture-colorspaces"
+		}));
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
 }
 
@@ -1043,11 +1144,14 @@ TEST_F(MigrationsTest, WithTheM7StepsAvailableWriteCurrentMigrationsGivesARootTh
 	const std::filesystem::path root = tree.Tree.ProjectDir();
 	SetMigrationStepsForTest(table);
 	test::meta::WriteCurrentMigrations(root);
-	EXPECT_EQ(ReadText(GetMigrationsPath(root)), "FormatVersion: 1\nApplied:\n  - documents.input\n  - documents.material\n  - material-refs\n"
+	EXPECT_EQ(
+		ReadText(GetMigrationsPath(root)),
+		"FormatVersion: 1\nApplied:\n  - documents.input\n  - documents.material\n  - material-refs\n"
 		"  - metas\n  - model-materials\n  - texture-colorspaces\n");
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
 	SetMigrationStepsForTest({});
-	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value()) << "the engine's table, whichever M7 steps it has made available";
+	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value())
+		<< "the engine's table, whichever M7 steps it has made available";
 }
 
 // --material-uses: each name against the working directory unless absolute, a name given twice taken once; an empty list,
@@ -1063,12 +1167,14 @@ TEST_F(MigrationsTest, MaterialUsesResolveAgainstTheWorkingDirectoryAndReachTheS
 
 	std::vector<std::filesystem::path> files;
 	FString error;
-	const FString value = FString::Format("Використання Demo.txt,{},Використання Demo.txt", FString::FromPath(absolute));
+	const FString value =
+		FString::Format("Використання Demo.txt,{},Використання Demo.txt", FString::FromPath(absolute));
 	ASSERT_TRUE(ParseMaterialUseFiles(value, dir, files, error)) << error.CStr();
 	ASSERT_EQ(files.size(), 2u);
 	EXPECT_EQ(files[0], relative.lexically_normal());
 	EXPECT_EQ(files[1], absolute.lexically_normal());
-	for (const FStringView bad : { FStringView(""), FStringView("Використання Demo.txt,,x"), FStringView("Немає.txt"), FStringView(".") })
+	for (const FStringView bad :
+		{ FStringView(""), FStringView("Використання Demo.txt,,x"), FStringView("Немає.txt"), FStringView(".") })
 	{
 		std::vector<std::filesystem::path> refused;
 		FString why;
@@ -1076,7 +1182,10 @@ TEST_F(MigrationsTest, MaterialUsesResolveAgainstTheWorkingDirectoryAndReachTheS
 		EXPECT_FALSE(why.IsEmpty()) << FString(bad).CStr();
 	}
 
-	static constexpr SMigrationStep table[] = { { "first", "M4", true, {}, &RunFirst }, { "docs", "M7", true, DocsParts } };
+	static constexpr SMigrationStep table[] = {
+		{ "first", "M4", true, {}, &RunFirst },
+		{ "docs", "M7", true, DocsParts }
+	};
 	SetMigrationStepsForTest(table);
 	SMigrateContext context = FakeContext(dir, true);
 	context.MaterialUseFiles = files;

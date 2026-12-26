@@ -32,22 +32,26 @@ bool IsSameFolder (const std::filesystem::path& A, const std::filesystem::path& 
 {
 	const std::filesystem::path a = platform::NormalizePath(A);
 	const std::filesystem::path b = platform::NormalizePath(B);
-	return CompareStringOrdinal(a.c_str(), static_cast<int>(a.native().size()), b.c_str(), static_cast<int>(b.native().size()), TRUE) == CSTR_EQUAL;
+	return CompareStringOrdinal(
+		a.c_str(), static_cast<int>(a.native().size()), b.c_str(), static_cast<int>(b.native().size()), TRUE)
+		== CSTR_EQUAL;
 }
+
 
 // A directory of this test's own with a non-ASCII name, gone afterwards.
 class ToolLocateHelpersTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Пошук 查找 {}", ::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Пошук 查找 {}", ::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -69,7 +73,8 @@ TEST_F(ToolLocateHelpersTest, FindSteamRootAnswersOrGivesNulloptAndNeverThrows)
 	EXPECT_NO_THROW(root = platform::FindSteamRoot());
 	if (!root.has_value())
 	{
-		std::printf("[ steam ] no Steam on this machine (HKCU\\Software\\Valve\\Steam\\SteamPath is not set, or names no folder)\n");
+		std::printf(
+			"[ steam ] no Steam on this machine (HKCU\\Software\\Valve\\Steam\\SteamPath is not set, or names no folder)\n");
 		return;
 	}
 	// An absolute folder that exists, normalized: Windows' separators, no trailing one. Compared as text: paths compare
@@ -141,16 +146,19 @@ TEST_F(ToolLocateHelpersTest, AnExecutablesVersionIsItsVersionResource)
 	ASSERT_TRUE(inPlace.has_value());
 	EXPECT_EQ(inPlace->Build, version->Build);
 	EXPECT_EQ(inPlace->Revision, version->Revision);
-	EXPECT_TRUE((inPlace->Major == 10u && inPlace->Minor == 0u) || (inPlace->Major == 6u && inPlace->Minor == 2u)) << ToText(*inPlace).CStr();
+	EXPECT_TRUE((inPlace->Major == 10u && inPlace->Minor == 0u) || (inPlace->Major == 6u && inPlace->Minor == 2u))
+		<< ToText(*inPlace).CStr();
 	std::printf("[ version ] %s in place: %s\n", FString::FromPath(notepad).CStr(), ToText(*inPlace).CStr());
 
 	// Core-Test.exe: its own version resource, if its build gave it one, else none.
 	const std::filesystem::path self = platform::GetExecutablePath();
 	// RT_VERSION is resource type 16, named here in its wide form whatever UNICODE says.
-	const bool bHasResource = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(VS_VERSION_INFO), MAKEINTRESOURCEW(16)) != nullptr;
+	const bool bHasResource =
+		FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(VS_VERSION_INFO), MAKEINTRESOURCEW(16)) != nullptr;
 	const std::optional<platform::SFileVersion> own = platform::GetExecutableVersion(self);
 	EXPECT_EQ(own.has_value(), bHasResource);
-	std::printf("[ version ] %s has %s\n", FString::FromPath(self.filename()).CStr(),
+	std::printf(
+		"[ version ] %s has %s\n", FString::FromPath(self.filename()).CStr(),
 		own.has_value() ? FString::Format("version resource {}", ToText(*own)).CStr() : "no version resource");
 
 	// A file that is no executable, and no file.

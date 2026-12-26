@@ -61,6 +61,7 @@ bool HasAnyModifier (SFlags<input::EInputModifier> Modifiers)
 }
 }
 
+
 CEditor::CEditor (CEngine& InEngine)
 	: Engine(InEngine)
 	, Module(InEngine.GetGameModule())
@@ -70,8 +71,7 @@ CEditor::CEditor (CEngine& InEngine)
 	, DocumentHost(InEngine)
 	, Documents(&DocumentHost)
 	, Inspector(InEngine)
-{
-}
+{}
 
 CEditor::~CEditor ()
 {
@@ -124,7 +124,8 @@ bool CEditor::StartUp ()
 
 	// Shipped bindings, then the user's overrides - a scripted run's own, so that it neither
 	// depends on nor touches the user's.
-	Input.Load(paths::GetEngineDir() / "Editor" / "Config" / "EditorInput.ini",
+	Input.Load(
+		paths::GetEngineDir() / "Editor" / "Config" / "EditorInput.ini",
 		SmokeTest ? SmokeTest->GetOutputDir() / "EditorInput.ini" : paths::GetEditorUserDir() / "EditorInput.ini",
 		Engine.GetFileWatcher());
 	ApplyInputConfig(true);
@@ -196,7 +197,8 @@ int CEditor::Run ()
 		CWorldScene& world = GetActiveWorld();
 		// The first frames measure start-up, not frame time.
 		const float frameSample = realDeltaSeconds * 1000.0f;
-		FrameMilliseconds = Engine.GetFrameIndex() <= 2u ? frameSample : FrameMilliseconds + (frameSample - FrameMilliseconds) * 0.1f;
+		FrameMilliseconds =
+			Engine.GetFrameIndex() <= 2u ? frameSample : FrameMilliseconds + (frameSample - FrameMilliseconds) * 0.1f;
 
 		// ---- UI ----
 		// Focus moves before the dock space updates: its tab bars follow the focused window, so
@@ -335,8 +337,11 @@ void CEditor::ApplyInputConfig (bool bInitial)
 	const std::vector<FString>& problems = Input.GetProblems();
 	if (!problems.empty())
 	{
-		PostNotice(problems.size() == 1u ? "Input config: " + problems.front()
-			: FString::Format("Input config: {} problems, first: {}", problems.size(), problems.front()), true);
+		PostNotice(
+			problems.size() == 1u
+				? "Input config: " + problems.front()
+				: FString::Format("Input config: {} problems, first: {}", problems.size(), problems.front()),
+			true);
 	}
 	else if (!bInitial)
 	{
@@ -473,7 +478,10 @@ void CEditor::ApplyCommand (const SEditorCommand& Command)
 		case EEditorCommand::ToggleRenderMode:
 		{
 			graphics::CRenderView& view = Viewports[viewport].GetView();
-			view.SetRenderMode(view.GetRenderMode() == graphics::ERenderMode::Raster ? graphics::ERenderMode::Raytracing : graphics::ERenderMode::Raster);
+			view.SetRenderMode(
+				view.GetRenderMode() == graphics::ERenderMode::Raster
+					? graphics::ERenderMode::Raytracing
+					: graphics::ERenderMode::Raster);
 			break;
 		}
 		case EEditorCommand::ResetLayout:
@@ -492,8 +500,7 @@ void CEditor::ApplyCommand (const SEditorCommand& Command)
 			Engine.RequestQuit(0);
 			break;
 		}
-		default:
-			break;
+		default: break;
 	}
 }
 
@@ -541,7 +548,9 @@ bool CEditor::BuildEditWorld ()
 		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 		bScanCompleteAtFirstBuildWorld = registry == nullptr || registry->IsInitialScanComplete();
 	}
-	const SGameContext context { *EditWorld, Engine.GetAssets(), *EditWorldAssets, Engine.GetModuleAssets(), Engine.GetConfig() };
+	const SGameContext context {
+		*EditWorld, Engine.GetAssets(), *EditWorldAssets, Engine.GetModuleAssets(), Engine.GetConfig()
+	};
 	// The game's own time, its loads included (FRT.bat verify reports it beside the registry's wait before it). BuildWorld is a
 	// loading phase (design §8.11): what it requests loads as one batch, and the phase's end waits for it.
 	const uint64 start = platform::ReadTimestamp();
@@ -760,11 +769,14 @@ void CEditor::DrawMainMenu ()
 	if (ImGui::BeginMenu("Play"))
 	{
 		const bool bPlaying = Play.IsPlaying();
-		if (ImGui::MenuItem(bPlaying ? "Stop" : "Play", shortcut(EEditorCommand::TogglePlay), false, bPlaying || Module.IsLoaded()))
+		if (ImGui::MenuItem(
+			bPlaying ? "Stop" : "Play", shortcut(EEditorCommand::TogglePlay), false, bPlaying || Module.IsLoaded()))
 		{
 			Execute(EEditorCommand::TogglePlay);
 		}
-		if (ImGui::MenuItem(bPlaying ? "Pause" : "Start Paused", shortcut(EEditorCommand::TogglePause), bPlaying ? Play.IsPaused() : bStartPaused))
+		if (ImGui::MenuItem(
+			bPlaying ? "Pause" : "Start Paused", shortcut(EEditorCommand::TogglePause),
+			bPlaying ? Play.IsPaused() : bStartPaused))
 		{
 			Execute(EEditorCommand::TogglePause);
 		}
@@ -786,7 +798,8 @@ void CEditor::DrawViewports ()
 		if (shown >= 0)
 		{
 			args.Presentation = i != shown ? EViewportPresentation::Covered
-				: FullscreenViewport >= 0 ? EViewportPresentation::Fullscreen : EViewportPresentation::Maximized;
+				: FullscreenViewport >= 0 ? EViewportPresentation::Fullscreen
+				: EViewportPresentation::Maximized;
 		}
 		args.bTakeFocus = FocusRequest == i;
 		args.bPlaying = Play.IsPlaying();
@@ -863,16 +876,16 @@ void CEditor::UpdateCameraInput (float RealDeltaSeconds)
 	for (uint8 i = 0u; i < static_cast<uint8>(EViewportKey::Count); ++i)
 	{
 		const EViewportKey key = static_cast<EViewportKey>(i);
-		navigation.Keys[i] =
-			(bFlightKeys && Input.IsKeyDown(EViewportKeySet::Flight, key, device)) ||
-			(bKeyboardKeys && Input.IsKeyDown(EViewportKeySet::Keyboard, key, device));
+		navigation.Keys[i] = (bFlightKeys && Input.IsKeyDown(EViewportKeySet::Flight, key, device))
+			|| (bKeyboardKeys && Input.IsKeyDown(EViewportKeySet::Keyboard, key, device));
 	}
 	SceneCameraController.Update(SceneCamera, navigation, RealDeltaSeconds);
 
 	// A right-drag on the Game view while playing: the mouse is the game's until the button is
 	// released (Unreal's "capture during mouse down"). A placeholder for a cursor mode the game
 	// itself will request.
-	bGameLook = !scene.bNavigating && game.bNavigating && (game.NavigationButtons & viewport_button::Right) != 0u && Play.IsPlaying();
+	bGameLook = !scene.bNavigating && game.bNavigating && (game.NavigationButtons & viewport_button::Right) != 0u
+		&& Play.IsPlaying();
 
 	// The cursor hides and stays put while a drag navigates (Unreal), and comes back where the
 	// drag started.
@@ -887,8 +900,8 @@ SGameInput CEditor::RouteGameInput () const
 	const SViewportFrame& game = Viewports[GameIndex].GetFrame();
 	const ImGuiIO& io = ImGui::GetIO();
 	const bool bMouseElsewhere = ImGui::IsAnyMouseDown() && !game.bNavigating;
-	const bool bHasInput = game.bVisible && game.bFocused && !io.WantTextInput && !bMouseElsewhere &&
-		!Viewports[SceneIndex].GetFrame().bNavigating;
+	const bool bHasInput = game.bVisible && game.bFocused && !io.WantTextInput && !bMouseElsewhere
+		&& !Viewports[SceneIndex].GetFrame().bNavigating;
 
 	SGameInput input;
 	input.ViewAspect = Viewports[GameIndex].GetAspect();

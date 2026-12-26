@@ -49,15 +49,17 @@ struct SToolSearchRoots
 	std::optional<std::filesystem::path> SteamRoot;
 };
 
+
 // Where a tool installs, and the oldest version that is accepted (a tool's facts).
 struct SToolInstallLayout
 {
-	FStringView ProgramFilesVendor;     // "Blender Foundation"
-	FStringView ProgramFilesPrefix;     // "Blender ": the vendor folder's "Blender *" folders
-	FStringView SteamAppFolder;         // "Blender": steamapps/common/Blender
-	FStringView ExeName;                // "blender.exe" (name and the platform's executable suffix)
-	platform::SFileVersion MinVersion;  // { 4, 2 }
+	FStringView ProgramFilesVendor;      // "Blender Foundation"
+	FStringView ProgramFilesPrefix;      // "Blender ": the vendor folder's "Blender *" folders
+	FStringView SteamAppFolder;          // "Blender": steamapps/common/Blender
+	FStringView ExeName;                 // "blender.exe" (name and the platform's executable suffix)
+	platform::SFileVersion MinVersion;   // { 4, 2 }
 };
+
 
 // Where a candidate was found (its source, for ties).
 enum class EToolCandidateSource : uint8
@@ -66,12 +68,14 @@ enum class EToolCandidateSource : uint8
 	Steam,
 };
 
+
 struct SToolCandidate
 {
 	std::filesystem::path Exe;                       // absolute, lexically normal
 	std::optional<platform::SFileVersion> Version;   // its version resource; nullopt without one
 	EToolCandidateSource Source = EToolCandidateSource::ProgramFiles;
 };
+
 
 // What a locate found: Exe and its Version when bFound; else Reason in IMP010's words (empty for the plain "not found",
 // which DescribeToolUnavailable writes) and, for a too-old executable, the Exe it rejected.
@@ -83,8 +87,9 @@ struct SToolLocation
 	FString Reason;
 };
 
+
 // An executable's file version: platform::GetExecutableVersion, or a test's stand-in.
-using FToolVersionQuery = TFunctionRef<std::optional<platform::SFileVersion> (const std::filesystem::path& Exe)>;
+using FToolVersionQuery = TFunctionRef<std::optional<platform::SFileVersion>(const std::filesystem::path& Exe)>;
 
 // The "path" values of libraryfolders.vdf's "libraryfolders" block, in file order, with KeyValues escapes undone (\\ \"
 // \n \t). Steam's older form, a library as a numbered key's value, is read too. A malformed file gives the paths read
@@ -92,20 +97,29 @@ using FToolVersionQuery = TFunctionRef<std::optional<platform::SFileVersion> (co
 [[nodiscard]] FRT_CORE_API std::vector<std::filesystem::path> ParseSteamLibraryFolders (FStringView Vdf);
 // Every Steam library under SteamRoot: the root first unless the file lists it, then steamapps/libraryfolders.vdf's, each
 // once (paths compared as NormalizePath and GetRelativePath compare). Just the root when the file is missing or unreadable.
-[[nodiscard]] FRT_CORE_API std::vector<std::filesystem::path> ListSteamLibraries (const std::filesystem::path& SteamRoot);
+[[nodiscard]] FRT_CORE_API std::vector<std::filesystem::path> ListSteamLibraries (
+	const std::filesystem::path& SteamRoot);
 
 // Every candidate of Layout under Roots, in the order above (highest version first; ties by search order).
-[[nodiscard]] FRT_CORE_API std::vector<SToolCandidate> FindToolCandidates (const SToolInstallLayout& Layout, const SToolSearchRoots& Roots,
+[[nodiscard]] FRT_CORE_API std::vector<SToolCandidate> FindToolCandidates (
+	const SToolInstallLayout& Layout,
+	const SToolSearchRoots& Roots,
 	FToolVersionQuery GetVersion);
 /**
  * Where Tool is: ExplicitExe when it is set (decision 15's explicit-wins rule, Tool.ExeSetting naming the setting in the
  * reason), else the first of FindToolCandidates; then the minimum-version check.
  */
-[[nodiscard]] FRT_CORE_API SToolLocation LocateToolExecutable (const SExternalToolInfo& Tool, FStringView ExplicitExe, const SToolInstallLayout& Layout,
-	const SToolSearchRoots& Roots, FToolVersionQuery GetVersion);
+[[nodiscard]] FRT_CORE_API SToolLocation LocateToolExecutable (
+	const SExternalToolInfo& Tool,
+	FStringView ExplicitExe,
+	const SToolInstallLayout& Layout,
+	const SToolSearchRoots& Roots,
+	FToolVersionQuery GetVersion);
 
 // "5.3" for { 5, 3, 0, 0 }, "4.2.1" for { 4, 2, 1, 0 }, "1.2.3.4" for all four: how a reason names a file version.
 [[nodiscard]] FRT_CORE_API FString FormatFileVersion (const platform::SFileVersion& Version);
 // -1, 0 or 1: Major, then Minor, Build and Revision.
-[[nodiscard]] FRT_CORE_API int32 CompareFileVersions (const platform::SFileVersion& A, const platform::SFileVersion& B) noexcept;
+[[nodiscard]] FRT_CORE_API int32 CompareFileVersions (
+	const platform::SFileVersion& A,
+	const platform::SFileVersion& B) noexcept;
 }

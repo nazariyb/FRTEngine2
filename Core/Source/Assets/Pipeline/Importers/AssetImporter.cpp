@@ -36,23 +36,27 @@ namespace
 class CRawImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Raw");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& /*Out*/) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& /*In*/,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& /*Out*/) const override
 	{
 		return true;
 	}
 
-	void GetBuilds (const SAnalyzeResult& /*Analysis*/, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& /*Analysis*/, std::vector<SBuildRequest>& Out) const override
 	{
 		Out.push_back(SBuildRequest { RawBuilderName, 0u });
 	}
 };
 }
+
 
 const IAssetImporter& GetRawImporter () noexcept
 {
@@ -102,7 +106,12 @@ CTableRowIds::CTableRowIds (size_t Rows)
 	Ids.reserve(Rows);
 }
 
-bool CTableRowIds::AcceptKey (FStringView Key, uint32 KeyLine, uint32 KeyColumn, FStringView FieldPath, const SAnalyzeInput& In,
+bool CTableRowIds::AcceptKey (
+	FStringView Key,
+	uint32 KeyLine,
+	uint32 KeyColumn,
+	FStringView FieldPath,
+	const SAnalyzeInput& In,
 	std::vector<SDiagnostic>& Out)
 {
 	const auto report = [&] (FString Message)
@@ -116,25 +125,32 @@ bool CTableRowIds::AcceptKey (FStringView Key, uint32 KeyLine, uint32 KeyColumn,
 	};
 	if (!IsValidRowKey(Key))
 	{
-		return report(FString::Format("the row key '{}' is not [A-Za-z_][A-Za-z0-9_.-]{{0,62}}: the row is not registered", Key));
+		return report(
+			FString::Format("the row key '{}' is not [A-Za-z_][A-Za-z0-9_.-]{{0,62}}: the row is not registered", Key));
 	}
 	const auto [caseTwin, bNewKey] = Keys.try_emplace(FString(Key), FString(Key));
 	if (!bNewKey)
 	{
-		return report(FString::Format("the row keys '{}' and '{}' differ only in case: the second is not registered", caseTwin->second, Key));
+		return report(FString::Format(
+			"the row keys '{}' and '{}' differ only in case: the second is not registered", caseTwin->second, Key));
 	}
 	return true;
 }
 
-bool CTableRowIds::AcceptValue (FStringView Key, reflect::HDataNode Value, FStringView FieldPath, const SAnalyzeInput& In,
+bool CTableRowIds::AcceptValue (
+	FStringView Key,
+	reflect::HDataNode Value,
+	FStringView FieldPath,
+	const SAnalyzeInput& In,
 	std::vector<SDiagnostic>& Out)
 {
 	if (Value.IsMap() || Value.IsNull() || !Value.IsValid())
 	{
 		return true;
 	}
-	SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
-		FString::Format("the row '{}' is no map of its fields: it is not registered", Key), Data009);
+	SDiagnostic diagnostic = MakeFileDiagnostic(
+		In, ESeverity::Error, FString::Format("the row '{}' is no map of its fields: it is not registered", Key),
+		Data009);
 	diagnostic.Line = Value.GetLine();
 	diagnostic.Column = Value.GetColumn();
 	diagnostic.FieldPath = FString(FieldPath);
@@ -142,8 +158,14 @@ bool CTableRowIds::AcceptValue (FStringView Key, reflect::HDataNode Value, FStri
 	return false;
 }
 
-std::optional<CTableRowIds::SRowId> CTableRowIds::AssignId (FStringView Key, uint32 KeyLine, uint32 KeyColumn, reflect::HDataNode Pin,
-	FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out)
+std::optional<CTableRowIds::SRowId> CTableRowIds::AssignId (
+	FStringView Key,
+	uint32 KeyLine,
+	uint32 KeyColumn,
+	reflect::HDataNode Pin,
+	FStringView FieldPath,
+	const SAnalyzeInput& In,
+	std::vector<SDiagnostic>& Out)
 {
 	SRowId id { MakeSubId(FString::Format("row:{}", Key)), false };
 	if (Pin.IsValid() && !Pin.IsNull())
@@ -151,8 +173,12 @@ std::optional<CTableRowIds::SRowId> CTableRowIds::AssignId (FStringView Key, uin
 		const std::optional<uint64> pinned = Pin.IsScalar() ? ParseRowIdPin(Pin.GetText()) : std::nullopt;
 		if (!pinned)
 		{
-			SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
-				FString::Format("the row '{}' has a malformed $id pin (expected $ and 16 hex digits): the row is not registered", Key), Row001);
+			SDiagnostic diagnostic = MakeFileDiagnostic(
+				In, ESeverity::Error,
+				FString::Format(
+					"the row '{}' has a malformed $id pin (expected $ and 16 hex digits): the row is not registered",
+					Key),
+				Row001);
 			diagnostic.Line = Pin.GetLine();
 			diagnostic.Column = Pin.GetColumn();
 			diagnostic.FieldPath = FString::Format("{}.$id", FieldPath);
@@ -164,8 +190,12 @@ std::optional<CTableRowIds::SRowId> CTableRowIds::AssignId (FStringView Key, uin
 	const auto [existing, bNewId] = Ids.try_emplace(id.SubId, FString(Key));
 	if (!bNewId)
 	{
-		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
-			FString::Format("the rows '{}' and '{}' have the same id {:016x}: the second is not registered", existing->second, Key, id.SubId), Row001);
+		SDiagnostic diagnostic = MakeFileDiagnostic(
+			In, ESeverity::Error,
+			FString::Format(
+				"the rows '{}' and '{}' have the same id {:016x}: the second is not registered", existing->second, Key,
+				id.SubId),
+			Row001);
 		diagnostic.Line = KeyLine;
 		diagnostic.Column = KeyColumn;
 		diagnostic.FieldPath = FString(FieldPath);
@@ -190,11 +220,16 @@ std::optional<std::vector<uint8>> ReadWholeFileHashed (const SAnalyzeInput& In, 
 {
 	const auto tooLarge = [&] (uint64 Size)
 	{
-		Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the file is {} bytes, more than the {} bytes this "
-			"importer reads whole: not analyzed (a file of another kind under this extension?)", Size, MaxBytes)));
+		Out.Diagnostics.push_back(MakeFileDiagnostic(
+			In, ESeverity::Error,
+			FString::Format(
+				"the file is {} bytes, more than the {} bytes this "
+				"importer reads whole: not analyzed (a file of another kind under this extension?)",
+				Size, MaxBytes)));
 		return std::nullopt;
 	};
-	if (const std::optional<platform::SFileStat> stat = platform::Stat(In.Path); stat.has_value() && !stat->bDirectory && stat->Size > MaxBytes)
+	if (const std::optional<platform::SFileStat> stat = platform::Stat(In.Path);
+		stat.has_value() && !stat->bDirectory && stat->Size > MaxBytes)
 	{
 		return tooLarge(stat->Size);
 	}
@@ -222,12 +257,16 @@ std::optional<std::vector<uint8>> ReadWholeFileHashed (const SAnalyzeInput& In, 
 	if (read == platform::EStableRead::Changed)
 	{
 		Out.bSourceChanged = true;
-		Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error,
-			FString::Format("the file changed while it was read ({}): analyze it again once it settles", FString::FromPath(In.Path))));
+		Out.Diagnostics.push_back(MakeFileDiagnostic(
+			In, ESeverity::Error,
+			FString::Format(
+				"the file changed while it was read ({}): analyze it again once it settles",
+				FString::FromPath(In.Path))));
 	}
 	else
 	{
-		Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot read {}", FString::FromPath(In.Path))));
+		Out.Diagnostics.push_back(
+			MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot read {}", FString::FromPath(In.Path))));
 	}
 	return std::nullopt;
 }
@@ -237,7 +276,8 @@ std::optional<FString> DecodeSourceText (std::vector<uint8>&& Bytes, const SAnal
 	if (Bytes.size() > 0xFFFFFFFFull)
 	{
 		// FString's length is 32-bit: never parse a truncated text that was hashed whole.
-		Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, "the file is larger than 4 GiB: not analyzed"));
+		Out.Diagnostics.push_back(
+			MakeFileDiagnostic(In, ESeverity::Error, "the file is larger than 4 GiB: not analyzed"));
 		return std::nullopt;
 	}
 	FString raw(FStringView(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size())));
@@ -245,17 +285,24 @@ std::optional<FString> DecodeSourceText (std::vector<uint8>&& Bytes, const SAnal
 	std::optional<FString> text = platform::DecodeTextFile(std::move(raw));
 	if (!text)
 	{
-		Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, "the file starts with a UTF-16 byte order mark but has an odd number of bytes"));
+		Out.Diagnostics.push_back(MakeFileDiagnostic(
+			In, ESeverity::Error, "the file starts with a UTF-16 byte order mark but has an odd number of bytes"));
 	}
 	return text;
 }
 
-std::optional<FString> ResolveRelativeReference (FStringView FileMountPath, FStringView Reference, EReferenceProblem* OutProblem)
+std::optional<FString> ResolveRelativeReference (
+	FStringView FileMountPath,
+	FStringView Reference,
+	EReferenceProblem* OutProblem)
 {
 	return ResolveFolderReference(GetMountPathParent(FileMountPath), Reference, OutProblem);
 }
 
-std::optional<FString> ResolveFolderReference (FStringView FolderMountPath, FStringView Reference, EReferenceProblem* OutProblem)
+std::optional<FString> ResolveFolderReference (
+	FStringView FolderMountPath,
+	FStringView Reference,
+	EReferenceProblem* OutProblem)
 {
 	const auto fail = [OutProblem] (EReferenceProblem Problem) -> std::optional<FString>
 	{
@@ -285,9 +332,10 @@ FStringLiteral DescribeReferenceProblem (EReferenceProblem Problem) noexcept
 {
 	switch (Problem)
 	{
-	case EReferenceProblem::NotRelative: return "it is not a path relative to the file's folder (an absolute path, a drive or a URI scheme)";
-	case EReferenceProblem::LeavesMount: return "it climbs above the mount root";
-	default:                             return "it names no file";
+		case EReferenceProblem::NotRelative:
+			return "it is not a path relative to the file's folder (an absolute path, a drive or a URI scheme)";
+		case EReferenceProblem::LeavesMount: return "it climbs above the mount root";
+		default: return "it names no file";
 	}
 }
 
@@ -364,8 +412,13 @@ void CheckTags (reflect::TypeId Type, const std::vector<STagDecl>& Tags)
 #endif
 
 template <typename TResult>
-void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Settings, FStringView FileMountPath, SRegistryDelta& Delta,
-	const SGuid& Guid, const SAssetMeta* Meta)
+void AppendRecordUpsertImpl (
+	TResult&& Result,
+	const SEffectiveFileSettings& Settings,
+	FStringView FileMountPath,
+	SRegistryDelta& Delta,
+	const SGuid& Guid,
+	const SAssetMeta* Meta)
 {
 	constexpr bool bMove = !std::is_lvalue_reference_v<TResult>;
 	const auto take = [] (auto& Member) -> decltype(auto)
@@ -459,8 +512,8 @@ std::optional<SAnalyzeInput> SAnalyzeInput::FromMount (const SMount& Mount, FStr
 {
 	FStringView mountName;
 	FStringView relative;
-	if (!IsWellFormedMountPath(FileMountPath) || !SplitMountPath(FileMountPath, mountName, relative) || relative.IsEmpty()
-		|| !mountName.Equals<ESearchCase::IgnoreCase>(Mount.Name.View()))
+	if (!IsWellFormedMountPath(FileMountPath) || !SplitMountPath(FileMountPath, mountName, relative)
+		|| relative.IsEmpty() || !mountName.Equals<ESearchCase::IgnoreCase>(Mount.Name.View()))
 	{
 		return std::nullopt;
 	}
@@ -515,7 +568,8 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	if (importer == nullptr)
 	{
 		Out.Status = EImportStatus::ImporterUnavailable;
-		Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Info,
+		Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+			In, ESeverity::Info,
 			FString::Format("the importer {} is not available in this build", Settings.Importer->Name)));
 		return false;
 	}
@@ -527,7 +581,8 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	// tool has that verdict (the cross-piece review's layering-2): any other's status - a game importer's included - is set
 	// from Analyze's result as before M9c, so no record without a tool is ImporterUnavailable with an implementation, which
 	// GetRecordBuildPlan would plan builds for and AppendRecordUpsert would leave unstamped.
-	const bool bToolMissing = Out.Status == EImportStatus::ImporterUnavailable && !GetExternalTool(*Settings.Importer).IsEmpty();
+	const bool bToolMissing =
+		Out.Status == EImportStatus::ImporterUnavailable && !GetExternalTool(*Settings.Importer).IsEmpty();
 	if (!bToolMissing)
 	{
 		Out.Status = bAnalyzed ? EImportStatus::Analyzed : EImportStatus::AnalyzeFailed;
@@ -541,7 +596,8 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 		}
 		if (!bReported)
 		{
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error,
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error,
 				FString::Format("the {} importer could not analyze the file", Settings.Importer->Name)));
 		}
 	}
@@ -556,7 +612,7 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	return bAnalyzed || bToolMissing;
 }
 
-void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunctionRef<bool (reflect::TypeId)> Keep)
+void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunctionRef<bool(reflect::TypeId)> Keep)
 {
 	std::vector<uint64> removed;
 	std::vector<FString> removedLabels;
@@ -579,7 +635,9 @@ void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunct
 	// The record's own use of a removed sub-asset (importers::AddOwnSubAssetEdge) goes with it: no record is left to name.
 	std::erase_if(Result.Edges, [&] (const SEdgeDecl& Edge)
 	{
-		return std::any_of(removedLabels.begin(), removedLabels.end(), [&] (const FString& Label) { return importers::NamesOwnSubAsset(Edge, FileMountPath, Label); });
+		return std::any_of(
+			removedLabels.begin(), removedLabels.end(),
+			[&] (const FString& Label) { return importers::NamesOwnSubAsset(Edge, FileMountPath, Label); });
 	});
 	for (SEdgeDecl& edge : Result.Edges)
 	{
@@ -597,10 +655,16 @@ void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunct
 bool AreLabelsUnknown (const SAnalyzeResult& Result) noexcept
 {
 	return Result.SubEntries.empty()
-		&& (HasAnyFlags(Result.Flags, ERecordFlags::LabelsPending) || Result.Status == EImportStatus::ImporterUnavailable);
+		&& (HasAnyFlags(Result.Flags, ERecordFlags::LabelsPending)
+			|| Result.Status == EImportStatus::ImporterUnavailable);
 }
 
-void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile, bool bLabelsUnknown)
+void ApplySubAssetOverrides (
+	SAnalyzeResult& Result,
+	const SAnalyzeInput& In,
+	const SAssetMeta& Meta,
+	FStringView MetaFile,
+	bool bLabelsUnknown)
 {
 	const reflect::HDataNode root = Meta.SubAssets.GetRoot();
 	if (!root.IsMap())
@@ -627,7 +691,9 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 	// keeps the id of row:Old, MakeSubId("row:Old")), when the row has its key's own id.
 	const auto findSub = [&Result] (FStringView Label) -> SSubEntryDecl*
 	{
-		const auto found = std::find_if(Result.SubEntries.begin(), Result.SubEntries.end(), [Label] (const SSubEntryDecl& Sub) { return Sub.Label == Label; });
+		const auto found = std::find_if(
+			Result.SubEntries.begin(), Result.SubEntries.end(),
+			[Label] (const SSubEntryDecl& Sub) { return Sub.Label == Label; });
 		if (found != Result.SubEntries.end())
 		{
 			return &*found;
@@ -638,7 +704,8 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			return nullptr;
 		}
 		const uint64 rowId = MakeSubId(Label);
-		const auto row = std::find_if(Result.SubEntries.begin(), Result.SubEntries.end(),
+		const auto row = std::find_if(
+			Result.SubEntries.begin(), Result.SubEntries.end(),
 			[key, rowId] (const SSubEntryDecl& Sub) { return Sub.Label == key && Sub.SubId == rowId; });
 		return row != Result.SubEntries.end() ? &*row : nullptr;
 	};
@@ -656,14 +723,18 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			SSubEntryDecl* sub = findSub(entry.Key);
 			if (!oldLabel.has_value() || oldLabel->IsEmpty())
 			{
-				warn(entry, "Renamed", FString::Format("SubAssets.Renamed: '{}' must name the label whose id it keeps", entry.Key));
+				warn(
+					entry, "Renamed",
+					FString::Format("SubAssets.Renamed: '{}' must name the label whose id it keeps", entry.Key));
 				continue;
 			}
 			if (sub == nullptr)
 			{
 				if (!bLabelsUnknown)
 				{
-					warn(entry, "Renamed", FString::Format("SubAssets.Renamed: the file has no sub-asset '{}'", entry.Key));
+					warn(
+						entry, "Renamed",
+						FString::Format("SubAssets.Renamed: the file has no sub-asset '{}'", entry.Key));
 				}
 				continue;
 			}
@@ -675,8 +746,11 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			}
 			if (ids.contains(kept))
 			{
-				warn(entry, "Renamed", FString::Format("SubAssets.Renamed: '{}' cannot keep the id of '{}', which another sub-asset has", entry.Key,
-					*oldLabel));
+				warn(
+					entry, "Renamed",
+					FString::Format(
+						"SubAssets.Renamed: '{}' cannot keep the id of '{}', which another sub-asset has", entry.Key,
+						*oldLabel));
 				continue;
 			}
 			ids.erase(current);
@@ -725,8 +799,12 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			 * a rename's rewrite and the cook's reference check.
 			 */
 			const FString label = sub->Label;
-			const auto ownUse = [&] (const SEdgeDecl& Edge) { return Edge.FromSub == 0u && importers::NamesOwnSubAsset(Edge, In.FileMountPath, label); };
-			const bool bReplacesUse = sub->Type == reflect::core_types::Get().Material && std::any_of(Result.Edges.begin(), Result.Edges.end(), ownUse);
+			const auto ownUse = [&] (const SEdgeDecl& Edge)
+			{
+				return Edge.FromSub == 0u && importers::NamesOwnSubAsset(Edge, In.FileMountPath, label);
+			};
+			const bool bReplacesUse = sub->Type == reflect::core_types::Get().Material
+				&& std::any_of(Result.Edges.begin(), Result.Edges.end(), ownUse);
 			bool bRemapped = false;
 			for (const SEdgeDecl& reference : references.Edges)
 			{
@@ -736,7 +814,8 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 				}
 				SEdgeDecl& edge = Result.Edges.emplace_back(reference);
 				edge.FromSub = subId;
-				edge.Flags = (reference.Flags & ~EDepFlags::Schemaless) | EDepFlags::Declared | (bReplacesUse ? EDepFlags::Hard : EDepFlags {});
+				edge.Flags = (reference.Flags & ~EDepFlags::Schemaless) | EDepFlags::Declared
+					| (bReplacesUse ? EDepFlags::Hard : EDepFlags {});
 				edge.FieldPath = FString("SubAssets.") + reference.FieldPath;
 				bRemapped = true;
 			}
@@ -755,20 +834,32 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 		{
 			if (findSub(entry.Key) == nullptr && !bLabelsUnknown)
 			{
-				warn(entry, "Overrides", FString::Format("SubAssets.Overrides: the file has no sub-asset '{}'", entry.Key));
+				warn(
+					entry, "Overrides",
+					FString::Format("SubAssets.Overrides: the file has no sub-asset '{}'", entry.Key));
 			}
 		}
 	}
 }
 
-void AppendRecordUpsert (const SAnalyzeResult& Result, const SEffectiveFileSettings& Settings, FStringView FileMountPath, SRegistryDelta& Delta,
-	const SGuid& Guid, const SAssetMeta* Meta)
+void AppendRecordUpsert (
+	const SAnalyzeResult& Result,
+	const SEffectiveFileSettings& Settings,
+	FStringView FileMountPath,
+	SRegistryDelta& Delta,
+	const SGuid& Guid,
+	const SAssetMeta* Meta)
 {
 	AppendRecordUpsertImpl(Result, Settings, FileMountPath, Delta, Guid, Meta);
 }
 
-void AppendRecordUpsert (SAnalyzeResult&& Result, const SEffectiveFileSettings& Settings, FStringView FileMountPath, SRegistryDelta& Delta,
-	const SGuid& Guid, const SAssetMeta* Meta)
+void AppendRecordUpsert (
+	SAnalyzeResult&& Result,
+	const SEffectiveFileSettings& Settings,
+	FStringView FileMountPath,
+	SRegistryDelta& Delta,
+	const SGuid& Guid,
+	const SAssetMeta* Meta)
 {
 	AppendRecordUpsertImpl(std::move(Result), Settings, FileMountPath, Delta, Guid, Meta);
 }

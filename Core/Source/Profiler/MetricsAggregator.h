@@ -16,16 +16,16 @@ struct SFrameMetrics
 {
 	SRayCounters Counters;
 
-	double RtDispatchMs = 0.0; // "RT_Dispatch" scope from CGpuProfiler
-	double GpuTotalMs = 0.0;   // sum of all GPU scopes
-	double FrameMs = 0.0;      // CPU frame delta
+	double RtDispatchMs = 0.0;   // "RT_Dispatch" scope from CGpuProfiler
+	double GpuTotalMs = 0.0;     // sum of all GPU scopes
+	double FrameMs = 0.0;        // CPU frame delta
 
 	// Derived (from this frame's counters).
-	double PctFiltered = 0.0;     // SkyShadowPortalRej / SkyShadowAttempted
-	double SkyEfficiency = 0.0;   // SkyShadowReachedSky / SkyShadowAttempted
-	double RaysPerPixel = 0.0;    // SkyShadowAttempted / (W*H)
-	double TlasDispatches = 0.0;  // SkyShadowPortalPass (sky NEE TLAS queries)
-	double MeanPortalTests = 0.0; // PortalTests / SkyShadowAttempted — thesis E[K]
+	double PctFiltered = 0.0;       // SkyShadowPortalRej / SkyShadowAttempted
+	double SkyEfficiency = 0.0;     // SkyShadowReachedSky / SkyShadowAttempted
+	double RaysPerPixel = 0.0;      // SkyShadowAttempted / (W*H)
+	double TlasDispatches = 0.0;    // SkyShadowPortalPass (sky NEE TLAS queries)
+	double MeanPortalTests = 0.0;   // PortalTests / SkyShadowAttempted — thesis E[K]
 };
 
 
@@ -47,7 +47,7 @@ public:
 	bool HasData () const { return Count > 0u; }
 	const SFrameMetrics& Latest () const { return LatestFrame; }
 	const SFrameMetrics& Average () const { return AveragedFrame; }
-	uint32 SampleCount () const { return Count; } // frames currently in the window
+	uint32 SampleCount () const { return Count; }   // frames currently in the window
 
 	// Chronological access to the window (valid: i in [0, SampleCount)). Within a profiling
 	// profile the window is Reset() then filled exactly once, so Ring index == frame order.
@@ -60,8 +60,8 @@ private:
 
 	TArray<SFrameMetrics> Ring;
 	uint32 WindowSize = 500u;
-	uint32 Head = 0u;  // next write slot
-	uint32 Count = 0u; // valid entries (<= WindowSize)
+	uint32 Head = 0u;    // next write slot
+	uint32 Count = 0u;   // valid entries (<= WindowSize)
 
 	SFrameMetrics LatestFrame;
 	SFrameMetrics AveragedFrame;

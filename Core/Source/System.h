@@ -10,10 +10,9 @@ namespace frt
 // Game time, from the world's clock (SWorldClock): 0 delta while the world is paused.
 struct SUpdateContext
 {
-	float  DeltaSeconds = 0.0f;
+	float DeltaSeconds = 0.0f;
 	double TotalSeconds = 0.0;
 };
-
 
 
 // Prepare and Update are simulation: they run only while the world's clock advances. Finalize

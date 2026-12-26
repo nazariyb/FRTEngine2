@@ -31,10 +31,12 @@ struct SModuleImage
 	}
 };
 
+
 // The image of a loaded module: an HMODULE on Windows (the image's base address), nullptr for the
 // executable. Empty (Contains nothing) when Module is no loaded image. Call it while the module is
 // loaded: its headers go with it.
 [[nodiscard]] FRT_CORE_API SModuleImage GetModuleImage (void* Module = nullptr) noexcept;
+
 
 /**
  * Which build of a module's code this is: the PDB GUID (16 bytes) and age (4 bytes, little endian)

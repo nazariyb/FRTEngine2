@@ -22,6 +22,7 @@ using namespace frt::profiler;
 constexpr uint32 NotFound = 0xFFFFFFFFu;
 constexpr uint32 RingCapacity = CCpuProfiler::RingCapacity;
 
+
 /**
  * One thread's closed scopes, written by that thread only and read by the collector.
  *
@@ -42,6 +43,7 @@ struct SThreadRing
 		std::atomic<uint64> EndTicks;
 	};
 
+
 	std::atomic<uint64> Claimed { 0u };
 	std::atomic<uint64> Published { 0u };
 	std::atomic<bool> bThreadExited { false };
@@ -52,7 +54,10 @@ struct SThreadRing
 	uint32 ThreadIndex = 0u;
 	SSlot Slots[RingCapacity];
 };
+
+
 static_assert(sizeof(SThreadRing::SSlot) == 32u);
+
 
 // A slot as the collector copied it.
 struct SSlotCopy
@@ -62,6 +67,7 @@ struct SSlotCopy
 	uint64 BeginTicks = 0u;
 	uint64 EndTicks = 0u;
 };
+
 
 // The calling thread's ring (created by its first scope) and how many of its scopes are open.
 struct SThreadState
@@ -79,7 +85,9 @@ struct SThreadState
 	}
 };
 
+
 thread_local SThreadState ThisThread;
+
 
 // One scope name in the open frame.
 struct SAccumulator
@@ -90,12 +98,10 @@ struct SAccumulator
 	uint32 Name = 0u;
 };
 
+
 struct SCollector
 {
-	SCollector ()
-	{
-		Open.BeginTicks = platform::ReadTimestamp();
-	}
+	SCollector () { Open.BeginTicks = platform::ReadTimestamp(); }
 
 	std::mutex RegistryMutex;
 	std::vector<std::shared_ptr<SThreadRing>> Rings;   // under RegistryMutex
@@ -109,11 +115,12 @@ struct SCollector
 	// Literal address -> Names index. A module reloaded at the same address may put another literal
 	// there, so a hit is checked against the text.
 	std::unordered_map<uint64, uint32> NameByAddress;
-	std::vector<SAccumulator> Accumulators;            // the open frame's, by first appearance
-	std::vector<uint32> AccumulatorOfName;             // Names index -> Accumulators index, or NotFound
+	std::vector<SAccumulator> Accumulators;   // the open frame's, by first appearance
+	std::vector<uint32> AccumulatorOfName;    // Names index -> Accumulators index, or NotFound
 	std::vector<std::shared_ptr<SThreadRing>> RingsToCollect;
 	std::vector<SSlotCopy> Copies;
 };
+
 
 SCollector& GetCollector ()
 {
@@ -151,8 +158,8 @@ uint32 InternText (SCollector& Collector, FStringView Text)
 
 uint32 InternName (SCollector& Collector, uint64 Address, FStringView Text)
 {
-	if (const auto it = Collector.NameByAddress.find(Address); it != Collector.NameByAddress.end()
-		&& Collector.Names[it->second] == Text)
+	if (const auto it = Collector.NameByAddress.find(Address);
+		it != Collector.NameByAddress.end() && Collector.Names[it->second] == Text)
 	{
 		return it->second;
 	}
@@ -164,7 +171,10 @@ uint32 InternName (SCollector& Collector, uint64 Address, FStringView Text)
 }
 
 // Unloaded: when the slot's name lies in that module's image, which is gone, so is the text.
-void AddEvent (SCollector& Collector, const SThreadRing& Ring, const SSlotCopy& Slot,
+void AddEvent (
+	SCollector& Collector,
+	const SThreadRing& Ring,
+	const SSlotCopy& Slot,
 	const platform::SModuleImage* Unloaded)
 {
 	uint32 name = NotFound;
@@ -174,8 +184,8 @@ void AddEvent (SCollector& Collector, const SThreadRing& Ring, const SSlotCopy& 
 	}
 	else
 	{
-		const FStringView literal(reinterpret_cast<const char*>(Slot.NameData),
-			static_cast<uint32>(Slot.NameLengthAndDepth >> 32u));
+		const FStringView literal(
+			reinterpret_cast<const char*>(Slot.NameData), static_cast<uint32>(Slot.NameLengthAndDepth >> 32u));
 		name = InternName(Collector, Slot.NameData, literal);
 	}
 

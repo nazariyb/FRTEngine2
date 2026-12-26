@@ -67,12 +67,13 @@ namespace frt::reflect
  */
 struct SEmitRule
 {
-	FStringView Path;   // "Rows", "Rows.*.Recoil", "Entities.*.Components.*": a rule names a path at any depth
+	FStringView Path;                           // "Rows", "Rows.*.Recoil", "Entities.*.Components.*": a rule names a path at any depth
 	std::span<const FStringLiteral> KeyOrder;   // a map: these keys come first, in this order
 	bool bFlow = false;                         // written in flow style, and everything below it
 	bool bSortKeys = false;                     // a map: the keys KeyOrder leaves are sorted by bytes (ordinal)
 	bool bKeyOrderOnly = false;                 // a map: no lead keys, for a format whose own order starts it (a meta, §3.2)
 };
+
 
 struct SEmitPolicy
 {
@@ -82,12 +83,17 @@ struct SEmitPolicy
 	bool bVerifyRoundTrip = true;
 };
 
+
 /**
  * Tree's canonical bytes into Out (replacing it). False with Out empty when the tree is refused; OutError then has
  * Severity Error, the Line and Column of the node in Tree's source (0 when it has none) and the Message. The caller fills
  * Code, File and Subject, as with ParseYaml.
  */
-[[nodiscard]] FRT_CORE_API bool EmitCanonical (const CDataTree& Tree, const SEmitPolicy& Policy, FString& Out, SDiagnostic* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool EmitCanonical (
+	const CDataTree& Tree,
+	const SEmitPolicy& Policy,
+	FString& Out,
+	SDiagnostic* OutError = nullptr);
 
 // A number's canonical text: the shortest form std::to_chars finds that reads back as the same value at this precision
 // (0.1f is "0.1", not the float's exact 0.100000001...), and ".inf", "-.inf", ".nan". For a builder of a tree from typed

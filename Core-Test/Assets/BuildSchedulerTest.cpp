@@ -61,27 +61,22 @@ constexpr double TestTimeoutSeconds = 60.0;
 // wakes a pump for completions, not for what a running step does.
 constexpr std::chrono::milliseconds WorkerTimeout = std::chrono::seconds(60);
 
-using FFakeStep = std::function<SBuildStepResult (CBuildStepContext&)>;
+using FFakeStep = std::function<SBuildStepResult(CBuildStepContext&)>;
 
 SBuildStep MakeStep (FStringView Key, FFakeStep Step)
 {
-	return SBuildStep{ FString(Key), [Step = std::move(Step)] (CBuildStepContext& Context) { return Step(Context); } };
+	return SBuildStep { FString(Key), [Step = std::move(Step)] (CBuildStepContext& Context) { return Step(Context); } };
 }
+
 
 // Fake steps by key, for the resolver; filled before the scheduler runs, read on the owner thread only. A key's stamp
 // (SetStamp, 0 unless set) is the one the resolver's step for it carries from then on, as a plan made at that revision.
 class CFakeSteps
 {
 public:
-	void Add (FStringView Key, FFakeStep Step)
-	{
-		Steps[FString(Key)] = std::move(Step);
-	}
+	void Add (FStringView Key, FFakeStep Step) { Steps[FString(Key)] = std::move(Step); }
 
-	void SetStamp (FStringView Key, uint64 Stamp)
-	{
-		Stamps[FString(Key)] = Stamp;
-	}
+	void SetStamp (FStringView Key, uint64 Stamp) { Stamps[FString(Key)] = Stamp; }
 
 	[[nodiscard]] uint32 GetResolveCount (FStringView Key) const
 	{
@@ -112,6 +107,7 @@ private:
 	std::map<FString, uint32> Resolves;
 };
 
+
 // What ran, in the order it started, from any thread.
 class CRunLog
 {
@@ -139,16 +135,14 @@ private:
 	std::vector<FString> Runs;
 };
 
+
 // Opened once by the test; a step waits on it. Declared before the pool, so it outlives the work.
 struct SGate
 {
 	std::atomic<bool> bOpen = false;
 	std::atomic<bool> bReached = false;
 
-	void Open ()
-	{
-		bOpen.store(true);
-	}
+	void Open () { bOpen.store(true); }
 
 	// Returns once the gate opens or the step is cancelled (or a minute passes: a broken test ends).
 	void Wait ()
@@ -161,6 +155,7 @@ struct SGate
 		}
 	}
 };
+
 
 // A step that waits for Gate, then succeeds with its key's bytes.
 FFakeStep GatedStep (SGate& Gate, CRunLog& Log)
@@ -203,6 +198,7 @@ FString Join (const std::vector<FString>& Lines)
 	return text;
 }
 
+
 // Every outcome a test's requests got, in the order their OnComplete ran.
 struct SOutcomes
 {
@@ -226,13 +222,19 @@ struct SOutcomes
 	}
 };
 
+
 // Counts its destruction (not a moved-from husk's): captured by a callable, it tells when that callable went.
 struct SDestroyed
 {
 	std::shared_ptr<std::atomic<int>> Count = std::make_shared<std::atomic<int>>(0);
 	SDestroyed () = default;
-	SDestroyed (SDestroyed&& Other) noexcept : Count(std::move(Other.Count)) {}
+
+	SDestroyed (SDestroyed&& Other) noexcept
+		: Count(std::move(Other.Count))
+	{}
+
 	SDestroyed& operator= (SDestroyed&&) = delete;
+
 	~SDestroyed ()
 	{
 		if (Count)
@@ -241,6 +243,7 @@ struct SDestroyed
 		}
 	}
 };
+
 
 // Pumps Scheduler in short rounds until Done (60 s at most): for what a worker does only after the owner's pump let it (a
 // restart reaching its gate), which no completion announces to wake PumpUntil.
@@ -325,7 +328,7 @@ TEST(BuildSchedulerTest, StepsStartInPriorityThenSequenceOrder)
 
 	gate.Open();
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 7u; }, TestTimeoutSeconds));
-	EXPECT_EQ(log.Get(), (std::vector<FString>{ "Block", "e1", "v1", "v2", "b1", "b2", "c1" }));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "Block", "e1", "v1", "v2", "b1", "b2", "c1" }));
 }
 
 TEST(BuildSchedulerTest, EscalateMovesAQueuedRequestAheadWithWhatItNeeds)
@@ -355,7 +358,7 @@ TEST(BuildSchedulerTest, EscalateMovesAQueuedRequestAheadWithWhatItNeeds)
 	gate.Open();
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 4u; }, TestTimeoutSeconds));
 	// x first; its input inherits its urgency and goes before y and z too; then x again.
-	EXPECT_EQ(log.Get(), (std::vector<FString>{ "Block", "x", "x.input", "x", "y", "z" }));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "Block", "x", "x.input", "x", "y", "z" }));
 }
 
 TEST(BuildSchedulerTest, TwoRequestsForOneKeyShareOneRun)
@@ -366,8 +369,10 @@ TEST(BuildSchedulerTest, TwoRequestsForOneKeyShareOneRun)
 	CBuildScheduler scheduler(pool);
 	SOutcomes outcomes;
 
-	const uint64 first = scheduler.Request(MakeStep("Shared", GatedStep(gate, log)), EBuildPriority::Background, outcomes.Collect());
-	const uint64 second = scheduler.Request(MakeStep("Shared", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 first =
+		scheduler.Request(MakeStep("Shared", GatedStep(gate, log)), EBuildPriority::Background, outcomes.Collect());
+	const uint64 second =
+		scheduler.Request(MakeStep("Shared", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	gate.Open();
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
 
@@ -506,7 +511,8 @@ TEST(BuildSchedulerTest, AFinishedStepOlderThanItsAskerStopsAnsweringItsKeyAndAR
 	// Asked with its own stamp, or with none: the finished step answers.
 	const uint64 sameStamp = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect(), 1u);
 	const uint64 noStamp = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect());
-	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(sameStamp) != nullptr && outcomes.Find(noStamp) != nullptr; }, TestTimeoutSeconds));
+	ASSERT_TRUE(scheduler.PumpUntil(
+		[&] { return outcomes.Find(sameStamp) != nullptr && outcomes.Find(noStamp) != nullptr; }, TestTimeoutSeconds));
 	EXPECT_EQ(steps.GetResolveCount("Up"), 1u);
 	EXPECT_EQ(scheduler.GetStats().StepsCreated, created);
 
@@ -536,7 +542,8 @@ TEST(BuildSchedulerTest, AFinishedStepOlderThanItsAskerStopsAnsweringItsKeyAndAR
 	EXPECT_EQ(*outcomes.Find(sameStamp)->Output, Bytes("up1"));
 	EXPECT_EQ(*outcomes.Find(noStamp)->Output, Bytes("up1"));
 	EXPECT_EQ(*outcomes.Find(newer)->Output, Bytes("up2"));
-	EXPECT_EQ(outcomes.Find(newest)->Output, outcomes.Find(newer)->Output) << "the newest request shared the new step's run";
+	EXPECT_EQ(outcomes.Find(newest)->Output, outcomes.Find(newer)->Output)
+		<< "the newest request shared the new step's run";
 	EXPECT_EQ(outcomes.Find(holder)->Stamp, 1u);
 	EXPECT_EQ(outcomes.Find(sameStamp)->Stamp, 1u);
 	EXPECT_EQ(outcomes.Find(newer)->Stamp, 2u);
@@ -603,7 +610,8 @@ TEST(BuildSchedulerTest, AnOutcomeCarriesTheOldestStampOfItsStepAndOfEveryStepIt
 	const uint64 c = scheduler.Request("C", EBuildPriority::Visible, outcomes.Collect(), 2u);
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(c) != nullptr; }, TestTimeoutSeconds));
 	ASSERT_EQ(outcomes.Find(c)->Outcome, EBuildOutcome::Failed);
-	EXPECT_TRUE(AnyContains(outcomes.Find(c)->Diagnostics, "its input 'F' failed")) << Join(outcomes.Find(c)->Diagnostics).CStr();
+	EXPECT_TRUE(AnyContains(outcomes.Find(c)->Diagnostics, "its input 'F' failed"))
+		<< Join(outcomes.Find(c)->Diagnostics).CStr();
 	EXPECT_EQ(outcomes.Find(c)->Stamp, 1u) << "a failure through an input rests on that input's plan";
 
 	// Holder (1) needs A, resolved anew at 1, and holds it finished. E (2) names A in a Need: the finished step is older than
@@ -687,8 +695,10 @@ TEST(BuildSchedulerTest, AStepThatNamesAKeyItHoldsAgainKeepsTheStepItHoldsThough
 
 	// Waiter names Up again, with Y: it keeps the Up it holds, so it runs again once Y is built, before the newer Up ends.
 	waiterGate.Open();
-	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(waiter) != nullptr; }, TestTimeoutSeconds)) << "Waiter waits for the newer Up";
-	ASSERT_EQ(outcomes.Find(waiter)->Outcome, EBuildOutcome::Succeeded) << Join(outcomes.Find(waiter)->Diagnostics).CStr();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(waiter) != nullptr; }, TestTimeoutSeconds))
+		<< "Waiter waits for the newer Up";
+	ASSERT_EQ(outcomes.Find(waiter)->Outcome, EBuildOutcome::Succeeded)
+		<< Join(outcomes.Find(waiter)->Diagnostics).CStr();
 	EXPECT_EQ(*outcomes.Find(waiter)->Output, Bytes("up1")) << "the Up it held";
 	EXPECT_EQ(outcomes.Find(waiter)->Stamp, 1u);
 	EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Running) << "the newer Up still runs";
@@ -825,15 +835,22 @@ TEST(BuildSchedulerTest, StepsThatNeedEachOtherFailWithACycleInsteadOfWaiting)
 	SOutcomes direct;
 	scheduler.Request("C", EBuildPriority::Visible, direct.Collect());
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return direct.List.size() == 1u; }, TestTimeoutSeconds));
-	EXPECT_TRUE(AnyContains(direct.List[0].Diagnostics, "its input 'A' failed")) << Join(direct.List[0].Diagnostics).CStr();
+	EXPECT_TRUE(AnyContains(direct.List[0].Diagnostics, "its input 'A' failed"))
+		<< Join(direct.List[0].Diagnostics).CStr();
 	EXPECT_EQ(log.Count("A"), 2u);   // once for each request of the loop
 }
 
 TEST(BuildSchedulerTest, ACycleErrorNamesTheLoop)
 {
 	CFakeSteps steps;
-	steps.Add("P", [] (CBuildStepContext& Context) { return Context.FindInput("Q") ? SBuildStepResult::Success() : SBuildStepResult::Need({ "Q" }); });
-	steps.Add("Q", [] (CBuildStepContext& Context) { return Context.FindInput("P") ? SBuildStepResult::Success() : SBuildStepResult::Need({ "P" }); });
+	steps.Add("P", [] (CBuildStepContext& Context)
+	{
+		return Context.FindInput("Q") ? SBuildStepResult::Success() : SBuildStepResult::Need({ "Q" });
+	});
+	steps.Add("Q", [] (CBuildStepContext& Context)
+	{
+		return Context.FindInput("P") ? SBuildStepResult::Success() : SBuildStepResult::Need({ "P" });
+	});
 	jobs::CWorkerPool pool(Threads(1));
 	CBuildScheduler scheduler(pool, steps.MakeResolver());
 	SOutcomes outcomes;
@@ -878,7 +895,8 @@ TEST(BuildSchedulerTest, AFailedOrMissingInputFailsTheStepWithoutAnotherRun)
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 4u; }, TestTimeoutSeconds));
 
 	EXPECT_EQ(outcomes.Find(bad)->Outcome, EBuildOutcome::Failed);
-	EXPECT_TRUE(AnyContains(outcomes.Find(bad)->Diagnostics, "its input 'Bad' failed")) << Join(outcomes.Find(bad)->Diagnostics).CStr();
+	EXPECT_TRUE(AnyContains(outcomes.Find(bad)->Diagnostics, "its input 'Bad' failed"))
+		<< Join(outcomes.Find(bad)->Diagnostics).CStr();
 	EXPECT_EQ(log.Count("NeedsBad"), 1u);
 	EXPECT_EQ(log.Count("Bad"), 1u);
 	EXPECT_EQ(outcomes.Find(missing)->Outcome, EBuildOutcome::Failed);
@@ -893,7 +911,7 @@ TEST(BuildSchedulerTest, AFailedOrMissingInputFailsTheStepWithoutAnotherRun)
 	SOutcomes direct;
 	scheduler.Request("Bad", EBuildPriority::Visible, direct.Collect());
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return direct.List.size() == 1u; }, TestTimeoutSeconds));
-	EXPECT_EQ(direct.List[0].Diagnostics, std::vector<FString>{ "broken source" });
+	EXPECT_EQ(direct.List[0].Diagnostics, std::vector<FString> { "broken source" });
 }
 
 TEST(BuildSchedulerTest, CancellingAQueuedRequestDropsItsStep)
@@ -906,9 +924,11 @@ TEST(BuildSchedulerTest, CancellingAQueuedRequestDropsItsStep)
 	CBuildScheduler scheduler(pool, nullptr, desc);
 	SOutcomes outcomes;
 
-	const uint64 block = scheduler.Request(MakeStep("Block", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 block =
+		scheduler.Request(MakeStep("Block", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
-	const uint64 queued = scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 queued =
+		scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	EXPECT_EQ(scheduler.FindStepState("Queued"), EBuildStepState::Queued);
 
 	EXPECT_TRUE(scheduler.Cancel(queued));
@@ -976,8 +996,10 @@ TEST(BuildSchedulerTest, CancellingOneOfTwoRequestsForAStepLeavesItRunning)
 	CBuildScheduler scheduler(pool);
 	SOutcomes outcomes;
 
-	const uint64 first = scheduler.Request(MakeStep("Shared", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
-	const uint64 second = scheduler.Request(MakeStep("Shared", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 first =
+		scheduler.Request(MakeStep("Shared", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 second =
+		scheduler.Request(MakeStep("Shared", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
 	EXPECT_TRUE(scheduler.Cancel(first));
 	EXPECT_EQ(scheduler.FindStepState("Shared"), EBuildStepState::Running);
@@ -1007,11 +1029,12 @@ TEST(BuildSchedulerTest, CancellingARequestReleasesTheInputsNothingElseNeeds)
 
 	const uint64 top = scheduler.Request("Top", EBuildPriority::Visible, outcomes.Collect());
 	const uint64 common = scheduler.Request("Common", EBuildPriority::Background, outcomes.Collect());
-	ASSERT_TRUE(scheduler.PumpUntil([&] { return scheduler.FindStepState("Top") == EBuildStepState::WaitingForInputs; }, TestTimeoutSeconds));
+	ASSERT_TRUE(scheduler.PumpUntil(
+		[&] { return scheduler.FindStepState("Top") == EBuildStepState::WaitingForInputs; }, TestTimeoutSeconds));
 	EXPECT_TRUE(scheduler.Cancel(top));
 	EXPECT_FALSE(scheduler.FindStepState("Top").has_value());
-	EXPECT_FALSE(scheduler.FindStepState("Own").has_value());       // needed by Top alone: cancelled
-	EXPECT_TRUE(scheduler.FindStepState("Common").has_value());     // its own request still wants it
+	EXPECT_FALSE(scheduler.FindStepState("Own").has_value());     // needed by Top alone: cancelled
+	EXPECT_TRUE(scheduler.FindStepState("Common").has_value());   // its own request still wants it
 
 	gate.Open();
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
@@ -1050,8 +1073,11 @@ TEST(BuildSchedulerTest, AStepThatFailedOnWhatARepairBringsBackAnswersNoLaterAsk
 			}
 			return SBuildStepResult::Success(Bytes("up"));
 		});
-		for (const auto& [key, needed] : { std::pair { FStringView("Mid"), FStringView("Up") }, std::pair { FStringView("Top"), FStringView("Mid") },
-			std::pair { FStringView("Late"), FStringView("Mid") } })
+		for (const auto& [key, needed] : {
+			std::pair { FStringView("Mid"), FStringView("Up") },
+			std::pair { FStringView("Top"), FStringView("Mid") },
+			std::pair { FStringView("Late"), FStringView("Mid") }
+		})
 		{
 			steps.Add(key, [&log, need = FString(needed)] (CBuildStepContext& Context)
 			{
@@ -1077,7 +1103,8 @@ TEST(BuildSchedulerTest, AStepThatFailedOnWhatARepairBringsBackAnswersNoLaterAsk
 		}));
 		const uint64 up = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect());
 		upGate.Open();
-		ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return scheduler.FindStepState("Top") == EBuildStepState::Failed; }));
+		ASSERT_TRUE(PumpInShortRoundsUntil(
+			scheduler, [&] { return scheduler.FindStepState("Top") == EBuildStepState::Failed; }));
 		EXPECT_EQ(scheduler.FindStepState("Mid"), EBuildStepState::Failed);
 		EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Failed);
 		EXPECT_TRUE(outcomes.List.empty()) << "all wait for Long's turn";
@@ -1091,7 +1118,8 @@ TEST(BuildSchedulerTest, AStepThatFailedOnWhatARepairBringsBackAnswersNoLaterAsk
 		longGate.Open();
 		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 7u; }, TestTimeoutSeconds));
 
-		const auto expect = [&] (uint64 Request, EBuildOutcome Outcome, bool bExpectRepairable, FStringView Line, const char* Name)
+		const auto expect =
+			[&] (uint64 Request, EBuildOutcome Outcome, bool bExpectRepairable, FStringView Line, const char* Name)
 		{
 			SCOPED_TRACE(Name);
 			const SBuildOutcome* const outcome = outcomes.Find(Request);
@@ -1148,25 +1176,30 @@ TEST(BuildSchedulerTest, SequenceOrderCommitsInRequestOrderWhateverFinishesFirst
 
 		for (uint32 i = 0u; i < 3u; ++i)
 		{
-			scheduler.Request(MakeStep(FString::Format("{}", i + 1u), GatedStep(gates[i], log)), EBuildPriority::Visible, collect);
+			scheduler.Request(
+				MakeStep(FString::Format("{}", i + 1u), GatedStep(gates[i], log)), EBuildPriority::Visible, collect);
 		}
-		ASSERT_TRUE(test::WaitUntil([&] { return gates[0].bReached && gates[1].bReached && gates[2].bReached; }, WorkerTimeout));
+		ASSERT_TRUE(test::WaitUntil(
+			[&] { return gates[0].bReached && gates[1].bReached && gates[2].bReached; }, WorkerTimeout));
 		// They finish last to first, each committed (or not) before the next finishes.
 		for (int32 i = 2; i >= 0; --i)
 		{
 			gates[i].Open();
-			ASSERT_TRUE(scheduler.PumpUntil([&] { return scheduler.FindStepState(FString::Format("{}", i + 1)) == EBuildStepState::Succeeded
-				|| !scheduler.FindStepState(FString::Format("{}", i + 1)).has_value(); }, TestTimeoutSeconds));
+			ASSERT_TRUE(scheduler.PumpUntil([&]
+			{
+				return scheduler.FindStepState(FString::Format("{}", i + 1)) == EBuildStepState::Succeeded
+					|| !scheduler.FindStepState(FString::Format("{}", i + 1)).has_value();
+			}, TestTimeoutSeconds));
 			scheduler.Tick();
 		}
 		ASSERT_TRUE(scheduler.PumpUntil([&] { return committed.size() == 3u; }, TestTimeoutSeconds));
 		if (order == jobs::ECommitOrder::Sequence)
 		{
-			EXPECT_EQ(committed, (std::vector<FString>{ "1", "2", "3" }));
+			EXPECT_EQ(committed, (std::vector<FString> { "1", "2", "3" }));
 		}
 		else
 		{
-			EXPECT_EQ(committed, (std::vector<FString>{ "3", "2", "1" }));
+			EXPECT_EQ(committed, (std::vector<FString> { "3", "2", "1" }));
 		}
 	}
 }
@@ -1183,7 +1216,8 @@ TEST(BuildSchedulerTest, ACallbackMayMakeAndCancelRequests)
 	{
 		outcomes.List.push_back(Outcome);
 		next = scheduler.Request(MakeStep("Next", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
-		const uint64 dropped = scheduler.Request(MakeStep("Dropped", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
+		const uint64 dropped =
+			scheduler.Request(MakeStep("Dropped", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
 		EXPECT_TRUE(scheduler.Cancel(dropped));
 	});
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
@@ -1201,7 +1235,8 @@ TEST(BuildSchedulerTest, PumpUntilEndsWhenNothingIsOpenOrTheTimeRunsOut)
 	EXPECT_FALSE(scheduler.PumpUntil([] { return false; }));   // nothing open: it would never end
 
 	SOutcomes outcomes;
-	const uint64 request = scheduler.Request(MakeStep("Stuck", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 request =
+		scheduler.Request(MakeStep("Stuck", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
 	const auto start = std::chrono::steady_clock::now();
 	EXPECT_FALSE(scheduler.PumpUntil([] { return false; }, 0.05));
 	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
@@ -1272,7 +1307,8 @@ TEST(BuildSchedulerTest, CancellingSomeRequestsAtOnceStartsNoStepOfTheOthersBefo
 		scheduler.Request(MakeStep("InPool", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect()),
 		scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect()),
 	};
-	const uint64 kept = scheduler.Request(MakeStep("Kept", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 kept =
+		scheduler.Request(MakeStep("Kept", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	const uint64 submitted = pool.GetStats().Submitted;
 
 	scheduler.CancelAll(requests);
@@ -1303,7 +1339,9 @@ TEST(BuildSchedulerTest, CancelUnstartedLeavesWhatAWorkerRunsAndStartsNothing)
 		steps.Add("Top", [&log] (CBuildStepContext& Context)
 		{
 			log.Add(Context.GetKey());
-			return Context.FindInput("Input") != nullptr ? SBuildStepResult::Success() : SBuildStepResult::Need({ "Input" });
+			return Context.FindInput("Input") != nullptr
+				? SBuildStepResult::Success()
+				: SBuildStepResult::Need({ "Input" });
 		});
 		steps.Add("Input", QuickStep(log));
 		jobs::CWorkerPool pool(Threads(2));
@@ -1345,10 +1383,13 @@ TEST(BuildSchedulerTest, CancelUnstartedLeavesWhatAWorkerRunsAndStartsNothing)
 
 		const uint64 requests[] = { top, started, tool, nextTool, shared, last, 9999u };
 		EXPECT_EQ(scheduler.CancelUnstarted(requests), 5u) << "all but the started one and the one nobody made";
-		EXPECT_EQ(pool.GetStats().Submitted, submitted) << "a step was handed to the pool between the cancels, or after them";
+		EXPECT_EQ(pool.GetStats().Submitted, submitted)
+			<< "a step was handed to the pool between the cancels, or after them";
 		EXPECT_EQ(pool.GetStats().Queued, 0u);
 		EXPECT_EQ(scheduler.FindStepState("Started"), EBuildStepState::Running);
-		for (const FStringView key : { FStringView("Top"), FStringView("Input"), FStringView("Tool"), FStringView("NextTool"), FStringView("Last") })
+		for (const FStringView key : {
+			FStringView("Top"), FStringView("Input"), FStringView("Tool"), FStringView("NextTool"), FStringView("Last")
+		})
 		{
 			EXPECT_FALSE(scheduler.FindStepState(key).has_value()) << FString(key).CStr();
 		}
@@ -1370,12 +1411,14 @@ TEST(BuildSchedulerTest, CancelUnstartedLeavesWhatAWorkerRunsAndStartsNothing)
 			EXPECT_EQ(outcomes.Find(gone)->Outcome, EBuildOutcome::Cancelled) << outcomes.Find(gone)->Key.CStr();
 		}
 		EXPECT_TRUE(scheduler.IsIdle());
-		for (const FStringView key : { FStringView("Top"), FStringView("Started"), FStringView("Shared"), FStringView("Kept") })
+		for (const FStringView key :
+			{ FStringView("Top"), FStringView("Started"), FStringView("Shared"), FStringView("Kept") })
 		{
 			EXPECT_EQ(log.Count(key), 1u) << FString(key).CStr();
 		}
 		EXPECT_EQ(log.Get().size(), 4u) << Join(log.Get()).CStr();
-		EXPECT_EQ(scheduler.GetStats().Runs, 5u) << "the four and Input's, which was dropped with Top; one taken back is no run";
+		EXPECT_EQ(scheduler.GetStats().Runs, 5u)
+			<< "the four and Input's, which was dropped with Top; one taken back is no run";
 	}
 }
 
@@ -1387,12 +1430,14 @@ TEST(BuildSchedulerTest, CancelUnstartedCancelsAStepWhoseRunIsOfAnOlderEpoch)
 	jobs::CWorkerPool pool(Threads(1));
 	CBuildScheduler scheduler(pool);
 	SOutcomes outcomes;
-	const uint64 request = scheduler.Request(MakeStep("Old", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 request =
+		scheduler.Request(MakeStep("Old", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
 	EXPECT_EQ(scheduler.CancelUnstarted(std::span<const uint64>(&request, 1u)), 0u) << "it runs";
 	pool.BumpEpoch();
 	EXPECT_EQ(scheduler.CancelUnstarted(std::span<const uint64>(&request, 1u)), 1u);
-	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 1u && scheduler.GetStats().Running == 0u; }, TestTimeoutSeconds));
+	ASSERT_TRUE(scheduler.PumpUntil(
+		[&] { return outcomes.List.size() == 1u && scheduler.GetStats().Running == 0u; }, TestTimeoutSeconds));
 	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Cancelled);
 	EXPECT_EQ(log.Count("Old"), 1u) << "it does not run again";
 	EXPECT_TRUE(scheduler.IsIdle());
@@ -1406,8 +1451,12 @@ TEST(BuildSchedulerTest, DestroyingTheSchedulerCancelsItsWorkWithoutCallingBack)
 	bool bCalled = false;
 	{
 		CBuildScheduler scheduler(pool);
-		scheduler.Request(MakeStep("Running", GatedStep(gate, log)), EBuildPriority::Visible, [&] (const SBuildOutcome&) { bCalled = true; });
-		scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, [&] (const SBuildOutcome&) { bCalled = true; });
+		scheduler.Request(
+			MakeStep("Running", GatedStep(gate, log)), EBuildPriority::Visible,
+			[&] (const SBuildOutcome&) { bCalled = true; });
+		scheduler.Request(
+			MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible,
+			[&] (const SBuildOutcome&) { bCalled = true; });
 		ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
 	}
 	// The queued step never reached the pool: had the destructor handed it the worker the cancelled running step
@@ -1443,8 +1492,7 @@ TEST(BuildSchedulerTest, StepsCaughtByANewEpochRunAgainAndTheirRequestsComplete)
 		const uint32 active = longActive.fetch_add(1u) + 1u;
 		uint32 most = longMostActive.load();
 		while (most < active && !longMostActive.compare_exchange_weak(most, active))
-		{
-		}
+		{}
 		const uint32 run = longRuns.fetch_add(1u);
 		if (run == 0u)
 		{
@@ -1459,7 +1507,8 @@ TEST(BuildSchedulerTest, StepsCaughtByANewEpochRunAgainAndTheirRequestsComplete)
 		longActive.fetch_sub(1u);
 		return SBuildStepResult::Success(Bytes(run == 0u ? "first" : "rerun"));
 	}), EBuildPriority::Visible, outcomes.Collect());
-	const uint64 nextRequest = scheduler.Request(MakeStep("Next", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 nextRequest =
+		scheduler.Request(MakeStep("Next", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return longRuns.load() == 1u; }, WorkerTimeout));
 	EXPECT_EQ(scheduler.GetStats().Running, 2u);
 
@@ -1514,7 +1563,8 @@ TEST(BuildSchedulerTest, StepsTheModuleBarrierDrainedRunAgainAndTheirRequestsCom
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
 	for (const SBuildOutcome& outcome : outcomes.List)
 	{
-		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded) << outcome.Key.CStr() << ": " << Join(outcome.Diagnostics).CStr();
+		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded)
+			<< outcome.Key.CStr() << ": " << Join(outcome.Diagnostics).CStr();
 	}
 	EXPECT_EQ(log.Count("Running"), 2u);
 	EXPECT_EQ(log.Count("Queued"), 1u);
@@ -1660,8 +1710,10 @@ TEST(BuildSchedulerTest, AModuleBarrierCancelsEveryRequestAndDropsTheModulesCall
 	const platform::SModuleImage image { invoker, invoker + 1 };
 	ASSERT_TRUE(moduleCallback.RefersToImage(image));
 
-	const uint64 running = scheduler.Request(MakeStep("Running", GatedStep(gate, log)), EBuildPriority::Visible, std::move(moduleCallback));
-	const uint64 queued = scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 running = scheduler.Request(
+		MakeStep("Running", GatedStep(gate, log)), EBuildPriority::Visible, std::move(moduleCallback));
+	const uint64 queued =
+		scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
 
 	platform::SModuleReleaseSteps steps;
@@ -1716,10 +1768,8 @@ TEST(BuildSchedulerTest, ABarrierHookInTheModulesImageIsDroppedByItsBarrier)
 	jobs::CWorkerPool pool(Threads(1));
 	CBuildScheduler scheduler(pool);
 	const auto moduleHeard = std::make_shared<std::vector<platform::EModuleReleasePhase>>();
-	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> moduleHook = [moduleHeard] (platform::EModuleReleasePhase Phase)
-	{
-		moduleHeard->push_back(Phase);
-	};
+	TUniqueFunction<void(platform::EModuleReleasePhase Phase)> moduleHook =
+		[moduleHeard] (platform::EModuleReleasePhase Phase) { moduleHeard->push_back(Phase); };
 	const uint8* const invoker = static_cast<const uint8*>(moduleHook.GetInvoker());
 	const platform::SModuleImage image { invoker, invoker + 1 };
 	ASSERT_TRUE(moduleHook.RefersToImage(image));
@@ -1731,15 +1781,15 @@ TEST(BuildSchedulerTest, ABarrierHookInTheModulesImageIsDroppedByItsBarrier)
 	static const uint8 OtherModule[1] = {};
 	const platform::SModuleImage other { OtherModule, OtherModule + 1 };
 	const auto coreHeard = std::make_shared<std::vector<platform::EModuleReleasePhase>>();
-	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> coreHook = [coreHeard] (platform::EModuleReleasePhase Phase)
-	{
-		coreHeard->push_back(Phase);
-	};
+	TUniqueFunction<void(platform::EModuleReleasePhase Phase)> coreHook =
+		[coreHeard] (platform::EModuleReleasePhase Phase) { coreHeard->push_back(Phase); };
 	ASSERT_FALSE(coreHook.RefersToImage(other));
 	scheduler.SetModuleBarrierHook(std::move(coreHook));
 	platform::RunModuleRelease(other, {});
 	platform::RunModuleRelease(platform::SModuleImage {}, {});
-	const std::vector<platform::EModuleReleasePhase> both { platform::EModuleReleasePhase::Gate, platform::EModuleReleasePhase::AfterUnload };
+	const std::vector<platform::EModuleReleasePhase> both {
+		platform::EModuleReleasePhase::Gate, platform::EModuleReleasePhase::AfterUnload
+	};
 	std::vector<platform::EModuleReleasePhase> twice = both;
 	twice.insert(twice.end(), both.begin(), both.end());
 	EXPECT_EQ(*coreHeard, twice) << "heard " << coreHeard->size() << " phase(s)";
@@ -1758,10 +1808,13 @@ TEST(BuildSchedulerTest, AFinishedStepsCallableIsGoneBeforeTheBarrierThatUnloads
 	SOutcomes outcomes;
 	SDestroyed destroyed;
 	const std::shared_ptr<std::atomic<int>> destroyedCount = destroyed.Count;
-	SBuildStep step { "Step", [destroyed = std::move(destroyed)] (CBuildStepContext& Context)
+	SBuildStep step {
+		"Step",
+		[destroyed = std::move(destroyed)] (CBuildStepContext& Context)
 		{
 			return SBuildStepResult::Success(std::vector<uint8>(Context.GetKey().begin(), Context.GetKey().end()));
-		} };
+		}
+	};
 	const uint8* const invoker = static_cast<const uint8*>(step.Run.GetInvoker());
 	const platform::SModuleImage image { invoker, invoker + 1 };
 	ASSERT_TRUE(step.Run.RefersToImage(image));
@@ -1802,12 +1855,12 @@ TEST(BuildSchedulerTest, ABarrierWithAnEmptyImageCancelsNothingAndItsDrainedStep
 	SOutcomes outcomes;
 	const FFakeStep gated = GatedStep(gate, log);
 	scheduler.Request(MakeStep("Running", [&, gated] (CBuildStepContext& Context)
-		{
-			mostAtOnce.store(std::max(mostAtOnce.load(), ++runningNow));
-			SBuildStepResult result = gated(Context);
-			--runningNow;
-			return result;
-		}), EBuildPriority::Visible, outcomes.Collect());
+	{
+		mostAtOnce.store(std::max(mostAtOnce.load(), ++runningNow));
+		SBuildStepResult result = gated(Context);
+		--runningNow;
+		return result;
+	}), EBuildPriority::Visible, outcomes.Collect());
 	scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
 
@@ -1820,7 +1873,8 @@ TEST(BuildSchedulerTest, ABarrierWithAnEmptyImageCancelsNothingAndItsDrainedStep
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
 	for (const SBuildOutcome& outcome : outcomes.List)
 	{
-		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded) << outcome.Key.CStr() << ": " << Join(outcome.Diagnostics).CStr();
+		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded)
+			<< outcome.Key.CStr() << ": " << Join(outcome.Diagnostics).CStr();
 	}
 	EXPECT_EQ(log.Count("Running"), 2u);
 	EXPECT_EQ(log.Count("Queued"), 1u);
@@ -1830,6 +1884,7 @@ TEST(BuildSchedulerTest, ABarrierWithAnEmptyImageCancelsNothingAndItsDrainedStep
 
 
 // ---- Admission classes (M9c decision 17): the per-tool queue, and the serial class of a builder that is not thread-safe ----
+
 
 namespace
 {
@@ -1844,12 +1899,12 @@ struct SClassCount
 		const uint32 now = Now.fetch_add(1u) + 1u;
 		uint32 most = Most.load();
 		while (most < now && !Most.compare_exchange_weak(most, now))
-		{
-		}
+		{}
 	}
 
 	void Leave () { Now.fetch_sub(1u); }
 };
+
 
 // A gate a step waits at whatever its cancel says (as a tool's export blocks its worker until the tool answers): opened by
 // the test, or a minute passes.
@@ -1869,8 +1924,15 @@ struct SStubbornGate
 	}
 };
 
+
 // A step of class Class (Limit at once) that logs, counts itself in Count, waits at Gate and succeeds.
-SBuildStep ClassStep (FStringView Key, FStringView Class, uint32 Limit, SStubbornGate& Gate, CRunLog& Log, SClassCount& Count)
+SBuildStep ClassStep (
+	FStringView Key,
+	FStringView Class,
+	uint32 Limit,
+	SStubbornGate& Gate,
+	CRunLog& Log,
+	SClassCount& Count)
 {
 	SBuildStep step = MakeStep(Key, [&Gate, &Log, &Count] (CBuildStepContext& Context)
 	{
@@ -1899,6 +1961,7 @@ std::vector<FString> Started (const CRunLog& Log, FStringView Prefix)
 }
 }
 
+
 // A class of limit 1 runs one step at a time, the queued ones in (priority, sequence) order, while steps of no class start
 // beside the running one on the other workers; a class of limit 2 runs two at a time, in the same order. The queued steps of
 // a full class keep their place: none starts before the one more urgent than it. Seen failing with Admit ignoring the class
@@ -1918,14 +1981,21 @@ TEST(BuildSchedulerTest, AStepsOfAnAdmissionClassRunAtMostItsLimitAtOnceInPriori
 
 		for (uint32 i = 0u; i < limit; ++i)
 		{
-			scheduler.Request(ClassStep(FString::Format("tool.first{}", i).View(), "tool:Fake", limit, first, log, count), EBuildPriority::Background,
-				outcomes.Collect());
+			scheduler.Request(
+				ClassStep(FString::Format("tool.first{}", i).View(), "tool:Fake", limit, first, log, count),
+				EBuildPriority::Background, outcomes.Collect());
 		}
 		ASSERT_TRUE(test::WaitUntil([&] { return first.Reached.load() == limit; }, WorkerTimeout));
-		scheduler.Request(ClassStep("tool.background", "tool:Fake", limit, rest, log, count), EBuildPriority::Background, outcomes.Collect());
-		scheduler.Request(ClassStep("tool.cook", "tool:Fake", limit, rest, log, count), EBuildPriority::Cook, outcomes.Collect());
-		scheduler.Request(ClassStep("tool.escalated", "tool:Fake", limit, rest, log, count), EBuildPriority::Escalated, outcomes.Collect());
-		const uint64 other = scheduler.Request(MakeStep("other", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
+		scheduler.Request(
+			ClassStep("tool.background", "tool:Fake", limit, rest, log, count), EBuildPriority::Background,
+			outcomes.Collect());
+		scheduler.Request(
+			ClassStep("tool.cook", "tool:Fake", limit, rest, log, count), EBuildPriority::Cook, outcomes.Collect());
+		scheduler.Request(
+			ClassStep("tool.escalated", "tool:Fake", limit, rest, log, count), EBuildPriority::Escalated,
+			outcomes.Collect());
+		const uint64 other =
+			scheduler.Request(MakeStep("other", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
 		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(other) != nullptr; }, TestTimeoutSeconds))
 			<< "a step of no class waited behind the full class";
 		(void)scheduler.PumpUntil([] { return false; }, 0.1);
@@ -1938,7 +2008,9 @@ TEST(BuildSchedulerTest, AStepsOfAnAdmissionClassRunAtMostItsLimitAtOnceInPriori
 		{
 			rest.bOpen.store(true);   // one place: each starts after the one before it returned, so the log is their order
 			ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 5u; }, TestTimeoutSeconds));
-			EXPECT_EQ(Started(log, "tool."), (std::vector<FString> { "tool.first0", "tool.escalated", "tool.background", "tool.cook" }));
+			EXPECT_EQ(
+				Started(log, "tool."),
+				(std::vector<FString> { "tool.first0", "tool.escalated", "tool.background", "tool.cook" }));
 		}
 		else
 		{
@@ -1976,12 +2048,13 @@ TEST(BuildSchedulerTest, ACancelledRunningStepOfAClassHoldsItsPlaceUntilItReturn
 	CBuildScheduler scheduler(pool);
 	SOutcomes outcomes;
 
-	const uint64 running = scheduler.Request(ClassStep("tool.running", "serial", 1u, gate, log, count), EBuildPriority::Visible,
-		outcomes.Collect());
+	const uint64 running = scheduler.Request(
+		ClassStep("tool.running", "serial", 1u, gate, log, count), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return gate.Reached.load() == 1u; }, WorkerTimeout));
-	const uint64 dropped = scheduler.Request(ClassStep("tool.dropped", "serial", 1u, gate, log, count), EBuildPriority::Escalated,
-		outcomes.Collect());
-	const uint64 next = scheduler.Request(ClassStep("tool.next", "serial", 1u, gate, log, count), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 dropped = scheduler.Request(
+		ClassStep("tool.dropped", "serial", 1u, gate, log, count), EBuildPriority::Escalated, outcomes.Collect());
+	const uint64 next = scheduler.Request(
+		ClassStep("tool.next", "serial", 1u, gate, log, count), EBuildPriority::Visible, outcomes.Collect());
 
 	EXPECT_TRUE(scheduler.Cancel(dropped));
 	EXPECT_TRUE(scheduler.Cancel(running));
@@ -1997,10 +2070,12 @@ TEST(BuildSchedulerTest, ACancelledRunningStepOfAClassHoldsItsPlaceUntilItReturn
 	EXPECT_EQ(outcomes.Find(running)->Outcome, EBuildOutcome::Cancelled);
 	EXPECT_EQ(log.Count("tool.dropped"), 0u) << "a cancelled queued step is never started";
 	EXPECT_EQ(count.Most.load(), 1u);
-	EXPECT_TRUE(scheduler.PumpUntil([&] { return scheduler.IsIdle() && scheduler.GetAdmitted("serial") == 0u; }, TestTimeoutSeconds));
+	EXPECT_TRUE(scheduler.PumpUntil(
+		[&] { return scheduler.IsIdle() && scheduler.GetAdmitted("serial") == 0u; }, TestTimeoutSeconds));
 }
 
 // ---- A cancelled run that is still on its worker (Cancellation in BuildScheduler.h) ----
+
 
 namespace
 {
@@ -2036,6 +2111,7 @@ struct SStubbornStep
 };
 }
 
+
 /**
  * A step that ignores its cancel, let go of and needed again while it still runs, never has two runs alive: the new step
  * of its key stays queued until the first run returns, and then runs. Meanwhile a step of another key runs beside it. Two
@@ -2064,15 +2140,18 @@ TEST(BuildSchedulerTest, AStepThatIgnoresItsCancelNeverRunsBesideTheNextStepOfIt
 		CBuildScheduler scheduler(pool, steps.MakeResolver());
 		SOutcomes outcomes;
 
-		const uint64 first = scheduler.Request(bThroughANeed ? "UserA" : "Stubborn", EBuildPriority::Visible, outcomes.Collect());
+		const uint64 first =
+			scheduler.Request(bThroughANeed ? "UserA" : "Stubborn", EBuildPriority::Visible, outcomes.Collect());
 		ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return stubborn.Gate.Reached.load() == 1u; }));
 		EXPECT_TRUE(scheduler.Cancel(first));
 		EXPECT_FALSE(scheduler.FindStepState("Stubborn").has_value()) << "nothing needs it";
-		const uint64 second = scheduler.Request(bThroughANeed ? "UserB" : "Stubborn", EBuildPriority::Escalated, outcomes.Collect());
+		const uint64 second =
+			scheduler.Request(bThroughANeed ? "UserB" : "Stubborn", EBuildPriority::Escalated, outcomes.Collect());
 		const uint64 other = scheduler.Request("Other", EBuildPriority::Cook, outcomes.Collect());
 
 		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(other) != nullptr; }, TestTimeoutSeconds));
-		EXPECT_EQ(outcomes.Find(other)->Outcome, EBuildOutcome::Succeeded) << "a step of another key waited for the cancelled run";
+		EXPECT_EQ(outcomes.Find(other)->Outcome, EBuildOutcome::Succeeded)
+			<< "a step of another key waited for the cancelled run";
 		(void)scheduler.PumpUntil([] { return false; }, 0.2);
 		EXPECT_EQ(stubborn.Runs.load(), 1u) << "started beside the cancelled run of its key";
 		EXPECT_EQ(scheduler.FindStepState("Stubborn"), EBuildStepState::Queued);
@@ -2106,10 +2185,13 @@ TEST(BuildSchedulerTest, ACancelledRunHoldsItsPlaceUnderTheLimitUntilItReturns)
 	CBuildScheduler scheduler(pool, nullptr, desc);
 	SOutcomes outcomes;
 
-	const uint64 running = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 running =
+		scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return stubborn.Gate.Reached.load() == 1u; }, WorkerTimeout));
-	const uint64 next = scheduler.Request(MakeStep("Next", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
-	const uint64 last = scheduler.Request(MakeStep("Last", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 next =
+		scheduler.Request(MakeStep("Next", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
+	const uint64 last =
+		scheduler.Request(MakeStep("Last", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	EXPECT_TRUE(scheduler.Cancel(running));
 	(void)scheduler.PumpUntil([] { return false; }, 0.2);
 	EXPECT_TRUE(log.Get().empty()) << "a step ran beside the cancelled run, past the limit";
@@ -2136,7 +2218,8 @@ TEST(BuildSchedulerTest, AWaitUntilNothingRunsWaitsForACancelledRunToo)
 	jobs::CWorkerPool pool(Threads(2));
 	CBuildScheduler scheduler(pool);
 	SOutcomes outcomes;
-	const uint64 request = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 request =
+		scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return stubborn.Gate.Reached.load() == 1u; }, WorkerTimeout));
 	EXPECT_TRUE(scheduler.Cancel(request));
 	EXPECT_EQ(scheduler.Tick(), 1u);
@@ -2179,7 +2262,8 @@ TEST(BuildSchedulerTest, AKeyIsFreeAgainOnceTheModuleBarrierHasDrainedItsCancell
 	};
 	platform::RunModuleRelease(platform::SModuleImage { Module, Module + 1 }, steps);
 	pool.BumpEpoch();
-	const uint64 second = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 second =
+		scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
 	EXPECT_EQ(outcomes.Find(second)->Outcome, EBuildOutcome::Succeeded);
 	EXPECT_EQ(stubborn.Runs.load(), 2u);
@@ -2189,6 +2273,7 @@ TEST(BuildSchedulerTest, AKeyIsFreeAgainOnceTheModuleBarrierHasDrainedItsCancell
 }
 
 // ---- The limit, and the runs that wait in the pool (The limit in BuildScheduler.h) ----
+
 
 namespace
 {
@@ -2216,6 +2301,7 @@ struct SFillers
 	}
 };
 
+
 // Occupies every worker of Pool until Gate opens.
 void OccupyWorkers (jobs::CWorkerPool& Pool, SStubbornGate& Gate)
 {
@@ -2227,6 +2313,7 @@ void OccupyWorkers (jobs::CWorkerPool& Pool, SStubbornGate& Gate)
 	ASSERT_TRUE(test::WaitUntil([&] { return Gate.Reached.load() == count; }, WorkerTimeout));
 }
 }
+
 
 /**
  * Steps of one priority under a limit of 2: two hold a place - both running, or with one worker one running and one that
@@ -2313,8 +2400,7 @@ TEST(BuildSchedulerTest, AnEscalatedStepTakesThePlaceOfARunThatWaitsInThePool)
 					uint32 most = fillersAtEscalated.load();
 					const uint32 done = fillers.Done.load();
 					while (most < done && !fillersAtEscalated.compare_exchange_weak(most, done))
-					{
-					}
+					{}
 				}
 				std::this_thread::sleep_for(std::chrono::milliseconds(2));   // long enough for one too many to overlap
 				count.Leave();
@@ -2334,7 +2420,8 @@ TEST(BuildSchedulerTest, AnEscalatedStepTakesThePlaceOfARunThatWaitsInThePool)
 		request("e1", EBuildPriority::Escalated);
 		EXPECT_EQ(scheduler.FindStepState("e1"), EBuildStepState::Running) << "it waits for runs that wait themselves";
 		EXPECT_EQ(scheduler.FindStepState("b1"), EBuildStepState::Running);
-		EXPECT_EQ(scheduler.FindStepState("b2"), EBuildStepState::Queued) << "the least urgent waiting run is taken back";
+		EXPECT_EQ(scheduler.FindStepState("b2"), EBuildStepState::Queued)
+			<< "the least urgent waiting run is taken back";
 		request("e2", EBuildPriority::Escalated);
 		EXPECT_EQ(scheduler.FindStepState("e2"), EBuildStepState::Running);
 		EXPECT_EQ(scheduler.FindStepState("b1"), EBuildStepState::Queued);
@@ -2399,7 +2486,8 @@ TEST(BuildSchedulerTest, AStartedRunIsNeverTakenBackForAMoreUrgentStep)
 	}), EBuildPriority::Background, outcomes.Collect());
 	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
 
-	const uint64 escalated = scheduler.Request(MakeStep("escalated", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
+	const uint64 escalated =
+		scheduler.Request(MakeStep("escalated", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
 	EXPECT_TRUE(scheduler.Escalate(background, EBuildPriority::Visible));   // nor when its own step is raised
 	(void)scheduler.PumpUntil([] { return false; }, 0.1);
 	EXPECT_EQ(scheduler.FindStepState("escalated"), EBuildStepState::Queued);
@@ -2480,7 +2568,8 @@ TEST(BuildSchedulerTest, RaisingAStepWhoseRunWaitsInThePoolMovesItAheadOfThePool
 		EXPECT_EQ(scheduler.FindStepState("step"), EBuildStepState::Running);
 		EXPECT_EQ(scheduler.GetStats().Runs, 1u);
 		busy.bOpen.store(true);
-		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == (bJoined ? 2u : 1u); }, TestTimeoutSeconds));
+		ASSERT_TRUE(
+			scheduler.PumpUntil([&] { return outcomes.List.size() == (bJoined ? 2u : 1u); }, TestTimeoutSeconds));
 		EXPECT_EQ(fillersAtStart.load(), 0u) << "the raised step waited behind the pool's Normal work";
 		EXPECT_EQ(log.Count("step"), 1u);
 		EXPECT_TRUE(scheduler.IsIdle());
@@ -2507,7 +2596,9 @@ TEST(BuildSchedulerTest, AResolverMayRaiseTheStepWhoseNeedItAnswers)
 		return MakeStep(Key, [&runs] (CBuildStepContext& Context)
 		{
 			++runs;
-			return Context.FindInput("needed") != nullptr ? SBuildStepResult::Success() : SBuildStepResult::Need({ "needed" });
+			return Context.FindInput("needed") != nullptr
+				? SBuildStepResult::Success()
+				: SBuildStepResult::Need({ "needed" });
 		});
 	});
 	self = &scheduler;
@@ -2596,7 +2687,8 @@ TEST(BuildSchedulerTest, EscalatingAQueuedRequestTakesTheWaitingRunsPlaceAtOnce)
 			asked.Open();
 			ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&]
 			{
-				return scheduler.FindStepState("asker") == EBuildStepState::WaitingForInputs && busy.Reached.load() == 1u;
+				return scheduler.FindStepState("asker") == EBuildStepState::WaitingForInputs
+					&& busy.Reached.load() == 1u;
 			}));
 		}
 		else
@@ -2613,7 +2705,11 @@ TEST(BuildSchedulerTest, EscalatingAQueuedRequestTakesTheWaitingRunsPlaceAtOnce)
 		EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Queued);
 		busy.bOpen.store(true);
 		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
-		EXPECT_EQ(log.Get(), (bThroughANeed ? std::vector<FString> { "input", "asker", "background" } : std::vector<FString> { "input", "background" }));
+		EXPECT_EQ(
+			log.Get(),
+			(bThroughANeed
+				? std::vector<FString> { "input", "asker", "background" }
+				: std::vector<FString> { "input", "background" }));
 		EXPECT_TRUE(scheduler.IsIdle());
 	}
 }
@@ -2659,7 +2755,8 @@ TEST(BuildSchedulerTest, AStepOfAClassTakesThePlaceOfALessUrgentRunThatWaitsInTh
 		EXPECT_EQ(scheduler.FindStepState("cook"), EBuildStepState::Running);
 		EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Queued);
 		scheduler.Request(toolStep(), EBuildPriority::Background, outcomes.Collect());
-		EXPECT_EQ(scheduler.FindStepState("tool"), EBuildStepState::Running) << "the pool would start it before the run that has the place";
+		EXPECT_EQ(scheduler.FindStepState("tool"), EBuildStepState::Running)
+			<< "the pool would start it before the run that has the place";
 		EXPECT_EQ(scheduler.FindStepState("cook"), EBuildStepState::Queued);
 		EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Queued);
 		EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), 1u);
@@ -2701,7 +2798,8 @@ TEST(BuildSchedulerTest, AnOwnerIsToldThatAStepWaitsForTheEndOfARunNoCompletionT
 		jobs::CWorkerPool pool(Threads(2));
 		CBuildScheduler scheduler(pool);
 		SOutcomes outcomes;
-		const uint64 first = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+		const uint64 first =
+			scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
 		ASSERT_TRUE(test::WaitUntil([&] { return stubborn.Gate.Reached.load() == 1u; }, WorkerTimeout));
 		scheduler.Tick();
 		EXPECT_FALSE(scheduler.WaitsForUnannouncedEnd()) << "its completion will tell";
@@ -2729,7 +2827,8 @@ TEST(BuildSchedulerTest, AnOwnerIsToldThatAStepWaitsForTheEndOfARunNoCompletionT
 		scheduler.Tick();
 		EXPECT_FALSE(scheduler.WaitsForUnannouncedEnd());
 		EXPECT_EQ(scheduler.FindStepState("Stubborn"), EBuildStepState::Running);
-		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == (bOlderEpoch ? 1u : 2u); }, TestTimeoutSeconds));
+		ASSERT_TRUE(
+			scheduler.PumpUntil([&] { return outcomes.List.size() == (bOlderEpoch ? 1u : 2u); }, TestTimeoutSeconds));
 		EXPECT_EQ(outcomes.List.back().Outcome, EBuildOutcome::Succeeded);
 		EXPECT_EQ(stubborn.Runs.load(), 2u);
 		EXPECT_EQ(stubborn.Count.Most.load(), 1u);
@@ -2746,9 +2845,13 @@ TEST(BuildSchedulerTest, WhatIsHandedToAPoolThatDrainsRunsOnceTheDrainIsOver)
 {
 	struct SWhenDropped
 	{
-		std::function<void ()> Call;
-		explicit SWhenDropped (std::function<void ()> InCall) : Call(std::move(InCall)) {}
-		SWhenDropped (SWhenDropped&& Other) noexcept : Call(std::exchange(Other.Call, nullptr)) {}
+		std::function<void()> Call;
+		explicit SWhenDropped (std::function<void()> InCall)
+			: Call(std::move(InCall))
+		{}
+		SWhenDropped (SWhenDropped&& Other) noexcept
+			: Call(std::exchange(Other.Call, nullptr))
+		{}
 		SWhenDropped& operator= (SWhenDropped&&) = delete;
 		~SWhenDropped ()
 		{
@@ -2766,7 +2869,8 @@ TEST(BuildSchedulerTest, WhatIsHandedToAPoolThatDrainsRunsOnceTheDrainIsOver)
 	CBuildScheduler scheduler(pool, nullptr, desc);
 	SOutcomes outcomes;
 	OccupyWorkers(pool, busy);
-	const uint64 waiting = scheduler.Request(MakeStep("waiting", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
+	const uint64 waiting =
+		scheduler.Request(MakeStep("waiting", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
 	uint64 late = 0u;
 	(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [dropped = SWhenDropped([&]
 	{
@@ -2778,7 +2882,8 @@ TEST(BuildSchedulerTest, WhatIsHandedToAPoolThatDrainsRunsOnceTheDrainIsOver)
 	pool.CancelAllAndDrain();
 	ASSERT_NE(late, 0u) << "the premise: the drain dropped the task";
 	EXPECT_TRUE(log.Get().empty());
-	EXPECT_TRUE(scheduler.WaitsForUnannouncedEnd()) << "nothing tells that the two refused steps are to be queued again";
+	EXPECT_TRUE(scheduler.WaitsForUnannouncedEnd())
+		<< "nothing tells that the two refused steps are to be queued again";
 	EXPECT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, 10.0)) << "a request never completed";
 	ASSERT_NE(outcomes.Find(waiting), nullptr);
 	ASSERT_NE(outcomes.Find(late), nullptr);
@@ -2810,9 +2915,11 @@ TEST(BuildSchedulerTest, InSequenceOrderAReturnedStepKeepsItsPlaceUntilItsTurn)
 	scheduler.Request(MakeStep("a", GatedStep(gate, log)), EBuildPriority::Cook, outcomes.Collect());
 	scheduler.Request(MakeStep("b", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
 	scheduler.Request(MakeStep("c", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
-	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load() && log.Count("b") == 1u && pool.GetStats().Running == 1u; }, WorkerTimeout));
+	ASSERT_TRUE(test::WaitUntil(
+		[&] { return gate.bReached.load() && log.Count("b") == 1u && pool.GetStats().Running == 1u; }, WorkerTimeout));
 	(void)scheduler.PumpUntil([] { return false; }, 0.05);
-	EXPECT_EQ(scheduler.FindStepState("c"), EBuildStepState::Queued) << "it started because b's worker was faster than a's";
+	EXPECT_EQ(scheduler.FindStepState("c"), EBuildStepState::Queued)
+		<< "it started because b's worker was faster than a's";
 	EXPECT_EQ(log.Count("c"), 0u);
 	gate.Open();
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
@@ -2925,7 +3032,8 @@ TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassThe
 		const uint32 what = random() % 100u;
 		if (what < 55u)
 		{
-			made.push_back(scheduler.Request(keyOf(random() % KeyCount), static_cast<EBuildPriority>(random() % BuildPriorityCount),
+			made.push_back(scheduler.Request(
+				keyOf(random() % KeyCount), static_cast<EBuildPriority>(random() % BuildPriorityCount),
 				[&outcomes] (const SBuildOutcome& Outcome) { ++outcomes[Outcome.Request]; }));
 		}
 		else if (what < 75u && !made.empty())
@@ -2934,12 +3042,15 @@ TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassThe
 		}
 		else if (what < 85u && !made.empty())
 		{
-			(void)scheduler.Escalate(made[made.size() - 1u - random() % std::min<size_t>(made.size(), 12u)],
+			(void)scheduler.Escalate(
+				made[made.size() - 1u - random() % std::min<size_t>(made.size(), 12u)],
 				static_cast<EBuildPriority>(random() % 2u));
 		}
 		else if (what < 90u)
 		{
-			(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [] { std::this_thread::sleep_for(std::chrono::microseconds(100)); });
+			(void)pool.Submit(
+				jobs::EWorkPriority::Normal, jobs::NoCancelGroup,
+				[] { std::this_thread::sleep_for(std::chrono::microseconds(100)); });
 		}
 		else if (what < 91u)
 		{
@@ -3007,7 +3118,8 @@ TEST(BuildSchedulerTest, AnAdmittedStepOfAClassRunsAheadOfThePoolsNormalWorkSoAn
 	const auto fillerDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 	for (uint32 i = 0u; i < FillerCount; ++i)
 	{
-		(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&bEscalatedAdmitted, &fillersDone, fillerDeadline]
+		(void)pool.Submit(
+			jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&bEscalatedAdmitted, &fillersDone, fillerDeadline]
 		{
 			while (!bEscalatedAdmitted.load() && std::chrono::steady_clock::now() < fillerDeadline)
 			{
@@ -3027,7 +3139,8 @@ TEST(BuildSchedulerTest, AnAdmittedStepOfAClassRunsAheadOfThePoolsNormalWorkSoAn
 		step.Admission = SBuildAdmission { FString("tool:Fake"), 1u };
 		return step;
 	};
-	scheduler.Request(classStep("tool.background", fillersAtBackground), EBuildPriority::Background, outcomes.Collect());
+	scheduler.Request(
+		classStep("tool.background", fillersAtBackground), EBuildPriority::Background, outcomes.Collect());
 	scheduler.Request(classStep("tool.escalated", fillersAtEscalated), EBuildPriority::Escalated, outcomes.Collect());
 	EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), 1u);
 	EXPECT_EQ(scheduler.FindStepState("tool.escalated"), EBuildStepState::Queued) << "its class's place is taken";
@@ -3070,7 +3183,9 @@ TEST(BuildSchedulerTest, TheResolverSeesThePriorityItResolvesFor)
 		}
 		return MakeStep(Key, [] (CBuildStepContext& Context)
 		{
-			return Context.FindInput("needed") != nullptr ? SBuildStepResult::Success() : SBuildStepResult::Need({ "needed" });
+			return Context.FindInput("needed") != nullptr
+				? SBuildStepResult::Success()
+				: SBuildStepResult::Need({ "needed" });
 		});
 	});
 	self = &scheduler;

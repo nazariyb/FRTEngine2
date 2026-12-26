@@ -57,7 +57,9 @@ public:
 		{
 			std::jthread rescue([&]
 			{
-				if (!WaitUntil([&bReturned] { return bReturned.load(); }, std::chrono::milliseconds(static_cast<int64>(Seconds * 1000.0))))
+				if (!WaitUntil(
+					[&bReturned] { return bReturned.load(); },
+					std::chrono::milliseconds(static_cast<int64>(Seconds * 1000.0))))
 				{
 					bWaited.store(true);
 					LetGo();
@@ -75,6 +77,8 @@ private:
 		std::atomic<uint32> Entered = 0u;
 		std::atomic<bool> bLetGo = false;
 	};
+
+
 	std::shared_ptr<SState> State = std::make_shared<SState>();
 	uint32 ThreadCount = 0u;
 };

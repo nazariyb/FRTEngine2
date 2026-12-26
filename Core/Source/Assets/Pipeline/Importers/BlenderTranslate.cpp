@@ -60,6 +60,7 @@ bool IsPngOrJpeg (std::span<const uint8> Bytes) noexcept
 	return startsWith(Png) || startsWith(Jpeg);
 }
 
+
 /**
  * What the export wrote, as the translation and the label table see it: the files (a pass-through image's copy among them)
  * and each pass-through image with whether a record answers its source's mount path (ResolvePath, a recorded Build:Path input
@@ -73,7 +74,8 @@ public:
 	{
 		for (const SToolPassThrough& image : Result.PassThrough)
 		{
-			const bool bRecord = !image.MountPath.IsEmpty() && Context.ResolvePath(image.MountPath.View(), FStringView()).IsValid();
+			const bool bRecord =
+				!image.MountPath.IsEmpty() && Context.ResolvePath(image.MountPath.View(), FStringView()).IsValid();
 			PassThrough.push_back(SPassThrough { image.File, image.MountPath, bRecord });
 		}
 	}
@@ -81,7 +83,8 @@ public:
 	// The file of the export named Name (relative to the export's folder), a pass-through copy included; null when none.
 	[[nodiscard]] const SToolFile* FindFile (FStringView Name) const noexcept
 	{
-		const auto file = std::find_if(Files.begin(), Files.end(), [Name] (const SToolFile& File) { return File.Name.View() == Name; });
+		const auto file = std::find_if(
+			Files.begin(), Files.end(), [Name] (const SToolFile& File) { return File.Name.View() == Name; });
 		return file != Files.end() ? &*file : nullptr;
 	}
 
@@ -104,7 +107,10 @@ public:
 	 * labels (resolveUri) never flag it Embedded and no Texture build fails on it. OutUndecodable, when given, is set for
 	 * such an image. Else nothing.
 	 */
-	[[nodiscard]] SGltfSlotImage Classify (FStringView Uri, FStringView DecodedUri, const SToolFile** OutUndecodable = nullptr) const
+	[[nodiscard]] SGltfSlotImage Classify (
+		FStringView Uri,
+		FStringView DecodedUri,
+		const SToolFile** OutUndecodable = nullptr) const
 	{
 		SGltfSlotImage image;
 		if (const SPassThrough* const passed = FindPassThroughOf(Uri, DecodedUri))
@@ -152,9 +158,12 @@ private:
 		bool bRecord = false;
 	};
 
+
 	[[nodiscard]] const SPassThrough* FindPassThrough (FStringView Name) const noexcept
 	{
-		const auto passed = std::find_if(PassThrough.begin(), PassThrough.end(), [Name] (const SPassThrough& Image) { return Image.File.View() == Name; });
+		const auto passed = std::find_if(
+			PassThrough.begin(), PassThrough.end(),
+			[Name] (const SPassThrough& Image) { return Image.File.View() == Name; });
 		return passed != PassThrough.end() ? &*passed : nullptr;
 	}
 
@@ -175,6 +184,7 @@ private:
 	std::vector<SPassThrough> PassThrough;
 };
 
+
 // The glTF's files for Assimp: the root, and every name below the export's folder that names a file the export wrote (its
 // buffer), never a pass-through copy (decision 26: the translation reads such an image by path, through the slot resolver).
 class CExportFileSource final : public IGltfFileSource
@@ -185,12 +195,9 @@ public:
 		, Root(InRoot)
 	{}
 
-	std::optional<std::span<const uint8>> ReadRoot () override
-	{
-		return Root;
-	}
+	virtual std::optional<std::span<const uint8>> ReadRoot () override { return Root; }
 
-	std::optional<std::vector<uint8>> Read (FStringView Name) override
+	virtual std::optional<std::vector<uint8>> Read (FStringView Name) override
 	{
 		const FStringView folder = GetExportFolder();
 		if (!Name.StartsWith(folder))
@@ -206,6 +213,7 @@ private:
 	const std::span<const uint8> Root;
 };
 
+
 // Each slot's external image (decision 26): what the export's URI names (CBlenderExport::Classify). A written image that is no
 // PNG or JPEG gives its slots no texture with one warning per image, as TranslateGltf's for a glTF's own such image.
 class CExportSlotResolver final : public IGltfSlotResolver
@@ -217,21 +225,26 @@ public:
 		, ModelMountPath(InModelMountPath)
 	{}
 
-	SGltfSlotImage ResolveImage (FStringView Uri, FStringView DecodedUri) override
+	virtual SGltfSlotImage ResolveImage (FStringView Uri, FStringView DecodedUri) override
 	{
 		const SToolFile* undecodable = nullptr;
 		SGltfSlotImage image = Export.Classify(Uri, DecodedUri, &undecodable);
 		if (undecodable != nullptr && std::find(Warned.begin(), Warned.end(), undecodable) == Warned.end())
 		{
 			Warned.push_back(undecodable);
-			const std::span<const uint8> head = std::span<const uint8>(undecodable->Bytes).first((std::min)(undecodable->Bytes.size(), size_t { 8u }));
+			const std::span<const uint8> head =
+				std::span<const uint8>(undecodable->Bytes).first((std::min)(undecodable->Bytes.size(), size_t { 8u }));
 			FString what = head.empty() ? FString("an empty file") : FString("its first bytes");
 			for (const uint8 byte : head)
 			{
 				what.AppendFormat(" {:02x}", byte);
 			}
-			ReportTranslate(Context, ESeverity::Warning, 0u, FString::Format("a material uses the image '{}' Blender's export of {} wrote as a texture, "
-				"but it is no PNG or JPEG ({}), which a texture builds from: the slot has no texture", Uri, ModelMountPath, what));
+			ReportTranslate(
+				Context, ESeverity::Warning, 0u,
+				FString::Format(
+					"a material uses the image '{}' Blender's export of {} wrote as a texture, "
+					"but it is no PNG or JPEG ({}), which a texture builds from: the slot has no texture",
+					Uri, ModelMountPath, what));
 		}
 		return image;
 	}
@@ -242,6 +255,7 @@ private:
 	const FStringView ModelMountPath;
 	std::vector<const SToolFile*> Warned;   // the written images warned about, once each
 };
+
 
 // ---- The label table's writer (BlenderTranslate.h; its reader is BlenderImporter.cpp's ReadBlenderLabels) ----
 
@@ -292,20 +306,28 @@ std::vector<std::pair<FString, FString>> MakeBlenderToolSettings (const SResolve
 	for (const FStringLiteral name : BlenderOwnSettings)
 	{
 		const std::span<const SSettingsField> fields = Settings.Table->Fields;
-		const auto field = std::find_if(fields.begin(), fields.end(), [&] (const SSettingsField& Field) { return equal(Field.Name, FStringView(name)); });
+		const auto field = std::find_if(
+			fields.begin(), fields.end(),
+			[&] (const SSettingsField& Field) { return equal(Field.Name, FStringView(name)); });
 		if (field == fields.end())
 		{
 			continue;
 		}
 		const uint16 index = static_cast<uint16>(field - fields.begin());
-		const auto value = std::find_if(Settings.Values.begin(), Settings.Values.end(), [index] (const SSettingValue& Value) { return Value.Field == index; });
+		const auto value = std::find_if(
+			Settings.Values.begin(), Settings.Values.end(),
+			[index] (const SSettingValue& Value) { return Value.Field == index; });
 		settings.emplace_back(FString(name), value != Settings.Values.end() ? value->Text : field->Default);
 	}
 	return settings;
 }
 
-bool WriteBlenderLabels (const SAnalyzeResult& Described, std::span<const SBlenderLabelInput> Inputs, FStringView ModelMountPath,
-	std::vector<uint8>& Out, FString& OutError)
+bool WriteBlenderLabels (
+	const SAnalyzeResult& Described,
+	std::span<const SBlenderLabelInput> Inputs,
+	FStringView ModelMountPath,
+	std::vector<uint8>& Out,
+	FString& OutError)
 {
 	std::vector<uint8> bytes;
 	AppendLine(bytes, json::CJsonObject().AddString("kind", "labels").AddUInt("format", BlenderLabelsFormat));
@@ -318,7 +340,8 @@ bool WriteBlenderLabels (const SAnalyzeResult& Described, std::span<const SBlend
 		const reflect::STypeInfo* const type = reflect::CTypeRegistry::Get().Get(sub.Type);
 		if (type == nullptr || !sub.Pending.Name.IsEmpty())
 		{
-			OutError = FString::Format("the label table cannot hold the sub-entry {}: its type is no registered type", sub.Label);
+			OutError = FString::Format(
+				"the label table cannot hold the sub-entry {}: its type is no registered type", sub.Label);
 			return false;
 		}
 		std::vector<json::CJsonObject> tags;
@@ -326,20 +349,34 @@ bool WriteBlenderLabels (const SAnalyzeResult& Described, std::span<const SBlend
 		{
 			tags.push_back(EncodeTag(tag));
 		}
-		AppendLine(bytes, json::CJsonObject().AddString("kind", "sub").AddString("label", sub.Label.View())
-			.AddString("subId", FString::Format("{:016x}", sub.SubId).View()).AddString("type", type->Name)
-			.AddUInt("flags", static_cast<uint64>(sub.Flags)).AddObjectArray("tags", tags));
+		AppendLine(
+			bytes,
+			json::CJsonObject()
+				.AddString("kind", "sub")
+				.AddString("label", sub.Label.View())
+				.AddString("subId", FString::Format("{:016x}", sub.SubId).View())
+				.AddString("type", type->Name)
+				.AddUInt("flags", static_cast<uint64>(sub.Flags))
+				.AddObjectArray("tags", tags));
 	}
 	for (const SEdgeDecl& edge : Described.Edges)
 	{
-		if (edge.Target.IsValid() || !edge.TargetName.IsEmpty() || edge.ExpectedType != reflect::InvalidTypeId || edge.TargetPath.IsEmpty())
+		if (edge.Target.IsValid() || !edge.TargetName.IsEmpty() || edge.ExpectedType != reflect::InvalidTypeId
+			|| edge.TargetPath.IsEmpty())
 		{
-			OutError = FString::Format("the label table cannot hold the edge at {}: an edge by id, by name or of a field type", edge.FieldPath);
+			OutError = FString::Format(
+				"the label table cannot hold the edge at {}: an edge by id, by name or of a field type",
+				edge.FieldPath);
 			return false;
 		}
-		AppendLine(bytes, json::CJsonObject().AddString("kind", "edge").AddString("from", FString::Format("{:016x}", edge.FromSub).View())
-			.AddString("path", RelativeToModel(edge.TargetPath.View(), ModelMountPath).View()).AddUInt("flags", static_cast<uint64>(edge.Flags))
-			.AddString("field", edge.FieldPath.View()));
+		AppendLine(
+			bytes,
+			json::CJsonObject()
+				.AddString("kind", "edge")
+				.AddString("from", FString::Format("{:016x}", edge.FromSub).View())
+				.AddString("path", RelativeToModel(edge.TargetPath.View(), ModelMountPath).View())
+				.AddUInt("flags", static_cast<uint64>(edge.Flags))
+				.AddString("field", edge.FieldPath.View()));
 	}
 	for (const FString& companion : Described.Companions)
 	{
@@ -347,19 +384,36 @@ bool WriteBlenderLabels (const SAnalyzeResult& Described, std::span<const SBlend
 	}
 	for (const SDiagnostic& diagnostic : Described.Diagnostics)
 	{
-		AppendLine(bytes, json::CJsonObject().AddString("kind", "diagnostic").AddUInt("severity", static_cast<uint64>(diagnostic.Severity))
-			.AddUInt("code", diagnostic.Code).AddString("subject", RelativeToModel(diagnostic.Subject.View(), ModelMountPath).View())
-			.AddString("field", diagnostic.FieldPath.View()).AddString("message", diagnostic.Message.View()));
+		AppendLine(
+			bytes,
+			json::CJsonObject()
+				.AddString("kind", "diagnostic")
+				.AddUInt("severity", static_cast<uint64>(diagnostic.Severity))
+				.AddUInt("code", diagnostic.Code)
+				.AddString("subject", RelativeToModel(diagnostic.Subject.View(), ModelMountPath).View())
+				.AddString("field", diagnostic.FieldPath.View())
+				.AddString("message", diagnostic.Message.View()));
 	}
 	// The inputs in mount path order, each once (the tool's order is its own; the table's bytes are the step's output).
 	std::vector<SBlenderLabelInput> inputs(Inputs.begin(), Inputs.end());
-	std::sort(inputs.begin(), inputs.end(), [] (const SBlenderLabelInput& A, const SBlenderLabelInput& B) { return A.MountPath.View() < B.MountPath.View(); });
-	inputs.erase(std::unique(inputs.begin(), inputs.end(), [] (const SBlenderLabelInput& A, const SBlenderLabelInput& B) { return A.MountPath == B.MountPath; }),
+	std::sort(inputs.begin(), inputs.end(), [] (const SBlenderLabelInput& A, const SBlenderLabelInput& B)
+	{
+		return A.MountPath.View() < B.MountPath.View();
+	});
+	inputs.erase(
+		std::unique(
+			inputs.begin(), inputs.end(),
+			[] (const SBlenderLabelInput& A, const SBlenderLabelInput& B) { return A.MountPath == B.MountPath; }),
 		inputs.end());
 	for (const SBlenderLabelInput& input : inputs)
 	{
-		AppendLine(bytes, json::CJsonObject().AddString("kind", "input").AddString("path", input.MountPath.View()).AddBool("exists", input.bExists)
-			.AddBool("passThrough", input.bPassThrough));
+		AppendLine(
+			bytes,
+			json::CJsonObject()
+				.AddString("kind", "input")
+				.AddString("path", input.MountPath.View())
+				.AddBool("exists", input.bExists)
+				.AddBool("passThrough", input.bPassThrough));
 	}
 	Out = std::move(bytes);
 	return true;
@@ -380,15 +434,17 @@ EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& 
 	const SToolFile* const root = exported.FindWritten(BlenderExportFileName);
 	if (root == nullptr)
 	{
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("Blender's export of {} holds no {}", modelPath,
-			FStringView(BlenderExportFileName)));
+		ReportTranslate(
+			Context, ESeverity::Error, Build001,
+			FString::Format("Blender's export of {} holds no {}", modelPath, FStringView(BlenderExportFileName)));
 		return EBuildResult::Failed;
 	}
 
 	// The glTF translation, as Model.Gltf's (decision 26).
 	CExportFileSource files(exported, root->Bytes);
 	CExportSlotResolver slots(Context, exported, modelPath.View());
-	const EBuildResult translated = TranslateGltf(Context, SGltfTranslateInput { Settings, files, slots, BlenderExportRootName, modelPath.View() }, Out);
+	const EBuildResult translated = TranslateGltf(
+		Context, SGltfTranslateInput { Settings, files, slots, BlenderExportRootName, modelPath.View() }, Out);
 	if (translated != EBuildResult::Ok)
 	{
 		return translated;
@@ -398,12 +454,15 @@ EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& 
 	const auto failLabels = [&] (FString Why)
 	{
 		Out.Values.clear();
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("the label table of {} cannot be written: {}", modelPath, Why));
+		ReportTranslate(
+			Context, ESeverity::Error, Build001,
+			FString::Format("the label table of {} cannot be written: {}", modelPath, Why));
 		return EBuildResult::Failed;
 	};
 	std::span<const uint8> json = root->Bytes;
 	FString error;
-	if (json.size() >= GlbHeaderBytes + GlbChunkHeaderBytes && json[0] == 'g' && json[1] == 'l' && json[2] == 'T' && json[3] == 'F')
+	if (json.size() >= GlbHeaderBytes + GlbChunkHeaderBytes && json[0] == 'g' && json[1] == 'l' && json[2] == 'T'
+		&& json[3] == 'F')
 	{
 		const std::optional<SGlbJsonChunk> chunk = ParseGlbHeader(json, json.size(), &error);
 		if (!chunk || chunk->Offset + chunk->Length > json.size())
@@ -419,7 +478,8 @@ EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& 
 	}
 	SAnalyzeInput model;
 	model.FileMountPath = modelPath;
-	const auto resolveUri = [&exported] (FStringView Uri, FStringView /*FieldPath*/, bool bImage, SAnalyzeResult& /*Result*/)
+	const auto resolveUri =
+		[&exported] (FStringView Uri, FStringView /*FieldPath*/, bool bImage, SAnalyzeResult& /*Result*/)
 	{
 		SGltfUriPaths paths;
 		if (!bImage)
@@ -448,7 +508,8 @@ EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& 
 	std::vector<SBlenderLabelInput> inputs;
 	for (const SToolInput& input : result.Inputs)
 	{
-		const bool bPassThrough = std::any_of(result.PassThrough.begin(), result.PassThrough.end(),
+		const bool bPassThrough = std::any_of(
+			result.PassThrough.begin(), result.PassThrough.end(),
 			[&input] (const SToolPassThrough& Image) { return Image.MountPath == input.MountPath; });
 		inputs.push_back(SBlenderLabelInput { input.MountPath, input.bExists, bPassThrough });
 	}

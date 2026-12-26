@@ -121,6 +121,7 @@ FString Describe (const std::vector<SDiagnostic>& Problems)
 // The scene as BlankGame.cpp names it (checked against that file and the scene's meta below).
 constexpr SAssetRefConst SceneAsset = FRT_ASSET("7c425d2180ca46f7a016c462d46a7e47", "/Project/Data/BlankScene.frt");
 
+
 // The template's three materials (Content/Materials), by the GUIDs of their committed metas (checked below), and the name
 // version 1 of Blank.ShapeRow gave each (its enum EBlankShapeMaterial; Shape was its default).
 struct SBlankMaterial
@@ -129,9 +130,16 @@ struct SBlankMaterial
 	SAssetRefConst Asset;
 };
 
-constexpr SBlankMaterial FloorMaterial { "Floor", FRT_ASSET("55f7bd0fe90549b99f3a850eed11b1b9", "/Project/Materials/Floor.frt") };
-constexpr SBlankMaterial ShapeMaterial { "Shape", FRT_ASSET("38b60dc10f7b44c4a521f8867f856994", "/Project/Materials/Shape.frt") };
-constexpr SBlankMaterial LightMaterial { "Light", FRT_ASSET("0830f233234c412ea36211829c6e3fb1", "/Project/Materials/Light.frt") };
+
+constexpr SBlankMaterial FloorMaterial {
+	"Floor", FRT_ASSET("55f7bd0fe90549b99f3a850eed11b1b9", "/Project/Materials/Floor.frt")
+};
+constexpr SBlankMaterial ShapeMaterial {
+	"Shape", FRT_ASSET("38b60dc10f7b44c4a521f8867f856994", "/Project/Materials/Shape.frt")
+};
+constexpr SBlankMaterial LightMaterial {
+	"Light", FRT_ASSET("0830f233234c412ea36211829c6e3fb1", "/Project/Materials/Light.frt")
+};
 constexpr const SBlankMaterial* BlankMaterials[] = { &FloorMaterial, &ShapeMaterial, &LightMaterial };
 
 TSoftAssetRef<graphics::SMaterial> MaterialRef (const SBlankMaterial& Material)
@@ -231,22 +239,63 @@ reflect::CDataTreeEdit EditOf (FStringView Text)
  */
 const Vector3f BaseCamera(0.f, 1.5f, -6.f);
 
+
 struct SBaseShape
 {
 	const char* Key;   // a literal: the rows' material references make this table dynamically initialized (MakeAssetId64)
 	SBlankShapeRow Row;
 };
 
-const SBaseShape BaseShapes[] =
-{
-	{ "Floor", SBlankShapeRow { .Mesh = EBlankShapeMesh::Grid, .Width = 12.f, .Depth = 12.f, .CellsWide = 16u, .CellsDeep = 16u,
-		.Material = MaterialRef(FloorMaterial), .Translation = Vector3f(0.f), .bRayTraced = true } },
-	{ "Cube", SBlankShapeRow { .Mesh = EBlankShapeMesh::Cube, .Extent = Vector3f(1.f), .Subdivisions = 1u,
-		.Material = MaterialRef(ShapeMaterial), .Translation = Vector3f(-1.5f, 0.5f, 0.f), .bRayTraced = true } },
-	{ "Sphere", SBlankShapeRow { .Mesh = EBlankShapeMesh::Sphere, .Radius = .6f, .Slices = 32u, .Stacks = 32u,
-		.Material = MaterialRef(ShapeMaterial), .Translation = Vector3f(1.5f, .6f, 0.f), .bRayTraced = true } },
-	{ "Light", SBlankShapeRow { .Mesh = EBlankShapeMesh::Sphere, .Radius = .2f, .Slices = 24u, .Stacks = 24u,
-		.Material = MaterialRef(LightMaterial), .Translation = Vector3f(0.f, 2.5f, -1.f), .bRayTraced = true } },
+
+const SBaseShape BaseShapes[] = {
+	{
+		"Floor",
+		SBlankShapeRow {
+			.Mesh = EBlankShapeMesh::Grid,
+			.Width = 12.f,
+			.Depth = 12.f,
+			.CellsWide = 16u,
+			.CellsDeep = 16u,
+			.Material = MaterialRef(FloorMaterial),
+			.Translation = Vector3f(0.f),
+			.bRayTraced = true
+		}
+	},
+	{
+		"Cube",
+		SBlankShapeRow {
+			.Mesh = EBlankShapeMesh::Cube,
+			.Extent = Vector3f(1.f),
+			.Subdivisions = 1u,
+			.Material = MaterialRef(ShapeMaterial),
+			.Translation = Vector3f(-1.5f, 0.5f, 0.f),
+			.bRayTraced = true
+		}
+	},
+	{
+		"Sphere",
+		SBlankShapeRow {
+			.Mesh = EBlankShapeMesh::Sphere,
+			.Radius = .6f,
+			.Slices = 32u,
+			.Stacks = 32u,
+			.Material = MaterialRef(ShapeMaterial),
+			.Translation = Vector3f(1.5f, .6f, 0.f),
+			.bRayTraced = true
+		}
+	},
+	{
+		"Light",
+		SBlankShapeRow {
+			.Mesh = EBlankShapeMesh::Sphere,
+			.Radius = .2f,
+			.Slices = 24u,
+			.Stacks = 24u,
+			.Material = MaterialRef(LightMaterial),
+			.Translation = Vector3f(0.f, 2.5f, -1.f),
+			.bRayTraced = true
+		}
+	},
 };
 
 // " Name 0x... != 0x... (a != b);" for a float whose bits differ from the expected one's; nothing when every bit is equal.
@@ -254,8 +303,9 @@ void CompareBits (FString& Out, FStringView Name, float Actual, float Expected)
 {
 	if (std::bit_cast<uint32>(Actual) != std::bit_cast<uint32>(Expected))
 	{
-		Out.AppendFormat(" {} {:#010x} != {:#010x} ({} != {});", Name, std::bit_cast<uint32>(Actual), std::bit_cast<uint32>(Expected),
-			Actual, Expected);
+		Out.AppendFormat(
+			" {} {:#010x} != {:#010x} ({} != {});", Name, std::bit_cast<uint32>(Actual),
+			std::bit_cast<uint32>(Expected), Actual, Expected);
 	}
 }
 
@@ -275,7 +325,11 @@ void CompareValue (FString& Out, FStringView Name, const T& Actual, const T& Exp
 	}
 }
 
-void CompareValue (FString& Out, FStringView Name, const TSoftAssetRef<graphics::SMaterial>& Actual, const TSoftAssetRef<graphics::SMaterial>& Expected)
+void CompareValue (
+	FString& Out,
+	FStringView Name,
+	const TSoftAssetRef<graphics::SMaterial>& Actual,
+	const TSoftAssetRef<graphics::SMaterial>& Expected)
 {
 	if (!(Actual == Expected))
 	{
@@ -319,7 +373,8 @@ struct SBlankProject
 		std::filesystem::create_directories(Tree.EngineContent(), ec);
 		std::filesystem::create_directories(Tree.EngineConfig(), ec);
 		std::filesystem::create_directories(Tree.ProjectDir() / "Config", ec);
-		bWritten = platform::WriteFileBytes(Tree.EngineConfig() / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes());
+		bWritten =
+			platform::WriteFileBytes(Tree.EngineConfig() / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes());
 		std::filesystem::copy(blank / "Content", Tree.ProjectContent(), std::filesystem::copy_options::recursive, ec);
 		bWritten = bWritten && !ec;
 		std::filesystem::copy_file(blank / "Config" / "Assets.yml", Tree.ProjectDir() / "Config" / "Assets.yml", ec);
@@ -335,12 +390,17 @@ struct SBlankProject
 	}
 
 	[[nodiscard]] std::filesystem::path DdcDir () const { return Tree.Root / FStringView("Кеш DDC 缓存").ToPath(); }
-	[[nodiscard]] std::filesystem::path CookedContentDir () const { return GetCookedDir(Tree.ProjectDir(), GetCurrentTarget()) / "Content"; }
+
+	[[nodiscard]] std::filesystem::path CookedContentDir () const
+	{
+		return GetCookedDir(Tree.ProjectDir(), GetCurrentTarget()) / "Content";
+	}
 
 	test::discovery::CDiscoveryTree Tree;
 	std::shared_ptr<const CMountTable> Mounts;
 	bool bWritten = false;
 };
+
 
 /**
  * An asset stage over the project, as a host starts one (no game module: CScopedTestTypes stands in for Blank's): a pool,
@@ -401,6 +461,7 @@ struct SBlankStage
 	std::unique_ptr<CAssetStage> Stage;
 };
 
+
 /**
  * Loads the scene as BlankGame::BuildWorld does (a world set's Preload of the FRT_ASSET constant, one wait, the payload by
  * TryGet, each shape by TRowRef::Get and named by its row's key; then the set's Preload of the rows' materials in spawn
@@ -426,7 +487,8 @@ void ExpectTheBaseWorld (CAssetStage& Stage, FStringView Mode)
 	{
 		const SBlankShapeRow* shape = reference.Get();
 		ASSERT_NE(shape, nullptr);
-		EXPECT_FALSE(shape->Material.TryGet().IsValid()) << "a row's material does not load with the table (a soft reference)";
+		EXPECT_FALSE(shape->Material.TryGet().IsValid())
+			<< "a row's material does not load with the table (a soft reference)";
 		if (std::find(materials.begin(), materials.end(), shape->Material.Id) == materials.end())
 		{
 			materials.push_back(shape->Material.Id);
@@ -440,16 +502,19 @@ void ExpectTheBaseWorld (CAssetStage& Stage, FStringView Mode)
 		const TRowRef<SBlankShapeRow>& reference = scene->Shapes[i];
 		const SBlankShapeRow* shape = reference.Get();
 		const TAssetPtr<TDataTable<SBlankShapeRow>> table = reference.GetTable();
-		ASSERT_NE(shape, nullptr) << "Shapes[" << i << "] (" << expected.Key << ") resolves to a row of the loaded table";
+		ASSERT_NE(shape, nullptr) << "Shapes[" << i << "] (" << expected.Key
+			<< ") resolves to a row of the loaded table";
 		ASSERT_TRUE(table.IsValid() && table.IsReady()) << "Shapes[" << i << "]'s table is Ready";
 		ASSERT_EQ(table->GetCount(), std::size(BaseShapes));
 		const std::span<const SBlankShapeRow> rows = table->GetRows();
 		const FStringView key = table->GetKey(static_cast<uint32>(shape - rows.data()));
 		EXPECT_EQ(key, FStringView(expected.Key)) << "spawned " << i << "th, as BASE spawned its entities";
 		const FString differences = DescribeDifferences(*shape, expected.Row);
-		EXPECT_TRUE(differences.IsEmpty()) << FString(key).CStr() << " differs from BASE's literals:" << differences.CStr();
+		EXPECT_TRUE(differences.IsEmpty())
+			<< FString(key).CStr() << " differs from BASE's literals:" << differences.CStr();
 		const TAssetPtr<graphics::SMaterial> material = shape->Material.TryGet();
-		EXPECT_TRUE(material.IsValid() && material.IsReady()) << FString(key).CStr() << "'s material is Ready through BuildWorld's handle";
+		EXPECT_TRUE(material.IsValid() && material.IsReady())
+			<< FString(key).CStr() << "'s material is Ready through BuildWorld's handle";
 	}
 	world.Clear();
 }
@@ -486,7 +551,8 @@ void ExpectTheBaseWorldFromTheDdcAndALooseCook (const SBlankProject& Project)
 // cannot be read or parsed.
 FString ReadCommittedGuid (FStringView Relative)
 {
-	const std::optional<FString> meta = ReadCommitted(GetBlankPath(FString::Format("Content/{}.meta", Relative).View()));
+	const std::optional<FString> meta =
+		ReadCommitted(GetBlankPath(FString::Format("Content/{}.meta", Relative).View()));
 	if (!meta.has_value())
 	{
 		return {};
@@ -501,37 +567,47 @@ FString ReadCommittedGuid (FStringView Relative)
 TEST(BlankDataTest, BlanksTypesRegisterWithNothingRefusedAndTheCommittedLockHoldsAgainstThem)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
-	for (const FStringView name : { FStringView("Blank.SceneData"), FStringView("Blank.ShapeRow"), FStringView("Blank.ShapeMesh") })
+	for (const FStringView name :
+		{ FStringView("Blank.SceneData"), FStringView("Blank.ShapeRow"), FStringView("Blank.ShapeMesh") })
 	{
-		EXPECT_NE(reflect::CTypeRegistry::Get().Find(name).Type, reflect::InvalidTypeId) << FString(name).CStr() << " is registered";
+		EXPECT_NE(reflect::CTypeRegistry::Get().Find(name).Type, reflect::InvalidTypeId)
+			<< FString(name).CStr() << " is registered";
 	}
 
 	const std::filesystem::path file = GetBlankPath(reflect::GetSchemaLockPath(BlankModule));
 	const std::optional<FString> committed = ReadCommitted(file);
-	ASSERT_TRUE(committed.has_value()) << FString::FromPath(file).CStr()
+	ASSERT_TRUE(committed.has_value())
+		<< FString::FromPath(file).CStr()
 		<< " is missing: FRT.bat assets -Project=Templates/Blank schema-lock --update writes it (Blank built in Development)";
 	reflect::SSchemaLock locked;
 	SDiagnostic error;
-	ASSERT_TRUE(reflect::ParseSchemaLock(committed->View(), locked, &error)) << "line " << error.Line << ": " << error.Message.CStr();
+	ASSERT_TRUE(reflect::ParseSchemaLock(committed->View(), locked, &error))
+		<< "line " << error.Line << ": " << error.Message.CStr();
 	EXPECT_EQ(locked.Module, BlankModule);
 	const reflect::SSchemaLock live = reflect::BuildSchemaLock(reflect::CTypeRegistry::Get(), BlankModule);
-	ASSERT_EQ(live.Types.size(), 3u) << "the scene, the row and its mesh enum (its material is a reference since version 2)";
+	ASSERT_EQ(live.Types.size(), 3u)
+		<< "the scene, the row and its mesh enum (its material is a reference since version 2)";
 	const reflect::STypeInfo* row = reflect::CTypeRegistry::Get().Get(test::CScopedTestTypes::Find<SBlankShapeRow>());
 	ASSERT_NE(row, nullptr);
-	EXPECT_FALSE(row->bHardRefInRow) << "Blank.ShapeRow holds no hard reference: the registry would report REF009 on the table";
+	EXPECT_FALSE(row->bHardRefInRow)
+		<< "Blank.ShapeRow holds no hard reference: the registry would report REF009 on the table";
 	std::vector<SDiagnostic> problems;
 	reflect::CheckSchemaLock(locked, live, "/Project", problems);
-	EXPECT_TRUE(problems.empty()) << "Blank's types no longer match " << FString::FromPath(file).CStr() << " (TYPE002):" << Describe(problems).CStr();
+	EXPECT_TRUE(problems.empty()) << "Blank's types no longer match " << FString::FromPath(file).CStr()
+		<< " (TYPE002):" << Describe(problems).CStr();
 	EXPECT_EQ(locked.Types.size(), live.Types.size()) << "the committed lock names exactly Blank's types";
 
 	if constexpr (FRT_WITH_EDITOR_DATA)
 	{
 		FString written;
 		ASSERT_TRUE(reflect::EmitSchemaLock(live, written));
-		EXPECT_TRUE(*committed == written) << FString::FromPath(file).CStr() << " is not what schema-lock --update writes for Blank's "
-			"types now: FRT.bat assets -Project=Templates/Blank schema-lock --update records them";
+		EXPECT_TRUE(*committed == written)
+			<< FString::FromPath(file).CStr()
+			<< " is not what schema-lock --update writes for Blank's "
+				"types now: FRT.bat assets -Project=Templates/Blank schema-lock --update records them";
 	}
 }
 
@@ -546,7 +622,8 @@ TEST(BlankDataTest, BlanksTypesRegisterWithNothingRefusedAndTheCommittedLockHold
 TEST(BlankDataTest, BlanksGridAndSphereDivisionsOutsideWhatTheGeneratorsTakeAreRefusedByRangeAndByBuildWorldsCheck)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const reflect::TypeId rowType = test::CScopedTestTypes::Find<SBlankShapeRow>();
 	const std::span<const reflect::SFieldDesc> fields = test::TypeDescOf<SBlankShapeRow>()->Fields;
@@ -555,12 +632,17 @@ TEST(BlankDataTest, BlanksGridAndSphereDivisionsOutsideWhatTheGeneratorsTakeAreR
 	{
 		const char* Name;
 		uint32 Default;
-	} divisions[] = { { "CellsWide", defaults.CellsWide }, { "CellsDeep", defaults.CellsDeep }, { "Slices", defaults.Slices },
-		{ "Stacks", defaults.Stacks } };
+	} divisions[] = {
+		{ "CellsWide", defaults.CellsWide },
+		{ "CellsDeep", defaults.CellsDeep },
+		{ "Slices", defaults.Slices },
+		{ "Stacks", defaults.Stacks }
+	};
 	for (const auto& field : divisions)
 	{
 		SCOPED_TRACE(field.Name);
-		const auto found = std::find_if(fields.begin(), fields.end(),
+		const auto found = std::find_if(
+			fields.begin(), fields.end(),
 			[&] (const reflect::SFieldDesc& Desc) { return FStringView(Desc.Name) == FStringView(field.Name); });
 		ASSERT_NE(found, fields.end());
 		const uint32 index = static_cast<uint32>(found - fields.begin());
@@ -586,7 +668,8 @@ TEST(BlankDataTest, BlanksGridAndSphereDivisionsOutsideWhatTheGeneratorsTakeAreR
 	}
 	for (const EBlankShapeMesh mesh : { EBlankShapeMesh::Grid, EBlankShapeMesh::Cube, EBlankShapeMesh::Sphere })
 	{
-		EXPECT_TRUE(CanGenerateShape(SBlankShapeRow { .Mesh = mesh })) << "a row of kind " << static_cast<uint32>(mesh) << " with every default";
+		EXPECT_TRUE(CanGenerateShape(SBlankShapeRow { .Mesh = mesh }))
+			<< "a row of kind " << static_cast<uint32>(mesh) << " with every default";
 	}
 	const auto grid = [] (uint32 Wide, uint32 Deep)
 	{
@@ -607,7 +690,8 @@ TEST(BlankDataTest, BlanksGridAndSphereDivisionsOutsideWhatTheGeneratorsTakeAreR
 	EXPECT_TRUE(CanGenerateShape(sphere(MinShapeDivisions, MinShapeDivisions)));
 	EXPECT_TRUE(CanGenerateShape(SBlankShapeRow { .Mesh = EBlankShapeMesh::Cube, .CellsWide = 0u, .Slices = 0u }))
 		<< "a cube's generator reads neither the grid's nor the sphere's divisions";
-	EXPECT_FALSE(CanGenerateShape(SBlankShapeRow { .Mesh = static_cast<EBlankShapeMesh>(7u) })) << "a mesh kind this build does not know";
+	EXPECT_FALSE(CanGenerateShape(SBlankShapeRow { .Mesh = static_cast<EBlankShapeMesh>(7u) }))
+		<< "a mesh kind this build does not know";
 }
 
 
@@ -617,14 +701,16 @@ TEST(BlankDataTest, BlanksSceneAndShapesLoadBitEqualToBasesLiteralsInSpawnOrderF
 {
 #if FRT_WITH_DEV_TOOLS
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const SBlankProject project("Blank дані 数据");
 	ASSERT_TRUE(project.bWritten) << "Blank's content copied into " << FString::FromPath(project.Tree.Root).CStr();
 
 	ExpectTheBaseWorldFromTheDdcAndALooseCook(project);
 #else
-	GTEST_SKIP() << "this build has no dev pipeline to build or cook Blank's documents (FRT.bat verify's packaged Release captures load them)";
+	GTEST_SKIP()
+		<< "this build has no dev pipeline to build or cook Blank's documents (FRT.bat verify's packaged Release captures load them)";
 #endif
 }
 
@@ -641,7 +727,8 @@ TEST(BlankDataTest, TheSceneGuidBlankGameNamesIsTheOneInTheScenesCommittedMeta)
 
 	const std::optional<FString> game = ReadCommitted(GetBlankPath("Source/BlankGame.cpp"));
 	ASSERT_TRUE(game.has_value()) << "Templates/Blank/Source/BlankGame.cpp";
-	const FString constant = FString::Format("FRT_ASSET(\"{}\", \"{}\")", parse.Meta.Guid.ToString(), FStringView(SceneAsset.Path));
+	const FString constant =
+		FString::Format("FRT_ASSET(\"{}\", \"{}\")", parse.Meta.Guid.ToString(), FStringView(SceneAsset.Path));
 	EXPECT_TRUE(game->Contains(constant.View())) << "BlankGame.cpp names the scene as " << constant.CStr();
 }
 
@@ -654,20 +741,23 @@ TEST(BlankDataTest, TheSceneGuidBlankGameNamesIsTheOneInTheScenesCommittedMeta)
 TEST(BlankDataTest, BlanksShapeRowUpgraderTurnsEachOfVersionOnesMaterialNamesIntoTheReferenceOfThatCommittedMaterial)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 	for (const SBlankMaterial* material : BlankMaterials)
 	{
 		const FString relative = FString::Format("Materials/{}.frt", FStringView(material->Name));
 		EXPECT_EQ(ReadCommittedGuid(relative.View()), material->Asset.Guid.ToString())
-			<< FStringView(material->Name).ToStdString() << ": the GUID of Templates/Blank/Content/" << relative.CStr() << ".meta";
+			<< FStringView(material->Name).ToStdString() << ": the GUID of Templates/Blank/Content/" << relative.CStr()
+			<< ".meta";
 		EXPECT_EQ(FStringView(material->Asset.Path), FString::Format("/Project/{}", relative).View());
 	}
 	const reflect::TypeId table = reflect::core_types::Get().DataTable;
 	// Whether Node is the reference of Material, written as the upgrader writes it.
 	const auto isReferenceOf = [] (reflect::HDataNode Node, const SBlankMaterial& Material)
 	{
-		return Node.IsMap() && Node.GetCount() == 2u && Node.FindChild("$asset").GetText() == Material.Asset.Guid.ToString().View()
+		return Node.IsMap() && Node.GetCount() == 2u
+			&& Node.FindChild("$asset").GetText() == Material.Asset.Guid.ToString().View()
 			&& Node.FindChild("path").GetText() == FStringView(Material.Asset.Path);
 	};
 
@@ -682,8 +772,10 @@ TEST(BlankDataTest, BlanksShapeRowUpgraderTurnsEachOfVersionOnesMaterialNamesInt
 			"  C: {{ Material: Light }}\n"
 			"  D: {{ Mesh: Grid }}\n"
 			"  E: {{ Material: {{ $asset: {}, path: {} }} }}\n"
-			"  F: {{ Material: ~ }}\n", FloorMaterial.Asset.Guid.ToString(), FStringView(FloorMaterial.Asset.Path)).View());
-		const reflect::SUpgradeResult result = reflect::RunUpgraders(table, edit, reflect::SUpgradeOptions { nullptr, "/Project/Data/BlankShapes.frt" });
+			"  F: {{ Material: ~ }}\n",
+			FloorMaterial.Asset.Guid.ToString(), FStringView(FloorMaterial.Asset.Path)).View());
+		const reflect::SUpgradeResult result =
+			reflect::RunUpgraders(table, edit, reflect::SUpgradeOptions { nullptr, "/Project/Data/BlankShapes.frt" });
 		EXPECT_TRUE(result.bOk);
 		EXPECT_TRUE(result.bUpgraded);
 		EXPECT_EQ(result.FromVersion, 1u);
@@ -694,9 +786,11 @@ TEST(BlankDataTest, BlanksShapeRowUpgraderTurnsEachOfVersionOnesMaterialNamesInt
 		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.A.Material"), FloorMaterial)) << "Floor";
 		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.B.Material"), ShapeMaterial)) << "Shape";
 		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.C.Material"), LightMaterial)) << "Light";
-		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.D.Material"), ShapeMaterial)) << "a row that left Material out had version 1's default, Shape";
+		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.D.Material"), ShapeMaterial))
+			<< "a row that left Material out had version 1's default, Shape";
 		EXPECT_EQ(upgraded.Find("Rows.D.Mesh").GetText(), "Grid");
-		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.E.Material"), FloorMaterial)) << "a reference map is left as written";
+		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.E.Material"), FloorMaterial))
+			<< "a reference map is left as written";
 		EXPECT_TRUE(upgraded.Find("Rows.F.Material").IsNull()) << "a null is left as written";
 	}
 	{
@@ -712,7 +806,8 @@ TEST(BlankDataTest, BlanksShapeRowUpgraderTurnsEachOfVersionOnesMaterialNamesInt
 		EXPECT_TRUE(result.bOk && result.Diagnostics.empty()) << Describe(result.Diagnostics).CStr();
 		const reflect::CDataTree upgraded = edit.Finish();
 		EXPECT_TRUE(isReferenceOf(upgraded.Find("Defaults.Material"), LightMaterial));
-		EXPECT_FALSE(upgraded.Find("Rows.A").FindChild("Material").IsValid()) << "the row still takes the Defaults' material";
+		EXPECT_FALSE(upgraded.Find("Rows.A").FindChild("Material").IsValid())
+			<< "the row still takes the Defaults' material";
 		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.B.Material"), FloorMaterial));
 	}
 	{
@@ -727,7 +822,8 @@ TEST(BlankDataTest, BlanksShapeRowUpgraderTurnsEachOfVersionOnesMaterialNamesInt
 		EXPECT_TRUE(result.bOk && result.Diagnostics.empty()) << Describe(result.Diagnostics).CStr();
 		const reflect::CDataTree upgraded = edit.Finish();
 		EXPECT_FALSE(upgraded.Find("Defaults").FindChild("Material").IsValid()) << "the Defaults stay as written";
-		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.A.Material"), ShapeMaterial)) << "the row had version 1's default, Shape";
+		EXPECT_TRUE(isReferenceOf(upgraded.Find("Rows.A.Material"), ShapeMaterial))
+			<< "the row had version 1's default, Shape";
 	}
 	{
 		SCOPED_TRACE("the committed version-1 table through the one document writer");
@@ -751,12 +847,14 @@ TEST(BlankDataTest, AVersionOneShapesTableLoadsThroughTheUpgraderAsBasesWorldFro
 {
 #if FRT_WITH_DEV_TOOLS
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const SBlankProject project("Blank v1 дані");
 	ASSERT_TRUE(project.bWritten) << "Blank's content copied into " << FString::FromPath(project.Tree.Root).CStr();
 	const std::filesystem::path shapes = project.Tree.ProjectContent() / "Data" / "BlankShapes.frt";
-	ASSERT_TRUE(platform::WriteFileBytes(shapes, FStringView(VersionOneShapes).AsBytes())) << FString::FromPath(shapes).CStr();
+	ASSERT_TRUE(platform::WriteFileBytes(shapes, FStringView(VersionOneShapes).AsBytes()))
+		<< FString::FromPath(shapes).CStr();
 
 	ExpectTheBaseWorldFromTheDdcAndALooseCook(project);
 #else
@@ -771,14 +869,17 @@ TEST(BlankDataTest, AMaterialNameVersionOneDidNotHaveIsAValueTheReferenceCannotH
 {
 #if FRT_WITH_DEV_TOOLS
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const SBlankProject project("Blank wood");
 	ASSERT_TRUE(project.bWritten);
-	const FString text = FString(FStringView(VersionOneShapes)).Replace("    Material: Shape\n    Translation: [ -1.5, 0.5, 0 ]\n",
+	const FString text = FString(FStringView(VersionOneShapes)).Replace(
+		"    Material: Shape\n    Translation: [ -1.5, 0.5, 0 ]\n",
 		"    Material: Wood\n    Translation: [ -1.5, 0.5, 0 ]\n");
 	ASSERT_NE(text.View(), FStringView(VersionOneShapes)) << "the Cube row names Wood";
-	ASSERT_TRUE(platform::WriteFileBytes(project.Tree.ProjectContent() / "Data" / "BlankShapes.frt", text.View().AsBytes()));
+	ASSERT_TRUE(
+		platform::WriteFileBytes(project.Tree.ProjectContent() / "Data" / "BlankShapes.frt", text.View().AsBytes()));
 
 	const SAnalyzeResult result = test::importers::AnalyzeAt(*project.Mounts, "/Project/Data/BlankShapes.frt");
 	std::vector<const SDiagnostic*> data009;

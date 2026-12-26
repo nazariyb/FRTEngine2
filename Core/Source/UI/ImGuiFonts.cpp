@@ -33,6 +33,7 @@ constexpr uint32 MakeTag (const char (&Tag)[5])
 }
 }
 
+
 float GetLineHeightInEms (std::span<const uint8> FontFile)
 {
 	// The sfnt header (OpenType "Organization of an OpenType Font"): version, numTables at 4, three
@@ -64,7 +65,9 @@ float GetLineHeightInEms (std::span<const uint8> FontFile)
 			descender = static_cast<int16>(ReadBigEndian(FontFile, offset + 6u, 2u));
 		}
 	}
-	return unitsPerEm > 0 && ascender > descender ? static_cast<float>(ascender - descender) / static_cast<float>(unitsPerEm) : 0.0f;
+	return unitsPerEm > 0 && ascender > descender
+		? static_cast<float>(ascender - descender) / static_cast<float>(unitsPerEm)
+		: 0.0f;
 }
 
 ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, std::vector<SFontFile> Files, float SizePixels)
@@ -98,7 +101,11 @@ ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, std::vector<SFontFile> Files, float
 	return font;
 }
 
-ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, assets::CAssetManager& Assets, std::span<const assets::SAssetRefConst> Fonts, float SizePixels)
+ImFont* CFontSet::AddTo (
+	ImFontAtlas& Atlas,
+	assets::CAssetManager& Assets,
+	std::span<const assets::SAssetRefConst> Fonts,
+	float SizePixels)
 {
 	// Each font's bytes copied out of its asset (ReadRaw releases the slot, which drops to the soft cache): the atlas reads
 	// this copy. A font that does not read stays empty: a missing primary is ImGui's built-in font, a missing fallback is
@@ -120,7 +127,12 @@ ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, assets::CAssetManager& Assets, std:
 	return AddTo(Atlas, std::move(files), SizePixels);
 }
 
-ImFont* CFontSet::AddFile (ImFontAtlas& Atlas, const FString& Name, std::vector<uint8> Bytes, float SizePixels, bool bMerge)
+ImFont* CFontSet::AddFile (
+	ImFontAtlas& Atlas,
+	const FString& Name,
+	std::vector<uint8> Bytes,
+	float SizePixels,
+	bool bMerge)
 {
 	// Moving the vector keeps its buffer where it is: the atlas holds a pointer into it.
 	FontData.push_back(std::move(Bytes));
@@ -132,6 +144,7 @@ ImFont* CFontSet::AddFile (ImFontAtlas& Atlas, const FString& Name, std::vector<
 	Name.CopyTo(config.Name, static_cast<uint32>(sizeof(config.Name)));
 	return Atlas.AddFontFromMemoryTTF(data.data(), static_cast<int>(data.size()), SizePixels, &config);
 }
+
 void CFontSet::Release ()
 {
 	FontData = std::vector<std::vector<uint8>>();
@@ -148,4 +161,4 @@ size_t CFontSet::GetMemoryBytes () const
 }
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

@@ -11,6 +11,7 @@
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
 
+
 namespace frt::reflect
 {
 struct STypeInfo;
@@ -62,6 +63,7 @@ struct SSettingsField
 	reflect::TypeId EnumType = reflect::InvalidTypeId;
 };
 
+
 /**
  * An importer's settings type as GetSettings derives it from the type registry. Name is the first importer of the table
  * that uses it ("Texture", "Model.Gltf", "DataTable.Csv"): rule-file messages, presets and `explain` print it. TypeName
@@ -81,6 +83,7 @@ struct SSettingsSchema
 	std::span<const SSettingsField> Fields;
 };
 
+
 /**
  * One importer. Extensions start with '.' and may have several dots (".frtmat.yml"). AnalyzeVersion is a
  * constant made with `FRT.bat assets newguid`, never a build stamp: a new GUID re-analyzes every file the
@@ -92,7 +95,7 @@ struct SImporterDesc
 	FStringLiteral Name;
 	std::span<const FStringLiteral> Extensions;
 	SGuid AnalyzeVersion;
-	EAssetTypeIndex MainType;                       // the main record's asset type (its reflected type: GetReflectedTypeOf)
+	EAssetTypeIndex MainType;   // the main record's asset type (its reflected type: GetReflectedTypeOf)
 	FStringLiteral SettingsType;
 	bool bAvailable;
 
@@ -107,8 +110,10 @@ struct SImporterDesc
 	[[nodiscard]] FRT_CORE_API EAssetTypeIndex GetMainType (FStringView FileName) const noexcept;
 };
 
+
 // Every importer, available ones first, in a fixed order.
 [[nodiscard]] FRT_CORE_API std::span<const SImporterDesc> GetImporters () noexcept;
+
 
 /**
  * A Core importer row's columns beyond SImporterDesc, whose layout is module ABI (v9) and stays as it is (M9a decision 12):
@@ -124,6 +129,7 @@ struct SImporterTableRow
 	FStringLiteral TranslateBuilder;
 	FStringLiteral ExternalTool;
 };
+
 
 // The Core row of the importer named Importer (portable fold), unavailable ones included; null for a game importer's name
 // and an unknown one. Any thread.
@@ -156,20 +162,28 @@ struct SBuilderKeyVersion;
  * builds (a replaced seam is retired, never freed: a registry or build worker still reading it reads what it was). Dev only.
  * CScopedTranslateRowForTest withdraws it at the end of its scope.
  */
-FRT_CORE_API void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version,
+FRT_CORE_API void SetTranslateRowForTest (
+	FStringView Importer,
+	FStringView TranslateBuilder,
+	const SBuilderKeyVersion& Version,
 	FStringView ExternalTool = {});
 // The version the seam gives TranslateBuilder (exact, case-sensitive: names are key content); false when no seam names it.
 [[nodiscard]] FRT_CORE_API bool FindTranslateRowForTest (FStringView TranslateBuilder, SBuilderKeyVersion& Out);
+
 
 // SetTranslateRowForTest for a scope: its destructor withdraws the seam.
 class FRT_CORE_API CScopedTranslateRowForTest
 {
 public:
-	CScopedTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version,
+	CScopedTranslateRowForTest (
+		FStringView Importer,
+		FStringView TranslateBuilder,
+		const SBuilderKeyVersion& Version,
 		FStringView ExternalTool = {})
 	{
 		SetTranslateRowForTest(Importer, TranslateBuilder, Version, ExternalTool);
 	}
+
 	~CScopedTranslateRowForTest ();
 
 	CScopedTranslateRowForTest (const CScopedTranslateRowForTest&) = delete;
@@ -211,7 +225,9 @@ FRT_CORE_API void SetSettingsTypeForTest (FStringView TypeName, FStringView Impo
 // value: an enum's entry name, a whole number, a float's or a double's shortest round-trip spelling (FString::FromNumber of
 // the field's own type), true or false, the string itself. nullopt for a kind no setting can have: UInt64 (a rule's
 // whole number is an int64), a container, a struct, a reference, a custom value, or an enum value no entry names.
-[[nodiscard]] FRT_CORE_API std::optional<FString> FormatSettingDefault (const reflect::STypeInfo& Type, const void* Address);
+[[nodiscard]] FRT_CORE_API std::optional<FString> FormatSettingDefault (
+	const reflect::STypeInfo& Type,
+	const void* Address);
 
 
 // Where an effective value came from (design §3.5.2 "Provenance"): File per the diagnostics convention (the
@@ -219,17 +235,35 @@ FRT_CORE_API void SetSettingsTypeForTest (FStringView TypeName, FStringView Impo
 // "Content/Environment/Foliage/Assets.yml"), its 1-based Line, and the index of the `Rules:` entry that set
 // it (-1 = not from a `Rules:` entry: an importer default, a preset definition, a Scan list). An empty File
 // is the importer's default.
-struct SProvenance { FString File; uint32 Line = 0; int32 RuleIndex = -1; };
+struct SProvenance
+{
+	FString File;
+	uint32 Line = 0;
+	int32 RuleIndex = -1;
+};
+
 
 // One field's effective value: Field indexes the schema's Fields, Text is its value as rule-file text.
-struct SSettingValue { uint16 Field = 0; FString Text; SProvenance Source; };
+struct SSettingValue
+{
+	uint16 Field = 0;
+	FString Text;
+	SProvenance Source;
+};
+
 
 /**
  * A file's resolved importer settings: every field of Table present, defaults included, in field order.
  * AnalyzeHash covers the Analyze-relevant fields only - XXH3 of their name/value pairs in field order - so it
  * is 0 for a type without such fields.
  */
-struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<SSettingValue> Values; uint64 AnalyzeHash = 0; };
+struct SResolvedSettings
+{
+	const SSettingsSchema* Table = nullptr;
+	std::vector<SSettingValue> Values;
+	uint64 AnalyzeHash = 0;
+};
+
 
 // The effective text of the field named Name (portable fold); empty when Settings has no such field.
 [[nodiscard]] FRT_CORE_API FStringView FindSettingValue (const SResolvedSettings& Settings, FStringView Name) noexcept;
@@ -241,7 +275,10 @@ struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<S
  * availability (or of why it is unavailable). ToolTerm 0 gives the stamp without a tool term exactly, as every importer
  * without an external tool has it.
  */
-[[nodiscard]] FRT_CORE_API uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash, uint64 ToolTerm = 0u) noexcept;
+[[nodiscard]] FRT_CORE_API uint64 MakeAnalyzeStamp (
+	const SGuid& AnalyzeVersion,
+	uint64 AnalyzeHash,
+	uint64 ToolTerm = 0u) noexcept;
 
 /**
  * The one AnalyzeStamp of a record of Importer whose resolved settings hash to AnalyzeHash (M9c decision 38): the upsert's
@@ -293,5 +330,8 @@ FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
  * (M9a decisions 9, 10, 17; none for image:, a glTF-native mesh: or a material Assimp does not import); Input.Legacy none
  * (Analyze only: its files are read to migrate them). Appends to Out. Any thread.
  */
-FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
+FRT_CORE_API void GetImporterBuilds (
+	const SImporterDesc& Importer,
+	const SAnalyzeResult& Analysis,
+	std::vector<SBuildRequest>& Out);
 }

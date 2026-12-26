@@ -30,36 +30,39 @@ public:
 	// adapter, its direct queue, its fence and nvrhi's device over them, with no window, no swap chain (HasBackBuffers
 	// stays false) and never the debug layer, whose late EnableDebugLayer would remove every device the process already
 	// made.
-	struct SWarpForTests {};
+	struct SWarpForTests
+	{};
+
+
 	explicit CD3D12Backend (SWarpForTests);
 #endif
-	~CD3D12Backend () override;
+	virtual ~CD3D12Backend () override;
 	CD3D12Backend (const CD3D12Backend&) = delete;
 	CD3D12Backend& operator= (const CD3D12Backend&) = delete;
 
-	nvrhi::IDevice* GetDevice () const override { return NvrhiDevice.Get(); }
-	const SDeviceCaps& GetCaps () const override { return Caps; }
-	FStringView GetAdapterName () const override { return AdapterName; }
-	SDisplayOptions GetDisplayOptions () const override;
-	CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
-	void* GetNativeDeviceForIo () const override;
-	void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const override;
-	void* GetNativeBufferForIo (nvrhi::IBuffer& Buffer) const override;
-	void QueueWaitExternal (const platform::SNativeFence& External) override;
+	virtual nvrhi::IDevice* GetDevice () const override { return NvrhiDevice.Get(); }
+	virtual const SDeviceCaps& GetCaps () const override { return Caps; }
+	virtual FStringView GetAdapterName () const override { return AdapterName; }
+	virtual SDisplayOptions GetDisplayOptions () const override;
+	virtual CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
+	virtual void* GetNativeDeviceForIo () const override;
+	virtual void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const override;
+	virtual void* GetNativeBufferForIo (nvrhi::IBuffer& Buffer) const override;
+	virtual void QueueWaitExternal (const platform::SNativeFence& External) override;
 
-	void Signal (uint64 Value) override;
-	void WaitForValue (uint64 Value) override;
-	uint64 GetCompletedValue () const override;
+	virtual void Signal (uint64 Value) override;
+	virtual void WaitForValue (uint64 Value) override;
+	virtual uint64 GetCompletedValue () const override;
 
-	bool ResizeSwapChain (bool bNewFullscreenState, SRefreshRate RefreshRate) override;
-	bool HasBackBuffers () const override { return bFrameBuffersReady && SwapChain; }
-	uint32 GetCurrentBackBufferIndex () const override;
-	SGpuTexture& GetBackBuffer (uint32 Index) override;
-	nvrhi::IFramebuffer* GetBackBufferFramebuffer (uint32 Index) const override;
-	uint32 GetBackBufferWidth () const override { return BackBufferWidth; }
-	uint32 GetBackBufferHeight () const override { return BackBufferHeight; }
-	bool Present (bool bVSync) override;
-	void OnCommandListOpened (nvrhi::ICommandList& CommandList) override;
+	virtual bool ResizeSwapChain (bool bNewFullscreenState, SRefreshRate RefreshRate) override;
+	virtual bool HasBackBuffers () const override { return bFrameBuffersReady && SwapChain; }
+	virtual uint32 GetCurrentBackBufferIndex () const override;
+	virtual SGpuTexture& GetBackBuffer (uint32 Index) override;
+	virtual nvrhi::IFramebuffer* GetBackBufferFramebuffer (uint32 Index) const override;
+	virtual uint32 GetBackBufferWidth () const override { return BackBufferWidth; }
+	virtual uint32 GetBackBufferHeight () const override { return BackBufferHeight; }
+	virtual bool Present (bool bVSync) override;
+	virtual void OnCommandListOpened (nvrhi::ICommandList& CommandList) override;
 
 private:
 	// One of nvrhi's shader-visible descriptor heaps as device creation left it: a reference to the
@@ -72,6 +75,7 @@ private:
 		D3D12_GPU_DESCRIPTOR_HANDLE GpuStart = {};
 		uint32 NumDescriptors = 0u;
 	};
+
 
 	// bWarp: the WARP adapter and no debug layer (SWarpForTests); else PickAdapter's, with the build's debug layer.
 	void CreateDevice (bool bWarp = false);

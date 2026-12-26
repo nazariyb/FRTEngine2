@@ -29,13 +29,18 @@ namespace
  * path. False when neither says: a rule or the field's default sets it. The CSV importer has the same rule of its own:
  * its file is a source of its Translate step (the Translate:DataTable.Csv row), which this one is not.
  */
-bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, FStringView Field, SDiagnostic& Diagnostic)
+bool LocateSetting (
+	const SAnalyzeInput& In,
+	const SResolvedSettings& Settings,
+	FStringView Field,
+	SDiagnostic& Diagnostic)
 {
 	if (Settings.Table != nullptr)
 	{
 		for (const SSettingValue& value : Settings.Values)
 		{
-			if (value.Field < Settings.Table->Fields.size() && Settings.Table->Fields[value.Field].Name.Equals<ESearchCase::IgnoreCase>(Field)
+			if (value.Field < Settings.Table->Fields.size()
+				&& Settings.Table->Fields[value.Field].Name.Equals<ESearchCase::IgnoreCase>(Field)
 				&& !value.Source.File.IsEmpty())
 			{
 				Diagnostic.File = value.Source.File;
@@ -85,7 +90,11 @@ std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, FString& O
 	return GetImageInfo(Bytes, Bytes.size(), OutError, bFinal);
 }
 
-std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, uint64 FileBytes, FString& OutError, bool& OutFinal) noexcept
+std::optional<SImageInfo> GetImageInfo (
+	std::span<const uint8> Bytes,
+	uint64 FileBytes,
+	FString& OutError,
+	bool& OutFinal) noexcept
 {
 	OutFinal = false;
 	if (Bytes.empty() || Bytes.size() > static_cast<size_t>(INT_MAX))
@@ -100,7 +109,8 @@ std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, uint64 Fil
 		return std::nullopt;
 	}
 	SImageInfo info;
-	if (stbi_info_from_memory(Bytes.data(), static_cast<int>(Bytes.size()), &info.Width, &info.Height, &info.Channels) == 0)
+	if (stbi_info_from_memory(Bytes.data(), static_cast<int>(Bytes.size()), &info.Width, &info.Height, &info.Channels)
+		== 0)
 	{
 		const char* const reason = stbi_failure_reason();
 		OutError = reason != nullptr ? FString(reason) : FString("unknown format");
@@ -120,7 +130,11 @@ bool MayNeedMoreThanThePrefix (std::span<const uint8> Prefix) noexcept
 	return startsWith(PngSignature) || startsWith(JpegStart);
 }
 
-bool ReadTextureVariants (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out, std::vector<ETextureColorSpace>& OutVariants)
+bool ReadTextureVariants (
+	const SAnalyzeInput& In,
+	const SResolvedSettings& Settings,
+	SAnalyzeResult& Out,
+	std::vector<ETextureColorSpace>& OutVariants)
 {
 	OutVariants.clear();
 	if (Settings.Table == nullptr)
@@ -129,15 +143,19 @@ bool ReadTextureVariants (const SAnalyzeInput& In, const SResolvedSettings& Sett
 	}
 	const std::optional<ETextureColorSpace> main = ParseTextureColorSpaceName(FindSettingValue(Settings, "ColorSpace"));
 	FString error;
-	if (!ParseTextureVariants(FindSettingValue(Settings, "Variants"), main.value_or(ETextureColorSpace::Srgb), OutVariants, error))
+	if (!ParseTextureVariants(
+		FindSettingValue(Settings, "Variants"), main.value_or(ETextureColorSpace::Srgb), OutVariants, error))
 	{
-		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error, FString::Format(
-			"the setting Variants (\"{}\") names no variant this texture can have: {}", FindSettingValue(Settings, "Variants"), error));
+		SDiagnostic diagnostic = MakeFileDiagnostic(
+			In, ESeverity::Error,
+			FString::Format(
+				"the setting Variants (\"{}\") names no variant this texture can have: {}",
+				FindSettingValue(Settings, "Variants"), error));
 		diagnostic.FieldPath = FString("Settings.Variants");
 		if (!LocateSetting(In, Settings, "Variants", diagnostic))
 		{
-			diagnostic.Message += FString::Format(" (not in the file's meta: a rule sets it; `FRT.bat assets explain {}` says which)",
-				In.FileMountPath);
+			diagnostic.Message += FString::Format(
+				" (not in the file's meta: a rule sets it; `FRT.bat assets explain {}` says which)", In.FileMountPath);
 		}
 		Out.Diagnostics.push_back(std::move(diagnostic));
 		return false;
@@ -145,7 +163,13 @@ bool ReadTextureVariants (const SAnalyzeInput& In, const SResolvedSettings& Sett
 	return true;
 }
 
-void AddTextureRecord (SAnalyzeResult& Out, int64 Width, int64 Height, int64 Channels, bool bHasAlpha, std::span<const ETextureColorSpace> Variants)
+void AddTextureRecord (
+	SAnalyzeResult& Out,
+	int64 Width,
+	int64 Height,
+	int64 Channels,
+	bool bHasAlpha,
+	std::span<const ETextureColorSpace> Variants)
 {
 	Out.Tags.push_back({ "Width", STagValue::FromInt64(Width) });
 	Out.Tags.push_back({ "Height", STagValue::FromInt64(Height) });

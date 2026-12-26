@@ -12,7 +12,9 @@ namespace frt::hash
 namespace
 {
 static_assert(sizeof(blake3_hasher) == CContentHasher::StateSize, "CContentHasher::StateSize must match blake3.h");
-static_assert(alignof(blake3_hasher) <= CContentHasher::StateAlignment, "CContentHasher::StateAlignment must match blake3.h");
+static_assert(
+	alignof(blake3_hasher) <= CContentHasher::StateAlignment,
+	"CContentHasher::StateAlignment must match blake3.h");
 static_assert(std::is_trivially_copyable_v<blake3_hasher>, "a CContentHasher copy is a byte copy of the state");
 
 blake3_hasher* AsHasher (uint8* State) noexcept

@@ -44,15 +44,16 @@ namespace frt::graphics
  */
 struct SMaterialUse
 {
-	assets::SGuid Guid;          // not IsValid: `-`, the requested path resolved to nothing
-	FString MaterialPath;        // the requested path, as a mount path
-	FString ModelPath;           // the model's mount path; empty for a standalone call
-	uint32 AssimpIndex = 0u;     // a model call's Assimp material index
-	uint64 DefaultHash = 0u;     // hash::Xxh3_64(Default)
-	FString Default;             // FormatMaterialDefault of the caller's default
+	assets::SGuid Guid;        // not IsValid: `-`, the requested path resolved to nothing
+	FString MaterialPath;      // the requested path, as a mount path
+	FString ModelPath;         // the model's mount path; empty for a standalone call
+	uint32 AssimpIndex = 0u;   // a model call's Assimp material index
+	uint64 DefaultHash = 0u;   // hash::Xxh3_64(Default)
+	FString Default;           // FormatMaterialDefault of the caller's default
 
 	[[nodiscard]] bool IsStandalone () const noexcept { return ModelPath.IsEmpty(); }
 };
+
 
 // The format's header line, without its LF.
 inline constexpr FStringLiteral MaterialUsesHeader = "# FRT material uses v1";

@@ -62,26 +62,49 @@ inline constexpr MountId InvalidMountId = 0xFFFFu;
 
 // ---------------- §5.2 ----------------
 
+
 // Valid only inside one registry view (§5.9). Cross-frame code keeps an SAssetId and re-resolves.
 struct SRecordId
 {
-	uint32 Value = ~0u; uint32 Revision = 0; constexpr bool IsSubEntry () const { return (Value >> 31u) != 0u; }
+	uint32 Value = ~0u;
+	uint32 Revision = 0;
+	constexpr bool IsSubEntry () const { return (Value >> 31u) != 0u; }
 
 	// ~0u (the default) names no record. It has the sub-entry bit set: test IsValid first.
 	[[nodiscard]] constexpr bool IsValid () const noexcept { return Value != ~0u; }
 	constexpr bool operator== (const SRecordId&) const noexcept = default;
 };
 
+
 // Meta (M4): a `.meta` file's own FILES row, so that it has a stat and an identity and an orphan has a home.
-enum class EFileClass : uint8 { Asset, Companion, Raw, Unclaimed, Excluded, Meta };
+enum class EFileClass : uint8
+{
+	Asset,
+	Companion,
+	Raw,
+	Unclaimed,
+	Excluded,
+	Meta
+};
+
 // The file classes that get a meta (§3.2): imported assets and raw files. Companions, unclaimed and excluded files (a
 // type the scope's Types filter leaves out included) do not, so nothing ever creates one for them.
 [[nodiscard]] constexpr bool GetsMeta (EFileClass Class) noexcept
 {
 	return Class == EFileClass::Asset || Class == EFileClass::Raw;
 }
+
 // §4.7's ErrorMissingMeta is PendingMeta plus an error-severity META001; MissingMeta is a lost meta (META008).
-enum class EMetaState : uint8 { Paired, PendingMeta, Orphan, Broken, MissingMeta };   // a scan sets Paired/Broken/Orphan, the lifecycle the rest
+// A scan sets Paired/Broken/Orphan, the lifecycle the rest.
+enum class EMetaState : uint8
+{
+	Paired,
+	PendingMeta,
+	Orphan,
+	Broken,
+	MissingMeta
+};
+
 enum class ERecordFlags : uint16
 {
 	None = 0, Primary = 1 << 0, HasProblems = 1 << 1, StaleTags = 1 << 2, LoadedThroughRedirect = 1 << 3,
@@ -110,7 +133,19 @@ enum class ERecordFlags : uint16
 };
 FRT_DECLARE_FLAG_ENUM(ERecordFlags)
 
-enum class ETagType : uint8 { None, Int64, Double, Bool, Name, String, Enum, AssetRef, RowRef };
+enum class ETagType : uint8
+{
+	None,
+	Int64,
+	Double,
+	Bool,
+	Name,
+	String,
+	Enum,
+	AssetRef,
+	RowRef
+};
+
 enum class ETagFlags : uint16
 {
 	None = 0, CookTag = 1 << 1 /* ships in the cooked registry */, MultiValue = 1 << 2, Hidden = 1 << 3,
@@ -194,8 +229,22 @@ template <RegistryFlagEnum E>
  * the importer got with the file: Analyze ran and succeeded, failed (the record is kept, with a diagnostic),
  * or the file's importer is known but not available in this build or on this machine (§3.5.3, IMP010).
  */
-enum class ECookRule : uint8 { Auto, Always, Never, EditorOnly, DevelopmentOnly };
-enum class EImportStatus : uint8 { NotAnalyzed, Analyzed, AnalyzeFailed, ImporterUnavailable };
+enum class ECookRule : uint8
+{
+	Auto,
+	Always,
+	Never,
+	EditorOnly,
+	DevelopmentOnly
+};
+
+enum class EImportStatus : uint8
+{
+	NotAnalyzed,
+	Analyzed,
+	AnalyzeFailed,
+	ImporterUnavailable
+};
 
 
 // ---------------- §5.7 ----------------
@@ -207,9 +256,38 @@ enum class EImportStatus : uint8 { NotAnalyzed, Analyzed, AnalyzeFailed, Importe
  * In takes its set as several values, one STagValue each (SAssetQuery's WhereIn), never a list packed
  * into Text.
  */
-enum class ECompare : uint8 { Eq, Ne, Lt, Le, Gt, Ge, In, Prefix, Contains, Exists, Missing, Match };
-enum class EExists : uint8 { No, Yes, Unknown };                   // Unknown only while a scan is incomplete (tools)
-enum class ERecordScope : uint8 { Assets, Rows, SubAssets, All };
+enum class ECompare : uint8
+{
+	Eq,
+	Ne,
+	Lt,
+	Le,
+	Gt,
+	Ge,
+	In,
+	Prefix,
+	Contains,
+	Exists,
+	Missing,
+	Match
+};
+
+// Unknown only while a scan is incomplete (tools).
+enum class EExists : uint8
+{
+	No,
+	Yes,
+	Unknown
+};
+
+enum class ERecordScope : uint8
+{
+	Assets,
+	Rows,
+	SubAssets,
+	All
+};
+
 
 /**
  * A tag value as code outside the store passes it (deltas, queries, GetTag results). Bits holds Int64 (two's
@@ -224,7 +302,10 @@ enum class ERecordScope : uint8 { Assets, Rows, SubAssets, All };
  */
 struct STagValue
 {
-	ETagType Type = ETagType::None; uint32 Aux = 0; uint64 Bits = 0; FString Text;
+	ETagType Type = ETagType::None;
+	uint32 Aux = 0;
+	uint64 Bits = 0;
+	FString Text;
 
 	static constexpr uint32 AuxQuoted = 1u << 0u;   // Type None only: the literal was quoted
 
@@ -238,7 +319,11 @@ struct STagValue
 
 	// An untyped query literal (FromLiteral) that Compile has not converted yet. A quoted empty literal ('')
 	// counts; an unquoted one cannot be written.
-	[[nodiscard]] bool IsLiteral () const noexcept { return Type == ETagType::None && (!Text.IsEmpty() || (Aux & AuxQuoted) != 0u); }
+	[[nodiscard]] bool IsLiteral () const noexcept
+	{
+		return Type == ETagType::None && (!Text.IsEmpty() || (Aux & AuxQuoted) != 0u);
+	}
+
 	[[nodiscard]] bool IsQuotedLiteral () const noexcept { return Type == ETagType::None && (Aux & AuxQuoted) != 0u; }
 
 	[[nodiscard]] static STagValue FromInt64 (int64 Number) noexcept
@@ -321,7 +406,10 @@ struct STagValue
  * Path does not start with '/' or names no mount ("", "/", "//x"). Nothing else is checked: use
  * IsWellFormedMountPath for that. The outputs view Path.
  */
-[[nodiscard]] inline bool SplitMountPath (FStringView Path, FStringView& OutMountName, FStringView& OutRelative) noexcept
+[[nodiscard]] inline bool SplitMountPath (
+	FStringView Path,
+	FStringView& OutMountName,
+	FStringView& OutRelative) noexcept
 {
 	if (Path.IsEmpty() || Path[0] != '/')
 	{
@@ -462,7 +550,9 @@ struct STagValue
  * mount root ("/Project" + "../Engine/x" is not "/Engine/x"). Reference "." names the folder itself. Pure
  * text: the caller decodes URI escapes, rejects URI schemes (data:, file:) and splits a "#label" off first.
  */
-[[nodiscard]] inline std::optional<FString> ResolveMountPath (FStringView FolderMountPath, FStringView Reference) noexcept
+[[nodiscard]] inline std::optional<FString> ResolveMountPath (
+	FStringView FolderMountPath,
+	FStringView Reference) noexcept
 {
 	if (!IsWellFormedMountPath(FolderMountPath) || Reference.IsEmpty())
 	{
@@ -471,8 +561,8 @@ struct STagValue
 	const auto isSeparator = [] (char Ch) { return Ch == '/' || Ch == '\\'; };
 
 	FString path;
-	uint32 rootLength = 0u;      // "/<MountName>": ".." never removes it
-	uint32 position = 0u;        // the next unread byte of Reference
+	uint32 rootLength = 0u;   // "/<MountName>": ".." never removes it
+	uint32 position = 0u;     // the next unread byte of Reference
 	if (isSeparator(Reference[0]))
 	{
 		position = 1u;

@@ -35,6 +35,7 @@ namespace frt::graphics::rhi
 class IGpuBackend;
 }
 
+
 namespace frt::graphics::rhi::gputest
 {
 // ---- WARP (S0b) ----
@@ -49,8 +50,13 @@ namespace frt::graphics::rhi::gputest
  * width, height, row pitch, row count, a row's tight bytes), and the result is TotalBytes. nullopt when WARP is not
  * available or D3D12 rejects the description. What ComputeTextureFootprints (Assets/Types/TextureTypes.h) must equal.
  */
-[[nodiscard]] FRT_CORE_API std::optional<uint64> QueryCopyableFootprints (uint32 Width, uint32 Height, uint32 MipCount, uint32 FirstMip,
-	uint32 Count, std::span<assets::STextureFootprint> Out);
+[[nodiscard]] FRT_CORE_API std::optional<uint64> QueryCopyableFootprints (
+	uint32 Width,
+	uint32 Height,
+	uint32 MipCount,
+	uint32 FirstMip,
+	uint32 Count,
+	std::span<assets::STextureFootprint> Out);
 
 /**
  * A backend over a new WARP device (the D3D12 backend's own code: its direct queue, fence, nvrhi device, QueueWaitExternal
@@ -59,6 +65,7 @@ namespace frt::graphics::rhi::gputest
  * it goes, as for the engine's backend.
  */
 [[nodiscard]] FRT_CORE_API std::unique_ptr<IGpuBackend> CreateWarpBackend (FString* OutError = nullptr);
+
 
 /**
  * A fence on a native device (an ID3D12Fence on NativeDevice, an ID3D12Device*), starting at InitialValue, that the test
@@ -73,8 +80,13 @@ public:
 	CTestFence& operator= (const CTestFence&) = delete;
 
 	[[nodiscard]] bool IsValid () const noexcept { return Fence != nullptr; }
+
 	// The fence at Value, as an I/O backend reports it (platform::SNativeFence).
-	[[nodiscard]] platform::SNativeFence At (uint64 Value) const noexcept { return platform::SNativeFence { Fence, Value }; }
+	[[nodiscard]] platform::SNativeFence At (uint64 Value) const noexcept
+	{
+		return platform::SNativeFence { Fence, Value };
+	}
+
 	// ID3D12Fence::Signal from the CPU.
 	void Signal (uint64 Value);
 	[[nodiscard]] uint64 GetCompletedValue () const;
@@ -83,8 +95,13 @@ private:
 	void* Fence = nullptr;
 };
 
+
 // A native texture's description (an ID3D12Resource*'s GetDesc): false when NativeResource is null or no texture.
-[[nodiscard]] FRT_CORE_API bool DescribeNativeTexture (void* NativeResource, uint32& OutWidth, uint32& OutHeight, uint32& OutMipCount);
+[[nodiscard]] FRT_CORE_API bool DescribeNativeTexture (
+	void* NativeResource,
+	uint32& OutWidth,
+	uint32& OutHeight,
+	uint32& OutMipCount);
 // A native buffer's description (an ID3D12Resource*'s GetDesc, M9a): false when NativeResource is null or no buffer.
 // OutBytes is its width: what the device allocated (CDevice rounds a buffer up to 16 bytes).
 [[nodiscard]] FRT_CORE_API bool DescribeNativeBuffer (void* NativeResource, uint64& OutBytes);
@@ -100,6 +117,7 @@ private:
 [[nodiscard]] FRT_CORE_API void* GetIoTestDevice (FString* OutError = nullptr);
 // Whether GetIoTestDevice is the hardware adapter: its tests are then named *GpuTest* and need FRT_GPU_TESTS=1.
 [[nodiscard]] FRT_CORE_API bool IsIoTestDeviceHardware ();
+
 
 /**
  * A Width x Height RGBA8 texture of MipCount mips on GetIoTestDevice(), in COMMON (DirectStorage's destination rule): a GPU
@@ -119,13 +137,18 @@ public:
 	 * Mip's texels read back as tight rows (width_mip * 4 bytes each, top to bottom), after Fence has been reached (the
 	 * write that filled it: its batch's fence; a default fence waits for nothing). False with OutError on a failure.
 	 */
-	bool ReadBackMip (uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError = nullptr);
+	bool ReadBackMip (
+		uint32 Mip,
+		const platform::SNativeFence& Fence,
+		std::vector<uint8>& Out,
+		FString* OutError = nullptr);
 
 	struct SImpl;
 
 private:
 	std::unique_ptr<SImpl> Impl;
 };
+
 
 /**
  * A Bytes-byte buffer on GetIoTestDevice(), on the default heap in COMMON (DirectStorage's destination rule, M9a decision

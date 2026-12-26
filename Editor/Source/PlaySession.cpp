@@ -14,8 +14,7 @@ namespace frt::editor
 CPlaySession::CPlaySession (CEngine& InEngine)
 	: Engine(InEngine)
 	, Module(InEngine.GetGameModule())
-{
-}
+{}
 
 CPlaySession::~CPlaySession ()
 {
@@ -24,8 +23,7 @@ CPlaySession::~CPlaySession ()
 
 SGameContext CPlaySession::MakeContext () const
 {
-	return { *World, Engine.GetAssets(), *SessionAssets, Engine.GetModuleAssets(),
-		Engine.GetConfig() };
+	return { *World, Engine.GetAssets(), *SessionAssets, Engine.GetModuleAssets(), Engine.GetConfig() };
 }
 
 bool CPlaySession::Begin (const CWorldScene& EditWorld, bool bStartPaused)

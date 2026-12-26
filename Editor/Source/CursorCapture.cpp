@@ -22,8 +22,7 @@ void CCursorCapture::Update (CWindow& Window, bool bWant, const ImVec2& Min, con
 	}
 	// Re-applied every frame: Windows drops the clip rectangle on focus and display changes.
 	Window.ClipCursorToClientRect(
-		static_cast<int32>(Min.x), static_cast<int32>(Min.y),
-		static_cast<int32>(Max.x), static_cast<int32>(Max.y));
+		static_cast<int32>(Min.x), static_cast<int32>(Min.y), static_cast<int32>(Max.x), static_cast<int32>(Max.y));
 	// The Win32 backend hides the cursor for ImGuiMouseCursor_None. Set after every widget, so
 	// nothing hovered later this frame overrides it.
 	ImGui::SetMouseCursor(ImGuiMouseCursor_None);

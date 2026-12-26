@@ -299,11 +299,17 @@ TEST(DataTreeTest, AsInt64ReadsSignedDecimalAndFailsOnOverflow)
 	EXPECT_EQ(MakeScalarTree("-7").GetRoot().AsInt64(), std::optional<int64>(-7));
 	EXPECT_EQ(MakeScalarTree("+3").GetRoot().AsInt64(), std::optional<int64>(3));
 	EXPECT_EQ(MakeScalarTree("007").GetRoot().AsInt64(), std::optional<int64>(7));
-	EXPECT_EQ(MakeScalarTree("9223372036854775807").GetRoot().AsInt64(), std::optional<int64>(std::numeric_limits<int64>::max()));
-	EXPECT_EQ(MakeScalarTree("-9223372036854775808").GetRoot().AsInt64(), std::optional<int64>(std::numeric_limits<int64>::min()));
+	EXPECT_EQ(
+		MakeScalarTree("9223372036854775807").GetRoot().AsInt64(),
+		std::optional<int64>(std::numeric_limits<int64>::max()));
+	EXPECT_EQ(
+		MakeScalarTree("-9223372036854775808").GetRoot().AsInt64(),
+		std::optional<int64>(std::numeric_limits<int64>::min()));
 
-	for (const char* text : { "9223372036854775808", "-9223372036854775809", "99999999999999999999", "0x10", "1.5", "1e3",
-		"", "-", "+", " 1", "1 ", "1_000", "one" })
+	for (const char* text : {
+		"9223372036854775808", "-9223372036854775809", "99999999999999999999", "0x10", "1.5", "1e3", "", "-", "+", " 1",
+		"1 ", "1_000", "one"
+	})
 	{
 		SDiagnostic error;
 		EXPECT_FALSE(MakeScalarTree(text).GetRoot().AsInt64(&error).has_value()) << text;
@@ -322,15 +328,20 @@ TEST(DataTreeTest, AsDoubleReadsDecimalExponentAndSpecialValues)
 	EXPECT_EQ(MakeScalarTree("1.").GetRoot().AsDouble(), std::optional<double>(1.0));
 	EXPECT_EQ(MakeScalarTree("0.1").GetRoot().AsDouble(), std::optional<double>(0.1));
 	EXPECT_EQ(MakeScalarTree("1E10").GetRoot().AsDouble(), std::optional<double>(1e10));
-	EXPECT_EQ(MakeScalarTree(".inf").GetRoot().AsDouble(), std::optional<double>(std::numeric_limits<double>::infinity()));
-	EXPECT_EQ(MakeScalarTree("+.inf").GetRoot().AsDouble(), std::optional<double>(std::numeric_limits<double>::infinity()));
-	EXPECT_EQ(MakeScalarTree("-.inf").GetRoot().AsDouble(), std::optional<double>(-std::numeric_limits<double>::infinity()));
+	EXPECT_EQ(
+		MakeScalarTree(".inf").GetRoot().AsDouble(), std::optional<double>(std::numeric_limits<double>::infinity()));
+	EXPECT_EQ(
+		MakeScalarTree("+.inf").GetRoot().AsDouble(), std::optional<double>(std::numeric_limits<double>::infinity()));
+	EXPECT_EQ(
+		MakeScalarTree("-.inf").GetRoot().AsDouble(), std::optional<double>(-std::numeric_limits<double>::infinity()));
 	const std::optional<double> nan = MakeScalarTree(".nan").GetRoot().AsDouble();
 	ASSERT_TRUE(nan.has_value());
 	EXPECT_TRUE(std::isnan(*nan));
 
-	for (const char* text : { "1e400", "-1e400", ".", "e5", ".e5", "1e", "1e+", "--1", "inf", "nan", ".Inf", ".NaN",
-		"0x1p3", "1,5", "", " 1", "1.5f" })
+	for (const char* text : {
+		"1e400", "-1e400", ".", "e5", ".e5", "1e", "1e+", "--1", "inf", "nan", ".Inf", ".NaN", "0x1p3", "1,5", "", " 1",
+		"1.5f"
+	})
 	{
 		SDiagnostic error;
 		EXPECT_FALSE(MakeScalarTree(text).GetRoot().AsDouble(&error).has_value()) << text;
@@ -553,8 +564,15 @@ TEST(DataTreeTest, ATextLongerThanAStringHoldsIsRefused)
 	constexpr size_t mappedBytes = static_cast<size_t>(textBytes) + 4096u;
 	struct SMapping
 	{
-		uint8* Bytes = static_cast<uint8*>(VirtualAlloc(nullptr, mappedBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-		~SMapping () { if (Bytes != nullptr) { VirtualFree(Bytes, 0u, MEM_RELEASE); } }
+		uint8* Bytes =
+			static_cast<uint8*>(VirtualAlloc(nullptr, mappedBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+		~SMapping ()
+		{
+			if (Bytes != nullptr)
+			{
+				VirtualFree(Bytes, 0u, MEM_RELEASE);
+			}
+		}
 	} mapping;
 	if (mapping.Bytes == nullptr)
 	{
@@ -564,7 +582,9 @@ TEST(DataTreeTest, ATextLongerThanAStringHoldsIsRefused)
 	const std::vector<uint8> key = { 2u, static_cast<uint8>(EDataNodeKind::Map), 1u, 1u, 1u };
 	for (const std::vector<uint8>& nodes : { scalar, key })
 	{
-		std::vector<uint8> bytes = { 'F', 'R', 'T', 'D', 'T', 'R', 'E', 'E', static_cast<uint8>(CDataTree::BinaryVersion) };
+		std::vector<uint8> bytes = {
+			'F', 'R', 'T', 'D', 'T', 'R', 'E', 'E', static_cast<uint8>(CDataTree::BinaryVersion)
+		};
 		bytes.insert(bytes.end(), nodes.begin(), nodes.end());
 		bytes.insert(bytes.end(), { 0x80u, 0x80u, 0x80u, 0x80u, 0x08u });   // the varint of 2^31
 		std::copy(bytes.begin(), bytes.end(), mapping.Bytes);

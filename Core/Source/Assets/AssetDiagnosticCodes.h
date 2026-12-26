@@ -164,6 +164,7 @@ inline constexpr uint32 Name003 = DiagnosticCode("NAME003");
 inline constexpr uint32 Rule003 = DiagnosticCode("RULE003");
 inline constexpr uint32 Cook004 = DiagnosticCode("COOK004");
 
+
 /**
  * REF002's pin fix-it as text (design §4.3, decision 15): SDiagnostic carries no fix-it payload (Diagnostics.h, edit
  * [33]), and the candidate key comes from the rows a table lost in the same change, which only the registry's writer
@@ -178,6 +179,7 @@ struct SRowPinText
 	FStringView Row;     // the row key that takes the pin
 	uint64 Pin = 0u;
 };
+
 
 FRT_CORE_API void AppendRowPinText (FString& Message, FStringView Table, FStringView Row, uint64 Pin);
 [[nodiscard]] FRT_CORE_API std::optional<SRowPinText> ParseRowPinText (FStringView Message) noexcept;

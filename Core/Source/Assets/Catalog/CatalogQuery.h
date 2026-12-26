@@ -55,11 +55,19 @@ class ICatalog;
  * query does not compile; COOK004 is its code when a package lacks what the query names, else it has none. A path literal
  * compiles only where the package keeps its paths (ICatalog::HasPathLookup).
  */
-FRT_CORE_API bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SAssetId64>& Out,
+FRT_CORE_API bool RunCatalogQuery (
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	const SAssetQuery& Query,
+	std::vector<SAssetId64>& Out,
 	SDiagnostic& OutError);
 
 // The same over the rows of the shipped tables whose row type has meta::CookRowTags.
-FRT_CORE_API bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SRowKey>& Out,
+FRT_CORE_API bool RunCatalogQuery (
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	const SAssetQuery& Query,
+	std::vector<SRowKey>& Out,
 	SDiagnostic& OutError);
 
 /**
@@ -67,23 +75,41 @@ FRT_CORE_API bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Cat
  * it. A multi-value key gives its first value. False, Out untouched: no such asset, another type, no value, or a key that is
  * not cooked, which alone fills OutError (COOK004, whichever the asset is; otherwise its Code is 0).
  */
-FRT_CORE_API bool ReadCatalogTag (const SCatalogView& View, const ICatalog& Catalog, SAssetId64 Id, reflect::TypeId RecordType, FStringView Key,
-	STagValue& Out, SDiagnostic& OutError);
+FRT_CORE_API bool ReadCatalogTag (
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	SAssetId64 Id,
+	reflect::TypeId RecordType,
+	FStringView Key,
+	STagValue& Out,
+	SDiagnostic& OutError);
 
 
 // ---------------- Reading a view ----------------
 
 // The table of a type's shipped assets, or of a shipped table's rows; null for none.
-[[nodiscard]] FRT_CORE_API const SCatalogTable* FindCatalogTypeTable (const SCatalogView& View, reflect::TypeId Type) noexcept;
-[[nodiscard]] FRT_CORE_API const SCatalogTable* FindCatalogRowTable (const SCatalogView& View, SAssetId64 Owner) noexcept;
+[[nodiscard]] FRT_CORE_API const SCatalogTable* FindCatalogTypeTable (
+	const SCatalogView& View,
+	reflect::TypeId Type) noexcept;
+[[nodiscard]] FRT_CORE_API const SCatalogTable* FindCatalogRowTable (
+	const SCatalogView& View,
+	SAssetId64 Owner) noexcept;
 // The place of an id in a table's Ids.
 [[nodiscard]] FRT_CORE_API std::optional<uint32> FindCatalogRow (const SCatalogTable& Table, uint64 Id) noexcept;
 // The id of the row with that key: the row the key is pinned or renamed to, else the one named by its hash.
-[[nodiscard]] FRT_CORE_API std::optional<uint64> FindCatalogRowId (const SCatalogTable& Table, FStringView RowKey) noexcept;
+[[nodiscard]] FRT_CORE_API std::optional<uint64> FindCatalogRowId (
+	const SCatalogTable& Table,
+	FStringView RowKey) noexcept;
 // By its name, byte for byte.
-[[nodiscard]] FRT_CORE_API const SCatalogColumn* FindCatalogColumn (const SCatalogTable& Table, FStringView Name) noexcept;
+[[nodiscard]] FRT_CORE_API const SCatalogColumn* FindCatalogColumn (
+	const SCatalogTable& Table,
+	FStringView Name) noexcept;
 // Each value a row has in a column, in the order it was written; none for an absent one.
-FRT_CORE_API void ForEachCatalogValue (const SCatalogView& View, const SCatalogColumn& Column, uint32 Row, TFunctionRef<void (const STagValue& Value)> Visit);
+FRT_CORE_API void ForEachCatalogValue (
+	const SCatalogView& View,
+	const SCatalogColumn& Column,
+	uint32 Row,
+	TFunctionRef<void(const STagValue& Value)> Visit);
 // The text of a Name's or a String's cell: as it was written, and folded.
 [[nodiscard]] FRT_CORE_API FStringView GetCatalogText (const SCatalogView& View, uint64 Cell) noexcept;
 [[nodiscard]] FRT_CORE_API FStringView GetCatalogFoldedText (const SCatalogView& View, uint64 Cell) noexcept;

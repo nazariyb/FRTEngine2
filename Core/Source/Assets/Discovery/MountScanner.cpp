@@ -22,6 +22,7 @@ namespace
 // The scan is what start-up waits for (BuildWorld blocks on the initial scan, §5.4).
 constexpr jobs::EWorkPriority ScanPriority = jobs::EWorkPriority::High;
 
+
 // One entry of a listing, kept past the callback.
 struct SListedEntry
 {
@@ -29,6 +30,7 @@ struct SListedEntry
 	platform::SFileStat Stat;
 	bool bNameSurrogate = false;
 };
+
 
 SDiagnostic MakeDiagnostic (ESeverity Severity, uint32 Code, FStringView Subject, FString Message)
 {
@@ -51,7 +53,9 @@ uint32 GetRelativeLength (FStringView MountPath, uint32 MountNameLength) noexcep
 
 EScanFileState CompareWithKnown (const IKnownFiles* Known, FStringView FileMountPath, const platform::SFileStat& Stat)
 {
-	return Known == nullptr ? EScanFileState::New : ClassifyKnown(Known->Find(FileMountPath), Stat.Size, Stat.LastWriteTime, Stat.Identity);
+	return Known == nullptr
+		? EScanFileState::New
+		: ClassifyKnown(Known->Find(FileMountPath), Stat.Size, Stat.LastWriteTime, Stat.Identity);
 }
 
 // The PATH002 and PATH003 checks of one recorded entry (PATH001 needs its siblings).
@@ -60,14 +64,18 @@ void CheckEntryName (FStringView MountPath, FStringView Name, uint32 MountNameLe
 	const FStringView reason = GetNonPortableNameReason(Name);
 	if (!reason.IsEmpty())
 	{
-		Out.push_back(MakeDiagnostic(ESeverity::Error, Path002, MountPath,
+		Out.push_back(MakeDiagnostic(
+			ESeverity::Error, Path002, MountPath,
 			FString::Format("'{}' is not a portable name: it {}", ToDisplayText(Name), reason)));
 	}
 	const uint32 relativeLength = GetRelativeLength(MountPath, MountNameLength);
 	if (relativeLength > PortablePathMaxBytes)
 	{
-		Out.push_back(MakeDiagnostic(ESeverity::Warning, Path003, MountPath,
-			FString::Format("the mount-relative path is {} UTF-8 bytes long, over the portable limit of {}", relativeLength, PortablePathMaxBytes)));
+		Out.push_back(MakeDiagnostic(
+			ESeverity::Warning, Path003, MountPath,
+			FString::Format(
+				"the mount-relative path is {} UTF-8 bytes long, over the portable limit of {}", relativeLength,
+				PortablePathMaxBytes)));
 	}
 }
 
@@ -84,7 +92,8 @@ bool IsReservedDeviceName (FStringView Name) noexcept
 		}
 	}
 	return base.Len() == 4u && base[3] >= '1' && base[3] <= '9'
-		&& (base.Left(3u).Equals<ESearchCase::IgnoreCaseAscii>("COM") || base.Left(3u).Equals<ESearchCase::IgnoreCaseAscii>("LPT"));
+		&& (base.Left(3u).Equals<ESearchCase::IgnoreCaseAscii>("COM")
+			|| base.Left(3u).Equals<ESearchCase::IgnoreCaseAscii>("LPT"));
 }
 
 /**
@@ -106,8 +115,12 @@ SDiagnostic MakeCaseCollision (FStringView MountPath, FStringView Name, std::spa
 	{
 		others.AppendFormat("{}'{}'", others.IsEmpty() ? "" : ", ", ToDisplayText(other));
 	}
-	return MakeDiagnostic(ESeverity::Error, Path001, MountPath, FString::Format("'{}' and {} differ only in case: a case-sensitive file "
-		"system keeps them apart, and lookups under the portable fold cannot tell them apart", ToDisplayText(Name), others));
+	return MakeDiagnostic(
+		ESeverity::Error, Path001, MountPath,
+		FString::Format(
+			"'{}' and {} differ only in case: a case-sensitive file "
+			"system keeps them apart, and lookups under the portable fold cannot tell them apart",
+			ToDisplayText(Name), others));
 }
 
 
@@ -122,7 +135,10 @@ bool IsMetaName (FStringView Name) noexcept
  * Pairs the folder's metas with its files (ScanTypes.h, SScanMeta): byte-exact first, else the first file equal under the
  * portable fold, in listing order. Excluded: the names of the listing's files that Classify excluded and its rule files.
  */
-void PairMetas (std::vector<SScanMeta>& Metas, const std::vector<SScanFile>& Files, const std::vector<FStringView>& Excluded)
+void PairMetas (
+	std::vector<SScanMeta>& Metas,
+	const std::vector<SScanFile>& Files,
+	const std::vector<FStringView>& Excluded)
 {
 	if (Metas.empty())
 	{
@@ -150,11 +166,13 @@ void PairMetas (std::vector<SScanMeta>& Metas, const std::vector<SScanFile>& Fil
 		}
 		else
 		{
-			meta.bSourceExcluded = std::any_of(Excluded.begin(), Excluded.end(),
+			meta.bSourceExcluded = std::any_of(
+				Excluded.begin(), Excluded.end(),
 				[source] (FStringView Name) { return Name.Equals<ESearchCase::IgnoreCase>(source); });
 		}
 	}
 }
+
 
 // One folder of the scan: what its parent decided (path, scope) and what its own task found. Each node is
 // written only by its own task, before the outstanding count says it is done.
@@ -168,13 +186,14 @@ struct SFolderNode
 	bool bHasRuleFile = false;
 	uint64 RulesHash = 0u;
 	std::shared_ptr<const SScanScope> Scope;
-	std::vector<SScanFile> Files;                           // sorted; Folder is set at assembly
-	std::vector<SScanMeta> Metas;                           // sorted; Folder is set at assembly, SourceFile indexes Files until then
-	std::vector<std::unique_ptr<SFolderNode>> Children;     // sorted
+	std::vector<SScanFile> Files;                         // sorted; Folder is set at assembly
+	std::vector<SScanMeta> Metas;                         // sorted; Folder is set at assembly, SourceFile indexes Files until then
+	std::vector<std::unique_ptr<SFolderNode>> Children;   // sorted
 	std::vector<FString> SkippedLinks;
 	std::vector<SDiagnostic> Diagnostics;
 	std::vector<SDiagnostic> RuleDiagnostics;   // the oracle's, for SScanBatch::RuleDiagnostics
 };
+
 
 struct SScanState
 {
@@ -182,14 +201,15 @@ struct SScanState
 	SMount Mount;
 	const IScanMembership* Membership = nullptr;
 	const IKnownFiles* Known = nullptr;
-	TUniqueFunction<void (SScanBatch&&)> OnDone;
+	TUniqueFunction<void(SScanBatch&&)> OnDone;
 	uint64 StartTicks = 0u;
 
-	SScanBatch Batch;                      // RootMountPath and what the root task found above the tree
-	std::unique_ptr<SFolderNode> Root;     // null: nothing to scan
-	std::atomic<uint32> Outstanding = 0u;  // folders submitted and not yet finished
+	SScanBatch Batch;                       // RootMountPath and what the root task found above the tree
+	std::unique_ptr<SFolderNode> Root;      // null: nothing to scan
+	std::atomic<uint32> Outstanding = 0u;   // folders submitted and not yet finished
 	std::atomic<uint32> FoldersListed = 0u;
 };
+
 
 using FScanStatePtr = std::shared_ptr<SScanState>;
 
@@ -204,14 +224,19 @@ void ScanFolder (SScanState& State, SFolderNode& Node)
 	{
 		Node.bFailed = true;
 		Node.Scope = Node.ParentScope;
-		Node.Diagnostics.push_back(MakeDiagnostic(ESeverity::Warning, 0u, Node.MountPath, FString::Format("cannot scan the folder {}: Windows "
-			"drops a trailing dot or space from a name and may read a device name as the device, so its listing could be another "
-			"folder's; rename it", FString::FromPath(Node.Directory))));
+		Node.Diagnostics.push_back(MakeDiagnostic(
+			ESeverity::Warning, 0u, Node.MountPath,
+			FString::Format(
+				"cannot scan the folder {}: Windows "
+				"drops a trailing dot or space from a name and may read a device name as the device, so its listing could be another "
+				"folder's; rename it",
+				FString::FromPath(Node.Directory))));
 		return;
 	}
 	std::vector<SListedEntry> entries;
 	FString error;
-	const bool bListed = platform::EnumerateDirectory(Node.Directory, [&entries] (const platform::SDirectoryEntry& Entry)
+	const bool bListed = platform::EnumerateDirectory(
+		Node.Directory, [&entries] (const platform::SDirectoryEntry& Entry)
 	{
 		entries.push_back({ FString(Entry.Name), Entry.Stat, Entry.bNameSurrogate });
 	}, &error);
@@ -220,11 +245,14 @@ void ScanFolder (SScanState& State, SFolderNode& Node)
 		// What was delivered before a midway failure is dropped: the folder is unknown, not empty.
 		Node.bFailed = true;
 		Node.Scope = Node.ParentScope;
-		Node.Diagnostics.push_back(MakeDiagnostic(ESeverity::Warning, 0u, Node.MountPath, FString::Format("cannot scan the folder: {}", error)));
+		Node.Diagnostics.push_back(MakeDiagnostic(
+			ESeverity::Warning, 0u, Node.MountPath, FString::Format("cannot scan the folder: {}", error)));
 		return;
 	}
 	State.FoldersListed.fetch_add(1u, std::memory_order_relaxed);
-	std::sort(entries.begin(), entries.end(), [] (const SListedEntry& A, const SListedEntry& B) { return LessPortableThenBytes(A.Name, B.Name); });
+	std::sort(
+		entries.begin(), entries.end(),
+		[] (const SListedEntry& A, const SListedEntry& B) { return LessPortableThenBytes(A.Name, B.Name); });
 
 	// The folder's rule file goes to the oracle before anything is classified. Under the portable fold;
 	// a case-sensitive folder can hold two spellings (IsPreferredRuleFileName picks, as the rules engine does).
@@ -237,10 +265,12 @@ void ScanFolder (SScanState& State, SFolderNode& Node)
 			ruleFile = &entry;
 		}
 	}
-	const std::filesystem::path ruleFilePath = ruleFile != nullptr ? Node.Directory / ruleFile->Name.ToPath() : std::filesystem::path();
+	const std::filesystem::path ruleFilePath =
+		ruleFile != nullptr ? Node.Directory / ruleFile->Name.ToPath() : std::filesystem::path();
 	uint64 rulesHash = 0u;
-	std::shared_ptr<const SScanScope> scope = State.Membership->EnterFolder(Node.ParentScope, Node.MountPath,
-		ruleFile != nullptr ? &ruleFilePath : nullptr, rulesHash, Node.RuleDiagnostics);
+	std::shared_ptr<const SScanScope> scope = State.Membership->EnterFolder(
+		Node.ParentScope, Node.MountPath, ruleFile != nullptr ? &ruleFilePath : nullptr, rulesHash,
+		Node.RuleDiagnostics);
 	Node.Scope = scope != nullptr ? std::move(scope) : Node.ParentScope;
 	Node.bHasRuleFile = ruleFile != nullptr;
 	Node.RulesHash = rulesHash;
@@ -260,8 +290,12 @@ void ScanFolder (SScanState& State, SFolderNode& Node)
 		if (entry.bNameSurrogate)
 		{
 			Node.SkippedLinks.push_back(childPath);
-			Node.Diagnostics.push_back(MakeDiagnostic(ESeverity::Info, 0u, childPath, FString::Format("{} is a symbolic link or junction: "
-				"not followed, and nothing through it is registered", FString::FromPath(Node.Directory / entry.Name.ToPath()))));
+			Node.Diagnostics.push_back(MakeDiagnostic(
+				ESeverity::Info, 0u, childPath,
+				FString::Format(
+					"{} is a symbolic link or junction: "
+					"not followed, and nothing through it is registered",
+					FString::FromPath(Node.Directory / entry.Name.ToPath()))));
 			continue;
 		}
 		if (entry.Stat.bDirectory)
@@ -323,7 +357,8 @@ void ScanFolder (SScanState& State, SFolderNode& Node)
 	for (uint32 start = 0u; start < recorded.size();)
 	{
 		uint32 end = start + 1u;
-		while (end < recorded.size() && entries[recorded[end]].Name.View().Equals<ESearchCase::IgnoreCase>(entries[recorded[start]].Name))
+		while (end < recorded.size()
+			&& entries[recorded[end]].Name.View().Equals<ESearchCase::IgnoreCase>(entries[recorded[start]].Name))
 		{
 			++end;
 		}
@@ -417,11 +452,9 @@ void Deliver (SScanState& State)
 	batch.FoldersListed = State.FoldersListed.load(std::memory_order_relaxed);
 	batch.Milliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - State.StartTicks);
 
-	State.Pool->Submit(ScanPriority, jobs::NoCancelGroup, [] {},
-		[OnDone = std::move(State.OnDone), Batch = std::move(State.Batch)] () mutable
-		{
-			OnDone(std::move(Batch));
-		});
+	State.Pool->Submit(
+		ScanPriority, jobs::NoCancelGroup, [] {},
+		[OnDone = std::move(State.OnDone), Batch = std::move(State.Batch)] () mutable { OnDone(std::move(Batch)); });
 }
 
 void FinishFolder (const FScanStatePtr& State)
@@ -443,7 +476,8 @@ void RunFolder (const FScanStatePtr& State, SFolderNode& Node)
 		for (const std::unique_ptr<SFolderNode>& child : Node.Children)
 		{
 			SFolderNode* childNode = child.get();
-			State->Pool->Submit(ScanPriority, jobs::NoCancelGroup, [State, childNode] { RunFolder(State, *childNode); });
+			State->Pool->Submit(
+				ScanPriority, jobs::NoCancelGroup, [State, childNode] { RunFolder(State, *childNode); });
 		}
 	}
 	FinishFolder(State);
@@ -452,7 +486,8 @@ void RunFolder (const FScanStatePtr& State, SFolderNode& Node)
 void FailRoot (SScanState& State, FString Message)
 {
 	State.Batch.FailedFolders.push_back(State.Batch.RootMountPath);
-	State.Batch.Diagnostics.push_back(MakeDiagnostic(ESeverity::Error, 0u, State.Batch.RootMountPath, std::move(Message)));
+	State.Batch.Diagnostics.push_back(
+		MakeDiagnostic(ESeverity::Error, 0u, State.Batch.RootMountPath, std::move(Message)));
 }
 
 // The first task: checks the root, opens its scope, looks at it in its parent's listing (a subtree root),
@@ -466,14 +501,15 @@ void RunRoot (const FScanStatePtr& State)
 	FStringView mountName;
 	FStringView relative;
 	std::optional<std::filesystem::path> below;
-	if (IsWellFormedMountPath(rootPath) && SplitMountPath(rootPath, mountName, relative) && mountName == state.Mount.Name
-		&& !relative.Contains('\\') && !relative.Contains(':'))
+	if (IsWellFormedMountPath(rootPath) && SplitMountPath(rootPath, mountName, relative)
+		&& mountName == state.Mount.Name && !relative.Contains('\\') && !relative.Contains(':'))
 	{
 		below = relative.IsEmpty() ? std::filesystem::path() : relative.TryToPath();
 	}
 	if (!below.has_value())
 	{
-		FailRoot(state, FString::Format("'{}' is not a folder of mount /{}", ToDisplayText(rootPath), state.Mount.Name));
+		FailRoot(
+			state, FString::Format("'{}' is not a folder of mount /{}", ToDisplayText(rootPath), state.Mount.Name));
 		Deliver(state);
 		return;
 	}
@@ -492,20 +528,28 @@ void RunRoot (const FScanStatePtr& State)
 		if (IsFolderNameRewrittenByWin32(split.Left))
 		{
 			state.Batch.FailedFolders.push_back(state.Batch.RootMountPath);
-			state.Batch.Diagnostics.push_back(MakeDiagnostic(ESeverity::Warning, 0u, rootPath, FString::Format("cannot scan the folder {}: "
-				"Windows drops a trailing dot or space from the name '{}' above it and may read a device name as the device, so its "
-				"listing could be another folder's; rename it", FString::FromPath(directory), ToDisplayText(split.Left))));
+			state.Batch.Diagnostics.push_back(MakeDiagnostic(
+				ESeverity::Warning, 0u, rootPath,
+				FString::Format(
+					"cannot scan the folder {}: "
+					"Windows drops a trailing dot or space from the name '{}' above it and may read a device name as the device, so its "
+					"listing could be another folder's; rename it",
+					FString::FromPath(directory), ToDisplayText(split.Left))));
 			Deliver(state);
 			return;
 		}
 		rest = split.Right;
 	}
 
-	const std::shared_ptr<const SScanScope> scopeAbove = state.Membership->OpenScope(rootPath, state.Batch.RuleDiagnostics);
+	const std::shared_ptr<const SScanScope> scopeAbove =
+		state.Membership->OpenScope(rootPath, state.Batch.RuleDiagnostics);
 	if (scopeAbove == nullptr)
 	{
-		FailRoot(state, FString::Format("the membership oracle opened no scope for '{}' (IScanMembership::OpenScope returned null)",
-			ToDisplayText(rootPath)));
+		FailRoot(
+			state,
+			FString::Format(
+				"the membership oracle opened no scope for '{}' (IScanMembership::OpenScope returned null)",
+				ToDisplayText(rootPath)));
 		Deliver(state);
 		return;
 	}
@@ -514,7 +558,8 @@ void RunRoot (const FScanStatePtr& State)
 	// root's directory could open as - never from a failed stat or a byte-exact miss alone - because a
 	// consumer removes everything it knew at or below an absent root. Without the parent's listing, the
 	// root's own listing decides (and a failure puts the root in FailedFolders).
-	const FString rootName = relative.IsEmpty() ? FString::FromPath(directory.filename()) : FString(GetMountPathLeaf(rootPath));
+	const FString rootName =
+		relative.IsEmpty() ? FString::FromPath(directory.filename()) : FString(GetMountPathLeaf(rootPath));
 	if (relative.IsEmpty())
 	{
 		// A mount root: its name is looked up by its parent's rule, which nothing queried, so NTFS's (a
@@ -524,7 +569,8 @@ void RunRoot (const FScanStatePtr& State)
 		{
 			const FString rootKey = MakePathKey(rootName);
 			bool bPresent = false;
-			const bool bParentListed = platform::EnumerateDirectory(directory.parent_path(), [&] (const platform::SDirectoryEntry& Entry)
+			const bool bParentListed = platform::EnumerateDirectory(
+				directory.parent_path(), [&] (const platform::SDirectoryEntry& Entry)
 			{
 				bPresent = bPresent || Entry.Name == rootName.View() || MakePathKey(Entry.Name) == rootKey;
 			});
@@ -548,7 +594,8 @@ void RunRoot (const FScanStatePtr& State)
 		std::vector<FString> otherSpellings;
 		bool bFound = false;
 		bool bLink = false;
-		const bool bParentListed = platform::EnumerateDirectory(directory.parent_path(), [&] (const platform::SDirectoryEntry& Entry)
+		const bool bParentListed = platform::EnumerateDirectory(
+			directory.parent_path(), [&] (const platform::SDirectoryEntry& Entry)
 		{
 			if (Entry.Name == rootName.View())
 			{
@@ -567,11 +614,16 @@ void RunRoot (const FScanStatePtr& State)
 		});
 		if (bParentListed && !bFound && !otherSpellings.empty())
 		{
-			std::sort(otherSpellings.begin(), otherSpellings.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+			std::sort(
+				otherSpellings.begin(), otherSpellings.end(),
+				[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 			state.Batch.FailedFolders.push_back(state.Batch.RootMountPath);
-			state.Batch.Diagnostics.push_back(MakeDiagnostic(ESeverity::Warning, 0u, rootPath, FString::Format("not scanned: the folder is "
-				"spelled '{}' on disk, and a scan keys files by their on-disk spelling; scan it under that spelling",
-				ToDisplayText(otherSpellings.front()))));
+			state.Batch.Diagnostics.push_back(MakeDiagnostic(
+				ESeverity::Warning, 0u, rootPath,
+				FString::Format(
+					"not scanned: the folder is "
+					"spelled '{}' on disk, and a scan keys files by their on-disk spelling; scan it under that spelling",
+					ToDisplayText(otherSpellings.front()))));
 			Deliver(state);
 			return;
 		}
@@ -583,8 +635,12 @@ void RunRoot (const FScanStatePtr& State)
 		if (bLink)
 		{
 			state.Batch.SkippedLinks.push_back(state.Batch.RootMountPath);
-			state.Batch.Diagnostics.push_back(MakeDiagnostic(ESeverity::Info, 0u, rootPath, FString::Format("{} is a symbolic link or junction: "
-				"not followed, and nothing through it is registered", FString::FromPath(directory))));
+			state.Batch.Diagnostics.push_back(MakeDiagnostic(
+				ESeverity::Info, 0u, rootPath,
+				FString::Format(
+					"{} is a symbolic link or junction: "
+					"not followed, and nothing through it is registered",
+					FString::FromPath(directory))));
 			Deliver(state);
 			return;
 		}
@@ -595,7 +651,9 @@ void RunRoot (const FScanStatePtr& State)
 		}
 		if (!collisions.empty())
 		{
-			std::sort(collisions.begin(), collisions.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+			std::sort(
+				collisions.begin(), collisions.end(),
+				[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 			std::vector<FStringView> others(collisions.begin(), collisions.end());
 			state.Batch.Diagnostics.push_back(MakeCaseCollision(rootPath, rootName, others));
 		}
@@ -627,16 +685,16 @@ FStringView GetNonPortableNameReason (FStringView Name) noexcept
 	{
 		switch (ch)
 		{
-		case '<': return "contains '<'";
-		case '>': return "contains '>'";
-		case ':': return "contains ':'";
-		case '"': return "contains '\"'";
-		case '/': return "contains '/'";
-		case '\\': return "contains '\\'";
-		case '|': return "contains '|'";
-		case '?': return "contains '?'";
-		case '*': return "contains '*'";
-		default: break;
+			case '<': return "contains '<'";
+			case '>': return "contains '>'";
+			case ':': return "contains ':'";
+			case '"': return "contains '\"'";
+			case '/': return "contains '/'";
+			case '\\': return "contains '\\'";
+			case '|': return "contains '|'";
+			case '?': return "contains '?'";
+			case '*': return "contains '*'";
+			default: break;
 		}
 		if (static_cast<unsigned char>(ch) < 0x20u)
 		{
@@ -662,16 +720,21 @@ FStringView GetNonPortableNameReason (FStringView Name) noexcept
 
 CDefaultScanMembership::CDefaultScanMembership ()
 	: Scope(std::make_shared<const SScanScope>())
-{
-}
+{}
 
-std::shared_ptr<const SScanScope> CDefaultScanMembership::OpenScope (FStringView /*FolderMountPath*/, std::vector<SDiagnostic>& /*OutDiagnostics*/) const
+std::shared_ptr<const SScanScope> CDefaultScanMembership::OpenScope (
+	FStringView /*FolderMountPath*/,
+	std::vector<SDiagnostic>& /*OutDiagnostics*/) const
 {
 	return Scope;
 }
 
-std::shared_ptr<const SScanScope> CDefaultScanMembership::EnterFolder (const std::shared_ptr<const SScanScope>& Parent,
-	FStringView /*FolderMountPath*/, const std::filesystem::path* /*RuleFile*/, uint64& OutRulesHash, std::vector<SDiagnostic>& /*OutDiagnostics*/) const
+std::shared_ptr<const SScanScope> CDefaultScanMembership::EnterFolder (
+	const std::shared_ptr<const SScanScope>& Parent,
+	FStringView /*FolderMountPath*/,
+	const std::filesystem::path* /*RuleFile*/,
+	uint64& OutRulesHash,
+	std::vector<SDiagnostic>& /*OutDiagnostics*/) const
 {
 	OutRulesHash = 0u;
 	return Parent;
@@ -682,7 +745,9 @@ bool CDefaultScanMembership::ShouldDescend (const SScanScope& /*Scope*/, FString
 	return !IsBuiltinExcludedName(GetMountPathLeaf(FolderMountPath), true);
 }
 
-std::optional<SFileVerdict> CDefaultScanMembership::Classify (const SScanScope& /*Scope*/, FStringView FileMountPath) const
+std::optional<SFileVerdict> CDefaultScanMembership::Classify (
+	const SScanScope& /*Scope*/,
+	FStringView FileMountPath) const
 {
 	if (IsBuiltinExcludedName(GetMountPathLeaf(FileMountPath), false))
 	{
@@ -692,8 +757,13 @@ std::optional<SFileVerdict> CDefaultScanMembership::Classify (const SScanScope& 
 }
 
 
-void CMountScanner::ScanAsync (jobs::CWorkerPool& Pool, const SMount& Mount, FStringView RootMountPath, const IScanMembership& Membership,
-	const IKnownFiles* Known, TUniqueFunction<void (SScanBatch&&)> OnDone)
+void CMountScanner::ScanAsync (
+	jobs::CWorkerPool& Pool,
+	const SMount& Mount,
+	FStringView RootMountPath,
+	const IScanMembership& Membership,
+	const IKnownFiles* Known,
+	TUniqueFunction<void(SScanBatch&&)> OnDone)
 {
 	frt_assert(OnDone.IsSet());
 	auto state = std::make_shared<SScanState>();
@@ -707,12 +777,17 @@ void CMountScanner::ScanAsync (jobs::CWorkerPool& Pool, const SMount& Mount, FSt
 	Pool.Submit(ScanPriority, jobs::NoCancelGroup, [state] { RunRoot(state); });
 }
 
-SScanBatch CMountScanner::ScanBlocking (jobs::CWorkerPool& Pool, const SMount& Mount, FStringView RootMountPath, const IScanMembership& Membership,
+SScanBatch CMountScanner::ScanBlocking (
+	jobs::CWorkerPool& Pool,
+	const SMount& Mount,
+	FStringView RootMountPath,
+	const IScanMembership& Membership,
 	const IKnownFiles* Known)
 {
 	frt_assert(Pool.IsOwnerThread());
 	std::optional<SScanBatch> result;
-	ScanAsync(Pool, Mount, RootMountPath, Membership, Known, [&result] (SScanBatch&& Batch) { result = std::move(Batch); });
+	ScanAsync(
+		Pool, Mount, RootMountPath, Membership, Known, [&result] (SScanBatch&& Batch) { result = std::move(Batch); });
 	Pool.PumpUntil([&result] { return result.has_value(); });
 	if (!result.has_value())
 	{

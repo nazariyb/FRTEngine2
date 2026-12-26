@@ -18,6 +18,7 @@ class CEngine;
 class CWorldScene;
 }
 
+
 namespace frt::graphics
 {
 class CCamera;
@@ -44,10 +45,11 @@ public:
 	{
 		CEngine& Engine;
 		CWorldScene& World;
-		graphics::CRenderView& View;          // render settings readouts, stats, captures
-		graphics::CCamera& Camera;            // the camera the Editor panel edits
+		graphics::CRenderView& View;   // render settings readouts, stats, captures
+		graphics::CCamera& Camera;     // the camera the Editor panel edits
 		graphics::SRenderExtractOptions& Extract;
 	};
+
 
 	// Where "Reset Camera" returns to.
 	void SetCameraHome (const math::STransform& Home) { CameraHome = Home; }
@@ -80,7 +82,7 @@ private:
 	void EndProfilingOverride (const SContext& Context);
 
 	math::STransform CameraHome;
-	int32 SelectedEntityIndex = -1;       // into CWorldScene::GetEntities(); -1 = none
+	int32 SelectedEntityIndex = -1;   // into CWorldScene::GetEntities(); -1 = none
 
 	float StatFps = 0.0f;
 	float StatMsPerFrame = 0.0f;
@@ -93,6 +95,8 @@ private:
 	// Batch profiling sweep. While active it drives the path tracer settings; the pre-session
 	// settings are restored when it ends.
 	profiler::CProfilingSession ProfilingSession;
+
+
 	struct SProfilingSnapshot
 	{
 		uint32 SamplesPerPixel = 1u;
@@ -101,9 +105,11 @@ private:
 		bool bPortalPreFilter = false;
 		bool bCollectRayCounters = false;
 	};
+
+
 	SProfilingSnapshot SavedProfilingSettings;
 	profiler::SSceneDescriptor SessionSceneDesc;   // static scene snapshot at session start
-	std::filesystem::path SessionDir;               // GetProfilingDir()/<SessionName>
+	std::filesystem::path SessionDir;              // GetProfilingDir()/<SessionName>
 	static constexpr uint32 MaxSessionNameBytes = 63u;
 	FString SessionName = "session";
 

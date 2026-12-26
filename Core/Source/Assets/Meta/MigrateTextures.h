@@ -68,6 +68,7 @@ namespace frt::assets
 class CRulesEngine;
 struct SAssetMeta;
 
+
 /**
  * The GPU scene's texture slots (EnsureMaterial, M8 decision 10), in its claim order, with the space each claims and the
  * leaf's key path in a material document: what makes a texture field a use of a space, for the migration and MIG002.
@@ -80,8 +81,8 @@ struct SMaterialTextureSlot
 	FStringLiteral Path;
 };
 
-inline constexpr SMaterialTextureSlot MaterialTextureSlots[] =
-{
+
+inline constexpr SMaterialTextureSlot MaterialTextureSlots[] = {
 	{ graphics::EMaterialLeaf::AlbedoTexture, ETextureColorSpace::Srgb, "albedo.texture" },
 	{ graphics::EMaterialLeaf::NormalTexture, ETextureColorSpace::Normal, "normal.texture" },
 	{ graphics::EMaterialLeaf::MetallicRoughnessTexture, ETextureColorSpace::Linear, "metallicRoughnessTexture" },
@@ -91,6 +92,7 @@ inline constexpr SMaterialTextureSlot MaterialTextureSlots[] =
 // The colour-space variant a reference's sub-id names (MakeSubId of "variant:<Space>"); nullopt for the main asset (0)
 // and for any other sub-asset.
 [[nodiscard]] FRT_CORE_API std::optional<ETextureColorSpace> FindTextureVariantOfSubId (uint64 SubId) noexcept;
+
 
 /**
  * The colour spaces a texture is built in: its main asset's (the effective `Settings.ColorSpace`) and its variants' (the
@@ -104,6 +106,7 @@ struct STextureSpaces
 	FString VariantsError;
 };
 
+
 /**
  * The effective spaces of the texture at TextureMountPath, as the build service resolves its settings (importer default <
  * rules < Meta; null Meta: the file has none): Rules' scope of its folder, ResolveFile with Type (the record's reflected
@@ -115,8 +118,11 @@ struct STextureSpaces
  * Shared by the migration and `validate`'s MIG002 colour-space pattern (Validation.h), compiled into every configuration.
  * Reads the folders' rule files the rules engine has not read yet; any thread the rules engine allows.
  */
-[[nodiscard]] FRT_CORE_API std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, FStringView TextureMountPath,
-	reflect::TypeId Type, const SAssetMeta* Meta);
+[[nodiscard]] FRT_CORE_API std::optional<STextureSpaces> ResolveTextureSpaces (
+	const CRulesEngine& Rules,
+	FStringView TextureMountPath,
+	reflect::TypeId Type,
+	const SAssetMeta* Meta);
 
 #if FRT_WITH_DEV_TOOLS
 [[nodiscard]] FRT_CORE_API SMigrateResult MigrateTextureColorSpaces (const SMigrateContext& Context);

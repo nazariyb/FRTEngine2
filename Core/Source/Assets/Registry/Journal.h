@@ -103,15 +103,18 @@ FRT_CORE_API void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<
  * has one of each in the whole store, so every part keeps them (where a file's mounts never held it, it removes
  * nothing). Sequence is kept. A delta for a set of mounts is what a journal of a snapshot of those mounts holds.
  */
-[[nodiscard]] FRT_CORE_API SRegistryDelta FilterDeltaByMount (const SRegistryDelta& Delta, TFunctionRef<bool (FStringView MountName)> Keep);
+[[nodiscard]] FRT_CORE_API SRegistryDelta FilterDeltaByMount (
+	const SRegistryDelta& Delta,
+	TFunctionRef<bool(FStringView MountName)> Keep);
 
 inline constexpr uint32 ViewBeforeJournal = ~uint32(0);
+
 
 // A journal file as read back.
 struct SJournalContents
 {
-	bool bFound = false;              // a file exists
-	bool bHeaderValid = false;        // magic and format version match
+	bool bFound = false;         // a file exists
+	bool bHeaderValid = false;   // magic and format version match
 	SGuid ProjectId;
 	uint64 JournalBase = 0u;
 	std::vector<SRegistryDelta> Deltas;   // whole commits, in file order
@@ -120,27 +123,30 @@ struct SJournalContents
 	// the commits of the delta's own process), those before it when it names none. ViewBeforeJournal: that view is older than
 	// JournalBase, or it cannot be told which commits it follows.
 	std::vector<uint32> ValidatedAfter;
-	uint64 ValidBytes = 0u;           // the header and the whole commits
+	uint64 ValidBytes = 0u;   // the header and the whole commits
 	uint64 FileBytes = 0u;
-	bool bTornTail = false;           // FileBytes > ValidBytes: dropped
-	FString Message;                  // why the file or its tail was not used
+	bool bTornTail = false;   // FileBytes > ValidBytes: dropped
+	FString Message;          // why the file or its tail was not used
 };
+
 
 // Reads and decodes a journal. bDecode false: frames are checked and counted, deltas not decoded.
 [[nodiscard]] FRT_CORE_API SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode = true);
 
+
 struct SJournalStats
 {
-	uint32 Commits = 0u;              // commits written by this object (empty ones not counted)
-	uint64 Bytes = 0u;                // bytes written by this object
-	double LastAppendMs = 0.0;        // the last Append that wrote: filter, encode and write
+	uint32 Commits = 0u;         // commits written by this object (empty ones not counted)
+	uint64 Bytes = 0u;           // bytes written by this object
+	double LastAppendMs = 0.0;   // the last Append that wrote: filter, encode and write
 	uint32 Restarts = 0u;
-	double LastRestartMs = 0.0;       // the last restart that succeeded, on the owner thread: Restart, or BeginRestart + FinishRestart
-	double LastRestartFileMs = 0.0;   // ... of which file work: Restart's closing, writing and reopening; FinishRestart's
-	                                  // handle swap and append of the later commits (its caller closes the old handle)
-	double LastRestartWorkerMs = 0.0; // the last FinishRestart's CJournalRestart::Prepare, on the worker (0 after a Restart)
-	uint32 FailedAppends = 0u;        // appends that broke the journal
+	double LastRestartMs = 0.0;         // the last restart that succeeded, on the owner thread: Restart, or BeginRestart + FinishRestart
+	double LastRestartFileMs = 0.0;     // ... of which file work: Restart's closing, writing and reopening; FinishRestart's
+										// handle swap and append of the later commits (its caller closes the old handle)
+	double LastRestartWorkerMs = 0.0;   // the last FinishRestart's CJournalRestart::Prepare, on the worker (0 after a Restart)
+	uint32 FailedAppends = 0u;          // appends that broke the journal
 };
+
 
 /**
  * A journal restart prepared on a worker (protocol step 3 in the header comment): made by
@@ -172,13 +178,14 @@ private:
 	std::filesystem::path Path;
 	SGuid ProjectId;
 	uint64 Base = 0u;
-	uint64 Generation = 0u;            // the journal's when BeginRestart made it: a later Open, Close or restart makes it stale
-	size_t CoveredBytes = 0u;          // the journal's in-memory frames when BeginRestart made it
-	std::vector<uint8> Frames;         // of those, the commits after Base
-	platform::CAppendFile File;        // the new journal, open for appending (Prepare); the replaced one after FinishRestart
+	uint64 Generation = 0u;       // the journal's when BeginRestart made it: a later Open, Close or restart makes it stale
+	size_t CoveredBytes = 0u;     // the journal's in-memory frames when BeginRestart made it
+	std::vector<uint8> Frames;    // of those, the commits after Base
+	platform::CAppendFile File;   // the new journal, open for appending (Prepare); the replaced one after FinishRestart
 	bool bPrepared = false;
 	double PrepareMs = 0.0;
 };
+
 
 class FRT_CORE_API CRegistryJournal
 {
@@ -193,7 +200,11 @@ public:
 	 * header, starts a new journal (JournalBase = ContinueFrom, or 0). MountNames: the snapshot file's mounts
 	 * (every mount when empty). False, with the reason, when the file cannot be written.
 	 */
-	bool Open (const std::filesystem::path& Path, const SGuid& ProjectId, std::optional<uint64> ContinueFrom, std::vector<FString> MountNames,
+	bool Open (
+		const std::filesystem::path& Path,
+		const SGuid& ProjectId,
+		std::optional<uint64> ContinueFrom,
+		std::vector<FString> MountNames,
 		FString* OutError = nullptr);
 	void Close () noexcept;
 	[[nodiscard]] bool IsOpen () const noexcept { return File.IsOpen(); }
@@ -238,9 +249,9 @@ private:
 	SGuid ProjectId;
 	uint64 JournalBase = 0u;
 	std::vector<FString> MountNames;
-	std::vector<uint8> OwnFrames;     // every commit this process appended since the last Restart or Open, written or not
-	uint64 Generation = 0u;           // bumped by Open, Close and every restart (stale CJournalRestarts)
-	double BeginRestartMs = 0.0;      // the last BeginRestart's time, for FinishRestart's stats
+	std::vector<uint8> OwnFrames;   // every commit this process appended since the last Restart or Open, written or not
+	uint64 Generation = 0u;         // bumped by Open, Close and every restart (stale CJournalRestarts)
+	double BeginRestartMs = 0.0;    // the last BeginRestart's time, for FinishRestart's stats
 	bool bBroken = false;
 	size_t FailAppendAfterBytes = ~size_t(0);   // tests: the next Append writes only this many bytes and fails
 	SJournalStats Stats;

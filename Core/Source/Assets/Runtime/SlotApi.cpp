@@ -44,7 +44,8 @@ bool IsTypeOrDerived (reflect::TypeId Type, reflect::TypeId Want) noexcept
 
 FStringView GetTypeName (reflect::TypeId Type) noexcept
 {
-	const reflect::STypeInfo* const info = Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
+	const reflect::STypeInfo* const info =
+		Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
 	return info != nullptr ? info->Name : FStringView("an unregistered type");
 }
 
@@ -64,23 +65,28 @@ bool CheckSlotType (CSlotTable& Table, HAsset Slot, reflect::TypeId Type, reflec
 	{
 		return true;
 	}
-	if (slotType == reflect::InvalidTypeId && slotRowType == reflect::InvalidTypeId && Table.GetAssetType(Slot) == EAssetTypeIndex::Invalid)
+	if (slotType == reflect::InvalidTypeId && slotRowType == reflect::InvalidTypeId
+		&& Table.GetAssetType(Slot) == EAssetTypeIndex::Invalid)
 	{
 		return false;
 	}
 	if (Table.MarkWrongTypeReported(Slot))
 	{
 		const FStringView name = Table.GetDebugName(Slot);
-		const FString subject = !name.IsEmpty() ? FString(name) : FString::Format("asset {:016x}", Table.GetId64(Slot).Value);
+		const FString subject =
+			!name.IsEmpty() ? FString(name) : FString::Format("asset {:016x}", Table.GetId64(Slot).Value);
 		if (RowType != reflect::InvalidTypeId)
 		{
-			log::Error(log::Assets, "LOAD001 {}: a handle of a table of {} rows refers to a {} of {} rows; the handle is empty",
-				subject, GetTypeName(RowType), GetTypeName(slotType), GetTypeName(slotRowType));
+			log::Error(
+				log::Assets,
+				"LOAD001 {}: a handle of a table of {} rows refers to a {} of {} rows; the handle is empty", subject,
+				GetTypeName(RowType), GetTypeName(slotType), GetTypeName(slotRowType));
 		}
 		else
 		{
-			log::Error(log::Assets, "LOAD001 {}: a handle of type {} refers to an asset of type {}; the handle is empty", subject,
-				GetTypeName(Type), GetTypeName(slotType));
+			log::Error(
+				log::Assets, "LOAD001 {}: a handle of type {} refers to an asset of type {}; the handle is empty",
+				subject, GetTypeName(Type), GetTypeName(slotType));
 		}
 	}
 #if FRT_BUILD_DEBUG
@@ -116,6 +122,7 @@ HAsset FindInState (SAssetId64 Id, bool bFailedToo) noexcept
 	return IsLoadedState(state, bFailedToo) && !bDependencyGone ? slot : HAsset {};
 }
 }
+
 
 void AddPublicRef (HAsset Slot) noexcept
 {

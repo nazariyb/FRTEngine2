@@ -18,15 +18,18 @@
 
 struct ImDrawData;
 
+
 namespace frt
 {
 class CWindow;
 }
 
+
 namespace frt::ui
 {
 class CImGuiRenderer;
 }
+
 
 namespace frt::assets
 {
@@ -34,11 +37,13 @@ class CAssetManager;
 class CFileWatcherService;
 }
 
+
 namespace frt::graphics
 {
 class CGpuScene;
 class IUpscaler;
 class CFrameCapture;
+
 
 /**
  * The device, the swap chain and the frame: everything shared by the views it renders.
@@ -70,7 +75,10 @@ public:
 	// its store outlives the renderer too. FileWatcher: what shader programs hot reload through (the
 	// engine's, in dev builds), outliving the renderer; null reloads nothing. Materials reload through
 	// the asset pipeline (asset-manager M7 decision 23), and textures stream through it (M8), not through the renderer.
-	CRenderer (CWindow* Window, const rhi::SShaderCacheSettings& ShaderCache = {}, assets::CFileWatcherService* FileWatcher = nullptr);
+	CRenderer (
+		CWindow* Window,
+		const rhi::SShaderCacheSettings& ShaderCache = {},
+		assets::CFileWatcherService* FileWatcher = nullptr);
 	~CRenderer ();
 	CRenderer (const CRenderer&) = delete;
 	CRenderer& operator= (const CRenderer&) = delete;
@@ -196,7 +204,11 @@ public:
 private:
 	void ApplyProfile (CRenderView& View);
 	void UpdateResolution (CRenderView& View);
-	void BuildFrameConstants (CRenderView& View, const SCameraView& Camera, gpu::SFrameConstants& Out, bool bSceneValid) const;
+	void BuildFrameConstants (
+		CRenderView& View,
+		const SCameraView& Camera,
+		gpu::SFrameConstants& Out,
+		bool bSceneValid) const;
 	uint64 ComputeAccumulationHash (const CRenderView& View) const;
 	void RecordRaytracing (CRenderView& View, CRenderContext& Context, bool bResetHistory);
 	void RecordRaster (CRenderView& View, CRenderContext& Context, bool bResetHistory);
@@ -228,10 +240,13 @@ private:
 	bool bResizing = false;
 	bool bCommandListRecording = false;
 
+
 	struct SFrameSlot
 	{
 		uint64 FenceValue = 0u;
 	};
+
+
 	SFrameSlot Frames[rhi::MaxFramesInFlight];
 	uint32 FrameSlot = 0u;
 	uint64 FrameNumber = 0u;
@@ -252,17 +267,17 @@ private:
 	// SER). A view traces once either has a shader table (IsRaytracingReady); PrepareScene builds them.
 	rhi::HPipeline PathTracerBase = rhi::InvalidPipelineHandle;
 	rhi::HPipeline PathTracerSer = rhi::InvalidPipelineHandle;
-	std::unique_ptr<IUpscaler> ReferenceResampler;             // reference mode: plain resample (stateless)
+	std::unique_ptr<IUpscaler> ReferenceResampler;   // reference mode: plain resample (stateless)
 	std::unique_ptr<CFrameCapture> Capture;
 	// Dear ImGui's renderer (UI/ImGuiRenderer.h), from InitUi to ShutdownUi, or to the destructor's fallback.
 	std::unique_ptr<ui::CImGuiRenderer> UiRenderer;
 
 	std::vector<std::unique_ptr<CRenderView>> Views;
-	uint64 HistoryEpoch = 1u;              // views reset when theirs differs (ResetAccumulation)
-	uint64 SceneEpoch = 1u;                // bumped when PrepareScene finds the content changed:
-	                                       // a view's accumulation restarts when it last saw another
-	bool bBackBufferDrawn = false;         // a back-buffer view drew this frame: the UI composes over it
-	bool bShaderCacheReported = false;     // the shader cache's start-up line is printed (after the first frame)
+	uint64 HistoryEpoch = 1u;            // views reset when theirs differs (ResetAccumulation)
+	uint64 SceneEpoch = 1u;              // bumped when PrepareScene finds the content changed:
+										 // a view's accumulation restarts when it last saw another
+	bool bBackBufferDrawn = false;       // a back-buffer view drew this frame: the UI composes over it
+	bool bShaderCacheReported = false;   // the shader cache's start-up line is printed (after the first frame)
 	const CRenderView* CountersView = nullptr;
 	std::vector<std::filesystem::path> BackBufferCaptures;
 };

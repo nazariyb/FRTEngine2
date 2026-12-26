@@ -58,7 +58,8 @@ void SortCookReport (SCookReport& Report)
 	{
 		return LessBytes(A.Path.View(), B.Path.View()) || (A.Path == B.Path && LessBytes(A.Id.View(), B.Id.View()));
 	});
-	std::sort(Report.Excluded.begin(), Report.Excluded.end(), [] (const SCookReportExcluded& A, const SCookReportExcluded& B)
+	std::sort(
+		Report.Excluded.begin(), Report.Excluded.end(), [] (const SCookReportExcluded& A, const SCookReportExcluded& B)
 	{
 		return LessBytes(A.Path.View(), B.Path.View());
 	});
@@ -66,7 +67,9 @@ void SortCookReport (SCookReport& Report)
 
 std::vector<SCookReportTotal> GetCookReportTypeTotals (const SCookReport& Report)
 {
-	std::map<FString, SCookReportTotal, decltype([] (const FString& A, const FString& B) { return LessBytes(A.View(), B.View()); })> totals;
+	std::map<
+		FString, SCookReportTotal,
+		decltype([] (const FString& A, const FString& B) { return LessBytes(A.View(), B.View()); })> totals;
 	for (const SCookReportAsset& asset : Report.Assets)
 	{
 		SCookReportTotal& total = totals[asset.AssetType];
@@ -113,7 +116,9 @@ std::vector<const SCookReportAsset*> GetCookReportLargest (const SCookReport& Re
 	}
 	std::sort(out.begin(), out.end(), [] (const SCookReportAsset* A, const SCookReportAsset* B)
 	{
-		return A->StoredBytes != B->StoredBytes ? A->StoredBytes > B->StoredBytes : LessBytes(A->Path.View(), B->Path.View());
+		return A->StoredBytes != B->StoredBytes
+			? A->StoredBytes > B->StoredBytes
+			: LessBytes(A->Path.View(), B->Path.View());
 	});
 	if (out.size() > Count)
 	{
@@ -128,8 +133,12 @@ FString WriteCookReport (const SCookReport& InReport)
 	SortCookReport(report);
 	const auto totalObject = [] (const SCookReportTotal& Total, FStringView Key)
 	{
-		return CJsonObject().AddString(Key, Total.Name).AddUInt("assets", Total.Assets).AddUInt("rawBytes", Total.RawBytes)
-			.AddUInt("storedBytes", Total.StoredBytes).AddUInt("fileBytes", Total.FileBytes);
+		return CJsonObject()
+			.AddString(Key, Total.Name)
+			.AddUInt("assets", Total.Assets)
+			.AddUInt("rawBytes", Total.RawBytes)
+			.AddUInt("storedBytes", Total.StoredBytes)
+			.AddUInt("fileBytes", Total.FileBytes);
 	};
 	uint64 rawBytes = 0u;
 	uint64 storedBytes = 0u;
@@ -141,10 +150,18 @@ FString WriteCookReport (const SCookReport& InReport)
 		storedBytes += asset.StoredBytes;
 		fileBytes += asset.FileBytes;
 		CJsonObject entry;
-		entry.AddString("id", asset.Id).AddString("guid", asset.Guid).AddString("path", asset.Path)
-			.AddString("assetType", asset.AssetType).AddString("type", asset.Type).AddUInt("chunk", asset.Chunk).AddUInt("chunks", asset.Chunks)
-			.AddUInt("rawBytes", asset.RawBytes).AddUInt("storedBytes", asset.StoredBytes).AddUInt("fileBytes", asset.FileBytes)
-			.AddString("instigator", asset.Instigator).AddString("ruleSource", asset.RuleSource);
+		entry.AddString("id", asset.Id)
+			.AddString("guid", asset.Guid)
+			.AddString("path", asset.Path)
+			.AddString("assetType", asset.AssetType)
+			.AddString("type", asset.Type)
+			.AddUInt("chunk", asset.Chunk)
+			.AddUInt("chunks", asset.Chunks)
+			.AddUInt("rawBytes", asset.RawBytes)
+			.AddUInt("storedBytes", asset.StoredBytes)
+			.AddUInt("fileBytes", asset.FileBytes)
+			.AddString("instigator", asset.Instigator)
+			.AddString("ruleSource", asset.RuleSource);
 		// Only when set (M9c decision 41): a report without a tool-built asset keeps its bytes.
 		if (!asset.ToolVersion.IsEmpty())
 		{
@@ -155,7 +172,10 @@ FString WriteCookReport (const SCookReport& InReport)
 	std::vector<CJsonObject> excluded;
 	for (const SCookReportExcluded& entry : report.Excluded)
 	{
-		excluded.push_back(CJsonObject().AddString("path", entry.Path).AddString("assetType", entry.AssetType).AddString("reason", entry.Reason));
+		excluded.push_back(CJsonObject()
+			.AddString("path", entry.Path)
+			.AddString("assetType", entry.AssetType)
+			.AddString("reason", entry.Reason));
 	}
 	std::vector<CJsonObject> byType;
 	for (const SCookReportTotal& total : GetCookReportTypeTotals(report))
@@ -170,17 +190,30 @@ FString WriteCookReport (const SCookReport& InReport)
 	std::vector<CJsonObject> largest;
 	for (const SCookReportAsset* asset : GetCookReportLargest(report, CookReportLargestCount))
 	{
-		largest.push_back(CJsonObject().AddString("path", asset->Path).AddString("assetType", asset->AssetType).AddUInt("storedBytes", asset->StoredBytes));
+		largest.push_back(CJsonObject()
+			.AddString("path", asset->Path)
+			.AddString("assetType", asset->AssetType)
+			.AddUInt("storedBytes", asset->StoredBytes));
 	}
 	std::vector<CJsonObject> sections;
 	for (const SCookReportRegistrySection& section : report.RegistrySections)
 	{
-		sections.push_back(CJsonObject().AddString("name", section.Name).AddUInt("entries", section.Entries).AddUInt("bytes", section.Bytes));
+		sections.push_back(CJsonObject()
+			.AddString("name", section.Name)
+			.AddUInt("entries", section.Entries)
+			.AddUInt("bytes", section.Bytes));
 	}
 
-	const FString head = CJsonObject().AddUInt("format", report.Format).AddString("target", report.Target).AddString("cookId", report.CookId)
-		.AddBool("developmentContent", report.bDevelopmentContent).AddUInt("assets", report.Assets.size()).AddUInt("rawBytes", rawBytes)
-		.AddUInt("storedBytes", storedBytes).AddUInt("fileBytes", fileBytes).ToString();
+	const FString head = CJsonObject()
+		.AddUInt("format", report.Format)
+		.AddString("target", report.Target)
+		.AddString("cookId", report.CookId)
+		.AddBool("developmentContent", report.bDevelopmentContent)
+		.AddUInt("assets", report.Assets.size())
+		.AddUInt("rawBytes", rawBytes)
+		.AddUInt("storedBytes", storedBytes)
+		.AddUInt("fileBytes", fileBytes)
+		.ToString();
 	// The head's fields, then one array element per line.
 	FString out = "{";
 	out += head.View().Mid(1u, head.Len() - 2u);
@@ -241,13 +274,15 @@ bool ReadCookReport (FStringView Text, SCookReport& Out, FString* OutError)
 	for (const reflect::SDataChild& child : root.FindChild("excluded").GetChildren())
 	{
 		const reflect::HDataNode node = child.Value;
-		Out.Excluded.push_back(SCookReportExcluded { ReadText(node, "path"), ReadText(node, "assetType"), ReadText(node, "reason") });
+		Out.Excluded.push_back(
+			SCookReportExcluded { ReadText(node, "path"), ReadText(node, "assetType"), ReadText(node, "reason") });
 	}
 	for (const reflect::SDataChild& child : root.FindChild("registrySections").GetChildren())
 	{
 		const reflect::HDataNode node = child.Value;
-		Out.RegistrySections.push_back(SCookReportRegistrySection { ReadText(node, "name"), static_cast<uint32>(ReadNumber(node, "entries")),
-			ReadNumber(node, "bytes") });
+		Out.RegistrySections.push_back(SCookReportRegistrySection {
+			ReadText(node, "name"), static_cast<uint32>(ReadNumber(node, "entries")), ReadNumber(node, "bytes")
+		});
 	}
 	return true;
 }

@@ -47,6 +47,7 @@ struct SHardwareDevice
 	FString Error;
 };
 
+
 const SHardwareDevice& GetHardware ()
 {
 	static const SHardwareDevice hardware = []
@@ -62,7 +63,8 @@ const SHardwareDevice& GetHardware ()
 		for (uint32 index = 0u;; ++index)
 		{
 			ComPtr<IDXGIAdapter1> adapter;
-			if (FAILED(factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))))
+			if (FAILED(factory->EnumAdapterByGpuPreference(
+				index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))))
 			{
 				made.Error = "no hardware adapter makes a D3D12 device";
 				return made;
@@ -83,6 +85,7 @@ const SHardwareDevice& GetHardware ()
 	return hardware;
 }
 
+
 // One device's readback queue: a direct queue, its allocator, list and fence, one readback at a time. Kept for the process,
 // as the devices are. A readback that does not complete in time retires it: its list may still be pending (its queue may
 // wait for a fence never reached), so the allocator is not reset and the buffer it writes and the texture it reads are
@@ -100,6 +103,7 @@ struct SCopyContext
 	FString Retired;                               // why it is retired; empty while it serves
 	std::vector<ComPtr<ID3D12Resource>> Pending;   // what the retiring readback's list uses, until its Value completes
 };
+
 
 // How long a readback waits for its list (SetIoTestReadBackTimeout).
 std::atomic<uint32> ReadBackTimeoutMs { 10000u };
@@ -123,7 +127,8 @@ SCopyContext* GetCopyContext (ID3D12Device* Device, FString& OutError)
 	}
 	if (SUCCEEDED(hr))
 	{
-		hr = Device->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, context->Allocator.Get(), nullptr, IID_PPV_ARGS(&context->List));
+		hr = Device->CreateCommandList(
+			0u, D3D12_COMMAND_LIST_TYPE_DIRECT, context->Allocator.Get(), nullptr, IID_PPV_ARGS(&context->List));
 	}
 	if (SUCCEEDED(hr))
 	{
@@ -175,12 +180,14 @@ bool WaitForValue (SCopyContext& Context, uint64 Value, uint32 Milliseconds)
 }
 }
 
+
 // ID3D12Device5::RemoveDevice on NativeDevice (an ID3D12Device*): the device is removed for the whole process, so only a
 // child process's test calls it (DirectStorageIoBackendTest's removed-device case). False when it has no ID3D12Device5.
 FRT_CORE_API bool RemoveIoTestDevice (void* NativeDevice)
 {
 	ComPtr<ID3D12Device5> device;
-	if (NativeDevice == nullptr || FAILED(static_cast<ID3D12Device*>(NativeDevice)->QueryInterface(IID_PPV_ARGS(&device))))
+	if (NativeDevice == nullptr
+		|| FAILED(static_cast<ID3D12Device*>(NativeDevice)->QueryInterface(IID_PPV_ARGS(&device))))
 	{
 		return false;
 	}
@@ -219,11 +226,20 @@ FRT_CORE_API void* GetHardwareIoTestDevice (FString* OutError)
 
 // A Width x Height RGBA8 (typeless) texture of MipCount mips on NativeDevice in COMMON, as CIoTestTexture makes it: an
 // ID3D12Resource* the caller releases with ReleaseIoTestTexture; null with the reason.
-FRT_CORE_API void* CreateIoTestTextureOn (void* NativeDevice, uint32 Width, uint32 Height, uint32 MipCount, FString* OutError)
+FRT_CORE_API void* CreateIoTestTextureOn (
+	void* NativeDevice,
+	uint32 Width,
+	uint32 Height,
+	uint32 MipCount,
+	FString* OutError)
 {
 	if (NativeDevice == nullptr || Width == 0u || Height == 0u || MipCount == 0u || MipCount > assets::MaxTextureMips)
 	{
-		SetError(OutError, FString::Format("no texture of {}x{} with {} mips on {}", Width, Height, MipCount, NativeDevice != nullptr ? "the device" : "no device"));
+		SetError(
+			OutError,
+			FString::Format(
+				"no texture of {}x{} with {} mips on {}", Width, Height, MipCount,
+				NativeDevice != nullptr ? "the device" : "no device"));
 		return nullptr;
 	}
 	D3D12_RESOURCE_DESC desc = {};
@@ -239,11 +255,15 @@ FRT_CORE_API void* CreateIoTestTextureOn (void* NativeDevice, uint32 Width, uint
 	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 	ID3D12Resource* resource = nullptr;
 	// A committed resource starts zero-filled, so a write that did not land reads back as zeros.
-	const HRESULT hr = static_cast<ID3D12Device*>(NativeDevice)->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+	const HRESULT hr = static_cast<ID3D12Device*>(NativeDevice)->CreateCommittedResource(
+		&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
 	if (FAILED(hr))
 	{
-		SetError(OutError, FString::Format("CreateCommittedResource of a {}x{} texture failed (0x{:08x})", Width, Height, static_cast<uint32>(hr)));
+		SetError(
+			OutError,
+			FString::Format(
+				"CreateCommittedResource of a {}x{} texture failed (0x{:08x})", Width, Height,
+				static_cast<uint32>(hr)));
 		return nullptr;
 	}
 	return resource;
@@ -257,11 +277,17 @@ FRT_CORE_API void ReleaseIoTestTexture (void* Texture)
 	}
 }
 
+
 namespace
 {
 // A Bytes-byte buffer on Device's heap of HeapType in State: what a readback copies into (READBACK, COPY_DEST) and the
 // buffer destination CIoTestBuffer makes (DEFAULT, COMMON). Null with the reason.
-ComPtr<ID3D12Resource> CreateBuffer (ID3D12Device& Device, uint64 Bytes, D3D12_HEAP_TYPE HeapType, D3D12_RESOURCE_STATES State, FString& OutError)
+ComPtr<ID3D12Resource> CreateBuffer (
+	ID3D12Device& Device,
+	uint64 Bytes,
+	D3D12_HEAP_TYPE HeapType,
+	D3D12_RESOURCE_STATES State,
+	FString& OutError)
 {
 	D3D12_HEAP_PROPERTIES heap = {};
 	heap.Type = HeapType;
@@ -275,7 +301,8 @@ ComPtr<ID3D12Resource> CreateBuffer (ID3D12Device& Device, uint64 Bytes, D3D12_H
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	ComPtr<ID3D12Resource> buffer;
 	// A committed resource starts zero-filled, so a write that did not land reads back as zeros.
-	const HRESULT hr = Device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, State, nullptr, IID_PPV_ARGS(&buffer));
+	const HRESULT hr =
+		Device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, State, nullptr, IID_PPV_ARGS(&buffer));
 	if (FAILED(hr))
 	{
 		OutError = FString::Format("a buffer of {} bytes could not be made (0x{:08x})", Bytes, static_cast<uint32>(hr));
@@ -293,8 +320,14 @@ ComPtr<ID3D12Resource> CreateBuffer (ID3D12Device& Device, uint64 Bytes, D3D12_H
  * instead of resetting an allocator in use or freeing a buffer the GPU still writes. What names it in that message.
  */
 template <typename FRecord>
-bool RunReadBack (ID3D12Resource& Resource, const platform::SNativeFence& Fence, uint64 ReadbackBytes, FStringView What, FRecord&& Record,
-	ComPtr<ID3D12Resource>& OutReadback, FString* OutError)
+bool RunReadBack (
+	ID3D12Resource& Resource,
+	const platform::SNativeFence& Fence,
+	uint64 ReadbackBytes,
+	FStringView What,
+	FRecord&& Record,
+	ComPtr<ID3D12Resource>& OutReadback,
+	FString* OutError)
 {
 	ComPtr<ID3D12Device> device;
 	if (FAILED(Resource.GetDevice(IID_PPV_ARGS(&device))))
@@ -303,7 +336,8 @@ bool RunReadBack (ID3D12Resource& Resource, const platform::SNativeFence& Fence,
 		return false;
 	}
 	FString error;
-	ComPtr<ID3D12Resource> readback = CreateBuffer(*device.Get(), ReadbackBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, error);
+	ComPtr<ID3D12Resource> readback =
+		CreateBuffer(*device.Get(), ReadbackBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, error);
 	if (readback == nullptr)
 	{
 		SetError(OutError, FString::Format("the readback buffer: {}", error));
@@ -328,7 +362,8 @@ bool RunReadBack (ID3D12Resource& Resource, const platform::SNativeFence& Fence,
 		context->Pending.clear();
 	}
 	HRESULT hr = S_OK;
-	if (FAILED(hr = context->Allocator->Reset()) || FAILED(hr = context->List->Reset(context->Allocator.Get(), nullptr)))
+	if (FAILED(hr = context->Allocator->Reset())
+		|| FAILED(hr = context->List->Reset(context->Allocator.Get(), nullptr)))
 	{
 		SetError(OutError, FString::Format("the readback list could not be reset (0x{:08x})", static_cast<uint32>(hr)));
 		return false;
@@ -340,7 +375,8 @@ bool RunReadBack (ID3D12Resource& Resource, const platform::SNativeFence& Fence,
 	Record(*context->List.Get(), *readback.Get());
 	if (FAILED(hr = context->List->Close()))
 	{
-		SetError(OutError, FString::Format("the readback list could not be closed (0x{:08x})", static_cast<uint32>(hr)));
+		SetError(
+			OutError, FString::Format("the readback list could not be closed (0x{:08x})", static_cast<uint32>(hr)));
 		return false;
 	}
 	ID3D12CommandList* lists[] = { context->List.Get() };
@@ -352,8 +388,11 @@ bool RunReadBack (ID3D12Resource& Resource, const platform::SNativeFence& Fence,
 	{
 		// The list may still run (its queue may wait for Fence for ever): what it uses stays alive, and the queue serves no
 		// readback until it completed (see SCopyContext).
-		context->Retired = FString::Format("a readback of {} did not complete in {} ms (the fence it waited for: value {}, reached {}; "
-			"device removed: 0x{:08x})", What, timeoutMs, Fence.Value, Fence.Fence != nullptr ? static_cast<ID3D12Fence*>(Fence.Fence)->GetCompletedValue() : 0u,
+		context->Retired = FString::Format(
+			"a readback of {} did not complete in {} ms (the fence it waited for: value {}, reached {}; "
+			"device removed: 0x{:08x})",
+			What, timeoutMs, Fence.Value,
+			Fence.Fence != nullptr ? static_cast<ID3D12Fence*>(Fence.Fence)->GetCompletedValue() : 0u,
 			static_cast<uint32>(device->GetDeviceRemovedReason()));
 		context->Pending.push_back(readback);
 		context->Pending.emplace_back(&Resource);
@@ -365,11 +404,17 @@ bool RunReadBack (ID3D12Resource& Resource, const platform::SNativeFence& Fence,
 }
 }
 
+
 /**
  * Mip of Texture (CreateIoTestTextureOn's) read back as tight rows through its device's readback queue, after that queue
  * waited for Fence (none: nothing to wait for), at most 10 s (RunReadBack, whose timeout retires the queue).
  */
-FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
+FRT_CORE_API bool ReadBackIoTestTextureMip (
+	void* Texture,
+	uint32 Mip,
+	const platform::SNativeFence& Fence,
+	std::vector<uint8>& Out,
+	FString* OutError)
 {
 	Out.clear();
 	auto* const resource = static_cast<ID3D12Resource*>(Texture);
@@ -423,7 +468,9 @@ FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const pla
 	Out.resize(static_cast<size_t>(rowBytes) * rows);
 	for (UINT row = 0u; row < rows; ++row)
 	{
-		std::memcpy(Out.data() + static_cast<size_t>(row) * rowBytes, mapped + layout.Offset + static_cast<size_t>(row) * layout.Footprint.RowPitch,
+		std::memcpy(
+			Out.data() + static_cast<size_t>(row) * rowBytes,
+			mapped + layout.Offset + static_cast<size_t>(row) * layout.Footprint.RowPitch,
 			static_cast<size_t>(rowBytes));
 	}
 	const D3D12_RANGE nothingWritten = { 0u, 0u };
@@ -437,12 +484,15 @@ FRT_CORE_API void* CreateIoTestBufferOn (void* NativeDevice, uint64 Bytes, FStri
 {
 	if (NativeDevice == nullptr || Bytes == 0u)
 	{
-		SetError(OutError, FString::Format("no buffer of {} bytes on {}", Bytes, NativeDevice != nullptr ? "the device" : "no device"));
+		SetError(
+			OutError,
+			FString::Format(
+				"no buffer of {} bytes on {}", Bytes, NativeDevice != nullptr ? "the device" : "no device"));
 		return nullptr;
 	}
 	FString error;
-	ComPtr<ID3D12Resource> buffer = CreateBuffer(*static_cast<ID3D12Device*>(NativeDevice), Bytes, D3D12_HEAP_TYPE_DEFAULT,
-		D3D12_RESOURCE_STATE_COMMON, error);
+	ComPtr<ID3D12Resource> buffer = CreateBuffer(
+		*static_cast<ID3D12Device*>(NativeDevice), Bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, error);
 	if (buffer == nullptr)
 	{
 		SetError(OutError, std::move(error));
@@ -461,7 +511,11 @@ FRT_CORE_API void ReleaseIoTestBuffer (void* Buffer)
 
 // Every byte of Buffer (CreateIoTestBufferOn's) read back through its device's readback queue, after that queue waited for
 // Fence (none: nothing to wait for), at most 10 s (RunReadBack, whose timeout retires the queue).
-FRT_CORE_API bool ReadBackIoTestBuffer (void* Buffer, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
+FRT_CORE_API bool ReadBackIoTestBuffer (
+	void* Buffer,
+	const platform::SNativeFence& Fence,
+	std::vector<uint8>& Out,
+	FString* OutError)
 {
 	Out.clear();
 	auto* const resource = static_cast<ID3D12Resource*>(Buffer);
@@ -481,7 +535,8 @@ FRT_CORE_API bool ReadBackIoTestBuffer (void* Buffer, const platform::SNativeFen
 	{
 		List.CopyBufferRegion(&Readback, 0u, resource, 0u, desc.Width);
 	};
-	if (!RunReadBack(*resource, Fence, desc.Width, FString::Format("a buffer of {} bytes", desc.Width), record, readback, OutError))
+	if (!RunReadBack(
+		*resource, Fence, desc.Width, FString::Format("a buffer of {} bytes", desc.Width), record, readback, OutError))
 	{
 		return false;
 	}
@@ -509,6 +564,7 @@ struct CIoTestTexture::SImpl
 	void* Resource = nullptr;   // an ID3D12Resource* on GetIoTestDevice()
 };
 
+
 CIoTestTexture::CIoTestTexture (uint32 Width, uint32 Height, uint32 MipCount)
 	: Impl(std::make_unique<SImpl>())
 {
@@ -530,7 +586,11 @@ void* CIoTestTexture::GetNative () const noexcept
 	return Impl->Resource;
 }
 
-bool CIoTestTexture::ReadBackMip (uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
+bool CIoTestTexture::ReadBackMip (
+	uint32 Mip,
+	const platform::SNativeFence& Fence,
+	std::vector<uint8>& Out,
+	FString* OutError)
 {
 	return ReadBackIoTestTextureMip(Impl->Resource, Mip, Fence, Out, OutError);
 }
@@ -538,11 +598,13 @@ bool CIoTestTexture::ReadBackMip (uint32 Mip, const platform::SNativeFence& Fenc
 
 // ---- The buffer half (M9a decision 27, piece D9) ----
 
+
 struct CIoTestBuffer::SImpl
 {
 	uint64 Bytes = 0u;
 	void* Resource = nullptr;   // an ID3D12Resource* buffer on GetIoTestDevice(), or null
 };
+
 
 CIoTestBuffer::CIoTestBuffer (uint64 Bytes)
 	: Impl(std::make_unique<SImpl>())

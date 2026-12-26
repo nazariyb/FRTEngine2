@@ -39,6 +39,7 @@ namespace frt::input
 {
 class CInputSystem;
 
+
 class FRT_CORE_API CInputMapEvaluator final
 {
 public:

@@ -25,6 +25,7 @@ namespace refdefault
 {
 using walktest::STarget;
 
+
 // WalkerTestTypes.h's SGear as M5 had it: both references non-null in C++.
 struct SGear
 {
@@ -32,17 +33,22 @@ struct SGear
 	assets::TSoftAssetRef<STarget> Soft { walktest::IconId() };
 };
 
+
 // A nested struct whose own default is null, set by the holder's member initializer (M5's SKit::Gear).
 struct SKitGear
 {
 	walktest::SGear Gear { assets::TAssetRef<STarget> { walktest::TargetId() }, {} };
 };
 
+
 // A string-map entry (M5's SKit::Icons).
 struct SKitIcons
 {
-	TStringMap<assets::TSoftAssetRef<STarget>> Icons { { FString("Fire"), assets::TSoftAssetRef<STarget> { walktest::IconId() } } };
+	TStringMap<assets::TSoftAssetRef<STarget>> Icons {
+		{ FString("Fire"), assets::TSoftAssetRef<STarget> { walktest::IconId() } }
+	};
 };
+
 
 // A keyed array's element default (M5's walkdefault::SEntry): named by its key.
 struct SShot
@@ -51,22 +57,29 @@ struct SShot
 	assets::TSoftAssetRef<STarget> Icon;
 };
 
+
 struct SShots
 {
 	TArray<SShot> Shots { SShot { "Single", { walktest::TargetId() } }, SShot { "Auto", { walktest::IconId() } } };
 };
 
+
 // A plain array's element, after a null one: named by its index.
 struct SList
 {
-	TArray<assets::TSoftAssetRef<STarget>> List { assets::TSoftAssetRef<STarget> {}, assets::TSoftAssetRef<STarget> { walktest::IconId() } };
+	TArray<assets::TSoftAssetRef<STarget>> List {
+		assets::TSoftAssetRef<STarget> {},
+		assets::TSoftAssetRef<STarget> { walktest::IconId() }
+	};
 };
+
 
 // An engaged optional.
 struct SMaybe
 {
 	std::optional<assets::TSoftAssetRef<STarget>> Maybe = assets::TSoftAssetRef<STarget> { walktest::IconId() };
 };
+
 
 // A row reference, set by a constructor.
 struct SAmmo
@@ -81,12 +94,14 @@ struct SAmmo
 	}
 };
 
+
 // A nested struct's reference a constructor sets (M5's GatherTest.VisualHolder).
 struct SVisual
 {
 	assets::TSoftAssetRef<STarget> Mesh;
 	TArray<int32> Lods = { 0, 1 };
 };
+
 
 struct SVisualHolder
 {
@@ -95,11 +110,13 @@ struct SVisualHolder
 	SVisualHolder () { Visual.Mesh.Id = walktest::IconId(); }
 };
 
+
 // A struct holding the refused SGear: refused with it.
 struct SGearHolder
 {
 	SGear Gear;
 };
+
 
 // Null references in every container a document can say them in, nested and keyed: registers. (A null reference as an
 // engaged optional's value or a string-map entry has no text form - it is written `~`, which reads as absent - so
@@ -115,6 +132,7 @@ struct SNulls
 	assets::TSoftRowRef<walktest::SRow> Ammo;
 };
 }
+
 
 FRT_DECLARE_TYPE(refdefault::SGear, "RefDefault.Gear");
 FRT_DECLARE_TYPE(refdefault::SKitGear, "RefDefault.KitGear");
@@ -199,8 +217,10 @@ struct SLocal
 	{
 		Context.Image = platform::SModuleImage { Bytes, Bytes + sizeof(Bytes) };
 		Context.ModuleName = "RefDefault.Module";
-		for (const STypeDesc* type : { &BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc, &UInt8TypeDesc,
-			&UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc })
+		for (const STypeDesc* type : {
+			&BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc, &UInt8TypeDesc,
+			&UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc
+		})
 		{
 			EXPECT_NE(Registry->RegisterCore(*type), InvalidTypeId);
 		}
@@ -292,5 +312,6 @@ TEST(ReferenceDefaultsTest, NullReferencesInEveryContainerRegisterAndTheDefaultI
 	EXPECT_TRUE(nulls->bFinalized && local.Registry->IsBound(nulls->Id));
 	// The image ends with its reference table: a u32 count of none.
 	ASSERT_GE(nulls->DefaultImage.size(), 4u);
-	EXPECT_TRUE(std::all_of(nulls->DefaultImage.end() - 4, nulls->DefaultImage.end(), [] (uint8 Byte) { return Byte == 0u; }));
+	EXPECT_TRUE(
+		std::all_of(nulls->DefaultImage.end() - 4, nulls->DefaultImage.end(), [] (uint8 Byte) { return Byte == 0u; }));
 }

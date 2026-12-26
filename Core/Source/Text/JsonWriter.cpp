@@ -28,23 +28,23 @@ void AppendJsonString (FString& Out, FStringView Text)
 		{
 			switch (c)
 			{
-			case '"': Out.Append("\\\""); break;
-			case '\\': Out.Append("\\\\"); break;
-			case '\b': Out.Append("\\b"); break;
-			case '\f': Out.Append("\\f"); break;
-			case '\n': Out.Append("\\n"); break;
-			case '\r': Out.Append("\\r"); break;
-			case '\t': Out.Append("\\t"); break;
-			default:
-				if (byte < 0x20u)
-				{
-					appendEscape(byte);
-				}
-				else
-				{
-					Out.AppendChar(c);
-				}
-				break;
+				case '"': Out.Append("\\\""); break;
+				case '\\': Out.Append("\\\\"); break;
+				case '\b': Out.Append("\\b"); break;
+				case '\f': Out.Append("\\f"); break;
+				case '\n': Out.Append("\\n"); break;
+				case '\r': Out.Append("\\r"); break;
+				case '\t': Out.Append("\\t"); break;
+				default:
+					if (byte < 0x20u)
+					{
+						appendEscape(byte);
+					}
+					else
+					{
+						Out.AppendChar(c);
+					}
+					break;
 			}
 			++offset;
 			continue;

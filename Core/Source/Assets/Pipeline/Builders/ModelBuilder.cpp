@@ -40,24 +40,26 @@ namespace
 // The label of the one flattened mesh (decision 9), spelled here so that this builder's output depends on its own sources
 // (the row's globs) and tied to the importer's label at compile time.
 constexpr FStringLiteral MeshLabel = "mesh:#flat";
-static_assert(FStringView(MeshLabel) == FStringView(FlatMeshLabel), "the Mesh and Model builders' label is GltfLabels.h's FlatMeshLabel");
+static_assert(
+	FStringView(MeshLabel) == FStringView(FlatMeshLabel),
+	"the Mesh and Model builders' label is GltfLabels.h's FlatMeshLabel");
 
 // A Remap target's asset type, for BUILD001's message: a Core asset type's stable name, else a game module's.
 FStringView DescribeAssetType (EAssetTypeIndex Type) noexcept
 {
 	switch (Type)
 	{
-	case EAssetTypeIndex::Unknown:        return "frt.Unknown";
-	case EAssetTypeIndex::Raw:            return "frt.Raw";
-	case EAssetTypeIndex::Texture:        return "frt.Texture";
-	case EAssetTypeIndex::Model:          return "frt.Model";
-	case EAssetTypeIndex::Mesh:           return "frt.Mesh";
-	case EAssetTypeIndex::Material:       return "frt.Material";
-	case EAssetTypeIndex::InputActionMap: return "frt.InputActionMap";
-	case EAssetTypeIndex::InputAction:    return "frt.InputAction";
-	case EAssetTypeIndex::DataAsset:      return "frt.DataAsset";
-	case EAssetTypeIndex::DataTable:      return "frt.DataTable";
-	default:                              return "a game module's asset type";
+		case EAssetTypeIndex::Unknown: return "frt.Unknown";
+		case EAssetTypeIndex::Raw: return "frt.Raw";
+		case EAssetTypeIndex::Texture: return "frt.Texture";
+		case EAssetTypeIndex::Model: return "frt.Model";
+		case EAssetTypeIndex::Mesh: return "frt.Mesh";
+		case EAssetTypeIndex::Material: return "frt.Material";
+		case EAssetTypeIndex::InputActionMap: return "frt.InputActionMap";
+		case EAssetTypeIndex::InputAction: return "frt.InputAction";
+		case EAssetTypeIndex::DataAsset: return "frt.DataAsset";
+		case EAssetTypeIndex::DataTable: return "frt.DataTable";
+		default: return "a game module's asset type";
 	}
 }
 
@@ -70,6 +72,7 @@ void Report (IBuildContext& Context, uint32 Code, FString Message, FStringView F
 	diagnostic.FieldPath = FString(FieldPath);
 	Context.Report(diagnostic);
 }
+
 
 class CModelBuilder final : public IAssetBuilder
 {
@@ -88,17 +91,26 @@ public:
 		Info.Cache = ECachePolicy::Store;
 	}
 
-	const SAssetBuilderInfo& GetInfo () const override { return Info; }
+	virtual const SAssetBuilderInfo& GetInfo () const override { return Info; }
 
 	// Nothing: the Translate step owns every setting (its intermediate is this step's input), and Remap is a recorded input.
-	void WriteKeySettings (const SResolvedSettings& /*Settings*/, const STargetView& /*Target*/, CKeyWriter& /*Writer*/) const override {}
+	virtual void WriteKeySettings (
+		const SResolvedSettings& /*Settings*/,
+		const STargetView& /*Target*/,
+		CKeyWriter& /*Writer*/) const override
+	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		const SBuildAssetInfo& asset = Context.GetAsset();
 		if (asset.Id.SubId != 0u)
 		{
-			Report(Context, Build001, FString::Format("the Model builder builds a model record, not its sub-asset {}", asset.MountPath));
+			Report(
+				Context, Build001,
+				FString::Format("the Model builder builds a model record, not its sub-asset {}", asset.MountPath));
 			return EBuildResult::Failed;
 		}
 
@@ -106,10 +118,8 @@ public:
 		SBlobView blob;
 		switch (Context.GetIntermediate(ModelIntermediateValue, blob))
 		{
-			case EInputResult::Ok:
-				break;
-			case EInputResult::NotReady:
-				return EBuildResult::NeedInputs;
+			case EInputResult::Ok: break;
+			case EInputResult::NotReady: return EBuildResult::NeedInputs;
 			case EInputResult::Missing:
 			case EInputResult::Failed:
 			default:
@@ -145,8 +155,12 @@ public:
 				// memory only, is that material's problem, which its load reports, and never the model's.
 				if (targetType != EAssetTypeIndex::Material && targetType != EAssetTypeIndex::Invalid)
 				{
-					Report(Context, Build001, FString::Format("the Remap target of {} is no frt.Material (the registry holds it as {})", material.Label,
-						DescribeAssetType(targetType)), FString::Format("SubAssets.Remap.{}", material.Label).View());
+					Report(
+						Context, Build001,
+						FString::Format(
+							"the Remap target of {} is no frt.Material (the registry holds it as {})", material.Label,
+							DescribeAssetType(targetType)),
+						FString::Format("SubAssets.Remap.{}", material.Label).View());
 					bFailed = true;
 				}
 				// Invalid: no record has it - the usual reference problem; kept as written. Its Remap edge stays unresolved: the
@@ -172,7 +186,9 @@ public:
 		}
 		for (const SCookedImport& import : model.Imports)
 		{
-			(void)Context.AddReference(SAssetId { import.Guid.IsValid() ? import.Guid : asset.Id.Guid, import.SubId }, EDepFlags::Hard, FStringView());
+			(void)Context.AddReference(
+				SAssetId { import.Guid.IsValid() ? import.Guid : asset.Id.Guid, import.SubId }, EDepFlags::Hard,
+				FStringView());
 		}
 		Out.Add("Header") = std::move(header);
 		return EBuildResult::Ok;

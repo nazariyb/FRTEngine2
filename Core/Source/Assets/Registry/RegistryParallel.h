@@ -12,6 +12,7 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+
 /**
  * The registry's fork-join for rebuilding a loaded store and decoding a snapshot (design §5.3: indices "rebuilt
  * on load, never stored, in parallel where it pays"). jobs::CWorkerPool is not a job system - its tasks never
@@ -27,7 +28,8 @@ class CWorkerPool;
 namespace frt::assets
 {
 // Runs every task once and returns when all have run.
-void RunTasks (jobs::CWorkerPool* Pool, std::span<const TFunctionRef<void ()>> Tasks);
+void RunTasks (jobs::CWorkerPool* Pool, std::span<const TFunctionRef<void()>> Tasks);
+
 
 struct SChunkRange
 {
@@ -35,11 +37,19 @@ struct SChunkRange
 	uint32 End = 0u;
 };
 
+
 // [0, Count) split for RunChunks: at most the pool's threads + 1 chunks (one without a pool), each of at least
 // MinChunk items unless there is only one, every bound but Count a multiple of Align (a paged column's page, so
 // that two chunks never write one page). Empty for Count 0.
-[[nodiscard]] std::vector<SChunkRange> SplitIntoChunks (jobs::CWorkerPool* Pool, uint32 Count, uint32 MinChunk, uint32 Align = 1u);
+[[nodiscard]] std::vector<SChunkRange> SplitIntoChunks (
+	jobs::CWorkerPool* Pool,
+	uint32 Count,
+	uint32 MinChunk,
+	uint32 Align = 1u);
 
 // Body(Chunk, Begin, End) for every chunk, each a task of RunTasks.
-void RunChunks (jobs::CWorkerPool* Pool, std::span<const SChunkRange> Chunks, TFunctionRef<void (uint32, uint32, uint32)> Body);
+void RunChunks (
+	jobs::CWorkerPool* Pool,
+	std::span<const SChunkRange> Chunks,
+	TFunctionRef<void(uint32, uint32, uint32)> Body);
 }

@@ -57,6 +57,7 @@ private:
 		FString Description;
 	};
 
+
 	std::mutex Mutex;
 	std::vector<SEntry> Entries;
 };
@@ -115,12 +116,13 @@ public:
 private:
 	struct SRequest
 	{
-		nvrhi::ITexture* Texture = nullptr;          // the resource: a texture, a buffer or an acceleration structure
+		nvrhi::ITexture* Texture = nullptr;   // the resource: a texture, a buffer or an acceleration structure
 		nvrhi::IBuffer* Buffer = nullptr;
 		nvrhi::rt::IAccelStruct* AccelStruct = nullptr;
 		nvrhi::ResourceStates Before = nvrhi::ResourceStates::Unknown;
 		nvrhi::ResourceStates After = nvrhi::ResourceStates::Unknown;
 	};
+
 
 	void Record (const SRequest& Request);
 
@@ -202,11 +204,15 @@ public:
 	// do: nothing reads them any more. Counted (GetAbandonedStats); Shutdown logs one [rhi] line when any was. Main thread.
 	void Abandon (SGpuBuffer& Buffer);
 	void Abandon (SGpuTexture& Texture);
+
+
 	struct SAbandonedStats
 	{
 		uint32 Resources = 0u;     // abandoned since Init
 		uint64 PlacedBytes = 0u;   // the ranges they keep in the device's placement heaps
 	};
+
+
 	[[nodiscard]] SAbandonedStats GetAbandonedStats () const { return Abandoned; }
 
 	// Creation through nvrhi, the one way in the end state (brief 2.4). Desc.keepInitialState must be false
@@ -223,8 +229,14 @@ public:
 	// creation that throws after the bind returns it at once (nothing used the resource). A device that cannot place (a
 	// resource heap tier 1 device, on which nvrhi's heaps take render targets and depth textures only) refuses placement in
 	// one [rhi] line, and every resource asked to be placed on it from then on is committed (Placed invalid).
-	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {}, SGpuPlacement Placement = {});
-	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {}, SGpuPlacement Placement = {});
+	SGpuTexture CreateTexture (
+		const nvrhi::TextureDesc& Desc,
+		const STextureViews& Views = {},
+		SGpuPlacement Placement = {});
+	SGpuBuffer CreateBuffer (
+		const nvrhi::BufferDesc& Desc,
+		const SBufferViews& Views = {},
+		SGpuPlacement Placement = {});
 	// A placement allocator of the device's own, named Name ("GpuTextures", "GpuGeometry": one per asset pool, decision 28).
 	// Main thread, after Init. It lives until Shutdown, which destroys it after its last ProcessDeferredReleases, so neither a
 	// range Destroy retired nor an empty heap outlives it.
@@ -249,11 +261,20 @@ public:
 	// transition to FinalState, which the object records. nvrhi copies the data into the command list's upload pool
 	// at once, and reuses a chunk of that pool once the GPU has executed the frames that used it (the renderer
 	// replaces the list when the pool has grown large, Q13). Null Data uploads zeros (R23).
-	void UploadBuffer (nvrhi::ICommandList* CommandList, SGpuBuffer& Destination, const void* Data,
-		uint64 Size, uint64 DestinationOffset, nvrhi::ResourceStates FinalState);
+	void UploadBuffer (
+		nvrhi::ICommandList* CommandList,
+		SGpuBuffer& Destination,
+		const void* Data,
+		uint64 Size,
+		uint64 DestinationOffset,
+		nvrhi::ResourceStates FinalState);
 	// MipData holds MipCount mips from mip 0, each in tight rows of 4-byte texels: its row pitch is the mip's width x 4.
-	void UploadTexture (nvrhi::ICommandList* CommandList, SGpuTexture& Destination,
-		const void* const* MipData, uint32 MipCount, nvrhi::ResourceStates FinalState);
+	void UploadTexture (
+		nvrhi::ICommandList* CommandList,
+		SGpuTexture& Destination,
+		const void* const* MipData,
+		uint32 MipCount,
+		nvrhi::ResourceStates FinalState);
 
 private:
 	// An object to release once its fence is reached, and for a placed one its range and the allocator the range returns to
@@ -266,6 +287,7 @@ private:
 		CGpuHeapAllocator* Allocator = nullptr;
 	};
 
+
 	// A live placed resource: its object, held, so its address names no other object while it is recorded; the allocator
 	// its range returns to (an SGpuHeapRange names a heap of its allocator, not the allocator) and the range.
 	struct SPlacedRecord
@@ -275,6 +297,7 @@ private:
 		SGpuHeapRange Range;
 	};
 
+
 	// The placement path of CreateBuffer and CreateTexture: Buffer or Texture (one of them), created virtual from a
 	// description named Name, is given a range of Allocator's (its get*MemoryRequirements) and bound there (bind*Memory).
 	// Returns the range; throws as a failed creation does when no range can be had, or when the bind fails on a device that
@@ -282,7 +305,11 @@ private:
 	// ProbePlacement: when the probe cannot bind either, the device cannot place (resource heap tier 1, on which nvrhi's heaps
 	// take render targets and depth textures only, d3d12-device.cpp:1313-1316): one line says so, placement is refused from
 	// then on, and nullopt tells the caller to create the resource committed.
-	std::optional<SGpuHeapRange> Place (nvrhi::IBuffer* Buffer, nvrhi::ITexture* Texture, CGpuHeapAllocator& Allocator, FStringView Name);
+	std::optional<SGpuHeapRange> Place (
+		nvrhi::IBuffer* Buffer,
+		nvrhi::ITexture* Texture,
+		CGpuHeapAllocator& Allocator,
+		FStringView Name);
 	// Whether this device places at all: a small buffer created virtual and bound at offset 0 of a small heap of its own,
 	// both released at once, never used.
 	bool ProbePlacement ();
@@ -296,12 +323,14 @@ private:
 	// AbandonedRanges. Returns its range (invalid for an object that is not placed).
 	SGpuHeapRange Keep (nvrhi::IResource* Object);
 
+
 	// A bindless slot to free once its fence is reached.
 	struct SPendingDescriptor
 	{
 		uint64 FenceValue = 0u;
 		uint32 Index = InvalidDescriptorIndex;
 	};
+
 
 	nvrhi::IDevice* NvrhiDevice = nullptr;
 	CLiveNvrhiObjects* LiveObjects = nullptr;
@@ -319,12 +348,16 @@ private:
 	// Each live placed resource's record, by its nvrhi object, under ReleaseMutex (DeferRelease looks every object up):
 	// written once its creation completed, taken by Destroy or DeferRelease, which retire the range with the object.
 	std::unordered_map<const nvrhi::IResource*, SPlacedRecord> PlacedResources;
+
+
 	// The ranges of the placed resources Abandon kept, under ReleaseMutex: never returned while the device lives.
 	struct SAbandonedRange
 	{
 		CGpuHeapAllocator* Allocator = nullptr;
 		SGpuHeapRange Range;
 	};
+
+
 	std::vector<SAbandonedRange> AbandonedRanges;
 	SAbandonedStats Abandoned;        // main thread
 	bool bPlacementWorks = false;     // a placement (or the probe) has bound on this device

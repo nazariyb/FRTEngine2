@@ -73,28 +73,30 @@ bool Contains (std::span<const uint8> Haystack, std::span<const uint8> Needle)
 
 // ---- A KeyBlob read back (the format of Assets/KeyWriter.h), for the key-schema test ----
 
+
 struct SKeyField
 {
-	FString Path;                  // "Settings.Defines.A"
+	FString Path;   // "Settings.Defines.A"
 	assets::EKeyFieldType Type = assets::EKeyFieldType::Str;
-	std::vector<uint8> Value;      // the value's bytes after any length prefix; empty for a record
+	std::vector<uint8> Value;   // the value's bytes after any length prefix; empty for a record
 };
+
 
 FStringLiteral GetTypeName (assets::EKeyFieldType Type)
 {
 	switch (Type)
 	{
-	case assets::EKeyFieldType::Str: return "Str";
-	case assets::EKeyFieldType::Guid: return "Guid";
-	case assets::EKeyFieldType::Record: return "Record";
-	case assets::EKeyFieldType::Hash160: return "Hash160";
-	case assets::EKeyFieldType::U64: return "U64";
-	case assets::EKeyFieldType::I64: return "I64";
-	case assets::EKeyFieldType::Bool: return "Bool";
-	case assets::EKeyFieldType::F32: return "F32";
-	case assets::EKeyFieldType::F64: return "F64";
-	case assets::EKeyFieldType::Enum: return "Enum";
-	case assets::EKeyFieldType::Bytes: return "Bytes";
+		case assets::EKeyFieldType::Str: return "Str";
+		case assets::EKeyFieldType::Guid: return "Guid";
+		case assets::EKeyFieldType::Record: return "Record";
+		case assets::EKeyFieldType::Hash160: return "Hash160";
+		case assets::EKeyFieldType::U64: return "U64";
+		case assets::EKeyFieldType::I64: return "I64";
+		case assets::EKeyFieldType::Bool: return "Bool";
+		case assets::EKeyFieldType::F32: return "F32";
+		case assets::EKeyFieldType::F64: return "F64";
+		case assets::EKeyFieldType::Enum: return "Enum";
+		case assets::EKeyFieldType::Bytes: return "Bytes";
 	}
 	return "?";
 }
@@ -143,33 +145,32 @@ bool DecodeRecord (std::span<const uint8> Bytes, size_t& Position, FStringView P
 		uint64 size = 0u;
 		switch (type)
 		{
-		case assets::EKeyFieldType::Str:
-		case assets::EKeyFieldType::Enum:
-		case assets::EKeyFieldType::Bytes:
-			if (!ReadVarint(Bytes, Position, size))
+			case assets::EKeyFieldType::Str:
+			case assets::EKeyFieldType::Enum:
+			case assets::EKeyFieldType::Bytes:
+				if (!ReadVarint(Bytes, Position, size))
+				{
+					return false;
+				}
+				break;
+			case assets::EKeyFieldType::Guid: size = 16u; break;
+			case assets::EKeyFieldType::Hash160: size = 20u; break;
+			case assets::EKeyFieldType::U64:
+			case assets::EKeyFieldType::I64:
+			case assets::EKeyFieldType::F64: size = 8u; break;
+			case assets::EKeyFieldType::F32: size = 4u; break;
+			case assets::EKeyFieldType::Bool: size = 1u; break;
+			case assets::EKeyFieldType::Record:
 			{
-				return false;
+				const FString path = field.Path;
+				Out.push_back(std::move(field));
+				if (!DecodeRecord(Bytes, Position, path, Out))
+				{
+					return false;
+				}
+				continue;
 			}
-			break;
-		case assets::EKeyFieldType::Guid: size = 16u; break;
-		case assets::EKeyFieldType::Hash160: size = 20u; break;
-		case assets::EKeyFieldType::U64:
-		case assets::EKeyFieldType::I64:
-		case assets::EKeyFieldType::F64: size = 8u; break;
-		case assets::EKeyFieldType::F32: size = 4u; break;
-		case assets::EKeyFieldType::Bool: size = 1u; break;
-		case assets::EKeyFieldType::Record:
-		{
-			const FString path = field.Path;
-			Out.push_back(std::move(field));
-			if (!DecodeRecord(Bytes, Position, path, Out))
-			{
-				return false;
-			}
-			continue;
-		}
-		default:
-			return false;
+			default: return false;
 		}
 		if (Position + size > Bytes.size())
 		{
@@ -234,7 +235,7 @@ FString GetStrValue (const std::vector<SKeyField>& Fields, FStringView Path)
 class ShaderCacheTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const FString name = FString::Format("FRT ShaderCache Тест {}", GetCurrentProcessId());
 		Dir = std::filesystem::temp_directory_path() / name.ToPath();
@@ -247,7 +248,7 @@ protected:
 		ASSERT_TRUE(Ddc.Open(Dir / FStringView("DDC").ToPath(), &error)) << error.CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Ddc.Close();
 		std::error_code ec;
@@ -375,9 +376,10 @@ TEST_F(ShaderCacheTest, EditingAnIncludeMissesExactlyItsIncluderAndRevertingItHi
 TEST_F(ShaderCacheTest, AHeaderCreatedWhereAnIncludeWasLookedForMisses)
 {
 	// Sub/Third.hlsl includes "B.hlsli", which DXC looks for under the root first and finds in Sub/.
-	ASSERT_TRUE(platform::WriteFileText(Root / FStringView("Sub/B.hlsli").ToPath(),
-		"static const uint ValueB = 5u;\n"));
-	ASSERT_TRUE(platform::WriteFileText(Root / FStringView("Sub/Third.hlsl").ToPath(),
+	ASSERT_TRUE(
+		platform::WriteFileText(Root / FStringView("Sub/B.hlsli").ToPath(), "static const uint ValueB = 5u;\n"));
+	ASSERT_TRUE(platform::WriteFileText(
+		Root / FStringView("Sub/Third.hlsl").ToPath(),
 		"#include \"B.hlsli\"\n"
 		"RWStructuredBuffer<uint> Output : register(u0);\n"
 		"[numthreads(1, 1, 1)]\n"
@@ -409,6 +411,7 @@ TEST_F(ShaderCacheTest, AHeaderCreatedWhereAnIncludeWasLookedForMisses)
 	EXPECT_EQ(cache.GetCounters().Hits, 1u);
 }
 
+
 /**
  * Sub/Third.hlsl includes "B.hlsli", which DXC looks for under the root before Sub/. Something at the
  * root that cannot be read - a directory, a file another process holds without read sharing (an
@@ -419,16 +422,17 @@ TEST_F(ShaderCacheTest, AHeaderCreatedWhereAnIncludeWasLookedForMisses)
 class ShaderCacheUnreadableIncludeTest : public ShaderCacheTest
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		ShaderCacheTest::SetUp();
 		if (HasFatalFailure())
 		{
 			return;
 		}
-		ASSERT_TRUE(platform::WriteFileText(Root / FStringView("Sub/B.hlsli").ToPath(),
-			"static const uint ValueB = 5u;\n"));
-		ASSERT_TRUE(platform::WriteFileText(Root / FStringView("Sub/Third.hlsl").ToPath(),
+		ASSERT_TRUE(
+			platform::WriteFileText(Root / FStringView("Sub/B.hlsli").ToPath(), "static const uint ValueB = 5u;\n"));
+		ASSERT_TRUE(platform::WriteFileText(
+			Root / FStringView("Sub/Third.hlsl").ToPath(),
 			"#include \"B.hlsli\"\n"
 			"RWStructuredBuffer<uint> Output : register(u0);\n"
 			"[numthreads(1, 1, 1)]\n"
@@ -469,6 +473,7 @@ protected:
 	CShaderCache Cache;
 };
 
+
 TEST_F(ShaderCacheUnreadableIncludeTest, ADirectoryWhereAnIncludeWasLookedForKeepsTheCompileUncached)
 {
 	std::error_code ec;
@@ -484,8 +489,8 @@ TEST_F(ShaderCacheUnreadableIncludeTest, AnIncludeHeldWithoutReadSharingKeepsThe
 {
 	// Held as an editor in the middle of a save may hold it: the file is there, and cannot be opened.
 	ASSERT_TRUE(platform::WriteFileText(Shadow, "static const uint ValueB = 600u;\n"));
-	const HANDLE held = CreateFileW(Shadow.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING,
-		FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE held = CreateFileW(
+		Shadow.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(held, INVALID_HANDLE_VALUE);
 	const std::vector<uint8> passedOver = CompilePassingOver();
 	CloseHandle(held);
@@ -548,8 +553,11 @@ TEST_F(ShaderCacheTest, TheDebugInformationVariantNeverHitsAcrossShaderRoots)
 		InitCache(cache, compiler);
 		const std::optional<SShaderCacheKey> key = cache.MakeKey(MakeDesc(ShaderRoot, "First.hlsl"));
 		EXPECT_TRUE(key.has_value());
-		return key ? Ddc.Get(ShaderCacheBucket, key->StaticKey, [] (const assets::SDdcInput&) { return true; },
-			assets::EDdcRead::MetadataOnly) : std::nullopt;
+		return key
+			? Ddc.Get(
+				ShaderCacheBucket, key->StaticKey, [] (const assets::SDdcInput&) { return true; },
+				assets::EDdcRead::MetadataOnly)
+			: std::nullopt;
 	};
 	const std::optional<assets::SDdcRecord> debugRecord = recordOf(Root, true);
 	const std::optional<assets::SDdcRecord> plainRecord = recordOf(Root, false);
@@ -586,7 +594,7 @@ TEST_F(ShaderCacheTest, WithoutAStoreEveryProgramIsCompiled)
 	CShaderCompiler compiler;
 	ASSERT_TRUE(compiler.Init(Root));
 	CShaderCache cache;
-	cache.Init(compiler, SShaderCacheSettings{});   // no store, as in Release
+	cache.Init(compiler, SShaderCacheSettings {});   // no store, as in Release
 	EXPECT_FALSE(cache.IsCaching());
 	EXPECT_TRUE(cache.Compile(First()).bSuccess);
 	EXPECT_TRUE(cache.Compile(First()).bSuccess);
@@ -650,7 +658,7 @@ TEST_F(ShaderCacheTest, VerifyCompilesHitsAgainAndReportsDifferentBytesAsBuild00
 	assets::SDdcRecord bogus;
 	bogus.Builder = ShaderDxilBuilder;
 	bogus.Version = GetShaderDxilBuilderVersion();
-	bogus.Values.push_back({ "Dxil", {}, 0u, false, std::vector<uint8>(64u, uint8{ 0xAB }) });
+	bogus.Values.push_back({ "Dxil", {}, 0u, false, std::vector<uint8>(64u, uint8 { 0xAB }) });
 	ASSERT_TRUE(Ddc.PutRecord(ShaderCacheBucket, sets[0].Key, bogus));
 
 	test::CLogCapture capture;
@@ -678,7 +686,7 @@ TEST_F(ShaderCacheTest, VerifyCompilesHitsAgainAndReportsDifferentBytesAsBuild00
 // (ShaderCache.cpp) and in ExpectedVersion below, or old records would be served under new meanings.
 TEST_F(ShaderCacheTest, TheShaderDxilKeySchemaIsFrozen)
 {
-	constexpr FStringLiteral ExpectedVersion = "6356584acd9c41a18b7b695fe38ea7e2";
+	constexpr FStringLiteral ExpectedVersion = "cf182bb7ba66491b9903f6e9bcaf6446";
 	EXPECT_EQ(GetShaderDxilBuilderVersion().ToString(), ExpectedVersion);
 
 	// Every field present: an entry point, defines, extra arguments, debug information.
@@ -744,8 +752,10 @@ TEST_F(ShaderCacheTest, TheShaderDxilKeySchemaIsFrozen)
 	EXPECT_EQ(GetStrValue(fields, "Settings.Defines.ZETA"), "2");
 	EXPECT_EQ(GetStrValue(fields, "Settings.ExtraArguments.0000"), "-Wno-unused-value");
 	// The command line with mount paths for directories: no absolute path anywhere in the key.
-	const std::vector<FString> fixedArguments = { "Second.hlsl", "-HV", "2021", "-Zpc", "-O3", "-enable-16bit-types",
-		"-I", "/Engine/Shaders", "-I", "/Engine/Shaders/Sub", "-Zi", "-Qembed_debug" };
+	const std::vector<FString> fixedArguments = {
+		"Second.hlsl", "-HV", "2021", "-Zpc", "-O3", "-enable-16bit-types", "-I", "/Engine/Shaders", "-I",
+		"/Engine/Shaders/Sub", "-Zi", "-Qembed_debug"
+	};
 	for (size_t i = 0u; i < fixedArguments.size(); ++i)
 	{
 		EXPECT_EQ(GetStrValue(fields, FString::Format("Settings.FixedArguments.{:04}", i)), fixedArguments[i]);
@@ -809,7 +819,7 @@ TEST_F(ShaderCacheTest, DefinesInAnyOrderShareAKeyAndEveryKeyInputChangesIt)
 	{
 		const std::optional<SShaderCacheKey> key = cache.MakeKey(Desc);
 		EXPECT_TRUE(key.has_value());
-		return key ? key->StaticKey : hash::SContentHash{};
+		return key ? key->StaticKey : hash::SContentHash {};
 	};
 
 	SShaderCompileDesc ab = First();

@@ -27,12 +27,13 @@ namespace frt::assets
 struct SEvictionRank
 {
 	ELoadPriority Priority = ELoadPriority::Background;   // the load priority (a GPU use carries none: Background)
-	uint64 LastUsed = 0u;         // the slot's last-used frame, or a kept copy's kept tick: the smaller goes first
-	uint64 Cost = 0u;             // what loading or writing it again costs, in bytes (IAssetType::GetReloadCost; a kept copy's charge)
-	uint64 Id = 0u;               // the slot's SAssetId64 value
-	uint32 SlotIndex = 0u;        // the slot's HAsset, last: only two transients registered apart share an Id64
+	uint64 LastUsed = 0u;                                 // the slot's last-used frame, or a kept copy's kept tick: the smaller goes first
+	uint64 Cost = 0u;                                     // what loading or writing it again costs, in bytes (IAssetType::GetReloadCost; a kept copy's charge)
+	uint64 Id = 0u;                                       // the slot's SAssetId64 value
+	uint32 SlotIndex = 0u;                                // the slot's HAsset, last: only two transients registered apart share an Id64
 	uint32 SlotGeneration = 0u;
 };
+
 
 // Whether A is evicted before B: priority, then last used (oldest first), then cost (smallest first), then id, then slot
 // index and generation, each ascending. A strict weak order (equal ranks: neither before the other).

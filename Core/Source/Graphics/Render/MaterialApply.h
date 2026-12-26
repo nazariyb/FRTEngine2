@@ -33,8 +33,13 @@ namespace frt::graphics
  * non-empty default string - and bAlphaBlend = Default.bAlphaBlend || AlphaMode == Blend. So a key deleted from a file
  * falls back to the default. Out and Default are distinct objects (asserted).
  */
-FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterialFields& Default,
-	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterialFields& Out);
+FRT_CORE_API void ApplyMaterialData (
+	const SMaterialData& Data,
+	uint64 Mask,
+	const SMaterialFields& Default,
+	TFunctionRef<bool(assets::SAssetId64)> TextureExists,
+	std::span<const assets::SAssetId64> TextureIds,
+	SMaterialFields& Out);
 
 /**
  * The frt.Material payload of an asset (decisions 4, 35): the rule above over SMaterial{}'s record - nothing applies a
@@ -42,8 +47,13 @@ FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, con
  * leaves the asset decides (TextureIds or Data's, as above; null for an undecided leaf, which SMaterial{} leaves without a
  * texture), and Name. Main thread (SMaterial holds an FString).
  */
-FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool (assets::SAssetId64)> TextureExists,
-	std::span<const assets::SAssetId64> TextureIds, FStringView Name, SMaterial& Out);
+FRT_CORE_API void ApplyMaterialData (
+	const SMaterialData& Data,
+	uint64 Mask,
+	TFunctionRef<bool(assets::SAssetId64)> TextureExists,
+	std::span<const assets::SAssetId64> TextureIds,
+	FStringView Name,
+	SMaterial& Out);
 
 #if FRT_WITH_DEV_TOOLS
 /**
@@ -57,6 +67,8 @@ FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, TFu
  * v9 name), with both values ("Roughness: A 0.5 (3f000000), B 1 (3f800000)"). G7's golden, the migrations (through
  * MaterialMigrationCompare.h since decision 61) and R7a's V1 checker use it.
  */
-[[nodiscard]] FRT_CORE_API std::optional<FString> DiffMaterialFields (const SMaterialFields& A, const SMaterialFields& B);
+[[nodiscard]] FRT_CORE_API std::optional<FString> DiffMaterialFields (
+	const SMaterialFields& A,
+	const SMaterialFields& B);
 #endif
 }

@@ -54,7 +54,8 @@ std::filesystem::path EditorExecutable (const std::filesystem::path& EngineDir)
 
 std::filesystem::path ModuleFile (const project::SProjectDescriptor& Project)
 {
-	return Project.GetDir() / "Binaries" / FRT_PLATFORM_NAME / FString::Format("{}-{}.dll", Project.Module, ConfigName).ToPath();
+	return Project.GetDir() / "Binaries" / FRT_PLATFORM_NAME
+		/ FString::Format("{}-{}.dll", Project.Module, ConfigName).ToPath();
 }
 
 bool Exists (const std::filesystem::path& Path)
@@ -78,8 +79,9 @@ FString FormatTime (int64 Seconds)
 	const std::time_t time = static_cast<std::time_t>(Seconds);
 	std::tm local {};
 	localtime_s(&local, &time);
-	return FString::Format("{:04}-{:02}-{:02} {:02}:{:02}", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
-		local.tm_hour, local.tm_min);
+	return FString::Format(
+		"{:04}-{:02}-{:02} {:02}:{:02}", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour,
+		local.tm_min);
 }
 
 std::filesystem::path DefaultProjectsDir ()
@@ -125,7 +127,8 @@ std::filesystem::path ShowFileDialog (HWND Owner, bool bFolder, const std::files
 			dialog->SetTitle(L"Open a project");
 		}
 		IShellItem* start = nullptr;
-		if (!StartDir.empty() && SUCCEEDED(SHCreateItemFromParsingName(StartDir.c_str(), nullptr, IID_PPV_ARGS(&start))))
+		if (!StartDir.empty()
+			&& SUCCEEDED(SHCreateItemFromParsingName(StartDir.c_str(), nullptr, IID_PPV_ARGS(&start))))
 		{
 			dialog->SetFolder(start);
 			start->Release();
@@ -151,6 +154,7 @@ std::filesystem::path ShowFileDialog (HWND Owner, bool bFolder, const std::files
 }
 }
 
+
 CProjectManager::CProjectManager (CEngine& InEngine, SProjectManagerRequest InRequest)
 	: Engine(InEngine)
 	, Request(std::move(InRequest))
@@ -175,7 +179,8 @@ CProjectManager::CProjectManager (CEngine& InEngine, SProjectManagerRequest InRe
 	if (bSmokeTest)
 	{
 		const FString dir = config.Get("Editor", "SmokeTestDir", "");
-		SmokeDir = dir.IsEmpty() ? std::filesystem::temp_directory_path(ec) / "FRTEngine" / "SmokeTest" / "ProjectManager"
+		SmokeDir = dir.IsEmpty()
+			? std::filesystem::temp_directory_path(ec) / "FRTEngine" / "SmokeTest" / "ProjectManager"
 			: dir.TryToPath().value_or(std::filesystem::path());
 		std::filesystem::remove_all(SmokeDir, ec);
 		std::filesystem::create_directories(SmokeDir, ec);
@@ -184,7 +189,8 @@ CProjectManager::CProjectManager (CEngine& InEngine, SProjectManagerRequest InRe
 	}
 
 	// Templates/<Name>/Template.ini, as FRT.bat new finds them.
-	for (std::filesystem::directory_iterator it(paths::GetEngineDir() / "Templates", ec), end; !ec && it != end; it.increment(ec))
+	for (std::filesystem::directory_iterator it(paths::GetEngineDir() / "Templates", ec), end; !ec && it != end;
+		it.increment(ec))
 	{
 		config::CIniFile info;
 		if (it->is_directory(ec) && info.LoadFromFile(it->path() / "Template.ini"))
@@ -343,8 +349,8 @@ void CProjectManager::Draw ()
 	ImGui::SetNextWindowPos(viewport->WorkPos);
 	ImGui::SetNextWindowSize(viewport->WorkSize);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f, 18.0f));
-	const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-		ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoDocking;
+	const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
+		| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoDocking;
 	ImGui::Begin("Project Manager", nullptr, flags);
 	ImGui::PopStyleVar();
 
@@ -352,7 +358,9 @@ void CProjectManager::Draw ()
 	ImGui::TextUnformatted(ThisEngine.Name.CStr());
 	ImGui::PopFont();
 	ImGui::SameLine();
-	ImGui::TextColored(DimColor, "%s   %s", ThisEngine.Version.CStr(), FString::FromPath(paths::GetEngineDir(), EPathStyle::Preferred).CStr());
+	ImGui::TextColored(
+		DimColor, "%s   %s", ThisEngine.Version.CStr(),
+		FString::FromPath(paths::GetEngineDir(), EPathStyle::Preferred).CStr());
 
 	if (!Message.IsEmpty())
 	{
@@ -473,8 +481,8 @@ void CProjectManager::DrawRecent ()
 		return;
 	}
 
-	const ImGuiTableFlags tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
-		ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable;
+	const ImGuiTableFlags tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY
+		| ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable;
 	if (!ImGui::BeginTable("Recent", 4, tableFlags))
 	{
 		return;
@@ -482,7 +490,8 @@ void CProjectManager::DrawRecent ()
 	ImGui::TableSetupScrollFreeze(0, 1);
 	ImGui::TableSetupColumn("Project", ImGuiTableColumnFlags_WidthStretch, 1.0f);
 	ImGui::TableSetupColumn("Engine", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-	ImGui::TableSetupColumn("Last opened", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("0000-00-00 00:00  ").x);
+	ImGui::TableSetupColumn(
+		"Last opened", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("0000-00-00 00:00  ").x);
 	ImGui::TableSetupColumn("Location", ImGuiTableColumnFlags_WidthStretch, 2.0f);
 	ImGui::TableHeadersRow();
 	for (int32 i = 0; i < static_cast<int32>(Recent.size()); ++i)
@@ -495,7 +504,9 @@ void CProjectManager::DrawRecent ()
 		{
 			ImGui::PushStyleColor(ImGuiCol_Text, DimColor);
 		}
-		if (ImGui::Selectable(entry.Name.CStr(), Selected == i, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick))
+		if (ImGui::Selectable(
+			entry.Name.CStr(), Selected == i,
+			ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick))
 		{
 			Selected = i;
 			if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !entry.bMissing && !entry.bEngineMissing)
@@ -520,8 +531,11 @@ void CProjectManager::DrawRecent ()
 		{
 			// One line in the row; the whole message on hover.
 			ImGui::SameLine();
-			ImGui::TextColored(ErrorColor, "%s", entry.bNewerEngine ? "- content of a newer engine (MIG001): opens read-only here"
-				: "- content behind it (MIG001): Migrate and Open");
+			ImGui::TextColored(
+				ErrorColor, "%s",
+				entry.bNewerEngine
+					? "- content of a newer engine (MIG001): opens read-only here"
+					: "- content behind it (MIG001): Migrate and Open");
 			if (ImGui::IsItemHovered())
 			{
 				ImGui::SetTooltip("%s", entry.Behind.CStr());
@@ -543,15 +557,16 @@ void CProjectManager::DrawNewProject ()
 	// A row per template: its name, and what it is for under it.
 	const float rowHeight = ImGui::GetTextLineHeightWithSpacing() * 2.0f + ImGui::GetStyle().FramePadding.y;
 	// Each row: the selectable and the empty item after it, each followed by item spacing.
-	const float listHeight = (rowHeight + ImGui::GetStyle().ItemSpacing.y * 2.0f) * static_cast<float>(Templates.size()) +
-		ImGui::GetStyle().WindowPadding.y * 2.0f;
+	const float listHeight = (rowHeight + ImGui::GetStyle().ItemSpacing.y * 2.0f) * static_cast<float>(Templates.size())
+		+ ImGui::GetStyle().WindowPadding.y * 2.0f;
 	if (ImGui::BeginChild("Templates", ImVec2(0.0f, listHeight), ImGuiChildFlags_Borders))
 	{
 		for (int32 i = 0; i < static_cast<int32>(Templates.size()); ++i)
 		{
 			ImGui::PushID(i);
 			const ImVec2 start = ImGui::GetCursorPos();
-			if (ImGui::Selectable("##template", SelectedTemplate == i, ImGuiSelectableFlags_AllowOverlap, ImVec2(0.0f, rowHeight)))
+			if (ImGui::Selectable(
+				"##template", SelectedTemplate == i, ImGuiSelectableFlags_AllowOverlap, ImVec2(0.0f, rowHeight)))
 			{
 				SelectedTemplate = i;
 			}
@@ -570,17 +585,22 @@ void CProjectManager::DrawNewProject ()
 	ImGui::Spacing();
 
 	// Fields line up after the longest label: offsets from the window's edge.
-	const float labelWidth = ImGui::GetCursorStartPos().x + ImGui::CalcTextSize("Location").x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+	const float labelWidth =
+		ImGui::GetCursorStartPos().x + ImGui::CalcTextSize("Location").x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextUnformatted("Name");
 	ImGui::SameLine(labelWidth);
 	ImGui::SetNextItemWidth(320.0f);
-	ui::InputTextWithHint("##name", "MyGame", Name, ui::SMaxBytes(MaxNameBytes), ImGuiInputTextFlags_CallbackCharFilter, FilterNameCharacter);
+	ui::InputTextWithHint(
+		"##name", "MyGame", Name, ui::SMaxBytes(MaxNameBytes), ImGuiInputTextFlags_CallbackCharFilter,
+		FilterNameCharacter);
 
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextUnformatted("Location");
 	ImGui::SameLine(labelWidth);
-	ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Browse...").x - ImGui::GetStyle().FramePadding.x * 2.0f - ImGui::GetStyle().ItemSpacing.x);
+	ImGui::SetNextItemWidth(
+		-ImGui::CalcTextSize("Browse...").x - ImGui::GetStyle().FramePadding.x * 2.0f
+		- ImGui::GetStyle().ItemSpacing.x);
 	ui::InputText("##location", Location, ui::SMaxBytes(MaxLocationBytes));
 	ImGui::SameLine();
 	if (ImGui::Button("Browse..."))
@@ -596,14 +616,16 @@ void CProjectManager::DrawNewProject ()
 		bEmbeddedEngine = false;
 	}
 	ImGui::SameLine();
-	ImGui::TextColored(DimColor, "this engine, found by its name (%s): one engine for any number of projects", ThisEngine.Name.CStr());
+	ImGui::TextColored(
+		DimColor, "this engine, found by its name (%s): one engine for any number of projects", ThisEngine.Name.CStr());
 	ImGui::SetCursorPosX(labelWidth);
 	if (ImGui::RadioButton("Embedded", bEmbeddedEngine))
 	{
 		bEmbeddedEngine = true;
 	}
 	ImGui::SameLine();
-	ImGui::TextColored(DimColor, "a copy of this engine in the project, as a git submodule (Engine/): pinned and changed per project");
+	ImGui::TextColored(
+		DimColor, "a copy of this engine in the project, as a git submodule (Engine/): pinned and changed per project");
 
 	// Says what will happen, or why it cannot.
 	FString problem;
@@ -627,11 +649,13 @@ void CProjectManager::DrawNewProject ()
 	if (!problem.IsEmpty())
 	{
 		const bool bNamed = !Name.IsEmpty();
-		ImGui::TextColored(bNamed ? ErrorColor : DimColor, "%s%s", bNamed ? "Cannot create: " : "Name the project: ", problem.CStr());
+		ImGui::TextColored(
+			bNamed ? ErrorColor : DimColor, "%s%s", bNamed ? "Cannot create: " : "Name the project: ", problem.CStr());
 	}
 	else
 	{
-		ImGui::TextColored(DimColor, "Creates %s, then builds it (minutes the first time) and opens it.",
+		ImGui::TextColored(
+			DimColor, "Creates %s, then builds it (minutes the first time) and opens it.",
 			FString::FromPath(projectDir, EPathStyle::Preferred).CStr());
 	}
 	ImGui::BeginDisabled(!problem.IsEmpty());
@@ -660,11 +684,13 @@ void CProjectManager::DrawTask ()
 
 	const FString output = Tool.GetOutput();
 	const float buttonsHeight = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-	if (ImGui::BeginChild("Log", ImVec2(0.0f, -buttonsHeight), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar))
+	if (ImGui::BeginChild(
+		"Log", ImVec2(0.0f, -buttonsHeight), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar))
 	{
 		ui::TextUnformatted(output);
 		// Follows new output, unless scrolled up to read.
-		if (output.Len() != ShownOutputSize && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - ImGui::GetTextLineHeight() * 4.0f)
+		if (output.Len() != ShownOutputSize
+			&& ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - ImGui::GetTextLineHeight() * 4.0f)
 		{
 			ImGui::SetScrollHereY(1.0f);
 		}
@@ -690,7 +716,8 @@ void CProjectManager::DrawTask ()
 	if (!FailedProject.empty())
 	{
 		ImGui::SameLine();
-		if (ImGui::Button(FailedTask == ETask::Migrate ? "Close, Build and Migrate in a Console" : "Close and Build in a Console"))
+		if (ImGui::Button(
+			FailedTask == ETask::Migrate ? "Close, Build and Migrate in a Console" : "Close and Build in a Console"))
 		{
 			BuildAfterExit(FailedProject, FailedTask == ETask::Migrate);
 		}
@@ -711,8 +738,8 @@ void CProjectManager::UpdateTask ()
 		// The engine needed relinking, and this process has its binaries loaded (LNK1168: cannot
 		// open the file for writing): that build can only happen once this editor is gone.
 		project::SProjectDescriptor descriptor;
-		if (Tool.GetOutput().Contains("LNK1168") && project::SProjectDescriptor::Load(TaskProject, descriptor) &&
-			IsSameDir(project::ResolveEngineDir(descriptor), paths::GetEngineDir()))
+		if (Tool.GetOutput().Contains("LNK1168") && project::SProjectDescriptor::Load(TaskProject, descriptor)
+			&& IsSameDir(project::ResolveEngineDir(descriptor), paths::GetEngineDir()))
 		{
 			FailedProject = TaskProject;
 			FailedTask = Task;
@@ -730,7 +757,11 @@ void CProjectManager::UpdateTask ()
 	Open(project, false);
 }
 
-void CProjectManager::StartTask (ETask Kind, FString Title, FStringView CommandLine, const std::filesystem::path& ProjectFile)
+void CProjectManager::StartTask (
+	ETask Kind,
+	FString Title,
+	FStringView CommandLine,
+	const std::filesystem::path& ProjectFile)
 {
 	Task = Kind;
 	TaskTitle = std::move(Title);
@@ -762,8 +793,8 @@ void CProjectManager::Open (const std::filesystem::path& ProjectFile, bool bBuil
 	const std::filesystem::path editor = EditorExecutable(engineDir);
 	if (bBuild || !Exists(editor) || !Exists(ModuleFile(descriptor)))
 	{
-		const FString command = QuoteArgument(engineDir / "FRT.bat") + " build --project=" +
-			QuoteArgument(descriptor.File) + " --config=" + ConfigName;
+		const FString command = QuoteArgument(engineDir / "FRT.bat")
+			+ " build --project=" + QuoteArgument(descriptor.File) + " --config=" + ConfigName;
 		StartTask(ETask::Build, "Building " + descriptor.Name + " (" + ConfigName + ")", command, descriptor.File);
 		return;
 	}
@@ -773,10 +804,12 @@ void CProjectManager::Open (const std::filesystem::path& ProjectFile, bool bBuil
 	if (bSmokeTest)
 	{
 		// The project's editor runs the editor's smoke test; this run's result is its result.
-		SmokeLog("opening " + FString::FromPath(descriptor.File, EPathStyle::Preferred) + " in " +
-			FString::FromPath(editor, EPathStyle::Preferred));
-		const int exitCode = RunAndWait(editor, arguments + " -Editor:SmokeTest=1 -Editor:SmokeTestDir=" +
-			QuoteArgument(SmokeDir / "Editor"), descriptor.GetDir());
+		SmokeLog(
+			"opening " + FString::FromPath(descriptor.File, EPathStyle::Preferred) + " in "
+			+ FString::FromPath(editor, EPathStyle::Preferred));
+		const int exitCode = RunAndWait(
+			editor, arguments + " -Editor:SmokeTest=1 -Editor:SmokeTestDir=" + QuoteArgument(SmokeDir / "Editor"),
+			descriptor.GetDir());
 		SmokeLog(FString::Format("its editor's smoke test exited with {}", exitCode));
 		SmokeLog(exitCode == 0 ? "PASSED" : "FAILED");
 		Engine.RequestQuit(exitCode == 0 ? 0 : 2);
@@ -785,7 +818,9 @@ void CProjectManager::Open (const std::filesystem::path& ProjectFile, bool bBuil
 	if (!StartDetached(editor, arguments, descriptor.GetDir()))
 	{
 		const DWORD lastError = GetLastError();
-		SetMessage(FString::Format("Cannot start {} (error {})", FString::FromPath(editor, EPathStyle::Preferred), lastError), true);
+		SetMessage(
+			FString::Format("Cannot start {} (error {})", FString::FromPath(editor, EPathStyle::Preferred), lastError),
+			true);
 		return;
 	}
 	Engine.RequestQuit(0);
@@ -808,17 +843,18 @@ void CProjectManager::BuildAfterExit (const std::filesystem::path& ProjectFile, 
 	}
 	// Waits for this process, builds, migrates when bMigrate, opens the project; stays open to be read if a step fails.
 	FString command;
-	command << "title Building " << descriptor.Name
-		<< " & powershell -NoProfile -Command \"Wait-Process -Id " << GetCurrentProcessId() << " -ErrorAction SilentlyContinue\""
+	command << "title Building " << descriptor.Name << " & powershell -NoProfile -Command \"Wait-Process -Id "
+		<< GetCurrentProcessId() << " -ErrorAction SilentlyContinue\""
 		<< " & " << QuoteArgument(engineDir / "FRT.bat") << " build --project=" << QuoteArgument(descriptor.File)
 		<< " --config=" << ConfigName;
 	if (bMigrate)
 	{
 		// The migration the editor could not run: FRT.bat assets rebuilds AssetTool, which needed this process gone.
-		command << " && " << QuoteArgument(engineDir / "FRT.bat") << " assets migrate --all --project=" << QuoteArgument(descriptor.File);
+		command << " && " << QuoteArgument(engineDir / "FRT.bat")
+			<< " assets migrate --all --project=" << QuoteArgument(descriptor.File);
 	}
-	command << " && start \"\" " << QuoteArgument(EditorExecutable(engineDir)) << " -Project=" << QuoteArgument(descriptor.File)
-		<< " || pause";
+	command << " && start \"\" " << QuoteArgument(EditorExecutable(engineDir))
+		<< " -Project=" << QuoteArgument(descriptor.File) << " || pause";
 	if (!StartCommand(command, engineDir, true))
 	{
 		SetMessage(FString::Format("Cannot start a console (error {})", GetLastError()), true);
@@ -837,7 +873,8 @@ void CProjectManager::StartCreate ()
 	command << QuoteArgument(paths::GetEngineDir() / "FRT.bat") << " new --name=" << Name
 		<< " --location=" << QuoteArgument(location) << " --template=" << templateName
 		<< " --layout=" << (bEmbeddedEngine ? "embedded" : "shared") << " --build --config=" << ConfigName;
-	StartTask(ETask::Create, "Creating " + Name + " from " + templateName, command,
+	StartTask(
+		ETask::Create, "Creating " + Name + " from " + templateName, command,
 		location / Name.ToPath() / (Name + project::ProjectFileExtension).ToPath());
 }
 
@@ -857,8 +894,11 @@ void CProjectManager::StartMigrate (const std::filesystem::path& ProjectFile)
 		return;
 	}
 	// Its own engine's AssetTool, which knows the steps that engine requires (design §14.8); opened once it is done.
-	const FString command = QuoteArgument(engineDir / "FRT.bat") + " assets migrate --all --project=" + QuoteArgument(descriptor.File);
-	StartTask(ETask::Migrate, "Migrating " + descriptor.Name + "'s content (FRT.bat assets migrate --all)", command, descriptor.File);
+	const FString command =
+		QuoteArgument(engineDir / "FRT.bat") + " assets migrate --all --project=" + QuoteArgument(descriptor.File);
+	StartTask(
+		ETask::Migrate, "Migrating " + descriptor.Name + "'s content (FRT.bat assets migrate --all)", command,
+		descriptor.File);
 }
 
 void CProjectManager::StartBrowse (EBrowse Kind)
@@ -875,7 +915,8 @@ void CProjectManager::StartBrowse (EBrowse Kind)
 	bBrowseDone = false;
 	BrowseResult.clear();
 	const HWND owner = Engine.GetWindow()->GetHandle();
-	std::filesystem::path start = Kind == EBrowse::Location ? Location.TryToPath().value_or(std::filesystem::path()) : std::filesystem::path();
+	std::filesystem::path start =
+		Kind == EBrowse::Location ? Location.TryToPath().value_or(std::filesystem::path()) : std::filesystem::path();
 	if (!start.empty() && !Exists(start))
 	{
 		start = start.parent_path();
@@ -964,7 +1005,9 @@ void CProjectManager::UpdateSmokeTest ()
 			{
 				return;
 			}
-			SmokeLog("create SmokeGame from " + Templates[SelectedTemplate].Name + (bEmbeddedEngine ? ", embedded engine" : ", shared engine"));
+			SmokeLog(
+				"create SmokeGame from " + Templates[SelectedTemplate].Name
+				+ (bEmbeddedEngine ? ", embedded engine" : ", shared engine"));
 			StartCreate();
 			break;
 		case 3:

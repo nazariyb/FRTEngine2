@@ -31,13 +31,13 @@ bool WritePng (const std::filesystem::path& Path, uint32 Width, uint32 Height, c
 		Microsoft::WRL::ComPtr<IWICStream> stream;
 		Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
 		Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
-		if (SUCCEEDED(factory->CreateStream(&stream)) &&
-			SUCCEEDED(stream->InitializeFromFilename(Path.c_str(), GENERIC_WRITE)) &&
-			SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
-			SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
-			SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) &&
-			SUCCEEDED(frame->Initialize(nullptr)) &&
-			SUCCEEDED(frame->SetSize(Width, Height)))
+		if (SUCCEEDED(factory->CreateStream(&stream))
+			&& SUCCEEDED(stream->InitializeFromFilename(Path.c_str(), GENERIC_WRITE))
+			&& SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder))
+			&& SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache))
+			&& SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr))
+			&& SUCCEEDED(frame->Initialize(nullptr))
+			&& SUCCEEDED(frame->SetSize(Width, Height)))
 		{
 			// BGRA is the PNG encoder's native 32-bit format; RGBA gets negotiated away.
 			std::vector<uint8> bgra(Rgba);
@@ -46,9 +46,9 @@ bool WritePng (const std::filesystem::path& Path, uint32 Width, uint32 Height, c
 				std::swap(bgra[i], bgra[i + 2]);
 			}
 			WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
-			if (SUCCEEDED(frame->SetPixelFormat(&format)) && format == GUID_WICPixelFormat32bppBGRA &&
-				SUCCEEDED(frame->WritePixels(Height, Width * 4u, static_cast<UINT>(bgra.size()), bgra.data())) &&
-				SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit()))
+			if (SUCCEEDED(frame->SetPixelFormat(&format)) && format == GUID_WICPixelFormat32bppBGRA
+				&& SUCCEEDED(frame->WritePixels(Height, Width * 4u, static_cast<UINT>(bgra.size()), bgra.data()))
+				&& SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit()))
 			{
 				bOk = true;
 			}
@@ -140,13 +140,21 @@ FString MakeDumpName (FStringView Text)
 }
 
 // The raw format (FrameCapture.h): the header line, then the rows top-down without their padding.
-bool WriteRaw (const std::filesystem::path& Path, uint32 Width, uint32 Height, uint32 Rows, uint64 RowBytes, const FString& FormatName,
-	const uint8* Base, uint32 RowPitch)
+bool WriteRaw (
+	const std::filesystem::path& Path,
+	uint32 Width,
+	uint32 Height,
+	uint32 Rows,
+	uint64 RowBytes,
+	const FString& FormatName,
+	const uint8* Base,
+	uint32 RowPitch)
 {
 	// A block-compressed format's rows are rows of blocks, with no bytes per pixel to name.
 	if (Width == 0u || Rows != Height || RowBytes % Width != 0u)
 	{
-		std::fprintf(stderr, "[capture] format %s has no raw layout (%s)\n", FormatName.CStr(), FString::FromPath(Path).CStr());
+		std::fprintf(
+			stderr, "[capture] format %s has no raw layout (%s)\n", FormatName.CStr(), FString::FromPath(Path).CStr());
 		return false;
 	}
 	std::ofstream file(Path, std::ios::binary | std::ios::trunc);
@@ -158,12 +166,15 @@ bool WriteRaw (const std::filesystem::path& Path, uint32 Width, uint32 Height, u
 	file.write(header.GetData(), header.Len());
 	for (uint32 y = 0; y < Rows; ++y)
 	{
-		file.write(reinterpret_cast<const char*>(Base + static_cast<size_t>(y) * RowPitch), static_cast<std::streamsize>(RowBytes));
+		file.write(
+			reinterpret_cast<const char*>(Base + static_cast<size_t>(y) * RowPitch),
+			static_cast<std::streamsize>(RowBytes));
 	}
 	file.close();
 	return !file.fail();
 }
 }
+
 
 void CFrameCapture::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLiveObjects)
 {
@@ -180,16 +191,20 @@ void CFrameCapture::Shutdown ()
 	// Copies not yet read back are dropped, which a line says: a run whose exit frame is its dump frame
 	// ends before the dumps reach the disk unless a capture holds the exit (the automation waits for
 	// captures, not for dumps).
-	const size_t dumps = static_cast<size_t>(std::count_if(Pending.begin(), Pending.end(),
-		[] (const SPending& P) { return P.DumpIndex >= 0; }));
+	const size_t dumps = static_cast<size_t>(
+		std::count_if(Pending.begin(), Pending.end(), [] (const SPending& P) { return P.DumpIndex >= 0; }));
 	if (dumps > 0u)
 	{
-		std::fprintf(stderr, "[capture] dropped %zu pass dumps of frame %llu: the renderer shut down before they were read back\n",
+		std::fprintf(
+			stderr,
+			"[capture] dropped %zu pass dumps of frame %llu: the renderer shut down before they were read back\n",
 			dumps, static_cast<unsigned long long>(DumpFrame));
 	}
 	if (Pending.size() > dumps)
 	{
-		std::fprintf(stderr, "[capture] dropped %zu captures: the renderer shut down before they were read back\n", Pending.size() - dumps);
+		std::fprintf(
+			stderr, "[capture] dropped %zu captures: the renderer shut down before they were read back\n",
+			Pending.size() - dumps);
 	}
 	// Retired through the fence-keyed queue, which CDevice::Shutdown empties before the guard's sweep destroys them.
 	for (SPending& p : Pending)
@@ -275,24 +290,14 @@ void CFrameCapture::Record (
 	switch (capture.Format)
 	{
 		case nvrhi::Format::RGBA8_UNORM:
-		case nvrhi::Format::SRGBA8_UNORM:
-			capture.Writer = EWriter::Png;
-			break;
+		case nvrhi::Format::SRGBA8_UNORM: capture.Writer = EWriter::Png; break;
 		case nvrhi::Format::RGBA8_UINT:
 		case nvrhi::Format::RGBA8_SINT:
-		case nvrhi::Format::RGBA8_SNORM:
-			capture.Writer = bTypeless ? EWriter::Png : EWriter::Raw;
-			break;
-		case nvrhi::Format::BGRA8_UNORM:
-			capture.Writer = bTypeless ? EWriter::Raw : EWriter::PngBgra;
-			break;
+		case nvrhi::Format::RGBA8_SNORM: capture.Writer = bTypeless ? EWriter::Png : EWriter::Raw; break;
+		case nvrhi::Format::BGRA8_UNORM: capture.Writer = bTypeless ? EWriter::Raw : EWriter::PngBgra; break;
 		case nvrhi::Format::RGBA16_FLOAT:
-		case nvrhi::Format::RGBA32_FLOAT:
-			capture.Writer = bTypeless ? EWriter::Raw : EWriter::Pfm;
-			break;
-		default:
-			capture.Writer = EWriter::Raw;
-			break;
+		case nvrhi::Format::RGBA32_FLOAT: capture.Writer = bTypeless ? EWriter::Raw : EWriter::Pfm; break;
+		default: capture.Writer = EWriter::Raw; break;
 	}
 	if (capture.Writer == EWriter::Raw)
 	{
@@ -309,7 +314,11 @@ void CFrameCapture::SetDumpFrame (uint64 Frame, const std::filesystem::path& Dir
 	bDumpListWritten = false;
 }
 
-void CFrameCapture::RecordDump (nvrhi::ICommandList* CommandList, rhi::CBarrierBatch& Barriers, FStringView View, FStringView Name,
+void CFrameCapture::RecordDump (
+	nvrhi::ICommandList* CommandList,
+	rhi::CBarrierBatch& Barriers,
+	FStringView View,
+	FStringView Name,
 	rhi::SGpuTexture& Source)
 {
 	if (Dumps.empty())
@@ -374,7 +383,7 @@ bool CFrameCapture::WriteFile (const SPending& Capture, const uint8* Base, uint3
 			std::vector<float> rgb(static_cast<size_t>(w) * 3u);
 			for (uint32 yy = 0; yy < h; ++yy)
 			{
-				const uint32 y = h - 1u - yy; // PFM rows are stored bottom-up
+				const uint32 y = h - 1u - yy;   // PFM rows are stored bottom-up
 				const uint8* row = Base + static_cast<size_t>(y) * RowPitch;
 				for (uint32 x = 0; x < w; ++x)
 				{
@@ -391,7 +400,9 @@ bool CFrameCapture::WriteFile (const SPending& Capture, const uint8* Base, uint3
 						}
 					}
 				}
-				file.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size() * sizeof(float)));
+				file.write(
+					reinterpret_cast<const char*>(rgb.data()),
+					static_cast<std::streamsize>(rgb.size() * sizeof(float)));
 			}
 			return true;
 		}
@@ -404,11 +415,13 @@ bool CFrameCapture::WriteFile (const SPending& Capture, const uint8* Base, uint3
 void CFrameCapture::WriteDumpList ()
 {
 	bDumpListWritten = true;
-	FString text = FString::Format("# Pass dumps of frame {}, in recording order: name, file, width, height, format, bytes per pixel\n",
+	FString text = FString::Format(
+		"# Pass dumps of frame {}, in recording order: name, file, width, height, format, bytes per pixel\n",
 		DumpFrame);
 	for (const SDump& dump : Dumps)
 	{
-		text.Append(FString::Format("{} {} {} {} {} {}\n", dump.Name, dump.File, dump.Width, dump.Height, dump.Format, dump.BytesPerPixel));
+		text.Append(FString::Format(
+			"{} {} {} {} {} {}\n", dump.Name, dump.File, dump.Width, dump.Height, dump.Format, dump.BytesPerPixel));
 	}
 	std::error_code ec;
 	std::filesystem::create_directories(DumpDirectory, ec);
@@ -421,7 +434,8 @@ void CFrameCapture::WriteDumpList ()
 		std::fprintf(stderr, "[capture] FAILED %s\n", FString::FromPath(path).CStr());
 		return;
 	}
-	std::fprintf(stdout, "[capture] wrote %s (%zu pass dumps of frame %llu)\n", FString::FromPath(path).CStr(), Dumps.size(),
+	std::fprintf(
+		stdout, "[capture] wrote %s (%zu pass dumps of frame %llu)\n", FString::FromPath(path).CStr(), Dumps.size(),
 		static_cast<unsigned long long>(DumpFrame));
 	std::fflush(stdout);
 }
@@ -441,8 +455,8 @@ uint32 CFrameCapture::Poll (uint64 CompletedFenceValue)
 		// row pitch (d3d12-texture.cpp mapStagingTexture). A map that fails has logged why and returns null: no file then.
 		nvrhi::IDevice* const device = Device->GetNvrhi();
 		size_t rowPitch = 0u;
-		const uint8* const base = static_cast<const uint8*>(device->mapStagingTexture(it->Staging, nvrhi::TextureSlice(),
-			nvrhi::CpuAccessMode::Read, &rowPitch));
+		const uint8* const base = static_cast<const uint8*>(
+			device->mapStagingTexture(it->Staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch));
 		bool bWritten = false;
 		if (base)
 		{
@@ -470,8 +484,8 @@ uint32 CFrameCapture::Poll (uint64 CompletedFenceValue)
 	}
 	// The dump frame's list, once the last of its copies is on disk (a failed one stays listed: the
 	// comparison then finds its file missing).
-	if (!Dumps.empty() && !bDumpListWritten &&
-		std::none_of(Pending.begin(), Pending.end(), [] (const SPending& P) { return P.DumpIndex >= 0; }))
+	if (!Dumps.empty() && !bDumpListWritten
+		&& std::none_of(Pending.begin(), Pending.end(), [] (const SPending& P) { return P.DumpIndex >= 0; }))
 	{
 		WriteDumpList();
 	}

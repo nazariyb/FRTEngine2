@@ -22,11 +22,12 @@ enum class EFileFailure : uint8
 	None,       // it did not fail
 	NotFound,   // no such file, or a directory on the way is missing
 	InUse,      // another process holds the file, or the bytes asked for, in a way that refuses this access for now
-	            // (Windows: a sharing violation - a writer that denies reading - or a byte-range lock from LockFileEx)
+				// (Windows: a sharing violation - a writer that denies reading - or a byte-range lock from LockFileEx)
 	Denied,     // access to a file (not a directory) denied: no permission, or a delete that is pending, which Windows
-	            // answers alike (an I/O backend's OpenFile tries again for IoOpenRetryBudgetMs, IoBackend.h)
+				// answers alike (an I/O backend's OpenFile tries again for IoOpenRetryBudgetMs, IoBackend.h)
 	Other,      // anything else: a directory, a device error, a reader that is not open
 };
+
 
 /**
  * Synchronous, positional reads of one file: open, size, ReadAt(offset, bytes), close.
@@ -75,7 +76,10 @@ public:
 
 	// Reads up to Destination.size() bytes from Offset. Returns the number of bytes read: fewer at
 	// the end of the file, 0 at or past it. nullopt if the read failed or the reader is not open.
-	[[nodiscard]] std::optional<uint64> ReadAt (uint64 Offset, std::span<uint8> Destination, FString* OutError = nullptr);
+	[[nodiscard]] std::optional<uint64> ReadAt (
+		uint64 Offset,
+		std::span<uint8> Destination,
+		FString* OutError = nullptr);
 	// Exactly Destination.size() bytes from Offset; false on a failed or short read.
 	[[nodiscard]] bool ReadExactAt (uint64 Offset, std::span<uint8> Destination, FString* OutError = nullptr);
 

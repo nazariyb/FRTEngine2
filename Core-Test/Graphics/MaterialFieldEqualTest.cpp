@@ -64,13 +64,17 @@ using namespace frt::test::material_goldens;
 using test::material_stage::CMaterialStage;
 
 // The raw bytes of one published DDC value: its stored range of its file, decompressed, checked against its raw hash.
-std::optional<std::vector<uint8>> ReadValue (const assets::CDerivedDataCache& Ddc, const assets::SDdcValueLocation& Location, FString& Error)
+std::optional<std::vector<uint8>> ReadValue (
+	const assets::CDerivedDataCache& Ddc,
+	const assets::SDdcValueLocation& Location,
+	FString& Error)
 {
 	const std::filesystem::path file = Ddc.GetRoot() / Location.File.ToPath();
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
 	if (!bytes || bytes->size() < Location.Offset + Location.StoredSize)
 	{
-		Error = FString::Format("{} holds no value at {} ({} bytes)", Location.File, Location.Offset, Location.StoredSize);
+		Error =
+			FString::Format("{} holds no value at {} ({} bytes)", Location.File, Location.Offset, Location.StoredSize);
 		return std::nullopt;
 	}
 	const std::span<const uint8> stored(bytes->data() + Location.Offset, Location.StoredSize);
@@ -98,7 +102,11 @@ std::optional<std::vector<uint8>> ReadValue (const assets::CDerivedDataCache& Dd
 }
 
 // Id's published values, each read whole into a heap block (Chunks); false with Error.
-bool ReadValues (assets::CBuildService& Builds, assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Error)
+bool ReadValues (
+	assets::CBuildService& Builds,
+	assets::SAssetId64 Id,
+	std::vector<assets::SAssetHeapBlock>& Chunks,
+	FString& Error)
 {
 	Chunks.clear();
 	const std::optional<std::vector<assets::SDdcValueLocation>> locations = Builds.GetLocations(Id);
@@ -108,7 +116,9 @@ bool ReadValues (assets::CBuildService& Builds, assets::SAssetId64 Id, std::vect
 		return false;
 	}
 	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
-	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	const assets::SAssetHeapTag tag {
+		assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u
+	};
 	for (const assets::SDdcValueLocation& location : *locations)
 	{
 		const std::optional<std::vector<uint8>> raw = ReadValue(Builds.GetDdc(), location, Error);
@@ -161,24 +171,32 @@ SMaterialData DataOf (const SMaterial& Material)
  * decision 11) as the record of the payload's canonical id in the stage's registry names it. False with Error naming the
  * step that failed.
  */
-bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Material, const SMaterialFields& Default, SMaterialFields& Out,
+bool BuildDecodeAndApply (
+	CMaterialStage& World,
+	const SCommittedMaterial& Material,
+	const SMaterialFields& Default,
+	SMaterialFields& Out,
 	FString& Error)
 {
 	const assets::SAssetId64 id = assets::MakeAssetId64(assets::SAssetId { Material.Guid, 0u });
 	assets::CBuildService& builds = *World.Stage->GetBuildService();
-	if (builds.EnsureNow(id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0) != assets::EEnsureResult::Ready)
+	if (builds.EnsureNow(id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0)
+		!= assets::EEnsureResult::Ready)
 	{
 		Error = "its build failed";
 		return false;
 	}
 	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
-	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	const assets::SAssetHeapTag tag {
+		assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u
+	};
 	std::vector<assets::SAssetHeapBlock> chunks;
 	if (!ReadValues(builds, id, chunks, Error))
 	{
 		const FString miss = Error;
 		if (builds.ReportReadFailure(id) == assets::EEnsureResult::Failed
-			|| builds.EnsureNow(id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0) != assets::EEnsureResult::Ready)
+			|| builds.EnsureNow(id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0)
+				!= assets::EEnsureResult::Ready)
 		{
 			Error = FString::Format("{}, and its build again after that miss failed", miss);
 			return false;
@@ -221,7 +239,9 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 	context.Manager = const_cast<assets::ICatalog*>(&catalog);
 	context.ResolveIdFn = [] (void* Catalog, const assets::SAssetId& Authored) -> assets::SAssetId64
 	{
-		return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
+		return Authored.Guid.IsValid()
+			? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored))
+			: assets::SAssetId64 {};
 	};
 	void* payload = nullptr;
 	if (type.Finalize(context, std::move(decoded), payload) != assets::EFinalizeResult::Done || payload == nullptr)
@@ -237,16 +257,19 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 	type.Unload(payload, unload);
 
 	const std::array<assets::SAssetId64, MaterialTextureCount> textureIds = GetMaterialTextureIds(data);
-	ApplyMaterialData(data, mask, Default, [&catalog] (assets::SAssetId64 Texture) { return catalog.ResolveAlias(Texture).IsValid(); },
-		textureIds, Out);
+	ApplyMaterialData(
+		data, mask, Default,
+		[&catalog] (assets::SAssetId64 Texture) { return catalog.ResolveAlias(Texture).IsValid(); }, textureIds, Out);
 	if (!ToMountTextures(Out, Material.File, *World.Mounts, Error))
 	{
 		return false;
 	}
 	// M8 decision 11: a decided texture field is empty and the texture is the payload's canonical id; what it opens is the
 	// file its record names, as a mount path (a sub-entry's: its file's), empty for an id the registry does not hold.
-	FString* const fields[MaterialTextureCount] = { &Out.BaseColorTexturePath, &Out.EmissiveTexturePath, &Out.MetallicRoughnessTexturePath,
-		&Out.NormalTexturePath, &Out.OcclusionTexturePath };
+	FString* const fields[MaterialTextureCount] = {
+		&Out.BaseColorTexturePath, &Out.EmissiveTexturePath, &Out.MetallicRoughnessTexturePath, &Out.NormalTexturePath,
+		&Out.OcclusionTexturePath
+	};
 	const assets::CRegistryView& view = World.Stage->GetCatalogRegistry()->Live();
 	for (uint32 i = 0u; i < MaterialTextureCount; ++i)
 	{
@@ -259,7 +282,8 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 			Error = FString::Format("its decided texture field {} holds '{}', not the empty string", i, *fields[i]);
 			return false;
 		}
-		const std::optional<assets::SRecordId> record = textureIds[i].IsValid() ? view.Find(textureIds[i]) : std::nullopt;
+		const std::optional<assets::SRecordId> record =
+			textureIds[i].IsValid() ? view.Find(textureIds[i]) : std::nullopt;
 		assets::SAssetData recordData;
 		if (record.has_value() && view.GetRecord(view.GetOwner(*record), recordData))
 		{
@@ -276,7 +300,8 @@ class MaterialFieldEqualTest : public ::testing::Test
 protected:
 	static void SetUpTestSuite ()
 	{
-		Ddc = std::filesystem::temp_directory_path() / FString::Format("FRT Поля 字段 DDC {}", platform::GetCurrentProcessId()).ToPath();
+		Ddc = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Поля 字段 DDC {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Ddc, ec);
 		std::filesystem::create_directories(Ddc, ec);
@@ -312,12 +337,14 @@ protected:
 		ASSERT_TRUE(started.IsEmpty()) << started.CStr();
 		for (const SMaterialFieldBlock& block : golden)
 		{
-			const auto material = std::find_if(materials.begin(), materials.end(), [&] (const SCommittedMaterial& M) { return M.Guid == block.Guid; });
+			const auto material = std::find_if(
+				materials.begin(), materials.end(), [&] (const SCommittedMaterial& M) { return M.Guid == block.Guid; });
 			if (material == materials.end())
 			{
 				continue;   // another template's
 			}
-			const FString name = FString::Format("{} ({}) use {} default {:016x}", block.Guid.ToString(), material->MountPath, block.Use,
+			const FString name = FString::Format(
+				"{} ({}) use {} default {:016x}", block.Guid.ToString(), material->MountPath, block.Use,
 				block.DefaultHash);
 			SMaterialFields defaultMaterial;
 			if (block.Use != UnusedMaterial)
@@ -328,7 +355,9 @@ protected:
 				});
 				if (use == uses.end())
 				{
-					ADD_FAILURE() << name.CStr() << ": no recorded use of " << FString::FromPath(GetMaterialUsesPath(Template).filename()).CStr() << " passes that default";
+					ADD_FAILURE() << name.CStr() << ": no recorded use of "
+						<< FString::FromPath(GetMaterialUsesPath(Template).filename()).CStr()
+						<< " passes that default";
 					continue;
 				}
 				defaultMaterial = MakeRecordedDefault(*use);
@@ -340,17 +369,21 @@ protected:
 				continue;
 			}
 			const std::optional<FString> diff = DiffMaterialFields(fields, block.Fields);
-			EXPECT_FALSE(diff.has_value()) << name.CStr() << ": the new runtime path (A) differs from the legacy one (B) in " << (diff ? diff->CStr() : "");
+			EXPECT_FALSE(diff.has_value())
+				<< name.CStr() << ": the new runtime path (A) differs from the legacy one (B) in "
+				<< (diff ? diff->CStr() : "");
 			++Checked;
 		}
 		// Every committed material is checked at least once.
 		for (const SCommittedMaterial& material : materials)
 		{
-			EXPECT_TRUE(std::any_of(golden.begin(), golden.end(), [&] (const SMaterialFieldBlock& B) { return B.Guid == material.Guid; }))
+			EXPECT_TRUE(std::any_of(
+				golden.begin(), golden.end(), [&] (const SMaterialFieldBlock& B) { return B.Guid == material.Guid; }))
 				<< material.MountPath.CStr() << " has no block in the golden";
 		}
-		std::printf("[ fields   ] %s: %u blocks of %u materials equal the new runtime path\n", FString(Template).CStr(), Checked,
-			static_cast<uint32>(materials.size()));
+		std::printf(
+			"[ fields   ] %s: %u blocks of %u materials equal the new runtime path\n", FString(Template).CStr(),
+			Checked, static_cast<uint32>(materials.size()));
 	}
 
 	static inline std::filesystem::path Ddc;

@@ -35,7 +35,8 @@ TEST(JsonWriterTest, QuotesAndBackslashesAreEscaped)
 	EXPECT_EQ(JsonString(""), "\"\"");
 	EXPECT_EQ(JsonString("plain text"), "\"plain text\"");
 	EXPECT_EQ(JsonString("say \"hi\""), "\"say \\\"hi\\\"\"");
-	EXPECT_EQ(JsonString("C:\\Program Files\\FRT\\Editor-Development-Default.exe"),
+	EXPECT_EQ(
+		JsonString("C:\\Program Files\\FRT\\Editor-Development-Default.exe"),
 		"\"C:\\\\Program Files\\\\FRT\\\\Editor-Development-Default.exe\"");
 	EXPECT_EQ(JsonString("\\\\server\\share\\"), "\"\\\\\\\\server\\\\share\\\\\"");
 	// '/' needs no escape, and gets none.
@@ -83,9 +84,13 @@ TEST(JsonWriterTest, ObjectsKeepTheirFieldsInOrder)
 	EXPECT_EQ(CJsonObject().ToString(), "{}");
 
 	CJsonObject object;
-	object.AddString("guid", "9fc0d4010bbf28b4594072e72b8655ab").AddInt("exitCode", -4)
-		.AddUInt("pid", std::numeric_limits<uint64>::max()).AddBool("writes", true).AddBool("bad", false);
-	EXPECT_EQ(object.ToString(),
+	object.AddString("guid", "9fc0d4010bbf28b4594072e72b8655ab")
+		.AddInt("exitCode", -4)
+		.AddUInt("pid", std::numeric_limits<uint64>::max())
+		.AddBool("writes", true)
+		.AddBool("bad", false);
+	EXPECT_EQ(
+		object.ToString(),
 		"{\"guid\":\"9fc0d4010bbf28b4594072e72b8655ab\",\"exitCode\":-4,\"pid\":18446744073709551615,\"writes\":true,\"bad\":false}");
 
 	// Names are escaped like values.
@@ -94,8 +99,10 @@ TEST(JsonWriterTest, ObjectsKeepTheirFieldsInOrder)
 	// AddFields appends another object's fields after these, and adds nothing for an empty one.
 	CJsonObject error;
 	error.AddString("error", "C:\\x owns /Project").AddInt("exitCode", 4);
-	EXPECT_EQ(CJsonObject(error).AddFields(CJsonObject()).ToString(), "{\"error\":\"C:\\\\x owns /Project\",\"exitCode\":4}");
-	EXPECT_EQ(CJsonObject(error).AddFields(CJsonObject().AddString("mount", "/Project")).ToString(),
+	EXPECT_EQ(
+		CJsonObject(error).AddFields(CJsonObject()).ToString(), "{\"error\":\"C:\\\\x owns /Project\",\"exitCode\":4}");
+	EXPECT_EQ(
+		CJsonObject(error).AddFields(CJsonObject().AddString("mount", "/Project")).ToString(),
 		"{\"error\":\"C:\\\\x owns /Project\",\"exitCode\":4,\"mount\":\"/Project\"}");
 	EXPECT_EQ(CJsonObject().AddFields(error).ToString(), error.ToString());
 }

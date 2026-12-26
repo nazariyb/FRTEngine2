@@ -16,7 +16,9 @@ using text::DecodeUriEscapes;
 TEST(UriTest, EscapesDecodeToTheirBytesAndEverythingElseStays)
 {
 	EXPECT_EQ(DecodeUriEscapes("Brick%20Wall.png"), std::optional<FString>("Brick Wall.png"));
-	EXPECT_EQ(DecodeUriEscapes("%D0%A2%d0%b5%D0%BA%D1%81%D1%82%D1%83%D1%80%D0%B0.png"), std::optional<FString>("Текстура.png"));
+	EXPECT_EQ(
+		DecodeUriEscapes("%D0%A2%d0%b5%D0%BA%D1%81%D1%82%D1%83%D1%80%D0%B0.png"),
+		std::optional<FString>("Текстура.png"));
 	EXPECT_EQ(DecodeUriEscapes("100%.png%2"), std::nullopt) << "no escape: the name as written";
 	EXPECT_EQ(DecodeUriEscapes("a%zz%41"), std::optional<FString>("a%zzA"));
 	EXPECT_EQ(DecodeUriEscapes("plain.bin"), std::nullopt);

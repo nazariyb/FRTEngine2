@@ -66,65 +66,70 @@ struct SLoadedAssetRow
 {
 	assets::HAsset Slot;
 	assets::SAssetId64 Id;
-	FString Name;               // the catalog's debug name ("Blank.SceneData:BlankScene", a mount path, the id in hex)
-	FString AssetType;          // the asset type's name ("frt.DataAsset"); "?" when the manager's registry has none
-	FString Type;               // the reflected type's name ("Blank.SceneData"); empty when the slot has none
+	FString Name;        // the catalog's debug name ("Blank.SceneData:BlankScene", a mount path, the id in hex)
+	FString AssetType;   // the asset type's name ("frt.DataAsset"); "?" when the manager's registry has none
+	FString Type;        // the reflected type's name ("Blank.SceneData"); empty when the slot has none
 	assets::EAssetState State = assets::EAssetState::Registered;
 	uint32 PublicRefs = 0u;
 	uint32 PrivateRefs = 0u;
 	uint32 Pins = 0u;
-	uint64 Bytes = 0u;          // what its residency pools charge it (the slot table's ResidentBytes columns, summed)
+	uint64 Bytes = 0u;   // what its residency pools charge it (the slot table's ResidentBytes columns, summed)
 	uint32 ContentVersion = 0u;
-	FString FirstRequester;     // "file:line"; empty when none was recorded (a dependency, Release)
-	FString Error;              // a Failed slot's error text
-	bool bReload = false;       // a hidden slot loading a resident asset's new data (decision 37)
+	FString FirstRequester;   // "file:line"; empty when none was recorded (a dependency, Release)
+	FString Error;            // a Failed slot's error text
+	bool bReload = false;     // a hidden slot loading a resident asset's new data (decision 37)
 };
+
 
 // A load set that holds slots, as the slot table lists it on them.
 struct SLoadedAssetSet
 {
-	FString Name;               // the set's name ("Global", "World:Sponza"); "set <tag>" when it is gone
+	FString Name;   // the set's name ("Global", "World:Sponza"); "set <tag>" when it is gone
 	uint32 Tag = 0u;
 	uint32 Slots = 0u;
-	uint64 ResidentBytes = 0u;  // its slots' CPU charges (the CpuData column, every slot's since M9a decision 23: CLoadSet::GetResidentBytes)
+	uint64 ResidentBytes = 0u;   // its slots' CPU charges (the CpuData column, every slot's since M9a decision 23: CLoadSet::GetResidentBytes)
 };
+
 
 // An open request of the manager, as the window lists it.
 struct SLoadedAssetRequest
 {
-	uint32 Key = 0u;                 // the request's own while it is open, wherever it stands in the list (its handle's generation)
-	uint64 Sequence = 0u;            // its place in issue order: another one after a change of its bundles
-	FString Requester;               // "file:line"
-	FString Set;                     // the load set that holds it; empty for a handle's
-	FString State;                   // "complete", "complete with failures", "loading (40%)", "held by admission control", ...
+	uint32 Key = 0u;        // the request's own while it is open, wherever it stands in the list (its handle's generation)
+	uint64 Sequence = 0u;   // its place in issue order: another one after a change of its bundles
+	FString Requester;      // "file:line"
+	FString Set;            // the load set that holds it; empty for a handle's
+	FString State;          // "complete", "complete with failures", "loading (40%)", "held by admission control", ...
 	assets::ELoadPriority Priority = assets::ELoadPriority::Normal;
-	std::vector<FString> Roots;      // a bundle request's primary assets ("Weapon:Rifle"), or its query; empty for a plain one
-	std::vector<FString> Bundles;    // the bundles it asks for
-	uint32 Assets = 0u;              // its entries
-	uint32 Leaving = 0u;             // what a change of its bundles keeps until the new assets have loaded
+	std::vector<FString> Roots;     // a bundle request's primary assets ("Weapon:Rifle"), or its query; empty for a plain one
+	std::vector<FString> Bundles;   // the bundles it asks for
+	uint32 Assets = 0u;             // its entries
+	uint32 Leaving = 0u;            // what a change of its bundles keeps until the new assets have loaded
 };
+
 
 // One asset of a request.
 struct SLoadedAssetRequestEntry
 {
-	assets::HAsset Slot;             // invalid while the request waits to look it up, and for one that has none
-	FString Name;                    // the catalog's debug name, or what it was asked for as
-	FString Origin;                  // "bundle UI of Weapon:Rifle", "the primary asset Weapon:Rifle"; empty for a plain request's
+	assets::HAsset Slot;   // invalid while the request waits to look it up, and for one that has none
+	FString Name;          // the catalog's debug name, or what it was asked for as
+	FString Origin;        // "bundle UI of Weapon:Rifle", "the primary asset Weapon:Rifle"; empty for a plain request's
 	assets::EAssetState State = assets::EAssetState::Registered;
 	bool bLeaving = false;
 };
+
 
 // Another slot the selected payload names (M9a, piece V9): a model's mesh and materials (by the payload's handles: a transient's
 // slot no id lookup finds), a material's textures (by id) - what the window draws as a button that selects it. Slot is invalid
 // when no live slot has it (a texture never claimed, a handle's slot that went).
 struct SLoadedAssetLink
 {
-	FString Role;               // "mesh", "material 0", "albedo.texture"
+	FString Role;   // "mesh", "material 0", "albedo.texture"
 	assets::HAsset Slot;
 	assets::SAssetId64 Id;
-	FString Name;               // the catalog's debug name of its id
+	FString Name;   // the catalog's debug name of its id
 	assets::EAssetState State = assets::EAssetState::Registered;
 };
+
 
 // One field of the selected payload as the window shows it: its path and its value as one line (ui::FormatReflectedValue).
 struct SLoadedAssetField
@@ -133,14 +138,16 @@ struct SLoadedAssetField
 	FString Value;
 };
 
+
 // The list's order (the window's sortable columns).
 enum class ELoadedAssetsSort : uint8
 {
-	Slot,    // slot index (the table's order)
+	Slot,   // slot index (the table's order)
 	Name,
 	State,
 	Bytes,
 };
+
 
 class FRT_CORE_API CLoadedAssetsModel
 {
@@ -234,6 +241,7 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
 class FRT_CORE_API CLoadedAssetsPanel
 {
 public:
@@ -262,6 +270,7 @@ private:
 	bool bFailedOnly = false;
 	FString LastAction;   // what the last Retry or Dump did, shown under the buttons
 };
+
 
 // "Ready", "WaitingDeps", ...: the state's name as the window and the manager's logs spell it.
 [[nodiscard]] FRT_CORE_API FStringLiteral GetAssetStateName (assets::EAssetState State) noexcept;

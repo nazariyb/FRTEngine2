@@ -30,9 +30,9 @@ TEST(StringViewOnly, FormatterForLiterals)
 
 TEST(StringViewOnly, StdHashMatchesGetHash)
 {
-	EXPECT_EQ(std::hash<FStringView>{}("ab"), static_cast<size_t>(FStringView("ab").GetHash()));
+	EXPECT_EQ(std::hash<FStringView> {}("ab"), static_cast<size_t>(FStringView("ab").GetHash()));
 
 	constexpr FStringLiteral Literal = "ab";
-	EXPECT_EQ(std::hash<FStringLiteral>{}(Literal), std::hash<FStringView>{}("ab"));
-	EXPECT_EQ(std::hash<FStringView>{}(FStringView()), std::hash<FStringView>{}(""));
+	EXPECT_EQ(std::hash<FStringLiteral> {}(Literal), std::hash<FStringView> {}("ab"));
+	EXPECT_EQ(std::hash<FStringView> {}(FStringView()), std::hash<FStringView> {}(""));
 }

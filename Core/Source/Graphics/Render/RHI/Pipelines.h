@@ -36,6 +36,7 @@ inline constexpr uint32 RootConstantCount = 16u;
 using HPipeline = uint32;
 inline constexpr uint32 InvalidPipelineHandle = 0xFFFFFFFFu;
 
+
 // A graphics program (brief 4.9): its fixed-function state (RHI/GraphicsPipelineState.h, the one translation into
 // nvrhi's description) and its two shaders. CPipelineLibrary makes it an nvrhi graphics pipeline on the global binding
 // contract.
@@ -45,6 +46,7 @@ struct SGraphicsPipelineDesc : SGraphicsPipelineState
 	SShaderCompileDesc PixelShader;
 };
 
+
 // A graphics program's description with the name CPipelineLibrary knows it by, as the passes' static description
 // functions give them.
 struct SNamedGraphicsPipelineDesc
@@ -52,6 +54,7 @@ struct SNamedGraphicsPipelineDesc
 	FStringLiteral Name;
 	SGraphicsPipelineDesc Desc;
 };
+
 
 // A ray-tracing program (brief 4.8): one DXIL library that exports RayGen, Miss, ClosestHit and AnyHit, made into a
 // pipeline of ray generation, miss and one triangle hit group of closest hit and any hit, none with local arguments,
@@ -65,6 +68,7 @@ struct SRayTracingPipelineDesc
 	uint32 MaxRecursionDepth = 1u;
 };
 
+
 // The one translation of a ray-tracing program into nvrhi's description, every field set (brief 4.8): the shaders
 // RayGen and Miss under those export names, and the hit group HitGroup of ClosestHit and AnyHit, each an entry of
 // Library taken with its shader type (D3D12 ignores the type, Vulkan will not), without an intersection shader or a
@@ -72,8 +76,11 @@ struct SRayTracingPipelineDesc
 // Desc's three sizes, where nvrhi's default payload is 0; hlslExtensionsUAV -1, as there is no NVAPI, and neither
 // opacity micromaps nor clusters. It needs no device: Core-Test checks it with a fake library, as nvrhi's validation
 // layer forwards the description unchecked.
-FRT_CORE_API nvrhi::rt::PipelineDesc MakeRayTracingPipelineDesc (const SRayTracingPipelineDesc& Desc,
-	nvrhi::IShaderLibrary& Library, const nvrhi::BindingLayoutVector& Layouts);
+FRT_CORE_API nvrhi::rt::PipelineDesc MakeRayTracingPipelineDesc (
+	const SRayTracingPipelineDesc& Desc,
+	nvrhi::IShaderLibrary& Library,
+	const nvrhi::BindingLayoutVector& Layouts);
+
 
 /**
  * Every compiled program - compute, graphics, ray tracing - by kind and name, with hot
@@ -91,7 +98,10 @@ public:
 	// ray-tracing pipeline and every shader table joins and which outlives Shutdown. Watcher: the file watcher hot reload
 	// listens to (Assets/FileWatcherService.h), which must outlive Shutdown; null watches nothing, and nothing is rebuilt
 	// (Release builds).
-	void Init (CDevice& Device, CLiveNvrhiObjects& LiveObjects, CShaderCache& Shaders,
+	void Init (
+		CDevice& Device,
+		CLiveNvrhiObjects& LiveObjects,
+		CShaderCache& Shaders,
 		assets::CFileWatcherService* Watcher = nullptr);
 	// Releases every program, the compute, graphics and ray-tracing pipelines and the shader tables through the device's
 	// fence-keyed queue (N8), and ends the watcher's subscriptions.
@@ -154,8 +164,14 @@ public:
 	CShaderCache& GetShaderCache () { return *Shaders; }
 
 private:
-	enum class EKind : uint8 { Compute, Graphics, RayTracing };
+	enum class EKind : uint8
+	{
+		Compute,
+		Graphics,
+		RayTracing
+	};
 	static_assert(static_cast<size_t>(EKind::RayTracing) == 2u, "ProgramIndex holds one map per kind");
+
 
 	struct SWatchedFile
 	{
@@ -163,17 +179,18 @@ private:
 		std::filesystem::file_time_type WriteTime;
 	};
 
+
 	struct SProgram
 	{
 		FString Name;
 		EKind Kind = EKind::Compute;
-		SShaderCompileDesc Shader;           // compute
-		SGraphicsPipelineDesc Graphics;       // graphics
-		SRayTracingPipelineDesc RayTracing;   // ray tracing
+		SShaderCompileDesc Shader;                      // compute
+		SGraphicsPipelineDesc Graphics;                 // graphics
+		SRayTracingPipelineDesc RayTracing;             // ray tracing
 		nvrhi::ComputePipelineHandle ComputePipeline;   // compute: the shader lives in its description
 		// Graphics: its description holds the shaders and the input layout, which hold no device state.
 		nvrhi::GraphicsPipelineHandle GraphicsPipeline;
-		SShaderBinary Library;                           // ray tracing: the DXIL of the last library that compiled
+		SShaderBinary Library;   // ray tracing: the DXIL of the last library that compiled
 		uint32 Version = 0u;
 		// Ray tracing: the library version GetShaderTable last attempted a build at (0: none yet), and what the last
 		// build that succeeded made, the table holding its pipeline.
@@ -184,6 +201,7 @@ private:
 		// The watcher reported a file of Watched changed: RebuildChangedPrograms builds it again.
 		bool bChanged = false;
 	};
+
 
 	uint32 FindOrAdd (EKind Kind, FStringView Name, SProgram&& Program);
 	bool Build (SProgram& Program);

@@ -50,11 +50,8 @@ STargetView MakeTargetView (ETarget Target, ETargetFacet Facet) noexcept
 	STargetView view;
 	switch (Facet)
 	{
-		case ETargetFacet::None:
-			break;
-		case ETargetFacet::Rhi:
-			view.Rhi = desc.Rhi;
-			break;
+		case ETargetFacet::None: break;
+		case ETargetFacet::Rhi: view.Rhi = desc.Rhi; break;
 		case ETargetFacet::Platform:
 			view.Rhi = desc.Rhi;
 			view.Name = desc.Name;

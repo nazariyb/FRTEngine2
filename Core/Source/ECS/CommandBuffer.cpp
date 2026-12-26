@@ -16,10 +16,7 @@ void CCommandBuffer::Destroy (EntityId InEntity)
 
 	// CWorld::Destroy already ignores a handle that is not alive, so a duplicate Destroy
 	// or one following another command's destruction needs no guard here.
-	command.Apply = [](CWorld& InWorld, EntityId InTarget, void*)
-	{
-		InWorld.Destroy(InTarget);
-	};
+	command.Apply = [] (CWorld& InWorld, EntityId InTarget, void*) { InWorld.Destroy(InTarget); };
 }
 
 void CCommandBuffer::Flush (CWorld& InWorld)

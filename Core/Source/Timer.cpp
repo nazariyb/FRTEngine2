@@ -18,9 +18,9 @@ CTimer::CTimer ()
 float CTimer::GetTotalSeconds () const
 {
 	// If we are stopped, do not count the time that has passed since we stopped.
-	// Moreover, if we previously already had a pause, the distance 
+	// Moreover, if we previously already had a pause, the distance
 	// mStopTime - mBaseTime includes paused time, which we do not want to count.
-	// To correct this, we can subtract the paused time from mStopTime:  
+	// To correct this, we can subtract the paused time from mStopTime:
 	//
 	//                     |<--paused time-->|
 	// ----*---------------*-----------------*------------*------------*------> time
@@ -28,15 +28,15 @@ float CTimer::GetTotalSeconds () const
 
 	if (bPaused)
 	{
-		return static_cast<float>(MicroSecondsToSeconds(
-			GetDurationInMicroSeconds(BaseTimePoint, StopTimePoint) - PausedDuration));
+		return static_cast<float>(
+			MicroSecondsToSeconds(GetDurationInMicroSeconds(BaseTimePoint, StopTimePoint) - PausedDuration));
 	}
 
 	// The distance mCurrTime - mBaseTime includes paused time,
-	// which we do not want to count.  To correct this, we can subtract 
-	// the paused time from mCurrTime:  
+	// which we do not want to count.  To correct this, we can subtract
+	// the paused time from mCurrTime:
 	//
-	//  (mCurrTime - mPausedTime) - mBaseTime 
+	//  (mCurrTime - mPausedTime) - mBaseTime
 	//
 	//                     |<--paused time-->|
 	// ----*---------------*-----------------*------------*------> time
@@ -44,8 +44,8 @@ float CTimer::GetTotalSeconds () const
 
 	else
 	{
-		return static_cast<float>(MicroSecondsToSeconds(
-			GetDurationInMicroSeconds(BaseTimePoint, CurrTimePoint) - PausedDuration));
+		return static_cast<float>(
+			MicroSecondsToSeconds(GetDurationInMicroSeconds(BaseTimePoint, CurrTimePoint) - PausedDuration));
 	}
 }
 
@@ -81,7 +81,7 @@ void CTimer::Start (bool bReset)
 	//
 	//                     |<-------d------->|
 	// ----*---------------*-----------------*------------> time
-	//  mBaseTime       mStopTime        startTime     
+	//  mBaseTime       mStopTime        startTime
 
 	if (bPaused)
 	{
@@ -133,7 +133,7 @@ void CTimer::Tick ()
 	// Prepare for next frame.
 	PrevTimePoint = CurrTimePoint;
 
-	// Force nonnegative.  The DXSDK's CDXUTTimer mentions that if the 
+	// Force nonnegative.  The DXSDK's CDXUTTimer mentions that if the
 	// processor goes into a power save mode or we get shuffled to another
 	// processor, then mDeltaTime can be negative.
 	if (DeltaSeconds < 0.0)

@@ -26,6 +26,7 @@ constexpr uint32 HeaderPrefixBytes = 64u * 1024u;
 constexpr uint64 FirstLongerReadBytes = 256u * 1024u;
 constexpr uint64 MaxHeaderReadBytes = 16u * 1024u * 1024u;
 
+
 /**
  * Texture (§7.11, Analyze in M3): the image's header facts - Width, Height, Channels as stored in the file (1
  * grey, 2 grey + alpha, 3 RGB, 4 RGBA, as stb_image counts them: a palette with transparency counts 4) and
@@ -40,13 +41,16 @@ constexpr uint64 MaxHeaderReadBytes = 16u * 1024u * 1024u;
 class CTextureImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Texture");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& Settings,
+		SAnalyzeResult& Out) const override
 	{
 		std::vector<ETextureColorSpace> variants;
 		if (!ReadTextureVariants(In, Settings, Out, variants))
@@ -58,7 +62,8 @@ public:
 		if (!reader.Open(In.Path, &error))
 		{
 			Out.bSourceChanged = reader.GetLastFailure() == platform::EFileFailure::InUse;
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the image: {}", error)));
+			Out.Diagnostics.push_back(
+				MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the image: {}", error)));
 			return false;
 		}
 		const uint64 size = reader.GetSize();
@@ -69,11 +74,13 @@ public:
 			const size_t had = bytes.size();
 			bytes.resize(static_cast<size_t>(std::min(Length, size)));
 			const std::optional<uint64> read = had < bytes.size()
-				? reader.ReadAt(had, std::span<uint8>(bytes).subspan(had), &error) : std::optional<uint64>(0u);
+				? reader.ReadAt(had, std::span<uint8>(bytes).subspan(had), &error)
+				: std::optional<uint64>(0u);
 			if (!read)
 			{
 				Out.bSourceChanged = reader.GetLastFailure() == platform::EFileFailure::InUse;
-				Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot read the image: {}", error)));
+				Out.Diagnostics.push_back(
+					MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot read the image: {}", error)));
 				return false;
 			}
 			bytes.resize(had + static_cast<size_t>(*read));
@@ -87,17 +94,19 @@ public:
 		// Texture.Psd reads it: stb's PSD path is compiled out (M9c decision 9), and the build decodes it with the PSD reader
 		// (DecodeTextureImage's `8BPS` dispatch), so its tags and IMP011 come from the same reader.
 		static constexpr uint8 PsdSignature[] = { '8', 'B', 'P', 'S' };
-		if (bytes.size() >= std::size(PsdSignature) && std::equal(std::begin(PsdSignature), std::end(PsdSignature), bytes.begin()))
+		if (bytes.size() >= std::size(PsdSignature)
+			&& std::equal(std::begin(PsdSignature), std::end(PsdSignature), bytes.begin()))
 		{
 			reader.Close();
 			return GetPsdImporter().Analyze(In, Settings, Out);
 		}
-		FString reason;       // why GetImageInfo's latest look found no header
-		bool bFinal = false;  // and whether no longer read can find one
+		FString reason;        // why GetImageInfo's latest look found no header
+		bool bFinal = false;   // and whether no longer read can find one
 		std::optional<SImageInfo> info = GetImageInfo(bytes, size, reason, bFinal);
 		if (!info && !bFinal && MayNeedMoreThanThePrefix(bytes))
 		{
-			for (uint64 length = FirstLongerReadBytes; !info && !bFinal && bytes.size() < size && length <= MaxHeaderReadBytes; length *= 4u)
+			for (uint64 length = FirstLongerReadBytes;
+				!info && !bFinal && bytes.size() < size && length <= MaxHeaderReadBytes; length *= 4u)
 			{
 				const size_t had = bytes.size();
 				if (!readUpTo(length))
@@ -112,9 +121,11 @@ public:
 			}
 			if (!info && !bFinal && bytes.size() < size)
 			{
-				Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format(
-					"stb_image found no image header in the first {} of the image's {} bytes (it reads at most {} MiB for one)",
-					bytes.size(), size, MaxHeaderReadBytes / (1024u * 1024u))));
+				Out.Diagnostics.push_back(MakeFileDiagnostic(
+					In, ESeverity::Error,
+					FString::Format(
+						"stb_image found no image header in the first {} of the image's {} bytes (it reads at most {} MiB for one)",
+						bytes.size(), size, MaxHeaderReadBytes / (1024u * 1024u))));
 				return false;
 			}
 		}
@@ -126,23 +137,25 @@ public:
 		}
 		if (!info)
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("stb_image cannot read the image's header: {}",
-				reason)));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error, FString::Format("stb_image cannot read the image's header: {}", reason)));
 			return false;
 		}
 
-		AddTextureRecord(Out, info->Width, info->Height, info->Channels, info->Channels == 2 || info->Channels == 4, variants);
+		AddTextureRecord(
+			Out, info->Width, info->Height, info->Channels, info->Channels == 2 || info->Channels == 4, variants);
 		return true;
 	}
 
 	// The Texture builder for the image (SubId 0) and for each `variant:<Space>` sub-asset Analyze declared (M8 decisions
 	// 22, 26): every one a step of its own, built in its own space. A sub-entry of another label names no build.
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		GetTextureBuilds(Analysis, Out);
 	}
 };
 }
+
 
 const IAssetImporter& GetTextureImporter () noexcept
 {

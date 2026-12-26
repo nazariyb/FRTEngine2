@@ -59,6 +59,7 @@ void PutWord (uint8* At, uint32 Word)
 }
 }
 
+
 // The three buffers CDevice::CreateBuffer makes (it allocates AlignUp(104, 16) = 112 bytes, and views and copies cover
 // 104): a raw UAV on the counter buffer alone, which the shaders' atomics reach through bindless slot 0; no CPU access
 // to it, write access to the zero buffer (the upload heap) and read access to the readbacks (the readback heap, created
@@ -89,9 +90,11 @@ TEST(RayCounters, TheThreeBuffersHaveTheirSizeAccessViewStateAndName)
 		EXPECT_EQ(FStringView(desc.debugName.c_str(), desc.debugName.size()), FStringView(buffer.Name));
 		// Nothing else: no structured or typed view, no other usage.
 		EXPECT_EQ(desc.structStride, 0u) << buffer.Name;
-		EXPECT_FALSE(desc.canHaveTypedViews || desc.isVertexBuffer || desc.isIndexBuffer || desc.isConstantBuffer ||
-			desc.isDrawIndirectArgs || desc.isAccelStructBuildInput || desc.isAccelStructStorage ||
-			desc.isShaderBindingTable || desc.isVolatile || desc.isVirtual) << buffer.Name;
+		EXPECT_FALSE(
+			desc.canHaveTypedViews || desc.isVertexBuffer || desc.isIndexBuffer || desc.isConstantBuffer
+			|| desc.isDrawIndirectArgs || desc.isAccelStructBuildInput || desc.isAccelStructStorage
+			|| desc.isShaderBindingTable || desc.isVolatile || desc.isVirtual)
+			<< buffer.Name;
 	}
 	EXPECT_EQ(CRayCounters::MakeReadbackBufferDesc().initialState, nvrhi::ResourceStates::CopyDest);
 }

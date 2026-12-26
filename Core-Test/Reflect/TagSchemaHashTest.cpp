@@ -51,16 +51,56 @@ using namespace frt;
 namespace tshtest
 {
 // Five builds of one data asset type with the same tag keys (Count), defaults and versions; Note is not searchable.
-struct SItem { int32 Count = 1; FString Note; };
-struct SItemRenamedNote { int32 Count = 1; FString Note; };
-struct SItemFormerNote { int32 Count = 1; FString Note; };
-struct SItemRequiredNote { int32 Count = 1; FString Note; };
-struct SItemRangedCount { int32 Count = 1; FString Note; };
+struct SItem
+{
+	int32 Count = 1;
+	FString Note;
+};
+
+
+struct SItemRenamedNote
+{
+	int32 Count = 1;
+	FString Note;
+};
+
+
+struct SItemFormerNote
+{
+	int32 Count = 1;
+	FString Note;
+};
+
+
+struct SItemRequiredNote
+{
+	int32 Count = 1;
+	FString Note;
+};
+
+
+struct SItemRangedCount
+{
+	int32 Count = 1;
+	FString Note;
+};
+
 
 // Two builds of a row type: the RuntimeIndex moved from one field to the other.
-struct SRowByCount { int32 Count = 1; int32 Weight = 1; };
-struct SRowByWeight { int32 Count = 1; int32 Weight = 1; };
+struct SRowByCount
+{
+	int32 Count = 1;
+	int32 Weight = 1;
+};
+
+
+struct SRowByWeight
+{
+	int32 Count = 1;
+	int32 Weight = 1;
+};
 }
+
 
 FRT_DECLARE_TYPE(tshtest::SItem, "TagSchemaTest.Item");
 FRT_DECLARE_TYPE(tshtest::SItemRenamedNote, "TagSchemaTest.Item");
@@ -105,27 +145,104 @@ FRT_REFLECT_STRUCT(tshtest::SItemRangedCount, meta::DataAsset)
 	FRT_FIELD(Note, meta::NotSearchable)
 FRT_REFLECT_END()
 
+
 // The shape of a field's type below its kind, each pair with the same keys (Count) and defaults: an untagged enum
 // field's entries (DATA004), an array's element kind (the value shapes the walk accepts), a reference's target
 // (REF003). And a leading FRT_TRANSIENT member in front of a ranged field, which must change nothing.
 namespace tshtest
 {
-enum class EGradeFull : uint8 { Low, High };
-enum class EGradeFewer : uint8 { Low };
-struct SGradedFull { int32 Count = 1; EGradeFull Grade = EGradeFull::Low; };
-struct SGradedFewer { int32 Count = 1; EGradeFewer Grade = EGradeFewer::Low; };
-struct SListInts { int32 Count = 1; TArray<int32> Values; };
-struct SListFloats { int32 Count = 1; TArray<float> Values; };
-struct STargetA { int32 Value = 0; };
-struct STargetB { int32 Value = 0; };
-struct SLinkA { int32 Count = 1; assets::TAssetRef<STargetA> Link; };
-struct SLinkB { int32 Count = 1; assets::TAssetRef<STargetB> Link; };
-struct STargetARenamed { int32 Value = 0; };
-struct SLinkRenamed { int32 Count = 1; assets::TAssetRef<STargetARenamed> Link; };
-struct SItemRangedTransient { int32 Cache = 0; int32 Count = 1; FString Note; };
+enum class EGradeFull : uint8
+{
+	Low,
+	High
+};
+
+enum class EGradeFewer : uint8
+{
+	Low
+};
+
+
+struct SGradedFull
+{
+	int32 Count = 1;
+	EGradeFull Grade = EGradeFull::Low;
+};
+
+
+struct SGradedFewer
+{
+	int32 Count = 1;
+	EGradeFewer Grade = EGradeFewer::Low;
+};
+
+
+struct SListInts
+{
+	int32 Count = 1;
+	TArray<int32> Values;
+};
+
+
+struct SListFloats
+{
+	int32 Count = 1;
+	TArray<float> Values;
+};
+
+
+struct STargetA
+{
+	int32 Value = 0;
+};
+
+
+struct STargetB
+{
+	int32 Value = 0;
+};
+
+
+struct SLinkA
+{
+	int32 Count = 1;
+	assets::TAssetRef<STargetA> Link;
+};
+
+
+struct SLinkB
+{
+	int32 Count = 1;
+	assets::TAssetRef<STargetB> Link;
+};
+
+
+struct STargetARenamed
+{
+	int32 Value = 0;
+};
+
+
+struct SLinkRenamed
+{
+	int32 Count = 1;
+	assets::TAssetRef<STargetARenamed> Link;
+};
+
+
+struct SItemRangedTransient
+{
+	int32 Cache = 0;
+	int32 Count = 1;
+	FString Note;
+};
 }
 
-FRT_DECLARE_ENUM_REFLECTION(tshtest::EGradeFull, FRT_ENUM_ENTRY(tshtest::EGradeFull, Low), FRT_ENUM_ENTRY(tshtest::EGradeFull, High));
+
+FRT_DECLARE_ENUM_REFLECTION(
+	tshtest::EGradeFull,
+	FRT_ENUM_ENTRY(tshtest::EGradeFull, Low),
+	FRT_ENUM_ENTRY(tshtest::EGradeFull, High));
 FRT_DECLARE_TYPE(tshtest::EGradeFull, "TagSchemaTest.Grade");
 FRT_DECLARE_ENUM_REFLECTION(tshtest::EGradeFewer, FRT_ENUM_ENTRY(tshtest::EGradeFewer, Low));
 FRT_DECLARE_TYPE(tshtest::EGradeFewer, "TagSchemaTest.Grade");
@@ -194,12 +311,22 @@ FRT_REFLECT_STRUCT(tshtest::SItemRangedTransient, meta::DataAsset)
 	FRT_FIELD(Note, meta::NotSearchable)
 FRT_REFLECT_END()
 
+
 // A type whose code closure declares a function (a computed tag), for the module build: decision 9 keeps it out of the hash.
 namespace tshtest
 {
-struct SScored { int32 Count = 1; };
-int64 ComputeDoubled (const SScored& Scored) { return static_cast<int64>(Scored.Count) * 2; }
+struct SScored
+{
+	int32 Count = 1;
+};
+
+
+int64 ComputeDoubled (const SScored& Scored)
+{
+	return static_cast<int64>(Scored.Count) * 2;
 }
+}
+
 
 FRT_DECLARE_TYPE(tshtest::SScored, "TagSchemaTest.Scored");
 FRT_REFLECT_STRUCT(tshtest::SScored, meta::DataAsset, meta::ComputedTag<&tshtest::ComputeDoubled>("Doubled"))
@@ -216,6 +343,7 @@ struct SBuild
 	size_t KeyCount = 0u;
 	reflect::TypeId Type = reflect::InvalidTypeId;
 };
+
 
 // One build of a type registered alone (with the types it references by name, TOthers): its TagSchemaHash while bound
 // and after its release (the stub's).
@@ -234,6 +362,7 @@ SBuild HashOf ()
 	return build;
 }
 }
+
 
 TEST(TagSchemaHashTest, WhatGatheringReadsBesidesTheTagKeysChangesTheHash)
 {
@@ -286,8 +415,10 @@ TEST(TagSchemaHashTest, TheShapeOfAFieldsTypeBelowItsKindChangesTheHash)
 	const std::pair<SBuild, SBuild> pairs[] = {
 		{ HashOf<tshtest::SGradedFull>(), HashOf<tshtest::SGradedFewer>() },
 		{ HashOf<tshtest::SListInts>(), HashOf<tshtest::SListFloats>() },
-		{ HashOf<tshtest::SLinkA, tshtest::STargetA, tshtest::STargetB>(),
-			HashOf<tshtest::SLinkB, tshtest::STargetA, tshtest::STargetB>() },
+		{
+			HashOf<tshtest::SLinkA, tshtest::STargetA, tshtest::STargetB>(),
+			HashOf<tshtest::SLinkB, tshtest::STargetA, tshtest::STargetB>()
+		},
 	};
 	const char* const what[] = {
 		"an untagged enum field's enum lost an entry (DATA004 checks the names)",
@@ -330,8 +461,11 @@ TEST(TagSchemaHashTest, AnotherBuildOfTheModuleChangesTheStampOfATypeWithFunctio
 		{
 			stamp.Bytes[i] = static_cast<uint8>(Seed * 7u + i);
 		}
-		const test::CScopedTestTypes types { { test::TypeDescOf<tshtest::SScored>(), test::TypeDescOf<tshtest::SItem>() }, "Core-Test.TagSchemaModule",
-			stamp };
+		const test::CScopedTestTypes types {
+			{ test::TypeDescOf<tshtest::SScored>(), test::TypeDescOf<tshtest::SItem>() },
+			"Core-Test.TagSchemaModule",
+			stamp
+		};
 		EXPECT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 		const reflect::TypeId scored = test::CScopedTestTypes::Find<tshtest::SScored>();
 		const reflect::TypeId item = test::CScopedTestTypes::Find<tshtest::SItem>();
@@ -350,7 +484,8 @@ TEST(TagSchemaHashTest, AnotherBuildOfTheModuleChangesTheStampOfATypeWithFunctio
 	EXPECT_EQ(first.ScoredHash, second.ScoredHash) << "no CodeStamp in the TagSchemaHash (frt.TagSchema.v7)";
 	EXPECT_FALSE(first.ItemStamp.IsValid()) << "a type without functions has no stamp";
 	EXPECT_EQ(first.ItemHash, second.ItemHash);
-	EXPECT_EQ(first.ItemHash, HashOf<tshtest::SItem>().Hash) << "nor does the module's name or stamp reach a plain type's hash";
+	EXPECT_EQ(first.ItemHash, HashOf<tshtest::SItem>().Hash)
+		<< "nor does the module's name or stamp reach a plain type's hash";
 	EXPECT_NE(first.ScoredHash, first.ItemHash);
 }
 
@@ -359,10 +494,12 @@ using namespace frt::assets;
 using namespace frt::assets::registry_test;
 using namespace frt::test_game;
 
+
 namespace
 {
 
 constexpr FStringLiteral RiflePath = "/Project/Weapons/Rifle.frt";
+
 
 struct SRulesGame
 {
@@ -393,6 +530,7 @@ struct SRulesGame
 	const CCoreModuleReleaseListener Core;
 	CGameModule Module;
 };
+
 
 std::optional<int64> GetIntTag (const CRegistryView& View, FStringView Path, FStringView Key)
 {
@@ -430,6 +568,7 @@ bool Has (const std::vector<uint32>& Codes, uint32 Code)
 }
 }
 
+
 TEST(TagSchemaHashTest, AReloadThatAddsAFormerNameAndARangeGathersTheDocumentAgain)
 {
 	std::error_code ec;
@@ -450,7 +589,12 @@ TEST(TagSchemaHashTest, AReloadThatAddsAFormerNameAndARangeGathersTheDocumentAga
 	CAssetRegistry registry(std::move(desc));
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-	ASSERT_TRUE(test::WaitUntil([&] { game.Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		game.Pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
 	// Base: Dmg is no field of the weapon (TYPE003), Damage keeps its default.
 	EXPECT_EQ(GetIntTag(registry.Live(), RiflePath, "Damage"), 10);
 	EXPECT_TRUE(Has(ProblemCodes(registry.Live(), RiflePath), Type003));
@@ -459,7 +603,12 @@ TEST(TagSchemaHashTest, AReloadThatAddsAFormerNameAndARangeGathersTheDocumentAga
 
 	// Rules: the same keys, defaults and schema record; Damage reads Dmg now, and may not exceed 11.
 	ASSERT_TRUE(game.Load("rules"));
-	ASSERT_TRUE(test::WaitUntil([&] { game.Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		game.Pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
 	EXPECT_EQ(reflect::CTypeRegistry::Get().Find(WeaponTypeName).Type, weapon);
 	EXPECT_NE(ComputeTagSchemaHash(weapon), baseHash);
 	EXPECT_EQ(registry.GetCounters().Analyzed - analyzed, 1u) << "the rifle gathered again";

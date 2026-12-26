@@ -74,6 +74,7 @@ FStringView StripRowFieldHead (FStringView Path, bool bRowSource, FStringView Ro
 	return StripRowFieldHead(Path, bRowSource);
 }
 
+
 namespace
 {
 [[nodiscard]] std::vector<FStringView> SplitFieldPath (FStringView Path)
@@ -91,18 +92,27 @@ namespace
 	return segments;
 }
 
+
 // One part of the path the gatherer writes for a reference: a field's name, an array's index, or a key (of a keyed array or
 // a map), which takes one or more of the path's segments.
 struct SFieldPathPart
 {
-	enum class EKind : uint8 { Field, Index, Key };
+	enum class EKind : uint8
+	{
+		Field,
+		Index,
+		Key
+	};
 
 	EKind Kind = EKind::Field;
 	FStringView Name;
 };
 
+
 // The parts of the paths of a reference of Type; none when its walk cannot be followed (a type it goes through is gone).
-[[nodiscard]] std::vector<SFieldPathPart> MakeFieldPathParts (const reflect::STypeInfo& Type, const reflect::SReferenceInfo& Reference)
+[[nodiscard]] std::vector<SFieldPathPart> MakeFieldPathParts (
+	const reflect::STypeInfo& Type,
+	const reflect::SReferenceInfo& Reference)
 {
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	std::vector<SFieldPathPart> parts;
@@ -131,8 +141,10 @@ struct SFieldPathPart
 		{
 			if (owner->Kind != reflect::EKind::Optional)
 			{
-				const bool bKey = owner->Kind == reflect::EKind::StringMap || (bFieldLevel && !field.KeyField.IsEmpty());
-				parts.push_back(SFieldPathPart { bKey ? SFieldPathPart::EKind::Key : SFieldPathPart::EKind::Index, {} });
+				const bool bKey =
+					owner->Kind == reflect::EKind::StringMap || (bFieldLevel && !field.KeyField.IsEmpty());
+				parts.push_back(
+					SFieldPathPart { bKey ? SFieldPathPart::EKind::Key : SFieldPathPart::EKind::Index, {} });
 				bFieldLevel = false;
 			}
 			owner = types.Get(owner->Element);
@@ -142,7 +154,9 @@ struct SFieldPathPart
 }
 
 // The fewest characters of keys with which Parts spell all of Segments; nullopt when they do not.
-[[nodiscard]] std::optional<uint32> MatchFieldPathParts (std::span<const SFieldPathPart> Parts, std::span<const FStringView> Segments)
+[[nodiscard]] std::optional<uint32> MatchFieldPathParts (
+	std::span<const SFieldPathPart> Parts,
+	std::span<const FStringView> Segments)
 {
 	constexpr uint32 None = ~0u;
 	std::vector<uint32> reached(Segments.size() + 1u, None);   // by segments spelled so far: the characters of keys in them
@@ -168,8 +182,12 @@ struct SFieldPathPart
 				}
 				continue;
 			}
-			const bool bFits = part.Kind == SFieldPathPart::EKind::Field ? segment == part.Name
-				: !segment.IsEmpty() && std::all_of(segment.GetData(), segment.GetData() + segment.Len(), [] (char C) { return C >= '0' && C <= '9'; });
+			const bool bFits = part.Kind == SFieldPathPart::EKind::Field
+				? segment == part.Name
+				: !segment.IsEmpty()
+					&& std::all_of(
+						segment.GetData(), segment.GetData() + segment.Len(),
+						[] (char C) { return C >= '0' && C <= '9'; });
 			if (bFits)
 			{
 				next[begin + 1u] = std::min(next[begin + 1u], reached[begin]);
@@ -180,6 +198,7 @@ struct SFieldPathPart
 	return reached.back() != None ? std::optional<uint32>(reached.back()) : std::nullopt;
 }
 }
+
 
 const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath)
 {
@@ -197,7 +216,8 @@ const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Typ
 		{
 			continue;
 		}
-		if (const std::optional<uint32> keys = MatchFieldPathParts(parts, segments); keys.has_value() && (found == nullptr || *keys < foundKeys))
+		if (const std::optional<uint32> keys = MatchFieldPathParts(parts, segments);
+			keys.has_value() && (found == nullptr || *keys < foundKeys))
 		{
 			found = &reference;
 			foundKeys = *keys;
@@ -226,7 +246,8 @@ const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Typ
 			}
 		}
 		// The path ends at the field or, where the field holds references, at one of them (an index or a key).
-		if (!bFailed && matched == fields.size() && matched > foundFields && (segments.back() == fields.back() || reference.bMulti))
+		if (!bFailed && matched == fields.size() && matched > foundFields
+			&& (segments.back() == fields.back() || reference.bMulti))
 		{
 			found = &reference;
 			foundFields = matched;
@@ -240,16 +261,22 @@ reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView Fie
 	return FindReferenceTarget(SourceType, FieldPath, bRowSource, {});
 }
 
-reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource, FStringView RowKey)
+reflect::TypeId FindReferenceTarget (
+	reflect::TypeId SourceType,
+	FStringView FieldPath,
+	bool bRowSource,
+	FStringView RowKey)
 {
 	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(SourceType);
 	if (info == nullptr || !info->bBound)
 	{
 		return reflect::InvalidTypeId;
 	}
-	const reflect::SReferenceInfo* reference = FindReferenceField(*info, StripRowFieldHead(FieldPath, bRowSource, RowKey));
+	const reflect::SReferenceInfo* reference =
+		FindReferenceField(*info, StripRowFieldHead(FieldPath, bRowSource, RowKey));
 	return reference != nullptr && IsRecordType(reference->Target) ? reference->Target : reflect::InvalidTypeId;
 }
+
 
 namespace
 {
@@ -260,6 +287,7 @@ struct SEdgeSource
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	FStringView Label;
 };
+
 
 class CEdgeSourceTypes
 {
@@ -298,12 +326,14 @@ private:
 };
 }
 
+
 void RestoreExpectedTypes (SRecordUpsert& Record)
 {
 	CEdgeSourceTypes sources(Record);
 	for (SEdgeDecl& edge : Record.Edges)
 	{
-		if (edge.ExpectedType == reflect::InvalidTypeId && !edge.FieldPath.IsEmpty() && HasAnyFlags(edge.Flags, EDepFlags::Declared))
+		if (edge.ExpectedType == reflect::InvalidTypeId && !edge.FieldPath.IsEmpty()
+			&& HasAnyFlags(edge.Flags, EDepFlags::Declared))
 		{
 			const SEdgeSource source = sources.Get(edge);
 			edge.ExpectedType = FindReferenceTarget(source.Type, edge.FieldPath, edge.FromSub != 0u, source.Label);
@@ -314,7 +344,8 @@ void RestoreExpectedTypes (SRecordUpsert& Record)
 void SetBundleDecls (SRecordUpsert& Record)
 {
 	Record.Bundles.clear();
-	if (std::none_of(Record.Edges.begin(), Record.Edges.end(), [] (const SEdgeDecl& Edge) { return IsBundleEdge(Edge.Flags); }))
+	if (std::none_of(
+		Record.Edges.begin(), Record.Edges.end(), [] (const SEdgeDecl& Edge) { return IsBundleEdge(Edge.Flags); }))
 	{
 		return;
 	}
@@ -329,15 +360,19 @@ void SetBundleDecls (SRecordUpsert& Record)
 			continue;
 		}
 		const auto [source, label] = sources.Get(edge);
-		const auto [it, bNew] = bundles.try_emplace(std::pair(source, StripRowFieldHead(edge.FieldPath, edge.FromSub != 0u, label)));
+		const auto [it, bNew] =
+			bundles.try_emplace(std::pair(source, StripRowFieldHead(edge.FieldPath, edge.FromSub != 0u, label)));
 		if (bNew)
 		{
 			const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(source);
-			const reflect::SReferenceInfo* reference = info != nullptr && info->bBound ? FindReferenceField(*info, it->first.second) : nullptr;
+			const reflect::SReferenceInfo* reference =
+				info != nullptr && info->bBound ? FindReferenceField(*info, it->first.second) : nullptr;
 			if (reference != nullptr && !reference->Bundle.IsEmpty())
 			{
 				const std::span<const FString> declared = GetDeclaredBundles(source);
-				const auto first = std::find_if(declared.begin(), declared.end(), [&] (const FString& Name) { return EqualPortable(Name.View(), reference->Bundle); });
+				const auto first = std::find_if(
+					declared.begin(), declared.end(),
+					[&] (const FString& Name) { return EqualPortable(Name.View(), reference->Bundle); });
 				it->second = first != declared.end() ? *first : FString(reference->Bundle);
 			}
 		}
@@ -375,11 +410,16 @@ const SMountRow* FindMountRowForPath (const SRegistryTables& Tables, FStringView
 	return FindMountRow(Tables, mountName);
 }
 
+
 namespace
 {
 template <typename TIsLive>
-uint32 FindRowExact (const SRegistryTables& Tables, const CPagedHashIndex& Index, const CPagedColumn<uint32>& Paths,
-	FStringView MountPath, TIsLive&& IsLive) noexcept
+uint32 FindRowExact (
+	const SRegistryTables& Tables,
+	const CPagedHashIndex& Index,
+	const CPagedColumn<uint32>& Paths,
+	FStringView MountPath,
+	TIsLive&& IsLive) noexcept
 {
 	const SMountRow* mount = FindMountRowForPath(Tables, MountPath);
 	if (mount == nullptr)
@@ -400,8 +440,12 @@ uint32 FindRowExact (const SRegistryTables& Tables, const CPagedHashIndex& Index
 }
 
 template <typename TIsLive>
-uint32 FindRowByMountRule (const SRegistryTables& Tables, const CPagedHashIndex& Index, const CPagedColumn<uint32>& Paths,
-	FStringView MountPath, TIsLive&& IsLive) noexcept
+uint32 FindRowByMountRule (
+	const SRegistryTables& Tables,
+	const CPagedHashIndex& Index,
+	const CPagedColumn<uint32>& Paths,
+	FStringView MountPath,
+	TIsLive&& IsLive) noexcept
 {
 	const uint32 exact = FindRowExact(Tables, Index, Paths, MountPath, IsLive);
 	if (exact != InvalidRow)
@@ -428,27 +472,32 @@ uint32 FindRowByMountRule (const SRegistryTables& Tables, const CPagedHashIndex&
 }
 }
 
+
 uint32 FindFileRowExact (const SRegistryTables& Tables, FStringView MountPath) noexcept
 {
-	return FindRowExact(Tables, Tables.Indices.FilesByPath, Tables.Files.Path, MountPath,
+	return FindRowExact(
+		Tables, Tables.Indices.FilesByPath, Tables.Files.Path, MountPath,
 		[&] (uint32 Row) { return Tables.Files.Folder[Row] != InvalidRow; });
 }
 
 uint32 FindFileRow (const SRegistryTables& Tables, FStringView MountPath) noexcept
 {
-	return FindRowByMountRule(Tables, Tables.Indices.FilesByPath, Tables.Files.Path, MountPath,
+	return FindRowByMountRule(
+		Tables, Tables.Indices.FilesByPath, Tables.Files.Path, MountPath,
 		[&] (uint32 Row) { return Tables.Files.Folder[Row] != InvalidRow; });
 }
 
 uint32 FindFolderRowExact (const SRegistryTables& Tables, FStringView MountPath) noexcept
 {
-	return FindRowExact(Tables, Tables.Indices.FoldersByPath, Tables.Folders.Path, MountPath,
+	return FindRowExact(
+		Tables, Tables.Indices.FoldersByPath, Tables.Folders.Path, MountPath,
 		[&] (uint32 Row) { return Tables.Folders.Mount[Row] != InvalidMountId; });
 }
 
 uint32 FindFolderRow (const SRegistryTables& Tables, FStringView MountPath) noexcept
 {
-	return FindRowByMountRule(Tables, Tables.Indices.FoldersByPath, Tables.Folders.Path, MountPath,
+	return FindRowByMountRule(
+		Tables, Tables.Indices.FoldersByPath, Tables.Folders.Path, MountPath,
 		[&] (uint32 Row) { return Tables.Folders.Mount[Row] != InvalidMountId; });
 }
 
@@ -458,7 +507,8 @@ uint32 FindFolderRowsPortable (const SRegistryTables& Tables, FStringView MountP
 	uint32 matches = 0u;
 	Tables.Indices.FoldersByPortablePath.ForEach(HashPortable(MountPath), [&] (uint32 Row)
 	{
-		if (Tables.Folders.Mount[Row] != InvalidMountId && EqualPortable(Tables.Paths.Get(Tables.Folders.Path[Row]), MountPath))
+		if (Tables.Folders.Mount[Row] != InvalidMountId
+			&& EqualPortable(Tables.Paths.Get(Tables.Folders.Path[Row]), MountPath))
 		{
 			++matches;
 			OutRow = OutRow == InvalidRow || Row < OutRow ? Row : OutRow;
@@ -467,6 +517,7 @@ uint32 FindFolderRowsPortable (const SRegistryTables& Tables, FStringView MountP
 	});
 	return matches;
 }
+
 
 namespace
 {
@@ -478,7 +529,11 @@ namespace
  * costs one dependent load less than going through the path's PATHS id: a cache miss each on a cold lookup, about a
  * fifth of §5.11's path row at 100k assets on a die whose L3 does not hold the tables.
  */
-uint32 FindRecordRowsFolded (const SRegistryTables& Tables, FStringView Folded, uint64 PortableHash, uint32& OutRow) noexcept
+uint32 FindRecordRowsFolded (
+	const SRegistryTables& Tables,
+	FStringView Folded,
+	uint64 PortableHash,
+	uint32& OutRow) noexcept
 {
 	OutRow = InvalidRow;
 	uint32 matches = 0u;
@@ -496,6 +551,7 @@ uint32 FindRecordRowsFolded (const SRegistryTables& Tables, FStringView Folded, 
 }
 }
 
+
 uint32 FindRecordRowsPortable (const SRegistryTables& Tables, FStringView FileMountPath, uint32& OutRow) noexcept
 {
 	if (FileMountPath.Len() <= registry_detail::FastCaseBytes)
@@ -504,13 +560,18 @@ uint32 FindRecordRowsPortable (const SRegistryTables& Tables, FStringView FileMo
 		if ((registry_detail::LowerAscii(FileMountPath, folded) & 0x80u) == 0u)
 		{
 			// HashPortable of an ASCII text is the hash of these bytes.
-			return FindRecordRowsFolded(Tables, FStringView(folded, FileMountPath.Len()), hash::HashBytes(folded, FileMountPath.Len()), OutRow);
+			return FindRecordRowsFolded(
+				Tables, FStringView(folded, FileMountPath.Len()), hash::HashBytes(folded, FileMountPath.Len()), OutRow);
 		}
 	}
 	return FindRecordRowsPortableHashed(Tables, FileMountPath, HashPortable(FileMountPath), OutRow);
 }
 
-uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables, FStringView FileMountPath, uint64 PortableHash, uint32& OutRow) noexcept
+uint32 FindRecordRowsPortableHashed (
+	const SRegistryTables& Tables,
+	FStringView FileMountPath,
+	uint64 PortableHash,
+	uint32& OutRow) noexcept
 {
 	if (FileMountPath.Len() <= registry_detail::FastCaseBytes)
 	{
@@ -573,10 +634,12 @@ uint32 FindSubEntryRow (const SRegistryTables& Tables, uint32 AssetRow, uint64 S
 	}
 	// Its own entry, also when a preferred record has the same GUID, and so the same ids (FindRecordValueById64).
 	uint32 found = InvalidRow;
-	Tables.Indices.RecordsById64.ForEach(MixRegistryKey(MakeAssetId64(SAssetId { Tables.Assets.Guid[AssetRow], SubId }).Value), [&] (uint32 Value)
+	Tables.Indices.RecordsById64.ForEach(
+		MixRegistryKey(MakeAssetId64(SAssetId { Tables.Assets.Guid[AssetRow], SubId }).Value), [&] (uint32 Value)
 	{
 		const uint32 sub = Value & ~SubEntryBit;
-		if ((Value & SubEntryBit) != 0u && Tables.SubEntries.Owner[sub] == AssetRow && Tables.SubEntries.SubId[sub] == SubId)
+		if ((Value & SubEntryBit) != 0u && Tables.SubEntries.Owner[sub] == AssetRow
+			&& Tables.SubEntries.SubId[sub] == SubId)
 		{
 			found = sub;
 		}
@@ -631,7 +694,11 @@ uint32 FindProblemSubject (const SRegistryTables& Tables, FStringView Subject) n
 	return found;
 }
 
-uint32 FindRecordRowsByFormerPath (const SRegistryTables& Tables, FStringView FileMountPath, uint64 PortableHash, uint32& OutRow) noexcept
+uint32 FindRecordRowsByFormerPath (
+	const SRegistryTables& Tables,
+	FStringView FileMountPath,
+	uint64 PortableHash,
+	uint32& OutRow) noexcept
 {
 	OutRow = InvalidRow;
 	uint32 matches = 0u;
@@ -709,7 +776,8 @@ bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& Ou
 
 uint64 GetResolvedSub (const SRegistryTables& Tables, const STargetRow& Target) noexcept
 {
-	if (Target.Kind != ETargetKind::Guid || !Target.bRedirected || Target.State != ETargetState::Resolved || Target.TargetSub == 0u)
+	if (Target.Kind != ETargetKind::Guid || !Target.bRedirected || Target.State != ETargetState::Resolved
+		|| Target.TargetSub == 0u)
 	{
 		return Target.TargetSub;
 	}
@@ -717,7 +785,9 @@ uint64 GetResolvedSub (const SRegistryTables& Tables, const STargetRow& Target) 
 	// ledger, which may lead to another id under another GUID), or for a consolidated GUID the same one of the record it is now.
 	uint32 row = InvalidRow;
 	uint64 sub = 0u;
-	return ResolveAlias(Tables, SAssetId { Target.Guid, Target.TargetSub }, row, sub) && row == Target.Resolved ? sub : Target.TargetSub;
+	return ResolveAlias(Tables, SAssetId { Target.Guid, Target.TargetSub }, row, sub) && row == Target.Resolved
+		? sub
+		: Target.TargetSub;
 }
 
 uint32 FindMetaCopyRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept
@@ -735,6 +805,7 @@ uint32 FindMetaCopyRow (const SRegistryTables& Tables, const SGuid& Guid) noexce
 	return found;
 }
 
+
 namespace
 {
 std::atomic<uint64> NextMetaBlockSerial { 1u };
@@ -747,14 +818,18 @@ std::shared_ptr<SMetaBlock> NewMetaBlock (uint32 Bytes)
 	return block;
 }
 
+
 // The last block this thread decompressed (ReadMetaBytes), by serial.
 struct SMetaBlockCache
 {
 	uint64 Serial = 0u;
 	std::vector<uint8> Raw;
 };
+
+
 thread_local SMetaBlockCache MetaBlockCache;
 }
+
 
 bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::vector<uint8>& Out)
 {
@@ -763,7 +838,8 @@ bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::vector<uint8>
 		Out.assign(Block.Data.get(), Block.Data.get() + (std::min)(OpenFill, Block.RawSize));
 		return true;
 	}
-	std::optional<std::vector<uint8>> raw = compression::DecompressZstd(std::span<const uint8>(Block.Data.get(), Block.Size), Block.RawSize);
+	std::optional<std::vector<uint8>> raw =
+		compression::DecompressZstd(std::span<const uint8>(Block.Data.get(), Block.Size), Block.RawSize);
 	if (!raw.has_value())
 	{
 		Out.clear();
@@ -782,7 +858,8 @@ bool ReadMetaBytes (const SRegistryTables& Tables, const SMetaBytesRef& Ref, std
 	}
 	const SMetaBlock& block = *Tables.MetaBlocks[Ref.Block];
 	// Only the last block may be open, and this view knows MetaOpenFill bytes of it.
-	const uint32 known = block.bCompressed || Ref.Block + 1u < Tables.MetaBlocks.size() ? block.RawSize : Tables.MetaOpenFill;
+	const uint32 known =
+		block.bCompressed || Ref.Block + 1u < Tables.MetaBlocks.size() ? block.RawSize : Tables.MetaOpenFill;
 	if (static_cast<uint64>(Ref.Offset) + Ref.Size > known)
 	{
 		return false;
@@ -986,7 +1063,8 @@ bool IsUnderivedRow (FStringView Label, uint64 SubId) noexcept
 
 uint32 FindTableRow (const SRegistryTables& Tables, uint32 TableRow, FStringView Key) noexcept
 {
-	if (TableRow >= Tables.Assets.File.Size() || Tables.Assets.File[TableRow] == InvalidRow || Key.IsEmpty() || Key.Contains(':'))
+	if (TableRow >= Tables.Assets.File.Size() || Tables.Assets.File[TableRow] == InvalidRow || Key.IsEmpty()
+		|| Key.Contains(':'))
 	{
 		return InvalidRow;
 	}
@@ -1015,14 +1093,22 @@ SPoolRange GetBundleRows (const SRegistryTables& Tables, uint32 AssetRow) noexce
 {
 	const uint32 redirect = Tables.Assets.Redirect[AssetRow];
 	const SPoolRange rows = redirect != InvalidRow ? Tables.Redirects.Bundles[redirect] : SPoolRange {};
-	return rows.Count != 0u && !GetPrimaryAlias(Tables.Assets.AssetType[AssetRow], Tables.Assets.Type[AssetRow]).IsEmpty() ? rows : SPoolRange {};
+	return rows.Count != 0u
+			&& !GetPrimaryAlias(Tables.Assets.AssetType[AssetRow], Tables.Assets.Type[AssetRow]).IsEmpty()
+		? rows
+		: SPoolRange {};
 }
 
-uint32 FindTableRowRedirected (const SRegistryTables& Tables, uint32 TableRow, FStringView Key, bool& bOutRedirected) noexcept
+uint32 FindTableRowRedirected (
+	const SRegistryTables& Tables,
+	uint32 TableRow,
+	FStringView Key,
+	bool& bOutRedirected) noexcept
 {
 	bOutRedirected = false;
 	const uint32 exact = FindTableRow(Tables, TableRow, Key);
-	if (exact != InvalidRow || TableRow >= Tables.Assets.File.Size() || Tables.Assets.File[TableRow] == InvalidRow || Key.IsEmpty() || Key.Contains(':'))
+	if (exact != InvalidRow || TableRow >= Tables.Assets.File.Size() || Tables.Assets.File[TableRow] == InvalidRow
+		|| Key.IsEmpty() || Key.Contains(':'))
 	{
 		return exact;
 	}
@@ -1069,7 +1155,9 @@ bool IsEdgeLive (const SRegistryTables& Tables, uint32 Source, uint32 Edge) noex
 
 const SEdgeRow& GetEdgeRow (const SRegistryTables& Tables, uint32 Edge) noexcept
 {
-	return (Edge & OverflowEdgeBit) != 0u ? Tables.Graph.OverflowEdges[Edge & ~OverflowEdgeBit] : Tables.Graph.BaseEdges[Edge];
+	return (Edge & OverflowEdgeBit) != 0u
+		? Tables.Graph.OverflowEdges[Edge & ~OverflowEdgeBit]
+		: Tables.Graph.BaseEdges[Edge];
 }
 
 SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
@@ -1077,14 +1165,14 @@ SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
 	SRegistryMemoryStats stats;
 	const SFilesTable& files = Tables.Files;
 	stats.Files = files.Folder.GetResidentBytes() + files.LeafName.GetResidentBytes() + files.Path.GetResidentBytes()
-		+ files.FoldedPath.GetResidentBytes() + files.Mount.GetResidentBytes() + files.Size.GetResidentBytes() + files.MTime.GetResidentBytes()
-		+ files.Identity.GetResidentBytes() + files.ContentHash.GetResidentBytes() + files.MetaHash.GetResidentBytes()
-		+ files.Class.GetResidentBytes() + files.BaseClass.GetResidentBytes() + files.MetaState.GetResidentBytes()
-		+ files.Record.GetResidentBytes() + files.PathRank.GetResidentBytes();
+		+ files.FoldedPath.GetResidentBytes() + files.Mount.GetResidentBytes() + files.Size.GetResidentBytes()
+		+ files.MTime.GetResidentBytes() + files.Identity.GetResidentBytes() + files.ContentHash.GetResidentBytes()
+		+ files.MetaHash.GetResidentBytes() + files.Class.GetResidentBytes() + files.BaseClass.GetResidentBytes()
+		+ files.MetaState.GetResidentBytes() + files.Record.GetResidentBytes() + files.PathRank.GetResidentBytes();
 	const SFoldersTable& folders = Tables.Folders;
-	stats.Folders = folders.Parent.GetResidentBytes() + folders.Name.GetResidentBytes() + folders.PreorderBegin.GetResidentBytes()
-		+ folders.PreorderEnd.GetResidentBytes() + folders.RuleFile.GetResidentBytes() + folders.Path.GetResidentBytes()
-		+ folders.Mount.GetResidentBytes();
+	stats.Folders = folders.Parent.GetResidentBytes() + folders.Name.GetResidentBytes()
+		+ folders.PreorderBegin.GetResidentBytes() + folders.PreorderEnd.GetResidentBytes()
+		+ folders.RuleFile.GetResidentBytes() + folders.Path.GetResidentBytes() + folders.Mount.GetResidentBytes();
 	stats.RuleFiles = Tables.RuleFiles.Mount.GetResidentBytes() + Tables.RuleFiles.Folder.GetResidentBytes()
 		+ Tables.RuleFiles.RulesHash.GetResidentBytes();
 	const SAssetsTable& assets = Tables.Assets;
@@ -1094,17 +1182,20 @@ SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
 		+ assets.PrimaryName.GetResidentBytes() + assets.Labels.GetResidentBytes() + assets.FirstSub.GetResidentBytes()
 		+ assets.NumSubs.GetResidentBytes() + assets.TypeRow.GetResidentBytes() + assets.ImportStatus.GetResidentBytes()
 		+ assets.Problems.GetResidentBytes() + assets.AnalyzeStamp.GetResidentBytes() + assets.Name.GetResidentBytes()
-		+ assets.ChangedRevision.GetResidentBytes() + assets.Companions.GetResidentBytes() + assets.BaseEdges.GetResidentBytes()
-		+ assets.BaseEdgesMasked.GetResidentBytes() + assets.OverflowEdges.GetResidentBytes() + assets.Redirect.GetResidentBytes()
+		+ assets.ChangedRevision.GetResidentBytes() + assets.Companions.GetResidentBytes()
+		+ assets.BaseEdges.GetResidentBytes() + assets.BaseEdgesMasked.GetResidentBytes()
+		+ assets.OverflowEdges.GetResidentBytes() + assets.Redirect.GetResidentBytes()
 		+ assets.RowType.GetResidentBytes();
 	stats.Identity = Tables.AliasEntries.GetResidentBytes() + Tables.FormerPaths.GetResidentBytes()
 		+ Tables.FormerNames.GetResidentBytes() + Tables.Bundles.GetResidentBytes()
 		+ Tables.Redirects.Aliases.GetResidentBytes() + Tables.Redirects.FormerPaths.GetResidentBytes()
 		+ Tables.Redirects.FormerNames.GetResidentBytes() + Tables.Redirects.Bundles.GetResidentBytes()
-		+ Tables.MetaCopies.Guid.GetResidentBytes() + Tables.MetaCopies.Hash.GetResidentBytes() + Tables.MetaCopies.Bytes.GetResidentBytes()
-		+ Tables.MetaCopies.SourcePath.GetResidentBytes() + Tables.MetaBlocks.capacity() * sizeof(std::shared_ptr<const SMetaBlock>)
-		+ Tables.Tombstones.Guid.GetResidentBytes() + Tables.Tombstones.LastPath.GetResidentBytes() + Tables.Tombstones.Hash.GetResidentBytes()
-		+ Tables.Tombstones.Identity.GetResidentBytes() + Tables.Tombstones.RemovedFileTime.GetResidentBytes();
+		+ Tables.MetaCopies.Guid.GetResidentBytes() + Tables.MetaCopies.Hash.GetResidentBytes()
+		+ Tables.MetaCopies.Bytes.GetResidentBytes() + Tables.MetaCopies.SourcePath.GetResidentBytes()
+		+ Tables.MetaBlocks.capacity() * sizeof(std::shared_ptr<const SMetaBlock>)
+		+ Tables.Tombstones.Guid.GetResidentBytes() + Tables.Tombstones.LastPath.GetResidentBytes()
+		+ Tables.Tombstones.Hash.GetResidentBytes() + Tables.Tombstones.Identity.GetResidentBytes()
+		+ Tables.Tombstones.RemovedFileTime.GetResidentBytes();
 	for (const std::shared_ptr<const SMetaBlock>& block : Tables.MetaBlocks)
 	{
 		stats.Identity += GetMetaBlockResidentBytes(*block);
@@ -1123,10 +1214,11 @@ SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
 		}
 	}
 	const SGraphTables& graph = Tables.Graph;
-	stats.Graph = graph.BaseEdges.GetResidentBytes() + graph.OverflowEdges.GetResidentBytes() + graph.Targets.GetResidentBytes()
-		+ graph.BaseReverse.GetResidentBytes() + graph.BaseReverseEdges.GetResidentBytes()
-		+ graph.OverflowReverseHead.GetResidentBytes() + graph.OverflowReverseEdges.GetResidentBytes()
-		+ graph.TargetsByKey.GetResidentBytes() + graph.TargetsByResolved.GetResidentBytes();
+	stats.Graph = graph.BaseEdges.GetResidentBytes() + graph.OverflowEdges.GetResidentBytes()
+		+ graph.Targets.GetResidentBytes() + graph.BaseReverse.GetResidentBytes()
+		+ graph.BaseReverseEdges.GetResidentBytes() + graph.OverflowReverseHead.GetResidentBytes()
+		+ graph.OverflowReverseEdges.GetResidentBytes() + graph.TargetsByKey.GetResidentBytes()
+		+ graph.TargetsByResolved.GetResidentBytes();
 	stats.Names = Tables.Names.GetResidentBytes();
 	stats.Strings = Tables.Strings.GetResidentBytes() + Tables.Paths.GetResidentBytes();
 	stats.Labels = Tables.Labels.GetResidentBytes() + Tables.Companions.GetResidentBytes();
@@ -1149,21 +1241,25 @@ SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
 	stats.Indices = indices.FilesByPath.GetResidentBytes() + indices.FilesByPortablePath.GetResidentBytes()
 		+ indices.FoldersByPath.GetResidentBytes() + indices.FoldersByPortablePath.GetResidentBytes()
 		+ indices.RecordsByPortablePath.GetResidentBytes() + indices.RecordsByGuid.GetResidentBytes()
-		+ indices.RecordsById64.GetResidentBytes() + indices.Aliases.GetResidentBytes() + indices.RecordsByFormerPath.GetResidentBytes()
-		+ indices.MetaCopiesByGuid.GetResidentBytes() + indices.TombstonesByGuid.GetResidentBytes()
-		+ indices.PrimaryByName.GetResidentBytes() + indices.PrimaryByRecord.GetResidentBytes() + indices.RowReferrersByRow.GetResidentBytes()
-		+ indices.UnderivedRowsByKey.GetResidentBytes() + indices.FormerNamesByName.GetResidentBytes() + indices.FormerNamesByRecord.GetResidentBytes()
-		+ Tables.FormerPrimaries.Record.GetResidentBytes() + Tables.FormerPrimaries.Alias.GetResidentBytes()
-		+ Tables.FormerPrimaries.Name.GetResidentBytes() + Tables.FormerPrimaries.Source.GetResidentBytes()
-		+ Tables.Primaries.Record.GetResidentBytes() + Tables.Primaries.Alias.GetResidentBytes() + Tables.Primaries.Name.GetResidentBytes()
-		+ Tables.RowReferrers.Table.GetResidentBytes() + Tables.RowReferrers.RowId.GetResidentBytes() + Tables.RowReferrers.Count.GetResidentBytes();
-	stats.Total = stats.Files + stats.Folders + stats.RuleFiles + stats.Assets + stats.SubEntries + stats.TypeTables + stats.Graph
-		+ stats.Names + stats.Strings + stats.Labels + stats.Problems + stats.Identity + stats.Indices;
+		+ indices.RecordsById64.GetResidentBytes() + indices.Aliases.GetResidentBytes()
+		+ indices.RecordsByFormerPath.GetResidentBytes() + indices.MetaCopiesByGuid.GetResidentBytes()
+		+ indices.TombstonesByGuid.GetResidentBytes() + indices.PrimaryByName.GetResidentBytes()
+		+ indices.PrimaryByRecord.GetResidentBytes() + indices.RowReferrersByRow.GetResidentBytes()
+		+ indices.UnderivedRowsByKey.GetResidentBytes() + indices.FormerNamesByName.GetResidentBytes()
+		+ indices.FormerNamesByRecord.GetResidentBytes() + Tables.FormerPrimaries.Record.GetResidentBytes()
+		+ Tables.FormerPrimaries.Alias.GetResidentBytes() + Tables.FormerPrimaries.Name.GetResidentBytes()
+		+ Tables.FormerPrimaries.Source.GetResidentBytes() + Tables.Primaries.Record.GetResidentBytes()
+		+ Tables.Primaries.Alias.GetResidentBytes() + Tables.Primaries.Name.GetResidentBytes()
+		+ Tables.RowReferrers.Table.GetResidentBytes() + Tables.RowReferrers.RowId.GetResidentBytes()
+		+ Tables.RowReferrers.Count.GetResidentBytes();
+	stats.Total = stats.Files + stats.Folders + stats.RuleFiles + stats.Assets + stats.SubEntries + stats.TypeTables
+		+ stats.Graph + stats.Names + stats.Strings + stats.Labels + stats.Problems + stats.Identity + stats.Indices;
 	return stats;
 }
 
 
 // ---------------- CRegistryView ----------------
+
 
 namespace
 {
@@ -1171,17 +1267,15 @@ STagValue DecodeTag (const SRegistryTables& Tables, ETagType Type, uint64 Bits)
 {
 	switch (Type)
 	{
-	case ETagType::Name:
-		return STagValue::FromName(Tables.Names.Get(static_cast<uint32>(Bits)));
-	case ETagType::String:
-		return STagValue::FromString(Tables.Strings.Get(static_cast<uint32>(Bits)));
-	default:
-	{
-		STagValue value;
-		value.Type = Type;
-		value.Bits = Bits;
-		return value;
-	}
+		case ETagType::Name: return STagValue::FromName(Tables.Names.Get(static_cast<uint32>(Bits)));
+		case ETagType::String: return STagValue::FromString(Tables.Strings.Get(static_cast<uint32>(Bits)));
+		default:
+		{
+			STagValue value;
+			value.Type = Type;
+			value.Bits = Bits;
+			return value;
+		}
 	}
 }
 
@@ -1190,6 +1284,7 @@ bool MatchesFlags (EDepFlags Flags, EDepFlags Require, EDepFlags Exclude) noexce
 	return HasAllFlags(Flags, Require) && !HasAnyFlags(Flags, Exclude);
 }
 }
+
 
 CRegistryView::CRegistryView ()
 {
@@ -1232,7 +1327,8 @@ bool CRegistryView::IsOfType (SRecordId Record, FStringView TypeName) const noex
 	{
 		return false;
 	}
-	reflect::TypeId type = Record.IsSubEntry() ? Tables.SubEntries.Type[Record.Value & ~SubEntryBit] : Tables.Assets.Type[Record.Value];
+	reflect::TypeId type =
+		Record.IsSubEntry() ? Tables.SubEntries.Type[Record.Value & ~SubEntryBit] : Tables.Assets.Type[Record.Value];
 	// The type, then its base chain, bounded against a cycle.
 	for (uint32 depth = 0u; type != reflect::InvalidTypeId && depth < reflect::CTypeRegistry::MaxTypes; ++depth)
 	{
@@ -1291,7 +1387,8 @@ std::optional<SRecordId> CRegistryView::FindCanonical (const SAssetId& Id) const
 		uint32 found = InvalidRow;
 		Tables.Indices.RecordsByGuid.ForEach(HashGuid(Id.Guid), [&] (uint32 Row)
 		{
-			if (Tables.Assets.File[Row] != InvalidRow && Tables.Assets.Guid[Row] == Id.Guid && IsPreferredGuidRow(Tables, Row, found))
+			if (Tables.Assets.File[Row] != InvalidRow && Tables.Assets.Guid[Row] == Id.Guid
+				&& IsPreferredGuidRow(Tables, Row, found))
 			{
 				found = Row;
 			}
@@ -1328,7 +1425,10 @@ std::optional<SRecordId> CRegistryView::Find (SAssetId64 Id) const
 	return value != InvalidRow ? std::optional<SRecordId>(MakeRecordId(value)) : std::nullopt;
 }
 
-std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiagnostic* OutError, SDiagnostic* OutNotice) const
+std::optional<SRecordId> CRegistryView::FindByPath (
+	FStringView MountPath,
+	SDiagnostic* OutError,
+	SDiagnostic* OutNotice) const
 {
 	// The splits, in the order they are tried: the whole text, then before each '#' from the last to the first (one
 	// at offset 0 names no file). Found as they are tried: a lookup allocates nothing.
@@ -1358,7 +1458,8 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 		OutNotice->Severity = ESeverity::Info;
 		OutNotice->Code = Ref006;
 		OutNotice->Subject = FString(onDisk);
-		OutNotice->Message = bFormer ? FString::Format("'{}' is a former path of '{}' (FormerPaths)", FilePart, onDisk)
+		OutNotice->Message = bFormer
+			? FString::Format("'{}' is a former path of '{}' (FormerPaths)", FilePart, onDisk)
 			: FString::Format("'{}' is spelled '{}' on disk", FilePart, onDisk);
 	};
 	if (OutNotice != nullptr)
@@ -1376,7 +1477,8 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 		{
 			const FStringView filePart = MountPath.Left(split);
 			uint32 row = InvalidRow;
-			const uint32 matches = bFormer ? FindRecordRowsByFormerPath(Tables, filePart, HashPortable(filePart), row)
+			const uint32 matches = bFormer
+				? FindRecordRowsByFormerPath(Tables, filePart, HashPortable(filePart), row)
 				: FindRecordRowsPortable(Tables, filePart, row);
 			if (matches == 0u)
 			{
@@ -1390,12 +1492,15 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 					OutError->Severity = ESeverity::Error;
 					OutError->Code = Path001;
 					OutError->Subject = FString(filePart);
-					OutError->Message = FString::Format("'{}' matches {} files that differ only in case", filePart, matches);
+					OutError->Message =
+						FString::Format("'{}' matches {} files that differ only in case", filePart, matches);
 				}
 				return std::nullopt;
 			}
 			notice(row, filePart, bFormer);
-			const std::optional<FStringView> label = split == MountPath.Len() ? std::optional<FStringView>() : std::optional<FStringView>(MountPath.RightChop(split + 1u));
+			const std::optional<FStringView> label = split == MountPath.Len()
+				? std::optional<FStringView>()
+				: std::optional<FStringView>(MountPath.RightChop(split + 1u));
 			bool bFormerKey = false;
 			const std::optional<SRecordId> record = FindInRecord(row, label, bFormerKey);
 			if (bFormerKey && OutNotice != nullptr && OutNotice->Code == 0u)
@@ -1406,12 +1511,14 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 				OutNotice->Subject = FString(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[row]]));
 				OutNotice->Message = FString::Format("'{}' is a former key of the row '{}'", *label, key);
 			}
-			else if (OutNotice != nullptr && OutNotice->Code == 0u && record && label && IsLabelRespelled(Tables, record->Value & ~SubEntryBit, *label))
+			else if (OutNotice != nullptr && OutNotice->Code == 0u && record && label
+				&& IsLabelRespelled(Tables, record->Value & ~SubEntryBit, *label))
 			{
 				OutNotice->Severity = ESeverity::Info;
 				OutNotice->Code = Ref006;
 				OutNotice->Subject = FString(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[row]]));
-				OutNotice->Message = FString::Format("'{}' is spelled '{}' in the file", *label,
+				OutNotice->Message = FString::Format(
+					"'{}' is spelled '{}' in the file", *label,
 					Tables.Names.Get(Tables.SubEntries.Key[record->Value & ~SubEntryBit]));
 			}
 			return record;
@@ -1423,7 +1530,10 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 // The record of an ASSETS row (no label), or its sub-entry of that label: a row's key (no ':') byte for byte through
 // FindTableRow, else the row that had the key before a rename (FindTableRowRedirected, bOutFormerKey), as "DataTable:T#Row"
 // and a package resolve it; an imported sub-asset's label through FindSubAssetRow, as an edge's target does.
-std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<FStringView> Label, bool& bOutFormerKey) const
+std::optional<SRecordId> CRegistryView::FindInRecord (
+	uint32 Row,
+	std::optional<FStringView> Label,
+	bool& bOutFormerKey) const
 {
 	bOutFormerKey = false;
 	if (!Label.has_value())
@@ -1500,7 +1610,8 @@ std::optional<SRecordId> CRegistryView::FindPrimary (FStringView Alias, FStringV
 		OutNotice->Severity = ESeverity::Info;
 		OutNotice->Code = Ref006;
 		OutNotice->Subject = FString(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[match.Row]]));
-		OutNotice->Message = FString::Format("'{}:{}' is a former name of '{}:{}' ({})", Alias, Name, Alias,
+		OutNotice->Message = FString::Format(
+			"'{}:{}' is a former name of '{}:{}' ({})", Alias, Name, Alias,
 			Tables.Names.Get(GetPrimaryNameId(Tables, match.Row)), DescribeFormerNameSource(match.Source));
 	}
 	return MakeRecordId(match.Row);
@@ -1549,13 +1660,19 @@ std::optional<SRecordId> CRegistryView::FindRow (SRecordId Table, uint64 RowId) 
 	}
 	const uint32 sub = FindSubEntryRow(Tables, Table.Value, RowId);
 	return sub != InvalidRow && !Tables.Names.Get(Tables.SubEntries.Key[sub]).Contains(':')
-		? std::optional<SRecordId>(MakeRecordId(SubEntryBit | sub)) : std::nullopt;
+		? std::optional<SRecordId>(MakeRecordId(SubEntryBit | sub))
+		: std::nullopt;
 }
 
-std::optional<SRecordId> CRegistryView::FindRowRedirected (SRecordId Table, FStringView RowKey, bool* bOutRedirected) const
+std::optional<SRecordId> CRegistryView::FindRowRedirected (
+	SRecordId Table,
+	FStringView RowKey,
+	bool* bOutRedirected) const
 {
 	bool bRedirected = false;
-	const uint32 sub = IsValid(Table) && !Table.IsSubEntry() ? FindTableRowRedirected(Tables, Table.Value, RowKey, bRedirected) : InvalidRow;
+	const uint32 sub = IsValid(Table) && !Table.IsSubEntry()
+		? FindTableRowRedirected(Tables, Table.Value, RowKey, bRedirected)
+		: InvalidRow;
 	if (bOutRedirected != nullptr)
 	{
 		*bOutRedirected = bRedirected;
@@ -1583,7 +1700,7 @@ uint32 CRegistryView::GetRowReferrerCount (SRecordId Table, uint64 RowId) const 
 	return IsValid(Table) && !Table.IsSubEntry() ? assets::GetRowReferrerCount(Tables, Table.Value, RowId) : 0u;
 }
 
-void CRegistryView::ForEachSubEntry (SRecordId Record, TFunctionRef<void (SRecordId)> Visit) const
+void CRegistryView::ForEachSubEntry (SRecordId Record, TFunctionRef<void(SRecordId)> Visit) const
 {
 	if (!IsValid(Record) || Record.IsSubEntry())
 	{
@@ -1605,6 +1722,7 @@ SRecordId CRegistryView::GetOwner (SRecordId Record) const noexcept
 	}
 	return Record.IsSubEntry() ? MakeRecordId(Tables.SubEntries.Owner[Record.Value & ~SubEntryBit]) : Record;
 }
+
 
 namespace
 {
@@ -1647,6 +1765,7 @@ void ForEachValueOfKey (const SRegistryTables& Tables, const CTypeTable& Table, 
 }
 }
 
+
 bool CRegistryView::GetTag (SRecordId Record, FStringView TagName, STagValue& Out) const
 {
 	bool bFound = false;
@@ -1661,7 +1780,10 @@ bool CRegistryView::GetTag (SRecordId Record, FStringView TagName, STagValue& Ou
 	return bFound;
 }
 
-void CRegistryView::ForEachTagValue (SRecordId Record, FStringView TagName, TFunctionRef<void (const STagValue&)> Visit) const
+void CRegistryView::ForEachTagValue (
+	SRecordId Record,
+	FStringView TagName,
+	TFunctionRef<void(const STagValue&)> Visit) const
 {
 	reflect::TypeId type = reflect::InvalidTypeId;
 	uint32 row = InvalidRow;
@@ -1680,7 +1802,7 @@ void CRegistryView::ForEachTagValue (SRecordId Record, FStringView TagName, TFun
 	}
 }
 
-void CRegistryView::ForEachTag (SRecordId Record, TFunctionRef<void (FStringView Key, const STagValue&)> Visit) const
+void CRegistryView::ForEachTag (SRecordId Record, TFunctionRef<void(FStringView Key, const STagValue&)> Visit) const
 {
 	reflect::TypeId type = reflect::InvalidTypeId;
 	uint32 row = InvalidRow;
@@ -1696,7 +1818,7 @@ void CRegistryView::ForEachTag (SRecordId Record, TFunctionRef<void (FStringView
 	}
 }
 
-void CRegistryView::ForEachLabel (SRecordId Record, TFunctionRef<void (FStringView Label, bool bRule)> Visit) const
+void CRegistryView::ForEachLabel (SRecordId Record, TFunctionRef<void(FStringView Label, bool bRule)> Visit) const
 {
 	if (!IsValid(Record) || Record.IsSubEntry())
 	{
@@ -1710,7 +1832,7 @@ void CRegistryView::ForEachLabel (SRecordId Record, TFunctionRef<void (FStringVi
 	}
 }
 
-void CRegistryView::ForEachCompanion (SRecordId Record, TFunctionRef<void (FStringView MountPath)> Visit) const
+void CRegistryView::ForEachCompanion (SRecordId Record, TFunctionRef<void(FStringView MountPath)> Visit) const
 {
 	if (!IsValid(Record) || Record.IsSubEntry())
 	{
@@ -1723,7 +1845,7 @@ void CRegistryView::ForEachCompanion (SRecordId Record, TFunctionRef<void (FStri
 	}
 }
 
-void CRegistryView::ForEachAlias (SRecordId Record, TFunctionRef<void (const SAssetId& Alias)> Visit) const
+void CRegistryView::ForEachAlias (SRecordId Record, TFunctionRef<void(const SAssetId& Alias)> Visit) const
 {
 	if (!IsValid(Record) || Record.IsSubEntry() || Tables.Assets.Redirect[Record.Value] == InvalidRow)
 	{
@@ -1736,7 +1858,7 @@ void CRegistryView::ForEachAlias (SRecordId Record, TFunctionRef<void (const SAs
 	}
 }
 
-void CRegistryView::ForEachFormerPath (SRecordId Record, TFunctionRef<void (FStringView MountPath)> Visit) const
+void CRegistryView::ForEachFormerPath (SRecordId Record, TFunctionRef<void(FStringView MountPath)> Visit) const
 {
 	if (!IsValid(Record) || Record.IsSubEntry() || Tables.Assets.Redirect[Record.Value] == InvalidRow)
 	{
@@ -1749,7 +1871,7 @@ void CRegistryView::ForEachFormerPath (SRecordId Record, TFunctionRef<void (FStr
 	}
 }
 
-void CRegistryView::ForEachRetiredId (TFunctionRef<void (const SAssetId& Id)> Visit) const
+void CRegistryView::ForEachRetiredId (TFunctionRef<void(const SAssetId& Id)> Visit) const
 {
 	for (uint32 i = 0u; i < Tables.AliasEntries.Size(); ++i)
 	{
@@ -1771,7 +1893,9 @@ void CRegistryView::ForEachRetiredId (TFunctionRef<void (const SAssetId& Id)> Vi
 	}
 }
 
-void CRegistryView::ForEachFormerName (SRecordId Record, TFunctionRef<void (FStringView Name, EFormerNameSource Source, bool bResolves)> Visit) const
+void CRegistryView::ForEachFormerName (
+	SRecordId Record,
+	TFunctionRef<void(FStringView Name, EFormerNameSource Source, bool bResolves)> Visit) const
 {
 	const SFormerNameTable& former = Tables.FormerPrimaries;
 	if (!IsValid(Record) || Record.IsSubEntry() || former.Live == 0u)
@@ -1797,9 +1921,10 @@ void CRegistryView::ForEachFormerName (SRecordId Record, TFunctionRef<void (FStr
 	}
 }
 
-void CRegistryView::ForEachBundleMember (SRecordId Record, TFunctionRef<void (const SBundleMemberView&)> Visit) const
+void CRegistryView::ForEachBundleMember (SRecordId Record, TFunctionRef<void(const SBundleMemberView&)> Visit) const
 {
-	const SPoolRange range = IsValid(Record) && !Record.IsSubEntry() ? GetBundleRows(Tables, Record.Value) : SPoolRange {};
+	const SPoolRange range =
+		IsValid(Record) && !Record.IsSubEntry() ? GetBundleRows(Tables, Record.Value) : SPoolRange {};
 	for (uint32 i = 0u; i < range.Count; ++i)
 	{
 		const SBundleRow& row = Tables.Bundles[range.Begin + i];
@@ -1819,20 +1944,26 @@ void CRegistryView::ForEachBundleMember (SRecordId Record, TFunctionRef<void (co
 	}
 }
 
+
 namespace
 {
 SMetaCopyView MakeMetaCopyView (const SRegistryTables& Tables, uint32 Row) noexcept
 {
-	return SMetaCopyView { Tables.MetaCopies.Guid[Row], Tables.MetaCopies.Hash[Row], Tables.MetaCopies.Bytes[Row].Size,
-		Tables.Paths.Get(Tables.MetaCopies.SourcePath[Row]), Row };
+	return SMetaCopyView {
+		Tables.MetaCopies.Guid[Row], Tables.MetaCopies.Hash[Row], Tables.MetaCopies.Bytes[Row].Size,
+		Tables.Paths.Get(Tables.MetaCopies.SourcePath[Row]), Row
+	};
 }
 
 STombstoneView MakeTombstoneView (const SRegistryTables& Tables, uint32 Row) noexcept
 {
-	return STombstoneView { Tables.Tombstones.Guid[Row], Tables.Paths.Get(Tables.Tombstones.LastPath[Row]), Tables.Tombstones.Hash[Row],
-		Tables.Tombstones.Identity[Row], Tables.Tombstones.RemovedFileTime[Row] };
+	return STombstoneView {
+		Tables.Tombstones.Guid[Row], Tables.Paths.Get(Tables.Tombstones.LastPath[Row]), Tables.Tombstones.Hash[Row],
+		Tables.Tombstones.Identity[Row], Tables.Tombstones.RemovedFileTime[Row]
+	};
 }
 }
+
 
 std::optional<SMetaCopyView> CRegistryView::FindMetaCopy (const SGuid& Guid) const noexcept
 {
@@ -1840,7 +1971,7 @@ std::optional<SMetaCopyView> CRegistryView::FindMetaCopy (const SGuid& Guid) con
 	return row != InvalidRow ? std::optional<SMetaCopyView>(MakeMetaCopyView(Tables, row)) : std::nullopt;
 }
 
-void CRegistryView::ForEachMetaCopy (TFunctionRef<void (const SMetaCopyView&)> Visit) const
+void CRegistryView::ForEachMetaCopy (TFunctionRef<void(const SMetaCopyView&)> Visit) const
 {
 	for (uint32 row = 0u; row < Tables.MetaCopies.Guid.Size(); ++row)
 	{
@@ -1854,7 +1985,8 @@ void CRegistryView::ForEachMetaCopy (TFunctionRef<void (const SMetaCopyView&)> V
 bool CRegistryView::ReadMetaCopyBytes (const SMetaCopyView& Copy, std::vector<uint8>& Out) const
 {
 	if (Copy.Row >= Tables.MetaCopies.Guid.Size() || Tables.MetaCopies.Guid[Copy.Row] != Copy.Guid
-		|| !ReadMetaBytes(Tables, Tables.MetaCopies.Bytes[Copy.Row], Out) || hash::Xxh3_64(std::span<const uint8>(Out)) != Copy.Hash)
+		|| !ReadMetaBytes(Tables, Tables.MetaCopies.Bytes[Copy.Row], Out)
+		|| hash::Xxh3_64(std::span<const uint8>(Out)) != Copy.Hash)
 	{
 		Out.clear();
 		return false;
@@ -1868,7 +2000,7 @@ std::optional<STombstoneView> CRegistryView::FindTombstone (const SGuid& Guid) c
 	return row != InvalidRow ? std::optional<STombstoneView>(MakeTombstoneView(Tables, row)) : std::nullopt;
 }
 
-void CRegistryView::ForEachTombstone (TFunctionRef<void (const STombstoneView&)> Visit) const
+void CRegistryView::ForEachTombstone (TFunctionRef<void(const STombstoneView&)> Visit) const
 {
 	for (uint32 row = 0u; row < Tables.Tombstones.Guid.Size(); ++row)
 	{
@@ -1943,8 +2075,11 @@ void CRegistryView::ReadTarget (const STargetRow& Target, SDependencyView& Out) 
 	}
 }
 
-void CRegistryView::ForEachDependency (SRecordId Record, EDepFlags Require, EDepFlags Exclude,
-	TFunctionRef<void (const SDependencyView&)> Visit) const
+void CRegistryView::ForEachDependency (
+	SRecordId Record,
+	EDepFlags Require,
+	EDepFlags Exclude,
+	TFunctionRef<void(const SDependencyView&)> Visit) const
 {
 	if (!IsValid(Record))
 	{
@@ -1966,8 +2101,11 @@ void CRegistryView::ForEachDependency (SRecordId Record, EDepFlags Require, EDep
 	});
 }
 
-void CRegistryView::ForEachReferencer (SRecordId Record, EDepFlags Require, EDepFlags Exclude,
-	TFunctionRef<void (const SDependencyView&)> Visit) const
+void CRegistryView::ForEachReferencer (
+	SRecordId Record,
+	EDepFlags Require,
+	EDepFlags Exclude,
+	TFunctionRef<void(const SDependencyView&)> Visit) const
 {
 	if (!IsValid(Record))
 	{
@@ -1994,6 +2132,7 @@ void CRegistryView::ForEachReferencer (SRecordId Record, EDepFlags Require, EDep
 		return true;
 	});
 }
+
 
 namespace
 {
@@ -2023,7 +2162,8 @@ void ForEachEdgeInto (const SRegistryTables& Tables, uint32 AssetRow, TVisit&& V
 	{
 		if (Tables.Graph.Targets[TargetRow].Resolved == AssetRow)
 		{
-			ForEachLiveReverseEdge(Tables, TargetRow, [&] (const SReverseEdge& Entry) { Visit(Entry.Source, Entry.Edge); });
+			ForEachLiveReverseEdge(
+				Tables, TargetRow, [&] (const SReverseEdge& Entry) { Visit(Entry.Source, Entry.Edge); });
 		}
 		return true;
 	});
@@ -2070,6 +2210,7 @@ std::vector<uint32> WalkFiles (const SRegistryTables& Tables, std::span<const ui
 }
 }
 
+
 std::vector<uint32> CRegistryView::GetRootRows (std::span<const SRecordId> Roots) const
 {
 	std::vector<uint32> rows;
@@ -2085,7 +2226,10 @@ std::vector<uint32> CRegistryView::GetRootRows (std::span<const SRecordId> Roots
 
 // The roots first (valid ones, once each), then every record of each file in walk order: the asset record,
 // then its sub-entries in declared order.
-void CRegistryView::ListFiles (std::span<const SRecordId> Roots, std::span<const uint32> Rows, std::vector<SRecordId>& Out) const
+void CRegistryView::ListFiles (
+	std::span<const SRecordId> Roots,
+	std::span<const uint32> Rows,
+	std::vector<SRecordId>& Out) const
 {
 	Out.clear();
 	std::vector<uint32> rootValues;
@@ -2132,7 +2276,10 @@ void CRegistryView::GetClosure (std::span<const SRecordId> Roots, EDepFlags Foll
 	ListFiles(Roots, rows, Out);
 }
 
-void CRegistryView::GetReferencerClosure (std::span<const SRecordId> Roots, EDepFlags Follow, std::vector<SRecordId>& Out) const
+void CRegistryView::GetReferencerClosure (
+	std::span<const SRecordId> Roots,
+	EDepFlags Follow,
+	std::vector<SRecordId>& Out) const
 {
 	const std::vector<uint32> roots = GetRootRows(Roots);
 	const std::vector<uint32> rows = WalkFiles(Tables, roots, [&] (uint32 Row, auto&& Enter)
@@ -2197,7 +2344,9 @@ bool CRegistryView::WhyReferenced (SRecordId From, SRecordId To, std::vector<SDe
 	return true;
 }
 
-void CRegistryView::ForEachDiagnosticAt (FStringView Subject, TFunctionRef<void (EProblemSource, const SDiagnostic&)> Visit) const
+void CRegistryView::ForEachDiagnosticAt (
+	FStringView Subject,
+	TFunctionRef<void(EProblemSource, const SDiagnostic&)> Visit) const
 {
 	const uint32 subject = FindProblemSubject(Tables, Subject);
 	if (subject == InvalidRow)
@@ -2218,7 +2367,7 @@ void CRegistryView::ForEachDiagnosticAt (FStringView Subject, TFunctionRef<void 
 	}
 }
 
-void CRegistryView::ForEachDiagnostic (SRecordId Record, TFunctionRef<void (const SDiagnostic&)> Visit) const
+void CRegistryView::ForEachDiagnostic (SRecordId Record, TFunctionRef<void(const SDiagnostic&)> Visit) const
 {
 	if (!IsValid(Record))
 	{
@@ -2249,7 +2398,8 @@ void CRegistryView::ForEachDiagnostic (SRecordId Record, TFunctionRef<void (cons
 	}
 }
 
-void CRegistryView::ForEachProblem (TFunctionRef<void (FStringView Subject, EProblemSource, const SDiagnostic&)> Visit) const
+void CRegistryView::ForEachProblem (
+	TFunctionRef<void(FStringView Subject, EProblemSource, const SDiagnostic&)> Visit) const
 {
 	const uint32 subjects = Tables.Problems.Subject.Size();
 	for (uint32 subject = 0u; subject < subjects; ++subject)
@@ -2305,11 +2455,16 @@ std::optional<uint32> CRegistryView::FindFile (FStringView MountPath) const noex
 	return row != InvalidRow ? std::optional<uint32>(row) : std::nullopt;
 }
 
+
 namespace
 {
 // The live file rows equal to MountPath under the portable fold whose class is (bMeta) or is not Meta: the exact
 // spelling if one is, else the first in byte order.
-[[nodiscard]] uint32 FindPortableFileRow (const SRegistryTables& Tables, FStringView MountPath, bool bMeta, TFunctionRef<bool (FStringView)> Accept)
+[[nodiscard]] uint32 FindPortableFileRow (
+	const SRegistryTables& Tables,
+	FStringView MountPath,
+	bool bMeta,
+	TFunctionRef<bool(FStringView)> Accept)
 {
 	uint32 found = InvalidRow;
 	FStringView foundPath;
@@ -2338,6 +2493,7 @@ namespace
 	return found;
 }
 }
+
 
 std::optional<uint32> CRegistryView::FindMetaOfSource (FStringView SourceMountPath) const
 {
@@ -2426,7 +2582,9 @@ std::optional<uint32> CRegistryView::FindRuleFile (FStringView MountName, FStrin
 	else
 	{
 		const uint32 folder = FindFolderRowExact(Tables, FolderMountPath);
-		row = folder != InvalidRow && Tables.Folders.Mount[folder] == mount->Id ? Tables.Folders.RuleFile[folder] : InvalidRow;
+		row = folder != InvalidRow && Tables.Folders.Mount[folder] == mount->Id
+			? Tables.Folders.RuleFile[folder]
+			: InvalidRow;
 	}
 	return row != InvalidRow ? std::optional<uint32>(row) : std::nullopt;
 }
@@ -2445,7 +2603,7 @@ bool CRegistryView::GetRuleFile (uint32 RuleFileRow, SRuleFileData& Out) const n
 	return true;
 }
 
-void CRegistryView::ForEachFile (TFunctionRef<void (uint32 FileRow)> Visit) const
+void CRegistryView::ForEachFile (TFunctionRef<void(uint32 FileRow)> Visit) const
 {
 	const uint32 rows = Tables.Files.Folder.Size();
 	for (uint32 row = 0u; row < rows; ++row)
@@ -2457,7 +2615,7 @@ void CRegistryView::ForEachFile (TFunctionRef<void (uint32 FileRow)> Visit) cons
 	}
 }
 
-void CRegistryView::ForEachFileUnder (uint32 FolderRow, TFunctionRef<void (uint32 FileRow)> Visit) const
+void CRegistryView::ForEachFileUnder (uint32 FolderRow, TFunctionRef<void(uint32 FileRow)> Visit) const
 {
 	SFolderData folder;
 	if (!GetFolder(FolderRow, folder))
@@ -2480,7 +2638,7 @@ void CRegistryView::ForEachFileUnder (uint32 FolderRow, TFunctionRef<void (uint3
 	}
 }
 
-void CRegistryView::ForEachFolder (TFunctionRef<void (uint32 FolderRow)> Visit) const
+void CRegistryView::ForEachFolder (TFunctionRef<void(uint32 FolderRow)> Visit) const
 {
 	const uint32 rows = Tables.Folders.Mount.Size();
 	for (uint32 row = 0u; row < rows; ++row)
@@ -2492,7 +2650,7 @@ void CRegistryView::ForEachFolder (TFunctionRef<void (uint32 FolderRow)> Visit) 
 	}
 }
 
-void CRegistryView::ForEachRuleFile (TFunctionRef<void (uint32 RuleFileRow)> Visit) const
+void CRegistryView::ForEachRuleFile (TFunctionRef<void(uint32 RuleFileRow)> Visit) const
 {
 	const uint32 rows = Tables.RuleFiles.Mount.Size();
 	for (uint32 row = 0u; row < rows; ++row)
@@ -2504,7 +2662,7 @@ void CRegistryView::ForEachRuleFile (TFunctionRef<void (uint32 RuleFileRow)> Vis
 	}
 }
 
-void CRegistryView::ForEachRecord (TFunctionRef<void (SRecordId)> Visit) const
+void CRegistryView::ForEachRecord (TFunctionRef<void(SRecordId)> Visit) const
 {
 	const uint32 rows = Tables.Assets.File.Size();
 	for (uint32 row = 0u; row < rows; ++row)

@@ -68,12 +68,14 @@ struct SRow
 	FString Caliber;
 };
 
+
 // The row type a build later: the same name, its field renamed.
 struct SRowRenamed
 {
 	int32 Shots = 12;
 	FString Caliber;
 };
+
 
 // The renamed row type before its field was given the former name.
 struct SRowMoved
@@ -82,6 +84,7 @@ struct SRowMoved
 	FString Caliber;
 };
 
+
 // The row type indexed by one field, and by the other.
 struct SRowByRounds
 {
@@ -89,25 +92,39 @@ struct SRowByRounds
 	int32 Weight = 3;
 };
 
+
 struct SRowByWeight
 {
 	int32 Rounds = 12;
 	int32 Weight = 3;
 };
 
+
 // An enum before and after its entry Epic was given a former name, each in a row.
-enum class EGradeBare : uint8 { Common, Epic };
-enum class EGrade : uint8 { Common, Epic };
+enum class EGradeBare : uint8
+{
+	Common,
+	Epic
+};
+
+enum class EGrade : uint8
+{
+	Common,
+	Epic
+};
+
 
 struct SGradedRowBare
 {
 	EGradeBare Grade = EGradeBare::Common;
 };
 
+
 struct SGradedRow
 {
 	EGrade Grade = EGrade::Common;
 };
+
 
 // A row that names a row, and a data asset that names a data asset.
 struct SLinkRow
@@ -116,6 +133,7 @@ struct SLinkRow
 	assets::TSoftRowRef<SLinkRow> Next;
 };
 
+
 struct SLink
 {
 	int32 Rounds = 12;
@@ -123,18 +141,21 @@ struct SLink
 };
 }
 
+
 FRT_DECLARE_TYPE(csvsteptest::SRow, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SRowRenamed, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SRowMoved, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SRowByRounds, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SRowByWeight, "CsvStepTest.Row");
 
-FRT_DECLARE_ENUM_REFLECTION(csvsteptest::EGradeBare,
+FRT_DECLARE_ENUM_REFLECTION(
+	csvsteptest::EGradeBare,
 	FRT_ENUM_ENTRY(csvsteptest::EGradeBare, Common),
 	FRT_ENUM_ENTRY(csvsteptest::EGradeBare, Epic));
 FRT_DECLARE_TYPE(csvsteptest::EGradeBare, "CsvStepTest.Grade");
 
-FRT_DECLARE_ENUM_REFLECTION(csvsteptest::EGrade,
+FRT_DECLARE_ENUM_REFLECTION(
+	csvsteptest::EGrade,
 	FRT_ENUM_ENTRY(csvsteptest::EGrade, Common),
 	FRT_ENUM_ENTRY(csvsteptest::EGrade, Epic));
 FRT_ENUM_FORMER_NAMES(csvsteptest::EGrade, Epic, "Legendary");
@@ -219,18 +240,21 @@ bool HoldsRowId (std::span<const uint8> Bytes, FStringView Key)
 bool HoldsGuid (std::span<const uint8> Bytes, FStringView Guid)
 {
 	const std::optional<SGuid> guid = SGuid::Parse(Guid);
-	return guid && std::search(Bytes.begin(), Bytes.end(), std::begin(guid->Bytes), std::end(guid->Bytes)) != Bytes.end();
+	return guid
+		&& std::search(Bytes.begin(), Bytes.end(), std::begin(guid->Bytes), std::end(guid->Bytes)) != Bytes.end();
 }
+
 
 class CsvTranslateStepTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* const test = ::testing::UnitTest::GetInstance()->current_test_info();
 		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Таблиця CSV 表 {}", test->line()).View());
 		Tree->WriteEngineRules("FormatVersion: 1\n");
-		Tree->WriteProjectRules("FormatVersion: 1\nRules:\n"
+		Tree->WriteProjectRules(
+			"FormatVersion: 1\nRules:\n"
 			"  - { Match: \"Дані/*.csv\", Importer: DataTable.Csv, Settings: { RowType: CsvStepTest.Row } }\n");
 		FString error;
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC").ToPath(), &error)) << error.CStr();
@@ -239,7 +263,7 @@ protected:
 		WriteMeta(AmmoFile, AmmoGuid);
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		EndSession();
 		Pool.reset();
@@ -257,12 +281,19 @@ protected:
 
 	void WriteMeta (FStringView Relative, FStringView Guid, FStringView Rest = {}) const
 	{
-		WriteContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, Rest).View());
+		WriteContent(
+			FString::Format("{}.meta", Relative).View(),
+			FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, Rest).View());
 	}
 
 	bool Settle ()
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	// The host's start: a registry over the project as it is on disk, then a build service over the BuildState the last one left.
@@ -338,7 +369,8 @@ protected:
 	std::vector<uint8> Build (FStringView MountPath = AmmoPath)
 	{
 		const SAssetId64 id = IdOf(MountPath);
-		EXPECT_EQ(Service->EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(id).CStr();
+		EXPECT_EQ(Service->EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(id).CStr();
 		SIoChunkLocation location;
 		if (!Chunks->Resolve(SIoChunkId::Make(id, 0u, EIoChunkKind::Header), location))
 		{
@@ -359,16 +391,19 @@ protected:
 			ADD_FAILURE() << path.CStr() << " is shorter than the location says";
 			return {};
 		}
-		std::vector<uint8> stored(file.begin() + static_cast<ptrdiff_t>(location.Offset),
+		std::vector<uint8> stored(
+			file.begin() + static_cast<ptrdiff_t>(location.Offset),
 			file.begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
-		return location.Codec == EChunkCodec::Zstd ? compression::DecompressZstd(stored, location.RawSize).value_or(std::vector<uint8>())
+		return location.Codec == EChunkCodec::Zstd
+			? compression::DecompressZstd(stored, location.RawSize).value_or(std::vector<uint8>())
 			: stored;
 	}
 
 	[[nodiscard]] std::vector<SBuildStateEntry> ReadEntries () const
 	{
 		std::vector<SBuildStateEntry> entries;
-		(void)CBuildStateLog::ReadEntries(GetBuildStatePath(Tree->Tree.ProjectDir()),
+		(void)CBuildStateLog::ReadEntries(
+			GetBuildStatePath(Tree->Tree.ProjectDir()),
 			[&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); });
 		return entries;
 	}
@@ -390,7 +425,8 @@ protected:
 	[[nodiscard]] reflect::CDataTree ReadIntermediate ()
 	{
 		reflect::CDataTree tree;
-		const std::optional<SDdcRecord> record = Ddc.GetRecord("Intermediate", EntryOf(CsvTranslateBuilderName).Key, EDdcRead::Values);
+		const std::optional<SDdcRecord> record =
+			Ddc.GetRecord("Intermediate", EntryOf(CsvTranslateBuilderName).Key, EDdcRead::Values);
 		const SDdcValue* const value = record ? record->FindValue(TableIntermediateValue) : nullptr;
 		EXPECT_NE(value, nullptr);
 		EXPECT_TRUE(value != nullptr && tree.Deserialize(value->Bytes));
@@ -399,7 +435,8 @@ protected:
 
 	static size_t CountInputs (const SBuildStateEntry& Entry, FStringView Kind, FStringView Name)
 	{
-		return static_cast<size_t>(std::count_if(Entry.Inputs.begin(), Entry.Inputs.end(),
+		return static_cast<size_t>(std::count_if(
+			Entry.Inputs.begin(), Entry.Inputs.end(),
 			[Kind, Name] (const SDdcInput& Input) { return Input.Kind == Kind && Input.Name == Name; }));
 	}
 
@@ -414,7 +451,8 @@ protected:
 	void ExpectMainThreadHit (FStringView MountPath, uint64 StateHits, const char* What)
 	{
 		const SAssetId64 id = IdOf(MountPath);
-		EXPECT_EQ(Service->Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << What << ": " << Failure(id).CStr();
+		EXPECT_EQ(Service->Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready)
+			<< What << ": " << Failure(id).CStr();
 		EXPECT_EQ(Service->GetCounters().StateHits, StateHits) << What;
 		EXPECT_EQ(Service->GetCounters().Steps, 0u) << What;
 	}
@@ -514,7 +552,9 @@ TEST_F(CsvTranslateStepTest, OnlyTheRenamedSectionOfTheMetaIsAnInputOfTheTable)
 	ExpectRuns(0u, 0u, "an edited comment");
 
 	// The record is analyzed again (its AnalyzeStamp covers SubAssets), so a worker reads the section: unchanged.
-	WriteMeta(AmmoFile, AmmoGuid, FString::Format("SubAssets:\n  Remap:\n    \"row:Lead\": {{ $asset: {} }}\n", AmmoGuid).View());
+	WriteMeta(
+		AmmoFile, AmmoGuid,
+		FString::Format("SubAssets:\n  Remap:\n    \"row:Lead\": {{ $asset: {} }}\n", AmmoGuid).View());
 	StartSession();
 	EXPECT_EQ(Build(), before);
 	ExpectRuns(0u, 0u, "another section");
@@ -539,7 +579,9 @@ TEST_F(CsvTranslateStepTest, OnlyTheRenamedSectionOfTheMetaIsAnInputOfTheTable)
 	// A meta that no longer parses: the registry keeps its last good one, and so do the settings and the renames of a table
 	// built again over an edited file.
 	const FString meta = FString::Format("{}.meta", AmmoPath);
-	WriteContent(FString::Format("{}.meta", AmmoFile).View(), FString::Format("FormatVersion: 1\nGuid: {}\n{}  - broken: [\n", AmmoGuid, renames).View());
+	WriteContent(
+		FString::Format("{}.meta", AmmoFile).View(),
+		FString::Format("FormatVersion: 1\nGuid: {}\n{}  - broken: [\n", AmmoGuid, renames).View());
 	WriteContent(AmmoFile, "Key,Rounds,Caliber\nBox,41,9mm\nTin,,45\n");
 	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { meta, FString(AmmoPath) }, 60.0));
 	ASSERT_TRUE(Settle());
@@ -570,7 +612,8 @@ TEST_F(CsvTranslateStepTest, ACrlfCsvIsTranslatedAndBuiltInMemoryWithItsLfTwinsB
 	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
 	EXPECT_EQ(ReadEntries().size(), entries) << "nothing recorded in BuildState";
 	const SAssetId64 id = IdOf("/Project/Дані/Від Excel.csv");
-	EXPECT_EQ(Service->EnsureNow(id, EBuildPriority::Visible, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready) << Failure(id).CStr();
+	EXPECT_EQ(Service->EnsureNow(id, EBuildPriority::Visible, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready)
+		<< Failure(id).CStr();
 
 	// Its line endings fixed, it is translated and stored as any other.
 	WriteContent("Дані/Від Excel.csv", AmmoText);
@@ -626,13 +669,23 @@ TEST_F(CsvTranslateStepTest, FiveCopiesOfACsvKeepTheirTablesOverAnEmptyBuildStat
 
 TEST_F(CsvTranslateStepTest, ACopyThatNamesItsOriginalRefersToTheOriginalAndTheOriginalToItself)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SLinkRow>(), test::TypeDescOf<csvsteptest::SLink>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<csvsteptest::SLinkRow>(), test::TypeDescOf<csvsteptest::SLink>()
+	};
 	constexpr FStringLiteral original = "6c1d2e3f4a5b4c6d8e7f9a0b1c2d3e4f";
 	constexpr FStringLiteral copy = "7d2e3f4a5b6c4d7e9f8a0b1c2d3e4f5a";
-	const struct { FStringView Original; FStringView Copy; FStringView Text; } cases[] = {
+	const struct
+	{
+		FStringView Original;
+		FStringView Copy;
+		FStringView Text;
+	} cases[] = {
 		{ "Дані/Ланка.csv", "Дані/Ланка копія.csv", "Key,Next\nBox,\nTin,DataTable:Ланка#Box\n" },
-		{ "Дані/Ланка.frt", "Дані/Ланка копія.frt", "$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: {}\n"
-			"  Tin: { Next: { $asset: 6c1d2e3f4a5b4c6d8e7f9a0b1c2d3e4f, row: Box } }\n" },
+		{
+			"Дані/Ланка.frt", "Дані/Ланка копія.frt",
+			"$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: {}\n"
+			"  Tin: { Next: { $asset: 6c1d2e3f4a5b4c6d8e7f9a0b1c2d3e4f, row: Box } }\n"
+		},
 		{ "Дані/Коло.frt", "Дані/Коло копія.frt", "$type: CsvStepTest.Link\nNext: /Project/Дані/Коло.frt\n" },
 	};
 	for (const auto& entry : cases)
@@ -665,7 +718,8 @@ TEST_F(CsvTranslateStepTest, AFormerNameGivenAfterTheRenameBuildsTheTablesAgain)
 	// the field's default. The name given then changes no cooked schema, and must build it again all the same.
 	constexpr FStringLiteral table = "/Project/Дані/Таблиця.frt";
 	WriteContent("Дані/Таблиця.frt", "$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: { Rounds: 40 }\n");
-	WriteContent("Дані/Таблиця нова.frt", "$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: { Shots: 40 }\n");
+	WriteContent(
+		"Дані/Таблиця нова.frt", "$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: { Shots: 40 }\n");
 	WriteContent("Дані/Нові.csv", "Key,Shots,Caliber\nBox,40,9mm\nTin,,45\n");
 	WriteMeta("Дані/Нові.csv", "4a0c5b7a9d2e4c61b8a7f6e5d4c3b2a1");
 	std::vector<uint8> csvBefore;
@@ -697,7 +751,8 @@ TEST_F(CsvTranslateStepTest, AFormerNameGivenToAnEnumEntryBuildsTheTableAgain)
 	{
 		const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SGradedRowBare>() };
 		StartSession();
-		EXPECT_EQ(Service->EnsureNow(IdOf(AmmoPath), EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed)
+		EXPECT_EQ(
+			Service->EnsureNow(IdOf(AmmoPath), EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed)
 			<< "the premise: no entry has the name";
 		EndSession();
 	}
@@ -728,18 +783,23 @@ TEST_F(CsvTranslateStepTest, AMetaAnotherProgramHoldsStillGivesItsSettingsAndRen
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRow>() };
 	WriteContent(AmmoFile, "Key;Rounds;Caliber\nBox;40;9mm\nTin;;45\n");
-	WriteMeta(AmmoFile, AmmoGuid, "Settings:\n  Delimiter: \";\"\nSubAssets:\n  Renamed:\n    \"row:Box\": \"row:Crate\"\n");
+	WriteMeta(
+		AmmoFile, AmmoGuid, "Settings:\n  Delimiter: \";\"\nSubAssets:\n  Renamed:\n    \"row:Box\": \"row:Crate\"\n");
 	StartSession();
-	const std::filesystem::path meta = Tree->Tree.ProjectContent() / FString::Format("{}.meta", AmmoFile).View().ToPath();
+	const std::filesystem::path meta =
+		Tree->Tree.ProjectContent() / FString::Format("{}.meta", AmmoFile).View().ToPath();
 	std::vector<uint8> held;
 	{
-		const HANDLE handle = CreateFileW(meta.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE handle =
+			CreateFileW(meta.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(handle, INVALID_HANDLE_VALUE);
 		held = Build();
 		CloseHandle(handle);
 	}
 	EXPECT_TRUE(HoldsRowId(held, "Crate")) << "the rename of the meta the registry read";
-	EXPECT_EQ(ReadIntermediate().GetRoot().FindChild("Rows").FindChild("Box").FindChild("Rounds").GetText(), FStringView("40"))
+	EXPECT_EQ(
+		ReadIntermediate().GetRoot().FindChild("Rows").FindChild("Box").FindChild("Rounds").GetText(),
+		FStringView("40"))
 		<< "read with its separator";
 
 	// What it recorded is the file's own state: nothing is built once the file can be read.

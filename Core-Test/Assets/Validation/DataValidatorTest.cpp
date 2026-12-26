@@ -63,7 +63,8 @@ using namespace frt::test::documents;
 
 namespace
 {
-using FValidateBody = std::function<void (const SDataValidatorLookup&, SDataValidateContext&)>;
+using FValidateBody = std::function<void(const SDataValidatorLookup&, SDataValidateContext&)>;
+
 
 // A validator whose Validate is the test's (counting its runs).
 class CTestValidator final : public IDataValidator
@@ -74,9 +75,9 @@ public:
 		, Body(std::move(InBody))
 	{}
 
-	SDataValidatorInfo GetInfo () const noexcept override { return Info; }
+	virtual SDataValidatorInfo GetInfo () const noexcept override { return Info; }
 
-	void Validate (const SDataValidatorLookup& Lookup, SDataValidateContext& Context) const override
+	virtual void Validate (const SDataValidatorLookup& Lookup, SDataValidateContext& Context) const override
 	{
 		++Runs;
 		if (Body)
@@ -89,6 +90,7 @@ public:
 	FValidateBody Body;
 	mutable uint32 Runs = 0u;
 };
+
 
 /**
  * Validators registered as one test module's: each under Image, a buffer of this object's, so the destructor's
@@ -106,10 +108,7 @@ public:
 		}
 	}
 
-	~CScopedValidators ()
-	{
-		ReleaseDataValidators(Image);
-	}
+	~CScopedValidators () { ReleaseDataValidators(Image); }
 
 	CScopedValidators (const CScopedValidators&) = delete;
 	CScopedValidators& operator= (const CScopedValidators&) = delete;
@@ -118,6 +117,7 @@ public:
 	platform::SModuleImage Image;
 	bool bRegistered = true;
 };
+
 
 // The assets log at Error while it lives: a test that is refused on purpose many times prints no warning per refusal.
 struct SQuietAssetsLog
@@ -145,6 +145,7 @@ struct SQuietAssetsLog
 	bool bOwnLevel;
 };
 
+
 constexpr FStringLiteral AlphaPath = "/Project/Weapons/Alpha.frt";
 constexpr FStringLiteral GammaPath = "/Project/Weapons/Gamma.frt";
 constexpr FStringLiteral BetaPath = "/Project/Spares/Beta.frt";
@@ -166,8 +167,11 @@ void WriteWeapons (const test::rules::CRulesTree& Tree)
 	Tree.WriteProjectContent("Weapons/Alpha.frt", "$type: DocTest.Weapon\nDisplayName: Sword\nDamage: 30\n");
 	Tree.WriteProjectContent("Weapons/Gamma.frt", "$type: DocTest.Weapon\nDisplayName: Sword\n");
 	Tree.WriteProjectContent("Spares/Beta.frt", "$type: DocTest.Weapon\nDisplayName: Axe\n");
-	Tree.WriteProjectContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 12, Caliber: \"5.56\" }\n");
+	Tree.WriteProjectContent(
+		"Data/Ammo.frt",
+		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 12, Caliber: \"5.56\" }\n");
 }
+
 
 // A registry over Tree, scanned and idle.
 struct SScannedRegistry
@@ -180,14 +184,15 @@ struct SScannedRegistry
 		desc.Pool = &Pool;
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
-		bSettled = Registry->WaitForInitialScan(60.0)
-			&& test::WaitUntil([&] { Pool.PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		bSettled = Registry->WaitForInitialScan(60.0) && test::WaitUntil([&]
+		{
+			Pool.PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
-	~SScannedRegistry ()
-	{
-		Registry->ShutDown();
-	}
+	~SScannedRegistry () { Registry->ShutDown(); }
 
 	[[nodiscard]] const CRegistryView& View () const { return Registry->Live(); }
 
@@ -202,6 +207,7 @@ struct SScannedRegistry
 	std::unique_ptr<CAssetRegistry> Registry;
 	bool bSettled = false;
 };
+
 
 std::vector<SDiagnostic> RunAll (const CRegistryView& View, uint32* OutReturned = nullptr)
 {
@@ -260,7 +266,8 @@ void ReportSharedNames (const SDataValidatorLookup& Lookup, SDataValidateContext
 		}
 		if (sharing > 1u)
 		{
-			Context.Report(Severity, ids[i], "DisplayName", FString::Format("'{}' is shared by {}", name.Text, paths).View());
+			Context.Report(
+				Severity, ids[i], "DisplayName", FString::Format("'{}' is shared by {}", name.Text, paths).View());
 		}
 	}
 }
@@ -299,16 +306,20 @@ TEST(DataValidatorTest, ARegistrationIsRefusedWithoutANameOrATypeForAnObjectRegi
 	EXPECT_EQ(nameless.Runs + typeless.Runs + sameName.Runs, 0u);
 }
 
+
 namespace
 {
 // 100 distinct names as static constant arrays (FStringLiteral takes only those): more validators than the registry holds.
 template <uint32 I>
 struct TNumberedName
 {
-	static constexpr char Text[] = { 'C', 'a', 'p', '.', static_cast<char>('0' + I / 100u), static_cast<char>('0' + I / 10u % 10u),
-		static_cast<char>('0' + I % 10u), '\0' };
+	static constexpr char Text[] = {
+		'C', 'a', 'p', '.', static_cast<char>('0' + I / 100u), static_cast<char>('0' + I / 10u % 10u),
+		static_cast<char>('0' + I % 10u), '\0'
+	};
 	static constexpr FStringLiteral Name = Text;
 };
+
 
 template <uint32... Is>
 std::array<CTestValidator, sizeof...(Is)> MakeNumberedValidators (std::integer_sequence<uint32, Is...>)
@@ -317,9 +328,11 @@ std::array<CTestValidator, sizeof...(Is)> MakeNumberedValidators (std::integer_s
 }
 }
 
+
 TEST(DataValidatorTest, AFullRegistryRefusesEveryValidatorAfterItsLastFreeEntry)
 {
-	const std::array<CTestValidator, 100u> validators = MakeNumberedValidators(std::make_integer_sequence<uint32, 100u>());
+	const std::array<CTestValidator, 100u> validators =
+		MakeNumberedValidators(std::make_integer_sequence<uint32, 100u>());
 	const uint32 before = GetDataValidatorCount();
 	uint32 accepted = 0u;
 	uint32 firstRefused = ~0u;
@@ -374,7 +387,8 @@ TEST(DataValidatorTest, ReleasingAnImageForgetsItsValidatorsAloneAndAnEmptyImage
 			ReleaseDataValidators(Image);
 			if (GetDataValidatorCount() != Before)
 			{
-				ADD_FAILURE() << "image A's release kept a validator: its objects are leaked so that no later test calls a freed one";
+				ADD_FAILURE()
+					<< "image A's release kept a validator: its objects are leaked so that no later test calls a freed one";
 				(void)A.release();
 				(void)C.release();
 			}
@@ -408,16 +422,20 @@ TEST(DataValidatorTest, ReleasingAnImageForgetsItsValidatorsAloneAndAnEmptyImage
 	EXPECT_EQ(GetDataValidatorCount(), before + 2u);
 }
 
+
 namespace
 {
 // The concurrency child's fixed seed and size (FixtureSize: Debug runs a fifth of the cycles).
 constexpr uint64 ConcurrencySeed = 0xDA7A010ull;
 constexpr uint32 ConcurrencyWorkers = 3u;
 constexpr uint32 ChurnCount = 8u;
-constexpr FStringLiteral ChurnNames[ChurnCount] = { "Churn.0", "Churn.1", "Churn.2", "Churn.3", "Churn.4", "Churn.5", "Churn.6", "Churn.7" };
+constexpr FStringLiteral ChurnNames[ChurnCount] = {
+	"Churn.0", "Churn.1", "Churn.2", "Churn.3", "Churn.4", "Churn.5", "Churn.6", "Churn.7"
+};
 
 // The indices of the validators the current run on this thread called, in call order (0: the resident one).
 thread_local std::vector<uint32> RunLog;
+
 
 // Notes its index in its thread's RunLog; the resident one also reads the registry's count from inside its Validate.
 class CConcurrentValidator final : public IDataValidator
@@ -430,9 +448,9 @@ public:
 		, Index(InIndex)
 	{}
 
-	SDataValidatorInfo GetInfo () const noexcept override { return Info; }
+	virtual SDataValidatorInfo GetInfo () const noexcept override { return Info; }
 
-	void Validate (const SDataValidatorLookup&, SDataValidateContext&) const override
+	virtual void Validate (const SDataValidatorLookup&, SDataValidateContext&) const override
 	{
 		RunLog.push_back(Index);
 		// A run holding the registry's mutex deadlocks in this call; ~0u notes a count without this validator in it.
@@ -445,6 +463,7 @@ public:
 	SDataValidatorInfo Info;
 	uint32 Index;
 };
+
 
 // What is wrong with one run's RunLog, or empty: the resident validator first and once, then churn validators in
 // registration (index) order, each once.
@@ -462,7 +481,8 @@ FString DescribeRunLogViolation (std::span<const uint32> Log)
 		}
 		if (Log[i] == 0u || Log[i] > ChurnCount || Log[i] <= Log[i - 1u])
 		{
-			return FString::Format("entry {} is {} after {}: not one snapshot in registration order", i, Log[i], Log[i - 1u]);
+			return FString::Format(
+				"entry {} is {} after {}: not one snapshot in registration order", i, Log[i], Log[i - 1u]);
 		}
 	}
 	return FString();
@@ -526,7 +546,8 @@ int RunConcurrencyChild (std::span<const FString> Arguments)
 					started.fetch_add(1u);
 					bFirst = false;
 				}
-				if (const FString why = DescribeRunLogViolation(RunLog); !why.IsEmpty() && violations.fetch_add(1u) < 4u)
+				if (const FString why = DescribeRunLogViolation(RunLog);
+					!why.IsEmpty() && violations.fetch_add(1u) < 4u)
 				{
 					const std::lock_guard lock(printMutex);
 					std::printf("violation: %s\n", why.CStr());
@@ -560,13 +581,15 @@ int RunConcurrencyChild (std::span<const FString> Arguments)
 		worker.join();
 	}
 	ReleaseDataValidators(residentImage);
-	std::printf("runs=%llu\nrefused=%u\nviolations=%u\nafterRelease=%u\n", static_cast<unsigned long long>(runs.load()), refused,
-		violations.load(), GetDataValidatorCount());
+	std::printf(
+		"runs=%llu\nrefused=%u\nviolations=%u\nafterRelease=%u\n", static_cast<unsigned long long>(runs.load()),
+		refused, violations.load(), GetDataValidatorCount());
 	return 0;
 }
 
 const bool bConcurrencyChildRegistered = test::RegisterChildMode("data-validator-concurrency", &RunConcurrencyChild);
 }
+
 
 /**
  * Runs on workers (the Asset problems panel's) alongside registration and release: each run calls one snapshot of the
@@ -578,17 +601,20 @@ const bool bConcurrencyChildRegistered = test::RegisterChildMode("data-validator
 TEST(DataValidatorTest, RunsOnWorkersCallOneSnapshotInRegistrationOrderWithoutTheLockWhileValidatorsRegisterAndRelease)
 {
 	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "data-validator-concurrency" };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	const test::SProcessResult child =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
 	const FString output = child.Output.Replace("\r\n", "\n");
 	const FString seed = FString::Format("seed {:x}: ", ConcurrencySeed);
-	ASSERT_EQ(child.ExitCode, 0) << seed.CStr() << "(-1: killed after 60 s, a run holding the lock?)\n" << output.CStr()
-		<< child.Errors.CStr();
-	EXPECT_TRUE(output.Contains(FString::Format("seed={:x}\ncycles={}\n", ConcurrencySeed, bench::FixtureSize(2000u)))) << output.CStr();
+	ASSERT_EQ(child.ExitCode, 0) << seed.CStr() << "(-1: killed after 60 s, a run holding the lock?)\n"
+		<< output.CStr() << child.Errors.CStr();
+	EXPECT_TRUE(output.Contains(FString::Format("seed={:x}\ncycles={}\n", ConcurrencySeed, bench::FixtureSize(2000u))))
+		<< output.CStr();
 	EXPECT_TRUE(output.Contains("\nrefused=0\nviolations=0\nafterRelease=0\n")) << seed.CStr() << output.CStr();
 	EXPECT_FALSE(output.Contains("\nruns=0\n")) << output.CStr();
 }
 
-TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEveryReportIsOneData010OnItsRecordsMountPath)
+TEST(
+	DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEveryReportIsOneData010OnItsRecordsMountPath)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
 	ASSERT_TRUE(types.IsRegistered());
@@ -604,7 +630,8 @@ TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEver
 	ASSERT_TRUE(alpha.IsValid() && beta.IsValid() && gamma.IsValid() && ammo.IsValid()) << Dump(view).CStr();
 
 	std::vector<FStringView> order;   // which validator ran when
-	const CTestValidator lookups("Test.Lookups", "DocTest.Weapon", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	const CTestValidator lookups(
+		"Test.Lookups", "DocTest.Weapon", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
 	{
 		order.push_back("Test.Lookups");
 		std::vector<SAssetId64> ids;
@@ -618,7 +645,8 @@ TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEver
 
 		SAssetId64 primary;
 		ASSERT_NE(Lookup.FindPrimary, nullptr);
-		EXPECT_TRUE(Lookup.FindPrimary(Lookup.Context, "Weapon", "beta", &primary)) << "Alias:Name under the portable fold";
+		EXPECT_TRUE(Lookup.FindPrimary(Lookup.Context, "Weapon", "beta", &primary))
+			<< "Alias:Name under the portable fold";
 		EXPECT_EQ(primary, beta);
 		EXPECT_FALSE(Lookup.FindPrimary(Lookup.Context, "Weapon", "Delta", &primary));
 		uint64 row = 0u;
@@ -642,7 +670,8 @@ TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEver
 		Context.Report(static_cast<ESeverity>(7), gamma, "", "a severity no ESeverity names");
 		Context.Error(SAssetId64 { 0x0123456789abcdefull }, "about an asset the view does not hold");
 	});
-	const CTestValidator shared("Test.SharedNames", "DocTest.Weapon", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	const CTestValidator shared(
+		"Test.SharedNames", "DocTest.Weapon", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
 	{
 		order.push_back("Test.SharedNames");
 		ReportSharedNames(Lookup, Context, ESeverity::Error);
@@ -669,12 +698,15 @@ TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEver
 	EXPECT_EQ(results[1].Severity, ESeverity::Error) << "an unknown severity is an error";
 	EXPECT_EQ(results[1].Subject, GammaPath);
 	EXPECT_TRUE(results[2].Subject.IsEmpty());
-	EXPECT_EQ(results[2].Message, "Test.Lookups: about an asset the view does not hold (reported on asset 0123456789abcdef, which the "
+	EXPECT_EQ(
+		results[2].Message,
+		"Test.Lookups: about an asset the view does not hold (reported on asset 0123456789abcdef, which the "
 		"registry does not hold)");
 	EXPECT_EQ(results[3].Severity, ESeverity::Error);
 	EXPECT_EQ(results[3].Subject, AlphaPath) << "the first of the records sharing the name, in the query's order";
 	EXPECT_EQ(results[3].FieldPath, "DisplayName");
-	EXPECT_EQ(results[3].Message, FString::Format("Test.SharedNames: 'Sword' is shared by {}, {}", AlphaPath, GammaPath));
+	EXPECT_EQ(
+		results[3].Message, FString::Format("Test.SharedNames: 'Sword' is shared by {}, {}", AlphaPath, GammaPath));
 }
 
 // A table whose meta lists the GUID of another that was consolidated into it. A tag keeps the 64 bits of the id its reference
@@ -687,12 +719,20 @@ TEST(DataValidatorTest, ThePathAndTheReportOfARetiredIdLeadWhereTheOtherLookupsD
 	ASSERT_TRUE(types.IsRegistered());
 	const SGuid consolidated = MakeProvisionalGuid("/Project/Data/OldAmmo.frt");
 	SRecordUpsert table = MakeRecord(AmmoPath, reflect::core_types::Get().DataTable, "Document");
-	table.SubEntries.push_back(SSubEntryDecl { "Rifle556", MakeRowId("Rifle556"), test::CScopedTestTypes::Find<SAmmoRow>(), ERecordFlags::None, { MakeIntTag("Damage", 12) } });
+	table.SubEntries.push_back(SSubEntryDecl {
+		"Rifle556",
+		MakeRowId("Rifle556"),
+		test::CScopedTestTypes::Find<SAmmoRow>(),
+		ERecordFlags::None,
+		{ MakeIntTag("Damage", 12) }
+	});
 	table.Aliases.push_back(SAssetId { consolidated, 0u });
 	constexpr FStringLiteral copyPath = "/Project/Data/Ammo2.frt";
 	SRecordUpsert copy = MakeRecord(copyPath, reflect::core_types::Get().DataTable, "Document");
 	copy.Guid = table.Guid;
-	copy.SubEntries.push_back(SSubEntryDecl { "Slug12", MakeRowId("Slug12"), test::CScopedTestTypes::Find<SAmmoRow>(), ERecordFlags::None, {} });
+	copy.SubEntries.push_back(SSubEntryDecl {
+		"Slug12", MakeRowId("Slug12"), test::CScopedTestTypes::Find<SAmmoRow>(), ERecordFlags::None, {}
+	});
 	const SAssetId64 ofTheCopy = MakeAssetId64(SAssetId { table.Guid, MakeRowId("Slug12") });
 	SRegistryDelta delta = MakeMountsDelta();
 	delta.FileUpserts.push_back(MakeFile(AmmoPath));
@@ -705,7 +745,8 @@ TEST(DataValidatorTest, ThePathAndTheReportOfARetiredIdLeadWhereTheOtherLookupsD
 	const SAssetId64 row = MakeAssetId64(SAssetId { consolidated, MakeRowId("Rifle556") });
 	const SAssetId64 whole = MakeAssetId64(SAssetId { consolidated, 0u });
 	const SAssetId64 gone = MakeAssetId64(SAssetId { consolidated, MakeRowId("Pistol9") });
-	const CTestValidator validator("Test.Retired", "DocTest.AmmoRow", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	const CTestValidator validator(
+		"Test.Retired", "DocTest.AmmoRow", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
 	{
 		reflect::SComputedValue damage;
 		EXPECT_TRUE(Lookup.GetTagValue(row, "Damage", damage));
@@ -746,12 +787,14 @@ TEST(DataValidatorTest, ValidateListsData010InScopeWithItsFileTheFoldersSeverity
 	ASSERT_TRUE(registry.bSettled);
 	const SAssetId64 beta = registry.IdOf(BetaPath);
 	const SAssetId64 alpha = registry.IdOf(AlphaPath);
-	const CTestValidator shared("Test.SharedNames", "DocTest.Weapon", [] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	const CTestValidator shared(
+		"Test.SharedNames", "DocTest.Weapon", [] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
 	{
 		ReportSharedNames(Lookup, Context, ESeverity::Error);
 	});
 	// Two results on one subject and field, told apart by their messages only; one on Beta, outside Weapons/.
-	const CTestValidator twice("Test.Twice", "DocTest.Weapon", [&] (const SDataValidatorLookup&, SDataValidateContext& Context)
+	const CTestValidator twice(
+		"Test.Twice", "DocTest.Weapon", [&] (const SDataValidatorLookup&, SDataValidateContext& Context)
 	{
 		Context.Report(ESeverity::Error, alpha, "DisplayName", "first remark");
 		Context.Report(ESeverity::Error, alpha, "DisplayName", "second remark");
@@ -817,7 +860,8 @@ TEST(DataValidatorTest, AData010OnATableRowKeepsTheRowAsItsSubjectAndNamesTheTab
 	ASSERT_TRUE(registry.bSettled);
 	const FString rowPath = FString(AmmoPath) + "#Rifle556";
 	// A validator over the rows' type: a query for rows hands it the row, and it reports on the row.
-	const CTestValidator rows("Test.Rows", "DocTest.AmmoRow", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	const CTestValidator rows(
+		"Test.Rows", "DocTest.AmmoRow", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
 	{
 		std::vector<SAssetId64> ids;
 		ASSERT_TRUE(Lookup.QueryIds("rows type:DocTest.AmmoRow", ids));
@@ -851,7 +895,8 @@ TEST(DataValidatorTest, AData010OnAnIdTheRegistryDoesNotHoldIsShownOnTheProjects
 	WriteRoots(tree);
 	const SScannedRegistry registry(tree);
 	ASSERT_TRUE(registry.bSettled);
-	const CTestValidator unheld("Test.Unheld", "DocTest.Weapon", [] (const SDataValidatorLookup&, SDataValidateContext& Context)
+	const CTestValidator unheld(
+		"Test.Unheld", "DocTest.Weapon", [] (const SDataValidatorLookup&, SDataValidateContext& Context)
 	{
 		Context.Error(SAssetId64 { 0x0123456789abcdefull }, "a stale id");
 	});
@@ -873,7 +918,9 @@ TEST(DataValidatorTest, AData010OnAnIdTheRegistryDoesNotHoldIsShownOnTheProjects
 		std::vector<FString> subjects;
 		for (const SDiagnostic* problem : FindCode(problems, Data010))
 		{
-			EXPECT_EQ(problem->Message, "Test.Unheld: a stale id (reported on asset 0123456789abcdef, which the registry does not hold)");
+			EXPECT_EQ(
+				problem->Message,
+				"Test.Unheld: a stale id (reported on asset 0123456789abcdef, which the registry does not hold)");
 			EXPECT_EQ(problem->Severity, ESeverity::Error);
 			EXPECT_TRUE(problem->File.IsEmpty()) << "a root is no file: " << problem->File.CStr();
 			subjects.push_back(problem->Subject);
@@ -882,7 +929,8 @@ TEST(DataValidatorTest, AData010OnAnIdTheRegistryDoesNotHoldIsShownOnTheProjects
 	};
 	using FSubjects = std::vector<FString>;
 
-	EXPECT_EQ(listed(options), FSubjects { FString("/Project") }) << "every mount in scope (the problems panel's), /Engine first";
+	EXPECT_EQ(listed(options), FSubjects { FString("/Project") })
+		<< "every mount in scope (the problems panel's), /Engine first";
 	SValidateOptions projectOnly = options;
 	projectOnly.Scope = { project->Id };
 	EXPECT_EQ(listed(projectOnly), FSubjects { FString("/Project") }) << "a project's run";
@@ -892,7 +940,8 @@ TEST(DataValidatorTest, AData010OnAnIdTheRegistryDoesNotHoldIsShownOnTheProjects
 
 	SValidateOptions limited = options;
 	limited.Paths = FSubjects { FString("/Project/Notes/Readme.txt") };
-	EXPECT_EQ(listed(limited), FSubjects { FString("/Project") }) << "a path of the project's root asks (no file need be there)";
+	EXPECT_EQ(listed(limited), FSubjects { FString("/Project") })
+		<< "a path of the project's root asks (no file need be there)";
 	limited.Paths = FSubjects { FString("/Engine/Fonts/None.ttf") };
 	EXPECT_TRUE(listed(limited).empty()) << "a path of the engine's root alone does not ask the project's";
 	limited.Paths = FSubjects {};
@@ -911,7 +960,8 @@ TEST(DataValidatorTest, WithoutTheGameModuleTheInfoLineStaysAndNoErrorAppears)
 	ASSERT_TRUE(registry.bSettled);
 	// A validator of that type (a Core one, say): its type does not compile in a query, so it finds nothing to report.
 	bool bQueried = true;
-	const CTestValidator missing("Test.MissingNamed", "Missing.Named", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext&)
+	const CTestValidator missing(
+		"Test.MissingNamed", "Missing.Named", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext&)
 	{
 		std::vector<SAssetId64> ids;
 		bQueried = Lookup.QueryIds("type:Missing.Named", ids);

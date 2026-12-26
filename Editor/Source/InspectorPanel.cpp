@@ -30,6 +30,7 @@ const ImVec4 ErrorColor(1.0f, 0.45f, 0.35f, 1.0f);
 const ImVec4 ReadOnlyColor(1.0f, 0.8f, 0.2f, 1.0f);
 const ImVec4 DirtyColor(1.0f, 0.75f, 0.35f, 1.0f);
 
+
 // The selection's mailbox: whoever selects asks here, the inspector takes it at its next Draw (main thread).
 struct SInspectRequest
 {
@@ -37,6 +38,8 @@ struct SInspectRequest
 	std::optional<SInspectorTarget> Target;   // resolved by the panel that asked
 	FString Path;                             // else a mount path the inspector resolves
 };
+
+
 SInspectRequest GRequest;
 assets::SAssetId GInspected;
 
@@ -49,7 +52,8 @@ assets::SAssetId GInspected;
 // and opens - read-only, CDataDocument says why - though its file is a `.frtmat.yml`, not a `.frt` document.
 [[nodiscard]] bool IsLegacyMaterialRecord (const assets::SAssetData& Data) noexcept
 {
-	return Data.Type == reflect::core_types::Get().Material && Data.MountPath.View().EndsWith<ESearchCase::IgnoreCaseAscii>(".frtmat.yml");
+	return Data.Type == reflect::core_types::Get().Material
+		&& Data.MountPath.View().EndsWith<ESearchCase::IgnoreCaseAscii>(".frtmat.yml");
 }
 }
 
@@ -73,7 +77,8 @@ std::optional<SInspectorTarget> MakeInspectorTarget (const assets::CRegistryView
 	if (Record.IsSubEntry())
 	{
 		assets::SAssetData owner;
-		if (info == nullptr || info->Role != reflect::ETypeRole::TableRow || !View.GetRecord(View.GetOwner(Record), owner))
+		if (info == nullptr || info->Role != reflect::ETypeRole::TableRow
+			|| !View.GetRecord(View.GetOwner(Record), owner))
 		{
 			return std::nullopt;
 		}
@@ -82,7 +87,8 @@ std::optional<SInspectorTarget> MakeInspectorTarget (const assets::CRegistryView
 		target.bCsv = !assets::IsDocumentPath(owner.MountPath);
 		return target;
 	}
-	if (info == nullptr || info->Role != reflect::ETypeRole::DataAsset || !(assets::IsDocumentPath(data.MountPath) || IsLegacyMaterialRecord(data)))
+	if (info == nullptr || info->Role != reflect::ETypeRole::DataAsset
+		|| !(assets::IsDocumentPath(data.MountPath) || IsLegacyMaterialRecord(data)))
 	{
 		return std::nullopt;
 	}
@@ -125,9 +131,12 @@ assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView Mo
 	assets::CAssetRepairs* repairs = registry->GetRepairs();
 	if (!registry->IsWriter() || repairs == nullptr)
 	{
-		return { nullptr, Engine.GetConfig().Get("Assets", "ReadOnly", false)
-			? FString("this process is read-only (-Assets:ReadOnly=1, or a scripted run)")
-			: FString("a guest: another process owns the project and writes it") };
+		return {
+			nullptr,
+			Engine.GetConfig().Get("Assets", "ReadOnly", false)
+				? FString("this process is read-only (-Assets:ReadOnly=1, or a scripted run)")
+				: FString("a guest: another process owns the project and writes it")
+		};
 	}
 	const assets::CMountTable& mounts = registry->GetMounts();
 	const std::optional<std::filesystem::path> path = mounts.FromMountPath(MountPath);
@@ -135,8 +144,12 @@ assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView Mo
 	assets::CAssetWriter* writer = mount != nullptr ? repairs->GetWriterOf(mount->Id) : nullptr;
 	if (writer == nullptr)
 	{
-		return { nullptr, FString::Format("this process does not write {} (its owner root's mounts only)", mount != nullptr
-			? FString::Format("/{}", mount->Name) : unicode::ToDisplayText(MountPath)) };
+		return {
+			nullptr,
+			FString::Format(
+				"this process does not write {} (its owner root's mounts only)",
+				mount != nullptr ? FString::Format("/{}", mount->Name) : unicode::ToDisplayText(MountPath))
+		};
 	}
 	if (repairs->IsWorking())
 	{
@@ -179,7 +192,12 @@ void CEditorDocumentHost::AfterWrite (const assets::SAssetOp& Op)
 }
 
 
-bool CRegistryReferenceResolver::Resolve (FStringView Text, reflect::TypeId Target, bool bRow, assets::SArchiveRef& Out, FString& OutError) const
+bool CRegistryReferenceResolver::Resolve (
+	FStringView Text,
+	reflect::TypeId Target,
+	bool bRow,
+	assets::SArchiveRef& Out,
+	FString& OutError) const
 {
 	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 	if (registry == nullptr || !registry->IsInitialScanComplete())
@@ -215,14 +233,16 @@ bool CRegistryReferenceResolver::Resolve (FStringView Text, reflect::TypeId Targ
 	const bool bIsRow = record->IsSubEntry() && found != nullptr && found->Role == reflect::ETypeRole::TableRow;
 	if (bRow != bIsRow)
 	{
-		OutError = bRow ? FString::Format("{} is no table row (DataTable:Name#Row names one)", Text)
+		OutError = bRow
+			? FString::Format("{} is no table row (DataTable:Name#Row names one)", Text)
 			: FString::Format("{} is a table row; this field takes an asset", Text);
 		return false;
 	}
 	// Non-reflected assets (a texture, a model) have no reflected type to check here: the registry's REF003 says it later.
 	if (target != nullptr && data.Type != reflect::InvalidTypeId && !view.IsOfType(*record, target->Name))
 	{
-		OutError = FString::Format("{} is a {}, not a {}", Text, found != nullptr ? found->Name : FStringView("?"), target->Name);
+		OutError = FString::Format(
+			"{} is a {}, not a {}", Text, found != nullptr ? found->Name : FStringView("?"), target->Name);
 		return false;
 	}
 	if (record->IsSubEntry())
@@ -359,9 +379,11 @@ void CInspectorPanel::Sync (assets::CDocumentSet& Documents)
 	if (!Access.has_value() || Access->GetDocument() != document)
 	{
 		Access.reset();
-		if (document->IsTable() != !Target.RowKey.IsEmpty() || (document->IsTable() && document->FindRowKey(Target.Id.SubId).IsEmpty()))
+		if (document->IsTable() != !Target.RowKey.IsEmpty()
+			|| (document->IsTable() && document->FindRowKey(Target.Id.SubId).IsEmpty()))
 		{
-			OpenError = FString::Format("{} names nothing in its document", unicode::ToDisplayText(Target.GetRecordPath()));
+			OpenError =
+				FString::Format("{} names nothing in its document", unicode::ToDisplayText(Target.GetRecordPath()));
 			return;
 		}
 		Access.emplace(Documents, Target.Id, document->GetObjectType());
@@ -375,7 +397,8 @@ void CInspectorPanel::ReconcileDocuments (assets::CDocumentSet& Documents)
 	// document never shows the bytes its file had before a pull (CDocumentSet::ReconcileWithDisk). Not while requests wait:
 	// a queued Revert or Save is about to change what the documents last read.
 	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	if (registry == nullptr || !registry->IsInitialScanComplete() || Documents.HasPending() || Documents.GetCount() == 0u)
+	if (registry == nullptr || !registry->IsInitialScanComplete() || Documents.HasPending()
+		|| Documents.GetCount() == 0u)
 	{
 		return;
 	}
@@ -384,7 +407,8 @@ void CInspectorPanel::ReconcileDocuments (assets::CDocumentSet& Documents)
 	{
 		newest = std::max(newest, document->GetRevision());
 	}
-	if (registry->GetRevision() == ReconciledRevision && Documents.GetCount() == ReconciledCount && newest == ReconciledDocumentRevision)
+	if (registry->GetRevision() == ReconciledRevision && Documents.GetCount() == ReconciledCount
+		&& newest == ReconciledDocumentRevision)
 	{
 		return;
 	}
@@ -437,8 +461,8 @@ void CInspectorPanel::RefreshProblems ()
 FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistryView* View)
 {
 	assets::SArchiveRef base;
-	if (Root.FindChild("$type").GetText() != FStringView("frt.Material") || !reflect::ReadAssetRefNode(Root.FindChild("base"), base) || base.IsNull()
-		|| base.IsRow())
+	if (Root.FindChild("$type").GetText() != FStringView("frt.Material")
+		|| !reflect::ReadAssetRefNode(Root.FindChild("base"), base) || base.IsNull() || base.IsRow())
 	{
 		return {};
 	}
@@ -450,7 +474,8 @@ FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistry
 	}
 	FString path = base.Path;
 	assets::SAssetData data;
-	if (const std::optional<assets::SRecordId> record = View != nullptr ? View->Find(assets::SAssetId { base.Id.Guid, 0u }) : std::nullopt;
+	if (const std::optional<assets::SRecordId> record =
+		View != nullptr ? View->Find(assets::SAssetId { base.Id.Guid, 0u }) : std::nullopt;
 		record.has_value() && View->GetRecord(*record, data))
 	{
 		path = data.MountPath;
@@ -459,13 +484,15 @@ FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistry
 	{
 		path = FString::Format("{}#{}", path, base.Sub);   // a model's material: entry
 	}
-	return FString::Format("values not set here come from {}; greyed values show C++ defaults, not the base's, until M11", path);
+	return FString::Format(
+		"values not set here come from {}; greyed values show C++ defaults, not the base's, until M11", path);
 }
 
 FString DescribeMaterialBase (const assets::CDataDocument& Document, const assets::CRegistryView* View)
 {
 	return DescribeMaterialBaseOf(Document.GetTree().GetRoot(), View);
 }
+
 
 namespace
 {
@@ -475,6 +502,7 @@ const assets::CDataDocument* GDrawnBaseDocument = nullptr;
 FString GDrawnBase;
 }
 
+
 FString GetDrawnMaterialBase (const assets::CDataDocument& Document)
 {
 	return &Document == GDrawnBaseDocument ? GDrawnBase : FString();
@@ -483,7 +511,8 @@ FString GetDrawnMaterialBase (const assets::CDataDocument& Document)
 void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document)
 {
 	const assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
-	const FString base = DescribeMaterialBase(Document, registry != nullptr && registry->IsInitialScanComplete() ? &registry->Live() : nullptr);
+	const FString base = DescribeMaterialBase(
+		Document, registry != nullptr && registry->IsInitialScanComplete() ? &registry->Live() : nullptr);
 	GDrawnBaseDocument = &Document;
 	GDrawnBase.Clear();
 	if (!base.IsEmpty())
@@ -583,7 +612,8 @@ void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CData
 	}
 	if (!Document.GetStatus().IsEmpty())
 	{
-		ImGui::PushStyleColor(ImGuiCol_Text, Document.IsStatusError() ? ErrorColor : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::PushStyleColor(
+			ImGuiCol_Text, Document.IsStatusError() ? ErrorColor : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 		ImGui::PushTextWrapPos(0.0f);
 		ui::TextUnformatted(Document.GetStatus());
 		ImGui::PopTextWrapPos();
@@ -596,7 +626,8 @@ void CInspectorPanel::DrawCsvRow ()
 	ui::TextUnformatted(unicode::ToDisplayText(Target.GetRecordPath()));
 	ImGui::PushStyleColor(ImGuiCol_Text, ReadOnlyColor);
 	ImGui::PushTextWrapPos(0.0f);
-	ImGui::TextUnformatted("A CSV table is read-only here: edit its .csv file (the inspector edits CSV rows with M11).");
+	ImGui::TextUnformatted(
+		"A CSV table is read-only here: edit its .csv file (the inspector edits CSV rows with M11).");
 	ImGui::PopTextWrapPos();
 	ImGui::PopStyleColor();
 	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
@@ -629,7 +660,8 @@ void CInspectorPanel::DrawCsvRow ()
 	{
 		return;
 	}
-	if (ImGui::BeginTable("##csv", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg))
+	if (ImGui::BeginTable(
+		"##csv", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg))
 	{
 		const std::vector<assets::SDataColumn>& columns = CsvView->GetColumns();
 		for (uint32 c = 0u; c < columns.size(); ++c)

@@ -225,7 +225,7 @@ TArray<ElementType, TAllocator>& TArray<ElementType, TAllocator>::operator= (con
 
 	for (uint32 i = 0; i < Size; i++)
 	{
-		new(Data + i) ElementType(*(Other.Data + i));
+		new (Data + i) ElementType(*(Other.Data + i));
 	}
 
 	return *this;
@@ -356,7 +356,7 @@ uint32 TArray<ElementType, TAllocator>::SetSize (uint32 InSize, const ElementTyp
 	SetSizeUninitialized<bExtendIfNeeded>(InSize);
 	for (uint32 i = OldSize; i < Size; ++i)
 	{
-		new(Data + i) ElementType(InInitWithValue);
+		new (Data + i) ElementType(InInitWithValue);
 	}
 
 	return Size;
@@ -413,7 +413,7 @@ void TArray<ElementType, TAllocator>::ReAlloc (uint64 InCapacity)
 
 		for (uint32 i = 0u; i < Size; ++i)
 		{
-			new(newData + i) ElementType(std::move(*(Data + i)));
+			new (newData + i) ElementType(std::move(*(Data + i)));
 			(Data + i)->~ElementType();
 		}
 
@@ -456,7 +456,7 @@ ElementType& TArray<ElementType, TAllocator>::Add ()
 		ReAlloc(GetGrowCapacity(Capacity));
 	}
 
-	auto* newElem = new(Data + Size) ElementType;
+	auto* newElem = new (Data + Size) ElementType;
 	++Size;
 	return *newElem;
 }
@@ -469,7 +469,7 @@ ElementType& TArray<ElementType, TAllocator>::Add (const ElementType& InElement)
 		ReAlloc(GetGrowCapacity(Capacity));
 	}
 
-	auto* newElem = new(Data + Size) ElementType(InElement);
+	auto* newElem = new (Data + Size) ElementType(InElement);
 	++Size;
 	return *newElem;
 }
@@ -482,7 +482,7 @@ ElementType& TArray<ElementType, TAllocator>::Add (ElementType&& InElement)
 		ReAlloc(GetGrowCapacity(Capacity));
 	}
 
-	auto* newElem = new(Data + Size) ElementType(std::move(InElement));
+	auto* newElem = new (Data + Size) ElementType(std::move(InElement));
 	++Size;
 	return *newElem;
 }
@@ -501,7 +501,7 @@ ElementType& TArray<ElementType, TAllocator>::AddUnique (const ElementType& InEl
 		ReAlloc(GetGrowCapacity(Capacity));
 	}
 
-	auto* newElem = new(Data + Size) ElementType(InElement);
+	auto* newElem = new (Data + Size) ElementType(InElement);
 	++Size;
 	return *newElem;
 }
@@ -520,7 +520,7 @@ ElementType& TArray<ElementType, TAllocator>::AddUnique (ElementType&& InElement
 		ReAlloc(GetGrowCapacity(Capacity));
 	}
 
-	auto* newElem = new(Data + Size) ElementType(std::move(InElement));
+	auto* newElem = new (Data + Size) ElementType(std::move(InElement));
 	++Size;
 	return *newElem;
 }
@@ -531,7 +531,8 @@ void TArray<ElementType, TAllocator>::Insert (const ElementType& InElement, Inde
 {
 	const bool bAppend = InIndex == Size;
 	frt_assert(bAppend || IsIndexValid<TIndexType>(InIndex));
-	const uint32 Index = bAppend ? Size : static_cast<uint32>(ArrayIndexStrategy::ConvertToDefault<TIndexType>(InIndex, *this));
+	const uint32 Index =
+		bAppend ? Size : static_cast<uint32>(ArrayIndexStrategy::ConvertToDefault<TIndexType>(InIndex, *this));
 
 	if (Size == Capacity)
 	{
@@ -540,11 +541,11 @@ void TArray<ElementType, TAllocator>::Insert (const ElementType& InElement, Inde
 
 	for (uint32 i = Size; i > Index; --i)
 	{
-		new(Data + i) ElementType(std::move(*(Data + i - 1)));
+		new (Data + i) ElementType(std::move(*(Data + i - 1)));
 	}
 	++Size;
 
-	new(Data + Index) ElementType(InElement);
+	new (Data + Index) ElementType(InElement);
 }
 
 template <typename ElementType, typename TAllocator>
@@ -553,7 +554,8 @@ void TArray<ElementType, TAllocator>::Insert (ElementType&& InElement, IndexType
 {
 	const bool bAppend = InIndex == Size;
 	frt_assert(bAppend || IsIndexValid<TIndexType>(InIndex));
-	const uint32 Index = bAppend ? Size : static_cast<uint32>(ArrayIndexStrategy::ConvertToDefault<TIndexType>(InIndex, *this));
+	const uint32 Index =
+		bAppend ? Size : static_cast<uint32>(ArrayIndexStrategy::ConvertToDefault<TIndexType>(InIndex, *this));
 
 	if (Size == Capacity)
 	{
@@ -562,11 +564,11 @@ void TArray<ElementType, TAllocator>::Insert (ElementType&& InElement, IndexType
 
 	for (uint32 i = Size; i > Index; --i)
 	{
-		new(Data + i) ElementType(std::move(*(Data + i - 1)));
+		new (Data + i) ElementType(std::move(*(Data + i - 1)));
 	}
 	++Size;
 
-	new(Data + Index) ElementType(std::move(InElement));
+	new (Data + Index) ElementType(std::move(InElement));
 }
 
 template <typename ElementType, typename TAllocator>
@@ -583,11 +585,11 @@ void TArray<ElementType, TAllocator>::InsertEmplace (IndexType InIndex, Args&&..
 
 	for (uint32 i = Size; i > Index; --i)
 	{
-		new(Data + i) ElementType(std::move(*(Data + i - 1)));
+		new (Data + i) ElementType(std::move(*(Data + i - 1)));
 	}
 	++Size;
 
-	new(Data + Index) ElementType(std::forward<Args>(InArgs)...);
+	new (Data + Index) ElementType(std::forward<Args>(InArgs)...);
 }
 
 template <typename ElementType, typename TAllocator>
@@ -599,7 +601,7 @@ ElementType& TArray<ElementType, TAllocator>::Emplace (Args... InArgs)
 		ReAlloc(GetGrowCapacity(Capacity));
 	}
 
-	auto* newElem = new(Data + Size) ElementType(std::forward<Args>(InArgs)...);
+	auto* newElem = new (Data + Size) ElementType(std::forward<Args>(InArgs)...);
 	++Size;
 	return *newElem;
 }
@@ -613,7 +615,7 @@ void TArray<ElementType, TAllocator>::Append (const TArray& InArray)
 
 	for (uint32 i = Size; i < NewSize; ++i)
 	{
-		new(Data + i) ElementType(*(InArray.Data + (i - Size)));
+		new (Data + i) ElementType(*(InArray.Data + (i - Size)));
 	}
 
 	Size = NewSize;
@@ -628,7 +630,7 @@ void TArray<ElementType, TAllocator>::Append (TArray&& InArray)
 
 	for (uint32 i = Size; i < NewSize; ++i)
 	{
-		new(Data + i) ElementType(std::move(*(InArray.Data + (i - Size))));
+		new (Data + i) ElementType(std::move(*(InArray.Data + (i - Size))));
 	}
 
 	Size = NewSize;
@@ -678,7 +680,7 @@ uint32 TArray<ElementType, TAllocator>::RemoveAll (const ElementType& InElement)
 			}
 			else
 			{
-				new(Data + i - RemovedNum) ElementType(std::move(*(Data + i)));
+				new (Data + i - RemovedNum) ElementType(std::move(*(Data + i)));
 			}
 		}
 		Size -= RemovedNum;
@@ -816,7 +818,7 @@ const ElementType& TArray<ElementType, TAllocator>::Get (IndexType InIndex) cons
 template <typename ElementType, typename TAllocator>
 ElementType& TArray<ElementType, TAllocator>::operator[] (IndexType InIndex)
 {
-	return const_cast<ElementType&>(static_cast<const TArray&>(*this).operator[](InIndex));
+	return const_cast<ElementType&>(static_cast<const TArray&>(*this).operator[] (InIndex));
 }
 
 template <typename ElementType, typename TAllocator>

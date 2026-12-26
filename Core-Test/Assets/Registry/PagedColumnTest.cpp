@@ -71,7 +71,11 @@ TEST(PagedColumnTest, TheHashIndexKeepsDuplicatesAndSurvivesErasesAndRehashes)
 	const auto collect = [&] (uint64 Hash)
 	{
 		std::multiset<uint32> values;
-		index.ForEach(Hash, [&] (uint32 Value) { values.insert(Value); return true; });
+		index.ForEach(Hash, [&] (uint32 Value)
+		{
+			values.insert(Value);
+			return true;
+		});
 		return values;
 	};
 	for (uint32 i = 0u; i < 10000u; ++i)
@@ -87,7 +91,11 @@ TEST(PagedColumnTest, TheHashIndexKeepsDuplicatesAndSurvivesErasesAndRehashes)
 	EXPECT_FALSE(index.Erase(MixRegistryKey(7u), 14u, epoch));
 	EXPECT_EQ(collect(MixRegistryKey(7u)), std::multiset<uint32> { 15u });
 	std::multiset<uint32> old;
-	published.ForEach(MixRegistryKey(7u), [&] (uint32 Value) { old.insert(Value); return true; });
+	published.ForEach(MixRegistryKey(7u), [&] (uint32 Value)
+	{
+		old.insert(Value);
+		return true;
+	});
 	EXPECT_EQ(old, (std::multiset<uint32> { 14u, 15u }));
 
 	// Churn: erase and reinsert everything a few times (tombstones force rehashes).
@@ -125,7 +133,8 @@ TEST(PagedColumnTest, TheHashIndexStaysWithinItsMaximumLoadAndDoublesWhenItGrows
 		for (uint32 i = 0u; i < 20000u; ++i)
 		{
 			index.Insert(MixRegistryKey(i), i, 1u);
-			ASSERT_LE(static_cast<uint64>(index.GetCount()) * 8u, static_cast<uint64>(index.GetCapacity()) * eighths) << i;
+			ASSERT_LE(static_cast<uint64>(index.GetCount()) * 8u, static_cast<uint64>(index.GetCapacity()) * eighths)
+				<< i;
 			if (index.GetCapacity() != lastCapacity)
 			{
 				EXPECT_TRUE(lastCapacity == 0u || index.GetCapacity() == lastCapacity * 2u) << i;
@@ -185,10 +194,13 @@ TEST(PagedColumnTest, TheRegistrysFastCaseHashesAreTheContainersHashes)
 {
 	// HashPortable and HashMountRule lower or raise ASCII text into a buffer instead of streaming it: their values
 	// must stay the general functors' (SStringHashIgnoreCase, SPathHash), and the equalities theirs, for every text.
-	std::vector<FString> texts = { "", "a", "A", "/Project/Textures/T_Rock_Albedo.png", "/project/textures/t_rock_albedo.png", "@`[{", "Rock#mesh:Body",
-		"/Project/Тека/Файл.png", "/Project/\xE2\x84\xAA.png", "/Project/k.png", "/Project/K.png", "Stra\xC3\x9F" "e", "\xED\xA0\x80" "ill-formed" };
-	texts.push_back(FString::Repeat("Ab", 128u));          // exactly 256 bytes: the last fast length
-	texts.push_back(FString::Repeat("Ab", 128u) + "C");    // 257 bytes: the streamed chunks
+	std::vector<FString> texts = {
+		"", "a", "A", "/Project/Textures/T_Rock_Albedo.png", "/project/textures/t_rock_albedo.png", "@`[{",
+		"Rock#mesh:Body", "/Project/Тека/Файл.png", "/Project/\xE2\x84\xAA.png", "/Project/k.png", "/Project/K.png",
+		"Stra\xC3\x9F" "e", "\xED\xA0\x80" "ill-formed"
+	};
+	texts.push_back(FString::Repeat("Ab", 128u));         // exactly 256 bytes: the last fast length
+	texts.push_back(FString::Repeat("Ab", 128u) + "C");   // 257 bytes: the streamed chunks
 	texts.push_back(FString::Repeat("x", 1000u));
 	for (const FString& a : texts)
 	{
@@ -207,8 +219,10 @@ TEST(PagedColumnTest, TheRegistrysFastCaseHashesAreTheContainersHashes)
 
 	// Seeded random texts of every length up to past the fast buffer, ASCII and not, each against its ASCII case swap
 	// (equal under every fold) and its neighbour.
-	constexpr const char* pieces[] = { "a", "Z", "k", "K", "_", "/", "#", "@", "[", "`", "{", ".", "0", "\xC3\x9F", "\xD0\x9A", "\xD0\xBA",
-		"\xE2\x84\xAA", "\xC4\xB0", "\xF0\x9F\x98\x80" };
+	constexpr const char* pieces[] = {
+		"a", "Z", "k", "K", "_", "/", "#", "@", "[", "`", "{", ".", "0", "\xC3\x9F", "\xD0\x9A", "\xD0\xBA",
+		"\xE2\x84\xAA", "\xC4\xB0", "\xF0\x9F\x98\x80"
+	};
 	std::mt19937 random(5112026u);
 	FString previous;
 	for (uint32 i = 0u; i < 2000u; ++i)

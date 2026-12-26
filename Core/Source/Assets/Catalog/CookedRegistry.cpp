@@ -25,8 +25,10 @@ namespace cooked_registry
 {
 FStringView GetSectionName (ECookedSection Section) noexcept
 {
-	constexpr FStringLiteral Names[] = { "IDS", "RECORDS", "REMOVES", "HARDDEPS", "CLOSURE", "ALIASES", "PATHS", "PRIMARY", "BUNDLES",
-		"TYPES", "TYPETABLES", "ROWTABLES", "NAMES", "STRINGS", "CHUNKS" };
+	constexpr FStringLiteral Names[] = {
+		"IDS", "RECORDS", "REMOVES", "HARDDEPS", "CLOSURE", "ALIASES", "PATHS", "PRIMARY", "BUNDLES", "TYPES",
+		"TYPETABLES", "ROWTABLES", "NAMES", "STRINGS", "CHUNKS"
+	};
 	static_assert(std::size(Names) == SectionCount);
 	const uint32 index = static_cast<uint32>(Section);
 	return index < SectionCount ? FStringView(Names[index]) : FStringView("?");
@@ -60,6 +62,7 @@ uint64 HashTypeName (FStringView Name) noexcept
 }
 }
 
+
 FString GetLooseChunkPath (SAssetId64 Asset)
 {
 	const FString hex = FString::Format("{:016x}", Asset.Value);
@@ -78,8 +81,8 @@ using namespace cooked_registry;
 
 [[nodiscard]] uint32 LoadU32 (const uint8* Bytes) noexcept
 {
-	return static_cast<uint32>(Bytes[0]) | (static_cast<uint32>(Bytes[1]) << 8u) | (static_cast<uint32>(Bytes[2]) << 16u)
-		| (static_cast<uint32>(Bytes[3]) << 24u);
+	return static_cast<uint32>(Bytes[0]) | (static_cast<uint32>(Bytes[1]) << 8u)
+		| (static_cast<uint32>(Bytes[2]) << 16u) | (static_cast<uint32>(Bytes[3]) << 24u);
 }
 
 [[nodiscard]] uint64 LoadU64 (const uint8* Bytes) noexcept
@@ -131,6 +134,7 @@ using namespace cooked_registry;
 	return FString::Format("{:016x}", Value);
 }
 
+
 // A section's bytes, its columns read one after the other, each 16-byte aligned from the section's start.
 class CColumnReader
 {
@@ -160,6 +164,7 @@ private:
 	uint64 Cursor = 0u;
 };
 
+
 // The arrays of TYPETABLES or ROWTABLES, read where they are: each where its entry says, none before the end of the last, so
 // that a file costs its size to check, whatever it says.
 class CArrayReader
@@ -174,7 +179,8 @@ public:
 	[[nodiscard]] bool Next (uint64 At, uint64 Count, std::span<const T>& Out) noexcept
 	{
 		static_assert(alignof(T) <= TableArrayAlignment);
-		if (At < Cursor || At % TableArrayAlignment != 0u || At > Bytes.size() || Count > (Bytes.size() - At) / sizeof(T))
+		if (At < Cursor || At % TableArrayAlignment != 0u || At > Bytes.size()
+			|| Count > (Bytes.size() - At) / sizeof(T))
 		{
 			return false;
 		}
@@ -188,6 +194,7 @@ private:
 	uint64 Cursor = 0u;
 };
 
+
 // A BUNDLES entry as the file has it.
 struct SBundleEntry
 {
@@ -198,6 +205,8 @@ struct SBundleEntry
 	uint32 Count = 0u;
 	uint32 Zero = 0u;
 };
+
+
 static_assert(sizeof(SBundleEntry) == BundleEntryBytes);
 static_assert(sizeof(SCatalogKeyId) == 16u);
 
@@ -214,7 +223,9 @@ static_assert(sizeof(SCatalogKeyId) == 16u);
 
 [[nodiscard]] FStringView GetTagTypeName (ETagType Type) noexcept
 {
-	constexpr FStringLiteral Names[] = { "None", "Int64", "Double", "Bool", "Name", "String", "Enum", "AssetRef", "RowRef" };
+	constexpr FStringLiteral Names[] = {
+		"None", "Int64", "Double", "Bool", "Name", "String", "Enum", "AssetRef", "RowRef"
+	};
 	static_assert(std::size(Names) == static_cast<size_t>(ETagType::RowRef) + 1u);
 	return Names[static_cast<uint32>(Type)];
 }
@@ -222,14 +233,16 @@ static_assert(sizeof(SCatalogKeyId) == 16u);
 [[nodiscard]] const reflect::STagKeyInfo* FindTagKey (reflect::TypeId Type, FStringView Name) noexcept
 {
 	const std::span<const reflect::STagKeyInfo> keys = GetTagKeys(Type);
-	const auto it = std::find_if(keys.begin(), keys.end(), [Name] (const reflect::STagKeyInfo& Key) { return Key.Name == Name; });
+	const auto it =
+		std::find_if(keys.begin(), keys.end(), [Name] (const reflect::STagKeyInfo& Key) { return Key.Name == Name; });
 	return it != keys.end() ? &*it : nullptr;
 }
 
 // Whether a rule file's Cook.CookedTags may list the key for the type: an engine type's, or one the type has from such a base.
 [[nodiscard]] bool IsListableKey (reflect::TypeId Type, FStringView Key) noexcept
 {
-	for (const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type); info != nullptr; info = reflect::CTypeRegistry::Get().Get(Type))
+	for (const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type); info != nullptr;
+		info = reflect::CTypeRegistry::Get().Get(Type))
 	{
 		if (info->Name.StartsWith("frt.") && FindTagKey(Type, Key) != nullptr)
 		{
@@ -254,17 +267,25 @@ static_assert(sizeof(SCatalogKeyId) == 16u);
 	const bool bRowType = type.Role == reflect::ETypeRole::TableRow;
 	const auto mismatch = [&type] (FStringView What)
 	{
-		return FString::Format("was cooked with other query keys of {} than this executable's: {}; package the game again (FRT.bat package)", type.Name, What);
+		return FString::Format(
+			"was cooked with other query keys of {} than this executable's: {}; package the game again (FRT.bat package)",
+			type.Name, What);
 	};
 	if (bRowType && HasAnyFlags(type.Flags, reflect::EFieldFlags::CookRowTags) == Table.Columns.empty())
 	{
-		return mismatch(Table.Columns.empty() ? "it has none for the rows, which meta::CookRowTags cooks here" : "it has the rows', which are not cooked here");
+		return mismatch(
+			Table.Columns.empty()
+				? "it has none for the rows, which meta::CookRowTags cooks here"
+				: "it has the rows', which are not cooked here");
 	}
 	if (Table.Columns.empty() && bRowTable)
 	{
 		return {};
 	}
-	const auto isSystem = [] (const SCatalogColumn& Column, ESystemColumn System) { return Column.Name == GetSystemColumnName(System); };
+	const auto isSystem = [] (const SCatalogColumn& Column, ESystemColumn System)
+	{
+		return Column.Name == GetSystemColumnName(System);
+	};
 	bool bName = false;
 	bool bPrimaryName = false;
 	for (const SCatalogColumn& column : Table.Columns)
@@ -287,8 +308,10 @@ static_assert(sizeof(SCatalogKeyId) == 16u);
 		}
 		if (key->Type != column.Type || HasAnyFlags(key->Flags, ETagFlags::MultiValue) != column.bMultiValue)
 		{
-			return mismatch(FString::Format("{} is {}{} there and {}{} here", column.Name, GetTagTypeName(column.Type), column.bMultiValue ? "[]" : "",
-				GetTagTypeName(key->Type), HasAnyFlags(key->Flags, ETagFlags::MultiValue) ? "[]" : ""));
+			return mismatch(FString::Format(
+				"{} is {}{} there and {}{} here", column.Name, GetTagTypeName(column.Type),
+				column.bMultiValue ? "[]" : "", GetTagTypeName(key->Type),
+				HasAnyFlags(key->Flags, ETagFlags::MultiValue) ? "[]" : ""));
 		}
 		if (!HasAnyFlags(key->Flags, ETagFlags::CookTag) && !IsListableKey(Table.Type, column.Name))
 		{
@@ -324,7 +347,9 @@ static_assert(sizeof(SCatalogKeyId) == 16u);
 	const reflect::STypeInfo& type = *reflect::CTypeRegistry::Get().Get(Type);
 	const std::span<const reflect::STagKeyInfo> keys = GetTagKeys(Type);
 	return (type.Role != reflect::ETypeRole::TableRow || HasAnyFlags(type.Flags, reflect::EFieldFlags::CookRowTags))
-		&& std::any_of(keys.begin(), keys.end(), [] (const reflect::STagKeyInfo& Key) { return HasAnyFlags(Key.Flags, ETagFlags::CookTag); });
+		&& std::any_of(
+			keys.begin(), keys.end(),
+			[] (const reflect::STagKeyInfo& Key) { return HasAnyFlags(Key.Flags, ETagFlags::CookTag); });
 }
 }
 
@@ -340,7 +365,8 @@ struct CCookedRegistry::SImpl
 		uint32 Name = NoString;
 	};
 
-	std::vector<uint8> Owned;          // what Bytes lies in, unless it is the caller's
+
+	std::vector<uint8> Owned;   // what Bytes lies in, unless it is the caller's
 	std::span<const uint8> Bytes;
 	bool bMounted = false;
 	bool bRemapped = false;
@@ -382,7 +408,7 @@ struct CCookedRegistry::SImpl
 	std::vector<SCatalogColumn> RowColumns;
 	std::vector<SCatalogTable> TypeTables;
 	std::vector<SCatalogTable> RowTables;
-	std::vector<uint16> TypeTableTypes;    // the TYPES entry of each table
+	std::vector<uint16> TypeTableTypes;   // the TYPES entry of each table
 	std::vector<uint16> RowTableTypes;
 	SCatalogView View;
 
@@ -453,7 +479,11 @@ struct CCookedRegistry::SImpl
 	FString Parse (const SCookedMountOptions& Options);
 	FString ParseSections ();
 	// The two table sections, whose layout but for the third array is one.
-	FString ParseTables (ECookedSection Section, std::vector<SCatalogTable>& OutTables, std::vector<uint16>& OutTypes, std::vector<SCatalogColumn>& OutColumns);
+	FString ParseTables (
+		ECookedSection Section,
+		std::vector<SCatalogTable>& OutTables,
+		std::vector<uint16>& OutTypes,
+		std::vector<SCatalogColumn>& OutColumns);
 	// Each table's rows against the records.
 	FString CheckTables () const;
 	FString ParseBundles ();
@@ -478,8 +508,10 @@ FString CCookedRegistry::SImpl::Parse (const SCookedMountOptions& Options)
 	if (version < FormatVersion)
 	{
 		// An older cook's: a package is always remade with its executable.
-		return FString::Format("has format version {}, an older cook's; this executable reads version {}: package the game again "
-			"(FRT.bat package), which cooks it anew", version, FormatVersion);
+		return FString::Format(
+			"has format version {}, an older cook's; this executable reads version {}: package the game again "
+			"(FRT.bat package), which cooks it anew",
+			version, FormatVersion);
 	}
 	if (version != FormatVersion)
 	{
@@ -526,11 +558,12 @@ FString CCookedRegistry::SImpl::Parse (const SCookedMountOptions& Options)
 		if (section.Offset < HeaderBytes || section.Offset % SectionAlignment != 0u || section.Offset > Bytes.size()
 			|| section.Size > Bytes.size() - section.Offset)
 		{
-			return FString::Format("has a {} section outside the file (offset {}, {} bytes, file {} bytes)", name, section.Offset, section.Size,
-				Bytes.size());
+			return FString::Format(
+				"has a {} section outside the file (offset {}, {} bytes, file {} bytes)", name, section.Offset,
+				section.Size, Bytes.size());
 		}
-		if (hash::Xxh3_64(std::span<const uint8>(Bytes).subspan(static_cast<size_t>(section.Offset), static_cast<size_t>(section.Size)))
-			!= section.Hash)
+		if (hash::Xxh3_64(std::span<const uint8>(Bytes).subspan(
+			static_cast<size_t>(section.Offset), static_cast<size_t>(section.Size))) != section.Hash)
 		{
 			return FString::Format("has a {} section whose checksum does not match", name);
 		}
@@ -545,11 +578,12 @@ FString CCookedRegistry::SImpl::Parse (const SCookedMountOptions& Options)
 		}
 	}
 	const SSectionInfo& chunks = Sections[static_cast<uint32>(ECookedSection::Chunks)];
-	const hash::SContentHash cookId = hash::HashContent(std::span<const uint8>(Bytes).subspan(static_cast<size_t>(chunks.Offset),
-		static_cast<size_t>(chunks.Size)));
+	const hash::SContentHash cookId = hash::HashContent(
+		std::span<const uint8>(Bytes).subspan(static_cast<size_t>(chunks.Offset), static_cast<size_t>(chunks.Size)));
 	if (cookId != CookId)
 	{
-		return FString::Format("has CookId {}, but its CHUNKS section hashes to {}", CookId.ToString(), cookId.ToString());
+		return FString::Format(
+			"has CookId {}, but its CHUNKS section hashes to {}", CookId.ToString(), cookId.ToString());
 	}
 
 	if (FString error = ParseSections(); !error.IsEmpty())
@@ -568,7 +602,9 @@ FString CCookedRegistry::SImpl::Parse (const SCookedMountOptions& Options)
 		}
 		bRemapped = true;
 	}
-	View = SCatalogView { TypeTables, RowTables, { reinterpret_cast<const char*>(StringsPool.data()), StringsPool.size() }, View.Revision };
+	View = SCatalogView {
+		TypeTables, RowTables, { reinterpret_cast<const char*>(StringsPool.data()), StringsPool.size() }, View.Revision
+	};
 	Entries.resize(Ids.size());
 	for (uint32 i = 0u; i < Ids.size(); ++i)
 	{
@@ -598,7 +634,10 @@ FString CCookedRegistry::SImpl::ParseSections ()
 		return std::span<const uint8>(Bytes).subspan(static_cast<size_t>(info.Offset), static_cast<size_t>(info.Size));
 	};
 	const auto count = [this] (ECookedSection Section) { return Sections[static_cast<uint32>(Section)].Count; };
-	const auto malformed = [] (ECookedSection Section, FStringView Why) { return FString::Format("has a malformed {} section: {}", GetSectionName(Section), Why); };
+	const auto malformed = [] (ECookedSection Section, FStringView Why)
+	{
+		return FString::Format("has a malformed {} section: {}", GetSectionName(Section), Why);
+	};
 	const uint8* header = Bytes.data();
 	const uint32 recordCount = LoadU32(header + 72);
 	const uint32 typeCount = LoadU32(header + 76);
@@ -610,8 +649,11 @@ FString CCookedRegistry::SImpl::ParseSections ()
 	// IDS.
 	if (count(ECookedSection::Ids) != recordCount || count(ECookedSection::Records) != recordCount)
 	{
-		return malformed(ECookedSection::Ids, FString::Format("counts {} and {} for {} records", count(ECookedSection::Ids),
-			count(ECookedSection::Records), recordCount));
+		return malformed(
+			ECookedSection::Ids,
+			FString::Format(
+				"counts {} and {} for {} records", count(ECookedSection::Ids), count(ECookedSection::Records),
+				recordCount));
 	}
 	{
 		CColumnReader reader(section(ECookedSection::Ids));
@@ -655,10 +697,14 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			type.Name = *name;
 			if (HashTypeName(type.Name) != type.NameHash)
 			{
-				return malformed(ECookedSection::Types, FString::Format("the name hash of {} does not match its name", type.Name));
+				return malformed(
+					ECookedSection::Types, FString::Format("the name hash of {} does not match its name", type.Name));
 			}
 			type.Kind = static_cast<ECookedTypeKind>(entry[12]);
-			if (i > 0u && (type.Kind != Types[i - 1u].Kind ? type.Kind < Types[i - 1u].Kind : binary::CompareBytes(Types[i - 1u].Name, type.Name) >= 0))
+			if (i > 0u
+				&& (type.Kind != Types[i - 1u].Kind
+					? type.Kind < Types[i - 1u].Kind
+					: binary::CompareBytes(Types[i - 1u].Name, type.Name) >= 0))
 			{
 				return malformed(ECookedSection::Types, FString::Format("the types are not in order at {}", type.Name));
 			}
@@ -671,15 +717,19 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			type.LayoutHash = LoadHash(entry + 72);
 			if (formerFirst != formerRead || formerCount > formerBytes / 4u - formerRead)
 			{
-				return malformed(ECookedSection::Types, FString::Format("the former names of {} are not where they belong", type.Name));
+				return malformed(
+					ECookedSection::Types,
+					FString::Format("the former names of {} are not where they belong", type.Name));
 			}
 			formerRead += formerCount;
 			for (uint32 f = 0u; f < formerCount; ++f)
 			{
-				const std::optional<FStringView> formerName = ReadPoolString(StringsPool, LoadU32(former + (static_cast<size_t>(formerFirst) + f) * 4u));
+				const std::optional<FStringView> formerName =
+					ReadPoolString(StringsPool, LoadU32(former + (static_cast<size_t>(formerFirst) + f) * 4u));
 				if (!formerName || formerName->IsEmpty())
 				{
-					return malformed(ECookedSection::Types, FString::Format("a former name of {} is not in STRINGS", type.Name));
+					return malformed(
+						ECookedSection::Types, FString::Format("a former name of {} is not in STRINGS", type.Name));
 				}
 				type.FormerNames.push_back(*formerName);
 			}
@@ -703,8 +753,8 @@ FString CCookedRegistry::SImpl::ParseSections ()
 		const auto flags = reader.Next(recordCount, 2u);
 		const auto chunk = reader.Next(recordCount, 2u);
 		const auto chunkCountColumn = reader.Next(recordCount, 2u);
-		if (!guid || !subId || !firstChunk || !debugName || !assetType || !type || !rowType || !flags || !chunk || !chunkCountColumn
-			|| !reader.IsAtEnd())
+		if (!guid || !subId || !firstChunk || !debugName || !assetType || !type || !rowType || !flags || !chunk
+			|| !chunkCountColumn || !reader.IsAtEnd())
 		{
 			return malformed(ECookedSection::Records, "its size does not fit its columns");
 		}
@@ -732,20 +782,28 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			ChunkCount[i] = LoadU16(chunkCountColumn->data() + i * 2u);
 			if (MakeAssetId64(SAssetId { Guids[i], SubIds[i] }).Value != Ids[i])
 			{
-				return malformed(ECookedSection::Records, FString::Format("record {} has a GUID and SubId that do not make its id {}", i, Hex64(Ids[i])));
+				return malformed(
+					ECookedSection::Records,
+					FString::Format("record {} has a GUID and SubId that do not make its id {}", i, Hex64(Ids[i])));
 			}
 			const SCookedType* const assetTypeEntry = GetTypeEntry(AssetType[i]);
 			const SCookedType* const typeEntry = GetTypeEntry(Type[i]);
 			const SCookedType* const rowTypeEntry = GetTypeEntry(RowType[i]);
 			if (assetTypeEntry == nullptr || assetTypeEntry->Kind != ECookedTypeKind::AssetType
 				|| (Type[i] != NoTypeIndex && (typeEntry == nullptr || typeEntry->Kind != ECookedTypeKind::Reflected))
-				|| (RowType[i] != NoTypeIndex && (rowTypeEntry == nullptr || rowTypeEntry->Kind != ECookedTypeKind::Reflected)))
+				|| (RowType[i] != NoTypeIndex
+					&& (rowTypeEntry == nullptr || rowTypeEntry->Kind != ECookedTypeKind::Reflected)))
 			{
-				return malformed(ECookedSection::Records, FString::Format("record {} names a TYPES entry that is missing or of the wrong kind", Hex64(Ids[i])));
+				return malformed(
+					ECookedSection::Records,
+					FString::Format(
+						"record {} names a TYPES entry that is missing or of the wrong kind", Hex64(Ids[i])));
 			}
 			if (DebugName[i] != NoString && !ReadPoolString(NamesPool, DebugName[i]))
 			{
-				return malformed(ECookedSection::Records, FString::Format("the debug name of record {} is not in NAMES", Hex64(Ids[i])));
+				return malformed(
+					ECookedSection::Records,
+					FString::Format("the debug name of record {} is not in NAMES", Hex64(Ids[i])));
 			}
 		}
 	}
@@ -753,7 +811,8 @@ FString CCookedRegistry::SImpl::ParseSections ()
 	// CHUNKS: ascending by (asset, index); each record's run contiguous, indices 0.. in order, and no chunk outside one.
 	{
 		const std::span<const uint8> bytes = section(ECookedSection::Chunks);
-		if (count(ECookedSection::Chunks) != chunkCount || static_cast<uint64>(chunkCount) * ChunkEntryBytes != bytes.size())
+		if (count(ECookedSection::Chunks) != chunkCount
+			|| static_cast<uint64>(chunkCount) * ChunkEntryBytes != bytes.size())
 		{
 			return malformed(ECookedSection::Chunks, "its size does not fit its count");
 		}
@@ -774,7 +833,10 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			if (entry[11] > static_cast<uint8>(EChunkCodec::Zstd) || entry[10] > static_cast<uint8>(EIoChunkKind::Raw)
 				|| (chunk.Codec == EChunkCodec::None && chunk.StoredSize != chunk.RawSize))
 			{
-				return malformed(ECookedSection::Chunks, FString::Format("chunk {} has an unknown kind or codec, or stored bytes that are not its raw ones", i));
+				return malformed(
+					ECookedSection::Chunks,
+					FString::Format(
+						"chunk {} has an unknown kind or codec, or stored bytes that are not its raw ones", i));
 			}
 		}
 		uint32 covered = 0u;
@@ -784,27 +846,34 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			{
 				if (FirstChunk[r] != NoChunk)
 				{
-					return malformed(ECookedSection::Records, FString::Format("record {} has no chunk but a first chunk", Hex64(Ids[r])));
+					return malformed(
+						ECookedSection::Records,
+						FString::Format("record {} has no chunk but a first chunk", Hex64(Ids[r])));
 				}
 				continue;
 			}
 			if (FirstChunk[r] != covered || static_cast<uint64>(FirstChunk[r]) + ChunkCount[r] > chunkCount)
 			{
-				return malformed(ECookedSection::Chunks, FString::Format("the chunks of record {} are not where the records say", Hex64(Ids[r])));
+				return malformed(
+					ECookedSection::Chunks,
+					FString::Format("the chunks of record {} are not where the records say", Hex64(Ids[r])));
 			}
 			for (uint32 c = 0u; c < ChunkCount[r]; ++c)
 			{
 				const SCookedChunk& chunk = Chunks[FirstChunk[r] + c];
 				if (chunk.Id.GetAssetId().Value != Ids[r] || chunk.Id.Index != c)
 				{
-					return malformed(ECookedSection::Chunks, FString::Format("chunk {} of record {} names another asset or index", c, Hex64(Ids[r])));
+					return malformed(
+						ECookedSection::Chunks,
+						FString::Format("chunk {} of record {} names another asset or index", c, Hex64(Ids[r])));
 				}
 			}
 			covered += ChunkCount[r];
 		}
 		if (covered != chunkCount)
 		{
-			return malformed(ECookedSection::Chunks, FString::Format("{} chunks belong to no record", chunkCount - covered));
+			return malformed(
+				ECookedSection::Chunks, FString::Format("{} chunks belong to no record", chunkCount - covered));
 		}
 	}
 
@@ -832,7 +901,8 @@ FString CCookedRegistry::SImpl::ParseSections ()
 		for (uint32 i = 0u; i <= recordCount; ++i)
 		{
 			DepOffsets[i] = LoadU32(offsets->data() + i * 4u);
-			if ((i == 0u && DepOffsets[i] != 0u) || (i > 0u && DepOffsets[i] < DepOffsets[i - 1u]) || DepOffsets[i] > edges)
+			if ((i == 0u && DepOffsets[i] != 0u) || (i > 0u && DepOffsets[i] < DepOffsets[i - 1u])
+				|| DepOffsets[i] > edges)
 			{
 				return malformed(ECookedSection::HardDeps, "its offsets do not ascend within its edges");
 			}
@@ -889,7 +959,9 @@ FString CCookedRegistry::SImpl::ParseSections ()
 		Paths.resize(paths);
 		for (uint32 i = 0u; i < paths; ++i)
 		{
-			Paths[i] = { LoadU64(entries->data() + i * PathEntryBytes), LoadU64(entries->data() + i * PathEntryBytes + 8u) };
+			Paths[i] = {
+				LoadU64(entries->data() + i * PathEntryBytes), LoadU64(entries->data() + i * PathEntryBytes + 8u)
+			};
 			if (i > 0u && Paths[i] <= Paths[i - 1u])
 			{
 				return malformed(ECookedSection::Paths, "its entries are not strictly ascending");
@@ -917,10 +989,12 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			out.Alias = LoadU32(entry + 24);
 			out.Name = LoadU32(entry + 28);
 			if (!ReadPoolString(StringsPool, out.Alias) || !ReadPoolString(StringsPool, out.Name)
-				|| (i > 0u && std::tie(out.AliasHash, out.NameHash, out.Id) <= std::tie(Primary[i - 1u].AliasHash, Primary[i - 1u].NameHash,
-					Primary[i - 1u].Id)))
+				|| (i > 0u
+					&& std::tie(out.AliasHash, out.NameHash, out.Id)
+						<= std::tie(Primary[i - 1u].AliasHash, Primary[i - 1u].NameHash, Primary[i - 1u].Id)))
 			{
-				return malformed(ECookedSection::Primary, "its entries are not ascending, or name strings that are not in STRINGS");
+				return malformed(
+					ECookedSection::Primary, "its entries are not ascending, or name strings that are not in STRINGS");
 			}
 		}
 	}
@@ -937,11 +1011,15 @@ FString CCookedRegistry::SImpl::ParseSections ()
 	return error.IsEmpty() ? ParseBundles() : error;
 }
 
-FString CCookedRegistry::SImpl::ParseTables (ECookedSection Section, std::vector<SCatalogTable>& OutTables, std::vector<uint16>& OutTypes,
+FString CCookedRegistry::SImpl::ParseTables (
+	ECookedSection Section,
+	std::vector<SCatalogTable>& OutTables,
+	std::vector<uint16>& OutTypes,
 	std::vector<SCatalogColumn>& OutColumns)
 {
 	const SSectionInfo& info = Sections[static_cast<uint32>(Section)];
-	const std::span<const uint8> bytes = std::span<const uint8>(Bytes).subspan(static_cast<size_t>(info.Offset), static_cast<size_t>(info.Size));
+	const std::span<const uint8> bytes =
+		std::span<const uint8>(Bytes).subspan(static_cast<size_t>(info.Offset), static_cast<size_t>(info.Size));
 	const bool bRowTables = Section == ECookedSection::RowTables;
 	const auto malformed = [Section] (uint32 Table, FStringView Why)
 	{
@@ -990,7 +1068,10 @@ FString CCookedRegistry::SImpl::ParseTables (ECookedSection Section, std::vector
 		const uint32 columns = LoadU32(entry + 8);
 		OutTypes[t] = type < NoTypeIndex ? static_cast<uint16>(type) : NoTypeIndex;
 		const SCookedType* const typeEntry = GetTypeEntry(OutTypes[t]);
-		if (type > NoTypeIndex || (typeEntry == nullptr ? !bRowTables || type != NoTypeIndex : typeEntry->Kind != ECookedTypeKind::Reflected))
+		if (type > NoTypeIndex
+			|| (typeEntry == nullptr
+				? !bRowTables || type != NoTypeIndex
+				: typeEntry->Kind != ECookedTypeKind::Reflected))
 		{
 			return malformed(t, "the type");
 		}
@@ -1007,14 +1088,19 @@ FString CCookedRegistry::SImpl::ParseTables (ECookedSection Section, std::vector
 		if (bRowTables)
 		{
 			if (!arrays.Next(LoadU64(entry + 32), LoadU32(entry + 12), table.KeyIds)
-				|| std::adjacent_find(table.KeyIds.begin(), table.KeyIds.end(), [] (const SCatalogKeyId& A, const SCatalogKeyId& B)
-					{ return A.KeyHash >= B.KeyHash; }) != table.KeyIds.end()
-				|| !std::all_of(table.KeyIds.begin(), table.KeyIds.end(), [&table] (const SCatalogKeyId& Key) { return FindCatalogRow(table, Key.RowId).has_value(); }))
+				|| std::adjacent_find(
+					table.KeyIds.begin(), table.KeyIds.end(),
+					[] (const SCatalogKeyId& A, const SCatalogKeyId& B) { return A.KeyHash >= B.KeyHash; })
+					!= table.KeyIds.end()
+				|| !std::all_of(
+					table.KeyIds.begin(), table.KeyIds.end(),
+					[&table] (const SCatalogKeyId& Key) { return FindCatalogRow(table, Key.RowId).has_value(); }))
 			{
 				return malformed(t, "the key ids");
 			}
 		}
-		else if (LoadU32(entry + 12) != 0u || !arrays.Next(LoadU64(entry + 32), words, table.SubAssets) || HasStrayBits(table.SubAssets, rows))
+		else if (LoadU32(entry + 12) != 0u || !arrays.Next(LoadU64(entry + 32), words, table.SubAssets)
+			|| HasStrayBits(table.SubAssets, rows))
 		{
 			return malformed(t, "the sub-asset bits");
 		}
@@ -1024,21 +1110,24 @@ FString CCookedRegistry::SImpl::ParseTables (ECookedSection Section, std::vector
 			const std::optional<FStringView> name = ReadPoolString(StringsPool, LoadU32(column));
 			const uint8 flags = column[5];
 			const uint32 poolCount = LoadU32(column + 40);
-			if (!name || name->IsEmpty() || column[4] == 0u || column[4] > static_cast<uint8>(ETagType::RowRef) || (flags & ~ColumnFlagMultiValue) != 0u)
+			if (!name || name->IsEmpty() || column[4] == 0u || column[4] > static_cast<uint8>(ETagType::RowRef)
+				|| (flags & ~ColumnFlagMultiValue) != 0u)
 			{
 				return malformed(t, "a column's name or kind");
 			}
 			out->Name = *name;
 			out->Type = static_cast<ETagType>(column[4]);
 			out->bMultiValue = flags != 0u;
-			if (!arrays.Next(LoadU64(column + 8), rows, out->Cells) || !arrays.Next(LoadU64(column + 16), words, out->Present) || HasStrayBits(out->Present, rows))
+			if (!arrays.Next(LoadU64(column + 8), rows, out->Cells)
+				|| !arrays.Next(LoadU64(column + 16), words, out->Present) || HasStrayBits(out->Present, rows))
 			{
 				return malformed(t, FString::Format("the values of {}", *name));
 			}
 			if (out->bMultiValue)
 			{
-				if (!arrays.Next(LoadU64(column + 24), rows + 1u, out->Ranges) || out->Ranges.front() != 0u || out->Ranges.back() != poolCount
-					|| !std::is_sorted(out->Ranges.begin(), out->Ranges.end()) || !arrays.Next(LoadU64(column + 32), poolCount, out->Pool))
+				if (!arrays.Next(LoadU64(column + 24), rows + 1u, out->Ranges) || out->Ranges.front() != 0u
+					|| out->Ranges.back() != poolCount || !std::is_sorted(out->Ranges.begin(), out->Ranges.end())
+					|| !arrays.Next(LoadU64(column + 32), poolCount, out->Pool))
 				{
 					return malformed(t, FString::Format("the values of {}", *name));
 				}
@@ -1052,7 +1141,8 @@ FString CCookedRegistry::SImpl::ParseTables (ECookedSection Section, std::vector
 				// Both texts of a value, as it was written and folded. An absent value's cell is 0, which no text need be at.
 				const auto isText = [this] (uint64 Cell)
 				{
-					return IsPoolString(StringsPool, static_cast<uint32>(Cell)) && IsPoolString(StringsPool, static_cast<uint32>(Cell >> 32u));
+					return IsPoolString(StringsPool, static_cast<uint32>(Cell))
+						&& IsPoolString(StringsPool, static_cast<uint32>(Cell >> 32u));
 				};
 				bool bTexts = std::all_of(out->Pool.begin(), out->Pool.end(), isText);
 				for (uint64 r = 0u; bTexts && r < rows; ++r)
@@ -1099,7 +1189,8 @@ FString CCookedRegistry::SImpl::CheckTables () const
 		}
 		if (IsTable(r))
 		{
-			if (tables >= RowTables.size() || RowTables[tables].Owner.Value != Ids[r] || RowTableTypes[tables] != RowType[r])
+			if (tables >= RowTables.size() || RowTables[tables].Owner.Value != Ids[r]
+				|| RowTableTypes[tables] != RowType[r])
 			{
 				return FString::Format("has a ROWTABLES section without the table {}", Hex64(Ids[r]));
 			}
@@ -1110,7 +1201,9 @@ FString CCookedRegistry::SImpl::CheckTables () const
 	{
 		if (met[t] != TypeTables[t].Ids.size())
 		{
-			return FString::Format("has a TYPETABLES section with {} assets of {}, and {} records", TypeTables[t].Ids.size(), Types[TypeTableTypes[t]].Name, met[t]);
+			return FString::Format(
+				"has a TYPETABLES section with {} assets of {}, and {} records", TypeTables[t].Ids.size(),
+				Types[TypeTableTypes[t]].Name, met[t]);
 		}
 	}
 	return tables == RowTables.size() ? FString() : FString("has a ROWTABLES section with a table that no record is");
@@ -1119,7 +1212,8 @@ FString CCookedRegistry::SImpl::CheckTables () const
 FString CCookedRegistry::SImpl::ParseBundles ()
 {
 	const SSectionInfo& info = Sections[static_cast<uint32>(ECookedSection::Bundles)];
-	const std::span<const uint8> bytes = std::span<const uint8>(Bytes).subspan(static_cast<size_t>(info.Offset), static_cast<size_t>(info.Size));
+	const std::span<const uint8> bytes =
+		std::span<const uint8>(Bytes).subspan(static_cast<size_t>(info.Offset), static_cast<size_t>(info.Size));
 	const uint64 entryBytes = static_cast<uint64>(info.Count) * BundleEntryBytes;
 	CArrayReader arrays(bytes, 0u);
 	if (!arrays.Next(0u, info.Count, Bundles) || (bytes.size() - entryBytes) % sizeof(uint64) != 0u
@@ -1139,9 +1233,12 @@ FString CCookedRegistry::SImpl::ParseBundles ()
 		const std::optional<FStringView> name = ReadPoolString(StringsPool, bundle.Name);
 		if (record == Ids.size() || Ids[record] != bundle.Id || !name || name->IsEmpty() || bundle.First != members
 			|| bundle.Count > BundleMembers.size() - members
-			|| (i > 0u && std::tie(bundle.Id, bundle.NameHash) <= std::tie(Bundles[i - 1u].Id, Bundles[i - 1u].NameHash)))
+			|| (i > 0u
+				&& std::tie(bundle.Id, bundle.NameHash) <= std::tie(Bundles[i - 1u].Id, Bundles[i - 1u].NameHash)))
 		{
-			return FString::Format("has a malformed BUNDLES section: entry {} is of no record, has no name or no members' place, or is not in order", i);
+			return FString::Format(
+				"has a malformed BUNDLES section: entry {} is of no record, has no name or no members' place, or is not in order",
+				i);
 		}
 		const std::span<const uint64> ids = BundleMembers.subspan(bundle.First, bundle.Count);
 		if (!IsAscending(ids) || (!ids.empty() && ids.front() == 0u))
@@ -1150,7 +1247,9 @@ FString CCookedRegistry::SImpl::ParseBundles ()
 		}
 		members += bundle.Count;
 	}
-	return members == BundleMembers.size() ? FString() : FString("has a malformed BUNDLES section: a member belongs to no bundle");
+	return members == BundleMembers.size()
+		? FString()
+		: FString("has a malformed BUNDLES section: a member belongs to no bundle");
 }
 
 FString CCookedRegistry::SImpl::RemapTypes ()
@@ -1184,14 +1283,16 @@ FString CCookedRegistry::SImpl::RemapTypes ()
 			const SAssetTypeEntry& entry = assetTypes.Get(*found);
 			if (entry.TypeVersion != type.TypeVersion)
 			{
-				return FString::Format("was cooked with {} TypeVersion {}; this executable has TypeVersion {}", type.Name, type.TypeVersion,
-					entry.TypeVersion);
+				return FString::Format(
+					"was cooked with {} TypeVersion {}; this executable has TypeVersion {}", type.Name,
+					type.TypeVersion, entry.TypeVersion);
 			}
 			type.AssetType = *found;
 			continue;
 		}
 		reflect::STypeLookup lookup = types.Find(type.Name);
-		for (uint32 i = 0u; (lookup.Type == reflect::InvalidTypeId || !types.IsBound(lookup.Type)) && i < type.FormerNames.size(); ++i)
+		for (uint32 i = 0u;
+			(lookup.Type == reflect::InvalidTypeId || !types.IsBound(lookup.Type)) && i < type.FormerNames.size(); ++i)
 		{
 			lookup = types.Find(type.FormerNames[i]);
 		}
@@ -1212,7 +1313,9 @@ FString CCookedRegistry::SImpl::RemapTypes ()
 		};
 		if (info->Version != type.TypeVersion)
 		{
-			return FString::Format("was cooked with {} version {}; this executable has version {}", type.Name, type.TypeVersion, info->Version);
+			return FString::Format(
+				"was cooked with {} version {}; this executable has version {}", type.Name, type.TypeVersion,
+				info->Version);
 		}
 		if (info->Schema.SchemaHashCook != type.SchemaHash)
 		{
@@ -1285,7 +1388,10 @@ FString CCookedRegistry::SImpl::BindTables ()
 	// A view's type tables are by type name, and a type that was renamed since is by its old one in the file.
 	std::vector<uint32> order(TypeTables.size());
 	std::iota(order.begin(), order.end(), 0u);
-	const auto byName = [this] (uint32 A, uint32 B) { return GetTypeName(TypeTables[A].Type) < GetTypeName(TypeTables[B].Type); };
+	const auto byName = [this] (uint32 A, uint32 B)
+	{
+		return GetTypeName(TypeTables[A].Type) < GetTypeName(TypeTables[B].Type);
+	};
 	if (!std::is_sorted(order.begin(), order.end(), byName))
 	{
 		std::sort(order.begin(), order.end(), byName);
@@ -1319,8 +1425,10 @@ bool CCookedRegistry::Mount (const std::filesystem::path& ContentDir, ETarget Ta
 		Impl->Reset();
 		if (OutError != nullptr)
 		{
-			*OutError = SDiagnostic { ESeverity::Error, Load005, FString::FromPath(file), {}, 0u, 0u, {},
-				FString::Format("the cooked registry cannot be read: {}", readError) };
+			*OutError = SDiagnostic {
+				ESeverity::Error, Load005, FString::FromPath(file), {}, 0u, 0u, {},
+				FString::Format("the cooked registry cannot be read: {}", readError)
+			};
 		}
 		return false;
 	}
@@ -1329,7 +1437,11 @@ bool CCookedRegistry::Mount (const std::filesystem::path& ContentDir, ETarget Ta
 	return MountBytes(std::move(*bytes), options, FString::FromPath(file), OutError);
 }
 
-bool CCookedRegistry::MountBytes (std::vector<uint8> Bytes, const SCookedMountOptions& Options, FStringView Subject, SDiagnostic* OutError)
+bool CCookedRegistry::MountBytes (
+	std::vector<uint8> Bytes,
+	const SCookedMountOptions& Options,
+	FStringView Subject,
+	SDiagnostic* OutError)
 {
 	// Kept over MountMemory's Reset, which would free it.
 	static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ >= SectionAlignment);
@@ -1341,7 +1453,11 @@ bool CCookedRegistry::MountBytes (std::vector<uint8> Bytes, const SCookedMountOp
 	return bMounted;
 }
 
-bool CCookedRegistry::MountMemory (std::span<const uint8> Bytes, const SCookedMountOptions& Options, FStringView Subject, SDiagnostic* OutError)
+bool CCookedRegistry::MountMemory (
+	std::span<const uint8> Bytes,
+	const SCookedMountOptions& Options,
+	FStringView Subject,
+	SDiagnostic* OutError)
 {
 	Impl->Reset();
 	Impl->Bytes = Bytes;
@@ -1353,7 +1469,10 @@ bool CCookedRegistry::MountMemory (std::span<const uint8> Bytes, const SCookedMo
 		Impl->Reset();
 		if (OutError != nullptr)
 		{
-			*OutError = SDiagnostic { ESeverity::Error, Load005, FString(Subject), {}, 0u, 0u, {}, FString::Format("the cooked registry {}", error) };
+			*OutError = SDiagnostic {
+				ESeverity::Error, Load005, FString(Subject), {}, 0u, 0u, {},
+				FString::Format("the cooked registry {}", error)
+			};
 		}
 		return false;
 	}
@@ -1392,7 +1511,9 @@ std::optional<SAssetId> CCookedRegistry::FindAssetId (SAssetId64 Id) const
 	return record ? std::optional<SAssetId>(GetAssetId(*record)) : std::nullopt;
 }
 
-void CCookedRegistry::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const
+void CCookedRegistry::ForEachHardDependency (
+	SAssetId64 Id,
+	TFunctionRef<void(SAssetId64 Target, bool bRow)> Visit) const
 {
 	const std::optional<uint32> record = Impl->FindRecord(Id.Value);
 	if (!record)
@@ -1448,11 +1569,12 @@ std::optional<SAssetId64> CCookedRegistry::ResolvePrimary (FStringView Alias, FS
 {
 	const uint64 aliasHash = HashCookedText(Alias);
 	const uint64 nameHash = HashCookedText(Name);
-	const auto it = std::lower_bound(Impl->Primary.begin(), Impl->Primary.end(), std::pair<uint64, uint64>(aliasHash, nameHash),
+	const auto it = std::lower_bound(
+		Impl->Primary.begin(), Impl->Primary.end(), std::pair<uint64, uint64>(aliasHash, nameHash),
 		[] (const SImpl::SPrimary& Entry, const std::pair<uint64, uint64>& Key)
-		{
-			return std::tie(Entry.AliasHash, Entry.NameHash) < std::tie(Key.first, Key.second);
-		});
+	{
+		return std::tie(Entry.AliasHash, Entry.NameHash) < std::tie(Key.first, Key.second);
+	});
 	if (it == Impl->Primary.end() || it->AliasHash != aliasHash || it->NameHash != nameHash)
 	{
 		return std::nullopt;
@@ -1489,10 +1611,15 @@ void CCookedRegistry::GetDebugName (SAssetId64 Id, FString& Out) const
 	Out.AppendFormat("{:016x}", Id.Value);
 }
 
-bool CCookedRegistry::ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
+bool CCookedRegistry::ForEachBundleMember (
+	SAssetId64 Id,
+	FStringView Bundle,
+	TFunctionRef<void(SAssetId64 Member)> Visit) const
 {
 	const std::pair<uint64, uint64> key(Id.Value, HashCookedText(Bundle));
-	const auto it = std::lower_bound(Impl->Bundles.begin(), Impl->Bundles.end(), key, [] (const SBundleEntry& Entry, const std::pair<uint64, uint64>& Key)
+	const auto it = std::lower_bound(
+		Impl->Bundles.begin(), Impl->Bundles.end(), key,
+		[] (const SBundleEntry& Entry, const std::pair<uint64, uint64>& Key)
 	{
 		return std::tie(Entry.Id, Entry.NameHash) < std::tie(Key.first, Key.second);
 	});
@@ -1507,7 +1634,9 @@ bool CCookedRegistry::ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TF
 	return true;
 }
 
-void CCookedRegistry::ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const
+void CCookedRegistry::ForEachPrimary (
+	FStringView Alias,
+	TFunctionRef<void(FStringView Name, SAssetId64 Id)> Visit) const
 {
 	struct SListed
 	{
@@ -1517,8 +1646,10 @@ void CCookedRegistry::ForEachPrimary (FStringView Alias, TFunctionRef<void (FStr
 	};
 	const uint64 aliasHash = HashCookedText(Alias);
 	std::vector<SListed> listed;
-	for (auto it = std::lower_bound(Impl->Primary.begin(), Impl->Primary.end(), aliasHash,
-		[] (const SImpl::SPrimary& Entry, uint64 Hash) { return Entry.AliasHash < Hash; }); it != Impl->Primary.end() && it->AliasHash == aliasHash; ++it)
+	for (auto it = std::lower_bound(
+			Impl->Primary.begin(), Impl->Primary.end(), aliasHash,
+			[] (const SImpl::SPrimary& Entry, uint64 Hash) { return Entry.AliasHash < Hash; });
+		it != Impl->Primary.end() && it->AliasHash == aliasHash; ++it)
 	{
 		// A former name's entry has the current name's text: only the asset's own entry lists it.
 		const FStringView name = Impl->GetString(it->Name);
@@ -1527,7 +1658,9 @@ void CCookedRegistry::ForEachPrimary (FStringView Alias, TFunctionRef<void (FStr
 			listed.push_back(SListed { FString(name).FoldCase(), name, it->Id });
 		}
 	}
-	std::sort(listed.begin(), listed.end(), [] (const SListed& A, const SListed& B) { return A.Folded != B.Folded ? A.Folded < B.Folded : A.Id < B.Id; });
+	std::sort(
+		listed.begin(), listed.end(),
+		[] (const SListed& A, const SListed& B) { return A.Folded != B.Folded ? A.Folded < B.Folded : A.Id < B.Id; });
 	for (const SListed& primary : listed)
 	{
 		Visit(primary.Name, SAssetId64 { primary.Id });
@@ -1537,10 +1670,13 @@ void CCookedRegistry::ForEachPrimary (FStringView Alias, TFunctionRef<void (FStr
 bool CCookedRegistry::GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const
 {
 	const std::optional<SCatalogEntry> entry = Find(Id);
-	const SCatalogTable* const table = entry && entry->Type != reflect::InvalidTypeId ? FindCatalogTypeTable(Impl->View, entry->Type) : nullptr;
-	const SCatalogColumn* const names = table != nullptr ? FindCatalogColumn(*table, GetSystemColumnName(ESystemColumn::PrimaryName)) : nullptr;
+	const SCatalogTable* const table =
+		entry && entry->Type != reflect::InvalidTypeId ? FindCatalogTypeTable(Impl->View, entry->Type) : nullptr;
+	const SCatalogColumn* const names =
+		table != nullptr ? FindCatalogColumn(*table, GetSystemColumnName(ESystemColumn::PrimaryName)) : nullptr;
 	const std::optional<uint32> row = names != nullptr ? FindCatalogRow(*table, Id.Value) : std::nullopt;
-	const std::optional<uint32> alias = row ? FindPrimaryAlias(GetPrimaryAlias(entry->AssetType, entry->Type)) : std::nullopt;
+	const std::optional<uint32> alias =
+		row ? FindPrimaryAlias(GetPrimaryAlias(entry->AssetType, entry->Type)) : std::nullopt;
 	if (!alias || (names->Present[*row / 64u] >> (*row % 64u) & 1u) == 0u)
 	{
 		return false;
@@ -1637,7 +1773,8 @@ std::span<const SCookedChunk> CCookedRegistry::GetChunks () const noexcept
 std::optional<uint32> CCookedRegistry::FindChunk (const SIoChunkId& Id) const noexcept
 {
 	const uint64 asset = Id.GetAssetId().Value;
-	const auto it = std::lower_bound(Impl->Chunks.begin(), Impl->Chunks.end(), Id, [] (const SCookedChunk& Chunk, const SIoChunkId& Key)
+	const auto it = std::lower_bound(
+		Impl->Chunks.begin(), Impl->Chunks.end(), Id, [] (const SCookedChunk& Chunk, const SIoChunkId& Key)
 	{
 		const uint64 a = Chunk.Id.GetAssetId().Value;
 		const uint64 b = Key.GetAssetId().Value;
@@ -1666,7 +1803,8 @@ uint32 CCookedRegistry::GetAliasCount () const noexcept
 
 std::pair<SAssetId64, SAssetId64> CCookedRegistry::GetAlias (uint32 Index) const noexcept
 {
-	return Index < Impl->AliasKeys.size() ? std::pair(SAssetId64 { Impl->AliasKeys[Index] }, SAssetId64 { Impl->AliasValues[Index] })
+	return Index < Impl->AliasKeys.size()
+		? std::pair(SAssetId64 { Impl->AliasKeys[Index] }, SAssetId64 { Impl->AliasValues[Index] })
 		: std::pair(SAssetId64 {}, SAssetId64 {});
 }
 
@@ -1677,7 +1815,8 @@ uint32 CCookedRegistry::GetPathCount () const noexcept
 
 std::pair<uint64, SAssetId64> CCookedRegistry::GetPath (uint32 Index) const noexcept
 {
-	return Index < Impl->Paths.size() ? std::pair(Impl->Paths[Index].first, SAssetId64 { Impl->Paths[Index].second })
+	return Index < Impl->Paths.size()
+		? std::pair(Impl->Paths[Index].first, SAssetId64 { Impl->Paths[Index].second })
 		: std::pair(uint64 { 0u }, SAssetId64 {});
 }
 
@@ -1718,24 +1857,30 @@ void CCookedRegistry::DumpText (FString& Out) const
 		Out += "cooked registry: not mounted\n";
 		return;
 	}
-	Out.AppendFormat("cooked registry: format {}, target {}, cook id {}, {} bytes, {} records, {} types, {} chunks{}{}\n", FormatVersion,
-		Impl->TargetName, Impl->CookId.ToString(), Impl->Bytes.size(), Impl->Ids.size(), Impl->Types.size(), Impl->Chunks.size(),
-		HasDebugNames() ? ", debug names" : "", HasPathLookup() ? "" : ", no path lookup");
+	Out.AppendFormat(
+		"cooked registry: format {}, target {}, cook id {}, {} bytes, {} records, {} types, {} chunks{}{}\n",
+		FormatVersion, Impl->TargetName, Impl->CookId.ToString(), Impl->Bytes.size(), Impl->Ids.size(),
+		Impl->Types.size(), Impl->Chunks.size(), HasDebugNames() ? ", debug names" : "",
+		HasPathLookup() ? "" : ", no path lookup");
 	Out += "sections:\n";
 	for (const SSectionInfo& section : Impl->Sections)
 	{
-		Out.AppendFormat("  {:<10} count {:<6} offset {:<8} size {:<8} xxh3 {:016x}\n", GetSectionName(section.Section), section.Count, section.Offset,
-			section.Size, section.Hash);
+		Out.AppendFormat(
+			"  {:<10} count {:<6} offset {:<8} size {:<8} xxh3 {:016x}\n", GetSectionName(section.Section),
+			section.Count, section.Offset, section.Size, section.Hash);
 	}
 	Out += "types:\n";
 	for (uint32 i = 0u; i < Impl->Types.size(); ++i)
 	{
 		const SCookedType& type = Impl->Types[i];
-		Out.AppendFormat("  [{}] {} {} version {}", i, type.Kind == ECookedTypeKind::AssetType ? "asset-type" : "reflected", type.Name, type.TypeVersion);
+		Out.AppendFormat(
+			"  [{}] {} {} version {}", i, type.Kind == ECookedTypeKind::AssetType ? "asset-type" : "reflected",
+			type.Name, type.TypeVersion);
 		if (type.Kind == ECookedTypeKind::Reflected)
 		{
-			Out.AppendFormat(" schema {} defaults {} layout {}{}", type.SchemaHash.ToString(), type.DefaultsHash.ToString(), type.LayoutHash.ToString(),
-				(type.Flags & TypeFlagLayoutChecked) != 0u ? " (checked)" : "");
+			Out.AppendFormat(
+				" schema {} defaults {} layout {}{}", type.SchemaHash.ToString(), type.DefaultsHash.ToString(),
+				type.LayoutHash.ToString(), (type.Flags & TypeFlagLayoutChecked) != 0u ? " (checked)" : "");
 		}
 		for (uint32 f = 0u; f < type.FormerNames.size(); ++f)
 		{
@@ -1754,7 +1899,9 @@ void CCookedRegistry::DumpText (FString& Out) const
 		{
 			Out.AppendFormat("#{:016x}", Impl->SubIds[r]);
 		}
-		Out.AppendFormat(" {} {}", assetType != nullptr ? assetType->Name : FStringView("?"), type != nullptr ? type->Name : FStringView("-"));
+		Out.AppendFormat(
+			" {} {}", assetType != nullptr ? assetType->Name : FStringView("?"),
+			type != nullptr ? type->Name : FStringView("-"));
 		if (rowType != nullptr)
 		{
 			Out.AppendFormat(" rows {}", rowType->Name);
@@ -1769,12 +1916,16 @@ void CCookedRegistry::DumpText (FString& Out) const
 		for (uint32 c = first; c < first + count; ++c)
 		{
 			const SCookedChunk& chunk = Impl->Chunks[c];
-			Out.AppendFormat("      chunk {} kind {} {} offset {} stored {} raw {} hash {}\n", chunk.Id.Index, static_cast<uint32>(chunk.Id.Kind),
-				chunk.Codec == EChunkCodec::Zstd ? "zstd" : "stored", chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash.ToString());
+			Out.AppendFormat(
+				"      chunk {} kind {} {} offset {} stored {} raw {} hash {}\n", chunk.Id.Index,
+				static_cast<uint32>(chunk.Id.Kind), chunk.Codec == EChunkCodec::Zstd ? "zstd" : "stored", chunk.Offset,
+				chunk.StoredSize, chunk.RawSize, chunk.RawHash.ToString());
 		}
 		for (uint32 d = Impl->DepOffsets[r]; d < Impl->DepOffsets[r + 1u]; ++d)
 		{
-			Out.AppendFormat("      hard {:016x}{}\n", Impl->DepTargets[d], (Impl->DepFlags[d] & HardDepFlagRow) != 0u ? " (row)" : "");
+			Out.AppendFormat(
+				"      hard {:016x}{}\n", Impl->DepTargets[d],
+				(Impl->DepFlags[d] & HardDepFlagRow) != 0u ? " (row)" : "");
 		}
 	}
 	Out += "aliases:\n";
@@ -1827,22 +1978,12 @@ void CCookedRegistry::DumpText (FString& Out) const
 					switch (Value.Type)
 					{
 						case ETagType::Name:
-						case ETagType::String:
-							Out += Value.Text;
-							break;
-						case ETagType::Double:
-							Out.AppendFormat("{}", std::bit_cast<double>(Value.Bits));
-							break;
+						case ETagType::String: Out += Value.Text; break;
+						case ETagType::Double: Out.AppendFormat("{}", std::bit_cast<double>(Value.Bits)); break;
 						case ETagType::Int64:
-						case ETagType::Enum:
-							Out.AppendFormat("{}", static_cast<int64>(Value.Bits));
-							break;
-						case ETagType::Bool:
-							Out += Value.Bits != 0u ? "true" : "false";
-							break;
-						default:
-							Out.AppendFormat("{:016x}", Value.Bits);
-							break;
+						case ETagType::Enum: Out.AppendFormat("{}", static_cast<int64>(Value.Bits)); break;
+						case ETagType::Bool: Out += Value.Bits != 0u ? "true" : "false"; break;
+						default: Out.AppendFormat("{:016x}", Value.Bits); break;
 					}
 				});
 			}
@@ -1852,7 +1993,8 @@ void CCookedRegistry::DumpText (FString& Out) const
 	Out += "type tables:\n";
 	for (uint32 t = 0u; t < Impl->TypeTables.size(); ++t)
 	{
-		Out.AppendFormat("  {}: {} assets\n", Impl->Types[Impl->TypeTableTypes[t]].Name, Impl->TypeTables[t].Ids.size());
+		Out.AppendFormat(
+			"  {}: {} assets\n", Impl->Types[Impl->TypeTableTypes[t]].Name, Impl->TypeTables[t].Ids.size());
 		dumpRows(Impl->TypeTables[t]);
 	}
 	Out += "row tables:\n";
@@ -1860,7 +2002,9 @@ void CCookedRegistry::DumpText (FString& Out) const
 	{
 		const SCatalogTable& table = Impl->RowTables[t];
 		const SCookedType* const type = Impl->GetTypeEntry(Impl->RowTableTypes[t]);
-		Out.AppendFormat("  {:016x} {}: {} rows\n", table.Owner.Value, type != nullptr ? type->Name : FStringView("-"), table.Ids.size());
+		Out.AppendFormat(
+			"  {:016x} {}: {} rows\n", table.Owner.Value, type != nullptr ? type->Name : FStringView("-"),
+			table.Ids.size());
 		dumpRows(table);
 		for (const SCatalogKeyId& key : table.KeyIds)
 		{

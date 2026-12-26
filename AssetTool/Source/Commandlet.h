@@ -20,6 +20,7 @@ namespace frt
 class CGameModule;
 }
 
+
 namespace frt::assets
 {
 class CAssetRegistry;
@@ -27,10 +28,12 @@ class CBuildService;
 class CDerivedDataCache;
 }
 
+
 namespace frt::config
 {
 class CConfig;
 }
+
 
 namespace frt::jobs
 {
@@ -82,8 +85,8 @@ public:
 	// Every argument of the command line, as given.
 	std::vector<FString> CommandLine;
 
-	bool bJson = false;          // --json: one object per line on stdout instead of text
-	bool bCi = false;            // --ci: read-only, never prompts
+	bool bJson = false;   // --json: one object per line on stdout instead of text
+	bool bCi = false;     // --ci: read-only, never prompts
 	// --ci or -Assets:ReadOnly=1: writes nothing a mount owns (no metas, no Content/), never takes the
 	// writer lock, and so runs beside an open editor (§13.1, O3DE RFC-77).
 	bool bReadOnly = false;
@@ -132,7 +135,10 @@ public:
 	 * when the DDC cannot be opened. The build and cook verbs (BuildCommandlets.cpp, I6's CookCommandlets.cpp) share it;
 	 * a verb calls ReleaseBuildService before its registry goes (the service reads it until then).
 	 */
-	[[nodiscard]] assets::CBuildService* GetBuildService (const assets::CAssetRegistry& Registry, assets::ETarget Target, FString* OutError = nullptr);
+	[[nodiscard]] assets::CBuildService* GetBuildService (
+		const assets::CAssetRegistry& Registry,
+		assets::ETarget Target,
+		FString* OutError = nullptr);
 	// The service and what it was made with go now (idempotent). The destructor calls it too.
 	void ReleaseBuildService ();
 	/**
@@ -222,7 +228,7 @@ private:
 struct SCommandlet
 {
 	FStringLiteral Name;
-	int32 (*Run) (CCommandletContext& Context) = nullptr;
+	int32 (*Run)(CCommandletContext& Context) = nullptr;
 	FStringLiteral Usage;
 	bool bWritesProject = false;
 	std::span<const FStringLiteral> Options;
@@ -232,6 +238,7 @@ struct SCommandlet
 	FStringLiteral WriteOption;
 	bool bRunsBehind = false;
 };
+
 
 // Verbs with a file of their own (their table rows, options included, are in Commandlets.cpp).
 // DdcCommandlets.cpp: ddc stats|gc|verify.
@@ -277,17 +284,20 @@ void PrintProblem (const CCommandletContext& Context, const SDiagnostic& Problem
 // "123 B", "4.5 KiB", "6.7 MiB", "8.9 GiB" (DdcCommandlets.cpp).
 [[nodiscard]] FString FormatBytes (uint64 Bytes);
 
+
 // The machine's derived-data cache in one line, as `status` shows it (DdcCommandlets.cpp): the store the ddc
 // verbs use by default (CDerivedDataCache::GetDefaultRoot), counted on the worker pool; nothing is created.
 struct SDdcSummary
 {
 	FString Root;
-	bool bExists = false;      // the root holds a store
-	FString Error;             // it does, and could not be opened
-	uint64 ContentBytes = 0u;  // manifests, records and values
-	uint64 TotalBytes = 0u;    // everything under the root
+	bool bExists = false;       // the root holds a store
+	FString Error;              // it does, and could not be opened
+	uint64 ContentBytes = 0u;   // manifests, records and values
+	uint64 TotalBytes = 0u;     // everything under the root
 	uint64 Files = 0u;
 };
+
+
 [[nodiscard]] SDdcSummary SummarizeDdc (CCommandletContext& Context);
 
 // The table, in the order help lists it.
@@ -314,7 +324,9 @@ struct SDdcSummary
 [[nodiscard]] std::optional<FString> FindVerb (std::span<const FString> CommandLine);
 // Commandlet's positional arguments in order, the verb left out when FindVerb took it from them.
 // Commandlet null: no verb's text is known (an argument with a dash before "--" is never one).
-[[nodiscard]] std::vector<FString> GetPositionalArguments (std::span<const FString> CommandLine, const SCommandlet* Commandlet);
+[[nodiscard]] std::vector<FString> GetPositionalArguments (
+	std::span<const FString> CommandLine,
+	const SCommandlet* Commandlet);
 
 /**
  * The first argument before any "--" that is an option (it starts with '-') and that neither the host
@@ -328,5 +340,7 @@ struct SDdcSummary
  * Commandlet (no verb yet), only the host's options are known. A bTakesText verb's text with one dash
  * is never unknown (GetPositionalArguments).
  */
-[[nodiscard]] std::optional<FString> FindUnknownOption (std::span<const FString> CommandLine, const SCommandlet* Commandlet);
+[[nodiscard]] std::optional<FString> FindUnknownOption (
+	std::span<const FString> CommandLine,
+	const SCommandlet* Commandlet);
 }

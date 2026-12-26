@@ -55,8 +55,10 @@ struct Comp_Name
 	bool operator== (FStringView Rhs) const { return AsView() == Rhs; }
 };
 
+
 static_assert(sizeof(Comp_Name) == Comp_Name::Capacity, "Comp_Name should be exactly its buffer");
-static_assert(std::is_trivially_copyable_v<Comp_Name>,
+static_assert(
+	std::is_trivially_copyable_v<Comp_Name>,
 	"Comp_Name exists to stay trivially copyable - that is the point of the inline buffer");
 }
 

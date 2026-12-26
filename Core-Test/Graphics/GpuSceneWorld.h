@@ -76,8 +76,9 @@ public:
 	CGpuSceneTestAccess::SModelUpdate Frame (std::initializer_list<graphics::SSceneInstance> Instances = {})
 	{
 		World().Pump();
-		const CGpuSceneTestAccess::SModelUpdate result = CGpuSceneTestAccess::UpdateModels(Scene, Render,
-			std::span<const graphics::SSceneInstance>(Instances.begin(), Instances.size()), [this] { Engine().TickGpu(Render); });
+		const CGpuSceneTestAccess::SModelUpdate result = CGpuSceneTestAccess::UpdateModels(
+			Scene, Render, std::span<const graphics::SSceneInstance>(Instances.begin(), Instances.size()),
+			[this] { Engine().TickGpu(Render); });
 		Waits.clear();
 		return result;
 	}
@@ -85,8 +86,8 @@ public:
 	CGpuSceneTestAccess::SModelUpdate Frame (std::span<const graphics::SSceneInstance> Instances)
 	{
 		World().Pump();
-		const CGpuSceneTestAccess::SModelUpdate result = CGpuSceneTestAccess::UpdateModels(Scene, Render, Instances,
-			[this] { Engine().TickGpu(Render); });
+		const CGpuSceneTestAccess::SModelUpdate result =
+			CGpuSceneTestAccess::UpdateModels(Scene, Render, Instances, [this] { Engine().TickGpu(Render); });
 		Waits.clear();
 		return result;
 	}
@@ -107,7 +108,7 @@ public:
 	}
 
 	// Frames drawing Instances until Done holds; false after WaitSeconds.
-	bool FramesUntil (std::span<const graphics::SSceneInstance> Instances, TFunctionRef<bool ()> Done)
+	bool FramesUntil (std::span<const graphics::SSceneInstance> Instances, TFunctionRef<bool()> Done)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(WaitSeconds);
 		while (!Done())
@@ -131,14 +132,16 @@ public:
 	int DeviceToken = 0;
 };
 
+
 // A transient material whose roughness is Roughness (frt.Material's transient chunk), Ready on return.
 inline assets::TAssetPtr<graphics::SMaterial> MakeMaterial (CGpuSceneWorld& World, float Roughness, uint64 Identity)
 {
 	graphics::SMaterial material;
 	material.Roughness = Roughness;
 	const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(material);
-	assets::CStreamableHandle handle = CAssetStage::RegisterTransient(World.World().Get(), assets::SDerivedIdentity { "GpuSceneKeyTest", Identity },
-		FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&chunk, 1u));
+	assets::CStreamableHandle handle = CAssetStage::RegisterTransient(
+		World.World().Get(), assets::SDerivedIdentity { "GpuSceneKeyTest", Identity }, FStringView("frt.Material"),
+		std::span<const assets::SAssetHeapBlock>(&chunk, 1u));
 	return handle.Get<graphics::SMaterial>(0u);
 }
 
@@ -168,6 +171,5 @@ inline graphics::SSceneInstance InstanceOf (const assets::TAssetPtr<graphics::SR
 	instance.Key = Key;
 	return instance;
 }
-
 }
 #endif

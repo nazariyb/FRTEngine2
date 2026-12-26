@@ -25,6 +25,7 @@ const char* const EditorPanel = "Editor";
 const char* const StatsPanel = "Stats";
 }
 
+
 bool CEditorLayout::Draw ()
 {
 	ImGuiViewport* viewport = ImGui::GetMainViewport();

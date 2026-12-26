@@ -71,11 +71,12 @@ namespace frt
 template <typename... TArgs>
 class TMulticastDelegate
 {
-	static_assert(!(std::is_rvalue_reference_v<TArgs> || ...),
+	static_assert(
+		!(std::is_rvalue_reference_v<TArgs> || ...),
 		"every subscriber receives the same arguments: pass by value or by reference, never as an rvalue reference");
 
 public:
-	using FunctionType = TUniqueFunction<void (TArgs...)>;
+	using FunctionType = TUniqueFunction<void(TArgs...)>;
 
 	TMulticastDelegate () = default;
 	TMulticastDelegate (const TMulticastDelegate&) = delete;
@@ -84,25 +85,19 @@ public:
 	TMulticastDelegate (TMulticastDelegate&&) noexcept = default;
 	TMulticastDelegate& operator= (TMulticastDelegate&&) noexcept = default;
 
-	~TMulticastDelegate ()
-	{
-		frt_assert(BroadcastDepth == 0u)
-	}
+	~TMulticastDelegate () { frt_assert(BroadcastDepth == 0u) }
 
 	// Subscribes any callable invocable with the arguments (its result is ignored). An empty callable
 	// (a null function pointer, an empty FunctionType) subscribes nothing and returns an invalid handle.
 	// A FunctionType is stored as it is, so the module that built it stays known to ReleaseModule.
 	template <typename F>
 		requires (std::is_constructible_v<FunctionType, F>)
-	SDelegateHandle Add (F&& Callable)
-	{
-		return AddEntry(FunctionType(std::forward<F>(Callable)), nullptr);
-	}
+	SDelegateHandle Add (F&& Callable) { return AddEntry(FunctionType(std::forward<F>(Callable)), nullptr); }
 
 	// Subscribes Object->Method. Object must stay alive until the subscription is removed; it is the
 	// subscription's target for ReleaseModule.
 	template <typename TObject>
-	SDelegateHandle Add (TObject* Object, void (TObject::*Method) (TArgs...))
+	SDelegateHandle Add (TObject* Object, void (TObject::*Method)(TArgs...))
 	{
 		frt_assert(Object != nullptr && Method != nullptr)
 		const auto call = [Object, Method] (TArgs... Args) { (Object->*Method)(std::forward<TArgs>(Args)...); };
@@ -110,7 +105,7 @@ public:
 	}
 
 	template <typename TObject>
-	SDelegateHandle Add (const TObject* Object, void (TObject::*Method) (TArgs...) const)
+	SDelegateHandle Add (const TObject* Object, void (TObject::*Method)(TArgs...) const)
 	{
 		frt_assert(Object != nullptr && Method != nullptr)
 		const auto call = [Object, Method] (TArgs... Args) { (Object->*Method)(std::forward<TArgs>(Args)...); };
@@ -120,10 +115,7 @@ public:
 	// Add, for subscribers that live as long as the delegate and never unsubscribe (CEvent's syntax).
 	template <typename F>
 		requires (std::is_constructible_v<FunctionType, F>)
-	SDelegateHandle operator+= (F&& Callable)
-	{
-		return Add(std::forward<F>(Callable));
-	}
+	SDelegateHandle operator+= (F&& Callable) { return Add(std::forward<F>(Callable)); }
 
 	// Ends the subscription. False when the handle names no live subscription of this delegate
 	// (invalid, already removed, or another delegate's). See the class comment for broadcasts.
@@ -262,6 +254,7 @@ private:
 		uint64 Id = 0u;                 // 0: removed during a broadcast, compacted when it ends
 	};
 
+
 	// Counts nested broadcasts; the outermost one's end applies what they deferred.
 	struct SBroadcastScope
 	{
@@ -285,6 +278,7 @@ private:
 		TMulticastDelegate& Delegate;
 	};
 
+
 	SDelegateHandle AddEntry (FunctionType&& Function, const void* Target)
 	{
 		if (!Function)
@@ -295,7 +289,7 @@ private:
 		entry.Function = std::move(Function);
 		entry.Target = Target;
 		entry.Id = detail::NewDelegateHandleId();
-		const SDelegateHandle handle{ entry.Id };
+		const SDelegateHandle handle { entry.Id };
 		(BroadcastDepth > 0u ? Pending : Entries).push_back(std::move(entry));
 		return handle;
 	}

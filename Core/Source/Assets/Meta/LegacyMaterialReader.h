@@ -54,22 +54,31 @@ namespace frt::assets
  * or the reader refuses it (the YAML is not text FRT's parser reads, or its `version` is not 2 or 3); Out then holds steps
  * 1, 3 and 4 over what was read, which is what the library hands out for such a file.
  */
-FRT_CORE_API bool ReadLegacyMaterialFile (const std::filesystem::path& File, const graphics::SMaterialFields& Default,
-	graphics::SMaterialFields& Out, FString& Error);
+FRT_CORE_API bool ReadLegacyMaterialFile (
+	const std::filesystem::path& File,
+	const graphics::SMaterialFields& Default,
+	graphics::SMaterialFields& Out,
+	FString& Error);
 
 /**
  * ReadLegacyMaterialFile over the file's text already read and decoded (platform::DecodeTextFile, as platform::ReadFileText
  * decodes it), for a caller that holds the bytes it compares and writes (the migrations): File is only the material's path
  * (the stem, the messages), never opened.
  */
-FRT_CORE_API bool ReadLegacyMaterialText (FStringView Text, const std::filesystem::path& File, const graphics::SMaterialFields& Default,
-	graphics::SMaterialFields& Out, FString& Error);
+FRT_CORE_API bool ReadLegacyMaterialText (
+	FStringView Text,
+	const std::filesystem::path& File,
+	const graphics::SMaterialFields& Default,
+	graphics::SMaterialFields& Out,
+	FString& Error);
 
 /**
  * The file a texture string of the legacy material MaterialFile opened, as the legacy runtime joined them
  * (SMaterial::ResolveTexturePath until the v10 bump): empty for an empty string, a relative one against MaterialFile's
  * folder (while MaterialFile is not empty), lexically normal.
  */
-[[nodiscard]] FRT_CORE_API std::filesystem::path ResolveLegacyTexturePath (const std::filesystem::path& MaterialFile, FStringView Texture);
+[[nodiscard]] FRT_CORE_API std::filesystem::path ResolveLegacyTexturePath (
+	const std::filesystem::path& MaterialFile,
+	FStringView Texture);
 }
 #endif

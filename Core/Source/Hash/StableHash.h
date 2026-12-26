@@ -47,6 +47,7 @@ namespace frt::hash
 
 // ---------------- BLAKE3-160 ----------------
 
+
 // The first 20 bytes of a BLAKE3 output (hash or derive_key mode). Compares as memcmp. Text: 40
 // lowercase hex digits in byte order, one greppable token like a Git object id.
 struct SContentHash
@@ -80,6 +81,7 @@ struct SContentHash
 
 	constexpr auto operator<=> (const SContentHash&) const = default;
 };
+
 
 // The hasher of hash tables keyed by SContentHash (DDC keys, KeyBlob hashes). The hash is cryptographic:
 // its first bytes are as good as any hash of it.

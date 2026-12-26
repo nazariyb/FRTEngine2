@@ -22,9 +22,12 @@
 using namespace frt;
 using namespace frt::assets;
 
-static_assert(static_cast<uint16>(EVertexLayout::Vertex72) == 1u && static_cast<uint16>(ERtVertexLayout::None) == 0u
+static_assert(
+	static_cast<uint16>(EVertexLayout::Vertex72) == 1u && static_cast<uint16>(ERtVertexLayout::None) == 0u
 	&& static_cast<uint16>(ERtVertexLayout::Rt28) == 1u);
-static_assert(SVertexBytes == sizeof(graphics::SVertex) && SRtVertexBytes == 28u && CookedMeshSectionBytes == sizeof(graphics::SMeshSection));
+static_assert(
+	SVertexBytes == sizeof(graphics::SVertex) && SRtVertexBytes == 28u
+	&& CookedMeshSectionBytes == sizeof(graphics::SMeshSection));
 static_assert(MeshFlagHasRtStream == 1u && MeshFlagCpuRtResident == 2u);
 
 
@@ -43,7 +46,13 @@ uint32 PayloadOffsetOf (const std::vector<uint8>& Header)
 	return static_cast<uint32>(ReadCookedLe(Header, 44u, 4u));
 }
 
-graphics::SMeshSection MakeSection (uint32 IndexOffset, uint32 IndexCount, uint32 VertexOffset, uint32 VertexCount, uint32 Material, float Seed)
+graphics::SMeshSection MakeSection (
+	uint32 IndexOffset,
+	uint32 IndexCount,
+	uint32 VertexOffset,
+	uint32 VertexCount,
+	uint32 Material,
+	float Seed)
 {
 	graphics::SMeshSection section;
 	section.IndexOffset = IndexOffset;
@@ -92,11 +101,13 @@ bool SameBits (float A, float B)
 
 bool SameSection (const graphics::SMeshSection& A, const graphics::SMeshSection& B)
 {
-	return A.IndexOffset == B.IndexOffset && A.IndexCount == B.IndexCount && A.VertexOffset == B.VertexOffset && A.VertexCount == B.VertexCount
-		&& A.MaterialIndex == B.MaterialIndex && A.Reserved == B.Reserved && SameBits(A.Area, B.Area) && SameBits(A.Centroid.x, B.Centroid.x)
-		&& SameBits(A.Centroid.y, B.Centroid.y) && SameBits(A.Centroid.z, B.Centroid.z) && SameBits(A.BoundsMin.x, B.BoundsMin.x)
-		&& SameBits(A.BoundsMin.y, B.BoundsMin.y) && SameBits(A.BoundsMin.z, B.BoundsMin.z) && SameBits(A.BoundsMax.x, B.BoundsMax.x)
-		&& SameBits(A.BoundsMax.y, B.BoundsMax.y) && SameBits(A.BoundsMax.z, B.BoundsMax.z);
+	return A.IndexOffset == B.IndexOffset && A.IndexCount == B.IndexCount && A.VertexOffset == B.VertexOffset
+		&& A.VertexCount == B.VertexCount && A.MaterialIndex == B.MaterialIndex && A.Reserved == B.Reserved
+		&& SameBits(A.Area, B.Area) && SameBits(A.Centroid.x, B.Centroid.x) && SameBits(A.Centroid.y, B.Centroid.y)
+		&& SameBits(A.Centroid.z, B.Centroid.z) && SameBits(A.BoundsMin.x, B.BoundsMin.x)
+		&& SameBits(A.BoundsMin.y, B.BoundsMin.y) && SameBits(A.BoundsMin.z, B.BoundsMin.z)
+		&& SameBits(A.BoundsMax.x, B.BoundsMax.x) && SameBits(A.BoundsMax.y, B.BoundsMax.y)
+		&& SameBits(A.BoundsMax.z, B.BoundsMax.z);
 }
 
 SCookedModel MakeModel ()
@@ -129,9 +140,12 @@ TEST(MeshTypesTest, ACookedMeshRoundTripsThroughItsHeaderWithEveryFieldAtItsOffs
 	EXPECT_EQ(container.TypeVersion, MeshTypeVersion);
 	EXPECT_EQ(container.ImportCount, 0u);
 	ASSERT_EQ(container.BulkCount, 3u);
-	EXPECT_EQ(container.GetBulk(0u), (SCookedBulkEntry { 1u, CookedBulkKindBulk, CookedDestinationCpu, 0u, 10u * 72u }));
+	EXPECT_EQ(
+		container.GetBulk(0u), (SCookedBulkEntry { 1u, CookedBulkKindBulk, CookedDestinationCpu, 0u, 10u * 72u }));
 	EXPECT_EQ(container.GetBulk(1u), (SCookedBulkEntry { 2u, CookedBulkKindBulk, CookedDestinationCpu, 0u, 12u * 4u }));
-	EXPECT_EQ(container.GetBulk(2u), (SCookedBulkEntry { 3u, CookedBulkKindBulk, CookedDestinationGpuBuffer, 0u, 10u * 28u }));
+	EXPECT_EQ(
+		container.GetBulk(2u),
+		(SCookedBulkEntry { 3u, CookedBulkKindBulk, CookedDestinationGpuBuffer, 0u, 10u * 28u }));
 	ASSERT_EQ(container.Payload.size(), CookedMeshPayloadBytes + 2u * CookedMeshSectionBytes);
 
 	// The layout's offsets, byte for byte.

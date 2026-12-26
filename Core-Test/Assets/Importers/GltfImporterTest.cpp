@@ -70,7 +70,8 @@ std::vector<uint8> MakeGlb (FStringView Json, uint32 BinBytes)
 	{
 		json.push_back(' ');
 	}
-	const uint32 total = GlbHeaderBytes + GlbChunkHeaderBytes + static_cast<uint32>(json.size()) + GlbChunkHeaderBytes + BinBytes;
+	const uint32 total =
+		GlbHeaderBytes + GlbChunkHeaderBytes + static_cast<uint32>(json.size()) + GlbChunkHeaderBytes + BinBytes;
 	std::vector<uint8> glb;
 	AppendU32(glb, GlbMagic);
 	AppendU32(glb, 2u);
@@ -130,6 +131,7 @@ std::vector<const SEdgeDecl*> GetFileEdges (const SAnalyzeResult& Result, FStrin
 	return edges;
 }
 
+
 struct SDemoModel
 {
 	FStringLiteral Path;
@@ -140,6 +142,7 @@ struct SDemoModel
 	int64 Triangles;
 	FStringLiteral Buffer;
 };
+
 
 // Counted from the files' accessors (POSITION counts; indices / 3 for triangle lists).
 constexpr SDemoModel DemoModels[] = {
@@ -171,8 +174,11 @@ TEST(GltfImporterTest, DuckGivesItsNativeFacts)
 	EXPECT_EQ(GetIntTag(result.Tags, "VertexCount"), 2399);
 	EXPECT_EQ(GetIntTag(result.Tags, "TriangleCount"), 4212);
 
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:LOD3spShape", "material:blinn3-fx",
-		"image:#0" }));
+	EXPECT_EQ(
+		GetLabels(result),
+		(std::vector<FString> {
+			"mesh:#flat", "material:#default", "mesh:LOD3spShape", "material:blinn3-fx", "image:#0"
+		}));
 	const SSubEntryDecl* mesh = FindSubEntry(result, "mesh:LOD3spShape");
 	ASSERT_NE(mesh, nullptr);
 	EXPECT_EQ(mesh->Type, reflect::core_types::Get().Mesh);
@@ -195,11 +201,17 @@ TEST(GltfImporterTest, DuckGivesItsNativeFacts)
 	EXPECT_EQ(FindEdgeTo(result, "/Project/Models/Duck/Duck0.bin"), nullptr);
 	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/Models/Duck/Duck0.bin" }));
 	// What the model imports (decision 21): its mesh, its one material, the default Assimp appends.
-	EXPECT_EQ(GetOwnEdges(result, "/Project/Models/Duck/Duck.gltf"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" },
-		{ "material:blinn3-fx", "materials.0" }, { "material:#default", "materials" } }));
+	EXPECT_EQ(
+		GetOwnEdges(result, "/Project/Models/Duck/Duck.gltf"),
+		(std::vector<SOwnEdge> {
+			{ "mesh:#flat", "meshes" },
+			{ "material:blinn3-fx", "materials.0" },
+			{ "material:#default", "materials" }
+		}));
 
 	// Hashed in the same read: the registry's content hash of the file.
-	const std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Models/Duck/Duck.gltf");
+	const std::optional<SAnalyzeInput> input =
+		SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Models/Duck/Duck.gltf");
 	ASSERT_TRUE(input.has_value());
 	EXPECT_EQ(input->SourceFile, "Content/Models/Duck/Duck.gltf");
 	ASSERT_TRUE(result.ContentHash.has_value());
@@ -266,9 +278,12 @@ TEST(GltfImporterTest, LabelsFollowTheVocabulary)
 	const SAnalyzeResult result = tree.Analyze("Модель/labels.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Body", "mesh:Body#2", "mesh:#2", "mesh:Body#3",
-		"mesh:Тіло", "mesh:Arm/Left é",
-		"mesh:#6", "material:Body", "material:#1", "image:Skin" }));
+	EXPECT_EQ(
+		GetLabels(result),
+		(std::vector<FString> {
+			"mesh:#flat", "material:#default", "mesh:Body", "mesh:Body#2", "mesh:#2", "mesh:Body#3", "mesh:Тіло",
+			"mesh:Arm/Left é", "mesh:#6", "material:Body", "material:#1", "image:Skin"
+		}));
 	for (const SSubEntryDecl& sub : result.SubEntries)
 	{
 		EXPECT_EQ(sub.SubId, MakeSubId(sub.Label)) << sub.Label.CStr();
@@ -276,7 +291,9 @@ TEST(GltfImporterTest, LabelsFollowTheVocabulary)
 	// An embedded image (bufferView) and a GLB-less buffer without a URI make no edge; with no scene Assimp imports no glTF
 	// material, so the model imports its mesh and the default alone.
 	EXPECT_TRUE(GetFileEdges(result, "/Project/Модель/labels.gltf").empty());
-	EXPECT_EQ(GetOwnEdges(result, "/Project/Модель/labels.gltf"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:#default", "materials" } }));
+	EXPECT_EQ(
+		GetOwnEdges(result, "/Project/Модель/labels.gltf"),
+		(std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:#default", "materials" } }));
 	EXPECT_TRUE(result.Companions.empty());
 }
 
@@ -287,7 +304,8 @@ TEST(GltfImporterTest, SubIdCollisionIsAnErrorAndSkipsTheLaterObject)
 		"meshes":[{"name":"Body#2","primitives":[]},{"name":"Body","primitives":[]},{"name":"Body","primitives":[]}]})");
 	const SAnalyzeResult result = tree.Analyze("collide.gltf");
 	EXPECT_EQ(result.Status, EImportStatus::Analyzed);
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Body#2", "mesh:Body" }));
+	EXPECT_EQ(
+		GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Body#2", "mesh:Body" }));
 	ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Error);
 	EXPECT_EQ(result.Diagnostics[0].Subject, "/Project/collide.gltf#mesh:Body#2");
@@ -340,9 +358,12 @@ TEST(GltfImporterTest, EscapedSurrogatePairsAreOneCharacter)
 		"images":[{"uri":"\ud83d\ude00.png"}]})");
 	const SAnalyzeResult result = tree.Analyze("E/model.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:\xF0\x9F\x98\x80", "mesh:\xF0\x9F\x98\x80 B",
-		"mesh:lone \xEF\xBF\xBD!",
-		"mesh:\xEF\xBF\xBD", "image:#0" }));
+	EXPECT_EQ(
+		GetLabels(result),
+		(std::vector<FString> {
+			"mesh:#flat", "material:#default", "mesh:\xF0\x9F\x98\x80", "mesh:\xF0\x9F\x98\x80 B",
+			"mesh:lone \xEF\xBF\xBD!", "mesh:\xEF\xBF\xBD", "image:#0"
+		}));
 	const SSubEntryDecl* emoji = FindSubEntry(result, "mesh:\xF0\x9F\x98\x80");
 	ASSERT_NE(emoji, nullptr);
 	EXPECT_EQ(emoji->SubId, MakeSubId(FStringView("mesh:\xF0\x9F\x98\x80")));
@@ -367,8 +388,11 @@ TEST(GltfImporterTest, UnclaimedImagesAreCompanions)
 		"buffers":[{"uri":"model.bin","byteLength":4}]})");
 	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/M/albedo.ktx2", "/Project/M/normal.webp", "/Project/M/rough.dds",
-		"/Project/M/model.bin" }));
+	EXPECT_EQ(
+		result.Companions,
+		(std::vector<FString> {
+			"/Project/M/albedo.ktx2", "/Project/M/normal.webp", "/Project/M/rough.dds", "/Project/M/model.bin"
+		}));
 	ASSERT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 1u);
 	EXPECT_EQ(FindEdgeTo(result, "/Project/M/albedo.ktx2"), nullptr);
 	const SEdgeDecl* png = FindEdgeTo(result, "/Project/M/base.png");
@@ -436,8 +460,8 @@ TEST(GltfImporterTest, UrisResolveAsTranslateWillOpenThem)
 TEST(GltfImporterTest, AUriWhoseEscapesDecodeToAnotherPathNamesItsCompanionInBothSpellings)
 {
 	const CImporterTree tree("Spellings");
-	tree.Write("M/Буфер 1.bin", "x");    // only the decoded spelling is there: it is picked
-	tree.Write("M/raw%41.bin", "x");     // only the name as written is there: it is picked
+	tree.Write("M/Буфер 1.bin", "x");   // only the decoded spelling is there: it is picked
+	tree.Write("M/raw%41.bin", "x");    // only the name as written is there: it is picked
 	tree.Write("M/Brick Wall.png", "x");
 	tree.Write("M/model.gltf", R"({"asset":{"version":"2.0"},
 		"images":[{"uri":"Brick%20Wall.png"},{"uri":"albedo%20map.ktx2"}],
@@ -451,13 +475,16 @@ TEST(GltfImporterTest, AUriWhoseEscapesDecodeToAnotherPathNamesItsCompanionInBot
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
 
-	EXPECT_EQ(result.Companions, (std::vector<FString> {
-		"/Project/M/albedo map.ktx2", "/Project/M/albedo%20map.ktx2",     // an unclaimed image, neither there: decoded first
-		"/Project/M/Буфер 1.bin", "/Project/M/%D0%91%D1%83%D1%84%D0%B5%D1%80%201.bin",
-		"/Project/M/raw%41.bin", "/Project/M/rawA.bin",
-		"/Project/M/not yet.bin", "/Project/M/not%20yet.bin",
-		"/Project/M/plain.bin",                                            // no escape: one spelling
-		"/Project/M/colon%3A.bin" }));                                     // "colon:.bin" is no relative path
+	EXPECT_EQ(
+		result.Companions,
+		(std::vector<FString> {
+			"/Project/M/albedo map.ktx2", "/Project/M/albedo%20map.ktx2",     // an unclaimed image, neither there: decoded first
+			"/Project/M/Буфер 1.bin", "/Project/M/%D0%91%D1%83%D1%84%D0%B5%D1%80%201.bin",
+			"/Project/M/raw%41.bin", "/Project/M/rawA.bin",
+			"/Project/M/not yet.bin", "/Project/M/not%20yet.bin",
+			"/Project/M/plain.bin",                                            // no escape: one spelling
+			"/Project/M/colon%3A.bin"   // "colon:.bin" is no relative path
+		}));
 	const SEdgeDecl* brick = FindEdgeTo(result, "/Project/M/Brick Wall.png");
 	ASSERT_NE(brick, nullptr);
 	EXPECT_EQ(brick->FromSub, MakeSubId("image:#0"));
@@ -476,8 +503,8 @@ TEST(GltfImporterTest, AUriWhoseEscapesDecodeToAnotherPathNamesItsCompanionInBot
 TEST(GltfImporterTest, AUrisOtherSpellingIsNoCompanionWhenAnImporterClaimsItAndNeitherIsWhenItNamesTheModelsFolder)
 {
 	const CImporterTree tree("Spellings claimed");
-	tree.Write("M/Controls%2Efrtinputmap", "x");          // the buffer Translate reads: the name as written
-	tree.Write("M/Controls.frtinputmap", "version: 1\n");  // an input map, a record of its own
+	tree.Write("M/Controls%2Efrtinputmap", "x");            // the buffer Translate reads: the name as written
+	tree.Write("M/Controls.frtinputmap", "version: 1\n");   // an input map, a record of its own
 	tree.Write("M/%2E", "x");
 	tree.Write("M/model.gltf", R"({"asset":{"version":"2.0"},
 		"buffers":[
@@ -485,10 +512,13 @@ TEST(GltfImporterTest, AUrisOtherSpellingIsNoCompanionWhenAnImporterClaimsItAndN
 			{"uri":"%2E","byteLength":1},
 			{"uri":"%2E%2E","byteLength":1},
 			{"uri":".","byteLength":1}]})");
-	ASSERT_NE(FindImporterForFile("Controls.frtinputmap"), nullptr) << "the premise: an importer claims the decoded spelling";
+	ASSERT_NE(FindImporterForFile("Controls.frtinputmap"), nullptr)
+		<< "the premise: an importer claims the decoded spelling";
 	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/M/Controls%2Efrtinputmap", "/Project/M/%2E", "/Project/M/%2E%2E" }));
+	EXPECT_EQ(
+		result.Companions,
+		(std::vector<FString> { "/Project/M/Controls%2Efrtinputmap", "/Project/M/%2E", "/Project/M/%2E%2E" }));
 	EXPECT_EQ(CountDiagnostics(result, ESeverity::Warning, 0u), 1u) << DescribeDiagnostics(result).CStr();
 	const SDiagnostic* folder = FindDiagnostic(result, "the URI '.' is not recorded: it names no file");
 	EXPECT_NE(folder, nullptr) << DescribeDiagnostics(result).CStr();
@@ -517,7 +547,8 @@ TEST(GltfImporterTest, ABufferUrisPickedSpellingIsNoCompanionWhenAnImporterClaim
 		"buffers":[
 			{"uri":"Lone%2Efrtinputmap","byteLength":1},
 			{"uri":"Plain.frtinputmap","byteLength":1}]})");
-	ASSERT_NE(FindImporterForFile("Lone.frtinputmap"), nullptr) << "the premise: an importer claims the decoded spelling";
+	ASSERT_NE(FindImporterForFile("Lone.frtinputmap"), nullptr)
+		<< "the premise: an importer claims the decoded spelling";
 	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
@@ -540,14 +571,17 @@ TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
 	tree.WriteBinary("Rocks/rock.glb", MakeGlb(Json, 64u));
 	const SAnalyzeResult glb = tree.Analyze("Rocks/rock.glb");
 	ASSERT_EQ(glb.Status, EImportStatus::Analyzed) << DescribeDiagnostics(glb).CStr();
-	EXPECT_EQ(GetLabels(glb), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Rock", "image:Albedo" }));
+	EXPECT_EQ(
+		GetLabels(glb), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Rock", "image:Albedo" }));
 	const std::vector<const SEdgeDecl*> files = GetFileEdges(glb, "/Project/Rocks/rock.glb");
 	ASSERT_EQ(files.size(), 1u);
 	EXPECT_EQ(files[0]->TargetPath, "/Project/Rocks/albedo.png");
 	EXPECT_EQ(files[0]->FromSub, MakeSubId("image:Albedo"));
-	EXPECT_EQ(GetOwnEdges(glb, "/Project/Rocks/rock.glb"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:#default", "materials" } }));
-	EXPECT_TRUE(glb.Companions.empty());          // the BIN chunk is the GLB's own buffer
-	EXPECT_FALSE(glb.ContentHash.has_value());    // never read whole, so never hashed
+	EXPECT_EQ(
+		GetOwnEdges(glb, "/Project/Rocks/rock.glb"),
+		(std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:#default", "materials" } }));
+	EXPECT_TRUE(glb.Companions.empty());         // the BIN chunk is the GLB's own buffer
+	EXPECT_FALSE(glb.ContentHash.has_value());   // never read whole, so never hashed
 
 	// Binary glTF under the .gltf extension: read whole (and hashed), the JSON chunk taken from the bytes.
 	tree.WriteBinary("Rocks/binary.gltf", MakeGlb(Json, 64u));
@@ -588,21 +622,27 @@ TEST(GltfImporterTest, AMeshNamedFlatAndAMaterialNamedDefaultCollideWithTheReser
 		"materials":[{"name":"#default"},{"name":"#flat"}]})");
 	const SAnalyzeResult result = tree.Analyze("reserved.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:#1", "mesh:#default", "material:#flat" }));
-	EXPECT_EQ(FindSubEntry(result, "mesh:#flat")->Type, reflect::core_types::Get().Mesh) << "the reserved entry, not the glTF mesh";
+	EXPECT_EQ(
+		GetLabels(result),
+		(std::vector<FString> { "mesh:#flat", "material:#default", "mesh:#1", "mesh:#default", "material:#flat" }));
+	EXPECT_EQ(FindSubEntry(result, "mesh:#flat")->Type, reflect::core_types::Get().Mesh)
+		<< "the reserved entry, not the glTF mesh";
 	EXPECT_EQ(FindSubEntry(result, "material:#default")->Type, reflect::core_types::Get().Material);
 	ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 2u) << DescribeDiagnostics(result).CStr();
 	const SDiagnostic* mesh = FindDiagnostic(result, "the mesh 'mesh:#flat' (index 0)");
 	ASSERT_NE(mesh, nullptr) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(mesh->Subject, "/Project/reserved.gltf#mesh:#flat");
-	EXPECT_NE(FindDiagnostic(result, "the material 'material:#default' (index 0)"), nullptr) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetIntTag(result.Tags, "MeshCount"), 3);      // the record still counts every glTF object
+	EXPECT_NE(FindDiagnostic(result, "the material 'material:#default' (index 0)"), nullptr)
+		<< DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(GetIntTag(result.Tags, "MeshCount"), 3);   // the record still counts every glTF object
 	EXPECT_EQ(GetIntTag(result.Tags, "MaterialCount"), 2);
 }
+
 
 namespace
 {
 constexpr FStringLiteral ModelMetaHead = "FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\n";
+
 
 // A rules engine over a tree with a glTF at /Project/M/Ship.gltf, its meta (when Meta is not empty: its Settings block)
 // and Rules as the project's rule file: the record's AnalyzeStamp as a scan resolves it, and its Analyze.
@@ -613,6 +653,7 @@ struct SResolvedModel
 	uint64 Stamp = 0u;
 };
 
+
 SResolvedModel ResolveAndAnalyzeModel (FStringView Name, FStringView Rules, FStringView Meta)
 {
 	const test::rules::CRulesTree tree(Name);
@@ -621,7 +662,8 @@ SResolvedModel ResolveAndAnalyzeModel (FStringView Name, FStringView Rules, FStr
 	const std::filesystem::path gltf = tree.Tree.ProjectContent() / "M" / "Ship.gltf";
 	std::error_code ec;
 	std::filesystem::create_directories(gltf.parent_path(), ec);
-	EXPECT_TRUE(platform::WriteFileBytes(gltf, FStringView(R"({"asset":{"version":"2.0"},"meshes":[{"name":"Hull","primitives":[]}]})").AsBytes()));
+	EXPECT_TRUE(platform::WriteFileBytes(
+		gltf, FStringView(R"({"asset":{"version":"2.0"},"meshes":[{"name":"Hull","primitives":[]}]})").AsBytes()));
 	SMetaParseResult meta;
 	SFileFacts facts;
 	if (!Meta.IsEmpty())
@@ -651,7 +693,8 @@ SResolvedModel ResolveAndAnalyzeModel (FStringView Name, FStringView Rules, FStr
 		out.Stamp = MakeAnalyzeStamp(out.Settings.Importer->AnalyzeVersion, out.Settings.Settings.AnalyzeHash);
 	}
 	const SMount* mount = mounts.Find("Project");
-	const std::optional<SAnalyzeInput> input = mount != nullptr ? SAnalyzeInput::FromMount(*mount, "/Project/M/Ship.gltf") : std::nullopt;
+	const std::optional<SAnalyzeInput> input =
+		mount != nullptr ? SAnalyzeInput::FromMount(*mount, "/Project/M/Ship.gltf") : std::nullopt;
 	EXPECT_TRUE(input.has_value());
 	if (input.has_value())
 	{
@@ -660,6 +703,7 @@ SResolvedModel ResolveAndAnalyzeModel (FStringView Name, FStringView Rules, FStr
 	return out;
 }
 }
+
 
 // Decision 11: every frt.GltfSettings field is Analyze-relevant, so a rule edit and a meta edit of Hierarchy (and of
 // Tangents and ScaleFactor) each give the record another AnalyzeStamp - the file is analyzed again and the catalog's
@@ -675,12 +719,17 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();
 	EXPECT_EQ(GetLabels(plain.Result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Hull" }));
-	const SResolvedModel rule = ResolveAndAnalyzeModel("Модель правило",
+	const SResolvedModel rule = ResolveAndAnalyzeModel(
+		"Модель правило",
 		"FormatVersion: 1\nRules:\n  - { Match: \"M/**\", For: Model.Gltf, Settings: { Hierarchy: Preserve } }\n", "");
-	const SResolvedModel meta = ResolveAndAnalyzeModel("Модель мета", "FormatVersion: 1\n", "Settings:\n  Hierarchy: Preserve\n");
-	const SResolvedModel tangents = ResolveAndAnalyzeModel("Модель дотичні", "FormatVersion: 1\n", "Settings:\n  Tangents: Import\n");
-	const SResolvedModel scale = ResolveAndAnalyzeModel("Модель масштаб", "FormatVersion: 1\n", "Settings:\n  ScaleFactor: 0.01\n");
-	const SResolvedModel spelled = ResolveAndAnalyzeModel("Модель явно", "FormatVersion: 1\n", "Settings:\n  Hierarchy: Flatten\n");
+	const SResolvedModel meta =
+		ResolveAndAnalyzeModel("Модель мета", "FormatVersion: 1\n", "Settings:\n  Hierarchy: Preserve\n");
+	const SResolvedModel tangents =
+		ResolveAndAnalyzeModel("Модель дотичні", "FormatVersion: 1\n", "Settings:\n  Tangents: Import\n");
+	const SResolvedModel scale =
+		ResolveAndAnalyzeModel("Модель масштаб", "FormatVersion: 1\n", "Settings:\n  ScaleFactor: 0.01\n");
+	const SResolvedModel spelled =
+		ResolveAndAnalyzeModel("Модель явно", "FormatVersion: 1\n", "Settings:\n  Hierarchy: Flatten\n");
 	EXPECT_NE(plain.Settings.Settings.AnalyzeHash, 0u) << "every glTF setting enters the hash, defaults included";
 	EXPECT_NE(rule.Stamp, plain.Stamp) << "a rule's Hierarchy";
 	EXPECT_NE(meta.Stamp, plain.Stamp) << "a meta's Hierarchy";
@@ -689,8 +738,10 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	EXPECT_NE(scale.Stamp, plain.Stamp) << "ScaleFactor";
 	EXPECT_NE(scale.Stamp, tangents.Stamp);
 	EXPECT_EQ(spelled.Stamp, plain.Stamp) << "the default spelled out is the default";
-	EXPECT_EQ(GetLabels(rule.Result), GetLabels(plain.Result)) << "Analyze declares the same entries under Preserve (Translate refuses it)";
+	EXPECT_EQ(GetLabels(rule.Result), GetLabels(plain.Result))
+		<< "Analyze declares the same entries under Preserve (Translate refuses it)";
 }
+
 
 namespace
 {
@@ -747,8 +798,15 @@ TEST(GltfImporterTest, TheBuildsAreTheModelItsFlatMeshAndEveryMaterialButNoImage
 	const SAnalyzeResult duck = AnalyzeAt(mounts, "/Project/Models/Duck/Duck.gltf");
 	ASSERT_EQ(duck.Status, EImportStatus::Analyzed) << DescribeDiagnostics(duck).CStr();
 	using SBuild = std::pair<FString, FString>;
-	EXPECT_EQ(DescribeBuilds(duck), (std::vector<SBuild> { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
-		{ "Material", "material:blinn3-fx" } })) << "no build for mesh:LOD3spShape (glTF-native) or image:#0";
+	EXPECT_EQ(
+		DescribeBuilds(duck),
+		(std::vector<SBuild> {
+			{ "Model", "(record)" },
+			{ "Mesh", "mesh:#flat" },
+			{ "Material", "material:#default" },
+			{ "Material", "material:blinn3-fx" }
+		}))
+		<< "no build for mesh:LOD3spShape (glTF-native) or image:#0";
 	EXPECT_EQ(FStringView(ModelBuilderName), FStringView("Model"));
 	EXPECT_EQ(FStringView(MeshBuilderName), FStringView("Mesh"));
 	EXPECT_EQ(FStringView(MaterialBuilderName), FStringView("Material"));
@@ -758,8 +816,10 @@ TEST(GltfImporterTest, TheBuildsAreTheModelItsFlatMeshAndEveryMaterialButNoImage
 		SCOPED_TRACE(model.Path.GetData());
 		const SAnalyzeResult result = AnalyzeAt(mounts, model.Path);
 		const std::vector<SBuild> builds = DescribeBuilds(result);
-		EXPECT_EQ(DescribeBuilds(AsRecorded(result)), builds) << "the record as the registry holds it names the same builds";
-		ASSERT_EQ(builds.size(), static_cast<size_t>(3 + model.Materials)) << "the model, its mesh, its default and each glTF material";
+		EXPECT_EQ(DescribeBuilds(AsRecorded(result)), builds)
+			<< "the record as the registry holds it names the same builds";
+		ASSERT_EQ(builds.size(), static_cast<size_t>(3 + model.Materials))
+			<< "the model, its mesh, its default and each glTF material";
 		EXPECT_EQ(builds[0], SBuild("Model", "(record)"));
 		EXPECT_EQ(builds[1], SBuild("Mesh", FString(FlatMeshLabel)));
 		EXPECT_EQ(builds[2], SBuild("Material", FString(DefaultMaterialLabel)));
@@ -789,7 +849,9 @@ TEST(GltfImporterTest, DemosSixAnalyzeAsBeforeWithNoImageFlaggedEmbedded)
 			if (sub.Label.View().StartsWith("image:"))
 			{
 				++images;
-				EXPECT_TRUE(std::any_of(result.Edges.begin(), result.Edges.end(), [&] (const SEdgeDecl& Edge) { return Edge.FromSub == sub.SubId; }))
+				EXPECT_TRUE(std::any_of(
+					result.Edges.begin(), result.Edges.end(),
+					[&] (const SEdgeDecl& Edge) { return Edge.FromSub == sub.SubId; }))
 					<< sub.Label.CStr() << " is external";
 			}
 		}
@@ -810,7 +872,8 @@ TEST(GltfImporterTest, AnEmbeddedImageABuiltMaterialUsesIsFlaggedAndItsTextureBu
 	// embedded one only a NoBuild material uses, one no material uses, one only an extension's texture uses (clearcoat: no
 	// slot of the intermediate), a `data:` URI Assimp holds no bytes of (not base64), and one that is no PNG or JPEG (a KTX2:
 	// no texture builds from it).
-	constexpr FStringLiteral Json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+	constexpr FStringLiteral Json =
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
 		R"("extensionsUsed":["KHR_materials_clearcoat"],)"
 		R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],)"
 		R"("materials":[{"name":"Drawn","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}},)"
@@ -830,19 +893,30 @@ TEST(GltfImporterTest, AnEmbeddedImageABuiltMaterialUsesIsFlaggedAndItsTextureBu
 	const SAnalyzeResult result = tree.Analyze("Модель/embedded.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
-	for (const FStringView label : { FStringView("image:Data"), FStringView("image:View"), FStringView("image:External"), FStringView("image:NoBuildOnly"),
-		FStringView("image:Unused"), FStringView("image:NotBase64"), FStringView("image:Coat"), FStringView("image:Ktx") })
+	for (const FStringView label : {
+		FStringView("image:Data"), FStringView("image:View"), FStringView("image:External"),
+		FStringView("image:NoBuildOnly"), FStringView("image:Unused"), FStringView("image:NotBase64"),
+		FStringView("image:Coat"), FStringView("image:Ktx")
+	})
 	{
 		const SSubEntryDecl* sub = FindSubEntry(result, label);
 		ASSERT_NE(sub, nullptr) << FString(label).CStr();
-		EXPECT_EQ(HasAnyFlags(sub->Flags, ERecordFlags::Embedded), label == FStringView("image:Data") || label == FStringView("image:View"))
+		EXPECT_EQ(
+			HasAnyFlags(sub->Flags, ERecordFlags::Embedded),
+			label == FStringView("image:Data") || label == FStringView("image:View"))
 			<< FString(label).CStr();
 	}
 	EXPECT_TRUE(HasAnyFlags(FindSubEntry(result, "material:Undrawn")->Flags, ERecordFlags::NoBuild));
 	ASSERT_NE(FindEdgeTo(result, "/Project/Модель/external.png"), nullptr) << "the external image keeps its edge";
 	using SBuild = std::pair<FString, FString>;
-	const std::vector<SBuild> expected { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
-		{ "Material", "material:Drawn" }, { "Texture", "image:Data" }, { "Texture", "image:View" } };
+	const std::vector<SBuild> expected {
+		{ "Model", "(record)" },
+		{ "Mesh", "mesh:#flat" },
+		{ "Material", "material:#default" },
+		{ "Material", "material:Drawn" },
+		{ "Texture", "image:Data" },
+		{ "Texture", "image:View" }
+	};
 	EXPECT_EQ(DescribeBuilds(result), expected);
 	EXPECT_EQ(DescribeBuilds(AsRecorded(result)), expected) << "the record keeps the flag";
 
@@ -861,7 +935,8 @@ TEST(GltfImporterTest, AGlbsUnusedEmbeddedImageAndOneOnlyANoBuildMaterialUsesGet
 	// uses (nothing draws it: NoBuild) keep their entries with no flag and no build - a build would fail the cook, which cooks
 	// every built sub-asset (decision 49), since Translate writes no value for them. (The cook of such a model passing is
 	// GltfTranslateTest's case: it needs geometry Assimp imports.)
-	constexpr FStringLiteral Json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+	constexpr FStringLiteral Json =
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
 		R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],)"
 		R"("materials":[{"name":"Drawn"},{"name":"Dropped","pbrMetallicRoughness":{"baseColorTexture":{"index":1}}}],)"
 		R"("textures":[{"source":0},{"source":1}],)"
@@ -880,8 +955,14 @@ TEST(GltfImporterTest, AGlbsUnusedEmbeddedImageAndOneOnlyANoBuildMaterialUsesGet
 	}
 	EXPECT_TRUE(HasAnyFlags(FindSubEntry(result, "material:Dropped")->Flags, ERecordFlags::NoBuild));
 	using SBuild = std::pair<FString, FString>;
-	EXPECT_EQ(DescribeBuilds(result), (std::vector<SBuild> { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
-		{ "Material", "material:Drawn" } }));
+	EXPECT_EQ(
+		DescribeBuilds(result),
+		(std::vector<SBuild> {
+			{ "Model", "(record)" },
+			{ "Mesh", "mesh:#flat" },
+			{ "Material", "material:#default" },
+			{ "Material", "material:Drawn" }
+		}));
 }
 
 TEST(GltfImporterTest, AMaterialWhoseLabelCollidesHasNoEntryAndSoNoBuild)
@@ -889,14 +970,23 @@ TEST(GltfImporterTest, AMaterialWhoseLabelCollidesHasNoEntryAndSoNoBuild)
 	// "a", "a", "a#2": the third's label is the second's, so Analyze declares no entry for it, and no build is named for it.
 	// One mesh draws all three, so Assimp would import each (none is flagged NoBuild).
 	const CImporterTree tree("Builds");
-	tree.Write("Модель/collide.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+	tree.Write(
+		"Модель/collide.gltf",
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
 		R"("meshes":[{"primitives":[{"attributes":{},"material":0},{"attributes":{},"material":1},{"attributes":{},"material":2}]}],)"
 		R"("materials":[{"name":"a"},{"name":"a"},{"name":"a#2"}]})");
 	const SAnalyzeResult result = tree.Analyze("Модель/collide.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed);
 	using SBuild = std::pair<FString, FString>;
-	EXPECT_EQ(DescribeBuilds(result), (std::vector<SBuild> { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
-		{ "Material", "material:a" }, { "Material", "material:a#2" } }));
+	EXPECT_EQ(
+		DescribeBuilds(result),
+		(std::vector<SBuild> {
+			{ "Model", "(record)" },
+			{ "Mesh", "mesh:#flat" },
+			{ "Material", "material:#default" },
+			{ "Material", "material:a" },
+			{ "Material", "material:a#2" }
+		}));
 }
 
 TEST(GltfImporterTest, AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAndHasNoBuild)
@@ -905,20 +995,31 @@ TEST(GltfImporterTest, AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAn
 	// GltfAssimpMaterialOrder) and never imports B, so B keeps its entry, flagged NoBuild, and no build is named for it - also
 	// over the record as the registry holds it, which keeps the flag.
 	const CImporterTree tree("Builds");
-	tree.Write("Модель/unused.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+	tree.Write(
+		"Модель/unused.gltf",
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
 		R"("nodes":[{"mesh":0},{"mesh":1}],"meshes":[{"primitives":[{"attributes":{},"material":2}]},{"primitives":[{"attributes":{},"material":0}]}],)"
 		R"("materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
 	const SAnalyzeResult result = tree.Analyze("Модель/unused.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	for (const FStringView label : { FStringView("material:A"), FStringView("material:B"), FStringView("material:C"), FStringView(DefaultMaterialLabel) })
+	for (const FStringView label : {
+		FStringView("material:A"), FStringView("material:B"), FStringView("material:C"),
+		FStringView(DefaultMaterialLabel)
+	})
 	{
 		const SSubEntryDecl* sub = FindSubEntry(result, label);
 		ASSERT_NE(sub, nullptr) << FString(label).CStr();
-		EXPECT_EQ(HasAnyFlags(sub->Flags, ERecordFlags::NoBuild), label == FStringView("material:B")) << FString(label).CStr();
+		EXPECT_EQ(HasAnyFlags(sub->Flags, ERecordFlags::NoBuild), label == FStringView("material:B"))
+			<< FString(label).CStr();
 	}
 	using SBuild = std::pair<FString, FString>;
-	const std::vector<SBuild> expected { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
-		{ "Material", "material:A" }, { "Material", "material:C" } };
+	const std::vector<SBuild> expected {
+		{ "Model", "(record)" },
+		{ "Mesh", "mesh:#flat" },
+		{ "Material", "material:#default" },
+		{ "Material", "material:A" },
+		{ "Material", "material:C" }
+	};
 	EXPECT_EQ(DescribeBuilds(result), expected) << "no build for material:B";
 	EXPECT_EQ(DescribeBuilds(AsRecorded(result)), expected) << "the record keeps the flag";
 }
@@ -930,22 +1031,39 @@ TEST(GltfImporterTest, AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAn
 TEST(GltfImporterTest, TheRecordsEdgesToItsOwnSubAssetsAreItsModelsImportsAndARemapOrTheTypesFilterDropsOne)
 {
 	const CImporterTree tree("Imports");
-	tree.Write("Модель/unused.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+	tree.Write(
+		"Модель/unused.gltf",
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
 		R"("nodes":[{"mesh":0},{"mesh":1}],"meshes":[{"primitives":[{"attributes":{},"material":2}]},{"primitives":[{"attributes":{},"material":0}]}],)"
 		R"("materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
 	constexpr FStringLiteral Path = "/Project/Модель/unused.gltf";
 	const SAnalyzeResult result = tree.Analyze("Модель/unused.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetOwnEdges(result, Path), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:C", "materials.2" },
-		{ "material:A", "materials.0" }, { "material:#default", "materials" } })) << "Assimp's order; B is NoBuild";
+	EXPECT_EQ(
+		GetOwnEdges(result, Path),
+		(std::vector<SOwnEdge> {
+			{ "mesh:#flat", "meshes" },
+			{ "material:C", "materials.2" },
+			{ "material:A", "materials.0" },
+			{ "material:#default", "materials" }
+		}))
+		<< "Assimp's order; B is NoBuild";
 	EXPECT_TRUE(GetFileEdges(result, Path).empty());
 
 	// "a", "a", "a#2", all drawn: the second is labelled "a#2", so the third, named "a#2", has no entry and no edge.
-	tree.Write("Модель/collide.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+	tree.Write(
+		"Модель/collide.gltf",
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
 		R"("meshes":[{"primitives":[{"attributes":{},"material":0},{"attributes":{},"material":1},{"attributes":{},"material":2}]}],)"
 		R"("materials":[{"name":"a"},{"name":"a"},{"name":"a#2"}]})");
-	EXPECT_EQ(GetOwnEdges(tree.Analyze("Модель/collide.gltf"), "/Project/Модель/collide.gltf"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" },
-		{ "material:a", "materials.0" }, { "material:a#2", "materials.1" }, { "material:#default", "materials" } }));
+	EXPECT_EQ(
+		GetOwnEdges(tree.Analyze("Модель/collide.gltf"), "/Project/Модель/collide.gltf"),
+		(std::vector<SOwnEdge> {
+			{ "mesh:#flat", "meshes" },
+			{ "material:a", "materials.0" },
+			{ "material:a#2", "materials.1" },
+			{ "material:#default", "materials" }
+		}));
 
 	// C remapped in the meta: its edge goes, the Remap edge from its sub-entry names the target, the others stay.
 	const CMountTable mounts = tree.Resolve();
@@ -953,13 +1071,24 @@ TEST(GltfImporterTest, TheRecordsEdgesToItsOwnSubAssetsAreItsModelsImportsAndARe
 	ASSERT_TRUE(input.has_value());
 	constexpr FStringLiteral Target = "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b";
 	SMetaParseResult meta;
-	ParseMeta(FString::Format("FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\nSubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", Target), meta);
+	ParseMeta(
+		FString::Format(
+			"FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\nSubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n",
+			Target),
+		meta);
 	ASSERT_EQ(meta.State, EMetaParseState::Ok);
 	SAnalyzeResult remapped = result;
 	ApplySubAssetOverrides(remapped, *input, meta.Meta, "Content/Модель/unused.gltf.meta");
-	EXPECT_EQ(GetOwnEdges(remapped, Path), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:A", "materials.0" },
-		{ "material:#default", "materials" } }));
-	const auto remap = std::find_if(remapped.Edges.begin(), remapped.Edges.end(), [] (const SEdgeDecl& Edge) { return Edge.FieldPath == "SubAssets.Remap.material:C"; });
+	EXPECT_EQ(
+		GetOwnEdges(remapped, Path),
+		(std::vector<SOwnEdge> {
+			{ "mesh:#flat", "meshes" },
+			{ "material:A", "materials.0" },
+			{ "material:#default", "materials" }
+		}));
+	const auto remap = std::find_if(
+		remapped.Edges.begin(), remapped.Edges.end(),
+		[] (const SEdgeDecl& Edge) { return Edge.FieldPath == "SubAssets.Remap.material:C"; });
 	ASSERT_NE(remap, remapped.Edges.end());
 	EXPECT_EQ(remap->FromSub, MakeSubId("material:C"));
 	EXPECT_EQ(remap->Target, (SAssetId { *SGuid::Parse(Target), 0u }));
@@ -979,7 +1108,9 @@ TEST(GltfImporterTest, TheRecordsEdgesToItsOwnSubAssetsAreItsModelsImportsAndARe
 TEST(GltfImporterTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportReplacesNoEdgeAndPinsNothing)
 {
 	const CImporterTree tree("Remap Kinds");
-	tree.Write("Модель/unused.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+	tree.Write(
+		"Модель/unused.gltf",
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
 		R"("nodes":[{"mesh":0},{"mesh":1}],"meshes":[{"primitives":[{"attributes":{},"material":2}]},{"primitives":[{"attributes":{},"material":0}]}],)"
 		R"("materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
 	constexpr FStringLiteral Path = "/Project/Модель/unused.gltf";
@@ -991,18 +1122,30 @@ TEST(GltfImporterTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportReplacesNo
 	constexpr FStringLiteral Target = "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b";
 	constexpr FStringLiteral Other = "2d8f1b0c44e34a2f8b7c1d2e3f4a5b6c";
 	SMetaParseResult meta;
-	ParseMeta(FString::Format("FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\nSubAssets:\n  Remap:\n"
-		"    \"mesh:#flat\": {{ $asset: {} }}\n    \"material:B\": {{ $asset: {} }}\n    \"material:C\": {{ $asset: {} }}\n", Other, Other, Target), meta);
+	ParseMeta(
+		FString::Format(
+			"FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\nSubAssets:\n  Remap:\n"
+			"    \"mesh:#flat\": {{ $asset: {} }}\n    \"material:B\": {{ $asset: {} }}\n    \"material:C\": {{ $asset: {} }}\n",
+			Other, Other, Target),
+		meta);
 	ASSERT_EQ(meta.State, EMetaParseState::Ok);
 	SAnalyzeResult remapped = result;
 	ApplySubAssetOverrides(remapped, *input, meta.Meta, "Content/Модель/unused.gltf.meta");
 	EXPECT_TRUE(remapped.Diagnostics.empty()) << DescribeDiagnostics(remapped).CStr();
-	EXPECT_EQ(GetOwnEdges(remapped, Path), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:A", "materials.0" },
-		{ "material:#default", "materials" } })) << "the mesh's edge stays; C's goes; B never had one";
+	EXPECT_EQ(
+		GetOwnEdges(remapped, Path),
+		(std::vector<SOwnEdge> {
+			{ "mesh:#flat", "meshes" },
+			{ "material:A", "materials.0" },
+			{ "material:#default", "materials" }
+		}))
+		<< "the mesh's edge stays; C's goes; B never had one";
 	const auto remapOf = [&] (FStringView Label) -> const SEdgeDecl*
 	{
 		const FString field = FString::Format("SubAssets.Remap.{}", Label);
-		const auto found = std::find_if(remapped.Edges.begin(), remapped.Edges.end(), [&] (const SEdgeDecl& Edge) { return Edge.FieldPath == field.View(); });
+		const auto found = std::find_if(
+			remapped.Edges.begin(), remapped.Edges.end(),
+			[&] (const SEdgeDecl& Edge) { return Edge.FieldPath == field.View(); });
 		return found != remapped.Edges.end() ? &*found : nullptr;
 	};
 	for (const FStringView label : { FStringView("mesh:#flat"), FStringView("material:B") })
@@ -1011,7 +1154,8 @@ TEST(GltfImporterTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportReplacesNo
 		ASSERT_NE(edge, nullptr) << FString(label).CStr();
 		EXPECT_EQ(edge->FromSub, MakeSubId(label));
 		EXPECT_EQ(edge->Target, (SAssetId { *SGuid::Parse(Other), 0u }));
-		EXPECT_EQ(edge->Flags, EDepFlags::Declared) << FString(label).CStr() << ": nothing imports it, so nothing loads its target";
+		EXPECT_EQ(edge->Flags, EDepFlags::Declared)
+			<< FString(label).CStr() << ": nothing imports it, so nothing loads its target";
 	}
 	const SEdgeDecl* c = remapOf("material:C");
 	ASSERT_NE(c, nullptr);

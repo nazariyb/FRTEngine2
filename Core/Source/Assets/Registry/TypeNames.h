@@ -40,7 +40,10 @@ struct STypeInfo;
  */
 namespace frt::assets
 {
-[[nodiscard]] FRT_CORE_API const reflect::STypeInfo* FindBoundType (FStringView Name, bool* bOutThroughRedirect = nullptr) noexcept;
+[[nodiscard]] FRT_CORE_API const reflect::STypeInfo* FindBoundType (
+	FStringView Name,
+	bool* bOutThroughRedirect = nullptr) noexcept;
+
 
 // What ResolveTypeName looks at besides the bound, finalized, unrefused reflected types its Accept takes.
 struct STypeNameScope
@@ -49,19 +52,25 @@ struct STypeNameScope
 	bool bAssetTypes = false;      // also CAssetTypeRegistry's names, after the reflected ones (the query's `type:`)
 };
 
+
 struct STypeNameResolution
 {
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;   // the name is an asset type's (bAssetTypes only; Type is invalid)
-	bool bThroughRedirect = false;           // a FormerTypeName (or an asset type's former name) matched
-	std::vector<FStringView> Candidates;     // several names have the short name (full names, sorted); empty otherwise
+	bool bThroughRedirect = false;                          // a FormerTypeName (or an asset type's former name) matched
+	std::vector<FStringView> Candidates;                    // several names have the short name (full names, sorted); empty otherwise
 };
 
-[[nodiscard]] FRT_CORE_API STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept,
+
+[[nodiscard]] FRT_CORE_API STypeNameResolution ResolveTypeName (
+	FStringView Name,
+	TFunctionRef<bool(const reflect::STypeInfo&)> Accept,
 	const STypeNameScope& Scope = {});
 
 // ResolveTypeName's rule over the bound reflected types without the candidates (InvalidTypeId for none and for several),
 // allocation-free: for callers that resolve per record (Rules' MatchesTypeRef, through FindRuleType).
-[[nodiscard]] FRT_CORE_API reflect::TypeId FindTypeByName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept,
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindTypeByName (
+	FStringView Name,
+	TFunctionRef<bool(const reflect::STypeInfo&)> Accept,
 	bool* bOutThroughRedirect = nullptr) noexcept;
 }

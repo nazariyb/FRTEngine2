@@ -71,8 +71,9 @@ const char* Exception::what () const noexcept
 {
 	// An HRESULT reads as its bits: 0x887A0005, not a negative number.
 	const uint32 code = static_cast<uint32>(GetErrorCode());
-	WhatBuffer = FString::Format("{}\n[Error Code] 0x{:X} ({})\n[Description] {}\n{}",
-		GetType(), code, code, GetErrorDescription(), GetOriginString());
+	WhatBuffer = FString::Format(
+		"{}\n[Error Code] 0x{:X} ({})\n[Description] {}\n{}", GetType(), code, code, GetErrorDescription(),
+		GetOriginString());
 	return WhatBuffer.CStr();
 }
 }

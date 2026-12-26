@@ -64,8 +64,9 @@ TAssetPtr<graphics::SMaterial> MakeTestMaterial (CStreamableManager& Manager, fl
 	graphics::SMaterial material;
 	material.Roughness = Roughness;
 	const SAssetHeapBlock chunk = MakeTransientMaterialChunk(material);
-	CStreamableHandle handle = CAssetStage::RegisterTransient(Manager, SDerivedIdentity { "TransientDedupeTest", Identity },
-		FStringView("frt.Material"), std::span<const SAssetHeapBlock>(&chunk, 1u));
+	CStreamableHandle handle = CAssetStage::RegisterTransient(
+		Manager, SDerivedIdentity { "TransientDedupeTest", Identity }, FStringView("frt.Material"),
+		std::span<const SAssetHeapBlock>(&chunk, 1u));
 	return handle.Get<graphics::SMaterial>(0u);
 }
 
@@ -106,7 +107,8 @@ TEST(TransientDedupeTest, TwoEqualMeshesShareOneMeshSlotAndOneMaterialMakesThemO
 	EXPECT_EQ(lit->Materials[0].Handle, light.GetSlot());
 	EXPECT_EQ(shaded->Materials[0].Handle, other.GetSlot());
 	EXPECT_EQ(litAgain.GetSlot(), lit.GetSlot()) << "the same mesh and material: one model";
-	EXPECT_EQ(world.World.CountOf(lit->Mesh.Handle, ESlotCount::Private), 2u) << "held by the two models it is imported by";
+	EXPECT_EQ(world.World.CountOf(lit->Mesh.Handle, ESlotCount::Private), 2u)
+		<< "held by the two models it is imported by";
 }
 
 // Decision 19 on the default material: FromMesh with no material registers SMaterial{}, one slot for every call while one
@@ -141,19 +143,23 @@ TEST(TransientDedupeTest, EqualStreamsWithAnotherSectionTableAreTwoMeshSlotsAndO
 	graphics::SMeshSection all;
 	all.IndexCount = static_cast<uint32>(oneSection.Indices.size());
 	all.VertexCount = static_cast<uint32>(oneSection.Vertices.size());
-	SAssetHeapBlock block = CAssetHeap::Get().Allocate(sizeof(all), 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	SAssetHeapBlock block =
+		CAssetHeap::Get().Allocate(sizeof(all), 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 	std::memcpy(block.GetData(), &all, sizeof(all));
 	oneSection.Sections = MakeAssetSpan<graphics::SMeshSection>(block, 0u, 1u);
 	const TAssetPtr<SRenderModel> first = SRenderModel::FromMesh(std::move(twoSections));
 	const TAssetPtr<SRenderModel> second = SRenderModel::FromMesh(std::move(oneSection));
 	ASSERT_TRUE(first.IsReady() && second.IsReady());
 	EXPECT_NE(first->Mesh.Handle, second->Mesh.Handle) << "two mesh slots";
-	EXPECT_EQ(world.World.Table.GetId64(first->Mesh.Handle), world.World.Table.GetId64(second->Mesh.Handle)) << "one identity";
+	EXPECT_EQ(world.World.Table.GetId64(first->Mesh.Handle), world.World.Table.GetId64(second->Mesh.Handle))
+		<< "one identity";
 	EXPECT_EQ(test::CModelTestWorld::GetSectionCount(*first.Get()), 2u);
 	EXPECT_EQ(test::CModelTestWorld::GetSectionCount(*second.Get()), 1u) << "each keeps its own section table";
 	EXPECT_NE(first.GetSlot(), second.GetSlot()) << "two models";
-	EXPECT_EQ(CountLines(capture, "transient identity collision: FromMesh "), FRT_WITH_DEV_TOOLS ? 1u : 0u) << "the mesh's";
-	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u) << "and none for the model";
+	EXPECT_EQ(CountLines(capture, "transient identity collision: FromMesh "), FRT_WITH_DEV_TOOLS ? 1u : 0u)
+		<< "the mesh's";
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u)
+		<< "and none for the model";
 }
 
 // Decision 21: a payload is never changed once loaded, shared or not. A MakeMesh output kept by value - whose stream blocks
@@ -200,6 +206,7 @@ using test::CGpuSceneWorld;
 using test::InstanceOf;
 }
 
+
 // Decision 21 in the GPU scene, keyed by the model's slot: two entities of one shared model are one entry and one GPU use of
 // its mesh; a second model of that mesh (another material) is a second entry, and the mesh is written once - one buffer set,
 // published once - with one use per entry. Seen failing at M9a's RegisterTransient (two meshes used and published).
@@ -221,7 +228,9 @@ TEST(TransientDedupeTest, EntitiesOfOneSharedModelAreOneSceneEntryAndASharedMesh
 	EXPECT_EQ(CGpuSceneTestAccess::ModelEntryCount(world.Scene), 1u) << "two entities of one model: one entry";
 	EXPECT_EQ(world.Scene.GetGeometry().GetSlotState(mesh).Uses, 1u) << "one GPU use";
 
-	const graphics::SSceneInstance three[] = { InstanceOf(sphere, 1u), InstanceOf(sphereAgain, 2u), InstanceOf(lit, 3u) };
+	const graphics::SSceneInstance three[] = {
+		InstanceOf(sphere, 1u), InstanceOf(sphereAgain, 2u), InstanceOf(lit, 3u)
+	};
 	ASSERT_TRUE(world.FramesUntilDrawn(three, 3u));
 	EXPECT_EQ(CGpuSceneTestAccess::ModelEntryCount(world.Scene), 2u) << "two models: two entries";
 	EXPECT_EQ(CGpuSceneTestAccess::ModelEntry(world.Scene, lit.GetSlot()).Mesh, mesh);
@@ -290,7 +299,8 @@ TEST(TransientDedupeTest, AWorldDroppedAndBuiltAgainUsesEveryTransientMeshAgainW
 			EXPECT_NE(second.Models[i].GetSlot(), oldModels[i]) << "model " << i << ": a new slot";
 		}
 		EXPECT_NE(second.Models[0]->Mesh.Handle, oldMesh) << "a new mesh slot";
-		EXPECT_EQ(second.Models[1]->Mesh.Handle, second.Models[0]->Mesh.Handle) << "the rebuilt pair shares its new mesh";
+		EXPECT_EQ(second.Models[1]->Mesh.Handle, second.Models[0]->Mesh.Handle)
+			<< "the rebuilt pair shares its new mesh";
 		EXPECT_NE(second.Models[0]->Materials[0].Handle, oldDefault) << "a new default material";
 		ASSERT_TRUE(world.FramesUntilDrawn(second.Instances, 3u));
 		risen[bPumpBetween ? 1 : 0] = world.Stats().UsedTransient - usedBefore;
@@ -321,7 +331,8 @@ TEST(TransientDedupeTest, DISABLED_RegistrationCost)
 		std::vector<graphics::SVertex> vertices(4u);
 		for (uint32 v = 0u; v < 4u; ++v)
 		{
-			vertices[v].Position = Vector3f(static_cast<float>(v & 1u) + 0.001f * static_cast<float>(Seed), static_cast<float>(v >> 1u), 0.0f);
+			vertices[v].Position = Vector3f(
+				static_cast<float>(v & 1u) + 0.001f * static_cast<float>(Seed), static_cast<float>(v >> 1u), 0.0f);
 			vertices[v].Normal = Vector3f(0.0f, 0.0f, 1.0f);
 		}
 		const uint32 indices[] = { 0u, 1u, 2u, 2u, 1u, 3u };
@@ -335,7 +346,8 @@ TEST(TransientDedupeTest, DISABLED_RegistrationCost)
 	{
 		distinct.push_back(SRenderModel::FromMesh(quad(i + 1u)));
 	}
-	const double distinctUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - distinctStart).count() / Count;
+	const double distinctUs =
+		std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - distinctStart).count() / Count;
 	const uint64 decodeLive = CAssetHeap::Get().GetClassCounters(EAssetHeapClass::Decode).Bytes - decodeBefore;
 	uint64 payloadBytes = 0u;
 	for (const TAssetPtr<SRenderModel>& model : distinct)
@@ -354,15 +366,18 @@ TEST(TransientDedupeTest, DISABLED_RegistrationCost)
 	{
 		identical.push_back(SRenderModel::FromMesh(quad(0u)));
 	}
-	const double identicalUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - identicalStart).count() / Count;
+	const double identicalUs =
+		std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - identicalStart).count() / Count;
 	for (const TAssetPtr<SRenderModel>& model : identical)
 	{
 		ASSERT_EQ(model.GetSlot(), identical.front().GetSlot()) << "every identical call shares the first's model";
 	}
-	std::printf("[ dedupe   ] FromMesh: %.2f us per call over %u distinct meshes, %.2f us per call over %u identical ones; kept "
+	std::printf(
+		"[ dedupe   ] FromMesh: %.2f us per call over %u distinct meshes, %.2f us per call over %u identical ones; kept "
 		"registrations %.1f heap bytes per FromMesh, %.1f per kept registration (%u: mesh and model Headers, the default "
 		"material's chunk; the payloads' own %.1f bytes per FromMesh excluded), plus per FromMesh 5 chunk records, 2 imports of "
-		"%zu bytes and 2 holder entries of %zu bytes in the records\n", distinctUs, Count, identicalUs, Count,
-		static_cast<double>(keptBytes) / Count, static_cast<double>(keptBytes) / (2u * Count + 1u), 2u * Count + 1u,
-		static_cast<double>(payloadBytes) / Count, sizeof(STransientImport), sizeof(HAsset));
+		"%zu bytes and 2 holder entries of %zu bytes in the records\n",
+		distinctUs, Count, identicalUs, Count, static_cast<double>(keptBytes) / Count,
+		static_cast<double>(keptBytes) / (2u * Count + 1u), 2u * Count + 1u, static_cast<double>(payloadBytes) / Count,
+		sizeof(STransientImport), sizeof(HAsset));
 }

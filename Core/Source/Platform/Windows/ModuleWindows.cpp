@@ -19,6 +19,7 @@ struct SCodeViewRecord
 	DWORD Age;
 };
 
+
 constexpr DWORD CodeViewSignature = 0x53445352u;   // "RSDS", little endian
 
 // The image's NT headers, or null when Image does not start with a valid PE image.
@@ -40,6 +41,7 @@ const IMAGE_NT_HEADERS* GetNtHeaders (const SModuleImage& Image) noexcept
 	return headers->Signature == IMAGE_NT_SIGNATURE ? headers : nullptr;
 }
 }
+
 
 void* LoadModule (const std::filesystem::path& Path, SModuleLoadError* OutError)
 {
@@ -70,7 +72,8 @@ bool UnloadModule (void* Module) noexcept
 bool IsModuleLoaded (const std::filesystem::path& Path) noexcept
 {
 	HMODULE module = nullptr;
-	return !Path.empty() && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, Path.c_str(), &module) != FALSE
+	return !Path.empty()
+		&& GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, Path.c_str(), &module) != FALSE
 		&& module != nullptr;
 }
 
@@ -108,7 +111,8 @@ SCodeStamp GetModuleBuildStamp (const SModuleImage& Image) noexcept
 	{
 		const IMAGE_DEBUG_DIRECTORY& entry = entries[i];
 		// Mapped images are read by RVA; a record the loader did not map (AddressOfRawData 0) cannot be read here.
-		if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.AddressOfRawData == 0u || entry.SizeOfData < sizeof(SCodeViewRecord)
+		if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.AddressOfRawData == 0u
+			|| entry.SizeOfData < sizeof(SCodeViewRecord)
 			|| static_cast<size_t>(entry.AddressOfRawData) + sizeof(SCodeViewRecord) > imageSize)
 		{
 			continue;
@@ -130,7 +134,8 @@ SCodeStamp GetModuleBuildStamp (const SModuleImage& Image) noexcept
 bool IsFileWriteFinished (const std::filesystem::path& Path) noexcept
 {
 	// No sharing at all: the open fails while any other handle - the linker's - is open on the file.
-	const windows::CScopedHandle file(CreateFileW(Path.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+	const windows::CScopedHandle file(
+		CreateFileW(Path.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
 	if (!file.IsValid())
 	{
 		const DWORD error = GetLastError();

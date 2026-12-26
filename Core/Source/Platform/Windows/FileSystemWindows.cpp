@@ -52,6 +52,7 @@ SFileIdentity MakeIdentity (uint64 VolumeSerial, const uint8 (&FileId)[16]) noex
 	return identity;
 }
 
+
 // The volume serial number and file id that go into identities: FILE_ID_INFO's 64-bit serial and
 // 128-bit id, else the 32-bit serial and 64-bit index every file system reports in
 // BY_HANDLE_FILE_INFORMATION (for one without FILE_ID_INFO). Stat and EnumerateDirectory both take
@@ -61,6 +62,7 @@ struct SHandleIds
 	uint64 VolumeSerial = 0u;
 	uint8 FileId[16] = {};
 };
+
 
 SHandleIds QueryHandleIds (HANDLE Handle, const BY_HANDLE_FILE_INFORMATION& Info) noexcept
 {
@@ -86,8 +88,9 @@ SHandleIds QueryHandleIds (HANDLE Handle, const BY_HANDLE_FILE_INFORMATION& Info
 HANDLE OpenForAttributes (const std::filesystem::path& Path) noexcept
 {
 	const std::filesystem::path win32 = windows::ToWin32Path(Path);
-	return CreateFileW(win32.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	return CreateFileW(
+		win32.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 }
 
 std::optional<SFileStat> StatHandle (HANDLE Handle, const std::filesystem::path& Path, FString* OutError)
@@ -185,6 +188,7 @@ bool HasAttribute (const std::filesystem::path& Path, DWORD Attribute) noexcept
 	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & Attribute) != 0u;
 }
 
+
 // What RenamePosix did: Error is ERROR_SUCCESS or the code of the step that failed; bRenamed says
 // whether the name switched over (a failed flush comes after it).
 struct SRenameResult
@@ -192,6 +196,7 @@ struct SRenameResult
 	DWORD Error = ERROR_SUCCESS;
 	bool bRenamed = false;
 };
+
 
 // Renames Temp over Target with POSIX semantics (FILE_RENAME_FLAG_POSIX_SEMANTICS, Windows 10 1709
 // and later, NTFS): the name switches over even while other handles have the old target open with
@@ -210,13 +215,17 @@ struct SRenameResult
 // EWriteDurability::Fast (the derived-data cache, M8 decision 2) renames the same way but opens
 // without write-through or write access and does not flush: the rename is atomic, and NTFS writes it
 // to disk when its log is next written.
-SRenameResult RenamePosix (const std::filesystem::path& Temp, const std::filesystem::path& Target, EWriteDurability Durability)
+SRenameResult RenamePosix (
+	const std::filesystem::path& Temp,
+	const std::filesystem::path& Target,
+	EWriteDurability Durability)
 {
 	const bool bDurable = Durability == EWriteDurability::Durable;
 	const DWORD access = DELETE | SYNCHRONIZE | (bDurable ? static_cast<DWORD>(FILE_WRITE_DATA) : 0u);
 	const DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (bDurable ? static_cast<DWORD>(FILE_FLAG_WRITE_THROUGH) : 0u);
-	const CScopedHandle file(CreateFileW(Temp.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-		flags, nullptr));
+	const CScopedHandle file(CreateFileW(
+		Temp.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, flags,
+		nullptr));
 	if (!file.IsValid())
 	{
 		return { GetLastError(), false };
@@ -269,7 +278,10 @@ bool CheckAtomicTarget (const std::filesystem::path& Path, FString* OutError)
 // ReplaceFileAtomic (FileSystem.h) at either durability: Fast renames without write-through and
 // flushes nothing (RenamePosix), and its fallback moves without MOVEFILE_WRITE_THROUGH; the retries
 // are the same.
-bool ReplaceAtomically (const std::filesystem::path& Temp, const std::filesystem::path& Target, EWriteDurability Durability,
+bool ReplaceAtomically (
+	const std::filesystem::path& Temp,
+	const std::filesystem::path& Target,
+	EWriteDurability Durability,
 	FString* OutError)
 {
 	// Absolute (the rename's name would be resolved against the working directory too, but an
@@ -299,7 +311,8 @@ bool ReplaceAtomically (const std::filesystem::path& Temp, const std::filesystem
 				// caller asked for. No retry - Temp is gone.
 				if (OutError != nullptr)
 				{
-					*OutError = FString::Format("Replaced '{}' but cannot flush it to disk: {} ({})", FString::FromPath(Target),
+					*OutError = FString::Format(
+						"Replaced '{}' but cannot flush it to disk: {} ({})", FString::FromPath(Target),
 						GetSystemErrorMessage(rename.Error), rename.Error);
 				}
 				return false;
@@ -325,13 +338,15 @@ bool ReplaceAtomically (const std::filesystem::path& Temp, const std::filesystem
 		// temporary file is open without FILE_SHARE_WRITE. Access denied for a read-only file or a
 		// directory is not.
 		const bool bTransient = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION
-			|| (error == ERROR_ACCESS_DENIED && !HasAttribute(target, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)
+			|| (error == ERROR_ACCESS_DENIED
+				&& !HasAttribute(target, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)
 				&& !HasAttribute(temp, FILE_ATTRIBUTE_READONLY));
 		if (!bTransient || sleptMs >= ReplaceRetryBudgetMs)
 		{
 			if (OutError != nullptr)
 			{
-				*OutError = FString::Format("Cannot replace '{}' with '{}': {} ({})", FString::FromPath(Target), FString::FromPath(Temp),
+				*OutError = FString::Format(
+					"Cannot replace '{}' with '{}': {} ({})", FString::FromPath(Target), FString::FromPath(Temp),
 					GetSystemErrorMessage(error), error);
 			}
 			return false;
@@ -344,8 +359,13 @@ bool ReplaceAtomically (const std::filesystem::path& Temp, const std::filesystem
 
 // The second half of every atomic write: Bytes into the new temporary file open in File, flushed
 // (Durable only), closed, then renamed over Path. Deletes the temporary file on any failure.
-bool WriteFlushAndReplace (CScopedHandle& File, const std::filesystem::path& Temp, const std::filesystem::path& Path,
-	std::span<const uint8> Bytes, EWriteDurability Durability, FString* OutError)
+bool WriteFlushAndReplace (
+	CScopedHandle& File,
+	const std::filesystem::path& Temp,
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	EWriteDurability Durability,
+	FString* OutError)
 {
 	bool bWritten = WriteAll(File.Get(), Bytes, Temp, OutError);
 	// On disk before the rename makes it visible: otherwise a power loss could leave the new name
@@ -379,13 +399,15 @@ bool WriteFlushAndReplace (CScopedHandle& File, const std::filesystem::path& Tem
 // two declarations below are cfapi.h's CF_SYNC_ROOT_INFO_BASIC and CF_SYNC_ROOT_BASIC_INFO.
 constexpr int CloudSyncRootInfoBasic = 0;
 
+
 struct SCloudSyncRootBasicInfo
 {
 	LARGE_INTEGER SyncRootFileId;
 };
 
-using FCfGetSyncRootInfoByPath = HRESULT (WINAPI*) (LPCWSTR FilePath, int InfoClass, void* InfoBuffer, DWORD InfoBufferLength,
-	DWORD* ReturnedLength);
+
+using FCfGetSyncRootInfoByPath =
+	HRESULT(WINAPI*)(LPCWSTR FilePath, int InfoClass, void* InfoBuffer, DWORD InfoBufferLength, DWORD* ReturnedLength);
 
 bool IsInCloudSyncRoot (const std::filesystem::path& Directory) noexcept
 {
@@ -393,7 +415,8 @@ bool IsInCloudSyncRoot (const std::filesystem::path& Directory) noexcept
 	{
 		const HMODULE module = LoadLibraryExW(L"cldapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 		return module != nullptr
-			? reinterpret_cast<FCfGetSyncRootInfoByPath>(reinterpret_cast<void*>(GetProcAddress(module, "CfGetSyncRootInfoByPath")))
+			? reinterpret_cast<FCfGetSyncRootInfoByPath>(
+				reinterpret_cast<void*>(GetProcAddress(module, "CfGetSyncRootInfoByPath")))
 			: nullptr;
 	}();
 	if (getSyncRootInfo == nullptr)
@@ -444,7 +467,10 @@ std::filesystem::path NormalizePath (const std::filesystem::path& Path)
 	return path;
 }
 
-std::optional<FString> GetRelativePath (const std::filesystem::path& Path, const std::filesystem::path& Directory, bool bCaseSensitive)
+std::optional<FString> GetRelativePath (
+	const std::filesystem::path& Path,
+	const std::filesystem::path& Directory,
+	bool bCaseSensitive)
 {
 	// Generic text, compared by key: the keys of equal names are byte-equal and keep every '/' where it
 	// was, so Directory's names are a prefix of Path's exactly when its key is a prefix of Path's key
@@ -454,7 +480,8 @@ std::optional<FString> GetRelativePath (const std::filesystem::path& Path, const
 	const FString directoryText(directoryFull.View().TrimEnd("/"));
 	const FString pathKey = bCaseSensitive ? path : MakePathKey(path);
 	const FString directoryKey = bCaseSensitive ? directoryText : MakePathKey(directoryText);
-	if (!pathKey.View().StartsWith(directoryKey) || (pathKey.Len() > directoryKey.Len() && pathKey.View()[directoryKey.Len()] != '/'))
+	if (!pathKey.View().StartsWith(directoryKey)
+		|| (pathKey.Len() > directoryKey.Len() && pathKey.View()[directoryKey.Len()] != '/'))
 	{
 		return std::nullopt;
 	}
@@ -482,6 +509,7 @@ bool IsAtOrBelowResolved (const std::filesystem::path& Path, const std::filesyst
 	}
 	return IsAtOrBelow(NormalizePath(path), NormalizePath(directory));
 }
+
 
 namespace
 {
@@ -515,7 +543,9 @@ namespace
 	{
 		at = 4u;
 		const size_t first = segmentEnd(at);
-		segments = CompareStringOrdinal(Text.data() + at, static_cast<int>(first - at), L"UNC", 3, TRUE) == CSTR_EQUAL ? 3u : 1u;
+		segments = CompareStringOrdinal(Text.data() + at, static_cast<int>(first - at), L"UNC", 3, TRUE) == CSTR_EQUAL
+			? 3u
+			: 1u;
 	}
 	for (; segments > 0u; --segments)
 	{
@@ -525,6 +555,7 @@ namespace
 	return at;
 }
 }
+
 
 std::filesystem::path GetListedSpelling (const std::filesystem::path& Absolute)
 {
@@ -543,8 +574,11 @@ std::filesystem::path GetListedSpelling (const std::filesystem::path& Absolute)
 	{
 		bListing = bListing && segment.native().find_first_of(L"*?<>\"") == std::filesystem::path::string_type::npos;
 		WIN32_FIND_DATAW found = {};
-		const HANDLE find = bListing ? FindFirstFileExW(windows::ToWin32Path(listed / segment).c_str(), FindExInfoBasic, &found,
-			FindExSearchNameMatch, nullptr, 0u) : INVALID_HANDLE_VALUE;
+		const HANDLE find = bListing
+			? FindFirstFileExW(
+				windows::ToWin32Path(listed / segment).c_str(), FindExInfoBasic, &found,
+				FindExSearchNameMatch, nullptr, 0u)
+			: INVALID_HANDLE_VALUE;
 		if (find == INVALID_HANDLE_VALUE)
 		{
 			bListing = false;
@@ -581,12 +615,15 @@ std::optional<SFileIdentity> GetFileIdentity (const std::filesystem::path& Path,
 
 // ---------------- Directory listing ----------------
 
-bool EnumerateDirectory (const std::filesystem::path& Directory, TFunctionRef<bool (const SDirectoryEntry&)> OnEntry,
+bool EnumerateDirectory (
+	const std::filesystem::path& Directory,
+	TFunctionRef<bool(const SDirectoryEntry&)> OnEntry,
 	FString* OutError)
 {
-	const CScopedHandle directory(CreateFileW(windows::ToWin32Path(Directory).c_str(),
-		FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-		OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+	const CScopedHandle directory(CreateFileW(
+		windows::ToWin32Path(Directory).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+		nullptr));
 	if (!directory.IsValid())
 	{
 		windows::SetError(OutError, "Cannot open the directory", Directory, GetLastError());
@@ -626,9 +663,11 @@ bool EnumerateDirectory (const std::filesystem::path& Directory, TFunctionRef<bo
 			{
 				return true;
 			}
-			if (bFirstCall && (error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_LEVEL || error == ERROR_NOT_SUPPORTED))
+			if (bFirstCall
+				&& (error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_LEVEL || error == ERROR_NOT_SUPPORTED))
 			{
-				windows::SetErrorText(OutError, "Cannot list", Directory,
+				windows::SetErrorText(
+					OutError, "Cannot list", Directory,
 					"the file system does not report file ids in directory listings (FileIdExtdDirectoryInfo)");
 				return false;
 			}
@@ -678,7 +717,8 @@ bool EnumerateDirectory (const std::filesystem::path& Directory, TFunctionRef<bo
 
 std::optional<std::vector<uint8>> ReadFileBytesUncached (const std::filesystem::path& Path, FString* OutError)
 {
-	CScopedHandle file(CreateFileW(windows::ToWin32Path(Path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+	CScopedHandle file(CreateFileW(
+		windows::ToWin32Path(Path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 		nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
 	if (!file.IsValid())
 	{
@@ -731,15 +771,20 @@ std::optional<std::vector<uint8>> ReadFileBytesUncached (const std::filesystem::
 	return bytes;
 }
 
-bool WriteFileBytes (const std::filesystem::path& Path, std::span<const uint8> Bytes, bool bCreateDirectories, FString* OutError)
+bool WriteFileBytes (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	bool bCreateDirectories,
+	FString* OutError)
 {
 	if (bCreateDirectories)
 	{
 		CreateParentDirectories(Path);
 	}
 
-	CScopedHandle file(CreateFileW(windows::ToWin32Path(Path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-		CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+	CScopedHandle file(CreateFileW(
+		windows::ToWin32Path(Path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL, nullptr));
 	if (!file.IsValid())
 	{
 		windows::SetError(OutError, "Cannot create", Path, GetLastError());
@@ -778,7 +823,8 @@ bool MoveFileNoReplace (const std::filesystem::path& From, const std::filesystem
 		{
 			if (OutError != nullptr)
 			{
-				*OutError = FString::Format("Cannot move '{}' to '{}': {} ({})", FString::FromPath(From), FString::FromPath(To),
+				*OutError = FString::Format(
+					"Cannot move '{}' to '{}': {} ({})", FString::FromPath(From), FString::FromPath(To),
 					GetSystemErrorMessage(error), error);
 			}
 			return false;
@@ -800,8 +846,9 @@ bool MoveFileNoReplace (const std::filesystem::path& From, const std::filesystem
 	sleptMs = 0u;
 	while (true)
 	{
-		rawFile = CreateFileW(to.c_str(), FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		rawFile = CreateFileW(
+			to.c_str(), FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL, nullptr);
 		error = rawFile != INVALID_HANDLE_VALUE ? ERROR_SUCCESS : GetLastError();
 		if ((error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) || sleptMs >= ReplaceRetryBudgetMs)
 		{
@@ -821,8 +868,12 @@ bool MoveFileNoReplace (const std::filesystem::path& From, const std::filesystem
 		// Flushed; or a directory or read-only file, left to the log; or already moved on by somebody else.
 		return true;
 	}
-	log::Write(log::Platform, log::ELevel::Warning, FString::Format("Moved '{}' to '{}' but cannot flush it to disk, so the move "
-		"may not survive a crash: {} ({})", FString::FromPath(From), FString::FromPath(To), GetSystemErrorMessage(error), error));
+	log::Write(
+		log::Platform, log::ELevel::Warning,
+		FString::Format(
+			"Moved '{}' to '{}' but cannot flush it to disk, so the move "
+			"may not survive a crash: {} ({})",
+			FString::FromPath(From), FString::FromPath(To), GetSystemErrorMessage(error), error));
 	return true;
 }
 
@@ -838,12 +889,14 @@ bool MoveFolderNoReplace (const std::filesystem::path& From, const std::filesyst
 		// Access denied is what an open file below From gives, and the rename says no more than that: a folder nobody may move
 		// waits as long.
 		const DWORD error = GetLastError();
-		const bool bTransient = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED;
+		const bool bTransient =
+			error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED;
 		if (!bTransient || sleptMs >= FolderMoveRetryBudgetMs)
 		{
 			if (OutError != nullptr)
 			{
-				*OutError = FString::Format("Cannot move '{}' to '{}': {} ({})", FString::FromPath(From), FString::FromPath(To),
+				*OutError = FString::Format(
+					"Cannot move '{}' to '{}': {} ({})", FString::FromPath(From), FString::FromPath(To),
 					GetSystemErrorMessage(error), error);
 			}
 			return false;
@@ -887,7 +940,8 @@ bool WriteFileNew (const std::filesystem::path& Path, std::span<const uint8> Byt
 	for (uint32 attempt = 0u; attempt < 16u && rawFile == INVALID_HANDLE_VALUE; ++attempt)
 	{
 		temp = MakeTempPath(Path, gTempFileCounter.fetch_add(1u, std::memory_order_relaxed));
-		rawFile = CreateFileW(windows::ToWin32Path(temp).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		rawFile = CreateFileW(
+			windows::ToWin32Path(temp).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (rawFile == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS)
 		{
 			break;
@@ -919,7 +973,11 @@ bool WriteFileNew (const std::filesystem::path& Path, std::span<const uint8> Byt
 	return false;
 }
 
-bool WriteFileAtomic (const std::filesystem::path& Path, std::span<const uint8> Bytes, bool bCreateDirectories, FString* OutError)
+bool WriteFileAtomic (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	bool bCreateDirectories,
+	FString* OutError)
 {
 	if (!CheckAtomicTarget(Path, OutError))
 	{
@@ -938,7 +996,8 @@ bool WriteFileAtomic (const std::filesystem::path& Path, std::span<const uint8> 
 	for (uint32 attempt = 0u; attempt < 16u && rawFile == INVALID_HANDLE_VALUE; ++attempt)
 	{
 		temp = MakeTempPath(Path, gTempFileCounter.fetch_add(1u, std::memory_order_relaxed));
-		rawFile = CreateFileW(windows::ToWin32Path(temp).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		rawFile = CreateFileW(
+			windows::ToWin32Path(temp).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (rawFile == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS)
 		{
 			break;
@@ -953,8 +1012,13 @@ bool WriteFileAtomic (const std::filesystem::path& Path, std::span<const uint8> 
 	return WriteFlushAndReplace(file, temp, Path, Bytes, EWriteDurability::Durable, OutError);
 }
 
-bool WriteFileAtomicVia (const std::filesystem::path& Path, const std::filesystem::path& Temp, std::span<const uint8> Bytes,
-	bool bCreateDirectories, FString* OutError, EWriteDurability Durability)
+bool WriteFileAtomicVia (
+	const std::filesystem::path& Path,
+	const std::filesystem::path& Temp,
+	std::span<const uint8> Bytes,
+	bool bCreateDirectories,
+	FString* OutError,
+	EWriteDurability Durability)
 {
 	if (!CheckAtomicTarget(Path, OutError))
 	{
@@ -967,8 +1031,8 @@ bool WriteFileAtomicVia (const std::filesystem::path& Path, const std::filesyste
 	}
 
 	// CREATE_NEW: a name another writer is using (or a crashed one left) is refused, never shared.
-	CScopedHandle file(CreateFileW(windows::ToWin32Path(Temp).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-		nullptr));
+	CScopedHandle file(CreateFileW(
+		windows::ToWin32Path(Temp).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
 	if (!file.IsValid())
 	{
 		windows::SetError(OutError, "Cannot create the temporary file", Temp, GetLastError());
@@ -1016,7 +1080,8 @@ bool CAppendFile::Open (const std::filesystem::path& InPath, bool bCreateDirecto
 
 	// FILE_APPEND_DATA without FILE_WRITE_DATA: every write goes to the end of the file, whatever
 	// other appenders did meanwhile (see the header). FILE_READ_ATTRIBUTES for GetSize.
-	CScopedHandle file(CreateFileW(windows::ToWin32Path(InPath).c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+	CScopedHandle file(CreateFileW(
+		windows::ToWin32Path(InPath).c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
 	if (!file.IsValid())
 	{
@@ -1073,7 +1138,8 @@ std::optional<uint64> CAppendFile::GetSize (FString* OutError) const
 	LARGE_INTEGER size = {};
 	if (Handle == nullptr || !GetFileSizeEx(static_cast<HANDLE>(Handle), &size))
 	{
-		windows::SetError(OutError, "Cannot get the size of", Path, Handle == nullptr ? ERROR_INVALID_HANDLE : GetLastError());
+		windows::SetError(
+			OutError, "Cannot get the size of", Path, Handle == nullptr ? ERROR_INVALID_HANDLE : GetLastError());
 		return std::nullopt;
 	}
 	return static_cast<uint64>(size.QuadPart);
@@ -1092,6 +1158,7 @@ bool CAppendFile::Flush (FString* OutError)
 
 // ---------------- Deleting ----------------
 
+
 namespace
 {
 // RemoveFile's handle on Path: DELETE access (plus Extra), sharing everything, so a reader that has the file open does not
@@ -1099,8 +1166,9 @@ namespace
 // not open at all.
 HANDLE OpenForDelete (const std::filesystem::path& Path, DWORD Extra) noexcept
 {
-	return CreateFileW(windows::ToWin32Path(Path).c_str(), DELETE | Extra, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-		OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	return CreateFileW(
+		windows::ToWin32Path(Path).c_str(), DELETE | Extra, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 }
 
 // RemoveFile's delete through File: POSIX semantics, so the name goes at once even while readers that share delete hold the
@@ -1120,10 +1188,12 @@ DWORD DeleteThrough (HANDLE File) noexcept
 	}
 	FILE_DISPOSITION_INFO classic = {};
 	classic.DeleteFile = TRUE;
-	return SetFileInformationByHandle(File, FileDispositionInfo, &classic, sizeof(classic)) ? static_cast<DWORD>(ERROR_SUCCESS)
+	return SetFileInformationByHandle(File, FileDispositionInfo, &classic, sizeof(classic))
+		? static_cast<DWORD>(ERROR_SUCCESS)
 		: GetLastError();
 }
 }
+
 
 bool RemoveFile (const std::filesystem::path& Path, FString* OutError)
 {
@@ -1181,7 +1251,8 @@ bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& I
 EFileFailure ProbeOpenSharingReadOnly (const std::filesystem::path& Path)
 {
 	const std::filesystem::path win32 = windows::ToWin32Path(Path);
-	const CScopedHandle file(CreateFileW(win32.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+	const CScopedHandle file(CreateFileW(
+		win32.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
 	if (file.IsValid())
 	{
 		return EFileFailure::None;
@@ -1189,20 +1260,17 @@ EFileFailure ProbeOpenSharingReadOnly (const std::filesystem::path& Path)
 	switch (GetLastError())
 	{
 		case ERROR_FILE_NOT_FOUND:
-		case ERROR_PATH_NOT_FOUND:
-			return EFileFailure::NotFound;
+		case ERROR_PATH_NOT_FOUND: return EFileFailure::NotFound;
 		case ERROR_SHARING_VIOLATION:
-		case ERROR_LOCK_VIOLATION:
-			return EFileFailure::InUse;
-		case ERROR_DELETE_PENDING:
-			return EFileFailure::Denied;
+		case ERROR_LOCK_VIOLATION: return EFileFailure::InUse;
+		case ERROR_DELETE_PENDING: return EFileFailure::Denied;
 		case ERROR_ACCESS_DENIED:
 			// A pending delete answers this too; a directory (no backup semantics) as well, which is no file.
 			return HasAttribute(Path, FILE_ATTRIBUTE_DIRECTORY) ? EFileFailure::Other : EFileFailure::Denied;
-		default:
-			return EFileFailure::Other;
+		default: return EFileFailure::Other;
 	}
 }
+
 
 namespace
 {
@@ -1211,15 +1279,19 @@ namespace
 DWORD DeleteEntry (const std::filesystem::path& Path, bool bDirectory)
 {
 	const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (bDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0u);
-	const CScopedHandle entry(CreateFileW(windows::ToWin32Path(Path).c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, flags, nullptr));
+	const CScopedHandle entry(CreateFileW(
+		windows::ToWin32Path(Path).c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, flags, nullptr));
 	if (!entry.IsValid())
 	{
 		const DWORD error = GetLastError();
-		return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? static_cast<DWORD>(ERROR_SUCCESS) : error;
+		return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+			? static_cast<DWORD>(ERROR_SUCCESS)
+			: error;
 	}
 	FILE_DISPOSITION_INFO_EX posix = {};
-	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+		| FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
 	if (SetFileInformationByHandle(entry.Get(), FileDispositionInfoEx, &posix, sizeof(posix)))
 	{
 		return ERROR_SUCCESS;
@@ -1232,10 +1304,12 @@ DWORD DeleteEntry (const std::filesystem::path& Path, bool bDirectory)
 	// No POSIX semantics here (FAT, older systems): deleted when the last handle closes, and a read-only file is refused.
 	FILE_DISPOSITION_INFO classic = {};
 	classic.DeleteFile = TRUE;
-	return SetFileInformationByHandle(entry.Get(), FileDispositionInfo, &classic, sizeof(classic)) ? static_cast<DWORD>(ERROR_SUCCESS)
+	return SetFileInformationByHandle(entry.Get(), FileDispositionInfo, &classic, sizeof(classic))
+		? static_cast<DWORD>(ERROR_SUCCESS)
 		: GetLastError();
 }
 }
+
 
 bool RemoveTree (const std::filesystem::path& Path, FString* OutError)
 {
@@ -1321,8 +1395,10 @@ bool RemoveTree (const std::filesystem::path& Path, FString* OutError)
 bool TouchFile (const std::filesystem::path& Path, FString* OutError)
 {
 	// Attribute access only, sharing everything; no backup semantics, so a directory does not open.
-	const CScopedHandle file(CreateFileW(windows::ToWin32Path(Path).c_str(), FILE_WRITE_ATTRIBUTES,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+	const CScopedHandle file(CreateFileW(
+		windows::ToWin32Path(Path).c_str(), FILE_WRITE_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr));
 	if (!file.IsValid())
 	{
 		windows::SetError(OutError, "Cannot open", Path, GetLastError());
@@ -1367,8 +1443,8 @@ std::optional<SVolumeInfo> QueryVolumeInfo (const std::filesystem::path& Path, F
 	DWORD serial = 0u;
 	DWORD maxComponentLength = 0u;
 	DWORD flags = 0u;
-	if (!GetVolumeInformationByHandleW(handle.Get(), nullptr, 0u, &serial, &maxComponentLength, &flags, fileSystemName,
-		MAX_PATH + 1))
+	if (!GetVolumeInformationByHandleW(
+		handle.Get(), nullptr, 0u, &serial, &maxComponentLength, &flags, fileSystemName, MAX_PATH + 1))
 	{
 		windows::SetError(OutError, "Cannot query the volume of", directory, GetLastError());
 		return std::nullopt;
@@ -1398,7 +1474,8 @@ std::optional<SVolumeInfo> QueryVolumeInfo (const std::filesystem::path& Path, F
 		volume.bRemovable = driveType == DRIVE_REMOVABLE;
 	}
 
-	volume.bCloudPlaceholder = (info.dwFileAttributes & CloudPlaceholderAttributes) != 0u || IsInCloudSyncRoot(directory);
+	volume.bCloudPlaceholder =
+		(info.dwFileAttributes & CloudPlaceholderAttributes) != 0u || IsInCloudSyncRoot(directory);
 	return volume;
 }
 }

@@ -108,19 +108,26 @@ uint32 CountChanges (std::span<const SStreamableChange> Changes, EAssetChange Ch
 	return count;
 }
 
-bool WaitFor (CStreamableTestWorld& World, TFunctionRef<bool ()> Done)
+bool WaitFor (CStreamableTestWorld& World, TFunctionRef<bool()> Done)
 {
 	return World.Get().PumpUntil(Done, 10.0);
 }
 
 // A transient of the test types over Text's bytes (one chunk), Now unless Publish says otherwise. Type: its reflected type.
-CStreamableHandle Register (CStreamableTestWorld& World, uint64 Params, EAssetTypeIndex AssetType, FStringView Text,
-	std::span<const STransientImport> Imports = {}, ETransientPublish Publish = ETransientPublish::Now, reflect::TypeId Type = reflect::InvalidTypeId)
+CStreamableHandle Register (
+	CStreamableTestWorld& World,
+	uint64 Params,
+	EAssetTypeIndex AssetType,
+	FStringView Text,
+	std::span<const STransientImport> Imports = {},
+	ETransientPublish Publish = ETransientPublish::Now,
+	reflect::TypeId Type = reflect::InvalidTypeId)
 {
 	SAssetHeapBlock bytes = World.Heap.Allocate(Text.Len(), 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 	std::memcpy(bytes.GetData(), Text.GetData(), Text.Len());
-	return World.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", Params }, AssetType, Type,
-		std::span<const SAssetHeapBlock>(&bytes, 1u), Imports, Publish);
+	return World.Engine().RegisterTransient(
+		SDerivedIdentity { "Test.Transient", Params }, AssetType, Type, std::span<const SAssetHeapBlock>(&bytes, 1u),
+		Imports, Publish);
 }
 
 // The test model's text naming each of Guids in a "hard" line: its Finalize resolves each through ResolveId and FindSlot.
@@ -174,7 +181,8 @@ TEST(StreamableTransient, ANowTransientIsReadyOnReturnAndHoldsItsImportsWithPriv
 
 	const SAssetId meshAuthored = world.Table.GetAssetId(meshSlot);
 	const STransientImport imports[] = { { meshAuthored, meshSlot }, { SAssetId { TestGuid(1u), 0u }, materialSlot } };
-	CStreamableHandle model = Register(world, 2u, test::STestAssetTypes::ModelIndex, ModelText("model", { meshAuthored.Guid, TestGuid(1u) }), imports);
+	CStreamableHandle model = Register(
+		world, 2u, test::STestAssetTypes::ModelIndex, ModelText("model", { meshAuthored.Guid, TestGuid(1u) }), imports);
 	ASSERT_TRUE(model.IsComplete());
 	EXPECT_FALSE(model.HasFailures());
 	const HAsset modelSlot = model.GetSlot();
@@ -194,7 +202,8 @@ TEST(StreamableTransient, ANowTransientIsReadyOnReturnAndHoldsItsImportsWithPriv
 	model.Release();
 	world.Pump();
 	EXPECT_FALSE(world.Table.IsLive(modelSlot)) << "freed at the next Pump, never Cached";
-	EXPECT_FALSE(world.Table.IsLive(meshSlot)) << "its import's private ref went with it: the transient mesh is freed in the same Pump";
+	EXPECT_FALSE(world.Table.IsLive(meshSlot))
+		<< "its import's private ref went with it: the transient mesh is freed in the same Pump";
 	EXPECT_EQ(world.StateOf(materialSlot), EAssetState::Ready);
 	EXPECT_EQ(world.CountOf(materialSlot, ESlotCount::Private), 0u);
 	EXPECT_EQ(world.Get().GetStats().SoftCacheCount, 0u);
@@ -223,18 +232,22 @@ TEST(StreamableTransient, ANowTransientNamesALoadingImportWhileAPumpOneHoldsItAn
 	const FString text = ModelText("model", { TestGuid(2u) });
 
 	{
-		CStreamableHandle now = Register(world, 1u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Now);
+		CStreamableHandle now =
+			Register(world, 1u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Now);
 		EXPECT_TRUE(now.IsComplete());
 		EXPECT_EQ(world.StateOf(now.GetSlot()), EAssetState::Ready);
-		EXPECT_EQ(ModelOf(now.GetSlot()).Deps, std::vector<HAsset>({ slowSlot })) << "its Finalize was answered the loading import's slot";
+		EXPECT_EQ(ModelOf(now.GetSlot()).Deps, std::vector<HAsset>({ slowSlot }))
+			<< "its Finalize was answered the loading import's slot";
 		EXPECT_EQ(world.StateOf(slowSlot), EAssetState::Reading) << "and nothing waited for it";
 	}
 	world.Pump();   // the Now transient goes, and its private ref on the import with it
 
-	CStreamableHandle pumped = Register(world, 2u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
+	CStreamableHandle pumped =
+		Register(world, 2u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
 	EXPECT_FALSE(pumped.IsComplete());
 	const HAsset pumpedSlot = pumped.GetSlot();
-	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(pumpedSlot) == EAssetState::WaitingDeps; })) << "decoded, waiting for its import";
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(pumpedSlot) == EAssetState::WaitingDeps; }))
+		<< "decoded, waiting for its import";
 	world.Fake.CompleteAll();
 	ASSERT_TRUE(pumped.WaitUntilComplete(10.0)) << "the wait finalized its import too";
 	EXPECT_EQ(world.StateOf(slowSlot), EAssetState::Ready);
@@ -246,7 +259,8 @@ TEST(StreamableTransient, ANowTransientNamesALoadingImportWhileAPumpOneHoldsItAn
 	const HAsset laterSlot = laterHandle.GetSlot();
 	ASSERT_TRUE(WaitFor(world, [&] { return world.Fake.GetPendingGroupCount() >= 1u; }));
 	const STransientImport laterImports[] = { { SAssetId { TestGuid(3u), 0u }, laterSlot } };
-	CStreamableHandle held = Register(world, 3u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(3u) }), laterImports,
+	CStreamableHandle held = Register(
+		world, 3u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(3u) }), laterImports,
 		ETransientPublish::Pump);
 	const HAsset heldSlot = held.GetSlot();
 	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(heldSlot) == EAssetState::WaitingDeps; }));
@@ -290,7 +304,8 @@ TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndAN
 	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
 	{
 		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
-		CStreamableHandle model = Register(world, 2u + static_cast<uint64>(publish), test::STestAssetTypes::ModelIndex,
+		CStreamableHandle model = Register(
+			world, 2u + static_cast<uint64>(publish), test::STestAssetTypes::ModelIndex,
 			ModelText("model", { brokenAuthored.Guid }), imports, publish);
 		ASSERT_TRUE(model.WaitUntilComplete(10.0));
 		EXPECT_FALSE(model.HasFailures()) << "the test model finalizes past a Failed import";
@@ -300,7 +315,8 @@ TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndAN
 	}
 	EXPECT_EQ(world.CountOf(brokenSlot, ESlotCount::Private), 2u);
 
-	CStreamableHandle refused = Register(world, 9u, test::STestAssetTypes::ModelIndex, ModelText("fail-finalize", { brokenAuthored.Guid }), imports);
+	CStreamableHandle refused = Register(
+		world, 9u, test::STestAssetTypes::ModelIndex, ModelText("fail-finalize", { brokenAuthored.Guid }), imports);
 	ASSERT_TRUE(refused.IsComplete());
 	EXPECT_TRUE(refused.HasFailures());
 	EXPECT_EQ(world.StateOf(refused.GetSlot()), EAssetState::Failed);
@@ -313,8 +329,10 @@ TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndAN
 	broken.Release();
 	world.Handles.clear();   // the two models importing it
 	world.Pump();
-	EXPECT_FALSE(world.Table.IsLive(refusedSlot)) << "a Failed transient goes at its zero refs, as a Ready one does: nothing finds it again";
-	EXPECT_FALSE(world.Table.IsLive(brokenSlot)) << "its importers' private refs went with them: freed in the same Pump";
+	EXPECT_FALSE(world.Table.IsLive(refusedSlot))
+		<< "a Failed transient goes at its zero refs, as a Ready one does: nothing finds it again";
+	EXPECT_FALSE(world.Table.IsLive(brokenSlot))
+		<< "its importers' private refs went with them: freed in the same Pump";
 	EXPECT_EQ(world.Table.GetLiveCount(), liveBefore);
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "going logs nothing";
 }
@@ -335,15 +353,17 @@ TEST(StreamableTransient, AFailedTransientsLoad001NamesTheCodeThatRegisteredIt)
 			std::memcpy(bytes.GetData(), text, size);
 			test::CLogCapture capture;
 			const std::source_location where = std::source_location::current();
-			CStreamableHandle handle = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Refused", ++params },
-				test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, std::span<const SAssetHeapBlock>(&bytes, 1u), {}, publish, ELoadPriority::High, where);
+			CStreamableHandle handle = world.Engine().RegisterTransient(
+				SDerivedIdentity { "Test.Refused", ++params }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId,
+				std::span<const SAssetHeapBlock>(&bytes, 1u), {}, publish, ELoadPriority::High, where);
 			ASSERT_TRUE(handle.WaitUntilComplete(10.0));
 			EXPECT_EQ(world.StateOf(handle.GetSlot()), EAssetState::Failed);
 			EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
 			const auto& lines = capture.GetEntries();
 			EXPECT_TRUE(std::any_of(lines.begin(), lines.end(), [&] (const test::CLogCapture::SEntry& Entry)
 			{
-				return Entry.Line.Contains("LOAD001") && Entry.Line.Contains(FString::Format("StreamableTransientTest.cpp:{}", where.line()));
+				return Entry.Line.Contains("LOAD001")
+					&& Entry.Line.Contains(FString::Format("StreamableTransientTest.cpp:{}", where.line()));
 			})) << "the wait's LOAD002 names the place too";
 		}
 	}
@@ -358,7 +378,8 @@ TEST(StreamableTransient, AHandleIsNamedByThePlaceThatRegisteredIt)
 	{
 		SAssetHeapBlock bytes = world.Heap.Allocate(4u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 		std::memcpy(bytes.GetData(), "same", 4u);
-		return world.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", 6u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId,
+		return world.Engine().RegisterTransient(
+			SDerivedIdentity { "Test.Transient", 6u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId,
 			std::span<const SAssetHeapBlock>(&bytes, 1u), {}, Publish, ELoadPriority::High, Where);
 	};
 	const std::source_location made = std::source_location::current();
@@ -375,7 +396,8 @@ TEST(StreamableTransient, AHandleIsNamedByThePlaceThatRegisteredIt)
 	}
 	EXPECT_EQ(first.GetDebugName(), FString::Format("StreamableTransientTest.cpp:{}", made.line()));
 	EXPECT_EQ(second.GetDebugName(), FString::Format("StreamableTransientTest.cpp:{}", shared.line()));
-	EXPECT_TRUE(third.GetDebugName().StartsWith("StreamableTransientTest.cpp:")) << FString(third.GetDebugName()).CStr();
+	EXPECT_TRUE(third.GetDebugName().StartsWith("StreamableTransientTest.cpp:"))
+		<< FString(third.GetDebugName()).CStr();
 	EXPECT_NE(third.GetDebugName(), first.GetDebugName());
 	EXPECT_NE(third.GetDebugName(), second.GetDebugName());
 }
@@ -437,7 +459,8 @@ TEST(StreamableTransient, ARegistrationThatDiffersFromAHeldOneRegistersApartWith
 	CStreamableHandle fourth = Register(world, 7u, test::STestAssetTypes::BlobIndex, "samf");
 	EXPECT_NE(fourth.GetSlot(), other.GetSlot()) << "a slot registered apart is outside the index: never shared";
 	EXPECT_NE(fourth.GetSlot(), first.GetSlot());
-	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u) << "once per indexed slot";
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u)
+		<< "once per indexed slot";
 
 	// Imports differing by slot alone: two meshes of one identity (the second registered apart: other bytes), each imported
 	// by a model of one identity and one text, under the same authored id.
@@ -452,7 +475,8 @@ TEST(StreamableTransient, ARegistrationThatDiffersFromAHeldOneRegistersApartWith
 	EXPECT_NE(apart.GetSlot(), model.GetSlot()) << "another import slot: registered apart";
 	EXPECT_EQ(ModelOf(apart.GetSlot()).Deps, std::vector<HAsset>({ other.GetSlot() }));
 	EXPECT_EQ(same.GetSlot(), model.GetSlot()) << "the same import slot: shared";
-	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u) << "another import slot is no collision";
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u)
+		<< "another import slot is no collision";
 	for (CStreamableHandle* handle : { &first, &other, &third, &fourth, &model, &apart, &same })
 	{
 		world.Handles.push_back(std::move(*handle));
@@ -470,10 +494,12 @@ TEST(StreamableTransient, APumpRegistrationSharesASlotStillDecodingWhileANowOneR
 	CStreamableTestWorld world;
 	test::CLogCapture capture;
 	world.Types.ResetCounters();
-	CStreamableHandle first = Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump);
+	CStreamableHandle first =
+		Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump);
 	const HAsset slot = first.GetSlot();
 	ASSERT_FALSE(first.IsComplete());
-	CStreamableHandle second = Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump);
+	CStreamableHandle second =
+		Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump);
 	EXPECT_EQ(second.GetSlot(), slot) << "a Pump registration shares the slot still decoding";
 	EXPECT_FALSE(second.IsComplete());
 	EXPECT_EQ(world.CountOf(slot, ESlotCount::InFlight), 2u) << "each request pins it";
@@ -493,7 +519,8 @@ TEST(StreamableTransient, APumpRegistrationSharesASlotStillDecodingWhileANowOneR
 
 	// The first handle released before anything finalized: the second's request pins the slot, so its wait finalizes it.
 	CStreamableHandle lone = Register(world, 9u, test::STestAssetTypes::BlobIndex, "lone", {}, ETransientPublish::Pump);
-	CStreamableHandle sharing = Register(world, 9u, test::STestAssetTypes::BlobIndex, "lone", {}, ETransientPublish::Pump);
+	CStreamableHandle sharing =
+		Register(world, 9u, test::STestAssetTypes::BlobIndex, "lone", {}, ETransientPublish::Pump);
 	const HAsset loneSlot = lone.GetSlot();
 	EXPECT_EQ(sharing.GetSlot(), loneSlot);
 	lone.Release();
@@ -518,7 +545,8 @@ TEST(StreamableTransient, AnIdenticalRegistrationSharesAHeldFailedTransientWitho
 	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
 	{
 		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
-		CStreamableHandle again = Register(world, 1u, test::STestAssetTypes::BlobIndex, "fail-decode mesh", {}, publish);
+		CStreamableHandle again =
+			Register(world, 1u, test::STestAssetTypes::BlobIndex, "fail-decode mesh", {}, publish);
 		EXPECT_EQ(again.GetSlot(), broken.GetSlot()) << "the held Failed slot, shared";
 		EXPECT_TRUE(again.IsComplete());
 		EXPECT_TRUE(again.HasFailures());
@@ -559,11 +587,13 @@ TEST(StreamableTransient, ATransientALeakedRefKeepsThroughUnloadAllIsNeverShared
 		}
 		else
 		{
-			EXPECT_EQ(fresh.GetSlot(), nowSlot) << "the Now registration took the identity over: the Pump one shares its slot";
+			EXPECT_EQ(fresh.GetSlot(), nowSlot)
+				<< "the Now registration took the identity over: the Pump one shares its slot";
 		}
 		world.Handles.push_back(std::move(fresh));
 	}
-	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u) << "the index forgot the placeholder: no collision with it";
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u)
+		<< "the index forgot the placeholder: no collision with it";
 	world.Handles.push_back(std::move(leaked));
 }
 
@@ -589,6 +619,7 @@ TEST(StreamableTransient, UnloadAllGivesBackTheKeptRegistrationOfEveryTransientI
 
 // ---------------- Released transients and a world's rebuild ----------------
 
+
 namespace
 {
 // The slots per state and the CPU bytes charged: the CpuData pool's one figure, every slot's charge (M9b decision 9).
@@ -600,12 +631,15 @@ struct SResidentCounts
 	uint64 Charged = 0u;
 };
 
+
 SResidentCounts CountResident (CStreamableTestWorld& World)
 {
 	const SStreamingStats stats = World.Get().GetStats();
 	const CCpuDataPool& cpu = GetCpuDataPool(World.Get());
-	return SResidentCounts { World.Table.GetLiveCount(), stats.SlotsPerState[static_cast<uint32>(EAssetState::Ready)],
-		stats.SlotsPerState[static_cast<uint32>(EAssetState::Cached)], cpu.GetResidentBytes() };
+	return SResidentCounts {
+		World.Table.GetLiveCount(), stats.SlotsPerState[static_cast<uint32>(EAssetState::Ready)],
+		stats.SlotsPerState[static_cast<uint32>(EAssetState::Cached)], cpu.GetResidentBytes()
+	};
 }
 
 void ExpectCounts (const SResidentCounts& Actual, const SResidentCounts& Expected, const char* What)
@@ -616,6 +650,7 @@ void ExpectCounts (const SResidentCounts& Actual, const SResidentCounts& Expecte
 	EXPECT_EQ(Actual.Charged, Expected.Charged) << What << ": CPU bytes charged (CpuData's resident bytes)";
 }
 }
+
 
 // What a world's BuildWorld does with FromMesh (M9a decision 34): per model a transient mesh (two of the three alike, so one
 // slot since M9b's deduplication, decision 19), then a transient model importing it and a catalog material the world holds,
@@ -639,10 +674,16 @@ TEST(StreamableTransient, AWorldDropFreesItsTransientsAtTheNextPumpAndItsRebuild
 		std::vector<CStreamableHandle> models;
 		for (uint32 i = 0u; i < 3u; ++i)
 		{
-			CStreamableHandle mesh = Register(world, 10u + i % 2u, test::STestAssetTypes::BlobIndex, i % 2u == 0u ? "sphere" : "cube");
+			CStreamableHandle mesh =
+				Register(world, 10u + i % 2u, test::STestAssetTypes::BlobIndex, i % 2u == 0u ? "sphere" : "cube");
 			const SAssetId authored = world.Table.GetAssetId(mesh.GetSlot());
-			const STransientImport imports[] = { { authored, mesh.GetSlot() }, { SAssetId { TestGuid(1u), 0u }, materialSlot } };
-			models.push_back(Register(world, 20u + i, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid, TestGuid(1u) }), imports));
+			const STransientImport imports[] = {
+				{ authored, mesh.GetSlot() },
+				{ SAssetId { TestGuid(1u), 0u }, materialSlot }
+			};
+			models.push_back(Register(
+				world, 20u + i, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid, TestGuid(1u) }),
+				imports));
 			EXPECT_TRUE(models.back().IsComplete());
 			ids.push_back(mesh.GetId());
 			ids.push_back(models.back().GetId());
@@ -697,7 +738,8 @@ TEST(StreamableTransient, AWorldDroppedAndBuiltAgainWithOrWithoutAPumpBetweenReg
 		CStreamableHandle mesh = Register(World, 10u, test::STestAssetTypes::BlobIndex, "sphere");
 		const SAssetId authored = World.Table.GetAssetId(mesh.GetSlot());
 		const STransientImport imports[] = { { authored, mesh.GetSlot() } };
-		built.Handle = Register(World, 20u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), imports);
+		built.Handle =
+			Register(World, 20u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), imports);
 		built.Mesh = mesh.GetSlot();
 		built.Model = built.Handle.GetSlot();
 		return built;   // the mesh's own handle goes: the model's private ref holds it
@@ -745,8 +787,10 @@ TEST(StreamableTransient, AMeshALiveModelHoldsIsSharedWhileAnotherDoomedModelAls
 	const HAsset meshSlot = mesh.GetSlot();
 	const SAssetId authored = world.Table.GetAssetId(meshSlot);
 	const STransientImport imports[] = { { authored, meshSlot } };
-	CStreamableHandle doomed = Register(world, 20u, test::STestAssetTypes::ModelIndex, ModelText("model a", { authored.Guid }), imports);
-	CStreamableHandle live = Register(world, 21u, test::STestAssetTypes::ModelIndex, ModelText("model b", { authored.Guid }), imports);
+	CStreamableHandle doomed =
+		Register(world, 20u, test::STestAssetTypes::ModelIndex, ModelText("model a", { authored.Guid }), imports);
+	CStreamableHandle live =
+		Register(world, 21u, test::STestAssetTypes::ModelIndex, ModelText("model b", { authored.Guid }), imports);
 	const HAsset doomedSlot = doomed.GetSlot();
 	mesh.Release();
 	doomed.Release();
@@ -800,7 +844,8 @@ TEST(StreamableTransient, ATransientAtTheBottomOfALongChainOfHoldersIsSharedWhil
 	CStreamableHandle bottom = Register(world, 1000u, test::STestAssetTypes::BlobIndex, "bottom");
 	EXPECT_EQ(bottom.GetSlot(), slots[0]) << "held through 23 holders";
 	const uint32 middle = Length / 2u;
-	CStreamableHandle halfway = Register(world, 1000u + middle, test::STestAssetTypes::ModelIndex, texts[middle], imports[middle]);
+	CStreamableHandle halfway =
+		Register(world, 1000u + middle, test::STestAssetTypes::ModelIndex, texts[middle], imports[middle]);
 	EXPECT_EQ(halfway.GetSlot(), slots[middle]);
 	bottom.Release();
 	halfway.Release();
@@ -825,8 +870,9 @@ TEST(StreamableTransient, AMeshManyModelsImportStaysSharedWhileAnyHoldsItThrough
 	std::vector<CStreamableHandle> models;
 	for (uint64 i = 0u; i < 64u; ++i)
 	{
-		models.push_back(Register(world, 100u + i, test::STestAssetTypes::ModelIndex, ModelText(FString::Format("model {}", i), { authored.Guid }),
-			imports));
+		models.push_back(Register(
+			world, 100u + i, test::STestAssetTypes::ModelIndex,
+			ModelText(FString::Format("model {}", i), { authored.Guid }), imports));
 		ASSERT_TRUE(models.back().IsComplete());
 	}
 	mesh.Release();
@@ -854,15 +900,18 @@ TEST(StreamableTransient, APumpModelOverASharedMeshStillDecodingPinsItAndTurnsRe
 {
 	CStreamableTestWorld world;
 	test::CLogCapture capture;
-	CStreamableHandle first = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere", {}, ETransientPublish::Pump);
-	CStreamableHandle shared = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere", {}, ETransientPublish::Pump);
+	CStreamableHandle first =
+		Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere", {}, ETransientPublish::Pump);
+	CStreamableHandle shared =
+		Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere", {}, ETransientPublish::Pump);
 	const HAsset meshSlot = first.GetSlot();
 	ASSERT_EQ(shared.GetSlot(), meshSlot);
 	ASSERT_FALSE(shared.IsComplete());
 	const uint32 pinsBefore = world.CountOf(meshSlot, ESlotCount::InFlight);
 	const SAssetId authored = world.Table.GetAssetId(meshSlot);
 	const STransientImport imports[] = { { authored, meshSlot } };
-	CStreamableHandle model = Register(world, 20u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), imports,
+	CStreamableHandle model = Register(
+		world, 20u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), imports,
 		ETransientPublish::Pump);
 	EXPECT_EQ(world.CountOf(meshSlot, ESlotCount::InFlight), pinsBefore + 1u) << "pinned, not walked";
 	ASSERT_TRUE(model.WaitUntilComplete(10.0));
@@ -896,12 +945,14 @@ TEST(StreamableTransient, APumpRegistrationSharingASlotStillLoadingRestartsNoImp
 
 	const STransientImport imports[] = { { SAssetId { TestGuid(4u), 0u }, brokenSlot } };
 	const FString text = ModelText("model", { TestGuid(4u) });
-	CStreamableHandle first = Register(world, 7u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
+	CStreamableHandle first =
+		Register(world, 7u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
 	ASSERT_FALSE(first.IsComplete());
 	ASSERT_EQ(world.StateOf(brokenSlot), EAssetState::Failed) << "its build still fails: not restarted";
 	world.Provider.SetReady(broken);   // its provider would build it now
 	const uint32 ensures = world.Provider.Ensures;
-	CStreamableHandle second = Register(world, 7u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
+	CStreamableHandle second =
+		Register(world, 7u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
 	EXPECT_EQ(second.GetSlot(), first.GetSlot()) << "shared while it still loads";
 	EXPECT_EQ(world.StateOf(brokenSlot), EAssetState::Failed) << "pinned as it stands: not restarted";
 	EXPECT_EQ(world.Provider.Ensures, ensures) << "no retry asked for";
@@ -921,6 +972,7 @@ TEST(StreamableTransient, APumpRegistrationSharingASlotStillLoadingRestartsNoImp
 
 // ---------------- After a module reload ----------------
 
+
 namespace
 {
 // A transient model over a transient mesh over an asset with a file, every payload of a module's type (each test model names
@@ -935,12 +987,15 @@ struct SHeldChain
 		EXPECT_TRUE(file.WaitUntilComplete(10.0));
 		File = file.GetSlot();
 		const STransientImport ofFile[] = { { SAssetId { TestGuid(1u), 0u }, File } };
-		CStreamableHandle mesh = Register(World, 1u, test::STestAssetTypes::ModelIndex, ModelText("mesh", { TestGuid(1u) }), ofFile,
+		CStreamableHandle mesh = Register(
+			World, 1u, test::STestAssetTypes::ModelIndex, ModelText("mesh", { TestGuid(1u) }), ofFile,
 			ETransientPublish::Now, Type);
 		Mesh = mesh.GetSlot();
 		const SAssetId authored = World.Table.GetAssetId(Mesh);
 		const STransientImport ofMesh[] = { { authored, Mesh } };
-		Handle = Register(World, 2u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), ofMesh, ETransientPublish::Now, Type);
+		Handle = Register(
+			World, 2u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), ofMesh,
+			ETransientPublish::Now, Type);
 		Model = Handle.GetSlot();
 		file.Release();
 		mesh.Release();
@@ -957,6 +1012,7 @@ struct SHeldChain
 	HAsset Model;
 };
 }
+
 
 // The chain above across a reload: all three load again in the slots they had, each once and after what it imports, and
 // publish Reloaded with the next content version; in deterministic streaming too, where a load keyed after a slot that waits
@@ -999,7 +1055,8 @@ TEST(StreamableTransientBarrier, AHeldTransientLoadsAgainAfterItsImportsWhichOnl
 		uint32 reloaded = 0u;
 		for (uint32 frame = 0u; frame < 200u && reloaded < 3u; ++frame)
 		{
-			(void)world.Get().PumpUntil([&] { return bDeterministic || world.StateOf(chain.Model) == EAssetState::Ready; }, 10.0);
+			(void)world.Get().PumpUntil(
+				[&] { return bDeterministic || world.StateOf(chain.Model) == EAssetState::Ready; }, 10.0);
 			world.Pump();
 			for (const SStreamableChange& change : world.Get().GetChanges())
 			{
@@ -1073,7 +1130,8 @@ TEST(StreamableTransientBarrier, AnImportFreedWhileTheTypeWasGoneIsMadeAgainFrom
 		ASSERT_TRUE(file.WaitUntilComplete(10.0));
 		const HAsset fileSlot = file.GetSlot();
 		const STransientImport imports[] = { { SAssetId { TestGuid(1u), 0u }, fileSlot } };
-		CStreamableHandle model = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), imports,
+		CStreamableHandle model = Register(
+			world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), imports,
 			ETransientPublish::Now, type);
 		const HAsset slot = model.GetSlot();
 		file.Release();
@@ -1108,7 +1166,8 @@ TEST(StreamableTransientBarrier, AnImportFreedWhileTheTypeWasGoneIsMadeAgainFrom
 			EXPECT_EQ(ModelOf(slot).Deps, std::vector<HAsset>({ made }));
 			EXPECT_EQ(world.CountOf(made, ESlotCount::Private), 1u);
 			const STransientImport ofMade[] = { { SAssetId { TestGuid(1u), 0u }, made } };
-			const CStreamableHandle same = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), ofMade,
+			const CStreamableHandle same = Register(
+				world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), ofMade,
 				ETransientPublish::Now, type);
 			EXPECT_EQ(same.GetSlot(), slot) << "a registration over the import it has now is identical";
 		}
@@ -1131,7 +1190,8 @@ TEST(StreamableTransientBarrier, ATransientOverAnAssetRemovedDuringTheReloadStay
 	ASSERT_TRUE(file.WaitUntilComplete(10.0));
 	const HAsset fileSlot = file.GetSlot();
 	const STransientImport imports[] = { { SAssetId { TestGuid(1u), 0u }, fileSlot } };
-	const CStreamableHandle model = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), imports,
+	const CStreamableHandle model = Register(
+		world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), imports,
 		ETransientPublish::Now, type);
 	const HAsset slot = model.GetSlot();
 	file.Release();
@@ -1168,7 +1228,8 @@ TEST(StreamableTransientBarrier, AnIdenticalPumpRegistrationBringsAnUnboundTrans
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId type = test::CScopedTestTypes::Find<test::STestBlob>();
 	CStreamableTestWorld world;
-	CStreamableHandle first = Register(world, 1u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump, type);
+	CStreamableHandle first =
+		Register(world, 1u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump, type);
 	ASSERT_TRUE(first.WaitUntilComplete(10.0));
 	const HAsset slot = first.GetSlot();
 	world.Types.ResetCounters();
@@ -1178,7 +1239,8 @@ TEST(StreamableTransientBarrier, AnIdenticalPumpRegistrationBringsAnUnboundTrans
 	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
 	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
 	ASSERT_TRUE(again.IsRegistered());
-	CStreamableHandle second = Register(world, 1u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump, type);
+	CStreamableHandle second =
+		Register(world, 1u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump, type);
 	EXPECT_EQ(second.GetSlot(), slot);
 	EXPECT_FALSE(second.IsComplete()) << "it decodes on a worker";
 	world.Engine().OnModuleLoaded();
@@ -1194,6 +1256,7 @@ TEST(StreamableTransientBarrier, AnIdenticalPumpRegistrationBringsAnUnboundTrans
 	world.Handles.push_back(std::move(second));
 }
 
+
 namespace
 {
 // The core release listener's step for asset types: a module's go at its release.
@@ -1205,9 +1268,10 @@ public:
 	{
 		bAdded = platform::AddModuleReleaseListener(*this);
 	}
-	~CReleaseAssetTypes () override { (void)platform::RemoveModuleReleaseListener(*this); }
 
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
+	virtual ~CReleaseAssetTypes () override { (void)platform::RemoveModuleReleaseListener(*this); }
+
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
 	{
 		if (Phase == platform::EModuleReleasePhase::ReleaseModule)
 		{
@@ -1221,6 +1285,7 @@ private:
 	CAssetTypeRegistry& Registry;
 };
 }
+
 
 // A transient of a module's own asset type, registered again with the same content once the module registered that type anew
 // and before the load is announced: the slot loads at once through the new object. Its record still names the stand-in every
@@ -1272,7 +1337,8 @@ TEST(StreamableTransientBarrier, AnIdenticalNowRegistrationUnloadsWhatTheLoadItE
 	CStreamableTestWorld world;
 	test::CTestAssetType& stepped = world.Types.Continue;
 	stepped.ContinueSteps = 2u;
-	const CStreamableHandle first = Register(world, 1u, test::STestAssetTypes::ContinueIndex, "whole", {}, ETransientPublish::Now, type);
+	const CStreamableHandle first =
+		Register(world, 1u, test::STestAssetTypes::ContinueIndex, "whole", {}, ETransientPublish::Now, type);
 	const HAsset slot = first.GetSlot();
 	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
 
@@ -1285,7 +1351,8 @@ TEST(StreamableTransientBarrier, AnIdenticalNowRegistrationUnloadsWhatTheLoadItE
 	ASSERT_EQ(world.StateOf(slot), EAssetState::Finalizing) << "one step of three";
 	const uint32 unloads = stepped.Unloads;
 
-	const CStreamableHandle second = Register(world, 1u, test::STestAssetTypes::ContinueIndex, "whole", {}, ETransientPublish::Now, type);
+	const CStreamableHandle second =
+		Register(world, 1u, test::STestAssetTypes::ContinueIndex, "whole", {}, ETransientPublish::Now, type);
 	EXPECT_EQ(second.GetSlot(), slot);
 	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
 	EXPECT_EQ(world.TextOf(slot), "whole");
@@ -1333,8 +1400,10 @@ int RunNowTransientInFinalize (std::span<const FString>)
 	std::_Exit(1);
 }
 
-const bool bNowInFinalizeRegistered = test::RegisterChildMode("streamable-now-transient-in-finalize", &RunNowTransientInFinalize);
+const bool bNowInFinalizeRegistered =
+	test::RegisterChildMode("streamable-now-transient-in-finalize", &RunNowTransientInFinalize);
 }
+
 
 // §8.11 (M9a decision 34): a Now registration from inside Finalize would run one Finalize inside another - it asserts. In a
 // child process the parent waits for with a deadline, as StreamableCallbacks' LoadNow case does.
@@ -1383,8 +1452,10 @@ int RunTransientInNoTransientScope (std::span<const FString>)
 	std::_Exit(0);
 }
 
-const bool bTransientInScopeRegistered = test::RegisterChildMode("streamable-transient-in-no-transient-scope", &RunTransientInNoTransientScope);
+const bool bTransientInScopeRegistered =
+	test::RegisterChildMode("streamable-transient-in-no-transient-scope", &RunTransientInNoTransientScope);
 }
+
 
 // M9b decision 25: a registration inside an SNoTransientScope asserts, naming the innermost scope open - the outer one once
 // the inner closed - in a child process the parent waits for with a deadline. Seen failing with RegisterTransient's assert
@@ -1405,7 +1476,8 @@ TEST(StreamableTransient, ARegistrationInsideANoTransientScopeAssertsNamingTheIn
 	const FString errors = child.ReadErrors();
 	EXPECT_EQ(code, TransientInScopeAssertExit) << child.ReadOutput().CStr() << errors.CStr();
 	EXPECT_TRUE(errors.Contains("ASSERT FAILED")) << errors.CStr();
-	EXPECT_TRUE(errors.Contains("SNoTransientScope \"Test.Outer\"")) << "names the innermost open scope: " << errors.CStr();
+	EXPECT_TRUE(errors.Contains("SNoTransientScope \"Test.Outer\""))
+		<< "names the innermost open scope: " << errors.CStr();
 	EXPECT_FALSE(errors.Contains("Test.Inner")) << "the inner scope had closed: " << errors.CStr();
 }
 #endif
@@ -1436,6 +1508,7 @@ TEST(StreamableTransient, ARegistrationAfterEveryNoTransientScopeClosedIsReadyAn
 
 // ---------------- Decision 2: the revive rule for handle payloads ----------------
 
+
 namespace
 {
 /**
@@ -1448,12 +1521,12 @@ class CDependencyPool final : public IResidencyPool
 public:
 	static constexpr uint64 ChargePerSlot = 10u;
 
-	[[nodiscard]] FStringLiteral GetName () const override { return "Test.DependencyPool"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "Test.DependencyPool"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return Budget; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return Resident; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
 
 	void Attach (test::CTestAssetType& Type)
 	{
@@ -1482,6 +1555,7 @@ private:
 	std::map<uint64, uint64> Charges;
 };
 
+
 // Pool's Cached slots evicted by that pool: TrimPool in dev; Release has no such seam, so the same walk from that pool's
 // budget pressure in a Pump's step 8.
 void EvictDependencies (CStreamableTestWorld& World, CDependencyPool& Pool)
@@ -1496,6 +1570,7 @@ void EvictDependencies (CStreamableTestWorld& World, CDependencyPool& Pool)
 }
 }
 
+
 // Decision 2: a model-like owner whose Finalize took its mesh's slot through FindSlot (a handle in its payload) goes Cached
 // with the mesh; the mesh's pool evicts the mesh (TrimPool; in Release, which has no such seam, the same walk from that
 // pool's budget pressure in a Pump's step 8); asked for again, the owner is not revived in place - its
@@ -1504,7 +1579,8 @@ void EvictDependencies (CStreamableTestWorld& World, CDependencyPool& Pool)
 // request and its wait - a raw pointer taken before still reads it - and is unloaded in the next full Pump's step 7, as a
 // swap's old payload (§8.3). A control whose payload names no slot (its mesh is the catalog's edge alone) revives in place
 // with no Finalize, waiting for its mesh, as in M8.
-TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainInItsOwnSlotWhileAnIdOnlyOneRevivesInPlace)
+TEST(
+	StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainInItsOwnSlotWhileAnIdOnlyOneRevivesInPlace)
 {
 	CDependencyPool pool;
 	CStreamableTestWorld world;
@@ -1561,14 +1637,16 @@ TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainIn
 	EXPECT_EQ(world.TextOf(ownerSlot), "Test.Model:loading") << "its Loading placeholder serves meanwhile";
 	ASSERT_TRUE(again.WaitUntilComplete(10.0));
 	EXPECT_FALSE(again.HasFailures());
-	EXPECT_EQ(world.Types.Model.Unloads, 0u) << "its old payload outlives the request's walk and its nested wait (§8.3, §8.11)";
+	EXPECT_EQ(world.Types.Model.Unloads, 0u)
+		<< "its old payload outlives the request's walk and its nested wait (§8.3, §8.11)";
 	ASSERT_EQ(world.Types.Model.Destroyed, 0u);
 	EXPECT_EQ(before->Deps, std::vector<HAsset>({ oldMesh })) << "read through the raw pointer taken before";
 	const HAsset newMesh = world.Table.Find(mesh);
 	ASSERT_TRUE(newMesh.IsValid());
 	EXPECT_NE(newMesh, oldMesh);
 	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::Ready);
-	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ newMesh })) << "the handle in its payload is the mesh's new slot";
+	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ newMesh }))
+		<< "the handle in its payload is the mesh's new slot";
 	EXPECT_EQ(world.Types.Model.Decodes, 1u);
 	EXPECT_EQ(world.Types.Model.Finalizes, 1u);
 	EXPECT_EQ(assets::detail::GetContentVersion(ownerSlot), 2u) << "ContentVersion + 1";
@@ -1641,7 +1719,9 @@ TEST(StreamableTransient, ACachedOwnerWhoseAssetChangedLoadsAgainWithTheDependen
 	// The re-import: the owner's record names the other mesh now.
 	world.SetChunks(owner, { ModelText("model", { TestGuid(5u) }) });
 	world.Catalog.Remove(owner);
-	world.Catalog.Add(owner, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", owner.Value));
+	world.Catalog.Add(
+		owner, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId,
+		FString::Format("/Project/Test/{:016x}", owner.Value));
 	world.Catalog.AddHardDependency(owner, other);
 	world.Republish(owner);
 	world.Catalog.MarkChanged(owner);
@@ -1657,7 +1737,8 @@ TEST(StreamableTransient, ACachedOwnerWhoseAssetChangedLoadsAgainWithTheDependen
 	world.Pump();
 	world.Catalog.OnTick = nullptr;
 	ASSERT_TRUE(bTaken);
-	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached) << "held since this Pump's revival: Cached until a walk reaches it";
+	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached)
+		<< "held since this Pump's revival: Cached until a walk reaches it";
 	world.Types.Model.ResetCounters();
 
 	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
@@ -1667,7 +1748,8 @@ TEST(StreamableTransient, ACachedOwnerWhoseAssetChangedLoadsAgainWithTheDependen
 	ASSERT_TRUE(otherSlot.IsValid()) << "the dependency its record lists now was walked";
 	EXPECT_EQ(world.StateOf(otherSlot), EAssetState::Ready);
 	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::Ready);
-	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ otherSlot })) << "the handle in its payload is the new mesh's slot";
+	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ otherSlot }))
+		<< "the handle in its payload is the new mesh's slot";
 	EXPECT_TRUE(ModelOf(ownerSlot).bDepsSettled);
 	EXPECT_EQ(world.CountOf(otherSlot, ESlotCount::Private), 1u) << "held by the owner";
 	EXPECT_FALSE(world.Table.Find(mesh).IsValid()) << "the mesh its record no longer lists is not made again";
@@ -1700,7 +1782,11 @@ TEST(StreamableTransient, AnOwnersReloadGivenUpBeforeItPublishesListsItUnloadedA
 	world.Catalog.AddHardDependency(owner, mesh);
 	{
 		CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
-		ASSERT_TRUE(WaitFor(world, [&] { world.Fake.CompleteAll(); return first.IsComplete(); }));
+		ASSERT_TRUE(WaitFor(world, [&]
+		{
+			world.Fake.CompleteAll();
+			return first.IsComplete();
+		}));
 		ASSERT_FALSE(first.HasFailures());
 	}
 	world.Pump();
@@ -1715,7 +1801,8 @@ TEST(StreamableTransient, AnOwnersReloadGivenUpBeforeItPublishesListsItUnloadedA
 	{
 		CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
 		EXPECT_FALSE(again.IsComplete());
-		EXPECT_EQ(world.TextOf(ownerSlot), "Test.Model:loading") << "its reload started: the payload it published retired";
+		EXPECT_EQ(world.TextOf(ownerSlot), "Test.Model:loading")
+			<< "its reload started: the payload it published retired";
 	}
 	EXPECT_EQ(world.Types.Model.Unloads, 0u);
 	world.Pump();
@@ -1756,7 +1843,11 @@ TEST(StreamableTransient, AModuleBarrierUnloadsAPayloadTheReviveRuleRetiredBefor
 	world.Catalog.AddHardDependency(owner, mesh);
 	{
 		CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
-		ASSERT_TRUE(WaitFor(world, [&] { world.Fake.CompleteAll(); return first.IsComplete(); }));
+		ASSERT_TRUE(WaitFor(world, [&]
+		{
+			world.Fake.CompleteAll();
+			return first.IsComplete();
+		}));
 	}
 	world.Pump();
 	const HAsset ownerSlot = world.Table.Find(owner);
@@ -1776,7 +1867,11 @@ TEST(StreamableTransient, AModuleBarrierUnloadsAPayloadTheReviveRuleRetiredBefor
 	EXPECT_EQ(unloadsBeforeTheImageGoes, 1u) << "the retired payload, unloaded at the barrier's Discard step";
 	EXPECT_EQ(world.Types.Model.Destroyed, 1u);
 	world.Engine().OnModuleLoaded();
-	ASSERT_TRUE(WaitFor(world, [&] { world.Fake.CompleteAll(); return again.IsComplete(); }));
+	ASSERT_TRUE(WaitFor(world, [&]
+	{
+		world.Fake.CompleteAll();
+		return again.IsComplete();
+	}));
 	EXPECT_FALSE(again.HasFailures());
 	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ world.Table.Find(mesh) }));
 	world.Pump();
@@ -1815,7 +1910,8 @@ TEST(StreamableTransient, APumpTransientsRequestWalksAnAdmissionHeldImportSoAWai
 	ASSERT_EQ(world.Get().GetStats().AdmissionWaiting, 1u);
 
 	const STransientImport imports[] = { { SAssetId { TestGuid(2u), 0u }, importSlot } };
-	CStreamableHandle transient = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(2u) }), imports,
+	CStreamableHandle transient = Register(
+		world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(2u) }), imports,
 		ETransientPublish::Pump);
 	cpu.SetBudgetBytes(budget);   // room again: a round of the wait below admits the held request
 	ASSERT_TRUE(transient.WaitUntilComplete(10.0)) << "the wait finalized the import and its dependency";
@@ -1868,13 +1964,17 @@ TEST(StreamableTransient, ARegistrationWhileAPoolIsOverBudgetIsNeitherHeldNorLog
 		{
 			for (const EAssetTypeIndex type : { test::STestAssetTypes::BlobIndex, test::STestAssetTypes::ModelIndex })
 			{
-				SCOPED_TRACE(FString::Format("{} {} {}", publish == ETransientPublish::Now ? "Now" : "Pump",
-					priority == ELoadPriority::High ? "High" : "Normal", type == test::STestAssetTypes::BlobIndex ? "pool" : "CpuData").CStr());
+				SCOPED_TRACE(FString::Format(
+					"{} {} {}", publish == ETransientPublish::Now ? "Now" : "Pump",
+					priority == ELoadPriority::High ? "High" : "Normal",
+					type == test::STestAssetTypes::BlobIndex ? "pool" : "CpuData").CStr());
 				const auto registerOne = [&] (uint64 Params)
 				{
-					SAssetHeapBlock bytes = world.Heap.Allocate(5u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+					SAssetHeapBlock bytes =
+						world.Heap.Allocate(5u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 					std::memcpy(bytes.GetData(), "bytes", 5u);
-					return world.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", Params }, type, reflect::InvalidTypeId,
+					return world.Engine().RegisterTransient(
+						SDerivedIdentity { "Test.Transient", Params }, type, reflect::InvalidTypeId,
 						std::span<const SAssetHeapBlock>(&bytes, 1u), {}, publish, priority);
 				};
 				CStreamableHandle first = registerOne(params);

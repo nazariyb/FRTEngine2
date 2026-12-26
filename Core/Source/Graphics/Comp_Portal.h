@@ -22,11 +22,11 @@ struct FRT_CORE_API Comp_Portal
 		Ellipse = 1u, // inscribed in the Edge1/Edge2 rect; viz mesh still a quad
 	};
 
-	EShape   Shape    = EShape::Rect;
-	Vector3f Normal   = { 0.0f, 0.0f, 1.0f };
-	Vector3f Edge1    = { 1.0f, 0.0f, 0.0f }; // half-extent along right
-	Vector3f Edge2    = { 0.0f, 1.0f, 0.0f }; // half-extent along up
-	bool     bEnabled = true;
+	EShape Shape = EShape::Rect;
+	Vector3f Normal = { 0.0f, 0.0f, 1.0f };
+	Vector3f Edge1 = { 1.0f, 0.0f, 0.0f };   // half-extent along right
+	Vector3f Edge2 = { 0.0f, 1.0f, 0.0f };   // half-extent along up
+	bool bEnabled = true;
 };
 }
 

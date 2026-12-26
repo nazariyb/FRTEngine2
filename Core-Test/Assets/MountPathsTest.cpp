@@ -50,8 +50,12 @@ TEST(MountPaths, ARelativeTextureStringIsTheRequestedFolderJoinedWithIt)
 {
 	constexpr FStringLiteral requested = "/Project/Models/Череп/Skull_mat0.frtmat.yml";
 	EXPECT_EQ(AnchorTextureMountPath(requested, "Skull_Normal.PNG"), FString("/Project/Models/Череп/Skull_Normal.PNG"));
-	EXPECT_EQ(AnchorTextureMountPath(requested, "textures/defaultMat_baseColor.jpeg"), FString("/Project/Models/Череп/textures/defaultMat_baseColor.jpeg"));
-	EXPECT_EQ(AnchorTextureMountPath(requested, "..\\Текстури\\.\\Камінь.png"), FString("/Project/Models/Текстури/Камінь.png"));
+	EXPECT_EQ(
+		AnchorTextureMountPath(requested, "textures/defaultMat_baseColor.jpeg"),
+		FString("/Project/Models/Череп/textures/defaultMat_baseColor.jpeg"));
+	EXPECT_EQ(
+		AnchorTextureMountPath(requested, "..\\Текстури\\.\\Камінь.png"),
+		FString("/Project/Models/Текстури/Камінь.png"));
 	EXPECT_EQ(AnchorTextureMountPath(requested, "./a//b/../c.png"), FString("/Project/Models/Череп/a/c.png"));
 	EXPECT_EQ(AnchorTextureMountPath("/Project/Floor.frt", "floor.png"), FString("/Project/floor.png"));
 	EXPECT_FALSE(AnchorTextureMountPath(requested, "").has_value()) << "an empty string is no claim";
@@ -71,8 +75,11 @@ TEST(MountPaths, WhatTheArithmeticCannotSettleNeedsTheMountTable)
 
 	// Above /Project's root: the package's Engine/Content lies beside Content.
 	EXPECT_FALSE(AnchorTextureMountPath(requested, "../../Engine/Content/Defaults/White.png").has_value());
-	EXPECT_EQ(AnchorTextureMountPath(requested, "../../Engine/Content/Defaults/White.png", &table), FString("/Engine/Defaults/White.png"));
-	EXPECT_FALSE(AnchorTextureMountPath(requested, "../../../Elsewhere/x.png", &table).has_value()) << "outside every mount";
+	EXPECT_EQ(
+		AnchorTextureMountPath(requested, "../../Engine/Content/Defaults/White.png", &table),
+		FString("/Engine/Defaults/White.png"));
+	EXPECT_FALSE(AnchorTextureMountPath(requested, "../../../Elsewhere/x.png", &table).has_value())
+		<< "outside every mount";
 
 	// A requested path outside every mount, as a recording writes it: its absolute generic path.
 	const FString outside = FString::FromPath(root / "Content" / "Loose" / "Material.frt", EPathStyle::Generic);
@@ -93,10 +100,7 @@ public:
 		paths::SetMountTable(std::move(Table));
 	}
 
-	~CScopedMountTable ()
-	{
-		paths::SetMountTable(std::move(Previous));
-	}
+	~CScopedMountTable () { paths::SetMountTable(std::move(Previous)); }
 
 	CScopedMountTable (const CScopedMountTable&) = delete;
 	CScopedMountTable& operator= (const CScopedMountTable&) = delete;
@@ -105,6 +109,7 @@ private:
 	std::shared_ptr<const CMountTable> Previous;
 };
 }
+
 
 // Every texture string of every recorded use of both goldens: the arithmetic (and the table form) names the mount path the
 // runtime's claim resolved - ToMountPath of the string joined against the requested file, as the v9 detached library's
@@ -115,7 +120,8 @@ TEST(MountPaths, AnchorTextureMountPathEqualsTheRuntimesClaimForEveryRecordedUse
 	uint32 compared = 0u;
 	for (const FStringView name : { FStringView("Blank"), FStringView("Demo") })
 	{
-		const std::filesystem::path golden = paths::GetEngineDir() / "Core-Test" / "Assets" / "Golden" / ("MaterialUses-" + FString(name) + ".txt").ToPath();
+		const std::filesystem::path golden = paths::GetEngineDir() / "Core-Test" / "Assets" / "Golden"
+			/ ("MaterialUses-" + FString(name) + ".txt").ToPath();
 		const std::optional<FString> text = platform::ReadFileText(golden);
 		ASSERT_TRUE(text.has_value()) << FString::FromPath(golden).CStr();
 		std::vector<graphics::SMaterialUse> uses;
@@ -124,7 +130,8 @@ TEST(MountPaths, AnchorTextureMountPathEqualsTheRuntimesClaimForEveryRecordedUse
 		ASSERT_FALSE(uses.empty());
 
 		// The template's own layout, read in place: /Project at its Content, /Engine at the engine's.
-		auto table = std::make_shared<const CMountTable>(CMountTable::ForPackage(paths::GetEngineDir() / "Core" / "Content",
+		auto table = std::make_shared<const CMountTable>(CMountTable::ForPackage(
+			paths::GetEngineDir() / "Core" / "Content",
 			paths::GetEngineDir() / "Templates" / FString(name).ToPath() / "Content"));
 		CScopedMountTable installed(table);
 		for (const graphics::SMaterialUse& use : uses)
@@ -132,17 +139,21 @@ TEST(MountPaths, AnchorTextureMountPathEqualsTheRuntimesClaimForEveryRecordedUse
 			const std::optional<std::filesystem::path> requested = table->FromMountPath(use.MaterialPath);
 			ASSERT_TRUE(requested.has_value()) << use.MaterialPath.CStr();
 			const graphics::SMaterialFields defaults = graphics::MakeRecordedDefault(use);
-			const FString graphics::SMaterialFields::* const fields[] = { &graphics::SMaterialFields::BaseColorTexturePath,
-				&graphics::SMaterialFields::NormalTexturePath, &graphics::SMaterialFields::MetallicRoughnessTexturePath,
-				&graphics::SMaterialFields::EmissiveTexturePath, &graphics::SMaterialFields::OcclusionTexturePath };
+			const FString graphics::SMaterialFields::* const fields[] = {
+				&graphics::SMaterialFields::BaseColorTexturePath, &graphics::SMaterialFields::NormalTexturePath,
+				&graphics::SMaterialFields::MetallicRoughnessTexturePath,
+				&graphics::SMaterialFields::EmissiveTexturePath, &graphics::SMaterialFields::OcclusionTexturePath
+			};
 			for (const auto field : fields)
 			{
 				const FString& recorded = defaults.*field;
-				const std::optional<FString> runtime = recorded.IsEmpty() ? std::nullopt
+				const std::optional<FString> runtime = recorded.IsEmpty()
+					? std::nullopt
 					: paths::ToMountPath(assets::ResolveLegacyTexturePath(*requested, recorded.View()));
-				EXPECT_EQ(AnchorTextureMountPath(use.MaterialPath, recorded), runtime) << name.ToStdString() << " " << use.MaterialPath.CStr() << " "
-					<< recorded.CStr();
-				EXPECT_EQ(AnchorTextureMountPath(use.MaterialPath, recorded, table.get()), runtime) << use.MaterialPath.CStr() << " " << recorded.CStr();
+				EXPECT_EQ(AnchorTextureMountPath(use.MaterialPath, recorded), runtime)
+					<< name.ToStdString() << " " << use.MaterialPath.CStr() << " " << recorded.CStr();
+				EXPECT_EQ(AnchorTextureMountPath(use.MaterialPath, recorded, table.get()), runtime)
+					<< use.MaterialPath.CStr() << " " << recorded.CStr();
 				compared += recorded.IsEmpty() ? 0u : 1u;
 			}
 		}

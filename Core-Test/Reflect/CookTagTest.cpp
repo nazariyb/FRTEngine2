@@ -24,6 +24,7 @@ struct SInner
 	int32 Notes = 2;
 };
 
+
 struct SOuter
 {
 	int32 Damage = 3;
@@ -31,16 +32,19 @@ struct SOuter
 	SInner Editor;
 };
 
+
 double ComputeDouble (const SInner& Inner)
 {
 	return Inner.Shown * 2.0;
 }
 }
 
+
 FRT_DECLARE_TYPE(cooktagtest::SInner, "CookTagTest.Inner");
 FRT_DECLARE_TYPE(cooktagtest::SOuter, "CookTagTest.Outer");
 
-FRT_REFLECT_STRUCT(cooktagtest::SInner, meta::DataAsset, meta::ComputedTag<&cooktagtest::ComputeDouble>("Double", meta::CookTag))
+FRT_REFLECT_STRUCT(
+	cooktagtest::SInner, meta::DataAsset, meta::ComputedTag<&cooktagtest::ComputeDouble>("Double", meta::CookTag))
 	FRT_FIELD(Shown)
 	FRT_FIELD(Notes, meta::EditorOnly)
 FRT_REFLECT_END()
@@ -77,7 +81,9 @@ TEST(CookTagTest, AFieldThatIsEditorOnlyAndCookedIsRefusedByName)
 	fields[1].Flags |= EFieldFlags::CookTag;
 	STypeDesc both = inner;
 	both.Fields = fields;
-	EXPECT_EQ(Register(both), "type 'CookTagTest.Inner': field 'Notes': meta::CookTag on an EditorOnly field: a package does not have the field");
+	EXPECT_EQ(
+		Register(both),
+		"type 'CookTagTest.Inner': field 'Notes': meta::CookTag on an EditorOnly field: a package does not have the field");
 }
 
 TEST(CookTagTest, AComputedTagThatIsEditorOnlyAndCookedIsRefusedByName)
@@ -87,20 +93,29 @@ TEST(CookTagTest, AComputedTagThatIsEditorOnlyAndCookedIsRefusedByName)
 	computed[0].Flags |= EFieldFlags::EditorOnly;
 	STypeDesc both = inner;
 	both.ComputedTags = computed;
-	EXPECT_EQ(Register(both), "type 'CookTagTest.Inner': computed tag 'Double': meta::CookTag on an EditorOnly tag: a package does not have the tag");
+	EXPECT_EQ(
+		Register(both),
+		"type 'CookTagTest.Inner': computed tag 'Double': meta::CookTag on an EditorOnly tag: a package does not have the tag");
 }
 
 TEST(CookTagTest, AKeyIsEditorOnlyWhenAnyFieldOnItsPathIs)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types({ test::TypeDescOf<cooktagtest::SInner>(), test::TypeDescOf<cooktagtest::SOuter>() }, "Core-Test.CookTag");
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<cooktagtest::SInner>(), test::TypeDescOf<cooktagtest::SOuter>() }, "Core-Test.CookTag");
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	std::vector<FString> keys;
-	for (const STagKeyInfo& key : CTypeRegistry::Get().Get(test::CScopedTestTypes::Find<cooktagtest::SOuter>())->TagKeys)
+	for (const STagKeyInfo& key :
+		CTypeRegistry::Get().Get(test::CScopedTestTypes::Find<cooktagtest::SOuter>())->TagKeys)
 	{
-		keys.push_back(FString::Format("{}{}{}", key.Name, HasAnyFlags(key.Flags, assets::ETagFlags::CookTag) ? " cooked" : "",
+		keys.push_back(FString::Format(
+			"{}{}{}", key.Name, HasAnyFlags(key.Flags, assets::ETagFlags::CookTag) ? " cooked" : "",
 			HasAnyFlags(key.Flags, assets::ETagFlags::EditorOnly) ? " editor" : ""));
 	}
 	std::sort(keys.begin(), keys.end());
-	EXPECT_EQ(keys, (std::vector<FString> { "Cooked.Notes editor", "Cooked.Shown cooked", "Damage cooked", "Editor.Notes editor", "Editor.Shown editor" }));
+	EXPECT_EQ(
+		keys,
+		(std::vector<FString> {
+			"Cooked.Notes editor", "Cooked.Shown cooked", "Damage cooked", "Editor.Notes editor", "Editor.Shown editor"
+		}));
 }

@@ -42,6 +42,7 @@ constexpr FStringLiteral GuidPattern = "^[0-9a-fA-F]{32}$";
 // key in §4.3's native id form ($ and 16 hex digits) is an entry keyed by id, so it is not one.
 constexpr FStringLiteral ReservedKeyPattern = "^\\$(?![0-9a-f]{16}$)";
 
+
 // What a field adds to its value's schema.
 struct SValueExtras
 {
@@ -57,21 +58,38 @@ struct SValueExtras
 	FStringView KeyField;
 };
 
+
 // The integer range a schema states: the 8- and 16-bit kinds' and the unsigned ones' (int32 and int64 state none, so
 // the common integer field carries no noise).
 void GetIntegerBounds (EKind Kind, std::optional<double>& OutMin, std::optional<double>& OutMax)
 {
 	switch (Kind)
 	{
-	case EKind::Int8: OutMin = -128.0; OutMax = 127.0; break;
-	case EKind::Int16: OutMin = -32768.0; OutMax = 32767.0; break;
-	case EKind::UInt8: OutMin = 0.0; OutMax = 255.0; break;
-	case EKind::UInt16: OutMin = 0.0; OutMax = 65535.0; break;
-	case EKind::UInt32: OutMin = 0.0; OutMax = 4294967295.0; break;
-	case EKind::UInt64: OutMin = 0.0; break;
-	default: break;
+		case EKind::Int8:
+			OutMin = -128.0;
+			OutMax = 127.0;
+			break;
+		case EKind::Int16:
+			OutMin = -32768.0;
+			OutMax = 32767.0;
+			break;
+		case EKind::UInt8:
+			OutMin = 0.0;
+			OutMax = 255.0;
+			break;
+		case EKind::UInt16:
+			OutMin = 0.0;
+			OutMax = 65535.0;
+			break;
+		case EKind::UInt32:
+			OutMin = 0.0;
+			OutMax = 4294967295.0;
+			break;
+		case EKind::UInt64: OutMin = 0.0; break;
+		default: break;
 	}
 }
+
 
 class CSchemaWriter
 {
@@ -114,7 +132,8 @@ public:
 			B.BeginSequence(0u, 0u);
 			for (const SName& name : DocumentNames)
 			{
-				WriteBranch("$type", name.Name.View(), [&] { KeyText("$ref", DefRef(Registry.Get(name.Type)->Name).View()); });
+				WriteBranch(
+					"$type", name.Name.View(), [&] { KeyText("$ref", DefRef(Registry.Get(name.Type)->Name).View()); });
 			}
 			B.End();
 		}
@@ -142,6 +161,7 @@ private:
 		TypeId Type = InvalidTypeId;
 	};
 
+
 	// ---- What the schema covers ----
 
 	[[nodiscard]] bool IsCovered (const STypeInfo& Info) const noexcept
@@ -154,7 +174,8 @@ private:
 		{
 			return true;
 		}
-		return std::any_of(Options.Modules.begin(), Options.Modules.end(), [&] (FStringView Module) { return Info.Module == Module; });
+		return std::any_of(
+			Options.Modules.begin(), Options.Modules.end(), [&] (FStringView Module) { return Info.Module == Module; });
 	}
 
 	void AddNames (const STypeInfo& Info, std::vector<SName>& Out)
@@ -175,13 +196,14 @@ private:
 		}
 		switch (info->Kind)
 		{
-		case EKind::Array: case EKind::StringMap: case EKind::Optional:
-			Reach(info->Element);
-			return;
-		case EKind::Struct: case EKind::Enum: case EKind::Flags: case EKind::Custom:
-			break;
-		default:
-			return;
+			case EKind::Array:
+			case EKind::StringMap:
+			case EKind::Optional: Reach(info->Element); return;
+			case EKind::Struct:
+			case EKind::Enum:
+			case EKind::Flags:
+			case EKind::Custom: break;
+			default: return;
 		}
 		Reached[Type] = true;
 		Defs.push_back(Type);
@@ -281,8 +303,18 @@ private:
 
 	void Key (FStringView Name) { B.Key(Name, 0u, 0u); }
 	void Text (FStringView Value) { B.Scalar(Value, EScalarStyle::DoubleQuoted, 0u, 0u); }
-	void KeyText (FStringView Name, FStringView Value) { Key(Name); Text(Value); }
-	void KeyBool (FStringView Name, bool bValue) { Key(Name); B.Scalar(bValue ? "true" : "false", EScalarStyle::Plain, 0u, 0u); }
+
+	void KeyText (FStringView Name, FStringView Value)
+	{
+		Key(Name);
+		Text(Value);
+	}
+
+	void KeyBool (FStringView Name, bool bValue)
+	{
+		Key(Name);
+		B.Scalar(bValue ? "true" : "false", EScalarStyle::Plain, 0u, 0u);
+	}
 
 	void KeyNumber (FStringView Name, double Value)
 	{
@@ -331,10 +363,7 @@ private:
 		B.End();
 	}
 
-	[[nodiscard]] static FString DefRef (FStringView Name)
-	{
-		return FString::Format("#/$defs/{}", Name);
-	}
+	[[nodiscard]] static FString DefRef (FStringView Name) { return FString::Format("#/$defs/{}", Name); }
 
 	// { "enum": [names] }, or { "type": "string" } when there is no name to list (draft-07 wants one at least).
 	void WriteNameEnum (const std::vector<SName>& Names)
@@ -474,104 +503,109 @@ private:
 		}
 		switch (info->Kind)
 		{
-		case EKind::Optional:
-		{
-			SValueExtras value = ForElement(Extras, true);
-			value.Description = Extras.Description;
-			value.Deprecation = Extras.Deprecation;
-			WriteValue(info->Element, value);
-			return;
-		}
-		case EKind::Struct: case EKind::Enum: case EKind::Flags: case EKind::Custom:
-			if (Extras.bRowOverlay && info->Kind == EKind::Struct)
+			case EKind::Optional:
 			{
-				WriteRef(GetOverlayName(info->Name).View(), Extras);
+				SValueExtras value = ForElement(Extras, true);
+				value.Description = Extras.Description;
+				value.Deprecation = Extras.Deprecation;
+				WriteValue(info->Element, value);
+				return;
 			}
-			else
+			case EKind::Struct:
+			case EKind::Enum:
+			case EKind::Flags:
+			case EKind::Custom:
+				if (Extras.bRowOverlay && info->Kind == EKind::Struct)
+				{
+					WriteRef(GetOverlayName(info->Name).View(), Extras);
+				}
+				else
+				{
+					WriteRef(info->Name, Extras);
+				}
+				return;
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef:
 			{
-				WriteRef(info->Name, Extras);
+				SValueExtras reference = Extras;
+				reference.bNullable = false;   // the def takes null itself
+				WriteRef(AssetRefDef, reference);
+				return;
 			}
-			return;
-		case EKind::AssetRef: case EKind::SoftAssetRef:
-		{
-			SValueExtras reference = Extras;
-			reference.bNullable = false;   // the def takes null itself
-			WriteRef(AssetRefDef, reference);
-			return;
-		}
-		case EKind::RowRef: case EKind::SoftRowRef:
-		{
-			SValueExtras reference = Extras;
-			reference.bNullable = false;
-			WriteRef(RowRefDef, reference);
-			return;
-		}
-		default:
-			break;
+			case EKind::RowRef:
+			case EKind::SoftRowRef:
+			{
+				SValueExtras reference = Extras;
+				reference.bNullable = false;
+				WriteRef(RowRefDef, reference);
+				return;
+			}
+			default: break;
 		}
 
 		B.BeginMap(0u, 0u);
 		switch (info->Kind)
 		{
-		case EKind::Bool:
-			KeyType("boolean", Extras.bNullable);
-			break;
-		case EKind::Float: case EKind::Double:
-			KeyType("number", Extras.bNullable);
-			WriteBounds(Extras.Min, Extras.Max);
-			break;
-		case EKind::String:
-			KeyType("string", Extras.bNullable);
-			if (Extras.bRequired)
-			{
-				KeyNumber("minLength", 1.0);
-			}
-			break;
-		case EKind::Array:
-			if (!Extras.KeyField.IsEmpty())
-			{
-				// meta::Keyed: a mapping keyed by the key field (§6.3.3); an entry may be a tombstone.
+			case EKind::Bool: KeyType("boolean", Extras.bNullable); break;
+			case EKind::Float:
+			case EKind::Double:
+				KeyType("number", Extras.bNullable);
+				WriteBounds(Extras.Min, Extras.Max);
+				break;
+			case EKind::String:
+				KeyType("string", Extras.bNullable);
+				if (Extras.bRequired)
+				{
+					KeyNumber("minLength", 1.0);
+				}
+				break;
+			case EKind::Array:
+				if (!Extras.KeyField.IsEmpty())
+				{
+					// meta::Keyed: a mapping keyed by the key field (§6.3.3); an entry may be a tombstone.
+					KeyType("object", Extras.bNullable);
+					WriteReservedKeys();
+					Key("additionalProperties");
+					WriteValue(info->Element, ForElement(Extras, true));
+				}
+				else
+				{
+					KeyType("array", Extras.bNullable);
+					Key("items");
+					WriteValue(info->Element, ForElement(Extras, false));
+					if (Extras.bRequired)
+					{
+						KeyNumber("minItems", 1.0);
+					}
+				}
+				break;
+			case EKind::StringMap:
 				KeyType("object", Extras.bNullable);
 				WriteReservedKeys();
 				Key("additionalProperties");
 				WriteValue(info->Element, ForElement(Extras, true));
-			}
-			else
-			{
-				KeyType("array", Extras.bNullable);
-				Key("items");
-				WriteValue(info->Element, ForElement(Extras, false));
-				if (Extras.bRequired)
+				break;
+			default:
+				if (detail::IsIntegerKind(info->Kind))
 				{
-					KeyNumber("minItems", 1.0);
+					KeyType("integer", Extras.bNullable);
+					std::optional<double> min;
+					std::optional<double> max;
+					GetIntegerBounds(info->Kind, min, max);
+					if (Extras.Min.has_value() && std::isfinite(*Extras.Min)
+						&& (!min.has_value() || *Extras.Min > *min))
+					{
+						min = Extras.Min;
+					}
+					if (Extras.Max.has_value() && std::isfinite(*Extras.Max)
+						&& (!max.has_value() || *Extras.Max < *max))
+					{
+						max = Extras.Max;
+					}
+					WriteBounds(min, max);
 				}
-			}
-			break;
-		case EKind::StringMap:
-			KeyType("object", Extras.bNullable);
-			WriteReservedKeys();
-			Key("additionalProperties");
-			WriteValue(info->Element, ForElement(Extras, true));
-			break;
-		default:
-			if (detail::IsIntegerKind(info->Kind))
-			{
-				KeyType("integer", Extras.bNullable);
-				std::optional<double> min;
-				std::optional<double> max;
-				GetIntegerBounds(info->Kind, min, max);
-				if (Extras.Min.has_value() && std::isfinite(*Extras.Min) && (!min.has_value() || *Extras.Min > *min))
-				{
-					min = Extras.Min;
-				}
-				if (Extras.Max.has_value() && std::isfinite(*Extras.Max) && (!max.has_value() || *Extras.Max < *max))
-				{
-					max = Extras.Max;
-				}
-				WriteBounds(min, max);
-			}
-			// Kinds M5 refuses at registration (EntityRef, the gameplay tags) accept anything.
-			break;
+				// Kinds M5 refuses at registration (EntityRef, the gameplay tags) accept anything.
+				break;
 		}
 		WriteAnnotations(Extras);
 		B.End();
@@ -611,7 +645,10 @@ private:
 		return extras;
 	}
 
-	void CollectFields (const STypeInfo& Info, uint32 Depth, std::vector<std::pair<const STypeInfo*, size_t>>& Out) const
+	void CollectFields (
+		const STypeInfo& Info,
+		uint32 Depth,
+		std::vector<std::pair<const STypeInfo*, size_t>>& Out) const
 	{
 		if (Info.Base != InvalidTypeId && Depth < CTypeRegistry::MaxTypes)
 		{
@@ -639,10 +676,15 @@ private:
 		KeyText("type", "object");
 		if (bOverlay)
 		{
-			KeyText("description", FString::Format("{} as a table row's meta::Instanceable field: overridden per sub-field, "
-				"and a sub-field may be null to drop what Defaults set.", Info.Name).View());
+			KeyText(
+				"description",
+				FString::Format(
+					"{} as a table row's meta::Instanceable field: overridden per sub-field, "
+					"and a sub-field may be null to drop what Defaults set.",
+					Info.Name).View());
 		}
-		else if (Info.bBound && Info.Desc != nullptr && Info.Desc->Meta != nullptr && !Info.Desc->Meta->Tooltip.IsEmpty())
+		else if (Info.bBound && Info.Desc != nullptr && Info.Desc->Meta != nullptr
+			&& !Info.Desc->Meta->Tooltip.IsEmpty())
 		{
 			KeyText("description", Info.Desc->Meta->Tooltip);
 		}
@@ -655,7 +697,9 @@ private:
 			B.BeginMap(0u, 0u);
 			KeyText("type", "string");
 			KeyText("pattern", NativeIdPattern);
-			KeyText("description", "The row's pinned id (§4.3): written when the row was renamed, so referrers keep "
+			KeyText(
+				"description",
+				"The row's pinned id (§4.3): written when the row was renamed, so referrers keep "
 				"resolving.");
 			B.End();
 			Key("$note");
@@ -668,7 +712,8 @@ private:
 			// The frt.Material branch's `base:` (M7 decision 14): a reserved document key, no field (registration refuses a
 			// field serialized `base`), so it is declared here, beside the fields, as the reference map it is.
 			SValueExtras extras;
-			extras.Description = "The material this one inherits from (§6.4, §14.1): what this document leaves out comes from it. "
+			extras.Description =
+				"The material this one inherits from (§6.4, §14.1): what this document leaves out comes from it. "
 				"A reserved document key, never a field.";
 			Key(BaseKey);
 			WriteRef(AssetRefDef, extras);
@@ -697,8 +742,8 @@ private:
 					continue;
 				}
 				SValueExtras extras = GetFieldExtras(*owner, index, bRow);
-				const FString description = FString::Format("Former name of {}: read as {}, and the next save writes {}.",
-					field.Name, field.Name, field.Name);
+				const FString description = FString::Format(
+					"Former name of {}: read as {}, and the next save writes {}.", field.Name, field.Name, field.Name);
 				extras.Description = description.View();
 				extras.Deprecation = FString::Format("renamed to {}", field.Name);
 				Key(former);
@@ -714,7 +759,9 @@ private:
 	{
 		B.BeginMap(0u, 0u);
 		KeyText("type", "object");
-		KeyText("description", "A data table (§3.6): rows of one reflected row type, keyed by row key, storing overrides "
+		KeyText(
+			"description",
+			"A data table (§3.6): rows of one reflected row type, keyed by row key, storing overrides "
 			"of Defaults and the row type's C++ defaults.");
 		Key("required");
 		TextList({ FStringView("$rowType") });
@@ -883,11 +930,15 @@ private:
 	{
 		B.BeginMap(0u, 0u);
 		KeyType("object", true);
-		KeyText("description", bRow
-			? FStringView("A reference to a table row (§4.4): the table's GUID, the row key, the row's id when it differs "
-				"from the key's hash, and a path hint; or null.")
-			: FStringView("A reference to an asset (§4.4): its GUID, a sub-asset label or native id, and a path hint; or "
-				"null."));
+		KeyText(
+			"description",
+			bRow
+				? FStringView(
+					"A reference to a table row (§4.4): the table's GUID, the row key, the row's id when it differs "
+					"from the key's hash, and a path hint; or null.")
+				: FStringView(
+					"A reference to an asset (§4.4): its GUID, a sub-asset label or native id, and a path hint; or "
+					"null."));
 		Key("required");
 		if (bRow)
 		{
@@ -948,7 +999,8 @@ private:
 		}
 		defs.push_back({ FString(AssetRefDef), InvalidTypeId, false });
 		defs.push_back({ FString(RowRefDef), InvalidTypeId, false });
-		std::sort(defs.begin(), defs.end(), [] (const SDef& A, const SDef& B) { return A.Name.View() < B.Name.View(); });
+		std::sort(
+			defs.begin(), defs.end(), [] (const SDef& A, const SDef& B) { return A.Name.View() < B.Name.View(); });
 
 		B.BeginMap(0u, 0u);
 		for (const SDef& def : defs)
@@ -986,54 +1038,49 @@ private:
 
 	// ---- Printing ----
 
-	static void AppendIndent (FString& Out, uint32 Indent)
-	{
-		Out.AppendChars(' ', Indent);
-	}
+	static void AppendIndent (FString& Out, uint32 Indent) { Out.AppendChars(' ', Indent); }
 
 	static void AppendJson (HDataNode Node, uint32 Indent, FString& Out)
 	{
 		switch (Node.GetKind())
 		{
-		case EDataNodeKind::Map:
-		case EDataNodeKind::Sequence:
-		{
-			const bool bMap = Node.IsMap();
-			const uint32 count = Node.GetCount();
-			if (count == 0u)
+			case EDataNodeKind::Map:
+			case EDataNodeKind::Sequence:
 			{
-				Out += bMap ? "{}" : "[]";
+				const bool bMap = Node.IsMap();
+				const uint32 count = Node.GetCount();
+				if (count == 0u)
+				{
+					Out += bMap ? "{}" : "[]";
+					return;
+				}
+				Out += bMap ? "{\n" : "[\n";
+				for (uint32 i = 0u; i < count; ++i)
+				{
+					AppendIndent(Out, Indent + 2u);
+					if (bMap)
+					{
+						json::AppendJsonString(Out, Node.GetKey(i));
+						Out += ": ";
+					}
+					AppendJson(Node.GetValue(i), Indent + 2u, Out);
+					Out += i + 1u < count ? ",\n" : "\n";
+				}
+				AppendIndent(Out, Indent);
+				Out += bMap ? '}' : ']';
 				return;
 			}
-			Out += bMap ? "{\n" : "[\n";
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				AppendIndent(Out, Indent + 2u);
-				if (bMap)
+			case EDataNodeKind::Scalar:
+				if (Node.GetScalarStyle() == EScalarStyle::Plain)
 				{
-					json::AppendJsonString(Out, Node.GetKey(i));
-					Out += ": ";
+					Out += Node.GetText();
 				}
-				AppendJson(Node.GetValue(i), Indent + 2u, Out);
-				Out += i + 1u < count ? ",\n" : "\n";
-			}
-			AppendIndent(Out, Indent);
-			Out += bMap ? '}' : ']';
-			return;
-		}
-		case EDataNodeKind::Scalar:
-			if (Node.GetScalarStyle() == EScalarStyle::Plain)
-			{
-				Out += Node.GetText();
-			}
-			else
-			{
-				json::AppendJsonString(Out, Node.GetText());
-			}
-			return;
-		default:
-			Out += "null";
-			return;
+				else
+				{
+					json::AppendJsonString(Out, Node.GetText());
+				}
+				return;
+			default: Out += "null"; return;
 		}
 	}
 
@@ -1053,7 +1100,11 @@ private:
 #endif
 
 
-bool WriteJsonSchema (const CTypeRegistry& Registry, const SJsonSchemaOptions& Options, FString& Out, SDiagnostic* OutError)
+bool WriteJsonSchema (
+	const CTypeRegistry& Registry,
+	const SJsonSchemaOptions& Options,
+	FString& Out,
+	SDiagnostic* OutError)
 {
 #if FRT_WITH_EDITOR_DATA
 	CSchemaWriter writer(Registry, Options);
@@ -1068,7 +1119,8 @@ bool WriteJsonSchema (const CTypeRegistry& Registry, const SJsonSchemaOptions& O
 	{
 		*OutError = SDiagnostic {};
 		OutError->Severity = ESeverity::Error;
-		OutError->Message = FString("the JSON Schema is written from editor data (Range, Tooltip), which this "
+		OutError->Message = FString(
+			"the JSON Schema is written from editor data (Range, Tooltip), which this "
 			"build does not have: run a tool build (Development)");
 	}
 	return false;

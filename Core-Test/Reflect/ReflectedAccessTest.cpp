@@ -35,12 +35,14 @@ struct SPace
 	int32 Speed = 1;   // formerly Pace
 };
 
+
 struct SRenamed
 {
-	SPace Stats;                // formerly Numbers
+	SPace Stats;   // formerly Numbers
 	TStringMap<SPace> ByMode;
 };
 }
+
 
 FRT_DECLARE_TYPE(reflaccess::SPace, "ReflectedAccess.Pace");
 FRT_DECLARE_TYPE(reflaccess::SRenamed, "ReflectedAccess.Renamed");
@@ -73,6 +75,7 @@ private:
 	CDataTree OwnTree;
 	CDataTree EffectiveTree;
 };
+
 
 std::vector<FString> FieldPaths (const IReflectedAccess& Access, FStringView Path)
 {
@@ -125,13 +128,16 @@ CFakeReferences MakeReferences ()
 std::vector<FString> FieldNames (const IReflectedAccess& Access, FStringView Path)
 {
 	std::vector<FString> names;
-	EXPECT_TRUE(Access.ForEachField(Path, [&names] (const SReflectedField& Field) { names.emplace_back(Field.Field->Name); }));
+	EXPECT_TRUE(
+		Access.ForEachField(Path, [&names] (const SReflectedField& Field) { names.emplace_back(Field.Field->Name); }));
 	return names;
 }
 }
 
 
-TEST(ReflectedAccessTest, ATypedInstanceShowsItsFieldsInDescriptorOrderAndEveryValueReadsBackThroughReadTypedAsTheInstance)
+TEST(
+	ReflectedAccessTest,
+	ATypedInstanceShowsItsFieldsInDescriptorOrderAndEveryValueReadsBackThroughReadTypedAsTheInstance)
 {
 	FRT_TEST_MEMORY_POOL();
 	SWalkTypes types;
@@ -146,9 +152,10 @@ TEST(ReflectedAccessTest, ATypedInstanceShowsItsFieldsInDescriptorOrderAndEveryV
 	EXPECT_TRUE(access.GetReport().Diagnostics.empty());
 
 	// Descriptor order, not member order (TreeWalkersTest.cpp's FRT_REFLECT_STRUCT of WalkTest.Loadout).
-	const std::vector<FString> expected = { "DisplayName", "Damage", "Precise", "Small", "Big", "bAuto", "DamageType", "Modes",
-		"Recoil", "Sway", "Ammo", "FireModes", "Counts", "Charge", "Muzzle", "Icon", "AmmoRow", "Tint", "MagazineSize", "Notes",
-		"Health", "Parts" };
+	const std::vector<FString> expected = {
+		"DisplayName", "Damage", "Precise", "Small", "Big", "bAuto", "DamageType", "Modes", "Recoil", "Sway", "Ammo",
+		"FireModes", "Counts", "Charge", "Muzzle", "Icon", "AmmoRow", "Tint", "MagazineSize", "Notes", "Health", "Parts"
+	};
 	EXPECT_EQ(FieldNames(access, ""), expected);
 
 	// The values, put back together field by field, read back through ReadTyped as the instance; every one differs from its
@@ -190,11 +197,17 @@ TEST(ReflectedAccessTest, ATypedInstanceShowsItsFieldsInDescriptorOrderAndEveryV
 		modeFields.emplace_back(Field.Path, Field.bKeyField);
 		EXPECT_EQ(Field.Value.IsValid(), !Field.bKeyField) << Field.Path.CStr();
 	}));
-	EXPECT_EQ(modeFields, (std::vector<std::pair<FString, bool>> { { "FireModes.Auto.Name", true }, { "FireModes.Auto.Rate", false },
-		{ "FireModes.Auto.Burst", false } }));
+	EXPECT_EQ(
+		modeFields,
+		(std::vector<std::pair<FString, bool>> {
+			{ "FireModes.Auto.Name", true },
+			{ "FireModes.Auto.Rate", false },
+			{ "FireModes.Auto.Burst", false }
+		}));
 	EXPECT_EQ(FieldNames(access, "Parts.$00000000000000a1"), (std::vector<FString> { "Current", "Max" }));
 	EXPECT_FALSE(access.ForEachField("Ammo", [] (const SReflectedField&) { ADD_FAILURE(); })) << "no struct";
-	EXPECT_FALSE(access.ForEachField("FireModes.Burst", [] (const SReflectedField&) { ADD_FAILURE(); })) << "no such entry";
+	EXPECT_FALSE(access.ForEachField("FireModes.Burst", [] (const SReflectedField&) { ADD_FAILURE(); }))
+		<< "no such entry";
 }
 
 TEST(ReflectedAccessTest, PresenceIsWhatDiffersFromTheCppDefaultAndATypedInstanceIsReadOnly)
@@ -204,7 +217,8 @@ TEST(ReflectedAccessTest, PresenceIsWhatDiffersFromTheCppDefaultAndATypedInstanc
 	ASSERT_TRUE(types.Types.IsRegistered());
 	const SLoadout defaults;
 	const CTypedInstanceAccess untouched(types.Loadout, &defaults);
-	ASSERT_TRUE(untouched.ForEachField("", [] (const SReflectedField& Field) { EXPECT_FALSE(Field.bPresent) << Field.Path.CStr(); }));
+	ASSERT_TRUE(untouched.ForEachField(
+		"", [] (const SReflectedField& Field) { EXPECT_FALSE(Field.bPresent) << Field.Path.CStr(); }));
 
 	// A plain struct overrides whole (its every sub-field is the override, as a document writes it), an Instanceable one
 	// per sub-field (§6.5's granularity, MakeOverrides).
@@ -236,8 +250,10 @@ TEST(ReflectedAccessTest, PresenceIsWhatDiffersFromTheCppDefaultAndATypedInstanc
 	CDataTreeEdit value;
 	(void)value.ResetToMap();
 	edit.Value = value.Finish();
-	for (const EReflectedEditOp op : { EReflectedEditOp::Set, EReflectedEditOp::Reset, EReflectedEditOp::AddKey, EReflectedEditOp::RemoveKey,
-		EReflectedEditOp::MoveItem })
+	for (const EReflectedEditOp op : {
+		EReflectedEditOp::Set, EReflectedEditOp::Reset, EReflectedEditOp::AddKey, EReflectedEditOp::RemoveKey,
+		EReflectedEditOp::MoveItem
+	})
 	{
 		edit.Op = op;
 		EXPECT_FALSE(access.RequestEdit(edit));
@@ -277,7 +293,8 @@ TEST(ReflectedAccessTest, AFormerNameNamesItsFieldForEveryReadAndAnOwnKeyStillSa
 	EXPECT_EQ(access.Read("Numbers.Pace").GetText(), "5");
 	EXPECT_EQ(access.Read("Stats.Pace").GetText(), "5");
 	EXPECT_EQ(access.Read("Numbers.Speed").GetText(), "5");
-	EXPECT_EQ(access.Read("ByMode.Pace.Pace").GetText(), "3") << "an entry's key is its own, a former name below it is the field's";
+	EXPECT_EQ(access.Read("ByMode.Pace.Pace").GetText(), "3")
+		<< "an entry's key is its own, a former name below it is the field's";
 	EXPECT_TRUE(access.IsPresent("Numbers.Pace"));
 	EXPECT_FALSE(access.Read("Numbers.Nope").IsValid());
 	EXPECT_EQ(FieldPaths(access, "Numbers"), (std::vector<FString> { "Stats.Speed" }));
@@ -304,7 +321,8 @@ TEST(ReflectedAccessTest, AFormerNameNamesItsFieldForEveryReadAndAnOwnKeyStillSa
 	EXPECT_TRUE(document.IsPresent("Stats.Speed"));
 	EXPECT_TRUE(document.IsPresent("ByMode.fast.Speed"));
 	std::vector<std::pair<FString, bool>> shown;
-	ASSERT_TRUE(document.ForEachField("", [&shown] (const SReflectedField& Field) { shown.emplace_back(Field.Path, Field.bPresent); }));
+	ASSERT_TRUE(document.ForEachField(
+		"", [&shown] (const SReflectedField& Field) { shown.emplace_back(Field.Path, Field.bPresent); }));
 	EXPECT_EQ(shown, (std::vector<std::pair<FString, bool>> { { "Stats", true }, { "ByMode", true } }));
 	ASSERT_TRUE(document.ForEachField("Numbers", [] (const SReflectedField& Field)
 	{
@@ -317,7 +335,8 @@ TEST(ReflectedAccessTest, AFormerNameNamesItsFieldForEveryReadAndAnOwnKeyStillSa
 	CLayersOver both(renamed, Parse("Stats: { Speed: 2, Pace: 8 }\n"), Parse("Stats: { Speed: 2, Pace: 8 }\n"));
 	EXPECT_TRUE(both.IsPresent("Stats.Pace"));
 	EXPECT_FALSE(both.IsPresent("Stats.Nope"));
-	ASSERT_TRUE(both.ForEachField("Stats", [] (const SReflectedField& Field) { EXPECT_EQ(Field.Value.GetText(), "2"); }));
+	ASSERT_TRUE(
+		both.ForEachField("Stats", [] (const SReflectedField& Field) { EXPECT_EQ(Field.Value.GetText(), "2"); }));
 	EXPECT_EQ(both.Read("Stats.Pace").GetText(), "2");
 	EXPECT_EQ(both.Read("Stats.Speed").GetText(), "2");
 }
@@ -327,7 +346,8 @@ TEST(ReflectedAccessTest, AnAccessorIsNeitherCopiedNorMovedAndOneEmplacedInPlace
 	// An accessor's nodes point into the trees it holds: a copy or a move would read the source's trees after the source is
 	// gone, so neither compiles, and the Loaded assets window's pattern (one accessor per selection, emplaced in place over
 	// the last) reads the new instance's values with the old instance and accessor gone.
-	static_assert(!std::is_copy_constructible_v<CTypedInstanceAccess> && !std::is_move_constructible_v<CTypedInstanceAccess>);
+	static_assert(
+		!std::is_copy_constructible_v<CTypedInstanceAccess> && !std::is_move_constructible_v<CTypedInstanceAccess>);
 	static_assert(!std::is_copy_assignable_v<CTypedInstanceAccess> && !std::is_move_assignable_v<CTypedInstanceAccess>);
 	static_assert(!std::is_copy_constructible_v<CTreeLayersAccess> && !std::is_move_constructible_v<CTreeLayersAccess>);
 	FRT_TEST_MEMORY_POOL();
@@ -389,5 +409,6 @@ TEST(ReflectedAccessTest, FieldPathsResolveByTheWalkersRulesAndADollarKeyOrAnUnk
 	EXPECT_FALSE(access.Read("Nope").IsValid());
 	EXPECT_TRUE(access.Read("").IsMap());
 	std::vector<FString> names = FieldNames(access, "");
-	EXPECT_TRUE(std::none_of(names.begin(), names.end(), [] (const FString& Name) { return Name.View().StartsWith('$'); }));
+	EXPECT_TRUE(
+		std::none_of(names.begin(), names.end(), [] (const FString& Name) { return Name.View().StartsWith('$'); }));
 }

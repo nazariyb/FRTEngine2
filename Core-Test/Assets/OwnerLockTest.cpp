@@ -25,7 +25,7 @@ namespace
 class OwnerLockTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		Root = std::filesystem::temp_directory_path()
 			/ FString::Format("FRT Власник 所有者 {}", platform::GetCurrentProcessId()).ToPath() / "Проєкт 项目";
@@ -34,7 +34,7 @@ protected:
 		ASSERT_TRUE(std::filesystem::create_directories(Root, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Root, ec);
@@ -65,12 +65,15 @@ TEST(OwnerLock, TheLockFileTextRoundTrips)
 	owner.StartTime = "2026-10-24T09:41:07Z";
 
 	const FString text = assets::FormatOwnerLock(owner);
-	EXPECT_EQ(text, "Pid=1234\nExe=D:\\Ігри 游戏\\FRTEngine2\\Binaries\\Win64\\Editor-Development-Default.exe\n"
+	EXPECT_EQ(
+		text,
+		"Pid=1234\nExe=D:\\Ігри 游戏\\FRTEngine2\\Binaries\\Win64\\Editor-Development-Default.exe\n"
 		"Started=2026-10-24T09:41:07Z\n");
 	EXPECT_EQ(assets::ParseOwnerLock(text), owner);
 
 	// CRLF (a file someone opened in an editor), unknown keys, a value holding '='.
-	const std::optional<assets::SLockOwner> parsed = assets::ParseOwnerLock("Host=build-01\r\nPid=77\r\nExe=C:\\a=b\\x.exe\r\n");
+	const std::optional<assets::SLockOwner> parsed =
+		assets::ParseOwnerLock("Host=build-01\r\nPid=77\r\nExe=C:\\a=b\\x.exe\r\n");
 	ASSERT_TRUE(parsed.has_value());
 	EXPECT_EQ(parsed->ProcessId, 77u);
 	EXPECT_EQ(parsed->Executable, "C:\\a=b\\x.exe");

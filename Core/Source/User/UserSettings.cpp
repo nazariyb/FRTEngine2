@@ -8,10 +8,12 @@
 
 using namespace frt::names;
 
+
 namespace
 {
 using namespace frt;
 using namespace frt::graphics;
+
 // The panel edits indices into the option lists. Config stores the value the index points
 // at, because an index means something different on another monitor, another machine, or
 // after a display is unplugged.
@@ -22,11 +24,9 @@ SResolution ResolveResolution (const SDisplayOptions& Options, const SDisplaySet
 		return {};
 	}
 
-	const std::span<const SResolution> resolutions =
-		Options.GetResolutions(static_cast<uint8>(Settings.MonitorIndex));
+	const std::span<const SResolution> resolutions = Options.GetResolutions(static_cast<uint8>(Settings.MonitorIndex));
 
-	if (Settings.ResolutionIndex < 0
-		|| static_cast<size_t>(Settings.ResolutionIndex) >= resolutions.size())
+	if (Settings.ResolutionIndex < 0 || static_cast<size_t>(Settings.ResolutionIndex) >= resolutions.size())
 	{
 		return {};
 	}
@@ -50,11 +50,10 @@ std::optional<FString> ResolveRefreshRate (
 		return std::nullopt;
 	}
 
-	const std::span<const uint64> refreshRates = Options.GetRefreshRates(
-		static_cast<uint8>(Settings.MonitorIndex), Settings.ResolutionIndex);
+	const std::span<const uint64> refreshRates =
+		Options.GetRefreshRates(static_cast<uint8>(Settings.MonitorIndex), Settings.ResolutionIndex);
 
-	if (Settings.RefreshRateIndex < 0
-		|| static_cast<size_t>(Settings.RefreshRateIndex) >= refreshRates.size())
+	if (Settings.RefreshRateIndex < 0 || static_cast<size_t>(Settings.RefreshRateIndex) >= refreshRates.size())
 	{
 		return std::nullopt;
 	}
@@ -83,7 +82,7 @@ std::optional<FString> ResolveRefreshRate (
 
 namespace frt
 {
-const SResolution& SDisplaySettings::GetResolution() const
+const SResolution& SDisplaySettings::GetResolution () const
 {
 	if (!Resolution.IsValid())
 	{
@@ -148,10 +147,7 @@ void LoadUserSettings (const config::CConfig& Config, SUserSettings& OutSettings
 }
 
 
-void SaveUserSettings (
-	config::CConfig& Config,
-	const SUserSettings& Settings,
-	const graphics::SDisplayOptions& Options)
+void SaveUserSettings (config::CConfig& Config, const SUserSettings& Settings, const graphics::SDisplayOptions& Options)
 {
 	SaveDisplaySettings(Config, Settings.DisplaySettings, Options);
 }
@@ -160,9 +156,9 @@ void SaveUserSettings (
 bool operator== (const SDisplaySettings& Lhs, const SDisplaySettings& Rhs)
 {
 	return Lhs.MonitorIndex == Rhs.MonitorIndex
-			&& Lhs.ResolutionIndex == Rhs.ResolutionIndex
-			&& Lhs.RefreshRateIndex == Rhs.RefreshRateIndex
-			&& Lhs.FullscreenMode == Rhs.FullscreenMode
-			&& Lhs.bVSync == Rhs.bVSync;
+		&& Lhs.ResolutionIndex == Rhs.ResolutionIndex
+		&& Lhs.RefreshRateIndex == Rhs.RefreshRateIndex
+		&& Lhs.FullscreenMode == Rhs.FullscreenMode
+		&& Lhs.bVSync == Rhs.bVSync;
 }
 }

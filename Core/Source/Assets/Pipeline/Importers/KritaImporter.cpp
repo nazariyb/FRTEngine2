@@ -22,11 +22,12 @@ namespace frt::assets::importers
 namespace
 {
 #if FRT_WITH_DEV_TOOLS
-std::atomic<void (*) (const std::filesystem::path&, uint32)> ReadHook { nullptr };
+std::atomic<void (*)(const std::filesystem::path&, uint32)> ReadHook { nullptr };
 #endif
 
 // The most of a mimetype entry read: its value is one of two short names.
 constexpr uint64 MaxMimetypeBytes = 256u;
+
 
 /**
  * The importer's one ranged-read helper (M9c decision 6): every read of Analyze - the tail, an entry's local header, its data
@@ -50,7 +51,8 @@ public:
 		}
 		if (!Reader.Open(Path, &Error))
 		{
-			bInUse = Reader.GetLastFailure() == platform::EFileFailure::InUse || Reader.GetLastFailure() == platform::EFileFailure::NotFound;
+			bInUse = Reader.GetLastFailure() == platform::EFileFailure::InUse
+				|| Reader.GetLastFailure() == platform::EFileFailure::NotFound;
 			return false;
 		}
 		bMoved = Reader.GetSize() != Before->Size;
@@ -66,7 +68,8 @@ public:
 #if FRT_WITH_DEV_TOOLS
 		if (Reads > 0u)
 		{
-			if (void (*const hook) (const std::filesystem::path&, uint32) = ReadHook.load(std::memory_order_acquire); hook != nullptr)
+			if (void (*const hook)(const std::filesystem::path&, uint32) = ReadHook.load(std::memory_order_acquire);
+				hook != nullptr)
 			{
 				hook(File, Reads);
 			}
@@ -97,8 +100,9 @@ public:
 	{
 		Reader.Close();
 		const std::optional<platform::SFileStat> after = platform::Stat(File);
-		return !bMoved && after.has_value() && Before.has_value() && after->Size == Before->Size && after->LastWriteTime == Before->LastWriteTime
-			&& after->Identity == Before->Identity && !after->bDirectory;
+		return !bMoved && after.has_value() && Before.has_value() && after->Size == Before->Size
+			&& after->LastWriteTime == Before->LastWriteTime && after->Identity == Before->Identity
+			&& !after->bDirectory;
 	}
 
 private:
@@ -110,20 +114,22 @@ private:
 	bool bInUse = false;
 };
 
+
 // What the archive's reads gave.
 enum class EArchive : uint8
 {
 	Ok,
-	Fault,            // a read failed, or the archive is damaged (Error says what): torn or damaged by the stat
-	NoMergedImage,    // a whole archive without a root mergedimage.png: IMP011
-	TooLarge,         // its mergedimage.png is past decision 5's cap, as its directory says (Error says what): no damage
+	Fault,           // a read failed, or the archive is damaged (Error says what): torn or damaged by the stat
+	NoMergedImage,   // a whole archive without a root mergedimage.png: IMP011
+	TooLarge,        // its mergedimage.png is past decision 5's cap, as its directory says (Error says what): no damage
 };
 
 // Entry's local header, read through Reads and checked against the central directory: OutDataOffset, where its data starts.
 bool ReadLocalHeader (CRangedReads& Reads, const SZipEntry& Entry, uint64& OutDataOffset, FString& Error)
 {
 	std::vector<uint8> header;
-	const uint64 length = (std::min)(uint64 { ZipLocalHeaderBytes } + Entry.NameBytes, Reads.GetSize() - Entry.LocalHeaderOffset);
+	const uint64 length =
+		(std::min)(uint64 { ZipLocalHeaderBytes } + Entry.NameBytes, Reads.GetSize() - Entry.LocalHeaderOffset);
 	if (!Reads.Read(Entry.LocalHeaderOffset, length, header, Error))
 	{
 		Error = FString::Format("the local header of '{}' cannot be read: {}", Entry.Name, Error);
@@ -149,7 +155,8 @@ EZipRead ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vecto
 		return extractable;
 	}
 	std::vector<uint8> region;
-	if (!Reads.Read(Entry.LocalHeaderOffset, dataOffset + Entry.CompressedSize - Entry.LocalHeaderOffset, region, Error))
+	if (!Reads.Read(
+		Entry.LocalHeaderOffset, dataOffset + Entry.CompressedSize - Entry.LocalHeaderOffset, region, Error))
 	{
 		return EZipRead::Damaged;
 	}
@@ -208,8 +215,10 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	{
 		if (mimetype->UncompressedSize > MaxMimetypeBytes || mimetype->CompressedSize > ZipPrefixInputBytes)
 		{
-			OutMimetypeWarning = FString::Format("its mimetype entry is {} bytes, not {} or {}: not a Krita or OpenRaster file, read for its {} alone",
-				mimetype->UncompressedSize, FStringView(KritaMimetype), FStringView(OpenRasterMimetype), FStringView(KritaMergedImageName));
+			OutMimetypeWarning = FString::Format(
+				"its mimetype entry is {} bytes, not {} or {}: not a Krita or OpenRaster file, read for its {} alone",
+				mimetype->UncompressedSize, FStringView(KritaMimetype), FStringView(OpenRasterMimetype),
+				FStringView(KritaMergedImageName));
 		}
 		else
 		{
@@ -219,7 +228,8 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 			if (read == EZipRead::Unsupported)
 			{
 				// Encrypted, or compressed by a method FRT does not read: neither Krita's nor OpenRaster's, and no damage.
-				OutMimetypeWarning = FString::Format("its mimetype entry cannot be read ({}): not a Krita or OpenRaster file, read for its {} alone",
+				OutMimetypeWarning = FString::Format(
+					"its mimetype entry cannot be read ({}): not a Krita or OpenRaster file, read for its {} alone",
 					mimetypeError, FStringView(KritaMergedImageName));
 			}
 			else if (read != EZipRead::Ok)
@@ -230,8 +240,10 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 			const FStringView text(reinterpret_cast<const char*>(value.data()), value.size());
 			if (read == EZipRead::Ok && text != FStringView(KritaMimetype) && text != FStringView(OpenRasterMimetype))
 			{
-				OutMimetypeWarning = FString::Format("its mimetype is \"{}\", not {} or {}: not a Krita or OpenRaster file, read for its {} alone",
-					FString::FromUtf8Lossy(text), FStringView(KritaMimetype), FStringView(OpenRasterMimetype), FStringView(KritaMergedImageName));
+				OutMimetypeWarning = FString::Format(
+					"its mimetype is \"{}\", not {} or {}: not a Krita or OpenRaster file, read for its {} alone",
+					FString::FromUtf8Lossy(text), FStringView(KritaMimetype), FStringView(OpenRasterMimetype),
+					FStringView(KritaMergedImageName));
 			}
 		}
 	}
@@ -288,6 +300,7 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	return EArchive::Ok;
 }
 
+
 /**
  * Texture.Krita (§7.11, §7.12; M9c decisions 5-8, 12): a Krita document (`.kra`) or an OpenRaster image (`.ora`) - a zip
  * archive whose root mergedimage.png is the flattened image - is a texture with the Texture importer's record and settings
@@ -305,13 +318,16 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 class CKritaImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Texture.Krita");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& Settings,
+		SAnalyzeResult& Out) const override
 	{
 		std::vector<ETextureColorSpace> variants;
 		if (!ReadTextureVariants(In, Settings, Out, variants))
@@ -323,7 +339,8 @@ public:
 		if (!reads.Open(In.Path, error))
 		{
 			Out.bSourceChanged = reads.WasInUse();
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the archive: {}", error)));
+			Out.Diagnostics.push_back(
+				MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the archive: {}", error)));
 			return false;
 		}
 		SImageInfo info;
@@ -332,47 +349,61 @@ public:
 		if (!reads.Finish())
 		{
 			Out.bSourceChanged = true;
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error,
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error,
 				"the archive changed while it was read (a save still copying it?): it is read again once it settles"));
 			return false;
 		}
 		if (archive == EArchive::NoMergedImage)
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the archive has no {} at its root, the flattened "
-				"image a texture is built from: save it again from Krita, whose saves store one", FStringView(KritaMergedImageName)), Imp011));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error,
+				FString::Format(
+					"the archive has no {} at its root, the flattened "
+					"image a texture is built from: save it again from Krita, whose saves store one",
+					FStringView(KritaMergedImageName)),
+				Imp011));
 			return false;
 		}
 		if (archive == EArchive::TooLarge)
 		{
 			// No damage: the Translate's extraction would refuse it (decision 5's cap), so Analyze does, naming the cap.
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the archive's {} is too large to extract: {}",
-				FStringView(KritaMergedImageName), error)));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error,
+				FString::Format(
+					"the archive's {} is too large to extract: {}", FStringView(KritaMergedImageName), error)));
 			return false;
 		}
 		if (archive != EArchive::Ok)
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the archive is damaged: {}", error)));
+			Out.Diagnostics.push_back(
+				MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the archive is damaged: {}", error)));
 			return false;
 		}
 		if (!mimetypeWarning.IsEmpty())
 		{
 			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Warning, std::move(mimetypeWarning)));
 		}
-		AddTextureRecord(Out, info.Width, info.Height, info.Channels, info.Channels == 2 || info.Channels == 4, variants);
+		AddTextureRecord(
+			Out, info.Width, info.Height, info.Channels, info.Channels == 2 || info.Channels == 4, variants);
 		return true;
 	}
 
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		GetTextureBuilds(Analysis, Out);
 	}
 
-	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Translate (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		return TranslateKritaImage(Context, Out);
 	}
 };
 }
+
 
 const IAssetImporter& GetKritaImporter () noexcept
 {
@@ -381,7 +412,7 @@ const IAssetImporter& GetKritaImporter () noexcept
 }
 
 #if FRT_WITH_DEV_TOOLS
-void SetKritaReadHookForTest (void (*Hook) (const std::filesystem::path& File, uint32 Read))
+void SetKritaReadHookForTest (void (*Hook)(const std::filesystem::path& File, uint32 Read))
 {
 	ReadHook.store(Hook, std::memory_order_release);
 }

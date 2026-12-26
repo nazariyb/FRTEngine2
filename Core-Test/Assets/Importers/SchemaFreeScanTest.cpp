@@ -59,7 +59,8 @@ SGuid Guid (FStringView Text)
 
 TEST(SchemaFreeScanTest, AssetMapsBecomeSchemalessEdges)
 {
-	const SAnalyzeResult result = Scan(FString::Format(R"(Icon:   {{ $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, path: /Project/UI/Icons/rifle.png }}
+	const SAnalyzeResult result = Scan(FString::Format(
+		R"(Icon:   {{ $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, path: /Project/UI/Icons/rifle.png }}
 Mesh:   {{ $asset: {0}, sub: "mesh:Body", path: /Project/Characters/Hero/Hero.gltf }}
 Socket: {{ $asset: {0}, sub: $3f9c0a7e5d21b864 }}
 Ammo:   {{ $asset: {1}, row: Rifle556, path: /Project/Data/Ammo.frt }}
@@ -69,7 +70,8 @@ Nested:
   List:
     - {{ $asset: {0} }}
     - {{ $asset: null }}
-)", HeroGuid, AmmoGuid));
+)",
+		HeroGuid, AmmoGuid));
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
 	ASSERT_EQ(result.Edges.size(), 6u);
 	EXPECT_TRUE(result.SubEntries.empty());
@@ -107,7 +109,8 @@ Nested:
 
 TEST(SchemaFreeScanTest, MalformedReferencesAreWarningsWithPositions)
 {
-	const SAnalyzeResult result = Scan(FString::Format(R"(A: {{ $asset: not-a-guid }}
+	const SAnalyzeResult result = Scan(FString::Format(
+		R"(A: {{ $asset: not-a-guid }}
 B: {{ $asset: 00000000000000000000000000000000 }}
 C: {{ $asset: {0}, sub: Body }}
 D: {{ $asset: {0}, sub: $12 }}
@@ -115,7 +118,8 @@ E: {{ $asset: {0}, row: X, id: 12 }}
 F: {{ $asset: {0}, sub: "mesh:A", row: X }}
 G: {{ $asset: {0}, path: Project/relative }}
 H: {{ $asset: [ {0} ] }}
-)", HeroGuid));
+)",
+		HeroGuid));
 	// G keeps its edge without the hint; every other line is no reference.
 	ASSERT_EQ(result.Edges.size(), 1u);
 	EXPECT_EQ(result.Edges[0].FieldPath, "G");
@@ -136,7 +140,8 @@ H: {{ $asset: [ {0} ] }}
 
 TEST(SchemaFreeScanTest, TableRowsBecomeSubEntries)
 {
-	const SAnalyzeResult result = Scan(FString::Format(R"($type: frt.DataTable
+	const SAnalyzeResult result = Scan(FString::Format(
+		R"($type: frt.DataTable
 $rowType: Game.AmmoRow
 $rowVersion: 2
 Defaults:
@@ -152,7 +157,8 @@ Rows:
     $id: $4c1f9e27a05d3b68
     Damage: 9
   Empty: null
-)", HeroGuid));
+)",
+		HeroGuid));
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
 	ASSERT_EQ(result.SubEntries.size(), 4u);
 	EXPECT_EQ(result.SubEntries[0].Label, "Pistol9mm");
@@ -176,7 +182,8 @@ Rows:
 
 TEST(SchemaFreeScanTest, BadRowsAreErrorsAndGetNoSubEntry)
 {
-	const SAnalyzeResult result = Scan(FString::Format(R"($type: frt.DataTable
+	const SAnalyzeResult result = Scan(FString::Format(
+		R"($type: frt.DataTable
 Rows:
   Good:
     X: 1
@@ -190,7 +197,8 @@ Rows:
     X: 1
   Renamed:
     $id: ${1:016x}
-)", HeroGuid, MakeSubId("row:Buckshot")));
+)",
+		HeroGuid, MakeSubId("row:Buckshot")));
 	// Only "Good" and "Buckshot" register: a case-only duplicate, a bad key, a malformed pin, and a pin that
 	// collides with another row's id are errors.
 	ASSERT_EQ(result.SubEntries.size(), 2u);

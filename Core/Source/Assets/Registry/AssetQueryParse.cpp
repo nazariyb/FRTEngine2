@@ -12,6 +12,7 @@ namespace frt::assets
 {
 // ---------------- Parse ----------------
 
+
 namespace
 {
 [[nodiscard]] bool IsSpace (char Ch) noexcept
@@ -28,6 +29,7 @@ namespace
 {
 	return IsKeyStart(Ch) || (Ch >= '0' && Ch <= '9') || Ch == '.';
 }
+
 
 /**
  * Recursive descent straight over the bytes (no token list): a term's shape depends on what follows a key (an
@@ -77,7 +79,16 @@ public:
 	}
 
 private:
-	enum class EOperator : uint8 { Match, Eq, Ne, Lt, Le, Gt, Ge };
+	enum class EOperator : uint8
+	{
+		Match,
+		Eq,
+		Ne,
+		Lt,
+		Le,
+		Gt,
+		Ge
+	};
 
 	FStringView Text;
 	uint32 Position = 0u;
@@ -88,6 +99,7 @@ private:
 	FString ErrorMessage;
 
 	[[nodiscard]] bool AtEnd () const noexcept { return Position >= Text.Len(); }
+
 	[[nodiscard]] char Peek (uint32 Ahead = 0u) const noexcept
 	{
 		return Position + Ahead < Text.Len() ? Text[Position + Ahead] : '\0';
@@ -146,12 +158,14 @@ private:
 
 	[[nodiscard]] uint32 Column (uint32 Offset) const noexcept { return Offset + 1u; }
 
+
 	// What an AND list held: filters, and whole-query options (rows, order:, limit:), which go to the top query.
 	struct STermCounts
 	{
 		uint32 Filters = 0u;
 		uint32 Options = 0u;
 	};
+
 
 	// Every `or` branch needs a filter of its own: an empty branch or one of options only would match everything.
 	// A query of options only ("order:Name", "rows") is fine.
@@ -176,7 +190,8 @@ private:
 		{
 			if (first.Filters == 0u)
 			{
-				return Fail(firstStart, "expected a term before 'or' (rows, order: and limit: apply to the whole query)");
+				return Fail(
+					firstStart, "expected a term before 'or' (rows, order: and limit: apply to the whole query)");
 			}
 			const uint32 orPosition = Position;
 			Position += 2u;
@@ -189,8 +204,11 @@ private:
 			}
 			if (counts.Filters == 0u)
 			{
-				return Fail(counts.Options != 0u ? orPosition : Position,
-					counts.Options != 0u ? "expected a term after 'or' (rows, order: and limit: apply to the whole query)" : "expected a term after 'or'");
+				return Fail(
+					counts.Options != 0u ? orPosition : Position,
+					counts.Options != 0u
+						? "expected a term after 'or' (rows, order: and limit: apply to the whole query)"
+						: "expected a term after 'or'");
 			}
 		}
 		if (branches.size() == 1u)
@@ -227,7 +245,8 @@ private:
 	{
 		const auto append = [] (auto& Destination, auto& Source)
 		{
-			Destination.insert(Destination.end(), std::make_move_iterator(Source.begin()), std::make_move_iterator(Source.end()));
+			Destination.insert(
+				Destination.end(), std::make_move_iterator(Source.begin()), std::make_move_iterator(Source.end()));
 		};
 		append(Into.Types, From.Types);
 		append(Into.Folders, From.Folders);
@@ -340,26 +359,31 @@ private:
 		const char second = At + 1u < Text.Len() ? Text[At + 1u] : '\0';
 		switch (first)
 		{
-		case ':': OutOp = EOperator::Match; OutLength = 1u; return true;
-		case '=': OutOp = EOperator::Eq; OutLength = 1u; return true;
-		case '!':
-			if (second == '=')
-			{
-				OutOp = EOperator::Ne;
-				OutLength = 2u;
+			case ':':
+				OutOp = EOperator::Match;
+				OutLength = 1u;
 				return true;
-			}
-			return false;
-		case '<':
-			OutOp = second == '=' ? EOperator::Le : EOperator::Lt;
-			OutLength = second == '=' ? 2u : 1u;
-			return true;
-		case '>':
-			OutOp = second == '=' ? EOperator::Ge : EOperator::Gt;
-			OutLength = second == '=' ? 2u : 1u;
-			return true;
-		default:
-			return false;
+			case '=':
+				OutOp = EOperator::Eq;
+				OutLength = 1u;
+				return true;
+			case '!':
+				if (second == '=')
+				{
+					OutOp = EOperator::Ne;
+					OutLength = 2u;
+					return true;
+				}
+				return false;
+			case '<':
+				OutOp = second == '=' ? EOperator::Le : EOperator::Lt;
+				OutLength = second == '=' ? 2u : 1u;
+				return true;
+			case '>':
+				OutOp = second == '=' ? EOperator::Ge : EOperator::Gt;
+				OutLength = second == '=' ? 2u : 1u;
+				return true;
+			default: return false;
 		}
 	}
 
@@ -367,13 +391,13 @@ private:
 	{
 		switch (Op)
 		{
-		case EOperator::Match: return ":";
-		case EOperator::Eq:    return "=";
-		case EOperator::Ne:    return "!=";
-		case EOperator::Lt:    return "<";
-		case EOperator::Le:    return "<=";
-		case EOperator::Gt:    return ">";
-		case EOperator::Ge:    return ">=";
+			case EOperator::Match: return ":";
+			case EOperator::Eq: return "=";
+			case EOperator::Ne: return "!=";
+			case EOperator::Lt: return "<";
+			case EOperator::Le: return "<=";
+			case EOperator::Gt: return ">";
+			case EOperator::Ge: return ">=";
 		}
 		return "?";
 	}
@@ -382,13 +406,13 @@ private:
 	{
 		switch (Op)
 		{
-		case EOperator::Match: return ECompare::Match;
-		case EOperator::Eq:    return ECompare::Eq;
-		case EOperator::Ne:    return ECompare::Ne;
-		case EOperator::Lt:    return ECompare::Lt;
-		case EOperator::Le:    return ECompare::Le;
-		case EOperator::Gt:    return ECompare::Gt;
-		case EOperator::Ge:    return ECompare::Ge;
+			case EOperator::Match: return ECompare::Match;
+			case EOperator::Eq: return ECompare::Eq;
+			case EOperator::Ne: return ECompare::Ne;
+			case EOperator::Lt: return ECompare::Lt;
+			case EOperator::Le: return ECompare::Le;
+			case EOperator::Gt: return ECompare::Gt;
+			case EOperator::Ge: return ECompare::Ge;
 		}
 		return ECompare::Eq;
 	}
@@ -432,7 +456,8 @@ private:
 				++Position;
 				return true;
 			}
-			if (ch == '\\' && Position + 1u < Text.Len() && (Text[Position + 1u] == '"' || Text[Position + 1u] == '\'' || Text[Position + 1u] == '\\'))
+			if (ch == '\\' && Position + 1u < Text.Len()
+				&& (Text[Position + 1u] == '"' || Text[Position + 1u] == '\'' || Text[Position + 1u] == '\\'))
 			{
 				Out += Text[Position + 1u];
 				Position += 2u;
@@ -448,7 +473,11 @@ private:
 	{
 		if (!IsDelimiterAt(Position, bInList))
 		{
-			return Fail(Position, bInList ? "expected ',', ')' or a space after the closing quote" : "expected a space after the closing quote");
+			return Fail(
+				Position,
+				bInList
+					? "expected ',', ')' or a space after the closing quote"
+					: "expected a space after the closing quote");
 		}
 		return true;
 	}
@@ -530,7 +559,7 @@ private:
 		Position += 2u;   // "in"
 		SkipSpace();
 		const uint32 open = Position;
-		++Position;       // "("
+		++Position;   // "("
 		SQueryPredicate predicate;
 		predicate.Key = FString(Key);
 		predicate.Op = ECompare::In;
@@ -576,7 +605,9 @@ private:
 
 	[[nodiscard]] static bool IsReservedKey (FStringView Key) noexcept
 	{
-		static constexpr FStringLiteral Reserved[] = { "type", "t", "dir", "label", "table", "ref", "dep", "is", "order", "limit" };
+		static constexpr FStringLiteral Reserved[] = {
+			"type", "t", "dir", "label", "table", "ref", "dep", "is", "order", "limit"
+		};
 		for (const FStringLiteral word : Reserved)
 		{
 			if (Key.Equals<ESearchCase::IgnoreCaseAscii>(word))
@@ -593,11 +624,21 @@ private:
 		{
 			return true;
 		}
-		return Fail(OpPosition, bAllowEq ? FString::Format("{} takes ':' or '=', not '{}'", Key, GetOperatorText(Op))
-			: FString::Format("{} takes ':', not '{}'", Key, GetOperatorText(Op)));
+		return Fail(
+			OpPosition,
+			bAllowEq
+				? FString::Format("{} takes ':' or '=', not '{}'", Key, GetOperatorText(Op))
+				: FString::Format("{} takes ':', not '{}'", Key, GetOperatorText(Op)));
 	}
 
-	bool ParseKeyedTerm (SAssetQuery& Into, FStringView Key, EOperator Op, uint32 Start, uint32 OpPosition, uint32 Depth, bool& bOutOption)
+	bool ParseKeyedTerm (
+		SAssetQuery& Into,
+		FStringView Key,
+		EOperator Op,
+		uint32 Start,
+		uint32 OpPosition,
+		uint32 Depth,
+		bool& bOutOption)
 	{
 		const auto is = [Key] (FStringView Word) { return Key.Equals<ESearchCase::IgnoreCaseAscii>(Word); };
 		FString value;
@@ -614,7 +655,8 @@ private:
 		}
 		if (is("dir"))
 		{
-			if (!RequireOperator(Op, true, "dir", OpPosition) || !ParseValue(value, bQuoted, false, OpPosition, "a folder's mount path"))
+			if (!RequireOperator(Op, true, "dir", OpPosition)
+				|| !ParseValue(value, bQuoted, false, OpPosition, "a folder's mount path"))
 			{
 				return false;
 			}
@@ -674,7 +716,8 @@ private:
 		}
 		if (is("is"))
 		{
-			if (!RequireOperator(Op, false, "is", OpPosition) || !ParseValue(value, bQuoted, false, OpPosition, "a predicate after 'is:'"))
+			if (!RequireOperator(Op, false, "is", OpPosition)
+				|| !ParseValue(value, bQuoted, false, OpPosition, "a predicate after 'is:'"))
 			{
 				return false;
 			}
@@ -702,7 +745,8 @@ private:
 			{
 				return Fail(Start, "order: is given twice");
 			}
-			if (!RequireOperator(Op, false, "order", OpPosition) || !ParseName(value, bQuoted, OpPosition, "a key to order by"))
+			if (!RequireOperator(Op, false, "order", OpPosition)
+				|| !ParseName(value, bQuoted, OpPosition, "a key to order by"))
 			{
 				return false;
 			}
@@ -737,11 +781,13 @@ private:
 			{
 				return Fail(Start, "limit: is given twice");
 			}
-			if (!RequireOperator(Op, false, "limit", OpPosition) || !ParseValue(value, bQuoted, false, OpPosition, "a number after 'limit:'"))
+			if (!RequireOperator(Op, false, "limit", OpPosition)
+				|| !ParseValue(value, bQuoted, false, OpPosition, "a number after 'limit:'"))
 			{
 				return false;
 			}
-			const bool bDigits = std::all_of(value.View().begin(), value.View().end(), [] (char Ch) { return Ch >= '0' && Ch <= '9'; });
+			const bool bDigits =
+				std::all_of(value.View().begin(), value.View().end(), [] (char Ch) { return Ch >= '0' && Ch <= '9'; });
 			const std::optional<uint32> count = bDigits ? value.View().ToUInt32() : std::nullopt;
 			if (bQuoted || !count || *count == 0u)
 			{
@@ -768,6 +814,7 @@ private:
 	}
 };
 }
+
 
 std::optional<SAssetQuery> SAssetQuery::Parse (FStringView Text, SDiagnostic* OutError)
 {

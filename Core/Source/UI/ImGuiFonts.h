@@ -12,6 +12,7 @@
 struct ImFont;
 struct ImFontAtlas;
 
+
 namespace frt::assets
 {
 class CAssetManager;
@@ -27,6 +28,7 @@ struct SFontFile
 	FString Name;
 	std::vector<uint8> Bytes;
 };
+
 
 /**
  * The UI font: Roboto Medium (Latin, Greek, Cyrillic) with fallbacks merged into the same ImFont
@@ -59,7 +61,11 @@ public:
 	// Fonts (the primary first, then the fallbacks in merge order: assets::builtin::UiFonts) each read through
 	// Assets.ReadRaw, a synchronous load (the caller's loading phase makes it no gameplay sync load), then added as above,
 	// each named by the last segment of its path. A font that does not read is missing (ReadRaw's load logged why).
-	ImFont* AddTo (ImFontAtlas& Atlas, assets::CAssetManager& Assets, std::span<const assets::SAssetRefConst> Fonts, float SizePixels);
+	ImFont* AddTo (
+		ImFontAtlas& Atlas,
+		assets::CAssetManager& Assets,
+		std::span<const assets::SAssetRefConst> Fonts,
+		float SizePixels);
 
 	// Frees the font files, which the atlas reads until it is destroyed.
 	void Release ();
@@ -72,6 +78,7 @@ private:
 
 	std::vector<std::vector<uint8>> FontData;
 };
+
 
 // A TrueType / OpenType file's line height in ems, (hhea ascender - descender) / head unitsPerEm:
 // what ImGui's rasteriser (stb_truetype) divides a font's size by to scale it. 0 if the file has

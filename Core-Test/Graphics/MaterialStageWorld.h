@@ -56,10 +56,10 @@ namespace frt::test::material_stage
 // A 1x1 RGBA PNG: what a material's texture references point at; nothing here claims or builds it (since M8 a decided
 // texture is its id, which only the GPU scene claims).
 inline constexpr uint8 TinyPng[] = {
-	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
-	0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
-	0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-	0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+	0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49,
+	0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00,
+	0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 };
 
 inline double NowSeconds ()
@@ -69,7 +69,11 @@ inline double NowSeconds ()
 
 // Bytes at File, with a meta beside it holding Guid (32 hex) and FormerPaths; the directories made. False when anything
 // did not write.
-inline bool WriteAsset (const std::filesystem::path& File, std::span<const uint8> Bytes, FStringView Guid, std::vector<FString> FormerPaths = {})
+inline bool WriteAsset (
+	const std::filesystem::path& File,
+	std::span<const uint8> Bytes,
+	FStringView Guid,
+	std::vector<FString> FormerPaths = {})
 {
 	assets::SAssetMeta meta;
 	meta.Guid = assets::SGuid::Parse(Guid).value_or(assets::SGuid {});
@@ -81,7 +85,11 @@ inline bool WriteAsset (const std::filesystem::path& File, std::span<const uint8
 		&& platform::WriteFileBytes(std::filesystem::path(File) += ".meta", metaText.View().AsBytes());
 }
 
-inline bool WriteAsset (const std::filesystem::path& File, FStringView Text, FStringView Guid, std::vector<FString> FormerPaths = {})
+inline bool WriteAsset (
+	const std::filesystem::path& File,
+	FStringView Text,
+	FStringView Guid,
+	std::vector<FString> FormerPaths = {})
 {
 	return WriteAsset(File, Text.AsBytes(), Guid, std::move(FormerPaths));
 }
@@ -98,6 +106,7 @@ inline assets::SAssetId64 IdOf (FStringView Guid)
 	return assets::MakeAssetId64(assets::SAssetId { assets::SGuid::Parse(Guid).value_or(assets::SGuid {}), 0u });
 }
 
+
 /**
  * The stage and the parts around it. Construct it after FRT_TEST_MEMORY_POOL (material payloads come from the primary
  * pool), Start it, use it, and let it go (Stop clears the world's load set, shuts the stage down and puts back the mount
@@ -108,13 +117,14 @@ class CMaterialStage
 public:
 	struct SOptions
 	{
-		bool bWriter = true;            // the project's asset writer (false: a guest, read-only)
-		bool bWatcher = false;          // a file watcher over every mount, for reloads
+		bool bWriter = true;     // the project's asset writer (false: a guest, read-only)
+		bool bWatcher = false;   // a file watcher over every mount, for reloads
 		bool bWaitForScan = true;
 		// The I/O backend to read through (the caller's, outliving the stage: a CFakeIoBackend wrapping a blocking one lands
 		// the GpuTextures pool's GPU writes, M8); null: the blocking backend.
 		platform::IIoBackend* Backend = nullptr;
 	};
+
 
 	// A scratch project named Name: Engine/ and Project/ with rule files and current migrations, a DDC beside them.
 	explicit CMaterialStage (FStringView Name, uint32 Threads = 4u)
@@ -125,7 +135,8 @@ public:
 		std::filesystem::create_directories(Tree->EngineContent(), ec);
 		std::filesystem::create_directories(Tree->ProjectContent(), ec);
 		bOk = platform::WriteFileBytes(Tree->EngineConfig() / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes())
-			&& platform::WriteFileBytes(Tree->ProjectDir() / "Config" / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes());
+			&& platform::WriteFileBytes(
+				Tree->ProjectDir() / "Config" / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes());
 		meta::WriteCurrentMigrations(Tree->EngineDir());
 		meta::WriteCurrentMigrations(Tree->ProjectDir());
 		assets::SMountRoots roots;
@@ -140,7 +151,10 @@ public:
 	}
 
 	// A project in place (a template), read through InMounts, with the DDC at DdcDir (the caller's, made and removed by it).
-	CMaterialStage (const std::filesystem::path& InProjectDir, assets::CMountTable InMounts, const std::filesystem::path& DdcDir,
+	CMaterialStage (
+		const std::filesystem::path& InProjectDir,
+		assets::CMountTable InMounts,
+		const std::filesystem::path& DdcDir,
 		uint32 Threads = 8u)
 		: Pool(jobs::SWorkerPoolDesc { .ThreadCount = Threads, .Name = "FRT MaterialStage" })
 		, Mounts(std::make_shared<const assets::CMountTable>(std::move(InMounts)))
@@ -161,7 +175,10 @@ public:
 	CMaterialStage& operator= (const CMaterialStage&) = delete;
 
 	// Content below the project's Content/ ('/' separated in Relative).
-	[[nodiscard]] std::filesystem::path Content (FStringView Relative) const { return ProjectDir / "Content" / Relative.ToPath(); }
+	[[nodiscard]] std::filesystem::path Content (FStringView Relative) const
+	{
+		return ProjectDir / "Content" / Relative.ToPath();
+	}
 
 	// Starts the stage (and, with bWaitForScan, waits for its initial scan): empty when it worked.
 	FString Start (const SOptions& Options = {})
@@ -279,6 +296,7 @@ public:
 	// The resident slot of Id (invalid when none) and its ContentVersion (0 when none): what a reload moves (decision 33).
 	[[nodiscard]] static assets::HAsset SlotOf (assets::SAssetId64 Id) { return assets::detail::FindResident(Id); }
 	[[nodiscard]] static uint32 VersionOf (assets::HAsset Slot) { return assets::detail::GetContentVersion(Slot); }
+
 	// The material payload resident under Id, null when none is Ready.
 	[[nodiscard]] static const graphics::SMaterial* PayloadOf (assets::SAssetId64 Id)
 	{

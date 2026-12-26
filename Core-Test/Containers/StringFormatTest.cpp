@@ -14,12 +14,26 @@ using namespace frt::literals;
 
 namespace
 {
-enum EPrintfTestEnum { PrintfTestValue = 65 };
+enum EPrintfTestEnum
+{
+	PrintfTestValue = 65
+};
 
 // C varargs promote unscoped enums only: these would reach vsnprintf's %d at their own width.
-enum class EPrintfByteEnum : uint8 { Value = 200 };
-enum class EPrintfSignedEnum : int8 { Value = -5 };
-enum class EPrintfWordEnum : uint16 { Value = 40000 };
+enum class EPrintfByteEnum : uint8
+{
+	Value = 200
+};
+
+enum class EPrintfSignedEnum : int8
+{
+	Value = -5
+};
+
+enum class EPrintfWordEnum : uint16
+{
+	Value = 40000
+};
 }
 
 
@@ -198,7 +212,7 @@ TEST(StringFormat, GtestPrintsQuotedEscapedText)
 	const std::string illFormed = ::testing::PrintToString(FStringView("\xFF"));
 	EXPECT_TRUE(illFormed == "\"\\xFF\"" || illFormed == "\"\\xff\"") << illFormed;
 
-	EXPECT_EQ(::testing::PrintToString(std::vector<FString>{ FString("a"), FString("b") }), "{ \"a\", \"b\" }");
+	EXPECT_EQ(::testing::PrintToString(std::vector<FString> { FString("a"), FString("b") }), "{ \"a\", \"b\" }");
 }
 
 TEST(StringFormat, OstreamWritesTheBytes)

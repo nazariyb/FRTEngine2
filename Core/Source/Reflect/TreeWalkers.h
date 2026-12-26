@@ -81,7 +81,10 @@ inline constexpr uint32 MaxWalkDepth = 64u;
  * Null when nothing has the key or Type is no registered struct. A former key the current name stands beside in the same
  * map is an unknown key; callers check that (the current name wins).
  */
-[[nodiscard]] FRT_CORE_API const SFieldInfo* FindSerializedField (const CTypeRegistry& Registry, TypeId Type, FStringView Key,
+[[nodiscard]] FRT_CORE_API const SFieldInfo* FindSerializedField (
+	const CTypeRegistry& Registry,
+	TypeId Type,
+	FStringView Key,
 	bool* bFormer = nullptr) noexcept;
 
 /**
@@ -90,8 +93,11 @@ inline constexpr uint32 MaxWalkDepth = 64u;
  * comparison): an entry's name byte for byte first, then the entries' FormerNames (*bFormer true: the reader sets the
  * redirect bit, and a writer writes the entry's Name). Null when no entry has the text.
  */
-[[nodiscard]] FRT_CORE_API const SEnumEntryInfo* FindEnumEntry (const STypeInfo& Enum, FStringView Text,
+[[nodiscard]] FRT_CORE_API const SEnumEntryInfo* FindEnumEntry (
+	const STypeInfo& Enum,
+	FStringView Text,
 	bool* bFormer = nullptr) noexcept;
+
 
 /**
  * Reserved by the gameplay addendum ([G2]): what a kind's ops may call while a tree<->typed walk runs (an entity
@@ -104,6 +110,7 @@ class IWalkerContext
 public:
 	virtual ~IWalkerContext () = default;
 };
+
 
 /**
  * How typed references become text (WriteTree): the typed form holds only SAssetId64 hashes, so the GUID, the label or
@@ -118,13 +125,15 @@ public:
 	virtual bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const = 0;
 };
 
+
 struct SWalkOptions
 {
-	CTypeRegistry* Registry = nullptr;          // null: CTypeRegistry::Get()
-	IWalkerContext* Context = nullptr;          // [G2]: passed down to every kind's ops; null in M5
-	const IReferenceText* References = nullptr; // WriteTree: typed references to text
-	FStringView Subject;                        // the document's mount path, for diagnostics
+	CTypeRegistry* Registry = nullptr;            // null: CTypeRegistry::Get()
+	IWalkerContext* Context = nullptr;            // [G2]: passed down to every kind's ops; null in M5
+	const IReferenceText* References = nullptr;   // WriteTree: typed references to text
+	FStringView Subject;                          // the document's mount path, for diagnostics
 };
+
 
 // What a walk found: problems with their FieldPath ("FireModes.Burst.RoundsPerMinute") and position, and whether a
 // FormerName was read (the record is LoadedThroughRedirect).
@@ -150,7 +159,11 @@ struct SWalkReport
  * Error diagnostic naming its field path, and the field keeps its value; the result is false when any error was reported.
  * A document's typed value is ReadEffective's: ReadTyped is the primitive under it and WriteTree's full-tree inverse.
  */
-FRT_CORE_API bool ReadTyped (TypeId Type, HDataNode Node, void* Object, const SWalkOptions& Options = {},
+FRT_CORE_API bool ReadTyped (
+	TypeId Type,
+	HDataNode Node,
+	void* Object,
+	const SWalkOptions& Options = {},
 	SWalkReport* Report = nullptr);
 
 /**
@@ -161,8 +174,12 @@ FRT_CORE_API bool ReadTyped (TypeId Type, HDataNode Node, void* Object, const SW
  * the layers leave out keeps its C++ default, and the report's bThroughRedirect says whether a FormerName was read in any
  * layer. When only one layer holds anything this is ReadTyped of that layer (the merge is the identity there).
  */
-FRT_CORE_API bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers, void* Object,
-	const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
+FRT_CORE_API bool ReadEffective (
+	TypeId Type,
+	std::span<const HDataNode> Layers,
+	void* Object,
+	const SWalkOptions& Options = {},
+	SWalkReport* Report = nullptr);
 
 
 // ---- Typed -> tree ----
@@ -177,19 +194,31 @@ FRT_CORE_API bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers,
  * field's own width), strings as text, enums by name. A reference needs Options.References to become text; one that
  * cannot, and that the result needs, is an error and written as null. False when any error was reported.
  */
-FRT_CORE_API bool WriteTree (TypeId Type, const void* Object, const void* Baseline, CDataTree& Out,
-	const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
+FRT_CORE_API bool WriteTree (
+	TypeId Type,
+	const void* Object,
+	const void* Baseline,
+	CDataTree& Out,
+	const SWalkOptions& Options = {},
+	SWalkReport* Report = nullptr);
 
 // WriteTree of Type's default instance with no baseline: every C++ default in tree form (a full tree; ReadEffective and
 // WriteCookedFromTree make their own C++ defaults layer, so a caller of theirs never passes this). Main thread
 // (GetDefaultInstance). False for a type with no default instance.
-FRT_CORE_API bool WriteDefaultsTree (TypeId Type, CDataTree& Out, const SWalkOptions& Options = {},
+FRT_CORE_API bool WriteDefaultsTree (
+	TypeId Type,
+	CDataTree& Out,
+	const SWalkOptions& Options = {},
 	SWalkReport* Report = nullptr);
 
 // The registry's defaults tree of an instance (CTypeRegistry::GetDefaultsTree, derived at finalize): WriteTree without a
 // baseline plus every meta::Deprecated field, so it holds every serialized field's value and WriteCookedFromTree, which
 // takes the C++ defaults from it (M6 decision 15), writes what the typed writer writes. Reads only the instance.
-FRT_CORE_API bool WriteDefaultValueTree (TypeId Type, const void* Object, CDataTree& Out, const SWalkOptions& Options = {},
+FRT_CORE_API bool WriteDefaultValueTree (
+	TypeId Type,
+	const void* Object,
+	CDataTree& Out,
+	const SWalkOptions& Options = {},
 	SWalkReport* Report = nullptr);
 
 
@@ -208,7 +237,10 @@ enum class EMergeUnit : uint8
 
 // The unit of a value of type ValueType held by a field with FieldFlags (EFieldFlags::None for a container's element);
 // bKeyed: the field is a meta::Keyed array (SFieldInfo::KeyField, every configuration). An unknown type merges Whole.
-[[nodiscard]] FRT_CORE_API EMergeUnit GetMergeUnit (TypeId ValueType, EFieldFlags FieldFlags, bool bKeyed,
+[[nodiscard]] FRT_CORE_API EMergeUnit GetMergeUnit (
+	TypeId ValueType,
+	EFieldFlags FieldFlags,
+	bool bKeyed,
 	const SWalkOptions& Options = {}) noexcept;
 
 // A `$`-id: `$` and 16 lowercase hex digits.
@@ -226,7 +258,9 @@ enum class EMergeUnit : uint8
  * anything else replaces the lower value whole. A field's FormerNames are resolved to its name on the way, so layers
  * written under different names merge. Invalid or non-map layers are skipped. The result's root is a map.
  */
-[[nodiscard]] FRT_CORE_API CDataTree MergeLayers (TypeId Type, std::span<const HDataNode> Layers,
+[[nodiscard]] FRT_CORE_API CDataTree MergeLayers (
+	TypeId Type,
+	std::span<const HDataNode> Layers,
 	const SWalkOptions& Options = {});
 
 /**
@@ -239,7 +273,10 @@ enum class EMergeUnit : uint8
  * Deprecated fields, tombstones counting as absent. Values compare by content: scalars by text (and, outside string fields, by being plain or not),
  * maps as key sets.
  */
-[[nodiscard]] FRT_CORE_API CDataTree MakeOverrides (TypeId Type, HDataNode Baseline, HDataNode Edited,
+[[nodiscard]] FRT_CORE_API CDataTree MakeOverrides (
+	TypeId Type,
+	HDataNode Baseline,
+	HDataNode Edited,
 	const SWalkOptions& Options = {});
 
 /**
@@ -252,6 +289,7 @@ FRT_CORE_API bool ApplyFormerNames (TypeId Type, CDataTreeEdit& Tree, uint32 Nod
 
 
 // ---- Tree -> cooked, cooked -> typed ----
+
 
 /**
  * Where tree -> cooked sends what M6's builder owns: the import index the stream stores for a reference (Flags as the
@@ -270,6 +308,7 @@ struct SCookSink
 	uint32 BulkMinCount = 0u;
 };
 
+
 /**
  * The cooked bytes (§6.3.3; the per-kind encoders of Reflect/CookedWriter.h, the same ones the typed writer uses) of the
  * effective value of Layers (ReadEffective's layers: [`Defaults:`, row] for a row, [document] for a data asset) of type
@@ -281,24 +320,43 @@ struct SCookSink
  * Any thread, any type (M6 decision 15; a builder's worker). False (Out holding a partial stream) when a layer holds a
  * value its field cannot take, or a struct type has no defaults tree (not finalized, refused, not constructible).
  */
-FRT_CORE_API bool WriteCookedFromTree (TypeId Type, std::span<const HDataNode> Layers, SCookSink& Sink, std::vector<uint8>& Out,
-	cooked::EVariant Variant = cooked::EVariant::Cook, const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
+FRT_CORE_API bool WriteCookedFromTree (
+	TypeId Type,
+	std::span<const HDataNode> Layers,
+	SCookSink& Sink,
+	std::vector<uint8>& Out,
+	cooked::EVariant Variant = cooked::EVariant::Cook,
+	const SWalkOptions& Options = {},
+	SWalkReport* Report = nullptr);
+
 
 namespace detail
 {
 // WriteCookedFromTree with Type's defaults tree given (Defaults: the struct's C++ default in tree form, invalid for any
 // other kind): the registry's finalize check cooks a type's defaults tree before GetDefaultsTree answers for it.
-FRT_CORE_API bool WriteCookedFromDefaults (TypeId Type, HDataNode Defaults, std::span<const HDataNode> Layers, SCookSink& Sink,
-	std::vector<uint8>& Out, cooked::EVariant Variant, const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
+FRT_CORE_API bool WriteCookedFromDefaults (
+	TypeId Type,
+	HDataNode Defaults,
+	std::span<const HDataNode> Layers,
+	SCookSink& Sink,
+	std::vector<uint8>& Out,
+	cooked::EVariant Variant,
+	const SWalkOptions& Options = {},
+	SWalkReport* Report = nullptr);
 }
+
 
 /**
  * Reads a value of type Type from the front of Bytes onto the constructed instance at Object (containers cleared and
  * refilled). Imports maps a reference's import index to its target (NullImportIndex: null). The bytes read; 0 when they
  * are malformed (short, an import index out of range, a custom value its ops refuse), Object then partly read.
  */
-FRT_CORE_API uint32 ReadCooked (TypeId Type, std::span<const uint8> Bytes, void* Object,
-	std::span<const assets::SAssetId64> Imports, cooked::EVariant Variant = cooked::EVariant::Cook,
+FRT_CORE_API uint32 ReadCooked (
+	TypeId Type,
+	std::span<const uint8> Bytes,
+	void* Object,
+	std::span<const assets::SAssetId64> Imports,
+	cooked::EVariant Variant = cooked::EVariant::Cook,
 	const SWalkOptions& Options = {});
 
 /**
@@ -311,8 +369,13 @@ FRT_CORE_API uint32 ReadCooked (TypeId Type, std::span<const uint8> Bytes, void*
  * and the gameplay design's EntityChunk prefabs reuse it). The bytes read; 0 when they are malformed (short, an import
  * index outside Imports, a value its kind refuses), Out then empty.
  */
-FRT_CORE_API uint32 ReadCookedTree (TypeId Type, std::span<const uint8> Bytes, std::span<const assets::SAssetId> Imports,
-	CDataTree& Out, cooked::EVariant Variant = cooked::EVariant::Cook, const SWalkOptions& Options = {});
+FRT_CORE_API uint32 ReadCookedTree (
+	TypeId Type,
+	std::span<const uint8> Bytes,
+	std::span<const assets::SAssetId> Imports,
+	CDataTree& Out,
+	cooked::EVariant Variant = cooked::EVariant::Cook,
+	const SWalkOptions& Options = {});
 
 
 // ---- Built-in kind conversions (Reflect/KindConversion.cpp; §6.6, TypeDesc.h's table) ----
@@ -320,12 +383,12 @@ FRT_CORE_API uint32 ReadCookedTree (TypeId Type, std::span<const uint8> Bytes, s
 // What a node says by its text alone (a tree knows no kinds): the source kind of a conversion.
 enum class EScalarSense : uint8
 {
-	Absent,     // an invalid handle or a null
-	Bool,       // plain true / false
-	Integer,    // a plain decimal integer, any size (the kind Int64 in the conversion table, any width)
-	Number,     // a plain number in decimal or exponent form, .inf, .nan (the kind Double)
-	Text,       // quoted or block text, or plain words (the kind String)
-	Collection, // a map, a sequence or a raw subtree: no scalar
+	Absent,       // an invalid handle or a null
+	Bool,         // plain true / false
+	Integer,      // a plain decimal integer, any size (the kind Int64 in the conversion table, any width)
+	Number,       // a plain number in decimal or exponent form, .inf, .nan (the kind Double)
+	Text,         // quoted or block text, or plain words (the kind String)
+	Collection,   // a map, a sequence or a raw subtree: no scalar
 };
 
 [[nodiscard]] FRT_CORE_API EScalarSense InferScalarKind (HDataNode Node) noexcept;

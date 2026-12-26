@@ -48,9 +48,21 @@ inline SRecordUpsert MakeRecord (FStringView Path, reflect::TypeId Type, FString
 	return record;
 }
 
-inline STagDecl Int (FStringView Key, int64 Value) { return STagDecl { FString(Key), STagValue::FromInt64(Value) }; }
-inline STagDecl Bool (FStringView Key, bool bValue) { return STagDecl { FString(Key), STagValue::FromBool(bValue) }; }
-inline STagDecl Name (FStringView Key, FStringView Value) { return STagDecl { FString(Key), STagValue::FromName(Value) }; }
+inline STagDecl Int (FStringView Key, int64 Value)
+{
+	return STagDecl { FString(Key), STagValue::FromInt64(Value) };
+}
+
+inline STagDecl Bool (FStringView Key, bool bValue)
+{
+	return STagDecl { FString(Key), STagValue::FromBool(bValue) };
+}
+
+inline STagDecl Name (FStringView Key, FStringView Value)
+{
+	return STagDecl { FString(Key), STagValue::FromName(Value) };
+}
+
 // An input action's Kind tag, as the importers write an enum: its value.
 inline STagDecl Kind (input::EInputActionKind Value)
 {
@@ -69,12 +81,20 @@ inline SEdgeDecl PathEdge (FStringView Target, EDepFlags Flags, uint64 FromSub =
 	return edge;
 }
 
-inline void AddTexture (SRegistryDelta& Delta, FStringView Path, int64 Width, int64 Height, int64 Channels, std::initializer_list<FStringView> Labels,
+inline void AddTexture (
+	SRegistryDelta& Delta,
+	FStringView Path,
+	int64 Width,
+	int64 Height,
+	int64 Channels,
+	std::initializer_list<FStringView> Labels,
 	uint64 Size = 4096u)
 {
 	Delta.FileUpserts.push_back(MakeFile(Path, Size));
 	SRecordUpsert record = MakeRecord(Path, reflect::core_types::Get().Texture, "Texture");
-	record.Tags = { Int("Width", Width), Int("Height", Height), Int("Channels", Channels), Bool("HasAlpha", Channels == 4) };
+	record.Tags = {
+		Int("Width", Width), Int("Height", Height), Int("Channels", Channels), Bool("HasAlpha", Channels == 4)
+	};
 	for (const FStringView label : Labels)
 	{
 		record.RuleLabels.push_back(FString(label));
@@ -104,23 +124,31 @@ inline std::vector<SRegistryDelta> MakeFixtureDeltas ()
 	SProblemsSet problem;
 	problem.Subject = "/Project/Textures/T_Sand.png";
 	problem.Source = EProblemSource::Analyze;
-	problem.Diagnostics.push_back(SDiagnostic { ESeverity::Warning, 0u, "/Project/Textures/T_Sand.png", FString(), 0u, 0u, FString(), "a test warning" });
+	problem.Diagnostics.push_back(SDiagnostic {
+		ESeverity::Warning, 0u, "/Project/Textures/T_Sand.png", FString(), 0u, 0u, FString(), "a test warning"
+	});
 	textures.Problems.push_back(std::move(problem));
 	deltas.push_back(std::move(textures));
 
 	SRegistryDelta materials;
 	materials.FileUpserts.push_back(MakeFile("/Project/Materials/M_Rock.frtmat.yml", 200u));
-	SRecordUpsert rock = MakeRecord("/Project/Materials/M_Rock.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	SRecordUpsert rock =
+		MakeRecord("/Project/Materials/M_Rock.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	rock.Flags = ERecordFlags::LegacyReferences;
-	rock.Edges = { PathEdge("/Project/Textures/T_Rock.png", EDepFlags::Build | EDepFlags::Path),
-		PathEdge("/Project/Textures/T_Sand.png", EDepFlags::Build | EDepFlags::Path) };
+	rock.Edges = {
+		PathEdge("/Project/Textures/T_Rock.png", EDepFlags::Build | EDepFlags::Path),
+		PathEdge("/Project/Textures/T_Sand.png", EDepFlags::Build | EDepFlags::Path)
+	};
 	materials.RecordUpserts.push_back(std::move(rock));
 	materials.FileUpserts.push_back(MakeFile("/Project/Materials/M_Hero.frtmat.yml", 210u));
-	SRecordUpsert hero = MakeRecord("/Project/Materials/M_Hero.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
-	hero.Edges = { PathEdge("/Project/Textures/Hero/T_Hero.png", EDepFlags::Build | EDepFlags::Path),
+	SRecordUpsert hero =
+		MakeRecord("/Project/Materials/M_Hero.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	hero.Edges = {
+		PathEdge("/Project/Textures/Hero/T_Hero.png", EDepFlags::Build | EDepFlags::Path),
 		PathEdge("/Project/Textures/Hero/T_Hero_N.png", EDepFlags::Build | EDepFlags::Path),
 		PathEdge("/Project/Textures/T_Missing.png", EDepFlags::Build | EDepFlags::Path),
-		PathEdge("/Project/Models/SM_Rock.gltf#mesh:Rock", EDepFlags::Hard) };
+		PathEdge("/Project/Models/SM_Rock.gltf#mesh:Rock", EDepFlags::Hard)
+	};
 	materials.RecordUpserts.push_back(std::move(hero));
 	deltas.push_back(std::move(materials));
 
@@ -129,13 +157,33 @@ inline std::vector<SRegistryDelta> MakeFixtureDeltas ()
 	models.FileUpserts.push_back(MakeFile("/Project/Models/SM_Rock.bin", 50000u, EFileClass::Unclaimed));
 	SRecordUpsert model = MakeRecord("/Project/Models/SM_Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Tags = { Int("MeshCount", 2), Int("MaterialCount", 1), Int("VertexCount", 4000), Int("TriangleCount", 1300) };
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Rock", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { Int("VertexCount", 3000), Int("TriangleCount", 1000) } });
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Rock_LOD1", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { Int("VertexCount", 1000), Int("TriangleCount", 300) } });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Rock", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
-	model.SubEntries.push_back(SSubEntryDecl { "image:Rock_BaseColor", 0u, reflect::core_types::Get().Texture, ERecordFlags::None,
-		{ Int("Width", 2048), Int("Height", 2048), Int("Channels", 4), Bool("HasAlpha", true) } });
-	model.Edges = { PathEdge("/Project/Models/SM_Rock.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared),
-		PathEdge("/Project/Materials/M_Rock.frtmat.yml", EDepFlags::Hard, MakeSubId("material:Rock")) };
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Rock",
+		0u,
+		reflect::core_types::Get().Mesh,
+		ERecordFlags::None,
+		{ Int("VertexCount", 3000), Int("TriangleCount", 1000) }
+	});
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Rock_LOD1",
+		0u,
+		reflect::core_types::Get().Mesh,
+		ERecordFlags::None,
+		{ Int("VertexCount", 1000), Int("TriangleCount", 300) }
+	});
+	model.SubEntries.push_back(
+		SSubEntryDecl { "material:Rock", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"image:Rock_BaseColor",
+		0u,
+		reflect::core_types::Get().Texture,
+		ERecordFlags::None,
+		{ Int("Width", 2048), Int("Height", 2048), Int("Channels", 4), Bool("HasAlpha", true) }
+	});
+	model.Edges = {
+		PathEdge("/Project/Models/SM_Rock.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared),
+		PathEdge("/Project/Materials/M_Rock.frtmat.yml", EDepFlags::Hard, MakeSubId("material:Rock"))
+	};
 	model.Companions = { "/Project/Models/SM_Rock.bin" };
 	model.RuleLabels = { "Environment" };
 	models.RecordUpserts.push_back(std::move(model));
@@ -143,20 +191,26 @@ inline std::vector<SRegistryDelta> MakeFixtureDeltas ()
 
 	SRegistryDelta input;
 	input.FileUpserts.push_back(MakeFile("/Project/Input/IA_Jump.frtinputaction", 40u));
-	SRecordUpsert jump = MakeRecord("/Project/Input/IA_Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
+	SRecordUpsert jump =
+		MakeRecord("/Project/Input/IA_Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
 	jump.Tags = { Kind(input::EInputActionKind::Button) };
 	input.RecordUpserts.push_back(std::move(jump));
 	input.FileUpserts.push_back(MakeFile("/Project/Input/IA_Move.frtinputaction", 41u));
-	SRecordUpsert move = MakeRecord("/Project/Input/IA_Move.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
+	SRecordUpsert move =
+		MakeRecord("/Project/Input/IA_Move.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
 	move.Tags = { Kind(input::EInputActionKind::Axis) };
 	input.RecordUpserts.push_back(std::move(move));
 	input.FileUpserts.push_back(MakeFile("/Project/Input/IMC_Default.frtinputmap", 90u));
-	SRecordUpsert map = MakeRecord("/Project/Input/IMC_Default.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
+	SRecordUpsert map =
+		MakeRecord("/Project/Input/IMC_Default.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	map.Tags = { Name("Actions.Name", "Jump"), Name("Actions.Name", "Move") };
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "IMC_Default";
 	map.Chunk = 3u;
-	map.Edges = { PathEdge("/Project/Input/IA_Jump.frtinputaction", EDepFlags::Path), PathEdge("/Project/Input/IA_Move.frtinputaction", EDepFlags::Path) };
+	map.Edges = {
+		PathEdge("/Project/Input/IA_Jump.frtinputaction", EDepFlags::Path),
+		PathEdge("/Project/Input/IA_Move.frtinputaction", EDepFlags::Path)
+	};
 	input.RecordUpserts.push_back(std::move(map));
 	deltas.push_back(std::move(input));
 
@@ -164,8 +218,12 @@ inline std::vector<SRegistryDelta> MakeFixtureDeltas ()
 	data.FileUpserts.push_back(MakeFile("/Project/Data/DT_Ammo.frt", 300u));
 	SRecordUpsert table = MakeRecord("/Project/Data/DT_Ammo.frt", reflect::core_types::Get().Unknown, FStringView());
 	table.Flags = ERecordFlags::Schemaless | ERecordFlags::StaleTags;
-	table.SubEntries.push_back(SSubEntryDecl { "Pistol9mm", MakeSubId("row:Pistol9mm"), reflect::core_types::Get().Unknown, ERecordFlags::Schemaless, {} });
-	table.SubEntries.push_back(SSubEntryDecl { "Rifle556", MakeSubId("row:Rifle556"), reflect::core_types::Get().Unknown, ERecordFlags::Schemaless, {} });
+	table.SubEntries.push_back(SSubEntryDecl {
+		"Pistol9mm", MakeSubId("row:Pistol9mm"), reflect::core_types::Get().Unknown, ERecordFlags::Schemaless, {}
+	});
+	table.SubEntries.push_back(SSubEntryDecl {
+		"Rifle556", MakeSubId("row:Rifle556"), reflect::core_types::Get().Unknown, ERecordFlags::Schemaless, {}
+	});
 	data.RecordUpserts.push_back(std::move(table));
 	data.FileUpserts.push_back(MakeFile("/Project/Misc/A/Readme.txt", 10u, EFileClass::Raw));
 	SRecordUpsert readmeA = MakeRecord("/Project/Misc/A/Readme.txt", reflect::core_types::Get().Raw, "Raw");

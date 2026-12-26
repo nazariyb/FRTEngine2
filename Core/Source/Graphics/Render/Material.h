@@ -26,9 +26,10 @@ FRT_DECLARE_FLAG_ENUM(EMaterialFlags)
 enum class EAlphaMode : uint8
 {
 	Opaque = 0,
-	Mask,      // alpha test against AlphaCutoff
-	Blend,     // stochastic transparency in the path tracer, alpha blending in raster preview
+	Mask,    // alpha test against AlphaCutoff
+	Blend,   // stochastic transparency in the path tracer, alpha blending in raster preview
 };
+
 
 /**
  * glTF 2.0 metallic-roughness material: the frt.Material payload (AssetManager-Design §14.1, §6.2; M9a decision 4; module ABI

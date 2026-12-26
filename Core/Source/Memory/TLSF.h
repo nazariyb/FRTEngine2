@@ -8,7 +8,7 @@ namespace frt::memory
 {
 struct TLSF
 {
-	static constexpr uint32 SecondLevelIndexCountLog2 = 5u; // public
+	static constexpr uint32 SecondLevelIndexCountLog2 = 5u;   // public
 
 	static constexpr uint32 AlignSizeLog2 = 3u;
 	static constexpr uint32 AlignSize = 1u << AlignSizeLog2;

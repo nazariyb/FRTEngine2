@@ -154,7 +154,8 @@ enum class EDdcRaceWindow : uint8
 	BeforeKeep,     // PutRecord found a value file or the record holding its bytes, and touches it next to keep it
 	BeforeDelete,   // DeleteRecordIfDamaged or DeleteValueFileIfDamaged judged a file damaged, and deletes it next
 };
-using FDdcRaceHook = void (*) (EDdcRaceWindow Window, const std::filesystem::path& Path, void* Context);
+
+using FDdcRaceHook = void (*)(EDdcRaceWindow Window, const std::filesystem::path& Path, void* Context);
 
 
 // One discovered input of a build step (§7.6): a file a step read through ReadFile, a file an
@@ -171,6 +172,7 @@ struct SDdcInput
 	[[nodiscard]] bool operator== (const SDdcInput&) const = default;
 };
 
+
 // One named output of a record ("Dxil", "Mip0"). Bytes are the raw bytes; RawHash and RawSize describe
 // them, filled by the cache (on Put) and checked by it (on Get). Bytes stay empty when a record is
 // read without its values. bInline, bZstd, StoredOffset and StoredSize say how the record that was read
@@ -182,10 +184,11 @@ struct SDdcValue
 	uint64 RawSize = 0u;
 	bool bInline = false;   // where the record that was read keeps it (informational; Put decides anew)
 	std::vector<uint8> Bytes;
-	bool bZstd = false;          // stored as one zstd frame (inline or in its .val file)
-	uint64 StoredOffset = 0u;    // inline values: the offset of the stored bytes in the record file
-	uint64 StoredSize = 0u;      // inline values: the stored bytes' size (external: 0, the .val file knows)
+	bool bZstd = false;         // stored as one zstd frame (inline or in its .val file)
+	uint64 StoredOffset = 0u;   // inline values: the offset of the stored bytes in the record file
+	uint64 StoredSize = 0u;     // inline values: the stored bytes' size (external: 0, the .val file knows)
 };
+
 
 /**
  * Where one value's stored bytes are on disk (M6 decision 36), so the runtime reads it like any chunk: File is relative
@@ -206,6 +209,7 @@ struct SDdcValueLocation
 	[[nodiscard]] bool operator== (const SDdcValueLocation&) const = default;
 };
 
+
 // What a build step produced, as one record. LogHash is the hash of the step's log (its text lives in
 // the step's diagnostics); BuildMs how long the build took, for reports; bDeterministic false for
 // outputs that must never leave the local store (§7.7).
@@ -222,6 +226,7 @@ struct SDdcRecord
 	[[nodiscard]] FRT_CORE_API const SDdcValue* FindValue (FStringView Name) const noexcept;
 };
 
+
 // A record as GetRecord or Get read it (either EDdcRead), with the bucket and the Key that name its file: what
 // LocateValue needs. Record must outlive the view.
 struct SDdcRecordView
@@ -231,6 +236,7 @@ struct SDdcRecordView
 	const SDdcRecord* Record = nullptr;
 };
 
+
 // Whether a read loads the values' bytes, or only what the record says about them (names, hashes,
 // sizes: enough to chain on an upstream's output hash, or to check that a value exists).
 enum class EDdcRead : uint8
@@ -239,6 +245,7 @@ enum class EDdcRead : uint8
 	MetadataOnly,
 };
 
+
 // The manifest's answer: the input set that is still current, and the Key it gave.
 struct SDdcManifestMatch
 {
@@ -246,12 +253,14 @@ struct SDdcManifestMatch
 	std::vector<SDdcInput> Inputs;
 };
 
+
 // Files and bytes of one kind of file in the store.
 struct SDdcFileStats
 {
 	uint64 Files = 0u;
 	uint64 Bytes = 0u;
 };
+
 
 struct SDdcStats
 {
@@ -265,6 +274,7 @@ struct SDdcStats
 	// What garbage collection trims: manifests, records and values.
 	[[nodiscard]] uint64 GetContentBytes () const noexcept { return Manifests.Bytes + Records.Bytes + Values.Bytes; }
 };
+
 
 // What this instance did since it was opened (or the counters were reset). Plain numbers for tests,
 // `assets ddc stats` and the shader cache's "warm start compiles nothing" check.
@@ -281,18 +291,19 @@ struct SDdcCounters
 	uint64 CorruptFilesDeleted = 0u;
 };
 
+
 struct SDdcGcResult
 {
 	uint64 ContentBytesBefore = 0u;   // manifests + records + values
 	uint64 ContentBytesAfter = 0u;
-	uint64 PinnedBytes = 0u;          // records named by PinnedKeys and the values they reference
+	uint64 PinnedBytes = 0u;   // records named by PinnedKeys and the values they reference
 	uint32 RecordsEvicted = 0u;
-	uint32 ValuesEvicted = 0u;        // values no remaining record references
-	uint32 ManifestsEvicted = 0u;     // manifests none of whose keys has a record any more
+	uint32 ValuesEvicted = 0u;      // values no remaining record references
+	uint32 ManifestsEvicted = 0u;   // manifests none of whose keys has a record any more
 	uint32 TmpFilesDeleted = 0u;
 	uint32 TmpDirectoriesDeleted = 0u;   // directories below Tmp/ the leftover rule left empty (M9c decision 19)
 	uint32 AccessLogsDeleted = 0u;
-	uint32 RecordsUnreadable = 0u;    // records that exist but could not be read now (in use, no access)
+	uint32 RecordsUnreadable = 0u;   // records that exist but could not be read now (in use, no access)
 	// False when the content still exceeds MaxBytes: pinned content alone does, or !bComplete.
 	bool bWithinBudget = true;
 	// False when a record could not be read or the records could not all be listed: then which values
@@ -302,6 +313,7 @@ struct SDdcGcResult
 	// EDdcGcMode::DryRun: the counts and sizes say what a collection would have deleted; nothing was.
 	bool bDryRun = false;
 };
+
 
 struct SDdcVerifyResult
 {
@@ -367,8 +379,12 @@ public:
 	 * golden test in Core-Test/Assets/DerivedDataCacheTest.cpp pins its bytes and its output, and a
 	 * change needs a new context.
 	 */
-	[[nodiscard]] static hash::SContentHash ComputeKey (const hash::SContentHash& StaticKey, std::span<const SDdcInput> Inputs);
-	[[nodiscard]] static std::vector<uint8> EncodeKeyMaterial (const hash::SContentHash& StaticKey, std::span<const SDdcInput> Inputs);
+	[[nodiscard]] static hash::SContentHash ComputeKey (
+		const hash::SContentHash& StaticKey,
+		std::span<const SDdcInput> Inputs);
+	[[nodiscard]] static std::vector<uint8> EncodeKeyMaterial (
+		const hash::SContentHash& StaticKey,
+		std::span<const SDdcInput> Inputs);
 	// Inputs sorted and deduplicated as ComputeKey orders them (what manifests store).
 	[[nodiscard]] static std::vector<SDdcInput> NormalizeInputs (std::span<const SDdcInput> Inputs);
 
@@ -382,33 +398,49 @@ public:
 	 * input IsCurrent says still has its recorded content; nullopt when there is no manifest or no set
 	 * is current. IsCurrent compares the recorded hash (and size) with the input's current one.
 	 */
-	[[nodiscard]] std::optional<SDdcManifestMatch> FindKey (const hash::SContentHash& StaticKey,
-		TFunctionRef<bool (const SDdcInput& Recorded)> IsCurrent);
+	[[nodiscard]] std::optional<SDdcManifestMatch> FindKey (
+		const hash::SContentHash& StaticKey,
+		TFunctionRef<bool(const SDdcInput& Recorded)> IsCurrent);
 
 	// FindKey, then GetRecord of the Key it found. OutMatch, when given, receives the match (the
 	// inputs to record in BuildState).
-	[[nodiscard]] std::optional<SDdcRecord> Get (FStringView Bucket, const hash::SContentHash& StaticKey,
-		TFunctionRef<bool (const SDdcInput& Recorded)> IsCurrent, EDdcRead Read = EDdcRead::Values,
+	[[nodiscard]] std::optional<SDdcRecord> Get (
+		FStringView Bucket,
+		const hash::SContentHash& StaticKey,
+		TFunctionRef<bool(const SDdcInput& Recorded)> IsCurrent,
+		EDdcRead Read = EDdcRead::Values,
 		SDdcManifestMatch* OutMatch = nullptr);
 
 	// After a miss: Key = ComputeKey(StaticKey, Inputs), then PutRecord(Bucket, Key, Record, Values) and
 	// AddToManifest(StaticKey, Key, Inputs), in that order. The Key, or nullopt (with the reason)
 	// when a write failed.
-	std::optional<hash::SContentHash> Put (FStringView Bucket, const hash::SContentHash& StaticKey, std::span<const SDdcInput> Inputs,
-		const SDdcRecord& Record, FString* OutError = nullptr, EPutValues Values = EPutValues::SkipExisting);
+	std::optional<hash::SContentHash> Put (
+		FStringView Bucket,
+		const hash::SContentHash& StaticKey,
+		std::span<const SDdcInput> Inputs,
+		const SDdcRecord& Record,
+		FString* OutError = nullptr,
+		EPutValues Values = EPutValues::SkipExisting);
 
 	// ---- Records, values and manifests one by one ----
 
 	// The record of Key, with its values' bytes unless MetadataOnly. nullopt on a miss: no record, a
 	// corrupt one (deleted), or a value that is missing or corrupt (the value is deleted; the record
 	// stays, and the next Put rewrites the value).
-	[[nodiscard]] std::optional<SDdcRecord> GetRecord (FStringView Bucket, const hash::SContentHash& Key, EDdcRead Read = EDdcRead::Values);
+	[[nodiscard]] std::optional<SDdcRecord> GetRecord (
+		FStringView Bucket,
+		const hash::SContentHash& Key,
+		EDdcRead Read = EDdcRead::Values);
 	// Writes Record's values (the large ones as content-addressed files, unless already there with the
 	// expected size and Values is SkipExisting, or holding exactly their bytes), then the record (unless
 	// the record there equals it but for its build time, BuildMs). Value names must be unique and
 	// non-empty. Returns false, with the reason, if a write failed or the record is invalid; a failed
 	// write leaves at most unreferenced files.
-	bool PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError = nullptr,
+	bool PutRecord (
+		FStringView Bucket,
+		const hash::SContentHash& Key,
+		const SDdcRecord& Record,
+		FString* OutError = nullptr,
 		EPutValues Values = EPutValues::SkipExisting);
 
 	// The raw bytes of a large value by its raw hash (RawSize as the record says), checked like
@@ -426,7 +458,9 @@ public:
 	 * names - so its file is not checked here: a missing or damaged one is a failed read later, which the loader treats
 	 * as a miss (decision 36), never a failure.
 	 */
-	[[nodiscard]] std::optional<SDdcValueLocation> LocateValue (const SDdcRecordView& Record, FStringView ValueName) const;
+	[[nodiscard]] std::optional<SDdcValueLocation> LocateValue (
+		const SDdcRecordView& Record,
+		FStringView ValueName) const;
 
 	/**
 	 * Deletes the record of Key in Bucket and every external value file it names, so the next Put writes all of them
@@ -481,7 +515,10 @@ public:
 	// most DdcMaxManifestSets stay. Read-modify-write, serialized per manifest within the process (other
 	// manifests do not wait): two processes adding to one manifest at once may lose one of the two sets
 	// (a later miss rebuilds it), never corrupt the file.
-	bool AddToManifest (const hash::SContentHash& StaticKey, const hash::SContentHash& Key, std::span<const SDdcInput> Inputs,
+	bool AddToManifest (
+		const hash::SContentHash& StaticKey,
+		const hash::SContentHash& Key,
+		std::span<const SDdcInput> Inputs,
 		FString* OutError = nullptr);
 	// The manifest's sets, most recent first; empty when missing or corrupt (then deleted).
 	[[nodiscard]] std::vector<SDdcManifestMatch> ReadManifest (const hash::SContentHash& StaticKey);
@@ -518,7 +555,9 @@ public:
 	 * EDdcGcMode::DryRun deletes nothing - not even a corrupt file it meets - and reports what the same
 	 * collection would delete now: for a read-only run (`assets ddc gc --ci`).
 	 */
-	SDdcGcResult CollectGarbage (uint64 MaxBytes, std::span<const hash::SContentHash> PinnedKeys = {},
+	SDdcGcResult CollectGarbage (
+		uint64 MaxBytes,
+		std::span<const hash::SContentHash> PinnedKeys = {},
 		EDdcGcMode Mode = EDdcGcMode::Delete);
 
 	// Re-checks every manifest, record and value (checksums, raw hashes, and that every external
@@ -575,6 +614,7 @@ private:
 		std::atomic<uint64> ManifestWrites = 0u;
 		std::atomic<uint64> CorruptFilesDeleted = 0u;
 	};
+
 
 	std::filesystem::path Root;
 	std::atomic<bool> bVerifyValues;

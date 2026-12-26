@@ -37,7 +37,9 @@ namespace detail
 {
 inline void AppendText (std::vector<uint8>& Out, FStringView Text)
 {
-	Out.insert(Out.end(), reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+	Out.insert(
+		Out.end(), reinterpret_cast<const uint8*>(Text.GetData()),
+		reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
 }
 
 inline void AppendBytes (std::vector<uint8>& Out, std::span<const uint8> Bytes)
@@ -46,7 +48,9 @@ inline void AppendBytes (std::vector<uint8>& Out, std::span<const uint8> Bytes)
 }
 
 // A test builder's info: its name is its bucket too.
-[[nodiscard]] inline assets::SAssetBuilderInfo MakeTestBuilderInfo (FStringLiteral Name, FStringView VersionGuid,
+[[nodiscard]] inline assets::SAssetBuilderInfo MakeTestBuilderInfo (
+	FStringLiteral Name,
+	FStringView VersionGuid,
 	assets::ETargetFacet Facet = assets::ETargetFacet::None) noexcept
 {
 	assets::SAssetBuilderInfo info;
@@ -58,12 +62,16 @@ inline void AppendBytes (std::vector<uint8>& Out, std::span<const uint8> Bytes)
 }
 }
 
+
 // The common counting part.
 class CTestBuilderBase : public assets::IAssetBuilder
 {
 public:
-	[[nodiscard]] const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
-	void WriteKeySettings (const assets::SResolvedSettings& /*Settings*/, const assets::STargetView& /*Target*/,
+	[[nodiscard]] virtual const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
+
+	virtual void WriteKeySettings (
+		const assets::SResolvedSettings& /*Settings*/,
+		const assets::STargetView& /*Target*/,
 		assets::CKeyWriter& /*Writer*/) const override
 	{}
 
@@ -82,6 +90,7 @@ private:
 	mutable std::atomic<uint32> BuildCount = 0u;
 };
 
+
 class CCountingTestBuilder final : public CTestBuilderBase
 {
 public:
@@ -89,7 +98,9 @@ public:
 		: CTestBuilderBase(detail::MakeTestBuilderInfo("Test.Counting", "6d1f0c8e2b4a49f3a7e5c3b1d9f2e4a6"))
 	{}
 
-	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+	virtual assets::EBuildResult Build (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
 		assets::SBuildOutputs& Out) const override
 	{
 		CountBuild();
@@ -104,14 +115,18 @@ public:
 	}
 };
 
+
 class CRhiTestBuilder final : public CTestBuilderBase
 {
 public:
 	CRhiTestBuilder () noexcept
-		: CTestBuilderBase(detail::MakeTestBuilderInfo("Test.Rhi", "b83e5a1d7c2f4e6a9d0b8c7a5e3f1d2b", assets::ETargetFacet::Rhi))
+		: CTestBuilderBase(
+			detail::MakeTestBuilderInfo("Test.Rhi", "b83e5a1d7c2f4e6a9d0b8c7a5e3f1d2b", assets::ETargetFacet::Rhi))
 	{}
 
-	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+	virtual assets::EBuildResult Build (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
 		assets::SBuildOutputs& Out) const override
 	{
 		CountBuild();
@@ -127,6 +142,7 @@ public:
 		return assets::EBuildResult::Ok;
 	}
 };
+
 
 class CUpstreamTestBuilder final : public CTestBuilderBase
 {
@@ -166,7 +182,9 @@ public:
 		return upstreams;
 	}
 
-	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+	virtual assets::EBuildResult Build (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
 		assets::SBuildOutputs& Out) const override
 	{
 		CountBuild();
@@ -181,17 +199,15 @@ public:
 			assets::SBlobView blob;
 			switch (Context.GetUpstream(upstream, "Header", blob))
 			{
-				case assets::EInputResult::Ok:
-					hashes.push_back(blob.Hash);
-					break;
-				case assets::EInputResult::NotReady:
-					return assets::EBuildResult::NeedInputs;
+				case assets::EInputResult::Ok: hashes.push_back(blob.Hash); break;
+				case assets::EInputResult::NotReady: return assets::EBuildResult::NeedInputs;
 				case assets::EInputResult::Missing:
 				case assets::EInputResult::Failed:
 				{
 					SDiagnostic diagnostic;
 					diagnostic.Severity = ESeverity::Error;
-					diagnostic.Message = FString::Format("Test.Upstream: the upstream {} has no Header value", upstream.Guid.ToString());
+					diagnostic.Message =
+						FString::Format("Test.Upstream: the upstream {} has no Header value", upstream.Guid.ToString());
 					Context.Report(diagnostic);
 					return assets::EBuildResult::Failed;
 				}
@@ -208,6 +224,7 @@ public:
 	}
 };
 
+
 class CNondeterministicTestBuilder final : public CTestBuilderBase
 {
 public:
@@ -215,7 +232,9 @@ public:
 		: CTestBuilderBase(detail::MakeTestBuilderInfo("Test.Nondeterministic", "e47b2d9a5c1f4b3e8a6c4d2f0b9e7a5c"))
 	{}
 
-	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+	virtual assets::EBuildResult Build (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
 		assets::SBuildOutputs& Out) const override
 	{
 		const uint32 count = CountBuild();
@@ -225,6 +244,7 @@ public:
 		return assets::EBuildResult::Ok;
 	}
 };
+
 
 // The instances tests register (one per process; reset the counts a test reads).
 inline CCountingTestBuilder GCountingTestBuilder;

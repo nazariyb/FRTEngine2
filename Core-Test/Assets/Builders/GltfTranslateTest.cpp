@@ -86,12 +86,14 @@ constexpr FStringLiteral DuckPath = "/Project/Качка 鸭/Duck.gltf";
 constexpr FStringLiteral CubePath = "/Project/Куб/Cube.gltf";
 constexpr FStringLiteral TangentModels[] = { "/Project/Дотичні/Generate.gltf", "/Project/Дотичні/Import.gltf" };
 
+
 // A glTF's files in memory: the root and other files by the names Assimp opens them with.
 class CMemorySource final : public IGltfFileSource
 {
 public:
-	std::optional<std::span<const uint8>> ReadRoot () override { return std::span<const uint8>(Root); }
-	std::optional<std::vector<uint8>> Read (FStringView Name) override
+	virtual std::optional<std::span<const uint8>> ReadRoot () override { return std::span<const uint8>(Root); }
+
+	virtual std::optional<std::vector<uint8>> Read (FStringView Name) override
 	{
 		const auto file = Files.find(FString(Name));
 		return file != Files.end() ? std::optional<std::vector<uint8>>(file->second) : std::nullopt;
@@ -100,6 +102,7 @@ public:
 	std::vector<uint8> Root;
 	std::map<FString, std::vector<uint8>> Files;
 };
+
 
 std::vector<uint8> ToBytes (FStringView Text)
 {
@@ -121,7 +124,9 @@ SGltfDesc MakeOutOfOrderDesc ()
 
 const SDdcInput* FindInput (const SBuildStateEntry& Entry, FStringView Kind, FStringView Name)
 {
-	const auto input = std::find_if(Entry.Inputs.begin(), Entry.Inputs.end(), [&] (const SDdcInput& I) { return I.Kind == Kind && I.Name == Name; });
+	const auto input = std::find_if(
+		Entry.Inputs.begin(), Entry.Inputs.end(),
+		[&] (const SDdcInput& I) { return I.Kind == Kind && I.Name == Name; });
 	return input != Entry.Inputs.end() ? &*input : nullptr;
 }
 
@@ -138,12 +143,14 @@ std::vector<FString> InputNames (const SBuildStateEntry& Entry, FStringView Kind
 	return names;
 }
 
+
 // An intermediate as read, and the bytes its views look into (kept together: the views die with the bytes).
 struct SIntermediate
 {
 	std::vector<uint8> Bytes;
 	SModelIntermediate Value;
 };
+
 
 SIntermediate ReadIntermediate (std::vector<uint8> Bytes)
 {
@@ -169,7 +176,8 @@ const SModelSection* SectionOf (const SModelIntermediate& Intermediate, FStringV
 {
 	for (const SModelSection& section : Intermediate.Sections)
 	{
-		if (section.MaterialIndex < Intermediate.Materials.size() && Intermediate.Materials[section.MaterialIndex].Label == Label)
+		if (section.MaterialIndex < Intermediate.Materials.size()
+			&& Intermediate.Materials[section.MaterialIndex].Label == Label)
 		{
 			return &section;
 		}
@@ -191,6 +199,7 @@ uint32 Bits (float Value)
 
 // ---------------- glTFs with embedded images (M9c decisions 45-47) ----------------
 
+
 // An image of a synthetic glTF: its bytes and how the glTF holds them.
 struct SImageSpec
 {
@@ -201,12 +210,13 @@ struct SImageSpec
 		File,         // an external file: Uri
 	};
 
-	FString Name;                // empty: unnamed
+	FString Name;   // empty: unnamed
 	EForm Form = EForm::DataUri;
-	std::vector<uint8> Bytes;    // DataUri, BufferView
-	FString Uri;                 // File
+	std::vector<uint8> Bytes;                  // DataUri, BufferView
+	FString Uri;                               // File
 	FString MimeType = FString("image/png");   // DataUri, BufferView
 };
+
 
 // A material: per texture slot (EModelMaterialSlot order) the image its texture reads (-1: none), and a clearcoat texture's
 // (KHR_materials_clearcoat, which Assimp reads before the next material's textures).
@@ -217,6 +227,7 @@ struct SMaterialSpec
 	int32 Clearcoat = -1;
 };
 
+
 // One texture per image (texture i's source is image i); mesh m is a quad drawn with material Drawn[m] (a material no mesh
 // draws Assimp never imports: NoBuild).
 struct SEmbeddedGltfSpec
@@ -225,6 +236,7 @@ struct SEmbeddedGltfSpec
 	std::vector<SMaterialSpec> Materials;
 	std::vector<int32> Drawn;
 };
+
 
 FString Base64 (std::span<const uint8> Bytes)
 {
@@ -297,23 +309,22 @@ std::vector<uint8> WriteEmbeddedGltf (const SEmbeddedGltfSpec& Spec, bool bGlb, 
 		}
 		switch (image.Form)
 		{
-		case SImageSpec::EForm::DataUri:
-			images.AppendFormat("\"uri\":\"data:{};base64,{}\"}}", image.MimeType, Base64(image.Bytes));
-			break;
-		case SImageSpec::EForm::BufferView:
-		{
-			while (OutBuffer.size() % 4u != 0u)
+			case SImageSpec::EForm::DataUri:
+				images.AppendFormat("\"uri\":\"data:{};base64,{}\"}}", image.MimeType, Base64(image.Bytes));
+				break;
+			case SImageSpec::EForm::BufferView:
 			{
-				OutBuffer.push_back(0u);
+				while (OutBuffer.size() % 4u != 0u)
+				{
+					OutBuffer.push_back(0u);
+				}
+				views.AppendFormat(
+					",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", OutBuffer.size(), image.Bytes.size());
+				OutBuffer.insert(OutBuffer.end(), image.Bytes.begin(), image.Bytes.end());
+				images.AppendFormat("\"bufferView\":{},\"mimeType\":\"{}\"}}", viewCount++, image.MimeType);
+				break;
 			}
-			views.AppendFormat(",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", OutBuffer.size(), image.Bytes.size());
-			OutBuffer.insert(OutBuffer.end(), image.Bytes.begin(), image.Bytes.end());
-			images.AppendFormat("\"bufferView\":{},\"mimeType\":\"{}\"}}", viewCount++, image.MimeType);
-			break;
-		}
-		case SImageSpec::EForm::File:
-			images.AppendFormat("\"uri\":\"{}\"}}", image.Uri);
-			break;
+			case SImageSpec::EForm::File: images.AppendFormat("\"uri\":\"{}\"}}", image.Uri); break;
 		}
 	}
 	FString textures;
@@ -335,7 +346,8 @@ std::vector<uint8> WriteEmbeddedGltf (const SEmbeddedGltfSpec& Spec, bool bGlb, 
 		}
 		if (slot(EModelMaterialSlot::MetallicRoughness) >= 0)
 		{
-			materials.AppendFormat(",\"metallicRoughnessTexture\":{{\"index\":{}}}", slot(EModelMaterialSlot::MetallicRoughness));
+			materials.AppendFormat(
+				",\"metallicRoughnessTexture\":{{\"index\":{}}}", slot(EModelMaterialSlot::MetallicRoughness));
 		}
 		materials += '}';
 		if (slot(EModelMaterialSlot::Normal) >= 0)
@@ -348,11 +360,13 @@ std::vector<uint8> WriteEmbeddedGltf (const SEmbeddedGltfSpec& Spec, bool bGlb, 
 		}
 		if (slot(EModelMaterialSlot::Emissive) >= 0)
 		{
-			materials.AppendFormat(",\"emissiveTexture\":{{\"index\":{}}},\"emissiveFactor\":[1,1,1]", slot(EModelMaterialSlot::Emissive));
+			materials.AppendFormat(
+				",\"emissiveTexture\":{{\"index\":{}}},\"emissiveFactor\":[1,1,1]", slot(EModelMaterialSlot::Emissive));
 		}
 		if (material.Clearcoat >= 0)
 		{
-			materials.AppendFormat(",\"extensions\":{{\"KHR_materials_clearcoat\":{{\"clearcoatFactor\":1,\"clearcoatTexture\":{{\"index\":{}}}}}}}",
+			materials.AppendFormat(
+				",\"extensions\":{{\"KHR_materials_clearcoat\":{{\"clearcoatFactor\":1,\"clearcoatTexture\":{{\"index\":{}}}}}}}",
 				material.Clearcoat);
 			bClearcoat = true;
 		}
@@ -378,11 +392,14 @@ std::vector<uint8> WriteEmbeddedGltf (const SEmbeddedGltfSpec& Spec, bool bGlb, 
 	}
 	if (bGlb)
 	{
-		json.AppendFormat(",\"buffers\":[{{\"byteLength\":{}}}],\"bufferViews\":[{}],{}}}", OutBuffer.size(), views, accessors);
+		json.AppendFormat(
+			",\"buffers\":[{{\"byteLength\":{}}}],\"bufferViews\":[{}],{}}}", OutBuffer.size(), views, accessors);
 	}
 	else
 	{
-		json.AppendFormat(",\"buffers\":[{{\"uri\":\"buffer.bin\",\"byteLength\":{}}}],\"bufferViews\":[{}],{}}}\n", OutBuffer.size(), views, accessors);
+		json.AppendFormat(
+			",\"buffers\":[{{\"uri\":\"buffer.bin\",\"byteLength\":{}}}],\"bufferViews\":[{}],{}}}\n", OutBuffer.size(),
+			views, accessors);
 	}
 	std::vector<uint8> bytes = ToBytes(json.View());
 	if (!bGlb)
@@ -428,6 +445,7 @@ EBuildResult TranslateDirect (CDirectContext& Context, SBuildOutputs& Out)
 	return FindAssetImporter("Model.Gltf")->Translate(Context, SResolvedSettings {}, Out);
 }
 
+
 class GltfTranslateTest : public CModelProjectTest
 {
 protected:
@@ -450,7 +468,9 @@ protected:
 	void BuildMesh (CBuildService& Service, FStringView ModelPath)
 	{
 		FString failure;
-		EXPECT_EQ(Build(Service, IdOf(FString::Format("{}#{}", ModelPath, FlatMeshLabel).View()), &failure), EEnsureResult::Ready)
+		EXPECT_EQ(
+			Build(Service, IdOf(FString::Format("{}#{}", ModelPath, FlatMeshLabel).View()), &failure),
+			EEnsureResult::Ready)
 			<< FString(ModelPath).CStr() << ": " << failure.CStr();
 	}
 };
@@ -471,11 +491,13 @@ TEST_F(GltfTranslateTest, TheSourceEachBufferAndEachTextureProbeAreItsRecordedIn
 	EXPECT_EQ(entry->Status, EBuildStatus::Ok);
 	EXPECT_EQ(entry->ValueNames, std::vector<FString> { FString(ModelIntermediateValue) });
 	// The source: in the step's key, its stamp the file's.
-	const std::vector<uint8> source = platform::ReadFileBytes(ContentPath("Качка 鸭/Duck.gltf")).value_or(std::vector<uint8>());
+	const std::vector<uint8> source =
+		platform::ReadFileBytes(ContentPath("Качка 鸭/Duck.gltf")).value_or(std::vector<uint8>());
 	EXPECT_EQ(entry->Source.Hash, hash::HashContent(source));
 	EXPECT_EQ(entry->Source.Size, source.size());
 	// Assimp opened one other file, the buffer, through the recording I/O: one File input, its content.
-	const std::vector<uint8> buffer = platform::ReadFileBytes(ContentPath("Качка 鸭/Duck0.bin")).value_or(std::vector<uint8>());
+	const std::vector<uint8> buffer =
+		platform::ReadFileBytes(ContentPath("Качка 鸭/Duck0.bin")).value_or(std::vector<uint8>());
 	EXPECT_EQ(InputNames(*entry, "File"), std::vector<FString> { FString("/Project/Качка 鸭/Duck0.bin") });
 	const SDdcInput* bin = FindInput(*entry, "File", "/Project/Качка 鸭/Duck0.bin");
 	ASSERT_NE(bin, nullptr);
@@ -487,7 +509,8 @@ TEST_F(GltfTranslateTest, TheSourceEachBufferAndEachTextureProbeAreItsRecordedIn
 	EXPECT_NE(FindInput(*entry, "Path", "/Project/Качка 鸭/DuckCM.png")->Hash, UnansweredProbe());
 	for (const SDdcInput& input : entry->Inputs)
 	{
-		EXPECT_TRUE(input.Kind == FStringView("File") || input.Kind == FStringView("Path")) << input.Kind.CStr() << " " << input.Name.CStr();
+		EXPECT_TRUE(input.Kind == FStringView("File") || input.Kind == FStringView("Path"))
+			<< input.Kind.CStr() << " " << input.Name.CStr();
 	}
 
 	const SIntermediate read = ReadIntermediate(IntermediateOf(DuckPath));
@@ -496,7 +519,9 @@ TEST_F(GltfTranslateTest, TheSourceEachBufferAndEachTextureProbeAreItsRecordedIn
 	ASSERT_EQ(intermediate.Materials.size(), 2u);
 	EXPECT_EQ(intermediate.Materials[0].GltfIndex, 0u);
 	EXPECT_EQ(intermediate.Materials[1].GltfIndex, NoGltfMaterial);
-	EXPECT_EQ(intermediate.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("/Project/Качка 鸭/DuckCM.png"));
+	EXPECT_EQ(
+		intermediate.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)],
+		FString("/Project/Качка 鸭/DuckCM.png"));
 	EXPECT_TRUE(intermediate.Materials[1].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty());
 }
 
@@ -534,7 +559,9 @@ TEST_F(GltfTranslateTest, AUriThatOnlyExistsDecodedResolvesDecodedForTheBufferAn
 	const SIntermediate read = ReadIntermediate(IntermediateOf(wall));
 	const SModelIntermediate& intermediate = read.Value;
 	ASSERT_EQ(intermediate.Materials.size(), 2u);
-	EXPECT_EQ(intermediate.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("/Project/Цегла/Brick Wall.png"));
+	EXPECT_EQ(
+		intermediate.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)],
+		FString("/Project/Цегла/Brick Wall.png"));
 }
 
 TEST_F(GltfTranslateTest, AMissingBufferFailsWithBuild001NamingItAndBuildsOnceItIsThere)
@@ -568,11 +595,14 @@ TEST_F(GltfTranslateTest, AMissingBufferFailsWithBuild001NamingItAndBuildsOnceIt
 TEST_F(GltfTranslateTest, HierarchyPreserveIsRefusedAtItsField)
 {
 	CopyCube();
-	WriteMeta("Куб/Cube.gltf", "5d0c6f1e2a3b4c7d8e9f0a1b2c3d4e5f", "SettingsVersion: 1\nSettings:\n  Hierarchy: Preserve\n");
+	WriteMeta(
+		"Куб/Cube.gltf", "5d0c6f1e2a3b4c7d8e9f0a1b2c3d4e5f", "SettingsVersion: 1\nSettings:\n  Hierarchy: Preserve\n");
 	StartRegistry();
 	CBuildService& service = MakeService();
 	FString failure;
-	EXPECT_EQ(Build(service, IdOf(FString::Format("{}#{}", CubePath, FlatMeshLabel).View()), &failure), EEnsureResult::Failed);
+	EXPECT_EQ(
+		Build(service, IdOf(FString::Format("{}#{}", CubePath, FlatMeshLabel).View()), &failure),
+		EEnsureResult::Failed);
 	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains(PreserveRefusal)) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains(HierarchyFieldPath)) << failure.CStr();
@@ -602,7 +632,8 @@ TEST_F(GltfTranslateTest, TheCountTheLabelAndTheNameChecksEachFailOnAMismatch)
 	CAssimpRecordingIo io(source, "Mem/Model.gltf");
 	CGltfScene scene;
 	FString error;
-	ASSERT_TRUE(ImportGltfScene(io.GetIoSystem(), "Mem/Model.gltf", SModelSettingsEcho {}, scene, error)) << error.CStr();
+	ASSERT_TRUE(ImportGltfScene(io.GetIoSystem(), "Mem/Model.gltf", SModelSettingsEcho {}, scene, error))
+		<< error.CStr();
 	ASSERT_NE(scene.Get(), nullptr);
 	const TGltfDataPtr data = ParseGltfJson(source.Root, &error);
 	ASSERT_NE(data, nullptr) << error.CStr();
@@ -668,9 +699,11 @@ TEST_F(GltfTranslateTest, TheIntermediatesMaterialsFollowAssimpsOrderNotTheDocum
 	for (const FStringView label : { FStringView("material:A"), FStringView("material:B"), FStringView("material:C") })
 	{
 		SAssetData data;
-		const std::optional<SRecordId> record = Registry->Live().FindByPath(FString::Format("{}#{}", model, label).View());
+		const std::optional<SRecordId> record =
+			Registry->Live().FindByPath(FString::Format("{}#{}", model, label).View());
 		ASSERT_TRUE(record.has_value() && Registry->Live().GetRecord(*record, data)) << FString(label).CStr();
-		const bool bDescribed = std::any_of(intermediate.Materials.begin(), intermediate.Materials.end(),
+		const bool bDescribed = std::any_of(
+			intermediate.Materials.begin(), intermediate.Materials.end(),
 			[&] (const SModelMaterial& Material) { return Material.Label.View() == label; });
 		EXPECT_EQ(HasAnyFlags(data.Flags, ERecordFlags::NoBuild), !bDescribed) << FString(label).CStr();
 	}
@@ -678,7 +711,8 @@ TEST_F(GltfTranslateTest, TheIntermediatesMaterialsFollowAssimpsOrderNotTheDocum
 	EXPECT_EQ(Build(service, IdOf("/Project/Порядок/Model.gltf#material:B"), &failure), EEnsureResult::Failed);
 	EXPECT_TRUE(failure.View().Contains("names no build for it")) << failure.CStr();
 	EXPECT_FALSE(failure.View().Contains("BUILD001")) << failure.CStr();
-	EXPECT_EQ(Build(service, IdOf("/Project/Порядок/Model.gltf#material:C"), &failure), EEnsureResult::Ready) << failure.CStr();
+	EXPECT_EQ(Build(service, IdOf("/Project/Порядок/Model.gltf#material:C"), &failure), EEnsureResult::Ready)
+		<< failure.CStr();
 	EXPECT_EQ(service.GetCounters().Translated, 1u) << "one Translate for the record's steps";
 }
 
@@ -691,7 +725,9 @@ TEST_F(GltfTranslateTest, TangentsImportKeepsFileTangentsAndLeavesTheRestTheDefa
 	desc.Materials[0].Name = "WithTangents";
 	desc.Materials[1].Name = "WithoutTangents";
 	SGltfPrimitive with = MakeQuad(0.0f, 1.0f, 0);
-	with.Tangents = { 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, -1.0f };
+	with.Tangents = {
+		0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f, -1.0f
+	};
 	SGltfPrimitive without = MakeQuad(2.0f, 1.0f, 1);
 	without.Uvs = { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f };
 	desc.Meshes.push_back({ with });
@@ -700,7 +736,9 @@ TEST_F(GltfTranslateTest, TangentsImportKeepsFileTangentsAndLeavesTheRestTheDefa
 	WriteGltf("Дотичні/Generate.gltf", desc);
 	desc.BufferUri = "Import.bin";
 	WriteGltf("Дотичні/Import.gltf", desc);
-	WriteMeta("Дотичні/Import.gltf", "6e1d7f2a3b4c4d8e9f0a1b2c3d4e5f60", "SettingsVersion: 1\nSettings:\n  Tangents: Import\n");
+	WriteMeta(
+		"Дотичні/Import.gltf", "6e1d7f2a3b4c4d8e9f0a1b2c3d4e5f60",
+		"SettingsVersion: 1\nSettings:\n  Tangents: Import\n");
 	StartRegistry();
 	CBuildService& service = MakeService();
 	BuildMesh(service, "/Project/Дотичні/Generate.gltf");
@@ -729,9 +767,11 @@ TEST_F(GltfTranslateTest, TangentsImportKeepsFileTangentsAndLeavesTheRestTheDefa
 		for (uint32 v = 0u; v < filled->VertexCount; ++v)
 		{
 			const graphics::SVertex& vertex = vertices[filled->VertexOffset + v];
-			const bool bDefaultFrame = Bits(vertex.Tangent.x) == Bits(1.0f) && Bits(vertex.Tangent.y) == Bits(0.0f) && Bits(vertex.Tangent.z) == Bits(0.0f)
-				&& Bits(vertex.Bitangent.x) == Bits(0.0f) && Bits(vertex.Bitangent.y) == Bits(0.0f) && Bits(vertex.Bitangent.z) == Bits(1.0f);
-			EXPECT_EQ(bDefaultFrame, bImport) << "vertex " << v << ": Import leaves the kernel's default frame, Generate computes one";
+			const bool bDefaultFrame = Bits(vertex.Tangent.x) == Bits(1.0f) && Bits(vertex.Tangent.y) == Bits(0.0f)
+				&& Bits(vertex.Tangent.z) == Bits(0.0f) && Bits(vertex.Bitangent.x) == Bits(0.0f)
+				&& Bits(vertex.Bitangent.y) == Bits(0.0f) && Bits(vertex.Bitangent.z) == Bits(1.0f);
+			EXPECT_EQ(bDefaultFrame, bImport)
+				<< "vertex " << v << ": Import leaves the kernel's default frame, Generate computes one";
 		}
 	}
 }
@@ -740,7 +780,8 @@ TEST_F(GltfTranslateTest, ScaleFactorScalesPositionsBoundsAndAreasButNotNormals)
 {
 	CopyDuck("Одиниця");
 	CopyDuck("Сота");
-	WriteMeta("Сота/Duck.gltf", "7f2e8a3b4c5d4e9f8a1b2c3d4e5f6071", "SettingsVersion: 1\nSettings:\n  ScaleFactor: 0.01\n");
+	WriteMeta(
+		"Сота/Duck.gltf", "7f2e8a3b4c5d4e9f8a1b2c3d4e5f6071", "SettingsVersion: 1\nSettings:\n  ScaleFactor: 0.01\n");
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const auto meshOf = [&] (FStringView Folder)
@@ -823,22 +864,29 @@ TEST_F(GltfTranslateTest, TranslateGivesTheDirectImportsStreamsForDuckAndCube)
 		ASSERT_EQ(intermediate.IndexCount, direct.Indices.size());
 		ASSERT_EQ(intermediate.Sections.size(), direct.Sections.size());
 		ASSERT_EQ(intermediate.Materials.size(), scene.Get()->mNumMaterials);
-		EXPECT_EQ(std::memcmp(intermediate.VertexBytes.data(), direct.Vertices.data(), intermediate.VertexBytes.size()), 0) << "vertex bytes";
-		EXPECT_EQ(std::memcmp(intermediate.IndexBytes.data(), direct.Indices.data(), intermediate.IndexBytes.size()), 0) << "index bytes";
+		EXPECT_EQ(
+			std::memcmp(intermediate.VertexBytes.data(), direct.Vertices.data(), intermediate.VertexBytes.size()), 0)
+			<< "vertex bytes";
+		EXPECT_EQ(std::memcmp(intermediate.IndexBytes.data(), direct.Indices.data(), intermediate.IndexBytes.size()), 0)
+			<< "index bytes";
 		std::vector<graphics::SMeshSection> sections(direct.Sections.size());
 		for (size_t s = 0u; s < direct.Sections.size(); ++s)
 		{
 			const SModelSection& from = direct.Sections[s];
 			EXPECT_EQ(intermediate.Sections[s], from) << "section " << s;
-			sections[s] = graphics::SMeshSection { from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex };
+			sections[s] = graphics::SMeshSection {
+				from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex
+			};
 		}
 
 		// The Mesh step's chunks are the kernel's output over the direct streams, line for line.
 		SMeshDerived derived;
 		ComputeMeshDerived(direct.Vertices, direct.Indices, sections, derived);
 		SMeshContents expected;
-		expected.Vertices = std::span<const uint8>(reinterpret_cast<const uint8*>(direct.Vertices.data()), direct.Vertices.size() * SVertexBytes);
-		expected.Indices = std::span<const uint8>(reinterpret_cast<const uint8*>(direct.Indices.data()), direct.Indices.size() * sizeof(uint32));
+		expected.Vertices = std::span<const uint8>(
+			reinterpret_cast<const uint8*>(direct.Vertices.data()), direct.Vertices.size() * SVertexBytes);
+		expected.Indices = std::span<const uint8>(
+			reinterpret_cast<const uint8*>(direct.Indices.data()), direct.Indices.size() * sizeof(uint32));
 		expected.RtVertices = derived.RtVertices;
 		expected.Sections = sections;
 		expected.BoundsMin = derived.BoundsMin;
@@ -877,7 +925,8 @@ TEST(GltfTranslateDirectTest, TwentyFourTranslationsOnEightThreadsGiveTheSerialI
 	std::vector<SModel> models;
 	const auto demo = [] (FStringView Relative)
 	{
-		return platform::ReadFileBytes(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / Relative.ToPath()).value_or(std::vector<uint8>());
+		return platform::ReadFileBytes(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / Relative.ToPath())
+			.value_or(std::vector<uint8>());
 	};
 	SModel& duck = models.emplace_back();
 	duck.MountPath = "/Project/Models/Duck/Duck.gltf";
@@ -888,7 +937,9 @@ TEST(GltfTranslateDirectTest, TwentyFourTranslationsOnEightThreadsGiveTheSerialI
 	cube.MountPath = "/Project/Models/Cube/Cube.gltf";
 	cube.Source = demo("Models/Cube/Cube.gltf");
 	cube.Files["/Project/Models/Cube/Cube.bin"] = demo("Models/Cube/Cube.bin");
-	cube.Records = { FString("/Project/Models/Cube/Cube_BaseColor.png"), FString("/Project/Models/Cube/Cube_MetallicRoughness.png") };
+	cube.Records = {
+		FString("/Project/Models/Cube/Cube_BaseColor.png"), FString("/Project/Models/Cube/Cube_MetallicRoughness.png")
+	};
 	SModel& synthetic = models.emplace_back();
 	synthetic.MountPath = "/Project/Synthetic/Model.gltf";
 	SGltfDesc desc = MakeOutOfOrderDesc();
@@ -904,7 +955,8 @@ TEST(GltfTranslateDirectTest, TwentyFourTranslationsOnEightThreadsGiveTheSerialI
 	ASSERT_NE(importer, nullptr);
 	const auto translate = [&] (const SModel& Model, std::vector<uint8>& Out, FString& Problems)
 	{
-		CDirectContext context(Model.Source, Model.MountPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+		CDirectContext context(
+			Model.Source, Model.MountPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 		context.Files = Model.Files;
 		context.Records = Model.Records;
 		SBuildOutputs outputs;
@@ -960,7 +1012,8 @@ TEST(GltfTranslateDirectTest, TwentyFourTranslationsOnEightThreadsGiveTheSerialI
 	EXPECT_EQ(GetModelImportsCount() - imports, calls);
 	for (uint32 i = 0u; i < calls; ++i)
 	{
-		EXPECT_EQ(parallel[i], serial[i % models.size()]) << "call " << i << " (" << models[i % models.size()].MountPath.CStr() << "):" << problems[i].CStr();
+		EXPECT_EQ(parallel[i], serial[i % models.size()])
+			<< "call " << i << " (" << models[i % models.size()].MountPath.CStr() << "):" << problems[i].CStr();
 	}
 #endif
 }
@@ -986,20 +1039,24 @@ TEST(GltfTranslateDirectTest, EveryDemoGltfTranslatesSoNoneLeavesDemosCook)
 		{
 			continue;
 		}
-		const FString relative = FString::FromPath(std::filesystem::relative(entry.path(), content), EPathStyle::Generic);
+		const FString relative =
+			FString::FromPath(std::filesystem::relative(entry.path(), content), EPathStyle::Generic);
 		const FString mountPath = FString::Format("/Project/{}", relative);
 		SCOPED_TRACE(mountPath.CStr());
 		const std::vector<uint8> source = platform::ReadFileBytes(entry.path()).value_or(std::vector<uint8>());
 		ASSERT_FALSE(source.empty());
-		CDirectContext context(source, mountPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+		CDirectContext context(
+			source, mountPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 		for (const auto& file : std::filesystem::recursive_directory_iterator(entry.path().parent_path()))
 		{
 			if (!file.is_regular_file())
 			{
 				continue;
 			}
-			const FString name = FString::Format("{}/{}", GetMountPathParent(mountPath.View()),
-				FString::FromPath(std::filesystem::relative(file.path(), entry.path().parent_path()), EPathStyle::Generic));
+			const FString name = FString::Format(
+				"{}/{}", GetMountPathParent(mountPath.View()),
+				FString::FromPath(
+					std::filesystem::relative(file.path(), entry.path().parent_path()), EPathStyle::Generic));
 			if (file.path().extension() == ".bin")
 			{
 				context.Files[name] = platform::ReadFileBytes(file.path()).value_or(std::vector<uint8>());
@@ -1007,7 +1064,8 @@ TEST(GltfTranslateDirectTest, EveryDemoGltfTranslatesSoNoneLeavesDemosCook)
 			context.Records.push_back(name);
 		}
 		SBuildOutputs outputs;
-		ASSERT_EQ(importer->Translate(context, SResolvedSettings {}, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+		ASSERT_EQ(importer->Translate(context, SResolvedSettings {}, outputs), EBuildResult::Ok)
+			<< context.DescribeDiagnostics().CStr();
 		ASSERT_EQ(ValueNames(outputs), std::vector<FString> { FString(ModelIntermediateValue) }) << "no image value";
 		EXPECT_EQ(ReadCookedLe(outputs.Values[0].Bytes, 4u, 4u), 2u) << "FRMI v2";
 		const SIntermediate read = ReadIntermediate(std::move(outputs.Values[0].Bytes));
@@ -1082,9 +1140,11 @@ TEST(GltfTranslateDirectTest, AGlbWithTwoEmbeddedImagesGivesTwoValuesInTheirSlot
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "Albedo", SImageSpec::EForm::BufferView, MakeColourPng(200u, 10u, 10u) },
+	spec.Images = {
+		{ "Albedo", SImageSpec::EForm::BufferView, MakeColourPng(200u, 10u, 10u) },
 		{ "Unused", SImageSpec::EForm::BufferView, MakeColourPng(10u, 200u, 10u) },
-		{ "Normal", SImageSpec::EForm::BufferView, MakeColourPng(128u, 128u, 255u) } };
+		{ "Normal", SImageSpec::EForm::BufferView, MakeColourPng(128u, 128u, 255u) }
+	};
 	SMaterialSpec& material = spec.Materials.emplace_back();
 	material.Name = "Body";
 	material.Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
@@ -1097,13 +1157,18 @@ TEST(GltfTranslateDirectTest, AGlbWithTwoEmbeddedImagesGivesTwoValuesInTheirSlot
 	SBuildOutputs outputs;
 	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
 	EXPECT_TRUE(context.Diagnostics.empty()) << context.DescribeDiagnostics().CStr();
-	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Albedo"), FString("Image:Normal") }));
+	EXPECT_EQ(
+		ValueNames(outputs),
+		(std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Albedo"), FString("Image:Normal") }));
 	const struct
 	{
 		const char* Value;
 		ETranslatedImageSpace Space;
 		uint32 Image;
-	} expected[] = { { "Image:Albedo", ETranslatedImageSpace::Srgb, 0u }, { "Image:Normal", ETranslatedImageSpace::Normal, 2u } };
+	} expected[] = {
+		{ "Image:Albedo", ETranslatedImageSpace::Srgb, 0u },
+		{ "Image:Normal", ETranslatedImageSpace::Normal, 2u }
+	};
 	for (const auto& want : expected)
 	{
 		const SBuildOutputValue* const value = FindValue(outputs, want.Value);
@@ -1111,7 +1176,8 @@ TEST(GltfTranslateDirectTest, AGlbWithTwoEmbeddedImagesGivesTwoValuesInTheirSlot
 		const std::optional<STranslatedImage> translated = ReadTranslatedImage(value->Bytes);
 		ASSERT_TRUE(translated.has_value()) << want.Value;
 		EXPECT_EQ(translated->Space, want.Space) << want.Value;
-		EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), spec.Images[want.Image].Bytes) << want.Value;
+		EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), spec.Images[want.Image].Bytes)
+			<< want.Value;
 	}
 	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
 	ASSERT_EQ(read.Value.Materials.size(), 2u);
@@ -1150,7 +1216,8 @@ TEST(GltfTranslateDirectTest, AnImageUsedInTwoSpacesWarnsOnceAndBuildsInItsFirst
 	spec.Drawn = { 1, 0, 2 };
 	std::vector<uint8> buffer;
 	const std::vector<uint8> gltf = WriteEmbeddedGltf(spec, false, buffer);
-	CDirectContext context(gltf, "/Project/Простір/Model.gltf", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		gltf, "/Project/Простір/Model.gltf", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	context.Files["/Project/Простір/buffer.bin"] = buffer;
 	SBuildOutputs outputs;
 	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
@@ -1162,17 +1229,21 @@ TEST(GltfTranslateDirectTest, AnImageUsedInTwoSpacesWarnsOnceAndBuildsInItsFirst
 	ASSERT_NE(value, nullptr);
 	const std::optional<STranslatedImage> translated = ReadTranslatedImage(value->Bytes);
 	ASSERT_TRUE(translated.has_value());
-	EXPECT_EQ(translated->Space, ETranslatedImageSpace::Srgb) << "B, Assimp's first material, uses it as its base colour first";
+	EXPECT_EQ(translated->Space, ETranslatedImageSpace::Srgb)
+		<< "B, Assimp's first material, uses it as its base colour first";
 	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
-	EXPECT_EQ(Labels(read.Value), (std::vector<FString> { "material:B", "material:A", "material:C", "material:#default" }));
+	EXPECT_EQ(
+		Labels(read.Value), (std::vector<FString> { "material:B", "material:A", "material:C", "material:#default" }));
 	for (const SModelMaterial& material : read.Value.Materials)
 	{
 		for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
 		{
-			EXPECT_TRUE(material.SlotLabels[slot].IsEmpty() || material.SlotLabels[slot] == FString("image:Shared")) << material.Label.CStr();
+			EXPECT_TRUE(material.SlotLabels[slot].IsEmpty() || material.SlotLabels[slot] == FString("image:Shared"))
+				<< material.Label.CStr();
 		}
 	}
-	EXPECT_EQ(read.Value.Materials[1].SlotLabels[static_cast<uint32>(EModelMaterialSlot::Normal)], FString("image:Shared"))
+	EXPECT_EQ(
+		read.Value.Materials[1].SlotLabels[static_cast<uint32>(EModelMaterialSlot::Normal)], FString("image:Shared"))
 		<< "every slot names the image, whatever its space";
 #endif
 }
@@ -1187,9 +1258,11 @@ TEST(GltfTranslateDirectTest, AnEmbeddedImageNoBuiltMaterialUsesWritesNoValue)
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "Loose", SImageSpec::EForm::DataUri, MakeColourPng(9u, 9u, 9u) },
+	spec.Images = {
+		{ "Loose", SImageSpec::EForm::DataUri, MakeColourPng(9u, 9u, 9u) },
 		{ "Dropped", SImageSpec::EForm::DataUri, MakeColourPng(7u, 7u, 7u) },
-		{ "CoatOnly", SImageSpec::EForm::BufferView, MakeColourPng(5u, 5u, 5u) } };
+		{ "CoatOnly", SImageSpec::EForm::BufferView, MakeColourPng(5u, 5u, 5u) }
+	};
 	spec.Materials.resize(2u);
 	spec.Materials[0].Name = "Drawn";
 	spec.Materials[0].Clearcoat = 2;
@@ -1198,7 +1271,8 @@ TEST(GltfTranslateDirectTest, AnEmbeddedImageNoBuiltMaterialUsesWritesNoValue)
 	spec.Drawn = { 0 };
 	std::vector<uint8> buffer;
 	const std::vector<uint8> gltf = WriteEmbeddedGltf(spec, false, buffer);
-	CDirectContext context(gltf, "/Project/Вільне/Model.gltf", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		gltf, "/Project/Вільне/Model.gltf", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	context.Files["/Project/Вільне/buffer.bin"] = buffer;
 	SBuildOutputs outputs;
 	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
@@ -1216,9 +1290,11 @@ TEST(GltfTranslateDirectTest, AnEmbeddedImageThatIsNoPngOrJpegGivesNoValueAndOne
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "Webp", SImageSpec::EForm::DataUri, MakeColourPng(1u, 1u, 1u), {}, FString("image/webp") },
+	spec.Images = {
+		{ "Webp", SImageSpec::EForm::DataUri, MakeColourPng(1u, 1u, 1u), {}, FString("image/webp") },
 		{ "Ktx", SImageSpec::EForm::BufferView, MakeColourPng(2u, 2u, 2u), {}, FString("image/ktx2") },
-		{ "Png", SImageSpec::EForm::BufferView, MakeColourPng(3u, 3u, 3u), {}, FString("IMAGE/PNG") } };
+		{ "Png", SImageSpec::EForm::BufferView, MakeColourPng(3u, 3u, 3u), {}, FString("IMAGE/PNG") }
+	};
 	SMaterialSpec& material = spec.Materials.emplace_back();
 	material.Name = "Body";
 	material.Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
@@ -1228,7 +1304,8 @@ TEST(GltfTranslateDirectTest, AnEmbeddedImageThatIsNoPngOrJpegGivesNoValueAndOne
 	spec.Drawn = { 0 };
 	std::vector<uint8> buffer;
 	const std::vector<uint8> glb = WriteEmbeddedGltf(spec, true, buffer);
-	CDirectContext context(glb, "/Project/Тип/Model.glb", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		glb, "/Project/Тип/Model.glb", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	SBuildOutputs outputs;
 	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
 	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Png") }));
@@ -1240,13 +1317,17 @@ TEST(GltfTranslateDirectTest, AnEmbeddedImageThatIsNoPngOrJpegGivesNoValueAndOne
 	}
 	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
 	const SModelMaterial& body = read.Value.Materials[0];
-	for (const EModelMaterialSlot slot : { EModelMaterialSlot::BaseColor, EModelMaterialSlot::Emissive, EModelMaterialSlot::Normal })
+	for (const EModelMaterialSlot slot :
+		{ EModelMaterialSlot::BaseColor, EModelMaterialSlot::Emissive, EModelMaterialSlot::Normal })
 	{
-		EXPECT_TRUE(body.SlotMountPaths[static_cast<uint32>(slot)].IsEmpty() && body.SlotLabels[static_cast<uint32>(slot)].IsEmpty())
+		EXPECT_TRUE(
+			body.SlotMountPaths[static_cast<uint32>(slot)].IsEmpty()
+			&& body.SlotLabels[static_cast<uint32>(slot)].IsEmpty())
 			<< static_cast<uint32>(slot);
 	}
 	EXPECT_EQ(body.SlotLabels[static_cast<uint32>(EModelMaterialSlot::Occlusion)], FString("image:Png"));
-	EXPECT_EQ(ReadTranslatedImage(FindValue(outputs, "Image:Png")->Bytes)->Space, ETranslatedImageSpace::Linear) << "occlusion's space";
+	EXPECT_EQ(ReadTranslatedImage(FindValue(outputs, "Image:Png")->Bytes)->Space, ETranslatedImageSpace::Linear)
+		<< "occlusion's space";
 #endif
 }
 
@@ -1261,10 +1342,12 @@ TEST(GltfTranslateDirectTest, TheEmbeddedImagesFollowAssimpsRetrievalOrderNotThe
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "Late", SImageSpec::EForm::BufferView, MakeColourPng(30u, 0u, 0u) },
+	spec.Images = {
+		{ "Late", SImageSpec::EForm::BufferView, MakeColourPng(30u, 0u, 0u) },
 		{ "Outside", SImageSpec::EForm::File, {}, FString("outside.png") },
 		{ "Coat", SImageSpec::EForm::DataUri, MakeColourPng(0u, 30u, 0u) },
-		{ "First", SImageSpec::EForm::BufferView, MakeColourPng(0u, 0u, 30u) } };
+		{ "First", SImageSpec::EForm::BufferView, MakeColourPng(0u, 0u, 30u) }
+	};
 	spec.Materials.resize(2u);
 	spec.Materials[0].Name = "Last";
 	spec.Materials[0].Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
@@ -1277,33 +1360,42 @@ TEST(GltfTranslateDirectTest, TheEmbeddedImagesFollowAssimpsRetrievalOrderNotThe
 	const std::vector<uint8> glb = WriteEmbeddedGltf(spec, true, buffer);
 	const std::optional<SGlbJsonChunk> chunk = ParseGlbHeader(glb, glb.size());
 	ASSERT_TRUE(chunk.has_value());
-	const TGltfDataPtr document = ParseGltfJson(std::span<const uint8>(glb).subspan(static_cast<size_t>(chunk->Offset), chunk->Length));
+	const TGltfDataPtr document =
+		ParseGltfJson(std::span<const uint8>(glb).subspan(static_cast<size_t>(chunk->Offset), chunk->Length));
 	ASSERT_NE(document, nullptr);
 	const std::vector<uint32> order = GltfAssimpMaterialOrder(*document);
 	EXPECT_EQ(order, (std::vector<uint32> { 1u, 0u }));
 	EXPECT_EQ(GltfAssimpEmbeddedImageOrder(*document, order), (std::vector<uint32> { 3u, 2u, 0u }));
 
-	CDirectContext context(glb, "/Project/Порядок/Model.glb", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		glb, "/Project/Порядок/Model.glb", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	context.Records.push_back(FString("/Project/Порядок/outside.png"));
 	SBuildOutputs outputs;
 	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
 	EXPECT_TRUE(context.Diagnostics.empty()) << context.DescribeDiagnostics().CStr();
 	// The clearcoat texture fills no slot the intermediate stores: Coat is used by no slot, so it has no value.
-	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Late"), FString("Image:First") }));
-	for (const auto& [name, image] : { std::pair<const char*, uint32> { "Image:Late", 0u }, std::pair<const char*, uint32> { "Image:First", 3u } })
+	EXPECT_EQ(
+		ValueNames(outputs),
+		(std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Late"), FString("Image:First") }));
+	for (const auto& [name, image] :
+		{ std::pair<const char*, uint32> { "Image:Late", 0u }, std::pair<const char*, uint32> { "Image:First", 3u } })
 	{
 		const SBuildOutputValue* const value = FindValue(outputs, name);
 		ASSERT_NE(value, nullptr) << name;
 		const std::optional<STranslatedImage> translated = ReadTranslatedImage(value->Bytes);
 		ASSERT_TRUE(translated.has_value()) << name;
-		EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), spec.Images[image].Bytes) << name << ": its own image's bytes";
+		EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), spec.Images[image].Bytes)
+			<< name << ": its own image's bytes";
 	}
 	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
 	ASSERT_EQ(read.Value.Materials.size(), 3u);
 	EXPECT_EQ(read.Value.Materials[0].SlotLabels[0], FString("image:First"));
 	EXPECT_EQ(read.Value.Materials[1].SlotLabels[0], FString("image:Late"));
-	EXPECT_EQ(read.Value.Materials[1].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)], FString("/Project/Порядок/outside.png"));
-	EXPECT_TRUE(read.Value.Materials[1].SlotLabels[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)].IsEmpty())
+	EXPECT_EQ(
+		read.Value.Materials[1].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)],
+		FString("/Project/Порядок/outside.png"));
+	EXPECT_TRUE(
+		read.Value.Materials[1].SlotLabels[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)].IsEmpty())
 		<< "an external file's slot names its main asset";
 #endif
 }
@@ -1319,8 +1411,10 @@ TEST(GltfTranslateDirectTest, AnExtensionNameSpelledWithAnEscapeIsStillTheExtens
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "Coat", SImageSpec::EForm::DataUri, MakeColourPng(0u, 40u, 0u) },
-		{ "First", SImageSpec::EForm::BufferView, MakeColourPng(0u, 0u, 40u) } };
+	spec.Images = {
+		{ "Coat", SImageSpec::EForm::DataUri, MakeColourPng(0u, 40u, 0u) },
+		{ "First", SImageSpec::EForm::BufferView, MakeColourPng(0u, 0u, 40u) }
+	};
 	SMaterialSpec& material = spec.Materials.emplace_back();
 	material.Name = "F";
 	material.Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 1;
@@ -1337,9 +1431,11 @@ TEST(GltfTranslateDirectTest, AnExtensionNameSpelledWithAnEscapeIsStillTheExtens
 	const TGltfDataPtr document = ParseGltfJson(gltf);
 	ASSERT_NE(document, nullptr);
 	const std::vector<uint32> order = GltfAssimpMaterialOrder(*document);
-	EXPECT_EQ(GltfAssimpEmbeddedImageOrder(*document, order), (std::vector<uint32> { 1u, 0u })) << "First, then the clearcoat's Coat";
+	EXPECT_EQ(GltfAssimpEmbeddedImageOrder(*document, order), (std::vector<uint32> { 1u, 0u }))
+		<< "First, then the clearcoat's Coat";
 
-	CDirectContext context(gltf, "/Project/Екранування/Model.gltf", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		gltf, "/Project/Екранування/Model.gltf", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	context.Files["/Project/Екранування/buffer.bin"] = buffer;
 	SBuildOutputs outputs;
 	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
@@ -1347,7 +1443,8 @@ TEST(GltfTranslateDirectTest, AnExtensionNameSpelledWithAnEscapeIsStillTheExtens
 	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:First") }));
 	const std::optional<STranslatedImage> translated = ReadTranslatedImage(FindValue(outputs, "Image:First")->Bytes);
 	ASSERT_TRUE(translated.has_value());
-	EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), spec.Images[1].Bytes) << "its own image's bytes";
+	EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), spec.Images[1].Bytes)
+		<< "its own image's bytes";
 #endif
 }
 
@@ -1360,8 +1457,10 @@ TEST(GltfTranslateDirectTest, ASlotResolverCanAnswerAnExternalImageWithAMountPat
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "Written", SImageSpec::EForm::File, {}, FString("textures/written.png") },
-		{ "Passed", SImageSpec::EForm::File, {}, FString("textures/passed%20through.png") } };
+	spec.Images = {
+		{ "Written", SImageSpec::EForm::File, {}, FString("textures/written.png") },
+		{ "Passed", SImageSpec::EForm::File, {}, FString("textures/passed%20through.png") }
+	};
 	SMaterialSpec& material = spec.Materials.emplace_back();
 	material.Name = "Body";
 	material.Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
@@ -1374,8 +1473,10 @@ TEST(GltfTranslateDirectTest, ASlotResolverCanAnswerAnExternalImageWithAMountPat
 	class CExportResolver final : public IGltfSlotResolver
 	{
 	public:
-		explicit CExportResolver (const std::vector<uint8>& InWritten) : Written(InWritten) {}
-		SGltfSlotImage ResolveImage (FStringView Uri, FStringView DecodedUri) override
+		explicit CExportResolver (const std::vector<uint8>& InWritten)
+			: Written(InWritten)
+		{}
+		virtual SGltfSlotImage ResolveImage (FStringView Uri, FStringView DecodedUri) override
 		{
 			Asked.emplace_back(FString(Uri), FString(DecodedUri));
 			SGltfSlotImage image;
@@ -1395,15 +1496,25 @@ TEST(GltfTranslateDirectTest, ASlotResolverCanAnswerAnExternalImageWithAMountPat
 		std::vector<std::pair<FString, FString>> Asked;
 	} slots(written);
 
-	CDirectContext context({}, "/Project/Сцена/Scene.blend", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		{}, "/Project/Сцена/Scene.blend", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	SBuildOutputs outputs;
 	const SResolvedSettings settings;
-	ASSERT_EQ(TranslateGltf(context, SGltfTranslateInput { settings, files, slots, "Export/Scene.gltf", "/Project/Сцена/Scene.blend" }, outputs),
-		EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	ASSERT_EQ(
+		TranslateGltf(
+			context, SGltfTranslateInput { settings, files, slots, "Export/Scene.gltf", "/Project/Сцена/Scene.blend" },
+			outputs),
+		EBuildResult::Ok)
+		<< context.DescribeDiagnostics().CStr();
 	EXPECT_TRUE(context.Diagnostics.empty()) << context.DescribeDiagnostics().CStr();
-	EXPECT_EQ(slots.Asked, (std::vector<std::pair<FString, FString>> { { FString("textures/written.png"), FString() },
-		{ FString("textures/passed%20through.png"), FString("textures/passed through.png") } }));
-	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Written") }));
+	EXPECT_EQ(
+		slots.Asked,
+		(std::vector<std::pair<FString, FString>> {
+			{ FString("textures/written.png"), FString() },
+			{ FString("textures/passed%20through.png"), FString("textures/passed through.png") }
+		}));
+	EXPECT_EQ(
+		ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Written") }));
 	const std::optional<STranslatedImage> translated = ReadTranslatedImage(FindValue(outputs, "Image:Written")->Bytes);
 	ASSERT_TRUE(translated.has_value());
 	EXPECT_EQ(translated->Space, ETranslatedImageSpace::Srgb);
@@ -1411,9 +1522,12 @@ TEST(GltfTranslateDirectTest, ASlotResolverCanAnswerAnExternalImageWithAMountPat
 	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
 	ASSERT_EQ(read.Value.Materials.size(), 2u);
 	const SModelMaterial& body = read.Value.Materials[0];
-	EXPECT_EQ(body.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("/Project/Сцена/Scene.blend"));
+	EXPECT_EQ(
+		body.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("/Project/Сцена/Scene.blend"));
 	EXPECT_EQ(body.SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("image:Written"));
-	EXPECT_EQ(body.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::Normal)], FString("/Project/Текстури/passed through.png"));
+	EXPECT_EQ(
+		body.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::Normal)],
+		FString("/Project/Текстури/passed through.png"));
 	EXPECT_TRUE(body.SlotLabels[static_cast<uint32>(EModelMaterialSlot::Normal)].IsEmpty());
 #endif
 }
@@ -1432,8 +1546,10 @@ TEST(GltfTranslateDirectTest, TwoImagesOfOneUriTheResolverHoldsEachGetTheirOwnVa
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "A", SImageSpec::EForm::File, {}, FString("textures/written.png") },
-		{ "B", SImageSpec::EForm::File, {}, FString("textures/written.png") } };
+	spec.Images = {
+		{ "A", SImageSpec::EForm::File, {}, FString("textures/written.png") },
+		{ "B", SImageSpec::EForm::File, {}, FString("textures/written.png") }
+	};
 	spec.Materials.resize(2u);
 	spec.Materials[0].Name = "First";
 	spec.Materials[0].Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
@@ -1447,8 +1563,10 @@ TEST(GltfTranslateDirectTest, TwoImagesOfOneUriTheResolverHoldsEachGetTheirOwnVa
 	class CExportResolver final : public IGltfSlotResolver
 	{
 	public:
-		explicit CExportResolver (const std::vector<uint8>& InWritten) : Written(InWritten) {}
-		SGltfSlotImage ResolveImage (FStringView Uri, FStringView /*DecodedUri*/) override
+		explicit CExportResolver (const std::vector<uint8>& InWritten)
+			: Written(InWritten)
+		{}
+		virtual SGltfSlotImage ResolveImage (FStringView Uri, FStringView /*DecodedUri*/) override
 		{
 			++Asked;
 			SGltfSlotImage image;
@@ -1463,14 +1581,21 @@ TEST(GltfTranslateDirectTest, TwoImagesOfOneUriTheResolverHoldsEachGetTheirOwnVa
 		uint32 Asked = 0u;
 	} slots(written);
 
-	CDirectContext context({}, "/Project/Сцена/Scene.blend", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		{}, "/Project/Сцена/Scene.blend", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	SBuildOutputs outputs;
 	const SResolvedSettings settings;
-	ASSERT_EQ(TranslateGltf(context, SGltfTranslateInput { settings, files, slots, "Export/Scene.gltf", "/Project/Сцена/Scene.blend" }, outputs),
-		EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	ASSERT_EQ(
+		TranslateGltf(
+			context, SGltfTranslateInput { settings, files, slots, "Export/Scene.gltf", "/Project/Сцена/Scene.blend" },
+			outputs),
+		EBuildResult::Ok)
+		<< context.DescribeDiagnostics().CStr();
 	EXPECT_TRUE(context.Diagnostics.empty()) << context.DescribeDiagnostics().CStr();
 	EXPECT_EQ(slots.Asked, 2u) << "once per slot, and no image left unasked";
-	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:A"), FString("Image:B") }));
+	EXPECT_EQ(
+		ValueNames(outputs),
+		(std::vector<FString> { FString(ModelIntermediateValue), FString("Image:A"), FString("Image:B") }));
 	for (const char* const name : { "Image:A", "Image:B" })
 	{
 		const SBuildOutputValue* const value = FindValue(outputs, name);
@@ -1482,14 +1607,20 @@ TEST(GltfTranslateDirectTest, TwoImagesOfOneUriTheResolverHoldsEachGetTheirOwnVa
 	}
 	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
 	ASSERT_EQ(read.Value.Materials.size(), 3u);
-	for (const auto& [m, label] : { std::pair<uint32, const char*> { 0u, "image:A" }, std::pair<uint32, const char*> { 1u, "image:B" } })
+	for (const auto& [m, label] :
+		{ std::pair<uint32, const char*> { 0u, "image:A" }, std::pair<uint32, const char*> { 1u, "image:B" } })
 	{
 		const SModelMaterial& material = read.Value.Materials[m];
-		EXPECT_EQ(material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("/Project/Сцена/Scene.blend")) << m;
-		EXPECT_EQ(material.SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString(label)) << m << ": its own image's entry";
+		EXPECT_EQ(
+			material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)],
+			FString("/Project/Сцена/Scene.blend"))
+			<< m;
+		EXPECT_EQ(material.SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString(label))
+			<< m << ": its own image's entry";
 	}
 #endif
 }
+
 
 namespace
 {
@@ -1503,7 +1634,8 @@ std::optional<std::vector<uint8>> StripEmptyLabels (const std::vector<uint8>& By
 	{
 		return std::nullopt;
 	}
-	uint64 at = ModelIntermediateHeaderBytes + read.VertexBytes.size() + read.IndexBytes.size() + read.Sections.size() * ModelIntermediateSectionBytes;
+	uint64 at = ModelIntermediateHeaderBytes + read.VertexBytes.size() + read.IndexBytes.size()
+		+ read.Sections.size() * ModelIntermediateSectionBytes;
 	std::vector<uint8> out(Bytes.begin(), Bytes.begin() + static_cast<ptrdiff_t>(at));
 	out[4] = 1u;
 	const auto text = [&] (bool bKeep)
@@ -1512,7 +1644,8 @@ std::optional<std::vector<uint8>> StripEmptyLabels (const std::vector<uint8>& By
 		const uint64 end = at + 4u + length + (4u - length % 4u) % 4u;
 		if (bKeep)
 		{
-			out.insert(out.end(), Bytes.begin() + static_cast<ptrdiff_t>(at), Bytes.begin() + static_cast<ptrdiff_t>(end));
+			out.insert(
+				out.end(), Bytes.begin() + static_cast<ptrdiff_t>(at), Bytes.begin() + static_cast<ptrdiff_t>(end));
 		}
 		at = end;
 		return length;
@@ -1521,7 +1654,8 @@ std::optional<std::vector<uint8>> StripEmptyLabels (const std::vector<uint8>& By
 	{
 		(void)text(true);
 		constexpr uint64 fixed = 4u + 16u + 8u + 12u + 4u + 4u + 16u;   // GltfIndex, the factors, the alpha block
-		out.insert(out.end(), Bytes.begin() + static_cast<ptrdiff_t>(at), Bytes.begin() + static_cast<ptrdiff_t>(at + fixed));
+		out.insert(
+			out.end(), Bytes.begin() + static_cast<ptrdiff_t>(at), Bytes.begin() + static_cast<ptrdiff_t>(at + fixed));
 		at += fixed;
 		for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
 		{
@@ -1536,12 +1670,15 @@ std::optional<std::vector<uint8>> StripEmptyLabels (const std::vector<uint8>& By
 }
 
 // Every Translate:Model.Gltf entry's intermediate in a project's BuildState and a DDC, by asset GUID.
-std::map<FString, std::vector<uint8>> ReadIntermediates (const std::filesystem::path& Project, const std::filesystem::path& Ddc)
+std::map<FString, std::vector<uint8>> ReadIntermediates (
+	const std::filesystem::path& Project,
+	const std::filesystem::path& Ddc)
 {
 	std::map<FString, std::vector<uint8>> out;
 	(void)CBuildStateLog::ReadEntries(GetBuildStatePath(Project), [&] (const SBuildStateEntry& Entry)
 	{
-		if (Entry.Step.Builder == FStringView("Translate:Model.Gltf") && Entry.Status == EBuildStatus::Ok && !Entry.Locations.empty())
+		if (Entry.Step.Builder == FStringView("Translate:Model.Gltf") && Entry.Status == EBuildStatus::Ok
+			&& !Entry.Locations.empty())
 		{
 			out[Entry.Step.Asset] = ReadDdcValue(Ddc, Entry.Locations[0]).value_or(std::vector<uint8>());
 		}
@@ -1549,6 +1686,7 @@ std::map<FString, std::vector<uint8>> ReadIntermediates (const std::filesystem::
 	return out;
 }
 }
+
 
 TEST(GltfTranslateDirectTest, DISABLED_TheV2IntermediatesAreTheGateBasesV1OnesButTheLabelFields)
 {
@@ -1559,7 +1697,8 @@ TEST(GltfTranslateDirectTest, DISABLED_TheV2IntermediatesAreTheGateBasesV1OnesBu
 	const auto path = [] (const char* Name) { return platform::GetEnvironmentPath(Name); };
 	const std::filesystem::path v1Project = path("FRT_TEST_FRMI_V1_PROJECT");
 	const std::filesystem::path v2Project = path("FRT_TEST_FRMI_V2_PROJECT");
-	ASSERT_FALSE(v1Project.empty() || v2Project.empty()) << "set FRT_TEST_FRMI_V1_PROJECT, _V1_DDC, _V2_PROJECT and _V2_DDC";
+	ASSERT_FALSE(v1Project.empty() || v2Project.empty())
+		<< "set FRT_TEST_FRMI_V1_PROJECT, _V1_DDC, _V2_PROJECT and _V2_DDC";
 	const std::map<FString, std::vector<uint8>> v1 = ReadIntermediates(v1Project, path("FRT_TEST_FRMI_V1_DDC"));
 	const std::map<FString, std::vector<uint8>> v2 = ReadIntermediates(v2Project, path("FRT_TEST_FRMI_V2_DDC"));
 	EXPECT_EQ(v1.size(), 6u);
@@ -1576,8 +1715,10 @@ TEST(GltfTranslateDirectTest, DISABLED_TheV2IntermediatesAreTheGateBasesV1OnesBu
 		EXPECT_EQ(ReadCookedLe(old->second, 4u, 4u), 1u);
 		const std::optional<std::vector<uint8>> stripped = StripEmptyLabels(bytes);
 		ASSERT_TRUE(stripped.has_value()) << "every label empty";
-		EXPECT_TRUE(*stripped == old->second) << "v2 " << bytes.size() << " bytes, stripped " << stripped->size() << ", v1 " << old->second.size();
-		std::printf("[frmi] %s v1 %zu bytes, v2 %zu bytes, stripped equal: %s\n", guid.CStr(), old->second.size(), bytes.size(),
+		EXPECT_TRUE(*stripped == old->second)
+			<< "v2 " << bytes.size() << " bytes, stripped " << stripped->size() << ", v1 " << old->second.size();
+		std::printf(
+			"[frmi] %s v1 %zu bytes, v2 %zu bytes, stripped equal: %s\n", guid.CStr(), old->second.size(), bytes.size(),
 			*stripped == old->second ? "yes" : "NO");
 		++compared;
 	}
@@ -1590,8 +1731,10 @@ TEST_F(GltfTranslateTest, AGlbWithAnUnusedEmbeddedImageAndOneOnlyANoBuildMateria
 	// (no mesh draws it: NoBuild) - neither is flagged Embedded nor built, so the cook of the model, which cooks every built
 	// sub-asset (decision 49) and would fail a build that has no value to read, passes with one Translate.
 	SEmbeddedGltfSpec spec;
-	spec.Images = { { "Loose", SImageSpec::EForm::BufferView, MakeColourPng(9u, 9u, 9u) },
-		{ "Dropped", SImageSpec::EForm::BufferView, MakeColourPng(7u, 7u, 7u) } };
+	spec.Images = {
+		{ "Loose", SImageSpec::EForm::BufferView, MakeColourPng(9u, 9u, 9u) },
+		{ "Dropped", SImageSpec::EForm::BufferView, MakeColourPng(7u, 7u, 7u) }
+	};
 	spec.Materials.resize(2u);
 	spec.Materials[0].Name = "Drawn";
 	spec.Materials[1].Name = "Undrawn";
@@ -1654,19 +1797,28 @@ TEST_F(GltfTranslateTest, TwoByteIdenticalGlbsInOneFolderAndARenamedOneEachNameT
 		// The Translate step's first value is the intermediate (its second, Image:Skin, the embedded image's).
 		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(ModelPath);
 		ASSERT_TRUE(entry.has_value() && entry->Locations.size() == 2u) << FString(ModelPath).CStr();
-		const std::vector<uint8> bytes = ReadDdcValue(Ddc.GetRoot(), entry->Locations[0]).value_or(std::vector<uint8>());
+		const std::vector<uint8> bytes =
+			ReadDdcValue(Ddc.GetRoot(), entry->Locations[0]).value_or(std::vector<uint8>());
 		ASSERT_FALSE(bytes.empty()) << FString(ModelPath).CStr();
 		const SIntermediate read = ReadIntermediate(bytes);
 		ASSERT_FALSE(read.Value.Materials.empty()) << FString(ModelPath).CStr();
-		EXPECT_EQ(read.Value.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString(ModelPath)) << "its own file";
-		EXPECT_EQ(read.Value.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("image:Skin"));
+		EXPECT_EQ(
+			read.Value.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)],
+			FString(ModelPath))
+			<< "its own file";
+		EXPECT_EQ(
+			read.Value.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)],
+			FString("image:Skin"));
 	};
 	{
 		CBuildService& service = MakeService();
-		for (const FStringView model : { FStringView("/Project/Двійня/Оригінал.glb"), FStringView("/Project/Двійня/Копія.glb") })
+		for (const FStringView model :
+			{ FStringView("/Project/Двійня/Оригінал.glb"), FStringView("/Project/Двійня/Копія.glb") })
 		{
 			FString failure;
-			ASSERT_EQ(Build(service, IdOf(FString::Format("{}#material:Body", model).View()), &failure), EEnsureResult::Ready) << failure.CStr();
+			ASSERT_EQ(
+				Build(service, IdOf(FString::Format("{}#material:Body", model).View()), &failure), EEnsureResult::Ready)
+				<< failure.CStr();
 		}
 		EXPECT_EQ(service.GetCounters().Translated, 2u) << "each file translated: each intermediate names its own file";
 		EndServices();
@@ -1684,7 +1836,9 @@ TEST_F(GltfTranslateTest, TwoByteIdenticalGlbsInOneFolderAndARenamedOneEachNameT
 	{
 		CBuildService& service = MakeService();
 		FString failure;
-		ASSERT_EQ(Build(service, IdOf("/Project/Двійня/Перейменована.glb#material:Body"), &failure), EEnsureResult::Ready) << failure.CStr();
+		ASSERT_EQ(
+			Build(service, IdOf("/Project/Двійня/Перейменована.glb#material:Body"), &failure), EEnsureResult::Ready)
+			<< failure.CStr();
 		EXPECT_EQ(service.GetCounters().Translated, 1u) << "the renamed file translated again";
 		EndServices();
 	}
@@ -1755,7 +1909,8 @@ TEST(GltfTranslateDirectTest, TranslateResolvesEveryUriToTheMountPathAnalyzeReso
 				linked[i] = edge.TargetPath;
 			}
 		}
-		const bool bWarned = std::any_of(analysis.Diagnostics.begin(), analysis.Diagnostics.end(),
+		const bool bWarned = std::any_of(
+			analysis.Diagnostics.begin(), analysis.Diagnostics.end(),
 			[&] (const SDiagnostic& Diagnostic) { return Diagnostic.FieldPath == fieldPath; });
 		EXPECT_NE(linked[i].has_value(), bWarned) << cases[i].Uri;
 		refused += linked[i].has_value() ? 0u : 1u;
@@ -1770,7 +1925,8 @@ TEST(GltfTranslateDirectTest, TranslateResolvesEveryUriToTheMountPathAnalyzeReso
 	// Translate over the same bytes: the buffer only at Analyze's companion, a texture record at each mount path Analyze linked.
 	const std::vector<uint8> source = ToBytes(json.View());
 	const FString modelPath = test::importers::CImporterTree::MountPath(relative);
-	CDirectContext context(source, modelPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	CDirectContext context(
+		source, modelPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
 	context.Files[analysis.Companions[0]] = buffer;
 	std::vector<FString> expectedProbes;
 	for (size_t i = 0u; i < caseCount; ++i)
@@ -1786,7 +1942,8 @@ TEST(GltfTranslateDirectTest, TranslateResolvesEveryUriToTheMountPathAnalyzeReso
 		}
 	}
 	SBuildOutputs outputs;
-	ASSERT_EQ(FindAssetImporter("Model.Gltf")->Translate(context, SResolvedSettings {}, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	ASSERT_EQ(FindAssetImporter("Model.Gltf")->Translate(context, SResolvedSettings {}, outputs), EBuildResult::Ok)
+		<< context.DescribeDiagnostics().CStr();
 	ASSERT_EQ(outputs.Values.size(), 1u);
 	std::vector<FString> files;
 	std::vector<FString> probes;
@@ -1795,14 +1952,17 @@ TEST(GltfTranslateDirectTest, TranslateResolvesEveryUriToTheMountPathAnalyzeReso
 		(kind == FString("File") ? files : probes).push_back(name);
 	}
 	EXPECT_EQ(files, analysis.Companions) << "the buffer is read where Analyze names it, and nothing else";
-	EXPECT_EQ(probes, expectedProbes) << "each slot probed at Analyze's mount path, and nothing for a URI Analyze refuses";
+	EXPECT_EQ(probes, expectedProbes)
+		<< "each slot probed at Analyze's mount path, and nothing for a URI Analyze refuses";
 	const SIntermediate read = ReadIntermediate(std::move(outputs.Values[0].Bytes));
 	ASSERT_EQ(read.Value.Materials.size(), caseCount + 1u);
 	for (size_t i = 0u; i < caseCount; ++i)
 	{
 		const SModelMaterial& material = read.Value.Materials[i];
 		EXPECT_EQ(material.Label, FString::Format("material:M{}", i));
-		EXPECT_EQ(material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], linked[i].value_or(FString())) << cases[i].Uri;
+		EXPECT_EQ(
+			material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], linked[i].value_or(FString()))
+			<< cases[i].Uri;
 	}
 #endif
 }

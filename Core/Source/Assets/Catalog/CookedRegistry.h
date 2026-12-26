@@ -149,6 +149,7 @@ enum class ECookedTypeKind : uint8
 	Reflected = 1u,
 };
 
+
 namespace cooked_registry
 {
 inline constexpr char Magic[8] = { 'F', 'R', 'T', 'C', 'R', 'E', 'G', '1' };
@@ -197,6 +198,7 @@ static_assert(std::endian::native == std::endian::little);
 [[nodiscard]] FRT_CORE_API uint64 HashTypeName (FStringView Name) noexcept;
 }
 
+
 inline constexpr FStringLiteral CookedRegistryFileName = "AssetRegistry.bin";
 inline constexpr FStringLiteral LooseChunksDirectory = "Chunks";
 // A loose chunk file's bulk chunks start at multiples of this (decision 33).
@@ -206,16 +208,18 @@ inline constexpr uint32 LooseChunkAlignment = 4096u;
 // digits (decision 33).
 [[nodiscard]] FRT_CORE_API FString GetLooseChunkPath (SAssetId64 Asset);
 
+
 // One CHUNKS entry.
 struct SCookedChunk
 {
 	SIoChunkId Id;
 	EChunkCodec Codec = EChunkCodec::None;
-	uint64 Offset = 0u;          // in its asset's chunk file
+	uint64 Offset = 0u;   // in its asset's chunk file
 	uint32 StoredSize = 0u;
 	uint32 RawSize = 0u;
 	hash::SContentHash RawHash;
 };
+
 
 // One TYPES entry as read, with what it maps to in this process (when the mount remapped types).
 struct SCookedType
@@ -234,6 +238,7 @@ struct SCookedType
 	reflect::TypeId Type = reflect::InvalidTypeId;
 };
 
+
 struct SCookedMountOptions
 {
 	// The executable's target, which the file's must equal; nullopt: any (tools that inspect a cook).
@@ -243,11 +248,12 @@ struct SCookedMountOptions
 	bool bRemapTypes = true;
 };
 
+
 class FRT_CORE_API CCookedRegistry final : public ICatalog
 {
 public:
 	CCookedRegistry ();
-	~CCookedRegistry () override;
+	virtual ~CCookedRegistry () override;
 	CCookedRegistry (const CCookedRegistry&) = delete;
 	CCookedRegistry& operator= (const CCookedRegistry&) = delete;
 
@@ -258,33 +264,48 @@ public:
 	 */
 	bool Mount (const std::filesystem::path& ContentDir, ETarget Target, SDiagnostic* OutError = nullptr);
 	// The same over bytes already read (tests, `assets dump cooked-registry`). Subject names them in the diagnostic.
-	bool MountBytes (std::vector<uint8> Bytes, const SCookedMountOptions& Options, FStringView Subject, SDiagnostic* OutError = nullptr);
+	bool MountBytes (
+		std::vector<uint8> Bytes,
+		const SCookedMountOptions& Options,
+		FStringView Subject,
+		SDiagnostic* OutError = nullptr);
 	// The same over memory that stays the caller's, at a multiple of 16, for as long as it is mounted.
-	bool MountMemory (std::span<const uint8> Bytes, const SCookedMountOptions& Options, FStringView Subject, SDiagnostic* OutError = nullptr);
+	bool MountMemory (
+		std::span<const uint8> Bytes,
+		const SCookedMountOptions& Options,
+		FStringView Subject,
+		SDiagnostic* OutError = nullptr);
 
 	[[nodiscard]] bool IsMounted () const noexcept;
 
 	// ---- ICatalog (Assets/Catalog/Catalog.h) ----
-	[[nodiscard]] SAssetId64 ResolveAlias (SAssetId64 Id) const override;
-	[[nodiscard]] std::optional<SCatalogEntry> Find (SAssetId64 Id) const override;
+	[[nodiscard]] virtual SAssetId64 ResolveAlias (SAssetId64 Id) const override;
+	[[nodiscard]] virtual std::optional<SCatalogEntry> Find (SAssetId64 Id) const override;
 	// The record's RECORDS Guid and SubId (GetAssetId), which resolve its zero-GUID imports (§4.5); an alias is not followed.
-	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
-	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override;
-	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override;
-	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override;
+	[[nodiscard]] virtual std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
+	virtual void ForEachHardDependency (
+		SAssetId64 Id,
+		TFunctionRef<void(SAssetId64 Target, bool bRow)> Visit) const override;
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override;
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override;
 	// As dev resolves it (FindCatalogRowId over the table's ROWTABLES entry): the row that has the key, else the row pinned to
 	// the id the key gives. nullopt when Table is no table record here or has no such row.
-	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
 	// The record's debug name (NAMES), or "<16 hex digits>" without one.
-	void GetDebugName (SAssetId64 Id, FString& Out) const override;
+	virtual void GetDebugName (SAssetId64 Id, FString& Out) const override;
 	// The members that ship, by id; ForEachOmittedBundleMember names none, as a package knows nothing of what it left out.
-	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
-	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override;
-	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
+	virtual bool ForEachBundleMember (
+		SAssetId64 Id,
+		FStringView Bundle,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const override;
+	virtual void ForEachPrimary (
+		FStringView Alias,
+		TFunctionRef<void(FStringView Name, SAssetId64 Id)> Visit) const override;
+	[[nodiscard]] virtual bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
 	// Points into the mounted file, until the next mount. Without the types' remap its tables have no type, so no query runs.
-	[[nodiscard]] const SCatalogView* GetView () const override;
-	[[nodiscard]] bool HasPathLookup () const override;
-	[[nodiscard]] bool IsInitialScanComplete () const override { return true; }
+	[[nodiscard]] virtual const SCatalogView* GetView () const override;
+	[[nodiscard]] virtual bool HasPathLookup () const override;
+	[[nodiscard]] virtual bool IsInitialScanComplete () const override { return true; }
 
 	// ---- What the file holds (tools, CLooseChunkSource, tests) ----
 	[[nodiscard]] FStringView GetTargetName () const noexcept;
@@ -320,6 +341,8 @@ public:
 	// Alias, Name, Id. A former name's entry gives the name the asset has now.
 	[[nodiscard]] std::tuple<FStringView, FStringView, SAssetId64> GetPrimary (uint32 Index) const noexcept;
 	[[nodiscard]] uint32 GetHardDependencyCount () const noexcept;
+
+
 	// Each section's offset, size and count as the table states them.
 	struct SSectionInfo
 	{
@@ -329,6 +352,8 @@ public:
 		uint64 Size = 0u;
 		uint64 Hash = 0u;
 	};
+
+
 	[[nodiscard]] std::span<const SSectionInfo> GetSections () const noexcept;
 	[[nodiscard]] uint64 GetFileSize () const noexcept;
 

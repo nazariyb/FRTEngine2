@@ -35,25 +35,15 @@ nvrhi::SamplerDesc CGlobalBindings::MakeSamplerDesc (uint32 Register)
 	nvrhi::SamplerDesc desc;
 	switch (Register)
 	{
-	case 0u:
-		desc.setAllFilters(true).setAllAddressModes(EMode::Wrap);
-		break;
-	case 1u:
-		desc.setAllFilters(true).setAllAddressModes(EMode::Clamp);
-		break;
-	case 2u:
-		desc.setAllFilters(false).setAllAddressModes(EMode::Clamp);
-		break;
-	case 3u:
-		desc.setAllFilters(false).setAllAddressModes(EMode::Wrap);
-		break;
-	case 4u:
-		// Anisotropy above 1 makes nvrhi write D3D12_FILTER_ANISOTROPIC, whatever the filter flags say.
-		desc.setMaxAnisotropy(16.0f).setAllAddressModes(EMode::Wrap);
-		break;
-	default:
-		desc.setAllFilters(true).setAllAddressModes(EMode::Border);
-		break;
+		case 0u: desc.setAllFilters(true).setAllAddressModes(EMode::Wrap); break;
+		case 1u: desc.setAllFilters(true).setAllAddressModes(EMode::Clamp); break;
+		case 2u: desc.setAllFilters(false).setAllAddressModes(EMode::Clamp); break;
+		case 3u: desc.setAllFilters(false).setAllAddressModes(EMode::Wrap); break;
+		case 4u:
+			// Anisotropy above 1 makes nvrhi write D3D12_FILTER_ANISOTROPIC, whatever the filter flags say.
+			desc.setMaxAnisotropy(16.0f).setAllAddressModes(EMode::Wrap);
+			break;
+		default: desc.setAllFilters(true).setAllAddressModes(EMode::Border); break;
 	}
 	// The static samplers' TRANSPARENT_BLACK on all six, as R1's heap path had it: only s5 addresses its border, but
 	// so every descriptor equals the static sampler's, border included.
@@ -85,21 +75,21 @@ nvrhi::BufferDesc CGlobalBindings::MakeConstantBufferDesc (EConstantBuffer Buffe
 	desc.cpuAccess = nvrhi::CpuAccessMode::None;
 	switch (Buffer)
 	{
-	case EConstantBuffer::Frame:
-		desc.byteSize = FrameConstantBytes;
-		desc.maxVersions = FrameConstantVersions;
-		desc.debugName = "FrameConstants";
-		break;
-	case EConstantBuffer::ComputePass:
-		desc.byteSize = PassConstantBytes;
-		desc.maxVersions = PassConstantVersions;
-		desc.debugName = "ComputePassConstants";
-		break;
-	case EConstantBuffer::GraphicsPass:
-		desc.byteSize = PassConstantBytes;
-		desc.maxVersions = PassConstantVersions;
-		desc.debugName = "GraphicsPassConstants";
-		break;
+		case EConstantBuffer::Frame:
+			desc.byteSize = FrameConstantBytes;
+			desc.maxVersions = FrameConstantVersions;
+			desc.debugName = "FrameConstants";
+			break;
+		case EConstantBuffer::ComputePass:
+			desc.byteSize = PassConstantBytes;
+			desc.maxVersions = PassConstantVersions;
+			desc.debugName = "ComputePassConstants";
+			break;
+		case EConstantBuffer::GraphicsPass:
+			desc.byteSize = PassConstantBytes;
+			desc.maxVersions = PassConstantVersions;
+			desc.debugName = "GraphicsPassConstants";
+			break;
 	}
 	return desc;
 }
@@ -138,7 +128,8 @@ void CGlobalBindings::Init (nvrhi::IDevice* InDevice, const CBindlessTable& Bind
 		{
 			throw std::runtime_error("nvrhi: a volatile constant buffer could not be created");
 		}
-		LiveObjects->Add(buffer.Get(), "volatile constant buffer", FStringView(desc.debugName.c_str(), desc.debugName.size()));
+		LiveObjects->Add(
+			buffer.Get(), "volatile constant buffer", FStringView(desc.debugName.c_str(), desc.debugName.size()));
 		return buffer;
 	};
 	FrameConstants = createConstantBuffer(EConstantBuffer::Frame);
@@ -196,7 +187,8 @@ nvrhi::IBindingSet* CGlobalBindings::GetGlobalSet (EPipelineKind Kind, nvrhi::rt
 	// A null TLAS would crash nvrhi in Development (d3d12-resource-bindings.cpp:263-264) and be refused by its
 	// validation in Debug: both TLAS objects exist from CGpuScene::Initialize to its Shutdown (brief Q5).
 	frt_assert(Tlas);
-	auto entry = std::find_if(SetsByTlas.begin(), SetsByTlas.end(), [Tlas] (const STlasSets& Entry) { return Entry.Tlas == Tlas; });
+	auto entry = std::find_if(
+		SetsByTlas.begin(), SetsByTlas.end(), [Tlas] (const STlasSets& Entry) { return Entry.Tlas == Tlas; });
 	if (entry == SetsByTlas.end())
 	{
 		SetsByTlas.emplace_back().Tlas = Tlas;
@@ -235,7 +227,8 @@ nvrhi::IBindingSet* CGlobalBindings::GetGlobalSet (EPipelineKind Kind, nvrhi::rt
 
 void CGlobalBindings::ForgetTlas (CDevice& InDevice, nvrhi::rt::IAccelStruct* Tlas)
 {
-	const auto entry = std::find_if(SetsByTlas.begin(), SetsByTlas.end(), [Tlas] (const STlasSets& Entry) { return Entry.Tlas == Tlas; });
+	const auto entry = std::find_if(
+		SetsByTlas.begin(), SetsByTlas.end(), [Tlas] (const STlasSets& Entry) { return Entry.Tlas == Tlas; });
 	if (entry == SetsByTlas.end())
 	{
 		return;
@@ -253,7 +246,9 @@ void CGlobalBindings::WriteNeutralConstants (nvrhi::ICommandList* CommandList) c
 	// is there so that no state set ever finds b1 unwritten.
 	const gpu::SFrameConstants frame = MakeNeutralFrameConstants();
 	CommandList->writeBuffer(FrameConstants, &frame, sizeof(frame));
-	CommandList->writeBuffer(PassConstants[KindIndex(EPipelineKind::Compute)], kZeroPassConstants, sizeof(kZeroPassConstants));
-	CommandList->writeBuffer(PassConstants[KindIndex(EPipelineKind::Graphics)], kZeroPassConstants, sizeof(kZeroPassConstants));
+	CommandList->writeBuffer(
+		PassConstants[KindIndex(EPipelineKind::Compute)], kZeroPassConstants, sizeof(kZeroPassConstants));
+	CommandList->writeBuffer(
+		PassConstants[KindIndex(EPipelineKind::Graphics)], kZeroPassConstants, sizeof(kZeroPassConstants));
 }
 }

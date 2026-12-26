@@ -38,7 +38,8 @@ namespace
 TGltfDataPtr Parse (FStringView Json)
 {
 	FString error;
-	TGltfDataPtr data = ParseGltfJson(std::span<const uint8>(reinterpret_cast<const uint8*>(Json.GetData()), Json.Len()), &error);
+	TGltfDataPtr data =
+		ParseGltfJson(std::span<const uint8>(reinterpret_cast<const uint8*>(Json.GetData()), Json.Len()), &error);
 	EXPECT_TRUE(data) << error.CStr();
 	return data;
 }
@@ -116,7 +117,8 @@ std::vector<FString> AnalyzedMaterialLabels (const SAnalyzeResult& Result)
 	std::vector<FString> labels;
 	for (const SSubEntryDecl& sub : Result.SubEntries)
 	{
-		if (sub.Label.View().StartsWith(FStringView("material:")) && sub.Label.View() != FStringView(DefaultMaterialLabel))
+		if (sub.Label.View().StartsWith(FStringView("material:"))
+			&& sub.Label.View() != FStringView(DefaultMaterialLabel))
 		{
 			labels.push_back(sub.Label);
 		}
@@ -135,9 +137,14 @@ TEST(GltfLabelsTest, AMaterialsLabelIsAnalyzesAndTheReservedLabelsAreFixed)
 			{"name":"😀"}]})");
 	ASSERT_TRUE(data);
 	const std::vector<SGltfMaterialLabel> labels = GltfMaterialLabels(*data);
-	EXPECT_EQ(Texts(labels), (std::vector<FString> { "material:Body", "material:#1", "material:Body#2", "material:Arm/Left é",
-		"material:#default", "material:Body#3", "material:#6", "material:\xF0\x9F\x98\x80" }));
-	EXPECT_EQ(DeclaredOf(labels), (std::vector<bool> { true, true, true, true, false, true, true, true })) << "#default is the reserved entry's";
+	EXPECT_EQ(
+		Texts(labels),
+		(std::vector<FString> {
+			"material:Body", "material:#1", "material:Body#2", "material:Arm/Left é", "material:#default",
+			"material:Body#3", "material:#6", "material:\xF0\x9F\x98\x80"
+		}));
+	EXPECT_EQ(DeclaredOf(labels), (std::vector<bool> { true, true, true, true, false, true, true, true }))
+		<< "#default is the reserved entry's";
 	for (uint32 i = 0u; i < labels.size(); ++i)
 	{
 		EXPECT_EQ(GltfMaterialLabel(*data, i), labels[i].bDeclared ? labels[i].Label : FString()) << i;
@@ -169,7 +176,10 @@ TEST(GltfLabelsTest, TheAssimpOrderOfEveryDemoModelIsItsRetrievalOrder)
 		std::vector<FString> Labels;   // by Assimp index, the appended default last
 	};
 	std::vector<FString> sponza;
-	const uint32 sponzaOrder[] = { 0u, 3u, 1u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 2u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u, 21u, 22u, 23u, 24u };
+	const uint32 sponzaOrder[] = {
+		0u, 3u, 1u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 2u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u, 21u, 22u, 23u,
+		24u
+	};
 	for (const uint32 index : sponzaOrder)
 	{
 		sponza.push_back(FString::Format("material:#{}", index));
@@ -205,7 +215,8 @@ TEST(GltfLabelsTest, TheAssimpOrderReplaysTheRetrievalsOfSyntheticDocuments)
 			"materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
 		ASSERT_TRUE(data);
 		EXPECT_EQ(GltfAssimpMaterialOrder(*data), (std::vector<uint32> { 2u, 0u }));
-		EXPECT_EQ(LabelsByAssimpIndex(*data), (std::vector<FString> { "material:C", "material:A", "material:#default" }));
+		EXPECT_EQ(
+			LabelsByAssimpIndex(*data), (std::vector<FString> { "material:C", "material:A", "material:#default" }));
 	}
 	// A child node's mesh before its parent's, each mesh once (mesh 0 is drawn by nodes 0 and 3), and no "scene": the
 	// first scene. (cgltf refuses a node with two parents, so every node of a parsed document has one at most.)
@@ -231,8 +242,9 @@ TEST(GltfLabelsTest, TheAssimpOrderReplaysTheRetrievalsOfSyntheticDocuments)
 			"animations":[{"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}]}]})");
 		ASSERT_TRUE(data);
 		EXPECT_EQ(GltfAssimpMaterialOrder(*data), (std::vector<uint32> { 1u, 0u, 2u }));
-		EXPECT_EQ(LabelsByAssimpIndex(*data), (std::vector<FString> { "material:Scene", "material:Joint", "material:Animated",
-			"material:#default" }));
+		EXPECT_EQ(
+			LabelsByAssimpIndex(*data),
+			(std::vector<FString> { "material:Scene", "material:Joint", "material:Animated", "material:#default" }));
 	}
 	// A second scene that is not the default: only the default scene's nodes are retrieved.
 	{
@@ -250,11 +262,15 @@ TEST(GltfLabelsTest, TheAssimpOrderReplaysTheRetrievalsOfSyntheticDocuments)
 		constexpr uint32 Depth = 5000u;
 		for (uint32 i = 0u; i < Depth; ++i)
 		{
-			nodes += i + 1u < Depth ? FString::Format("{{\"mesh\":{},\"children\":[{}]}},", i % 2u, i + 1u) : FString::Format("{{\"mesh\":{}}}", i % 2u);
+			nodes += i + 1u < Depth
+				? FString::Format("{{\"mesh\":{},\"children\":[{}]}},", i % 2u, i + 1u)
+				: FString::Format("{{\"mesh\":{}}}", i % 2u);
 		}
-		const FString json = FString::Format(R"({{"asset":{{"version":"2.0"}},"scenes":[{{"nodes":[0]}}],"nodes":[{}],
+		const FString json = FString::Format(
+			R"({{"asset":{{"version":"2.0"}},"scenes":[{{"nodes":[0]}}],"nodes":[{}],
 			"meshes":[{{"primitives":[{{"attributes":{{}},"material":0}}]}},{{"primitives":[{{"attributes":{{}},"material":1}}]}}],
-			"materials":[{{}},{{}}]}})", nodes);
+			"materials":[{{}},{{}}]}})",
+			nodes);
 		const TGltfDataPtr data = Parse(json);
 		ASSERT_TRUE(data);
 		EXPECT_EQ(GltfAssimpMaterialOrder(*data), (std::vector<uint32> { (Depth - 1u) % 2u, Depth % 2u }));
@@ -291,7 +307,8 @@ TEST(GltfLabelsTest, AMaterialAnalyzeDeclaresNoEntryForHasNoLabelSoNoImportTakes
 		const SAnalyzeResult result = tree.Analyze("collide.gltf");
 		ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(CountDiagnostics(result, ESeverity::Error), 1u) << DescribeDiagnostics(result).CStr();
-		EXPECT_EQ(AnalyzedMaterialLabels(result), DeclaredLabels(labels)) << "declared exactly as Analyze declares them";
+		EXPECT_EQ(AnalyzedMaterialLabels(result), DeclaredLabels(labels))
+			<< "declared exactly as Analyze declares them";
 	}
 	{
 		const TGltfDataPtr data = Parse(reserved);
@@ -300,7 +317,8 @@ TEST(GltfLabelsTest, AMaterialAnalyzeDeclaresNoEntryForHasNoLabelSoNoImportTakes
 		EXPECT_EQ(Texts(labels), (std::vector<FString> { "material:#default", "material:Hull" }));
 		EXPECT_EQ(DeclaredOf(labels), (std::vector<bool> { false, true }));
 		EXPECT_EQ(GltfAssimpMaterialOrder(*data), (std::vector<uint32> { 1u, 0u }));
-		EXPECT_EQ(LabelsByAssimpIndex(*data), (std::vector<FString> { "material:Hull", FString(), "material:#default" }))
+		EXPECT_EQ(
+			LabelsByAssimpIndex(*data), (std::vector<FString> { "material:Hull", FString(), "material:#default" }))
 			<< "the glTF #default has no label; Assimp's own default keeps the reserved one";
 		const SAnalyzeResult result = tree.Analyze("reserved.gltf");
 		ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
@@ -310,9 +328,11 @@ TEST(GltfLabelsTest, AMaterialAnalyzeDeclaresNoEntryForHasNoLabelSoNoImportTakes
 
 	// On every committed Demo glTF (no collision), every material is declared, as Analyze declares it.
 	const CMountTable mounts = ResolveDemoMounts();
-	for (const FStringView path : { FStringView("/Project/Models/Cube/Cube.gltf"), FStringView("/Project/Models/Duck/Duck.gltf"),
+	for (const FStringView path : {
+		FStringView("/Project/Models/Cube/Cube.gltf"), FStringView("/Project/Models/Duck/Duck.gltf"),
 		FStringView("/Project/Models/Fox/Fox.gltf"), FStringView("/Project/Models/Lantern/Lantern.gltf"),
-		FStringView("/Project/Models/Skull/scene.gltf"), FStringView("/Project/Models/Sponza/Sponza.gltf") })
+		FStringView("/Project/Models/Skull/scene.gltf"), FStringView("/Project/Models/Sponza/Sponza.gltf")
+	})
 	{
 		SCOPED_TRACE(FString(path).CStr());
 		const TGltfDataPtr data = ParseDemoModel(path);

@@ -42,12 +42,20 @@ struct SRetired
 	TStringMap<int32> OldMap { { FString("a"), 1 } };
 };
 
+
 // An enum value no entry names, as a C++ default: no document can say it, so finalize refuses the type.
-enum class EGrade : uint8 { Common, Rare };
+enum class EGrade : uint8
+{
+	Common,
+	Rare
+};
+
+
 struct SUnnamed
 {
 	EGrade Grade = static_cast<EGrade>(9);
 };
+
 
 // An engaged optional holding a null reference: written `~`, which reads as an empty optional, so the tree would cook
 // "absent" where the instance cooks "present, null": refused too.
@@ -56,11 +64,13 @@ struct SEngagedNull
 	std::optional<assets::TSoftAssetRef<walktest::STarget>> Maybe = assets::TSoftAssetRef<walktest::STarget> {};
 };
 
+
 // A string-map entry holding a null reference: written `Fire: ~`, a tombstone, so the tree would cook no entry.
 struct SNullEntry
 {
 	TStringMap<assets::TSoftAssetRef<walktest::STarget>> Icons { { FString("Fire"), {} } };
 };
+
 
 // The same two shapes under EditorOnly fields: the Cook variant strips them, so only the Dev variant's comparison sees
 // them, and a builder's Dev cook would write "absent" where the typed writer writes "present, null".
@@ -70,6 +80,7 @@ struct SEditorEngagedNull
 	std::optional<assets::TSoftAssetRef<walktest::STarget>> Preview = assets::TSoftAssetRef<walktest::STarget> {};
 };
 
+
 struct SEditorNullEntry
 {
 	int32 Kept = 1;
@@ -77,7 +88,9 @@ struct SEditorNullEntry
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(workercook::EGrade,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	workercook::EGrade,
 	FRT_ENUM_ENTRY(workercook::EGrade, Common),
 	FRT_ENUM_ENTRY(workercook::EGrade, Rare));
 FRT_DECLARE_TYPE(workercook::EGrade, "WorkerCook.Grade");
@@ -128,16 +141,18 @@ struct SRecordedCook
 	[[nodiscard]] bool operator== (const SRecordedCook&) const = default;
 };
 
+
 struct SRecorder final : SCookSink
 {
 	std::vector<std::pair<uint64, assets::EDepFlags>>* Imports = nullptr;
 
-	uint32 ImportIndex (assets::SAssetId64 Target, assets::EDepFlags Flags) override
+	virtual uint32 ImportIndex (assets::SAssetId64 Target, assets::EDepFlags Flags) override
 	{
 		Imports->emplace_back(Target.Value, Flags);
 		return static_cast<uint32>(Imports->size() - 1u);
 	}
 };
+
 
 uint32 RecordTyped (void* User, assets::SAssetId64 Target, assets::EDepFlags Flags)
 {
@@ -145,6 +160,7 @@ uint32 RecordTyped (void* User, assets::SAssetId64 Target, assets::EDepFlags Fla
 	imports.emplace_back(Target.Value, Flags);
 	return static_cast<uint32>(imports.size() - 1u);
 }
+
 
 // One cook to repeat: a type, its layers, a variant, and what the main thread's typed writer gives for them.
 struct SJob
@@ -155,6 +171,7 @@ struct SJob
 	cooked::EVariant Variant = cooked::EVariant::Cook;
 	SRecordedCook Expected;
 };
+
 
 SRecordedCook CookOnThisThread (const SJob& Job)
 {
@@ -174,7 +191,9 @@ SRecordedCook CookTyped (TypeId Type, std::span<const HDataNode> Layers, cooked:
 	info.Desc->Construct(instance);
 	SRecordedCook out;
 	out.bOk = ReadEffective(Type, Layers, instance)
-		&& cooked::WriteValue(CTypeRegistry::Get(), Type, instance, Variant, cooked::SReferenceSink { &out.Imports, &RecordTyped }, out.Bytes);
+		&& cooked::WriteValue(
+			CTypeRegistry::Get(), Type, instance, Variant, cooked::SReferenceSink { &out.Imports, &RecordTyped },
+			out.Bytes);
 	info.Desc->Destruct(instance);
 	::operator delete(instance, alignment);
 	return out;
@@ -195,10 +214,12 @@ TEST(WorkerCookTest, EveryRegisteredStructCooksFromEightThreadsAtOnceToTheBytesT
 	FRT_TEST_MEMORY_POOL();   // the walker and document types hold TArrays: their main-thread instances use the pool
 	walktest::SWalkTypes walkTypes;
 	namespace docs = test::documents;
-	const test::CScopedTestTypes documentTypes { test::TypeDescOf<docs::SWeaponData>(), test::TypeDescOf<docs::SAmmoRow>(),
-		test::TypeDescOf<docs::SLoadout>(), test::TypeDescOf<docs::SGearRow>(), test::TypeDescOf<docs::SKit>(),
-		test::TypeDescOf<docs::SEntityBase>(), test::TypeDescOf<docs::SItemBase>(), test::TypeDescOf<docs::SBlade>(),
-		test::TypeDescOf<docs::SScabbard>(), test::TypeDescOf<docs::SComponentThing>(), test::TypeDescOf<workercook::SRetired>() };
+	const test::CScopedTestTypes documentTypes {
+		test::TypeDescOf<docs::SWeaponData>(), test::TypeDescOf<docs::SAmmoRow>(), test::TypeDescOf<docs::SLoadout>(),
+		test::TypeDescOf<docs::SGearRow>(), test::TypeDescOf<docs::SKit>(), test::TypeDescOf<docs::SEntityBase>(),
+		test::TypeDescOf<docs::SItemBase>(), test::TypeDescOf<docs::SBlade>(), test::TypeDescOf<docs::SScabbard>(),
+		test::TypeDescOf<docs::SComponentThing>(), test::TypeDescOf<workercook::SRetired>()
+	};
 	ASSERT_TRUE(walkTypes.Types.IsRegistered() && documentTypes.IsRegistered());
 
 	// Documents beyond `{}` and the full defaults tree, for the types whose cooks reach references, keyed arrays, string
@@ -208,11 +229,13 @@ TEST(WorkerCookTest, EveryRegisteredStructCooksFromEightThreadsAtOnceToTheBytesT
 		"Sway: {{ Yaw: 7 }}\nAmmo: [ 7, -8 ]\nFireModes: {{ Burst: {{ Rate: 1200 }}, Single: ~ }}\nCounts: {{ b: 2, a: 1 }}\n"
 		"Charge: 42\nMuzzle: {{ $asset: {0}, path: /Project/Data/Target.frt }}\nIcon: {{ $asset: {0}, path: /Project/Data/Target.frt }}\n"
 		"AmmoRow: {{ $asset: {1}, row: Rifle556, path: /Project/Data/Ammo.frt }}\nTint: [ 0.5, 0.25, 1, 0.75 ]\nClipSize: 40\n"
-		"Health: {{ Max: 120 }}\nParts: {{ $00000000000000a1: {{ Current: 1 }} }}\n", walktest::TargetGuid, walktest::TableGuid);
+		"Health: {{ Max: 120 }}\nParts: {{ $00000000000000a1: {{ Current: 1 }} }}\n",
+		walktest::TargetGuid, walktest::TableGuid);
 	const CDataTree loadout = Parse(loadoutText.View());
 	const FString kitDefaultsText = walktest::KitDefaults();
 	const CDataTree kitDefaults = Parse(kitDefaultsText.View());
-	const CDataTree kitRow = Parse("Resist: { Ice: 5, Fire: ~ }\nModes: { Burst: { Rate: 1200 }, Auto: ~ }\nIcon: ~\nCharge: ~\n");
+	const CDataTree kitRow =
+		Parse("Resist: { Ice: 5, Fire: ~ }\nModes: { Burst: { Rate: 1200 }, Auto: ~ }\nIcon: ~\nCharge: ~\n");
 	const CDataTree retired = Parse("Kept: 2\n");
 	const CDataTree empty = Parse("{}\n");
 
@@ -235,12 +258,14 @@ TEST(WorkerCookTest, EveryRegisteredStructCooksFromEightThreadsAtOnceToTheBytesT
 	for (uint32 i = 0u; i < registry.GetCount(); ++i)
 	{
 		const STypeInfo& info = *registry.Get(static_cast<TypeId>(i));
-		if (info.Kind != EKind::Struct || !info.bBound || !info.bFinalized || info.Desc == nullptr || info.Desc->Construct == nullptr)
+		if (info.Kind != EKind::Struct || !info.bBound || !info.bFinalized || info.Desc == nullptr
+			|| info.Desc->Construct == nullptr)
 		{
 			continue;
 		}
 		const HDataNode defaults = registry.GetDefaultsTree(info.Id);
-		ASSERT_TRUE(defaults.IsMap()) << FString(info.Name).CStr() << ": every finalized constructible struct has its defaults tree";
+		ASSERT_TRUE(defaults.IsMap()) << FString(info.Name).CStr()
+			<< ": every finalized constructible struct has its defaults tree";
 		++structs;
 		add(info.Id, info.Name, { empty.GetRoot() });
 		add(info.Id, info.Name, { defaults });
@@ -253,7 +278,8 @@ TEST(WorkerCookTest, EveryRegisteredStructCooksFromEightThreadsAtOnceToTheBytesT
 	// The same cooks on the main thread first: the function itself gives the typed bytes.
 	for (const SJob& job : jobs)
 	{
-		EXPECT_EQ(CookOnThisThread(job), job.Expected) << job.Name.CStr() << (job.Variant == cooked::EVariant::Dev ? " dev" : " cook");
+		EXPECT_EQ(CookOnThisThread(job), job.Expected)
+			<< job.Name.CStr() << (job.Variant == cooked::EVariant::Dev ? " dev" : " cook");
 	}
 
 	// Eight threads, each over every job in its own seeded order, 50 rounds (a fifth in Debug).
@@ -293,8 +319,9 @@ TEST(WorkerCookTest, EveryRegisteredStructCooksFromEightThreadsAtOnceToTheBytesT
 	}
 	for (uint32 t = 0u; t < ThreadCount; ++t)
 	{
-		EXPECT_TRUE(mismatches[t].empty()) << "seed " << seed << ", thread " << t << ": " << mismatches[t].size()
-			<< " cooks differ, the first " << (mismatches[t].empty() ? "" : mismatches[t][0].CStr());
+		EXPECT_TRUE(mismatches[t].empty())
+			<< "seed " << seed << ", thread " << t << ": " << mismatches[t].size() << " cooks differ, the first "
+			<< (mismatches[t].empty() ? "" : mismatches[t][0].CStr());
 	}
 	std::printf("[ worker-cook ] %zu jobs, %u threads x %u rounds, seed %u\n", jobs.size(), ThreadCount, rounds, seed);
 }
@@ -302,7 +329,9 @@ TEST(WorkerCookTest, EveryRegisteredStructCooksFromEightThreadsAtOnceToTheBytesT
 TEST(WorkerCookTest, TheDefaultsTreeHoldsDeprecatedFieldsAndATypeWhoseDefaultHasNoTextFormIsRefused)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types { test::TypeDescOf<workercook::SRetired>(), test::TypeDescOf<workercook::SUnnamed>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<workercook::SRetired>(), test::TypeDescOf<workercook::SUnnamed>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const FString unnamedError(registry.GetLastErrorText());
@@ -322,14 +351,19 @@ TEST(WorkerCookTest, TheDefaultsTreeHoldsDeprecatedFieldsAndATypeWhoseDefaultHas
 	const STypeInfo* unnamed = registry.Get(test::CScopedTestTypes::Find<workercook::SUnnamed>());
 	ASSERT_NE(unnamed, nullptr);
 	EXPECT_TRUE(unnamed->bRefused);
-	EXPECT_TRUE(unnamedError.Contains("WorkerCook.Unnamed") && unnamedError.Contains("Grade") && unnamedError.Contains("decision 15"))
+	EXPECT_TRUE(
+		unnamedError.Contains("WorkerCook.Unnamed") && unnamedError.Contains("Grade")
+		&& unnamedError.Contains("decision 15"))
 		<< unnamedError.CStr();
 
 	// A null reference as an engaged optional's value or a string-map entry: refused, the text form saying absent where the
 	// instance says present; under an EditorOnly field too, which only the Dev variant writes, so the message names it.
-	const std::pair<const STypeDesc*, bool> refusals[] = { { test::TypeDescOf<workercook::SEngagedNull>(), false },
-		{ test::TypeDescOf<workercook::SNullEntry>(), false }, { test::TypeDescOf<workercook::SEditorEngagedNull>(), true },
-		{ test::TypeDescOf<workercook::SEditorNullEntry>(), true } };
+	const std::pair<const STypeDesc*, bool> refusals[] = {
+		{ test::TypeDescOf<workercook::SEngagedNull>(), false },
+		{ test::TypeDescOf<workercook::SNullEntry>(), false },
+		{ test::TypeDescOf<workercook::SEditorEngagedNull>(), true },
+		{ test::TypeDescOf<workercook::SEditorNullEntry>(), true }
+	};
 	for (const auto& [desc, bDevOnly] : refusals)
 	{
 		const test::CScopedTestTypes scope { test::TypeDescOf<walktest::STarget>(), desc };
@@ -338,7 +372,9 @@ TEST(WorkerCookTest, TheDefaultsTreeHoldsDeprecatedFieldsAndATypeWhoseDefaultHas
 		ASSERT_NE(refused, nullptr);
 		EXPECT_TRUE(refused->bRefused) << FStringView(desc->Name).ToStdString();
 		const FString error(registry.GetLastErrorText());
-		EXPECT_TRUE(error.Contains(FString::Format("type '{}'", FStringView(desc->Name))) && error.Contains("written ~, read as absent"))
+		EXPECT_TRUE(
+			error.Contains(FString::Format("type '{}'", FStringView(desc->Name)))
+			&& error.Contains("written ~, read as absent"))
 			<< error.CStr();
 		EXPECT_EQ(error.Contains("in the dev variant"), bDevOnly) << error.CStr();
 	}
@@ -350,7 +386,8 @@ TEST(WorkerCookTest, ANestedVersionKeyIsSkippedByTheCookAndLeftInTheTree)
 	FRT_TEST_MEMORY_POOL();
 	walktest::SWalkTypes types;
 	ASSERT_TRUE(types.Types.IsRegistered());
-	const CDataTree versioned = Parse("Recoil: { $version: 1, Pitch: 3 }\nHealth: { $version: 2, Max: 120 }\n"
+	const CDataTree versioned = Parse(
+		"Recoil: { $version: 1, Pitch: 3 }\nHealth: { $version: 2, Max: 120 }\n"
 		"FireModes: { Burst: { $version: 1, Rate: 1200 } }\n");
 	const CDataTree plain = Parse("Recoil: { Pitch: 3 }\nHealth: { Max: 120 }\nFireModes: { Burst: { Rate: 1200 } }\n");
 	for (const cooked::EVariant variant : { cooked::EVariant::Dev, cooked::EVariant::Cook })

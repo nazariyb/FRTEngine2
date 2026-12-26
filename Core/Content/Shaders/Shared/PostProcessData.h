@@ -34,6 +34,7 @@ FRT_GPU_CONST uint ExposureFlag_Auto = 1u << 0u;        // meter + adapt (else M
 FRT_GPU_CONST uint ExposureFlag_Reset = 1u << 1u;       // jump to target, no adaptation
 FRT_GPU_CONST uint ExposureFlag_ClearOnly = 1u << 2u;   // only zero the histogram bins
 
+
 struct SExposureState
 {
 	float Exposure;               // multiplier for scene-referred radiance, compensation included
@@ -41,66 +42,74 @@ struct SExposureState
 	float TargetEV;               // EV100 metered this frame (clamped to [MinEV, MaxEV])
 	float AverageLog2Luminance;   // percentile-trimmed mean of log2 luminance (unclamped)
 
-	float PreviousExposure;       // last frame's Exposure (history rescaling)
-	float MeteredWeight;          // total histogram weight (0 = nothing metered)
-	uint Valid;                   // ExposureStateValidMagic once written
-	uint FrameIndex;              // g_Frame.FrameIndex of the write
+	float PreviousExposure;   // last frame's Exposure (history rescaling)
+	float MeteredWeight;      // total histogram weight (0 = nothing metered)
+	uint Valid;               // ExposureStateValidMagic once written
+	uint FrameIndex;          // g_Frame.FrameIndex of the write
 };
+
+
 FRT_GPU_STATIC_ASSERT_SIZE(SExposureState, 32);
+
 
 struct SExposurePassConstants
 {
-	uint InputTexture;            // HDR colour SRV (display resolution)
-	uint HistogramBuffer;         // RWByteAddressBuffer, 256 uint bins
-	uint ExposureBuffer;          // RWByteAddressBuffer, ExposureBufferBytes
-	uint Flags;                   // ExposureFlag_*
+	uint InputTexture;      // HDR colour SRV (display resolution)
+	uint HistogramBuffer;   // RWByteAddressBuffer, 256 uint bins
+	uint ExposureBuffer;    // RWByteAddressBuffer, ExposureBufferBytes
+	uint Flags;             // ExposureFlag_*
 
 	uint2 InputSize;
 	float2 InvInputSize;
 
-	float MinLog2Luminance;       // histogram range, log2 of scene luminance
+	float MinLog2Luminance;   // histogram range, log2 of scene luminance
 	float Log2LuminanceRange;
 	float InvLog2LuminanceRange;
-	float CenterWeight;           // 0 = average metering, 1 = full centre spot
+	float CenterWeight;   // 0 = average metering, 1 = full centre spot
 
-	float LowPercentile;          // trimmed-mean window, fractions of the total weight
+	float LowPercentile;   // trimmed-mean window, fractions of the total weight
 	float HighPercentile;
 	float MinEV;
 	float MaxEV;
 
-	float SpeedUp;                // EV / s toward a brighter scene (higher EV)
-	float SpeedDown;              // EV / s toward a darker scene
-	float TransitionEV;           // linear -> exponential adaptation hand-over distance
+	float SpeedUp;        // EV / s toward a brighter scene (higher EV)
+	float SpeedDown;      // EV / s toward a darker scene
+	float TransitionEV;   // linear -> exponential adaptation hand-over distance
 	float CompensationEV;
 
 	float ManualEV;
-	float HalfHeightInv;          // 2 / InputSize.y (centre-weight coordinates)
-	float SpotInvTwoSigmaSq;      // 1 / (2 sigma^2) of the centre Gaussian
-	float FallbackDeltaTime;      // CPU-measured frame time, used while g_Frame.DeltaTime is 0
+	float HalfHeightInv;       // 2 / InputSize.y (centre-weight coordinates)
+	float SpotInvTwoSigmaSq;   // 1 / (2 sigma^2) of the centre Gaussian
+	float FallbackDeltaTime;   // CPU-measured frame time, used while g_Frame.DeltaTime is 0
 };
+
+
 FRT_GPU_STATIC_ASSERT_SIZE(SExposurePassConstants, 96);
+
 
 // ---------------------------------------------------------------------------------------------
 // Bloom (Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare").
 // ---------------------------------------------------------------------------------------------
 struct SBloomPassConstants
 {
-	uint SourceTexture;           // SRV: level above (prefilter: HDR colour)
-	uint CurrentTexture;          // upsample: downsample of the output level (SRV)
-	uint OutputTexture;           // UAV
-	uint ExposureBuffer;          // raw SRV (prefilter only)
+	uint SourceTexture;    // SRV: level above (prefilter: HDR colour)
+	uint CurrentTexture;   // upsample: downsample of the output level (SRV)
+	uint OutputTexture;    // UAV
+	uint ExposureBuffer;   // raw SRV (prefilter only)
 
 	uint2 SourceSize;
 	uint2 OutputSize;
 
-	float2 SourceTexelSize;       // 1 / SourceSize
+	float2 SourceTexelSize;   // 1 / SourceSize
 	float2 InvOutputSize;
 
-	float FilterRadius;           // upsample tent radius in source texels
-	float FallbackExposure;       // used while the exposure buffer is not valid yet
-	float MaxExposedValue;        // clamp of exposed input (keeps half precision finite)
-	float CurrentWeight;          // upsample: w_i / (w_i + ... + w_{N-1}), w_i = Falloff^i (level weights of the PSF)
+	float FilterRadius;       // upsample tent radius in source texels
+	float FallbackExposure;   // used while the exposure buffer is not valid yet
+	float MaxExposedValue;    // clamp of exposed input (keeps half precision finite)
+	float CurrentWeight;      // upsample: w_i / (w_i + ... + w_{N-1}), w_i = Falloff^i (level weights of the PSF)
 };
+
+
 FRT_GPU_STATIC_ASSERT_SIZE(SBloomPassConstants, 64);
 
 // ---------------------------------------------------------------------------------------------
@@ -118,19 +127,20 @@ FRT_GPU_CONST uint AgXLook_Golden = 2u;
 
 FRT_GPU_CONST uint FinalFlag_Bloom = 1u << 0u;
 FRT_GPU_CONST uint FinalFlag_Dither = 1u << 1u;
-FRT_GPU_CONST uint FinalFlag_Debug = 1u << 2u;            // show DebugTexture instead
-FRT_GPU_CONST uint FinalFlag_DebugLinear = 1u << 3u;      // debug is scene-linear: tone map it
-FRT_GPU_CONST uint FinalFlag_HdrSameSize = 1u << 4u;      // HDR matches the output: Load()
-FRT_GPU_CONST uint FinalFlag_SrgbRenderTarget = 1u << 5u; // RTV is *_SRGB: hand back linear
-FRT_GPU_CONST uint FinalFlag_ScRgbOutput = 1u << 6u;      // FP16 RTV: scRGB, no OETF/dither
-FRT_GPU_CONST uint FinalFlag_Grading = 1u << 7u;          // colour matrix / contrast active
+FRT_GPU_CONST uint FinalFlag_Debug = 1u << 2u;              // show DebugTexture instead
+FRT_GPU_CONST uint FinalFlag_DebugLinear = 1u << 3u;        // debug is scene-linear: tone map it
+FRT_GPU_CONST uint FinalFlag_HdrSameSize = 1u << 4u;        // HDR matches the output: Load()
+FRT_GPU_CONST uint FinalFlag_SrgbRenderTarget = 1u << 5u;   // RTV is *_SRGB: hand back linear
+FRT_GPU_CONST uint FinalFlag_ScRgbOutput = 1u << 6u;        // FP16 RTV: scRGB, no OETF/dither
+FRT_GPU_CONST uint FinalFlag_Grading = 1u << 7u;            // colour matrix / contrast active
 FRT_GPU_CONST uint FinalFlag_Vignette = 1u << 8u;
 FRT_GPU_CONST uint FinalFlag_HasHdr = 1u << 9u;
-FRT_GPU_CONST uint FinalFlag_DebugToneMap = 1u << 10u;    // linear debug: exposure + tone mapper
+FRT_GPU_CONST uint FinalFlag_DebugToneMap = 1u << 10u;   // linear debug: exposure + tone mapper
+
 
 struct SPostFinalConstants
 {
-	float4 ColorMatrixR;          // white balance (Bradford) x saturation, linear Rec.709 rows
+	float4 ColorMatrixR;   // white balance (Bradford) x saturation, linear Rec.709 rows
 	float4 ColorMatrixG;
 	float4 ColorMatrixB;
 
@@ -142,25 +152,27 @@ struct SPostFinalConstants
 	float2 OutputSize;
 	float2 InvOutputSize;
 
-	float2 BloomTapOffset;        // tent offset: BloomRadius / bloom texture size
-	float BloomIntensity;         // lerp weight; the pyramid is already energy-normalised
+	float2 BloomTapOffset;   // tent offset: BloomRadius / bloom texture size
+	float BloomIntensity;    // lerp weight; the pyramid is already energy-normalised
 	float Pad2;
 
 	float Contrast;
 	float VignetteStrength;
 	float AspectRatio;
-	float ReinhardWhitePoint;     // 0 = plain Reinhard
+	float ReinhardWhitePoint;   // 0 = plain Reinhard
 
-	uint ToneMapper;              // ToneMapper_*
-	uint AgXLook;                 // AgXLook_*
-	uint Flags;                   // FinalFlag_*
-	float QuantizationLevels;     // 255 (8-bit) / 1023 (10-bit)
+	uint ToneMapper;            // ToneMapper_*
+	uint AgXLook;               // AgXLook_*
+	uint Flags;                 // FinalFlag_*
+	float QuantizationLevels;   // 255 (8-bit) / 1023 (10-bit)
 
 	float FallbackExposure;
-	float ScRgbScale;             // paper white / 80 nits
+	float ScRgbScale;   // paper white / 80 nits
 	float Pad0;
 	float Pad1;
 };
+
+
 FRT_GPU_STATIC_ASSERT_SIZE(SPostFinalConstants, 144);
 
 FRT_GPU_NAMESPACE_END
@@ -188,4 +200,4 @@ float LoadExposure (uint ExposureBuffer, float Fallback)
 }
 #endif
 
-#endif // FRT_POST_PROCESS_DATA_H
+#endif   // FRT_POST_PROCESS_DATA_H

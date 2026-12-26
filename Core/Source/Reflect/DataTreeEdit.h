@@ -152,26 +152,28 @@ public:
 private:
 	struct SEntry
 	{
-		FString Key;               // empty in a sequence
+		FString Key;   // empty in a sequence
 		uint32 KeyLine = 0u;
 		uint32 KeyColumn = 0u;
 		uint32 Value = InvalidNode;
 	};
 
+
 	struct SNode
 	{
 		EDataNodeKind Kind = EDataNodeKind::Null;
-		uint8 Style = 0u;          // EScalarStyle or ECollectionStyle
+		uint8 Style = 0u;   // EScalarStyle or ECollectionStyle
 		bool bAlive = true;
 		uint32 Line = 0u;
 		uint32 Column = 0u;
-		FString Text;              // Scalar, Raw
+		FString Text;                   // Scalar, Raw
 		std::vector<SEntry> Children;   // Map entries, Sequence items
 		// A map of more than IndexMinEntries entries: key hash -> entry index, built by the first lookup that needs it and
 		// dropped by any edit that moves entries (RemoveAt, Clear, SetEntryOrder); appends and renames keep it current.
 		mutable std::unordered_multimap<size_t, uint32> KeyIndex;
 		mutable bool bIndexed = false;
 	};
+
 
 	static constexpr uint32 IndexMinEntries = 8u;
 

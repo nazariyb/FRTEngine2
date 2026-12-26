@@ -39,16 +39,18 @@ class IAssetType;
 // The texture asset type: frt.Texture's loader, a stateless singleton (R8a's; until then its Decode refuses).
 [[nodiscard]] FRT_CORE_API const IAssetType& GetTextureAssetType () noexcept;
 
+
 // One texture's state in the pool (the Loaded assets window, tests), by its owner slot.
 struct STexturePoolSlotState
 {
 	bool bQueued = false;      // admitted, waiting for its upload turn (a replacement's too)
 	bool bWritten = false;     // its writes issued, not yet published (in flight, or reported and waiting for its turn)
 	bool bPublished = false;   // its SRV and mean colour visible to the GPU scene
-	bool bFailed = false;   // its writes failed or were refused (decision 18): kept, uncharged, until a replacement publishes
+	bool bFailed = false;      // its writes failed or were refused (decision 18): kept, uncharged, until a replacement publishes
 	uint32 Srv = ~0u;          // the published SRV's bindless index; a failed texture's the dev checker's (decision 18); ~0u otherwise
 	uint64 Bytes = 0u;         // the footprint bytes it is charged (decision 8)
 };
+
 
 // The pool's figures: decision 31's exit line ("[assets] textures: ..."), and what decision 13's Stats and the Loaded assets
 // window read. Counts since the pool was attached unless marked now.
@@ -69,6 +71,7 @@ struct STexturePoolStats
 	uint64 StagingBytes = 0u;       // now: bulk bytes held for writes not yet reported (0 at idle)
 };
 
+
 /**
  * The GpuTextures pool as asset code sees it (decision 5). Admit, Remove and CancelReplacement come from the texture type's
  * Finalize and Unload (main thread, inside a Pump or a wait round); the pool's ticks come from the manager (IResidencyPool).
@@ -82,7 +85,11 @@ public:
 	 * the load's issue order: the pool's upload queue keeps it (decision 7). Admit of a published Owner is a replacement
 	 * (decision 19): the old texture stays published until the new one publishes.
 	 */
-	virtual void Admit (HAsset Owner, SIssueOrder Order, const graphics::STexture& Desc, std::span<const SCookedTextureMip> Mips,
+	virtual void Admit (
+		HAsset Owner,
+		SIssueOrder Order,
+		const graphics::STexture& Desc,
+		std::span<const SCookedTextureMip> Mips,
 		std::vector<SAssetHeapBlock>&& Bulk) = 0;
 	// Owner's slot unloads: a queued texture is dropped, one being written is dropped once its batch reported, a published
 	// one's resource goes through DeferRelease in the next GPU tick. Its charge drops now.
@@ -94,6 +101,7 @@ public:
 	[[nodiscard]] virtual STexturePoolStats GetStats () const = 0;
 };
 
+
 /**
  * The pool the texture type hands textures to (decision 4): the renderer installs its own at AttachAssets and removes it at
  * detach; a test installs its own through CScopedTexturePool. Null: none (Finalize fails, Unload does nothing). Main
@@ -101,6 +109,7 @@ public:
  */
 FRT_CORE_API void SetTexturePool (ITexturePool* Pool) noexcept;
 [[nodiscard]] FRT_CORE_API ITexturePool* GetInstalledTexturePool () noexcept;
+
 
 /**
  * A test's pool, installed for the scope's life (decision 40): the constructor installs Pool, the destructor puts back what

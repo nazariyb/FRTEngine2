@@ -32,6 +32,7 @@ enum class ESeverity : uint8
 // "info", "warning", "error".
 [[nodiscard]] FRT_CORE_API FStringLiteral GetSeverityName (ESeverity Severity) noexcept;
 
+
 /**
  * One problem. Subject names what it is about - an asset's path or its id as text - and is what the
  * store groups by; File, Line, Column and FieldPath say where in the source (Line and Column count
@@ -105,12 +106,13 @@ inline constexpr uint32 MaxDiagnosticCodeNumber = 255u;
 	return (letters << 8u) | number;
 }
 
+
 namespace detail
 {
 // Not constexpr: reaching it during constant evaluation is the compile error DiagnosticCode reports.
-inline void InvalidDiagnosticCode () noexcept
-{}
+inline void InvalidDiagnosticCode () noexcept {}
 }
+
 
 // A code constant, checked at compile time: `inline constexpr uint32 Meta001 = DiagnosticCode("META001");`.
 consteval uint32 DiagnosticCode (FStringLiteral Text) noexcept
@@ -131,6 +133,7 @@ FRT_CORE_API FString& AppendDiagnosticCode (FString& Out, uint32 Code) noexcept;
 
 
 // ---- The store ----
+
 
 /**
  * The diagnostics currently known, grouped by subject, plus a bounded ring of the most recent ones.
@@ -177,7 +180,7 @@ public:
 	// Every subject with diagnostics, in byte order.
 	[[nodiscard]] std::vector<FString> GetSubjects () const;
 	// Every stored diagnostic, by subject (byte order), then in append order.
-	void ForEach (TFunctionRef<void (const SDiagnostic&)> Visit) const;
+	void ForEach (TFunctionRef<void(const SDiagnostic&)> Visit) const;
 	[[nodiscard]] uint32 GetCount () const;
 	[[nodiscard]] uint32 GetCount (ESeverity Severity) const;
 
@@ -194,14 +197,16 @@ private:
 		bool operator() (FStringView A, FStringView B) const noexcept { return A < B; }
 	};
 
+
 	// One subject's diagnostics, and an index of them by fingerprint (a hash of every field but the
 	// subject, computed before the lock): Append compares in full only the diagnostics whose
 	// fingerprint matches.
 	struct SSubjectDiagnostics
 	{
-		std::vector<SDiagnostic> Diagnostics;   // in append order
+		std::vector<SDiagnostic> Diagnostics;                    // in append order
 		std::unordered_multimap<uint64, uint32> ByFingerprint;   // fingerprint -> index in Diagnostics
 	};
+
 
 	const uint32 RecentCapacity;
 	const FStringLiteral LogCategory;

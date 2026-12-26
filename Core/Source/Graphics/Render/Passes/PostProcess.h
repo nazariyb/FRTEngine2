@@ -3,6 +3,7 @@
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RenderSettings.h"
 
+
 namespace frt::graphics
 {
 
@@ -29,9 +30,10 @@ namespace frt::graphics
  * PostProcess_Bloom, PostProcess_Final.
  */
 
+
 struct SPostProcessInputs
 {
-	rhi::SGpuTexture* HdrColor = nullptr;        // display resolution, RGBA16F
+	rhi::SGpuTexture* HdrColor = nullptr;   // display resolution, RGBA16F
 	// What the final pass draws into: a framebuffer of one colour attachment (the back buffer's or a texture view's
 	// output), OutputTexture that attachment (the black fallback clears it) and OutputFormat its format, which picks
 	// the final pipeline. Debug asserts that the three agree.
@@ -40,12 +42,13 @@ struct SPostProcessInputs
 	nvrhi::Format OutputFormat = nvrhi::Format::RGBA8_UNORM;
 	uint32 OutputWidth = 0u;
 	uint32 OutputHeight = 0u;
-	bool bResetExposure = false;                 // jump straight to the target exposure
+	bool bResetExposure = false;   // jump straight to the target exposure
 	// Optional debug visualisation that replaces the image (already in display space or linear,
 	// see DebugIsLinear and SPostProcessSettings::bDebugToneMap). Point-sampled at any size. Null = none.
 	rhi::SGpuTexture* DebugTexture = nullptr;
 	bool bDebugIsLinear = true;
 };
+
 
 class FRT_CORE_API CPostProcess
 {

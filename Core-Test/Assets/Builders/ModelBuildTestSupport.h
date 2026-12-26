@@ -53,6 +53,7 @@ namespace frt::test::models
 {
 // ---------------- Synthetic glTFs ----------------
 
+
 // One primitive of a synthetic glTF (triangles): per-vertex attributes (empty: absent) and its indices.
 struct SGltfPrimitive
 {
@@ -61,17 +62,19 @@ struct SGltfPrimitive
 	std::vector<float> Uvs;         // u v
 	std::vector<float> Tangents;    // x y z w
 	std::vector<uint32> Indices;
-	int32 Material = -1;            // the glTF material index; -1: none
+	int32 Material = -1;   // the glTF material index; -1: none
 };
+
 
 struct SGltfMaterialDesc
 {
-	FString Name;                   // empty: unnamed (no "name" member)
+	FString Name;   // empty: unnamed (no "name" member)
 	float BaseColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	float Metallic = 1.0f;
 	float Roughness = 1.0f;
-	FString BaseColorUri;           // an image URI as written; empty: no base colour texture
+	FString BaseColorUri;   // an image URI as written; empty: no base colour texture
 };
+
 
 // Mesh i is node i's; the default scene holds the nodes in this order. One buffer, BufferUri.
 struct SGltfDesc
@@ -80,6 +83,7 @@ struct SGltfDesc
 	std::vector<SGltfMaterialDesc> Materials;
 	FString BufferUri = FString("buffer.bin");
 };
+
 
 inline void AppendJsonNumber (FString& Out, double Value)
 {
@@ -125,7 +129,8 @@ inline FString WriteGltfJson (const SGltfDesc& Desc, std::vector<uint8>& OutBuff
 		{
 			std::memcpy(OutBuffer.data() + offset, Data, Bytes);
 		}
-		views.AppendFormat("{}{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", viewCount > 0u ? "," : "", offset, Bytes);
+		views.AppendFormat(
+			"{}{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", viewCount > 0u ? "," : "", offset, Bytes);
 		return viewCount++;
 	};
 	uint32 accessorCount = 0u;
@@ -133,8 +138,9 @@ inline FString WriteGltfJson (const SGltfDesc& Desc, std::vector<uint8>& OutBuff
 	{
 		const uint32 view = addView(Values.data(), Values.size() * sizeof(float));
 		const size_t count = Values.size() / Components;
-		accessors.AppendFormat("{}{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"{}\"", accessorCount > 0u ? "," : "", view,
-			count, Type);
+		accessors.AppendFormat(
+			"{}{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"{}\"", accessorCount > 0u ? "," : "",
+			view, count, Type);
 		if (bMinMax && count > 0u)
 		{
 			std::vector<float> min(Values.begin(), Values.begin() + Components);
@@ -158,8 +164,9 @@ inline FString WriteGltfJson (const SGltfDesc& Desc, std::vector<uint8>& OutBuff
 	const auto addIndices = [&] (const std::vector<uint32>& Indices)
 	{
 		const uint32 view = addView(Indices.data(), Indices.size() * sizeof(uint32));
-		accessors.AppendFormat("{}{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}", accessorCount > 0u ? "," : "",
-			view, Indices.size());
+		accessors.AppendFormat(
+			"{}{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",
+			accessorCount > 0u ? "," : "", view, Indices.size());
 		return accessorCount++;
 	};
 
@@ -183,7 +190,9 @@ inline FString WriteGltfJson (const SGltfDesc& Desc, std::vector<uint8>& OutBuff
 			{
 				attributes.AppendFormat(",\"TANGENT\":{}", addFloats(primitive.Tangents, 4u, "VEC4", false));
 			}
-			meshes.AppendFormat("{}{{\"attributes\":{{{}}},\"indices\":{}", p > 0u ? "," : "", attributes, addIndices(primitive.Indices));
+			meshes.AppendFormat(
+				"{}{{\"attributes\":{{{}}},\"indices\":{}", p > 0u ? "," : "", attributes,
+				addIndices(primitive.Indices));
 			if (primitive.Material >= 0)
 			{
 				meshes.AppendFormat(",\"material\":{}", primitive.Material);
@@ -228,7 +237,8 @@ inline FString WriteGltfJson (const SGltfDesc& Desc, std::vector<uint8>& OutBuff
 		nodes.AppendFormat("{}{{\"mesh\":{}}}", m > 0u ? "," : "", m);
 		sceneNodes.AppendFormat("{}{}", m > 0u ? "," : "", m);
 	}
-	FString json = FString::Format("{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}]",
+	FString json = FString::Format(
+		"{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}]",
 		sceneNodes, nodes, meshes);
 	if (!Desc.Materials.empty())
 	{
@@ -238,8 +248,9 @@ inline FString WriteGltfJson (const SGltfDesc& Desc, std::vector<uint8>& OutBuff
 	{
 		json.AppendFormat(",\"textures\":[{}],\"images\":[{}]", textures, images);
 	}
-	json.AppendFormat(",\"buffers\":[{{\"uri\":\"{}\",\"byteLength\":{}}}],\"bufferViews\":[{}],\"accessors\":[{}]}}\n", Desc.BufferUri,
-		OutBuffer.size(), views, accessors);
+	json.AppendFormat(
+		",\"buffers\":[{{\"uri\":\"{}\",\"byteLength\":{}}}],\"bufferViews\":[{}],\"accessors\":[{}]}}\n",
+		Desc.BufferUri, OutBuffer.size(), views, accessors);
 	return json;
 }
 
@@ -293,14 +304,17 @@ inline SGltfPrimitive MakeGrid (uint32 Side, int32 Material)
 
 // The raw bytes of a stored value at Location under the DDC root Root (zstd inflated, its raw hash checked); nullopt when
 // they cannot be read.
-inline std::optional<std::vector<uint8>> ReadDdcValue (const std::filesystem::path& Root, const assets::SDdcValueLocation& Location)
+inline std::optional<std::vector<uint8>> ReadDdcValue (
+	const std::filesystem::path& Root,
+	const assets::SDdcValueLocation& Location)
 {
 	const std::optional<std::vector<uint8>> file = platform::ReadFileBytes(Root / Location.File.View().ToPath());
 	if (!file || Location.Offset + Location.StoredSize > file->size())
 	{
 		return std::nullopt;
 	}
-	std::vector<uint8> stored(file->begin() + static_cast<ptrdiff_t>(Location.Offset),
+	std::vector<uint8> stored(
+		file->begin() + static_cast<ptrdiff_t>(Location.Offset),
 		file->begin() + static_cast<ptrdiff_t>(Location.Offset + Location.StoredSize));
 	if (Location.Codec == assets::EChunkCodec::Zstd)
 	{
@@ -346,7 +360,8 @@ inline FString MeshContentsOf (const std::vector<std::vector<uint8>>& Values, FS
 	contents.BoundsMax = { view.BoundsMax[0], view.BoundsMax[1], view.BoundsMax[2] };
 	if (OutCounts != nullptr)
 	{
-		*OutCounts = FString::Format("vertices {} indices {} sections {}", view.VertexCount, view.IndexCount, view.SectionCount);
+		*OutCounts =
+			FString::Format("vertices {} indices {} sections {}", view.VertexCount, view.IndexCount, view.SectionCount);
 	}
 	return assets::FormatMeshContentsLine(contents);
 }
@@ -381,14 +396,17 @@ inline FString DescribeByteDifference (std::span<const uint8> Actual, std::span<
 	}
 	const auto place = [&] (size_t At)
 	{
-		return FString::Format("element {} byte {} ({} instead of {})", At / Stride, At % Stride, static_cast<uint32>(Actual[At]),
+		return FString::Format(
+			"element {} byte {} ({} instead of {})", At / Stride, At % Stride, static_cast<uint32>(Actual[At]),
 			static_cast<uint32>(Expected[At]));
 	};
-	return FString::Format("{} bytes and {} bits differ; the first: {}; the last: {}", bytes, bits, place(first), place(last));
+	return FString::Format(
+		"{} bytes and {} bits differ; the first: {}; the last: {}", bytes, bits, place(first), place(last));
 }
 
 
 // ---------------- One step, directly ----------------
+
 
 /**
  * A build context for one direct step over bytes in memory: the source; other files by mount path (Files; an absent one
@@ -408,11 +426,13 @@ public:
 		Asset.MountPath = Path.View();
 		Target.Rhi = "D3D12";
 	}
+
 	CDirectContext (const CDirectContext&) = delete;
 	CDirectContext& operator= (const CDirectContext&) = delete;
 
-	std::span<const uint8> ReadSource () override { return Source; }
-	assets::EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) override
+	virtual std::span<const uint8> ReadSource () override { return Source; }
+
+	virtual assets::EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) override
 	{
 		const auto file = Files.find(FString(MountPath));
 		Inputs.emplace_back(FString("File"), FString(MountPath));
@@ -423,10 +443,20 @@ public:
 		Out = file->second;
 		return assets::EInputResult::Ok;
 	}
-	assets::EInputResult GetUpstream (const assets::SAssetId&, FStringView, assets::SBlobView&) override { return assets::EInputResult::Missing; }
-	assets::EInputResult GetConfig (FStringView, FStringView, FString&) override { return assets::EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
-	assets::SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
+
+	virtual assets::EInputResult GetUpstream (const assets::SAssetId&, FStringView, assets::SBlobView&) override
+	{
+		return assets::EInputResult::Missing;
+	}
+
+	virtual assets::EInputResult GetConfig (FStringView, FStringView, FString&) override
+	{
+		return assets::EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
+
+	virtual assets::SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
 	{
 		Inputs.emplace_back(FString("Path"), FString(MountPath));
 		if (!Label.IsEmpty() || std::find(Records.begin(), Records.end(), FString(MountPath)) == Records.end())
@@ -439,14 +469,16 @@ public:
 		std::memcpy(id.Guid.Bytes + sizeof(bits), &bits, sizeof(bits));
 		return id;
 	}
-	uint32 AddReference (const assets::SAssetId&, assets::EDepFlags, FStringView) override { return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const assets::STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const assets::SBuildAssetInfo& GetAsset () const override { return Asset; }
-	assets::EInputResult GetIntermediate (FStringView, assets::SBlobView& Out) override
+
+	virtual uint32 AddReference (const assets::SAssetId&, assets::EDepFlags, FStringView) override { return 0u; }
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const assets::STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const assets::SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual assets::EInputResult GetIntermediate (FStringView, assets::SBlobView& Out) override
 	{
 		if (Intermediate.empty())
 		{
@@ -456,7 +488,8 @@ public:
 		Out.Hash = hash::HashContent(Intermediate);
 		return assets::EInputResult::Ok;
 	}
-	bool GetSubAssetRemap (FStringView, assets::SAssetId& Out, assets::EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView, assets::SAssetId& Out, assets::EAssetTypeIndex& OutAssetType) override
 	{
 		Out = assets::SAssetId {};
 		OutAssetType = assets::EAssetTypeIndex::Invalid;
@@ -464,15 +497,14 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here; the glTF record has a Translate step, whose intermediate its steps read.
-	assets::EInputResult RunTool (const assets::SToolRequest& /*Request*/, assets::SToolResult& /*Out*/) override
+	virtual assets::EInputResult RunTool (
+		const assets::SToolRequest& /*Request*/,
+		assets::SToolResult& /*Out*/) override
 	{
 		return assets::EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return true;
-	}
+	virtual bool HasTranslate () const override { return true; }
 
 	FString DescribeDiagnostics () const
 	{
@@ -498,6 +530,7 @@ public:
 
 // ---------------- A scratch project over the real build service ----------------
 
+
 /**
  * A scratch project (non-ASCII paths) with its own DDC, the real registry and build service over 8 workers. Dev builds only:
  * SetUp skips in Release (the build service is a dev tool). Every wait bounded (60 s settles, 60 s EnsureNow).
@@ -505,10 +538,11 @@ public:
 class CModelProjectTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
-		GTEST_SKIP() << "the build service and the model builders are dev tools: Release hosts read cooked chunks and register no builder";
+		GTEST_SKIP()
+			<< "the build service and the model builders are dev tools: Release hosts read cooked chunks and register no builder";
 #else
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
 		Tree = std::make_unique<rules::CRulesTree>(FString::Format("Модель 模型 {}", test->line()).View());
@@ -516,11 +550,12 @@ protected:
 		Tree->WriteProjectRules("FormatVersion: 1\n");
 		FString error;
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 8u, .Name = "FRT Model builds" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = 8u, .Name = "FRT Model builds" });
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Services.clear();
 		Chunks.clear();
@@ -535,7 +570,12 @@ protected:
 	}
 
 	[[nodiscard]] std::filesystem::path ProjectDir () const { return Tree->Tree.ProjectDir(); }
-	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const { return Tree->Tree.ProjectContent() / Relative.ToPath(); }
+
+	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const
+	{
+		return Tree->Tree.ProjectContent() / Relative.ToPath();
+	}
+
 	[[nodiscard]] static FString MountPathOf (FStringView Relative) { return FString::Format("/Project/{}", Relative); }
 
 	void WriteBytes (FStringView Relative, std::span<const uint8> Bytes) const
@@ -549,13 +589,16 @@ protected:
 
 	void WriteMeta (FStringView Relative, FStringView Guid, FStringView Rest = {}) const
 	{
-		WriteContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, Rest).View());
+		WriteContent(
+			FString::Format("{}.meta", Relative).View(),
+			FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, Rest).View());
 	}
 
 	// A file of the Demo template (Templates/Demo/Content/<DemoRelative>) copied to Relative.
 	void CopyDemo (FStringView DemoRelative, FStringView Relative) const
 	{
-		const std::filesystem::path from = paths::GetEngineDir() / "Templates" / "Demo" / "Content" / DemoRelative.ToPath();
+		const std::filesystem::path from =
+			paths::GetEngineDir() / "Templates" / "Demo" / "Content" / DemoRelative.ToPath();
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(from);
 		ASSERT_TRUE(bytes.has_value()) << FString::FromPath(from).CStr();
 		WriteBytes(Relative, *bytes);
@@ -568,7 +611,8 @@ protected:
 		const FString json = WriteGltfJson(Desc, buffer);
 		WriteContent(Relative, json.View());
 		const FStringView folder = Relative.Contains('/') ? Relative.Left(Relative.FindLast('/') + 1u) : FStringView();
-		WriteBytes(FString::Format("{}{}", folder, BufferFile.IsEmpty() ? Desc.BufferUri.View() : BufferFile).View(), buffer);
+		WriteBytes(
+			FString::Format("{}{}", folder, BufferFile.IsEmpty() ? Desc.BufferUri.View() : BufferFile).View(), buffer);
 	}
 
 	void StartRegistry ()
@@ -584,7 +628,12 @@ protected:
 
 	bool Settle ()
 	{
-		return WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	// The registry sees the files at MountPaths (an edit, a file added) before the next service plans.
@@ -599,7 +648,10 @@ protected:
 		ASSERT_TRUE(Settle());
 	}
 
-	assets::CBuildService& MakeService (assets::ETarget Target = assets::ETarget::Win64_D3D12, float VerifyPercent = 0.0f, bool bWriter = true,
+	assets::CBuildService& MakeService (
+		assets::ETarget Target = assets::ETarget::Win64_D3D12,
+		float VerifyPercent = 0.0f,
+		bool bWriter = true,
 		assets::CDerivedDataCache* Cache = nullptr)
 	{
 		assets::CDerivedDataCache& ddc = Cache != nullptr ? *Cache : Ddc;
@@ -654,7 +706,10 @@ protected:
 	}
 
 	// Builds Id now (60 s at most); its failure text into OutFailure when it fails.
-	static assets::EEnsureResult Build (assets::CBuildService& Service, assets::SAssetId64 Id, FString* OutFailure = nullptr,
+	static assets::EEnsureResult Build (
+		assets::CBuildService& Service,
+		assets::SAssetId64 Id,
+		FString* OutFailure = nullptr,
 		assets::EBuildCheck Check = assets::EBuildCheck::None)
 	{
 		const assets::EEnsureResult result = Service.EnsureNow(Id, assets::EBuildPriority::Escalated, Check, 60.0);
@@ -666,11 +721,15 @@ protected:
 	}
 
 	// Id's published values, in chunk order (each read back from the DDC as a loader reads it); empty when there are none.
-	[[nodiscard]] std::vector<std::vector<uint8>> ValuesOf (assets::CBuildService& Service, assets::SAssetId64 Id, assets::CDerivedDataCache* Cache = nullptr) const
+	[[nodiscard]] std::vector<std::vector<uint8>> ValuesOf (
+		assets::CBuildService& Service,
+		assets::SAssetId64 Id,
+		assets::CDerivedDataCache* Cache = nullptr) const
 	{
 		const assets::CDerivedDataCache& ddc = Cache != nullptr ? *Cache : Ddc;
 		std::vector<std::vector<uint8>> values;
-		for (const assets::SDdcValueLocation& location : Service.GetLocations(Id).value_or(std::vector<assets::SDdcValueLocation> {}))
+		for (const assets::SDdcValueLocation& location :
+			Service.GetLocations(Id).value_or(std::vector<assets::SDdcValueLocation> {}))
 		{
 			std::optional<std::vector<uint8>> value = ReadDdcValue(ddc.GetRoot(), location);
 			EXPECT_TRUE(value.has_value()) << location.File.CStr();
@@ -683,7 +742,8 @@ protected:
 	[[nodiscard]] std::vector<assets::SBuildStateEntry> ReadEntries () const
 	{
 		std::vector<assets::SBuildStateEntry> entries;
-		(void)assets::CBuildStateLog::ReadEntries(assets::GetBuildStatePath(ProjectDir()), [&entries] (const assets::SBuildStateEntry& Entry)
+		(void)assets::CBuildStateLog::ReadEntries(
+			assets::GetBuildStatePath(ProjectDir()), [&entries] (const assets::SBuildStateEntry& Entry)
 		{
 			entries.push_back(Entry);
 		}, nullptr, assets::EBuildStateRead::WithKeyBlob);
@@ -705,7 +765,9 @@ protected:
 	}
 
 	// The intermediate of the model at ModelPath, as its Translate step's entry locates it in the DDC.
-	[[nodiscard]] std::vector<uint8> IntermediateOf (FStringView ModelPath, assets::CDerivedDataCache* Cache = nullptr) const
+	[[nodiscard]] std::vector<uint8> IntermediateOf (
+		FStringView ModelPath,
+		assets::CDerivedDataCache* Cache = nullptr) const
 	{
 		const std::optional<assets::SBuildStateEntry> entry = TranslateEntryOf(ModelPath);
 		EXPECT_TRUE(entry.has_value()) << FString(ModelPath).CStr() << ": no Translate entry";
@@ -729,16 +791,18 @@ protected:
 
 // ---------------- Demo in place, read-only ----------------
 
+
 // One line of MeshKernel-Demo.txt about a Demo model: its model line (counts and mesh contents) or a material line.
 struct SKernelGoldenLine
 {
-	FString Model;              // the glTF's mount path
+	FString Model;   // the glTF's mount path
 	bool bMaterial = false;
-	FString Counts;             // a model line's "vertices <n> indices <m> sections <s> materials <k>"
-	FString Contents;           // a model line's "vb <h> ib <h> rt <h> sec <h> stats <h>"
-	uint32 MaterialIndex = 0u;  // a material line's Assimp index ...
-	uint64 DefaultHash = 0u;    // ... and its default's hash
+	FString Counts;              // a model line's "vertices <n> indices <m> sections <s> materials <k>"
+	FString Contents;            // a model line's "vb <h> ib <h> rt <h> sec <h> stats <h>"
+	uint32 MaterialIndex = 0u;   // a material line's Assimp index ...
+	uint64 DefaultHash = 0u;     // ... and its default's hash
 };
+
 
 // MeshKernel-Demo.txt's model and material lines in its order (transient lines and comments skipped); empty when it does not
 // read.
@@ -751,7 +815,9 @@ inline std::vector<SKernelGoldenLine> ReadKernelGoldenModels ()
 	{
 		return lines;
 	}
-	const FString text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))).Replace("\r\n", "\n");
+	const FString text =
+		FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			.Replace("\r\n", "\n");
 	for (FStringView rest = text.View(); !rest.IsEmpty();)
 	{
 		const FStringView line = rest.ConsumeToken('\n');
@@ -773,7 +839,8 @@ inline std::vector<SKernelGoldenLine> ReadKernelGoldenModels ()
 			const FStringView index = tail.ConsumeToken(' ');
 			const uint32 defaultAt = tail.FindLast("default ");
 			golden.MaterialIndex = index.ToUInt32().value_or(~0u);
-			golden.DefaultHash = defaultAt != FStringView::NotFound ? tail.RightChop(defaultAt + 8u).ToUInt64(16u).value_or(0u) : 0u;
+			golden.DefaultHash =
+				defaultAt != FStringView::NotFound ? tail.RightChop(defaultAt + 8u).ToUInt64(16u).value_or(0u) : 0u;
 		}
 		else if (tail.StartsWith("vertices "))
 		{
@@ -794,6 +861,7 @@ inline std::vector<SKernelGoldenLine> ReadKernelGoldenModels ()
 	return lines;
 }
 
+
 /**
  * The Demo template read in place and read-only (decision 57), as TextureBuilderGoldenTest reads it: a reader registry (no
  * snapshot, no lock) over the checkout's Templates/Demo as /Project, with an /Engine of the test's own (an empty content
@@ -804,7 +872,9 @@ class CDemoInPlace
 {
 public:
 	explicit CDemoInPlace (FStringView Name, uint32 Threads)
-		: Scratch(std::filesystem::temp_directory_path() / FString::Format("FRT {} {}", Name, platform::GetCurrentProcessId()).ToPath())
+		: Scratch(
+			std::filesystem::temp_directory_path()
+			/ FString::Format("FRT {} {}", Name, platform::GetCurrentProcessId()).ToPath())
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Scratch, ec);
@@ -817,15 +887,20 @@ public:
 		roots.EngineConfigDir = Scratch / "Engine" / "Config";
 		roots.ProjectDir = paths::GetEngineDir() / "Templates" / "Demo";
 		Mounts = std::make_shared<const assets::CMountTable>(assets::CMountTable::Resolve(roots, nullptr));
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = Threads, .Name = "FRT Demo in place" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = Threads, .Name = "FRT Demo in place" });
 		assets::SAssetRegistryDesc desc;
 		desc.Mounts = Mounts;
 		desc.Pool = Pool.get();
 		desc.bLoadSnapshots = false;
 		Registry = std::make_unique<assets::CAssetRegistry>(std::move(desc));
 		Registry->Start();
-		bReady = bReady && Registry->WaitForInitialScan(120.0)
-			&& WaitUntil([&] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(120));
+		bReady = bReady && Registry->WaitForInitialScan(120.0) && WaitUntil([&]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(120));
 	}
 
 	~CDemoInPlace ()
@@ -845,6 +920,7 @@ public:
 		std::error_code ec;
 		std::filesystem::remove_all(Scratch, ec);
 	}
+
 	CDemoInPlace (const CDemoInPlace&) = delete;
 	CDemoInPlace& operator= (const CDemoInPlace&) = delete;
 
@@ -885,10 +961,14 @@ public:
 	}
 
 	// Id's published values in chunk order, read back from Cache.
-	static std::vector<std::vector<uint8>> ValuesOf (assets::CBuildService& Service, assets::SAssetId64 Id, const assets::CDerivedDataCache& Cache)
+	static std::vector<std::vector<uint8>> ValuesOf (
+		assets::CBuildService& Service,
+		assets::SAssetId64 Id,
+		const assets::CDerivedDataCache& Cache)
 	{
 		std::vector<std::vector<uint8>> values;
-		for (const assets::SDdcValueLocation& location : Service.GetLocations(Id).value_or(std::vector<assets::SDdcValueLocation> {}))
+		for (const assets::SDdcValueLocation& location :
+			Service.GetLocations(Id).value_or(std::vector<assets::SDdcValueLocation> {}))
 		{
 			std::optional<std::vector<uint8>> value = ReadDdcValue(Cache.GetRoot(), location);
 			values.push_back(value ? std::move(*value) : std::vector<uint8>());

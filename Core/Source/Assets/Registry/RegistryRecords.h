@@ -26,21 +26,22 @@ namespace frt::assets
 {
 struct SAssetMeta;   // Meta/MetaTypes.h
 
+
 // A FILES row and, when it has one, its record.
 struct SStoredFile
 {
 	uint32 FileRow = InvalidRow;
-	EFileClass Class = EFileClass::Unclaimed;       // effective (Companion while a record names the file)
-	EFileClass BaseClass = EFileClass::Unclaimed;   // as the last SFileUpsert gave it
-	SKnownFile Stat;                                // what a scan's Unchanged test compares with (ClassifyKnown)
-	EMetaState MetaState = EMetaState::PendingMeta; // the row's meta columns (RegistryDelta.h SFileMetaState)
+	EFileClass Class = EFileClass::Unclaimed;         // effective (Companion while a record names the file)
+	EFileClass BaseClass = EFileClass::Unclaimed;     // as the last SFileUpsert gave it
+	SKnownFile Stat;                                  // what a scan's Unchanged test compares with (ClassifyKnown)
+	EMetaState MetaState = EMetaState::PendingMeta;   // the row's meta columns (RegistryDelta.h SFileMetaState)
 	uint64 MetaHash = 0u;
-	SRecordId Record;                              // invalid without a record
-	SGuid Guid;                                     // the record's
+	SRecordId Record;   // invalid without a record
+	SGuid Guid;         // the record's
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
-	ERecordFlags Flags = ERecordFlags::None;        // the producer's flags (HasProblems left out)
-	FStringView Importer;                           // views the view's importer table
+	ERecordFlags Flags = ERecordFlags::None;   // the producer's flags (HasProblems left out)
+	FStringView Importer;                      // views the view's importer table
 	EImportStatus ImportStatus = EImportStatus::NotAnalyzed;
 	uint64 AnalyzeStamp = 0u;
 	// The record or one of its sub-entries waits for a type this process lacks (SPendingTypeTags, or a stub a module
@@ -48,6 +49,7 @@ struct SStoredFile
 	// it keeps with schema-free output.
 	bool bPendingType = false;
 };
+
 
 /**
  * Whether a record's GUID came from a meta (§4.1, M4) and so is the asset's identity: a lost meta keeps it, its
@@ -80,7 +82,10 @@ struct SStoredFile
 
 // Whether the record's stored rule outputs - cook rule, chunk, rule labels, authored labels (the meta's) and the
 // TypeExcluded flag - differ from Settings and Flags.
-[[nodiscard]] FRT_CORE_API bool RuleOutputsDiffer (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings,
+[[nodiscard]] FRT_CORE_API bool RuleOutputsDiffer (
+	const CRegistryView& View,
+	SRecordId Record,
+	const SEffectiveFileSettings& Settings,
 	ERecordFlags Flags);
 
 /**
@@ -90,7 +95,10 @@ struct SStoredFile
  * authored labels) and Flags as its flags. Committing it changes nothing else; the caller sets another Guid when the
  * meta's changed (then SetMetaRedirects).
  */
-[[nodiscard]] FRT_CORE_API SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings,
+[[nodiscard]] FRT_CORE_API SRecordUpsert MakeRecordUpsertFromView (
+	const CRegistryView& View,
+	SRecordId Record,
+	const SEffectiveFileSettings& Settings,
 	ERecordFlags Flags);
 // The record again with the rule outputs and flags it holds: committing it changes nothing but what the caller sets
 // (a GUID that a broken meta changes while the record's import is blocked).
@@ -112,7 +120,8 @@ inline void KeepLiveState (const CRegistryView& Live, SRecordUpsert& Upsert)
 	}
 	constexpr ERecordFlags kept = ERecordFlags::StaleTags | ERecordFlags::TagsPending;
 	ERecordFlags flags = stored->Flags;
-	const bool bStepEnded = HasAnyFlags(Upsert.Flags, ERecordFlags::TagsPending) && !HasAnyFlags(flags, ERecordFlags::TagsPending);
+	const bool bStepEnded =
+		HasAnyFlags(Upsert.Flags, ERecordFlags::TagsPending) && !HasAnyFlags(flags, ERecordFlags::TagsPending);
 	if (bStepEnded || stored->bPendingType)
 	{
 		SRecordUpsert live = MakeRecordUpsertFromView(Live, stored->Record);
@@ -133,5 +142,8 @@ inline void KeepLiveState (const CRegistryView& Live, SRecordUpsert& Upsert)
 FRT_CORE_API void SetMetaRedirects (SRecordUpsert& Upsert, const SAssetMeta& Meta);
 // Whether the record's stored consolidated aliases, former paths or former names differ from Meta's (a re-evaluation's
 // test).
-[[nodiscard]] FRT_CORE_API bool MetaRedirectsDiffer (const CRegistryView& View, SRecordId Record, const SAssetMeta& Meta);
+[[nodiscard]] FRT_CORE_API bool MetaRedirectsDiffer (
+	const CRegistryView& View,
+	SRecordId Record,
+	const SAssetMeta& Meta);
 }

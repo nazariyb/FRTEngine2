@@ -17,6 +17,7 @@
 
 // ---------------- The bench types ----------------
 
+
 namespace frt::assets::query_bench
 {
 namespace
@@ -25,6 +26,7 @@ struct SBenchPadding
 {
 	int32 Value = 0;
 };
+
 
 bool ValidateBenchWeapon (const SBenchWeapon& Weapon, reflect::SValidateContext& Ctx)
 {
@@ -47,6 +49,7 @@ bool ValidateBenchRowDeferred (const SBenchRowDeferred& Row, reflect::SValidateC
 }
 }
 
+
 double ComputeBenchDps (const SBenchWeapon& Weapon)
 {
 	return static_cast<double>(Weapon.Damage) * static_cast<double>(Weapon.Rate) / 60.0;
@@ -57,6 +60,7 @@ int64 ComputeBenchTagCount (const SBenchRowDeferred& Row)
 	return static_cast<int64>(Row.Tags.GetSize());
 }
 }
+
 
 FRT_DECLARE_TYPE(frt::assets::query_bench::SBenchPadding, "Bench.Padding");
 
@@ -75,16 +79,22 @@ FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRichRow, meta::TableRow)
 	FRT_FIELD(Next)
 	FRT_FIELD(Icon)
 FRT_REFLECT_END()
-FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchWeapon, meta::Primary("BenchWeapon"),
-	meta::ComputedTag<&frt::assets::query_bench::ComputeBenchDps>("DPS"), meta::Validate<&frt::assets::query_bench::ValidateBenchWeapon>())
+FRT_REFLECT_STRUCT(
+	frt::assets::query_bench::SBenchWeapon,
+	meta::Primary("BenchWeapon"),
+	meta::ComputedTag<&frt::assets::query_bench::ComputeBenchDps>("DPS"),
+	meta::Validate<&frt::assets::query_bench::ValidateBenchWeapon>())
 	FRT_FIELD(Damage)
 	FRT_FIELD(Rate)
 	FRT_FIELD(Modes)
 	FRT_FIELD(Icon)
 	FRT_FIELD(Ammo)
 FRT_REFLECT_END()
-FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRowDeferred, meta::TableRow,
-	meta::ComputedTag<&frt::assets::query_bench::ComputeBenchTagCount>("TagCount"), meta::Validate<&frt::assets::query_bench::ValidateBenchRowDeferred>())
+FRT_REFLECT_STRUCT(
+	frt::assets::query_bench::SBenchRowDeferred,
+	meta::TableRow,
+	meta::ComputedTag<&frt::assets::query_bench::ComputeBenchTagCount>("TagCount"),
+	meta::Validate<&frt::assets::query_bench::ValidateBenchRowDeferred>())
 	FRT_FIELD(Damage)
 	FRT_FIELD(Tags)
 FRT_REFLECT_END()
@@ -101,18 +111,27 @@ struct CBenchTypes::SImpl
 	{
 		if (bShifted)
 		{
-			Types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SBenchPadding>(), test::TypeDescOf<SBenchRow>(),
-				test::TypeDescOf<SBenchRichRow>(), test::TypeDescOf<SBenchWeapon>(), test::TypeDescOf<SBenchRowDeferred>() }, "Core-Test.Bench");
+			Types.emplace(
+				std::initializer_list<const reflect::STypeDesc*> {
+					test::TypeDescOf<SBenchPadding>(), test::TypeDescOf<SBenchRow>(), test::TypeDescOf<SBenchRichRow>(),
+					test::TypeDescOf<SBenchWeapon>(), test::TypeDescOf<SBenchRowDeferred>()
+				},
+				"Core-Test.Bench");
 		}
 		else
 		{
-			Types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SBenchRow>(), test::TypeDescOf<SBenchRichRow>(),
-				test::TypeDescOf<SBenchWeapon>(), test::TypeDescOf<SBenchRowDeferred>() }, "Core-Test.Bench");
+			Types.emplace(
+				std::initializer_list<const reflect::STypeDesc*> {
+					test::TypeDescOf<SBenchRow>(), test::TypeDescOf<SBenchRichRow>(), test::TypeDescOf<SBenchWeapon>(),
+					test::TypeDescOf<SBenchRowDeferred>()
+				},
+				"Core-Test.Bench");
 		}
 	}
 
 	std::optional<test::CScopedTestTypes> Types;
 };
+
 
 CBenchTypes::CBenchTypes (bool bShifted)
 	: Impl(std::make_unique<SImpl>(bShifted))
@@ -130,19 +149,33 @@ bool CBenchTypes::IsRegistered () const noexcept
 	return Impl->Types->IsRegistered();
 }
 
+
 namespace
 {
 constexpr uint32 RowsPerTable = 500u;
 constexpr uint32 FilesPerFolder = 48u;
 
 constexpr FStringLiteral Themes[] = { "Rock", "Sand", "Wood", "Metal", "Hero", "Foliage", "Brick", "Water" };
-constexpr FStringLiteral Words[] = { "Albedo", "Normal", "Rough", "Mask", "Detail", "Base", "Worn", "Clean", "Dirty", "Large", "Small", "Tiled" };
+constexpr FStringLiteral Words[] = {
+	"Albedo", "Normal", "Rough", "Mask", "Detail", "Base", "Worn", "Clean", "Dirty", "Large", "Small", "Tiled"
+};
 constexpr FStringLiteral Labels[] = { "Environment", "Hero", "Props", "UI", "Debug", "Prototype" };
 constexpr uint32 ThemeCount = static_cast<uint32>(std::size(Themes));
 constexpr uint32 WordCount = static_cast<uint32>(std::size(Words));
 constexpr uint32 LabelCount = static_cast<uint32>(std::size(Labels));
 
-enum class ECategory : uint8 { Texture, Material, Model, Action, Map, Raw, Table, DataAsset };
+enum class ECategory : uint8
+{
+	Texture,
+	Material,
+	Model,
+	Action,
+	Map,
+	Raw,
+	Table,
+	DataAsset
+};
+
 
 // SplitMix64: one stream per record, seeded by (seed, category, index), so a record never depends on chunking.
 struct SRandom
@@ -151,8 +184,7 @@ struct SRandom
 
 	SRandom (uint32 Seed, ECategory Category, uint32 Index) noexcept
 		: State((static_cast<uint64>(Seed) << 32u) ^ (static_cast<uint64>(Category) << 56u) ^ Index)
-	{
-	}
+	{}
 
 	uint64 Next () noexcept
 	{
@@ -165,24 +197,72 @@ struct SRandom
 	uint32 Below (uint32 Count) noexcept { return Count == 0u ? 0u : static_cast<uint32>(Next() % Count); }
 };
 
-FStringView Theme (uint32 K) noexcept { return Themes[K % ThemeCount]; }
-FStringView Word (uint32 K) noexcept { return Words[(K * 2654435761u >> 7u) % WordCount]; }
-uint32 Folder (uint32 K) noexcept { return K / ThemeCount / FilesPerFolder; }
+
+FStringView Theme (uint32 K) noexcept
+{
+	return Themes[K % ThemeCount];
+}
+
+FStringView Word (uint32 K) noexcept
+{
+	return Words[(K * 2654435761u >> 7u) % WordCount];
+}
+
+uint32 Folder (uint32 K) noexcept
+{
+	return K / ThemeCount / FilesPerFolder;
+}
 
 FString CategoryPath (FStringView Category, FStringView Prefix, uint32 K, FStringView Extension)
 {
-	return FString::Format("/Project/{}/{}/S{}/{}_{}_{}_{}{}", Category, Theme(K), Folder(K), Prefix, Theme(K), Word(K), K, Extension);
+	return FString::Format(
+		"/Project/{}/{}/S{}/{}_{}_{}_{}{}", Category, Theme(K), Folder(K), Prefix, Theme(K), Word(K), K, Extension);
 }
 
-FString ActionPath (uint32 K) { return FString::Format("/Project/Input/Actions/S{}/IA_{}_{}.frtinputaction", K / FilesPerFolder, Word(K), K); }
-FString MapPath (uint32 K) { return FString::Format("/Project/Input/Maps/S{}/IMC_{}_{}.frtinputmap", K / FilesPerFolder, Word(K), K); }
-FString RawPath (uint32 K) { return CategoryPath("Audio", "A", K, ".wav"); }
-FString TableName (uint32 K) { return FString::Format("DT_{}_{}", Word(K), K); }
-FString TablePath (uint32 K) { return FString::Format("/Project/Data/Tables/S{}/{}.frt", K / FilesPerFolder, TableName(K)); }
-FString DataAssetName (uint32 K) { return FString::Format("W_{}_{}", Word(K), K); }
-FString DataAssetPath (uint32 K) { return FString::Format("/Project/Data/Weapons/S{}/{}.frt", K / FilesPerFolder, DataAssetName(K)); }
-FString BinPath (uint32 K) { return CategoryPath("Models", "SM", K, ".bin"); }
-FString MissingTexturePath (uint32 K) { return FString::Format("/Project/Textures/Missing/T_Missing_{}.png", K); }
+FString ActionPath (uint32 K)
+{
+	return FString::Format("/Project/Input/Actions/S{}/IA_{}_{}.frtinputaction", K / FilesPerFolder, Word(K), K);
+}
+
+FString MapPath (uint32 K)
+{
+	return FString::Format("/Project/Input/Maps/S{}/IMC_{}_{}.frtinputmap", K / FilesPerFolder, Word(K), K);
+}
+
+FString RawPath (uint32 K)
+{
+	return CategoryPath("Audio", "A", K, ".wav");
+}
+
+FString TableName (uint32 K)
+{
+	return FString::Format("DT_{}_{}", Word(K), K);
+}
+
+FString TablePath (uint32 K)
+{
+	return FString::Format("/Project/Data/Tables/S{}/{}.frt", K / FilesPerFolder, TableName(K));
+}
+
+FString DataAssetName (uint32 K)
+{
+	return FString::Format("W_{}_{}", Word(K), K);
+}
+
+FString DataAssetPath (uint32 K)
+{
+	return FString::Format("/Project/Data/Weapons/S{}/{}.frt", K / FilesPerFolder, DataAssetName(K));
+}
+
+FString BinPath (uint32 K)
+{
+	return CategoryPath("Models", "SM", K, ".bin");
+}
+
+FString MissingTexturePath (uint32 K)
+{
+	return FString::Format("/Project/Textures/Missing/T_Missing_{}.png", K);
+}
 
 SFileUpsert MakeFile (FString Path, uint64 Size, EFileClass Class)
 {
@@ -212,7 +292,10 @@ SRecordUpsert MakeRecord (const FString& Path, reflect::TypeId Type, FStringView
 	return record;
 }
 
-STagDecl Int (FStringView Key, int64 Value) { return STagDecl { FString(Key), STagValue::FromInt64(Value) }; }
+STagDecl Int (FStringView Key, int64 Value)
+{
+	return STagDecl { FString(Key), STagValue::FromInt64(Value) };
+}
 
 SEdgeDecl Edge (FString Target, EDepFlags Flags, FString FieldPath, uint64 FromSub = 0u)
 {
@@ -242,6 +325,7 @@ SGeneratorReport PlanCounts (const SGeneratorSpec& Spec)
 	return report;
 }
 
+
 // The bench types' TypeIds when they are registered and bound now (CBenchTypes); Row invalid: the stand-in.
 struct SBenchTypeIds
 {
@@ -251,6 +335,7 @@ struct SBenchTypeIds
 	reflect::TypeId RowDeferred = reflect::InvalidTypeId;
 };
 
+
 reflect::TypeId FindBoundType (FStringView Name)
 {
 	const reflect::TypeId type = reflect::CTypeRegistry::Get().Find(Name).Type;
@@ -259,8 +344,11 @@ reflect::TypeId FindBoundType (FStringView Name)
 
 SBenchTypeIds FindBenchTypes ()
 {
-	return SBenchTypeIds { FindBoundType(reflect::TTypeTraits<SBenchRow>::Name), FindBoundType(reflect::TTypeTraits<SBenchRichRow>::Name),
-		FindBoundType(reflect::TTypeTraits<SBenchWeapon>::Name), FindBoundType(reflect::TTypeTraits<SBenchRowDeferred>::Name) };
+	return SBenchTypeIds {
+		FindBoundType(reflect::TTypeTraits<SBenchRow>::Name), FindBoundType(reflect::TTypeTraits<SBenchRichRow>::Name),
+		FindBoundType(reflect::TTypeTraits<SBenchWeapon>::Name),
+		FindBoundType(reflect::TTypeTraits<SBenchRowDeferred>::Name)
+	};
 }
 
 // A record's GUID as the generator gives it: the meta's (bMetas) or the provisional one.
@@ -274,18 +362,27 @@ SGuid GetGeneratedGuid (FStringView Path, bool bMetas)
  * then the labels, then per row its five values and its icon texture), so every row type and the stand-in see the same
  * values and CountGeneratedRows reproduces them. Visit (may be null) gets each row's values.
  */
-SRecordUpsert BuildTable (uint32 K, uint32 Rows, SRandom& Random, uint32 TextureCount, const SBenchTypeIds& Types, EBenchRows RowType,
-	const std::function<void (const SGeneratedRow&)>* Visit)
+SRecordUpsert BuildTable (
+	uint32 K,
+	uint32 Rows,
+	SRandom& Random,
+	uint32 TextureCount,
+	const SBenchTypeIds& Types,
+	EBenchRows RowType,
+	const std::function<void(const SGeneratedRow&)>* Visit)
 {
 	const FString path = TablePath(K);
 	const bool bReal = Types.Row != reflect::InvalidTypeId;
-	SRecordUpsert record = MakeRecord(path, bReal ? reflect::core_types::Get().DataTable : reflect::core_types::Get().Unknown,
+	SRecordUpsert record = MakeRecord(
+		path, bReal ? reflect::core_types::Get().DataTable : reflect::core_types::Get().Unknown,
 		bReal ? FStringView("Document") : FStringView(), Random);
 	record.Flags = bReal ? ERecordFlags::Primary : ERecordFlags::Schemaless;
 	reflect::TypeId rowType = reflect::core_types::Get().Model;
 	if (bReal)
 	{
-		rowType = RowType == EBenchRows::RichRow ? Types.RichRow : (RowType == EBenchRows::RowDeferred ? Types.RowDeferred : Types.Row);
+		rowType = RowType == EBenchRows::RichRow
+			? Types.RichRow
+			: (RowType == EBenchRows::RowDeferred ? Types.RowDeferred : Types.Row);
 	}
 	record.SubEntries.reserve(Rows);
 	for (uint32 row = 0u; row < Rows; ++row)
@@ -307,16 +404,22 @@ SRecordUpsert BuildTable (uint32 K, uint32 Rows, SRandom& Random, uint32 Texture
 		SEdgeDecl icon = Edge(texture, EDepFlags::Schemaless, FString::Format("Rows.{}.Icon", key), subId);
 		if (!bReal || RowType == EBenchRows::Row)
 		{
-			sub.Tags = { Int("MeshCount", values.MeshCount), Int("MaterialCount", values.MaterialCount), Int("ImageCount", values.ImageCount),
-				Int("VertexCount", values.VertexCount), Int("TriangleCount", values.TriangleCount) };
+			sub.Tags = {
+				Int("MeshCount", values.MeshCount), Int("MaterialCount", values.MaterialCount),
+				Int("ImageCount", values.ImageCount), Int("VertexCount", values.VertexCount),
+				Int("TriangleCount", values.TriangleCount)
+			};
 		}
 		else if (RowType == EBenchRows::RichRow)
 		{
 			STagValue kind;
 			kind.Type = ETagType::Enum;
 			kind.Bits = static_cast<uint64>(values.MeshCount % 4);
-			sub.Tags = { STagDecl { "Kind", kind }, STagDecl { "Tier", STagValue::FromString(FString::Format("L{}", values.MaterialCount)) },
-				STagDecl { "Weight", STagValue::FromDouble(static_cast<double>(values.VertexCount) / 1000.0) } };
+			sub.Tags = {
+				STagDecl { "Kind", kind },
+				STagDecl { "Tier", STagValue::FromString(FString::Format("L{}", values.MaterialCount)) },
+				STagDecl { "Weight", STagValue::FromDouble(static_cast<double>(values.VertexCount) / 1000.0) }
+			};
 			// Next: a row reference to the next row (a name target, so it counts among that row's referrers); Icon declared.
 			SEdgeDecl next;
 			next.TargetName = FString::Format("DataTable:{}#Row_{}", TableName(K), (row + 1u) % Rows);
@@ -330,7 +433,10 @@ SRecordUpsert BuildTable (uint32 K, uint32 Rows, SRandom& Random, uint32 Texture
 		}
 		else
 		{
-			sub.Tags = { Int("Damage", values.VertexCount), Int("Tags", values.MeshCount), Int("Tags", values.MaterialCount), Int("TagCount", 2) };
+			sub.Tags = {
+				Int("Damage", values.VertexCount), Int("Tags", values.MeshCount), Int("Tags", values.MaterialCount),
+				Int("TagCount", 2)
+			};
 		}
 		record.SubEntries.push_back(std::move(sub));
 		record.Edges.push_back(std::move(icon));
@@ -338,7 +444,14 @@ SRecordUpsert BuildTable (uint32 K, uint32 Rows, SRandom& Random, uint32 Texture
 	return record;
 }
 
-SRecordUpsert BuildDataAsset (uint32 K, double Damage, SRandom& Random, uint32 TextureCount, uint32 Rows, const SBenchTypeIds& Types, bool bMetas)
+SRecordUpsert BuildDataAsset (
+	uint32 K,
+	double Damage,
+	SRandom& Random,
+	uint32 TextureCount,
+	uint32 Rows,
+	const SBenchTypeIds& Types,
+	bool bMetas)
 {
 	const FString path = DataAssetPath(K);
 	SRecordUpsert record = MakeRecord(path, Types.Weapon, "Document", Random);
@@ -348,9 +461,14 @@ SRecordUpsert BuildDataAsset (uint32 K, double Damage, SRandom& Random, uint32 T
 	STagValue icon;
 	icon.Type = ETagType::AssetRef;
 	icon.Bits = MakeAssetId64(SAssetId { GetGeneratedGuid(texture.View(), bMetas), 0u }).Value;
-	record.Tags = { STagDecl { "Damage", STagValue::FromDouble(Damage) }, STagDecl { "Rate", STagValue::FromDouble(rate) },
-		Int("Modes", Random.Below(3u)), Int("Modes", 3 + Random.Below(3u)), STagDecl { "Icon", icon },
-		STagDecl { "DPS", STagValue::FromDouble(Damage * rate / 60.0) } };
+	record.Tags = {
+		STagDecl { "Damage", STagValue::FromDouble(Damage) },
+		STagDecl { "Rate", STagValue::FromDouble(rate) },
+		Int("Modes", Random.Below(3u)),
+		Int("Modes", 3 + Random.Below(3u)),
+		STagDecl { "Icon", icon },
+		STagDecl { "DPS", STagValue::FromDouble(Damage * rate / 60.0) }
+	};
 	SEdgeDecl iconEdge = Edge(texture, EDepFlags::Declared, "Icon");
 	iconEdge.ExpectedType = reflect::core_types::Get().Texture;
 	record.Edges.push_back(std::move(iconEdge));
@@ -370,6 +488,7 @@ SRecordUpsert BuildDataAsset (uint32 K, double Damage, SRandom& Random, uint32 T
 	return record;
 }
 
+
 class CGenerator
 {
 public:
@@ -388,12 +507,30 @@ public:
 		Delta.Mounts.push_back(SMountUpsert { "Engine", false, EngineMountId });
 		Delta.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
 		const uint64 start = platform::ReadTimestamp();
-		for (uint32 k = 0u; k < Report.Textures; ++k) { AddTexture(k); }
-		for (uint32 k = 0u; k < Report.Raws; ++k) { AddRaw(k); }
-		for (uint32 k = 0u; k < Report.Actions; ++k) { AddAction(k); }
-		for (uint32 k = 0u; k < Report.Materials; ++k) { AddMaterial(k); }
-		for (uint32 k = 0u; k < Report.Models; ++k) { AddModel(k); }
-		for (uint32 k = 0u; k < Report.Maps; ++k) { AddMap(k); }
+		for (uint32 k = 0u; k < Report.Textures; ++k)
+		{
+			AddTexture(k);
+		}
+		for (uint32 k = 0u; k < Report.Raws; ++k)
+		{
+			AddRaw(k);
+		}
+		for (uint32 k = 0u; k < Report.Actions; ++k)
+		{
+			AddAction(k);
+		}
+		for (uint32 k = 0u; k < Report.Materials; ++k)
+		{
+			AddMaterial(k);
+		}
+		for (uint32 k = 0u; k < Report.Models; ++k)
+		{
+			AddModel(k);
+		}
+		for (uint32 k = 0u; k < Report.Maps; ++k)
+		{
+			AddMap(k);
+		}
 		uint32 rowsLeft = Spec.Rows;
 		for (uint32 k = 0u; k < Report.Tables; ++k)
 		{
@@ -403,10 +540,14 @@ public:
 		}
 		if (Types.Weapon != reflect::InvalidTypeId)
 		{
-			for (uint32 k = 0u; k < Report.DataAssets; ++k) { AddDataAsset(k); }
+			for (uint32 k = 0u; k < Report.DataAssets; ++k)
+			{
+				AddDataAsset(k);
+			}
 		}
 		Flush();
-		Report.BuildMilliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start) - Report.CommitMilliseconds;
+		Report.BuildMilliseconds =
+			platform::TimestampToMilliseconds(platform::ReadTimestamp() - start) - Report.CommitMilliseconds;
 		return Report;
 	}
 
@@ -484,7 +625,9 @@ private:
 
 	[[nodiscard]] FString RandomTexture (SRandom& Random) const
 	{
-		return Random.Below(100u) == 0u ? MissingTexturePath(Random.Below(1000u)) : GetTexturePath(Random.Below(Report.Textures));
+		return Random.Below(100u) == 0u
+			? MissingTexturePath(Random.Below(1000u))
+			: GetTexturePath(Random.Below(Report.Textures));
 	}
 
 	void AddTexture (uint32 K)
@@ -496,8 +639,12 @@ private:
 		const int64 width = int64(64) << random.Below(8u);
 		const int64 height = int64(64) << random.Below(8u);
 		const int64 channels = 3 + random.Below(2u);
-		record.Tags = { Int("Width", width), Int("Height", height), Int("Channels", channels),
-			STagDecl { "HasAlpha", STagValue::FromBool(channels == 4) } };
+		record.Tags = {
+			Int("Width", width),
+			Int("Height", height),
+			Int("Channels", channels),
+			STagDecl { "HasAlpha", STagValue::FromBool(channels == 4) }
+		};
 		if (random.Below(200u) == 0u)
 		{
 			SProblemsSet problem;
@@ -533,7 +680,8 @@ private:
 		record.Tags = { STagDecl { "Kind", kind } };
 		for (uint32 j = 1u; j <= 3u; ++j)
 		{
-			record.Edges.push_back(Edge(ActionPath((K + j * 37u) % Report.Actions), EDepFlags::Path, FString::Format("actions[{}]", j)));
+			record.Edges.push_back(
+				Edge(ActionPath((K + j * 37u) % Report.Actions), EDepFlags::Path, FString::Format("actions[{}]", j)));
 		}
 		Add(std::move(record));
 	}
@@ -551,7 +699,8 @@ private:
 		for (uint32 slot = 0u; slot < 14u; ++slot)
 		{
 			FString texture = slot == 0u && K % 20u == 0u ? GetTexturePath(0u) : RandomTexture(random);
-			record.Edges.push_back(Edge(std::move(texture), EDepFlags::Build | EDepFlags::Path, FString::Format("slots[{}].texture", slot)));
+			record.Edges.push_back(Edge(
+				std::move(texture), EDepFlags::Build | EDepFlags::Path, FString::Format("slots[{}].texture", slot)));
 		}
 		Add(std::move(record));
 	}
@@ -571,23 +720,34 @@ private:
 			const int64 t = v / 2 + random.Below(1000u);
 			vertices += v;
 			triangles += t;
-			record.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:{}_{}_LOD{}", Theme(K), K, lod), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None,
-				{ Int("VertexCount", v), Int("TriangleCount", t) } });
+			record.SubEntries.push_back(SSubEntryDecl {
+				FString::Format("mesh:{}_{}_LOD{}", Theme(K), K, lod),
+				0u,
+				reflect::core_types::Get().Mesh,
+				ERecordFlags::None,
+				{ Int("VertexCount", v), Int("TriangleCount", t) }
+			});
 		}
-		record.Edges.push_back(Edge(BinPath(K), EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
+		record.Edges.push_back(
+			Edge(BinPath(K), EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 		for (uint32 m = 0u; m < 2u; ++m)
 		{
 			const FString label = FString::Format("material:{}{}", Theme(K), m);
-			record.SubEntries.push_back(SSubEntryDecl { label, 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
-			record.Edges.push_back(Edge(GetMaterialPath(random.Below(Report.Materials)), EDepFlags::Hard, FString::Format("materials[{}]", m),
+			record.SubEntries.push_back(
+				SSubEntryDecl { label, 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+			record.Edges.push_back(Edge(
+				GetMaterialPath(random.Below(Report.Materials)), EDepFlags::Hard, FString::Format("materials[{}]", m),
 				MakeSubId(label.View())));
 		}
 		for (uint32 m = 0u; m < 8u; ++m)
 		{
-			record.Edges.push_back(Edge(GetMaterialPath(random.Below(Report.Materials)), EDepFlags::Hard, FString::Format("variants[{}]", m)));
+			record.Edges.push_back(Edge(
+				GetMaterialPath(random.Below(Report.Materials)), EDepFlags::Hard, FString::Format("variants[{}]", m)));
 		}
-		record.Tags = { Int("MeshCount", 2), Int("MaterialCount", 2), Int("ImageCount", random.Below(4u)), Int("VertexCount", vertices),
-			Int("TriangleCount", triangles) };
+		record.Tags = {
+			Int("MeshCount", 2), Int("MaterialCount", 2), Int("ImageCount", random.Below(4u)),
+			Int("VertexCount", vertices), Int("TriangleCount", triangles)
+		};
 		record.Companions = { BinPath(K) };
 		Add(std::move(record));
 	}
@@ -603,7 +763,8 @@ private:
 		for (uint32 j = 0u; j < 4u; ++j)
 		{
 			const uint32 action = Report.Actions != 0u ? random.Below(Report.Actions) : 0u;
-			record.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName(FString::Format("{}_{}", Word(action), action)) });
+			record.Tags.push_back(
+				STagDecl { "Actions.Name", STagValue::FromName(FString::Format("{}_{}", Word(action), action)) });
 			record.Edges.push_back(Edge(ActionPath(action), EDepFlags::Path, FString::Format("actions[{}]", j)));
 		}
 		Add(std::move(record));
@@ -667,11 +828,14 @@ SGeneratorReport Generate (CRegistryStore& Store, const SGeneratorSpec& Spec)
 	return generator.Run();
 }
 
-uint32 CountGeneratedRows (const SGeneratorSpec& Spec, const std::function<bool (const SGeneratedRow&)>& Predicate)
+uint32 CountGeneratedRows (const SGeneratorSpec& Spec, const std::function<bool(const SGeneratedRow&)>& Predicate)
 {
 	const SGeneratorReport report = PlanCounts(Spec);
 	uint32 count = 0u;
-	const std::function<void (const SGeneratedRow&)> visit = [&] (const SGeneratedRow& Row) { count += Predicate(Row) ? 1u : 0u; };
+	const std::function<void(const SGeneratedRow&)> visit = [&] (const SGeneratedRow& Row)
+	{
+		count += Predicate(Row) ? 1u : 0u;
+	};
 	uint32 rowsLeft = Spec.Rows;
 	for (uint32 k = 0u; k < report.Tables; ++k)
 	{
@@ -684,18 +848,34 @@ uint32 CountGeneratedRows (const SGeneratorSpec& Spec, const std::function<bool 
 	return count;
 }
 
-SRecordUpsert MakeTableRecord (const CBenchTypes& Types, uint32 K, uint32 Rows, uint32 Seed, uint32 TextureCount, EBenchRows RowType)
+SRecordUpsert MakeTableRecord (
+	const CBenchTypes& Types,
+	uint32 K,
+	uint32 Rows,
+	uint32 Seed,
+	uint32 TextureCount,
+	EBenchRows RowType)
 {
 	SRandom random(Seed, ECategory::Table, K);
 	(void)random.Below(4096u);
-	return BuildTable(K, Rows, random, TextureCount, SBenchTypeIds { Types.Row, Types.RichRow, Types.Weapon, Types.RowDeferred }, RowType, nullptr);
+	return BuildTable(
+		K, Rows, random, TextureCount, SBenchTypeIds { Types.Row, Types.RichRow, Types.Weapon, Types.RowDeferred },
+		RowType, nullptr);
 }
 
-SRecordUpsert MakeDataAssetRecord (const CBenchTypes& Types, uint32 K, double Damage, uint32 Seed, uint32 TextureCount, uint32 Rows)
+SRecordUpsert MakeDataAssetRecord (
+	const CBenchTypes& Types,
+	uint32 K,
+	double Damage,
+	uint32 Seed,
+	uint32 TextureCount,
+	uint32 Rows)
 {
 	SRandom random(Seed, ECategory::DataAsset, K);
 	(void)random.Below(1024u);
 	(void)random.Below(50u);
-	return BuildDataAsset(K, Damage, random, TextureCount, Rows, SBenchTypeIds { Types.Row, Types.RichRow, Types.Weapon, Types.RowDeferred }, false);
+	return BuildDataAsset(
+		K, Damage, random, TextureCount, Rows,
+		SBenchTypeIds { Types.Row, Types.RichRow, Types.Weapon, Types.RowDeferred }, false);
 }
 }

@@ -55,20 +55,22 @@ FString MakeUtf16LeFile (FStringView Text)
 	return bytes;
 }
 
+
 // In a directory with a non-ASCII name, of this process's own (PlatformTest.cpp has the reasons).
 class ShaderCompilerTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Shader Тест {}", GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Shader Тест {}", GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 		ASSERT_TRUE(Compiler.Init(Dir));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);

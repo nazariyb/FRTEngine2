@@ -56,6 +56,7 @@ bool EndsWith (const std::filesystem::path& Path, const std::filesystem::path& R
 	return true;
 }
 
+
 // An ImGui context of the test's own, current while it lives; the one before it is current again afterwards.
 // CreateContext keeps a context that was current before as the current one, so this one is made current here.
 class CImGuiContextScope
@@ -199,8 +200,11 @@ TEST(ImGuiRenderer, TheProjectionIsImGuisBackendsMatrixBitForBit)
 	{
 		float X, Y, Width, Height;
 	};
-	for (const SDisplay display : { SDisplay{ 0.0f, 0.0f, 1920.0f, 1080.0f }, SDisplay{ 0.0f, 0.0f, 3840.0f, 2131.0f },
-		SDisplay{ 100.0f, 50.0f, 800.0f, 600.0f } })
+	for (const SDisplay display : {
+		SDisplay { 0.0f, 0.0f, 1920.0f, 1080.0f },
+		SDisplay { 0.0f, 0.0f, 3840.0f, 2131.0f },
+		SDisplay { 100.0f, 50.0f, 800.0f, 600.0f }
+	})
 	{
 		const ImVec2 position(display.X, display.Y);
 		const ImVec2 size(display.Width, display.Height);
@@ -214,8 +218,8 @@ TEST(ImGuiRenderer, TheProjectionIsImGuisBackendsMatrixBitForBit)
 		const float m11 = 2.0f / (top - bottom);
 		const float m30 = (right + left) / (left - right);
 		const float m31 = (top + bottom) / (bottom - top);
-		SCOPED_TRACE(::testing::Message() << display.X << ", " << display.Y << ", " << display.Width << " x "
-			<< display.Height);
+		SCOPED_TRACE(
+			::testing::Message() << display.X << ", " << display.Y << ", " << display.Width << " x " << display.Height);
 		EXPECT_EQ(std::bit_cast<uint32>(constants.Scale[0]), std::bit_cast<uint32>(m00));
 		EXPECT_EQ(std::bit_cast<uint32>(constants.Scale[1]), std::bit_cast<uint32>(m11));
 		EXPECT_EQ(std::bit_cast<uint32>(constants.Translate[0]), std::bit_cast<uint32>(m30));
@@ -225,8 +229,8 @@ TEST(ImGuiRenderer, TheProjectionIsImGuisBackendsMatrixBitForBit)
 	}
 
 	// From the origin the translation is (-1, 1): the display's top left corner is clip space's.
-	const ui::SImGuiDrawConstants origin = ui::CImGuiRenderer::MakeDrawConstants(ImVec2(0.0f, 0.0f),
-		ImVec2(1920.0f, 1080.0f));
+	const ui::SImGuiDrawConstants origin =
+		ui::CImGuiRenderer::MakeDrawConstants(ImVec2(0.0f, 0.0f), ImVec2(1920.0f, 1080.0f));
 	EXPECT_EQ(origin.Translate[0], -1.0f);
 	EXPECT_EQ(origin.Translate[1], 1.0f);
 	EXPECT_EQ(origin.Scale[0], 2.0f / 1920.0f);
@@ -252,8 +256,8 @@ TEST(ImGuiRenderer, TheScissorIsTheClipRectangleTruncated)
 
 	// The display's position subtracted, then the framebuffer scale applied: (110 - 100) x 2 = 20,
 	// (130.5 - 100) x 2 = 61, (60 - 50) x 1.5 = 15, (80.25 - 50) x 1.5 = 45.375.
-	rect = ui::CImGuiRenderer::MakeScissor(ImVec4(110.0f, 60.0f, 130.5f, 80.25f), ImVec2(100.0f, 50.0f),
-		ImVec2(2.0f, 1.5f));
+	rect = ui::CImGuiRenderer::MakeScissor(
+		ImVec4(110.0f, 60.0f, 130.5f, 80.25f), ImVec2(100.0f, 50.0f), ImVec2(2.0f, 1.5f));
 	ASSERT_TRUE(rect.has_value());
 	EXPECT_TRUE(*rect == nvrhi::Rect(20, 61, 15, 45));
 
@@ -291,7 +295,8 @@ TEST(ImGuiRenderer, DrawArgumentsAndTextureIdsAreTheBackendsCallAndSlotsPlusOne)
 		EXPECT_NE(ui::CImGuiRenderer::ToTextureId(slot), ImTextureID_Invalid);
 	}
 	// An id no slot + 1 can be names no slot.
-	EXPECT_EQ(ui::CImGuiRenderer::ToSlot(ui::CImGuiRenderer::ToTextureId(rhi::InvalidDescriptorIndex)),
+	EXPECT_EQ(
+		ui::CImGuiRenderer::ToSlot(ui::CImGuiRenderer::ToTextureId(rhi::InvalidDescriptorIndex)),
 		rhi::InvalidDescriptorIndex);
 	EXPECT_EQ(ui::CImGuiRenderer::ToSlot(static_cast<ImTextureID>(1ull << 40)), rhi::InvalidDescriptorIndex);
 }
@@ -383,4 +388,4 @@ TEST(ImGuiRenderer, TheCallbacksAreDistinctAndSetTheSamplerSelector)
 	EXPECT_EQ(platformIo.DrawCallback_SetSamplerNearest, nullptr);
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

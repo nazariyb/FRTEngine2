@@ -21,7 +21,8 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 	const SImporterDesc* const importer = FindImporter(importerName);
 	if (importer == nullptr || FindImporterImplementation(*importer) == nullptr)
 	{
-		Out.Failure = FString::Format("its importer '{}' is not available in this build, so it is never built", importerName);
+		Out.Failure =
+			FString::Format("its importer '{}' is not available in this build, so it is never built", importerName);
 		Out.bNoBuild = true;
 		return false;
 	}
@@ -47,12 +48,16 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 			}
 			else if (IsImportBlockedByMeta(View, Data.MountPath))
 			{
-				why = FString::Format("analyzed while {} was unavailable; {} is available now, but its meta {}.meta is broken and has no last "
-					"good copy, which blocks its re-analysis until the meta is fixed", tool, tool, Data.MountPath);
+				why = FString::Format(
+					"analyzed while {} was unavailable; {} is available now, but its meta {}.meta is broken and has no last "
+					"good copy, which blocks its re-analysis until the meta is fixed",
+					tool, tool, Data.MountPath);
 			}
 			else
 			{
-				why = FString::Format("analyzed while {} was unavailable; {} is available now, and the record waits for its re-analysis", tool, tool);
+				why = FString::Format(
+					"analyzed while {} was unavailable; {} is available now, and the record waits for its re-analysis",
+					tool, tool);
 			}
 			Out.Failure = FString::Format("{}: {}", FormatDiagnosticCode(Imp010), why);
 			Out.bNoBuild = true;
@@ -67,8 +72,10 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 				// Its labels wait for a re-analysis after its export, which its broken meta blocks until it is fixed (§4.6; the XF3
 				// review's Codex 2: a file first seen with a broken meta that salvaged its GUID): waiting would wait for good, so the
 				// plan fails, naming the meta.
-				Out.Failure = FString::Format("its labels are pending, but its meta {}.meta is broken and has no last good copy, which "
-					"blocks its re-analysis until the meta is fixed", Data.MountPath);
+				Out.Failure = FString::Format(
+					"its labels are pending, but its meta {}.meta is broken and has no last good copy, which "
+					"blocks its re-analysis until the meta is fixed",
+					Data.MountPath);
 				return false;
 			}
 			Out.Failure = FString::Format("its labels are pending: {} waits for its {} export", Data.MountPath, tool);

@@ -26,17 +26,19 @@ std::filesystem::path P (FStringView Text)
 	return Text.ToPath();
 }
 
+
 // A tree of this test's own under a directory with a non-ASCII name, gone afterwards:
 //   <Dir>/Ваша Тека/Підтека/Файл.TXT
 //   <Dir>/Ціль Junction/Всередині.txt
 class ListedSpellingTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		// Listed itself, so that the expectations below do not depend on how %TEMP% spells the folders above it.
-		Dir = platform::GetListedSpelling(std::filesystem::temp_directory_path() / FString::Format("FRT Написання 拼写 {}",
-			::GetCurrentProcessId()).ToPath());
+		Dir = platform::GetListedSpelling(
+			std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Написання 拼写 {}", ::GetCurrentProcessId()).ToPath());
 		test::discovery::RemoveTree(Dir);
 		std::error_code ec;
 		ASSERT_TRUE(std::filesystem::create_directories(Dir / P("Ваша Тека/Підтека"), ec));
@@ -45,10 +47,7 @@ protected:
 		ASSERT_TRUE(platform::WriteFileText(Dir / P("Ціль/Всередині.txt"), "x"));
 	}
 
-	void TearDown () override
-	{
-		test::discovery::RemoveTree(Dir);
-	}
+	virtual void TearDown () override { test::discovery::RemoveTree(Dir); }
 
 	std::filesystem::path Dir;
 };
@@ -57,10 +56,12 @@ protected:
 
 TEST_F(ListedSpellingTest, APathTypedInAnotherCaseGetsTheDisksSpelling)
 {
-	EXPECT_EQ(platform::GetListedSpelling(Dir / P("ваша тека/ПІДТЕКА/файл.txt")), Dir / P("Ваша Тека/Підтека/Файл.TXT"));
+	EXPECT_EQ(
+		platform::GetListedSpelling(Dir / P("ваша тека/ПІДТЕКА/файл.txt")), Dir / P("Ваша Тека/Підтека/Файл.TXT"));
 	EXPECT_EQ(platform::GetListedSpelling(Dir / P("ВАША ТЕКА")), Dir / P("Ваша Тека"));
 	// Spelled right already: unchanged.
-	EXPECT_EQ(platform::GetListedSpelling(Dir / P("Ваша Тека/Підтека/Файл.TXT")), Dir / P("Ваша Тека/Підтека/Файл.TXT"));
+	EXPECT_EQ(
+		platform::GetListedSpelling(Dir / P("Ваша Тека/Підтека/Файл.TXT")), Dir / P("Ваша Тека/Підтека/Файл.TXT"));
 
 	// The folders above are listed too: the whole path typed in upper case comes back as Dir spells it.
 	const FString upper = FString::FromPath(Dir).ToUpper();
@@ -86,18 +87,22 @@ TEST_F(ListedSpellingTest, ThePathIsNormalizedLexicallyFirst)
 
 TEST_F(ListedSpellingTest, AMissingTailKeepsTheTypedSpelling)
 {
-	EXPECT_EQ(platform::GetListedSpelling(Dir / P("ваша тека/Немає/ще ОДНА.txt")), Dir / P("Ваша Тека/Немає/ще ОДНА.txt"));
+	EXPECT_EQ(
+		platform::GetListedSpelling(Dir / P("ваша тека/Немає/ще ОДНА.txt")), Dir / P("Ваша Тека/Немає/ще ОДНА.txt"));
 	// Below a missing segment nothing is looked up, even a name that exists elsewhere.
 	EXPECT_EQ(platform::GetListedSpelling(Dir / P("немає/ваша тека")), Dir / P("немає/ваша тека"));
 	// A file is no folder: nothing is below it.
-	EXPECT_EQ(platform::GetListedSpelling(Dir / P("ваша тека/підтека/файл.txt/далі")), Dir / P("Ваша Тека/Підтека/Файл.TXT/далі"));
+	EXPECT_EQ(
+		platform::GetListedSpelling(Dir / P("ваша тека/підтека/файл.txt/далі")),
+		Dir / P("Ваша Тека/Підтека/Файл.TXT/далі"));
 }
 
 TEST_F(ListedSpellingTest, AWildcardIsNeverMatchedAgainstAnotherName)
 {
 	// FindFirstFileExW would read these as patterns, and "Ваша*" would find "Ваша Тека".
 	EXPECT_EQ(platform::GetListedSpelling(Dir / P("Ваша*")), Dir / P("Ваша*"));
-	EXPECT_EQ(platform::GetListedSpelling(Dir / P("ваша тека/Підтек?/файл.txt")), Dir / P("Ваша Тека/Підтек?/файл.txt"));
+	EXPECT_EQ(
+		platform::GetListedSpelling(Dir / P("ваша тека/Підтек?/файл.txt")), Dir / P("Ваша Тека/Підтек?/файл.txt"));
 	EXPECT_EQ(platform::GetListedSpelling(Dir / P("ваша тека/<")), Dir / P("Ваша Тека/<"));
 }
 
@@ -107,7 +112,8 @@ TEST_F(ListedSpellingTest, AnExtendedPathKeepsItsPrefixAndVolumeAndIsListedBelow
 	// they are kept as given, and what is below them is listed as in the plain path.
 	const FString upper = FString::FromPath(Dir).ToUpper();
 	const FString volume = FString::Format("\\\\?\\{}", upper.View().Left(3));   // "\\?\C:\" as given
-	EXPECT_EQ(platform::GetListedSpelling(P(volume + upper.View().RightChop(3)) / P("ваша тека/ПІДТЕКА")),
+	EXPECT_EQ(
+		platform::GetListedSpelling(P(volume + upper.View().RightChop(3)) / P("ваша тека/ПІДТЕКА")),
 		P(volume + FString::FromPath(Dir).View().RightChop(3)) / P("Ваша Тека/Підтека"));
 	// The volume alone is its own spelling, as NormalizePath gives it.
 	EXPECT_EQ(platform::GetListedSpelling(P(volume)), platform::NormalizePath(P(volume)));
@@ -126,13 +132,16 @@ TEST_F(ListedSpellingTest, AUncPathKeepsItsServerAndShareAndIsListedBelowThem)
 	std::error_code ec;
 	if (!std::filesystem::is_directory(P(share) / P(below), ec))
 	{
-		GTEST_SKIP() << "this machine's administrative share " << share.CStr() << " does not reach the test's folder (no Server "
-			"service, or no access to it)";
+		GTEST_SKIP() << "this machine's administrative share " << share.CStr()
+			<< " does not reach the test's folder (no Server "
+				"service, or no access to it)";
 	}
-	EXPECT_EQ(platform::GetListedSpelling(P(share) / P(below.ToUpper()) / P("ваша тека/ПІДТЕКА/файл.txt")),
+	EXPECT_EQ(
+		platform::GetListedSpelling(P(share) / P(below.ToUpper()) / P("ваша тека/ПІДТЕКА/файл.txt")),
 		P(share) / P(below) / P("Ваша Тека/Підтека/Файл.TXT"));
 	const FString extendedShare = FString::Format("\\\\?\\UNC\\LocalHost\\{}$", drive);
-	EXPECT_EQ(platform::GetListedSpelling(P(extendedShare) / P(below.ToUpper()) / P("ВАША ТЕКА")),
+	EXPECT_EQ(
+		platform::GetListedSpelling(P(extendedShare) / P(below.ToUpper()) / P("ВАША ТЕКА")),
 		P(extendedShare) / P(below) / P("Ваша Тека"));
 	// The share alone is its own spelling.
 	EXPECT_EQ(platform::GetListedSpelling(P(share)), P(share));

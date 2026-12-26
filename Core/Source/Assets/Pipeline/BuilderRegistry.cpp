@@ -65,6 +65,7 @@ struct CBuilderRegistry::SImpl
 	}
 };
 
+
 namespace
 {
 // Why Info cannot key a build step; empty when it can.
@@ -125,15 +126,14 @@ CBuilderRegistry& CBuilderRegistry::Get ()
 		(void)bModel;
 #endif
 		return true;
-	} ();
+	}();
 	(void)bCore;
 	return registry;
 }
 
 CBuilderRegistry::CBuilderRegistry ()
 	: Impl(std::make_unique<SImpl>())
-{
-}
+{}
 
 CBuilderRegistry::~CBuilderRegistry () = default;
 
@@ -148,12 +148,15 @@ bool CBuilderRegistry::RegisterCore (const IAssetBuilder& Builder)
 	const SBuilderInfo* const row = FindBuilder(info.Name);
 	if (row == nullptr)
 	{
-		log::Error(log::Assets, "Core builder '{}' refused: Assets/BuilderVersions.inl has no row for it (decision 15)", info.Name);
+		log::Error(
+			log::Assets, "Core builder '{}' refused: Assets/BuilderVersions.inl has no row for it (decision 15)",
+			info.Name);
 		return false;
 	}
 	if (row->Version != info.Version)
 	{
-		log::Error(log::Assets, "Core builder '{}' refused: its version {} is not its BuilderVersions.inl row's {}", info.Name,
+		log::Error(
+			log::Assets, "Core builder '{}' refused: its version {} is not its BuilderVersions.inl row's {}", info.Name,
 			info.Version.ToString(), row->Version.ToString());
 		return false;
 	}
@@ -170,7 +173,9 @@ bool CBuilderRegistry::RegisterCore (const IAssetBuilder& Builder)
 	}
 	if (Impl->Count == Capacity)
 	{
-		log::Error(log::Assets, "Core builder '{}' refused: the builder registry holds {} builders at most", info.Name, Capacity);
+		log::Error(
+			log::Assets, "Core builder '{}' refused: the builder registry holds {} builders at most", info.Name,
+			Capacity);
 		return false;
 	}
 	SRegisteredBuilder& entry = Impl->Entries[Impl->Count++];
@@ -202,15 +207,17 @@ bool CBuilderRegistry::RegisterModule (const IAssetBuilder& Builder, const refle
 		}
 		else
 		{
-			log::Warning(log::Assets, "{}: game builder '{}' refused: the name is {}'s already", Context.ModuleName, info.Name,
+			log::Warning(
+				log::Assets, "{}: game builder '{}' refused: the name is {}'s already", Context.ModuleName, info.Name,
 				other.Origin == EBuilderOrigin::Core ? FStringView("Core") : other.ModuleName.View());
 			return false;
 		}
 	}
 	if (Impl->Count == Capacity)
 	{
-		log::Warning(log::Assets, "{}: game builder '{}' refused: the builder registry holds {} builders at most", Context.ModuleName,
-			info.Name, Capacity);
+		log::Warning(
+			log::Assets, "{}: game builder '{}' refused: the builder registry holds {} builders at most",
+			Context.ModuleName, info.Name, Capacity);
 		return false;
 	}
 	SRegisteredBuilder& entry = Impl->Entries[Impl->Count++];
@@ -265,7 +272,7 @@ std::optional<SRegisteredBuilder> CBuilderRegistry::Find (FStringView Name) cons
 	return Impl->Entries[static_cast<uint32>(index)];
 }
 
-void CBuilderRegistry::ForEach (TFunctionRef<void (const SRegisteredBuilder&)> Visit) const
+void CBuilderRegistry::ForEach (TFunctionRef<void(const SRegisteredBuilder&)> Visit) const
 {
 	std::vector<SRegisteredBuilder> entries;
 	{

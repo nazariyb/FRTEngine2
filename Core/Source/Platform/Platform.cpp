@@ -31,6 +31,7 @@ constexpr int64 MaxFileBytes = FString::MaxLength;
 
 // ---------------- Console ----------------
 
+
 struct SConsoleState
 {
 	UINT OutputCodePage = 0u;
@@ -38,6 +39,7 @@ struct SConsoleState
 	bool bSaved = false;
 	bool bAtExitRegistered = false;
 };
+
 
 // A lock without a constructor or destructor: InitConsoleUtf8 may run from a static initializer,
 // RestoreConsoleCodePages from the atexit handler, after other statics are gone.
@@ -130,9 +132,9 @@ void* GetWritableData (FString& Buffer) noexcept
 template <typename TBuffer>
 bool ReadWholeFile (const std::filesystem::path& Path, TBuffer& Out)
 {
-	const HANDLE file = CreateFileW(windows::ToWin32Path(Path).c_str(), GENERIC_READ,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-		FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+	const HANDLE file = CreateFileW(
+		windows::ToWin32Path(Path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
 	{
 		return false;
@@ -174,8 +176,9 @@ bool ReadWholeFile (const std::filesystem::path& Path, TBuffer& Out)
 UINT GetSystemOemCodePage () noexcept
 {
 	DWORD codePage = 0u;
-	const int written = GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTCODEPAGE | LOCALE_RETURN_NUMBER,
-		reinterpret_cast<LPWSTR>(&codePage), static_cast<int>(sizeof(codePage) / sizeof(wchar_t)));
+	const int written = GetLocaleInfoEx(
+		LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTCODEPAGE | LOCALE_RETURN_NUMBER, reinterpret_cast<LPWSTR>(&codePage),
+		static_cast<int>(sizeof(codePage) / sizeof(wchar_t)));
 	return written > 0 && codePage != 0u ? codePage : CP_OEMCP;
 }
 
@@ -184,8 +187,8 @@ FString FormatSystemMessage (uint32 ErrorCode)
 	wchar_t* buffer = nullptr;
 	// Language 0: neutral, then the thread's, the user's and the system's language, then English.
 	const DWORD length = FormatMessageW(
-		FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-		nullptr, ErrorCode, 0u, reinterpret_cast<LPWSTR>(&buffer), 0u, nullptr);
+		FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, ErrorCode,
+		0u, reinterpret_cast<LPWSTR>(&buffer), 0u, nullptr);
 	if (length == 0u || buffer == nullptr)
 	{
 		return FString();
@@ -401,7 +404,8 @@ std::filesystem::path GetModulePath (void* Module)
 	std::vector<wchar_t> buffer(MAX_PATH);
 	while (true)
 	{
-		const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(Module), buffer.data(), static_cast<DWORD>(buffer.size()));
+		const DWORD length =
+			GetModuleFileNameW(static_cast<HMODULE>(Module), buffer.data(), static_cast<DWORD>(buffer.size()));
 		if (length == 0u)
 		{
 			return {};
@@ -482,7 +486,10 @@ std::optional<FString> ReadFileText (const std::filesystem::path& Path, ETextFil
 	return DecodeTextFile(std::move(text));
 }
 
-std::optional<std::vector<uint8>> ReadFileBytes (const std::filesystem::path& Path, FString* OutError, EFileFailure* OutFailure)
+std::optional<std::vector<uint8>> ReadFileBytes (
+	const std::filesystem::path& Path,
+	FString* OutError,
+	EFileFailure* OutFailure)
 {
 	CBlockingFileReader reader;
 	std::vector<uint8> bytes;
@@ -495,7 +502,8 @@ std::optional<std::vector<uint8>> ReadFileBytes (const std::filesystem::path& Pa
 	if (OutFailure != nullptr)
 	{
 		// A short read (the file shrank since it was opened) is no failure of the reader's.
-		*OutFailure = bRead ? EFileFailure::None
+		*OutFailure = bRead
+			? EFileFailure::None
 			: (reader.GetLastFailure() != EFileFailure::None ? reader.GetLastFailure() : EFileFailure::Other);
 	}
 	if (!bRead)
@@ -517,7 +525,8 @@ bool IsShellRunnable (const std::filesystem::path& File)
 	{
 		return false;
 	}
-	FString runnable = ".com;.exe;.bat;.cmd;.vbs;.vbe;.js;.jse;.wsf;.wsh;.msc;.ps1;.lnk;.url;.scr;.pif;.msi;.msp;.cpl;.hta;.reg;.jar;"
+	FString runnable =
+		".com;.exe;.bat;.cmd;.vbs;.vbe;.js;.jse;.wsf;.wsh;.msc;.ps1;.lnk;.url;.scr;.pif;.msi;.msp;.cpl;.hta;.reg;.jar;"
 		".appref-ms;.application;.gadget;.inf;.scf;";
 	runnable += GetEnvironmentValue("PATHEXT").value_or(FString());
 	const FString folded = runnable.FoldCase();
@@ -530,6 +539,7 @@ bool IsShellRunnable (const std::filesystem::path& File)
 	}
 	return false;
 }
+
 
 namespace
 {
@@ -548,13 +558,15 @@ namespace
 }
 }
 
+
 EShellOpen OpenWithShell (const std::filesystem::path& File)
 {
 	if (IsShellRunnable(File))
 	{
 		return EShellOpen::Failed;
 	}
-	return ToShellOpen(ShellExecuteW(nullptr, L"open", ToWide(FString::FromPath(File)).CStr(), nullptr, nullptr, SW_SHOWNORMAL));
+	return ToShellOpen(
+		ShellExecuteW(nullptr, L"open", ToWide(FString::FromPath(File)).CStr(), nullptr, nullptr, SW_SHOWNORMAL));
 }
 
 EShellOpen ShowInFileManager (const std::filesystem::path& File)
@@ -565,6 +577,7 @@ EShellOpen ShowInFileManager (const std::filesystem::path& File)
 		return EShellOpen::NotFound;
 	}
 	const FString arguments = "/select,\"" + FString::FromPath(File) + "\"";
-	return ToShellOpen(ShellExecuteW(nullptr, L"open", L"explorer.exe", ToWide(arguments).CStr(), nullptr, SW_SHOWNORMAL));
+	return ToShellOpen(
+		ShellExecuteW(nullptr, L"open", L"explorer.exe", ToWide(arguments).CStr(), nullptr, SW_SHOWNORMAL));
 }
 }

@@ -17,11 +17,13 @@ struct SInner
 	assets::TSoftAssetRef<test::manager::SPart> Own;
 };
 
+
 // Every way a name reaches a soft reference: by a base, through an optional, a map and a keyed array, and in another case.
 struct SBase
 {
 	assets::TSoftAssetRef<test::manager::SPart> First;
 };
+
 
 struct SHolder : SBase
 {
@@ -33,12 +35,14 @@ struct SHolder : SBase
 	SInner Unnamed;
 };
 
+
 // The same registered name with other bundles: what a module reload brings.
 struct SHolderAfterReload
 {
 	assets::TSoftAssetRef<test::manager::SPart> Only;
 };
 }
+
 
 FRT_DECLARE_TYPE(frt::bundlenamestest::SInner, "BundleNamesTest.Inner");
 FRT_DECLARE_TYPE(frt::bundlenamestest::SBase, "BundleNamesTest.Base");
@@ -67,6 +71,7 @@ FRT_REFLECT_STRUCT(frt::bundlenamestest::SHolderAfterReload, meta::DataAsset)
 	FRT_FIELD(Only, meta::Bundle("New"))
 FRT_REFLECT_END()
 
+
 namespace frt::assets
 {
 namespace
@@ -86,7 +91,8 @@ TEST(BundleNamesTest, NestedStructsAndArraysInheritTheirFieldsNameUnlessTheyHave
 	ASSERT_TRUE(types.IsRegistered());
 	EXPECT_EQ(NamesOf(types.Weapon), (TNames { "UI", "World" }));
 	EXPECT_EQ(NamesOf(types.Character), (TNames { "UI", "World", "Voice" }));
-	EXPECT_EQ(NamesOf(test::CScopedTestTypes::Find<test::manager::SSkin>()), (TNames { "UI" })) << "alone, it inherits nothing";
+	EXPECT_EQ(NamesOf(test::CScopedTestTypes::Find<test::manager::SSkin>()), (TNames { "UI" }))
+		<< "alone, it inherits nothing";
 	EXPECT_EQ(NamesOf(types.Part), TNames {});
 	EXPECT_EQ(NamesOf(types.AmmoRow), TNames {});
 	EXPECT_EQ(NamesOf(reflect::InvalidTypeId), TNames {});
@@ -96,7 +102,9 @@ TEST(BundleNamesTest, NamesComeFromBasesAndContainersOnceUnderTheFold)
 {
 	FRT_TEST_MEMORY_POOL();
 	const test::CScopedTestTypes parts { test::TypeDescOf<test::manager::SPart>() };
-	const test::CScopedTestTypes types({ test::TypeDescOf<bundlenamestest::SBase>(), test::TypeDescOf<bundlenamestest::SHolder>() }, "Core-Test.BundleNames");
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<bundlenamestest::SBase>(), test::TypeDescOf<bundlenamestest::SHolder>() },
+		"Core-Test.BundleNames");
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId holder = test::CScopedTestTypes::Find<bundlenamestest::SHolder>();
 	EXPECT_EQ(NamesOf(holder), (TNames { "FromBase", "InStruct", "Own", "InOptional", "InMap" }))
@@ -110,12 +118,15 @@ TEST(BundleNamesTest, ATypeRegisteredAgainAnswersWithItsNewNames)
 	const test::CScopedTestTypes parts { test::TypeDescOf<test::manager::SPart>() };
 	reflect::TypeId holder = reflect::InvalidTypeId;
 	{
-		const test::CScopedTestTypes types({ test::TypeDescOf<bundlenamestest::SBase>(), test::TypeDescOf<bundlenamestest::SHolder>() }, "Core-Test.BundleNames");
+		const test::CScopedTestTypes types(
+			{ test::TypeDescOf<bundlenamestest::SBase>(), test::TypeDescOf<bundlenamestest::SHolder>() },
+			"Core-Test.BundleNames");
 		holder = test::CScopedTestTypes::Find<bundlenamestest::SHolder>();
 		ASSERT_EQ(NamesOf(holder).size(), 5u);
 	}
 	EXPECT_EQ(NamesOf(holder).size(), 5u) << "a released type keeps what it declared";
-	const test::CScopedTestTypes reloaded({ test::TypeDescOf<bundlenamestest::SHolderAfterReload>() }, "Core-Test.BundleNames");
+	const test::CScopedTestTypes reloaded(
+		{ test::TypeDescOf<bundlenamestest::SHolderAfterReload>() }, "Core-Test.BundleNames");
 	ASSERT_TRUE(reloaded.IsRegistered());
 	ASSERT_EQ(test::CScopedTestTypes::Find<bundlenamestest::SHolderAfterReload>(), holder);
 	EXPECT_EQ(NamesOf(holder), (TNames { "New" }));

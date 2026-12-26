@@ -57,7 +57,10 @@ class CGpuSceneTestAccess
 public:
 	// ---------------- materials ----------------
 
-	static void UpdateMaterials (graphics::CGpuScene& Scene, std::initializer_list<assets::HAsset> Drawn, bool* Changed = nullptr)
+	static void UpdateMaterials (
+		graphics::CGpuScene& Scene,
+		std::initializer_list<assets::HAsset> Drawn,
+		bool* Changed = nullptr)
 	{
 		++Scene.FrameNumber;
 		Scene.bMaterialVersionChanged = false;
@@ -92,7 +95,9 @@ public:
 	}
 
 #if FRT_WITH_DEV_TOOLS
-	static graphics::CGpuScene::SMaterialEntriesCheck Update (graphics::CGpuScene& Scene, std::initializer_list<assets::HAsset> Drawn,
+	static graphics::CGpuScene::SMaterialEntriesCheck Update (
+		graphics::CGpuScene& Scene,
+		std::initializer_list<assets::HAsset> Drawn,
 		bool* Changed = nullptr)
 	{
 		UpdateMaterials(Scene, Drawn, Changed);
@@ -106,11 +111,24 @@ public:
 		return Scene.MaterialTable[Scene.MaterialEntries.at(Material).Index];
 	}
 
-	static uint32 RowIndex (const graphics::CGpuScene& Scene, assets::HAsset Material) { return Scene.MaterialEntries.at(Material).Index; }
+	static uint32 RowIndex (const graphics::CGpuScene& Scene, assets::HAsset Material)
+	{
+		return Scene.MaterialEntries.at(Material).Index;
+	}
+
 	static size_t EntryCount (const graphics::CGpuScene& Scene) { return Scene.MaterialEntries.size(); }
-	static bool HasMaterialEntry (const graphics::CGpuScene& Scene, assets::HAsset Material) { return Scene.MaterialEntries.contains(Material); }
+
+	static bool HasMaterialEntry (const graphics::CGpuScene& Scene, assets::HAsset Material)
+	{
+		return Scene.MaterialEntries.contains(Material);
+	}
+
 	// The Update whose EnsureMaterial last saw Material's entry (0: none did).
-	static uint64 EnsuredUpdate (const graphics::CGpuScene& Scene, assets::HAsset Material) { return Scene.MaterialEntries.at(Material).EnsuredUpdate; }
+	static uint64 EnsuredUpdate (const graphics::CGpuScene& Scene, assets::HAsset Material)
+	{
+		return Scene.MaterialEntries.at(Material).EnsuredUpdate;
+	}
+
 	// Whether Material's entry holds claims (taken by its last write and not released by the 600-update rule since).
 	static bool HoldsClaims (const graphics::CGpuScene& Scene, assets::HAsset Material)
 	{
@@ -137,13 +155,18 @@ public:
 
 	// Material's claim of texture slot Slot takes Other's request and slot for that texture slot, and its row Other's index
 	// there, and the other way round; the ids stay. What a TakeClaims that updated a claim's id over a kept request would leave.
-	static void SwapClaimRequests (graphics::CGpuScene& Scene, assets::HAsset Material, assets::HAsset Other, uint32 Slot)
+	static void SwapClaimRequests (
+		graphics::CGpuScene& Scene,
+		assets::HAsset Material,
+		assets::HAsset Other,
+		uint32 Slot)
 	{
 		auto& mine = Scene.MaterialEntries.at(Material);
 		auto& theirs = Scene.MaterialEntries.at(Other);
 		std::swap(mine.Claims[Slot].Handle, theirs.Claims[Slot].Handle);
 		std::swap(mine.Claims[Slot].Slot, theirs.Claims[Slot].Slot);
-		std::swap(TextureIndex(Scene.MaterialTable[mine.Index], Slot), TextureIndex(Scene.MaterialTable[theirs.Index], Slot));
+		std::swap(
+			TextureIndex(Scene.MaterialTable[mine.Index], Slot), TextureIndex(Scene.MaterialTable[theirs.Index], Slot));
 	}
 
 	// Material's claim of texture slot Slot loses its request and slot, and its row's index there is no SRV; the id stays. What a
@@ -160,7 +183,10 @@ public:
 
 	// The instances the scene was given since its last BeginFrame (ExtractRenderScene's), in order: for tests that check
 	// extraction's instance list in every configuration.
-	static const std::vector<graphics::SSceneInstance>& FrameInstances (const graphics::CGpuScene& Scene) { return Scene.FrameInstances; }
+	static const std::vector<graphics::SSceneInstance>& FrameInstances (const graphics::CGpuScene& Scene)
+	{
+		return Scene.FrameInstances;
+	}
 
 	// The scene's GpuGeometry pool over DeviceOps (Core-Test's FakeGeometryDevice) instead of the renderer's nvrhi ops.
 	static void InitGeometry (graphics::CGpuScene& Scene, graphics::IGeometryDeviceOps& DeviceOps)
@@ -168,13 +194,15 @@ public:
 		Scene.Geometry.Initialize(DeviceOps);
 	}
 
+
 	// One TLAS instance an UpdateModels left, in the TLAS's order (which is the instance buffer's: InstanceIndex()).
 	struct STlasInstanceView
 	{
-		uint64 Key = 0u;            // its SSceneInstance::Key
+		uint64 Key = 0u;   // its SSceneInstance::Key
 		assets::HAsset Model;
-		bool bBlas = false;         // it names a BLAS; without one it is inactive, drawn in raster only (M9b decision 17)
+		bool bBlas = false;   // it names a BLAS; without one it is inactive, drawn in raster only (M9b decision 17)
 	};
+
 
 	// What one UpdateModels did: the TLAS instances (and so the drawn instances) it left, whether it changed what the scene
 	// shows, and those instances in order.
@@ -186,12 +214,16 @@ public:
 		// The scene's HasDeferredBlasLanded after it (ServeBlases' own): an instance's model that was an inactive instance the
 		// last time it was one has its BLAS now, so the renderer restarts the path-traced histories (M9b decision 43 item 6, K2F)
 		bool bDeferredBlasLanded = false;
-		uint32 InactiveInstances = 0u;      // of TlasInstances, those with no BLAS (its record queued past this Update, or failed)
+		uint32 InactiveInstances = 0u;   // of TlasInstances, those with no BLAS (its record queued past this Update, or failed)
 		std::vector<STlasInstanceView> Instances;
 	};
 
-	static SModelUpdate UpdateModels (graphics::CGpuScene& Scene, graphics::CRenderContext& Render, std::span<const graphics::SSceneInstance> Instances,
-		TFunctionRef<void ()> Tick)
+
+	static SModelUpdate UpdateModels (
+		graphics::CGpuScene& Scene,
+		graphics::CRenderContext& Render,
+		std::span<const graphics::SSceneInstance> Instances,
+		TFunctionRef<void()> Tick)
 	{
 		++Scene.FrameNumber;
 		Render.FrameNumber = Scene.FrameNumber;
@@ -228,6 +260,7 @@ public:
 		return result;
 	}
 
+
 	// What a model entry holds (its key Model): the mesh it holds a GPU use of, its published geometry facts this Update.
 	struct SModelEntryView
 	{
@@ -245,7 +278,12 @@ public:
 		uint64 BlasBytes = 0u;     // that BLAS's bytes as the entry holds them (over the fake device, what names the structure)
 	};
 
-	static bool HasModelEntry (const graphics::CGpuScene& Scene, assets::HAsset Model) { return Scene.Models.contains(Model); }
+
+	static bool HasModelEntry (const graphics::CGpuScene& Scene, assets::HAsset Model)
+	{
+		return Scene.Models.contains(Model);
+	}
+
 	static size_t ModelEntryCount (const graphics::CGpuScene& Scene) { return Scene.Models.size(); }
 
 	static SModelEntryView ModelEntry (const graphics::CGpuScene& Scene, assets::HAsset Model)
@@ -272,7 +310,9 @@ public:
 	// first use, as Update rebuilds the geometry table after its model work (row 0 of the material table first, as Update
 	// makes it), then each instance's model entry's EmissiveTriangleCount, which is the instance's range of the emissive
 	// triangles (Update's instance pass).
-	static std::vector<uint32> EmissiveTriangles (graphics::CGpuScene& Scene, std::span<const graphics::SSceneInstance> Instances)
+	static std::vector<uint32> EmissiveTriangles (
+		graphics::CGpuScene& Scene,
+		std::span<const graphics::SSceneInstance> Instances)
 	{
 		if (Scene.MaterialTable.empty())
 		{
@@ -281,7 +321,10 @@ public:
 		std::vector<const graphics::SSceneInstance*> order;
 		for (const graphics::SSceneInstance& instance : Instances)
 		{
-			if (std::none_of(order.begin(), order.end(), [&instance] (const graphics::SSceneInstance* Seen) { return Seen->ModelHandle == instance.ModelHandle; }))
+			if (std::none_of(order.begin(), order.end(), [&instance] (const graphics::SSceneInstance* Seen)
+				{
+					return Seen->ModelHandle == instance.ModelHandle;
+				}))
 			{
 				order.push_back(&instance);
 			}
@@ -328,6 +371,7 @@ public:
 	// The key seam (see the header): every CGpuScene keys a slot by its index alone while it is set.
 	static void SetKeyBySlotIndex (bool bBySlotIndex) { graphics::CGpuScene::bKeyBySlotIndexForTest = bBySlotIndex; }
 
+
 	// SetKeyBySlotIndex(true) while it lives.
 	class CKeyBySlotIndex
 	{
@@ -347,7 +391,9 @@ private:
 
 	static uint32& TextureIndex (gpu::SMaterialData& Row, uint32 Slot)
 	{
-		uint32* const indices[] = { &Row.BaseColorTexture, &Row.NormalTexture, &Row.MetallicRoughnessTexture, &Row.EmissiveTexture };
+		uint32* const indices[] = {
+			&Row.BaseColorTexture, &Row.NormalTexture, &Row.MetallicRoughnessTexture, &Row.EmissiveTexture
+		};
 		return *indices[Slot];
 	}
 };

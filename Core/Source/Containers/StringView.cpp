@@ -41,7 +41,11 @@ uint32 PreviousUnitStart (FStringView Text, uint32 End) noexcept
 
 // Two units equal under IgnoreCase: the same simple case folding, or the same ill-formed bytes. An
 // ill-formed unit never equals a well-formed one (its keys sort after every code point).
-bool SameUnitFolded (const char* A, const unicode::SDecodedCodePoint& UnitA, const char* B, const unicode::SDecodedCodePoint& UnitB) noexcept
+bool SameUnitFolded (
+	const char* A,
+	const unicode::SDecodedCodePoint& UnitA,
+	const char* B,
+	const unicode::SDecodedCodePoint& UnitB) noexcept
 {
 	if (UnitA.bWellFormed != UnitB.bWellFormed)
 	{
@@ -116,6 +120,7 @@ uint32 NextFoldedKey (FStringView Text, uint32& Position) noexcept
 	return unicode::tables::LookupFoldCase(unit.CodePoint);
 }
 
+
 // NTFS compares names by upper-casing each UTF-16 unit with the volume's $UpCase table, which Windows
 // fills from its own casing table when it formats the volume: the table of RtlUpcaseUnicodeChar and
 // CompareStringOrdinal(..., TRUE). It is not Unicode's simple uppercase mapping, which also merges
@@ -138,8 +143,9 @@ struct SPathUpcaseTable
 				const char32_t unit = static_cast<char32_t>(first + i);
 				chunk[i] = static_cast<wchar_t>(unicode::IsSurrogate(unit) ? U' ' : unit);
 			}
-			const int written = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, chunk, static_cast<int>(ChunkUnits),
-				Upper + first, static_cast<int>(ChunkUnits), nullptr, nullptr, 0);
+			const int written = LCMapStringEx(
+				LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, chunk, static_cast<int>(ChunkUnits), Upper + first,
+				static_cast<int>(ChunkUnits), nullptr, nullptr, 0);
 			for (uint32 i = 0u; i < ChunkUnits; ++i)
 			{
 				const char32_t unit = static_cast<char32_t>(first + i);
@@ -150,7 +156,8 @@ struct SPathUpcaseTable
 				else if (written != static_cast<int>(ChunkUnits))
 				{
 					// Never seen: the OS refused the call. Unicode's mapping is the nearest there is.
-					Upper[first + i] = static_cast<wchar_t>(unicode::tables::LookupMapCase(unit, unicode::ECaseMapping::Upper));
+					Upper[first + i] =
+						static_cast<wchar_t>(unicode::tables::LookupMapCase(unit, unicode::ECaseMapping::Upper));
 				}
 			}
 		}
@@ -158,6 +165,7 @@ struct SPathUpcaseTable
 
 	wchar_t Upper[0x10000];   // UTF-16 unit -> its upper case
 };
+
 
 const SPathUpcaseTable& GetPathUpcaseTable () noexcept
 {
@@ -186,6 +194,7 @@ uint32 NextPathKey (FStringView Text, uint32& Position) noexcept
 	Position += unit.Length;
 	return unit.CodePoint <= 0xFFFFu ? GetPathUpcaseTable().Upper[unit.CodePoint] : unit.CodePoint;
 }
+
 
 // Hashes a byte stream produced piece by piece, without allocating: 256-byte chunks, each hashed with the
 // previous chunk's hash as the seed. A stream of up to 256 bytes hashes exactly like HashBytes of it.
@@ -218,16 +227,14 @@ public:
 		}
 	}
 
-	[[nodiscard]] uint64 Finish () const noexcept
-	{
-		return hash::HashBytes(Buffer, Count, Seed);
-	}
+	[[nodiscard]] uint64 Finish () const noexcept { return hash::HashBytes(Buffer, Count, Seed); }
 
 private:
 	char Buffer[256] = {};
 	uint32 Count = 0u;
 	uint64 Seed = 0u;
 };
+
 
 // IgnoreCase may compare bytes when the needle is ASCII without s S k K: exactly two non-ASCII code points
 // fold to ASCII, U+017F LONG S -> s and U+212A KELVIN SIGN -> k, so a match of such a needle is ASCII.
@@ -260,7 +267,8 @@ bool SetContainsUnit (FStringView Set, const char* Unit, const unicode::SDecoded
 		const unicode::SDecodedCodePoint member = DecodeAt(Set, i);
 		if (Decoded.bWellFormed
 			? member.bWellFormed && member.CodePoint == Decoded.CodePoint
-			: !member.bWellFormed && member.Length == Decoded.Length && std::memcmp(Set.GetData() + i, Unit, member.Length) == 0)
+			: !member.bWellFormed && member.Length == Decoded.Length
+				&& std::memcmp(Set.GetData() + i, Unit, member.Length) == 0)
 		{
 			return true;
 		}
@@ -269,19 +277,22 @@ bool SetContainsUnit (FStringView Set, const char* Unit, const unicode::SDecoded
 	return false;
 }
 
-bool UnitsMatch (const char* A, const unicode::SDecodedCodePoint& UnitA, const char* B, const unicode::SDecodedCodePoint& UnitB,
+bool UnitsMatch (
+	const char* A,
+	const unicode::SDecodedCodePoint& UnitA,
+	const char* B,
+	const unicode::SDecodedCodePoint& UnitB,
 	ESearchCase Case) noexcept
 {
 	switch (Case)
 	{
-	case ESearchCase::IgnoreCase:
-		return SameUnitFolded(A, UnitA, B, UnitB);
-	case ESearchCase::IgnoreCaseAscii:
-		return UnitA.Length == UnitB.Length && detail::EqualBytesIgnoreCaseAscii(A, B, UnitA.Length);
-	default:
-		return UnitA.Length == UnitB.Length && std::memcmp(A, B, UnitA.Length) == 0;
+		case ESearchCase::IgnoreCase: return SameUnitFolded(A, UnitA, B, UnitB);
+		case ESearchCase::IgnoreCaseAscii:
+			return UnitA.Length == UnitB.Length && detail::EqualBytesIgnoreCaseAscii(A, B, UnitA.Length);
+		default: return UnitA.Length == UnitB.Length && std::memcmp(A, B, UnitA.Length) == 0;
 	}
 }
+
 
 // A text made of Head followed by Tail: Truncate's rules read a few bytes past a cut, and FormatToBuffer
 // has those bytes only in its lookahead. Nothing follows Tail (or what does is never read: the rules read
@@ -294,7 +305,11 @@ struct SSeamText
 	uint32 TailLen;
 
 	[[nodiscard]] uint32 Len () const noexcept { return HeadLen + TailLen; }
-	[[nodiscard]] char At (uint32 Index) const noexcept { return Index < HeadLen ? Head[Index] : Tail[Index - HeadLen]; }
+
+	[[nodiscard]] char At (uint32 Index) const noexcept
+	{
+		return Index < HeadLen ? Head[Index] : Tail[Index - HeadLen];
+	}
 
 	[[nodiscard]] unicode::SDecodedCodePoint DecodeAt (uint32 Index) const noexcept
 	{
@@ -333,6 +348,7 @@ struct SSeamText
 		return Index;
 	}
 };
+
 
 // FStringView::Truncate's contract: the longest prefix of at most MaxBytes that ends on a boundary and does not
 // cut a visible sequence.
@@ -420,8 +436,8 @@ bool ParseWithFromChars (FStringView Text, int Base, T& Out, uint32& Consumed) n
 		return false;
 	}
 
-	T value{};
-	std::from_chars_result result{};
+	T value {};
+	std::from_chars_result result {};
 	if constexpr (std::is_floating_point_v<T>)
 	{
 		(void)Base;
@@ -445,7 +461,9 @@ bool ParseWithFromChars (FStringView Text, int Base, T& Out, uint32& Consumed) n
 // wyhash (final version 4) by Wang Yi, released into the public domain under The Unlicense
 // (https://github.com/wangyi-fudan/wyhash): a port of the reference algorithm in this engine's style.
 // Multiply-mix of 64-bit words: fast on short keys, which is what the string maps hash.
-constexpr uint64 WySecret[4] = { 0x2d358dccaa6c78a5ull, 0x8bb84b93962eacc9ull, 0x4b33a62ed433d4a3ull, 0x4d5a2da51de1aa47ull };
+constexpr uint64 WySecret[4] = {
+	0x2d358dccaa6c78a5ull, 0x8bb84b93962eacc9ull, 0x4b33a62ed433d4a3ull, 0x4d5a2da51de1aa47ull
+};
 
 // The 128-bit product of A and B: low half in A, high half in B.
 inline void WyMultiply (uint64& A, uint64& B) noexcept
@@ -600,7 +618,8 @@ uint32 MatchPrefixFolded (FStringView Hay, FStringView Prefix, ESearchCase Case)
 	frt_assert(Case != ESearchCase::CaseSensitive)
 	if (Case == ESearchCase::IgnoreCaseAscii)
 	{
-		return Hay.Len() >= Prefix.Len() && detail::EqualBytesIgnoreCaseAscii(Hay.GetData(), Prefix.GetData(), Prefix.Len())
+		return Hay.Len() >= Prefix.Len()
+				&& detail::EqualBytesIgnoreCaseAscii(Hay.GetData(), Prefix.GetData(), Prefix.Len())
 			? Prefix.Len()
 			: NotFound;
 	}
@@ -613,7 +632,8 @@ uint32 MatchSuffixFolded (FStringView Hay, FStringView Suffix, ESearchCase Case)
 	if (Case == ESearchCase::IgnoreCaseAscii)
 	{
 		return Hay.Len() >= Suffix.Len()
-			&& detail::EqualBytesIgnoreCaseAscii(Hay.GetData() + (Hay.Len() - Suffix.Len()), Suffix.GetData(), Suffix.Len())
+				&& detail::EqualBytesIgnoreCaseAscii(
+					Hay.GetData() + (Hay.Len() - Suffix.Len()), Suffix.GetData(), Suffix.Len())
 			? Suffix.Len()
 			: NotFound;
 	}
@@ -630,7 +650,9 @@ uint32 MatchSuffixFolded (FStringView Hay, FStringView Suffix, ESearchCase Case)
 		}
 		const uint32 needleStart = PreviousUnitStart(Suffix, n);
 		const uint32 hayStart = PreviousUnitStart(Hay, h);
-		if (!SameUnitFolded(Hay.GetData() + hayStart, DecodeAt(Hay, hayStart), Suffix.GetData() + needleStart, DecodeAt(Suffix, needleStart)))
+		if (!SameUnitFolded(
+			Hay.GetData() + hayStart, DecodeAt(Hay, hayStart), Suffix.GetData() + needleStart,
+			DecodeAt(Suffix, needleStart)))
 		{
 			return NotFound;
 		}
@@ -649,7 +671,7 @@ SStringMatch FindFolded (FStringView Hay, FStringView Needle, uint32 Start, ESea
 	}
 	if (Needle.IsEmpty())
 	{
-		return SStringMatch{ Start, 0u };
+		return SStringMatch { Start, 0u };
 	}
 
 	if (CanFoldAsBytes(Needle, Case))
@@ -658,7 +680,7 @@ SStringMatch FindFolded (FStringView Hay, FStringView Needle, uint32 Start, ESea
 		{
 			if (detail::EqualBytesIgnoreCaseAscii(Hay.GetData() + i, Needle.GetData(), Needle.Len()))
 			{
-				return SStringMatch{ i, Needle.Len() };
+				return SStringMatch { i, Needle.Len() };
 			}
 		}
 		return SStringMatch();
@@ -670,7 +692,7 @@ SStringMatch FindFolded (FStringView Hay, FStringView Needle, uint32 Start, ESea
 		const uint32 matched = MatchUnitsFolded(Hay, i, Needle);
 		if (matched != NotFound)
 		{
-			return SStringMatch{ i, matched };
+			return SStringMatch { i, matched };
 		}
 	}
 	return SStringMatch();
@@ -682,7 +704,7 @@ SStringMatch FindLastFolded (FStringView Hay, FStringView Needle, uint32 End, ES
 	const uint32 end = End < Hay.Len() ? End : Hay.Len();
 	if (Needle.IsEmpty())
 	{
-		return SStringMatch{ end, 0u };
+		return SStringMatch { end, 0u };
 	}
 
 	if (CanFoldAsBytes(Needle, Case))
@@ -691,7 +713,7 @@ SStringMatch FindLastFolded (FStringView Hay, FStringView Needle, uint32 End, ES
 		{
 			if (detail::EqualBytesIgnoreCaseAscii(Hay.GetData() + i, Needle.GetData(), Needle.Len()))
 			{
-				return SStringMatch{ i, Needle.Len() };
+				return SStringMatch { i, Needle.Len() };
 			}
 		}
 		return SStringMatch();
@@ -705,13 +727,18 @@ SStringMatch FindLastFolded (FStringView Hay, FStringView Needle, uint32 End, ES
 		const uint32 matched = MatchUnitsFolded(Hay, i, Needle);
 		if (matched != NotFound && i + matched <= end)
 		{
-			last = SStringMatch{ i, matched };
+			last = SStringMatch { i, matched };
 		}
 	}
 	return last;
 }
 
-uint32 FindAny (FStringView Hay, std::span<const FStringView> Needles, uint32 Start, ESearchCase Case, uint32* OutNeedleIndex) noexcept
+uint32 FindAny (
+	FStringView Hay,
+	std::span<const FStringView> Needles,
+	uint32 Start,
+	ESearchCase Case,
+	uint32* OutNeedleIndex) noexcept
 {
 	uint32 best = NotFound;
 	uint32 bestNeedle = NotFound;
@@ -883,13 +910,13 @@ uint32 TrimEndLength (FStringView Text, FStringView CharSet) noexcept
 
 uint32 TruncateLength (FStringView Text, uint32 MaxBytes) noexcept
 {
-	return TruncateSeamText(SSeamText{ Text.GetData(), Text.Len(), nullptr, 0u }, MaxBytes);
+	return TruncateSeamText(SSeamText { Text.GetData(), Text.Len(), nullptr, 0u }, MaxBytes);
 }
 
 uint32 TruncateFormattedLength (const char* Data, uint32 Written, const char* Lookahead, uint32 LookaheadLen) noexcept
 {
 	frt_assert(LookaheadLen >= 1u && LookaheadLen <= 4u)
-	return TruncateSeamText(SSeamText{ Data, Written, Lookahead, LookaheadLen }, Written);
+	return TruncateSeamText(SSeamText { Data, Written, Lookahead, LookaheadLen }, Written);
 }
 
 uint64 HashFolded (FStringView Text, ESearchCase Case) noexcept

@@ -34,9 +34,12 @@ namespace frt::assets
  */
 [[nodiscard]] constexpr ERecordFlags ToPersistedRecordFlags (ERecordFlags Flags) noexcept
 {
-	return HasAnyFlags(Flags, ERecordFlags::TagsPending) ? ((Flags & ~ERecordFlags::TagsPending) | ERecordFlags::StaleTags) : Flags;
+	return HasAnyFlags(Flags, ERecordFlags::TagsPending)
+		? ((Flags & ~ERecordFlags::TagsPending) | ERecordFlags::StaleTags)
+		: Flags;
 }
 }
+
 
 namespace frt::assets::registry_binary
 {
@@ -188,9 +191,9 @@ inline void AppendDiagnostic (std::vector<uint8>& Out, const SDiagnostic& Diagno
 
 inline bool ReadDiagnostic (CByteReader& Reader, SDiagnostic& Out)
 {
-	return ReadEnum(Reader, ESeverity::Error, Out.Severity) && ReadU32Varint(Reader, Out.Code) && Reader.ReadText(Out.Subject)
-		&& Reader.ReadText(Out.File) && ReadU32Varint(Reader, Out.Line) && ReadU32Varint(Reader, Out.Column)
-		&& Reader.ReadText(Out.FieldPath) && Reader.ReadText(Out.Message);
+	return ReadEnum(Reader, ESeverity::Error, Out.Severity) && ReadU32Varint(Reader, Out.Code)
+		&& Reader.ReadText(Out.Subject) && Reader.ReadText(Out.File) && ReadU32Varint(Reader, Out.Line)
+		&& ReadU32Varint(Reader, Out.Column) && Reader.ReadText(Out.FieldPath) && Reader.ReadText(Out.Message);
 }
 
 // A diagnostic list: a count, then the diagnostics. Each takes at least 8 bytes, which bounds the count; they
@@ -227,7 +230,8 @@ inline bool ReadDiagnostics (CByteReader& Reader, std::vector<SDiagnostic>& Out)
 inline bool ReadCount (CByteReader& Reader, uint64 MinItemBytes, uint32& Out) noexcept
 {
 	uint64 count = 0u;
-	if (!Reader.ReadVarint(count) || count > 0xFFFFFFFFull || count > Reader.GetRemaining() / (MinItemBytes == 0u ? 1u : MinItemBytes))
+	if (!Reader.ReadVarint(count) || count > 0xFFFFFFFFull
+		|| count > Reader.GetRemaining() / (MinItemBytes == 0u ? 1u : MinItemBytes))
 	{
 		return false;
 	}
@@ -254,8 +258,8 @@ bool ReadSparse (CByteReader& Reader, uint32 Records, uint64 MinEntryBytes, TRea
 	{
 		uint32 record = 0u;
 		uint32 count = 0u;
-		if (!ReadU32Varint(Reader, record) || record < next || record >= Records || !ReadCount(Reader, MinEntryBytes, count) || count == 0u
-			|| !ReadEntries(record, count))
+		if (!ReadU32Varint(Reader, record) || record < next || record >= Records
+			|| !ReadCount(Reader, MinEntryBytes, count) || count == 0u || !ReadEntries(record, count))
 		{
 			return false;
 		}
@@ -263,6 +267,7 @@ bool ReadSparse (CByteReader& Reader, uint32 Records, uint64 MinEntryBytes, TRea
 	}
 	return true;
 }
+
 
 /**
  * The encodings above written through a pointer into a vector grown ahead (snapshot sections run to tens of
@@ -332,7 +337,13 @@ public:
 	}
 
 	void Raw (std::span<const uint8> Bytes) { Raw(Bytes.data(), Bytes.size()); }
-	void Text (FStringView Text) { Varint(Text.Len()); Raw(Text.GetData(), Text.Len()); }
+
+	void Text (FStringView Text)
+	{
+		Varint(Text.Len());
+		Raw(Text.GetData(), Text.Len());
+	}
+
 	void Guid (const SGuid& Guid) { Raw(Guid.Bytes, SGuid::Size); }
 	void Identity (const platform::SFileIdentity& Identity) { Raw(Identity.Bytes, sizeof(Identity.Bytes)); }
 	void Hash (const hash::SContentHash& Hash) { Raw(Hash.AsBytes()); }

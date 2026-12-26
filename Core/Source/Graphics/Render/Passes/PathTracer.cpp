@@ -20,8 +20,13 @@ namespace
 nvrhi::TextureDesc MakeTarget (uint32 Width, uint32 Height, nvrhi::Format Format, FStringLiteral Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName(Name.CStr());
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(Format)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess)
+		.setKeepInitialState(false)
+		.setDebugName(Name.CStr());
 	desc.isShaderResource = true;
 	return desc;
 }
@@ -42,7 +47,7 @@ rhi::SRayTracingPipelineDesc CPathTracer::MakeRayTracingDesc (bool bSer)
 		// visible to the caller (plain TraceRay returns the caller's initial payload; observed on
 		// RTX 40 / Agility 1.619). The payload is tiny, so qualifiers buy nothing here anyway.
 		desc.Library.ExtraArguments.push_back("-disable-payload-qualifiers");
-		desc.Library.ExtraArguments.push_back("-Wno-payload-access-qualifier"); // the [raypayload] annotations are intentionally ignored here
+		desc.Library.ExtraArguments.push_back("-Wno-payload-access-qualifier");   // the [raypayload] annotations are intentionally ignored here
 	}
 	// SHitPayload (PathTracer.hlsl) is 28 bytes: the instance, geometry and primitive indices, the barycentrics and the
 	// hit distance out, the any-hit salt in. The attributes are a triangle's barycentrics. Every bounce is traced from
@@ -83,9 +88,11 @@ void CPathTracer::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& InP
 
 void CPathTracer::DestroyTargets ()
 {
-	for (rhi::SGpuTexture* t : { &Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ,
-		&Targets.MotionVectors, &Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite,
-		&Targets.Accumulation, &Targets.Debug })
+	for (rhi::SGpuTexture* t : {
+		&Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ, &Targets.MotionVectors,
+		&Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite, &Targets.Accumulation,
+		&Targets.Debug
+	})
 	{
 		if (t->IsValid())
 		{
@@ -116,14 +123,19 @@ void CPathTracer::Resize (uint32 InWidth, uint32 InHeight)
 	Height = (std::max)(InHeight, 1u);
 	Targets.Diffuse = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Diffuse"));
 	Targets.Specular = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Specular"));
-	Targets.NormalRoughness = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_NormalRoughness"));
+	Targets.NormalRoughness =
+		Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_NormalRoughness"));
 	Targets.ViewZ = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::R32_FLOAT, "PT_ViewZ"));
-	Targets.MotionVectors = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RG16_FLOAT, "PT_MotionVectors"));
-	Targets.DiffuseAlbedo = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA8_UNORM, "PT_DiffuseAlbedo"));
-	Targets.SpecularAlbedo = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_SpecularAlbedo"));
+	Targets.MotionVectors =
+		Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RG16_FLOAT, "PT_MotionVectors"));
+	Targets.DiffuseAlbedo =
+		Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA8_UNORM, "PT_DiffuseAlbedo"));
+	Targets.SpecularAlbedo =
+		Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_SpecularAlbedo"));
 	Targets.Emission = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Emission"));
 	Targets.Composite = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Composite"));
-	Targets.Accumulation = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA32_FLOAT, "PT_Accumulation"));
+	Targets.Accumulation =
+		Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA32_FLOAT, "PT_Accumulation"));
 	Targets.Debug = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Debug"));
 }
 
@@ -172,22 +184,58 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 	c.Flags = 0u;
 	// From the pipeline bound: only the SER build's DXIL reorders, and Base's with the flag would send the bounces down
 	// plain TraceRay.
-	if (pipeline == Programs.Ser) { c.Flags |= gpu::PathFlag_Reorder; }
-	if (!bReference) { c.Flags |= gpu::PathFlag_SplitLobes; }
-	if (Settings.bPortalPreFilter) { c.Flags |= gpu::PathFlag_PortalPreFilter; }
-	if (Settings.bPathRegularization && !bReference) { c.Flags |= gpu::PathFlag_Regularize; }
-	if (Settings.bDisableNee) { c.Flags |= gpu::PathFlag_DisableNee; }
-	if (Settings.bDisableBsdfMis) { c.Flags |= gpu::PathFlag_DisableBsdfMis; }
-	if (bAccumulate) { c.Flags |= gpu::PathFlag_Accumulate; }
-	if (Settings.bNormalMaps) { c.Flags |= gpu::PathFlag_NormalMaps; }
-	if (Settings.bWhiteFurnace) { c.Flags |= gpu::PathFlag_WhiteFurnace; }
-	if (Settings.bPortalGuiding) { c.Flags |= gpu::PathFlag_PortalGuiding; }
-	if (Settings.bInlineRayQueries) { c.Flags |= gpu::PathFlag_InlineBounces; }
+	if (pipeline == Programs.Ser)
+	{
+		c.Flags |= gpu::PathFlag_Reorder;
+	}
+	if (!bReference)
+	{
+		c.Flags |= gpu::PathFlag_SplitLobes;
+	}
+	if (Settings.bPortalPreFilter)
+	{
+		c.Flags |= gpu::PathFlag_PortalPreFilter;
+	}
+	if (Settings.bPathRegularization && !bReference)
+	{
+		c.Flags |= gpu::PathFlag_Regularize;
+	}
+	if (Settings.bDisableNee)
+	{
+		c.Flags |= gpu::PathFlag_DisableNee;
+	}
+	if (Settings.bDisableBsdfMis)
+	{
+		c.Flags |= gpu::PathFlag_DisableBsdfMis;
+	}
+	if (bAccumulate)
+	{
+		c.Flags |= gpu::PathFlag_Accumulate;
+	}
+	if (Settings.bNormalMaps)
+	{
+		c.Flags |= gpu::PathFlag_NormalMaps;
+	}
+	if (Settings.bWhiteFurnace)
+	{
+		c.Flags |= gpu::PathFlag_WhiteFurnace;
+	}
+	if (Settings.bPortalGuiding)
+	{
+		c.Flags |= gpu::PathFlag_PortalGuiding;
+	}
+	if (Settings.bInlineRayQueries)
+	{
+		c.Flags |= gpu::PathFlag_InlineBounces;
+	}
 	// Validation modes measure the plain estimator: no queries, and no updates either, since the
 	// update paths would fill the cells with that mode's radiance (white furnace: 3x the real
 	// lighting on average in the demo view) and serve it for many frames afterwards.
 	const bool bValidation = Settings.bWhiteFurnace || Settings.bDisableNee || Settings.bDisableBsdfMis;
-	if (Settings.bPrimarySurfaceReplacement && !bReference && !bValidation) { c.Flags |= gpu::PathFlag_PrimarySurfaceReplacement; }
+	if (Settings.bPrimarySurfaceReplacement && !bReference && !bValidation)
+	{
+		c.Flags |= gpu::PathFlag_PrimarySurfaceReplacement;
+	}
 	c.OutDiffuse = Targets.Diffuse.Uav;
 	c.OutSpecular = Targets.Specular.Uav;
 	c.OutNormalRoughness = Targets.NormalRoughness.Uav;
@@ -201,9 +249,11 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 	c.OutComposite = Targets.Composite.Uav;
 	c.Cache.KeyBuffer = c.Cache.AccumulationBuffer = c.Cache.ResolvedBuffer = FRT_INVALID_INDEX;
 
-	for (rhi::SGpuTexture* t : { &Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ,
-		&Targets.MotionVectors, &Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite,
-		&Targets.Accumulation, &Targets.Debug })
+	for (rhi::SGpuTexture* t : {
+		&Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ, &Targets.MotionVectors,
+		&Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite, &Targets.Accumulation,
+		&Targets.Debug
+	})
 	{
 		Context.Barriers.Transition(*t, nvrhi::ResourceStates::UnorderedAccess);
 	}
@@ -228,12 +278,14 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 		// through TraceRay (HitObject's under SER) unless they are inline and not reordered (PathTracer.hlsl's
 		// TraceScene). Camera rays follow the inline flag but are never reordered, so under SER with inline bounces on
 		// they stay inline.
-		const bool bTraceRayBounces = (c.Flags & gpu::PathFlag_InlineBounces) == 0u || (c.Flags & gpu::PathFlag_Reorder) != 0u;
+		const bool bTraceRayBounces =
+			(c.Flags & gpu::PathFlag_InlineBounces) == 0u || (c.Flags & gpu::PathFlag_Reorder) != 0u;
 		if (pipeline != LoggedPipeline || bTraceRayBounces != bLoggedTraceRayBounces)
 		{
 			LoggedPipeline = pipeline;
 			bLoggedTraceRayBounces = bTraceRayBounces;
-			log::Info("rhi", "path tracer: {} pipeline bound, {} bounces", pipeline == Programs.Ser ? "SER" : "Base",
+			log::Info(
+				"rhi", "path tracer: {} pipeline bound, {} bounces", pipeline == Programs.Ser ? "SER" : "Base",
 				bTraceRayBounces ? "TraceRay" : "inline");
 		}
 		{
@@ -244,16 +296,22 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 		}
 	}
 
-	for (rhi::SGpuTexture* t : { &Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ,
-		&Targets.MotionVectors, &Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite,
-		&Targets.Accumulation, &Targets.Debug })
+	for (rhi::SGpuTexture* t : {
+		&Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ, &Targets.MotionVectors,
+		&Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite, &Targets.Accumulation,
+		&Targets.Debug
+	})
 	{
 		Context.Barriers.Transition(*t, nvrhi::ResourceStates::ShaderResource);
 	}
 	Context.FlushBarriers();
 }
 
-void CPathTracer::Remodulate (CRenderContext& Context, rhi::SGpuTexture& DiffuseIn, rhi::SGpuTexture& SpecularIn, rhi::SGpuTexture& Output)
+void CPathTracer::Remodulate (
+	CRenderContext& Context,
+	rhi::SGpuTexture& DiffuseIn,
+	rhi::SGpuTexture& SpecularIn,
+	rhi::SGpuTexture& Output)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "PT_Remodulate");
 	constexpr nvrhi::ResourceStates read = nvrhi::ResourceStates::ShaderResource;
@@ -265,7 +323,8 @@ void CPathTracer::Remodulate (CRenderContext& Context, rhi::SGpuTexture& Diffuse
 	Context.Barriers.Transition(Output, nvrhi::ResourceStates::UnorderedAccess);
 	const uint32 constants[8] = {
 		DiffuseIn.Srv, SpecularIn.Srv, Targets.DiffuseAlbedo.Srv, Targets.SpecularAlbedo.Srv,
-		Targets.Emission.Srv, Output.Uav, Width, Height };
+		Targets.Emission.Srv, Output.Uav, Width, Height
+	};
 	Context.SetRootConstants(constants, 8u);
 	// Dispatch flushes the transitions above, at the point the explicit flush did: no request comes between.
 	Context.Dispatch2D(Programs.Remodulate, Width, Height);
@@ -276,15 +335,30 @@ void CPathTracer::Remodulate (CRenderContext& Context, rhi::SGpuTexture& Diffuse
 void CPathTracer::DrawSettingsUi (SPathTracerSettings& Edit, SRadianceCacheSettings& EditCache)
 {
 	int spp = static_cast<int>(Edit.SamplesPerPixel);
-	if (ImGui::SliderInt("Samples / pixel", &spp, 1, 64)) { Edit.SamplesPerPixel = static_cast<uint32>(spp); }
+	if (ImGui::SliderInt("Samples / pixel", &spp, 1, 64))
+	{
+		Edit.SamplesPerPixel = static_cast<uint32>(spp);
+	}
 	int bounces = static_cast<int>(Edit.MaxBounces);
-	if (ImGui::SliderInt("Max bounces", &bounces, 0, 32)) { Edit.MaxBounces = static_cast<uint32>(bounces); }
+	if (ImGui::SliderInt("Max bounces", &bounces, 0, 32))
+	{
+		Edit.MaxBounces = static_cast<uint32>(bounces);
+	}
 	int rr = static_cast<int>(Edit.RussianRouletteDepth);
-	if (ImGui::SliderInt("Russian roulette from", &rr, 1, 32)) { Edit.RussianRouletteDepth = static_cast<uint32>(rr); }
+	if (ImGui::SliderInt("Russian roulette from", &rr, 1, 32))
+	{
+		Edit.RussianRouletteDepth = static_cast<uint32>(rr);
+	}
 	int ris = static_cast<int>(Edit.RisCandidates);
-	if (ImGui::SliderInt("RIS light candidates", &ris, 1, 32)) { Edit.RisCandidates = static_cast<uint32>(ris); }
+	if (ImGui::SliderInt("RIS light candidates", &ris, 1, 32))
+	{
+		Edit.RisCandidates = static_cast<uint32>(ris);
+	}
 	int ris2 = static_cast<int>(Edit.RisCandidatesSecondary);
-	if (ImGui::SliderInt("RIS candidates (bounces)", &ris2, 1, 32)) { Edit.RisCandidatesSecondary = static_cast<uint32>(ris2); }
+	if (ImGui::SliderInt("RIS candidates (bounces)", &ris2, 1, 32))
+	{
+		Edit.RisCandidatesSecondary = static_cast<uint32>(ris2);
+	}
 	ImGui::SliderFloat("Indirect clamp (0 = off)", &Edit.IndirectClamp, 0.0f, 100.0f, "%.1f");
 	ImGui::SliderFloat("Min roughness", &Edit.MinRoughness, 0.0f, 0.5f, "%.3f");
 	ImGui::Checkbox("Normal maps", &Edit.bNormalMaps);
@@ -315,8 +389,9 @@ void CPathTracer::DrawSettingsUi (SPathTracerSettings& Edit, SRadianceCacheSetti
 	}
 	static const char* kDebugModes[] = {
 		"None", "Base colour", "Shading normal", "Geometric normal", "Roughness", "Metallic", "Emission",
-		"Motion vectors", "View Z", "Path length", "Direct only", "Indirect only", "UV", "Instance / section", "First bounce hit",
-		"Radiance cache", "Radiance cache cells" };
+		"Motion vectors", "View Z", "Path length", "Direct only", "Indirect only", "UV", "Instance / section",
+		"First bounce hit", "Radiance cache", "Radiance cache cells"
+	};
 	int mode = static_cast<int>(Edit.DebugMode);
 	if (ImGui::Combo("Debug view", &mode, kDebugModes, static_cast<int>(std::size(kDebugModes))))
 	{

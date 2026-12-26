@@ -11,32 +11,39 @@ namespace frt::test::flyinput
 {
 struct SFlyInputFile
 {
-	FStringLiteral Name;       // below Content/Input, without an extension
-	FStringLiteral Extension;  // version 1's
+	FStringLiteral Name;        // below Content/Input, without an extension
+	FStringLiteral Extension;   // version 1's
 	FStringLiteral Guid;
 	FStringLiteral Text;
 	FStringLiteral Document;
 };
 
-inline constexpr SFlyInputFile Actions[] =
-{
-	{ "IA_EnableMove", ".frtinputaction", "a78fae121a544458b39998b4a0757a74",
+
+inline constexpr SFlyInputFile Actions[] = {
+	{
+		"IA_EnableMove", ".frtinputaction", "a78fae121a544458b39998b4a0757a74",
 		"version: 1\n# FRT input action\n\naction: IA_EnableMove\ntype: Button\n",
-		"$type: frt.InputAction\n$version: 2\nKind: Button\n" },
-	{ "IA_MoveForward", ".frtinputaction", "69260ebe9b61454a892f65cea0e6bcc5",
+		"$type: frt.InputAction\n$version: 2\nKind: Button\n"
+	},
+	{
+		"IA_MoveForward", ".frtinputaction", "69260ebe9b61454a892f65cea0e6bcc5",
 		"version: 1\n# FRT input action\n\naction: IA_MoveForward\ntype: Button\n",
-		"$type: frt.InputAction\n$version: 2\nKind: Button\n" },
+		"$type: frt.InputAction\n$version: 2\nKind: Button\n"
+	},
 	// The file says another name than its own: the runtime went by the file's.
-	{ "IA_MoveLeft", ".frtinputaction", "bb4b3f9a10b54232a35144116fd6dada",
+	{
+		"IA_MoveLeft", ".frtinputaction", "bb4b3f9a10b54232a35144116fd6dada",
 		"version: 1\n# FRT input action\n\naction: IA_MoveRight\ntype: Button\n",
-		"$type: frt.InputAction\n$version: 2\nKind: Button\n" },
-	{ "IA_MoveUp", ".frtinputaction", "6b90b39f9594436b942c9b1ec6f34456",
+		"$type: frt.InputAction\n$version: 2\nKind: Button\n"
+	},
+	{
+		"IA_MoveUp", ".frtinputaction", "6b90b39f9594436b942c9b1ec6f34456",
 		"version: 1\n# FRT input action\n\naction: IA_MoveUp\ntype: Button\n",
-		"$type: frt.InputAction\n$version: 2\nKind: Button\n" },
+		"$type: frt.InputAction\n$version: 2\nKind: Button\n"
+	},
 };
 
-inline constexpr SFlyInputFile Map =
-{
+inline constexpr SFlyInputFile Map = {
 	"IAM_Editor", ".frtinputmap", "7e8d9bb3b8b7450b958b27b53d5f659c",
 	"version: 1\n# FRT input actions\n\n"
 	"action: IA_EnableMove\ntype: Button\nbind: MouseButton Right\n\n"

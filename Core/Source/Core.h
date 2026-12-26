@@ -13,7 +13,7 @@
 #define NAMESPACE_FRT_START namespace frt{
 #define NAMESPACE_FRT_END }
 
-// The following #defines disable a bunch of unused windows stuff. If you 
+// The following #defines disable a bunch of unused windows stuff. If you
 // get weird errors when trying to do some windows stuff, try removing some
 // (or all) of these defines (it will increase build time though).
 #ifdef FULL_WINTARD
@@ -68,7 +68,7 @@
 // Suppress a deliberate call site with a localized #pragma warning(disable: 4996)
 // rather than by removing the attribute.
 #if defined(__GNUC__) || defined(__clang__)
-	#define FRT_WARN_ON_USE(Message) __attribute__((warning(Message)))
+#define FRT_WARN_ON_USE(Message) __attribute__((warning(Message)))
 #else
-	#define FRT_WARN_ON_USE(Message) [[deprecated(Message)]]
+#define FRT_WARN_ON_USE(Message) [[deprecated(Message)]]
 #endif

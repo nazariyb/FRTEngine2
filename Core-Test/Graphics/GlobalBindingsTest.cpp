@@ -33,10 +33,11 @@ namespace
 {
 struct SExpectedSampler
 {
-	bool bLinear = true;              // min, mag and mip filters
+	bool bLinear = true;   // min, mag and mip filters
 	nvrhi::SamplerAddressMode Address = nvrhi::SamplerAddressMode::Wrap;
 	float MaxAnisotropy = 1.0f;
 };
+
 
 // f179a55's Pipelines.cpp MakeSampler (deleted in W8): s0 MIN_MAG_MIP_LINEAR wrap, s1 linear clamp, s2
 // MIN_MAG_MIP_POINT clamp, s3 point wrap, s4 ANISOTROPIC wrap at 16, s5 linear border; MipLODBias 0, ComparisonFunc
@@ -153,8 +154,10 @@ TEST(GlobalBindings, TheConstantBuffersAreVolatileWithTheirSizesVersionsAndNames
 		EXPECT_EQ(desc.cpuAccess, nvrhi::CpuAccessMode::None) << buffer.Name;
 		EXPECT_EQ(FStringView(desc.debugName.c_str(), desc.debugName.size()), FStringView(buffer.Name));
 		// No other usage: validation refuses a volatile buffer with any (validation-device.cpp:436-450).
-		EXPECT_FALSE(desc.canHaveUAVs || desc.isVertexBuffer || desc.isIndexBuffer || desc.isDrawIndirectArgs ||
-			desc.isAccelStructBuildInput || desc.isAccelStructStorage || desc.isShaderBindingTable || desc.isVirtual) << buffer.Name;
+		EXPECT_FALSE(
+			desc.canHaveUAVs || desc.isVertexBuffer || desc.isIndexBuffer || desc.isDrawIndirectArgs
+			|| desc.isAccelStructBuildInput || desc.isAccelStructStorage || desc.isShaderBindingTable || desc.isVirtual)
+			<< buffer.Name;
 		EXPECT_FALSE(desc.keepInitialState) << buffer.Name;
 	}
 }

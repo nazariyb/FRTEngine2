@@ -33,6 +33,7 @@ inline constexpr uint64 GpuHeapBlockBytes = 64ull << 20u;
 // up to it (decision 23), with no device query, and equals the allocator's used bytes for placed buffers.
 inline constexpr uint64 GpuBufferPlacementAlignment = 65536u;
 
+
 // A placed resource's range: its heap (the allocator's index), its offset in it and the bytes it takes (its size rounded up
 // to its alignment). Invalid (no heap) for a committed resource.
 struct SGpuHeapRange
@@ -45,6 +46,7 @@ struct SGpuHeapRange
 	constexpr bool operator== (const SGpuHeapRange&) const noexcept = default;
 };
 
+
 // An allocator's figures (CDevice::GetHeapAllocatorStats sums them over the device's allocators, M13's one figure).
 struct SGpuHeapAllocatorStats
 {
@@ -52,8 +54,9 @@ struct SGpuHeapAllocatorStats
 	uint64 ReservedBytes = 0u;   // now: the heaps' bytes
 	uint64 UsedBytes = 0u;       // now: the live ranges' bytes
 	uint64 PeakUsedBytes = 0u;
-	uint32 Ranges = 0u;          // now: live ranges
+	uint32 Ranges = 0u;   // now: live ranges
 };
+
 
 /**
  * The out-of-band bookkeeping of placement heaps (see above): no nvrhi type, no device. Allocate decides a range, and says
@@ -71,6 +74,7 @@ public:
 		bool bNewHeap = false;
 		uint64 NewHeapBytes = 0u;
 	};
+
 
 	explicit CGpuRangeAllocator (uint64 BlockBytes = GpuHeapBlockBytes);
 	~CGpuRangeAllocator ();
@@ -94,6 +98,7 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
 /**
  * One asset pool's placement heaps on an nvrhi device (see above): CGpuRangeAllocator's ranges over heaps from
  * createHeap(DeviceLocal), an empty heap released when its last range is freed (which is after its resource's release fence
@@ -111,6 +116,7 @@ public:
 		uint64 Offset = 0u;
 		SGpuHeapRange Range;
 	};
+
 
 	CGpuHeapAllocator (nvrhi::IDevice& Device, FStringView Name, uint64 BlockBytes = GpuHeapBlockBytes);
 	~CGpuHeapAllocator ();

@@ -21,6 +21,8 @@
 #pragma comment(lib, "Shcore.lib")
 
 NAMESPACE_FRT_START
+
+
 namespace
 {
 // Between an OffScreen window and the virtual screen: wider than the shadow DWM draws around a window.
@@ -62,8 +64,7 @@ std::optional<POINT> FindOffScreenPosition (int Width, int Height)
 	}
 	const int centreX = info.rcMonitor.left + (info.rcMonitor.right - info.rcMonitor.left) / 2;
 	const int centreY = info.rcMonitor.top + (info.rcMonitor.bottom - info.rcMonitor.top) / 2;
-	const POINT candidates[] =
-	{
+	const POINT candidates[] = {
 		{ left - Width - OffScreenGap, centreY - Height / 2 },
 		{ right + OffScreenGap, centreY - Height / 2 },
 		{ centreX - Width / 2, top - Height - OffScreenGap },
@@ -92,8 +93,8 @@ std::optional<POINT> FindOffScreenPosition (int Width, int Height)
 }
 }
 
-CWindow::~CWindow ()
-{}
+
+CWindow::~CWindow () {}
 
 CWindow::CWindow (const SWindowParams& Params)
 	: Params(Params)
@@ -102,7 +103,7 @@ CWindow::CWindow (const SWindowParams& Params)
 
 	const int right = Params.StartX + Params.Width;
 	const int bottom = Params.StartY + Params.Height;
-	RECT wr{ .left = Params.StartX, .top = Params.StartY, .right = right, .bottom = bottom };
+	RECT wr { .left = Params.StartX, .top = Params.StartY, .right = right, .bottom = bottom };
 	AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, false);
 
 	// Where Windows places it (CW_USEDEFAULT: the STARTUPINFO's position when the process was started with
@@ -124,13 +125,11 @@ CWindow::CWindow (const SWindowParams& Params)
 
 	Title = Params.Title;
 	hWindow = CreateWindowExW(
-		0 /*dwExStyle*/, ToWide(Params.ClassName).CStr(), ToWide(Title).CStr(),
-		WS_OVERLAPPEDWINDOW, position.x, position.y,
-		Params.Width, Params.Height,
-		nullptr /*hWndParent*/, nullptr /*hMenu*/, Params.hInst,
+		0 /*dwExStyle*/, ToWide(Params.ClassName).CStr(), ToWide(Title).CStr(), WS_OVERLAPPEDWINDOW, position.x,
+		position.y, Params.Width, Params.Height, nullptr /*hWndParent*/, nullptr /*hMenu*/, Params.hInst,
 		this /*lpParam*/);
 
-	if (!hWindow) // TODO: move this if outside
+	if (!hWindow)   // TODO: move this if outside
 	{
 		platform::ShowErrorMessage("FRTEngine", "CreateWindow failed.");
 	}
@@ -153,8 +152,8 @@ CWindow::CWindow (const SWindowParams& Params)
 	// Raw mouse motion (WM_INPUT) for captured cameras: unaccelerated, and it keeps coming while
 	// the cursor is clipped or hidden. Legacy mouse messages stay on - the UI needs them.
 	RAWINPUTDEVICE mouse = {};
-	mouse.usUsagePage = 0x01; // generic desktop
-	mouse.usUsage = 0x02;     // mouse
+	mouse.usUsagePage = 0x01;   // generic desktop
+	mouse.usUsage = 0x02;       // mouse
 	mouse.dwFlags = 0;
 	mouse.hwndTarget = hWindow;
 	RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
@@ -181,15 +180,19 @@ void CWindow::Maximize ()
 	// edges, so the client area is the work area less the caption. The frame is { -border, -(border + caption),
 	// border, border } at the window's DPI.
 	RECT frame = {};
-	AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtr(hWindow, GWL_STYLE)), FALSE,
+	AdjustWindowRectExForDpi(
+		&frame, static_cast<DWORD>(GetWindowLongPtr(hWindow, GWL_STYLE)), FALSE,
 		static_cast<DWORD>(GetWindowLongPtr(hWindow, GWL_EXSTYLE)), GetDpiForWindow(hWindow));
 	const RECT& work = monitor.rcWork;
-	PlaceUnobtrusively(RECT { work.left + frame.left, work.top - frame.bottom, work.right + frame.right, work.bottom + frame.bottom }, 0u);
+	PlaceUnobtrusively(
+		RECT { work.left + frame.left, work.top - frame.bottom, work.right + frame.right, work.bottom + frame.bottom },
+		0u);
 }
 
 HMONITOR CWindow::PresenceMonitor () const
 {
-	return Params.Presence == EWindowPresence::OffScreen ? PrimaryMonitor()
+	return Params.Presence == EWindowPresence::OffScreen
+		? PrimaryMonitor()
 		: MonitorFromWindow(hWindow, MONITOR_DEFAULTTONEAREST);
 }
 
@@ -214,15 +217,19 @@ void CWindow::PlaceUnobtrusively (const RECT& Rect, UINT Flags)
 			order = 0;
 		}
 	}
-	SetWindowPos(hWindow, insertAfter, position.x, position.y, width, height,
+	SetWindowPos(
+		hWindow, insertAfter, position.x, position.y, width, height,
 		Flags | order | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
 }
 
 void CWindow::StayOnScreen (int Width, int Height)
 {
 	Params.Presence = EWindowPresence::NoActivate;
-	log::Warning("window", "no place off screen has the primary monitor's DPI for a {}x{} window: it stays on the screen, "
-		"never activated, behind every other window", Width, Height);
+	log::Warning(
+		"window",
+		"no place off screen has the primary monitor's DPI for a {}x{} window: it stays on the screen, "
+		"never activated, behind every other window",
+		Width, Height);
 }
 
 void CWindow::SetImmersive (bool bInImmersive)
@@ -236,8 +243,8 @@ void CWindow::SetImmersive (bool bInImmersive)
 	if (bInImmersive)
 	{
 		MONITORINFO monitor = { sizeof(monitor) };
-		if (!GetWindowPlacement(hWindow, &PlacementBeforeImmersive) || !GetWindowRect(hWindow, &RectBeforeImmersive) ||
-			!GetMonitorInfo(PresenceMonitor(), &monitor))
+		if (!GetWindowPlacement(hWindow, &PlacementBeforeImmersive) || !GetWindowRect(hWindow, &RectBeforeImmersive)
+			|| !GetMonitorInfo(PresenceMonitor(), &monitor))
 		{
 			return;
 		}
@@ -245,8 +252,8 @@ void CWindow::SetImmersive (bool bInImmersive)
 		SetWindowLongPtr(hWindow, GWL_STYLE, StyleBeforeImmersive & ~WS_OVERLAPPEDWINDOW);
 		if (bInteractive)
 		{
-			SetWindowPos(hWindow, HWND_TOP,
-				monitor.rcMonitor.left, monitor.rcMonitor.top,
+			SetWindowPos(
+				hWindow, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
 				monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
 				SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 		}
@@ -261,13 +268,16 @@ void CWindow::SetImmersive (bool bInImmersive)
 		if (bInteractive)
 		{
 			SetWindowPlacement(hWindow, &PlacementBeforeImmersive);
-			SetWindowPos(hWindow, nullptr, 0, 0, 0, 0,
+			SetWindowPos(
+				hWindow, nullptr, 0, 0, 0, 0,
 				SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 		}
 		else
 		{
-			SetWindowPos(hWindow, nullptr, RectBeforeImmersive.left, RectBeforeImmersive.top,
-				RectBeforeImmersive.right - RectBeforeImmersive.left, RectBeforeImmersive.bottom - RectBeforeImmersive.top,
+			SetWindowPos(
+				hWindow, nullptr, RectBeforeImmersive.left, RectBeforeImmersive.top,
+				RectBeforeImmersive.right - RectBeforeImmersive.left,
+				RectBeforeImmersive.bottom - RectBeforeImmersive.top,
 				SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 		}
 	}
@@ -321,8 +331,8 @@ void CWindow::SetDisplaySettings (const SDisplaySettings& NewSettings, const gra
 		return;
 	}
 
-	const bool bMonitorChangedInFullscreen = (NewSettings.MonitorIndex != DisplaySettings.MonitorIndex)
-											&& DisplaySettings.IsFullscreen();
+	const bool bMonitorChangedInFullscreen =
+		(NewSettings.MonitorIndex != DisplaySettings.MonitorIndex) && DisplaySettings.IsFullscreen();
 	if (DisplaySettings.FullscreenMode != NewSettings.FullscreenMode || bMonitorChangedInFullscreen)
 	{
 		UpdateFullscreenMode(NewSettings.FullscreenMode, Options.OutputsRects[NewSettings.MonitorIndex]);
@@ -411,8 +421,7 @@ CWindow::SPosSize CWindow::CalcPositionAndSize (const Vector2u& NewSize, const g
 {
 	const int32 newX = (int32)(MonitorRect.Right - MonitorRect.Left) / 2 - NewSize.x / 2 + (int32)MonitorRect.Left;
 	const int32 newY = (int32)(MonitorRect.Bottom - MonitorRect.Top) / 2 - NewSize.y / 2 + (int32)MonitorRect.Top;
-	return SPosSize
-	{
+	return SPosSize {
 		.Position = { newX, newY },
 		.Size = { (int32)NewSize.x, (int32)NewSize.y }
 	};
@@ -420,8 +429,7 @@ CWindow::SPosSize CWindow::CalcPositionAndSize (const Vector2u& NewSize, const g
 
 CWindow::SPosSize CWindow::CalcPositionAndSize (const graphics::SRect& MonitorRect)
 {
-	return SPosSize
-	{
+	return SPosSize {
 		.Position = { (int32)MonitorRect.Left, (int32)MonitorRect.Top },
 		.Size = { (int32)(MonitorRect.Right - MonitorRect.Left), (int32)(MonitorRect.Bottom - MonitorRect.Top) }
 	};
@@ -445,12 +453,12 @@ void CWindow::RegisterWinAPIClass ()
 	wcex.cbClsExtra = 0;
 	wcex.cbWndExtra = 0;
 	wcex.hInstance = Params.hInst;
-	wcex.hIcon = nullptr;         //LoadIcon(hInstance, MAKEINTRESOURCE(IDI_DEMO));
-	wcex.hCursor = nullptr;       //LoadCursor(nullptr, IDC_ARROW);
-	wcex.hbrBackground = nullptr; //(HBRUSH)(COLOR_WINDOW+1);
-	wcex.lpszMenuName = nullptr;  //MAKEINTRESOURCEW(IDC_DEMO);
+	wcex.hIcon = nullptr;           //LoadIcon(hInstance, MAKEINTRESOURCE(IDI_DEMO));
+	wcex.hCursor = nullptr;         //LoadCursor(nullptr, IDC_ARROW);
+	wcex.hbrBackground = nullptr;   //(HBRUSH)(COLOR_WINDOW+1);
+	wcex.lpszMenuName = nullptr;    //MAKEINTRESOURCEW(IDC_DEMO);
 	wcex.lpszClassName = className.CStr();
-	wcex.hIconSm = nullptr; //LoadIcon(wcex.hInstance, MAKEINTRESOURCE(IDI_SMALL));
+	wcex.hIconSm = nullptr;   //LoadIcon(wcex.hInstance, MAKEINTRESOURCE(IDI_SMALL));
 
 	RegisterClassExW(&wcex);
 }
@@ -493,9 +501,9 @@ LRESULT CALLBACK CWindow::WindowProcessMessage (HWND hWnd, UINT Message, WPARAM 
 
 	switch (Message)
 	{
-		// WM_ACTIVATE is sent when the window is activated or deactivated.  
-		// We pause the game when the window is deactivated and unpause it 
-		// when it becomes active.  
+		// WM_ACTIVATE is sent when the window is activated or deactivated.
+		// We pause the game when the window is deactivated and unpause it
+		// when it becomes active.
 		case WM_ACTIVATE:
 		{
 			if (LOWORD(wParam) == WA_INACTIVE)
@@ -544,18 +552,14 @@ LRESULT CALLBACK CWindow::WindowProcessMessage (HWND hWnd, UINT Message, WPARAM 
 		{
 			const RECT* SuggestedRect = reinterpret_cast<const RECT*>(lParam);
 			SetWindowPos(
-				hWnd,
-				nullptr,
-				SuggestedRect->left,
-				SuggestedRect->top,
-				SuggestedRect->right - SuggestedRect->left,
-				SuggestedRect->bottom - SuggestedRect->top,
-				SWP_NOZORDER | SWP_NOACTIVATE);
+				hWnd, nullptr, SuggestedRect->left, SuggestedRect->top, SuggestedRect->right - SuggestedRect->left,
+				SuggestedRect->bottom - SuggestedRect->top, SWP_NOZORDER | SWP_NOACTIVATE);
 			return 0;
 		}
 
 		// WM_SIZE is sent when the user resizes the window.
-		case WM_SIZE: if (bIgnoreNextSizeEvent)
+		case WM_SIZE:
+			if (bIgnoreNextSizeEvent)
 			{
 				return 0;
 			}
@@ -638,14 +642,15 @@ LRESULT CALLBACK CWindow::WindowProcessMessage (HWND hWnd, UINT Message, WPARAM 
 			return 0;
 		*/
 
-		// The WM_MENUCHAR message is sent when a menu is active and the user presses 
-		// a key that does not correspond to any mnemonic or accelerator key. 
+		// The WM_MENUCHAR message is sent when a menu is active and the user presses
+		// a key that does not correspond to any mnemonic or accelerator key.
 		case WM_MENUCHAR:
 			// Don't beep when we alt-enter.
 			return MAKELRESULT(0, MNC_CLOSE);
 
 		// Catch this message so to prevent the window from becoming too small.
-		case WM_GETMINMAXINFO: ((MINMAXINFO*)lParam)->ptMinTrackSize.x = 200;
+		case WM_GETMINMAXINFO:
+			((MINMAXINFO*)lParam)->ptMinTrackSize.x = 200;
 			((MINMAXINFO*)lParam)->ptMinTrackSize.y = 200;
 			return 0;
 
@@ -662,8 +667,7 @@ LRESULT CALLBACK CWindow::WindowProcessMessage (HWND hWnd, UINT Message, WPARAM 
 		// 	}
 		// 	break;
 		//TODO: case WM_DISPLAYCHANGE :
-		case WM_DESTROY: PostQuitMessage(0);
-			break;
+		case WM_DESTROY: PostQuitMessage(0); break;
 		default: return DefWindowProc(hWnd, Message, wParam, lParam);
 	}
 	return 0;

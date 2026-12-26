@@ -27,8 +27,11 @@ bool WriteContents (HANDLE File, FStringView Contents)
 }
 
 
-std::optional<CExclusiveFileLock> TryLockFileExclusive (const std::filesystem::path& Path, FStringView Contents,
-	FString* OutHolder, FString* OutError)
+std::optional<CExclusiveFileLock> TryLockFileExclusive (
+	const std::filesystem::path& Path,
+	FStringView Contents,
+	FString* OutHolder,
+	FString* OutError)
 {
 	if (OutHolder != nullptr)
 	{
@@ -58,7 +61,8 @@ std::optional<CExclusiveFileLock> TryLockFileExclusive (const std::filesystem::p
 	{
 		// Read sharing only: no other open may write, delete or rename the file while this handle is
 		// open. DELETE access is what FILE_FLAG_DELETE_ON_CLOSE needs.
-		const HANDLE handle = CreateFileW(win32.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+		const HANDLE handle = CreateFileW(
+			win32.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
 			FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
 		if (handle != INVALID_HANDLE_VALUE)
 		{
@@ -112,8 +116,7 @@ std::optional<CExclusiveFileLock> TryLockFileExclusive (const std::filesystem::p
 CExclusiveFileLock::CExclusiveFileLock (void* InHandle, std::filesystem::path InPath) noexcept
 	: Handle(InHandle)
 	, Path(std::move(InPath))
-{
-}
+{}
 
 CExclusiveFileLock::~CExclusiveFileLock ()
 {

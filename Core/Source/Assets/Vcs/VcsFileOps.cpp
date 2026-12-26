@@ -38,8 +38,10 @@ SVcsResult TrashFiles (std::span<const FString> Files)
 		FString error;
 		if (platform::Stat(path).has_value() && !platform::MoveToTrash(path, &error))
 		{
-			return { EVcsError::Failed,
-				FString::Format("cannot move '{}' to the Recycle Bin: {}", unicode::ToDisplayText(file), error) };
+			return {
+				EVcsError::Failed,
+				FString::Format("cannot move '{}' to the Recycle Bin: {}", unicode::ToDisplayText(file), error)
+			};
 		}
 	}
 	return {};
@@ -65,7 +67,7 @@ SVcsResult MoveFilePlain (const SVcsMove& Move)
 	return {};
 }
 
-SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult (const SVcsMove&)> MoveOne)
+SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult(const SVcsMove&)> MoveOne)
 {
 	for (const SVcsMove& move : Moves)
 	{
@@ -76,14 +78,20 @@ SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult (c
 		const std::optional<platform::SFileStat> from = platform::Stat(move.From.ToPath());
 		if (!from.has_value())
 		{
-			return { EVcsError::Failed, FString::Format("cannot move '{}': it does not exist", unicode::ToDisplayText(move.From)) };
+			return {
+				EVcsError::Failed,
+				FString::Format("cannot move '{}': it does not exist", unicode::ToDisplayText(move.From))
+			};
 		}
 		// The same file in another spelling is a case-only rename, not an occupied target.
 		const std::optional<platform::SFileStat> to = platform::Stat(move.To.ToPath());
 		if (to.has_value() && !(to->Identity == from->Identity))
 		{
-			return { EVcsError::Failed,
-				FString::Format("cannot move '{}': '{}' exists", unicode::ToDisplayText(move.From), unicode::ToDisplayText(move.To)) };
+			return {
+				EVcsError::Failed,
+				FString::Format(
+					"cannot move '{}': '{}' exists", unicode::ToDisplayText(move.From), unicode::ToDisplayText(move.To))
+			};
 		}
 	}
 
@@ -107,9 +115,11 @@ SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult (c
 			const SVcsResult back = MoveOne(SVcsMove { Moves[undo].To, Moves[undo].From });
 			if (back.Error != EVcsError::None)
 			{
-				log::Error(log::Assets, "A move failed, and '{}' could not go back to '{}': {}", unicode::ToDisplayText(Moves[undo].To),
-					unicode::ToDisplayText(Moves[undo].From), back.Message);
-				result.Message.AppendFormat("; '{}' stays at '{}'", unicode::ToDisplayText(Moves[undo].From),
+				log::Error(
+					log::Assets, "A move failed, and '{}' could not go back to '{}': {}",
+					unicode::ToDisplayText(Moves[undo].To), unicode::ToDisplayText(Moves[undo].From), back.Message);
+				result.Message.AppendFormat(
+					"; '{}' stays at '{}'", unicode::ToDisplayText(Moves[undo].From),
 					unicode::ToDisplayText(Moves[undo].To));
 			}
 		}

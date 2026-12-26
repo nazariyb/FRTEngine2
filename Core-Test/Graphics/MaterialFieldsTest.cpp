@@ -42,16 +42,18 @@ FString Bits (const SColor& Color)
 // Every member of the record as one text (floats by their bits): two records are equal exactly when their texts are.
 FString Describe (const SMaterialFields& F)
 {
-	return FString::Format("Name '{}'\nDiffuseAlbedo {}\nBaseColorTexturePath '{}'\nMetallic {}\nRoughness {}\n"
+	return FString::Format(
+		"Name '{}'\nDiffuseAlbedo {}\nBaseColorTexturePath '{}'\nMetallic {}\nRoughness {}\n"
 		"MetallicRoughnessTexturePath '{}'\nNormalTexturePath '{}'\nNormalScale {}\nOcclusionTexturePath '{}'\n"
 		"OcclusionStrength {}\nEmissive {}\nEmissiveIntensity {}\nEmissiveTexturePath '{}'\nAlphaMode {}\nAlphaCutoff {}\n"
 		"bDoubleSided {}\nSpecularFactor {}\nIor {}\nTransmission {}\nFlags {:#x}\nVertexShaderName '{}'\nPixelShaderName '{}'\n"
 		"CullMode {}\nDepthFunc {}\nbDepthEnable {}\nbDepthWrite {}\nbAlphaBlend {}\n",
-		F.Name, Bits(F.DiffuseAlbedo), F.BaseColorTexturePath, Bits(F.Metallic), Bits(F.Roughness), F.MetallicRoughnessTexturePath,
-		F.NormalTexturePath, Bits(F.NormalScale), F.OcclusionTexturePath, Bits(F.OcclusionStrength), Bits(F.Emissive),
-		Bits(F.EmissiveIntensity), F.EmissiveTexturePath, static_cast<uint32>(F.AlphaMode), Bits(F.AlphaCutoff), F.bDoubleSided,
-		Bits(F.SpecularFactor), Bits(F.Ior), Bits(F.Transmission), F.Flags.Flags, F.VertexShaderName, F.PixelShaderName,
-		static_cast<uint32>(F.CullMode), static_cast<uint32>(F.DepthFunc), F.bDepthEnable, F.bDepthWrite, F.bAlphaBlend);
+		F.Name, Bits(F.DiffuseAlbedo), F.BaseColorTexturePath, Bits(F.Metallic), Bits(F.Roughness),
+		F.MetallicRoughnessTexturePath, F.NormalTexturePath, Bits(F.NormalScale), F.OcclusionTexturePath,
+		Bits(F.OcclusionStrength), Bits(F.Emissive), Bits(F.EmissiveIntensity), F.EmissiveTexturePath,
+		static_cast<uint32>(F.AlphaMode), Bits(F.AlphaCutoff), F.bDoubleSided, Bits(F.SpecularFactor), Bits(F.Ior),
+		Bits(F.Transmission), F.Flags.Flags, F.VertexShaderName, F.PixelShaderName, static_cast<uint32>(F.CullMode),
+		static_cast<uint32>(F.DepthFunc), F.bDepthEnable, F.bDepthWrite, F.bAlphaBlend);
 }
 
 // The expected record of a payload with every authored field set away from its default.
@@ -86,42 +88,64 @@ assets::SAssetId64 TextureId (uint64 N)
 	return assets::SAssetId64 { 0x7000u + N };
 }
 
+
 class CTextureCatalog final : public assets::ICatalog
 {
 public:
-	assets::SAssetId64 ResolveAlias (assets::SAssetId64 Id) const override { return Id; }
-	std::optional<assets::SCatalogEntry> Find (assets::SAssetId64) const override { return std::nullopt; }
-	void ForEachHardDependency (assets::SAssetId64, TFunctionRef<void (assets::SAssetId64, bool)>) const override {}
-	std::optional<assets::SAssetId64> ResolvePath (FStringView) const override { return std::nullopt; }
-	std::optional<assets::SAssetId64> ResolvePrimary (FStringView, FStringView) const override { return std::nullopt; }
-	std::optional<assets::SAssetId64> ResolveRow (assets::SAssetId64, FStringView) const override { return std::nullopt; }
-	bool IsInitialScanComplete () const override { return true; }
+	virtual assets::SAssetId64 ResolveAlias (assets::SAssetId64 Id) const override { return Id; }
+	virtual std::optional<assets::SCatalogEntry> Find (assets::SAssetId64) const override { return std::nullopt; }
 
-	void GetDebugName (assets::SAssetId64 Id, FString& Out) const override
+	virtual void ForEachHardDependency (assets::SAssetId64, TFunctionRef<void(assets::SAssetId64, bool)>) const override
+	{}
+
+	virtual std::optional<assets::SAssetId64> ResolvePath (FStringView) const override { return std::nullopt; }
+
+	virtual std::optional<assets::SAssetId64> ResolvePrimary (FStringView, FStringView) const override
+	{
+		return std::nullopt;
+	}
+
+	virtual std::optional<assets::SAssetId64> ResolveRow (assets::SAssetId64, FStringView) const override
+	{
+		return std::nullopt;
+	}
+
+	virtual bool IsInitialScanComplete () const override { return true; }
+
+	virtual void GetDebugName (assets::SAssetId64 Id, FString& Out) const override
 	{
 		switch (Id.Value)
 		{
-		case 0x700bu: Out += "/Project/Текстури/Base.png"; break;
-		case 0x700cu: Out += "/Project/mr.png"; break;
-		case 0x700du: Out += "/Project/n.png"; break;
-		case 0x700eu: Out += "/Project/ao.png"; break;
-		case 0x700fu: Out += "/Project/e.png"; break;
-		default: ADD_FAILURE() << "Unexpected texture id " << Id.Value; break;
+			case 0x700bu: Out += "/Project/Текстури/Base.png"; break;
+			case 0x700cu: Out += "/Project/mr.png"; break;
+			case 0x700du: Out += "/Project/n.png"; break;
+			case 0x700eu: Out += "/Project/ao.png"; break;
+			case 0x700fu: Out += "/Project/e.png"; break;
+			default: ADD_FAILURE() << "Unexpected texture id " << Id.Value; break;
 		}
 	}
 
 	// ToMaterialFields names a texture by its mount path alone: no persistent id is asked for.
-	std::optional<assets::SAssetId> FindAssetId (assets::SAssetId64) const override { return std::nullopt; }
-	bool ForEachBundleMember (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const override { return false; }
-	void ForEachPrimary (FStringView, TFunctionRef<void (FStringView, assets::SAssetId64)>) const override {}
-	bool GetPrimaryId (assets::SAssetId64, assets::SPrimaryAssetId&) const override { return false; }
+	virtual std::optional<assets::SAssetId> FindAssetId (assets::SAssetId64) const override { return std::nullopt; }
 
-	const assets::SCatalogView* GetView () const override
+	virtual bool ForEachBundleMember (
+		assets::SAssetId64,
+		FStringView,
+		TFunctionRef<void(assets::SAssetId64)>) const override
+	{
+		return false;
+	}
+
+	virtual void ForEachPrimary (FStringView, TFunctionRef<void(FStringView, assets::SAssetId64)>) const override {}
+	virtual bool GetPrimaryId (assets::SAssetId64, assets::SPrimaryAssetId&) const override { return false; }
+
+	virtual const assets::SCatalogView* GetView () const override
 	{
 		static const assets::SCatalogView empty;
 		return &empty;
 	}
 };
+
 
 // This payload supplies the authored fields of MakeRecord.
 SMaterial MakePayload ()
@@ -181,7 +205,8 @@ TEST(MaterialFieldsTest, TheDefaultRecordIsTheRecordOfTheDefaultPayload)
 {
 	EXPECT_EQ(Describe(SMaterialFields {}), Describe(ToMaterialFields(SMaterial {}, nullptr)));
 #if FRT_WITH_DEV_TOOLS
-	EXPECT_EQ(FormatMaterialDefault(SMaterialFields {}), FormatMaterialDefault(ToMaterialFields(SMaterial {}, nullptr)));
+	EXPECT_EQ(
+		FormatMaterialDefault(SMaterialFields {}), FormatMaterialDefault(ToMaterialFields(SMaterial {}, nullptr)));
 	EXPECT_FALSE(DiffMaterialFields(SMaterialFields {}, ToMaterialFields(SMaterial {}, nullptr)).has_value());
 #endif
 }
@@ -207,8 +232,9 @@ TEST(MaterialFieldsTest, ToMaterialFieldsCopiesAuthoredFieldsAndResolvesTextureI
 TEST(MaterialFieldsTest, TheRecordAndPayloadApplyAgreeOverTheEmptyDefault)
 {
 	const SMaterialData data = MakeData();
-	const assets::SAssetId64 canonical[MaterialTextureCount] = { TextureId(11u), TextureId(12u), TextureId(13u), TextureId(14u),
-		TextureId(15u) };
+	const assets::SAssetId64 canonical[MaterialTextureCount] = {
+		TextureId(11u), TextureId(12u), TextureId(13u), TextureId(14u), TextureId(15u)
+	};
 	std::vector<uint64> masks = { 0u, MaterialAllLeavesMask };
 	for (uint32 leaf = 0u; leaf < MaterialLeafCount; ++leaf)
 	{
@@ -223,8 +249,8 @@ TEST(MaterialFieldsTest, TheRecordAndPayloadApplyAgreeOverTheEmptyDefault)
 			for (const bool bExists : { false, true })
 			{
 				const auto exists = [bExists] (assets::SAssetId64) { return bExists; };
-				const std::span<const assets::SAssetId64> ids = bCanonical ? std::span<const assets::SAssetId64>(canonical)
-					: std::span<const assets::SAssetId64>();
+				const std::span<const assets::SAssetId64> ids =
+					bCanonical ? std::span<const assets::SAssetId64>(canonical) : std::span<const assets::SAssetId64>();
 				SMaterial live = MakePayload();
 				ApplyMaterialData(data, mask, exists, ids, empty.Name.View(), live);
 				SMaterialFields out = MakeRecord();
@@ -233,8 +259,8 @@ TEST(MaterialFieldsTest, TheRecordAndPayloadApplyAgreeOverTheEmptyDefault)
 				EXPECT_FALSE(projected.bAlphaBlend);
 				EXPECT_EQ(out.bAlphaBlend, out.AlphaMode == EAlphaMode::Blend);
 				projected.bAlphaBlend = out.bAlphaBlend;
-				EXPECT_EQ(Describe(out), Describe(projected)) << FString::Format("mask {:#x}, canonical ids {}, exists {}",
-					mask, bCanonical, bExists).CStr();
+				EXPECT_EQ(Describe(out), Describe(projected))
+					<< FString::Format("mask {:#x}, canonical ids {}, exists {}", mask, bCanonical, bExists).CStr();
 				++compared;
 			}
 		}

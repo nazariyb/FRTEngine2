@@ -31,11 +31,13 @@ constexpr uint64 BlockBytes (uint64 Requested)
 	return aligned < TLSF::BlockMinSize ? TLSF::BlockMinSize : aligned;
 }
 
+
 struct SHighWaterLog
 {
 	uint32 Calls = 0u;
 	uint64 LastBytes = 0u;
 };
+
 
 void RecordHighWater (CMemoryPool& Pool, uint64 AllocatedBytes, void* Context)
 {
@@ -236,9 +238,9 @@ TEST(MemoryPoolCounters, HighWaterCallbackMayMoveItsThreshold)
 
 	void* a = pool.Allocate(1024);
 	EXPECT_EQ(log.Calls, 1u);
-	void* b = pool.Allocate(512);       // 1536, under the new 2048
+	void* b = pool.Allocate(512);   // 1536, under the new 2048
 	EXPECT_EQ(log.Calls, 1u);
-	void* c = pool.Allocate(600);       // 2136
+	void* c = pool.Allocate(600);   // 2136
 	EXPECT_EQ(log.Calls, 2u);
 	EXPECT_EQ(log.LastBytes, 1024u + 512u + 600u);
 
@@ -253,10 +255,7 @@ TEST(MemoryPoolOwnerThread, TheConstructingThreadOwnsThePool)
 	EXPECT_EQ(pool.GetOwnerThreadId(), platform::GetCurrentThreadId());
 	EXPECT_NE(platform::GetCurrentThreadId(), 0u);
 
-	const auto entries = CaptureMemoryLog([&pool] ()
-	{
-		pool.Free(pool.ReAllocate(pool.Allocate(16), 32));
-	});
+	const auto entries = CaptureMemoryLog([&pool] () { pool.Free(pool.ReAllocate(pool.Allocate(16), 32)); });
 	EXPECT_TRUE(entries.empty()) << entries.front().Line.CStr();
 }
 

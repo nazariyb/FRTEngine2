@@ -52,9 +52,12 @@ using namespace frt::test_game;
 {
 	std::error_code ec;
 	const std::filesystem::path file = GetModuleFile(GetTestBinariesDir(), ModuleName);
-	return std::filesystem::is_regular_file(file, ec) ? ::testing::AssertionSuccess()
-		: (::testing::AssertionFailure() << FString::FromPath(file).CStr() << " is not built: build Core-TestGame (it builds with Core-Test)");
+	return std::filesystem::is_regular_file(file, ec)
+		? ::testing::AssertionSuccess()
+		: (::testing::AssertionFailure() << FString::FromPath(file).CStr()
+			<< " is not built: build Core-TestGame (it builds with Core-Test)");
 }
+
 
 // Core-TestGame loaded through CGameModule as the engine loads a game, with its own pool.
 struct SGame
@@ -87,6 +90,7 @@ struct SGame
 	CGameModule Module;
 };
 
+
 constexpr FStringLiteral RiflePath = "/Project/Weapons/Rifle.frt";
 constexpr FStringLiteral IconGuid = "0a1b2c3d4e5f40718293a4b5c6d7e8f9";
 
@@ -95,10 +99,14 @@ void WriteFixture (const test::rules::CRulesTree& Tree, bool bWithDamage)
 	Tree.WriteEngineRules("FormatVersion: 1\n");
 	Tree.WriteProjectRules("FormatVersion: 1\n");
 	const FString ammo = MakeProvisionalGuid("/Project/Data/Ammo.frt").ToString();
-	Tree.WriteProjectContent("Weapons/Rifle.frt", FString::Format(
-		"$type: TestGame.Weapon\n$version: 2\n{}DamageType: Fire\nIcon: {{ $asset: {}, path: /Project/Textures/Icon.png }}\n"
-		"SpareAmmo: {{ $asset: {}, row: Rifle556 }}\n", bWithDamage ? "Damage: 12\n" : "", IconGuid, ammo).View());
-	Tree.WriteProjectContent("Data/Ammo.frt",
+	Tree.WriteProjectContent(
+		"Weapons/Rifle.frt",
+		FString::Format(
+			"$type: TestGame.Weapon\n$version: 2\n{}DamageType: Fire\nIcon: {{ $asset: {}, path: /Project/Textures/Icon.png }}\n"
+			"SpareAmmo: {{ $asset: {}, row: Rifle556 }}\n",
+			bWithDamage ? "Damage: 12\n" : "", IconGuid, ammo).View());
+	Tree.WriteProjectContent(
+		"Data/Ammo.frt",
 		"$type: frt.DataTable\n$rowType: TestGame.AmmoRow\nRows:\n  Rifle556: { Damage: 9, Caliber: \"5.56\" }\n  Pistol9: { Speed: 250 }\n");
 	Tree.WriteProjectContent("Gadgets/Grapple.frt", "$type: TestGame.Gadget\nCharges: 5\n");
 }
@@ -140,6 +148,7 @@ void BlockRifleInModule (FStringView MountPath)
 	}
 }
 
+
 // Releases the gate from another thread once the barrier's Gate phase ran (after 10 s: the test fails, it does not hang).
 class CGateReleaser final : public platform::IModuleReleaseListener
 {
@@ -160,7 +169,7 @@ public:
 		});
 	}
 
-	~CGateReleaser () override
+	virtual ~CGateReleaser () override
 	{
 		Gate.Release.store(true);
 		Thread.join();
@@ -170,7 +179,7 @@ public:
 		}
 	}
 
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
 	{
 		if (Phase == platform::EModuleReleasePhase::Gate)
 		{
@@ -185,12 +194,15 @@ public:
 	bool bAdded = false;
 };
 
+
 // ---- The snapshot remap's child process ----
 
 FString ReadText (const std::filesystem::path& Path)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path);
-	return bytes ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+	return bytes
+		? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+		: FString();
 }
 
 // The flags of the record line under the dump's "file <Path> " line ("Primary|LoadedThroughRedirect", "-"); empty when
@@ -258,20 +270,29 @@ int RunDocumentRemapChild (std::span<const FString> Arguments)
 	desc.bWriter = true;
 	CAssetRegistry registry(std::move(desc));
 	registry.Start();
-	if (!registry.WaitForInitialScan(60.0)
-		|| !test::WaitUntil([&] { game.Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)))
+	if (!registry.WaitForInitialScan(60.0) || !test::WaitUntil([&]
+		{
+			game.Pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(60)))
 	{
 		return 4;
 	}
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	std::vector<SRecordId> found;
 	const std::optional<uint32> weight = registry.Live().RunText("Weight=5", found);
-	std::printf("weapon=%u row=%u gadget=%u\nanalyzed=%u weight=%d\n", static_cast<unsigned>(types.Find(WeaponTypeName).Type),
+	std::printf(
+		"weapon=%u row=%u gadget=%u\nanalyzed=%u weight=%d\n", static_cast<unsigned>(types.Find(WeaponTypeName).Type),
 		static_cast<unsigned>(types.Find(AmmoRowTypeName).Type), static_cast<unsigned>(types.Find(GadgetTypeName).Type),
 		static_cast<unsigned>(registry.GetCounters().Analyzed), weight.has_value() ? static_cast<int>(*weight) : -1);
 	const FString dump = Dump(registry.Live(), EDumpFlags::NoFolders);
 	registry.ShutDown();
-	return platform::WriteFileBytes(Arguments[2].ToPath(), std::span<const uint8>(reinterpret_cast<const uint8*>(dump.GetData()), dump.Len())) ? 0 : 5;
+	return platform::WriteFileBytes(
+		Arguments[2].ToPath(),
+		std::span<const uint8>(reinterpret_cast<const uint8*>(dump.GetData()), dump.Len()))
+		? 0
+		: 5;
 }
 
 const bool bDocumentRemapChildRegistered = test::RegisterChildMode("document-type-remap", &RunDocumentRemapChild);
@@ -291,7 +312,12 @@ TEST(DocumentModuleTest, ChangingACppDefaultChangesTheTagQueryResultAfterAModule
 	CAssetRegistry registry(std::move(desc));
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-	ASSERT_TRUE(test::WaitUntil([&] { game.Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		game.Pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
 	EXPECT_EQ(GetIntTag(registry.Live(), RiflePath, "Damage"), 10);
 	EXPECT_EQ(Count(registry.Live(), "Damage>=11"), 0u);
 	EXPECT_EQ(Count(registry.Live(), "DamageType=2"), 0u) << "Fire is 1";
@@ -300,10 +326,16 @@ TEST(DocumentModuleTest, ChangingACppDefaultChangesTheTagQueryResultAfterAModule
 
 	// The default variant changes TestGame.Weapon's Damage default to 11: only that type is gathered again.
 	ASSERT_TRUE(game.Load("default"));
-	ASSERT_TRUE(test::WaitUntil([&] { game.Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		game.Pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
 	EXPECT_EQ(GetIntTag(registry.Live(), RiflePath, "Damage"), 11);
 	EXPECT_EQ(Count(registry.Live(), "Damage>=11"), 1u);
-	EXPECT_EQ(registry.GetCounters().Analyzed - analyzed, 1u) << "the rifle alone: the gadget's and the rows' types did not change";
+	EXPECT_EQ(registry.GetCounters().Analyzed - analyzed, 1u)
+		<< "the rifle alone: the gadget's and the rows' types did not change";
 
 	registry.ShutDown();
 }
@@ -339,8 +371,8 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
 	desc.Pool = &game.Pool;
 	desc.bLoadSnapshots = false;
-	desc.AnalyzeBatchFiles = 1u;      // the rifle's job alone blocks
-	desc.FrameBudgetMs = 0.0;         // one delta a Pump: every committed state of the rifle is seen
+	desc.AnalyzeBatchFiles = 1u;   // the rifle's job alone blocks
+	desc.FrameBudgetMs = 0.0;      // one delta a Pump: every committed state of the rifle is seen
 	CAssetRegistry registry(std::move(desc));
 	// Destroyed before the registry on every exit, a failed ASSERT's included: a job still blocked in the module is let
 	// go, so the registry's shut-down never waits for it (the run fails instead of hanging).
@@ -373,7 +405,11 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 		}
 	};
 	// The rifle's Analyze is blocked in the module, and the gear table's main-thread step has begun, not finished.
-	ASSERT_TRUE(test::WaitUntil([&] { pump(); return gate.Entered.load() && probe.GearComputes.load() != gearBefore; }, std::chrono::seconds(30)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pump();
+		return gate.Entered.load() && probe.GearComputes.load() != gearBefore;
+	}, std::chrono::seconds(30)));
 	ASSERT_LT(probe.GearComputes.load() - gearBefore, GearRows);
 	const uint64 droppedBefore = registry.GetCounters().DeferredDropped;
 	{
@@ -385,7 +421,11 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 	EXPECT_EQ(gate.Returned.load(), 1);
 	EXPECT_EQ(registry.GetCounters().DeferredDropped - droppedBefore, 1u) << "Discard dropped the step in progress";
 	const uint32 gearAtBarrier = probe.GearComputes.load();
-	ASSERT_TRUE(test::WaitUntil([&] { pump(); return registry.IsInitialScanComplete() && registry.IsIdle(); }, std::chrono::seconds(60)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pump();
+		return registry.IsInitialScanComplete() && registry.IsIdle();
+	}, std::chrono::seconds(60)));
 	probe.SpinMicroseconds.store(0u);
 	registry.SetAnalyzeHookForTest(nullptr);
 	GGate = nullptr;
@@ -414,8 +454,10 @@ TEST(DocumentModuleTest, ASnapshotOfDocumentsLoadsByNameInAProcessWhoseTypeIdsMo
 	std::error_code ec;
 	const auto run = [&] (FStringView Variant)
 	{
-		const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "document-type-remap", FString(Variant), FString::FromPath(root),
-			FString::FromPath(root / FString::Format("{}.txt", Variant).ToPath()) };
+		const std::vector<FString> arguments = {
+			FString(test::ChildModeSwitch) + "document-type-remap", FString(Variant), FString::FromPath(root),
+			FString::FromPath(root / FString::Format("{}.txt", Variant).ToPath())
+		};
 		return test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
 	};
 	// Each later run starts from the snapshot base wrote.
@@ -454,8 +496,10 @@ TEST(DocumentModuleTest, ASnapshotOfDocumentsLoadsByNameInAProcessWhoseTypeIdsMo
 	EXPECT_TRUE(rifleFlags.View().Contains("LoadedThroughRedirect")) << renamedDump.CStr();
 	EXPECT_FALSE(RecordFlagsOf(baseDump.View(), RiflePath).View().Contains("LoadedThroughRedirect")) << baseDump.CStr();
 	EXPECT_FALSE(RecordFlagsOf(renamedDump.View(), "/Project/Data/Ammo.frt").View().Contains("LoadedThroughRedirect"));
-	EXPECT_FALSE(RecordFlagsOf(renamedDump.View(), "/Project/Gadgets/Grapple.frt").View().Contains("LoadedThroughRedirect"));
-	FString withoutFlag = ReplaceAll(ReplaceAll(renamedDump, "|LoadedThroughRedirect", ""), "flags=LoadedThroughRedirect ", "flags=- ");
+	EXPECT_FALSE(
+		RecordFlagsOf(renamedDump.View(), "/Project/Gadgets/Grapple.frt").View().Contains("LoadedThroughRedirect"));
+	FString withoutFlag =
+		ReplaceAll(ReplaceAll(renamedDump, "|LoadedThroughRedirect", ""), "flags=LoadedThroughRedirect ", "flags=- ");
 	EXPECT_EQ(ReplaceAll(std::move(withoutFlag), "TestGame.Blaster", "TestGame.Weapon"), baseDump);
 
 	// field: TestGame.Weapon gained a searchable field, so the rifle alone is gathered again, and the column answers.

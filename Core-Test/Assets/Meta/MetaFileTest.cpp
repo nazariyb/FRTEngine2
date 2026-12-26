@@ -49,7 +49,8 @@ FString Emit (const SAssetMeta& Meta)
 FString Reemit (FStringView Bytes)
 {
 	const SMetaParseResult result = Parse(Bytes);
-	EXPECT_EQ(result.State, EMetaParseState::Ok) << (result.Diagnostics.empty() ? "" : result.Diagnostics.back().Message.CStr());
+	EXPECT_EQ(result.State, EMetaParseState::Ok)
+		<< (result.Diagnostics.empty() ? "" : result.Diagnostics.back().Message.CStr());
 	return Emit(result.Meta);
 }
 
@@ -163,7 +164,7 @@ constexpr FStringLiteral FullMeta =
 
 // ---- Canonical bytes ----
 
-TEST (MetaFileTest, EveryExampleOfTheFormatReemitsItsExactBytes)
+TEST(MetaFileTest, EveryExampleOfTheFormatReemitsItsExactBytes)
 {
 	for (const FStringLiteral bytes : { TextureMeta, ModelMeta, MaterialMeta, DataAssetMeta, FullMeta })
 	{
@@ -176,7 +177,7 @@ TEST (MetaFileTest, EveryExampleOfTheFormatReemitsItsExactBytes)
 	}
 }
 
-TEST (MetaFileTest, EveryKeyIsReadIntoItsField)
+TEST(MetaFileTest, EveryKeyIsReadIntoItsField)
 {
 	const SMetaParseResult result = Parse(FullMeta);
 	ASSERT_EQ(result.State, EMetaParseState::Ok);
@@ -192,7 +193,7 @@ TEST (MetaFileTest, EveryKeyIsReadIntoItsField)
 	EXPECT_EQ(meta.Labels[1].View(), "B");
 	ASSERT_EQ(meta.FormerNames.size(), 1u);
 	EXPECT_EQ(meta.FormerNames[0].View(), "Older");
-	EXPECT_EQ(meta.Aliases, std::vector<SGuid>{ MakeGuid(GuidB) });
+	EXPECT_EQ(meta.Aliases, std::vector<SGuid> { MakeGuid(GuidB) });
 	ASSERT_EQ(meta.FormerPaths.size(), 1u);
 	EXPECT_EQ(meta.FormerPaths[0].View(), "/Project/Old/Rock.png");
 	EXPECT_EQ(meta.Cook, std::optional<ECookRule>(ECookRule::Never));
@@ -201,7 +202,7 @@ TEST (MetaFileTest, EveryKeyIsReadIntoItsField)
 	EXPECT_TRUE(meta.UnknownKeys.empty());
 }
 
-TEST (MetaFileTest, AMetaWithOnlyTheRequiredKeysStaysThatShortSinceAPresentKeyIsAnOverride)
+TEST(MetaFileTest, AMetaWithOnlyTheRequiredKeysStaysThatShortSinceAPresentKeyIsAnOverride)
 {
 	SAssetMeta meta;
 	meta.Guid = MakeGuid(GuidA);
@@ -217,14 +218,15 @@ TEST (MetaFileTest, AMetaWithOnlyTheRequiredKeysStaysThatShortSinceAPresentKeyIs
 	EXPECT_FALSE(result.Meta.RebuildNonce.has_value());
 }
 
-TEST (MetaFileTest, AnOverrideEqualToTheDefaultStaysBecauseItIsStillAnOverride)
+TEST(MetaFileTest, AnOverrideEqualToTheDefaultStaysBecauseItIsStillAnOverride)
 {
-	const FStringView bytes = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings: {}\nCook: Auto\nChunk: 0\n";
+	const FStringView bytes =
+		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings: {}\nCook: Auto\nChunk: 0\n";
 	EXPECT_TRUE(Parse(bytes).bCanonical);
 	EXPECT_EQ(Reemit(bytes).View(), bytes);
 }
 
-TEST (MetaFileTest, NonAsciiTextRoundTrips)
+TEST(MetaFileTest, NonAsciiTextRoundTrips)
 {
 	const FStringView bytes =
 		"FormatVersion: 1\n"
@@ -243,7 +245,7 @@ TEST (MetaFileTest, NonAsciiTextRoundTrips)
 
 // ---- Hand-edited input ----
 
-TEST (MetaFileTest, TheCommentedExamplesOfTheSpecParseAndLoseOnlyTheirCommentsOnTheNextWrite)
+TEST(MetaFileTest, TheCommentedExamplesOfTheSpecParseAndLoseOnlyTheirCommentsOnTheNextWrite)
 {
 	const FStringView commented =
 		"# Content/Characters/Hero/HeroSkin.frt.meta\n"
@@ -275,7 +277,7 @@ TEST (MetaFileTest, TheCommentedExamplesOfTheSpecParseAndLoseOnlyTheirCommentsOn
 	EXPECT_EQ(Emit(result.Meta).View(), FStringView(ModelMeta));
 }
 
-TEST (MetaFileTest, TopLevelKeysGoInTheirFixedOrderHoweverAPersonOrderedThem)
+TEST(MetaFileTest, TopLevelKeysGoInTheirFixedOrderHoweverAPersonOrderedThem)
 {
 	const FStringView shuffled =
 		"RebuildNonce: 1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b\n"
@@ -296,13 +298,14 @@ TEST (MetaFileTest, TopLevelKeysGoInTheirFixedOrderHoweverAPersonOrderedThem)
 	EXPECT_EQ(Reemit(shuffled).View(), FStringView(FullMeta));
 }
 
-TEST (MetaFileTest, LabelsAreSortedByBytesAndARepeatedOneGoes)
+TEST(MetaFileTest, LabelsAreSortedByBytesAndARepeatedOneGoes)
 {
 	const FString out = Reemit("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels: [ b, Z, a, b, Я ]\n");
-	EXPECT_EQ(out.View(), "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels:\n  - Z\n  - a\n  - b\n  - Я\n");
+	EXPECT_EQ(
+		out.View(), "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels:\n  - Z\n  - a\n  - b\n  - Я\n");
 }
 
-TEST (MetaFileTest, FormerNamesAndPathsAndAliasesKeepTheirOrder)
+TEST(MetaFileTest, FormerNamesAndPathsAndAliasesKeepTheirOrder)
 {
 	const FStringView bytes =
 		"FormatVersion: 1\n"
@@ -313,26 +316,28 @@ TEST (MetaFileTest, FormerNamesAndPathsAndAliasesKeepTheirOrder)
 	EXPECT_TRUE(Parse(bytes).bCanonical);
 }
 
-TEST (MetaFileTest, SettingsKeepTheirKeysInTheOrderReadUntilReflectionDeclaresOne)
+TEST(MetaFileTest, SettingsKeepTheirKeysInTheOrderReadUntilReflectionDeclaresOne)
 {
-	const FStringView bytes = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings:\n  Zed: 1\n  Alpha: 2\n";
+	const FStringView bytes =
+		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings:\n  Zed: 1\n  Alpha: 2\n";
 	EXPECT_TRUE(Parse(bytes).bCanonical);
 	EXPECT_EQ(Reemit(bytes).View(), bytes);
 }
 
-TEST (MetaFileTest, ValuesInsideATreeTakeTheirCanonicalStyle)
+TEST(MetaFileTest, ValuesInsideATreeTakeTheirCanonicalStyle)
 {
 	const FString out = Reemit(
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"
 		"Settings: { ScaleFactor: 1.50, Name: 'Rock', Quoted: '12' }\n"
 		"Targets: { Win64: { MaxSize: 1024 } }\n");
-	EXPECT_EQ(out.View(),
+	EXPECT_EQ(
+		out.View(),
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"
 		"Settings:\n  ScaleFactor: 1.50\n  Name: Rock\n  Quoted: \"12\"\n"
 		"Targets:\n  Win64:\n    MaxSize: 1024\n");
 }
 
-TEST (MetaFileTest, AKeyThatHoldsNothingReadsAsAbsentAndGoesOnTheNextWrite)
+TEST(MetaFileTest, AKeyThatHoldsNothingReadsAsAbsentAndGoesOnTheNextWrite)
 {
 	const FStringView bytes =
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nImporter:\nSettings: ~\nLabels:\nFormerNames: []\nCook: null\nChunk:\n";
@@ -342,7 +347,7 @@ TEST (MetaFileTest, AKeyThatHoldsNothingReadsAsAbsentAndGoesOnTheNextWrite)
 	EXPECT_EQ(Emit(result.Meta).View(), "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n");
 }
 
-TEST (MetaFileTest, SettingsVersionIsWrittenOnlyWithSettings)
+TEST(MetaFileTest, SettingsVersionIsWrittenOnlyWithSettings)
 {
 	const FStringView bytes = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettingsVersion: 2\n";
 	const SMetaParseResult result = Parse(bytes);
@@ -351,16 +356,17 @@ TEST (MetaFileTest, SettingsVersionIsWrittenOnlyWithSettings)
 	EXPECT_EQ(Emit(result.Meta).View(), "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n");
 }
 
-TEST (MetaFileTest, ACookRuleIsNormalisedToItsReflectedName)
+TEST(MetaFileTest, ACookRuleIsNormalisedToItsReflectedName)
 {
-	EXPECT_EQ(Reemit("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: editoronly\n").View(),
+	EXPECT_EQ(
+		Reemit("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: editoronly\n").View(),
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: EditorOnly\n");
 }
 
 
 // ---- GUIDs ----
 
-TEST (MetaFileTest, EverySpellingOfAGuidReadsAndIsNormalisedOnTheNextWrite)
+TEST(MetaFileTest, EverySpellingOfAGuidReadsAndIsNormalisedOnTheNextWrite)
 {
 	static constexpr FStringLiteral Spellings[] = {
 		"5d1e7a3b-9c0f-42d6-8e1a-2b3c4d5e6f70",
@@ -383,22 +389,24 @@ TEST (MetaFileTest, EverySpellingOfAGuidReadsAndIsNormalisedOnTheNextWrite)
 	}
 }
 
-TEST (MetaFileTest, AliasesAndTheNonceTakeTheSameSpellings)
+TEST(MetaFileTest, AliasesAndTheNonceTakeTheSameSpellings)
 {
 	const FString out = Reemit(
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"
 		"Aliases:\n  - 3F2A9C4E-7B1D-4E0F-9A8B-6C5D4E3F2A1B\n  - {1c7e0a9b-33d2-4f1e-9a6b-0c1d2e3f4a5b}\n"
 		"RebuildNonce: {1C7E0A9B33D24F1E9A6B0C1D2E3F4A5B}\n");
-	EXPECT_EQ(out.View(),
+	EXPECT_EQ(
+		out.View(),
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"
 		"Aliases:\n  - 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\n  - 1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b\n"
 		"RebuildNonce: 1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b\n");
 }
 
-TEST (MetaFileTest, AGuidWhoseTextSpellsANumberIsQuotedSoNoReaderTypesIt)
+TEST(MetaFileTest, AGuidWhoseTextSpellsANumberIsQuotedSoNoReaderTypesIt)
 {
 	// Generated GUIDs avoid this (SGuid::HasNumericText), but a person can type one.
-	for (const FStringView text : { FStringView("12345678901234567890123456789012"), FStringView("1234567890123456789012345678e123") })
+	for (const FStringView text :
+		{ FStringView("12345678901234567890123456789012"), FStringView("1234567890123456789012345678e123") })
 	{
 		SAssetMeta meta;
 		meta.Guid = MakeGuid(text);
@@ -415,7 +423,7 @@ TEST (MetaFileTest, AGuidWhoseTextSpellsANumberIsQuotedSoNoReaderTypesIt)
 
 // ---- Unknown keys ----
 
-TEST (MetaFileTest, UnknownKeysAreKeptAfterTheKnownOnesInFileOrderAndReported)
+TEST(MetaFileTest, UnknownKeysAreKeptAfterTheKnownOnesInFileOrderAndReported)
 {
 	const FStringView bytes =
 		"Zeta: 1\n"
@@ -444,12 +452,13 @@ TEST (MetaFileTest, UnknownKeysAreKeptAfterTheKnownOnesInFileOrderAndReported)
 	}
 	EXPECT_EQ(reported, 3u);
 
-	EXPECT_EQ(Emit(result.Meta).View(),
+	EXPECT_EQ(
+		Emit(result.Meta).View(),
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"
 		"Zeta: 1\nFuture:\n  Nested:\n    - a\n    - b: 2.50\nAlpha: null\n");
 }
 
-TEST (MetaFileTest, ACanonicalFileWithAnUnknownKeyIsStillCanonicalAndStillReported)
+TEST(MetaFileTest, ACanonicalFileWithAnUnknownKeyIsStillCanonicalAndStillReported)
 {
 	const FStringView bytes = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: Auto\nTomorrow: 5\n";
 	const SMetaParseResult result = Parse(bytes);
@@ -460,19 +469,22 @@ TEST (MetaFileTest, ACanonicalFileWithAnUnknownKeyIsStillCanonicalAndStillReport
 	EXPECT_EQ(Emit(result.Meta).View(), bytes);
 }
 
-TEST (MetaFileTest, DollarKeysFollowTheKnownOnesSinceAMetaStartsWithItsFormatVersion)
+TEST(MetaFileTest, DollarKeysFollowTheKnownOnesSinceAMetaStartsWithItsFormatVersion)
 {
-	const SMetaParseResult result = Parse("$version: 2\nCook: Auto\nFormatVersion: 1\n$type: T\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nTomorrow: 5\n");
+	const SMetaParseResult result = Parse(
+		"$version: 2\nCook: Auto\nFormatVersion: 1\n$type: T\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nTomorrow: 5\n");
 	ASSERT_EQ(result.State, EMetaParseState::Ok);
-	const FStringView canonical = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: Auto\n$version: 2\n$type: T\nTomorrow: 5\n";
+	const FStringView canonical =
+		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: Auto\n$version: 2\n$type: T\nTomorrow: 5\n";
 	EXPECT_EQ(Emit(result.Meta).View(), canonical);
 	EXPECT_TRUE(Parse(canonical).bCanonical);
 	EXPECT_EQ(Reemit(canonical).View(), canonical);
 }
 
-TEST (MetaFileTest, ANoteIsKeptInFileOrderAndNotReportedSinceAuthorsAreToldToUseIt)
+TEST(MetaFileTest, ANoteIsKeptInFileOrderAndNotReportedSinceAuthorsAreToldToUseIt)
 {
-	const FStringView canonical = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: Auto\nTomorrow: 5\n$note: \"1.50\"\n";
+	const FStringView canonical =
+		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: Auto\nTomorrow: 5\n$note: \"1.50\"\n";
 	const SMetaParseResult result = Parse(canonical);
 	ASSERT_EQ(result.State, EMetaParseState::Ok);
 	EXPECT_TRUE(result.bCanonical);
@@ -486,7 +498,7 @@ TEST (MetaFileTest, ANoteIsKeptInFileOrderAndNotReportedSinceAuthorsAreToldToUse
 	EXPECT_EQ(FindCode(alone, 0u), nullptr);
 }
 
-TEST (MetaFileTest, AnAssetKeyAtTheTopLevelLeavesTheMetaLinePerKeyAndItsIdentityReadable)
+TEST(MetaFileTest, AnAssetKeyAtTheTopLevelLeavesTheMetaLinePerKeyAndItsIdentityReadable)
 {
 	const FStringView bytes = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n$asset: x\nOther: 1\n";
 	const SMetaParseResult first = Parse(bytes);
@@ -509,9 +521,10 @@ TEST (MetaFileTest, AnAssetKeyAtTheTopLevelLeavesTheMetaLinePerKeyAndItsIdentity
 	EXPECT_EQ(Reemit(nested).View(), nested);
 }
 
-TEST (MetaFileTest, ALeadingZeroSurvivesARepairThatTouchesAnotherKey)
+TEST(MetaFileTest, ALeadingZeroSurvivesARepairThatTouchesAnotherKey)
 {
-	const FStringView bytes = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings:\n  Prefix: 007\nBuild: 007\n";
+	const FStringView bytes =
+		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings:\n  Prefix: 007\nBuild: 007\n";
 	SMetaParseResult result = Parse(bytes);
 	ASSERT_EQ(result.State, EMetaParseState::Ok);
 	EXPECT_TRUE(result.bCanonical);
@@ -527,7 +540,7 @@ TEST (MetaFileTest, ALeadingZeroSurvivesARepairThatTouchesAnotherKey)
 
 // A newer engine's meta is read for its identity and never written by this build: its layout (here a key its format orders
 // before Cook, which this build would move after it) is its own format's, so it is no META005 and EmitMeta refuses it.
-TEST (MetaFileTest, ANewerFormatVersionIsReadForItsIdentityAndNeverRewritten)
+TEST(MetaFileTest, ANewerFormatVersionIsReadForItsIdentityAndNeverRewritten)
 {
 	const FStringView bytes = "FormatVersion: 9\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nZone: north\nCook: Auto\n";
 	const SMetaParseResult result = Parse(bytes);
@@ -553,7 +566,7 @@ TEST (MetaFileTest, ANewerFormatVersionIsReadForItsIdentityAndNeverRewritten)
 
 // ---- Bytes the text does not show ----
 
-TEST (MetaFileTest, ABomIsAFactOfTheFileAndGoesOnTheNextWrite)
+TEST(MetaFileTest, ABomIsAFactOfTheFileAndGoesOnTheNextWrite)
 {
 	const SMetaParseResult result = Parse("\xEF\xBB\xBF" "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n");
 	EXPECT_EQ(result.State, EMetaParseState::Ok);
@@ -564,9 +577,10 @@ TEST (MetaFileTest, ABomIsAFactOfTheFileAndGoesOnTheNextWrite)
 	EXPECT_EQ(Emit(result.Meta).View(), "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n");
 }
 
-TEST (MetaFileTest, CrLfIsAFactOfTheFileAndAnErrorOfItsOwn)
+TEST(MetaFileTest, CrLfIsAFactOfTheFileAndAnErrorOfItsOwn)
 {
-	const SMetaParseResult result = Parse("FormatVersion: 1\r\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\r\nLabels:\r\n  - A\r\n");
+	const SMetaParseResult result =
+		Parse("FormatVersion: 1\r\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\r\nLabels:\r\n  - A\r\n");
 	EXPECT_EQ(result.State, EMetaParseState::Ok);
 	EXPECT_TRUE(result.bHasCrLf);
 	EXPECT_FALSE(result.bCanonical);
@@ -577,7 +591,7 @@ TEST (MetaFileTest, CrLfIsAFactOfTheFileAndAnErrorOfItsOwn)
 	EXPECT_EQ(Emit(result.Meta).View(), "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels:\n  - A\n");
 }
 
-TEST (MetaFileTest, CanonicalBytesCarryNoneOfThoseFacts)
+TEST(MetaFileTest, CanonicalBytesCarryNoneOfThoseFacts)
 {
 	const SMetaParseResult result = Parse(MaterialMeta);
 	EXPECT_FALSE(result.bHasBom);
@@ -585,7 +599,7 @@ TEST (MetaFileTest, CanonicalBytesCarryNoneOfThoseFacts)
 	EXPECT_FALSE(result.bInvalidUtf8);
 }
 
-TEST (MetaFileTest, AMissingFinalNewlineOrAStrayBlankLineIsNotCanonical)
+TEST(MetaFileTest, AMissingFinalNewlineOrAStrayBlankLineIsNotCanonical)
 {
 	EXPECT_FALSE(Parse("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70").bCanonical);
 	EXPECT_FALSE(Parse("FormatVersion: 1\n\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n").bCanonical);
@@ -594,7 +608,7 @@ TEST (MetaFileTest, AMissingFinalNewlineOrAStrayBlankLineIsNotCanonical)
 	EXPECT_FALSE(Parse("---\nFormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n").bCanonical);
 }
 
-TEST (MetaFileTest, TheHashIsOfTheRawBytesSoACopyVerifiesAByteForByteRestore)
+TEST(MetaFileTest, TheHashIsOfTheRawBytesSoACopyVerifiesAByteForByteRestore)
 {
 	const FStringView lf = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n";
 	const FStringView crlf = "FormatVersion: 1\r\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\r\n";
@@ -605,14 +619,15 @@ TEST (MetaFileTest, TheHashIsOfTheRawBytesSoACopyVerifiesAByteForByteRestore)
 
 // ---- Broken ----
 
-TEST (MetaFileTest, AParseErrorIsBrokenAndALoneGuidLineSurvivesIt)
+TEST(MetaFileTest, AParseErrorIsBrokenAndALoneGuidLineSurvivesIt)
 {
 	ExpectBroken("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings: { oops\n", { MakeGuid(GuidA) });
-	const SMetaParseResult result = Parse("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings: { oops\n");
+	const SMetaParseResult result =
+		Parse("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nSettings: { oops\n");
 	EXPECT_NE(FindCode(result, Meta004)->Line, 0u);
 }
 
-TEST (MetaFileTest, ConflictMarkersAreBrokenEvenWhereTheLinesWouldParseAndBothSidesGuidsSurvive)
+TEST(MetaFileTest, ConflictMarkersAreBrokenEvenWhereTheLinesWouldParseAndBothSidesGuidsSurvive)
 {
 	ExpectBroken(
 		"FormatVersion: 1\n"
@@ -627,10 +642,11 @@ TEST (MetaFileTest, ConflictMarkersAreBrokenEvenWhereTheLinesWouldParseAndBothSi
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels:\n"
 		"<<<<<<< HEAD\n  - A\n||||||| base\n=======\n  - B\n>>>>>>> feature\n",
 		{ MakeGuid(GuidA) });
-	EXPECT_EQ(FindCode(Parse("FormatVersion: 1\n<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"), Meta004)->Line, 2u);
+	EXPECT_EQ(
+		FindCode(Parse("FormatVersion: 1\n<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"), Meta004)->Line, 2u);
 }
 
-TEST (MetaFileTest, OneSideOfAConflictWithTheSameGuidOnBothSidesSalvagesItOnce)
+TEST(MetaFileTest, OneSideOfAConflictWithTheSameGuidOnBothSidesSalvagesItOnce)
 {
 	ExpectBroken(
 		"FormatVersion: 1\n<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: Auto\n=======\n"
@@ -638,14 +654,19 @@ TEST (MetaFileTest, OneSideOfAConflictWithTheSameGuidOnBothSidesSalvagesItOnce)
 		{ MakeGuid(GuidA) });
 }
 
-TEST (MetaFileTest, TwoGuidLinesAreBrokenAndBothSurviveInFileOrder)
+TEST(MetaFileTest, TwoGuidLinesAreBrokenAndBothSurviveInFileOrder)
 {
-	ExpectBroken("FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n",
+	ExpectBroken(
+		"FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n",
 		{ MakeGuid(GuidB), MakeGuid(GuidA) });
-	EXPECT_EQ(FindCode(Parse("FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"), Meta004)->Line, 3u);
+	EXPECT_EQ(
+		FindCode(
+			Parse("FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"),
+			Meta004)->Line,
+		3u);
 }
 
-TEST (MetaFileTest, SalvageReadsEverySpellingOfTheLine)
+TEST(MetaFileTest, SalvageReadsEverySpellingOfTheLine)
 {
 	static constexpr FStringLiteral Lines[] = {
 		"Guid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70",
@@ -665,7 +686,7 @@ TEST (MetaFileTest, SalvageReadsEverySpellingOfTheLine)
 	ExpectBroken("\xEF\xBB\xBF" "Guid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\r\nCook: [ unclosed\r\n", { MakeGuid(GuidA) });
 }
 
-TEST (MetaFileTest, SalvageTakesOnlyTopLevelGuidLinesThatHoldAGuid)
+TEST(MetaFileTest, SalvageTakesOnlyTopLevelGuidLinesThatHoldAGuid)
 {
 	static constexpr FStringLiteral Bodies[] = {
 		"  Guid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nCook: [ unclosed\n",        // nested, not this file's identity
@@ -682,17 +703,17 @@ TEST (MetaFileTest, SalvageTakesOnlyTopLevelGuidLinesThatHoldAGuid)
 	}
 }
 
-TEST (MetaFileTest, InvalidUtf8IsBrokenAndTheGuidLineStillReads)
+TEST(MetaFileTest, InvalidUtf8IsBrokenAndTheGuidLineStillReads)
 {
 	const SMetaParseResult result = Parse("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n# caf\xE9\n");
 	EXPECT_EQ(result.State, EMetaParseState::Broken);
 	EXPECT_TRUE(result.bInvalidUtf8);
-	EXPECT_EQ(result.SalvagedGuids, std::vector<SGuid>{ MakeGuid(GuidA) });
+	EXPECT_EQ(result.SalvagedGuids, std::vector<SGuid> { MakeGuid(GuidA) });
 	// A UTF-16 file is not valid UTF-8 either.
 	EXPECT_EQ(Parse("\xFF\xFEG\0u\0i\0d\0").State, EMetaParseState::Broken);
 }
 
-TEST (MetaFileTest, AFileThatHoldsNoMapIsBroken)
+TEST(MetaFileTest, AFileThatHoldsNoMapIsBroken)
 {
 	ExpectBroken("");
 	ExpectBroken("# only a comment\n");
@@ -700,7 +721,7 @@ TEST (MetaFileTest, AFileThatHoldsNoMapIsBroken)
 	ExpectBroken("- FormatVersion: 1\n");
 }
 
-TEST (MetaFileTest, TheRequiredKeysAreRequired)
+TEST(MetaFileTest, TheRequiredKeysAreRequired)
 {
 	ExpectBroken("Guid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n", { MakeGuid(GuidA) });
 	ExpectBroken("FormatVersion: 1\nCook: Auto\n");
@@ -708,7 +729,7 @@ TEST (MetaFileTest, TheRequiredKeysAreRequired)
 	ExpectBroken("FormatVersion:\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n", { MakeGuid(GuidA) });
 }
 
-TEST (MetaFileTest, AKnownKeyWithTheWrongShapeBreaksTheMetaRatherThanLosingTheKeyOnTheNextWrite)
+TEST(MetaFileTest, AKnownKeyWithTheWrongShapeBreaksTheMetaRatherThanLosingTheKeyOnTheNextWrite)
 {
 	static constexpr FStringLiteral Cases[] = {
 		"FormatVersion: one\n",
@@ -745,7 +766,8 @@ TEST (MetaFileTest, AKnownKeyWithTheWrongShapeBreaksTheMetaRatherThanLosingTheKe
 		const FString bytes = FString::Format("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n{}", line);
 		// A second FormatVersion is the parser's duplicate: move it into the Guid line's place.
 		const FString moved = FStringView(line).StartsWith("FormatVersion")
-			? FString::Format("{}Guid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n", line) : bytes;
+			? FString::Format("{}Guid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n", line)
+			: bytes;
 		ExpectBroken(moved.View(), { MakeGuid(GuidA) });
 		const SMetaParseResult result = Parse(moved.View());
 		const SDiagnostic* const broken = FindCode(result, Meta004);
@@ -755,7 +777,7 @@ TEST (MetaFileTest, AKnownKeyWithTheWrongShapeBreaksTheMetaRatherThanLosingTheKe
 	}
 }
 
-TEST (MetaFileTest, AWrongGuidValueIsBrokenWithNothingToSalvage)
+TEST(MetaFileTest, AWrongGuidValueIsBrokenWithNothingToSalvage)
 {
 	ExpectBroken("FormatVersion: 1\nGuid: nonsense\n");
 	ExpectBroken("FormatVersion: 1\nGuid: 00000000000000000000000000000000\n");
@@ -763,7 +785,7 @@ TEST (MetaFileTest, AWrongGuidValueIsBrokenWithNothingToSalvage)
 	ExpectBroken("FormatVersion: 1\nGuid: { a: 1 }\n");
 }
 
-TEST (MetaFileTest, ParsingAgainReplacesEverythingFromTheLastFile)
+TEST(MetaFileTest, ParsingAgainReplacesEverythingFromTheLastFile)
 {
 	SMetaParseResult result;
 	ParseMeta("FormatVersion: 1\r\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\r\nCook: [\r\n", result);
@@ -779,7 +801,7 @@ TEST (MetaFileTest, ParsingAgainReplacesEverythingFromTheLastFile)
 
 // ---- Refusals ----
 
-TEST (MetaFileTest, AMetaThatCannotBeWrittenFaithfullyIsRefused)
+TEST(MetaFileTest, AMetaThatCannotBeWrittenFaithfullyIsRefused)
 {
 	const auto expectRefused = [] (const SAssetMeta& Meta)
 	{

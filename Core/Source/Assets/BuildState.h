@@ -98,6 +98,7 @@ struct SBuildSourceStamp
 	}
 };
 
+
 /**
  * The stat a File input (IBuildContext::ReadInputFile, M9a decision 12) was hashed at: its size, write time and identity,
  * taken before and after the read and equal both times. The registry hashes lazily and never a file that has no record
@@ -117,6 +118,7 @@ struct SBuildFileStamp
 			&& std::memcmp(Identity.Bytes, Other.Identity.Bytes, sizeof(Identity.Bytes)) == 0;
 	}
 };
+
 
 /**
  * A step's last build. KeyBlob is the canonical KeyBlob it was keyed by (Assets/KeyWriter.h): kept so a rebuild can say
@@ -158,6 +160,7 @@ struct SBuildStateEntry
 	std::vector<SBuildFileStamp> FileStamps;
 };
 
+
 // Whether Find reads the step's KeyBlob too (a second record): only a rebuild-reason report needs it. ForEachStep and
 // ReadEntries take it from the read they make anyway (the build service's settings fast path, M8 decision 25).
 enum class EBuildStateRead : uint8
@@ -165,6 +168,7 @@ enum class EBuildStateRead : uint8
 	WithoutKeyBlob,
 	WithKeyBlob,
 };
+
 
 struct SBuildStateLogStats
 {
@@ -255,29 +259,37 @@ public:
 	bool Append (const SBuildStateEntry& Entry, FString* OutError = nullptr);
 
 	// The step's latest valid record; nullopt when there is none (a miss).
-	[[nodiscard]] std::optional<SBuildStateEntry> Find (const SBuildStepId& Step, EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
+	[[nodiscard]] std::optional<SBuildStateEntry> Find (
+		const SBuildStepId& Step,
+		EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
 	// A KeyBlob by its StaticKey, if the log holds it.
 	[[nodiscard]] std::optional<std::vector<uint8>> FindKeyBlob (const hash::SContentHash& StaticKey);
 
 	// Every step's latest record, in byte order of the step's fields, decoded from one read of the file. WithKeyBlob also
 	// gives each entry the KeyBlob it names from that read (none when the log no longer holds it): the owner's build
 	// service keeps them, so its fast path keys a settings-bearing step with no read of the log (M8 decision 25).
-	void ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit, EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
+	void ForEachStep (
+		TFunctionRef<void(const SBuildStateEntry&)> Visit,
+		EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
 	// The DDC keys of every step's latest record: what garbage collection must not evict (§7.4).
 	[[nodiscard]] std::vector<hash::SContentHash> CollectKeys ();
 	// CollectKeys of the log at File, read once and never opened for writing: for another mount's log,
 	// which its owner process may be appending to (ddc gc keeps what every known project's log names,
 	// a version-2 log's too). A file that is missing or not a log of this format or version 2 is left
 	// as it is - nullopt, OutError saying why - where Open would start it anew.
-	[[nodiscard]] static std::optional<std::vector<hash::SContentHash>> ReadKeys (const std::filesystem::path& File,
+	[[nodiscard]] static std::optional<std::vector<hash::SContentHash>> ReadKeys (
+		const std::filesystem::path& File,
 		FString* OutError = nullptr);
 	// Every step's latest record of the log at File, in byte order of the step's fields, read once and never opened for
 	// writing: a read-only or guest run's view of the owner's log (M6). WithKeyBlob also gives each entry the KeyBlob it
 	// names, from the same read (the build service's fast path keys a settings-bearing step with it, M8 decision 25); an
 	// entry whose blob the log no longer holds gets none. A version-2 log's entries have AnalyzeStamp 0. False, OutError
 	// saying why, for a file that is missing or not a log of this format or version 2 (nothing visited).
-	static bool ReadEntries (const std::filesystem::path& File, TFunctionRef<void (const SBuildStateEntry&)> Visit,
-		FString* OutError = nullptr, EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
+	static bool ReadEntries (
+		const std::filesystem::path& File,
+		TFunctionRef<void(const SBuildStateEntry&)> Visit,
+		FString* OutError = nullptr,
+		EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
 
 	// Rewrites the log with only the latest record of each step and the KeyBlobs those name.
 	bool Compact (FString* OutError = nullptr);
@@ -293,6 +305,7 @@ private:
 		uint32 Size = 0u;     // the whole record, framing included
 	};
 
+
 	// 128 bits of XXH3 of the step's fields as a record encodes them (four length-prefixed strings):
 	// no allocation per step, so 100k of them index in a few milliseconds. A record found by it is
 	// compared field by field with the step asked for, so even a collision is a miss, never a hit.
@@ -304,17 +317,19 @@ private:
 		[[nodiscard]] bool operator== (const SStepHash&) const = default;
 	};
 
+
 	struct SStepHashHasher
 	{
 		size_t operator() (const SStepHash& Hash) const noexcept { return static_cast<size_t>(Hash.Low); }
 	};
+
 
 	mutable std::mutex Mutex;
 	std::filesystem::path Path;
 	platform::CAppendFile Writer;
 	platform::CBlockingFileReader Reader;
 	bool bIndexLoaded = false;
-	uint64 FileSize = 0u;   // where the next record lands (this process is the only writer)
+	uint64 FileSize = 0u;                                              // where the next record lands (this process is the only writer)
 	std::unordered_map<SStepHash, SLocation, SStepHashHasher> Steps;   // step -> its latest record
 	std::unordered_map<hash::SContentHash, SLocation, hash::SContentHashHasher> KeyBlobs;
 	SBuildStateLogStats Stats;
@@ -330,11 +345,17 @@ private:
 	std::optional<SBuildStateEntry> FindLocked (const SBuildStepId& Step, EBuildStateRead Read);
 	// Every step's latest record the index names in Bytes (the whole file, of format Version), decoded, with its KeyBlob
 	// when Read asks for it, in byte order of the step's fields.
-	[[nodiscard]] std::vector<SBuildStateEntry> DecodeLatestSteps (std::span<const uint8> Bytes, uint8 Version, EBuildStateRead Read) const;
+	[[nodiscard]] std::vector<SBuildStateEntry> DecodeLatestSteps (
+		std::span<const uint8> Bytes,
+		uint8 Version,
+		EBuildStateRead Read) const;
 	// A log of this version holding only the latest record of each step the index names in Old (the whole file, of format
 	// Version: this one, or 2 for Open's rewrite) and the KeyBlobs those name, in byte order of the step's fields, each
 	// blob just before the first step naming it; OutSteps: how many steps it holds.
-	[[nodiscard]] std::vector<uint8> CompactBytes (std::span<const uint8> Old, uint8 Version, uint32* OutSteps = nullptr) const;
+	[[nodiscard]] std::vector<uint8> CompactBytes (
+		std::span<const uint8> Old,
+		uint8 Version,
+		uint32* OutSteps = nullptr) const;
 	bool OpenHandlesLocked (FString* OutError);
 };
 
@@ -364,6 +385,7 @@ struct SCrashedBuildStep
 	std::optional<hash::SContentHash> StaticKey;
 };
 
+
 class FRT_CORE_API CBuildJournal
 {
 public:
@@ -388,10 +410,15 @@ public:
 	// in byte order of their text form; empty for a missing file. With BegunBefore, a UTC time as the B lines write it
 	// ("2026-10-24T12:34:56Z"), only the steps whose B line is older: one that began at or after it may still be running in
 	// a writer that is alive (the build service passes its Owner.lock holder's start). A B line without a time is older.
-	[[nodiscard]] static std::vector<SCrashedBuildStep> ReadCrashedSteps (const std::filesystem::path& File, FStringView BegunBefore = {});
+	[[nodiscard]] static std::vector<SCrashedBuildStep> ReadCrashedSteps (
+		const std::filesystem::path& File,
+		FStringView BegunBefore = {});
 
 	// StaticKey, when given, is written into the B line (see the class comment).
-	bool BeginStep (const SBuildStepId& Step, FString* OutError = nullptr, const hash::SContentHash* StaticKey = nullptr);
+	bool BeginStep (
+		const SBuildStepId& Step,
+		FString* OutError = nullptr,
+		const hash::SContentHash* StaticKey = nullptr);
 	// Clears the step's crashed state too (it ran to its end).
 	bool EndStep (const SBuildStepId& Step, EBuildStatus Result, FString* OutError = nullptr);
 	// The user's Retry: the step is no longer crashed.
@@ -401,7 +428,7 @@ private:
 	mutable std::mutex Mutex;
 	std::filesystem::path Path;
 	platform::CAppendFile Writer;
-	std::vector<FString> Crashed;   // text forms, sorted
+	std::vector<FString> Crashed;                                 // text forms, sorted
 	std::vector<std::optional<hash::SContentHash>> CrashedKeys;   // Crashed's StaticKeys, in its order
 
 	bool AppendLineLocked (FStringView Line, FString* OutError);

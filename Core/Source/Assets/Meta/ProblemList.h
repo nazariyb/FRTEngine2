@@ -56,6 +56,7 @@ class CRegistryView;
 // a mount root).
 [[nodiscard]] FRT_CORE_API FStringView GetProblemAsset (FStringView Subject) noexcept;
 
+
 struct SProblemEntry
 {
 	SDiagnostic Problem;
@@ -63,6 +64,7 @@ struct SProblemEntry
 	FString Type;           // the $Type of Asset's record; empty when Asset has none (an orphan meta, a folder, a root)
 	bool bFolder = false;   // Asset is a folder or a mount root of the view
 };
+
 
 /**
  * The panel's options: every mount of Registry, the rule files' Validation: severities, and each mount's provider as the
@@ -73,7 +75,10 @@ struct SProblemEntry
 
 // RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Reads files and asks
 // the providers: on a worker.
-[[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const SValidateOptions& Options);
+[[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListAssetProblems (
+	const CRegistryView& View,
+	const SValidateOptions& Options);
+
 
 struct SProblemFilter
 {
@@ -87,6 +92,7 @@ struct SProblemFilter
 	[[nodiscard]] FRT_CORE_API bool Matches (const SProblemEntry& Entry) const;
 };
 
+
 // One asset's entries that match the filter, in the list's order.
 struct SProblemGroup
 {
@@ -96,8 +102,11 @@ struct SProblemGroup
 	std::vector<uint32> Entries;   // indices into the list
 };
 
+
 // The matching entries grouped by asset, the groups ordered by asset (portable fold, then bytes).
-[[nodiscard]] FRT_CORE_API std::vector<SProblemGroup> GroupProblems (std::span<const SProblemEntry> Entries, const SProblemFilter& Filter);
+[[nodiscard]] FRT_CORE_API std::vector<SProblemGroup> GroupProblems (
+	std::span<const SProblemEntry> Entries,
+	const SProblemFilter& Filter);
 
 // The distinct types of Entries, sorted (the type filter's choices).
 [[nodiscard]] FRT_CORE_API std::vector<FString> GetProblemTypes (std::span<const SProblemEntry> Entries);
@@ -108,7 +117,9 @@ struct SProblemGroup
 
 // "Open file at line": the file Problem names (File, relative to the owner root of its subject's mount), else its asset on
 // disk; nullopt when neither is a path of a mount.
-[[nodiscard]] FRT_CORE_API std::optional<std::filesystem::path> GetProblemFilePath (const SDiagnostic& Problem, const CMountTable& Mounts);
+[[nodiscard]] FRT_CORE_API std::optional<std::filesystem::path> GetProblemFilePath (
+	const SDiagnostic& Problem,
+	const CMountTable& Mounts);
 
 enum class EProblemFixKind : uint8
 {
@@ -117,14 +128,16 @@ enum class EProblemFixKind : uint8
 	Note,    // a message only: Text
 };
 
+
 struct SProblemFixIt
 {
 	EProblemFixKind Kind = EProblemFixKind::Note;
-	FString Label;            // the button's text
-	FString Text;             // Copy: the command; Note: the message; Apply: what it does
-	SLifecycleAction Action;  // Apply only
-	FString Disabled;         // Apply: why this process cannot run it (empty: it can)
+	FString Label;             // the button's text
+	FString Text;              // Copy: the command; Note: the message; Apply: what it does
+	SLifecycleAction Action;   // Apply only
+	FString Disabled;          // Apply: why this process cannot run it (empty: it can)
 };
+
 
 struct SProblemFixContext
 {
@@ -133,8 +146,12 @@ struct SProblemFixContext
 	const CRegistryView* View = nullptr;   // the live view: tells a lost meta's "create it again" from a new identity
 };
 
+
 // What Problem offers here (see the header comment). Owner thread: it asks Repairs.
-[[nodiscard]] FRT_CORE_API std::vector<SProblemFixIt> GetProblemFixIts (const SDiagnostic& Problem, const SProblemFixContext& Context);
+[[nodiscard]] FRT_CORE_API std::vector<SProblemFixIt> GetProblemFixIts (
+	const SDiagnostic& Problem,
+	const SProblemFixContext& Context);
+
 
 /**
  * A fix-it applied in a live host: ApplyFix queued it as Ticket, and the panel shows its outcome. The lifecycle says what
@@ -151,13 +168,27 @@ struct SPendingFix
 	uint64 DoneMs = 0u;   // when the lifecycle was first seen to have applied it (0: not yet)
 };
 
-enum class EFixOutcome : uint8 { Pending, Fixed, Refused, NotApplied, NoChange };
+
+enum class EFixOutcome : uint8
+{
+	Pending,
+	Fixed,
+	Refused,
+	NotApplied,
+	NoChange
+};
 
 inline constexpr uint64 FixOutcomeTimeoutMs = 30000u;
 
 [[nodiscard]] FRT_CORE_API SPendingFix MakePendingFix (const SDiagnostic& Problem, FStringView Label, uint64 Ticket);
 // Result and ResultMessage: GetFixResult(Fix.Ticket) now. Entries: the latest list, made from a view acquired at ListMs (the
 // lifecycle's clock, GetLifecycleNowMs). OutMessage: a refusal's message, or why it was not applied. Sets Fix.DoneMs.
-[[nodiscard]] FRT_CORE_API EFixOutcome ResolvePendingFix (SPendingFix& Fix, EFixResult Result, FStringView ResultMessage,
-	std::span<const SProblemEntry> Entries, uint64 ListMs, uint64 NowMs, FString* OutMessage = nullptr);
+[[nodiscard]] FRT_CORE_API EFixOutcome ResolvePendingFix (
+	SPendingFix& Fix,
+	EFixResult Result,
+	FStringView ResultMessage,
+	std::span<const SProblemEntry> Entries,
+	uint64 ListMs,
+	uint64 NowMs,
+	FString* OutMessage = nullptr);
 }

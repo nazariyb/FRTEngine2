@@ -66,28 +66,29 @@ inline constexpr uint32 CpuDataPoolColumn = 0u;
 // §8.7's TLSF high-water mark: 90% of the engine's 2 GB arena (CEngine's primary CMemoryPool).
 inline constexpr uint64 CpuDataHighWaterBytes = 2ull * 1024u * 1024u * 1024u / 10u * 9u;
 
+
 class FRT_CORE_API CCpuDataPool final : public IResidencyPool
 {
 public:
 	CCpuDataPool (CStreamableManager::SImpl& InManager, uint64 InBudgetBytes, uint32 InSoftCacheMinFrames) noexcept;
 	// Stops watching its TLSF pool.
-	~CCpuDataPool () override;
+	virtual ~CCpuDataPool () override;
 
 	CCpuDataPool (const CCpuDataPool&) = delete;
 	CCpuDataPool& operator= (const CCpuDataPool&) = delete;
 
 	// ---- IResidencyPool ----
-	[[nodiscard]] FStringLiteral GetName () const override;
-	[[nodiscard]] uint64 GetBudgetBytes () const override;
+	[[nodiscard]] virtual FStringLiteral GetName () const override;
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override;
 	// Every slot's CPU charge, whatever its pool (see Charges above): what the budget, eviction and admission act on.
-	[[nodiscard]] uint64 GetResidentBytes () const override;
-	void TickCpu (const SResidencyContext& Context) override;
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override;
+	virtual void TickCpu (const SResidencyContext& Context) override;
 	// Evicts Cached slots in eviction order until BytesToFree are freed or none is left - its own and other pools' that keep
 	// heap bytes (M9b decision 10); Opportunistic skips slots used in the last SoftCacheMinFrames frames, Shutdown evicts every
 	// one. Returns the bytes freed (this pool's resident bytes' drop).
-	uint64 Trim (uint64 BytesToFree, ETrimReason Reason) override;
+	virtual uint64 Trim (uint64 BytesToFree, ETrimReason Reason) override;
 	// No asynchronous work of its own.
-	[[nodiscard]] bool IsIdle () const override;
+	[[nodiscard]] virtual bool IsIdle () const override;
 
 	// [Assets] CpuDataBudgetMB in bytes; a change takes effect at the next admission check and TickCpu.
 	void SetBudgetBytes (uint64 Bytes) noexcept;
@@ -107,7 +108,7 @@ public:
 	// M9b decision 12's line, after Pump step 8's budget walk for this pool: still over budget, it logs once per crossing (the
 	// held bytes: its charges now; MeshBytes, asked only then: those of other pools' slots that keep heap bytes); under budget,
 	// the next crossing logs again. Main thread (the manager's EvictOverBudget).
-	void NoteBudgetWalkEnded (TFunctionRef<uint64 ()> MeshBytes);
+	void NoteBudgetWalkEnded (TFunctionRef<uint64()> MeshBytes);
 
 	/**
 	 * Watches Pool's allocated bytes: when an allocation takes them to ThresholdBytes or more (CpuDataHighWaterBytes in the
@@ -131,6 +132,7 @@ private:
 	uint64 HighWaterBytes = 0u;
 	bool bHighWater = false;
 };
+
 
 // The manager's CpuData pool (main thread): what the asset stage gives SetDataTypesPool, and what tests trim and watch.
 [[nodiscard]] FRT_CORE_API CCpuDataPool& GetCpuDataPool (CStreamableManager& Manager);

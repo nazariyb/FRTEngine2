@@ -29,10 +29,7 @@ public:
 		: Window(MakeParams())
 	{}
 
-	~COffScreenWindow ()
-	{
-		DestroyWindow(Window.GetHandle());
-	}
+	~COffScreenWindow () { DestroyWindow(Window.GetHandle()); }
 
 	static SWindowParams MakeParams ()
 	{
@@ -48,6 +45,7 @@ public:
 
 	CWindow Window;
 };
+
 
 RECT WindowRect (HWND Window)
 {
@@ -89,7 +87,8 @@ UINT PrimaryMonitorDpi ()
 // screen with the primary monitor's DPI at its present size and stayed on the screen (CWindow::StayOnScreen).
 const char* NoPlaceOffScreen (const CWindow& Window)
 {
-	return Window.GetPresence() == EWindowPresence::OffScreen ? ""
+	return Window.GetPresence() == EWindowPresence::OffScreen
+		? ""
 		: "no place off screen has the primary monitor's DPI for this window on this desktop";
 }
 
@@ -178,4 +177,4 @@ TEST(WindowPresenceTest, ImmersiveModeGivesAnOffScreenWindowTheMonitorsSizeAndBa
 	ExpectNotActivated(window);
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

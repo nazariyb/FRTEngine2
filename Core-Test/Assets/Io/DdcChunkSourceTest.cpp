@@ -74,12 +74,14 @@ SDdcValue MakeValue (FStringView Name, std::vector<uint8> Bytes)
 	return value;
 }
 
+
 class DdcChunkSourceTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Кеш як фрагменти 缓存 😀 {}", platform::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Кеш як фрагменти 缓存 😀 {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
@@ -87,7 +89,7 @@ protected:
 		ASSERT_TRUE(Ddc.Open(Dir / FStringView("Сховище").ToPath(), &error)) << error.CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Ddc.Close();
 		std::error_code ec;
@@ -135,6 +137,7 @@ protected:
 	std::vector<hash::SContentHash> Keys;
 };
 
+
 // The raw bytes of a chunk result, decoded as its codec says (what the decoder will do on a worker).
 std::optional<std::vector<uint8>> Decode (const SIoChunkResult& Chunk)
 {
@@ -164,9 +167,12 @@ TEST_F(DdcChunkSourceTest, ValuesPutLocatedAndPublishedReadBackThroughTheDispatc
 		PutAndLocate(1u, { MakeValue("Header", inlineStored), MakeValue("Data", inlineZstd) });
 	const std::vector<SDdcValueLocation> externalLocations =
 		PutAndLocate(2u, { MakeValue("Header", externalStored), MakeValue("Data", externalZstd) });
-	const std::vector<SDdcValueLocation> mixedLocations =
-		PutAndLocate(3u, { MakeValue("Header", RandomBytes(100u, 5u)), MakeValue("Mip0", RandomBytes(200u * 1024u, 6u)),
-			MakeValue("Mip1", HalfZeroBytes(500u * 1024u, 7u)) });
+	const std::vector<SDdcValueLocation> mixedLocations = PutAndLocate(
+		3u,
+		{
+			MakeValue("Header", RandomBytes(100u, 5u)), MakeValue("Mip0", RandomBytes(200u * 1024u, 6u)),
+			MakeValue("Mip1", HalfZeroBytes(500u * 1024u, 7u))
+		});
 	ASSERT_EQ(inlineLocations.size(), 2u);
 	ASSERT_EQ(externalLocations.size(), 2u);
 	ASSERT_EQ(mixedLocations.size(), 3u);
@@ -223,7 +229,8 @@ TEST_F(DdcChunkSourceTest, ValuesPutLocatedAndPublishedReadBackThroughTheDispatc
 			EXPECT_EQ(dispatcher.GetChunkCount(assets[a]), expected[a].size());
 			for (uint32 i = 0u; i < expected[a].size(); ++i)
 			{
-				const SIoChunkId id = SIoChunkId::Make(assets[a], static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk);
+				const SIoChunkId id = SIoChunkId::Make(
+					assets[a], static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk);
 				EXPECT_EQ(dispatcher.GetChunkSize(id), (*locations[a])[i].StoredSize);
 				batch.Add(id, {}, HAsset { a + 1u, 1u }, 1u);
 			}
@@ -250,10 +257,12 @@ TEST_F(DdcChunkSourceTest, ValuesPutLocatedAndPublishedReadBackThroughTheDispatc
 				EXPECT_EQ(chunk.RawHash, hash::HashContent(expected[a][i]));
 
 				// The stored bytes, exactly as the DDC wrote them at that place on disk.
-				const std::optional<std::vector<uint8>> file = platform::ReadFileBytes(Ddc.GetRoot() / location.File.ToPath());
+				const std::optional<std::vector<uint8>> file =
+					platform::ReadFileBytes(Ddc.GetRoot() / location.File.ToPath());
 				ASSERT_TRUE(file.has_value());
 				ASSERT_LE(location.Offset + location.StoredSize, file->size());
-				EXPECT_EQ(0, std::memcmp(chunk.Block.GetData(), file->data() + location.Offset, chunk.StoredSize)) << "chunk " << i;
+				EXPECT_EQ(0, std::memcmp(chunk.Block.GetData(), file->data() + location.Offset, chunk.StoredSize))
+					<< "chunk " << i;
 				// And decoded, the raw bytes.
 				const std::optional<std::vector<uint8>> raw = Decode(chunk);
 				ASSERT_TRUE(raw.has_value()) << "chunk " << i;
@@ -274,13 +283,16 @@ TEST_F(DdcChunkSourceTest, ValuesPutLocatedAndPublishedReadBackThroughTheDispatc
 		ASSERT_TRUE(fileIndex.has_value());
 		dispatcher.CloseFile(*fileIndex);
 		std::error_code ec;
-		ASSERT_TRUE(std::filesystem::remove(Ddc.GetRoot() / externalLocations[1].File.ToPath(), ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+		ASSERT_TRUE(std::filesystem::remove(Ddc.GetRoot() / externalLocations[1].File.ToPath(), ec))
+			<< FString::FromUtf8Lossy(ec.message()).CStr();
 		CIoBatch again = dispatcher.NewBatch(ELoadPriority::High);
 		for (uint32 a = 0u; a < 2u; ++a)
 		{
 			for (uint32 i = 0u; i < expected[a].size(); ++i)
 			{
-				again.Add(SIoChunkId::Make(assets[a], static_cast<uint16>(i), EIoChunkKind::Bulk), {}, HAsset { a + 1u, 1u }, 2u);
+				again.Add(
+					SIoChunkId::Make(assets[a], static_cast<uint16>(i), EIoChunkKind::Bulk), {}, HAsset { a + 1u, 1u },
+					2u);
 			}
 		}
 		ASSERT_EQ(again.Issue(), 2u);

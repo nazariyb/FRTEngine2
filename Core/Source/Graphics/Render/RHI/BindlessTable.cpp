@@ -15,7 +15,9 @@ void CBindlessTable::Init (nvrhi::IDevice* InDevice, uint32 InCapacity)
 
 	// Every pipeline lists this layout (brief 2.7): all stages, from slot 0, mutable SRV, UAV and CBV descriptors.
 	nvrhi::BindlessLayoutDesc layoutDesc;
-	layoutDesc.setVisibility(nvrhi::ShaderType::All).setFirstSlot(0u).setMaxCapacity(Capacity)
+	layoutDesc.setVisibility(nvrhi::ShaderType::All)
+		.setFirstSlot(0u)
+		.setMaxCapacity(Capacity)
 		.setLayoutType(nvrhi::BindlessLayoutDesc::LayoutType::MutableSrvUavCbv);
 	Layout = Device->createBindlessLayout(layoutDesc);
 	Table = Layout ? Device->createDescriptorTable(Layout) : nullptr;
@@ -31,8 +33,11 @@ void CBindlessTable::Init (nvrhi::IDevice* InDevice, uint32 InCapacity)
 	{
 		// Every shader indexes ResourceDescriptorHeap with the slot itself: a table anywhere else would make each one
 		// read another descriptor, without a message from anything.
-		log::Error("rhi", "error: the bindless table holds {} slots from heap index {}, where {} from 0 were asked for: something "
-			"allocated from nvrhi's shader-visible heap before it", Table->getCapacity(), FirstDescriptor, Capacity);
+		log::Error(
+			"rhi",
+			"error: the bindless table holds {} slots from heap index {}, where {} from 0 were asked for: something "
+			"allocated from nvrhi's shader-visible heap before it",
+			Table->getCapacity(), FirstDescriptor, Capacity);
 		throw std::runtime_error("nvrhi: the bindless table does not start at heap index 0");
 	}
 
@@ -95,7 +100,8 @@ void CBindlessTable::Write (uint32 Slot, nvrhi::BindingSetItem Item)
 	const bool bWritten = Device->writeDescriptorTable(Table, Item);
 	if (!bWritten)
 	{
-		log::Error("rhi", "error: slot {} of the bindless table ({} slots) was not written (binding type {})", Slot, Capacity,
+		log::Error(
+			"rhi", "error: slot {} of the bindless table ({} slots) was not written (binding type {})", Slot, Capacity,
 			static_cast<uint32>(Item.type));
 		frt_assert(false);
 	}

@@ -91,7 +91,8 @@ constexpr double WaitSeconds = test::CGpuSceneWorld::WaitSeconds;
 {
 	if (Reused.Index != Freed.Index || Reused.Generation == Freed.Generation)
 	{
-		return ::testing::AssertionFailure() << "the scenario needs the freed index reused at the next generation: freed <" << Freed.Index << ","
+		return ::testing::AssertionFailure()
+			<< "the scenario needs the freed index reused at the next generation: freed <" << Freed.Index << ","
 			<< Freed.Generation << ">, new <" << Reused.Index << "," << Reused.Generation << ">";
 	}
 	return ::testing::AssertionSuccess();
@@ -143,7 +144,8 @@ constexpr double WaitSeconds = test::CGpuSceneWorld::WaitSeconds;
 	CGpuSceneTestAccess::UpdateMaterials(scene, { slotB });
 	if (CGpuSceneTestAccess::TableRow(scene, slotB).Roughness != 0.75f)
 	{
-		return ::testing::AssertionFailure() << "B's row holds roughness " << CGpuSceneTestAccess::TableRow(scene, slotB).Roughness << ", not B's 0.75";
+		return ::testing::AssertionFailure()
+			<< "B's row holds roughness " << CGpuSceneTestAccess::TableRow(scene, slotB).Roughness << ", not B's 0.75";
 	}
 	if (CGpuSceneTestAccess::RowIndex(scene, slotB) == rowA)
 	{
@@ -151,9 +153,11 @@ constexpr double WaitSeconds = test::CGpuSceneWorld::WaitSeconds;
 	}
 	if (CGpuSceneTestAccess::EntryCount(scene) != 2u)
 	{
-		return ::testing::AssertionFailure() << "B has no entry of its own: " << CGpuSceneTestAccess::EntryCount(scene) << " entries";
+		return ::testing::AssertionFailure()
+			<< "B has no entry of its own: " << CGpuSceneTestAccess::EntryCount(scene) << " entries";
 	}
-	if (CGpuSceneTestAccess::EnsuredUpdate(scene, slotA) != ensuredA || CGpuSceneTestAccess::TableRow(scene, slotA).Roughness != 0.25f)
+	if (CGpuSceneTestAccess::EnsuredUpdate(scene, slotA) != ensuredA
+		|| CGpuSceneTestAccess::TableRow(scene, slotA).Roughness != 0.25f)
 	{
 		return ::testing::AssertionFailure() << "A's entry was read or written after A's slot was freed";
 	}
@@ -189,7 +193,8 @@ constexpr double WaitSeconds = test::CGpuSceneWorld::WaitSeconds;
 	uint32 setA = ~0u;
 	uint64 lastUsedA = 0u;
 	{
-		const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(1u, 1.0f), material);
+		const assets::TAssetPtr<graphics::SRenderModel> a =
+			graphics::SRenderModel::FromMesh(MakeFan(1u, 1.0f), material);
 		if (!a.IsReady())
 		{
 			return ::testing::AssertionFailure() << "model A is not Ready";
@@ -239,22 +244,27 @@ constexpr double WaitSeconds = test::CGpuSceneWorld::WaitSeconds;
 	const CGpuSceneTestAccess::SModelEntryView entryB = CGpuSceneTestAccess::ModelEntry(scene, slotB);
 	if (entryB.TriangleCount != 4u || entryB.BoundsMax.x != 10.0f)
 	{
-		return ::testing::AssertionFailure() << "B is drawn with " << entryB.TriangleCount << " triangles and bounds up to x " << entryB.BoundsMax.x
+		return ::testing::AssertionFailure()
+			<< "B is drawn with " << entryB.TriangleCount << " triangles and bounds up to x " << entryB.BoundsMax.x
 			<< ": not B's geometry (4 triangles, up to x 10)";
 	}
 	if (CGpuSceneTestAccess::ModelEntryCount(scene) != 2u)
 	{
-		return ::testing::AssertionFailure() << "B has no entry of its own: " << CGpuSceneTestAccess::ModelEntryCount(scene) << " entries";
+		return ::testing::AssertionFailure()
+			<< "B has no entry of its own: " << CGpuSceneTestAccess::ModelEntryCount(scene) << " entries";
 	}
 	if (entryB.Mesh != b->Mesh.Handle || !entryB.bMeshUsed)
 	{
 		return ::testing::AssertionFailure() << "B's entry does not hold a use of B's mesh";
 	}
 	const assets::SGeometryPoolStats after = world.Stats();
-	if (after.Used != before.Used + 1u || after.Published != before.Published + 1u || world.Device.Sets.size() != setsBefore + 1u)
+	if (after.Used != before.Used + 1u || after.Published != before.Published + 1u
+		|| world.Device.Sets.size() != setsBefore + 1u)
 	{
-		return ::testing::AssertionFailure() << "B's mesh was not used, written and published once: used " << before.Used << " -> " << after.Used
-			<< ", published " << before.Published << " -> " << after.Published << ", buffer sets " << setsBefore << " -> " << world.Device.Sets.size();
+		return ::testing::AssertionFailure()
+			<< "B's mesh was not used, written and published once: used " << before.Used << " -> " << after.Used
+			<< ", published " << before.Published << " -> " << after.Published << ", buffer sets " << setsBefore
+			<< " -> " << world.Device.Sets.size();
 	}
 	if (CGpuSceneTestAccess::ModelEntry(scene, slotA).LastUsedFrame != lastUsedA)
 	{
@@ -291,11 +301,14 @@ TEST(GpuSceneKeyTest, AMaterialSlotFreedAndReusedAtItsIndexGetsANewEntryAndRowAn
 		bySlotIndex = RunMaterialScenario();
 	}
 	EXPECT_FALSE(bySlotIndex) << "keyed by the slot index alone the scenario must fail, and it held";
-	std::printf("[ key      ] material, keyed by slot index: %s\n", bySlotIndex ? "held (wrong)" : bySlotIndex.message());
+	std::printf(
+		"[ key      ] material, keyed by slot index: %s\n", bySlotIndex ? "held (wrong)" : bySlotIndex.message());
 #endif
 }
 
-TEST(GpuSceneKeyTest, AModelSlotFreedAndReusedAtItsIndexGetsANewEntryWhoseMeshIsUsedAndWrittenAndTheFreedEntryGoesBy600Updates)
+TEST(
+	GpuSceneKeyTest,
+	AModelSlotFreedAndReusedAtItsIndexGetsANewEntryWhoseMeshIsUsedAndWrittenAndTheFreedEntryGoesBy600Updates)
 {
 	FRT_TEST_MEMORY_POOL();
 	EXPECT_TRUE(RunModelScenario());
@@ -324,7 +337,8 @@ TEST(GpuSceneKeyTest, AModelEntrysRowsFollowItsPublishedMeshAndItsOwnContentVers
 	const assets::TAssetPtr<graphics::SRenderModel> b = graphics::SRenderModel::FromMesh(MakeFan(3u, 2.0f), material);
 	ASSERT_TRUE(a.IsReady() && b.IsReady());
 	ASSERT_NE(a->Mesh.Handle, b->Mesh.Handle);
-	ASSERT_EQ(world.World().Table.GetContentVersion(a->Mesh.Handle), world.World().Table.GetContentVersion(b->Mesh.Handle))
+	ASSERT_EQ(
+		world.World().Table.GetContentVersion(a->Mesh.Handle), world.World().Table.GetContentVersion(b->Mesh.Handle))
 		<< "the scenario needs both meshes at one ContentVersion";
 	const std::vector<graphics::SSceneInstance> both { InstanceOf(a, 1u), InstanceOf(b, 2u) };
 	ASSERT_TRUE(world.FramesUntilDrawn(both, 2u));
@@ -342,7 +356,8 @@ TEST(GpuSceneKeyTest, AModelEntrysRowsFollowItsPublishedMeshAndItsOwnContentVers
 	const CGpuSceneTestAccess::SModelUpdate meshSwap = world.Frame(afterSwap);
 	const CGpuSceneTestAccess::SModelEntryView entry = CGpuSceneTestAccess::ModelEntry(scene, a.GetSlot());
 	EXPECT_EQ(entry.Mesh, b->Mesh.Handle);
-	EXPECT_EQ(entry.TriangleCount, 3u) << "A's rows still describe its old mesh: 1 triangle where its payload's mesh has 3";
+	EXPECT_EQ(entry.TriangleCount, 3u)
+		<< "A's rows still describe its old mesh: 1 triangle where its payload's mesh has 3";
 	EXPECT_EQ(entry.BoundsMax.x, 8.0f) << "A's bounds are not its new mesh's";
 	EXPECT_TRUE(meshSwap.bGeometryTableDirty) << "the table keeps A's rows over the old mesh's buffers and SRVs";
 	EXPECT_TRUE(meshSwap.bChanged);
@@ -354,7 +369,9 @@ TEST(GpuSceneKeyTest, AModelEntrysRowsFollowItsPublishedMeshAndItsOwnContentVers
 	const CGpuSceneTestAccess::SModelUpdate modelSwap = world.Frame(afterSwap);
 	EXPECT_TRUE(modelSwap.bGeometryTableDirty) << "a model whose ContentVersion moved keeps its old material rows";
 	EXPECT_TRUE(modelSwap.bChanged);
-	EXPECT_EQ(CGpuSceneTestAccess::ModelEntry(scene, a.GetSlot()).ContentVersion, world.World().Table.GetContentVersion(a.GetSlot()));
+	EXPECT_EQ(
+		CGpuSceneTestAccess::ModelEntry(scene, a.GetSlot()).ContentVersion,
+		world.World().Table.GetContentVersion(a.GetSlot()));
 	EXPECT_FALSE(world.Frame(afterSwap).bGeometryTableDirty);
 	EXPECT_EQ(world.Device.Violations, 0u);
 }
@@ -369,7 +386,8 @@ TEST(GpuSceneKeyTest, ADrawnModelWhoseMeshPublishesNothingReleasesItsBlas)
 	graphics::CGpuScene& scene = world.Scene;
 	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 5u);
 	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(2u, 1.0f), material);
-	const assets::TAssetPtr<graphics::SRenderModel> empty = graphics::SRenderModel::FromMesh(graphics::SMesh(), material);
+	const assets::TAssetPtr<graphics::SRenderModel> empty =
+		graphics::SRenderModel::FromMesh(graphics::SMesh(), material);
 	ASSERT_TRUE(a.IsReady() && empty.IsReady());
 	const graphics::SSceneInstance drawn = InstanceOf(a, 1u);
 	ASSERT_TRUE(world.FramesUntilDrawn(std::span<const graphics::SSceneInstance>(&drawn, 1u), 1u));
@@ -404,7 +422,8 @@ TEST(GpuSceneKeyTest, ARebuildAfterTheScenesEntriesWereDroppedUploadsOneCookedMe
 	for (uint32 n = 1u; n <= 3u; ++n)
 	{
 		const assets::SAssetId64 modelId = world.Models.AddCookedModel(test::TestGuid(100u + n), n);
-		assets::CStreamableHandle& handle = handles.emplace_back(world.World().Get().Request(std::span<const assets::SAssetId64>(&modelId, 1u)));
+		assets::CStreamableHandle& handle =
+			handles.emplace_back(world.World().Get().Request(std::span<const assets::SAssetId64>(&modelId, 1u)));
 		ASSERT_TRUE(handle.WaitUntilComplete(WaitSeconds));
 		models.push_back(handle.Get<graphics::SRenderModel>(0u));
 		ASSERT_TRUE(models.back().IsReady()) << "cooked model " << n;
@@ -457,12 +476,14 @@ TEST(GpuSceneKeyTest, ARebuildAfterTheScenesEntriesWereDroppedUploadsOneCookedMe
 	EXPECT_EQ(world.Stats().UploadsCooked, 6u) << "the rebuild uploads each cooked mesh once more";
 	EXPECT_EQ(world.Device.Sets.size(), sets + 4u) << "three cooked meshes and the transient written into new buffers";
 	EXPECT_EQ(world.Device.Violations, 0u);
-	std::printf("[ key      ] cooked mesh uploads: 3 at the build, +0 on a redraw, +%u after the entries were dropped\n",
+	std::printf(
+		"[ key      ] cooked mesh uploads: 3 at the build, +0 on a redraw, +%u after the entries were dropped\n",
 		world.Stats().UploadsCooked - 3u);
 }
 
 
 // ---------------- M9b decision 17: a model without its BLAS is drawn and an inactive TLAS instance ----------------
+
 
 namespace
 {
@@ -484,6 +505,7 @@ std::vector<uint64> KeysOf (const CGpuSceneTestAccess::SModelUpdate& Update)
 	return keys;
 }
 
+
 // Five fans of 1 to 5 triangles drawn as instances of keys 3, 1, 5, 2, 4 for eight Updates over a scene whose pool is attached
 // at BlasBuildsPerFrame Count: per Update, the TLAS instances' keys in order and how many named no BLAS.
 struct SFiveFans
@@ -491,6 +513,7 @@ struct SFiveFans
 	std::vector<std::vector<uint64>> Keys;
 	std::vector<uint32> Inactive;
 };
+
 
 SFiveFans DrawFiveFans (uint32 Count)
 {
@@ -519,6 +542,7 @@ SFiveFans DrawFiveFans (uint32 Count)
 	return drawn;
 }
 }
+
 
 // At BlasBuildsPerFrame = 1, two models published in one Update: the first asked builds, the second waits, and both are drawn,
 // two TLAS instances in instance order, the second naming no BLAS; the next Update builds the second's, which its instance
@@ -584,7 +608,10 @@ TEST(GpuSceneKeyTest, AModelWhoseBlasBuildFailedIsDrawnAndItsTlasInstanceNamesNo
 	uint32 lines = 0u;
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
-		lines += entry.Line.Contains("could not be built") && entry.Line.Contains(": its model is drawn but not ray traced") ? 1u : 0u;
+		lines +=
+			entry.Line.Contains("could not be built") && entry.Line.Contains(": its model is drawn but not ray traced")
+				? 1u
+				: 0u;
 	}
 	EXPECT_EQ(lines, 1u);
 	EXPECT_EQ(world.Device.Violations, 0u);
@@ -599,7 +626,8 @@ TEST(GpuSceneKeyTest, TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas)
 	const SFiveFans one = DrawFiveFans(1u);
 	const SFiveFans unlimited = DrawFiveFans(0u);
 	EXPECT_EQ(one.Keys, unlimited.Keys) << "the instances and their order";
-	const auto published = std::find_if(unlimited.Keys.begin(), unlimited.Keys.end(), [] (const std::vector<uint64>& Keys) { return !Keys.empty(); });
+	const auto published = std::find_if(
+		unlimited.Keys.begin(), unlimited.Keys.end(), [] (const std::vector<uint64>& Keys) { return !Keys.empty(); });
 	ASSERT_NE(published, unlimited.Keys.end()) << "nothing drawn in eight Updates";
 	EXPECT_EQ(*published, (std::vector<uint64> { 3u, 1u, 5u, 2u, 4u }));
 	const size_t from = static_cast<size_t>(published - unlimited.Keys.begin());
@@ -615,6 +643,7 @@ TEST(GpuSceneKeyTest, TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas)
 
 // ---------------- M9b decision 17: a model over a mesh with no RT stream lights nothing ----------------
 
+
 namespace
 {
 // An emissive transient material (white, intensity 1), Ready on return: MakeMaterial's way.
@@ -624,20 +653,25 @@ assets::TAssetPtr<graphics::SMaterial> MakeEmissiveMaterial (CGpuSceneWorld& Wor
 	material.Emissive = SColor::White;
 	material.EmissiveIntensity = 1.0f;
 	const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(material);
-	assets::CStreamableHandle handle = CAssetStage::RegisterTransient(World.World().Get(), assets::SDerivedIdentity { "GpuSceneKeyTest", Identity },
-		FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&chunk, 1u));
+	assets::CStreamableHandle handle = CAssetStage::RegisterTransient(
+		World.World().Get(), assets::SDerivedIdentity { "GpuSceneKeyTest", Identity }, FStringView("frt.Material"),
+		std::span<const assets::SAssetHeapBlock>(&chunk, 1u));
 	return handle.Get<graphics::SMaterial>(0u);
 }
 
 // A cooked model of one quad (two triangles) whose mesh has no RT stream, as a cook for a target without an RHI writes it
 // (RtLayout None, no flag, no RtVertices chunk; GeometryBudgetPressureTest's LoadModelWithoutRtStream), Ready in World, its
 // handle kept in Handles; N picks its GUID.
-assets::TAssetPtr<graphics::SRenderModel> LoadQuadWithoutRtStream (CGpuSceneWorld& World, std::vector<assets::CStreamableHandle>& Handles, uint32 N)
+assets::TAssetPtr<graphics::SRenderModel> LoadQuadWithoutRtStream (
+	CGpuSceneWorld& World,
+	std::vector<assets::CStreamableHandle>& Handles,
+	uint32 N)
 {
 	test::CModelTestWorld& models = World.Models;
 	const assets::SGuid guid = test::TestGuid(600u + N);
 	const assets::SAssetId64 modelId = assets::MakeAssetId64(assets::SAssetId { guid, 0u });
-	const assets::SAssetId64 meshId = assets::MakeAssetId64(assets::SAssetId { guid, assets::MakeSubId(assets::FlatMeshLabel) });
+	const assets::SAssetId64 meshId =
+		assets::MakeAssetId64(assets::SAssetId { guid, assets::MakeSubId(assets::FlatMeshLabel) });
 	assets::SCookedModel model;
 	model.Imports = { { guid, assets::MakeSubId(assets::FlatMeshLabel) } };
 	model.MeshImport = 0u;
@@ -656,15 +690,20 @@ assets::TAssetPtr<graphics::SRenderModel> LoadQuadWithoutRtStream (CGpuSceneWorl
 	std::vector<FString> chunks = test::CModelTestWorld::CookedQuadsChunks(1u);   // Header, Vertices, Indices, RtVertices
 	chunks[0] = test::CModelTestWorld::ChunkText(meshHeader);
 	chunks.pop_back();
-	models.World.AddAsset(meshId, models.MeshIndex, chunks, assets::EChunkCodec::None, assets::detail::FindRefTypeId(assets::MeshTypeName));
-	models.World.AddAsset(modelId, models.ModelIndex, { test::CModelTestWorld::ChunkText(modelHeader) }, assets::EChunkCodec::None,
+	models.World.AddAsset(
+		meshId, models.MeshIndex, chunks, assets::EChunkCodec::None,
+		assets::detail::FindRefTypeId(assets::MeshTypeName));
+	models.World.AddAsset(
+		modelId, models.ModelIndex, { test::CModelTestWorld::ChunkText(modelHeader) }, assets::EChunkCodec::None,
 		assets::detail::FindRefTypeId(assets::ModelTypeName));
 	models.World.Catalog.AddHardDependency(modelId, meshId);
-	assets::CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const assets::SAssetId64>(&modelId, 1u)));
+	assets::CStreamableHandle& handle =
+		Handles.emplace_back(World.World().Get().Request(std::span<const assets::SAssetId64>(&modelId, 1u)));
 	EXPECT_TRUE(handle.WaitUntilComplete(WaitSeconds));
 	return handle.Get<graphics::SRenderModel>(0u);
 }
 }
+
 
 // The light tables follow the draw list (decision 17's accepted cost), except over a mesh with no RT stream: at
 // BlasBuildsPerFrame = 1 two emissive models published in one Update both register their triangles as emitters (3 and 4),
@@ -712,7 +751,11 @@ TEST(GpuSceneKeyTest, AModelOverAMeshWithNoRtStreamIsDrawnAndRegistersNoEmitterT
 	ASSERT_EQ(drawn.Instances.size(), 3u);
 	EXPECT_EQ(KeysOf(drawn), (std::vector<uint64> { 1u, 2u, 3u }));
 	EXPECT_FALSE(drawn.Instances[1].bBlas) << "no RT stream, no BLAS: an inactive instance";
-	EXPECT_EQ(world.Scene.GetGeometry().GetSlotState(CGpuSceneTestAccess::ModelEntry(world.Scene, noRt.GetSlot()).Mesh).RtVertexSrv, ~0u)
+	EXPECT_EQ(
+		world.Scene.GetGeometry()
+			.GetSlotState(CGpuSceneTestAccess::ModelEntry(world.Scene, noRt.GetSlot()).Mesh)
+			.RtVertexSrv,
+		~0u)
 		<< "the quad's mesh has no RT vertex buffer";
 	EXPECT_EQ(CGpuSceneTestAccess::EmissiveTriangles(world.Scene, all), (std::vector<uint32> { 3u, 0u, 4u }))
 		<< "the quad over a mesh with no RT stream is no emitter; the others keep theirs";

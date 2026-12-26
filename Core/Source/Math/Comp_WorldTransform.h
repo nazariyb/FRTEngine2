@@ -26,23 +26,21 @@ namespace frt
 template <concepts::Numerical TReal>
 struct TComp_WorldTransform
 {
-	using RealType		= TReal;
-	using BasisType		= math::TMatrix3x3<float>;
-	using VectorType	= math::TVector3<TReal>;
+	using RealType = TReal;
+	using BasisType = math::TMatrix3x3<float>;
+	using VectorType = math::TVector3<TReal>;
 
-	BasisType	Basis		= BasisType::Identity;
-	VectorType	Translation	= VectorType::ZeroVector;
+	BasisType Basis = BasisType::Identity;
+	VectorType Translation = VectorType::ZeroVector;
 
 
 	// ----- Composition -----
 
 	/** For an entity with no parent. */
-	static TComp_WorldTransform FromLocal(const TComp_LocalTransform<TReal>& InLocal)
+	static TComp_WorldTransform FromLocal (const TComp_LocalTransform<TReal>& InLocal)
 	{
-		return TComp_WorldTransform
-		{
-			math::MatrixCast<float>(
-				math::TMatrix3x3<TReal>::FromRotationScale(InLocal.Rotation, InLocal.Scale)),
+		return TComp_WorldTransform {
+			math::MatrixCast<float>(math::TMatrix3x3<TReal>::FromRotationScale(InLocal.Rotation, InLocal.Scale)),
 			InLocal.Translation
 		};
 	}
@@ -52,14 +50,13 @@ struct TComp_WorldTransform
 	 * world transform, which is why the transform system walks the hierarchy in depth
 	 * order.
 	 */
-	static TComp_WorldTransform Compose(
+	static TComp_WorldTransform Compose (
 		const TComp_WorldTransform& InParent,
 		const TComp_LocalTransform<TReal>& InLocal)
 	{
 		const TComp_WorldTransform local = FromLocal(InLocal);
 
-		return TComp_WorldTransform
-		{
+		return TComp_WorldTransform {
 			InParent.Basis * local.Basis,
 			InParent.Basis * local.Translation + InParent.Translation
 		};
@@ -68,28 +65,22 @@ struct TComp_WorldTransform
 
 	// ----- Queries -----
 
-	constexpr VectorType TransformPoint(const VectorType& InPoint) const
-	{
-		return Basis * InPoint + Translation;
-	}
+	constexpr VectorType TransformPoint (const VectorType& InPoint) const { return Basis * InPoint + Translation; }
 
 	/** No translation involved, so directions stay 32-bit. */
-	constexpr math::TVector3<float> TransformDirection(const math::TVector3<float>& InDirection) const
+	constexpr math::TVector3<float> TransformDirection (const math::TVector3<float>& InDirection) const
 	{
 		return Basis * InDirection;
 	}
 
 	/** Correct for normals under non-uniform scale, unlike TransformDirection. */
-	math::TVector3<float> TransformNormal(const math::TVector3<float>& InNormal) const
+	math::TVector3<float> TransformNormal (const math::TVector3<float>& InNormal) const
 	{
 		return Basis.InverseTransposed() * InNormal;
 	}
 
 	/** The object's world-space axes: column 0 is X, 1 is Y, 2 is Z, each scaled. */
-	constexpr math::TVector3<float> GetAxis(uint32 InIndex) const
-	{
-		return Basis.GetColumn(InIndex);
-	}
+	constexpr math::TVector3<float> GetAxis (uint32 InIndex) const { return Basis.GetColumn(InIndex); }
 
 
 	// ----- Render handoff -----
@@ -106,7 +97,7 @@ struct TComp_WorldTransform
 	 * Still engine space - run math::ToDirectXHandedness on the result at the backend
 	 * boundary.
 	 */
-	constexpr math::TMatrix3x4<float> ToInstanceTransform(const VectorType& InCameraTranslation) const
+	constexpr math::TMatrix3x4<float> ToInstanceTransform (const VectorType& InCameraTranslation) const
 	{
 		const VectorType relative = Translation - InCameraTranslation;
 
@@ -115,10 +106,11 @@ struct TComp_WorldTransform
 };
 
 
-using Comp_WorldTransform	= TComp_WorldTransform<Real>;
-using Comp_WorldTransformF	= TComp_WorldTransform<float>;
-using Comp_WorldTransformD	= TComp_WorldTransform<double>;
+using Comp_WorldTransform = TComp_WorldTransform<Real>;
+using Comp_WorldTransformF = TComp_WorldTransform<float>;
+using Comp_WorldTransformD = TComp_WorldTransform<double>;
 }
+
 
 // Named for the same reason as Comp_LocalTransform: the alias target follows
 // FRT_REAL_PRECISION.

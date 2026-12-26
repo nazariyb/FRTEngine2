@@ -37,12 +37,13 @@
  *	  memory or past MaxLength ends the process (string_detail::FatalAllocationError / FatalLengthError).
  */
 
+
 namespace frt::string_detail
 {
 // CRT heap of Core's runtime. Every FString/FWideString block, whichever module's inline code asked,
 // is allocated and freed here: strings cross Core.dll, the game DLL and hot reloads freely.
 [[nodiscard]] FRT_CORE_API void* Allocate (size_t Bytes) noexcept;                  // never null (fatal on failure)
-[[nodiscard]] FRT_CORE_API void* Reallocate (void* Block, size_t Bytes) noexcept;    // never null (fatal on failure)
+[[nodiscard]] FRT_CORE_API void* Reallocate (void* Block, size_t Bytes) noexcept;   // never null (fatal on failure)
 FRT_CORE_API void Free (void* Block) noexcept;                                      // null-safe
 [[noreturn]] FRT_CORE_API void FatalLengthError () noexcept;
 [[noreturn]] FRT_CORE_API void FatalAllocationError (size_t Bytes) noexcept;
@@ -128,12 +129,12 @@ public:
 	// ---- Construction / assignment ----
 	// Empty, inline, all-zero storage: namespace-scope FStrings are constant-initialized.
 	constexpr FString () noexcept
-		: Storage{}
+		: Storage {}
 	{}
 
 	// Inline source: 24 bytes copied. Heap source: an exact-size block of our own.
 	FString (const FString& Other) noexcept
-		: Storage{}
+		: Storage {}
 	{
 		if (Other.IsHeapAllocated())
 		{
@@ -149,7 +150,7 @@ public:
 	FString (FString&& Other) noexcept
 		: Storage(Other.Storage)
 	{
-		Other.Storage = UStorage{};
+		Other.Storage = UStorage {};
 	}
 
 	// Reuses this string's block when it is large enough.
@@ -187,7 +188,7 @@ public:
 				string_detail::Free(Storage.Heap.Data);
 			}
 			Storage = Other.Storage;
-			Other.Storage = UStorage{};
+			Other.Storage = UStorage {};
 		}
 		return *this;
 	}
@@ -202,7 +203,7 @@ public:
 
 	// Implicit; a null pointer value -> empty.
 	FString (const char* NullTerminated) noexcept
-		: Storage{}
+		: Storage {}
 	{
 		if (NullTerminated != nullptr)
 		{
@@ -215,7 +216,7 @@ public:
 
 	// Exactly InLen bytes (embedded NULs kept); a typed pointer for (null, 0).
 	FString (const char* InData, size_t InLen) noexcept
-		: Storage{}
+		: Storage {}
 	{
 		frt_assert(InData != nullptr || InLen == 0u)
 		InitBytes(InData, InLen);
@@ -284,7 +285,9 @@ public:
 	[[nodiscard]] FRT_CORE_API static FString FromWide (std::wstring_view Utf16) noexcept;
 	// The path's native UTF-16 as canonical WTF-8, separators per Style. The only producer of path keys
 	// (TPathMap): byte concatenation of pieces does not re-canonicalize surrogate halves.
-	[[nodiscard]] FRT_CORE_API static FString FromPath (const std::filesystem::path& Path, EPathStyle Style = EPathStyle::Native) noexcept;
+	[[nodiscard]] FRT_CORE_API static FString FromPath (
+		const std::filesystem::path& Path,
+		EPathStyle Style = EPathStyle::Native) noexcept;
 	// Narrow text never becomes a path implicitly (path(const char*) decodes with the code page): deleted.
 	static FString FromPath (const char*, EPathStyle = EPathStyle::Native) = delete;
 	static FString FromPath (const std::string&, EPathStyle = EPathStyle::Native) = delete;
@@ -319,7 +322,9 @@ public:
 	}
 
 	// Two hex digits per byte, in byte order: AppendHexBytes on an empty string.
-	[[nodiscard]] FRT_CORE_API static FString FromHexBytes (std::span<const uint8> Bytes, bool bUpperCase = true) noexcept;
+	[[nodiscard]] FRT_CORE_API static FString FromHexBytes (
+		std::span<const uint8> Bytes,
+		bool bUpperCase = true) noexcept;
 
 	// C-style: \\ \" \n \r \t \0; \xHH for: other bytes < 0x20 and 0x7F, every byte of an ill-formed unit,
 	// and every byte of well-formed code points of category Cc, Zl, Zp or in {U+061C, U+200E, U+200F,
@@ -369,8 +374,13 @@ public:
 	[[nodiscard]] const char* CStr () const noexcept FRT_LIFETIMEBOUND { return GetData(); }
 	[[nodiscard]] uint32 Len () const noexcept { return IsHeapAllocated() ? Storage.Heap.Len : Storage.Inline.Tag; }
 	[[nodiscard]] bool IsEmpty () const noexcept { return Len() == 0u; }
+
 	// 22 while inline.
-	[[nodiscard]] uint32 GetCapacity () const noexcept { return IsHeapAllocated() ? Storage.Heap.Capacity : InlineCapacity; }
+	[[nodiscard]] uint32 GetCapacity () const noexcept
+	{
+		return IsHeapAllocated() ? Storage.Heap.Capacity : InlineCapacity;
+	}
+
 	[[nodiscard]] bool IsHeapAllocated () const noexcept { return (Storage.Inline.Tag & HeapTag) != 0u; }
 
 	// A byte; asserts Index < Len().
@@ -409,7 +419,7 @@ public:
 		{
 			string_detail::Free(Storage.Heap.Data);
 		}
-		Storage = UStorage{};
+		Storage = UStorage {};
 	}
 
 	// Fill: a byte. Shrinking is boundary-asserted.
@@ -493,7 +503,9 @@ public:
 	// with a trail surrogate) into one 4-byte sequence.
 	FRT_CORE_API FString& AppendWide (std::wstring_view Utf16) noexcept;
 	// Same merge.
-	FRT_CORE_API FString& AppendPath (const std::filesystem::path& Path, EPathStyle Style = EPathStyle::Native) noexcept;
+	FRT_CORE_API FString& AppendPath (
+		const std::filesystem::path& Path,
+		EPathStyle Style = EPathStyle::Native) noexcept;
 	FString& AppendPath (const char*, EPathStyle = EPathStyle::Native) = delete;
 	FString& AppendPath (const std::string&, EPathStyle = EPathStyle::Native) = delete;
 	FString& AppendPath (std::string_view, EPathStyle = EPathStyle::Native) = delete;
@@ -536,8 +548,10 @@ public:
 	template <typename... TArgs>
 	FString& Appendf (_Printf_format_string_ const char* Fmt, TArgs... Args) noexcept
 	{
-		static_assert(((std::is_arithmetic_v<TArgs> || std::is_enum_v<TArgs> || std::is_same_v<TArgs, const char*>
-			|| std::is_same_v<TArgs, char*> || std::is_same_v<TArgs, const void*> || std::is_same_v<TArgs, void*>) && ...),
+		static_assert(
+			((std::is_arithmetic_v<TArgs> || std::is_enum_v<TArgs> || std::is_same_v<TArgs, const char*>
+				|| std::is_same_v<TArgs, char*> || std::is_same_v<TArgs, const void*> || std::is_same_v<TArgs, void*>)
+				&& ...),
 			"Appendf: numbers, enums, C strings (FString: .CStr()) and void* only");
 		return AppendfImpl(Fmt, string_detail::PrintfArgument(Args)...);
 	}
@@ -547,7 +561,8 @@ public:
 	FString& operator+= (char Ch) noexcept { return AppendChar(Ch); }
 	FString& operator+= (char32_t CodePoint) noexcept { return AppendCodePoint(CodePoint); }
 	// S += 65 would append 'A', S += Count one byte, S += 1.5f '\x01', S += SomeD3DEnum a byte.
-	template <typename T> requires concepts::NonTextScalar<T>
+	template <typename T>
+		requires concepts::NonTextScalar<T>
 	FString& operator+= (T) = delete;
 
 	// Builder-style streaming. Plain char is a byte; char32_t a code point; int8/uint8 are numbers; bool
@@ -560,14 +575,16 @@ public:
 	FString& operator<< (char32_t CodePoint) noexcept { return AppendCodePoint(CodePoint); }
 
 	// "true"/"false"
-	template <typename T> requires std::same_as<T, bool>
+	template <typename T>
+		requires std::same_as<T, bool>
 	FString& operator<< (T Value) noexcept { return AppendBool(Value); }
 
 	template <concepts::StringNumber T>
 	FString& operator<< (T Value) noexcept { return AppendNumber(Value); }
 
 	// Reflected enums: << enum_::ToString(E).
-	template <typename T> requires std::is_enum_v<T>
+	template <typename T>
+		requires std::is_enum_v<T>
 	FString& operator<< (T) = delete;
 
 	FString& operator<< (std::nullptr_t) = delete;
@@ -603,7 +620,8 @@ public:
 	}
 
 	// Numbers and enums would insert one truncated byte.
-	template <IndexStrategy::EType TIndex = IndexStrategy::IS_Default, typename T> requires concepts::NonTextScalar<T>
+	template <IndexStrategy::EType TIndex = IndexStrategy::IS_Default, typename T>
+		requires concepts::NonTextScalar<T>
 	FString& InsertAt (int64 Index, T) = delete;
 
 	// Asserts a valid index; Count clamped to the end.
@@ -651,10 +669,7 @@ public:
 
 	// Count removed; alias-safe.
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
-	uint32 RemoveAll (FStringView Needle) noexcept
-	{
-		return RemoveAllImpl(Needle, TCase);
-	}
+	uint32 RemoveAll (FStringView Needle) noexcept { return RemoveAllImpl(Needle, TCase); }
 
 	// An ASCII character (asserted).
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
@@ -711,10 +726,7 @@ public:
 
 	// Count replaced.
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
-	uint32 ReplaceInline (FStringView From, FStringView To) noexcept
-	{
-		return ReplaceImpl(From, To, TCase);
-	}
+	uint32 ReplaceInline (FStringView From, FStringView To) noexcept { return ReplaceImpl(From, To, TCase); }
 
 	// Both ASCII (asserted); in place. Count replaced.
 	uint32 ReplaceCharInline (char From, char To) noexcept
@@ -735,13 +747,20 @@ public:
 	}
 
 	// Byte for byte, so not for code points, whose replacement may be longer or shorter: ReplaceInline("ї", "і").
-	template <typename TFrom, typename TTo> requires std::same_as<TFrom, char32_t> || std::same_as<TTo, char32_t>
+	template <typename TFrom, typename TTo>
+		requires std::same_as<TFrom, char32_t> || std::same_as<TTo, char32_t>
 	uint32 ReplaceCharInline (TFrom, TTo) = delete;
 
 	// ---- Substrings: X() const& copies, X() && reuses this buffer, XInline() mutates ----
 	// Same semantics (clamping + boundary asserts) as the FStringView functions of the same name.
 	[[nodiscard]] FString Left (uint32 Count) const& noexcept { return FString(View().Left(Count)); }
-	[[nodiscard]] FString Left (uint32 Count) && noexcept { LeftInline(Count); return std::move(*this); }
+
+	[[nodiscard]] FString Left (uint32 Count) && noexcept
+	{
+		LeftInline(Count);
+		return std::move(*this);
+	}
+
 	FString& LeftInline (uint32 Count) noexcept
 	{
 		const uint32 length = Len();
@@ -752,7 +771,13 @@ public:
 	}
 
 	[[nodiscard]] FString LeftChop (uint32 Count) const& noexcept { return FString(View().LeftChop(Count)); }
-	[[nodiscard]] FString LeftChop (uint32 Count) && noexcept { LeftChopInline(Count); return std::move(*this); }
+
+	[[nodiscard]] FString LeftChop (uint32 Count) && noexcept
+	{
+		LeftChopInline(Count);
+		return std::move(*this);
+	}
+
 	FString& LeftChopInline (uint32 Count) noexcept
 	{
 		const uint32 length = Len();
@@ -763,7 +788,13 @@ public:
 	}
 
 	[[nodiscard]] FString Right (uint32 Count) const& noexcept { return FString(View().Right(Count)); }
-	[[nodiscard]] FString Right (uint32 Count) && noexcept { RightInline(Count); return std::move(*this); }
+
+	[[nodiscard]] FString Right (uint32 Count) && noexcept
+	{
+		RightInline(Count);
+		return std::move(*this);
+	}
+
 	FString& RightInline (uint32 Count) noexcept
 	{
 		const uint32 length = Len();
@@ -774,7 +805,13 @@ public:
 	}
 
 	[[nodiscard]] FString RightChop (uint32 Count) const& noexcept { return FString(View().RightChop(Count)); }
-	[[nodiscard]] FString RightChop (uint32 Count) && noexcept { RightChopInline(Count); return std::move(*this); }
+
+	[[nodiscard]] FString RightChop (uint32 Count) && noexcept
+	{
+		RightChopInline(Count);
+		return std::move(*this);
+	}
+
 	FString& RightChopInline (uint32 Count) noexcept
 	{
 		const uint32 length = Len();
@@ -784,8 +821,17 @@ public:
 		return *this;
 	}
 
-	[[nodiscard]] FString Mid (uint32 Start, uint32 Count = MaxLength) const& noexcept { return FString(View().Mid(Start, Count)); }
-	[[nodiscard]] FString Mid (uint32 Start, uint32 Count = MaxLength) && noexcept { MidInline(Start, Count); return std::move(*this); }
+	[[nodiscard]] FString Mid (uint32 Start, uint32 Count = MaxLength) const& noexcept
+	{
+		return FString(View().Mid(Start, Count));
+	}
+
+	[[nodiscard]] FString Mid (uint32 Start, uint32 Count = MaxLength) && noexcept
+	{
+		MidInline(Start, Count);
+		return std::move(*this);
+	}
+
 	FString& MidInline (uint32 Start, uint32 Count = MaxLength) noexcept
 	{
 		uint32 begin = 0u;
@@ -798,8 +844,17 @@ public:
 		return *this;
 	}
 
-	[[nodiscard]] FString Slice (int64 Begin, int64 End = SliceEnd) const& noexcept { return FString(View().Slice(Begin, End)); }
-	[[nodiscard]] FString Slice (int64 Begin, int64 End = SliceEnd) && noexcept { SliceInline(Begin, End); return std::move(*this); }
+	[[nodiscard]] FString Slice (int64 Begin, int64 End = SliceEnd) const& noexcept
+	{
+		return FString(View().Slice(Begin, End));
+	}
+
+	[[nodiscard]] FString Slice (int64 Begin, int64 End = SliceEnd) && noexcept
+	{
+		SliceInline(Begin, End);
+		return std::move(*this);
+	}
+
 	FString& SliceInline (int64 Begin, int64 End = SliceEnd) noexcept
 	{
 		uint32 begin = 0u;
@@ -819,7 +874,13 @@ public:
 
 	// FStringView::Truncate's label-safe cut.
 	[[nodiscard]] FString Truncate (uint32 MaxBytes) const& noexcept { return FString(View().Truncate(MaxBytes)); }
-	[[nodiscard]] FString Truncate (uint32 MaxBytes) && noexcept { TruncateInline(MaxBytes); return std::move(*this); }
+
+	[[nodiscard]] FString Truncate (uint32 MaxBytes) && noexcept
+	{
+		TruncateInline(MaxBytes);
+		return std::move(*this);
+	}
+
 	FString& TruncateInline (uint32 MaxBytes) noexcept
 	{
 		SetLength(string_impl::TruncateLength(View(), MaxBytes));
@@ -829,27 +890,82 @@ public:
 	// ---- Trim (Unicode White_Space, or any unit of CharSet; an empty CharSet trims nothing) ----
 	// The lengths are computed before anything moves: CharSet may view this string.
 	[[nodiscard]] FString TrimStart () const& noexcept { return FString(View().TrimStart()); }
-	[[nodiscard]] FString TrimStart () && noexcept { TrimStartInline(); return std::move(*this); }
-	FString& TrimStartInline () noexcept { RemoveLeadingBytes(Len() - View().TrimStart().Len()); return *this; }
+
+	[[nodiscard]] FString TrimStart () && noexcept
+	{
+		TrimStartInline();
+		return std::move(*this);
+	}
+
+	FString& TrimStartInline () noexcept
+	{
+		RemoveLeadingBytes(Len() - View().TrimStart().Len());
+		return *this;
+	}
 
 	[[nodiscard]] FString TrimEnd () const& noexcept { return FString(View().TrimEnd()); }
-	[[nodiscard]] FString TrimEnd () && noexcept { TrimEndInline(); return std::move(*this); }
-	FString& TrimEndInline () noexcept { SetLength(View().TrimEnd().Len()); return *this; }
+
+	[[nodiscard]] FString TrimEnd () && noexcept
+	{
+		TrimEndInline();
+		return std::move(*this);
+	}
+
+	FString& TrimEndInline () noexcept
+	{
+		SetLength(View().TrimEnd().Len());
+		return *this;
+	}
 
 	[[nodiscard]] FString TrimStartAndEnd () const& noexcept { return FString(View().TrimStartAndEnd()); }
-	[[nodiscard]] FString TrimStartAndEnd () && noexcept { TrimStartAndEndInline(); return std::move(*this); }
+
+	[[nodiscard]] FString TrimStartAndEnd () && noexcept
+	{
+		TrimStartAndEndInline();
+		return std::move(*this);
+	}
+
 	FString& TrimStartAndEndInline () noexcept { return TrimEndInline().TrimStartInline(); }
 
 	[[nodiscard]] FString TrimStart (FStringView CharSet) const& noexcept { return FString(View().TrimStart(CharSet)); }
-	[[nodiscard]] FString TrimStart (FStringView CharSet) && noexcept { TrimStartInline(CharSet); return std::move(*this); }
-	FString& TrimStartInline (FStringView CharSet) noexcept { RemoveLeadingBytes(Len() - View().TrimStart(CharSet).Len()); return *this; }
+
+	[[nodiscard]] FString TrimStart (FStringView CharSet) && noexcept
+	{
+		TrimStartInline(CharSet);
+		return std::move(*this);
+	}
+
+	FString& TrimStartInline (FStringView CharSet) noexcept
+	{
+		RemoveLeadingBytes(Len() - View().TrimStart(CharSet).Len());
+		return *this;
+	}
 
 	[[nodiscard]] FString TrimEnd (FStringView CharSet) const& noexcept { return FString(View().TrimEnd(CharSet)); }
-	[[nodiscard]] FString TrimEnd (FStringView CharSet) && noexcept { TrimEndInline(CharSet); return std::move(*this); }
-	FString& TrimEndInline (FStringView CharSet) noexcept { SetLength(View().TrimEnd(CharSet).Len()); return *this; }
 
-	[[nodiscard]] FString TrimStartAndEnd (FStringView CharSet) const& noexcept { return FString(View().TrimStartAndEnd(CharSet)); }
-	[[nodiscard]] FString TrimStartAndEnd (FStringView CharSet) && noexcept { TrimStartAndEndInline(CharSet); return std::move(*this); }
+	[[nodiscard]] FString TrimEnd (FStringView CharSet) && noexcept
+	{
+		TrimEndInline(CharSet);
+		return std::move(*this);
+	}
+
+	FString& TrimEndInline (FStringView CharSet) noexcept
+	{
+		SetLength(View().TrimEnd(CharSet).Len());
+		return *this;
+	}
+
+	[[nodiscard]] FString TrimStartAndEnd (FStringView CharSet) const& noexcept
+	{
+		return FString(View().TrimStartAndEnd(CharSet));
+	}
+
+	[[nodiscard]] FString TrimStartAndEnd (FStringView CharSet) && noexcept
+	{
+		TrimStartAndEndInline(CharSet);
+		return std::move(*this);
+	}
+
 	FString& TrimStartAndEndInline (FStringView CharSet) noexcept
 	{
 		// Both lengths first: trimming the end could move the bytes CharSet views.
@@ -861,8 +977,17 @@ public:
 	}
 
 	// QuoteChars: ASCII (asserted).
-	[[nodiscard]] FString TrimQuotes (FStringView QuoteChars = "\"") const& noexcept { return FString(View().TrimQuotes(QuoteChars)); }
-	[[nodiscard]] FString TrimQuotes (FStringView QuoteChars = "\"") && noexcept { TrimQuotesInline(QuoteChars); return std::move(*this); }
+	[[nodiscard]] FString TrimQuotes (FStringView QuoteChars = "\"") const& noexcept
+	{
+		return FString(View().TrimQuotes(QuoteChars));
+	}
+
+	[[nodiscard]] FString TrimQuotes (FStringView QuoteChars = "\"") && noexcept
+	{
+		TrimQuotesInline(QuoteChars);
+		return std::move(*this);
+	}
+
 	FString& TrimQuotesInline (FStringView QuoteChars = "\"") noexcept
 	{
 		const uint32 length = Len();
@@ -876,17 +1001,50 @@ public:
 
 	// ---- Case: Unicode simple mappings; the byte length may change; ill-formed bytes and WTF-8 surrogates
 	//      are kept. Views: FString(View).ToUpperInline(). ----
-	[[nodiscard]] FString ToUpper () const& noexcept { FString result(*this); result.ToUpperInline(); return result; }
-	[[nodiscard]] FString ToUpper () && noexcept { ToUpperInline(); return std::move(*this); }
+	[[nodiscard]] FString ToUpper () const& noexcept
+	{
+		FString result(*this);
+		result.ToUpperInline();
+		return result;
+	}
+
+	[[nodiscard]] FString ToUpper () && noexcept
+	{
+		ToUpperInline();
+		return std::move(*this);
+	}
+
 	FString& ToUpperInline () noexcept { return ConvertCase(unicode::ECaseMapping::Upper); }
 
-	[[nodiscard]] FString ToLower () const& noexcept { FString result(*this); result.ToLowerInline(); return result; }
-	[[nodiscard]] FString ToLower () && noexcept { ToLowerInline(); return std::move(*this); }
+	[[nodiscard]] FString ToLower () const& noexcept
+	{
+		FString result(*this);
+		result.ToLowerInline();
+		return result;
+	}
+
+	[[nodiscard]] FString ToLower () && noexcept
+	{
+		ToLowerInline();
+		return std::move(*this);
+	}
+
 	FString& ToLowerInline () noexcept { return ConvertCase(unicode::ECaseMapping::Lower); }
 
 	// Caseless keys.
-	[[nodiscard]] FString FoldCase () const& noexcept { FString result(*this); result.FoldCaseInline(); return result; }
-	[[nodiscard]] FString FoldCase () && noexcept { FoldCaseInline(); return std::move(*this); }
+	[[nodiscard]] FString FoldCase () const& noexcept
+	{
+		FString result(*this);
+		result.FoldCaseInline();
+		return result;
+	}
+
+	[[nodiscard]] FString FoldCase () && noexcept
+	{
+		FoldCaseInline();
+		return std::move(*this);
+	}
+
 	FString& FoldCaseInline () noexcept { return ConvertCase(unicode::ECaseMapping::Fold); }
 
 	void Swap (FString& Other) noexcept
@@ -916,14 +1074,16 @@ public:
 private:
 	static constexpr uint8 HeapTag = 0x80u;
 
+
 	struct SHeap
 	{
-		char* Data;          // Capacity + 1 bytes from string_detail::Allocate
+		char* Data;   // Capacity + 1 bytes from string_detail::Allocate
 		uint32 Len;
-		uint32 Capacity;     // usable bytes, terminator excluded; (Capacity + 1) % 16 == 0
+		uint32 Capacity;   // usable bytes, terminator excluded; (Capacity + 1) % 16 == 0
 		uint8 Unused[7];
-		uint8 Tag;           // == HeapTag
+		uint8 Tag;   // == HeapTag
 	};
+
 
 	struct SInline
 	{
@@ -931,11 +1091,13 @@ private:
 		uint8 Tag;                       // == Len (0..22); bit 7 clear
 	};
 
+
 	union UStorage
 	{
-		SInline Inline;      // first member: Storage{} zero-initializes it -> empty string
+		SInline Inline;   // first member: Storage{} zero-initializes it -> empty string
 		SHeap Heap;
 	};
+
 
 	// Length and terminator, once the bytes [0, NewLen) are in place. NewLen <= GetCapacity().
 	void SetLength (uint32 NewLen) noexcept
@@ -1007,24 +1169,25 @@ private:
 		const uint32 length = Len();
 		const bool bAppend = Index == static_cast<int64>(length);
 		frt_assert(bAppend || IsIndexValid<TIndex>(Index))
-		const uint32 index = bAppend ? length : static_cast<uint32>(IndexStrategy::ConvertToDefault<TIndex>(Index, length));
+		const uint32 index =
+			bAppend ? length : static_cast<uint32>(IndexStrategy::ConvertToDefault<TIndex>(Index, length));
 		FRT_STRING_ASSERT_BOUNDARY(index);
 		return index;
 	}
 
 	// The out-of-line implementations (String.cpp). Member templates dispatch to these: a template cannot
 	// be exported without explicit instantiations in every client.
-	FRT_CORE_API void CopyFrom (const FString& Other) noexcept;                               // heap source
-	FRT_CORE_API void GrowForAppend (uint32 Extra) noexcept;                                  // capacity for Len() + Extra
-	FRT_CORE_API void AppendSlow (const char* InData, uint32 Count) noexcept;                 // growth + alias-safe copy
-	FRT_CORE_API void AssignBytes (const char* InData, uint32 Count) noexcept;                // alias-safe assign
-	FRT_CORE_API void InsertBytes (uint32 Index, const char* InData, uint32 Count) noexcept;  // alias-safe
+	FRT_CORE_API void CopyFrom (const FString& Other) noexcept;                                // heap source
+	FRT_CORE_API void GrowForAppend (uint32 Extra) noexcept;                                   // capacity for Len() + Extra
+	FRT_CORE_API void AppendSlow (const char* InData, uint32 Count) noexcept;                  // growth + alias-safe copy
+	FRT_CORE_API void AssignBytes (const char* InData, uint32 Count) noexcept;                 // alias-safe assign
+	FRT_CORE_API void InsertBytes (uint32 Index, const char* InData, uint32 Count) noexcept;   // alias-safe
 	FRT_CORE_API void RemoveBytes (uint32 Index, uint32 Count) noexcept;
 	FRT_CORE_API uint32 ReplaceImpl (FStringView From, FStringView To, ESearchCase Case) noexcept;
 	FRT_CORE_API uint32 RemoveAllImpl (FStringView Needle, ESearchCase Case) noexcept;
 	FRT_CORE_API FString& AppendSigned (int64 Value) noexcept;
 	FRT_CORE_API FString& AppendUnsigned (uint64 Value) noexcept;
-	FRT_CORE_API FString& AppendFloat (float Value) noexcept;                                 // shortest round trip
+	FRT_CORE_API FString& AppendFloat (float Value) noexcept;   // shortest round trip
 	FRT_CORE_API FString& AppendDouble (double Value) noexcept;
 	FRT_CORE_API FString& AppendFixed (double Value, uint32 MinFractionalDigits, bool bSinglePrecision) noexcept;
 	FRT_CORE_API FString& VAppendFormat (std::string_view Fmt, std::format_args Args);
@@ -1037,6 +1200,7 @@ private:
 
 	friend struct FStringLayoutCheck;   // String.cpp: offsetof static_asserts
 };
+
 
 // ABI: inline code of the string types is compiled into game modules. A change of their layout or inline
 // semantics (sizes, InlineCapacity, the tag encoding, the growth policy of the inline fast paths) bumps
@@ -1059,6 +1223,7 @@ struct std::formatter<frt::FString, char> : std::formatter<frt::FStringView, cha
 		return std::formatter<frt::FStringView, char>::format(Value.View(), Context);
 	}
 };
+
 
 // The same value as for FStringView and FStringLiteral of the same bytes.
 template <>
@@ -1138,8 +1303,10 @@ FString FString::Format (std::format_string<TArgs...> Fmt, TArgs&&... Args)
 template <typename... TArgs>
 FString FString::Printf (_Printf_format_string_ const char* Fmt, TArgs... Args) noexcept
 {
-	static_assert(((std::is_arithmetic_v<TArgs> || std::is_enum_v<TArgs> || std::is_same_v<TArgs, const char*>
-		|| std::is_same_v<TArgs, char*> || std::is_same_v<TArgs, const void*> || std::is_same_v<TArgs, void*>) && ...),
+	static_assert(
+		((std::is_arithmetic_v<TArgs> || std::is_enum_v<TArgs> || std::is_same_v<TArgs, const char*>
+				|| std::is_same_v<TArgs, char*> || std::is_same_v<TArgs, const void*> || std::is_same_v<TArgs, void*>)
+			&& ...),
 		"Printf: numbers, enums, C strings (FString: .CStr()) and void* only");
 
 	FString result;
@@ -1171,7 +1338,8 @@ FString FString::Printf (_Printf_format_string_ const char* Fmt, TArgs... Args) 
 }
 
 // Appends into A's buffer.
-template <typename TString> requires std::same_as<TString, FString>
+template <typename TString>
+	requires std::same_as<TString, FString>
 [[nodiscard]] FString operator+ (TString&& A, FStringView B) noexcept
 {
 	A.Append(B);
@@ -1179,7 +1347,8 @@ template <typename TString> requires std::same_as<TString, FString>
 }
 
 // Inserts at B's front (alias-safe).
-template <typename TString> requires std::same_as<TString, FString>
+template <typename TString>
+	requires std::same_as<TString, FString>
 [[nodiscard]] FString operator+ (FStringView A, TString&& B) noexcept
 {
 	B.InsertAt(0, A);
@@ -1187,7 +1356,8 @@ template <typename TString> requires std::same_as<TString, FString>
 }
 
 // Both rvalues: reuses A.
-template <typename TStringA, typename TStringB> requires std::same_as<TStringA, FString> && std::same_as<TStringB, FString>
+template <typename TStringA, typename TStringB>
+	requires std::same_as<TStringA, FString> && std::same_as<TStringB, FString>
 [[nodiscard]] FString operator+ (TStringA&& A, TStringB&& B) noexcept
 {
 	A.Append(B);
@@ -1222,14 +1392,16 @@ template <typename TStringA, typename TStringB> requires std::same_as<TStringA, 
 	return result;
 }
 
-template <typename TString> requires std::same_as<TString, FString>
+template <typename TString>
+	requires std::same_as<TString, FString>
 [[nodiscard]] FString operator+ (TString&& A, char B) noexcept
 {
 	A.AppendChar(B);
 	return std::move(A);
 }
 
-template <typename TString> requires std::same_as<TString, FString>
+template <typename TString>
+	requires std::same_as<TString, FString>
 [[nodiscard]] FString operator+ (char A, TString&& B) noexcept
 {
 	B.InsertAt(0, A);
@@ -1251,14 +1423,16 @@ template <typename TString> requires std::same_as<TString, FString>
 	return FStringView(buffer, count) + B;
 }
 
-template <typename TString> requires std::same_as<TString, FString>
+template <typename TString>
+	requires std::same_as<TString, FString>
 [[nodiscard]] FString operator+ (TString&& A, char32_t B) noexcept
 {
 	A.AppendCodePoint(B);
 	return std::move(A);
 }
 
-template <typename TString> requires std::same_as<TString, FString>
+template <typename TString>
+	requires std::same_as<TString, FString>
 [[nodiscard]] FString operator+ (char32_t A, TString&& B) noexcept
 {
 	B.InsertAt(0, A);
@@ -1266,21 +1440,29 @@ template <typename TString> requires std::same_as<TString, FString>
 }
 
 // `Name + 5`, `Name + 1.5`, `Name + UnscopedEnum` would otherwise append one (truncated) byte.
-template <typename T> requires concepts::NonTextScalar<T>
+template <typename T>
+	requires concepts::NonTextScalar<T>
 FString operator+ (FStringView A, T B) = delete;
 
-template <typename T> requires concepts::NonTextScalar<T>
+template <typename T>
+	requires concepts::NonTextScalar<T>
 FString operator+ (T A, FStringView B) = delete;
 
 
 // ---- FormatToBuffer ----
 
+
 namespace string_impl
 {
 // FormatToBuffer's cut when the output did not fit: Truncate's rules on Data[0, Written) as a prefix of the
 // full output, of which Lookahead holds the LookaheadLen (<= 4) bytes that follow. Returns the length to keep.
-[[nodiscard]] FRT_CORE_API uint32 TruncateFormattedLength (const char* Data, uint32 Written, const char* Lookahead, uint32 LookaheadLen) noexcept;
+[[nodiscard]] FRT_CORE_API uint32 TruncateFormattedLength (
+	const char* Data,
+	uint32 Written,
+	const char* Lookahead,
+	uint32 LookaheadLen) noexcept;
 }
+
 
 namespace detail
 {
@@ -1291,9 +1473,10 @@ struct SFormatToBufferState
 	char* Data = nullptr;
 	uint32 Capacity = 0u;
 	uint32 Written = 0u;
-	uint32 Overflow = 0u;      // bytes past Capacity; the first 4 are in Lookahead
+	uint32 Overflow = 0u;   // bytes past Capacity; the first 4 are in Lookahead
 	char Lookahead[4] = {};
 };
+
 
 class FFormatToBufferIterator
 {
@@ -1332,6 +1515,7 @@ private:
 };
 }
 
+
 // Allocation-free formatting for per-frame UI text: std::format into Buffer (at most Buffer.size() - 1
 // bytes), cut back by Truncate's rules if the output did not fit, NUL-terminated. Returns a view of the
 // written text; .GetData() is a valid C string while Buffer lives.
@@ -1353,7 +1537,8 @@ FStringView FormatToBuffer (std::span<char> Buffer FRT_LIFETIMEBOUND, std::forma
 	uint32 length = state.Written;
 	if (state.Overflow != 0u)
 	{
-		length = string_impl::TruncateFormattedLength(state.Data, state.Written, state.Lookahead, state.Overflow < 4u ? state.Overflow : 4u);
+		length = string_impl::TruncateFormattedLength(
+			state.Data, state.Written, state.Lookahead, state.Overflow < 4u ? state.Overflow : 4u);
 	}
 	Buffer[length] = '\0';
 	return FStringView(Buffer.data(), length);
@@ -1363,11 +1548,13 @@ FStringView FormatToBuffer (std::span<char> Buffer FRT_LIFETIMEBOUND, std::forma
 // ---- Hashing functors (transparent: map lookups by view, literal or std::string do not allocate) ----
 // All bodies inline: the structs are not exported, and an out-of-line member would be LNK2019 in other modules.
 
+
 struct SStringHash
 {
 	using is_transparent = void;
 	size_t operator() (FStringView S) const noexcept { return static_cast<size_t>(S.GetHash()); }
 };
+
 
 struct SStringEqual
 {
@@ -1375,28 +1562,44 @@ struct SStringEqual
 	bool operator() (FStringView A, FStringView B) const noexcept { return A == B; }
 };
 
+
 struct SStringLess
 {
 	using is_transparent = void;
 	bool operator() (FStringView A, FStringView B) const noexcept { return A < B; }
 };
 
+
 struct SStringHashIgnoreCase
 {
 	using is_transparent = void;
-	size_t operator() (FStringView S) const noexcept { return static_cast<size_t>(string_impl::HashFolded(S, ESearchCase::IgnoreCase)); }
+
+	size_t operator() (FStringView S) const noexcept
+	{
+		return static_cast<size_t>(string_impl::HashFolded(S, ESearchCase::IgnoreCase));
+	}
 };
+
 
 struct SStringEqualIgnoreCase
 {
 	using is_transparent = void;
-	bool operator() (FStringView A, FStringView B) const noexcept { return string_impl::EqualsFolded(A, B, ESearchCase::IgnoreCase); }
+
+	bool operator() (FStringView A, FStringView B) const noexcept
+	{
+		return string_impl::EqualsFolded(A, B, ESearchCase::IgnoreCase);
+	}
 };
+
 
 // A strict weak order consistent with SStringEqualIgnoreCase: safe for std::map and std::sort.
 struct SStringLessIgnoreCase
 {
 	using is_transparent = void;
-	bool operator() (FStringView A, FStringView B) const noexcept { return string_impl::CompareFolded(A, B, ESearchCase::IgnoreCase) < 0; }
+
+	bool operator() (FStringView A, FStringView B) const noexcept
+	{
+		return string_impl::CompareFolded(A, B, ESearchCase::IgnoreCase) < 0;
+	}
 };
 }

@@ -43,6 +43,7 @@ struct SAssetCommandResult
 	[[nodiscard]] FRT_CORE_API bool IsOk () const noexcept;
 };
 
+
 /**
  * A meta for a file that has none. Meta is what it holds: a template's settings and labels, or just the defaults; an
  * invalid Guid becomes SGuid::NewRandom, which the plan pre-allocates. The lifecycle passes the GUID it derived
@@ -53,6 +54,7 @@ struct SCreateMetaRequest
 	FString Source;
 	SAssetMeta Meta;
 };
+
 
 /**
  * One asset to move or rename. Its meta goes along in the same provider call, and the old path is appended to the meta's
@@ -65,8 +67,9 @@ struct SAssetMove
 {
 	FString From;
 	FString To;
-	std::vector<SVcsMove> Companions;    // mount paths
+	std::vector<SVcsMove> Companions;   // mount paths
 };
+
 
 // One asset to delete: its source, its meta and the companions given, in one provider Delete (the Recycle Bin under None
 // and Git). An orphan meta alone may be deleted by naming the meta; naming the meta of a file that exists, in any
@@ -77,12 +80,22 @@ struct SAssetDelete
 	std::vector<FString> Companions;
 };
 
-[[nodiscard]] FRT_CORE_API bool PlanCreateMeta (const CAssetWriter& Writer, const SCreateMetaRequest& Request, SAssetOp& OutOp,
+
+[[nodiscard]] FRT_CORE_API bool PlanCreateMeta (
+	const CAssetWriter& Writer,
+	const SCreateMetaRequest& Request,
+	SAssetOp& OutOp,
 	std::vector<SDiagnostic>& OutProblems);
 // Every move in one op: a folder's worth moves as one operation.
-[[nodiscard]] FRT_CORE_API bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Moves, SAssetOp& OutOp,
+[[nodiscard]] FRT_CORE_API bool PlanMoveAssets (
+	const CAssetWriter& Writer,
+	std::span<const SAssetMove> Moves,
+	SAssetOp& OutOp,
 	std::vector<SDiagnostic>& OutProblems);
-[[nodiscard]] FRT_CORE_API bool PlanDeleteAssets (const CAssetWriter& Writer, std::span<const SAssetDelete> Deletes, SAssetOp& OutOp,
+[[nodiscard]] FRT_CORE_API bool PlanDeleteAssets (
+	const CAssetWriter& Writer,
+	std::span<const SAssetDelete> Deletes,
+	SAssetOp& OutOp,
 	std::vector<SDiagnostic>& OutProblems);
 
 // Runs a planned op. A refusal by the VCS is VCS002 on the op's first asset; nothing was written then, unless Report says
@@ -94,7 +107,9 @@ struct SAssetDelete
 // The one-call forms plan once more when the writer first finished an earlier op that changed the disk.
 [[nodiscard]] FRT_CORE_API SAssetCommandResult CreateMeta (CAssetWriter& Writer, const SCreateMetaRequest& Request);
 [[nodiscard]] FRT_CORE_API SAssetCommandResult MoveAssets (CAssetWriter& Writer, std::span<const SAssetMove> Moves);
-[[nodiscard]] FRT_CORE_API SAssetCommandResult DeleteAssets (CAssetWriter& Writer, std::span<const SAssetDelete> Deletes);
+[[nodiscard]] FRT_CORE_API SAssetCommandResult DeleteAssets (
+	CAssetWriter& Writer,
+	std::span<const SAssetDelete> Deletes);
 
 
 /**
@@ -115,6 +130,7 @@ struct SAssetCommand
 
 	[[nodiscard]] bool operator== (const SAssetCommand&) const = default;
 };
+
 
 // "Set Stats.Health", "Add FireModes.Burst", "Move Ammo.2 to 0": a command as a person reads it (the undo menu, the log).
 [[nodiscard]] FRT_CORE_API FString DescribeAssetCommand (const SAssetCommand& Command);

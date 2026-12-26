@@ -38,6 +38,7 @@ constexpr FStringLiteral VersionKeys[] = { "$version", "$rowVersion" };
 	return joined;
 }
 
+
 /**
  * Brings a document's working copy into its canonical form, walking the source tree and the copy together, depth first,
  * as deep as the walkers go (MaxWalkDepth) and at no cost per type path (a struct that reaches itself is followed only as
@@ -156,8 +157,17 @@ private:
 
 	// A value of Type held by a field with FieldFlags (and its key field, for a keyed array) at Source / Node, which is
 	// entry Index of Parent (for a custom value's replacement); Pattern is its rule path; bUnderFlow: below a flow node.
-	void Value (TypeId Type, EFieldFlags FieldFlags, FStringView KeyField, HDataNode Source, uint32 Node, uint32 Parent,
-		uint32 Index, const FString& Pattern, bool bUnderFlow, uint32 Depth)
+	void Value (
+		TypeId Type,
+		EFieldFlags FieldFlags,
+		FStringView KeyField,
+		HDataNode Source,
+		uint32 Node,
+		uint32 Parent,
+		uint32 Index,
+		const FString& Pattern,
+		bool bUnderFlow,
+		uint32 Depth)
 	{
 		const STypeInfo* info = Registry.Get(Type);
 		for (uint32 level = 0u; info != nullptr && info->Kind == EKind::Optional && level < MaxWalkDepth; ++level)
@@ -176,7 +186,8 @@ private:
 		const bool bCollection = Source.IsMap() || Source.IsSequence();
 		bool bFlow = bUnderFlow;
 		if (!bUnderFlow && bCollection && info->Kind != EKind::Struct
-			&& (HasAnyFlags(FieldFlags, EFieldFlags::Flow) || info->Kind == EKind::Flags || info->Kind == EKind::Custom))
+			&& (HasAnyFlags(FieldFlags, EFieldFlags::Flow) || info->Kind == EKind::Flags
+				|| info->Kind == EKind::Custom))
 		{
 			// A flags list and a custom value ([r, g, b, a], { Translation: [...] }) are flow (§6.3.3), and so is what a
 			// field marks meta::Flow.
@@ -185,70 +196,87 @@ private:
 		}
 		switch (info->Kind)
 		{
-		case EKind::Bool: case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: case EKind::Float: case EKind::Double:
-		{
-			uint64 bits = 0u;
-			if (!Source.IsScalar() || !ReadScalarAs(Source, info->Kind, bits))
+			case EKind::Bool:
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double:
 			{
-				return;   // left as written: the gatherer reports what its field cannot read
-			}
-			FString text;
-			AppendScalarText(text, info->Kind, bits);
-			if (text.View() != Source.GetText() || Source.GetScalarStyle() != EScalarStyle::Plain)
-			{
-				(void)Edit.SetScalarText(Node, text.View(), EScalarStyle::Plain);
-			}
-			return;
-		}
-		case EKind::Struct:
-			Struct(info->Id, Source, Node, {}, Pattern, HasAnyFlags(FieldFlags, EFieldFlags::Flow), bUnderFlow, Depth);
-			return;
-		case EKind::Array:
-		{
-			const FString itemPattern = JoinPath(Pattern.View(), "*");
-			if (Source.IsMap() && !KeyField.IsEmpty())
-			{
-				for (uint32 i = 0u; i < Source.GetCount(); ++i)
+				uint64 bits = 0u;
+				if (!Source.IsScalar() || !ReadScalarAs(Source, info->Kind, bits))
 				{
-					Struct(info->Element, Source.GetValue(i), Edit.GetValue(Node, i), KeyField, itemPattern, false, bFlow,
-						Depth + 1u);
+					return;   // left as written: the gatherer reports what its field cannot read
 				}
-				SortByKey(Node);
-			}
-			else if (Source.IsSequence())
-			{
-				for (uint32 i = 0u; i < Source.GetCount(); ++i)
+				FString text;
+				AppendScalarText(text, info->Kind, bits);
+				if (text.View() != Source.GetText() || Source.GetScalarStyle() != EScalarStyle::Plain)
 				{
-					Value(info->Element, EFieldFlags::None, {}, Source.GetValue(i), Edit.GetValue(Node, i), Node, i, itemPattern,
-						bFlow, Depth + 1u);
+					(void)Edit.SetScalarText(Node, text.View(), EScalarStyle::Plain);
 				}
+				return;
 			}
-			return;
-		}
-		case EKind::StringMap:
-			if (Source.IsMap())
+			case EKind::Struct:
+				Struct(
+					info->Id, Source, Node, {}, Pattern, HasAnyFlags(FieldFlags, EFieldFlags::Flow), bUnderFlow, Depth);
+				return;
+			case EKind::Array:
 			{
 				const FString itemPattern = JoinPath(Pattern.View(), "*");
-				for (uint32 i = 0u; i < Source.GetCount(); ++i)
+				if (Source.IsMap() && !KeyField.IsEmpty())
 				{
-					Value(info->Element, EFieldFlags::None, {}, Source.GetValue(i), Edit.GetValue(Node, i), Node, i, itemPattern,
-						bFlow, Depth + 1u);
+					for (uint32 i = 0u; i < Source.GetCount(); ++i)
+					{
+						Struct(
+							info->Element, Source.GetValue(i), Edit.GetValue(Node, i), KeyField, itemPattern, false,
+							bFlow, Depth + 1u);
+					}
+					SortByKey(Node);
 				}
-				SortByKey(Node);
+				else if (Source.IsSequence())
+				{
+					for (uint32 i = 0u; i < Source.GetCount(); ++i)
+					{
+						Value(
+							info->Element, EFieldFlags::None, {}, Source.GetValue(i), Edit.GetValue(Node, i), Node, i,
+							itemPattern, bFlow, Depth + 1u);
+					}
+				}
+				return;
 			}
-			return;
-		case EKind::Custom:
-			Custom(*info, Source, Parent, Index);
-			return;
-		default:
-			return;   // strings and enum names are text; references keep their bytes (decision 15)
+			case EKind::StringMap:
+				if (Source.IsMap())
+				{
+					const FString itemPattern = JoinPath(Pattern.View(), "*");
+					for (uint32 i = 0u; i < Source.GetCount(); ++i)
+					{
+						Value(
+							info->Element, EFieldFlags::None, {}, Source.GetValue(i), Edit.GetValue(Node, i), Node, i,
+							itemPattern, bFlow, Depth + 1u);
+					}
+					SortByKey(Node);
+				}
+				return;
+			case EKind::Custom: Custom(*info, Source, Parent, Index); return;
+			default: return;   // strings and enum names are text; references keep their bytes (decision 15)
 		}
 	}
 
 	// A struct's map: its fields walked, then put in descriptor order. SkipField, a keyed element's key, is no field here.
-	void Struct (TypeId Type, HDataNode Source, uint32 Node, FStringView SkipField, const FString& Pattern, bool bFieldFlow,
-		bool bUnderFlow, uint32 Depth)
+	void Struct (
+		TypeId Type,
+		HDataNode Source,
+		uint32 Node,
+		FStringView SkipField,
+		const FString& Pattern,
+		bool bFieldFlow,
+		bool bUnderFlow,
+		uint32 Depth)
 	{
 		if (!Source.IsMap() || Edit.GetKind(Node) != EDataNodeKind::Map || Depth > MaxWalkDepth)
 		{
@@ -272,7 +300,8 @@ private:
 			const HDataNode value = Source.GetValue(i);
 			const uint32 node = Edit.GetValue(Node, i);
 			bool bFormer = false;
-			const SFieldInfo* field = key.StartsWith('$') || (!SkipField.IsEmpty() && key == SkipField) ? nullptr
+			const SFieldInfo* field = key.StartsWith('$') || (!SkipField.IsEmpty() && key == SkipField)
+				? nullptr
 				: FindSerializedField(Registry, Type, key, &bFormer);
 			if (field != nullptr && bFormer && Source.FindChild(field->Name).IsValid())
 			{
@@ -280,8 +309,9 @@ private:
 			}
 			if (field != nullptr)
 			{
-				Value(field->Type, field->Flags, field->KeyField, value, node, Node, i, JoinPath(Pattern.View(), key), bFlow,
-					Depth + 1u);
+				Value(
+					field->Type, field->Flags, field->KeyField, value, node, Node, i, JoinPath(Pattern.View(), key),
+					bFlow, Depth + 1u);
 			}
 			else
 			{
@@ -304,7 +334,12 @@ private:
 		(void)Edit.SetEntryOrder(Node, order);
 	}
 
-	void PlaceFields (TypeId Type, HDataNode Source, FStringView SkipField, std::vector<uint32>& Order, std::vector<bool>& Placed,
+	void PlaceFields (
+		TypeId Type,
+		HDataNode Source,
+		FStringView SkipField,
+		std::vector<uint32>& Order,
+		std::vector<bool>& Placed,
 		uint32 Depth) const
 	{
 		const STypeInfo* info = Registry.Get(Type);
@@ -357,10 +392,9 @@ private:
 		{
 			order[i] = i;
 		}
-		std::stable_sort(order.begin(), order.end(), [this, Node] (uint32 A, uint32 B)
-		{
-			return Edit.GetKey(Node, A) < Edit.GetKey(Node, B);
-		});
+		std::stable_sort(
+			order.begin(), order.end(),
+			[this, Node] (uint32 A, uint32 B) { return Edit.GetKey(Node, A) < Edit.GetKey(Node, B); });
 		(void)Edit.SetEntryOrder(Node, order);
 	}
 
@@ -406,6 +440,7 @@ private:
 	std::unordered_set<FString> Seen;
 };
 
+
 /**
  * EmitDocument's emitter policy: one bFlow rule per flow position the canonicalizer met, owning the paths the
  * SEmitPolicy's spans point at. The order is no rule (it is put on the working copy), so the policy alone is not a
@@ -439,6 +474,7 @@ private:
 	SEmitPolicy Policy;
 };
 }
+
 
 bool EmitDocument (const CDataTree& Tree, TypeId Type, FString& Out, SDiagnostic* OutError, const SWalkOptions& Options)
 {

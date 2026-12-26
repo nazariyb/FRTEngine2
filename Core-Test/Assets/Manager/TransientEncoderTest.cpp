@@ -78,16 +78,19 @@ struct SSocket
 	TAssetRef<SPart> Part;
 };
 
+
 // The cook writes its sockets by their labels, in whatever order they are here.
 struct SLoadout
 {
 	TArray<SSocket> Sockets;
 };
 
+
 struct SHeavyPart : SPart
 {
 	int32 Mounts = 2;
 };
+
 
 struct SRig
 {
@@ -100,16 +103,19 @@ struct SRig
 	int32 Cache = 3;
 };
 
+
 // A type renamed since the code that still registers the old one was built.
 struct SBadgeOld
 {
 	int32 Level = 1;
 };
 
+
 struct SBadge
 {
 	int32 Level = 1;
 };
+
 
 struct SGadget
 {
@@ -119,6 +125,7 @@ struct SGadget
 	int32 Build = 1;
 };
 
+
 struct SGadgetRebuilt
 {
 	int32 Count = 1;
@@ -126,6 +133,7 @@ struct SGadgetRebuilt
 	TAssetRef<SPart> Part;
 	int32 Build = 2;
 };
+
 
 struct SGadgetChanged
 {
@@ -135,6 +143,7 @@ struct SGadgetChanged
 	double Extra = 0.5;
 };
 }
+
 
 FRT_DECLARE_TYPE(transienttest::SSocket, "TransientTest.Socket");
 FRT_DECLARE_TYPE(transienttest::SHeavyPart, "TransientTest.HeavyPart");
@@ -253,6 +262,7 @@ FString CookPart (reflect::TypeId Type, int32 Weight)
 	return FString(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
+
 // An asset manager over the fake catalog whose streamable manager runs the engine's asset types.
 class CTransientWorld
 {
@@ -267,7 +277,9 @@ public:
 	{
 		const reflect::TypeId type = test::CScopedTestTypes::Find<SPart>();
 		World.AddChunks(TestId(N), { CookPart(type, Weight) });
-		World.Catalog.Add(SAssetId { TestGuid(N), 0u }, EAssetTypeIndex::DataAsset, type, FString::Format("/Project/Parts/{}.frt", N));
+		World.Catalog.Add(
+			SAssetId { TestGuid(N), 0u }, EAssetTypeIndex::DataAsset, type,
+			FString::Format("/Project/Parts/{}.frt", N));
 		return TestId(N);
 	}
 
@@ -277,7 +289,8 @@ public:
 		const SAssetId64 id = AddPart(N, Weight);
 		CStreamableHandle handle = World.Get().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High);
 		EXPECT_TRUE(handle.WaitUntilComplete(10.0));
-		EXPECT_EQ(World.StateOf(handle.GetSlot()), EAssetState::Ready) << FString(World.Table.GetErrorText(handle.GetSlot())).CStr();
+		EXPECT_EQ(World.StateOf(handle.GetSlot()), EAssetState::Ready)
+			<< FString(World.Table.GetErrorText(handle.GetSlot())).CStr();
 		World.Pump();
 		return handle;
 	}
@@ -290,14 +303,18 @@ public:
 		std::vector<FString> chunks;
 		for (const SBuildOutputValue& value : raw.Values)
 		{
-			chunks.emplace_back(reinterpret_cast<const char*>(value.Bytes.data()), static_cast<uint32>(value.Bytes.size()));
+			chunks.emplace_back(
+				reinterpret_cast<const char*>(value.Bytes.data()), static_cast<uint32>(value.Bytes.size()));
 		}
 		World.AddChunks(TestId(N), std::move(chunks));
-		World.Catalog.Add(SAssetId { TestGuid(N), 0u }, EAssetTypeIndex::Raw, Type, FString::Format("/Project/StandIns/{}.frt", N), RowType);
+		World.Catalog.Add(
+			SAssetId { TestGuid(N), 0u }, EAssetTypeIndex::Raw, Type, FString::Format("/Project/StandIns/{}.frt", N),
+			RowType);
 		const SAssetId64 id = TestId(N);
 		CStreamableHandle handle = World.Get().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High);
 		EXPECT_TRUE(handle.WaitUntilComplete(10.0));
-		EXPECT_EQ(World.StateOf(handle.GetSlot()), EAssetState::Ready) << FString(World.Table.GetErrorText(handle.GetSlot())).CStr();
+		EXPECT_EQ(World.StateOf(handle.GetSlot()), EAssetState::Ready)
+			<< FString(World.Table.GetErrorText(handle.GetSlot())).CStr();
 		World.Pump();
 		return handle;
 	}
@@ -317,6 +334,7 @@ public:
 	CStreamableTestWorld World;
 	CAssetManager Manager;
 };
+
 
 uint32 CountChanges (CTransientWorld& World, HAsset Slot, EAssetChange Change)
 {
@@ -374,15 +392,21 @@ TEST(AssetManagerTransient, ADataAssetComesBackFieldByFieldAndHoldsWhatItsHardRe
 	weapon.Frame.Id = TestId(1u);
 	weapon.Icon.Id = world.AddPart(2u, 5);
 	weapon.Skin.Decal.Id = TestId(1u);   // the asset the hard reference names, softly: one import
-	weapon.Skin.Stickers = { TSoftAssetRef<SPart> { TestId(2u) }, TSoftAssetRef<SPart> {}, TSoftAssetRef<SPart> { TestId(1u) } };
+	weapon.Skin.Stickers = {
+		TSoftAssetRef<SPart> { TestId(2u) },
+		TSoftAssetRef<SPart> {},
+		TSoftAssetRef<SPart> { TestId(1u) }
+	};
 	weapon.Owner.Id = world.Describe(3u, EAssetTypeIndex::DataAsset, types.Character, "/Project/Characters/Hero.frt");
-	weapon.Ammo.Table = world.Describe(4u, EAssetTypeIndex::DataTable, reflect::InvalidTypeId, "/Project/Tables/Ammo.frt");
+	weapon.Ammo.Table =
+		world.Describe(4u, EAssetTypeIndex::DataTable, reflect::InvalidTypeId, "/Project/Tables/Ammo.frt");
 	weapon.Ammo.RowId = 0x1234567890ABCDEFull;
 	const SWeapon expected = weapon;
 	const uint64 reads = world.World.Fake.GetIssuedGroupCount();
 	test::CLogCapture capture;
 
-	TAssetPtr<SWeapon> made = world.Manager.RegisterTransient(std::move(weapon), SDerivedIdentity { "Test.Weapon", 1u });
+	TAssetPtr<SWeapon> made =
+		world.Manager.RegisterTransient(std::move(weapon), SDerivedIdentity { "Test.Weapon", 1u });
 	ASSERT_TRUE(made.IsValid());
 	ASSERT_TRUE(made.IsReady()) << FString(world.World.Table.GetErrorText(made.GetSlot())).CStr();
 	const HAsset slot = made.GetSlot();
@@ -447,8 +471,12 @@ TEST(AssetManagerTransient, ReferencesInContainersAreHeldAndFieldsTheCookLeavesO
 		held.push_back(world.LoadPart(i, static_cast<int32>(i) * 10));
 	}
 	SRig rig;
-	rig.Sockets = { SSocket { FString("Ліва"), { TestId(1u) } }, SSocket { FString("порожня"), {} },
-		SSocket { FString("Права"), { TestId(2u) } }, SSocket { FString("Ще раз ліва"), { TestId(11u) } } };
+	rig.Sockets = {
+		SSocket { FString("Ліва"), { TestId(1u) } },
+		SSocket { FString("порожня"), {} },
+		SSocket { FString("Права"), { TestId(2u) } },
+		SSocket { FString("Ще раз ліва"), { TestId(11u) } }
+	};
 	world.World.Catalog.AddAlias(TestId(11u), TestId(1u));
 	rig.ByName[FString("Left")] = TAssetRef<SPart> { TestId(3u) };
 	rig.Spare = TAssetRef<SPart> { TestId(4u) };
@@ -487,8 +515,10 @@ TEST(AssetManagerTransient, AMaterialComesBackWithItsTextures)
 {
 	FRT_TEST_MEMORY_POOL();
 	CTransientWorld world;
-	const SAssetId64 colour = world.Describe(1u, EAssetTypeIndex::Texture, reflect::InvalidTypeId, "/Project/Textures/Rust.png");
-	const SAssetId64 normal = world.Describe(2u, EAssetTypeIndex::Texture, reflect::InvalidTypeId, "/Project/Textures/Rust_N.png");
+	const SAssetId64 colour =
+		world.Describe(1u, EAssetTypeIndex::Texture, reflect::InvalidTypeId, "/Project/Textures/Rust.png");
+	const SAssetId64 normal =
+		world.Describe(2u, EAssetTypeIndex::Texture, reflect::InvalidTypeId, "/Project/Textures/Rust_N.png");
 	graphics::SMaterial material;
 	material.DiffuseAlbedo = SColor { 0.25f, 0.5f, 0.75f, 0.5f };
 	material.BaseColorTexture.Id = colour;
@@ -507,10 +537,14 @@ TEST(AssetManagerTransient, AMaterialComesBackWithItsTextures)
 	material.Transmission = 0.375f;
 	const graphics::SMaterial expected = material;
 
-	TAssetPtr<graphics::SMaterial> made = world.Manager.RegisterTransient(std::move(material), SDerivedIdentity { "Test.Material", 1u });
+	TAssetPtr<graphics::SMaterial> made =
+		world.Manager.RegisterTransient(std::move(material), SDerivedIdentity { "Test.Material", 1u });
 	ASSERT_TRUE(made.IsValid());
 	ASSERT_TRUE(made.IsReady()) << FString(world.World.Table.GetErrorText(made.GetSlot())).CStr();
-	const auto sameColour = [] (const SColor& A, const SColor& B) { return A.R == B.R && A.G == B.G && A.B == B.B && A.A == B.A; };
+	const auto sameColour = [] (const SColor& A, const SColor& B)
+	{
+		return A.R == B.R && A.G == B.G && A.B == B.B && A.A == B.A;
+	};
 	EXPECT_TRUE(sameColour(made->DiffuseAlbedo, expected.DiffuseAlbedo));
 	EXPECT_EQ(made->BaseColorTexture, expected.BaseColorTexture);
 	EXPECT_EQ(made->Metallic, expected.Metallic);
@@ -549,7 +583,8 @@ TEST(AssetManagerTransient, AHardReferenceToWhatIsNotLoadedOrIsATransientIsRefus
 	const test::CScopedTestTypes types { test::TypeDescOf<SRig>() };
 	ASSERT_TRUE(parts.IsRegistered() && types.IsRegistered());
 	CTransientWorld world;
-	const TAssetPtr<SPart> transient = world.Manager.RegisterTransient(SPart { 3 }, SDerivedIdentity { "Test.Part", 1u });
+	const TAssetPtr<SPart> transient =
+		world.Manager.RegisterTransient(SPart { 3 }, SDerivedIdentity { "Test.Part", 1u });
 	ASSERT_TRUE(transient.IsReady());
 	world.World.AddChunks(TestId(3u), { "no container" });
 	const SAssetId64 broken = world.Describe(3u, EAssetTypeIndex::DataAsset, parts.Part, "/Project/Parts/Broken.frt");
@@ -559,7 +594,10 @@ TEST(AssetManagerTransient, AHardReferenceToWhatIsNotLoadedOrIsATransientIsRefus
 	const SAssetId64 unloaded = world.AddPart(2u, 20);
 	const uint32 live = world.World.Table.GetLiveCount();
 
-	const auto inArray = [] (SRig& Rig, SAssetId64 Id) { Rig.Sockets = { SSocket {}, SSocket { FString("b"), { Id } } }; };
+	const auto inArray = [] (SRig& Rig, SAssetId64 Id)
+	{
+		Rig.Sockets = { SSocket {}, SSocket { FString("b"), { Id } } };
+	};
 	const auto inMap = [] (SRig& Rig, SAssetId64 Id) { Rig.ByName[FString("Left")] = TAssetRef<SPart> { Id }; };
 	const auto inOptional = [] (SRig& Rig, SAssetId64 Id) { Rig.Spare = TAssetRef<SPart> { Id }; };
 	struct SCase
@@ -585,7 +623,8 @@ TEST(AssetManagerTransient, AHardReferenceToWhatIsNotLoadedOrIsATransientIsRefus
 		entry.Set(rig, entry.Target);
 		test::CLogCapture capture;
 		const std::source_location where = std::source_location::current();
-		const TAssetPtr<SRig> made = world.Manager.RegisterTransient(std::move(rig), SDerivedIdentity { "Test.Rig", 1u }, where);
+		const TAssetPtr<SRig> made =
+			world.Manager.RegisterTransient(std::move(rig), SDerivedIdentity { "Test.Rig", 1u }, where);
 		EXPECT_FALSE(made.IsValid());
 		const FString lines = DescribeLines(capture);
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << lines.CStr();
@@ -597,7 +636,8 @@ TEST(AssetManagerTransient, AHardReferenceToWhatIsNotLoadedOrIsATransientIsRefus
 		EXPECT_EQ(world.World.Table.GetLiveCount(), live) << "nothing registered";
 	}
 
-	CStreamableHandle loaded = world.World.Get().Request(std::span<const SAssetId64>(&unloaded, 1u), ELoadPriority::High);
+	CStreamableHandle loaded =
+		world.World.Get().Request(std::span<const SAssetId64>(&unloaded, 1u), ELoadPriority::High);
 	ASSERT_TRUE(loaded.WaitUntilComplete(10.0));
 	SRig rig;
 	inArray(rig, unloaded);
@@ -649,7 +689,9 @@ TEST(AssetManagerTransient, AHardReferenceToALoadedAssetOfAnotherTypeIsRefusedNa
 		SCOPED_TRACE(FString::Format("{}: {}", entry.Field, entry.Is).CStr());
 		test::CLogCapture capture;
 		const std::source_location where = std::source_location::current();
-		EXPECT_FALSE(world.Manager.RegisterTransient(make(entry.Spare, entry.Ammo), SDerivedIdentity { "Test.Rig", 1u }, where).IsValid());
+		EXPECT_FALSE(
+			world.Manager.RegisterTransient(make(entry.Spare, entry.Ammo), SDerivedIdentity { "Test.Rig", 1u }, where)
+				.IsValid());
 		const FString lines = DescribeLines(capture);
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << lines.CStr();
 		EXPECT_TRUE(lines.Contains(FString::Format("its field {} names ", entry.Field))) << lines.CStr();
@@ -658,7 +700,8 @@ TEST(AssetManagerTransient, AHardReferenceToALoadedAssetOfAnotherTypeIsRefusedNa
 		EXPECT_EQ(world.World.Table.GetLiveCount(), live) << "nothing registered";
 	}
 	test::CLogCapture capture;
-	EXPECT_TRUE(world.Manager.RegisterTransient(make(TestId(3u), TestId(4u)), SDerivedIdentity { "Test.Rig", 1u }).IsReady());
+	EXPECT_TRUE(
+		world.Manager.RegisterTransient(make(TestId(3u), TestId(4u)), SDerivedIdentity { "Test.Rig", 1u }).IsReady());
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
 }
 
@@ -670,13 +713,18 @@ TEST(AssetManagerTransient, ASoftReferenceThatNamesNoAssetWithAFileIsEmptyWithOn
 	const CManagerTestTypes types;
 	ASSERT_TRUE(types.IsRegistered());
 	CTransientWorld world;
-	const TAssetPtr<SPart> transient = world.Manager.RegisterTransient(SPart { 3 }, SDerivedIdentity { "Test.Part", 1u });
+	const TAssetPtr<SPart> transient =
+		world.Manager.RegisterTransient(SPart { 3 }, SDerivedIdentity { "Test.Part", 1u });
 	ASSERT_TRUE(transient.IsReady());
 	SWeapon weapon = MakeWeapon();
-	weapon.Skin.Stickers = { TSoftAssetRef<SPart> { world.AddPart(2u, 5) }, TSoftAssetRef<SPart> { transient.GetId() } };
+	weapon.Skin.Stickers = {
+		TSoftAssetRef<SPart> { world.AddPart(2u, 5) },
+		TSoftAssetRef<SPart> { transient.GetId() }
+	};
 	test::CLogCapture capture;
 	const std::source_location where = std::source_location::current();
-	const TAssetPtr<SWeapon> made = world.Manager.RegisterTransient(std::move(weapon), SDerivedIdentity { "Test.Weapon", 1u }, where);
+	const TAssetPtr<SWeapon> made =
+		world.Manager.RegisterTransient(std::move(weapon), SDerivedIdentity { "Test.Weapon", 1u }, where);
 	ASSERT_TRUE(made.IsReady());
 	EXPECT_EQ(made->Damage, -42);
 	ASSERT_EQ(made->Skin.Stickers.Count(), 2u);
@@ -703,10 +751,12 @@ TEST(AssetManagerTransient, AReflectedTypeThatIsNoDataAssetIsRefusedNamingTheTyp
 		SCOPED_TRACE(FString(Type).CStr());
 		test::CLogCapture capture;
 		const std::source_location where = std::source_location::current();
-		EXPECT_FALSE(world.Manager.RegisterTransient(std::move(Payload), SDerivedIdentity { "Test.Refused", 1u }, where).IsValid());
+		EXPECT_FALSE(world.Manager.RegisterTransient(std::move(Payload), SDerivedIdentity { "Test.Refused", 1u }, where)
+			.IsValid());
 		const FString lines = DescribeLines(capture);
 		EXPECT_EQ(capture.GetEntries().size(), 1u) << lines.CStr();
-		EXPECT_EQ(CountLines(capture, FString::Format("RegisterTransient of a {} (Test.Refused) from ", Type)), 1u) << lines.CStr();
+		EXPECT_EQ(CountLines(capture, FString::Format("RegisterTransient of a {} (Test.Refused) from ", Type)), 1u)
+			<< lines.CStr();
 		EXPECT_TRUE(lines.Contains(CallerOf(where))) << lines.CStr();
 		EXPECT_TRUE(lines.Contains(Why)) << lines.CStr();
 		EXPECT_EQ(world.World.Table.GetLiveCount(), live);
@@ -741,8 +791,10 @@ int RunRegistrationWithoutAGenerator (std::span<const FString>)
 	std::_Exit(0);
 }
 
-const bool bWithoutAGeneratorRegistered = test::RegisterChildMode("asset-manager-transient-without-a-generator", &RunRegistrationWithoutAGenerator);
+const bool bWithoutAGeneratorRegistered =
+	test::RegisterChildMode("asset-manager-transient-without-a-generator", &RunRegistrationWithoutAGenerator);
 }
+
 
 // An identity that does not say what made the asset asserts, in a child process the parent waits for with a deadline.
 TEST(AssetManagerTransient, AnIdentityWithoutAGeneratorAsserts)
@@ -801,7 +853,8 @@ TEST(AssetManagerTransient, OneIdentityWithEqualContentIsOneSlotAndWithOtherCont
 	EXPECT_EQ(first->Damage, 10);
 	EXPECT_EQ(other->Damage, 11);
 	EXPECT_EQ(another->Damage, 12);
-	EXPECT_EQ(CountLines(capture, "transient identity collision: Test.Weapon"), FRT_WITH_DEV_TOOLS ? 1u : 0u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "transient identity collision: Test.Weapon"), FRT_WITH_DEV_TOOLS ? 1u : 0u)
+		<< DescribeLines(capture).CStr();
 
 	const HAsset slot = first.GetSlot();
 	first = {};
@@ -880,7 +933,8 @@ TEST(AssetManagerTransient, ARegisteredPayloadIsEmptyAfterwardsAndARefusedOneIsA
 
 	graphics::SMaterial material;
 	material.Roughness = 0.625f;
-	const TAssetPtr<graphics::SMaterial> rough = world.Manager.RegisterTransient(std::move(material), SDerivedIdentity { "Test.Material", 1u });
+	const TAssetPtr<graphics::SMaterial> rough =
+		world.Manager.RegisterTransient(std::move(material), SDerivedIdentity { "Test.Material", 1u });
 	ASSERT_TRUE(rough.IsReady());
 	EXPECT_EQ(rough->Roughness, 0.625f);
 	EXPECT_EQ(material.Roughness, graphics::SMaterial {}.Roughness);
@@ -894,7 +948,8 @@ TEST(AssetManagerTransient, ALeakedTransientIsReportedWithTheLineThatRegisteredI
 	ASSERT_TRUE(types.IsRegistered());
 	CTransientWorld world;
 	const std::source_location where = std::source_location::current();
-	const TAssetPtr<SPart> part = world.Manager.RegisterTransient(SPart { 2 }, SDerivedIdentity { "Test.Part", 1u }, where);
+	const TAssetPtr<SPart> part =
+		world.Manager.RegisterTransient(SPart { 2 }, SDerivedIdentity { "Test.Part", 1u }, where);
 	ASSERT_TRUE(part.IsReady());
 	world.World.Pump();
 	FString leaks;
@@ -918,7 +973,8 @@ TEST(AssetManagerTransientBarrier, AHeldTransientOfTheSameSchemaComesBackFromIts
 	CTransientWorld world;
 	CStreamableHandle part = world.LoadPart(1u, 17);
 	const HAsset partSlot = part.GetSlot();
-	TAssetPtr<SGadget> gadget = world.Manager.RegisterTransient(MakeGadget(5, "п'ять", TestId(1u)), SDerivedIdentity { "Test.Gadget", 1u });
+	TAssetPtr<SGadget> gadget =
+		world.Manager.RegisterTransient(MakeGadget(5, "п'ять", TestId(1u)), SDerivedIdentity { "Test.Gadget", 1u });
 	ASSERT_TRUE(gadget.IsReady());
 	EXPECT_EQ(gadget->Build, 1);
 	const HAsset slot = gadget.GetSlot();
@@ -958,6 +1014,7 @@ TEST(AssetManagerTransientBarrier, AHeldTransientOfTheSameSchemaComesBackFromIts
 	EXPECT_FALSE(world.World.Table.IsLive(slot));
 	EXPECT_EQ(world.World.CountOf(partSlot, ESlotCount::Private), 0u);
 }
+
 
 namespace
 {
@@ -1017,9 +1074,11 @@ void ReloadWithAnotherSchema (bool bFrameBetween)
 	next.Count = 6;
 	next.Extra = 2.5;
 	next.Part.Id = TestId(1u);
-	EXPECT_EQ(world.Manager.RegisterTransient(std::move(next), identity).GetSlot(), made.GetSlot()) << "the identity names the new slot";
+	EXPECT_EQ(world.Manager.RegisterTransient(std::move(next), identity).GetSlot(), made.GetSlot())
+		<< "the identity names the new slot";
 }
 }
+
 
 // A reload whose build changed the type's schema, at once or after frames without the module: nothing can turn the registered
 // value into the new layout, so the slot stays Unbound, with one LOAD001 that names the code that registered it and why,
@@ -1059,10 +1118,12 @@ TEST(AssetManagerTransientBarrier, TheSameContentRegisteredWhileUnboundRevivesTh
 		module.Release();
 		world.World.Pump();   // the build failed: frames go on without the module
 		ASSERT_EQ(world.World.StateOf(slot), EAssetState::Unbound);
-		EXPECT_EQ(world.World.CountOf(part.GetSlot(), ESlotCount::Private), 1u) << "it may come back: it keeps its import";
+		EXPECT_EQ(world.World.CountOf(part.GetSlot(), ESlotCount::Private), 1u)
+			<< "it may come back: it keeps its import";
 		const test::CScopedTestTypes rebuilt { test::TypeDescOf<SGadget>() };
 		ASSERT_TRUE(rebuilt.IsRegistered());
-		const TAssetPtr<SGadget> again = world.Manager.RegisterTransient(MakeGadget(bSameContent ? 5 : 6, "five", TestId(1u)), identity);
+		const TAssetPtr<SGadget> again =
+			world.Manager.RegisterTransient(MakeGadget(bSameContent ? 5 : 6, "five", TestId(1u)), identity);
 		ASSERT_TRUE(again.IsReady());
 		if (bSameContent)
 		{
@@ -1076,7 +1137,8 @@ TEST(AssetManagerTransientBarrier, TheSameContentRegisteredWhileUnboundRevivesTh
 			EXPECT_NE(again.GetSlot(), slot);
 			EXPECT_EQ(again->Count, 6);
 			EXPECT_EQ(world.World.StateOf(slot), EAssetState::Unbound);
-			EXPECT_EQ(world.Manager.RegisterTransient(MakeGadget(6, "five", TestId(1u)), identity).GetSlot(), again.GetSlot())
+			EXPECT_EQ(
+				world.Manager.RegisterTransient(MakeGadget(6, "five", TestId(1u)), identity).GetSlot(), again.GetSlot())
 				<< "the identity names the new slot";
 		}
 		world.World.Engine().OnModuleLoaded();
@@ -1192,7 +1254,8 @@ TEST(AssetManagerTransientBarrier, DeterministicStreamingPublishesRegistrationsA
 		std::vector<TAssetPtr<SGadget>> gadgets;
 		for (uint32 i = 6u; i > 0u; --i)
 		{
-			gadgets.push_back(world.Manager.RegisterTransient(MakeGadget(static_cast<int32>(i), "g", TestId(i)), SDerivedIdentity { "Test.Gadget", i }));
+			gadgets.push_back(world.Manager.RegisterTransient(
+				MakeGadget(static_cast<int32>(i), "g", TestId(i)), SDerivedIdentity { "Test.Gadget", i }));
 			names.emplace_back(gadgets.back().GetSlot(), FString::Format("gadget {}", i));
 		}
 		parts.Release();
@@ -1201,7 +1264,11 @@ TEST(AssetManagerTransientBarrier, DeterministicStreamingPublishesRegistrationsA
 		module.Release();
 		const test::CScopedTestTypes rebuilt { test::TypeDescOf<SPart>(), test::TypeDescOf<SGadget>() };
 		world.World.Engine().OnModuleLoaded();
-		const auto allReady = [&] { return std::all_of(gadgets.begin(), gadgets.end(), [] (const TAssetPtr<SGadget>& Gadget) { return Gadget.IsReady(); }); };
+		const auto allReady = [&]
+		{
+			return std::all_of(
+				gadgets.begin(), gadgets.end(), [] (const TAssetPtr<SGadget>& Gadget) { return Gadget.IsReady(); });
+		};
 		for (uint32 frame = 0u; frame < 60u && !allReady(); ++frame)
 		{
 			pump();
@@ -1218,8 +1285,9 @@ TEST(AssetManagerTransientBarrier, DeterministicStreamingPublishesRegistrationsA
 		ASSERT_EQ(other.size(), first.size());
 		for (size_t i = 0u; i < first.size(); ++i)
 		{
-			EXPECT_TRUE(other[i] == first[i]) << "entry " << i << ", seed " << seed << ": " << other[i].Name.CStr() << " in frame "
-				<< other[i].Frame << ", with seed 1 " << first[i].Name.CStr() << " in frame " << first[i].Frame;
+			EXPECT_TRUE(other[i] == first[i])
+				<< "entry " << i << ", seed " << seed << ": " << other[i].Name.CStr() << " in frame " << other[i].Frame
+				<< ", with seed 1 " << first[i].Name.CStr() << " in frame " << first[i].Frame;
 		}
 	}
 	// The reload's part of the sequence: the pairs in registration order, each part before the gadget over it.
@@ -1232,7 +1300,11 @@ TEST(AssetManagerTransientBarrier, DeterministicStreamingPublishesRegistrationsA
 			EXPECT_EQ(event.ContentVersion, 2u) << event.Name.CStr();
 		}
 	}
-	EXPECT_EQ(order, (std::vector<FString> { "part 6", "gadget 6", "part 4", "gadget 4", "part 3", "gadget 3", "part 2", "gadget 2", "part 1", "gadget 1" }));
+	EXPECT_EQ(
+		order,
+		(std::vector<FString> {
+			"part 6", "gadget 6", "part 4", "gadget 4", "part 3", "gadget 3", "part 2", "gadget 2", "part 1", "gadget 1"
+		}));
 }
 
 
@@ -1256,7 +1328,8 @@ TEST(AssetManagerTransientBenchmark, RegisterTransientOfAMaterialAndOfAOneKiloby
 		{
 			const auto start = std::chrono::steady_clock::now();
 			Register(i);
-			times.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
+			times.push_back(
+				std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
 		}
 		std::sort(times.begin(), times.end());
 		bench::CheckBudget("[transient]", Median, times[Count / 2u], bench::SBudget {}, "us", "", false);

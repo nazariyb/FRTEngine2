@@ -59,7 +59,8 @@ TEST(RawTypeTest, RawOutputsLoadAsASpanOverTheDataChunkWithoutACopyForEverySize)
 		{
 			bytes[i] = static_cast<uint8>(i * 31u + 5u);
 		}
-		const SDriveResult loaded = driver.Load(GetRawType(), RawChunks(bytes), SAssetId { RawId.Guid, ++n }, EAssetTypeIndex::Raw,
+		const SDriveResult loaded = driver.Load(
+			GetRawType(), RawChunks(bytes), SAssetId { RawId.Guid, ++n }, EAssetTypeIndex::Raw,
 			reflect::core_types::Get().Raw, reflect::InvalidTypeId);
 		ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << size << ": " << loaded.ErrorText.CStr();
 		const SRawPayload& payload = *static_cast<const SRawPayload*>(loaded.Payload);
@@ -78,14 +79,15 @@ TEST(RawTypeTest, AHeaderThatIsNotRawsOrADataChunkOfAnotherSizeIsLoad001)
 	const std::vector<uint8> bytes(100u, 7u);
 	std::vector<std::vector<uint8>> shortData = RawChunks(bytes);
 	shortData[1].pop_back();
-	const SDriveResult wrongSize = driver.Load(GetRawType(), shortData, RawId, EAssetTypeIndex::Raw, reflect::core_types::Get().Raw,
-		reflect::InvalidTypeId);
+	const SDriveResult wrongSize = driver.Load(
+		GetRawType(), shortData, RawId, EAssetTypeIndex::Raw, reflect::core_types::Get().Raw, reflect::InvalidTypeId);
 	EXPECT_EQ(wrongSize.Decode, EDecodeResult::Failed);
 	EXPECT_EQ(wrongSize.ErrorCode, Load001);
 	std::vector<std::vector<uint8>> badHeader = RawChunks(bytes);
 	badHeader[0][16] ^= 0xFFu;   // the type id
-	const SDriveResult wrongHeader = driver.Load(GetRawType(), badHeader, SAssetId { RawId.Guid, 1u }, EAssetTypeIndex::Raw,
-		reflect::core_types::Get().Raw, reflect::InvalidTypeId);
+	const SDriveResult wrongHeader = driver.Load(
+		GetRawType(), badHeader, SAssetId { RawId.Guid, 1u }, EAssetTypeIndex::Raw, reflect::core_types::Get().Raw,
+		reflect::InvalidTypeId);
 	EXPECT_EQ(wrongHeader.Decode, EDecodeResult::Failed);
 	EXPECT_EQ(wrongHeader.ErrorCode, Load001);
 }
@@ -103,21 +105,23 @@ TEST(RawTypeTest, ThePlaceholderIsAnEmptySpanAndTheRegisteredTypesCarryTheirLoad
 	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).Runtime, &GetDataTableType());
 	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).PrimaryAlias, FStringView("DataTable"));
 	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).DocumentBuilder, FStringView("DataTable"));
-	EXPECT_EQ(registry.Get(EAssetTypeIndex::Texture).Runtime, &GetTextureAssetType()) << "textures load at run time from M8";
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::Texture).Runtime, &GetTextureAssetType())
+		<< "textures load at run time from M8";
 	for (const IAssetType* type : { &GetRawType(), &GetDataAssetType(), &GetDataTableType() })
 	{
 		EXPECT_EQ(type->GetInfo().Runtime, type);
-		EXPECT_EQ(registry.Find(type->GetInfo().Name).value_or(EAssetTypeIndex::Invalid) != EAssetTypeIndex::Invalid, true);
+		EXPECT_EQ(
+			registry.Find(type->GetInfo().Name).value_or(EAssetTypeIndex::Invalid) != EAssetTypeIndex::Invalid, true);
 	}
 
 	struct SPool final : IResidencyPool
 	{
-		FStringLiteral GetName () const override { return "CpuData"; }
-		uint64 GetBudgetBytes () const override { return 0u; }
-		uint64 GetResidentBytes () const override { return 0u; }
-		void TickCpu (const SResidencyContext&) override {}
-		uint64 Trim (uint64, ETrimReason) override { return 0u; }
-		bool IsIdle () const override { return true; }
+		virtual FStringLiteral GetName () const override { return "CpuData"; }
+		virtual uint64 GetBudgetBytes () const override { return 0u; }
+		virtual uint64 GetResidentBytes () const override { return 0u; }
+		virtual void TickCpu (const SResidencyContext&) override {}
+		virtual uint64 Trim (uint64, ETrimReason) override { return 0u; }
+		virtual bool IsIdle () const override { return true; }
 	} pool;
 	SetDataTypesPool(&pool);
 	EXPECT_EQ(GetRawType().GetPool(), &pool);
@@ -137,20 +141,26 @@ TEST(RawTypeTest, EveryPayloadBlockOfTheDataTypesCountsAgainstTheSlotsLoadSet)
 	ASSERT_EQ(heap.GetLoadSetCounters(driver.LoadSet).Blocks, 0u);
 
 	// A data asset no worker may construct, a table whose rows Finalize builds, a raw file: what Finalize used to allocate.
-	CFakeBuildContext probe("$type: H6Test.HeavyProbe\nValues: [1, 2, 3]\n", "/Project/Data/Probe.frt", MakeGuid(SelfGuid), types.HeavyProbe);
+	CFakeBuildContext probe(
+		"$type: H6Test.HeavyProbe\nValues: [1, 2, 3]\n", "/Project/Data/Probe.frt", MakeGuid(SelfGuid),
+		types.HeavyProbe);
 	const std::optional<std::vector<uint8>> probeHeader = BuildHeader(GetDataAssetBuilder(), probe);
 	ASSERT_TRUE(probeHeader.has_value()) << probe.Describe().CStr();
-	CFakeBuildContext gear("$type: frt.DataTable\n$rowType: H6Test.GearRow\nRows:\n  A: { Count: 1, Parts: [1] }\n  B: { Count: 2 }\n",
+	CFakeBuildContext gear(
+		"$type: frt.DataTable\n$rowType: H6Test.GearRow\nRows:\n  A: { Count: 1, Parts: [1] }\n  B: { Count: 2 }\n",
 		"/Project/Data/Gear.frt", MakeGuid(TableGuid), reflect::core_types::Get().DataTable, types.GearRow);
 	const std::optional<std::vector<uint8>> gearHeader = BuildHeader(GetDataTableBuilder(), gear);
 	ASSERT_TRUE(gearHeader.has_value()) << gear.Describe().CStr();
 	const std::vector<uint8> bytes(300u, 9u);
 
-	const SDriveResult asset = driver.Load(GetDataAssetType(), std::vector<std::vector<uint8>> { *probeHeader }, probe.Asset.Id,
+	const SDriveResult asset = driver.Load(
+		GetDataAssetType(), std::vector<std::vector<uint8>> { *probeHeader }, probe.Asset.Id,
 		EAssetTypeIndex::DataAsset, types.HeavyProbe, reflect::InvalidTypeId);
-	const SDriveResult table = driver.Load(GetDataTableType(), std::vector<std::vector<uint8>> { *gearHeader }, gear.Asset.Id,
-		EAssetTypeIndex::DataTable, reflect::core_types::Get().DataTable, types.GearRow);
-	const SDriveResult raw = driver.Load(GetRawType(), RawChunks(bytes), RawId, EAssetTypeIndex::Raw, reflect::core_types::Get().Raw,
+	const SDriveResult table = driver.Load(
+		GetDataTableType(), std::vector<std::vector<uint8>> { *gearHeader }, gear.Asset.Id, EAssetTypeIndex::DataTable,
+		reflect::core_types::Get().DataTable, types.GearRow);
+	const SDriveResult raw = driver.Load(
+		GetRawType(), RawChunks(bytes), RawId, EAssetTypeIndex::Raw, reflect::core_types::Get().Raw,
 		reflect::InvalidTypeId);
 	ASSERT_EQ(asset.Finalize, EFinalizeResult::Done) << asset.ErrorText.CStr();
 	ASSERT_EQ(table.Finalize, EFinalizeResult::Done) << table.ErrorText.CStr();

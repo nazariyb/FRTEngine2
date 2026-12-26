@@ -27,6 +27,7 @@ namespace
 }
 }
 
+
 CDataTreeEdit::CDataTreeEdit () noexcept = default;
 
 CDataTreeEdit::CDataTreeEdit (const CDataTree& Source)
@@ -90,7 +91,9 @@ CDataTreeEdit::SNode* CDataTreeEdit::LiveMap (uint32 Node) noexcept
 
 CDataTreeEdit::SNode* CDataTreeEdit::LiveSequence (uint32 Node) noexcept
 {
-	return Node < Nodes.size() && Nodes[Node].bAlive && Nodes[Node].Kind == EDataNodeKind::Sequence ? &Nodes[Node] : nullptr;
+	return Node < Nodes.size() && Nodes[Node].bAlive && Nodes[Node].Kind == EDataNodeKind::Sequence
+		? &Nodes[Node]
+		: nullptr;
 }
 
 uint32 CDataTreeEdit::AddNode (EDataNodeKind Kind, uint8 Style, uint32 Line, uint32 Column)
@@ -197,21 +200,25 @@ bool CDataTreeEdit::IsNull (uint32 Node) const noexcept
 EScalarStyle CDataTreeEdit::GetScalarStyle (uint32 Node) const noexcept
 {
 	const SNode* node = Live(Node);
-	return node != nullptr && node->Kind == EDataNodeKind::Scalar ? static_cast<EScalarStyle>(node->Style) : EScalarStyle::Plain;
+	return node != nullptr && node->Kind == EDataNodeKind::Scalar
+		? static_cast<EScalarStyle>(node->Style)
+		: EScalarStyle::Plain;
 }
 
 ECollectionStyle CDataTreeEdit::GetCollectionStyle (uint32 Node) const noexcept
 {
 	const SNode* node = Live(Node);
 	return node != nullptr && (node->Kind == EDataNodeKind::Map || node->Kind == EDataNodeKind::Sequence)
-		? static_cast<ECollectionStyle>(node->Style) : ECollectionStyle::Block;
+		? static_cast<ECollectionStyle>(node->Style)
+		: ECollectionStyle::Block;
 }
 
 FStringView CDataTreeEdit::GetText (uint32 Node) const noexcept
 {
 	const SNode* node = Live(Node);
 	return node != nullptr && (node->Kind == EDataNodeKind::Scalar || node->Kind == EDataNodeKind::Raw)
-		? node->Text.View() : FStringView();
+		? node->Text.View()
+		: FStringView();
 }
 
 uint32 CDataTreeEdit::GetLine (uint32 Node) const noexcept
@@ -236,7 +243,8 @@ FStringView CDataTreeEdit::GetKey (uint32 Node, uint32 Index) const noexcept
 {
 	const SNode* node = Live(Node);
 	return node != nullptr && node->Kind == EDataNodeKind::Map && Index < node->Children.size()
-		? node->Children[Index].Key.View() : FStringView();
+		? node->Children[Index].Key.View()
+		: FStringView();
 }
 
 uint32 CDataTreeEdit::GetValue (uint32 Node, uint32 Index) const noexcept
@@ -318,7 +326,8 @@ uint32 CDataTreeEdit::Find (uint32 Node, FStringView Path) const noexcept
 		else if (node.Kind == EDataNodeKind::Sequence)
 		{
 			uint32 index = 0u;
-			current = ParseIndex(segment, index) && index < node.Children.size() ? node.Children[index].Value : InvalidNode;
+			current =
+				ParseIndex(segment, index) && index < node.Children.size() ? node.Children[index].Value : InvalidNode;
 		}
 		else
 		{
@@ -511,24 +520,30 @@ uint32 CDataTreeEdit::AppendScalar (uint32 Sequence, FStringView Text, EScalarSt
 
 uint32 CDataTreeEdit::AppendNull (uint32 Sequence)
 {
-	return LiveSequence(Sequence) != nullptr ? PlaceInSequence(Sequence, AddNode(EDataNodeKind::Null, 0u, 0u, 0u)) : InvalidNode;
+	return LiveSequence(Sequence) != nullptr
+		? PlaceInSequence(Sequence, AddNode(EDataNodeKind::Null, 0u, 0u, 0u))
+		: InvalidNode;
 }
 
 uint32 CDataTreeEdit::AppendMap (uint32 Sequence, ECollectionStyle Style)
 {
 	return LiveSequence(Sequence) != nullptr
-		? PlaceInSequence(Sequence, AddNode(EDataNodeKind::Map, static_cast<uint8>(Style), 0u, 0u)) : InvalidNode;
+		? PlaceInSequence(Sequence, AddNode(EDataNodeKind::Map, static_cast<uint8>(Style), 0u, 0u))
+		: InvalidNode;
 }
 
 uint32 CDataTreeEdit::AppendSequence (uint32 Sequence, ECollectionStyle Style)
 {
 	return LiveSequence(Sequence) != nullptr
-		? PlaceInSequence(Sequence, AddNode(EDataNodeKind::Sequence, static_cast<uint8>(Style), 0u, 0u)) : InvalidNode;
+		? PlaceInSequence(Sequence, AddNode(EDataNodeKind::Sequence, static_cast<uint8>(Style), 0u, 0u))
+		: InvalidNode;
 }
 
 uint32 CDataTreeEdit::AppendSubtree (uint32 Sequence, HDataNode Source)
 {
-	return LiveSequence(Sequence) != nullptr && Source.IsValid() ? PlaceInSequence(Sequence, Import(Source)) : InvalidNode;
+	return LiveSequence(Sequence) != nullptr && Source.IsValid()
+		? PlaceInSequence(Sequence, Import(Source))
+		: InvalidNode;
 }
 
 uint32 CDataTreeEdit::AppendSubtree (uint32 Sequence, uint32 SourceNode)
@@ -644,42 +659,40 @@ bool CDataTreeEdit::Emit (uint32 Node, CDataTreeBuilder& Builder) const
 	const SNode& node = Nodes[Node];
 	switch (node.Kind)
 	{
-	case EDataNodeKind::Null:
-		return Builder.Null(node.Line, node.Column);
-	case EDataNodeKind::Scalar:
-		return Builder.Scalar(node.Text.View(), static_cast<EScalarStyle>(node.Style), node.Line, node.Column);
-	case EDataNodeKind::Raw:
-		return Builder.Raw(node.Text.View(), node.Line, node.Column);
-	case EDataNodeKind::Map:
-	{
-		if (!Builder.BeginMap(node.Line, node.Column, static_cast<ECollectionStyle>(node.Style)))
+		case EDataNodeKind::Null: return Builder.Null(node.Line, node.Column);
+		case EDataNodeKind::Scalar:
+			return Builder.Scalar(node.Text.View(), static_cast<EScalarStyle>(node.Style), node.Line, node.Column);
+		case EDataNodeKind::Raw: return Builder.Raw(node.Text.View(), node.Line, node.Column);
+		case EDataNodeKind::Map:
 		{
-			return false;
-		}
-		for (const SEntry& entry : node.Children)
-		{
-			if (!Builder.Key(entry.Key.View(), entry.KeyLine, entry.KeyColumn) || !Emit(entry.Value, Builder))
+			if (!Builder.BeginMap(node.Line, node.Column, static_cast<ECollectionStyle>(node.Style)))
 			{
 				return false;
 			}
+			for (const SEntry& entry : node.Children)
+			{
+				if (!Builder.Key(entry.Key.View(), entry.KeyLine, entry.KeyColumn) || !Emit(entry.Value, Builder))
+				{
+					return false;
+				}
+			}
+			return Builder.End();
 		}
-		return Builder.End();
-	}
-	case EDataNodeKind::Sequence:
-	{
-		if (!Builder.BeginSequence(node.Line, node.Column, static_cast<ECollectionStyle>(node.Style)))
+		case EDataNodeKind::Sequence:
 		{
-			return false;
-		}
-		for (const SEntry& entry : node.Children)
-		{
-			if (!Emit(entry.Value, Builder))
+			if (!Builder.BeginSequence(node.Line, node.Column, static_cast<ECollectionStyle>(node.Style)))
 			{
 				return false;
 			}
+			for (const SEntry& entry : node.Children)
+			{
+				if (!Emit(entry.Value, Builder))
+				{
+					return false;
+				}
+			}
+			return Builder.End();
 		}
-		return Builder.End();
-	}
 	}
 	return false;
 }

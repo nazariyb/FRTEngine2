@@ -13,8 +13,15 @@
 #include <string>
 
 // The Agility SDK runtime beside the executable, as every engine host (Engine/HostEntry.h).
-extern "C" { __declspec(dllexport) extern const unsigned int D3D12SDKVersion = 619u; }
-extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+extern "C"
+{
+	__declspec(dllexport) extern const unsigned int D3D12SDKVersion = 619u;
+}
+extern "C"
+{
+	__declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
+}
+
 
 namespace spike
 {
@@ -27,17 +34,16 @@ void CMessageCallback::message (nvrhi::MessageSeverity Severity, const char* Tex
 {
 	switch (Severity)
 	{
-	case nvrhi::MessageSeverity::Error:
-	case nvrhi::MessageSeverity::Fatal:
-		++Errors;
-		std::printf("    [error] %s\n", Text);
-		break;
-	case nvrhi::MessageSeverity::Warning:
-		++Warnings;
-		std::printf("    [warning] %s\n", Text);
-		break;
-	default:
-		break;
+		case nvrhi::MessageSeverity::Error:
+		case nvrhi::MessageSeverity::Fatal:
+			++Errors;
+			std::printf("    [error] %s\n", Text);
+			break;
+		case nvrhi::MessageSeverity::Warning:
+			++Warnings;
+			std::printf("    [warning] %s\n", Text);
+			break;
+		default: break;
 	}
 }
 
@@ -69,6 +75,7 @@ void CReport::Info (const char* Format, ...)
 	std::printf("  .... %s\n", text);
 }
 }
+
 
 int main (int Argc, char** Argv)
 {
@@ -114,19 +121,24 @@ int main (int Argc, char** Argv)
 		const uint32_t errorsBefore = GetMessageCallback().Errors;
 		const bool bRan = Run();
 		report.Check(bRan, "%s: device created and checks ran", Title);
-		report.Check(GetMessageCallback().Errors == errorsBefore, "%s: no errors from nvrhi, its validation layer or the API's debug layer (%u)",
-			Title, GetMessageCallback().Errors - errorsBefore);
+		report.Check(
+			GetMessageCallback().Errors == errorsBefore,
+			"%s: no errors from nvrhi, its validation layer or the API's debug layer (%u)", Title,
+			GetMessageCallback().Errors - errorsBefore);
 	};
 	if (backend == "all" || backend == "d3d12")
 	{
-		runChecked("D3D12, enhanced barriers", [&] { return RunD3D12(shaderDir, bDebugLayer, bValidation, true, report); });
-		runChecked("D3D12, legacy barriers", [&] { return RunD3D12(shaderDir, bDebugLayer, bValidation, false, report); });
+		runChecked(
+			"D3D12, enhanced barriers", [&] { return RunD3D12(shaderDir, bDebugLayer, bValidation, true, report); });
+		runChecked(
+			"D3D12, legacy barriers", [&] { return RunD3D12(shaderDir, bDebugLayer, bValidation, false, report); });
 	}
 	if (backend == "all" || backend == "vulkan")
 	{
 		runChecked("Vulkan", [&] { return RunVulkan(shaderDir, bValidation, report); });
 	}
-	std::printf("\n%d passed, %d failed; %u errors and %u warnings reported\n", report.Passed, report.Failed,
+	std::printf(
+		"\n%d passed, %d failed; %u errors and %u warnings reported\n", report.Passed, report.Failed,
 		GetMessageCallback().Errors, GetMessageCallback().Warnings);
 	return report.Failed == 0 ? 0 : 1;
 }

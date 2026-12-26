@@ -73,11 +73,11 @@ constexpr uint32 IdMarkerLength = 12u + 16u + 1u + 16u;
 {
 	switch (Node.GetKind())
 	{
-	case EDataNodeKind::Null: return "nothing";
-	case EDataNodeKind::Scalar: return "a scalar";
-	case EDataNodeKind::Map: return "a map";
-	case EDataNodeKind::Sequence: return "a sequence";
-	case EDataNodeKind::Raw: return "a raw subtree";
+		case EDataNodeKind::Null: return "nothing";
+		case EDataNodeKind::Scalar: return "a scalar";
+		case EDataNodeKind::Map: return "a map";
+		case EDataNodeKind::Sequence: return "a sequence";
+		case EDataNodeKind::Raw: return "a raw subtree";
 	}
 	return "a node";
 }
@@ -132,6 +132,7 @@ void StoreRowKey (void* Value, const assets::SRowKey& Key) noexcept
 
 // ---- What every walker shares: the registry, the options, the report and the field path ----
 
+
 class CWalker
 {
 public:
@@ -151,6 +152,7 @@ protected:
 		uint32 Index = 0u;
 		bool bIndex = false;
 	};
+
 
 	// The field path is a stack of segments; its text is made only when a diagnostic needs it.
 	class CPathScope
@@ -183,6 +185,7 @@ protected:
 		CWalker& Walker;
 	};
 
+
 	[[nodiscard]] FString BuildPath () const
 	{
 		FString path;
@@ -204,10 +207,7 @@ protected:
 		return path;
 	}
 
-	[[nodiscard]] const STypeInfo* Info (TypeId Type) const noexcept
-	{
-		return Registry.Get(Type);
-	}
+	[[nodiscard]] const STypeInfo* Info (TypeId Type) const noexcept { return Registry.Get(Type); }
 
 	void Error (HDataNode Node, FString Message)
 	{
@@ -366,7 +366,9 @@ protected:
 				int64 value = 0;
 				if (!item.IsScalar() || !findValue(item.GetText(), value))
 				{
-					Error(item, FString::Format("'{}' is not a value of {} ({})", item.GetText(), Enum.Name, listNames()));
+					Error(
+						item,
+						FString::Format("'{}' is not a value of {} ({})", item.GetText(), Enum.Name, listNames()));
 					return false;
 				}
 				bits |= static_cast<uint64>(value);
@@ -456,6 +458,7 @@ protected:
 
 // ---- Tree -> typed ----
 
+
 class CTypedReader final : public CWalker
 {
 public:
@@ -496,122 +499,135 @@ public:
 
 		switch (info->Kind)
 		{
-		case EKind::Bool: case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: case EKind::Float: case EKind::Double:
-		{
-			uint64 bits = 0u;
-			FString message;
-			if (!ReadScalarAs(Node, info->Kind, bits, &message))
+			case EKind::Bool:
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double:
 			{
-				Error(Node, std::move(message));
-				return false;
-			}
-			if (info->Kind == EKind::Bool)
-			{
-				*static_cast<bool*>(Value) = bits != 0u;
-			}
-			else
-			{
-				std::memcpy(Value, &bits, info->Size);
-			}
-			return true;
-		}
-		case EKind::String:
-			if (!Node.IsScalar())
-			{
-				Error(Node, FString::Format("expected text, found {}", DescribeNode(Node)));
-				return false;
-			}
-			AsString(Value) = FString(Node.GetText());
-			return true;
-		case EKind::Enum: case EKind::Flags:
-		{
-			uint64 bits = 0u;
-			if (!ParseEnum(*info, Node, bits))
-			{
-				return false;
-			}
-			std::memcpy(Value, &bits, info->EnumUnderlyingSize);
-			return true;
-		}
-		case EKind::Struct:
-			return ReadStruct(Type, Node, Value);
-		case EKind::Array:
-			return ReadArray(*info, Node, Value, KeyField);
-		case EKind::StringMap:
-		{
-			const SContainerOps* ops = GetContainerOps(*info);
-			if (ops == nullptr || ops->Clear == nullptr || ops->Add == nullptr)
-			{
-				Error(Node, FString::Format("the string map type '{}' is not bound", info->Name));
-				return false;
-			}
-			if (!Node.IsMap())
-			{
-				Error(Node, FString::Format("expected a map, found {}", DescribeNode(Node)));
-				return false;
-			}
-			ops->Clear(Value);
-			bool bOk = true;
-			for (uint32 i = 0u; i < Node.GetCount(); ++i)
-			{
-				if (Node.GetValue(i).IsNull())
+				uint64 bits = 0u;
+				FString message;
+				if (!ReadScalarAs(Node, info->Kind, bits, &message))
 				{
-					continue;   // a tombstone with nothing below it here
+					Error(Node, std::move(message));
+					return false;
 				}
-				const FStringView key = Node.GetKey(i);
-				CPathScope scope(*this, key);
-				bOk = ReadValue(info->Element, Node.GetValue(i), ops->Add(Value, key), {}) && bOk;
+				if (info->Kind == EKind::Bool)
+				{
+					*static_cast<bool*>(Value) = bits != 0u;
+				}
+				else
+				{
+					std::memcpy(Value, &bits, info->Size);
+				}
+				return true;
 			}
-			return bOk;
-		}
-		case EKind::Optional:
-		{
-			const SContainerOps* ops = GetContainerOps(*info);
-			if (ops == nullptr || ops->Add == nullptr)
+			case EKind::String:
+				if (!Node.IsScalar())
+				{
+					Error(Node, FString::Format("expected text, found {}", DescribeNode(Node)));
+					return false;
+				}
+				AsString(Value) = FString(Node.GetText());
+				return true;
+			case EKind::Enum:
+			case EKind::Flags:
 			{
-				Error(Node, FString::Format("the optional type '{}' is not bound", info->Name));
+				uint64 bits = 0u;
+				if (!ParseEnum(*info, Node, bits))
+				{
+					return false;
+				}
+				std::memcpy(Value, &bits, info->EnumUnderlyingSize);
+				return true;
+			}
+			case EKind::Struct: return ReadStruct(Type, Node, Value);
+			case EKind::Array: return ReadArray(*info, Node, Value, KeyField);
+			case EKind::StringMap:
+			{
+				const SContainerOps* ops = GetContainerOps(*info);
+				if (ops == nullptr || ops->Clear == nullptr || ops->Add == nullptr)
+				{
+					Error(Node, FString::Format("the string map type '{}' is not bound", info->Name));
+					return false;
+				}
+				if (!Node.IsMap())
+				{
+					Error(Node, FString::Format("expected a map, found {}", DescribeNode(Node)));
+					return false;
+				}
+				ops->Clear(Value);
+				bool bOk = true;
+				for (uint32 i = 0u; i < Node.GetCount(); ++i)
+				{
+					if (Node.GetValue(i).IsNull())
+					{
+						continue;   // a tombstone with nothing below it here
+					}
+					const FStringView key = Node.GetKey(i);
+					CPathScope scope(*this, key);
+					bOk = ReadValue(info->Element, Node.GetValue(i), ops->Add(Value, key), {}) && bOk;
+				}
+				return bOk;
+			}
+			case EKind::Optional:
+			{
+				const SContainerOps* ops = GetContainerOps(*info);
+				if (ops == nullptr || ops->Add == nullptr)
+				{
+					Error(Node, FString::Format("the optional type '{}' is not bound", info->Name));
+					return false;
+				}
+				return ReadValue(info->Element, Node, ops->Add(Value, {}), KeyField);
+			}
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef:
+			case EKind::RowRef:
+			case EKind::SoftRowRef:
+			{
+				assets::SAssetId64 id;
+				assets::SRowKey row;
+				if (!ParseReference(info->Kind, Node, id, row))
+				{
+					return false;
+				}
+				if (IsRowReferenceKind(info->Kind))
+				{
+					StoreRowKey(Value, row);
+				}
+				else
+				{
+					StoreId(Value, id);
+				}
+				return true;
+			}
+			case EKind::Custom:
+			{
+				const SCustomOps* ops = GetCustomOps(*info);
+				if (ops == nullptr || ops->ReadTree == nullptr)
+				{
+					Error(Node, FString::Format("the custom type '{}' is not bound", info->Name));
+					return false;
+				}
+				FString message;
+				if (!ops->ReadTree(Node, Value, &message))
+				{
+					Error(
+						Node,
+						message.IsEmpty() ? FString::Format("not a value of {}", info->Name) : std::move(message));
+					return false;
+				}
+				return true;
+			}
+			default:
+				Error(Node, FString::Format("the kind {} is not read in M5", enum_::ToString(info->Kind)));
 				return false;
-			}
-			return ReadValue(info->Element, Node, ops->Add(Value, {}), KeyField);
-		}
-		case EKind::AssetRef: case EKind::SoftAssetRef: case EKind::RowRef: case EKind::SoftRowRef:
-		{
-			assets::SAssetId64 id;
-			assets::SRowKey row;
-			if (!ParseReference(info->Kind, Node, id, row))
-			{
-				return false;
-			}
-			if (IsRowReferenceKind(info->Kind))
-			{
-				StoreRowKey(Value, row);
-			}
-			else
-			{
-				StoreId(Value, id);
-			}
-			return true;
-		}
-		case EKind::Custom:
-		{
-			const SCustomOps* ops = GetCustomOps(*info);
-			if (ops == nullptr || ops->ReadTree == nullptr)
-			{
-				Error(Node, FString::Format("the custom type '{}' is not bound", info->Name));
-				return false;
-			}
-			FString message;
-			if (!ops->ReadTree(Node, Value, &message))
-			{
-				Error(Node, message.IsEmpty() ? FString::Format("not a value of {}", info->Name) : std::move(message));
-				return false;
-			}
-			return true;
-		}
-		default:
-			Error(Node, FString::Format("the kind {} is not read in M5", enum_::ToString(info->Kind)));
-			return false;
 		}
 	}
 
@@ -646,7 +662,8 @@ public:
 				Redirected();
 			}
 			CPathScope scope(*this, key);
-			bOk = ReadValue(field->Type, Node.GetValue(i), static_cast<uint8*>(Value) + field->Offset, field->KeyField) && bOk;
+			bOk = ReadValue(field->Type, Node.GetValue(i), static_cast<uint8*>(Value) + field->Offset, field->KeyField)
+				&& bOk;
 		}
 		return bOk;
 	}
@@ -711,12 +728,14 @@ public:
 		bool bOk = ReadStruct(Element, Node, Value);
 		if (Node.IsMap())
 		{
-			if (const HDataNode written = Node.FindChild(KeyField); written.IsValid() && !written.IsNull()
-				&& written.GetText() != Key)
+			if (const HDataNode written = Node.FindChild(KeyField);
+				written.IsValid() && !written.IsNull() && written.GetText() != Key)
 			{
 				CPathScope scope(*this, KeyField);
-				Error(written, FString::Format("the key field '{}' says '{}', but the entry's key is '{}'", KeyField,
-					written.GetText(), Key));
+				Error(
+					written,
+					FString::Format(
+						"the key field '{}' says '{}', but the entry's key is '{}'", KeyField, written.GetText(), Key));
 				bOk = false;
 			}
 		}
@@ -728,10 +747,15 @@ public:
 
 // ---- Typed -> tree ----
 
+
 class CTreeWriter final : public CWalker
 {
 public:
-	CTreeWriter (const SWalkOptions& InOptions, SWalkReport* InReport, bool bInRawUnresolved, bool bInDeprecated = false) noexcept
+	CTreeWriter (
+		const SWalkOptions& InOptions,
+		SWalkReport* InReport,
+		bool bInRawUnresolved,
+		bool bInDeprecated = false) noexcept
 		: CWalker(InOptions, InReport)
 		, bRawUnresolved(bInRawUnresolved)
 		, bDeprecated(bInDeprecated)
@@ -780,7 +804,12 @@ public:
 	}
 
 private:
-	enum class EMergeDefault : uint8 { None, Whole, Nested };
+	enum class EMergeDefault : uint8
+	{
+		None,
+		Whole,
+		Nested
+	};
 
 	// What the C++ defaults layer holds of one field's default value (WriteDefaultsLayer).
 	[[nodiscard]] EMergeDefault ClassifyMergeDefault (const SFieldInfo& Field, const void* Member, uint32 Level) const
@@ -798,16 +827,19 @@ private:
 		if (info->Kind == EKind::Optional)
 		{
 			const SContainerOps* ops = GetContainerOps(*info);
-			return ops != nullptr && ops->GetCount != nullptr && ops->GetCount(Member) != 0u ? EMergeDefault::Whole
+			return ops != nullptr && ops->GetCount != nullptr && ops->GetCount(Member) != 0u
+				? EMergeDefault::Whole
 				: EMergeDefault::None;
 		}
 		if (unit == EMergeUnit::PerKey)
 		{
 			const SContainerOps* ops = GetContainerOps(*info);
-			return ops != nullptr && ops->GetCount != nullptr && ops->GetCount(Member) != 0u ? EMergeDefault::Whole
+			return ops != nullptr && ops->GetCount != nullptr && ops->GetCount(Member) != 0u
+				? EMergeDefault::Whole
 				: EMergeDefault::None;
 		}
-		return info->Kind == EKind::Struct && HasMergeDefaults(Field.Type, Member, Level + 1u) ? EMergeDefault::Nested
+		return info->Kind == EKind::Struct && HasMergeDefaults(Field.Type, Member, Level + 1u)
+			? EMergeDefault::Nested
 			: EMergeDefault::None;
 	}
 
@@ -816,7 +848,9 @@ private:
 		bool bAny = false;
 		ForEachField(Type, [&] (const SFieldInfo& field)
 		{
-			bAny = bAny || ClassifyMergeDefault(field, static_cast<const uint8*>(Value) + field.Offset, Level) != EMergeDefault::None;
+			bAny = bAny
+				|| ClassifyMergeDefault(field, static_cast<const uint8*>(Value) + field.Offset, Level)
+					!= EMergeDefault::None;
 		});
 		return bAny;
 	}
@@ -853,130 +887,138 @@ private:
 			B.Null(0u, 0u);
 			return;
 		}
-		const ECollectionStyle style = bFlow || HasAnyFlags(info->Flags, EFieldFlags::Flow) ? ECollectionStyle::Flow
-			: ECollectionStyle::Block;
+		const ECollectionStyle style =
+			bFlow || HasAnyFlags(info->Flags, EFieldFlags::Flow) ? ECollectionStyle::Flow : ECollectionStyle::Block;
 		switch (info->Kind)
 		{
-		case EKind::Bool:
-		{
-			B.Scalar(*static_cast<const bool*>(Value) ? FStringView("true") : FStringView("false"), EScalarStyle::Plain, 0u, 0u);
-			return;
-		}
-		case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: case EKind::Float: case EKind::Double:
-		{
-			uint64 bits = 0u;
-			std::memcpy(&bits, Value, info->Size);
-			FString text;
-			AppendScalarText(text, info->Kind, bits);
-			B.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
-			return;
-		}
-		case EKind::String:
-			B.Scalar(AsString(Value).View(), EScalarStyle::DoubleQuoted, 0u, 0u);
-			return;
-		case EKind::Enum:
-		{
-			const int64 value = LoadEnum(*info, Value);
-			const FStringView name = FindEnumName(*info, value);
-			if (name.IsEmpty())
+			case EKind::Bool:
 			{
-				Error({}, FString::Format("{} is no value of {}", value, info->Name));
+				B.Scalar(
+					*static_cast<const bool*>(Value) ? FStringView("true") : FStringView("false"), EScalarStyle::Plain,
+					0u, 0u);
+				return;
+			}
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double:
+			{
+				uint64 bits = 0u;
+				std::memcpy(&bits, Value, info->Size);
 				FString text;
-				AppendCanonicalNumber(text, value);
+				AppendScalarText(text, info->Kind, bits);
 				B.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
 				return;
 			}
-			B.Scalar(name, EScalarStyle::Plain, 0u, 0u);
-			return;
-		}
-		case EKind::Flags:
-		{
-			uint64 bits = static_cast<uint64>(LoadEnum(*info, Value));
-			B.BeginSequence(0u, 0u, ECollectionStyle::Flow);
-			for (const SEnumEntryInfo& entry : info->EnumEntries)
+			case EKind::String: B.Scalar(AsString(Value).View(), EScalarStyle::DoubleQuoted, 0u, 0u); return;
+			case EKind::Enum:
 			{
-				const uint64 mask = static_cast<uint64>(entry.Value);
-				if (mask != 0u && (bits & mask) == mask)
+				const int64 value = LoadEnum(*info, Value);
+				const FStringView name = FindEnumName(*info, value);
+				if (name.IsEmpty())
 				{
-					B.Scalar(entry.Name, EScalarStyle::Plain, 0u, 0u);
-					bits &= ~mask;
+					Error({}, FString::Format("{} is no value of {}", value, info->Name));
+					FString text;
+					AppendCanonicalNumber(text, value);
+					B.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
+					return;
 				}
-			}
-			B.End();
-			if (bits != 0u)
-			{
-				Error({}, FString::Format("bits {:#x} name no value of {}", bits, info->Name));
-			}
-			return;
-		}
-		case EKind::Struct:
-			B.BeginMap(0u, 0u, style);
-			WriteFields(Type, Value, {}, B);
-			B.End();
-			return;
-		case EKind::Array:
-			WriteArray(*info, Value, KeyField, style, B);
-			return;
-		case EKind::StringMap:
-		{
-			const SContainerOps* ops = GetContainerOps(*info);
-			if (ops == nullptr || ops->ForEach == nullptr)
-			{
-				Error({}, FString::Format("the string map type '{}' is not bound", info->Name));
-				B.Null(0u, 0u);
+				B.Scalar(name, EScalarStyle::Plain, 0u, 0u);
 				return;
 			}
-			struct SVisit
+			case EKind::Flags:
 			{
-				CTreeWriter* Writer;
-				TypeId Element;
-				CDataTreeBuilder* Builder;
-			};
-			SVisit visit { this, info->Element, &B };
-			B.BeginMap(0u, 0u, style);
-			ops->ForEach(Value, &visit, [] (void* User, FStringView Key, const void* Element)
-			{
-				SVisit& state = *static_cast<SVisit*>(User);
-				CPathScope scope(*state.Writer, Key);
-				state.Builder->Key(Key, 0u, 0u);
-				state.Writer->WriteValue(state.Element, Element, {}, false, *state.Builder);
-			});
-			B.End();
-			return;
-		}
-		case EKind::Optional:
-		{
-			const SContainerOps* ops = GetContainerOps(*info);
-			const void* element = ops != nullptr && ops->GetElement != nullptr ? ops->GetElement(Value, 0u) : nullptr;
-			if (element == nullptr)
-			{
-				B.Null(0u, 0u);
+				uint64 bits = static_cast<uint64>(LoadEnum(*info, Value));
+				B.BeginSequence(0u, 0u, ECollectionStyle::Flow);
+				for (const SEnumEntryInfo& entry : info->EnumEntries)
+				{
+					const uint64 mask = static_cast<uint64>(entry.Value);
+					if (mask != 0u && (bits & mask) == mask)
+					{
+						B.Scalar(entry.Name, EScalarStyle::Plain, 0u, 0u);
+						bits &= ~mask;
+					}
+				}
+				B.End();
+				if (bits != 0u)
+				{
+					Error({}, FString::Format("bits {:#x} name no value of {}", bits, info->Name));
+				}
 				return;
 			}
-			WriteValue(info->Element, element, KeyField, bFlow, B);
-			return;
-		}
-		case EKind::AssetRef: case EKind::SoftAssetRef: case EKind::RowRef: case EKind::SoftRowRef:
-			WriteReference(*info, Value, B);
-			return;
-		case EKind::Custom:
-		{
-			const SCustomOps* ops = GetCustomOps(*info);
-			if (ops == nullptr || ops->WriteTree == nullptr || !ops->WriteTree(Value, B))
+			case EKind::Struct:
+				B.BeginMap(0u, 0u, style);
+				WriteFields(Type, Value, {}, B);
+				B.End();
+				return;
+			case EKind::Array: WriteArray(*info, Value, KeyField, style, B); return;
+			case EKind::StringMap:
 			{
-				Error({}, FString::Format("the custom type '{}' cannot write this value", info->Name));
-				if (!B.HasFailed())
+				const SContainerOps* ops = GetContainerOps(*info);
+				if (ops == nullptr || ops->ForEach == nullptr)
+				{
+					Error({}, FString::Format("the string map type '{}' is not bound", info->Name));
+					B.Null(0u, 0u);
+					return;
+				}
+				struct SVisit
+				{
+					CTreeWriter* Writer;
+					TypeId Element;
+					CDataTreeBuilder* Builder;
+				};
+				SVisit visit { this, info->Element, &B };
+				B.BeginMap(0u, 0u, style);
+				ops->ForEach(Value, &visit, [] (void* User, FStringView Key, const void* Element)
+				{
+					SVisit& state = *static_cast<SVisit*>(User);
+					CPathScope scope(*state.Writer, Key);
+					state.Builder->Key(Key, 0u, 0u);
+					state.Writer->WriteValue(state.Element, Element, {}, false, *state.Builder);
+				});
+				B.End();
+				return;
+			}
+			case EKind::Optional:
+			{
+				const SContainerOps* ops = GetContainerOps(*info);
+				const void* element =
+					ops != nullptr && ops->GetElement != nullptr ? ops->GetElement(Value, 0u) : nullptr;
+				if (element == nullptr)
 				{
 					B.Null(0u, 0u);
+					return;
 				}
+				WriteValue(info->Element, element, KeyField, bFlow, B);
+				return;
 			}
-			return;
-		}
-		default:
-			Error({}, FString::Format("the kind {} is not written in M5", enum_::ToString(info->Kind)));
-			B.Null(0u, 0u);
-			return;
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef:
+			case EKind::RowRef:
+			case EKind::SoftRowRef: WriteReference(*info, Value, B); return;
+			case EKind::Custom:
+			{
+				const SCustomOps* ops = GetCustomOps(*info);
+				if (ops == nullptr || ops->WriteTree == nullptr || !ops->WriteTree(Value, B))
+				{
+					Error({}, FString::Format("the custom type '{}' cannot write this value", info->Name));
+					if (!B.HasFailed())
+					{
+						B.Null(0u, 0u);
+					}
+				}
+				return;
+			}
+			default:
+				Error({}, FString::Format("the kind {} is not written in M5", enum_::ToString(info->Kind)));
+				B.Null(0u, 0u);
+				return;
 		}
 	}
 
@@ -987,7 +1029,8 @@ private:
 	{
 		ForEachField(Type, [&] (const SFieldInfo& field)
 		{
-			if ((!SkipField.IsEmpty() && field.Name == SkipField) || (!bDeprecated && HasAnyFlags(field.Flags, EFieldFlags::Deprecated)))
+			if ((!SkipField.IsEmpty() && field.Name == SkipField)
+				|| (!bDeprecated && HasAnyFlags(field.Flags, EFieldFlags::Deprecated)))
 			{
 				return;
 			}
@@ -998,7 +1041,12 @@ private:
 		});
 	}
 
-	void WriteArray (const STypeInfo& Array, const void* Value, FStringView KeyField, ECollectionStyle Style, CDataTreeBuilder& B)
+	void WriteArray (
+		const STypeInfo& Array,
+		const void* Value,
+		FStringView KeyField,
+		ECollectionStyle Style,
+		CDataTreeBuilder& B)
 	{
 		const SContainerOps* ops = GetContainerOps(Array);
 		if (ops == nullptr || ops->GetCount == nullptr || ops->GetElement == nullptr)
@@ -1027,8 +1075,10 @@ private:
 			}
 			std::sort(entries.begin(), entries.end(), [] (const auto& A, const auto& B) { return A.first < B.first; });
 			const STypeInfo* elementInfo = Info(Array.Element);
-			const ECollectionStyle elementStyle = elementInfo != nullptr && HasAnyFlags(elementInfo->Flags, EFieldFlags::Flow)
-				? ECollectionStyle::Flow : ECollectionStyle::Block;
+			const ECollectionStyle elementStyle =
+				elementInfo != nullptr && HasAnyFlags(elementInfo->Flags, EFieldFlags::Flow)
+					? ECollectionStyle::Flow
+					: ECollectionStyle::Block;
 			B.BeginMap(0u, 0u, Style);
 			for (const auto& [key, element] : entries)
 			{
@@ -1075,7 +1125,9 @@ private:
 				B.Raw(MakeIdMarker(id, row.RowId).View(), 0u, 0u);
 				return;
 			}
-			Error({}, FString::Format("the reference {:016x} has no text form here (no IReferenceText knows it)", id.Value));
+			Error(
+				{},
+				FString::Format("the reference {:016x} has no text form here (no IReferenceText knows it)", id.Value));
 			B.Null(0u, 0u);
 			return;
 		}
@@ -1097,10 +1149,12 @@ private:
 
 // ---- The merge rule and its inverse ----
 
+
 class CMerger final : public CWalker
 {
 public:
 	using CWalker::CWalker;
+
 
 	struct SContext
 	{
@@ -1108,15 +1162,17 @@ public:
 		TypeId Type = InvalidTypeId;   // PerField: the struct; PerKey: the element; Whole: the value's type
 	};
 
+
 	struct SChild
 	{
-		FStringView Key;               // canonical (a FormerName resolved to the field's name)
+		FStringView Key;   // canonical (a FormerName resolved to the field's name)
 		const SFieldInfo* Field = nullptr;
 		bool bFormer = false;
 		TypeId Type = InvalidTypeId;
 		EFieldFlags Flags = EFieldFlags::None;
 		bool bKeyed = false;
 	};
+
 
 	[[nodiscard]] SContext RootContext (TypeId Type) const noexcept
 	{
@@ -1215,7 +1271,7 @@ public:
 				}
 				else
 				{
-					(void)Edit.Remove(Map, child.Key);    // tombstone
+					(void)Edit.Remove(Map, child.Key);   // tombstone
 				}
 				continue;
 			}
@@ -1263,7 +1319,13 @@ public:
 	}
 
 	// The same content: scalars by text (and plainness outside text-valued types), maps as key sets, sequences in order.
-	[[nodiscard]] bool SameValue (HDataNode A, HDataNode B, TypeId Type, EFieldFlags Flags, bool bKeyed, uint32 Level = 0u) const
+	[[nodiscard]] bool SameValue (
+		HDataNode A,
+		HDataNode B,
+		TypeId Type,
+		EFieldFlags Flags,
+		bool bKeyed,
+		uint32 Level = 0u) const
 	{
 		if (A.IsNull() || B.IsNull())
 		{
@@ -1276,61 +1338,62 @@ public:
 		const SContext context = Type != InvalidTypeId ? MakeContext(Type, Flags, bKeyed) : SContext {};
 		switch (A.GetKind())
 		{
-		case EDataNodeKind::Scalar:
-		{
-			if (A.GetText() != B.GetText())
+			case EDataNodeKind::Scalar:
 			{
-				return false;
-			}
-			const STypeInfo* info = Info(context.Type);
-			const bool bText = info != nullptr && (info->Kind == EKind::String || info->Kind == EKind::Enum);
-			return bText || (A.GetScalarStyle() == EScalarStyle::Plain) == (B.GetScalarStyle() == EScalarStyle::Plain);
-		}
-		case EDataNodeKind::Raw:
-			return A.GetText() == B.GetText();
-		case EDataNodeKind::Map:
-		{
-			if (A.GetCount() != B.GetCount())
-			{
-				return false;
-			}
-			// A struct's fields, or a keyed array's or a string map's elements; untyped below.
-			const SContext children = context.Unit == EMergeUnit::Whole && Info(context.Type) != nullptr
-				&& Info(context.Type)->Kind == EKind::Struct ? SContext { EMergeUnit::PerField, context.Type } : context;
-			for (uint32 i = 0u; i < A.GetCount(); ++i)
-			{
-				const HDataNode other = B.FindChild(A.GetKey(i));
-				if (!other.IsValid())
+				if (A.GetText() != B.GetText())
 				{
 					return false;
 				}
-				const SChild child = ResolveChild(children, A.GetKey(i));
-				if (!SameValue(A.GetValue(i), other, child.Type, child.Flags, child.bKeyed, Level + 1u))
+				const STypeInfo* info = Info(context.Type);
+				const bool bText = info != nullptr && (info->Kind == EKind::String || info->Kind == EKind::Enum);
+				return bText
+					|| (A.GetScalarStyle() == EScalarStyle::Plain) == (B.GetScalarStyle() == EScalarStyle::Plain);
+			}
+			case EDataNodeKind::Raw: return A.GetText() == B.GetText();
+			case EDataNodeKind::Map:
+			{
+				if (A.GetCount() != B.GetCount())
 				{
 					return false;
 				}
+				// A struct's fields, or a keyed array's or a string map's elements; untyped below.
+				const SContext children = context.Unit == EMergeUnit::Whole && Info(context.Type) != nullptr
+						&& Info(context.Type)->Kind == EKind::Struct
+					? SContext { EMergeUnit::PerField, context.Type }
+					: context;
+				for (uint32 i = 0u; i < A.GetCount(); ++i)
+				{
+					const HDataNode other = B.FindChild(A.GetKey(i));
+					if (!other.IsValid())
+					{
+						return false;
+					}
+					const SChild child = ResolveChild(children, A.GetKey(i));
+					if (!SameValue(A.GetValue(i), other, child.Type, child.Flags, child.bKeyed, Level + 1u))
+					{
+						return false;
+					}
+				}
+				return true;
 			}
-			return true;
-		}
-		case EDataNodeKind::Sequence:
-		{
-			if (A.GetCount() != B.GetCount())
+			case EDataNodeKind::Sequence:
 			{
-				return false;
-			}
-			const STypeInfo* info = Info(context.Type);
-			const TypeId element = info != nullptr && info->Kind == EKind::Array ? info->Element : InvalidTypeId;
-			for (uint32 i = 0u; i < A.GetCount(); ++i)
-			{
-				if (!SameValue(A.GetValue(i), B.GetValue(i), element, EFieldFlags::None, false, Level + 1u))
+				if (A.GetCount() != B.GetCount())
 				{
 					return false;
 				}
+				const STypeInfo* info = Info(context.Type);
+				const TypeId element = info != nullptr && info->Kind == EKind::Array ? info->Element : InvalidTypeId;
+				for (uint32 i = 0u; i < A.GetCount(); ++i)
+				{
+					if (!SameValue(A.GetValue(i), B.GetValue(i), element, EFieldFlags::None, false, Level + 1u))
+					{
+						return false;
+					}
+				}
+				return true;
 			}
-			return true;
-		}
-		case EDataNodeKind::Null:
-			return true;
+			case EDataNodeKind::Null: return true;
 		}
 		return false;
 	}
@@ -1344,7 +1407,8 @@ public:
 		for (uint32 i = 0u; i < Edited.GetCount(); ++i)
 		{
 			const SChild child = ResolveChild(Context, Edited.GetKey(i));
-			if ((child.bFormer && Edited.FindChild(child.Key).IsValid()) || HasAnyFlags(child.Flags, EFieldFlags::Deprecated))
+			if ((child.bFormer && Edited.FindChild(child.Key).IsValid())
+				|| HasAnyFlags(child.Flags, EFieldFlags::Deprecated))
 			{
 				continue;   // a Deprecated field is read, never written
 			}
@@ -1408,75 +1472,75 @@ public:
 		bool bRenamed = false;
 		switch (info->Kind)
 		{
-		case EKind::Struct:
-		{
-			if (Edit.GetKind(Node) != EDataNodeKind::Map)
+			case EKind::Struct:
 			{
-				return false;
-			}
-			for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
-			{
-				const FString key(Edit.GetKey(Node, i));
-				if (key.View().StartsWith('$'))
+				if (Edit.GetKind(Node) != EDataNodeKind::Map)
 				{
-					continue;
+					return false;
 				}
-				bool bFormer = false;
-				const SFieldInfo* field = FindField(Type, key.View(), &bFormer);
-				if (field == nullptr)
-				{
-					continue;
-				}
-				if (bFormer && Edit.FindChild(Node, field->Name) == CDataTreeEdit::InvalidNode)
-				{
-					bRenamed = Edit.Rename(Node, key.View(), field->Name) || bRenamed;
-				}
-				if (!bFormer || Edit.GetKey(Node, i) == field->Name)
-				{
-					bRenamed = RenameFormer(Edit, Edit.GetValue(Node, i), field->Type, !field->KeyField.IsEmpty(), Level + 1u)
-						|| bRenamed;
-				}
-			}
-			return bRenamed;
-		}
-		case EKind::Array:
-		{
-			const bool bMap = Edit.GetKind(Node) == EDataNodeKind::Map;
-			if (!(bMap && bKeyed) && Edit.GetKind(Node) != EDataNodeKind::Sequence)
-			{
-				return false;
-			}
-			for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
-			{
-				bRenamed = RenameFormer(Edit, Edit.GetValue(Node, i), info->Element, false, Level + 1u) || bRenamed;
-			}
-			return bRenamed;
-		}
-		case EKind::StringMap:
-			if (Edit.GetKind(Node) != EDataNodeKind::Map)
-			{
-				return false;
-			}
-			for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
-			{
-				bRenamed = RenameFormer(Edit, Edit.GetValue(Node, i), info->Element, false, Level + 1u) || bRenamed;
-			}
-			return bRenamed;
-		case EKind::Optional:
-			return RenameFormer(Edit, Node, info->Element, bKeyed, Level + 1u);
-		case EKind::Enum: case EKind::Flags:
-			// A value written under an entry's former name gets the entry's name (a flags' sequence name by name).
-			if (Edit.GetKind(Node) == EDataNodeKind::Sequence && info->Kind == EKind::Flags)
-			{
 				for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
 				{
-					bRenamed = RenameEnumValue(Edit, Edit.GetValue(Node, i), *info) || bRenamed;
+					const FString key(Edit.GetKey(Node, i));
+					if (key.View().StartsWith('$'))
+					{
+						continue;
+					}
+					bool bFormer = false;
+					const SFieldInfo* field = FindField(Type, key.View(), &bFormer);
+					if (field == nullptr)
+					{
+						continue;
+					}
+					if (bFormer && Edit.FindChild(Node, field->Name) == CDataTreeEdit::InvalidNode)
+					{
+						bRenamed = Edit.Rename(Node, key.View(), field->Name) || bRenamed;
+					}
+					if (!bFormer || Edit.GetKey(Node, i) == field->Name)
+					{
+						bRenamed = RenameFormer(
+							Edit, Edit.GetValue(Node, i), field->Type, !field->KeyField.IsEmpty(), Level + 1u)
+							|| bRenamed;
+					}
 				}
 				return bRenamed;
 			}
-			return RenameEnumValue(Edit, Node, *info);
-		default:
-			return false;
+			case EKind::Array:
+			{
+				const bool bMap = Edit.GetKind(Node) == EDataNodeKind::Map;
+				if (!(bMap && bKeyed) && Edit.GetKind(Node) != EDataNodeKind::Sequence)
+				{
+					return false;
+				}
+				for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
+				{
+					bRenamed = RenameFormer(Edit, Edit.GetValue(Node, i), info->Element, false, Level + 1u) || bRenamed;
+				}
+				return bRenamed;
+			}
+			case EKind::StringMap:
+				if (Edit.GetKind(Node) != EDataNodeKind::Map)
+				{
+					return false;
+				}
+				for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
+				{
+					bRenamed = RenameFormer(Edit, Edit.GetValue(Node, i), info->Element, false, Level + 1u) || bRenamed;
+				}
+				return bRenamed;
+			case EKind::Optional: return RenameFormer(Edit, Node, info->Element, bKeyed, Level + 1u);
+			case EKind::Enum:
+			case EKind::Flags:
+				// A value written under an entry's former name gets the entry's name (a flags' sequence name by name).
+				if (Edit.GetKind(Node) == EDataNodeKind::Sequence && info->Kind == EKind::Flags)
+				{
+					for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
+					{
+						bRenamed = RenameEnumValue(Edit, Edit.GetValue(Node, i), *info) || bRenamed;
+					}
+					return bRenamed;
+				}
+				return RenameEnumValue(Edit, Node, *info);
+			default: return false;
 		}
 	}
 
@@ -1499,38 +1563,37 @@ void CopyResolvingRaw (HDataNode Node, CDataTreeBuilder& Builder, std::vector<FS
 {
 	switch (Node.GetKind())
 	{
-	case EDataNodeKind::Null:
-		Builder.Null(Node.GetLine(), Node.GetColumn());
-		return;
-	case EDataNodeKind::Scalar:
-		Builder.Scalar(Node.GetText(), Node.GetScalarStyle(), Node.GetLine(), Node.GetColumn());
-		return;
-	case EDataNodeKind::Raw:
-		Unresolved.emplace_back(Node.GetText());
-		Builder.Null(0u, 0u);
-		return;
-	case EDataNodeKind::Map:
-		Builder.BeginMap(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
-		for (const SDataChild& child : Node.GetChildren())
-		{
-			Builder.Key(child.Key, child.KeyLine, child.KeyColumn);
-			CopyResolvingRaw(child.Value, Builder, Unresolved);
-		}
-		Builder.End();
-		return;
-	case EDataNodeKind::Sequence:
-		Builder.BeginSequence(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
-		for (const SDataChild& child : Node.GetChildren())
-		{
-			CopyResolvingRaw(child.Value, Builder, Unresolved);
-		}
-		Builder.End();
-		return;
+		case EDataNodeKind::Null: Builder.Null(Node.GetLine(), Node.GetColumn()); return;
+		case EDataNodeKind::Scalar:
+			Builder.Scalar(Node.GetText(), Node.GetScalarStyle(), Node.GetLine(), Node.GetColumn());
+			return;
+		case EDataNodeKind::Raw:
+			Unresolved.emplace_back(Node.GetText());
+			Builder.Null(0u, 0u);
+			return;
+		case EDataNodeKind::Map:
+			Builder.BeginMap(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
+			for (const SDataChild& child : Node.GetChildren())
+			{
+				Builder.Key(child.Key, child.KeyLine, child.KeyColumn);
+				CopyResolvingRaw(child.Value, Builder, Unresolved);
+			}
+			Builder.End();
+			return;
+		case EDataNodeKind::Sequence:
+			Builder.BeginSequence(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
+			for (const SDataChild& child : Node.GetChildren())
+			{
+				CopyResolvingRaw(child.Value, Builder, Unresolved);
+			}
+			Builder.End();
+			return;
 	}
 }
 
 
 // ---- Tree -> cooked ----
+
 
 /**
  * The C++ defaults layer of a merge stack from a type's defaults tree (WriteCookedFromTree, M6 decision 15): the subset
@@ -1547,7 +1610,8 @@ public:
 	{
 		Out = CDataTree();
 		const STypeInfo* info = Info(Type);
-		if (info == nullptr || info->Kind != EKind::Struct || !Defaults.IsMap() || !HasMergeDefaults(Type, Defaults, 0u))
+		if (info == nullptr || info->Kind != EKind::Struct || !Defaults.IsMap()
+			|| !HasMergeDefaults(Type, Defaults, 0u))
 		{
 			return true;
 		}
@@ -1565,7 +1629,12 @@ public:
 	}
 
 private:
-	enum class EMergeDefault : uint8 { None, Whole, Nested };
+	enum class EMergeDefault : uint8
+	{
+		None,
+		Whole,
+		Nested
+	};
 
 	[[nodiscard]] EMergeDefault Classify (const SFieldInfo& Field, HDataNode Node, uint32 Level) const
 	{
@@ -1587,7 +1656,8 @@ private:
 		{
 			return Node.GetCount() != 0u ? EMergeDefault::Whole : EMergeDefault::None;
 		}
-		return info->Kind == EKind::Struct && HasMergeDefaults(Field.Type, Node, Level + 1u) ? EMergeDefault::Nested
+		return info->Kind == EKind::Struct && HasMergeDefaults(Field.Type, Node, Level + 1u)
+			? EMergeDefault::Nested
 			: EMergeDefault::None;
 	}
 
@@ -1625,6 +1695,7 @@ private:
 	}
 };
 
+
 /**
  * Tree -> cooked over trees alone (M6 decision 15): what a field leaves out comes from a C++ default in tree form - the
  * enclosing default's member, or a new element's type's CTypeRegistry::GetDefaultsTree - never from a default instance,
@@ -1635,7 +1706,11 @@ private:
 class CCookWriter final : public CWalker
 {
 public:
-	CCookWriter (const SWalkOptions& InOptions, SWalkReport* InReport, SCookSink& InSink, cooked::EVariant InVariant,
+	CCookWriter (
+		const SWalkOptions& InOptions,
+		SWalkReport* InReport,
+		SCookSink& InSink,
+		cooked::EVariant InVariant,
 		std::vector<uint8>& InOut) noexcept
 		: CWalker(InOptions, InReport)
 		, Sink(InSink)
@@ -1649,8 +1724,11 @@ public:
 		const STypeInfo* info = Info(Type);
 		if (info != nullptr && info->Kind == EKind::Struct && !Defaults.IsMap())
 		{
-			Error(Node, FString::Format("the type '{}' has no C++ defaults tree (unfinalized, refused, or it cannot be constructed)",
-				info->Name));
+			Error(
+				Node,
+				FString::Format(
+					"the type '{}' has no C++ defaults tree (unfinalized, refused, or it cannot be constructed)",
+					info->Name));
 			return false;
 		}
 		CookValue(Type, Node, Defaults, assets::EDepFlags {}, {});
@@ -1662,7 +1740,12 @@ private:
 	// new element's type's defaults tree), which is full and holds no reference, so it cooks with no deeper default; with
 	// none, what a default-constructed value of the kind is. KeyField: the meta::Keyed key of the field the value is held
 	// in, so a keyed array's default goes out sorted by key as cooked::WriteValue writes it.
-	void CookDefault (TypeId Type, HDataNode Default, assets::EDepFlags Flags, HDataNode Where, FStringView KeyField = {})
+	void CookDefault (
+		TypeId Type,
+		HDataNode Default,
+		assets::EDepFlags Flags,
+		HDataNode Where,
+		FStringView KeyField = {})
 	{
 		const STypeInfo* info = Info(Type);
 		if (info == nullptr)
@@ -1677,46 +1760,45 @@ private:
 		}
 		switch (info->Kind)
 		{
-		case EKind::Bool: case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: case EKind::Float: case EKind::Double:
-			cooked::WriteInteger(Out, 0u, info->Size);
-			return;
-		case EKind::Enum: case EKind::Flags:
-			cooked::WriteInteger(Out, 0u, info->EnumUnderlyingSize);
-			return;
-		case EKind::String:
-			cooked::WriteString(Out, {});
-			return;
-		case EKind::Array: case EKind::StringMap:
-			cooked::WriteCount(Out, 0u);
-			return;
-		case EKind::Optional:
-			cooked::WritePresent(Out, false);
-			return;
-		case EKind::AssetRef: case EKind::SoftAssetRef:
-			cooked::WriteImportIndex(Out, cooked::NullImportIndex);
-			return;
-		case EKind::RowRef: case EKind::SoftRowRef:
-			cooked::WriteImportIndex(Out, cooked::NullImportIndex);
-			cooked::WriteRowId(Out, 0u);
-			return;
-		case EKind::Struct:
-		{
-			const HDataNode tree = Registry.GetDefaultsTree(Type);
-			if (!tree.IsMap())
+			case EKind::Bool:
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double: cooked::WriteInteger(Out, 0u, info->Size); return;
+			case EKind::Enum:
+			case EKind::Flags: cooked::WriteInteger(Out, 0u, info->EnumUnderlyingSize); return;
+			case EKind::String: cooked::WriteString(Out, {}); return;
+			case EKind::Array:
+			case EKind::StringMap: cooked::WriteCount(Out, 0u); return;
+			case EKind::Optional: cooked::WritePresent(Out, false); return;
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef: cooked::WriteImportIndex(Out, cooked::NullImportIndex); return;
+			case EKind::RowRef:
+			case EKind::SoftRowRef:
+				cooked::WriteImportIndex(Out, cooked::NullImportIndex);
+				cooked::WriteRowId(Out, 0u);
+				return;
+			case EKind::Struct:
 			{
-				Error(Where, FString::Format("the type '{}' has no C++ defaults tree", info->Name));
+				const HDataNode tree = Registry.GetDefaultsTree(Type);
+				if (!tree.IsMap())
+				{
+					Error(Where, FString::Format("the type '{}' has no C++ defaults tree", info->Name));
+					return;
+				}
+				CookValue(Type, tree, {}, Flags, {});
 				return;
 			}
-			CookValue(Type, tree, {}, Flags, {});
-			return;
-		}
-		case EKind::Custom:
-			CookCustom(*info, {}, {}, Where);
-			return;
-		default:
-			Error(Where, FString::Format("the kind {} is not cooked in M5", enum_::ToString(info->Kind)));
-			return;
+			case EKind::Custom: CookCustom(*info, {}, {}, Where); return;
+			default:
+				Error(Where, FString::Format("the kind {} is not cooked in M5", enum_::ToString(info->Kind)));
+				return;
 		}
 	}
 
@@ -1810,108 +1892,125 @@ private:
 		}
 		switch (info->Kind)
 		{
-		case EKind::Bool: case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: case EKind::Float: case EKind::Double:
-		{
-			uint64 bits = 0u;
-			FString message;
-			if (!ReadScalarAs(Node, info->Kind, bits, &message))
+			case EKind::Bool:
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double:
 			{
-				Error(Node, std::move(message));
+				uint64 bits = 0u;
+				FString message;
+				if (!ReadScalarAs(Node, info->Kind, bits, &message))
+				{
+					Error(Node, std::move(message));
+					return;
+				}
+				if (info->Kind == EKind::Float)
+				{
+					cooked::WriteFloat(Out, std::bit_cast<float>(static_cast<uint32>(bits)));
+				}
+				else if (info->Kind == EKind::Double)
+				{
+					cooked::WriteDouble(Out, std::bit_cast<double>(bits));
+				}
+				else
+				{
+					cooked::WriteInteger(Out, bits, info->Kind == EKind::Bool ? 1u : info->Size);
+				}
 				return;
 			}
-			if (info->Kind == EKind::Float)
+			case EKind::String:
+				if (!Node.IsScalar())
+				{
+					Error(Node, FString::Format("expected text, found {}", DescribeNode(Node)));
+					return;
+				}
+				cooked::WriteString(Out, Node.GetText());
+				return;
+			case EKind::Enum:
+			case EKind::Flags:
 			{
-				cooked::WriteFloat(Out, std::bit_cast<float>(static_cast<uint32>(bits)));
-			}
-			else if (info->Kind == EKind::Double)
-			{
-				cooked::WriteDouble(Out, std::bit_cast<double>(bits));
-			}
-			else
-			{
-				cooked::WriteInteger(Out, bits, info->Kind == EKind::Bool ? 1u : info->Size);
-			}
-			return;
-		}
-		case EKind::String:
-			if (!Node.IsScalar())
-			{
-				Error(Node, FString::Format("expected text, found {}", DescribeNode(Node)));
+				uint64 bits = 0u;
+				if (ParseEnum(*info, Node, bits))
+				{
+					cooked::WriteInteger(Out, bits, info->EnumUnderlyingSize);
+				}
 				return;
 			}
-			cooked::WriteString(Out, Node.GetText());
-			return;
-		case EKind::Enum: case EKind::Flags:
-		{
-			uint64 bits = 0u;
-			if (ParseEnum(*info, Node, bits))
+			case EKind::Struct:
+				if (!Node.IsMap())
+				{
+					Error(Node, FString::Format("expected a map of fields, found {}", DescribeNode(Node)));
+					return;
+				}
+				CookStruct(Type, Node, Default, Flags, {}, {});
+				return;
+			case EKind::Array: CookArray(*info, Node, Flags, KeyField); return;
+			case EKind::StringMap:
 			{
-				cooked::WriteInteger(Out, bits, info->EnumUnderlyingSize);
-			}
-			return;
-		}
-		case EKind::Struct:
-			if (!Node.IsMap())
-			{
-				Error(Node, FString::Format("expected a map of fields, found {}", DescribeNode(Node)));
+				if (!Node.IsMap())
+				{
+					Error(Node, FString::Format("expected a map, found {}", DescribeNode(Node)));
+					return;
+				}
+				const HDataNode elementDefault = ElementDefault(info->Element);
+				const std::vector<uint32> entries = LiveEntries(Node);
+				cooked::WriteCount(Out, static_cast<uint32>(entries.size()));
+				for (const uint32 i : entries)
+				{
+					CPathScope scope(*this, Node.GetKey(i));
+					cooked::WriteString(Out, Node.GetKey(i));
+					CookValue(info->Element, Node.GetValue(i), elementDefault, Flags, {});
+				}
 				return;
 			}
-			CookStruct(Type, Node, Default, Flags, {}, {});
-			return;
-		case EKind::Array:
-			CookArray(*info, Node, Flags, KeyField);
-			return;
-		case EKind::StringMap:
-		{
-			if (!Node.IsMap())
+			case EKind::Optional:
+				cooked::WritePresent(Out, true);
+				CookValue(info->Element, Node, ElementDefault(info->Element), Flags, KeyField);
+				return;
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef:
+			case EKind::RowRef:
+			case EKind::SoftRowRef:
 			{
-				Error(Node, FString::Format("expected a map, found {}", DescribeNode(Node)));
+				assets::SAssetId64 id;
+				assets::SRowKey row;
+				if (!ParseReference(info->Kind, Node, id, row))
+				{
+					return;
+				}
+				const bool bRow = IsRowReferenceKind(info->Kind);
+				const assets::SAssetId64 target = bRow ? row.Table : id;
+				cooked::WriteImportIndex(
+					Out,
+					target.IsValid()
+						? Sink.ImportIndex(target, cooked::GetReferenceDepFlags(info->Kind, Flags))
+						: cooked::NullImportIndex);
+				if (bRow)
+				{
+					cooked::WriteRowId(Out, row.RowId);
+				}
 				return;
 			}
-			const HDataNode elementDefault = ElementDefault(info->Element);
-			const std::vector<uint32> entries = LiveEntries(Node);
-			cooked::WriteCount(Out, static_cast<uint32>(entries.size()));
-			for (const uint32 i : entries)
-			{
-				CPathScope scope(*this, Node.GetKey(i));
-				cooked::WriteString(Out, Node.GetKey(i));
-				CookValue(info->Element, Node.GetValue(i), elementDefault, Flags, {});
-			}
-			return;
-		}
-		case EKind::Optional:
-			cooked::WritePresent(Out, true);
-			CookValue(info->Element, Node, ElementDefault(info->Element), Flags, KeyField);
-			return;
-		case EKind::AssetRef: case EKind::SoftAssetRef: case EKind::RowRef: case EKind::SoftRowRef:
-		{
-			assets::SAssetId64 id;
-			assets::SRowKey row;
-			if (!ParseReference(info->Kind, Node, id, row))
-			{
+			case EKind::Custom: CookCustom(*info, Node, Default, Node); return;
+			default:
+				Error(Node, FString::Format("the kind {} is not cooked in M5", enum_::ToString(info->Kind)));
 				return;
-			}
-			const bool bRow = IsRowReferenceKind(info->Kind);
-			const assets::SAssetId64 target = bRow ? row.Table : id;
-			cooked::WriteImportIndex(Out, target.IsValid() ? Sink.ImportIndex(target, cooked::GetReferenceDepFlags(info->Kind, Flags))
-				: cooked::NullImportIndex);
-			if (bRow)
-			{
-				cooked::WriteRowId(Out, row.RowId);
-			}
-			return;
-		}
-		case EKind::Custom:
-			CookCustom(*info, Node, Default, Node);
-			return;
-		default:
-			Error(Node, FString::Format("the kind {} is not cooked in M5", enum_::ToString(info->Kind)));
-			return;
 		}
 	}
 
-	void CookStruct (TypeId Type, HDataNode Node, HDataNode Default, assets::EDepFlags Flags, FStringView KeyField,
+	void CookStruct (
+		TypeId Type,
+		HDataNode Node,
+		HDataNode Default,
+		assets::EDepFlags Flags,
+		FStringView KeyField,
 		FStringView KeyText)
 	{
 		const STypeInfo* info = Info(Type);
@@ -1938,7 +2037,9 @@ private:
 			}
 			const HDataNode child = Node.IsMap() ? FindFieldNode(Node, field) : HDataNode {};
 			const HDataNode fieldDefault = Default.IsMap() ? Default.FindChild(field.Name) : HDataNode {};
-			CookValue(field.Type, child, fieldDefault, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), field.KeyField);
+			CookValue(
+				field.Type, child, fieldDefault, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()),
+				field.KeyField);
 		}
 	}
 
@@ -1948,8 +2049,11 @@ private:
 		const bool bKeyed = !KeyField.IsEmpty();
 		if (bKeyed ? !Node.IsMap() : !Node.IsSequence())
 		{
-			Error(Node, FString::Format("expected {}, found {}", bKeyed ? FStringView("a keyed map") : FStringView("a sequence"),
-				DescribeNode(Node)));
+			Error(
+				Node,
+				FString::Format(
+					"expected {}, found {}", bKeyed ? FStringView("a keyed map") : FStringView("a sequence"),
+					DescribeNode(Node)));
 			return;
 		}
 		const std::vector<uint32> entries = bKeyed ? LiveEntries(Node) : std::vector<uint32> {};
@@ -1997,10 +2101,14 @@ private:
 
 // ---- Cooked -> typed ----
 
+
 class CCookedReader
 {
 public:
-	CCookedReader (CTypeRegistry& InRegistry, std::span<const uint8> InBytes, std::span<const assets::SAssetId64> InImports,
+	CCookedReader (
+		CTypeRegistry& InRegistry,
+		std::span<const uint8> InBytes,
+		std::span<const assets::SAssetId64> InImports,
 		cooked::EVariant InVariant) noexcept
 		: Registry(InRegistry)
 		, Bytes(InBytes)
@@ -2020,165 +2128,176 @@ public:
 		const SContainerOps* containerOps = info->bBound && info->Desc != nullptr ? info->Desc->Container : nullptr;
 		switch (info->Kind)
 		{
-		case EKind::Bool:
-		{
-			uint64 bits = 0u;
-			if (!Take(1u, bits))
+			case EKind::Bool:
 			{
-				return false;
-			}
-			*static_cast<bool*>(Value) = bits != 0u;
-			return true;
-		}
-		case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: case EKind::Float: case EKind::Double:
-		{
-			uint64 bits = 0u;
-			if (!Take(info->Size, bits))
-			{
-				return false;
-			}
-			std::memcpy(Value, &bits, info->Size);
-			return true;
-		}
-		case EKind::Enum: case EKind::Flags:
-		{
-			uint64 bits = 0u;
-			if (!Take(info->EnumUnderlyingSize, bits))
-			{
-				return false;
-			}
-			std::memcpy(Value, &bits, info->EnumUnderlyingSize);
-			return true;
-		}
-		case EKind::String:
-		{
-			FStringView text;
-			if (!TakeString(text))
-			{
-				return false;
-			}
-			AsString(Value) = FString(text);
-			return true;
-		}
-		case EKind::Struct:
-		{
-			if (info->Base != InvalidTypeId && !Read(info->Base, Value, Level + 1u))
-			{
-				return false;
-			}
-			for (const SFieldInfo& field : info->Fields)
-			{
-				if (HasAnyFlags(field.Flags, EFieldFlags::Transient)
-					|| (Variant == cooked::EVariant::Cook && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly)))
-				{
-					continue;
-				}
-				if (!Read(field.Type, static_cast<uint8*>(Value) + field.Offset, Level + 1u))
+				uint64 bits = 0u;
+				if (!Take(1u, bits))
 				{
 					return false;
 				}
-			}
-			return true;
-		}
-		case EKind::Array:
-		{
-			uint64 count = 0u;
-			if (containerOps == nullptr || containerOps->Clear == nullptr || containerOps->Add == nullptr || !Take(4u, count)
-				|| count > Bytes.size() - Offset)   // a loose bound (an empty struct takes no bytes); Add checks every element
-			{
-				return false;
-			}
-			containerOps->Clear(Value);
-			if (containerOps->Reserve != nullptr)
-			{
-				// A count is not trusted with count * sizeof(element) of memory before its elements are read.
-				containerOps->Reserve(Value, static_cast<uint32>(std::min<uint64>(count, MaxCookedReserve)));
-			}
-			for (uint64 i = 0u; i < count; ++i)
-			{
-				if (!Read(info->Element, containerOps->Add(Value, {}), Level + 1u))
-				{
-					return false;
-				}
-			}
-			return true;
-		}
-		case EKind::StringMap:
-		{
-			uint64 count = 0u;
-			if (containerOps == nullptr || containerOps->Clear == nullptr || containerOps->Add == nullptr || !Take(4u, count)
-				|| count > (Bytes.size() - Offset) / 4u)
-			{
-				return false;
-			}
-			containerOps->Clear(Value);
-			for (uint64 i = 0u; i < count; ++i)
-			{
-				FStringView key;
-				if (!TakeString(key))
-				{
-					return false;
-				}
-				const FString keyCopy(key);
-				if (!Read(info->Element, containerOps->Add(Value, keyCopy.View()), Level + 1u))
-				{
-					return false;
-				}
-			}
-			return true;
-		}
-		case EKind::Optional:
-		{
-			uint64 present = 0u;
-			if (containerOps == nullptr || containerOps->Clear == nullptr || containerOps->Add == nullptr || !Take(1u, present))
-			{
-				return false;
-			}
-			if (present == 0u)
-			{
-				containerOps->Clear(Value);
+				*static_cast<bool*>(Value) = bits != 0u;
 				return true;
 			}
-			return Read(info->Element, containerOps->Add(Value, {}), Level + 1u);
-		}
-		case EKind::AssetRef: case EKind::SoftAssetRef:
-		{
-			assets::SAssetId64 id;
-			if (!TakeImport(id))
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double:
 			{
-				return false;
+				uint64 bits = 0u;
+				if (!Take(info->Size, bits))
+				{
+					return false;
+				}
+				std::memcpy(Value, &bits, info->Size);
+				return true;
 			}
-			StoreId(Value, id);
-			return true;
-		}
-		case EKind::RowRef: case EKind::SoftRowRef:
-		{
-			assets::SRowKey key;
-			if (!TakeImport(key.Table) || !Take(8u, key.RowId))
+			case EKind::Enum:
+			case EKind::Flags:
 			{
-				return false;
+				uint64 bits = 0u;
+				if (!Take(info->EnumUnderlyingSize, bits))
+				{
+					return false;
+				}
+				std::memcpy(Value, &bits, info->EnumUnderlyingSize);
+				return true;
 			}
-			StoreRowKey(Value, key);
-			return true;
-		}
-		case EKind::Custom:
-		{
-			const SCustomOps* ops = info->bBound && info->Desc != nullptr ? info->Desc->Custom : nullptr;
-			if (ops == nullptr || ops->ReadCooked == nullptr)
+			case EKind::String:
 			{
-				return false;
+				FStringView text;
+				if (!TakeString(text))
+				{
+					return false;
+				}
+				AsString(Value) = FString(text);
+				return true;
 			}
-			const uint32 read = ops->ReadCooked(Bytes.subspan(Offset), Value);
-			if (read == 0u || read > Bytes.size() - Offset)
+			case EKind::Struct:
 			{
-				return false;
+				if (info->Base != InvalidTypeId && !Read(info->Base, Value, Level + 1u))
+				{
+					return false;
+				}
+				for (const SFieldInfo& field : info->Fields)
+				{
+					if (HasAnyFlags(field.Flags, EFieldFlags::Transient)
+						|| (Variant == cooked::EVariant::Cook && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly)))
+					{
+						continue;
+					}
+					if (!Read(field.Type, static_cast<uint8*>(Value) + field.Offset, Level + 1u))
+					{
+						return false;
+					}
+				}
+				return true;
 			}
-			Offset += read;
-			return true;
-		}
-		default:
-			return false;
+			case EKind::Array:
+			{
+				uint64 count = 0u;
+				if (containerOps == nullptr || containerOps->Clear == nullptr || containerOps->Add == nullptr
+					|| !Take(4u, count) || count > Bytes.size() - Offset)   // a loose bound (an empty struct takes no bytes); Add checks every element
+				{
+					return false;
+				}
+				containerOps->Clear(Value);
+				if (containerOps->Reserve != nullptr)
+				{
+					// A count is not trusted with count * sizeof(element) of memory before its elements are read.
+					containerOps->Reserve(Value, static_cast<uint32>(std::min<uint64>(count, MaxCookedReserve)));
+				}
+				for (uint64 i = 0u; i < count; ++i)
+				{
+					if (!Read(info->Element, containerOps->Add(Value, {}), Level + 1u))
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+			case EKind::StringMap:
+			{
+				uint64 count = 0u;
+				if (containerOps == nullptr || containerOps->Clear == nullptr || containerOps->Add == nullptr
+					|| !Take(4u, count) || count > (Bytes.size() - Offset) / 4u)
+				{
+					return false;
+				}
+				containerOps->Clear(Value);
+				for (uint64 i = 0u; i < count; ++i)
+				{
+					FStringView key;
+					if (!TakeString(key))
+					{
+						return false;
+					}
+					const FString keyCopy(key);
+					if (!Read(info->Element, containerOps->Add(Value, keyCopy.View()), Level + 1u))
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+			case EKind::Optional:
+			{
+				uint64 present = 0u;
+				if (containerOps == nullptr || containerOps->Clear == nullptr || containerOps->Add == nullptr
+					|| !Take(1u, present))
+				{
+					return false;
+				}
+				if (present == 0u)
+				{
+					containerOps->Clear(Value);
+					return true;
+				}
+				return Read(info->Element, containerOps->Add(Value, {}), Level + 1u);
+			}
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef:
+			{
+				assets::SAssetId64 id;
+				if (!TakeImport(id))
+				{
+					return false;
+				}
+				StoreId(Value, id);
+				return true;
+			}
+			case EKind::RowRef:
+			case EKind::SoftRowRef:
+			{
+				assets::SRowKey key;
+				if (!TakeImport(key.Table) || !Take(8u, key.RowId))
+				{
+					return false;
+				}
+				StoreRowKey(Value, key);
+				return true;
+			}
+			case EKind::Custom:
+			{
+				const SCustomOps* ops = info->bBound && info->Desc != nullptr ? info->Desc->Custom : nullptr;
+				if (ops == nullptr || ops->ReadCooked == nullptr)
+				{
+					return false;
+				}
+				const uint32 read = ops->ReadCooked(Bytes.subspan(Offset), Value);
+				if (read == 0u || read > Bytes.size() - Offset)
+				{
+					return false;
+				}
+				Offset += read;
+				return true;
+			}
+			default: return false;
 		}
 	}
 
@@ -2247,13 +2366,19 @@ bool IsNullValueKind (const STypeInfo* Info) noexcept
 
 bool SWalkReport::HasErrors () const noexcept
 {
-	return std::any_of(Diagnostics.begin(), Diagnostics.end(), [] (const SDiagnostic& D) { return D.Severity == ESeverity::Error; });
+	return std::any_of(
+		Diagnostics.begin(), Diagnostics.end(), [] (const SDiagnostic& D) { return D.Severity == ESeverity::Error; });
 }
+
 
 namespace
 {
 // MergeLayers with a report (redirects, depth); false when the merge reported an error.
-bool MergeStack (TypeId Type, std::span<const HDataNode> Layers, const SWalkOptions& Options, SWalkReport* Report,
+bool MergeStack (
+	TypeId Type,
+	std::span<const HDataNode> Layers,
+	const SWalkOptions& Options,
+	SWalkReport* Report,
 	CDataTree& Out)
 {
 	CMerger merger(Options, Report);
@@ -2276,8 +2401,14 @@ bool MergeStack (TypeId Type, std::span<const HDataNode> Layers, const SWalkOpti
  * layer holds anything, and *OutRoot is the tree to read or cook (the one such layer itself when only one does; invalid
  * when none does). False when the merge reported an error.
  */
-bool MergeOverDefaults (TypeId Type, const CDataTree& DefaultsLayer, std::span<const HDataNode> Layers, const SWalkOptions& Options,
-	SWalkReport* Report, CDataTree& Out, HDataNode& OutRoot)
+bool MergeOverDefaults (
+	TypeId Type,
+	const CDataTree& DefaultsLayer,
+	std::span<const HDataNode> Layers,
+	const SWalkOptions& Options,
+	SWalkReport* Report,
+	CDataTree& Out,
+	HDataNode& OutRoot)
 {
 	bool bOk = true;
 	std::vector<HDataNode> stack;
@@ -2308,6 +2439,7 @@ bool MergeOverDefaults (TypeId Type, const CDataTree& DefaultsLayer, std::span<c
 }
 }
 
+
 bool ReadTyped (TypeId Type, HDataNode Node, void* Object, const SWalkOptions& Options, SWalkReport* Report)
 {
 	CTypedReader reader(Options, Report);
@@ -2319,7 +2451,11 @@ bool ReadTyped (TypeId Type, HDataNode Node, void* Object, const SWalkOptions& O
 	return !reader.HasFailed();
 }
 
-bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers, void* Object, const SWalkOptions& Options,
+bool ReadEffective (
+	TypeId Type,
+	std::span<const HDataNode> Layers,
+	void* Object,
+	const SWalkOptions& Options,
 	SWalkReport* Report)
 {
 	if (Object == nullptr)
@@ -2338,7 +2474,12 @@ bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers, void* Object
 	return ReadTyped(Type, root, Object, Options, Report) && bMerged && bLayer;
 }
 
-bool WriteTree (TypeId Type, const void* Object, const void* Baseline, CDataTree& Out, const SWalkOptions& Options,
+bool WriteTree (
+	TypeId Type,
+	const void* Object,
+	const void* Baseline,
+	CDataTree& Out,
+	const SWalkOptions& Options,
 	SWalkReport* Report)
 {
 	Out = CDataTree();
@@ -2384,7 +2525,8 @@ bool WriteTree (TypeId Type, const void* Object, const void* Baseline, CDataTree
 			SDiagnostic diagnostic;
 			diagnostic.Severity = ESeverity::Error;
 			diagnostic.Subject = FString(Options.Subject);
-			diagnostic.Message = FString::Format("a changed reference ({}) has no text form here (no IReferenceText knows it)",
+			diagnostic.Message = FString::Format(
+				"a changed reference ({}) has no text form here (no IReferenceText knows it)",
 				marker.View().RightChop(12u));
 			Report->Diagnostics.push_back(std::move(diagnostic));
 		}
@@ -2411,21 +2553,17 @@ EMergeUnit GetMergeUnit (TypeId ValueType, EFieldFlags FieldFlags, bool bKeyed, 
 	{
 		switch (info->Kind)
 		{
-		case EKind::Struct:
-			// A nested struct replaces whole unless the field says Instanceable or the struct is an ECS component ([G4]).
-			return HasAnyFlags(FieldFlags, EFieldFlags::Instanceable) || info->Role == ETypeRole::Component
-				? EMergeUnit::PerField : EMergeUnit::Whole;
-		case EKind::Array:
-			return bKeyed ? EMergeUnit::PerKey : EMergeUnit::Whole;
-		case EKind::StringMap:
-			return EMergeUnit::PerKey;
-		case EKind::Optional:
-			info = registry.Get(info->Element);
-			continue;
-		// GameplayTagContainer: the gameplay milestone adds EMergeUnit::Set here (a layer's names add, `~Name` removes,
-		// emitted sorted). M5 refuses the kind at registration, so no value of it reaches this switch.
-		default:
-			return EMergeUnit::Whole;
+			case EKind::Struct:
+				// A nested struct replaces whole unless the field says Instanceable or the struct is an ECS component ([G4]).
+				return HasAnyFlags(FieldFlags, EFieldFlags::Instanceable) || info->Role == ETypeRole::Component
+					? EMergeUnit::PerField
+					: EMergeUnit::Whole;
+			case EKind::Array: return bKeyed ? EMergeUnit::PerKey : EMergeUnit::Whole;
+			case EKind::StringMap: return EMergeUnit::PerKey;
+			case EKind::Optional: info = registry.Get(info->Element); continue;
+			// GameplayTagContainer: the gameplay milestone adds EMergeUnit::Set here (a layer's names add, `~Name` removes,
+			// emitted sorted). M5 refuses the kind at registration, so no value of it reaches this switch.
+			default: return EMergeUnit::Whole;
 		}
 	}
 	return EMergeUnit::Whole;
@@ -2464,7 +2602,11 @@ bool IsDollarIdMap (HDataNode Node) noexcept
 	return true;
 }
 
-const SFieldInfo* FindSerializedField (const CTypeRegistry& Registry, TypeId Type, FStringView Key, bool* bFormer) noexcept
+const SFieldInfo* FindSerializedField (
+	const CTypeRegistry& Registry,
+	TypeId Type,
+	FStringView Key,
+	bool* bFormer) noexcept
 {
 	for (uint32 pass = 0u; pass < 2u; ++pass)
 	{
@@ -2482,8 +2624,10 @@ const SFieldInfo* FindSerializedField (const CTypeRegistry& Registry, TypeId Typ
 				{
 					continue;
 				}
-				if (pass == 0u ? field.Name == Key
-					: std::any_of(field.FormerNames.begin(), field.FormerNames.end(), [Key] (FStringView F) { return F == Key; }))
+				if (pass == 0u
+					? field.Name == Key
+					: std::any_of(
+						field.FormerNames.begin(), field.FormerNames.end(), [Key] (FStringView F) { return F == Key; }))
 				{
 					if (bFormer != nullptr)
 					{
@@ -2513,7 +2657,8 @@ const SEnumEntryInfo* FindEnumEntry (const STypeInfo& Enum, FStringView Text, bo
 	}
 	for (const SEnumEntryInfo& entry : Enum.EnumEntries)
 	{
-		if (std::any_of(entry.FormerNames.begin(), entry.FormerNames.end(), [Text] (FStringView F) { return F == Text; }))
+		if (std::any_of(
+			entry.FormerNames.begin(), entry.FormerNames.end(), [Text] (FStringView F) { return F == Text; }))
 		{
 			if (bFormer != nullptr)
 			{
@@ -2550,17 +2695,31 @@ bool ApplyFormerNames (TypeId Type, CDataTreeEdit& Tree, uint32 Node, const SWal
 	return merger.RenameFormer(Tree, Node, Type, false);
 }
 
-bool WriteCookedFromTree (TypeId Type, std::span<const HDataNode> Layers, SCookSink& Sink, std::vector<uint8>& Out,
-	cooked::EVariant Variant, const SWalkOptions& Options, SWalkReport* Report)
+bool WriteCookedFromTree (
+	TypeId Type,
+	std::span<const HDataNode> Layers,
+	SCookSink& Sink,
+	std::vector<uint8>& Out,
+	cooked::EVariant Variant,
+	const SWalkOptions& Options,
+	SWalkReport* Report)
 {
 	const CTypeRegistry& registry = GetRegistry(Options);
 	const STypeInfo* info = registry.Get(Type);
-	const HDataNode defaults = info != nullptr && info->Kind == EKind::Struct ? registry.GetDefaultsTree(Type) : HDataNode();
+	const HDataNode defaults =
+		info != nullptr && info->Kind == EKind::Struct ? registry.GetDefaultsTree(Type) : HDataNode();
 	return detail::WriteCookedFromDefaults(Type, defaults, Layers, Sink, Out, Variant, Options, Report);
 }
 
-bool detail::WriteCookedFromDefaults (TypeId Type, HDataNode Defaults, std::span<const HDataNode> Layers, SCookSink& Sink,
-	std::vector<uint8>& Out, cooked::EVariant Variant, const SWalkOptions& Options, SWalkReport* Report)
+bool detail::WriteCookedFromDefaults (
+	TypeId Type,
+	HDataNode Defaults,
+	std::span<const HDataNode> Layers,
+	SCookSink& Sink,
+	std::vector<uint8>& Out,
+	cooked::EVariant Variant,
+	const SWalkOptions& Options,
+	SWalkReport* Report)
 {
 	CDefaultsLayerWriter layerWriter(Options, Report);
 	CDataTree defaultsLayer;
@@ -2572,7 +2731,12 @@ bool detail::WriteCookedFromDefaults (TypeId Type, HDataNode Defaults, std::span
 	return writer.CookRoot(Type, root, Defaults) && bMerged && bLayer;
 }
 
-bool WriteDefaultValueTree (TypeId Type, const void* Object, CDataTree& Out, const SWalkOptions& Options, SWalkReport* Report)
+bool WriteDefaultValueTree (
+	TypeId Type,
+	const void* Object,
+	CDataTree& Out,
+	const SWalkOptions& Options,
+	SWalkReport* Report)
 {
 	Out = CDataTree();
 	if (Object == nullptr)
@@ -2583,8 +2747,13 @@ bool WriteDefaultValueTree (TypeId Type, const void* Object, CDataTree& Out, con
 	return writer.Write(Type, Object, Out);
 }
 
-uint32 ReadCooked (TypeId Type, std::span<const uint8> Bytes, void* Object, std::span<const assets::SAssetId64> Imports,
-	cooked::EVariant Variant, const SWalkOptions& Options)
+uint32 ReadCooked (
+	TypeId Type,
+	std::span<const uint8> Bytes,
+	void* Object,
+	std::span<const assets::SAssetId64> Imports,
+	cooked::EVariant Variant,
+	const SWalkOptions& Options)
 {
 	if (Object == nullptr)
 	{

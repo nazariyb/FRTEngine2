@@ -16,7 +16,9 @@ namespace frt::assets::code_stamp_test
 class CScopedCodeStamps
 {
 public:
-	explicit CScopedCodeStamps (EStampConfiguration Configuration, const hash::SContentHash& ModuleStamp = {},
+	explicit CScopedCodeStamps (
+		EStampConfiguration Configuration,
+		const hash::SContentHash& ModuleStamp = {},
 		std::vector<std::pair<FString, hash::SContentHash>> TypeStamps = {})
 	{
 		Set(Configuration, ModuleStamp, std::move(TypeStamps));
@@ -27,7 +29,9 @@ public:
 	CScopedCodeStamps (const CScopedCodeStamps&) = delete;
 	CScopedCodeStamps& operator= (const CScopedCodeStamps&) = delete;
 
-	void Set (EStampConfiguration Configuration, const hash::SContentHash& ModuleStamp = {},
+	void Set (
+		EStampConfiguration Configuration,
+		const hash::SContentHash& ModuleStamp = {},
 		std::vector<std::pair<FString, hash::SContentHash>> TypeStamps = {})
 	{
 		SCodeStampTestOverrides overrides;
@@ -37,6 +41,7 @@ public:
 		SetCodeStampOverridesForTest(overrides);
 	}
 };
+
 
 // A stamp no build has, from a seed (never zero).
 inline hash::SContentHash MakeTestStamp (uint8 Seed)

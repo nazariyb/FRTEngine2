@@ -24,11 +24,11 @@
 #      .frtproject at the top of the work tree, else the engine in an engine checkout together with each
 #      .frtproject in the index with a staged path below its folder (its templates), else each
 #      .frtproject in the index (a project in a folder of its repository), one run each;
-#   7. style, when a C++ file is staged: Tools/Lint/Style.py --staged --fix lays out the staged lines (clang-format
-#      19.1.5, two blank lines around classes and namespaces, virtual beside override), stages the result and writes
-#      it into the working file too, merged with any unstaged edits there: the commit goes on with it ("fix and
-#      continue"). A name on a staged line that breaks the naming rules refuses the commit: only a person can rename.
-#      So does a file it cannot lay out (STYLE002 to STYLE004).
+#   7. style, when a C++ file is staged: Tools/Lint/Style.py --staged --fix lays out the staged files, whole
+#      (clang-format 19.1.5, two blank lines around classes and namespaces, virtual beside override), stages the result
+#      and writes it into the working files too, merged with any unstaged edits there: the commit goes on with it ("fix
+#      and continue"). Of a merge commit, the files the merge itself made. A new name on a staged line that breaks the
+#      naming rules refuses the commit: only a person can rename. So does a file it cannot lay out (STYLE002 to STYLE004).
 #      It runs before 5, which hashes the working files: a builder's source laid out here is BUILD003 in this commit, not
 #      after it (FRT.bat style --fix before check-builders --update avoids the second new GUID).
 #      Python 3.11 or newer runs it (the py launcher, python3 or python); the tools themselves install on first use.

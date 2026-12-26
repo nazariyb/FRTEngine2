@@ -52,7 +52,12 @@ SGuid MakeGuid (FStringView Text)
 	return SGuid::Parse(Text).value_or(SGuid {});
 }
 
-SIdLedgerEntry Entry (FStringView Retired, uint64 RetiredSub, FStringView Canonical, uint64 CanonicalSub, EIdLedgerKind Kind)
+SIdLedgerEntry Entry (
+	FStringView Retired,
+	uint64 RetiredSub,
+	FStringView Canonical,
+	uint64 CanonicalSub,
+	EIdLedgerKind Kind)
 {
 	SIdLedgerEntry entry;
 	entry.Retired = SAssetId { MakeGuid(Retired), RetiredSub };
@@ -64,14 +69,19 @@ SIdLedgerEntry Entry (FStringView Retired, uint64 RetiredSub, FStringView Canoni
 FString ReadText (const std::filesystem::path& Path)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
-	return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+	return bytes.has_value()
+		? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+		: FString();
 }
 
 // A PNG's header as stb_image's info reads it (AssetRepairsTest's).
 std::vector<uint8> MakePng (uint32 Size)
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(Size);
@@ -96,7 +106,8 @@ std::vector<uint8> MakePng (uint32 Size)
 // and non-ASCII names, the last pin of a message that names two), and a message that only resembles it reads as none.
 TEST(IdLedgerTest, Ref002sPinTextIsReadBackExactlyAsTheRegistryWritesIt)
 {
-	FString message = "dangling row reference /Project/Data/Набої 2.frt#Rifle: did 'Rifle' become 'Rifle556'? A $id pin keeps the old id";
+	FString message =
+		"dangling row reference /Project/Data/Набої 2.frt#Rifle: did 'Rifle' become 'Rifle556'? A $id pin keeps the old id";
 	AppendRowPinText(message, "/Project/Data/Набої 2.frt", "Rifle556", 0x00ab00000000cd01ull);
 	EXPECT_TRUE(message.EndsWith(" [pin: /Project/Data/Набої 2.frt#Rifle556 $00ab00000000cd01]")) << message.CStr();
 	const std::optional<SRowPinText> read = ParseRowPinText(message.View());
@@ -119,7 +130,8 @@ TEST(IdLedgerTest, Ref002sPinTextIsReadBackExactlyAsTheRegistryWritesIt)
 		FStringView("x [pin: /Project/A.frt#Rifle $0000000000000000]"),
 		FStringView("x [pin: /Project/A.frt Rifle $00ab00000000cd01]"),
 		FStringView("x [pin: /Project/A.frt# $00ab00000000cd01]"),
-		FStringView("x [pin: #Rifle $00ab00000000cd01]") })
+		FStringView("x [pin: #Rifle $00ab00000000cd01]")
+	})
 	{
 		EXPECT_FALSE(ParseRowPinText(text).has_value()) << FString(text).CStr();
 	}
@@ -155,7 +167,8 @@ TEST(IdLedgerTest, ALedgerRoundTripsCanonicallySortedByRetiredWithEachEntryOnce)
 		"Entries:\n"
 		"  - {{ Retired: \"{}#0c2a5d0f4e81b3a9\", Canonical: \"{}#4c1f9e27a05d3b68\", Kind: Pin }}\n"
 		"  - {{ Retired: {}, Canonical: {}, Kind: Consolidation }}\n"
-		"  - {{ Retired: \"Weapon:OldRifle\", Canonical: {}, Kind: FormerName }}\n", GuidC, GuidC, GuidB, GuidA, GuidA);
+		"  - {{ Retired: \"Weapon:OldRifle\", Canonical: {}, Kind: FormerName }}\n",
+		GuidC, GuidC, GuidB, GuidA, GuidA);
 	EXPECT_EQ(text, expected) << text.CStr();
 
 	SIdLedger parsed;
@@ -169,7 +182,9 @@ TEST(IdLedgerTest, ALedgerRoundTripsCanonicallySortedByRetiredWithEachEntryOnce)
 
 	// The kinds' names are the file's words.
 	const auto names = enum_::GetValueNames<EIdLedgerKind>();
-	EXPECT_EQ(std::vector<FStringView>(names.begin(), names.end()), (std::vector<FStringView> { "Alias", "Pin", "FormerName", "Consolidation" }));
+	EXPECT_EQ(
+		std::vector<FStringView>(names.begin(), names.end()),
+		(std::vector<FStringView> { "Alias", "Pin", "FormerName", "Consolidation" }));
 
 	// The aliases the registry takes: every id entry, never a name.
 	const std::vector<SIdLedgerAlias> aliases = GetLedgerAliases(parsed);
@@ -184,8 +199,12 @@ TEST(IdLedgerTest, ALedgerRoundTripsCanonicallySortedByRetiredWithEachEntryOnce)
 	noAlias.RetiredName = FString("OldRifle");
 	parsed.Entries.push_back(colon);
 	parsed.Entries.push_back(noAlias);
-	EXPECT_EQ(GetLedgerNames(parsed), (std::vector<SIdLedgerName> { SIdLedgerName { "Weapon", "OldRifle", MakeGuid(GuidA) },
-		SIdLedgerName { "Weapon", "Old:Rifle", MakeGuid(GuidA) } }));
+	EXPECT_EQ(
+		GetLedgerNames(parsed),
+		(std::vector<SIdLedgerName> {
+			SIdLedgerName { "Weapon", "OldRifle", MakeGuid(GuidA) },
+			SIdLedgerName { "Weapon", "Old:Rifle", MakeGuid(GuidA) }
+		}));
 }
 
 TEST(IdLedgerTest, TwoAppendsMergeToTheirUnionInEitherOrder)
@@ -225,12 +244,25 @@ TEST(IdLedgerTest, AMalformedOrNewerLedgerIsRefusedWithItsPosition)
 	refuse("Entries: [", "not YAML");
 	refuse("Entries: []\n", "no FormatVersion");
 	EXPECT_EQ(refuse("FormatVersion: 2\nEntries: []\n", "newer").Line, 1u);
-	const SDiagnostic bad = refuse(FString::Format("FormatVersion: 1\nEntries:\n  - {{ Retired: {}, Canonical: {}, Kind: Pin }}\n  - {{ Retired: x, Canonical: {}, Kind: Pin }}\n",
-		GuidB, GuidA, GuidA).View(), "no id");
+	const SDiagnostic bad = refuse(
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n  - {{ Retired: {}, Canonical: {}, Kind: Pin }}\n  - {{ Retired: x, Canonical: {}, Kind: Pin }}\n",
+			GuidB, GuidA, GuidA).View(),
+		"no id");
 	EXPECT_EQ(bad.Line, 4u);
-	refuse(FString::Format("FormatVersion: 1\nEntries:\n  - {{ Retired: {}, Canonical: {}, Kind: Moved }}\n", GuidB, GuidA).View(), "Kind");
-	refuse(FString::Format("FormatVersion: 1\nEntries:\n  - {{ Retired: OldRifle, Canonical: {}, Kind: FormerName }}\n", GuidA).View(), "primary id");
-	refuse(FString::Format("FormatVersion: 1\nEntries:\n  - {{ Retired: {}#00ff, Canonical: {}, Kind: Alias }}\n", GuidB, GuidA).View(), "no id");
+	refuse(
+		FString::Format("FormatVersion: 1\nEntries:\n  - {{ Retired: {}, Canonical: {}, Kind: Moved }}\n", GuidB, GuidA)
+			.View(),
+		"Kind");
+	refuse(
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n  - {{ Retired: OldRifle, Canonical: {}, Kind: FormerName }}\n", GuidA).View(),
+		"primary id");
+	refuse(
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n  - {{ Retired: {}#00ff, Canonical: {}, Kind: Alias }}\n", GuidB, GuidA)
+			.View(),
+		"no id");
 
 	SIdLedger empty;
 	ASSERT_TRUE(ParseIdLedger("FormatVersion: 1\n", empty));
@@ -264,12 +296,17 @@ TEST(IdLedgerTest, TheLiveRedirectsAreWhatTheLedgerMustHoldAndUpdateAppendsExact
 	texture.Aliases = { SAssetId { MakeGuid(GuidB), 0u } };
 	add(std::move(texture));
 	SRecordUpsert model = query_test::MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Torso", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Torso", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::None, {}
+	});
 	AppendRenamedSubAliases(model.Guid, model.SubEntries, model.Aliases);
 	add(std::move(model));
 	SRecordUpsert table = query_test::MakeRecord("/Project/Ammo.frt", reflect::core_types::Get().DataTable, "Document");
-	table.SubEntries.push_back(SSubEntryDecl { "Rifle556", MakeRowId("Rifle"), reflect::core_types::Get().Unknown, ERecordFlags::PinnedId, {} });
-	table.SubEntries.push_back(SSubEntryDecl { "Gold", MakeRowId("GoldPile"), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
+	table.SubEntries.push_back(SSubEntryDecl {
+		"Rifle556", MakeRowId("Rifle"), reflect::core_types::Get().Unknown, ERecordFlags::PinnedId, {}
+	});
+	table.SubEntries.push_back(
+		SSubEntryDecl { "Gold", MakeRowId("GoldPile"), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
 	AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
 	add(std::move(table));
 	SRecordUpsert engine = query_test::MakeRecord("/Engine/E.png", reflect::core_types::Get().Texture, "Texture");
@@ -281,12 +318,16 @@ TEST(IdLedgerTest, TheLiveRedirectsAreWhatTheLedgerMustHoldAndUpdateAppendsExact
 	const MountId project[] = { ProjectMountId };
 	const std::vector<SIdLedgerEntry> live = CollectLiveRedirects(view, project);
 	ASSERT_EQ(live.size(), 4u);
-	const auto count = [&] (EIdLedgerKind Kind) { return std::count_if(live.begin(), live.end(), [&] (const SIdLedgerEntry& E) { return E.Kind == Kind; }); };
+	const auto count = [&] (EIdLedgerKind Kind)
+	{
+		return std::count_if(live.begin(), live.end(), [&] (const SIdLedgerEntry& E) { return E.Kind == Kind; });
+	};
 	EXPECT_EQ(count(EIdLedgerKind::Consolidation), 1);
 	EXPECT_EQ(count(EIdLedgerKind::Pin), 1);
 	EXPECT_EQ(count(EIdLedgerKind::Alias), 2) << "the renamed sub-asset and the renamed CSV row";
 	const SGuid tableGuid = MakeProvisionalGuid("/Project/Ammo.frt");
-	const auto pinned = std::find_if(live.begin(), live.end(), [] (const SIdLedgerEntry& E) { return E.Kind == EIdLedgerKind::Pin; });
+	const auto pinned =
+		std::find_if(live.begin(), live.end(), [] (const SIdLedgerEntry& E) { return E.Kind == EIdLedgerKind::Pin; });
 	EXPECT_EQ(pinned->Retired, (SAssetId { tableGuid, MakeRowId("Rifle556") }));
 	EXPECT_EQ(pinned->Canonical, (SAssetId { tableGuid, MakeRowId("Rifle") }));
 
@@ -342,6 +383,7 @@ TEST(IdLedgerTest, TheLiveRedirectsAreWhatTheLedgerMustHoldAndUpdateAppendsExact
 
 // ---------------- End to end: the owner's repairs and the registry ----------------
 
+
 namespace
 {
 // A project with a texture whose meta consolidates GuidB into GuidA, Safety.IdLedger as given.
@@ -359,12 +401,16 @@ struct SLedgerTree : CRulesTree
 
 	void WriteMeta (bool bAlias) const
 	{
-		WriteProjectContent("T.png.meta", bAlias ? FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\n", GuidA, GuidB).View()
-			: FString::Format("FormatVersion: 1\nGuid: {}\n", GuidA).View());
+		WriteProjectContent(
+			"T.png.meta",
+			bAlias
+				? FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\n", GuidA, GuidB).View()
+				: FString::Format("FormatVersion: 1\nGuid: {}\n", GuidA).View());
 	}
 
 	[[nodiscard]] std::filesystem::path LedgerPath () const { return GetIdLedgerPath(Tree.ProjectDir()); }
 };
+
 
 // The META010 problems the registry holds (the lifecycle runs publish them).
 std::vector<SDiagnostic> Meta010Of (const CRegistryView& View)
@@ -379,6 +425,7 @@ std::vector<SDiagnostic> Meta010Of (const CRegistryView& View)
 	});
 	return found;
 }
+
 
 struct SLedgerRig
 {
@@ -402,10 +449,7 @@ struct SLedgerRig
 		Settle();
 	}
 
-	~SLedgerRig ()
-	{
-		Registry->ShutDown();
-	}
+	~SLedgerRig () { Registry->ShutDown(); }
 
 	void Settle (uint64 AdvanceMs = 0u)
 	{
@@ -422,6 +466,7 @@ struct SLedgerRig
 };
 }
 
+
 TEST(IdLedgerTest, TheOwnersRepairsAppendTheLedgerWhileAGuestCiRunReaderOrSwitchedOffProjectAppendsNothing)
 {
 	const MountId project[] = { ProjectMountId };
@@ -437,8 +482,11 @@ TEST(IdLedgerTest, TheOwnersRepairsAppendTheLedgerWhileAGuestCiRunReaderOrSwitch
 		EXPECT_FALSE(FindIdLedgerGap(rig.Registry->Live(), project, ledger, "/Project", false).has_value());
 		EXPECT_TRUE(Meta010Of(rig.Registry->Live()).empty()) << "the owner appended: nothing is behind";
 	}
-	for (const auto& [bRepairs, bWriter, bLedger, name] : { std::tuple { false, true, true, "--ci" }, std::tuple { true, false, true, "reader" },
-		std::tuple { true, true, false, "switch off" } })
+	for (const auto& [bRepairs, bWriter, bLedger, name] : {
+		std::tuple { false, true, true, "--ci" },
+		std::tuple { true, false, true, "reader" },
+		std::tuple { true, true, false, "switch off" }
+	})
 	{
 		SCOPED_TRACE(name);
 		const SLedgerTree tree(FString::Format("Реєстр {}", name).View(), bLedger);
@@ -451,7 +499,8 @@ TEST(IdLedgerTest, TheOwnersRepairsAppendTheLedgerWhileAGuestCiRunReaderOrSwitch
 			// What `validate` reports for it (N5b), and what the lifecycle run publishes in this process: META010 on /Project.
 			SIdLedger ledger;
 			ASSERT_TRUE(ReadIdLedger(tree.Tree.ProjectDir(), ledger));
-			const std::optional<SDiagnostic> gap = FindIdLedgerGap(rig.Registry->Live(), project, ledger, "/Project", false);
+			const std::optional<SDiagnostic> gap =
+				FindIdLedgerGap(rig.Registry->Live(), project, ledger, "/Project", false);
 			ASSERT_TRUE(gap.has_value());
 			EXPECT_EQ(gap->Code, Meta010);
 			ASSERT_EQ(reported.size(), 1u);
@@ -476,7 +525,8 @@ TEST(IdLedgerTest, AReaderSeesMeta010UntilTheLedgerHoldsTheLiveRedirectsAndTheOw
 		rig.Settle(2000u);
 		ASSERT_EQ(Meta010Of(rig.Registry->Live()).size(), 1u);
 		FString text;
-		ASSERT_TRUE(EmitIdLedger(std::vector<SIdLedgerEntry> { Entry(GuidB, 0u, GuidA, 0u, EIdLedgerKind::Consolidation) }, text));
+		ASSERT_TRUE(EmitIdLedger(
+			std::vector<SIdLedgerEntry> { Entry(GuidB, 0u, GuidA, 0u, EIdLedgerKind::Consolidation) }, text));
 		ASSERT_TRUE(platform::WriteFileAtomic(tree.LedgerPath(), text.View()));
 		rig.Registry->GetRepairs()->OnRulesChanged();   // what the watcher's report of the file does (no watcher here)
 		rig.Settle(2000u);
@@ -498,7 +548,8 @@ TEST(IdLedgerTest, TheRegistryReadsTheLedgerAtStartAndWhenTheWatcherReportsItSoA
 	const SAssetId retired { MakeGuid(GuidB), 0u };
 	const SLedgerTree tree("Читання реєстру", true, false);
 	FString text;
-	ASSERT_TRUE(EmitIdLedger(std::vector<SIdLedgerEntry> { Entry(GuidB, 0u, GuidA, 0u, EIdLedgerKind::Consolidation) }, text));
+	ASSERT_TRUE(
+		EmitIdLedger(std::vector<SIdLedgerEntry> { Entry(GuidB, 0u, GuidA, 0u, EIdLedgerKind::Consolidation) }, text));
 	ASSERT_TRUE(platform::WriteFileAtomic(tree.LedgerPath(), text.View()));
 	{
 		SLedgerRig rig(tree, false, false);

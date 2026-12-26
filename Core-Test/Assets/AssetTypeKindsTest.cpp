@@ -23,7 +23,8 @@ TEST(AssetTypeKindsTest, FrtDataAssetAndTheInputTypesAreTheDataAssetKindsAmongCo
 	for (uint32 i = 0u; i <= static_cast<uint32>(EAssetTypeIndex::DataTable); ++i)
 	{
 		const EAssetTypeIndex type = static_cast<EAssetTypeIndex>(i);
-		const bool bExpected = type == EAssetTypeIndex::DataAsset || type == EAssetTypeIndex::InputActionMap || type == EAssetTypeIndex::InputAction;
+		const bool bExpected = type == EAssetTypeIndex::DataAsset || type == EAssetTypeIndex::InputActionMap
+			|| type == EAssetTypeIndex::InputAction;
 		EXPECT_EQ(IsDataAssetKind(type), bExpected) << registry.Get(type).Name;
 	}
 	EXPECT_FALSE(IsDataAssetKind(EAssetTypeIndex::Invalid));
@@ -43,7 +44,8 @@ TEST(AssetTypeKindsTest, ADocumentTypeOfTheDataAssetBuilderIsADataAssetKind)
 	};
 	const EAssetTypeIndex byDefault = add("AssetTypeKindsTest.Default", "AssetTypeKindsTest.DefaultDocument", {});
 	const EAssetTypeIndex named = add("AssetTypeKindsTest.Named", "AssetTypeKindsTest.NamedDocument", "DataAsset");
-	const EAssetTypeIndex own = add("AssetTypeKindsTest.Own", "AssetTypeKindsTest.OwnDocument", "AssetTypeKindsTest.Builder");
+	const EAssetTypeIndex own =
+		add("AssetTypeKindsTest.Own", "AssetTypeKindsTest.OwnDocument", "AssetTypeKindsTest.Builder");
 	const EAssetTypeIndex none = add("AssetTypeKindsTest.None", {}, {});
 	for (const EAssetTypeIndex type : { byDefault, named, own, none })
 	{

@@ -101,6 +101,7 @@ namespace frt::test
 	return Value ^ (Value >> 31u);
 }
 
+
 // A GPU batch's fence (CFakeIoBackend::GetGpuFence: SNativeFence::Fence points at one, Value 1): Completed is 1 once
 // every write of its batch landed, before the batch's first group is reported.
 struct SFakeGpuFence
@@ -108,10 +109,13 @@ struct SFakeGpuFence
 	std::atomic<uint64> Completed { 0u };
 };
 
+
 // What a fence the fake handed out has reached (any thread).
 [[nodiscard]] inline uint64 GetFakeFenceCompletedValue (const platform::SNativeFence& Fence) noexcept
 {
-	return Fence.Fence != nullptr ? static_cast<const SFakeGpuFence*>(Fence.Fence)->Completed.load(std::memory_order_acquire) : 0u;
+	return Fence.Fence != nullptr
+		? static_cast<const SFakeGpuFence*>(Fence.Fence)->Completed.load(std::memory_order_acquire)
+		: 0u;
 }
 
 /**
@@ -126,6 +130,7 @@ enum class EFakeGpuResourceKind : uint8
 	Buffer,
 };
 
+
 /**
  * A GPU destination for the fake (SIoRead::NativeResource = GetNative()): an RGBA8 texture of MipCount mips as one byte
  * buffer per subresource, each in the footprint layout of a one-subresource range (rows at RowPitch, the last unpadded;
@@ -136,19 +141,26 @@ class CFakeGpuTexture
 {
 public:
 	CFakeGpuTexture (uint32 InWidth, uint32 InHeight, uint32 InMipCount)
-		: Width(InWidth), Height(InHeight), MipCount(InMipCount)
+		: Width(InWidth)
+		, Height(InHeight)
+		, MipCount(InMipCount)
 	{
 		for (uint32 mip = 0u; mip < MipCount; ++mip)
 		{
 			assets::STextureFootprint footprint;
-			const uint64 bytes = assets::ComputeTextureFootprints(Width, Height, mip, 1u, std::span<assets::STextureFootprint>(&footprint, 1u));
+			const uint64 bytes = assets::ComputeTextureFootprints(
+				Width, Height, mip, 1u, std::span<assets::STextureFootprint>(&footprint, 1u));
 			Footprints.push_back(footprint);
 			Subresources.emplace_back(static_cast<size_t>(bytes), uint8 { 0u });
 		}
 	}
 
 	[[nodiscard]] void* GetNative () noexcept { return this; }
-	[[nodiscard]] static CFakeGpuTexture& FromNative (void* Native) noexcept { return *static_cast<CFakeGpuTexture*>(Native); }
+
+	[[nodiscard]] static CFakeGpuTexture& FromNative (void* Native) noexcept
+	{
+		return *static_cast<CFakeGpuTexture*>(Native);
+	}
 
 	// Mip's rows without their padding (width * 4 bytes each).
 	[[nodiscard]] std::vector<uint8> ReadTight (uint32 Mip) const
@@ -162,8 +174,9 @@ public:
 		tight.resize(static_cast<size_t>(footprint.RowBytes) * footprint.RowCount);
 		for (uint32 row = 0u; row < footprint.RowCount; ++row)
 		{
-			std::memcpy(tight.data() + static_cast<size_t>(row) * footprint.RowBytes, Subresources[Mip].data() + static_cast<size_t>(row) * footprint.RowPitch,
-				footprint.RowBytes);
+			std::memcpy(
+				tight.data() + static_cast<size_t>(row) * footprint.RowBytes,
+				Subresources[Mip].data() + static_cast<size_t>(row) * footprint.RowPitch, footprint.RowBytes);
 		}
 		return tight;
 	}
@@ -177,6 +190,7 @@ public:
 	uint32 WritesLanded = 0u;
 };
 
+
 /**
  * A GPU buffer destination for the fake (M9a decision 27; SIoRead::NativeResource = GetNative()): Size bytes, zero until
  * written. The test owns it; the fake writes it under its lock, and the test reads Bytes once the writes' groups reported.
@@ -186,21 +200,27 @@ class CFakeGpuBuffer
 public:
 	explicit CFakeGpuBuffer (uint64 Size)
 		: Bytes(static_cast<size_t>(Size), uint8 { 0u })
-	{
-	}
+	{}
 
 	[[nodiscard]] void* GetNative () noexcept { return this; }
-	[[nodiscard]] static CFakeGpuBuffer& FromNative (void* Native) noexcept { return *static_cast<CFakeGpuBuffer*>(Native); }
+
+	[[nodiscard]] static CFakeGpuBuffer& FromNative (void* Native) noexcept
+	{
+		return *static_cast<CFakeGpuBuffer*>(Native);
+	}
 
 	const EFakeGpuResourceKind Kind = EFakeGpuResourceKind::Buffer;   // first (see EFakeGpuResourceKind)
 	std::vector<uint8> Bytes;
 	uint32 WritesLanded = 0u;
 };
 
+
 // A NativeResource is the object itself, so a static_cast back to its class is exact whatever the layout; GetFakeGpuResourceKind
 // reads Kind as the object's first byte, which holds only while Kind is at offset 0: a virtual function (a vptr first) or a
 // base with members would move it, and this refuses to compile then. (Not is_standard_layout: Debug's std::vector is not.)
-static_assert(!std::is_polymorphic_v<CFakeGpuTexture> && offsetof(CFakeGpuTexture, Kind) == 0u && sizeof(EFakeGpuResourceKind) == 1u);
+static_assert(
+	!std::is_polymorphic_v<CFakeGpuTexture> && offsetof(CFakeGpuTexture, Kind) == 0u
+	&& sizeof(EFakeGpuResourceKind) == 1u);
 static_assert(!std::is_polymorphic_v<CFakeGpuBuffer> && offsetof(CFakeGpuBuffer, Kind) == 0u);
 
 // The kind of the fake GPU destination Native points at (a CFakeGpuTexture's or CFakeGpuBuffer's GetNative()): its first byte.
@@ -211,6 +231,7 @@ static_assert(!std::is_polymorphic_v<CFakeGpuBuffer> && offsetof(CFakeGpuBuffer,
 	return kind;
 }
 
+
 class CFakeIoBackend final : public platform::IIoBackend, private platform::IIoCompletionSink
 {
 public:
@@ -219,6 +240,7 @@ public:
 		Scheduled,
 		ManualStep,
 	};
+
 
 	struct SDesc
 	{
@@ -232,6 +254,7 @@ public:
 		uint32 MaxReadBytes = 0u;   // GetMaxReadBytes(); 0: the inner backend's, or platform::MaxIoRequestBytes unwrapped
 	};
 
+
 	// One read as the fault hook sees it (Path: the path it was opened with; Batch from 1, Group within the batch).
 	struct SReadInfo
 	{
@@ -244,21 +267,22 @@ public:
 		uint64 CancelTag = 0u;
 	};
 
+
 	struct SReadFault
 	{
 		double ExtraDelayMs = 0.0;
 		bool bFail = false;
 	};
 
-	using FFaultHook = std::function<SReadFault (const SReadInfo&)>;
+
+	using FFaultHook = std::function<SReadFault(const SReadInfo&)>;
 
 	// Two constructors, not one with "= SDesc {}": a default argument is read before the class is
 	// whole, when SDesc's own member initializers are not yet to be had. MSVC lets that through;
 	// clang (the editor's reader of this code) does not.
 	CFakeIoBackend ()
 		: CFakeIoBackend(SDesc {})
-	{
-	}
+	{}
 
 	explicit CFakeIoBackend (const SDesc& InDesc)
 		: Desc(InDesc)
@@ -270,7 +294,7 @@ public:
 		}
 	}
 
-	~CFakeIoBackend () override
+	virtual ~CFakeIoBackend () override
 	{
 		{
 			const std::lock_guard lock(Mutex);
@@ -369,7 +393,9 @@ public:
 	bool WaitUntilAllReported (double TimeoutSeconds = 10.0) const
 	{
 		std::unique_lock lock(Mutex);
-		return Changed.wait_for(lock, std::chrono::duration<double>(TimeoutSeconds), [this] () { return Pending.empty() && SinkCallsInFlight == 0u; });
+		return Changed.wait_for(
+			lock, std::chrono::duration<double>(TimeoutSeconds),
+			[this] () { return Pending.empty() && SinkCallsInFlight == 0u; });
 	}
 
 	// ---- What happened ----
@@ -409,9 +435,9 @@ public:
 
 	// ---- platform::IIoBackend ----
 
-	[[nodiscard]] FStringView GetName () const noexcept override { return "Fake"; }
+	[[nodiscard]] virtual FStringView GetName () const noexcept override { return "Fake"; }
 
-	[[nodiscard]] uint32 GetMaxReadBytes () const override
+	[[nodiscard]] virtual uint32 GetMaxReadBytes () const override
 	{
 		if (Desc.MaxReadBytes != 0u)
 		{
@@ -425,7 +451,7 @@ public:
 		return inner != nullptr ? inner->GetMaxReadBytes() : platform::MaxIoRequestBytes;
 	}
 
-	platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override
+	virtual platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override
 	{
 		platform::IIoBackend* inner = nullptr;
 		{
@@ -464,7 +490,7 @@ public:
 		return file;
 	}
 
-	void CloseFile (platform::HIoFile File) override
+	virtual void CloseFile (platform::HIoFile File) override
 	{
 		platform::IIoBackend* inner = nullptr;
 		{
@@ -478,7 +504,7 @@ public:
 		}
 	}
 
-	void AttachGpuDevice (void* NativeDevice) override
+	virtual void AttachGpuDevice (void* NativeDevice) override
 	{
 		platform::IIoBackend* inner = nullptr;
 		{
@@ -492,8 +518,11 @@ public:
 		}
 	}
 
-	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds,
-		platform::EIoPriority Priority, platform::IIoCompletionSink& Sink) override
+	virtual platform::HIoBatch Issue (
+		std::span<const platform::SIoRead> Reads,
+		std::span<const uint32> GroupEnds,
+		platform::EIoPriority Priority,
+		platform::IIoCompletionSink& Sink) override
 	{
 		const uint32 maxReadBytes = GetMaxReadBytes();
 		std::unique_lock lock(Mutex);
@@ -530,7 +559,8 @@ public:
 				group.bGpu = group.bGpu || read.bGpu;
 				if (GetLiveAddress(read.Read) != nullptr && bCheckLiveness)
 				{
-					read.LiveSerial = assets::CAssetHeap::GetLiveSerial(GetLiveAddress(read.Read), GetDestinationBytes(read.Read));
+					read.LiveSerial =
+						assets::CAssetHeap::GetLiveSerial(GetLiveAddress(read.Read), GetDestinationBytes(read.Read));
 					if (read.LiveSerial == 0u)
 					{
 						++Violations;   // issued into something that is not a live CAssetHeap block
@@ -545,20 +575,23 @@ public:
 				}
 				if (FaultHook)
 				{
-					const SReadFault fault = FaultHook(SReadInfo { batchSequence, groupIndex, i, read.Path, Reads[i].Offset, Reads[i].Size,
-						Reads[i].CancelTag });
+					const SReadFault fault = FaultHook(SReadInfo {
+						batchSequence, groupIndex, i, read.Path, Reads[i].Offset, Reads[i].Size, Reads[i].CancelTag
+					});
 					delayMs += fault.ExtraDelayMs;
 					read.bInjectedFailure = fault.bFail;
 				}
 			}
-			group.Due = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(delayMs));
+			group.Due = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+				std::chrono::duration<double, std::milli>(delayMs));
 			begin = end;
 		}
 
 		// A GPU batch (every group writes the GPU) completes whole: one due time (its latest group's) and one order key
 		// (its lowest), and a fence of its own. Never forwarded to a wrapped backend.
 		const auto firstGroup = Pending.end() - static_cast<std::ptrdiff_t>(GroupEnds.size());
-		const bool bGpuBatch = !GroupEnds.empty() && std::all_of(firstGroup, Pending.end(), [] (const SGroup& Group) { return Group.bGpu; });
+		const bool bGpuBatch = !GroupEnds.empty()
+			&& std::all_of(firstGroup, Pending.end(), [] (const SGroup& Group) { return Group.bGpu; });
 		if (bGpuBatch)
 		{
 			auto due = firstGroup->Due;
@@ -623,7 +656,7 @@ public:
 		return batch;
 	}
 
-	void Cancel (uint64 TagMask, uint64 TagValue) override
+	virtual void Cancel (uint64 TagMask, uint64 TagValue) override
 	{
 		std::vector<uint64> atOnce;
 		platform::IIoBackend* inner = nullptr;
@@ -660,7 +693,7 @@ public:
 	}
 
 	// A GPU batch's fence (its own SFakeGpuFence, value 1); false for a batch that is no GPU batch of this fake.
-	bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const override
+	virtual bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const override
 	{
 		const std::lock_guard lock(Mutex);
 		const auto it = GpuFences.find(Batch.Value);
@@ -673,7 +706,7 @@ public:
 		return true;
 	}
 
-	[[nodiscard]] platform::SIoBackendStats GetStats () const override
+	[[nodiscard]] virtual platform::SIoBackendStats GetStats () const override
 	{
 		const std::lock_guard lock(Mutex);
 		platform::SIoBackendStats stats = Stats;
@@ -695,6 +728,7 @@ private:
 		std::shared_ptr<const std::vector<uint8>> Bytes;   // null when wrapped
 	};
 
+
 	struct SRead
 	{
 		platform::SIoRead Read;
@@ -708,6 +742,7 @@ private:
 		bool bGpu = false;        // a GPU write (NativeResource set)
 		bool bRefused = false;    // a GPU write the backend never accepts (decided at Issue)
 	};
+
 
 	struct SGroup
 	{
@@ -726,9 +761,12 @@ private:
 		bool bGpuBatch = false;   // its batch is a GPU batch: it completes with the whole batch
 	};
 
+
 	// ---- IIoCompletionSink (the inner backend's reports) ----
 
-	void OnGroupsComplete (platform::HIoBatch InnerBatch, std::span<const platform::SIoGroupStatus> Groups) override
+	virtual void OnGroupsComplete (
+		platform::HIoBatch InnerBatch,
+		std::span<const platform::SIoGroupStatus> Groups) override
 	{
 		{
 			const std::lock_guard lock(Mutex);
@@ -803,8 +841,8 @@ private:
 	// its buffer's end or into a texture; a texture write into a buffer.
 	[[nodiscard]] bool IsGpuWriteRefusedLocked (const platform::SIoRead& Io, uint32 MaxReadBytes) const noexcept
 	{
-		if (AttachedDevice == nullptr || Io.File.IsValid() || Io.SourceMemory == nullptr || Io.Codec != platform::EIoCodec::None
-			|| Io.Size > MaxReadBytes)
+		if (AttachedDevice == nullptr || Io.File.IsValid() || Io.SourceMemory == nullptr
+			|| Io.Codec != platform::EIoCodec::None || Io.Size > MaxReadBytes)
 		{
 			return true;
 		}
@@ -833,7 +871,8 @@ private:
 		{
 			return true;
 		}
-		if (assets::CAssetHeap::GetLiveSerial(GetLiveAddress(Read.Read), GetDestinationBytes(Read.Read)) != Read.LiveSerial)
+		if (assets::CAssetHeap::GetLiveSerial(GetLiveAddress(Read.Read), GetDestinationBytes(Read.Read))
+			!= Read.LiveSerial)
 		{
 			++Violations;
 			Read.bViolated = true;
@@ -853,13 +892,19 @@ private:
 	{
 		const auto find = [this, Sequence] ()
 		{
-			return std::find_if(Pending.begin(), Pending.end(), [Sequence] (const SGroup& Group) { return Group.Sequence == Sequence; });
+			return std::find_if(
+				Pending.begin(), Pending.end(),
+				[Sequence] (const SGroup& Group) { return Group.Sequence == Sequence; });
 		};
 		if (find() == Pending.end())
 		{
 			return false;
 		}
-		Changed.wait(Lock, [&] () { const auto it = find(); return it == Pending.end() || IsReady(*it) || bStopping; });
+		Changed.wait(Lock, [&] ()
+		{
+			const auto it = find();
+			return it == Pending.end() || IsReady(*it) || bStopping;
+		});
 		const auto it = find();
 		if (it == Pending.end() || !IsReady(*it))
 		{
@@ -902,7 +947,8 @@ private:
 			const bool bLive = CheckLiveLocked(read);
 			// A wrapped group's reads are the inner backend's, a GPU write of a mixed batch included: its status says how
 			// they went, and the fake writes none of them.
-			bool bOk = Group.bWrapped || (read.bGpu ? !read.bRefused && bLive && WriteGpuLocked(read) : bLive && WriteLocked(read));
+			bool bOk = Group.bWrapped
+				|| (read.bGpu ? !read.bRefused && bLive && WriteGpuLocked(read) : bLive && WriteLocked(read));
 			bAnyCancelled |= read.bCancelled;
 			bOtherFailure |= read.bInjectedFailure || (read.bRefused && !Group.bWrapped) || (!bOk && !read.bCancelled);
 			if (read.bCancelled || read.bInjectedFailure)
@@ -942,8 +988,8 @@ private:
 		}
 		const uint32 maxReadBytes = Desc.MaxReadBytes != 0u ? Desc.MaxReadBytes : platform::MaxIoRequestBytes;   // unwrapped
 		if (Read.bInjectedFailure || !Read.Source || io.Memory == nullptr || io.NativeResource != nullptr
-			|| io.Codec != platform::EIoCodec::None || io.RawSize != io.Size || io.Size > maxReadBytes || io.Offset > Read.Source->size()
-			|| Read.Source->size() - io.Offset < io.Size)
+			|| io.Codec != platform::EIoCodec::None || io.RawSize != io.Size || io.Size > maxReadBytes
+			|| io.Offset > Read.Source->size() || Read.Source->size() - io.Offset < io.Size)
 		{
 			return false;
 		}
@@ -967,7 +1013,8 @@ private:
 		if (io.SubresourceCount == 0u)
 		{
 			CFakeGpuBuffer& buffer = CFakeGpuBuffer::FromNative(io.NativeResource);
-			if (Read.bInjectedFailure || io.Size == 0u || io.BufferOffset > buffer.Bytes.size() || io.Size > buffer.Bytes.size() - io.BufferOffset)
+			if (Read.bInjectedFailure || io.Size == 0u || io.BufferOffset > buffer.Bytes.size()
+				|| io.Size > buffer.Bytes.size() - io.BufferOffset)
 			{
 				return false;
 			}
@@ -977,7 +1024,8 @@ private:
 		}
 		CFakeGpuTexture& texture = CFakeGpuTexture::FromNative(io.NativeResource);
 		const uint8* const source = static_cast<const uint8*>(io.SourceMemory);
-		if (Read.bInjectedFailure || io.FirstSubresource >= texture.MipCount || io.SubresourceCount > texture.MipCount - io.FirstSubresource)
+		if (Read.bInjectedFailure || io.FirstSubresource >= texture.MipCount
+			|| io.SubresourceCount > texture.MipCount - io.FirstSubresource)
 		{
 			return false;
 		}
@@ -986,11 +1034,15 @@ private:
 			// Rows [RegionTop, RegionBottom) of one subresource: a band, laid out at its pitch with the last row unpadded.
 			const assets::STextureFootprint& footprint = texture.Footprints[io.FirstSubresource];
 			if (io.SubresourceCount != 1u || io.RegionBottom > footprint.RowCount
-				|| io.Size != assets::GetTextureRowsBytes(footprint.RowPitch, footprint.RowBytes, io.RegionBottom - io.RegionTop))
+				|| io.Size != assets::GetTextureRowsBytes(
+					footprint.RowPitch, footprint.RowBytes, io.RegionBottom - io.RegionTop))
 			{
 				return false;
 			}
-			std::memcpy(texture.Subresources[io.FirstSubresource].data() + static_cast<size_t>(io.RegionTop) * footprint.RowPitch, source, io.Size);
+			std::memcpy(
+				texture.Subresources[io.FirstSubresource].data()
+					+ static_cast<size_t>(io.RegionTop) * footprint.RowPitch,
+				source, io.Size);
 		}
 		else
 		{
@@ -999,7 +1051,8 @@ private:
 				return false;   // an empty region
 			}
 			std::vector<assets::STextureFootprint> footprints(io.SubresourceCount);
-			const uint64 total = assets::ComputeTextureFootprints(texture.Width, texture.Height, io.FirstSubresource, io.SubresourceCount, footprints);
+			const uint64 total = assets::ComputeTextureFootprints(
+				texture.Width, texture.Height, io.FirstSubresource, io.SubresourceCount, footprints);
 			if (total == 0u || io.Size != total)
 			{
 				return false;
@@ -1031,7 +1084,9 @@ private:
 				++it;
 			}
 		}
-		std::sort(groups.begin(), groups.end(), [] (const SGroup& A, const SGroup& B) { return A.GroupIndex < B.GroupIndex; });
+		std::sort(
+			groups.begin(), groups.end(),
+			[] (const SGroup& A, const SGroup& B) { return A.GroupIndex < B.GroupIndex; });
 		std::vector<platform::SIoGroupStatus> statuses;
 		for (SGroup& group : groups)
 		{
@@ -1063,7 +1118,9 @@ private:
 			SGroup* next = nullptr;
 			for (SGroup& group : Pending)
 			{
-				if (IsReady(group) && (next == nullptr || group.Due < next->Due || (group.Due == next->Due && group.OrderKey < next->OrderKey)))
+				if (IsReady(group)
+					&& (next == nullptr || group.Due < next->Due
+						|| (group.Due == next->Due && group.OrderKey < next->OrderKey)))
 				{
 					next = &group;
 				}
@@ -1109,7 +1166,7 @@ private:
 	uint32 SinkCallsInFlight = 0u;                     // reports out of Pending whose sink call has not returned yet
 	std::unordered_map<uint64, uint64> InnerBatches;   // the inner backend's batch id -> this one's batch sequence
 	std::unordered_map<uint64, std::vector<platform::SIoGroupStatus>> OrphanStatuses;
-	std::unordered_map<uint64, std::vector<bool>> InnerReports;   // per wrapped batch: which groups the inner reported
+	std::unordered_map<uint64, std::vector<bool>> InnerReports;             // per wrapped batch: which groups the inner reported
 	std::unordered_map<uint64, std::unique_ptr<SFakeGpuFence>> GpuFences;   // per GPU batch, kept for the fake's life
 };
 }

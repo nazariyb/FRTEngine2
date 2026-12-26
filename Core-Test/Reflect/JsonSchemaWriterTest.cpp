@@ -37,14 +37,27 @@ using namespace frt::reflect;
 
 namespace schematest
 {
-enum class EGrade : uint8 { Common, Rare, Epic };
-enum class EHit : uint8 { None = 0, Crit = 1u << 0u, Pierce = 1u << 1u };
+enum class EGrade : uint8
+{
+	Common,
+	Rare,
+	Epic
+};
+
+enum class EHit : uint8
+{
+	None = 0,
+	Crit = 1u << 0u,
+	Pierce = 1u << 1u
+};
 FRT_DECLARE_FLAG_ENUM(EHit)
+
 
 struct SFx
 {
 	float Duration = 1.f;
 };
+
 
 struct SFireMode
 {
@@ -53,17 +66,20 @@ struct SFireMode
 	int32 Burst = 1;
 };
 
+
 struct SRecoil
 {
 	float Pitch = 0.f;
 	float Yaw = 0.f;
 };
 
+
 struct SItemBase
 {
 	FString DisplayName;
 	int32 Price = 10;
 };
+
 
 struct SAmmoRow
 {
@@ -73,6 +89,7 @@ struct SAmmoRow
 	assets::TSoftAssetRef<SFx> Tracer;
 	SRecoil Recoil;
 };
+
 
 struct SWeapon : SItemBase
 {
@@ -92,11 +109,13 @@ struct SWeapon : SItemBase
 	int32 Cache = 0;
 };
 
+
 // A struct no document reaches: not in the schema.
 struct SUnreached
 {
 	int32 Value = 0;
 };
+
 
 // The document of an asset type of its own, with no role DataAsset.
 struct SOwnKind
@@ -104,16 +123,19 @@ struct SOwnKind
 	int32 Value = 0;
 };
 
+
 // Types named like the schema's fixed definitions once were ("assetRef", "rowRef"): legal type names.
 struct SNamedAssetRef
 {
 	int32 Value = 0;
 };
 
+
 struct SNamedRowRef
 {
 	int32 Value = 0;
 };
+
 
 struct SDefNameHolder
 {
@@ -123,12 +145,15 @@ struct SDefNameHolder
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(schematest::EGrade,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	schematest::EGrade,
 	FRT_ENUM_ENTRY(schematest::EGrade, Common),
 	FRT_ENUM_ENTRY(schematest::EGrade, Rare),
 	FRT_ENUM_ENTRY(schematest::EGrade, Epic));
 FRT_DECLARE_TYPE(schematest::EGrade, "SchemaTest.Grade");
-FRT_DECLARE_ENUM_REFLECTION(schematest::EHit,
+FRT_DECLARE_ENUM_REFLECTION(
+	schematest::EHit,
 	FRT_ENUM_ENTRY(schematest::EHit, Crit),
 	FRT_ENUM_ENTRY(schematest::EHit, Pierce));
 FRT_DECLARE_TYPE(schematest::EHit, "SchemaTest.Hit");
@@ -172,8 +197,8 @@ FRT_REFLECT_STRUCT(schematest::SAmmoRow, meta::TableRow, meta::FormerTypeNames("
 	FRT_FIELD(Recoil, meta::Instanceable)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(schematest::SWeapon, meta::DataAsset, meta::Base<schematest::SItemBase>(),
-	meta::FormerTypeNames("SchemaTest.Gun"))
+FRT_REFLECT_STRUCT(
+	schematest::SWeapon, meta::DataAsset, meta::Base<schematest::SItemBase>(), meta::FormerTypeNames("SchemaTest.Gun"))
 	FRT_FIELD(Damage, meta::FormerNames("BaseDamage"), meta::Tooltip("Damage per shot"))
 	FRT_FIELD(Grade)
 	FRT_FIELD(Hits)
@@ -224,6 +249,7 @@ constexpr FStringLiteral TestModule = "Core-Test.Schema";
 		GTEST_SKIP() << "this build has no editor data, so it writes no JSON Schema"; \
 	}
 
+
 /**
  * Draft-07 for the keywords the writer emits: $ref (local "#/$defs/<name>", siblings ignored), type, enum, const,
  * properties, patternProperties, additionalProperties, propertyNames, required, items, minItems, maxItems, minLength,
@@ -246,7 +272,16 @@ public:
 	}
 
 private:
-	enum class EType { Null, Boolean, Integer, Number, String, Object, Array };
+	enum class EType
+	{
+		Null,
+		Boolean,
+		Integer,
+		Number,
+		String,
+		Object,
+		Array
+	};
 
 	[[nodiscard]] static EType Classify (HDataNode Node)
 	{
@@ -377,8 +412,7 @@ private:
 					}
 				}
 				if (bListed)
-				{
-				}
+				{}
 				else if (additional.IsMap())
 				{
 					bValid = Check(additional, Instance.GetValue(i), path.View(), Errors) && bValid;
@@ -410,12 +444,15 @@ private:
 			{
 				for (uint32 i = 0u; i < Instance.GetCount(); ++i)
 				{
-					bValid = Check(items, Instance.GetValue(i), Join(Path, FString::Format("{}", i).View()).View(), Errors) && bValid;
+					bValid =
+						Check(items, Instance.GetValue(i), Join(Path, FString::Format("{}", i).View()).View(), Errors)
+						&& bValid;
 				}
 			}
 			const std::optional<int64> minItems = Schema.FindChild("minItems").AsInt64();
 			const std::optional<int64> maxItems = Schema.FindChild("maxItems").AsInt64();
-			if ((minItems.has_value() && Instance.GetCount() < *minItems) || (maxItems.has_value() && Instance.GetCount() > *maxItems))
+			if ((minItems.has_value() && Instance.GetCount() < *minItems)
+				|| (maxItems.has_value() && Instance.GetCount() > *maxItems))
 			{
 				bValid = Fail(Errors, Path);
 			}
@@ -495,6 +532,7 @@ private:
 
 	HDataNode Root;
 };
+
 
 FString WriteSchema ()
 {
@@ -622,8 +660,13 @@ TEST(JsonSchemaWriterTest, TheSchemaReadsBackAsJsonAndBranchesOnTheDocumentAndRo
 {
 	FRT_SKIP_WITHOUT_EDITOR_DATA();
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types({ test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
-		test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>(), test::TypeDescOf<schematest::SUnreached>() }, TestModule);
+	test::CScopedTestTypes types(
+		{
+			test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
+			test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>(),
+			test::TypeDescOf<schematest::SUnreached>()
+		},
+		TestModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const FString text = WriteSchema();
 	const CDataTree schema = ParseSchema(text.View());
@@ -665,11 +708,16 @@ TEST(JsonSchemaWriterTest, TheSchemaReadsBackAsJsonAndBranchesOnTheDocumentAndRo
 	{
 		defNames.emplace_back(defs.GetKey(i));
 	}
-	EXPECT_EQ(defNames, Paths({ "$assetRef", "$rowRef", "SchemaTest.AmmoRow", "SchemaTest.FireMode", "SchemaTest.Fx",
-		"SchemaTest.Grade", "SchemaTest.Hit", "SchemaTest.ItemBase", "SchemaTest.Recoil", "SchemaTest.Recoil@row",
-		"SchemaTest.Weapon", "frt.AlphaMode", "frt.Color", "frt.DataTable", "frt.InputAction", "frt.InputActionEntry", "frt.InputActionKind",
-		"frt.InputActionMap", "frt.Material", "frt.MaterialAlbedo",
-		"frt.MaterialAlpha", "frt.MaterialEmissive", "frt.MaterialNormal", "frt.MaterialOcclusion", "frt.MaterialSpecular" }));
+	EXPECT_EQ(
+		defNames,
+		Paths({
+			"$assetRef", "$rowRef", "SchemaTest.AmmoRow", "SchemaTest.FireMode", "SchemaTest.Fx", "SchemaTest.Grade",
+			"SchemaTest.Hit", "SchemaTest.ItemBase", "SchemaTest.Recoil", "SchemaTest.Recoil@row", "SchemaTest.Weapon",
+			"frt.AlphaMode", "frt.Color", "frt.DataTable", "frt.InputAction", "frt.InputActionEntry",
+			"frt.InputActionKind",
+			"frt.InputActionMap", "frt.Material", "frt.MaterialAlbedo", "frt.MaterialAlpha", "frt.MaterialEmissive",
+			"frt.MaterialNormal", "frt.MaterialOcclusion", "frt.MaterialSpecular"
+		}));
 
 	// The table entry discriminates on $rowType (the row type and its former name) and keys rows by the row key grammar.
 	const HDataNode table = defs.FindChild("frt.DataTable");
@@ -677,7 +725,9 @@ TEST(JsonSchemaWriterTest, TheSchemaReadsBackAsJsonAndBranchesOnTheDocumentAndRo
 	EXPECT_EQ(table.Find("properties.$rowType.enum").GetCount(), 2u);
 	EXPECT_EQ(table.Find("properties.Rows.propertyNames.pattern").GetText(), "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$");
 	EXPECT_EQ(table.FindChild("allOf").GetCount(), 2u);
-	EXPECT_EQ(table.Find("allOf.0.then.properties.Rows.additionalProperties.anyOf.0.$ref").GetText(), "#/$defs/SchemaTest.AmmoRow");
+	EXPECT_EQ(
+		table.Find("allOf.0.then.properties.Rows.additionalProperties.anyOf.0.$ref").GetText(),
+		"#/$defs/SchemaTest.AmmoRow");
 
 	// A row declares $id and $note, and every field of it takes null; the weapon's base fields come first, a former
 	// field name follows the fields with a deprecation message, the transient member is absent.
@@ -703,7 +753,8 @@ TEST(JsonSchemaWriterTest, TheSchemaReadsBackAsJsonAndBranchesOnTheDocumentAndRo
 	EXPECT_EQ(weapon.Find("Level.minimum").GetText(), "1");
 	EXPECT_EQ(weapon.Find("Level.maximum").GetText(), "50");
 	EXPECT_EQ(weapon.Find("Magazines.minItems").GetText(), "1");
-	EXPECT_EQ(weapon.Find("Notes.deprecationMessage").GetText(), "Notes is deprecated: it is read, but no longer written");
+	EXPECT_EQ(
+		weapon.Find("Notes.deprecationMessage").GetText(), "Notes is deprecated: it is read, but no longer written");
 	EXPECT_EQ(defs.FindChild("SchemaTest.Hit").FindChild("type").GetText(), "array");
 	// A Tooltip beside a $ref is wrapped (draft-07 ignores a $ref's siblings); keyed arrays are objects.
 	EXPECT_EQ(weapon.Find("Recoil.allOf.0.$ref").GetText(), "#/$defs/SchemaTest.Recoil");
@@ -723,8 +774,12 @@ TEST(JsonSchemaWriterTest, TheSchemaAcceptsWhatFilesLegallyHold)
 {
 	FRT_SKIP_WITHOUT_EDITOR_DATA();
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types({ test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
-		test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>() }, TestModule);
+	test::CScopedTestTypes types(
+		{
+			test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
+			test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>()
+		},
+		TestModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const CDataTree schema = ParseSchema(WriteSchema().View());
 	const CMiniValidator validator(schema);
@@ -737,22 +792,29 @@ TEST(JsonSchemaWriterTest, TheSchemaAcceptsWhatFilesLegallyHold)
 	EXPECT_EQ(ValidateYaml(validator, ValidWeapon), Paths({}));
 	// The former type names of both discriminators branch like the current ones.
 	EXPECT_EQ(ValidateYaml(validator, "$type: SchemaTest.Gun\nDamage: 3\n"), Paths({}));
-	EXPECT_EQ(ValidateYaml(validator, "$type: frt.DataTable\n$rowType: SchemaTest.OldAmmo\nRows:\n  A:\n    Damage: 1\n"), Paths({}));
+	EXPECT_EQ(
+		ValidateYaml(validator, "$type: frt.DataTable\n$rowType: SchemaTest.OldAmmo\nRows:\n  A:\n    Damage: 1\n"),
+		Paths({}));
 }
 
 TEST(JsonSchemaWriterTest, TheSchemaRefusesWhatTheTypesForbid)
 {
 	FRT_SKIP_WITHOUT_EDITOR_DATA();
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types({ test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
-		test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>() }, TestModule);
+	test::CScopedTestTypes types(
+		{
+			test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
+			test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>()
+		},
+		TestModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const CDataTree schema = ParseSchema(WriteSchema().View());
 	const CMiniValidator validator(schema);
 	const auto refused = [&] (FStringView Yaml, FStringView Path)
 	{
 		const std::vector<FString> errors = ValidateYaml(validator, Yaml);
-		EXPECT_TRUE(Contains(errors, Path)) << "expected an error at " << FString(Path).CStr() << " for:\n" << FString(Yaml).CStr();
+		EXPECT_TRUE(Contains(errors, Path)) << "expected an error at " << FString(Path).CStr() << " for:\n"
+			<< FString(Yaml).CStr();
 	};
 
 	refused("$note: no type\n", "$type");
@@ -770,8 +832,9 @@ TEST(JsonSchemaWriterTest, TheSchemaRefusesWhatTheTypesForbid)
 	refused("$type: SchemaTest.Weapon\nIcon: { path: /Project/A.frt }\n", "Icon.$asset");
 	refused("$type: SchemaTest.Weapon\nIcon: { $asset: nothex }\n", "Icon.$asset");
 	refused("$type: SchemaTest.Weapon\nAmmo: { $asset: 1b2c3d4e5f604182a3b4c5d6e7f80912, row: 9mm }\n", "Ammo.row");
-	refused("$type: SchemaTest.Weapon\nAmmo: { $asset: 1b2c3d4e5f604182a3b4c5d6e7f80912, row: A, id: 12 }\n", "Ammo.id");
-	refused("$type: SchemaTest.Weapon\nDamage: ~\n", "Damage");   // a data asset's field is no tombstone
+	refused(
+		"$type: SchemaTest.Weapon\nAmmo: { $asset: 1b2c3d4e5f604182a3b4c5d6e7f80912, row: A, id: 12 }\n", "Ammo.id");
+	refused("$type: SchemaTest.Weapon\nDamage: ~\n", "Damage");                    // a data asset's field is no tombstone
 	refused("$type: SchemaTest.Weapon\nRecoil: { Pitch: ~ }\n", "Recoil.Pitch");   // nor its nested struct's
 	// A $-key in a string map is exempt, but one in the native id form is an entry like any other.
 	refused("$type: SchemaTest.Weapon\nMultipliers: { $0123456789abcdef: lots }\n", "Multipliers.$0123456789abcdef");
@@ -781,20 +844,29 @@ TEST(JsonSchemaWriterTest, TheSchemaRefusesWhatTheTypesForbid)
 	refused("$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\nRows:\n  A:\n    $id: $XYZ\n", "Rows.A.$id");
 	refused("$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\nRows:\n  A:\n    Damage: high\n", "Rows.A.Damage");
 	refused("$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\nDefaults:\n  Damage: high\n", "Defaults.Damage");
-	refused("$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\nRows:\n  A:\n    Recoil: { Pitch: high }\n", "Rows.A.Recoil.Pitch");
+	refused(
+		"$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\nRows:\n  A:\n    Recoil: { Pitch: high }\n",
+		"Rows.A.Recoil.Pitch");
 	refused("$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\n$rowIdMode: Sometimes\n", "$rowIdMode");
 	refused("$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\n$rowVersion: 0\n", "$rowVersion");
 	refused("$type: SchemaTest.Weapon\nLevel: 0\n", "Level");
-	refused("$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\nRows:\n  A:\n    Penetration: 2\n", "Rows.A.Penetration");
-	refused("$type: SchemaTest.Weapon\nFireModes:\n  Auto: { RoundsPerMinute: 5000 }\n", "FireModes.Auto.RoundsPerMinute");
+	refused(
+		"$type: frt.DataTable\n$rowType: SchemaTest.AmmoRow\nRows:\n  A:\n    Penetration: 2\n", "Rows.A.Penetration");
+	refused(
+		"$type: SchemaTest.Weapon\nFireModes:\n  Auto: { RoundsPerMinute: 5000 }\n", "FireModes.Auto.RoundsPerMinute");
 }
 
 TEST(JsonSchemaWriterTest, TheBytesAreDeterministicAndMatchTheGoldenFile)
 {
 	FRT_SKIP_WITHOUT_EDITOR_DATA();
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types({ test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
-		test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>(), test::TypeDescOf<schematest::SUnreached>() }, TestModule);
+	test::CScopedTestTypes types(
+		{
+			test::TypeDescOf<schematest::SWeapon>(), test::TypeDescOf<schematest::SAmmoRow>(),
+			test::TypeDescOf<schematest::SFx>(), test::TypeDescOf<schematest::SItemBase>(),
+			test::TypeDescOf<schematest::SUnreached>()
+		},
+		TestModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const FString text = WriteSchema();
 	EXPECT_EQ(WriteSchema(), text);
@@ -803,7 +875,8 @@ TEST(JsonSchemaWriterTest, TheBytesAreDeterministicAndMatchTheGoldenFile)
 	EXPECT_FALSE(text.View().Contains('\r'));
 	EXPECT_FALSE(text.View().StartsWith("\xEF\xBB\xBF"));
 
-	const std::filesystem::path goldenPath = paths::GetEngineDir() / "Core-Test" / "Reflect" / "Golden" / "JsonSchema.json";
+	const std::filesystem::path goldenPath =
+		paths::GetEngineDir() / "Core-Test" / "Reflect" / "Golden" / "JsonSchema.json";
 	const FString read = platform::ReadFileText(goldenPath).value_or(FString());
 	FString golden;
 	for (const char c : read.View())
@@ -856,8 +929,8 @@ TEST(JsonSchemaWriterTest, TypesNamedLikeTheFixedDefinitionsGetEntriesOfTheirOwn
 {
 	FRT_SKIP_WITHOUT_EDITOR_DATA();
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types({ test::TypeDescOf<schematest::SDefNameHolder>(), test::TypeDescOf<schematest::SFx>() },
-		TestModule);
+	test::CScopedTestTypes types(
+		{ test::TypeDescOf<schematest::SDefNameHolder>(), test::TypeDescOf<schematest::SFx>() }, TestModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const CDataTree schema = ParseSchema(WriteSchema().View());
 	const HDataNode defs = schema.GetRoot().FindChild("$defs");
@@ -871,16 +944,20 @@ TEST(JsonSchemaWriterTest, TypesNamedLikeTheFixedDefinitionsGetEntriesOfTheirOwn
 	EXPECT_EQ(holder.Find("Ref.$ref").GetText(), "#/$defs/$assetRef");
 
 	const CMiniValidator validator(schema);
-	EXPECT_EQ(ValidateYaml(validator, "$type: SchemaTest.DefNameHolder\nA: { Value: 1 }\nB: { Value: 2 }\nRef: null\n"), Paths({}));
+	EXPECT_EQ(
+		ValidateYaml(validator, "$type: SchemaTest.DefNameHolder\nA: { Value: 1 }\nB: { Value: 2 }\nRef: null\n"),
+		Paths({}));
 	EXPECT_TRUE(Contains(ValidateYaml(validator, "$type: SchemaTest.DefNameHolder\nA: { Value: x }\n"), "A.Value"));
-	EXPECT_TRUE(Contains(ValidateYaml(validator, "$type: SchemaTest.DefNameHolder\nRef: { path: /Project/A.frt }\n"), "Ref.$asset"));
+	EXPECT_TRUE(Contains(
+		ValidateYaml(validator, "$type: SchemaTest.DefNameHolder\nRef: { path: /Project/A.frt }\n"), "Ref.$asset"));
 }
 
 TEST(JsonSchemaWriterTest, TheDocumentTypeOfAnAssetTypeIsADocumentWhateverItsRole)
 {
 	FRT_SKIP_WITHOUT_EDITOR_DATA();
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types({ test::TypeDescOf<schematest::SOwnKind>(), test::TypeDescOf<schematest::SUnreached>() }, TestModule);
+	test::CScopedTestTypes types(
+		{ test::TypeDescOf<schematest::SOwnKind>(), test::TypeDescOf<schematest::SUnreached>() }, TestModule);
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	assets::SAssetTypeInfo info;
 	info.Name = "SchemaTest.OwnKind";
@@ -895,7 +972,8 @@ TEST(JsonSchemaWriterTest, TheDocumentTypeOfAnAssetTypeIsADocumentWhateverItsRol
 		documents.push_back(FString(names.GetValue(i).GetText()));
 	}
 	EXPECT_NE(std::find(documents.begin(), documents.end(), "SchemaTest.OwnKind"), documents.end());
-	EXPECT_EQ(std::find(documents.begin(), documents.end(), "SchemaTest.Unreached"), documents.end()) << "a struct nobody names";
+	EXPECT_EQ(std::find(documents.begin(), documents.end(), "SchemaTest.Unreached"), documents.end())
+		<< "a struct nobody names";
 	const CMiniValidator validator(schema);
 	EXPECT_EQ(ValidateYaml(validator, "$type: SchemaTest.OwnKind\nValue: 1\n"), Paths({}));
 	EXPECT_TRUE(Contains(ValidateYaml(validator, "$type: SchemaTest.OwnKind\nValue: x\n"), "Value"));

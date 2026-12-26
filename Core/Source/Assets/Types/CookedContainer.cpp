@@ -65,7 +65,10 @@ uint64 GetCookedHashPrefix (const hash::SContentHash& Hash) noexcept
 	return ReadCookedLe(std::span<const uint8>(Hash.Bytes), 0u, 8u);
 }
 
-void WriteCookedDataChunk (const SCookedDataHeader& Header, std::span<const SCookedImport> Imports, std::span<const uint8> Payload,
+void WriteCookedDataChunk (
+	const SCookedDataHeader& Header,
+	std::span<const SCookedImport> Imports,
+	std::span<const uint8> Payload,
 	std::vector<uint8>& Out)
 {
 	SCookedContainerDesc desc;
@@ -108,8 +111,11 @@ bool ReadCookedDataChunk (std::span<const uint8> Chunk, SCookedDataView& Out, FS
 	SCookedContainerView container;
 	if (header.PayloadOffset % CookedPayloadAlignment != 0u || !ReadCookedContainer(Chunk, container, error))
 	{
-		return Fail(OutError, FString::Format("the import table ({} entries) or the payload ({} bytes at {}) lies outside the {}-byte chunk",
-			header.ImportCount, header.PayloadSize, header.PayloadOffset, Chunk.size()));
+		return Fail(
+			OutError,
+			FString::Format(
+				"the import table ({} entries) or the payload ({} bytes at {}) lies outside the {}-byte chunk",
+				header.ImportCount, header.PayloadSize, header.PayloadOffset, Chunk.size()));
 	}
 	Out.Header.TypeVersion = container.TypeVersion;
 	Out.Header.TypeId = container.TypeId;
@@ -122,12 +128,15 @@ bool ReadCookedDataChunk (std::span<const uint8> Chunk, SCookedDataView& Out, FS
 	return true;
 }
 
-void ForEachRuntimeIndexField (const reflect::CTypeRegistry& Registry, reflect::TypeId Type,
-	TFunctionRef<bool (const reflect::SFieldInfo& Field, uint32 Number)> Visit)
+void ForEachRuntimeIndexField (
+	const reflect::CTypeRegistry& Registry,
+	reflect::TypeId Type,
+	TFunctionRef<bool(const reflect::SFieldInfo& Field, uint32 Number)> Visit)
 {
 	const reflect::STypeInfo* chain[64u];
 	uint32 depth = 0u;
-	for (const reflect::STypeInfo* level = Type != reflect::InvalidTypeId ? Registry.Get(Type) : nullptr; level != nullptr && depth < 64u;
+	for (const reflect::STypeInfo* level = Type != reflect::InvalidTypeId ? Registry.Get(Type) : nullptr;
+		level != nullptr && depth < 64u;
 		level = level->Base != reflect::InvalidTypeId ? Registry.Get(level->Base) : nullptr)
 	{
 		chain[depth++] = level;
@@ -150,12 +159,9 @@ uint64 MakeTableIndexKey (ETableIndexKind Kind, uint64 Bits) noexcept
 {
 	switch (Kind)
 	{
-	case ETableIndexKind::Signed:
-		return Bits ^ (1ull << 63u);
-	case ETableIndexKind::Float:
-		return (Bits >> 63u) != 0u ? ~Bits : Bits | (1ull << 63u);
-	default:
-		return Bits;
+		case ETableIndexKind::Signed: return Bits ^ (1ull << 63u);
+		case ETableIndexKind::Float: return (Bits >> 63u) != 0u ? ~Bits : Bits | (1ull << 63u);
+		default: return Bits;
 	}
 }
 
@@ -184,8 +190,11 @@ bool ReadTablePayloadHeader (std::span<const uint8> Payload, STablePayloadHeader
 	Out = STablePayloadHeader {};
 	if (Payload.size() < TablePayloadHeaderBytes)
 	{
-		return Fail(OutError, FString::Format("the table payload has {} bytes, fewer than its {}-byte header", Payload.size(),
-			TablePayloadHeaderBytes));
+		return Fail(
+			OutError,
+			FString::Format(
+				"the table payload has {} bytes, fewer than its {}-byte header", Payload.size(),
+				TablePayloadHeaderBytes));
 	}
 	Out.RowTypeHash = ReadCookedLe(Payload, 0u, 8u);
 	Out.SchemaHash = ReadCookedLe(Payload, 8u, 8u);
@@ -201,18 +210,21 @@ bool ReadTablePayloadHeader (std::span<const uint8> Payload, STablePayloadHeader
 	Out.RowsOffset = static_cast<uint32>(ReadCookedLe(Payload, 56u, 4u));
 	Out.KeysOffset = static_cast<uint32>(ReadCookedLe(Payload, 60u, 4u));
 	Out.IndexOffset = static_cast<uint32>(ReadCookedLe(Payload, 64u, 4u));
-	if ((Out.Flags & ~TableRowsInPlace) != 0u || ReadCookedLe(Payload, 68u, 4u) != 0u || ReadCookedLe(Payload, 72u, 8u) != 0u)
+	if ((Out.Flags & ~TableRowsInPlace) != 0u || ReadCookedLe(Payload, 68u, 4u) != 0u
+		|| ReadCookedLe(Payload, 72u, 8u) != 0u)
 	{
 		return Fail(OutError, FString("the table payload's flags or reserved bytes are not ones this build writes"));
 	}
 	const uint64 size = Payload.size();
 	const uint64 rows = Out.RowCount;
 	const auto aligned = [] (uint32 Offset) { return Offset % CookedPayloadAlignment == 0u; };
-	if (!aligned(Out.IdsOffset) || !aligned(Out.PinnedOffset) || !aligned(Out.RowsOffset) || !aligned(Out.KeysOffset) || !aligned(Out.IndexOffset))
+	if (!aligned(Out.IdsOffset) || !aligned(Out.PinnedOffset) || !aligned(Out.RowsOffset) || !aligned(Out.KeysOffset)
+		|| !aligned(Out.IndexOffset))
 	{
 		return Fail(OutError, FString("a table section is not aligned"));
 	}
-	if (!IsInside(Out.IdsOffset, rows * TableIdEntryBytes, size) || !IsInside(Out.PinnedOffset, static_cast<uint64>(Out.PinnedCount) * TableIdEntryBytes, size)
+	if (!IsInside(Out.IdsOffset, rows * TableIdEntryBytes, size)
+		|| !IsInside(Out.PinnedOffset, static_cast<uint64>(Out.PinnedCount) * TableIdEntryBytes, size)
 		|| Out.PinnedCount > Out.RowCount)
 	{
 		return Fail(OutError, FString("the table's id or pinned-alias array lies outside its payload"));
@@ -220,15 +232,16 @@ bool ReadTablePayloadHeader (std::span<const uint8> Payload, STablePayloadHeader
 	const bool bInPlace = (Out.Flags & TableRowsInPlace) != 0u;
 	if (bInPlace)
 	{
-		if (Out.RowStride == 0u || Out.RowAlignment == 0u || Out.RowAlignment > CookedPayloadAlignment || Out.RowStride % Out.RowAlignment != 0u
-			|| !IsInside(Out.RowsOffset, rows * Out.RowStride, size))
+		if (Out.RowStride == 0u || Out.RowAlignment == 0u || Out.RowAlignment > CookedPayloadAlignment
+			|| Out.RowStride % Out.RowAlignment != 0u || !IsInside(Out.RowsOffset, rows * Out.RowStride, size))
 		{
 			return Fail(OutError, FString("the table's in-place rows lie outside its payload"));
 		}
 	}
 	else
 	{
-		if (Out.RowStride != 0u || Out.RowAlignment != 0u || Out.LayoutHash != 0u || !IsInside(Out.RowsOffset, (rows + 1u) * 4u, size))
+		if (Out.RowStride != 0u || Out.RowAlignment != 0u || Out.LayoutHash != 0u
+			|| !IsInside(Out.RowsOffset, (rows + 1u) * 4u, size))
 		{
 			return Fail(OutError, FString("the table's row offsets lie outside its payload"));
 		}

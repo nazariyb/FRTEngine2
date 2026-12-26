@@ -26,7 +26,9 @@ constexpr std::array<uint32, 256> MakeTable () noexcept
 }
 
 constexpr std::array<uint32, 256> Table = MakeTable();
-static_assert(Table[1] == 0x77073096u && Table[128] == 0xEDB88320u && Table[255] == 0x2D02EF8Du, "the zlib CRC-32 table");
+static_assert(
+	Table[1] == 0x77073096u && Table[128] == 0xEDB88320u && Table[255] == 0x2D02EF8Du,
+	"the zlib CRC-32 table");
 }
 
 

@@ -55,6 +55,7 @@ protected:
 	~IGltfFileSource () = default;
 };
 
+
 /**
  * The I/O system of one import over Source (see above). RootName is the name ImportGltfScene passes Assimp's ReadFile (a
  * mount path for Translate, a file path for the runtime): its opens are the root's. Source must outlive this object, and

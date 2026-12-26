@@ -77,36 +77,47 @@ namespace frt::assets
 {
 class CAssetRegistry;
 
+
 class FRT_CORE_API CRegistryCatalog final : public ICatalog
 {
 public:
 	explicit CRegistryCatalog (CAssetRegistry& Registry);
-	~CRegistryCatalog () override;
+	virtual ~CRegistryCatalog () override;
 
 	CRegistryCatalog (const CRegistryCatalog&) = delete;
 	CRegistryCatalog& operator= (const CRegistryCatalog&) = delete;
 
 	// ---- ICatalog ----
-	[[nodiscard]] SAssetId64 ResolveAlias (SAssetId64 Id) const override;
-	[[nodiscard]] std::optional<SCatalogEntry> Find (SAssetId64 Id) const override;
-	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override;
-	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override;
-	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override;
-	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
-	void GetDebugName (SAssetId64 Id, FString& Out) const override;
-	[[nodiscard]] bool IsInitialScanComplete () const override;
-	void Tick (EPumpScope Scope) override;
-	[[nodiscard]] double GetNextDeadline () const override;
-	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override;
-	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
-	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
-	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override;
-	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
+	[[nodiscard]] virtual SAssetId64 ResolveAlias (SAssetId64 Id) const override;
+	[[nodiscard]] virtual std::optional<SCatalogEntry> Find (SAssetId64 Id) const override;
+	virtual void ForEachHardDependency (
+		SAssetId64 Id,
+		TFunctionRef<void(SAssetId64 Target, bool bRow)> Visit) const override;
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override;
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override;
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
+	virtual void GetDebugName (SAssetId64 Id, FString& Out) const override;
+	[[nodiscard]] virtual bool IsInitialScanComplete () const override;
+	virtual void Tick (EPumpScope Scope) override;
+	[[nodiscard]] virtual double GetNextDeadline () const override;
+	virtual void DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit) override;
+	[[nodiscard]] virtual std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
+	virtual bool ForEachBundleMember (
+		SAssetId64 Id,
+		FStringView Bundle,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const override;
+	virtual void ForEachPrimary (
+		FStringView Alias,
+		TFunctionRef<void(FStringView Name, SAssetId64 Id)> Visit) const override;
+	[[nodiscard]] virtual bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
 	// CDevCatalogView's (DevCatalogView.h), which also says which records the cook ships.
-	[[nodiscard]] const SCatalogView* GetView () const override;
+	[[nodiscard]] virtual const SCatalogView* GetView () const override;
 	// What the project's rule file says (Cook.PathLookup).
-	[[nodiscard]] bool HasPathLookup () const override;
-	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
+	[[nodiscard]] virtual bool HasPathLookup () const override;
+	virtual void ForEachOmittedBundleMember (
+		SAssetId64 Id,
+		FStringView Bundle,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const override;
 
 	[[nodiscard]] CAssetRegistry& GetRegistry () const noexcept;
 

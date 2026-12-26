@@ -66,11 +66,16 @@ using assets::ToDisplayText;
 // A writing verb's refusal of a read-only run: --ci and -Assets:ReadOnly=1 ask for nothing to be written.
 int32 RefuseReadOnly (const CCommandletContext& Context, FStringView Verb)
 {
-	return Context.Fail(ExitUsage, FString::Format("{} writes metas: a read-only run (--ci, -Assets:ReadOnly=1) cannot run it", Verb));
+	return Context.Fail(
+		ExitUsage, FString::Format("{} writes metas: a read-only run (--ci, -Assets:ReadOnly=1) cannot run it", Verb));
 }
 
 // Positional arguments as mount paths of the run's own mounts. ExitSuccess, or the usage error reported.
-int32 ResolveOwnFiles (const CCommandletContext& Context, FStringView Verb, const SRegistryRun& Run, std::vector<FString>& Out)
+int32 ResolveOwnFiles (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryRun& Run,
+	std::vector<FString>& Out)
 {
 	for (const FString& argument : Context.Arguments)
 	{
@@ -83,8 +88,12 @@ int32 ResolveOwnFiles (const CCommandletContext& Context, FStringView Verb, cons
 		const assets::SMount* mount = Run.Mounts->Find(assets::GetMountNameOf(*path));
 		if (mount == nullptr || std::find(Run.OwnMounts.begin(), Run.OwnMounts.end(), mount->Id) == Run.OwnMounts.end())
 		{
-			return Context.Fail(ExitUsage, FString::Format("{}: {} is not in this run's mounts ({}{})", Verb, ToDisplayText(*path),
-				Context.bEngineOwner ? "/Engine" : "/Project and its plugins", Context.bEngineOwner ? "" : "; /Engine's need --engine"));
+			return Context.Fail(
+				ExitUsage,
+				FString::Format(
+					"{}: {} is not in this run's mounts ({}{})", Verb, ToDisplayText(*path),
+					Context.bEngineOwner ? "/Engine" : "/Project and its plugins",
+					Context.bEngineOwner ? "" : "; /Engine's need --engine"));
 		}
 		Out.push_back(*path);
 	}
@@ -98,8 +107,13 @@ int32 ResolveOwnFiles (const CCommandletContext& Context, FStringView Verb, cons
  * same factory and setting as the mounts' (so the hook's GIT_INDEX_FILE holds for it too); a root whose mounts' providers
  * stage nothing (None) is validated whole already. Out: root mount paths, as SValidateOptions names them.
  */
-int32 FindStagedOutsideContent (const CCommandletContext& Context, FStringView Verb, const SRegistryRun& Run,
-	std::vector<FString>& OutRuleMounts, std::vector<FString>& OutMigrationRoots, std::vector<FString>& OutStaged)
+int32 FindStagedOutsideContent (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryRun& Run,
+	std::vector<FString>& OutRuleMounts,
+	std::vector<FString>& OutMigrationRoots,
+	std::vector<FString>& OutStaged)
 {
 	const auto fold = [] (const std::filesystem::path& Path)
 	{
@@ -158,20 +172,28 @@ int32 FindStagedOutsideContent (const CCommandletContext& Context, FStringView V
  * runs whatever DLL is built). Nothing without the module (the TYPE001 info says so), with --engine (Core's lock is a
  * Core-Test and `schema-lock --engine`'s), or for a module with no named types and no lock.
  */
-void CheckProjectLock (const CCommandletContext& Context, bool bLimited, bool bStaged, std::span<const FString> StagedFiles,
+void CheckProjectLock (
+	const CCommandletContext& Context,
+	bool bLimited,
+	bool bStaged,
+	std::span<const FString> StagedFiles,
 	std::vector<SDiagnostic>& Out)
 {
-	if (Context.bEngineOwner || Context.ProjectRoot.empty() || Context.GameModule == nullptr || !Context.GameModule->IsLoaded())
+	if (Context.bEngineOwner || Context.ProjectRoot.empty() || Context.GameModule == nullptr
+		|| !Context.GameModule->IsLoaded())
 	{
 		return;
 	}
 	const FString& module = Context.GameModule->GetName();
-	if (!type_verbs::IsProjectLockChecked(bLimited, bStaged, StagedFiles, Context.ProjectRoot / reflect::GetSchemaLockPath(module).ToPath()))
+	if (!type_verbs::IsProjectLockChecked(
+		bLimited, bStaged, StagedFiles, Context.ProjectRoot / reflect::GetSchemaLockPath(module).ToPath()))
 	{
 		return;
 	}
-	type_verbs::SCommittedLockCheck check = type_verbs::CheckCommittedLock(reflect::CTypeRegistry::Get(), module, Context.ProjectRoot, "/Project", false);
-	Out.insert(Out.end(), std::make_move_iterator(check.Problems.begin()), std::make_move_iterator(check.Problems.end()));
+	type_verbs::SCommittedLockCheck check =
+		type_verbs::CheckCommittedLock(reflect::CTypeRegistry::Get(), module, Context.ProjectRoot, "/Project", false);
+	Out.insert(
+		Out.end(), std::make_move_iterator(check.Problems.begin()), std::make_move_iterator(check.Problems.end()));
 }
 
 /**
@@ -198,7 +220,8 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 		for (const assets::MountId id : Run.OwnMounts)
 		{
 			const assets::SMount* mount = Run.Mounts->Find(id);
-			if (mount != nullptr && mount->OwnerRoot == root && Run.Registry->GetRules().GetSafety(mount->Name).bIdLedger)
+			if (mount != nullptr && mount->OwnerRoot == root
+				&& Run.Registry->GetRules().GetSafety(mount->Name).bIdLedger)
 			{
 				provider = mounts.empty() ? Run.FindProvider(id) : provider;
 				mounts.push_back(id);
@@ -212,14 +235,21 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 		const FString file = FString::FromPath(assets::GetIdLedgerPath(root));
 		if (!update.Error.IsEmpty())
 		{
-			Context.PrintError(FString::Format("fix: the id ledger {} was not written: {}", ToDisplayText(file), update.Error));
+			Context.PrintError(
+				FString::Format("fix: the id ledger {} was not written: {}", ToDisplayText(file), update.Error));
 		}
 		else if (update.bWritten)
 		{
-			Context.Print(FString::Format("  {:<12} {} ({} entr{} appended)", "IdLedger", ToDisplayText(file), update.Added, update.Added == 1u ? "y" : "ies"));
+			Context.Print(FString::Format(
+				"  {:<12} {} ({} entr{} appended)", "IdLedger", ToDisplayText(file), update.Added,
+				update.Added == 1u ? "y" : "ies"));
 		}
-		Context.PrintJson(CJsonObject().AddString("kind", "ledger").AddString("file", file).AddUInt("added", update.Added)
-			.AddBool("written", update.bWritten).AddString("error", update.Error));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "ledger")
+			.AddString("file", file)
+			.AddUInt("added", update.Added)
+			.AddBool("written", update.bWritten)
+			.AddString("error", update.Error));
 	}
 }
 
@@ -230,7 +260,11 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
  * printed as a repair, applied, refused or not run - with the reason the planner or the writer gave. Returns how many were
  * applied.
  */
-uint32 ApplyRowPins (CCommandletContext& Context, SRegistryRun& Run, std::optional<std::span<const FString>> Paths, assets::SRepairReport& Report)
+uint32 ApplyRowPins (
+	CCommandletContext& Context,
+	SRegistryRun& Run,
+	std::optional<std::span<const FString>> Paths,
+	assets::SRepairReport& Report)
 {
 	assets::CAssetRepairs& repairs = *Run.Registry->GetRepairs();
 	const std::vector<assets::SLifecycleAction> pins = assets::CollectRowPinFixIts(Run.View(), repairs, Paths);
@@ -244,7 +278,8 @@ uint32 ApplyRowPins (CCommandletContext& Context, SRegistryRun& Run, std::option
 	{
 		const assets::ERepairOutcome outcome = assets::GetRepairOutcome(report, pin);
 		const bool bApplied = outcome == assets::ERepairOutcome::Applied;
-		const FStringView outcomeName = bApplied ? FStringView("applied") : outcome == assets::ERepairOutcome::Refused ? FStringView("refused")
+		const FStringView outcomeName = bApplied ? FStringView("applied")
+			: outcome == assets::ERepairOutcome::Refused ? FStringView("refused")
 			: FStringView("not-run");
 		applied += bApplied ? 1u : 0u;
 		Report.Refused += outcome == assets::ERepairOutcome::Refused ? 1u : 0u;
@@ -253,24 +288,35 @@ uint32 ApplyRowPins (CCommandletContext& Context, SRegistryRun& Run, std::option
 		FString why;
 		if (!bApplied)
 		{
-			const auto found = std::find_if(report.Problems.begin(), report.Problems.end(), [&] (const SDiagnostic& Problem)
-			{
-				return Problem.Subject == pin.Path;
-			});
-			why = found != report.Problems.end() ? (found->Code != 0u ? FString::Format("{}: {}", FormatDiagnosticCode(found->Code),
-				found->Message) : found->Message) : FString();
+			const auto found = std::find_if(
+				report.Problems.begin(), report.Problems.end(),
+				[&] (const SDiagnostic& Problem) { return Problem.Subject == pin.Path; });
+			why = found != report.Problems.end()
+				? (found->Code != 0u
+					? FString::Format("{}: {}", FormatDiagnosticCode(found->Code), found->Message)
+					: found->Message)
+				: FString();
 		}
-		Context.Print(FString::Format("  {:<12} {}#{} $id: ${:016x}{}", "PinRow", ToDisplayText(pin.Path), pin.Row, pin.Pin,
+		Context.Print(FString::Format(
+			"  {:<12} {}#{} $id: ${:016x}{}", "PinRow", ToDisplayText(pin.Path), pin.Row, pin.Pin,
 			bApplied ? FString() : FString::Format("  ({}{}{})", outcomeName, why.IsEmpty() ? "" : ": ", why)));
-		Context.PrintJson(CJsonObject().AddString("kind", "repair").AddString("action", "PinRow").AddString("path", pin.Path)
-			.AddString("row", pin.Row).AddString("pin", FString::Format("${:016x}", pin.Pin)).AddString("outcome", outcomeName)
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "repair")
+			.AddString("action", "PinRow")
+			.AddString("path", pin.Path)
+			.AddString("row", pin.Row)
+			.AddString("pin", FString::Format("${:016x}", pin.Pin))
+			.AddString("outcome", outcomeName)
 			.AddString("reason", why));
 	}
 	Report.Applied += applied;
 	for (const SDiagnostic& problem : report.Problems)
 	{
-		const bool bAboutAPin = std::any_of(pins.begin(), pins.end(), [&] (const assets::SLifecycleAction& Pin) { return Pin.Path == problem.Subject; });
-		if (problem.Code == 0u && bAboutAPin && std::find(Report.Problems.begin(), Report.Problems.end(), problem) == Report.Problems.end())
+		const bool bAboutAPin = std::any_of(
+			pins.begin(), pins.end(),
+			[&] (const assets::SLifecycleAction& Pin) { return Pin.Path == problem.Subject; });
+		if (problem.Code == 0u && bAboutAPin
+			&& std::find(Report.Problems.begin(), Report.Problems.end(), problem) == Report.Problems.end())
 		{
 			Report.Problems.push_back(problem);
 		}
@@ -296,8 +342,13 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	const bool bQuick = Context.HasOption("quick");
 	if (bFix && Context.bGuest)
 	{
-		return Context.Fail(ExitOwned, FString::Format("{} owns {}: {} writes metas, so it does not run as a read-only guest; close it, or run "
-			"validate", Context.Owner, Context.GetMountName(), Verb), CJsonObject().AddString("owner", Context.Owner).AddString("mount", Context.GetMountName()));
+		return Context.Fail(
+			ExitOwned,
+			FString::Format(
+				"{} owns {}: {} writes metas, so it does not run as a read-only guest; close it, or run "
+				"validate",
+				Context.Owner, Context.GetMountName(), Verb),
+			CJsonObject().AddString("owner", Context.Owner).AddString("mount", Context.GetMountName()));
 	}
 	if (bFix && Context.bReadOnly)
 	{
@@ -305,8 +356,12 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	}
 	if (bFix && bQuick)
 	{
-		return Context.Fail(ExitUsage, FString::Format("{}: --quick hashes no content for the lifecycle, and a meta's GUID is derived from its "
-			"content: drop --quick", Verb));
+		return Context.Fail(
+			ExitUsage,
+			FString::Format(
+				"{}: --quick hashes no content for the lifecycle, and a meta's GUID is derived from its "
+				"content: drop --quick",
+				Verb));
 	}
 	if (bStaged && !Context.Arguments.empty())
 	{
@@ -314,7 +369,9 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	}
 
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, Verb, { .bWriter = bFix, .bLifecycle = true, .bRepairs = bFix, .bDdcIfOpens = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(
+			Context, Verb, { .bWriter = bFix, .bLifecycle = true, .bRepairs = bFix, .bDdcIfOpens = true }, run);
+		result != ExitSuccess)
 	{
 		return result;
 	}
@@ -353,7 +410,8 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 				}
 			}
 		}
-		if (const int32 result = FindStagedOutsideContent(Context, Verb, run, stagedRuleMounts, stagedMigrationRoots, stagedOutside);
+		if (const int32 result =
+			FindStagedOutsideContent(Context, Verb, run, stagedRuleMounts, stagedMigrationRoots, stagedOutside);
 			result != ExitSuccess)
 		{
 			return result;
@@ -382,21 +440,33 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 			const assets::ERepairOutcome outcome = assets::GetRepairOutcome(report, action);
 			const bool bApplied = outcome == assets::ERepairOutcome::Applied;
 			const bool bRefused = outcome == assets::ERepairOutcome::Refused;
-			const FStringView outcomeName = bApplied ? FStringView("applied") : bRefused ? FStringView("refused") : FStringView("not-run");
-			const FString note = bApplied ? FString() : FString::Format("  ({}{})", outcomeName, bRefused ? ": VCS002" : "");
-			Context.Print(FString::Format("  {:<12} {}{}", enum_::ToString(action.Kind), ToDisplayText(action.Path), note));
-			const FString guid = bApplied && action.Kind == assets::ELifecycleAction::CreateMeta ? GuidOf(view, action.Path) : FString();
-			Context.PrintJson(CJsonObject().AddString("kind", "repair").AddString("action", enum_::ToString(action.Kind))
-				.AddString("path", action.Path).AddString("to", action.ToPath).AddString("outcome", outcomeName).AddString("guid", guid));
+			const FStringView outcomeName = bApplied ? FStringView("applied")
+				: bRefused ? FStringView("refused")
+				: FStringView("not-run");
+			const FString note =
+				bApplied ? FString() : FString::Format("  ({}{})", outcomeName, bRefused ? ": VCS002" : "");
+			Context.Print(
+				FString::Format("  {:<12} {}{}", enum_::ToString(action.Kind), ToDisplayText(action.Path), note));
+			const FString guid =
+				bApplied && action.Kind == assets::ELifecycleAction::CreateMeta ? GuidOf(view, action.Path) : FString();
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "repair")
+				.AddString("action", enum_::ToString(action.Kind))
+				.AddString("path", action.Path)
+				.AddString("to", action.ToPath)
+				.AddString("outcome", outcomeName)
+				.AddString("guid", guid));
 		}
 		// The REF002 row pins (the problems panel's Apply), then the id ledgers, which list the pins just written. A
 		// limited run that names nothing (`--staged` with nothing staged) has nothing to pin and no ledger to append.
 		if (!bLimited || !paths.empty())
 		{
-			(void)ApplyRowPins(Context, run, bLimited ? std::optional<std::span<const FString>>(paths) : std::nullopt, report);
+			(void)ApplyRowPins(
+				Context, run, bLimited ? std::optional<std::span<const FString>>(paths) : std::nullopt, report);
 			AppendIdLedgers(Context, run);
 		}
-		Context.Print(FString::Format("Repaired {}, refused {} (the VCS or the writer refused: VCS002)", report.Applied, report.Refused));
+		Context.Print(FString::Format(
+			"Repaired {}, refused {} (the VCS or the writer refused: VCS002)", report.Applied, report.Refused));
 	}
 
 	assets::SValidateOptions options;
@@ -412,7 +482,8 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	options.bQuick = bQuick;
 	options.Providers = run.Providers->GetProviders();
 	// A project run without its game module's types: one TYPE001 info for what it could not check, and no lock check.
-	if (!Context.bEngineOwner && !Context.ProjectRoot.empty() && (Context.GameModule == nullptr || !Context.GameModule->IsLoaded()))
+	if (!Context.bEngineOwner && !Context.ProjectRoot.empty()
+		&& (Context.GameModule == nullptr || !Context.GameModule->IsLoaded()))
 	{
 		options.MissingGameModule = type_verbs::DescribeMissingGameModule(Context);
 	}
@@ -422,26 +493,41 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	// A refusal of this run's plan (a file it does not write) is no registry problem: shown once, with the rest.
 	for (const SDiagnostic& plan : report.Problems)
 	{
-		if (plan.Code == 0u && std::none_of(problems.begin(), problems.end(), [&] (const SDiagnostic& Problem) { return Problem == plan; }))
+		if (plan.Code == 0u
+			&& std::none_of(
+				problems.begin(), problems.end(), [&] (const SDiagnostic& Problem) { return Problem == plan; }))
 		{
 			problems.push_back(plan);
 		}
 	}
 
-	Context.Print(problems.empty() ? FString(bFix ? "What remains: nothing" : "Problems: none") : FString(bFix ? "What remains:" : "Problems:"));
+	Context.Print(
+		problems.empty()
+			? FString(bFix ? "What remains: nothing" : "Problems: none")
+			: FString(bFix ? "What remains:" : "Problems:"));
 	for (const SDiagnostic& problem : problems)
 	{
 		PrintProblem(Context, problem);
 	}
 	const assets::SValidationCounts counts = assets::CountValidation(problems);
 	const bool bClean = assets::IsValidationClean(counts, Context.bCi);
-	Context.Print(FString::Format("{}: {} error(s), {} warning(s), {} info{}", DescribeMounts(*run.Mounts), counts.Errors, counts.Warnings, counts.Infos,
+	Context.Print(FString::Format(
+		"{}: {} error(s), {} warning(s), {} info{}", DescribeMounts(*run.Mounts), counts.Errors, counts.Warnings,
+		counts.Infos,
 		bClean ? "" : (Context.bCi && counts.Errors == 0u ? ": not clean (--ci allows no warning)" : "")));
 	// M9c decision 41: "translated" (validate builds nothing) and the "tools" counters, last.
 	CJsonObject summary;
-	summary.AddString("kind", "summary").AddString("verb", Verb).AddUInt("errors", counts.Errors).AddUInt("warnings", counts.Warnings)
-		.AddUInt("infos", counts.Infos).AddBool("clean", bClean).AddBool("staged", bStaged).AddBool("quick", bQuick)
-		.AddUInt("repaired", report.Applied).AddUInt("refused", report.Refused).AddUInt("translated", 0u);
+	summary.AddString("kind", "summary")
+		.AddString("verb", Verb)
+		.AddUInt("errors", counts.Errors)
+		.AddUInt("warnings", counts.Warnings)
+		.AddUInt("infos", counts.Infos)
+		.AddBool("clean", bClean)
+		.AddBool("staged", bStaged)
+		.AddBool("quick", bQuick)
+		.AddUInt("repaired", report.Applied)
+		.AddUInt("refused", report.Refused)
+		.AddUInt("translated", 0u);
 	Context.PrintJson(AddToolCounters(summary));
 	return bClean ? ExitSuccess : ExitProblems;
 }
@@ -465,14 +551,17 @@ int32 RunNewMeta (CCommandletContext& Context)
 {
 	if (Context.Arguments.empty())
 	{
-		return Context.Fail(ExitUsage, "new-meta: takes one or more files (new-meta <file...>): mount paths or paths on disk");
+		return Context.Fail(
+			ExitUsage, "new-meta: takes one or more files (new-meta <file...>): mount paths or paths on disk");
 	}
 	if (Context.bReadOnly)
 	{
 		return RefuseReadOnly(Context, "new-meta");
 	}
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "new-meta", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(
+			Context, "new-meta", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run);
+		result != ExitSuccess)
 	{
 		return result;
 	}
@@ -487,17 +576,28 @@ int32 RunNewMeta (CCommandletContext& Context)
 	{
 		const FString guid = GuidOf(view, source);
 		Context.Print(FString::Format("  created  {}  {{{}}}", ToDisplayText(assets::GetMetaPath(source)), guid));
-		Context.PrintJson(CJsonObject().AddString("kind", "meta").AddString("path", source).AddString("meta", assets::GetMetaPath(source)).AddString("guid", guid));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "meta")
+			.AddString("path", source)
+			.AddString("meta", assets::GetMetaPath(source))
+			.AddString("guid", guid));
 	}
 	for (const SDiagnostic& problem : result.Problems)
 	{
 		PrintProblem(Context, problem);
 	}
-	Context.Print(result.bRefused ? FString("new-meta: nothing written") : FString::Format("{} meta(s) created", result.Created.size()));
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("verb", "new-meta").AddUInt("created", result.Created.size())
+	Context.Print(
+		result.bRefused
+			? FString("new-meta: nothing written")
+			: FString::Format("{} meta(s) created", result.Created.size()));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "summary")
+		.AddString("verb", "new-meta")
+		.AddUInt("created", result.Created.size())
 		.AddBool("refused", result.bRefused));
 	return result.Problems.empty() ? ExitSuccess : ExitProblems;
 }
+
 
 namespace
 {
@@ -509,13 +609,14 @@ public:
 		: Context(InContext)
 	{}
 
-	void Print (FStringView Line) override { Context.Print(Line); }
-	void PrintJson (const CJsonObject& Object) override { Context.PrintJson(Object); }
-	void PrintError (FStringView Line) override { Context.PrintError(Line); }
+	virtual void Print (FStringView Line) override { Context.Print(Line); }
+	virtual void PrintJson (const CJsonObject& Object) override { Context.PrintJson(Object); }
+	virtual void PrintError (FStringView Line) override { Context.PrintError(Line); }
 
 private:
 	const CCommandletContext& Context;
 };
+
 
 // What became of one part of a step that migrates per kind: its line, and its object for the summary's `parts`.
 CJsonObject PrintMigratePart (const CCommandletContext& Context, const assets::SMigratePartResult& Part, bool bDryRun)
@@ -530,11 +631,17 @@ CJsonObject PrintMigratePart (const CCommandletContext& Context, const assets::S
 			: Part.bRecorded ? FString("recorded")
 			: bDryRun ? FString("a dry run: nothing written")
 			: FString("not recorded");
-		Context.Print(FString::Format("  {}: {} file(s) {}, {} refused, {}", Part.Recorded, Part.Changed, bDryRun ? "to write" : "written", Part.Refused,
-			record));
+		Context.Print(FString::Format(
+			"  {}: {} file(s) {}, {} refused, {}", Part.Recorded, Part.Changed, bDryRun ? "to write" : "written",
+			Part.Refused, record));
 	}
-	return CJsonObject().AddString("part", Part.Recorded).AddUInt("changed", Part.Changed).AddUInt("refused", Part.Refused)
-		.AddBool("complete", Part.bComplete).AddBool("recorded", Part.bRecorded).AddBool("skipped", Part.bSkipped);
+	return CJsonObject()
+		.AddString("part", Part.Recorded)
+		.AddUInt("changed", Part.Changed)
+		.AddUInt("refused", Part.Refused)
+		.AddBool("complete", Part.bComplete)
+		.AddBool("recorded", Part.bRecorded)
+		.AddBool("skipped", Part.bSkipped);
 }
 
 /**
@@ -542,22 +649,38 @@ CJsonObject PrintMigratePart (const CCommandletContext& Context, const assets::S
  * that migrates per kind, then its summary (with --json the parts are in it). A step a dry run did not preview (WaitsFor:
  * the earlier step that would write first, RunMigrations) is its summary alone.
  */
-void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
-	const assets::SMigrationStep* WaitsFor, bool bDryRun)
+void PrintMigrateStep (
+	const CCommandletContext& Context,
+	FStringView Root,
+	const assets::SMigrationStep& Step,
+	const assets::SMigrateResult& Result,
+	const assets::SMigrationStep* WaitsFor,
+	bool bDryRun)
 {
 	if (WaitsFor != nullptr)
 	{
-		Context.Print(FString::Format("migrate {} ({}): not previewed: it runs over what migrate {} writes (run that, then preview this step)",
+		Context.Print(FString::Format(
+			"migrate {} ({}): not previewed: it runs over what migrate {} writes (run that, then preview this step)",
 			Step.Name, Root, WaitsFor->Name));
-		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", 0u)
-			.AddUInt("refused", 0u).AddBool("complete", false).AddBool("recorded", Result.bRecorded).AddBool("skipped", true)
-			.AddString("waitsFor", WaitsFor->Name).AddBool("dryRun", bDryRun).AddObjectArray("parts", {}));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "summary")
+			.AddString("step", Step.Name)
+			.AddString("root", Root)
+			.AddUInt("changed", 0u)
+			.AddUInt("refused", 0u)
+			.AddBool("complete", false)
+			.AddBool("recorded", Result.bRecorded)
+			.AddBool("skipped", true)
+			.AddString("waitsFor", WaitsFor->Name)
+			.AddBool("dryRun", bDryRun)
+			.AddObjectArray("parts", {}));
 		return;
 	}
 	for (const FString& refused : Result.Refused)
 	{
 		Context.Print(FString::Format("  refused  {} (left as it is: it needs a person)", ToDisplayText(refused)));
-		Context.PrintJson(CJsonObject().AddString("kind", "refused").AddString("step", Step.Name).AddString("path", refused));
+		Context.PrintJson(
+			CJsonObject().AddString("kind", "refused").AddString("step", Step.Name).AddString("path", refused));
 	}
 	for (const SDiagnostic& problem : Result.Problems)
 	{
@@ -572,17 +695,31 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
 	{
 		parts.push_back(PrintMigratePart(Context, part, bDryRun));
 	}
-	const FString record = Result.bRecorded ? (Result.bWasRecorded ? FString::Format("{} already lists it", assets::MigrationsFile)
-			: FString::Format("recorded in {}", assets::MigrationsFile))
+	const FString record = Result.bRecorded
+			? (Result.bWasRecorded
+				? FString::Format("{} already lists it", assets::MigrationsFile)
+				: FString::Format("recorded in {}", assets::MigrationsFile))
 		: bDryRun ? FString("a dry run: nothing written")
 		: !Result.Error.IsEmpty() ? FString("not recorded")
 		: FString::Format("not recorded: {} file(s) left as they are", Result.Refused.size());
-	Context.Print(FString::Format("migrate {} ({}): {} file(s) {}, {}", Step.Name, Root, Result.Changed, bDryRun ? "to write" : "written", record));
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", Result.Changed)
-		.AddUInt("refused", Result.Refused.size()).AddBool("complete", Result.bComplete).AddBool("recorded", Result.bRecorded)
-		.AddBool("skipped", false).AddString("waitsFor", "").AddBool("dryRun", bDryRun).AddObjectArray("parts", parts));
+	Context.Print(FString::Format(
+		"migrate {} ({}): {} file(s) {}, {}", Step.Name, Root, Result.Changed, bDryRun ? "to write" : "written",
+		record));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "summary")
+		.AddString("step", Step.Name)
+		.AddString("root", Root)
+		.AddUInt("changed", Result.Changed)
+		.AddUInt("refused", Result.Refused.size())
+		.AddBool("complete", Result.bComplete)
+		.AddBool("recorded", Result.bRecorded)
+		.AddBool("skipped", false)
+		.AddString("waitsFor", "")
+		.AddBool("dryRun", bDryRun)
+		.AddObjectArray("parts", parts));
 }
 }
+
 
 /**
  * migrate <step>|--all [--dry-run] [--material-uses=<file>[,<file>...]]: the content migrations §14.8 lists, through the
@@ -606,8 +743,12 @@ int32 RunMigrate (CCommandletContext& Context)
 			steps += steps.IsEmpty() ? "" : ", ";
 			steps += step.Name;
 		}
-		return Context.Fail(ExitUsage, FString::Format("migrate: takes one step or --all (migrate <step>|--all [--dry-run] "
-			"[--material-uses=<file>[,<file>...]]; the steps: {})", steps));
+		return Context.Fail(
+			ExitUsage,
+			FString::Format(
+				"migrate: takes one step or --all (migrate <step>|--all [--dry-run] "
+				"[--material-uses=<file>[,<file>...]]; the steps: {})",
+				steps));
 	}
 	std::vector<std::filesystem::path> materialUses;
 	if (Context.HasOption("material-uses") || Context.FindOption("material-uses").has_value())
@@ -618,11 +759,18 @@ int32 RunMigrate (CCommandletContext& Context)
 		FString error;
 		if (!value.has_value() || !assets::ParseMaterialUseFiles(*value, base, materialUses, error))
 		{
-			return Context.Fail(ExitUsage, FString::Format("migrate --material-uses: {}", value.has_value() ? error.View()
-				: FStringView("names no file (--material-uses=<file>[,<file>...], each a material-use recording)")));
+			return Context.Fail(
+				ExitUsage,
+				FString::Format(
+					"migrate --material-uses: {}",
+					value.has_value()
+						? error.View()
+						: FStringView(
+							"names no file (--material-uses=<file>[,<file>...], each a material-use recording)")));
 		}
 	}
-	const assets::SMigratePlan plan = assets::PlanMigrations(bAll ? FStringView() : Context.Arguments[0].View(), Context.GetMountRoot());
+	const assets::SMigratePlan plan =
+		assets::PlanMigrations(bAll ? FStringView() : Context.Arguments[0].View(), Context.GetMountRoot());
 	if (!plan.UsageError.IsEmpty())
 	{
 		return Context.Fail(ExitUsage, plan.UsageError);
@@ -648,15 +796,34 @@ int32 RunMigrate (CCommandletContext& Context)
 		{
 			if (part.bAvailable)
 			{
-				parts.push_back(PrintMigratePart(Context, { .Name = part.Name, .Recorded = part.Recorded, .bSkipped = true, .bComplete = true,
-					.bRecorded = true, .bWasRecorded = true }, bDryRun));
+				parts.push_back(PrintMigratePart(
+					Context,
+					{
+						.Name = part.Name,
+						.Recorded = part.Recorded,
+						.bSkipped = true,
+						.bComplete = true,
+						.bRecorded = true,
+						.bWasRecorded = true
+					},
+					bDryRun));
 			}
 		}
-		Context.Print(FString::Format("migrate {} ({}): {} lists it already: not run (migrate {} runs it again)", step->Name, root,
+		Context.Print(FString::Format(
+			"migrate {} ({}): {} lists it already: not run (migrate {} runs it again)", step->Name, root,
 			assets::MigrationsFile, step->Name));
-		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", step->Name).AddString("root", root).AddUInt("changed", 0u)
-			.AddUInt("refused", 0u).AddBool("complete", true).AddBool("recorded", true).AddBool("skipped", true).AddString("waitsFor", "")
-			.AddBool("dryRun", bDryRun).AddObjectArray("parts", parts));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "summary")
+			.AddString("step", step->Name)
+			.AddString("root", root)
+			.AddUInt("changed", 0u)
+			.AddUInt("refused", 0u)
+			.AddBool("complete", true)
+			.AddBool("recorded", true)
+			.AddBool("skipped", true)
+			.AddString("waitsFor", "")
+			.AddBool("dryRun", bDryRun)
+			.AddObjectArray("parts", parts));
 	}
 	if (plan.Steps.empty())
 	{
@@ -667,7 +834,10 @@ int32 RunMigrate (CCommandletContext& Context)
 	// neither content nor the registry's own Local/Assets files, and rolls no unfinished operation forward.
 	SRegistryRun run;
 	const bool bWriter = !Context.bReadOnly && !bDryRun;
-	if (const int32 result = OpenRegistry(Context, "migrate", { .bWriter = bWriter, .bLifecycle = true, .bRepairs = bWriter, .bDdcIfOpens = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(
+			Context, "migrate", { .bWriter = bWriter, .bLifecycle = true, .bRepairs = bWriter, .bDdcIfOpens = true },
+			run);
+		result != ExitSuccess)
 	{
 		return result;
 	}
@@ -681,19 +851,23 @@ int32 RunMigrate (CCommandletContext& Context)
 	migrate.OwnMounts = run.OwnMounts;
 	migrate.Registry = run.Registry.get();
 	migrate.Provider = run.FindProvider(rootMount);
-	migrate.Writer = run.Registry->GetRepairs() != nullptr ? run.Registry->GetRepairs()->GetWriterOf(rootMount) : nullptr;
+	migrate.Writer =
+		run.Registry->GetRepairs() != nullptr ? run.Registry->GetRepairs()->GetWriterOf(rootMount) : nullptr;
 	migrate.bDryRun = bDryRun;
 	migrate.MaterialUseFiles = materialUses;
 	migrate.Output = &output;
 	migrate.ProjectSalt = run.Lifecycle != nullptr ? run.Lifecycle->ProjectSalt.View() : FStringView();
 	migrate.SkipParts = plan.RecordedParts;
-	const bool bComplete = assets::RunMigrations(plan.Steps, migrate, [&] (const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
+	const bool bComplete = assets::RunMigrations(plan.Steps, migrate, [&] (
+		const assets::SMigrationStep& Step,
+		const assets::SMigrateResult& Result,
 		const assets::SMigrationStep* WaitsFor)
 	{
 		PrintMigrateStep(Context, root, Step, Result, WaitsFor, bDryRun);
 	});
 	return bComplete ? ExitSuccess : ExitProblems;
 }
+
 
 namespace
 {
@@ -704,28 +878,41 @@ constexpr FStringLiteral ResaveUsage = "resave --metas|--type=<T>|--redirected [
  * `is:redirected` lists, brought to their type's current version and names (upgraders, FormerNames) and written
  * canonically (ResaveDocuments, decision 15), only where those bytes differ, as their own commit.
  */
-int32 ResaveDocumentsVerb (CCommandletContext& Context, const assets::SResaveDocumentsOptions& Options, FStringView Mode)
+int32 ResaveDocumentsVerb (
+	CCommandletContext& Context,
+	const assets::SResaveDocumentsOptions& Options,
+	FStringView Mode)
 {
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(
+			Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run);
+		result != ExitSuccess)
 	{
 		return result;
 	}
-	if (!Context.bEngineOwner && !Context.ProjectRoot.empty() && (Context.GameModule == nullptr || !Context.GameModule->IsLoaded()))
+	if (!Context.bEngineOwner && !Context.ProjectRoot.empty()
+		&& (Context.GameModule == nullptr || !Context.GameModule->IsLoaded()))
 	{
-		Context.PrintError(FString::Format("warning: {}: documents of its types are left as they are (TYPE001)",
+		Context.PrintError(FString::Format(
+			"warning: {}: documents of its types are left as they are (TYPE001)",
 			type_verbs::DescribeMissingGameModule(Context)));
 	}
 	const assets::SResaveDocumentsResult result = assets::ResaveDocuments(*run.Registry, run.OwnMounts, Options);
 	for (const FString& document : result.Rewritten)
 	{
 		Context.Print(FString::Format("  rewritten  {}", ToDisplayText(document)));
-		Context.PrintJson(CJsonObject().AddString("kind", "document").AddString("path", document).AddBool("rewritten", true));
+		Context.PrintJson(
+			CJsonObject().AddString("kind", "document").AddString("path", document).AddBool("rewritten", true));
 	}
 	for (const FString& document : result.Newer)
 	{
-		Context.Print(FString::Format("  newer      {} (left as it is: TYPE005, written by a newer build)", ToDisplayText(document)));
-		Context.PrintJson(CJsonObject().AddString("kind", "document").AddString("path", document).AddBool("rewritten", false).AddBool("newer", true));
+		Context.Print(FString::Format(
+			"  newer      {} (left as it is: TYPE005, written by a newer build)", ToDisplayText(document)));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "document")
+			.AddString("path", document)
+			.AddBool("rewritten", false)
+			.AddBool("newer", true));
 	}
 	for (const SDiagnostic& skipped : result.Skipped)
 	{
@@ -735,15 +922,24 @@ int32 ResaveDocumentsVerb (CCommandletContext& Context, const assets::SResaveDoc
 	{
 		PrintProblem(Context, problem);
 	}
-	const FString dropped = Options.DropUnknown.empty() ? FString() : FString::Format(", {} unknown key(s) dropped", result.Dropped);
-	Context.Print(FString::Format("resave {}: {} rewritten, {} already canonical, {} newer (TYPE005), {} left as they are{}", Mode, result.Rewritten.size(),
-		result.Canonical, result.Newer.size(), result.Skipped.size(), dropped));
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("verb", "resave").AddString("mode", Mode)
-		.AddUInt("rewritten", result.Rewritten.size()).AddUInt("canonical", result.Canonical).AddUInt("newer", result.Newer.size())
-		.AddUInt("skipped", result.Skipped.size()).AddUInt("dropped", result.Dropped));
+	const FString dropped =
+		Options.DropUnknown.empty() ? FString() : FString::Format(", {} unknown key(s) dropped", result.Dropped);
+	Context.Print(FString::Format(
+		"resave {}: {} rewritten, {} already canonical, {} newer (TYPE005), {} left as they are{}", Mode,
+		result.Rewritten.size(), result.Canonical, result.Newer.size(), result.Skipped.size(), dropped));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "summary")
+		.AddString("verb", "resave")
+		.AddString("mode", Mode)
+		.AddUInt("rewritten", result.Rewritten.size())
+		.AddUInt("canonical", result.Canonical)
+		.AddUInt("newer", result.Newer.size())
+		.AddUInt("skipped", result.Skipped.size())
+		.AddUInt("dropped", result.Dropped));
 	return result.Problems.empty() ? ExitSuccess : ExitProblems;
 }
 }
+
 
 // resave --metas | --type=<T> | --redirected [--drop-unknown=Type.Field]: one format upgrade per run, each its own commit (§13.2).
 // There is no --references (M7 decision 17): `migrate material-refs` converts legacy material references, so the option is
@@ -760,7 +956,9 @@ int32 RunResave (CCommandletContext& Context)
 	}
 	if (bDrop && bMetas)
 	{
-		return Context.Fail(ExitUsage, "resave --drop-unknown: goes with --type or --redirected (unknown keys are a document's, not a meta's)");
+		return Context.Fail(
+			ExitUsage,
+			"resave --drop-unknown: goes with --type or --redirected (unknown keys are a document's, not a meta's)");
 	}
 	if (Context.bReadOnly)
 	{
@@ -776,19 +974,30 @@ int32 RunResave (CCommandletContext& Context)
 			const std::optional<FString> name = Context.FindOption("type");
 			FString error;
 			options.Selection = assets::EResaveSelection::Type;
-			options.Type = name.has_value() && !name->IsEmpty() ? assets::ResolveDocumentTypeName(*name, error) : reflect::InvalidTypeId;
+			options.Type = name.has_value() && !name->IsEmpty()
+				? assets::ResolveDocumentTypeName(*name, error)
+				: reflect::InvalidTypeId;
 			if (options.Type == reflect::InvalidTypeId)
 			{
-				return Context.Fail(ExitUsage, FString::Format("resave --type: {}", name.has_value() && !name->IsEmpty() ? error.View()
-					: FStringView("names no type (--type=Game.Weapon)")));
+				return Context.Fail(
+					ExitUsage,
+					FString::Format(
+						"resave --type: {}",
+						name.has_value() && !name->IsEmpty()
+							? error.View()
+							: FStringView("names no type (--type=Game.Weapon)")));
 			}
 			const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(options.Type);
-			const bool bDocumentType = info != nullptr && (info->Role == reflect::ETypeRole::DataAsset || info->Role == reflect::ETypeRole::TableRow
-				|| options.Type == reflect::core_types::Get().DataTable);
+			const bool bDocumentType = info != nullptr
+				&& (info->Role == reflect::ETypeRole::DataAsset || info->Role == reflect::ETypeRole::TableRow
+					|| options.Type == reflect::core_types::Get().DataTable);
 			const FStringView typeName = info != nullptr ? info->Name : name->View();
 			if (!bDocumentType)
 			{
-				return Context.Fail(ExitUsage, FString::Format("resave --type: {} is no data asset or table row type: no document holds it", typeName));
+				return Context.Fail(
+					ExitUsage,
+					FString::Format(
+						"resave --type: {} is no data asset or table row type: no document holds it", typeName));
 			}
 			mode = FString::Format("--type={}", typeName);
 		}
@@ -803,15 +1012,22 @@ int32 RunResave (CCommandletContext& Context)
 			FString error;
 			if (!fields.has_value() || !assets::ParseDropUnknownFields(*fields, options.DropUnknown, error))
 			{
-				return Context.Fail(ExitUsage, FString::Format("resave --drop-unknown: {}", fields.has_value() ? error.View()
-					: FStringView("names no Type.Field (--drop-unknown=Game.Weapon.OldField)")));
+				return Context.Fail(
+					ExitUsage,
+					FString::Format(
+						"resave --drop-unknown: {}",
+						fields.has_value()
+							? error.View()
+							: FStringView("names no Type.Field (--drop-unknown=Game.Weapon.OldField)")));
 			}
 		}
 		return ResaveDocumentsVerb(Context, options, mode);
 	}
 
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(
+			Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run);
+		result != ExitSuccess)
 	{
 		return result;
 	}
@@ -824,21 +1040,36 @@ int32 RunResave (CCommandletContext& Context)
 	for (const FString& meta : result.Broken)
 	{
 		Context.Print(FString::Format("  broken     {} (left as it is: META004)", ToDisplayText(meta)));
-		Context.PrintJson(CJsonObject().AddString("kind", "meta").AddString("path", meta).AddBool("rewritten", false).AddBool("broken", true));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "meta")
+			.AddString("path", meta)
+			.AddBool("rewritten", false)
+			.AddBool("broken", true));
 	}
 	for (const FString& meta : result.Newer)
 	{
-		Context.Print(FString::Format("  newer      {} (left as it is: written by a newer engine)", ToDisplayText(meta)));
-		Context.PrintJson(CJsonObject().AddString("kind", "meta").AddString("path", meta).AddBool("rewritten", false).AddBool("newer", true));
+		Context.Print(
+			FString::Format("  newer      {} (left as it is: written by a newer engine)", ToDisplayText(meta)));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "meta")
+			.AddString("path", meta)
+			.AddBool("rewritten", false)
+			.AddBool("newer", true));
 	}
 	for (const SDiagnostic& problem : result.Problems)
 	{
 		PrintProblem(Context, problem);
 	}
-	Context.Print(FString::Format("resave --metas: {} rewritten, {} already canonical, {} broken, {} newer", result.Rewritten.size(), result.Canonical,
-		result.Broken.size(), result.Newer.size()));
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("verb", "resave").AddUInt("rewritten", result.Rewritten.size())
-		.AddUInt("canonical", result.Canonical).AddUInt("broken", result.Broken.size()).AddUInt("newer", result.Newer.size()));
+	Context.Print(FString::Format(
+		"resave --metas: {} rewritten, {} already canonical, {} broken, {} newer", result.Rewritten.size(),
+		result.Canonical, result.Broken.size(), result.Newer.size()));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "summary")
+		.AddString("verb", "resave")
+		.AddUInt("rewritten", result.Rewritten.size())
+		.AddUInt("canonical", result.Canonical)
+		.AddUInt("broken", result.Broken.size())
+		.AddUInt("newer", result.Newer.size()));
 	return result.Problems.empty() ? ExitSuccess : ExitProblems;
 }
 }

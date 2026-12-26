@@ -44,9 +44,10 @@ enum class EModuleReleasePhase : uint8
 	ReleaseImage,
 	ReleaseTypes,
 	ReleaseModule,
-	Verify,        // Debug only
+	Verify,   // Debug only
 	AfterUnload,
 };
+
 
 /**
  * What a listener learns after a module was loaded and its types registered and finalized: the new image, and the
@@ -59,6 +60,7 @@ struct SModuleLoadInfo
 	SModuleImage Image;
 	std::span<const uint16> ChangedTypes;
 };
+
 
 class FRT_CORE_API IModuleReleaseListener
 {
@@ -74,6 +76,7 @@ public:
 	virtual void OnModuleLoaded (const SModuleLoadInfo& /*Info*/) {}
 };
 
+
 inline constexpr uint32 MaxModuleReleaseListeners = 16u;
 
 // Main thread. False, with a message saying the list is full, when MaxModuleReleaseListeners listeners are registered
@@ -87,12 +90,14 @@ FRT_CORE_API bool RemoveModuleReleaseListener (IModuleReleaseListener& Listener)
 [[nodiscard]] FRT_CORE_API bool IsModuleReleaseListener (const IModuleReleaseListener& Listener);
 [[nodiscard]] FRT_CORE_API uint32 GetModuleReleaseListenerCount ();
 
+
 // The engine's own steps between the listeners' phases; either may be empty.
 struct SModuleReleaseSteps
 {
-	std::function<void ()> DrainPool;   // between Gate and Discard
-	std::function<void ()> Unload;      // between Verify and AfterUnload
+	std::function<void()> DrainPool;   // between Gate and Discard
+	std::function<void()> Unload;      // between Verify and AfterUnload
 };
+
 
 /**
  * Runs the barrier for Image: each phase across every listener registered when it starts, in registration order, the

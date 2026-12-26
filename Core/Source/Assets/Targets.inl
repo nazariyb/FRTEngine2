@@ -4,5 +4,5 @@
 // DDC keys, so a row's Name never changes once shipped. Code holds the process-local ETarget index (invariant 12).
 //
 //         Enumerator      Name               Platform  Rhi       Flavour
-FRT_TARGET(Win64_D3D12,    "Win64-D3D12",     "Win64",  "D3D12",  "Client")
-FRT_TARGET(Win64_Headless, "Win64-Headless",  "Win64",  "None",   "Headless")
+FRT_TARGET(Win64_D3D12, "Win64-D3D12", "Win64", "D3D12", "Client")
+FRT_TARGET(Win64_Headless, "Win64-Headless", "Win64", "None", "Headless")

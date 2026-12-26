@@ -57,7 +57,8 @@ std::optional<double> DoubleTag (const SAnalyzeResult& Result, FStringView Key)
 TEST(LegacyMaterialImporterTest, YamlMaterialRecordsEveryTextureKey)
 {
 	const CImporterTree tree("Yaml");
-	tree.Write("Матеріали/Brick.frtmat.yml",
+	tree.Write(
+		"Матеріали/Brick.frtmat.yml",
 		"version: 3\n"
 		"name: Brick\n"
 		"albedo:\n"
@@ -101,7 +102,8 @@ TEST(LegacyMaterialImporterTest, YamlMaterialRecordsEveryTextureKey)
 TEST(LegacyMaterialImporterTest, TheRecordIsAFrtMaterialWhoseFieldsAreTagsAndAKeyNoFieldHasIsType003)
 {
 	const CImporterTree tree("Поля");
-	tree.Write("Mat/Glass.frtmat.yml",
+	tree.Write(
+		"Mat/Glass.frtmat.yml",
 		"version: 3\n"
 		"name: Glass\n"
 		"roughness: 0.25\n"
@@ -132,7 +134,8 @@ TEST(LegacyMaterialImporterTest, AV4BodyUnderALegacyHeaderGivesSoftEdgesAndNoRef
 {
 	// Decision 16: what `migrate material-refs` leaves - the legacy header, then the canonical v4 body.
 	const CImporterTree tree("V4 тіло");
-	tree.Write("Models/Duck/Duck_mat0.frtmat.yml",
+	tree.Write(
+		"Models/Duck/Duck_mat0.frtmat.yml",
 		"version: 4\n"
 		"name: blinn3-fx\n"
 		"albedo:\n"
@@ -160,7 +163,8 @@ TEST(LegacyMaterialImporterTest, AV4BodyUnderALegacyHeaderGivesSoftEdgesAndNoRef
 TEST(LegacyMaterialImporterTest, LineFormatIsReadAsTheRuntimeReadsIt)
 {
 	const CImporterTree tree("LineFormat");
-	tree.Write("Old/stone.frtmat.yml",
+	tree.Write(
+		"Old/stone.frtmat.yml",
 		"version = 1  # legacy\n"
 		"name = stone\n"
 		"base_color_texture = first.png\n"
@@ -185,7 +189,12 @@ TEST(LegacyMaterialImporterTest, AColourOrATextureTheConversionRefusesIsAnErrorA
 	tree.Write("v1.frtmat.yml", "version = 1\nname = v1\nbase_color_texture = a.png\ncolor = 1 1 1\n");
 	// A texture that is no text names no texture: the runtime read none.
 	tree.Write("map.frtmat.yml", "version: 2\nemissive:\n  texture: { path: x }\n");
-	const struct { FStringView File; FStringView Field; uint32 Line; } cases[] = {
+	const struct
+	{
+		FStringView File;
+		FStringView Field;
+		uint32 Line;
+	} cases[] = {
 		{ "v1.frtmat.yml", "albedo.color", 4u },
 		{ "map.frtmat.yml", "emissive.texture", 3u },
 	};
@@ -250,7 +259,8 @@ TEST(LegacyMaterialImporterTest, ATextSourceOverTheCapIsNotReadAndKeepsItsRecord
 		EXPECT_FALSE(result.ContentHash.has_value());
 		ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(result.Diagnostics[0].Code, 0u);
-		EXPECT_TRUE(result.Diagnostics[0].Message.Contains("bytes this importer reads whole")) << result.Diagnostics[0].Message.CStr();
+		EXPECT_TRUE(result.Diagnostics[0].Message.Contains("bytes this importer reads whole"))
+			<< result.Diagnostics[0].Message.CStr();
 	}
 	EXPECT_EQ(tree.Analyze("huge.frtmat.yml").Type, reflect::core_types::Get().Material);
 }
@@ -258,7 +268,8 @@ TEST(LegacyMaterialImporterTest, ATextSourceOverTheCapIsNotReadAndKeepsItsRecord
 TEST(LegacyMaterialImporterTest, ReferencesTheRuntimeReadsAsMachinePathsAreWarnings)
 {
 	const CImporterTree tree("MachinePaths");
-	tree.Write("m.frtmat.yml",
+	tree.Write(
+		"m.frtmat.yml",
 		"version: 2\n"
 		"albedo:\n"
 		"  texture: C:/Textures/a.png\n"
@@ -299,12 +310,15 @@ TEST(LegacyMaterialImporterTest, YamlOutsideTheSubsetKeepsTheRecordWithAnErrorSa
 	EXPECT_EQ(dup.Diagnostics[0].Code, 0u);
 	EXPECT_EQ(dup.Diagnostics[0].Line, 3u);
 	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("outside FRT's YAML subset")) << dup.Diagnostics[0].Message.CStr();
-	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("nothing reads a .frtmat.yml")) << dup.Diagnostics[0].Message.CStr();
-	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("rewritten inside the subset")) << dup.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("nothing reads a .frtmat.yml"))
+		<< dup.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("rewritten inside the subset"))
+		<< dup.Diagnostics[0].Message.CStr();
 	EXPECT_FALSE(dup.Diagnostics[0].Message.Contains("still reads")) << dup.Diagnostics[0].Message.CStr();
 	EXPECT_TRUE(dup.ContentHash.has_value());
 
-	for (const FStringView file : { FStringView("syntax.frtmat.yml"), FStringView("future.frtmat.yml"), FStringView("unversioned.frtmat.yml") })
+	for (const FStringView file :
+		{ FStringView("syntax.frtmat.yml"), FStringView("future.frtmat.yml"), FStringView("unversioned.frtmat.yml") })
 	{
 		SCOPED_TRACE(file.ToStdString());
 		const SAnalyzeResult result = tree.Analyze(file);
@@ -336,7 +350,8 @@ TEST(LegacyMaterialImporterTest, DemoMaterialsReferenceTheirTextures)
 	// BASE's (0b338aa) bytes of two of Demo's materials, in Demo's layout beside the texture one of them names: the same
 	// edges and REF007 as Demo's own files gave before the content migrations.
 	const CImporterTree tree("Демо");
-	tree.Write("Models/Duck/Duck_mat0.frtmat.yml",
+	tree.Write(
+		"Models/Duck/Duck_mat0.frtmat.yml",
 		"version: 2\n"
 		"name: blinn3-fx\n"
 		"\n"
@@ -348,7 +363,8 @@ TEST(LegacyMaterialImporterTest, DemoMaterialsReferenceTheirTextures)
 		"  texture: DuckCM.png\n"
 		"\n"
 		"roughness: 0.9\n");
-	tree.Write("Light/light_mat0.frtmat.yml",
+	tree.Write(
+		"Light/light_mat0.frtmat.yml",
 		"version: 2\n"
 		"name: light_mat0\n"
 		"\n"

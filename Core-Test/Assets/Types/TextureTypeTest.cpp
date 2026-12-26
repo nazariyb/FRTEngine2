@@ -50,6 +50,7 @@ constexpr uint32 ExpectedFailure = FRT_WITH_DEV_TOOLS ? Load001 : Load003;
 
 const SAssetId TextureId { SGuid::Parse("5e1f0c2a8b7d4e6f9a0b1c2d3e4f5061").value_or(SGuid {}), 0u };
 
+
 // A pool that records what the texture type tells it, and keeps the bulk it is given until it goes.
 class CRecordingPool final : public ITexturePool
 {
@@ -63,31 +64,44 @@ public:
 		std::vector<SAssetHeapBlock> Bulk;
 	};
 
-	FStringLiteral GetName () const override { return "GpuTextures"; }
-	uint64 GetBudgetBytes () const override { return ~0ull; }
-	uint64 GetResidentBytes () const override { return 0u; }
-	void TickCpu (const SResidencyContext&) override {}
-	uint64 Trim (uint64, ETrimReason) override { return 0u; }
-	bool IsIdle () const override { return true; }
 
-	void Admit (HAsset Owner, SIssueOrder Order, const graphics::STexture& Desc, std::span<const SCookedTextureMip> Mips,
+	virtual FStringLiteral GetName () const override { return "GpuTextures"; }
+	virtual uint64 GetBudgetBytes () const override { return ~0ull; }
+	virtual uint64 GetResidentBytes () const override { return 0u; }
+	virtual void TickCpu (const SResidencyContext&) override {}
+	virtual uint64 Trim (uint64, ETrimReason) override { return 0u; }
+	virtual bool IsIdle () const override { return true; }
+
+	virtual void Admit (
+		HAsset Owner,
+		SIssueOrder Order,
+		const graphics::STexture& Desc,
+		std::span<const SCookedTextureMip> Mips,
 		std::vector<SAssetHeapBlock>&& Bulk) override
 	{
-		Admits.push_back(SAdmit { Owner, Order, Desc, std::vector<SCookedTextureMip>(Mips.begin(), Mips.end()), std::move(Bulk) });
+		Admits.push_back(
+			SAdmit { Owner, Order, Desc, std::vector<SCookedTextureMip>(Mips.begin(), Mips.end()), std::move(Bulk) });
 	}
-	void Remove (HAsset Owner) override { Removes.push_back(Owner); }
-	void CancelReplacement (HAsset Owner) override { Cancels.push_back(Owner); }
-	STexturePoolSlotState GetSlotState (HAsset) const override { return {}; }
-	STexturePoolStats GetStats () const override { return {}; }
+
+	virtual void Remove (HAsset Owner) override { Removes.push_back(Owner); }
+	virtual void CancelReplacement (HAsset Owner) override { Cancels.push_back(Owner); }
+	virtual STexturePoolSlotState GetSlotState (HAsset) const override { return {}; }
+	virtual STexturePoolStats GetStats () const override { return {}; }
 
 	std::vector<SAdmit> Admits;
 	std::vector<HAsset> Removes;
 	std::vector<HAsset> Cancels;
 };
 
+
 // Decode on the driver's worker and Finalize with the given slot and owner, outside the driver's bookkeeping (the caller
 // unloads with a context of its own). The payload, or null with the result's error.
-void* FinalizeFor (CTypeDriver& Driver, const SSyntheticTexture& Texture, HAsset Slot, HAsset Owner, SDriveResult& Result)
+void* FinalizeFor (
+	CTypeDriver& Driver,
+	const SSyntheticTexture& Texture,
+	HAsset Slot,
+	HAsset Owner,
+	SDriveResult& Result)
 {
 	Result.Chunks = CTypeDriver::MakeChunks(Texture.Chunks, EAssetTypeIndex::Texture);
 	SDecodeInput in;
@@ -123,7 +137,8 @@ HAsset MakeSlot (CTypeDriver& Driver, uint64 SubId)
 	init.Id = SAssetId { TextureId.Guid, SubId };
 	init.Id64 = MakeAssetId64(init.Id);
 	init.AssetType = EAssetTypeIndex::Texture;
-	init.Payload = GetTextureAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId);
+	init.Payload =
+		GetTextureAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId);
 	init.bMapId = false;
 	return Driver.Table.CreateSlot(init);
 }
@@ -143,8 +158,10 @@ SUnloadContext UnloadContext (HAsset Slot, HAsset Owner, bool bSwapped)
 // an image the Texture importer claims and stb_image decodes exactly.
 std::vector<uint8> MakeNoiseTga (uint32 Width, uint32 Height, uint32 Seed)
 {
-	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<uint8>(Width), static_cast<uint8>(Width >> 8u),
-		static_cast<uint8>(Height), static_cast<uint8>(Height >> 8u), 32u, 0x28u };
+	std::vector<uint8> tga = {
+		0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<uint8>(Width), static_cast<uint8>(Width >> 8u),
+		static_cast<uint8>(Height), static_cast<uint8>(Height >> 8u), 32u, 0x28u
+	};
 	uint32 state = Seed * 2654435761u + 1u;
 	for (size_t i = 0u; i < static_cast<size_t>(Width) * Height * 4u; ++i)
 	{
@@ -153,6 +170,7 @@ std::vector<uint8> MakeNoiseTga (uint32 Width, uint32 Height, uint32 Seed)
 	}
 	return tga;
 }
+
 
 // A build context that hands the builder Source and nothing else (a texture reads its source only).
 class CImageContext final : public IBuildContext
@@ -167,26 +185,33 @@ public:
 		Asset.AssetType = EAssetTypeIndex::Texture;
 	}
 
-	std::span<const uint8> ReadSource () override { return Source; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+	virtual std::span<const uint8> ReadSource () override { return Source; }
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
+	virtual reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
+	virtual SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
 	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
-	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
+	virtual EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
 	{
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
@@ -194,15 +219,12 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here, and the record has no Translate step.
-	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	virtual EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
 	{
 		return EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return false;
-	}
+	virtual bool HasTranslate () const override { return false; }
 
 	std::span<const uint8> Source;
 	FString MountPath { "/Project/Текстури/Шум.tga" };
@@ -210,6 +232,7 @@ public:
 	STargetView Target { "D3D12", "Win64-D3D12" };
 	std::vector<SDiagnostic> Diagnostics;
 };
+
 
 // frt.TextureSettings at their defaults, with ColorSpace set to Space.
 SResolvedSettings SettingsIn (ETextureColorSpace Space)
@@ -226,7 +249,8 @@ SResolvedSettings SettingsIn (ETextureColorSpace Space)
 	{
 		SSettingValue value;
 		value.Field = field;
-		value.Text = settings.Table->Fields[field].Name == FStringView("ColorSpace") ? FString(GetTextureColorSpaceName(Space))
+		value.Text = settings.Table->Fields[field].Name == FStringView("ColorSpace")
+			? FString(GetTextureColorSpaceName(Space))
 			: settings.Table->Fields[field].Default;
 		settings.Values.push_back(std::move(value));
 	}
@@ -245,8 +269,9 @@ TEST(TextureTypeTest, ACookedTextureFinalizesIntoItsHeaderAndHandsThePoolItsMipT
 	// 300x200: two mips of their own chunk (1280-byte rows at a 1200-byte width) and a tail of seven.
 	const SSyntheticTexture texture = MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Normal, 77u);
 	ASSERT_EQ(texture.Chunks.size(), 4u);
-	const SDriveResult loaded = driver.Load(GetTextureAssetType(), texture.Chunks, TextureId, EAssetTypeIndex::Texture,
-		reflect::InvalidTypeId, reflect::InvalidTypeId);
+	const SDriveResult loaded = driver.Load(
+		GetTextureAssetType(), texture.Chunks, TextureId, EAssetTypeIndex::Texture, reflect::InvalidTypeId,
+		reflect::InvalidTypeId);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
 	EXPECT_NE(driver.DecodeThread, std::this_thread::get_id()) << "Decode runs on a worker";
 
@@ -276,7 +301,8 @@ TEST(TextureTypeTest, ACookedTextureFinalizesIntoItsHeaderAndHandsThePoolItsMipT
 	ASSERT_EQ(admit.Bulk.size(), 3u);
 	for (size_t i = 0u; i < admit.Bulk.size(); ++i)
 	{
-		EXPECT_TRUE(admit.Bulk[i] == loaded.Chunks[1u + i]) << "bulk chunk " << i << ": the block the read filled, not a copy";
+		EXPECT_TRUE(admit.Bulk[i] == loaded.Chunks[1u + i])
+			<< "bulk chunk " << i << ": the block the read filled, not a copy";
 	}
 	EXPECT_TRUE(pool.Removes.empty());
 
@@ -301,7 +327,8 @@ TEST(TextureTypeTest, WhatTheTextureBuilderMakesInEachSpaceDecodesIntoItsHeaderA
 	FString error;
 	ASSERT_TRUE(DecodeTextureImage(image, decoded, error)) << error.CStr();
 	uint64 subId = 0u;
-	for (const ETextureColorSpace space : { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
+	for (const ETextureColorSpace space :
+		{ ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
 	{
 		SCOPED_TRACE(FString(GetTextureColorSpaceName(space)).CStr());
 		CImageContext context(image);
@@ -319,7 +346,8 @@ TEST(TextureTypeTest, WhatTheTextureBuilderMakesInEachSpaceDecodesIntoItsHeaderA
 		STextureMips mips;
 		ASSERT_TRUE(BuildTextureMips(decoded, space, STextureMipOptions {}, mips));
 
-		const SDriveResult loaded = driver.Load(GetTextureAssetType(), chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
+		const SDriveResult loaded = driver.Load(
+			GetTextureAssetType(), chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
 			reflect::InvalidTypeId, reflect::InvalidTypeId);
 		ASSERT_EQ(loaded.Decode, EDecodeResult::Ok) << loaded.ErrorText.CStr();
 		ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
@@ -332,8 +360,10 @@ TEST(TextureTypeTest, WhatTheTextureBuilderMakesInEachSpaceDecodesIntoItsHeaderA
 		EXPECT_EQ(payload.Format, ETextureFormat::Rgba8Unorm);
 		for (uint32 i = 0u; i < 4u; ++i)
 		{
-			EXPECT_EQ(std::bit_cast<uint32>(payload.MeanColor[i]), std::bit_cast<uint32>(mips.MeanColor[i])) << "the kernel's mean, channel " << i;
-			EXPECT_EQ(std::bit_cast<uint32>(payload.MeanColor[i]), header.MeanColorBits[i]) << "the header's mean, channel " << i;
+			EXPECT_EQ(std::bit_cast<uint32>(payload.MeanColor[i]), std::bit_cast<uint32>(mips.MeanColor[i]))
+				<< "the kernel's mean, channel " << i;
+			EXPECT_EQ(std::bit_cast<uint32>(payload.MeanColor[i]), header.MeanColorBits[i])
+				<< "the header's mean, channel " << i;
 		}
 		uint64 tight = 0u;
 		for (const std::vector<uint8>& mip : mips.Mips)
@@ -356,7 +386,8 @@ TEST(TextureTypeTest, WhatTheTextureBuilderMakesInEachSpaceDecodesIntoItsHeaderA
 		std::vector<std::span<const uint8>> bulk;
 		for (size_t i = 0u; i < admit.Bulk.size(); ++i)
 		{
-			EXPECT_TRUE(admit.Bulk[i] == loaded.Chunks[1u + i]) << "bulk value " << i << ": the block the read filled, not a copy";
+			EXPECT_TRUE(admit.Bulk[i] == loaded.Chunks[1u + i])
+				<< "bulk value " << i << ": the block the read filled, not a copy";
 			bulk.emplace_back(admit.Bulk[i].GetBytes());
 		}
 		for (uint32 mip = 0u; mip < payload.MipCount; ++mip)
@@ -427,7 +458,8 @@ TEST(TextureTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDec
 		ASSERT_LT(malformed.Offset, header.size());
 		std::vector<std::vector<uint8>> chunks = texture.Chunks;
 		chunks[0][malformed.Offset] ^= malformed.Xor;
-		const SDriveResult result = driver.Load(GetTextureAssetType(), chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
+		const SDriveResult result = driver.Load(
+			GetTextureAssetType(), chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
 			reflect::InvalidTypeId, reflect::InvalidTypeId);
 		EXPECT_EQ(result.Decode, EDecodeResult::Failed);
 		EXPECT_EQ(result.ErrorCode, ExpectedFailure);
@@ -458,8 +490,9 @@ TEST(TextureTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDec
 	for (const SChunkCase& malformed : chunkCases)
 	{
 		SCOPED_TRACE(malformed.What);
-		const SDriveResult result = driver.Load(GetTextureAssetType(), malformed.Chunks, SAssetId { TextureId.Guid, ++subId },
-			EAssetTypeIndex::Texture, reflect::InvalidTypeId, reflect::InvalidTypeId);
+		const SDriveResult result = driver.Load(
+			GetTextureAssetType(), malformed.Chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
+			reflect::InvalidTypeId, reflect::InvalidTypeId);
 		EXPECT_EQ(result.Decode, EDecodeResult::Failed);
 		EXPECT_EQ(result.ErrorCode, ExpectedFailure);
 		EXPECT_TRUE(result.ErrorText.Contains(malformed.Says)) << result.ErrorText.CStr();
@@ -467,7 +500,8 @@ TEST(TextureTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDec
 	EXPECT_TRUE(pool.Admits.empty()) << "nothing refused reaches the pool";
 
 	// The unmodified chunks still load: every refusal above was its field's.
-	const SDriveResult good = driver.Load(GetTextureAssetType(), texture.Chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
+	const SDriveResult good = driver.Load(
+		GetTextureAssetType(), texture.Chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
 		reflect::InvalidTypeId, reflect::InvalidTypeId);
 	EXPECT_EQ(good.Finalize, EFinalizeResult::Done) << good.ErrorText.CStr();
 	pool.Admits.clear();
@@ -480,7 +514,8 @@ TEST(TextureTypeTest, WithNoPoolInstalledFinalizeFailsAndUnloadTouchesNoPool)
 	const SSyntheticTexture texture = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Linear, 9u);
 	ASSERT_EQ(GetInstalledTexturePool(), nullptr);
 	EXPECT_EQ(GetTextureAssetType().GetPool(), nullptr);
-	const SDriveResult refused = driver.Load(GetTextureAssetType(), texture.Chunks, TextureId, EAssetTypeIndex::Texture, reflect::InvalidTypeId,
+	const SDriveResult refused = driver.Load(
+		GetTextureAssetType(), texture.Chunks, TextureId, EAssetTypeIndex::Texture, reflect::InvalidTypeId,
 		reflect::InvalidTypeId);
 	EXPECT_EQ(refused.Decode, EDecodeResult::Ok) << "decoding needs no pool";
 	EXPECT_EQ(refused.Finalize, EFinalizeResult::Failed);

@@ -54,7 +54,9 @@ std::optional<FStringView> TextOf (reflect::HDataNode Node, FStringView Key)
 std::optional<uint64> UIntOf (reflect::HDataNode Node, FStringView Key, uint64 Max)
 {
 	const std::optional<int64> value = Node.FindChild(Key).AsInt64();
-	return value && *value >= 0 && static_cast<uint64>(*value) <= Max ? std::optional<uint64>(static_cast<uint64>(*value)) : std::nullopt;
+	return value && *value >= 0 && static_cast<uint64>(*value) <= Max
+		? std::optional<uint64>(static_cast<uint64>(*value))
+		: std::nullopt;
 }
 
 // A field of 16 hex digits.
@@ -84,7 +86,12 @@ bool DecodeTag (reflect::HDataNode Node, STagDecl& Out)
 }
 
 // One line of the table into Out and Inputs; false for a line that is no such line.
-bool DecodeLine (reflect::HDataNode Line, FStringView Kind, FStringView ModelMountPath, SAnalyzeResult& Out, std::vector<SBlenderLabelInput>& Inputs)
+bool DecodeLine (
+	reflect::HDataNode Line,
+	FStringView Kind,
+	FStringView ModelMountPath,
+	SAnalyzeResult& Out,
+	std::vector<SBlenderLabelInput>& Inputs)
 {
 	if (Kind == "tag")
 	{
@@ -97,7 +104,8 @@ bool DecodeLine (reflect::HDataNode Line, FStringView Kind, FStringView ModelMou
 		const std::optional<FStringView> typeName = TextOf(Line, "type");
 		const std::optional<uint64> flags = UIntOf(Line, "flags", UINT16_MAX);
 		const reflect::HDataNode tags = Line.FindChild("tags");
-		const reflect::TypeId type = typeName ? reflect::CTypeRegistry::Get().Find(*typeName).Type : reflect::InvalidTypeId;
+		const reflect::TypeId type =
+			typeName ? reflect::CTypeRegistry::Get().Find(*typeName).Type : reflect::InvalidTypeId;
 		if (!label || !subId || type == reflect::InvalidTypeId || !flags || !tags.IsSequence())
 		{
 			return false;
@@ -187,15 +195,17 @@ std::optional<std::filesystem::path> ToDiskPath (const SAnalyzeInput& In, FStrin
 {
 	const auto mountOf = [] (FStringView Path) -> FStringView
 	{
-		return Path.Len() > 1u && Path[0] == '/' ? Path.Left(1u + Path.RightChop(1u).SplitFirst('/').Left.Len()) : FStringView();
+		return Path.Len() > 1u && Path[0] == '/'
+			? Path.Left(1u + Path.RightChop(1u).SplitFirst('/').Left.Len())
+			: FStringView();
 	};
 	if (In.Context != nullptr && In.Context->Mounts != nullptr)
 	{
 		return In.Context->Mounts->FromMountPath(MountPath);
 	}
 	const FStringView mount = mountOf(In.FileMountPath.View());
-	if (!mount.IsEmpty() && mountOf(MountPath) == mount && MountPath.Len() > mount.Len() + 1u && MountPath[mount.Len()] == '/'
-		&& !In.Path.empty())
+	if (!mount.IsEmpty() && mountOf(MountPath) == mount && MountPath.Len() > mount.Len() + 1u
+		&& MountPath[mount.Len()] == '/' && !In.Path.empty())
 	{
 		std::filesystem::path root = In.Path;
 		for (FStringView rest = In.FileMountPath.View().RightChop(mount.Len() + 1u);;)
@@ -215,7 +225,8 @@ std::optional<std::filesystem::path> ToDiskPath (const SAnalyzeInput& In, FStrin
 
 bool IsSameStat (const platform::SFileStat& Stat, const SBuildFileStamp& Stamp) noexcept
 {
-	return !Stat.bDirectory && Stat.Size == Stamp.Size && Stat.LastWriteTime == Stamp.LastWriteTime && Stat.Identity == Stamp.Identity;
+	return !Stat.bDirectory && Stat.Size == Stamp.Size && Stat.LastWriteTime == Stamp.LastWriteTime
+		&& Stat.Identity == Stamp.Identity;
 }
 
 // The located Blender's version as a header spells one (major * 100 + minor): its identity's version string's "x.y" when a
@@ -253,6 +264,7 @@ std::optional<uint16> GetLocatedVersion (const SToolStatus& Status)
 	return std::nullopt;
 }
 
+
 /**
  * Model.Blender (§7.11, §7.12; M9c decisions 25-37). Analyze is a lookup, never a run (decision 28):
  * - it reads the file's first BlenderHeaderReadBytes, statted before and after (a save in between is bSourceChanged: read
@@ -285,13 +297,16 @@ std::optional<uint16> GetLocatedVersion (const SToolStatus& Status)
 class CBlenderImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Model.Blender");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& Settings,
+		SAnalyzeResult& Out) const override
 	{
 		// The header, between two stats of the file (Blender saves by writing `<f>@` and renaming it over the file).
 		FString error;
@@ -299,34 +314,42 @@ public:
 		if (!before.has_value() || before->bDirectory)
 		{
 			Out.bSourceChanged = !before.has_value();   // gone between the scan and this read: a rename in flight
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the .blend: {}",
-				before.has_value() ? FString("it is a directory") : error)));
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error,
+				FString::Format(
+					"cannot open the .blend: {}", before.has_value() ? FString("it is a directory") : error)));
 			return false;
 		}
 		platform::CBlockingFileReader reader;
 		if (!reader.Open(In.Path, &error))
 		{
-			Out.bSourceChanged = reader.GetLastFailure() == platform::EFileFailure::InUse || reader.GetLastFailure() == platform::EFileFailure::NotFound;
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the .blend: {}", error)));
+			Out.bSourceChanged = reader.GetLastFailure() == platform::EFileFailure::InUse
+				|| reader.GetLastFailure() == platform::EFileFailure::NotFound;
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error, FString::Format("cannot open the .blend: {}", error)));
 			return false;
 		}
 		bool bMoved = reader.GetSize() != before->Size;
-		std::vector<uint8> head(static_cast<size_t>((std::min)(reader.GetSize(), static_cast<uint64>(BlenderHeaderReadBytes))));
+		std::vector<uint8> head(
+			static_cast<size_t>((std::min)(reader.GetSize(), static_cast<uint64>(BlenderHeaderReadBytes))));
 		const std::optional<uint64> read = reader.ReadAt(0u, head, &error);
-		bMoved = bMoved || (!read.has_value() && reader.GetLastFailure() == platform::EFileFailure::InUse) || (read.has_value() && *read < head.size());
+		bMoved = bMoved || (!read.has_value() && reader.GetLastFailure() == platform::EFileFailure::InUse)
+			|| (read.has_value() && *read < head.size());
 		reader.Close();
 		const std::optional<platform::SFileStat> after = platform::Stat(In.Path);
-		if (bMoved || !after.has_value() || after->bDirectory || after->Size != before->Size || after->LastWriteTime != before->LastWriteTime
-			|| !(after->Identity == before->Identity))
+		if (bMoved || !after.has_value() || after->bDirectory || after->Size != before->Size
+			|| after->LastWriteTime != before->LastWriteTime || !(after->Identity == before->Identity))
 		{
 			Out.bSourceChanged = true;
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error,
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error,
 				"the .blend changed while it was read (a save still writing it?): it is read again once it settles"));
 			return false;
 		}
 		if (!read.has_value())
 		{
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot read the .blend: {}", error)));
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error, FString::Format("cannot read the .blend: {}", error)));
 			return false;
 		}
 		head.resize(static_cast<size_t>(*read));
@@ -334,7 +357,8 @@ public:
 		const std::optional<SBlenderHeader> header = ReadBlenderHeader(head, &headerError);
 		if (!header.has_value())
 		{
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error, FString(DescribeBlenderHeaderError(headerError))));
+			Out.Diagnostics.push_back(
+				importers::MakeFileDiagnostic(In, ESeverity::Error, FString(DescribeBlenderHeaderError(headerError))));
 			return false;
 		}
 
@@ -344,7 +368,8 @@ public:
 		if (!status.bAvailable)
 		{
 			Out.Status = EImportStatus::ImporterUnavailable;
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Warning, DescribeToolUnavailable(status), Imp010));
+			Out.Diagnostics.push_back(
+				importers::MakeFileDiagnostic(In, ESeverity::Warning, DescribeToolUnavailable(status), Imp010));
 		}
 		else
 		{
@@ -355,8 +380,12 @@ public:
 			const std::optional<uint16> located = header->Version != 0u ? GetLocatedVersion(status) : std::nullopt;
 			if (located && header->Version > *located)
 			{
-				Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Warning, FString::Format("saved by Blender {}, newer than "
-					"the located {}: the export may lose data", FormatBlenderVersion(header->Version), FormatBlenderVersion(*located))));
+				Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+					In, ESeverity::Warning,
+					FString::Format(
+						"saved by Blender {}, newer than "
+						"the located {}: the export may lose data",
+						FormatBlenderVersion(header->Version), FormatBlenderVersion(*located))));
 			}
 		}
 		if (const FString version = FormatBlenderVersion(header->Version); !version.IsEmpty())
@@ -367,12 +396,15 @@ public:
 	}
 
 	// The builds of a glTF record (GltfLabels.h): Model.Blender's labels are the glTF translation's (decision 26).
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		GetGltfBuilds(Analysis, Out);
 	}
 
-	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	virtual EBuildResult Translate (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		SBuildOutputs& Out) const override
 	{
 		return TranslateBlender(Context, Settings, Out);
 	}
@@ -380,17 +412,23 @@ public:
 private:
 	// The label index's entry of this file's stat and settings, checked against the disk, into Out (see the class comment);
 	// false on a miss, Out untouched.
-	bool FindLabels (const SAnalyzeInput& In, const SResolvedSettings& Settings, const platform::SFileStat& Stat, const SToolStatus& Status,
+	bool FindLabels (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& Settings,
+		const platform::SFileStat& Stat,
+		const SToolStatus& Status,
 		SAnalyzeResult& Out) const
 	{
-		const CDerivedDataCache* const store = In.Context != nullptr && In.Context->TreeCache != nullptr ? In.Context->TreeCache->GetStore() : nullptr;
+		const CDerivedDataCache* const store =
+			In.Context != nullptr && In.Context->TreeCache != nullptr ? In.Context->TreeCache->GetStore() : nullptr;
 		SBuilderKeyVersion version;
 		if (store == nullptr || !FindTranslateKeyVersion(GetTranslateBuilder(GetInfo()).View(), version))
 		{
 			return false;
 		}
-		const hash::SContentHash key = MakeToolLabelKey(GetInfo().AnalyzeVersion, version, Status.ScriptHash, Settings.AnalyzeHash,
-			In.FileMountPath.View(), Stat.Identity, Stat.Size, Stat.LastWriteTime);
+		const hash::SContentHash key = MakeToolLabelKey(
+			GetInfo().AnalyzeVersion, version, Status.ScriptHash, Settings.AnalyzeHash, In.FileMountPath.View(),
+			Stat.Identity, Stat.Size, Stat.LastWriteTime);
 		SToolLabelRecord record;
 		if (!ReadToolLabels(*store, key, record))
 		{
@@ -482,7 +520,8 @@ private:
 		std::vector<uint64> builtFrom { 0u };   // the record, then each sub-entry with a build: not NoBuild, an image only Embedded
 		for (const SSubEntryDecl& sub : Out.SubEntries)
 		{
-			if (!HasAnyFlags(sub.Flags, ERecordFlags::NoBuild) && (!sub.Label.View().StartsWith("image:") || HasAnyFlags(sub.Flags, ERecordFlags::Embedded)))
+			if (!HasAnyFlags(sub.Flags, ERecordFlags::NoBuild)
+				&& (!sub.Label.View().StartsWith("image:") || HasAnyFlags(sub.Flags, ERecordFlags::Embedded)))
 			{
 				builtFrom.push_back(sub.SubId);
 			}
@@ -514,7 +553,11 @@ private:
 }
 
 
-bool ReadBlenderLabels (std::span<const uint8> Bytes, FStringView ModelMountPath, SAnalyzeResult& Out, std::vector<SBlenderLabelInput>& OutInputs,
+bool ReadBlenderLabels (
+	std::span<const uint8> Bytes,
+	FStringView ModelMountPath,
+	SAnalyzeResult& Out,
+	std::vector<SBlenderLabelInput>& OutInputs,
 	FString* OutError)
 {
 	SAnalyzeResult read;
@@ -548,7 +591,8 @@ bool ReadBlenderLabels (std::span<const uint8> Bytes, FStringView ModelMountPath
 		SDiagnostic parseError;
 		if (!reflect::ParseJson(lineText, tree, &parseError) || !tree.GetRoot().IsMap())
 		{
-			return fail(line, parseError.Message.IsEmpty() ? FStringView("not a JSON object") : parseError.Message.View());
+			return fail(
+				line, parseError.Message.IsEmpty() ? FStringView("not a JSON object") : parseError.Message.View());
 		}
 		const reflect::HDataNode root = tree.GetRoot();
 		const std::optional<FStringView> kind = TextOf(root, "kind");
@@ -574,11 +618,19 @@ bool ReadBlenderLabels (std::span<const uint8> Bytes, FStringView ModelMountPath
 	{
 		return fail(0u, "empty");
 	}
-	Out.Tags.insert(Out.Tags.end(), std::make_move_iterator(read.Tags.begin()), std::make_move_iterator(read.Tags.end()));
-	Out.SubEntries.insert(Out.SubEntries.end(), std::make_move_iterator(read.SubEntries.begin()), std::make_move_iterator(read.SubEntries.end()));
-	Out.Edges.insert(Out.Edges.end(), std::make_move_iterator(read.Edges.begin()), std::make_move_iterator(read.Edges.end()));
-	Out.Companions.insert(Out.Companions.end(), std::make_move_iterator(read.Companions.begin()), std::make_move_iterator(read.Companions.end()));
-	Out.Diagnostics.insert(Out.Diagnostics.end(), std::make_move_iterator(read.Diagnostics.begin()), std::make_move_iterator(read.Diagnostics.end()));
+	Out.Tags.insert(
+		Out.Tags.end(), std::make_move_iterator(read.Tags.begin()), std::make_move_iterator(read.Tags.end()));
+	Out.SubEntries.insert(
+		Out.SubEntries.end(), std::make_move_iterator(read.SubEntries.begin()),
+		std::make_move_iterator(read.SubEntries.end()));
+	Out.Edges.insert(
+		Out.Edges.end(), std::make_move_iterator(read.Edges.begin()), std::make_move_iterator(read.Edges.end()));
+	Out.Companions.insert(
+		Out.Companions.end(), std::make_move_iterator(read.Companions.begin()),
+		std::make_move_iterator(read.Companions.end()));
+	Out.Diagnostics.insert(
+		Out.Diagnostics.end(), std::make_move_iterator(read.Diagnostics.begin()),
+		std::make_move_iterator(read.Diagnostics.end()));
 	OutInputs = std::move(inputs);
 	return true;
 }

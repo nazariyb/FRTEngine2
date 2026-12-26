@@ -11,6 +11,7 @@ namespace frt::input
 {
 class CInputSystem;
 
+
 /**
  * A key and the modifiers held with it - "Ctrl+Shift+P", "F11", "Numpad8" (Unreal's
  * FInputChord). The plain-text form is what binding files hold:
@@ -27,8 +28,13 @@ struct SInputChord
 	SFlags<EInputModifier> Modifiers = EInputModifier::None;
 
 	bool IsValid () const { return Key != KeyCode::Unknown; }
-	bool operator== (const SInputChord& Other) const { return Key == Other.Key && Modifiers.Flags == Other.Modifiers.Flags; }
+
+	bool operator== (const SInputChord& Other) const
+	{
+		return Key == Other.Key && Modifiers.Flags == Other.Modifiers.Flags;
+	}
 };
+
 
 // One chord. False (and OutChord untouched) for anything but exactly one key with modifiers.
 FRT_CORE_API bool ParseInputChord (FStringView Text, SInputChord& OutChord);

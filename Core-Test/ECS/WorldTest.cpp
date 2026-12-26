@@ -190,7 +190,8 @@ TEST(WorldView, SingleComponentViewSeesWholePool)
 	uint32 visited = 0u;
 	for (auto [id, local] : world.View<const Comp_LocalTransform>())
 	{
-		(void)id; (void)local;
+		(void)id;
+		(void)local;
 		++visited;
 	}
 
@@ -205,7 +206,8 @@ TEST(WorldView, EmptyWorldYieldsNothing)
 	uint32 visited = 0u;
 	for (auto [id, local] : world.View<const Comp_LocalTransform>())
 	{
-		(void)id; (void)local;
+		(void)id;
+		(void)local;
 		++visited;
 	}
 
@@ -285,7 +287,8 @@ TEST(WorldView, ConstViewDoesNotDirtyThePool)
 
 	for (auto [id, local] : world.View<const Comp_LocalTransform>())
 	{
-		(void)id; (void)local;
+		(void)id;
+		(void)local;
 	}
 
 	// This is load-bearing: it is what stops a read-only system from marking every
@@ -321,17 +324,18 @@ TEST(WorldView, MutableViewDirtiesThePool)
 // its pools up and skips a missing one, on either view, so no view creates a pool.
 // ---------------------------------------------------------------------------------
 
+
 namespace
 {
-uint32 CountPools(const CWorld& InWorld)
+uint32 CountPools (const CWorld& InWorld)
 {
 	uint32 count = 0u;
-	InWorld.ForEachPool([&count](const IComponentPool&) { ++count; });
+	InWorld.ForEachPool([&count] (const IComponentPool&) { ++count; });
 	return count;
 }
 
 template <class TViewType>
-std::vector<EntityId> SequenceOf(const TViewType& InView)
+std::vector<EntityId> SequenceOf (const TViewType& InView)
 {
 	std::vector<EntityId> sequence;
 	for (auto&& entry : InView)
@@ -341,6 +345,7 @@ std::vector<EntityId> SequenceOf(const TViewType& InView)
 	return sequence;
 }
 }
+
 
 // Three pool-size orders, so each of the three pools drives once; each pool is filled in its own order (ascending,
 // descending, odd fours then even fours), so the sequence is the driver's dense order and differs between drivers. Seen
@@ -385,13 +390,15 @@ TEST(WorldView, ConstViewIteratesAsTheMutableViewWhenEveryPoolExists)
 			}
 		}
 		const uint32 pools = CountPools(world);
-		const uint64 versions[3] = { world.Pool<Comp_LocalTransform>().GetVersion(), world.Pool<Comp_WorldTransform>().GetVersion(),
-			world.Pool<Comp_Lifetime>().GetVersion() };
+		const uint64 versions[3] = {
+			world.Pool<Comp_LocalTransform>().GetVersion(), world.Pool<Comp_WorldTransform>().GetVersion(),
+			world.Pool<Comp_Lifetime>().GetVersion()
+		};
 
 		const std::vector<EntityId> mutableSequence =
 			SequenceOf(world.View<const Comp_LocalTransform, const Comp_WorldTransform, const Comp_Lifetime>());
-		const std::vector<EntityId> constSequence =
-			SequenceOf(std::as_const(world).View<const Comp_LocalTransform, const Comp_WorldTransform, const Comp_Lifetime>());
+		const std::vector<EntityId> constSequence = SequenceOf(
+			std::as_const(world).View<const Comp_LocalTransform, const Comp_WorldTransform, const Comp_Lifetime>());
 		EXPECT_EQ(mutableSequence.size(), EntityCount / 4u) << "the intersection: every fourth entity";
 		EXPECT_EQ(constSequence, mutableSequence) << "the same driver, the same order";
 		EXPECT_EQ(CountPools(world), pools);
@@ -420,7 +427,8 @@ TEST(WorldView, ConstViewOfAMissingPoolIsEmptyAndCreatesNothing)
 	EXPECT_TRUE(SequenceOf(readOnly.View<const Comp_Lifetime>()).empty());
 	EXPECT_TRUE(SequenceOf(readOnly.View<const Comp_LocalTransform, const Comp_Lifetime>()).empty());
 	EXPECT_TRUE(SequenceOf(readOnly.View<const Comp_Lifetime, const Comp_LocalTransform>()).empty());
-	EXPECT_EQ(SequenceOf(readOnly.View<const Comp_LocalTransform>()).size(), 10u) << "the check can fail: a present pool iterates";
+	EXPECT_EQ(SequenceOf(readOnly.View<const Comp_LocalTransform>()).size(), 10u)
+		<< "the check can fail: a present pool iterates";
 	EXPECT_EQ(readOnly.FindPool<Comp_Lifetime>(), nullptr);
 	EXPECT_EQ(CountPools(world), pools);
 
@@ -455,7 +463,8 @@ TEST(WorldView, ExcludeOfAMissingPoolExcludesNobodyAndCreatesNothingOnEitherView
 	EXPECT_EQ(CountPools(world), pools);
 
 	// A present pool still excludes: the check can fail.
-	EXPECT_EQ(SequenceOf(readOnly.View<const Comp_LocalTransform>().Exclude<Comp_Lifetime, Comp_Children>()).size(), 20u);
+	EXPECT_EQ(
+		SequenceOf(readOnly.View<const Comp_LocalTransform>().Exclude<Comp_Lifetime, Comp_Children>()).size(), 20u);
 	EXPECT_EQ(CountPools(world), pools);
 }
 
@@ -470,7 +479,7 @@ TEST(World, DestroyRunsHierarchyFixups)
 	CWorld world;
 	CHierarchy& h = world.GetHierarchy();
 
-	const EntityId root  = world.Spawn();
+	const EntityId root = world.Spawn();
 	const EntityId child = world.Spawn();
 	const EntityId grand = world.Spawn();
 
@@ -482,6 +491,6 @@ TEST(World, DestroyRunsHierarchyFixups)
 
 	EXPECT_FALSE(world.IsAlive(child));
 	EXPECT_EQ(h.GetChildCount(root), 0u) << "root's child list repaired";
-	EXPECT_FALSE(h.HasParent(grand))     << "grandchild orphaned";
-	EXPECT_EQ(h.GetDepth(grand), 0u)     << "grandchild rebased to a root";
+	EXPECT_FALSE(h.HasParent(grand)) << "grandchild orphaned";
+	EXPECT_EQ(h.GetDepth(grand), 0u) << "grandchild rebased to a root";
 }

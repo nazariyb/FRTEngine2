@@ -41,7 +41,8 @@ namespace
 // test removes the whole directory when it is done (PlatformTest.cpp).
 std::filesystem::path MakeTempPath (FStringView Name)
 {
-	return std::filesystem::temp_directory_path() / FString::Format("FrtConfigTest {}", GetCurrentProcessId()).ToPath() / Name.ToPath();
+	return std::filesystem::temp_directory_path() / FString::Format("FrtConfigTest {}", GetCurrentProcessId()).ToPath()
+		/ Name.ToPath();
 }
 
 
@@ -80,18 +81,16 @@ TEST(ConfigTest, StrongerLayerWinsAndWeakerStillShowsThrough)
 
 	const std::filesystem::path engine =
 		WriteLayerFile("engine.ini", "[Display]\nMonitorIndex=0\nVSync=true\nOnlyEngine=7\n");
-	const std::filesystem::path project =
-		WriteLayerFile("project.ini", "[Display]\nMonitorIndex=1\n");
-	const std::filesystem::path user =
-		WriteLayerFile("user.ini", "[Display]\nVSync=false\n");
+	const std::filesystem::path project = WriteLayerFile("project.ini", "[Display]\nMonitorIndex=1\n");
+	const std::filesystem::path user = WriteLayerFile("user.ini", "[Display]\nVSync=false\n");
 
 	ASSERT_TRUE(config.LoadLayer(EConfigLayer::Engine, engine));
 	ASSERT_TRUE(config.LoadLayer(EConfigLayer::Project, project));
 	ASSERT_TRUE(config.LoadLayer(EConfigLayer::User, user));
 
-	EXPECT_EQ(config.Get("Display", "MonitorIndex", -1), 1);  // project over engine
-	EXPECT_FALSE(config.Get("Display", "VSync", true));       // user over engine
-	EXPECT_EQ(config.Get("Display", "OnlyEngine", -1), 7);    // only engine has it
+	EXPECT_EQ(config.Get("Display", "MonitorIndex", -1), 1);   // project over engine
+	EXPECT_FALSE(config.Get("Display", "VSync", true));        // user over engine
+	EXPECT_EQ(config.Get("Display", "OnlyEngine", -1), 7);     // only engine has it
 
 	std::filesystem::remove_all(engine.parent_path());
 }
@@ -101,8 +100,7 @@ TEST(ConfigTest, MissingLayerFileIsSkippedNotFatal)
 {
 	CConfig config;
 
-	const std::filesystem::path engine =
-		WriteLayerFile("engine-only.ini", "[Display]\nMonitorIndex=2\n");
+	const std::filesystem::path engine = WriteLayerFile("engine-only.ini", "[Display]\nMonitorIndex=2\n");
 
 	ASSERT_TRUE(config.LoadLayer(EConfigLayer::Engine, engine));
 	EXPECT_FALSE(config.LoadLayer(EConfigLayer::User, MakeTempPath("absent.ini")));
@@ -116,8 +114,9 @@ TEST(ConfigTest, MissingLayerFileIsSkippedNotFatal)
 TEST(ConfigTest, ParsesBoolSpellings)
 {
 	CConfig config;
-	config.LoadLayer(EConfigLayer::Engine, WriteLayerFile("bools.ini",
-		"[B]\nA=true\nB=TRUE\nC=1\nD=yes\nE=on\nF=false\nG=0\nH=no\nI=off\nJ=maybe\n"));
+	config.LoadLayer(
+		EConfigLayer::Engine,
+		WriteLayerFile("bools.ini", "[B]\nA=true\nB=TRUE\nC=1\nD=yes\nE=on\nF=false\nG=0\nH=no\nI=off\nJ=maybe\n"));
 
 	EXPECT_TRUE(config.Get("B", "A", false));
 	EXPECT_TRUE(config.Get("B", "B", false));
@@ -141,8 +140,9 @@ TEST(ConfigTest, ParsesBoolSpellings)
 TEST(ConfigTest, PartiallyNumericValuesFallBackRatherThanTruncate)
 {
 	CConfig config;
-	config.LoadLayer(EConfigLayer::Engine, WriteLayerFile("numbers.ini",
-		"[N]\nRes=1920x1080\nCount=12abc\nGood=1920\nNegative=-5\nReal=0.25\nEmpty=\n"));
+	config.LoadLayer(
+		EConfigLayer::Engine,
+		WriteLayerFile("numbers.ini", "[N]\nRes=1920x1080\nCount=12abc\nGood=1920\nNegative=-5\nReal=0.25\nEmpty=\n"));
 
 	EXPECT_EQ(config.Get("N", "Res", -1), -1);
 	EXPECT_EQ(config.Get("N", "Count", -1), -1);
@@ -161,8 +161,8 @@ TEST(ConfigTest, PartiallyNumericValuesFallBackRatherThanTruncate)
 TEST(ConfigTest, EnumsRoundTripByName)
 {
 	CConfig config;
-	config.LoadLayer(EConfigLayer::Engine, WriteLayerFile("enums.ini",
-		"[E]\nMode=High\nLower=low\nBogus=Sideways\nNumeric=1\n"));
+	config.LoadLayer(
+		EConfigLayer::Engine, WriteLayerFile("enums.ini", "[E]\nMode=High\nLower=low\nBogus=Sideways\nNumeric=1\n"));
 
 	EXPECT_EQ(config.Get("E", "Mode", ETestMode::Off), ETestMode::High);
 
@@ -182,8 +182,7 @@ TEST(ConfigTest, EnumsRoundTripByName)
 TEST(ConfigTest, SetWritesToTheUserLayerAndShadowsWeakerOnes)
 {
 	CConfig config;
-	config.LoadLayer(EConfigLayer::Engine, WriteLayerFile("shadow.ini",
-		"[Display]\nMonitorIndex=0\n"));
+	config.LoadLayer(EConfigLayer::Engine, WriteLayerFile("shadow.ini", "[Display]\nMonitorIndex=0\n"));
 
 	EXPECT_EQ(config.Get("Display", "MonitorIndex", -1), 0);
 
@@ -261,8 +260,7 @@ TEST(ConfigTest, FloatSurvivesRepeatedSaveLoadWithoutDrifting)
 
 TEST(ConfigTest, SaveOnlyWritesTheUserLayer)
 {
-	const std::filesystem::path enginePath =
-		WriteLayerFile("engine-untouched.ini", "[Display]\nMonitorIndex=0\n");
+	const std::filesystem::path enginePath = WriteLayerFile("engine-untouched.ini", "[Display]\nMonitorIndex=0\n");
 	const std::filesystem::path userPath = MakeTempPath("user-written.ini");
 	std::filesystem::remove(userPath);
 
@@ -328,8 +326,7 @@ TEST(ConfigTest, CommandLineOverridesAreTheStrongestLayer)
 	CConfig config;
 	config.LoadLayer(EConfigLayer::Engine, WriteLayerFile("commandline.ini", "[Render]\nMode=RealTime\n"));
 
-	const std::vector<FString> arguments =
-	{
+	const std::vector<FString> arguments = {
 		"-Render:Mode=Reference",
 		"--Scene:CameraPosition=1, 2, 3",
 		"-Automation:CapturePath=C:/Captures/a=b",   // the first '=' ends the name
@@ -360,8 +357,8 @@ TEST(ConfigTest, CommandLineOverridesAreTheStrongestLayer)
 TEST(ConfigTest, NonAsciiTextAndAsciiCaseRules)
 {
 	CConfig config;
-	config.LoadLayer(EConfigLayer::Engine, WriteLayerFile("unicode.ini",
-		"[Налаштування]\nНазва=Гра 漢字 😀\nKey=ascii\n"));
+	config.LoadLayer(
+		EConfigLayer::Engine, WriteLayerFile("unicode.ini", "[Налаштування]\nНазва=Гра 漢字 😀\nKey=ascii\n"));
 
 	EXPECT_EQ(config.Get("Налаштування", "Назва", ""), "Гра 漢字 😀");
 	EXPECT_EQ(config.Get("Налаштування", "KEY", ""), "ascii");

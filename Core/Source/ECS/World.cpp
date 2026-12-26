@@ -3,14 +3,13 @@
 
 namespace frt
 {
-CWorld::CWorld()
+CWorld::CWorld ()
 	// The hierarchy borrows these two, so they must exist before it is constructed
 	// rather than being created lazily on first use like every other pool.
 	: Hierarchy(Pool<Comp_Parent>(), Pool<Comp_Children>())
-{
-}
+{}
 
-CWorld::~CWorld()
+CWorld::~CWorld ()
 {
 	for (uint32 i = 0u; i < Pools.Count(); ++i)
 	{
@@ -27,7 +26,7 @@ CWorld::~CWorld()
 	}
 }
 
-void CWorld::CopyFrom(const CWorld& InSource)
+void CWorld::CopyFrom (const CWorld& InSource)
 {
 	frt_assert(AliveCount == 0u && Records.IsEmpty());
 
@@ -58,7 +57,7 @@ void CWorld::CopyFrom(const CWorld& InSource)
 	Hierarchy.InvalidateCaches();
 }
 
-EntityId CWorld::Spawn()
+EntityId CWorld::Spawn ()
 {
 	++AliveCount;
 
@@ -83,7 +82,7 @@ EntityId CWorld::Spawn()
 	return EntityId(index, record.Generation);
 }
 
-void CWorld::Destroy(EntityId InEntity)
+void CWorld::Destroy (EntityId InEntity)
 {
 	if (!IsAlive(InEntity))
 	{
@@ -113,7 +112,7 @@ void CWorld::Destroy(EntityId InEntity)
 	--AliveCount;
 }
 
-bool CWorld::IsAlive(EntityId InEntity) const
+bool CWorld::IsAlive (EntityId InEntity) const
 {
 	if (!InEntity.IsValid())
 	{

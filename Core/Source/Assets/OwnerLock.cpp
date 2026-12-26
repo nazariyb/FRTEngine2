@@ -64,14 +64,16 @@ FString FormatUtcTime (int64 FileTime)
 	// 11644473600 seconds apart. Floor division, so a time before 1970 rounds down like after it.
 	constexpr int64 TicksPerSecond = 10'000'000;
 	constexpr int64 SecondsFrom1601To1970 = 11'644'473'600;
-	const int64 seconds = (FileTime >= 0 ? FileTime : FileTime - (TicksPerSecond - 1)) / TicksPerSecond - SecondsFrom1601To1970;
+	const int64 seconds =
+		(FileTime >= 0 ? FileTime : FileTime - (TicksPerSecond - 1)) / TicksPerSecond - SecondsFrom1601To1970;
 	const std::chrono::sys_seconds time { std::chrono::seconds(seconds) };
 	return FString::Format("{:%Y-%m-%dT%H:%M:%SZ}", time);
 }
 
 FString FormatOwnerLock (const SLockOwner& Owner)
 {
-	return FString::Format("{}={}\n{}={}\n{}={}\n", PidKey, Owner.ProcessId, ExeKey, Owner.Executable, StartedKey, Owner.StartTime);
+	return FString::Format(
+		"{}={}\n{}={}\n{}={}\n", PidKey, Owner.ProcessId, ExeKey, Owner.Executable, StartedKey, Owner.StartTime);
 }
 
 std::optional<SLockOwner> ParseOwnerLock (FStringView Text)
@@ -104,11 +106,14 @@ std::optional<SLockOwner> ParseOwnerLock (FStringView Text)
 	return owner;
 }
 
-std::optional<platform::CExclusiveFileLock> TryTakeOwnerLock (const std::filesystem::path& Root, FString* OutOwner, FString* OutError)
+std::optional<platform::CExclusiveFileLock> TryTakeOwnerLock (
+	const std::filesystem::path& Root,
+	FString* OutOwner,
+	FString* OutError)
 {
 	FString holder;
-	std::optional<platform::CExclusiveFileLock> lock = platform::TryLockFileExclusive(GetOwnerLockPath(Root),
-		FormatOwnerLock(GetThisProcessAsOwner()), &holder, OutError);
+	std::optional<platform::CExclusiveFileLock> lock = platform::TryLockFileExclusive(
+		GetOwnerLockPath(Root), FormatOwnerLock(GetThisProcessAsOwner()), &holder, OutError);
 	if (OutOwner != nullptr)
 	{
 		OutOwner->Clear();

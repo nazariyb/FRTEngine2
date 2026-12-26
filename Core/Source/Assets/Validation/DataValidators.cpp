@@ -32,12 +32,14 @@ namespace
 {
 constexpr uint32 ValidatorCapacity = 64u;
 
+
 struct SRegisteredValidator
 {
 	const IDataValidator* Validator = nullptr;
 	platform::SModuleImage Image;   // the registering module's; empty: Core's, never released
 	FString Owner;                  // "Core" or the module's name, for messages
 };
+
 
 struct SValidatorRegistry
 {
@@ -80,6 +82,7 @@ struct SValidatorRegistry
 		Entries[Count] = SRegisteredValidator {};
 	}
 };
+
 
 SValidatorRegistry& GetRegistry ()
 {
@@ -131,7 +134,9 @@ bool Register (const IDataValidator& Validator, const platform::SModuleImage* Im
 		}
 	}
 	// Logged without the lock: a log sink may take locks of its own.
-	log::Warning(log::Assets, "{}: validator '{}' refused: {}", Owner, name.IsEmpty() ? FStringView("(no name)") : name, refusal);
+	log::Warning(
+		log::Assets, "{}: validator '{}' refused: {}", Owner, name.IsEmpty() ? FStringView("(no name)") : name,
+		refusal);
 	return false;
 }
 
@@ -144,7 +149,8 @@ bool RegisterGameValidator (void* Context, const IDataValidator* Validator)
 		log::Warning(log::Assets, "{}: a null validator was offered and refused", context.ModuleName);
 		return false;
 	}
-	return Register(*Validator, &context.Image, context.ModuleName.IsEmpty() ? FStringView("a game module") : context.ModuleName);
+	return Register(
+		*Validator, &context.Image, context.ModuleName.IsEmpty() ? FStringView("a game module") : context.ModuleName);
 }
 
 
@@ -158,11 +164,15 @@ const CRegistryView& ViewOf (void* Context) noexcept
 // The AssetId64 of a record or of a sub-entry row.
 [[nodiscard]] SAssetId64 GetId64 (const SRegistryTables& Tables, SRecordId Record) noexcept
 {
-	return SAssetId64 { Record.IsSubEntry() ? Tables.SubEntries.AssetId64[Record.Value & ~SubEntryBit] : Tables.Assets.AssetId64[Record.Value] };
+	return SAssetId64 {
+		Record.IsSubEntry()
+			? Tables.SubEntries.AssetId64[Record.Value & ~SubEntryBit]
+			: Tables.Assets.AssetId64[Record.Value]
+	};
 }
 
 // CRegistryView::RunText: the matches in the query's result order (the view's stable order), each by its AssetId64.
-bool QueryIds (void* Context, FStringView Text, void* User, void (*OnId) (void* User, SAssetId64 Asset))
+bool QueryIds (void* Context, FStringView Text, void* User, void (*OnId)(void* User, SAssetId64 Asset))
 {
 	const CRegistryView& view = ViewOf(Context);
 	std::vector<SRecordId> records;
@@ -220,13 +230,15 @@ bool GetMountPath (void* Context, SAssetId64 Asset, FString* OutPath)
 
 // ---- Reports: one DATA010 each ----
 
+
 struct SRun
 {
 	const CRegistryView& View;
 	FStringView ValidatorName;
-	TFunctionRef<void (const SDiagnostic&)> Sink;
+	TFunctionRef<void(const SDiagnostic&)> Sink;
 	uint32 Reported = 0u;
 };
+
 
 // Subject the record's mount path; a report about an id the view does not hold keeps an empty Subject and says which id
 // in its message (the caller decides where to show it). A severity no ESeverity names is an error.
@@ -234,7 +246,8 @@ void ReportResult (void* Context, ESeverity Severity, SAssetId64 Subject, FStrin
 {
 	SRun& run = *static_cast<SRun*>(Context);
 	SDiagnostic result;
-	result.Severity = static_cast<uint8>(Severity) <= static_cast<uint8>(ESeverity::Error) ? Severity : ESeverity::Error;
+	result.Severity =
+		static_cast<uint8>(Severity) <= static_cast<uint8>(ESeverity::Error) ? Severity : ESeverity::Error;
 	result.Code = Data010;
 	result.FieldPath = FString(FieldPath);
 	FString path;
@@ -245,7 +258,8 @@ void ReportResult (void* Context, ESeverity Severity, SAssetId64 Subject, FStrin
 	}
 	else
 	{
-		result.Message = FString::Format("{}: {} (reported on asset {:016x}, which the registry does not hold)", run.ValidatorName, Message,
+		result.Message = FString::Format(
+			"{}: {} (reported on asset {:016x}, which the registry does not hold)", run.ValidatorName, Message,
 			Subject.Value);
 	}
 	run.Sink(result);
@@ -290,7 +304,7 @@ uint32 GetDataValidatorCount () noexcept
 	return registry.Count;
 }
 
-uint32 RunDataValidators (const CRegistryView& View, TFunctionRef<void (const SDiagnostic&)> Sink)
+uint32 RunDataValidators (const CRegistryView& View, TFunctionRef<void(const SDiagnostic&)> Sink)
 {
 	std::array<const IDataValidator*, ValidatorCapacity> validators {};
 	uint32 count = 0u;

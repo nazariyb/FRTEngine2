@@ -31,14 +31,17 @@ class CGameModule;
 class CWorldScene;
 }
 
+
 namespace frt::assets
 {
 class CLoadSet;
 }
 
+
 namespace frt::editor
 {
 class CEditorSmokeTest;
+
 
 /**
  * The editor: a host, like the launcher, that owns its loop and drives the engine's frame
@@ -155,26 +158,26 @@ private:
 	int32 ResolveViewport (EViewportTarget Target) const;
 
 	CEngine& Engine;
-	CGameModule& Module;                               // the engine's (CEngine::GetGameModule)
-	double NextGamePoll = 0.0;                         // UI time to look for a newer build again
+	CGameModule& Module;         // the engine's (CEngine::GetGameModule)
+	double NextGamePoll = 0.0;   // UI time to look for a newer build again
 	uint32 GameReloads = 0u;
-	bool bBuiltWorld = false;                          // BuildEditWorld ran once
+	bool bBuiltWorld = false;   // BuildEditWorld ran once
 	bool bScanCompleteAtFirstBuildWorld = false;
-	FString GameProblem;                               // why there is no game or world; shown until a build fixes it
+	FString GameProblem;   // why there is no game or world; shown until a build fixes it
 
 	std::unique_ptr<CWorldScene> EditWorld;
 	// The edit world's load set (SGameContext::WorldAssets of BuildEditWorld): emptied whenever the edit world goes.
 	std::unique_ptr<assets::CLoadSet> EditWorldAssets;
-	graphics::CCamera SceneCamera;                     // the Scene view's camera: the editor's, not the world's
+	graphics::CCamera SceneCamera;   // the Scene view's camera: the editor's, not the world's
 	CViewportCameraController SceneCameraController;
 
 	CEditorInput Input;
-	float ConfiguredCameraSpeed = 0.0f;                // the config's Speed, as last applied
-	FString FullscreenExitHint;                        // the fullscreen viewport's corner text, from the bindings last applied
+	float ConfiguredCameraSpeed = 0.0f;   // the config's Speed, as last applied
+	FString FullscreenExitHint;           // the fullscreen viewport's corner text, from the bindings last applied
 
 	CPlaySession Play;
-	bool bStartPaused = false;                         // Pause pressed in edit mode
-	bool bGameLook = false;                            // the game has the mouse captured this frame
+	bool bStartPaused = false;   // Pause pressed in edit mode
+	bool bGameLook = false;      // the game has the mouse captured this frame
 
 	// A line in the toolbar for a few seconds: why play stopped, what the input config said.
 	FString Notice;
@@ -184,11 +187,11 @@ private:
 	// Indexed by EViewportTarget.
 	static constexpr int32 ViewportCount = 2;
 	CViewportPanel Viewports[ViewportCount];
-	int32 ActiveViewport = 0;                          // last one used: commands and inspected view
+	int32 ActiveViewport = 0;   // last one used: commands and inspected view
 	int32 MaximizedViewport = -1;
 	int32 FullscreenViewport = -1;
-	int32 FocusRequest = -1;                           // focus this viewport on the next frame
-	float FrameMilliseconds = 0.0f;                    // smoothed, for the viewport readouts
+	int32 FocusRequest = -1;          // focus this viewport on the next frame
+	float FrameMilliseconds = 0.0f;   // smoothed, for the viewport readouts
 
 	CEditorLayout Layout;
 	CDebugTools Tools;

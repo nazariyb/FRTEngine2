@@ -39,10 +39,12 @@ namespace frt::config
 class CConfig;
 }
 
+
 namespace frt::json
 {
 class CJsonObject;
 }
+
 
 namespace frt::assets
 {
@@ -54,6 +56,7 @@ class IVcsProvider;
 // "Schemas/Migrations.yml", relative to a repository root, as diagnostics name it (File).
 inline constexpr FStringLiteral MigrationsFile = "Schemas/Migrations.yml";
 inline constexpr uint32 MigrationsFormatVersion = 1u;
+
 
 /**
  * Where a step writes what it reports (AssetTool's commandlet context, a test's collector): the same three streams as
@@ -67,6 +70,7 @@ public:
 	virtual void PrintJson (const json::CJsonObject& Object) = 0;
 	virtual void PrintError (FStringView Line) = 0;
 };
+
 
 /**
  * What a step runs over (M7 decision 19), for one repository root: the tool host's registry, opened over the run's own mount
@@ -82,21 +86,22 @@ public:
  */
 struct SMigrateContext
 {
-	std::filesystem::path Root;                          // the repository root whose Schemas/Migrations.yml records the step
-	FStringView RootMountPath;                           // "/Project" or "/Engine"
-	bool bEngine = false;                                // the engine's own root (`--engine`)
-	const CMountTable* Mounts = nullptr;                 // the run's mount table
-	std::span<const MountId> OwnMounts;                  // the run's own mount set: /Project and its plugins, or /Engine
-	CAssetRegistry* Registry = nullptr;                  // the run's registry; its live view is Registry->Live()
-	IVcsProvider* Provider = nullptr;                    // the root mount's provider (null: None)
-	CAssetWriter* Writer = nullptr;                      // the root mount's writer (null: a dry run's reader writes nothing)
-	bool bDryRun = false;                                // write nothing; print the plan (and the material steps' comparison)
+	std::filesystem::path Root;            // the repository root whose Schemas/Migrations.yml records the step
+	FStringView RootMountPath;             // "/Project" or "/Engine"
+	bool bEngine = false;                  // the engine's own root (`--engine`)
+	const CMountTable* Mounts = nullptr;   // the run's mount table
+	std::span<const MountId> OwnMounts;    // the run's own mount set: /Project and its plugins, or /Engine
+	CAssetRegistry* Registry = nullptr;    // the run's registry; its live view is Registry->Live()
+	IVcsProvider* Provider = nullptr;      // the root mount's provider (null: None)
+	CAssetWriter* Writer = nullptr;        // the root mount's writer (null: a dry run's reader writes nothing)
+	bool bDryRun = false;                  // write nothing; print the plan (and the material steps' comparison)
 	std::span<const std::filesystem::path> MaterialUseFiles;
-	std::span<const FStringLiteral> DryRunRecorded;      // a dry run: what its earlier steps would have recorded (above)
-	IMigrateOutput* Output = nullptr;                    // null: report nothing
-	FStringView ProjectSalt;                             // SProjectDescriptor::GetAssetSalt(): what a GUID made for a file of the project is salted with
-	std::span<const FStringLiteral> SkipParts;           // the parts RunMigrations does not run (SMigratePlan::RecordedParts)
+	std::span<const FStringLiteral> DryRunRecorded;   // a dry run: what its earlier steps would have recorded (above)
+	IMigrateOutput* Output = nullptr;                 // null: report nothing
+	FStringView ProjectSalt;                          // SProjectDescriptor::GetAssetSalt(): what a GUID made for a file of the project is salted with
+	std::span<const FStringLiteral> SkipParts;        // the parts RunMigrations does not run (SMigratePlan::RecordedParts)
 };
+
 
 /**
  * One part of a step that migrates per kind, as the dispatcher left it (RunMigrations; a part's own function fills none).
@@ -104,15 +109,16 @@ struct SMigrateContext
  */
 struct SMigratePartResult
 {
-	FStringLiteral Name;                 // "material"
-	FStringLiteral Recorded;             // "documents.material"
-	bool bSkipped = false;               // not run: SMigrateContext::SkipParts names it
+	FStringLiteral Name;       // "material"
+	FStringLiteral Recorded;   // "documents.material"
+	bool bSkipped = false;     // not run: SMigrateContext::SkipParts names it
 	bool bComplete = false;
-	bool bRecorded = false;              // it is in Migrations.yml now
-	bool bWasRecorded = false;           // it was before this run
+	bool bRecorded = false;      // it is in Migrations.yml now
+	bool bWasRecorded = false;   // it was before this run
 	uint32 Changed = 0u;
 	uint32 Refused = 0u;
 };
+
 
 /**
  * What a step's run gives back: whether it is complete (recorded, or for a dry run nothing left that would keep it from
@@ -124,15 +130,16 @@ struct SMigratePartResult
  */
 struct SMigrateResult
 {
-	bool bComplete = false;              // done and recorded; a dry run: it would be
-	bool bRecorded = false;              // the step (or each available part) is in Migrations.yml now
-	bool bWasRecorded = false;           // it was before this run
-	uint32 Changed = 0u;                 // files written (a dry run: to write)
-	std::vector<FString> Refused;        // files left as they are, each needing a person (mount paths): not complete
-	std::vector<SDiagnostic> Problems;   // why, and what the writer or the VCS refused (VCS002); never the record's judge
-	FString Error;                       // nothing done: Migrations.yml unreadable, a comparison difference aborted the root
+	bool bComplete = false;                  // done and recorded; a dry run: it would be
+	bool bRecorded = false;                  // the step (or each available part) is in Migrations.yml now
+	bool bWasRecorded = false;               // it was before this run
+	uint32 Changed = 0u;                     // files written (a dry run: to write)
+	std::vector<FString> Refused;            // files left as they are, each needing a person (mount paths): not complete
+	std::vector<SDiagnostic> Problems;       // why, and what the writer or the VCS refused (VCS002); never the record's judge
+	FString Error;                           // nothing done: Migrations.yml unreadable, a comparison difference aborted the root
 	std::vector<SMigratePartResult> Parts;   // a step that migrates per kind: each available part, in the table's order
 };
+
 
 /**
  * A part of a step that migrates per kind (M7 decision 19: `documents` has `material` and `input`): the
@@ -148,8 +155,9 @@ struct SMigrationPart
 	FStringLiteral Recorded;    // "documents.material": the name Schemas/Migrations.yml lists
 	FStringLiteral Milestone;   // "M7"
 	bool bAvailable = false;
-	SMigrateResult (*Run) (const SMigrateContext& Context) = nullptr;
+	SMigrateResult (*Run)(const SMigrateContext& Context) = nullptr;
 };
+
 
 /**
  * Every step §14.8 names, in the order `migrate --all` runs them. bAvailable: this engine can run it (and so requires it of
@@ -164,8 +172,9 @@ struct SMigrationStep
 	FStringLiteral Milestone;
 	bool bAvailable = false;
 	std::span<const SMigrationPart> Parts;
-	SMigrateResult (*Run) (const SMigrateContext& Context) = nullptr;
+	SMigrateResult (*Run)(const SMigrateContext& Context) = nullptr;
 };
+
 
 [[nodiscard]] FRT_CORE_API std::span<const SMigrationStep> GetMigrationSteps () noexcept;
 // The step named Name (ASCII case ignored), or nullptr.
@@ -181,6 +190,7 @@ FRT_CORE_API void SetMigrationStepsForTest (std::span<const SMigrationStep> Tabl
 // <Root>/Schemas/Migrations.yml.
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetMigrationsPath (const std::filesystem::path& Root);
 
+
 struct SMigrationsFile
 {
 	bool bExists = false;
@@ -188,15 +198,22 @@ struct SMigrationsFile
 	std::vector<FString> Applied;   // as the file lists them, known or not
 };
 
+
 /**
  * Reads Root's file. A missing file is no error: nothing is applied (bExists false). False, with OutError filled (Code
  * MIG001, File MigrationsFile, Line and Column where it has them), when the file cannot be read or is not the format above,
  * a newer engine's FormatVersion included (bNewerFormat: no migration of this engine's brings it up to date).
  */
-[[nodiscard]] FRT_CORE_API bool ReadMigrations (const std::filesystem::path& Root, SMigrationsFile& Out, SDiagnostic* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool ReadMigrations (
+	const std::filesystem::path& Root,
+	SMigrationsFile& Out,
+	SDiagnostic* OutError = nullptr);
 
 // The file's canonical bytes for Applied (sorted by bytes, duplicates once). False only when the emitter refuses a name.
-[[nodiscard]] FRT_CORE_API bool EmitMigrations (std::span<const FString> Applied, FString& Out, SDiagnostic* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool EmitMigrations (
+	std::span<const FString> Applied,
+	FString& Out,
+	SDiagnostic* OutError = nullptr);
 
 // The available steps File lacks, in run order: what makes the root behind the engine (MIG001).
 [[nodiscard]] FRT_CORE_API std::vector<FStringLiteral> GetMissingMigrations (const SMigrationsFile& File);
@@ -207,7 +224,10 @@ struct SMigrationsFile
  * already lists Step. The file lies outside every mount, so it is no step of an op (OpJournal.h): a crash before this
  * leaves the root behind, and the step, run again, skips what it did and then records itself. False with OutError.
  */
-[[nodiscard]] FRT_CORE_API bool RecordMigration (const std::filesystem::path& Root, FStringView Step, IVcsProvider* Provider,
+[[nodiscard]] FRT_CORE_API bool RecordMigration (
+	const std::filesystem::path& Root,
+	FStringView Step,
+	IVcsProvider* Provider,
 	FString* OutError = nullptr);
 
 /**
@@ -220,8 +240,11 @@ struct SMigrationsFile
  * but the root is ahead, not behind: its message says to open it with a newer engine and names no migration, which
  * could not read the file either, and OutNewerEngine (when given) is set so that a host offers no migration.
  */
-[[nodiscard]] FRT_CORE_API std::optional<SDiagnostic> FindMigrationGap (const std::filesystem::path& Root, FStringView RootMountPath,
-	bool bEngine, bool* OutNewerEngine = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<SDiagnostic> FindMigrationGap (
+	const std::filesystem::path& Root,
+	FStringView RootMountPath,
+	bool bEngine,
+	bool* OutNewerEngine = nullptr);
 
 /**
  * The MIG001 gate's switch, [Assets] MigrationGate, MigrationGateDefault when no layer sets it: on, since the engine

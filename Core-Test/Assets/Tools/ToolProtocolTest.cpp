@@ -45,16 +45,16 @@ namespace
 class CMemoryPipe final : public platform::IToolPipe
 {
 public:
-	[[nodiscard]] FStringView GetName () const override { return "\\\\.\\pipe\\frt-test-memory"; }
-	bool WaitForClient (uint32, uint32) override { return true; }
+	[[nodiscard]] virtual FStringView GetName () const override { return "\\\\.\\pipe\\frt-test-memory"; }
+	virtual bool WaitForClient (uint32, uint32) override { return true; }
 
-	bool Write (std::span<const uint8> Bytes) override
+	virtual bool Write (std::span<const uint8> Bytes) override
 	{
 		Written.insert(Written.end(), Bytes.begin(), Bytes.end());
 		return true;
 	}
 
-	platform::EPipeRead ReadExact (std::span<uint8> Out, uint32) override
+	virtual platform::EPipeRead ReadExact (std::span<uint8> Out, uint32) override
 	{
 		ReadSizes.push_back(Out.size());
 		if (Incoming.size() - ReadAt < Out.size())
@@ -70,13 +70,16 @@ public:
 		return platform::EPipeRead::Ok;
 	}
 
-	void Close () override {}
+	virtual void Close () override {}
 
 	void Feed (std::span<const uint8> Bytes) { Incoming.insert(Incoming.end(), Bytes.begin(), Bytes.end()); }
 
 	void FeedLength (uint32 Length)
 	{
-		const uint8 header[4] = { static_cast<uint8>(Length), static_cast<uint8>(Length >> 8u), static_cast<uint8>(Length >> 16u), static_cast<uint8>(Length >> 24u) };
+		const uint8 header[4] = {
+			static_cast<uint8>(Length), static_cast<uint8>(Length >> 8u), static_cast<uint8>(Length >> 16u),
+			static_cast<uint8>(Length >> 24u)
+		};
 		Feed(header);
 	}
 
@@ -86,6 +89,7 @@ public:
 	std::vector<size_t> ReadSizes;
 	bool bTimeoutWhenShort = false;
 };
+
 
 SToolReply MakeExported (uint64 Id)
 {
@@ -199,7 +203,8 @@ TEST(ToolProtocolTest, AFrameIsItsLittleEndianLengthThenItsBytes)
 	EXPECT_FALSE(WriteToolFrame(pipe, ""));
 
 	// Two frames back to back read back in order, a non-ASCII one included; the length counts bytes.
-	const FString second = WriteToolExport(SToolExportMessage { 3u, "C:/Проєкт/Корабель.blend", "C:/DDC/Tmp/Tools/1-2/p1/export/3", {}, 0u, false });
+	const FString second = WriteToolExport(
+		SToolExportMessage { 3u, "C:/Проєкт/Корабель.blend", "C:/DDC/Tmp/Tools/1-2/p1/export/3", {}, 0u, false });
 	pipe.Feed(frame);
 	pipe.Feed(EncodeToolFrame(second));
 	FString read;
@@ -276,7 +281,12 @@ TEST(ToolProtocolTest, EveryMessageRoundTrips)
 	request.Id = 0xFFFF'FFFF'0000'0001ull;
 	request.Source = "C:/Проєкт/Ресурси/Корабель \"нове\" \\ 1.blend";
 	request.OutDir = "C:/DDC/Tmp/Tools/4242-1d9a/p1/export/7";
-	request.Settings = { { "Scene", "Друга сцена" }, { "Collection", "" }, { "ApplyModifiers", "true" }, { "IncludeHidden", "false" } };
+	request.Settings = {
+		{ "Scene", "Друга сцена" },
+		{ "Collection", "" },
+		{ "ApplyModifiers", "true" },
+		{ "IncludeHidden", "false" }
+	};
 	request.DelayMs = 250u;
 	request.bCrash = true;
 	const FString requestJson = WriteToolExport(request);
@@ -309,7 +319,8 @@ TEST(ToolProtocolTest, EveryMessageRoundTrips)
 
 	// Fields a reader does not know are ignored (a later script may add some).
 	SToolReply extraBack;
-	ASSERT_TRUE(ParseToolReply(WithField(exportedJson, "warnings", "[],\"elapsed_ms\":12"), 7u, extraBack, error)) << error.CStr();
+	ASSERT_TRUE(ParseToolReply(WithField(exportedJson, "warnings", "[],\"elapsed_ms\":12"), 7u, extraBack, error))
+		<< error.CStr();
 	EXPECT_TRUE(extraBack.Warnings.empty());
 }
 
@@ -341,7 +352,8 @@ TEST(ToolProtocolTest, AMalformedFrameIsAProtocolError)
 	expectRefused(WithField(exported, "exists", "\"yes\""), "'exists' is not true or false");
 	expectRefused(WithField(exported, "ino", "-1"), "'ino' is not an unsigned");
 	expectRefused(WithField(exported, "ino", "18446744073709551616"), "'ino' is not an unsigned");
-	expectRefused("{\"type\":\"exported\",\"id\":7,\"files\":[],\"inputs\":[],\"warnings\":[]}", "'passthrough' is missing");
+	expectRefused(
+		"{\"type\":\"exported\",\"id\":7,\"files\":[],\"inputs\":[],\"warnings\":[]}", "'passthrough' is missing");
 	expectRefused("{\"type\":\"failed\",\"id\":7}", "'message' is missing");
 
 	EXPECT_FALSE(ParseToolHello("{\"type\":\"hello\",\"version_string\":\"5.3.1\"}", hello, error));
@@ -352,7 +364,8 @@ TEST(ToolProtocolTest, AMalformedFrameIsAProtocolError)
 	EXPECT_TRUE(error.Contains("'hash_randomization'")) << error.CStr();
 	EXPECT_FALSE(ParseToolHello(WriteToolExport(SToolExportMessage {}), hello, error)) << "an export is no hello";
 
-	EXPECT_FALSE(ParseToolExport(WithField(WriteToolExport(SToolExportMessage { 1u, "C:/a.blend", "C:/out", {}, 0u, false }), "settings", "[]"),
+	EXPECT_FALSE(ParseToolExport(
+		WithField(WriteToolExport(SToolExportMessage { 1u, "C:/a.blend", "C:/out", {}, 0u, false }), "settings", "[]"),
 		request, error));
 	EXPECT_TRUE(error.Contains("'settings' is not an object")) << error.CStr();
 	EXPECT_FALSE(ReadToolMessageType("{\"id\":1}").has_value());
@@ -376,18 +389,25 @@ TEST(ToolProtocolTest, AReplyWithAnUnknownIdIsRefused)
 
 TEST(ToolProtocolTest, AFileNameOutsideTheExportDirectoryIsRefused)
 {
-	for (const FStringView good : { FStringView("export.gltf"), FStringView("textures/a b.png"), FStringView("Текстура.png"), FStringView("a..b.png"),
-			 FStringView(".hidden"), FStringView("x/y/z.bin"), FStringView("CONSOLE.png"), FStringView("com.png"), FStringView("COM10.bin"),
-			 FStringView("nul_map.png"), FStringView("COM\xC2\xB4.png"), FStringView("LPT\xC2\xB9\xC2\xB9.bin"), FStringView("CONIN.png"),
-			 FStringView("CONOUT$x.png") })
+	for (const FStringView good : {
+		FStringView("export.gltf"), FStringView("textures/a b.png"), FStringView("Текстура.png"),
+		FStringView("a..b.png"), FStringView(".hidden"), FStringView("x/y/z.bin"), FStringView("CONSOLE.png"),
+		FStringView("com.png"), FStringView("COM10.bin"), FStringView("nul_map.png"),
+		FStringView("COM\xC2\xB4.png"), FStringView("LPT\xC2\xB9\xC2\xB9.bin"), FStringView("CONIN.png"),
+		FStringView("CONOUT$x.png")
+	})
 	{
 		EXPECT_TRUE(IsSafeToolFileName(good)) << good.GetData();
 	}
-	for (const FStringView bad : { FStringView(""), FStringView("/abs.png"), FStringView("C:/x.png"), FStringView("C:x.png"), FStringView("\\\\server\\x.png"),
-			 FStringView("a\\b.png"), FStringView(".."), FStringView("../x.bin"), FStringView("a/../b"), FStringView("a/.."), FStringView("./a"),
-			 FStringView("a//b"), FStringView("a/"), FStringView("file.png:stream"), FStringView("a\nb"), FStringView("a\tb"), FStringView("CON"),
-			 FStringView("nul.png"), FStringView("textures/Aux.tar.gz"), FStringView("COM1.bin"), FStringView("lpt9"), FStringView("prn .png"),
-			 FStringView("COM\xC2\xB9.png"), FStringView("lpt\xC2\xB2"), FStringView("LPT\xC2\xB3.bin"), FStringView("conin$"), FStringView("CONOUT$.txt") })
+	for (const FStringView bad : {
+		FStringView(""), FStringView("/abs.png"), FStringView("C:/x.png"), FStringView("C:x.png"),
+		FStringView("\\\\server\\x.png"), FStringView("a\\b.png"), FStringView(".."), FStringView("../x.bin"),
+		FStringView("a/../b"), FStringView("a/.."), FStringView("./a"), FStringView("a//b"), FStringView("a/"),
+		FStringView("file.png:stream"), FStringView("a\nb"), FStringView("a\tb"), FStringView("CON"),
+		FStringView("nul.png"), FStringView("textures/Aux.tar.gz"), FStringView("COM1.bin"), FStringView("lpt9"),
+		FStringView("prn .png"), FStringView("COM\xC2\xB9.png"), FStringView("lpt\xC2\xB2"),
+		FStringView("LPT\xC2\xB3.bin"), FStringView("conin$"), FStringView("CONOUT$.txt")
+	})
 	{
 		EXPECT_FALSE(IsSafeToolFileName(bad)) << bad.GetData();
 	}
@@ -395,7 +415,10 @@ TEST(ToolProtocolTest, AFileNameOutsideTheExportDirectoryIsRefused)
 	FString error;
 	SToolReply reply;
 	const FString exported = WriteToolReply(MakeExported(7u));
-	for (const FStringView files : { FStringView("[\"../x.bin\"]"), FStringView("[\"C:/x.bin\"]"), FStringView("[\"/x.bin\"]"), FStringView("[\"a\\\\b.bin\"]") })
+	for (const FStringView files : {
+		FStringView("[\"../x.bin\"]"), FStringView("[\"C:/x.bin\"]"), FStringView("[\"/x.bin\"]"),
+		FStringView("[\"a\\\\b.bin\"]")
+	})
 	{
 		EXPECT_FALSE(ParseToolReply(WithField(exported, "files", files), 7u, reply, error)) << files.GetData();
 		EXPECT_TRUE(error.Contains("is not relative to the export directory")) << error.CStr();
@@ -403,7 +426,8 @@ TEST(ToolProtocolTest, AFileNameOutsideTheExportDirectoryIsRefused)
 
 	SToolReply notWritten = MakeExported(7u);
 	notWritten.PassThrough[0].File = "other.png";
-	EXPECT_FALSE(ParseToolReply(WriteToolReply(notWritten), 7u, reply, error)) << "a pass-through file must be one of the files";
+	EXPECT_FALSE(ParseToolReply(WriteToolReply(notWritten), 7u, reply, error))
+		<< "a pass-through file must be one of the files";
 	EXPECT_TRUE(error.Contains("is not one of the files written")) << error.CStr();
 
 	SToolReply upward = MakeExported(7u);
@@ -418,7 +442,8 @@ TEST(ToolProtocolTest, AFileNameOutsideTheExportDirectoryIsRefused)
 
 	SToolReply relativeSource = MakeExported(7u);
 	relativeSource.PassThrough[0].Source = "textures/a.png";
-	EXPECT_FALSE(ParseToolReply(WriteToolReply(relativeSource), 7u, reply, error)) << "the script resolves Blender's '//' paths";
+	EXPECT_FALSE(ParseToolReply(WriteToolReply(relativeSource), 7u, reply, error))
+		<< "the script resolves Blender's '//' paths";
 	EXPECT_TRUE(error.Contains("is not an absolute path")) << error.CStr();
 }
 
@@ -482,7 +507,8 @@ TEST(ToolProtocolTest, TheBlenderLaunchIsItsGoldenText)
 		"\"P:\\\\DDC\\\\Tmp\\\\Tools\\\\4242-1dc3e1f2a3b4c5d\\\\p7\\\\export\\\\7\",\"settings\":{\"Scene\":\"Main\",\"Collection\":\"Hull\",\"ApplyModifiers\":"
 		"\"true\",\"IncludeHidden\":\"false\"}}";
 	EXPECT_EQ(DescribeBlenderLaunch(launch), Golden);
-	EXPECT_TRUE(DescribeBlenderLaunch(launch).Contains(GetBlenderBridgeVersion().ToString().View())) << "the text holds the GUID";
+	EXPECT_TRUE(DescribeBlenderLaunch(launch).Contains(GetBlenderBridgeVersion().ToString().View()))
+		<< "the text holds the GUID";
 }
 
 // Decisions 16 and 18: Blender's hello becomes the identity "<version> <build[:12]> io_scene_gltf2 <exporter>"; a hello whose
@@ -507,7 +533,8 @@ TEST(ToolProtocolTest, BlendersHelloIsItsIdentityAndABuildThatIsNoHashIsRefused)
 	ASSERT_TRUE(desc.ReadHello(hello, version, why)) << why.CStr();
 	EXPECT_EQ(version, "5.3.1 unknown io_scene_gltf2 5.3.43");
 
-	for (const FStringView build : { FStringView("6dba84d904e\xD0\x96"), FStringView("6dba 84d904e6"), FStringView("") })
+	for (const FStringView build :
+		{ FStringView("6dba84d904e\xD0\x96"), FStringView("6dba 84d904e6"), FStringView("") })
 	{
 		hello.BuildHash = FString(build);
 		version.Clear();

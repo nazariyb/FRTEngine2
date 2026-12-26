@@ -183,8 +183,11 @@ CWorkerPool::TaskPtr CWorkerPool::PopQueuedLocked ()
 
 // ---- Tasks ----
 
-uint64 CWorkerPool::Submit (EWorkPriority Priority, uint64 CancelGroup, TUniqueFunction<void ()> Work,
-	TUniqueFunction<void ()> Completion)
+uint64 CWorkerPool::Submit (
+	EWorkPriority Priority,
+	uint64 CancelGroup,
+	TUniqueFunction<void()> Work,
+	TUniqueFunction<void()> Completion)
 {
 	frt_assert(Work.IsSet());
 	frt_assert(static_cast<uint32>(Priority) < WorkPriorityCount);
@@ -467,7 +470,7 @@ bool CWorkerPool::WaitForCompletions (double TimeoutSeconds)
 	return CompletionEvent.wait_for(lock, std::chrono::duration<double>(TimeoutSeconds), woken);
 }
 
-bool CWorkerPool::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds)
+bool CWorkerPool::PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds)
 {
 	frt_assert(IsOwnerThread());
 	const auto start = std::chrono::steady_clock::now();

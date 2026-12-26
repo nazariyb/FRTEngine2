@@ -54,7 +54,9 @@ hash::SContentHash HashOf (FStringView Text)
 
 SBuildStepId MakeStep (uint32 Number, FStringView Builder = "Texture")
 {
-	return SBuildStepId{ FString::Format("9fc0d4010bbf28b4594072e72b86{:04x}", Number), FString(Builder), FString(), "D3D12" };
+	return SBuildStepId {
+		FString::Format("9fc0d4010bbf28b4594072e72b86{:04x}", Number), FString(Builder), FString(), "D3D12"
+	};
 }
 
 // A KeyBlob as a builder writes one; Settings varies it.
@@ -73,17 +75,26 @@ SBuildStateEntry MakeEntry (const SBuildStepId& Step, uint32 Settings, uint32 Ve
 	SBuildStateEntry entry;
 	entry.Step = Step;
 	entry.KeyBlob = MakeKeyBlob(Step.Builder, Settings);
-	entry.Inputs = { SDdcInput{ "File", FString::Format("/Project/Include{}.h", Version), HashOf(FString::Format("v{}", Version)), 100u + Version } };
+	entry.Inputs = {
+		SDdcInput {
+			"File", FString::Format("/Project/Include{}.h", Version), HashOf(FString::Format("v{}", Version)),
+			100u + Version
+		}
+	};
 	entry.Key = HashOf(FString::Format("key {} {}", Step.Asset, Version));
 	entry.Status = EBuildStatus::Ok;
 	// M6: the Key's values in chunk order (an inline Header in the record, an external zstd Data value) and the source's
 	// stamp (decision 36).
 	const FString keyText = entry.Key.ToString();
 	entry.Locations = {
-		SDdcValueLocation { FString::Format("Records/{}/{}/{}.rec", Step.Builder, keyText.View().Left(2u), keyText), 61u + Version, 76u, 76u,
-			EChunkCodec::None, HashOf(FString::Format("header {}", Version)) },
-		SDdcValueLocation { FString::Format("Values/ab/cd/{}.val", HashOf(FString::Format("data {}", Version)).ToString()), 36u, 70000u,
-			300000u + Version, EChunkCodec::Zstd, HashOf(FString::Format("data {}", Version)) },
+		SDdcValueLocation {
+			FString::Format("Records/{}/{}/{}.rec", Step.Builder, keyText.View().Left(2u), keyText), 61u + Version, 76u,
+			76u, EChunkCodec::None, HashOf(FString::Format("header {}", Version))
+		},
+		SDdcValueLocation {
+			FString::Format("Values/ab/cd/{}.val", HashOf(FString::Format("data {}", Version)).ToString()), 36u, 70000u,
+			300000u + Version, EChunkCodec::Zstd, HashOf(FString::Format("data {}", Version))
+		},
 	};
 	entry.Source.Hash = HashOf(FString::Format("source {}", Version));
 	entry.Source.Size = 300000u + Version;
@@ -144,7 +155,9 @@ std::vector<uint8> ToVersion2 (std::span<const uint8> Bytes)
 			ADD_FAILURE() << "no record at " << offset;
 			return {};
 		}
-		record_frames::AppendFrame(version2, frame->Kind, frame->Kind == 1u ? frame->Payload.first(frame->Payload.size() - 8u) : frame->Payload);
+		record_frames::AppendFrame(
+			version2, frame->Kind,
+			frame->Kind == 1u ? frame->Payload.first(frame->Payload.size() - 8u) : frame->Payload);
 		offset += frame->Size;
 	}
 	return version2;
@@ -176,10 +189,11 @@ const bool bJournalCrashRegistered = test::RegisterChildMode("journal-crash", &R
 class BuildStateTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Стан збірки 构建 😀 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Стан збірки 构建 😀 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -188,7 +202,7 @@ protected:
 		JournalPath = GetBuildJournalPath(Dir);
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -206,11 +220,11 @@ protected:
 
 TEST(BuildStepIdTest, TextFormIsOneTokenAndRoundTrips)
 {
-	const SBuildStepId plain{ "9fc0d4010bbf28b4594072e72b8655ab", "Texture", "", "D3D12" };
+	const SBuildStepId plain { "9fc0d4010bbf28b4594072e72b8655ab", "Texture", "", "D3D12" };
 	EXPECT_EQ(plain.ToString(), "9fc0d4010bbf28b4594072e72b8655ab|Texture||D3D12");
 	EXPECT_EQ(SBuildStepId::Parse(plain.ToString()), plain);
 
-	const SBuildStepId odd{ "id", "Translate:Model.Gltf", "mesh:Body 01|%x", "Win64\tD3D12 Ш" };
+	const SBuildStepId odd { "id", "Translate:Model.Gltf", "mesh:Body 01|%x", "Win64\tD3D12 Ш" };
 	const FString text = odd.ToString();
 	EXPECT_EQ(text, "id|Translate:Model.Gltf|mesh:Body%2001%7C%25x|Win64%09D3D12%20Ш");
 	EXPECT_FALSE(text.Contains(' '));
@@ -262,7 +276,8 @@ TEST_F(BuildStateTest, EntriesRoundTripAndTheLatestRecordWins)
 
 	CBuildStateLog reopened;
 	ASSERT_TRUE(reopened.Open(LogPath, &error)) << error.CStr();
-	ExpectSameEntry(reopened.Find(MakeStep(1u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), newer, true);
+	ExpectSameEntry(
+		reopened.Find(MakeStep(1u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), newer, true);
 	ExpectSameEntry(reopened.Find(MakeStep(2u, "DataTable")).value_or(SBuildStateEntry()), second, false);
 	EXPECT_EQ(reopened.FindKeyBlob(MakeStaticKey(first.KeyBlob)), first.KeyBlob);   // older blobs stay until Compact
 
@@ -315,7 +330,9 @@ TEST_F(BuildStateTest, KeyBlobsAreStoredOncePerDistinctBlob)
 	// The second entry shares the first one's blob: only its step record was written.
 	EXPECT_LT(afterSecond - afterFirst, afterThird - afterSecond);
 	EXPECT_EQ(log.GetStats().KeyBlobs, 2u);
-	EXPECT_EQ(log.Find(MakeStep(2u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()).KeyBlob, MakeKeyBlob("Texture", 7u));
+	EXPECT_EQ(
+		log.Find(MakeStep(2u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()).KeyBlob,
+		MakeKeyBlob("Texture", 7u));
 
 	// An entry without a blob keeps its StaticKey as given.
 	SBuildStateEntry bare = MakeEntry(MakeStep(4u), 9u, 1u);
@@ -388,7 +405,8 @@ TEST_F(BuildStateTest, ATornTailIsIgnoredAndLaterAppendsAreFound)
 	CBuildStateLog reopened;
 	ASSERT_TRUE(reopened.Open(LogPath, &error)) << error.CStr();
 	ExpectSameEntry(reopened.Find(MakeStep(1u)).value_or(SBuildStateEntry()), v1, false);
-	ExpectSameEntry(reopened.Find(MakeStep(2u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), other, true);
+	ExpectSameEntry(
+		reopened.Find(MakeStep(2u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), other, true);
 
 	// The only record of a step torn away: a miss.
 	bytes = ReadBytes(LogPath);
@@ -572,7 +590,9 @@ TEST_F(BuildStateTest, AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInV
 	const std::optional<std::vector<hash::SContentHash>> none = CBuildStateLog::ReadKeys(LogPath, &error);
 	ASSERT_TRUE(none.has_value()) << error.CStr();
 	EXPECT_TRUE(none->empty()) << "a version-2 step record ends at its source stamp";
-	EXPECT_TRUE(CBuildStateLog::ReadEntries(LogPath, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }, &error)) << error.CStr();
+	EXPECT_TRUE(
+		CBuildStateLog::ReadEntries(LogPath, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }, &error))
+		<< error.CStr();
 
 	// Read-only readers of the version-2 log: its latest records, with no stamp.
 	ASSERT_TRUE(platform::WriteFileBytes(LogPath, version2));
@@ -585,7 +605,8 @@ TEST_F(BuildStateTest, AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInV
 	{
 		SCOPED_TRACE(read == EBuildStateRead::WithKeyBlob ? "with KeyBlobs" : "without KeyBlobs");
 		std::vector<SBuildStateEntry> entries;
-		ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); }, &error, read))
+		ASSERT_TRUE(CBuildStateLog::ReadEntries(
+			LogPath, [&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); }, &error, read))
 			<< error.CStr();
 		ASSERT_EQ(entries.size(), expected.size());
 		for (size_t i = 0u; i < entries.size(); ++i)
@@ -601,7 +622,8 @@ TEST_F(BuildStateTest, AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInV
 		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
 		for (const SBuildStateEntry& entry : expected)
 		{
-			ExpectSameEntry(log.Find(entry.Step, EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), entry, true);
+			ExpectSameEntry(
+				log.Find(entry.Step, EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), entry, true);
 		}
 		const SBuildStateLogStats stats = log.GetStats();
 		EXPECT_EQ(stats.Steps, 3u);
@@ -668,15 +690,18 @@ TEST_F(BuildStateTest, TheAnalyzeStampRoundTripsAndAStepRecordMayGrowAtItsEnd)
 		expectAll(log);
 	}
 	std::vector<SBuildStateEntry> read;
-	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error))
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(
+		LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error))
 		<< error.CStr();
 	ASSERT_EQ(read.size(), 3u);
 	ExpectSameEntry(read[0], zero, false);
 	ExpectSameEntry(read[1], high, false);
 	ExpectSameEntry(read[2], mixed, false);
 	read.clear();
-	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error,
-		EBuildStateRead::WithKeyBlob)) << error.CStr();
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(
+		LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error,
+		EBuildStateRead::WithKeyBlob))
+		<< error.CStr();
 	ASSERT_EQ(read.size(), 3u);
 	ExpectSameEntry(read[0], zero, true);
 	ExpectSameEntry(read[1], high, true);
@@ -718,7 +743,8 @@ TEST_F(BuildStateTest, TheAnalyzeStampRoundTripsAndAStepRecordMayGrowAtItsEnd)
 		EXPECT_EQ(log.GetStats().BadRanges, 0u);
 		ASSERT_TRUE(log.Compact(&error)) << error.CStr();
 	}
-	EXPECT_EQ(ReadBytes(LogPath), lengthened) << "Compact copies each latest record whole: the later revision's field stays";
+	EXPECT_EQ(ReadBytes(LogPath), lengthened)
+		<< "Compact copies each latest record whole: the later revision's field stays";
 
 	const std::vector<uint8> shorter(payload.begin(), payload.end() - 1);
 	rewrite(shorter);
@@ -764,18 +790,26 @@ TEST_F(BuildStateTest, ValueNamesAndFileStampsRoundTripAndARecordWithoutThemEnds
 		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
 		ASSERT_TRUE(log.Append(plain, &error)) << error.CStr();
 		ASSERT_TRUE(log.Append(translate, &error)) << error.CStr();
-		expectBoth(log.Find(MakeStep(1u)).value_or(SBuildStateEntry()), log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
+		expectBoth(
+			log.Find(MakeStep(1u)).value_or(SBuildStateEntry()),
+			log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
 	}
 	{
 		CBuildStateLog log;
 		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
 		ASSERT_TRUE(log.LoadIndex(&error)) << error.CStr();
-		expectBoth(log.Find(MakeStep(1u)).value_or(SBuildStateEntry()), log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
+		expectBoth(
+			log.Find(MakeStep(1u)).value_or(SBuildStateEntry()),
+			log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
 		ASSERT_TRUE(log.Compact(&error)) << error.CStr();
-		expectBoth(log.Find(MakeStep(1u)).value_or(SBuildStateEntry()), log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
+		expectBoth(
+			log.Find(MakeStep(1u)).value_or(SBuildStateEntry()),
+			log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
 	}
 	std::vector<SBuildStateEntry> read;
-	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error)) << error.CStr();
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(
+		LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error))
+		<< error.CStr();
 	ASSERT_EQ(read.size(), 2u);
 	expectBoth(read[0], read[1]);
 
@@ -843,7 +877,8 @@ TEST_F(BuildStateTest, ReadEntriesGivesTheLatestRecordsWithoutWritingTheLog)
 	ASSERT_TRUE(before.has_value());
 
 	std::vector<SBuildStateEntry> read;
-	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error))
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(
+		LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error))
 		<< error.CStr();
 	ASSERT_EQ(read.size(), 2u);
 	ExpectSameEntry(read[0], second, false);   // step order: ...0001 before ...0002
@@ -860,7 +895,8 @@ TEST_F(BuildStateTest, ReadEntriesGivesTheLatestRecordsWithoutWritingTheLog)
 	const std::filesystem::path foreign = Dir / "Foreign.log";
 	ASSERT_TRUE(platform::WriteFileText(foreign, "not a build state log at all"));
 	error.Clear();
-	EXPECT_FALSE(CBuildStateLog::ReadEntries(foreign, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }, &error));
+	EXPECT_FALSE(
+		CBuildStateLog::ReadEntries(foreign, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }, &error));
 	EXPECT_TRUE(error.Contains("not a build state log")) << error.CStr();
 	EXPECT_EQ(platform::ReadFileText(foreign), FString("not a build state log at all"));
 }
@@ -937,7 +973,8 @@ TEST_F(BuildStateTest, AStepTooLargeForARecordKeepsItsFirstDiagnosticsOrIsRefuse
 			EXPECT_EQ(Found->Diagnostics[i].Len(), megabyte.Len()) << "line " << i;
 		}
 		const size_t leftOut = chatty.Diagnostics.size() - (Found->Diagnostics.size() - 1u);
-		EXPECT_TRUE(Found->Diagnostics.back().StartsWith(FString::Format("... {} more diagnostic lines left out", leftOut)))
+		EXPECT_TRUE(
+			Found->Diagnostics.back().StartsWith(FString::Format("... {} more diagnostic lines left out", leftOut)))
 			<< Found->Diagnostics.back().CStr();
 	};
 	expectFirstLines(log.Find(MakeStep(1u)));
@@ -960,7 +997,8 @@ TEST_F(BuildStateTest, AStepTooLargeForARecordKeepsItsFirstDiagnosticsOrIsRefuse
 	SBuildStateEntry manyInputs = MakeEntry(MakeStep(2u), 2u, 3u);
 	for (uint32 i = 0u; i < 17u; ++i)
 	{
-		manyInputs.Inputs.push_back(SDdcInput{ "File", FString::Format("/Project/{}/", i) + megabyte, HashOf("input"), 1u });
+		manyInputs.Inputs.push_back(
+			SDdcInput { "File", FString::Format("/Project/{}/", i) + megabyte, HashOf("input"), 1u });
 	}
 	error.Clear();
 	EXPECT_FALSE(log.Append(manyInputs, &error));
@@ -998,9 +1036,13 @@ TEST_F(BuildStateTest, IndexLoadAndAppendStayWithinTheirBudgets)
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		SBuildStateEntry& entry = entries[i];
-		entry.Step = SBuildStepId{ FString::Format("{:032x}", i * 2654435761u), "Texture", FString(), "D3D12" };
+		entry.Step = SBuildStepId { FString::Format("{:032x}", i * 2654435761u), "Texture", FString(), "D3D12" };
 		entry.KeyBlob = blobs[i % blobs.size()];
-		entry.Inputs = { SDdcInput{ "File", FString::Format("/Project/Textures/T_{}.png", i), HashOf(FString::Format("{}", i)), i } };
+		entry.Inputs = {
+			SDdcInput {
+				"File", FString::Format("/Project/Textures/T_{}.png", i), HashOf(FString::Format("{}", i)), i
+			}
+		};
 		entry.Key = HashOf(FString::Format("key {}", i));
 	}
 
@@ -1029,7 +1071,8 @@ TEST_F(BuildStateTest, IndexLoadAndAppendStayWithinTheirBudgets)
 		loadMs = (std::min)(loadMs, stats.IndexLoadMs);
 		if (attempt == 0u)
 		{
-			ExpectSameEntry(reopened.Find(entries[count / 2u].Step, EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()),
+			ExpectSameEntry(
+				reopened.Find(entries[count / 2u].Step, EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()),
 				entries[count / 2u], true);
 		}
 	}
@@ -1070,7 +1113,7 @@ TEST_F(BuildStateTest, AStepThatBeganAndNeverEndedIsReportedCrashed)
 
 	CBuildJournal journal;
 	ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
-	EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId>{ MakeStep(3u) });
+	EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId> { MakeStep(3u) });
 	EXPECT_TRUE(journal.IsCrashed(MakeStep(3u)));
 	EXPECT_FALSE(journal.IsCrashed(MakeStep(1u)));
 
@@ -1093,7 +1136,8 @@ TEST_F(BuildStateTest, ACrashedStepStaysCrashedUntilRetriedOrEnded)
 	{
 		CBuildJournal journal;
 		ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
-		EXPECT_EQ(journal.GetCrashedSteps(), (std::vector<SBuildStepId>{ MakeStep(1u), MakeStep(2u) })) << "restart " << restart;
+		EXPECT_EQ(journal.GetCrashedSteps(), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(2u) }))
+			<< "restart " << restart;
 	}
 	{
 		CBuildJournal journal;
@@ -1105,7 +1149,7 @@ TEST_F(BuildStateTest, ACrashedStepStaysCrashedUntilRetriedOrEnded)
 	{
 		CBuildJournal journal;
 		ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
-		EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId>{ MakeStep(2u) });
+		EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId> { MakeStep(2u) });
 		// Its source changed and it built to its end: no longer crashed either.
 		ASSERT_TRUE(journal.BeginStep(MakeStep(2u), &error));
 		ASSERT_TRUE(journal.EndStep(MakeStep(2u), EBuildStatus::Ok, &error));
@@ -1122,12 +1166,13 @@ TEST_F(BuildStateTest, ATornJournalLineIsIgnored)
 	const FString step1 = MakeStep(1u).ToString();
 	const FString step2 = MakeStep(2u).ToString();
 	// Step 1 began; step 2's B line was cut by the crash in the middle of its write; junk lines too.
-	ASSERT_TRUE(platform::WriteFileText(JournalPath, FString::Format("B {} 2026-10-24T10:00:00Z\nX junk\nE\nB not|a step\nB {} 2026-10",
-		step1, step2)));
+	ASSERT_TRUE(platform::WriteFileText(
+		JournalPath,
+		FString::Format("B {} 2026-10-24T10:00:00Z\nX junk\nE\nB not|a step\nB {} 2026-10", step1, step2)));
 	FString error;
 	CBuildJournal journal;
 	ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
-	EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId>{ MakeStep(1u) });
+	EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId> { MakeStep(1u) });
 }
 
 // M6 (decision 54): a B line carries the StaticKey its step began under, so the build service refuses a crashed step
@@ -1177,9 +1222,13 @@ TEST_F(BuildStateTest, ABeginLineCarriesItsStaticKeyAndReadCrashedStepsWritesNot
 // owner's builder and is left out, while an older one is crashed, and so is one whose line has no time to tell by.
 TEST_F(BuildStateTest, ReadCrashedStepsLeavesOutTheStepsBegunAtOrAfterAGivenTime)
 {
-	ASSERT_TRUE(platform::WriteFileText(JournalPath, FString::Format("B {} 2026-10-24T09:59:59Z\nB {} 2026-10-24T10:00:00Z\n"
-		"B {} 2026-10-24T10:00:01Z\nB {}\nB {} not-a-time\n", MakeStep(1u).ToString(), MakeStep(2u).ToString(), MakeStep(3u).ToString(),
-		MakeStep(4u).ToString(), MakeStep(5u).ToString())));
+	ASSERT_TRUE(platform::WriteFileText(
+		JournalPath,
+		FString::Format(
+			"B {} 2026-10-24T09:59:59Z\nB {} 2026-10-24T10:00:00Z\n"
+			"B {} 2026-10-24T10:00:01Z\nB {}\nB {} not-a-time\n",
+			MakeStep(1u).ToString(), MakeStep(2u).ToString(), MakeStep(3u).ToString(), MakeStep(4u).ToString(),
+			MakeStep(5u).ToString())));
 	const auto read = [this] (FStringView BegunBefore)
 	{
 		std::vector<SBuildStepId> steps;
@@ -1189,7 +1238,8 @@ TEST_F(BuildStateTest, ReadCrashedStepsLeavesOutTheStepsBegunAtOrAfterAGivenTime
 		}
 		return steps;
 	};
-	EXPECT_EQ(read({}), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(2u), MakeStep(3u), MakeStep(4u), MakeStep(5u) }));
+	EXPECT_EQ(
+		read({}), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(2u), MakeStep(3u), MakeStep(4u), MakeStep(5u) }));
 	EXPECT_EQ(read("2026-10-24T10:00:00Z"), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(4u), MakeStep(5u) }));
 	EXPECT_EQ(read("2020-01-01T00:00:00Z"), (std::vector<SBuildStepId> { MakeStep(4u), MakeStep(5u) }));
 }
@@ -1197,14 +1247,15 @@ TEST_F(BuildStateTest, ReadCrashedStepsLeavesOutTheStepsBegunAtOrAfterAGivenTime
 // The real thing: a process that begins a step and dies without a chance to clean up.
 TEST_F(BuildStateTest, AProcessThatDiesInAStepLeavesItCrashed)
 {
-	const SBuildStepId step{ "9fc0d4010bbf28b4594072e72b8655ab", "Translate:Model.Gltf", "mesh:Body 01", "" };
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "journal-crash", FString::FromPath(JournalPath),
-		step.ToString() };
+	const SBuildStepId step { "9fc0d4010bbf28b4594072e72b8655ab", "Translate:Model.Gltf", "mesh:Body 01", "" };
+	const std::vector<FString> arguments = {
+		FString(test::ChildModeSwitch) + "journal-crash", FString::FromPath(JournalPath), step.ToString()
+	};
 	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments);
 	ASSERT_EQ(child.ExitCode, 7) << child.Errors.CStr();
 
 	FString error;
 	CBuildJournal journal;
 	ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
-	EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId>{ step });
+	EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId> { step });
 }

@@ -33,8 +33,12 @@ public:
 	CTestProcess& operator= (const CTestProcess&) = delete;
 
 	// False (with the reason in *OutError) if it could not be started. WorkingDir empty: this process's.
-	bool Start (const std::filesystem::path& Executable, std::span<const FString> Arguments, bool bKeepInputOpen = false,
-		const std::filesystem::path& WorkingDir = {}, FString* OutError = nullptr);
+	bool Start (
+		const std::filesystem::path& Executable,
+		std::span<const FString> Arguments,
+		bool bKeepInputOpen = false,
+		const std::filesystem::path& WorkingDir = {},
+		FString* OutError = nullptr);
 
 	// The end of the child's input.
 	void CloseInput ();
@@ -61,6 +65,7 @@ private:
 	std::filesystem::path ErrorFile;
 };
 
+
 // One run to its end: CTestProcess Start, CloseInput, Wait.
 struct SProcessResult
 {
@@ -69,8 +74,12 @@ struct SProcessResult
 	FString Errors;
 };
 
-SProcessResult RunProcess (const std::filesystem::path& Executable, std::span<const FString> Arguments,
-	const std::filesystem::path& WorkingDir = {}, std::chrono::milliseconds Timeout = std::chrono::seconds(60));
+
+SProcessResult RunProcess (
+	const std::filesystem::path& Executable,
+	std::span<const FString> Arguments,
+	const std::filesystem::path& WorkingDir = {},
+	std::chrono::milliseconds Timeout = std::chrono::seconds(60));
 
 // Calls Condition every few milliseconds until it returns true or Timeout passes; its last answer.
 template <typename F>

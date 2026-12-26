@@ -66,6 +66,7 @@ FString AsText (std::span<const uint8> Bytes)
 	return FString(FStringView(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size())));
 }
 
+
 /**
  * The fake tool importer's door to the world: ReadSource and RunTool, the latter forwarding to CExternalTools::Run with the
  * source filled as the build service fills it (piece S maps the reported paths; here each input's mount path is its leaf).
@@ -73,30 +74,38 @@ FString AsText (std::span<const uint8> Bytes)
 class CToolContext final : public IBuildContext
 {
 public:
-	explicit CToolContext (std::filesystem::path InSource) : Source(std::move(InSource)) {}
+	explicit CToolContext (std::filesystem::path InSource)
+		: Source(std::move(InSource))
+	{}
 
-	std::span<const uint8> ReadSource () override { return {}; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { return {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	EInputResult GetIntermediate (FStringView, SBlobView&) override { return EInputResult::Missing; }
-	bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+	virtual std::span<const uint8> ReadSource () override { return {}; }
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
+	virtual reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
+	virtual SAssetId ResolvePath (FStringView, FStringView) override { return {}; }
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+	virtual EInputResult GetIntermediate (FStringView, SBlobView&) override { return EInputResult::Missing; }
+
+	virtual bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
 	}
 
-	EInputResult RunTool (const SToolRequest& Request, SToolResult& Out) override
+	virtual EInputResult RunTool (const SToolRequest& Request, SToolResult& Out) override
 	{
 		SToolRequest request = Request;
 		request.Source = FString::FromPath(Source);
@@ -111,7 +120,7 @@ public:
 		return EInputResult::Ok;
 	}
 
-	bool HasTranslate () const override { return true; }
+	virtual bool HasTranslate () const override { return true; }
 
 	std::filesystem::path Source;
 	STargetView Target;
@@ -124,10 +133,11 @@ public:
 class FakeExternalToolTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Інструмент 工具 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Інструмент 工具 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -136,7 +146,7 @@ protected:
 		ASSERT_TRUE(platform::WriteFileBytes(Source, Bytes("a ship")));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 #if FRT_WITH_DEV_TOOLS
 		CExternalTools::Get().ResetForTest();
@@ -166,7 +176,8 @@ TEST_F(FakeExternalToolTest, DescribeToolUnavailableWritesTheOneImp010Text)
 	SToolStatus status;
 	status.Info = CExternalTools::GetToolInfos()[0];
 	EXPECT_EQ(FStringView(status.Info.Name), FStringView("Blender"));
-	EXPECT_EQ(DescribeToolUnavailable(status), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
+	EXPECT_EQ(
+		DescribeToolUnavailable(status), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
 	status.Reason = "Blender 4.1 is older than 4.2";
 	EXPECT_EQ(DescribeToolUnavailable(status), "Blender 4.1 is older than 4.2");
 	status.bAvailable = true;
@@ -222,8 +233,10 @@ TEST_F(FakeExternalToolTest, TheSeamsToolIsLocatedOnceAndRunsItsRequests)
 	test::CFakeExternalTool cold;
 	cold.SetColdCache(true);
 	tools.SetToolForTest(&cold);
-	EXPECT_FALSE(tools.GetStatus("FakeTool").Identity.has_value()) << "a cold identity cache: no Version before a start";
-	EXPECT_EQ(tools.GetStatus("FakeTool").ScriptHash, cold.GetIdentity().ScriptHash) << "the script's hash is known without an identity";
+	EXPECT_FALSE(tools.GetStatus("FakeTool").Identity.has_value())
+		<< "a cold identity cache: no Version before a start";
+	EXPECT_EQ(tools.GetStatus("FakeTool").ScriptHash, cold.GetIdentity().ScriptHash)
+		<< "the script's hash is known without an identity";
 	EXPECT_EQ(tools.EnsureIdentity("FakeTool"), cold.GetIdentity());
 	EXPECT_EQ(cold.GetStarts(), 1u) << "EnsureIdentity started a process for its hello";
 	EXPECT_EQ(tools.GetStatus("FakeTool").Identity, cold.GetIdentity());
@@ -262,7 +275,8 @@ TEST_F(FakeExternalToolTest, AFirstLocateBumpsNoGenerationAndAChangeDoes)
 	EXPECT_FALSE(third.bAvailable);
 	EXPECT_EQ(DescribeToolUnavailable(third), "FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
 	EXPECT_GT(third.Generation, second.Generation);
-	EXPECT_EQ(third.ScriptHash, updated.ScriptHash) << "a missing tool's script hash is known: the label index's key needs it";
+	EXPECT_EQ(third.ScriptHash, updated.ScriptHash)
+		<< "a missing tool's script hash is known: the label index's key needs it";
 	EXPECT_NE(third.ScriptHash, hash::SContentHash {});
 
 	// The script edited while the tool is missing: the status takes its hash, and the generation moves.
@@ -276,7 +290,9 @@ TEST_F(FakeExternalToolTest, AFirstLocateBumpsNoGenerationAndAChangeDoes)
 	EXPECT_GT(fourth.Generation, third.Generation) << "a changed script moves the generation, available or not";
 	Fake.SetMissing();
 	tools.Reconfigure(SToolSettings {});
-	EXPECT_EQ(DescribeToolUnavailable(tools.GetStatus("FakeTool")), "FakeTool not found: set `[Tools] FakeToolExe=` in `Local/UserSettings.ini`");
+	EXPECT_EQ(
+		DescribeToolUnavailable(tools.GetStatus("FakeTool")),
+		"FakeTool not found: set `[Tools] FakeToolExe=` in `Local/UserSettings.ini`");
 	tools.Reconfigure(SToolSettings {});
 	EXPECT_EQ(tools.GetStatus("FakeTool").Generation, tools.GetGeneration()) << "the same answer again bumps nothing";
 
@@ -379,7 +395,10 @@ TEST_F(FakeExternalToolTest, TheLatchHoldsRequestsUntilTheTestLetsThemThrough)
 			return CExternalTools::Get().Run(MakeRequest(true), result);
 		});
 	};
-	const auto heldReach = [this] (uint32 Count) { return test::WaitUntil([&] { return Fake.GetHeld() == Count; }, std::chrono::seconds(10)); };
+	const auto heldReach = [this] (uint32 Count)
+	{
+		return test::WaitUntil([&] { return Fake.GetHeld() == Count; }, std::chrono::seconds(10));
+	};
 	std::future<EBuildResult> first = run();
 	ASSERT_TRUE(heldReach(1u));
 	std::future<EBuildResult> second = run();
@@ -531,8 +550,11 @@ TEST_F(FakeExternalToolTest, TheFakeToolImporterWritesItsIntermediateAndLabelsFr
 	ASSERT_NE(intermediate, nullptr);
 	ASSERT_NE(labels, nullptr);
 	EXPECT_EQ(AsText(intermediate->Bytes), "export.gltf\n12\n{\"asset\":{}}export.bin\n3\nxyz");
-	EXPECT_EQ(AsText(labels->Bytes), FString("{\"label\":\"part:export.gltf\"}\n{\"label\":\"part:export.bin\"}\n"
-		"{\"input\":\"/Project/Бібліотека.blend\",\"exists\":true}\n{\"input\":\"/Project/Gone.png\",\"exists\":false}\n"));
+	EXPECT_EQ(
+		AsText(labels->Bytes),
+		FString(
+			"{\"label\":\"part:export.gltf\"}\n{\"label\":\"part:export.bin\"}\n"
+			"{\"input\":\"/Project/Бібліотека.blend\",\"exists\":true}\n{\"input\":\"/Project/Gone.png\",\"exists\":false}\n"));
 	ASSERT_EQ(Fake.GetRequests().size(), 1u);
 	EXPECT_EQ(FStringView(Fake.GetRequests()[0].Tool), FStringView("FakeTool"));
 	EXPECT_EQ(Fake.GetRequests()[0].Source, FString::FromPath(Source));

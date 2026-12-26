@@ -119,7 +119,8 @@ TEST(GpuRangeAllocatorTest, TheBestFitIsTheSmallestFreeRangeThenTheLowerHeapThen
 	EXPECT_FALSE(allocator.Free(heap0[5]));
 	EXPECT_FALSE(allocator.Free(heap0[6]));
 	EXPECT_FALSE(allocator.Free(heap1[2]));
-	EXPECT_EQ(Take(allocator, Unit), (SGpuHeapRange { 1u, 2u * Unit, Unit })) << "heap 1's 1-unit hole before heap 0's 2-unit one";
+	EXPECT_EQ(Take(allocator, Unit), (SGpuHeapRange { 1u, 2u * Unit, Unit }))
+		<< "heap 1's 1-unit hole before heap 0's 2-unit one";
 	EXPECT_EQ(Take(allocator, Unit), (SGpuHeapRange { 1u, 7u * Unit, Unit }));
 	EXPECT_EQ(Take(allocator, Unit), (SGpuHeapRange { 0u, 5u * Unit, Unit })) << "heap 0's 2 units before heap 2's 5";
 	EXPECT_EQ(Take(allocator, Unit), (SGpuHeapRange { 0u, 6u * Unit, Unit }));
@@ -245,6 +246,7 @@ struct SModel
 		std::map<uint64, uint64> Live;   // offset -> bytes
 	};
 
+
 	uint64 BlockBytes = 0u;
 	std::map<uint32, SHeap> Heaps;   // live heaps only
 
@@ -334,16 +336,19 @@ struct SModel
 	}
 };
 
+
 struct SStep
 {
 	CGpuRangeAllocator::SAllocation Allocation;
 	bool bFreedEmpty = false;
+
 	bool operator== (const SStep& Other) const
 	{
 		return Allocation.Range == Other.Allocation.Range && Allocation.bNewHeap == Other.Allocation.bNewHeap
 			&& Allocation.NewHeapBytes == Other.Allocation.NewHeapBytes && bFreedEmpty == Other.bFreedEmpty;
 	}
 };
+
 
 // The seeded sequence: Operations allocations and frees over BlockBytes blocks, checked against the model at every step.
 // Returns every answer, in order, for the determinism comparison.
@@ -366,14 +371,17 @@ std::vector<SStep> RunSequence (uint64 Seed, uint32 Operations, uint64 BlockByte
 			const uint64 alignment = std::min(alignments[random() % std::size(alignments)], BlockBytes);
 			const uint32 kind = static_cast<uint32>(random() % 100u);
 			// Mostly small, some large, a few past a block (dedicated).
-			const uint64 bytes = kind < 70u ? 1u + random() % (3u * Unit) : kind < 97u ? 1u + random() % (BlockBytes / 2u)
+			const uint64 bytes = kind < 70u ? 1u + random() % (3u * Unit)
+				: kind < 97u ? 1u + random() % (BlockBytes / 2u)
 				: BlockBytes + 1u + random() % (2u * BlockBytes);
 			const CGpuRangeAllocator::SAllocation expected = model.Expect(bytes, alignment);
 			step.Allocation = allocator.Allocate(bytes, alignment);
-			EXPECT_TRUE(step.Allocation.Range == expected.Range && step.Allocation.bNewHeap == expected.bNewHeap
+			EXPECT_TRUE(
+				step.Allocation.Range == expected.Range && step.Allocation.bNewHeap == expected.bNewHeap
 				&& step.Allocation.NewHeapBytes == expected.NewHeapBytes)
-				<< "operation " << op << ": " << bytes << " bytes at " << alignment << " went to heap " << step.Allocation.Range.Heap << " offset "
-				<< step.Allocation.Range.Offset << ", the best fit is heap " << expected.Range.Heap << " offset " << expected.Range.Offset;
+				<< "operation " << op << ": " << bytes << " bytes at " << alignment << " went to heap "
+				<< step.Allocation.Range.Heap << " offset " << step.Allocation.Range.Offset << ", the best fit is heap "
+				<< expected.Range.Heap << " offset " << expected.Range.Offset;
 			model.Apply(step.Allocation);
 			live.push_back(step.Allocation.Range);
 		}
@@ -431,6 +439,7 @@ std::vector<SStep> RunSequence (uint64 Seed, uint32 Operations, uint64 BlockByte
 	return steps;
 }
 }
+
 
 TEST(GpuRangeAllocatorTest, ASeededSequenceOfTenThousandOperationsIsDeterministicAndEveryChoiceIsTheBestFit)
 {

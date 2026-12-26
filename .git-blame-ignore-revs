@@ -1,0 +1,11 @@
+# Commits that changed the layout of the code and nothing else: blame shows who wrote a line before them. GitHub reads this
+# file by itself, Git once this ran in the clone's main checkout:
+#
+#     git config blame.ignoreRevsFile "$(git rev-parse --show-toplevel)/.git-blame-ignore-revs"
+#
+# The name alone, without its folder, makes blame fail in every checkout older than this file. For one call:
+#
+#     git blame --ignore-revs-file .git-blame-ignore-revs <file>
+
+# Lay out every C++ file with FRT.bat style --all --fix (2026-12-26)
+81abda91fb87bccf4ae386a146a15f119414be6d

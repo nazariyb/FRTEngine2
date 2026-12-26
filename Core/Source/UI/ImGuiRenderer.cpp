@@ -15,7 +15,8 @@
 // What the program's input layout, the uploads and the index format read (imgui.h:3327, 3367-3372, which
 // UI/ImGuiConfig.h leaves as they are), and the invalid id ToSlot and ToTextureId keep free (imgui.h:351-352).
 static_assert(sizeof(ImDrawVert) == 20u, "ImDrawVert is the program's 20-byte vertex");
-static_assert(offsetof(ImDrawVert, pos) == 0u && offsetof(ImDrawVert, uv) == 8u && offsetof(ImDrawVert, col) == 16u,
+static_assert(
+	offsetof(ImDrawVert, pos) == 0u && offsetof(ImDrawVert, uv) == 8u && offsetof(ImDrawVert, col) == 16u,
 	"ImDrawVert's position, uv and colour are the program's POSITION, TEXCOORD and COLOR at 0, 8 and 16");
 static_assert(sizeof(ImDrawIdx) == 2u, "ImDrawIdx is 16-bit: the index buffer is R16_UINT");
 static_assert(ImTextureID_Invalid == 0u, "ImGui's invalid texture id is 0: an id is a bindless slot + 1");
@@ -31,9 +32,7 @@ namespace
 // sampler callbacks are called as any user callback is and write the selector of the render state Render publishes:
 // each body differs from the other two, so identical-code folding never merges them and the editor's nearest callback
 // cannot run as another.
-void DrawCallbackResetRenderState (const ImDrawList*, const ImDrawCmd*)
-{
-}
+void DrawCallbackResetRenderState (const ImDrawList*, const ImDrawCmd*) {}
 
 void DrawCallbackSetSamplerLinear (const ImDrawList*, const ImDrawCmd*)
 {
@@ -60,7 +59,9 @@ CImGuiRenderer::~CImGuiRenderer ()
 	frt_assert(!Device);
 }
 
-void CImGuiRenderer::Init (graphics::rhi::CDevice& InDevice, graphics::rhi::CPipelineLibrary& InPipelines,
+void CImGuiRenderer::Init (
+	graphics::rhi::CDevice& InDevice,
+	graphics::rhi::CPipelineLibrary& InPipelines,
 	nvrhi::Format TargetFormat)
 {
 	frt_assert(!Device);
@@ -123,12 +124,12 @@ void CImGuiRenderer::Render (graphics::CRenderContext& Context, nvrhi::IFramebuf
 	frt_assert(targetInfo == pipeline->getFramebufferInfo());
 	UploadGeometry(Context, DrawData);
 
-	nvrhi::GraphicsState state{};
+	nvrhi::GraphicsState state {};
 	SImGuiRenderState renderState;
 	SetupRenderState(Context, pipeline, Target, DrawData, state, renderState);
 	// The viewport of ImGui's DX12 backend, in its floats (its lines 259-265), and one scissor per command beside it.
-	const nvrhi::Viewport viewport(DrawData.DisplaySize.x * DrawData.FramebufferScale.x,
-		DrawData.DisplaySize.y * DrawData.FramebufferScale.y);
+	const nvrhi::Viewport viewport(
+		DrawData.DisplaySize.x * DrawData.FramebufferScale.x, DrawData.DisplaySize.y * DrawData.FramebufferScale.y);
 	const uint32 slotCapacity = Device->GetBindless().GetCapacity();
 
 	ImGuiPlatformIO& platformIo = ImGui::GetPlatformIO();
@@ -153,8 +154,8 @@ void CImGuiRenderer::Render (graphics::CRenderContext& Context, nvrhi::IFramebuf
 				continue;
 			}
 
-			const std::optional<nvrhi::Rect> scissor = MakeScissor(command.ClipRect, DrawData.DisplayPos,
-				DrawData.FramebufferScale);
+			const std::optional<nvrhi::Rect> scissor =
+				MakeScissor(command.ClipRect, DrawData.DisplayPos, DrawData.FramebufferScale);
 			if (!scissor)
 			{
 				continue;
@@ -174,8 +175,8 @@ void CImGuiRenderer::Render (graphics::CRenderContext& Context, nvrhi::IFramebuf
 			// Its flush finds nothing pending, nvrhi records only what changed since its last state set (the scissor,
 			// or nothing), and b0 is pushed whole.
 			Context.SetGraphicsState(state);
-			Context.CommandList->drawIndexed(MakeDrawArguments(command.ElemCount, command.IdxOffset, command.VtxOffset,
-				globalIdx, globalVtx));
+			Context.CommandList->drawIndexed(
+				MakeDrawArguments(command.ElemCount, command.IdxOffset, command.VtxOffset, globalIdx, globalVtx));
 		}
 		globalIdx += static_cast<uint32>(list->IdxBuffer.Size);
 		globalVtx += static_cast<uint32>(list->VtxBuffer.Size);
@@ -241,8 +242,14 @@ graphics::rhi::SGraphicsPipelineDesc CImGuiRenderer::MakePipelineDesc (nvrhi::Fo
 	constexpr uint32 stride = static_cast<uint32>(sizeof(ImDrawVert));
 	const auto attribute = [] (const char* Name, nvrhi::Format Format, size_t Offset)
 	{
-		return nvrhi::VertexAttributeDesc().setName(Name).setFormat(Format).setArraySize(1u).setBufferIndex(0u)
-			.setOffset(static_cast<uint32>(Offset)).setElementStride(stride).setIsInstanced(false);
+		return nvrhi::VertexAttributeDesc()
+			.setName(Name)
+			.setFormat(Format)
+			.setArraySize(1u)
+			.setBufferIndex(0u)
+			.setOffset(static_cast<uint32>(Offset))
+			.setElementStride(stride)
+			.setIsInstanced(false);
 	};
 	// UI/ImGui.hlsl's pair, as the final pass names its own (PostProcess.cpp). Against the PSO of ImGui's DX12 backend:
 	// the same three elements, the blend (SrcAlpha, InvSrcAlpha, Add; One, InvSrcAlpha, Add) on all eight targets,
@@ -283,31 +290,41 @@ SImGuiDrawConstants CImGuiRenderer::MakeDrawConstants (const ImVec2& DisplayPos,
 	return constants;
 }
 
-std::optional<nvrhi::Rect> CImGuiRenderer::MakeScissor (const ImVec4& ClipRect, const ImVec2& DisplayPos,
+std::optional<nvrhi::Rect> CImGuiRenderer::MakeScissor (
+	const ImVec4& ClipRect,
+	const ImVec2& DisplayPos,
 	const ImVec2& FramebufferScale)
 {
 	// As ImGui's DX12 backend clips (its lines 425-432): the clip rectangle in framebuffer pixels, skipped when empty,
 	// each coordinate truncated as its (LONG) casts truncate. nvrhi's Rect takes minX, maxX, minY, maxY (nvrhi.h:136),
 	// and passes it on as it is under the scissor test (d3d12-graphics.cpp:633-639).
-	const ImVec2 clipMin((ClipRect.x - DisplayPos.x) * FramebufferScale.x,
-		(ClipRect.y - DisplayPos.y) * FramebufferScale.y);
-	const ImVec2 clipMax((ClipRect.z - DisplayPos.x) * FramebufferScale.x,
-		(ClipRect.w - DisplayPos.y) * FramebufferScale.y);
+	const ImVec2 clipMin(
+		(ClipRect.x - DisplayPos.x) * FramebufferScale.x, (ClipRect.y - DisplayPos.y) * FramebufferScale.y);
+	const ImVec2 clipMax(
+		(ClipRect.z - DisplayPos.x) * FramebufferScale.x, (ClipRect.w - DisplayPos.y) * FramebufferScale.y);
 	if (clipMax.x <= clipMin.x || clipMax.y <= clipMin.y)
 	{
 		return std::nullopt;
 	}
-	return nvrhi::Rect(static_cast<int>(clipMin.x), static_cast<int>(clipMax.x), static_cast<int>(clipMin.y),
+	return nvrhi::Rect(
+		static_cast<int>(clipMin.x), static_cast<int>(clipMax.x), static_cast<int>(clipMin.y),
 		static_cast<int>(clipMax.y));
 }
 
-nvrhi::DrawArguments CImGuiRenderer::MakeDrawArguments (uint32 ElemCount, uint32 IdxOffset, uint32 VtxOffset,
-	uint32 GlobalIdx, uint32 GlobalVtx)
+nvrhi::DrawArguments CImGuiRenderer::MakeDrawArguments (
+	uint32 ElemCount,
+	uint32 IdxOffset,
+	uint32 VtxOffset,
+	uint32 GlobalIdx,
+	uint32 GlobalVtx)
 {
 	// nvrhi records DrawIndexedInstanced(vertexCount, instanceCount, startIndexLocation, startVertexLocation,
 	// startInstanceLocation) (d3d12-graphics.cpp:569-574): the call of ImGui's DX12 backend (its line 438).
-	return nvrhi::DrawArguments().setVertexCount(ElemCount).setInstanceCount(1u)
-		.setStartIndexLocation(IdxOffset + GlobalIdx).setStartVertexLocation(VtxOffset + GlobalVtx)
+	return nvrhi::DrawArguments()
+		.setVertexCount(ElemCount)
+		.setInstanceCount(1u)
+		.setStartIndexLocation(IdxOffset + GlobalIdx)
+		.setStartVertexLocation(VtxOffset + GlobalVtx)
 		.setStartInstanceLocation(0u);
 }
 
@@ -341,10 +358,18 @@ nvrhi::TextureDesc CImGuiRenderer::MakeTextureDesc (uint32 Width, uint32 Height)
 	// in COPY_DEST. CDevice::CreateTexture writes its SRV into a bindless slot, the backend's R8G8B8A8_UNORM Texture2D
 	// view of every mip.
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::RGBA8_UNORM)
-		.setDimension(nvrhi::TextureDimension::Texture2D).setMipLevels(1u).setArraySize(1u).setSampleCount(1u)
-		.setIsRenderTarget(false).setIsUAV(false).setInitialState(nvrhi::ResourceStates::CopyDest)
-		.setKeepInitialState(false).setDebugName("ImGuiTexture");
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setDimension(nvrhi::TextureDimension::Texture2D)
+		.setMipLevels(1u)
+		.setArraySize(1u)
+		.setSampleCount(1u)
+		.setIsRenderTarget(false)
+		.setIsUAV(false)
+		.setInitialState(nvrhi::ResourceStates::CopyDest)
+		.setKeepInitialState(false)
+		.setDebugName("ImGuiTexture");
 	desc.isShaderResource = true;
 	return desc;
 }
@@ -354,16 +379,22 @@ nvrhi::BufferDesc CImGuiRenderer::MakeVertexBufferDesc (uint32 VertexCount)
 	// In GPU memory, as the scene's vertex buffers are (GpuScene.cpp), where ImGui's DX12 backend drew from an upload
 	// heap.
 	nvrhi::BufferDesc desc;
-	desc.setByteSize(static_cast<uint64>(VertexCount) * sizeof(ImDrawVert)).setIsVertexBuffer(true)
-		.setCpuAccess(nvrhi::CpuAccessMode::None).setKeepInitialState(false).setDebugName("ImGuiVertices");
+	desc.setByteSize(static_cast<uint64>(VertexCount) * sizeof(ImDrawVert))
+		.setIsVertexBuffer(true)
+		.setCpuAccess(nvrhi::CpuAccessMode::None)
+		.setKeepInitialState(false)
+		.setDebugName("ImGuiVertices");
 	return desc;
 }
 
 nvrhi::BufferDesc CImGuiRenderer::MakeIndexBufferDesc (uint32 IndexCount)
 {
 	nvrhi::BufferDesc desc;
-	desc.setByteSize(static_cast<uint64>(IndexCount) * sizeof(ImDrawIdx)).setIsIndexBuffer(true)
-		.setCpuAccess(nvrhi::CpuAccessMode::None).setKeepInitialState(false).setDebugName("ImGuiIndices");
+	desc.setByteSize(static_cast<uint64>(IndexCount) * sizeof(ImDrawIdx))
+		.setIsIndexBuffer(true)
+		.setCpuAccess(nvrhi::CpuAccessMode::None)
+		.setKeepInitialState(false)
+		.setDebugName("ImGuiIndices");
 	return desc;
 }
 
@@ -391,8 +422,8 @@ void CImGuiRenderer::UpdateTexture (graphics::CRenderContext& Context, ImTexture
 		// after the views' textures, so every slot keeps the number it had. One heap object per record, as
 		// BackendUserData points at it and must not move when the list grows.
 		std::unique_ptr<STextureRecord> record = std::make_unique<STextureRecord>();
-		record->Texture = Device->CreateTexture(MakeTextureDesc(static_cast<uint32>(Texture.Width),
-			static_cast<uint32>(Texture.Height)));
+		record->Texture = Device->CreateTexture(
+			MakeTextureDesc(static_cast<uint32>(Texture.Width), static_cast<uint32>(Texture.Height)));
 		Texture.SetTexID(ToTextureId(record->Texture.Srv));
 		Texture.BackendUserData = record.get();
 		Textures.push_back(std::move(record));
@@ -413,15 +444,15 @@ void CImGuiRenderer::UpdateTexture (graphics::CRenderContext& Context, ImTexture
 		// upload's first transition records nothing, as the backend left out its first barrier; every upload ends in
 		// PixelShaderResource, where the UI samples it.
 		const void* pixels = Texture.GetPixels();
-		Device->UploadTexture(Context.CommandList, record->Texture, &pixels, 1u,
-			nvrhi::ResourceStates::PixelShaderResource);
+		Device->UploadTexture(
+			Context.CommandList, record->Texture, &pixels, 1u, nvrhi::ResourceStates::PixelShaderResource);
 		Texture.SetStatus(ImTextureStatus_OK);
 	}
 
 	// Destroyed once unused for as many frames as can be in flight, as ImGui's DX12 backend destroys them (its lines
 	// 646-647).
-	if (Texture.Status == ImTextureStatus_WantDestroy &&
-		Texture.UnusedFrames >= static_cast<int>(graphics::rhi::MaxFramesInFlight))
+	if (Texture.Status == ImTextureStatus_WantDestroy
+		&& Texture.UnusedFrames >= static_cast<int>(graphics::rhi::MaxFramesInFlight))
 	{
 		DestroyTexture(Texture);
 	}
@@ -429,7 +460,8 @@ void CImGuiRenderer::UpdateTexture (graphics::CRenderContext& Context, ImTexture
 
 void CImGuiRenderer::DestroyTexture (ImTextureData& Texture)
 {
-	const auto record = std::find_if(Textures.begin(), Textures.end(),
+	const auto record = std::find_if(
+		Textures.begin(), Textures.end(),
 		[&Texture] (const std::unique_ptr<STextureRecord>& Record) { return Record.get() == Texture.BackendUserData; });
 	if (record != Textures.end())
 	{
@@ -445,8 +477,12 @@ void CImGuiRenderer::DestroyTexture (ImTextureData& Texture)
 
 bool CImGuiRenderer::IsOwnRecord (const void* BackendUserData) const
 {
-	return BackendUserData && std::any_of(Textures.begin(), Textures.end(),
-		[BackendUserData] (const std::unique_ptr<STextureRecord>& Record) { return Record.get() == BackendUserData; });
+	return BackendUserData
+		&& std::any_of(
+			Textures.begin(), Textures.end(), [BackendUserData] (const std::unique_ptr<STextureRecord>& Record)
+	{
+		return Record.get() == BackendUserData;
+	});
 }
 
 void CImGuiRenderer::UploadGeometry (graphics::CRenderContext& Context, const ImDrawData& DrawData)
@@ -494,14 +530,20 @@ void CImGuiRenderer::UploadGeometry (graphics::CRenderContext& Context, const Im
 
 	// Each buffer through CDevice::UploadBuffer on its own, the vertices first: a batch transition to CopyDest, nvrhi's
 	// copy from the frame list's upload pool, a batch transition to the state the draws read it in, each flushed alone.
-	Device->UploadBuffer(Context.CommandList, VertexBuffer, Vertices.data(),
-		static_cast<uint64>(vertexCount) * sizeof(ImDrawVert), 0u, nvrhi::ResourceStates::VertexBuffer);
-	Device->UploadBuffer(Context.CommandList, IndexBuffer, Indices.data(),
-		static_cast<uint64>(indexCount) * sizeof(ImDrawIdx), 0u, nvrhi::ResourceStates::IndexBuffer);
+	Device->UploadBuffer(
+		Context.CommandList, VertexBuffer, Vertices.data(), static_cast<uint64>(vertexCount) * sizeof(ImDrawVert), 0u,
+		nvrhi::ResourceStates::VertexBuffer);
+	Device->UploadBuffer(
+		Context.CommandList, IndexBuffer, Indices.data(), static_cast<uint64>(indexCount) * sizeof(ImDrawIdx), 0u,
+		nvrhi::ResourceStates::IndexBuffer);
 }
 
-void CImGuiRenderer::SetupRenderState (graphics::CRenderContext& Context, nvrhi::IGraphicsPipeline* Pipeline,
-	nvrhi::IFramebuffer* Target, const ImDrawData& DrawData, nvrhi::GraphicsState& State,
+void CImGuiRenderer::SetupRenderState (
+	graphics::CRenderContext& Context,
+	nvrhi::IGraphicsPipeline* Pipeline,
+	nvrhi::IFramebuffer* Target,
+	const ImDrawData& DrawData,
+	nvrhi::GraphicsState& State,
 	SImGuiRenderState& RenderState) const
 {
 	// The projection in b0's first four DWORDs and the sampler linear, as the setup of ImGui's DX12 backend set its 16
@@ -514,12 +556,12 @@ void CImGuiRenderer::SetupRenderState (graphics::CRenderContext& Context, nvrhi:
 
 	// Value-initialized, as the index buffer binding's format and offset have no initializer and nvrhi compares them
 	// (R6); the 16-bit indices are R16_UINT, never the scene's R32_UINT.
-	State = nvrhi::GraphicsState{};
+	State = nvrhi::GraphicsState {};
 	State.setPipeline(Pipeline).setFramebuffer(Target);
 	State.vertexBuffers = { nvrhi::VertexBufferBinding().setBuffer(VertexBuffer.Buffer).setSlot(0u).setOffset(0u) };
-	State.setIndexBuffer(nvrhi::IndexBufferBinding().setBuffer(IndexBuffer.Buffer).setFormat(nvrhi::Format::R16_UINT)
-		.setOffset(0u));
+	State.setIndexBuffer(
+		nvrhi::IndexBufferBinding().setBuffer(IndexBuffer.Buffer).setFormat(nvrhi::Format::R16_UINT).setOffset(0u));
 }
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

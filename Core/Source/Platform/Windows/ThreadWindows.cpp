@@ -15,11 +15,11 @@ int ToWin32Priority (EThreadPriority Priority) noexcept
 {
 	switch (Priority)
 	{
-	case EThreadPriority::Lowest:      return THREAD_PRIORITY_LOWEST;
-	case EThreadPriority::BelowNormal: return THREAD_PRIORITY_BELOW_NORMAL;
-	case EThreadPriority::Normal:      return THREAD_PRIORITY_NORMAL;
-	case EThreadPriority::AboveNormal: return THREAD_PRIORITY_ABOVE_NORMAL;
-	case EThreadPriority::Highest:     return THREAD_PRIORITY_HIGHEST;
+		case EThreadPriority::Lowest: return THREAD_PRIORITY_LOWEST;
+		case EThreadPriority::BelowNormal: return THREAD_PRIORITY_BELOW_NORMAL;
+		case EThreadPriority::Normal: return THREAD_PRIORITY_NORMAL;
+		case EThreadPriority::AboveNormal: return THREAD_PRIORITY_ABOVE_NORMAL;
+		case EThreadPriority::Highest: return THREAD_PRIORITY_HIGHEST;
 	}
 	return THREAD_PRIORITY_NORMAL;
 }
@@ -37,8 +37,8 @@ std::vector<ULONG> SelectCpuSets (uint64 AffinityMask)
 		return selected;
 	}
 	std::vector<uint8> buffer(length);
-	if (!GetSystemCpuSetInformation(reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buffer.data()), length, &length,
-		GetCurrentProcess(), 0u))
+	if (!GetSystemCpuSetInformation(
+		reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buffer.data()), length, &length, GetCurrentProcess(), 0u))
 	{
 		return selected;
 	}

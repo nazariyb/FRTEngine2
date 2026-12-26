@@ -97,6 +97,7 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+
 namespace frt::assets
 {
 class CRegistryStore;
@@ -110,22 +111,22 @@ inline constexpr uint32 SnapshotSectionEntryBytes = 32u;
 // Section ids, fixed in the file format (never renumbered; a removed section's id stays retired).
 enum class ESnapshotSection : uint32
 {
-	Mounts = 1,          // name, MountId, case rule per mount
-	Strings = 2,         // free text: target paths, companions, problem subjects, String tag values
-	Names = 3,           // interned names: path segments, labels, tag keys, Name tag values, field paths
+	Mounts = 1,    // name, MountId, case rule per mount
+	Strings = 2,   // free text: target paths, companions, problem subjects, String tag values
+	Names = 3,     // interned names: path segments, labels, tag keys, Name tag values, field paths
 	Folders = 4,
 	Files = 5,
-	RuleFiles = 6,       // mount, folder and RulesHash only
-	Assets = 7,          // records (and the importer-name table before them, former names after)
+	RuleFiles = 6,   // mount, folder and RulesHash only
+	Assets = 7,      // records (and the importer-name table before them, former names after)
 	SubEntry = 8,
 	Labels = 9,
-	Types = 10,          // per-file type index -> stable type name
-	TypeTables = 11,     // per type: name, TagSchemaHash, (configuration id, CodeStamp) pairs, keys by name, columns
-	Deps = 12,           // edges, companions and bundle members
-	Aliases = 13,        // per record with any: its aliases (M4; empty in M3)
-	FormerPaths = 14,    // per record with any: its former paths (STRINGS)
-	Metas = 15,          // meta copies by GUID: hash, source path, bytes (one zstd frame)
-	Tombstones = 16,     // by GUID: last path, hash, file identity, removal time
+	Types = 10,         // per-file type index -> stable type name
+	TypeTables = 11,    // per type: name, TagSchemaHash, (configuration id, CodeStamp) pairs, keys by name, columns
+	Deps = 12,          // edges, companions and bundle members
+	Aliases = 13,       // per record with any: its aliases (M4; empty in M3)
+	FormerPaths = 14,   // per record with any: its former paths (STRINGS)
+	Metas = 15,         // meta copies by GUID: hash, source path, bytes (one zstd frame)
+	Tombstones = 16,    // by GUID: last path, hash, file identity, removal time
 	Problems = 17,
 };
 
@@ -133,7 +134,9 @@ enum class ESnapshotSection : uint32
 [[nodiscard]] FRT_CORE_API std::optional<SGuid> ReadProjectId (const std::filesystem::path& OwnerRoot);
 // The id, created (a random GUID, written atomically) when there is none yet. Only a writer-lock holder
 // calls it; nullopt (with the reason) when the file cannot be written.
-[[nodiscard]] FRT_CORE_API std::optional<SGuid> ReadOrCreateProjectId (const std::filesystem::path& OwnerRoot, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<SGuid> ReadOrCreateProjectId (
+	const std::filesystem::path& OwnerRoot,
+	FString* OutError = nullptr);
 
 // The journal that belongs to a snapshot file: the same path with the extension ".journal"
 // (AssetRegistry.snapshot -> AssetRegistry.journal).
@@ -142,16 +145,18 @@ enum class ESnapshotSection : uint32
 
 // ---------------- Writing ----------------
 
+
 struct SSnapshotWriteStats
 {
-	double ExportMs = 0.0;       // CRegistryView::ExportImage (and the tombstones' pruning)
-	double EncodeMs = 0.0;       // sections, checksums
-	double WriteMs = 0.0;        // WriteFileAtomic (flushed to disk)
+	double ExportMs = 0.0;   // CRegistryView::ExportImage (and the tombstones' pruning)
+	double EncodeMs = 0.0;   // sections, checksums
+	double WriteMs = 0.0;    // WriteFileAtomic (flushed to disk)
 	uint64 Bytes = 0u;
-	uint64 JournalBase = 0u;     // the view's revision
+	uint64 JournalBase = 0u;   // the view's revision
 	uint32 Records = 0u;
 	uint32 PrunedTombstones = 0u;
 };
+
 
 // A tombstone is kept for 30 days (§5.3): a snapshot written later leaves it out, so the next load forgets it.
 inline constexpr int64 TombstoneLifetimeFileTicks = 30ll * 24ll * 3600ll * 10000000ll;
@@ -163,7 +168,10 @@ inline constexpr int64 TombstoneLifetimeFileTicks = 30ll * 24ll * 3600ll * 10000
 FRT_CORE_API uint32 PruneTombstones (SRegistryImage& Image, int64 NowFileTime);
 
 // The file's bytes for an image (EncodeSnapshot) - deterministic: one image gives one byte sequence.
-[[nodiscard]] FRT_CORE_API std::vector<uint8> EncodeSnapshot (const SRegistryImage& Image, const SGuid& ProjectId, uint64 JournalBase,
+[[nodiscard]] FRT_CORE_API std::vector<uint8> EncodeSnapshot (
+	const SRegistryImage& Image,
+	const SGuid& ProjectId,
+	uint64 JournalBase,
 	uint64 RulesBasis);
 
 /**
@@ -174,11 +182,18 @@ FRT_CORE_API uint32 PruneTombstones (SRegistryImage& Image, int64 NowFileTime);
  * CRegistryJournal::BeginRestart where the view is taken, CJournalRestart::Prepare on the same worker right
  * after this returns true, FinishRestart back on the store's owner thread (Journal.h, protocol step 3).
  */
-FRT_CORE_API bool WriteSnapshot (const CRegistryView& View, std::span<const MountId> Mounts, const std::filesystem::path& Path,
-	const SGuid& ProjectId, uint64 RulesBasis, FString* OutError = nullptr, SSnapshotWriteStats* OutStats = nullptr);
+FRT_CORE_API bool WriteSnapshot (
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	const std::filesystem::path& Path,
+	const SGuid& ProjectId,
+	uint64 RulesBasis,
+	FString* OutError = nullptr,
+	SSnapshotWriteStats* OutStats = nullptr);
 
 
 // ---------------- Loading ----------------
+
 
 /**
  * ProjectId is the owner root's id (ReadProjectId). A process that has none - ReadProjectId returned nullopt:
@@ -196,26 +211,28 @@ struct SSnapshotSource
 	uint64 RulesBasis = 0u;
 };
 
+
 enum class ESnapshotFileState : uint8
 {
-	Loaded,         // some of it is in the image (see the report for what was dropped)
-	Missing,        // no file (a first start)
-	Unreadable,     // the file could not be read
-	Rejected,       // not a snapshot of this format or project, or a section every other one needs is bad
+	Loaded,       // some of it is in the image (see the report for what was dropped)
+	Missing,      // no file (a first start)
+	Unreadable,   // the file could not be read
+	Rejected,     // not a snapshot of this format or project, or a section every other one needs is bad
 };
+
 
 struct SSnapshotFileReport
 {
 	std::filesystem::path Path;
 	ESnapshotFileState State = ESnapshotFileState::Missing;
-	FString Message;                                   // why it was not loaded, or what was dropped
+	FString Message;   // why it was not loaded, or what was dropped
 	uint64 Bytes = 0u;
 	uint64 JournalBase = 0u;
-	uint64 RulesBasis = 0u;                            // as the header stores it (0 = unknown)
-	std::vector<FString> Mounts;                       // mounts loaded from this file
-	std::vector<FString> SkippedMounts;                // in the file, not loaded (see Message)
-	std::vector<ESnapshotSection> DroppedSections;     // bad, or lost with a section they depend on
-	std::vector<FString> DroppedTypeTables;            // type tables dropped alone (bad, another TagSchemaHash or stamp)
+	uint64 RulesBasis = 0u;                          // as the header stores it (0 = unknown)
+	std::vector<FString> Mounts;                     // mounts loaded from this file
+	std::vector<FString> SkippedMounts;              // in the file, not loaded (see Message)
+	std::vector<ESnapshotSection> DroppedSections;   // bad, or lost with a section they depend on
+	std::vector<FString> DroppedTypeTables;          // type tables dropped alone (bad, another TagSchemaHash or stamp)
 	// Of DroppedTypeTables, those whose TagSchemaHash matched but whose stamp for the running configuration did not
 	// (decision 9: another build of the type's functions there, or none recorded for it yet).
 	std::vector<FString> StampDroppedTypeTables;
@@ -223,18 +240,19 @@ struct SSnapshotFileReport
 	// keys gathered again; also in DroppedSections.
 	bool bTypeTablesLayoutRefused = false;
 	uint32 Records = 0u;
-	uint32 StaleRecords = 0u;                          // flagged StaleTags with AnalyzeStamp 0 (see the header comment)
-	bool bRuleFilesDropped = false;                    // no RulesHash survived: the mounts re-evaluate every record
-	bool bRulesBasisChanged = false;                   // why, when the cause was SSnapshotSource::RulesBasis
+	uint32 StaleRecords = 0u;          // flagged StaleTags with AnalyzeStamp 0 (see the header comment)
+	bool bRuleFilesDropped = false;    // no RulesHash survived: the mounts re-evaluate every record
+	bool bRulesBasisChanged = false;   // why, when the cause was SSnapshotSource::RulesBasis
 
 	// The journal beside the snapshot.
 	bool bJournalFound = false;
-	bool bJournalUsed = false;                         // its header named this snapshot (ProjectId, JournalBase)
-	bool bJournalTornTail = false;                     // bytes after the last whole commit were dropped
-	uint32 JournalCommits = 0u;                        // commits replayed
+	bool bJournalUsed = false;       // its header named this snapshot (ProjectId, JournalBase)
+	bool bJournalTornTail = false;   // bytes after the last whole commit were dropped
+	uint32 JournalCommits = 0u;      // commits replayed
 	uint64 JournalBytes = 0u;
 	FString JournalMessage;
 };
+
 
 // What ReadSnapshots hands to AdoptSnapshots: one merged image, the journals' deltas in replay order and the
 // revision to adopt the image at (the newest JournalBase).
@@ -247,20 +265,21 @@ struct SLoadedSnapshots
 	std::vector<uint32> ValidatedAfter;
 	uint64 Revision = 0u;
 	std::vector<SSnapshotFileReport> Files;
-	double ReadMs = 0.0;         // file reads (on a pool, where files are read at once: the longest one)
-	double DecodeMs = 0.0;       // the rest: checksums, sections, merge, journals decoded
+	double ReadMs = 0.0;     // file reads (on a pool, where files are read at once: the longest one)
+	double DecodeMs = 0.0;   // the rest: checksums, sections, merge, journals decoded
 };
+
 
 struct SSnapshotLoadResult
 {
 	std::vector<SSnapshotFileReport> Files;
 	double ReadMs = 0.0;
 	double DecodeMs = 0.0;
-	double AdoptMs = 0.0;        // CRegistryStore::AdoptImage (every index rebuilt, targets resolved, CSR built)
-	double ReplayMs = 0.0;       // the journals' deltas committed
+	double AdoptMs = 0.0;    // CRegistryStore::AdoptImage (every index rebuilt, targets resolved, CSR built)
+	double ReplayMs = 0.0;   // the journals' deltas committed
 	double TotalMs = 0.0;
-	bool bAdoptedInBulk = false; // AdoptImage took the fresh-store path (false: replayed, or nothing to adopt)
-	uint32 Records = 0u;         // records in the store afterwards
+	bool bAdoptedInBulk = false;   // AdoptImage took the fresh-store path (false: replayed, or nothing to adopt)
+	uint32 Records = 0u;           // records in the store afterwards
 
 	[[nodiscard]] bool AnyLoaded () const noexcept
 	{
@@ -275,6 +294,7 @@ struct SSnapshotLoadResult
 	}
 };
 
+
 /**
  * Reads, checks and decodes the snapshot files and their journals into one image. Mounts: this process's
  * mounts (CMountTable's names, ids and case rules); each file's mounts are remapped to them by name. Empty:
@@ -283,17 +303,25 @@ struct SSnapshotLoadResult
  * checksums, independent sections and type tables too (RegistryParallel.h: the calling thread takes part, so
  * it may be one of Pool's workers); the result is the same either way.
  */
-[[nodiscard]] FRT_CORE_API SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::span<const SMountUpsert> Mounts = {},
+[[nodiscard]] FRT_CORE_API SLoadedSnapshots ReadSnapshots (
+	std::span<const SSnapshotSource> Sources,
+	std::span<const SMountUpsert> Mounts = {},
 	jobs::CWorkerPool* Pool = nullptr);
 
 // Adopts the image (when any file was loaded) and commits the journals' deltas in order. The store's owner
 // thread; meant for an empty store (a store that holds records gets the image replayed, which is slower).
 // Pool: CRegistryStore::AdoptImage's.
-FRT_CORE_API SSnapshotLoadResult AdoptSnapshots (CRegistryStore& Store, SLoadedSnapshots&& Loaded, jobs::CWorkerPool* Pool = nullptr);
+FRT_CORE_API SSnapshotLoadResult AdoptSnapshots (
+	CRegistryStore& Store,
+	SLoadedSnapshots&& Loaded,
+	jobs::CWorkerPool* Pool = nullptr);
 
 // ReadSnapshots, then AdoptSnapshots, timed as one load (§5.11 "snapshot + journal load, all indices").
-FRT_CORE_API SSnapshotLoadResult LoadSnapshots (CRegistryStore& Store, std::span<const SSnapshotSource> Sources,
-	std::span<const SMountUpsert> Mounts = {}, jobs::CWorkerPool* Pool = nullptr);
+FRT_CORE_API SSnapshotLoadResult LoadSnapshots (
+	CRegistryStore& Store,
+	std::span<const SSnapshotSource> Sources,
+	std::span<const SMountUpsert> Mounts = {},
+	jobs::CWorkerPool* Pool = nullptr);
 }
 
 

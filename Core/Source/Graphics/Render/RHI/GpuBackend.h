@@ -15,15 +15,18 @@ namespace frt
 class CWindow;
 }
 
+
 namespace frt::platform
 {
 struct SNativeFence;
 }
 
+
 namespace frt::graphics::rhi
 {
 class CLiveNvrhiObjects;
 struct SGpuTexture;
+
 
 // Queried once by the backend; passes read these to pick permutations. The integer encodings are
 // D3D12's (0x69 = SM 6.9, 11 = DXR tier 1.1), so the [renderer] line prints byte for byte as it did
@@ -39,8 +42,8 @@ struct SDeviceCaps
 	bool bInt64Atomics = false;
 	bool bInt64AtomicsOnHeapResources = false;   // 64-bit atomics on descriptor heap resources (OPTIONS11)
 	bool bEnhancedBarriers = false;
-	bool bShaderExecutionReordering = false;     // SM 6.9's HitObject: SM 6.9 and ray tracing tier 1.2
-	bool bSerActuallyReorders = false;           // the driver reorders, rather than accepting and ignoring it
+	bool bShaderExecutionReordering = false;   // SM 6.9's HitObject: SM 6.9 and ray tracing tier 1.2
+	bool bSerActuallyReorders = false;         // the driver reorders, rather than accepting and ignoring it
 	bool bOpacityMicromaps = false;
 	bool bTypedUavLoadAdditionalFormats = false;
 
@@ -48,6 +51,7 @@ struct SDeviceCaps
 	// What the path tracer needs: DXR tier 1.1, inline ray queries.
 	bool CanTrace () const { return RaytracingTier >= 11u; }
 };
+
 
 // A shader model by name, for the [renderer] line and the renderer's settings UI: D3D12's encoding,
 // with "<6.6" for anything older.
@@ -63,6 +67,7 @@ inline const char* ShaderModelName (uint32 Model)
 	}
 }
 
+
 // A display refresh rate in hertz, Numerator / Denominator; 0 / 1 lets the display choose.
 struct SRefreshRate
 {
@@ -70,13 +75,16 @@ struct SRefreshRate
 	uint32 Denominator = 1u;
 };
 
+
 // How many buffers the swap chain has: the backend keeps an engine texture and a framebuffer per buffer.
 inline constexpr uint32 SwapChainBufferCount = 3u;
+
 
 struct SBackendDesc
 {
 	CWindow* Window = nullptr;   // what the swap chain presents into; outlives the backend
 };
+
 
 /**
  * What nvrhi leaves to the application: creating the device, presenting, the frame clock and the

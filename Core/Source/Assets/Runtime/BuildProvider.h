@@ -12,6 +12,7 @@ namespace frt::reflect
 class CDataTree;
 }
 
+
 namespace frt::assets
 {
 enum class EPumpScope : uint8;   // Assets/Runtime/StreamableManager.h
@@ -37,6 +38,7 @@ enum class EEnsureResult : uint8
 	Building,   // scheduled or running; Ensure again after a Tick
 	Failed,     // the build failed or crashed (GetFailure says why): the slot is Failed with LOAD001
 };
+
 
 class IBuildProvider
 {
@@ -88,6 +90,6 @@ public:
 	 * through a shadow load, as for a catalog change (decision 37); a source edit reaches the manager through
 	 * ICatalog::DrainChanged instead. Main thread.
 	 */
-	virtual void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) = 0;
+	virtual void DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit) = 0;
 };
 }

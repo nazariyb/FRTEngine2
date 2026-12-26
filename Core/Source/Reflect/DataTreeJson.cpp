@@ -84,17 +84,17 @@ private:
 		const uint32 column = GetColumn();
 		switch (Peek())
 		{
-		case '{': return ReadObject();
-		case '[': return ReadArray();
-		case '"':
-		{
-			FString value;
-			return ReadString(value) && Builder.Scalar(value.View(), EScalarStyle::DoubleQuoted, line, column);
-		}
-		case 't': return ReadWord("true") && Builder.Scalar("true", EScalarStyle::Plain, line, column);
-		case 'f': return ReadWord("false") && Builder.Scalar("false", EScalarStyle::Plain, line, column);
-		case 'n': return ReadWord("null") && Builder.Null(line, column);
-		default: return ReadNumber(line, column);
+			case '{': return ReadObject();
+			case '[': return ReadArray();
+			case '"':
+			{
+				FString value;
+				return ReadString(value) && Builder.Scalar(value.View(), EScalarStyle::DoubleQuoted, line, column);
+			}
+			case 't': return ReadWord("true") && Builder.Scalar("true", EScalarStyle::Plain, line, column);
+			case 'f': return ReadWord("false") && Builder.Scalar("false", EScalarStyle::Plain, line, column);
+			case 'n': return ReadWord("null") && Builder.Null(line, column);
+			default: return ReadNumber(line, column);
 		}
 	}
 
@@ -234,42 +234,40 @@ private:
 			++Offset;
 			switch (escape)
 			{
-			case '"': Out.AppendChar('"'); break;
-			case '\\': Out.AppendChar('\\'); break;
-			case '/': Out.AppendChar('/'); break;
-			case 'b': Out.AppendChar('\b'); break;
-			case 'f': Out.AppendChar('\f'); break;
-			case 'n': Out.AppendChar('\n'); break;
-			case 'r': Out.AppendChar('\r'); break;
-			case 't': Out.AppendChar('\t'); break;
-			case 'u':
-			{
-				std::optional<char32_t> unit = ReadHex4();
-				if (!unit.has_value())
+				case '"': Out.AppendChar('"'); break;
+				case '\\': Out.AppendChar('\\'); break;
+				case '/': Out.AppendChar('/'); break;
+				case 'b': Out.AppendChar('\b'); break;
+				case 'f': Out.AppendChar('\f'); break;
+				case 'n': Out.AppendChar('\n'); break;
+				case 'r': Out.AppendChar('\r'); break;
+				case 't': Out.AppendChar('\t'); break;
+				case 'u':
 				{
-					return Fail("a \\u escape without four hex digits");
-				}
-				if (unicode::IsHighSurrogate(*unit) && Text.RightChop(Offset).StartsWith("\\u"))
-				{
-					const uint32 saved = Offset;
-					Offset += 2u;
-					const std::optional<char32_t> low = ReadHex4();
-					if (low.has_value() && unicode::IsLowSurrogate(*low))
+					std::optional<char32_t> unit = ReadHex4();
+					if (!unit.has_value())
 					{
-						unit = 0x10000u + ((*unit - 0xD800u) << 10u) + (*low - 0xDC00u);
+						return Fail("a \\u escape without four hex digits");
 					}
-					else
+					if (unicode::IsHighSurrogate(*unit) && Text.RightChop(Offset).StartsWith("\\u"))
 					{
-						Offset = saved;   // the next escape is read on its own
+						const uint32 saved = Offset;
+						Offset += 2u;
+						const std::optional<char32_t> low = ReadHex4();
+						if (low.has_value() && unicode::IsLowSurrogate(*low))
+						{
+							unit = 0x10000u + ((*unit - 0xD800u) << 10u) + (*low - 0xDC00u);
+						}
+						else
+						{
+							Offset = saved;   // the next escape is read on its own
+						}
 					}
+					char bytes[4];
+					Out.Append(FStringView(bytes, unicode::EncodeWtf8(*unit, bytes)));
+					break;
 				}
-				char bytes[4];
-				Out.Append(FStringView(bytes, unicode::EncodeWtf8(*unit, bytes)));
-				break;
-			}
-			default:
-				--Offset;
-				return Fail("an unknown escape in a string");
+				default: --Offset; return Fail("an unknown escape in a string");
 			}
 		}
 	}
@@ -383,6 +381,7 @@ private:
 	CDataTreeBuilder Builder;
 };
 }
+
 
 bool ParseJson (FStringView Text, CDataTree& Out, SDiagnostic* OutError)
 {

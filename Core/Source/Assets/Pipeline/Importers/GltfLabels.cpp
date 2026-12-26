@@ -30,7 +30,10 @@ int32 ParseHex4 (const char* Text) noexcept
 	for (uint32 i = 0u; i < 4u; ++i)
 	{
 		const char c = Text[i];
-		const int32 digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+		const int32 digit = c >= '0' && c <= '9' ? c - '0'
+			: c >= 'a' && c <= 'f' ? c - 'a' + 10
+			: c >= 'A' && c <= 'F' ? c - 'A' + 10
+			: -1;
 		if (digit < 0)
 		{
 			return -1;
@@ -45,6 +48,7 @@ uint32 IndexOf (const cgltf_data& Data, const cgltf_material* Material) noexcept
 {
 	return static_cast<uint32>(Material - Data.materials);
 }
+
 
 /**
  * Assimp's retrieval order (GltfLabels.h), node by node: Retrieve(node) reads its children first, depth first, each node
@@ -168,54 +172,55 @@ FString DecodeGltfJsonString (const char* Raw, bool& bOutReplaced)
 		read += 2;
 		switch (escape)
 		{
-		case 'b': decoded += '\b'; break;
-		case 'f': decoded += '\f'; break;
-		case 'r': decoded += '\r'; break;
-		case 'n': decoded += '\n'; break;
-		case 't': decoded += '\t'; break;
-		case 'u':
-		{
-			const int32 unit = ParseHex4(read);
-			char32_t codePoint = unicode::ReplacementCharacter;
-			if (unit < 0)
+			case 'b': decoded += '\b'; break;
+			case 'f': decoded += '\f'; break;
+			case 'r': decoded += '\r'; break;
+			case 'n': decoded += '\n'; break;
+			case 't': decoded += '\t'; break;
+			case 'u':
 			{
-				bOutReplaced = true;   // jsmn checks escapes; keep what follows as text
-			}
-			else if (unit >= 0xD800 && unit <= 0xDBFF)
-			{
-				read += 4;
-				const int32 low = read[0] == '\\' && read[1] == 'u' ? ParseHex4(read + 2) : -1;
-				if (low >= 0xDC00 && low <= 0xDFFF)
+				const int32 unit = ParseHex4(read);
+				char32_t codePoint = unicode::ReplacementCharacter;
+				if (unit < 0)
 				{
-					codePoint = static_cast<char32_t>(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
-					read += 6;
+					bOutReplaced = true;   // jsmn checks escapes; keep what follows as text
+				}
+				else if (unit >= 0xD800 && unit <= 0xDBFF)
+				{
+					read += 4;
+					const int32 low = read[0] == '\\' && read[1] == 'u' ? ParseHex4(read + 2) : -1;
+					if (low >= 0xDC00 && low <= 0xDFFF)
+					{
+						codePoint = static_cast<char32_t>(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+						read += 6;
+					}
+					else
+					{
+						bOutReplaced = true;
+					}
 				}
 				else
 				{
-					bOutReplaced = true;
+					read += 4;
+					if (unit >= 0xDC00 && unit <= 0xDFFF)
+					{
+						bOutReplaced = true;
+					}
+					else
+					{
+						codePoint = static_cast<char32_t>(unit);
+					}
 				}
+				const auto bytes = unicode::EncodeUtf8(codePoint, encoded);
+				decoded += FStringView(encoded, static_cast<uint32>(bytes));
+				break;
 			}
-			else
-			{
-				read += 4;
-				if (unit >= 0xDC00 && unit <= 0xDFFF)
-				{
-					bOutReplaced = true;
-				}
-				else
-				{
-					codePoint = static_cast<char32_t>(unit);
-				}
-			}
-			const auto bytes = unicode::EncodeUtf8(codePoint, encoded);
-			decoded += FStringView(encoded, static_cast<uint32>(bytes));
-			break;
-		}
-		default: decoded += escape; break;   // '"', '\\', '/'
+			default: decoded += escape; break;   // '"', '\\', '/'
 		}
 	}
 	return decoded;
 }
+
 
 namespace
 {
@@ -268,7 +273,8 @@ bool UsesExtension (const cgltf_data& Data, FStringView Name)
 	for (cgltf_size i = 0u; i < Data.extensions_used_count; ++i)
 	{
 		bool bReplaced = false;
-		if (Data.extensions_used[i] != nullptr && DecodeGltfJsonString(Data.extensions_used[i], bReplaced).View() == Name)
+		if (Data.extensions_used[i] != nullptr
+			&& DecodeGltfJsonString(Data.extensions_used[i], bReplaced).View() == Name)
 		{
 			return true;
 		}
@@ -300,9 +306,12 @@ constexpr ETranslatedImageSpace SlotSpaces[ModelMaterialSlotCount] = {
 	ETranslatedImageSpace::Srgb,     // Emissive
 	ETranslatedImageSpace::Linear,   // Occlusion
 };
-static_assert(static_cast<uint32>(EModelMaterialSlot::BaseColor) == 0u && static_cast<uint32>(EModelMaterialSlot::Normal) == 1u
-	&& static_cast<uint32>(EModelMaterialSlot::MetallicRoughness) == 2u && static_cast<uint32>(EModelMaterialSlot::Emissive) == 3u
-	&& static_cast<uint32>(EModelMaterialSlot::Occlusion) == 4u && ModelMaterialSlotCount == 5u, "SlotSpaces' order");
+static_assert(
+	static_cast<uint32>(EModelMaterialSlot::BaseColor) == 0u && static_cast<uint32>(EModelMaterialSlot::Normal) == 1u
+		&& static_cast<uint32>(EModelMaterialSlot::MetallicRoughness) == 2u
+		&& static_cast<uint32>(EModelMaterialSlot::Emissive) == 3u
+		&& static_cast<uint32>(EModelMaterialSlot::Occlusion) == 4u && ModelMaterialSlotCount == 5u,
+	"SlotSpaces' order");
 }
 
 
@@ -369,10 +378,14 @@ bool IsGltfImageDecodable (const cgltf_image& Image)
 		mimeType = DecodeGltfJsonString(Image.mime_type, bReplaced);
 		media = mimeType.View();
 	}
-	return media.Equals<ESearchCase::IgnoreCaseAscii>("image/png") || media.Equals<ESearchCase::IgnoreCaseAscii>("image/jpeg");
+	return media.Equals<ESearchCase::IgnoreCaseAscii>("image/png")
+		|| media.Equals<ESearchCase::IgnoreCaseAscii>("image/jpeg");
 }
 
-void GltfMaterialSlotImages (const cgltf_data& Data, const cgltf_material& Material, const cgltf_image* (&Out)[ModelMaterialSlotCount])
+void GltfMaterialSlotImages (
+	const cgltf_data& Data,
+	const cgltf_material& Material,
+	const cgltf_image* (&Out)[ModelMaterialSlotCount])
 {
 	const bool bBasisu = UsesExtension(Data, "KHR_texture_basisu");
 	const auto image = [bBasisu] (const cgltf_texture_view& View) { return ImageOfView(View, bBasisu); };
@@ -380,13 +393,15 @@ void GltfMaterialSlotImages (const cgltf_data& Data, const cgltf_material& Mater
 	// ImportMaterial sets DIFFUSE from pbrSpecularGlossiness' diffuse texture (when KHR_materials_specular is not on the
 	// material), and ConvertMaterial reads BASE_COLOR, which only baseColorTexture sets, before DIFFUSE.
 	const bool bSpecular = Material.has_specular && UsesExtension(Data, "KHR_materials_specular");
-	if (baseColor == nullptr && !bSpecular && Material.has_pbr_specular_glossiness && UsesExtension(Data, "KHR_materials_pbrSpecularGlossiness"))
+	if (baseColor == nullptr && !bSpecular && Material.has_pbr_specular_glossiness
+		&& UsesExtension(Data, "KHR_materials_pbrSpecularGlossiness"))
 	{
 		baseColor = image(Material.pbr_specular_glossiness.diffuse_texture);
 	}
 	Out[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = baseColor;
 	Out[static_cast<uint32>(EModelMaterialSlot::Normal)] = image(Material.normal_texture);
-	Out[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)] = image(Material.pbr_metallic_roughness.metallic_roughness_texture);
+	Out[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)] =
+		image(Material.pbr_metallic_roughness.metallic_roughness_texture);
 	Out[static_cast<uint32>(EModelMaterialSlot::Emissive)] = image(Material.emissive_texture);
 	Out[static_cast<uint32>(EModelMaterialSlot::Occlusion)] = image(Material.occlusion_texture);
 }
@@ -435,7 +450,8 @@ std::vector<SGltfUsedImage> GltfUsedImages (const cgltf_data& Data, std::span<co
 			}
 		}
 	}
-	std::sort(used.begin(), used.end(), [] (const SGltfUsedImage& A, const SGltfUsedImage& B) { return A.Image < B.Image; });
+	std::sort(
+		used.begin(), used.end(), [] (const SGltfUsedImage& A, const SGltfUsedImage& B) { return A.Image < B.Image; });
 	return used;
 }
 
@@ -528,6 +544,7 @@ std::vector<uint32> GltfAssimpEmbeddedImageOrder (const cgltf_data& Data, std::s
 	return embedded;
 }
 
+
 namespace
 {
 struct SPrimitiveCounts
@@ -536,6 +553,7 @@ struct SPrimitiveCounts
 	int64 Vertices = 0;
 	int64 Triangles = 0;
 };
+
 
 // glTF-native counts of one primitive: its POSITION accessor (and that accessor's count), and the triangles its
 // mode and index (or vertex) count make. Points and lines make none. Nothing is read from a buffer: the counts
@@ -553,13 +571,14 @@ SPrimitiveCounts CountPrimitive (const cgltf_primitive& Primitive) noexcept
 			break;
 		}
 	}
-	const int64 elements = Primitive.indices != nullptr ? static_cast<int64>(Primitive.indices->count) : counts.Vertices;
+	const int64 elements =
+		Primitive.indices != nullptr ? static_cast<int64>(Primitive.indices->count) : counts.Vertices;
 	switch (Primitive.type)
 	{
-	case cgltf_primitive_type_triangles:      counts.Triangles = elements / 3; break;
-	case cgltf_primitive_type_triangle_strip:
-	case cgltf_primitive_type_triangle_fan:   counts.Triangles = elements >= 3 ? elements - 2 : 0; break;
-	default:                                  break;
+		case cgltf_primitive_type_triangles: counts.Triangles = elements / 3; break;
+		case cgltf_primitive_type_triangle_strip:
+		case cgltf_primitive_type_triangle_fan: counts.Triangles = elements >= 3 ? elements - 2 : 0; break;
+		default: break;
 	}
 	return counts;
 }
@@ -572,7 +591,8 @@ FString DecodeJsonString (const char* Text, const SAnalyzeInput& In, FStringView
 	FString decoded = DecodeGltfJsonString(Text, bReplaced);
 	if (bReplaced)
 	{
-		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Warning,
+		SDiagnostic diagnostic = importers::MakeFileDiagnostic(
+			In, ESeverity::Warning,
 			FString::Format("the string '{}' holds an unpaired UTF-16 surrogate escape: read as U+FFFD", decoded));
 		diagnostic.FieldPath = FString(FieldPath);
 		Out.Diagnostics.push_back(std::move(diagnostic));
@@ -599,7 +619,8 @@ void DescribeGltfLabels (const cgltf_data& Data, const SGltfLabelResolver& Resol
 	// a SubId is declared; ReplayDeclarations (GltfMaterialLabels, GltfImageLabels) replays it, so change both together.
 	// What Translate builds (decisions 9, 10), first, for every glTF.
 	const bool bFlatMesh = labels.AddReserved(FlatMeshLabel, reflect::core_types::Get().Mesh) != nullptr;
-	const bool bDefaultMaterial = labels.AddReserved(DefaultMaterialLabel, reflect::core_types::Get().Material) != nullptr;
+	const bool bDefaultMaterial =
+		labels.AddReserved(DefaultMaterialLabel, reflect::core_types::Get().Material) != nullptr;
 
 	// Vertices are counted once per distinct POSITION accessor (a vertex buffer drawn by several primitives,
 	// or shared by two meshes, is one set of vertices); triangles per primitive, as they are drawn.
@@ -770,7 +791,8 @@ void DescribeGltfLabels (const cgltf_data& Data, const SGltfLabelResolver& Resol
 	{
 		if (gltfIndex < materialLabels.size() && !materialLabels[gltfIndex].IsEmpty())
 		{
-			importers::AddOwnSubAssetEdge(Out, In.FileMountPath, materialLabels[gltfIndex], FString::Format("materials.{}", gltfIndex));
+			importers::AddOwnSubAssetEdge(
+				Out, In.FileMountPath, materialLabels[gltfIndex], FString::Format("materials.{}", gltfIndex));
 		}
 	}
 	if (bDefaultMaterial)
@@ -819,7 +841,8 @@ std::vector<uint32> GltfAssimpMaterialOrder (const cgltf_data& Data)
 {
 	COrderReplay replay(Data);
 	// The default scene ("scene", else the first), its root nodes in order.
-	const cgltf_scene* const scene = Data.scene != nullptr ? Data.scene : (Data.scenes_count > 0u ? &Data.scenes[0] : nullptr);
+	const cgltf_scene* const scene =
+		Data.scene != nullptr ? Data.scene : (Data.scenes_count > 0u ? &Data.scenes[0] : nullptr);
 	if (scene != nullptr)
 	{
 		for (cgltf_size i = 0u; i < scene->nodes_count; ++i)
@@ -904,8 +927,10 @@ SSubEntryDecl* CLabelMaker::Declare (FString Label, FStringView Kind, uint64 Ind
 	const uint64 subId = MakeSubId(Label);
 	if (const FString* const existing = Labels.Claim(Label, subId))
 	{
-		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
-			FString::Format("the {} '{}' (index {}) has the sub-asset id {:016x} of '{}': it gets no sub-entry (rename one of them)",
+		SDiagnostic diagnostic = MakeFileDiagnostic(
+			In, ESeverity::Error,
+			FString::Format(
+				"the {} '{}' (index {}) has the sub-asset id {:016x} of '{}': it gets no sub-entry (rename one of them)",
 				Kind, Label, Index, subId, *existing));
 		diagnostic.Subject = FString::Format("{}#{}", In.FileMountPath, Label);
 		Out.Diagnostics.push_back(std::move(diagnostic));

@@ -68,6 +68,7 @@ private:
 		SInputState Previous = {};
 	};
 
+
 private:
 	SWindowInputState& GetOrCreateState (WindowId Window);
 	const SWindowInputState* FindState (WindowId Window) const;
@@ -86,7 +87,7 @@ private:
 private:
 	std::unordered_map<WindowId, SWindowInputState> WindowStates;
 	WindowId DefaultWindow = InvalidWindowId;
-	double CurrentTimeSeconds = 0.0;         // since the first Update; double so it keeps ticking in long sessions
+	double CurrentTimeSeconds = 0.0;   // since the first Update; double so it keeps ticking in long sessions
 	bool bRawMouseSeen = false;
 };
 }

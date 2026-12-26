@@ -94,7 +94,8 @@ constexpr std::chrono::seconds Watchdog(10);
 	{
 		return ::testing::AssertionSuccess();
 	}
-	return ::testing::AssertionFailure() << FString::FromPath(File).CStr()
+	return ::testing::AssertionFailure()
+		<< FString::FromPath(File).CStr()
 		<< " is missing: it is built with Core-Test (Premake/Projects/core-test.lua); build the engine (FRT.bat build)";
 }
 
@@ -118,8 +119,10 @@ const char* PhaseName (EModuleReleasePhase Phase)
 // The phases every release runs, in order (Verify in Debug only).
 std::vector<EModuleReleasePhase> ExpectedPhases ()
 {
-	std::vector<EModuleReleasePhase> phases { EModuleReleasePhase::Gate, EModuleReleasePhase::Discard, EModuleReleasePhase::Callbacks,
-		EModuleReleasePhase::ReleaseImage, EModuleReleasePhase::ReleaseTypes, EModuleReleasePhase::ReleaseModule };
+	std::vector<EModuleReleasePhase> phases {
+		EModuleReleasePhase::Gate, EModuleReleasePhase::Discard, EModuleReleasePhase::Callbacks,
+		EModuleReleasePhase::ReleaseImage, EModuleReleasePhase::ReleaseTypes, EModuleReleasePhase::ReleaseModule
+	};
 #if FRT_BUILD_DEBUG
 	phases.push_back(EModuleReleasePhase::Verify);
 #endif
@@ -127,23 +130,22 @@ std::vector<EModuleReleasePhase> ExpectedPhases ()
 	return phases;
 }
 
+
 // Records what it sees: each phase, whether the module's file was still mapped then and the pool's epoch; each load.
 // Removes itself when destroyed, as an object listener must.
 class CRecordingListener final : public platform::IModuleReleaseListener
 {
 public:
-	explicit CRecordingListener (const jobs::CWorkerPool* InPool = nullptr) : Pool(InPool)
+	explicit CRecordingListener (const jobs::CWorkerPool* InPool = nullptr)
+		: Pool(InPool)
 	{
 		const bool bAdded = platform::AddModuleReleaseListener(*this);
 		EXPECT_TRUE(bAdded);
 	}
 
-	~CRecordingListener () override
-	{
-		platform::RemoveModuleReleaseListener(*this);
-	}
+	virtual ~CRecordingListener () override { platform::RemoveModuleReleaseListener(*this); }
 
-	void OnModuleRelease (EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
+	virtual void OnModuleRelease (EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
 	{
 		Phases.push_back(Phase);
 		Images.push_back(Image);
@@ -155,7 +157,7 @@ public:
 		}
 	}
 
-	void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override
+	virtual void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override
 	{
 		Loads.push_back(SLoad { Info.Image, std::vector<uint16>(Info.ChangedTypes.begin(), Info.ChangedTypes.end()) });
 	}
@@ -169,21 +171,24 @@ public:
 		Epochs.clear();
 	}
 
+
 	struct SLoad
 	{
 		platform::SModuleImage Image;
 		std::vector<uint16> ChangedTypes;
 	};
 
+
 	const jobs::CWorkerPool* Pool = nullptr;
 	std::filesystem::path WatchedFile;
-	TUniqueFunction<void (EModuleReleasePhase, const platform::SModuleImage&)> OnPhase;
+	TUniqueFunction<void(EModuleReleasePhase, const platform::SModuleImage&)> OnPhase;
 	std::vector<EModuleReleasePhase> Phases;
 	std::vector<platform::SModuleImage> Images;
 	std::vector<bool> Mapped;
 	std::vector<uint64> Epochs;
 	std::vector<SLoad> Loads;
 };
+
 
 size_t IndexOf (const std::vector<EModuleReleasePhase>& Phases, EModuleReleasePhase Phase)
 {
@@ -204,7 +209,8 @@ std::vector<std::filesystem::path> GetOwnHotReloadCopies (const std::filesystem:
 	std::vector<std::filesystem::path> copies;
 	const FString prefix = FString::Format("{}-", platform::GetCurrentProcessId());
 	std::error_code ec;
-	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(Directory / "HotReload", ec))
+	for (const std::filesystem::directory_entry& entry :
+		std::filesystem::directory_iterator(Directory / "HotReload", ec))
 	{
 		if (FString::FromPath(entry.path().filename()).StartsWith(prefix))
 		{
@@ -213,6 +219,7 @@ std::vector<std::filesystem::path> GetOwnHotReloadCopies (const std::filesystem:
 	}
 	return copies;
 }
+
 
 // Core-TestModule-<config>.dll copied into a directory whose name is not ASCII; removed with it.
 class CNonAsciiModuleCopy
@@ -282,7 +289,8 @@ TEST(GameModule, TheExecutablesBuildStampIsItsLinkTime)
 	EXPECT_NE(stamp, platform::SCodeStamp {}) << "the executable has a TimeDateStamp";
 	for (size_t i = 4u; i < sizeof(stamp.Bytes); ++i)
 	{
-		EXPECT_EQ(stamp.Bytes[i], 0u) << "byte " << i << ": the executable's stamp is its 4-byte TimeDateStamp, zero-padded";
+		EXPECT_EQ(stamp.Bytes[i], 0u) << "byte " << i
+			<< ": the executable's stamp is its 4-byte TimeDateStamp, zero-padded";
 	}
 	EXPECT_EQ(platform::GetModuleBuildStamp(platform::SModuleImage {}), platform::SCodeStamp {});
 }
@@ -307,6 +315,7 @@ TEST(GameModule, FileWritesAndProcessesAreSeenAsTheyAre)
 
 // ---- The asset registry's work and the barrier's drain (child process: a hang must end in a failure) ----
 
+
 namespace
 {
 // Sets a flag in Gate. Registered before the registry, so its Gate runs first: a thread waiting for the flag knows the
@@ -315,9 +324,9 @@ class CGateFlag final : public platform::IModuleReleaseListener
 {
 public:
 	CGateFlag () { bAdded = platform::AddModuleReleaseListener(*this); }
-	~CGateFlag () override { platform::RemoveModuleReleaseListener(*this); }
+	virtual ~CGateFlag () override { platform::RemoveModuleReleaseListener(*this); }
 
-	void OnModuleRelease (EModuleReleasePhase Phase, const platform::SModuleImage&) override
+	virtual void OnModuleRelease (EModuleReleasePhase Phase, const platform::SModuleImage&) override
 	{
 		if (Phase == EModuleReleasePhase::Gate)
 		{
@@ -328,6 +337,7 @@ public:
 	bool bAdded = false;
 	std::atomic<bool> bGate = false;
 };
+
 
 /**
  * A writer registry with meta repairs whose run is queued on the pool (behind a job holding its only worker) when a
@@ -363,7 +373,8 @@ int RunRegistryRepairsReleaseChild (std::span<const FString> /*Arguments*/)
 	assets::CAssetRegistry registry(std::move(desc));
 	registry.Start();
 	assets::CAssetRepairs* repairs = registry.GetRepairs();
-	if (!flag.bAdded || repairs == nullptr || !registry.WaitForInitialScan(30.0) || !repairs->Settle(assets::GetLifecycleNowMs(), 30.0))
+	if (!flag.bAdded || repairs == nullptr || !registry.WaitForInitialScan(30.0)
+		|| !repairs->Settle(assets::GetLifecycleNowMs(), 30.0))
 	{
 		std::printf("no start\n");
 		return 3;
@@ -411,9 +422,10 @@ int RunRegistryRepairsReleaseChild (std::span<const FString> /*Arguments*/)
 	return 0;
 }
 
-const bool bRegistryRepairsReleaseChildRegistered = test::RegisterChildMode("engine-registry-repairs-release",
-	&RunRegistryRepairsReleaseChild);
+const bool bRegistryRepairsReleaseChildRegistered =
+	test::RegisterChildMode("engine-registry-repairs-release", &RunRegistryRepairsReleaseChild);
 }
+
 
 // A module release while the asset registry's meta repairs have a run in flight, the one job of the registry's own that
 // no loss-aware path re-issues: the registry, a module-release listener needing no other in front of it (there is no
@@ -423,9 +435,10 @@ const bool bRegistryRepairsReleaseChildRegistered = test::RegisterChildMode("eng
 TEST(GameModule, TheAssetRegistryFinishesItsRepairsRunAtGateBeforeTheBarrierDrainsThePool)
 {
 	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "engine-registry-repairs-release" };
-	const test::SProcessResult result = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
-	ASSERT_EQ(result.ExitCode, 0) << "the registry did not shut down after the drain (killed after 60 s): " << result.Output.CStr()
-		<< result.Errors.CStr();
+	const test::SProcessResult result =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	ASSERT_EQ(result.ExitCode, 0) << "the registry did not shut down after the drain (killed after 60 s): "
+		<< result.Output.CStr() << result.Errors.CStr();
 	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), "working before 1 after 0\nshut down\n") << result.Errors.CStr();
 }
 
@@ -462,14 +475,15 @@ TEST(GameModule, TheAssetRegistrysGateRunsNoPoolCompletionWhenItsRepairsAreIdle)
 
 	bool bCompletionRan = false;
 	std::atomic<bool> bWorked = false;
-	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bWorked] { bWorked.store(true); },
+	pool.Submit(
+		jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bWorked] { bWorked.store(true); },
 		[&bCompletionRan] { bCompletionRan = true; });
 	// The task ended and handed its completion over in one step (WorkerPool.cpp RunTask): its worker is idle.
 	ASSERT_TRUE(test::WaitUntil([&]
-		{
-			const jobs::SWorkerPoolStats stats = pool.GetStats();
-			return bWorked.load() && stats.Running == 0u && stats.CompletionsWaiting >= 1u;
-		}, std::chrono::seconds(30)));
+	{
+		const jobs::SWorkerPoolStats stats = pool.GetStats();
+		return bWorked.load() && stats.Running == 0u && stats.CompletionsWaiting >= 1u;
+	}, std::chrono::seconds(30)));
 
 	static const uint8 fakeImage[16] = {};
 	platform::SModuleReleaseSteps steps;
@@ -485,14 +499,20 @@ TEST(GameModule, TheAssetRegistrysGateRunsNoPoolCompletionWhenItsRepairsAreIdle)
 // Core-Test has not, so the text is asked for itself. Seen failing with the version branch taken out: the first case.
 TEST(GameModule, ARefusedModuleNamesTheReadmeNoteWhenItIsOlderAndOnlyTheRebuildOtherwise)
 {
-	EXPECT_EQ(CGameModule::DescribeAbiMismatch("the linked game module", FRT_GAME_MODULE_ABI - 0x10000u),
-		FString::Printf("the linked game module was built for game API version %u, this engine is %u: apply README.md's 'ABI version %u' edits, "
-			"then rebuild it", FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION));
+	EXPECT_EQ(
+		CGameModule::DescribeAbiMismatch("the linked game module", FRT_GAME_MODULE_ABI - 0x10000u),
+		FString::Printf(
+			"the linked game module was built for game API version %u, this engine is %u: apply README.md's 'ABI version %u' edits, "
+			"then rebuild it",
+			FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION));
 	// The other headless layout, a newer engine's module, and one that gives no version.
 	for (const uint32 built : { FRT_GAME_MODULE_ABI ^ 0x100u, FRT_GAME_MODULE_ABI + 0x10000u, 0x1u })
 	{
-		EXPECT_EQ(CGameModule::DescribeAbiMismatch("'Game.dll'", built),
-			FString::Printf("'Game.dll' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it", built, FRT_GAME_MODULE_ABI));
+		EXPECT_EQ(
+			CGameModule::DescribeAbiMismatch("'Game.dll'", built),
+			FString::Printf(
+				"'Game.dll' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it", built,
+				FRT_GAME_MODULE_ABI));
 	}
 }
 
@@ -512,8 +532,9 @@ TEST(GameModule, CoreTestLinksWithoutAGameAndLoadsNone)
 
 TEST(GameModule, TheGameModulesOfTheTestsAreDllsOfDebugAndDevelopmentOnly)
 {
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
-		"Development only, so the tests that load them run there";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+			"Development only, so the tests that load them run there";
 }
 
 #else
@@ -528,14 +549,18 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	EXPECT_FALSE(module.Load(StaleModuleName, GetTestBinariesDir()));
 	EXPECT_FALSE(module.IsLoaded());
 	// M9a decision 1: an older module's refusal names both versions and the README note to apply before the rebuild.
-	EXPECT_TRUE(module.GetLoadError().Contains(FString::Printf("was built for game API version %u, this engine is %u: apply README.md's "
-		"'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION)))
+	EXPECT_TRUE(module.GetLoadError().Contains(FString::Printf(
+		"was built for game API version %u, this engine is %u: apply README.md's "
+		"'ABI version %u' edits, then rebuild it",
+		FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION)))
 		<< module.GetLoadError().CStr();
 	EXPECT_TRUE(module.GetLoadError().EndsWith("rebuild it")) << module.GetLoadError().CStr();
 	const std::optional<FString> readme = platform::ReadFileText(paths::GetEngineDir() / "README.md");
 	ASSERT_TRUE(readme.has_value());
-	EXPECT_TRUE(readme->Contains(FString::Printf("**ABI version %u**", FRT_GAME_API_VERSION))) << "README.md has no note of that name";
-	EXPECT_TRUE(readme->Contains(FString::Printf("**Migration from %u", FRT_GAME_API_VERSION - 1u))) << "README.md's note lists no edits";
+	EXPECT_TRUE(readme->Contains(FString::Printf("**ABI version %u**", FRT_GAME_API_VERSION)))
+		<< "README.md has no note of that name";
+	EXPECT_TRUE(readme->Contains(FString::Printf("**Migration from %u", FRT_GAME_API_VERSION - 1u)))
+		<< "README.md's note lists no edits";
 	EXPECT_FALSE(module.IsMissing()) << "the build is there: it does not load";
 	EXPECT_EQ(module.GetName(), StaleModuleName) << "the name is kept, so the next build is loaded the same way";
 	EXPECT_TRUE(module.GetLoadedPath().empty());
@@ -544,7 +569,8 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	EXPECT_TRUE(listener.Loads.empty());
 	// By base name: the module was loaded from its hot-reload copy, never from the build output itself.
 	EXPECT_FALSE(platform::IsModuleLoaded(file.filename())) << "the refused module is still mapped";
-	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty()) << "the refused module's copy stays in the binaries";
+	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty())
+		<< "the refused module's copy stays in the binaries";
 }
 
 // M9a decision 1 for a module the loader refuses before its version can be asked (a DLL importing what a version removed: the
@@ -552,11 +578,13 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 // loader refuses it the same way, before any export is read). Seen failing before the hint: "error 193: ..." alone.
 TEST(GameModule, AModuleTheLoaderRefusesNamesTheReadmeNoteOfThisGameApiVersion)
 {
-	const std::filesystem::path dir = std::filesystem::temp_directory_path() / FString::Format("FRT Модуль 外观 {}", platform::GetCurrentProcessId()).ToPath();
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Модуль 外观 {}", platform::GetCurrentProcessId()).ToPath();
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
 	std::filesystem::create_directories(dir, ec);
-	const std::unique_ptr<const std::filesystem::path, void (*) (const std::filesystem::path*)> removeDir(&dir, [] (const std::filesystem::path* Dir)
+	const std::unique_ptr<const std::filesystem::path, void (*)(const std::filesystem::path*)> removeDir(
+		&dir, [] (const std::filesystem::path* Dir)
 	{
 		std::error_code ignored;
 		std::filesystem::remove_all(*Dir, ignored);
@@ -568,8 +596,10 @@ TEST(GameModule, AModuleTheLoaderRefusesNamesTheReadmeNoteOfThisGameApiVersion)
 	EXPECT_FALSE(module.Load(name, dir));
 	EXPECT_FALSE(module.IsLoaded());
 	EXPECT_FALSE(module.IsMissing()) << "the file is there: it does not load";
-	EXPECT_TRUE(module.GetLoadError().StartsWith(FString::Format("cannot load game module '{}'", name))) << module.GetLoadError().CStr();
-	EXPECT_TRUE(module.GetLoadError().EndsWith(FString::Printf("apply README.md's 'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION)))
+	EXPECT_TRUE(module.GetLoadError().StartsWith(FString::Format("cannot load game module '{}'", name)))
+		<< module.GetLoadError().CStr();
+	EXPECT_TRUE(module.GetLoadError().EndsWith(
+		FString::Printf("apply README.md's 'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION)))
 		<< module.GetLoadError().CStr();
 }
 
@@ -588,8 +618,11 @@ TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersItsTwoT
 	EXPECT_EQ(module.GetRegisteredTypeCount(), 2u) << "BlankData.h's shape row and scene types";
 	EXPECT_EQ(module.GetRefusedTypeCount(), 0u);
 	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
-	EXPECT_EQ(registrations.AssetTypes.Offered + registrations.Importers.Offered + registrations.Builders.Offered
-		+ registrations.Validators.Offered, 0u) << "Blank offers no asset member of the registrar";
+	EXPECT_EQ(
+		registrations.AssetTypes.Offered + registrations.Importers.Offered + registrations.Builders.Offered
+			+ registrations.Validators.Offered,
+		0u)
+		<< "Blank offers no asset member of the registrar";
 	EXPECT_NE(module.GetCodeStamp(), platform::SCodeStamp {});
 	const std::filesystem::path loaded = module.GetLoadedPath();
 	EXPECT_TRUE(platform::IsModuleLoaded(loaded));
@@ -687,7 +720,8 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 	EXPECT_TRUE(module.IsMissing()) << "no file: not built";
 	ASSERT_EQ(listener.Loads.size(), 3u);
 	EXPECT_EQ(listener.Loads[2].Image.Begin, nullptr);
-	EXPECT_EQ(listener.Loads[2].ChangedTypes, listener.Loads[0].ChangedTypes) << "every type of the released module is gone";
+	EXPECT_EQ(listener.Loads[2].ChangedTypes, listener.Loads[0].ChangedTypes)
+		<< "every type of the released module is gone";
 }
 
 /**
@@ -773,7 +807,8 @@ TEST(GameModule, TestNamedIsRegisteredLastAndItsDestructorCountsIntoThePayloadCo
 	};
 	module.Unload();
 	ASSERT_TRUE(atReleaseModule.has_value());
-	EXPECT_EQ(*atReleaseModule, before + 1) << "the default instance was destroyed with the module's code, before the unload";
+	EXPECT_EQ(*atReleaseModule, before + 1)
+		<< "the default instance was destroyed with the module's code, before the unload";
 }
 
 /**
@@ -894,16 +929,19 @@ TEST(GameModule, TheBarrierRunsEveryPhaseInOrderAroundTheDrainAndTheUnload)
 	}
 	ASSERT_EQ(first.Epochs.size(), expected.size());
 	EXPECT_EQ(first.Epochs[0], epochBefore) << "Gate comes before the drain";
-	EXPECT_GT(first.Epochs[IndexOf(expected, EModuleReleasePhase::Discard)], epochBefore) << "the drain started an epoch";
+	EXPECT_GT(first.Epochs[IndexOf(expected, EModuleReleasePhase::Discard)], epochBefore)
+		<< "the drain started an epoch";
 	EXPECT_GT(pool.GetEpoch(), first.Epochs.back()) << "and the barrier one more after the unload";
 	EXPECT_TRUE(module.GetLoadedPath().empty());
 	EXPECT_FALSE(module.IsLoaded());
 
 	const profiler::SCpuFrame& frame = profiler::CCpuProfiler::GetLastFrame();
-	const auto named = std::count_if(frame.Events.begin(), frame.Events.end(),
+	const auto named = std::count_if(
+		frame.Events.begin(), frame.Events.end(),
 		[] (const profiler::SCpuScopeEvent& Event) { return Event.Name == ScopeName; });
 	EXPECT_EQ(named, 1) << "collected by name in ReleaseModule, while the module was mapped";
-	const auto unloaded = std::count_if(frame.Events.begin(), frame.Events.end(), [] (const profiler::SCpuScopeEvent& Event)
+	const auto unloaded = std::count_if(
+		frame.Events.begin(), frame.Events.end(), [] (const profiler::SCpuScopeEvent& Event)
 	{
 		return Event.Name == profiler::CCpuProfiler::UnloadedModuleName && Event.BeginTicks == DetachScopeBeginTicks
 			&& Event.EndTicks == DetachScopeEndTicks;
@@ -967,16 +1005,20 @@ TEST(GameModule, UnloadingWithWorkInFlightLeavesNothingOfTheModuleToRun)
 	} const releaseOnExit { { &jobGate, &stepGate, &decodeGate } };
 
 	// 1. A job running the module's code, with a completion that must never run.
-	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&jobGate, blockInModule] { blockInModule(&jobGate); },
+	pool.Submit(
+		jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&jobGate, blockInModule] { blockInModule(&jobGate); },
 		[&completionsRun] { ++completionsRun; });
 	// 2. A build whose step is the module's callable.
 	assets::FBuildStepFunction step;
 	makeBuildStep(&step, &stepGate);
-	scheduler.Request(assets::SBuildStep { "TestGame.Step", std::move(step) }, assets::EBuildPriority::Visible,
+	scheduler.Request(
+		assets::SBuildStep { "TestGame.Step", std::move(step) }, assets::EBuildPriority::Visible,
 		[&outcome] (const assets::SBuildOutcome& Outcome) { outcome = Outcome.Outcome; });
 	scheduler.Tick();
 	// 3. A decode in the module's code, its slot the hand-over.
-	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&decodeGate, decode, slot] { decode(&decodeGate, slot.get()); });
+	pool.Submit(
+		jobs::EWorkPriority::Normal, jobs::NoCancelGroup,
+		[&decodeGate, decode, slot] { decode(&decodeGate, slot.get()); });
 	ASSERT_TRUE(test::WaitUntil([&] { return jobGate.Entered && stepGate.Entered && decodeGate.Entered; }))
 		<< "the module's code never started on the workers";
 	// 4. A job queued behind them, holding a callable the module made: dropped unrun.
@@ -1012,12 +1054,14 @@ TEST(GameModule, UnloadingWithWorkInFlightLeavesNothingOfTheModuleToRun)
 	{
 		switch (Phase)
 		{
-			case EModuleReleasePhase::Gate:
-				bGateObserved = true;
-				break;
+			case EModuleReleasePhase::Gate: bGateObserved = true; break;
 			case EModuleReleasePhase::Callbacks:
-				std::erase_if(pending, [&Image] (const test_game::TestCallback& Callback) { return Callback.RefersToImage(Image); });
-				pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [] {}, [&lateCompletionsRun] { ++lateCompletionsRun; });
+				std::erase_if(
+					pending,
+					[&Image] (const test_game::TestCallback& Callback) { return Callback.RefersToImage(Image); });
+				pool.Submit(
+					jobs::EWorkPriority::High, jobs::NoCancelGroup, [] {},
+					[&lateCompletionsRun] { ++lateCompletionsRun; });
 				break;
 			case EModuleReleasePhase::ReleaseModule:
 				beforeUnload.bSnapshot = true;
@@ -1027,8 +1071,7 @@ TEST(GameModule, UnloadingWithWorkInFlightLeavesNothingOfTheModuleToRun)
 				beforeUnload.bDecodeFinished = slot->bFinished;
 				beforeUnload.bMapped = platform::IsModuleLoaded(loaded);
 				break;
-			default:
-				break;
+			default: break;
 		}
 	};
 
@@ -1090,6 +1133,7 @@ TEST(GameModule, UnloadingWithWorkInFlightLeavesNothingOfTheModuleToRun)
 
 // ---- An engine's shutdown (child process: a CEngine owns process-wide state) ----
 
+
 namespace
 {
 // A tool-host engine whose game module is Core-TestGame: it prints "loaded", each release phase (with the worker pool
@@ -1116,8 +1160,9 @@ int RunEngineShutdownChild (std::span<const FString> /*Arguments*/)
 		CRecordingListener listener(&engine.GetWorkerPool());
 		listener.OnPhase = [&] (EModuleReleasePhase Phase, const platform::SModuleImage&)
 		{
-			std::printf("phase %s%s\n", PhaseName(Phase), Phase == EModuleReleasePhase::Gate && engine.GetWorkerPool().GetThreadCount() > 0u
-				? " pool" : "");
+			std::printf(
+				"phase %s%s\n", PhaseName(Phase),
+				Phase == EModuleReleasePhase::Gate && engine.GetWorkerPool().GetThreadCount() > 0u ? " pool" : "");
 		};
 		engine.ShutDown();
 	}
@@ -1128,6 +1173,7 @@ int RunEngineShutdownChild (std::span<const FString> /*Arguments*/)
 
 const bool bEngineShutdownChildRegistered = test::RegisterChildMode("engine-game-shutdown", &RunEngineShutdownChild);
 }
+
 
 // Exit is a module unload too (design §6.7): CEngine::ShutDown unloads its game module first, through the barrier, while
 // the worker pool it drains still stands, and the image is gone afterwards.
@@ -1140,7 +1186,8 @@ TEST(GameModule, TheEnginesShutDownUnloadsItsModuleThroughTheBarrier)
 	FString expected = "loaded\n";
 	for (const EModuleReleasePhase phase : ExpectedPhases())
 	{
-		expected.Append(FString::Format("phase {}{}\n", PhaseName(phase), phase == EModuleReleasePhase::Gate ? " pool" : ""));
+		expected.Append(
+			FString::Format("phase {}{}\n", PhaseName(phase), phase == EModuleReleasePhase::Gate ? " pool" : ""));
 	}
 	expected.Append("mapped 0\n");
 	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), expected) << result.Errors.CStr();
@@ -1151,7 +1198,8 @@ TEST(GameModule, TheEnginesShutDownUnloadsItsModuleThroughTheBarrier)
 // newguid, which needs no project, over scratch projects whose Binaries hold a copy of each test game.
 TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotLoad)
 {
-	const std::filesystem::path assetTool = GetTestBinariesDir() / FString::Format("AssetTool-{}.exe", FRT_CONFIG_NAME).ToPath();
+	const std::filesystem::path assetTool =
+		GetTestBinariesDir() / FString::Format("AssetTool-{}.exe", FRT_CONFIG_NAME).ToPath();
 	ASSERT_TRUE(IsBuilt(assetTool));
 	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
 	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), StaleModuleName)));
@@ -1168,16 +1216,24 @@ TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotL
 		const std::filesystem::path project = dir / FString(Module).ToPath();
 		const std::filesystem::path binaries = project / "Binaries" / GetTestBinariesDir().filename();
 		std::filesystem::create_directories(binaries, ec);
-		EXPECT_TRUE(platform::WriteFileText(project / "Game.frtproject", FString::Format("[Project]\nName=Game\nModule={}\nEngine={}\n",
-			Module, FString::FromPath(paths::GetEngineDir()))));
+		EXPECT_TRUE(platform::WriteFileText(
+			project / "Game.frtproject",
+			FString::Format(
+				"[Project]\nName=Game\nModule={}\nEngine={}\n", Module, FString::FromPath(paths::GetEngineDir()))));
 		test::meta::WriteCurrentMigrations(project);
-		std::filesystem::copy_file(GetModuleFile(GetTestBinariesDir(), Built), GetModuleFile(binaries, Module),
+		std::filesystem::copy_file(
+			GetModuleFile(GetTestBinariesDir(), Built), GetModuleFile(binaries, Module),
 			std::filesystem::copy_options::overwrite_existing, ec);
 		EXPECT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-		const std::vector<FString> arguments { "newguid", "1", "-Project=" + FString::FromPath(project / "Game.frtproject") };
+		const std::vector<FString> arguments {
+			"newguid", "1", "-Project=" + FString::FromPath(project / "Game.frtproject")
+		};
 		return test::RunProcess(assetTool, arguments, dir);
 	};
-	const auto countLines = [] (const FString& Text) { return std::count(Text.GetData(), Text.GetData() + Text.Len(), '\n'); };
+	const auto countLines = [] (const FString& Text)
+	{
+		return std::count(Text.GetData(), Text.GetData() + Text.Len(), '\n');
+	};
 
 	const test::SProcessResult good = runWith(ModuleName, "TestGame");
 	EXPECT_EQ(good.ExitCode, 0) << good.Errors.CStr();
@@ -1195,7 +1251,8 @@ TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotL
 	// once (each run's copies live in Binaries/<platform>/HotReload/<pid>-<n>).
 	for (const FStringView project : { FStringView("TestGame"), FStringView("StaleGame") })
 	{
-		const std::filesystem::path hotReload = dir / project.ToPath() / "Binaries" / GetTestBinariesDir().filename() / "HotReload";
+		const std::filesystem::path hotReload =
+			dir / project.ToPath() / "Binaries" / GetTestBinariesDir().filename() / "HotReload";
 		const bool bEmpty = !std::filesystem::exists(hotReload, ec) || std::filesystem::is_empty(hotReload, ec);
 		EXPECT_TRUE(bEmpty) << FString(project).CStr() << ": a copy stays in " << FString::FromPath(hotReload).CStr();
 	}
@@ -1237,6 +1294,7 @@ void AppendBits (FString& Out, const T& Value)
 	Out += " ";
 }
 
+
 // One entity of a built world: its name, where it stands (the bits of its transform and of what else BuildWorld sets), its
 // model's id (0: none) and whether it is Ready, and its model's materials' ids in order.
 struct SEntityAssets
@@ -1249,7 +1307,8 @@ struct SEntityAssets
 
 	[[nodiscard]] FString Describe () const
 	{
-		FString text = FString::Format("{}: at {}model {:016x}{}, materials", Name, Place, Model, bReady ? "" : " (not Ready)");
+		FString text =
+			FString::Format("{}: at {}model {:016x}{}, materials", Name, Place, Model, bReady ? "" : " (not Ready)");
 		for (const uint64 material : Materials)
 		{
 			text.AppendFormat(" {:016x}", material);
@@ -1257,6 +1316,7 @@ struct SEntityAssets
 		return text;
 	}
 };
+
 
 SEntityAssets AssetsOf (FStringView Name, const assets::TAssetPtr<graphics::SRenderModel>& Model)
 {
@@ -1279,6 +1339,7 @@ SEntityAssets AssetsOf (FStringView Name, const assets::TAssetPtr<graphics::SRen
 	return out;
 }
 
+
 // The Demo template as this process's project while it lives (paths::SetProject, as a host sets it before StartUp), the
 // project before it put back after.
 class CScopedDemoProject
@@ -1289,7 +1350,8 @@ public:
 		, bHadProject(paths::HasProject())
 	{
 		project::SProjectDescriptor demo;
-		bSet = project::SProjectDescriptor::Load(paths::GetEngineDir() / "Templates" / "Demo" / "Demo.frtproject", demo, &Error)
+		bSet = project::SProjectDescriptor::Load(
+			paths::GetEngineDir() / "Templates" / "Demo" / "Demo.frtproject", demo, &Error)
 			&& paths::SetProject(demo);
 	}
 
@@ -1304,14 +1366,15 @@ public:
 	FString Error;
 };
 
+
 constexpr uint32 PlayedFrames = 60u;
 constexpr input::WindowId PlayWindow = 42u;
 // The script's frames: what changes before the frame's update.
-constexpr uint32 LookFrame = 4u;       // the right mouse button goes down: the mouse turns the camera
-constexpr uint32 ForwardFrame = 10u;   // W too
-constexpr uint32 LeftUpFrame = 20u;    // A and Space too
-constexpr uint32 NoDeviceFrame = 30u;  // this frame reaches the game without a device, every key still held
-constexpr uint32 ReleaseFrame = 45u;   // the right mouse button goes up, the keys still held
+constexpr uint32 LookFrame = 4u;        // the right mouse button goes down: the mouse turns the camera
+constexpr uint32 ForwardFrame = 10u;    // W too
+constexpr uint32 LeftUpFrame = 20u;     // A and Space too
+constexpr uint32 NoDeviceFrame = 30u;   // this frame reaches the game without a device, every key still held
+constexpr uint32 ReleaseFrame = 45u;    // the right mouse button goes up, the keys still held
 
 void SendKey (input::KeyCode Key, bool bDown)
 {
@@ -1346,6 +1409,7 @@ void SendScript (uint32 Frame)
 	}
 }
 
+
 // What a module's game made of the template: the entities BuildWorld placed, and the camera before the first Tick (entry 0)
 // and after each.
 struct SPlayedWorld
@@ -1355,13 +1419,17 @@ struct SPlayedWorld
 	std::vector<FString> Places;   // its translation and speed, in bits
 };
 
+
 /**
  * Module GameModuleName (from Directory) loaded beside Stage, its world built and played as the Launcher does it: the
  * entities (the CEntity list in spawn order, then the named ECS entities with a model) after BuildWorld, and the camera
  * through PlayedFrames of SendScript's input; the module unloaded again. Error says why when it did not load or build.
  */
-SPlayedWorld PlayModuleWorld (test::material_stage::CMaterialStage& Stage, FStringView GameModuleName,
-	const std::filesystem::path& Directory, FString& Error)
+SPlayedWorld PlayModuleWorld (
+	test::material_stage::CMaterialStage& Stage,
+	FStringView GameModuleName,
+	const std::filesystem::path& Directory,
+	FString& Error)
 {
 	SPlayedWorld out;
 	CGameModule module(&Stage.Pool);
@@ -1382,7 +1450,9 @@ SPlayedWorld PlayModuleWorld (test::material_stage::CMaterialStage& Stage, FStri
 		}
 		else
 		{
-			const SGameContext context { world, Stage.Assets(), worldAssets, Stage.Stage->GetModuleAssets(), Stage.Config };
+			const SGameContext context {
+				world, Stage.Assets(), worldAssets, Stage.Stage->GetModuleAssets(), Stage.Config
+			};
 			const auto inPhase = [&] (FStringView Phase, const auto& Call)
 			{
 				assets::SLoadingPhaseScope phase = Stage.Manager().BeginLoadingPhase(Phase);
@@ -1395,8 +1465,10 @@ SPlayedWorld PlayModuleWorld (test::material_stage::CMaterialStage& Stage, FStri
 			inPhase("BuildWorld", [&] { game->BuildWorld(context); });
 			for (const memory::TRefShared<CEntity>& entity : world.GetEntities())
 			{
-				SEntityAssets& placed = out.Entities.emplace_back(entity->RenderModel ? AssetsOf(entity->Name, entity->RenderModel->Model)
-					: AssetsOf(entity->Name, {}));
+				SEntityAssets& placed = out.Entities.emplace_back(
+					entity->RenderModel
+						? AssetsOf(entity->Name, entity->RenderModel->Model)
+						: AssetsOf(entity->Name, {}));
 				AppendBits(placed.Place, entity->Transform.GetTranslation());
 				AppendBits(placed.Place, entity->Transform.GetRotation());
 				AppendBits(placed.Place, entity->Transform.GetScale());
@@ -1409,7 +1481,9 @@ SPlayedWorld PlayModuleWorld (test::material_stage::CMaterialStage& Stage, FStri
 					AppendBits(placed.Place, entity->Portal->Edge2);
 				}
 			}
-			for (auto [id, name, model, transform] : world.GetEcsWorld().View<const Comp_Name, const graphics::Comp_RenderModel, const Comp_LocalTransform>())
+			for (auto [id, name, model, transform] :
+				world.GetEcsWorld()
+					.View<const Comp_Name, const graphics::Comp_RenderModel, const Comp_LocalTransform>())
 			{
 				SEntityAssets& placed = out.Entities.emplace_back(AssetsOf(FStringView(name.Get()), model.Model));
 				AppendBits(placed.Place, transform.GetTranslation());
@@ -1457,18 +1531,22 @@ TEST(GameModule, FrozenV10DemoPlaysTheSameWorld)
 {
 	FRT_TEST_MEMORY_POOL();
 	const auto start = std::chrono::steady_clock::now();
-	const std::filesystem::path frozen = GetTestBinariesDir().parent_path().parent_path() / "Intermediate" / "FrozenTemplates" / "Demo" / "Binaries"
-		/ GetTestBinariesDir().filename();
-	const std::filesystem::path live = paths::GetEngineDir() / "Templates" / "Demo" / "Binaries" / GetTestBinariesDir().filename();
+	const std::filesystem::path frozen = GetTestBinariesDir().parent_path().parent_path() / "Intermediate"
+		/ "FrozenTemplates" / "Demo" / "Binaries" / GetTestBinariesDir().filename();
+	const std::filesystem::path live =
+		paths::GetEngineDir() / "Templates" / "Demo" / "Binaries" / GetTestBinariesDir().filename();
 	ASSERT_TRUE(IsBuilt(GetModuleFile(frozen, "FrozenTemplate-Demo"))) << "FrozenTemplate-Demo is not built";
-	ASSERT_TRUE(IsBuilt(GetModuleFile(live, "Demo"))) << "the Demo template's module is not built: FRT.bat build -Project=Templates/Demo";
+	ASSERT_TRUE(IsBuilt(GetModuleFile(live, "Demo")))
+		<< "the Demo template's module is not built: FRT.bat build -Project=Templates/Demo";
 
 	std::error_code ec;
-	const std::filesystem::path ddc = std::filesystem::temp_directory_path() / FString::Format("FRT Frozen Demo DDC {}", platform::GetCurrentProcessId()).ToPath();
+	const std::filesystem::path ddc = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Frozen Demo DDC {}", platform::GetCurrentProcessId()).ToPath();
 	std::filesystem::remove_all(ddc, ec);
 	std::filesystem::create_directories(ddc, ec);
 	// Removed on every exit (an ASSERT returns early), after the stage below has stopped and closed it.
-	const std::unique_ptr<const std::filesystem::path, void (*) (const std::filesystem::path*)> removeDdc(&ddc, [] (const std::filesystem::path* Dir)
+	const std::unique_ptr<const std::filesystem::path, void (*)(const std::filesystem::path*)> removeDdc(
+		&ddc, [] (const std::filesystem::path* Dir)
 	{
 		std::error_code ignored;
 		std::filesystem::remove_all(*Dir, ignored);
@@ -1481,7 +1559,8 @@ TEST(GameModule, FrozenV10DemoPlaysTheSameWorld)
 	uint32 problems = 0u;
 	FString problemLines;
 	{
-		test::material_stage::CMaterialStage stage(paths::GetEngineDir() / "Templates" / "Demo", test::material_goldens::ResolveTemplateMounts("Demo"), ddc);
+		test::material_stage::CMaterialStage stage(
+			paths::GetEngineDir() / "Templates" / "Demo", test::material_goldens::ResolveTemplateMounts("Demo"), ddc);
 		test::material_stage::CMaterialStage::SOptions options;
 		options.bWriter = false;
 		ASSERT_TRUE(stage.Start(options).IsEmpty());
@@ -1523,7 +1602,8 @@ TEST(GameModule, FrozenV10DemoPlaysTheSameWorld)
 		{
 			// Equal descriptions would also hold for a null model on both sides: each glTF is a Ready model in both worlds.
 			EXPECT_TRUE(entity.Model != 0u && entity.bReady) << "today's " << entity.Describe().CStr();
-			EXPECT_TRUE(v10.Entities[i].Model != 0u && v10.Entities[i].bReady) << "version 10's " << v10.Entities[i].Describe().CStr();
+			EXPECT_TRUE(v10.Entities[i].Model != 0u && v10.Entities[i].bReady)
+				<< "version 10's " << v10.Entities[i].Describe().CStr();
 			++glTFs;
 		}
 	}
@@ -1532,8 +1612,8 @@ TEST(GameModule, FrozenV10DemoPlaysTheSameWorld)
 	ASSERT_EQ(today.Places.size(), PlayedFrames + 1u);
 	EXPECT_EQ(v10.Looks, today.Looks) << "version 10's camera turned otherwise";
 	EXPECT_EQ(v10.Places, today.Places) << "version 10's camera moved otherwise";
-	std::vector<uint32> heldFrames;    // the right mouse button down, a device there
-	std::vector<uint32> movingFrames;  // of those, the ones with W down
+	std::vector<uint32> heldFrames;     // the right mouse button down, a device there
+	std::vector<uint32> movingFrames;   // of those, the ones with W down
 	for (uint32 frame = LookFrame; frame < ReleaseFrame; ++frame)
 	{
 		if (frame != NoDeviceFrame)
@@ -1559,11 +1639,13 @@ TEST(GameModule, FrozenV10DemoPlaysTheSameWorld)
 	};
 	EXPECT_EQ(framesOfChange(today.Looks), heldFrames) << "today's camera turns while the right mouse button is held";
 	EXPECT_EQ(framesOfChange(today.Places), movingFrames) << "today's camera moves with W, A and Space";
-	EXPECT_EQ(framesOfChange(v10.Looks), heldFrames) << "version 10's camera turns while the right mouse button is held";
+	EXPECT_EQ(framesOfChange(v10.Looks), heldFrames)
+		<< "version 10's camera turns while the right mouse button is held";
 	EXPECT_EQ(framesOfChange(v10.Places), movingFrames) << "version 10's camera moves with W, A and Space";
 	EXPECT_EQ(glTFs, 3u) << "the three glTF models are among them";
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ frozen   ] version 10's Demo world: %u entities with today's places and assets, the camera of %u frames the same; %.2f s\n",
+	std::printf(
+		"[ frozen   ] version 10's Demo world: %u entities with today's places and assets, the camera of %u frames the same; %.2f s\n",
 		static_cast<uint32>(today.Entities.size()), PlayedFrames, seconds);
 }
 #endif

@@ -46,14 +46,15 @@ namespace frt::reflect
 {
 struct SDocumentHeader
 {
-	FStringView Type;        // `$type`'s name; empty unless bTypeFirst
-	FStringView RowType;     // `$rowType`'s name; empty when the header has none
-	FStringView RowIdMode;   // `$rowIdMode`'s name; empty when the header has none (the default, Derived)
-	uint32 Version = 0u;     // `$version`, never 0 when read; 0 when the header has none (the type's version 1 applies)
-	uint32 RowVersion = 0u;  // `$rowVersion`; 0 when the header has none
-	bool bTypeFirst = false; // the first key is a plain `$type: <name>`; false: the caller full-parses
-	bool bComplete = false;  // with bTypeFirst: every routing key the header holds was read; false: a full parse decides them
+	FStringView Type;          // `$type`'s name; empty unless bTypeFirst
+	FStringView RowType;       // `$rowType`'s name; empty when the header has none
+	FStringView RowIdMode;     // `$rowIdMode`'s name; empty when the header has none (the default, Derived)
+	uint32 Version = 0u;       // `$version`, never 0 when read; 0 when the header has none (the type's version 1 applies)
+	uint32 RowVersion = 0u;    // `$rowVersion`; 0 when the header has none
+	bool bTypeFirst = false;   // the first key is a plain `$type: <name>`; false: the caller full-parses
+	bool bComplete = false;    // with bTypeFirst: every routing key the header holds was read; false: a full parse decides them
 };
+
 
 [[nodiscard]] FRT_CORE_API SDocumentHeader ScanDocumentHeader (FStringView Bytes) noexcept;
 

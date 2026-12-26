@@ -97,6 +97,7 @@ FStringLiteral GetAssetStateName (EAssetState State) noexcept
 	return "?";
 }
 
+
 namespace
 {
 constexpr FStringView DataTableTypeName = "frt.DataTable";
@@ -172,9 +173,13 @@ constexpr FStringView RawTypeName = "frt.Raw";
 // A resident slot's payload when the slot is of the asset type TypeName, else null (a placeholder, another type, a slot that
 // went). A reload's shadow serves the placeholder from its slot and keeps its finalized payload in its load until the swap
 // (LoadPipeline.h: bSwapReady): that one. Main thread.
-[[nodiscard]] const void* FindResidentPayload (const CStreamableManager::SImpl& Impl, HAsset Slot, FStringView TypeName) noexcept
+[[nodiscard]] const void* FindResidentPayload (
+	const CStreamableManager::SImpl& Impl,
+	HAsset Slot,
+	FStringView TypeName) noexcept
 {
-	if (!Impl.Table.IsLive(Slot) || !IsResidentState(Impl.Table.GetState(Slot)) || GetAssetTypeName(Impl, Slot) != TypeName)
+	if (!Impl.Table.IsLive(Slot) || !IsResidentState(Impl.Table.GetState(Slot))
+		|| GetAssetTypeName(Impl, Slot) != TypeName)
 	{
 		return nullptr;
 	}
@@ -196,11 +201,13 @@ constexpr FStringView RawTypeName = "frt.Raw";
 	return static_cast<const graphics::SMesh*>(FindResidentPayload(Impl, Slot, assets::MeshTypeName));
 }
 
-[[nodiscard]] bool IsSameGeometryState (const assets::SGeometryPoolSlotState& A, const assets::SGeometryPoolSlotState& B) noexcept
+[[nodiscard]] bool IsSameGeometryState (
+	const assets::SGeometryPoolSlotState& A,
+	const assets::SGeometryPoolSlotState& B) noexcept
 {
-	return A.bAdmitted == B.bAdmitted && A.Uses == B.Uses && A.bQueued == B.bQueued && A.bPublished == B.bPublished && A.bFailed == B.bFailed
-		&& A.PublishedContentVersion == B.PublishedContentVersion && A.Bytes == B.Bytes && A.IndexSrv == B.IndexSrv && A.RtVertexSrv == B.RtVertexSrv
-		&& A.bKept == B.bKept && A.KeptTick == B.KeptTick;
+	return A.bAdmitted == B.bAdmitted && A.Uses == B.Uses && A.bQueued == B.bQueued && A.bPublished == B.bPublished
+		&& A.bFailed == B.bFailed && A.PublishedContentVersion == B.PublishedContentVersion && A.Bytes == B.Bytes
+		&& A.IndexSrv == B.IndexSrv && A.RtVertexSrv == B.RtVertexSrv && A.bKept == B.bKept && A.KeptTick == B.KeptTick;
 }
 
 // How many of a mesh's sections the view lists, one line each; a larger table ends with how many more it has.
@@ -214,17 +221,20 @@ constexpr uint32 MaxListedSections = 8u;
 	const uint64 indexBytes = static_cast<uint64>(Mesh.Indices.size()) * sizeof(uint32);
 	const uint64 rtBytes = Mesh.RtVertices.size();
 	const uint64 sectionBytes = static_cast<uint64>(Mesh.Sections.size()) * sizeof(graphics::SMeshSection);
-	FString text = FString::Format("{} vertices, {} indices, {} section(s), bounds ({:.3f}, {:.3f}, {:.3f}) .. ({:.3f}, {:.3f}, {:.3f}); vertex layout Vertex72 "
-		"({} bytes), RT stream {}; {} CPU bytes (vertices {}, indices {}, RT {}, sections {})", Mesh.Vertices.size(), Mesh.Indices.size(), Mesh.Sections.size(),
-		Mesh.BoundsMin.x, Mesh.BoundsMin.y, Mesh.BoundsMin.z, Mesh.BoundsMax.x, Mesh.BoundsMax.y, Mesh.BoundsMax.z, assets::SVertexBytes,
-		Mesh.HasRtStream() ? FString::Format("Rt28 ({} bytes)", assets::SRtVertexBytes) : FString("none"), vertexBytes + indexBytes + rtBytes + sectionBytes,
-		vertexBytes, indexBytes, rtBytes, sectionBytes);
+	FString text = FString::Format(
+		"{} vertices, {} indices, {} section(s), bounds ({:.3f}, {:.3f}, {:.3f}) .. ({:.3f}, {:.3f}, {:.3f}); vertex layout Vertex72 "
+		"({} bytes), RT stream {}; {} CPU bytes (vertices {}, indices {}, RT {}, sections {})",
+		Mesh.Vertices.size(), Mesh.Indices.size(), Mesh.Sections.size(), Mesh.BoundsMin.x, Mesh.BoundsMin.y,
+		Mesh.BoundsMin.z, Mesh.BoundsMax.x, Mesh.BoundsMax.y, Mesh.BoundsMax.z, assets::SVertexBytes,
+		Mesh.HasRtStream() ? FString::Format("Rt28 ({} bytes)", assets::SRtVertexBytes) : FString("none"),
+		vertexBytes + indexBytes + rtBytes + sectionBytes, vertexBytes, indexBytes, rtBytes, sectionBytes);
 	const uint32 listed = std::min(static_cast<uint32>(Mesh.Sections.size()), MaxListedSections);
 	for (uint32 i = 0u; i < listed; ++i)
 	{
 		const graphics::SMeshSection& section = Mesh.Sections[i];
-		text.AppendFormat("\nsection {}: indices {} +{}, vertices {} +{}, material {}, area {:.4g}", i, section.IndexOffset, section.IndexCount,
-			section.VertexOffset, section.VertexCount, section.MaterialIndex, section.Area);
+		text.AppendFormat(
+			"\nsection {}: indices {} +{}, vertices {} +{}, material {}, area {:.4g}", i, section.IndexOffset,
+			section.IndexCount, section.VertexOffset, section.VertexCount, section.MaterialIndex, section.Area);
 	}
 	if (Mesh.Sections.size() > listed)
 	{
@@ -237,7 +247,10 @@ constexpr uint32 MaxListedSections = 8u;
 // RT vertex SRV 8", or why there is none - as DescribeTexturePoolState says the texture pool's. A mesh admitted and never drawn
 // (decision 25: no use, no buffer) says so; one whose writes failed says failed; one published at zero uses says "kept since
 // tick <t>" (M9b decision 8: charged until the LRU releases it under budget pressure or a use re-uses it).
-[[nodiscard]] FString DescribeGeometryPoolState (const assets::IGeometryPool* Pool, const assets::SGeometryPoolSlotState& State, bool bFinalized)
+[[nodiscard]] FString DescribeGeometryPoolState (
+	const assets::IGeometryPool* Pool,
+	const assets::SGeometryPoolSlotState& State,
+	bool bFinalized)
 {
 	constexpr assets::SGeometryPoolSlotState empty {};
 	if (Pool == nullptr)
@@ -246,7 +259,9 @@ constexpr uint32 MaxListedSections = 8u;
 	}
 	if (IsSameGeometryState(State, empty))
 	{
-		return bFinalized ? "GpuGeometry: no entry for it" : "GpuGeometry: no entry for it (the pool admits a mesh when it finalizes)";
+		return bFinalized
+			? "GpuGeometry: no entry for it"
+			: "GpuGeometry: no entry for it (the pool admits a mesh when it finalizes)";
 	}
 	FString states = State.bAdmitted ? FString("admitted") : FString("not admitted");
 	states.AppendFormat(", {} GPU use(s)", State.Uses);
@@ -262,9 +277,13 @@ constexpr uint32 MaxListedSections = 8u;
 	{
 		states.AppendFormat(", kept since tick {}", State.KeptTick);
 	}
-	const FString published = State.bPublished ? FString::Format("published from content version {}", State.PublishedContentVersion)
-		: State.Uses == 0u ? FString("not published (no GPU use: it has no buffer until a model that names it is drawn)") : FString("not published");
-	const FString srvs = State.IndexSrv == empty.IndexSrv && State.RtVertexSrv == empty.RtVertexSrv ? FString("no SRVs")
+	const FString published = State.bPublished
+			? FString::Format("published from content version {}", State.PublishedContentVersion)
+		: State.Uses == 0u
+			? FString("not published (no GPU use: it has no buffer until a model that names it is drawn)")
+		: FString("not published");
+	const FString srvs = State.IndexSrv == empty.IndexSrv && State.RtVertexSrv == empty.RtVertexSrv
+		? FString("no SRVs")
 		: FString::Format("index SRV {}, RT vertex SRV {}", State.IndexSrv, State.RtVertexSrv);
 	return FString::Format("GpuGeometry: {}, {}; {} GPU bytes charged; {}", states, published, State.Bytes, srvs);
 }
@@ -275,7 +294,10 @@ constexpr uint32 MaxListedSections = 8u;
 {
 	using graphics::EMaterialLeaf;
 	const graphics::SMaterial defaults;
-	const auto color = [] (const SColor& A, const SColor& B) { return A.R != B.R || A.G != B.G || A.B != B.B || A.A != B.A; };
+	const auto color = [] (const SColor& A, const SColor& B)
+	{
+		return A.R != B.R || A.G != B.G || A.B != B.B || A.A != B.A;
+	};
 	const std::pair<EMaterialLeaf, bool> leaves[] = {
 		{ EMaterialLeaf::AlbedoColor, color(Material.DiffuseAlbedo, defaults.DiffuseAlbedo) },
 		{ EMaterialLeaf::AlbedoTexture, Material.BaseColorTexture.Id.IsValid() },
@@ -313,18 +335,22 @@ constexpr uint32 MaxListedSections = 8u;
 	return "?";
 }
 
-[[nodiscard]] bool IsSameTextureState (const assets::STexturePoolSlotState& A, const assets::STexturePoolSlotState& B) noexcept
+[[nodiscard]] bool IsSameTextureState (
+	const assets::STexturePoolSlotState& A,
+	const assets::STexturePoolSlotState& B) noexcept
 {
-	return A.bQueued == B.bQueued && A.bWritten == B.bWritten && A.bPublished == B.bPublished && A.bFailed == B.bFailed && A.Srv == B.Srv
-		&& A.Bytes == B.Bytes;
+	return A.bQueued == B.bQueued && A.bWritten == B.bWritten && A.bPublished == B.bPublished && A.bFailed == B.bFailed
+		&& A.Srv == B.Srv && A.Bytes == B.Bytes;
 }
 
 // "256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.004, 0.250, 0.500, 1.000); 174752 tight bytes, 196608 footprint bytes".
 [[nodiscard]] FString DescribeTexturePayload (const graphics::STexture& Texture)
 {
-	return FString::Format("{}x{}, {} mip(s), {}, {}, mean colour ({:.3f}, {:.3f}, {:.3f}, {:.3f}); {} tight bytes, {} footprint bytes", Texture.Width,
-		Texture.Height, Texture.MipCount, assets::GetTextureColorSpaceName(Texture.ColorSpace), GetTextureFormatName(Texture.Format), Texture.MeanColor[0],
-		Texture.MeanColor[1], Texture.MeanColor[2], Texture.MeanColor[3], Texture.TightBytes, Texture.FootprintBytes);
+	return FString::Format(
+		"{}x{}, {} mip(s), {}, {}, mean colour ({:.3f}, {:.3f}, {:.3f}, {:.3f}); {} tight bytes, {} footprint bytes",
+		Texture.Width, Texture.Height, Texture.MipCount, assets::GetTextureColorSpaceName(Texture.ColorSpace),
+		GetTextureFormatName(Texture.Format), Texture.MeanColor[0], Texture.MeanColor[1], Texture.MeanColor[2],
+		Texture.MeanColor[3], Texture.TightBytes, Texture.FootprintBytes);
 }
 
 // The pool's line: "GpuTextures: queued, written; no SRV; 196608 bytes charged", or why there is none. bAdmitted: the texture
@@ -334,7 +360,10 @@ constexpr uint32 MaxListedSections = 8u;
 // published or charged, and its state's bFailed says so: "failed", with no SRV until the pool has made the generated
 // checker (its next GPU tick after the first failure) and the checker's SRV after (CGpuTexturePool::GetSrv; the payload
 // view exists only in dev builds, where the checker is made).
-[[nodiscard]] FString DescribeTexturePoolState (const assets::ITexturePool* Pool, const assets::STexturePoolSlotState& State, bool bAdmitted)
+[[nodiscard]] FString DescribeTexturePoolState (
+	const assets::ITexturePool* Pool,
+	const assets::STexturePoolSlotState& State,
+	bool bAdmitted)
 {
 	constexpr assets::STexturePoolSlotState empty {};
 	if (Pool == nullptr)
@@ -343,7 +372,9 @@ constexpr uint32 MaxListedSections = 8u;
 	}
 	if (IsSameTextureState(State, empty))
 	{
-		return bAdmitted ? "GpuTextures: no entry for it" : "GpuTextures: no entry for it (the pool admits a texture when it finalizes)";
+		return bAdmitted
+			? "GpuTextures: no entry for it"
+			: "GpuTextures: no entry for it (the pool admits a texture when it finalizes)";
 	}
 	FString states;
 	const auto add = [&states] (bool bSet, FStringView Name)
@@ -361,10 +392,12 @@ constexpr uint32 MaxListedSections = 8u;
 	const FString srv = State.Srv == empty.Srv ? FString("no SRV")
 		: State.bFailed ? FString::Format("the checker's SRV {}", State.Srv)
 		: FString::Format("SRV {}", State.Srv);
-	return FString::Format("GpuTextures: {}; {}; {} bytes charged", states.IsEmpty() ? FString("not queued, written or published") : states, srv,
-		State.Bytes);
+	return FString::Format(
+		"GpuTextures: {}; {}; {} bytes charged",
+		states.IsEmpty() ? FString("not queued, written or published") : states, srv, State.Bytes);
 }
 #endif
+
 
 /**
  * Payload references as the window shows them (reflect::IReferenceText for CTypedInstanceAccess): the target's debug name
@@ -377,7 +410,7 @@ class CPayloadReferenceText final : public reflect::IReferenceText
 public:
 	void Bind (const CStreamableManager::SImpl* InImpl) noexcept { Impl = InImpl; }
 
-	bool AssetToText (SAssetId64 Id, assets::SArchiveRef& Out) const override
+	virtual bool AssetToText (SAssetId64 Id, assets::SArchiveRef& Out) const override
 	{
 		if (Impl == nullptr || !Id.IsValid())
 		{
@@ -389,7 +422,7 @@ public:
 		return true;
 	}
 
-	bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
+	virtual bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
 	{
 		if (Impl == nullptr || Row.IsNull())
 		{
@@ -423,7 +456,8 @@ private:
 	[[nodiscard]] FString RowKeyOf (const assets::SRowKey& Row) const
 	{
 		const HAsset table = Impl->Table.Find(Row.Table);
-		if (Impl->Table.IsLive(table) && IsResidentState(Impl->Table.GetState(table)) && GetAssetTypeName(*Impl, table) == DataTableTypeName)
+		if (Impl->Table.IsLive(table) && IsResidentState(Impl->Table.GetState(table))
+			&& GetAssetTypeName(*Impl, table) == DataTableTypeName)
 		{
 			if (const auto* payload = static_cast<const assets::CDataTable*>(Impl->Table.GetPayload(table)))
 			{
@@ -498,15 +532,19 @@ struct CLoadedAssetsModel::SImpl
 	{
 		return Link != nullptr ? Link->Impl : nullptr;
 	}
+
 	[[nodiscard]] CStreamableManager* GetManager () const noexcept
 	{
 		return GetManagerImpl() != nullptr ? Manager : nullptr;
 	}
+
 	// The Index-th listed request while it is open, else null.
 	[[nodiscard]] const assets::SRequest* FindListedRequest (uint32 Index) const noexcept
 	{
 		const CStreamableManager::SImpl* const impl = GetManagerImpl();
-		return impl != nullptr && Index < Requests.size() ? impl->FindRequest(Requests[Index].first, Requests[Index].second) : nullptr;
+		return impl != nullptr && Index < Requests.size()
+			? impl->FindRequest(Requests[Index].first, Requests[Index].second)
+			: nullptr;
 	}
 
 	void ResetView ()
@@ -542,6 +580,7 @@ struct CLoadedAssetsModel::SImpl
 		Impl.Catalog.GetDebugName(Id, link.Name);
 		LinkHandles.push_back(Handle.IsValid());
 	}
+
 	// Each link's slot, state and name now (a model's mesh may load or go, a texture be claimed or renamed, after the view was
 	// built). True when a name moved: the view's note names the links, so the caller builds the view again.
 	bool RefreshLinks (const CStreamableManager::SImpl& Impl)
@@ -563,12 +602,16 @@ struct CLoadedAssetsModel::SImpl
 
 	void UpdatePayloadView (const CStreamableManager::SImpl& Impl);
 #if FRT_WITH_EDITOR_DATA
-	void UpdateMaterialView (const CStreamableManager::SImpl& Impl, EAssetState State, const reflect::SWalkOptions& Options);
+	void UpdateMaterialView (
+		const CStreamableManager::SImpl& Impl,
+		EAssetState State,
+		const reflect::SWalkOptions& Options);
 	void UpdateTextureView (const CStreamableManager::SImpl& Impl, EAssetState State);
 	void UpdateMeshView (const CStreamableManager::SImpl& Impl, EAssetState State);
 	void UpdateModelView (const CStreamableManager::SImpl& Impl, EAssetState State);
 #endif
 };
+
 
 void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SImpl& Impl)
 {
@@ -584,18 +627,20 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	const uint32 version = table.GetContentVersion(Selection);
 	const bool bTexture = IsTextureSlot(Impl, Selection);
 	const assets::ITexturePool* const texturePool = bTexture ? assets::GetInstalledTexturePool() : nullptr;
-	const assets::STexturePoolSlotState textureState = texturePool != nullptr ? texturePool->GetSlotState(Impl.OwnerOf(Selection))
-		: assets::STexturePoolSlotState {};
+	const assets::STexturePoolSlotState textureState =
+		texturePool != nullptr ? texturePool->GetSlotState(Impl.OwnerOf(Selection)) : assets::STexturePoolSlotState {};
 	const graphics::STexture* const texturePayload = bTexture ? FindTexturePayload(Impl, Selection) : nullptr;
 	const bool bMesh = IsMeshSlot(Impl, Selection);
 	const assets::IGeometryPool* const geometryPool = bMesh ? assets::GetInstalledGeometryPool() : nullptr;
-	const assets::SGeometryPoolSlotState geometryState = geometryPool != nullptr ? geometryPool->GetSlotState(Impl.OwnerOf(Selection))
+	const assets::SGeometryPoolSlotState geometryState = geometryPool != nullptr
+		? geometryPool->GetSlotState(Impl.OwnerOf(Selection))
 		: assets::SGeometryPoolSlotState {};
 	const graphics::SMesh* const meshPayload = bMesh ? FindMeshPayload(Impl, Selection) : nullptr;
-	if (bViewBuilt && ViewSlot == Selection && ViewPayload == payload && ViewVersion == version && ViewState == state && ViewRow == SelectedRow
-		&& ViewTexturePool == texturePool
+	if (bViewBuilt && ViewSlot == Selection && ViewPayload == payload && ViewVersion == version && ViewState == state
+		&& ViewRow == SelectedRow && ViewTexturePool == texturePool
 		&& IsSameTextureState(ViewTextureState, textureState) && ViewTexturePayload == texturePayload
-		&& ViewGeometryPool == geometryPool && IsSameGeometryState(ViewGeometryState, geometryState) && ViewMeshPayload == meshPayload)
+		&& ViewGeometryPool == geometryPool && IsSameGeometryState(ViewGeometryState, geometryState)
+		&& ViewMeshPayload == meshPayload)
 	{
 		// A link renamed (a material's texture whose file moved while the material is shown): the note names it, so it is built again.
 		if (!RefreshLinks(Impl))
@@ -617,7 +662,8 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	ViewGeometryState = geometryState;
 	ViewMeshPayload = meshPayload;
 
-	if (payload == nullptr || payload == CSlotTable::GetUnboundSentinel() || state == EAssetState::Unbound || state == EAssetState::Unloading)
+	if (payload == nullptr || payload == CSlotTable::GetUnboundSentinel() || state == EAssetState::Unbound
+		|| state == EAssetState::Unloading)
 	{
 		PayloadNote = FString::Format("no payload ({})", GetAssetStateName(state));
 		return;
@@ -646,7 +692,8 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 		return;
 	}
 	// A slot that is not resident serves its type's placeholder (§8.9, decision 23): shown, and named as one.
-	const FString prefix = IsResidentState(state) ? FString() : FString::Format("placeholder ({}): ", GetAssetStateName(state));
+	const FString prefix =
+		IsResidentState(state) ? FString() : FString::Format("placeholder ({}): ", GetAssetStateName(state));
 	const FStringView assetType = GetAssetTypeName(Impl, Selection);
 	if (assetType == DataTableTypeName)
 	{
@@ -666,7 +713,8 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 			return;
 		}
 		Access.emplace(data->GetRowTypeId(), data->GetRow(SelectedRow), options);
-		PayloadNote = FString::Format("{}row {} of {}: {} ({})", prefix, SelectedRow + 1u, count, data->GetKey(SelectedRow), info->Name);
+		PayloadNote = FString::Format(
+			"{}row {} of {}: {} ({})", prefix, SelectedRow + 1u, count, data->GetKey(SelectedRow), info->Name);
 		return;
 	}
 	if (assetType == RawTypeName)
@@ -677,7 +725,8 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	}
 	// Input maps and actions too: documents the DataAsset builder builds, each with an asset type of its own. Asked by the
 	// manager's own entry, since its registry need not be the process-wide one.
-	if (const assets::EAssetTypeIndex kind = table.GetAssetType(Selection); Impl.Types.IsValid(kind) && assets::IsDataAssetKind(Impl.Types.Get(kind)))
+	if (const assets::EAssetTypeIndex kind = table.GetAssetType(Selection);
+		Impl.Types.IsValid(kind) && assets::IsDataAssetKind(Impl.Types.Get(kind)))
 	{
 		const reflect::TypeId type = table.GetType(Selection);
 		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(type);
@@ -709,16 +758,22 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
  * is not resident: the note says so), shown as the authored descriptor - every field, each texture its id - with its name
  * and the slot's ContentVersion. Nothing is kept of the payload past the call but the copy.
  */
-void CLoadedAssetsModel::SImpl::UpdateMaterialView (const CStreamableManager::SImpl& Impl, EAssetState State, const reflect::SWalkOptions& Options)
+void CLoadedAssetsModel::SImpl::UpdateMaterialView (
+	const CStreamableManager::SImpl& Impl,
+	EAssetState State,
+	const reflect::SWalkOptions& Options)
 {
-	const FString handles = IsResidentState(State) ? FString() : FString::Format("handles get the placeholder ({}); ", GetAssetStateName(State));
+	const FString handles = IsResidentState(State)
+		? FString()
+		: FString::Format("handles get the placeholder ({}); ", GetAssetStateName(State));
 	const auto* const material = static_cast<const graphics::SMaterial*>(Impl.Table.GetPayload(Selection));
 	if (material == nullptr)
 	{
 		PayloadNote = FString::Format("{}{}: no payload", handles, MaterialTypeName);
 		return;
 	}
-	const FString head = FString::Format("{}{}: payload '{}' at content version {}", handles, MaterialTypeName, material->Name,
+	const FString head = FString::Format(
+		"{}{}: payload '{}' at content version {}", handles, MaterialTypeName, material->Name,
 		Impl.Table.GetContentVersion(Selection));
 	const reflect::TypeId type = reflect::core_types::Get().Material;
 	const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(type);
@@ -732,11 +787,26 @@ void CLoadedAssetsModel::SImpl::UpdateMaterialView (const CStreamableManager::SI
 	// M9a (piece V9): its textures by id, as the catalog names them (links: the window selects a claimed one's slot), and the leaves
 	// the payload holds away from SMaterial{}'s values (the cooked present mask is Decode's: the payload keeps none).
 	const std::pair<FStringView, SAssetId64> textures[] = {
-		{ graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::AlbedoTexture)], material->BaseColorTexture.Id },
-		{ graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::EmissiveTexture)], material->EmissiveTexture.Id },
-		{ graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::MetallicRoughnessTexture)], material->MetallicRoughnessTexture.Id },
-		{ graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::NormalTexture)], material->NormalTexture.Id },
-		{ graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::OcclusionTexture)], material->OcclusionTexture.Id },
+		{
+			graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::AlbedoTexture)],
+			material->BaseColorTexture.Id
+		},
+		{
+			graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::EmissiveTexture)],
+			material->EmissiveTexture.Id
+		},
+		{
+			graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::MetallicRoughnessTexture)],
+			material->MetallicRoughnessTexture.Id
+		},
+		{
+			graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::NormalTexture)],
+			material->NormalTexture.Id
+		},
+		{
+			graphics::MaterialLeafPaths[static_cast<uint32>(graphics::EMaterialLeaf::OcclusionTexture)],
+			material->OcclusionTexture.Id
+		},
 	};
 	FString textureLine;
 	for (const auto& [leaf, id] : textures)
@@ -744,7 +814,8 @@ void CLoadedAssetsModel::SImpl::UpdateMaterialView (const CStreamableManager::SI
 		if (id.IsValid())
 		{
 			AddLink(Impl, leaf, id);
-			textureLine.AppendFormat("{}{} {:016x} {}", textureLine.IsEmpty() ? "" : "; ", leaf, id.Value, Links.back().Name);
+			textureLine.AppendFormat(
+				"{}{} {:016x} {}", textureLine.IsEmpty() ? "" : "; ", leaf, id.Value, Links.back().Name);
 		}
 	}
 	const uint64 away = GetLeavesAwayFromDefaults(*material);
@@ -756,8 +827,9 @@ void CLoadedAssetsModel::SImpl::UpdateMaterialView (const CStreamableManager::SI
 			leaves.AppendFormat("{}{}", leaves.IsEmpty() ? "" : ", ", graphics::MaterialLeafPaths[leaf]);
 		}
 	}
-	PayloadNote = FString::Format("{}\ntextures: {}\nleaves away from SMaterial's defaults ({:05x}; the present mask is not kept past Decode): {}", head,
-		textureLine.IsEmpty() ? FString("none") : textureLine, away, leaves.IsEmpty() ? FString("none") : leaves);
+	PayloadNote = FString::Format(
+		"{}\ntextures: {}\nleaves away from SMaterial's defaults ({:05x}; the present mask is not kept past Decode): {}",
+		head, textureLine.IsEmpty() ? FString("none") : textureLine, away, leaves.IsEmpty() ? FString("none") : leaves);
 	RefreshLinks(Impl);
 }
 
@@ -772,13 +844,16 @@ void CLoadedAssetsModel::SImpl::UpdateTextureView (const CStreamableManager::SIm
 {
 	const graphics::STexture* const texture = ViewTexturePayload;
 	const HAsset owner = Impl.OwnerOf(Selection);
-	const FString payload = texture != nullptr ? FString::Format("{}: {}", assets::TextureTypeName, DescribeTexturePayload(*texture))
+	const FString payload = texture != nullptr
+			? FString::Format("{}: {}", assets::TextureTypeName, DescribeTexturePayload(*texture))
 		: owner != Selection ? FString::Format("{}: the reload's data is not finalized yet", assets::TextureTypeName)
 		: FString::Format("placeholder ({}): {}'s empty payload", GetAssetStateName(State), assets::TextureTypeName);
-	const FString reload = owner != Selection ? FString::Format(" (a reload of slot {}: the pool holds its texture as that slot's replacement)", owner.Index)
+	const FString reload = owner != Selection
+		? FString::Format(" (a reload of slot {}: the pool holds its texture as that slot's replacement)", owner.Index)
 		: FString();
 	const bool bAdmitted = owner != Selection || texture != nullptr;   // a shadow's owner is resident; a resident slot finalized
-	PayloadNote = FString::Format("{}{}\n{}", payload, reload, DescribeTexturePoolState(ViewTexturePool, ViewTextureState, bAdmitted));
+	PayloadNote = FString::Format(
+		"{}{}\n{}", payload, reload, DescribeTexturePoolState(ViewTexturePool, ViewTextureState, bAdmitted));
 }
 
 /**
@@ -790,12 +865,16 @@ void CLoadedAssetsModel::SImpl::UpdateMeshView (const CStreamableManager::SImpl&
 {
 	const graphics::SMesh* const mesh = ViewMeshPayload;
 	const HAsset owner = Impl.OwnerOf(Selection);
-	const FString payload = mesh != nullptr ? FString::Format("{}: {}", assets::MeshTypeName, DescribeMeshPayload(*mesh))
+	const FString payload = mesh != nullptr
+			? FString::Format("{}: {}", assets::MeshTypeName, DescribeMeshPayload(*mesh))
 		: owner != Selection ? FString::Format("{}: the reload's data is not finalized yet", assets::MeshTypeName)
 		: FString::Format("placeholder ({}): {}'s empty mesh", GetAssetStateName(State), assets::MeshTypeName);
-	const FString reload = owner != Selection ? FString::Format("\n(a reload of slot {}: the pool holds its mesh as that slot's replacement)", owner.Index)
+	const FString reload = owner != Selection
+		? FString::Format("\n(a reload of slot {}: the pool holds its mesh as that slot's replacement)", owner.Index)
 		: FString();
-	PayloadNote = FString::Format("{}{}\n{}", payload, reload, DescribeGeometryPoolState(ViewGeometryPool, ViewGeometryState, owner != Selection || mesh != nullptr));
+	PayloadNote = FString::Format(
+		"{}{}\n{}", payload, reload,
+		DescribeGeometryPoolState(ViewGeometryPool, ViewGeometryState, owner != Selection || mesh != nullptr));
 }
 
 /**
@@ -805,19 +884,27 @@ void CLoadedAssetsModel::SImpl::UpdateMeshView (const CStreamableManager::SImpl&
  */
 void CLoadedAssetsModel::SImpl::UpdateModelView (const CStreamableManager::SImpl& Impl, EAssetState State)
 {
-	const auto* const model = static_cast<const graphics::SRenderModel*>(FindResidentPayload(Impl, Selection, assets::ModelTypeName));
+	const auto* const model =
+		static_cast<const graphics::SRenderModel*>(FindResidentPayload(Impl, Selection, assets::ModelTypeName));
 	if (model == nullptr)
 	{
-		PayloadNote = FString::Format("placeholder ({}): {} with no mesh and no material", GetAssetStateName(State), assets::ModelTypeName);
+		PayloadNote = FString::Format(
+			"placeholder ({}): {} with no mesh and no material", GetAssetStateName(State), assets::ModelTypeName);
 		return;
 	}
-	const auto idOf = [&Impl] (HAsset Slot) { return Impl.Table.IsLive(Slot) ? Impl.Table.GetId64(Slot) : SAssetId64 {}; };
+	const auto idOf = [&Impl] (HAsset Slot)
+	{
+		return Impl.Table.IsLive(Slot) ? Impl.Table.GetId64(Slot) : SAssetId64 {};
+	};
 	AddLink(Impl, "mesh", idOf(model->Mesh.Handle), model->Mesh.Handle);
-	FString text = FString::Format("{}: mesh {}; {} material(s)", assets::ModelTypeName, Links.back().Name.IsEmpty() ? FString("none") : Links.back().Name,
-		model->Materials.size());
+	FString text = FString::Format(
+		"{}: mesh {}; {} material(s)", assets::ModelTypeName,
+		Links.back().Name.IsEmpty() ? FString("none") : Links.back().Name, model->Materials.size());
 	for (uint32 i = 0u; i < model->Materials.size(); ++i)
 	{
-		AddLink(Impl, FString::Format("material {}", i).View(), idOf(model->Materials[i].Handle), model->Materials[i].Handle);
+		AddLink(
+			Impl, FString::Format("material {}", i).View(), idOf(model->Materials[i].Handle),
+			model->Materials[i].Handle);
 		text.AppendFormat("\nmaterial {}: {}", i, Links.back().Name.IsEmpty() ? FString("none") : Links.back().Name);
 	}
 	PayloadNote = std::move(text);
@@ -918,7 +1005,9 @@ void CLoadedAssetsModel::Refresh (CStreamableManager& Manager)
 	}
 
 	self.SyncLoads.assign(impl.SyncLoadLocations.begin(), impl.SyncLoadLocations.end());
-	std::sort(self.SyncLoads.begin(), self.SyncLoads.end(), [] (const FString& A, const FString& B) { return A.Compare(B.View()) < 0; });
+	std::sort(
+		self.SyncLoads.begin(), self.SyncLoads.end(),
+		[] (const FString& A, const FString& B) { return A.Compare(B.View()) < 0; });
 
 	// The order: slot order as walked; any other column sorts by its value, ties in slot order.
 	const bool bDescending = self.bDescending;
@@ -957,7 +1046,8 @@ void CLoadedAssetsModel::Refresh (CStreamableManager& Manager)
 			keyed.reserve(self.Rows.size());
 			for (const HAsset slot : self.Rows)
 			{
-				keyed.emplace_back(bState ? static_cast<uint64>(table.GetState(slot)) : GetChargedBytes(table, slot), slot);
+				keyed.emplace_back(
+					bState ? static_cast<uint64>(table.GetState(slot)) : GetChargedBytes(table, slot), slot);
 			}
 			std::stable_sort(keyed.begin(), keyed.end(), [bDescending] (const auto& A, const auto& B)
 			{
@@ -1100,7 +1190,9 @@ std::vector<SLoadedAssetRequestEntry> CLoadedAssetsModel::DescribeRequestEntries
 		SLoadedAssetRequestEntry& line = lines.emplace_back();
 		const bool bLive = impl.Table.IsLive(Entry.Slot);
 		line.Slot = bLive ? Entry.Slot : HAsset {};
-		line.State = bLive ? impl.Table.GetState(Entry.Slot) : Entry.bResolved ? EAssetState::Failed : EAssetState::Registered;
+		line.State = bLive ? impl.Table.GetState(Entry.Slot)
+			: Entry.bResolved ? EAssetState::Failed
+			: EAssetState::Registered;
 		const SAssetId64 id = Entry.Id.IsValid() ? Entry.Id : bLive ? impl.Table.GetId64(Entry.Slot) : SAssetId64 {};
 		line.Name = id.IsValid() ? GetDebugName(impl, id) : !Entry.Path.IsEmpty() ? Entry.Path : FString("?");
 		line.Origin = std::move(Origin);
@@ -1218,7 +1310,8 @@ bool CLoadedAssetsModel::CanRetry (HAsset Slot) const
 	// changed, which reloads it by itself: V10, CStreamableManager's NeedsRetry), so a slot whose read, decode or finalize
 	// failed, or whose id was unknown, would stay Failed.
 	const CStreamableManager::SImpl* impl = Impl->GetManagerImpl();
-	if (impl == nullptr || impl->Provider == nullptr || !impl->Table.IsLive(Slot) || impl->Table.GetState(Slot) != EAssetState::Failed)
+	if (impl == nullptr || impl->Provider == nullptr || !impl->Table.IsLive(Slot)
+		|| impl->Table.GetState(Slot) != EAssetState::Failed)
 	{
 		return false;
 	}
@@ -1247,7 +1340,8 @@ EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)
 		// now and its slot goes (as a release would make it go at the next Pump), and one something else holds keeps loading.
 		CStreamableManager& manager = *Impl->GetManager();
 		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("Loaded assets: Retry");
-		assets::CStreamableHandle handle = manager.Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
+		assets::CStreamableHandle handle =
+			manager.Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
 		bDone = phase.End(TimeoutSeconds);
 		if (bDone)
 		{
@@ -1260,7 +1354,9 @@ EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)
 	}
 	if (!impl->Table.IsLive(Slot))
 	{
-		log::Warning(log::Assets, "Loaded assets: Retry of {} did not complete within {} s and nothing else held it: its load stopped", name,
+		log::Warning(
+			log::Assets,
+			"Loaded assets: Retry of {} did not complete within {} s and nothing else held it: its load stopped", name,
 			TimeoutSeconds);
 		return EAssetState::Registered;
 	}
@@ -1271,8 +1367,9 @@ EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)
 	}
 	else
 	{
-		log::Warning(log::Assets, "Loaded assets: Retry of {} did not complete within {} s: {}, it keeps loading", name, TimeoutSeconds,
-			GetAssetStateName(state));
+		log::Warning(
+			log::Assets, "Loaded assets: Retry of {} did not complete within {} s: {}, it keeps loading", name,
+			TimeoutSeconds, GetAssetStateName(state));
 	}
 	return state;
 }
@@ -1319,7 +1416,8 @@ bool CLoadedAssetsModel::DescribePayload (std::vector<SLoadedAssetField>& Out) c
 	}
 	(void)access->ForEachField("", [&] (const reflect::SReflectedField& Field)
 	{
-		Out.push_back(SLoadedAssetField { Field.Path, Field.Value.IsValid() ? FormatReflectedValue(Field.Value) : FString("~") });
+		Out.push_back(
+			SLoadedAssetField { Field.Path, Field.Value.IsValid() ? FormatReflectedValue(Field.Value) : FString("~") });
 	});
 	return true;
 }
@@ -1363,7 +1461,9 @@ FString FormatSlotsPerState (const assets::SStreamingStats& Stats)
 	{
 		if (Stats.SlotsPerState[state] != 0u)
 		{
-			text.AppendFormat("{}{} {}", text.IsEmpty() ? "" : ", ", GetAssetStateName(static_cast<EAssetState>(state)), Stats.SlotsPerState[state]);
+			text.AppendFormat(
+				"{}{} {}", text.IsEmpty() ? "" : ", ", GetAssetStateName(static_cast<EAssetState>(state)),
+				Stats.SlotsPerState[state]);
 		}
 	}
 	return text.IsEmpty() ? FString("none") : text;
@@ -1383,8 +1483,7 @@ FString DescribeRetry (FStringView Name, EAssetState State)
 		case EAssetState::WaitingDeps:
 		case EAssetState::Finalizing:
 			return FString::Format("Retry of {} timed out: {}, it keeps loading", Name, GetAssetStateName(State));
-		default:
-			return FString::Format("Retry of {}: {}", Name, GetAssetStateName(State));
+		default: return FString::Format("Retry of {}: {}", Name, GetAssetStateName(State));
 	}
 }
 
@@ -1399,16 +1498,23 @@ void DrawStats (const CLoadedAssetsModel& Model)
 {
 	const assets::SStreamingStats& stats = Model.GetStats();
 	ui::TextUnformatted(FString::Format("Slots: {} live ({})", Model.GetLiveCount(), FormatSlotsPerState(stats)));
-	ui::TextUnformatted(FString::Format("Requests: {} open; reads in flight {} ({:.2f} MiB); decodes {}; finalize pending {}", stats.Requests,
+	ui::TextUnformatted(FString::Format(
+		"Requests: {} open; reads in flight {} ({:.2f} MiB); decodes {}; finalize pending {}", stats.Requests,
 		stats.ReadsInFlight, ToMiB(stats.BytesInFlight), stats.DecodesQueued, stats.FinalizePending));
-	ui::TextUnformatted(FString::Format("CpuData: {:.2f} of {:.2f} MiB charged (every slot's CPU bytes); soft cache {} slot(s), {:.2f} MiB; evictions {}",
-		ToMiB(stats.CpuDataResidentBytes), ToMiB(stats.CpuDataBudgetBytes), stats.SoftCacheCount, ToMiB(stats.SoftCacheBytes), stats.EvictionsTotal));
-	ui::TextUnformatted(FString::Format("Admission: {} waiting, {} waits in all; published {}, failed {}, read failures {}", stats.AdmissionWaiting,
+	ui::TextUnformatted(FString::Format(
+		"CpuData: {:.2f} of {:.2f} MiB charged (every slot's CPU bytes); soft cache {} slot(s), {:.2f} MiB; evictions {}",
+		ToMiB(stats.CpuDataResidentBytes), ToMiB(stats.CpuDataBudgetBytes), stats.SoftCacheCount,
+		ToMiB(stats.SoftCacheBytes), stats.EvictionsTotal));
+	ui::TextUnformatted(FString::Format(
+		"Admission: {} waiting, {} waits in all; published {}, failed {}, read failures {}", stats.AdmissionWaiting,
 		stats.AdmissionWaitsTotal, stats.PublishedTotal, stats.FailedTotal, stats.ReadFailuresTotal));
-	ui::TextUnformatted(FString::Format("Serial LoadNow calls {}; sync loads in gameplay {}; deterministic waits {}", stats.LoadNowTotal,
+	ui::TextUnformatted(FString::Format(
+		"Serial LoadNow calls {}; sync loads in gameplay {}; deterministic waits {}", stats.LoadNowTotal,
 		stats.SyncLoadsInGameplay, stats.DeterministicWaitsTotal));
 	const std::span<const FString> syncLoads = Model.GetSyncLoadLocations();
-	if (!syncLoads.empty() && ImGui::TreeNode("##syncloads", "Sync loads in gameplay: first locations (%u)", static_cast<uint32>(syncLoads.size())))
+	if (!syncLoads.empty()
+		&& ImGui::TreeNode(
+			"##syncloads", "Sync loads in gameplay: first locations (%u)", static_cast<uint32>(syncLoads.size())))
 	{
 		for (const FString& location : syncLoads)
 		{
@@ -1430,11 +1536,14 @@ void DrawTexturePool ()
 		return;
 	}
 	const assets::STexturePoolStats stats = pool->GetStats();
-	ui::TextUnformatted(FString::Format("GpuTextures: {} published ({:.2f} MiB), {} pending, staging {:.2f} MiB (peak {:.2f}); charged {:.2f} of {:.2f} MiB",
-		stats.ResidentCount, ToMiB(stats.ResidentBytes), stats.PendingCount, ToMiB(stats.StagingBytes), ToMiB(stats.PeakStagingBytes),
-		ToMiB(pool->GetResidentBytes()), ToMiB(pool->GetBudgetBytes())));
-	ui::TextUnformatted(FString::Format("Textures since attach: claimed {}, published {}, replaced {}, failed {}; uploaded {:.2f} MiB; order breaks: "
-		"issue {}, claim {}; report timeouts {}", stats.Claimed, stats.Published, stats.Replaced, stats.Failed, ToMiB(stats.UploadedBytes),
+	ui::TextUnformatted(FString::Format(
+		"GpuTextures: {} published ({:.2f} MiB), {} pending, staging {:.2f} MiB (peak {:.2f}); charged {:.2f} of {:.2f} MiB",
+		stats.ResidentCount, ToMiB(stats.ResidentBytes), stats.PendingCount, ToMiB(stats.StagingBytes),
+		ToMiB(stats.PeakStagingBytes), ToMiB(pool->GetResidentBytes()), ToMiB(pool->GetBudgetBytes())));
+	ui::TextUnformatted(FString::Format(
+		"Textures since attach: claimed {}, published {}, replaced {}, failed {}; uploaded {:.2f} MiB; order breaks: "
+		"issue {}, claim {}; report timeouts {}",
+		stats.Claimed, stats.Published, stats.Replaced, stats.Failed, ToMiB(stats.UploadedBytes),
 		stats.IssueOrderBreaks, stats.ClaimOrderBreaks, stats.ReportTimeouts));
 }
 
@@ -1451,14 +1560,20 @@ void DrawGeometryPool ()
 		return;
 	}
 	const assets::SGeometryPoolStats stats = pool->GetStats();
-	ui::TextUnformatted(FString::Format("GpuGeometry: {} published ({:.2f} MiB, of which kept {:.2f} MiB), {} pending; charged {:.2f} of {:.2f} MiB; {} heap(s), "
-		"{:.2f} MiB placed; BLASes {:.2f} MiB, {} queued", stats.ResidentCount, ToMiB(stats.ResidentBytes), ToMiB(stats.KeptBytes), stats.PendingCount,
-		ToMiB(pool->GetResidentBytes()), ToMiB(pool->GetBudgetBytes()), stats.Heaps, ToMiB(stats.PlacedBytes), ToMiB(stats.BlasBytes), stats.BlasQueued));
-	ui::TextUnformatted(FString::Format("Meshes since attach: used {} (cooked {}, transient {}), published {}, replaced {}, released {} (lru {}), failed {}; "
+	ui::TextUnformatted(FString::Format(
+		"GpuGeometry: {} published ({:.2f} MiB, of which kept {:.2f} MiB), {} pending; charged {:.2f} of {:.2f} MiB; {} heap(s), "
+		"{:.2f} MiB placed; BLASes {:.2f} MiB, {} queued",
+		stats.ResidentCount, ToMiB(stats.ResidentBytes), ToMiB(stats.KeptBytes), stats.PendingCount,
+		ToMiB(pool->GetResidentBytes()), ToMiB(pool->GetBudgetBytes()), stats.Heaps, ToMiB(stats.PlacedBytes),
+		ToMiB(stats.BlasBytes), stats.BlasQueued));
+	ui::TextUnformatted(FString::Format(
+		"Meshes since attach: used {} (cooked {}, transient {}), published {}, replaced {}, released {} (lru {}), failed {}; "
 		"uploaded {:.2f} MiB ({} cooked uploads); BLAS built {} (cooked {}, deferred {}), compacted {}; geometry wait {:.1f} ms total, {:.1f} ms max; report "
-		"timeouts {}", stats.Used, stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released, stats.LruReleases, stats.Failed,
-		ToMiB(stats.UploadedBytes), stats.UploadsCooked, stats.BlasBuilt, stats.BlasBuiltCooked, stats.BlasDeferred, stats.Compacted, stats.WaitMsTotal,
-		stats.WaitMsMax, stats.ReportTimeouts));
+		"timeouts {}",
+		stats.Used, stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released,
+		stats.LruReleases, stats.Failed, ToMiB(stats.UploadedBytes), stats.UploadsCooked, stats.BlasBuilt,
+		stats.BlasBuiltCooked, stats.BlasDeferred, stats.Compacted, stats.WaitMsTotal, stats.WaitMsMax,
+		stats.ReportTimeouts));
 }
 
 void DrawSets (const CLoadedAssetsModel& Model)
@@ -1469,7 +1584,8 @@ void DrawSets (const CLoadedAssetsModel& Model)
 		ImGui::TextDisabled("No load set holds a slot.");
 		return;
 	}
-	constexpr ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit;
+	constexpr ImGuiTableFlags flags =
+		ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit;
 	if (ImGui::BeginTable("##sets", 3, flags))
 	{
 		ImGui::TableSetupColumn("Set");
@@ -1520,7 +1636,8 @@ void DrawRequests (CLoadedAssetsModel& Model)
 		ImGui::TextDisabled("No request is open.");
 		return;
 	}
-	const float height = std::min(240.0f, ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(Model.GetRequestCount() + 6u));
+	const float height =
+		std::min(240.0f, ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(Model.GetRequestCount() + 6u));
 	if (ImGui::BeginChild("##requests", ImVec2(0.0f, height)))
 	{
 		for (uint32 i = 0u; i < Model.GetRequestCount(); ++i)
@@ -1529,7 +1646,9 @@ void DrawRequests (CLoadedAssetsModel& Model)
 			FString line = FString::Format("{}: ", request.Sequence);
 			if (!request.Roots.empty())
 			{
-				line.AppendFormat("{} [{}], ", JoinNames(request.Roots), request.Bundles.empty() ? FString("no bundle") : JoinNames(request.Bundles));
+				line.AppendFormat(
+					"{} [{}], ", JoinNames(request.Roots),
+					request.Bundles.empty() ? FString("no bundle") : JoinNames(request.Bundles));
 			}
 			line.AppendFormat("{} asset(s), {}, {}", request.Assets, GetPriorityName(request.Priority), request.State);
 			if (request.Leaving != 0u)
@@ -1548,9 +1667,11 @@ void DrawRequests (CLoadedAssetsModel& Model)
 				for (const SLoadedAssetRequestEntry& entry : Model.DescribeRequestEntries(i))
 				{
 					ImGui::PushID(row++);
-					const FString text = FString::Format("{}: {}{}{}", entry.Name, GetAssetStateName(entry.State), entry.Origin.IsEmpty() ? "" : ", ",
+					const FString text = FString::Format(
+						"{}: {}{}{}", entry.Name, GetAssetStateName(entry.State), entry.Origin.IsEmpty() ? "" : ", ",
 						entry.Origin);
-					if (ImGui::Selectable(text.CStr(), entry.Slot.IsValid() && Model.GetSelection() == entry.Slot) && entry.Slot.IsValid())
+					if (ImGui::Selectable(text.CStr(), entry.Slot.IsValid() && Model.GetSelection() == entry.Slot)
+						&& entry.Slot.IsValid())
 					{
 						Model.Select(entry.Slot);
 					}
@@ -1564,6 +1685,7 @@ void DrawRequests (CLoadedAssetsModel& Model)
 	ImGui::EndChild();
 }
 }
+
 
 void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 {
@@ -1619,8 +1741,9 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 	}
 
 	// The slot list: only the rows the clipper shows are formatted.
-	constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY
-		| ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Sortable;
+	constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg
+		| ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX
+		| ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Sortable;
 	const float listHeight = std::max(120.0f, ImGui::GetContentRegionAvail().y * 0.5f);
 	if (ImGui::BeginTable("##slots", 10, tableFlags, ImVec2(0.0f, listHeight)))
 	{
@@ -1644,8 +1767,10 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 			if (specs->SpecsCount > 0)
 			{
 				const ImGuiTableColumnSortSpecs& column = specs->Specs[0];
-				sort = column.ColumnIndex == 1 ? ELoadedAssetsSort::Name : column.ColumnIndex == 3 ? ELoadedAssetsSort::State
-					: column.ColumnIndex == 7 ? ELoadedAssetsSort::Bytes : ELoadedAssetsSort::Slot;
+				sort = column.ColumnIndex == 1 ? ELoadedAssetsSort::Name
+					: column.ColumnIndex == 3 ? ELoadedAssetsSort::State
+					: column.ColumnIndex == 7 ? ELoadedAssetsSort::Bytes
+					: ELoadedAssetsSort::Slot;
 				bDescending = column.SortDirection == ImGuiSortDirection_Descending;
 			}
 			Model.SetSort(sort, bDescending);
@@ -1663,14 +1788,18 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
 				const bool bSelected = Model.GetSelection() == row.Slot;
-				if (ImGui::Selectable(FString::Format("{}", row.Slot.Index).CStr(), bSelected, ImGuiSelectableFlags_SpanAllColumns))
+				if (ImGui::Selectable(
+					FString::Format("{}", row.Slot.Index).CStr(), bSelected, ImGuiSelectableFlags_SpanAllColumns))
 				{
 					Model.Select(row.Slot);
 				}
 				ImGui::TableNextColumn();
 				ui::TextUnformatted(row.bReload ? FString::Format("{} (a reload)", row.Name) : row.Name);
 				ImGui::TableNextColumn();
-				ui::TextUnformatted(row.Type.IsEmpty() ? row.AssetType : FString::Format("{} ({})", row.Type, assets::GetShortTypeName(row.AssetType)));
+				ui::TextUnformatted(
+					row.Type.IsEmpty()
+						? row.AssetType
+						: FString::Format("{} ({})", row.Type, assets::GetShortTypeName(row.AssetType)));
 				ImGui::TableNextColumn();
 				if (row.State == EAssetState::Failed)
 				{
@@ -1743,8 +1872,12 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 				{
 					const SLoadedAssetLink& link = links[i];
 					ImGui::BeginDisabled(!link.Slot.IsValid());
-					if (ImGui::SmallButton(FString::Format("{}: {} ({})##link{}", link.Role, link.Name.IsEmpty() ? FString::Format("{:016x}", link.Id.Value) : link.Name,
-						link.Slot.IsValid() ? FStringView(GetAssetStateName(link.State)) : FStringView("no slot"), i).CStr()))
+					if (ImGui::SmallButton(
+						FString::Format(
+							"{}: {} ({})##link{}", link.Role,
+							link.Name.IsEmpty() ? FString::Format("{:016x}", link.Id.Value) : link.Name,
+							link.Slot.IsValid() ? FStringView(GetAssetStateName(link.State)) : FStringView("no slot"),
+							i).CStr()))
 					{
 						linked = link.Slot;
 					}
@@ -1755,10 +1888,14 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 					Model.Select(linked);
 				}
 				// A resident texture's mean colour (its cooked header's, which the pool publishes with its SRV), as a swatch.
-				if (const graphics::STexture* texture = Model.HasManager() ? FindTexturePayload(CStreamableManager::SImpl::Of(*Manager), selection) : nullptr)
+				if (const graphics::STexture* texture = Model.HasManager()
+					? FindTexturePayload(CStreamableManager::SImpl::Of(*Manager), selection)
+					: nullptr)
 				{
 					const float* const mean = texture->MeanColor;
-					ImGui::ColorButton("mean colour", ImVec4(mean[0], mean[1], mean[2], mean[3]), ImGuiColorEditFlags_AlphaPreviewHalf, ImVec2(48.0f, 16.0f));
+					ImGui::ColorButton(
+						"mean colour", ImVec4(mean[0], mean[1], mean[2], mean[3]), ImGuiColorEditFlags_AlphaPreviewHalf,
+						ImVec2(48.0f, 16.0f));
 					ImGui::SameLine();
 					ImGui::TextDisabled("mean colour");
 				}
@@ -1790,4 +1927,4 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 }
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

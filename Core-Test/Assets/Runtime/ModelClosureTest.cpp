@@ -59,7 +59,9 @@ constexpr FStringLiteral BarePath = "/Project/Модель/Bare.gltf";
 constexpr FStringLiteral BareGuid = "5e3a6b7c8d9e4f12b3c4d5e6f7a8b9c0";
 
 // Every label the models here have, for the test Model's "import-own <label>" lines.
-constexpr FStringView Labels[] = { FlatMeshLabel, "material:A", "material:A2", "material:B", "material:C", DefaultMaterialLabel };
+constexpr FStringView Labels[] = {
+	FlatMeshLabel, "material:A", "material:A2", "material:B", "material:C", DefaultMaterialLabel
+};
 
 // Materials A, B and C: mesh 0 draws C, mesh 1 draws A and nothing draws B, so Assimp imports [C, A], then its default
 // (decision 10's order), and B is flagged NoBuild.
@@ -99,6 +101,7 @@ std::vector<SAssetId64> ClosureOf (const ICatalog& Catalog, SAssetId64 Id)
 	return Sorted(std::move(ids));
 }
 
+
 // The test types at the indices a glTF's records load as (EAssetTypeIndex::Texture, Model, Mesh, Material: a material
 // document too); 0 and 1 load nothing.
 struct SGltfTestTypes
@@ -125,15 +128,19 @@ struct SGltfTestTypes
 
 	[[nodiscard]] bool IsRegistered () const noexcept
 	{
-		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Texture).Runtime == &Texture && Registry.Get(EAssetTypeIndex::Model).Runtime == &Model
-			&& Registry.Get(EAssetTypeIndex::Mesh).Runtime == &Mesh && Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
+		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Texture).Runtime == &Texture
+			&& Registry.Get(EAssetTypeIndex::Model).Runtime == &Model
+			&& Registry.Get(EAssetTypeIndex::Mesh).Runtime == &Mesh
+			&& Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
 	}
 };
+
 
 const test::STestModel& ModelOf (HAsset Slot)
 {
 	return *static_cast<const test::STestModel*>(assets::detail::GetPayload(Slot));
 }
+
 
 class ModelClosure : public CModelProjectTest
 {
@@ -161,13 +168,17 @@ protected:
 
 	// The imports of the model whose GUID is Owner as the catalog's canonical ids: a zero GUID the model's own (§4.5), every
 	// id through the alias index, as the manager resolves a Finalize's imports.
-	static std::vector<SAssetId64> Resolve (const ICatalog& Catalog, FStringView Owner, std::span<const SCookedImport> Imports)
+	static std::vector<SAssetId64> Resolve (
+		const ICatalog& Catalog,
+		FStringView Owner,
+		std::span<const SCookedImport> Imports)
 	{
 		const SGuid owner = *SGuid::Parse(Owner);
 		std::vector<SAssetId64> ids;
 		for (const SCookedImport& import : Imports)
 		{
-			ids.push_back(Catalog.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })));
+			ids.push_back(Catalog.ResolveAlias(
+				MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })));
 		}
 		return ids;
 	}
@@ -185,7 +196,9 @@ protected:
 				text.AppendFormat("\nhard {}", import.Guid.ToString());
 				continue;
 			}
-			const FStringView* label = std::find_if(std::begin(Labels), std::end(Labels), [&] (FStringView Label) { return MakeSubId(Label) == import.SubId; });
+			const FStringView* label = std::find_if(
+				std::begin(Labels), std::end(Labels),
+				[&] (FStringView Label) { return MakeSubId(Label) == import.SubId; });
 			EXPECT_NE(label, std::end(Labels)) << import.SubId;
 			text.AppendFormat("\nimport-own {}", label != std::end(Labels) ? *label : FStringView("?"));
 		}
@@ -270,11 +283,16 @@ TEST_F(ModelClosure, TheDevCatalogsClosureOfAGltfModelIsItsModelBuildersImportTa
 				EXPECT_EQ(Edge.FromSub, 0u) << FString(Edge.TargetPath).CStr();
 				EXPECT_EQ(Edge.To, view.FindByPath(Edge.TargetPath)) << FString(Edge.TargetPath).CStr();
 			}
-			bRemap = bRemap || (Edge.FieldPath == FStringView("SubAssets.Remap.material:C") && Edge.FromSub == MakeSubId("material:C") && Edge.TargetId.Guid == *SGuid::Parse(TargetGuid));
+			bRemap = bRemap
+				|| (Edge.FieldPath == FStringView("SubAssets.Remap.material:C")
+					&& Edge.FromSub == MakeSubId("material:C") && Edge.TargetId.Guid == *SGuid::Parse(TargetGuid));
 		});
 		std::sort(own.begin(), own.end());
-		std::vector<std::pair<FString, FString>> expected { { SubPath(ModelPath, FlatMeshLabel), FString("meshes") },
-			{ SubPath(ModelPath, "material:A"), FString("materials.0") }, { SubPath(ModelPath, DefaultMaterialLabel), FString("materials") } };
+		std::vector<std::pair<FString, FString>> expected {
+			{ SubPath(ModelPath, FlatMeshLabel), FString("meshes") },
+			{ SubPath(ModelPath, "material:A"), FString("materials.0") },
+			{ SubPath(ModelPath, DefaultMaterialLabel), FString("materials") }
+		};
 		std::sort(expected.begin(), expected.end());
 		EXPECT_EQ(own, expected) << "the mesh, A and the default: C is remapped, B is NoBuild";
 		EXPECT_TRUE(bRemap) << "C's own Remap edge names the target";
@@ -295,7 +313,9 @@ TEST_F(ModelClosure, TheDevCatalogsClosureOfAGltfModelIsItsModelBuildersImportTa
 	const SAssetId64 body = IdOf(SubPath(RenamedPath, "material:Body"));
 	EXPECT_EQ(body, MakeAssetId64(SAssetId { *SGuid::Parse(RenamedGuid), MakeSubId("material:Old") }));
 	const std::vector<SAssetId64> renamedClosure = ClosureOf(catalog, renamedModel);
-	EXPECT_EQ(renamedClosure, Sorted({ IdOf(SubPath(RenamedPath, FlatMeshLabel)), body, IdOf(SubPath(RenamedPath, DefaultMaterialLabel)) }));
+	EXPECT_EQ(
+		renamedClosure,
+		Sorted({ IdOf(SubPath(RenamedPath, FlatMeshLabel)), body, IdOf(SubPath(RenamedPath, DefaultMaterialLabel)) }));
 	const std::vector<SCookedImport> renamedImports = BuildImports(RenamedPath);
 	EXPECT_EQ(Sorted(Resolve(catalog, RenamedGuid, renamedImports)), renamedClosure);
 }
@@ -338,8 +358,10 @@ TEST_F(ModelClosure, AManagerRequestOfAModelPinsItsMeshAndMaterialsBeforeItsFina
 	}
 	EXPECT_EQ(types.Mesh.Finalizes, 1u);
 	EXPECT_EQ(types.Material.Finalizes, 3u) << "A, the default and the target document";
-	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ModelPath, "material:C"))).IsValid()) << "the remapped material is never loaded";
-	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ModelPath, "material:B"))).IsValid()) << "nor the one Assimp does not import";
+	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ModelPath, "material:C"))).IsValid())
+		<< "the remapped material is never loaded";
+	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ModelPath, "material:B"))).IsValid())
+		<< "nor the one Assimp does not import";
 
 	handle.Release();
 	world.ShutDown();
@@ -381,7 +403,11 @@ TEST_F(ModelClosure, ARemapOrARenameOfAModelsMaterialReloadsTheModelWithItsNewCl
 	EXPECT_TRUE(ModelOf(slot).bDepsSettled);
 	const auto reloadsTo = [&] (uint32 Version)
 	{
-		return test::WaitUntil([&] { world.Pump(); return assets::detail::GetContentVersion(slot) >= Version; }, std::chrono::seconds(10));
+		return test::WaitUntil([&]
+		{
+			world.Pump();
+			return assets::detail::GetContentVersion(slot) >= Version;
+		}, std::chrono::seconds(10));
 	};
 
 	// C remapped to the document: the record analyzes again, the closure names the target in C's place, and the model
@@ -422,8 +448,11 @@ TEST_F(ModelClosure, ARemapOrARenameOfAModelsMaterialReloadsTheModelWithItsNewCl
 TEST_F(ModelClosure, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportLeavesTheClosureItsImportTable)
 {
 	WriteGltf("Модель/Model.gltf", MakeModel());
-	WriteMeta("Модель/Model.gltf", ModelGuid,
-		FString::Format("SubAssets:\n  Remap:\n    \"mesh:#flat\": {{ $asset: {} }}\n    \"material:B\": {{ $asset: {} }}\n", OtherGuid, OtherGuid).View());
+	WriteMeta(
+		"Модель/Model.gltf", ModelGuid,
+		FString::Format(
+			"SubAssets:\n  Remap:\n    \"mesh:#flat\": {{ $asset: {} }}\n    \"material:B\": {{ $asset: {} }}\n",
+			OtherGuid, OtherGuid).View());
 	SGltfDesc bare;
 	bare.Meshes.push_back({ MakeQuad(0.0f, 1.0f, -1) });
 	bare.BufferUri = "bare.bin";
@@ -440,15 +469,18 @@ TEST_F(ModelClosure, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportLeavesTheClo
 	const SAssetId64 fallback = IdOf(SubPath(ModelPath, DefaultMaterialLabel));
 	const SAssetId64 other = IdOf(OtherPath);
 	const std::vector<SAssetId64> closure = ClosureOf(catalog, model);
-	EXPECT_EQ(closure, Sorted({ mesh, c, a, fallback })) << "its mesh and the three materials it imports; never the Remaps' target";
+	EXPECT_EQ(closure, Sorted({ mesh, c, a, fallback }))
+		<< "its mesh and the three materials it imports; never the Remaps' target";
 	const std::vector<SCookedImport> imports = BuildImports(ModelPath);
 	ASSERT_EQ(imports.size(), 4u) << "the mesh, C, A, the default: neither Remap is applied";
 	EXPECT_EQ(Sorted(Resolve(catalog, ModelGuid, imports)), closure) << "the closure is the import table";
 
 	const SAssetId64 bareModel = IdOf(BarePath);
 	const std::vector<SAssetId64> bareClosure = ClosureOf(catalog, bareModel);
-	EXPECT_EQ(bareClosure, Sorted({ IdOf(SubPath(BarePath, FlatMeshLabel)), IdOf(SubPath(BarePath, DefaultMaterialLabel)) }));
-	EXPECT_EQ(Sorted(Resolve(catalog, BareGuid, BuildImports(BarePath))), bareClosure) << "the mesh and Assimp's default";
+	EXPECT_EQ(
+		bareClosure, Sorted({ IdOf(SubPath(BarePath, FlatMeshLabel)), IdOf(SubPath(BarePath, DefaultMaterialLabel)) }));
+	EXPECT_EQ(Sorted(Resolve(catalog, BareGuid, BuildImports(BarePath))), bareClosure)
+		<< "the mesh and Assimp's default";
 
 	// The model requested alone: its mesh and materials pinned before its Finalize, the target never loaded.
 	SGltfTestTypes types;

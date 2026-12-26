@@ -22,6 +22,7 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
@@ -29,19 +30,23 @@ namespace
 constexpr uint32_t kSlotNativeBuffer = 5u;
 constexpr uint32_t kInteropCount = 256u;
 
-void CALLBACK OnDebugMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID, LPCSTR Description, void*)
+void CALLBACK OnDebugMessage (
+	D3D12_MESSAGE_CATEGORY,
+	D3D12_MESSAGE_SEVERITY Severity,
+	D3D12_MESSAGE_ID,
+	LPCSTR Description,
+	void*)
 {
 	switch (Severity)
 	{
-	case D3D12_MESSAGE_SEVERITY_CORRUPTION:
-	case D3D12_MESSAGE_SEVERITY_ERROR:
-		GetMessageCallback().message(nvrhi::MessageSeverity::Error, Description);
-		break;
-	case D3D12_MESSAGE_SEVERITY_WARNING:
-		GetMessageCallback().message(nvrhi::MessageSeverity::Warning, Description);
-		break;
-	default:
-		break;
+		case D3D12_MESSAGE_SEVERITY_CORRUPTION:
+		case D3D12_MESSAGE_SEVERITY_ERROR:
+			GetMessageCallback().message(nvrhi::MessageSeverity::Error, Description);
+			break;
+		case D3D12_MESSAGE_SEVERITY_WARNING:
+			GetMessageCallback().message(nvrhi::MessageSeverity::Warning, Description);
+			break;
+		default: break;
 	}
 }
 
@@ -60,7 +65,8 @@ void TestNativeResourceInNvrhi (ID3D12Device* NativeDevice, nvrhi::IDevice* Devi
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 	ComPtr<ID3D12Resource> resource;
-	if (FAILED(NativeDevice->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource))))
+	if (FAILED(NativeDevice->CreateCommittedResource(
+		&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource))))
 	{
 		Report.Check(false, "native buffer created");
 		return;
@@ -75,11 +81,14 @@ void TestNativeResourceInNvrhi (ID3D12Device* NativeDevice, nvrhi::IDevice* Devi
 	// The state the engine created it in, and nvrhi leaves it there after each command list.
 	bufferDesc.initialState = nvrhi::ResourceStates::Common;
 	bufferDesc.keepInitialState = true;
-	nvrhi::BufferHandle buffer = Device->createHandleForNativeBuffer(nvrhi::ObjectTypes::D3D12_Resource, nvrhi::Object(resource.Get()), bufferDesc);
+	nvrhi::BufferHandle buffer = Device->createHandleForNativeBuffer(
+		nvrhi::ObjectTypes::D3D12_Resource, nvrhi::Object(resource.Get()), bufferDesc);
 	Report.Check(buffer != nullptr, "createHandleForNativeBuffer wraps an ID3D12Resource the engine created");
 	if (buffer)
 	{
-		RunBindlessDispatch(Device, Scene, buffer, kSlotNativeBuffer, Report, "bindless compute writing into the wrapped native buffer");
+		RunBindlessDispatch(
+			Device, Scene, buffer, kSlotNativeBuffer, Report,
+			"bindless compute writing into the wrapped native buffer");
 	}
 }
 
@@ -129,7 +138,9 @@ void TestNativeCommandsInNvrhi (nvrhi::IDevice* Device, STestScene& Scene, CRepo
 		std::memcpy(&value, bytes.data() + i * sizeof(float), sizeof(float));
 		wrong += value != float(i) * 0.25f ? 1u : 0u;
 	}
-	Report.Check(wrong == 0u, "native CopyBufferRegion recorded into an nvrhi command list: %u of %u elements wrong", wrong, kInteropCount);
+	Report.Check(
+		wrong == 0u, "native CopyBufferRegion recorded into an nvrhi command list: %u of %u elements wrong", wrong,
+		kInteropCount);
 }
 
 // ---- Static samplers against heap samplers ------------------------------------------------------
@@ -146,6 +157,7 @@ constexpr uint32_t kSamplerCount = 6u;
 constexpr uint32_t kSamplerOps = 3u;
 constexpr uint32_t kSamplesPerThread = kSamplerViews * kSamplerCount * kSamplerOps;
 
+
 struct SSamplerPush
 {
 	uint32_t Texture0;
@@ -155,11 +167,17 @@ struct SSamplerPush
 	uint32_t Count;
 	uint32_t Pad[3];
 };
+
+
 static_assert(sizeof(SSamplerPush) == 32u);
 
 // The engine's static samplers, exactly as Core/Source/Graphics/Render/RHI/Pipelines.cpp MakeSampler made them for its
 // root signatures, until W7 (compute) and W8 (graphics), at 54b58e5.
-D3D12_STATIC_SAMPLER_DESC MakeStaticSampler (UINT Register, D3D12_FILTER Filter, D3D12_TEXTURE_ADDRESS_MODE Address, UINT Anisotropy = 1u)
+D3D12_STATIC_SAMPLER_DESC MakeStaticSampler (
+	UINT Register,
+	D3D12_FILTER Filter,
+	D3D12_TEXTURE_ADDRESS_MODE Address,
+	UINT Anisotropy = 1u)
 {
 	D3D12_STATIC_SAMPLER_DESC desc = {};
 	desc.Filter = Filter;
@@ -218,8 +236,9 @@ ComPtr<ID3D12RootSignature> CreateEngineRootSignature (ID3D12Device* Device)
 	ComPtr<ID3DBlob> blob;
 	ComPtr<ID3DBlob> error;
 	ComPtr<ID3D12RootSignature> rootSignature;
-	if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error)) ||
-		FAILED(Device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature))))
+	if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error))
+		|| FAILED(Device->CreateRootSignature(
+			0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature))))
 	{
 		return nullptr;
 	}
@@ -233,7 +252,10 @@ std::vector<nvrhi::SamplerHandle> CreateHeapSamplers (nvrhi::IDevice* Device, co
 	auto make = [] (bool bLinear, EMode Address, float Anisotropy)
 	{
 		nvrhi::SamplerDesc desc;
-		desc.setAllFilters(bLinear).setAllAddressModes(Address).setMaxAnisotropy(Anisotropy).setBorderColor(nvrhi::Color(0.0f));
+		desc.setAllFilters(bLinear)
+			.setAllAddressModes(Address)
+			.setMaxAnisotropy(Anisotropy)
+			.setBorderColor(nvrhi::Color(0.0f));
 		return desc;
 	};
 	nvrhi::SamplerDesc descs[kSamplerCount] = {
@@ -263,12 +285,24 @@ uint32_t NextRandom (uint32_t& State)
 
 // A 256x256 texture with a full mip chain of random texels: bytes for RGBA8, finite positive halves
 // (2^-14 to 2^3) for RGBA16F. Uploaded through CommandList.
-nvrhi::TextureHandle CreateSampledTexture (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList, nvrhi::Format Format,
-	bool bTypeless, uint32_t BytesPerTexel, uint32_t Seed, const char* Name)
+nvrhi::TextureHandle CreateSampledTexture (
+	nvrhi::IDevice* Device,
+	nvrhi::ICommandList* CommandList,
+	nvrhi::Format Format,
+	bool bTypeless,
+	uint32_t BytesPerTexel,
+	uint32_t Seed,
+	const char* Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(kSamplerTextureSize).setHeight(kSamplerTextureSize).setMipLevels(kSamplerMips).setFormat(Format)
-		.setIsTypeless(bTypeless).setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(true).setDebugName(Name);
+	desc.setWidth(kSamplerTextureSize)
+		.setHeight(kSamplerTextureSize)
+		.setMipLevels(kSamplerMips)
+		.setFormat(Format)
+		.setIsTypeless(bTypeless)
+		.setInitialState(nvrhi::ResourceStates::ShaderResource)
+		.setKeepInitialState(true)
+		.setDebugName(Name);
 	nvrhi::TextureHandle texture = Device->createTexture(desc);
 	if (!texture)
 	{
@@ -303,23 +337,31 @@ nvrhi::TextureHandle CreateSampledTexture (nvrhi::IDevice* Device, nvrhi::IComma
 void DescribeSample (uint32_t Index, char* Text, size_t Size)
 {
 	static const char* const views[kSamplerViews] = { "RGBA8 UNORM", "RGBA8 sRGB", "RGBA16F" };
-	static const char* const samplers[kSamplerCount] = { "s0 LinearWrap", "s1 LinearClamp", "s2 PointClamp", "s3 PointWrap", "s4 AnisoWrap", "s5 LinearBorder" };
+	static const char* const samplers[kSamplerCount] = {
+		"s0 LinearWrap", "s1 LinearClamp", "s2 PointClamp", "s3 PointWrap", "s4 AnisoWrap", "s5 LinearBorder"
+	};
 	static const char* const ops[kSamplerOps] = { "SampleLevel", "SampleGrad", "Sample" };
 	const uint32_t thread = Index / kSamplesPerThread;
 	const uint32_t rest = Index % kSamplesPerThread;
-	std::snprintf(Text, Size, "thread %u, %s, %s, %s", thread, views[rest / (kSamplerCount * kSamplerOps)],
+	std::snprintf(
+		Text, Size, "thread %u, %s, %s, %s", thread, views[rest / (kSamplerCount * kSamplerOps)],
 		samplers[(rest / kSamplerOps) % kSamplerCount], ops[rest % kSamplerOps]);
 }
 
 // The nvrhi port moves s0-s5 from static samplers into a sampler table (risk R1 of the port's usage
 // map): the same samples through both must be bit-identical, or raster captures would change.
-void TestSamplersMatchStaticSamplers (ID3D12Device* NativeDevice, nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir,
-	STestScene& Scene, CReport& Report)
+void TestSamplersMatchStaticSamplers (
+	ID3D12Device* NativeDevice,
+	nvrhi::IDevice* Device,
+	const std::filesystem::path& ShaderDir,
+	STestScene& Scene,
+	CReport& Report)
 {
 	nvrhi::d3d12::IDevice* d3d12Device = Device->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_Device);
 	std::vector<uint8_t> dxil;
 	std::string errors;
-	if (!d3d12Device || !CompileShader(EBackend::D3D12, ShaderDir, { L"Samplers.hlsl", L"main", L"cs_6_6", {} }, dxil, errors))
+	if (!d3d12Device
+		|| !CompileShader(EBackend::D3D12, ShaderDir, { L"Samplers.hlsl", L"main", L"cs_6_6", {} }, dxil, errors))
 	{
 		Report.Check(false, "sampler check: compile Samplers.hlsl: %s", errors.c_str());
 		return;
@@ -328,8 +370,10 @@ void TestSamplersMatchStaticSamplers (ID3D12Device* NativeDevice, nvrhi::IDevice
 	// The textures, uploaded once.
 	nvrhi::CommandListHandle upload = Device->createCommandList();
 	upload->open();
-	nvrhi::TextureHandle rgba8 = CreateSampledTexture(Device, upload, nvrhi::Format::RGBA8_UNORM, true, 4u, 0x1234567u, "SamplerRgba8");
-	nvrhi::TextureHandle rgba16f = CreateSampledTexture(Device, upload, nvrhi::Format::RGBA16_FLOAT, false, 8u, 0x89ABCDEu, "SamplerRgba16f");
+	nvrhi::TextureHandle rgba8 =
+		CreateSampledTexture(Device, upload, nvrhi::Format::RGBA8_UNORM, true, 4u, 0x1234567u, "SamplerRgba8");
+	nvrhi::TextureHandle rgba16f =
+		CreateSampledTexture(Device, upload, nvrhi::Format::RGBA16_FLOAT, false, 8u, 0x89ABCDEu, "SamplerRgba16f");
 	upload->close();
 	Device->executeCommandList(upload);
 	Device->waitForIdle();
@@ -338,9 +382,13 @@ void TestSamplersMatchStaticSamplers (ID3D12Device* NativeDevice, nvrhi::IDevice
 		Report.Check(false, "sampler check: textures created");
 		return;
 	}
-	Device->writeDescriptorTable(Scene.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotSamplerTextures + 0u, rgba8, nvrhi::Format::RGBA8_UNORM));
-	Device->writeDescriptorTable(Scene.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotSamplerTextures + 1u, rgba8, nvrhi::Format::SRGBA8_UNORM));
-	Device->writeDescriptorTable(Scene.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotSamplerTextures + 2u, rgba16f, nvrhi::Format::RGBA16_FLOAT));
+	Device->writeDescriptorTable(
+		Scene.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotSamplerTextures + 0u, rgba8, nvrhi::Format::RGBA8_UNORM));
+	Device->writeDescriptorTable(
+		Scene.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotSamplerTextures + 1u, rgba8, nvrhi::Format::SRGBA8_UNORM));
+	Device->writeDescriptorTable(
+		Scene.Table,
+		nvrhi::BindingSetItem::Texture_SRV(kSlotSamplerTextures + 2u, rgba16f, nvrhi::Format::RGBA16_FLOAT));
 
 	const uint32_t sampleCount = kSamplerThreads * kSamplesPerThread;
 	const uint64_t byteSize = uint64_t(sampleCount) * 16u;
@@ -392,7 +440,9 @@ void TestSamplersMatchStaticSamplers (ID3D12Device* NativeDevice, nvrhi::IDevice
 		commandList->setBufferState(staticOutput, nvrhi::ResourceStates::UnorderedAccess);
 		commandList->commitBarriers();
 		ID3D12GraphicsCommandList* native = commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
-		ID3D12DescriptorHeap* heaps[] = { d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)->getShaderVisibleHeap() };
+		ID3D12DescriptorHeap* heaps[] = {
+			d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)->getShaderVisibleHeap()
+		};
 		const SSamplerPush push = makePush(kSlotSamplerStatic);
 		native->SetDescriptorHeaps(1u, heaps);   // before the root signature: it indexes the heap directly
 		native->SetComputeRootSignature(rootSignature.Get());
@@ -407,9 +457,11 @@ void TestSamplersMatchStaticSamplers (ID3D12Device* NativeDevice, nvrhi::IDevice
 
 	// 2. Heap samplers: an nvrhi pipeline whose binding set holds the six samplers at s0-s5. Then the
 	// negative control: s5 with an opaque white border, which must change s5's samples and only those.
-	nvrhi::ShaderHandle shader = Device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute).setEntryName("main"), dxil.data(), dxil.size());
+	nvrhi::ShaderHandle shader = Device->createShader(
+		nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute).setEntryName("main"), dxil.data(), dxil.size());
 	nvrhi::BindingLayoutDesc layoutDesc;
-	layoutDesc.setVisibility(nvrhi::ShaderType::All).addItem(nvrhi::BindingLayoutItem::PushConstants(0u, sizeof(SSamplerPush)));
+	layoutDesc.setVisibility(nvrhi::ShaderType::All)
+		.addItem(nvrhi::BindingLayoutItem::PushConstants(0u, sizeof(SSamplerPush)));
 	for (uint32_t i = 0u; i < kSamplerCount; ++i)
 	{
 		layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(i));
@@ -479,7 +531,8 @@ void TestSamplersMatchStaticSamplers (ID3D12Device* NativeDevice, nvrhi::IDevice
 			(sampler == 5u ? controlS5 : controlOther) += 1u;
 		}
 	}
-	Report.Info("sampler check: %u samples (%u threads x 3 views x 6 samplers x SampleLevel/SampleGrad/Sample), %u non-zero",
+	Report.Info(
+		"sampler check: %u samples (%u threads x 3 views x 6 samplers x SampleLevel/SampleGrad/Sample), %u non-zero",
 		sampleCount, kSamplerThreads, nonZero);
 	if (differ != 0u)
 	{
@@ -488,18 +541,29 @@ void TestSamplersMatchStaticSamplers (ID3D12Device* NativeDevice, nvrhi::IDevice
 		float a[4], b[4];
 		std::memcpy(a, staticBytes.data() + size_t(firstDiffer) * 16u, 16u);
 		std::memcpy(b, heapBytes.data() + size_t(firstDiffer) * 16u, 16u);
-		Report.Info("first difference at %s: static (%.9g %.9g %.9g %.9g), heap (%.9g %.9g %.9g %.9g); per sampler s0-s5: %u %u %u %u %u %u",
-			where, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], differPerSampler[0], differPerSampler[1], differPerSampler[2],
-			differPerSampler[3], differPerSampler[4], differPerSampler[5]);
+		Report.Info(
+			"first difference at %s: static (%.9g %.9g %.9g %.9g), heap (%.9g %.9g %.9g %.9g); per sampler s0-s5: %u %u %u %u %u %u",
+			where, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], differPerSampler[0], differPerSampler[1],
+			differPerSampler[2], differPerSampler[3], differPerSampler[4], differPerSampler[5]);
 	}
-	Report.Check(nonZero > sampleCount / 2u && differ == 0u,
-		"heap samplers in an nvrhi binding set match the engine's static samplers bit for bit: %u of %u samples differ", differ, sampleCount);
-	Report.Check(controlS5 > 0u && controlOther == 0u,
-		"negative control: an opaque white border on s5 changes %u of s5's samples and %u others", controlS5, controlOther);
+	Report.Check(
+		nonZero > sampleCount / 2u && differ == 0u,
+		"heap samplers in an nvrhi binding set match the engine's static samplers bit for bit: %u of %u samples differ",
+		differ, sampleCount);
+	Report.Check(
+		controlS5 > 0u && controlOther == 0u,
+		"negative control: an opaque white border on s5 changes %u of s5's samples and %u others", controlS5,
+		controlOther);
 }
 }
 
-bool RunD3D12 (const std::filesystem::path& ShaderDir, bool bDebugLayer, bool bValidation, bool bEnhancedBarriers, CReport& Report)
+
+bool RunD3D12 (
+	const std::filesystem::path& ShaderDir,
+	bool bDebugLayer,
+	bool bValidation,
+	bool bEnhancedBarriers,
+	CReport& Report)
 {
 	if (bDebugLayer)
 	{
@@ -548,8 +612,10 @@ bool RunD3D12 (const std::filesystem::path& ShaderDir, bool bDebugLayer, bool bV
 	device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel));
 	D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
 	device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5));
-	const bool bSer = shaderModel.HighestShaderModel >= D3D_SHADER_MODEL_6_9 && options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
-	Report.Info("D3D12 on %ls: shader model 6.%d, raytracing tier 0x%x, debug layer %s, nvrhi validation %s, enhanced barriers requested %s",
+	const bool bSer =
+		shaderModel.HighestShaderModel >= D3D_SHADER_MODEL_6_9 && options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
+	Report.Info(
+		"D3D12 on %ls: shader model 6.%d, raytracing tier 0x%x, debug layer %s, nvrhi validation %s, enhanced barriers requested %s",
 		adapterDesc.Description, shaderModel.HighestShaderModel & 0xF, options5.RaytracingTier,
 		bDebugLayer ? "on" : "off", bValidation ? "on" : "off", bEnhancedBarriers ? "yes" : "no");
 
@@ -591,7 +657,8 @@ bool RunD3D12 (const std::filesystem::path& ShaderDir, bool bDebugLayer, bool bV
 			TestNativeResourceInNvrhi(device.Get(), nvrhiDevice, scene, Report);
 			TestNativeCommandsInNvrhi(nvrhiDevice, scene, Report);
 			TestSamplersMatchStaticSamplers(device.Get(), nvrhiDevice, ShaderDir, scene, Report);
-			RunPortChecks(device.Get(), queue.Get(), nvrhiDevice, ShaderDir, bValidation, bEnhancedBarriers, scene, Report);
+			RunPortChecks(
+				device.Get(), queue.Get(), nvrhiDevice, ShaderDir, bValidation, bEnhancedBarriers, scene, Report);
 		}
 		nvrhiDevice->waitForIdle();
 	}

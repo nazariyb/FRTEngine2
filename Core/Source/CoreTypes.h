@@ -32,8 +32,7 @@ concept Enum = std::is_enum_v<T>;
 // Floating-point only by design: integral -> floating conversions are a separate
 // concern and must not trip the diagnostics built on this.
 template <typename TFrom, typename TTo>
-concept LosesPrecision =
-	std::is_floating_point_v<TFrom>
+concept LosesPrecision = std::is_floating_point_v<TFrom>
 	&& std::is_floating_point_v<TTo>
 	&& (sizeof(TFrom) > sizeof(TTo));
 

@@ -22,11 +22,11 @@
 #include "BuildConfig.h"
 
 #if !defined(FRT_HEADLESS) && !FRT_MONOLITHIC
-	#if defined(FRT_IMGUI_EXPORTS)
-		#define IMGUI_API __declspec(dllexport)
-	#else
-		#define IMGUI_API __declspec(dllimport)
-	#endif
+#if defined(FRT_IMGUI_EXPORTS)
+#define IMGUI_API __declspec(dllexport)
+#else
+#define IMGUI_API __declspec(dllimport)
+#endif
 #endif
 
 // 32-bit ImWchar. Windows delivers a typed supplementary-plane character (emoji, CJK Extension B)

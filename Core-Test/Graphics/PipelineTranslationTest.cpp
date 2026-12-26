@@ -76,9 +76,15 @@ void FillWithOtherValues (nvrhi::GraphicsPipelineDesc& Desc, nvrhi::FramebufferI
 	blend.alphaToCoverageEnable = true;
 	for (uint32 i = 0; i < nvrhi::c_MaxRenderTargets; ++i)
 	{
-		blend.targets[i].setBlendEnable(true).setSrcBlend(nvrhi::BlendFactor::Zero).setDestBlend(nvrhi::BlendFactor::One)
-			.setBlendOp(nvrhi::BlendOp::Max).setSrcBlendAlpha(nvrhi::BlendFactor::Zero).setDestBlendAlpha(nvrhi::BlendFactor::One)
-			.setBlendOpAlpha(nvrhi::BlendOp::Min).setColorWriteMask(nvrhi::ColorMask::Red);
+		blend.targets[i]
+			.setBlendEnable(true)
+			.setSrcBlend(nvrhi::BlendFactor::Zero)
+			.setDestBlend(nvrhi::BlendFactor::One)
+			.setBlendOp(nvrhi::BlendOp::Max)
+			.setSrcBlendAlpha(nvrhi::BlendFactor::Zero)
+			.setDestBlendAlpha(nvrhi::BlendFactor::One)
+			.setBlendOpAlpha(nvrhi::BlendOp::Min)
+			.setColorWriteMask(nvrhi::ColorMask::Red);
 	}
 	nvrhi::RasterState& raster = Desc.renderState.rasterState;
 	raster.fillMode = nvrhi::RasterFillMode::Wireframe;
@@ -106,14 +112,18 @@ void FillWithOtherValues (nvrhi::GraphicsPipelineDesc& Desc, nvrhi::FramebufferI
 	depth.dynamicStencilRef = true;
 	depth.frontFaceStencil.setFailOp(nvrhi::StencilOp::Zero).setStencilFunc(nvrhi::ComparisonFunc::Never);
 	depth.backFaceStencil.setPassOp(nvrhi::StencilOp::Invert).setStencilFunc(nvrhi::ComparisonFunc::Equal);
-	Framebuffer.addColorFormat(nvrhi::Format::BGRA8_UNORM).addColorFormat(nvrhi::Format::R8_UNORM).addColorFormat(nvrhi::Format::RG8_UNORM)
+	Framebuffer.addColorFormat(nvrhi::Format::BGRA8_UNORM)
+		.addColorFormat(nvrhi::Format::R8_UNORM)
+		.addColorFormat(nvrhi::Format::RG8_UNORM)
 		.addColorFormat(nvrhi::Format::R16_FLOAT);
 	Framebuffer.setDepthFormat(nvrhi::Format::D24S8).setSampleCount(4u).setSampleQuality(2u);
 }
 
 // Every state field of a translation of State: the primitive type, the eight equal blend targets, the raster state with
 // the scissor test on, the depth and stencil state, and the framebuffer information of State's formats and one sample.
-void ExpectTranslation (const rhi::SGraphicsPipelineState& State, const nvrhi::GraphicsPipelineDesc& Desc,
+void ExpectTranslation (
+	const rhi::SGraphicsPipelineState& State,
+	const nvrhi::GraphicsPipelineDesc& Desc,
 	const nvrhi::FramebufferInfo& Framebuffer)
 {
 	EXPECT_EQ(Desc.primType, nvrhi::PrimitiveType::TriangleList);
@@ -172,7 +182,8 @@ void ExpectTranslation (const rhi::SGraphicsPipelineState& State, const nvrhi::G
 	}
 
 	// The program's objects stay the caller's.
-	EXPECT_TRUE(Desc.VS == nullptr && Desc.PS == nullptr && Desc.HS == nullptr && Desc.DS == nullptr && Desc.GS == nullptr);
+	EXPECT_TRUE(
+		Desc.VS == nullptr && Desc.PS == nullptr && Desc.HS == nullptr && Desc.DS == nullptr && Desc.GS == nullptr);
 	EXPECT_TRUE(Desc.inputLayout == nullptr);
 	EXPECT_TRUE(Desc.bindingLayouts.empty());
 
@@ -192,11 +203,14 @@ void ExpectTranslation (const rhi::SGraphicsPipelineState& State, const nvrhi::G
 // description held before, each from the program or as the native PSOs had it.
 TEST(PipelineTranslation, EveryStateFieldIsSetFromTheProgram)
 {
-	constexpr nvrhi::Format kTargets[3] = { nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RG16_FLOAT, nvrhi::Format::R32_FLOAT };
+	constexpr nvrhi::Format kTargets[3] = {
+		nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RG16_FLOAT, nvrhi::Format::R32_FLOAT
+	};
 	uint32 shapes = 0u;
 	for (const bool bAlphaBlend : { false, true })
 	{
-		for (const nvrhi::RasterCullMode cull : { nvrhi::RasterCullMode::None, nvrhi::RasterCullMode::Back, nvrhi::RasterCullMode::Front })
+		for (const nvrhi::RasterCullMode cull :
+			{ nvrhi::RasterCullMode::None, nvrhi::RasterCullMode::Back, nvrhi::RasterCullMode::Front })
 		{
 			for (const uint32 targets : { 0u, 1u, 3u })
 			{
@@ -219,8 +233,9 @@ TEST(PipelineTranslation, EveryStateFieldIsSetFromTheProgram)
 					nvrhi::FramebufferInfo framebuffer;
 					FillWithOtherValues(desc, framebuffer);
 					rhi::TranslateGraphicsPipeline(state, desc, framebuffer);
-					SCOPED_TRACE(::testing::Message() << "blend " << bAlphaBlend << ", cull " << static_cast<uint32>(cull)
-						<< ", " << targets << " target(s), depth " << bDepth);
+					SCOPED_TRACE(
+						::testing::Message() << "blend " << bAlphaBlend << ", cull " << static_cast<uint32>(cull)
+							<< ", " << targets << " target(s), depth " << bDepth);
 					ExpectTranslation(state, desc, framebuffer);
 					++shapes;
 				}
@@ -273,8 +288,10 @@ TEST(PipelineTranslation, HasOneVertexStrideTakesOnlyOneBufferOfOneStride)
 	EXPECT_TRUE(rhi::HasOneVertexStride({}));
 	EXPECT_TRUE(rhi::HasOneVertexStride(MakeSixAttributesAt72()));
 	// ImGui's vertex (W10): a position and a uv of two floats and a packed colour, 20 bytes.
-	EXPECT_TRUE(rhi::HasOneVertexStride({ MakeAttribute("POSITION", nvrhi::Format::RG32_FLOAT, 0u, 20u),
-		MakeAttribute("TEXCOORD", nvrhi::Format::RG32_FLOAT, 8u, 20u) }));
+	EXPECT_TRUE(rhi::HasOneVertexStride({
+		MakeAttribute("POSITION", nvrhi::Format::RG32_FLOAT, 0u, 20u),
+		MakeAttribute("TEXCOORD", nvrhi::Format::RG32_FLOAT, 8u, 20u)
+	}));
 
 	std::vector<nvrhi::VertexAttributeDesc> mixed = MakeSixAttributesAt72();
 	mixed[0].elementStride = 64u;
@@ -341,6 +358,7 @@ bool EndsWith (const std::filesystem::path& Path, const std::filesystem::path& R
 	return true;
 }
 
+
 // A texture that only its description tells apart, all a framebuffer description and nvrhi's FramebufferInfo read of
 // it (misc.cpp:143-164), as RayTracingPipelineTest's fakes stand in for nvrhi's objects.
 class CFakeTexture final : public nvrhi::RefCounter<nvrhi::ITexture>
@@ -350,9 +368,15 @@ public:
 		: Desc(InDesc)
 	{}
 
-	const nvrhi::TextureDesc& getDesc () const override { return Desc; }
-	nvrhi::Object getNativeView (nvrhi::ObjectType, nvrhi::Format, nvrhi::TextureSubresourceSet, nvrhi::TextureDimension,
-		bool, std::optional<nvrhi::ComponentMapping>) override
+	virtual const nvrhi::TextureDesc& getDesc () const override { return Desc; }
+
+	virtual nvrhi::Object getNativeView (
+		nvrhi::ObjectType,
+		nvrhi::Format,
+		nvrhi::TextureSubresourceSet,
+		nvrhi::TextureDimension,
+		bool,
+		std::optional<nvrhi::ComponentMapping>) override
 	{
 		return nullptr;
 	}
@@ -361,6 +385,7 @@ private:
 	nvrhi::TextureDesc Desc;
 };
 }
+
 
 // The final pass: FinalPass.hlsl's VSMain and PSMain, a full-screen triangle without vertices, one target of the output
 // format, no depth, nothing culled, no blend; and its translation, an empty input layout's program of one RGBA8 target.
@@ -530,9 +555,12 @@ TEST(PipelineTranslation, TheShadowMapsAreTypelessD32DepthTargetsTheShadingSampl
 	EXPECT_EQ(6u * CRasterShadows::CubeTileSize, 3072u);
 	EXPECT_EQ(gpu::RasterMaxCubeShadows * CRasterShadows::CubeTileSize, 2048u);
 	const nvrhi::TextureDesc maps[2] = {
-		CRasterShadows::MakeShadowMapDesc(CRasterShadows::SunShadowSize, CRasterShadows::SunShadowSize, "Raster_SunShadow"),
-		CRasterShadows::MakeShadowMapDesc(6u * CRasterShadows::CubeTileSize,
-			gpu::RasterMaxCubeShadows * CRasterShadows::CubeTileSize, "Raster_CubeShadows") };
+		CRasterShadows::MakeShadowMapDesc(
+			CRasterShadows::SunShadowSize, CRasterShadows::SunShadowSize, "Raster_SunShadow"),
+		CRasterShadows::MakeShadowMapDesc(
+			6u * CRasterShadows::CubeTileSize, gpu::RasterMaxCubeShadows * CRasterShadows::CubeTileSize,
+			"Raster_CubeShadows")
+	};
 	const uint32 widths[2] = { 2048u, 3072u };
 	const char* const names[2] = { "Raster_SunShadow", "Raster_CubeShadows" };
 	for (uint32 i = 0; i < 2u; ++i)
@@ -572,8 +600,8 @@ TEST(PipelineTranslation, TheShadowMapsAreTypelessD32DepthTargetsTheShadingSampl
 // with the scissor test on (R7).
 TEST(PipelineTranslation, TheShadowViewportsAreTheMapAndTheAtlasTilesWithTheirIntegerScissors)
 {
-	const auto expectNativeViewport = [] (const nvrhi::Viewport& Viewport, float TopLeftX, float TopLeftY, float Width,
-		float Height)
+	const auto expectNativeViewport =
+		[] (const nvrhi::Viewport& Viewport, float TopLeftX, float TopLeftY, float Width, float Height)
 	{
 		EXPECT_EQ(Viewport.minX, TopLeftX);
 		EXPECT_EQ(Viewport.minY, TopLeftY);
@@ -601,7 +629,8 @@ TEST(PipelineTranslation, TheShadowViewportsAreTheMapAndTheAtlasTilesWithTheirIn
 		{
 			SCOPED_TRACE(::testing::Message() << "cube " << cube << ", face " << face);
 			const nvrhi::Viewport viewport = CRasterShadows::MakeFaceViewport(cube, face);
-			expectNativeViewport(viewport, static_cast<float>(face * 512u), static_cast<float>(cube * 512u), 512.0f, 512.0f);
+			expectNativeViewport(
+				viewport, static_cast<float>(face * 512u), static_cast<float>(cube * 512u), 512.0f, 512.0f);
 			// Inside the atlas, 3072 x 2048.
 			EXPECT_LE(viewport.maxX, 3072.0f);
 			EXPECT_LE(viewport.maxY, 2048.0f);
@@ -636,7 +665,9 @@ TEST(PipelineTranslation, TheRasterPreviewProgramsDrawTheDepthThenShadeThreeTarg
 		{ "RasterPreview_Blend", "VsMain", "PsMain", true, 3u, false, true },
 		{ "RasterPreview_Sky", "VsSky", "PsSky", false, 3u, false, false },
 	};
-	constexpr nvrhi::Format kTargets[3] = { nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RG16_FLOAT, nvrhi::Format::R32_FLOAT };
+	constexpr nvrhi::Format kTargets[3] = {
+		nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RG16_FLOAT, nvrhi::Format::R32_FLOAT
+	};
 	const std::vector<nvrhi::VertexAttributeDesc> vertex = MakeSixAttributesAt72();
 
 	const std::array<rhi::SNamedGraphicsPipelineDesc, 5> programs = CRasterPreview::MakePipelineDescs();
@@ -684,7 +715,8 @@ TEST(PipelineTranslation, TheRasterPreviewProgramsDrawTheDepthThenShadeThreeTarg
 		ASSERT_EQ(desc.RenderTargetCount, expected.Targets);
 		for (uint32 t = 0; t < 8u; ++t)
 		{
-			EXPECT_EQ(desc.RenderTargetFormats[t], t < expected.Targets ? kTargets[t] : nvrhi::Format::UNKNOWN) << "target " << t;
+			EXPECT_EQ(desc.RenderTargetFormats[t], t < expected.Targets ? kTargets[t] : nvrhi::Format::UNKNOWN)
+				<< "target " << t;
 		}
 		EXPECT_EQ(desc.DepthFormat, nvrhi::Format::D32);
 		EXPECT_TRUE(desc.bDepthTest);
@@ -740,8 +772,11 @@ TEST(PipelineTranslation, TheRasterPreviewTargetsAreRenderTargetsOfTheirFormatsA
 	const nvrhi::TextureDesc colors[3] = {
 		CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::RGBA16_FLOAT, "Raster_Color"),
 		CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::RG16_FLOAT, "Raster_Motion"),
-		CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::R32_FLOAT, "Raster_ViewZ") };
-	constexpr nvrhi::Format kFormats[3] = { nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RG16_FLOAT, nvrhi::Format::R32_FLOAT };
+		CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::R32_FLOAT, "Raster_ViewZ")
+	};
+	constexpr nvrhi::Format kFormats[3] = {
+		nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RG16_FLOAT, nvrhi::Format::R32_FLOAT
+	};
 	const char* const names[3] = { "Raster_Color", "Raster_Motion", "Raster_ViewZ" };
 	for (uint32 i = 0; i < 3u; ++i)
 	{
@@ -785,12 +820,12 @@ TEST(PipelineTranslation, TheRasterPreviewFramebuffersAttachTheTargetsInOrderWit
 {
 	const nvrhi::TextureHandle color = nvrhi::TextureHandle::Create(new CFakeTexture(
 		CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::RGBA16_FLOAT, "Raster_Color")));
-	const nvrhi::TextureHandle motion = nvrhi::TextureHandle::Create(new CFakeTexture(
-		CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::RG16_FLOAT, "Raster_Motion")));
-	const nvrhi::TextureHandle viewZ = nvrhi::TextureHandle::Create(new CFakeTexture(
-		CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::R32_FLOAT, "Raster_ViewZ")));
-	const nvrhi::TextureHandle depth = nvrhi::TextureHandle::Create(new CFakeTexture(
-		CRasterPreview::MakeDepthTargetDesc(1600u, 900u)));
+	const nvrhi::TextureHandle motion = nvrhi::TextureHandle::Create(
+		new CFakeTexture(CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::RG16_FLOAT, "Raster_Motion")));
+	const nvrhi::TextureHandle viewZ = nvrhi::TextureHandle::Create(
+		new CFakeTexture(CRasterPreview::MakeColorTargetDesc(1600u, 900u, nvrhi::Format::R32_FLOAT, "Raster_ViewZ")));
+	const nvrhi::TextureHandle depth =
+		nvrhi::TextureHandle::Create(new CFakeTexture(CRasterPreview::MakeDepthTargetDesc(1600u, 900u)));
 
 	const auto expectAttachment = [] (const nvrhi::FramebufferAttachment& Attachment, nvrhi::ITexture* Texture)
 	{
@@ -808,8 +843,8 @@ TEST(PipelineTranslation, TheRasterPreviewFramebuffersAttachTheTargetsInOrderWit
 		EXPECT_FALSE(prepass.shadingRateAttachment.valid());
 	}
 
-	const nvrhi::FramebufferDesc shade = CRasterPreview::MakeShadeFramebufferDesc(color.Get(), motion.Get(), viewZ.Get(),
-		depth.Get());
+	const nvrhi::FramebufferDesc shade =
+		CRasterPreview::MakeShadeFramebufferDesc(color.Get(), motion.Get(), viewZ.Get(), depth.Get());
 	{
 		SCOPED_TRACE("shading");
 		ASSERT_EQ(shade.colorAttachments.size(), 3u);

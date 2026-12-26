@@ -104,6 +104,7 @@ double GDeterministicBatchTimeoutSeconds = DeterministicBatchTimeoutSeconds;
 	return DeterministicBatchTimeoutSeconds;
 #endif
 }
+
 // Decision 18: the generated placeholder of a Failed texture, 8x8, magenta and black squares of 2 texels.
 constexpr uint32 CheckerSize = 8u;
 constexpr uint32 CheckerSquare = 2u;
@@ -132,10 +133,12 @@ constexpr uint64 PoolCancelTag = ~0ull;
 // A slot on its way to Ready, Cached or Failed (the streamable manager's loading states).
 [[nodiscard]] constexpr bool IsLoading (assets::EAssetState State) noexcept
 {
-	return State == assets::EAssetState::Queued || State == assets::EAssetState::Building || State == assets::EAssetState::Reading
-		|| State == assets::EAssetState::Decoding || State == assets::EAssetState::WaitingDeps || State == assets::EAssetState::Finalizing;
+	return State == assets::EAssetState::Queued || State == assets::EAssetState::Building
+		|| State == assets::EAssetState::Reading || State == assets::EAssetState::Decoding
+		|| State == assets::EAssetState::WaitingDeps || State == assets::EAssetState::Finalizing;
 }
 #endif
+
 
 // The nvrhi device side (decision 6): textures through CDevice, placed in the heaps of the allocator the device gave the
 // pool (M9a decisions 28, 29), their native resource through the backend. The allocator is the device's: a range a
@@ -143,7 +146,10 @@ constexpr uint64 PoolCancelTag = ~0ull;
 class CNvrhiTextureDeviceOps final : public ITextureDeviceOps
 {
 public:
-	CNvrhiTextureDeviceOps (rhi::CDevice& InDevice, rhi::IGpuBackend& InBackend, rhi::CGpuHeapAllocator& InAllocator) noexcept
+	CNvrhiTextureDeviceOps (
+		rhi::CDevice& InDevice,
+		rhi::IGpuBackend& InBackend,
+		rhi::CGpuHeapAllocator& InAllocator) noexcept
 		: Device(InDevice)
 		, Backend(InBackend)
 		, Allocator(InAllocator)
@@ -156,7 +162,7 @@ public:
 	// Destroy as every other texture does, before the device shuts down, its views and placed range retired with the
 	// device's fence. Dropped here, its range would never return to the device's allocator, which reports and asserts a
 	// range still placed as it goes.
-	~CNvrhiTextureDeviceOps () override
+	virtual ~CNvrhiTextureDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
 		{
@@ -174,20 +180,26 @@ public:
 	CNvrhiTextureDeviceOps (const CNvrhiTextureDeviceOps&) = delete;
 	CNvrhiTextureDeviceOps& operator= (const CNvrhiTextureDeviceOps&) = delete;
 
-	STextureGpu Create (const STextureCreateDesc& Desc) override
+	virtual STextureGpu Create (const STextureCreateDesc& Desc) override
 	{
 		// RGBA8 typeless in COMMON, DirectStorage's destination state, read through an sRGB view for Srgb and a linear one
 		// otherwise; named after its mount path; placed (64 KiB aligned, getTextureMemoryRequirements). Its charge stays the
 		// cooked header's footprint; the allocator's figures report the placed bytes.
 		nvrhi::TextureDesc desc;
-		desc.setWidth(Desc.Width).setHeight(Desc.Height).setMipLevels(Desc.MipCount)
-			.setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
-			.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false);
+		desc.setWidth(Desc.Width)
+			.setHeight(Desc.Height)
+			.setMipLevels(Desc.MipCount)
+			.setFormat(nvrhi::Format::RGBA8_UNORM)
+			.setIsTypeless(true)
+			.setInitialState(nvrhi::ResourceStates::Common)
+			.setKeepInitialState(false);
 		desc.isShaderResource = true;
 		const FString name(Desc.DebugName);
 		desc.debugName = name.CStr();
 		rhi::STextureViews views;
-		views.SrvFormat = Desc.ColorSpace == assets::ETextureColorSpace::Srgb ? nvrhi::Format::SRGBA8_UNORM : nvrhi::Format::RGBA8_UNORM;
+		views.SrvFormat = Desc.ColorSpace == assets::ETextureColorSpace::Srgb
+			? nvrhi::Format::SRGBA8_UNORM
+			: nvrhi::Format::RGBA8_UNORM;
 		Failure.Clear();
 		rhi::SGpuTexture texture;
 		try
@@ -217,7 +229,7 @@ public:
 		return gpu;
 	}
 
-	void Publish (STextureGpu Texture, const platform::SNativeFence& Fence, CRenderContext& Render) override
+	virtual void Publish (STextureGpu Texture, const platform::SNativeFence& Fence, CRenderContext& Render) override
 	{
 		frt_assert(Texture.Index < Textures.size() && Textures[Texture.Index].IsValid());
 		// The frame's list waits on the batch's fence before it runs (the renderer drains ExternalWaits right before it
@@ -231,7 +243,7 @@ public:
 		Render.Barriers.Transition(Textures[Texture.Index], nvrhi::ResourceStates::ShaderResource);
 	}
 
-	void Release (STextureGpu Texture) override
+	virtual void Release (STextureGpu Texture) override
 	{
 		if (Texture.Index >= Textures.size() || !Textures[Texture.Index].IsValid())
 		{
@@ -283,7 +295,8 @@ public:
 			}
 		}
 		const void* const mip = texels.data();
-		Device.UploadTexture(Render.CommandList, Textures[Texture.Index], &mip, 1u, nvrhi::ResourceStates::ShaderResource);
+		Device.UploadTexture(
+			Render.CommandList, Textures[Texture.Index], &mip, 1u, nvrhi::ResourceStates::ShaderResource);
 	}
 
 #if FRT_WITH_DEV_TOOLS
@@ -308,7 +321,8 @@ public:
 		stagingDesc.isVirtual = false;   // the texture is placed (its description says virtual); its staging copy is not
 		stagingDesc.debugName = "FRT texture readback";
 		nvrhi::StagingTextureHandle staging = device->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
-		nvrhi::CommandListHandle list = staging ? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
+		nvrhi::CommandListHandle list = staging
+			? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
 			: nvrhi::CommandListHandle();
 		if (!staging || !list)
 		{
@@ -337,8 +351,8 @@ public:
 		for (uint32 mip = 0u; mip < desc.mipLevels && bRead; ++mip)
 		{
 			size_t rowPitch = 0u;
-			const auto* const base = static_cast<const uint8*>(device->mapStagingTexture(staging, nvrhi::TextureSlice().setMipLevel(mip),
-				nvrhi::CpuAccessMode::Read, &rowPitch));
+			const auto* const base = static_cast<const uint8*>(device->mapStagingTexture(
+				staging, nvrhi::TextureSlice().setMipLevel(mip), nvrhi::CpuAccessMode::Read, &rowPitch));
 			if (base == nullptr)
 			{
 				bRead = false;
@@ -374,14 +388,16 @@ private:
 	FString Failure;   // TakeFailure's
 };
 
+
 enum class EJobState : uint8
 {
-	Queued,      // in the issue queue
-	Writing,     // its writes issued, not yet reported
-	Written,     // its batch reported it written: published in issue order
+	Queued,    // in the issue queue
+	Writing,   // its writes issued, not yet reported
+	Written,   // its batch reported it written: published in issue order
 	Published,
 	Failed,
 };
+
 
 // One admitted texture: an owner's current texture, or a reload's replacement of it.
 struct SJob
@@ -392,17 +408,18 @@ struct SJob
 	std::vector<assets::SAssetHeapBlock> Bulk;   // until its write reports (kept across a cancelled write)
 	uint64 BulkBytes = 0u;
 	assets::SIssueOrder Order;
-	uint64 AdmitSequence = 0u;                   // ties in Order (never in a manager's loads) keep admission order
-	uint64 IssueSequence = 0u;                   // the batch it was last issued in
+	uint64 AdmitSequence = 0u;   // ties in Order (never in a manager's loads) keep admission order
+	uint64 IssueSequence = 0u;   // the batch it was last issued in
 	FString Name;
 	STextureGpu Gpu;
 	EJobState State = EJobState::Queued;
-	bool bDropped = false;                       // its owner let it go while its write was in flight
-	bool bIssued = false;                        // issued once: issuing it again after a barrier cancel is no new issue
-	bool bSupersedes = false;                    // a replacement admitted while another was pending, which it dropped
-	bool bAwaitsSwap = false;                    // a replacement: not issued while its owner's ContentVersion is AdmittedContentVersion
+	bool bDropped = false;      // its owner let it go while its write was in flight
+	bool bIssued = false;       // issued once: issuing it again after a barrier cancel is no new issue
+	bool bSupersedes = false;   // a replacement admitted while another was pending, which it dropped
+	bool bAwaitsSwap = false;   // a replacement: not issued while its owner's ContentVersion is AdmittedContentVersion
 	uint32 AdmittedContentVersion = 0u;
 };
+
 
 // The state a batch's sink shares with the pool (and outlives it, when a pool is destroyed with a batch in flight).
 struct SShared
@@ -411,14 +428,15 @@ struct SShared
 	std::condition_variable Reported;
 };
 
+
 // One issued batch, its own completion sink: one group per job, in the order of Jobs.
 struct SBatch final : public platform::IIoCompletionSink
 {
 	std::shared_ptr<SShared> Shared;
 	platform::HIoBatch Handle;
 	uint64 Sequence = 0u;
-	std::vector<SJob*> Jobs;                     // null once a job left the batch (failed, re-queued, destroyed)
-	std::vector<uint32> WriteSizes;              // per write, for the refusal line
+	std::vector<SJob*> Jobs;          // null once a job left the batch (failed, re-queued, destroyed)
+	std::vector<uint32> WriteSizes;   // per write, for the refusal line
 	// Under Shared->Mutex (the I/O thread writes them).
 	std::vector<platform::SIoGroupStatus> Statuses;
 	std::vector<uint8> Reported;
@@ -430,7 +448,9 @@ struct SBatch final : public platform::IIoCompletionSink
 	// The main thread's.
 	bool bProcessed = false;
 
-	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
+	virtual void OnGroupsComplete (
+		platform::HIoBatch /*Batch*/,
+		std::span<const platform::SIoGroupStatus> Groups) override
 	{
 		// Posts the statuses and wakes the pool; and at the last report of a batch whose pool went with it in flight,
 		// frees the jobs the batch was given (Orphan: the one exception to "a sink only posts", IoBackend.h). The lock
@@ -483,6 +503,7 @@ private:
 	}
 };
 
+
 struct SEntry
 {
 	SJob* Current = nullptr;
@@ -493,6 +514,7 @@ struct SEntry
 	// write failed, or a replacement that superseded its pending write was cancelled. Cleared when a replacement publishes.
 	bool bCopyLost = false;
 };
+
 
 // Decision 19, kept as the geometry pool keeps decision 33: a reload's replacement is issued only once its payload took the
 // owner's slot. A shadow finalized in a Wait-scope Pump admits its texture at once, while the swap comes in the next full
@@ -509,7 +531,8 @@ struct SEntry
 		return false;
 	}
 	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
-	Job.bAwaitsSwap = table != nullptr && table->IsLive(Job.Owner) && table->GetContentVersion(Job.Owner) == Job.AdmittedContentVersion;
+	Job.bAwaitsSwap = table != nullptr && table->IsLive(Job.Owner)
+		&& table->GetContentVersion(Job.Owner) == Job.AdmittedContentVersion;
 	return Job.bAwaitsSwap;
 }
 }
@@ -555,10 +578,7 @@ struct CGpuTexturePool::SImpl
 
 	// Why the device side's last Create failed, for the one line that failure logs (the nvrhi ops say; another device side
 	// says nothing).
-	[[nodiscard]] FString TakeDeviceFailure ()
-	{
-		return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString();
-	}
+	[[nodiscard]] FString TakeDeviceFailure () { return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString(); }
 
 	// ---- Jobs ----
 
@@ -596,7 +616,8 @@ struct CGpuTexturePool::SImpl
 	{
 		FreeBulk(*Job);
 		ReleaseGpuLater(*Job);
-		const auto it = std::find_if(Jobs.begin(), Jobs.end(), [Job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == Job; });
+		const auto it = std::find_if(
+			Jobs.begin(), Jobs.end(), [Job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == Job; });
 		frt_assert(it != Jobs.end());
 		if (it != Jobs.end())
 		{
@@ -615,10 +636,7 @@ struct CGpuTexturePool::SImpl
 		Queue.insert(at, Job);
 	}
 
-	void Unqueue (SJob* Job)
-	{
-		Queue.erase(std::remove(Queue.begin(), Queue.end(), Job), Queue.end());
-	}
+	void Unqueue (SJob* Job) { Queue.erase(std::remove(Queue.begin(), Queue.end(), Job), Queue.end()); }
 
 	// An owner let Job go (Remove, CancelReplacement, a newer Admit): queued, gone now; being written, once its batch
 	// reports; written, at its publication's turn; published, its resource in the next tick (the epoch moves now: the
@@ -636,16 +654,12 @@ struct CGpuTexturePool::SImpl
 				DestroyJob(Job);
 				break;
 			case EJobState::Writing:
-			case EJobState::Written:
-				Job->bDropped = true;
-				break;
+			case EJobState::Written: Job->bDropped = true; break;
 			case EJobState::Published:
 				++Epoch;
 				DestroyJob(Job);
 				break;
-			case EJobState::Failed:
-				DestroyJob(Job);
-				break;
+			case EJobState::Failed: DestroyJob(Job); break;
 		}
 	}
 
@@ -661,8 +675,11 @@ struct CGpuTexturePool::SImpl
 	[[nodiscard]] FString DescribeRequester (assets::HAsset Owner) const
 	{
 		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
-		const assets::SSlotRequester requester = table != nullptr ? table->GetFirstRequester(Owner) : assets::SSlotRequester {};
-		return requester.IsSet() ? FString::Format(" (first requested at {}:{})", requester.File, requester.Line) : FString();
+		const assets::SSlotRequester requester =
+			table != nullptr ? table->GetFirstRequester(Owner) : assets::SSlotRequester {};
+		return requester.IsSet()
+			? FString::Format(" (first requested at {}:{})", requester.File, requester.Line)
+			: FString();
 	}
 
 	void FailJob (SJob* Job, const platform::SIoGroupStatus* Status, const SBatch* Batch, FStringView Why)
@@ -682,8 +699,10 @@ struct CGpuTexturePool::SImpl
 				const uint32 most = Dispatcher->GetBackend().GetMaxReadBytes();
 				if (size > most)
 				{
-					detail += FString::Format(": a {}-byte write, more than the {} bytes the {} backend takes in one request ([Assets] IoStagingMB "
-						"must be at least 16)", size, most, Dispatcher->GetBackend().GetName());
+					detail += FString::Format(
+						": a {}-byte write, more than the {} bytes the {} backend takes in one request ([Assets] IoStagingMB "
+						"must be at least 16)",
+						size, most, Dispatcher->GetBackend().GetName());
 				}
 			}
 		}
@@ -696,7 +715,8 @@ struct CGpuTexturePool::SImpl
 		if (entry != nullptr && entry->Replacement == Job)
 		{
 			// A reload's texture: the published one stays (decision 19).
-			log::Error(log::Assets, "{} {}{}: {}; the texture loaded before stays", FormatDiagnosticCode(code), Job->Name,
+			log::Error(
+				log::Assets, "{} {}{}: {}; the texture loaded before stays", FormatDiagnosticCode(code), Job->Name,
 				DescribeRequester(Job->Owner), detail);
 			Uncharge(*entry, *Job);
 			entry->Replacement = nullptr;
@@ -704,7 +724,8 @@ struct CGpuTexturePool::SImpl
 			DestroyJob(Job);
 			return;
 		}
-		log::Error(log::Assets, "{} {}{}: {}", FormatDiagnosticCode(code), Job->Name, DescribeRequester(Job->Owner), detail);
+		log::Error(
+			log::Assets, "{} {}{}: {}", FormatDiagnosticCode(code), Job->Name, DescribeRequester(Job->Owner), detail);
 		bNeedChecker = FRT_WITH_DEV_TOOLS != 0;
 		if (entry == nullptr)
 		{
@@ -995,8 +1016,11 @@ struct CGpuTexturePool::SImpl
 					// device's reason (G3-2).
 					it = Queue.erase(it);
 					const FString why = TakeDeviceFailure();
-					FailJob(job, nullptr, nullptr, why.IsEmpty() ? FString("its GPU texture could not be created")
-						: FString::Format("its GPU texture could not be created: {}", why));
+					FailJob(
+						job, nullptr, nullptr,
+						why.IsEmpty()
+							? FString("its GPU texture could not be created")
+							: FString::Format("its GPU texture could not be created: {}", why));
 					continue;
 				}
 			}
@@ -1052,15 +1076,19 @@ struct CGpuTexturePool::SImpl
 	{
 		const double bound = GetDeterministicBatchTimeoutSeconds();
 		std::unique_lock lock(Shared->Mutex);
-		const bool bReported = Shared->Reported.wait_for(lock, std::chrono::duration<double>(bound),
+		const bool bReported = Shared->Reported.wait_for(
+			lock, std::chrono::duration<double>(bound),
 			[&Batch] { return Batch.ReportedCount == Batch.Statuses.size(); });
 		lock.unlock();
 		if (!bReported)
 		{
 			// What a scripted run's exit code 1 reads (STexturePoolStats::ReportTimeouts, R8b's).
 			++Stats.ReportTimeouts;
-			log::Error(log::Assets, "error: GPU texture writes not reported after {} s: batch {} of {} texture(s), from now on published when "
-				"it reports", bound, Batch.Sequence, Batch.Jobs.size());
+			log::Error(
+				log::Assets,
+				"error: GPU texture writes not reported after {} s: batch {} of {} texture(s), from now on published when "
+				"it reports",
+				bound, Batch.Sequence, Batch.Jobs.size());
 		}
 	}
 
@@ -1242,8 +1270,11 @@ struct CGpuTexturePool::SImpl
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their destination textures are "
-			"kept, their source bytes until their last report", Batches.size());
+		log::Warning(
+			log::Assets,
+			"the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their destination textures are "
+			"kept, their source bytes until their last report",
+			Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
 			std::vector<std::unique_ptr<SJob>> written;
@@ -1257,7 +1288,9 @@ struct CGpuTexturePool::SImpl
 				{
 					NvrhiOps->Abandon(job->Gpu);
 				}
-				const auto it = std::find_if(Jobs.begin(), Jobs.end(), [job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == job; });
+				const auto it = std::find_if(
+					Jobs.begin(), Jobs.end(),
+					[job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == job; });
 				if (it != Jobs.end())
 				{
 					written.push_back(std::move(*it));
@@ -1274,8 +1307,7 @@ struct CGpuTexturePool::SImpl
 
 CGpuTexturePool::CGpuTexturePool ()
 	: Impl(std::make_unique<SImpl>())
-{
-}
+{}
 
 CGpuTexturePool::~CGpuTexturePool ()
 {
@@ -1286,7 +1318,8 @@ void CGpuTexturePool::Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backen
 {
 	// The pool's placement allocator is the device's (M9a decision 28), which outlives these ops: it goes at the device's
 	// shutdown, after the last deferred releases, so every range ReleaseAll retires returns to it first.
-	Impl->NvrhiOps = std::make_unique<CNvrhiTextureDeviceOps>(Device, Backend, Device.CreateHeapAllocator("GpuTextures"));
+	Impl->NvrhiOps =
+		std::make_unique<CNvrhiTextureDeviceOps>(Device, Backend, Device.CreateHeapAllocator("GpuTextures"));
 	Impl->Ops = Impl->NvrhiOps.get();
 }
 
@@ -1397,8 +1430,12 @@ bool CGpuTexturePool::IsIdle () const
 	return Impl->Queue.empty() && Impl->Batches.empty();
 }
 
-void CGpuTexturePool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, const STexture& Desc,
-	std::span<const assets::SCookedTextureMip> Mips, std::vector<assets::SAssetHeapBlock>&& Bulk)
+void CGpuTexturePool::Admit (
+	assets::HAsset Owner,
+	assets::SIssueOrder Order,
+	const STexture& Desc,
+	std::span<const assets::SCookedTextureMip> Mips,
+	std::vector<assets::SAssetHeapBlock>&& Bulk)
 {
 	SImpl& impl = *Impl;
 	if (impl.bRefusingAdmit || impl.Ops == nullptr || !Owner.IsValid())
@@ -1622,8 +1659,9 @@ bool CGpuTexturePool::DrainForDetach (double TimeoutSeconds)
 		return impl.Batches.empty();
 	}
 	impl.DropQueue();
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-		std::chrono::duration<double>(std::max(TimeoutSeconds, 0.0)));
+	const auto deadline = std::chrono::steady_clock::now()
+		+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+			std::chrono::duration<double>(std::max(TimeoutSeconds, 0.0)));
 	for (;;)
 	{
 		impl.DropReportedBatches();
@@ -1647,7 +1685,9 @@ bool CGpuTexturePool::DrainForDetach (double TimeoutSeconds)
 	}
 	if (!impl.Batches.empty())
 	{
-		log::Warning(log::Assets, "the GpuTextures pool's detach waited {} s: {} GPU batch(es) still in flight", TimeoutSeconds, impl.Batches.size());
+		log::Warning(
+			log::Assets, "the GpuTextures pool's detach waited {} s: {} GPU batch(es) still in flight", TimeoutSeconds,
+			impl.Batches.size());
 	}
 	return impl.Batches.empty();
 }
@@ -1725,7 +1765,8 @@ bool CGpuTexturePool::ReadBackTight (assets::HAsset Owner, std::vector<uint8>& O
 	Out.clear();
 	const SImpl& impl = *Impl;
 	const SEntry* const entry = Owner.IsValid() ? impl.FindEntry(Owner) : nullptr;
-	if (entry == nullptr || entry->Current == nullptr || entry->Current->State != EJobState::Published || impl.NvrhiOps == nullptr)
+	if (entry == nullptr || entry->Current == nullptr || entry->Current->State != EJobState::Published
+		|| impl.NvrhiOps == nullptr)
 	{
 		return false;
 	}

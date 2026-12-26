@@ -10,8 +10,7 @@ namespace frt
 Sys_Lifetime::Sys_Lifetime (CWorld& InWorld, CCommandBuffer& InCommands)
 	: World(InWorld)
 	, Commands(InCommands)
-{
-}
+{}
 
 void Sys_Lifetime::Update (const SUpdateContext& Context)
 {

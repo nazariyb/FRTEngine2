@@ -93,19 +93,19 @@ namespace
 {
 // ---------------- What the test pipeline counts ----------------
 
-std::atomic<uint32> GToolTranslates { 0u };   // the tool importer's Translate calls
-std::atomic<uint32> GInTool { 0u };           // its RunTool calls in flight: workers blocked in the tool
-std::atomic<uint32> GMostInTool { 0u };       // ... the most at once
-std::atomic<uint32> GMainBuilds { 0u };       // the record's builder's builds
-std::atomic<uint32> GImageBuilds { 0u };      // the image builder's builds
-std::atomic<bool> GMainRunsTool { false };    // the record's builder asks RunTool (a Build step: refused)
-std::atomic<bool> GRequestBlender { false };  // the importer asks "Blender" instead of "FakeTool"
-std::atomic<bool> GLabelsPending { false };   // the importer's Analyze marks its records LabelsPending
-std::atomic<uint32> GSerialNow { 0u };        // the serial builder's builds at once, and the most
+std::atomic<uint32> GToolTranslates { 0u };    // the tool importer's Translate calls
+std::atomic<uint32> GInTool { 0u };            // its RunTool calls in flight: workers blocked in the tool
+std::atomic<uint32> GMostInTool { 0u };        // ... the most at once
+std::atomic<uint32> GMainBuilds { 0u };        // the record's builder's builds
+std::atomic<uint32> GImageBuilds { 0u };       // the image builder's builds
+std::atomic<bool> GMainRunsTool { false };     // the record's builder asks RunTool (a Build step: refused)
+std::atomic<bool> GRequestBlender { false };   // the importer asks "Blender" instead of "FakeTool"
+std::atomic<bool> GLabelsPending { false };    // the importer's Analyze marks its records LabelsPending
+std::atomic<uint32> GSerialNow { 0u };         // the serial builder's builds at once, and the most
 std::atomic<uint32> GSerialMost { 0u };
 // Runs after each RunTool call returns, on the worker, with the number of calls so far (1 for the first): a case changes the
 // tool between two of a step's requests (an identity change between a determinism check's builds). Null: nothing.
-std::atomic<void (*) (uint32 Call)> GAfterRunTool { nullptr };
+std::atomic<void (*)(uint32 Call)> GAfterRunTool { nullptr };
 std::atomic<uint32> GRunToolCalls { 0u };
 // RunTool's refusals of a game module's request (a builder's, or a Translate whose importer names no tool) that left the
 // result the caller passed as it was: a game module's SToolResult may be of another layout, so a refusal never writes it.
@@ -116,12 +116,14 @@ constexpr FStringLiteral UntouchedLog = "the caller's own result";
 std::atomic<bool> GLabelsWithInputSizes { false };
 // Runs once, on the worker, right before the Translate's next RunTool call (then cleared): a case saves a file between a
 // hit's judgement and the tool's stat of it. Null: nothing.
-std::atomic<void (*) ()> GBeforeRunTool { nullptr };
+std::atomic<void (*)()> GBeforeRunTool { nullptr };
 
 void ResetCounts ()
 {
-	for (std::atomic<uint32>* count : { &GToolTranslates, &GInTool, &GMostInTool, &GMainBuilds, &GImageBuilds, &GSerialNow, &GSerialMost,
-		&GRunToolCalls, &GUntouchedRefusals })
+	for (std::atomic<uint32>* count : {
+		&GToolTranslates, &GInTool, &GMostInTool, &GMainBuilds, &GImageBuilds, &GSerialNow, &GSerialMost,
+		&GRunToolCalls, &GUntouchedRefusals
+	})
 	{
 		count->store(0u, std::memory_order_release);
 	}
@@ -138,8 +140,7 @@ void NoteMost (std::atomic<uint32>& Now, std::atomic<uint32>& Most)
 	const uint32 now = Now.fetch_add(1u) + 1u;
 	uint32 most = Most.load();
 	while (most < now && !Most.compare_exchange_weak(most, now))
-	{
-	}
+	{}
 }
 
 FStringView AsText (std::span<const uint8> Bytes)
@@ -166,6 +167,7 @@ constexpr FStringLiteral ToolExtensions[] = { ".toolmodel" };
 constexpr FStringLiteral ImageExtensions[] = { ".timg" };
 constexpr FStringLiteral SerialExtensions[] = { ".tser" };
 
+
 /**
  * ".toolmodel" files: an frt.Raw record (LabelsPending while GLabelsPending is set, as a tool importer's Analyze leaves one whose
  * labels its export has not given yet), built by the record's builder. Its Translate asks the tool (FakeTool, or Blender while
@@ -187,9 +189,12 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
 
-	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& /*In*/,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& Out) const override
 	{
 		if (GLabelsPending.load(std::memory_order_acquire))
 		{
@@ -198,12 +203,15 @@ public:
 		return true;
 	}
 
-	void GetBuilds (const SAnalyzeResult& /*Analysis*/, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& /*Analysis*/, std::vector<SBuildRequest>& Out) const override
 	{
 		Out.push_back(SBuildRequest { MainBuilderName, 0u });
 	}
 
-	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	virtual EBuildResult Translate (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		SBuildOutputs& Out) const override
 	{
 		GToolTranslates.fetch_add(1u, std::memory_order_acq_rel);
 		SToolRequest request;
@@ -218,7 +226,7 @@ public:
 		request.Settings.emplace_back(FString("ScaleFactor"), FString(FindSettingValue(Settings, "ScaleFactor")));
 		SToolResult result;
 		result.Log = FString(UntouchedLog);
-		if (void (*before) () = GBeforeRunTool.exchange(nullptr))
+		if (void (*before)() = GBeforeRunTool.exchange(nullptr))
 		{
 			before();
 		}
@@ -230,7 +238,7 @@ public:
 			GUntouchedRefusals.fetch_add(1u);
 		}
 		const uint32 call = GRunToolCalls.fetch_add(1u) + 1u;
-		if (void (*hook) (uint32) = GAfterRunTool.load(std::memory_order_acquire))
+		if (void (*hook)(uint32) = GAfterRunTool.load(std::memory_order_acquire))
 		{
 			hook(call);
 		}
@@ -244,12 +252,17 @@ public:
 		{
 			test::detail::AppendText(intermediate, FString::Format("{}\n{}\n", file.Name, file.Bytes.size()).View());
 			test::detail::AppendBytes(intermediate, file.Bytes);
-			labels.AppendFormat("{}\n", json::CJsonObject().AddString("label", FString::Format("part:{}", file.Name).View()).ToString());
+			labels.AppendFormat(
+				"{}\n",
+				json::CJsonObject().AddString("label", FString::Format("part:{}", file.Name).View()).ToString());
 		}
 		for (const SToolPassThrough& image : result.PassThrough)
 		{
 			const SAssetId id = Context.ResolvePath(image.MountPath.View(), FStringView());
-			test::detail::AppendText(intermediate, FString::Format("texture {}: {}\n", image.MountPath, id.IsValid() ? id.Guid.ToString() : FString("none")).View());
+			test::detail::AppendText(
+				intermediate,
+				FString::Format(
+					"texture {}: {}\n", image.MountPath, id.IsValid() ? id.Guid.ToString() : FString("none")).View());
 		}
 		for (const SToolInput& input : result.Inputs)
 		{
@@ -269,6 +282,7 @@ private:
 	SImporterDesc Desc {};
 };
 
+
 // The record's step: Header = "main\n" and its intermediate (or, while GMainRunsTool, it asks RunTool, as no builder may).
 class CToolMainBuilder final : public test::CTestBuilderBase
 {
@@ -277,7 +291,10 @@ public:
 		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(MainBuilderName, "7c9e1a3b5d7f49c3b5d7f9a1c3e5a7b9"))
 	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		if (GMainRunsTool.load())
 		{
@@ -294,13 +311,10 @@ public:
 		SBlobView blob;
 		switch (Context.GetIntermediate("Intermediate", blob))
 		{
-			case EInputResult::Ok:
-				break;
-			case EInputResult::NotReady:
-				return EBuildResult::NeedInputs;
+			case EInputResult::Ok: break;
+			case EInputResult::NotReady: return EBuildResult::NeedInputs;
 			case EInputResult::Missing:
-			case EInputResult::Failed:
-				return EBuildResult::Failed;
+			case EInputResult::Failed: return EBuildResult::Failed;
 		}
 		std::vector<uint8>& header = Out.Add("Header");
 		test::detail::AppendText(header, "main\n");
@@ -309,6 +323,7 @@ public:
 		return EBuildResult::Ok;
 	}
 };
+
 
 // ".timg" files (a stand-in for a texture a .blend uses): an frt.Raw record whose builder copies its source.
 class CImageImporter final : public IAssetImporter
@@ -323,13 +338,22 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
-	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { ImageBuilderName, 0u }); }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override
+	{
+		return true;
+	}
+
+	virtual void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { ImageBuilderName, 0u });
+	}
 
 private:
 	SImporterDesc Desc {};
 };
+
 
 class CImageBuilder final : public test::CTestBuilderBase
 {
@@ -338,7 +362,10 @@ public:
 		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(ImageBuilderName, "9e1a3c5d7f9b41e5c7d9f1b3d5f7b9c1"))
 	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		std::vector<uint8>& header = Out.Add("Header");
 		test::detail::AppendText(header, "image\n");
@@ -347,6 +374,7 @@ public:
 		return EBuildResult::Ok;
 	}
 };
+
 
 // ".tser" files: an frt.Raw record built by a builder that is not thread-safe (SAssetBuilderInfo::bThreadSafe false), which
 // takes 100 ms and counts how many of its builds run at once.
@@ -362,13 +390,22 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
-	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { SerialBuilderName, 0u }); }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override
+	{
+		return true;
+	}
+
+	virtual void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { SerialBuilderName, 0u });
+	}
 
 private:
 	SImporterDesc Desc {};
 };
+
 
 SAssetBuilderInfo MakeSerialInfo ()
 {
@@ -377,6 +414,7 @@ SAssetBuilderInfo MakeSerialInfo ()
 	return info;
 }
 
+
 class CSerialBuilder final : public test::CTestBuilderBase
 {
 public:
@@ -384,7 +422,10 @@ public:
 		: CTestBuilderBase(MakeSerialInfo())
 	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		NoteMost(GSerialNow, GSerialMost);
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -395,6 +436,7 @@ public:
 		return EBuildResult::Ok;
 	}
 };
+
 
 const CToolModelImporter GToolImporter;
 const CImageImporter GImageImporter;
@@ -443,10 +485,11 @@ constexpr FStringLiteral ModelSource = "model, version 1\n";
 
 // ---------------- The fixture ----------------
 
+
 class BuildServiceToolTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the build service is a dev tool: Release hosts read cooked chunks and register no builder";
@@ -474,7 +517,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		// A case that stopped early leaves no request at the fakes' latches: a service's destructor waits for its steps.
 		Tool.OpenExports();
@@ -506,7 +549,11 @@ protected:
 	}
 
 	[[nodiscard]] std::filesystem::path ProjectDir () const { return Tree->Tree.ProjectDir(); }
-	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const { return Tree->Tree.ProjectContent() / Relative.ToPath(); }
+
+	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const
+	{
+		return Tree->Tree.ProjectContent() / Relative.ToPath();
+	}
 
 	void WriteContent (FStringView Relative, FStringView Text) const
 	{
@@ -517,7 +564,8 @@ protected:
 
 	void WriteMeta (FStringView Relative, FStringView Guid) const
 	{
-		WriteContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
+		WriteContent(
+			FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
 	}
 
 	// ProjectDirSpelled: the project's directory as the mount table is to spell it (another spelling of ProjectDir()).
@@ -547,7 +595,12 @@ protected:
 
 	bool Settle ()
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	void Rescan (std::initializer_list<FStringView> MountPaths)
@@ -631,7 +684,8 @@ protected:
 	[[nodiscard]] std::vector<SBuildStateEntry> ReadEntries () const
 	{
 		std::vector<SBuildStateEntry> entries;
-		(void)CBuildStateLog::ReadEntries(GetBuildStatePath(ProjectDir()), [&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); },
+		(void)CBuildStateLog::ReadEntries(
+			GetBuildStatePath(ProjectDir()), [&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); },
 			nullptr, EBuildStateRead::WithKeyBlob);
 		return entries;
 	}
@@ -686,7 +740,8 @@ protected:
 		const std::optional<std::filesystem::path> path = Registry->GetMounts().FromMountPath(MountPath);
 		const std::optional<platform::SFileStat> stat = path ? platform::Stat(*path) : std::nullopt;
 		EXPECT_TRUE(stat.has_value());
-		return MakeToolLabelKey(GToolImporter.GetInfo().AnalyzeVersion, version, Tool.GetIdentity().ScriptHash, analyzeHash, MountPath,
+		return MakeToolLabelKey(
+			GToolImporter.GetInfo().AnalyzeVersion, version, Tool.GetIdentity().ScriptHash, analyzeHash, MountPath,
 			stat ? stat->Identity : platform::SFileIdentity {}, stat ? stat->Size : 0u, stat ? stat->LastWriteTime : 0);
 	}
 
@@ -726,7 +781,8 @@ TEST_F(BuildServiceToolTest, TheKeyHoldsTheToolAndMovesWithItsVersionScriptAndBr
 	StartRegistry();
 	{
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 	}
 	const std::optional<SBuildStateEntry> first = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(first.has_value());
@@ -745,7 +801,8 @@ TEST_F(BuildServiceToolTest, TheKeyHoldsTheToolAndMovesWithItsVersionScriptAndBr
 		Relocate();
 		const uint32 runs = Tool.GetRuns();
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 		const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 		ASSERT_TRUE(entry.has_value());
 		if (bExports)
@@ -758,10 +815,13 @@ TEST_F(BuildServiceToolTest, TheKeyHoldsTheToolAndMovesWithItsVersionScriptAndBr
 		{
 			EXPECT_EQ(Tool.GetRuns(), runs) << "keyed alike: no export";
 			EXPECT_EQ(entry->StaticKey, keys.back());
-			EXPECT_GE(service.GetCounters().StateHits, 2u) << "the record's step and its Translate step, from the main thread";
+			EXPECT_GE(service.GetCounters().StateHits, 2u)
+				<< "the record's step and its Translate step, from the main thread";
 		}
 	};
-	change("the executable's path", false, [] (assets::SToolIdentity& Identity) { Identity.Exe = "D:/Інше місце/FakeTool.exe"; });
+	change(
+		"the executable's path", false,
+		[] (assets::SToolIdentity& Identity) { Identity.Exe = "D:/Інше місце/FakeTool.exe"; });
 	{
 		SCOPED_TRACE("the export directory");
 		EndServices();
@@ -773,9 +833,16 @@ TEST_F(BuildServiceToolTest, TheKeyHoldsTheToolAndMovesWithItsVersionScriptAndBr
 		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
 		EXPECT_EQ(Tool.GetRuns(), runs);
 	}
-	change("the version string", true, [] (assets::SToolIdentity& Identity) { Identity.Version = "1.0.1 111111111111 fake_exporter 1.0.1"; });
-	change("the script's hash", true, [] (assets::SToolIdentity& Identity) { Identity.ScriptHash = hash::HashContent(FStringView("another script").AsBytes()); });
-	change("the bridge's version", true, [] (assets::SToolIdentity& Identity) { Identity.BridgeVersion.Bytes[0] ^= 0xFFu; });
+	change(
+		"the version string", true,
+		[] (assets::SToolIdentity& Identity) { Identity.Version = "1.0.1 111111111111 fake_exporter 1.0.1"; });
+	change("the script's hash", true, [] (assets::SToolIdentity& Identity)
+	{
+		Identity.ScriptHash = hash::HashContent(FStringView("another script").AsBytes());
+	});
+	change(
+		"the bridge's version", true,
+		[] (assets::SToolIdentity& Identity) { Identity.BridgeVersion.Bytes[0] ^= 0xFFu; });
 }
 
 // With no identity known (a cold identity cache: the tool's version unknown until a process says it), the main thread does not
@@ -799,7 +866,8 @@ TEST_F(BuildServiceToolTest, AColdIdentityKeysAfterEnsureIdentityAndTheFastPathD
 
 	CBuildService& service = MakeService();
 	EXPECT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building) << "the fast path declined";
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetStarts(), starts + 1u) << "EnsureIdentity started a process for its hello";
 	EXPECT_EQ(Tool.GetRuns(), runs) << "no export: the entry keyed with that identity is current";
 	EXPECT_EQ(service.GetCounters().StateHits, 0u);
@@ -820,7 +888,8 @@ TEST_F(BuildServiceToolTest, TheStepEntryStampIsTheRecordsStampSoASecondEnsureIs
 	StartRegistry();
 	{
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 	}
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
@@ -833,7 +902,8 @@ TEST_F(BuildServiceToolTest, TheStepEntryStampIsTheRecordsStampSoASecondEnsureIs
 	EndServices();
 	const uint32 runs = Tool.GetRuns();
 	CBuildService& service = MakeService();
-	EXPECT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Ready) << "a BuildState hit on the main thread";
+	EXPECT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Ready)
+		<< "a BuildState hit on the main thread";
 	EXPECT_EQ(service.GetCounters().StateHits, 2u);
 	EXPECT_EQ(Tool.GetRuns(), runs);
 }
@@ -854,19 +924,24 @@ TEST_F(BuildServiceToolTest, AReportedInputIsABuildFileInputWhoseEditOrCreationE
 	canned.Inputs = { ContentPath("Бібліотеки/Ліб.tlib"), ContentPath("Бібліотеки/Пізніше.tlib") };
 	Tool.SetExport(ContentPath(ModelRelative), canned);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
 	const auto input = [&entry] (FStringView Name) -> const SDdcInput*
 	{
-		const auto found = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [Name] (const SDdcInput& Input) { return Input.Kind == "File" && Input.Name == Name; });
+		const auto found = std::find_if(
+			entry->Inputs.begin(), entry->Inputs.end(),
+			[Name] (const SDdcInput& Input) { return Input.Kind == "File" && Input.Name == Name; });
 		return found != entry->Inputs.end() ? &*found : nullptr;
 	};
 	ASSERT_NE(input("/Project/Бібліотеки/Ліб.tlib"), nullptr);
 	EXPECT_TRUE(input("/Project/Бібліотеки/Ліб.tlib")->Hash.IsValid());
 	ASSERT_NE(input("/Project/Бібліотеки/Пізніше.tlib"), nullptr) << "the missing input, recorded absent";
 	EXPECT_FALSE(input("/Project/Бібліотеки/Пізніше.tlib")->Hash.IsValid());
-	EXPECT_TRUE(std::any_of(entry->FileStamps.begin(), entry->FileStamps.end(), [] (const SBuildFileStamp& Stamp) { return Stamp.Name == "/Project/Бібліотеки/Ліб.tlib"; }));
+	EXPECT_TRUE(std::any_of(
+		entry->FileStamps.begin(), entry->FileStamps.end(),
+		[] (const SBuildFileStamp& Stamp) { return Stamp.Name == "/Project/Бібліотеки/Ліб.tlib"; }));
 	const FString labels(AsText(ValueOf(*entry, ToolLabelsValueName)));
 	EXPECT_TRUE(labels.Contains("\"input\":\"/Project/Бібліотеки/Ліб.tlib\",\"exists\":true")) << labels.CStr();
 	EXPECT_TRUE(labels.Contains("\"input\":\"/Project/Бібліотеки/Пізніше.tlib\",\"exists\":false")) << labels.CStr();
@@ -907,7 +982,8 @@ TEST_F(BuildServiceToolTest, AnInputOutsideEveryMountIsImp012AndTheStepFails)
 	EXPECT_TRUE(why.Contains("move the file into a mount")) << why.CStr();
 	EXPECT_EQ(GMainBuilds.load(), 0u);
 	SToolLabelRecord record;
-	EXPECT_FALSE(ReadToolLabels(Ddc, ExpectedLabelKey(ModelPath), record)) << "a failed Translate writes no label record";
+	EXPECT_FALSE(ReadToolLabels(Ddc, ExpectedLabelKey(ModelPath), record))
+		<< "a failed Translate writes no label record";
 }
 
 // A pass-through image (a written copy of a file the source uses unchanged) is read by path only: the Translate's resolver
@@ -924,11 +1000,13 @@ TEST_F(BuildServiceToolTest, APassThroughIsABuildPathInputAndItsRepaintRebuildsO
 	test::SFakeToolExport canned;
 	canned.Files.push_back(SToolFile { FString("export.gltf"), ToBytes("exported") });
 	canned.Files.push_back(SToolFile { FString("Колір.timg"), ToBytes("colour, painted once") });
-	canned.PassThrough.push_back(SToolPassThrough { FString("Колір.timg"), FString::FromPath(ContentPath("Текстури/Колір.timg")), FString() });
+	canned.PassThrough.push_back(
+		SToolPassThrough { FString("Колір.timg"), FString::FromPath(ContentPath("Текстури/Колір.timg")), FString() });
 	canned.Inputs = { ContentPath("Текстури/Колір.timg") };
 	Tool.SetExport(ContentPath(ModelRelative), canned);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	ASSERT_EQ(service.EnsureNow(image, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
@@ -940,7 +1018,8 @@ TEST_F(BuildServiceToolTest, APassThroughIsABuildPathInputAndItsRepaintRebuildsO
 	{
 		return Input.Kind == "File" && Input.Name == "/Project/Текстури/Колір.timg";
 	})) << "read as a Build:File input";
-	EXPECT_TRUE(FString(AsText(ValueOf(*entry, "Intermediate"))).Contains("texture /Project/Текстури/Колір.timg: 3c5e7a9b1d3f45c9b1d3f5a7c9e1a3b5"));
+	EXPECT_TRUE(FString(AsText(ValueOf(*entry, "Intermediate")))
+		.Contains("texture /Project/Текстури/Колір.timg: 3c5e7a9b1d3f45c9b1d3f5a7c9e1a3b5"));
 	SToolLabelRecord record;
 	ASSERT_TRUE(ReadToolLabels(Ddc, ExpectedLabelKey(ModelPath), record));
 	EXPECT_TRUE(record.Inputs.empty()) << "a pass-through is no Build:File stamp of the label index";
@@ -969,16 +1048,20 @@ TEST_F(BuildServiceToolTest, AnInputReportedInAnotherCaseMapsToItsListedSpelling
 	canned.Inputs = { ContentPath("БІБЛІОТЕКИ/ЛІБ.TIMG") };
 	Tool.SetExport(ContentPath(ModelRelative), canned);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
-	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
+	const auto file = std::find_if(
+		entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
 	ASSERT_NE(file, entry->Inputs.end());
 	EXPECT_EQ(file->Name, "/Project/Бібліотеки/Ліб.timg");
 	EXPECT_TRUE(file->Hash.IsValid());
 	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
-	EXPECT_TRUE(FString(AsText(ValueOf(*entry, ToolLabelsValueName))).Contains("\"input\":\"/Project/Бібліотеки/Ліб.timg\""));
+	EXPECT_TRUE(
+		FString(AsText(ValueOf(*entry, ToolLabelsValueName))).Contains("\"input\":\"/Project/Бібліотеки/Ліб.timg\""));
 }
+
 
 namespace
 {
@@ -1007,6 +1090,7 @@ std::optional<std::filesystem::path> GetShortPath (const std::filesystem::path& 
 }
 }
 
+
 // A path the tool reports through an 8.3 alias of a folder (Blender keeps a path as the artist typed or relinked it,
 // "...\БІБЛІ~1\Ліб.timg") maps to the long name the folder's listing gives - platform::GetListedSpelling (FindFirstFileExW)
 // finds the long name an alias stands for - and so to the registry's mount path. Seen failing with the build service's own
@@ -1030,10 +1114,12 @@ TEST_F(BuildServiceToolTest, AnInputReportedThroughAnEightDotThreeAliasMapsToIts
 	canned.Inputs = { folder.parent_path() / *alias / FStringView("Ліб.timg").ToPath() };
 	Tool.SetExport(ContentPath(ModelRelative), canned);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
-	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
+	const auto file = std::find_if(
+		entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
 	ASSERT_NE(file, entry->Inputs.end());
 	EXPECT_EQ(file->Name, "/Project/Бібліотеки Довгі/Ліб.timg") << "reported as " << FString::FromPath(*alias).CStr();
 	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
@@ -1059,19 +1145,24 @@ TEST_F(BuildServiceToolTest, AnInputBelowAMountRootSpelledThroughAnEightDotThree
 	const std::filesystem::path content = *shortProject / "Content";
 	const SMount* const project = Registry->GetMounts().Find("Project");
 	ASSERT_NE(project, nullptr);
-	ASSERT_EQ(platform::NormalizePath(project->ContentDir), content) << "the premise: the mount root as the alias spells it";
+	ASSERT_EQ(platform::NormalizePath(project->ContentDir), content)
+		<< "the premise: the mount root as the alias spells it";
 	test::SFakeToolExport canned;
 	canned.Files.push_back(SToolFile { FString("export.gltf"), ToBytes("exported") });
 	canned.Inputs = { content / FStringView("Бібліотеки/Ліб.timg").ToPath() };   // as Blender reports it: by the opened file's path
 	Tool.SetExport(content / FStringView(ModelRelative).ToPath(), canned);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	ASSERT_FALSE(Tool.GetRequests().empty());
-	EXPECT_EQ(platform::NormalizePath(Tool.GetRequests().back().Source.ToPath()), platform::NormalizePath(content / FStringView(ModelRelative).ToPath()))
+	EXPECT_EQ(
+		platform::NormalizePath(Tool.GetRequests().back().Source.ToPath()),
+		platform::NormalizePath(content / FStringView(ModelRelative).ToPath()))
 		<< "the premise: the tool opened the file through the alias";
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
-	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
+	const auto file = std::find_if(
+		entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
 	ASSERT_NE(file, entry->Inputs.end());
 	EXPECT_EQ(file->Name, "/Project/Бібліотеки/Ліб.timg");
 	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
@@ -1088,12 +1179,14 @@ TEST_F(BuildServiceToolTest, TheSourceRewrittenInsideTheRunDiscardsTheResultAndT
 	StartRegistry();
 	Tool.SetMutate(ContentPath(ModelRelative), 1u);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), 2u);
 	EXPECT_EQ(service.GetCounters().Translated, 2u);
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
-	EXPECT_TRUE(FString(AsText(ValueOf(*entry, "Intermediate"))).StartsWith(FString::Format("export.gltf\n{}\n", ModelSource.Len() + 1u).View()))
+	EXPECT_TRUE(FString(AsText(ValueOf(*entry, "Intermediate")))
+		.StartsWith(FString::Format("export.gltf\n{}\n", ModelSource.Len() + 1u).View()))
 		<< "the export of the rewritten source";
 }
 
@@ -1113,7 +1206,8 @@ TEST_F(BuildServiceToolTest, AnInputRewrittenInsideTheRunDiscardsTheResultAndNoL
 	Tool.SetMutate(ContentPath("Бібліотеки/Ліб.tlib"), 1u);
 	{
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 	}
 	ASSERT_EQ(Tool.GetRuns(), 2u);
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
@@ -1140,12 +1234,14 @@ TEST_F(BuildServiceToolTest, AnInputRewrittenInsideTheRunDiscardsTheResultAndNoL
 TEST_F(BuildServiceToolTest, AnIdentityChangeBetweenTheKeyAndTheResultDiscardsItAndTheStepKeysAgain)
 {
 	StartRegistry();
-	ASSERT_TRUE(CExternalTools::Get().GetStatus("FakeTool").Identity.has_value()) << "the premise: located with its first identity";
+	ASSERT_TRUE(CExternalTools::Get().GetStatus("FakeTool").Identity.has_value())
+		<< "the premise: located with its first identity";
 	assets::SToolIdentity updated = Tool.GetIdentity();
 	updated.Version = "1.0.2 222222222222 fake_exporter 1.0.2";
 	Tool.SetIdentity(updated);   // the processes' hello says it; the located identity does not yet
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), 2u);
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
@@ -1167,7 +1263,8 @@ TEST_F(BuildServiceToolTest, GetTranslateToolVersionReadsTheVersionItsTranslateS
 	{
 		CBuildService& service = MakeService();
 		EXPECT_FALSE(service.GetTranslateToolVersion(Model).has_value()) << "not built yet";
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 		EXPECT_EQ(service.GetTranslateToolVersion(Model).value_or(FString()), built);
 		EXPECT_FALSE(service.GetTranslateToolVersion(brig).has_value()) << "its Translate step never ran";
 		ASSERT_EQ(service.EnsureNow(image, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
@@ -1179,7 +1276,8 @@ TEST_F(BuildServiceToolTest, GetTranslateToolVersionReadsTheVersionItsTranslateS
 	Tool.SetIdentity(updated);
 	Relocate();
 	const CBuildService& next = MakeService();
-	EXPECT_EQ(next.GetTranslateToolVersion(Model).value_or(FString()), built) << "the version BuildState recorded, from the log";
+	EXPECT_EQ(next.GetTranslateToolVersion(Model).value_or(FString()), built)
+		<< "the version BuildState recorded, from the log";
 }
 
 // Two consecutive discards fail the step with "the source kept changing while the tool ran", which BuildState does not keep
@@ -1190,7 +1288,8 @@ TEST_F(BuildServiceToolTest, TwoConsecutiveDiscardsFailTheStepWithTheSourceKeptC
 	Tool.SetMutate(ContentPath(ModelRelative), 2u);
 	CBuildService& service = MakeService();
 	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
-	EXPECT_TRUE(Failure(service, Model).Contains("the source kept changing while the tool ran")) << Failure(service, Model).CStr();
+	EXPECT_TRUE(Failure(service, Model).Contains("the source kept changing while the tool ran"))
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), 2u);
 	EXPECT_FALSE(EntryOf(ToolTranslateBuilderName).has_value()) << "not recorded";
 }
@@ -1220,13 +1319,15 @@ TEST_F(BuildServiceToolTest, ToolStepsOfALimitOfOneRunOneAtATimeInPriorityOrderB
 	ASSERT_EQ(service.Ensure(schooner, EBuildPriority::Escalated), EEnsureResult::Building);
 	EXPECT_EQ(service.EnsureNow(other, EBuildPriority::Visible, EBuildCheck::None, 10.0), EEnsureResult::Ready);
 	EXPECT_EQ(GInTool.load(), 1u) << "the other record's step finished beside the export";
-	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 1u)) << "the brig's and the schooner's steps asked for their exports";
+	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 1u))
+		<< "the brig's and the schooner's steps asked for their exports";
 	EXPECT_EQ(Tool.GetRuns(), 1u) << "the two others wait for the tool's place";
 	Tool.OpenExports();
 
 	for (const SAssetId64 id : { Model, brig, schooner })
 	{
-		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, id).CStr();
+		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, id).CStr();
 	}
 	EXPECT_EQ(GMostInTool.load(), 1u);
 	const std::vector<SToolRequest> requests = Tool.GetRequests();
@@ -1266,14 +1367,17 @@ TEST_F(BuildServiceToolTest, ToolStepsOfALimitOfTwoRunTwoAtATimeInPriorityOrder)
 	ASSERT_TRUE(service.PumpUntil([this] { return Blender.GetHeld() == 2u; }, 10.0)) << "two exports at once";
 	ASSERT_EQ(service.Ensure(schooner, EBuildPriority::Background), EEnsureResult::Building);
 	ASSERT_EQ(service.Ensure(tender, EBuildPriority::Escalated), EEnsureResult::Building);
-	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 2u)) << "the schooner's and the tender's steps asked for their exports";
+	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 2u))
+		<< "the schooner's and the tender's steps asked for their exports";
 	ASSERT_EQ(Blender.GetRuns(), 2u) << "the two others wait for a place";
 	Blender.ReleaseExports(1u);   // one place frees
-	ASSERT_TRUE(service.PumpUntil([this] { return Blender.GetRuns() == 3u && Blender.GetHeld() == 2u; }, 10.0)) << "the freed place was taken";
+	ASSERT_TRUE(service.PumpUntil([this] { return Blender.GetRuns() == 3u && Blender.GetHeld() == 2u; }, 10.0))
+		<< "the freed place was taken";
 	Blender.OpenExports();
 	for (const SAssetId64 id : { Model, brig, schooner, tender })
 	{
-		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, id).CStr();
+		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, id).CStr();
 	}
 	EXPECT_EQ(GMostInTool.load(), 2u);
 	const std::vector<SToolRequest> requests = Blender.GetRequests();
@@ -1306,7 +1410,8 @@ TEST_F(BuildServiceToolTest, ANonThreadSafeBuildersStepsRunOneAtATime)
 	}
 	for (const SAssetId64 id : ids)
 	{
-		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, id).CStr();
+		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, id).CStr();
 	}
 	EXPECT_EQ(GSerialMost.load(), 1u);
 }
@@ -1328,17 +1433,23 @@ TEST_F(BuildServiceToolTest, AQueuedToolStepCancelledIsNeverSentAndASoftCancelle
 	Tool.HoldExports();
 	CBuildService& service = MakeService();
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
-	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result)
+	{
+		told.emplace_back(Record, Result);
+	});
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the model's export is in the tool";
+	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0))
+		<< "the model's export is in the tool";
 	ASSERT_EQ(service.Ensure(brig, EBuildPriority::Visible), EEnsureResult::Building);
-	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 1u)) << "the brig's step asked for its Translate step, which waits for the class";
+	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 1u))
+		<< "the brig's step asked for its Translate step, which waits for the class";
 	ASSERT_EQ(Tool.GetRuns(), 1u) << "the premise: the brig's export waits";
 
 	Tool.OpenExports();   // the model's export ends on its worker; no Tick admits the brig's before Quiesce's cancels
 	service.Quiesce();
 	ASSERT_EQ(Tool.GetRequests().size(), 1u) << "the queued export was sent";
-	EXPECT_TRUE(EntryOf(ToolTranslateBuilderName).has_value()) << "the soft-cancelled export's success was not committed";
+	EXPECT_TRUE(EntryOf(ToolTranslateBuilderName).has_value())
+		<< "the soft-cancelled export's success was not committed";
 	EXPECT_FALSE(EntryOf(ToolTranslateBuilderName, "5e7a9c1d3f5b47e1d3f5b7c9e1a3c5d7").has_value());
 	SToolLabelRecord record;
 	EXPECT_TRUE(ReadToolLabels(Ddc, ExpectedLabelKey(ModelPath), record));
@@ -1358,7 +1469,10 @@ TEST_F(BuildServiceToolTest, AToolStepThatWaitsInThePoolForAWorkerIsNeverSentOnc
 	StartRegistry();
 	CBuildService& service = MakeService();
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
-	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result)
+	{
+		told.emplace_back(Record, Result);
+	});
 	test::CBusyWorkers busy(*Pool);
 	ASSERT_TRUE(busy.WaitUntilBusy());
 	ASSERT_EQ(service.EnsureTranslate(Model, EBuildPriority::Visible), EEnsureResult::Building);
@@ -1391,7 +1505,10 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestStillInFlightAfterItsWindo
 	service.SetQuiesceWindowForTest(1.0);
 #endif
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
-	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result)
+	{
+		told.emplace_back(Record, Result);
+	});
 	ASSERT_EQ(service.EnsureTranslate(Model, EBuildPriority::Visible), EEnsureResult::Building);
 	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the export is in the tool";
 	ASSERT_TRUE(Tool.IsProcessRunning());
@@ -1418,7 +1535,8 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 	StartRegistry();
 	{
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 	}
 	EndServices();
 	Tool.Shutdown();   // the check's first build takes a fresh process: its request warms up first
@@ -1430,7 +1548,8 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 	service.SetQuiesceWindowForTest(1.0);
 #endif
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the check's first build is in the tool";
+	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0))
+		<< "the check's first build is in the tool";
 	ASSERT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: the check's first build is in flight";
 	ASSERT_TRUE(Tool.GetRequests().back().bWarmUpIfFresh) << "the premise: it asks for the warm-up";
 	ASSERT_FALSE(Tool.GetRequests().back().bFreshProcess);
@@ -1467,6 +1586,7 @@ void WaitBeforeRunTool ()
 }
 }
 
+
 // R's note to T2 and S (log decision 32): a module barrier holds the tool requests from its Gate until it ends, so a tool step
 // that a worker picks up between the barrier's AbortRunning and the pool's drain sends nothing - the barrier as
 // CGameModule::LoadFrom runs it before a first load (an empty image: the scheduler cancels no request), with the Translate's
@@ -1483,14 +1603,16 @@ TEST_F(BuildServiceToolTest, AModuleBarrierHoldsToolRequestsSoAStepAWorkerStarts
 	CBuildService& service = MakeService();
 	GBeforeRunTool.store(&WaitBeforeRunTool);
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([] { return GAtRunTool.load(); }, 10.0)) << "the Translate step is on a worker, about to ask the tool";
+	ASSERT_TRUE(service.PumpUntil([] { return GAtRunTool.load(); }, 10.0))
+		<< "the Translate step is on a worker, about to ask the tool";
 	platform::SModuleReleaseSteps steps;
 	steps.DrainPool = [this]
 	{
 		CExternalTools::Get().AbortRunning();   // the barrier's hard cancel (CGameModule's drain), then the worker goes on
 		GLetRunToolGo.store(true, std::memory_order_release);
 		// The worker's RunTool decides before the drain begins: it refused (it returned), or its request reached the tool.
-		(void)test::WaitUntil([this] { return GRunToolCalls.load() >= 1u || Tool.GetHeld() >= 1u; }, std::chrono::seconds(10));
+		(void)test::WaitUntil(
+			[this] { return GRunToolCalls.load() >= 1u || Tool.GetHeld() >= 1u; }, std::chrono::seconds(10));
 		Pool->CancelAllAndDrain();
 	};
 	const auto start = std::chrono::steady_clock::now();
@@ -1501,7 +1623,8 @@ TEST_F(BuildServiceToolTest, AModuleBarrierHoldsToolRequestsSoAStepAWorkerStarts
 	EXPECT_EQ(Tool.GetRuns(), 0u) << "a request reached the tool during the barrier";
 
 	Tool.OpenExports();
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), 1u) << "the step ran again after the barrier, and the tool served it";
 }
 
@@ -1518,6 +1641,7 @@ struct SLateRequest
 	std::atomic<bool> bRelease { false };
 };
 
+
 // Lets the late request go when it leaves scope (a case that stopped early must not leave a worker held).
 struct SLetTheLateRequestGo
 {
@@ -1525,13 +1649,16 @@ struct SLetTheLateRequestGo
 	~SLetTheLateRequestGo () { Late->bRelease.store(true); }
 };
 
+
 /**
  * The code list's Blender through its real bridge, the fake Blender behind it (Fake), with the scratch directory Ddc: its
  * identity known through one hello (so a Translate step asks for nothing but its export), every export held at the fake
  * (hold-exports=all: an export that began is in flight until the case lets it go), and the bridge's OnRunEntered hook holding
  * the first Run after it (SLateRequest).
  */
-std::shared_ptr<SLateRequest> HoldTheNextBlenderRunAtTheBridge (test::CFakeBlender& Fake, const std::filesystem::path& Ddc)
+std::shared_ptr<SLateRequest> HoldTheNextBlenderRunAtTheBridge (
+	test::CFakeBlender& Fake,
+	const std::filesystem::path& Ddc)
 {
 	CExternalTools::Get().SetToolForTest(nullptr);
 	SToolSettings settings;
@@ -1578,7 +1705,8 @@ TEST_F(BuildServiceToolTest, AModuleBarrierAbortsAToolRequestThatReachesTheBridg
 	CBuildService& service = MakeService();
 	service.SetToolAbortWarningForTest(0.2);
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0)) << "the step's request is held at the bridge";
+	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0))
+		<< "the step's request is held at the bridge";
 
 	std::atomic<bool> bDrainBegan = false;
 	// Lets the held Run go once the drain began (the hard cancel gave up) or 1 s passed (the hard cancel still aborts, past its
@@ -1603,10 +1731,12 @@ TEST_F(BuildServiceToolTest, AModuleBarrierAbortsAToolRequestThatReachesTheBridg
 	platform::RunModuleRelease(platform::SModuleImage {}, steps);
 	platform::NotifyModuleLoaded(platform::SModuleLoadInfo {});
 	releaser.join();
-	EXPECT_FALSE(bInFlightAtTheDrain) << "a request reached the tool after the barrier's last abort, and its export ran into the drain";
+	EXPECT_FALSE(bInFlightAtTheDrain)
+		<< "a request reached the tool after the barrier's last abort, and its export ran into the drain";
 
 	fake.ReleaseAll();
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_GE(fake.GetExports(), 1u) << "the step ran again after the barrier, and the tool served it";
 #endif
 }
@@ -1629,7 +1759,8 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestThatReachesTheBridgeAfterI
 	service.SetQuiesceWindowForTest(0.1);
 	service.SetToolAbortWarningForTest(0.2);
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0)) << "the step's request is held at the bridge";
+	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0))
+		<< "the step's request is held at the bridge";
 
 	// Lets the held Run go 1 s on - the window (0.1 s) and the cancel's warning (0.2 s) long past - then looks whether its
 	// request is still in flight 3 s later (its export held at the fake: Quiesce would wait for it), and lets that go.
@@ -1643,7 +1774,8 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestThatReachesTheBridgeAfterI
 	});
 	service.Quiesce();
 	releaser.join();
-	EXPECT_FALSE(bInFlightAfterTheCancel.load()) << "a request reached the tool after Quiesce's last abort, and the exit waited for its export";
+	EXPECT_FALSE(bInFlightAfterTheCancel.load())
+		<< "a request reached the tool after Quiesce's last abort, and the exit waited for its export";
 	EXPECT_FALSE(EntryOf(ToolTranslateBuilderName).has_value()) << "the aborted run committed";
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line has no E";
 #endif
@@ -1666,12 +1798,15 @@ TEST_F(BuildServiceToolTest, AnAvailableToolThatCannotSayItsIdentityFailsWithAnI
 	CExternalTools::Get().SetLocatorRootsForTest(fake.MakeRoots());
 	const SToolStatus status = CExternalTools::Get().GetStatus("Blender");
 	ASSERT_TRUE(status.bAvailable) << status.Reason.CStr();
-	ASSERT_FALSE(status.Identity.has_value()) << "the premise: no identity known (no identity cache without a DDC root)";
+	ASSERT_FALSE(status.Identity.has_value())
+		<< "the premise: no identity known (no identity cache without a DDC root)";
 	StartRegistry();
 	CBuildService& service = MakeService();
 	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
 	const FString why = Failure(service, Model);
-	EXPECT_TRUE(why.Contains("IMP010: Blender could not report its identity (its process did not start; the log says why)")) << why.CStr();
+	EXPECT_TRUE(
+		why.Contains("IMP010: Blender could not report its identity (its process did not start; the log says why)"))
+		<< why.CStr();
 	EXPECT_EQ(fake.GetStarts(), 0u) << "no process starts without a scratch directory";
 	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable);
 #endif
@@ -1712,7 +1847,8 @@ TEST_F(BuildServiceToolTest, ACrashedToolStepIsRefusedForTheSessionUntilARetryOr
 	}));
 
 	service.Retry(Model);
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), runs + 1u);
 
 	// A crash again after a source edit - the record's step keeps its last good output (decision 54: Ready, the crash its
@@ -1725,7 +1861,8 @@ TEST_F(BuildServiceToolTest, ACrashedToolStepIsRefusedForTheSessionUntilARetryOr
 	const uint32 crashedRuns = Tool.GetRuns();
 	WriteContent(ModelRelative, "model, version 3\n");
 	Rescan({ ModelPath });
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), crashedRuns + 1u) << "the new key built";
 	EXPECT_FALSE(Failure(service, Model).Contains("crashed")) << Failure(service, Model).CStr();
 
@@ -1738,7 +1875,8 @@ TEST_F(BuildServiceToolTest, ACrashedToolStepIsRefusedForTheSessionUntilARetryOr
 	EndServices();
 	const uint32 before = Tool.GetRuns();
 	CBuildService& next = MakeService();
-	EXPECT_EQ(next.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(next, Model).CStr();
+	EXPECT_EQ(next.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(next, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), before + 1u) << "the next service tried once more";
 	EXPECT_FALSE(Failure(next, Model).Contains("crashed")) << Failure(next, Model).CStr();
 }
@@ -1758,13 +1896,15 @@ TEST_F(BuildServiceToolTest, AToolThatCannotStartFailsTheStepWithImp010AndTheNex
 	}
 	EndServices();
 	const std::optional<SBuildStateEntry> recorded = EntryOf(ToolTranslateBuilderName);
-	EXPECT_FALSE(recorded.has_value() && recorded->Status == EBuildStatus::Failed) << "BuildState kept the tool's start failure";
+	EXPECT_FALSE(recorded.has_value() && recorded->Status == EBuildStatus::Failed)
+		<< "BuildState kept the tool's start failure";
 
 	Tool.SetFound();
 	Relocate();
 	const uint32 runs = Tool.GetRuns();
 	CBuildService& next = MakeService();
-	EXPECT_EQ(next.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(next, Model).CStr();
+	EXPECT_EQ(next.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(next, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "the next start did not ask the tool";
 }
 
@@ -1779,7 +1919,8 @@ TEST_F(BuildServiceToolTest, TheDeterministicFakePassesItsSecondBuildInAFreshPro
 {
 	StartRegistry();
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	const std::vector<SToolRequest> requests = Tool.GetRequests();
@@ -1805,10 +1946,13 @@ TEST_F(BuildServiceToolTest, TheNondeterministicFakeGivesBuild002OneVerdictAndLo
 		SCOPED_TRACE(round);
 		EndServices();
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
+		ASSERT_EQ(
+			service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 		EXPECT_EQ(service.GetCounters().DeterminismMismatches, 1u);
 		EXPECT_TRUE(Failure(service, Model).Contains("BUILD002")) << Failure(service, Model).CStr();
-		EXPECT_EQ(Ddc.ReadToolVerdicts(), std::vector<FString> { FString::Format("FakeTool {}", Tool.GetIdentity().Version) });
+		EXPECT_EQ(
+			Ddc.ReadToolVerdicts(),
+			std::vector<FString> { FString::Format("FakeTool {}", Tool.GetIdentity().Version) });
 	}
 	std::optional<std::vector<uint8>> file = platform::ReadFileBytes(Ddc.GetRoot() / "ToolVerdicts.txt");
 	ASSERT_TRUE(file.has_value());
@@ -1841,7 +1985,8 @@ TEST_F(BuildServiceToolTest, TheLeakyFakeGivesBuild002AfterAnotherExportAndTheWa
 		SCOPED_TRACE("after the record's own export");
 		EndServices();
 		CBuildService& service = MakeService();
-		EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
+		EXPECT_EQ(
+			service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 		EXPECT_EQ(service.GetCounters().DeterminismMismatches, 1u);
 	}
 	{
@@ -1851,10 +1996,12 @@ TEST_F(BuildServiceToolTest, TheLeakyFakeGivesBuild002AfterAnotherExportAndTheWa
 		const size_t before = Tool.GetRequests().size();
 		const uint32 exports = Tool.GetExports();
 		CBuildService& service = MakeService();
-		EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
+		EXPECT_EQ(
+			service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 		EXPECT_EQ(service.GetCounters().DeterminismMismatches, 1u);
 		EXPECT_EQ(Tool.GetRequests().size(), before + 2u) << "the two builds (the Translate step a state hit)";
-		EXPECT_EQ(Tool.GetExports(), exports + 3u) << "the first build's request exported twice: its warm-up, then its answer";
+		EXPECT_EQ(Tool.GetExports(), exports + 3u)
+			<< "the first build's request exported twice: its warm-up, then its answer";
 	}
 }
 
@@ -1871,11 +2018,13 @@ TEST_F(BuildServiceToolTest, ASourceRewrittenDuringTheCheckGivesNeitherBuild002N
 	EndServices();
 	Tool.SetMutate(ContentPath(ModelRelative), 100u);
 	CBuildService& service = MakeService();
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
+	EXPECT_EQ(
+		service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 	EXPECT_TRUE(Failure(service, Model).Contains("changed while checked")) << Failure(service, Model).CStr();
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 }
+
 
 namespace
 {
@@ -1897,6 +2046,7 @@ void SwitchIdentityAfterTheFirstBuild (uint32 Call)
 }
 }
 
+
 // An identity change between the check's two builds voids it: no BUILD002 and no verdict, and checked again (with the identity
 // of now) it passes. Seen failing with the identities compared nowhere, in RunTool's re-check or the check's (it passed on its
 // first two builds, never checked again).
@@ -1912,13 +2062,15 @@ TEST_F(BuildServiceToolTest, AnIdentityChangeBetweenTheTwoBuildsVoidsTheCheck)
 	GRunToolCalls.store(0u);
 	GAfterRunTool.store(&SwitchIdentityAfterTheFirstBuild);
 	CBuildService& service = MakeService();
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	GAfterRunTool.store(nullptr);
 	GSwitchTool.store(nullptr, std::memory_order_release);
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	EXPECT_GE(GRunToolCalls.load(), 4u) << "checked again: two builds, twice";
 }
+
 
 namespace
 {
@@ -1938,6 +2090,7 @@ void CrashTheSecondBuild (uint32 Call)
 }
 }
 
+
 // A second build that fails - its fresh process crashed, and so did the retry's - fails the check with the tool's reason, as a
 // first build's failure does: the check's failure carries RunTool's crash text beside "failed its second build", and there is
 // no BUILD002 and no verdict. (Seen failing with RunCheck not passing the second build's diagnostics on, as before M's request
@@ -1954,7 +2107,8 @@ TEST_F(BuildServiceToolTest, ASecondBuildThatCrashesFailsTheCheckWithTheToolsRea
 	GRunToolCalls.store(0u);
 	GAfterRunTool.store(&CrashTheSecondBuild);
 	CBuildService& service = MakeService();
-	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
+	EXPECT_EQ(
+		service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 	GAfterRunTool.store(nullptr);
 	GCrashTool.store(nullptr, std::memory_order_release);
 	const FString why = Failure(service, Model);
@@ -1991,8 +2145,10 @@ TEST_F(BuildServiceToolTest, DdcVerifyRebuildsAToolStepAndADifferenceIsAVerdict)
 	CBuildService& verify = MakeService(true, 100.0f);
 	(void)verify.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0);
 	EXPECT_GE(verify.GetCounters().VerifyMismatches, 1u);
-	EXPECT_EQ(Ddc.ReadToolVerdicts(), std::vector<FString> { FString::Format("FakeTool {}", Tool.GetIdentity().Version) });
+	EXPECT_EQ(
+		Ddc.ReadToolVerdicts(), std::vector<FString> { FString::Format("FakeTool {}", Tool.GetIdentity().Version) });
 }
+
 
 namespace
 {
@@ -2005,6 +2161,7 @@ void AppendOneByte ()
 	(void)platform::WriteFileBytes(GSavedDuringVerify, bytes);
 }
 }
+
 
 // -Ddc:Verify follows the determinism check's rules for a tool step (decision 24): a library the export reads, saved between
 // the hit's judgement and the rebuild's export, makes the comparison "changed while verified" - no BUILD002 and no verdict,
@@ -2022,7 +2179,8 @@ TEST_F(BuildServiceToolTest, DdcVerifyOfAToolStepWhoseInputWasSavedMeanwhileComp
 	Tool.SetExport(ContentPath(ModelRelative), canned);
 	{
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 	}
 	EndServices();
 	const uint32 runs = Tool.GetRuns();
@@ -2052,12 +2210,15 @@ TEST_F(BuildServiceToolTest, TheLogAndWarningsAreTheStepsDiagnosticsAndACommitWr
 	canned.Warnings.push_back(FString("a scripted driver was left off: Body.location"));
 	Tool.SetExport(ContentPath(ModelRelative), canned);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
 	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
 	ASSERT_TRUE(entry.has_value());
 	const auto has = [&entry] (FStringView Text)
 	{
-		return std::any_of(entry->Diagnostics.begin(), entry->Diagnostics.end(), [Text] (const FString& Line) { return Line.Contains(Text); });
+		return std::any_of(
+			entry->Diagnostics.begin(), entry->Diagnostics.end(),
+			[Text] (const FString& Line) { return Line.Contains(Text); });
 	};
 	EXPECT_TRUE(has("warning: a scripted driver was left off: Body.location"));
 	EXPECT_TRUE(has("info: FakeTool log for /Project/Моделі/Модель.toolmodel:\n[fake] FakeTool: exported"));
@@ -2070,16 +2231,20 @@ TEST_F(BuildServiceToolTest, TheLogAndWarningsAreTheStepsDiagnosticsAndACommitWr
 	EXPECT_EQ(record.Inputs[0].Name, "/Project/Бібліотеки/Ліб.tlib");
 }
 
+
 namespace
 {
 // EnsureTranslate of Record until it settles (30 s at most).
 EEnsureResult EnsureTranslateNow (CBuildService& Service, SAssetId64 Record)
 {
 	EEnsureResult result = Service.EnsureTranslate(Record, EBuildPriority::Visible);
-	(void)Service.PumpUntil([&] { return (result = Service.EnsureTranslate(Record, EBuildPriority::Visible)) != EEnsureResult::Building; }, 30.0);
+	(void)Service.PumpUntil(
+		[&] { return (result = Service.EnsureTranslate(Record, EBuildPriority::Visible)) != EEnsureResult::Building; },
+		30.0);
 	return result;
 }
 }
+
 
 // A tool step's hit is one only while its stored record still gives its Labels value (decision 29): with the DDC emptied under
 // a kept BuildState entry, EnsureTranslate exports again, and its commit writes the label index's record and tells the hook
@@ -2090,7 +2255,8 @@ TEST_F(BuildServiceToolTest, AToolStepsHitWithoutItsLabelsValueExportsAgainAndWr
 	StartRegistry();
 	{
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, Model).CStr();
 	}
 	EndServices();
 	Chunks.clear();
@@ -2101,12 +2267,16 @@ TEST_F(BuildServiceToolTest, AToolStepsHitWithoutItsLabelsValueExportsAgainAndWr
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	FString error;
 	ASSERT_TRUE(Ddc.Open(root, &error)) << error.CStr();
-	ASSERT_TRUE(EntryOf(ToolTranslateBuilderName).has_value()) << "the premise: BuildState keeps the Translate step's entry";
+	ASSERT_TRUE(EntryOf(ToolTranslateBuilderName).has_value())
+		<< "the premise: BuildState keeps the Translate step's entry";
 
 	const uint32 runs = Tool.GetRuns();
 	CBuildService& service = MakeService();
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
-	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result)
+	{
+		told.emplace_back(Record, Result);
+	});
 	EXPECT_EQ(EnsureTranslateNow(service, Model), EEnsureResult::Ready) << Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "a hit without its Labels value";
 	SToolLabelRecord record;
@@ -2127,7 +2297,10 @@ TEST_F(BuildServiceToolTest, ALabelIndexThatCannotBeWrittenFailsTheTranslateForT
 	ASSERT_TRUE(std::filesystem::create_directories(recordPath, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	CBuildService& service = MakeService();
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
-	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result)
+	{
+		told.emplace_back(Record, Result);
+	});
 	EXPECT_EQ(EnsureTranslateNow(service, Model), EEnsureResult::Failed);
 	ASSERT_EQ(told.size(), 1u);
 	EXPECT_EQ(told[0].second, EEnsureResult::Failed);

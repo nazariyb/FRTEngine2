@@ -28,6 +28,7 @@ void AppendSeven (std::vector<int>& Calls)
 	Calls.push_back(7);
 }
 
+
 struct SListener
 {
 	int NumCalls = 0;
@@ -38,11 +39,9 @@ struct SListener
 		Calls.push_back(100);
 	}
 
-	void OnEventConst (std::vector<int>& Calls) const
-	{
-		Calls.push_back(200);
-	}
+	void OnEventConst (std::vector<int>& Calls) const { Calls.push_back(200); }
 };
+
 
 // Counts how many of its copies are alive: a removed subscription's callable must be destroyed, and
 // exactly once.
@@ -62,13 +61,11 @@ struct SLifetime
 
 	SLifetime& operator= (const SLifetime&) = delete;
 
-	~SLifetime ()
-	{
-		--*Alive;
-	}
+	~SLifetime () { --*Alive; }
 
 	int* Alive;
 };
+
 
 using DelegateType = TMulticastDelegate<std::vector<int>&>;
 }
@@ -90,7 +87,7 @@ TEST(MulticastDelegate, CallsSubscribersInTheOrderTheyWereAdded)
 
 	delegate.Broadcast(calls);
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 7, 100, 200, 2, 1, 7, 100, 200, 2 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 7, 100, 200, 2, 1, 7, 100, 200, 2 }));
 	EXPECT_EQ(listener.NumCalls, 2);
 }
 
@@ -99,7 +96,11 @@ TEST(MulticastDelegate, PassesArgumentsByTheirDeclaredTypes)
 	TMulticastDelegate<int, const FString&> delegate;
 	FString seen;
 	int sum = 0;
-	delegate.Add([&seen, &sum] (int Value, const FString& Text) { sum += Value; seen.Append(Text); });
+	delegate.Add([&seen, &sum] (int Value, const FString& Text)
+	{
+		sum += Value;
+		seen.Append(Text);
+	});
 	delegate.Add([&sum] (int Value, const FString&) { sum += Value * 10; });
 	delegate.Broadcast(3, FString("ab"));
 	EXPECT_EQ(sum, 33);
@@ -125,10 +126,10 @@ TEST(MulticastDelegate, RemoveEndsOneSubscriptionByItsHandle)
 
 	EXPECT_TRUE(delegate.Remove(second));
 	EXPECT_FALSE(delegate.Contains(second));
-	EXPECT_FALSE(delegate.Remove(second));          // already gone
+	EXPECT_FALSE(delegate.Remove(second));   // already gone
 	EXPECT_FALSE(delegate.Remove(SDelegateHandle()));
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 3 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 3 }));
 
 	// Handles are unique in the process: another delegate's handle names nothing here.
 	DelegateType other;
@@ -144,7 +145,7 @@ TEST(MulticastDelegate, RemoveEndsOneSubscriptionByItsHandle)
 TEST(MulticastDelegate, AnEmptyCallableSubscribesNothing)
 {
 	DelegateType delegate;
-	void (*null) (std::vector<int>&) = nullptr;
+	void (*null)(std::vector<int>&) = nullptr;
 	EXPECT_FALSE(delegate.Add(null).IsValid());
 	EXPECT_FALSE(delegate.Add(DelegateType::FunctionType()).IsValid());
 	EXPECT_TRUE(delegate.IsEmpty());
@@ -191,7 +192,7 @@ TEST(MulticastDelegate, ASubscriberMayRemoveItselfDuringTheBroadcast)
 	EXPECT_EQ(alive, 0);   // destroyed when the broadcast ended
 	EXPECT_EQ(delegate.GetNum(), 1u);
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 2, 2 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 2, 2 }));
 }
 
 TEST(MulticastDelegate, ASubscriberRemovedDuringTheBroadcastIsNotCalledByIt)
@@ -211,9 +212,9 @@ TEST(MulticastDelegate, ASubscriberRemovedDuringTheBroadcastIsNotCalledByIt)
 	third = delegate.Add([] (std::vector<int>& Calls) { Calls.push_back(3); });
 
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 2 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 2 }));
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 2, 2 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 2, 2 }));
 }
 
 TEST(MulticastDelegate, ASubscriberAddedDuringTheBroadcastIsFirstCalledByTheNextOne)
@@ -234,9 +235,9 @@ TEST(MulticastDelegate, ASubscriberAddedDuringTheBroadcastIsFirstCalledByTheNext
 	delegate.Add([] (std::vector<int>& Calls) { Calls.push_back(2); });
 
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 2 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 2 }));
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 2, 1, 2, 9 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 2, 1, 2, 9 }));
 }
 
 TEST(MulticastDelegate, ASubscriberAddedAndRemovedDuringOneBroadcastNeverRuns)
@@ -254,7 +255,7 @@ TEST(MulticastDelegate, ASubscriberAddedAndRemovedDuringOneBroadcastNeverRuns)
 
 	delegate.Broadcast(calls);
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 1 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 1 }));
 	EXPECT_EQ(delegate.GetNum(), 1u);
 }
 
@@ -278,7 +279,7 @@ TEST(MulticastDelegate, NestedBroadcastsSeeTheSameChangesAndApplyThemOnce)
 	last = delegate.Add([] (std::vector<int>& Calls) { Calls.push_back(99); });
 
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 10, 11 }));
+	EXPECT_EQ(calls, (std::vector<int> { 10, 11 }));
 	EXPECT_EQ(delegate.GetNum(), 1u);
 }
 
@@ -296,7 +297,7 @@ TEST(MulticastDelegate, ClearDuringTheBroadcastStopsEveryoneLeft)
 
 	delegate.Broadcast(calls);
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1 }));
 }
 
 TEST(MulticastDelegate, ReleaseModuleDropsSubscriptionsWhoseCodeOrTargetIsInTheImage)
@@ -335,13 +336,14 @@ TEST(MulticastDelegate, ReleaseModuleDropsSubscriptionsWhoseCodeOrTargetIsInTheI
 	inImage->~SListener();
 
 	delegate.Broadcast(calls);
-	EXPECT_EQ(calls, (std::vector<int>{ 1, 2, 3 }));
+	EXPECT_EQ(calls, (std::vector<int> { 1, 2, 3 }));
 	EXPECT_EQ(delegate.GetNum(), 3u);
 	EXPECT_TRUE(delegate.Contains(kept));
 }
 
 
 // ---------------- A real module ----------------
+
 
 namespace
 {
@@ -351,6 +353,7 @@ T GetExport (HMODULE Module, const char* Name)
 	return reinterpret_cast<T>(reinterpret_cast<void*>(GetProcAddress(Module, Name)));
 }
 }
+
 
 TEST(MulticastDelegate, ReleaseModuleBeforeUnloadingARealDllLeavesOnlyOtherSubscribers)
 {
@@ -373,7 +376,11 @@ TEST(MulticastDelegate, ReleaseModuleBeforeUnloadingARealDllLeavesOnlyOtherSubsc
 
 	TMulticastDelegate<int&> delegate;
 	int ownCalls = 0;
-	delegate.Add([&ownCalls] (int& Total) { ++ownCalls; Total += 10000; });
+	delegate.Add([&ownCalls] (int& Total)
+	{
+		++ownCalls;
+		Total += 10000;
+	});
 
 	// What the module builds: its code backs the functions, inline and in a block it allocated.
 	CounterFunction inlineFunction;

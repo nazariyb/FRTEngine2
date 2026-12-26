@@ -11,12 +11,14 @@
 
 using namespace frt;
 
+
 namespace
 {
 EntityId E (uint32 InIndex, uint32 InGeneration = 0u)
 {
 	return EntityId(InIndex, InGeneration);
 }
+
 
 /**
  * Deliberately non-trivial, to keep the pool's support for resource-owning components
@@ -31,9 +33,11 @@ struct SComp_TestString
 };
 }
 
+
 FRT_DECLARE_COMPONENT_NAMED(SComp_TestString, "Test_StringComponent");
 
-static_assert(!std::is_trivially_copyable_v<SComp_TestString>,
+static_assert(
+	!std::is_trivially_copyable_v<SComp_TestString>,
 	"this type exists to exercise the non-trivial pool path");
 
 
@@ -79,8 +83,8 @@ TEST(EntityId, InvalidHandleIsNotValid)
 TEST(ComponentRegistry, DistinctTypesGetDistinctStableIds)
 {
 	const ComponentId parentId = GetComponentId<Comp_Parent>();
-	const ComponentId childId  = GetComponentId<Comp_Children>();
-	const ComponentId localId  = GetComponentId<Comp_LocalTransform>();
+	const ComponentId childId = GetComponentId<Comp_Children>();
+	const ComponentId localId = GetComponentId<Comp_LocalTransform>();
 
 	EXPECT_NE(parentId, childId);
 	EXPECT_NE(parentId, localId);
@@ -154,7 +158,7 @@ TEST(ComponentRegistry, ReleasedModuleKeepsNameAndIdAndRebindsOnRegistration)
 	// A module's image stood in for by a buffer: the name literal and the functions a game
 	// module registers live in its image, which hot reload unloads.
 	char image[64] = "Comp_TestReloaded";
-	const auto destruct = [](void*, uint32) {};
+	const auto destruct = [] (void*, uint32) {};
 
 	SComponentInfo info;
 	info.Name = image;
@@ -357,8 +361,8 @@ TEST(ComponentPool, SparsePagesSpanDiscontiguousIndices)
 	constexpr uint32 pageSize = TComponentPool<Comp_Parent>::SparsePageSize;
 
 	const EntityId low(1u, 0u);
-	const EntityId mid(pageSize + 5u, 0u);       // page 1
-	const EntityId high(pageSize * 9u + 3u, 0u); // page 9, pages 2..8 never allocated
+	const EntityId mid(pageSize + 5u, 0u);         // page 1
+	const EntityId high(pageSize * 9u + 3u, 0u);   // page 9, pages 2..8 never allocated
 
 	pool.Add(low).Depth = 1u;
 	pool.Add(mid).Depth = 2u;

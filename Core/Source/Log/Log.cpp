@@ -19,6 +19,7 @@ struct SCategoryLevel
 	ELevel MinLevel = ELevel::Info;
 };
 
+
 /**
  * Everything the log keeps, in fixed storage: the per-category levels are a short table searched
  * linearly (a handful of categories ever get a level of their own).
@@ -37,6 +38,7 @@ struct SLogState
 	// The most verbose minimum of all: anything more verbose is dropped without the lock.
 	std::atomic<uint8> MostVerboseMinLevel = static_cast<uint8>(ELevel::Info);
 };
+
 
 SLogState& GetState () noexcept
 {
@@ -97,14 +99,10 @@ FStringLiteral GetLevelName (ELevel Level) noexcept
 {
 	switch (Level)
 	{
-	case ELevel::Error:
-		return "error";
-	case ELevel::Warning:
-		return "warning";
-	case ELevel::Info:
-		return "info";
-	case ELevel::Verbose:
-		return "verbose";
+		case ELevel::Error: return "error";
+		case ELevel::Warning: return "warning";
+		case ELevel::Info: return "info";
+		case ELevel::Verbose: return "verbose";
 	}
 	return "unknown";
 }

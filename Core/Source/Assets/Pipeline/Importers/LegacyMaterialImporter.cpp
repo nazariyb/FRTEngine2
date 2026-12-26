@@ -45,17 +45,26 @@ void AddLegacyReference (const SAnalyzeInput& In, const SLegacyTextureRef& Refer
 	{
 		EReferenceProblem problem = EReferenceProblem::None;
 		(void)ResolveRelativeReference(In.FileMountPath, Reference.Text.View(), &problem);
-		report(ESeverity::Warning, FString::Format("the texture '{}' in {} is not recorded: {}", Reference.Text, Reference.FieldPath,
-			DescribeReferenceProblem(problem)), 0u);
+		report(
+			ESeverity::Warning,
+			FString::Format(
+				"the texture '{}' in {} is not recorded: {}", Reference.Text, Reference.FieldPath,
+				DescribeReferenceProblem(problem)),
+			0u);
 		return;
 	}
-	report(ESeverity::Info, FString::Format("legacy path reference '{}' in {} (resolves to {}); `FRT.bat assets migrate material-refs` will convert it",
-		Reference.Text, Reference.FieldPath, Reference.MountPath), Ref007);
+	report(
+		ESeverity::Info,
+		FString::Format(
+			"legacy path reference '{}' in {} (resolves to {}); `FRT.bat assets migrate material-refs` will convert it",
+			Reference.Text, Reference.FieldPath, Reference.MountPath),
+		Ref007);
 	SEdgeDecl& edge = Out.Edges.emplace_back();
 	edge.TargetPath = Reference.MountPath;
 	edge.Flags = EDepFlags::Build | EDepFlags::Path;
 	edge.FieldPath = Reference.FieldPath;
 }
+
 
 /**
  * Material.Legacy (§14.1; M7 decisions 15, 20): the legacy `.frtmat.yml` material, read as the legacy runtime dispatched
@@ -76,13 +85,16 @@ void AddLegacyReference (const SAnalyzeInput& In, const SLegacyTextureRef& Refer
 class CLegacyMaterialImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Material.Legacy");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& Out) const override
 	{
 		std::optional<std::vector<uint8>> bytes = ReadWholeFileHashed(In, Out, MaxSourceTextBytes);
 		if (!bytes)
@@ -104,10 +116,14 @@ public:
 			if (!reflect::ParseYaml(*text, legacy, &error, &failure))
 			{
 				// An error either way (AnalyzeFile's rule): nothing reads the file, and both migrations refuse what ParseYaml does.
-				SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error, failure == reflect::EYamlFailure::Subset
-					? FString::Format("the material is outside FRT's YAML subset ({}): nothing reads a .frtmat.yml since M7, and the "
-						"material migrations (`FRT.bat assets migrate`) refuse it until it is rewritten inside the subset", error.Message)
-					: FString::Format("the material is not valid YAML: {}", error.Message));
+				SDiagnostic diagnostic = MakeFileDiagnostic(
+					In, ESeverity::Error,
+					failure == reflect::EYamlFailure::Subset
+						? FString::Format(
+							"the material is outside FRT's YAML subset ({}): nothing reads a .frtmat.yml since M7, and the "
+							"material migrations (`FRT.bat assets migrate`) refuse it until it is rewritten inside the subset",
+							error.Message)
+						: FString::Format("the material is not valid YAML: {}", error.Message));
 				diagnostic.Line = error.Line;
 				diagnostic.Column = error.Column;
 				Out.Diagnostics.push_back(std::move(diagnostic));
@@ -120,9 +136,12 @@ public:
 		}
 		else
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, version == 0
-				? FString("the material does not start with a `version:` key, so no reader takes it (versions 1 to 4 have one)")
-				: FString::Format("the material's version {} has no reader (versions 1 to 4 have one)", version)));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error,
+				version == 0
+					? FString(
+						"the material does not start with a `version:` key, so no reader takes it (versions 1 to 4 have one)")
+					: FString::Format("the material's version {} has no reader (versions 1 to 4 have one)", version)));
 			return false;
 		}
 
@@ -173,6 +192,7 @@ public:
 	}
 };
 }
+
 
 const IAssetImporter& GetLegacyMaterialImporter () noexcept
 {

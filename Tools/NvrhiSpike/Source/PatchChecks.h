@@ -4,6 +4,7 @@
 
 #include "Spike.h"
 
+
 namespace spike
 {
 // BLAS layout and compaction, built natively and through nvrhi, compared on the GPU (CompactionCheck.cpp).

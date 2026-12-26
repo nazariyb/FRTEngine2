@@ -47,7 +47,8 @@ void AppendArgument (FString& Out, FStringView Argument)
 // Where the children's output files go: a directory of this process's own with a non-ASCII name.
 std::filesystem::path GetOutputDir ()
 {
-	return std::filesystem::temp_directory_path() / FString::Format("FRT Core-Test процеси 进程 {}", ::GetCurrentProcessId()).ToPath();
+	return std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Core-Test процеси 进程 {}", ::GetCurrentProcessId()).ToPath();
 }
 
 HANDLE CreateInheritableFile (const std::filesystem::path& Path)
@@ -55,7 +56,8 @@ HANDLE CreateInheritableFile (const std::filesystem::path& Path)
 	SECURITY_ATTRIBUTES security = {};
 	security.nLength = sizeof(security);
 	security.bInheritHandle = TRUE;
-	return CreateFileW(Path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &security, CREATE_ALWAYS,
+	return CreateFileW(
+		Path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &security, CREATE_ALWAYS,
 		FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
@@ -78,8 +80,12 @@ CTestProcess::~CTestProcess ()
 	}
 }
 
-bool CTestProcess::Start (const std::filesystem::path& Executable, std::span<const FString> Arguments, bool bKeepInputOpen,
-	const std::filesystem::path& WorkingDir, FString* OutError)
+bool CTestProcess::Start (
+	const std::filesystem::path& Executable,
+	std::span<const FString> Arguments,
+	bool bKeepInputOpen,
+	const std::filesystem::path& WorkingDir,
+	FString* OutError)
 {
 	const auto fail = [OutError] (FStringView What)
 	{
@@ -144,8 +150,9 @@ bool CTestProcess::Start (const std::filesystem::path& Executable, std::span<con
 	startup.hStdOutput = output;
 	startup.hStdError = errors;
 	PROCESS_INFORMATION process = {};
-	const bool bStarted = CreateProcessW(Executable.c_str(), wideCommandLine.GetData(), nullptr, nullptr, TRUE,
-		CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup, &process) != 0;
+	const bool bStarted = CreateProcessW(
+		Executable.c_str(), wideCommandLine.GetData(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+		nullptr, WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup, &process) != 0;
 	const bool bResult = bStarted || fail(FString::Format("cannot start {}", FString::FromPath(Executable)));
 	CloseHandle(output);
 	CloseHandle(errors);
@@ -236,8 +243,11 @@ void CTestProcess::Close ()
 }
 
 
-SProcessResult RunProcess (const std::filesystem::path& Executable, std::span<const FString> Arguments,
-	const std::filesystem::path& WorkingDir, std::chrono::milliseconds Timeout)
+SProcessResult RunProcess (
+	const std::filesystem::path& Executable,
+	std::span<const FString> Arguments,
+	const std::filesystem::path& WorkingDir,
+	std::chrono::milliseconds Timeout)
 {
 	SProcessResult result;
 	CTestProcess process;

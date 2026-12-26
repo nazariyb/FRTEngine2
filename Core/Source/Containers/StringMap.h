@@ -27,11 +27,13 @@ struct SPathHash
 	size_t operator() (FStringView S) const noexcept { return static_cast<size_t>(string_impl::HashPath(S)); }
 };
 
+
 struct SPathEqual
 {
 	using is_transparent = void;
 	bool operator() (FStringView A, FStringView B) const noexcept { return string_impl::EqualsPath(A, B); }
 };
+
 
 // Names, byte-exact.
 template <typename TValue>

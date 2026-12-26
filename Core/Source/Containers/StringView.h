@@ -67,10 +67,23 @@ namespace string_impl
 // Matched haystack bytes when Hay starts / ends with the affix (folded), else NotFound.
 [[nodiscard]] FRT_CORE_API uint32 MatchPrefixFolded (FStringView Hay, FStringView Prefix, ESearchCase Case) noexcept;
 [[nodiscard]] FRT_CORE_API uint32 MatchSuffixFolded (FStringView Hay, FStringView Suffix, ESearchCase Case) noexcept;
-[[nodiscard]] FRT_CORE_API SStringMatch FindFolded (FStringView Hay, FStringView Needle, uint32 Start, ESearchCase Case) noexcept;
-[[nodiscard]] FRT_CORE_API SStringMatch FindLastFolded (FStringView Hay, FStringView Needle, uint32 End, ESearchCase Case) noexcept;
+[[nodiscard]] FRT_CORE_API SStringMatch FindFolded (
+	FStringView Hay,
+	FStringView Needle,
+	uint32 Start,
+	ESearchCase Case) noexcept;
+[[nodiscard]] FRT_CORE_API SStringMatch FindLastFolded (
+	FStringView Hay,
+	FStringView Needle,
+	uint32 End,
+	ESearchCase Case) noexcept;
 // Any case. Not found: NotFound, and *OutNeedleIndex (when given) is NotFound too.
-[[nodiscard]] FRT_CORE_API uint32 FindAny (FStringView Hay, std::span<const FStringView> Needles, uint32 Start, ESearchCase Case, uint32* OutNeedleIndex) noexcept;
+[[nodiscard]] FRT_CORE_API uint32 FindAny (
+	FStringView Hay,
+	std::span<const FStringView> Needles,
+	uint32 Start,
+	ESearchCase Case,
+	uint32* OutNeedleIndex) noexcept;
 [[nodiscard]] FRT_CORE_API uint32 FindInSet (FStringView Hay, FStringView Set, uint32 Start, bool bNegate) noexcept;
 [[nodiscard]] FRT_CORE_API uint32 FindLastInSet (FStringView Hay, FStringView Set, uint32 End, bool bNegate) noexcept;
 // Any case.
@@ -108,8 +121,7 @@ template <concepts::StringNumber T>
 std::optional<T> ParseNumber (FStringView Text, uint32 Base, uint32& OutConsumed) noexcept;
 
 // Called only from a failing constant evaluation: its being non-constexpr is the error message.
-inline void StringLiteralIsNotNulTerminated () noexcept
-{}
+inline void StringLiteralIsNotNulTerminated () noexcept {}
 }
 }
 
@@ -218,10 +230,16 @@ public:
 	// Earliest match of any non-empty needle; ties -> lowest needle index; OutNeedleIndex gets that index
 	// (NotFound when nothing matched).
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
-	[[nodiscard]] uint32 FindAny (std::span<const FStringView> Needles, uint32 Start = 0, uint32* OutNeedleIndex = nullptr) const noexcept;
+	[[nodiscard]] uint32 FindAny (
+		std::span<const FStringView> Needles,
+		uint32 Start = 0,
+		uint32* OutNeedleIndex = nullptr) const noexcept;
 
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
-	[[nodiscard]] uint32 FindAny (std::initializer_list<FStringView> Needles, uint32 Start = 0, uint32* OutNeedleIndex = nullptr) const noexcept;
+	[[nodiscard]] uint32 FindAny (
+		std::initializer_list<FStringView> Needles,
+		uint32 Start = 0,
+		uint32* OutNeedleIndex = nullptr) const noexcept;
 
 	// "" -> true.
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
@@ -313,20 +331,28 @@ public:
 	// The range stores the delimiter view: it must outlive the iteration too.
 	// Delimiter: an ASCII character (asserted).
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
-	[[nodiscard]] constexpr FStringSplitRange Split (char Delimiter, EStringSplit Options = EStringSplit::None) const noexcept FRT_LIFETIMEBOUND;
+	[[nodiscard]] constexpr FStringSplitRange Split (
+		char Delimiter,
+		EStringSplit Options = EStringSplit::None) const noexcept FRT_LIFETIMEBOUND;
 	// A code point: Split("ї"). The range keeps a view of its delimiter, and a code point argument has no
 	// text that outlives the call.
-	template <ESearchCase TCase = ESearchCase::CaseSensitive, typename T> requires std::same_as<T, char32_t>
+	template <ESearchCase TCase = ESearchCase::CaseSensitive, typename T>
+		requires std::same_as<T, char32_t>
 	FStringSplitRange Split (T, EStringSplit = EStringSplit::None) const = delete;
 	// Delimiter: non-empty (asserted; Release treats an empty one as never found: one token).
 	template <ESearchCase TCase = ESearchCase::CaseSensitive>
-	[[nodiscard]] constexpr FStringSplitRange Split (FStringView Delimiter FRT_LIFETIMEBOUND, EStringSplit Options = EStringSplit::None) const noexcept FRT_LIFETIMEBOUND;
+	[[nodiscard]] constexpr FStringSplitRange Split (
+		FStringView Delimiter FRT_LIFETIMEBOUND,
+		EStringSplit Options = EStringSplit::None) const noexcept FRT_LIFETIMEBOUND;
 	// Any unit of DelimiterSet separates (set rules of FindFirstOf: exact units, no case).
-	[[nodiscard]] FStringSplitRange SplitAny (FStringView DelimiterSet FRT_LIFETIMEBOUND, EStringSplit Options = EStringSplit::None) const noexcept FRT_LIFETIMEBOUND;
+	[[nodiscard]] FStringSplitRange SplitAny (
+		FStringView DelimiterSet FRT_LIFETIMEBOUND,
+		EStringSplit Options = EStringSplit::None) const noexcept FRT_LIFETIMEBOUND;
 	// Runs of White_Space; never yields empty tokens.
 	[[nodiscard]] FStringSplitRange SplitWhitespace () const noexcept FRT_LIFETIMEBOUND;
 	// Terminators "\r\n", "\n", "\r"; no empty line after a final terminator; "" -> no lines; "\n" -> one empty line.
-	[[nodiscard]] constexpr FStringLineRange Lines (EStringSplit Options = EStringSplit::None) const noexcept FRT_LIFETIMEBOUND;
+	[[nodiscard]] constexpr FStringLineRange Lines (EStringSplit Options = EStringSplit::None) const noexcept
+		FRT_LIFETIMEBOUND;
 
 	// ---- Parsing: the whole text must be consumed; ASCII digits only (from_chars); optional leading '+';
 	//      '-' only for signed and floating types; no whitespace; no "0x" (use Base 16); floats: '.' decimal
@@ -382,7 +408,12 @@ protected:
 	[[nodiscard]] constexpr uint32 MatchSuffix (FStringView Suffix) const noexcept;
 
 	// [OutBegin, OutEnd) of Mid(Start, Count) / Slice(Begin, End) of a text of InLen bytes, clamped.
-	static constexpr void ClampMid (uint32 InLen, uint32 Start, uint32 Count, uint32& OutBegin, uint32& OutEnd) noexcept;
+	static constexpr void ClampMid (
+		uint32 InLen,
+		uint32 Start,
+		uint32 Count,
+		uint32& OutBegin,
+		uint32& OutEnd) noexcept;
 	static constexpr void ClampSlice (uint32 InLen, int64 Begin, int64 End, uint32& OutBegin, uint32& OutEnd) noexcept;
 
 private:
@@ -459,9 +490,10 @@ public:
 	// From a contiguous char range: implicit for string-like types (std::string, std::string_view, FString),
 	// explicit for raw byte containers (std::vector<char>, std::array<char, N>, std::span<const char>): a
 	// char[64]-turned-std::array would otherwise become a 64-byte view including the trailing NULs.
-	template <typename TRange> requires detail::ContiguousCharRange<TRange>
-	explicit(!detail::StringLikeType<std::remove_cvref_t<TRange>>)
-	constexpr FStringView (TRange&& Range FRT_LIFETIMEBOUND) noexcept
+	template <typename TRange>
+		requires detail::ContiguousCharRange<TRange>
+	explicit(!detail::StringLikeType<std::remove_cvref_t<TRange>>) constexpr FStringView (
+		TRange&& Range FRT_LIFETIMEBOUND) noexcept
 		: FStringView(static_cast<const char*>(std::data(Range)), static_cast<size_t>(std::size(Range)))
 	{}
 
@@ -574,10 +606,7 @@ public:
 		return FStringView(Data, Size - string_impl::TrimEndLength(*this, FStringView()));
 	}
 
-	[[nodiscard]] FStringView TrimStartAndEnd () const noexcept
-	{
-		return TrimStart().TrimEnd();
-	}
+	[[nodiscard]] FStringView TrimStartAndEnd () const noexcept { return TrimStart().TrimEnd(); }
 
 	// Any unit of CharSet (set rules of FindFirstOf). An empty CharSet trims nothing.
 	[[nodiscard]] FStringView TrimStart (FStringView CharSet) const noexcept
@@ -626,8 +655,17 @@ public:
 	constexpr FStringView& LeftChopInline (uint32 Count) noexcept { return *this = LeftChop(Count); }
 	constexpr FStringView& RightInline (uint32 Count) noexcept { return *this = Right(Count); }
 	constexpr FStringView& RightChopInline (uint32 Count) noexcept { return *this = RightChop(Count); }
-	constexpr FStringView& MidInline (uint32 Start, uint32 Count = MaxLength) noexcept { return *this = Mid(Start, Count); }
-	constexpr FStringView& SliceInline (int64 Begin, int64 End = SliceEnd) noexcept { return *this = Slice(Begin, End); }
+
+	constexpr FStringView& MidInline (uint32 Start, uint32 Count = MaxLength) noexcept
+	{
+		return *this = Mid(Start, Count);
+	}
+
+	constexpr FStringView& SliceInline (int64 Begin, int64 End = SliceEnd) noexcept
+	{
+		return *this = Slice(Begin, End);
+	}
+
 	FStringView& TruncateInline (uint32 MaxBytes) noexcept { return *this = Truncate(MaxBytes); }
 	FStringView& TrimStartInline () noexcept { return *this = TrimStart(); }
 	FStringView& TrimEndInline () noexcept { return *this = TrimEnd(); }
@@ -762,10 +800,12 @@ private:
 	uint32 Size = 0u;
 };
 
+
 // ABI: inline code of the string types is compiled into game modules. A change of their layout or inline
 // semantics bumps FRT_GAME_API_VERSION (Engine/GameModule.h), so a stale game DLL fails to load.
 static_assert(sizeof(FStringView) == 16);
 }
+
 
 // A view, as std::string_view: ranges may keep iterators into it after it is gone. MSVC's <string_view>
 // and <iterator> bring these traits and the borrowed_range concept above (its <xutility> defines them),
@@ -852,6 +892,7 @@ private:
 	uint32 Size = 0u;
 };
 
+
 // ABI rule: see FStringView.
 static_assert(sizeof(FStringLiteral) == 16);
 
@@ -859,6 +900,7 @@ inline constexpr FStringLiteral Utf8Bom = "\xEF\xBB\xBF";
 // The INI trim set (ascii::IsWhitespace, Lua's %s): unlike Trim*(), keeps NBSP and U+3000.
 inline constexpr FStringLiteral AsciiWhitespace = " \t\r\n\f\v";
 }
+
 
 template <>
 inline constexpr bool std::ranges::enable_borrowed_range<frt::FStringLiteral> = true;
@@ -877,6 +919,7 @@ struct std::formatter<frt::FStringView, char> : std::formatter<std::string_view,
 	}
 };
 
+
 template <>
 struct std::formatter<frt::FStringLiteral, char> : std::formatter<frt::FStringView, char>
 {
@@ -887,12 +930,14 @@ struct std::formatter<frt::FStringLiteral, char> : std::formatter<frt::FStringVi
 	}
 };
 
+
 // The same value as FString's and as GetHash() for the same bytes, so maps can mix the three.
 template <>
 struct std::hash<frt::FStringView>
 {
 	size_t operator() (frt::FStringView S) const noexcept { return static_cast<size_t>(S.GetHash()); }
 };
+
 
 template <>
 struct std::hash<frt::FStringLiteral>
@@ -912,6 +957,7 @@ struct SStringSplit
 
 	constexpr explicit operator bool () const noexcept { return bFound; }
 };
+
 
 struct SStringMatch
 {
@@ -989,6 +1035,7 @@ private:
 	unicode::SDecodedCodePoint Current;
 };
 
+
 static_assert(std::forward_iterator<FCodePointIterator>);
 
 
@@ -1022,6 +1069,7 @@ enum class EStringTokenMode : uint8
 	Lines,        // Lines
 };
 
+
 /**
  * The state of one position in a token range: the current token and where the next search starts.
  * Iterators own a copy, so they stay valid when the range object that made them is gone (the source
@@ -1031,8 +1079,13 @@ struct SStringTokenizer
 {
 	constexpr SStringTokenizer () noexcept = default;
 
-	constexpr SStringTokenizer (FStringView InSource, FStringView InDelimiter, char InDelimiterChar,
-		EStringTokenMode InMode, EStringSplit InOptions, ESearchCase InCase) noexcept
+	constexpr SStringTokenizer (
+		FStringView InSource,
+		FStringView InDelimiter,
+		char InDelimiterChar,
+		EStringTokenMode InMode,
+		EStringSplit InOptions,
+		ESearchCase InCase) noexcept
 		: Source(InSource)
 		, Delimiter(InDelimiter)
 		, DelimiterChar(InDelimiterChar)
@@ -1072,7 +1125,8 @@ struct SStringTokenizer
 				NextStart = terminator;
 				if (terminator < Source.Len())
 				{
-					const bool bCrLf = Source[terminator] == '\r' && terminator + 1u < Source.Len() && Source[terminator + 1u] == '\n';
+					const bool bCrLf =
+						Source[terminator] == '\r' && terminator + 1u < Source.Len() && Source[terminator + 1u] == '\n';
 					NextStart += bCrLf ? 2u : 1u;
 				}
 			}
@@ -1127,16 +1181,16 @@ struct SStringTokenizer
 	}
 
 	FStringView Source;
-	FStringView Delimiter;      // View and AnySet modes
+	FStringView Delimiter;   // View and AnySet modes
 	uint32 TokenStart = 0u;
 	uint32 TokenLen = 0u;
-	uint32 NextStart = 0u;      // where the search for the next token starts
-	char DelimiterChar = '\0';  // Char mode
+	uint32 NextStart = 0u;       // where the search for the next token starts
+	char DelimiterChar = '\0';   // Char mode
 	EStringTokenMode Mode = EStringTokenMode::Char;
 	EStringSplit Options = EStringSplit::None;
 	ESearchCase Case = ESearchCase::CaseSensitive;   // Char and View modes
-	bool bLast = false;         // the current token is the last one (split modes)
-	bool bDone = false;         // past the last token
+	bool bLast = false;                              // the current token is the last one (split modes)
+	bool bDone = false;                              // past the last token
 
 private:
 	// Position of the next delimiter at or after From (and its length), or NotFound.
@@ -1144,31 +1198,32 @@ private:
 	{
 		switch (Mode)
 		{
-		case EStringTokenMode::Char:
-			// IgnoreCase: as the one-unit view ('k' also finds U+212A KELVIN SIGN, three bytes long).
-			if (Case == ESearchCase::IgnoreCase)
+			case EStringTokenMode::Char:
+				// IgnoreCase: as the one-unit view ('k' also finds U+212A KELVIN SIGN, three bytes long).
+				if (Case == ESearchCase::IgnoreCase)
+				{
+					return FindNeedle(FStringView(&DelimiterChar, 1u), From, OutLen);
+				}
+				OutLen = 1u;
+				return Case == ESearchCase::IgnoreCaseAscii
+					? Source.Find<ESearchCase::IgnoreCaseAscii>(DelimiterChar, From)
+					: Source.Find(DelimiterChar, From);
+			case EStringTokenMode::View:
+				// An empty delimiter (asserted by Split) is never found: one token, never an endless run of empty ones.
+				if (Delimiter.IsEmpty())
+				{
+					return FStringView::NotFound;
+				}
+				return FindNeedle(Delimiter, From, OutLen);
+			default:
 			{
-				return FindNeedle(FStringView(&DelimiterChar, 1u), From, OutLen);
+				const uint32 position = string_impl::FindInSet(Source, Delimiter, From, false);
+				if (position != FStringView::NotFound)
+				{
+					OutLen = unicode::DecodeUtf8(Source.GetData() + position, Source.Len() - position).Length;
+				}
+				return position;
 			}
-			OutLen = 1u;
-			return Case == ESearchCase::IgnoreCaseAscii ? Source.Find<ESearchCase::IgnoreCaseAscii>(DelimiterChar, From)
-				: Source.Find(DelimiterChar, From);
-		case EStringTokenMode::View:
-			// An empty delimiter (asserted by Split) is never found: one token, never an endless run of empty ones.
-			if (Delimiter.IsEmpty())
-			{
-				return FStringView::NotFound;
-			}
-			return FindNeedle(Delimiter, From, OutLen);
-		default:
-		{
-			const uint32 position = string_impl::FindInSet(Source, Delimiter, From, false);
-			if (position != FStringView::NotFound)
-			{
-				OutLen = unicode::DecodeUtf8(Source.GetData() + position, Source.Len() - position).Length;
-			}
-			return position;
-		}
 		}
 	}
 
@@ -1179,15 +1234,11 @@ private:
 		SStringMatch match;
 		switch (Case)
 		{
-		case ESearchCase::IgnoreCase:
-			match = Source.FindMatch<ESearchCase::IgnoreCase>(Needle, From);
-			break;
-		case ESearchCase::IgnoreCaseAscii:
-			match = Source.FindMatch<ESearchCase::IgnoreCaseAscii>(Needle, From);
-			break;
-		default:
-			match = Source.FindMatch(Needle, From);
-			break;
+			case ESearchCase::IgnoreCase: match = Source.FindMatch<ESearchCase::IgnoreCase>(Needle, From); break;
+			case ESearchCase::IgnoreCaseAscii:
+				match = Source.FindMatch<ESearchCase::IgnoreCaseAscii>(Needle, From);
+				break;
+			default: match = Source.FindMatch(Needle, From); break;
 		}
 		OutLen = match.Len;
 		return match.Index;
@@ -1301,6 +1352,7 @@ public:
 		SStringTokenizer State;
 	};
 
+
 	constexpr FStringTokenRange () noexcept = default;
 
 	constexpr explicit FStringTokenRange (const SStringTokenizer& InStart) noexcept
@@ -1356,6 +1408,7 @@ public:
 	using detail::FStringTokenRange::FStringTokenRange;
 };
 
+
 static_assert(std::forward_iterator<FStringSplitRange::FIterator>);
 static_assert(std::sentinel_for<std::default_sentinel_t, FStringSplitRange::FIterator>);
 
@@ -1366,6 +1419,7 @@ class FStringLineRange : public detail::FStringTokenRange
 public:
 	using detail::FStringTokenRange::FStringTokenRange;
 };
+
 
 static_assert(std::forward_iterator<FStringLineRange::FIterator>);
 static_assert(std::sentinel_for<std::default_sentinel_t, FStringLineRange::FIterator>);
@@ -1555,6 +1609,7 @@ FRT_CORE_API void PrintTo (const FStringLiteral& Text, std::ostream* Out);
 
 // ---- TStringReadOps definitions ----
 
+
 namespace frt::detail
 {
 template <typename TDerived>
@@ -1578,8 +1633,8 @@ constexpr FStringView TStringReadOps<TDerived>::View () const noexcept
 template <typename TDerived>
 std::span<const uint8> TStringReadOps<TDerived>::AsBytes () const noexcept
 {
-	return std::span<const uint8>(reinterpret_cast<const uint8*>(Derived().GetData()),
-		static_cast<size_t>(Derived().Len()));
+	return std::span<const uint8>(
+		reinterpret_cast<const uint8*>(Derived().GetData()), static_cast<size_t>(Derived().Len()));
 }
 
 template <typename TDerived>
@@ -1622,7 +1677,8 @@ constexpr bool TStringReadOps<TDerived>::Equals (FStringView Other) const noexce
 	else if constexpr (TCase == ESearchCase::IgnoreCaseAscii)
 	{
 		// Equal length is a valid shortcut here: ASCII folding never changes a length.
-		return Derived().Len() == Other.Len() && EqualBytesIgnoreCaseAscii(Derived().GetData(), Other.GetData(), Other.Len());
+		return Derived().Len() == Other.Len()
+			&& EqualBytesIgnoreCaseAscii(Derived().GetData(), Other.GetData(), Other.Len());
 	}
 	else
 	{
@@ -1691,7 +1747,7 @@ constexpr SStringMatch TStringReadOps<TDerived>::FindMatch (FStringView Needle, 
 	else
 	{
 		const uint32 index = Find<TCase>(Needle, Start);
-		return index == NotFound ? SStringMatch() : SStringMatch{ index, Needle.Len() };
+		return index == NotFound ? SStringMatch() : SStringMatch { index, Needle.Len() };
 	}
 }
 
@@ -1746,7 +1802,8 @@ constexpr uint32 TStringReadOps<TDerived>::FindLast (FStringView Needle, uint32 
 	if constexpr (TCase == ESearchCase::CaseSensitive)
 	{
 		const uint32 end = End < Derived().Len() ? End : Derived().Len();
-		const size_t found = std::string_view(Derived().GetData(), end).rfind(std::string_view(Needle.GetData(), Needle.Len()));
+		const size_t found =
+			std::string_view(Derived().GetData(), end).rfind(std::string_view(Needle.GetData(), Needle.Len()));
 		return found == std::string_view::npos ? NotFound : static_cast<uint32>(found);
 	}
 	else
@@ -1766,7 +1823,7 @@ constexpr SStringMatch TStringReadOps<TDerived>::FindLastMatch (FStringView Need
 	else
 	{
 		const uint32 index = FindLast<TCase>(Needle, End);
-		return index == NotFound ? SStringMatch() : SStringMatch{ index, Needle.Len() };
+		return index == NotFound ? SStringMatch() : SStringMatch { index, Needle.Len() };
 	}
 }
 
@@ -1875,7 +1932,10 @@ uint32 TStringReadOps<TDerived>::FindLastIf (TPredicate&& Pred, uint32 End) cons
 
 template <typename TDerived>
 template <ESearchCase TCase>
-uint32 TStringReadOps<TDerived>::FindAny (std::span<const FStringView> Needles, uint32 Start, uint32* OutNeedleIndex) const noexcept
+uint32 TStringReadOps<TDerived>::FindAny (
+	std::span<const FStringView> Needles,
+	uint32 Start,
+	uint32* OutNeedleIndex) const noexcept
 {
 	if constexpr (TCase == ESearchCase::CaseSensitive)
 	{
@@ -1909,7 +1969,10 @@ uint32 TStringReadOps<TDerived>::FindAny (std::span<const FStringView> Needles, 
 
 template <typename TDerived>
 template <ESearchCase TCase>
-uint32 TStringReadOps<TDerived>::FindAny (std::initializer_list<FStringView> Needles, uint32 Start, uint32* OutNeedleIndex) const noexcept
+uint32 TStringReadOps<TDerived>::FindAny (
+	std::initializer_list<FStringView> Needles,
+	uint32 Start,
+	uint32* OutNeedleIndex) const noexcept
 {
 	return FindAny<TCase>(std::span<const FStringView>(Needles.begin(), Needles.size()), Start, OutNeedleIndex);
 }
@@ -2153,9 +2216,11 @@ constexpr SStringSplit TStringReadOps<TDerived>::SplitFirst (char Separator) con
 		const uint32 position = Find<TCase>(Separator);
 		if (position == NotFound)
 		{
-			return SStringSplit{ FStringView(data, length), FStringView(), false };
+			return SStringSplit { FStringView(data, length), FStringView(), false };
 		}
-		return SStringSplit{ FStringView(data, position), FStringView(data + position + 1, length - position - 1u), true };
+		return SStringSplit {
+			FStringView(data, position), FStringView(data + position + 1, length - position - 1u), true
+		};
 	}
 }
 
@@ -2180,10 +2245,10 @@ constexpr SStringSplit TStringReadOps<TDerived>::SplitFirst (FStringView Separat
 	const SStringMatch match = Separator.IsEmpty() ? SStringMatch() : FindMatch<TCase>(Separator);
 	if (!match)
 	{
-		return SStringSplit{ FStringView(data, length), FStringView(), false };
+		return SStringSplit { FStringView(data, length), FStringView(), false };
 	}
 	const uint32 rest = match.Index + match.Len;
-	return SStringSplit{ FStringView(data, match.Index), FStringView(data + rest, length - rest), true };
+	return SStringSplit { FStringView(data, match.Index), FStringView(data + rest, length - rest), true };
 }
 
 template <typename TDerived>
@@ -2202,9 +2267,11 @@ constexpr SStringSplit TStringReadOps<TDerived>::SplitLast (char Separator) cons
 		const uint32 position = FindLast<TCase>(Separator);
 		if (position == NotFound)
 		{
-			return SStringSplit{ FStringView(data, length), FStringView(), false };
+			return SStringSplit { FStringView(data, length), FStringView(), false };
 		}
-		return SStringSplit{ FStringView(data, position), FStringView(data + position + 1, length - position - 1u), true };
+		return SStringSplit {
+			FStringView(data, position), FStringView(data + position + 1, length - position - 1u), true
+		};
 	}
 }
 
@@ -2228,10 +2295,10 @@ constexpr SStringSplit TStringReadOps<TDerived>::SplitLast (FStringView Separato
 	const SStringMatch match = Separator.IsEmpty() ? SStringMatch() : FindLastMatch<TCase>(Separator);
 	if (!match)
 	{
-		return SStringSplit{ FStringView(data, length), FStringView(), false };
+		return SStringSplit { FStringView(data, length), FStringView(), false };
 	}
 	const uint32 rest = match.Index + match.Len;
-	return SStringSplit{ FStringView(data, match.Index), FStringView(data + rest, length - rest), true };
+	return SStringSplit { FStringView(data, match.Index), FStringView(data + rest, length - rest), true };
 }
 
 template <typename TDerived>
@@ -2239,7 +2306,8 @@ template <ESearchCase TCase>
 constexpr FStringSplitRange TStringReadOps<TDerived>::Split (char Delimiter, EStringSplit Options) const noexcept
 {
 	frt_assert(ascii::IsAscii(Delimiter))
-	return FStringSplitRange(SStringTokenizer(View(), FStringView(), Delimiter, EStringTokenMode::Char, Options, TCase));
+	return FStringSplitRange(
+		SStringTokenizer(View(), FStringView(), Delimiter, EStringTokenMode::Char, Options, TCase));
 }
 
 template <typename TDerived>
@@ -2253,20 +2321,22 @@ constexpr FStringSplitRange TStringReadOps<TDerived>::Split (FStringView Delimit
 template <typename TDerived>
 FStringSplitRange TStringReadOps<TDerived>::SplitAny (FStringView DelimiterSet, EStringSplit Options) const noexcept
 {
-	return FStringSplitRange(SStringTokenizer(View(), DelimiterSet, '\0', EStringTokenMode::AnySet, Options, ESearchCase::CaseSensitive));
+	return FStringSplitRange(
+		SStringTokenizer(View(), DelimiterSet, '\0', EStringTokenMode::AnySet, Options, ESearchCase::CaseSensitive));
 }
 
 template <typename TDerived>
 FStringSplitRange TStringReadOps<TDerived>::SplitWhitespace () const noexcept
 {
-	return FStringSplitRange(SStringTokenizer(View(), FStringView(), '\0', EStringTokenMode::Whitespace, EStringSplit::None,
-		ESearchCase::CaseSensitive));
+	return FStringSplitRange(SStringTokenizer(
+		View(), FStringView(), '\0', EStringTokenMode::Whitespace, EStringSplit::None, ESearchCase::CaseSensitive));
 }
 
 template <typename TDerived>
 constexpr FStringLineRange TStringReadOps<TDerived>::Lines (EStringSplit Options) const noexcept
 {
-	return FStringLineRange(SStringTokenizer(View(), FStringView(), '\0', EStringTokenMode::Lines, Options, ESearchCase::CaseSensitive));
+	return FStringLineRange(
+		SStringTokenizer(View(), FStringView(), '\0', EStringTokenMode::Lines, Options, ESearchCase::CaseSensitive));
 }
 
 template <typename TDerived>
@@ -2411,7 +2481,8 @@ constexpr uint32 TStringReadOps<TDerived>::MatchPrefix (FStringView Prefix) cons
 	}
 	else if constexpr (TCase == ESearchCase::IgnoreCaseAscii)
 	{
-		return Derived().Len() >= Prefix.Len() && EqualBytesIgnoreCaseAscii(Derived().GetData(), Prefix.GetData(), Prefix.Len())
+		return Derived().Len() >= Prefix.Len()
+				&& EqualBytesIgnoreCaseAscii(Derived().GetData(), Prefix.GetData(), Prefix.Len())
 			? Prefix.Len()
 			: NotFound;
 	}
@@ -2433,7 +2504,8 @@ constexpr uint32 TStringReadOps<TDerived>::MatchSuffix (FStringView Suffix) cons
 	{
 		const uint32 length = Derived().Len();
 		return length >= Suffix.Len()
-			&& EqualBytesIgnoreCaseAscii(Derived().GetData() + (length - Suffix.Len()), Suffix.GetData(), Suffix.Len())
+				&& EqualBytesIgnoreCaseAscii(
+					Derived().GetData() + (length - Suffix.Len()), Suffix.GetData(), Suffix.Len())
 			? Suffix.Len()
 			: NotFound;
 	}
@@ -2444,7 +2516,12 @@ constexpr uint32 TStringReadOps<TDerived>::MatchSuffix (FStringView Suffix) cons
 }
 
 template <typename TDerived>
-constexpr void TStringReadOps<TDerived>::ClampMid (uint32 InLen, uint32 Start, uint32 Count, uint32& OutBegin, uint32& OutEnd) noexcept
+constexpr void TStringReadOps<TDerived>::ClampMid (
+	uint32 InLen,
+	uint32 Start,
+	uint32 Count,
+	uint32& OutBegin,
+	uint32& OutEnd) noexcept
 {
 	OutBegin = Start < InLen ? Start : InLen;
 	const uint32 available = InLen - OutBegin;
@@ -2452,7 +2529,12 @@ constexpr void TStringReadOps<TDerived>::ClampMid (uint32 InLen, uint32 Start, u
 }
 
 template <typename TDerived>
-constexpr void TStringReadOps<TDerived>::ClampSlice (uint32 InLen, int64 Begin, int64 End, uint32& OutBegin, uint32& OutEnd) noexcept
+constexpr void TStringReadOps<TDerived>::ClampSlice (
+	uint32 InLen,
+	int64 Begin,
+	int64 End,
+	uint32& OutBegin,
+	uint32& OutEnd) noexcept
 {
 	// MaxLength keeps every intermediate value far from int64's limits.
 	const int64 length = static_cast<int64>(InLen);

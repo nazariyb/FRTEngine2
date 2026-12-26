@@ -101,18 +101,26 @@ using type_verbs::ReadWithoutCarriageReturns;
  * a file that exists, as Perforce wants it, nothing for a new one (FRT never stages: the person adds it) - then
  * platform::WriteFileAtomic. False with OutError set when either refused; nothing was written then.
  */
-bool WriteGeneratedFile (const CCommandletContext& Context, const std::filesystem::path& Root, const std::filesystem::path& File, FStringView Text,
-	bool bVcs, FString& OutError)
+bool WriteGeneratedFile (
+	const CCommandletContext& Context,
+	const std::filesystem::path& Root,
+	const std::filesystem::path& File,
+	FStringView Text,
+	bool bVcs,
+	FString& OutError)
 {
 	if (bVcs && Exists(File))
 	{
 		const FString setting = assets::SAssetEditorSettings::FromConfig(Context.GetConfig()).VcsProvider;
-		if (const std::unique_ptr<assets::IVcsProvider> provider = assets::MakeVcsProvider(setting, FString::FromPath(Root)); provider != nullptr)
+		if (const std::unique_ptr<assets::IVcsProvider> provider =
+			assets::MakeVcsProvider(setting, FString::FromPath(Root));
+			provider != nullptr)
 		{
 			const FString files[] = { FString::FromPath(File) };
 			if (const assets::SVcsResult result = provider->CheckOut(files); result.Error != assets::EVcsError::None)
 			{
-				OutError = FString::Format("VCS002 the VCS refused to open {} for edit: {}", DisplayPath(File), result.Message);
+				OutError = FString::Format(
+					"VCS002 the VCS refused to open {} for edit: {}", DisplayPath(File), result.Message);
 				return false;
 			}
 		}
@@ -129,13 +137,18 @@ bool WriteGeneratedFile (const CCommandletContext& Context, const std::filesyste
 // A verb that writes refuses a read-only run: --ci and -Assets:ReadOnly=1 ask for nothing to be written.
 int32 RefuseReadOnly (const CCommandletContext& Context, FStringView What)
 {
-	return Context.Fail(ExitUsage, FString::Format("{}: a read-only run (--ci, -Assets:ReadOnly=1) writes nothing", What));
+	return Context.Fail(
+		ExitUsage, FString::Format("{}: a read-only run (--ci, -Assets:ReadOnly=1) writes nothing", What));
 }
 
 int32 RequireMount (const CCommandletContext& Context, FStringView Verb)
 {
-	return Context.Fail(ExitUsage, FString::Format("{}: no project to act on. Run it in a project's directory, with --project=<file>, "
-		"or with --engine for the engine's own types", Verb));
+	return Context.Fail(
+		ExitUsage,
+		FString::Format(
+			"{}: no project to act on. Run it in a project's directory, with --project=<file>, "
+			"or with --engine for the engine's own types",
+			Verb));
 }
 
 
@@ -145,7 +158,8 @@ int32 RequireMount (const CCommandletContext& Context, FStringView Verb)
 // containers and references are named after what they hold; "$opaque" stands for FRT_TRANSIENT members.
 [[nodiscard]] bool IsListedType (const STypeInfo& Info) noexcept
 {
-	const bool bNamedKind = Info.Kind == EKind::Struct || Info.Kind == EKind::Enum || Info.Kind == EKind::Flags || Info.Kind == EKind::Custom;
+	const bool bNamedKind = Info.Kind == EKind::Struct || Info.Kind == EKind::Enum || Info.Kind == EKind::Flags
+		|| Info.Kind == EKind::Custom;
 	return bNamedKind && Info.bBound && !Info.bRefused && !Info.Name.IsEmpty() && !Info.Name.StartsWith('$');
 }
 
@@ -252,7 +266,9 @@ FString MarkdownCell (FStringView Text)
 
 FString DescribeTypeLine (const STypeInfo& Info, const CTypeRegistry& Registry)
 {
-	FString line = FString::Format("{}  {} {} v{} {}", Info.Name, enum_::ToString(Info.Kind), enum_::ToString(Info.Role), Info.Version, Info.Module);
+	FString line = FString::Format(
+		"{}  {} {} v{} {}", Info.Name, enum_::ToString(Info.Kind), enum_::ToString(Info.Role), Info.Version,
+		Info.Module);
 	if (Info.Base != reflect::InvalidTypeId)
 	{
 		line.AppendFormat(", base {}", GetTypeName(Registry, Info.Base));
@@ -268,7 +284,10 @@ FString DescribeTypeLine (const STypeInfo& Info, const CTypeRegistry& Registry)
 	return line;
 }
 
-void PrintTypesText (const CCommandletContext& Context, const CTypeRegistry& Registry, const std::vector<const STypeInfo*>& Types)
+void PrintTypesText (
+	const CCommandletContext& Context,
+	const CTypeRegistry& Registry,
+	const std::vector<const STypeInfo*>& Types)
 {
 	Context.Print(FString::Format("Reflected types ({}):", Types.size()));
 	for (const STypeInfo* info : Types)
@@ -298,7 +317,10 @@ void PrintTypesText (const CCommandletContext& Context, const CTypeRegistry& Reg
 	}
 }
 
-void PrintTypesMarkdown (const CCommandletContext& Context, const CTypeRegistry& Registry, const std::vector<const STypeInfo*>& Types)
+void PrintTypesMarkdown (
+	const CCommandletContext& Context,
+	const CTypeRegistry& Registry,
+	const std::vector<const STypeInfo*>& Types)
 {
 	Context.Print("# Reflected types");
 	Context.Print("");
@@ -308,7 +330,8 @@ void PrintTypesMarkdown (const CCommandletContext& Context, const CTypeRegistry&
 	Context.Print("|---|---|---|---|---|");
 	for (const STypeInfo* info : Types)
 	{
-		Context.Print(FString::Format("| `{}` | {} | {} | {} | {} |", info->Name, enum_::ToString(info->Kind), enum_::ToString(info->Role),
+		Context.Print(FString::Format(
+			"| `{}` | {} | {} | {} | {} |", info->Name, enum_::ToString(info->Kind), enum_::ToString(info->Role),
 			info->Version, info->Module));
 	}
 	for (const STypeInfo* info : Types)
@@ -316,7 +339,8 @@ void PrintTypesMarkdown (const CCommandletContext& Context, const CTypeRegistry&
 		Context.Print("");
 		Context.Print(FString::Format("## `{}`", info->Name));
 		Context.Print("");
-		FString about = FString::Format("{}, role {}, version {}, module {}", enum_::ToString(info->Kind), enum_::ToString(info->Role),
+		FString about = FString::Format(
+			"{}, role {}, version {}, module {}", enum_::ToString(info->Kind), enum_::ToString(info->Role),
 			info->Version, info->Module);
 		if (info->Base != reflect::InvalidTypeId)
 		{
@@ -347,7 +371,8 @@ void PrintTypesMarkdown (const CCommandletContext& Context, const CTypeRegistry&
 				Context.Print("|---|---|---|---|---|");
 				bTable = true;
 			}
-			Context.Print(FString::Format("| `{}` | `{}` | {} | {} | {} |", Field.Name, GetTypeName(Registry, Field.Type),
+			Context.Print(FString::Format(
+				"| `{}` | `{}` | {} | {} | {} |", Field.Name, GetTypeName(Registry, Field.Type),
 				Field.Flags != reflect::EFieldFlags::None ? enum_::FormatFlags(Field.Flags, ' ') : FString(),
 				JoinNames(ToStrings(Field.FormerNames), "`"), MarkdownCell(GetTooltip(*info, &Field))));
 		});
@@ -369,7 +394,10 @@ void PrintTypesMarkdown (const CCommandletContext& Context, const CTypeRegistry&
 	}
 }
 
-void PrintTypesJson (const CCommandletContext& Context, const CTypeRegistry& Registry, const std::vector<const STypeInfo*>& Types)
+void PrintTypesJson (
+	const CCommandletContext& Context,
+	const CTypeRegistry& Registry,
+	const std::vector<const STypeInfo*>& Types)
 {
 	for (const STypeInfo* info : Types)
 	{
@@ -378,23 +406,36 @@ void PrintTypesJson (const CCommandletContext& Context, const CTypeRegistry& Reg
 		{
 			const std::vector<FString> flags = enum_::GetFlagNames(Field.Flags);
 			const std::vector<FString> formerNames = ToStrings(Field.FormerNames);
-			fields.push_back(CJsonObject().AddString("name", Field.Name).AddString("type", GetTypeName(Registry, Field.Type))
-				.AddStringArray("flags", flags).AddStringArray("formerNames", formerNames));
+			fields.push_back(CJsonObject()
+				.AddString("name", Field.Name)
+				.AddString("type", GetTypeName(Registry, Field.Type))
+				.AddStringArray("flags", flags)
+				.AddStringArray("formerNames", formerNames));
 		});
 		std::vector<CJsonObject> tags;
 		for (const reflect::SComputedTagInfo& tag : info->ComputedTags)
 		{
-			tags.push_back(CJsonObject().AddString("key", tag.Key).AddString("type", GetTypeName(Registry, tag.Result)));
+			tags.push_back(
+				CJsonObject().AddString("key", tag.Key).AddString("type", GetTypeName(Registry, tag.Result)));
 		}
 		const std::vector<FString> formerNames = ToStrings(info->FormerTypeNames);
 		const std::vector<FString> entries = GetEntryNames(*info);
 		const std::vector<FString> typeFlags = enum_::GetFlagNames(info->Flags);
-		Context.PrintJson(CJsonObject().AddString("kind", "type").AddString("name", info->Name).AddString("typeKind", enum_::ToString(info->Kind))
-			.AddString("role", enum_::ToString(info->Role)).AddUInt("version", info->Version).AddString("module", info->Module)
-			.AddString("base", info->Base != reflect::InvalidTypeId ? GetTypeName(Registry, info->Base) : FStringView())
-			.AddStringArray("flags", typeFlags).AddStringArray("formerNames", formerNames).AddObjectArray("fields", fields)
-			.AddStringArray("entries", entries)
-			.AddObjectArray("computedTags", tags));
+		Context.PrintJson(
+			CJsonObject()
+				.AddString("kind", "type")
+				.AddString("name", info->Name)
+				.AddString("typeKind", enum_::ToString(info->Kind))
+				.AddString("role", enum_::ToString(info->Role))
+				.AddUInt("version", info->Version)
+				.AddString("module", info->Module)
+				.AddString(
+					"base", info->Base != reflect::InvalidTypeId ? GetTypeName(Registry, info->Base) : FStringView())
+				.AddStringArray("flags", typeFlags)
+				.AddStringArray("formerNames", formerNames)
+				.AddObjectArray("fields", fields)
+				.AddStringArray("entries", entries)
+				.AddObjectArray("computedTags", tags));
 	}
 }
 
@@ -420,7 +461,8 @@ void PrintAssetTypes (const CCommandletContext& Context, bool bMarkdown)
 		const assets::SAssetTypeEntry& entry = registry.Get(static_cast<assets::EAssetTypeIndex>(i));
 		if (bMarkdown)
 		{
-			Context.Print(FString::Format("| `{}` | {} | {} | {} |", entry.Name, enum_::ToString(entry.Role),
+			Context.Print(FString::Format(
+				"| `{}` | {} | {} | {} |", entry.Name, enum_::ToString(entry.Role),
 				entry.PrimaryAlias.IsEmpty() ? FString() : FString::Format("`{}`", entry.PrimaryAlias),
 				entry.DocumentType.IsEmpty() ? FString() : FString::Format("`{}`", entry.DocumentType)));
 		}
@@ -437,8 +479,13 @@ void PrintAssetTypes (const CCommandletContext& Context, bool bMarkdown)
 			}
 			Context.Print(line);
 		}
-		Context.PrintJson(CJsonObject().AddString("kind", "assetType").AddString("name", entry.Name).AddString("role", enum_::ToString(entry.Role))
-			.AddString("primaryAlias", entry.PrimaryAlias).AddString("documentType", entry.DocumentType).AddString("parent", entry.Parent)
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "assetType")
+			.AddString("name", entry.Name)
+			.AddString("role", enum_::ToString(entry.Role))
+			.AddString("primaryAlias", entry.PrimaryAlias)
+			.AddString("documentType", entry.DocumentType)
+			.AddString("parent", entry.Parent)
 			.AddUInt("index", i));
 	}
 }
@@ -461,7 +508,8 @@ int32 RunTypes (CCommandletContext& Context)
 	const std::vector<const STypeInfo*> types = CollectTypes(registry);
 	if (!Context.bEngineOwner && !Context.ProjectRoot.empty() && GetLoadedGameModule(Context) == nullptr)
 	{
-		Context.PrintError(FString::Format("warning: {}: only Core's types are listed", DescribeMissingGameModule(Context)));
+		Context.PrintError(
+			FString::Format("warning: {}: only Core's types are listed", DescribeMissingGameModule(Context)));
 	}
 
 	if (bMarkdown)
@@ -476,8 +524,12 @@ int32 RunTypes (CCommandletContext& Context)
 	PrintAssetTypes(Context, bMarkdown);
 
 	const CGameModule* game = GetLoadedGameModule(Context);
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("verb", "types").AddUInt("types", types.size())
-		.AddUInt("assetTypes", assets::CAssetTypeRegistry::Get().GetCount()).AddString("gameModule", game != nullptr ? game->GetName().View() : FStringView()));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "summary")
+		.AddString("verb", "types")
+		.AddUInt("types", types.size())
+		.AddUInt("assetTypes", assets::CAssetTypeRegistry::Get().GetCount())
+		.AddString("gameModule", game != nullptr ? game->GetName().View() : FStringView()));
 	return ExitSuccess;
 }
 
@@ -518,8 +570,13 @@ int32 RunSchemas (CCommandletContext& Context)
 	const auto report = [&] (FStringView State, FStringView Line)
 	{
 		Context.Print(Line);
-		Context.PrintJson(CJsonObject().AddString("kind", "schema").AddString("verb", "schemas").AddString("file", FString::FromPath(file))
-			.AddStringArray("modules", moduleNames).AddString("state", State).AddBool("check", bCheck));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "schema")
+			.AddString("verb", "schemas")
+			.AddString("file", FString::FromPath(file))
+			.AddStringArray("modules", moduleNames)
+			.AddString("state", State)
+			.AddBool("check", bCheck));
 	};
 
 	if (!bEngine && game == nullptr)
@@ -532,7 +589,8 @@ int32 RunSchemas (CCommandletContext& Context)
 			report("skipped", FString::Format("{}: not checked ({})", DisplayPath(file), why));
 			return ExitSuccess;
 		}
-		Context.PrintError(FString::Format("warning: {}: the schema covers Core's types only (run schemas again once it loads)", why));
+		Context.PrintError(
+			FString::Format("warning: {}: the schema covers Core's types only (run schemas again once it loads)", why));
 	}
 
 	// The one function that makes it, so the owner editor's regeneration (Engine/ProjectSchema.h) writes the same bytes.
@@ -545,7 +603,8 @@ int32 RunSchemas (CCommandletContext& Context)
 
 	const std::optional<FString> current = ReadWithoutCarriageReturns(file);
 	const bool bUpToDate = current.has_value() && *current == schema;
-	const FStringView rewrite = bEngine ? FStringView("FRT.bat assets schemas --engine") : FStringView("FRT.bat assets schemas");
+	const FStringView rewrite =
+		bEngine ? FStringView("FRT.bat assets schemas --engine") : FStringView("FRT.bat assets schemas");
 	if (bCheck)
 	{
 		if (bUpToDate)
@@ -554,9 +613,13 @@ int32 RunSchemas (CCommandletContext& Context)
 			return ExitSuccess;
 		}
 		const FStringView state = current.has_value() ? FStringView("outOfDate") : FStringView("missing");
-		report(state, FString::Format("{} is {}: {} writes it", DisplayPath(file), current.has_value() ? "out of date" : "missing", rewrite));
-		Context.PrintError(FString::Format("schemas --check: {} is {} (run {})", DisplayPath(file),
-			current.has_value() ? "out of date" : "missing", rewrite));
+		report(
+			state,
+			FString::Format(
+				"{} is {}: {} writes it", DisplayPath(file), current.has_value() ? "out of date" : "missing", rewrite));
+		Context.PrintError(FString::Format(
+			"schemas --check: {} is {} (run {})", DisplayPath(file), current.has_value() ? "out of date" : "missing",
+			rewrite));
 		return ExitProblems;
 	}
 	if (bUpToDate)
@@ -569,8 +632,11 @@ int32 RunSchemas (CCommandletContext& Context)
 	{
 		return Context.Fail(ExitProblems, "schemas: " + writeError);
 	}
-	report("written", FString::Format("{} written ({} module{}: {})", DisplayPath(file), moduleNames.size(), moduleNames.size() == 1u ? "" : "s",
-		JoinNames(moduleNames)));
+	report(
+		"written",
+		FString::Format(
+			"{} written ({} module{}: {})", DisplayPath(file), moduleNames.size(), moduleNames.size() == 1u ? "" : "s",
+			JoinNames(moduleNames)));
 	return ExitSuccess;
 }
 
@@ -594,17 +660,23 @@ int32 RunSchemaLock (CCommandletContext& Context)
 
 	const bool bEngine = Context.bEngineOwner;
 	const CGameModule* game = bEngine ? nullptr : GetLoadedGameModule(Context);
-	const FString module = bEngine ? FString(CoreModule)
-		: (Context.GameModule != nullptr ? Context.GameModule->GetName() : FString());
+	const FString module =
+		bEngine ? FString(CoreModule) : (Context.GameModule != nullptr ? Context.GameModule->GetName() : FString());
 	// The file a diagnostic names, relative to its root, as MIG001 names Schemas/Migrations.yml.
 	const FString relative = module.IsEmpty() ? FString() : reflect::GetSchemaLockPath(module);
 	const std::filesystem::path file = (Context.GetMountRoot() / relative.ToPath()).make_preferred();
 	const auto report = [&] (FStringView State, FStringView Line, uint32 Types, uint32 Problems)
 	{
 		Context.Print(Line);
-		Context.PrintJson(CJsonObject().AddString("kind", "lock").AddString("verb", "schema-lock").AddString("module", module)
-			.AddString("file", relative.IsEmpty() ? FString() : FString::FromPath(file)).AddString("state", State).AddUInt("types", Types)
-			.AddUInt("problems", Problems).AddBool("update", bUpdate));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "lock")
+			.AddString("verb", "schema-lock")
+			.AddString("module", module)
+			.AddString("file", relative.IsEmpty() ? FString() : FString::FromPath(file))
+			.AddString("state", State)
+			.AddUInt("types", Types)
+			.AddUInt("problems", Problems)
+			.AddBool("update", bUpdate));
 	};
 
 	if (!bEngine && game == nullptr)
@@ -612,8 +684,12 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		const FString why = DescribeMissingGameModule(Context);
 		if (bUpdate)
 		{
-			return Context.Fail(ExitProblems, FString::Format("schema-lock --update: {}; a lock written now would hold none of its types, "
-				"so nothing is written", why));
+			return Context.Fail(
+				ExitProblems,
+				FString::Format(
+					"schema-lock --update: {}; a lock written now would hold none of its types, "
+					"so nothing is written",
+					why));
 		}
 		Context.PrintError(FString::Format("warning: {}: the project's schema lock is not checked (TYPE002)", why));
 		report("skipped", FString::Format("{}: the schema lock is not checked", why), 0u, 0u);
@@ -625,22 +701,27 @@ int32 RunSchemaLock (CCommandletContext& Context)
 	// counts of the module's registrar (refused at registration) and Core's errors cover a refused entry it holds no name of.
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const std::vector<FString> refusedNames = FindRefusedLockTypes(registry, module);
-	const uint32 refused = std::max(static_cast<uint32>(refusedNames.size()), bEngine ? registry.GetErrorCount() : game->GetRefusedTypeCount());
+	const uint32 refused = std::max(
+		static_cast<uint32>(refusedNames.size()), bEngine ? registry.GetErrorCount() : game->GetRefusedTypeCount());
 	if (refused != 0u)
 	{
-		const FString message = FString::Format("{} of {}'s types {} refused by the type registry ({}the last error: {})", refused, module,
-			refused == 1u ? "was" : "were", refusedNames.empty() ? FString() : FString::Format("{}; ", JoinNames(refusedNames)),
+		const FString message = FString::Format(
+			"{} of {}'s types {} refused by the type registry ({}the last error: {})", refused, module,
+			refused == 1u ? "was" : "were",
+			refusedNames.empty() ? FString() : FString::Format("{}; ", JoinNames(refusedNames)),
 			registry.GetLastErrorText());
 		if (bUpdate)
 		{
-			return Context.Fail(ExitProblems, FString::Format("schema-lock --update: {}; fix them first: nothing is written", message));
+			return Context.Fail(
+				ExitProblems, FString::Format("schema-lock --update: {}; fix them first: nothing is written", message));
 		}
 		Context.PrintError("warning: " + message + ": their entries in the lock are checked as gone");
 	}
 
 	// What the committed lock says against the code: TYPE002 each (the one check `validate` runs too).
 	const FStringView subject = Context.GetMountName();
-	type_verbs::SCommittedLockCheck check = CheckCommittedLock(registry, module, Context.GetMountRoot(), subject, bEngine, !bUpdate);
+	type_verbs::SCommittedLockCheck check =
+		CheckCommittedLock(registry, module, Context.GetMountRoot(), subject, bEngine, !bUpdate);
 	const reflect::SSchemaLock& live = check.Live;
 	const uint32 typeCount = static_cast<uint32>(live.Types.size());
 	const std::optional<FString>& current = check.Current;
@@ -650,7 +731,8 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		SDiagnostic error;
 		if (!reflect::EmitSchemaLock(live, text, &error))
 		{
-			return Context.Fail(ExitProblems, FString::Format("schema-lock: {}'s lock cannot be written: {}", module, error.Message));
+			return Context.Fail(
+				ExitProblems, FString::Format("schema-lock: {}'s lock cannot be written: {}", module, error.Message));
 		}
 	}
 
@@ -669,9 +751,12 @@ int32 RunSchemaLock (CCommandletContext& Context)
 				problem.File = relative;
 				PrintProblem(Context, problem);
 			}
-			return Context.Fail(ExitProblems, FString::Format("schema-lock --update: {} problem{} (TYPE002) of the code itself, which no lock "
-				"can fix: fix the code first (meta::FormerTypeNames, meta::FormerNames); nothing is written", selfProblems.size(),
-				selfProblems.size() == 1u ? "" : "s"));
+			return Context.Fail(
+				ExitProblems,
+				FString::Format(
+					"schema-lock --update: {} problem{} (TYPE002) of the code itself, which no lock "
+					"can fix: fix the code first (meta::FormerTypeNames, meta::FormerNames); nothing is written",
+					selfProblems.size(), selfProblems.size() == 1u ? "" : "s"));
 		}
 		// The person accepts what the old lock held and the code no longer has (or a lock that did not parse): each said, then
 		// written over. A lock that was not there is no news.
@@ -679,36 +764,52 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		{
 			for (const SDiagnostic& problem : problems)
 			{
-				Context.PrintError(FString::Format("note: written over: {}{}", problem.FieldPath.IsEmpty() ? FString()
-					: FString::Format("{}: ", problem.FieldPath), problem.Message));
+				Context.PrintError(FString::Format(
+					"note: written over: {}{}",
+					problem.FieldPath.IsEmpty() ? FString() : FString::Format("{}: ", problem.FieldPath),
+					problem.Message));
 			}
 		}
 		if (typeCount == 0u)
 		{
 			if (!current.has_value() && !Exists(file))
 			{
-				report("none", FString::Format("{} registers no named reflected type: it has no schema lock", module), 0u, 0u);
+				report(
+					"none", FString::Format("{} registers no named reflected type: it has no schema lock", module), 0u,
+					0u);
 				return ExitSuccess;
 			}
 			// A module with no named type has no lock file (§6.6): the old one goes, through the provider.
 			const FString setting = assets::SAssetEditorSettings::FromConfig(Context.GetConfig()).VcsProvider;
-			const std::unique_ptr<assets::IVcsProvider> provider = assets::MakeVcsProvider(setting, FString::FromPath(Context.GetMountRoot()));
+			const std::unique_ptr<assets::IVcsProvider> provider =
+				assets::MakeVcsProvider(setting, FString::FromPath(Context.GetMountRoot()));
 			const FString files[] = { FString::FromPath(file) };
 			if (provider == nullptr)
 			{
-				return Context.Fail(ExitProblems, FString::Format("schema-lock --update: no VCS provider to remove {}", DisplayPath(file)));
+				return Context.Fail(
+					ExitProblems,
+					FString::Format("schema-lock --update: no VCS provider to remove {}", DisplayPath(file)));
 			}
 			if (const assets::SVcsResult result = provider->Delete(files); result.Error != assets::EVcsError::None)
 			{
-				return Context.Fail(ExitProblems, FString::Format("schema-lock --update: VCS002 the VCS refused to remove {}: {}", DisplayPath(file),
-					result.Message));
+				return Context.Fail(
+					ExitProblems,
+					FString::Format(
+						"schema-lock --update: VCS002 the VCS refused to remove {}: {}", DisplayPath(file),
+						result.Message));
 			}
-			report("removed", FString::Format("{} registers no named reflected type: {} removed", module, DisplayPath(file)), 0u, 0u);
+			report(
+				"removed",
+				FString::Format("{} registers no named reflected type: {} removed", module, DisplayPath(file)), 0u, 0u);
 			return ExitSuccess;
 		}
 		if (current.has_value() && *current == text)
 		{
-			report("unchanged", FString::Format("{} is up to date ({} type{}): nothing written", DisplayPath(file), typeCount, typeCount == 1u ? "" : "s"),
+			report(
+				"unchanged",
+				FString::Format(
+					"{} is up to date ({} type{}): nothing written", DisplayPath(file), typeCount,
+					typeCount == 1u ? "" : "s"),
 				typeCount, 0u);
 			return ExitSuccess;
 		}
@@ -717,7 +818,10 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		{
 			return Context.Fail(ExitProblems, "schema-lock --update: " + writeError);
 		}
-		report("written", FString::Format("{} written ({} type{} of {})", DisplayPath(file), typeCount, typeCount == 1u ? "" : "s", module),
+		report(
+			"written",
+			FString::Format(
+				"{} written ({} type{} of {})", DisplayPath(file), typeCount, typeCount == 1u ? "" : "s", module),
 			typeCount, 0u);
 		return ExitSuccess;
 	}
@@ -728,24 +832,37 @@ int32 RunSchemaLock (CCommandletContext& Context)
 	}
 	if (!problems.empty())
 	{
-		report(bReadable ? "broken" : "unreadable", FString::Format("{}: {} problem{} (TYPE002): the code no longer matches the lock", DisplayPath(file),
-			problems.size(), problems.size() == 1u ? "" : "s"), typeCount, static_cast<uint32>(problems.size()));
+		report(
+			bReadable ? "broken" : "unreadable",
+			FString::Format(
+				"{}: {} problem{} (TYPE002): the code no longer matches the lock", DisplayPath(file), problems.size(),
+				problems.size() == 1u ? "" : "s"),
+			typeCount, static_cast<uint32>(problems.size()));
 		return ExitProblems;
 	}
 	if (typeCount == 0u)
 	{
 		// A lock left from types no file names any more (no TYPE002 above): no failure, but it should go.
-		report(current.has_value() ? FStringView("stale") : FStringView("none"), current.has_value()
-			? FString::Format("{} registers no named reflected type: {} is left over (schema-lock --update{} removes it)", module,
-				DisplayPath(file), bEngine ? " --engine" : "")
-			: FString::Format("{} registers no named reflected type: it has no schema lock", module), 0u, 0u);
+		report(
+			current.has_value() ? FStringView("stale") : FStringView("none"),
+			current.has_value()
+				? FString::Format(
+					"{} registers no named reflected type: {} is left over (schema-lock --update{} removes it)",
+					module, DisplayPath(file), bEngine ? " --engine" : "")
+				: FString::Format("{} registers no named reflected type: it has no schema lock", module),
+			0u, 0u);
 		return ExitSuccess;
 	}
 	// The lock holds. Types, fields and entries added since are no violation; --update records them.
 	const bool bCurrent = current.has_value() && *current == text;
-	report(bCurrent ? "upToDate" : "holds", bCurrent ? FString::Format("{} holds ({} type{})", DisplayPath(file), typeCount, typeCount == 1u ? "" : "s")
-		: FString::Format("{} holds ({} type{}); it does not list what was added since: schema-lock --update{} records it", DisplayPath(file),
-			typeCount, typeCount == 1u ? "" : "s", bEngine ? " --engine" : ""), typeCount, 0u);
+	report(
+		bCurrent ? "upToDate" : "holds",
+		bCurrent
+			? FString::Format("{} holds ({} type{})", DisplayPath(file), typeCount, typeCount == 1u ? "" : "s")
+			: FString::Format(
+				"{} holds ({} type{}); it does not list what was added since: schema-lock --update{} records it",
+				DisplayPath(file), typeCount, typeCount == 1u ? "" : "s", bEngine ? " --engine" : ""),
+		typeCount, 0u);
 	return ExitSuccess;
 }
 }

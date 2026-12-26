@@ -10,6 +10,7 @@ namespace
 constexpr FStringLiteral Quotes = "\"'";
 }
 
+
 bool TryParseKeyValue (FStringView Line, FStringView* OutKey, FStringView* OutValue)
 {
 	const FStringView trimmed = Line.TrimStartAndEnd();

@@ -39,7 +39,8 @@ TEST(BoundedWaits, ALoadThatCompletesInTimeGivesLoadNowsAnswerWithoutCountingALo
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
 	EXPECT_EQ(world.TextOf(slot), "within");
 
-	const TAssetPtr<test::STestBlob> typed = test::LoadNowWithin(world.Get(), TSoftAssetRef<test::STestBlob> { a }, 10.0);
+	const TAssetPtr<test::STestBlob> typed =
+		test::LoadNowWithin(world.Get(), TSoftAssetRef<test::STestBlob> { a }, 10.0);
 	ASSERT_TRUE(typed.IsValid());
 	EXPECT_EQ(typed->Text, "within");
 

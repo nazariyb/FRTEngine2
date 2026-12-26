@@ -54,7 +54,12 @@ inline bool FailCustomRead (FString* OutMessage, FStringView Message)
 // first, the shortest text of a few floats rounds twice and lands one ulp off (0x15ae43fd, "7.038531e-26", reads back
 // as 0x15ae43fe). What from_chars does not take whole (.inf, .nan, a value out of a float's range) is narrowed from
 // AsDouble's double.
-inline bool ReadFloatSequence (HDataNode Node, float* Out, uint32 MinCount, uint32 Count, FString* OutMessage,
+inline bool ReadFloatSequence (
+	HDataNode Node,
+	float* Out,
+	uint32 MinCount,
+	uint32 Count,
+	FString* OutMessage,
 	FStringView Message)
 {
 	if (!Node.IsSequence() || Node.GetCount() < MinCount || Node.GetCount() > Count)
@@ -75,8 +80,8 @@ inline bool ReadFloatSequence (HDataNode Node, float* Out, uint32 MinCount, uint
 			const FStringView text = item.GetText();
 			const FStringView number = text.StartsWith('+') ? text.RightChop(1u) : text;
 			float parsed = 0.f;
-			const std::from_chars_result read = std::from_chars(number.GetData(), number.GetData() + number.Len(), parsed,
-				std::chars_format::general);
+			const std::from_chars_result read =
+				std::from_chars(number.GetData(), number.GetData() + number.Len(), parsed, std::chars_format::general);
 			if (read.ec == std::errc() && read.ptr == number.GetData() + number.Len())
 			{
 				result = parsed;
@@ -122,12 +127,14 @@ inline uint32 ReadFloats (std::span<const uint8> Bytes, float* Out, uint32 Count
 
 // ---- SColor ----
 
+
 struct SColorOps
 {
 	static bool ReadTree (HDataNode Node, void* Value, FString* OutMessage)
 	{
 		float channels[4] = { 1.f, 1.f, 1.f, 1.f };
-		if (!ReadFloatSequence(Node, channels, 3u, 4u, OutMessage, "a color is a sequence of 3 or 4 numbers: [r, g, b, a]"))
+		if (!ReadFloatSequence(
+			Node, channels, 3u, 4u, OutMessage, "a color is a sequence of 3 or 4 numbers: [r, g, b, a]"))
 		{
 			return false;
 		}
@@ -173,6 +180,7 @@ struct SColorOps
 
 // ---- Vector2f, Vector3f ----
 
+
 template <typename TVector, uint32 Count>
 struct TVectorOps
 {
@@ -182,7 +190,8 @@ struct TVectorOps
 	static bool ReadTree (HDataNode Node, void* Value, FString* OutMessage)
 	{
 		float components[Count];
-		const FStringView message = Count == 2u ? FStringView("a 2D vector is a sequence of 2 numbers: [x, y]")
+		const FStringView message = Count == 2u
+			? FStringView("a 2D vector is a sequence of 2 numbers: [x, y]")
 			: FStringView("a 3D vector is a sequence of 3 numbers: [x, y, z]");
 		if (!ReadFloatSequence(Node, components, Count, Count, OutMessage, message))
 		{
@@ -216,10 +225,7 @@ struct TVectorOps
 		return read;
 	}
 
-	static void WriteCooked (const void* Value, std::vector<uint8>& Out)
-	{
-		WriteFloats(Components(Value), Count, Out);
-	}
+	static void WriteCooked (const void* Value, std::vector<uint8>& Out) { WriteFloats(Components(Value), Count, Out); }
 
 	static bool Equals (const void* A, const void* B)
 	{
@@ -238,14 +244,17 @@ struct TVectorOps
 	static constexpr SCustomOps Ops { &ReadTree, &WriteTree, &ReadCooked, &WriteCooked, &Equals, nullptr, nullptr };
 };
 
+
 using SVector2fOps = TVectorOps<Vector2f, 2u>;
 using SVector3fOps = TVectorOps<Vector3f, 3u>;
 
-static_assert(sizeof(Vector2f) == 2u * sizeof(float) && sizeof(Vector3f) == 3u * sizeof(float),
+static_assert(
+	sizeof(Vector2f) == 2u * sizeof(float) && sizeof(Vector3f) == 3u * sizeof(float),
 	"the vector ops read the components as a float array");
 
 
 // ---- math::STransform ----
+
 
 struct STransformOps
 {
@@ -257,7 +266,8 @@ struct STransformOps
 			return true;
 		}
 		float components[3];
-		if (!ReadFloatSequence(node, components, 3u, 3u, OutMessage,
+		if (!ReadFloatSequence(
+			node, components, 3u, 3u, OutMessage,
 			"a transform is { Translation: [x, y, z], Rotation: [x, y, z], Scale: [x, y, z] }"))
 		{
 			return false;
@@ -270,14 +280,15 @@ struct STransformOps
 	{
 		if (!Node.IsMap())
 		{
-			return FailCustomRead(OutMessage, "a transform is { Translation: [x, y, z], Rotation: [x, y, z], Scale: [x, y, z] }");
+			return FailCustomRead(
+				OutMessage, "a transform is { Translation: [x, y, z], Rotation: [x, y, z], Scale: [x, y, z] }");
 		}
 		math::STransform& transform = *static_cast<math::STransform*>(Value);
 		Vector3f translation = transform.GetTranslation();
 		Vector3f rotation = transform.GetRotation();
 		Vector3f scale = transform.GetScale();
-		if (!ReadVector(Node, "Translation", translation, OutMessage) || !ReadVector(Node, "Rotation", rotation, OutMessage)
-			|| !ReadVector(Node, "Scale", scale, OutMessage))
+		if (!ReadVector(Node, "Translation", translation, OutMessage)
+			|| !ReadVector(Node, "Rotation", rotation, OutMessage) || !ReadVector(Node, "Scale", scale, OutMessage))
 		{
 			return false;
 		}
@@ -290,11 +301,10 @@ struct STransformOps
 	static bool WriteTree (const void* Value, CDataTreeBuilder& Out)
 	{
 		const math::STransform& transform = *static_cast<const math::STransform*>(Value);
-		return Out.BeginMap(0u, 0u, ECollectionStyle::Flow)
-			&& Out.Key("Translation", 0u, 0u) && WriteFloatSequence(&transform.GetTranslation().x, 3u, Out)
-			&& Out.Key("Rotation", 0u, 0u) && WriteFloatSequence(&transform.GetRotation().x, 3u, Out)
-			&& Out.Key("Scale", 0u, 0u) && WriteFloatSequence(&transform.GetScale().x, 3u, Out)
-			&& Out.End();
+		return Out.BeginMap(0u, 0u, ECollectionStyle::Flow) && Out.Key("Translation", 0u, 0u)
+			&& WriteFloatSequence(&transform.GetTranslation().x, 3u, Out) && Out.Key("Rotation", 0u, 0u)
+			&& WriteFloatSequence(&transform.GetRotation().x, 3u, Out) && Out.Key("Scale", 0u, 0u)
+			&& WriteFloatSequence(&transform.GetScale().x, 3u, Out) && Out.End();
 	}
 
 	static uint32 ReadCooked (std::span<const uint8> Bytes, void* Value)
@@ -334,6 +344,7 @@ struct STransformOps
 
 // ---- SGuid ----
 
+
 struct SGuidOps
 {
 	static bool ReadTree (HDataNode Node, void* Value, FString* OutMessage)
@@ -352,7 +363,8 @@ struct SGuidOps
 	{
 		const assets::SGuid& guid = *static_cast<const assets::SGuid*>(Value);
 		const FString text = guid.ToString();
-		return Out.Scalar(text.View(), guid.HasNumericText() ? EScalarStyle::DoubleQuoted : EScalarStyle::Plain, 0u, 0u);
+		return Out.Scalar(
+			text.View(), guid.HasNumericText() ? EScalarStyle::DoubleQuoted : EScalarStyle::Plain, 0u, 0u);
 	}
 
 	static uint32 ReadCooked (std::span<const uint8> Bytes, void* Value)
@@ -372,7 +384,8 @@ struct SGuidOps
 
 	static bool Equals (const void* A, const void* B)
 	{
-		return std::memcmp(static_cast<const assets::SGuid*>(A)->Bytes, static_cast<const assets::SGuid*>(B)->Bytes,
+		return std::memcmp(
+			static_cast<const assets::SGuid*>(A)->Bytes, static_cast<const assets::SGuid*>(B)->Bytes,
 			assets::SGuid::Size) == 0;
 	}
 
@@ -382,8 +395,11 @@ struct SGuidOps
 		return true;
 	}
 
-	static constexpr SCustomOps Ops { &ReadTree, &WriteTree, &ReadCooked, &WriteCooked, &Equals, &StringTypeDesc, &GetTag };
+	static constexpr SCustomOps Ops {
+		&ReadTree, &WriteTree, &ReadCooked, &WriteCooked, &Equals, &StringTypeDesc, &GetTag
+	};
 };
+
 
 template <typename T>
 inline constexpr STypeDesc CustomTypeDesc {};
@@ -412,11 +428,13 @@ template <> inline constexpr bool IsCustomValueType<math::STransform> = true;
 template <> inline constexpr bool IsCustomValueType<assets::SGuid> = true;
 }
 
+
 template <typename T>
 struct TTypeDescOf<T, std::enable_if_t<detail::IsCustomValueType<T>>>
 {
 	static constexpr const STypeDesc* Value = &detail::CustomTypeDesc<T>;
 };
+
 
 // Every custom value type Core registers, in registration order. Vector4f and Quaternion, which M5 decision 9 listed,
 // stay out until those C++ types exist in the engine (M5 cross-piece review; design §6.3.2 on disk).

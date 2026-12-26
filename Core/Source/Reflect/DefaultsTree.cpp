@@ -31,14 +31,22 @@ struct SDefaultImports
 	}
 };
 
+
 struct SNoImports final : SCookSink
 {
-	uint32 ImportIndex (assets::SAssetId64 /*Target*/, assets::EDepFlags /*Flags*/) override { return cooked::NullImportIndex; }
+	virtual uint32 ImportIndex (assets::SAssetId64 /*Target*/, assets::EDepFlags /*Flags*/) override
+	{
+		return cooked::NullImportIndex;
+	}
 };
 }
 
 
-std::unique_ptr<CDataTree> MakeDefaultsTree (CTypeRegistry& Registry, TypeId Type, const void* Instance, std::span<const uint8> CookImage,
+std::unique_ptr<CDataTree> MakeDefaultsTree (
+	CTypeRegistry& Registry,
+	TypeId Type,
+	const void* Instance,
+	std::span<const uint8> CookImage,
 	FString& OutError)
 {
 	// Both variants are compared: Cook strips EditorOnly fields (CookImage is Cook's), so a field only the Dev variant
@@ -50,7 +58,8 @@ std::unique_ptr<CDataTree> MakeDefaultsTree (CTypeRegistry& Registry, TypeId Typ
 	const bool bWritten = WriteDefaultValueTree(Type, Instance, *tree, treeOptions, &treeReport);
 	std::vector<uint8> devImage;
 	SDefaultImports devImports;
-	const bool bDevImage = cooked::WriteValue(Registry, Type, Instance, cooked::EVariant::Dev,
+	const bool bDevImage = cooked::WriteValue(
+		Registry, Type, Instance, cooked::EVariant::Dev,
 		cooked::SReferenceSink { &devImports, &SDefaultImports::ImportIndex }, devImage);
 	SNoImports noImports;
 	SWalkReport cookReport;
@@ -59,7 +68,8 @@ std::unique_ptr<CDataTree> MakeDefaultsTree (CTypeRegistry& Registry, TypeId Typ
 	{
 		fromTree.clear();
 		cookReport = {};
-		return WriteCookedFromDefaults(Type, tree->GetRoot(), {}, noImports, fromTree, Variant, treeOptions, &cookReport)
+		return WriteCookedFromDefaults(
+			Type, tree->GetRoot(), {}, noImports, fromTree, Variant, treeOptions, &cookReport)
 			&& std::ranges::equal(fromTree, Expected);
 	};
 	const bool bCook = bWritten && !tree->IsEmpty() && cooksTo(cooked::EVariant::Cook, CookImage);
@@ -70,15 +80,18 @@ std::unique_ptr<CDataTree> MakeDefaultsTree (CTypeRegistry& Registry, TypeId Typ
 	}
 	// The report of the step that failed: the tree's write, a cook, or none when the Dev write itself failed.
 	const SWalkReport& report = !bWritten ? treeReport : cookReport;
-	const SDiagnostic* first = report.Diagnostics.empty() || (bCook && !bDevImage) ? nullptr : &report.Diagnostics.front();
-	OutError = FString::Format("its C++ default value has no faithful text form{} ({}{}{}): the defaults tree workers cook from "
+	const SDiagnostic* first =
+		report.Diagnostics.empty() || (bCook && !bDevImage) ? nullptr : &report.Diagnostics.front();
+	OutError = FString::Format(
+		"its C++ default value has no faithful text form{} ({}{}{}): the defaults tree workers cook from "
 		"would differ from the instance (M6 decision 15)",
 		bCook ? FStringView(" in the dev variant, which keeps EditorOnly fields") : FStringView(),
 		first != nullptr ? first->FieldPath.View() : FStringView(),
 		first != nullptr && !first->FieldPath.IsEmpty() ? FStringView(": ") : FStringView(),
 		first != nullptr ? first->Message.View()
 			: bCook && !bDevImage ? FStringView("its default value cannot be written in the dev variant")
-			: FStringView("its text cooks to other bytes, as a null reference in an engaged optional or a string-map entry does: "
+			: FStringView(
+				"its text cooks to other bytes, as a null reference in an engaged optional or a string-map entry does: "
 				"written ~, read as absent"));
 	return nullptr;
 }

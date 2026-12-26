@@ -101,6 +101,7 @@ enum class EIoCodec : uint8
 	GDeflate,   // M12: GPU bulk in paks; until then every backend refuses it (bRefused: the load fails, M8 decision 17)
 };
 
+
 // An open file of a backend. Opaque; 0 is none.
 struct HIoFile
 {
@@ -109,6 +110,7 @@ struct HIoFile
 	[[nodiscard]] constexpr bool IsValid () const noexcept { return Value != 0u; }
 	constexpr bool operator== (const HIoFile&) const noexcept = default;
 };
+
 
 // One issued batch. Opaque, unique within the backend's lifetime; 0 is none.
 struct HIoBatch
@@ -119,26 +121,28 @@ struct HIoBatch
 	constexpr bool operator== (const HIoBatch&) const noexcept = default;
 };
 
+
 // One read: Size at most the backend's GetMaxReadBytes() (§8.6 "Set-up and limits"); with a backend codec (M12),
 // independently decodable.
 struct SIoRead
 {
-	HIoFile File;                        // file source
-	uint64 Offset = 0u;                  // in the file; 64-bit, no 2 GB cap
-	const void* SourceMemory = nullptr;  // memory source of a GPU write (M8 decision 3), alive until its group is reported;
-	                                     // null for a file read
-	uint32 Size = 0u;                    // stored bytes to read
-	uint32 RawSize = 0u;                 // bytes after the backend's codec; equals Size with EIoCodec::None
+	HIoFile File;                         // file source
+	uint64 Offset = 0u;                   // in the file; 64-bit, no 2 GB cap
+	const void* SourceMemory = nullptr;   // memory source of a GPU write (M8 decision 3), alive until its group is reported;
+										  // null for a file read
+	uint32 Size = 0u;                     // stored bytes to read
+	uint32 RawSize = 0u;                  // bytes after the backend's codec; equals Size with EIoCodec::None
 	EIoCodec Codec = EIoCodec::None;
-	void* Memory = nullptr;              // CPU destination of RawSize bytes (a CAssetHeap block), or
-	void* NativeResource = nullptr;      // GPU destination, a resource created in COMMON (see "GPU destinations")
-	uint64 BufferOffset = 0u;            // GPU destination: offset in a buffer
-	uint16 FirstSubresource = 0u;        // GPU destination: texture subresources
+	void* Memory = nullptr;           // CPU destination of RawSize bytes (a CAssetHeap block), or
+	void* NativeResource = nullptr;   // GPU destination, a resource created in COMMON (see "GPU destinations")
+	uint64 BufferOffset = 0u;         // GPU destination: offset in a buffer
+	uint16 FirstSubresource = 0u;     // GPU destination: texture subresources
 	uint16 SubresourceCount = 0u;
-	uint32 RegionTop = 0u;               // a texture write's rows [RegionTop, RegionBottom) of subresource FirstSubresource
-	uint32 RegionBottom = 0u;            // (a band, M8 decision 23); 0 / 0: whole subresources (see "GPU destinations")
-	uint64 CancelTag = 0u;               // (LoadEpoch << 32) | slot index: the only cancel key
+	uint32 RegionTop = 0u;      // a texture write's rows [RegionTop, RegionBottom) of subresource FirstSubresource
+	uint32 RegionBottom = 0u;   // (a band, M8 decision 23); 0 / 0: whole subresources (see "GPU destinations")
+	uint64 CancelTag = 0u;      // (LoadEpoch << 32) | slot index: the only cancel key
 };
+
 
 // The status of one group of a batch. Group indexes the batch's GroupEnds; FirstFailure is the index into the batch's
 // Reads of the group's first failed read (a missing file, a short read, a refused destination or codec, a cancel),
@@ -157,9 +161,10 @@ struct SIoGroupStatus
 	bool bFailed = false;
 	uint32 FirstFailure = 0u;
 	bool bRefused = false;     // after FirstFailure, so the positional initializers { Group, bFailed, FirstFailure } keep
-	                           // their meaning
+							   // their meaning
 	bool bCancelled = false;   // last, so { Group, bFailed, FirstFailure, bRefused } keep theirs
 };
+
 
 /**
  * Where a backend reports finished groups. Called on the backend's I/O thread (CBlockingIoBackend: the calling thread,
@@ -179,6 +184,7 @@ protected:
 	~IIoCompletionSink () = default;
 };
 
+
 // The fence the direct queue waits on before using a GPU destination (M8). Opaque native objects.
 struct SNativeFence
 {
@@ -186,20 +192,22 @@ struct SNativeFence
 	uint64 Value = 0u;
 };
 
+
 // What a backend did since it was created. Counts at the moment of the call where so marked.
 struct SIoBackendStats
 {
 	uint64 FilesOpened = 0u;
-	uint64 FilesOpen = 0u;       // now
+	uint64 FilesOpen = 0u;   // now
 	uint64 OpenFailures = 0u;
 	uint64 BatchesIssued = 0u;
 	uint64 ReadsIssued = 0u;
-	uint64 BytesRead = 0u;       // stored bytes of reads that succeeded
+	uint64 BytesRead = 0u;   // stored bytes of reads that succeeded
 	uint64 GroupsFailed = 0u;
 	uint64 CancelCalls = 0u;
-	uint32 ReadsInFlight = 0u;   // now
-	uint32 GroupsInFlight = 0u;  // now
+	uint32 ReadsInFlight = 0u;    // now
+	uint32 GroupsInFlight = 0u;   // now
 };
+
 
 // How a host's backend is configured (CAssetStage reads the [Assets] keys, decision 38).
 struct SIoBackendDesc
@@ -208,6 +216,7 @@ struct SIoBackendDesc
 	bool bDisableGpuDecompression = false;   // [Assets] GpuDecompression=Off
 	uint32 StagingMB = 128u;                 // [Assets] IoStagingMB
 };
+
 
 class IIoBackend
 {
@@ -240,7 +249,10 @@ public:
 	 * before it returns. Reads and GroupEnds are copied; Sink must outlive the batch's last report. The dispatcher's
 	 * owner thread.
 	 */
-	virtual HIoBatch Issue (std::span<const SIoRead> Reads, std::span<const uint32> GroupEnds, EIoPriority Priority,
+	virtual HIoBatch Issue (
+		std::span<const SIoRead> Reads,
+		std::span<const uint32> GroupEnds,
+		EIoPriority Priority,
 		IIoCompletionSink& Sink) = 0;
 
 	// Cancels every read in flight whose (CancelTag & TagMask) == TagValue, on every queue (see the comment above).
@@ -257,6 +269,7 @@ public:
 	[[nodiscard]] virtual SIoBackendStats GetStats () const = 0;
 };
 
+
 // The synchronous backend, platform::CBlockingIoBackend (decision 13): AssetTool, the cooker and Core-Test. A6 defines it
 // (Platform/BlockingIoBackend.cpp).
 [[nodiscard]] FRT_CORE_API std::unique_ptr<IIoBackend> CreateBlockingIoBackend ();
@@ -265,5 +278,7 @@ public:
 // branch until then (decision 17). A6 defines it (Platform/Windows/HostIoBackendWindows.cpp), D6b replaces its body.
 // Null when the host cannot read through it - a missing DirectStorage file or entry point (decision 18) - with the
 // message naming it in OutError when given, which the host shows as its start-up error before it stops.
-[[nodiscard]] FRT_CORE_API std::unique_ptr<IIoBackend> CreateHostIoBackend (const SIoBackendDesc& Desc, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::unique_ptr<IIoBackend> CreateHostIoBackend (
+	const SIoBackendDesc& Desc,
+	FString* OutError = nullptr);
 }

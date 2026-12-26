@@ -28,14 +28,36 @@
 #include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
 
+
 // Reflected types for the Types lists (M5): a base, a type derived from it, and an unrelated one.
 namespace rulestypes
 {
-struct SItem { int32 Price = 1; };
-struct SSword : SItem { int32 Edge = 2; };
-struct SShield { int32 Block = 3; };
-struct SOtherItem { int32 Weight = 4; };   // a second type whose short name is Item
+struct SItem
+{
+	int32 Price = 1;
+};
+
+
+struct SSword : SItem
+{
+	int32 Edge = 2;
+};
+
+
+struct SShield
+{
+	int32 Block = 3;
+};
+
+
+// A second type whose short name is Item.
+struct SOtherItem
+{
+	int32 Weight = 4;
+};
 }
+
+
 FRT_DECLARE_TYPE(rulestypes::SItem, "RulesTest.Item");
 FRT_DECLARE_TYPE(rulestypes::SSword, "RulesTest.Sword");
 FRT_DECLARE_TYPE(rulestypes::SShield, "RulesTest.Shield");
@@ -53,6 +75,7 @@ FRT_REFLECT_STRUCT(rulestypes::SOtherItem, meta::DataAsset)
 	FRT_FIELD(Weight)
 FRT_REFLECT_END()
 
+
 // A settings type whose fields are not all Analyze-relevant: Mode is, Lod is not. Model.Gltf's frt.GltfSettings was this
 // case until M9a made every field of it relevant (decision 11); no Core importer's settings type is one since.
 namespace rulestypes
@@ -63,11 +86,14 @@ struct SPartlySettings
 	frt::FString Lod;
 };
 }
+
+
 FRT_DECLARE_TYPE(rulestypes::SPartlySettings, "RulesTest.PartlySettings");
 FRT_REFLECT_STRUCT(rulestypes::SPartlySettings, meta::ImporterSettings)
 	FRT_FIELD(Mode, meta::AnalyzeRelevant)
 	FRT_FIELD(Lod)
 FRT_REFLECT_END()
+
 
 // Settings types two levels deep (M9c decision 31's derived matching): Leaf derives from Mid, which derives from Base.
 namespace rulestypes
@@ -76,15 +102,21 @@ struct SBaseSettings
 {
 	frt::FString Shape;
 };
+
+
 struct SMidSettings : SBaseSettings
 {
 	frt::FString Colour;
 };
+
+
 struct SLeafSettings : SMidSettings
 {
 	frt::FString Finish;
 };
 }
+
+
 FRT_DECLARE_TYPE(rulestypes::SBaseSettings, "RulesTest.BaseSettings");
 FRT_DECLARE_TYPE(rulestypes::SMidSettings, "RulesTest.MidSettings");
 FRT_DECLARE_TYPE(rulestypes::SLeafSettings, "RulesTest.LeafSettings");
@@ -111,15 +143,22 @@ namespace
 {
 SRuleFileOrigin MountOrigin (FStringView Mount = "Project")
 {
-	return SRuleFileOrigin { FString(Mount), JoinMountPath(Mount, FStringView()), FString("Config/Assets.yml"), ERuleFileLevel::Mount };
+	return SRuleFileOrigin {
+		FString(Mount), JoinMountPath(Mount, FStringView()), FString("Config/Assets.yml"), ERuleFileLevel::Mount
+	};
 }
 
 SRuleFileOrigin FolderOrigin (FStringView FolderMountPath = "/Project/Art")
 {
-	return SRuleFileOrigin { FString("Project"), FString(FolderMountPath), FString("Content/Art/Assets.yml"), ERuleFileLevel::Folder };
+	return SRuleFileOrigin {
+		FString("Project"), FString(FolderMountPath), FString("Content/Art/Assets.yml"), ERuleFileLevel::Folder
+	};
 }
 
-std::shared_ptr<const CRuleFile> Parse (FStringView Text, std::vector<SDiagnostic>& OutDiagnostics, const SRuleFileOrigin& Origin = MountOrigin())
+std::shared_ptr<const CRuleFile> Parse (
+	FStringView Text,
+	std::vector<SDiagnostic>& OutDiagnostics,
+	const SRuleFileOrigin& Origin = MountOrigin())
 {
 	return CRuleFile::Parse(Text, Origin, OutDiagnostics);
 }
@@ -142,10 +181,9 @@ std::vector<SDiagnostic> ParseErrors (FStringView Text, const SRuleFileOrigin& O
 
 bool HasError (std::span<const SDiagnostic> Diagnostics, uint32 Line, FStringView Needle)
 {
-	return std::any_of(Diagnostics.begin(), Diagnostics.end(), [&] (const SDiagnostic& Diagnostic)
-	{
-		return Diagnostic.Line == Line && Diagnostic.Message.Contains(Needle);
-	});
+	return std::any_of(
+		Diagnostics.begin(), Diagnostics.end(),
+		[&] (const SDiagnostic& Diagnostic) { return Diagnostic.Line == Line && Diagnostic.Message.Contains(Needle); });
 }
 
 // The §3.5.3 project example, minus nothing: every section a mount file may hold.
@@ -289,7 +327,8 @@ TEST(RulesParse, TheSpecsFullExampleParsesIntoNormalisedEntries)
 	EXPECT_EQ(first->Text, "{ Match: [ \"UI/**/*.{png,tga}\" ], Preset: \"Texture/UI\", Labels: [ \"UI\" ] }");
 	const SRuleListEntry* sponza = FindEntry(*file, "Rule", 3u);
 	ASSERT_NE(sponza, nullptr);
-	EXPECT_EQ(sponza->Text, "{ Match: [ \"Models/Sponza/textures/*.jpg\" ], For: Texture, Settings: { MaxSize: 2048 } }");
+	EXPECT_EQ(
+		sponza->Text, "{ Match: [ \"Models/Sponza/textures/*.jpg\" ], For: Texture, Settings: { MaxSize: 2048 } }");
 	const SRuleListEntry* audio = FindEntry(*file, "Rule", 5u);
 	ASSERT_NE(audio, nullptr);
 	EXPECT_EQ(audio->Text, "{ Match: [ \"Audio/**\" ], Targets: { Win64-Headless: { Cook: Never } } }");
@@ -308,15 +347,20 @@ TEST(RulesParse, TheSpecsFullExampleParsesIntoNormalisedEntries)
 	EXPECT_EQ(FindEntry(*file, "Validation.Naming")->Text, "{ Type: frt.Texture, Pattern: \"T_*\" }");
 	EXPECT_EQ(FindEntry(*file, "Safety", 6u)->Text, "GuestProcesses: false");
 	// M5: DataTable names Core's reflected frt.DataTable now, so it is written canonically.
-	EXPECT_EQ(FindEntry(*file, "PrimaryAssetTypes", 1u)->Text, "{ Type: frt.DataTable, Directories: [ \"Data/**\" ], Cook: Always }");
+	EXPECT_EQ(
+		FindEntry(*file, "PrimaryAssetTypes", 1u)->Text,
+		"{ Type: frt.DataTable, Directories: [ \"Data/**\" ], Cook: Always }");
 }
 
 TEST(RulesParse, TheRulesHashIgnoresCommentsLayoutAndLinesButNotRules)
 {
-	constexpr FStringLiteral Base = "FormatVersion: 1\nScan:\n  Exclude: [ \"Docs/**\" ]\nRules:\n  - { Match: \"*.png\", Cook: Never }\n";
-	constexpr FStringLiteral Reformatted = "# a comment\n\nFormatVersion: 1   # trailing\n\nScan:\n  Exclude:\n    - 'Docs/**'\n"
+	constexpr FStringLiteral Base =
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"Docs/**\" ]\nRules:\n  - { Match: \"*.png\", Cook: Never }\n";
+	constexpr FStringLiteral Reformatted =
+		"# a comment\n\nFormatVersion: 1   # trailing\n\nScan:\n  Exclude:\n    - 'Docs/**'\n"
 		"Rules:\n  - Match: \"*.png\"\n    Cook: never\n";
-	constexpr FStringLiteral Changed = "FormatVersion: 1\nScan:\n  Exclude: [ \"Docs/**\" ]\nRules:\n  - { Match: \"*.png\", Cook: Always }\n";
+	constexpr FStringLiteral Changed =
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"Docs/**\" ]\nRules:\n  - { Match: \"*.png\", Cook: Always }\n";
 	std::vector<SDiagnostic> diagnostics;
 	const auto base = Parse(Base, diagnostics);
 	const auto reformatted = Parse(Reformatted, diagnostics);
@@ -336,45 +380,58 @@ TEST(RulesParse, TheRulesHashIgnoresCommentsLayoutAndLinesButNotRules)
 TEST(RulesParse, EveryErrorIsARule001WithItsPositionAndRejectsTheFile)
 {
 	const std::vector<SDiagnostic> errors = ParseErrors(
-		"FormatVersion: 1\n"                                    // 1
-		"Scan:\n"                                               // 2
-		"  Exclude: [ \"[unclosed\" ]\n"                        // 3 bad glob
-		"  Ignore: [ \"x\" ]\n"                                 // 4 unknown key
-		"Importers:\n"                                          // 5
-		"  Exclude: [ Model.Gltff ]\n"                          // 6 unknown importer
-		"Presets:\n"                                            // 7
-		"  Texture/Bad: { ColorSpace: Purple, MaxSize: big }\n" // 8 bad enum value, bad int
-		"  Nope/Bad: { }\n"                                     // 9 unknown importer
-		"  Raw/Bad: { }\n"                                      // 10 importer without settings
-		"Rules:\n"                                              // 11
-		"  - Match: \"*.png\"\n"                                // 12
-		"    Final: yes\n"                                      // 13 not a bool
-		"    Colour: Red\n"                                     // 14 unknown rule key
-		"  - Match: \"*.png\"\n"                                // 15
-		"    Settings: { MaxSize: 1 }\n"                        // 16 Settings without For
-		"  - Type: frt.Textur\n"                                // 17 unknown engine type
-		"  - Type: frt.Texture\n"                               // 18
-		"    Importer: Raw\n"                                   // 19 a Type rule cannot set Importer
-		"  - Match: \"*.ogg\"\n"                                // 20
-		"    Targets: { Win32: { Cook: Never } }\n"             // 21 unknown target
-		"  - Match: \"*.ogg\"\n"                                // 22
-		"    Cook: Sometimes\n"                                 // 23 unknown cook rule
-		"    Chunk: 70000\n"                                    // 24 out of range
-		"Validation:\n"                                         // 25
-		"  ref010: Info\n"                                      // 26 not a code
-		"  REF010: Loud\n"                                      // 27 not a severity
-		"Extras: 1\n");                                         // 28 unknown section
+		"FormatVersion: 1\n"                                      // 1
+		"Scan:\n"                                                 // 2
+		"  Exclude: [ \"[unclosed\" ]\n"                          // 3 bad glob
+		"  Ignore: [ \"x\" ]\n"                                   // 4 unknown key
+		"Importers:\n"                                            // 5
+		"  Exclude: [ Model.Gltff ]\n"                            // 6 unknown importer
+		"Presets:\n"                                              // 7
+		"  Texture/Bad: { ColorSpace: Purple, MaxSize: big }\n"   // 8 bad enum value, bad int
+		"  Nope/Bad: { }\n"                                       // 9 unknown importer
+		"  Raw/Bad: { }\n"                                        // 10 importer without settings
+		"Rules:\n"                                                // 11
+		"  - Match: \"*.png\"\n"                                  // 12
+		"    Final: yes\n"                                        // 13 not a bool
+		"    Colour: Red\n"                                       // 14 unknown rule key
+		"  - Match: \"*.png\"\n"                                  // 15
+		"    Settings: { MaxSize: 1 }\n"                          // 16 Settings without For
+		"  - Type: frt.Textur\n"                                  // 17 unknown engine type
+		"  - Type: frt.Texture\n"                                 // 18
+		"    Importer: Raw\n"                                     // 19 a Type rule cannot set Importer
+		"  - Match: \"*.ogg\"\n"                                  // 20
+		"    Targets: { Win32: { Cook: Never } }\n"               // 21 unknown target
+		"  - Match: \"*.ogg\"\n"                                  // 22
+		"    Cook: Sometimes\n"                                   // 23 unknown cook rule
+		"    Chunk: 70000\n"                                      // 24 out of range
+		"Validation:\n"                                           // 25
+		"  ref010: Info\n"                                        // 26 not a code
+		"  REF010: Loud\n"                                        // 27 not a severity
+		"Extras: 1\n");                                           // 28 unknown section
 	const std::pair<uint32, FStringView> expected[] = {
-		{ 3u, "bad glob" }, { 4u, "unknown key 'Ignore'" }, { 6u, "unknown importer 'Model.Gltff'" }, { 8u, "'Purple' is not a ColorSpace value" },
-		{ 8u, "MaxSize must be a whole number" }, { 9u, "unknown importer 'Nope'" }, { 10u, "has no settings" }, { 13u, "Final must be true or false" },
-		{ 14u, "unknown key 'Colour'" }, { 16u, "Settings need 'For: <Importer>'" }, { 17u, "unknown engine type 'frt.Textur'" },
-		{ 19u, "cannot set Importer" }, { 21u, "unknown platform or target 'Win32'" }, { 23u, "'Sometimes' is not a cook rule" },
-		{ 24u, "Chunk must be between 0 and 65535" }, { 26u, "'ref010' is not a diagnostic code" }, { 27u, "'Loud' is not a severity" },
+		{ 3u, "bad glob" },
+		{ 4u, "unknown key 'Ignore'" },
+		{ 6u, "unknown importer 'Model.Gltff'" },
+		{ 8u, "'Purple' is not a ColorSpace value" },
+		{ 8u, "MaxSize must be a whole number" },
+		{ 9u, "unknown importer 'Nope'" },
+		{ 10u, "has no settings" },
+		{ 13u, "Final must be true or false" },
+		{ 14u, "unknown key 'Colour'" },
+		{ 16u, "Settings need 'For: <Importer>'" },
+		{ 17u, "unknown engine type 'frt.Textur'" },
+		{ 19u, "cannot set Importer" },
+		{ 21u, "unknown platform or target 'Win32'" },
+		{ 23u, "'Sometimes' is not a cook rule" },
+		{ 24u, "Chunk must be between 0 and 65535" },
+		{ 26u, "'ref010' is not a diagnostic code" },
+		{ 27u, "'Loud' is not a severity" },
 		{ 28u, "unknown section 'Extras'" },
 	};
 	for (const auto& [line, needle] : expected)
 	{
-		EXPECT_TRUE(HasError(errors, line, needle)) << "line " << line << ": " << needle.GetData() << DescribeDiagnostics(errors).CStr();
+		EXPECT_TRUE(HasError(errors, line, needle))
+			<< "line " << line << ": " << needle.GetData() << DescribeDiagnostics(errors).CStr();
 	}
 	EXPECT_EQ(errors.size(), std::size(expected)) << DescribeDiagnostics(errors).CStr();
 	for (const SDiagnostic& error : errors)
@@ -405,7 +462,8 @@ TEST(RulesParse, FolderFilesTakeNoMountSectionsAndNoMountPrefixes)
 		"Cook:\n"
 		"  Mode: AllIncluded\n"
 		"Safety: { IdLedger: true }\n"
-		"PrimaryAssetTypes: [ ]\n", folder);
+		"PrimaryAssetTypes: [ ]\n",
+		folder);
 	EXPECT_TRUE(HasError(errors, 3u, "cannot use the mount prefix '/Project/'"));
 	EXPECT_TRUE(HasError(errors, 4u, "mount-level section 'Cook'"));
 	EXPECT_TRUE(HasError(errors, 6u, "mount-level section 'Safety'"));
@@ -414,30 +472,44 @@ TEST(RulesParse, FolderFilesTakeNoMountSectionsAndNoMountPrefixes)
 
 	// A leading '/' that names no mount just anchors the pattern to the folder.
 	std::vector<SDiagnostic> diagnostics;
-	EXPECT_NE(Parse("FormatVersion: 1\nScan: { Exclude: [ \"/Scans/**\" ] }\n", diagnostics, folder), nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_NE(Parse("FormatVersion: 1\nScan: { Exclude: [ \"/Scans/**\" ] }\n", diagnostics, folder), nullptr)
+		<< DescribeDiagnostics(diagnostics).CStr();
 }
 
 TEST(RulesParse, AMountFileReachesOnlyItsOwnMountButTheEngineFileAnyMount)
 {
-	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nScan: { Exclude: [ \"/Engine/Fonts/**\" ] }\n"), 2u, "never to /Engine"));
-	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nRules: [ { Match: \"/Plugin.Foo/**\", Cook: Never } ]\n"), 2u, "never to /Plugin.Foo"));
+	EXPECT_TRUE(HasError(
+		ParseErrors("FormatVersion: 1\nScan: { Exclude: [ \"/Engine/Fonts/**\" ] }\n"), 2u, "never to /Engine"));
+	EXPECT_TRUE(HasError(
+		ParseErrors("FormatVersion: 1\nRules: [ { Match: \"/Plugin.Foo/**\", Cook: Never } ]\n"), 2u,
+		"never to /Plugin.Foo"));
 	std::vector<SDiagnostic> diagnostics;
-	EXPECT_NE(Parse("FormatVersion: 1\nScan: { Exclude: [ \"/Project/Docs/**\" ] }\n", diagnostics), nullptr) << DescribeDiagnostics(diagnostics).CStr();
-	EXPECT_NE(Parse("FormatVersion: 1\nScan: { Exclude: [ \"/Engine/Shaders/**\", \"/Project/Docs/**\", \"/Plugin.Foo/X/**\" ] }\n", diagnostics,
-		MountOrigin("Engine")), nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_NE(Parse("FormatVersion: 1\nScan: { Exclude: [ \"/Project/Docs/**\" ] }\n", diagnostics), nullptr)
+		<< DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_NE(
+		Parse(
+			"FormatVersion: 1\nScan: { Exclude: [ \"/Engine/Shaders/**\", \"/Project/Docs/**\", \"/Plugin.Foo/X/**\" ] }\n",
+			diagnostics, MountOrigin("Engine")),
+		nullptr)
+		<< DescribeDiagnostics(diagnostics).CStr();
 
 	// The engine owns the frt. types: its own file may not list one in Cook.CookedTags; a project's may.
-	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nCook:\n  CookedTags:\n    frt.Texture: [ Width ]\n", MountOrigin("Engine")), 4u,
+	EXPECT_TRUE(HasError(
+		ParseErrors("FormatVersion: 1\nCook:\n  CookedTags:\n    frt.Texture: [ Width ]\n", MountOrigin("Engine")), 4u,
 		"one of /Engine's own types"));
-	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nCook:\n  CookedTags:\n    frt.Texture: [ Depth ]\n"), 4u, "has no tag 'Depth'"));
-	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nCook: { Targets: [ Win64 ] }\n"), 2u, "unknown target 'Win64'"));
+	EXPECT_TRUE(HasError(
+		ParseErrors("FormatVersion: 1\nCook:\n  CookedTags:\n    frt.Texture: [ Depth ]\n"), 4u, "has no tag 'Depth'"));
+	EXPECT_TRUE(
+		HasError(ParseErrors("FormatVersion: 1\nCook: { Targets: [ Win64 ] }\n"), 2u, "unknown target 'Win64'"));
 }
 
 TEST(RulesParse, UnavailableImportersAreNoErrorAndEnumValuesFoldToTheirSpelling)
 {
 	std::vector<SDiagnostic> diagnostics;
-	const auto file = Parse("FormatVersion: 1\nPresets:\n  texture.psd/Flat: { colorspace: linear }\nRules:\n"
-		"  - { Match: \"*.csv\", Importer: datatable.csv }\n  - { Match: \"*.blend\", Importer: Model.Blender, Cook: auto }\n", diagnostics);
+	const auto file = Parse(
+		"FormatVersion: 1\nPresets:\n  texture.psd/Flat: { colorspace: linear }\nRules:\n"
+		"  - { Match: \"*.csv\", Importer: datatable.csv }\n  - { Match: \"*.blend\", Importer: Model.Blender, Cook: auto }\n",
+		diagnostics);
 	ASSERT_NE(file, nullptr) << DescribeDiagnostics(diagnostics).CStr();
 	EXPECT_EQ(FindEntry(*file, "Preset")->Text, "\"Texture.Psd/Flat\": { ColorSpace: Linear }");
 	EXPECT_EQ(FindEntry(*file, "Rule", 0u)->Text, "{ Match: [ \"*.csv\" ], Importer: DataTable.Csv }");
@@ -451,28 +523,42 @@ TEST(RulesParse, ForMayNameABaseOfTheImportersSettingsAndTheTextKeepsIt)
 	// .gltf too (another table than the importer's): the two rules hash apart. The other way round is RULE001, and so is a
 	// Model.Blender field under For: Model.Gltf.
 	std::vector<SDiagnostic> diagnostics;
-	const auto based = Parse("FormatVersion: 1\nRules:\n  - { Match: \"*.blend\", Importer: Model.Blender, For: Model.Gltf, Settings: { ScaleFactor: 2 } }\n",
+	const auto based = Parse(
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.blend\", Importer: Model.Blender, For: Model.Gltf, Settings: { ScaleFactor: 2 } }\n",
 		diagnostics);
 	ASSERT_NE(based, nullptr) << DescribeDiagnostics(diagnostics).CStr();
-	EXPECT_EQ(FindEntry(*based, "Rule")->Text, "{ Match: [ \"*.blend\" ], For: Model.Gltf, Importer: Model.Blender, Settings: { ScaleFactor: 2 } }");
-	const auto own = Parse("FormatVersion: 1\nRules:\n  - { Match: \"*.blend\", Importer: Model.Blender, Settings: { ScaleFactor: 2 } }\n", diagnostics);
+	EXPECT_EQ(
+		FindEntry(*based, "Rule")->Text,
+		"{ Match: [ \"*.blend\" ], For: Model.Gltf, Importer: Model.Blender, Settings: { ScaleFactor: 2 } }");
+	const auto own = Parse(
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.blend\", Importer: Model.Blender, Settings: { ScaleFactor: 2 } }\n",
+		diagnostics);
 	ASSERT_NE(own, nullptr) << DescribeDiagnostics(diagnostics).CStr();
-	EXPECT_EQ(FindEntry(*own, "Rule")->Text, "{ Match: [ \"*.blend\" ], Importer: Model.Blender, Settings: { ScaleFactor: 2 } }");
+	EXPECT_EQ(
+		FindEntry(*own, "Rule")->Text,
+		"{ Match: [ \"*.blend\" ], Importer: Model.Blender, Settings: { ScaleFactor: 2 } }");
 	EXPECT_NE(based->GetRulesHash(), own->GetRulesHash());
-	const auto shared = Parse("FormatVersion: 1\nRules:\n  - { Match: \"*.psd\", Importer: Texture.Psd, For: Texture, Settings: { MaxSize: 64 } }\n",
+	const auto shared = Parse(
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.psd\", Importer: Texture.Psd, For: Texture, Settings: { MaxSize: 64 } }\n",
 		diagnostics);
 	ASSERT_NE(shared, nullptr) << DescribeDiagnostics(diagnostics).CStr();
-	EXPECT_EQ(FindEntry(*shared, "Rule")->Text, "{ Match: [ \"*.psd\" ], Importer: Texture.Psd, Settings: { MaxSize: 64 } }")
+	EXPECT_EQ(
+		FindEntry(*shared, "Rule")->Text, "{ Match: [ \"*.psd\" ], Importer: Texture.Psd, Settings: { MaxSize: 64 } }")
 		<< "the importer's own table needs no For:";
 
-	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nRules:\n  - Match: \"*.gltf\"\n    Importer: Model.Gltf\n    For: Model.Blender\n"), 5u,
-		"For: Model.Blender does not share the settings of the rule's Importer: Model.Gltf"));
-	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nRules:\n  - Match: \"*.gltf\"\n    For: Model.Gltf\n    Settings: { Scene: Main }\n"), 5u,
-		"unknown Model.Gltf setting 'Scene'"));
+	EXPECT_TRUE(HasError(
+		ParseErrors(
+			"FormatVersion: 1\nRules:\n  - Match: \"*.gltf\"\n    Importer: Model.Gltf\n    For: Model.Blender\n"),
+		5u, "For: Model.Blender does not share the settings of the rule's Importer: Model.Gltf"));
+	EXPECT_TRUE(HasError(
+		ParseErrors(
+			"FormatVersion: 1\nRules:\n  - Match: \"*.gltf\"\n    For: Model.Gltf\n    Settings: { Scene: Main }\n"),
+		5u, "unknown Model.Gltf setting 'Scene'"));
 }
 
 
 // ---------------- Evaluation ----------------
+
 
 namespace
 {
@@ -499,12 +585,17 @@ struct SEngineFixture
 	}
 
 	// The scope of FolderMountPath with its own rule file given as text (nullopt: none).
-	std::shared_ptr<const SScanScope> Enter (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath, std::optional<FStringView> Text,
-		std::vector<SDiagnostic>* OutDiagnostics = nullptr, uint64* OutHash = nullptr)
+	std::shared_ptr<const SScanScope> Enter (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		std::optional<FStringView> Text,
+		std::vector<SDiagnostic>* OutDiagnostics = nullptr,
+		uint64* OutHash = nullptr)
 	{
 		uint64 hash = 0u;
 		std::vector<SDiagnostic> diagnostics;
-		std::shared_ptr<const SScanScope> scope = Engine->EnterFolderFromText(Parent, FolderMountPath, Text, hash, diagnostics);
+		std::shared_ptr<const SScanScope> scope =
+			Engine->EnterFolderFromText(Parent, FolderMountPath, Text, hash, diagnostics);
 		if (OutDiagnostics != nullptr)
 		{
 			*OutDiagnostics = diagnostics;
@@ -525,6 +616,7 @@ struct SEngineFixture
 	std::unique_ptr<CRulesEngine> Engine;
 };
 
+
 constexpr FStringLiteral EngineDefaults = R"(FormatVersion: 1
 Scan:
   Exclude: [ "/Engine/Shaders/**" ]
@@ -539,11 +631,13 @@ Rules:
 )";
 }
 
+
 TEST(RulesEngine, MembershipFollowsIncludeExcludeRawQuietAndTheImporterClaims)
 {
 	SEngineFixture fixture("Membership");
 	fixture.Tree.WriteEngineRules(EngineDefaults);
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Exclude: [ \"Docs/**\", \"*.psd\" ]\n  Quiet: [ \"license.txt\" ]\n  Raw: [ \"Data/Raw/**\" ]\n"
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"Docs/**\", \"*.psd\" ]\n  Quiet: [ \"license.txt\" ]\n  Raw: [ \"Data/Raw/**\" ]\n"
 		"Importers:\n  Exclude: [ Model.Gltf ]\nRules:\n  - { Match: \"Tables/*.csv\", Importer: Raw }\n  - { Match: \"*.blend\", Importer: Model.Blender }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
@@ -555,18 +649,23 @@ TEST(RulesEngine, MembershipFollowsIncludeExcludeRawQuietAndTheImporterClaims)
 	EXPECT_EQ(verdict("/Project/Art/Layered.PSD"), std::nullopt) << "globs compare under the portable fold";
 	EXPECT_EQ(verdict("/Project/Notes/license.txt"), (SFileVerdict { EFileClass::Unclaimed, true }));
 	EXPECT_EQ(verdict("/Project/Notes/todo.txt"), (SFileVerdict { EFileClass::Unclaimed, false }));
-	EXPECT_EQ(verdict("/Project/Data/Raw/blob.png"), (SFileVerdict { EFileClass::Raw, false })) << "Scan.Raw beats the extension claim";
+	EXPECT_EQ(verdict("/Project/Data/Raw/blob.png"), (SFileVerdict { EFileClass::Raw, false }))
+		<< "Scan.Raw beats the extension claim";
 	EXPECT_EQ(verdict("/Project/Tables/Ammo.csv"), (SFileVerdict { EFileClass::Raw, false })) << "a rule's Importer";
 	// §3.5.2: only Scan.Quiet silences RULE002; a disabled importer leaves the file Unclaimed and reported.
-	EXPECT_EQ(verdict("/Project/Models/Fox.gltf"), (SFileVerdict { EFileClass::Unclaimed, false })) << "a disabled importer is not quiet";
+	EXPECT_EQ(verdict("/Project/Models/Fox.gltf"), (SFileVerdict { EFileClass::Unclaimed, false }))
+		<< "a disabled importer is not quiet";
 	EXPECT_EQ(verdict("/Project/Models/license.txt"), (SFileVerdict { EFileClass::Unclaimed, true }));
-	const auto quietGltf = fixture.Enter(root, "/Project/Quiet", FStringView("FormatVersion: 1\nScan: { Quiet: [ \"*.gltf\" ] }\n"));
-	EXPECT_EQ(engine.Classify(*quietGltf, "/Project/Quiet/Fox.gltf"), (SFileVerdict { EFileClass::Unclaimed, true })) << "unless Scan.Quiet lists it";
+	const auto quietGltf =
+		fixture.Enter(root, "/Project/Quiet", FStringView("FormatVersion: 1\nScan: { Quiet: [ \"*.gltf\" ] }\n"));
+	EXPECT_EQ(engine.Classify(*quietGltf, "/Project/Quiet/Fox.gltf"), (SFileVerdict { EFileClass::Unclaimed, true }))
+		<< "unless Scan.Quiet lists it";
 	EXPECT_NE(engine.Explain(*root, "/Project/Models/Fox.gltf").Settings.Class, EFileClass::Asset);
 	EXPECT_EQ(verdict("/Project/Models/Fox.blend"), (SFileVerdict { EFileClass::Asset, false }))
 		<< "a rule's Importer: Model.Blender, available since M9c: a tool this machine lacks never leaves a file Unclaimed (decision 36)";
 	EXPECT_EQ(verdict("/Project/Thumbs.db"), std::nullopt) << "built-in excludes";
-	EXPECT_EQ(verdict("/Project/README.md"), (SFileVerdict { EFileClass::Unclaimed, true })) << "the engine's Quiet is every mount's fallback";
+	EXPECT_EQ(verdict("/Project/README.md"), (SFileVerdict { EFileClass::Unclaimed, true }))
+		<< "the engine's Quiet is every mount's fallback";
 
 	EXPECT_FALSE(engine.ShouldDescend(*root, "/Project/Docs"));
 	EXPECT_FALSE(engine.ShouldDescend(*root, "/Project/.git"));
@@ -574,7 +673,8 @@ TEST(RulesEngine, MembershipFollowsIncludeExcludeRawQuietAndTheImporterClaims)
 	EXPECT_TRUE(engine.ShouldDescend(*project, "/Project"));
 
 	// Include narrows per level: the project's and a folder's must both match.
-	const auto narrowed = fixture.Enter(root, "/Project/Ui", FStringView("FormatVersion: 1\nScan: { Include: [ \"*.png\" ] }\n"));
+	const auto narrowed =
+		fixture.Enter(root, "/Project/Ui", FStringView("FormatVersion: 1\nScan: { Include: [ \"*.png\" ] }\n"));
 	EXPECT_EQ(engine.Classify(*narrowed, "/Project/Ui/A.png"), (SFileVerdict { EFileClass::Asset, false }));
 	EXPECT_EQ(engine.Classify(*narrowed, "/Project/Ui/A.jpg"), std::nullopt);
 
@@ -592,16 +692,29 @@ TEST(RulesEngine, TheGlobQuickRejectNeverChangesAnAnswer)
 	// Literal runs are checked under the portable fold before a glob runs; a match in any segment, a folder match
 	// and a non-ASCII run must still be found, and a near miss rejected.
 	SEngineFixture fixture("QuickReject");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Exclude: [ \"**/REFERENCE/**\", \"*_Ä.*\", \"Temp\", \"Σx?.png\", \"Src/*.{psd,KRA}\", "
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"**/REFERENCE/**\", \"*_Ä.*\", \"Temp\", \"Σx?.png\", \"Src/*.{psd,KRA}\", "
 		"\"{Old,Bak}/**\", \"Tex{,_old}.png\", \"[Zz]ip/*\" ]\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
 	const std::pair<FStringView, bool> cases[] = {
-		{ "/Project/Art/reference/x.png", true }, { "/Project/Art/Referenc/x.png", false }, { "/Project/Art/x_ä.png", true },
-		{ "/Project/Art/x_a.png", false }, { "/Project/X_Ä.dir/y.png", true }, { "/Project/Old/TEMP/y.png", true },
-		{ "/Project/Keep/Temporary/y.png", false }, { "/Project/ςxy.png", true }, { "/Project/σx.png", false },
-		{ "/Project/Src/a.kra", true }, { "/Project/Src/a.kr", false }, { "/Project/bak/x.png", true }, { "/Project/Back/x.png", false },
-		{ "/Project/Docs/tex.png", true }, { "/Project/TEX_OLD.png", true }, { "/Project/Tex_new.png", false }, { "/Project/zip/a.png", true },
+		{ "/Project/Art/reference/x.png", true },
+		{ "/Project/Art/Referenc/x.png", false },
+		{ "/Project/Art/x_ä.png", true },
+		{ "/Project/Art/x_a.png", false },
+		{ "/Project/X_Ä.dir/y.png", true },
+		{ "/Project/Old/TEMP/y.png", true },
+		{ "/Project/Keep/Temporary/y.png", false },
+		{ "/Project/ςxy.png", true },
+		{ "/Project/σx.png", false },
+		{ "/Project/Src/a.kra", true },
+		{ "/Project/Src/a.kr", false },
+		{ "/Project/bak/x.png", true },
+		{ "/Project/Back/x.png", false },
+		{ "/Project/Docs/tex.png", true },
+		{ "/Project/TEX_OLD.png", true },
+		{ "/Project/Tex_new.png", false },
+		{ "/Project/zip/a.png", true },
 	};
 	for (const auto& [path, bExcluded] : cases)
 	{
@@ -614,26 +727,27 @@ TEST(RulesEngine, FieldsTakeTheFirstMatchingRuleDeepestFileFirstWithProvenance)
 	SEngineFixture fixture("Precedence");
 	fixture.Tree.WriteEngineRules(EngineDefaults);
 	fixture.Tree.WriteProjectRules(
-		"FormatVersion: 1\n"                                              // 1
-		"Rules:\n"                                                        // 2
-		"  - Match: \"*_n.*\"\n"                                          // 3
-		"    Preset: Texture/Normal\n"                                    // 4
-		"  - Match: \"Environment/**\"\n"                                 // 5
-		"    For: Texture\n"                                              // 6
-		"    Settings: { MaxSize: 4096, Mips: None }\n"                   // 7
-		"    Chunk: 2\n"                                                  // 8
-		"    Labels: [ Env ]\n");                                         // 9
+		"FormatVersion: 1\n"                              // 1
+		"Rules:\n"                                        // 2
+		"  - Match: \"*_n.*\"\n"                          // 3
+		"    Preset: Texture/Normal\n"                    // 4
+		"  - Match: \"Environment/**\"\n"                 // 5
+		"    For: Texture\n"                              // 6
+		"    Settings: { MaxSize: 4096, Mips: None }\n"   // 7
+		"    Chunk: 2\n"                                  // 8
+		"    Labels: [ Env ]\n");                         // 9
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	const auto foliage = fixture.Enter(project, "/Project/Environment/Foliage", FStringView(
-		"FormatVersion: 1\n"                                              // 1
-		"Rules:\n"                                                        // 2
-		"  - Match: \"*.{png,psd}\"\n"                                    // 3
-		"    For: Texture\n"                                              // 4
-		"    Settings: { MaxSize: 1024 }\n"                               // 5
-		"    Labels: [ Foliage, env ]\n"                                  // 6
-		"  - Match: \"Trees/**\"\n"                                       // 7
-		"    Chunk: 1\n"));                                               // 8
+	const auto foliage = fixture.Enter(
+		project, "/Project/Environment/Foliage",
+		FStringView("FormatVersion: 1\n"          // 1
+			"Rules:\n"                            // 2
+			"  - Match: \"*.{png,psd}\"\n"        // 3
+			"    For: Texture\n"                  // 4
+			"    Settings: { MaxSize: 1024 }\n"   // 5
+			"    Labels: [ Foliage, env ]\n"      // 6
+			"  - Match: \"Trees/**\"\n"           // 7
+			"    Chunk: 1\n"));                   // 8
 
 	const SEffectiveFileSettings bark = engine.ResolveFile(*foliage, "/Project/Environment/Foliage/Trees/Bark_n.png");
 	ASSERT_NE(bark.Importer, nullptr);
@@ -641,10 +755,12 @@ TEST(RulesEngine, FieldsTakeTheFirstMatchingRuleDeepestFileFirstWithProvenance)
 	EXPECT_EQ(bark.Class, EFileClass::Asset);
 	EXPECT_EQ(FindSetting(bark, "MaxSize"), "1024") << "the folder file is consulted first";
 	EXPECT_EQ(FindSetting(bark, "ColorSpace"), "Normal") << "a later, outer rule still sets what nothing set before";
-	EXPECT_EQ(FindSetting(bark, "Mips"), "Box") << "the project's Texture/Normal preset rule comes before its Environment rule";
+	EXPECT_EQ(FindSetting(bark, "Mips"), "Box")
+		<< "the project's Texture/Normal preset rule comes before its Environment rule";
 	EXPECT_EQ(FindSetting(bark, "Compression"), "None");
 	EXPECT_EQ(bark.Chunk, 1u);
-	EXPECT_EQ(bark.RuleLabels, (std::vector<FString> { "Foliage", "env" })) << "labels accumulate, once each under the fold, first spelling kept";
+	EXPECT_EQ(bark.RuleLabels, (std::vector<FString> { "Foliage", "env" }))
+		<< "labels accumulate, once each under the fold, first spelling kept";
 
 	const SProvenance* maxSize = FindProvenance(bark, "MaxSize");
 	ASSERT_NE(maxSize, nullptr);
@@ -671,18 +787,21 @@ TEST(RulesEngine, FieldsTakeTheFirstMatchingRuleDeepestFileFirstWithProvenance)
 	EXPECT_EQ(FindSetting(ground, "MaxSize"), "4096");
 	EXPECT_EQ(FindSetting(ground, "Mips"), "None");
 	EXPECT_EQ(FindSetting(ground, "ColorSpace"), "Srgb") << "the engine's fallback rule and preset";
-	EXPECT_EQ(FindProvenance(ground, "ColorSpace")->File, "Config/Assets.yml") << "the engine file relative to its owner root";
+	EXPECT_EQ(FindProvenance(ground, "ColorSpace")->File, "Config/Assets.yml")
+		<< "the engine file relative to its owner root";
 	EXPECT_EQ(ground.Chunk, 2u);
 
 	// The cheap form resolves the same values without provenance.
-	const SEffectiveFileSettings cheap = engine.ResolveFile(*foliage, "/Project/Environment/Foliage/Trees/Bark_n.png", {}, false);
+	const SEffectiveFileSettings cheap =
+		engine.ResolveFile(*foliage, "/Project/Environment/Foliage/Trees/Bark_n.png", {}, false);
 	EXPECT_TRUE(cheap.Provenance.empty());
 	ASSERT_EQ(cheap.Settings.Values.size(), bark.Settings.Values.size());
 	for (uint32 i = 0u; i < cheap.Settings.Values.size(); ++i)
 	{
 		EXPECT_EQ(cheap.Settings.Values[i].Text, bark.Settings.Values[i].Text);
 	}
-	EXPECT_EQ(cheap.Settings.AnalyzeHash, bark.Settings.AnalyzeHash) << "the same Analyze-relevant values without provenance";
+	EXPECT_EQ(cheap.Settings.AnalyzeHash, bark.Settings.AnalyzeHash)
+		<< "the same Analyze-relevant values without provenance";
 	EXPECT_NE(cheap.Settings.AnalyzeHash, 0u) << "every texture setting is Analyze-relevant since M8 (decision 25)";
 }
 
@@ -690,14 +809,17 @@ TEST(RulesEngine, FinalStopsOuterFilesAndSettingsBeatPresetsInsideOneRule)
 {
 	SEngineFixture fixture("Final");
 	fixture.Tree.WriteEngineRules(EngineDefaults);
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"**\", Cook: EditorOnly, Labels: [ Outer ] }\n");
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"**\", Cook: EditorOnly, Labels: [ Outer ] }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	const auto legacy = fixture.Enter(project, "/Project/Legacy", FStringView(
-		"FormatVersion: 1\nRules:\n"
-		"  - { Match: \"*.png\", Preset: Texture/Normal, For: Texture, Settings: { ColorSpace: Linear }, Labels: [ Old ] }\n"
-		"  - { Match: \"Frozen/**\", Cook: Never, Final: true }\n"
-		"  - { Match: \"**\", Chunk: 7 }\n"));
+	const auto legacy = fixture.Enter(
+		project, "/Project/Legacy",
+		FStringView(
+			"FormatVersion: 1\nRules:\n"
+			"  - { Match: \"*.png\", Preset: Texture/Normal, For: Texture, Settings: { ColorSpace: Linear }, Labels: [ Old ] }\n"
+			"  - { Match: \"Frozen/**\", Cook: Never, Final: true }\n"
+			"  - { Match: \"**\", Chunk: 7 }\n"));
 
 	const SEffectiveFileSettings frozen = engine.ResolveFile(*legacy, "/Project/Legacy/Frozen/A.png");
 	EXPECT_EQ(FindSetting(frozen, "ColorSpace"), "Linear") << "the rule's Settings beat its preset";
@@ -717,7 +839,8 @@ TEST(RulesEngine, FinalStopsOuterFilesAndSettingsBeatPresetsInsideOneRule)
 	EXPECT_EQ(explanation.Chain[0].Origin.File, "Content/Legacy/Assets.yml");
 	EXPECT_EQ(explanation.Chain[1].Origin.File, "Config/Assets.yml");
 	EXPECT_EQ(explanation.Chain[2].Origin.MountName, "Engine");
-	const bool bFinalNoted = std::any_of(explanation.Notes.begin(), explanation.Notes.end(),
+	const bool bFinalNoted = std::any_of(
+		explanation.Notes.begin(), explanation.Notes.end(),
 		[] (const FString& Note) { return Note.Contains("Final rule 2 (Content/Legacy/Assets.yml:4)"); });
 	EXPECT_TRUE(bFinalNoted) << (explanation.Notes.empty() ? "" : explanation.Notes.front().CStr());
 }
@@ -726,7 +849,8 @@ TEST(RulesEngine, PresetsResolveInnermostFirstAndExplainNotesTheShadowing)
 {
 	SEngineFixture fixture("Presets");
 	fixture.Tree.WriteEngineRules(EngineDefaults);
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  Texture/Color: { ColorSpace: Linear, MaxSize: 512 }\n");
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nPresets:\n  Texture/Color: { ColorSpace: Linear, MaxSize: 512 }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
 	const auto engineRoot = fixture.Open("/Engine");
@@ -743,13 +867,15 @@ TEST(RulesEngine, PresetsResolveInnermostFirstAndExplainNotesTheShadowing)
 	const SRuleExplanation explanation = engine.Explain(*project, "/Project/A.png");
 	const bool bShadowNoted = std::any_of(explanation.Notes.begin(), explanation.Notes.end(), [] (const FString& Note)
 	{
-		return Note.Contains("Texture/Color defined at Config/Assets.yml:3") && Note.Contains("shadows the one at Config/Assets.yml:7");
+		return Note.Contains("Texture/Color defined at Config/Assets.yml:3")
+			&& Note.Contains("shadows the one at Config/Assets.yml:7");
 	});
 	EXPECT_TRUE(bShadowNoted) << (explanation.Notes.empty() ? "no notes" : explanation.Notes.front().CStr());
 
 	// A preset no file of the chain defines is a RULE001 when the file is bound, and contributes nothing.
 	std::vector<SDiagnostic> diagnostics;
-	const auto unknown = fixture.Enter(project, "/Project/Ui", FStringView("FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Preset: Texture/UI }\n"),
+	const auto unknown = fixture.Enter(
+		project, "/Project/Ui", FStringView("FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Preset: Texture/UI }\n"),
 		&diagnostics);
 	ASSERT_EQ(CountCode(diagnostics, Rule001), 1u) << DescribeDiagnostics(diagnostics).CStr();
 	EXPECT_EQ(diagnostics[0].Line, 3u);
@@ -761,7 +887,8 @@ TEST(RulesEngine, PresetsResolveInnermostFirstAndExplainNotesTheShadowing)
 TEST(RulesEngine, SettingsApplyOnlyToImportersOfTheSameTable)
 {
 	SEngineFixture fixture("Tables");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nRules:\n"
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n"
 		"  - { Match: \"Ui/**\", For: Texture, Settings: { MaxSize: 256 }, Cook: Always, Labels: [ Ui ] }\n"
 		"  - { Match: \"Ui/**\", For: Model.Gltf, Settings: { ScaleFactor: 0.01 } }\n");
 	CRulesEngine& engine = fixture.Start();
@@ -779,7 +906,8 @@ TEST(RulesEngine, SettingsApplyOnlyToImportersOfTheSameTable)
 
 TEST(RulesEngine, TargetBlocksBeatPlatformBlocksBeatPlainFields)
 {
-	constexpr FStringLiteral Rules = "FormatVersion: 1\nRules:\n"
+	constexpr FStringLiteral Rules =
+		"FormatVersion: 1\nRules:\n"
 		"  - Match: \"Audio/**\"\n"
 		"    Cook: Always\n"
 		"    For: Texture\n"
@@ -807,7 +935,8 @@ TEST(RulesEngine, TargetBlocksBeatPlatformBlocksBeatPlainFields)
 TEST(RulesEngine, TypeAndLabelSelectorsWaitForAnalyzeAndNeverChangeTheImporter)
 {
 	SEngineFixture fixture("Selectors");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nRules:\n"
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n"
 		"  - { Type: frt.Texture, Label: Prototype, Cook: DevelopmentOnly }\n"
 		"  - { Type: Texture, Chunk: 4, Final: true }\n"
 		"  - { Match: \"*.png\", Importer: Raw }\n"
@@ -840,8 +969,10 @@ TEST(RulesEngine, ProjectPluginAndEngineRulesStayInTheirMounts)
 {
 	SEngineFixture fixture("Scoping");
 	fixture.Tree.WriteEngineRules("FormatVersion: 1\nRules:\n  - { Match: \"**\", Labels: [ EngineFallback ] }\n");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nScan: { Exclude: [ \"Secret/**\" ] }\nRules:\n  - { Match: \"**\", Cook: Never, Labels: [ ProjectRule ] }\n");
-	fixture.Tree.WritePluginRules("Ворота", "FormatVersion: 1\nRules:\n  - { Match: \"**\", Chunk: 9, Labels: [ PluginRule ] }\n");
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nScan: { Exclude: [ \"Secret/**\" ] }\nRules:\n  - { Match: \"**\", Cook: Never, Labels: [ ProjectRule ] }\n");
+	fixture.Tree.WritePluginRules(
+		"Ворота", "FormatVersion: 1\nRules:\n  - { Match: \"**\", Chunk: 9, Labels: [ PluginRule ] }\n");
 	fixture.Tree.WritePluginContent("Ворота", "A.png");
 	CRulesEngine& engine = fixture.Start();
 	const auto plugin = fixture.Open("/Plugin.Ворота");
@@ -861,7 +992,8 @@ TEST(RulesEngine, ProjectPluginAndEngineRulesStayInTheirMounts)
 	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Secret/A.png").Class, EFileClass::Excluded);
 
 	const SEffectiveFileSettings engineFile = engine.ResolveFile(*engineRoot, "/Engine/A.png");
-	EXPECT_EQ(engineFile.RuleLabels, (std::vector<FString> { "EngineFallback" })) << "no other mount's rules reach /Engine";
+	EXPECT_EQ(engineFile.RuleLabels, (std::vector<FString> { "EngineFallback" }))
+		<< "no other mount's rules reach /Engine";
 	EXPECT_EQ(engineFile.CookRule, ECookRule::Auto);
 }
 
@@ -874,7 +1006,8 @@ TEST(RulesEngine, AMalformedFileKeepsTheLastGoodRulesAndAColdOneContributesNothi
 	// Cold start with a broken file: the parent's scope, RulesHash 0, RULE001.
 	std::vector<SDiagnostic> diagnostics;
 	uint64 hash = 1u;
-	const auto cold = fixture.Enter(project, "/Project/Art", FStringView("FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Nope } ]\n"),
+	const auto cold = fixture.Enter(
+		project, "/Project/Art", FStringView("FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Nope } ]\n"),
 		&diagnostics, &hash);
 	EXPECT_EQ(cold, project);
 	EXPECT_EQ(hash, 0u);
@@ -885,20 +1018,25 @@ TEST(RulesEngine, AMalformedFileKeepsTheLastGoodRulesAndAColdOneContributesNothi
 
 	// A good version, then a broken edit: the good rules stay, with their hash, and RULE001 is reported.
 	uint64 goodHash = 0u;
-	const auto good = fixture.Enter(project, "/Project/Art", FStringView("FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Never } ]\n"),
+	const auto good = fixture.Enter(
+		project, "/Project/Art", FStringView("FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Never } ]\n"),
 		nullptr, &goodHash);
 	EXPECT_NE(goodHash, 0u);
 	EXPECT_EQ(engine.ResolveFile(*good, "/Project/Art/A.png").CookRule, ECookRule::Never);
 	uint64 brokenHash = 0u;
-	const auto broken = fixture.Enter(project, "/Project/Art", FStringView("FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Never, Oops: 1 } ]\n"),
-		&diagnostics, &brokenHash);
+	const auto broken = fixture.Enter(
+		project, "/Project/Art",
+		FStringView("FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Never, Oops: 1 } ]\n"), &diagnostics,
+		&brokenHash);
 	EXPECT_EQ(brokenHash, goodHash);
 	EXPECT_EQ(CountCode(diagnostics, Rule001), 1u);
 	EXPECT_EQ(engine.ResolveFile(*broken, "/Project/Art/A.png").CookRule, ECookRule::Never);
 
 	// The listing shows the last good entries and the latest errors.
 	const SRulesListing listing = engine.GetListing();
-	const auto art = std::find_if(listing.Files.begin(), listing.Files.end(), [] (const SRuleFileListing& File) { return File.Origin.FolderMountPath == "/Project/Art"; });
+	const auto art = std::find_if(
+		listing.Files.begin(), listing.Files.end(),
+		[] (const SRuleFileListing& File) { return File.Origin.FolderMountPath == "/Project/Art"; });
 	ASSERT_NE(art, listing.Files.end());
 	EXPECT_TRUE(art->bMalformed);
 	EXPECT_EQ(art->RulesHash, goodHash);
@@ -964,9 +1102,11 @@ TEST(RulesEngine, MountFilesLoadOnceReportTheirProblemsAtTheMountRootAndReloadOn
 	std::vector<SDiagnostic> reloadDiagnostics;
 	const auto reloaded = engine.OpenFolderScope("/Project", reloadDiagnostics);
 	EXPECT_EQ(CountCode(reloadDiagnostics, Rule001), 1u) << "the project file is still broken";
-	EXPECT_EQ(FindSetting(engine.ResolveFile(*reloaded, "/Project/A.png"), "ColorSpace"), "Srgb") << "the importer default";
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*reloaded, "/Project/A.png"), "ColorSpace"), "Srgb")
+		<< "the importer default";
 	EXPECT_TRUE(FindProvenance(engine.ResolveFile(*reloaded, "/Project/A.png"), "ColorSpace")->File.IsEmpty());
-	EXPECT_EQ(engine.ResolveFile(*root, "/Project/A.png").CookRule, ECookRule::Never) << "a scope keeps the rules it was made with";
+	EXPECT_EQ(engine.ResolveFile(*root, "/Project/A.png").CookRule, ECookRule::Never)
+		<< "a scope keeps the rules it was made with";
 }
 
 TEST(RulesEngine, OpenScopeOfASubtreeReadsItsAncestorsButNothingInsideAnExcludedFolder)
@@ -987,7 +1127,8 @@ TEST(RulesEngine, OpenScopeOfASubtreeReadsItsAncestorsButNothingInsideAnExcluded
 	EXPECT_FALSE(engine.ShouldDescend(*attic, "/Project/Attic/Box"));
 	EXPECT_EQ(engine.Classify(*attic, "/Project/Attic/Box/A.png"), std::nullopt);
 	const SRulesListing listing = engine.GetListing();
-	const bool bAtticRead = std::any_of(listing.Files.begin(), listing.Files.end(),
+	const bool bAtticRead = std::any_of(
+		listing.Files.begin(), listing.Files.end(),
 		[] (const SRuleFileListing& File) { return File.Origin.FolderMountPath == "/Project/Attic"; });
 	EXPECT_FALSE(bAtticRead) << "a rule file inside an excluded folder is never read";
 
@@ -1019,7 +1160,8 @@ TEST(RulesEngine, OpenFolderScopeIncludesTheFoldersOwnFileAndItsProblems)
 	EXPECT_EQ(rock.CookRule, ECookRule::Never) << "the folder's own file is part of its scope";
 
 	const auto root = engine.OpenFolderScope("/Project", diagnostics);
-	EXPECT_EQ(engine.ResolveFile(*root, "/Project/Rock.png").Chunk, 5u) << "a mount root's scope holds the content root's file";
+	EXPECT_EQ(engine.ResolveFile(*root, "/Project/Rock.png").Chunk, 5u)
+		<< "a mount root's scope holds the content root's file";
 
 	const auto bad = engine.OpenFolderScope("/Project/Art/Bad", diagnostics);
 	ASSERT_EQ(CountCode(diagnostics, Rule001), 1u) << "only the folder's own problems";
@@ -1036,16 +1178,20 @@ TEST(RulesEngine, TypesAndValidationFollowTheChain)
 {
 	SEngineFixture fixture("TypesValidation");
 	fixture.Tree.WriteEngineRules("FormatVersion: 1\nValidation: { RULE002: Info, REF007: Warning }\n");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ frt.Mesh ]\nValidation: { RULE002: Error }\n");
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nTypes:\n  Exclude: [ frt.Mesh ]\nValidation: { RULE002: Error }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
 	EXPECT_TRUE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Texture));
 	EXPECT_FALSE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Mesh));
-	const auto onlyTextures = fixture.Enter(project, "/Project/Ui", FStringView("FormatVersion: 1\nTypes: { Include: [ Texture, Game.Icon ] }\n"
-		"Validation: { REF007: Info }\n"));
+	const auto onlyTextures = fixture.Enter(
+		project, "/Project/Ui",
+		FStringView("FormatVersion: 1\nTypes: { Include: [ Texture, Game.Icon ] }\n"
+			"Validation: { REF007: Info }\n"));
 	EXPECT_TRUE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Texture));
 	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Model));
-	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Mesh)) << "an outer Exclude still wins";
+	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Mesh))
+		<< "an outer Exclude still wins";
 
 	SDiagnostic diagnostic;
 	diagnostic.Code = Rule002;
@@ -1075,8 +1221,10 @@ TEST(RulesEngine, TypesListsMatchReflectedTypesByNameWithTheirDerivedTypes)
 	fixture.Tree.WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ RulesTest.Item ]\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SSword>(),
-		test::TypeDescOf<rulestypes::SShield>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SSword>(),
+		test::TypeDescOf<rulestypes::SShield>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId item = test::CScopedTestTypes::Find<rulestypes::SItem>();
 	const reflect::TypeId sword = test::CScopedTestTypes::Find<rulestypes::SSword>();
@@ -1087,7 +1235,8 @@ TEST(RulesEngine, TypesListsMatchReflectedTypesByNameWithTheirDerivedTypes)
 	EXPECT_TRUE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Texture));
 
 	// Read while the types are registered: a short name resolves (written canonically), and Include admits only it.
-	const auto shields = fixture.Enter(project, "/Project/Shields", FStringView("FormatVersion: 1\nTypes: { Include: [ Shield ] }\n"));
+	const auto shields =
+		fixture.Enter(project, "/Project/Shields", FStringView("FormatVersion: 1\nTypes: { Include: [ Shield ] }\n"));
 	EXPECT_TRUE(engine.IsTypeIncluded(*shields, shield));
 	EXPECT_FALSE(engine.IsTypeIncluded(*shields, reflect::core_types::Get().Texture));
 	EXPECT_FALSE(engine.IsTypeIncluded(*shields, sword)) << "the outer Exclude still wins";
@@ -1115,14 +1264,17 @@ TEST(RulesEngine, ATypesListHashesAndMatchesTheSameWhetherItsGameTypesHadRegiste
 	const std::shared_ptr<const CRuleFile> fileBefore = Parse(text, diagnostics);
 	ASSERT_NE(fileBefore, nullptr) << DescribeDiagnostics(diagnostics).CStr();
 	{
-		const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SShield>(),
-			test::TypeDescOf<rulestypes::SOtherItem>() };
+		const test::CScopedTestTypes types {
+			test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SShield>(),
+			test::TypeDescOf<rulestypes::SOtherItem>()
+		};
 		ASSERT_TRUE(types.IsRegistered());
 		const auto after = fixture.Enter(project, "/Project/After", text);
 		EXPECT_EQ(engine.GetAnalyzeFilterHash(*after), beforeHash) << "the same lists as written";
 		const std::shared_ptr<const CRuleFile> fileAfter = Parse(text, diagnostics);
 		ASSERT_NE(fileAfter, nullptr) << DescribeDiagnostics(diagnostics).CStr();
-		EXPECT_EQ(fileAfter->GetRulesHash(), fileBefore->GetRulesHash()) << "the rules text takes the names as written too";
+		EXPECT_EQ(fileAfter->GetRulesHash(), fileBefore->GetRulesHash())
+			<< "the rules text takes the names as written too";
 		EXPECT_EQ(FindEntry(*fileAfter, "Types.Exclude")->Text, "\"Shield\"");
 
 		const reflect::TypeId shield = test::CScopedTestTypes::Find<rulestypes::SShield>();
@@ -1138,10 +1290,13 @@ TEST(RulesEngine, ATypesListHashesAndMatchesTheSameWhetherItsGameTypesHadRegiste
 TEST(RulesEngine, ExplainNamesWhatExcludedAFile)
 {
 	SEngineFixture fixture("ExplainExcluded");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Include: [ \"Art/**\", \"Ui/**\" ]\n  Exclude: [ \"**/Reference/**\" ]\n");
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nScan:\n  Include: [ \"Art/**\", \"Ui/**\" ]\n  Exclude: [ \"**/Reference/**\" ]\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	EXPECT_EQ(engine.Explain(*project, "/Project/Art/Reference/A.png").ExcludedBy, "Scan.Exclude \"**/Reference/**\" (Config/Assets.yml:4)");
+	EXPECT_EQ(
+		engine.Explain(*project, "/Project/Art/Reference/A.png").ExcludedBy,
+		"Scan.Exclude \"**/Reference/**\" (Config/Assets.yml:4)");
 	EXPECT_EQ(engine.Explain(*project, "/Project/Docs/A.png").ExcludedBy, "not in Scan.Include (Config/Assets.yml:3)");
 	EXPECT_EQ(engine.Explain(*project, "/Project/Art/A.png~").ExcludedBy, "a built-in exclude");
 	const SRuleExplanation excluded = engine.Explain(*project, "/Project/Docs/A.png");
@@ -1166,10 +1321,15 @@ TEST(RulesUnclaimed, UnclaimedFilesAreReportedOncePerFolderAndExtensionUnlessQui
 		EXPECT_EQ(diagnostic.Severity, ESeverity::Warning);
 	}
 	EXPECT_EQ(diagnostics[0].Subject, "/Project/Art");
-	EXPECT_EQ(diagnostics[0].Message, "no importer for .spp under /Project/Art (Bark.spp); list them in Scan.Quiet if they are not assets");
+	EXPECT_EQ(
+		diagnostics[0].Message,
+		"no importer for .spp under /Project/Art (Bark.spp); list them in Scan.Quiet if they are not assets");
 	EXPECT_EQ(diagnostics[1].Subject, "/Project/Art/Src");
-	EXPECT_TRUE(diagnostics[1].Message.StartsWith("no importer for files without an extension")) << diagnostics[1].Message.CStr();
-	EXPECT_EQ(diagnostics[2].Message, "no importer for .spp under /Project/Art/Src (3 files, e.g. Brick.spp); list them in Scan.Quiet if they are not assets");
+	EXPECT_TRUE(diagnostics[1].Message.StartsWith("no importer for files without an extension"))
+		<< diagnostics[1].Message.CStr();
+	EXPECT_EQ(
+		diagnostics[2].Message,
+		"no importer for .spp under /Project/Art/Src (3 files, e.g. Brick.spp); list them in Scan.Quiet if they are not assets");
 }
 
 
@@ -1182,7 +1342,9 @@ TEST(RulesCache, AListingRoundTripsThroughRulesCacheAndAnUnchangedOneIsNotRewrit
 	fixture.Tree.WriteProjectRules(FullExample);
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	fixture.Enter(project, "/Project/Тека \"q\"", FStringView("FormatVersion: 1\nRules: [ { Match: \"ж*.png\", Labels: [ \"Ліс\\tтабуляція\" ] } ]\n"));
+	fixture.Enter(
+		project, "/Project/Тека \"q\"",
+		FStringView("FormatVersion: 1\nRules: [ { Match: \"ж*.png\", Labels: [ \"Ліс\\tтабуляція\" ] } ]\n"));
 
 	SRulesListing listing = engine.GetListing();
 	ASSERT_EQ(listing.Files.size(), 3u);
@@ -1205,14 +1367,18 @@ TEST(RulesCache, AListingRoundTripsThroughRulesCacheAndAnUnchangedOneIsNotRewrit
 
 	const FString text = FormatRulesCache(listing);
 	EXPECT_TRUE(text.StartsWith("{\"format\":\"frt.rules.cache\",\"version\":1}\n"));
-	EXPECT_TRUE(text.Contains("{\"kind\":\"file\",\"mount\":\"Project\",\"folder\":\"/Project\",\"file\":\"Config/Assets.yml\",\"level\":\"Mount\""));
+	EXPECT_TRUE(text.Contains(
+		"{\"kind\":\"file\",\"mount\":\"Project\",\"folder\":\"/Project\",\"file\":\"Config/Assets.yml\",\"level\":\"Mount\""));
 
 	// What an older writer spelled with spaces is the same JSON.
-	ASSERT_TRUE(platform::WriteFileBytes(path, FStringView("{\"format\": \"frt.rules.cache\", \"version\": 1}\n").AsBytes()));
+	ASSERT_TRUE(
+		platform::WriteFileBytes(path, FStringView("{\"format\": \"frt.rules.cache\", \"version\": 1}\n").AsBytes()));
 	EXPECT_TRUE(ReadRulesCache(path).has_value());
-	ASSERT_TRUE(platform::WriteFileBytes(path, FStringView("{\"format\": \"frt.rules.cache\", \"version\": 2}\n").AsBytes()));
+	ASSERT_TRUE(
+		platform::WriteFileBytes(path, FStringView("{\"format\": \"frt.rules.cache\", \"version\": 2}\n").AsBytes()));
 	EXPECT_FALSE(ReadRulesCache(path).has_value());
-	ASSERT_TRUE(platform::WriteFileBytes(path, FStringView("{\"format\": \"frt.rules.cache\", \"version\": 1}\n{\"kind\": \"Rule\"}\n").AsBytes()));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		path, FStringView("{\"format\": \"frt.rules.cache\", \"version\": 1}\n{\"kind\": \"Rule\"}\n").AsBytes()));
 	EXPECT_FALSE(ReadRulesCache(path).has_value());
 }
 
@@ -1224,8 +1390,10 @@ TEST(RulesCache, AFolderNameWithAnUnpairedSurrogateRoundTrips)
 	const FStringView trail("\xED\xB0\x81", 3u);
 	SRulesListing listing;
 	SRuleFileListing file;
-	file.Origin = SRuleFileOrigin { "Project", FString("/Project/Art") + lead + "x", FString("Content/Art") + lead + "x/Assets.yml",
-		ERuleFileLevel::Folder };
+	file.Origin = SRuleFileOrigin {
+		"Project", FString("/Project/Art") + lead + "x", FString("Content/Art") + lead + "x/Assets.yml",
+		ERuleFileLevel::Folder
+	};
 	file.RulesHash = 0x0123456789abcdefull;
 	file.Entries.push_back(SRuleListEntry { "Rule", FString("Match: ") + trail + "*.png", 3u, 0 });
 	listing.Files.push_back(file);
@@ -1253,7 +1421,8 @@ TEST(RulesParse, DoubleSettingsMustBeFinite)
 		EXPECT_TRUE(HasError(errors, 3u, "ScaleFactor must be a finite number")) << DescribeDiagnostics(errors).CStr();
 	}
 	std::vector<SDiagnostic> diagnostics;
-	EXPECT_NE(Parse("FormatVersion: 1\nPresets:\n  Model.Gltf/Big: { ScaleFactor: 1e300 }\n", diagnostics), nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_NE(Parse("FormatVersion: 1\nPresets:\n  Model.Gltf/Big: { ScaleFactor: 1e300 }\n", diagnostics), nullptr)
+		<< DescribeDiagnostics(diagnostics).CStr();
 }
 
 TEST(RulesEngine, TheSemanticsHashCoversTheTargetAndIsStable)
@@ -1268,7 +1437,8 @@ TEST(RulesEngine, TheSemanticsHashCoversTheTargetAndIsStable)
 	EXPECT_EQ(none.GetSemanticsHash(), again.GetSemanticsHash()) << "the same build and target: the same hash";
 	EXPECT_NE(none.GetSemanticsHash(), d3d12.GetSemanticsHash());
 	EXPECT_NE(d3d12.GetSemanticsHash(), headless.GetSemanticsHash());
-	EXPECT_EQ(headless.GetSemanticsHash(), headlessFolded.GetSemanticsHash()) << "the target's canonical spelling counts";
+	EXPECT_EQ(headless.GetSemanticsHash(), headlessFolded.GetSemanticsHash())
+		<< "the target's canonical spelling counts";
 	fixture.Tree.WriteProjectRules("FormatVersion: 1\nRules: [ { Match: \"**\", Cook: Never } ]\n");
 	none.LoadMountRules();
 	EXPECT_EQ(none.GetSemanticsHash(), again.GetSemanticsHash()) << "rule texts are RulesHash's, not this hash's";
@@ -1285,10 +1455,9 @@ TEST(RulesEngine, EveryResultForAMountRootHoldsBothOfItsRuleFilesDiagnostics)
 	CRulesEngine& engine = fixture.Start();
 	const auto countFiles = [] (const std::vector<SDiagnostic>& Diagnostics, FStringView File)
 	{
-		return static_cast<uint32>(std::count_if(Diagnostics.begin(), Diagnostics.end(), [&] (const SDiagnostic& D)
-		{
-			return D.Code == Rule001 && D.Subject == "/Project" && D.File == File;
-		}));
+		return static_cast<uint32>(std::count_if(
+			Diagnostics.begin(), Diagnostics.end(),
+			[&] (const SDiagnostic& D) { return D.Code == Rule001 && D.Subject == "/Project" && D.File == File; }));
 	};
 
 	// The scan protocol: OpenScope of the root reports nothing for it, the root's EnterFolder both files.
@@ -1349,7 +1518,11 @@ TEST(RulesEngine, AListingsRuleFilesMapToTheRegistrysRuleFileRows)
 		}
 	}
 	ASSERT_EQ(rows.size(), 2u);
-	const auto find = [&] (FStringView Folder) { return std::find_if(rows.begin(), rows.end(), [&] (const SRuleFileUpsert& R) { return R.FolderMountPath == Folder; }); };
+	const auto find = [&] (FStringView Folder)
+	{
+		return std::find_if(
+			rows.begin(), rows.end(), [&] (const SRuleFileUpsert& R) { return R.FolderMountPath == Folder; });
+	};
 	ASSERT_NE(find(""), rows.end());
 	EXPECT_EQ(find("")->RulesHash, engine.GetMountRulesHash("Project"));
 	ASSERT_NE(find("/Project"), rows.end());
@@ -1398,22 +1571,27 @@ TEST(RulesEngine, TheSemanticsHashCoversEachImportersAnalyzeVersion)
 	for (const FStringView name : { FStringView("Model.Gltf"), FStringView("Texture") })
 	{
 		std::vector<SImporterDesc> upgraded = table;
-		const auto row = std::find_if(upgraded.begin(), upgraded.end(), [&] (const SImporterDesc& Importer) { return FStringView(Importer.Name) == name; });
+		const auto row = std::find_if(
+			upgraded.begin(), upgraded.end(),
+			[&] (const SImporterDesc& Importer) { return FStringView(Importer.Name) == name; });
 		ASSERT_NE(row, upgraded.end()) << FString(name).CStr();
 		row->AnalyzeVersion = SGuid::Parse("5a1e0c3d7b9f4e2a8c6d0b1f3e5a7c9d").value_or(SGuid {});
 		const CRulesEngine newer(fixture.Mounts, SRulesOptions { FString(), upgraded });
-		EXPECT_EQ(std::count(hashes.begin(), hashes.end(), newer.GetSemanticsHash()), 0) << "an upgraded " << FString(name).CStr();
+		EXPECT_EQ(std::count(hashes.begin(), hashes.end(), newer.GetSemanticsHash()), 0)
+			<< "an upgraded " << FString(name).CStr();
 		EXPECT_NE(newer.GetRulesBasis(false), engine.GetRulesBasis(false)) << FString(name).CStr();
 		EXPECT_NE(newer.GetRulesBasis(true), engine.GetRulesBasis(true)) << FString(name).CStr();
 		hashes.push_back(newer.GetSemanticsHash());
 	}
 }
 
+
 namespace
 {
 constexpr FStringLiteral PartlyImporterName = "RulesTest.Partly";
 constexpr FStringLiteral PartlySettingsType = "RulesTest.PartlySettings";
 constexpr FStringLiteral PartlyExtensions[] = { ".partly" };
+
 
 // A game importer of the test's own, claiming ".partly", whose settings type is RulesTest.PartlySettings.
 class CPartlyImporter final : public IAssetImporter
@@ -1429,12 +1607,20 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& /*Out*/) const override { return true; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (
+		const SAnalyzeInput& /*In*/,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& /*Out*/) const override
+	{
+		return true;
+	}
 
 private:
 	SImporterDesc Desc {};
 };
+
 
 // CPartlyImporter registered as a game importer of Types' module, with its settings type's schema published
 // (SetSettingsTypeForTest); both withdrawn when it goes - on every exit, an ASSERT's early return included, so no later test
@@ -1461,6 +1647,7 @@ struct SScopedPartlyImporter
 };
 }
 
+
 TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 {
 	// A preset whose fields are not Analyze-relevant binds cleanly in a Type or Label rule (the bind-time check adds
@@ -1470,13 +1657,15 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SPartlySettings>() };
 	const SScopedPartlyImporter importer(types);   // after types: withdrawn before the type goes
 	ASSERT_TRUE(importer.bRegistered);
-	SEngineFixture fixture("SelectorPreset");      // after the importer: its engine ends before the schema is withdrawn
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  RulesTest.Partly/Proto: { Lod: High }\n"
+	SEngineFixture fixture("SelectorPreset");   // after the importer: its engine ends before the schema is withdrawn
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nPresets:\n  RulesTest.Partly/Proto: { Lod: High }\n"
 		"  Model.Gltf/Proto: { ScaleFactor: 2 }\n  Texture/Proto: { MaxSize: 256 }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
 	std::vector<SDiagnostic> diagnostics;
-	const auto partly = fixture.Enter(project, "/Project/Partly",
+	const auto partly = fixture.Enter(
+		project, "/Project/Partly",
 		FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Raw, Preset: RulesTest.Partly/Proto }\n"), &diagnostics);
 	EXPECT_TRUE(diagnostics.empty()) << DescribeDiagnostics(diagnostics).CStr();
 	SFileFacts facts;
@@ -1484,20 +1673,26 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*partly, "/Project/Partly/A.partly", facts), "Lod"), "High");
 
 	diagnostics.clear();
-	const auto models = fixture.Enter(project, "/Project/Models",
+	const auto models = fixture.Enter(
+		project, "/Project/Models",
 		FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Model, Preset: Model.Gltf/Proto }\n"), &diagnostics);
 	ASSERT_EQ(CountCode(diagnostics, Rule001), 1u) << DescribeDiagnostics(diagnostics).CStr();
-	EXPECT_TRUE(diagnostics[0].Message.Contains("'ScaleFactor' through the preset 'Model.Gltf/Proto'")) << diagnostics[0].Message.CStr();
+	EXPECT_TRUE(diagnostics[0].Message.Contains("'ScaleFactor' through the preset 'Model.Gltf/Proto'"))
+		<< diagnostics[0].Message.CStr();
 	facts.Type = reflect::core_types::Get().Model;
-	EXPECT_EQ(FindSetting(engine.ResolveFile(*models, "/Project/Models/A.gltf", facts), "ScaleFactor"), "1") << "refused: the default stands";
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*models, "/Project/Models/A.gltf", facts), "ScaleFactor"), "1")
+		<< "refused: the default stands";
 
 	diagnostics.clear();
-	const auto art = fixture.Enter(project, "/Project/Art", FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Texture, Preset: Texture/Proto }\n"),
-		&diagnostics);
+	const auto art = fixture.Enter(
+		project, "/Project/Art",
+		FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Texture, Preset: Texture/Proto }\n"), &diagnostics);
 	ASSERT_EQ(CountCode(diagnostics, Rule001), 1u) << DescribeDiagnostics(diagnostics).CStr();
-	EXPECT_TRUE(diagnostics[0].Message.Contains("'MaxSize' through the preset 'Texture/Proto'")) << diagnostics[0].Message.CStr();
+	EXPECT_TRUE(diagnostics[0].Message.Contains("'MaxSize' through the preset 'Texture/Proto'"))
+		<< diagnostics[0].Message.CStr();
 	facts.Type = reflect::core_types::Get().Texture;
-	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "0") << "refused: the default stands";
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "0")
+		<< "refused: the default stands";
 }
 
 TEST(RulesEngine, IsSettingsSchemaOfMatchesATableAndEveryTableDerivedFromIt)
@@ -1527,8 +1722,10 @@ TEST(RulesEngine, IsSettingsSchemaOfMatchesATableAndEveryTableDerivedFromIt)
 	EXPECT_TRUE(IsSettingsSchemaOf(&gltfCopy, gltf));
 	EXPECT_TRUE(IsSettingsSchemaOf(blender, &gltfCopy));
 
-	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SBaseSettings>(), test::TypeDescOf<rulestypes::SMidSettings>(),
-		test::TypeDescOf<rulestypes::SLeafSettings>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<rulestypes::SBaseSettings>(), test::TypeDescOf<rulestypes::SMidSettings>(),
+		test::TypeDescOf<rulestypes::SLeafSettings>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const auto schemaOf = [] (FStringView TypeName)
 	{
@@ -1540,7 +1737,9 @@ TEST(RulesEngine, IsSettingsSchemaOfMatchesATableAndEveryTableDerivedFromIt)
 	const SSettingsSchema base = schemaOf("RulesTest.BaseSettings");
 	const SSettingsSchema mid = schemaOf("RulesTest.MidSettings");
 	const SSettingsSchema leaf = schemaOf("RulesTest.LeafSettings");
-	ASSERT_TRUE(base.Type != reflect::InvalidTypeId && mid.Type != reflect::InvalidTypeId && leaf.Type != reflect::InvalidTypeId);
+	ASSERT_TRUE(
+		base.Type != reflect::InvalidTypeId && mid.Type != reflect::InvalidTypeId
+		&& leaf.Type != reflect::InvalidTypeId);
 	EXPECT_TRUE(IsSettingsSchemaOf(&leaf, &mid));
 	EXPECT_TRUE(IsSettingsSchemaOf(&leaf, &base)) << "every level of the chain";
 	EXPECT_TRUE(IsSettingsSchemaOf(&mid, &base));
@@ -1551,11 +1750,13 @@ TEST(RulesEngine, IsSettingsSchemaOfMatchesATableAndEveryTableDerivedFromIt)
 	EXPECT_FALSE(IsSettingsSchemaOf(blender, &base));
 }
 
+
 namespace
 {
 constexpr FStringLiteral BlendLikeImporterName = "RulesTest.BlendLike";
 constexpr FStringLiteral BlendLikeExtensions[] = { ".blendlike" };
 constexpr FStringLiteral BlenderSettingsType = "frt.BlenderSettings";
+
 
 // A game importer of the test's own on Model.Blender's settings table (frt.BlenderSettings, derived from frt.GltfSettings):
 // the engine-level proof that derived matching follows a file's settings table, whatever importer uses it. It was written
@@ -1574,12 +1775,20 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& /*Out*/) const override { return true; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (
+		const SAnalyzeInput& /*In*/,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& /*Out*/) const override
+	{
+		return true;
+	}
 
 private:
 	SImporterDesc Desc {};
 };
+
 
 // CBlendLikeImporter registered as a game importer of Types' module, withdrawn on every exit (declare it after Types).
 struct SScopedBlendLikeImporter
@@ -1589,10 +1798,7 @@ struct SScopedBlendLikeImporter
 		bRegistered = RegisterGameImporter(Importer, Types.GetContext());
 	}
 
-	~SScopedBlendLikeImporter ()
-	{
-		(void)UnregisterGameImporter(Importer);
-	}
+	~SScopedBlendLikeImporter () { (void)UnregisterGameImporter(Importer); }
 
 	SScopedBlendLikeImporter (const SScopedBlendLikeImporter&) = delete;
 	SScopedBlendLikeImporter& operator= (const SScopedBlendLikeImporter&) = delete;
@@ -1601,6 +1807,7 @@ struct SScopedBlendLikeImporter
 	bool bRegistered = false;
 };
 }
+
 
 TEST(RulesEngine, AModelGltfRuleAndPresetReachADerivedTableButAModelBlenderOneNeverReachesAGltf)
 {
@@ -1611,14 +1818,15 @@ TEST(RulesEngine, AModelGltfRuleAndPresetReachADerivedTableButAModelBlenderOneNe
 	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SPartlySettings>() };
 	const SScopedBlendLikeImporter importer(types);   // after types: withdrawn before the module goes
 	ASSERT_TRUE(importer.bRegistered);
-	SEngineFixture fixture("DerivedTables");          // after the importer: its engine ends first
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\n"
+	SEngineFixture fixture("DerivedTables");   // after the importer: its engine ends first
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\n"
 		"Presets:\n"
 		"  Model.Gltf/Hero: { ScaleFactor: 2, Tangents: Import }\n"
 		"  Model.Blender/Main: { Scene: Main, ScaleFactor: 3 }\n"
-		"Rules:\n"                                                                                     // 5
-		"  - { Match: \"Props/**\", For: Model.Gltf, Settings: { Hierarchy: Preserve } }\n"           // 6
-		"  - { Match: \"Props/**\", Preset: Model.Gltf/Hero }\n"                                      // 7
+		"Rules:\n"                                                                            // 5
+		"  - { Match: \"Props/**\", For: Model.Gltf, Settings: { Hierarchy: Preserve } }\n"   // 6
+		"  - { Match: \"Props/**\", Preset: Model.Gltf/Hero }\n"                              // 7
 		"  - { Match: \"Props/**\", For: Model.Blender, Settings: { Collection: Export, ApplyModifiers: false } }\n"
 		"  - { Match: \"Props/**\", Preset: Model.Blender/Main }\n");
 	CRulesEngine& engine = fixture.Start();
@@ -1652,8 +1860,11 @@ TEST(RulesEngine, AModelGltfRuleAndPresetReachADerivedTableButAModelBlenderOneNe
 	EXPECT_EQ(FindSetting(gltf, "Scene"), "") << "no such field in Model.Gltf's table";
 
 	// Only Model.Blender's rules: a .gltf keeps every default.
-	const auto own = fixture.Enter(project, "/Project/Own", FStringView("FormatVersion: 1\nRules:\n"
-		"  - { Match: \"*\", For: Model.Blender, Settings: { ScaleFactor: 5, Scene: Other } }\n  - { Match: \"*\", Preset: Model.Blender/Main }\n"));
+	const auto own = fixture.Enter(
+		project, "/Project/Own",
+		FStringView(
+			"FormatVersion: 1\nRules:\n"
+			"  - { Match: \"*\", For: Model.Blender, Settings: { ScaleFactor: 5, Scene: Other } }\n  - { Match: \"*\", Preset: Model.Blender/Main }\n"));
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*own, "/Project/Own/A.gltf"), "ScaleFactor"), "1");
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*own, "/Project/Own/A.blendlike"), "ScaleFactor"), "5");
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*own, "/Project/Own/A.blendlike"), "Scene"), "Other");
@@ -1761,13 +1972,17 @@ TEST(RulesEngine, OnACaseSensitiveFolderTheAncestorWalkTakesAnySpellingAndPrefer
 	frt::test::rules::WriteFile(art / "assets.yml", "FormatVersion: 1\nRules: [ { Match: \"**\", Cook: Never } ]\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto lower = fixture.Open("/Project/Art/Rocks");
-	EXPECT_EQ(engine.ResolveFile(*lower, "/Project/Art/Rocks/A.png").CookRule, ECookRule::Never) << "\"assets.yml\" is the folder's rule file";
+	EXPECT_EQ(engine.ResolveFile(*lower, "/Project/Art/Rocks/A.png").CookRule, ECookRule::Never)
+		<< "\"assets.yml\" is the folder's rule file";
 
 	frt::test::rules::WriteFile(art / "Assets.yml", "FormatVersion: 1\nRules: [ { Match: \"**\", Cook: Always } ]\n");
 	const auto both = fixture.Open("/Project/Art/Rocks");
-	EXPECT_EQ(engine.ResolveFile(*both, "/Project/Art/Rocks/A.png").CookRule, ECookRule::Always) << "the reserved spelling wins";
+	EXPECT_EQ(engine.ResolveFile(*both, "/Project/Art/Rocks/A.png").CookRule, ECookRule::Always)
+		<< "the reserved spelling wins";
 	const SRulesListing listing = engine.GetListing();
-	const auto entry = std::find_if(listing.Files.begin(), listing.Files.end(), [] (const SRuleFileListing& File) { return File.Origin.FolderMountPath == "/Project/Art"; });
+	const auto entry = std::find_if(
+		listing.Files.begin(), listing.Files.end(),
+		[] (const SRuleFileListing& File) { return File.Origin.FolderMountPath == "/Project/Art"; });
 	ASSERT_NE(entry, listing.Files.end());
 	EXPECT_EQ(entry->Origin.File, "Content/Art/Assets.yml");
 
@@ -1781,11 +1996,14 @@ TEST(RulesEngine, OnACaseSensitiveFolderTheAncestorWalkTakesAnySpellingAndPrefer
 	poolDesc.ThreadCount = 2u;
 	poolDesc.Name = "Rules Test";
 	jobs::CWorkerPool pool(poolDesc);
-	const SScanBatch batch = CMountScanner::ScanBlocking(pool, *fixture.Mounts.Find("Project"), "/Project/Art", engine, nullptr);
+	const SScanBatch batch =
+		CMountScanner::ScanBlocking(pool, *fixture.Mounts.Find("Project"), "/Project/Art", engine, nullptr);
 	ASSERT_FALSE(batch.Folders.empty());
 	EXPECT_TRUE(batch.Folders[0].bHasRuleFile);
 	const SRulesListing after = engine.GetListing();
-	const auto bound = std::find_if(after.Files.begin(), after.Files.end(), [] (const SRuleFileListing& File) { return File.Origin.FolderMountPath == "/Project/Art"; });
+	const auto bound = std::find_if(
+		after.Files.begin(), after.Files.end(),
+		[] (const SRuleFileListing& File) { return File.Origin.FolderMountPath == "/Project/Art"; });
 	ASSERT_NE(bound, after.Files.end());
 	EXPECT_EQ(bound->Origin.File, "Content/Art/ASSETS.YML");
 }
@@ -1818,7 +2036,8 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 	meta.Cook = ECookRule::EditorOnly;
 	meta.Chunk = 5u;
 	meta.Labels = { "Hero" };
-	ASSERT_TRUE(reflect::ParseYaml("MaxSize: 512\nColorSpace: normal\nMips: Sideways\nNoSuchField: 1\n", meta.Settings));
+	ASSERT_TRUE(
+		reflect::ParseYaml("MaxSize: 512\nColorSpace: normal\nMips: Sideways\nNoSuchField: 1\n", meta.Settings));
 	ASSERT_TRUE(reflect::ParseYaml("Win64: { MaxSize: 256 }\nWin64-Headless: { MaxSize: 128 }\n", meta.Targets));
 	const SFileFacts facts { reflect::core_types::Get().Texture, &meta };
 
@@ -1840,35 +2059,52 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 	EXPECT_EQ(FindProvenance(withMeta, "ColorSpace")->Line, 2u);
 	EXPECT_TRUE(FindProvenance(withMeta, "Mips")->File.IsEmpty()) << "the importer's default stands";
 	EXPECT_NE(FindProvenance(withMeta, "Labels.Hero"), nullptr);
-	EXPECT_NE(withMeta.Settings.AnalyzeHash, plain.Settings.AnalyzeHash) << "every Texture setting is Analyze-relevant since M8 (decision 25)";
+	EXPECT_NE(withMeta.Settings.AnalyzeHash, plain.Settings.AnalyzeHash)
+		<< "every Texture setting is Analyze-relevant since M8 (decision 25)";
 
 	// A Label rule matches the meta's labels (under the fold), never a rule's.
 	SAssetMeta labelled;
 	labelled.Labels = { "HERO" };
-	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::core_types::Get().Texture, &labelled }).CookRule, ECookRule::Never);
+	EXPECT_EQ(
+		engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::core_types::Get().Texture, &labelled })
+			.CookRule,
+		ECookRule::Never);
 
 	// The pin: over the extension claim and Scan.Raw alike; Importers.Exclude still applies; an unknown name pins nothing.
 	SAssetMeta pinned;
 	pinned.Importer = "raw";
-	const SEffectiveFileSettings raw = engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &pinned });
+	const SEffectiveFileSettings raw =
+		engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &pinned });
 	EXPECT_EQ(raw.Class, EFileClass::Raw);
 	EXPECT_EQ(FindProvenance(raw, "Importer")->File, "Content/Art/A.png.meta");
 	pinned.Importer = "Texture";
-	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Notes/a.dat", SFileFacts { reflect::InvalidTypeId, &pinned }).Class, EFileClass::Asset)
+	EXPECT_EQ(
+		engine.ResolveFile(*project, "/Project/Notes/a.dat", SFileFacts { reflect::InvalidTypeId, &pinned }).Class,
+		EFileClass::Asset)
 		<< "a pin claims a file no importer claims by extension";
 	pinned.Importer = "Model.Gltf";
-	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &pinned }).Class, EFileClass::Unclaimed);
+	EXPECT_EQ(
+		engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &pinned }).Class,
+		EFileClass::Unclaimed);
 	pinned.Importer = "Nonsense";
-	const SRuleExplanation unknown = engine.Explain(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &pinned });
+	const SRuleExplanation unknown =
+		engine.Explain(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &pinned });
 	EXPECT_EQ(unknown.Settings.Importer, FindImporter("Texture"));
-	EXPECT_TRUE(std::any_of(unknown.Notes.begin(), unknown.Notes.end(), [] (const FString& Note) { return Note.View().Contains(FStringView("Nonsense")); }));
+	EXPECT_TRUE(std::any_of(
+		unknown.Notes.begin(), unknown.Notes.end(),
+		[] (const FString& Note) { return Note.View().Contains(FStringView("Nonsense")); }));
 
 	SAssetMeta withSubAssets;
 	ASSERT_TRUE(reflect::ParseYaml("Renamed: { \"mesh:Body\": \"mesh:Torso\" }\n", withSubAssets.SubAssets));
-	const uint64 renamed = engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &withSubAssets }).Settings.AnalyzeHash;
+	const uint64 renamed =
+		engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &withSubAssets })
+			.Settings.AnalyzeHash;
 	EXPECT_NE(renamed, plain.Settings.AnalyzeHash) << "SubAssets enters the Analyze hash";
 	ASSERT_TRUE(reflect::ParseYaml("Renamed: { \"mesh:Body\": \"mesh:Chest\" }\n", withSubAssets.SubAssets));
-	EXPECT_NE(engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &withSubAssets }).Settings.AnalyzeHash, renamed);
+	EXPECT_NE(
+		engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &withSubAssets })
+			.Settings.AnalyzeHash,
+		renamed);
 }
 
 // The Safety switches (§4.8) come from a mount's own Config/Assets.yml, defaults for what it does not say, nothing from
@@ -1877,7 +2113,8 @@ TEST(RulesEngine, SafetySwitchesAreAMountsOwnAndReadableBeforeAnyRegistry)
 {
 	SEngineFixture fixture("Безпека");
 	fixture.Tree.WriteEngineRules("FormatVersion: 1\nSafety: { OrphanPairing: false }\n");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nSafety: { AutoRepairMetas: false, GuestProcesses: true, BuilderSourceGuard: false }\n");
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nSafety: { AutoRepairMetas: false, GuestProcesses: true, BuilderSourceGuard: false }\n");
 	CRulesEngine& engine = fixture.Start();
 	const SSafetySwitches project = engine.GetSafety("Project");
 	EXPECT_FALSE(project.bAutoRepairMetas);
@@ -1893,5 +2130,6 @@ TEST(RulesEngine, SafetySwitchesAreAMountsOwnAndReadableBeforeAnyRegistry)
 	EXPECT_FALSE(ReadSafetyOfRuleFile(fixture.Tree.EngineRules()).bOrphanPairing);
 	EXPECT_FALSE(ReadSafetyOfRuleFile(fixture.Tree.ProjectRules().parent_path() / "Missing.yml").bGuestProcesses);
 	frt::test::rules::WriteFile(fixture.Tree.ProjectRules(), "FormatVersion: 1\nSafety: { AutoRepairMetas: maybe }\n");
-	EXPECT_TRUE(ReadSafetyOfRuleFile(fixture.Tree.ProjectRules()).bAutoRepairMetas) << "a malformed file gives the defaults";
+	EXPECT_TRUE(ReadSafetyOfRuleFile(fixture.Tree.ProjectRules()).bAutoRepairMetas)
+		<< "a malformed file gives the defaults";
 }

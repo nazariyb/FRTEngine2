@@ -41,8 +41,14 @@ namespace
 // An importer this build does not implement, in no table (M9c: the stand-in for Texture.Psd, which piece X implements): what
 // a row of a later milestone, or a rule's importer that no module registered, is to AnalyzeFile and FindAssetImporter.
 constexpr FStringLiteral UnimplementedExtensions[] = { ".unimplemented" };
-constexpr SImporterDesc UnimplementedImporter { "Test.Unimplemented", UnimplementedExtensions, SGuid { { 0x51, 0x3a, 0x0c, 0x7e, 0x2d,
-	0x94, 0x4f, 0x16, 0x8b, 0x60, 0xe1, 0x37, 0xa8, 0x5c, 0x09, 0xd2 } }, EAssetTypeIndex::Texture, "frt.TextureSettings", false };
+constexpr SImporterDesc UnimplementedImporter {
+	"Test.Unimplemented",
+	UnimplementedExtensions,
+	SGuid { { 0x51, 0x3a, 0x0c, 0x7e, 0x2d, 0x94, 0x4f, 0x16, 0x8b, 0x60, 0xe1, 0x37, 0xa8, 0x5c, 0x09, 0xd2 } },
+	EAssetTypeIndex::Texture,
+	"frt.TextureSettings",
+	false
+};
 
 SFileUpsert MakeFileRow (FStringView MountPath, EFileClass Class)
 {
@@ -85,8 +91,9 @@ TEST(AssetImporterTest, EveryAvailableImporterHasAnImplementation)
 
 TEST(AssetImporterTest, AGameImportersFilesAreAnalyzedByItsModulesImporterAndNeverRecordedUnavailable)
 {
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
-		"Development only, so the tests that load them run there";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+			"Development only, so the tests that load them run there";
 }
 
 #else
@@ -96,9 +103,11 @@ TEST(AssetImporterTest, AGameImportersFilesAreAnalyzedByItsModulesImporterAndNev
 	// Core-TestGame's importer Test.Blob (ABI 9's registrar, .testblob, records of frt.Raw) is the implementation of its own
 	// row: FindAssetImporter gives it by the row and by name, AnalyzeFile runs it, and the registry records its files
 	// Analyzed. Before the fix the lookup searched Core's importers alone and every such file was ImporterUnavailable.
-	const std::filesystem::path module = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+	const std::filesystem::path module =
+		test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
 	std::error_code ec;
-	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec)) << FString::FromPath(module).CStr()
+	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec))
+		<< FString::FromPath(module).CStr()
 		<< " is missing: it is built with Core-Test (Premake/Projects/core-test.lua)";
 	const CImporterTree tree("Ігровий імпортер");
 	const std::vector<uint8> blob { 0x46u, 0x52u, 0x54u, 0x00u, 0xFFu, 0x10u };
@@ -117,7 +126,8 @@ TEST(AssetImporterTest, AGameImportersFilesAreAnalyzedByItsModulesImporterAndNev
 	EXPECT_EQ(FindAssetImporter(*row), importer) << "the module's importer implements its row";
 	EXPECT_EQ(FindAssetImporter("test.BLOB"), importer) << "by name, under the portable fold";
 	EXPECT_EQ(FindImporterImplementation(*row), importer);
-	EXPECT_EQ(FindAssetImporter("Raw"), FindAssetImporter(*FindImporter("Raw"))) << "Core's rows still find Core's importers";
+	EXPECT_EQ(FindAssetImporter("Raw"), FindAssetImporter(*FindImporter("Raw")))
+		<< "Core's rows still find Core's importers";
 
 	const FString blobPath = CImporterTree::MountPath("Дані/Зразок.testblob");
 	const SAnalyzeResult analyzed = tree.Analyze("Дані/Зразок.testblob");
@@ -132,7 +142,12 @@ TEST(AssetImporterTest, AGameImportersFilesAreAnalyzedByItsModulesImporterAndNev
 		CAssetRegistry registry(desc);
 		registry.Start();
 		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-		ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(60)));
 		const std::optional<SStoredFile> stored = FindStoredFile(registry.Live(), blobPath);
 		ASSERT_TRUE(stored.has_value());
 		EXPECT_EQ(stored->ImportStatus, EImportStatus::Analyzed) << "never ImporterUnavailable";
@@ -158,19 +173,22 @@ TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 
 	SAnalyzeResult result;
 	result.Tags.push_back({ "Stale", STagValue::FromInt64(1) });
-	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(nullptr), result));
+	EXPECT_FALSE(
+		AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(nullptr), result));
 	EXPECT_EQ(result.Status, EImportStatus::NotAnalyzed);
 	EXPECT_TRUE(result.Tags.empty());   // reset first
 
 	// A rule may name an importer this build does not have: the record says so.
-	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(&UnimplementedImporter), result));
+	EXPECT_FALSE(AnalyzeFile(
+		*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(&UnimplementedImporter), result));
 	EXPECT_EQ(result.Status, EImportStatus::ImporterUnavailable);
 	EXPECT_EQ(result.Type, reflect::core_types::Get().Texture);   // the importer's main type
 	ASSERT_EQ(result.Diagnostics.size(), 1u);
 	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Info);
 
 	// Raw records the file and nothing else; nothing is read.
-	EXPECT_TRUE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Fonts/font.ttf"), MakeSettings(FindImporter("Raw")), result));
+	EXPECT_TRUE(AnalyzeFile(
+		*SAnalyzeInput::FromMount(project, "/Project/Fonts/font.ttf"), MakeSettings(FindImporter("Raw")), result));
 	EXPECT_EQ(result.Status, EImportStatus::Analyzed);
 	EXPECT_EQ(result.Type, reflect::core_types::Get().Raw);
 	EXPECT_TRUE(result.Tags.empty());
@@ -218,7 +236,9 @@ TEST(AssetImporterTest, AnalyzeFileKeepsTheImportersImporterUnavailableAndTheUps
 	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Warning);
 	EXPECT_EQ(result.Diagnostics[0].Subject, "/Project/Кораблі/Човен.rtool");
 	EXPECT_EQ(result.Diagnostics[0].File, "Content/Кораблі/Човен.rtool");
-	EXPECT_EQ(result.Diagnostics[0].Message, DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
+	EXPECT_EQ(
+		result.Diagnostics[0].Message,
+		DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
 	SRegistryDelta unavailable;
 	AppendRecordUpsert(result, MakeSettings(importer), "/Project/Кораблі/Човен.rtool", unavailable);
 	ASSERT_EQ(unavailable.RecordUpserts.size(), 1u);
@@ -248,11 +268,13 @@ TEST(AssetImporterTest, AnalyzeFileKeepsTheImportersImporterUnavailableAndTheUps
 }
 #endif
 
+
 namespace
 {
 // A game importer that runs no external tool and sets ImporterUnavailable itself, then fails (a module's way of saying "cannot
 // import here", or a delegation to Model.Blender's Analyze on a machine without Blender): not its status to set.
 constexpr FStringLiteral ClaimsUnavailableExtensions[] = { ".claimsunavailable" };
+
 
 class CClaimsUnavailableImporter final : public IAssetImporter
 {
@@ -261,14 +283,19 @@ public:
 	{
 		Desc.Name = "Test.ClaimsUnavailable";
 		Desc.Extensions = ClaimsUnavailableExtensions;
-		Desc.AnalyzeVersion = SGuid { { 0x7c, 0x13, 0x5e, 0xa2, 0x48, 0x0f, 0x4d, 0x91, 0xb6, 0x2a, 0x83, 0xd4, 0x1e, 0x67, 0xc0, 0x59 } };
+		Desc.AnalyzeVersion = SGuid {
+			{ 0x7c, 0x13, 0x5e, 0xa2, 0x48, 0x0f, 0x4d, 0x91, 0xb6, 0x2a, 0x83, 0xd4, 0x1e, 0x67, 0xc0, 0x59 }
+		};
 		Desc.MainType = EAssetTypeIndex::Raw;
 		Desc.bAvailable = true;
 	}
 
-	[[nodiscard]] const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	[[nodiscard]] virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
 
-	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& /*In*/,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& Out) const override
 	{
 		Out.Status = EImportStatus::ImporterUnavailable;
 		return false;
@@ -278,6 +305,7 @@ private:
 	SImporterDesc Desc {};
 };
 }
+
 
 // The cross-piece review's layering-2: AnalyzeFile keeps an ImporterUnavailable only from an importer that runs an external tool
 // (decision 37's machine meaning); a game importer with no tool that sets it and fails is AnalyzeFailed with the usual error, as
@@ -302,7 +330,8 @@ TEST(AssetImporterTest, AnImporterWithoutAToolThatSetsImporterUnavailableIsAnaly
 	const CImporterTree tree("ClaimsUnavailable");
 	tree.Write("Модулі/Файл.claimsunavailable", "bytes");
 	const CMountTable mounts = tree.Resolve();
-	const std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Модулі/Файл.claimsunavailable");
+	const std::optional<SAnalyzeInput> input =
+		SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Модулі/Файл.claimsunavailable");
 	ASSERT_TRUE(input.has_value());
 	ASSERT_EQ(FindAssetImporter(importer.GetInfo()), &importer);
 	ASSERT_TRUE(GetExternalTool(importer.GetInfo()).IsEmpty()) << "the case's premise: no tool";
@@ -312,7 +341,8 @@ TEST(AssetImporterTest, AnImporterWithoutAToolThatSetsImporterUnavailableIsAnaly
 	EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
 	ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Error);
-	EXPECT_TRUE(result.Diagnostics[0].Message.Contains("could not analyze the file")) << result.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(result.Diagnostics[0].Message.Contains("could not analyze the file"))
+		<< result.Diagnostics[0].Message.CStr();
 }
 
 TEST(AssetImporterTest, FromMountNeverLeavesTheMountAndSpellsTheMountItsOwnWay)
@@ -324,8 +354,11 @@ TEST(AssetImporterTest, FromMountNeverLeavesTheMountAndSpellsTheMountItsOwnWay)
 	tree.Write("Тека/a.png", "x");
 	const CMountTable mounts = tree.Resolve();
 	const SMount& project = *mounts.Find("Project");
-	for (const FStringView bad : { FStringView("/Project/..\\..\\Secrets.txt"), FStringView("/Project/a\\..\\..\\b.png"),
-		FStringView("/Project/C:x"), FStringView("/Project/Тека/C:\\Windows\\win.ini"), FStringView("/Project/a\0b.png", 16u) })
+	for (const FStringView bad : {
+		FStringView("/Project/..\\..\\Secrets.txt"), FStringView("/Project/a\\..\\..\\b.png"),
+		FStringView("/Project/C:x"), FStringView("/Project/Тека/C:\\Windows\\win.ini"),
+		FStringView("/Project/a\0b.png", 16u)
+	})
 	{
 		EXPECT_FALSE(SAnalyzeInput::FromMount(project, bad).has_value()) << FString::FromUtf8Lossy(bad).CStr();
 	}
@@ -348,7 +381,9 @@ TEST(AssetImporterTest, FromMountNeverLeavesTheMountAndSpellsTheMountItsOwnWay)
 TEST(AssetImporterTest, AppendRecordUpsertWritesTheWholeRecordAndItsProblems)
 {
 	const CImporterTree tree("Upsert");
-	tree.Write("Models/m.gltf", R"({"asset":{"version":"2.0"},"meshes":[{"name":"A#2","primitives":[]},{"name":"A","primitives":[]},{"name":"A","primitives":[]}],
+	tree.Write(
+		"Models/m.gltf",
+		R"({"asset":{"version":"2.0"},"meshes":[{"name":"A#2","primitives":[]},{"name":"A","primitives":[]},{"name":"A","primitives":[]}],
 		"images":[{"uri":"../../../../x.png"}]})");
 	const SAnalyzeResult result = tree.Analyze("Models/m.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed);
@@ -470,12 +505,17 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 		// the material names its texture by that GUID, which a provisional id would leave unresolved.
 		const std::optional<std::filesystem::path> file = mounts.FromMountPath(path);
 		ASSERT_TRUE(file.has_value()) << path.GetData();
-		const std::optional<std::vector<uint8>> metaBytes = platform::ReadFileBytes((FString::FromPath(*file) + ".meta").ToPath());
+		const std::optional<std::vector<uint8>> metaBytes =
+			platform::ReadFileBytes((FString::FromPath(*file) + ".meta").ToPath());
 		ASSERT_TRUE(metaBytes.has_value()) << path.GetData();
 		SMetaParseResult meta;
-		ParseMeta(FStringView(reinterpret_cast<const char*>(metaBytes->data()), static_cast<uint32>(metaBytes->size())), meta);
+		ParseMeta(
+			FStringView(reinterpret_cast<const char*>(metaBytes->data()), static_cast<uint32>(metaBytes->size())),
+			meta);
 		ASSERT_EQ(meta.State, EMetaParseState::Ok) << path.GetData();
-		AppendRecordUpsert(std::move(result), MakeSettings(FindImporterForFile(GetMountPathLeaf(path))), path, delta, meta.Meta.Guid, &meta.Meta);
+		AppendRecordUpsert(
+			std::move(result), MakeSettings(FindImporterForFile(GetMountPathLeaf(path))), path, delta, meta.Meta.Guid,
+			&meta.Meta);
 	}
 	CRegistryStore store;
 	store.Commit(std::move(delta));
@@ -507,7 +547,8 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	{
 		if (Edge.TargetPath == Texture)
 		{
-			bTextureResolved = (Edge.Flags & EDepFlags::Unresolved) == EDepFlags {} && Edge.FromSub == MakeSubId("image:#0");
+			bTextureResolved =
+				(Edge.Flags & EDepFlags::Unresolved) == EDepFlags {} && Edge.FromSub == MakeSubId("image:#0");
 		}
 		bBufferEdge = bBufferEdge || Edge.TargetPath == Buffer;
 	});
@@ -524,12 +565,13 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	bool bMaterialTexture = false;
 	view.ForEachDependency(*view.FindByPath(Material), EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 	{
-		bMaterialBase = bMaterialBase || (Edge.bGuidTarget && Edge.TargetPath == Model && Edge.FieldPath == FStringView("base")
-			&& Edge.TargetSub == MakeSubId("material:blinn3-fx")
-			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags::Build);
-		bMaterialTexture = bMaterialTexture || (Edge.bGuidTarget && Edge.TargetPath == Texture
-			&& Edge.FieldPath == FStringView("albedo.texture")
-			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags {});
+		bMaterialBase = bMaterialBase
+			|| (Edge.bGuidTarget && Edge.TargetPath == Model && Edge.FieldPath == FStringView("base")
+				&& Edge.TargetSub == MakeSubId("material:blinn3-fx")
+				&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags::Build);
+		bMaterialTexture = bMaterialTexture
+			|| (Edge.bGuidTarget && Edge.TargetPath == Texture && Edge.FieldPath == FStringView("albedo.texture")
+				&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags {});
 	});
 	EXPECT_TRUE(bMaterialBase);
 	EXPECT_TRUE(bMaterialTexture);
@@ -577,7 +619,8 @@ TEST(AssetImporterTest, RemovingAnExcludedSubAssetTypeKeepsTheResultConsistent)
 	{
 		EXPECT_NE(sub.Type, reflect::core_types::Get().Texture);
 	}
-	ASSERT_EQ(result.Edges.size(), 4u) << "the image's edge, then the three to what the model imports (M9a decision 21), none a texture";
+	ASSERT_EQ(result.Edges.size(), 4u)
+		<< "the image's edge, then the three to what the model imports (M9a decision 21), none a texture";
 	EXPECT_EQ(result.Edges[0].TargetPath, Texture);
 	EXPECT_EQ(result.Edges[0].FromSub, 0u);
 	ASSERT_EQ(result.Diagnostics.size(), 1u);
@@ -595,12 +638,18 @@ TEST(AssetImporterTest, RemovingAnExcludedSubAssetTypeKeepsTheResultConsistent)
 	store.Commit(std::move(delta));
 	const CRegistryView& view = store.Live();
 	bool bViolation = false;
-	view.ForEachProblem([&] (FStringView, EProblemSource Source, const SDiagnostic&) { bViolation = bViolation || Source == EProblemSource::Registry; });
+	view.ForEachProblem([&] (FStringView, EProblemSource Source, const SDiagnostic&)
+	{
+		bViolation = bViolation || Source == EProblemSource::Registry;
+	});
 	EXPECT_FALSE(bViolation);
 	uint32 resolved = 0u;
 	view.ForEachDependency(*view.FindByPath(Model), EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 	{
-		resolved += Edge.TargetPath == Texture && (Edge.Flags & EDepFlags::Unresolved) == EDepFlags {} && Edge.FromSub == 0u ? 1u : 0u;
+		resolved +=
+			Edge.TargetPath == Texture && (Edge.Flags & EDepFlags::Unresolved) == EDepFlags {} && Edge.FromSub == 0u
+				? 1u
+				: 0u;
 	});
 	EXPECT_EQ(resolved, 1u);
 	EXPECT_FALSE(view.FindByPath(FString(Model) + "#image:#0").has_value());

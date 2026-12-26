@@ -71,15 +71,24 @@ namespace frt::assets
  */
 namespace typed_query
 {
-template <typename T> struct TIsAssetRef : std::false_type {};
-template <typename T> struct TIsAssetRef<TAssetRef<T>> : std::true_type {};
-template <typename T> struct TIsAssetRef<TSoftAssetRef<T>> : std::true_type {};
+template <typename T> struct TIsAssetRef : std::false_type
+{};
+
+
+template <typename T> struct TIsAssetRef<TAssetRef<T>> : std::true_type
+{};
+
+
+template <typename T> struct TIsAssetRef<TSoftAssetRef<T>> : std::true_type
+{};
+
 
 template <typename T>
 concept CTagNumber = std::is_arithmetic_v<T> && !std::same_as<T, bool>;
 
 template <typename M>
-concept CTagReadable = std::same_as<M, bool> || CTagNumber<M> || std::is_enum_v<M> || std::same_as<M, FString> || TIsAssetRef<M>::value;
+concept CTagReadable =
+	std::same_as<M, bool> || CTagNumber<M> || std::is_enum_v<M> || std::same_as<M, FString> || TIsAssetRef<M>::value;
 
 template <typename M, typename V>
 concept CTagComparable = (std::same_as<M, bool> && std::same_as<V, bool>)
@@ -96,8 +105,10 @@ concept CTagComparable = (std::same_as<M, bool> && std::same_as<V, bool>)
  *   only a transient member, which has no key.
  */
 template <typename M, typename V>
-concept CTagReadableAs = (std::integral<M> || std::same_as<M, float> || std::same_as<M, double> || std::same_as<M, FString>
-		|| (enum_::ReflectedEnum<M> && reflect::TTypeTraits<M>::bDefined && !flags::IsFlagEnum<M>) || TIsAssetRef<M>::value)
+concept CTagReadableAs =
+	(std::integral<M> || std::same_as<M, float> || std::same_as<M, double> || std::same_as<M, FString>
+		|| (enum_::ReflectedEnum<M> && reflect::TTypeTraits<M>::bDefined && !flags::IsFlagEnum<M>)
+		|| TIsAssetRef<M>::value)
 	&& std::same_as<V, std::conditional_t<TIsAssetRef<M>::value, SAssetId64, M>>;
 
 // TRecord names the record type a member pointer of B's is read through: void (B itself) or a type derived from B.
@@ -126,7 +137,9 @@ template <typename T, typename M>
 	static_assert(reflect::TTypeTraits<T>::bDefined, "not a reflected type: declare it with FRT_DECLARE_TYPE");
 	const uint32 offset = GetMemberOffset(Field);
 	const FStringView key = FindFieldKey(reflect::TTypeTraits<T>::Name, offset, static_cast<uint32>(sizeof(M)));
-	return !key.IsEmpty() ? FString(key) : FString::Format("<{}: no reflected field at offset {}>", FStringView(reflect::TTypeTraits<T>::Name), offset);
+	return !key.IsEmpty()
+		? FString(key)
+		: FString::Format("<{}: no reflected field at offset {}>", FStringView(reflect::TTypeTraits<T>::Name), offset);
 }
 
 // A value as the tag value a query compiles against a field of type M (the encodings gathering stores, §6.3.3).
@@ -154,7 +167,8 @@ template <typename M, typename V>
 		using TUnderlying = std::underlying_type_t<M>;
 		STagValue value;
 		value.Type = ETagType::Enum;
-		value.Bits = std::is_signed_v<TUnderlying> ? static_cast<uint64>(static_cast<int64>(static_cast<TUnderlying>(Value)))
+		value.Bits = std::is_signed_v<TUnderlying>
+			? static_cast<uint64>(static_cast<int64>(static_cast<TUnderlying>(Value)))
 			: static_cast<uint64>(static_cast<TUnderlying>(Value));
 		return value;
 	}
@@ -228,6 +242,7 @@ template <typename V>
 }
 }
 
+
 /**
  * The `is:` predicates of §5.8. The text names are kebab-case ("broken-ref"). Unsaved (the editor overlay, M5/M6)
  * parses today but has no data until its milestone, so it matches nothing yet (HasSystemPredicateData).
@@ -242,7 +257,7 @@ enum class ESystemPredicate : uint8
 	StaleTags,     // tags from an older schema (ERecordFlags::StaleTags)
 	Primary,       // a primary asset (ERecordFlags::Primary)
 	Redirected,    // loaded through a redirect (ERecordFlags::LoadedThroughRedirect: a FormerName, a FormerTypeName, an
-	               // upgrader), or has an edge resolved through an alias, a row pin or a FormerPath (REF006)
+				   // upgrader), or has an edge resolved through an alias, a row pin or a FormerPath (REF006)
 	Unsaved,       // has unsaved editor changes (M5/M6)
 	PendingMeta,   // its file gets a meta (Asset/Raw, GetsMeta) and has none yet (FILES MetaState PendingMeta, M4)
 };
@@ -260,43 +275,49 @@ inline constexpr uint32 SystemPredicateCount = 10u;
 // Column: where the term starts in the query text (bytes, from 1); 0 for a term built in code. The query engine
 // reports names it cannot resolve at this position.
 
+
 struct SQueryType
 {
-	FString Name;                 // a dotted type name, or a short name that must resolve uniquely
+	FString Name;   // a dotted type name, or a short name that must resolve uniquely
 	bool bIncludeDerived = true;
 	uint32 Column = 0u;
 };
 
+
 struct SQueryFolder
 {
-	FString MountPath;            // well-formed (IsWellFormedMountPath) when parsed from text
+	FString MountPath;   // well-formed (IsWellFormedMountPath) when parsed from text
 	bool bRecursive = true;
 	uint32 Column = 0u;
 };
 
+
 struct SQueryLabel
 {
 	FString Label;
-	bool bExclude = false;        // -label:Name
+	bool bExclude = false;   // -label:Name
 	uint32 Column = 0u;
 };
 
+
 struct SQueryTable
 {
-	SAssetId Table;               // built in code; invalid when named by text
-	FString Name;                 // table:Ammo - a mount path or a unique $Name, resolved at compile
+	SAssetId Table;   // built in code; invalid when named by text
+	FString Name;     // table:Ammo - a mount path or a unique $Name, resolved at compile
 	uint32 Column = 0u;
 };
+
 
 // Values: one for Eq Ne Lt Le Gt Ge Prefix Contains Match, one or more for In, none for Exists and Missing. Values
 // parsed from text are untyped literals (STagValue::FromLiteral) until compile types them per key.
 struct SQueryPredicate
 {
-	FString Key;                  // a tag key or a system column ("$Size")
+	FString Key;   // a tag key or a system column ("$Size")
 	ECompare Op = ECompare::Eq;
 	std::vector<STagValue> Values;
 	uint32 Column = 0u;
 };
+
 
 // References: records that reference the target (`ref:`, referencers). ReferencedBy: records the target references
 // (`dep:`, dependencies).
@@ -306,15 +327,17 @@ enum class EQueryGraphDirection : uint8
 	ReferencedBy,
 };
 
+
 struct SQueryGraph
 {
 	EQueryGraphDirection Direction = EQueryGraphDirection::References;
-	SAssetId Target;              // built in code; invalid when named by text
-	FString TargetText;           // a mount path (optional #label) or a unique $Name, resolved at compile
-	bool bTransitive = false;     // ref:~X
-	EDepFlags Mask {};            // edges followed: those with every bit of Mask (empty = all)
+	SAssetId Target;            // built in code; invalid when named by text
+	FString TargetText;         // a mount path (optional #label) or a unique $Name, resolved at compile
+	bool bTransitive = false;   // ref:~X
+	EDepFlags Mask {};          // edges followed: those with every bit of Mask (empty = all)
 	uint32 Column = 0u;
 };
+
 
 struct SQuerySystemPredicate
 {
@@ -322,11 +345,13 @@ struct SQuerySystemPredicate
 	uint32 Column = 0u;
 };
 
+
 struct SQueryText
 {
-	FString Text;                 // case-insensitive substring of name or path
+	FString Text;   // case-insensitive substring of name or path
 	uint32 Column = 0u;
 };
+
 
 struct SQueryOrder
 {
@@ -335,16 +360,19 @@ struct SQueryOrder
 	uint32 Column = 0u;
 };
 
+
 // How deep groups may nest: the parser refuses a deeper text.
 inline constexpr uint32 MaxGroupDepth = 32u;
 
 struct SAssetQuery;
+
 
 // One OR group: at least one alternative holds.
 struct SQueryAnyOf
 {
 	std::vector<SAssetQuery> Alternatives;
 };
+
 
 struct FRT_CORE_API SAssetQuery
 {
@@ -360,7 +388,7 @@ struct FRT_CORE_API SAssetQuery
 	std::vector<SQueryGraph> Graph;
 	std::vector<SQuerySystemPredicate> SystemPredicates;
 	std::optional<SQueryOrder> Order;
-	uint32 LimitCount = 0u;       // 0: no limit
+	uint32 LimitCount = 0u;   // 0: no limit
 	uint32 OffsetCount = 0u;
 
 	SAssetQuery ();
@@ -445,6 +473,8 @@ struct FRT_CORE_API SAssetQuery
 	 */
 	[[nodiscard]] static std::optional<SAssetQuery> Parse (FStringView Text, SDiagnostic* OutError = nullptr);
 };
+
+
 namespace typed_query
 {
 // Whether the query names T in a type term of its own (Where adds one when it does not).
@@ -462,6 +492,7 @@ template <typename T>
 	return false;
 }
 }
+
 
 template <typename T>
 SAssetQuery& SAssetQuery::OfType (bool bIncludeDerived)

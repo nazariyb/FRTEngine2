@@ -16,7 +16,10 @@
 // watch. Admission itself is the request table's (StreamableHandle.cpp), which asks FindOverBudgetPool.
 namespace frt::assets
 {
-CCpuDataPool::CCpuDataPool (CStreamableManager::SImpl& InManager, uint64 InBudgetBytes, uint32 InSoftCacheMinFrames) noexcept
+CCpuDataPool::CCpuDataPool (
+	CStreamableManager::SImpl& InManager,
+	uint64 InBudgetBytes,
+	uint32 InSoftCacheMinFrames) noexcept
 	: Manager(InManager)
 	, BudgetBytes(InBudgetBytes)
 	, SoftCacheMinFrames(InSoftCacheMinFrames)
@@ -87,7 +90,7 @@ uint64 CCpuDataPool::GetSoftCacheBytes () const
 	return bytes;
 }
 
-void CCpuDataPool::NoteBudgetWalkEnded (TFunctionRef<uint64 ()> MeshBytes)
+void CCpuDataPool::NoteBudgetWalkEnded (TFunctionRef<uint64()> MeshBytes)
 {
 	if (!assets::IsOverBudget(*this))
 	{
@@ -100,8 +103,11 @@ void CCpuDataPool::NoteBudgetWalkEnded (TFunctionRef<uint64 ()> MeshBytes)
 	}
 	bOverBudgetLogged = true;
 	constexpr double MiB = 1024.0 * 1024.0;
-	log::Warning(log::Assets, "warning: CpuData is over its budget with nothing evictable ({:.1f} MiB held, of which meshes {:.1f} MiB): Background "
-		"and Normal requests wait; raise [Assets] CpuDataBudgetMB", static_cast<double>(ResidentBytes) / MiB, static_cast<double>(MeshBytes()) / MiB);
+	log::Warning(
+		log::Assets,
+		"warning: CpuData is over its budget with nothing evictable ({:.1f} MiB held, of which meshes {:.1f} MiB): Background "
+		"and Normal requests wait; raise [Assets] CpuDataBudgetMB",
+		static_cast<double>(ResidentBytes) / MiB, static_cast<double>(MeshBytes()) / MiB);
 }
 
 void CCpuDataPool::WatchHighWater (memory::CMemoryPool* Pool, uint64 ThresholdBytes)
@@ -133,9 +139,12 @@ void CCpuDataPool::TickCpu (const SResidencyContext& /*Context*/)
 	if (bHighWater)
 	{
 		bHighWater = false;
-		const uint64 freed = Manager.EvictCachedOf(*this,
-			[this] (uint64) { return Watched != nullptr && Watched->GetAllocatedBytes() >= HighWaterBytes; }, ETrimReason::HighWater);
-		log::Warning(log::Assets, "the TLSF pool passed its high-water mark ({} bytes): {} soft-cached byte(s) evicted", HighWaterBytes, freed);
+		const uint64 freed = Manager.EvictCachedOf(
+			*this, [this] (uint64) { return Watched != nullptr && Watched->GetAllocatedBytes() >= HighWaterBytes; },
+			ETrimReason::HighWater);
+		log::Warning(
+			log::Assets, "the TLSF pool passed its high-water mark ({} bytes): {} soft-cached byte(s) evicted",
+			HighWaterBytes, freed);
 	}
 }
 
@@ -177,8 +186,9 @@ uint64 CStreamableManager::SImpl::GetLoadBytes (const SSlotLoad& Load) noexcept
 bool CStreamableManager::SImpl::IsEvictable (HAsset Slot) const noexcept
 {
 	const SSlotLoad* load = LoadOf(Slot);
-	return load != nullptr && Table.GetState(Slot) == EAssetState::Cached && Table.GetCount(Slot, ESlotCount::Public) == 0u
-		&& Table.GetCount(Slot, ESlotCount::Private) == 0u && Table.GetCount(Slot, ESlotCount::InFlight) == 0u;
+	return load != nullptr && Table.GetState(Slot) == EAssetState::Cached
+		&& Table.GetCount(Slot, ESlotCount::Public) == 0u && Table.GetCount(Slot, ESlotCount::Private) == 0u
+		&& Table.GetCount(Slot, ESlotCount::InFlight) == 0u;
 }
 
 uint64 CStreamableManager::SImpl::EvictCached (HAsset Slot, const IResidencyPool& Target)
@@ -194,7 +204,10 @@ uint64 CStreamableManager::SImpl::EvictCached (HAsset Slot, const IResidencyPool
 	return before > after ? before - after : 0u;
 }
 
-uint64 CStreamableManager::SImpl::EvictCachedOf (IResidencyPool& Target, TFunctionRef<bool (uint64 Freed)> More, ETrimReason Reason,
+uint64 CStreamableManager::SImpl::EvictCachedOf (
+	IResidencyPool& Target,
+	TFunctionRef<bool(uint64 Freed)> More,
+	ETrimReason Reason,
 	uint32* OutEvicted)
 {
 	// §8.7's order (EvictionOrder.h, M9b decision 5): the least wanted (load priority), the longest unused (last-used frame),
@@ -232,9 +245,14 @@ uint64 CStreamableManager::SImpl::EvictCachedOf (IResidencyPool& Target, TFuncti
 		}
 		const SSlotLoad& load = Loads[index];
 		const uint64 cost = load.Type != nullptr ? load.Type->GetReloadCost(Table.GetPayload(slot)) : 0u;
-		victims.push_back(SVictim { slot, SEvictionRank { load.Priority, lastUsed, cost, Table.GetId64(slot).Value, slot.Index, slot.Generation } });
+		victims.push_back(SVictim {
+			slot,
+			SEvictionRank { load.Priority, lastUsed, cost, Table.GetId64(slot).Value, slot.Index, slot.Generation }
+		});
 	}
-	std::sort(victims.begin(), victims.end(), [] (const SVictim& A, const SVictim& B) { return EvictsBefore(A.Rank, B.Rank); });
+	std::sort(
+		victims.begin(), victims.end(),
+		[] (const SVictim& A, const SVictim& B) { return EvictsBefore(A.Rank, B.Rank); });
 	uint64 freed = 0u;
 	uint32 evicted = 0u;
 	for (const SVictim& victim : victims)
@@ -294,7 +312,8 @@ bool CStreamableManager::SImpl::IsOverBudget (const IResidencyPool& Target) noex
 
 bool CStreamableManager::SImpl::IsAnyPoolOverBudget () const noexcept
 {
-	return std::any_of(Pools.begin(), Pools.end(), [] (const IResidencyPool* Registered) { return IsOverBudget(*Registered); });
+	return std::any_of(
+		Pools.begin(), Pools.end(), [] (const IResidencyPool* Registered) { return IsOverBudget(*Registered); });
 }
 
 IResidencyPool* CStreamableManager::SImpl::PoolOfEntry (const SRequestEntry& Entry) const

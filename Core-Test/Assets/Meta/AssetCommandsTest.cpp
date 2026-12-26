@@ -62,26 +62,30 @@ void WriteRock (const CWriterTree& Tree, const SGuid& Guid)
 	Tree.Write(RockBin, "bin");
 }
 
-enum class ECommand : uint8 { Create, Move, Delete };
+enum class ECommand : uint8
+{
+	Create,
+	Move,
+	Delete
+};
 
 SAssetCommandResult RunCommand (CAssetWriter& Writer, ECommand Command, const SGuid& Guid)
 {
 	switch (Command)
 	{
-	case ECommand::Create:
-	{
-		SCreateMetaRequest request;
-		request.Source = FString(RockPath);
-		request.Meta.Guid = Guid;
-		return CreateMeta(Writer, request);
-	}
-	case ECommand::Move:
-		return MoveAssets(Writer, MakeRockMove());
-	case ECommand::Delete:
-	{
-		const std::vector<SAssetDelete> deletes = { SAssetDelete { FString(RockPath), { FString(RockBin) } } };
-		return DeleteAssets(Writer, deletes);
-	}
+		case ECommand::Create:
+		{
+			SCreateMetaRequest request;
+			request.Source = FString(RockPath);
+			request.Meta.Guid = Guid;
+			return CreateMeta(Writer, request);
+		}
+		case ECommand::Move: return MoveAssets(Writer, MakeRockMove());
+		case ECommand::Delete:
+		{
+			const std::vector<SAssetDelete> deletes = { SAssetDelete { FString(RockPath), { FString(RockBin) } } };
+			return DeleteAssets(Writer, deletes);
+		}
 	}
 	return {};
 }
@@ -103,27 +107,27 @@ void ExpectDone (const CWriterTree& Tree, ECommand Command, const SGuid& Guid, F
 {
 	switch (Command)
 	{
-	case ECommand::Create:
-		EXPECT_TRUE(Tree.Exists(RockPath)) << Context.GetData();
-		EXPECT_EQ(Tree.ReadMeta(RockMeta).value_or(SAssetMeta()).Guid, Guid) << Context.GetData();
-		break;
-	case ECommand::Move:
-	{
-		EXPECT_FALSE(Tree.Exists(RockPath)) << Context.GetData();
-		EXPECT_FALSE(Tree.Exists(RockMeta)) << Context.GetData();
-		EXPECT_FALSE(Tree.Exists(RockBin)) << Context.GetData();
-		EXPECT_EQ(Tree.Read(MovedPath), "png") << Context.GetData();
-		EXPECT_EQ(Tree.Read(MovedBin), "bin") << Context.GetData();
-		const SAssetMeta meta = Tree.ReadMeta(MovedMeta).value_or(SAssetMeta());
-		EXPECT_EQ(meta.Guid, Guid) << Context.GetData();
-		EXPECT_EQ(meta.FormerPaths, std::vector<FString> { FString(RockPath) }) << Context.GetData();
-		break;
-	}
-	case ECommand::Delete:
-		EXPECT_FALSE(Tree.Exists(RockPath)) << Context.GetData();
-		EXPECT_FALSE(Tree.Exists(RockMeta)) << Context.GetData();
-		EXPECT_FALSE(Tree.Exists(RockBin)) << Context.GetData();
-		break;
+		case ECommand::Create:
+			EXPECT_TRUE(Tree.Exists(RockPath)) << Context.GetData();
+			EXPECT_EQ(Tree.ReadMeta(RockMeta).value_or(SAssetMeta()).Guid, Guid) << Context.GetData();
+			break;
+		case ECommand::Move:
+		{
+			EXPECT_FALSE(Tree.Exists(RockPath)) << Context.GetData();
+			EXPECT_FALSE(Tree.Exists(RockMeta)) << Context.GetData();
+			EXPECT_FALSE(Tree.Exists(RockBin)) << Context.GetData();
+			EXPECT_EQ(Tree.Read(MovedPath), "png") << Context.GetData();
+			EXPECT_EQ(Tree.Read(MovedBin), "bin") << Context.GetData();
+			const SAssetMeta meta = Tree.ReadMeta(MovedMeta).value_or(SAssetMeta());
+			EXPECT_EQ(meta.Guid, Guid) << Context.GetData();
+			EXPECT_EQ(meta.FormerPaths, std::vector<FString> { FString(RockPath) }) << Context.GetData();
+			break;
+		}
+		case ECommand::Delete:
+			EXPECT_FALSE(Tree.Exists(RockPath)) << Context.GetData();
+			EXPECT_FALSE(Tree.Exists(RockMeta)) << Context.GetData();
+			EXPECT_FALSE(Tree.Exists(RockBin)) << Context.GetData();
+			break;
 	}
 	EXPECT_FALSE(Tree.JournalExists()) << Context.GetData();
 }
@@ -140,7 +144,8 @@ int RunAssetCommandKill (std::span<const FString> Arguments)
 	{
 		return 2;
 	}
-	const CMountTable mounts = test::meta::ResolveMounts(Arguments[0].ToPath(), Arguments[1].ToPath(), Arguments[2].ToPath(), Arguments[3].ToPath());
+	const CMountTable mounts = test::meta::ResolveMounts(
+		Arguments[0].ToPath(), Arguments[1].ToPath(), Arguments[2].ToPath(), Arguments[3].ToPath());
 	CRecordingVcsProvider vcs;
 	SAssetWriterDesc desc;
 	desc.Mounts = &mounts;
@@ -158,7 +163,8 @@ int RunAssetCommandKill (std::span<const FString> Arguments)
 			std::this_thread::sleep_for(std::chrono::seconds(1));
 		}
 	});
-	const ECommand command = Arguments[4] == "create" ? ECommand::Create : (Arguments[4] == "move" ? ECommand::Move : ECommand::Delete);
+	const ECommand command =
+		Arguments[4] == "create" ? ECommand::Create : (Arguments[4] == "move" ? ECommand::Move : ECommand::Delete);
 	(void)RunCommand(writer, command, SGuid::Parse(Arguments[6]).value_or(SGuid()));
 	std::fputs("returned\n", stdout);
 	return 3;
@@ -171,9 +177,11 @@ void KillMidCommand (ECommand Command, FStringView Name, uint32 StopAfter)
 	CWriterTree tree(FString::Format("Вбитий {}", Name));
 	const SGuid guid = SGuid::NewRandom();
 	PrepareFor(tree, Command, guid);
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "asset-command-kill", FString::FromPath(tree.Tree.EngineDir()),
-		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()), FString::FromPath(tree.Tree.ProjectDir()),
-		FString(Name), FString::Format("{}", StopAfter), guid.ToString() };
+	const std::vector<FString> arguments = {
+		FString(test::ChildModeSwitch) + "asset-command-kill", FString::FromPath(tree.Tree.EngineDir()),
+		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()),
+		FString::FromPath(tree.Tree.ProjectDir()), FString(Name), FString::Format("{}", StopAfter), guid.ToString()
+	};
 	test::CTestProcess child;
 	FString error;
 	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
@@ -301,8 +309,12 @@ TEST(AssetCommandsTest, AMoveCarriesMetaAndCompanionsInOneCallAndRecordsTheForme
 	EXPECT_EQ(writes[0].Files, (std::vector<FString> { tree.VcsPath(RockMeta), tree.VcsPath(RockPath) }))
 		<< "the meta that is rewritten is checked out where it was, with its source";
 	EXPECT_EQ(writes[1].Name, "Move");
-	EXPECT_EQ(writes[1].Files, (std::vector<FString> { tree.VcsPath(RockPath), tree.VcsPath(MovedPath), tree.VcsPath(RockMeta),
-		tree.VcsPath(MovedMeta), tree.VcsPath(RockBin), tree.VcsPath(MovedBin) }));
+	EXPECT_EQ(
+		writes[1].Files,
+		(std::vector<FString> {
+			tree.VcsPath(RockPath), tree.VcsPath(MovedPath), tree.VcsPath(RockMeta), tree.VcsPath(MovedMeta),
+			tree.VcsPath(RockBin), tree.VcsPath(MovedBin)
+		}));
 
 	// Back again: the path it holds now is no former path, the one it left is.
 	const std::vector<SAssetMove> back = { SAssetMove { FString(MovedPath), FString(RockPath), {} } };
@@ -349,7 +361,8 @@ TEST(AssetCommandsTest, AMetaSpelledInAnotherCaseMovesAlongAndTakesTheAssetsCase
 TEST(AssetCommandsTest, ABrokenMetaMovesUnchangedWithAWarning)
 {
 	CWriterTree tree("Зламаний");
-	const FStringView broken = "<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n=======\nGuid: 6d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n>>>>>>> b\n";
+	const FStringView broken =
+		"<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n=======\nGuid: 6d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n>>>>>>> b\n";
 	tree.Write("/Project/a.png", "png");
 	tree.Write("/Project/a.png.meta", broken);
 	const std::vector<SAssetMove> move = { SAssetMove { "/Project/a.png", "/Project/b.png", {} } };
@@ -408,12 +421,17 @@ TEST(AssetCommandsTest, AMoveThatCannotLandIsRefusedBeforeAnythingMoves)
 		EXPECT_EQ(result.Problems[0].Code, Code) << Moves.back().To.CStr();
 		EXPECT_TRUE(result.Op.Steps.empty());
 	};
-	refused({ SAssetMove { "/Project/a.png", "/Project/b.png", {} } }, 0u);                  // occupied
-	refused({ SAssetMove { "/Project/a.png", "/Project/d.png", {} } }, 0u);                  // another file's meta
-	refused({ SAssetMove { "/Project/a.png", "/Project/aux.png", {} } }, Path002);           // a device name
-	refused({ SAssetMove { "/Project/a.png", "/Project/x.", {} } }, Path002);                // a trailing dot
-	refused({ SAssetMove { "/Project/a.png", "/Project/e.png", {} }, SAssetMove { "/Project/c.png", "/Project/E.png", {} } }, 0u);
-	refused({ SAssetMove { "/Project/a.png.meta", "/Project/f.png.meta", {} } }, 0u);        // a meta follows its asset
+	refused({ SAssetMove { "/Project/a.png", "/Project/b.png", {} } }, 0u);          // occupied
+	refused({ SAssetMove { "/Project/a.png", "/Project/d.png", {} } }, 0u);          // another file's meta
+	refused({ SAssetMove { "/Project/a.png", "/Project/aux.png", {} } }, Path002);   // a device name
+	refused({ SAssetMove { "/Project/a.png", "/Project/x.", {} } }, Path002);        // a trailing dot
+	refused(
+		{
+			SAssetMove { "/Project/a.png", "/Project/e.png", {} },
+			SAssetMove { "/Project/c.png", "/Project/E.png", {} }
+		},
+		0u);
+	refused({ SAssetMove { "/Project/a.png.meta", "/Project/f.png.meta", {} } }, 0u);   // a meta follows its asset
 
 	EXPECT_TRUE(tree.Exists("/Project/a.png"));
 	EXPECT_TRUE(tree.Exists("/Project/a.png.meta"));
@@ -447,7 +465,9 @@ TEST(AssetCommandsTest, ADeleteHandsSourceAndMetaToOneCallAndARefusalKeepsBoth)
 	const std::vector<CRecordingVcsProvider::SCall> writes = tree.Vcs.GetWriteCalls();
 	ASSERT_EQ(writes.size(), 1u);
 	EXPECT_EQ(writes[0].Name, "Delete");
-	EXPECT_EQ(writes[0].Files, (std::vector<FString> { tree.VcsPath(RockPath), tree.VcsPath(RockMeta), tree.VcsPath(RockBin) }))
+	EXPECT_EQ(
+		writes[0].Files,
+		(std::vector<FString> { tree.VcsPath(RockPath), tree.VcsPath(RockMeta), tree.VcsPath(RockBin) }))
 		<< "the source before its meta";
 }
 
@@ -494,7 +514,8 @@ TEST(AssetCommandsTest, EveryCrashPointOfEveryCommandRollsForwardToAConsistentPa
 		ASSERT_GT(stepCount, 0u);
 		for (uint32 stop = 0u; stop <= stepCount; ++stop)
 		{
-			const FString context = FString::Format("command {} stopped after {} of {} steps", static_cast<int>(command), stop, stepCount);
+			const FString context =
+				FString::Format("command {} stopped after {} of {} steps", static_cast<int>(command), stop, stepCount);
 			CWriterTree tree("Збій");
 			const SGuid guid = SGuid::NewRandom();
 			PrepareFor(tree, command, guid);

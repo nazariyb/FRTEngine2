@@ -42,6 +42,7 @@ class IAssetType;
 // The mesh asset type: frt.Mesh's loader, a stateless singleton (R9b's; until then its Decode and Finalize refuse).
 [[nodiscard]] FRT_CORE_API const IAssetType& GetMeshAssetType () noexcept;
 
+
 /**
  * What a mesh's Finalize admits (decisions 22, 25, 33): its streams and section table as TAssetSpans over the blocks its load
  * decoded, which the pool copies (one reference each) and keeps while it writes from them and while that version is
@@ -58,33 +59,35 @@ struct SGeometryStreams
 	TAssetSpan<graphics::SMeshSection> Sections;
 	DirectX::XMFLOAT3 BoundsMin = { 0.0f, 0.0f, 0.0f };
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
-	bool bTransient = false;   // a transient mesh (FromMesh, decision 34): the geometry line counts it apart
-	bool bHasRtStream = false; // SMesh::Flags' MeshFlagHasRtStream, set by the mesh type at Admit: the mesh has an RT stream,
-	                           // which the pool writes and builds BLASes from. The pool keeps it per version and its RT code
-	                           // reads it, never RtVertices.empty(), which M12's file-source writes may leave empty (M9b
-	                           // decision 18)
-	FStringView DebugName;     // the mesh's mount path or transient name: valid during Admit only (the pool copies it)
+	bool bTransient = false;     // a transient mesh (FromMesh, decision 34): the geometry line counts it apart
+	bool bHasRtStream = false;   // SMesh::Flags' MeshFlagHasRtStream, set by the mesh type at Admit: the mesh has an RT stream,
+								 // which the pool writes and builds BLASes from. The pool keeps it per version and its RT code
+								 // reads it, never RtVertices.empty(), which M12's file-source writes may leave empty (M9b
+								 // decision 18)
+	FStringView DebugName;       // the mesh's mount path or transient name: valid during Admit only (the pool copies it)
 };
+
 
 // One mesh's state in the pool (the Loaded assets window, tests), by its owner slot.
 struct SGeometryPoolSlotState
 {
-	bool bAdmitted = false;           // the pool holds its CPU streams (Admit to Remove)
-	uint32 Uses = 0u;                 // GPU uses now (AddGpuUse less RemoveGpuUse)
-	bool bQueued = false;             // used, its buffers not yet written (a replacement's too)
-	bool bPublished = false;          // its buffers visible to the GPU scene (GetBuffers answers)
-	bool bFailed = false;             // its writes failed or were refused: its uses draw nothing until a replacement publishes
+	bool bAdmitted = false;                // the pool holds its CPU streams (Admit to Remove)
+	uint32 Uses = 0u;                      // GPU uses now (AddGpuUse less RemoveGpuUse)
+	bool bQueued = false;                  // used, its buffers not yet written (a replacement's too)
+	bool bPublished = false;               // its buffers visible to the GPU scene (GetBuffers answers)
+	bool bFailed = false;                  // its writes failed or were refused: its uses draw nothing until a replacement publishes
 	uint32 PublishedContentVersion = 0u;   // the slot's ContentVersion its published buffers were written from: their payload's,
-	                                       // which a newer payload that failed to upload leaves behind the slot's (G3-5)
-	uint64 Bytes = 0u;                // the GpuGeometry charge while published: each buffer's size rounded up to GpuBufferPlacementAlignment,
-	                                  // also the slot's GpuGeometry column (SlotTable.h), which the Loaded assets window adds up (G4-7)
-	uint32 IndexSrv = ~0u;            // the published buffers' raw SRVs' bindless indices (~0u: none)
+										   // which a newer payload that failed to upload leaves behind the slot's (G3-5)
+	uint64 Bytes = 0u;                     // the GpuGeometry charge while published: each buffer's size rounded up to GpuBufferPlacementAlignment,
+										   // also the slot's GpuGeometry column (SlotTable.h), which the Loaded assets window adds up (G4-7)
+	uint32 IndexSrv = ~0u;                 // the published buffers' raw SRVs' bindless indices (~0u: none)
 	uint32 RtVertexSrv = ~0u;
-	bool bKept = false;               // published at zero GPU uses: still charged, its buffers kept until the pool's LRU releases
-	                                  // them under budget pressure or a new use re-uses them with no write (M9b decision 4)
-	uint64 KeptTick = 0u;             // while kept: the pool's TickSerial at the RemoveGpuUse that dropped its last use, the
-	                                  // LRU's last-used key (EvictionOrder.h, M9b decision 5); 0 when not kept
+	bool bKept = false;     // published at zero GPU uses: still charged, its buffers kept until the pool's LRU releases
+							// them under budget pressure or a new use re-uses them with no write (M9b decision 4)
+	uint64 KeptTick = 0u;   // while kept: the pool's TickSerial at the RemoveGpuUse that dropped its last use, the
+							// LRU's last-used key (EvictionOrder.h, M9b decision 5); 0 when not kept
 };
+
 
 /**
  * The pool's figures (decision 44's exit line, extended by M9b decision 34: "[assets] geometry: used <c> (cooked <k>,
@@ -94,37 +97,38 @@ struct SGeometryPoolSlotState
  */
 struct SGeometryPoolStats
 {
-	uint32 Used = 0u;                 // distinct meshes given a GPU use
+	uint32 Used = 0u;   // distinct meshes given a GPU use
 	uint32 UsedCooked = 0u;
 	uint32 UsedTransient = 0u;
 	uint32 BuffersCreated = 0u;
-	uint64 UploadedBytes = 0u;        // bytes written to buffers
-	uint32 UploadsCooked = 0u;        // writes of cooked meshes' buffers, re-uploads included (decision 44's reload line; S1-54)
-	uint32 Published = 0u;            // distinct meshes published (a replacement's publication counts in Replaced)
-	uint32 Replaced = 0u;             // replacements published (decision 33)
-	uint32 Released = 0u;             // buffer sets released (the LRU's, LruReleases; Remove; a replaced version; a kept version a
-	                                  // replacement's Admit made stale, M9b decision 8)
-	uint32 Failed = 0u;               // meshes whose writes failed or were refused
-	uint32 BlasBuilt = 0u;            // BLAS builds
-	uint32 BlasBuiltCooked = 0u;      // of them, of cooked meshes
-	uint32 Compacted = 0u;            // BLAS compactions
-	uint64 BlasBytes = 0u;            // now: the BLASes' allocated (or compacted) bytes, measured; in no slot's charge (decision 30)
-	uint32 Heaps = 0u;                // now: the pool's placement heaps (its CGpuHeapAllocator's)
-	uint64 PlacedBytes = 0u;          // now: bytes its buffers take in those heaps
-	uint32 ReportTimeouts = 0u;       // batches not reported within decision 26's 30 s (each logged once)
-	double WaitMsTotal = 0.0;         // the main thread's time blocked waiting for geometry batches (decision 26)
+	uint64 UploadedBytes = 0u;     // bytes written to buffers
+	uint32 UploadsCooked = 0u;     // writes of cooked meshes' buffers, re-uploads included (decision 44's reload line; S1-54)
+	uint32 Published = 0u;         // distinct meshes published (a replacement's publication counts in Replaced)
+	uint32 Replaced = 0u;          // replacements published (decision 33)
+	uint32 Released = 0u;          // buffer sets released (the LRU's, LruReleases; Remove; a replaced version; a kept version a
+								   // replacement's Admit made stale, M9b decision 8)
+	uint32 Failed = 0u;            // meshes whose writes failed or were refused
+	uint32 BlasBuilt = 0u;         // BLAS builds
+	uint32 BlasBuiltCooked = 0u;   // of them, of cooked meshes
+	uint32 Compacted = 0u;         // BLAS compactions
+	uint64 BlasBytes = 0u;         // now: the BLASes' allocated (or compacted) bytes, measured; in no slot's charge (decision 30)
+	uint32 Heaps = 0u;             // now: the pool's placement heaps (its CGpuHeapAllocator's)
+	uint64 PlacedBytes = 0u;       // now: bytes its buffers take in those heaps
+	uint32 ReportTimeouts = 0u;    // batches not reported within decision 26's 30 s (each logged once)
+	double WaitMsTotal = 0.0;      // the main thread's time blocked waiting for geometry batches (decision 26)
 	double WaitMsMax = 0.0;
-	uint32 ResidentCount = 0u;        // now: meshes with published buffers
-	uint64 ResidentBytes = 0u;        // now: their GpuGeometry charge
-	uint32 PendingCount = 0u;         // now: used meshes not yet published
-	uint32 LruReleases = 0u;          // of Released, the kept buffer sets the pool's LRU released under budget pressure (M9b
-	                                  // decision 5): the exit line's "lru"
-	uint64 KeptBytes = 0u;            // now: the GpuGeometry charge of the published versions at zero GPU uses, kept until the
-	                                  // LRU releases them (M9b decision 4): the exit line's "kept"
-	uint32 BlasDeferred = 0u;         // of BlasBuilt, the builds that waited in the BLAS queue at least one Update past the one
-	                                  // that queued them (BlasBuildsPerFrame, M9b decision 16): the exit line's "deferred"
-	uint32 BlasQueued = 0u;           // now: BLAS records in the queue that serving would build (the Loaded assets window; M9b decision 16)
+	uint32 ResidentCount = 0u;   // now: meshes with published buffers
+	uint64 ResidentBytes = 0u;   // now: their GpuGeometry charge
+	uint32 PendingCount = 0u;    // now: used meshes not yet published
+	uint32 LruReleases = 0u;     // of Released, the kept buffer sets the pool's LRU released under budget pressure (M9b
+								 // decision 5): the exit line's "lru"
+	uint64 KeptBytes = 0u;       // now: the GpuGeometry charge of the published versions at zero GPU uses, kept until the
+								 // LRU releases them (M9b decision 4): the exit line's "kept"
+	uint32 BlasDeferred = 0u;    // of BlasBuilt, the builds that waited in the BLAS queue at least one Update past the one
+								 // that queued them (BlasBuildsPerFrame, M9b decision 16): the exit line's "deferred"
+	uint32 BlasQueued = 0u;      // now: BLAS records in the queue that serving would build (the Loaded assets window; M9b decision 16)
 };
+
 
 /**
  * The GpuGeometry pool as asset code sees it (decisions 23, 25). Admit, Remove and CancelReplacement come from the mesh
@@ -150,12 +154,14 @@ public:
 	[[nodiscard]] virtual SGeometryPoolStats GetStats () const = 0;
 };
 
+
 /**
  * The pool the mesh type hands meshes to: the renderer installs its own at AttachAssets and removes it at detach; a test
  * installs its own through CScopedGeometryPool. Null: none (the mesh type is CPU-only). Main thread.
  */
 FRT_CORE_API void SetGeometryPool (IGeometryPool* Pool) noexcept;
 [[nodiscard]] FRT_CORE_API IGeometryPool* GetInstalledGeometryPool () noexcept;
+
 
 /**
  * A test's pool, installed for the scope's life (decision 57): the constructor installs Pool, the destructor puts back what

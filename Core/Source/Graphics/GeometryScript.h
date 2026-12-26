@@ -11,6 +11,7 @@ namespace frt::graphics
 {
 struct SMesh;
 
+
 // Procedural geometry script — ordered list of typed ops that build a planar mesh.
 // MVP: axis-aligned rectangles in local XY plane, AddBase or Cut. Multiple holes OK.
 // Mesh produced lies in z=0, normal +Z. Orient via entity transform.
@@ -48,17 +49,16 @@ struct FRT_CORE_API SGeometryScript
 
 namespace mesh
 {
-	// Tessellates an SGeometryScript into an SMesh in the local XY plane.
-	// Algorithm: collect all X / Y edges from outer + holes, form a grid, emit each grid cell
-	// whose centre is inside outer && outside every hole. Produces more triangles than necessary
-	// but is closed-form for axis-aligned ops, so no triangulation library is needed.
-	FRT_CORE_API SMesh BuildFromScript (const SGeometryScript& Script);
+// Tessellates an SGeometryScript into an SMesh in the local XY plane.
+// Algorithm: collect all X / Y edges from outer + holes, form a grid, emit each grid cell
+// whose centre is inside outer && outside every hole. Produces more triangles than necessary
+// but is closed-form for axis-aligned ops, so no triangulation library is needed.
+FRT_CORE_API SMesh BuildFromScript (const SGeometryScript& Script);
 
-	// Single quad spanning ±Edge1 ±Edge2 around the origin (entity-local), facing Normal.
-	// Used to visualize a Comp_Portal. Edge1/Edge2 are world-space half-extent vectors;
-	// entities carrying a portal only translate, so building around the origin aligns the
-	// quad with the portal rect.
-	FRT_CORE_API SMesh BuildPortalQuad (
-		const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal);
+// Single quad spanning ±Edge1 ±Edge2 around the origin (entity-local), facing Normal.
+// Used to visualize a Comp_Portal. Edge1/Edge2 are world-space half-extent vectors;
+// entities carrying a portal only translate, so building around the origin aligns the
+// quad with the portal rect.
+FRT_CORE_API SMesh BuildPortalQuad (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal);
 }
 }

@@ -11,6 +11,7 @@ namespace
 std::atomic<uint64> NextDelegateHandleId = 1u;
 }
 
+
 uint64 NewDelegateHandleId () noexcept
 {
 	// 2^64 subscriptions never happen: the counter does not wrap back to 0 (no handle).

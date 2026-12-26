@@ -29,7 +29,7 @@ const std::vector<FString>& GetMainArguments ();
  *
  *   const bool bRegistered = test::RegisterChildMode("atomic-writer", &RunAtomicWriter);
  */
-using FChildMain = int (*) (std::span<const FString> Arguments);
+using FChildMain = int (*)(std::span<const FString> Arguments);
 
 inline constexpr FStringLiteral ChildModeSwitch = "--frt-test-child=";
 

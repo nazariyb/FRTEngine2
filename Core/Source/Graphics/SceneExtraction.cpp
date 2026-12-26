@@ -27,8 +27,8 @@ void ExtractLights (const CWorld& InWorld, TArray<SLight>& OutLights)
 		const Vector3f origin = math::VectorCast<float>(transform.Translation);
 
 		SLight light;
-		light.Position  = math::ToDirectXCoordinates(origin);
-		light.Emission  = source.Color;
+		light.Position = math::ToDirectXCoordinates(origin);
+		light.Emission = source.Color;
 		light.Intensity = source.Intensity;
 
 		// Direction and edges are authored in world space on the component and are NOT
@@ -39,13 +39,11 @@ void ExtractLights (const CWorld& InWorld, TArray<SLight>& OutLights)
 
 		switch (source.Kind)
 		{
-			case Comp_Light::EKind::Directional:
-				light.Type = static_cast<uint32>(ELightType::Directional);
-				break;
+			case Comp_Light::EKind::Directional: light.Type = static_cast<uint32>(ELightType::Directional); break;
 
 			case Comp_Light::EKind::AreaQuad:
 			{
-				light.Type  = static_cast<uint32>(ELightType::AreaQuad);
+				light.Type = static_cast<uint32>(ELightType::AreaQuad);
 				light.Edge1 = math::ToDirectXCoordinates(source.Edge1);
 				light.Edge2 = math::ToDirectXCoordinates(source.Edge2);
 
@@ -57,9 +55,7 @@ void ExtractLights (const CWorld& InWorld, TArray<SLight>& OutLights)
 			}
 
 			case Comp_Light::EKind::Point:
-			default:
-				light.Type = static_cast<uint32>(ELightType::Point);
-				break;
+			default: light.Type = static_cast<uint32>(ELightType::Point); break;
 		}
 
 		OutLights.Add(light);
@@ -92,11 +88,9 @@ void ExtractPortals (const CWorld& InWorld, TArray<SPortal>& OutPortals)
 		SPortal portal;
 		portal.Center = math::ToDirectXCoordinates(center);
 		portal.Normal = math::ToDirectXCoordinates(normal);
-		portal.Edge1  = math::ToDirectXCoordinates(transform.TransformDirection(source.Edge1));
-		portal.Edge2  = math::ToDirectXCoordinates(transform.TransformDirection(source.Edge2));
-		portal.Flags  = (source.Shape == Comp_Portal::EShape::Ellipse)
-			? portal_flags::Ellipse
-			: 0u;
+		portal.Edge1 = math::ToDirectXCoordinates(transform.TransformDirection(source.Edge1));
+		portal.Edge2 = math::ToDirectXCoordinates(transform.TransformDirection(source.Edge2));
+		portal.Flags = (source.Shape == Comp_Portal::EShape::Ellipse) ? portal_flags::Ellipse : 0u;
 
 		OutPortals.Add(portal);
 	}

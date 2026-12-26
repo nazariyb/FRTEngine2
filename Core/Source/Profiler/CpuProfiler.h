@@ -39,13 +39,14 @@ namespace frt::profiler
 // One closed scope, as collected.
 struct SCpuScopeEvent
 {
-	FStringView Name;           // interned by the profiler: valid for the life of the process
-	uint64 BeginTicks = 0u;     // platform::ReadTimestamp
+	FStringView Name;         // interned by the profiler: valid for the life of the process
+	uint64 BeginTicks = 0u;   // platform::ReadTimestamp
 	uint64 EndTicks = 0u;
-	uint64 ThreadId = 0u;       // platform::GetCurrentThreadId of the recording thread
-	uint32 ThreadIndex = 0u;    // 0 for the first thread that ever recorded a scope, then 1, 2, ...
-	uint32 Depth = 0u;          // scopes open on that thread around this one
+	uint64 ThreadId = 0u;      // platform::GetCurrentThreadId of the recording thread
+	uint32 ThreadIndex = 0u;   // 0 for the first thread that ever recorded a scope, then 1, 2, ...
+	uint32 Depth = 0u;         // scopes open on that thread around this one
 };
+
 
 // One scope name over a frame. Inclusive times: a nested scope counts in its parent as well.
 struct SCpuScopeStats
@@ -56,12 +57,13 @@ struct SCpuScopeStats
 	uint32 Count = 0u;
 };
 
+
 // What was collected between two frame boundaries.
 struct SCpuFrame
 {
-	uint64 Index = 0u;                      // frames closed before this one
-	uint64 BeginTicks = 0u;                 // the boundary that opened it
-	uint64 EndTicks = 0u;                   // the boundary that closed it
+	uint64 Index = 0u;        // frames closed before this one
+	uint64 BeginTicks = 0u;   // the boundary that opened it
+	uint64 EndTicks = 0u;     // the boundary that closed it
 	// Thread by thread in ThreadIndex order, each thread's scopes in the order they closed (so a
 	// nested scope comes before the scope around it).
 	std::vector<SCpuScopeEvent> Events;
@@ -72,6 +74,7 @@ struct SCpuFrame
 
 	[[nodiscard]] FRT_CORE_API double GetDurationMs () const;
 };
+
 
 class FRT_CORE_API CCpuProfiler
 {
@@ -98,6 +101,7 @@ public:
 	// FRT_CPU_SCOPE's end: one closed scope on the calling thread.
 	static void RecordScope (FStringLiteral Name, uint64 BeginTicks, uint64 EndTicks, uint32 Depth) noexcept;
 };
+
 
 // Times its own lifetime. Use FRT_CPU_SCOPE rather than naming one.
 class FRT_CORE_API CCpuScope

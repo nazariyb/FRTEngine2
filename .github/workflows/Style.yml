@@ -1,6 +1,6 @@
-# The C++ style of the lines each push or pull request changes (Tools/Lint/Style.py, Docs/CodeStyle.md): the check the
+# The C++ style of the files each push or pull request changes (Tools/Lint/Style.py, Docs/CodeStyle.md): the check the
 # pre-commit hook runs, here for commits made with --no-verify or in a clone without the hook. Check only: it reports
-# and fails, and FRT.bat style --fix (or the hook) lays the lines out. Then the tool's own tests.
+# and fails, and FRT.bat style --fix <file> (or the hook) lays a file out. Then the tool's own tests.
 name: Style
 
 on:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Check the changed lines
+      - name: Check the changed files
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}

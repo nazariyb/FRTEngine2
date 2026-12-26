@@ -73,41 +73,41 @@ SReflectedPath WalkReflectedPath (const CTypeRegistry& Registry, TypeId Type, FS
 		}
 		switch (info->Kind)
 		{
-		case EKind::Struct:
-		{
-			// `$`-keys are the document's, never a field ([G7]).
-			const SFieldInfo* field = segment.StartsWith('$') ? nullptr : FindSerializedField(Registry, current, segment);
-			if (field == nullptr || HasAnyFlags(field->Flags, EFieldFlags::Transient))
+			case EKind::Struct:
 			{
-				return {};
+				// `$`-keys are the document's, never a field ([G7]).
+				const SFieldInfo* field =
+					segment.StartsWith('$') ? nullptr : FindSerializedField(Registry, current, segment);
+				if (field == nullptr || HasAnyFlags(field->Flags, EFieldFlags::Transient))
+				{
+					return {};
+				}
+				out.Type = field->Type;
+				out.Field = field;
+				out.KeyField = {};
+				keyField = field->KeyField;
+				Step(segment, field);
+				break;
 			}
-			out.Type = field->Type;
-			out.Field = field;
-			out.KeyField = {};
-			keyField = field->KeyField;
-			Step(segment, field);
-			break;
-		}
-		case EKind::Array:
-			if (keyField.IsEmpty() && !IsDecimalIndex(segment))
-			{
-				return {};
-			}
-			out.Type = info->Element;
-			out.Field = nullptr;
-			out.KeyField = keyField;
-			keyField = {};
-			Step(segment, static_cast<const SFieldInfo*>(nullptr));
-			break;
-		case EKind::StringMap:
-			out.Type = info->Element;
-			out.Field = nullptr;
-			out.KeyField = {};
-			keyField = {};
-			Step(segment, static_cast<const SFieldInfo*>(nullptr));
-			break;
-		default:
-			return {};
+			case EKind::Array:
+				if (keyField.IsEmpty() && !IsDecimalIndex(segment))
+				{
+					return {};
+				}
+				out.Type = info->Element;
+				out.Field = nullptr;
+				out.KeyField = keyField;
+				keyField = {};
+				Step(segment, static_cast<const SFieldInfo*>(nullptr));
+				break;
+			case EKind::StringMap:
+				out.Type = info->Element;
+				out.Field = nullptr;
+				out.KeyField = {};
+				keyField = {};
+				Step(segment, static_cast<const SFieldInfo*>(nullptr));
+				break;
+			default: return {};
 		}
 	}
 	return out;
@@ -139,7 +139,8 @@ SReflectedPath WalkReflectedPath (const CTypeRegistry& Registry, TypeId Type, FS
 SReflectedPath ResolveCanonical (const CTypeRegistry& Registry, TypeId Type, FStringView Path, FString& Out)
 {
 	Out.Clear();
-	const SReflectedPath resolved = WalkReflectedPath(Registry, Type, Path, [&Out] (FStringView Segment, const SFieldInfo* Field)
+	const SReflectedPath resolved = WalkReflectedPath(
+		Registry, Type, Path, [&Out] (FStringView Segment, const SFieldInfo* Field)
 	{
 		if (!Out.IsEmpty())
 		{
@@ -187,11 +188,11 @@ HDataNode CTreeLayersAccess::Find (HDataNode Root, FStringView Path) const
 	// Segment by segment with the type: a struct segment (a former name too) finds its field's key under the current name
 	// or a former one, an entry or element its own key or index.
 	HDataNode node = Root;
-	const SReflectedPath resolved = WalkReflectedPath(GetRegistryOf(Options), Type, Path,
-		[&node] (FStringView Segment, const SFieldInfo* Field) noexcept
-		{
-			node = Field != nullptr ? FindFieldKey(node, *Field) : (node.IsValid() ? node.Find(Segment) : HDataNode());
-		});
+	const SReflectedPath resolved = WalkReflectedPath(
+		GetRegistryOf(Options), Type, Path, [&node] (FStringView Segment, const SFieldInfo* Field) noexcept
+	{
+		node = Field != nullptr ? FindFieldKey(node, *Field) : (node.IsValid() ? node.Find(Segment) : HDataNode());
+	});
 	return resolved.bValid ? node : HDataNode();
 }
 
@@ -205,7 +206,7 @@ bool CTreeLayersAccess::IsPresent (FStringView Path) const
 	return !Path.IsEmpty() && Find(Own, Path).IsValid();
 }
 
-bool CTreeLayersAccess::ForEachField (FStringView Path, TFunctionRef<void (const SReflectedField&)> Visit) const
+bool CTreeLayersAccess::ForEachField (FStringView Path, TFunctionRef<void(const SReflectedField&)> Visit) const
 {
 	const CTypeRegistry& registry = GetRegistryOf(Options);
 	FString canonical;   // the fields' paths are spelled with current names, whatever names Path used

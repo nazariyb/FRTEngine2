@@ -17,8 +17,13 @@ int32 ComputeRating (const SWeapon& Weapon)
 }
 }
 
+
 CManagerTestTypes::CManagerTestTypes ()
-	: Types({ TypeDescOf<SPart>(), TypeDescOf<SAmmoRow>(), TypeDescOf<SLootRow>(), TypeDescOf<SWeapon>(), TypeDescOf<SCharacter>() },
+	: Types(
+		{
+			TypeDescOf<SPart>(), TypeDescOf<SAmmoRow>(), TypeDescOf<SLootRow>(), TypeDescOf<SWeapon>(),
+			TypeDescOf<SCharacter>()
+		},
 		"Core-Test.ManagerTypes")
 {
 	Weapon = CScopedTestTypes::Find<SWeapon>();
@@ -28,6 +33,7 @@ CManagerTestTypes::CManagerTestTypes ()
 	LootRow = CScopedTestTypes::Find<SLootRow>();
 }
 }
+
 
 FRT_REFLECT_STRUCT(frt::test::manager::SPart, meta::DataAsset)
 	FRT_FIELD(Weight)
@@ -50,7 +56,9 @@ FRT_REFLECT_STRUCT(frt::test::manager::SSkin)
 	FRT_FIELD(Stickers)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::manager::SWeapon, meta::Primary("TestWeapon"),
+FRT_REFLECT_STRUCT(
+	frt::test::manager::SWeapon,
+	meta::Primary("TestWeapon"),
 	meta::ComputedTag<&frt::test::manager::ComputeDps>("DPS", meta::CookTag),
 	meta::ComputedTag<&frt::test::manager::ComputeRating>("Rating"))
 	FRT_FIELD(bSilenced, meta::CookTag)

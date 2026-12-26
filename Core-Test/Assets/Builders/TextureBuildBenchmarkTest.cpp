@@ -88,8 +88,14 @@ std::vector<uint8> MakePng (uint32 Width, uint32 Height, std::span<const uint8> 
 	for (size_t at = 0u; at < raw.size();)
 	{
 		const uint32 length = static_cast<uint32>((std::min)(raw.size() - at, size_t { 65535u }));
-		zlib.insert(zlib.end(), { uint8(at + length == raw.size() ? 1u : 0u), uint8(length), uint8(length >> 8u), uint8(~length), uint8(~length >> 8u) });
-		zlib.insert(zlib.end(), raw.begin() + static_cast<ptrdiff_t>(at), raw.begin() + static_cast<ptrdiff_t>(at + length));
+		zlib.insert(
+			zlib.end(),
+			{
+				uint8(at + length == raw.size() ? 1u : 0u), uint8(length), uint8(length >> 8u), uint8(~length),
+				uint8(~length >> 8u)
+			});
+		zlib.insert(
+			zlib.end(), raw.begin() + static_cast<ptrdiff_t>(at), raw.begin() + static_cast<ptrdiff_t>(at + length));
 		at += length;
 	}
 	AppendBe32(zlib, (b << 16u) | a);
@@ -121,34 +127,44 @@ std::vector<uint8> MakePng (uint32 Width, uint32 Height, std::span<const uint8> 
 	return png;
 }
 
+
 // The builder's view of a source: the bytes, and nothing else answered. With a Translated value (M9c's Krita case, decision
 // 35), the record has a Translate step (HasTranslate) whose `Image` value GetIntermediate answers, as the build service does.
 class CBenchmarkContext final : public IBuildContext
 {
 public:
-	explicit CBenchmarkContext (std::span<const uint8> InSource, FStringView MountPath = "/Project/Benchmark.png",
+	explicit CBenchmarkContext (
+		std::span<const uint8> InSource,
+		FStringView MountPath = "/Project/Benchmark.png",
 		std::span<const uint8> InTranslated = {})
-		: Source(InSource), Translated(InTranslated)
+		: Source(InSource)
+		, Translated(InTranslated)
 	{
 		Asset.MountPath = MountPath;
 		Asset.AssetType = EAssetTypeIndex::Texture;
 	}
 
-	std::span<const uint8> ReadSource () override { return Source; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { ADD_FAILURE() << Diagnostic.Message.CStr(); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+	virtual std::span<const uint8> ReadSource () override { return Source; }
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
+	virtual reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
+	virtual SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { ADD_FAILURE() << Diagnostic.Message.CStr(); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
 	// M9a's appended members (AssetBuilder.h): this fake has no SubAssets.Remap, and a Translate step only with a Translated value.
-	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
+	virtual EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{
 		if (!Translated.empty() && Value == FStringView(TranslatedImageValueName))
 		{
@@ -158,7 +174,8 @@ public:
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
@@ -166,15 +183,12 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here, and the record has a Translate step only with a Translated value.
-	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	virtual EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
 	{
 		return EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return !Translated.empty();
-	}
+	virtual bool HasTranslate () const override { return !Translated.empty(); }
 
 private:
 	std::span<const uint8> Source;
@@ -230,8 +244,9 @@ TEST(TextureBuildBenchmarkTest, BuildsDemoSizedTexturesAtAFixedRate)
 	}
 	std::sort(times.begin(), times.end());
 	const double median = times[times.size() / 2u];
-	std::printf("%s %u images, %.2f MiB of mip 0 a pass; passes %.1f .. %.1f ms\n", Prefix, static_cast<uint32>(images.size()), mib, times.front(),
-		times.back());
+	std::printf(
+		"%s %u images, %.2f MiB of mip 0 a pass; passes %.1f .. %.1f ms\n", Prefix, static_cast<uint32>(images.size()),
+		mib, times.front(), times.back());
 	// Development guard (decision 42): at M8's merge on d4570ab the formula (10 runs alone, 3 whole-suite runs) gave 6.1 ms/MiB
 	// (5.1 at db6dff8), so the 10 ms/MiB guard K8b set holds unchanged.
 	CheckBudget(Prefix, "DecodeMipsMsPerMiB", median / mib, SBudget { -1.0, -1.0, -1.0, 10.0 }, "ms/MiB");
@@ -275,7 +290,8 @@ TEST(TextureBuildBenchmarkTest, DISABLED_TheDccSourcesOfTwoKBuildBesideAPng)
 		{
 			const auto start = std::chrono::steady_clock::now();
 			EXPECT_TRUE(Run());
-			times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+			times.push_back(
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 		}
 		std::sort(times.begin(), times.end());
 		return STimes { times[times.size() / 2u], times.front(), times.back() };
@@ -293,7 +309,8 @@ TEST(TextureBuildBenchmarkTest, DISABLED_TheDccSourcesOfTwoKBuildBesideAPng)
 	{
 		CBenchmarkContext context(kra, "/Project/Benchmark.kra");
 		SBuildOutputs out;
-		const bool bOk = TranslateKritaImage(context, out) == EBuildResult::Ok && out.Find(TranslatedImageValueName) != nullptr;
+		const bool bOk =
+			TranslateKritaImage(context, out) == EBuildResult::Ok && out.Find(TranslatedImageValueName) != nullptr;
 		if (bOk)
 		{
 			image = out.Find(TranslatedImageValueName)->Bytes;
@@ -306,13 +323,15 @@ TEST(TextureBuildBenchmarkTest, DISABLED_TheDccSourcesOfTwoKBuildBesideAPng)
 	const STimes kraTimes = timeIt([&] { return build(kra, "/Project/Benchmark.kra", image); });
 	const auto line = [] (const char* What, size_t Bytes, const STimes& Times)
 	{
-		std::printf("%s %s (%.1f MiB): build %.1f ms median of 5 (%.1f .. %.1f)\n", Prefix, What, static_cast<double>(Bytes) / (1024.0 * 1024.0),
-			Times.Median, Times.Min, Times.Max);
+		std::printf(
+			"%s %s (%.1f MiB): build %.1f ms median of 5 (%.1f .. %.1f)\n", Prefix, What,
+			static_cast<double>(Bytes) / (1024.0 * 1024.0), Times.Median, Times.Min, Times.Max);
 	};
 	line("2048x2048 PNG (noise, stored deflate)", png.size(), pngTimes);
 	line("2048x2048 PSD (RGB 8-bit, PackBits RLE)", psd.size(), psdTimes);
 	line("2048x2048 Krita merged PNG (the PNG above, from its translated image)", kra.size(), kraTimes);
-	std::printf("%s the Krita file's Translate (zip directory, extraction and CRC-32 of its merged PNG): %.1f ms median of 5 (%.1f .. %.1f)\n", Prefix,
-		translate.Median, translate.Min, translate.Max);
+	std::printf(
+		"%s the Krita file's Translate (zip directory, extraction and CRC-32 of its merged PNG): %.1f ms median of 5 (%.1f .. %.1f)\n",
+		Prefix, translate.Median, translate.Min, translate.Max);
 #endif
 }

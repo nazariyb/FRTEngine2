@@ -52,8 +52,13 @@ namespace
 constexpr FStringLiteral TablePath = "/Project/Data/Ammo.frt";
 
 // A table built over Context and loaded through frt.DataTable's type by Driver; the chunk bytes in OutHeader.
-SDriveResult BuildAndLoad (CTypeDriver& Driver, CFakeBuildContext& Context, reflect::TypeId RowType, std::vector<uint8>* OutHeader = nullptr,
-	const SResolvedSettings& Settings = {}, uint64 SubId = 0u)
+SDriveResult BuildAndLoad (
+	CTypeDriver& Driver,
+	CFakeBuildContext& Context,
+	reflect::TypeId RowType,
+	std::vector<uint8>* OutHeader = nullptr,
+	const SResolvedSettings& Settings = {},
+	uint64 SubId = 0u)
 {
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataTableBuilder(), Context, Settings);
 	EXPECT_TRUE(header.has_value()) << Context.Describe().CStr();
@@ -66,7 +71,8 @@ SDriveResult BuildAndLoad (CTypeDriver& Driver, CFakeBuildContext& Context, refl
 		*OutHeader = *header;
 	}
 	const std::vector<std::vector<uint8>> chunks { *header };
-	return Driver.Load(GetDataTableType(), chunks, SAssetId { Context.Asset.Id.Guid, SubId }, EAssetTypeIndex::DataTable,
+	return Driver.Load(
+		GetDataTableType(), chunks, SAssetId { Context.Asset.Id.Guid, SubId }, EAssetTypeIndex::DataTable,
 		reflect::core_types::Get().DataTable, RowType);
 }
 
@@ -88,7 +94,8 @@ SResolvedSettings MakeCsvSettings (FStringView RowType)
 	for (uint16 i = 0u; i < settings.Table->Fields.size(); ++i)
 	{
 		const FStringView name = settings.Table->Fields[i].Name;
-		settings.Values.push_back(SSettingValue { i, name == FStringView("RowType") ? FString(RowType) : settings.Table->Fields[i].Default });
+		settings.Values.push_back(
+			SSettingValue { i, name == FStringView("RowType") ? FString(RowType) : settings.Table->Fields[i].Default });
 	}
 	return settings;
 }
@@ -135,7 +142,8 @@ TEST(DataTableBuilderTest, APodRowTablesRowsAreTheirInMemoryLayoutWithPaddingZer
 	std::vector<uint8> header;
 	const SDriveResult loaded = BuildAndLoad(driver, context, types.PodRow, &header);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
-	EXPECT_EQ(context.TypesAsked, std::vector<FString>({ FString("H6Test.PodRow") })) << "the row type is a recorded Schema input";
+	EXPECT_EQ(context.TypesAsked, std::vector<FString>({ FString("H6Test.PodRow") }))
+		<< "the row type is a recorded Schema input";
 
 	SCookedDataView view;
 	ASSERT_TRUE(ReadCookedDataChunk(header, view));
@@ -173,7 +181,8 @@ TEST(DataTableBuilderTest, APodRowTablesRowsAreTheirInMemoryLayoutWithPaddingZer
 	const CDataTable& loadedTable = *static_cast<const CDataTable*>(loaded.Payload);
 	EXPECT_EQ(loaded.Continues, 0u);
 	const uint8* const chunk = static_cast<const uint8*>(loaded.Chunks[0].GetData());
-	EXPECT_EQ(loadedTable.GetRowData(), chunk + view.PayloadOffset + table.RowsOffset) << "a pointer into the block, no copy";
+	EXPECT_EQ(loadedTable.GetRowData(), chunk + view.PayloadOffset + table.RowsOffset)
+		<< "a pointer into the block, no copy";
 	EXPECT_EQ(loadedTable.GetKey(0u), FStringView("Heavy"));
 	EXPECT_EQ(loadedTable.GetKey(1u), FStringView("Light"));
 	const TDataTable<SPodRow>& typed = static_cast<const TDataTable<SPodRow>&>(loadedTable);
@@ -192,7 +201,8 @@ TEST(DataTableBuilderTest, RowsAreInKeyOrderTheIdsSortedAndAPinIsFoundByKeyThrou
 	CFakeBuildContext context = MakeTable(
 		"$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows:\n"
 		"  zeta: { Label: last }\n  Alpha: { Label: first }\n  beta: { Label: mid }\n"
-		"  Pinned: { $id: $00000000000000ab, Label: pin }\n", types.LabelRow);
+		"  Pinned: { $id: $00000000000000ab, Label: pin }\n",
+		types.LabelRow);
 	std::vector<uint8> header;
 	const SDriveResult loaded = BuildAndLoad(driver, context, types.LabelRow, &header);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
@@ -238,13 +248,21 @@ TEST(DataTableBuilderTest, AKeyFindsTheSameRowInATableAndInTheRegistryThroughRen
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
 	CTypeDriver driver;
-	const std::pair<FStringView, uint64> rows[] = { { "Renamed", RowIdOf("Old") }, { "First", RowIdOf("Second") }, { "Second", RowIdOf("First") },
-		{ "Taken", RowIdOf("Held") }, { "Held", 0xabu }, { "Plain", RowIdOf("Plain") } };
+	const std::pair<FStringView, uint64> rows[] = {
+		{ "Renamed", RowIdOf("Old") },
+		{ "First", RowIdOf("Second") },
+		{ "Second", RowIdOf("First") },
+		{ "Taken", RowIdOf("Held") },
+		{ "Held", 0xabu },
+		{ "Plain", RowIdOf("Plain") }
+	};
 	FString text = "$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows:\n";
 	SRecordUpsert record = registry_test::MakeRecord(TablePath, reflect::core_types::Get().DataTable, "Document");
 	for (const auto& [key, id] : rows)
 	{
-		text.AppendFormat("  {}: {{ {}Label: {} }}\n", key, id != RowIdOf(key) ? FString::Format("$id: ${:016x}, ", id) : FString(), key);
+		text.AppendFormat(
+			"  {}: {{ {}Label: {} }}\n", key, id != RowIdOf(key) ? FString::Format("$id: ${:016x}, ", id) : FString(),
+			key);
 		record.SubEntries.push_back(SSubEntryDecl { FString(key), id, types.LabelRow, ERecordFlags::None, {} });
 	}
 	CFakeBuildContext context = MakeTable(text, types.LabelRow);
@@ -260,8 +278,17 @@ TEST(DataTableBuilderTest, AKeyFindsTheSameRowInATableAndInTheRegistryThroughRen
 	const CRegistryView& view = store.Live();
 	const SRecordId tableRecord = registry_test::FindRecord(view, TablePath);
 
-	const std::pair<FStringView, FStringView> expected[] = { { "Renamed", "Renamed" }, { "Old", "Renamed" }, { "First", "First" }, { "Second", "Second" },
-		{ "Taken", "Taken" }, { "Held", "Held" }, { "Plain", "Plain" }, { "old", "" }, { "Nobody", "" } };
+	const std::pair<FStringView, FStringView> expected[] = {
+		{ "Renamed", "Renamed" },
+		{ "Old", "Renamed" },
+		{ "First", "First" },
+		{ "Second", "Second" },
+		{ "Taken", "Taken" },
+		{ "Held", "Held" },
+		{ "Plain", "Plain" },
+		{ "old", "" },
+		{ "Nobody", "" }
+	};
 	for (const auto& [key, row] : expected)
 	{
 		SCOPED_TRACE(FString(key).CStr());
@@ -279,8 +306,8 @@ TEST(DataTableBuilderTest, ABadKeyACaseOnlyTwinAndAnIdCollisionEachFailTheBuildW
 {
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
-	const FString collision = FString::Format("$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows:\n  A: {{}}\n  B: {{ $id: ${:016x} }}\n",
-		RowIdOf("A"));
+	const FString collision = FString::Format(
+		"$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows:\n  A: {{}}\n  B: {{ $id: ${:016x} }}\n", RowIdOf("A"));
 	const FStringView cases[] = {
 		"$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows:\n  9bad: { Label: x }\n",
 		"$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows:\n  Ammo: {}\n  ammo: {}\n",
@@ -332,7 +359,8 @@ TEST(DataTableBuilderTest, FindAllOverEveryRuntimeIndexKindEqualsALinearScan)
 	FString gear("$type: frt.DataTable\n$rowType: H6Test.GearRow\nRows:\n");
 	for (uint32 i = 0u; i < rowCount; ++i)
 	{
-		pod.AppendFormat("  R{}: {{ Damage: {}, Weight: {}, Grade: {}, Bias: {} }}\n", i, static_cast<int32>(random() % 9u) - 4,
+		pod.AppendFormat(
+			"  R{}: {{ Damage: {}, Weight: {}, Grade: {}, Bias: {} }}\n", i, static_cast<int32>(random() % 9u) - 4,
 			static_cast<float>(random() % 4u) * 0.5f - 0.5f, grades[random() % 3u], biases[random() % 3u]);
 		gear.AppendFormat("  G{}: {{ Name: \"{}\", Count: {} }}\n", i, names[random() % 5u], random() % 6u);
 	}
@@ -395,7 +423,8 @@ TEST(DataTableBuilderTest, ATombstonedRuntimeIndexFieldIsFoundByTheCppDefaultIts
 	CTypeDriver driver;
 	CFakeBuildContext context = MakeTable(
 		"$type: frt.DataTable\n$rowType: H6Test.PodRow\nDefaults: { Damage: 3, Grade: Rare }\nRows:\n"
-		"  A: { Damage: ~ }\n  B: {}\n  C: { Grade: ~, Damage: 7 }\n", types.PodRow);
+		"  A: { Damage: ~ }\n  B: {}\n  C: { Grade: ~, Damage: 7 }\n",
+		types.PodRow);
 	const SDriveResult loaded = BuildAndLoad(driver, context, types.PodRow);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
 	const auto& table = *static_cast<const TDataTable<SPodRow>*>(loaded.Payload);
@@ -404,7 +433,8 @@ TEST(DataTableBuilderTest, ATombstonedRuntimeIndexFieldIsFoundByTheCppDefaultIts
 	EXPECT_EQ(table.Find("B")->Damage, 3);
 	EXPECT_EQ(table.Find("C")->Grade, EGrade::Common);
 	const auto indices = [] (std::span<const uint32> Found) { return std::vector<uint32>(Found.begin(), Found.end()); };
-	EXPECT_EQ(indices(table.FindAll(&SPodRow::Damage, 10)), std::vector<uint32>({ 0u })) << "A, by the default it holds";
+	EXPECT_EQ(indices(table.FindAll(&SPodRow::Damage, 10)), std::vector<uint32>({ 0u }))
+		<< "A, by the default it holds";
 	EXPECT_TRUE(table.FindAll(&SPodRow::Damage, 0).empty()) << "never by a zero no row holds";
 	EXPECT_EQ(indices(table.FindAll(&SPodRow::Grade, EGrade::Common)), std::vector<uint32>({ 2u })) << "C";
 	EXPECT_EQ(indices(table.FindAll(&SPodRow::Grade, EGrade::Rare)), std::vector<uint32>({ 0u, 1u }));
@@ -412,7 +442,10 @@ TEST(DataTableBuilderTest, ATombstonedRuntimeIndexFieldIsFoundByTheCppDefaultIts
 	for (uint32 i = 0u; i < table.GetCount(); ++i)
 	{
 		const SPodRow& row = table.GetRows()[i];
-		const auto has = [i] (std::span<const uint32> Found) { return std::find(Found.begin(), Found.end(), i) != Found.end(); };
+		const auto has = [i] (std::span<const uint32> Found)
+		{
+			return std::find(Found.begin(), Found.end(), i) != Found.end();
+		};
 		EXPECT_TRUE(has(table.FindAll(&SPodRow::Damage, row.Damage))) << i;
 		EXPECT_TRUE(has(table.FindAll(&SPodRow::Weight, row.Weight))) << i;
 		EXPECT_TRUE(has(table.FindAll(&SPodRow::Grade, row.Grade))) << i;
@@ -427,11 +460,13 @@ TEST(DataTableBuilderTest, ACsvTableAndAnEqualFrtTableBuildByteIdenticalHeaders)
 	CFakeBuildContext frt = MakeTable(
 		"$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n"
 		"  Heavy: { bRare: true, Damage: 40, Weight: 3.5, Grade: Epic, Tier: 3, Offset: { X: 1, Y: -2 }, Bias: Low }\n"
-		"  Light: { Damage: 5 }\n", types.PodRow);
+		"  Light: { Damage: 5 }\n",
+		types.PodRow);
 	CFakeBuildContext csv = MakeTable(
 		"Key,bRare,Damage,Weight,Grade,Tier,Offset.X,Offset.Y,Bias\n"
 		"Light,,5,,,,,,\n"
-		"Heavy,TRUE,40,3.5,Epic,3,1,-2,Low\n", types.PodRow);
+		"Heavy,TRUE,40,3.5,Epic,3,1,-2,Low\n",
+		types.PodRow);
 	csv.Path = FString("/Project/Data/Ammo.csv");
 	csv.Asset.MountPath = csv.Path.View();
 	const SResolvedSettings settings = MakeCsvSettings("H6Test.PodRow");
@@ -444,7 +479,8 @@ TEST(DataTableBuilderTest, ACsvTableAndAnEqualFrtTableBuildByteIdenticalHeaders)
 	ASSERT_TRUE(fromFrt.has_value()) << frt.Describe().CStr();
 	ASSERT_TRUE(fromCsv.has_value()) << csv.Describe().CStr();
 	EXPECT_EQ(*fromCsv, *fromFrt);
-	EXPECT_EQ(csv.TypesAsked, std::vector<FString>({ FString("H6Test.PodRow") })) << "the row type is a recorded Schema input here too";
+	EXPECT_EQ(csv.TypesAsked, std::vector<FString>({ FString("H6Test.PodRow") }))
+		<< "the row type is a recorded Schema input here too";
 	EXPECT_EQ(csv.SourceReads, 0u) << "built from the intermediate alone";
 	EXPECT_EQ(csv.RenamesAsked, 1u);
 	EXPECT_TRUE(csv.FilesAsked.empty());
@@ -478,13 +514,19 @@ TEST(DataTableBuilderTest, ACsvTableFailsWithoutItsIntermediateOrOverBytesThatAr
 	for (size_t size = 0u; size < whole.size(); ++size)
 	{
 		context.Diagnostics.clear();
-		context.Intermediates->assign(1u, { FString(TableIntermediateValue), std::vector<uint8>(whole.begin(), whole.begin() + static_cast<ptrdiff_t>(size)) });
+		context.Intermediates->assign(
+			1u,
+			{
+				FString(TableIntermediateValue),
+				std::vector<uint8>(whole.begin(), whole.begin() + static_cast<ptrdiff_t>(size))
+			});
 		EXPECT_FALSE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value()) << size;
 		ASSERT_EQ(result, EBuildResult::Failed) << size;
 		ASSERT_TRUE(context.HasCode(Build001)) << size << ": " << context.Describe().CStr();
 	}
 	context.Intermediates->assign(1u, { FString(TableIntermediateValue), whole });
-	EXPECT_TRUE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value()) << context.Describe().CStr();
+	EXPECT_TRUE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value())
+		<< context.Describe().CStr();
 }
 
 TEST(DataTableBuilderTest, ARowRenamedInTheMetaKeepsItsOldIdAndIsFoundByItsNewKey)
@@ -498,8 +540,11 @@ TEST(DataTableBuilderTest, ARowRenamedInTheMetaKeepsItsOldIdAndIsFoundByItsNewKe
 	context.Path = FString("/Project/Data/Ammo.csv");
 	context.Asset.MountPath = context.Path.View();
 	// GoldPile was Gold; Silver cannot keep Gold's id, which GoldPile now has; Lead names no row.
-	context.Renames = { { FString("row:GoldPile"), FString("row:Gold") }, { FString("row:Silver"), FString("row:Gold") },
-		{ FString("row:Lead"), FString("row:Tin") } };
+	context.Renames = {
+		{ FString("row:GoldPile"), FString("row:Gold") },
+		{ FString("row:Silver"), FString("row:Gold") },
+		{ FString("row:Lead"), FString("row:Tin") }
+	};
 	ASSERT_EQ(TranslateCsv(context, settings), EBuildResult::Ok) << context.Describe().CStr();
 	const SDriveResult loaded = BuildAndLoad(driver, context, types.LabelRow, nullptr, settings);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
@@ -534,10 +579,13 @@ TEST(DataTableBuilderTest, NonPodRowsFinalizeAcrossSeveralCallsWithContinueAndTh
 	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(types.GearRow)->bWorkerConstructible);
 	const uint32 rowCount = 200u;
 	FString text = FString::Format(
-		"$type: frt.DataTable\n$rowType: H6Test.GearRow\nDefaults: {{ Target: {{ $asset: {0} }}, Parts: [7] }}\nRows:\n", TargetGuid);
+		"$type: frt.DataTable\n$rowType: H6Test.GearRow\nDefaults: {{ Target: {{ $asset: {0} }}, Parts: [7] }}\nRows:\n",
+		TargetGuid);
 	for (uint32 i = 0u; i < rowCount; ++i)
 	{
-		text.AppendFormat("  G{:03}: {{ Count: {}, Parts: [{}, {}], Link: {{ $asset: {}, row: L{} }}, Notes: hidden }}\n", i, i, i, i + 1u, TableGuid, i);
+		text.AppendFormat(
+			"  G{:03}: {{ Count: {}, Parts: [{}, {}], Link: {{ $asset: {}, row: L{} }}, Notes: hidden }}\n", i, i, i,
+			i + 1u, TableGuid, i);
 	}
 	CTypeDriver driver;
 	const SAssetId64 canonical { 0x0bad5eed0bad5eedull };
@@ -546,7 +594,8 @@ TEST(DataTableBuilderTest, NonPodRowsFinalizeAcrossSeveralCallsWithContinueAndTh
 	const SDriveResult loaded = BuildAndLoad(driver, context, types.GearRow);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
 	EXPECT_TRUE(loaded.bWorkerPayload) << "Decode hands the table over, its rows left to Finalize";
-	EXPECT_EQ(loaded.Continues, (rowCount + TableRowsPerStep - 1u) / TableRowsPerStep - 1u) << "deterministic steps of TableRowsPerStep rows";
+	EXPECT_EQ(loaded.Continues, (rowCount + TableRowsPerStep - 1u) / TableRowsPerStep - 1u)
+		<< "deterministic steps of TableRowsPerStep rows";
 	const auto& table = *static_cast<const TDataTable<SGearRow>*>(loaded.Payload);
 	ASSERT_EQ(table.GetCount(), rowCount);
 	for (uint32 i = 0u; i < rowCount; ++i)
@@ -591,7 +640,8 @@ TEST(DataTableBuilderTest, ADiscardedDecodeOutputUnloadsTheTableWithTheRowsItsWo
 	FString text("$type: frt.DataTable\n$rowType: H6Test.CountedRow\nRows:\n");
 	for (uint32 i = 0u; i < RowCount; ++i)
 	{
-		text.AppendFormat("  C{}: {{ Label: \"Рядок {}, a label too long for any small-string buffer\", Order: {} }}\n", i, i, i);
+		text.AppendFormat(
+			"  C{}: {{ Label: \"Рядок {}, a label too long for any small-string buffer\", Order: {} }}\n", i, i, i);
 	}
 	CFakeBuildContext context = MakeTable(text.View(), types.CountedRow);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataTableBuilder(), context);
@@ -618,9 +668,12 @@ TEST(DataTableBuilderTest, ADiscardedDecodeOutputUnloadsTheTableWithTheRowsItsWo
 	ASSERT_NE(out.WorkerPayload, nullptr) << "the table Decode made is handed over";
 	ASSERT_EQ(out.Blocks.size(), 1u);
 	const uint8* const first = static_cast<const uint8*>(out.Blocks[0].GetData());
-	EXPECT_TRUE(static_cast<const uint8*>(out.WorkerPayload) >= first && static_cast<const uint8*>(out.WorkerPayload) < first + out.Blocks[0].GetSize())
+	EXPECT_TRUE(
+		static_cast<const uint8*>(out.WorkerPayload) >= first
+		&& static_cast<const uint8*>(out.WorkerPayload) < first + out.Blocks[0].GetSize())
 		<< "inside Blocks[0], as SDecodeOutput says";
-	EXPECT_EQ(heap.GetLoadSetCounters(LoadSet).Blocks, 2u) << "the table and its rows, payload blocks of the slot's load set";
+	EXPECT_EQ(heap.GetLoadSetCounters(LoadSet).Blocks, 2u)
+		<< "the table and its rows, payload blocks of the slot's load set";
 
 	// Discarded (a cancel, a stale epoch): Unload, then the output's blocks.
 	SUnloadContext unload;
@@ -635,7 +688,8 @@ TEST(DataTableBuilderTest, ARowNamingAnImportOutsideTheTableIsLoad004)
 {
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
-	const FString text = FString::Format("$type: frt.DataTable\n$rowType: H6Test.GearRow\nRows:\n  A: {{ Target: {{ $asset: {0} }}, Parts: [1] }}\n",
+	const FString text = FString::Format(
+		"$type: frt.DataTable\n$rowType: H6Test.GearRow\nRows:\n  A: {{ Target: {{ $asset: {0} }}, Parts: [1] }}\n",
 		TargetGuid);
 	CFakeBuildContext context = MakeTable(text.View(), types.GearRow);
 	std::optional<std::vector<uint8>> header = BuildHeader(GetDataTableBuilder(), context);
@@ -644,8 +698,9 @@ TEST(DataTableBuilderTest, ARowNamingAnImportOutsideTheTableIsLoad004)
 	(*header)[12] = 0u;   // the row still names import 0
 	CTypeDriver driver;
 	const std::vector<std::vector<uint8>> chunks { *header };
-	const SDriveResult loaded = driver.Load(GetDataTableType(), chunks, context.Asset.Id, EAssetTypeIndex::DataTable,
-		reflect::core_types::Get().DataTable, types.GearRow);
+	const SDriveResult loaded = driver.Load(
+		GetDataTableType(), chunks, context.Asset.Id, EAssetTypeIndex::DataTable, reflect::core_types::Get().DataTable,
+		types.GearRow);
 	EXPECT_EQ(loaded.Finalize, EFinalizeResult::Failed);
 	EXPECT_EQ(loaded.ErrorCode, Load004) << loaded.ErrorText.CStr();
 }
@@ -654,9 +709,10 @@ TEST(DataTableBuilderTest, ANestedVersionKeyInARowsStructValueBuildsAndIsSkipped
 {
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
-	CFakeBuildContext nested = MakeTable("$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  A: { Offset: { $version: 1, X: 2 } }\n",
-		types.PodRow);
-	CFakeBuildContext plain = MakeTable("$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  A: { Offset: { X: 2 } }\n", types.PodRow);
+	CFakeBuildContext nested = MakeTable(
+		"$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  A: { Offset: { $version: 1, X: 2 } }\n", types.PodRow);
+	CFakeBuildContext plain =
+		MakeTable("$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  A: { Offset: { X: 2 } }\n", types.PodRow);
 	const std::optional<std::vector<uint8>> withVersion = BuildHeader(GetDataTableBuilder(), nested);
 	const std::optional<std::vector<uint8>> without = BuildHeader(GetDataTableBuilder(), plain);
 	ASSERT_TRUE(withVersion.has_value()) << nested.Describe().CStr();

@@ -32,7 +32,8 @@ inline FString MakeDataTable (uint32 RowCount)
 		text.AppendFormat("  Ammo{:05}:\n", i);
 		if (i % 10u == 3u)
 		{
-			text.AppendFormat("    $id: ${:016x}\n", 0x4c1f9e27a05d3b68ull ^ (static_cast<uint64>(i) * 0x9E3779B97F4A7C15ull));
+			text.AppendFormat(
+				"    $id: ${:016x}\n", 0x4c1f9e27a05d3b68ull ^ (static_cast<uint64>(i) * 0x9E3779B97F4A7C15ull));
 		}
 		if (i % 7u == 0u)
 		{
@@ -45,7 +46,8 @@ inline FString MakeDataTable (uint32 RowCount)
 		text.AppendFormat("    DisplayName: \"Ammo type {}\"\n", i);
 		if (i % 4u == 1u)
 		{
-			text.AppendFormat("    Tracer: {{ $asset: {:032x}, path: /Project/FX/Tracer{}.frt }}\n",
+			text.AppendFormat(
+				"    Tracer: {{ $asset: {:032x}, path: /Project/FX/Tracer{}.frt }}\n",
 				(static_cast<uint64>(i) * 0x9E3779B97F4A7C15ull) | 1u, i % 16u);
 		}
 	}

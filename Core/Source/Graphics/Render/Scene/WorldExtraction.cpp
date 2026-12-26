@@ -88,7 +88,7 @@ gpu::SLightData ConvertLight (const SLight& Light)
 		default:
 			out.Type = gpu::LightType_Sphere;
 			out.Radius = 0.0f;
-			out.Radiance = ToFloat3(color); // intensity for point lights
+			out.Radiance = ToFloat3(color);   // intensity for point lights
 			break;
 	}
 	return out;
@@ -110,7 +110,8 @@ gpu::SPortalData ConvertPortal (const SPortal& Portal)
 Vector3f TransformDirectionDx (const DirectX::XMFLOAT4X4& RenderMatrix, const Vector3f& LocalDirection)
 {
 	using namespace DirectX;
-	const XMVECTOR v = XMVector3TransformNormal(XMVectorSet(LocalDirection.x, LocalDirection.y, LocalDirection.z, 0.0f), XMLoadFloat4x4(&RenderMatrix));
+	const XMVECTOR v = XMVector3TransformNormal(
+		XMVectorSet(LocalDirection.x, LocalDirection.y, LocalDirection.z, 0.0f), XMLoadFloat4x4(&RenderMatrix));
 	XMFLOAT3 out;
 	XMStoreFloat3(&out, v);
 	return Vector3f(out.x, out.y, out.z);
@@ -118,7 +119,7 @@ Vector3f TransformDirectionDx (const DirectX::XMFLOAT4X4& RenderMatrix, const Ve
 
 #if FRT_WITH_DEV_TOOLS
 // The seam (detail::SetExtractionTestHook). Main thread, as extraction is.
-TUniqueFunction<void (CWorldScene&)> GExtractionTestHook;
+TUniqueFunction<void(CWorldScene&)> GExtractionTestHook;
 #endif
 
 #if FRT_WITH_DEV_TOOLS && FRT_ASSERTIONS_ENABLED
@@ -141,6 +142,7 @@ struct SWorldDigest
 
 	bool operator== (const SWorldDigest&) const = default;
 };
+
 
 uint64 MixDigest (uint64 Hash, uint64 Value)
 {
@@ -174,7 +176,8 @@ SWorldDigest ComputeWorldDigest (const CWorldScene& World)
 		if (renderModel != nullptr)
 		{
 			const assets::HAsset model = renderModel->Model.GetSlot();
-			digest.EntityHash = MixDigest(digest.EntityHash, (static_cast<uint64>(model.Generation) << 32u) | model.Index);
+			digest.EntityHash =
+				MixDigest(digest.EntityHash, (static_cast<uint64>(model.Generation) << 32u) | model.Index);
 			digest.EntityHash = MixDigest(digest.EntityHash, renderModel->bVisible ? 1u : 0u);
 		}
 		const Comp_Portal* portal = entity->Portal.GetRawIgnoringLifetime();
@@ -203,10 +206,13 @@ void CheckWorldDigest (const SWorldDigest& Before, const SWorldDigest& After)
 	const bool bWorldDigestUnchanged = Before == After;
 	if (!bWorldDigestUnchanged)
 	{
-		std::fprintf(stderr, "ExtractRenderScene changed the world it reads: world digest before (entities %u, pools %u, %016llx, %016llx), "
+		std::fprintf(
+			stderr,
+			"ExtractRenderScene changed the world it reads: world digest before (entities %u, pools %u, %016llx, %016llx), "
 			"after (entities %u, pools %u, %016llx, %016llx); extraction must write nothing (M9b decision 25)\n",
-			Before.Entities, Before.Pools, static_cast<unsigned long long>(Before.EntityHash), static_cast<unsigned long long>(Before.PoolHash),
-			After.Entities, After.Pools, static_cast<unsigned long long>(After.EntityHash), static_cast<unsigned long long>(After.PoolHash));
+			Before.Entities, Before.Pools, static_cast<unsigned long long>(Before.EntityHash),
+			static_cast<unsigned long long>(Before.PoolHash), After.Entities, After.Pools,
+			static_cast<unsigned long long>(After.EntityHash), static_cast<unsigned long long>(After.PoolHash));
 		std::fflush(stderr);
 	}
 	frt_assert(bWorldDigestUnchanged);
@@ -297,8 +303,10 @@ void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& 
 			light.Direction = math::ToDirectXCoordinates(cl.Direction);
 			light.Edge1 = math::ToDirectXCoordinates(cl.Edge1);
 			light.Edge2 = math::ToDirectXCoordinates(cl.Edge2);
-			light.Type = static_cast<uint32>(cl.Kind == Comp_Light::EKind::Directional ? ELightType::Directional
-				: (cl.Kind == Comp_Light::EKind::AreaQuad ? ELightType::AreaQuad : ELightType::Point));
+			light.Type = static_cast<uint32>(
+				cl.Kind == Comp_Light::EKind::Directional
+					? ELightType::Directional
+					: (cl.Kind == Comp_Light::EKind::AreaQuad ? ELightType::AreaQuad : ELightType::Point));
 			Scene.AddLight(ConvertLight(light));
 		}
 
@@ -385,7 +393,7 @@ SCameraView MakeCameraView (const CCamera& Camera)
 }
 
 #if FRT_WITH_DEV_TOOLS
-void detail::SetExtractionTestHook (TUniqueFunction<void (CWorldScene&)> Hook)
+void detail::SetExtractionTestHook (TUniqueFunction<void(CWorldScene&)> Hook)
 {
 	GExtractionTestHook = std::move(Hook);
 }

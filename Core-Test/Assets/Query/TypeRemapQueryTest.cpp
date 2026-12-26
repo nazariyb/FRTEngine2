@@ -59,12 +59,19 @@ SRegistryDelta MakeContent ()
 	SRegistryDelta delta;
 	delta.Mounts.push_back(MakeMount("Project", ProjectMountId));
 	AddTexture(delta, "/Project/Textures/Rifle.png");
-	for (const auto& [path, damage, kind] : { std::tuple(FStringView("/Project/Data/Rifle.frt"), 10, 1u), std::tuple(FStringView("/Project/Data/Pistol.frt"), 6, 0u) })
+	for (const auto& [path, damage, kind] : {
+		std::tuple(FStringView("/Project/Data/Rifle.frt"), 10, 1u),
+		std::tuple(FStringView("/Project/Data/Pistol.frt"), 6, 0u)
+	})
 	{
 		delta.FileUpserts.push_back(MakeFile(path));
 		SRecordUpsert record = MakeRecord(path, weapon, "Document");
 		record.Flags = ERecordFlags::Primary;
-		record.Tags = { MakeIntTag("Damage", damage), STagDecl { "RoundsPerMinute", STagValue::FromDouble(600.0) }, STagDecl { "DamageType", EnumBits(kind) } };
+		record.Tags = {
+			MakeIntTag("Damage", damage),
+			STagDecl { "RoundsPerMinute", STagValue::FromDouble(600.0) },
+			STagDecl { "DamageType", EnumBits(kind) }
+		};
 		if (kind == 1u)
 		{
 			SEdgeDecl ammo;
@@ -84,7 +91,11 @@ SRegistryDelta MakeContent ()
 		sub.Label = FString(key);
 		sub.SubId = MakeRowId(key);
 		sub.Type = row;
-		sub.Tags = { MakeIntTag("Damage", damage), STagDecl { "Speed", STagValue::FromDouble(900.0) }, STagDecl { "Caliber", STagValue::FromName("5.56") } };
+		sub.Tags = {
+			MakeIntTag("Damage", damage),
+			STagDecl { "Speed", STagValue::FromDouble(900.0) },
+			STagDecl { "Caliber", STagValue::FromName("5.56") }
+		};
 		table.SubEntries.push_back(std::move(sub));
 	}
 	delta.RecordUpserts.push_back(std::move(table));
@@ -98,10 +109,12 @@ FString DescribeAnswers (const CRegistryView& View)
 	const auto count = [&] (FStringView Text) { return View.RunText(Text, records).value_or(~0u); };
 	const std::optional<SRecordId> rifle = View.FindPrimary("Weapon", "Rifle");
 	const std::optional<SRecordId> row = View.FindPrimaryText("DataTable:Ammo#Rifle556");
-	return FString::Format("answers weapons={} weaponsShort={} rows={} rowsDamage={} fire={} kinetic={} refRow={} dataAssets={} primary={} row={} referrers={}",
-		count("type:TestGame.Weapon"), count("type:Weapon"), count("rows type:TestGame.AmmoRow"), count("rows type:AmmoRow Damage>=10"),
-		count("DamageType=Fire"), count("DamageType=kinetic"), count("ref:DataTable:Ammo#Rifle556"), count("type:frt.DataAsset"),
-		rifle.has_value() ? 1 : 0, row.has_value() ? 1 : 0, row ? View.GetRowReferrerCount(*row) : ~0u);
+	return FString::Format(
+		"answers weapons={} weaponsShort={} rows={} rowsDamage={} fire={} kinetic={} refRow={} dataAssets={} primary={} row={} referrers={}",
+		count("type:TestGame.Weapon"), count("type:Weapon"), count("rows type:TestGame.AmmoRow"),
+		count("rows type:AmmoRow Damage>=10"), count("DamageType=Fire"), count("DamageType=kinetic"),
+		count("ref:DataTable:Ammo#Rifle556"), count("type:frt.DataAsset"), rifle.has_value() ? 1 : 0,
+		row.has_value() ? 1 : 0, row ? View.GetRowReferrerCount(*row) : ~0u);
 }
 
 int RunTypeRemapQueryChild (std::span<const FString> Arguments)
@@ -124,8 +137,9 @@ int RunTypeRemapQueryChild (std::span<const FString> Arguments)
 		std::fprintf(stderr, "load: %s\n", module.GetLoadError().CStr());
 		return 3;
 	}
-	std::printf("types weapon=%u row=%u damage=%u\n", static_cast<unsigned>(FindType(WeaponTypeName)), static_cast<unsigned>(FindType(AmmoRowTypeName)),
-		static_cast<unsigned>(FindType(DamageTypeName)));
+	std::printf(
+		"types weapon=%u row=%u damage=%u\n", static_cast<unsigned>(FindType(WeaponTypeName)),
+		static_cast<unsigned>(FindType(AmmoRowTypeName)), static_cast<unsigned>(FindType(DamageTypeName)));
 	CRegistryStore store;
 	if (bWrite)
 	{
@@ -176,18 +190,22 @@ FString FindLine (FStringView Output, FStringView Prefix)
 }
 }
 
+
 TEST(TypeRemapQueryTest, ASnapshotLoadedUnderAnotherTypeNumberingAnswersEveryQueryAsItsWriterDid)
 {
 	std::error_code ec;
 	const std::filesystem::path module = GetModuleFile(GetTestBinariesDir(), ModuleName);
-	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec)) << FString::FromPath(module).CStr() << " is not built: build Core-TestGame";
+	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec))
+		<< FString::FromPath(module).CStr() << " is not built: build Core-TestGame";
 	const std::filesystem::path dir = std::filesystem::temp_directory_path()
 		/ FString::Format("FRT Запити нумерація {}", platform::GetCurrentProcessId()).ToPath();
 	std::filesystem::remove_all(dir, ec);
 	ASSERT_TRUE(std::filesystem::create_directories(dir, ec));
 	const auto run = [&] (FStringView Variant, FStringView Role)
 	{
-		const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "query-type-remap", FString(Variant), FString::FromPath(dir), FString(Role) };
+		const std::vector<FString> arguments = {
+			FString(test::ChildModeSwitch) + "query-type-remap", FString(Variant), FString::FromPath(dir), FString(Role)
+		};
 		return test::RunProcess(platform::GetExecutablePath(), arguments);
 	};
 
@@ -202,7 +220,9 @@ TEST(TypeRemapQueryTest, ASnapshotLoadedUnderAnotherTypeNumberingAnswersEveryQue
 	ASSERT_NE(writerTypes, readerTypes) << "the insert variant did not move the TypeIds: vacuous";
 	EXPECT_EQ(FindLine(reader.Output.View(), "pending="), "pending=0");
 	const FString answers = FindLine(writer.Output.View(), "answers ");
-	EXPECT_EQ(answers, "answers weapons=2 weaponsShort=2 rows=2 rowsDamage=1 fire=1 kinetic=1 refRow=1 dataAssets=2 primary=1 row=1 referrers=1");
+	EXPECT_EQ(
+		answers,
+		"answers weapons=2 weaponsShort=2 rows=2 rowsDamage=1 fire=1 kinetic=1 refRow=1 dataAssets=2 primary=1 row=1 referrers=1");
 	EXPECT_EQ(FindLine(reader.Output.View(), "answers "), answers) << "the same counts under the other numbering";
 	std::filesystem::remove_all(dir, ec);
 }

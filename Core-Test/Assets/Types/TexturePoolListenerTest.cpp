@@ -24,25 +24,32 @@ constexpr FStringLiteral LeakSwitch = "FRT_TEST_LEAK_TEXTURE_POOL";
 constexpr FStringLiteral ChildFilter =
 	"--gtest_filter=TexturePoolListener.DISABLED_LeavesAPoolInstalled:TexturePoolListener.DISABLED_StartsWithNoneAndScopesItsOwn";
 
+
 // A texture pool that holds nothing: what the check sees installed.
 class CStubTexturePool final : public assets::ITexturePool
 {
 public:
-	FStringLiteral GetName () const override { return "Test.Textures"; }
-	uint64 GetBudgetBytes () const override { return 0u; }
-	uint64 GetResidentBytes () const override { return 0u; }
-	void TickCpu (const assets::SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, assets::ETrimReason /*Reason*/) override { return 0u; }
-	bool IsIdle () const override { return true; }
-	void Admit (assets::HAsset /*Owner*/, assets::SIssueOrder /*Order*/, const graphics::STexture& /*Desc*/,
-		std::span<const assets::SCookedTextureMip> /*Mips*/, std::vector<assets::SAssetHeapBlock>&& Bulk) override
+	virtual FStringLiteral GetName () const override { return "Test.Textures"; }
+	virtual uint64 GetBudgetBytes () const override { return 0u; }
+	virtual uint64 GetResidentBytes () const override { return 0u; }
+	virtual void TickCpu (const assets::SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, assets::ETrimReason /*Reason*/) override { return 0u; }
+	virtual bool IsIdle () const override { return true; }
+
+	virtual void Admit (
+		assets::HAsset /*Owner*/,
+		assets::SIssueOrder /*Order*/,
+		const graphics::STexture& /*Desc*/,
+		std::span<const assets::SCookedTextureMip> /*Mips*/,
+		std::vector<assets::SAssetHeapBlock>&& Bulk) override
 	{
 		Bulk.clear();
 	}
-	void Remove (assets::HAsset /*Owner*/) override {}
-	void CancelReplacement (assets::HAsset /*Owner*/) override {}
-	assets::STexturePoolSlotState GetSlotState (assets::HAsset /*Owner*/) const override { return {}; }
-	assets::STexturePoolStats GetStats () const override { return {}; }
+
+	virtual void Remove (assets::HAsset /*Owner*/) override {}
+	virtual void CancelReplacement (assets::HAsset /*Owner*/) override {}
+	virtual assets::STexturePoolSlotState GetSlotState (assets::HAsset /*Owner*/) const override { return {}; }
+	virtual assets::STexturePoolStats GetStats () const override { return {}; }
 };
 }
 
@@ -77,10 +84,13 @@ TEST(TexturePoolListener, ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWith
 		const test::CScopedEnvironment leak(LeakSwitch, "1");
 		const test::SProcessResult result = test::RunProcess(executable, arguments);
 		EXPECT_EQ(result.ExitCode, 1) << result.Output.CStr() << result.Errors.CStr();
-		EXPECT_TRUE(result.Output.Contains("TexturePoolListener.DISABLED_LeavesAPoolInstalled left a texture pool installed"))
+		EXPECT_TRUE(
+			result.Output.Contains("TexturePoolListener.DISABLED_LeavesAPoolInstalled left a texture pool installed"))
 			<< result.Output.CStr();
-		EXPECT_TRUE(result.Output.Contains("[  FAILED  ] TexturePoolListener.DISABLED_LeavesAPoolInstalled (")) << result.Output.CStr();
-		EXPECT_TRUE(result.Output.Contains("[       OK ] TexturePoolListener.DISABLED_StartsWithNoneAndScopesItsOwn (")) << result.Output.CStr();
+		EXPECT_TRUE(result.Output.Contains("[  FAILED  ] TexturePoolListener.DISABLED_LeavesAPoolInstalled ("))
+			<< result.Output.CStr();
+		EXPECT_TRUE(result.Output.Contains("[       OK ] TexturePoolListener.DISABLED_StartsWithNoneAndScopesItsOwn ("))
+			<< result.Output.CStr();
 		EXPECT_TRUE(result.Output.Contains("[  FAILED  ] 1 test,")) << result.Output.CStr();
 	}
 	const test::SProcessResult control = test::RunProcess(executable, arguments);

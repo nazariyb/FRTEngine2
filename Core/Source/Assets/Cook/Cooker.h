@@ -147,20 +147,25 @@ inline constexpr FStringLiteral CookedSourcesFileName = "CookedSources.txt";
 // Root/Local/Cooked/<Target>: where a root's cook for Target lives.
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetCookedDir (const std::filesystem::path& Root, ETarget Target);
 
+
 struct SCookOptions
 {
 	bool bDevelopmentContent = false;   // --development-content: DevelopmentOnly assets are cooked
 	bool bKeepGoing = false;            // --keep-going: list every failure, not the first
 	bool bDebugNames = true;            // the records' debug names in NAMES (every M6 cook: no shipping cook yet)
 	// PATHS' hash function (null: cooked_registry::HashCookedText): a test seam that makes two paths collide (COOK002).
-	uint64 (*PathHashForTest) (FStringView MountPath) = nullptr;
+	uint64 (*PathHashForTest)(FStringView MountPath) = nullptr;
 	// The cook's directory moves (null: platform::MoveFolderNoReplace): a test seam that makes one fail.
-	bool (*MoveForTest) (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError) = nullptr;
+	bool (*MoveForTest)(
+		const std::filesystem::path& From,
+		const std::filesystem::path& To,
+		FString* OutError) = nullptr;
 	// How long the cook waits for its builds (step 6) and for a rebuild after a DDC miss, each wait on its own; negative: as
 	// long as they take (the tools). A test bounds its cooks (M9a decision 57): a step still building when the wait ends is
 	// BUILD001 ("it did not finish"), a rebuild that did not finish fails as a failed one does.
 	double BuildWaitSeconds = -1.0;
 };
+
 
 struct SCookDesc
 {
@@ -170,6 +175,7 @@ struct SCookDesc
 	SCookOptions Options;
 };
 
+
 struct SCookResult
 {
 	bool bSucceeded = false;
@@ -177,18 +183,19 @@ struct SCookResult
 	// (BUILD001), failed copies and unreadable imports (code 0), an output that could not be written. Every one with
 	// bKeepGoing, the first otherwise.
 	std::vector<SDiagnostic> Problems;
-	SCookReport Report;                  // also on a failure: what was planned (sizes once copied)
-	std::vector<FString> CookedSources;  // what CookedSources.txt lists, sorted by bytes
+	SCookReport Report;                   // also on a failure: what was planned (sizes once copied)
+	std::vector<FString> CookedSources;   // what CookedSources.txt lists, sorted by bytes
 	hash::SContentHash CookId;
 	uint64 RegistryBytes = 0u;
-	uint64 ChunkFileBytes = 0u;          // every chunk file together
-	uint32 Retried = 0u;                 // copies that met a DDC miss and were rebuilt
-	SBuildServiceCounters Builds;        // what the service did during the cook (the difference of its counters; Translated its Translate runs)
+	uint64 ChunkFileBytes = 0u;     // every chunk file together
+	uint32 Retried = 0u;            // copies that met a DDC miss and were rebuilt
+	SBuildServiceCounters Builds;   // what the service did during the cook (the difference of its counters; Translated its Translate runs)
 	// M9a decision 38: the Assimp imports during the cook (GetModelImportsCount's difference, Assets/Types/MeshTypes.h): the
 	// process-wide count, so it holds what any thread imported meanwhile. A cook from an empty DDC imports each cooked glTF
 	// record once, and a warm one none.
 	uint64 Imports = 0u;
 };
+
 
 [[nodiscard]] FRT_CORE_API SCookResult RunCook (const SCookDesc& Desc);
 }

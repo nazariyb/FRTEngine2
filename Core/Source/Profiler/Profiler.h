@@ -13,15 +13,15 @@
 // Both default ON in non-shipping builds. Shipping/headless builds typically disable both.
 
 #ifndef FRT_PROFILE_TIMESTAMPS
-	#if defined(FRT_HEADLESS)
-		#define FRT_PROFILE_TIMESTAMPS 0
-	#else
-		#define FRT_PROFILE_TIMESTAMPS 1
-	#endif
+#if defined(FRT_HEADLESS)
+#define FRT_PROFILE_TIMESTAMPS 0
+#else
+#define FRT_PROFILE_TIMESTAMPS 1
+#endif
 #endif
 
 #ifndef FRT_PROFILE_PIX
-	#define FRT_PROFILE_PIX FRT_PROFILE_TIMESTAMPS
+#define FRT_PROFILE_PIX FRT_PROFILE_TIMESTAMPS
 #endif
 
 #define FRT_PROFILE_ANY (FRT_PROFILE_PIX || FRT_PROFILE_TIMESTAMPS)
@@ -32,9 +32,11 @@ namespace nvrhi
 class ICommandList;
 }
 
+
 namespace frt::profiler
 {
 class CGpuProfiler;
+
 
 // RAII scope that brackets a region of GPU work with both a PIX event (if enabled)
 // and a timer query's pair of timestamps (if enabled). Construct on the command list;
@@ -59,10 +61,10 @@ private:
 
 
 #if FRT_PROFILE_ANY
-	#define FRT_GPU_SCOPE_CAT2(a, b) a##b
-	#define FRT_GPU_SCOPE_CAT(a, b) FRT_GPU_SCOPE_CAT2(a, b)
-	#define FRT_GPU_SCOPE(CmdList, Name) \
+#define FRT_GPU_SCOPE_CAT2(a, b) a##b
+#define FRT_GPU_SCOPE_CAT(a, b) FRT_GPU_SCOPE_CAT2(a, b)
+#define FRT_GPU_SCOPE(CmdList, Name) \
 		::frt::profiler::CGpuScope FRT_GPU_SCOPE_CAT(_gpuScope_, __LINE__)((CmdList), (Name))
 #else
-	#define FRT_GPU_SCOPE(CmdList, Name) ((void)0)
+#define FRT_GPU_SCOPE(CmdList, Name) ((void)0)
 #endif

@@ -45,18 +45,19 @@ public:
 	void Add (CStreamableHandle&& Handle);
 	// One more public ref on Asset's slot, held by the set.
 	template <typename T>
-	void Add (const TAssetPtr<T>& Asset)
-	{
-		AddSlot(Asset.GetSlot());
-	}
+	void Add (const TAssetPtr<T>& Asset) { AddSlot(Asset.GetSlot()); }
 	// AddSlot: one more public ref on a slot the caller holds a ref to (from one or more). Invalid: nothing.
 	void AddSlot (HAsset Slot);
 
 	// One Request for Ids at Priority, held by the set.
-	void Preload (std::span<const SAssetId64> Ids, ELoadPriority Priority = ELoadPriority::High,
+	void Preload (
+		std::span<const SAssetId64> Ids,
+		ELoadPriority Priority = ELoadPriority::High,
 		std::source_location Where = std::source_location::current());
 	// The same for FRT_ASSET constants: GUID constants by GetIdOf, path-only ones through the catalog's path index.
-	void Preload (std::initializer_list<SAssetRefConst> Refs, ELoadPriority Priority = ELoadPriority::High,
+	void Preload (
+		std::initializer_list<SAssetRefConst> Refs,
+		ELoadPriority Priority = ELoadPriority::High,
 		std::source_location Where = std::source_location::current());
 
 	// One PumpUntil (escalated) over every request of the set. False at the timeout (negative: none) or when the wait
@@ -91,7 +92,11 @@ public:
 	 * Main thread; never inside Finalize, Unload, a pool tick, a registry callback or another wait, nor while a module is
 	 * being replaced (asserted). Where: the requester New's request names.
 	 */
-	static void Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetId64> NewIds, std::initializer_list<FStringView> Bundles = {},
+	static void Transition (
+		CLoadSet& Old,
+		CLoadSet& New,
+		std::span<const SAssetId64> NewIds,
+		std::initializer_list<FStringView> Bundles = {},
 		std::source_location Where = std::source_location::current());
 
 	[[nodiscard]] FStringView GetName () const noexcept;

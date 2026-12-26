@@ -52,48 +52,53 @@ void ExpectNames (const std::array<FStringView, N>& Expected)
 	}
 }
 
+
 // Busy on demand, every other call a no-op: only what the interface itself defines is under test.
 class CBusyProvider : public IVcsProvider
 {
 public:
 	bool bBusy = false;
 
-	FStringView GetName () const override { return "Busy"; }
-	bool Detect (const FString&) override { return true; }
-	bool IsBusy () const override { return bBusy; }
-	SVcsResult CheckOut (std::span<const FString>) override { return {}; }
-	SVcsResult Add (std::span<const FString>) override { return {}; }
-	SVcsResult Move (std::span<const SVcsMove>) override { return {}; }
-	SVcsResult Delete (std::span<const FString>) override { return {}; }
-	SVcsResult GetCommittedFacts (std::span<const FString>, std::vector<bool>&) override { return {}; }
-	SVcsResult StatusOf (std::span<const FString>, std::vector<SVcsStatus>&) override { return {}; }
-	SVcsResult GetStaged (std::vector<FString>&) override { return {}; }
+	virtual FStringView GetName () const override { return "Busy"; }
+	virtual bool Detect (const FString&) override { return true; }
+	virtual bool IsBusy () const override { return bBusy; }
+	virtual SVcsResult CheckOut (std::span<const FString>) override { return {}; }
+	virtual SVcsResult Add (std::span<const FString>) override { return {}; }
+	virtual SVcsResult Move (std::span<const SVcsMove>) override { return {}; }
+	virtual SVcsResult Delete (std::span<const FString>) override { return {}; }
+	virtual SVcsResult GetCommittedFacts (std::span<const FString>, std::vector<bool>&) override { return {}; }
+	virtual SVcsResult StatusOf (std::span<const FString>, std::vector<SVcsStatus>&) override { return {}; }
+	virtual SVcsResult GetStaged (std::vector<FString>&) override { return {}; }
 };
+
 
 // A provider whose hold is narrower than its busy state, as Git's is.
 class COpenMergeProvider : public CBusyProvider
 {
 public:
-	bool IsRewritingTree () const override { return false; }
+	virtual bool IsRewritingTree () const override { return false; }
 };
+
 
 // A provider with something to tell a person.
 class CCommandsProvider : public CBusyProvider
 {
 public:
-	FString GetRestoreCommand (const FString& File) const override
+	virtual FString GetRestoreCommand (const FString& File) const override
 	{
 		FString command(FStringView("vcs restore "));
 		command += File.View();
 		return command;
 	}
-	FString GetAddCommand (const FString& File) const override
+
+	virtual FString GetAddCommand (const FString& File) const override
 	{
 		FString command(FStringView("vcs add "));
 		command += File.View();
 		return command;
 	}
 };
+
 
 SMount MakeMount (EMountKind Kind, FStringView Name)
 {
@@ -170,7 +175,8 @@ TEST(MetaDeclarationsTest, EngineIniStatesTheCompiledDefaults)
 {
 	config::CConfig config;
 	ASSERT_TRUE(config.LoadLayer(config::EConfigLayer::Engine, paths::GetEngineConfigPath()));
-	for (const FStringView key : { "WaitForVcs", "VcsProvider", "MetaCreationDelayMs", "RemoveGraceMs", "VcsSettleMs", "OrphanPairWindowMs" })
+	for (const FStringView key :
+		{ "WaitForVcs", "VcsProvider", "MetaCreationDelayMs", "RemoveGraceMs", "VcsSettleMs", "OrphanPairWindowMs" })
 	{
 		EXPECT_TRUE(config.Has("AssetsEditor", key)) << key;
 	}
@@ -190,8 +196,12 @@ TEST(MetaDeclarationsTest, EngineIniStatesTheCompiledDefaults)
 TEST(MetaDeclarationsTest, TopLevelKeysAreInTheDesignsOrder)
 {
 	const std::vector<FStringView> keys(std::begin(MetaTopLevelKeys), std::end(MetaTopLevelKeys));
-	EXPECT_EQ(keys, (std::vector<FStringView> { "FormatVersion", "Guid", "Importer", "SettingsVersion", "Settings", "Targets", "SubAssets",
-		"Labels", "FormerNames", "Aliases", "FormerPaths", "Cook", "Chunk", "RebuildNonce" }));
+	EXPECT_EQ(
+		keys,
+		(std::vector<FStringView> {
+			"FormatVersion", "Guid", "Importer", "SettingsVersion", "Settings", "Targets", "SubAssets", "Labels",
+			"FormerNames", "Aliases", "FormerPaths", "Cook", "Chunk", "RebuildNonce"
+		}));
 }
 
 TEST(MetaDeclarationsTest, AnEmptyMetaHasOnlyItsRequiredKeys)
@@ -221,20 +231,26 @@ TEST(MetaDeclarationsTest, AnEmptyMetaHasOnlyItsRequiredKeys)
 TEST(MetaDeclarationsTest, TheNewEnumsHaveTheirNames)
 {
 	ExpectNames<EMetaParseState>(std::array<FStringView, 2u> { "Ok", "Broken" });
-	ExpectNames<ELifecycleAction>(std::array<FStringView, 7u> { "CreateMeta", "RestoreMeta", "MoveMeta", "FixMetaCase", "ReGuid", "KeepAliasB",
-		"PinRow" });
+	ExpectNames<ELifecycleAction>(std::array<FStringView, 7u> {
+		"CreateMeta", "RestoreMeta", "MoveMeta", "FixMetaCase", "ReGuid", "KeepAliasB", "PinRow"
+	});
 	ExpectNames<EAssetOpStep>(std::array<FStringView, 4u> { "WriteFile", "CopyFile", "Move", "Trash" });
-	ExpectNames<EVcsError>(std::array<FStringView, 7u> { "None", "Busy", "ReadOnly", "LockedByOther", "NotLatest", "Offline", "Failed" });
-	ExpectNames<EVcsState>(std::array<FStringView, 9u> { "Untracked", "Clean", "Modified", "Added", "Deleted", "Conflicted", "OpenedByOther",
-		"LockedByOther", "OutOfDate" });
+	ExpectNames<EVcsError>(
+		std::array<FStringView, 7u> { "None", "Busy", "ReadOnly", "LockedByOther", "NotLatest", "Offline", "Failed" });
+	ExpectNames<EVcsState>(std::array<FStringView, 9u> {
+		"Untracked", "Clean", "Modified", "Added", "Deleted", "Conflicted", "OpenedByOther", "LockedByOther",
+		"OutOfDate"
+	});
 }
 
 // Their values are in snapshots and journals, so a value is appended, never renumbered. ErrorMissingMeta is not one:
 // §4.7's state is PendingMeta plus an error-severity META001.
 TEST(MetaDeclarationsTest, TheStoredEnumsOnlyGrewAtTheirEnd)
 {
-	ExpectNames<EFileClass>(std::array<FStringView, 6u> { "Asset", "Companion", "Raw", "Unclaimed", "Excluded", "Meta" });
-	ExpectNames<EProblemSource>(std::array<FStringView, 6u> { "Scan", "Rules", "Analyze", "Registry", "Unclaimed", "Lifecycle" });
+	ExpectNames<EFileClass>(
+		std::array<FStringView, 6u> { "Asset", "Companion", "Raw", "Unclaimed", "Excluded", "Meta" });
+	ExpectNames<EProblemSource>(
+		std::array<FStringView, 6u> { "Scan", "Rules", "Analyze", "Registry", "Unclaimed", "Lifecycle" });
 	ExpectNames<EMetaState>(std::array<FStringView, 5u> { "Paired", "PendingMeta", "Orphan", "Broken", "MissingMeta" });
 }
 
@@ -270,8 +286,10 @@ TEST(MetaDeclarationsTest, AMetasPathIsItsSourcesWithTheSuffix)
 	EXPECT_EQ(GetMetaPath("/Project/Rock.png"), "/Project/Rock.png.meta");
 	EXPECT_EQ(GetMetaPath("/Project/Гра 游戏/Камінь.png"), "/Project/Гра 游戏/Камінь.png.meta");
 	EXPECT_EQ(GetMetaSource("/Project/Rock.png.meta"), FStringView("/Project/Rock.png"));
-	EXPECT_EQ(GetMetaSource(GetMetaPath("/Project/Гра 游戏/Камінь.png").View()), FStringView("/Project/Гра 游戏/Камінь.png"));
-	EXPECT_EQ(GetMetaSource("/Project/Rock.png.META"), FStringView("/Project/Rock.png")) << "wrong case is still its meta (META006)";
+	EXPECT_EQ(
+		GetMetaSource(GetMetaPath("/Project/Гра 游戏/Камінь.png").View()), FStringView("/Project/Гра 游戏/Камінь.png"));
+	EXPECT_EQ(GetMetaSource("/Project/Rock.png.META"), FStringView("/Project/Rock.png"))
+		<< "wrong case is still its meta (META006)";
 	EXPECT_EQ(GetMetaSource("Rock.png.meta"), FStringView("Rock.png"));
 
 	EXPECT_FALSE(GetMetaSource("/Project/Rock.png").has_value());
@@ -283,9 +301,11 @@ TEST(MetaDeclarationsTest, AMetasPathIsItsSourcesWithTheSuffix)
 
 TEST(MetaDeclarationsTest, EachKindOfMountHasItsSalt)
 {
-	EXPECT_EQ(GetMountAssetSalt(MakeMount(EMountKind::Engine, "Engine"), "Demo"), "FRT.Engine") << "whatever project opened it";
+	EXPECT_EQ(GetMountAssetSalt(MakeMount(EMountKind::Engine, "Engine"), "Demo"), "FRT.Engine")
+		<< "whatever project opened it";
 	EXPECT_EQ(GetMountAssetSalt(MakeMount(EMountKind::Project, "Project"), "Demo"), "Demo");
-	EXPECT_EQ(GetMountAssetSalt(MakeMount(EMountKind::Plugin, "Plugin.Trees"), "Demo"), "Demo") << "a plugin uses its project's";
+	EXPECT_EQ(GetMountAssetSalt(MakeMount(EMountKind::Plugin, "Plugin.Trees"), "Demo"), "Demo")
+		<< "a plugin uses its project's";
 }
 
 
@@ -358,8 +378,10 @@ TEST(MetaDeclarationsTest, TheLifecycleIsOffUntilAHostAsksForIt)
 static_assert(std::is_same_v<decltype(SAssetWriterDesc::Providers), decltype(SLifecycleDesc::Providers)>);
 
 // Declared apart from FileSystem.h, whose includers B4 would otherwise rebuild. Its behaviour is B4's test.
-static_assert(std::is_same_v<decltype(static_cast<bool (*) (const std::filesystem::path&, const std::filesystem::path&, FString*)>(&platform::MoveFileNoReplace)),
-	bool (*) (const std::filesystem::path&, const std::filesystem::path&, FString*)>);
+static_assert(std::is_same_v<
+	decltype(static_cast<bool (*)(const std::filesystem::path&, const std::filesystem::path&, FString*)>(
+		&platform::MoveFileNoReplace)),
+	bool (*)(const std::filesystem::path&, const std::filesystem::path&, FString*)>);
 
 TEST(MetaDeclarationsTest, ToolProcessDescriptionsDefaultToARunThatDidNotHappen)
 {
@@ -391,7 +413,8 @@ TEST(MetaDeclarationsTest, AProviderWithoutACommandOffersNone)
 {
 	const CBusyProvider plain;
 	EXPECT_EQ(plain.GetName(), "Busy");
-	EXPECT_TRUE(plain.GetRestoreCommand(FString(FStringView("C:/Game/Content/Rock.png.meta"))).IsEmpty()) << "empty: no such fix-it";
+	EXPECT_TRUE(plain.GetRestoreCommand(FString(FStringView("C:/Game/Content/Rock.png.meta"))).IsEmpty())
+		<< "empty: no such fix-it";
 	EXPECT_TRUE(plain.GetAddCommand(FString(FStringView("C:/Game/Content/Rock.png.meta"))).IsEmpty());
 
 	const FString nonAscii(FStringView("C:/Гра 游戏/Rock.png.meta"));

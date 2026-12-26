@@ -27,15 +27,27 @@
  */
 namespace frt::test::manager
 {
-enum class EFireMode : uint8 { Single, Burst, Auto };
+enum class EFireMode : uint8
+{
+	Single,
+	Burst,
+	Auto
+};
 
-enum class EWeaponSlot : uint8 { Scope = 1u << 0u, Grip = 1u << 1u, Barrel = 1u << 2u };
+enum class EWeaponSlot : uint8
+{
+	Scope = 1u << 0u,
+	Grip = 1u << 1u,
+	Barrel = 1u << 2u
+};
 FRT_DECLARE_FLAG_ENUM(EWeaponSlot)
+
 
 struct SPart
 {
 	int32 Weight = 1;
 };
+
 
 struct SAmmoRow
 {
@@ -44,13 +56,16 @@ struct SAmmoRow
 	int32 Cost = 2;
 };
 
+
 struct SLootRow
 {
 	float Chance = 0.5f;
 	FString Label;
 };
 
+
 struct SCharacter;
+
 
 struct SSkin
 {
@@ -58,6 +73,7 @@ struct SSkin
 	assets::TSoftAssetRef<SPart> Reticle;
 	TArray<assets::TSoftAssetRef<SPart>> Stickers;
 };
+
 
 struct SWeapon
 {
@@ -80,6 +96,7 @@ struct SWeapon
 	assets::TSoftAssetRef<SPart> Manual;
 };
 
+
 struct SCharacter
 {
 	int32 Level = 1;
@@ -87,6 +104,7 @@ struct SCharacter
 	assets::TSoftAssetRef<SWeapon> Sidearm;
 	assets::TSoftAssetRef<SPart> Lines;
 };
+
 
 /**
  * Every type above in the process-wide type registry for the length of a scope (CScopedTestTypes: declare it after
@@ -111,11 +129,14 @@ private:
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::test::manager::EFireMode,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::manager::EFireMode,
 	FRT_ENUM_ENTRY(frt::test::manager::EFireMode, Single),
 	FRT_ENUM_ENTRY(frt::test::manager::EFireMode, Burst),
 	FRT_ENUM_ENTRY(frt::test::manager::EFireMode, Auto));
-FRT_DECLARE_ENUM_REFLECTION(frt::test::manager::EWeaponSlot,
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::manager::EWeaponSlot,
 	FRT_ENUM_ENTRY(frt::test::manager::EWeaponSlot, Scope),
 	FRT_ENUM_ENTRY(frt::test::manager::EWeaponSlot, Grip),
 	FRT_ENUM_ENTRY(frt::test::manager::EWeaponSlot, Barrel));

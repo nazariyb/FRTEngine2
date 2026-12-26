@@ -33,18 +33,24 @@ namespace
 // only in an interactive editor: a scripted run (a smoke test, a capture) never asks, CEngine has logged it.
 bool AskToMigrate (FStringView Title, FStringView ProjectName, FStringView Notice)
 {
-	const FString text = FString::Format("{}'s content is behind this engine (MIG001):\n\n{}\n\nIt opens read-only: nothing writes "
+	const FString text = FString::Format(
+		"{}'s content is behind this engine (MIG001):\n\n{}\n\nIt opens read-only: nothing writes "
 		"its metas or registry files until it is migrated.\n\nYes: migrate it now in the project manager "
-		"(FRT.bat assets migrate --all), then open it.\nNo: open it read-only.", ProjectName, Notice);
-	return MessageBoxW(nullptr, ToWide(text).CStr(), ToWide(Title).CStr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1 | MB_SETFOREGROUND) == IDYES;
+		"(FRT.bat assets migrate --all), then open it.\nNo: open it read-only.",
+		ProjectName, Notice);
+	return MessageBoxW(
+		nullptr, ToWide(text).CStr(), ToWide(Title).CStr(),
+		MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1 | MB_SETFOREGROUND) == IDYES;
 }
 
 // The same MIG001 for a project a newer engine migrated (CEngine::IsMigrationNoticeOfNewerEngine): no migration of this
 // engine's can read its Schemas/Migrations.yml, so there is nothing to offer; it opens read-only once this is dismissed.
 void TellNewerEngine (FStringView Title, FStringView ProjectName, FStringView Notice)
 {
-	const FString text = FString::Format("{}'s content was migrated by a newer engine (MIG001):\n\n{}\n\nIt opens read-only: nothing writes "
-		"its metas or registry files. Open it with the newer engine to change it.", ProjectName, Notice);
+	const FString text = FString::Format(
+		"{}'s content was migrated by a newer engine (MIG001):\n\n{}\n\nIt opens read-only: nothing writes "
+		"its metas or registry files. Open it with the newer engine to change it.",
+		ProjectName, Notice);
 	(void)MessageBoxW(nullptr, ToWide(text).CStr(), ToWide(Title).CStr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
@@ -54,9 +60,11 @@ int RunEditorFor (CEngine& Engine)
 	// Local/Schemas/frt.schema.json now and after every module reload that changed a type; a guest, a read-only editor and
 	// a scripted run never do (CProjectSchemaHook).
 	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	CProjectSchemaHook schemaHook({ paths::GetProjectDir(), &Engine.GetGameModule(),
+	CProjectSchemaHook schemaHook({
+		paths::GetProjectDir(), &Engine.GetGameModule(),
 		registry != nullptr && registry->IsWriter() ? assets::EOwnerRole::Writer : assets::EOwnerRole::ReadOnly,
-		CAutomation::IsScriptedRun(Engine.GetConfig()) });
+		CAutomation::IsScriptedRun(Engine.GetConfig())
+	});
 	(void)schemaHook.Refresh();
 
 	// Destroyed before the engine unloads the module: the edited world holds code from it. The
@@ -86,6 +94,7 @@ int RunEditorFor (CEngine& Engine)
 	return exitCode;
 }
 }
+
 
 int RunEditor ()
 {
@@ -163,7 +172,8 @@ int RunEditor ()
 
 	int exitCode = 1;
 	bool bRunManager = !bOpenProject;
-	const bool bTellMig001 = bOpenProject && !engine.GetMigrationNotice().IsEmpty() && !CAutomation::IsScriptedRun(engine.GetConfig());
+	const bool bTellMig001 =
+		bOpenProject && !engine.GetMigrationNotice().IsEmpty() && !CAutomation::IsScriptedRun(engine.GetConfig());
 	const bool bNewerEngine = engine.IsMigrationNoticeOfNewerEngine();
 	if (bTellMig001 && bNewerEngine)
 	{

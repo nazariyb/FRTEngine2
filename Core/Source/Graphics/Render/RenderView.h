@@ -20,15 +20,17 @@ class CPostProcess;
 class CRasterPreview;
 class IUpscaler;
 
+
 // Camera as the renderer consumes it, already in render (DirectX) space.
 struct SCameraView
 {
 	DirectX::XMFLOAT3 Position = {};
 	DirectX::XMFLOAT3 Forward = { 0.0f, 0.0f, 1.0f };
 	DirectX::XMFLOAT3 Up = { 0.0f, 1.0f, 0.0f };
-	float FieldOfViewY = 1.5707963f;     // radians (vertical)
+	float FieldOfViewY = 1.5707963f;   // radians (vertical)
 	float NearZ = 0.05f;
 };
+
 
 // Where a view's final, display-encoded image goes.
 enum class EViewTarget : uint8
@@ -36,6 +38,7 @@ enum class EViewTarget : uint8
 	BackBuffer,   // straight into the swap chain (the standalone game: no copy)
 	Texture,      // an owned R8G8B8A8_UNORM texture, sampled by the UI (editor viewports)
 };
+
 
 struct SRenderViewDesc
 {
@@ -51,6 +54,7 @@ struct SRenderViewDesc
 	FStringLiteral Name;
 	EViewTarget Target;
 };
+
 
 /**
  * One rendered point of view and everything that persists from one of its frames to the next
@@ -115,8 +119,8 @@ private:
 	std::unique_ptr<CPostProcess> PostProcess;
 	std::unique_ptr<CRasterPreview> RasterPreview;
 
-	rhi::SGpuTexture DisplayColor;           // upscaler output, display resolution, HDR
-	rhi::SGpuTexture Output;                 // Texture views: post-process output, display-encoded
+	rhi::SGpuTexture DisplayColor;                // upscaler output, display resolution, HDR
+	rhi::SGpuTexture Output;                      // Texture views: post-process output, display-encoded
 	nvrhi::FramebufferHandle OutputFramebuffer;   // Texture views: Output as the final pass's one colour attachment
 	rhi::SGpuTexture* LastHdrForCapture = nullptr;
 	uint64 TextureId = 0u;
@@ -139,15 +143,18 @@ private:
 	EPathTracingMode PrevMode = EPathTracingMode::RealTime;
 	ERenderMode PrevRenderMode = ERenderMode::Raytracing;
 
-	uint64 LastRenderedFrame = ~0ull;        // renderer frame number
-	uint64 SeenHistoryEpoch = 0u;            // CRenderer::HistoryEpoch at the last render
-	uint64 SeenSceneEpoch = 0u;              // CRenderer::SceneEpoch at the last render
+	uint64 LastRenderedFrame = ~0ull;   // renderer frame number
+	uint64 SeenHistoryEpoch = 0u;       // CRenderer::HistoryEpoch at the last render
+	uint64 SeenSceneEpoch = 0u;         // CRenderer::SceneEpoch at the last render
+
 
 	struct SCaptureRequest
 	{
 		std::filesystem::path Path;
 		bool bHdr = false;
 	};
+
+
 	std::vector<SCaptureRequest> CaptureRequests;
 };
 }

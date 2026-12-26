@@ -49,6 +49,7 @@ FRT_CORE_API void SetDataTypesPool (IResidencyPool* Pool) noexcept;
 
 struct SCookedDataView;
 
+
 namespace detail
 {
 /**

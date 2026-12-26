@@ -16,5 +16,5 @@ public:
 		FRT_REGISTER_TYPES(Registrar.Types, SBlankSceneData, SBlankShapeRow);
 	}
 
-	void BuildWorld (const frt::SGameContext& Context) override;
+	virtual void BuildWorld (const frt::SGameContext& Context) override;
 };

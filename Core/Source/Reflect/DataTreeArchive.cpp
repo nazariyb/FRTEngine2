@@ -134,7 +134,8 @@ bool ValidateAssetRef (const assets::SArchiveRef& Ref, FString* OutError)
 	{
 		return fail("a reference has 'sub' or 'row', not both");
 	}
-	for (const auto& [key, text] : { std::pair { SubKey, &Ref.Sub }, std::pair { RowKey, &Ref.Row }, std::pair { PathKey, &Ref.Path } })
+	for (const auto& [key, text] :
+		{ std::pair { SubKey, &Ref.Sub }, std::pair { RowKey, &Ref.Row }, std::pair { PathKey, &Ref.Path } })
 	{
 		if (!text->IsValidUtf8())
 		{
@@ -157,11 +158,15 @@ bool ValidateAssetRef (const assets::SArchiveRef& Ref, FString* OutError)
 	{
 		if (!IsSubLabel(Ref.Sub))
 		{
-			return fail(FString::Format("the sub-asset {} is no label (kind:name); a native id goes in Id.SubId alone", FormatValueForMessage(Ref.Sub)));
+			return fail(FString::Format(
+				"the sub-asset {} is no label (kind:name); a native id goes in Id.SubId alone",
+				FormatValueForMessage(Ref.Sub)));
 		}
 		if (assets::MakeSubId(Ref.Sub) != Ref.Id.SubId)
 		{
-			return fail(FString::Format("the sub-asset {} does not name the reference's SubId {}", FormatValueForMessage(Ref.Sub), FormatNativeId(Ref.Id.SubId)));
+			return fail(FString::Format(
+				"the sub-asset {} does not name the reference's SubId {}", FormatValueForMessage(Ref.Sub),
+				FormatNativeId(Ref.Id.SubId)));
 		}
 		return true;
 	}
@@ -238,7 +243,8 @@ bool DecodeBase64 (FStringView Text, std::vector<uint8>& Out)
 				return false;
 			}
 		}
-		const uint32 group = (uint32(symbols[0]) << 18u) | (uint32(symbols[1]) << 12u) | (uint32(symbols[2]) << 6u) | uint32(symbols[3]);
+		const uint32 group =
+			(uint32(symbols[0]) << 18u) | (uint32(symbols[1]) << 12u) | (uint32(symbols[2]) << 6u) | uint32(symbols[3]);
 		// The bits padding leaves unused must be zero: "Zh==" is no second spelling of "Zg==".
 		if ((padding == 1u && (group & 0xFFu) != 0u) || (padding == 2u && (group & 0xFFFFu) != 0u))
 		{
@@ -322,7 +328,9 @@ bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* Ou
 	const std::optional<assets::SGuid> guid = assets::SGuid::Parse(*guidText);
 	if (!guid || !guid->IsValid())
 	{
-		FillError(OutError, guidNode, AssetKey, FString::Format("{} is not an asset GUID (32 hex digits)", FormatValueForMessage(*guidText)));
+		FillError(
+			OutError, guidNode, AssetKey,
+			FString::Format("{} is not an asset GUID (32 hex digits)", FormatValueForMessage(*guidText)));
 		return false;
 	}
 
@@ -351,13 +359,17 @@ bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* Ou
 			const std::optional<uint64> nativeId = ParseNativeId(*sub);
 			if (!nativeId)
 			{
-				FillError(OutError, Node.FindChild(SubKey), SubKey,
-					FString::Format("the sub-asset {} is neither a label (kind:name) nor $ and 16 hex digits", FormatValueForMessage(*sub)));
+				FillError(
+					OutError, Node.FindChild(SubKey), SubKey,
+					FString::Format(
+						"the sub-asset {} is neither a label (kind:name) nor $ and 16 hex digits",
+						FormatValueForMessage(*sub)));
 				return false;
 			}
 			if (*nativeId == GetEmptyRowKeyId())
 			{
-				FillError(OutError, Node.FindChild(SubKey), SubKey,
+				FillError(
+					OutError, Node.FindChild(SubKey), SubKey,
 					FString::Format("the sub-asset {} is the id of a row without a key", FormatValueForMessage(*sub)));
 				return false;
 			}
@@ -376,7 +388,9 @@ bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* Ou
 			const std::optional<uint64> pinned = ParseNativeId(*pin);
 			if (!pinned)
 			{
-				FillError(OutError, Node.FindChild(IdKey), IdKey, FString::Format("the row id {} is not $ and 16 hex digits", FormatValueForMessage(*pin)));
+				FillError(
+					OutError, Node.FindChild(IdKey), IdKey,
+					FString::Format("the row id {} is not $ and 16 hex digits", FormatValueForMessage(*pin)));
 				return false;
 			}
 			ref.Id.SubId = *pinned;
@@ -391,7 +405,9 @@ bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* Ou
 	{
 		if (!assets::IsWellFormedMountPath(*hint))
 		{
-			FillError(OutError, Node.FindChild(PathKey), PathKey, FString::Format("the path hint {} is not a mount path", FormatValueForMessage(*hint)));
+			FillError(
+				OutError, Node.FindChild(PathKey), PathKey,
+				FString::Format("the path hint {} is not a mount path", FormatValueForMessage(*hint)));
 			return false;
 		}
 		ref.Path = FString(*hint);
@@ -419,7 +435,8 @@ bool WriteAssetRefNode (CDataTreeBuilder& Builder, const assets::SArchiveRef& Re
 		// §4.4: `id` only when the row's id is not the hash of its key (a renamed row's pin).
 		if (Ref.Id.SubId != assets::MakeSubId(FString::Format("row:{}", Ref.Row)))
 		{
-			bOk = bOk && Builder.Key(IdKey, 0u, 0u) && Builder.Scalar(FormatNativeId(Ref.Id.SubId), EScalarStyle::Plain, 0u, 0u);
+			bOk = bOk && Builder.Key(IdKey, 0u, 0u)
+				&& Builder.Scalar(FormatNativeId(Ref.Id.SubId), EScalarStyle::Plain, 0u, 0u);
 		}
 	}
 	else if (!Ref.Sub.IsEmpty())
@@ -428,7 +445,8 @@ bool WriteAssetRefNode (CDataTreeBuilder& Builder, const assets::SArchiveRef& Re
 	}
 	else if (Ref.Id.SubId != 0u)
 	{
-		bOk = bOk && Builder.Key(SubKey, 0u, 0u) && Builder.Scalar(FormatNativeId(Ref.Id.SubId), EScalarStyle::Plain, 0u, 0u);
+		bOk = bOk && Builder.Key(SubKey, 0u, 0u)
+			&& Builder.Scalar(FormatNativeId(Ref.Id.SubId), EScalarStyle::Plain, 0u, 0u);
 	}
 	if (!Ref.Path.IsEmpty())
 	{
@@ -492,6 +510,7 @@ bool CTreeReadArchive::ReadScalar (FStringLiteral Name, T& V, TConvert&& Convert
 	return true;
 }
 
+
 namespace
 {
 // A value of the node's position that the strict read took but the field's type cannot hold.
@@ -512,15 +531,20 @@ std::optional<T> ReadInteger (HDataNode Node, SDiagnostic& Error, FStringLiteral
 	{
 		return std::nullopt;
 	}
-	if (*value < static_cast<int64>(std::numeric_limits<T>::min()) || *value > static_cast<int64>(std::numeric_limits<T>::max()))
+	if (*value < static_cast<int64>(std::numeric_limits<T>::min())
+		|| *value > static_cast<int64>(std::numeric_limits<T>::max()))
 	{
-		SetRangeError(Error, Node, FString::Format("the integer {} is outside the range of {} ({}..{})", *value, TypeName,
-			std::numeric_limits<T>::min(), std::numeric_limits<T>::max()));
+		SetRangeError(
+			Error, Node,
+			FString::Format(
+				"the integer {} is outside the range of {} ({}..{})", *value, TypeName, std::numeric_limits<T>::min(),
+				std::numeric_limits<T>::max()));
 		return std::nullopt;
 	}
 	return static_cast<T>(*value);
 }
 }
+
 
 bool CTreeReadArchive::Read (FStringLiteral Name, bool& V)
 {
@@ -529,12 +553,14 @@ bool CTreeReadArchive::Read (FStringLiteral Name, bool& V)
 
 bool CTreeReadArchive::Read (FStringLiteral Name, int32& V)
 {
-	return ReadScalar(Name, V, [] (HDataNode Node, SDiagnostic& Error) { return ReadInteger<int32>(Node, Error, "int32"); });
+	return ReadScalar(
+		Name, V, [] (HDataNode Node, SDiagnostic& Error) { return ReadInteger<int32>(Node, Error, "int32"); });
 }
 
 bool CTreeReadArchive::Read (FStringLiteral Name, uint32& V)
 {
-	return ReadScalar(Name, V, [] (HDataNode Node, SDiagnostic& Error) { return ReadInteger<uint32>(Node, Error, "uint32"); });
+	return ReadScalar(
+		Name, V, [] (HDataNode Node, SDiagnostic& Error) { return ReadInteger<uint32>(Node, Error, "uint32"); });
 }
 
 bool CTreeReadArchive::Read (FStringLiteral Name, int64& V)
@@ -552,13 +578,18 @@ bool CTreeReadArchive::Read (FStringLiteral Name, uint64& V)
 		{
 			const FStringView text = Node.GetText();
 			const FStringView digits = text.StartsWith('+') ? text.RightChop(1u) : text;
-			if (!digits.IsEmpty() && std::all_of(digits.begin(), digits.end(), [] (char Ch) { return Ch >= '0' && Ch <= '9'; }))
+			if (!digits.IsEmpty()
+				&& std::all_of(digits.begin(), digits.end(), [] (char Ch) { return Ch >= '0' && Ch <= '9'; }))
 			{
 				if (const std::optional<uint64> value = digits.ToUInt64())
 				{
 					return value;
 				}
-				SetRangeError(Error, Node, FString::Format("the integer '{}' is outside the range of uint64 (0..{})", text, std::numeric_limits<uint64>::max()));
+				SetRangeError(
+					Error, Node,
+					FString::Format(
+						"the integer '{}' is outside the range of uint64 (0..{})", text,
+						std::numeric_limits<uint64>::max()));
 				return std::nullopt;
 			}
 		}
@@ -570,7 +601,11 @@ bool CTreeReadArchive::Read (FStringLiteral Name, uint64& V)
 		}
 		if (*value < 0)
 		{
-			SetRangeError(Error, Node, FString::Format("the integer {} is outside the range of uint64 (0..{})", *value, std::numeric_limits<uint64>::max()));
+			SetRangeError(
+				Error, Node,
+				FString::Format(
+					"the integer {} is outside the range of uint64 (0..{})", *value,
+					std::numeric_limits<uint64>::max()));
 			return std::nullopt;
 		}
 		return static_cast<uint64>(*value);
@@ -596,10 +631,12 @@ bool CTreeReadArchive::Read (FStringLiteral Name, float& V)
 		}
 		const FStringView text = Node.GetText().StartsWith('+') ? Node.GetText().RightChop(1u) : Node.GetText();
 		float result = 0.0f;
-		const std::from_chars_result parsed = std::from_chars(text.GetData(), text.GetData() + text.Len(), result, std::chars_format::general);
+		const std::from_chars_result parsed =
+			std::from_chars(text.GetData(), text.GetData() + text.Len(), result, std::chars_format::general);
 		if (parsed.ec != std::errc() || parsed.ptr != text.GetData() + text.Len())
 		{
-			SetRangeError(Error, Node, FString::Format("the number '{}' is outside the range of a float", Node.GetText()));
+			SetRangeError(
+				Error, Node, FString::Format("the number '{}' is outside the range of a float", Node.GetText()));
 			return std::nullopt;
 		}
 		return result;
@@ -807,14 +844,11 @@ FString CTreeWriteArchive::GetSegment (FStringView Name) const
 	const SFrame& top = Frames.back();
 	switch (top.Kind)
 	{
-		case EFrame::Array:
-			return FormatInteger(top.Written);
-		case EFrame::Map:
-			return top.PendingKey;
+		case EFrame::Array: return FormatInteger(top.Written);
+		case EFrame::Map: return top.PendingKey;
 		case EFrame::Root:
 		case EFrame::Group:
-		default:
-			return FString(Name);
+		default: return FString(Name);
 	}
 }
 
@@ -862,7 +896,9 @@ bool CTreeWriteArchive::BeginValue (FStringView Name)
 		case EFrame::Map:
 			if (!Name.IsEmpty())
 			{
-				Misuse(segment, FString::Format("a map entry's value is written with \"\" after its Key, not as '{}'", Name));
+				Misuse(
+					segment,
+					FString::Format("a map entry's value is written with \"\" after its Key, not as '{}'", Name));
 				return false;
 			}
 			if (!top.bKeyPending)
@@ -975,7 +1011,11 @@ void CTreeWriteArchive::Close (EFrame Kind)
 	}
 	if ((top.Kind == EFrame::Array || top.Kind == EFrame::Map) && top.Written != top.Expected)
 	{
-		Misuse({}, FString::Format("{} {} written, {} declared", top.Written, top.Kind == EFrame::Array ? "items" : "entries", top.Expected));
+		Misuse(
+			{},
+			FString::Format(
+				"{} {} written, {} declared", top.Written, top.Kind == EFrame::Array ? "items" : "entries",
+				top.Expected));
 	}
 	Builder.End();
 	if (top.bPushedPath)

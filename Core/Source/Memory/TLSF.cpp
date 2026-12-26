@@ -412,17 +412,15 @@ void TLSF::MappingSearch (uint64 Size, uint32& OutFli, uint32& OutSli)
 
 #pragma region TLSF Core
 
-TLSF::TLSF ()
-{}
+TLSF::TLSF () {}
 
 TLSF::TLSF (uint64 InSize)
 {
-	new(this) SControl;
+	new (this) SControl;
 	AddPool((uint8*)this + GetSize(), InSize - GetSize());
 }
 
-TLSF::~TLSF ()
-{}
+TLSF::~TLSF () {}
 
 void* TLSF::AddPool (void* InMemory, uint64 InSize)
 {

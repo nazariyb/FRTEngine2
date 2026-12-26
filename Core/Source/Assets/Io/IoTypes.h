@@ -56,6 +56,7 @@ enum class EIoChunkKind : uint8
 	Raw,
 };
 
+
 /**
  * A chunk's id, 12 bytes like UE's FIoChunkId: the asset's SAssetId64 (as two 32-bit halves, so the struct packs to 12
  * bytes with 4-byte alignment), the value index within the asset (Header = 0, then the builder's other values in order)
@@ -73,7 +74,9 @@ struct SIoChunkId
 
 	[[nodiscard]] static constexpr SIoChunkId Make (SAssetId64 Asset, uint16 Index, EIoChunkKind Kind) noexcept
 	{
-		return SIoChunkId { static_cast<uint32>(Asset.Value), static_cast<uint32>(Asset.Value >> 32u), Index, Kind, 0u };
+		return SIoChunkId {
+			static_cast<uint32>(Asset.Value), static_cast<uint32>(Asset.Value >> 32u), Index, Kind, 0u
+		};
 	}
 
 	[[nodiscard]] constexpr SAssetId64 GetAssetId () const noexcept
@@ -88,10 +91,12 @@ struct SIoChunkId
 	}
 };
 
+
 static_assert(sizeof(SIoChunkId) == 12u && alignof(SIoChunkId) == 4u);
 
 // The file index of a location that is no file (a block in memory).
 inline constexpr uint32 InvalidIoFileIndex = ~0u;
+
 
 /**
  * Where a chunk's bytes are. A file location names its source's file by index (IChunkSource::OpenFile gives the path),
@@ -114,6 +119,7 @@ struct SIoChunkLocation
 	[[nodiscard]] bool IsMemory () const noexcept { return Memory.IsValid(); }
 };
 
+
 /**
  * A chunk source (see the comment above). Resolve is a pure lookup on the dispatcher's owner thread (the main thread);
  * OpenFile gives the absolute path of a file index on any thread (the dispatcher's open tasks run on workers);
@@ -130,6 +136,7 @@ public:
 	[[nodiscard]] virtual uint32 GetChunkCount (SAssetId64 Asset) const = 0;
 };
 
+
 // One chunk of a finished group: its destination block (the stored bytes, or a memory location's block adopted) and
 // what the decoder needs to turn them into raw bytes and check them.
 struct SIoChunkResult
@@ -142,6 +149,7 @@ struct SIoChunkResult
 	hash::SContentHash RawHash;   // zero for a memory location
 	bool bFromMemory = false;
 };
+
 
 /**
  * One finished group, as DrainCompletions hands it to the owner. Slot and LoadEpoch are the tags it was added with: the
@@ -162,6 +170,7 @@ struct SIoGroupResult
 	std::vector<SIoChunkResult> Chunks;
 };
 
+
 struct SIoDispatcherStats
 {
 	uint64 BatchesIssued = 0u;
@@ -170,15 +179,17 @@ struct SIoDispatcherStats
 	uint64 GroupsFromMemory = 0u;   // completed at once from memory locations
 	uint64 StaleResults = 0u;       // handed back and discarded by the owner (counted by the owner's calls)
 	uint64 BytesRead = 0u;
-	uint32 GroupsInFlight = 0u;     // now
-	uint64 BytesInFlight = 0u;      // now
-	uint32 FilesOpen = 0u;          // now, in the LRU
+	uint32 GroupsInFlight = 0u;   // now
+	uint64 BytesInFlight = 0u;    // now
+	uint32 FilesOpen = 0u;        // now, in the LRU
 	uint64 FilesOpened = 0u;
 	uint64 OpenTasks = 0u;
 	double OpenTaskSeconds = 0.0;   // the open tasks' total time
 };
 
+
 class CIoDispatcher;
+
 
 /**
  * One batch being built (CIoDispatcher::NewBatch). Move-only; destroying a batch that was not issued drops it. Owner
@@ -218,6 +229,7 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
 class FRT_CORE_API CIoDispatcher final
 {
 public:
@@ -226,7 +238,11 @@ public:
 
 	// Backend, Source and Pool outlive the dispatcher. Pool runs the open tasks; its NotifyExternal wakes the owner when
 	// a group arrives (decision 53). Heap: the destinations the dispatcher allocates (null: CAssetHeap::Get()).
-	CIoDispatcher (platform::IIoBackend& Backend, IChunkSource& Source, jobs::CWorkerPool& Pool, CAssetHeap* Heap = nullptr);
+	CIoDispatcher (
+		platform::IIoBackend& Backend,
+		IChunkSource& Source,
+		jobs::CWorkerPool& Pool,
+		CAssetHeap* Heap = nullptr);
 	// DrainForBarrier first: no group may outlive the dispatcher.
 	~CIoDispatcher ();
 
@@ -252,7 +268,7 @@ public:
 
 	// Owner thread: hands every group that has finished since the last call to OnGroup, in arrival order, and returns
 	// how many. OnGroup may move the blocks out of the result.
-	uint32 DrainCompletions (TFunctionRef<void (SIoGroupResult&)> OnGroup);
+	uint32 DrainCompletions (TFunctionRef<void(SIoGroupResult&)> OnGroup);
 	// The barrier's drain (§6.7): CancelAll, then waits on the backend until every issued group has reported; their
 	// results wait for DrainCompletions. Owner thread.
 	void DrainForBarrier ();
@@ -273,7 +289,10 @@ public:
 	 * each status (bRefused included) to Sink on the I/O thread. Sink must outlive the batch's last report. The batch's
 	 * handle; owner thread.
 	 */
-	platform::HIoBatch IssueGpuWrites (std::span<const platform::SIoRead> Writes, std::span<const uint32> GroupEnds, ELoadPriority Priority,
+	platform::HIoBatch IssueGpuWrites (
+		std::span<const platform::SIoRead> Writes,
+		std::span<const uint32> GroupEnds,
+		ELoadPriority Priority,
 		platform::IIoCompletionSink& Sink);
 	// The fence the direct queue waits on before using Batch's resources (the backend's GetGpuFence): false for a batch
 	// that is no GPU batch of this dispatcher.

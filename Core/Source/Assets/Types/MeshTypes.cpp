@@ -18,6 +18,7 @@ static_assert(sizeof(graphics::SVertex) == SVertexBytes, "EVertexLayout::Vertex7
 static_assert(gpu::RtVertexStride == SRtVertexBytes, "ERtVertexLayout::Rt28 is the shaders' RT vertex record");
 static_assert(CookedMeshSectionBytes == sizeof(graphics::SMeshSection));
 
+
 namespace
 {
 std::atomic<uint64> ModelImports { 0u };
@@ -48,7 +49,12 @@ void AppendFloat (std::vector<uint8>& Out, float Value)
  * The rules a cooked mesh's fields keep, whoever checks them (the writer before it writes, the reader after it read): the
  * layouts, the flags, and each section inside the streams. Empty when they hold, else what breaks one.
  */
-FString CheckMeshFields (EVertexLayout VertexLayout, ERtVertexLayout RtLayout, uint32 Flags, uint32 VertexCount, uint32 IndexCount,
+FString CheckMeshFields (
+	EVertexLayout VertexLayout,
+	ERtVertexLayout RtLayout,
+	uint32 Flags,
+	uint32 VertexCount,
+	uint32 IndexCount,
 	std::span<const graphics::SMeshSection> Sections)
 {
 	if (VertexLayout != EVertexLayout::Vertex72)
@@ -65,24 +71,29 @@ FString CheckMeshFields (EVertexLayout VertexLayout, ERtVertexLayout RtLayout, u
 	}
 	if (((Flags & MeshFlagHasRtStream) != 0u) != (RtLayout == ERtVertexLayout::Rt28))
 	{
-		return FString::Format("the RT stream flag is {} while the RT vertex layout is {}", (Flags & MeshFlagHasRtStream) != 0u ? "set" : "clear",
-			static_cast<uint32>(RtLayout));
+		return FString::Format(
+			"the RT stream flag is {} while the RT vertex layout is {}",
+			(Flags & MeshFlagHasRtStream) != 0u ? "set" : "clear", static_cast<uint32>(RtLayout));
 	}
 	for (size_t i = 0u; i < Sections.size(); ++i)
 	{
 		const graphics::SMeshSection& section = Sections[i];
 		if (!IsRangeInside(section.IndexOffset, section.IndexCount, IndexCount))
 		{
-			return FString::Format("section {}'s indices [{}, +{}) lie outside the mesh's {}", i, section.IndexOffset, section.IndexCount, IndexCount);
+			return FString::Format(
+				"section {}'s indices [{}, +{}) lie outside the mesh's {}", i, section.IndexOffset, section.IndexCount,
+				IndexCount);
 		}
 		if (section.IndexCount % 3u != 0u)
 		{
-			return FString::Format("section {}'s index count {} is no whole number of triangles", i, section.IndexCount);
+			return FString::Format(
+				"section {}'s index count {} is no whole number of triangles", i, section.IndexCount);
 		}
 		if (!IsRangeInside(section.VertexOffset, section.VertexCount, VertexCount))
 		{
-			return FString::Format("section {}'s vertices [{}, +{}) lie outside the mesh's {}", i, section.VertexOffset, section.VertexCount,
-				VertexCount);
+			return FString::Format(
+				"section {}'s vertices [{}, +{}) lie outside the mesh's {}", i, section.VertexOffset,
+				section.VertexCount, VertexCount);
 		}
 		if (section.Reserved != 0u)
 		{
@@ -96,11 +107,14 @@ FString CheckMeshFields (EVertexLayout VertexLayout, ERtVertexLayout RtLayout, u
 std::vector<SCookedBulkEntry> PlanMeshBulk (uint32 VertexCount, uint32 IndexCount, bool bRtStream)
 {
 	std::vector<SCookedBulkEntry> bulk;
-	bulk.push_back({ 1u, CookedBulkKindBulk, CookedDestinationCpu, 0u, static_cast<uint64>(VertexCount) * SVertexBytes });
+	bulk.push_back(
+		{ 1u, CookedBulkKindBulk, CookedDestinationCpu, 0u, static_cast<uint64>(VertexCount) * SVertexBytes });
 	bulk.push_back({ 2u, CookedBulkKindBulk, CookedDestinationCpu, 0u, static_cast<uint64>(IndexCount) * 4u });
 	if (bRtStream)
 	{
-		bulk.push_back({ 3u, CookedBulkKindBulk, CookedDestinationGpuBuffer, 0u, static_cast<uint64>(VertexCount) * SRtVertexBytes });
+		bulk.push_back({
+			3u, CookedBulkKindBulk, CookedDestinationGpuBuffer, 0u, static_cast<uint64>(VertexCount) * SRtVertexBytes
+		});
 	}
 	return bulk;
 }
@@ -170,7 +184,8 @@ uint64 GetModelTypeId () noexcept
 
 bool WriteCookedMesh (const SCookedMesh& Mesh, std::vector<uint8>& Out, FString* OutError)
 {
-	const FString problem = CheckMeshFields(Mesh.VertexLayout, Mesh.RtLayout, Mesh.Flags, Mesh.VertexCount, Mesh.IndexCount, Mesh.Sections);
+	const FString problem =
+		CheckMeshFields(Mesh.VertexLayout, Mesh.RtLayout, Mesh.Flags, Mesh.VertexCount, Mesh.IndexCount, Mesh.Sections);
 	if (!problem.IsEmpty() || Mesh.Sections.size() > 0xFFFFFFFFu)
 	{
 		if (OutError != nullptr)
@@ -199,7 +214,8 @@ bool WriteCookedMesh (const SCookedMesh& Mesh, std::vector<uint8>& Out, FString*
 	{
 		AppendSection(payload, section);
 	}
-	const std::vector<SCookedBulkEntry> bulk = PlanMeshBulk(Mesh.VertexCount, Mesh.IndexCount, (Mesh.Flags & MeshFlagHasRtStream) != 0u);
+	const std::vector<SCookedBulkEntry> bulk =
+		PlanMeshBulk(Mesh.VertexCount, Mesh.IndexCount, (Mesh.Flags & MeshFlagHasRtStream) != 0u);
 	SCookedContainerDesc desc;
 	desc.TypeVersion = MeshTypeVersion;
 	desc.TypeId = GetMeshTypeId();
@@ -214,11 +230,17 @@ bool ReadCookedMeshPayload (const SCookedContainerView& Container, SCookedMeshVi
 	Out = SCookedMeshView {};
 	if (Container.TypeId != GetMeshTypeId())
 	{
-		return Fail(Error, FString::Format("the payload is of another type than {} (type id {:016x})", MeshTypeName, Container.TypeId));
+		return Fail(
+			Error,
+			FString::Format(
+				"the payload is of another type than {} (type id {:016x})", MeshTypeName, Container.TypeId));
 	}
 	if (Container.TypeVersion != MeshTypeVersion)
 	{
-		return Fail(Error, FString::Format("mesh payload layout version {}, this build reads {}", Container.TypeVersion, MeshTypeVersion));
+		return Fail(
+			Error,
+			FString::Format(
+				"mesh payload layout version {}, this build reads {}", Container.TypeVersion, MeshTypeVersion));
 	}
 	if (Container.ImportCount != 0u || Container.SchemaHash != 0u || Container.LayoutHash != 0u)
 	{
@@ -227,7 +249,11 @@ bool ReadCookedMeshPayload (const SCookedContainerView& Container, SCookedMeshVi
 	const std::span<const uint8> payload = Container.Payload;
 	if (payload.size() < CookedMeshPayloadBytes)
 	{
-		return Fail(Error, FString::Format("the mesh payload has {} bytes, fewer than its {}-byte header", payload.size(), CookedMeshPayloadBytes));
+		return Fail(
+			Error,
+			FString::Format(
+				"the mesh payload has {} bytes, fewer than its {}-byte header", payload.size(),
+				CookedMeshPayloadBytes));
 	}
 	SCookedMeshView view;
 	view.VertexCount = static_cast<uint32>(ReadCookedLe(payload, 0u, 4u));
@@ -241,15 +267,21 @@ bool ReadCookedMeshPayload (const SCookedContainerView& Container, SCookedMeshVi
 		view.BoundsMin[i] = ReadFloat(payload, 20u + 4u * i);
 		view.BoundsMax[i] = ReadFloat(payload, 32u + 4u * i);
 	}
-	const uint64 expectedSize = CookedMeshPayloadBytes + static_cast<uint64>(view.SectionCount) * CookedMeshSectionBytes;
+	const uint64 expectedSize =
+		CookedMeshPayloadBytes + static_cast<uint64>(view.SectionCount) * CookedMeshSectionBytes;
 	if (payload.size() != expectedSize)
 	{
-		return Fail(Error, FString::Format("the mesh payload has {} bytes, not the {} of {} sections", payload.size(), expectedSize, view.SectionCount));
+		return Fail(
+			Error,
+			FString::Format(
+				"the mesh payload has {} bytes, not the {} of {} sections", payload.size(), expectedSize,
+				view.SectionCount));
 	}
 	view.SectionBytes = payload.subspan(CookedMeshPayloadBytes);
 	std::vector<graphics::SMeshSection> sections(view.SectionCount);
 	view.CopySections(sections);
-	if (const FString problem = CheckMeshFields(view.VertexLayout, view.RtLayout, view.Flags, view.VertexCount, view.IndexCount, sections);
+	if (const FString problem =
+		CheckMeshFields(view.VertexLayout, view.RtLayout, view.Flags, view.VertexCount, view.IndexCount, sections);
 		!problem.IsEmpty())
 	{
 		return Fail(Error, problem);
@@ -257,16 +289,24 @@ bool ReadCookedMeshPayload (const SCookedContainerView& Container, SCookedMeshVi
 	const std::vector<SCookedBulkEntry> expected = PlanMeshBulk(view.VertexCount, view.IndexCount, view.HasRtStream());
 	if (Container.BulkCount != expected.size())
 	{
-		return Fail(Error, FString::Format("the header names {} bulk chunks, the mesh has {} streams", Container.BulkCount, expected.size()));
+		return Fail(
+			Error,
+			FString::Format(
+				"the header names {} bulk chunks, the mesh has {} streams", Container.BulkCount, expected.size()));
 	}
 	for (uint32 i = 0u; i < Container.BulkCount; ++i)
 	{
 		const SCookedBulkEntry entry = Container.GetBulk(i);
 		if (!(entry == expected[i]))
 		{
-			return Fail(Error, FString::Format("bulk entry {} (chunk {}, kind {}, destination {}, flags {:#x}, {} bytes) is not the mesh's "
-				"{} stream of {} bytes", i, entry.Index, entry.Kind, entry.Destination, entry.Flags, entry.RawSize,
-				i == 0u ? MeshVerticesValue : i == 1u ? MeshIndicesValue : MeshRtVerticesValue, expected[i].RawSize));
+			return Fail(
+				Error,
+				FString::Format(
+					"bulk entry {} (chunk {}, kind {}, destination {}, flags {:#x}, {} bytes) is not the mesh's "
+					"{} stream of {} bytes",
+					i, entry.Index, entry.Kind, entry.Destination, entry.Flags, entry.RawSize,
+					i == 0u ? MeshVerticesValue : i == 1u ? MeshIndicesValue : MeshRtVerticesValue,
+					expected[i].RawSize));
 		}
 	}
 	Out = view;
@@ -300,13 +340,15 @@ bool WriteCookedModel (const SCookedModel& Model, std::vector<uint8>& Out, FStri
 	}
 	if (Model.MeshImport >= Model.Imports.size())
 	{
-		return fail(FString::Format("the mesh's import {} lies outside the {}-entry import table", Model.MeshImport, Model.Imports.size()));
+		return fail(FString::Format(
+			"the mesh's import {} lies outside the {}-entry import table", Model.MeshImport, Model.Imports.size()));
 	}
 	for (size_t i = 0u; i < Model.MaterialImports.size(); ++i)
 	{
 		if (Model.MaterialImports[i] >= Model.Imports.size())
 		{
-			return fail(FString::Format("material {}'s import {} lies outside the {}-entry import table", i, Model.MaterialImports[i],
+			return fail(FString::Format(
+				"material {}'s import {} lies outside the {}-entry import table", i, Model.MaterialImports[i],
 				Model.Imports.size()));
 		}
 	}
@@ -341,11 +383,17 @@ bool ReadCookedModel (std::span<const uint8> Payload, SCookedModel& Out, FString
 	}
 	if (container.TypeId != GetModelTypeId())
 	{
-		return Fail(Error, FString::Format("the payload is of another type than {} (type id {:016x})", ModelTypeName, container.TypeId));
+		return Fail(
+			Error,
+			FString::Format(
+				"the payload is of another type than {} (type id {:016x})", ModelTypeName, container.TypeId));
 	}
 	if (container.TypeVersion != ModelTypeVersion)
 	{
-		return Fail(Error, FString::Format("model payload layout version {}, this build reads {}", container.TypeVersion, ModelTypeVersion));
+		return Fail(
+			Error,
+			FString::Format(
+				"model payload layout version {}, this build reads {}", container.TypeVersion, ModelTypeVersion));
 	}
 	if (container.BulkCount != 0u || container.SchemaHash != 0u || container.LayoutHash != 0u)
 	{
@@ -354,7 +402,11 @@ bool ReadCookedModel (std::span<const uint8> Payload, SCookedModel& Out, FString
 	const std::span<const uint8> payload = container.Payload;
 	if (payload.size() < CookedModelPayloadBytes)
 	{
-		return Fail(Error, FString::Format("the model payload has {} bytes, fewer than its {}-byte minimum", payload.size(), CookedModelPayloadBytes));
+		return Fail(
+			Error,
+			FString::Format(
+				"the model payload has {} bytes, fewer than its {}-byte minimum", payload.size(),
+				CookedModelPayloadBytes));
 	}
 	SCookedModel model;
 	model.MeshImport = static_cast<uint32>(ReadCookedLe(payload, 0u, 4u));
@@ -362,11 +414,19 @@ bool ReadCookedModel (std::span<const uint8> Payload, SCookedModel& Out, FString
 	const uint64 expectedSize = CookedModelPayloadBytes + static_cast<uint64>(materialCount) * 4u;
 	if (payload.size() != expectedSize)
 	{
-		return Fail(Error, FString::Format("the model payload has {} bytes, not the {} of {} materials", payload.size(), expectedSize, materialCount));
+		return Fail(
+			Error,
+			FString::Format(
+				"the model payload has {} bytes, not the {} of {} materials", payload.size(), expectedSize,
+				materialCount));
 	}
 	if (model.MeshImport >= container.ImportCount)
 	{
-		return Fail(Error, FString::Format("the mesh's import {} lies outside the {}-entry import table", model.MeshImport, container.ImportCount));
+		return Fail(
+			Error,
+			FString::Format(
+				"the mesh's import {} lies outside the {}-entry import table", model.MeshImport,
+				container.ImportCount));
 	}
 	model.MaterialImports.resize(materialCount);
 	for (uint32 i = 0u; i < materialCount; ++i)
@@ -374,8 +434,11 @@ bool ReadCookedModel (std::span<const uint8> Payload, SCookedModel& Out, FString
 		model.MaterialImports[i] = static_cast<uint32>(ReadCookedLe(payload, 8u + 4u * static_cast<uint64>(i), 4u));
 		if (model.MaterialImports[i] >= container.ImportCount)
 		{
-			return Fail(Error, FString::Format("material {}'s import {} lies outside the {}-entry import table", i, model.MaterialImports[i],
-				container.ImportCount));
+			return Fail(
+				Error,
+				FString::Format(
+					"material {}'s import {} lies outside the {}-entry import table", i, model.MaterialImports[i],
+					container.ImportCount));
 		}
 	}
 	model.NodeCount = static_cast<uint32>(ReadCookedLe(payload, 8u + 4u * static_cast<uint64>(materialCount), 4u));

@@ -44,7 +44,8 @@ void ApplyRenderLaunchConfig (const config::CConfig& Config, graphics::CRenderer
 	SPathTracerSettings& pt = Renderer.Profile.PathTracer;
 
 	const FString mode = Config.Get("Render", "Mode", "RealTime");
-	render.Mode = (mode == "Reference" || mode == "reference") ? EPathTracingMode::Reference : EPathTracingMode::RealTime;
+	render.Mode =
+		(mode == "Reference" || mode == "reference") ? EPathTracingMode::Reference : EPathTracingMode::RealTime;
 	render.RenderScale = Config.Get("Render", "RenderScale", render.RenderScale);
 	render.bDenoiser = Config.Get("Render", "Denoiser", render.bDenoiser);
 	render.ReferenceSampleTarget = Config.Get("Render", "SampleTarget", render.ReferenceSampleTarget);
@@ -103,7 +104,8 @@ void ApplyRenderLaunchConfig (const config::CConfig& Config, graphics::CRenderer
 	post.HistogramLowPercentile = Config.Get("Post", "LowPercentile", post.HistogramLowPercentile);
 	post.HistogramHighPercentile = Config.Get("Post", "HighPercentile", post.HistogramHighPercentile);
 	post.MeteringCenterWeight = Config.Get("Post", "CenterWeight", post.MeteringCenterWeight);
-	post.ToneMapper = static_cast<graphics::EToneMapper>(Config.Get("Post", "ToneMapper", static_cast<uint32>(post.ToneMapper)));
+	post.ToneMapper =
+		static_cast<graphics::EToneMapper>(Config.Get("Post", "ToneMapper", static_cast<uint32>(post.ToneMapper)));
 
 	// [Taa] keys (-Taa:Key=Value): in-house TAA / TAAU settings, for A/B captures.
 	{

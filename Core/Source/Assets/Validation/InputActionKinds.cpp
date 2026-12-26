@@ -10,8 +10,11 @@
 
 namespace frt::assets
 {
-void ValidateInputActionKinds (const CRegistryView& View, SRecordId Record, const reflect::CDataTree& Document,
-	TFunctionRef<void (const SDiagnostic&)> Sink)
+void ValidateInputActionKinds (
+	const CRegistryView& View,
+	SRecordId Record,
+	const reflect::CDataTree& Document,
+	TFunctionRef<void(const SDiagnostic&)> Sink)
 {
 	SAssetData map;
 	const reflect::HDataNode actions = Document.GetRoot().FindChild("Actions");
@@ -40,7 +43,8 @@ void ValidateInputActionKinds (const CRegistryView& View, SRecordId Record, cons
 		const auto target = targets.find(FString::Format("Actions.{}.Action", name));
 		SAssetData action;
 		STagValue own;
-		if (target == targets.end() || !View.GetRecord(target->second, action) || !View.GetTag(target->second, "Kind", own) || own.Type != ETagType::Enum)
+		if (target == targets.end() || !View.GetRecord(target->second, action)
+			|| !View.GetTag(target->second, "Kind", own) || own.Type != ETagType::Enum)
 		{
 			continue;
 		}
@@ -53,10 +57,13 @@ void ValidateInputActionKinds (const CRegistryView& View, SRecordId Record, cons
 		result.Line = node.GetLine();
 		result.Column = node.GetColumn();
 		result.Message = kind == actionKind
-			? FString::Format("{}: '{}' repeats the kind its action '{}' has ({}): remove the KindOverride", InputActionKindsValidator, name,
-				action.MountPath, enum_::ToString(kind))
-			: FString::Format("{}: '{}' is used as {}, but its action '{}' is of kind {}: set the action's Kind and remove the KindOverride, unless "
-				"another map needs {}", InputActionKindsValidator, name, enum_::ToString(kind), action.MountPath, enum_::ToString(actionKind),
+			? FString::Format(
+				"{}: '{}' repeats the kind its action '{}' has ({}): remove the KindOverride",
+				InputActionKindsValidator, name, action.MountPath, enum_::ToString(kind))
+			: FString::Format(
+				"{}: '{}' is used as {}, but its action '{}' is of kind {}: set the action's Kind and remove the KindOverride, unless "
+				"another map needs {}",
+				InputActionKindsValidator, name, enum_::ToString(kind), action.MountPath, enum_::ToString(actionKind),
 				enum_::ToString(actionKind));
 		Sink(result);
 	}

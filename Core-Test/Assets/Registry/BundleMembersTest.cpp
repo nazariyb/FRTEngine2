@@ -46,12 +46,14 @@ struct SKitOne
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
 
+
 struct SKitTwo
 {
 	assets::TSoftAssetRef<manager::SPart> Badge;
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
 }
+
 
 // Fields whose names keys of the map may have (Parts), and a row of a table.
 namespace frt::test::bundle_members
@@ -61,6 +63,7 @@ struct SSocketSkin
 	assets::TSoftAssetRef<manager::SPart> Icon;
 };
 
+
 struct SSocket
 {
 	assets::TSoftAssetRef<manager::SPart> Icon;
@@ -68,11 +71,13 @@ struct SSocket
 	SSocketSkin Skin;
 };
 
+
 struct SRack
 {
 	TStringMap<SSocket> Parts;
 	std::optional<SSocketSkin> Cover;
 };
+
 
 struct SRackRow
 {
@@ -81,6 +86,7 @@ struct SRackRow
 	assets::TSoftAssetRef<manager::SPart> Manual;
 };
 }
+
 
 FRT_DECLARE_TYPE(frt::test::bundle_members::SSocketSkin, "BundleTest.SocketSkin");
 FRT_DECLARE_TYPE(frt::test::bundle_members::SSocket, "BundleTest.Socket");
@@ -118,6 +124,7 @@ struct TPlain
 	assets::TSoftAssetRef<manager::SPart> Badge;
 };
 
+
 // The fourth: the field is gone, and nothing else gathers anything.
 template <>
 struct TPlain<4u>
@@ -125,6 +132,7 @@ struct TPlain<4u>
 	int32 Number = 0;
 };
 }
+
 
 FRT_DECLARE_TYPE(frt::test::bundle_members::TPlain<1u>, "BundleTest.Plain");
 FRT_DECLARE_TYPE(frt::test::bundle_members::TPlain<2u>, "BundleTest.Plain");
@@ -177,7 +185,9 @@ std::vector<FString> Members (const CRegistryView& View, FStringView Path)
 	{
 		SAssetData target;
 		const bool bTarget = Member.To.IsValid() && View.GetRecord(Member.To, target);
-		members.push_back(FString::Format("{} {} -> {}", Member.Bundle, Member.FieldPath, bTarget ? target.MountPath.View() : FStringView("nothing")));
+		members.push_back(FString::Format(
+			"{} {} -> {}", Member.Bundle, Member.FieldPath,
+			bTarget ? target.MountPath.View() : FStringView("nothing")));
 	});
 	std::sort(members.begin(), members.end());
 	return members;
@@ -217,12 +227,18 @@ SRegistryDelta MakeArms (const CManagerTestTypes& Types)
 	}
 	AddAsset(delta, "/Project/Data/Ammo.frt", reflect::core_types::Get().DataTable);
 	delta.RecordUpserts.back().RowType = Types.AmmoRow;
-	delta.RecordUpserts.back().SubEntries.push_back(SSubEntryDecl { "9mm", MakeRowId("9mm"), Types.AmmoRow, ERecordFlags::None, {} });
+	delta.RecordUpserts.back().SubEntries.push_back(
+		SSubEntryDecl { "9mm", MakeRowId("9mm"), Types.AmmoRow, ERecordFlags::None, {} });
 	SEdgeDecl manual = MakeSoft("/Project/Parts/Manual.frt", "Manual");
 	manual.Flags = EDepFlags::Declared;
-	AddAsset(delta, RiflePath, Types.Weapon, { MakeSoft("/Project/Parts/Icon.frt", "Icon"), MakeSoft("/Project/Parts/Mesh.frt", "Mesh"),
-		MakeSoft("/Project/Parts/Decal.frt", "Skin.Decal"), MakeSoft("/Project/Parts/Reticle.frt", "Skin.Reticle"),
-		MakeSoft("/Project/Parts/Sticker.frt", "Skin.Stickers.0"), MakeSoft("/Project/Data/Ammo.frt", "Ammo", MakeRowId("9mm")), manual });
+	AddAsset(
+		delta, RiflePath, Types.Weapon,
+		{
+			MakeSoft("/Project/Parts/Icon.frt", "Icon"), MakeSoft("/Project/Parts/Mesh.frt", "Mesh"),
+			MakeSoft("/Project/Parts/Decal.frt", "Skin.Decal"), MakeSoft("/Project/Parts/Reticle.frt", "Skin.Reticle"),
+			MakeSoft("/Project/Parts/Sticker.frt", "Skin.Stickers.0"),
+			MakeSoft("/Project/Data/Ammo.frt", "Ammo", MakeRowId("9mm")), manual
+		});
 	return delta;
 }
 
@@ -246,7 +262,12 @@ SAssetRegistryDesc MakeWriter (const test::rules::CRulesTree& Tree, jobs::CWorke
 
 bool Settle (jobs::CWorkerPool& Pool, CAssetRegistry& Registry)
 {
-	return test::WaitUntil([&] { Pool.PumpCompletions(); Registry.Pump(); return Registry.IsIdle(); }, std::chrono::seconds(60));
+	return test::WaitUntil([&]
+	{
+		Pool.PumpCompletions();
+		Registry.Pump();
+		return Registry.IsIdle();
+	}, std::chrono::seconds(60));
 }
 }
 
@@ -270,11 +291,19 @@ TEST(BundleMembersTest, AMemberIsAReferenceInItsFieldsBundleAndARowIsOneByItsRow
 
 	// Written again with other references: the old rows are gone, and one target in two bundles is a member of each.
 	SRegistryDelta again;
-	AddAsset(again, RiflePath, types.Weapon, { MakeSoft("/Project/Parts/Icon.frt", "Icon"), MakeSoft("/Project/Parts/Icon.frt", "Mesh"),
-		MakeSoft("/Project/Parts/Icon.frt", "Skin.Decal"), MakeSoft("/Project/Parts/Gone.frt", "Skin.Reticle") });
+	AddAsset(
+		again, RiflePath, types.Weapon,
+		{
+			MakeSoft("/Project/Parts/Icon.frt", "Icon"), MakeSoft("/Project/Parts/Icon.frt", "Mesh"),
+			MakeSoft("/Project/Parts/Icon.frt", "Skin.Decal"), MakeSoft("/Project/Parts/Gone.frt", "Skin.Reticle")
+		});
 	store.Commit(std::move(again));
-	EXPECT_EQ(Members(store.Live(), RiflePath), (std::vector<FString> { "UI Icon -> /Project/Parts/Icon.frt", "UI Skin.Reticle -> nothing",
-		"World Mesh -> /Project/Parts/Icon.frt" })) << "one row per bundle and target, under the first field that names it";
+	EXPECT_EQ(
+		Members(store.Live(), RiflePath),
+		(std::vector<FString> {
+			"UI Icon -> /Project/Parts/Icon.frt", "UI Skin.Reticle -> nothing", "World Mesh -> /Project/Parts/Icon.frt"
+		}))
+		<< "one row per bundle and target, under the first field that names it";
 }
 
 TEST(BundleMembersTest, AnEditorOnlyReferenceAndATypeThatIsNotPrimaryHaveNoMembers)
@@ -310,7 +339,9 @@ TEST(BundleMembersTest, AKeyThatReadsLikeAFieldOrHoldsADotLeavesEachMemberInItsF
 {
 	FRT_TEST_MEMORY_POOL();
 	using namespace frt::test::bundle_members;
-	const test::CScopedTestTypes types { test::TypeDescOf<test::manager::SPart>(), test::TypeDescOf<SRack>(), test::TypeDescOf<SRackRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::manager::SPart>(), test::TypeDescOf<SRack>(), test::TypeDescOf<SRackRow>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::STypeInfo* rack = reflect::CTypeRegistry::Get().Get(test::CScopedTestTypes::Find<SRack>());
 	const reflect::TypeId row = test::CScopedTestTypes::Find<SRackRow>();
@@ -335,9 +366,13 @@ TEST(BundleMembersTest, AKeyThatReadsLikeAFieldOrHoldsADotLeavesEachMemberInItsF
 	{
 		tree.WriteProjectContent(FString::Format("Parts/{}.frt", part).View(), "$type: ManagerTest.Part\n");
 	}
-	tree.WriteProjectContent("Racks/Wall.frt", "$type: BundleTest.Rack\nParts:\n  Icon: { Mesh: /Project/Parts/A.frt }\n"
+	tree.WriteProjectContent(
+		"Racks/Wall.frt",
+		"$type: BundleTest.Rack\nParts:\n  Icon: { Mesh: /Project/Parts/A.frt }\n"
 		"  Skin: { Icon: /Project/Parts/B.frt }\n  Left.Mesh: { Skin: { Icon: /Project/Parts/C.frt } }\nCover: { Icon: /Project/Parts/D.frt }\n");
-	tree.WriteProjectContent("Data/Racks.frt", "$type: frt.DataTable\n$rowType: BundleTest.RackRow\nDefaults:\n  Icon: /Project/Parts/A.frt\nRows:\n"
+	tree.WriteProjectContent(
+		"Data/Racks.frt",
+		"$type: frt.DataTable\n$rowType: BundleTest.RackRow\nDefaults:\n  Icon: /Project/Parts/A.frt\nRows:\n"
 		"  Cal.50:\n    Stickers: [ /Project/Parts/B.frt, /Project/Parts/C.frt ]\n    Manual: /Project/Parts/A.frt\n"
 		"  Plain:\n    Icon: /Project/Parts/D.frt\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
@@ -349,12 +384,21 @@ TEST(BundleMembersTest, AKeyThatReadsLikeAFieldOrHoldsADotLeavesEachMemberInItsF
 		ASSERT_TRUE(registry.WaitUntilSettled(60.0));
 		EXPECT_EQ(registry.GetCounters().Analyzed, bCold ? 6u : 0u);
 		const CRegistryView& view = registry.Live();
-		EXPECT_EQ(Members(view, "/Project/Racks/Wall.frt"), (std::vector<FString> { "Cover Cover.Icon -> /Project/Parts/D.frt",
-			"UI Parts.Skin.Icon -> /Project/Parts/B.frt", "Voice Parts.Left.Mesh.Skin.Icon -> /Project/Parts/C.frt",
-			"World Parts.Icon.Mesh -> /Project/Parts/A.frt" }));
-		EXPECT_EQ(Members(view, "/Project/Data/Racks.frt"), (std::vector<FString> { "UI Rows.Cal.50.Icon -> /Project/Parts/A.frt",
-			"UI Rows.Plain.Icon -> /Project/Parts/D.frt", "World Rows.Cal.50.Stickers.0 -> /Project/Parts/B.frt",
-			"World Rows.Cal.50.Stickers.1 -> /Project/Parts/C.frt" })) << "what the rows name, each in its row field's bundle";
+		EXPECT_EQ(
+			Members(view, "/Project/Racks/Wall.frt"),
+			(std::vector<FString> {
+				"Cover Cover.Icon -> /Project/Parts/D.frt", "UI Parts.Skin.Icon -> /Project/Parts/B.frt",
+				"Voice Parts.Left.Mesh.Skin.Icon -> /Project/Parts/C.frt",
+				"World Parts.Icon.Mesh -> /Project/Parts/A.frt"
+			}));
+		EXPECT_EQ(
+			Members(view, "/Project/Data/Racks.frt"),
+			(std::vector<FString> {
+				"UI Rows.Cal.50.Icon -> /Project/Parts/A.frt", "UI Rows.Plain.Icon -> /Project/Parts/D.frt",
+				"World Rows.Cal.50.Stickers.0 -> /Project/Parts/B.frt",
+				"World Rows.Cal.50.Stickers.1 -> /Project/Parts/C.frt"
+			}))
+			<< "what the rows name, each in its row field's bundle";
 		const std::optional<SRecordId> caliber = view.FindRow(FindRecord(view, "/Project/Data/Racks.frt"), "Cal.50");
 		STagValue icon;
 		ASSERT_TRUE(caliber.has_value());
@@ -483,7 +527,8 @@ TEST(BundleMembersTest, AJournalsReplayAnImageACompactionAndARenamedTargetKeepTh
 	for (uint32 i = 0u; i < 4u; ++i)
 	{
 		SRegistryDelta again;
-		AddAsset(again, RiflePath, types.Weapon, { MakeSoft("/Project/Parts/Icon.frt", i % 2u == 0u ? "Mesh" : "Icon") });
+		AddAsset(
+			again, RiflePath, types.Weapon, { MakeSoft("/Project/Parts/Icon.frt", i % 2u == 0u ? "Mesh" : "Icon") });
 		store.Commit(std::move(again));
 	}
 	const std::vector<FString> before = Members(store.Live(), RiflePath);
@@ -502,7 +547,8 @@ TEST(BundleMembersTest, ARestartKeepsADocumentsMembersAndAFieldInAnotherBundleGa
 	tree.WriteProjectRules("FormatVersion: 1\n");
 	tree.WriteProjectContent("Parts/Star.frt", "$type: ManagerTest.Part\nWeight: 3\n");
 	tree.WriteProjectContent("Parts/Hull.frt", "$type: ManagerTest.Part\n");
-	tree.WriteProjectContent("Kits/Basic.frt", "$type: BundleTest.Kit\nBadge: /Project/Parts/Star.frt\nBody: /Project/Parts/Hull.frt\n");
+	tree.WriteProjectContent(
+		"Kits/Basic.frt", "$type: BundleTest.Kit\nBadge: /Project/Parts/Star.frt\nBody: /Project/Parts/Hull.frt\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	const std::vector<FString> first { "UI Badge -> /Project/Parts/Star.frt", "World Body -> /Project/Parts/Hull.frt" };
 
@@ -521,7 +567,9 @@ TEST(BundleMembersTest, ARestartKeepsADocumentsMembersAndAFieldInAnotherBundleGa
 	};
 	EXPECT_EQ(start(test::TypeDescOf<SKitOne>(), 3u), first) << "a cold start";
 	EXPECT_EQ(start(test::TypeDescOf<SKitOne>(), 0u), first) << "from the snapshot: nothing is analyzed";
-	EXPECT_EQ(start(test::TypeDescOf<SKitTwo>(), 1u), (std::vector<FString> { "World Badge -> /Project/Parts/Star.frt", "World Body -> /Project/Parts/Hull.frt" }))
+	EXPECT_EQ(
+		start(test::TypeDescOf<SKitTwo>(), 1u),
+		(std::vector<FString> { "World Badge -> /Project/Parts/Star.frt", "World Body -> /Project/Parts/Hull.frt" }))
 		<< "the kit alone is analyzed again, with no file saved";
 }
 
@@ -545,12 +593,14 @@ TEST(BundleMembersTest, ATypeWithoutASearchKeyGathersItsDocumentsAgainWhenABundl
 		std::optional<test::CScopedTestTypes> types;
 		if (Plain != nullptr)
 		{
-			types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<test::manager::SPart>(), Plain });
+			types.emplace(
+				std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<test::manager::SPart>(), Plain });
 			EXPECT_TRUE(GetTagKeys(test::CScopedTestTypes::Find<TPlain<1u>>()).empty()) << "or the case is another one";
 		}
 		else
 		{
-			types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<test::manager::SPart>() });
+			types.emplace(
+				std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<test::manager::SPart>() });
 		}
 		CAssetRegistry registry(MakeWriter(tree, pool));
 		registry.Start();
@@ -569,14 +619,17 @@ TEST(BundleMembersTest, ATypeWithoutASearchKeyGathersItsDocumentsAgainWhenABundl
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<3u>>(), 1u), std::vector<FString>()) << "the last bundle went";
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 1u), inUi);
 	(void)start(nullptr, 0u);
-	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 0u), inUi) << "a process without the type kept what it was gathered under";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 0u), inUi)
+		<< "a process without the type kept what it was gathered under";
 	(void)start(nullptr, 0u);
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<2u>>(), 1u), inWorld) << "and here it is another one";
-	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>()) << "the field went: its edge must go too";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>())
+		<< "the field went: its edge must go too";
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 0u), std::vector<FString>()) << "and nothing is left to compare";
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 1u), inUi);
 	(void)start(nullptr, 0u);
-	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>()) << "also after a process that lacked the type";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>())
+		<< "also after a process that lacked the type";
 }
 
 /**
@@ -587,7 +640,9 @@ TEST_F(SnapshotTest, ARecordThatWaitedForATypeWithoutSearchKeysBindsUnderTheSche
 {
 	FRT_TEST_MEMORY_POOL();
 	using frt::test::bundle_members::TPlain;
-	const reflect::STypeDesc* const versions[] = { test::TypeDescOf<TPlain<1u>>(), test::TypeDescOf<TPlain<2u>>(), test::TypeDescOf<TPlain<4u>>() };
+	const reflect::STypeDesc* const versions[] = {
+		test::TypeDescOf<TPlain<1u>>(), test::TypeDescOf<TPlain<2u>>(), test::TypeDescOf<TPlain<4u>>()
+	};
 	constexpr FStringView Path = "/Project/Plain/One.frt";
 	for (uint32 written = 0u; written < 3u; ++written)
 	{
@@ -616,11 +671,18 @@ TEST_F(SnapshotTest, ARecordThatWaitedForATypeWithoutSearchKeysBindsUnderTheSche
 			const test::CScopedTestTypes types { test::TypeDescOf<test::manager::SPart>(), versions[now] };
 			const SStoreTypeRefresh refresh = loaded.RefreshAllTypeTables();
 			// Written without a field that gathers, its snapshot has no hash: a type that gathers something gathers it.
-			EXPECT_EQ(std::count(refresh.StaleFiles.begin(), refresh.StaleFiles.end(), FString(Path)), written == now ? 0 : 1);
+			EXPECT_EQ(
+				std::count(refresh.StaleFiles.begin(), refresh.StaleFiles.end(), FString(Path)),
+				written == now ? 0 : 1);
 			if (written == now)
 			{
-				EXPECT_EQ(Members(loaded.Live(), Path), now == 2u ? std::vector<FString>()
-					: std::vector<FString> { FString::Format("{} Badge -> /Project/Parts/Star.frt", now == 0u ? "UI" : "World") });
+				EXPECT_EQ(
+					Members(loaded.Live(), Path),
+					now == 2u
+						? std::vector<FString>()
+						: std::vector<FString> {
+							FString::Format("{} Badge -> /Project/Parts/Star.frt", now == 0u ? "UI" : "World")
+						});
 			}
 		}
 	}
@@ -641,8 +703,16 @@ TEST_F(SnapshotTest, ADepsSectionWithoutAWholeBundleBlockIsDroppedAndItsRecordsA
 	ASSERT_TRUE(WriteSnapshot(store.Live(), {}, path, projectId, 0u));
 	const std::vector<uint8> written = ReadBytes(path);
 
-	enum class EDamage { None, OlderLayout, CutShort, NoSuchEdge, NoBundleEdge };
-	for (const EDamage damage : { EDamage::None, EDamage::OlderLayout, EDamage::CutShort, EDamage::NoSuchEdge, EDamage::NoBundleEdge })
+	enum class EDamage
+	{
+		None,
+		OlderLayout,
+		CutShort,
+		NoSuchEdge,
+		NoBundleEdge
+	};
+	for (const EDamage damage :
+		{ EDamage::None, EDamage::OlderLayout, EDamage::CutShort, EDamage::NoSuchEdge, EDamage::NoBundleEdge })
 	{
 		SCOPED_TRACE(static_cast<int>(damage));
 		std::vector<uint8> bytes = written;
@@ -677,7 +747,8 @@ TEST_F(SnapshotTest, ADepsSectionWithoutAWholeBundleBlockIsDroppedAndItsRecordsA
 				bytes[offset + size - 1u] = 6u;   // the rifle's Manual, which no bundle holds
 			}
 			// The checksum is right: what refuses the section is what it holds.
-			binary::WriteLittleEndianAt(bytes, entry + 24u, hash::Xxh3_64(std::span<const uint8>(bytes).subspan(offset, size)), 8u);
+			binary::WriteLittleEndianAt(
+				bytes, entry + 24u, hash::Xxh3_64(std::span<const uint8>(bytes).subspan(offset, size)), 8u);
 		}
 		ASSERT_TRUE(bFound);
 		WriteBytes(path, bytes);
@@ -760,20 +831,26 @@ TEST_F(SnapshotTest, AStepsResultInTheJournalDoesNotCompleteARecordWhoseEdgesThe
 
 // ---------------- The catalog ----------------
 
+
 namespace
 {
 std::vector<SAssetId64> BundleOf (const ICatalog& Catalog, FStringView Path, FStringView Bundle, bool bExpected = true)
 {
 	std::vector<SAssetId64> members;
-	EXPECT_EQ(Catalog.ForEachBundleMember(MakeAssetId64(SAssetId { GuidOf(Path), 0u }), Bundle, [&] (SAssetId64 Member) { members.push_back(Member); }),
-		bExpected) << FString(Bundle).CStr();
+	EXPECT_EQ(
+		Catalog.ForEachBundleMember(
+			MakeAssetId64(SAssetId { GuidOf(Path), 0u }), Bundle,
+			[&] (SAssetId64 Member) { members.push_back(Member); }),
+		bExpected)
+		<< FString(Bundle).CStr();
 	return members;
 }
 
 std::vector<SAssetId64> OmittedOf (const ICatalog& Catalog, FStringView Path, FStringView Bundle)
 {
 	std::vector<SAssetId64> members;
-	Catalog.ForEachOmittedBundleMember(MakeAssetId64(SAssetId { GuidOf(Path), 0u }), Bundle, [&] (SAssetId64 Member) { members.push_back(Member); });
+	Catalog.ForEachOmittedBundleMember(
+		MakeAssetId64(SAssetId { GuidOf(Path), 0u }), Bundle, [&] (SAssetId64 Member) { members.push_back(Member); });
 	return members;
 }
 
@@ -788,6 +865,7 @@ std::vector<SAssetId64> IdsOf (std::initializer_list<FStringView> Paths)
 	return ids;
 }
 }
+
 
 // A bundle that names a sub-asset loads that sub-asset. Once its file has none of that id, the member finds nothing - not
 // the file's main asset - and the catalog names it among those a request leaves out. A row that is gone still loads its table.
@@ -814,33 +892,51 @@ TEST(BundleMembersTest, AMemberWhoseSubAssetIsGoneFindsNothingAndIsNamedAsLeftOu
 		SRecordUpsert hero = MakeRecord(Hero, reflect::core_types::Get().Model, "Model.Gltf");
 		if (bBody)
 		{
-			hero.SubEntries.push_back(SSubEntryDecl { FString(FlatMeshLabel), body, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+			hero.SubEntries.push_back(SSubEntryDecl {
+				FString(FlatMeshLabel), body, reflect::core_types::Get().Mesh, ERecordFlags::None, {}
+			});
 		}
 		delta.RecordUpserts.push_back(std::move(hero));
 		AddAsset(delta, "/Project/Data/Ammo.frt", reflect::core_types::Get().DataTable);
 		delta.RecordUpserts.back().RowType = types.AmmoRow;
 		if (bRow)
 		{
-			delta.RecordUpserts.back().SubEntries.push_back(SSubEntryDecl { "9mm", MakeRowId("9mm"), types.AmmoRow, ERecordFlags::None, {} });
+			delta.RecordUpserts.back().SubEntries.push_back(
+				SSubEntryDecl { "9mm", MakeRowId("9mm"), types.AmmoRow, ERecordFlags::None, {} });
 		}
 		SEdgeDecl byId = MakeSoft(Hero, "Icon", body);
 		byId.Flags &= ~EDepFlags::Row;
-		AddAsset(delta, RiflePath, types.Weapon, { byId, MakePathEdge("/Project/Hero.gltf#mesh:#flat", EDepFlags::Bundle | EDepFlags::Declared | EDepFlags::Path, "Mesh"),
-			MakeSoft("/Project/Data/Ammo.frt", "Ammo", MakeRowId("9mm")) });
+		AddAsset(
+			delta, RiflePath, types.Weapon,
+			{
+				byId,
+				MakePathEdge(
+					"/Project/Hero.gltf#mesh:#flat", EDepFlags::Bundle | EDepFlags::Declared | EDepFlags::Path, "Mesh"),
+				MakeSoft("/Project/Data/Ammo.frt", "Ammo", MakeRowId("9mm"))
+			});
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	};
 	const SAssetId64 bodyId = MakeAssetId64(SAssetId { GuidOf(Hero), body });
 	commit(true, true);
-	EXPECT_EQ(Members(registry.Live(), RiflePath), (std::vector<FString> { "UI Icon -> /Project/Hero.gltf#mesh:#flat", "World Ammo -> /Project/Data/Ammo.frt#9mm",
-		"World Mesh -> /Project/Hero.gltf#mesh:#flat" }));
+	EXPECT_EQ(
+		Members(registry.Live(), RiflePath),
+		(std::vector<FString> {
+			"UI Icon -> /Project/Hero.gltf#mesh:#flat", "World Ammo -> /Project/Data/Ammo.frt#9mm",
+			"World Mesh -> /Project/Hero.gltf#mesh:#flat"
+		}));
 	EXPECT_EQ(BundleOf(catalog, RiflePath, "UI"), std::vector<SAssetId64> { bodyId });
 	EXPECT_TRUE(OmittedOf(catalog, RiflePath, "UI").empty());
 
 	commit(false, false);
-	EXPECT_EQ(Members(registry.Live(), RiflePath), (std::vector<FString> { "UI Icon -> nothing", "World Ammo -> /Project/Data/Ammo.frt", "World Mesh -> nothing" }));
+	EXPECT_EQ(
+		Members(registry.Live(), RiflePath),
+		(std::vector<FString> {
+			"UI Icon -> nothing", "World Ammo -> /Project/Data/Ammo.frt", "World Mesh -> nothing"
+		}));
 	EXPECT_TRUE(BundleOf(catalog, RiflePath, "UI").empty()) << "never the model in its mesh's place";
 	EXPECT_EQ(OmittedOf(catalog, RiflePath, "UI"), std::vector<SAssetId64> { bodyId });
-	EXPECT_EQ(BundleOf(catalog, RiflePath, "World"), IdsOf({ "/Project/Data/Ammo.frt" })) << "the table is there without the row";
+	EXPECT_EQ(BundleOf(catalog, RiflePath, "World"), IdsOf({ "/Project/Data/Ammo.frt" }))
+		<< "the table is there without the row";
 	registry.ShutDown();
 }
 
@@ -863,8 +959,13 @@ TEST(BundleMembersTest, TheCatalogListsABundlesMembersByIdAndDrainChangedNamesAR
 	SAssetRegistryTestAccess::Commit(registry, std::move(arms));
 
 	EXPECT_EQ(BundleOf(catalog, RiflePath, "UI"), IdsOf({ "/Project/Parts/Icon.frt", "/Project/Parts/Reticle.frt" }));
-	EXPECT_EQ(BundleOf(catalog, RiflePath, "world"), IdsOf({ "/Project/Data/Ammo.frt", "/Project/Parts/Mesh.frt", "/Project/Parts/Decal.frt",
-		"/Project/Parts/Sticker.frt" })) << "another case of the name; a row is its table";
+	EXPECT_EQ(
+		BundleOf(catalog, RiflePath, "world"),
+		IdsOf({
+			"/Project/Data/Ammo.frt", "/Project/Parts/Mesh.frt", "/Project/Parts/Decal.frt",
+			"/Project/Parts/Sticker.frt"
+		}))
+		<< "another case of the name; a row is its table";
 	EXPECT_TRUE(OmittedOf(catalog, RiflePath, "World").empty());
 	EXPECT_TRUE(BundleOf(catalog, RiflePath, "Voice", false).empty()) << "no such bundle";
 	EXPECT_TRUE(BundleOf(catalog, "/Project/Parts/Icon.frt", "UI", false).empty()) << "no primary asset";

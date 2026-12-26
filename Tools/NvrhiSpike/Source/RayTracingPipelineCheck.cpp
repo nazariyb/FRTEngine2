@@ -33,6 +33,7 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
@@ -41,7 +42,7 @@ namespace
 class CNvrhiCapture final : public nvrhi::IMessageCallback
 {
 public:
-	void message (nvrhi::MessageSeverity Severity, const char* Text) override
+	virtual void message (nvrhi::MessageSeverity Severity, const char* Text) override
 	{
 		if (Severity != nvrhi::MessageSeverity::Info)
 		{
@@ -49,13 +50,17 @@ public:
 		}
 	}
 
+
 	struct SMessage
 	{
 		nvrhi::MessageSeverity Severity;
 		std::string Text;
 	};
+
+
 	std::vector<SMessage> Messages;
 };
+
 
 struct SDebugMessage
 {
@@ -64,14 +69,20 @@ struct SDebugMessage
 	std::string Text;
 };
 
+
 // The debug layer's warnings and errors while the check runs. It may call from a thread of its own.
 class CDebugCapture
 {
 public:
-	static void __stdcall OnMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id, LPCSTR Description,
+	static void __stdcall OnMessage (
+		D3D12_MESSAGE_CATEGORY,
+		D3D12_MESSAGE_SEVERITY Severity,
+		D3D12_MESSAGE_ID Id,
+		LPCSTR Description,
 		void* Context)
 	{
-		if (Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION && Severity != D3D12_MESSAGE_SEVERITY_ERROR && Severity != D3D12_MESSAGE_SEVERITY_WARNING)
+		if (Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION && Severity != D3D12_MESSAGE_SEVERITY_ERROR
+			&& Severity != D3D12_MESSAGE_SEVERITY_WARNING)
 		{
 			return;
 		}
@@ -92,6 +103,7 @@ private:
 	std::mutex Mutex;
 	std::vector<SDebugMessage> Messages;
 };
+
 
 // The nvrhi messages since the last call, joined into OutReported: true when they are exactly the errors Expected, in
 // that order, and nothing else.
@@ -160,17 +172,20 @@ std::string DescribeDebugMessages (const std::vector<SDebugMessage>& Messages)
 	std::string text;
 	for (const SDebugMessage& message : Messages)
 	{
-		text += (text.empty() ? "" : " | ") + std::string(message.Severity == D3D12_MESSAGE_SEVERITY_WARNING ? "WARNING" : "ERROR") + " #" +
-			std::to_string(int(message.Id)) + ": " + message.Text.substr(0u, 300u);
+		text += (text.empty() ? "" : " | ")
+			+ std::string(message.Severity == D3D12_MESSAGE_SEVERITY_WARNING ? "WARNING" : "ERROR") + " #"
+			+ std::to_string(int(message.Id)) + ": " + message.Text.substr(0u, 300u);
 	}
 	return text;
 }
 }
 
+
 void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, CReport& Report)
 {
 	ID3D12Device* native = static_cast<ID3D12Device*>(Device->getNativeObject(nvrhi::ObjectTypes::D3D12_Device));
-	ID3D12CommandQueue* queue = static_cast<ID3D12CommandQueue*>(Device->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics));
+	ID3D12CommandQueue* queue = static_cast<ID3D12CommandQueue*>(
+		Device->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics));
 	if (!native || !queue)
 	{
 		Report.Check(false, "ray-tracing pipeline release: the D3D12 device and queue under the spike's nvrhi device");
@@ -180,9 +195,12 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 	// The spike's ray-tracing library, as Tests.cpp compiles it without SER: RayGen, Miss, ClosestHit and AnyHit.
 	std::vector<uint8_t> library;
 	std::string errors;
-	if (!CompileShader(EBackend::D3D12, ShaderDir, SShaderSource{ L"RayTracing.hlsl", L"", L"lib_6_8", { L"FRT_SER=0" } }, library, errors))
+	if (!CompileShader(
+		EBackend::D3D12, ShaderDir, SShaderSource { L"RayTracing.hlsl", L"", L"lib_6_8", { L"FRT_SER=0" } },
+		library, errors))
 	{
-		Report.Check(false, "ray-tracing pipeline release: the spike's ray-tracing library compiled: %s", errors.c_str());
+		Report.Check(
+			false, "ray-tracing pipeline release: the spike's ray-tracing library compiled: %s", errors.c_str());
 		return;
 	}
 
@@ -192,12 +210,15 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 	const bool bDebugLayer = SUCCEEDED(native->QueryInterface(IID_PPV_ARGS(&infoQueue)));
 	if (bDebugLayer)
 	{
-		if (FAILED(infoQueue->RegisterMessageCallback(&CDebugCapture::OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, &debugCapture, &cookie)))
+		if (FAILED(infoQueue->RegisterMessageCallback(
+			&CDebugCapture::OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, &debugCapture, &cookie)))
 		{
 			Report.Check(false, "ray-tracing pipeline release: a debug-layer message callback of its own registered");
 			return;
 		}
-		D3D12_MESSAGE_SEVERITY denied[] = { D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING };
+		D3D12_MESSAGE_SEVERITY denied[] = {
+			D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING
+		};
 		D3D12_INFO_QUEUE_FILTER filter = {};
 		filter.DenyList.NumSeverities = UINT(sizeof(denied) / sizeof(denied[0]));
 		filter.DenyList.pSeverityList = denied;
@@ -227,7 +248,9 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 		}
 		if (!device || !capture.Messages.empty())
 		{
-			Report.Check(false, "ray-tracing pipeline release (%s): a device of its own created without a message (%zu)", variant, capture.Messages.size());
+			Report.Check(
+				false, "ray-tracing pipeline release (%s): a device of its own created without a message (%zu)",
+				variant, capture.Messages.size());
 			continue;
 		}
 
@@ -241,14 +264,17 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 			.addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(0u));
 		nvrhi::BindingLayoutHandle globalLayout = device->createBindingLayout(layoutDesc);
 		nvrhi::BindlessLayoutDesc bindlessDesc;
-		bindlessDesc.setVisibility(nvrhi::ShaderType::All).setFirstSlot(0u).setMaxCapacity(16u)
+		bindlessDesc.setVisibility(nvrhi::ShaderType::All)
+			.setFirstSlot(0u)
+			.setMaxCapacity(16u)
 			.setLayoutType(nvrhi::BindlessLayoutDesc::LayoutType::MutableSrvUavCbv);
 		nvrhi::BindingLayoutHandle bindlessLayout = device->createBindlessLayout(bindlessDesc);
 		nvrhi::ShaderLibraryHandle shaders = device->createShaderLibrary(library.data(), library.size());
 		if (!globalLayout || !bindlessLayout || !shaders || !capture.Messages.empty())
 		{
-			Report.Check(false, "ray-tracing pipeline release (%s): the layouts and the library created without a message (%zu)", variant,
-				capture.Messages.size());
+			Report.Check(
+				false, "ray-tracing pipeline release (%s): the layouts and the library created without a message (%zu)",
+				variant, capture.Messages.size());
 			continue;
 		}
 
@@ -256,13 +282,19 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 		auto describe = [&] (const char* AnyHit)
 		{
 			nvrhi::rt::PipelineDesc pipelineDesc;
-			pipelineDesc.addBindingLayout(globalLayout).addBindingLayout(bindlessLayout)
-				.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("RayGen").setShader(shaders->getShader("RayGen", nvrhi::ShaderType::RayGeneration)))
-				.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("Miss").setShader(shaders->getShader("Miss", nvrhi::ShaderType::Miss)))
-				.addHitGroup(nvrhi::rt::PipelineHitGroupDesc().setExportName("HitGroup")
+			pipelineDesc.addBindingLayout(globalLayout)
+				.addBindingLayout(bindlessLayout)
+				.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("RayGen").setShader(
+					shaders->getShader("RayGen", nvrhi::ShaderType::RayGeneration)))
+				.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("Miss").setShader(
+					shaders->getShader("Miss", nvrhi::ShaderType::Miss)))
+				.addHitGroup(nvrhi::rt::PipelineHitGroupDesc()
+					.setExportName("HitGroup")
 					.setClosestHitShader(shaders->getShader("ClosestHit", nvrhi::ShaderType::ClosestHit))
 					.setAnyHitShader(shaders->getShader(AnyHit, nvrhi::ShaderType::AnyHit)))
-				.setMaxPayloadSize(4u).setMaxAttributeSize(8u).setMaxRecursionDepth(1u);
+				.setMaxPayloadSize(4u)
+				.setMaxAttributeSize(8u)
+				.setMaxRecursionDepth(1u);
 			return pipelineDesc;
 		};
 		std::string reported;
@@ -279,10 +311,11 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 			const unsigned long released = globalLayout->GetRefCount();
 			const bool bQuiet = TakeErrors(capture, {}, reported);
 			const std::vector<SDebugMessage> messages = debugCapture.Take();
-			Report.Check(bBuilt && alive == before + 2u && released == before && bQuiet && messages.empty(),
+			Report.Check(
+				bBuilt && alive == before + 2u && released == before && bQuiet && messages.empty(),
 				"ray-tracing pipeline release (%s): control, the library's own exports build the pipeline, which holds two references to the "
-				"global layout while it lives (references: %lu before, %lu while it lives, %lu once released; nvrhi: %s; debug layer: %s)", variant,
-				before, alive, released, reported.c_str(), DescribeDebugMessages(messages).c_str());
+				"global layout while it lives (references: %lu before, %lu while it lives, %lu once released; nvrhi: %s; debug layer: %s)",
+				variant, before, alive, released, reported.c_str(), DescribeDebugMessages(messages).c_str());
 		}
 
 		// The failure: an any-hit export the library lacks. nvrhi reports CreateStateObject's failure once, and the debug
@@ -296,14 +329,20 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 			const unsigned long bindlessAfter = bindlessLayout->GetRefCount();
 			const bool bReported = TakeErrors(capture, { "Failed to create a DXR pipeline state object" }, reported);
 			const std::vector<SDebugMessage> messages = debugCapture.Take();
-			Report.Check(!pipeline && bReported && EachNames(messages, "\"AnyHitX") &&
-				IsExactly(messages, { D3D12_MESSAGE_ID_CREATE_STATE_OBJECT_ERROR, D3D12_MESSAGE_ID_CREATE_STATE_OBJECT_ERROR }, bDebugLayer),
+			Report.Check(
+				!pipeline && bReported && EachNames(messages, "\"AnyHitX")
+					&& IsExactly(
+						messages,
+						{ D3D12_MESSAGE_ID_CREATE_STATE_OBJECT_ERROR, D3D12_MESSAGE_ID_CREATE_STATE_OBJECT_ERROR },
+						bDebugLayer),
 				"ray-tracing pipeline release (%s): a hit group whose any-hit export the library lacks fails createRayTracingPipeline, reported once "
-				"(pipeline: %s; nvrhi: %s; debug layer: %s)", variant, pipeline ? "created" : "null", reported.c_str(),
-				DescribeDebugMessages(messages).c_str());
-			Report.Check(globalAfter == globalBefore && bindlessAfter == bindlessBefore,
+				"(pipeline: %s; nvrhi: %s; debug layer: %s)",
+				variant, pipeline ? "created" : "null", reported.c_str(), DescribeDebugMessages(messages).c_str());
+			Report.Check(
+				globalAfter == globalBefore && bindlessAfter == bindlessBefore,
 				"ray-tracing pipeline release (%s): the pipeline that failed holds no reference afterwards (global layout references: %lu before the "
-				"call, %lu after; bindless layout: %lu, %lu)", variant, globalBefore, globalAfter, bindlessBefore, bindlessAfter);
+				"call, %lu after; bindless layout: %lu, %lu)",
+				variant, globalBefore, globalAfter, bindlessBefore, bindlessAfter);
 		}
 
 		shaders = nullptr;
@@ -312,7 +351,8 @@ void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesyste
 		device->waitForIdle();
 		device = nullptr;
 		const std::vector<SDebugMessage> releaseMessages = debugCapture.Take();
-		Report.Check(capture.Messages.empty() && releaseMessages.empty(),
+		Report.Check(
+			capture.Messages.empty() && releaseMessages.empty(),
 			"ray-tracing pipeline release (%s): releasing the library, the layouts and the device reports nothing (nvrhi: %zu; debug layer: %s)",
 			variant, capture.Messages.size(), DescribeDebugMessages(releaseMessages).c_str());
 	}

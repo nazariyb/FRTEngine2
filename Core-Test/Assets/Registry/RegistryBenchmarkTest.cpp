@@ -53,11 +53,25 @@ constexpr uint32 MaterialCount = 2000u;
 constexpr uint32 ModelCount = 1000u;
 constexpr uint32 OtherCount = 1000u;
 
-FString TexturePath (uint32 I) { return FString::Format("/Project/Textures/Set{}/T_Rock_{}.png", I % 50u, I); }
-FString MaterialPath (uint32 I) { return FString::Format("/Project/Materials/Set{}/M_Rock_{}.frtmat.yml", I % 20u, I); }
-FString ModelPath (uint32 I) { return FString::Format("/Project/Models/Set{}/SM_Rock_{}.gltf", I % 20u, I); }
+FString TexturePath (uint32 I)
+{
+	return FString::Format("/Project/Textures/Set{}/T_Rock_{}.png", I % 50u, I);
+}
 
-FString ActionPath (uint32 I) { return FString::Format("/Project/Data/Set{}/D_{}.frtinputaction", I % 10u, I); }
+FString MaterialPath (uint32 I)
+{
+	return FString::Format("/Project/Materials/Set{}/M_Rock_{}.frtmat.yml", I % 20u, I);
+}
+
+FString ModelPath (uint32 I)
+{
+	return FString::Format("/Project/Models/Set{}/SM_Rock_{}.gltf", I % 20u, I);
+}
+
+FString ActionPath (uint32 I)
+{
+	return FString::Format("/Project/Data/Set{}/D_{}.frtinputaction", I % 10u, I);
+}
 
 // Two rule labels per record, as a mount file's Labels rules would give them.
 std::vector<FString> MakeLabels (FStringView Kind, uint32 Set)
@@ -84,7 +98,8 @@ SRegistryDelta MakeFixture ()
 		for (uint32 k = 0u; k < 12u; ++k)
 		{
 			const uint32 texture = k == 0u && i % 20u == 0u ? 0u : (i * 12u + k + 1u) % TextureCount;
-			material.Edges.push_back(MakePathEdge(TexturePath(texture), EDepFlags::Build | EDepFlags::Path, FString::Format("slots[{}].texture", k)));
+			material.Edges.push_back(MakePathEdge(
+				TexturePath(texture), EDepFlags::Build | EDepFlags::Path, FString::Format("slots[{}].texture", k)));
 		}
 		delta.RecordUpserts.push_back(std::move(material));
 	}
@@ -97,13 +112,20 @@ SRegistryDelta MakeFixture ()
 		SRecordUpsert model = MakeRecord(path, reflect::core_types::Get().Model, "Model.Gltf");
 		model.RuleLabels = MakeLabels("Model", i % 20u);
 		model.Tags = { MakeIntTag("MeshCount", 2), MakeIntTag("VertexCount", 4000) };
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:LOD0", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3000) } });
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:LOD1", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 1000) } });
-		model.SubEntries.push_back(SSubEntryDecl { "material:Rock", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
-		model.Edges.push_back(MakePathEdge(bin, EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
+		model.SubEntries.push_back(SSubEntryDecl {
+			"mesh:LOD0", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3000) }
+		});
+		model.SubEntries.push_back(SSubEntryDecl {
+			"mesh:LOD1", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 1000) }
+		});
+		model.SubEntries.push_back(
+			SSubEntryDecl { "material:Rock", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+		model.Edges.push_back(
+			MakePathEdge(bin, EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 		for (uint32 k = 0u; k < 14u; ++k)
 		{
-			model.Edges.push_back(MakePathEdge(MaterialPath((i * 14u + k) % MaterialCount), EDepFlags::Hard, FString::Format("materials[{}]", k)));
+			model.Edges.push_back(MakePathEdge(
+				MaterialPath((i * 14u + k) % MaterialCount), EDepFlags::Hard, FString::Format("materials[{}]", k)));
 		}
 		model.Companions = { bin };
 		delta.RecordUpserts.push_back(std::move(model));
@@ -127,7 +149,13 @@ SRegistryDelta MakeFixture ()
 	return delta;
 }
 
-void Check (const char* Name, double Measured, const SBudget& Budget, const char* Unit, const char* Note = "", bool bJudge = true)
+void Check (
+	const char* Name,
+	double Measured,
+	const SBudget& Budget,
+	const char* Unit,
+	const char* Note = "",
+	bool bJudge = true)
 {
 	CheckBudget("[registry]", Name, Measured, Budget, Unit, Note, bJudge);
 }
@@ -154,27 +182,31 @@ double TimeLookups (uint32 Count, TBody&& Body)
 
 void PrintMemory (const SRegistryMemoryStats& Memory)
 {
-	std::printf("[registry] resident: files %.2f, folders %.2f, rule files %.2f, assets %.2f, sub-entries %.2f, type tables %.2f, "
+	std::printf(
+		"[registry] resident: files %.2f, folders %.2f, rule files %.2f, assets %.2f, sub-entries %.2f, type tables %.2f, "
 		"graph %.2f, names %.2f, strings %.2f, labels %.2f, problems %.2f, identity %.2f, indices %.2f, writer %.2f, change ring %.2f MB\n",
 		Memory.Files / 1048576.0, Memory.Folders / 1048576.0, Memory.RuleFiles / 1048576.0, Memory.Assets / 1048576.0,
-		Memory.SubEntries / 1048576.0, Memory.TypeTables / 1048576.0, Memory.Graph / 1048576.0, Memory.Names / 1048576.0,
-		Memory.Strings / 1048576.0, Memory.Labels / 1048576.0, Memory.Problems / 1048576.0, Memory.Identity / 1048576.0,
-		Memory.Indices / 1048576.0, Memory.Writer / 1048576.0, Memory.ChangeRing / 1048576.0);
+		Memory.SubEntries / 1048576.0, Memory.TypeTables / 1048576.0, Memory.Graph / 1048576.0,
+		Memory.Names / 1048576.0, Memory.Strings / 1048576.0, Memory.Labels / 1048576.0, Memory.Problems / 1048576.0,
+		Memory.Identity / 1048576.0, Memory.Indices / 1048576.0, Memory.Writer / 1048576.0,
+		Memory.ChangeRing / 1048576.0);
 }
+
 
 // The rows of one scale.
 struct SScaleBudgets
 {
 	SBudget OneEditCommit { 2.0 };
-	SBudget NewFileCommit { 2.0 };     // a commit that adds one file (§5.11's one-edit row: a new asset)
-	SBudget RenumberCommit { 2.0 };    // the slowest of a burst of new files into one gap (one renumbers every file)
+	SBudget NewFileCommit { 2.0 };    // a commit that adds one file (§5.11's one-edit row: a new asset)
+	SBudget RenumberCommit { 2.0 };   // the slowest of a burst of new files into one gap (one renumbers every file)
 	SBudget GuidLookup { 50.0 };
 	SBudget AssetId64Lookup { 50.0 };
 	SBudget PathLookup { 0.5 };
 	SBudget ResidentMemory;
-	bool bJudge = true;                // false: printed only (1M + 5M rows, which §5.11 does not budget)
-	bool bMetas = false;               // every asset with a meta (M4, edit [63]): the 100k columns
+	bool bJudge = true;    // false: printed only (1M + 5M rows, which §5.11 does not budget)
+	bool bMetas = false;   // every asset with a meta (M4, edit [63]): the 100k columns
 };
+
 
 /**
  * Commits that add files, main-thread time: a new texture in an existing folder (median of 51, each into another
@@ -195,7 +227,9 @@ void MeasureNewFileCommits (CRegistryStore& Store, const SScaleBudgets& Budgets)
 		adds.push_back(Store.GetLastCommitStats().Milliseconds);
 	}
 	std::sort(adds.begin(), adds.end());
-	Check("NewFileCommitMs", adds[adds.size() / 2u], Budgets.NewFileCommit, "ms", "(median of 51 commits adding a texture)", Budgets.bJudge);
+	Check(
+		"NewFileCommitMs", adds[adds.size() / 2u], Budgets.NewFileCommit, "ms",
+		"(median of 51 commits adding a texture)", Budgets.bJudge);
 
 	std::vector<double> burst;
 	const FString anchor = query_bench::GetTexturePath(3u);
@@ -233,14 +267,17 @@ void MeasureStoreAtScale (uint32 Assets, uint32 Rows, const SScaleBudgets& Budge
 	spec.bMetas = Budgets.bMetas;
 	const query_bench::SGeneratorReport report = query_bench::Generate(store, spec);
 	store.CompactGraph();
-	std::printf("[registry] generated %u assets, %u rows: %u records, %u sub-entries, %u files, %u edges; %u commits %.0f ms\n", Assets, Rows,
-		store.Live().GetRecordCount(), store.Live().GetSubEntryCount(), store.Live().GetFileCount(), GetTables(store.Live()).Graph.LiveEdges,
-		report.Commits, report.CommitMilliseconds);
+	std::printf(
+		"[registry] generated %u assets, %u rows: %u records, %u sub-entries, %u files, %u edges; %u commits %.0f ms\n",
+		Assets, Rows, store.Live().GetRecordCount(), store.Live().GetSubEntryCount(), store.Live().GetFileCount(),
+		GetTables(store.Live()).Graph.LiveEdges, report.Commits, report.CommitMilliseconds);
 	ASSERT_EQ(store.Live().GetRecordCount(), Assets);
 	if (Budgets.bMetas)
 	{
-		std::printf("[registry] metas: %u (%.0f B each on average, %.2f MB of bytes); %u meta copies kept\n", report.Metas,
-			report.Metas > 0u ? static_cast<double>(report.MetaBytes) / report.Metas : 0.0, report.MetaBytes / 1048576.0, store.Live().GetMetaCopyCount());
+		std::printf(
+			"[registry] metas: %u (%.0f B each on average, %.2f MB of bytes); %u meta copies kept\n", report.Metas,
+			report.Metas > 0u ? static_cast<double>(report.MetaBytes) / report.Metas : 0.0,
+			report.MetaBytes / 1048576.0, store.Live().GetMetaCopyCount());
 		EXPECT_EQ(store.Live().GetMetaCopyCount(), Assets);
 	}
 
@@ -250,13 +287,16 @@ void MeasureStoreAtScale (uint32 Assets, uint32 Rows, const SScaleBudgets& Budge
 	for (uint32 i = 0u; i < 51u; ++i)
 	{
 		SRegistryDelta edit;
-		const FString textures[] = { query_bench::GetTexturePath(i), query_bench::GetTexturePath(i + 1u), query_bench::GetTexturePath(i + 2u) };
+		const FString textures[] = {
+			query_bench::GetTexturePath(i), query_bench::GetTexturePath(i + 1u), query_bench::GetTexturePath(i + 2u)
+		};
 		AddMaterial(edit, material, { textures[0].View(), textures[1].View(), textures[2].View() });
 		store.Commit(std::move(edit));
 		commits.push_back(store.GetLastCommitStats().Milliseconds);
 	}
 	std::sort(commits.begin(), commits.end());
-	Check("OneEditCommitMs", commits[commits.size() / 2u], Budgets.OneEditCommit, "ms", "(median of 51)", Budgets.bJudge);
+	Check(
+		"OneEditCommitMs", commits[commits.size() / 2u], Budgets.OneEditCommit, "ms", "(median of 51)", Budgets.bJudge);
 	MeasureNewFileCommits(store, Budgets);
 
 	const std::shared_ptr<const CRegistryView> view = store.Acquire();
@@ -286,26 +326,37 @@ void MeasureStoreAtScale (uint32 Assets, uint32 Rows, const SScaleBudgets& Budge
 	std::shuffle(paths.begin(), paths.end(), random);
 	std::shuffle(subIds64.begin(), subIds64.end(), random);
 	const uint32 count = static_cast<uint32>(ids.size());
-	Check("GuidLookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }), Budgets.GuidLookup, "ns", "", Budgets.bJudge);
-	Check("AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }), Budgets.AssetId64Lookup, "ns", "",
-		Budgets.bJudge);
+	Check(
+		"GuidLookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }),
+		Budgets.GuidLookup, "ns", "", Budgets.bJudge);
+	Check(
+		"AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }),
+		Budgets.AssetId64Lookup, "ns", "", Budgets.bJudge);
 	if (!subIds64.empty())
 	{
-		Check("SubEntryId64LookupNs", TimeLookups(static_cast<uint32>(subIds64.size()), [&] (uint32 I) { return view->Find(subIds64[I]).has_value(); }),
+		Check(
+			"SubEntryId64LookupNs",
+			TimeLookups(
+				static_cast<uint32>(subIds64.size()), [&] (uint32 I) { return view->Find(subIds64[I]).has_value(); }),
 			SBudget {}, "ns");
 	}
-	Check("PathLookupUs", TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0, Budgets.PathLookup, "us", "",
-		Budgets.bJudge);
+	Check(
+		"PathLookupUs", TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0,
+		Budgets.PathLookup, "us", "", Budgets.bJudge);
 
 	const SRegistryMemoryStats memory = store.GetMemoryStats();
 	PrintMemory(memory);
 	if (Rows > 0u)
 	{
-		std::printf("[registry] rows of Bench.Row (reflected, every field a column): %.1f bytes a row in type tables and sub-entries\n",
+		std::printf(
+			"[registry] rows of Bench.Row (reflected, every field a column): %.1f bytes a row in type tables and sub-entries\n",
 			static_cast<double>(memory.TypeTables + memory.SubEntries) / Rows);
 	}
-	Check("ResidentMemoryMB", memory.Total / 1048576.0, Budgets.ResidentMemory, "MB",
-		Budgets.bMetas ? "(the generated store, a meta per asset; the loaded one: SnapshotBenchmarkTest)" : "(the generated store; the loaded one: SnapshotBenchmarkTest)");
+	Check(
+		"ResidentMemoryMB", memory.Total / 1048576.0, Budgets.ResidentMemory, "MB",
+		Budgets.bMetas
+			? "(the generated store, a meta per asset; the loaded one: SnapshotBenchmarkTest)"
+			: "(the generated store; the loaded one: SnapshotBenchmarkTest)");
 	if (!Budgets.bMetas)
 	{
 		return;
@@ -313,7 +364,9 @@ void MeasureStoreAtScale (uint32 Assets, uint32 Rows, const SScaleBudgets& Budge
 	// The metas' share (edit [63]: §5.11's row was measured without them) and what the bulk adoption pays for them
 	// (each copy upserted, hashed and verified again, an index insert each): the adoption with them and with METAS
 	// left out of the image, one thread, best of 3.
-	Check("IdentityMemoryMB", memory.Identity / 1048576.0, SBudget {}, "MB", "(METAS bytes and columns, aliases, former paths, tombstones; their indices are in 'indices')");
+	Check(
+		"IdentityMemoryMB", memory.Identity / 1048576.0, SBudget {}, "MB",
+		"(METAS bytes and columns, aliases, former paths, tombstones; their indices are in 'indices')");
 	const auto timeAdopt = [&] (bool bWithMetas)
 	{
 		double best = 1e30;
@@ -332,10 +385,14 @@ void MeasureStoreAtScale (uint32 Assets, uint32 Rows, const SScaleBudgets& Budge
 	};
 	const double withMetas = timeAdopt(true);
 	const double withoutMetas = timeAdopt(false);
-	Check("AdoptWithMetasMs", withMetas, SBudget {}, "ms",
-		FString::Format("(one thread, best of 3; {:.2f} ms with METAS left out of the image: the copies cost {:.2f} ms)", withoutMetas, withMetas - withoutMetas).CStr());
+	Check(
+		"AdoptWithMetasMs", withMetas, SBudget {}, "ms",
+		FString::Format(
+			"(one thread, best of 3; {:.2f} ms with METAS left out of the image: the copies cost {:.2f} ms)",
+			withoutMetas, withMetas - withoutMetas).CStr());
 }
 }
+
 
 TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 {
@@ -345,8 +402,10 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 	const double buildMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 	const CRegistryView& live = store.Live();
 	ASSERT_EQ(live.GetRecordCount(), TextureCount + MaterialCount + ModelCount + OtherCount);
-	std::printf("[registry] fixture: %u records, %u sub-entries, %u files, %u folders, %u edges, committed in %.1f ms\n",
-		live.GetRecordCount(), live.GetSubEntryCount(), live.GetFileCount(), live.GetFolderCount(), GetTables(live).Graph.LiveEdges, buildMs);
+	std::printf(
+		"[registry] fixture: %u records, %u sub-entries, %u files, %u folders, %u edges, committed in %.1f ms\n",
+		live.GetRecordCount(), live.GetSubEntryCount(), live.GetFileCount(), live.GetFolderCount(),
+		GetTables(live).Graph.LiveEdges, buildMs);
 	store.CompactGraph();
 
 	// Full re-evaluations (a mount rules edit re-upserts every record) until the change ring has wrapped:
@@ -362,7 +421,8 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 			store.Compact();
 		}
 	}
-	std::printf("[registry] %u full re-upserts, the slowest %.1f ms; change ring %s\n", rounds, reupsertMs,
+	std::printf(
+		"[registry] %u full re-upserts, the slowest %.1f ms; change ring %s\n", rounds, reupsertMs,
 		store.ForEachChangeSince(0u, [] (const SRecordChange&) {}) ? "not full" : "full");
 
 	// One edit: a material re-analyzed with a changed texture. Median of 51 commits.
@@ -396,9 +456,14 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 
 	const uint32 count = static_cast<uint32>(ids.size());
 	// The AssetId64 and path guards: see TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest.
-	Check("GuidLookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }), SBudget { 50.0, -1.0, 55.0, 60.0 }, "ns");
-	Check("AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }), SBudget { 50.0, -1.0, 43.0, 63.0 }, "ns");
-	Check("PathLookupUs", TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0,
+	Check(
+		"GuidLookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }),
+		SBudget { 50.0, -1.0, 55.0, 60.0 }, "ns");
+	Check(
+		"AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }),
+		SBudget { 50.0, -1.0, 43.0, 63.0 }, "ns");
+	Check(
+		"PathLookupUs", TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0,
 		SBudget { 0.5, -1.0, 0.8, 0.8 }, "us");
 
 	// Transitive referencers of the most used texture: its materials, and the models that use those.
@@ -429,7 +494,8 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 		const uint32 rows = tables.Assets.File.Size();
 		for (uint32 row = 0u; row < rows; ++row)
 		{
-			if (tables.Assets.File[row] != InvalidRow && tables.Names.GetFolded(tables.Assets.Name[row]).Contains("rock_12"))
+			if (tables.Assets.File[row] != InvalidRow
+				&& tables.Names.GetFolded(tables.Assets.Name[row]).Contains("rock_12"))
 			{
 				++hits;
 			}
@@ -439,7 +505,9 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 	EXPECT_GT(hits, 0u);
 	// Release: 0.056 ms as a rule, up to 0.113 alone unpinned or on CCD1 (2026-11-10), so 0.23 ms (0.17 before);
 	// Development's 0.26 holds.
-	Check("NameSubstringMs", substringMs, SBudget { 0.2, -1.0, 0.23, 0.26 }, "ms", "(a bare loop over the folded names; the engine's: QueryBenchmarkTest)");
+	Check(
+		"NameSubstringMs", substringMs, SBudget { 0.2, -1.0, 0.23, 0.26 }, "ms",
+		"(a bare loop over the folded names; the engine's: QueryBenchmarkTest)");
 
 	const SRegistryMemoryStats memory = store.GetMemoryStats();
 	PrintMemory(memory);
@@ -452,10 +520,12 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 	const double exportMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 	CRegistryStore adopted;
 	adopted.AdoptImage(std::move(image), view->GetRevision());
-	std::printf("[registry] image: export %.2f ms, adopt (every index rebuilt, targets resolved, CSR built) %.2f ms\n",
+	std::printf(
+		"[registry] image: export %.2f ms, adopt (every index rebuilt, targets resolved, CSR built) %.2f ms\n",
 		exportMs, adopted.GetLastCommitStats().Milliseconds);
 	EXPECT_EQ(adopted.Live().GetRecordCount(), view->GetRecordCount());
 }
+
 
 namespace
 {
@@ -468,7 +538,11 @@ namespace
  * affinity 0xFFFFFC): GUID 23.4 ns at 8150 and 20.8 ns at 12250 (28.9 ns there at 3/4), AssetId64 8.6-9.8 ns,
  * path 0.15-0.16 us.
  */
-void MeasureLookupsAtFullLoad (std::initializer_list<uint32> AssetCounts, const SBudget& Guid, const SBudget& Id64, const SBudget& Path)
+void MeasureLookupsAtFullLoad (
+	std::initializer_list<uint32> AssetCounts,
+	const SBudget& Guid,
+	const SBudget& Id64,
+	const SBudget& Path)
 {
 	for (const uint32 assets : AssetCounts)
 	{
@@ -478,9 +552,14 @@ void MeasureLookupsAtFullLoad (std::initializer_list<uint32> AssetCounts, const 
 		query_bench::Generate(store, spec);
 		const std::shared_ptr<const CRegistryView> view = store.Acquire();
 		const SRegistryIndices& indices = GetTables(*view).Indices;
-		const auto load = [] (const CPagedHashIndex& Index) { return Index.GetCapacity() == 0u ? 0.0 : static_cast<double>(Index.GetCount()) / Index.GetCapacity(); };
-		std::printf("[registry] %u assets: index loads GUID %.2f (max %u/8), AssetId64 %.2f, FILES path %.2f\n", assets, load(indices.RecordsByGuid),
-			indices.RecordsByGuid.GetMaxLoadEighths(), load(indices.RecordsById64), load(indices.FilesByPath));
+		const auto load = [] (const CPagedHashIndex& Index)
+		{
+			return Index.GetCapacity() == 0u ? 0.0 : static_cast<double>(Index.GetCount()) / Index.GetCapacity();
+		};
+		std::printf(
+			"[registry] %u assets: index loads GUID %.2f (max %u/8), AssetId64 %.2f, FILES path %.2f\n", assets,
+			load(indices.RecordsByGuid), indices.RecordsByGuid.GetMaxLoadEighths(), load(indices.RecordsById64),
+			load(indices.FilesByPath));
 		std::vector<SAssetId> ids;
 		std::vector<SAssetId64> ids64;
 		std::vector<FString> paths;
@@ -497,14 +576,19 @@ void MeasureLookupsAtFullLoad (std::initializer_list<uint32> AssetCounts, const 
 		std::shuffle(ids64.begin(), ids64.end(), random);
 		std::shuffle(paths.begin(), paths.end(), random);
 		const uint32 count = static_cast<uint32>(ids.size());
-		Check(FString::Format("GuidLookupNs@{}", assets).CStr(), TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }), Guid, "ns");
-		Check(FString::Format("AssetId64LookupNs@{}", assets).CStr(), TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }),
-			Id64, "ns");
-		Check(FString::Format("PathLookupUs@{}", assets).CStr(), TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0,
-			Path, "us");
+		Check(
+			FString::Format("GuidLookupNs@{}", assets).CStr(),
+			TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }), Guid, "ns");
+		Check(
+			FString::Format("AssetId64LookupNs@{}", assets).CStr(),
+			TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }), Id64, "ns");
+		Check(
+			FString::Format("PathLookupUs@{}", assets).CStr(),
+			TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0, Path, "us");
 	}
 }
 }
+
 
 namespace
 {
@@ -528,7 +612,11 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 	ASSERT_TRUE(report.bRealRows);
 	const std::shared_ptr<const CRegistryView> view = store.Acquire();
 	const SRegistryTables& tables = GetTables(*view);
-	struct SName { FString Alias; FString Name; };
+	struct SName
+	{
+		FString Alias;
+		FString Name;
+	};
 	std::vector<SName> primaries;
 	for (uint32 entry = 0u; entry < tables.Primaries.Record.Size(); ++entry)
 	{
@@ -536,7 +624,10 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 		{
 			continue;
 		}
-		SName name { FString(tables.Names.Get(tables.Primaries.Alias[entry])), FString(tables.Names.Get(tables.Primaries.Name[entry])) };
+		SName name {
+			FString(tables.Names.Get(tables.Primaries.Alias[entry])),
+			FString(tables.Names.Get(tables.Primaries.Name[entry]))
+		};
 		if (entry % 5u == 0u)
 		{
 			name.Alias = name.Alias.FoldCase();
@@ -545,7 +636,12 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 		primaries.push_back(std::move(name));
 	}
 	ASSERT_EQ(primaries.size(), report.Tables + report.Maps);
-	struct SRowKeyText { SRecordId Table; FString Key; uint64 RowId = 0u; };
+	struct SRowKeyText
+	{
+		SRecordId Table;
+		FString Key;
+		uint64 RowId = 0u;
+	};
 	std::vector<SRowKeyText> rows;
 	for (uint32 k = 0u; k < report.Tables; ++k)
 	{
@@ -563,18 +659,24 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 	std::shuffle(primaries.begin(), primaries.end(), random);
 	std::shuffle(rows.begin(), rows.end(), random);
 	const FString at = FString::Format("@{}+{}", Assets, Rows);
-	Check(FString::Format("FindPrimaryUs{}", at).CStr(), TimeLookups(static_cast<uint32>(primaries.size()), [&] (uint32 I)
-	{
-		return view->FindPrimary(primaries[I].Alias, primaries[I].Name).has_value();
-	}) / 1000.0, Primary, "us", FString::Format("({} primaries, a fifth in another case)", primaries.size()).CStr());
-	Check(FString::Format("FindRowUs{}", at).CStr(), TimeLookups(static_cast<uint32>(rows.size()), [&] (uint32 I)
-	{
-		return view->FindRow(rows[I].Table, rows[I].Key.View()).has_value();
-	}) / 1000.0, Row, "us", FString::Format("(by key, {} rows of {} tables)", rows.size(), report.Tables).CStr());
-	Check(FString::Format("FindRowByIdUs{}", at).CStr(), TimeLookups(static_cast<uint32>(rows.size()), [&] (uint32 I)
-	{
-		return view->FindRow(rows[I].Table, rows[I].RowId).has_value();
-	}) / 1000.0, Row, "us", "(by RowId)");
+	Check(
+		FString::Format("FindPrimaryUs{}", at).CStr(),
+		TimeLookups(
+			static_cast<uint32>(primaries.size()),
+			[&] (uint32 I) { return view->FindPrimary(primaries[I].Alias, primaries[I].Name).has_value(); }) / 1000.0,
+		Primary, "us", FString::Format("({} primaries, a fifth in another case)", primaries.size()).CStr());
+	Check(
+		FString::Format("FindRowUs{}", at).CStr(),
+		TimeLookups(
+			static_cast<uint32>(rows.size()),
+			[&] (uint32 I) { return view->FindRow(rows[I].Table, rows[I].Key.View()).has_value(); }) / 1000.0,
+		Row, "us", FString::Format("(by key, {} rows of {} tables)", rows.size(), report.Tables).CStr());
+	Check(
+		FString::Format("FindRowByIdUs{}", at).CStr(),
+		TimeLookups(
+			static_cast<uint32>(rows.size()),
+			[&] (uint32 I) { return view->FindRow(rows[I].Table, rows[I].RowId).has_value(); }) / 1000.0,
+		Row, "us", "(by RowId)");
 
 	// Pinned rows and missing keys in a 5k-row table.
 	constexpr uint32 BigRows = 5000u;
@@ -619,16 +721,21 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 		found += big->FindRow(bigTable, key.View()).has_value() ? 1u : 0u;
 	}
 	ASSERT_EQ(found, pinnedKeys.size()) << "every pinned row by its key";
-	Check(FString::Format("FindPinnedRowUs{}", at).CStr(), TimeLookups(static_cast<uint32>(pinnedKeys.size()), [&] (uint32 I)
-	{
-		return big->FindRow(bigTable, pinnedKeys[I].View()).has_value();
-	}) / 1000.0, Row, "us", FString::Format("(by key, {} pinned rows of a {}-row table)", pinnedKeys.size(), BigRows).CStr());
-	Check(FString::Format("FindMissingRowUs{}", at).CStr(), TimeLookups(static_cast<uint32>(missingKeys.size()), [&] (uint32 I)
-	{
-		return !big->FindRow(bigTable, missingKeys[I].View()).has_value();
-	}) / 1000.0, Row, "us", FString::Format("(a key the {}-row table lacks)", BigRows).CStr());
+	Check(
+		FString::Format("FindPinnedRowUs{}", at).CStr(),
+		TimeLookups(
+			static_cast<uint32>(pinnedKeys.size()),
+			[&] (uint32 I) { return big->FindRow(bigTable, pinnedKeys[I].View()).has_value(); }) / 1000.0,
+		Row, "us", FString::Format("(by key, {} pinned rows of a {}-row table)", pinnedKeys.size(), BigRows).CStr());
+	Check(
+		FString::Format("FindMissingRowUs{}", at).CStr(),
+		TimeLookups(
+			static_cast<uint32>(missingKeys.size()),
+			[&] (uint32 I) { return !big->FindRow(bigTable, missingKeys[I].View()).has_value(); }) / 1000.0,
+		Row, "us", FString::Format("(a key the {}-row table lacks)", BigRows).CStr());
 }
 }
+
 
 // The lookups' guards, here and in the two 10k store tests, follow BenchmarkBudget.h's rule (2026-11-10, 9950X3D, RAM at
 // 3600): about twice the upper end of what a lookup takes unpinned, as verify runs Core-Test - such a process mostly lands
@@ -640,8 +747,11 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 // guard serves both builds, 0.85 us here and 0.8 at 10k. Smaller slowdowns are the nightly's relative check's.
 TEST(RegistryBenchmarkTest, TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest)
 {
-	MeasureLookupsAtFullLoad({ FixtureSize(8150u), FixtureSize(12250u) }, SBudget { 50.0, -1.0, 60.0, 75.0 }, SBudget { 50.0, -1.0, 54.0, 72.0 }, SBudget { 0.5, -1.0, 0.85, 0.85 });
-	MeasurePrimaryAndRowLookups(FixtureSize(10000u), FixtureSize(50000u), SBudget { 0.5, -1.0, 0.3, 0.45 }, SBudget { 0.5, -1.0, 0.3, 0.45 });
+	MeasureLookupsAtFullLoad(
+		{ FixtureSize(8150u), FixtureSize(12250u) }, SBudget { 50.0, -1.0, 60.0, 75.0 },
+		SBudget { 50.0, -1.0, 54.0, 72.0 }, SBudget { 0.5, -1.0, 0.85, 0.85 });
+	MeasurePrimaryAndRowLookups(
+		FixtureSize(10000u), FixtureSize(50000u), SBudget { 0.5, -1.0, 0.3, 0.45 }, SBudget { 0.5, -1.0, 0.3, 0.45 });
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest)
@@ -652,7 +762,9 @@ TEST(RegistryBenchmarkTest, DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirF
 	// 9950X3D (RAM at 3600, alone) the path lookup depends on the die: 0.19-0.35 us on the V-Cache one, whose L3 holds
 	// the tables, 0.46-0.61 us on the other, where an unpinned process runs; 0.36-0.39 us there since FindByPath compares
 	// the files' folded shadows (one dependent load less) and allocates nothing. GUID 24-30 ns on either.
-	MeasureLookupsAtFullLoad({ 131000u, 196500u }, SBudget { 50.0, -1.0, 90.0, 180.0 }, SBudget { 50.0, -1.0, 40.0, 60.0 }, SBudget { 0.5, -1.0, 0.9, 1.8 });
+	MeasureLookupsAtFullLoad(
+		{ 131000u, 196500u }, SBudget { 50.0, -1.0, 90.0, 180.0 }, SBudget { 50.0, -1.0, 40.0, 60.0 },
+		SBudget { 0.5, -1.0, 0.9, 1.8 });
 }
 
 TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kGeneratedAssets)
@@ -689,8 +801,11 @@ TEST(RegistryBenchmarkTest, TheGeneratorsMetasGiveEveryAssetItsGuidAndACopy)
 		view.GetRecord(Record, data);
 		const std::optional<SMetaCopyView> copy = view.FindMetaCopy(data.Id.Guid);
 		const std::optional<SStoredFile> file = FindStoredFile(view, data.MountPath);
-		paired += copy.has_value() && copy->SourcePath == data.MountPath.View() && data.Id.Guid != MakeProvisionalGuid(data.MountPath)
-			&& file.has_value() && file->MetaState == EMetaState::Paired && file->MetaHash == copy->Hash ? 1u : 0u;
+		paired += copy.has_value() && copy->SourcePath == data.MountPath.View()
+				&& data.Id.Guid != MakeProvisionalGuid(data.MountPath) && file.has_value()
+				&& file->MetaState == EMetaState::Paired && file->MetaHash == copy->Hash
+			? 1u
+			: 0u;
 	});
 	EXPECT_EQ(paired, spec.Assets);
 	CRegistryStore adopted;
@@ -739,6 +854,7 @@ TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt100kAssetsAnd500kRows)
 	MeasureStoreAtScale(100000u, 500000u, budgets);
 }
 
+
 namespace
 {
 // 100 records with ten name references each into table 0's 5,000 rows (a tenth of them to rows it lacks): what a 5k-row
@@ -754,7 +870,8 @@ SRegistryDelta MakeTableReferrers ()
 		for (uint32 e = 0u; e < 10u; ++e)
 		{
 			SEdgeDecl edge;
-			edge.TargetName = e == 9u ? FString::Format("DataTable:{}#Gone_{}", query_bench::GetTableName(0u), r)
+			edge.TargetName = e == 9u
+				? FString::Format("DataTable:{}#Gone_{}", query_bench::GetTableName(0u), r)
 				: FString::Format("DataTable:{}#Row_{}", query_bench::GetTableName(0u), (r * 10u + e) * 5u % 5000u);
 			edge.Flags = EDepFlags::Row | EDepFlags::Declared;
 			edge.FieldPath = FString::Format("Ammo.{}", e);
@@ -774,7 +891,13 @@ SRegistryDelta MakeTableReferrers ()
  * re-analysis re-resolves none of them and collects no row references (SRegistryCommitStats, asserted). Every computed
  * column is complete after each commit. The deferred slice (H5) is measured through the registry: MeasureDeferredEdits.
  */
-void MeasureDataEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& AssetEdit, const SBudget& TableEdit, bool bJudge)
+void MeasureDataEdits (
+	uint32 Assets,
+	uint32 Rows,
+	bool bMetas,
+	const SBudget& AssetEdit,
+	const SBudget& TableEdit,
+	bool bJudge)
 {
 	FRT_TEST_MEMORY_POOL();
 	const query_bench::CBenchTypes types;
@@ -797,7 +920,8 @@ void MeasureDataEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& A
 	for (uint32 i = 0u; i < 51u; ++i)
 	{
 		SRegistryDelta edit;
-		SRecordUpsert record = query_bench::MakeDataAssetRecord(types, 7u, 10.0 + i, spec.Seed, report.Textures, report.Rows);
+		SRecordUpsert record =
+			query_bench::MakeDataAssetRecord(types, 7u, 10.0 + i, spec.Seed, report.Textures, report.Rows);
 		record.Guid = weapon.Id.Guid;
 		edit.RecordUpserts.push_back(std::move(record));
 		store.Commit(std::move(edit));
@@ -806,10 +930,15 @@ void MeasureDataEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& A
 		EXPECT_EQ(store.GetLastCommitStats().RowReferenceRecords, 0u);
 	}
 	std::sort(commits.begin(), commits.end());
-	Check("DataAssetEditCommitMs", commits[commits.size() / 2u], AssetEdit, "ms",
-		FString::Format("(median of 51; {} data assets, every field a column; the deferred slice: the registry's)", report.DataAssets).CStr(), bJudge);
+	Check(
+		"DataAssetEditCommitMs", commits[commits.size() / 2u], AssetEdit, "ms",
+		FString::Format(
+			"(median of 51; {} data assets, every field a column; the deferred slice: the registry's)",
+			report.DataAssets).CStr(),
+		bJudge);
 	std::vector<SRecordId> records;
-	EXPECT_EQ(store.Live().RunText("type:Bench.Weapon DPS>0", records).value_or(0u), report.DataAssets) << "every computed column complete";
+	EXPECT_EQ(store.Live().RunText("type:Bench.Weapon DPS>0", records).value_or(0u), report.DataAssets)
+		<< "every computed column complete";
 
 	// A 5k-row table of the deferred row type (table 0 grown to 5000 rows), then re-analyzed with one row changed.
 	const FString tablePath = query_bench::GetTablePath(0u);
@@ -817,7 +946,8 @@ void MeasureDataEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& A
 	ASSERT_TRUE(store.Live().GetRecord(FindRecord(store.Live(), tablePath), table));
 	const auto makeTable = [&] (int64 ChangedDamage)
 	{
-		SRecordUpsert record = query_bench::MakeTableRecord(types, 0u, 5000u, spec.Seed, report.Textures, query_bench::EBenchRows::RowDeferred);
+		SRecordUpsert record = query_bench::MakeTableRecord(
+			types, 0u, 5000u, spec.Seed, report.Textures, query_bench::EBenchRows::RowDeferred);
 		record.Guid = table.Id.Guid;
 		record.SubEntries[1234].Tags[0].Value = STagValue::FromInt64(ChangedDamage);
 		return record;
@@ -826,7 +956,9 @@ void MeasureDataEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& A
 		SRegistryDelta grow;
 		grow.RecordUpserts.push_back(makeTable(0));
 		store.Commit(std::move(grow));
-		Check("TableGrowTo5kRowsCommitMs", store.GetLastCommitStats().Milliseconds, SBudget {}, "ms", "(table 0 from 500 rows of Bench.Row to 5000 of Bench.RowDeferred)", false);
+		Check(
+			"TableGrowTo5kRowsCommitMs", store.GetLastCommitStats().Milliseconds, SBudget {}, "ms",
+			"(table 0 from 500 rows of Bench.Row to 5000 of Bench.RowDeferred)", false);
 	}
 	store.Commit(MakeTableReferrers());
 	std::vector<double> tableCommits;
@@ -836,25 +968,41 @@ void MeasureDataEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& A
 		edit.RecordUpserts.push_back(makeTable(10000000 + i));
 		store.Commit(std::move(edit));
 		tableCommits.push_back(store.GetLastCommitStats().Milliseconds);
-		EXPECT_EQ(store.GetLastCommitStats().TargetsResolved, 0u) << "1,000 name targets point into the table: none looks again";
+		EXPECT_EQ(store.GetLastCommitStats().TargetsResolved, 0u)
+			<< "1,000 name targets point into the table: none looks again";
 		EXPECT_EQ(store.GetLastCommitStats().RowReferenceRecords, 0u) << "no record's edges walked";
 	}
 	std::sort(tableCommits.begin(), tableCommits.end());
-	Check("FiveThousandRowTableEditCommitMs", tableCommits[tableCommits.size() / 2u], TableEdit, "ms",
-		"(median of 11 commits of the 5k-row table, one row changed; frames 1, settle: the registry's deferred step)", bJudge);
-	EXPECT_EQ(store.Live().RunText(FString::Format("rows table:{} TagCount=2", query_bench::GetTableName(0u)).View(), records).value_or(0u), 5000u)
+	Check(
+		"FiveThousandRowTableEditCommitMs", tableCommits[tableCommits.size() / 2u], TableEdit, "ms",
+		"(median of 11 commits of the 5k-row table, one row changed; frames 1, settle: the registry's deferred step)",
+		bJudge);
+	EXPECT_EQ(
+		store.Live()
+			.RunText(FString::Format("rows table:{} TagCount=2", query_bench::GetTableName(0u)).View(), records)
+			.value_or(0u),
+		5000u)
 		<< "every computed column complete";
-	EXPECT_EQ(store.Live().RunText(FString::Format("rows table:{} Damage=10000010", query_bench::GetTableName(0u)).View(), records).value_or(0u), 1u);
-	EXPECT_EQ(store.Live().RunText("is:broken-ref dir:/Project/Bench/Referrers", records).value_or(0u), 100u) << "the references to rows it lacks";
-	EXPECT_GE(store.Live().GetRowReferrerCount(FindRecord(store.Live(), tablePath), MakeRowId("Row_5")), 1u) << "Ref_0 names it (a data asset may too)";
+	EXPECT_EQ(
+		store.Live()
+			.RunText(FString::Format("rows table:{} Damage=10000010", query_bench::GetTableName(0u)).View(), records)
+			.value_or(0u),
+		1u);
+	EXPECT_EQ(store.Live().RunText("is:broken-ref dir:/Project/Bench/Referrers", records).value_or(0u), 100u)
+		<< "the references to rows it lacks";
+	EXPECT_GE(store.Live().GetRowReferrerCount(FindRecord(store.Live(), tablePath), MakeRowId("Row_5")), 1u)
+		<< "Ref_0 names it (a data asset may too)";
 }
 }
+
 
 // The 5k-row table's edit commit takes 1.1-3.6 ms alone unpinned or on CCD1 in Release (2026-11-10, 9950X3D): its guard is
 // about twice the upper end, 7.2 ms (4 ms before; BenchmarkBudget.h). Development's 8 ms holds.
 TEST(RegistryBenchmarkTest, TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows)
 {
-	MeasureDataEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.2, 0.3 }, SBudget { 2.0, -1.0, 7.2, 8.0 }, true);
+	MeasureDataEdits(
+		FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.2, 0.3 },
+		SBudget { 2.0, -1.0, 7.2, 8.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDataEditsAt100kAssetsAnd500kRows)
@@ -864,6 +1012,7 @@ TEST(RegistryBenchmarkTest, DISABLED_TheDataEditsAt100kAssetsAnd500kRows)
 	MeasureDataEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.5, 1.0 }, SBudget { 2.0, -1.0, 4.0, 8.0 }, true);
 }
 
+
 namespace
 {
 // What pumping the registry frame by frame until it is idle took: each Pump (with the worker completions before it) is a
@@ -872,11 +1021,12 @@ struct SSettle
 {
 	double FirstFrameMs = 0.0;   // the frame that committed the edit (and ran a slice with what its budget left)
 	double MaxFrameMs = 0.0;
-	uint32 MaxFrame = 0u;        // which frame it was (0: the first)
+	uint32 MaxFrame = 0u;   // which frame it was (0: the first)
 	uint32 Frames = 0u;
-	double SettleMs = 0.0;       // the frames back to back, from the first Pump to idle (the test's own checks excluded)
-	uint64 Compactions = 0u;     // store compactions the frames ran (Pump compacts when idle and due)
+	double SettleMs = 0.0;     // the frames back to back, from the first Pump to idle (the test's own checks excluded)
+	uint64 Compactions = 0u;   // store compactions the frames ran (Pump compacts when idle and due)
 };
+
 
 template <typename TAfterFirst>
 SSettle PumpUntilSettled (jobs::CWorkerPool& Pool, CAssetRegistry& Registry, TAfterFirst&& AfterFirstFrame)
@@ -951,16 +1101,28 @@ void SetDistinctTagCounts (SRecordUpsert& Record)
 }
 
 // The document a generated Bench.Weapon record was gathered from (the fields its computed tag and validator read).
-std::shared_ptr<const reflect::CDataTree> MakeWeaponTree (const SRecordUpsert& Record, query_bench::SBenchWeapon& OutWeapon)
+std::shared_ptr<const reflect::CDataTree> MakeWeaponTree (
+	const SRecordUpsert& Record,
+	query_bench::SBenchWeapon& OutWeapon)
 {
 	std::vector<int64> modes;
 	for (const STagDecl& tag : Record.Tags)
 	{
-		if (tag.Key == "Damage") { OutWeapon.Damage = static_cast<float>(tag.Value.AsDouble()); }
-		else if (tag.Key == "Rate") { OutWeapon.Rate = static_cast<float>(tag.Value.AsDouble()); }
-		else if (tag.Key == "Modes") { modes.push_back(tag.Value.AsInt64()); }
+		if (tag.Key == "Damage")
+		{
+			OutWeapon.Damage = static_cast<float>(tag.Value.AsDouble());
+		}
+		else if (tag.Key == "Rate")
+		{
+			OutWeapon.Rate = static_cast<float>(tag.Value.AsDouble());
+		}
+		else if (tag.Key == "Modes")
+		{
+			modes.push_back(tag.Value.AsInt64());
+		}
 	}
-	FString text = FString::Format("$type: Bench.Weapon\nDamage: {}\nRate: {}\nModes: [", OutWeapon.Damage, OutWeapon.Rate);
+	FString text =
+		FString::Format("$type: Bench.Weapon\nDamage: {}\nRate: {}\nModes: [", OutWeapon.Damage, OutWeapon.Rate);
 	for (size_t i = 0u; i < modes.size(); ++i)
 	{
 		text.AppendFormat("{}{}", i == 0u ? "" : ", ", modes[i]);
@@ -1020,7 +1182,13 @@ std::shared_ptr<const reflect::CDataTree> MakeDeferredTableTree (const SRecordUp
  * 50k-row project, 62 edits, 11 5k-row documents parsed; Debug a fifth of the project and 3 table edits): the gate's
  * 10k column.
  */
-void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& AssetFrame, const SBudget& TableFrame, const SBudget& TableSettle,
+void MeasureDeferredEdits (
+	uint32 Assets,
+	uint32 Rows,
+	bool bMetas,
+	const SBudget& AssetFrame,
+	const SBudget& TableFrame,
+	const SBudget& TableSettle,
 	bool bJudge)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1070,13 +1238,15 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 	for (uint32 i = 0u; i < 51u; ++i)
 	{
 		SRegistryDelta edit;
-		SRecordUpsert record = query_bench::MakeDataAssetRecord(types, 7u, 20.0 + i, spec.Seed, report.Textures, report.Rows);
+		SRecordUpsert record =
+			query_bench::MakeDataAssetRecord(types, 7u, 20.0 + i, spec.Seed, report.Textures, report.Rows);
 		record.Guid = weapon.Id.Guid;
 		query_bench::SBenchWeapon expected;
 		std::shared_ptr<const reflect::CDataTree> document = MakeWeaponTree(record, expected);
 		MakePending(record, "DPS");
 		edit.RecordUpserts.push_back(std::move(record));
-		SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(edit), weaponPath, types.Weapon, reflect::InvalidTypeId, std::move(document));
+		SAssetRegistryTestAccess::QueueAnalyzed(
+			registry, std::move(edit), weaponPath, types.Weapon, reflect::InvalidTypeId, std::move(document));
 		const SSettle settle = PumpUntilSettled(pool, registry, [] {});
 		assetFrames.push_back(settle.MaxFrameMs);
 		assetSettles.push_back(settle.SettleMs);
@@ -1091,9 +1261,13 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 	}
 	EXPECT_EQ(count("type:Bench.Weapon DPS>0"), report.DataAssets) << "every computed column complete";
 	EXPECT_EQ(count(FString::Format("type:Bench.Weapon Damage={}", 20 + 50).View()), 1u);
-	Check("DataAssetEditFrameMs", GetMedian(assetFrames), AssetFrame, "ms",
-		FString::Format("(commit + deferred slice, the slowest frame of each edit, median of 51; worst {:.3f} ms; settle {:.3f} ms in {} frames; {} data assets; {} compactions)",
-			assetWorst, GetMedian(assetSettles), GetMedian(assetFrameCounts), report.DataAssets, assetCompactions).CStr(), bJudge);
+	Check(
+		"DataAssetEditFrameMs", GetMedian(assetFrames), AssetFrame, "ms",
+		FString::Format(
+			"(commit + deferred slice, the slowest frame of each edit, median of 51; worst {:.3f} ms; settle {:.3f} ms in {} frames; {} data assets; {} compactions)",
+			assetWorst, GetMedian(assetSettles), GetMedian(assetFrameCounts), report.DataAssets, assetCompactions)
+			.CStr(),
+		bJudge);
 
 	// The 5k-row table of Bench.RowDeferred.
 	const FString tablePath = query_bench::GetTablePath(0u);
@@ -1101,7 +1275,8 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 	ASSERT_TRUE(registry.Live().GetRecord(FindRecord(registry.Live(), tablePath), table));
 	const auto makeTable = [&] (int64 ChangedDamage)
 	{
-		SRecordUpsert record = query_bench::MakeTableRecord(types, 0u, 5000u, spec.Seed, report.Textures, query_bench::EBenchRows::RowDeferred);
+		SRecordUpsert record = query_bench::MakeTableRecord(
+			types, 0u, 5000u, spec.Seed, report.Textures, query_bench::EBenchRows::RowDeferred);
 		record.Guid = table.Id.Guid;
 		record.SubEntries[1234].Tags[0].Value = STagValue::FromInt64(ChangedDamage);
 		SetDistinctTagCounts(record);
@@ -1130,7 +1305,10 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 		{
 			const std::optional<SRecordId> row = view.FindRow(tableRecord, rowKeys[r].View());
 			STagValue value;
-			wrong += !row.has_value() || !view.GetTag(*row, "TagCount", value) || value.AsInt64() != static_cast<int64>(r % 4u) ? 1u : 0u;
+			wrong += !row.has_value() || !view.GetTag(*row, "TagCount", value)
+					|| value.AsInt64() != static_cast<int64>(r % 4u)
+				? 1u
+				: 0u;
 		}
 		return wrong;
 	};
@@ -1152,7 +1330,8 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 		std::shared_ptr<const reflect::CDataTree> document = MakeDeferredTableTree(record);
 		MakePending(record, "TagCount");
 		edit.RecordUpserts.push_back(std::move(record));
-		SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(edit), tablePath, reflect::core_types::Get().DataTable, types.RowDeferred,
+		SAssetRegistryTestAccess::QueueAnalyzed(
+			registry, std::move(edit), tablePath, reflect::core_types::Get().DataTable, types.RowDeferred,
 			std::move(document));
 		uint32 pendingAfterFirst = ~0u;
 		bool bTablePendingAfterFirst = false;
@@ -1176,27 +1355,43 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 		}
 		EXPECT_EQ(count(tagCountQuery.View()), 5000u) << "every computed tag after settle, edit " << i;
 		EXPECT_EQ(countWrongTagCounts(), 0u) << "each row's own computed tag after settle, edit " << i;
-		EXPECT_EQ(count(FString::Format("rows table:{} Damage={}", query_bench::GetTableName(0u), 10000000 + i).View()), 1u) << i;
+		EXPECT_EQ(
+			count(FString::Format("rows table:{} Damage={}", query_bench::GetTableName(0u), 10000000 + i).View()), 1u)
+			<< i;
 		EXPECT_FALSE(HasAnyFlags(flagsOf(tableRecordOf()), ERecordFlags::TagsPending)) << i;
 		uint32 pendingRows = 0u;
-		registry.Live().ForEachSubEntry(tableRecordOf(), [&] (SRecordId Sub) { pendingRows += HasAnyFlags(flagsOf(Sub), ERecordFlags::TagsPending) ? 1u : 0u; });
+		registry.Live().ForEachSubEntry(
+			tableRecordOf(),
+			[&] (SRecordId Sub) { pendingRows += HasAnyFlags(flagsOf(Sub), ERecordFlags::TagsPending) ? 1u : 0u; });
 		EXPECT_EQ(pendingRows, 0u) << i;
 	}
 	EXPECT_EQ(count("is:broken-ref dir:/Project/Bench/Referrers"), 100u) << "the references to rows it lacks";
-	Check("FiveThousandRowTableEditFrameMs", GetMedian(tableFrames), TableFrame, "ms",
-		FString::Format("(commit or deferred slice + follow-up commit, the slowest frame of each edit, median of {}; worst {:.3f} ms in frame {}; "
-			"first frame {:.3f} ms; settle {:.2f} ms in {} frames; {} compactions)", tableEdits, tableWorst, worstFrame + 1u, GetMedian(firstFrames),
-			GetMedian(tableSettles), GetMedian(tableFrameCounts), tableCompactions).CStr(), bJudge);
+	Check(
+		"FiveThousandRowTableEditFrameMs", GetMedian(tableFrames), TableFrame, "ms",
+		FString::Format(
+			"(commit or deferred slice + follow-up commit, the slowest frame of each edit, median of {}; worst {:.3f} ms in frame {}; "
+			"first frame {:.3f} ms; settle {:.2f} ms in {} frames; {} compactions)",
+			tableEdits, tableWorst, worstFrame + 1u, GetMedian(firstFrames), GetMedian(tableSettles),
+			GetMedian(tableFrameCounts), tableCompactions).CStr(),
+		bJudge);
 	// The frame above sits at the slice deadline by construction (FrameBudgetMs less the margin), so a slower deferred
 	// step adds frames rather than moving it: the settle time (the sum of the edit's frames) shows it, judged by its
 	// guard; the first frame and the frame count are reported.
-	Check("FiveThousandRowTableSettleMs", GetMedian(tableSettles), TableSettle, "ms",
-		FString::Format("(from the commit to the computed column published, every frame, median of {})", tableEdits).CStr(), bJudge);
-	Check("FiveThousandRowTableFirstFrameMs", GetMedian(firstFrames), SBudget {}, "ms", "(the commit's frame, median)", false);
-	Check("FiveThousandRowTableFrames", GetMedian(tableFrameCounts), SBudget {}, "frames", "(frames until settled, median)", false);
+	Check(
+		"FiveThousandRowTableSettleMs", GetMedian(tableSettles), TableSettle, "ms",
+		FString::Format("(from the commit to the computed column published, every frame, median of {})", tableEdits)
+			.CStr(),
+		bJudge);
+	Check(
+		"FiveThousandRowTableFirstFrameMs", GetMedian(firstFrames), SBudget {}, "ms", "(the commit's frame, median)",
+		false);
+	Check(
+		"FiveThousandRowTableFrames", GetMedian(tableFrameCounts), SBudget {}, "frames",
+		"(frames until settled, median)", false);
 	registry.ShutDown();
 }
 }
+
 
 // Both meet §5.11's 2 ms per frame. The 5k-row table's first frame commits it TagsPending (its rows re-upserted in place:
 // 0.8-1.3 ms, the edges compared by one hash; the step's start 0.2 ms) and its slice takes what the frame budget leaves
@@ -1216,14 +1411,16 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 // settle up to 12.4 ms, so 24 ms.
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows)
 {
-	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 10.0, 11.0 },
-		SBudget { -1.0, -1.0, 24.0, 30.0 }, true);
+	MeasureDeferredEdits(
+		FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 },
+		SBudget { 2.0, -1.0, 10.0, 11.0 }, SBudget { -1.0, -1.0, 24.0, 30.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows)
 {
-	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, SBudget { -1.0, -1.0, 15.0, 30.0 },
-		true);
+	MeasureDeferredEdits(
+		100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 },
+		SBudget { -1.0, -1.0, 15.0, 30.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt1MAssetsAnd5MRows)

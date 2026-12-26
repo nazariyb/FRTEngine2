@@ -51,15 +51,17 @@ namespace
 {
 using frt::test::registry::CTemplateCopy;
 
+
 struct SPipelineRun
 {
 	std::unique_ptr<CRegistryStore> Store = std::make_unique<CRegistryStore>();
 	std::unique_ptr<CRulesEngine> Rules;
-	std::vector<SDiagnostic> Diagnostics;       // everything the producers reported, for the checks
+	std::vector<SDiagnostic> Diagnostics;   // everything the producers reported, for the checks
 	uint32 Files = 0u;
 	uint32 Analyzed = 0u;
 	double Milliseconds = 0.0;
 };
+
 
 // Groups diagnostics by Subject into one SProblemsSet each, under Source.
 void AddProblems (SRegistryDelta& Delta, EProblemSource Source, const std::vector<SDiagnostic>& Diagnostics)
@@ -154,11 +156,13 @@ SPipelineRun RunPipeline (const CMountTable& Mounts, uint32 Threads)
 				FStringView relative;
 				EXPECT_TRUE(SplitMountPath(metaPath, mountName, relative)) << metaPath.CStr();
 				const std::optional<std::filesystem::path> absolute = mount.ToAbsolute(relative);
-				const std::optional<std::vector<uint8>> bytes = absolute ? platform::ReadFileBytesUncached(*absolute) : std::nullopt;
+				const std::optional<std::vector<uint8>> bytes =
+					absolute ? platform::ReadFileBytesUncached(*absolute) : std::nullopt;
 				EXPECT_TRUE(bytes.has_value()) << metaPath.CStr();
 				if (bytes.has_value())
 				{
-					const FStringView text(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()));
+					const FStringView text(
+						reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()));
 					ParseMeta(text, meta.emplace());
 					metaHash = HashMetaBytes(text);
 					EXPECT_EQ(meta->State, EMetaParseState::Ok) << metaPath.CStr();
@@ -166,13 +170,18 @@ SPipelineRun RunPipeline (const CMountTable& Mounts, uint32 Threads)
 					{
 						if (row.MountPath == metaPath)
 						{
-							row.Meta = SFileMetaState { meta->State == EMetaParseState::Ok ? EMetaState::Paired : EMetaState::Broken, metaHash };
+							row.Meta = SFileMetaState {
+								meta->State == EMetaParseState::Ok ? EMetaState::Paired : EMetaState::Broken,
+								metaHash
+							};
 						}
 					}
 				}
 			}
-			const SAssetMeta* metaValues = meta.has_value() && meta->State == EMetaParseState::Ok ? &meta->Meta : nullptr;
-			const SEffectiveFileSettings settings = rules.ResolveFile(*folder.Scope, path, SFileFacts { reflect::InvalidTypeId, metaValues }, false);
+			const SAssetMeta* metaValues =
+				meta.has_value() && meta->State == EMetaParseState::Ok ? &meta->Meta : nullptr;
+			const SEffectiveFileSettings settings =
+				rules.ResolveFile(*folder.Scope, path, SFileFacts { reflect::InvalidTypeId, metaValues }, false);
 			SFileUpsert row;
 			row.MountPath = path;
 			row.Size = file.Size;
@@ -198,16 +207,20 @@ SPipelineRun RunPipeline (const CMountTable& Mounts, uint32 Threads)
 					{
 						row.ContentHash = result.ContentHash;
 					}
-					RemoveSubEntries(result, path, [&] (reflect::TypeId Type) { return rules.IsTypeIncluded(*folder.Scope, Type); });
+					RemoveSubEntries(
+						result, path, [&] (reflect::TypeId Type) { return rules.IsTypeIncluded(*folder.Scope, Type); });
 					// The meta's SubAssets over Analyze's sub-entries, as the registry service applies them before the
 					// upsert (AssetImporter.h): since M9a's model-materials content, Demo's three model metas remap their
 					// imported materials to the _mat<N> documents.
 					if (metaValues != nullptr)
 					{
-						ApplySubAssetOverrides(result, *input, *metaValues, rules.GetMetaProvenance(*folder.Scope, path));
+						ApplySubAssetOverrides(
+							result, *input, *metaValues, rules.GetMetaProvenance(*folder.Scope, path));
 					}
 					run.Diagnostics.insert(run.Diagnostics.end(), result.Diagnostics.begin(), result.Diagnostics.end());
-					AppendRecordUpsert(std::move(result), settings, path, delta, metaValues != nullptr ? metaValues->Guid : SGuid {}, metaValues);
+					AppendRecordUpsert(
+						std::move(result), settings, path, delta, metaValues != nullptr ? metaValues->Guid : SGuid {},
+						metaValues);
 				}
 			}
 			else if (settings.Class == EFileClass::Unclaimed)
@@ -225,7 +238,8 @@ SPipelineRun RunPipeline (const CMountTable& Mounts, uint32 Threads)
 	for (const auto& [path, bQuiet] : unclaimedCandidates)
 	{
 		SFileData data;
-		if (const std::optional<uint32> row = view.FindFileExact(path); row && view.GetFile(*row, data) && data.Class == EFileClass::Unclaimed)
+		if (const std::optional<uint32> row = view.FindFileExact(path);
+			row && view.GetFile(*row, data) && data.Class == EFileClass::Unclaimed)
 		{
 			unclaimed.push_back(SUnclaimedFile { path.View(), bQuiet });
 		}
@@ -251,11 +265,13 @@ FString Describe (const std::vector<SDiagnostic>& Diagnostics)
 	FString text;
 	for (const SDiagnostic& diagnostic : Diagnostics)
 	{
-		text.AppendFormat("\n  {} {} {}: {}", FormatDiagnosticCode(diagnostic.Code), GetSeverityName(diagnostic.Severity), diagnostic.Subject,
-			diagnostic.Message);
+		text.AppendFormat(
+			"\n  {} {} {}: {}", FormatDiagnosticCode(diagnostic.Code), GetSeverityName(diagnostic.Severity),
+			diagnostic.Subject, diagnostic.Message);
 	}
 	return text;
 }
+
 
 // What the copied files say: per type, how many files claim it by extension, a `.frt` document by its `$type` header
 // (the Demo has no rule that changes an importer), and how many glTF buffers there are.
@@ -265,6 +281,7 @@ struct SExpected
 	uint32 Buffers = 0u;
 };
 
+
 SExpected CountByExtension (const CTemplateCopy& Copy)
 {
 	SExpected expected;
@@ -273,7 +290,8 @@ SExpected CountByExtension (const CTemplateCopy& Copy)
 		std::error_code ec;
 		for (std::filesystem::recursive_directory_iterator it(Root, ec), end; it != end; it.increment(ec))
 		{
-			const FString relative = FString::FromPath(std::filesystem::relative(it->path(), Root, ec), EPathStyle::Generic);
+			const FString relative =
+				FString::FromPath(std::filesystem::relative(it->path(), Root, ec), EPathStyle::Generic);
 			if (bEngine && relative.StartsWith("Shaders"))
 			{
 				it.disable_recursion_pending();   // Core/Config/Assets.yml excludes /Engine/Shaders/**
@@ -289,8 +307,9 @@ SExpected CountByExtension (const CTemplateCopy& Copy)
 				++expected.Buffers;
 				continue;
 			}
-			if (bEngine && relative.StartsWith("Fonts/") && (name.View().EndsWith<ESearchCase::IgnoreCase>(".ttf")
-				|| name.View().EndsWith<ESearchCase::IgnoreCase>(".otf")))
+			if (bEngine && relative.StartsWith("Fonts/")
+				&& (name.View().EndsWith<ESearchCase::IgnoreCase>(".ttf")
+					|| name.View().EndsWith<ESearchCase::IgnoreCase>(".otf")))
 			{
 				++expected.Records[reflect::core_types::Get().Raw];   // Scan.Raw in the engine file
 				continue;
@@ -303,7 +322,8 @@ SExpected CountByExtension (const CTemplateCopy& Copy)
 				if (name.View().EndsWith<ESearchCase::IgnoreCase>(".frt"))
 				{
 					const std::optional<FString> text = platform::ReadFileText(it->path());
-					const reflect::SDocumentHeader header = reflect::ScanDocumentHeader(text.has_value() ? text->View() : FStringView());
+					const reflect::SDocumentHeader header =
+						reflect::ScanDocumentHeader(text.has_value() ? text->View() : FStringView());
 					EXPECT_TRUE(header.bTypeFirst) << relative.CStr();
 					++expected.Records[reflect::CTypeRegistry::Get().Find(header.Type).Type];
 					continue;
@@ -326,7 +346,8 @@ std::set<FString> FilesOf (const CRegistryView& View, const std::vector<SRecordI
 		if (View.GetRecord(record, data))
 		{
 			const uint32 hash = data.MountPath.View().Find('#');
-			files.insert(FString(hash == FStringView::NotFound ? data.MountPath.View() : data.MountPath.View().Left(hash)));
+			files.insert(
+				FString(hash == FStringView::NotFound ? data.MountPath.View() : data.MountPath.View().Left(hash)));
 		}
 	}
 	return files;
@@ -342,7 +363,9 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 
 	SPipelineRun run = RunPipeline(copy.Mounts, 4u);
 	const CRegistryView& view = run.Store->Live();
-	std::printf("[ PERF     ] Demo pipeline, cold: %u files, %u analyzed, %.1f ms (4 threads)\n", run.Files, run.Analyzed, run.Milliseconds);
+	std::printf(
+		"[ PERF     ] Demo pipeline, cold: %u files, %u analyzed, %.1f ms (4 threads)\n", run.Files, run.Analyzed,
+		run.Milliseconds);
 
 	// No rule problem, nothing unclaimed that is not quiet, no error anywhere.
 	std::vector<SDiagnostic> bad;
@@ -377,14 +400,19 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 			}
 		});
 	});
-	EXPECT_TRUE(unresolved.empty()) << unresolved.size() << " unresolved, e.g. " << (unresolved.empty() ? "" : unresolved[0].CStr());
+	EXPECT_TRUE(unresolved.empty()) << unresolved.size() << " unresolved, e.g. "
+		<< (unresolved.empty() ? "" : unresolved[0].CStr());
 
 	// The records per type are the files that claim it, and every buffer is a companion.
 	const SExpected expected = CountByExtension(copy);
-	for (const reflect::TypeId type : { reflect::core_types::Get().Texture, reflect::core_types::Get().Model, reflect::core_types::Get().Material, reflect::core_types::Get().InputActionMap,
-		reflect::core_types::Get().InputAction, reflect::core_types::Get().Raw })
+	for (const reflect::TypeId type : {
+		reflect::core_types::Get().Texture, reflect::core_types::Get().Model, reflect::core_types::Get().Material,
+		reflect::core_types::Get().InputActionMap, reflect::core_types::Get().InputAction,
+		reflect::core_types::Get().Raw
+	})
 	{
-		EXPECT_EQ(records[type], expected.Records.contains(type) ? expected.Records.at(type) : 0u) << FString(GetTypeName(type)).CStr();
+		EXPECT_EQ(records[type], expected.Records.contains(type) ? expected.Records.at(type) : 0u)
+			<< FString(GetTypeName(type)).CStr();
 	}
 	EXPECT_GT(records[reflect::core_types::Get().Texture], 0u);
 	EXPECT_EQ(records[reflect::core_types::Get().Model], 6u);
@@ -413,14 +441,17 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 
 	// The engine's and the project's snapshots, written and loaded back together, dump the same.
 	const std::filesystem::path engineSnapshot = copy.Tree.EngineDir() / "Local" / "Registry" / "Engine.snapshot";
-	const std::filesystem::path projectSnapshot = copy.Tree.ProjectDir() / "Local" / "Assets" / "AssetRegistry.snapshot";
+	const std::filesystem::path projectSnapshot =
+		copy.Tree.ProjectDir() / "Local" / "Assets" / "AssetRegistry.snapshot";
 	const SGuid engineId = SGuid::NewRandom();
 	const SGuid projectId = SGuid::NewRandom();
 	const MountId engineMounts[] = { EngineMountId };
 	const MountId projectMounts[] = { ProjectMountId };
 	FString error;
-	ASSERT_TRUE(WriteSnapshot(view, engineMounts, engineSnapshot, engineId, run.Rules->GetRulesBasis(false), &error)) << error.CStr();
-	ASSERT_TRUE(WriteSnapshot(view, projectMounts, projectSnapshot, projectId, run.Rules->GetRulesBasis(true), &error)) << error.CStr();
+	ASSERT_TRUE(WriteSnapshot(view, engineMounts, engineSnapshot, engineId, run.Rules->GetRulesBasis(false), &error))
+		<< error.CStr();
+	ASSERT_TRUE(WriteSnapshot(view, projectMounts, projectSnapshot, projectId, run.Rules->GetRulesBasis(true), &error))
+		<< error.CStr();
 	std::vector<SMountUpsert> mountUpserts;
 	for (const SMount& mount : copy.Mounts.GetMounts())
 	{
@@ -445,20 +476,27 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 	// Text queries answer what the files say.
 	std::vector<SRecordId> found;
 	SDiagnostic queryError;
-	EXPECT_EQ(view.RunText("type:Texture", found, &queryError), std::optional<uint32>(records[reflect::core_types::Get().Texture])) << queryError.Message.CStr();
+	EXPECT_EQ(
+		view.RunText("type:Texture", found, &queryError),
+		std::optional<uint32>(records[reflect::core_types::Get().Texture]))
+		<< queryError.Message.CStr();
 	EXPECT_EQ(view.RunText("type:Model", found, &queryError), std::optional<uint32>(6u)) << queryError.Message.CStr();
 	EXPECT_EQ(FilesOf(view, found).size(), 6u);
-	EXPECT_EQ(view.RunText("type:InputActionMap", found, &queryError), std::optional<uint32>(records[reflect::core_types::Get().InputActionMap]));
+	EXPECT_EQ(
+		view.RunText("type:InputActionMap", found, &queryError),
+		std::optional<uint32>(records[reflect::core_types::Get().InputActionMap]));
 
 	// ref: a texture - exactly the sources whose text names it (the glTF's image URI, the material document's texture).
 	constexpr FStringLiteral Texture = "/Project/Models/Duck/DuckCM.png";
 	std::set<FString> naming;
 	{
 		std::error_code ec;
-		for (std::filesystem::recursive_directory_iterator it(copy.Tree.ProjectContent(), ec), end; it != end; it.increment(ec))
+		for (std::filesystem::recursive_directory_iterator it(copy.Tree.ProjectContent(), ec), end; it != end;
+			it.increment(ec))
 		{
 			const FString name = FString::FromPath(it->path().filename(), EPathStyle::Generic);
-			if (!name.View().EndsWith<ESearchCase::IgnoreCase>(".gltf") && !name.View().EndsWith<ESearchCase::IgnoreCase>(".frt"))
+			if (!name.View().EndsWith<ESearchCase::IgnoreCase>(".gltf")
+				&& !name.View().EndsWith<ESearchCase::IgnoreCase>(".frt"))
 			{
 				continue;
 			}
@@ -470,9 +508,11 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 		}
 	}
 	ASSERT_FALSE(naming.empty());
-	EXPECT_TRUE(view.RunText(FString::Format("ref:{}", Texture).View(), found, &queryError).has_value()) << queryError.Message.CStr();
+	EXPECT_TRUE(view.RunText(FString::Format("ref:{}", Texture).View(), found, &queryError).has_value())
+		<< queryError.Message.CStr();
 	EXPECT_EQ(FilesOf(view, found), naming);
-	ASSERT_TRUE(view.RunText("dep:/Project/Models/Duck/Duck.gltf", found, &queryError).has_value()) << queryError.Message.CStr();
+	ASSERT_TRUE(view.RunText("dep:/Project/Models/Duck/Duck.gltf", found, &queryError).has_value())
+		<< queryError.Message.CStr();
 	EXPECT_TRUE(FilesOf(view, found).contains(FString(Texture)));
 }
 

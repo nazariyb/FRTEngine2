@@ -16,10 +16,10 @@ namespace frt::config
 // Weakest to strongest. A key present in a later layer wins over the same key earlier.
 enum class EConfigLayer : int32
 {
-	Engine = 0, // Core/Config/Engine.ini      - shipped defaults, tracked
-	Project,    // <project>/Config/Game.ini   - per-project overrides, tracked
-	User,       // <project>/Local/UserSettings.ini - written by the running game, untracked
-	CommandLine,// -Section:Key=Value arguments  - never saved
+	Engine = 0,    // Core/Config/Engine.ini      - shipped defaults, tracked
+	Project,       // <project>/Config/Game.ini   - per-project overrides, tracked
+	User,          // <project>/Local/UserSettings.ini - written by the running game, untracked
+	CommandLine,   // -Section:Key=Value arguments  - never saved
 	Count,
 };
 
@@ -85,22 +85,22 @@ public:
 	// The spellings people actually type: true/1/yes/on, false/0/no/off, in any case. Anything
 	// else is treated as absent rather than as false, so a typo keeps the default instead of
 	// silently disabling a feature.
-	template <typename T> requires std::same_as<T, bool>
+	template <typename T>
+		requires std::same_as<T, bool>
 	bool Get (FStringView Section, FStringView Key, T Default) const
 	{
 		const FString* raw = FindValue(Section, Key);
 		return raw != nullptr ? raw->TryParseBool().value_or(Default) : Default;
 	}
+
 	int32 Get (FStringView Section, FStringView Key, int32 Default) const;
 	uint32 Get (FStringView Section, FStringView Key, uint32 Default) const;
 	float Get (FStringView Section, FStringView Key, float Default) const;
 	FString Get (FStringView Section, FStringView Key, FStringView Default) const;
 
-	template <typename T> requires std::same_as<T, bool>
-	void Set (FStringView Section, FStringView Key, T Value)
-	{
-		SetValue(Section, Key, Value ? "true" : "false");
-	}
+	template <typename T>
+		requires std::same_as<T, bool>
+	void Set (FStringView Section, FStringView Key, T Value) { SetValue(Section, Key, Value ? "true" : "false"); }
 	void Set (FStringView Section, FStringView Key, int32 Value);
 	void Set (FStringView Section, FStringView Key, uint32 Value);
 	void Set (FStringView Section, FStringView Key, float Value);
@@ -122,7 +122,7 @@ public:
 		}
 
 		// TryParse is case-insensitive by default, matching the rest of the format.
-		E parsed{};
+		E parsed {};
 		return enum_::TryParse<E>(*raw, &parsed) ? parsed : Default;
 	}
 
@@ -144,7 +144,8 @@ public:
 		requires (!enum_::ReflectedEnum<E>)
 	E Get (FStringView Section, FStringView Key, E Default) const
 	{
-		static_assert(enum_::ReflectedEnum<E>,
+		static_assert(
+			enum_::ReflectedEnum<E>,
 			"Config enums must be reflected so they can round-trip by name - "
 			"add FRT_DECLARE_ENUM_REFLECTION for this type.");
 		return Default;

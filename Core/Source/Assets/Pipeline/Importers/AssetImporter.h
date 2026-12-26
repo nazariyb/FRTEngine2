@@ -59,6 +59,7 @@ namespace frt::platform
 struct SModuleImage;
 }
 
+
 namespace frt::reflect
 {
 class CDataTree;
@@ -73,6 +74,7 @@ struct SAssetMeta;
 class CTreeCache;
 struct SDocumentTimings;
 
+
 /**
  * What an Analyze may use beyond the file (M5): the rules engine's Types filter for the file's folder (the Document
  * importer routes a document whose type the filter excludes without parsing it, decision 3), the binary tree cache (§5.5:
@@ -86,18 +88,22 @@ struct SDocumentTimings;
 struct SAnalyzeContext
 {
 	const void* FilterUser = nullptr;
-	bool (*IsTypeIncluded) (const void* User, reflect::TypeId Type) = nullptr;
+	bool (*IsTypeIncluded)(const void* User, reflect::TypeId Type) = nullptr;
 	CTreeCache* TreeCache = nullptr;
 	const reflect::SValidateLookup* Lookup = nullptr;
-	SDocumentTimings* Timings = nullptr;     // benchmarks: where the Document importer's Analyze spends its time
+	SDocumentTimings* Timings = nullptr;   // benchmarks: where the Document importer's Analyze spends its time
 	// The registry's mount table (RunAnalyze's; appended, so the members before it keep their offsets), so an Analyze that
 	// stats a file of another mount than its own - Model.Blender's check of the inputs a label index entry records (M9c
 	// decision 28) - finds it in every host, AssetTool's included, where no process-wide table (paths::SetMountTable) is
 	// installed. Immutable, and alive while the registry runs any Analyze, so every worker may read it. Null: none.
 	const CMountTable* Mounts = nullptr;
 
-	[[nodiscard]] bool Includes (reflect::TypeId Type) const { return IsTypeIncluded == nullptr || IsTypeIncluded(FilterUser, Type); }
+	[[nodiscard]] bool Includes (reflect::TypeId Type) const
+	{
+		return IsTypeIncluded == nullptr || IsTypeIncluded(FilterUser, Type);
+	}
 };
+
 
 /**
  * The file to analyze. FileMountPath is its mount path as spelled on disk ("/Project/Models/Duck/Duck.gltf");
@@ -113,8 +119,11 @@ struct SAnalyzeInput
 	const SAnalyzeContext* Context = nullptr;   // null: as an SAnalyzeContext with every member null
 
 	// nullopt when FileMountPath is not a well-formed file mount path of Mount.
-	[[nodiscard]] FRT_CORE_API static std::optional<SAnalyzeInput> FromMount (const SMount& Mount, FStringView FileMountPath);
+	[[nodiscard]] FRT_CORE_API static std::optional<SAnalyzeInput> FromMount (
+		const SMount& Mount,
+		FStringView FileMountPath);
 };
+
 
 /**
  * What Analyze found. AssetType and Type are the record's asset type and reflected type (the importer's main type for
@@ -131,15 +140,15 @@ struct SAnalyzeInput
  */
 struct SAnalyzeResult
 {
-	reflect::TypeId Type = reflect::InvalidTypeId;                 // reflected; Invalid: frt.Unknown
-	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;         // Invalid: GetDefaultAssetType(Type)
+	reflect::TypeId Type = reflect::InvalidTypeId;          // reflected; Invalid: frt.Unknown
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;   // Invalid: GetDefaultAssetType(Type)
 	EImportStatus Status = EImportStatus::NotAnalyzed;
 	ERecordFlags Flags = ERecordFlags::None;
-	FString PrimaryName;                       // set with ERecordFlags::Primary (input maps)
+	FString PrimaryName;   // set with ERecordFlags::Primary (input maps)
 	std::vector<STagDecl> Tags;
 	std::vector<SSubEntryDecl> SubEntries;
 	std::vector<SEdgeDecl> Edges;
-	std::vector<FString> Companions;           // mount paths, no duplicates
+	std::vector<FString> Companions;   // mount paths, no duplicates
 	std::vector<SDiagnostic> Diagnostics;
 	std::optional<hash::SContentHash> ContentHash;
 	bool bSourceChanged = false;
@@ -159,6 +168,7 @@ struct SAnalyzeResult
 
 	void Reset () noexcept { *this = SAnalyzeResult {}; }
 };
+
 
 /**
  * One importer (§7.2). GetInfo is its ImporterTable row. Analyze fills Out (which the caller reset and gave the main
@@ -180,12 +190,14 @@ public:
 	virtual ~IAssetImporter () = default;
 	[[nodiscard]] virtual const SImporterDesc& GetInfo () const noexcept = 0;
 	virtual bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const = 0;
+
 	// The builder per (sub)asset of Analysis (appended to Out). Safe on workers.
 	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const
 	{
 		(void)Analysis;
 		(void)Out;
 	}
+
 	// Only importers that declare a Translate step override it (a step like a builder's, through the same context). It reads
 	// only its source and the files it names: GetUpstream and GetIntermediate answer it Missing, with BUILD001, so it never
 	// returns NeedInputs (one that does fails, with BUILD001).
@@ -197,6 +209,7 @@ public:
 		return EBuildResult::Failed;
 	}
 };
+
 
 /**
  * The registrar member SGameTypeRegistrar::Importers (SImporterRegistrar, Engine/GameTypes.h) for the module Context
@@ -238,7 +251,10 @@ FRT_CORE_API bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSett
  * FileMountPath#label) go with it. A sub-entry removed by hand would leave edges from a SubId the record does not
  * declare, which the store drops with a contract violation. The caller does this before AppendRecordUpsert.
  */
-FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunctionRef<bool (reflect::TypeId)> Keep);
+FRT_CORE_API void RemoveSubEntries (
+	SAnalyzeResult& Result,
+	FStringView FileMountPath,
+	TFunctionRef<bool(reflect::TypeId)> Keep);
 
 /**
  * The file's meta `SubAssets` (§3.2, §4.3) over Analyze's sub-entries, after RemoveSubEntries and before
@@ -260,7 +276,11 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  * caller's AreLabelsUnknown, taken before RemoveSubEntries) a label it has no sub-entry for is no warning (M9c, decision
  * 30). Safe on workers.
  */
-FRT_CORE_API void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile,
+FRT_CORE_API void ApplySubAssetOverrides (
+	SAnalyzeResult& Result,
+	const SAnalyzeInput& In,
+	const SAssetMeta& Meta,
+	FStringView MetaFile,
 	bool bLabelsUnknown = false);
 /**
  * Whether Analyze left the record's labels unknown (M9c, decision 30): no sub-entry, and LabelsPending (its export not made)
@@ -280,10 +300,20 @@ FRT_CORE_API void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyze
  * file's Validation: overrides to Result.Diagnostics first (CRulesEngine::ApplyValidation with the file's folder
  * scope), as it does for the scan's and RULE002 diagnostics.
  */
-FRT_CORE_API void AppendRecordUpsert (const SAnalyzeResult& Result, const SEffectiveFileSettings& Settings, FStringView FileMountPath, SRegistryDelta& Delta,
-	const SGuid& Guid = SGuid {}, const SAssetMeta* Meta = nullptr);
-FRT_CORE_API void AppendRecordUpsert (SAnalyzeResult&& Result, const SEffectiveFileSettings& Settings, FStringView FileMountPath, SRegistryDelta& Delta,
-	const SGuid& Guid = SGuid {}, const SAssetMeta* Meta = nullptr);
+FRT_CORE_API void AppendRecordUpsert (
+	const SAnalyzeResult& Result,
+	const SEffectiveFileSettings& Settings,
+	FStringView FileMountPath,
+	SRegistryDelta& Delta,
+	const SGuid& Guid = SGuid {},
+	const SAssetMeta* Meta = nullptr);
+FRT_CORE_API void AppendRecordUpsert (
+	SAnalyzeResult&& Result,
+	const SEffectiveFileSettings& Settings,
+	FStringView FileMountPath,
+	SRegistryDelta& Delta,
+	const SGuid& Guid = SGuid {},
+	const SAssetMeta* Meta = nullptr);
 
 /**
  * The schema-free scan of §5.5 step 4 over a parsed document, run on every CDataTree an importer produces (the

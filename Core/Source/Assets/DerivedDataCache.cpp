@@ -43,7 +43,8 @@ constexpr uint8 ValueMagic[4] = { 'F', 'R', 'T', 'V' };
 // revisions therefore never read, judge corrupt and delete each other's files; a manifest or record
 // of another revision inside this store is damage like any other.
 constexpr uint32 LayoutRevision = 1u;
-static_assert(DdcFormat == FStringView("FRT-DDC 1") && LayoutRevision == 1u,
+static_assert(
+	DdcFormat == FStringView("FRT-DDC 1") && LayoutRevision == 1u,
 	"A layout change bumps FORMAT (DdcFormat) and LayoutRevision together");
 constexpr uint32 ManifestVersion = LayoutRevision;
 constexpr uint32 RecordVersion = LayoutRevision;
@@ -127,7 +128,8 @@ int64 NowFileTime () noexcept
 
 int64 NowUnixMicroseconds () noexcept
 {
-	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
+		.count();
 }
 
 int64 FileTimeToUnixMicroseconds (int64 FileTime) noexcept
@@ -138,16 +140,17 @@ int64 FileTimeToUnixMicroseconds (int64 FileTime) noexcept
 // Days since 1970-01-01 (UTC) of a time in Unix microseconds.
 int64 ToUnixDay (int64 UnixMicroseconds) noexcept
 {
-	const auto days = std::chrono::floor<std::chrono::days>(std::chrono::sys_time<std::chrono::microseconds>(
-		std::chrono::microseconds(UnixMicroseconds)));
+	const auto days = std::chrono::floor<std::chrono::days>(
+		std::chrono::sys_time<std::chrono::microseconds>(std::chrono::microseconds(UnixMicroseconds)));
 	return days.time_since_epoch().count();
 }
 
 // "yyyymmdd" of a day number.
 FString FormatDay (int64 UnixDay)
 {
-	const std::chrono::year_month_day date{ std::chrono::sys_days(std::chrono::days(UnixDay)) };
-	return FString::Format("{:04}{:02}{:02}", static_cast<int32>(date.year()), static_cast<uint32>(date.month()),
+	const std::chrono::year_month_day date { std::chrono::sys_days(std::chrono::days(UnixDay)) };
+	return FString::Format(
+		"{:04}{:02}{:02}", static_cast<int32>(date.year()), static_cast<uint32>(date.month()),
 		static_cast<uint32>(date.day()));
 }
 
@@ -165,7 +168,9 @@ std::optional<int64> ParseDay (FStringView Text)
 	{
 		return std::nullopt;
 	}
-	const std::chrono::year_month_day date{ std::chrono::year(*year), std::chrono::month(*month), std::chrono::day(*day) };
+	const std::chrono::year_month_day date {
+		std::chrono::year(*year), std::chrono::month(*month), std::chrono::day(*day)
+	};
 	if (!date.ok())
 	{
 		return std::nullopt;
@@ -176,8 +181,8 @@ std::optional<int64> ParseDay (FStringView Text)
 // "<40 hex digits>.<Extension>" -> the hash; nullopt for any other name.
 std::optional<hash::SContentHash> ParseHashFileName (FStringView Name, FStringView Extension)
 {
-	if (Name.Len() != hash::SContentHash::TextLength + 1u + Extension.Len() || Name[hash::SContentHash::TextLength] != '.'
-		|| !Name.EndsWith(Extension))
+	if (Name.Len() != hash::SContentHash::TextLength + 1u + Extension.Len()
+		|| Name[hash::SContentHash::TextLength] != '.' || !Name.EndsWith(Extension))
 	{
 		return std::nullopt;
 	}
@@ -209,15 +214,20 @@ EReadResult ReadWholeFile (const std::filesystem::path& Path, std::vector<uint8>
 
 // EnumerateDirectory's result, except that a directory that does not exist (or no longer does) is
 // listed completely: it has no entries. False only when one that exists could not be listed in full.
-bool ListDirectory (const std::filesystem::path& Directory, TFunctionRef<void (const platform::SDirectoryEntry&)> OnEntry)
+bool ListDirectory (
+	const std::filesystem::path& Directory,
+	TFunctionRef<void(const platform::SDirectoryEntry&)> OnEntry)
 {
-	return platform::EnumerateDirectory(Directory, [&OnEntry] (const platform::SDirectoryEntry& Entry) { OnEntry(Entry); })
+	return platform::EnumerateDirectory(
+		Directory, [&OnEntry] (const platform::SDirectoryEntry& Entry) { OnEntry(Entry); })
 		|| !platform::Stat(Directory).has_value();
 }
 
 // Calls OnFile(path, stat) for every file below Directory, depth first; links are not followed.
 // False when some directory below could not be listed in full, so some files were not visited.
-bool WalkFiles (const std::filesystem::path& Directory, TFunctionRef<void (const std::filesystem::path&, const platform::SFileStat&)> OnFile)
+bool WalkFiles (
+	const std::filesystem::path& Directory,
+	TFunctionRef<void(const std::filesystem::path&, const platform::SFileStat&)> OnFile)
 {
 	std::vector<std::filesystem::path> subdirectories;
 	bool bComplete = ListDirectory(Directory, [&] (const platform::SDirectoryEntry& Entry)
@@ -281,7 +291,8 @@ void AppendInput (std::vector<uint8>& Out, const SDdcInput& Input)
 
 bool ReadInput (CByteReader& Reader, SDdcInput& Out)
 {
-	return Reader.ReadText(Out.Kind) && Reader.ReadText(Out.Name) && Reader.ReadHash(Out.Hash) && Reader.ReadVarint(Out.Size);
+	return Reader.ReadText(Out.Kind) && Reader.ReadText(Out.Name) && Reader.ReadHash(Out.Hash)
+		&& Reader.ReadVarint(Out.Size);
 }
 
 std::vector<uint8> EncodeManifest (const hash::SContentHash& StaticKey, std::span<const SDdcManifestMatch> Sets)
@@ -304,7 +315,9 @@ std::vector<uint8> EncodeManifest (const hash::SContentHash& StaticKey, std::spa
 	return bytes;
 }
 
-std::optional<std::vector<SDdcManifestMatch>> ParseManifest (std::span<const uint8> Bytes, const hash::SContentHash& StaticKey)
+std::optional<std::vector<SDdcManifestMatch>> ParseManifest (
+	std::span<const uint8> Bytes,
+	const hash::SContentHash& StaticKey)
 {
 	const std::optional<std::span<const uint8>> body = CheckChecksum(Bytes);
 	if (!body)
@@ -350,6 +363,7 @@ std::optional<std::vector<SDdcManifestMatch>> ParseManifest (std::span<const uin
 
 // ---------------- Records ----------------
 
+
 // A value as it will be stored: its raw hash, codec and stored bytes.
 struct SEncodedValue
 {
@@ -365,6 +379,7 @@ struct SEncodedValue
 		return bZstd ? std::span<const uint8>(Compressed) : std::span<const uint8>(Source->Bytes);
 	}
 };
+
 
 // zstd at level 3, kept only when it saves at least 5% (§7.4): a pure function of the bytes, so every
 // machine stores a value the same way.
@@ -395,7 +410,8 @@ uint64 GetRecordBaseSize (const SDdcRecord& Record, std::span<const SEncodedValu
 	for (const SEncodedValue& value : Values)
 	{
 		const uint64 nameLength = value.Source->Name.Len();
-		size += binary::GetVarintSize(nameLength) + nameLength + hash::SContentHash::Size + binary::GetVarintSize(value.RawSize) + 1u;
+		size += binary::GetVarintSize(nameLength) + nameLength + hash::SContentHash::Size
+			+ binary::GetVarintSize(value.RawSize) + 1u;
 	}
 	size += hash::SContentHash::Size + binary::GetVarintSize(Record.BuildMs) + 1u + ChecksumBytes;
 	return size;
@@ -437,7 +453,10 @@ void ChooseInlineValues (const SDdcRecord& Record, std::vector<SEncodedValue>& V
 
 // The record file of Record and its encoded Values, with BuildMs as its build time (PutRecord compares a record already
 // there with this one at that record's build time).
-std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord& Record, std::span<const SEncodedValue> Values,
+std::vector<uint8> EncodeRecord (
+	const hash::SContentHash& Key,
+	const SDdcRecord& Record,
+	std::span<const SEncodedValue> Values,
 	uint64 BuildMs)
 {
 	std::vector<uint8> bytes;
@@ -453,7 +472,8 @@ std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord
 		AppendText(bytes, value.Source->Name);
 		AppendHash(bytes, value.RawHash);
 		AppendVarint(bytes, value.RawSize);
-		const uint8 flags = static_cast<uint8>((value.bInline ? ValueFlagInline : 0u) | (value.bZstd ? ValueFlagZstd : 0u));
+		const uint8 flags =
+			static_cast<uint8>((value.bInline ? ValueFlagInline : 0u) | (value.bZstd ? ValueFlagZstd : 0u));
 		bytes.push_back(flags);
 		if (value.bInline)
 		{
@@ -467,6 +487,7 @@ std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord
 	return bytes;
 }
 
+
 // A value as a record file describes it; Stored points into the file's bytes (inline values only).
 struct SParsedValue
 {
@@ -477,11 +498,13 @@ struct SParsedValue
 	std::span<const uint8> Stored;
 };
 
+
 struct SParsedRecord
 {
-	SDdcRecord Record;                  // values without bytes
+	SDdcRecord Record;   // values without bytes
 	std::vector<SParsedValue> Values;
 };
+
 
 std::optional<SParsedRecord> ParseRecord (std::span<const uint8> Bytes, const hash::SContentHash& Key)
 {
@@ -496,9 +519,10 @@ std::optional<SParsedRecord> ParseRecord (std::span<const uint8> Bytes, const ha
 	hash::SContentHash key;
 	std::span<const uint8> guid;
 	uint64 valueCount = 0u;
-	if (!reader.Expect(RecordMagic) || !reader.ReadLittleEndian(version, 4u) || version != RecordVersion || !reader.ReadHash(key)
-		|| key != Key || !reader.ReadText(parsed.Record.Builder) || !reader.ReadSpan(SGuid::Size, guid)
-		|| !reader.ReadVarint(valueCount) || valueCount > reader.GetRemaining() / 23u)
+	if (!reader.Expect(RecordMagic) || !reader.ReadLittleEndian(version, 4u) || version != RecordVersion
+		|| !reader.ReadHash(key) || key != Key || !reader.ReadText(parsed.Record.Builder)
+		|| !reader.ReadSpan(SGuid::Size, guid) || !reader.ReadVarint(valueCount)
+		|| valueCount > reader.GetRemaining() / 23u)
 	{
 		return std::nullopt;
 	}
@@ -507,8 +531,8 @@ std::optional<SParsedRecord> ParseRecord (std::span<const uint8> Bytes, const ha
 	parsed.Values.resize(static_cast<size_t>(valueCount));
 	for (SParsedValue& value : parsed.Values)
 	{
-		if (!reader.ReadText(value.Name) || !reader.ReadHash(value.RawHash) || !reader.ReadVarint(value.RawSize) || !reader.ReadU8(value.Flags)
-			|| (value.Flags & ~(ValueFlagInline | ValueFlagZstd)) != 0u)
+		if (!reader.ReadText(value.Name) || !reader.ReadHash(value.RawHash) || !reader.ReadVarint(value.RawSize)
+			|| !reader.ReadU8(value.Flags) || (value.Flags & ~(ValueFlagInline | ValueFlagZstd)) != 0u)
 		{
 			return std::nullopt;
 		}
@@ -526,8 +550,8 @@ std::optional<SParsedRecord> ParseRecord (std::span<const uint8> Bytes, const ha
 		}
 	}
 	uint8 deterministic = 0u;
-	if (!reader.ReadHash(parsed.Record.LogHash) || !reader.ReadVarint(parsed.Record.BuildMs) || !reader.ReadU8(deterministic)
-		|| deterministic > 1u || !reader.IsAtEnd())
+	if (!reader.ReadHash(parsed.Record.LogHash) || !reader.ReadVarint(parsed.Record.BuildMs)
+		|| !reader.ReadU8(deterministic) || deterministic > 1u || !reader.IsAtEnd())
 	{
 		return std::nullopt;
 	}
@@ -568,8 +592,12 @@ FString JoinRelative (std::initializer_list<FStringView> Parts)
 }
 
 // The raw bytes of a stored value: decompressed when Zstd, checked against RawHash when bVerify.
-std::optional<std::vector<uint8>> DecodeStored (std::span<const uint8> Stored, bool bZstd, uint64 RawSize,
-	const hash::SContentHash& RawHash, bool bVerify)
+std::optional<std::vector<uint8>> DecodeStored (
+	std::span<const uint8> Stored,
+	bool bZstd,
+	uint64 RawSize,
+	const hash::SContentHash& RawHash,
+	bool bVerify)
 {
 	std::optional<std::vector<uint8>> raw;
 	if (bZstd)
@@ -602,7 +630,9 @@ std::vector<uint8> EncodeValueFile (const SEncodedValue& Value)
 }
 
 // The checks of a .val file that need no decoding: magic, codec, the raw size and hash it claims.
-std::optional<std::pair<uint8, std::span<const uint8>>> ParseValueFile (std::span<const uint8> Bytes, const hash::SContentHash& RawHash,
+std::optional<std::pair<uint8, std::span<const uint8>>> ParseValueFile (
+	std::span<const uint8> Bytes,
+	const hash::SContentHash& RawHash,
 	uint64 RawSize)
 {
 	CByteReader reader(Bytes);
@@ -611,8 +641,8 @@ std::optional<std::pair<uint8, std::span<const uint8>>> ParseValueFile (std::spa
 	uint64 rawSize = 0u;
 	hash::SContentHash rawHash;
 	if (!reader.Expect(ValueMagic) || !reader.ReadU8(codec) || codec > CodecZstd || !reader.ReadSpan(3u, reserved)
-		|| reserved[0] != 0u || reserved[1] != 0u || reserved[2] != 0u || !reader.ReadLittleEndian(rawSize, 8u) || rawSize != RawSize
-		|| !reader.ReadHash(rawHash) || rawHash != RawHash)
+		|| reserved[0] != 0u || reserved[1] != 0u || reserved[2] != 0u || !reader.ReadLittleEndian(rawSize, 8u)
+		|| rawSize != RawSize || !reader.ReadHash(rawHash) || rawHash != RawHash)
 	{
 		return std::nullopt;
 	}
@@ -630,15 +660,17 @@ enum class EValueFile : uint8
 };
 
 // OutIdentity: the file judged, as GetFileIdentity named it just before the read (DeleteJudgedFile).
-EValueFile CheckValueFile (const std::filesystem::path& Path, const hash::SContentHash& RawHash, uint64 RawSize,
+EValueFile CheckValueFile (
+	const std::filesystem::path& Path,
+	const hash::SContentHash& RawHash,
+	uint64 RawSize,
 	platform::SFileIdentity& OutIdentity)
 {
 	OutIdentity = platform::GetFileIdentity(Path).value_or(platform::SFileIdentity {});
 	std::vector<uint8> bytes;
 	switch (ReadWholeFile(Path, bytes))
 	{
-		case EReadResult::Missing:
-			return EValueFile::Missing;
+		case EReadResult::Missing: return EValueFile::Missing;
 		case EReadResult::Ok:
 			if (const auto parsed = ParseValueFile(bytes, RawHash, RawSize);
 				parsed && DecodeStored(parsed->second, parsed->first == CodecZstd, RawSize, RawHash, true).has_value())
@@ -646,8 +678,7 @@ EValueFile CheckValueFile (const std::filesystem::path& Path, const hash::SConte
 				return EValueFile::Whole;
 			}
 			return EValueFile::Damaged;
-		case EReadResult::Failed:
-			break;
+		case EReadResult::Failed: break;
 	}
 	return EValueFile::Damaged;
 }
@@ -684,6 +715,7 @@ const SDdcValue* SDdcRecord::FindValue (FStringView Name) const noexcept
 
 // ---------------- CDerivedDataCache ----------------
 
+
 // One call in progress, for Open and Close to assert against: they change Root under every other
 // call, which the owner must have drained first (DerivedDataCache.h). Counted only where asserts are.
 struct CDerivedDataCache::SCallScope
@@ -708,6 +740,7 @@ struct CDerivedDataCache::SCallScope
 
 	const CDerivedDataCache& Cache;
 };
+
 
 CDerivedDataCache::CDerivedDataCache ()
 	: bVerifyValues(DefaultVerifyValues)
@@ -736,7 +769,8 @@ std::filesystem::path CDerivedDataCache::GetDefaultRoot (const config::CConfig* 
 		const FString configured = Config->Get("DerivedDataCache", "Path", FStringView());
 		if (!configured.IsEmpty())
 		{
-			if (const std::optional<std::filesystem::path> path = configured.View().TrimStartAndEnd().TryToPath(); path && !path->empty())
+			if (const std::optional<std::filesystem::path> path = configured.View().TrimStartAndEnd().TryToPath();
+				path && !path->empty())
 			{
 				return path->is_absolute() ? *path : project::GetUserDataDir() / *path;
 			}
@@ -768,7 +802,8 @@ bool CDerivedDataCache::Open (const std::filesystem::path& InRoot, FString* OutE
 		// engine's format, so it is never written over on a guess.
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("Cannot read '{}': the derived-data cache's FORMAT is in use or not accessible",
+			*OutError = FString::Format(
+				"Cannot read '{}': the derived-data cache's FORMAT is in use or not accessible",
 				FString::FromPath(formatPath));
 		}
 		return false;
@@ -784,7 +819,8 @@ bool CDerivedDataCache::Open (const std::filesystem::path& InRoot, FString* OutE
 			{
 				if (OutError != nullptr)
 				{
-					*OutError = FString::Format("'{}' holds a derived-data cache of format '{}'; this engine reads '{}'",
+					*OutError = FString::Format(
+						"'{}' holds a derived-data cache of format '{}'; this engine reads '{}'",
 						FString::FromPath(InRoot), text, DdcFormat);
 				}
 				return false;
@@ -839,7 +875,9 @@ std::vector<SDdcInput> CDerivedDataCache::NormalizeInputs (std::span<const SDdcI
 	return sorted;
 }
 
-std::vector<uint8> CDerivedDataCache::EncodeKeyMaterial (const hash::SContentHash& StaticKey, std::span<const SDdcInput> Inputs)
+std::vector<uint8> CDerivedDataCache::EncodeKeyMaterial (
+	const hash::SContentHash& StaticKey,
+	std::span<const SDdcInput> Inputs)
 {
 	const std::vector<SDdcInput> sorted = NormalizeInputs(Inputs);
 	std::vector<uint8> bytes;
@@ -855,7 +893,9 @@ std::vector<uint8> CDerivedDataCache::EncodeKeyMaterial (const hash::SContentHas
 	return bytes;
 }
 
-hash::SContentHash CDerivedDataCache::ComputeKey (const hash::SContentHash& StaticKey, std::span<const SDdcInput> Inputs)
+hash::SContentHash CDerivedDataCache::ComputeKey (
+	const hash::SContentHash& StaticKey,
+	std::span<const SDdcInput> Inputs)
 {
 	return hash::DeriveKey(DdcKeyContext, EncodeKeyMaterial(StaticKey, Inputs));
 }
@@ -868,8 +908,8 @@ bool CDerivedDataCache::IsValidBucket (FStringView Bucket) noexcept
 	}
 	for (const char ch : Bucket)
 	{
-		const bool bValid = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-'
-			|| ch == '_';
+		const bool bValid = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+			|| ch == '.' || ch == '-' || ch == '_';
 		if (!bValid)
 		{
 			return false;
@@ -893,7 +933,8 @@ std::filesystem::path CDerivedDataCache::GetRecordPath (FStringView Bucket, cons
 
 std::filesystem::path CDerivedDataCache::GetValuePath (const hash::SContentHash& RawHash) const
 {
-	return Root / ValuesDir.ToPath() / FanOut(RawHash, 0u).ToPath() / FanOut(RawHash, 1u).ToPath() / (ToHex(RawHash) + ".val").ToPath();
+	return Root / ValuesDir.ToPath() / FanOut(RawHash, 0u).ToPath() / FanOut(RawHash, 1u).ToPath()
+		/ (ToHex(RawHash) + ".val").ToPath();
 }
 
 std::filesystem::path CDerivedDataCache::GetAccessLogPath (FStringView Day) const
@@ -921,7 +962,9 @@ std::vector<FString> CDerivedDataCache::ReadToolVerdicts () const
 		const FStringView trimmed = line.TrimStartAndEnd();
 		// A duplicate (two hosts appended one verdict at once, AppendToolVerdict) is read once.
 		if (!trimmed.IsEmpty() && !trimmed.StartsWith('#')
-			&& std::none_of(verdicts.begin(), verdicts.end(), [trimmed] (const FString& Verdict) { return Verdict.View() == trimmed; }))
+			&& std::none_of(
+				verdicts.begin(), verdicts.end(),
+				[trimmed] (const FString& Verdict) { return Verdict.View() == trimmed; }))
 		{
 			verdicts.emplace_back(trimmed);
 		}
@@ -950,7 +993,8 @@ bool CDerivedDataCache::AppendToolVerdict (FStringView Line, FString* OutError)
 		return fail(FString::Format("'{}' is not one verdict line", Line).View());
 	}
 	const std::vector<FString> verdicts = ReadToolVerdicts();
-	if (std::any_of(verdicts.begin(), verdicts.end(), [verdict] (const FString& Existing) { return Existing.View() == verdict; }))
+	if (std::any_of(
+		verdicts.begin(), verdicts.end(), [verdict] (const FString& Existing) { return Existing.View() == verdict; }))
 	{
 		return true;
 	}
@@ -1000,7 +1044,9 @@ void CDerivedDataCache::DeleteCorrupt (const std::filesystem::path& Path)
 	}
 	else
 	{
-		log::Warning(log::Assets, "derived-data cache: '{}' is corrupt and could not be deleted: {}", FString::FromPath(Path), error);
+		log::Warning(
+			log::Assets, "derived-data cache: '{}' is corrupt and could not be deleted: {}", FString::FromPath(Path),
+			error);
 	}
 }
 
@@ -1032,7 +1078,11 @@ void CDerivedDataCache::LogAccess (FStringView Bucket, const hash::SContentHash&
 	AccessLog.Append(line.AsBytes());
 }
 
-bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError,
+bool CDerivedDataCache::PutRecord (
+	FStringView Bucket,
+	const hash::SContentHash& Key,
+	const SDdcRecord& Record,
+	FString* OutError,
 	EPutValues Values)
 {
 	FRT_CPU_SCOPE("Assets.Ddc.PutRecord");
@@ -1160,8 +1210,10 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 			return false;
 		}
 		const std::optional<SParsedRecord> parsed = ParseRecord(existing, Key);
-		return parsed.has_value() && existing == (parsed->Record.BuildMs == Record.BuildMs ? recordBytes
-			: EncodeRecord(Key, Record, values, parsed->Record.BuildMs));
+		return parsed.has_value()
+			&& existing == (parsed->Record.BuildMs == Record.BuildMs
+				? recordBytes
+				: EncodeRecord(Key, Record, values, parsed->Record.BuildMs));
 	};
 	// Kept as a reused value is: its write time moves to now, so it counts as just written (CollectGarbage), and only while
 	// it is still there once touched - a collection in another process, or another repair of the key that judged it damaged,
@@ -1196,7 +1248,10 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 	return true;
 }
 
-bool CDerivedDataCache::AddToManifest (const hash::SContentHash& StaticKey, const hash::SContentHash& Key, std::span<const SDdcInput> Inputs,
+bool CDerivedDataCache::AddToManifest (
+	const hash::SContentHash& StaticKey,
+	const hash::SContentHash& Key,
+	std::span<const SDdcInput> Inputs,
 	FString* OutError)
 {
 	FRT_CPU_SCOPE("Assets.Ddc.AddToManifest");
@@ -1229,8 +1284,13 @@ bool CDerivedDataCache::AddToManifest (const hash::SContentHash& StaticKey, cons
 	return true;
 }
 
-std::optional<hash::SContentHash> CDerivedDataCache::Put (FStringView Bucket, const hash::SContentHash& StaticKey,
-	std::span<const SDdcInput> Inputs, const SDdcRecord& Record, FString* OutError, EPutValues Values)
+std::optional<hash::SContentHash> CDerivedDataCache::Put (
+	FStringView Bucket,
+	const hash::SContentHash& StaticKey,
+	std::span<const SDdcInput> Inputs,
+	const SDdcRecord& Record,
+	FString* OutError,
+	EPutValues Values)
 {
 	const SCallScope call(*this);
 	const hash::SContentHash key = ComputeKey(StaticKey, Inputs);
@@ -1266,17 +1326,16 @@ std::vector<SDdcManifestMatch> CDerivedDataCache::ReadManifest (const hash::SCon
 	return std::move(*sets);
 }
 
-std::optional<SDdcManifestMatch> CDerivedDataCache::FindKey (const hash::SContentHash& StaticKey,
-	TFunctionRef<bool (const SDdcInput& Recorded)> IsCurrent)
+std::optional<SDdcManifestMatch> CDerivedDataCache::FindKey (
+	const hash::SContentHash& StaticKey,
+	TFunctionRef<bool(const SDdcInput& Recorded)> IsCurrent)
 {
 	FRT_CPU_SCOPE("Assets.Ddc.FindKey");
 	const SCallScope call(*this);
 	for (SDdcManifestMatch& set : ReadManifest(StaticKey))
 	{
-		const bool bCurrent = std::all_of(set.Inputs.begin(), set.Inputs.end(), [&IsCurrent] (const SDdcInput& Input)
-		{
-			return IsCurrent(Input);
-		});
+		const bool bCurrent = std::all_of(
+			set.Inputs.begin(), set.Inputs.end(), [&IsCurrent] (const SDdcInput& Input) { return IsCurrent(Input); });
 		if (bCurrent)
 		{
 			Counters.ManifestHits.fetch_add(1u, std::memory_order_relaxed);
@@ -1287,8 +1346,12 @@ std::optional<SDdcManifestMatch> CDerivedDataCache::FindKey (const hash::SConten
 	return std::nullopt;
 }
 
-std::optional<SDdcRecord> CDerivedDataCache::Get (FStringView Bucket, const hash::SContentHash& StaticKey,
-	TFunctionRef<bool (const SDdcInput& Recorded)> IsCurrent, EDdcRead Read, SDdcManifestMatch* OutMatch)
+std::optional<SDdcRecord> CDerivedDataCache::Get (
+	FStringView Bucket,
+	const hash::SContentHash& StaticKey,
+	TFunctionRef<bool(const SDdcInput& Recorded)> IsCurrent,
+	EDdcRead Read,
+	SDdcManifestMatch* OutMatch)
 {
 	const SCallScope call(*this);
 	std::optional<SDdcManifestMatch> match = FindKey(StaticKey, IsCurrent);
@@ -1304,7 +1367,10 @@ std::optional<SDdcRecord> CDerivedDataCache::Get (FStringView Bucket, const hash
 	return record;
 }
 
-std::optional<std::vector<uint8>> CDerivedDataCache::ReadValueFile (const hash::SContentHash& RawHash, uint64 RawSize, bool bVerify)
+std::optional<std::vector<uint8>> CDerivedDataCache::ReadValueFile (
+	const hash::SContentHash& RawHash,
+	uint64 RawSize,
+	bool bVerify)
 {
 	const std::filesystem::path path = GetValuePath(RawHash);
 	std::vector<uint8> bytes;
@@ -1334,7 +1400,10 @@ std::optional<std::vector<uint8>> CDerivedDataCache::ReadValue (const hash::SCon
 	return ReadValueFile(RawHash, RawSize, GetVerifyValues());
 }
 
-std::optional<SDdcRecord> CDerivedDataCache::GetRecord (FStringView Bucket, const hash::SContentHash& Key, EDdcRead Read)
+std::optional<SDdcRecord> CDerivedDataCache::GetRecord (
+	FStringView Bucket,
+	const hash::SContentHash& Key,
+	EDdcRead Read)
 {
 	FRT_CPU_SCOPE("Assets.Ddc.GetRecord");
 	const SCallScope call(*this);
@@ -1370,7 +1439,8 @@ std::optional<SDdcRecord> CDerivedDataCache::GetRecord (FStringView Bucket, cons
 			std::optional<std::vector<uint8>> raw;
 			if ((value.Flags & ValueFlagInline) != 0u)
 			{
-				raw = DecodeStored(value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash, bVerify);
+				raw = DecodeStored(
+					value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash, bVerify);
 				if (!raw)
 				{
 					// The checksum held, so the writer stored bytes that do not match their hash.
@@ -1395,7 +1465,9 @@ std::optional<SDdcRecord> CDerivedDataCache::GetRecord (FStringView Bucket, cons
 	return std::move(parsed->Record);
 }
 
-std::optional<SDdcValueLocation> CDerivedDataCache::LocateValue (const SDdcRecordView& Record, FStringView ValueName) const
+std::optional<SDdcValueLocation> CDerivedDataCache::LocateValue (
+	const SDdcRecordView& Record,
+	FStringView ValueName) const
 {
 	const SCallScope call(*this);
 	if (!IsOpen() || Record.Record == nullptr || !IsValidBucket(Record.Bucket))
@@ -1459,8 +1531,7 @@ bool CDerivedDataCache::DeleteRecord (FStringView Bucket, const hash::SContentHa
 	std::vector<uint8> bytes;
 	switch (ReadWholeFile(path, bytes))
 	{
-		case EReadResult::Missing:
-			return true;
+		case EReadResult::Missing: return true;
 		case EReadResult::Ok:
 			// The values first: a crash in between leaves a record that misses (dangling) - never one that a later Put
 			// would complete with a damaged value file it reuses. A value file that stays (another program holds it
@@ -1486,8 +1557,7 @@ bool CDerivedDataCache::DeleteRecord (FStringView Bucket, const hash::SContentHa
 				}
 			}
 			break;
-		case EReadResult::Failed:
-			break;   // deleted alone, if it can be
+		case EReadResult::Failed: break;   // deleted alone, if it can be
 	}
 	FString error;
 	if (platform::RemoveFile(path, &error))
@@ -1540,8 +1610,7 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 	std::vector<uint8> bytes;
 	switch (ReadWholeFile(path, bytes))
 	{
-		case EReadResult::Missing:
-			return true;
+		case EReadResult::Missing: return true;
 		case EReadResult::Ok:
 			if (const std::optional<SParsedRecord> parsed = ParseRecord(bytes, Key))
 			{
@@ -1555,16 +1624,16 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 					if ((value.Flags & ValueFlagInline) != 0u)
 					{
 						bDamaged = bDamaged
-							|| !DecodeStored(value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash, true).has_value();
+							|| !DecodeStored(
+								value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash,
+								true).has_value();
 						continue;
 					}
 					const std::filesystem::path valuePath = GetValuePath(value.RawHash);
 					platform::SFileIdentity valueIdentity;
 					switch (CheckValueFile(valuePath, value.RawHash, value.RawSize, valueIdentity))
 					{
-						case EValueFile::Whole:
-							whole.push_back(valuePath);
-							break;
+						case EValueFile::Whole: whole.push_back(valuePath); break;
 						case EValueFile::Missing:
 							bDamaged = true;   // the record dangles: it goes, so a rebuild that fails leaves a miss
 							break;
@@ -1597,9 +1666,8 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 					return false;
 				}
 			}
-			break;   // a record that cannot be parsed, or that names a damaged or missing value: it goes
-		case EReadResult::Failed:
-			break;   // unreadable is damaged, as far as any reader can tell: deleted, if it can be
+			break;                         // a record that cannot be parsed, or that names a damaged or missing value: it goes
+		case EReadResult::Failed: break;   // unreadable is damaged, as far as any reader can tell: deleted, if it can be
 	}
 	RunRaceHook(EDdcRaceWindow::BeforeDelete, path);
 	return DeleteJudgedFile(path, recordIdentity);
@@ -1653,7 +1721,9 @@ SDdcStats CDerivedDataCache::GetStats () const
 		{
 			kind = &stats.Access;
 		}
-		WalkFiles(Root / Entry.Name.ToPath(), [&] (const std::filesystem::path&, const platform::SFileStat& Stat) { add(*kind, Stat); });
+		WalkFiles(
+			Root / Entry.Name.ToPath(),
+			[&] (const std::filesystem::path&, const platform::SFileStat& Stat) { add(*kind, Stat); });
 	});
 	return stats;
 }
@@ -1686,6 +1756,7 @@ void CDerivedDataCache::ResetCounters () noexcept
 	Counters.CorruptFilesDeleted.store(0u, std::memory_order_relaxed);
 }
 
+
 namespace
 {
 // What a collection knows about one file of the store.
@@ -1696,16 +1767,18 @@ struct SStoreFile
 	int64 WriteTime = 0;   // file time
 };
 
+
 struct SRecordFile : SStoreFile
 {
 	FString Bucket;
 	hash::SContentHash Key;
-	int64 LastUse = 0;       // Unix microseconds
-	uint64 UseOrder = 0u;    // ties of LastUse: the later access line wins
+	int64 LastUse = 0;      // Unix microseconds
+	uint64 UseOrder = 0u;   // ties of LastUse: the later access line wins
 	std::vector<hash::SContentHash> ExternalValues;
 	bool bPinned = false;
 	bool bEvicted = false;
 };
+
 
 struct SBucketKey
 {
@@ -1719,6 +1792,7 @@ struct SBucketKey
 	}
 };
 
+
 struct SLastUse
 {
 	int64 Time = 0;
@@ -1726,7 +1800,11 @@ struct SLastUse
 };
 }
 
-SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const hash::SContentHash> PinnedKeys, EDdcGcMode Mode)
+
+SDdcGcResult CDerivedDataCache::CollectGarbage (
+	uint64 MaxBytes,
+	std::span<const hash::SContentHash> PinnedKeys,
+	EDdcGcMode Mode)
 {
 	FRT_CPU_SCOPE("Assets.Ddc.CollectGarbage");
 	const SCallScope call(*this);
@@ -1739,7 +1817,10 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 	const int64 now = NowFileTime();
 	const auto isLeftoverAge = [now] (int64 WriteTime) { return now - WriteTime > LeftoverAgeFileTicks; };
 	// Every deletion goes through these: a dry run counts what it would delete and deletes nothing.
-	const auto removeFile = [&result] (const std::filesystem::path& Path) { return result.bDryRun || platform::RemoveFile(Path); };
+	const auto removeFile = [&result] (const std::filesystem::path& Path)
+	{
+		return result.bDryRun || platform::RemoveFile(Path);
+	};
 	const auto deleteCorrupt = [this, &result] (const std::filesystem::path& Path)
 	{
 		if (!result.bDryRun)
@@ -1798,7 +1879,8 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 		for (const std::filesystem::path& subdirectory : subdirectories)
 		{
 			const std::optional<platform::SFileStat> before = platform::Stat(subdirectory);
-			if (Self(Self, subdirectory) && before && isLeftoverAge(before->LastWriteTime) && removeDirectory(subdirectory))
+			if (Self(Self, subdirectory) && before && isLeftoverAge(before->LastWriteTime)
+				&& removeDirectory(subdirectory))
 			{
 				++result.TmpDirectoriesDeleted;
 			}
@@ -1842,10 +1924,10 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 					const std::optional<hash::SContentHash> key = hash::SContentHash::Parse(rest.TrimEnd());
 					if (time && key && IsValidBucket(bucket))
 					{
-						SLastUse& use = lastUses[SBucketKey{ FString(bucket), *key }];
+						SLastUse& use = lastUses[SBucketKey { FString(bucket), *key }];
 						if (*time >= use.Time)
 						{
-							use = SLastUse{ *time, ++order };
+							use = SLastUse { *time, ++order };
 						}
 					}
 				}
@@ -1861,7 +1943,8 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 	// record was listed and read (see below).
 	std::vector<SRecordFile> records;
 	bool bBucketsListed = true;
-	const bool bRecordsListed = ListDirectory(Root / RecordsDir.ToPath(), [&] (const platform::SDirectoryEntry& BucketEntry)
+	const bool bRecordsListed = ListDirectory(
+		Root / RecordsDir.ToPath(), [&] (const platform::SDirectoryEntry& BucketEntry)
 	{
 		if (!BucketEntry.Stat.bDirectory || BucketEntry.bReparsePoint || !IsValidBucket(BucketEntry.Name))
 		{
@@ -1869,7 +1952,8 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 		}
 		const FString bucket(BucketEntry.Name);
 		const std::filesystem::path bucketDir = Root / RecordsDir.ToPath() / bucket.ToPath();
-		const bool bBucketListed = WalkFiles(bucketDir, [&] (const std::filesystem::path& Path, const platform::SFileStat& Stat)
+		const bool bBucketListed = WalkFiles(
+			bucketDir, [&] (const std::filesystem::path& Path, const platform::SFileStat& Stat)
 		{
 			const std::optional<hash::SContentHash> key = ParseHashFileName(FString::FromPath(Path.filename()), "rec");
 			if (!key)
@@ -1891,7 +1975,7 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 	{
 		if (const std::optional<hash::SContentHash> hash = ParseHashFileName(FString::FromPath(Path.filename()), "val"))
 		{
-			values[*hash] = SStoreFile{ Path, Stat.Size, Stat.LastWriteTime };
+			values[*hash] = SStoreFile { Path, Stat.Size, Stat.LastWriteTime };
 		}
 	});
 
@@ -1902,7 +1986,8 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 	std::vector<SManifestFile> manifests;
 	WalkFiles(Root / ManifestsDir.ToPath(), [&] (const std::filesystem::path& Path, const platform::SFileStat& Stat)
 	{
-		const std::optional<hash::SContentHash> staticKey = ParseHashFileName(FString::FromPath(Path.filename()), "man");
+		const std::optional<hash::SContentHash> staticKey =
+			ParseHashFileName(FString::FromPath(Path.filename()), "man");
 		if (!staticKey)
 		{
 			return;
@@ -1919,7 +2004,7 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 			return;
 		}
 		SManifestFile& manifest = manifests.emplace_back();
-		static_cast<SStoreFile&>(manifest) = SStoreFile{ Path, Stat.Size, Stat.LastWriteTime };
+		static_cast<SStoreFile&>(manifest) = SStoreFile { Path, Stat.Size, Stat.LastWriteTime };
 		for (const SDdcManifestMatch& set : *sets)
 		{
 			manifest.Keys.push_back(set.Key);
@@ -1959,14 +2044,16 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 			}
 		}
 		std::sort(Record.ExternalValues.begin(), Record.ExternalValues.end());
-		Record.ExternalValues.erase(std::unique(Record.ExternalValues.begin(), Record.ExternalValues.end()), Record.ExternalValues.end());
+		Record.ExternalValues.erase(
+			std::unique(Record.ExternalValues.begin(), Record.ExternalValues.end()), Record.ExternalValues.end());
 		for (const hash::SContentHash& value : Record.ExternalValues)
 		{
 			++references[value];
 		}
 
 		Record.LastUse = FileTimeToUnixMicroseconds(Record.WriteTime);
-		if (const auto use = lastUses.find(SBucketKey{ Record.Bucket, Record.Key }); use != lastUses.end() && use->second.Time >= Record.LastUse)
+		if (const auto use = lastUses.find(SBucketKey { Record.Bucket, Record.Key });
+			use != lastUses.end() && use->second.Time >= Record.LastUse)
 		{
 			Record.LastUse = use->second.Time;
 			Record.UseOrder = use->second.Order;
@@ -2012,8 +2099,11 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 	result.bComplete = bRecordsListed && result.RecordsUnreadable == 0u;
 	if (!result.bComplete)
 	{
-		log::Warning(log::Assets, "derived-data cache: garbage collection could not {} ({} unreadable): only leftovers in Tmp/ were deleted",
-			bRecordsListed ? FStringView("read every record") : FStringView("list every record"), result.RecordsUnreadable);
+		log::Warning(
+			log::Assets,
+			"derived-data cache: garbage collection could not {} ({} unreadable): only leftovers in Tmp/ were deleted",
+			bRecordsListed ? FStringView("read every record") : FStringView("list every record"),
+			result.RecordsUnreadable);
 		result.ContentBytesAfter = total;
 		result.bWithinBudget = total <= MaxBytes;
 		return result;
@@ -2084,7 +2174,7 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 			{
 				return A->UseOrder < B->UseOrder;
 			}
-			return SBucketKey{ A->Bucket, A->Key } < SBucketKey{ B->Bucket, B->Key };
+			return SBucketKey { A->Bucket, A->Key } < SBucketKey { B->Bucket, B->Key };
 		});
 		for (SRecordFile* record : order)
 		{
@@ -2122,14 +2212,12 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 	}
 	for (const SManifestFile& manifest : manifests)
 	{
-		const bool bAnyLive = std::any_of(manifest.Keys.begin(), manifest.Keys.end(), [&] (const hash::SContentHash& Key)
-		{
-			return liveKeys.contains(Key);
-		});
-		const bool bAnyEvicted = std::any_of(manifest.Keys.begin(), manifest.Keys.end(), [&] (const hash::SContentHash& Key)
-		{
-			return evictedKeys.contains(Key);
-		});
+		const bool bAnyLive = std::any_of(
+			manifest.Keys.begin(), manifest.Keys.end(),
+			[&] (const hash::SContentHash& Key) { return liveKeys.contains(Key); });
+		const bool bAnyEvicted = std::any_of(
+			manifest.Keys.begin(), manifest.Keys.end(),
+			[&] (const hash::SContentHash& Key) { return evictedKeys.contains(Key); });
 		if (!bAnyLive && (bAnyEvicted || isLeftoverAge(manifest.WriteTime)) && removeFile(manifest.Path))
 		{
 			total -= manifest.Size;
@@ -2196,7 +2284,9 @@ SDdcVerifyResult CDerivedDataCache::Verify ()
 		{
 			return;
 		}
-		WalkFiles(Root / RecordsDir.ToPath() / BucketEntry.Name.ToPath(), [&] (const std::filesystem::path& Path, const platform::SFileStat& Stat)
+		WalkFiles(
+			Root / RecordsDir.ToPath() / BucketEntry.Name.ToPath(),
+			[&] (const std::filesystem::path& Path, const platform::SFileStat& Stat)
 		{
 			const std::optional<hash::SContentHash> key = ParseHashFileName(FString::FromPath(Path.filename()), "rec");
 			if (!key)
@@ -2217,7 +2307,8 @@ SDdcVerifyResult CDerivedDataCache::Verify ()
 				const SParsedValue& value = parsed->Values[i];
 				if ((value.Flags & ValueFlagInline) != 0u)
 				{
-					bCorrupt = !DecodeStored(value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash, true);
+					bCorrupt = !DecodeStored(
+						value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash, true);
 					continue;
 				}
 				const auto good = goodValues.find(value.RawHash);
@@ -2248,7 +2339,8 @@ SDdcVerifyResult CDerivedDataCache::Verify ()
 
 	WalkFiles(Root / ManifestsDir.ToPath(), [&] (const std::filesystem::path& Path, const platform::SFileStat& Stat)
 	{
-		const std::optional<hash::SContentHash> staticKey = ParseHashFileName(FString::FromPath(Path.filename()), "man");
+		const std::optional<hash::SContentHash> staticKey =
+			ParseHashFileName(FString::FromPath(Path.filename()), "man");
 		if (!staticKey)
 		{
 			return;

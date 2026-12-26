@@ -126,7 +126,12 @@ float MetallicSeamValue = 0.0f;
 }
 
 // A problem about Subject (a mount path), its File relative to the owner root when Mounts knows the mount.
-[[nodiscard]] SDiagnostic MakeProblem (const CMountTable& Mounts, ESeverity Severity, uint32 Code, FStringView Subject, FString Message)
+[[nodiscard]] SDiagnostic MakeProblem (
+	const CMountTable& Mounts,
+	ESeverity Severity,
+	uint32 Code,
+	FStringView Subject,
+	FString Message)
 {
 	SDiagnostic problem;
 	problem.Severity = Severity;
@@ -171,7 +176,8 @@ float MetallicSeamValue = 0.0f;
 // Why Step cannot be one step of the root's op (FitsOpJournalFrame): the writer refuses a whole op that holds it.
 [[nodiscard]] FString DescribeTooLarge (FStringView MountPath, const SAssetOpStep& Write)
 {
-	return FString::Format("{} would be {} MiB written, past the {} MiB the operation journal holds in one step", ToDisplayText(MountPath),
+	return FString::Format(
+		"{} would be {} MiB written, past the {} MiB the operation journal holds in one step", ToDisplayText(MountPath),
 		(Write.Bytes.size() + (1u << 20u) - 1u) >> 20u, record_frames::MaxPayloadBytes >> 20u);
 }
 
@@ -213,7 +219,8 @@ float MetallicSeamValue = 0.0f;
 // "/Project/M/X_mat1.frtmat.yml" -> "/Project/M/X_mat1.frt": the document `migrate documents` made of a requested legacy path.
 [[nodiscard]] std::optional<FString> GetDocumentSpelling (FStringView MountPath)
 {
-	if (MountPath.Len() <= LegacyMaterialExtension.Len() || !MountPath.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension))
+	if (MountPath.Len() <= LegacyMaterialExtension.Len()
+		|| !MountPath.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension))
 	{
 		return std::nullopt;
 	}
@@ -289,6 +296,7 @@ bool MakeReferenceTree (const SArchiveRef& Reference, CDataTree& Out, FString& E
 	return Reference.Sub.IsEmpty() ? FString(Reference.Path) : FString::Format("{}#{}", Reference.Path, Reference.Sub);
 }
 
+
 /**
  * The fields DiffMaterialFields names (SMaterialFields' members, SMaterial's v9 names), in its order, each with the
  * material leaf a document decides it by: its key path is MaterialLeafPaths of that leaf. Flags (the derived
@@ -300,8 +308,8 @@ struct SComparedField
 	EMaterialLeaf Leaf;
 };
 
-constexpr SComparedField ComparedFields[] =
-{
+
+constexpr SComparedField ComparedFields[] = {
 	{ "DiffuseAlbedo", EMaterialLeaf::AlbedoColor },
 	{ "BaseColorTexturePath", EMaterialLeaf::AlbedoTexture },
 	{ "Metallic", EMaterialLeaf::Metallic },
@@ -348,24 +356,26 @@ void CopyComparedField (uint32 Field, const SMaterialFields& From, SMaterialFiel
 	}
 	switch (ComparedFields[Field].Leaf)
 	{
-		case EMaterialLeaf::AlbedoColor:              To.DiffuseAlbedo = From.DiffuseAlbedo; break;
-		case EMaterialLeaf::AlbedoTexture:            To.BaseColorTexturePath = From.BaseColorTexturePath; break;
-		case EMaterialLeaf::Metallic:                 To.Metallic = From.Metallic; break;
-		case EMaterialLeaf::Roughness:                To.Roughness = From.Roughness; break;
-		case EMaterialLeaf::EmissiveColor:            To.Emissive = From.Emissive; break;
-		case EMaterialLeaf::EmissiveIntensity:        To.EmissiveIntensity = From.EmissiveIntensity; break;
-		case EMaterialLeaf::EmissiveTexture:          To.EmissiveTexturePath = From.EmissiveTexturePath; break;
-		case EMaterialLeaf::MetallicRoughnessTexture: To.MetallicRoughnessTexturePath = From.MetallicRoughnessTexturePath; break;
-		case EMaterialLeaf::NormalTexture:            To.NormalTexturePath = From.NormalTexturePath; break;
-		case EMaterialLeaf::NormalScale:              To.NormalScale = From.NormalScale; break;
-		case EMaterialLeaf::OcclusionTexture:         To.OcclusionTexturePath = From.OcclusionTexturePath; break;
-		case EMaterialLeaf::OcclusionStrength:        To.OcclusionStrength = From.OcclusionStrength; break;
-		case EMaterialLeaf::AlphaMode:                To.AlphaMode = From.AlphaMode; break;
-		case EMaterialLeaf::AlphaCutoff:              To.AlphaCutoff = From.AlphaCutoff; break;
-		case EMaterialLeaf::DoubleSided:              To.bDoubleSided = From.bDoubleSided; break;
-		case EMaterialLeaf::SpecularFactor:           To.SpecularFactor = From.SpecularFactor; break;
-		case EMaterialLeaf::SpecularIor:              To.Ior = From.Ior; break;
-		case EMaterialLeaf::SpecularTransmission:     To.Transmission = From.Transmission; break;
+		case EMaterialLeaf::AlbedoColor: To.DiffuseAlbedo = From.DiffuseAlbedo; break;
+		case EMaterialLeaf::AlbedoTexture: To.BaseColorTexturePath = From.BaseColorTexturePath; break;
+		case EMaterialLeaf::Metallic: To.Metallic = From.Metallic; break;
+		case EMaterialLeaf::Roughness: To.Roughness = From.Roughness; break;
+		case EMaterialLeaf::EmissiveColor: To.Emissive = From.Emissive; break;
+		case EMaterialLeaf::EmissiveIntensity: To.EmissiveIntensity = From.EmissiveIntensity; break;
+		case EMaterialLeaf::EmissiveTexture: To.EmissiveTexturePath = From.EmissiveTexturePath; break;
+		case EMaterialLeaf::MetallicRoughnessTexture:
+			To.MetallicRoughnessTexturePath = From.MetallicRoughnessTexturePath;
+			break;
+		case EMaterialLeaf::NormalTexture: To.NormalTexturePath = From.NormalTexturePath; break;
+		case EMaterialLeaf::NormalScale: To.NormalScale = From.NormalScale; break;
+		case EMaterialLeaf::OcclusionTexture: To.OcclusionTexturePath = From.OcclusionTexturePath; break;
+		case EMaterialLeaf::OcclusionStrength: To.OcclusionStrength = From.OcclusionStrength; break;
+		case EMaterialLeaf::AlphaMode: To.AlphaMode = From.AlphaMode; break;
+		case EMaterialLeaf::AlphaCutoff: To.AlphaCutoff = From.AlphaCutoff; break;
+		case EMaterialLeaf::DoubleSided: To.bDoubleSided = From.bDoubleSided; break;
+		case EMaterialLeaf::SpecularFactor: To.SpecularFactor = From.SpecularFactor; break;
+		case EMaterialLeaf::SpecularIor: To.Ior = From.Ior; break;
+		case EMaterialLeaf::SpecularTransmission: To.Transmission = From.Transmission; break;
 	}
 }
 
@@ -398,6 +408,7 @@ void CopyComparedField (uint32 Field, const SMaterialFields& From, SMaterialFiel
 	return out;
 }
 
+
 // A built material's Header, decoded as the material asset type decodes one: its present mask and its data, each texture
 // reference the id its import names (a zero GUID is the material itself, Self).
 struct SBuiltMaterial
@@ -406,11 +417,12 @@ struct SBuiltMaterial
 	SMaterialData Data;
 };
 
+
 [[nodiscard]] std::optional<SBuiltMaterial> DecodeBuiltMaterial (std::span<const uint8> Header, const SGuid& Self)
 {
 	SCookedDataView view;
-	if (!ReadCookedDataChunk(Header, view) || view.Header.TypeId != GetCookedTypeId(reflect::TTypeTraits<SMaterialData>::Name)
-		|| view.Payload.size() < 8u)
+	if (!ReadCookedDataChunk(Header, view)
+		|| view.Header.TypeId != GetCookedTypeId(reflect::TTypeTraits<SMaterialData>::Name) || view.Payload.size() < 8u)
 	{
 		return std::nullopt;
 	}
@@ -430,6 +442,7 @@ struct SBuiltMaterial
 	}
 	return out;
 }
+
 
 /**
  * The step's own build service over the run's registry (decision 39: the planned documents are built through the real
@@ -517,7 +530,8 @@ public:
 		{
 			return fail(FString::Format("its DDC file {} is shorter than its published location", path));
 		}
-		std::vector<uint8> stored(file->begin() + static_cast<ptrdiff_t>(location.Offset),
+		std::vector<uint8> stored(
+			file->begin() + static_cast<ptrdiff_t>(location.Offset),
 			file->begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
 		if (location.Codec == EChunkCodec::Zstd)
 		{
@@ -542,13 +556,15 @@ public:
 	std::unique_ptr<CBuildService> Service;
 };
 
+
 // A model's imported material as the step built it (GetImported): built and decoded, or why not.
 struct SImportedMaterial
 {
 	SAssetId64 Id;
 	std::optional<SBuiltMaterial> Built;
-	FString Failure;                                   // empty when Built holds it
+	FString Failure;   // empty when Built holds it
 };
+
 
 // One Model.Gltf record of the root, read once when an owned document needs it.
 struct SModelEntry
@@ -556,22 +572,23 @@ struct SModelEntry
 	FString MountPath;
 	SGuid Guid;
 	SRecordId Record;
-	std::vector<uint32> Beside;                        // Documents of the `<stem>_mat<N>.frt` pattern beside it
+	std::vector<uint32> Beside;   // Documents of the `<stem>_mat<N>.frt` pattern beside it
 	bool bLoaded = false;
-	FString Refusal;                                   // why its documents cannot be migrated; empty: they can
-	std::vector<FString> Labels;                       // by Assimp index, the appended default last; empty: undeclared
+	FString Refusal;               // why its documents cannot be migrated; empty: they can
+	std::vector<FString> Labels;   // by Assimp index, the appended default last; empty: undeclared
 	// Its meta, as read.
 	FString MetaPath;
 	FString MetaBytes;
 	hash::SContentHash MetaHash;
 	SAssetMeta Meta;
-	std::vector<std::pair<FString, SGuid>> Remap;      // its SubAssets.Remap entries: label and target GUID (invalid: none)
+	std::vector<std::pair<FString, SGuid>> Remap;   // its SubAssets.Remap entries: label and target GUID (invalid: none)
 	bool bHasComments = false;
 	// The plan: the documents whose Remap entries this run writes, in Assimp index order.
 	std::vector<uint32> NewEntries;
 	FString NewMetaText;
-	std::map<uint32, SImportedMaterial> Imported;       // Assimp index -> its built material
+	std::map<uint32, SImportedMaterial> Imported;   // Assimp index -> its built material
 };
+
 
 // One recorded use that names no document now (GUID `-`, or a GUID no record holds, with no document at its path).
 struct SLostCallSite
@@ -580,6 +597,7 @@ struct SLostCallSite
 	uint32 Model = ~0u;
 };
 
+
 // One frt.Material document of the root that recordings or the `_mat<N>` pattern name.
 struct SDocumentEntry
 {
@@ -587,22 +605,23 @@ struct SDocumentEntry
 	SGuid Guid;
 	SAssetId64 Id;
 	std::filesystem::path File;
-	std::vector<const SMaterialUse*> Uses;             // the distinct recorded uses that name it
-	uint32 Model = ~0u;                                // Models index of the model that owns it
-	uint32 Index = 0u;                                 // that model's Assimp index
+	std::vector<const SMaterialUse*> Uses;   // the distinct recorded uses that name it
+	uint32 Model = ~0u;                      // Models index of the model that owns it
+	uint32 Index = 0u;                       // that model's Assimp index
 	FString Label;
 	SDocumentRead Read;
-	bool bDocumentDone = false;                        // its base: names the label already, by label
-	bool bRemapDone = false;                           // the model's Remap names it already
-	bool bHoldsComments = false;                       // its planned bytes are printed for a merge by hand, once they compare equal
+	bool bDocumentDone = false;    // its base: names the label already, by label
+	bool bRemapDone = false;       // the model's Remap names it already
+	bool bHoldsComments = false;   // its planned bytes are printed for a merge by hand, once they compare equal
 	// The plan.
-	std::optional<SArchiveRef> Override;               // albedo.texture added: the recorded override's texture, as its slot claims it
+	std::optional<SArchiveRef> Override;   // albedo.texture added: the recorded override's texture, as its slot claims it
 	FString NewText;
 	CDataTree NewTree;
-	std::optional<SBuiltMaterial> Built;               // the planned bytes' transient build
-	uint32 Compared = 0u;                              // call sites compared equal
+	std::optional<SBuiltMaterial> Built;   // the planned bytes' transient build
+	uint32 Compared = 0u;                  // call sites compared equal
 	bool bRefused = false;
 };
+
 
 class CModelMigration
 {
@@ -610,8 +629,7 @@ public:
 	explicit CModelMigration (const SMigrateContext& InContext)
 		: Context(InContext)
 		, Comparer(InContext)
-	{
-	}
+	{}
 
 	// ---- 1. Opening and the root's refusals ----
 
@@ -626,7 +644,8 @@ public:
 		}
 		if (GetMaterialType() == reflect::InvalidTypeId)
 		{
-			Out.Error = FString::Format("migrate {}: {} is not registered in this build", Step, reflect::TTypeTraits<SMaterialData>::Name);
+			Out.Error = FString::Format(
+				"migrate {}: {} is not registered in this build", Step, reflect::TTypeTraits<SMaterialData>::Name);
 			return false;
 		}
 		for (const std::filesystem::path& file : Context.MaterialUseFiles)
@@ -636,17 +655,20 @@ public:
 			FString error;
 			if (!text.has_value() || !graphics::ReadMaterialUses(text->View(), uses, error))
 			{
-				Out.Error = FString::Format("migrate {}: --material-uses: {}: {}", Step, FString::FromPath(file, EPathStyle::Generic),
+				Out.Error = FString::Format(
+					"migrate {}: --material-uses: {}: {}", Step, FString::FromPath(file, EPathStyle::Generic),
 					text.has_value() ? error.View() : FStringView("cannot be read"));
 				return false;
 			}
 			for (SMaterialUse& use : uses)
 			{
 				// The same use recorded by two runs is one call site.
-				const bool bSeen = std::any_of(Uses.begin(), Uses.end(), [&] (const std::unique_ptr<SMaterialUse>& Other)
+				const bool bSeen = std::any_of(
+					Uses.begin(), Uses.end(), [&] (const std::unique_ptr<SMaterialUse>& Other)
 				{
-					return Other->DefaultHash == use.DefaultHash && Other->Guid == use.Guid && Other->MaterialPath == use.MaterialPath
-						&& Other->ModelPath == use.ModelPath && Other->AssimpIndex == use.AssimpIndex;
+					return Other->DefaultHash == use.DefaultHash && Other->Guid == use.Guid
+						&& Other->MaterialPath == use.MaterialPath && Other->ModelPath == use.ModelPath
+						&& Other->AssimpIndex == use.AssimpIndex;
 				});
 				if (!bSeen)
 				{
@@ -662,7 +684,8 @@ public:
 	[[nodiscard]] bool IsOwnMountPath (FStringView MountPath) const noexcept
 	{
 		const SMount* mount = Context.Mounts->Find(GetMountNameOf(MountPath));
-		return mount != nullptr && std::find(Context.OwnMounts.begin(), Context.OwnMounts.end(), mount->Id) != Context.OwnMounts.end();
+		return mount != nullptr
+			&& std::find(Context.OwnMounts.begin(), Context.OwnMounts.end(), mount->Id) != Context.OwnMounts.end();
 	}
 
 	[[nodiscard]] FStringView EngineSwitch () const noexcept
@@ -674,8 +697,12 @@ public:
 	[[nodiscard]] bool IsRecorded (const SMigrationsFile& File, FStringView Name) const
 	{
 		const auto same = [&] (FStringView Other) { return Other.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-		return std::any_of(File.Applied.begin(), File.Applied.end(), [&] (const FString& Applied) { return same(Applied.View()); })
-			|| (Context.bDryRun && std::any_of(Context.DryRunRecorded.begin(), Context.DryRunRecorded.end(), [&] (FStringLiteral Recorded) { return same(Recorded); }));
+		return std::any_of(
+			File.Applied.begin(), File.Applied.end(), [&] (const FString& Applied) { return same(Applied.View()); })
+			|| (Context.bDryRun
+				&& std::any_of(
+					Context.DryRunRecorded.begin(), Context.DryRunRecorded.end(),
+					[&] (FStringLiteral Recorded) { return same(Recorded); }));
 	}
 
 	// False, with Out.Error, while the root's legacy materials are not migrated (decision 39: legacy first).
@@ -698,9 +725,10 @@ public:
 		}
 		if (!missing.IsEmpty())
 		{
-			Out.Error = FString::Format("migrate {}: {} does not record {}: run FRT.bat assets migrate --all{} first (the legacy materials become "
-				".frt documents before models take them as overrides); nothing in {} was written", Step, MigrationsFile, missing, EngineSwitch(),
-				Context.RootMountPath);
+			Out.Error = FString::Format(
+				"migrate {}: {} does not record {}: run FRT.bat assets migrate --all{} first (the legacy materials become "
+				".frt documents before models take them as overrides); nothing in {} was written",
+				Step, MigrationsFile, missing, EngineSwitch(), Context.RootMountPath);
 			return false;
 		}
 		return true;
@@ -712,8 +740,10 @@ public:
 	[[nodiscard]] std::optional<SAssetData> FindDocument (const SRecordId& Record) const
 	{
 		SAssetData data;
-		if (!View().GetRecord(View().GetOwner(Record), data) || !IsDocumentPath(data.MountPath) || !IsOwnMountPath(data.MountPath)
-			|| (data.AssetType != EAssetTypeIndex::Material && !View().IsOfType(data.Record, reflect::TTypeTraits<SMaterialData>::Name)))
+		if (!View().GetRecord(View().GetOwner(Record), data) || !IsDocumentPath(data.MountPath)
+			|| !IsOwnMountPath(data.MountPath)
+			|| (data.AssetType != EAssetTypeIndex::Material
+				&& !View().IsOfType(data.Record, reflect::TTypeTraits<SMaterialData>::Name)))
 		{
 			return std::nullopt;
 		}
@@ -727,7 +757,8 @@ public:
 		View().ForEachFile([&] (uint32 Row)
 		{
 			SFileData file;
-			if (!View().GetFile(Row, file) || file.Class != EFileClass::Asset || !file.Record.IsValid() || !IsOwnMountPath(file.MountPath))
+			if (!View().GetFile(Row, file) || file.Class != EFileClass::Asset || !file.Record.IsValid()
+				|| !IsOwnMountPath(file.MountPath))
 			{
 				return;
 			}
@@ -752,8 +783,13 @@ public:
 				}
 			}
 		});
-		std::sort(Models.begin(), Models.end(), [] (const SModelEntry& A, const SModelEntry& B) { return LessPortableThenBytes(A.MountPath, B.MountPath); });
-		std::sort(documents.begin(), documents.end(), [] (const SAssetData& A, const SAssetData& B) { return LessPortableThenBytes(A.MountPath, B.MountPath); });
+		std::sort(Models.begin(), Models.end(), [] (const SModelEntry& A, const SModelEntry& B)
+		{
+			return LessPortableThenBytes(A.MountPath, B.MountPath);
+		});
+		std::sort(
+			documents.begin(), documents.end(),
+			[] (const SAssetData& A, const SAssetData& B) { return LessPortableThenBytes(A.MountPath, B.MountPath); });
 		for (const SAssetData& document : documents)
 		{
 			FStringView stem;
@@ -766,8 +802,11 @@ public:
 			for (uint32 model = 0u; model < Models.size(); ++model)
 			{
 				const FStringView path = Models[model].MountPath.View();
-				const FStringView extension = path.StartsWith<ESearchCase::IgnoreCase>(prefix.View()) ? path.RightChop(prefix.Len()) : FStringView();
-				if (extension.Equals<ESearchCase::IgnoreCaseAscii>(FStringView("gltf")) || extension.Equals<ESearchCase::IgnoreCaseAscii>(FStringView("glb")))
+				const FStringView extension = path.StartsWith<ESearchCase::IgnoreCase>(prefix.View())
+					? path.RightChop(prefix.Len())
+					: FStringView();
+				if (extension.Equals<ESearchCase::IgnoreCaseAscii>(FStringView("gltf"))
+					|| extension.Equals<ESearchCase::IgnoreCaseAscii>(FStringView("glb")))
 				{
 					added = added == ~0u ? AddDocument(document) : added;
 					Models[model].Beside.push_back(added);
@@ -810,7 +849,8 @@ public:
 		}
 		SArchiveRef base;
 		const HDataNode node = read.Tree.GetRoot().FindChild(BaseKey);
-		if (!node.IsValid() || !reflect::ReadAssetRefNode(node, base) || base.Id.Guid != model.Guid || base.Sub.IsEmpty())
+		if (!node.IsValid() || !reflect::ReadAssetRefNode(node, base) || base.Id.Guid != model.Guid
+			|| base.Sub.IsEmpty())
 		{
 			return false;
 		}
@@ -846,7 +886,8 @@ public:
 				for (uint32 model = 0u; model < Models.size() && !bMigrated; ++model)
 				{
 					const std::vector<uint32>& beside = Models[model].Beside;
-					bMigrated = std::find(beside.begin(), beside.end(), document) != beside.end() && IsMigratedOverride(Documents[document], model);
+					bMigrated = std::find(beside.begin(), beside.end(), document) != beside.end()
+						&& IsMigratedOverride(Documents[document], model);
 				}
 				if (!bMigrated)
 				{
@@ -858,19 +899,29 @@ public:
 		{
 			return true;
 		}
-		std::sort(waiting.begin(), waiting.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
-		const FString remedy = FString("record the uses with the engine this project ran on before M9a (M7 or M8: the recorder exists since M7, "
+		std::sort(
+			waiting.begin(), waiting.end(),
+			[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+		const FString remedy = FString(
+			"record the uses with the engine this project ran on before M9a (M7 or M8: the recorder exists since M7, "
 			"main's M6 has none), its unedited version-9 game module and -Assets:RecordMaterialUses=<file> (read-only is fine), then pass "
 			"--material-uses=<file>; a project made from the Demo template whose BuildWorld loads Demo's models as Demo does may pass this "
 			"engine's Core-Test/Assets/Golden/MaterialUses-Demo.txt instead");
 		for (const FString& path : waiting)
 		{
-			RefuseWith(path, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, path, FString::Format("{} is named as a material of the model beside "
-				"it, and only recorded uses say whether that model used it: {}", ToDisplayText(path), remedy)));
+			RefuseWith(
+				path,
+				MakeProblem(
+					*Context.Mounts, ESeverity::Error, 0u, path,
+					FString::Format(
+						"{} is named as a material of the model beside "
+						"it, and only recorded uses say whether that model used it: {}",
+						ToDisplayText(path), remedy)));
 		}
-		Out.Error = FString::Format("migrate {}: {} document(s) of the <stem>_mat<N>.frt pattern lie beside glTF models and no --material-uses names "
-			"a recording, while after M9a no runtime asks for them by name: {}; nothing in {} was written", Step, waiting.size(), remedy,
-			Context.RootMountPath);
+		Out.Error = FString::Format(
+			"migrate {}: {} document(s) of the <stem>_mat<N>.frt pattern lie beside glTF models and no --material-uses names "
+			"a recording, while after M9a no runtime asks for them by name: {}; nothing in {} was written",
+			Step, waiting.size(), remedy, Context.RootMountPath);
 		return false;
 	}
 
@@ -907,7 +958,8 @@ public:
 				return record;
 			}
 		}
-		for (const std::optional<FString>& path : { std::optional<FString>(Use.MaterialPath), GetDocumentSpelling(Use.MaterialPath) })
+		for (const std::optional<FString>& path :
+			{ std::optional<FString>(Use.MaterialPath), GetDocumentSpelling(Use.MaterialPath) })
 		{
 			if (path.has_value())
 			{
@@ -959,10 +1011,14 @@ public:
 				continue;
 			}
 			const SMaterialUse& first = *document.Uses.front();
-			const bool bStandalone = std::all_of(document.Uses.begin(), document.Uses.end(), [] (const SMaterialUse* Use) { return Use->IsStandalone(); });
-			const bool bOneSite = !first.IsStandalone() && std::all_of(document.Uses.begin(), document.Uses.end(), [&] (const SMaterialUse* Use)
+			const bool bStandalone = std::all_of(
+				document.Uses.begin(), document.Uses.end(),
+				[] (const SMaterialUse* Use) { return Use->IsStandalone(); });
+			const bool bOneSite = !first.IsStandalone()
+				&& std::all_of(document.Uses.begin(), document.Uses.end(), [&] (const SMaterialUse* Use)
 			{
-				return !Use->IsStandalone() && Use->ModelPath == first.ModelPath && Use->AssimpIndex == first.AssimpIndex;
+				return !Use->IsStandalone() && Use->ModelPath == first.ModelPath
+					&& Use->AssimpIndex == first.AssimpIndex;
 			});
 			if (bStandalone)
 			{
@@ -981,9 +1037,12 @@ public:
 						callers += DescribeCaller(*use);
 					}
 				}
-				Refuse(document, FString::Format("{} is used by more than one call site ({}): one document cannot be one model material's override "
-					"and keep its other uses' values; split it by hand (a copy per use), then run migrate {} again", ToDisplayText(document.MountPath),
-					callers, Step));
+				Refuse(
+					document,
+					FString::Format(
+						"{} is used by more than one call site ({}): one document cannot be one model material's override "
+						"and keep its other uses' values; split it by hand (a copy per use), then run migrate {} again",
+						ToDisplayText(document.MountPath), callers, Step));
 				++Mixed;
 				continue;
 			}
@@ -991,8 +1050,11 @@ public:
 			document.Index = first.AssimpIndex;
 			if (document.Model == ~0u)
 			{
-				Refuse(document, FString::Format("{} was used by {}, which is no glTF model of {} now: settle it by hand", ToDisplayText(document.MountPath),
-					DescribeCaller(first), Context.RootMountPath));
+				Refuse(
+					document,
+					FString::Format(
+						"{} was used by {}, which is no glTF model of {} now: settle it by hand",
+						ToDisplayText(document.MountPath), DescribeCaller(first), Context.RootMountPath));
 				continue;
 			}
 			Owned.push_back(index);
@@ -1028,7 +1090,8 @@ public:
 		const TGltfDataPtr data = json.has_value() ? ParseGltfJson(*json, &error) : TGltfDataPtr();
 		if (!data)
 		{
-			model.Refusal = FString::Format("its glTF {} does not read ({}), so its materials have no labels", ToDisplayText(model.MountPath),
+			model.Refusal = FString::Format(
+				"its glTF {} does not read ({}), so its materials have no labels", ToDisplayText(model.MountPath),
 				error.IsEmpty() ? FStringView("gone or changing while read") : error.View());
 			return model;
 		}
@@ -1041,8 +1104,10 @@ public:
 		const std::optional<SStoredFile> stored = FindStoredFile(View(), model.MountPath);
 		if (!stored.has_value() || stored->MetaState != EMetaState::Paired)
 		{
-			model.Refusal = FString::Format("{} has no meta, so its SubAssets.Remap has nowhere to go: run FRT.bat assets migrate metas{} (or "
-				"FRT.bat assets new-meta {}) first", ToDisplayText(model.MountPath), EngineSwitch(), ToDisplayText(model.MountPath));
+			model.Refusal = FString::Format(
+				"{} has no meta, so its SubAssets.Remap has nowhere to go: run FRT.bat assets migrate metas{} (or "
+				"FRT.bat assets new-meta {}) first",
+				ToDisplayText(model.MountPath), EngineSwitch(), ToDisplayText(model.MountPath));
 			return model;
 		}
 		model.MetaPath = GetMetaPath(model.MountPath);
@@ -1063,8 +1128,11 @@ public:
 		}
 		if (!bytes.has_value() || parsed.State != EMetaParseState::Ok || parsed.bNewerFormat)
 		{
-			model.Refusal = FString::Format("{}'s meta {}: its SubAssets.Remap cannot be written", ToDisplayText(model.MountPath), !bytes.has_value()
-				? FStringView("cannot be read") : parsed.bNewerFormat ? FStringView("is a newer engine's") : FStringView("is broken (META004)"));
+			model.Refusal = FString::Format(
+				"{}'s meta {}: its SubAssets.Remap cannot be written", ToDisplayText(model.MountPath),
+				!bytes.has_value() ? FStringView("cannot be read")
+					: parsed.bNewerFormat ? FStringView("is a newer engine's")
+					: FStringView("is broken (META004)"));
 			return model;
 		}
 		model.MetaHash = hash::HashContent(bytes->View().AsBytes());
@@ -1075,7 +1143,8 @@ public:
 		const HDataNode remap = subAssets.IsMap() ? subAssets.FindChild(RemapKey) : HDataNode();
 		if (remap.IsValid() && !remap.IsMap() && !remap.IsNull())
 		{
-			model.Refusal = FString::Format("{}'s meta holds a SubAssets.Remap that is no map: settle it by hand", ToDisplayText(model.MountPath));
+			model.Refusal = FString::Format(
+				"{}'s meta holds a SubAssets.Remap that is no map: settle it by hand", ToDisplayText(model.MountPath));
 			return model;
 		}
 		if (remap.IsMap())
@@ -1083,7 +1152,8 @@ public:
 			for (const reflect::SDataChild& entry : remap.GetChildren())
 			{
 				SArchiveRef target;
-				model.Remap.emplace_back(FString(entry.Key), reflect::ReadAssetRefNode(entry.Value, target) ? target.Id.Guid : SGuid());
+				model.Remap.emplace_back(
+					FString(entry.Key), reflect::ReadAssetRefNode(entry.Value, target) ? target.Id.Guid : SGuid());
 			}
 		}
 		return model;
@@ -1096,7 +1166,9 @@ public:
 	 */
 	void Plan ()
 	{
-		std::sort(Owned.begin(), Owned.end(), [&] (uint32 A, uint32 B) { return LessPortableThenBytes(Documents[A].MountPath, Documents[B].MountPath); });
+		std::sort(
+			Owned.begin(), Owned.end(),
+			[&] (uint32 A, uint32 B) { return LessPortableThenBytes(Documents[A].MountPath, Documents[B].MountPath); });
 		std::map<std::pair<uint32, FString>, std::vector<uint32>> claims;   // (model, label) -> the documents that claim it
 		for (const uint32 index : Owned)
 		{
@@ -1104,25 +1176,38 @@ public:
 			SModelEntry& model = LoadModel(document.Model);
 			if (!model.Refusal.IsEmpty())
 			{
-				Refuse(document, FString::Format("{} is the override of {}'s material {}, and {}", ToDisplayText(document.MountPath),
-					ToDisplayText(model.MountPath), document.Index, model.Refusal));
+				Refuse(
+					document,
+					FString::Format(
+						"{} is the override of {}'s material {}, and {}", ToDisplayText(document.MountPath),
+						ToDisplayText(model.MountPath), document.Index, model.Refusal));
 				continue;
 			}
 			// The document's GUID goes into the model's Remap, so it must be the one its meta holds: without a paired meta the
 			// registry's GUID is provisional, and the meta's creation or repair would replace it, leaving the Remap naming nothing.
-			if (const std::optional<SStoredFile> stored = FindStoredFile(View(), document.MountPath); !stored.has_value() || stored->MetaState != EMetaState::Paired)
+			if (const std::optional<SStoredFile> stored = FindStoredFile(View(), document.MountPath);
+				!stored.has_value() || stored->MetaState != EMetaState::Paired)
 			{
-				Refuse(document, FString::Format("{} has no meta, or one that does not read, so its GUID is provisional and the model's SubAssets.Remap "
-					"would name a GUID the meta's repair replaces: run FRT.bat assets migrate metas{} (or repair its meta), then run migrate {} again",
-					ToDisplayText(document.MountPath), EngineSwitch(), Step));
+				Refuse(
+					document,
+					FString::Format(
+						"{} has no meta, or one that does not read, so its GUID is provisional and the model's SubAssets.Remap "
+						"would name a GUID the meta's repair replaces: run FRT.bat assets migrate metas{} (or repair its meta), then run migrate {} again",
+						ToDisplayText(document.MountPath), EngineSwitch(), Step));
 				continue;
 			}
 			if (document.Index >= model.Labels.size() || model.Labels[document.Index].IsEmpty())
 			{
-				Refuse(document, FString::Format("{} was used as {}'s material {}, which has no label: {} (GltfLabels give an undeclared, "
-					"colliding glTF material none, and Translate refuses its model): rename the glTF's material, or settle the document by hand",
-					ToDisplayText(document.MountPath), ToDisplayText(model.MountPath), document.Index, document.Index >= model.Labels.size()
-					? FString::Format("the glTF has {} material(s) with Assimp's appended default", model.Labels.size()) : FString("it is undeclared")));
+				Refuse(
+					document,
+					FString::Format(
+						"{} was used as {}'s material {}, which has no label: {} (GltfLabels give an undeclared, "
+						"colliding glTF material none, and Translate refuses its model): rename the glTF's material, or settle the document by hand",
+						ToDisplayText(document.MountPath), ToDisplayText(model.MountPath), document.Index,
+						document.Index >= model.Labels.size()
+							? FString::Format(
+								"the glTF has {} material(s) with Assimp's appended default", model.Labels.size())
+							: FString("it is undeclared")));
 				continue;
 			}
 			document.Label = model.Labels[document.Index];
@@ -1138,14 +1223,22 @@ public:
 			}
 			if (document.Read.Type != GetMaterialType())
 			{
-				Refuse(document, FString::Format("{} is no {} document its importer routes (its $type): settle it by hand", ToDisplayText(document.MountPath),
-					reflect::TTypeTraits<SMaterialData>::Name));
+				Refuse(
+					document,
+					FString::Format(
+						"{} is no {} document its importer routes (its $type): settle it by hand",
+						ToDisplayText(document.MountPath), reflect::TTypeTraits<SMaterialData>::Name));
 				continue;
 			}
 			if (IsNewerDocument(document.Read.Type, document.Read.Tree.GetRoot()))
 			{
-				Refuse(document, MakeProblem(*Context.Mounts, ESeverity::Error, Type005, document.MountPath, FString::Format(
-					"{} was written by a newer build (TYPE005): it cannot be migrated here", ToDisplayText(document.MountPath))));
+				Refuse(
+					document,
+					MakeProblem(
+						*Context.Mounts, ESeverity::Error, Type005, document.MountPath,
+						FString::Format(
+							"{} was written by a newer build (TYPE005): it cannot be migrated here",
+							ToDisplayText(document.MountPath))));
 				continue;
 			}
 
@@ -1153,10 +1246,14 @@ public:
 			if (base.IsValid() && !base.IsNull())
 			{
 				SArchiveRef reference;
-				if (!reflect::ReadAssetRefNode(base, reference) || reference.Id.Guid != model.Guid || reference.Id.SubId != MakeSubId(document.Label))
+				if (!reflect::ReadAssetRefNode(base, reference) || reference.Id.Guid != model.Guid
+					|| reference.Id.SubId != MakeSubId(document.Label))
 				{
-					Refuse(document, FString::Format("{} holds a base: of its own, which would be replaced by {}#{}: settle it by hand",
-						ToDisplayText(document.MountPath), ToDisplayText(model.MountPath), document.Label));
+					Refuse(
+						document,
+						FString::Format(
+							"{} holds a base: of its own, which would be replaced by {}#{}: settle it by hand",
+							ToDisplayText(document.MountPath), ToDisplayText(model.MountPath), document.Label));
 					continue;
 				}
 				// By label only: a native id (`sub: $<hex>`) names the same material, but the Material builder refuses that spelling
@@ -1178,8 +1275,11 @@ public:
 			}
 			if (bConflict)
 			{
-				Refuse(document, FString::Format("{}'s SubAssets.Remap names another document for {}, or {} for another label: settle the two by hand",
-					ToDisplayText(model.MountPath), document.Label, ToDisplayText(document.MountPath)));
+				Refuse(
+					document,
+					FString::Format(
+						"{}'s SubAssets.Remap names another document for {}, or {} for another label: settle the two by hand",
+						ToDisplayText(model.MountPath), document.Label, ToDisplayText(document.MountPath)));
 				continue;
 			}
 			if (document.bDocumentDone && document.bRemapDone)
@@ -1198,8 +1298,12 @@ public:
 			}
 			for (const uint32 index : documents)
 			{
-				Refuse(Documents[index], FString::Format("{} and {} other document(s) were each used as {}'s {}: settle them by hand",
-					ToDisplayText(Documents[index].MountPath), documents.size() - 1u, ToDisplayText(Models[claim.first].MountPath), claim.second));
+				Refuse(
+					Documents[index],
+					FString::Format(
+						"{} and {} other document(s) were each used as {}'s {}: settle them by hand",
+						ToDisplayText(Documents[index].MountPath), documents.size() - 1u,
+						ToDisplayText(Models[claim.first].MountPath), claim.second));
 			}
 		}
 		std::erase_if(Planned, [&] (uint32 Index) { return Documents[Index].bRefused; });
@@ -1217,7 +1321,9 @@ public:
 		FString error;
 		if (!Builds->Open(Context, error))
 		{
-			Out.Error = FString::Format("migrate {}: its build service cannot be made: {}; nothing in {} was written", Step, error, Context.RootMountPath);
+			Out.Error = FString::Format(
+				"migrate {}: its build service cannot be made: {}; nothing in {} was written", Step, error,
+				Context.RootMountPath);
 			return false;
 		}
 		return true;
@@ -1237,7 +1343,8 @@ public:
 		}
 		if (!imported.Built.has_value())
 		{
-			Why = FString::Format("{}#{} does not build ({})", ToDisplayText(model.MountPath), model.Labels[Index], imported.Failure);
+			Why = FString::Format(
+				"{}#{} does not build ({})", ToDisplayText(model.MountPath), model.Labels[Index], imported.Failure);
 		}
 		return imported.Built;
 	}
@@ -1257,7 +1364,8 @@ public:
 			{
 				(void)Builds->Service->ReportReadFailure(Id);   // the rebuild, waited for below
 			}
-			const EEnsureResult result = Builds->Service->EnsureNow(Id, EBuildPriority::Escalated, EBuildCheck::None, BuildTimeoutSeconds);
+			const EEnsureResult result =
+				Builds->Service->EnsureNow(Id, EBuildPriority::Escalated, EBuildCheck::None, BuildTimeoutSeconds);
 			if (result == EEnsureResult::Building)
 			{
 				return FString::Format("its build did not finish within {} s", BuildTimeoutSeconds);
@@ -1267,9 +1375,12 @@ public:
 			FString failure;
 			if (Builds->Service->GetFailure(Id, failure) || result == EEnsureResult::Failed)
 			{
-				return OneLine(failure).IsEmpty() ? FString("its build failed, and the build service names no reason") : OneLine(failure);
+				return OneLine(failure).IsEmpty()
+					? FString("its build failed, and the build service names no reason")
+					: OneLine(failure);
 			}
-			if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(Id, &unreadable); header.has_value())
+			if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(Id, &unreadable);
+				header.has_value())
 			{
 				OutBuilt = DecodeBuiltMaterial(*header, Self);
 				return OutBuilt.has_value() ? FString() : FString("its built Header does not decode as a material");
@@ -1291,7 +1402,8 @@ public:
 		{
 			return true;
 		}
-		Out.Error = FString::Format("migrate {}: the planned documents' builds did not finish within {} s; nothing in {} was written", Step,
+		Out.Error = FString::Format(
+			"migrate {}: the planned documents' builds did not finish within {} s; nothing in {} was written", Step,
 			BuildTimeoutSeconds, Context.RootMountPath);
 		return false;
 	}
@@ -1320,13 +1432,16 @@ public:
 		{
 			return OneLine(failure);
 		}
-		return FString::Format("{}; its base {}#{} builds, so its own bytes failed: the transient build's [assets] warning says why", Unreadable,
-			ToDisplayText(Models[Document.Model].MountPath), Models[Document.Model].Labels[Document.Index]);
+		return FString::Format(
+			"{}; its base {}#{} builds, so its own bytes failed: the transient build's [assets] warning says why",
+			Unreadable, ToDisplayText(Models[Document.Model].MountPath), Models[Document.Model].Labels[Document.Index]);
 	}
 
 	// The file a use's default strings are relative to: its requested path's (decision 10 of M7: the default's relative
 	// strings anchored against the requested path's folder), else Fallback.
-	[[nodiscard]] std::filesystem::path GetDefaultsFile (const SMaterialUse& Use, const std::filesystem::path& Fallback) const
+	[[nodiscard]] std::filesystem::path GetDefaultsFile (
+		const SMaterialUse& Use,
+		const std::filesystem::path& Fallback) const
 	{
 		return Context.Mounts->FromMountPath(Use.MaterialPath).value_or(Fallback);
 	}
@@ -1349,11 +1464,14 @@ public:
 	 * asset. So a recorded override written as albedo.texture claims the same texture bytes as before, and its slot's space
 	 * (MIG002's colour-space pattern), even where the file's main asset is built in another space.
 	 */
-	[[nodiscard]] std::optional<SArchiveRef> FindTextureReference (FStringView MountPath, std::optional<ETextureColorSpace> Space = std::nullopt) const
+	[[nodiscard]] std::optional<SArchiveRef> FindTextureReference (
+		FStringView MountPath,
+		std::optional<ETextureColorSpace> Space = std::nullopt) const
 	{
 		const std::optional<SRecordId> record = View().FindByPath(MountPath);
 		SAssetData data;
-		if (!record.has_value() || !View().GetRecord(View().GetOwner(*record), data) || data.AssetType != EAssetTypeIndex::Texture)
+		if (!record.has_value() || !View().GetRecord(View().GetOwner(*record), data)
+			|| data.AssetType != EAssetTypeIndex::Texture)
 		{
 			return std::nullopt;
 		}
@@ -1404,10 +1522,15 @@ public:
 			const std::optional<SBuiltMaterial>& imported = GetImported(Document.Model, Document.Index, why);
 			if (!imported.has_value())
 			{
-				Refuse(Document, FString::Format("{} is the override of {}: {}", ToDisplayText(Document.MountPath), model.Labels[Document.Index], why));
+				Refuse(
+					Document,
+					FString::Format(
+						"{} is the override of {}: {}", ToDisplayText(Document.MountPath), model.Labels[Document.Index],
+						why));
 				return false;
 			}
-			const bool bBaseTexture = (imported->Mask & graphics::GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture)) != 0u
+			const bool bBaseTexture =
+				(imported->Mask & graphics::GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture)) != 0u
 				&& imported->Data.Albedo.Texture.Id.IsValid();
 			for (const SMaterialUse* use : Document.Uses)
 			{
@@ -1421,12 +1544,17 @@ public:
 				{
 					continue;
 				}
-				Document.Override = FindTextureReference(recorded.BaseColorTexturePath, GetSlotSpace(EMaterialLeaf::AlbedoTexture));
+				Document.Override =
+					FindTextureReference(recorded.BaseColorTexturePath, GetSlotSpace(EMaterialLeaf::AlbedoTexture));
 				if (!Document.Override.has_value())
 				{
-					Refuse(Document, FString::Format("{}: the default recorded for {} names the base colour texture {}, which is no texture with a meta "
-						"here, so the override cannot be written as albedo.texture: settle it by hand", ToDisplayText(Document.MountPath),
-						DescribeCaller(*use), ToDisplayText(recorded.BaseColorTexturePath)));
+					Refuse(
+						Document,
+						FString::Format(
+							"{}: the default recorded for {} names the base colour texture {}, which is no texture with a meta "
+							"here, so the override cannot be written as albedo.texture: settle it by hand",
+							ToDisplayText(Document.MountPath), DescribeCaller(*use),
+							ToDisplayText(recorded.BaseColorTexturePath)));
 					return false;
 				}
 				break;
@@ -1440,7 +1568,9 @@ public:
 		if (!MakeReferenceTree(SArchiveRef::MakeSub(model.Guid, Document.Label, model.MountPath), baseTree, error)
 			|| edit.SetSubtree(root, BaseKey, baseTree.GetRoot()) == CDataTreeEdit::InvalidNode)
 		{
-			Refuse(Document, FString::Format("{}: its base: cannot be written ({})", ToDisplayText(Document.MountPath), error));
+			Refuse(
+				Document,
+				FString::Format("{}: its base: cannot be written ({})", ToDisplayText(Document.MountPath), error));
 			return false;
 		}
 		if (Document.Override.has_value())
@@ -1454,19 +1584,27 @@ public:
 			if (!MakeReferenceTree(*Document.Override, textureTree, error)
 				|| edit.SetSubtree(albedo, "texture", textureTree.GetRoot()) == CDataTreeEdit::InvalidNode)
 			{
-				Refuse(Document, FString::Format("{}: its albedo.texture cannot be written ({})", ToDisplayText(Document.MountPath), error));
+				Refuse(
+					Document,
+					FString::Format(
+						"{}: its albedo.texture cannot be written ({})", ToDisplayText(Document.MountPath), error));
 				return false;
 			}
 		}
 		CDataTree planned;
 		SDiagnostic emitError;
-		if (!edit.Finish(planned, &emitError) || !reflect::EmitDocument(planned, GetMaterialType(), Document.NewText, &emitError)
+		if (!edit.Finish(planned, &emitError)
+			|| !reflect::EmitDocument(planned, GetMaterialType(), Document.NewText, &emitError)
 			|| !reflect::ParseYaml(Document.NewText, Document.NewTree, &emitError))
 		{
-			Refuse(Document, FString::Format("{} cannot be written canonically: {}", ToDisplayText(Document.MountPath), emitError.Message));
+			Refuse(
+				Document,
+				FString::Format(
+					"{} cannot be written canonically: {}", ToDisplayText(Document.MountPath), emitError.Message));
 			return false;
 		}
-		if (const SAssetOpStep step = MakeWrite(Document.MountPath, Document.NewText, Document.Read.Hash); !FitsOpJournalFrame(step))
+		if (const SAssetOpStep step = MakeWrite(Document.MountPath, Document.NewText, Document.Read.Hash);
+			!FitsOpJournalFrame(step))
 		{
 			Refuse(Document, DescribeTooLarge(Document.MountPath, step) + ": settle it by hand");
 			return false;
@@ -1488,14 +1626,19 @@ public:
 			{
 				continue;
 			}
-			Print(FString::Format("  planned  {} (it holds comments, which the canonical writer drops: merge these bytes by hand, then run migrate {} "
-				"again):", ToDisplayText(document.MountPath), Step));
+			Print(FString::Format(
+				"  planned  {} (it holds comments, which the canonical writer drops: merge these bytes by hand, then run migrate {} "
+				"again):",
+				ToDisplayText(document.MountPath), Step));
 			for (const FStringView line : document.NewText.View().Lines())
 			{
 				Print(FString::Format("    {}", line));
 			}
-			Refuse(document, FString::Format("{} holds comments, which the canonical writer cannot keep: merge the planned bytes printed above by hand",
-				ToDisplayText(document.MountPath)));
+			Refuse(
+				document,
+				FString::Format(
+					"{} holds comments, which the canonical writer cannot keep: merge the planned bytes printed above by hand",
+					ToDisplayText(document.MountPath)));
 		}
 	}
 
@@ -1525,8 +1668,14 @@ public:
 				// A model this step cannot settle (no meta, a broken or newer one, a glTF that does not read): the call site
 				// cannot be compared, and a v10 runtime may still load the model once that is repaired, so it is refused (the
 				// step stays unrecorded) rather than passed over.
-				RefuseWith(wanted, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, wanted, FString::Format("{} asks for {}, which is no file, "
-					"and its model's material cannot be compared with its recorded default: {}", DescribeCaller(use), ToDisplayText(wanted), model.Refusal)));
+				RefuseWith(
+					wanted,
+					MakeProblem(
+						*Context.Mounts, ESeverity::Error, 0u, wanted,
+						FString::Format(
+							"{} asks for {}, which is no file, "
+							"and its model's material cannot be compared with its recorded default: {}",
+							DescribeCaller(use), ToDisplayText(wanted), model.Refusal)));
 				continue;
 			}
 			if (use.AssimpIndex >= model.Labels.size() || model.Labels[use.AssimpIndex].IsEmpty())
@@ -1541,8 +1690,14 @@ public:
 			const std::optional<SBuiltMaterial>& imported = GetImported(site.Model, use.AssimpIndex, why);
 			if (!imported.has_value())
 			{
-				RefuseWith(wanted, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, wanted, FString::Format("{} asks for {}, which is no file, and "
-					"its model's material cannot be compared: {}", DescribeCaller(use), ToDisplayText(wanted), why)));
+				RefuseWith(
+					wanted,
+					MakeProblem(
+						*Context.Mounts, ESeverity::Error, 0u, wanted,
+						FString::Format(
+							"{} asks for {}, which is no file, and "
+							"its model's material cannot be compared: {}",
+							DescribeCaller(use), ToDisplayText(wanted), why)));
 				continue;
 			}
 			// The call received its default as a material with nothing decided (the library's transient), so the recorded
@@ -1559,12 +1714,19 @@ public:
 				continue;   // the default it was given is the imported material: v10 gives it the same
 			}
 			const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(GetMaterialType());
-			RefuseWith(wanted, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, wanted, FString::Format("{} asked for {}, which is no file, "
-				"and its recorded default (default {:016x}) differs from {}'s material {} ({}: {}), so v10 would drop what its caller set: create "
-				"{}, a material document with no field set (a file holding only `$type: {}` and `$version: {}`, given a meta by FRT.bat assets "
-				"new-meta {}), then run migrate {} again: the next run owns it and writes the override", DescribeCaller(use), ToDisplayText(use.MaterialPath),
-				use.DefaultHash, ToDisplayText(model.MountPath), model.Labels[use.AssimpIndex], ToDisplayText(wanted), *difference, ToDisplayText(wanted),
-				reflect::TTypeTraits<SMaterialData>::Name, info != nullptr ? info->Version : 1u, ToDisplayText(wanted), Step)));
+			RefuseWith(
+				wanted,
+				MakeProblem(
+					*Context.Mounts, ESeverity::Error, 0u, wanted,
+					FString::Format(
+						"{} asked for {}, which is no file, "
+						"and its recorded default (default {:016x}) differs from {}'s material {} ({}: {}), so v10 would drop what its caller set: create "
+						"{}, a material document with no field set (a file holding only `$type: {}` and `$version: {}`, given a meta by FRT.bat assets "
+						"new-meta {}), then run migrate {} again: the next run owns it and writes the override",
+						DescribeCaller(use), ToDisplayText(use.MaterialPath), use.DefaultHash,
+						ToDisplayText(model.MountPath), model.Labels[use.AssimpIndex], ToDisplayText(wanted),
+						*difference, ToDisplayText(wanted), reflect::TTypeTraits<SMaterialData>::Name,
+						info != nullptr ? info->Version : 1u, ToDisplayText(wanted), Step)));
 		}
 		return true;
 	}
@@ -1580,38 +1742,45 @@ public:
 			{
 				return FString("null");
 			}
-			const std::optional<SArchiveRef> reference = FindTextureReference(MountPath, GetSlotSpace(ComparedFields[Field].Leaf));
+			const std::optional<SArchiveRef> reference =
+				FindTextureReference(MountPath, GetSlotSpace(ComparedFields[Field].Leaf));
 			FString text;
-			return reference.has_value() && FormatReference(*reference, text) ? text : FString::Format("'{}' (no texture with a meta)", MountPath);
+			return reference.has_value() && FormatReference(*reference, text)
+				? text
+				: FString::Format("'{}' (no texture with a meta)", MountPath);
 		};
 		const auto colour = [] (const SColor& Value)
 		{
-			return FString::Format("[ {}, {}, {}, {} ]", FormatChannel(Value.R), FormatChannel(Value.G), FormatChannel(Value.B), FormatChannel(Value.A));
+			return FString::Format(
+				"[ {}, {}, {}, {} ]", FormatChannel(Value.R), FormatChannel(Value.G), FormatChannel(Value.B),
+				FormatChannel(Value.A));
 		};
 		if (Field == FlagsField)
 		{
-			return FString::Format("a base colour texture {}", Fields.Flags.HasFlag(graphics::EMaterialFlags::UseBaseColorTexture) ? "in use" : "not in use");
+			return FString::Format(
+				"a base colour texture {}",
+				Fields.Flags.HasFlag(graphics::EMaterialFlags::UseBaseColorTexture) ? "in use" : "not in use");
 		}
 		switch (ComparedFields[Field].Leaf)
 		{
-			case EMaterialLeaf::AlbedoColor:              return colour(Fields.DiffuseAlbedo);
-			case EMaterialLeaf::AlbedoTexture:            return texture(Fields.BaseColorTexturePath);
-			case EMaterialLeaf::Metallic:                 return FString::Format("{}", Fields.Metallic);
-			case EMaterialLeaf::Roughness:                return FString::Format("{}", Fields.Roughness);
-			case EMaterialLeaf::EmissiveColor:            return colour(Fields.Emissive);
-			case EMaterialLeaf::EmissiveIntensity:        return FString::Format("{}", Fields.EmissiveIntensity);
-			case EMaterialLeaf::EmissiveTexture:          return texture(Fields.EmissiveTexturePath);
+			case EMaterialLeaf::AlbedoColor: return colour(Fields.DiffuseAlbedo);
+			case EMaterialLeaf::AlbedoTexture: return texture(Fields.BaseColorTexturePath);
+			case EMaterialLeaf::Metallic: return FString::Format("{}", Fields.Metallic);
+			case EMaterialLeaf::Roughness: return FString::Format("{}", Fields.Roughness);
+			case EMaterialLeaf::EmissiveColor: return colour(Fields.Emissive);
+			case EMaterialLeaf::EmissiveIntensity: return FString::Format("{}", Fields.EmissiveIntensity);
+			case EMaterialLeaf::EmissiveTexture: return texture(Fields.EmissiveTexturePath);
 			case EMaterialLeaf::MetallicRoughnessTexture: return texture(Fields.MetallicRoughnessTexturePath);
-			case EMaterialLeaf::NormalTexture:            return texture(Fields.NormalTexturePath);
-			case EMaterialLeaf::NormalScale:              return FString::Format("{}", Fields.NormalScale);
-			case EMaterialLeaf::OcclusionTexture:         return texture(Fields.OcclusionTexturePath);
-			case EMaterialLeaf::OcclusionStrength:        return FString::Format("{}", Fields.OcclusionStrength);
-			case EMaterialLeaf::AlphaMode:                return FString(enum_::ToString(Fields.AlphaMode));
-			case EMaterialLeaf::AlphaCutoff:              return FString::Format("{}", Fields.AlphaCutoff);
-			case EMaterialLeaf::DoubleSided:              return FString(Fields.bDoubleSided ? "true" : "false");
-			case EMaterialLeaf::SpecularFactor:           return FString::Format("{}", Fields.SpecularFactor);
-			case EMaterialLeaf::SpecularIor:              return FString::Format("{}", Fields.Ior);
-			case EMaterialLeaf::SpecularTransmission:     return FString::Format("{}", Fields.Transmission);
+			case EMaterialLeaf::NormalTexture: return texture(Fields.NormalTexturePath);
+			case EMaterialLeaf::NormalScale: return FString::Format("{}", Fields.NormalScale);
+			case EMaterialLeaf::OcclusionTexture: return texture(Fields.OcclusionTexturePath);
+			case EMaterialLeaf::OcclusionStrength: return FString::Format("{}", Fields.OcclusionStrength);
+			case EMaterialLeaf::AlphaMode: return FString(enum_::ToString(Fields.AlphaMode));
+			case EMaterialLeaf::AlphaCutoff: return FString::Format("{}", Fields.AlphaCutoff);
+			case EMaterialLeaf::DoubleSided: return FString(Fields.bDoubleSided ? "true" : "false");
+			case EMaterialLeaf::SpecularFactor: return FString::Format("{}", Fields.SpecularFactor);
+			case EMaterialLeaf::SpecularIor: return FString::Format("{}", Fields.Ior);
+			case EMaterialLeaf::SpecularTransmission: return FString::Format("{}", Fields.Transmission);
 		}
 		return FString();
 	}
@@ -1620,14 +1789,19 @@ public:
 	 * Old against new for one call site: every field DiffMaterialFields finds, one at a time (each found field's old value
 	 * copied into the new record before the next compare), each printed as decision 39's line. The count of differing fields.
 	 */
-	uint32 ReportDifferences (const SDocumentEntry& Document, const SMaterialUse& Use, const SMaterialFields& Old, SMaterialFields New)
+	uint32 ReportDifferences (
+		const SDocumentEntry& Document,
+		const SMaterialUse& Use,
+		const SMaterialFields& Old,
+		SMaterialFields New)
 	{
 		uint32 differences = 0u;
 		while (const std::optional<FString> difference = graphics::DiffMaterialFields(Old, New))
 		{
 			const std::optional<uint32> field = FindComparedField(*difference);
 			const SModelEntry& model = Models[Document.Model];
-			const FString head = FString::Format("migrate {}: {} ({} {}, call site {}, default {:016x})", Step, Document.MountPath, model.MountPath,
+			const FString head = FString::Format(
+				"migrate {}: {} ({} {}, call site {}, default {:016x})", Step, Document.MountPath, model.MountPath,
 				Document.Label, DescribeCaller(Use), Use.DefaultHash);
 			if (!field.has_value())
 			{
@@ -1639,9 +1813,17 @@ public:
 			const FString was = FormatField(*field, Old);
 			const FString would = FormatField(*field, New);
 			Print(FString::Format("{}: {} was {} and would be {}", head, key, was, would));
-			PrintJson(json::CJsonObject().AddString("kind", "difference").AddString("step", Step).AddString("path", Document.MountPath)
-				.AddString("model", model.MountPath).AddString("label", Document.Label).AddString("callSite", DescribeCaller(Use))
-				.AddString("default", FString::Format("{:016x}", Use.DefaultHash)).AddString("key", key).AddString("was", was).AddString("wouldBe", would));
+			PrintJson(json::CJsonObject()
+				.AddString("kind", "difference")
+				.AddString("step", Step)
+				.AddString("path", Document.MountPath)
+				.AddString("model", model.MountPath)
+				.AddString("label", Document.Label)
+				.AddString("callSite", DescribeCaller(Use))
+				.AddString("default", FString::Format("{:016x}", Use.DefaultHash))
+				.AddString("key", key)
+				.AddString("was", was)
+				.AddString("wouldBe", would));
 			++differences;
 			CopyComparedField(*field, Old, New);
 		}
@@ -1704,7 +1886,8 @@ public:
 		// the edit (CommitTransient: the failed one does not run again) - here, the step's own. So, as the service runs a
 		// requested step once more after a repair (CommitStore), the documents that published nothing build again while a pass
 		// armed one, as many passes as the service allows a request (a base chain repairs one level per pass).
-		for (uint32 pass = 1u; pass <= MaxRepairPasses && !building.empty() && Builds->Service->GetCounters().Misses != repairs; ++pass)
+		for (uint32 pass = 1u;
+			pass <= MaxRepairPasses && !building.empty() && Builds->Service->GetCounters().Misses != repairs; ++pass)
 		{
 			repairs = Builds->Service->GetCounters().Misses;
 			bool bAgain = false;
@@ -1732,7 +1915,8 @@ public:
 		{
 			SDocumentEntry& document = Documents[index];
 			FString unreadable;
-			if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(document.Id, &unreadable); header.has_value())
+			if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(document.Id, &unreadable);
+				header.has_value())
 			{
 				document.Built = DecodeBuiltMaterial(*header, document.Guid);
 				if (!document.Built.has_value())
@@ -1742,15 +1926,22 @@ public:
 			}
 			if (!document.Built.has_value())
 			{
-				Refuse(document, FString::Format("{}: its planned document does not build ({}): settle it by hand", ToDisplayText(document.MountPath),
-					DescribeTransientFailure(document, unreadable)));
+				Refuse(
+					document,
+					FString::Format(
+						"{}: its planned document does not build ({}): settle it by hand",
+						ToDisplayText(document.MountPath), DescribeTransientFailure(document, unreadable)));
 				continue;
 			}
 			CDataTree own;
 			if (!WithoutBase(document.Read.Tree, own))
 			{
-				Refuse(document, FString::Format("{}: its own keys cannot be read apart from its base:, so the two reads cannot be compared: settle it "
-					"by hand", ToDisplayText(document.MountPath)));
+				Refuse(
+					document,
+					FString::Format(
+						"{}: its own keys cannot be read apart from its base:, so the two reads cannot be compared: settle it "
+						"by hand",
+						ToDisplayText(document.MountPath)));
 				continue;
 			}
 			uint32 documentDifferences = 0u;
@@ -1762,9 +1953,12 @@ public:
 				SDiagnostic failure;
 				if (!Comparer.ReadDocument(own.GetRoot(), document.MountPath, file, recorded, before, failure))
 				{
-					SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document.MountPath, FString::Format(
-						"{}: {} does not read the document as written ({}), so the two reads cannot be compared: settle it by hand",
-						ToDisplayText(document.MountPath), reflect::TTypeTraits<SMaterialData>::Name, failure.Message));
+					SDiagnostic problem = MakeProblem(
+						*Context.Mounts, ESeverity::Error, 0u, document.MountPath,
+						FString::Format(
+							"{}: {} does not read the document as written ({}), so the two reads cannot be compared: settle it by hand",
+							ToDisplayText(document.MountPath), reflect::TTypeTraits<SMaterialData>::Name,
+							failure.Message));
 					problem.FieldPath = failure.FieldPath;
 					problem.Line = failure.Line;
 					problem.Column = failure.Column;
@@ -1782,11 +1976,14 @@ public:
 		}
 		if (differences > 0u)
 		{
-			Print("  to keep an old value, write it into that document (<key path>: <old value>, as printed) and run again; to take the imported value, "
+			Print(
+				"  to keep an old value, write it into that document (<key path>: <old value>, as printed) and run again; to take the imported value, "
 				"edit the model's material in its source");
-			Out.Error = FString::Format("{} field(s) of the planned documents compare different over the {} call site(s) compared (printed above); "
+			Out.Error = FString::Format(
+				"{} field(s) of the planned documents compare different over the {} call site(s) compared (printed above); "
 				"nothing in {} was written (to keep an old value, write it into that document as printed and run migrate {}{} again; to take the "
-				"imported value, edit the model's material in its source)", differences, sites, Context.RootMountPath, Step, EngineSwitch());
+				"imported value, edit the model's material in its source)",
+				differences, sites, Context.RootMountPath, Step, EngineSwitch());
 			Out.Changed = 0u;
 			return false;
 		}
@@ -1813,7 +2010,9 @@ public:
 			{
 				continue;
 			}
-			std::sort(model.NewEntries.begin(), model.NewEntries.end(), [&] (uint32 A, uint32 B) { return Documents[A].Index < Documents[B].Index; });
+			std::sort(
+				model.NewEntries.begin(), model.NewEntries.end(),
+				[&] (uint32 A, uint32 B) { return Documents[A].Index < Documents[B].Index; });
 			CDataTreeEdit edit;
 			if (model.Meta.SubAssets.IsEmpty() || !model.Meta.SubAssets.GetRoot().IsMap())
 			{
@@ -1842,21 +2041,28 @@ public:
 			}
 			SAssetMeta meta = model.Meta;
 			SDiagnostic emitError;
-			if (!error.IsEmpty() || !edit.Finish(meta.SubAssets, &emitError) || !EmitMeta(meta, model.NewMetaText, &emitError))
+			if (!error.IsEmpty() || !edit.Finish(meta.SubAssets, &emitError)
+				|| !EmitMeta(meta, model.NewMetaText, &emitError))
 			{
 				return AbortMeta(model, error.IsEmpty() ? emitError.Message : error);
 			}
 			if (model.bHasComments)
 			{
-				Print(FString::Format("  planned  {} (it holds comments, which the canonical writer drops: merge these bytes by hand, then run migrate {} "
-					"again):", ToDisplayText(model.MetaPath), Step));
+				Print(FString::Format(
+					"  planned  {} (it holds comments, which the canonical writer drops: merge these bytes by hand, then run migrate {} "
+					"again):",
+					ToDisplayText(model.MetaPath), Step));
 				for (const FStringView line : model.NewMetaText.View().Lines())
 				{
 					Print(FString::Format("    {}", line));
 				}
-				return AbortMeta(model, FString("it holds comments, which the canonical writer cannot keep: merge the planned bytes printed above by hand"));
+				return AbortMeta(
+					model,
+					FString(
+						"it holds comments, which the canonical writer cannot keep: merge the planned bytes printed above by hand"));
 			}
-			if (const SAssetOpStep step = MakeWrite(model.MetaPath, model.NewMetaText, model.MetaHash); !FitsOpJournalFrame(step))
+			if (const SAssetOpStep step = MakeWrite(model.MetaPath, model.NewMetaText, model.MetaHash);
+				!FitsOpJournalFrame(step))
 			{
 				return AbortMeta(model, DescribeTooLarge(model.MetaPath, step));
 			}
@@ -1870,8 +2076,14 @@ public:
 	 */
 	bool AbortMeta (SModelEntry& Model, FString Why)
 	{
-		RefuseWith(Model.MetaPath, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, Model.MetaPath, FString::Format("{}: its SubAssets.Remap "
-			"cannot be written ({}): settle it by hand", ToDisplayText(Model.MetaPath), Why)));
+		RefuseWith(
+			Model.MetaPath,
+			MakeProblem(
+				*Context.Mounts, ESeverity::Error, 0u, Model.MetaPath,
+				FString::Format(
+					"{}: its SubAssets.Remap "
+					"cannot be written ({}): settle it by hand",
+					ToDisplayText(Model.MetaPath), Why)));
 		for (const uint32 index : Model.NewEntries)
 		{
 			Documents[index].bRefused = true;
@@ -1922,7 +2134,8 @@ public:
 		}
 		if (Context.Writer == nullptr)
 		{
-			Out.Error = FString::Format("migrate {}: no writer for {} (a read-only run cannot migrate)", Step, Context.RootMountPath);
+			Out.Error = FString::Format(
+				"migrate {}: no writer for {} (a read-only run cannot migrate)", Step, Context.RootMountPath);
 			return false;
 		}
 		SAssetCommandResult result = RunAssetOp(*Context.Writer, std::move(op));
@@ -1958,13 +2171,25 @@ public:
 			{
 				continue;
 			}
-			const FString overridden = document.Override.has_value() ? DescribeReference(*document.Override) : FString();
-			Print(FString::Format("  {}  {} (base: {}#{}{}; compared equal over {} call site(s))", verb, ToDisplayText(document.MountPath),
-				ToDisplayText(model.MountPath), document.Label, overridden.IsEmpty() ? FString()
-				: FString::Format("; albedo.texture: {}, the recorded override", ToDisplayText(overridden)), document.Compared));
-			PrintJson(json::CJsonObject().AddString("kind", "document").AddString("step", Step).AddString("path", document.MountPath)
-				.AddString("guid", document.Guid.ToString()).AddString("model", model.MountPath).AddString("label", document.Label)
-				.AddUInt("assimpIndex", document.Index).AddString("override", overridden).AddUInt("compared", document.Compared)
+			const FString overridden =
+				document.Override.has_value() ? DescribeReference(*document.Override) : FString();
+			Print(FString::Format(
+				"  {}  {} (base: {}#{}{}; compared equal over {} call site(s))", verb,
+				ToDisplayText(document.MountPath), ToDisplayText(model.MountPath), document.Label,
+				overridden.IsEmpty()
+					? FString()
+					: FString::Format("; albedo.texture: {}, the recorded override", ToDisplayText(overridden)),
+				document.Compared));
+			PrintJson(json::CJsonObject()
+				.AddString("kind", "document")
+				.AddString("step", Step)
+				.AddString("path", document.MountPath)
+				.AddString("guid", document.Guid.ToString())
+				.AddString("model", model.MountPath)
+				.AddString("label", document.Label)
+				.AddUInt("assimpIndex", document.Index)
+				.AddString("override", overridden)
+				.AddUInt("compared", document.Compared)
 				.AddBool("dryRun", Context.bDryRun));
 		}
 		for (const SModelEntry& model : Models)
@@ -1978,17 +2203,26 @@ public:
 			for (const uint32 index : model.NewEntries)
 			{
 				entries += entries.IsEmpty() ? "" : ", ";
-				entries += FString::Format("{} -> {}", Documents[index].Label, GetMountPathLeaf(Documents[index].MountPath));
+				entries +=
+					FString::Format("{} -> {}", Documents[index].Label, GetMountPathLeaf(Documents[index].MountPath));
 				labels.push_back(Documents[index].Label);
 			}
 			Print(FString::Format("  {}  {} (SubAssets.Remap: {})", verb, ToDisplayText(model.MetaPath), entries));
-			PrintJson(json::CJsonObject().AddString("kind", "meta").AddString("step", Step).AddString("path", model.MetaPath)
-				.AddString("model", model.MountPath).AddStringArray("labels", labels).AddBool("dryRun", Context.bDryRun));
+			PrintJson(json::CJsonObject()
+				.AddString("kind", "meta")
+				.AddString("step", Step)
+				.AddString("path", model.MetaPath)
+				.AddString("model", model.MountPath)
+				.AddStringArray("labels", labels)
+				.AddBool("dryRun", Context.bDryRun));
 		}
 		for (const uint32 index : Standalone)
 		{
 			Print(FString::Format("  left  {} (standalone uses only)", ToDisplayText(Documents[index].MountPath)));
-			PrintJson(json::CJsonObject().AddString("kind", "standalone").AddString("step", Step).AddString("path", Documents[index].MountPath));
+			PrintJson(json::CJsonObject()
+				.AddString("kind", "standalone")
+				.AddString("step", Step)
+				.AddString("path", Documents[index].MountPath));
 		}
 		std::set<uint32> printed;
 		for (const SModelEntry& model : Models)
@@ -1997,7 +2231,8 @@ public:
 			{
 				if (Documents[index].Uses.empty() && !Documents[index].bRefused && printed.insert(index).second)
 				{
-					Print(FString::Format("  left  {} (beside {}: no recorded use names it)", ToDisplayText(Documents[index].MountPath),
+					Print(FString::Format(
+						"  left  {} (beside {}: no recorded use names it)", ToDisplayText(Documents[index].MountPath),
 						ToDisplayText(model.MountPath)));
 				}
 			}
@@ -2012,12 +2247,15 @@ public:
 		{
 			metas += model.NewEntries.empty() ? 0u : 1u;
 		}
-		Print(FString::Format("  {} owned document(s): {} document(s) and {} model meta(s) {}, {} migrated already; {} standalone, {} mixed",
-			Owned.size(), documents, metas, Context.bDryRun ? FStringView("to write") : FStringView("written"), AlreadyMigrated, Standalone.size(), Mixed));
+		Print(FString::Format(
+			"  {} owned document(s): {} document(s) and {} model meta(s) {}, {} migrated already; {} standalone, {} mixed",
+			Owned.size(), documents, metas, Context.bDryRun ? FStringView("to write") : FStringView("written"),
+			AlreadyMigrated, Standalone.size(), Mixed));
 		if (Builds)
 		{
 			const SBuildServiceCounters counters = Builds->Service->GetCounters();
-			Print(FString::Format("  built through the step's build service: {} Translate run(s), {} build(s), {} transient, {} BuildState append(s)",
+			Print(FString::Format(
+				"  built through the step's build service: {} Translate run(s), {} build(s), {} transient, {} BuildState append(s)",
 				counters.Translated, counters.Builds, counters.TransientBuilds, counters.StateAppends));
 		}
 	}
@@ -2025,8 +2263,10 @@ public:
 	// The comparison's scope, before the first comparison of the root.
 	void PrintScope () const
 	{
-		Print(FString::Format("  ownership from the {} use(s) recorded in {} file(s) (--material-uses): {} document(s) owned by a model call site, "
-			"{} standalone, {} mixed", Uses.size(), Context.MaterialUseFiles.size(), Owned.size(), Standalone.size(), Mixed));
+		Print(FString::Format(
+			"  ownership from the {} use(s) recorded in {} file(s) (--material-uses): {} document(s) owned by a model call site, "
+			"{} standalone, {} mixed",
+			Uses.size(), Context.MaterialUseFiles.size(), Owned.size(), Standalone.size(), Mixed));
 	}
 
 	void Print (FStringView Line) const
@@ -2087,9 +2327,9 @@ public:
 	std::vector<std::unique_ptr<SMaterialUse>> Uses;   // distinct, in the recordings' order; stable addresses
 	std::vector<SModelEntry> Models;
 	std::vector<SDocumentEntry> Documents;
-	std::vector<uint32> Owned;                         // Documents owned by one model call site
-	std::vector<uint32> Standalone;                    // ... used only standalone: left
-	std::vector<uint32> Planned;                       // ... owned, not migrated yet, not refused
+	std::vector<uint32> Owned;        // Documents owned by one model call site
+	std::vector<uint32> Standalone;   // ... used only standalone: left
+	std::vector<uint32> Planned;      // ... owned, not migrated yet, not refused
 	std::vector<SLostCallSite> LostCallSites;
 	uint32 Mixed = 0u;
 	uint32 AlreadyMigrated = 0u;

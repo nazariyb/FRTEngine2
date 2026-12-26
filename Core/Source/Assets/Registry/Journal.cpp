@@ -41,7 +41,8 @@ void AppendTagValue (std::vector<uint8>& Out, const STagValue& Value)
 
 bool ReadTagValue (CByteReader& Reader, STagValue& Out)
 {
-	return ReadEnum(Reader, ETagType::RowRef, Out.Type) && ReadU32Varint(Reader, Out.Aux) && ReadU64(Reader, Out.Bits) && Reader.ReadText(Out.Text);
+	return ReadEnum(Reader, ETagType::RowRef, Out.Type) && ReadU32Varint(Reader, Out.Aux) && ReadU64(Reader, Out.Bits)
+		&& Reader.ReadText(Out.Text);
 }
 
 void AppendTags (std::vector<uint8>& Out, const std::vector<STagDecl>& Tags)
@@ -110,6 +111,7 @@ bool ReadRuleFile (CByteReader& Reader, SRuleFileUpsert& Out)
 {
 	return Reader.ReadText(Out.MountName) && Reader.ReadText(Out.FolderMountPath) && ReadU64(Reader, Out.RulesHash);
 }
+
 
 /**
  * Types are stored by their stable name, never by TypeId or EAssetTypeIndex (runtime indices another process numbers
@@ -198,6 +200,8 @@ private:
 		STypeStamps Stamps;        // this process's pair for a reflected type it has (none without functions)
 		bool bReflected = false;   // TagSchemaHash is set (the name is used as a reflected type)
 	};
+
+
 	std::vector<SEntry> Entries;
 	mutable std::vector<std::pair<reflect::TypeId, EAssetTypeIndex>> DefaultAssetTypes;   // a delta has a few types
 
@@ -229,7 +233,8 @@ private:
 		}
 		const reflect::TypeId stored = IsRecordType(Type) ? Type : reflect::core_types::Get().Unknown;
 		const uint64 hash = Pending.Name.IsEmpty() ? ComputeTagSchemaHash(stored) : Pending.TagSchemaHash;
-		const STypeStamps stamps = Pending.Name.IsEmpty() ? StampForThisConfiguration(STypeStamps {}, stored) : STypeStamps {};
+		const STypeStamps stamps =
+			Pending.Name.IsEmpty() ? StampForThisConfiguration(STypeStamps {}, stored) : STypeStamps {};
 		if (index == Entries.size())
 		{
 			Entries.push_back(SEntry { FString(name), hash, stamps, true });
@@ -252,18 +257,21 @@ private:
 	}
 };
 
+
 // A delta's type name as this process resolves it: the record type (with whether its TagSchemaHash is this process's)
 // and the asset type of that name.
 struct SDecodedType
 {
-	SPendingType Name;                                     // as stored
-	STypeStamps Stamps;                                    // as stored (format 7)
-	std::optional<reflect::TypeId> Reflected;              // nullopt: this process lacks it
+	SPendingType Name;                          // as stored
+	STypeStamps Stamps;                         // as stored (format 7)
+	std::optional<reflect::TypeId> Reflected;   // nullopt: this process lacks it
 	// Reflected's TagSchemaHash is the stored one, and the stored pairs hold this configuration's stamp of it now.
 	bool bSameSchema = false;
-	bool bThroughRedirect = false;                         // the stored name is one of Reflected's FormerTypeNames
+	bool bThroughRedirect = false;   // the stored name is one of Reflected's FormerTypeNames
 	EAssetTypeIndex Asset = EAssetTypeIndex::Unknown;
 };
+
+
 using TDecodedTypes = std::vector<SDecodedType>;
 
 /**
@@ -283,27 +291,29 @@ bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out, TDecodedTypeCache* 
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		SDecodedType type;
-		if (!Reader.ReadText(type.Name.Name) || !ReadU64(Reader, type.Name.TagSchemaHash) || !ReadTypeStamps(Reader, type.Stamps))
+		if (!Reader.ReadText(type.Name.Name) || !ReadU64(Reader, type.Name.TagSchemaHash)
+			|| !ReadTypeStamps(Reader, type.Stamps))
 		{
 			return false;
 		}
 		if (Cache != nullptr)
 		{
-			const auto cached = std::find_if(Cache->begin(), Cache->end(), [&] (const SDecodedType& Cached)
-			{
-				return Cached.Name == type.Name && Cached.Stamps == type.Stamps;
-			});
+			const auto cached = std::find_if(
+				Cache->begin(), Cache->end(),
+				[&] (const SDecodedType& Cached) { return Cached.Name == type.Name && Cached.Stamps == type.Stamps; });
 			if (cached != Cache->end())
 			{
 				Out.push_back(*cached);
 				continue;
 			}
 		}
-		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(type.Name.Name); IsBoundRecordType(found.Type))
+		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(type.Name.Name);
+			IsBoundRecordType(found.Type))
 		{
 			type.Reflected = found.Type;
 			type.bThroughRedirect = found.bThroughRedirect;
-			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash && IsTypeStampCurrent(type.Stamps, found.Type);
+			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash
+				&& IsTypeStampCurrent(type.Stamps, found.Type);
 		}
 		type.Asset = CAssetTypeRegistry::Get().FindExact(type.Name.Name).value_or(EAssetTypeIndex::Unknown);
 		if (Cache != nullptr)
@@ -334,7 +344,11 @@ bool ReadTypeIndex (CByteReader& Reader, const TDecodedTypes& Types, const SDeco
  * frt.Unknown with Schemaless | StaleTags until its type registers, and tells those flags from the ones the entry was
  * stored with (Flags stays as stored). Returns whether the owner record must be StaleTags (another schema only).
  */
-bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPendingType& OutPending, ERecordFlags& Flags,
+bool ApplyDecodedType (
+	const SDecodedType& Type,
+	reflect::TypeId& OutType,
+	SPendingType& OutPending,
+	ERecordFlags& Flags,
 	std::vector<STagDecl>& Tags)
 {
 	if (!Type.Reflected)
@@ -387,7 +401,11 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 		AppendText(Out, edge.TargetPath);
 		AppendFlags(Out, edge.Flags);
 		AppendText(Out, edge.FieldPath);
-		AppendVarint(Out, edge.ExpectedType != reflect::InvalidTypeId ? Types.IndexOfReflected(edge.ExpectedType, SPendingType {}) + 1u : 0u);
+		AppendVarint(
+			Out,
+			edge.ExpectedType != reflect::InvalidTypeId
+				? Types.IndexOfReflected(edge.ExpectedType, SPendingType {}) + 1u
+				: 0u);
 		AppendText(Out, edge.TargetName);
 	}
 	AppendTexts(Out, Record.Companions);
@@ -400,7 +418,8 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 	AppendTexts(Out, Record.FormerPaths);
 	AppendTexts(Out, Record.FormerNames);
 	// The row type by its name alone (no hash: nothing was gathered under it but the rows, which carry their own type).
-	AppendText(Out, Record.RowType != reflect::InvalidTypeId ? GetTypeName(Record.RowType) : Record.PendingRowType.View());
+	AppendText(
+		Out, Record.RowType != reflect::InvalidTypeId ? GetTypeName(Record.RowType) : Record.PendingRowType.View());
 	AppendVarint(Out, Record.Bundles.size());
 	for (const SBundleDecl& bundle : Record.Bundles)
 	{
@@ -420,11 +439,11 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 	const SDecodedType* type = nullptr;
 	const SDecodedType* assetType = nullptr;
 	if (!Reader.ReadText(Out.FileMountPath) || !ReadGuid(Reader, Out.Guid) || !ReadTypeIndex(Reader, Types, type)
-		|| !ReadTypeIndex(Reader, Types, assetType) || !Reader.ReadText(Out.Importer)
-		|| !ReadFlags(Reader, Out.Flags) || !ReadEnum(Reader, ECookRule::DevelopmentOnly, Out.CookRule) || !ReadU16Varint(Reader, Out.Chunk)
-		|| !ReadTexts(Reader, Out.RuleLabels) || !ReadTexts(Reader, Out.AuthoredLabels) || !Reader.ReadText(Out.PrimaryName)
-		|| !ReadEnum(Reader, EImportStatus::ImporterUnavailable, Out.ImportStatus) || !ReadU64(Reader, Out.AnalyzeStamp)
-		|| !ReadTags(Reader, Out.Tags) || !ReadCount(Reader, 12u, subCount))
+		|| !ReadTypeIndex(Reader, Types, assetType) || !Reader.ReadText(Out.Importer) || !ReadFlags(Reader, Out.Flags)
+		|| !ReadEnum(Reader, ECookRule::DevelopmentOnly, Out.CookRule) || !ReadU16Varint(Reader, Out.Chunk)
+		|| !ReadTexts(Reader, Out.RuleLabels) || !ReadTexts(Reader, Out.AuthoredLabels)
+		|| !Reader.ReadText(Out.PrimaryName) || !ReadEnum(Reader, EImportStatus::ImporterUnavailable, Out.ImportStatus)
+		|| !ReadU64(Reader, Out.AnalyzeStamp) || !ReadTags(Reader, Out.Tags) || !ReadCount(Reader, 12u, subCount))
 	{
 		return false;
 	}
@@ -438,8 +457,8 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 	for (SSubEntryDecl& sub : Out.SubEntries)
 	{
 		const SDecodedType* subType = nullptr;
-		if (!Reader.ReadText(sub.Label) || !ReadU64(Reader, sub.SubId) || !ReadTypeIndex(Reader, Types, subType) || !ReadFlags(Reader, sub.Flags)
-			|| !ReadTags(Reader, sub.Tags))
+		if (!Reader.ReadText(sub.Label) || !ReadU64(Reader, sub.SubId) || !ReadTypeIndex(Reader, Types, subType)
+			|| !ReadFlags(Reader, sub.Flags) || !ReadTags(Reader, sub.Tags))
 		{
 			return false;
 		}
@@ -467,7 +486,8 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 		{
 			return false;
 		}
-		edge.ExpectedType = expected != 0u && Types[expected - 1u].Reflected ? *Types[expected - 1u].Reflected : reflect::InvalidTypeId;
+		edge.ExpectedType =
+			expected != 0u && Types[expected - 1u].Reflected ? *Types[expected - 1u].Reflected : reflect::InvalidTypeId;
 	}
 	RestoreExpectedTypes(Out);   // an expected type this process cannot name, or stored as none, named by the field again
 	uint32 aliasCount = 0u;
@@ -485,13 +505,15 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 	}
 	FString rowType;
 	uint32 bundleCount = 0u;
-	if (!ReadTexts(Reader, Out.FormerPaths) || !ReadTexts(Reader, Out.FormerNames) || !Reader.ReadText(rowType) || !ReadCount(Reader, 3u, bundleCount))
+	if (!ReadTexts(Reader, Out.FormerPaths) || !ReadTexts(Reader, Out.FormerNames) || !Reader.ReadText(rowType)
+		|| !ReadCount(Reader, 3u, bundleCount))
 	{
 		return false;
 	}
 	if (!rowType.IsEmpty())
 	{
-		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(rowType); IsBoundRecordType(found.Type))
+		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(rowType);
+			IsBoundRecordType(found.Type))
 		{
 			Out.RowType = found.Type;
 			Out.Flags |= found.bThroughRedirect ? ERecordFlags::LoadedThroughRedirect : ERecordFlags::None;
@@ -504,8 +526,8 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 	Out.Bundles.resize(bundleCount);
 	for (SBundleDecl& bundle : Out.Bundles)
 	{
-		if (!Reader.ReadText(bundle.Bundle) || !Reader.ReadText(bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge) || bundle.Edge >= Out.Edges.size()
-			|| !IsBundleEdge(Out.Edges[bundle.Edge].Flags))
+		if (!Reader.ReadText(bundle.Bundle) || !Reader.ReadText(bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge)
+			|| bundle.Edge >= Out.Edges.size() || !IsBundleEdge(Out.Edges[bundle.Edge].Flags))
 		{
 			return false;
 		}
@@ -560,7 +582,8 @@ bool ResolveComputedTypeName (CByteReader& Reader, reflect::TypeId& OutType, boo
 		return true;
 	}
 	const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(name);
-	if (IsBoundRecordType(found.Type) && ComputeTagSchemaHash(found.Type) == hash && IsTypeStampCurrent(stamps, found.Type))
+	if (IsBoundRecordType(found.Type) && ComputeTagSchemaHash(found.Type) == hash
+		&& IsTypeStampCurrent(stamps, found.Type))
 	{
 		OutType = found.Type;
 	}
@@ -576,7 +599,8 @@ bool ReadComputedTags (CByteReader& Reader, SComputedTagsSet& Out, bool& bOutApp
 	bOutApplies = true;
 	uint32 rowCount = 0u;
 	if (!Reader.ReadText(Out.FileMountPath) || !ResolveComputedTypeName(Reader, Out.Type, bOutApplies)
-		|| !ResolveComputedTypeName(Reader, Out.RowType, bOutApplies) || !ReadTags(Reader, Out.Tags) || !ReadCount(Reader, 9u, rowCount))
+		|| !ResolveComputedTypeName(Reader, Out.RowType, bOutApplies) || !ReadTags(Reader, Out.Tags)
+		|| !ReadCount(Reader, 9u, rowCount))
 	{
 		return false;
 	}
@@ -641,14 +665,16 @@ void AppendCommitFrames (std::vector<uint8>& Out, std::span<const uint8> Encoded
 	}
 }
 
+
 // One commit as read from its frames.
 struct SCommitSpan
 {
 	uint64 Revision = 0u;
-	size_t Begin = 0u;           // file offset of its first frame
-	size_t End = 0u;             // past its last frame
+	size_t Begin = 0u;   // file offset of its first frame
+	size_t End = 0u;     // past its last frame
 	std::vector<uint8> Encoded;
 };
+
 
 /**
  * Walks the whole commits from Offset: calls Visit(SCommitSpan&&) for each, stops at the first frame that
@@ -673,8 +699,8 @@ size_t ForEachCommit (std::span<const uint8> Bytes, size_t Offset, bool bKeepPay
 		uint64 revision = 0u;
 		uint64 part = 0u;
 		uint64 parts = 0u;
-		if (!ReadU64(reader, revision) || !reader.ReadVarint(part) || !reader.ReadVarint(parts) || parts == 0u || part != nextPart
-			|| (part > 0u && (parts != expectedParts || revision != commit.Revision)))
+		if (!ReadU64(reader, revision) || !reader.ReadVarint(part) || !reader.ReadVarint(parts) || parts == 0u
+			|| part != nextPart || (part > 0u && (parts != expectedParts || revision != commit.Revision)))
 		{
 			break;
 		}
@@ -832,14 +858,15 @@ std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes,
 	for (SMountUpsert& mount : delta.Mounts)
 	{
 		uint8 caseSensitive = 0u;
-		if (!reader.ReadText(mount.Name) || !reader.ReadU8(caseSensitive) || caseSensitive > 1u || !ReadU16Varint(reader, mount.Id))
+		if (!reader.ReadText(mount.Name) || !reader.ReadU8(caseSensitive) || caseSensitive > 1u
+			|| !ReadU16Varint(reader, mount.Id))
 		{
 			return std::nullopt;
 		}
 		mount.bCaseSensitive = caseSensitive != 0u;
 	}
-	if (!ReadTexts(reader, delta.FolderRemoves) || !ReadTexts(reader, delta.FileRemoves) || !ReadTexts(reader, delta.RecordRemoves)
-		|| !ReadCount(reader, 10u, count))
+	if (!ReadTexts(reader, delta.FolderRemoves) || !ReadTexts(reader, delta.FileRemoves)
+		|| !ReadTexts(reader, delta.RecordRemoves) || !ReadCount(reader, 10u, count))
 	{
 		return std::nullopt;
 	}
@@ -958,7 +985,8 @@ std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes,
 	for (SMetaCopy& copy : delta.MetaCopies)
 	{
 		std::span<const uint8> bytes;
-		if (!ReadGuid(reader, copy.Guid) || !ReadU64(reader, copy.Hash) || !reader.ReadSized(bytes) || !reader.ReadText(copy.SourcePath))
+		if (!ReadGuid(reader, copy.Guid) || !ReadU64(reader, copy.Hash) || !reader.ReadSized(bytes)
+			|| !reader.ReadText(copy.SourcePath))
 		{
 			return std::nullopt;
 		}
@@ -971,8 +999,9 @@ std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes,
 	delta.Tombstones.resize(count);
 	for (STombstone& tombstone : delta.Tombstones)
 	{
-		if (!ReadGuid(reader, tombstone.Guid) || !reader.ReadText(tombstone.LastPath) || !reader.ReadHash(tombstone.Hash)
-			|| !ReadIdentity(reader, tombstone.Identity) || !ReadSignedVarint(reader, tombstone.RemovedFileTime))
+		if (!ReadGuid(reader, tombstone.Guid) || !reader.ReadText(tombstone.LastPath)
+			|| !reader.ReadHash(tombstone.Hash) || !ReadIdentity(reader, tombstone.Identity)
+			|| !ReadSignedVarint(reader, tombstone.RemovedFileTime))
 		{
 			return std::nullopt;
 		}
@@ -1002,7 +1031,7 @@ std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes,
 	return delta;
 }
 
-SRegistryDelta FilterDeltaByMount (const SRegistryDelta& Delta, TFunctionRef<bool (FStringView MountName)> Keep)
+SRegistryDelta FilterDeltaByMount (const SRegistryDelta& Delta, TFunctionRef<bool(FStringView MountName)> Keep)
 {
 	SRegistryDelta out;
 	out.Sequence = Delta.Sequence;
@@ -1172,9 +1201,17 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 			const size_t index = contents.Revisions.size();
 			run = index != 0u && Commit.Revision <= contents.Revisions.back() ? index : run;
 			start = !delta->Mounts.empty() ? index : start;
-			const size_t seen = validated != 0u ? static_cast<size_t>(std::upper_bound(first + static_cast<ptrdiff_t>(run), contents.Revisions.end(), validated) - first) : index;
-			contents.ValidatedAfter.push_back(validated != 0u && (validated < contents.JournalBase || seen < start) ? ViewBeforeJournal : static_cast<uint32>(seen));
-			delta->ValidatedAtRevision = validated != 0u && validated + 1u < Commit.Revision ? ValidatedBeforeAnEarlierCommit : 0u;
+			const size_t seen = validated != 0u
+				? static_cast<size_t>(
+					std::upper_bound(first + static_cast<ptrdiff_t>(run), contents.Revisions.end(), validated)
+					- first)
+				: index;
+			contents.ValidatedAfter.push_back(
+				validated != 0u && (validated < contents.JournalBase || seen < start)
+					? ViewBeforeJournal
+					: static_cast<uint32>(seen));
+			delta->ValidatedAtRevision =
+				validated != 0u && validated + 1u < Commit.Revision ? ValidatedBeforeAnEarlierCommit : 0u;
 			contents.Deltas.push_back(std::move(*delta));
 		}
 		contents.Revisions.push_back(Commit.Revision);
@@ -1188,7 +1225,9 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 	}
 	else if (contents.bTornTail)
 	{
-		contents.Message = FString::Format("{} bytes after the last whole commit were dropped (a torn tail)", contents.FileBytes - contents.ValidBytes);
+		contents.Message = FString::Format(
+			"{} bytes after the last whole commit were dropped (a torn tail)",
+			contents.FileBytes - contents.ValidBytes);
 	}
 	return contents;
 }
@@ -1196,8 +1235,12 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 
 // ---------------- CRegistryJournal ----------------
 
-bool CRegistryJournal::Open (const std::filesystem::path& InPath, const SGuid& InProjectId, std::optional<uint64> ContinueFrom,
-	std::vector<FString> InMountNames, FString* OutError)
+bool CRegistryJournal::Open (
+	const std::filesystem::path& InPath,
+	const SGuid& InProjectId,
+	std::optional<uint64> ContinueFrom,
+	std::vector<FString> InMountNames,
+	FString* OutError)
 {
 	Close();
 	Path = InPath;
@@ -1219,7 +1262,9 @@ bool CRegistryJournal::Open (const std::filesystem::path& InPath, const SGuid& I
 				// Cut the torn tail off first: a commit appended after garbage would never be read.
 				const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path, OutError);
 				if (!bytes || bytes->size() < contents.ValidBytes
-					|| !platform::WriteFileAtomic(Path, std::span<const uint8>(*bytes).first(static_cast<size_t>(contents.ValidBytes)), true, OutError))
+					|| !platform::WriteFileAtomic(
+						Path, std::span<const uint8>(*bytes).first(static_cast<size_t>(contents.ValidBytes)), true,
+						OutError))
 				{
 					return false;
 				}
@@ -1258,7 +1303,9 @@ bool CRegistryJournal::StartNew (uint64 Base, std::span<const uint8> Frames, FSt
 
 bool CRegistryJournal::Keeps (FStringView MountName) const noexcept
 {
-	return MountNames.empty() || std::any_of(MountNames.begin(), MountNames.end(), [&] (const FString& Name) { return Name.View() == MountName; });
+	return MountNames.empty()
+		|| std::any_of(
+			MountNames.begin(), MountNames.end(), [&] (const FString& Name) { return Name.View() == MountName; });
 }
 
 bool CRegistryJournal::Append (const SRegistryDelta& Delta, uint64 Revision, FString* OutError)
@@ -1284,7 +1331,8 @@ bool CRegistryJournal::Append (const SRegistryDelta& Delta, uint64 Revision, FSt
 	}
 	else
 	{
-		const SRegistryDelta part = FilterDeltaByMount(Delta, [this] (FStringView MountName) { return Keeps(MountName); });
+		const SRegistryDelta part =
+			FilterDeltaByMount(Delta, [this] (FStringView MountName) { return Keeps(MountName); });
 		if (part.IsEmpty())
 		{
 			return true;
@@ -1300,7 +1348,8 @@ bool CRegistryJournal::Append (const SRegistryDelta& Delta, uint64 Revision, FSt
 	{
 		if (OutError != nullptr)
 		{
-			*OutError = "the registry journal is broken by an earlier failed append; the commit is kept in memory until the next full write";
+			*OutError =
+				"the registry journal is broken by an earlier failed append; the commit is kept in memory until the next full write";
 		}
 		return false;
 	}
@@ -1378,7 +1427,8 @@ CJournalRestart CRegistryJournal::BeginRestart (uint64 Base)
 	{
 		if (Commit.Revision > Base)
 		{
-			binary::AppendRaw(restart.Frames, std::span<const uint8>(OwnFrames).subspan(Commit.Begin, Commit.End - Commit.Begin));
+			binary::AppendRaw(
+				restart.Frames, std::span<const uint8>(OwnFrames).subspan(Commit.Begin, Commit.End - Commit.Begin));
 		}
 	});
 	BeginRestartMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
@@ -1397,7 +1447,8 @@ bool CJournalRestart::Prepare (FString* OutError)
 	// Written unflushed beside the journal (StartNew's reasoning), then renamed over it: the owner keeps
 	// appending to the journal it has open until FinishRestart, and those appends land in the old file, which
 	// the rename (POSIX semantics: the old handle shares delete) leaves to that handle.
-	if (!platform::WriteFileBytes(side, bytes, true, OutError) || !platform::ReplaceFileAtomic(side, Path, OutError) || !File.Open(Path, true, OutError))
+	if (!platform::WriteFileBytes(side, bytes, true, OutError) || !platform::ReplaceFileAtomic(side, Path, OutError)
+		|| !File.Open(Path, true, OutError))
 	{
 		File.Close();
 		(void)platform::RemoveFile(side);
@@ -1437,7 +1488,8 @@ bool CRegistryJournal::FinishRestart (CJournalRestart&& Prepared, FString* OutEr
 			binary::AppendRaw(kept, std::span<const uint8>(OwnFrames).subspan(Commit.Begin, Commit.End - Commit.Begin));
 		}
 	});
-	const std::span<const uint8> later = std::span<const uint8>(OwnFrames).subspan((std::min)(Prepared.CoveredBytes, OwnFrames.size()));
+	const std::span<const uint8> later =
+		std::span<const uint8>(OwnFrames).subspan((std::min)(Prepared.CoveredBytes, OwnFrames.size()));
 	const uint64 fileStart = platform::ReadTimestamp();
 	++Generation;
 	// A swap, not a move-assign that would close the old handle here: that close frees the replaced, unlinked file, and

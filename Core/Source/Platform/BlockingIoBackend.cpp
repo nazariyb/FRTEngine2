@@ -165,7 +165,10 @@ void CBlockingIoBackend::AttachGpuDevice (void* /*NativeDevice*/)
 	// CPU destinations need no device; GPU destinations are refused.
 }
 
-HIoBatch CBlockingIoBackend::Issue (std::span<const SIoRead> Reads, std::span<const uint32> GroupEnds, EIoPriority /*Priority*/,
+HIoBatch CBlockingIoBackend::Issue (
+	std::span<const SIoRead> Reads,
+	std::span<const uint32> GroupEnds,
+	EIoPriority /*Priority*/,
 	IIoCompletionSink& Sink)
 {
 	const HIoBatch batch { Impl->NextBatch.fetch_add(1u, std::memory_order_relaxed) };
@@ -181,7 +184,9 @@ HIoBatch CBlockingIoBackend::Issue (std::span<const SIoRead> Reads, std::span<co
 		// Strictly ascending ends, the last at Reads.size() (IIoBackend::Issue); a malformed end is clamped, so a
 		// group never reads past the batch.
 		frt_assert(GroupEnds[group] > begin && GroupEnds[group] <= Reads.size());
-		const uint32 end = GroupEnds[group] < begin ? begin : (GroupEnds[group] > Reads.size() ? static_cast<uint32>(Reads.size()) : GroupEnds[group]);
+		const uint32 end = GroupEnds[group] < begin
+			? begin
+			: (GroupEnds[group] > Reads.size() ? static_cast<uint32>(Reads.size()) : GroupEnds[group]);
 
 		SIoGroupStatus& status = statuses.emplace_back();
 		status.Group = group;
@@ -202,7 +207,8 @@ HIoBatch CBlockingIoBackend::Issue (std::span<const SIoRead> Reads, std::span<co
 				{
 					error = FString::Format("no open file with handle {}", read.File.Value);
 				}
-				else if (FString readError; !reader->ReadExactAt(read.Offset, std::span<uint8>(static_cast<uint8*>(read.Memory), read.Size), &readError))
+				else if (FString readError; !reader->ReadExactAt(
+					read.Offset, std::span<uint8>(static_cast<uint8*>(read.Memory), read.Size), &readError))
 				{
 					error = FString::Format("{} bytes at offset {}: {}", read.Size, read.Offset, readError);
 				}
@@ -215,7 +221,9 @@ HIoBatch CBlockingIoBackend::Issue (std::span<const SIoRead> Reads, std::span<co
 			{
 				status.bFailed = true;
 				status.FirstFailure = index;
-				log::Warning(LogCategory, "blocking I/O: read {} of group {} (batch {}) failed: {}", index, group, batch.Value, error);
+				log::Warning(
+					LogCategory, "blocking I/O: read {} of group {} (batch {}) failed: {}", index, group, batch.Value,
+					error);
 			}
 		}
 		if (status.bFailed)

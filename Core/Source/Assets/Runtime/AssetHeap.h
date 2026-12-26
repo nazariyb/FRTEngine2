@@ -38,6 +38,7 @@ enum class EAssetHeapClass : uint8
 
 inline constexpr uint32 AssetHeapClassCount = 6u;
 
+
 // What a block counts against: its class, the asset type it belongs to (an EAssetTypeIndex value; 0 is frt.Unknown,
 // none) and its load-set tag (0: none).
 struct SAssetHeapTag
@@ -47,6 +48,7 @@ struct SAssetHeapTag
 	uint32 LoadSet = 0u;
 };
 
+
 // Bytes are what callers asked for (the block's size), not the CRT's or the OS's rounding.
 struct SAssetHeapCounters
 {
@@ -55,6 +57,7 @@ struct SAssetHeapCounters
 	uint64 Blocks = 0u;
 	uint64 VirtualRanges = 0u;   // blocks of LargeBlockBytes or more, each its own range
 };
+
 
 /**
  * A counted reference to one CAssetHeap block, 8 bytes. Copying adds a reference and destroying drops one: legal on any
@@ -80,10 +83,12 @@ public:
 	// The block's first byte (aligned as Allocate was asked) and its size in bytes; null and 0 for an empty block.
 	[[nodiscard]] void* GetData () const noexcept;
 	[[nodiscard]] uint64 GetSize () const noexcept;
+
 	[[nodiscard]] std::span<uint8> GetBytes () const noexcept
 	{
 		return std::span<uint8>(static_cast<uint8*>(GetData()), static_cast<size_t>(GetSize()));
 	}
+
 	[[nodiscard]] SAssetHeapTag GetTag () const noexcept;
 	// The number of references now (tests and diagnostics; it may change at once on another thread).
 	[[nodiscard]] uint32 GetRefCount () const noexcept;
@@ -98,7 +103,9 @@ private:
 	SHeader* Header = nullptr;
 };
 
+
 static_assert(sizeof(SAssetHeapBlock) == 8u);
+
 
 class FRT_CORE_API CAssetHeap
 {

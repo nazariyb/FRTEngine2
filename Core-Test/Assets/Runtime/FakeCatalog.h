@@ -76,6 +76,7 @@ namespace frt::test
 	return assets::MakeAssetId64(assets::SAssetId { TestGuid(N), 0u });
 }
 
+
 class CFakeCatalog final : public assets::ICatalog
 {
 public:
@@ -87,7 +88,12 @@ public:
 		std::optional<assets::SAssetId> AssetId;   // FindAssetId's answer: set by the SAssetId form of Add
 	};
 
-	void Add (SAssetId64 Id, assets::EAssetTypeIndex AssetType, reflect::TypeId Type = reflect::InvalidTypeId, FStringView Path = {},
+
+	void Add (
+		SAssetId64 Id,
+		assets::EAssetTypeIndex AssetType,
+		reflect::TypeId Type = reflect::InvalidTypeId,
+		FStringView Path = {},
 		reflect::TypeId RowType = reflect::InvalidTypeId)
 	{
 		SRecord& record = Records[Id.Value];
@@ -99,7 +105,11 @@ public:
 	}
 
 	// The same, keyed by MakeAssetId64(Id), with Id the persistent id FindAssetId hands out.
-	void Add (const assets::SAssetId& Id, assets::EAssetTypeIndex AssetType, reflect::TypeId Type = reflect::InvalidTypeId, FStringView Path = {},
+	void Add (
+		const assets::SAssetId& Id,
+		assets::EAssetTypeIndex AssetType,
+		reflect::TypeId Type = reflect::InvalidTypeId,
+		FStringView Path = {},
 		reflect::TypeId RowType = reflect::InvalidTypeId)
 	{
 		const SAssetId64 id = assets::MakeAssetId64(Id);
@@ -115,6 +125,7 @@ public:
 	void Remove (SAssetId64 Id) { Records.erase(Id.Value); }
 	void AddAlias (SAssetId64 Alias, SAssetId64 Canonical) { Aliases[Alias.Value] = Canonical.Value; }
 	void AddRow (SAssetId64 Table, FStringView Key, SAssetId64 Row) { Rows[{ Table.Value, FString(Key) }] = Row.Value; }
+
 	// Id is the primary asset Alias:Name (its current name). The alias is interned, as its type's registration would.
 	void AddPrimary (FStringView Alias, FStringView Name, SAssetId64 Id)
 	{
@@ -123,17 +134,20 @@ public:
 		Primaries[{ alias, FString(Name).FoldCase() }] = Id.Value;
 		PrimaryIds[Id.Value] = assets::SPrimaryAssetId { alias, FString(Name) };
 	}
+
 	// Id is no primary asset any more; its former names and bundles stay.
 	void RemovePrimary (SAssetId64 Id)
 	{
 		std::erase_if(Primaries, [Id] (const auto& Entry) { return Entry.second == Id.Value; });
 		PrimaryIds.erase(Id.Value);
 	}
+
 	// Alias:Name resolves to Id while no live name is equal to it; it is no name of Id's to list.
 	void AddFormerPrimary (FStringView Alias, FStringView Name, SAssetId64 Id)
 	{
 		FormerPrimaries[{ assets::InternPrimaryAlias(Alias), FString(Name).FoldCase() }] = Id.Value;
 	}
+
 	// Owner's bundle Bundle holds exactly Members (a repeated call replaces it). Owner is primary: AddPrimary.
 	void SetBundle (SAssetId64 Owner, FStringView Bundle, std::span<const SAssetId64> Members)
 	{
@@ -144,10 +158,12 @@ public:
 			members.insert(member.Value);
 		}
 	}
+
 	void SetBundle (SAssetId64 Owner, FStringView Bundle, std::initializer_list<SAssetId64> Members)
 	{
 		SetBundle(Owner, Bundle, std::span<const SAssetId64>(Members.begin(), Members.size()));
 	}
+
 	// The members of Owner's bundle Bundle that the cook leaves out: exactly Members, which only ForEachOmittedBundleMember
 	// visits. The bundle is there then, with no other member until SetBundle gives it some.
 	void SetOmittedBundleMembers (SAssetId64 Owner, FStringView Bundle, std::initializer_list<SAssetId64> Members)
@@ -161,19 +177,21 @@ public:
 			omitted.insert(member.Value);
 		}
 	}
+
 	void RemoveBundle (SAssetId64 Owner, FStringView Bundle)
 	{
 		const std::pair<uint64, FString> key { Owner.Value, FString(Bundle).FoldCase() };
 		Bundles.erase(key);
 		OmittedMembers.erase(key);
 	}
+
 	// What GetView answers; the test keeps what the view's spans point into.
 	void SetView (const assets::SCatalogView& InView) { View = InView; }
 	void SetInitialScanComplete (bool bComplete) { bScanComplete = bComplete; }
 	void MarkChanged (SAssetId64 Id) { Changed.push_back(Id); }
 
 	// Runs at the start of every Tick, with its scope (a registry committing a delta inside a wait or a frame).
-	std::function<void (assets::EPumpScope)> OnTick;
+	std::function<void(assets::EPumpScope)> OnTick;
 	// What GetNextDeadline answers (platform-clock seconds; negative: none).
 	double NextDeadline = -1.0;
 	uint32 FrameTicks = 0u;
@@ -182,7 +200,7 @@ public:
 	[[nodiscard]] bool Contains (SAssetId64 Id) const { return Records.contains(Id.Value); }
 
 	// ---- ICatalog ----
-	[[nodiscard]] SAssetId64 ResolveAlias (SAssetId64 Id) const override
+	[[nodiscard]] virtual SAssetId64 ResolveAlias (SAssetId64 Id) const override
 	{
 		if (Records.contains(Id.Value))
 		{
@@ -192,13 +210,15 @@ public:
 		return it != Aliases.end() && Records.contains(it->second) ? SAssetId64 { it->second } : SAssetId64 {};
 	}
 
-	[[nodiscard]] std::optional<assets::SCatalogEntry> Find (SAssetId64 Id) const override
+	[[nodiscard]] virtual std::optional<assets::SCatalogEntry> Find (SAssetId64 Id) const override
 	{
 		const auto it = Records.find(Id.Value);
 		return it != Records.end() ? std::optional<assets::SCatalogEntry>(it->second.Entry) : std::nullopt;
 	}
 
-	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override
+	virtual void ForEachHardDependency (
+		SAssetId64 Id,
+		TFunctionRef<void(SAssetId64 Target, bool bRow)> Visit) const override
 	{
 		const auto it = Records.find(Id.Value);
 		if (it == Records.end())
@@ -211,7 +231,7 @@ public:
 		}
 	}
 
-	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override
 	{
 		for (const auto& [id, record] : Records)
 		{
@@ -223,7 +243,7 @@ public:
 		return std::nullopt;
 	}
 
-	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override
 	{
 		const std::optional<uint32> alias = assets::FindPrimaryAlias(Alias);
 		if (!alias.has_value())
@@ -241,21 +261,22 @@ public:
 		return std::nullopt;
 	}
 
-	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override
+	[[nodiscard]] virtual std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override
 	{
 		const auto it = Rows.find({ Table.Value, FString(RowKey) });
 		return it != Rows.end() ? std::optional<SAssetId64>(SAssetId64 { it->second }) : std::nullopt;
 	}
 
-	void GetDebugName (SAssetId64 Id, FString& Out) const override
+	virtual void GetDebugName (SAssetId64 Id, FString& Out) const override
 	{
 		const auto it = Records.find(Id.Value);
-		Out += it != Records.end() && !it->second.Path.IsEmpty() ? it->second.Path : FString::Format("{:016x}", Id.Value);
+		Out +=
+			it != Records.end() && !it->second.Path.IsEmpty() ? it->second.Path : FString::Format("{:016x}", Id.Value);
 	}
 
-	[[nodiscard]] bool IsInitialScanComplete () const override { return bScanComplete; }
+	[[nodiscard]] virtual bool IsInitialScanComplete () const override { return bScanComplete; }
 
-	void Tick (assets::EPumpScope Scope) override
+	virtual void Tick (assets::EPumpScope Scope) override
 	{
 		(Scope == assets::EPumpScope::Wait ? WaitTicks : FrameTicks) += 1u;
 		if (OnTick)
@@ -264,9 +285,9 @@ public:
 		}
 	}
 
-	[[nodiscard]] double GetNextDeadline () const override { return NextDeadline; }
+	[[nodiscard]] virtual double GetNextDeadline () const override { return NextDeadline; }
 
-	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override
+	virtual void DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit) override
 	{
 		std::vector<SAssetId64> changed;
 		changed.swap(Changed);
@@ -276,13 +297,16 @@ public:
 		}
 	}
 
-	[[nodiscard]] std::optional<assets::SAssetId> FindAssetId (SAssetId64 Id) const override
+	[[nodiscard]] virtual std::optional<assets::SAssetId> FindAssetId (SAssetId64 Id) const override
 	{
 		const auto it = Records.find(Id.Value);
 		return it != Records.end() ? it->second.AssetId : std::nullopt;
 	}
 
-	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
+	virtual bool ForEachBundleMember (
+		SAssetId64 Id,
+		FStringView Bundle,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const override
 	{
 		const auto it = Bundles.find({ Id.Value, FString(Bundle).FoldCase() });
 		if (it == Bundles.end() || !PrimaryIds.contains(Id.Value))
@@ -296,7 +320,9 @@ public:
 		return true;
 	}
 
-	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override
+	virtual void ForEachPrimary (
+		FStringView Alias,
+		TFunctionRef<void(FStringView Name, SAssetId64 Id)> Visit) const override
 	{
 		const std::optional<uint32> alias = assets::FindPrimaryAlias(Alias);
 		for (const auto& [name, id] : Primaries)
@@ -308,7 +334,7 @@ public:
 		}
 	}
 
-	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, assets::SPrimaryAssetId& Out) const override
+	[[nodiscard]] virtual bool GetPrimaryId (SAssetId64 Id, assets::SPrimaryAssetId& Out) const override
 	{
 		const auto it = PrimaryIds.find(Id.Value);
 		if (it == PrimaryIds.end())
@@ -319,12 +345,15 @@ public:
 		return true;
 	}
 
-	[[nodiscard]] const assets::SCatalogView* GetView () const override { return &View; }
+	[[nodiscard]] virtual const assets::SCatalogView* GetView () const override { return &View; }
 
 	void SetPathLookup (bool bPaths) noexcept { bPathLookup = bPaths; }
-	[[nodiscard]] bool HasPathLookup () const override { return bPathLookup; }
+	[[nodiscard]] virtual bool HasPathLookup () const override { return bPathLookup; }
 
-	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
+	virtual void ForEachOmittedBundleMember (
+		SAssetId64 Id,
+		FStringView Bundle,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const override
 	{
 		const auto it = OmittedMembers.find({ Id.Value, FString(Bundle).FoldCase() });
 		if (it == OmittedMembers.end() || !PrimaryIds.contains(Id.Value))
@@ -354,18 +383,20 @@ private:
 	bool bPathLookup = true;
 };
 
+
 class CFakeBuildProvider final : public assets::IBuildProvider
 {
 public:
 	static constexpr uint32 Held = ~0u;   // Building until Finish
 
 	// Publishes an id's chunks when a build of it finishes (a first build, a rebuild after a read failure, a Retry).
-	std::function<void (SAssetId64)> OnBuilt;
+	std::function<void(SAssetId64)> OnBuilt;
 	uint32 RebuildTicks = 1u;
 
 	void SetReady (SAssetId64 Id) { Assets[Id.Value] = SAsset {}; }
 	void SetBuilding (SAssetId64 Id, uint32 Ticks) { Assets[Id.Value] = SAsset { EState::Building, Ticks, {} }; }
 	void SetFailed (SAssetId64 Id, FStringView Why) { Assets[Id.Value] = SAsset { EState::Failed, 0u, FString(Why) }; }
+
 	// A held build finishes now (OnBuilt runs) and Ensure answers Ready.
 	void Finish (SAssetId64 Id)
 	{
@@ -375,6 +406,7 @@ public:
 			OnBuilt(Id);
 		}
 	}
+
 	void MarkChanged (SAssetId64 Id) { Changed.push_back(Id); }
 
 	uint32 Ensures = 0u;
@@ -385,7 +417,7 @@ public:
 	std::vector<assets::ELoadPriority> EnsurePriorities;
 
 	// ---- IBuildProvider ----
-	[[nodiscard]] assets::EEnsureResult Ensure (SAssetId64 Id, assets::ELoadPriority Priority) override
+	[[nodiscard]] virtual assets::EEnsureResult Ensure (SAssetId64 Id, assets::ELoadPriority Priority) override
 	{
 		++Ensures;
 		EnsurePriorities.push_back(Priority);
@@ -402,9 +434,12 @@ public:
 		}
 	}
 
-	void Escalate (SAssetId64 Id, assets::ELoadPriority Priority) override { Escalations.emplace_back(Id, Priority); }
+	virtual void Escalate (SAssetId64 Id, assets::ELoadPriority Priority) override
+	{
+		Escalations.emplace_back(Id, Priority);
+	}
 
-	void Retry (SAssetId64 Id) override
+	virtual void Retry (SAssetId64 Id) override
 	{
 		++Retries;
 		const auto it = Assets.find(Id.Value);
@@ -414,7 +449,7 @@ public:
 		}
 	}
 
-	void Tick (assets::EPumpScope /*Scope*/) override
+	virtual void Tick (assets::EPumpScope /*Scope*/) override
 	{
 		std::vector<uint64> finished;
 		for (auto& [id, asset] : Assets)
@@ -435,16 +470,16 @@ public:
 		}
 	}
 
-	void RunTransient (SAssetId64 /*Id*/, const reflect::CDataTree& /*Tree*/, uint64 /*Revision*/) override {}
+	virtual void RunTransient (SAssetId64 /*Id*/, const reflect::CDataTree& /*Tree*/, uint64 /*Revision*/) override {}
 
-	[[nodiscard]] assets::EEnsureResult ReportReadFailure (SAssetId64 Id) override
+	[[nodiscard]] virtual assets::EEnsureResult ReportReadFailure (SAssetId64 Id) override
 	{
 		++ReadFailures;
 		Assets[Id.Value] = SAsset { EState::Building, RebuildTicks, {} };
 		return assets::EEnsureResult::Building;
 	}
 
-	bool GetFailure (SAssetId64 Id, FString& Out) const override
+	virtual bool GetFailure (SAssetId64 Id, FString& Out) const override
 	{
 		const auto it = Assets.find(Id.Value);
 		if (it == Assets.end() || it->second.State != EState::Failed)
@@ -456,7 +491,7 @@ public:
 	}
 
 	// Now while a counted build runs (a wait polls the ticks along), none otherwise.
-	[[nodiscard]] double GetNextDeadline () const override
+	[[nodiscard]] virtual double GetNextDeadline () const override
 	{
 		const bool bCounting = std::any_of(Assets.begin(), Assets.end(), [] (const auto& Entry)
 		{
@@ -465,12 +500,13 @@ public:
 		return bCounting ? platform::TimestampToSeconds(platform::ReadTimestamp()) : -1.0;
 	}
 
-	[[nodiscard]] bool IsIdle () const override
+	[[nodiscard]] virtual bool IsIdle () const override
 	{
-		return std::none_of(Assets.begin(), Assets.end(), [] (const auto& Entry) { return Entry.second.State == EState::Building; });
+		return std::none_of(
+			Assets.begin(), Assets.end(), [] (const auto& Entry) { return Entry.second.State == EState::Building; });
 	}
 
-	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override
+	virtual void DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit) override
 	{
 		std::vector<SAssetId64> changed;
 		changed.swap(Changed);
@@ -488,6 +524,7 @@ private:
 		Failed,
 	};
 
+
 	struct SAsset
 	{
 		EState State = EState::Ready;
@@ -495,9 +532,11 @@ private:
 		FString Failure;
 	};
 
+
 	std::map<uint64, SAsset> Assets;
 	std::vector<SAssetId64> Changed;
 };
+
 
 // The fixture CStreamableManager::CEngineAccess befriends.
 class CStreamableTestAccess
@@ -509,6 +548,7 @@ public:
 	}
 };
 
+
 struct SStreamableWorldDesc
 {
 	uint64 Seed = 1u;
@@ -516,11 +556,11 @@ struct SStreamableWorldDesc
 	double MaxDelayMs = 0.0;
 	double LateFraction = 0.0;
 	double LateDelayMs = 0.0;
-	bool bProvider = false;                  // a CFakeBuildProvider (dev: unknown ids are LOAD001, read failures are misses)
+	bool bProvider = false;   // a CFakeBuildProvider (dev: unknown ids are LOAD001, read failures are misses)
 	uint32 Threads = 2u;
-	platform::IIoBackend* Inner = nullptr;   // the fake wraps it (CBlockingIoBackend): the chunks are written to real files
-	bool bSharedFile = false;                // every asset's chunks in one file (one open: a request's groups go out as one batch)
-	FStringView Name = "Streamable";         // part of the temp directory's name
+	platform::IIoBackend* Inner = nullptr;                // the fake wraps it (CBlockingIoBackend): the chunks are written to real files
+	bool bSharedFile = false;                             // every asset's chunks in one file (one open: a request's groups go out as one batch)
+	FStringView Name = "Streamable";                      // part of the temp directory's name
 	uint64 CpuDataBudgetBytes = 512ull * 1024u * 1024u;   // SStreamableDesc's
 	uint32 SoftCacheMinFrames = 120u;
 	assets::CLoadSet* ModuleSet = nullptr;   // the stage's sets the barrier clears and checks (SStreamableDesc)
@@ -533,6 +573,7 @@ struct SStreamableWorldDesc
 	// their indices; it outlives the world.
 	const assets::CAssetTypeRegistry* AssetTypes = nullptr;
 };
+
 
 class CStreamableTestWorld
 {
@@ -602,7 +643,11 @@ public:
 	}
 
 	[[nodiscard]] assets::CStreamableManager& Get () { return *Manager; }
-	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return CStreamableTestAccess::Engine(*Manager); }
+
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine ()
+	{
+		return CStreamableTestAccess::Engine(*Manager);
+	}
 
 	// One frame: CEngineAccess::Pump with the next frame number.
 	void Pump (double FinalizeBudgetMs = 1000.0)
@@ -613,7 +658,11 @@ public:
 
 	// Publishes an asset's chunks (chunk 0 the Header) as one file served by the fake (or written to disk when the fake
 	// wraps a real backend), and adds it to the catalog. Zstd stores each chunk as one zstd frame.
-	void AddAsset (SAssetId64 Id, assets::EAssetTypeIndex AssetType, std::vector<FString> Chunks, assets::EChunkCodec Codec = assets::EChunkCodec::None,
+	void AddAsset (
+		SAssetId64 Id,
+		assets::EAssetTypeIndex AssetType,
+		std::vector<FString> Chunks,
+		assets::EChunkCodec Codec = assets::EChunkCodec::None,
 		reflect::TypeId Type = reflect::InvalidTypeId)
 	{
 		Catalog.Add(Id, AssetType, Type, FString::Format("/Project/Test/{:016x}", Id.Value));
@@ -639,7 +688,8 @@ public:
 			return;
 		}
 		const SAssetFiles& asset = it->second;
-		const FString file = bSharedFile ? FString("c/shared.chunk") : FString::Format("c/{:016x}-{}.chunk", Id.Value, asset.Version);
+		const FString file =
+			bSharedFile ? FString("c/shared.chunk") : FString::Format("c/{:016x}-{}.chunk", Id.Value, asset.Version);
 		std::vector<uint8> own;
 		std::vector<uint8>& bytes = bSharedFile ? SharedBytes : own;
 		std::vector<assets::SDdcValueLocation> locations;
@@ -713,6 +763,7 @@ public:
 		}
 		return path;
 	}
+
 	[[nodiscard]] FString FileOf (SAssetId64 Id) const
 	{
 		const auto it = Assets.find(Id.Value);
@@ -727,7 +778,11 @@ public:
 	}
 
 	[[nodiscard]] assets::EAssetState StateOf (assets::HAsset Slot) const { return Table.GetState(Slot); }
-	[[nodiscard]] uint32 CountOf (assets::HAsset Slot, assets::ESlotCount Count) const { return Table.GetCount(Slot, Count); }
+
+	[[nodiscard]] uint32 CountOf (assets::HAsset Slot, assets::ESlotCount Count) const
+	{
+		return Table.GetCount(Slot, Count);
+	}
 
 	// Declared first, destroyed last: every block goes back into it. The fake comes before any destination (liveness).
 	assets::CAssetHeap Heap;
@@ -753,6 +808,7 @@ private:
 		uint32 Version = 0u;
 	};
 
+
 	static CFakeIoBackend::SDesc MakeFakeDesc (const SStreamableWorldDesc& Desc)
 	{
 		CFakeIoBackend::SDesc fake;
@@ -769,7 +825,8 @@ private:
 	{
 		static std::atomic<uint32> counter { 0u };
 		return std::filesystem::temp_directory_path()
-			/ FString::Format("FRT Потік 流 {} {} {}", Name, platform::GetCurrentProcessId(), counter.fetch_add(1u)).ToPath();
+			/ FString::Format("FRT Потік 流 {} {} {}", Name, platform::GetCurrentProcessId(), counter.fetch_add(1u))
+				.ToPath();
 	}
 
 	std::map<uint64, SAssetFiles> Assets;

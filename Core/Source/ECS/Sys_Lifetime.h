@@ -28,15 +28,15 @@ class FRT_CORE_API Sys_Lifetime : public ISystem
 public:
 	Sys_Lifetime (CWorld& InWorld, CCommandBuffer& InCommands);
 
-	SFlags<EUpdatePhase>& GetPhases () override { return Phases; }
+	virtual SFlags<EUpdatePhase>& GetPhases () override { return Phases; }
 
-	void Update (const SUpdateContext& Context) override;
+	virtual void Update (const SUpdateContext& Context) override;
 
 	/** How many entities expired on the last run. For tests and profiling. */
 	uint32 GetLastExpiredCount () const { return LastExpiredCount; }
 
 private:
-	CWorld&         World;
+	CWorld& World;
 	CCommandBuffer& Commands;
 
 	SFlags<EUpdatePhase> Phases = EUpdatePhase::Update;

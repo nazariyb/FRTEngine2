@@ -25,7 +25,10 @@ namespace
 // IDxcUtils::LoadFile: given a code page, DXC 1.9 drops a BOM by offsetting the blob's pointer and
 // later frees the offset pointer (heap corruption), and given none it leaves BOM-less text to the ANSI
 // code page.
-HRESULT LoadSourceBlob (IDxcUtils* Utils, const std::filesystem::path& Path, IDxcBlobEncoding** OutBlob,
+HRESULT LoadSourceBlob (
+	IDxcUtils* Utils,
+	const std::filesystem::path& Path,
+	IDxcBlobEncoding** OutBlob,
 	SShaderFileRead& OutRead)
 {
 	std::optional<FString> bytes = platform::ReadFileText(Path, ETextFileEncoding::Raw);
@@ -43,6 +46,7 @@ HRESULT LoadSourceBlob (IDxcUtils* Utils, const std::filesystem::path& Path, IDx
 	}
 	return Utils->CreateBlob(text->GetData(), text->Len(), DXC_CP_UTF8, OutBlob);
 }
+
 
 /**
  * Records every file the compiler opens, with the hash of what it read, and every file it looked for
@@ -62,9 +66,11 @@ class CRecordingIncludeHandler final : public IDxcIncludeHandler
 {
 public:
 	CRecordingIncludeHandler (IDxcUtils* InUtils, std::filesystem::path InRoot)
-		: Utils(InUtils), Root(std::move(InRoot)) {}
+		: Utils(InUtils)
+		, Root(std::move(InRoot))
+	{}
 
-	HRESULT STDMETHODCALLTYPE LoadSource (LPCWSTR Filename, IDxcBlob** OutSource) override
+	virtual HRESULT STDMETHODCALLTYPE LoadSource (LPCWSTR Filename, IDxcBlob** OutSource) override
 	{
 		if (!OutSource)
 		{
@@ -116,7 +122,7 @@ public:
 		return S_OK;
 	}
 
-	HRESULT STDMETHODCALLTYPE QueryInterface (REFIID Riid, void** Object) override
+	virtual HRESULT STDMETHODCALLTYPE QueryInterface (REFIID Riid, void** Object) override
 	{
 		if (Riid == __uuidof(IDxcIncludeHandler) || Riid == __uuidof(IUnknown))
 		{
@@ -128,8 +134,8 @@ public:
 		return E_NOINTERFACE;
 	}
 
-	ULONG STDMETHODCALLTYPE AddRef () override { return ++RefCount; }
-	ULONG STDMETHODCALLTYPE Release () override { return --RefCount; }
+	virtual ULONG STDMETHODCALLTYPE AddRef () override { return ++RefCount; }
+	virtual ULONG STDMETHODCALLTYPE Release () override { return --RefCount; }
 
 	// Every file opened, in path order, with what its first read held.
 	std::map<std::filesystem::path, SShaderFileRead> Opened;
@@ -144,6 +150,7 @@ private:
 	std::filesystem::path Root;
 	ULONG RefCount = 1;
 };
+
 
 bool ProfileSupports16Bit (FStringView Profile)
 {
@@ -163,11 +170,9 @@ bool ProfileSupports16Bit (FStringView Profile)
 hash::SContentHash HashFile (const std::filesystem::path& Path)
 {
 	hash::CContentHasher hasher;
-	const platform::EStableRead read = platform::ReadFileChunksStable(Path, [&hasher] (std::span<const uint8> Bytes)
-	{
-		hasher.Update(Bytes);
-	});
-	return read == platform::EStableRead::Stable ? hasher.Finalize() : hash::SContentHash{};
+	const platform::EStableRead read =
+		platform::ReadFileChunksStable(Path, [&hasher] (std::span<const uint8> Bytes) { hasher.Update(Bytes); });
+	return read == platform::EStableRead::Stable ? hasher.Finalize() : hash::SContentHash {};
 }
 }
 
@@ -194,8 +199,11 @@ FString CShaderCompiler::GetLastErrorLog () const
 	return LastErrorLog;
 }
 
-std::vector<FString> CShaderCompiler::MakeFixedArguments (FStringView SourceName, FStringView Profile,
-	FStringView RootDir, FStringView SourceDir) const
+std::vector<FString> CShaderCompiler::MakeFixedArguments (
+	FStringView SourceName,
+	FStringView Profile,
+	FStringView RootDir,
+	FStringView SourceDir) const
 {
 	std::vector<FString> args;
 	args.reserve(14u);
@@ -306,18 +314,18 @@ SShaderBinary CShaderCompiler::Compile (const SShaderCompileDesc& Desc)
 	// lists them in: with debug information DXC embeds its command line in the DXIL, so two orders of one
 	// set would give two programs under the one key the set has. A stable sort: a name given twice (which
 	// has no key, so is never cached) keeps its last value, as DXC applies its -D in order.
-	const std::vector<FString> fixed = MakeFixedArguments(FString::FromPath(sourcePath.filename()), Desc.Profile,
-		FString::FromPath(ShaderRoot), FString::FromPath(sourcePath.parent_path()));
+	const std::vector<FString> fixed = MakeFixedArguments(
+		FString::FromPath(sourcePath.filename()), Desc.Profile, FString::FromPath(ShaderRoot),
+		FString::FromPath(sourcePath.parent_path()));
 	std::vector<const SShaderDefine*> defines;
 	defines.reserve(Desc.Defines.size());
 	for (const SShaderDefine& define : Desc.Defines)
 	{
 		defines.push_back(&define);
 	}
-	std::stable_sort(defines.begin(), defines.end(), [] (const SShaderDefine* A, const SShaderDefine* B)
-	{
-		return A->Name.Compare(B->Name) < 0;
-	});
+	std::stable_sort(
+		defines.begin(), defines.end(),
+		[] (const SShaderDefine* A, const SShaderDefine* B) { return A->Name.Compare(B->Name) < 0; });
 	std::vector<FWideString> args;
 	args.reserve(fixed.size() + 4u + 2u * Desc.Defines.size() + Desc.ExtraArguments.size());
 	args.emplace_back(fixed.front());
@@ -358,8 +366,8 @@ SShaderBinary CShaderCompiler::Compile (const SShaderCompileDesc& Desc)
 
 	ComPtr<IDxcResult> compileResult;
 	const HRESULT hr = Compiler->Compile(
-		&sourceBuffer, argPtrs.data(), static_cast<UINT32>(argPtrs.size()),
-		&includeHandler, IID_PPV_ARGS(&compileResult));
+		&sourceBuffer, argPtrs.data(), static_cast<UINT32>(argPtrs.size()), &includeHandler,
+		IID_PPV_ARGS(&compileResult));
 
 	result.Dependencies.push_back(sourcePath);
 	result.FilesRead.push_back(sourceRead);
@@ -392,8 +400,8 @@ SShaderBinary CShaderCompiler::Compile (const SShaderCompileDesc& Desc)
 	if (compileResult)
 	{
 		ComPtr<IDxcBlobUtf8> errors;
-		if (SUCCEEDED(compileResult->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr)) && errors &&
-			errors->GetStringLength() > 0)
+		if (SUCCEEDED(compileResult->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr)) && errors
+			&& errors->GetStringLength() > 0)
 		{
 			result.Log = FStringView(errors->GetStringPointer(), errors->GetStringLength());
 		}
@@ -423,7 +431,9 @@ SShaderBinary CShaderCompiler::Compile (const SShaderCompileDesc& Desc)
 	if (!result.Log.IsEmpty())
 	{
 		// Warnings: surface them but do not fail.
-		std::fprintf(stdout, "[shader] warnings in %s:\n%s\n", FString::FromPath(sourcePath.filename()).CStr(), result.Log.CStr());
+		std::fprintf(
+			stdout, "[shader] warnings in %s:\n%s\n", FString::FromPath(sourcePath.filename()).CStr(),
+			result.Log.CStr());
 	}
 
 	compileResult->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&result.Blob), nullptr);

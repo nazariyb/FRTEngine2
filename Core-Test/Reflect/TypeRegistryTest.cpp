@@ -31,7 +31,13 @@ using namespace frt::reflect;
 
 namespace regtest
 {
-enum class EElement : int8 { Kinetic = -1, Fire = 1, Shock = 2 };
+enum class EElement : int8
+{
+	Kinetic = -1,
+	Fire = 1,
+	Shock = 2
+};
+
 
 struct SAmmoRow
 {
@@ -40,10 +46,12 @@ struct SAmmoRow
 	assets::TAssetRef<SAmmoRow> Self;   // a hard reference inside a row: REF009
 };
 
+
 struct SFxData
 {
 	float Duration = 1.f;
 };
+
 
 struct SStats
 {
@@ -51,12 +59,14 @@ struct SStats
 	assets::TSoftAssetRef<SFxData> Fx;   // inherits its enclosing field's bundle
 };
 
+
 struct SFireMode
 {
 	FString Name;
 	float RoundsPerMinute = 600.f;
 	assets::TSoftAssetRef<SFxData> Tracer;
 };
+
 
 struct SWeapon
 {
@@ -70,15 +80,17 @@ struct SWeapon
 	TStringMap<float> Multipliers;
 	assets::TSoftAssetRef<SFxData> Icon;
 	assets::TAssetRef<SFxData> MuzzleFx;
-	assets::TRowRef<SAmmoRow> Ammo;    // a hard row reference in a primary type: REF009
+	assets::TRowRef<SAmmoRow> Ammo;   // a hard row reference in a primary type: REF009
 	FString Notes;
 	SColor Tint;
 };
+
 
 float ComputeDps (const SWeapon& Weapon)
 {
 	return Weapon.Damage * 2.f;
 }
+
 
 // Plain data, no functions: worker-constructible (FString and TStringMap use the CRT heap).
 struct SPlainRow
@@ -88,6 +100,7 @@ struct SPlainRow
 	int64 Value = 0;
 };
 
+
 // A transient member that owns something: not worker-constructible.
 struct SOwner
 {
@@ -95,17 +108,22 @@ struct SOwner
 	FString Cache;
 };
 
-struct SUnregistered {};
+
+struct SUnregistered
+{};
+
 
 struct SBrokenRef
 {
 	assets::TSoftAssetRef<SUnregistered> Icon;
 };
 
+
 struct SRowRefToAsset
 {
 	assets::TSoftRowRef<SFxData> Fx;   // SFxData is no TableRow
 };
+
 
 struct SNode
 {
@@ -113,15 +131,18 @@ struct SNode
 	TArray<SNode> Children;   // reaches itself
 };
 
+
 struct SCookedRow
 {
 	int32 Damage = 0;
 };
 
+
 struct SItemV1
 {
 	int32 Count = 1;
 };
+
 
 struct SItemV2
 {
@@ -129,13 +150,16 @@ struct SItemV2
 	float Weight = 2.f;
 };
 
+
 int gDestroyed = 0;
+
 
 struct SCounted
 {
 	int32 Value = 7;
 	~SCounted () { ++gDestroyed; }
 };
+
 
 struct SGappy
 {
@@ -144,12 +168,14 @@ struct SGappy
 	int32 C = 0;
 };
 
+
 struct SGappyPlain
 {
 	int32 A = 0;
 	int32 Forgotten = 0;
 	int32 C = 0;
 };
+
 
 // Components (the gameplay addendum's reserved role, [G1]): exhaustive, searchable only with meta::Searchable.
 struct SHealth
@@ -159,12 +185,14 @@ struct SHealth
 	int32 Team = 0;
 };
 
+
 struct SQuietComponent
 {
 	float Speed = 1.f;
 	int32 Lane = 0;
 	FString Label;
 };
+
 
 struct SGappyComponent
 {
@@ -173,20 +201,24 @@ struct SGappyComponent
 	int32 C = 0;
 };
 
+
 struct SCoreWithTag
 {
 	int32 Value = 0;
 };
+
 
 int32 ComputeValue (const SCoreWithTag& Object)
 {
 	return Object.Value;
 }
 
+
 struct SBaseField
 {
 	int32 Value = 0;
 };
+
 
 struct SBaseItem
 {
@@ -194,18 +226,27 @@ struct SBaseItem
 	int32 Price = 100;
 };
 
+
 struct SArmor : SBaseItem
 {
 	float Defense = 5.f;
 };
+
 
 struct SBrokenList
 {
 	TArray<assets::TSoftAssetRef<SUnregistered>> Icons;
 };
 
+
 // A type that uses every pool a registration and a finalize take from: reloaded many times.
-enum class EReloadMode : uint8 { Single, Burst, Auto };
+enum class EReloadMode : uint8
+{
+	Single,
+	Burst,
+	Auto
+};
+
 
 struct SReloadItem
 {
@@ -213,10 +254,12 @@ struct SReloadItem
 	int32 Value = 0;
 };
 
+
 struct SReloadTarget
 {
 	int32 Value = 0;
 };
+
 
 struct SReloadable
 {
@@ -226,6 +269,7 @@ struct SReloadable
 	TArray<SReloadItem> Items;
 	assets::TSoftAssetRef<SReloadTarget> Icon;
 };
+
 
 int32 ComputeReloadCount (const SReloadable& Object)
 {
@@ -237,21 +281,25 @@ bool UpgradeReloadable (SUpgradeContext& /*Context*/, SDataNodeRef /*Node*/)
 	return true;
 }
 
+
 // A nested type that only deriving refuses (its computed tag shadows its field), inside a type that is fine itself.
 struct SLateInner
 {
 	float Damage = 1.f;
 };
 
+
 float ComputeLateDamage (const SLateInner& Object)
 {
 	return Object.Damage;
 }
 
+
 struct SLateOuter
 {
 	SLateInner Inner;
 };
+
 
 // `base` through a base struct, and as a former name.
 struct SBaseNamed
@@ -259,15 +307,18 @@ struct SBaseNamed
 	int32 Value = 0;
 };
 
+
 struct SDerivedAsset : SBaseNamed
 {
 	int32 Extra = 0;
 };
 
+
 struct SFormerBase
 {
 	int32 Value = 0;
 };
+
 
 // meta::Bundle on an array of soft references and on a struct holding a soft and a hard reference.
 struct SRefHolder
@@ -276,17 +327,20 @@ struct SRefHolder
 	assets::TAssetRef<SFxData> Hard;
 };
 
+
 struct SBundled
 {
 	TArray<assets::TSoftAssetRef<SFxData>> Icons;
 	SRefHolder Holder;
 };
 
+
 // A key field the element does not have.
 struct SBadKeyed
 {
 	TArray<SFireMode> Modes;
 };
+
 
 // A user-provided default constructor that leaves a member alone.
 struct SUninit
@@ -296,25 +350,47 @@ struct SUninit
 	int32 Set = 2;
 };
 
+
 // Two modules' types that both use Array<int32>.
 struct SSharedA
 {
 	TArray<int32> List;
 };
 
+
 struct SSharedB
 {
 	TArray<int32> Values;
 };
 
-struct SCap1 {};
-struct SCap2 {};
-struct SCap3 {};
-struct SCap4 {};
-struct SWide { int32 A = 0; int32 B = 0; int32 C = 0; };
+
+struct SCap1
+{};
+
+
+struct SCap2
+{};
+
+
+struct SCap3
+{};
+
+
+struct SCap4
+{};
+
+
+struct SWide
+{
+	int32 A = 0;
+	int32 B = 0;
+	int32 C = 0;
+};
 }
 
-FRT_DECLARE_ENUM_REFLECTION(regtest::EElement,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	regtest::EElement,
 	FRT_ENUM_ENTRY(regtest::EElement, Kinetic),
 	FRT_ENUM_ENTRY(regtest::EElement, Fire),
 	FRT_ENUM_ENTRY(regtest::EElement, Shock));
@@ -344,7 +420,8 @@ FRT_DECLARE_TYPE(regtest::SBaseField, "RegTest.BaseField");
 FRT_DECLARE_TYPE(regtest::SBaseItem, "RegTest.BaseItem");
 FRT_DECLARE_TYPE(regtest::SArmor, "RegTest.Armor");
 FRT_DECLARE_TYPE(regtest::SBrokenList, "RegTest.BrokenList");
-FRT_DECLARE_ENUM_REFLECTION(regtest::EReloadMode,
+FRT_DECLARE_ENUM_REFLECTION(
+	regtest::EReloadMode,
 	FRT_ENUM_ENTRY(regtest::EReloadMode, Single),
 	FRT_ENUM_ENTRY(regtest::EReloadMode, Burst),
 	FRT_ENUM_ENTRY(regtest::EReloadMode, Auto));
@@ -390,7 +467,10 @@ FRT_REFLECT_STRUCT(regtest::SFireMode, meta::Flow)
 	FRT_FIELD(Tracer)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(regtest::SWeapon, meta::Primary("Weapon"), meta::Version(2),
+FRT_REFLECT_STRUCT(
+	regtest::SWeapon,
+	meta::Primary("Weapon"),
+	meta::Version(2),
 	meta::ComputedTag<&regtest::ComputeDps>("DPS", meta::CookTag, meta::Unit("1/s")))
 	FRT_FIELD(DisplayName)
 	FRT_FIELD(Damage, meta::CookTag)
@@ -505,7 +585,11 @@ FRT_REFLECT_STRUCT(regtest::SReloadTarget, meta::DataAsset)
 	FRT_FIELD(Value)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(regtest::SReloadable, meta::DataAsset, meta::Version(2), meta::Upgrade(1, &regtest::UpgradeReloadable),
+FRT_REFLECT_STRUCT(
+	regtest::SReloadable,
+	meta::DataAsset,
+	meta::Version(2),
+	meta::Upgrade(1, &regtest::UpgradeReloadable),
 	meta::FormerTypeNames("RegTest.ReloadableOld", "RegTest.ReloadableOlder"),
 	meta::ComputedTag<&regtest::ComputeReloadCount>("DoubleCount"))
 	FRT_FIELD(Mode)
@@ -620,8 +704,10 @@ const SReferenceInfo* FindReference (const STypeInfo& Info, FStringView Path)
 std::unique_ptr<CTypeRegistry> MakeLocalRegistry (const CTypeRegistry::SLimits& Limits = {})
 {
 	auto registry = std::make_unique<CTypeRegistry>(Limits);
-	const STypeDesc* const builtins[] = { &BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc,
-		&UInt8TypeDesc, &UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc };
+	const STypeDesc* const builtins[] = {
+		&BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc, &UInt8TypeDesc, &UInt16TypeDesc,
+		&UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc
+	};
 	for (const STypeDesc* type : builtins)
 	{
 		EXPECT_NE(registry->RegisterCore(*type), InvalidTypeId);
@@ -632,6 +718,7 @@ std::unique_ptr<CTypeRegistry> MakeLocalRegistry (const CTypeRegistry::SLimits& 
 	}
 	return registry;
 }
+
 
 // A fake module image for a local registry.
 struct SFakeModule
@@ -646,7 +733,10 @@ struct SFakeModule
 	}
 };
 
-void ExpectKeys (FStringView Type, std::initializer_list<std::tuple<const char*, assets::ETagType, assets::ETagFlags>> Expected)
+
+void ExpectKeys (
+	FStringView Type,
+	std::initializer_list<std::tuple<const char*, assets::ETagType, assets::ETagFlags>> Expected)
 {
 	const STypeInfo& info = InfoOf(CTypeRegistry::Get(), Type);
 	ASSERT_EQ(info.TagKeys.size(), Expected.size()) << FString(Type).CStr();
@@ -667,14 +757,27 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 {
 	using assets::ETagFlags;
 	using assets::ETagType;
-	ExpectKeys("frt.Texture", { { "Width", ETagType::Int64, ETagFlags::None }, { "Height", ETagType::Int64, ETagFlags::None },
-		{ "Channels", ETagType::Int64, ETagFlags::None }, { "HasAlpha", ETagType::Bool, ETagFlags::None } });
-	ExpectKeys("frt.Model", { { "MeshCount", ETagType::Int64, ETagFlags::None },
-		{ "MaterialCount", ETagType::Int64, ETagFlags::None }, { "ImageCount", ETagType::Int64, ETagFlags::None },
-		{ "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None },
-		{ "BlenderVersion", ETagType::Name, ETagFlags::None } });   // M9c decision 35: appended
-	ExpectKeys("frt.Mesh", { { "VertexCount", ETagType::Int64, ETagFlags::None },
-		{ "TriangleCount", ETagType::Int64, ETagFlags::None } });
+	ExpectKeys(
+		"frt.Texture",
+		{
+			{ "Width", ETagType::Int64, ETagFlags::None },
+			{ "Height", ETagType::Int64, ETagFlags::None },
+			{ "Channels", ETagType::Int64, ETagFlags::None },
+			{ "HasAlpha", ETagType::Bool, ETagFlags::None }
+		});
+	ExpectKeys(
+		"frt.Model",
+		{
+			{ "MeshCount", ETagType::Int64, ETagFlags::None },
+			{ "MaterialCount", ETagType::Int64, ETagFlags::None },
+			{ "ImageCount", ETagType::Int64, ETagFlags::None },
+			{ "VertexCount", ETagType::Int64, ETagFlags::None },
+			{ "TriangleCount", ETagType::Int64, ETagFlags::None },
+			{ "BlenderVersion", ETagType::Name, ETagFlags::None }   // M9c decision 35: appended
+		});
+	ExpectKeys(
+		"frt.Mesh",
+		{ { "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } });
 	ExpectKeys("frt.Unknown", {});
 	ExpectKeys("frt.Raw", {});
 	ExpectKeys("frt.DataTable", {});
@@ -686,17 +789,22 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 	// types are data assets, the others Plain.
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const SCoreTypeIds& ids = core_types::Get();
-	const TypeId expected[] = { ids.Unknown, ids.Raw, ids.Texture, ids.Model, ids.Mesh, ids.Material, ids.InputActionMap,
-		ids.InputAction, ids.DataTable };
-	const char* names[] = { "frt.Unknown", "frt.Raw", "frt.Texture", "frt.Model", "frt.Mesh", "frt.Material",
-		"frt.InputActionMap", "frt.InputAction", "frt.DataTable" };
+	const TypeId expected[] = {
+		ids.Unknown, ids.Raw, ids.Texture, ids.Model, ids.Mesh, ids.Material, ids.InputActionMap, ids.InputAction,
+		ids.DataTable
+	};
+	const char* names[] = {
+		"frt.Unknown", "frt.Raw", "frt.Texture", "frt.Model", "frt.Mesh", "frt.Material", "frt.InputActionMap",
+		"frt.InputAction", "frt.DataTable"
+	};
 	for (size_t i = 0u; i < std::size(names); ++i)
 	{
 		ASSERT_NE(expected[i], InvalidTypeId) << names[i];
 		const STypeInfo& info = *registry.Get(expected[i]);
 		EXPECT_EQ(info.Name, names[i]);
 		EXPECT_TRUE(info.bCore && info.bBound && info.bFinalized && !info.bRefused) << names[i];
-		const bool bDocument = expected[i] == ids.Material || expected[i] == ids.InputActionMap || expected[i] == ids.InputAction;
+		const bool bDocument =
+			expected[i] == ids.Material || expected[i] == ids.InputActionMap || expected[i] == ids.InputAction;
 		EXPECT_EQ(info.Role, bDocument ? ETypeRole::DataAsset : ETypeRole::Plain) << names[i];
 		EXPECT_EQ(info.Module, "Core");
 		EXPECT_FALSE(info.Schema.CodeStamp.IsValid()) << names[i];
@@ -711,8 +819,10 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 TEST(TypeRegistryTest, CoreRegistersTheBuiltinsAndCustomValueTypesByName)
 {
 	const CTypeRegistry& registry = CTypeRegistry::Get();
-	for (const char* name : { "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float", "double",
-		"string", "frt.Color", "frt.Vector2f", "frt.Vector3f", "frt.Transform", "frt.Guid" })
+	for (const char* name : {
+		"bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float", "double",
+		"string", "frt.Color", "frt.Vector2f", "frt.Vector3f", "frt.Transform", "frt.Guid"
+	})
 	{
 		const STypeLookup found = registry.Find(name);
 		ASSERT_NE(found.Type, InvalidTypeId) << name;
@@ -735,18 +845,24 @@ TEST(TypeRegistryTest, RegisteringATypeRegistersTheClosureOfItsDescriptorsAndIsI
 	CTypeRegistry& registry = *local;
 	SFakeModule module("Core-Test.Types");
 	const uint32 before = registry.GetCount();
-	for (const STypeDesc* type : { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
-		test::TypeDescOf<regtest::SFxData>() })
+	for (const STypeDesc* type : {
+		test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
+		test::TypeDescOf<regtest::SFxData>()
+	})
 	{
-		ASSERT_NE(registry.Register(*type, module.Context), InvalidTypeId) << FString(registry.GetLastErrorText()).CStr();
+		ASSERT_NE(registry.Register(*type, module.Context), InvalidTypeId)
+			<< FString(registry.GetLastErrorText()).CStr();
 	}
 	registry.Finalize();
 	ASSERT_EQ(registry.GetErrorCount(), 0u) << FString(registry.GetLastErrorText()).CStr();
 
 	// The listed types and everything they point at: nested structs, enums, containers, references.
-	for (const char* name : { "RegTest.Weapon", "RegTest.Stats", "RegTest.FireMode", "RegTest.Element", "Array<RegTest.FireMode>",
-		"Array<int32>", "StringMap<float>", "Optional<int32>", "SoftAssetRef<RegTest.FxData>", "AssetRef<RegTest.FxData>",
-		"RowRef<RegTest.AmmoRow>", "RegTest.AmmoRow", "AssetRef<RegTest.AmmoRow>", "RegTest.FxData" })
+	for (const char* name : {
+		"RegTest.Weapon", "RegTest.Stats", "RegTest.FireMode", "RegTest.Element", "Array<RegTest.FireMode>",
+		"Array<int32>", "StringMap<float>", "Optional<int32>", "SoftAssetRef<RegTest.FxData>",
+		"AssetRef<RegTest.FxData>", "RowRef<RegTest.AmmoRow>", "RegTest.AmmoRow", "AssetRef<RegTest.AmmoRow>",
+		"RegTest.FxData"
+	})
 	{
 		const TypeId id = registry.Find(name).Type;
 		ASSERT_NE(id, InvalidTypeId) << name;
@@ -762,7 +878,8 @@ TEST(TypeRegistryTest, RegisteringATypeRegistersTheClosureOfItsDescriptorsAndIsI
 	EXPECT_EQ(after - before, 14u) << "the listed types and their closure, each once";
 	const TypeId weapon = registry.Find("RegTest.Weapon").Type;
 	EXPECT_EQ(registry.Register(*test::TypeDescOf<regtest::SWeapon>(), module.Context), weapon);
-	EXPECT_EQ(registry.Register(*test::TypeDescOf<regtest::SFireMode>(), module.Context),
+	EXPECT_EQ(
+		registry.Register(*test::TypeDescOf<regtest::SFireMode>(), module.Context),
 		registry.Find("RegTest.FireMode").Type);
 	EXPECT_EQ(registry.GetCount(), after);
 }
@@ -778,16 +895,23 @@ TEST(TypeRegistryTest, AReferenceTargetIsResolvedByNameAndNotRegisteredWithTheCl
 	// Registered later, before the finalize: the reference resolves.
 	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SFxData>(), module.Context), InvalidTypeId);
 	registry->Finalize();
-	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.FireMode").Type)) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.FireMode").Type))
+		<< FString(registry->GetLastErrorText()).CStr();
 	EXPECT_EQ(InfoOf(*registry, "SoftAssetRef<RegTest.FxData>").Target, registry->Find("RegTest.FxData").Type);
 }
 
 TEST(TypeRegistryTest, TheRegistryCopiesNamesFieldsAndAttributesAndResolvesTheirTypes)
 {
 	FRT_TEST_MEMORY_POOL();
-	const platform::SCodeStamp stamp { { 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u } };
-	test::CScopedTestTypes types({ test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
-		test::TypeDescOf<regtest::SFxData>() }, "Core-Test.Types", stamp);
+	const platform::SCodeStamp stamp {
+		{ 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u }
+	};
+	test::CScopedTestTypes types(
+		{
+			test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
+			test::TypeDescOf<regtest::SFxData>()
+		},
+		"Core-Test.Types", stamp);
 	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const STypeInfo& weapon = InfoOf(registry, "RegTest.Weapon");
@@ -805,7 +929,8 @@ TEST(TypeRegistryTest, TheRegistryCopiesNamesFieldsAndAttributesAndResolvesTheir
 	EXPECT_EQ(weapon.Fields[5].KeyField, "Name");
 	// Names are the registry's copies, not the image's literals.
 	EXPECT_NE(weapon.Name.GetData(), FStringView(test::TypeDescOf<regtest::SWeapon>()->Name).GetData());
-	EXPECT_NE(weapon.Fields[1].Name.GetData(), FStringView(test::TypeDescOf<regtest::SWeapon>()->Fields[1].Name).GetData());
+	EXPECT_NE(
+		weapon.Fields[1].Name.GetData(), FStringView(test::TypeDescOf<regtest::SWeapon>()->Fields[1].Name).GetData());
 
 	// Enum entries copied, signed values kept.
 	const STypeInfo& element = InfoOf(registry, "RegTest.Element");
@@ -837,9 +962,11 @@ TEST(TypeRegistryTest, TheRegistryCopiesNamesFieldsAndAttributesAndResolvesTheir
 	{
 		closure.push_back(FString(registry.Get(member)->Name));
 	}
-	const std::vector<FString> expectedClosure { FString("RegTest.Weapon"), FString("Optional<int32>"), FString("RegTest.Stats"),
-		FString("Array<RegTest.FireMode>"), FString("RegTest.FireMode"), FString("Array<int32>"), FString("StringMap<float>"),
-		FString("frt.Color") };
+	const std::vector<FString> expectedClosure {
+		FString("RegTest.Weapon"), FString("Optional<int32>"), FString("RegTest.Stats"),
+		FString("Array<RegTest.FireMode>"), FString("RegTest.FireMode"), FString("Array<int32>"),
+		FString("StringMap<float>"), FString("frt.Color")
+	};
 	EXPECT_EQ(closure, expectedClosure);
 	EXPECT_FALSE(weapon.bWorkerConstructible);   // TArray
 }
@@ -847,8 +974,10 @@ TEST(TypeRegistryTest, TheRegistryCopiesNamesFieldsAndAttributesAndResolvesTheir
 TEST(TypeRegistryTest, TheTagKeysAreTheSearchableFieldPathsThenTheComputedTags)
 {
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
-		test::TypeDescOf<regtest::SFxData>() };
+	test::CScopedTestTypes types {
+		test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
+		test::TypeDescOf<regtest::SFxData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const STypeInfo& weapon = InfoOf(registry, "RegTest.Weapon");
@@ -861,9 +990,12 @@ TEST(TypeRegistryTest, TheTagKeysAreTheSearchableFieldPathsThenTheComputedTags)
 	}
 	// Data fields by default, nested paths, keyed-array and array element paths as multi-value; string maps hidden,
 	// NotSearchable out, the custom SColor without a tag; the computed tag last.
-	const std::vector<FString> expected { FString("DisplayName"), FString("Damage"), FString("Element"), FString("Override"),
-		FString("Stats.Level"), FString("Stats.Fx"), FString("FireModes.Name"), FString("FireModes.RoundsPerMinute"),
-		FString("FireModes.Tracer"), FString("Magazines"), FString("Icon"), FString("MuzzleFx"), FString("Ammo"), FString("DPS") };
+	const std::vector<FString> expected {
+		FString("DisplayName"), FString("Damage"), FString("Element"), FString("Override"), FString("Stats.Level"),
+		FString("Stats.Fx"), FString("FireModes.Name"), FString("FireModes.RoundsPerMinute"),
+		FString("FireModes.Tracer"), FString("Magazines"), FString("Icon"), FString("MuzzleFx"), FString("Ammo"),
+		FString("DPS")
+	};
 	EXPECT_EQ(names, expected);
 
 	const STagKeyInfo& damage = *FindKey(weapon, "Damage");
@@ -920,8 +1052,10 @@ TEST(TypeRegistryTest, TheTagKeysAreTheSearchableFieldPathsThenTheComputedTags)
 TEST(TypeRegistryTest, TheReferenceFieldsCarryTheirBundlesAndTheRef009Facts)
 {
 	FRT_TEST_MEMORY_POOL();
-	test::CScopedTestTypes types { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
-		test::TypeDescOf<regtest::SFxData>() };
+	test::CScopedTestTypes types {
+		test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
+		test::TypeDescOf<regtest::SFxData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const STypeInfo& weapon = InfoOf(registry, "RegTest.Weapon");
@@ -1050,12 +1184,23 @@ TEST(TypeRegistryTest, MalformedOrForbiddenDescriptorsAreRefusedWithAMessage)
 
 	// Two fields under one serialized name.
 	static constexpr SFieldDesc twins[] = { { "Value", &Int32TypeDesc, 0u }, { "Value", &Int32TypeDesc, 4u } };
-	static constexpr STypeDesc twin { .Name = "RegTest.Twin", .Kind = EKind::Struct, .Size = 8u, .Alignment = 4u, .Fields = twins };
+	static constexpr STypeDesc twin {
+		.Name = "RegTest.Twin",
+		.Kind = EKind::Struct,
+		.Size = 8u,
+		.Alignment = 4u,
+		.Fields = twins
+	};
 	EXPECT_EQ(registry->Register(twin, module.Context), InvalidTypeId);
 	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("clashes"));
 
 	// A kind this version has no forms for.
-	static constexpr STypeDesc future { .Name = "RegTest.Future", .Kind = static_cast<EKind>(200), .Size = 4u, .Alignment = 4u };
+	static constexpr STypeDesc future {
+		.Name = "RegTest.Future",
+		.Kind = static_cast<EKind>(200),
+		.Size = 4u,
+		.Alignment = 4u
+	};
 	EXPECT_EQ(registry->Register(future, module.Context), InvalidTypeId);
 	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("not supported"));
 
@@ -1084,12 +1229,15 @@ TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
 			<< FString(registry->GetLastErrorText()).CStr();
 		// Reserved, not closed: the message says what waits for which milestone.
 		const FStringView reason = role == ETypeRole::ImporterSettings ? FStringView("SettingsVersion")
-			: role == ETypeRole::Component ? FStringView("gameplay milestone") : FStringView("document types that hold it");
-		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains(reason)) << FString(registry->GetLastErrorText()).CStr();
+			: role == ETypeRole::Component ? FStringView("gameplay milestone")
+			: FStringView("document types that hold it");
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains(reason))
+			<< FString(registry->GetLastErrorText()).CStr();
 		versioned.Name = "RegTest.Upgraded";
 		versioned.Upgrades = steps;
 		EXPECT_EQ(registry->Register(versioned, module.Context), InvalidTypeId) << enum_::ToString(role);
-		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::Upgrade")) << FString(registry->GetLastErrorText()).CStr();
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::Upgrade"))
+			<< FString(registry->GetLastErrorText()).CStr();
 	}
 	for (const ETypeRole role : { ETypeRole::DataAsset, ETypeRole::TableRow })
 	{
@@ -1105,7 +1253,8 @@ TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
 		versioned.Role = role;
 		versioned.Version = 2u;
 		versioned.Upgrades = steps;
-		EXPECT_NE(registry->Register(versioned, module.Context), InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+		EXPECT_NE(registry->Register(versioned, module.Context), InvalidTypeId)
+			<< FString(registry->GetLastErrorText()).CStr();
 	}
 }
 
@@ -1118,13 +1267,15 @@ TEST(TypeRegistryTest, CookRowTagsIsATableRowTypesAttributeAndRefusedOnAnyOther)
 	const TypeId id = registry->Register(row, module.Context);
 	ASSERT_NE(id, InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
 	EXPECT_EQ(registry->Get(id)->Flags, EFieldFlags::CookRowTags) << "what the cook and the runtime query read";
-	for (const ETypeRole role : { ETypeRole::Plain, ETypeRole::DataAsset, ETypeRole::ImporterSettings, ETypeRole::Component })
+	for (const ETypeRole role :
+		{ ETypeRole::Plain, ETypeRole::DataAsset, ETypeRole::ImporterSettings, ETypeRole::Component })
 	{
 		STypeDesc other = *test::TypeDescOf<regtest::SCookedRow>();
 		other.Name = "RegTest.CookedOther";
 		other.Role = role;
 		EXPECT_EQ(registry->Register(other, module.Context), InvalidTypeId) << enum_::ToString(role);
-		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::CookRowTags on a")) << FString(registry->GetLastErrorText()).CStr();
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::CookRowTags on a"))
+			<< FString(registry->GetLastErrorText()).CStr();
 	}
 }
 
@@ -1140,7 +1291,8 @@ TEST(TypeRegistryTest, ADescriptorOfAnotherLayoutIsRefusedInEveryConfiguration)
 	stale.LayoutVersion = ReflectLayoutVersion - 1u;
 	stale.Fields = {};   // a stale image's fields could not be read at this stride; nothing may touch them
 	EXPECT_EQ(registry->Register(stale, module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("built against descriptor layout 1")) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("built against descriptor layout 1"))
+		<< FString(registry->GetLastErrorText()).CStr();
 	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("rebuild the module"));
 	EXPECT_EQ(registry->GetCount(), count) << "no entry for a refused layout";
 	EXPECT_EQ(registry->Find("RegTest.Stale").Type, InvalidTypeId);
@@ -1214,19 +1366,51 @@ TEST(TypeRegistryTest, AFieldOfAKindTheGameplayAddendumReservesIsRefusedNamingTh
 	// A local registry: refusal tests never touch the process-wide one (M5 conventions), so these names stay free.
 	auto registry = MakeLocalRegistry();
 	SFakeModule module;
-	static constexpr STypeDesc entityRef { .Name = "RegTest.EntityRef", .Kind = EKind::EntityRef, .Size = 8u, .Alignment = 8u };
-	static constexpr STypeDesc tag { .Name = "RegTest.GameplayTag", .Kind = EKind::GameplayTag, .Size = 4u, .Alignment = 4u };
-	static constexpr STypeDesc tags { .Name = "RegTest.GameplayTagContainer", .Kind = EKind::GameplayTagContainer,
-		.Size = 16u, .Alignment = 8u };
+	static constexpr STypeDesc entityRef {
+		.Name = "RegTest.EntityRef",
+		.Kind = EKind::EntityRef,
+		.Size = 8u,
+		.Alignment = 8u
+	};
+	static constexpr STypeDesc tag {
+		.Name = "RegTest.GameplayTag",
+		.Kind = EKind::GameplayTag,
+		.Size = 4u,
+		.Alignment = 4u
+	};
+	static constexpr STypeDesc tags {
+		.Name = "RegTest.GameplayTagContainer",
+		.Kind = EKind::GameplayTagContainer,
+		.Size = 16u,
+		.Alignment = 8u
+	};
 	static constexpr SFieldDesc targetFields[] = { { "Hp", &Int32TypeDesc, 0u }, { "Target", &entityRef, 8u } };
-	static constexpr STypeDesc targetHolder { .Name = "RegTest.TargetHolder", .Kind = EKind::Struct,
-		.Role = ETypeRole::DataAsset, .Size = 16u, .Alignment = 8u, .Fields = targetFields };
+	static constexpr STypeDesc targetHolder {
+		.Name = "RegTest.TargetHolder",
+		.Kind = EKind::Struct,
+		.Role = ETypeRole::DataAsset,
+		.Size = 16u,
+		.Alignment = 8u,
+		.Fields = targetFields
+	};
 	static constexpr SFieldDesc tagFields[] = { { "Tag", &tag, 0u } };
-	static constexpr STypeDesc tagHolder { .Name = "RegTest.TagHolder", .Kind = EKind::Struct, .Role = ETypeRole::TableRow,
-		.Size = 4u, .Alignment = 4u, .Fields = tagFields };
+	static constexpr STypeDesc tagHolder {
+		.Name = "RegTest.TagHolder",
+		.Kind = EKind::Struct,
+		.Role = ETypeRole::TableRow,
+		.Size = 4u,
+		.Alignment = 4u,
+		.Fields = tagFields
+	};
 	static constexpr SFieldDesc tagsFields[] = { { "Tags", &tags, 0u } };
-	static constexpr STypeDesc tagsHolder { .Name = "RegTest.TagsHolder", .Kind = EKind::Struct, .Role = ETypeRole::Component,
-		.Size = 16u, .Alignment = 8u, .Fields = tagsFields };
+	static constexpr STypeDesc tagsHolder {
+		.Name = "RegTest.TagsHolder",
+		.Kind = EKind::Struct,
+		.Role = ETypeRole::Component,
+		.Size = 16u,
+		.Alignment = 8u,
+		.Fields = tagsFields
+	};
 
 	struct SCase
 	{
@@ -1255,15 +1439,28 @@ TEST(TypeRegistryTest, AFieldOfAKindTheGameplayAddendumReservesIsRefusedNamingTh
 	}
 
 	// Held as a container's element: refused at the field that holds the container.
-	static constexpr STypeDesc entityArray { .Kind = EKind::Array, .Size = sizeof(TArray<int32>),
-		.Alignment = alignof(TArray<int32>), .Element = &entityRef, .Container = TTypeDescOf<TArray<int32>>::Value->Container };
+	static constexpr STypeDesc entityArray {
+		.Kind = EKind::Array,
+		.Size = sizeof(TArray<int32>),
+		.Alignment = alignof(TArray<int32>),
+		.Element = &entityRef,
+		.Container = TTypeDescOf<TArray<int32>>::Value->Container
+	};
 	static constexpr SFieldDesc squadFields[] = { { "Members", &entityArray, 0u } };
-	static constexpr STypeDesc squad { .Name = "RegTest.Squad", .Kind = EKind::Struct, .Role = ETypeRole::DataAsset,
-		.Size = sizeof(TArray<int32>), .Alignment = alignof(TArray<int32>), .Fields = squadFields };
+	static constexpr STypeDesc squad {
+		.Name = "RegTest.Squad",
+		.Kind = EKind::Struct,
+		.Role = ETypeRole::DataAsset,
+		.Size = sizeof(TArray<int32>),
+		.Alignment = alignof(TArray<int32>),
+		.Fields = squadFields
+	};
 	EXPECT_EQ(registry->Register(squad, module.Context), InvalidTypeId);
 	const FString squadMessage(registry->GetLastErrorText());
-	EXPECT_TRUE(squadMessage.Contains("'RegTest.Squad'") && squadMessage.Contains("field 'Members'")
-		&& squadMessage.Contains("kind EntityRef")) << squadMessage.CStr();
+	EXPECT_TRUE(
+		squadMessage.Contains("'RegTest.Squad'") && squadMessage.Contains("field 'Members'")
+		&& squadMessage.Contains("kind EntityRef"))
+		<< squadMessage.CStr();
 
 	// Registered on its own rather than as a field: refused naming the kind.
 	EXPECT_EQ(registry->Register(entityRef, module.Context), InvalidTypeId);
@@ -1297,11 +1494,7 @@ TEST(TypeRegistryTest, AComponentsFieldsAreSearchableOnlyWhenMarkedSearchable)
 TEST(TypeRegistryTest, AForgottenFieldOfAComponentFailsTheExhaustivenessCheckInDebug)
 {
 	// The gap a Plain type may have (AForgottenFieldOfARowTypeFailsTheExhaustivenessCheckInDebug) fails a Component.
-	EXPECT_DEATH(
-		{
-			test::CScopedTestTypes types { test::TypeDescOf<regtest::SGappyComponent>() };
-		},
-		"ASSERT FAILED");
+	EXPECT_DEATH({ test::CScopedTestTypes types { test::TypeDescOf<regtest::SGappyComponent>() }; }, "ASSERT FAILED");
 }
 #endif
 
@@ -1315,7 +1508,8 @@ TEST(TypeRegistryTest, ALocalRegistryRefusesTypesBeyondItsCapacity)
 	EXPECT_NE(registry->Register(*test::TypeDescOf<regtest::SCap2>(), module.Context), InvalidTypeId);
 	EXPECT_NE(registry->Register(*test::TypeDescOf<regtest::SCap3>(), module.Context), InvalidTypeId);
 	EXPECT_EQ(registry->Register(*test::TypeDescOf<regtest::SCap4>(), module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("capacity")) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("capacity"))
+		<< FString(registry->GetLastErrorText()).CStr();
 	EXPECT_EQ(registry->GetCount(), 20u);
 
 	CTypeRegistry::SLimits fieldLimits;
@@ -1398,7 +1592,8 @@ TEST(TypeRegistryTest, UnRenamingATypeTakesItsTypeIdBackFromTheReleasedRenamedTy
 	EXPECT_EQ(cycle(newDesc), first);
 	EXPECT_EQ(cycle(oldDesc), first);
 	EXPECT_EQ(registry->Get(first)->Name, "RegTest.Old");
-	EXPECT_EQ(registry->Find("RegTest.New").Type, InvalidTypeId) << "the stub's former names are the un-renamed type's (none)";
+	EXPECT_EQ(registry->Find("RegTest.New").Type, InvalidTypeId)
+		<< "the stub's former names are the un-renamed type's (none)";
 	EXPECT_EQ(registry->GetCount(), count + 1u) << "one entry for the name and its renames";
 
 	ASSERT_EQ(registry->Register(newDesc, module.Context), first);
@@ -1458,11 +1653,19 @@ TEST(TypeRegistryTest, UnRenamingLosesToTheExactNameWhenBothRegisterInOneSession
 	EXPECT_EQ(registry->Get(newId)->Name, "RegTest.New");
 	EXPECT_EQ(registry->Get(newId)->Id, newId);
 	EXPECT_EQ(registry->Get(foundOld.Type)->Id, foundOld.Type);
-	EXPECT_EQ(std::memcmp(registry->Get(newId)->PreviousSchema.SchemaHashDev.Bytes, newSchema.SchemaHashDev.Bytes,
-		sizeof(newSchema.SchemaHashDev.Bytes)), 0) << "the schema record stays with the TypeId";
+	EXPECT_EQ(
+		std::memcmp(
+			registry->Get(newId)->PreviousSchema.SchemaHashDev.Bytes, newSchema.SchemaHashDev.Bytes,
+			sizeof(newSchema.SchemaHashDev.Bytes)),
+		0)
+		<< "the schema record stays with the TypeId";
 	const SSchemaRecord none {};
-	EXPECT_EQ(std::memcmp(registry->Get(foundOld.Type)->PreviousSchema.SchemaHashDev.Bytes, none.SchemaHashDev.Bytes,
-		sizeof(none.SchemaHashDev.Bytes)), 0) << "Old is new under its id";
+	EXPECT_EQ(
+		std::memcmp(
+			registry->Get(foundOld.Type)->PreviousSchema.SchemaHashDev.Bytes, none.SchemaHashDev.Bytes,
+			sizeof(none.SchemaHashDev.Bytes)),
+		0)
+		<< "Old is new under its id";
 	ASSERT_EQ(registry->Get(holderId)->Fields.size(), 1u);
 	EXPECT_EQ(registry->Get(holderId)->Fields[0].Type, foundOld.Type) << "the holder's field follows Old to its new id";
 	registry->ReleaseModule(module.Context.Image);
@@ -1488,7 +1691,9 @@ TEST(TypeRegistryTest, ATypeAndOneRenamedFromItBothLiveAreReportedAndTheOldNameF
 		for (const test::CLogCapture::SEntry& entry : Log.GetEntries())
 		{
 			count += entry.Level == log::ELevel::Warning && entry.Text.View().Contains("'RegTest.Old'")
-				&& entry.Text.View().Contains("'RegTest.New'") && entry.Text.View().Contains("FormerTypeNames") ? 1u : 0u;
+					&& entry.Text.View().Contains("'RegTest.New'") && entry.Text.View().Contains("FormerTypeNames")
+				? 1u
+				: 0u;
 		}
 		return count;
 	};
@@ -1538,8 +1743,10 @@ TEST(TypeRegistryTest, TheScopedTestTypesGiveTheRegistryBackToTheCoreSet)
 	FRT_TEST_MEMORY_POOL();
 	CTypeRegistry& registry = CTypeRegistry::Get();
 	{
-		test::CScopedTestTypes types { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
-			test::TypeDescOf<regtest::SFxData>() };
+		test::CScopedTestTypes types {
+			test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
+			test::TypeDescOf<regtest::SFxData>()
+		};
 		ASSERT_TRUE(types.IsRegistered());
 		EXPECT_TRUE(registry.IsBound(registry.Find("RegTest.Weapon").Type));
 	}
@@ -1562,8 +1769,10 @@ TEST(TypeRegistryTest, AnIncrementalFinalizeLeavesCoreSideArraysUntouched)
 	const TypeId* closure = texture.CodeTypeClosure.data();
 	const SSchemaRecord schema = texture.Schema;
 	{
-		test::CScopedTestTypes types { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
-			test::TypeDescOf<regtest::SFxData>() };
+		test::CScopedTestTypes types {
+			test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
+			test::TypeDescOf<regtest::SFxData>()
+		};
 		ASSERT_TRUE(types.IsRegistered());
 		EXPECT_EQ(texture.TagKeys.data(), keys);
 		EXPECT_EQ(texture.DefaultImage.data(), image);
@@ -1633,6 +1842,7 @@ TEST(TypeRegistryTest, TheVerifyScanAssertsOnAPointerIntoTheReleasedImage)
 }
 #endif
 
+
 namespace
 {
 // What a registry's types hold in each fixed pool, summed: the limits under which exactly that much fits.
@@ -1682,8 +1892,13 @@ CTypeRegistry::SLimits MeasureUsage (const CTypeRegistry& Registry)
 }
 
 constexpr SCustomOps NoCookedOps {};
-constexpr STypeDesc NoCookedTypeDesc { .Name = "RegTest.NoCooked", .Kind = EKind::Custom, .Size = 4u, .Alignment = 4u,
-	.Custom = &NoCookedOps };
+constexpr STypeDesc NoCookedTypeDesc {
+	.Name = "RegTest.NoCooked",
+	.Kind = EKind::Custom,
+	.Size = 4u,
+	.Alignment = 4u,
+	.Custom = &NoCookedOps
+};
 constexpr SFieldDesc NoCookedHolderFields[] = { { "Value", &NoCookedTypeDesc, 0u } };
 
 void ConstructInt (void* Object)
@@ -1691,12 +1906,19 @@ void ConstructInt (void* Object)
 	new (Object) int32(0);
 }
 
-void DestructNothing (void* /*Object*/)
-{}
+void DestructNothing (void* /*Object*/) {}
 
-constexpr STypeDesc NoCookedHolderTypeDesc { .Name = "RegTest.NoCookedHolder", .Kind = EKind::Struct, .Size = 4u,
-	.Alignment = 4u, .Fields = NoCookedHolderFields, .Construct = &ConstructInt, .Destruct = &DestructNothing };
+constexpr STypeDesc NoCookedHolderTypeDesc {
+	.Name = "RegTest.NoCookedHolder",
+	.Kind = EKind::Struct,
+	.Size = 4u,
+	.Alignment = 4u,
+	.Fields = NoCookedHolderFields,
+	.Construct = &ConstructInt,
+	.Destruct = &DestructNothing
+};
 }
+
 
 TEST(TypeRegistryTest, AnyNumberOfReloadsOfATypeFitsThePoolsOneRegistrationOfItNeeds)
 {
@@ -1736,7 +1958,8 @@ TEST(TypeRegistryTest, AnyNumberOfReloadsOfATypeFitsThePoolsOneRegistrationOfItN
 		const TypeId id = registry->Register(*test::TypeDescOf<regtest::SReloadable>(), module.Context);
 		ASSERT_NE(id, InvalidTypeId) << "round " << round << ": " << FString(registry->GetLastErrorText()).CStr();
 		registry->Finalize();
-		ASSERT_EQ(registry->GetErrorCount(), 0u) << "round " << round << ": " << FString(registry->GetLastErrorText()).CStr();
+		ASSERT_EQ(registry->GetErrorCount(), 0u)
+			<< "round " << round << ": " << FString(registry->GetLastErrorText()).CStr();
 		ASSERT_TRUE(registry->IsBound(id) && registry->Get(id)->bFinalized) << "round " << round;
 		if (round == 0u)
 		{
@@ -1782,7 +2005,8 @@ TEST(TypeRegistryTest, NoFieldOfADataAssetOrOfItsBasesIsSerializedAsBaseNorWasOn
 	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.BaseNamed").Type));
 	EXPECT_TRUE(InfoOf(*registry, "RegTest.DerivedAsset").bRefused);
 	const FString error(registry->GetLastErrorText());
-	EXPECT_TRUE(error.Contains("RegTest.DerivedAsset") && error.Contains("'base'") && error.Contains("RegTest.BaseNamed"))
+	EXPECT_TRUE(
+		error.Contains("RegTest.DerivedAsset") && error.Contains("'base'") && error.Contains("RegTest.BaseNamed"))
 		<< error.CStr();
 
 	// As a former name.
@@ -1857,7 +2081,8 @@ TEST(TypeRegistryTest, AMemberTheDefaultConstructorLeavesAloneIsZeroInTheDefault
 #if FRT_BUILD_DEBUG
 	// Debug names the type: built over other bytes, its default differs.
 	EXPECT_EQ(registry->GetErrorCount(), errorsBefore + 1u);
-	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("RegTest.Uninit")) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("RegTest.Uninit"))
+		<< FString(registry->GetLastErrorText()).CStr();
 #else
 	EXPECT_EQ(registry->GetErrorCount(), errorsBefore);
 #endif
@@ -1869,23 +2094,42 @@ TEST(TypeRegistryTest, ADescriptorWhoseSizeIsNotItsKindsIsRefused)
 	SFakeModule module;
 	static constexpr STypeDesc bigInt { .Name = "RegTest.BigInt", .Kind = EKind::Int32, .Size = 16u, .Alignment = 4u };
 	EXPECT_EQ(registry->Register(bigInt, module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("malformed")) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("malformed"))
+		<< FString(registry->GetLastErrorText()).CStr();
 
 	static constexpr SEnumEntry wideEntries[] = { { "A", 0 } };
 	static constexpr SEnumDesc wideEnum { .Entries = wideEntries, .UnderlyingSize = 16u };
-	static constexpr STypeDesc wide { .Name = "RegTest.WideEnum", .Kind = EKind::Enum, .Size = 16u, .Alignment = 8u,
-		.Enum = &wideEnum };
+	static constexpr STypeDesc wide {
+		.Name = "RegTest.WideEnum",
+		.Kind = EKind::Enum,
+		.Size = 16u,
+		.Alignment = 8u,
+		.Enum = &wideEnum
+	};
 	EXPECT_EQ(registry->Register(wide, module.Context), InvalidTypeId);
 
-	static constexpr STypeDesc shortRef { .Kind = EKind::AssetRef, .Size = 4u, .Alignment = 4u,
-		.TargetTypeName = "RegTest.FxData" };
+	static constexpr STypeDesc shortRef {
+		.Kind = EKind::AssetRef,
+		.Size = 4u,
+		.Alignment = 4u,
+		.TargetTypeName = "RegTest.FxData"
+	};
 	EXPECT_EQ(registry->Register(shortRef, module.Context), InvalidTypeId);
-	static constexpr STypeDesc shortRowRef { .Kind = EKind::RowRef, .Size = 8u, .Alignment = 8u,
-		.TargetTypeName = "RegTest.AmmoRow" };
+	static constexpr STypeDesc shortRowRef {
+		.Kind = EKind::RowRef,
+		.Size = 8u,
+		.Alignment = 8u,
+		.TargetTypeName = "RegTest.AmmoRow"
+	};
 	EXPECT_EQ(registry->Register(shortRowRef, module.Context), InvalidTypeId);
 
 	// A scalar of its kind's own shape passes.
-	static constexpr STypeDesc otherInt { .Name = "RegTest.OtherInt", .Kind = EKind::Int32, .Size = 4u, .Alignment = 4u };
+	static constexpr STypeDesc otherInt {
+		.Name = "RegTest.OtherInt",
+		.Kind = EKind::Int32,
+		.Size = 4u,
+		.Alignment = 4u
+	};
 	EXPECT_NE(registry->Register(otherInt, module.Context), InvalidTypeId);
 }
 

@@ -3822,9 +3822,9 @@ the clone's own `pre-commit` once its checks passed. It parses no YAML and repor
    provider of any other repository (an `Engine/` submodule, a shared engine) runs its git without that variable, which
    would otherwise read as an empty index there, and lists nothing staged (`GetStaged`): what is staged in a plugin's
    submodule is not in its parent's commit, which records at most the gitlink, and that submodule's own hook checks it;
-7. the C++ style, when a C++ file is staged: `Tools/Lint/Style.py --staged --fix` lays out the staged lines, stages them
-   and carries them into the working file, and refuses a new name that breaks the naming rules and a file it cannot lay out
-   ([Code style](CodeStyle.md)).
+7. the C++ style, when a C++ file is staged: `Tools/Lint/Style.py --staged --fix` lays out the staged files, whole,
+   stages the result and carries it into the working files, and refuses a new name that breaks the naming rules and a file
+   it cannot lay out ([Code style](CodeStyle.md)).
    It runs before check 5, whose hash of a builder's source it can change: run `FRT.bat style --fix` before
    `check-builders --update`, or the GUID just recorded is one with another hash.
 
@@ -4441,7 +4441,9 @@ reader's shared extraction check) and `Translate:Model.Blender` (XF2's written-i
 M10 added `Translate:DataTable.Csv` (`CsvTableImporter.*`, `Csv.cpp`, `DataTree.cpp`, `TextDecoding.cpp`), took the CSV
 sources and `MetaPaths.h` out of `DataTable`, added `CookedLayout.*` to `Raw`, `DataAsset`, `DataTable` and `Material`
 and `CookedContainer.*` to `Raw`, and gave these and `Texture`, `Mesh` and `Model` new GUIDs: an edit of
-`CookedLayout.*` moves seven rows, one of `DataTree.cpp` four. `check-builders` lists 12 rows.
+`CookedLayout.*` moves seven rows, one of `DataTree.cpp` four. `check-builders` lists 12 rows. The mass reformat touched
+every row's sources and gave all twelve new GUIDs for the same outputs; a later change of `.clang-format` or of the pinned
+clang-format does the same.
 
 ### Build scheduler (`Assets/BuildScheduler.h`)
 

@@ -38,14 +38,20 @@ using namespace std::chrono_literals;
 namespace
 {
 template <typename T>
-concept CanProbe = requires (const T& Path) { { platform::ProbeFileWriters(Path) }; };
+concept CanProbe = requires (const T& Path)
+{
+	{ platform::ProbeFileWriters(Path) };
+};
 
 static_assert(CanProbe<std::filesystem::path>);
 static_assert(!CanProbe<const char*>);
 static_assert(!CanProbe<FString>);
 
 template <typename T>
-concept CanArm = requires (platform::IFileWatcher& Watcher, const T& Path) { { Watcher.Arm(Path) }; };
+concept CanArm = requires (platform::IFileWatcher& Watcher, const T& Path)
+{
+	{ Watcher.Arm(Path) };
+};
 
 static_assert(CanArm<std::filesystem::path>);
 static_assert(!CanArm<const char*>);
@@ -56,13 +62,13 @@ const char* KindName (platform::EFileEventKind Kind)
 {
 	switch (Kind)
 	{
-	case platform::EFileEventKind::Added: return "Added";
-	case platform::EFileEventKind::Removed: return "Removed";
-	case platform::EFileEventKind::Modified: return "Modified";
-	case platform::EFileEventKind::RenamedOld: return "RenamedOld";
-	case platform::EFileEventKind::RenamedNew: return "RenamedNew";
-	case platform::EFileEventKind::Overflow: return "Overflow";
-	case platform::EFileEventKind::RootLost: return "RootLost";
+		case platform::EFileEventKind::Added: return "Added";
+		case platform::EFileEventKind::Removed: return "Removed";
+		case platform::EFileEventKind::Modified: return "Modified";
+		case platform::EFileEventKind::RenamedOld: return "RenamedOld";
+		case platform::EFileEventKind::RenamedNew: return "RenamedNew";
+		case platform::EFileEventKind::Overflow: return "Overflow";
+		case platform::EFileEventKind::RootLost: return "RootLost";
 	}
 	return "?";
 }
@@ -78,13 +84,18 @@ FString Describe (const std::vector<platform::SFileEvent>& Events)
 	return text;
 }
 
+
 // Takes a watcher's events until Done(all events so far) holds or Timeout passes.
 class CEventLog
 {
 public:
-	explicit CEventLog (platform::IFileWatcher& InWatcher) : Watcher(InWatcher) {}
+	explicit CEventLog (platform::IFileWatcher& InWatcher)
+		: Watcher(InWatcher)
+	{}
 
-	bool WaitFor (const std::function<bool (const std::vector<platform::SFileEvent>&)>& Done, std::chrono::milliseconds Timeout = 5s)
+	bool WaitFor (
+		const std::function<bool(const std::vector<platform::SFileEvent>&)>& Done,
+		std::chrono::milliseconds Timeout = 5s)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + Timeout;
 		for (;;)
@@ -122,8 +133,13 @@ private:
 	platform::IFileWatcher& Watcher;
 };
 
+
 // The index of the first event at or after Start of that kind and path, or -1.
-int64 Find (const std::vector<platform::SFileEvent>& Events, platform::EFileEventKind Kind, FStringView Path, size_t Start = 0u)
+int64 Find (
+	const std::vector<platform::SFileEvent>& Events,
+	platform::EFileEventKind Kind,
+	FStringView Path,
+	size_t Start = 0u)
 {
 	for (size_t i = Start; i < Events.size(); ++i)
 	{
@@ -163,17 +179,17 @@ void WriteText (const std::filesystem::path& Path, FStringView Text)
 class FileWatcherTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Спостерігач 监视 😀 {}", platform::GetCurrentProcessId()).ToPath()
-			/ "FileWatcher";
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Спостерігач 监视 😀 {}", platform::GetCurrentProcessId()).ToPath() / "FileWatcher";
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		Root = Dir / FStringView("Корінь 根").ToPath();
 		ASSERT_TRUE(std::filesystem::create_directories(Root, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Watcher.reset();
 		std::error_code ec;
@@ -192,10 +208,7 @@ protected:
 		return id;
 	}
 
-	[[nodiscard]] std::filesystem::path File (FStringView RelativePath) const
-	{
-		return Root / RelativePath.ToPath();
-	}
+	[[nodiscard]] std::filesystem::path File (FStringView RelativePath) const { return Root / RelativePath.ToPath(); }
 
 	std::filesystem::path Dir;
 	std::filesystem::path Root;
@@ -215,7 +228,8 @@ TEST_F(FileWatcherTest, ReportsACreatedWrittenAndDeletedFileWithItsIdentity)
 	ASSERT_TRUE(stat.has_value());
 	ASSERT_TRUE(Log->WaitFor([&] (const auto& Events) { return Has(Events, platform::EFileEventKind::Added, name); }))
 		<< Describe(Log->Events).CStr();
-	const platform::SFileEvent& added = Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Added, name))];
+	const platform::SFileEvent& added =
+		Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Added, name))];
 	EXPECT_EQ(added.RootId, id);
 	EXPECT_EQ(added.EntryType, platform::EFileEntryType::File);
 	EXPECT_TRUE(added.Identity.IsValid());
@@ -224,14 +238,17 @@ TEST_F(FileWatcherTest, ReportsACreatedWrittenAndDeletedFileWithItsIdentity)
 
 	Log->Clear();
 	WriteText(File(name), "two, longer");
-	EXPECT_TRUE(Log->WaitFor([&] (const auto& Events) { return Has(Events, platform::EFileEventKind::Modified, name); }))
-		<< Describe(Log->Events).CStr();
+	EXPECT_TRUE(Log->WaitFor([&] (const auto& Events)
+	{
+		return Has(Events, platform::EFileEventKind::Modified, name);
+	})) << Describe(Log->Events).CStr();
 
 	Log->Clear();
 	ASSERT_TRUE(platform::RemoveFile(File(name)));
 	ASSERT_TRUE(Log->WaitFor([&] (const auto& Events) { return Has(Events, platform::EFileEventKind::Removed, name); }))
 		<< Describe(Log->Events).CStr();
-	const platform::SFileEvent& removed = Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Removed, name))];
+	const platform::SFileEvent& removed =
+		Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Removed, name))];
 	EXPECT_EQ(removed.Identity, stat->Identity) << "a Removed event carries the identity the file had";
 }
 
@@ -243,8 +260,10 @@ TEST_F(FileWatcherTest, ARenameInOneDirectoryIsOldThenNewWithOneIdentity)
 	std::error_code ec;
 	std::filesystem::rename(File("Старе.txt"), File("Нове.txt"), ec);
 	ASSERT_FALSE(ec);
-	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::RenamedNew, "Нове.txt"); }))
-		<< Describe(Log->Events).CStr();
+	ASSERT_TRUE(Log->WaitFor([] (const auto& Events)
+	{
+		return Has(Events, platform::EFileEventKind::RenamedNew, "Нове.txt");
+	})) << Describe(Log->Events).CStr();
 	const int64 oldIndex = Find(Log->Events, platform::EFileEventKind::RenamedOld, "Старе.txt");
 	const int64 newIndex = Find(Log->Events, platform::EFileEventKind::RenamedNew, "Нове.txt");
 	ASSERT_GE(oldIndex, 0) << Describe(Log->Events).CStr();
@@ -263,13 +282,16 @@ TEST_F(FileWatcherTest, AMoveBetweenDirectoriesIsRemovedThenAddedWithOneIdentity
 
 	std::filesystem::rename(File("Один/Ф.txt"), File("Два/Ф.txt"), ec);
 	ASSERT_FALSE(ec);
-	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::Added, "Два/Ф.txt"); }))
-		<< Describe(Log->Events).CStr();
+	ASSERT_TRUE(Log->WaitFor([] (const auto& Events)
+	{
+		return Has(Events, platform::EFileEventKind::Added, "Два/Ф.txt");
+	})) << Describe(Log->Events).CStr();
 	const int64 removedIndex = Find(Log->Events, platform::EFileEventKind::Removed, "Один/Ф.txt");
 	const int64 addedIndex = Find(Log->Events, platform::EFileEventKind::Added, "Два/Ф.txt");
 	ASSERT_GE(removedIndex, 0) << "S9: no RENAMED events across directories\n" << Describe(Log->Events).CStr();
 	EXPECT_LT(removedIndex, addedIndex);
-	EXPECT_EQ(Log->Events[static_cast<size_t>(removedIndex)].Identity, Log->Events[static_cast<size_t>(addedIndex)].Identity);
+	EXPECT_EQ(
+		Log->Events[static_cast<size_t>(removedIndex)].Identity, Log->Events[static_cast<size_t>(addedIndex)].Identity);
 }
 
 TEST_F(FileWatcherTest, ACaseOnlyRenameLosesItsLeadingRemoved)
@@ -279,8 +301,10 @@ TEST_F(FileWatcherTest, ACaseOnlyRenameLosesItsLeadingRemoved)
 
 	// MoveFileExW, as Explorer, cmd's ren and git mv do it (S16, G3, G4).
 	ASSERT_TRUE(MoveFileExW(File("текстура.png").c_str(), File("Текстура.png").c_str(), 0u));
-	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::RenamedNew, "Текстура.png"); }))
-		<< Describe(Log->Events).CStr();
+	ASSERT_TRUE(Log->WaitFor([] (const auto& Events)
+	{
+		return Has(Events, platform::EFileEventKind::RenamedNew, "Текстура.png");
+	})) << Describe(Log->Events).CStr();
 	Log->Collect(100ms);
 	EXPECT_TRUE(Has(Log->Events, platform::EFileEventKind::RenamedOld, "текстура.png")) << Describe(Log->Events).CStr();
 	EXPECT_FALSE(Has(Log->Events, platform::EFileEventKind::Removed, "текстура.png")) << Describe(Log->Events).CStr();
@@ -300,7 +324,8 @@ TEST_F(FileWatcherTest, AOneCharacterNameThatEndsAReadIsReported)
 	ASSERT_TRUE(std::filesystem::create_directory(File("D"), ec));
 	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::Added, "D"); }))
 		<< Describe(Log->Events).CStr();
-	EXPECT_EQ(Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Added, "D"))].EntryType,
+	EXPECT_EQ(
+		Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Added, "D"))].EntryType,
 		platform::EFileEntryType::Directory);
 
 	// A rename onto a one-character name: without its RenamedNew the old name would look removed.
@@ -309,8 +334,10 @@ TEST_F(FileWatcherTest, AOneCharacterNameThatEndsAReadIsReported)
 	Log->Clear();
 	std::filesystem::rename(File("abc"), File("b"), ec);
 	ASSERT_FALSE(ec);
-	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::RenamedNew, "b"); }))
-		<< Describe(Log->Events).CStr();
+	ASSERT_TRUE(Log->WaitFor([] (const auto& Events)
+	{
+		return Has(Events, platform::EFileEventKind::RenamedNew, "b");
+	})) << Describe(Log->Events).CStr();
 	EXPECT_TRUE(Has(Log->Events, platform::EFileEventKind::RenamedOld, "abc")) << Describe(Log->Events).CStr();
 	EXPECT_FALSE(HasKind(Log->Events, platform::EFileEventKind::Overflow)) << Describe(Log->Events).CStr();
 }
@@ -324,10 +351,12 @@ TEST(FileWatcherWindows, ALongNameBelowAShortRootIsFoundWithOrWithoutTheExtended
 	const std::filesystem::path root = L"C:\\proj";
 	EXPECT_EQ(GetPathBelow(L"C:\\proj\\VeryLongName\\x.txt", root), std::wstring(L"VeryLongName\\x.txt"));
 	EXPECT_EQ(GetPathBelow(L"\\\\?\\C:\\proj\\VeryLongName\\x.txt", root), std::wstring(L"VeryLongName\\x.txt"));
-	EXPECT_EQ(GetPathBelow(L"\\\\?\\c:\\PROJ\\a", L"\\\\?\\C:\\proj\\"), std::wstring(L"a")) << "ignoring case and a trailing separator";
+	EXPECT_EQ(GetPathBelow(L"\\\\?\\c:\\PROJ\\a", L"\\\\?\\C:\\proj\\"), std::wstring(L"a"))
+		<< "ignoring case and a trailing separator";
 	EXPECT_EQ(GetPathBelow(L"\\\\?\\UNC\\server\\share\\proj\\a", L"\\\\server\\share\\proj"), std::wstring(L"a"));
 	EXPECT_EQ(GetPathBelow(L"C:\\proj", root), std::wstring());
-	EXPECT_FALSE(GetPathBelow(L"C:\\project\\a", root).has_value()) << "a name that starts like the root's is not below it";
+	EXPECT_FALSE(GetPathBelow(L"C:\\project\\a", root).has_value())
+		<< "a name that starts like the root's is not below it";
 	EXPECT_FALSE(GetPathBelow(L"\\\\?\\D:\\proj\\a", root).has_value());
 
 	// Long for real: a deep path under a short root, through ToWin32Path and GetLongPathNameW.
@@ -357,18 +386,25 @@ TEST_F(FileWatcherTest, ADirectoryMovedInIsOneEventThatSaysItIsADirectory)
 
 	std::filesystem::rename(outside, File("Пакунок 包"), ec);
 	ASSERT_FALSE(ec);
-	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::Added, "Пакунок 包"); }))
-		<< Describe(Log->Events).CStr();
+	ASSERT_TRUE(Log->WaitFor([] (const auto& Events)
+	{
+		return Has(Events, platform::EFileEventKind::Added, "Пакунок 包");
+	})) << Describe(Log->Events).CStr();
 	Log->Collect(100ms);
-	const platform::SFileEvent& added = Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Added, "Пакунок 包"))];
+	const platform::SFileEvent& added =
+		Log->Events[static_cast<size_t>(Find(Log->Events, platform::EFileEventKind::Added, "Пакунок 包"))];
 	EXPECT_EQ(added.EntryType, platform::EFileEntryType::Directory);
 	EXPECT_FALSE(Has(Log->Events, platform::EFileEventKind::Added, "Пакунок 包/a.txt")) << Describe(Log->Events).CStr();
-	EXPECT_FALSE(Has(Log->Events, platform::EFileEventKind::Added, "Пакунок 包/Вкладене/b.txt")) << Describe(Log->Events).CStr();
+	EXPECT_FALSE(Has(Log->Events, platform::EFileEventKind::Added, "Пакунок 包/Вкладене/b.txt"))
+		<< Describe(Log->Events).CStr();
 
 	// A directory's own MODIFIED (its times, changed by an entry inside) is not reported.
 	Log->Clear();
 	WriteText(File("Пакунок 包/c.txt"), "c");
-	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::Added, "Пакунок 包/c.txt"); }));
+	ASSERT_TRUE(Log->WaitFor([] (const auto& Events)
+	{
+		return Has(Events, platform::EFileEventKind::Added, "Пакунок 包/c.txt");
+	}));
 	Log->Collect(100ms);
 	EXPECT_FALSE(Has(Log->Events, platform::EFileEventKind::Modified, "Пакунок 包")) << Describe(Log->Events).CStr();
 }
@@ -410,7 +446,8 @@ TEST_F(FileWatcherTest, ADeletedRootIsLostAndComesBackAsAnOverflow)
 	desc.RootPollMs = 50u;
 	const uint32 id = Start(desc);
 	WriteText(File("a.txt"), "a");
-	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::Added, "a.txt"); }));
+	ASSERT_TRUE(
+		Log->WaitFor([] (const auto& Events) { return Has(Events, platform::EFileEventKind::Added, "a.txt"); }));
 
 	std::error_code ec;
 	std::filesystem::remove_all(Root, ec);
@@ -421,7 +458,8 @@ TEST_F(FileWatcherTest, ADeletedRootIsLostAndComesBackAsAnOverflow)
 	Log->Clear();
 	ASSERT_TRUE(std::filesystem::create_directories(Root, ec));
 	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return HasKind(Events, platform::EFileEventKind::Overflow); }))
-		<< "a root that is back is armed again, and says events were missed\n" << Describe(Log->Events).CStr();
+		<< "a root that is back is armed again, and says events were missed\n"
+		<< Describe(Log->Events).CStr();
 	EXPECT_EQ(Log->Events.back().RootId, id);
 
 	Log->Clear();
@@ -519,7 +557,8 @@ TEST_F(FileWatcherTest, TheWriterProbeTellsAHeldFileFromAFreeOne)
 
 	{
 		// A writer that lets others read (an editor mid-save).
-		const HANDLE writer = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0u, nullptr);
+		const HANDLE writer = CreateFileW(
+			path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0u, nullptr);
 		ASSERT_NE(writer, INVALID_HANDLE_VALUE);
 		EXPECT_EQ(platform::ProbeFileWriters(path), platform::EWriterProbe::Held);
 		CloseHandle(writer);
@@ -533,8 +572,9 @@ TEST_F(FileWatcherTest, TheWriterProbeTellsAHeldFileFromAFreeOne)
 	}
 	{
 		// A reader that shares everything does not count.
-		const HANDLE reader = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-			OPEN_EXISTING, 0u, nullptr);
+		const HANDLE reader = CreateFileW(
+			path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+			0u, nullptr);
 		ASSERT_NE(reader, INVALID_HANDLE_VALUE);
 		EXPECT_EQ(platform::ProbeFileWriters(path), platform::EWriterProbe::Free);
 		CloseHandle(reader);

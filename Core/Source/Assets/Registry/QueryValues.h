@@ -44,19 +44,42 @@ namespace frt::assets::query_values
  * compares as Real), Bool and Bits compare for equality (Bits: enums, references and the enum system columns as
  * ordinals), TypeId compares $Type by id, Text compares folded text bytes (FString::FoldCase on both sides).
  */
-enum class EValueKind : uint8 { Int, Real, Bool, Bits, TypeId, Text };
+enum class EValueKind : uint8
+{
+	Int,
+	Real,
+	Bool,
+	Bits,
+	TypeId,
+	Text
+};
 
 // ECompare without Match (lowered by type at compile).
-enum class EOp : uint8 { Eq, Ne, Lt, Le, Gt, Ge, In, Prefix, Contains, Exists, Missing };
+enum class EOp : uint8
+{
+	Eq,
+	Ne,
+	Lt,
+	Le,
+	Gt,
+	Ge,
+	In,
+	Prefix,
+	Contains,
+	Exists,
+	Missing
+};
+
 
 struct SCompiledValues
 {
 	std::vector<int64> Ints;
 	std::vector<double> Reals;
-	std::vector<uint64> Bits;       // Bool, Bits, TypeId
-	std::vector<FString> Texts;     // folded
-	bool bSorted = false;           // an In list too long to be walked for every row: ascending, without NaN
+	std::vector<uint64> Bits;     // Bool, Bits, TypeId
+	std::vector<FString> Texts;   // folded
+	bool bSorted = false;         // an In list too long to be walked for every row: ascending, without NaN
 };
+
 
 // One comparison of a key's or a system column's values, compiled.
 struct SCompiledTest
@@ -65,6 +88,7 @@ struct SCompiledTest
 	EValueKind Kind = EValueKind::Int;
 	SCompiledValues Values;
 };
+
 
 // The first thing wrong with a query, at the place its term starts.
 struct SQueryError
@@ -80,6 +104,7 @@ struct SQueryError
 		return false;
 	}
 };
+
 
 // Every reflected TypeId this process assigned: the per-type arrays of a compiled query are indexed by them.
 [[nodiscard]] uint32 GetTypeCount () noexcept;
@@ -100,15 +125,17 @@ void AppendValues (FString& Out, EValueKind Kind, const SCompiledValues& Values)
 
 // The record types a query over one store may name. IsQueryable also decides which types derived ones and an asset type's
 // ones are taken from.
-using FIsQueryable = TFunctionRef<bool (reflect::TypeId Type)>;
+using FIsQueryable = TFunctionRef<bool(reflect::TypeId Type)>;
+
 
 // The types a query node's terms resolve against: its own type terms and its ancestors' (all types when none names one).
 struct STypeScope
 {
-	std::vector<uint8> Types;       // by TypeId
-	std::vector<uint8> Admitted;    // sub-asset-only types a type term of the node or of an ancestor names (IsSubAssetOnlyType)
+	std::vector<uint8> Types;      // by TypeId
+	std::vector<uint8> Admitted;   // sub-asset-only types a type term of the node or of an ancestor names (IsSubAssetOnlyType)
 	bool bExplicit = false;
 };
+
 
 // Decision 28: type terms naming an asset type (type:frt.DataAsset) match a record's asset type. When a node has any,
 // AssetTypes holds them (by EAssetTypeIndex) and OwnTypes the reflected types its other type terms named; a record passes
@@ -119,6 +146,7 @@ struct SAssetTypeTerms
 	std::vector<uint8> OwnTypes;
 };
 
+
 // Every type, none admitted: what a root's own terms narrow.
 [[nodiscard]] STypeScope MakeFullScope ();
 
@@ -126,8 +154,13 @@ struct SAssetTypeTerms
  * Narrows Scope to what a node's type terms name: they OR together and AND with the ancestors'. No terms: Scope is unchanged.
  * Describe gets "types:<names>" (null: nothing is described).
  */
-bool CompileTypeTerms (std::span<const SQueryType> Terms, FIsQueryable IsQueryable, STypeScope& InOutScope, SAssetTypeTerms& OutAssetTypes,
-	FString* Describe, SQueryError& OutError);
+bool CompileTypeTerms (
+	std::span<const SQueryType> Terms,
+	FIsQueryable IsQueryable,
+	STypeScope& InOutScope,
+	SAssetTypeTerms& OutAssetTypes,
+	FString* Describe,
+	SQueryError& OutError);
 
 // The parser's limit, for a query built in code: a group may lie inside MaxGroupDepth others. Depth: how many Query itself lies in.
 bool CheckGroupDepth (const SAssetQuery& Query, uint32 Depth, SQueryError& OutError);
@@ -139,30 +172,45 @@ bool CheckGroupDepth (const SAssetQuery& Query, uint32 Depth, SQueryError& OutEr
  * A reference value's target: the 64-bit id its key's column holds for it. Value is a literal (Type None) or an id from code;
  * What: the key, for the message. False: Error is set, since each store says in its own words why it finds nothing.
  */
-using FResolveReference = TFunctionRef<bool (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)>;
+using FResolveReference =
+	TFunctionRef<bool(const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)>;
 
 /**
  * A predicate on one tag key of type KeyType. Key: "Type.Key", for messages. EnumType: the key's enum (FindEnumOfKey), or
  * invalid. bOutEnumNameMissing (optional): the failure is an enum name that EnumType lacks, which a bare key over several
  * types skips.
  */
-bool CompileKeyValues (const SQueryPredicate& Predicate, FStringView Key, ETagType KeyType, reflect::TypeId EnumType, FResolveReference ResolveReference,
-	SCompiledTest& Out, SQueryError& OutError, bool* bOutEnumNameMissing = nullptr);
+bool CompileKeyValues (
+	const SQueryPredicate& Predicate,
+	FStringView Key,
+	ETagType KeyType,
+	reflect::TypeId EnumType,
+	FResolveReference ResolveReference,
+	SCompiledTest& Out,
+	SQueryError& OutError,
+	bool* bOutEnumNameMissing = nullptr);
 
 // A predicate on a system column; $Type takes names that IsQueryable takes (equality, no derived types; an asset type stands
 // for the record types whose records have it).
-bool CompileSystemValues (const SQueryPredicate& Predicate, ESystemColumn Column, FIsQueryable IsQueryable, SCompiledTest& Out, SQueryError& OutError);
+bool CompileSystemValues (
+	const SQueryPredicate& Predicate,
+	ESystemColumn Column,
+	FIsQueryable IsQueryable,
+	SCompiledTest& Out,
+	SQueryError& OutError);
 
 // The enum type of an Enum tag key of a record type (the type registry's key of that name; its ValueType), else invalid.
 [[nodiscard]] reflect::TypeId FindEnumOfKey (reflect::TypeId Type, FStringView KeyName);
+
 
 // A key as one type of the scope has it in the store that is queried.
 struct SScopedKey
 {
 	FStringView Name;
 	ETagType Type = ETagType::None;
-	bool bHasRows = false;                                  // the store has records of the type
+	bool bHasRows = false;   // the store has records of the type
 };
+
 
 /**
  * A bare key over the scope's types (§5.8). A type without the key drops out of Allowed. So does one that cannot take the
@@ -172,9 +220,15 @@ struct SScopedKey
  * FindKey: whether the type has the key. OnTest gets the compiled test of each type that takes it, right after its FindKey. Describe gets
  * "where:<Type.Key,...> <Op> <values>" (null: nothing).
  */
-bool CompileKeyPredicate (const SQueryPredicate& Predicate, const STypeScope& Scope, TFunctionRef<bool (reflect::TypeId Type, SScopedKey& Out)> FindKey,
-	FResolveReference ResolveReference, TFunctionRef<void (reflect::TypeId Type, SCompiledTest&& Test)> OnTest, std::vector<uint8>& InOutAllowed,
-	FString* Describe, SQueryError& OutError);
+bool CompileKeyPredicate (
+	const SQueryPredicate& Predicate,
+	const STypeScope& Scope,
+	TFunctionRef<bool(reflect::TypeId Type, SScopedKey& Out)> FindKey,
+	FResolveReference ResolveReference,
+	TFunctionRef<void(reflect::TypeId Type, SCompiledTest&& Test)> OnTest,
+	std::vector<uint8>& InOutAllowed,
+	FString* Describe,
+	SQueryError& OutError);
 
 /**
  * The current name of the key that a field of a type in Scope had under the name KeyName: a former name never compiles, and
@@ -202,19 +256,23 @@ bool CompileKeyPredicate (const SQueryPredicate& Predicate, const STypeScope& Sc
 {
 	switch (Op)
 	{
-	case EOp::Eq: return Compared == 0;
-	case EOp::Ne: return Compared != 0;
-	case EOp::Lt: return Compared < 0;
-	case EOp::Le: return Compared <= 0;
-	case EOp::Gt: return Compared > 0;
-	case EOp::Ge: return Compared >= 0;
-	default: return false;
+		case EOp::Eq: return Compared == 0;
+		case EOp::Ne: return Compared != 0;
+		case EOp::Lt: return Compared < 0;
+		case EOp::Le: return Compared <= 0;
+		case EOp::Gt: return Compared > 0;
+		case EOp::Ge: return Compared >= 0;
+		default: return false;
 	}
 }
 
 // Whether an In list has Value; IsLess orders the list's values and Value alike. Value is not NaN.
 template <typename TListed, typename TValue, typename TLess>
-[[nodiscard]] bool IsListed (const std::vector<TListed>& List, bool bSorted, const TValue& Value, TLess&& IsLess) noexcept
+[[nodiscard]] bool IsListed (
+	const std::vector<TListed>& List,
+	bool bSorted,
+	const TValue& Value,
+	TLess&& IsLess) noexcept
 {
 	if (!bSorted)
 	{
@@ -268,14 +326,10 @@ template <typename TListed, typename TValue, typename TLess>
 {
 	switch (Op)
 	{
-	case EOp::Eq:
-		return Folded == Literal;
-	case EOp::Prefix:
-		return Folded.StartsWith(Literal);
-	case EOp::Contains:
-		return Folded.Contains(Literal);
-	default:
-		return HoldsOrdering(Op, Sign(Folded.Compare(Literal)));
+		case EOp::Eq: return Folded == Literal;
+		case EOp::Prefix: return Folded.StartsWith(Literal);
+		case EOp::Contains: return Folded.Contains(Literal);
+		default: return HoldsOrdering(Op, Sign(Folded.Compare(Literal)));
 	}
 }
 
@@ -283,7 +337,9 @@ template <typename TListed, typename TValue, typename TLess>
 {
 	if (Op == EOp::In)
 	{
-		return IsListed(Values.Texts, Values.bSorted, Folded, [] (const FString& A, FStringView B) { return A.View().Compare(B) < 0; });
+		return IsListed(
+			Values.Texts, Values.bSorted, Folded,
+			[] (const FString& A, FStringView B) { return A.View().Compare(B) < 0; });
 	}
 	return TestText(Op, Values.Texts[0].View(), Folded);
 }
@@ -299,21 +355,26 @@ template <typename TListed, typename TValue, typename TLess>
  * GetFoldedText(Bits): the folded text of a Name's or a String's cell.
  */
 template <typename TGetFoldedText>
-[[nodiscard]] bool TestCell (const SCompiledTest& Test, ETagType KeyType, EOp Op, uint64 Bits, TGetFoldedText&& GetFoldedText) noexcept
+[[nodiscard]] bool TestCell (
+	const SCompiledTest& Test,
+	ETagType KeyType,
+	EOp Op,
+	uint64 Bits,
+	TGetFoldedText&& GetFoldedText) noexcept
 {
 	switch (Test.Kind)
 	{
-	case EValueKind::Int:
-		return TestInt(Op, Test.Values, static_cast<int64>(Bits));
-	case EValueKind::Real:
-		return TestReal(Op, Test.Values, KeyType == ETagType::Double ? std::bit_cast<double>(Bits) : static_cast<double>(static_cast<int64>(Bits)));
-	case EValueKind::Bool:
-		return TestBits(Op, Test.Values, Bits != 0u ? 1u : 0u);
-	case EValueKind::Bits:
-	case EValueKind::TypeId:
-		return TestBits(Op, Test.Values, Bits);
-	case EValueKind::Text:
-		return TestText(Op, Test.Values, GetFoldedText(Bits));
+		case EValueKind::Int: return TestInt(Op, Test.Values, static_cast<int64>(Bits));
+		case EValueKind::Real:
+			return TestReal(
+				Op, Test.Values,
+				KeyType == ETagType::Double
+					? std::bit_cast<double>(Bits)
+					: static_cast<double>(static_cast<int64>(Bits)));
+		case EValueKind::Bool: return TestBits(Op, Test.Values, Bits != 0u ? 1u : 0u);
+		case EValueKind::Bits:
+		case EValueKind::TypeId: return TestBits(Op, Test.Values, Bits);
+		case EValueKind::Text: return TestText(Op, Test.Values, GetFoldedText(Bits));
 	}
 	return false;
 }
@@ -372,13 +433,13 @@ bool MaskNumbers (const SCompiledTest& Test, ETagType KeyType, TMask&& Mask)
 	{
 		switch (Test.Op)
 		{
-		case EOp::Eq: Mask([&] (uint64 Bits) { return Read(Bits) == Other; }); return true;
-		case EOp::Ne: Mask([&] (uint64 Bits) { return Read(Bits) != Other; }); return true;
-		case EOp::Lt: Mask([&] (uint64 Bits) { return Read(Bits) < Other; }); return true;
-		case EOp::Le: Mask([&] (uint64 Bits) { return Read(Bits) <= Other; }); return true;
-		case EOp::Gt: Mask([&] (uint64 Bits) { return Read(Bits) > Other; }); return true;
-		case EOp::Ge: Mask([&] (uint64 Bits) { return Read(Bits) >= Other; }); return true;
-		default: return false;
+			case EOp::Eq: Mask([&] (uint64 Bits) { return Read(Bits) == Other; }); return true;
+			case EOp::Ne: Mask([&] (uint64 Bits) { return Read(Bits) != Other; }); return true;
+			case EOp::Lt: Mask([&] (uint64 Bits) { return Read(Bits) < Other; }); return true;
+			case EOp::Le: Mask([&] (uint64 Bits) { return Read(Bits) <= Other; }); return true;
+			case EOp::Gt: Mask([&] (uint64 Bits) { return Read(Bits) > Other; }); return true;
+			case EOp::Ge: Mask([&] (uint64 Bits) { return Read(Bits) >= Other; }); return true;
+			default: return false;
 		}
 	};
 	if (Test.Op == EOp::In || Test.Op == EOp::Exists || Test.Op == EOp::Missing)
@@ -400,7 +461,14 @@ bool MaskNumbers (const SCompiledTest& Test, ETagType KeyType, TMask&& Mask)
 // ---------------- Order ----------------
 
 // Values of different classes order by class; OrderPath is the editor's alone (a package has no paths).
-enum EOrderClass : uint8 { OrderInt = 0u, OrderReal = 1u, OrderText = 2u, OrderPath = 3u, OrderAbsent = 255u };
+enum EOrderClass : uint8
+{
+	OrderInt = 0u,
+	OrderReal = 1u,
+	OrderText = 2u,
+	OrderPath = 3u,
+	OrderAbsent = 255u
+};
 
 // The class of a present value of a tag key: NaN has no place among numbers (it would make the order non-transitive), so it
 // sorts as absent. Enums, booleans and references order by their number.
@@ -408,13 +476,10 @@ enum EOrderClass : uint8 { OrderInt = 0u, OrderReal = 1u, OrderText = 2u, OrderP
 {
 	switch (KeyType)
 	{
-	case ETagType::Double:
-		return std::isnan(std::bit_cast<double>(Bits)) ? OrderAbsent : OrderReal;
-	case ETagType::Name:
-	case ETagType::String:
-		return OrderText;
-	default:
-		return OrderInt;
+		case ETagType::Double: return std::isnan(std::bit_cast<double>(Bits)) ? OrderAbsent : OrderReal;
+		case ETagType::Name:
+		case ETagType::String: return OrderText;
+		default: return OrderInt;
 	}
 }
 
@@ -427,7 +492,7 @@ enum EOrderClass : uint8 { OrderInt = 0u, OrderReal = 1u, OrderText = 2u, OrderP
 	{
 		return Real > 0.0 ? -1 : 1;
 	}
-	const int64 whole = static_cast<int64>(Real);     // towards zero
+	const int64 whole = static_cast<int64>(Real);   // towards zero
 	if (Int != whole)
 	{
 		return Int < whole ? -1 : 1;
@@ -461,8 +526,10 @@ template <typename TKey, typename TGetRawText>
 		}
 		if (A.Class != B.Class)
 		{
-			return direction(A.Class == OrderInt ? CompareIntReal(static_cast<int64>(A.Bits), std::bit_cast<double>(B.Bits))
-				: -CompareIntReal(static_cast<int64>(B.Bits), std::bit_cast<double>(A.Bits)));
+			return direction(
+				A.Class == OrderInt
+					? CompareIntReal(static_cast<int64>(A.Bits), std::bit_cast<double>(B.Bits))
+					: -CompareIntReal(static_cast<int64>(B.Bits), std::bit_cast<double>(A.Bits)));
 		}
 		const double a = std::bit_cast<double>(A.Bits);
 		const double b = std::bit_cast<double>(B.Bits);
@@ -484,5 +551,9 @@ template <typename TKey, typename TGetRawText>
  * The key of a query's order, over the root's scope: each type that has it orders by it, the records of the others come last.
  * FindKey: whether the type has the key. False with an error when no type of the scope has it.
  */
-bool CheckOrderKey (const SQueryOrder& Order, const STypeScope& Scope, TFunctionRef<bool (reflect::TypeId Type)> FindKey, SQueryError& OutError);
+bool CheckOrderKey (
+	const SQueryOrder& Order,
+	const STypeScope& Scope,
+	TFunctionRef<bool(reflect::TypeId Type)> FindKey,
+	SQueryError& OutError);
 }

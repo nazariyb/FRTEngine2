@@ -31,7 +31,13 @@ hash::SContentHash HashOf (FStringView Text)
 	return hash::HashContent(Text.AsBytes());
 }
 
-SDdcValueLocation MakeLocation (FStringView File, uint64 Offset, uint32 StoredSize, uint32 RawSize, EChunkCodec Codec, FStringView Content)
+SDdcValueLocation MakeLocation (
+	FStringView File,
+	uint64 Offset,
+	uint32 StoredSize,
+	uint32 RawSize,
+	EChunkCodec Codec,
+	FStringView Content)
 {
 	SDdcValueLocation location;
 	location.File = File;
@@ -45,7 +51,8 @@ SDdcValueLocation MakeLocation (FStringView File, uint64 Offset, uint32 StoredSi
 
 const std::filesystem::path& TestRoot ()
 {
-	static const std::filesystem::path root = std::filesystem::temp_directory_path() / FStringView("FRT Кеш 缓存 chunk source").ToPath();
+	static const std::filesystem::path root =
+		std::filesystem::temp_directory_path() / FStringView("FRT Кеш 缓存 chunk source").ToPath();
 	return root;
 }
 
@@ -63,8 +70,12 @@ static_assert(SIoChunkId::Make(AssetA, 0u, EIoChunkKind::Header) != SIoChunkId::
 TEST(DdcChunkSourceTable, AChunkIdHashesAndComparesByAssetAndIndexAlone)
 {
 	const std::hash<SIoChunkId> hasher;
-	EXPECT_EQ(hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk)), hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Raw)));
-	EXPECT_EQ(hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk)), hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::OptionalBulk)));
+	EXPECT_EQ(
+		hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk)),
+		hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Raw)));
+	EXPECT_EQ(
+		hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk)),
+		hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::OptionalBulk)));
 	std::unordered_map<SIoChunkId, uint32> table;
 	table.emplace(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Raw), 7u);
 	const auto found = table.find(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk));
@@ -76,8 +87,10 @@ TEST(DdcChunkSourceTable, AChunkIdHashesAndComparesByAssetAndIndexAlone)
 TEST(DdcChunkSourceTable, PublishedValuesResolveByAssetAndChunkIndexHeaderFirst)
 {
 	CDdcChunkSource source(TestRoot());
-	const SDdcValueLocation header = MakeLocation("Records/Data/ab/abcdef.rec", 120u, 300u, 300u, EChunkCodec::None, "header");
-	const SDdcValueLocation data = MakeLocation("Values/12/34/123456.val", 36u, 5000u, 20000u, EChunkCodec::Zstd, "data");
+	const SDdcValueLocation header =
+		MakeLocation("Records/Data/ab/abcdef.rec", 120u, 300u, 300u, EChunkCodec::None, "header");
+	const SDdcValueLocation data =
+		MakeLocation("Values/12/34/123456.val", 36u, 5000u, 20000u, EChunkCodec::Zstd, "data");
 	ASSERT_TRUE(source.Publish(AssetA, std::vector<SDdcValueLocation> { header, data }));
 
 	EXPECT_TRUE(source.IsPublished(AssetA));
@@ -95,7 +108,9 @@ TEST(DdcChunkSourceTable, PublishedValuesResolveByAssetAndChunkIndexHeaderFirst)
 	EXPECT_FALSE(location.IsMemory());
 	FString path;
 	ASSERT_TRUE(source.OpenFile(location.FileIndex, path));
-	EXPECT_EQ(std::filesystem::path(path.ToPath()).lexically_normal(), (TestRoot() / "Records/Data/ab/abcdef.rec").lexically_normal());
+	EXPECT_EQ(
+		std::filesystem::path(path.ToPath()).lexically_normal(),
+		(TestRoot() / "Records/Data/ab/abcdef.rec").lexically_normal());
 
 	// The kind is a hint: the lookup is by (asset, index).
 	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk), location));
@@ -116,9 +131,14 @@ TEST(DdcChunkSourceTable, AFileIsOneIndexAndAnIndexNeverChangesMeaning)
 {
 	CDdcChunkSource source(TestRoot());
 	const FStringView record = "Records/Data/cd/cdef01.rec";
-	ASSERT_TRUE(source.Publish(AssetA, std::vector<SDdcValueLocation> { MakeLocation(record, 50u, 10u, 10u, EChunkCodec::None, "a0"),
-		MakeLocation(record, 80u, 20u, 20u, EChunkCodec::None, "a1") }));
-	ASSERT_TRUE(source.Publish(AssetB, std::vector<SDdcValueLocation> { MakeLocation(record, 200u, 30u, 30u, EChunkCodec::None, "b0") }));
+	ASSERT_TRUE(source.Publish(
+		AssetA,
+		std::vector<SDdcValueLocation> {
+			MakeLocation(record, 50u, 10u, 10u, EChunkCodec::None, "a0"),
+			MakeLocation(record, 80u, 20u, 20u, EChunkCodec::None, "a1")
+		}));
+	ASSERT_TRUE(source.Publish(
+		AssetB, std::vector<SDdcValueLocation> { MakeLocation(record, 200u, 30u, 30u, EChunkCodec::None, "b0") }));
 	EXPECT_EQ(source.GetFileCount(), 1u);
 
 	SIoChunkLocation a0, a1, b0;
@@ -132,8 +152,11 @@ TEST(DdcChunkSourceTable, AFileIsOneIndexAndAnIndexNeverChangesMeaning)
 
 	// A rebuild publishes the asset's new locations in another file; the old index still names the old file.
 	const uint32 oldIndex = a0.FileIndex;
-	ASSERT_TRUE(source.Publish(AssetA, std::vector<SDdcValueLocation> { MakeLocation("Records/Data/ef/ef0123.rec", 60u, 11u, 11u,
-		EChunkCodec::None, "a0 rebuilt") }));
+	ASSERT_TRUE(source.Publish(
+		AssetA,
+		std::vector<SDdcValueLocation> {
+			MakeLocation("Records/Data/ef/ef0123.rec", 60u, 11u, 11u, EChunkCodec::None, "a0 rebuilt")
+		}));
 	EXPECT_EQ(source.GetChunkCount(AssetA), 1u);
 	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(AssetA, 0u, EIoChunkKind::Header), a0));
 	EXPECT_NE(a0.FileIndex, oldIndex);
@@ -161,13 +184,17 @@ TEST(DdcChunkSourceTable, AFileIsOneIndexAndAnIndexNeverChangesMeaning)
 TEST(DdcChunkSourceTable, ALocationThatCouldNameAFileOutsideTheStoreIsRefused)
 {
 	CDdcChunkSource source(TestRoot());
-	ASSERT_TRUE(source.Publish(AssetA, std::vector<SDdcValueLocation> { MakeLocation("Records/Data/ab/ab.rec", 0u, 1u, 1u,
-		EChunkCodec::None, "x") }));
-	for (const FStringView bad : { FStringView(""), FStringView("/Records/a.rec"), FStringView("C:/Windows/a.rec"),
-		FStringView("Records/../../a.rec"), FStringView("Records/./a.rec"), FStringView("Records//a.rec"), FStringView("Records\\a.rec"),
-		FStringView("Records/a.rec/") })
+	ASSERT_TRUE(source.Publish(
+		AssetA,
+		std::vector<SDdcValueLocation> { MakeLocation("Records/Data/ab/ab.rec", 0u, 1u, 1u, EChunkCodec::None, "x") }));
+	for (const FStringView bad : {
+		FStringView(""), FStringView("/Records/a.rec"), FStringView("C:/Windows/a.rec"),
+		FStringView("Records/../../a.rec"), FStringView("Records/./a.rec"), FStringView("Records//a.rec"),
+		FStringView("Records\\a.rec"), FStringView("Records/a.rec/")
+	})
 	{
-		EXPECT_FALSE(source.Publish(AssetA, std::vector<SDdcValueLocation> { MakeLocation(bad, 0u, 1u, 1u, EChunkCodec::None, "y") }))
+		EXPECT_FALSE(source.Publish(
+			AssetA, std::vector<SDdcValueLocation> { MakeLocation(bad, 0u, 1u, 1u, EChunkCodec::None, "y") }))
 			<< FString(bad).CStr();
 	}
 	// Nothing changed: the asset keeps its chunk, and no file was added.
@@ -185,8 +212,9 @@ TEST(DdcChunkSourceTable, OpenFileAndFindFileIndexWorkFromAnyThread)
 	for (uint32 i = 0u; i < fileCount; ++i)
 	{
 		const FString file = FString::Format("Values/{:02x}/00/{:040x}.val", i, i);
-		ASSERT_TRUE(source.Publish(SAssetId64 { 1000u + i }, std::vector<SDdcValueLocation> { MakeLocation(file, 36u, 4u, 4u,
-			EChunkCodec::None, file) }));
+		ASSERT_TRUE(source.Publish(
+			SAssetId64 { 1000u + i },
+			std::vector<SDdcValueLocation> { MakeLocation(file, 36u, 4u, 4u, EChunkCodec::None, file) }));
 	}
 	std::vector<std::thread> threads;
 	std::atomic<uint32> failures = 0u;
@@ -241,7 +269,8 @@ TEST(DdcChunkSourceTable, ATransientBuildsBlocksResolveAsMemoryLocations)
 	location = SIoChunkLocation {};
 
 	// A later publish of real locations releases the blocks.
-	ASSERT_TRUE(source.Publish(AssetA, std::vector<SDdcValueLocation> { MakeLocation("Records/Data/ab/ab.rec", 0u, 1u, 1u,
-		EChunkCodec::None, "x") }));
+	ASSERT_TRUE(source.Publish(
+		AssetA,
+		std::vector<SDdcValueLocation> { MakeLocation("Records/Data/ab/ab.rec", 0u, 1u, 1u, EChunkCodec::None, "x") }));
 	EXPECT_EQ(header.GetRefCount(), refsBefore);
 }

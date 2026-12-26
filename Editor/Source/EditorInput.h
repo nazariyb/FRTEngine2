@@ -20,6 +20,7 @@ namespace frt::assets
 class CFileWatcherService;
 }
 
+
 namespace frt::input
 {
 class CInputSystem;
@@ -35,11 +36,11 @@ enum class EViewportKey : uint8
 	Backward,
 	Left,
 	Right,
-	WorldUp,              // along the world's up axis
+	WorldUp,   // along the world's up axis
 	WorldDown,
-	LocalUp,              // along the camera's up axis
+	LocalUp,   // along the camera's up axis
 	LocalDown,
-	FovZoomOut,           // widen the field of view while held; it springs back after
+	FovZoomOut,   // widen the field of view while held; it springs back after
 	FovZoomIn,
 	Count
 };
@@ -48,22 +49,24 @@ enum class EViewportKey : uint8
 // arrow / numpad keys that need no mouse button).
 enum class EViewportKeySet : uint8
 {
-	Flight,               // while a mouse button navigates the viewport
-	Keyboard,             // whenever the viewport has keyboard focus
+	Flight,     // while a mouse button navigates the viewport
+	Keyboard,   // whenever the viewport has keyboard focus
 	Count
 };
+
 
 // How the Scene camera responds - the part of Unreal's ULevelEditorViewportSettings that applies.
 struct SViewportCameraSettings
 {
-	float Speed = 1.0f;                   // camera speed at start-up (Unreal's default 1)
-	float MouseSensitivity = 0.2f;        // degrees per mouse count: look, LMB turn, orbit
-	float WheelDollyDistance = 0.96f;     // metres per wheel notch, whatever the speed
+	float Speed = 1.0f;                 // camera speed at start-up (Unreal's default 1)
+	float MouseSensitivity = 0.2f;      // degrees per mouse count: look, LMB turn, orbit
+	float WheelDollyDistance = 0.96f;   // metres per wheel notch, whatever the speed
 	bool bInvertMouseLookY = false;
 	bool bInvertOrbitY = false;
 	bool bInvertMiddleMousePan = false;
 	bool bInvertRightMouseDollyY = false;
 };
+
 
 /**
  * The editor's input: which key chords run which command, which keys move the viewport camera,
@@ -91,7 +94,9 @@ public:
 
 	// Reads both files, and subscribes to Watcher (the engine's, which must outlive this object; null
 	// re-reads nothing) for changes of either.
-	void Load (const std::filesystem::path& DefaultsPath, const std::filesystem::path& UserPath,
+	void Load (
+		const std::filesystem::path& DefaultsPath,
+		const std::filesystem::path& UserPath,
 		assets::CFileWatcherService* Watcher);
 	// Re-reads both files if the watcher reported either changed since the last read (or a read
 	// could not open one: then again every 250 ms until it can). True when it read them.
@@ -127,6 +132,7 @@ private:
 		bool bUnreadable = false;
 	};
 
+
 	void Read ();
 	void Validate ();
 	const FString* Find (FStringView Section, FStringView Key) const;
@@ -145,7 +151,9 @@ private:
 
 	std::array<std::vector<input::SInputChord>, static_cast<size_t>(EEditorCommand::Count)> CommandChords;
 	std::array<FString, static_cast<size_t>(EEditorCommand::Count)> ShortcutTexts;
-	std::array<std::array<std::vector<input::KeyCode>, static_cast<size_t>(EViewportKey::Count)>, static_cast<size_t>(EViewportKeySet::Count)> ViewportKeys;
+	std::array<
+		std::array<std::vector<input::KeyCode>, static_cast<size_t>(EViewportKey::Count)>,
+		static_cast<size_t>(EViewportKeySet::Count)> ViewportKeys;
 	SViewportCameraSettings Camera;
 
 	bool bHasDefaults = false;
@@ -166,5 +174,4 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::editor::EViewportKey, LocalUp),
 	FRT_ENUM_ENTRY(frt::editor::EViewportKey, LocalDown),
 	FRT_ENUM_ENTRY(frt::editor::EViewportKey, FovZoomOut),
-	FRT_ENUM_ENTRY(frt::editor::EViewportKey, FovZoomIn)
-);
+	FRT_ENUM_ENTRY(frt::editor::EViewportKey, FovZoomIn));

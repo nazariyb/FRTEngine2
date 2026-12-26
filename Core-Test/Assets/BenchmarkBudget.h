@@ -62,6 +62,7 @@ struct SBudget
 	[[nodiscard]] double GetGuard () const noexcept { return FRT_BUILD_RELEASE ? Release : Development; }
 };
 
+
 // The size a benchmark fixture of nominal size Nominal runs at in this build: Debug a fifth of it (see above).
 [[nodiscard]] constexpr uint32 FixtureSize (uint32 Nominal) noexcept
 {
@@ -85,6 +86,7 @@ enum class EBetter : uint8
 	Lower,
 	Higher
 };
+
 
 namespace report_detail
 {
@@ -124,13 +126,20 @@ inline void AppendJsonNumber (FString& Out, double Value, bool bLimit = false)
 }
 }
 
+
 /**
  * Appends one figure to the file FRT_PERF_FIGURES names, as one JSON object on a line of its own (schema v1: test,
  * prefix, name, value, unit, better, spec, revision, guard, target, judged, build); prints nothing. Nothing without the
  * variable, and nothing in Debug. Test: the running gtest test. Prefix as printed ("[registry]": the brackets are
  * dropped). Names are unique within a test: the comparison driver (Tools/Verify/RelativePerf.py) rejects a repeated one.
  */
-inline void ReportFigure (const char* Prefix, const char* Name, double Measured, const char* Unit, const SBudget& Budget, bool bJudged,
+inline void ReportFigure (
+	const char* Prefix,
+	const char* Name,
+	double Measured,
+	const char* Unit,
+	const SBudget& Budget,
+	bool bJudged,
 	EBetter Better = EBetter::Lower)
 {
 	if constexpr (FRT_BUILD_DEBUG)
@@ -145,11 +154,13 @@ inline void ReportFigure (const char* Prefix, const char* Name, double Measured,
 			return;
 		}
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		const FString testName = test != nullptr ? FString::Format("{}.{}", test->test_suite_name(), test->name()) : FString();
+		const FString testName =
+			test != nullptr ? FString::Format("{}.{}", test->test_suite_name(), test->name()) : FString();
 		FString line("{\"v\":1,\"test\":");
 		report_detail::AppendJsonString(line, testName.View());
 		line.Append(",\"prefix\":");
-		report_detail::AppendJsonString(line, FStringView(Prefix != nullptr ? Prefix : "").TrimStart("[ ").TrimEnd("] "));
+		report_detail::AppendJsonString(
+			line, FStringView(Prefix != nullptr ? Prefix : "").TrimStart("[ ").TrimEnd("] "));
 		line.Append(",\"name\":");
 		report_detail::AppendJsonString(line, FStringView(Name));
 		line.Append(",\"value\":");
@@ -164,10 +175,13 @@ inline void ReportFigure (const char* Prefix, const char* Name, double Measured,
 		report_detail::AppendJsonNumber(line, Budget.GetGuard(), true);
 		line.Append(",\"target\":");
 		report_detail::AppendJsonNumber(line, Budget.GetJudged(), true);
-		line.AppendFormat(",\"judged\":{},\"build\":\"{}\"}}\n", bJudged ? "true" : "false", FRT_BUILD_RELEASE ? "Release" : "Development");
+		line.AppendFormat(
+			",\"judged\":{},\"build\":\"{}\"}}\n", bJudged ? "true" : "false",
+			FRT_BUILD_RELEASE ? "Release" : "Development");
 		platform::CAppendFile out;
 		FString error;
-		if (!out.Open(file, true, &error) || !out.Append(std::span(reinterpret_cast<const uint8*>(line.CStr()), line.Len()), &error))
+		if (!out.Open(file, true, &error)
+			|| !out.Append(std::span(reinterpret_cast<const uint8*>(line.CStr()), line.Len()), &error))
 		{
 			ADD_FAILURE() << "FRT_PERF_FIGURES: " << error.CStr();
 		}
@@ -179,7 +193,13 @@ inline void ReportFigure (const char* Prefix, const char* Name, double Measured,
  * as a test property, reports it (ReportFigure) and judges it (see the header comment). bJudge false: printed only (a
  * size §5.11 reports without a budget). Lower is better for every figure it takes.
  */
-inline void CheckBudget (const char* Prefix, const char* Name, double Measured, const SBudget& Budget, const char* Unit, const char* Note = "",
+inline void CheckBudget (
+	const char* Prefix,
+	const char* Name,
+	double Measured,
+	const SBudget& Budget,
+	const char* Unit,
+	const char* Note = "",
 	bool bJudge = true)
 {
 	FString line = FString::Format("{} {:<34} {:>10.4f} {}", Prefix, Name, Measured, Unit);
@@ -190,7 +210,9 @@ inline void CheckBudget (const char* Prefix, const char* Name, double Measured, 
 	}
 	if (Budget.Revision >= 0.0)
 	{
-		limits.AppendFormat("{}proposed revision {:.3f}: {}", limits.IsEmpty() ? "" : "; ", Budget.Revision, Measured <= Budget.Revision ? "met" : "MISSED");
+		limits.AppendFormat(
+			"{}proposed revision {:.3f}: {}", limits.IsEmpty() ? "" : "; ", Budget.Revision,
+			Measured <= Budget.Revision ? "met" : "MISSED");
 	}
 	constexpr bool bOptimized = !FRT_BUILD_DEBUG;
 	const double guard = Budget.GetGuard();

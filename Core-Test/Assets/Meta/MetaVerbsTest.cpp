@@ -75,7 +75,10 @@ SGuid MakeGuid (FStringView Text)
 std::vector<uint8> MakePng (uint32 Size)
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(Size);
@@ -101,6 +104,7 @@ FString P (FStringView Relative)
 	return FString::Format("/Project/{}", Relative);
 }
 
+
 class CVerbTree : public CRulesTree
 {
 public:
@@ -108,34 +112,51 @@ public:
 		: CRulesTree(Name)
 	{}
 
-	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Tree.ProjectContent() / Relative.ToPath(); }
+	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const
+	{
+		return Tree.ProjectContent() / Relative.ToPath();
+	}
+
 	void WritePng (FStringView Relative, uint32 Size = 4u) const
 	{
 		frt::test::rules::MakeDirectories(Abs(Relative).parent_path());
 		ASSERT_TRUE(platform::WriteFileBytes(Abs(Relative), MakePng(Size)));
 	}
+
 	void WriteMeta (FStringView Relative, FStringView Text) const { WriteProjectContent(GetMetaPath(Relative), Text); }
+
 	[[nodiscard]] bool Exists (FStringView Relative) const
 	{
 		std::error_code ec;
 		return std::filesystem::is_regular_file(Abs(Relative), ec);
 	}
+
 	[[nodiscard]] FString Read (FStringView Relative) const { return ReadAt(Abs(Relative)); }
+
 	[[nodiscard]] static FString ReadAt (const std::filesystem::path& Path)
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path);
-		return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+		return bytes.has_value()
+			? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			: FString();
 	}
+
 	[[nodiscard]] SGuid MetaGuid (FStringView Relative) const
 	{
 		SMetaParseResult parsed;
 		ParseMeta(Read(GetMetaPath(Relative)), parsed);
 		return parsed.State == EMetaParseState::Ok ? parsed.Meta.Guid : SGuid {};
 	}
-	[[nodiscard]] std::shared_ptr<const CMountTable> Mounts () const { return std::make_shared<const CMountTable>(Resolve()); }
+
+	[[nodiscard]] std::shared_ptr<const CMountTable> Mounts () const
+	{
+		return std::make_shared<const CMountTable>(Resolve());
+	}
+
 	[[nodiscard]] FString Vcs (FStringView Relative) const { return FString::FromPath(Abs(Relative).make_preferred()); }
 	[[nodiscard]] FString Migrations () const { return ReadAt(GetMigrationsPath(Tree.ProjectDir())); }
 };
+
 
 jobs::SWorkerPoolDesc MakePoolDesc ()
 {
@@ -144,6 +165,7 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 	desc.Name = "Meta Verbs Test";
 	return desc;
 }
+
 
 /**
  * The registry a meta verb opens in AssetTool (RegistryCommandlets.cpp, OpenRegistry): a lifecycle of its own with the
@@ -170,16 +192,16 @@ public:
 		bOpened = Registry->WaitForInitialScan(60.0);
 	}
 
-	~CVerbRig ()
-	{
-		Registry->ShutDown();
-	}
+	~CVerbRig () { Registry->ShutDown(); }
 
 	[[nodiscard]] CAssetRepairs& Repairs () { return *Registry->GetRepairs(); }
 	[[nodiscard]] const CRegistryView& View () const { return Registry->Live(); }
 
 	// validate: the lifecycle over the project first (a report-only run, or the safe repairs), then RunValidation.
-	[[nodiscard]] std::vector<SDiagnostic> Validate (std::optional<std::vector<FString>> Paths = std::nullopt, bool bQuick = false, bool bFix = false)
+	[[nodiscard]] std::vector<SDiagnostic> Validate (
+		std::optional<std::vector<FString>> Paths = std::nullopt,
+		bool bQuick = false,
+		bool bFix = false)
 	{
 		SRepairOptions repair;
 		repair.Paths = Paths.value_or(std::vector<FString> { FString("/Project") });
@@ -216,11 +238,17 @@ public:
 	bool bOpened = false;
 };
 
-const SDiagnostic* Find (std::span<const SDiagnostic> Problems, uint32 Code, FStringView Subject, FStringView FieldPath = {})
+
+const SDiagnostic* Find (
+	std::span<const SDiagnostic> Problems,
+	uint32 Code,
+	FStringView Subject,
+	FStringView FieldPath = {})
 {
 	const auto found = std::find_if(Problems.begin(), Problems.end(), [&] (const SDiagnostic& Problem)
 	{
-		return Problem.Code == Code && Problem.Subject == Subject && (FieldPath.IsEmpty() || Problem.FieldPath == FieldPath);
+		return Problem.Code == Code && Problem.Subject == Subject
+			&& (FieldPath.IsEmpty() || Problem.FieldPath == FieldPath);
 	});
 	return found != Problems.end() ? &*found : nullptr;
 }
@@ -253,11 +281,14 @@ TEST(MetaVerbs, ValidateListsTheRegistrysProblemsAndTheRulesOnlyItRuns)
 	CVerbTree tree("Перевірити");
 	tree.WriteProjectRules("FormatVersion: 1\nScan: { Exclude: [ \"*.tmp\" ] }\n");
 	tree.WritePng("Rock.png");
-	tree.WriteMeta("Rock.png", FString::Format("Guid: {}\nFormatVersion: 1\nColour: red\nSettings:\n  ColorSpace: Purple\n  Bogus: 3\n", GuidA));
-	tree.WritePng("New.png", 5u);                                       // no meta: META001 in a report-only run
-	tree.WriteProjectContent("Notes.txt", "notes");                     // unclaimed
+	tree.WriteMeta(
+		"Rock.png",
+		FString::Format(
+			"Guid: {}\nFormatVersion: 1\nColour: red\nSettings:\n  ColorSpace: Purple\n  Bogus: 3\n", GuidA));
+	tree.WritePng("New.png", 5u);                     // no meta: META001 in a report-only run
+	tree.WriteProjectContent("Notes.txt", "notes");   // unclaimed
 	tree.WriteMeta("Notes.txt", MetaText(GuidB));
-	tree.WriteProjectContent("Old.tmp", "temporary");                    // excluded
+	tree.WriteProjectContent("Old.tmp", "temporary");   // excluded
 	tree.WriteMeta("Old.tmp", MetaText("6a1e7a3b9c0f42d68e1a2b3c4d5e6f71"));
 	tree.WriteProjectContent("Stone.frtmat.yml", "version: 2\r\nname: Stone\r\n");
 	tree.WriteProjectContent("Stone.frtmat.yml.meta", MetaText("7a1e7a3b9c0f42d68e1a2b3c4d5e6f72"));
@@ -272,30 +303,41 @@ TEST(MetaVerbs, ValidateListsTheRegistrysProblemsAndTheRulesOnlyItRuns)
 	ASSERT_NE(canonical, nullptr) << Describe(problems).CStr();
 	EXPECT_EQ(canonical->Severity, ESeverity::Warning);
 	EXPECT_EQ(canonical->File, "Content/Rock.png.meta");
-	EXPECT_NE(Find(problems, 0u, P("Rock.png.meta"), "Colour"), nullptr) << "an unknown key: " << Describe(problems).CStr();
+	EXPECT_NE(Find(problems, 0u, P("Rock.png.meta"), "Colour"), nullptr)
+		<< "an unknown key: " << Describe(problems).CStr();
 	EXPECT_NE(Find(problems, 0u, P("Rock.png.meta"), "Settings.Bogus"), nullptr) << Describe(problems).CStr();
 	const SDiagnostic* value = Find(problems, 0u, P("Rock.png.meta"), "Settings.ColorSpace");
 	ASSERT_NE(value, nullptr) << Describe(problems).CStr();
 	EXPECT_EQ(value->Severity, ESeverity::Warning);
 	EXPECT_TRUE(value->Message.Contains("Purple")) << value->Message.CStr();
-	EXPECT_NE(Find(problems, Meta007, P("Notes.txt.meta")), nullptr) << "beside an unclaimed file: " << Describe(problems).CStr();
-	EXPECT_NE(Find(problems, Meta007, P("Old.tmp.meta")), nullptr) << "beside an excluded file: " << Describe(problems).CStr();
+	EXPECT_NE(Find(problems, Meta007, P("Notes.txt.meta")), nullptr)
+		<< "beside an unclaimed file: " << Describe(problems).CStr();
+	EXPECT_NE(Find(problems, Meta007, P("Old.tmp.meta")), nullptr)
+		<< "beside an excluded file: " << Describe(problems).CStr();
 	EXPECT_EQ(Find(problems, Meta002, P("Old.tmp.meta")), nullptr) << "a meta beside an excluded file is no orphan";
-	EXPECT_NE(Find(problems, Vcs001, P("Stone.frtmat.yml")), nullptr) << "a CRLF text source: " << Describe(problems).CStr();
-	EXPECT_NE(Find(problems, Vcs001, P("Sub/Assets.yml")), nullptr) << "a CRLF rule file: " << Describe(problems).CStr();
+	EXPECT_NE(Find(problems, Vcs001, P("Stone.frtmat.yml")), nullptr)
+		<< "a CRLF text source: " << Describe(problems).CStr();
+	EXPECT_NE(Find(problems, Vcs001, P("Sub/Assets.yml")), nullptr)
+		<< "a CRLF rule file: " << Describe(problems).CStr();
 	const SDiagnostic* missing = Find(problems, Meta001, P("New.png"));
-	ASSERT_NE(missing, nullptr) << "the lifecycle's, as the report-only run committed it: " << Describe(problems).CStr();
+	ASSERT_NE(missing, nullptr) << "the lifecycle's, as the report-only run committed it: "
+		<< Describe(problems).CStr();
 	EXPECT_EQ(missing->Severity, ESeverity::Error);
 	const SDiagnostic* behind = Find(problems, Mig001, "/Project");
 	ASSERT_NE(behind, nullptr) << Describe(problems).CStr();
 	EXPECT_EQ(behind->File, "Schemas/Migrations.yml");
-	EXPECT_TRUE(std::any_of(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Rule002; }))
+	EXPECT_TRUE(std::any_of(
+		problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Rule002; }))
 		<< "and what the registry gathered: " << Describe(problems).CStr();
-	EXPECT_EQ(std::count_if(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Meta005; }), 1)
+	EXPECT_EQ(
+		std::count_if(
+			problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Meta005; }),
+		1)
 		<< "deduplicated, and only the meta that is not canonical";
 	for (size_t i = 1u; i < problems.size(); ++i)
 	{
-		EXPECT_FALSE(LessPortableThenBytes(problems[i].Subject, problems[i - 1u].Subject)) << "sorted by subject: " << Describe(problems).CStr();
+		EXPECT_FALSE(LessPortableThenBytes(problems[i].Subject, problems[i - 1u].Subject))
+			<< "sorted by subject: " << Describe(problems).CStr();
 	}
 	EXPECT_FALSE(IsValidationClean(CountValidation(problems), false));
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty()) << "a report-only run writes nothing";
@@ -322,7 +364,8 @@ TEST(MetaVerbs, ValidateLimitedToStagedPathsQuickAndWithValidationSeveritiesKeep
 	ASSERT_NE(info, nullptr) << Describe(all).CStr();
 	EXPECT_EQ(info->Severity, ESeverity::Info) << "the rule file's Validation: applies to a V-only rule";
 	EXPECT_EQ(Find(all, Mig001, "/Project"), nullptr) << "Migrations.yml lists every step: " << Describe(all).CStr();
-	EXPECT_FALSE(IsValidationClean(CountValidation(all), false)) << "the CRLF source is an error: " << Describe(all).CStr();
+	EXPECT_FALSE(IsValidationClean(CountValidation(all), false))
+		<< "the CRLF source is an error: " << Describe(all).CStr();
 
 	// Staged: only the meta staged and its source; the root's MIG001 would come whatever was staged.
 	const std::vector<SDiagnostic> staged = rig.Validate(std::vector<FString> { P("A/Rock.png.meta") });
@@ -331,7 +374,9 @@ TEST(MetaVerbs, ValidateLimitedToStagedPathsQuickAndWithValidationSeveritiesKeep
 	EXPECT_EQ(Find(staged, Vcs001, P("B/Stone.frtmat.yml")), nullptr) << Describe(staged).CStr();
 	// A staged meta that does not parse is the lifecycle's META004, which the run over that meta alone still finds.
 	const std::vector<SDiagnostic> broken = rig.Validate(std::vector<FString> { P("C/Bad.png.meta") }, true);
-	EXPECT_TRUE(std::any_of(broken.begin(), broken.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Meta004; })) << Describe(broken).CStr();
+	EXPECT_TRUE(
+		std::any_of(broken.begin(), broken.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Meta004; }))
+		<< Describe(broken).CStr();
 	EXPECT_EQ(Find(broken, Meta005, P("A/Rock.png.meta")), nullptr) << Describe(broken).CStr();
 
 	// Quick reads no text source unless it was asked for by path.
@@ -346,7 +391,8 @@ TEST(MetaVerbs, ValidateLimitedToStagedPathsQuickAndWithValidationSeveritiesKeep
 	EXPECT_NE(Find(rig.Validate(std::vector<FString> { P("A/Rock.png.meta") }, true), Mig001, "/Project"), nullptr);
 	const std::vector<SDiagnostic> code = rig.Validate(std::vector<FString> {}, true);
 	EXPECT_EQ(Find(code, Mig001, "/Project"), nullptr) << Describe(code).CStr();
-	const std::vector<SDiagnostic> engine = rig.Validate(std::vector<FString> { FString("/Engine/Textures/Default.png") }, true);
+	const std::vector<SDiagnostic> engine =
+		rig.Validate(std::vector<FString> { FString("/Engine/Textures/Default.png") }, true);
 	EXPECT_EQ(Find(engine, Mig001, "/Project"), nullptr) << Describe(engine).CStr();
 }
 
@@ -380,7 +426,11 @@ TEST(MetaVerbs, Vcs003IsAPairTheVcsTracksDifferentlyAskedInOneStatusCall)
 	EXPECT_FALSE(IsValidationClean(CountValidation(problems), true)) << "a warning fails --ci";
 	EXPECT_TRUE(IsValidationClean(CountValidation(problems), false));
 	const std::vector<CRecordingVcsProvider::SCall> calls = rig.Vcs.GetCalls();
-	EXPECT_EQ(std::count_if(calls.begin(), calls.end(), [] (const CRecordingVcsProvider::SCall& Call) { return Call.Name == "StatusOf"; }), 1)
+	EXPECT_EQ(
+		std::count_if(
+			calls.begin(), calls.end(),
+			[] (const CRecordingVcsProvider::SCall& Call) { return Call.Name == "StatusOf"; }),
+		1)
 		<< "every pair in one call";
 }
 
@@ -413,14 +463,17 @@ TEST(MetaVerbs, MigrationsYmlIsCanonicalSortedMergeableAndKeepsStepsItDoesNotKno
 	{
 		~SPutBack () { SetMigrationStepsForTest({}); }
 	} putBack;
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied: [ later ]\n")));
+	ASSERT_TRUE(
+		platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied: [ later ]\n")));
 	FString error;
 	ASSERT_TRUE(RecordMigration(root, "metas", nullptr, &error)) << error.CStr();
-	EXPECT_EQ(tree.Migrations(), "FormatVersion: 1\nApplied:\n  - later\n  - metas\n") << "a newer engine's step is kept";
+	EXPECT_EQ(tree.Migrations(), "FormatVersion: 1\nApplied:\n  - later\n  - metas\n")
+		<< "a newer engine's step is kept";
 	ASSERT_TRUE(ReadMigrations(root, file));
 	const std::vector<FStringLiteral> afterMetas = GetMissingMigrations(file);
 	EXPECT_EQ(afterMetas.size(), missing.size() - 1u);
-	EXPECT_TRUE(std::none_of(afterMetas.begin(), afterMetas.end(), [] (FStringLiteral Name) { return FStringView(Name) == "metas"; }));
+	EXPECT_TRUE(std::none_of(
+		afterMetas.begin(), afterMetas.end(), [] (FStringLiteral Name) { return FStringView(Name) == "metas"; }));
 	SetMigrationStepsForTest({});
 
 	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 9\n")));
@@ -436,7 +489,11 @@ TEST(MetaVerbs, MigrationsYmlIsCanonicalSortedMergeableAndKeepsStepsItDoesNotKno
 // FindMigrationStep and GetMissingMigrations answer from it alone; an empty table puts the engine's back.
 TEST(MetaVerbs, AStepTableATestSetsIsWhatTheLookupsAnswerUntilTheEnginesIsPutBack)
 {
-	static constexpr SMigrationStep fake[] = { { "first", "M7", true }, { "second", "M8", false }, { "third", "M7", true } };
+	static constexpr SMigrationStep fake[] = {
+		{ "first", "M7", true },
+		{ "second", "M8", false },
+		{ "third", "M7", true }
+	};
 	SMigrationsFile file;
 	file.bExists = true;
 	file.Applied = { "third" };
@@ -483,32 +540,41 @@ TEST(MetaVerbs, TheMigrationGateFindsARootBehindAndIsOnUnlessTheSwitchSaysOff)
 		steps += name;
 	}
 	EXPECT_TRUE(steps.StartsWith("metas")) << steps.CStr();
-	EXPECT_EQ(missing->Message, FString::Format("/Project is behind this engine: Schemas/Migrations.yml does not exist, so it does not list {} "
-		"(run FRT.bat assets migrate --all)", steps));
+	EXPECT_EQ(
+		missing->Message,
+		FString::Format(
+			"/Project is behind this engine: Schemas/Migrations.yml does not exist, so it does not list {} "
+			"(run FRT.bat assets migrate --all)",
+			steps));
 	const std::optional<SDiagnostic> engine = FindMigrationGap(root, "/Engine", true);
 	ASSERT_TRUE(engine.has_value());
 	EXPECT_TRUE(engine->Message.EndsWith("(run FRT.bat assets migrate --all --engine)")) << engine->Message.CStr();
 
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied: [ texture-colorspaces ]\n")));
+	ASSERT_TRUE(platform::WriteFileAtomic(
+		GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied: [ texture-colorspaces ]\n")));
 	const std::optional<SDiagnostic> lacking = FindMigrationGap(root, "/Project", false);
 	ASSERT_TRUE(lacking.has_value());
 	EXPECT_TRUE(lacking->Message.Contains("Schemas/Migrations.yml does not list metas")) << lacking->Message.CStr();
 
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied:\n  - { metas: 1 }\n")));
+	ASSERT_TRUE(platform::WriteFileAtomic(
+		GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied:\n  - { metas: 1 }\n")));
 	const std::optional<SDiagnostic> malformed = FindMigrationGap(root, "/Project", false);
 	ASSERT_TRUE(malformed.has_value());
 	EXPECT_EQ(malformed->Line, 3u);
-	EXPECT_TRUE(malformed->Message.EndsWith(": run FRT.bat assets migrate --all after fixing it")) << malformed->Message.CStr();
+	EXPECT_TRUE(malformed->Message.EndsWith(": run FRT.bat assets migrate --all after fixing it"))
+		<< malformed->Message.CStr();
 
 	// A newer engine's file: still MIG001 (this engine must not write the root), but ahead, not behind, and no migration
 	// can read it, so neither the message nor the hosts offer one.
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 2\nApplied:\n  - metas\n")));
+	ASSERT_TRUE(
+		platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 2\nApplied:\n  - metas\n")));
 	bool bNewerEngine = false;
 	const std::optional<SDiagnostic> newer = FindMigrationGap(root, "/Project", false, &bNewerEngine);
 	ASSERT_TRUE(newer.has_value());
 	EXPECT_EQ(newer->Code, Mig001);
 	EXPECT_TRUE(bNewerEngine);
-	EXPECT_TRUE(newer->Message.StartsWith("/Project needs a newer engine: Schemas/Migrations.yml is FormatVersion 2")) << newer->Message.CStr();
+	EXPECT_TRUE(newer->Message.StartsWith("/Project needs a newer engine: Schemas/Migrations.yml is FormatVersion 2"))
+		<< newer->Message.CStr();
 	EXPECT_FALSE(newer->Message.Contains("migrate")) << newer->Message.CStr();
 	EXPECT_FALSE(newer->Message.Contains("behind")) << newer->Message.CStr();
 	ASSERT_TRUE(FindMigrationGap(root, "/Project", false, &bNewerEngine).has_value());
@@ -561,7 +627,8 @@ TEST(MetaVerbs, MigrateMetasIsReproducibleSkipsExistingMetasAndRecordsItselfOnce
 		EXPECT_EQ(first.MetaGuid("Textures/Мох.png"), DerivedGuid(P("Textures/Мох.png"), 5u));
 		for (const SLifecycleAction& planned : dryRun.Report.Planned)
 		{
-			EXPECT_EQ(planned.Guid, first.MetaGuid(planned.Path.View().RightChop(9u))) << "the dry run said what it writes";
+			EXPECT_EQ(planned.Guid, first.MetaGuid(planned.Path.View().RightChop(9u)))
+				<< "the dry run said what it writes";
 		}
 		EXPECT_EQ(first.Read("Kept.png.meta"), kept) << "an existing meta is never reminted";
 		EXPECT_FALSE(first.Exists("Readme.txt.meta"));
@@ -608,7 +675,9 @@ TEST(MetaVerbs, MigrateMetasLeavesItselfUnrecordedWhileAFileStillHasNoMeta)
 	CVerbTree tree("Незавершено");
 	tree.WritePng("Smudged.png", 4u);
 	// An un-smudged Git LFS checkout: never hashed into a GUID (VCS004), so it stays without a meta until `git lfs pull`.
-	tree.WriteProjectContent("Pointer.png", "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n");
+	tree.WriteProjectContent(
+		"Pointer.png",
+		"version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n");
 	CVerbRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 	const SMigrateMetasResult result = rig.Migrate();
@@ -617,7 +686,8 @@ TEST(MetaVerbs, MigrateMetasLeavesItselfUnrecordedWhileAFileStillHasNoMeta)
 	EXPECT_TRUE(tree.Exists("Smudged.png.meta"));
 	EXPECT_FALSE(tree.Exists("Pointer.png.meta"));
 	EXPECT_FALSE(std::filesystem::exists(GetMigrationsPath(tree.Tree.ProjectDir())));
-	EXPECT_NE(Find(result.Report.Problems, Vcs004, P("Pointer.png")), nullptr) << Describe(result.Report.Problems).CStr();
+	EXPECT_NE(Find(result.Report.Problems, Vcs004, P("Pointer.png")), nullptr)
+		<< Describe(result.Report.Problems).CStr();
 }
 
 // ---------------- new-meta, fix ----------------
@@ -656,13 +726,15 @@ TEST(MetaVerbs, AReadOnlySourceIsRemainingInMigrateAndItsDryRunAlikeAndNewMetaEn
 	CVerbTree tree("Лише читання");
 	tree.WritePng("a.png", 4u);
 	tree.WritePng("ro.png", 5u);
-	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write;
+	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+		| std::filesystem::perms::others_write;
 	std::filesystem::permissions(tree.Abs("ro.png"), write, std::filesystem::perm_options::remove);
 	{
 		CVerbRig reader(tree, true);
 		ASSERT_TRUE(reader.bOpened);
 		const SMigrateMetasResult preview = reader.Migrate(true);
-		EXPECT_EQ(preview.Remaining, std::vector<FString> { P("ro.png") }) << "the preview leaves it out as the run does";
+		EXPECT_EQ(preview.Remaining, std::vector<FString> { P("ro.png") })
+			<< "the preview leaves it out as the run does";
 		EXPECT_EQ(preview.Report.Planned.size(), 1u);
 	}
 	{
@@ -677,12 +749,15 @@ TEST(MetaVerbs, AReadOnlySourceIsRemainingInMigrateAndItsDryRunAlikeAndNewMetaEn
 		const FString sources[] = { P("ro.png") };
 		const SNewMetasResult created = NewMetas(*rig.Registry, sources);
 		EXPECT_TRUE(created.Created.empty());
-		EXPECT_TRUE(std::any_of(created.Problems.begin(), created.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Vcs002; }))
-			<< Describe(created.Problems).CStr();
+		EXPECT_TRUE(std::any_of(created.Problems.begin(), created.Problems.end(), [] (const SDiagnostic& Problem)
+		{
+			return Problem.Code == Vcs002;
+		})) << Describe(created.Problems).CStr();
 		EXPECT_FALSE(tree.Exists("ro.png.meta"));
 		EXPECT_TRUE(platform::Stat(tree.Abs("ro.png"))->bReadOnly) << "the attribute is kept";
 	}
-	std::filesystem::permissions(tree.Abs("ro.png"), std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+	std::filesystem::permissions(
+		tree.Abs("ro.png"), std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
 }
 
 TEST(MetaVerbs, FixAppliesTheSafeRepairsAndNeverARelink)
@@ -705,9 +780,12 @@ TEST(MetaVerbs, FixAppliesTheSafeRepairsAndNeverARelink)
 	const FString scan[] = { P("Moved"), P("Elsewhere") };
 	ASSERT_TRUE(rig.Registry->ScanPathsSynchronous(scan, 30.0));
 	const std::vector<SDiagnostic> remaining = rig.Validate(std::nullopt, false, true);
-	EXPECT_FALSE(tree.Exists("Elsewhere/Stone.png.meta")) << "no relink and no new identity: " << Describe(remaining).CStr();
+	EXPECT_FALSE(tree.Exists("Elsewhere/Stone.png.meta"))
+		<< "no relink and no new identity: " << Describe(remaining).CStr();
 	EXPECT_TRUE(tree.Exists("Moved/Stone.png.meta"));
-	EXPECT_TRUE(std::any_of(remaining.begin(), remaining.end(), [] (const SDiagnostic& Problem) { return Problem.Message.Contains("MoveMeta"); }))
+	EXPECT_TRUE(std::any_of(
+		remaining.begin(), remaining.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Message.Contains("MoveMeta"); }))
 		<< "reported as a repair this run does not make: " << Describe(remaining).CStr();
 }
 
@@ -746,7 +824,8 @@ TEST(MetaVerbs, ResaveMetasRewritesOnlyMetasThatAreNotCanonicalAndEveryCrashPoin
 		ASSERT_EQ(ops[0].Steps.size(), 2u);
 		EXPECT_EQ(planned.Rewritten, (std::vector<FString> { P("Crlf.png.meta"), P("Messy.png.meta") }));
 		EXPECT_EQ(planned.Broken, std::vector<FString> { P("Broken.png.meta") });
-		EXPECT_EQ(planned.Newer, std::vector<FString> { P("Newer.png.meta") }) << "a newer engine's layout is not this build's to rewrite";
+		EXPECT_EQ(planned.Newer, std::vector<FString> { P("Newer.png.meta") })
+			<< "a newer engine's layout is not this build's to rewrite";
 		EXPECT_EQ(planned.Canonical, 1u);
 		writer.SetStopAfterStepForTest(stop);
 		(void)writer.Run(ops[0]);
@@ -754,7 +833,9 @@ TEST(MetaVerbs, ResaveMetasRewritesOnlyMetasThatAreNotCanonicalAndEveryCrashPoin
 		ASSERT_TRUE(writer.GetUnfinished().has_value()) << stop;
 		FString error;
 		ASSERT_TRUE(writer.RollForward(&error)) << error.CStr();
-		EXPECT_EQ(tree.Read("Messy.png.meta"), FString::Format("FormatVersion: 1\nGuid: {}\nLabels:\n  - a\n  - b\n", GuidB)) << stop;
+		EXPECT_EQ(
+			tree.Read("Messy.png.meta"), FString::Format("FormatVersion: 1\nGuid: {}\nLabels:\n  - a\n  - b\n", GuidB))
+			<< stop;
 		EXPECT_EQ(tree.Read("Crlf.png.meta"), "FormatVersion: 1\nGuid: 7a1e7a3b9c0f42d68e1a2b3c4d5e6f72\n") << stop;
 	}
 
@@ -768,7 +849,8 @@ TEST(MetaVerbs, ResaveMetasRewritesOnlyMetasThatAreNotCanonicalAndEveryCrashPoin
 	EXPECT_EQ(result.Newer, std::vector<FString> { P("Newer.png.meta") });
 	for (const CRecordingVcsProvider::SCall& call : rig.Vcs.GetWriteCalls())
 	{
-		EXPECT_EQ(std::count(call.Files.begin(), call.Files.end(), tree.Vcs("Canonical.png.meta")), 0) << "a canonical meta is not checked out";
+		EXPECT_EQ(std::count(call.Files.begin(), call.Files.end(), tree.Vcs("Canonical.png.meta")), 0)
+			<< "a canonical meta is not checked out";
 	}
 }
 
@@ -781,7 +863,10 @@ TEST(MetaVerbs, ResaveMetasRunsNoFurtherOpOnceOneIsLeftUnfinished)
 {
 	CVerbTree tree("Незавершений перезапис метаданих");
 	const auto metaOf = [] (uint32 Index) { return FString::Format("Gone{:04}.png", Index); };
-	const auto messyOf = [] (uint32 Index) { return FString::Format("Guid: 5d1e7a3b9c0f42d68e1a2b3c4d{:06x}\nFormatVersion: 1\n", Index); };
+	const auto messyOf = [] (uint32 Index)
+	{
+		return FString::Format("Guid: 5d1e7a3b9c0f42d68e1a2b3c4d{:06x}\nFormatVersion: 1\n", Index);
+	};
 	for (uint32 i = 0u; i <= MaxResaveSteps; ++i)
 	{
 		tree.WriteMeta(metaOf(i), messyOf(i));
@@ -806,7 +891,8 @@ TEST(MetaVerbs, ResaveMetasRunsNoFurtherOpOnceOneIsLeftUnfinished)
 	ASSERT_NE(notRun, nullptr) << Describe(result.Problems).CStr();
 	EXPECT_TRUE(notRun->Message.Contains("not run: 1 meta from")) << notRun->Message.CStr();
 	EXPECT_TRUE(notRun->Message.Contains("left unfinished in the journal")) << notRun->Message.CStr();
-	EXPECT_TRUE(std::is_sorted(result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& A, const SDiagnostic& B)
+	EXPECT_TRUE(std::is_sorted(
+		result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& A, const SDiagnostic& B)
 	{
 		return LessPortableThenBytes(A.Subject, B.Subject);
 	})) << "one order whatever the writers";
@@ -830,11 +916,13 @@ TEST(MetaVerbs, ResaveMetasRewritesAnOrphanMetaWithTheRestOfItsBatch)
 	EXPECT_TRUE(result.Problems.empty()) << Describe(result.Problems).CStr();
 	EXPECT_EQ(result.Rewritten, (std::vector<FString> { P("Gone.png.meta"), P("Messy.png.meta") }));
 	EXPECT_EQ(tree.Read("Gone.png.meta"), FString::Format("FormatVersion: 1\nGuid: {}\n", GuidA));
-	EXPECT_EQ(tree.Read("Messy.png.meta"), FString::Format("FormatVersion: 1\nGuid: {}\nLabels:\n  - a\n  - b\n", GuidB));
+	EXPECT_EQ(
+		tree.Read("Messy.png.meta"), FString::Format("FormatVersion: 1\nGuid: {}\nLabels:\n  - a\n  - b\n", GuidB));
 }
 
 
 // ---------------- The crash points of migrate metas and fix ----------------
+
 
 namespace
 {
@@ -853,8 +941,8 @@ int RunMetaVerbKill (std::span<const FString> Arguments)
 	lifecycle.ProjectSalt = FString(Salt);
 	lifecycle.bRepairs = true;
 	SAssetRegistryDesc desc;
-	desc.Mounts = std::make_shared<const CMountTable>(test::meta::ResolveMounts(Arguments[0].ToPath(), Arguments[1].ToPath(),
-		Arguments[2].ToPath(), Arguments[3].ToPath()));
+	desc.Mounts = std::make_shared<const CMountTable>(test::meta::ResolveMounts(
+		Arguments[0].ToPath(), Arguments[1].ToPath(), Arguments[2].ToPath(), Arguments[3].ToPath()));
 	desc.Pool = &pool;
 	desc.bWriter = true;
 	desc.bLoadSnapshots = false;
@@ -895,13 +983,16 @@ const bool bMetaVerbKillRegistered = test::RegisterChildMode("meta-verb-kill", &
 // Runs the verb in a child that stops after StopAfter steps of its first op, kills it there, and returns the op it left.
 std::optional<SOpJournalEntry> KillMidVerb (const CVerbTree& Tree, FStringView Verb, uint32 StopAfter)
 {
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "meta-verb-kill", FString::FromPath(Tree.Tree.EngineDir()),
-		FString::FromPath(Tree.Tree.EngineContent()), FString::FromPath(Tree.Tree.EngineConfig()), FString::FromPath(Tree.Tree.ProjectDir()),
-		FString(Verb), FString::Format("{}", StopAfter) };
+	const std::vector<FString> arguments = {
+		FString(test::ChildModeSwitch) + "meta-verb-kill", FString::FromPath(Tree.Tree.EngineDir()),
+		FString::FromPath(Tree.Tree.EngineContent()), FString::FromPath(Tree.Tree.EngineConfig()),
+		FString::FromPath(Tree.Tree.ProjectDir()), FString(Verb), FString::Format("{}", StopAfter)
+	};
 	test::CTestProcess child;
 	FString error;
 	EXPECT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
-	EXPECT_TRUE(test::WaitUntil([&child] { return child.ReadOutput().Contains("stopped") || !child.IsRunning(); })) << child.ReadErrors().CStr();
+	EXPECT_TRUE(test::WaitUntil([&child] { return child.ReadOutput().Contains("stopped") || !child.IsRunning(); }))
+		<< child.ReadErrors().CStr();
 	EXPECT_TRUE(child.ReadOutput().Contains("stopped")) << child.ReadOutput().CStr() << child.ReadErrors().CStr();
 	child.Kill();
 	child.Wait();
@@ -910,7 +1001,9 @@ std::optional<SOpJournalEntry> KillMidVerb (const CVerbTree& Tree, FStringView V
 	{
 		return std::nullopt;
 	}
-	return contents.Unfinished->Op.Verb.IsEmpty() ? std::nullopt : std::optional<SOpJournalEntry>(std::move(*contents.Unfinished));
+	return contents.Unfinished->Op.Verb.IsEmpty()
+		? std::nullopt
+		: std::optional<SOpJournalEntry>(std::move(*contents.Unfinished));
 }
 
 void WritePair (const CVerbTree& Tree, FStringView Folder)
@@ -924,10 +1017,13 @@ void WritePair (const CVerbTree& Tree, FStringView Folder)
 void ExpectCopyDeduped (const CVerbTree& Tree, FStringView Context)
 {
 	EXPECT_EQ(Tree.MetaGuid("Pack/Rock.png"), MakeGuid(GuidA)) << FString(Context).CStr();
-	EXPECT_EQ(Tree.MetaGuid("Pack2/Rock.png"), MakeDedupeGuid(Salt, MakeGuid(GuidA), P("Pack2/Rock.png"))) << FString(Context).CStr();
-	EXPECT_EQ(Tree.MetaGuid("Pack2/Skin.png"), MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Pack2/Skin.png"))) << FString(Context).CStr();
+	EXPECT_EQ(Tree.MetaGuid("Pack2/Rock.png"), MakeDedupeGuid(Salt, MakeGuid(GuidA), P("Pack2/Rock.png")))
+		<< FString(Context).CStr();
+	EXPECT_EQ(Tree.MetaGuid("Pack2/Skin.png"), MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Pack2/Skin.png")))
+		<< FString(Context).CStr();
 }
 }
+
 
 TEST(MetaVerbs, EveryCrashPointOfMigrateMetasRollsForwardToTheSameBytesAndOneRealKillDoesToo)
 {
@@ -963,13 +1059,18 @@ TEST(MetaVerbs, EveryCrashPointOfMigrateMetasRollsForwardToTheSameBytesAndOneRea
 			const FString& metaPath = stopped->Op.Steps[0].Path;
 			const FString metaFile = FString(metaPath.View().Mid(FStringView("/Project/").Len()));
 			const std::vector<uint8>& journalled = stopped->Op.Steps[0].Bytes;
-			EXPECT_EQ(tree.Read(metaFile), FString(FStringView(reinterpret_cast<const char*>(journalled.data()), static_cast<uint32>(journalled.size()))))
+			EXPECT_EQ(
+				tree.Read(metaFile),
+				FString(FStringView(
+					reinterpret_cast<const char*>(journalled.data()), static_cast<uint32>(journalled.size()))))
 				<< stop << ": the journalled bytes, replayed";
-			EXPECT_EQ(tree.MetaGuid(GetMetaSource(metaFile).value_or(FStringView())), stopped->Op.PlannedGuids[0]) << stop;
+			EXPECT_EQ(tree.MetaGuid(GetMetaSource(metaFile).value_or(FStringView())), stopped->Op.PlannedGuids[0])
+				<< stop;
 			bool bAdded = false;
 			for (const CRecordingVcsProvider::SCall& call : rig.Vcs.GetWriteCalls())
 			{
-				bAdded = bAdded || (call.Name == "Add" && std::count(call.Files.begin(), call.Files.end(), tree.Vcs(metaFile)) > 0);
+				bAdded = bAdded
+					|| (call.Name == "Add" && std::count(call.Files.begin(), call.Files.end(), tree.Vcs(metaFile)) > 0);
 			}
 			EXPECT_TRUE(bAdded) << stop << ": the stopped op's Add, replayed";
 			(void)rig.Migrate();
@@ -996,7 +1097,10 @@ TEST(MetaVerbs, EveryCrashPointOfMigrateMetasRollsForwardToTheSameBytesAndOneRea
 		ASSERT_TRUE(rig.bOpened);
 		EXPECT_FALSE(rig.Repairs().GetWriter()->GetUnfinished().has_value()) << "rolled forward before the first scan";
 		const std::vector<uint8>& journalled = left->Op.Steps[0].Bytes;
-		EXPECT_EQ(killed.Read(leftMeta), FString(FStringView(reinterpret_cast<const char*>(journalled.data()), static_cast<uint32>(journalled.size()))))
+		EXPECT_EQ(
+			killed.Read(leftMeta),
+			FString(
+				FStringView(reinterpret_cast<const char*>(journalled.data()), static_cast<uint32>(journalled.size()))))
 			<< "written by the roll-forward, before migrate runs again";
 		EXPECT_EQ(killed.MetaGuid(GetMetaSource(leftMeta).value_or(FStringView())), left->Op.PlannedGuids[0]);
 		ASSERT_TRUE(rig.Migrate().bRecorded);
@@ -1005,7 +1109,8 @@ TEST(MetaVerbs, EveryCrashPointOfMigrateMetasRollsForwardToTheSameBytesAndOneRea
 	{
 		EXPECT_EQ(killed.Read(file), reference.Read(file));
 	}
-	EXPECT_TRUE(left->Op.PlannedGuids[0] == killed.MetaGuid("A.png") || left->Op.PlannedGuids[0] == killed.MetaGuid("B.png"));
+	EXPECT_TRUE(
+		left->Op.PlannedGuids[0] == killed.MetaGuid("A.png") || left->Op.PlannedGuids[0] == killed.MetaGuid("B.png"));
 }
 
 TEST(MetaVerbs, EveryCrashPointOfFixRollsForwardToTheDedupedCopyAndOneRealKillDoesToo)
@@ -1020,10 +1125,9 @@ TEST(MetaVerbs, EveryCrashPointOfFixRollsForwardToTheDedupedCopyAndOneRealKillDo
 		ASSERT_TRUE(rig.bOpened);
 		std::vector<SGuid> planned;
 		CAssetWriter& writer = *rig.Repairs().GetWriter();
-		writer.SetStopAfterStepForTest(stop, [&writer, &planned]
-		{
-			planned = writer.GetUnfinished().value_or(SOpJournalEntry {}).Op.PlannedGuids;
-		});
+		writer.SetStopAfterStepForTest(
+			stop,
+			[&writer, &planned] { planned = writer.GetUnfinished().value_or(SOpJournalEntry {}).Op.PlannedGuids; });
 		(void)rig.Validate(std::nullopt, false, true);
 		EXPECT_EQ(planned.size(), 2u) << "both losers' new GUIDs were promised before the first write";
 		FString error;

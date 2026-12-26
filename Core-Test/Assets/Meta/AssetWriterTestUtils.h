@@ -30,8 +30,11 @@ namespace frt::test::meta
 inline constexpr FStringLiteral PluginName = "Розширення";
 
 // The mount table of a scratch engine and project as CDiscoveryTree lays them out.
-inline assets::CMountTable ResolveMounts (const std::filesystem::path& EngineDir, const std::filesystem::path& EngineContent,
-	const std::filesystem::path& EngineConfig, const std::filesystem::path& ProjectDir)
+inline assets::CMountTable ResolveMounts (
+	const std::filesystem::path& EngineDir,
+	const std::filesystem::path& EngineContent,
+	const std::filesystem::path& EngineConfig,
+	const std::filesystem::path& ProjectDir)
 {
 	assets::SMountRoots roots;
 	roots.EngineDir = EngineDir;
@@ -42,7 +45,7 @@ inline assets::CMountTable ResolveMounts (const std::filesystem::path& EngineDir
 }
 
 // A minimal canonical meta.
-inline FString MakeMetaText (const assets::SGuid& Guid,std::vector<FString> FormerPaths = {})
+inline FString MakeMetaText (const assets::SGuid& Guid, std::vector<FString> FormerPaths = {})
 {
 	assets::SAssetMeta meta;
 	meta.Guid = Guid;
@@ -51,6 +54,7 @@ inline FString MakeMetaText (const assets::SGuid& Guid,std::vector<FString> Form
 	EXPECT_TRUE(assets::EmitMeta(meta, text));
 	return text;
 }
+
 
 class CWriterTree
 {
@@ -64,13 +68,16 @@ public:
 		std::filesystem::create_directories(Tree.ProjectContent(), ec);
 		if (bWithPlugin)
 		{
-			std::filesystem::create_directories(Tree.ProjectDir() / "Plugins" / FStringView(PluginName).ToPath() / "Content", ec);
+			std::filesystem::create_directories(
+				Tree.ProjectDir() / "Plugins" / FStringView(PluginName).ToPath() / "Content", ec);
 		}
 		Mounts = ResolveMounts(Tree.EngineDir(), Tree.EngineContent(), Tree.EngineConfig(), Tree.ProjectDir());
 		Writer = MakeWriter();
 	}
 
-	[[nodiscard]] std::unique_ptr<assets::CAssetWriter> MakeWriter (bool bHoldsLock = true, assets::IVcsProvider* ProjectVcs = nullptr,
+	[[nodiscard]] std::unique_ptr<assets::CAssetWriter> MakeWriter (
+		bool bHoldsLock = true,
+		assets::IVcsProvider* ProjectVcs = nullptr,
 		assets::IVcsProvider* PluginVcs = nullptr)
 	{
 		assets::SAssetWriterDesc desc;
@@ -106,10 +113,7 @@ public:
 	}
 
 	// What the recording provider is given for MountPath.
-	[[nodiscard]] FString VcsPath (FStringView MountPath) const
-	{
-		return FString::FromPath(Abs(MountPath));
-	}
+	[[nodiscard]] FString VcsPath (FStringView MountPath) const { return FString::FromPath(Abs(MountPath)); }
 
 	void Write (FStringView MountPath, FStringView Text) const
 	{
@@ -128,17 +132,18 @@ public:
 		const std::filesystem::path path = Abs(MountPath);
 		const FString leaf = FString::FromPath(path.filename());
 		bool bFound = false;
-		platform::EnumerateDirectory(path.parent_path(), [&] (const platform::SDirectoryEntry& Entry)
-		{
-			bFound = bFound || Entry.Name == leaf.View();
-		});
+		platform::EnumerateDirectory(
+			path.parent_path(),
+			[&] (const platform::SDirectoryEntry& Entry) { bFound = bFound || Entry.Name == leaf.View(); });
 		return bFound;
 	}
 
 	[[nodiscard]] FString Read (FStringView MountPath) const
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Abs(MountPath));
-		return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), bytes->size())) : FString();
+		return bytes.has_value()
+			? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), bytes->size()))
+			: FString();
 	}
 
 	[[nodiscard]] std::optional<assets::SAssetMeta> ReadMeta (FStringView MountPath) const

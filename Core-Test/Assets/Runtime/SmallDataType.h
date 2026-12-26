@@ -26,6 +26,7 @@ enum class ESmallKind : uint8
 	Mythic,
 };
 
+
 struct SSmallData
 {
 	int32 Count = 0;
@@ -38,7 +39,9 @@ struct SSmallData
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::test::dataset::ESmallKind,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::dataset::ESmallKind,
 	FRT_ENUM_ENTRY(frt::test::dataset::ESmallKind, Plain),
 	FRT_ENUM_ENTRY(frt::test::dataset::ESmallKind, Rare),
 	FRT_ENUM_ENTRY(frt::test::dataset::ESmallKind, Epic),

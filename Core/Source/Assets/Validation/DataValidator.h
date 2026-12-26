@@ -15,6 +15,7 @@ namespace frt::platform
 struct SModuleImage;
 }
 
+
 namespace frt::reflect
 {
 struct SRegisterContext;
@@ -38,11 +39,13 @@ namespace frt::assets
 {
 class CRegistryView;
 
+
 struct SDataValidatorInfo
 {
 	FStringLiteral Name;       // "Test.UniqueDisplayName": what DATA010 results name
 	FStringLiteral TypeName;   // the reflected type whose records it validates ("Test.Named")
 };
+
 
 /**
  * What a validator may read, filled from the registry view the run is issued under (V6). Every function returns false
@@ -58,11 +61,16 @@ struct SDataValidatorInfo
 struct SDataValidatorLookup
 {
 	void* Context = nullptr;
-	bool (*FindPrimary) (void* Context, FStringView Alias, FStringView Name, SAssetId64* OutAsset) = nullptr;
-	bool (*FindRow) (void* Context, SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId) = nullptr;
-	bool (*GetTag) (void* Context, SAssetId64 Asset, uint64 RowId, FStringView Key, reflect::SComputedValue* OutValue) = nullptr;
-	bool (*Query) (void* Context, FStringView Text, void* User, void (*OnId) (void* User, SAssetId64 Asset)) = nullptr;
-	bool (*GetMountPath) (void* Context, SAssetId64 Asset, FString* OutPath) = nullptr;
+	bool (*FindPrimary)(void* Context, FStringView Alias, FStringView Name, SAssetId64* OutAsset) = nullptr;
+	bool (*FindRow)(void* Context, SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId) = nullptr;
+	bool (*GetTag)(
+		void* Context,
+		SAssetId64 Asset,
+		uint64 RowId,
+		FStringView Key,
+		reflect::SComputedValue* OutValue) = nullptr;
+	bool (*Query)(void* Context, FStringView Text, void* User, void (*OnId)(void* User, SAssetId64 Asset)) = nullptr;
+	bool (*GetMountPath)(void* Context, SAssetId64 Asset, FString* OutPath) = nullptr;
 
 	// The ids Text matches, appended to Out (a std::vector-like container with push_back).
 	template <typename TContainer>
@@ -72,14 +80,22 @@ struct SDataValidatorLookup
 		{
 			return false;
 		}
-		return Query(Context, Text, &Out, [] (void* User, SAssetId64 Asset) { static_cast<TContainer*>(User)->push_back(Asset); });
+		return Query(
+			Context, Text, &Out,
+			[] (void* User, SAssetId64 Asset) { static_cast<TContainer*>(User)->push_back(Asset); });
 	}
+
 	bool GetTagValue (SAssetId64 Asset, FStringView Key, reflect::SComputedValue& Out, uint64 RowId = 0u) const
 	{
 		return GetTag != nullptr && GetTag(Context, Asset, RowId, Key, &Out);
 	}
-	bool GetPath (SAssetId64 Asset, FString& Out) const { return GetMountPath != nullptr && GetMountPath(Context, Asset, &Out); }
+
+	bool GetPath (SAssetId64 Asset, FString& Out) const
+	{
+		return GetMountPath != nullptr && GetMountPath(Context, Asset, &Out);
+	}
 };
+
 
 /**
  * Where a validator reports (V6 turns each report into one DATA010 SDiagnostic: Subject the record's mount path,
@@ -91,7 +107,12 @@ struct SDataValidatorLookup
 struct SDataValidateContext
 {
 	void* Context = nullptr;
-	void (*ReportFn) (void* Context, ESeverity Severity, SAssetId64 Subject, FStringView FieldPath, FStringView Message) = nullptr;
+	void (*ReportFn)(
+		void* Context,
+		ESeverity Severity,
+		SAssetId64 Subject,
+		FStringView FieldPath,
+		FStringView Message) = nullptr;
 
 	void Report (ESeverity Severity, SAssetId64 Subject, FStringView FieldPath, FStringView Message) const
 	{
@@ -100,8 +121,10 @@ struct SDataValidateContext
 			ReportFn(Context, Severity, Subject, FieldPath, Message);
 		}
 	}
+
 	void Error (SAssetId64 Subject, FStringView Message) const { Report(ESeverity::Error, Subject, {}, Message); }
 };
+
 
 class IDataValidator
 {
@@ -111,6 +134,7 @@ public:
 	// Validates every record of GetInfo().TypeName (found through Lookup.Query), reporting through Context.
 	virtual void Validate (const SDataValidatorLookup& Lookup, SDataValidateContext& Context) const = 0;
 };
+
 
 /**
  * The registrar member SGameTypeRegistrar::Validators (SValidatorRegistrar, Engine/GameTypes.h) for the module Context
@@ -128,11 +152,13 @@ SValidatorRegistrar MakeValidatorRegistrar (const reflect::SRegisterContext&& Co
  * Name or TypeName is empty, the same validator is registered already, another holds its Name or the fixed storage is
  * full.
  */
-FRT_CORE_API bool RegisterDataValidator (const IDataValidator& Validator, const platform::SModuleImage* Image = nullptr);
+FRT_CORE_API bool RegisterDataValidator (
+	const IDataValidator& Validator,
+	const platform::SModuleImage* Image = nullptr);
 // Forgets every validator whose object lies in Image or that was registered under it (the core release listener's
 // ReleaseModule phase); an empty Image forgets none.
 FRT_CORE_API void ReleaseDataValidators (const platform::SModuleImage& Image);
 [[nodiscard]] FRT_CORE_API uint32 GetDataValidatorCount () noexcept;
 // Runs every registered validator over View and hands each result to Sink as a DATA010 SDiagnostic; returns how many.
-FRT_CORE_API uint32 RunDataValidators (const CRegistryView& View, TFunctionRef<void (const SDiagnostic&)> Sink);
+FRT_CORE_API uint32 RunDataValidators (const CRegistryView& View, TFunctionRef<void(const SDiagnostic&)> Sink);
 }

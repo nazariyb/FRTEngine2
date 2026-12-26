@@ -95,17 +95,18 @@ FString ModelText (uint32 Length, std::initializer_list<SGuid> Guids)
 	return text;
 }
 
+
 // A GPU-like pool of the test's own (mesh-like): Type's slots charged GpuBytes each from Finalize, dropped by their Unload
 // (not a swap's), every unload recorded. Its budget is ~0 unless the test sets it.
 class CMeshLikePool final : public IResidencyPool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "Test.MeshLike"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "Test.MeshLike"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return Budget; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return Resident; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
 
 	void Attach (test::CTestAssetType& Type)
 	{
@@ -130,7 +131,9 @@ private:
 	void Charge (HAsset Slot, uint64 Bytes)
 	{
 		const uint64 key = (static_cast<uint64>(Slot.Generation) << 32u) | Slot.Index;
-		const auto it = std::find_if(Charges.begin(), Charges.end(), [key] (const std::pair<uint64, uint64>& Entry) { return Entry.first == key; });
+		const auto it = std::find_if(
+			Charges.begin(), Charges.end(),
+			[key] (const std::pair<uint64, uint64>& Entry) { return Entry.first == key; });
 		const uint64 old = it != Charges.end() ? it->second : 0u;
 		Resident = Resident - old + Bytes;
 		if (it != Charges.end())
@@ -146,26 +149,35 @@ private:
 	std::vector<std::pair<uint64, uint64>> Charges;
 };
 
+
 // The GpuTextures pool as frt.Texture's Finalize and Unload see it, without a GPU: it takes each texture (its bulk freed at
 // once) and records each Remove (an eviction's unload).
 class CStubTexturePool final : public ITexturePool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "GpuTextures"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return ~0ull; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return 0u; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
-	void Admit (HAsset /*Owner*/, SIssueOrder /*Order*/, const graphics::STexture& /*Desc*/, std::span<const SCookedTextureMip> /*Mips*/,
-		std::vector<SAssetHeapBlock>&& /*Bulk*/) override {}
-	void Remove (HAsset Owner) override { Removes.push_back(Owner); }
-	void CancelReplacement (HAsset /*Owner*/) override {}
-	[[nodiscard]] STexturePoolSlotState GetSlotState (HAsset /*Owner*/) const override { return {}; }
-	[[nodiscard]] STexturePoolStats GetStats () const override { return {}; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "GpuTextures"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return ~0ull; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return 0u; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
+
+	virtual void Admit (
+		HAsset /*Owner*/,
+		SIssueOrder /*Order*/,
+		const graphics::STexture& /*Desc*/,
+		std::span<const SCookedTextureMip> /*Mips*/,
+		std::vector<SAssetHeapBlock>&& /*Bulk*/) override
+	{}
+
+	virtual void Remove (HAsset Owner) override { Removes.push_back(Owner); }
+	virtual void CancelReplacement (HAsset /*Owner*/) override {}
+	[[nodiscard]] virtual STexturePoolSlotState GetSlotState (HAsset /*Owner*/) const override { return {}; }
+	[[nodiscard]] virtual STexturePoolStats GetStats () const override { return {}; }
 
 	std::vector<HAsset> Removes;
 };
+
 
 /**
  * The world: the test types (the model CpuData's, the Blob mesh-like through MeshLike), frt.Texture over the stub pool
@@ -197,7 +209,8 @@ public:
 
 	HAsset Load (SAssetId64 Id, ELoadPriority Priority = ELoadPriority::Normal)
 	{
-		CStreamableHandle& handle = World.Handles.emplace_back(World.Get().Request(std::span<const SAssetId64>(&Id, 1u), Priority));
+		CStreamableHandle& handle =
+			World.Handles.emplace_back(World.Get().Request(std::span<const SAssetId64>(&Id, 1u), Priority));
 		EXPECT_TRUE(World.Get().PumpUntil([&handle] { return handle.IsComplete(); }, 10.0)) << "asset " << Id.Value;
 		EXPECT_FALSE(handle.HasFailures()) << "asset " << Id.Value;
 		return handle.GetSlot();
@@ -245,7 +258,9 @@ TEST(CpuDataCrossPoolTest, CpuDatasResidentBytesAreEverySlotsChargeAndItsSoftCac
 	const SAssetId64 texture = TestId(3u);
 	world.World.AddAsset(model, test::STestAssetTypes::ModelIndex, { ModelText(40u, {}) });
 	world.World.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { Repeat(3000u, 'm') });
-	world.World.AddAsset(texture, world.TextureIndex, test::MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Linear, 1u).GetChunkTexts());
+	world.World.AddAsset(
+		texture, world.TextureIndex,
+		test::MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Linear, 1u).GetChunkTexts());
 	const HAsset modelSlot = world.Load(model);
 	const HAsset meshSlot = world.Load(mesh);
 	(void)world.Load(texture);
@@ -278,7 +293,9 @@ TEST(CpuDataCrossPoolTest, UnderCpuDataPressureTheWalkEvictsAMeshLikeSlotOfAnoth
 	const SAssetId64 texture = TestId(3u);
 	world.World.AddAsset(model, test::STestAssetTypes::ModelIndex, { ModelText(40u, {}) });
 	world.World.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { Repeat(3000u, 'm') });
-	world.World.AddAsset(texture, world.TextureIndex, test::MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Linear, 1u).GetChunkTexts());
+	world.World.AddAsset(
+		texture, world.TextureIndex,
+		test::MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Linear, 1u).GetChunkTexts());
 	(void)world.Load(model);
 	(void)world.Load(mesh);
 	const HAsset textureSlot = world.Load(texture);
@@ -293,7 +310,8 @@ TEST(CpuDataCrossPoolTest, UnderCpuDataPressureTheWalkEvictsAMeshLikeSlotOfAnoth
 	EXPECT_FALSE(assets::detail::FindResident(mesh).IsValid()) << "the mesh-like slot of another pool (heap bytes)";
 	EXPECT_EQ(world.MeshLike.Unloads, std::vector<SAssetId64>({ mesh })) << "a real slot unload";
 	EXPECT_EQ(world.MeshLike.Resident, 0u) << "its pool's charge went with it";
-	EXPECT_TRUE(assets::detail::FindResident(texture).IsValid()) << "a texture-like slot keeps no heap bytes: never evicted for CpuData";
+	EXPECT_TRUE(assets::detail::FindResident(texture).IsValid())
+		<< "a texture-like slot keeps no heap bytes: never evicted for CpuData";
 	EXPECT_EQ(world.World.StateOf(textureSlot), EAssetState::Cached);
 	EXPECT_TRUE(world.Textures.Removes.empty());
 	EXPECT_EQ(world.Cpu().GetResidentBytes(), textureCharge) << "the evicted slots' CPU charges went with them";
@@ -353,7 +371,8 @@ TEST(CpuDataCrossPoolTest, AnEvictionForCpuDataCountsCpuDatasBytesSoAMeshLikeSlo
 
 	EXPECT_EQ(cpu.Trim(meshCpu + 1u, ETrimReason::Budget), meshCpu + modelCpu) << "CpuData's bytes";
 	EXPECT_FALSE(assets::detail::FindResident(mesh).IsValid());
-	EXPECT_FALSE(assets::detail::FindResident(model).IsValid()) << "the walk went on past the mesh-like slot's GPU bytes";
+	EXPECT_FALSE(assets::detail::FindResident(model).IsValid())
+		<< "the walk went on past the mesh-like slot's GPU bytes";
 	EXPECT_EQ(world.MeshLike.Resident, 0u);
 }
 
@@ -375,13 +394,15 @@ TEST(CpuDataCrossPoolTest, CpuDataOverBudgetHoldsANormalRequestOfAGpuPoolsTypeAn
 	ASSERT_TRUE(world.Cpu().IsOverBudget()) << "the held slot's 3000 CPU bytes, over 1000";
 	ASSERT_FALSE(IsOverBudget(world.MeshLike)) << "its own pool is within its budget";
 
-	CStreamableHandle normalHandle = world.World.Get().Request(std::span<const SAssetId64>(&normal, 1u), ELoadPriority::Normal);
+	CStreamableHandle normalHandle =
+		world.World.Get().Request(std::span<const SAssetId64>(&normal, 1u), ELoadPriority::Normal);
 	world.World.Pump();
 	EXPECT_FALSE(normalHandle.IsComplete());
 	EXPECT_EQ(world.World.Get().GetStats().AdmissionWaiting, 1u) << "held: CpuData is one of its pools";
 
 	const test::CLogCapture capture;
-	CStreamableHandle highHandle = world.World.Get().Request(std::span<const SAssetId64>(&high, 1u), ELoadPriority::High);
+	CStreamableHandle highHandle =
+		world.World.Get().Request(std::span<const SAssetId64>(&high, 1u), ELoadPriority::High);
 	ASSERT_TRUE(world.World.Get().PumpUntil([&] { return highHandle.IsComplete(); }, 10.0));
 	EXPECT_FALSE(highHandle.HasFailures()) << "High goes at once over budget";
 	EXPECT_EQ(CountLines(capture, "CpuData is over its budget ("), 1u);
@@ -435,7 +456,9 @@ TEST(CpuDataCrossPoolTest, AGpuPoolsWalkStillTakesOnlyItsOwnCachedSlots)
 	const SAssetId64 texture = TestId(3u);
 	world.World.AddAsset(model, test::STestAssetTypes::ModelIndex, { ModelText(40u, {}) });
 	world.World.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { Repeat(3000u, 'm') });
-	world.World.AddAsset(texture, world.TextureIndex, test::MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Linear, 1u).GetChunkTexts());
+	world.World.AddAsset(
+		texture, world.TextureIndex,
+		test::MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Linear, 1u).GetChunkTexts());
 	(void)world.Load(model);
 	(void)world.Load(mesh);
 	(void)world.Load(texture);
@@ -544,17 +567,20 @@ TEST(CpuDataCrossPoolTest, ACachedMeshInsideItsModelEntrysWaitIsEvictedUnderCpuD
 	EXPECT_EQ(world.Stats().BlasBytes, 0u) << "its BLAS record went with it";
 	EXPECT_EQ(world.Scene.GetGeometry().GetResidentBytes(), 0u);
 	EXPECT_EQ(world.Scene.GetGeometry().FindBlas(modelSlot), nullptr);
-	ASSERT_TRUE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, modelSlot)) << "the entry waits for its 600 Updates";
+	ASSERT_TRUE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, modelSlot))
+		<< "the entry waits for its 600 Updates";
 
 	const uint32 builtBefore = world.Stats().BlasBuilt;
 	test::CGpuSceneTestAccess::SkipUpdates(world.Scene, 600u);
 	EXPECT_EQ(world.Frame().TlasInstances, 0u) << "no instance names the freed buffers";
-	EXPECT_FALSE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, modelSlot)) << "the rule's ReleaseBlas and RemoveGpuUse: no-ops";
+	EXPECT_FALSE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, modelSlot))
+		<< "the rule's ReleaseBlas and RemoveGpuUse: no-ops";
 	EXPECT_EQ(world.Stats().BlasBuilt, builtBefore);
 	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u) << "its buffers released";
 	EXPECT_EQ(world.Device.GetLiveBlasCount(), 0u) << "its BLAS released";
 	EXPECT_EQ(world.Device.Violations, 0u);
 }
+
 
 namespace
 {
@@ -569,19 +595,23 @@ SAssetId64 AddCookedModelOver (test::CModelTestWorld& Models, const SGuid& Model
 	model.MeshImport = 0u;
 	std::vector<uint8> header;
 	EXPECT_TRUE(WriteCookedModel(model, header));
-	Models.World.AddAsset(modelId, Models.ModelIndex, { test::CModelTestWorld::ChunkText(header) }, EChunkCodec::None,
+	Models.World.AddAsset(
+		modelId, Models.ModelIndex, { test::CModelTestWorld::ChunkText(header) }, EChunkCodec::None,
 		assets::detail::FindRefTypeId(ModelTypeName));
 	Models.World.Catalog.AddHardDependency(modelId, meshId);
 	return modelId;
 }
 }
 
+
 // [47] with a shared record (M9b decision 15, sub-piece K1): two Cached models over one Cached mesh, inside their entries' 600
 // Updates (each entry holds a GPU use of the mesh, and both models name one BLAS record), are evicted under CpuData pressure:
 // the mesh's Unload (IGeometryPool::Remove) releases the shared record and the buffers whatever the two entries hold; no
 // instance names them, and both entries' later ReleaseBlas and RemoveGpuUse are no-ops. Seen failing with Remove leaving the
 // records over its mesh: the shared record's BLAS stayed counted and named by both models.
-TEST(CpuDataCrossPoolTest, TwoCachedModelsSharingABlasRecordAreEvictedWithTheirCachedMeshAndTheRecordUnderCpuDataPressure)
+TEST(
+	CpuDataCrossPoolTest,
+	TwoCachedModelsSharingABlasRecordAreEvictedWithTheirCachedMeshAndTheRecordUnderCpuDataPressure)
 {
 	FRT_TEST_MEMORY_POOL();
 	test::CGpuSceneWorld world;
@@ -626,13 +656,15 @@ TEST(CpuDataCrossPoolTest, TwoCachedModelsSharingABlasRecordAreEvictedWithTheirC
 	EXPECT_EQ(world.Stats().BlasBytes, 0u) << "the shared record went with its mesh";
 	EXPECT_EQ(pool.FindBlas(first), nullptr);
 	EXPECT_EQ(pool.FindBlas(second), nullptr);
-	ASSERT_TRUE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, first)) << "the entries wait for their 600 Updates";
+	ASSERT_TRUE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, first))
+		<< "the entries wait for their 600 Updates";
 	ASSERT_TRUE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, second));
 
 	const uint32 builtBefore = world.Stats().BlasBuilt;
 	test::CGpuSceneTestAccess::SkipUpdates(world.Scene, 600u);
 	EXPECT_EQ(world.Frame().TlasInstances, 0u) << "no instance names the freed buffers";
-	EXPECT_FALSE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, first)) << "the rule's ReleaseBlas and RemoveGpuUse: no-ops";
+	EXPECT_FALSE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, first))
+		<< "the rule's ReleaseBlas and RemoveGpuUse: no-ops";
 	EXPECT_FALSE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, second));
 	EXPECT_EQ(world.Stats().BlasBuilt, builtBefore);
 	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u) << "its buffers released";

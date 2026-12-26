@@ -1,6 +1,6 @@
 """FRT.bat verify: the engine's merge gate, run on a developer's machine.
 
-There is no CI, and byte-exact D3D12 captures need a GPU, which hosted runners lack, so the gate is this
+CI checks only the style, as byte-exact D3D12 captures need a GPU, which hosted runners lack, so the gate is this
 script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges only after it passes. In order:
 
   1. builds: the engine's solution and the templates' generated again (FRT.bat generate: Premake finds
@@ -22,7 +22,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8, and since M9a the
      model pipeline's files by name before a row lists them, ThirdParty/assimp/ exempt as a tree) and its
      self-test (Tools/Lint/CheckPipelineTest.py), Tools/Lint/CheckPlatform.py when it exists, and its self-test
-     (Tools/Lint/CheckPlatformTest.py), the unit tests of RelativePerf.py and of this script's own checks
+     (Tools/Lint/CheckPlatformTest.py), the C++ style (Tools/Lint/Style.py, Docs/CodeStyle.md): every file laid out, the
+     names that HEAD has and main does not, and its self-test (Tools/Lint/StyleTest.py), the unit tests of
+     RelativePerf.py and of this script's own checks
      (Tools/Verify/VerifyTest.py: the docs' placeholders, the gate list, the steps --steps selects,
      --steps through FRT.bat),
      line endings: every file .gitattributes makes LF is LF in the index and in the working tree, every
@@ -1847,10 +1849,10 @@ class Gate:
         suite, _, test = name.partition('.')
         return any(part.startswith('DISABLED_') or '/DISABLED_' in part for part in (suite, test))
 
-    def lint(self, log, script):
-        code, _ = run([sys.executable, '-I', ROOT / script], log, cwd=ROOT, env=self.env_for(log), timeout=LINT_TIMEOUT)
+    def lint(self, log, script, *arguments):
+        code, _ = run([sys.executable, '-I', ROOT / script, *arguments], log, cwd=ROOT, env=self.env_for(log), timeout=LINT_TIMEOUT)
         if code != 0:
-            raise StepFailed(('timed out; ' if code is None else '') + '; '.join(tail(log, lines=3)))
+            raise StepFailed(('timed out; ' if code is None else '') + '; '.join(tail(log, lines=3, pattern=r'^(STYLE|NAME)\d+ ')))
         last = tail(log, lines=1)
         return last[0].strip() if last else ''
 
@@ -5514,6 +5516,15 @@ class Gate:
             self.step('lint platform self-test', self.lint, 'Tools/Lint/CheckPlatformTest.py')
         else:
             self.skip('lint platform', 'skipped (no Tools/Lint/CheckPlatform.py)')
+        if git('rev-parse', '--git-dir') is None:
+            self.skip('lint style', 'skipped (not a git checkout)')
+        else:
+            self.step('lint style', self.lint, 'Tools/Lint/Style.py', '--all')
+        if git('rev-parse', '--verify', '--quiet', 'main') is None:
+            self.skip('lint style names', 'skipped (no branch main)')
+        else:
+            self.step('lint style names', self.lint, 'Tools/Lint/Style.py', '--base=main')
+        self.step('lint style self-test', self.lint, 'Tools/Lint/StyleTest.py')
         self.step('relative perf driver tests', self.lint, 'Tools/Verify/RelativePerfTest.py')
         # This script's own checks that run without a build, and FRT.bat verify's --steps forwarding (M9a).
         self.step('verify self-test', self.lint, 'Tools/Verify/VerifyTest.py')

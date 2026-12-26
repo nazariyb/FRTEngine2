@@ -43,6 +43,10 @@ namespace frt::reflect
  * Tree (a `.frt` document) of type Type as canonical bytes into Out. False, with Out empty and OutError filled (as
  * EmitCanonical fills it), when the emitter refuses the tree or its root is no map.
  */
-[[nodiscard]] FRT_CORE_API bool EmitDocument (const CDataTree& Tree, TypeId Type, FString& Out, SDiagnostic* OutError = nullptr,
+[[nodiscard]] FRT_CORE_API bool EmitDocument (
+	const CDataTree& Tree,
+	TypeId Type,
+	FString& Out,
+	SDiagnostic* OutError = nullptr,
 	const SWalkOptions& Options = {});
 }

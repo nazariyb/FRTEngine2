@@ -36,7 +36,8 @@ std::filesystem::path GetCoreModuleFile ()
 {
 #if defined(_WINDOWS)
 	HMODULE module = nullptr;
-	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	if (GetModuleHandleExW(
+		GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 		reinterpret_cast<LPCWSTR>(&GetCoreModuleFile), &module))
 	{
 		return platform::GetModulePath(module);
@@ -99,6 +100,7 @@ std::filesystem::path ResolveEngineDir ()
 	return CurrentDir();
 }
 }
+
 
 const std::filesystem::path& GetEngineDir ()
 {
@@ -203,6 +205,7 @@ std::filesystem::path GetEditorUserDir ()
 	return GetEngineDir() / "Local" / "Editor";
 }
 
+
 // The installed table is read from any thread and replaced whole: a mutex around the pointer (no
 // std::atomic<std::shared_ptr>: its load is not lock-free on MSVC either, and this is never hot).
 namespace
@@ -210,6 +213,7 @@ namespace
 std::mutex MountTableMutex;
 std::shared_ptr<const assets::CMountTable> MountTable;
 }
+
 
 void SetMountTable (std::shared_ptr<const assets::CMountTable> Table)
 {

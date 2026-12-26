@@ -39,9 +39,10 @@
  */
 namespace frt::assets
 {
-struct SAssetQuery;       // AssetQuery.h
-struct SCompiledQuery;    // QueryEngine.h
-struct SQueryStats;       // QueryEngine.h
+struct SAssetQuery;      // AssetQuery.h
+struct SCompiledQuery;   // QueryEngine.h
+struct SQueryStats;      // QueryEngine.h
+
 
 // A record copied out of a view; owns its strings.
 struct SAssetData
@@ -49,13 +50,14 @@ struct SAssetData
 	SRecordId Record;
 	SAssetId Id;
 	SAssetId64 Id64;
-	reflect::TypeId Type = reflect::InvalidTypeId;           // reflected (a row: its row type)
-	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;    // a sub-entry: its type's GetDefaultAssetType (frt.Mesh)
+	reflect::TypeId Type = reflect::InvalidTypeId;          // reflected (a row: its row type)
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;   // a sub-entry: its type's GetDefaultAssetType (frt.Mesh)
 	ERecordFlags Flags {};
-	FString MountPath;                  // "#label" suffix for sub-entries
-	FString Name;                       // the file's stem, or the sub-entry's label
-	uint64 Revision = 0u;               // the registry revision at which this record last changed
+	FString MountPath;      // "#label" suffix for sub-entries
+	FString Name;           // the file's stem, or the sub-entry's label
+	uint64 Revision = 0u;   // the registry revision at which this record last changed
 };
+
 
 /**
  * One edge as a reader sees it. From is the record that declares it (the sub-entry for FromSub != 0 when
@@ -71,38 +73,41 @@ struct SDependencyView
 	SRecordId To;
 	uint64 FromSub = 0u;
 	uint64 TargetSub = 0u;
-	EDepFlags Flags {};                 // as declared, plus Unresolved when neither resolved nor a companion
-	FStringView TargetPath;             // the path the source wrote ("#label" included); a Guid target's hint; a Name target's name
-	SAssetId TargetId;                  // a Guid target's id; a resolved Path target's record id and TargetSub
+	EDepFlags Flags {};       // as declared, plus Unresolved when neither resolved nor a companion
+	FStringView TargetPath;   // the path the source wrote ("#label" included); a Guid target's hint; a Name target's name
+	SAssetId TargetId;        // a Guid target's id; a resolved Path target's record id and TargetSub
 	FStringView FieldPath;
 	bool bAmbiguous = false;
-	bool bCompanion = false;            // the target is a companion file (no record, To invalid, not Unresolved)
-	bool bGuidTarget = false;           // declared by id (TargetId as declared), else by TargetPath
-	bool bRedirected = false;           // resolved through an alias, a former path, name or row key (REF006, is:redirected; M4)
-	bool bNameTarget = false;           // M5: declared by name (TargetPath holds it; ETargetKind::Name)
+	bool bCompanion = false;                                 // the target is a companion file (no record, To invalid, not Unresolved)
+	bool bGuidTarget = false;                                // declared by id (TargetId as declared), else by TargetPath
+	bool bRedirected = false;                                // resolved through an alias, a former path, name or row key (REF006, is:redirected; M4)
+	bool bNameTarget = false;                                // M5: declared by name (TargetPath holds it; ETargetKind::Name)
 	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the type the field's reference names
 };
+
 
 // A bundle member of a primary record (§10.3, CRegistryView::ForEachBundleMember). The views point into the view's pools.
 struct SBundleMemberView
 {
 	FStringView Bundle;
 	FStringView FieldPath;
-	SRecordId To;                       // what it names now (a row: the row's sub-entry, or its table once the row is gone);
-	                                    // invalid while it names no record, or a sub-asset its file does not have
-	SAssetId TargetId;                  // the id it was declared by, or its record's for a path that resolves; else invalid
-	FStringView TargetPath;             // the path or name the source wrote; an id's hint
+	SRecordId To;             // what it names now (a row: the row's sub-entry, or its table once the row is gone);
+							  // invalid while it names no record, or a sub-asset its file does not have
+	SAssetId TargetId;        // the id it was declared by, or its record's for a path that resolves; else invalid
+	FStringView TargetPath;   // the path or name the source wrote; an id's hint
 };
+
 
 // A METAS entry (M4). Its bytes are compressed with others' (RegistryTables.h SMetaBlock): ReadMetaCopyBytes reads them.
 struct SMetaCopyView
 {
 	SGuid Guid;
 	uint64 Hash = 0u;
-	uint32 Size = 0u;                   // of the bytes
+	uint32 Size = 0u;   // of the bytes
 	FStringView SourcePath;
-	uint32 Row = ~0u;                   // the METAS row in its view
+	uint32 Row = ~0u;   // the METAS row in its view
 };
+
 
 // A TOMBSTONES entry (M4).
 struct STombstoneView
@@ -114,6 +119,7 @@ struct STombstoneView
 	int64 RemovedFileTime = 0;
 };
 
+
 struct SMountInfo
 {
 	FStringView Name;
@@ -122,44 +128,48 @@ struct SMountInfo
 	uint32 RootFolder = InvalidRow;
 };
 
+
 struct SFileData
 {
-	FStringView MountPath;              // on-disk spelling
+	FStringView MountPath;   // on-disk spelling
 	MountId Mount = InvalidMountId;
 	uint64 Size = 0u;
 	int64 MTime = 0;
 	platform::SFileIdentity Identity;
-	hash::SContentHash ContentHash;     // zero: not hashed
+	hash::SContentHash ContentHash;   // zero: not hashed
 	uint64 MetaHash = 0u;
 	EFileClass Class = EFileClass::Unclaimed;
 	EMetaState MetaState = EMetaState::PendingMeta;
-	SRecordId Record;                   // invalid when the file has no record
+	SRecordId Record;   // invalid when the file has no record
 	uint32 Folder = InvalidRow;
 };
+
 
 struct SFolderData
 {
 	FStringView MountPath;
 	MountId Mount = InvalidMountId;
 	uint32 Parent = InvalidRow;
-	uint32 PreorderBegin = 0u;          // the subtree: folders of the mount with PreorderBegin in [Begin, End)
+	uint32 PreorderBegin = 0u;   // the subtree: folders of the mount with PreorderBegin in [Begin, End)
 	uint32 PreorderEnd = 0u;
 	uint32 RuleFile = InvalidRow;
 };
 
+
 struct SRuleFileData
 {
 	MountId Mount = InvalidMountId;
-	uint32 Folder = InvalidRow;         // InvalidRow: the mount's Config/Assets.yml
-	FStringView FolderMountPath;        // empty for the mount's Config/Assets.yml
+	uint32 Folder = InvalidRow;    // InvalidRow: the mount's Config/Assets.yml
+	FStringView FolderMountPath;   // empty for the mount's Config/Assets.yml
 	uint64 RulesHash = 0u;
 };
+
 
 enum class EDumpFlags : uint8
 {
 	None = 0,
-	NoFolders = 1 << 0,                 // leave out the folder list
-	NoProblems = 1 << 1,                // leave out diagnostics
+	NoFolders = 1 << 0,    // leave out the folder list
+	NoProblems = 1 << 1,   // leave out diagnostics
 };
 
 [[nodiscard]] constexpr EDumpFlags operator| (EDumpFlags A, EDumpFlags B) noexcept
@@ -186,7 +196,7 @@ public:
 	[[nodiscard]] bool IsValid (SRecordId Record) const noexcept;
 
 	// ---- Records (§5.7) ----
-	[[nodiscard]] EExists Exists (const SAssetId& Id) const;                    // Yes or No (a view is complete)
+	[[nodiscard]] EExists Exists (const SAssetId& Id) const;   // Yes or No (a view is complete)
 	// Canonical, then the alias index (§5.2: a consolidated GUID, a renamed sub-asset's new label); bOutRedirected says
 	// the hit came through an alias (is:redirected, REF006).
 	[[nodiscard]] std::optional<SRecordId> Find (const SAssetId& Id, bool* bOutRedirected = nullptr) const;
@@ -195,7 +205,10 @@ public:
 	// no record has may be a record's former path (FormerPaths, M4). A folded path that matches two records (PATH001)
 	// fails: nullopt, and OutError says so. OutNotice: REF006 (info) when the hit came through a former path, a spelling
 	// of the path or of the label other than the file's, or the key a table's row had before a rename; cleared otherwise.
-	[[nodiscard]] std::optional<SRecordId> FindByPath (FStringView MountPath, SDiagnostic* OutError = nullptr, SDiagnostic* OutNotice = nullptr) const;
+	[[nodiscard]] std::optional<SRecordId> FindByPath (
+		FStringView MountPath,
+		SDiagnostic* OutError = nullptr,
+		SDiagnostic* OutNotice = nullptr) const;
 	/**
 	 * The primary directory (§10.1-§10.2, decision 18; M5): the asset record named Alias:Name - its alias the asset
 	 * type's PrimaryAlias (`DataTable`, `InputMap`) or its reflected type's (`meta::Primary("Weapon")`), its name the
@@ -206,7 +219,10 @@ public:
 	 */
 	[[nodiscard]] std::optional<SRecordId> FindPrimary (FStringView Alias, FStringView Name) const;
 	// The same; OutNotice: REF006 (info) when the hit came through a former name, cleared otherwise.
-	[[nodiscard]] std::optional<SRecordId> FindPrimary (FStringView Alias, FStringView Name, SDiagnostic* OutNotice) const;
+	[[nodiscard]] std::optional<SRecordId> FindPrimary (
+		FStringView Alias,
+		FStringView Name,
+		SDiagnostic* OutNotice) const;
 	// "Alias:Name" (FindPrimary) or "Alias:Name#Row" (FindPrimary, then FindRowRedirected), the §4.4 text forms.
 	[[nodiscard]] std::optional<SRecordId> FindPrimaryText (FStringView Text) const;
 	/**
@@ -220,7 +236,10 @@ public:
 	[[nodiscard]] std::optional<SRecordId> FindRow (SRecordId Table, uint64 RowId) const;
 	// FindRow by key, and when no row has the key the row that had it before its rename (its `$id` pin is the key's id;
 	// bOutRedirected): the rule a row key resolves by everywhere (FindTableRowRedirected).
-	[[nodiscard]] std::optional<SRecordId> FindRowRedirected (SRecordId Table, FStringView RowKey, bool* bOutRedirected = nullptr) const;
+	[[nodiscard]] std::optional<SRecordId> FindRowRedirected (
+		SRecordId Table,
+		FStringView RowKey,
+		bool* bOutRedirected = nullptr) const;
 	/**
 	 * How many records (assets or sub-entries) reference a table row (§5.2's per-table RowId -> referrer count): each
 	 * record or sub-entry with a resolved live edge to the row - a Row edge, or a name target "DataTable:T#Row" - counts
@@ -232,7 +251,7 @@ public:
 	// A table's row type, whether or not it has rows; InvalidTypeId for any other record and for a type this process lacks.
 	[[nodiscard]] reflect::TypeId GetRowType (SRecordId Table) const noexcept;
 	// The record's sub-entries (an asset record's), in the order its producer declared them.
-	void ForEachSubEntry (SRecordId Record, TFunctionRef<void (SRecordId)> Visit) const;
+	void ForEachSubEntry (SRecordId Record, TFunctionRef<void(SRecordId)> Visit) const;
 	// The asset record a sub-entry belongs to (the record itself for an asset record).
 	[[nodiscard]] SRecordId GetOwner (SRecordId Record) const noexcept;
 
@@ -250,42 +269,44 @@ public:
 	bool GetTag (SRecordId Record, M B::* Field, M& Out) const;
 	// Whether the record's (or sub-entry's) reflected type is the type of that name or reaches it through its bases.
 	[[nodiscard]] bool IsOfType (SRecordId Record, FStringView TypeName) const noexcept;
-	void ForEachTagValue (SRecordId Record, FStringView TagName, TFunctionRef<void (const STagValue&)> Visit) const;
+	void ForEachTagValue (SRecordId Record, FStringView TagName, TFunctionRef<void(const STagValue&)> Visit) const;
 	// Every present tag, in the type's key order (MultiValue keys once per value).
-	void ForEachTag (SRecordId Record, TFunctionRef<void (FStringView Key, const STagValue&)> Visit) const;
+	void ForEachTag (SRecordId Record, TFunctionRef<void(FStringView Key, const STagValue&)> Visit) const;
 	// Labels in stored order; bRule: from Assets.yml, else authored (.meta, M4).
-	void ForEachLabel (SRecordId Record, TFunctionRef<void (FStringView Label, bool bRule)> Visit) const;
+	void ForEachLabel (SRecordId Record, TFunctionRef<void(FStringView Label, bool bRule)> Visit) const;
 	// The mount paths the record's importer reads besides its file (an asset record's).
-	void ForEachCompanion (SRecordId Record, TFunctionRef<void (FStringView MountPath)> Visit) const;
+	void ForEachCompanion (SRecordId Record, TFunctionRef<void(FStringView MountPath)> Visit) const;
 	// The importer that analyzed the record, "" for none.
 	[[nodiscard]] FStringView GetImporterName (SRecordId Record) const noexcept;
 	// An asset record's aliases (the ids that resolve to it, RegistryDelta.h) and former paths, as stored.
-	void ForEachAlias (SRecordId Record, TFunctionRef<void (const SAssetId& Alias)> Visit) const;
-	void ForEachFormerPath (SRecordId Record, TFunctionRef<void (FStringView MountPath)> Visit) const;
+	void ForEachAlias (SRecordId Record, TFunctionRef<void(const SAssetId& Alias)> Visit) const;
+	void ForEachFormerPath (SRecordId Record, TFunctionRef<void(FStringView MountPath)> Visit) const;
 	/**
 	 * Every id the alias index redirects now, one call per entry: the records' aliases (ForEachAlias) and the id ledgers'
 	 * (SRegistryDelta::IdLedgers: only while Safety.IdLedger is on), of which an id has one entry at most and none that a
 	 * record's alias has. Find says what each resolves to, if anything: a ledger may lead to a row that is gone. An id that
 	 * several records list comes once for each.
 	 */
-	void ForEachRetiredId (TFunctionRef<void (const SAssetId& Id)> Visit) const;
+	void ForEachRetiredId (TFunctionRef<void(const SAssetId& Id)> Visit) const;
 	/**
 	 * The names a primary asset had before (SFormerNameTable): its meta's FormerNames first, then those only the id ledger
 	 * keeps (while Safety.IdLedger is on), each once and none equal to its current name under the fold; bResolves: whether
 	 * Alias:Name finds this record by it now (ResolvePrimaryName). Nothing for a record without a primary alias.
 	 */
-	void ForEachFormerName (SRecordId Record, TFunctionRef<void (FStringView Name, EFormerNameSource Source, bool bResolves)> Visit) const;
+	void ForEachFormerName (
+		SRecordId Record,
+		TFunctionRef<void(FStringView Name, EFormerNameSource Source, bool bResolves)> Visit) const;
 	/**
 	 * The bundle members of a primary record (§10.3), in the order of its edges: the declaring field, its bundle in the
 	 * spelling of the type's first declaration, and what it names, resolved as its edge is. One per distinct (bundle,
 	 * target); a table's members are its rows'. Members of members are not followed.
 	 */
-	void ForEachBundleMember (SRecordId Record, TFunctionRef<void (const SBundleMemberView&)> Visit) const;
+	void ForEachBundleMember (SRecordId Record, TFunctionRef<void(const SBundleMemberView&)> Visit) const;
 
 	// ---- Identity state (§5.3 METAS, TOMBSTONES; M4) ----
 	// The last Ok meta bytes kept for a GUID, verified against Hash; SourcePath points into the view's pools.
 	[[nodiscard]] std::optional<SMetaCopyView> FindMetaCopy (const SGuid& Guid) const noexcept;
-	void ForEachMetaCopy (TFunctionRef<void (const SMetaCopyView&)> Visit) const;
+	void ForEachMetaCopy (TFunctionRef<void(const SMetaCopyView&)> Visit) const;
 	/**
 	 * The bytes of a copy of this view (FindMetaCopy, ForEachMetaCopy), checked against its Hash. Its block is
 	 * decompressed (about 50 us; a thread reading copies of one block in a row decompresses it once, and copies lie in
@@ -294,19 +315,25 @@ public:
 	 */
 	bool ReadMetaCopyBytes (const SMetaCopyView& Copy, std::vector<uint8>& Out) const;
 	[[nodiscard]] std::optional<STombstoneView> FindTombstone (const SGuid& Guid) const noexcept;
-	void ForEachTombstone (TFunctionRef<void (const STombstoneView&)> Visit) const;
+	void ForEachTombstone (TFunctionRef<void(const STombstoneView&)> Visit) const;
 	[[nodiscard]] uint32 GetMetaCopyCount () const noexcept;
 	[[nodiscard]] uint32 GetTombstoneCount () const noexcept;
 
 	// ---- Dependencies (§5.2, §5.7) ----
 	// An asset record's dependencies are every edge of its file (FromSub tells the declaring sub-entry); a
 	// sub-entry's are the edges it declares. Require: every bit must be set; Exclude: none may be.
-	void ForEachDependency (SRecordId Record, EDepFlags Require, EDepFlags Exclude,
-		TFunctionRef<void (const SDependencyView&)> Visit) const;
+	void ForEachDependency (
+		SRecordId Record,
+		EDepFlags Require,
+		EDepFlags Exclude,
+		TFunctionRef<void(const SDependencyView&)> Visit) const;
 	// Edges that resolve to the record (an asset record: with any TargetSub; a sub-entry: with its SubId).
 	// Unordered: sort when the order matters.
-	void ForEachReferencer (SRecordId Record, EDepFlags Require, EDepFlags Exclude,
-		TFunctionRef<void (const SDependencyView&)> Visit) const;
+	void ForEachReferencer (
+		SRecordId Record,
+		EDepFlags Require,
+		EDepFlags Exclude,
+		TFunctionRef<void(const SDependencyView&)> Visit) const;
 	/**
 	 * The traversals walk files: an asset record stands for its whole file, so a file's dependencies are all
 	 * of its edges (any FromSub) and it is reached by every edge that resolves to it (any TargetSub), and
@@ -325,11 +352,11 @@ public:
 
 	// ---- Diagnostics ----
 	// The record's problems: every source's list for its path (an asset record: also its sub-entries' paths).
-	void ForEachDiagnostic (SRecordId Record, TFunctionRef<void (const SDiagnostic&)> Visit) const;
+	void ForEachDiagnostic (SRecordId Record, TFunctionRef<void(const SDiagnostic&)> Visit) const;
 	// Every source's list for one subject (a file, folder or "file#label").
-	void ForEachDiagnosticAt (FStringView Subject, TFunctionRef<void (EProblemSource, const SDiagnostic&)> Visit) const;
+	void ForEachDiagnosticAt (FStringView Subject, TFunctionRef<void(EProblemSource, const SDiagnostic&)> Visit) const;
 	// Every stored diagnostic.
-	void ForEachProblem (TFunctionRef<void (FStringView Subject, EProblemSource, const SDiagnostic&)> Visit) const;
+	void ForEachProblem (TFunctionRef<void(FStringView Subject, EProblemSource, const SDiagnostic&)> Visit) const;
 
 	// ---- Mounts, files, folders, rule files ----
 	[[nodiscard]] std::vector<SMountInfo> GetMounts () const;
@@ -351,14 +378,16 @@ public:
 	[[nodiscard]] std::optional<uint32> FindFolder (FStringView MountPath) const noexcept;
 	bool GetFolder (uint32 FolderRow, SFolderData& Out) const noexcept;
 	// FolderMountPath empty: the mount's Config/Assets.yml.
-	[[nodiscard]] std::optional<uint32> FindRuleFile (FStringView MountName, FStringView FolderMountPath) const noexcept;
+	[[nodiscard]] std::optional<uint32> FindRuleFile (
+		FStringView MountName,
+		FStringView FolderMountPath) const noexcept;
 	bool GetRuleFile (uint32 RuleFileRow, SRuleFileData& Out) const noexcept;
-	void ForEachFile (TFunctionRef<void (uint32 FileRow)> Visit) const;
+	void ForEachFile (TFunctionRef<void(uint32 FileRow)> Visit) const;
 	// The files at or below a folder (by its pre-order interval).
-	void ForEachFileUnder (uint32 FolderRow, TFunctionRef<void (uint32 FileRow)> Visit) const;
-	void ForEachFolder (TFunctionRef<void (uint32 FolderRow)> Visit) const;
-	void ForEachRuleFile (TFunctionRef<void (uint32 RuleFileRow)> Visit) const;
-	void ForEachRecord (TFunctionRef<void (SRecordId)> Visit) const;   // asset records, by row
+	void ForEachFileUnder (uint32 FolderRow, TFunctionRef<void(uint32 FileRow)> Visit) const;
+	void ForEachFolder (TFunctionRef<void(uint32 FolderRow)> Visit) const;
+	void ForEachRuleFile (TFunctionRef<void(uint32 RuleFileRow)> Visit) const;
+	void ForEachRecord (TFunctionRef<void(SRecordId)> Visit) const;   // asset records, by row
 
 	// FILES rows that are no meta: a `.meta` has a row of class Meta (M4) that no count, `files` field or dump line shows.
 	[[nodiscard]] uint32 GetFileCount () const noexcept;
@@ -396,7 +425,10 @@ public:
 	 * a file name: the view knows no disk layout. Paths are the stored spellings (the
 	 * JSON writer escapes an unpaired surrogate). Emit gets each line without a line break.
 	 */
-	void DumpJson (TFunctionRef<void (FStringView Line)> Emit, EDumpFlags Flags = EDumpFlags::None, std::span<const MountId> Mounts = {}) const;
+	void DumpJson (
+		TFunctionRef<void(FStringView Line)> Emit,
+		EDumpFlags Flags = EDumpFlags::None,
+		std::span<const MountId> Mounts = {}) const;
 
 	// ---- Queries (§5.6-§5.8; the query engine, QueryEngine.h, says what they mean) ----
 	/**
@@ -416,8 +448,12 @@ public:
 	 * compile error (OutError positioned in Text); else the match count as Run returns it. OutNotes receives the
 	 * compile notes ("is:unsaved matches nothing until its milestone"); it is cleared first.
 	 */
-	std::optional<uint32> RunText (FStringView Text, std::vector<SRecordId>& Out, SDiagnostic* OutError = nullptr,
-		SQueryStats* OutStats = nullptr, std::vector<SDiagnostic>* OutNotes = nullptr) const;
+	std::optional<uint32> RunText (
+		FStringView Text,
+		std::vector<SRecordId>& Out,
+		SDiagnostic* OutError = nullptr,
+		SQueryStats* OutStats = nullptr,
+		std::vector<SDiagnostic>* OutNotes = nullptr) const;
 
 	// ---- Images and memory ----
 	// Every table of the given mounts (all mounts when empty), for snapshots (RegistryTables.h).
@@ -429,9 +465,16 @@ private:
 	struct SDumpBuilder;   // RegistryDump.cpp
 	friend FRT_CORE_API const SRegistryTables& GetTables (const CRegistryView& View) noexcept;
 
-	[[nodiscard]] SRecordId MakeRecordId (uint32 Value) const noexcept { return SRecordId { Value, static_cast<uint32>(Tables.Revision) }; }
+	[[nodiscard]] SRecordId MakeRecordId (uint32 Value) const noexcept
+	{
+		return SRecordId { Value, static_cast<uint32>(Tables.Revision) };
+	}
+
 	[[nodiscard]] std::optional<SRecordId> FindCanonical (const SAssetId& Id) const;
-	[[nodiscard]] std::optional<SRecordId> FindInRecord (uint32 Row, std::optional<FStringView> Label, bool& bOutFormerKey) const;
+	[[nodiscard]] std::optional<SRecordId> FindInRecord (
+		uint32 Row,
+		std::optional<FStringView> Label,
+		bool& bOutFormerKey) const;
 	[[nodiscard]] SDependencyView MakeDependencyView (uint32 Source, uint32 EdgeRef) const;
 	void ReadTarget (const STargetRow& Target, SDependencyView& Out) const;
 	[[nodiscard]] std::vector<uint32> GetRootRows (std::span<const SRecordId> Roots) const;
@@ -439,6 +482,8 @@ private:
 
 	SRegistryTables Tables;
 };
+
+
 template <typename TRecord, typename B, typename M>
 	requires typed_query::CTagReadable<M> && typed_query::CRecordOf<TRecord, B>
 bool CRegistryView::GetTag (SRecordId Record, M B::* Field, M& Out) const

@@ -16,8 +16,7 @@ namespace
 constexpr FStringLiteral CommandsSection = "Commands";
 constexpr FStringLiteral CameraSection = "ViewportCamera";
 constexpr FStringLiteral KeySetSections[] = { "FlightKeys", "KeyboardKeys" };
-constexpr FStringLiteral CameraKeys[] =
-{
+constexpr FStringLiteral CameraKeys[] = {
 	"Speed", "MouseSensitivity", "WheelDollyDistance",
 	"InvertMouseLookY", "InvertOrbitY", "InvertMiddleMousePan", "InvertRightMouseDollyY",
 };
@@ -26,12 +25,15 @@ constexpr FStringLiteral CameraKeys[] =
 constexpr std::chrono::milliseconds RetryInterval(250);
 }
 
+
 CEditorInput::~CEditorInput ()
 {
 	Unwatch();
 }
 
-void CEditorInput::Load (const std::filesystem::path& DefaultsPath, const std::filesystem::path& UserPath,
+void CEditorInput::Load (
+	const std::filesystem::path& DefaultsPath,
+	const std::filesystem::path& UserPath,
 	assets::CFileWatcherService* Watcher)
 {
 	Unwatch();
@@ -48,7 +50,8 @@ void CEditorInput::Load (const std::filesystem::path& DefaultsPath, const std::f
 		{
 			assets::SWatchFilter filter;
 			filter.Prefix = FString::FromPath(layers[i]->Path.filename());
-			WatchHandles[i] = FileWatcher->Subscribe(layers[i]->Path.parent_path(), filter,
+			WatchHandles[i] = FileWatcher->Subscribe(
+				layers[i]->Path.parent_path(), filter,
 				[this] (std::span<const assets::SFileChange>) { bChanged = true; });
 		}
 	}
@@ -70,8 +73,8 @@ void CEditorInput::Unwatch ()
 
 bool CEditorInput::ReloadIfChanged ()
 {
-	const bool bRetry = (Defaults.bUnreadable || User.bUnreadable)
-		&& std::chrono::steady_clock::now() - LastRead >= RetryInterval;
+	const bool bRetry =
+		(Defaults.bUnreadable || User.bUnreadable) && std::chrono::steady_clock::now() - LastRead >= RetryInterval;
 	if (!bChanged && !bRetry)
 	{
 		return false;
@@ -105,7 +108,8 @@ std::vector<input::SInputChord> CEditorInput::ReadChords (FStringView Section, F
 		// missing one means the file is older than the code.
 		if (bHasDefaults)
 		{
-			Report(FString::Format("[{}] {} is missing from {}", Section, Key, FString::FromPath(Defaults.Path.filename())));
+			Report(FString::Format(
+				"[{}] {} is missing from {}", Section, Key, FString::FromPath(Defaults.Path.filename())));
 		}
 		return chords;
 	}
@@ -121,20 +125,24 @@ std::vector<input::SInputChord> CEditorInput::ReadChords (FStringView Section, F
 		using input::KeyCode;
 		switch (Chord.Key)
 		{
-			case KeyCode::LeftShift: case KeyCode::RightShift:
-			case KeyCode::LeftCtrl: case KeyCode::RightCtrl:
-			case KeyCode::LeftAlt: case KeyCode::RightAlt:
-			case KeyCode::LeftMeta: case KeyCode::RightMeta:
-				return true;
-			default:
-				return false;
+			case KeyCode::LeftShift:
+			case KeyCode::RightShift:
+			case KeyCode::LeftCtrl:
+			case KeyCode::RightCtrl:
+			case KeyCode::LeftAlt:
+			case KeyCode::RightAlt:
+			case KeyCode::LeftMeta:
+			case KeyCode::RightMeta: return true;
+			default: return false;
 		}
 	};
 	for (auto it = chords.begin(); it != chords.end();)
 	{
 		if (isModifier(*it))
 		{
-			Report(FString::Format("[{}] {}: {} is a modifier and cannot be bound on its own", Section, Key, input::FormatInputChord(*it)));
+			Report(FString::Format(
+				"[{}] {}: {} is a modifier and cannot be bound on its own", Section, Key,
+				input::FormatInputChord(*it)));
 			it = chords.erase(it);
 		}
 		else
@@ -148,8 +156,9 @@ std::vector<input::SInputChord> CEditorInput::ReadChords (FStringView Section, F
 		{
 			if (chord.Modifiers.Flags != 0u)
 			{
-				Report(FString::Format("[{}] {}: {} - navigation keys take no modifiers; using the key alone",
-					Section, Key, input::FormatInputChord(chord)));
+				Report(FString::Format(
+					"[{}] {}: {} - navigation keys take no modifiers; using the key alone", Section, Key,
+					input::FormatInputChord(chord)));
 				chord.Modifiers = input::EInputModifier::None;
 			}
 		}
@@ -202,7 +211,8 @@ void CEditorInput::Read ()
 	{
 		for (size_t key = 0u; key < ViewportKeys[set].size(); ++key)
 		{
-			const std::vector<input::SInputChord> chords = ReadChords(KeySetSections[set], enum_::ToString(static_cast<EViewportKey>(key)), true);
+			const std::vector<input::SInputChord> chords =
+				ReadChords(KeySetSections[set], enum_::ToString(static_cast<EViewportKey>(key)), true);
 			ViewportKeys[set][key].clear();
 			for (const input::SInputChord& chord : chords)
 			{
@@ -299,8 +309,10 @@ void CEditorInput::Validate ()
 				}
 				else
 				{
-					bKnown = std::any_of(std::begin(CameraKeys), std::end(CameraKeys),
-						[&entry] (FStringLiteral Name) { return entry.Key.Equals<ESearchCase::IgnoreCaseAscii>(Name); });
+					bKnown = std::any_of(std::begin(CameraKeys), std::end(CameraKeys), [&entry] (FStringLiteral Name)
+					{
+						return entry.Key.Equals<ESearchCase::IgnoreCaseAscii>(Name);
+					});
 				}
 				if (!bKnown)
 				{
@@ -319,8 +331,10 @@ void CEditorInput::Validate ()
 			{
 				if (std::find(CommandChords[b].begin(), CommandChords[b].end(), chord) != CommandChords[b].end())
 				{
-					Report(FString::Format("{} is bound to both {} and {}", input::FormatInputChord(chord),
-						enum_::ToString(static_cast<EEditorCommand>(a)), enum_::ToString(static_cast<EEditorCommand>(b))));
+					Report(FString::Format(
+						"{} is bound to both {} and {}", input::FormatInputChord(chord),
+						enum_::ToString(static_cast<EEditorCommand>(a)),
+						enum_::ToString(static_cast<EEditorCommand>(b))));
 				}
 			}
 		}

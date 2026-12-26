@@ -21,6 +21,7 @@ class IDataValidator;
  * barrier (Engine/Engine.h, CCoreModuleReleaseListener).
  */
 
+
 // Game asset types (module ABI from v10, M9a decisions 7, 8): module-owned registrations, kept by name across reloads and
 // released with their module (Assets/AssetTypes.h, MakeModuleAssetTypeRegistrar). A type whose GetPool() answers non-null
 // (GPU pools are Core's: a game type's slots are CpuData), one without a decoder and one that takes a Core type's name are
@@ -28,34 +29,37 @@ class IDataValidator;
 struct SAssetTypeRegistrar
 {
 	void* Context = nullptr;
-	bool (*Register) (void* Context, const IAssetType* Type) = nullptr;
+	bool (*Register)(void* Context, const IAssetType* Type) = nullptr;
 
 	bool Add (const IAssetType& Instance) const { return Register != nullptr && Register(Context, &Instance); }
 };
+
 
 // Game importers (dev builds; null in Release): appended after Core's in the importer table.
 struct SImporterRegistrar
 {
 	void* Context = nullptr;
-	bool (*Register) (void* Context, const IAssetImporter* Importer) = nullptr;
+	bool (*Register)(void* Context, const IAssetImporter* Importer) = nullptr;
 
 	bool Add (const IAssetImporter& Instance) const { return Register != nullptr && Register(Context, &Instance); }
 };
+
 
 // Game builders (dev builds; null in Release): the builder registry's, keyed with the module's CodeStamp (decision 55).
 struct SBuilderRegistrar
 {
 	void* Context = nullptr;
-	bool (*Register) (void* Context, const IAssetBuilder* Builder) = nullptr;
+	bool (*Register)(void* Context, const IAssetBuilder* Builder) = nullptr;
 
 	bool Add (const IAssetBuilder& Instance) const { return Register != nullptr && Register(Context, &Instance); }
 };
+
 
 // Game cross-asset validators (dev builds; null in Release): run by `assets validate` and the cook (§6.8 layer 3).
 struct SValidatorRegistrar
 {
 	void* Context = nullptr;
-	bool (*Register) (void* Context, const IDataValidator* Validator) = nullptr;
+	bool (*Register)(void* Context, const IDataValidator* Validator) = nullptr;
 
 	bool Add (const IDataValidator& Instance) const { return Register != nullptr && Register(Context, &Instance); }
 };

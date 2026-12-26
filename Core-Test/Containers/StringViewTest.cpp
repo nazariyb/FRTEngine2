@@ -50,11 +50,10 @@ int32 Sign (int32 Value)
 // almost never form a valid multi-byte sequence, so the interesting cases would hardly be exercised.
 std::string MakeRandomBytes (std::mt19937& Random)
 {
-	static constexpr std::array<std::pair<int32, int32>, 12> ByteRanges =
-	{{
+	static constexpr std::array<std::pair<int32, int32>, 12> ByteRanges = { {
 		{ 0x00, 0x7F }, { 0x80, 0x8F }, { 0x90, 0x9F }, { 0xA0, 0xBF }, { 0xC0, 0xC1 }, { 0xC2, 0xDF },
 		{ 0xE0, 0xE0 }, { 0xE1, 0xEC }, { 0xED, 0xED }, { 0xEE, 0xEF }, { 0xF0, 0xF4 }, { 0xF5, 0xFF },
-	}};
+	} };
 
 	std::uniform_int_distribution<int32> lengthDistribution(0, 12);
 	std::uniform_int_distribution<size_t> rangeDistribution(0, ByteRanges.size() - 1);
@@ -95,7 +94,8 @@ template <typename TText, typename TValue>
 concept CanStartsWith = requires (const TText& Text, TValue Value) { Text.StartsWith(Value); };
 
 template <typename TText, typename TValue>
-concept CanStartsWithIgnoreCase = requires (const TText& Text, TValue Value) { Text.template StartsWith<ESearchCase::IgnoreCase>(Value); };
+concept CanStartsWithIgnoreCase =
+	requires (const TText& Text, TValue Value) { Text.template StartsWith<ESearchCase::IgnoreCase>(Value); };
 
 template <typename TText, typename TValue>
 concept CanEndsWith = requires (const TText& Text, TValue Value) { Text.EndsWith(Value); };
@@ -110,7 +110,8 @@ template <typename TText, typename TValue>
 concept CanSplit = requires (const TText& Text, TValue Value) { Text.Split(Value); };
 
 template <typename TText, typename TValue>
-concept CanSplitIgnoreCase = requires (const TText& Text, TValue Value) { Text.template Split<ESearchCase::IgnoreCase>(Value); };
+concept CanSplitIgnoreCase =
+	requires (const TText& Text, TValue Value) { Text.template Split<ESearchCase::IgnoreCase>(Value); };
 
 template <typename TText, typename TValue>
 concept CanFind = requires (const TText& Text, TValue Value) { Text.Find(Value); };
@@ -122,7 +123,8 @@ template <typename TValue>
 concept CanConsumeToken = requires (FStringView& Cursor, TValue Value) { Cursor.ConsumeToken(Value); };
 
 template <typename TText>
-concept CanToBool = requires (const TText& Text) { Text.ToBool(); } || requires (const TText& Text) { Text.ToBool(false); };
+concept CanToBool =
+	requires (const TText& Text) { Text.ToBool(); } || requires (const TText& Text) { Text.ToBool(false); };
 }
 
 
@@ -573,7 +575,7 @@ TEST(StringView, FindCharacterSets)
 TEST(StringView, FindWithPredicates)
 {
 	const FString mixed = MakeMixed();
-	const auto isIdeograph = [](char32_t C) { return C >= 0x4E00 && C <= 0x9FFF; };
+	const auto isIdeograph = [] (char32_t C) { return C >= 0x4E00 && C <= 0x9FFF; };
 
 	EXPECT_EQ(mixed.FindIf(isIdeograph), 51u);
 	EXPECT_EQ(mixed.FindIf(isIdeograph, 54), 54u);
@@ -583,7 +585,7 @@ TEST(StringView, FindWithPredicates)
 	EXPECT_EQ(Uk.FindIf(isIdeograph), FStringView::NotFound);
 
 	// An ill-formed unit reaches the predicate as U+FFFD.
-	EXPECT_EQ(FStringView("a\xFF" "b").FindIf([](char32_t C) { return C == 0xFFFD; }), 1u);
+	EXPECT_EQ(FStringView("a\xFF" "b").FindIf([] (char32_t C) { return C == 0xFFFD; }), 1u);
 }
 
 TEST(StringView, FindAnyOfSeveralNeedles)
@@ -606,7 +608,9 @@ TEST(StringView, FindAnyOfSeveralNeedles)
 	EXPECT_EQ(text.FindAny({ "zz", "yy" }), FStringView::NotFound);
 
 	const std::array<FStringView, 2> needles = { "ЖА", "b" };
-	EXPECT_EQ(FStringView("ажаb").FindAny<ESearchCase::IgnoreCase>(std::span<const FStringView>(needles), 0, &needleIndex), 2u);
+	EXPECT_EQ(
+		FStringView("ажаb").FindAny<ESearchCase::IgnoreCase>(std::span<const FStringView>(needles), 0, &needleIndex),
+		2u);
 	EXPECT_EQ(needleIndex, 0u);
 }
 
@@ -770,8 +774,7 @@ TEST(StringViewIgnoreCase, CompareModes)
 
 TEST(StringViewIgnoreCase, OrderIsAStrictWeakOrderConsistentWithEqualsAndHash)
 {
-	const std::vector<FStringView> items =
-	{
+	const std::vector<FStringView> items = {
 		"k", "K", "\xC3", "\xC3\xA9", "\u212A", "é", "É", "\xFF", "a", "",
 	};
 
@@ -835,7 +838,9 @@ TEST(StringViewIgnoreCase, AsciiOnlyMode)
 	EXPECT_EQ(FStringView("a key").Find<ESearchCase::IgnoreCaseAscii>("KEY"), 2u);
 	EXPECT_TRUE(FStringView("Section").StartsWith<ESearchCase::IgnoreCaseAscii>("SECT"));
 
-	EXPECT_EQ(FStringView("ABC").GetHash<ESearchCase::IgnoreCaseAscii>(), FStringView("abc").GetHash<ESearchCase::IgnoreCaseAscii>());
+	EXPECT_EQ(
+		FStringView("ABC").GetHash<ESearchCase::IgnoreCaseAscii>(),
+		FStringView("abc").GetHash<ESearchCase::IgnoreCaseAscii>());
 }
 
 
@@ -1036,14 +1041,13 @@ TEST(StringViewCodePoints, IteratorYieldsCodePointsAndByteIndices)
 		uint32 ByteLength;
 		bool bWellFormed;
 	};
-	const std::array<SExpected, 5> expected =
-	{{
+	const std::array<SExpected, 5> expected = { {
 		{ U'a', 0u, 1u, true },
 		{ U'ґ', 1u, 2u, true },
 		{ U'漢', 3u, 3u, true },
 		{ U'😀', 6u, 4u, true },
 		{ 0xFFFD, 10u, 1u, false },
-	}};
+	} };
 
 	const FCodePointRange range = text.CodePoints();
 	FCodePointIterator it = range.begin();
@@ -1065,7 +1069,7 @@ TEST(StringViewCodePoints, IteratorYieldsCodePointsAndByteIndices)
 	{
 		codePoints.push_back(codePoint);
 	}
-	EXPECT_EQ(codePoints, (std::vector<char32_t>{ U'ї', U'ж' }));
+	EXPECT_EQ(codePoints, (std::vector<char32_t> { U'ї', U'ж' }));
 }
 
 TEST(StringViewCodePoints, CountAndValidity)
@@ -1114,7 +1118,7 @@ TEST(StringViewCodePoints, CountsCodePointsNotUserPerceivedCharacters)
 	{
 		codePoints.push_back(codePoint);
 	}
-	EXPECT_EQ(codePoints, (std::vector<char32_t>{ U'и', U'\u0306' }));
+	EXPECT_EQ(codePoints, (std::vector<char32_t> { U'и', U'\u0306' }));
 }
 
 TEST(StringViewCodePoints, IteratorIndicesAreExactlyTheBoundaries)
@@ -1170,23 +1174,25 @@ TEST(StringViewDeathTest, SubstringInsideACodePointAsserts)
 TEST(StringViewSplit, SingleCharacterDelimiter)
 {
 	const FStringView text = "a,b,,c";
-	EXPECT_EQ(text.Split(',').Collect(), (std::vector<FStringView>{ "a", "b", "", "c" }));
-	EXPECT_EQ(text.Split(',', EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView>{ "a", "b", "c" }));
+	EXPECT_EQ(text.Split(',').Collect(), (std::vector<FStringView> { "a", "b", "", "c" }));
+	EXPECT_EQ(text.Split(',', EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView> { "a", "b", "c" }));
 	EXPECT_EQ(text.Split(',').Count(), 4u);
 
 	const FStringView spaced = " a , b ,, c ";
-	EXPECT_EQ(spaced.Split(',', EStringSplit::Trim).Collect(), (std::vector<FStringView>{ "a", "b", "", "c" }));
+	EXPECT_EQ(spaced.Split(',', EStringSplit::Trim).Collect(), (std::vector<FStringView> { "a", "b", "", "c" }));
 	const FStringView blanks = " a , , b";
-	EXPECT_EQ(blanks.Split(',', EStringSplit::Trim | EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView>{ "a", "b" }));
-	EXPECT_EQ(blanks.Split(',', EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView>{ " a ", " ", " b" }));
+	EXPECT_EQ(
+		blanks.Split(',', EStringSplit::Trim | EStringSplit::SkipEmpty).Collect(),
+		(std::vector<FStringView> { "a", "b" }));
+	EXPECT_EQ(blanks.Split(',', EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView> { " a ", " ", " b" }));
 
 	const FStringView empty;
-	EXPECT_EQ(empty.Split(',').Collect(), (std::vector<FStringView>{ "" }));
+	EXPECT_EQ(empty.Split(',').Collect(), (std::vector<FStringView> { "" }));
 	EXPECT_TRUE(empty.Split(',', EStringSplit::SkipEmpty).Collect().empty());
 	EXPECT_EQ(empty.Split(',', EStringSplit::SkipEmpty).Count(), 0u);
 
 	const FStringView trailing = "a,b,";
-	EXPECT_EQ(trailing.Split(',').Collect(), (std::vector<FStringView>{ "a", "b", "" }));
+	EXPECT_EQ(trailing.Split(',').Collect(), (std::vector<FStringView> { "a", "b", "" }));
 
 	EXPECT_TRUE(HasFlag(EStringSplit::Trim | EStringSplit::SkipEmpty, EStringSplit::Trim));
 	EXPECT_FALSE(HasFlag(EStringSplit::Trim, EStringSplit::SkipEmpty));
@@ -1196,53 +1202,55 @@ TEST(StringViewSplit, SingleCharacterDelimiter)
 TEST(StringViewSplit, ViewDelimitersAndSets)
 {
 	const FStringView text = "a::b::::c";
-	EXPECT_EQ(text.Split("::").Collect(), (std::vector<FStringView>{ "a", "b", "", "c" }));
+	EXPECT_EQ(text.Split("::").Collect(), (std::vector<FStringView> { "a", "b", "", "c" }));
 	EXPECT_EQ(text.Split("::", EStringSplit::SkipEmpty).Count(), 3u);
 
 	const FStringView mixedSeparators = "a,b;;c";
-	EXPECT_EQ(mixedSeparators.SplitAny(",;").Collect(), (std::vector<FStringView>{ "a", "b", "", "c" }));
-	EXPECT_EQ(mixedSeparators.SplitAny(",;", EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView>{ "a", "b", "c" }));
+	EXPECT_EQ(mixedSeparators.SplitAny(",;").Collect(), (std::vector<FStringView> { "a", "b", "", "c" }));
+	EXPECT_EQ(
+		mixedSeparators.SplitAny(",;", EStringSplit::SkipEmpty).Collect(),
+		(std::vector<FStringView> { "a", "b", "c" }));
 
 	const FStringView cjk = "甲，乙、丙";
-	EXPECT_EQ(cjk.SplitAny("，、").Collect(), (std::vector<FStringView>{ "甲", "乙", "丙" }));
-	EXPECT_EQ(cjk.Split("，").Collect(), (std::vector<FStringView>{ "甲", "乙、丙" }));
+	EXPECT_EQ(cjk.SplitAny("，、").Collect(), (std::vector<FStringView> { "甲", "乙", "丙" }));
+	EXPECT_EQ(cjk.Split("，").Collect(), (std::vector<FStringView> { "甲", "乙、丙" }));
 }
 
 TEST(StringViewSplit, Whitespace)
 {
 	const FStringView text = " a \t b\u3000c\u00A0 ";
-	EXPECT_EQ(text.SplitWhitespace().Collect(), (std::vector<FStringView>{ "a", "b", "c" }));
+	EXPECT_EQ(text.SplitWhitespace().Collect(), (std::vector<FStringView> { "a", "b", "c" }));
 
 	const FStringView empty;
 	EXPECT_EQ(empty.SplitWhitespace().Count(), 0u);
 	const FStringView blanks = " \t\u3000 ";
 	EXPECT_EQ(blanks.SplitWhitespace().Count(), 0u);
 	const FStringView single = "abc";
-	EXPECT_EQ(single.SplitWhitespace().Collect(), (std::vector<FStringView>{ "abc" }));
+	EXPECT_EQ(single.SplitWhitespace().Collect(), (std::vector<FStringView> { "abc" }));
 	// U+200B is not White_Space.
 	const FStringView zeroWidth = "a\u200Bb c";
-	EXPECT_EQ(zeroWidth.SplitWhitespace().Collect(), (std::vector<FStringView>{ "a\u200Bb", "c" }));
+	EXPECT_EQ(zeroWidth.SplitWhitespace().Collect(), (std::vector<FStringView> { "a\u200Bb", "c" }));
 }
 
 TEST(StringViewSplit, Lines)
 {
 	const FStringView text = "a\r\nb\nc\rd\n";
-	EXPECT_EQ(text.Lines().Collect(), (std::vector<FStringView>{ "a", "b", "c", "d" }));
+	EXPECT_EQ(text.Lines().Collect(), (std::vector<FStringView> { "a", "b", "c", "d" }));
 	EXPECT_EQ(text.Lines().Count(), 4u);
 
 	const FStringView empty;
 	EXPECT_EQ(empty.Lines().Count(), 0u);
 	const FStringView newline = "\n";
-	EXPECT_EQ(newline.Lines().Collect(), (std::vector<FStringView>{ "" }));
+	EXPECT_EQ(newline.Lines().Collect(), (std::vector<FStringView> { "" }));
 	const FStringView noTerminator = "a";
-	EXPECT_EQ(noTerminator.Lines().Collect(), (std::vector<FStringView>{ "a" }));
+	EXPECT_EQ(noTerminator.Lines().Collect(), (std::vector<FStringView> { "a" }));
 	const FStringView blankLine = "a\n\nb";
-	EXPECT_EQ(blankLine.Lines().Collect(), (std::vector<FStringView>{ "a", "", "b" }));
-	EXPECT_EQ(blankLine.Lines(EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView>{ "a", "b" }));
+	EXPECT_EQ(blankLine.Lines().Collect(), (std::vector<FStringView> { "a", "", "b" }));
+	EXPECT_EQ(blankLine.Lines(EStringSplit::SkipEmpty).Collect(), (std::vector<FStringView> { "a", "b" }));
 	const FStringView windows = "a\r\n\r\nb\r\n";
-	EXPECT_EQ(windows.Lines().Collect(), (std::vector<FStringView>{ "a", "", "b" }));
+	EXPECT_EQ(windows.Lines().Collect(), (std::vector<FStringView> { "a", "", "b" }));
 	const FStringView padded = " a \n b";
-	EXPECT_EQ(padded.Lines(EStringSplit::Trim).Collect(), (std::vector<FStringView>{ "a", "b" }));
+	EXPECT_EQ(padded.Lines(EStringSplit::Trim).Collect(), (std::vector<FStringView> { "a", "b" }));
 }
 
 TEST(StringViewSplit, IteratorsAndCollect)
@@ -1370,23 +1378,25 @@ TEST(StringViewCursor, ConsumeTokensAndCharacters)
 TEST(StringViewSplit, DelimitersTakeACase)
 {
 	const FStringView query = "a AND b and c";
-	EXPECT_EQ(query.Split(" and ").Collect(), (std::vector<FStringView>{ "a AND b", "c" }));
-	EXPECT_EQ(query.Split<ESearchCase::IgnoreCaseAscii>(" and ").Collect(), (std::vector<FStringView>{ "a", "b", "c" }));
-	EXPECT_EQ(query.Split<ESearchCase::IgnoreCase>(" AND ").Collect(), (std::vector<FStringView>{ "a", "b", "c" }));
+	EXPECT_EQ(query.Split(" and ").Collect(), (std::vector<FStringView> { "a AND b", "c" }));
+	EXPECT_EQ(
+		query.Split<ESearchCase::IgnoreCaseAscii>(" and ").Collect(), (std::vector<FStringView> { "a", "b", "c" }));
+	EXPECT_EQ(query.Split<ESearchCase::IgnoreCase>(" AND ").Collect(), (std::vector<FStringView> { "a", "b", "c" }));
 
 	const FStringView letters = "1x2X3";
-	EXPECT_EQ(letters.Split('x').Collect(), (std::vector<FStringView>{ "1", "2X3" }));
-	EXPECT_EQ(letters.Split<ESearchCase::IgnoreCaseAscii>('x').Collect(), (std::vector<FStringView>{ "1", "2", "3" }));
+	EXPECT_EQ(letters.Split('x').Collect(), (std::vector<FStringView> { "1", "2X3" }));
+	EXPECT_EQ(letters.Split<ESearchCase::IgnoreCaseAscii>('x').Collect(), (std::vector<FStringView> { "1", "2", "3" }));
 	EXPECT_EQ(letters.SplitFirst<ESearchCase::IgnoreCaseAscii>('X').Left, "1");
 	EXPECT_EQ(letters.SplitLast<ESearchCase::IgnoreCaseAscii>('x').Right, "3");
 
 	// U+212A KELVIN SIGN (3 bytes) folds to 'k': the whole sign is the delimiter.
 	const FStringView kelvin = "1\u212A2k3";
-	EXPECT_EQ(kelvin.Split<ESearchCase::IgnoreCase>('k').Collect(), (std::vector<FStringView>{ "1", "2", "3" }));
-	EXPECT_EQ(kelvin.Split<ESearchCase::IgnoreCase>("K").Collect(), (std::vector<FStringView>{ "1", "2", "3" }));
+	EXPECT_EQ(kelvin.Split<ESearchCase::IgnoreCase>('k').Collect(), (std::vector<FStringView> { "1", "2", "3" }));
+	EXPECT_EQ(kelvin.Split<ESearchCase::IgnoreCase>("K").Collect(), (std::vector<FStringView> { "1", "2", "3" }));
 	EXPECT_EQ(kelvin.SplitFirst<ESearchCase::IgnoreCase>('k').Right, "2k3");
 	EXPECT_EQ(kelvin.SplitLast<ESearchCase::IgnoreCase>('K').Left, "1\u212A2");
-	EXPECT_EQ(kelvin.Split<ESearchCase::IgnoreCaseAscii>('k').Collect(), (std::vector<FStringView>{ "1\u212A2", "3" }));
+	EXPECT_EQ(
+		kelvin.Split<ESearchCase::IgnoreCaseAscii>('k').Collect(), (std::vector<FStringView> { "1\u212A2", "3" }));
 
 	FStringView cursor = "Ключ=ЗНАЧЕННЯ=end";
 	EXPECT_EQ(cursor.ConsumeToken<ESearchCase::IgnoreCase>("=значення="), "Ключ");
@@ -1460,7 +1470,7 @@ TEST(StringViewSplit, EmptyDelimitersAreNeverFound)
 {
 	const FStringView text = "a,b";
 	const FString empty;
-	EXPECT_EQ(text.Split(empty.View()).Collect(), (std::vector<FStringView>{ "a,b" }));
+	EXPECT_EQ(text.Split(empty.View()).Collect(), (std::vector<FStringView> { "a,b" }));
 	EXPECT_EQ(text.Split(empty.View(), EStringSplit::SkipEmpty).Count(), 1u);
 	EXPECT_FALSE(text.SplitFirst(empty.View()).bFound);
 	EXPECT_EQ(text.SplitFirst(empty.View()).Left, "a,b");
@@ -1642,7 +1652,7 @@ TEST(StringViewParse, NumericIdentifierHex)
 
 	std::array<uint8, 4> bytes = {};
 	EXPECT_TRUE(FStringView("00ff10Ab").DecodeHex(bytes));
-	EXPECT_EQ(bytes, (std::array<uint8, 4>{ 0x00, 0xFF, 0x10, 0xAB }));
+	EXPECT_EQ(bytes, (std::array<uint8, 4> { 0x00, 0xFF, 0x10, 0xAB }));
 	EXPECT_FALSE(FStringView("00ff10A").DecodeHex(bytes));
 	EXPECT_FALSE(FStringView("00ff10Ag").DecodeHex(bytes));
 	EXPECT_FALSE(FStringView("00ff10Ab00").DecodeHex(bytes));
@@ -1654,8 +1664,7 @@ TEST(StringViewParse, EscapeRoundTripsThroughUnescape)
 	const FString mixed = MakeMixed();
 	// Named first: MSVC 14.38 rejects the consteval literal operator inside a braced list (C7595).
 	constexpr FStringView withNul = "a\0b"_sv;
-	const std::vector<FStringView> texts =
-	{
+	const std::vector<FStringView> texts = {
 		"", "plain", "tab\there", "quote\"back\\slash", withNul, "\x01\x1F\x7F", "\r\n",
 		Uk, mixed, "\xFF\xC0\xAF", "\xE2\x82", "\u2028\u202E\xC2\x85", "a\xED\xA0\x80" "b",
 	};
@@ -1783,21 +1792,28 @@ TEST(StringView, HashIsTheSameForEveryTextType)
 	EXPECT_EQ(literal.GetHash(), view.GetHash());
 	EXPECT_EQ(view.GetHash(), hash::HashBytes(view.GetData(), view.Len()));
 
-	EXPECT_EQ(std::hash<FString>{}(owned), std::hash<FStringView>{}(view));
-	EXPECT_EQ(std::hash<FStringLiteral>{}(literal), std::hash<FStringView>{}(view));
-	EXPECT_EQ(SStringHash{}(owned), std::hash<FStringView>{}(view));
-	EXPECT_EQ(SStringHash{}("a key that is longer than the inline buffer"), SStringHash{}(literal));
+	EXPECT_EQ(std::hash<FString> {}(owned), std::hash<FStringView> {}(view));
+	EXPECT_EQ(std::hash<FStringLiteral> {}(literal), std::hash<FStringView> {}(view));
+	EXPECT_EQ(SStringHash {}(owned), std::hash<FStringView> {}(view));
+	EXPECT_EQ(SStringHash {}("a key that is longer than the inline buffer"), SStringHash {}(literal));
 
-	EXPECT_EQ(FStringView("ABC").GetHash<ESearchCase::IgnoreCase>(), FStringView("abc").GetHash<ESearchCase::IgnoreCase>());
-	EXPECT_EQ(FStringView("ПРИВІТ").GetHash<ESearchCase::IgnoreCase>(), FStringView("привіт").GetHash<ESearchCase::IgnoreCase>());
-	EXPECT_EQ(FStringView("\u212A").GetHash<ESearchCase::IgnoreCase>(), FStringView("k").GetHash<ESearchCase::IgnoreCase>());
-	EXPECT_EQ(FStringView("ΟΔΟΣ").GetHash<ESearchCase::IgnoreCase>(), FStringView("οδος").GetHash<ESearchCase::IgnoreCase>());
-	EXPECT_EQ(FStringView("ABC").GetHash<ESearchCase::IgnoreCaseAscii>(), FStringView("abc").GetHash<ESearchCase::IgnoreCaseAscii>());
-	EXPECT_EQ(SStringHashIgnoreCase{}("Ґанок"), SStringHashIgnoreCase{}("ґАНОК"));
-	EXPECT_TRUE(SStringEqualIgnoreCase{}("Ґанок", "ґАНОК"));
-	EXPECT_TRUE(SStringEqual{}(owned, literal));
-	EXPECT_TRUE(SStringLess{}("a", "b"));
-	EXPECT_FALSE(SStringLess{}("b", "a"));
+	EXPECT_EQ(
+		FStringView("ABC").GetHash<ESearchCase::IgnoreCase>(), FStringView("abc").GetHash<ESearchCase::IgnoreCase>());
+	EXPECT_EQ(
+		FStringView("ПРИВІТ").GetHash<ESearchCase::IgnoreCase>(),
+		FStringView("привіт").GetHash<ESearchCase::IgnoreCase>());
+	EXPECT_EQ(
+		FStringView("\u212A").GetHash<ESearchCase::IgnoreCase>(), FStringView("k").GetHash<ESearchCase::IgnoreCase>());
+	EXPECT_EQ(
+		FStringView("ΟΔΟΣ").GetHash<ESearchCase::IgnoreCase>(), FStringView("οδος").GetHash<ESearchCase::IgnoreCase>());
+	EXPECT_EQ(
+		FStringView("ABC").GetHash<ESearchCase::IgnoreCaseAscii>(),
+		FStringView("abc").GetHash<ESearchCase::IgnoreCaseAscii>());
+	EXPECT_EQ(SStringHashIgnoreCase {}("Ґанок"), SStringHashIgnoreCase {}("ґАНОК"));
+	EXPECT_TRUE(SStringEqualIgnoreCase {}("Ґанок", "ґАНОК"));
+	EXPECT_TRUE(SStringEqual {}(owned, literal));
+	EXPECT_TRUE(SStringLess {}("a", "b"));
+	EXPECT_FALSE(SStringLess {}("b", "a"));
 }
 
 TEST(StringView, ConvertsToPaths)

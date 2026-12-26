@@ -27,7 +27,8 @@ uint32 NextRequestGeneration () noexcept
 	do
 	{
 		generation = GRequestGenerations.fetch_add(1u, std::memory_order_relaxed) + 1u;
-	} while (generation == 0u);
+	}
+	while (generation == 0u);
 	return generation;
 }
 
@@ -58,7 +59,8 @@ FString MakeDebugName (FStringView File, uint32 Line)
 
 [[nodiscard]] uint32 CountUnresolved (const SRequest& Request) noexcept
 {
-	return static_cast<uint32>(std::count_if(Request.Entries.begin(), Request.Entries.end(), [] (const SRequestEntry& Entry) { return !Entry.bResolved; }));
+	return static_cast<uint32>(std::count_if(
+		Request.Entries.begin(), Request.Entries.end(), [] (const SRequestEntry& Entry) { return !Entry.bResolved; }));
 }
 
 // The place of Name in Names, compared under the portable fold; SEntryOrigin::None when it is not there.
@@ -108,8 +110,13 @@ std::pair<uint32, uint32> CStreamableManager::SImpl::KeyOf (const CStreamableHan
 	return { Handle.Index, Handle.Generation };
 }
 
-CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority,
-	FStringView File, uint32 Line, uint32 SetTag, std::unique_ptr<SRequestExpansion> Expansion)
+CStreamableHandle CStreamableManager::SImpl::MakeRequest (
+	std::span<const SRequestEntry> Entries,
+	ELoadPriority Priority,
+	FStringView File,
+	uint32 Line,
+	uint32 SetTag,
+	std::unique_ptr<SRequestExpansion> Expansion)
 {
 	frt_assert(IsMainThread());
 	uint32 index = 0u;
@@ -124,7 +131,9 @@ CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SReque
 		const uint32 chunk = index / RequestChunkSize;
 		if (chunk >= RequestChunkCount)
 		{
-			log::Error(log::Assets, "the streamable manager holds {} open requests, as many as it can: a request from {}:{} is refused",
+			log::Error(
+				log::Assets,
+				"the streamable manager holds {} open requests, as many as it can: a request from {}:{} is refused",
 				OpenRequests, File, Line);
 			return {};
 		}
@@ -234,7 +243,9 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 		{
 			// Unknown once the scan is complete: one Failed slot per id, so asking again stays silent (§8.9). One made now is
 			// keyed as its entry's only load, so its LOAD001 is published after the loads asked for before it.
-			slot = CreateUnknownSlot(entry.Id, entry.Path, Request, SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u }, started);
+			slot = CreateUnknownSlot(
+				entry.Id, entry.Path, Request, SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u },
+				started);
 		}
 		if (entry.bRefHeld && entry.Slot != slot)
 		{
@@ -273,7 +284,10 @@ bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 	// Decision 20 (§8.7; M8 decision 49): Background and Normal wait while the pool of any of their entries is over budget;
 	// High and Critical go at once, the overrun said once per request. A request with nothing to resolve needs nothing: an
 	// empty one, a combined one of slots its sources hold, a changed one that only lets go.
-	if (Request.bAdmitted || std::all_of(Request.Entries.begin(), Request.Entries.end(), [] (const SRequestEntry& Entry) { return Entry.bResolved; }))
+	if (Request.bAdmitted
+		|| std::all_of(
+			Request.Entries.begin(), Request.Entries.end(),
+			[] (const SRequestEntry& Entry) { return Entry.bResolved; }))
 	{
 		Request.bAdmitted = true;
 		Request.bAdmissionHeld = false;
@@ -301,9 +315,10 @@ bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 	if (bOverBudget && !Request.bOverrunLogged)
 	{
 		Request.bOverrunLogged = true;
-		log::Warning(log::Assets, "{} is over its budget ({} of {} bytes): a {} request from {} is admitted anyway", overBudget->GetName(),
-			overBudget->GetResidentBytes(), overBudget->GetBudgetBytes(), Request.Priority == ELoadPriority::Critical ? "Critical" : "High",
-			DescribeRequester(Request));
+		log::Warning(
+			log::Assets, "{} is over its budget ({} of {} bytes): a {} request from {} is admitted anyway",
+			overBudget->GetName(), overBudget->GetResidentBytes(), overBudget->GetBudgetBytes(),
+			Request.Priority == ELoadPriority::Critical ? "Critical" : "High", DescribeRequester(Request));
 	}
 	Request.bAdmitted = true;
 	Request.bAdmissionHeld = false;
@@ -326,8 +341,8 @@ bool CStreamableManager::SImpl::StartsNoLoad (const SRequest& Request) const
 			return false;
 		}
 		const EAssetState state = Table.GetState(slot);
-		const bool bLoading = load->bActive && !load->bReserved && state != EAssetState::Ready && state != EAssetState::Cached
-			&& state != EAssetState::Failed && state != EAssetState::Unbound;
+		const bool bLoading = load->bActive && !load->bReserved && state != EAssetState::Ready
+			&& state != EAssetState::Cached && state != EAssetState::Failed && state != EAssetState::Unbound;
 		if (state != EAssetState::Ready && !bLoading)
 		{
 			return false;
@@ -410,7 +425,8 @@ uint32 CStreamableManager::SImpl::ResolvePendingRequests ()
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		const SRequest* request = GetRequest(index);
-		if (request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && request->Unresolved != 0u)
+		if (request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u
+			&& request->Unresolved != 0u)
 		{
 			pending.emplace_back(request->Sequence, index);
 		}
@@ -420,7 +436,8 @@ uint32 CStreamableManager::SImpl::ResolvePendingRequests ()
 	for (const auto& [sequence, index] : pending)
 	{
 		SRequest* request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Unresolved == 0u)
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u
+			|| request->Unresolved == 0u)
 		{
 			continue;
 		}
@@ -437,7 +454,10 @@ uint32 CStreamableManager::SImpl::CountHeldRequests () const
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		const SRequest* request = GetRequest(index);
-		held += request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && request->bAdmissionHeld ? 1u : 0u;
+		held +=
+			request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && request->bAdmissionHeld
+				? 1u
+				: 0u;
 	}
 	return held;
 }
@@ -514,7 +534,8 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 			// Complete: the pins on the closure go (§8.5 step 4 made the owners' private refs of what must stay).
 			DropPins(*request);
 			request->ProgressPermille.store(1000u, std::memory_order_relaxed);
-			request->Flags.store(SRequest::FlagComplete | (bFailures ? SRequest::FlagFailures : 0u), std::memory_order_release);
+			request->Flags.store(
+				SRequest::FlagComplete | (bFailures ? SRequest::FlagFailures : 0u), std::memory_order_release);
 			++completed;
 			continue;
 		}
@@ -531,14 +552,14 @@ bool CStreamableManager::SImpl::HoldsOnlyLoaded (const SRequest& Request) const
 {
 	return (Request.Expansion == nullptr || !Request.Expansion->bQueryFailed)
 		&& std::all_of(Request.Entries.begin(), Request.Entries.end(), [&] (const SRequestEntry& Entry)
+	{
+		if (!Table.IsLive(Entry.Slot))
 		{
-			if (!Table.IsLive(Entry.Slot))
-			{
-				return false;
-			}
-			const EAssetState state = Table.GetState(Entry.Slot);
-			return state == EAssetState::Ready || state == EAssetState::Cached;
-		});
+			return false;
+		}
+		const EAssetState state = Table.GetState(Entry.Slot);
+		return state == EAssetState::Ready || state == EAssetState::Cached;
+	});
 }
 
 void CStreamableManager::SImpl::GetRequestBytes (const SRequest& Request, uint64& OutDone, uint64& OutTotal) const
@@ -557,7 +578,8 @@ void CStreamableManager::SImpl::GetRequestBytes (const SRequest& Request, uint64
 		const uint64 bytes = load != nullptr && load->bBytesKnown ? std::max<uint64>(load->TotalBytes, 1u) : 1u;
 		OutTotal += bytes;
 		const EAssetState state = Table.GetState(Slot);
-		if (state == EAssetState::Decoding || state == EAssetState::WaitingDeps || state == EAssetState::Finalizing || IsSettled(state))
+		if (state == EAssetState::Decoding || state == EAssetState::WaitingDeps || state == EAssetState::Finalizing
+			|| IsSettled(state))
 		{
 			OutDone += bytes;   // read
 		}
@@ -597,7 +619,7 @@ void CStreamableManager::SImpl::ReleaseRequest (SRequest& Request, uint32 Index,
 	// Release and Cancel drop pending callbacks (§8.4). They die at the very end, when the record is whole again and free and
 	// nothing here is used any more: what a callback owns goes with it, which may be this request's own handle, or an object that
 	// ends or makes other requests.
-	const std::vector<TUniqueFunction<void (CStreamableHandle&)>> dropped = std::exchange(Request.Callbacks, {});
+	const std::vector<TUniqueFunction<void(CStreamableHandle&)>> dropped = std::exchange(Request.Callbacks, {});
 	std::vector<HAsset> touched;
 	if (bCancel)
 	{
@@ -644,14 +666,16 @@ void CStreamableManager::SImpl::ReleaseRequest (SRequest& Request, uint32 Index,
 			bFreed = false;
 			for (const HAsset slot : touched)
 			{
-				if (!Table.IsLive(slot) || Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
+				if (!Table.IsLive(slot) || Table.GetCount(slot, ESlotCount::Public) != 0u
+					|| Table.GetCount(slot, ESlotCount::Private) != 0u
 					|| Table.GetCount(slot, ESlotCount::InFlight) != 0u)
 				{
 					continue;
 				}
 				const EAssetState state = Table.GetState(slot);
-				if (state != EAssetState::Queued && state != EAssetState::Building && state != EAssetState::Reading && state != EAssetState::Decoding
-					&& state != EAssetState::WaitingDeps && state != EAssetState::Finalizing)
+				if (state != EAssetState::Queued && state != EAssetState::Building && state != EAssetState::Reading
+					&& state != EAssetState::Decoding && state != EAssetState::WaitingDeps
+					&& state != EAssetState::Finalizing)
 				{
 					continue;
 				}
@@ -686,7 +710,9 @@ void CStreamableManager::SImpl::SetRequestPriority (SRequest& Request, ELoadPrio
 	}
 }
 
-bool CStreamableManager::SImpl::WaitForRequests (std::span<const std::pair<uint32, uint32>> Requests, double TimeoutSeconds)
+bool CStreamableManager::SImpl::WaitForRequests (
+	std::span<const std::pair<uint32, uint32>> Requests,
+	double TimeoutSeconds)
 {
 	frt_assert(IsMainThread());
 	uint64 newest = 0u;
@@ -740,17 +766,19 @@ uint32 CStreamableManager::SImpl::RunCallbacks ()
 	{
 		uint32 Index = 0u;
 		uint32 Generation = 0u;
-		std::vector<TUniqueFunction<void (CStreamableHandle&)>> Callbacks;
+		std::vector<TUniqueFunction<void(CStreamableHandle&)>> Callbacks;
 	};
 	std::vector<SReady> ready;
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		SRequest* request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || !request->IsComplete() || request->Callbacks.empty())
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || !request->IsComplete()
+			|| request->Callbacks.empty())
 		{
 			continue;
 		}
-		ready.push_back(SReady { index, request->Generation.load(std::memory_order_relaxed), std::move(request->Callbacks) });
+		ready.push_back(
+			SReady { index, request->Generation.load(std::memory_order_relaxed), std::move(request->Callbacks) });
 		request->Callbacks.clear();
 	}
 	const bool bWasInCallbacks = bInCallbacks;
@@ -769,7 +797,9 @@ uint32 CStreamableManager::SImpl::RunCallbacks ()
 			{
 				// An earlier callback changed its bundles and the new part still loads: the rest wait for that, ahead of any
 				// registered since.
-				request->Callbacks.insert(request->Callbacks.begin(), std::make_move_iterator(callback), std::make_move_iterator(entry.Callbacks.end()));
+				request->Callbacks.insert(
+					request->Callbacks.begin(), std::make_move_iterator(callback),
+					std::make_move_iterator(entry.Callbacks.end()));
 				break;
 			}
 			++ran;
@@ -792,14 +822,16 @@ uint32 CStreamableManager::SImpl::RunCallbacks ()
 
 bool CStreamableManager::SImpl::EndPhase (uint32 Phase, double TimeoutSeconds)
 {
-	const auto it = std::find_if(Phases.begin(), Phases.end(), [&] (const SLoadingPhase& Entry) { return Entry.Id == Phase; });
+	const auto it =
+		std::find_if(Phases.begin(), Phases.end(), [&] (const SLoadingPhase& Entry) { return Entry.Id == Phase; });
 	if (it == Phases.end())
 	{
 		return true;
 	}
 	const std::vector<std::pair<uint32, uint32>> requests = it->Requests;
 	const bool bDone = WaitForRequests(requests, TimeoutSeconds);
-	const auto again = std::find_if(Phases.begin(), Phases.end(), [&] (const SLoadingPhase& Entry) { return Entry.Id == Phase; });
+	const auto again =
+		std::find_if(Phases.begin(), Phases.end(), [&] (const SLoadingPhase& Entry) { return Entry.Id == Phase; });
 	if (again != Phases.end())
 	{
 		if (!again->Requests.empty())
@@ -819,8 +851,13 @@ bool CStreamableManager::SImpl::EndPhase (uint32 Phase, double TimeoutSeconds)
 
 // ---------------- Bundle requests ----------------
 
-CStreamableHandle CStreamableManager::SImpl::MakeBundleRequest (SRequestPart Part, bool bFixed, ELoadPriority Priority, FStringView File,
-	uint32 Line, uint32 SetTag)
+CStreamableHandle CStreamableManager::SImpl::MakeBundleRequest (
+	SRequestPart Part,
+	bool bFixed,
+	ELoadPriority Priority,
+	FStringView File,
+	uint32 Line,
+	uint32 SetTag)
 {
 	auto expansion = std::make_unique<SRequestExpansion>();
 	expansion->bFixed = bFixed;
@@ -847,7 +884,11 @@ std::vector<FString> CStreamableManager::SImpl::CopyBundleNames (std::span<const
 	return names;
 }
 
-void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex, SRequest* Request, SRequestTarget& Out)
+void CStreamableManager::SImpl::ExpandPart (
+	SRequestPart& Part,
+	uint32 PartIndex,
+	SRequest* Request,
+	SRequestTarget& Out)
 {
 	const auto sayOnce = [&] (FString Key, auto&& Say)
 	{
@@ -886,8 +927,8 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		const std::vector<SEntryOrigin>& origins = Request->Expansion->Origins;
 		for (uint32 i = 0u; i < origins.size(); ++i)
 		{
-			if (origins[i].Part == PartIndex && origins[i].Bundle == SEntryOrigin::None && origins[i].Root != SEntryOrigin::None
-				&& Request->Entries[i].bResolved)
+			if (origins[i].Part == PartIndex && origins[i].Bundle == SEntryOrigin::None
+				&& origins[i].Root != SEntryOrigin::None && Request->Entries[i].bResolved)
 			{
 				current[origins[i].Root] = i;
 			}
@@ -924,7 +965,8 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		}
 		else if (root.Name.IsValid() && current[i] == SEntryOrigin::None)
 		{
-			asset = Catalog.ResolvePrimary(GetPrimaryAliasName(root.Name.AliasId), root.Name.Name).value_or(SAssetId64 {});
+			asset =
+				Catalog.ResolvePrimary(GetPrimaryAliasName(root.Name.AliasId), root.Name.Name).value_or(SAssetId64 {});
 			if (asset.IsValid() && Request != nullptr)
 			{
 				root.Id = asset;   // from now on it is this asset, whatever it is called later
@@ -947,8 +989,11 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 			entry.bFailed = true;
 			sayOnce(FString::Format("root {}", i), [&] (const FString& Where)
 			{
-				log::Error(log::Assets, "the request for primary assets from {}: {} is not one, so it is not loaded (CStreamableManager::Request or a "
-					"load set loads a plain asset)", Where, DebugNameOf(asset));
+				log::Error(
+					log::Assets,
+					"the request for primary assets from {}: {} is not one, so it is not loaded (CStreamableManager::Request or a "
+					"load set loads a plain asset)",
+					Where, DebugNameOf(asset));
 			});
 		}
 		else if (root.Id.IsValid())
@@ -990,14 +1035,18 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 	}
 
 	// Breadth first: a bundle's members by id, then those of the members that are primary themselves, under the same name.
-	const auto hashStep = [] (const std::pair<uint64, uint32>& Key) { return static_cast<size_t>(Key.first ^ (uint64(Key.second) * 0x9E3779B97F4A7C15ull)); };
+	const auto hashStep = [] (const std::pair<uint64, uint32>& Key)
+	{
+		return static_cast<size_t>(Key.first ^ (uint64(Key.second) * 0x9E3779B97F4A7C15ull));
+	};
 	std::unordered_set<std::pair<uint64, uint32>, decltype(hashStep)> read(0u, hashStep);   // (asset, bundle)
 	std::vector<bool> known(Part.Bundles.size(), false);
 	std::vector<SStep> steps;
 	for (const auto& [asset, root] : roots)
 	{
 		const std::optional<SCatalogEntry> record = Catalog.Find(asset);
-		const std::span<const FString> declared = GetDeclaredBundles(record.has_value() ? record->Type : reflect::InvalidTypeId);
+		const std::span<const FString> declared =
+			GetDeclaredBundles(record.has_value() ? record->Type : reflect::InvalidTypeId);
 		for (uint32 bundle = 0u; bundle < Part.Bundles.size(); ++bundle)
 		{
 			known[bundle] = known[bundle] || FindBundleName(declared, Part.Bundles[bundle]) != SEntryOrigin::None;
@@ -1014,7 +1063,8 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		const SStep step = steps[i];
 		const FString& bundle = Part.Bundles[step.Bundle];
 		members.clear();
-		const bool bHas = Catalog.ForEachBundleMember(step.Asset, bundle, [&] (SAssetId64 Member) { members.push_back(Member); });
+		const bool bHas =
+			Catalog.ForEachBundleMember(step.Asset, bundle, [&] (SAssetId64 Member) { members.push_back(Member); });
 		known[step.Bundle] = known[step.Bundle] || (bHas && i < rootSteps);
 		const auto sayLeftOut = [&] (SAssetId64 Member)
 		{
@@ -1022,8 +1072,10 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 			{
 				// Not shipped is the author's choice, an id without a record is a mistake.
 				const bool bRecord = Catalog.Find(Member).has_value();
-				const FString line = FString::Format("the request for primary assets from {}: bundle {} of {} leaves out {}, which {}", Where, bundle,
-					DebugNameOf(step.Asset), DebugNameOf(Member), bRecord ? FStringView("the cook does not ship") : FStringView("names no asset"));
+				const FString line = FString::Format(
+					"the request for primary assets from {}: bundle {} of {} leaves out {}, which {}", Where, bundle,
+					DebugNameOf(step.Asset), DebugNameOf(Member),
+					bRecord ? FStringView("the cook does not ship") : FStringView("names no asset"));
 				if (bRecord)
 				{
 					log::Info(log::Assets, "{}", line);
@@ -1068,7 +1120,9 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		{
 			sayOnce(FString::Format("bundle {}", Part.Bundles[bundle].FoldCase()), [&] (const FString& Where)
 			{
-				log::Warning(log::Assets, "the request for primary assets from {}: no type of them declares the bundle {}", Where, Part.Bundles[bundle]);
+				log::Warning(
+					log::Assets, "the request for primary assets from {}: no type of them declares the bundle {}",
+					Where, Part.Bundles[bundle]);
 			});
 		}
 	}
@@ -1142,8 +1196,10 @@ bool CStreamableManager::SImpl::PrepareExpansion (SRequest& Request)
 		return false;
 	}
 	const auto isLetGo = [this] (HAsset Slot) { return !IsHeldAsAnotherAsset(Slot); };   // no change of the catalog says so
-	if (expansion.bPending || (!Request.bAdmitted && (expansion.ExpandedAt != CatalogChanges
-		|| std::any_of(expansion.Refused.begin(), expansion.Refused.end(), isLetGo))))
+	if (expansion.bPending
+		|| (!Request.bAdmitted
+			&& (expansion.ExpandedAt != CatalogChanges
+				|| std::any_of(expansion.Refused.begin(), expansion.Refused.end(), isLetGo))))
 	{
 		(void)RetargetRequest(Request, SEntryOrigin::None);   // the first time, or what admission held may be something else now
 	}
@@ -1188,7 +1244,9 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	std::vector<SRequestEntry> held = std::move(Request.Entries);
 	std::vector<SEntryOrigin> heldOrigins = std::move(expansion.Origins);
 	const size_t entryCount = held.size();
-	held.insert(held.end(), std::make_move_iterator(expansion.Leaving.begin()), std::make_move_iterator(expansion.Leaving.end()));
+	held.insert(
+		held.end(), std::make_move_iterator(expansion.Leaving.begin()),
+		std::make_move_iterator(expansion.Leaving.end()));
 	expansion.Leaving.clear();
 	std::vector<bool> bTaken(held.size(), false);
 	for (const SRequestTarget::SEntry& want : target.Entries)
@@ -1214,7 +1272,8 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 			return byId.end();
 		}
 		const auto [first, last] = byId.equal_range(Want.Id.Value);
-		const auto it = std::find_if(first, last, [&] (const auto& Held) { return Want.Id.IsValid() || held[Held.second].Path == Want.Path; });
+		const auto it = std::find_if(
+			first, last, [&] (const auto& Held) { return Want.Id.IsValid() || held[Held.second].Path == Want.Path; });
 		return it != last ? it : byId.end();
 	};
 
@@ -1333,7 +1392,9 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	return true;
 }
 
-const char* CStreamableManager::SImpl::ChangeRequestBundles (const CStreamableHandle& Handle, std::span<const FStringView> Add,
+const char* CStreamableManager::SImpl::ChangeRequestBundles (
+	const CStreamableHandle& Handle,
+	std::span<const FStringView> Add,
 	std::span<const FStringView> Remove)
 {
 	frt_assert(IsMainThread());
@@ -1349,14 +1410,18 @@ const char* CStreamableManager::SImpl::ChangeRequestBundles (const CStreamableHa
 	SRequestExpansion& expansion = *request->Expansion;
 	if (expansion.bFixed)
 	{
-		return expansion.Parts.size() == 1u && expansion.Parts.front().Query != nullptr ? "it is a query's request" : "it is a combined request";
+		return expansion.Parts.size() == 1u && expansion.Parts.front().Query != nullptr
+			? "it is a query's request"
+			: "it is a combined request";
 	}
 	std::vector<FString>& bundles = expansion.Parts.front().Bundles;
 	std::vector<FStringView> wanted(bundles.begin(), bundles.end());
 	wanted.insert(wanted.end(), Add.begin(), Add.end());
 	std::erase_if(wanted, [&] (FStringView Name)
 	{
-		return std::any_of(Remove.begin(), Remove.end(), [&] (FStringView Removed) { return SStringEqualIgnoreCase {}(Name, Removed); });
+		return std::any_of(
+			Remove.begin(), Remove.end(),
+			[&] (FStringView Removed) { return SStringEqualIgnoreCase {}(Name, Removed); });
 	});
 	std::vector<FString> names = CopyBundleNames(wanted);
 	if (names.size() == bundles.size() && std::equal(names.begin(), names.end(), bundles.begin()))
@@ -1427,13 +1492,17 @@ uint32 CStreamableManager::SImpl::FollowCatalogChanges ()
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		const SRequest* const request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Expansion == nullptr
-			|| isFinal(*request->Expansion) || request->Expansion->bPending || !request->bAdmitted)
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u
+			|| request->Expansion == nullptr || isFinal(*request->Expansion) || request->Expansion->bPending
+			|| !request->bAdmitted)
 		{
 			continue;   // one that is pending or held expands before it loads anything
 		}
 		const std::vector<uint64>& visited = request->Expansion->Visited;
-		if (bEveryOne || std::any_of(visited.begin(), visited.end(), [&] (uint64 Id) { return std::binary_search(changed.begin(), changed.end(), Id); }))
+		if (bEveryOne
+			|| std::any_of(
+				visited.begin(), visited.end(),
+				[&] (uint64 Id) { return std::binary_search(changed.begin(), changed.end(), Id); }))
 		{
 			follow.emplace_back(request->Sequence, index);
 		}
@@ -1508,7 +1577,9 @@ bool CStreamableManager::SImpl::HasSettled (const SRequestEntry& Entry) const
 
 FString CStreamableManager::SImpl::DescribeRequester (const SRequest& Request)
 {
-	return Request.DebugName.IsEmpty() ? FString::Format("{}:{}", Request.RequesterFile, Request.RequesterLine) : Request.DebugName;
+	return Request.DebugName.IsEmpty()
+		? FString::Format("{}:{}", Request.RequesterFile, Request.RequesterLine)
+		: Request.DebugName;
 }
 
 FString CStreamableManager::SImpl::DescribeRoot (const SRequestRoot& Root) const
@@ -1661,7 +1732,7 @@ HAsset CStreamableHandle::GetSlot (uint32 InIndex) const
 	return impl->Table.IsLive(slot) ? slot : HAsset {};
 }
 
-void CStreamableHandle::OnComplete (TUniqueFunction<void (CStreamableHandle&)> Callback)
+void CStreamableHandle::OnComplete (TUniqueFunction<void(CStreamableHandle&)> Callback)
 {
 	CStreamableManager::SImpl* impl = CStreamableManager::SImpl::GetCurrent();
 	if (SRequest* request = impl != nullptr ? impl->FindRequest(*this) : nullptr; request != nullptr && Callback)
@@ -1716,8 +1787,9 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 		// found while the module was gone, for it is asked again when one is back, and what admission holds without the members
 		// of a primary asset, which may still come.
 		const SRequestExpansion* const source = request->Expansion.get();
-		const bool bPending = source != nullptr && (source->bPending || (source->bFixed && source->bWithoutModule)
-			|| (!request->bAdmitted && !source->Refused.empty()));
+		const bool bPending = source != nullptr
+			&& (source->bPending || (source->bFixed && source->bWithoutModule)
+				|| (!request->bAdmitted && !source->Refused.empty()));
 		const uint32 firstPart = static_cast<uint32>(expansion->Parts.size());
 		if (bPending)
 		{
@@ -1728,7 +1800,8 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 				expansion->Parts.back().Position += own;
 			}
 		}
-		expansion->bSourceFailed = expansion->bSourceFailed || (source != nullptr && (bPending ? source->bSourceFailed : source->bQueryFailed));
+		expansion->bSourceFailed = expansion->bSourceFailed
+			|| (source != nullptr && (bPending ? source->bSourceFailed : source->bQueryFailed));
 		expansion->bQueryFailed = expansion->bSourceFailed;
 		for (size_t i = 0u; i < request->Entries.size(); ++i)
 		{

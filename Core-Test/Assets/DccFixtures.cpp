@@ -82,6 +82,7 @@ void AppendResource (std::vector<uint8>& Out, uint16 Id, std::span<const uint8> 
 	}
 }
 
+
 // Raw deflate's bits, least significant first; Huffman codes go in most significant bit first.
 class CBitWriter
 {
@@ -123,6 +124,7 @@ private:
 	uint32 Bits = 0u;
 };
 
+
 // The fixed literal/length code of Symbol (RFC 1951 3.2.6).
 void PutFixedSymbol (CBitWriter& Writer, uint32 Symbol)
 {
@@ -144,9 +146,12 @@ void PutFixedSymbol (CBitWriter& Writer, uint32 Symbol)
 	}
 }
 
-constexpr uint32 LengthBase[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227,
-	258 };
-constexpr uint32 LengthExtra[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+constexpr uint32 LengthBase[29] = {
+	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+};
+constexpr uint32 LengthExtra[29] = {
+	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+};
 
 // A copy's length (3 to 258) as its fixed code (symbols 257 to 285) and extra bits.
 void PutFixedLength (CBitWriter& Writer, uint32 Length)
@@ -160,9 +165,13 @@ void PutFixedLength (CBitWriter& Writer, uint32 Length)
 	Writer.Put(Length - LengthBase[code], LengthExtra[code]);
 }
 
-constexpr uint32 DistanceBase[30] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097,
-	6145, 8193, 12289, 16385, 24577 };
-constexpr uint32 DistanceExtra[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+constexpr uint32 DistanceBase[30] = {
+	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+	8193, 12289, 16385, 24577
+};
+constexpr uint32 DistanceExtra[30] = {
+	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+};
 
 void PutFixedDistance (CBitWriter& Writer, uint32 Distance)
 {
@@ -221,7 +230,8 @@ std::vector<uint8> EncodeStoredBlocks (std::span<const uint8> Bytes)
 		out.push_back(at + length == Bytes.size() ? 1u : 0u);
 		AppendLe(out, static_cast<uint32>(length), 2u);
 		AppendLe(out, static_cast<uint32>(~length & 0xFFFFu), 2u);
-		out.insert(out.end(), Bytes.begin() + static_cast<ptrdiff_t>(at), Bytes.begin() + static_cast<ptrdiff_t>(at + length));
+		out.insert(
+			out.end(), Bytes.begin() + static_cast<ptrdiff_t>(at), Bytes.begin() + static_cast<ptrdiff_t>(at + length));
 		at += length;
 	}
 	while (at < Bytes.size());
@@ -265,7 +275,8 @@ std::vector<uint8> EncodeHuffmanThenStored (std::span<const uint8> Bytes)
 		}
 		AppendLe(out, static_cast<uint32>(length), 2u);
 		AppendLe(out, static_cast<uint32>(~length & 0xFFFFu), 2u);
-		out.insert(out.end(), rest.begin() + static_cast<ptrdiff_t>(at), rest.begin() + static_cast<ptrdiff_t>(at + length));
+		out.insert(
+			out.end(), rest.begin() + static_cast<ptrdiff_t>(at), rest.begin() + static_cast<ptrdiff_t>(at + length));
 		at += length;
 	}
 	while (at < rest.size());
@@ -274,7 +285,8 @@ std::vector<uint8> EncodeHuffmanThenStored (std::span<const uint8> Bytes)
 
 std::vector<uint8> TextBytes (const char* Text)
 {
-	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text), reinterpret_cast<const uint8*>(Text) + std::strlen(Text));
+	return std::vector<uint8>(
+		reinterpret_cast<const uint8*>(Text), reinterpret_cast<const uint8*>(Text) + std::strlen(Text));
 }
 
 SZipEntrySpec MakeEntry (const char* Name, std::vector<uint8> Bytes, EZipEncoding Encoding)
@@ -290,7 +302,9 @@ SZipEntrySpec MakeEntry (const char* Name, std::vector<uint8> Bytes, EZipEncodin
 
 uint32 PsdSample (const SPsdSpec& Spec, uint32 Channel, uint32 X, uint32 Y) noexcept
 {
-	const uint32 value = Y < Spec.Height / 4u ? (Channel * 60u + 40u) & 0xFFu : (X * 7u + Y * 13u + Channel * 50u + (X * Y) % 17u) & 0xFFu;
+	const uint32 value = Y < Spec.Height / 4u
+		? (Channel * 60u + 40u) & 0xFFu
+		: (X * 7u + Y * 13u + Channel * 50u + (X * Y) % 17u) & 0xFFu;
 	if (Spec.Depth == 16u)
 	{
 		return (value << 8u) | ((X + 3u * Y + Channel) & 0xFFu);   // the low byte varies, and `>> 8` drops it
@@ -422,7 +436,8 @@ std::vector<uint8> Deflate (std::span<const uint8> Bytes, EZipEncoding Encoding,
 		out.insert(out.end(), { 0x00u, 0x00u, 0x00u, 0xFFu, 0xFFu });
 	}
 	const std::vector<uint8> stream = Encoding == EZipEncoding::FixedHuffman ? EncodeFixedHuffman(Bytes)
-		: Encoding == EZipEncoding::HuffmanThenStored ? EncodeHuffmanThenStored(Bytes) : EncodeStoredBlocks(Bytes);
+		: Encoding == EZipEncoding::HuffmanThenStored ? EncodeHuffmanThenStored(Bytes)
+		: EncodeStoredBlocks(Bytes);
 	out.insert(out.end(), stream.begin(), stream.end());
 	return out;
 }
@@ -453,7 +468,8 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 	for (const SZipEntrySpec& entry : Spec.Entries)
 	{
 		const std::vector<uint8> data = entry.RawData.has_value() ? *entry.RawData
-			: entry.Encoding == EZipEncoding::Stored ? entry.Bytes : Deflate(entry.Bytes, entry.Encoding, entry.LeadingEmptyBlocks);
+			: entry.Encoding == EZipEncoding::Stored ? entry.Bytes
+			: Deflate(entry.Bytes, entry.Encoding, entry.LeadingEmptyBlocks);
 		const uint32 crc = hash::Crc32(entry.Bytes);
 		const uint16 method = entry.Method.value_or(entry.Encoding == EZipEncoding::Stored ? 0u : 8u);
 		const uint16 flags = static_cast<uint16>(entry.ExtraFlags | (entry.bDataDescriptor ? 0x0008u : 0u));
@@ -469,8 +485,13 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 		AppendLe(zip, 0x0021u, 2u);
 		AppendLe(zip, entry.bDataDescriptor ? 0u : crc, 4u);
 		const uint32 localSize = entry.bLocalZip64Extra ? 0xFFFFFFFFu : 0u;
-		AppendLe(zip, entry.bDataDescriptor ? 0u : (entry.bLocalZip64Extra ? localSize : static_cast<uint32>(data.size())), 4u);
-		AppendLe(zip, entry.bDataDescriptor ? 0u : (entry.bLocalZip64Extra ? localSize : static_cast<uint32>(entry.Bytes.size())), 4u);
+		AppendLe(
+			zip, entry.bDataDescriptor ? 0u : (entry.bLocalZip64Extra ? localSize : static_cast<uint32>(data.size())),
+			4u);
+		AppendLe(
+			zip,
+			entry.bDataDescriptor ? 0u : (entry.bLocalZip64Extra ? localSize : static_cast<uint32>(entry.Bytes.size())),
+			4u);
 		AppendLe(zip, localName.Len(), 2u);
 		AppendLe(zip, entry.bLocalZip64Extra ? 20u : 0u, 2u);
 		zip.insert(zip.end(), localName.begin(), localName.end());
@@ -511,7 +532,9 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 		{
 			AppendLe(extra, 0x0001u, 2u);
 			AppendLe(extra, 24u, 2u);
-			const uint64 values[3] = { usize, entry.Zip64CompressedSize.value_or(data.size()), entry.Zip64Offset.value_or(offset) };
+			const uint64 values[3] = {
+				usize, entry.Zip64CompressedSize.value_or(data.size()), entry.Zip64Offset.value_or(offset)
+			};
 			for (const uint64 value : values)
 			{
 				AppendLe(extra, static_cast<uint32>(value), 4u);
@@ -576,7 +599,10 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 	return zip;
 }
 
-std::vector<SZipEntrySpec> MakeKraEntries (std::optional<std::span<const uint8>> MergedPng, EZipEncoding Encoding, FStringView Mimetype)
+std::vector<SZipEntrySpec> MakeKraEntries (
+	std::optional<std::span<const uint8>> MergedPng,
+	EZipEncoding Encoding,
+	FStringView Mimetype)
 {
 	std::vector<SZipEntrySpec> entries;
 	if (!Mimetype.IsEmpty())
@@ -584,14 +610,19 @@ std::vector<SZipEntrySpec> MakeKraEntries (std::optional<std::span<const uint8>>
 		const std::span<const uint8> text = Mimetype.AsBytes();
 		entries.push_back(MakeEntry("mimetype", std::vector<uint8>(text.begin(), text.end()), EZipEncoding::Stored));
 	}
-	entries.push_back(MakeEntry("maindoc.xml", TextBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DOC xmlns=\"http://www.calligra.org/DTD/krita\" "
-		"syntaxVersion=\"2.0\" kritaVersion=\"5.3.5\"><IMAGE width=\"64\" height=\"64\" mime=\"application/x-kra\" name=\"Unnamed\"/></DOC>\n"),
+	entries.push_back(MakeEntry(
+		"maindoc.xml",
+		TextBytes(
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DOC xmlns=\"http://www.calligra.org/DTD/krita\" "
+			"syntaxVersion=\"2.0\" kritaVersion=\"5.3.5\"><IMAGE width=\"64\" height=\"64\" mime=\"application/x-kra\" name=\"Unnamed\"/></DOC>\n"),
 		EZipEncoding::StoredBlocks));
 	entries.push_back(MakeEntry("documentinfo.xml", TextBytes("<document-info/>\n"), EZipEncoding::FixedHuffman));
-	entries.push_back(MakeEntry("Unnamed/layers/layer1", std::vector<uint8>(300u, uint8(0x5A)), EZipEncoding::StoredBlocks));
+	entries.push_back(
+		MakeEntry("Unnamed/layers/layer1", std::vector<uint8>(300u, uint8(0x5A)), EZipEncoding::StoredBlocks));
 	if (MergedPng.has_value())
 	{
-		entries.push_back(MakeEntry("mergedimage.png", std::vector<uint8>(MergedPng->begin(), MergedPng->end()), Encoding));
+		entries.push_back(
+			MakeEntry("mergedimage.png", std::vector<uint8>(MergedPng->begin(), MergedPng->end()), Encoding));
 	}
 	const std::vector<uint8> preview = MakeNoiseRgba(4u, 4u, 99u);
 	entries.push_back(MakeEntry("preview.png", MakePng(4u, 4u, preview), EZipEncoding::Stored));
@@ -609,10 +640,15 @@ std::vector<uint8> MakeOra (std::span<const uint8> MergedPng, EZipEncoding Encod
 {
 	SZipSpec spec;
 	spec.Entries.push_back(MakeEntry("mimetype", TextBytes("image/openraster"), EZipEncoding::Stored));
-	spec.Entries.push_back(MakeEntry("stack.xml", TextBytes("<?xml version='1.0' encoding='UTF-8'?>\n<image version=\"0.0.5\" w=\"64\" h=\"64\">"
-		"<stack><layer name=\"Layer 1\" src=\"data/layer0.png\"/></stack></image>\n"), EZipEncoding::FixedHuffman));
-	spec.Entries.push_back(MakeEntry("data/layer0.png", std::vector<uint8>(MergedPng.begin(), MergedPng.end()), EZipEncoding::StoredBlocks));
-	spec.Entries.push_back(MakeEntry("mergedimage.png", std::vector<uint8>(MergedPng.begin(), MergedPng.end()), Encoding));
+	spec.Entries.push_back(MakeEntry(
+		"stack.xml",
+		TextBytes("<?xml version='1.0' encoding='UTF-8'?>\n<image version=\"0.0.5\" w=\"64\" h=\"64\">"
+			"<stack><layer name=\"Layer 1\" src=\"data/layer0.png\"/></stack></image>\n"),
+		EZipEncoding::FixedHuffman));
+	spec.Entries.push_back(MakeEntry(
+		"data/layer0.png", std::vector<uint8>(MergedPng.begin(), MergedPng.end()), EZipEncoding::StoredBlocks));
+	spec.Entries.push_back(
+		MakeEntry("mergedimage.png", std::vector<uint8>(MergedPng.begin(), MergedPng.end()), Encoding));
 	const std::vector<uint8> thumbnail = MakeNoiseRgba(4u, 4u, 98u);
 	spec.Entries.push_back(MakeEntry("Thumbnails/thumbnail.png", MakePng(4u, 4u, thumbnail), EZipEncoding::Stored));
 	return MakeZip(spec);

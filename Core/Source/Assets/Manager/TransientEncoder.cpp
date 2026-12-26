@@ -53,76 +53,81 @@ public:
 		const reflect::SContainerOps* const ops = info->Desc != nullptr ? info->Desc->Container : nullptr;
 		switch (info->Kind)
 		{
-		case reflect::EKind::Struct:
-			if (!info->bHasRefs)
+			case reflect::EKind::Struct:
+				if (!info->bHasRefs)
+				{
+					return;
+				}
+				if (info->Base != reflect::InvalidTypeId)
+				{
+					Walk(info->Base, Value, Flags, Depth + 1u);
+				}
+				for (const reflect::SFieldInfo& field : info->Fields)
+				{
+					if (HasAnyFlags(field.Flags, reflect::EFieldFlags::Transient | reflect::EFieldFlags::EditorOnly))
+					{
+						continue;
+					}
+					Path.push_back(SStep { field.Name, 0u });
+					Walk(
+						field.Type, static_cast<const uint8*>(Value) + field.Offset,
+						reflect::cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), Depth + 1u);
+					Path.pop_back();
+				}
+				return;
+			case reflect::EKind::Array:
 			{
+				const bool bReadable = ops != nullptr && ops->GetCount != nullptr && ops->GetElement != nullptr;
+				const uint32 count = bReadable ? ops->GetCount(Value) : 0u;
+				for (uint32 i = 0u; i < count; ++i)
+				{
+					Path.push_back(SStep { {}, i });
+					Walk(info->Element, ops->GetElement(Value, i), Flags, Depth + 1u);
+					Path.pop_back();
+				}
 				return;
 			}
-			if (info->Base != reflect::InvalidTypeId)
-			{
-				Walk(info->Base, Value, Flags, Depth + 1u);
-			}
-			for (const reflect::SFieldInfo& field : info->Fields)
-			{
-				if (HasAnyFlags(field.Flags, reflect::EFieldFlags::Transient | reflect::EFieldFlags::EditorOnly))
+			case reflect::EKind::Optional:
+				if (ops != nullptr && ops->GetCount != nullptr && ops->GetElement != nullptr
+					&& ops->GetCount(Value) != 0u)
 				{
-					continue;
+					Walk(info->Element, ops->GetElement(Value, 0u), Flags, Depth + 1u);
 				}
-				Path.push_back(SStep { field.Name, 0u });
-				Walk(field.Type, static_cast<const uint8*>(Value) + field.Offset,
-					reflect::cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), Depth + 1u);
-				Path.pop_back();
-			}
-			return;
-		case reflect::EKind::Array:
-			for (uint32 i = 0u, count = ops != nullptr && ops->GetCount != nullptr && ops->GetElement != nullptr ? ops->GetCount(Value) : 0u; i < count; ++i)
-			{
-				Path.push_back(SStep { {}, i });
-				Walk(info->Element, ops->GetElement(Value, i), Flags, Depth + 1u);
-				Path.pop_back();
-			}
-			return;
-		case reflect::EKind::Optional:
-			if (ops != nullptr && ops->GetCount != nullptr && ops->GetElement != nullptr && ops->GetCount(Value) != 0u)
-			{
-				Walk(info->Element, ops->GetElement(Value, 0u), Flags, Depth + 1u);
-			}
-			return;
-		case reflect::EKind::StringMap:
-			if (ops != nullptr && ops->ForEach != nullptr)
-			{
-				struct SMapVisit
+				return;
+			case reflect::EKind::StringMap:
+				if (ops != nullptr && ops->ForEach != nullptr)
 				{
-					TReferenceWalk* Walk;
-					reflect::TypeId Element;
-					EDepFlags Flags;
-					uint32 Depth;
-				};
-				SMapVisit visit { this, info->Element, Flags, Depth + 1u };
-				ops->ForEach(Value, &visit, [] (void* User, FStringView Key, const void* Element)
-				{
-					SMapVisit& state = *static_cast<SMapVisit*>(User);
-					state.Walk->Path.push_back(SStep { Key, 0u });
-					state.Walk->Walk(state.Element, Element, state.Flags, state.Depth);
-					state.Walk->Path.pop_back();
-				});
-			}
-			return;
-		case reflect::EKind::AssetRef:
-		case reflect::EKind::SoftAssetRef:
-		case reflect::EKind::RowRef:
-		case reflect::EKind::SoftRowRef:
-		{
-			SAssetId64 target;   // a row reference starts with its table's
-			std::memcpy(&target.Value, Value, sizeof(target.Value));
-			if (target.IsValid())
+					struct SMapVisit
+					{
+						TReferenceWalk* Walk;
+						reflect::TypeId Element;
+						EDepFlags Flags;
+						uint32 Depth;
+					};
+					SMapVisit visit { this, info->Element, Flags, Depth + 1u };
+					ops->ForEach(Value, &visit, [] (void* User, FStringView Key, const void* Element)
+					{
+						SMapVisit& state = *static_cast<SMapVisit*>(User);
+						state.Walk->Path.push_back(SStep { Key, 0u });
+						state.Walk->Walk(state.Element, Element, state.Flags, state.Depth);
+						state.Walk->Path.pop_back();
+					});
+				}
+				return;
+			case reflect::EKind::AssetRef:
+			case reflect::EKind::SoftAssetRef:
+			case reflect::EKind::RowRef:
+			case reflect::EKind::SoftRowRef:
 			{
-				Visit(*this, *info, target, reflect::cooked::GetReferenceDepFlags(info->Kind, Flags));
+				SAssetId64 target;   // a row reference starts with its table's
+				std::memcpy(&target.Value, Value, sizeof(target.Value));
+				if (target.IsValid())
+				{
+					Visit(*this, *info, target, reflect::cooked::GetReferenceDepFlags(info->Kind, Flags));
+				}
+				return;
 			}
-			return;
-		}
-		default:
-			return;
+			default: return;
 		}
 	}
 
@@ -145,14 +150,16 @@ public:
 private:
 	struct SStep
 	{
-		FStringView Name;     // a field's or a map entry's; empty for an array's element
+		FStringView Name;   // a field's or a map entry's; empty for an array's element
 		uint32 Index = 0u;
 	};
+
 
 	const reflect::CTypeRegistry& Types;
 	TVisit& Visit;
 	std::vector<SStep> Path;
 };
+
 
 // Whether Id names a transient: no id lookup finds one, so the index and then the slots are asked (a refused reference only).
 [[nodiscard]] bool IsTransientId (const CStreamableManager::SImpl& Impl, SAssetId64 Id)
@@ -173,9 +180,13 @@ private:
 // What an asset, or the target a reference wants, is in an error line: a table by its rows' type, anything else by its own.
 [[nodiscard]] FString DescribeType (reflect::TypeId Type, reflect::TypeId RowType)
 {
-	const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(RowType != reflect::InvalidTypeId ? RowType : Type);
-	return info == nullptr ? FString("of no known type") : FString::Format("{}{}", RowType != reflect::InvalidTypeId ? "a table of " : "a ", info->Name);
+	const reflect::STypeInfo* const info =
+		reflect::CTypeRegistry::Get().Get(RowType != reflect::InvalidTypeId ? RowType : Type);
+	return info == nullptr
+		? FString("of no known type")
+		: FString::Format("{}{}", RowType != reflect::InvalidTypeId ? "a table of " : "a ", info->Name);
 }
+
 
 /**
  * The references of a data asset registered at run time: each becomes an import of its chunk, by the persistent id the
@@ -196,7 +207,8 @@ public:
 	// False when a hard reference is refused, which one LOAD001 says.
 	[[nodiscard]] bool Collect (reflect::TypeId Type, const void* Value)
 	{
-		const auto visit = [this] (const auto& Walk, const reflect::STypeInfo& Reference, SAssetId64 Target, EDepFlags Flags)
+		const auto visit =
+			[this] (const auto& Walk, const reflect::STypeInfo& Reference, SAssetId64 Target, EDepFlags Flags)
 		{
 			Add(Walk, Reference, Target, Flags);
 		};
@@ -223,6 +235,7 @@ public:
 	}
 
 	[[nodiscard]] const std::vector<SCookedImport>& GetImports () const noexcept { return Imports; }
+
 	// What the slot holds, once the value is written: in the import table's order, since a registration is compared import by
 	// import with the one its identity has, and Collect saw a keyed array in the order the payload filled it.
 	[[nodiscard]] std::vector<STransientImport> GetHeld () const
@@ -233,7 +246,9 @@ public:
 			const auto found = ImportOf.find(MakeAssetId64(Import.Authored).Value);
 			return found != ImportOf.end() ? found->second : reflect::cooked::NullImportIndex;
 		};
-		std::sort(held.begin(), held.end(), [&] (const STransientImport& A, const STransientImport& B) { return indexOf(A) < indexOf(B); });
+		std::sort(
+			held.begin(), held.end(),
+			[&] (const STransientImport& A, const STransientImport& B) { return indexOf(A) < indexOf(B); });
 		return held;
 	}
 
@@ -243,6 +258,7 @@ private:
 		std::optional<SAssetId> Persistent;   // nullopt: the reference is written null
 		HAsset Held;                          // the slot a hard reference holds
 	};
+
 
 	template <typename TWalk>
 	void Add (const TWalk& Walk, const reflect::STypeInfo& Reference, SAssetId64 Target, EDepFlags Flags)
@@ -271,8 +287,11 @@ private:
 		{
 			if (!target.Persistent.has_value())
 			{
-				log::Warning(log::Assets, "{}: its field {} names {}, which {}: the reference is empty in the registered payload", What,
-					Walk.GetPath(), NameOf(Target), IsTransientId(Impl, Target) ? "is a transient" : "no asset with a file has");
+				log::Warning(
+					log::Assets,
+					"{}: its field {} names {}, which {}: the reference is empty in the registered payload", What,
+					Walk.GetPath(), NameOf(Target),
+					IsTransientId(Impl, Target) ? "is a transient" : "no asset with a file has");
 			}
 			return;
 		}
@@ -282,20 +301,27 @@ private:
 			bRefused = true;
 			const HAsset known = canonical.IsValid() ? Impl.Table.Find(canonical) : HAsset {};
 			const char* const why = !target.Persistent.has_value()
-				? (IsTransientId(Impl, Target) ? "is a transient: only an asset with a file can be referred to" : "no asset with a file has")
+					? (IsTransientId(Impl, Target)
+						? "is a transient: only an asset with a file can be referred to"
+						: "no asset with a file has")
 				: Impl.Table.IsLive(known) && Impl.Table.GetState(known) == EAssetState::Failed ? "failed to load"
 				: "is not loaded: load it first and hold it until this call";
-			log::Error(log::Assets, "{} {}: its field {} names {}, which {}; nothing is registered", FormatDiagnosticCode(Load001), What,
-				Walk.GetPath(), NameOf(Target), why);
+			log::Error(
+				log::Assets, "{} {}: its field {} names {}, which {}; nothing is registered",
+				FormatDiagnosticCode(Load001), What, Walk.GetPath(), NameOf(Target), why);
 			return;
 		}
 		if (!IsReadAs(slot, Reference))
 		{
 			bRefused = true;
 			const bool bRow = Reference.Kind == reflect::EKind::RowRef;
-			log::Error(log::Assets, "{} {}: its field {} names {}, which is {}, not {}; nothing is registered", FormatDiagnosticCode(Load001), What,
-				Walk.GetPath(), NameOf(Target), DescribeType(Impl.Table.GetType(slot), Impl.Table.GetRowType(slot)),
-				DescribeType(bRow ? reflect::InvalidTypeId : Reference.Target, bRow ? Reference.Target : reflect::InvalidTypeId));
+			log::Error(
+				log::Assets, "{} {}: its field {} names {}, which is {}, not {}; nothing is registered",
+				FormatDiagnosticCode(Load001), What, Walk.GetPath(), NameOf(Target),
+				DescribeType(Impl.Table.GetType(slot), Impl.Table.GetRowType(slot)),
+				DescribeType(
+					bRow ? reflect::InvalidTypeId : Reference.Target,
+					bRow ? Reference.Target : reflect::InvalidTypeId));
 			return;
 		}
 		target.Held = slot;
@@ -346,12 +372,16 @@ private:
 	std::unordered_map<uint64, STarget> ByTarget;   // by the id as the payload has it
 	std::unordered_map<uint64, uint32> ImportOf;    // by canonical id
 	std::vector<SCookedImport> Imports;
-	std::vector<STransientImport> Held;             // in the order Collect met them
+	std::vector<STransientImport> Held;   // in the order Collect met them
 	bool bRefused = false;
 };
 }
 
-CStreamableHandle CAssetManager::RegisterTransientPayload (FStringView TypeName, void* Payload, const SDerivedIdentity& Identity,
+
+CStreamableHandle CAssetManager::RegisterTransientPayload (
+	FStringView TypeName,
+	void* Payload,
+	const SDerivedIdentity& Identity,
 	std::source_location Where)
 {
 	CStreamableManager::SImpl& impl = CStreamableManager::SImpl::Of(GetStreamableManager());
@@ -359,7 +389,8 @@ CStreamableHandle CAssetManager::RegisterTransientPayload (FStringView TypeName,
 	frt_assert(!Identity.Generator.IsEmpty());
 	const auto what = [&]
 	{
-		return FString::Format("RegisterTransient of a {} ({}) from {}:{}", TypeName, Identity.Generator, Where.file_name(), Where.line());
+		return FString::Format(
+			"RegisterTransient of a {} ({}) from {}:{}", TypeName, Identity.Generator, Where.file_name(), Where.line());
 	};
 	const auto refuse = [&] (FStringView Why) -> CStreamableHandle
 	{
@@ -421,7 +452,8 @@ CStreamableHandle CAssetManager::RegisterTransientPayload (FStringView TypeName,
 		header.SchemaHash = GetCookedHashPrefix(info->Schema.SchemaHashCook);
 		std::vector<uint8> bytes;
 		WriteCookedDataChunk(header, references.GetImports(), stream, bytes);
-		chunk = impl.Heap.Allocate(bytes.size(), CookedPayloadAlignment,
+		chunk = impl.Heap.Allocate(
+			bytes.size(), CookedPayloadAlignment,
 			SAssetHeapTag { EAssetHeapClass::Decode, static_cast<uint16>(*assetType), 0u });
 		if (chunk.IsValid())
 		{
@@ -433,8 +465,9 @@ CStreamableHandle CAssetManager::RegisterTransientPayload (FStringView TypeName,
 	{
 		return refuse("there is no memory for it");
 	}
-	CStreamableHandle handle = RegisterTransientSlot(impl, Identity, *assetType, type, std::span<const SAssetHeapBlock>(&chunk, 1u),
-		imports, ETransientPublish::Now, ELoadPriority::High, Where);
+	CStreamableHandle handle = RegisterTransientSlot(
+		impl, Identity, *assetType, type, std::span<const SAssetHeapBlock>(&chunk, 1u), imports, ETransientPublish::Now,
+		ELoadPriority::High, Where);
 	if (handle.IsValid())
 	{
 		// The slot has a value of its own, decoded from the chunk. The caller's is given up here, as a move would: what it

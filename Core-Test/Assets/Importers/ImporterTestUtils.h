@@ -46,20 +46,26 @@ inline SEffectiveFileSettings MakeSettings (const SImporterDesc* Importer)
 {
 	SEffectiveFileSettings settings;
 	settings.Importer = Importer;
-	settings.Class = Importer == nullptr ? EFileClass::Unclaimed : Importer == FindImporter("Raw") ? EFileClass::Raw : EFileClass::Asset;
+	settings.Class = Importer == nullptr ? EFileClass::Unclaimed
+		: Importer == FindImporter("Raw") ? EFileClass::Raw
+		: EFileClass::Asset;
 	if (Importer != nullptr && Importer->GetSettings() != nullptr)
 	{
 		settings.Settings.Table = Importer->GetSettings();
 		for (uint32 i = 0u; i < Importer->GetSettings()->Fields.size(); ++i)
 		{
-			settings.Settings.Values.push_back(SSettingValue { static_cast<uint16>(i), FString(Importer->GetSettings()->Fields[i].Default), {} });
+			settings.Settings.Values.push_back(
+				SSettingValue { static_cast<uint16>(i), FString(Importer->GetSettings()->Fields[i].Default), {} });
 		}
 	}
 	return settings;
 }
 
 // Analyze of the file at MountPath in Mounts, by Importer (default: the one its extension claims).
-inline SAnalyzeResult AnalyzeAt (const CMountTable& Mounts, FStringView MountPath, const SImporterDesc* Importer = nullptr)
+inline SAnalyzeResult AnalyzeAt (
+	const CMountTable& Mounts,
+	FStringView MountPath,
+	const SImporterDesc* Importer = nullptr)
 {
 	SAnalyzeResult result;
 	FStringView mountName;
@@ -76,9 +82,12 @@ inline SAnalyzeResult AnalyzeAt (const CMountTable& Mounts, FStringView MountPat
 	{
 		return result;
 	}
-	(void)AnalyzeFile(*input, MakeSettings(Importer != nullptr ? Importer : FindImporterForFile(GetMountPathLeaf(MountPath))), result);
+	(void)AnalyzeFile(
+		*input, MakeSettings(Importer != nullptr ? Importer : FindImporterForFile(GetMountPathLeaf(MountPath))),
+		result);
 	return result;
 }
+
 
 /**
  * <temp>/.../<Name> with Engine/{Content,Config} and Проєкт 项目/Content; files written below the project's
@@ -96,7 +105,11 @@ public:
 		std::filesystem::create_directories(Tree.ProjectContent(), ec);
 	}
 
-	[[nodiscard]] std::filesystem::path File (FStringView Relative) const { return Tree.ProjectContent() / Relative.ToPath(); }
+	[[nodiscard]] std::filesystem::path File (FStringView Relative) const
+	{
+		return Tree.ProjectContent() / Relative.ToPath();
+	}
+
 	[[nodiscard]] static FString MountPath (FStringView Relative) { return JoinMountPath("Project", Relative); }
 
 	void Write (FStringView Relative, FStringView Text) const { WriteText(File(Relative), Text); }
@@ -116,10 +129,12 @@ public:
 	discovery::CDiscoveryTree Tree;
 };
 
+
 // The mounts of this engine with the Demo template as the project: /Project is Templates/Demo/Content.
 inline CMountTable ResolveDemoMounts ()
 {
-	return CMountTable::Resolve(paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
+	return CMountTable::Resolve(
+		paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
 		paths::GetEngineDir() / "Templates" / "Demo", nullptr);
 }
 
@@ -200,8 +215,9 @@ inline FString DescribeDiagnostics (const SAnalyzeResult& Result)
 	FString text;
 	for (const SDiagnostic& diagnostic : Result.Diagnostics)
 	{
-		text.AppendFormat("[{} {}] {} ({}:{}:{}) {}\n", GetSeverityName(diagnostic.Severity), FormatDiagnosticCode(diagnostic.Code), diagnostic.Subject,
-			diagnostic.File, diagnostic.Line, diagnostic.Column, diagnostic.Message);
+		text.AppendFormat(
+			"[{} {}] {} ({}:{}:{}) {}\n", GetSeverityName(diagnostic.Severity), FormatDiagnosticCode(diagnostic.Code),
+			diagnostic.Subject, diagnostic.File, diagnostic.Line, diagnostic.Column, diagnostic.Message);
 	}
 	return text;
 }

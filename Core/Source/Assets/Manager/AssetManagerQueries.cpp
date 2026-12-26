@@ -60,13 +60,19 @@ void Report (FStringView Call, const SDiagnostic& Error, SDiagnostic* OutError)
 	if (!bLoggedEarly && !Catalog.IsInitialScanComplete())
 	{
 		bLoggedEarly = true;
-		log::Warning(log::Assets, "a runtime query ran before the initial scan was complete: it sees the assets known so far");
+		log::Warning(
+			log::Assets, "a runtime query ran before the initial scan was complete: it sees the assets known so far");
 	}
 	return *Catalog.GetView();
 }
 
 template <typename TOut>
-uint32 RunQuery (FStringView Call, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<TOut>& Out, SDiagnostic* OutError)
+uint32 RunQuery (
+	FStringView Call,
+	const ICatalog& Catalog,
+	const SAssetQuery& Query,
+	std::vector<TOut>& Out,
+	SDiagnostic* OutError)
 {
 	AssertMainThread();
 	Out.clear();
@@ -100,10 +106,8 @@ void CAssetManager::GetPrimaryAssetIds (FStringView Alias, std::vector<SPrimaryA
 	{
 		return;
 	}
-	GetCatalog().ForEachPrimary(Alias, [&] (FStringView Name, SAssetId64)
-	{
-		Out.push_back(SPrimaryAssetId { *alias, FString(Name) });
-	});
+	GetCatalog().ForEachPrimary(
+		Alias, [&] (FStringView Name, SAssetId64) { Out.push_back(SPrimaryAssetId { *alias, FString(Name) }); });
 }
 
 uint32 CAssetManager::Query (const SAssetQuery& Query, std::vector<SAssetId64>& Out, SDiagnostic* OutError) const
@@ -120,7 +124,9 @@ bool CAssetManager::GetTagValue (SAssetId64 Id, FStringView TypeName, FStringVie
 {
 	AssertMainThread();
 	SDiagnostic error;
-	if (ReadCatalogTag(GetQueryView(GetCatalog()), GetCatalog(), Id, reflect::CTypeRegistry::Get().Find(TypeName).Type, Key, Out, error))
+	if (ReadCatalogTag(
+		GetQueryView(GetCatalog()), GetCatalog(), Id, reflect::CTypeRegistry::Get().Find(TypeName).Type, Key, Out,
+		error))
 	{
 		return true;
 	}

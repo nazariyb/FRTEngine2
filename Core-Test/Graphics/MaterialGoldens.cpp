@@ -99,7 +99,9 @@ bool Refuse (FString& Error, FString Message)
 
 [[nodiscard]] bool IsLowerHex (FStringView Text) noexcept
 {
-	return !Text.IsEmpty() && std::all_of(Text.begin(), Text.end(), [] (char Ch) { return (Ch >= '0' && Ch <= '9') || (Ch >= 'a' && Ch <= 'f'); });
+	return !Text.IsEmpty()
+		&& std::all_of(
+			Text.begin(), Text.end(), [] (char Ch) { return (Ch >= '0' && Ch <= '9') || (Ch >= 'a' && Ch <= 'f'); });
 }
 
 // The value after "Name " on Line.
@@ -194,13 +196,18 @@ bool ReadBlock (std::span<const FStringView> Lines, SMaterialFieldBlock& Out, ui
 	}
 	uint32 line = 0u;
 	FStringView value;
-	const auto fail = [&] () { OutBad = line; return false; };
+	const auto fail = [&] ()
+	{
+		OutBad = line;
+		return false;
+	};
 
 	if (!TakeValue(Lines[line], "material", value, Error))
 	{
 		return fail();
 	}
-	const std::optional<assets::SGuid> guid = value.Len() == assets::SGuid::TextLength && IsLowerHex(value) ? assets::SGuid::Parse(value) : std::nullopt;
+	const std::optional<assets::SGuid> guid =
+		value.Len() == assets::SGuid::TextLength && IsLowerHex(value) ? assets::SGuid::Parse(value) : std::nullopt;
 	if (!guid || !guid->IsValid())
 	{
 		Error = "not a GUID of 32 lowercase hex digits";
@@ -263,9 +270,10 @@ bool ReadBlock (std::span<const FStringView> Lines, SMaterialFieldBlock& Out, ui
 		++line;
 		return true;
 	};
-	if (!color("DiffuseAlbedo", m.DiffuseAlbedo) || !text("BaseColorTexturePath", m.BaseColorTexturePath) || !number("Metallic", m.Metallic)
-		|| !number("Roughness", m.Roughness) || !color("Emissive", m.Emissive) || !number("EmissiveIntensity", m.EmissiveIntensity)
-		|| !text("EmissiveTexturePath", m.EmissiveTexturePath) || !text("MetallicRoughnessTexturePath", m.MetallicRoughnessTexturePath)
+	if (!color("DiffuseAlbedo", m.DiffuseAlbedo) || !text("BaseColorTexturePath", m.BaseColorTexturePath)
+		|| !number("Metallic", m.Metallic) || !number("Roughness", m.Roughness) || !color("Emissive", m.Emissive)
+		|| !number("EmissiveIntensity", m.EmissiveIntensity) || !text("EmissiveTexturePath", m.EmissiveTexturePath)
+		|| !text("MetallicRoughnessTexturePath", m.MetallicRoughnessTexturePath)
 		|| !text("NormalTexturePath", m.NormalTexturePath) || !number("NormalScale", m.NormalScale)
 		|| !text("OcclusionTexturePath", m.OcclusionTexturePath) || !number("OcclusionStrength", m.OcclusionStrength))
 	{
@@ -325,7 +333,9 @@ bool SMaterialFieldBlock::HasKeyOf (const SMaterialFieldBlock& Other) const
 
 FString DescribeCaller (const graphics::SMaterialUse& Use)
 {
-	return Use.IsStandalone() ? FString(StandaloneCaller) : FString::Format("model:{}#{}", Use.ModelPath, Use.AssimpIndex);
+	return Use.IsStandalone()
+		? FString(StandaloneCaller)
+		: FString::Format("model:{}#{}", Use.ModelPath, Use.AssimpIndex);
 }
 
 uint64 GetUnusedMaterialHash ()
@@ -445,7 +455,11 @@ bool ReadMaterialFields (FStringView Text, std::vector<SMaterialFieldBlock>& Out
 		}
 		if (!blocks.empty() && !blocks.back().IsBefore(block))
 		{
-			return refuse(index, blocks.back().HasKeyOf(block) ? "a block repeats the key of the one before it" : "the blocks are not sorted");
+			return refuse(
+				index,
+				blocks.back().HasKeyOf(block)
+					? "a block repeats the key of the one before it"
+					: "the blocks are not sorted");
 		}
 		blocks.push_back(std::move(block));
 		index += 23u;
@@ -477,7 +491,8 @@ std::optional<FString> ReadGoldenText (const std::filesystem::path& File)
 
 assets::CMountTable ResolveTemplateMounts (FStringView Template)
 {
-	return assets::CMountTable::Resolve(paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
+	return assets::CMountTable::Resolve(
+		paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
 		paths::GetEngineDir() / "Templates" / Template.ToPath(), nullptr);
 }
 
@@ -491,7 +506,8 @@ bool FindCommittedMaterials (const assets::CMountTable& Mounts, std::vector<SCom
 			continue;
 		}
 		std::error_code ec;
-		for (std::filesystem::recursive_directory_iterator it(mount.ContentDir, ec), end; !ec && it != end; it.increment(ec))
+		for (std::filesystem::recursive_directory_iterator it(mount.ContentDir, ec), end; !ec && it != end;
+			it.increment(ec))
 		{
 			if (!it->is_regular_file(ec))
 			{
@@ -520,18 +536,24 @@ bool FindCommittedMaterials (const assets::CMountTable& Mounts, std::vector<SCom
 			const std::optional<FString> mountPath = Mounts.ToMountPath(file);
 			if (!metaText || meta.State != assets::EMetaParseState::Ok || !meta.Meta.Guid.IsValid() || !mountPath)
 			{
-				Error = FString::Format("{}: no readable meta with a GUID beside it", FString::FromPath(file, EPathStyle::Generic));
+				Error = FString::Format(
+					"{}: no readable meta with a GUID beside it", FString::FromPath(file, EPathStyle::Generic));
 				return false;
 			}
 			Out.push_back(SCommittedMaterial { meta.Meta.Guid, file, *mountPath, meta.Meta.FormerPaths });
 		}
 		if (ec)
 		{
-			Error = FString::Format("{}: {}", FString::FromPath(mount.ContentDir, EPathStyle::Generic), FString::FromUtf8Lossy(ec.message()));
+			Error = FString::Format(
+				"{}: {}", FString::FromPath(mount.ContentDir, EPathStyle::Generic),
+				FString::FromUtf8Lossy(ec.message()));
 			return false;
 		}
 	}
-	std::sort(Out.begin(), Out.end(), [] (const SCommittedMaterial& A, const SCommittedMaterial& B) { return A.MountPath.View() < B.MountPath.View(); });
+	std::sort(Out.begin(), Out.end(), [] (const SCommittedMaterial& A, const SCommittedMaterial& B)
+	{
+		return A.MountPath.View() < B.MountPath.View();
+	});
 	return true;
 }
 
@@ -547,11 +569,16 @@ bool IsLegacyRuntimeMaterial (const std::filesystem::path& File)
 	return version >= 1 && version <= 3;
 }
 
-bool ToMountTextures (graphics::SMaterialFields& Material, const std::filesystem::path& MaterialFile, const assets::CMountTable& Mounts,
+bool ToMountTextures (
+	graphics::SMaterialFields& Material,
+	const std::filesystem::path& MaterialFile,
+	const assets::CMountTable& Mounts,
 	FString& Error)
 {
-	FString* const fields[] = { &Material.BaseColorTexturePath, &Material.EmissiveTexturePath, &Material.MetallicRoughnessTexturePath,
-		&Material.NormalTexturePath, &Material.OcclusionTexturePath };
+	FString* const fields[] = {
+		&Material.BaseColorTexturePath, &Material.EmissiveTexturePath, &Material.MetallicRoughnessTexturePath,
+		&Material.NormalTexturePath, &Material.OcclusionTexturePath
+	};
 	for (FString* field : fields)
 	{
 		if (field->IsEmpty())
@@ -562,7 +589,8 @@ bool ToMountTextures (graphics::SMaterialFields& Material, const std::filesystem
 		const std::optional<FString> mountPath = Mounts.ToMountPath(file);
 		if (!mountPath)
 		{
-			Error = FString::Format("the texture {} is outside every mount", FString::FromPath(file, EPathStyle::Generic));
+			Error =
+				FString::Format("the texture {} is outside every mount", FString::FromPath(file, EPathStyle::Generic));
 			return false;
 		}
 		*field = *mountPath;

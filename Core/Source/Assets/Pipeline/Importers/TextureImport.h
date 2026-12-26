@@ -32,6 +32,7 @@ struct SImageInfo
 	int Channels = 0;
 };
 
+
 // The header facts of Bytes (a whole image or its first bytes) through stbi_info_from_memory, a PNG once CheckPngChunks
 // (Pipeline/Builders/TextureKernel.h) passed its chunks up to its image data; nullopt when there are none.
 [[nodiscard]] FRT_CORE_API std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes) noexcept;
@@ -39,7 +40,11 @@ struct SImageInfo
 [[nodiscard]] std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, FString& OutError) noexcept;
 // The same of the first Bytes of a file of FileBytes: OutFinal says that the check refused the file for what no longer read
 // of it can change (a chunk past the file's end, a critical chunk stb does not know). Core's own.
-[[nodiscard]] std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, uint64 FileBytes, FString& OutError, bool& OutFinal) noexcept;
+[[nodiscard]] std::optional<SImageInfo> GetImageInfo (
+	std::span<const uint8> Bytes,
+	uint64 FileBytes,
+	FString& OutError,
+	bool& OutFinal) noexcept;
 
 // Whether a prefix GetImageInfo found no header in may hold one further on: a JPEG (its SOF after large APP segments - an
 // EXIF thumbnail, an ICC profile) or a PNG (a paletted one's PLTE / tRNS after large ancillary chunks). Anything else fails
@@ -52,11 +57,21 @@ struct SImageInfo
  * resolver's provenance, else the file's meta at the key's line): the file is not analyzed. No settings resolved (a test
  * calling Analyze directly): the type's defaults, no variant.
  */
-bool ReadTextureVariants (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out, std::vector<ETextureColorSpace>& OutVariants);
+bool ReadTextureVariants (
+	const SAnalyzeInput& In,
+	const SResolvedSettings& Settings,
+	SAnalyzeResult& Out,
+	std::vector<ETextureColorSpace>& OutVariants);
 
 // Out's record of a texture: the tags Width, Height, Channels and HasAlpha (in that order), then one frt.Texture sub-entry
 // `variant:<Space>` per space of Variants.
-void AddTextureRecord (SAnalyzeResult& Out, int64 Width, int64 Height, int64 Channels, bool bHasAlpha, std::span<const ETextureColorSpace> Variants);
+void AddTextureRecord (
+	SAnalyzeResult& Out,
+	int64 Width,
+	int64 Height,
+	int64 Channels,
+	bool bHasAlpha,
+	std::span<const ETextureColorSpace> Variants);
 
 // The Texture builder for the image (SubId 0) and for each `variant:<Space>` sub-asset of Analysis (M8 decisions 22, 26):
 // every one a step of its own, built in its own space. A sub-entry of another label names no build.
@@ -68,11 +83,11 @@ void GetTextureBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest
  * own; decision 6) before each of its reads but the first, with the file and the read's index (1 for the second), so a test
  * can rewrite the file between the tail read and the entry read; null removes it. Set while no Analyze runs.
  */
-FRT_CORE_API void SetKritaReadHookForTest (void (*Hook) (const std::filesystem::path& File, uint32 Read));
+FRT_CORE_API void SetKritaReadHookForTest (void (*Hook)(const std::filesystem::path& File, uint32 Read));
 /**
  * Core-Test: the same for the Texture.Psd importer's ranged reads (PsdImporter.cpp): Hook runs before each read but the
  * first, so a test can rewrite or cut the file between the first 64 KiB and a field past them. Set while no Analyze runs.
  */
-FRT_CORE_API void SetPsdReadHookForTest (void (*Hook) (const std::filesystem::path& File, uint32 Read));
+FRT_CORE_API void SetPsdReadHookForTest (void (*Hook)(const std::filesystem::path& File, uint32 Read));
 #endif
 }

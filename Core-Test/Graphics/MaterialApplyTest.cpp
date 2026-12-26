@@ -109,24 +109,24 @@ FString LeafValue (const SMaterialFields& Material, EMaterialLeaf Leaf)
 {
 	switch (Leaf)
 	{
-	case EMaterialLeaf::AlbedoColor: return Bits(Material.DiffuseAlbedo);
-	case EMaterialLeaf::AlbedoTexture: return Material.BaseColorTexturePath;
-	case EMaterialLeaf::Metallic: return Bits(Material.Metallic);
-	case EMaterialLeaf::Roughness: return Bits(Material.Roughness);
-	case EMaterialLeaf::EmissiveColor: return Bits(Material.Emissive);
-	case EMaterialLeaf::EmissiveIntensity: return Bits(Material.EmissiveIntensity);
-	case EMaterialLeaf::EmissiveTexture: return Material.EmissiveTexturePath;
-	case EMaterialLeaf::MetallicRoughnessTexture: return Material.MetallicRoughnessTexturePath;
-	case EMaterialLeaf::NormalTexture: return Material.NormalTexturePath;
-	case EMaterialLeaf::NormalScale: return Bits(Material.NormalScale);
-	case EMaterialLeaf::OcclusionTexture: return Material.OcclusionTexturePath;
-	case EMaterialLeaf::OcclusionStrength: return Bits(Material.OcclusionStrength);
-	case EMaterialLeaf::AlphaMode: return FString::Format("{}", static_cast<uint32>(Material.AlphaMode));
-	case EMaterialLeaf::AlphaCutoff: return Bits(Material.AlphaCutoff);
-	case EMaterialLeaf::DoubleSided: return Material.bDoubleSided ? FString("true") : FString("false");
-	case EMaterialLeaf::SpecularFactor: return Bits(Material.SpecularFactor);
-	case EMaterialLeaf::SpecularIor: return Bits(Material.Ior);
-	case EMaterialLeaf::SpecularTransmission: return Bits(Material.Transmission);
+		case EMaterialLeaf::AlbedoColor: return Bits(Material.DiffuseAlbedo);
+		case EMaterialLeaf::AlbedoTexture: return Material.BaseColorTexturePath;
+		case EMaterialLeaf::Metallic: return Bits(Material.Metallic);
+		case EMaterialLeaf::Roughness: return Bits(Material.Roughness);
+		case EMaterialLeaf::EmissiveColor: return Bits(Material.Emissive);
+		case EMaterialLeaf::EmissiveIntensity: return Bits(Material.EmissiveIntensity);
+		case EMaterialLeaf::EmissiveTexture: return Material.EmissiveTexturePath;
+		case EMaterialLeaf::MetallicRoughnessTexture: return Material.MetallicRoughnessTexturePath;
+		case EMaterialLeaf::NormalTexture: return Material.NormalTexturePath;
+		case EMaterialLeaf::NormalScale: return Bits(Material.NormalScale);
+		case EMaterialLeaf::OcclusionTexture: return Material.OcclusionTexturePath;
+		case EMaterialLeaf::OcclusionStrength: return Bits(Material.OcclusionStrength);
+		case EMaterialLeaf::AlphaMode: return FString::Format("{}", static_cast<uint32>(Material.AlphaMode));
+		case EMaterialLeaf::AlphaCutoff: return Bits(Material.AlphaCutoff);
+		case EMaterialLeaf::DoubleSided: return Material.bDoubleSided ? FString("true") : FString("false");
+		case EMaterialLeaf::SpecularFactor: return Bits(Material.SpecularFactor);
+		case EMaterialLeaf::SpecularIor: return Bits(Material.Ior);
+		case EMaterialLeaf::SpecularTransmission: return Bits(Material.Transmission);
 	}
 	return {};
 }
@@ -157,8 +157,13 @@ FString AssetValue (const SMaterialData& Data, EMaterialLeaf Leaf)
 }
 
 // The apply with a TextureExists that knows every id but those in Missing, recording each id it is asked about.
-void Apply (const SMaterialData& Data, uint64 Mask, const SMaterialFields& Default, SMaterialFields& Live,
-	std::span<const assets::SAssetId64> TextureIds = {}, std::vector<assets::SAssetId64>* Asked = nullptr,
+void Apply (
+	const SMaterialData& Data,
+	uint64 Mask,
+	const SMaterialFields& Default,
+	SMaterialFields& Live,
+	std::span<const assets::SAssetId64> TextureIds = {},
+	std::vector<assets::SAssetId64>* Asked = nullptr,
 	std::span<const assets::SAssetId64> Missing = {})
 {
 	ApplyMaterialData(Data, Mask, Default, [&] (assets::SAssetId64 Id)
@@ -185,8 +190,8 @@ TEST(MaterialApplyTest, EachLeafDecidedAloneTakesTheAssetsValueAndEveryOtherFiel
 		{
 			const EMaterialLeaf which = static_cast<EMaterialLeaf>(leaf);
 			const FString expected = leaf == decided ? AssetValue(data, which) : LeafValue(defaults, which);
-			EXPECT_EQ(LeafValue(live, which), expected) << "decided " << FString(MaterialLeafPaths[decided]).CStr() << ", leaf "
-				<< FString(MaterialLeafPaths[leaf]).CStr();
+			EXPECT_EQ(LeafValue(live, which), expected) << "decided " << FString(MaterialLeafPaths[decided]).CStr()
+				<< ", leaf " << FString(MaterialLeafPaths[leaf]).CStr();
 		}
 	}
 }
@@ -198,7 +203,7 @@ TEST(MaterialApplyTest, AllBitsTakeEveryLeafFromTheAssetAndNoBitsEveryFieldFromT
 	SMaterialFields all = MakeDefault();
 	Apply(data, MaterialAllLeavesMask, defaults, all);
 	SMaterialFields none = MakeDefault();
-	none.Roughness = 0.0f;                  // a value of the live object's from an earlier file. It falls back to the default.
+	none.Roughness = 0.0f;   // a value of the live object's from an earlier file. It falls back to the default.
 	none.BaseColorTexturePath = "Old.png";
 	Apply(data, 0u, defaults, none);
 	for (uint32 leaf = 0u; leaf < MaterialLeafCount; ++leaf)
@@ -247,7 +252,9 @@ TEST(MaterialApplyTest, PayloadApplyReplacesTheOutputAndUsesTheSuppliedName)
 		for (uint32 leaf = 0u; leaf < MaterialLeafCount; ++leaf)
 		{
 			const EMaterialLeaf which = static_cast<EMaterialLeaf>(leaf);
-			EXPECT_EQ(LeafValue(fields, which), which == EMaterialLeaf::Metallic ? AssetValue(data, which) : LeafValue(defaults, which));
+			EXPECT_EQ(
+				LeafValue(fields, which),
+				which == EMaterialLeaf::Metallic ? AssetValue(data, which) : LeafValue(defaults, which));
 		}
 		EXPECT_EQ(live.Flags.Flags, defaults.Flags.Flags);
 		EXPECT_TRUE(live.BaseColorTexture.IsNull());
@@ -270,11 +277,14 @@ TEST(MaterialApplyTest, ANullTextureOverridesTheDefaultsTextureAndTheDerivedStat
 	ASSERT_FALSE(defaults.BaseColorTexturePath.IsEmpty());
 	SMaterialFields live = MakeDefault();
 	std::vector<assets::SAssetId64> asked;
-	Apply(data, GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture) | GetMaterialLeafBit(EMaterialLeaf::NormalTexture), defaults, live, {}, &asked);
+	Apply(
+		data, GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture) | GetMaterialLeafBit(EMaterialLeaf::NormalTexture),
+		defaults, live, {}, &asked);
 	EXPECT_TRUE(live.BaseColorTexturePath.IsEmpty());
 	EXPECT_TRUE(live.NormalTexturePath.IsEmpty());
 	EXPECT_FALSE(live.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "no base colour texture left";
-	EXPECT_EQ(live.EmissiveTexturePath, "Duck_e.png") << "an undecided texture keeps the default's string, relative to the file";
+	EXPECT_EQ(live.EmissiveTexturePath, "Duck_e.png")
+		<< "an undecided texture keeps the default's string, relative to the file";
 	EXPECT_TRUE(asked.empty()) << "a null reference asks for no record";
 
 	// bAlphaBlend: the default's, or a blend mode.
@@ -310,8 +320,9 @@ TEST(MaterialApplyTest, DecidedTexturesAreEmptyAndTheBaseColorFlagAsksWhetherThe
 {
 	const SMaterialData data = MakeData();
 	const SMaterialFields defaults = MakeDefault();
-	const assets::SAssetId64 canonical[MaterialTextureCount] = { TextureId(11u), TextureId(12u), TextureId(13u), TextureId(14u),
-		TextureId(15u) };
+	const assets::SAssetId64 canonical[MaterialTextureCount] = {
+		TextureId(11u), TextureId(12u), TextureId(13u), TextureId(14u), TextureId(15u)
+	};
 	SMaterialFields live = MakeDefault();
 	std::vector<assets::SAssetId64> asked;
 	Apply(data, MaterialAllLeavesMask, defaults, live, canonical, &asked);
@@ -321,7 +332,8 @@ TEST(MaterialApplyTest, DecidedTexturesAreEmptyAndTheBaseColorFlagAsksWhetherThe
 	EXPECT_EQ(live.NormalTexturePath, "");
 	EXPECT_EQ(live.OcclusionTexturePath, "");
 	EXPECT_TRUE(live.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
-	EXPECT_EQ(asked, std::vector<assets::SAssetId64> { TextureId(11u) }) << "the base colour's canonical id, nothing else";
+	EXPECT_EQ(asked, std::vector<assets::SAssetId64> { TextureId(11u) })
+		<< "the base colour's canonical id, nothing else";
 
 	// The same with the canonical base colour id unknown: no texture resolves, so no flag (the factors render).
 	SMaterialFields missing = MakeDefault();
@@ -354,8 +366,9 @@ TEST(MaterialApplyTest, DecidedTexturesAreEmptyAndTheBaseColorFlagAsksWhetherThe
 	EXPECT_TRUE(payload.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 	EXPECT_EQ(asked, std::vector<assets::SAssetId64> { canonical[0] });
 
-	ApplyMaterialData(data, MaterialAllLeavesMask, [&] (assets::SAssetId64 Id) { return Id != canonical[0]; },
-		canonical, "payload", payload);
+	ApplyMaterialData(
+		data, MaterialAllLeavesMask, [&] (assets::SAssetId64 Id) { return Id != canonical[0]; }, canonical, "payload",
+		payload);
 	EXPECT_EQ(payload.BaseColorTexture.Id, canonical[0]);
 	EXPECT_FALSE(payload.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 }
@@ -368,13 +381,20 @@ namespace
 struct SFieldChange
 {
 	const char* Name;
-	std::function<void (SMaterialFields&)> Change;
+	std::function<void(SMaterialFields&)> Change;
 };
+
 
 std::vector<SFieldChange> ComparedChanges ()
 {
 	return {
-		{ "DiffuseAlbedo", [] (SMaterialFields& M) { M.DiffuseAlbedo.A = std::bit_cast<float>(std::bit_cast<uint32>(M.DiffuseAlbedo.A) + 1u); } },
+		{
+			"DiffuseAlbedo",
+			[] (SMaterialFields& M)
+			{
+				M.DiffuseAlbedo.A = std::bit_cast<float>(std::bit_cast<uint32>(M.DiffuseAlbedo.A) + 1u);
+			}
+		},
 		{ "BaseColorTexturePath", [] (SMaterialFields& M) { M.BaseColorTexturePath = "/Project/Other.png"; } },
 		{ "Metallic", [] (SMaterialFields& M) { M.Metallic = 0.5f; } },
 		{ "Roughness", [] (SMaterialFields& M) { M.Roughness = -0.0f; } },
@@ -429,7 +449,8 @@ TEST(MaterialApplyTest, DiffMaterialFieldsSeesEachComparedFieldAndNoneOfTheOther
 	other.DepthFunc = ELegacyCompareFunc::Always;
 	other.bDepthEnable = false;
 	other.bDepthWrite = false;
-	EXPECT_FALSE(DiffMaterialFields(base, other).has_value()) << DiffMaterialFields(base, other).value_or(FString()).CStr();
+	EXPECT_FALSE(DiffMaterialFields(base, other).has_value())
+		<< DiffMaterialFields(base, other).value_or(FString()).CStr();
 
 	// The first differing field in decision 36's order, with both values; a float by its bits (-0 is not 0).
 	SMaterialFields two = base;

@@ -28,12 +28,14 @@ char32_t Fold (char32_t C) noexcept
 	return unicode::tables::LookupFoldCase(C);
 }
 
+
 // The folded key of the path unit at Offset, and its length.
 struct SUnitKey
 {
 	uint32 Key = IllFormedKey;
 	uint32 Length = 1u;
 };
+
 
 SUnitKey ReadKey (FStringView Text, uint32 Offset) noexcept
 {
@@ -90,6 +92,7 @@ struct SParsedSet
 	bool bNegated = false;
 };
 
+
 bool ParseSet (FStringView Text, uint32 Begin, SParsedSet& Out, FString* OutError)
 {
 	const auto fail = [&] (FString Message)
@@ -130,8 +133,8 @@ bool ParseSet (FStringView Text, uint32 Begin, SParsedSet& Out, FString* OutErro
 		OutMember = unit.CodePoint;
 		if (OutMember == U'/')
 		{
-			return fail(FString::Printf("'/' in the set at character %u: a set never takes a path separator",
-				CharacterNumber(Text, at)));
+			return fail(FString::Printf(
+				"'/' in the set at character %u: a set never takes a path separator", CharacterNumber(Text, at)));
 		}
 		return true;
 	};
@@ -165,8 +168,8 @@ bool ParseSet (FStringView Text, uint32 Begin, SParsedSet& Out, FString* OutErro
 			}
 			if (last < first)
 			{
-				return fail(FString::Printf("the range at character %u ends before it starts",
-					CharacterNumber(Text, memberStart)));
+				return fail(FString::Printf(
+					"the range at character %u ends before it starts", CharacterNumber(Text, memberStart)));
 			}
 		}
 		Out.Ranges.emplace_back(first, last);
@@ -241,54 +244,52 @@ private:
 		{
 			switch (Pattern[i])
 			{
-			case '\\':
-				if (i + 1u >= Pattern.Len())
+				case '\\':
+					if (i + 1u >= Pattern.Len())
+					{
+						return Fail("'\\' at the end of the pattern escapes nothing");
+					}
+					if (Pattern[i + 1u] == '/')
+					{
+						return Fail(FString::Printf(
+							"'\\/' at character %u: a path separator cannot be escaped", CharacterNumber(Pattern, i)));
+					}
+					i += 1u + DecodeAt(Pattern, i + 1u).Length;
+					break;
+				case '[':
 				{
-					return Fail("'\\' at the end of the pattern escapes nothing");
+					SParsedSet set;
+					if (!ParseSet(Pattern, i, set, &Error))
+					{
+						return false;
+					}
+					i = set.End;
+					break;
 				}
-				if (Pattern[i + 1u] == '/')
-				{
-					return Fail(FString::Printf("'\\/' at character %u: a path separator cannot be escaped",
-						CharacterNumber(Pattern, i)));
-				}
-				i += 1u + DecodeAt(Pattern, i + 1u).Length;
-				break;
-			case '[':
-			{
-				SParsedSet set;
-				if (!ParseSet(Pattern, i, set, &Error))
-				{
-					return false;
-				}
-				i = set.End;
-				break;
-			}
-			case '{':
-				if (openBraces.size() >= MaxBraceDepth)
-				{
-					return Fail(FString::Printf("braces nest deeper than %u", MaxBraceDepth));
-				}
-				openBraces.push_back(i);
-				++i;
-				break;
-			case '}':
-				if (openBraces.empty())
-				{
-					return Fail(FString::Printf("'}' at character %u closes no '{'", CharacterNumber(Pattern, i)));
-				}
-				openBraces.pop_back();
-				++i;
-				break;
-			default:
-				i += DecodeAt(Pattern, i).Length;
-				break;
+				case '{':
+					if (openBraces.size() >= MaxBraceDepth)
+					{
+						return Fail(FString::Printf("braces nest deeper than %u", MaxBraceDepth));
+					}
+					openBraces.push_back(i);
+					++i;
+					break;
+				case '}':
+					if (openBraces.empty())
+					{
+						return Fail(FString::Printf("'}' at character %u closes no '{'", CharacterNumber(Pattern, i)));
+					}
+					openBraces.pop_back();
+					++i;
+					break;
+				default: i += DecodeAt(Pattern, i).Length; break;
 			}
 		}
 
 		if (!openBraces.empty())
 		{
-			return Fail(FString::Printf("'{' at character %u is never closed",
-				CharacterNumber(Pattern, openBraces.back())));
+			return Fail(
+				FString::Printf("'{' at character %u is never closed", CharacterNumber(Pattern, openBraces.back())));
 		}
 		return true;
 	}
@@ -421,13 +422,16 @@ private:
 		{
 			if (part.IsEmpty())
 			{
-				return Fail(Alternative.Len() <= 1u ? FString("the pattern names no path")
-					: FString::Printf("'%s' has an empty path segment", FString(Alternative).CStr()));
+				return Fail(
+					Alternative.Len() <= 1u
+						? FString("the pattern names no path")
+						: FString::Printf("'%s' has an empty path segment", FString(Alternative).CStr()));
 			}
 			if (part == "." || part == "..")
 			{
-				return Fail(FString::Printf("'%s' has a '%s' segment: patterns match normalized paths only",
-					FString(Alternative).CStr(), FString(part).CStr()));
+				return Fail(FString::Printf(
+					"'%s' has a '%s' segment: patterns match normalized paths only", FString(Alternative).CStr(),
+					FString(part).CStr()));
 			}
 		}
 
@@ -519,8 +523,8 @@ private:
 			{
 				if (i + 1u < Text.Len() && Text[i + 1u] == '*')
 				{
-					return Fail(FString::Printf("'**' must be a whole path segment, as in \"a/**/b\": '%s'",
-						FString(Alternative).CStr()));
+					return Fail(FString::Printf(
+						"'**' must be a whole path segment, as in \"a/**/b\": '%s'", FString(Alternative).CStr()));
 				}
 				Glob.Tokens.push_back({ CPathGlob::ETokenKind::Star, 0u });
 				++i;
@@ -659,8 +663,8 @@ bool CPathGlob::CoversFolder (FStringView Folder) const noexcept
 		else
 		{
 			const SSegment& last = Segments[alternative.FirstSegment + alternative.SegmentCount - 1u];
-			const bool bLoneStar = !last.bGlobstar && last.TokenCount == 1u
-				&& Tokens[last.FirstToken].Kind == ETokenKind::Star;
+			const bool bLoneStar =
+				!last.bGlobstar && last.TokenCount == 1u && Tokens[last.FirstToken].Kind == ETokenKind::Star;
 			tail = bLoneStar ? 1u : 0u;
 		}
 		if (tail == 0u)
@@ -792,17 +796,10 @@ bool CPathGlob::MatchSegment (const SSegment& Segment, FStringView Text) const n
 			bool bMatch = false;
 			switch (token.Kind)
 			{
-			case ETokenKind::Literal:
-				bMatch = unit.Key == token.Value;
-				break;
-			case ETokenKind::AnyChar:
-				bMatch = true;
-				break;
-			case ETokenKind::Set:
-				bMatch = SetContains(Sets[token.Value], unit.Key);
-				break;
-			default:
-				break;
+				case ETokenKind::Literal: bMatch = unit.Key == token.Value; break;
+				case ETokenKind::AnyChar: bMatch = true; break;
+				case ETokenKind::Set: bMatch = SetContains(Sets[token.Value], unit.Key); break;
+				default: break;
 			}
 			if (bMatch)
 			{

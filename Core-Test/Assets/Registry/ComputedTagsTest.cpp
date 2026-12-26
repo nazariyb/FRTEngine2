@@ -41,6 +41,7 @@ struct SSlow
 	TArray<int32> Parts;
 };
 
+
 std::atomic<bool> bSlow = false;
 
 int64 ComputeTwice (const SSlow& Slow)
@@ -53,12 +54,14 @@ int64 ComputeTwice (const SSlow& Slow)
 }
 }
 
+
 FRT_DECLARE_TYPE(computedtest::SSlow, "ComputedTest.Slow");
 
 FRT_REFLECT_STRUCT(computedtest::SSlow, meta::DataAsset, meta::ComputedTag<&computedtest::ComputeTwice>("Twice"))
 	FRT_FIELD(Value)
 	FRT_FIELD(Parts)
 FRT_REFLECT_END()
+
 
 namespace
 {
@@ -89,7 +92,10 @@ SRecordUpsert MakePendingWeapon (const query_bench::CBenchTypes& Types, double D
 	SRecordUpsert record = MakeRecord(WeaponPath, Types.Weapon, "Document");
 	record.Flags = ERecordFlags::Primary | ERecordFlags::TagsPending;
 	record.AnalyzeStamp = 0x77u;   // as Analyze leaves one: 0 is a record a snapshot lost part of, which no step's result completes
-	record.Tags = { STagDecl { "Damage", STagValue::FromDouble(Damage) }, STagDecl { "Rate", STagValue::FromDouble(600.0) } };
+	record.Tags = {
+		STagDecl { "Damage", STagValue::FromDouble(Damage) },
+		STagDecl { "Rate", STagValue::FromDouble(600.0) }
+	};
 	return record;
 }
 
@@ -102,8 +108,13 @@ SRecordUpsert MakePendingTable (const query_bench::CBenchTypes& Types, uint32 Ro
 	for (uint32 i = 0u; i < Rows; ++i)
 	{
 		const FString key = FString::Format("Row_{}", i);
-		record.SubEntries.push_back(SSubEntryDecl { key, MakeRowId(key), Types.RowDeferred, ERecordFlags::TagsPending,
-			{ MakeIntTag("Damage", 10 + i), MakeIntTag("Tags", i) } });
+		record.SubEntries.push_back(SSubEntryDecl {
+			key,
+			MakeRowId(key),
+			Types.RowDeferred,
+			ERecordFlags::TagsPending,
+			{ MakeIntTag("Damage", 10 + i), MakeIntTag("Tags", i) }
+		});
 	}
 	return record;
 }
@@ -116,7 +127,8 @@ SComputedTagsSet MakeTableResult (const query_bench::CBenchTypes& Types, uint32 
 	computed.RowType = Types.RowDeferred;
 	for (uint32 i = 0u; i < Rows; ++i)
 	{
-		computed.Rows.push_back(SComputedTagRow { MakeRowId(FString::Format("Row_{}", i).View()), { MakeIntTag("TagCount", Base + i) } });
+		computed.Rows.push_back(
+			SComputedTagRow { MakeRowId(FString::Format("Row_{}", i).View()), { MakeIntTag("TagCount", Base + i) } });
 	}
 	return computed;
 }
@@ -141,6 +153,7 @@ void CommitPending (CRegistryStore& Store, const query_bench::CBenchTypes& Types
 	Store.Commit(std::move(delta));
 }
 }
+
 
 TEST(ComputedTagsTest, TheStepsResultWritesTheComputedColumnsInPlaceAndClearsTagsPending)
 {
@@ -284,7 +297,8 @@ TEST(ComputedTagsTest, AJournalReplaysTheStepsResultAndWithoutItTheRecordStaysSt
 	SRegistryDelta cutFirst = *decodedFirst;
 	cut.Commit(std::move(cutFirst));
 	const SRecordId cutWeapon = FindRecord(cut.Live(), WeaponPath);
-	EXPECT_TRUE(HasAnyFlags(GetFlags(cut.Live(), cutWeapon), ERecordFlags::StaleTags)) << "TagsPending is journaled StaleTags";
+	EXPECT_TRUE(HasAnyFlags(GetFlags(cut.Live(), cutWeapon), ERecordFlags::StaleTags))
+		<< "TagsPending is journaled StaleTags";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(cut.Live(), cutWeapon), ERecordFlags::TagsPending));
 
 	CRegistryStore replayed;
@@ -297,7 +311,8 @@ TEST(ComputedTagsTest, AJournalReplaysTheStepsResultAndWithoutItTheRecordStaysSt
 
 	SRegistryDelta mixedMounts = result;
 	mixedMounts.ComputedTags[1].FileMountPath = "/Engine/Data/Ammo.frt";
-	const SRegistryDelta project = FilterDeltaByMount(mixedMounts, [] (FStringView Mount) { return Mount == "Project"; });
+	const SRegistryDelta project =
+		FilterDeltaByMount(mixedMounts, [] (FStringView Mount) { return Mount == "Project"; });
 	ASSERT_EQ(project.ComputedTags.size(), 1u);
 	EXPECT_EQ(project.ComputedTags[0].FileMountPath, WeaponPath);
 	EXPECT_FALSE(project.IsEmpty());
@@ -332,12 +347,14 @@ TEST(ComputedTagsTest, AStepWhoseTypeAReleaseLeftAStubRunsWhenTheModuleLoadsAgai
 	add.RecordUpserts.push_back(MakePendingWeapon(*types, 10.0));
 	auto document = std::make_shared<reflect::CDataTree>();
 	ASSERT_TRUE(reflect::ParseYaml("$type: Bench.Weapon\nDamage: 12\nRate: 300\nModes: [1]\n", *document));
-	SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(add), WeaponPath, weaponType, reflect::InvalidTypeId, std::move(document));
+	SAssetRegistryTestAccess::QueueAnalyzed(
+		registry, std::move(add), WeaponPath, weaponType, reflect::InvalidTypeId, std::move(document));
 	pool.PumpCompletions();
 	registry.Pump();
 	const SRecordId weapon = FindRecord(registry.Live(), WeaponPath);
 	ASSERT_TRUE(weapon.IsValid());
-	ASSERT_TRUE(HasAnyFlags(GetFlags(registry.Live(), weapon), ERecordFlags::TagsPending)) << "committed, its step not run yet";
+	ASSERT_TRUE(HasAnyFlags(GetFlags(registry.Live(), weapon), ERecordFlags::TagsPending))
+		<< "committed, its step not run yet";
 
 	types.reset();   // the release: Bench.Weapon is a stub now (no pool drain: the step stays queued under its epoch)
 	ASSERT_FALSE(reflect::CTypeRegistry::Get().IsBound(weaponType));
@@ -347,7 +364,8 @@ TEST(ComputedTagsTest, AStepWhoseTypeAReleaseLeftAStubRunsWhenTheModuleLoadsAgai
 		registry.Pump();
 	}
 	EXPECT_TRUE(registry.IsIdle()) << "parked: nothing runs while the type is a stub";
-	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), FindRecord(registry.Live(), WeaponPath)), ERecordFlags::TagsPending));
+	EXPECT_TRUE(
+		HasAnyFlags(GetFlags(registry.Live(), FindRecord(registry.Live(), WeaponPath)), ERecordFlags::TagsPending));
 
 	types.emplace();   // the same names rebind the same TypeIds, with the same schema
 	ASSERT_EQ(types->Weapon, weaponType);
@@ -364,7 +382,8 @@ TEST(ComputedTagsTest, AStepWhoseTypeAReleaseLeftAStubRunsWhenTheModuleLoadsAgai
 	query_bench::SBenchWeapon expected;
 	expected.Damage = 12.f;
 	expected.Rate = 300.f;
-	EXPECT_EQ(GetDouble(registry.Live(), after, "DPS"), query_bench::ComputeBenchDps(expected)) << "the computed tag after the load";
+	EXPECT_EQ(GetDouble(registry.Live(), after, "DPS"), query_bench::ComputeBenchDps(expected))
+		<< "the computed tag after the load";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), after), ERecordFlags::TagsPending));
 	registry.ShutDown();
 }
@@ -387,7 +406,9 @@ TEST(ComputedTagsTest, TheSettledWaitEndsWithEveryComputedTagInAndNamesARecordNo
 	tree.WriteProjectRules("FormatVersion: 1\n");
 	for (uint32 i = 0u; i < Files; ++i)
 	{
-		tree.WriteProjectContent(FString::Format("Slow{}/S{}.frt", i % 8u, i).View(), FString::Format("$type: ComputedTest.Slow\nValue: {}\n", i + 1u).View());
+		tree.WriteProjectContent(
+			FString::Format("Slow{}/S{}.frt", i % 8u, i).View(),
+			FString::Format("$type: ComputedTest.Slow\nValue: {}\n", i + 1u).View());
 	}
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
 	SAssetRegistryDesc desc;
@@ -410,7 +431,8 @@ TEST(ComputedTagsTest, TheSettledWaitEndsWithEveryComputedTagInAndNamesARecordNo
 	uint32 complete = 0u;
 	for (uint32 i = 0u; i < Files; ++i)
 	{
-		const SRecordId record = FindRecord(registry.Live(), FString::Format("/Project/Slow{}/S{}.frt", i % 8u, i).View());
+		const SRecordId record =
+			FindRecord(registry.Live(), FString::Format("/Project/Slow{}/S{}.frt", i % 8u, i).View());
 		complete += GetInt(registry.Live(), record, "Twice") == std::optional<int64>(int64 { i + 1u } * 2) ? 1u : 0u;
 	}
 	EXPECT_EQ(complete, Files);
@@ -473,7 +495,8 @@ TEST(ComputedTagsTest, TheSettledWaitCoversTheScansTheRegistryStillOwes)
 	ASSERT_TRUE(registry.RequestAnalyze(Path));
 	EXPECT_FALSE(registry.AreRecordsSettled()) << "no record waits, and one is about to change";
 	EXPECT_TRUE(registry.WaitUntilSettled(60.0));
-	EXPECT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(1000)) << "a scan asked for before the wait";
+	EXPECT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(1000))
+		<< "a scan asked for before the wait";
 	registry.ShutDown();
 }
 
@@ -540,15 +563,23 @@ TEST(ComputedTagsTest, ATableWithManyEdgesRewritesItsEdgesExactlyWhenTheirDeclar
 	AddTexture(setup, "/Project/T/B.png");
 	setup.FileUpserts.push_back(MakeFile(TablePath));
 	store.Commit(std::move(setup));
-	const auto makeTable = [&] (bool bReversed, uint32 Changed, FStringView ChangedTarget, FStringView ChangedField, EDepFlags ChangedFlags)
+	const auto makeTable = [&] (
+		bool bReversed,
+		uint32 Changed,
+		FStringView ChangedTarget,
+		FStringView ChangedField,
+		EDepFlags ChangedFlags)
 	{
 		SRecordUpsert record = MakeRecord(TablePath, reflect::core_types::Get().DataTable, "Document");
 		for (uint32 n = 0u; n < Rows; ++n)
 		{
 			const uint32 i = bReversed ? Rows - 1u - n : n;
 			const FString key = FString::Format("Row_{}", i);
-			record.SubEntries.push_back(SSubEntryDecl { key, MakeRowId(key), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
-			SEdgeDecl edge = MakePathEdge(i == Changed ? ChangedTarget : FStringView("/Project/T/A.png"), i == Changed ? ChangedFlags : EDepFlags::Path,
+			record.SubEntries.push_back(
+				SSubEntryDecl { key, MakeRowId(key), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
+			SEdgeDecl edge = MakePathEdge(
+				i == Changed ? ChangedTarget : FStringView("/Project/T/A.png"),
+				i == Changed ? ChangedFlags : EDepFlags::Path,
 				i == Changed ? ChangedField : FStringView(FString::Format("Rows.{}.Icon", key)));
 			edge.FromSub = MakeRowId(key);
 			record.Edges.push_back(std::move(edge));
@@ -561,7 +592,8 @@ TEST(ComputedTagsTest, ATableWithManyEdgesRewritesItsEdgesExactlyWhenTheirDeclar
 	const auto edgeOf = [&] (uint32 I) -> std::pair<FString, FString>
 	{
 		const CRegistryView& view = store.Live();
-		const std::optional<SRecordId> row = view.FindRow(FindRecord(view, TablePath), FString::Format("Row_{}", I).View());
+		const std::optional<SRecordId> row =
+			view.FindRow(FindRecord(view, TablePath), FString::Format("Row_{}", I).View());
 		SAssetData rowData;
 		std::pair<FString, FString> found;
 		if (!row.has_value() || !view.GetRecord(*row, rowData))

@@ -23,15 +23,18 @@ class CIoDispatcher;
 struct SGpuResidencyDesc;
 }
 
+
 namespace frt::platform
 {
 struct SNativeFence;
 }
 
+
 namespace frt::graphics
 {
 class CRenderContext;
 }
+
 
 namespace frt::graphics::rhi
 {
@@ -39,10 +42,12 @@ class CDevice;
 class IGpuBackend;
 }
 
+
 namespace nvrhi
 {
 class IBuffer;
 }
+
 
 namespace nvrhi::rt
 {
@@ -60,6 +65,7 @@ enum class EGeometryStream : uint8
 	RtVertices,   // the RT records (assets::SRtVertexBytes each)
 };
 
+
 // What IGeometryDeviceOps::Create makes (decision 24): three buffers in COMMON, each at exactly its stream's byte size (placed
 // memory is not zeroed: the writes cover every byte, decision 28), with today's views and usages.
 struct SGeometryCreateDesc
@@ -69,6 +75,7 @@ struct SGeometryCreateDesc
 	uint64 RtVertexBytes = 0u;   // the RT vertex buffer: a raw SRV, a BLAS build input
 	FStringView DebugName;       // the mesh's mount path or transient name
 };
+
 
 /**
  * One mesh's buffers on the device side: the device ops' own index, the raw SRVs' bindless indices, the native resources for
@@ -86,6 +93,7 @@ struct SGeometryGpu
 	[[nodiscard]] bool IsValid () const noexcept { return Index != ~0u; }
 };
 
+
 // What IGeometryDeviceOps::BuildBlas builds (decision 30): one geometry per section, in section order, over Geometry's index
 // and RT vertex buffers; a section opaque unless its material is not (OpaqueSections[s]: 1 opaque, 0 not).
 struct SBlasBuildDesc
@@ -95,6 +103,7 @@ struct SBlasBuildDesc
 	std::span<const uint8> OpaqueSections;
 	FStringView DebugName;
 };
+
 
 // One BLAS on the device side: the device ops' own index, its allocated bytes (getAccelStructMemoryRequirements) and the
 // nvrhi structure the TLAS instances name (null over a fake device). A failed build gives Index ~0u.
@@ -106,6 +115,7 @@ struct SBlasGpu
 
 	[[nodiscard]] bool IsValid () const noexcept { return Index != ~0u; }
 };
+
 
 /**
  * The pool's device side (decision 24), in FRT types and non-owning nvrhi pointers only, so Core-Test proves the pool over a
@@ -123,7 +133,10 @@ public:
 	// The external wait on Fence (appended to Render's ExternalWaits) and the three transitions to today's final states
 	// (RT vertices ShaderResource, vertices VertexBuffer, indices ShaderResource | IndexBuffer) through Render's CBarrierBatch,
 	// as one operation: one is never done without the other.
-	virtual void Publish (const SGeometryGpu& Geometry, const platform::SNativeFence& Fence, CRenderContext& Render) = 0;
+	virtual void Publish (
+		const SGeometryGpu& Geometry,
+		const platform::SNativeFence& Fence,
+		CRenderContext& Render) = 0;
 	// CDevice::Destroy of the three buffers: their objects, bindless slots and heap ranges retire with the frame's fence.
 	virtual void Release (const SGeometryGpu& Geometry) = 0;
 	// The build (today's flags: PreferFastTrace | AllowCompaction), a new object per build, with its compacted-size query
@@ -137,6 +150,7 @@ public:
 	// DeferRelease of the structure, its query and its readback.
 	virtual void ReleaseBlas (const SBlasGpu& Blas) = 0;
 };
+
 
 /**
  * The published version of a mesh (decision 33): its buffers, their SRVs, the ContentVersion of the payload its bytes were
@@ -158,6 +172,7 @@ struct SGeometryBuffers
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
 };
 
+
 // What EnsureBlas keys a model's BLAS by (decision 30; M9b decision 15): its mesh (whose published version gives the
 // sections and buffers) and the opacity of each section under the model's materials, with its signature (a hash of those
 // flags, which finds the record; the flags confirm it).
@@ -166,21 +181,23 @@ struct SBlasInputs
 	assets::HAsset Mesh;
 	std::span<const uint8> OpaqueSections;   // per section of the mesh's published version: 1 opaque, 0 not
 	uint64 OpacitySignature = 0u;
-	FStringView DebugName;                   // the model's name, for the build and its failure line (a new record's first asker's)
+	FStringView DebugName;   // the model's name, for the build and its failure line (a new record's first asker's)
 };
+
 
 // A BLAS record's entry (M9b decision 15): what the TLAS instances of every model that names the record name, and what it was
 // built from - one record per (mesh, published version, per-section opacity), shared by those models.
 struct SBlasEntry
 {
-	SBlasGpu Gpu;                        // invalid until ServeBlasQueue built it, or when its build failed
-	assets::HAsset Mesh;                 // its mesh owner: Remove(mesh) releases it, whatever models name it
-	uint32 MeshContentVersion = 0u;      // of the published version it is keyed by
-	uint64 OpacitySignature = 0u;        // the signature it was found by (its first asker's)
-	uint64 RequestFrame = 0u;            // the frame its build was recorded in (compaction once, at + MaxFramesInFlight + 1)
+	SBlasGpu Gpu;                     // invalid until ServeBlasQueue built it, or when its build failed
+	assets::HAsset Mesh;              // its mesh owner: Remove(mesh) releases it, whatever models name it
+	uint32 MeshContentVersion = 0u;   // of the published version it is keyed by
+	uint64 OpacitySignature = 0u;     // the signature it was found by (its first asker's)
+	uint64 RequestFrame = 0u;         // the frame its build was recorded in (compaction once, at + MaxFramesInFlight + 1)
 	bool bCompacted = false;
 	bool bCompactionQueried = false;
 };
+
 
 /**
  * The GpuGeometry pool (AssetManager-Design §8.5-§8.7, §8.9, §9.1; M9a decisions 22-28, 30, 33, 44, 46; pieces S0b, R9a and
@@ -219,7 +236,7 @@ class FRT_CORE_API CGpuGeometryPool final : public assets::IGeometryPool
 {
 public:
 	CGpuGeometryPool ();
-	~CGpuGeometryPool () override;
+	virtual ~CGpuGeometryPool () override;
 	CGpuGeometryPool (const CGpuGeometryPool&) = delete;
 	CGpuGeometryPool& operator= (const CGpuGeometryPool&) = delete;
 
@@ -235,30 +252,33 @@ public:
 	void Shutdown ();
 
 	// ---- assets::IResidencyPool ----
-	[[nodiscard]] FStringLiteral GetName () const override;   // "GpuGeometry"
-	[[nodiscard]] uint64 GetBudgetBytes () const override;
-	[[nodiscard]] uint64 GetResidentBytes () const override;
-	void TickCpu (const assets::SResidencyContext& Context) override;
-	void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
-	uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
+	[[nodiscard]] virtual FStringLiteral GetName () const override;   // "GpuGeometry"
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override;
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override;
+	virtual void TickCpu (const assets::SResidencyContext& Context) override;
+	virtual void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
+	virtual uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
 	// No used mesh waits to be issued, no batch is in flight and the BLAS queue is empty (M9b decision 18): it holds no record
 	// ServeBlasQueue would build (one whose mesh's version went, or whose mesh has no GPU use, is dropped unbuilt: no work), so
 	// records BlasBuildsPerFrame left for a later Update hold the idle until built (the capture gate waits for them). A failed
 	// build is settled, and a pending compaction is not work (decision 26). Nothing counts drawn models: a hidden model asks
 	// for nothing.
-	[[nodiscard]] bool IsIdle () const override;
+	[[nodiscard]] virtual bool IsIdle () const override;
 	// False from a failed write of Owner's version (from its batch's report on, before a tick takes it in), or the cancel of
 	// a replacement that had superseded its pending one, until another replacement is admitted (true while that one is on
 	// its way, and from its publication on). M9a amendment G4: the reload cutoff then lets a reload of the same bytes retry
 	// the upload.
-	[[nodiscard]] bool IsCopyCurrent (assets::HAsset Owner) const override;
+	[[nodiscard]] virtual bool IsCopyCurrent (assets::HAsset Owner) const override;
 
 	// ---- assets::IGeometryPool ----
-	void Admit (assets::HAsset Owner, assets::SIssueOrder Order, const assets::SGeometryStreams& Streams) override;
-	void Remove (assets::HAsset Owner) override;
-	void CancelReplacement (assets::HAsset Owner) override;
-	[[nodiscard]] assets::SGeometryPoolSlotState GetSlotState (assets::HAsset Owner) const override;
-	[[nodiscard]] assets::SGeometryPoolStats GetStats () const override;
+	virtual void Admit (
+		assets::HAsset Owner,
+		assets::SIssueOrder Order,
+		const assets::SGeometryStreams& Streams) override;
+	virtual void Remove (assets::HAsset Owner) override;
+	virtual void CancelReplacement (assets::HAsset Owner) override;
+	[[nodiscard]] virtual assets::SGeometryPoolSlotState GetSlotState (assets::HAsset Owner) const override;
+	[[nodiscard]] virtual assets::SGeometryPoolStats GetStats () const override;
 
 	// A GPU use of Mesh (one per mesh per model entry; first-use order is the write order): its buffers are made and written
 	// at the next GPU tick. An unknown owner: nothing.

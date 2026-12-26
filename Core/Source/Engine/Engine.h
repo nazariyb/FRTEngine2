@@ -25,6 +25,7 @@ class CImGuiLayer;
 class CWindow;
 }
 
+
 namespace frt::assets
 {
 class CAssetManager;
@@ -35,10 +36,12 @@ class CFileWatcherService;
 class CMountTable;
 }
 
+
 namespace frt::graphics
 {
 class CRenderer;
 }
+
 
 namespace frt::jobs
 {
@@ -89,6 +92,7 @@ struct SEngineDesc
 	bool bConfiguredGameModule = false;
 };
 
+
 /**
  * The module-release barrier's adapter for Core's process-wide registries (design §6.1, §6.7; Platform/ModuleRelease.h),
  * which know nothing of Engine/: in ReleaseModule the CPU profiler collects its pending scopes first
@@ -107,10 +111,11 @@ class FRT_CORE_API CCoreModuleReleaseListener final : public platform::IModuleRe
 {
 public:
 	CCoreModuleReleaseListener ();
-	~CCoreModuleReleaseListener () override;
+	virtual ~CCoreModuleReleaseListener () override;
 
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
 };
+
 
 // One view to render this frame and the camera to render it from.
 struct SViewToRender
@@ -118,6 +123,7 @@ struct SViewToRender
 	graphics::CRenderView* View = nullptr;
 	graphics::SCameraView Camera;
 };
+
 
 /**
  * The engine's services and the frame they share, for the hosts that drive them (the runtime

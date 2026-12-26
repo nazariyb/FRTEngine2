@@ -52,25 +52,81 @@ using namespace frt::assets::registry_test;
 
 // ---------------- Types of this file (every configuration) ----------------
 
+
 namespace stamptest
 {
-struct SStampedWeapon { int32 Damage = 10; };
-struct SPlainGadget { int32 Charges = 3; };
-int64 ComputeTwice (const SStampedWeapon& Weapon) { return static_cast<int64>(Weapon.Damage) * 2; }
+struct SStampedWeapon
+{
+	int32 Damage = 10;
+};
 
-enum class EOrderA : uint8 { Red, Green };
-enum class EOrderB : uint8 { Green, Red };
-struct SPaintA { EOrderA Color = EOrderA::Red; };
-struct SPaintB { EOrderB Color = EOrderB::Green; };
+
+struct SPlainGadget
+{
+	int32 Charges = 3;
+};
+
+
+int64 ComputeTwice (const SStampedWeapon& Weapon)
+{
+	return static_cast<int64>(Weapon.Damage) * 2;
+}
+
+enum class EOrderA : uint8
+{
+	Red,
+	Green
+};
+
+enum class EOrderB : uint8
+{
+	Green,
+	Red
+};
+
+
+struct SPaintA
+{
+	EOrderA Color = EOrderA::Red;
+};
+
+
+struct SPaintB
+{
+	EOrderB Color = EOrderB::Green;
+};
+
 
 // One type in two builds whose keys come in the other order (a field moved): a table made under one keeps its order.
-struct SOrderedA { int32 Damage = 10; int32 Speed = 1; };
-struct SOrderedB { int32 Speed = 1; int32 Damage = 10; };
+struct SOrderedA
+{
+	int32 Damage = 10;
+	int32 Speed = 1;
+};
+
+
+struct SOrderedB
+{
+	int32 Speed = 1;
+	int32 Damage = 10;
+};
+
 
 // Three keys, for tables whose records carry only some of them; and a Plain type, whose fields are no keys at all.
-struct SKeyed { int32 Alpha = 1; int32 Beta = 2; int32 Gamma = 3; };
-struct SKeyless { int32 Hidden = 0; };
+struct SKeyed
+{
+	int32 Alpha = 1;
+	int32 Beta = 2;
+	int32 Gamma = 3;
+};
+
+
+struct SKeyless
+{
+	int32 Hidden = 0;
+};
 }
+
 
 FRT_DECLARE_TYPE(stamptest::SStampedWeapon, "StampTest.Weapon");
 FRT_DECLARE_TYPE(stamptest::SPlainGadget, "StampTest.Gadget");
@@ -81,10 +137,12 @@ FRT_REFLECT_STRUCT(stamptest::SPlainGadget, meta::DataAsset)
 	FRT_FIELD(Charges)
 FRT_REFLECT_END()
 
-FRT_DECLARE_ENUM_REFLECTION(stamptest::EOrderA,
+FRT_DECLARE_ENUM_REFLECTION(
+	stamptest::EOrderA,
 	FRT_ENUM_ENTRY(stamptest::EOrderA, Red),
 	FRT_ENUM_ENTRY(stamptest::EOrderA, Green));
-FRT_DECLARE_ENUM_REFLECTION(stamptest::EOrderB,
+FRT_DECLARE_ENUM_REFLECTION(
+	stamptest::EOrderB,
 	FRT_ENUM_ENTRY(stamptest::EOrderB, Green),
 	FRT_ENUM_ENTRY(stamptest::EOrderB, Red));
 FRT_DECLARE_TYPE(stamptest::EOrderA, "StampTest.Color");
@@ -118,14 +176,35 @@ FRT_REFLECT_STRUCT(stamptest::SPaintB, meta::DataAsset)
 	FRT_FIELD(Color)
 FRT_REFLECT_END()
 
+
 // One data asset type and one row type in two builds: the second renames both, keeping the old names as FormerTypeNames.
 namespace renametest
 {
-struct SCrate { int32 Size = 1; };
-struct SBox { int32 Size = 1; };
-struct SRowOld { int32 Count = 1; };
-struct SRowNew { int32 Count = 1; };
+struct SCrate
+{
+	int32 Size = 1;
+};
+
+
+struct SBox
+{
+	int32 Size = 1;
+};
+
+
+struct SRowOld
+{
+	int32 Count = 1;
+};
+
+
+struct SRowNew
+{
+	int32 Count = 1;
+};
 }
+
+
 FRT_DECLARE_TYPE(renametest::SCrate, "RenameTest.Crate");
 FRT_DECLARE_TYPE(renametest::SBox, "RenameTest.Box");
 FRT_DECLARE_TYPE(renametest::SRowOld, "RenameTest.Row");
@@ -143,13 +222,29 @@ FRT_REFLECT_STRUCT(renametest::SRowNew, meta::TableRow, meta::FormerTypeNames("R
 	FRT_FIELD(Count)
 FRT_REFLECT_END()
 
+
 // A loadout whose reference wants a weapon, for an expected type a process without the types cannot keep (REF003).
 namespace expecttest
 {
-struct SWeapon { int32 Damage = 1; };
-struct SArmor { int32 Armor = 1; };
-struct SLoadout { assets::TSoftAssetRef<SWeapon> Primary; };
+struct SWeapon
+{
+	int32 Damage = 1;
+};
+
+
+struct SArmor
+{
+	int32 Armor = 1;
+};
+
+
+struct SLoadout
+{
+	assets::TSoftAssetRef<SWeapon> Primary;
+};
 }
+
+
 FRT_DECLARE_TYPE(expecttest::SWeapon, "ExpectTest.Weapon");
 FRT_DECLARE_TYPE(expecttest::SArmor, "ExpectTest.Armor");
 FRT_DECLARE_TYPE(expecttest::SLoadout, "ExpectTest.Loadout");
@@ -163,15 +258,36 @@ FRT_REFLECT_STRUCT(expecttest::SLoadout, meta::DataAsset)
 	FRT_FIELD(Primary)
 FRT_REFLECT_END()
 
+
 // The same pair again under names no other test registers, for the in-process rename (a released type renamed from a
 // name keeps that name's TypeId, so the pair above, which other tests rename first, would not rebind here).
 namespace rebindtest
 {
-struct SBarrel { int32 Size = 1; };
-struct SCask { int32 Size = 1; };
-struct SRowOld { int32 Count = 1; };
-struct SRowNew { int32 Count = 1; };
+struct SBarrel
+{
+	int32 Size = 1;
+};
+
+
+struct SCask
+{
+	int32 Size = 1;
+};
+
+
+struct SRowOld
+{
+	int32 Count = 1;
+};
+
+
+struct SRowNew
+{
+	int32 Count = 1;
+};
 }
+
+
 FRT_DECLARE_TYPE(rebindtest::SBarrel, "RebindTest.Barrel");
 FRT_DECLARE_TYPE(rebindtest::SCask, "RebindTest.Cask");
 FRT_DECLARE_TYPE(rebindtest::SRowOld, "RebindTest.Row");
@@ -253,27 +369,36 @@ reflect::TypeId GetType (const CRegistryView& View, FStringView Path)
 	return View.GetRecord(FindRecord(View, Path), data) ? data.Type : reflect::InvalidTypeId;
 }
 
+
 // A scratch directory of the test's own (a non-ASCII name), removed with the object.
 struct SScratchDir
 {
 	explicit SScratchDir (FStringView Name)
-		: Path(std::filesystem::temp_directory_path() / FString::Format("FRT {} {}", Name, platform::GetCurrentProcessId()).ToPath())
+		: Path(
+			std::filesystem::temp_directory_path()
+			/ FString::Format("FRT {} {}", Name, platform::GetCurrentProcessId()).ToPath())
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Path, ec);
 		std::filesystem::create_directories(Path, ec);
 	}
+
 	~SScratchDir ()
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Path, ec);
 	}
+
 	std::filesystem::path Path;
 };
 
+
 // The view's /Project written to File as a snapshot and loaded into Into (LoadSnapshots: bulk adoption, or the replay
 // when a type name does not resolve); the load's report in OutReport.
-::testing::AssertionResult RoundTrip (const CRegistryView& View, CRegistryStore& Into, const std::filesystem::path& File,
+::testing::AssertionResult RoundTrip (
+	const CRegistryView& View,
+	CRegistryStore& Into,
+	const std::filesystem::path& File,
 	SSnapshotFileReport* OutReport = nullptr)
 {
 	const SGuid projectId = *SGuid::Parse("5d2b7e1c9a8f4c3db6e0a1f2c3d4e5f6");
@@ -288,7 +413,8 @@ struct SScratchDir
 	const SSnapshotLoadResult load = LoadSnapshots(Into, sources, mountRows);
 	if (load.Files.size() != 1u || load.Files[0].State != ESnapshotFileState::Loaded)
 	{
-		return ::testing::AssertionFailure() << "not loaded: " << (load.Files.empty() ? "no report" : load.Files[0].Message.CStr());
+		return ::testing::AssertionFailure()
+			<< "not loaded: " << (load.Files.empty() ? "no report" : load.Files[0].Message.CStr());
 	}
 	if (OutReport != nullptr)
 	{
@@ -431,13 +557,16 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 	const MountId mounts[] = { ProjectMountId };
 	std::vector<uint8> journal;
 	{
-		const test::CScopedTestTypes old { test::TypeDescOf<renametest::SCrate>(), test::TypeDescOf<renametest::SRowOld>() };
+		const test::CScopedTestTypes old {
+			test::TypeDescOf<renametest::SCrate>(), test::TypeDescOf<renametest::SRowOld>()
+		};
 		ASSERT_TRUE(old.IsRegistered());
 		CRegistryStore store;
 		SRegistryDelta delta = MakeProjectMountDelta();
 		AddTexture(delta, "/Project/Rock.png");
 		delta.FileUpserts.push_back(MakeFile("/Project/Crate.frt"));
-		SRecordUpsert crate = MakeRecord("/Project/Crate.frt", test::CScopedTestTypes::Find<renametest::SCrate>(), "Document");
+		SRecordUpsert crate =
+			MakeRecord("/Project/Crate.frt", test::CScopedTestTypes::Find<renametest::SCrate>(), "Document");
 		crate.AssetType = EAssetTypeIndex::DataAsset;
 		crate.Tags.push_back(MakeIntTag("Size", 4));
 		delta.RecordUpserts.push_back(crate);
@@ -458,7 +587,9 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.frt"), ERecordFlags::LoadedThroughRedirect));
 	}
 
-	const test::CScopedTestTypes renamed { test::TypeDescOf<renametest::SBox>(), test::TypeDescOf<renametest::SRowNew>() };
+	const test::CScopedTestTypes renamed {
+		test::TypeDescOf<renametest::SBox>(), test::TypeDescOf<renametest::SRowNew>()
+	};
 	ASSERT_TRUE(renamed.IsRegistered());
 	const reflect::TypeId box = test::CScopedTestTypes::Find<renametest::SBox>();
 	const reflect::TypeId line = test::CScopedTestTypes::Find<renametest::SRowNew>();
@@ -481,10 +612,12 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 	};
 	EXPECT_EQ(upsertOf("/Project/Crate.frt").Type, box);
 	EXPECT_TRUE(HasAnyFlags(upsertOf("/Project/Crate.frt").Flags, Redirect));
-	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Crate.frt").Flags, ERecordFlags::StaleTags)) << "the same schema: tags kept";
+	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Crate.frt").Flags, ERecordFlags::StaleTags))
+		<< "the same schema: tags kept";
 	ASSERT_EQ(upsertOf("/Project/Table.frt").SubEntries.size(), 1u);
 	EXPECT_EQ(upsertOf("/Project/Table.frt").SubEntries[0].Type, line);
-	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Table.frt").SubEntries[0].Flags, Redirect)) << "the row is not flagged, as by an Analyze";
+	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Table.frt").SubEntries[0].Flags, Redirect))
+		<< "the row is not flagged, as by an Analyze";
 	EXPECT_TRUE(HasAnyFlags(upsertOf("/Project/Table.frt").Flags, Redirect)) << "read through its renamed row type";
 	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Rock.png").Flags, Redirect));
 
@@ -510,7 +643,8 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 	uint32 checked = 0u;
 	for (const SRecordUpsert& record : replay.RecordUpserts)
 	{
-		const bool bRenamed = record.FileMountPath == "/Project/Crate.frt" || record.FileMountPath == "/Project/Table.frt";
+		const bool bRenamed =
+			record.FileMountPath == "/Project/Crate.frt" || record.FileMountPath == "/Project/Table.frt";
 		EXPECT_EQ(HasAnyFlags(record.Flags, Redirect), bRenamed) << record.FileMountPath.CStr();
 		for (const SSubEntryDecl& sub : record.SubEntries)
 		{
@@ -544,7 +678,8 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 		Delta.FileUpserts.push_back(MakeFile("/Project/Table.frt"));
 		SRecordUpsert table = MakeRecord("/Project/Table.frt", reflect::core_types::Get().DataTable, "Document");
 		table.AssetType = EAssetTypeIndex::DataTable;
-		table.SubEntries.push_back(SSubEntryDecl { "row:A", MakeSubId("row:A"), Row, ERecordFlags::None, { MakeIntTag("Count", 2) } });
+		table.SubEntries.push_back(
+			SSubEntryDecl { "row:A", MakeSubId("row:A"), Row, ERecordFlags::None, { MakeIntTag("Count", 2) } });
 		Delta.RecordUpserts.push_back(table);
 	};
 	const auto rowFlags = [] (const CRegistryView& View)
@@ -560,7 +695,9 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 	{
 		CRegistryStore store;
 		std::optional<test::CScopedTestTypes> old;
-		old.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>() });
+		old.emplace(std::initializer_list<const reflect::STypeDesc*> {
+			test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>()
+		});
 		ASSERT_TRUE(old->IsRegistered());
 		const reflect::TypeId crateType = test::CScopedTestTypes::Find<rebindtest::SBarrel>();
 		const reflect::TypeId rowType = test::CScopedTestTypes::Find<rebindtest::SRowOld>();
@@ -568,7 +705,9 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 		addRecords(delta, crateType, rowType);
 		store.Commit(std::move(delta));
 		old.reset();
-		const test::CScopedTestTypes renamed { test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>() };
+		const test::CScopedTestTypes renamed {
+			test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>()
+		};
 		ASSERT_TRUE(renamed.IsRegistered());
 		ASSERT_EQ(test::CScopedTestTypes::Find<rebindtest::SCask>(), crateType) << "rebound through FormerTypeNames";
 		ASSERT_EQ(test::CScopedTestTypes::Find<rebindtest::SRowNew>(), rowType);
@@ -576,7 +715,8 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 		const SStoreTypeRefresh refresh = store.RefreshTypeTables({});   // what OnModuleLoaded calls when no schema changed
 		EXPECT_TRUE(refresh.Dropped.empty()) << "a rename re-gathers nothing";
 		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.frt"), Redirect));
-		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Table.frt"), Redirect)) << "owns a row of the renamed row type";
+		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Table.frt"), Redirect))
+			<< "owns a row of the renamed row type";
 		EXPECT_FALSE(HasAnyFlags(rowFlags(store.Live()), Redirect)) << "the row is not flagged, as by an Analyze";
 		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Rock.png"), Redirect));
 		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Crate.frt", "Size"), 4) << "tags kept";
@@ -597,11 +737,15 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 	const SGuid projectId = SGuid::NewRandom();
 	const MountId mounts[] = { ProjectMountId };
 	{
-		const test::CScopedTestTypes old { test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>() };
+		const test::CScopedTestTypes old {
+			test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>()
+		};
 		ASSERT_TRUE(old.IsRegistered());
 		CRegistryStore store;
 		SRegistryDelta delta = MakeProjectMountDelta();
-		addRecords(delta, test::CScopedTestTypes::Find<rebindtest::SBarrel>(), test::CScopedTestTypes::Find<rebindtest::SRowOld>());
+		addRecords(
+			delta, test::CScopedTestTypes::Find<rebindtest::SBarrel>(),
+			test::CScopedTestTypes::Find<rebindtest::SRowOld>());
 		store.Commit(std::move(delta));
 		FString error;
 		ASSERT_TRUE(WriteSnapshot(store.Live(), mounts, path, projectId, 0u, &error)) << error.CStr();
@@ -611,7 +755,9 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 	(void)LoadSnapshots(loaded, sources, MakeMountsDelta().Mounts);
 	EXPECT_GT(loaded.GetPendingCount(), 0u) << "no module registered the types";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), Redirect));
-	const test::CScopedTestTypes renamed { test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>() };
+	const test::CScopedTestTypes renamed {
+		test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>()
+	};
 	ASSERT_TRUE(renamed.IsRegistered());
 	const SStoreTypeRefresh refresh = loaded.RefreshAllTypeTables();
 	EXPECT_GE(refresh.Bound, 2u);
@@ -620,7 +766,8 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), Redirect));
 	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Table.frt"), Redirect));
 	EXPECT_FALSE(HasAnyFlags(rowFlags(loaded.Live()), Redirect));
-	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), ERecordFlags::StaleTags)) << "bound with its tags";
+	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), ERecordFlags::StaleTags))
+		<< "bound with its tags";
 	EXPECT_EQ(GetIntTag(loaded.Live(), "/Project/Crate.frt", "Size"), 4);
 	std::filesystem::remove_all(dir, ec);
 }
@@ -655,13 +802,18 @@ TEST(RegistryTypeTablesTest, AnExpectedTypeLostWhereItsTypeWasMissingComesBackWh
 		(void)LoadSnapshots(Store, sources, MakeMountsDelta().Mounts);
 	};
 	using TTypes = std::initializer_list<const reflect::STypeDesc*>;
-	const TTypes descs { test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(), test::TypeDescOf<expecttest::SLoadout>() };
+	const TTypes descs {
+		test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(),
+		test::TypeDescOf<expecttest::SLoadout>()
+	};
 	{
 		const test::CScopedTestTypes types(descs);
 		ASSERT_TRUE(types.IsRegistered());
 		CRegistryStore store;
 		SRegistryDelta delta = MakeProjectMountDelta();
-		AddDataAsset(delta, "/Project/Armor.frt", test::CScopedTestTypes::Find<expecttest::SArmor>(), { MakeIntTag("Armor", 3) });
+		AddDataAsset(
+			delta, "/Project/Armor.frt", test::CScopedTestTypes::Find<expecttest::SArmor>(),
+			{ MakeIntTag("Armor", 3) });
 		AddDataAsset(delta, "/Project/Loadout.frt", test::CScopedTestTypes::Find<expecttest::SLoadout>());
 		SEdgeDecl primary;
 		primary.TargetPath = "/Project/Armor.frt";
@@ -691,7 +843,8 @@ TEST(RegistryTypeTablesTest, AnExpectedTypeLostWhereItsTypeWasMissingComesBackWh
 	EXPECT_TRUE(refresh.StaleFiles.empty()) << "bound with their tags: nothing to analyze";
 	EXPECT_EQ(ref003(without.Live()), 1u) << "the expected type restored at binding, the record checked again";
 	bool bExpected = false;
-	for (const SDependencyView& dependency : registry_test::GetDependencies(without.Live(), FindRecord(without.Live(), "/Project/Loadout.frt")))
+	for (const SDependencyView& dependency :
+		registry_test::GetDependencies(without.Live(), FindRecord(without.Live(), "/Project/Loadout.frt")))
 	{
 		bExpected = bExpected || dependency.ExpectedType == test::CScopedTestTypes::Find<expecttest::SWeapon>();
 	}
@@ -700,7 +853,8 @@ TEST(RegistryTypeTablesTest, AnExpectedTypeLostWhereItsTypeWasMissingComesBackWh
 	CRegistryStore with;
 	load(with, second);
 	EXPECT_EQ(with.GetPendingCount(), 0u);
-	EXPECT_EQ(ref003(with.Live()), 1u) << "the file written without the types: the decode names the expected type again";
+	EXPECT_EQ(ref003(with.Live()), 1u)
+		<< "the file written without the types: the decode names the expected type again";
 	std::filesystem::remove_all(dir, ec);
 }
 
@@ -727,16 +881,23 @@ TEST(RegistryTypeTablesTest, ATextFormReferenceGetsItsTagWhenItsPendingRecordBin
 	{
 		STagValue value;
 		const SRecordId record = FindRecord(View, "/Project/Loadout.frt");
-		return record.IsValid() && View.GetTag(record, "Primary", value) ? std::optional<uint64>(value.Bits) : std::nullopt;
+		return record.IsValid() && View.GetTag(record, "Primary", value)
+			? std::optional<uint64>(value.Bits)
+			: std::nullopt;
 	};
 	using TTypes = std::initializer_list<const reflect::STypeDesc*>;
-	const TTypes descs { test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(), test::TypeDescOf<expecttest::SLoadout>() };
+	const TTypes descs {
+		test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(),
+		test::TypeDescOf<expecttest::SLoadout>()
+	};
 	std::vector<uint8> journaled;
 	{
 		const test::CScopedTestTypes types(descs);
 		ASSERT_TRUE(types.IsRegistered());
 		SRegistryDelta delta = MakeProjectMountDelta();
-		AddDataAsset(delta, "/Project/Weapon.frt", test::CScopedTestTypes::Find<expecttest::SWeapon>(), { MakeIntTag("Damage", 3) });
+		AddDataAsset(
+			delta, "/Project/Weapon.frt", test::CScopedTestTypes::Find<expecttest::SWeapon>(),
+			{ MakeIntTag("Damage", 3) });
 		AddDataAsset(delta, "/Project/Loadout.frt", test::CScopedTestTypes::Find<expecttest::SLoadout>());
 		SEdgeDecl primary = MakePathEdge("/Project/Weapon.frt", EDepFlags::Declared, "Primary");   // a mount path: no tag from the gatherer
 		primary.ExpectedType = test::CScopedTestTypes::Find<expecttest::SWeapon>();
@@ -764,7 +925,8 @@ TEST(RegistryTypeTablesTest, ATextFormReferenceGetsItsTagWhenItsPendingRecordBin
 	const SStoreTypeRefresh refresh = without.RefreshAllTypeTables();
 	EXPECT_GE(refresh.Bound, 2u);
 	EXPECT_TRUE(refresh.StaleFiles.empty()) << "bound with their tags: nothing to analyze";
-	EXPECT_EQ(primaryTag(without.Live()), weaponId) << "binding writes the derived tag: " << registry_test::Dump(without.Live()).CStr();
+	EXPECT_EQ(primaryTag(without.Live()), weaponId)
+		<< "binding writes the derived tag: " << registry_test::Dump(without.Live()).CStr();
 
 	CRegistryStore adopted;
 	const SSnapshotSource sources[] = { SSnapshotSource { written, projectId, false, 0u } };
@@ -772,7 +934,8 @@ TEST(RegistryTypeTablesTest, ATextFormReferenceGetsItsTagWhenItsPendingRecordBin
 	ASSERT_EQ(load.Files.size(), 1u);
 	EXPECT_TRUE(load.bAdoptedInBulk);
 	EXPECT_EQ(adopted.GetPendingCount(), 0u);
-	EXPECT_EQ(primaryTag(adopted.Live()), weaponId) << "the bulk adoption derives it: " << registry_test::Dump(adopted.Live()).CStr();
+	EXPECT_EQ(primaryTag(adopted.Live()), weaponId)
+		<< "the bulk adoption derives it: " << registry_test::Dump(adopted.Live()).CStr();
 	std::filesystem::remove_all(dir, ec);
 }
 
@@ -808,8 +971,11 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTablesOfTypesWithF
 	uint64 weaponA = 0u;
 	uint64 gadgetA = 0u;
 	{
-		const test::CScopedTestTypes types { { test::TypeDescOf<stamptest::SStampedWeapon>(), test::TypeDescOf<stamptest::SPlainGadget>() },
-			"Core-Test.Stamped", MakeStamp(1u) };
+		const test::CScopedTestTypes types {
+			{ test::TypeDescOf<stamptest::SStampedWeapon>(), test::TypeDescOf<stamptest::SPlainGadget>() },
+			"Core-Test.Stamped",
+			MakeStamp(1u)
+		};
 		ASSERT_TRUE(types.IsRegistered());
 		weapon = test::CScopedTestTypes::Find<stamptest::SStampedWeapon>();
 		gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
@@ -822,14 +988,18 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTablesOfTypesWithF
 		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Rifle.frt", "Twice"), 20);
 		const CTypeTable* weaponTable = FindTypeTable(GetTables(store.Live()), weapon);
 		ASSERT_NE(weaponTable, nullptr);
-		EXPECT_EQ(weaponTable->Stamps.Get(EStampConfiguration::Debug), stampOf(1u)) << "the build its tags were gathered with, here";
+		EXPECT_EQ(weaponTable->Stamps.Get(EStampConfiguration::Debug), stampOf(1u))
+			<< "the build its tags were gathered with, here";
 		EXPECT_EQ(weaponTable->Stamps.Count(), 1u);
 		EXPECT_TRUE(FindTypeTable(GetTables(store.Live()), gadget)->Stamps.IsEmpty()) << "no function, no stamp";
 	}
 
 	// The same types from another build of their module: the same TypeIds, a new stamp.
-	const test::CScopedTestTypes types { { test::TypeDescOf<stamptest::SStampedWeapon>(), test::TypeDescOf<stamptest::SPlainGadget>() },
-		"Core-Test.Stamped", MakeStamp(2u) };
+	const test::CScopedTestTypes types {
+		{ test::TypeDescOf<stamptest::SStampedWeapon>(), test::TypeDescOf<stamptest::SPlainGadget>() },
+		"Core-Test.Stamped",
+		MakeStamp(2u)
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	EXPECT_EQ(test::CScopedTestTypes::Find<stamptest::SStampedWeapon>(), weapon);
 	EXPECT_EQ(ComputeTagSchemaHash(weapon), weaponA) << "decision 9: the build is no part of the TagSchemaHash";
@@ -859,6 +1029,7 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTablesOfTypesWithF
 
 // ---------------- Per-configuration CodeStamps (M6 decision 9) ----------------
 
+
 namespace
 {
 hash::SContentHash ToHash (const platform::SCodeStamp& Stamp)
@@ -872,7 +1043,10 @@ hash::SContentHash ToHash (const platform::SCodeStamp& Stamp)
 void RegisterStamped (std::optional<test::CScopedTestTypes>& Types, uint8 Seed)
 {
 	Types.reset();
-	Types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<stamptest::SStampedWeapon>(), test::TypeDescOf<stamptest::SPlainGadget>() },
+	Types.emplace(
+		std::initializer_list<const reflect::STypeDesc*> {
+			test::TypeDescOf<stamptest::SStampedWeapon>(), test::TypeDescOf<stamptest::SPlainGadget>()
+		},
 		"Core-Test.Stamped", MakeStamp(Seed));
 }
 
@@ -902,7 +1076,10 @@ bool WriteProjectSnapshot (const CRegistryView& View, const std::filesystem::pat
 }
 }
 
-TEST(RegistryTypeTablesTest, ATableKeepsOneStampPerConfigurationSoSwitchingConfigurationsReGathersOnceAndOnlyItsOwnPairMoves)
+
+TEST(
+	RegistryTypeTablesTest,
+	ATableKeepsOneStampPerConfigurationSoSwitchingConfigurationsReGathersOnceAndOnlyItsOwnPairMoves)
 {
 	// Decision 9 at store level: a table's (configuration id, CodeStamp) pairs. Development, which never gathered the
 	// weapon, re-gathers it once and adds its pair; Debug, whose pair is still right, re-gathers nothing; a rebuilt module
@@ -941,7 +1118,8 @@ TEST(RegistryTypeTablesTest, ATableKeepsOneStampPerConfigurationSoSwitchingConfi
 	refresh = store.RefreshAllTypeTables();
 	EXPECT_EQ(refresh.Dropped, (std::vector<reflect::TypeId> { weapon }));
 	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(2u)));
-	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Development), ToHash(MakeStamp(1u))) << "only the running configuration's pair moves";
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Development), ToHash(MakeStamp(1u)))
+		<< "only the running configuration's pair moves";
 	store.Commit(MakeStampedContent(weapon, gadget));
 
 	stamps.Set(EStampConfiguration::Development, ToHash(MakeStamp(1u)));   // Development not rebuilt yet
@@ -989,7 +1167,8 @@ TEST(RegistryTypeTablesTest, ASnapshotCarriesEveryConfigurationsStampsAndALoadDr
 	EXPECT_EQ(GetIntTag(development.Live(), "/Project/Box.frt", "Charges"), 3) << "no function: taken";
 	const CTypeTable* table = FindTypeTable(GetTables(development.Live()), weapon);
 	ASSERT_NE(table, nullptr);
-	EXPECT_EQ(table->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(1u))) << "the file's pair, though its table was dropped";
+	EXPECT_EQ(table->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(1u)))
+		<< "the file's pair, though its table was dropped";
 	EXPECT_EQ(table->Stamps.Get(EStampConfiguration::Development), ToHash(MakeStamp(1u)));
 	development.Commit(MakeStampedContent(weapon, gadget));   // the re-gather
 	ASSERT_TRUE(WriteProjectSnapshot(development.Live(), dir.Path / "both.snapshot"));
@@ -1087,18 +1266,29 @@ TEST(RegistryTypeTablesTest, AJournalKeepsTheTagsOfATypeWithFunctionsOnlyForTheC
 	std::vector<uint8> bytes;
 	EncodeRegistryDelta(MakeStampedContent(weapon, gadget), bytes);
 
-	struct SReplay { EStampConfiguration Configuration; uint8 Build; bool bWeaponKeepsTags; };
-	for (const SReplay replay : { SReplay { EStampConfiguration::Debug, 0u, true }, SReplay { EStampConfiguration::Development, 0u, false },
-		SReplay { EStampConfiguration::Debug, 7u, false } })
+	struct SReplay
 	{
-		SCOPED_TRACE(FString::Format("configuration {} build {}", static_cast<int>(replay.Configuration), replay.Build).CStr());
+		EStampConfiguration Configuration;
+		uint8 Build;
+		bool bWeaponKeepsTags;
+	};
+	for (const SReplay replay : {
+		SReplay { EStampConfiguration::Debug, 0u, true },
+		SReplay { EStampConfiguration::Development, 0u, false },
+		SReplay { EStampConfiguration::Debug, 7u, false }
+	})
+	{
+		SCOPED_TRACE(
+			FString::Format("configuration {} build {}", static_cast<int>(replay.Configuration), replay.Build).CStr());
 		stamps.Set(replay.Configuration, replay.Build != 0u ? ToHash(MakeStamp(replay.Build)) : hash::SContentHash {});
 		std::optional<SRegistryDelta> decoded = DecodeRegistryDelta(bytes);
 		ASSERT_TRUE(decoded.has_value());
 		CRegistryStore store;
 		store.Commit(std::move(*decoded));
 		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Rifle.frt", "Twice").has_value(), replay.bWeaponKeepsTags);
-		EXPECT_EQ(HasAnyFlags(GetFlags(store.Live(), "/Project/Rifle.frt"), ERecordFlags::StaleTags), !replay.bWeaponKeepsTags);
+		EXPECT_EQ(
+			HasAnyFlags(GetFlags(store.Live(), "/Project/Rifle.frt"), ERecordFlags::StaleTags),
+			!replay.bWeaponKeepsTags);
 		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Box.frt", "Charges"), 3);
 		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Box.frt"), ERecordFlags::StaleTags));
 	}
@@ -1123,7 +1313,8 @@ TEST(RegistryTypeTablesTest, ATypeWhoseTableTheEngineAndTheProjectSnapshotBothDr
 	const auto engineOnly = std::make_shared<const CMountTable>(CMountTable::Resolve(engineRoots, nullptr));
 	const auto project = std::make_shared<const CMountTable>(tree.Resolve());
 	// One writer start to idle; Check sees it before its ShutDown writes the snapshot.
-	const auto run = [&] (EAssetRegistryOwner Owner, const std::shared_ptr<const CMountTable>& Mounts, const auto& Check)
+	const auto run =
+		[&] (EAssetRegistryOwner Owner, const std::shared_ptr<const CMountTable>& Mounts, const auto& Check)
 	{
 		SAssetRegistryDesc desc;
 		desc.Mounts = Mounts;
@@ -1133,24 +1324,33 @@ TEST(RegistryTypeTablesTest, ATypeWhoseTableTheEngineAndTheProjectSnapshotBothDr
 		CAssetRegistry registry(std::move(desc));
 		registry.Start();
 		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-		ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(60)));
 		Check(registry);
 		registry.ShutDown();
 	};
-	run(EAssetRegistryOwner::Engine, engineOnly, [] (const CAssetRegistry& Registry) { EXPECT_EQ(Registry.GetCounters().Analyzed, 1u); });
+	run(EAssetRegistryOwner::Engine, engineOnly,
+		[] (const CAssetRegistry& Registry) { EXPECT_EQ(Registry.GetCounters().Analyzed, 1u); });
 	run(EAssetRegistryOwner::Project, project, [] (const CAssetRegistry& Registry)
 	{
-		EXPECT_EQ(Registry.GetCounters().Analyzed, 1u) << "the Engine snapshot was loaded: only the project's file is new";
+		EXPECT_EQ(Registry.GetCounters().Analyzed, 1u)
+			<< "the Engine snapshot was loaded: only the project's file is new";
 	});
 
-	const code_stamp_test::CScopedCodeStamps stamps(GetStampConfiguration(), {}, { { FString("frt.InputAction"), code_stamp_test::MakeTestStamp(77u) } });
+	const code_stamp_test::CScopedCodeStamps stamps(
+		GetStampConfiguration(), {}, { { FString("frt.InputAction"), code_stamp_test::MakeTestStamp(77u) } });
 	run(EAssetRegistryOwner::Project, project, [] (const CAssetRegistry& Registry)
 	{
 		const std::span<const SSnapshotFileReport> reports = Registry.GetSnapshotReports();
 		ASSERT_EQ(reports.size(), 2u);
 		for (const SSnapshotFileReport& report : reports)
 		{
-			EXPECT_EQ(report.StampDroppedTypeTables, (std::vector<FString> { "frt.InputAction" })) << FString::FromPath(report.Path).CStr();
+			EXPECT_EQ(report.StampDroppedTypeTables, (std::vector<FString> { "frt.InputAction" }))
+				<< FString::FromPath(report.Path).CStr();
 		}
 		EXPECT_EQ(Registry.GetCounters().TypeTablesStampDropped, 2u);
 		EXPECT_EQ(Registry.GetCounters().Analyzed, 2u) << "the records of both mounts gathered again";
@@ -1207,7 +1407,8 @@ TEST(RegistryTypeTablesTest, AQueryReadsTheColumnsOfTheViewsTableWhateverOrderTh
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId ordered = test::CScopedTestTypes::Find<stamptest::SOrderedB>();
 	ASSERT_EQ(*FindTagKey(ordered, "Damage"), 1u) << "the registry's order moved";
-	ASSERT_EQ(TableKeys(store.Live(), ordered), (std::vector<FString> { "Damage", "Speed" })) << "the view's table did not";
+	ASSERT_EQ(TableKeys(store.Live(), ordered), (std::vector<FString> { "Damage", "Speed" }))
+		<< "the view's table did not";
 
 	const CRegistryView& view = store.Live();
 	const auto pathOf = [&] (SRecordId Record)
@@ -1229,11 +1430,14 @@ TEST(RegistryTypeTablesTest, AQueryReadsTheColumnsOfTheViewsTableWhateverOrderTh
 TEST(RegistryTypeTablesTest, TheImportFactsTypesKeepTheM4KeysAndTheirTablesAreMadeWithTheirFirstRecord)
 {
 	CRegistryStore store;
-	EXPECT_EQ(FindTypeTable(GetTables(store.Live()), reflect::core_types::Get().Texture), nullptr) << "an empty store has no tables";
+	EXPECT_EQ(FindTypeTable(GetTables(store.Live()), reflect::core_types::Get().Texture), nullptr)
+		<< "an empty store has no tables";
 	SRegistryDelta delta = MakeMountsDelta();
 	AddTexture(delta, "/Project/Rock.png", 32, 16);
 	store.Commit(std::move(delta));
-	EXPECT_EQ(TableKeys(store.Live(), reflect::core_types::Get().Texture), (std::vector<FString> { "Width", "Height", "Channels", "HasAlpha" }));
+	EXPECT_EQ(
+		TableKeys(store.Live(), reflect::core_types::Get().Texture),
+		(std::vector<FString> { "Width", "Height", "Channels", "HasAlpha" }));
 	EXPECT_EQ(GetIntTag(store.Live(), "/Project/Rock.png", "height"), 16);
 	const CTypeTable* table = FindTypeTable(GetTables(store.Live()), reflect::core_types::Get().Texture);
 	ASSERT_NE(table, nullptr);
@@ -1272,7 +1476,8 @@ TEST(RegistryTypeTablesTest, RecordsOfATypeThisProcessLacksKeepTheirTagsUntilItR
 	EXPECT_EQ(data.Type, reflect::core_types::Get().Unknown);
 	EXPECT_TRUE(HasAllFlags(data.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(store.GetPendingCount(), 2u);
-	EXPECT_TRUE(Dump(store.Live()).View().Contains("type=StampTest.Gadget assetType=frt.DataAsset")) << "the dump names what it waits for";
+	EXPECT_TRUE(Dump(store.Live()).View().Contains("type=StampTest.Gadget assetType=frt.DataAsset"))
+		<< "the dump names what it waits for";
 	EXPECT_TRUE(Dump(store.Live()).View().Contains("tag Charges = 7"));
 	// Still unknown: nothing binds.
 	EXPECT_EQ(store.RefreshAllTypeTables().Bound, 0u);
@@ -1329,7 +1534,8 @@ TEST(RegistryTypeTablesTest, APendingEntryKeepsTheFlagsItWasStoredWithWhenItsTyp
 	store.Commit(std::move(delta));
 	for (const FStringView path : { FStringView("/Project/Stale.frt"), FStringView("/Project/Clean.frt") })
 	{
-		EXPECT_TRUE(HasAllFlags(GetFlags(store.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags)) << FString(path).CStr();
+		EXPECT_TRUE(HasAllFlags(GetFlags(store.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags))
+			<< FString(path).CStr();
 	}
 	EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.gltf"), ERecordFlags::StaleTags));
 
@@ -1337,12 +1543,17 @@ TEST(RegistryTypeTablesTest, APendingEntryKeepsTheFlagsItWasStoredWithWhenItsTyp
 	const reflect::TypeId gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
 	const SStoreTypeRefresh refresh = store.RefreshAllTypeTables();
 	EXPECT_EQ(refresh.Bound, 3u);
-	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Stale.frt" })) << "stored stale: analyzed like any stale record";
+	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Stale.frt" }))
+		<< "stored stale: analyzed like any stale record";
 	EXPECT_EQ(GetType(store.Live(), "/Project/Stale.frt"), gadget);
-	EXPECT_EQ(GetFlags(store.Live(), "/Project/Stale.frt") & (ERecordFlags::Schemaless | ERecordFlags::StaleTags), ERecordFlags::StaleTags);
+	EXPECT_EQ(
+		GetFlags(store.Live(), "/Project/Stale.frt") & (ERecordFlags::Schemaless | ERecordFlags::StaleTags),
+		ERecordFlags::StaleTags);
 	EXPECT_EQ(GetIntTag(store.Live(), "/Project/Stale.frt", "Charges"), 4) << "its tags kept until it is analyzed";
-	EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Clean.frt"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
-	EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.gltf"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	EXPECT_FALSE(
+		HasAnyFlags(GetFlags(store.Live(), "/Project/Clean.frt"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	EXPECT_FALSE(
+		HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.gltf"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	SAssetData lid;
 	ASSERT_TRUE(store.Live().GetRecord(FindRecord(store.Live(), "/Project/Crate.gltf#part:Lid"), lid));
 	EXPECT_EQ(lid.Type, gadget);
@@ -1360,7 +1571,7 @@ TEST(RegistryTypeTablesTest, AProcessWithoutATypeWritesItsTableBackAsItReadItSoT
 		const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SKeyed>() };
 		const reflect::TypeId keyed = test::CScopedTestTypes::Find<stamptest::SKeyed>();
 		SRegistryDelta delta = MakeProjectMountDelta();
-		AddDataAsset(delta, "/Project/A.frt", keyed, { MakeIntTag("Beta", 20) });                       // Beta alone, first
+		AddDataAsset(delta, "/Project/A.frt", keyed, { MakeIntTag("Beta", 20) });                          // Beta alone, first
 		AddDataAsset(delta, "/Project/B.frt", keyed, { MakeIntTag("Alpha", 1), MakeIntTag("Beta", 2) });   // no record has Gamma
 		first.Commit(std::move(delta));
 		CRegistryStore check;
@@ -1396,11 +1607,14 @@ TEST(RegistryTypeTablesTest, AProcessWithoutATypeWritesItsTableBackAsItReadItSoT
 		EXPECT_EQ(direct.GetPendingCount(), 0u);
 		for (const FStringView path : { FStringView("/Project/A.frt"), FStringView("/Project/B.frt") })
 		{
-			EXPECT_FALSE(HasAnyFlags(GetFlags(direct.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags)) << FString(path).CStr();
+			EXPECT_FALSE(HasAnyFlags(GetFlags(direct.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags))
+				<< FString(path).CStr();
 		}
 		EXPECT_EQ(GetIntTag(direct.Live(), "/Project/A.frt", "Beta"), 20);
 		EXPECT_EQ(GetIntTag(direct.Live(), "/Project/B.frt", "Alpha"), 1);
-		EXPECT_EQ(TableKeys(direct.Live(), test::CScopedTestTypes::Find<stamptest::SKeyed>()), (std::vector<FString> { "Alpha", "Beta", "Gamma" }));
+		EXPECT_EQ(
+			TableKeys(direct.Live(), test::CScopedTestTypes::Find<stamptest::SKeyed>()),
+			(std::vector<FString> { "Alpha", "Beta", "Gamma" }));
 	}
 }
 
@@ -1434,7 +1648,8 @@ TEST(RegistryTypeTablesTest, AnEntryOfATypeWithNoKeysBindsWhateverHashItsSnapsho
 	EXPECT_EQ(refresh.Bound, 1u);
 	EXPECT_TRUE(refresh.StaleFiles.empty()) << "nothing to gather";
 	EXPECT_EQ(GetType(pending.Live(), "/Project/Box.frt"), test::CScopedTestTypes::Find<stamptest::SKeyless>());
-	EXPECT_FALSE(HasAnyFlags(GetFlags(pending.Live(), "/Project/Box.frt"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	EXPECT_FALSE(
+		HasAnyFlags(GetFlags(pending.Live(), "/Project/Box.frt"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 }
 
 TEST(RegistryTypeTablesTest, ARefreshComparesOnlyTheTypesItIsGivenAndMakesARevisionOnlyWhenSomethingChanged)
@@ -1489,7 +1704,8 @@ TEST(RegistryTypeTablesTest, BulkAdoptionMakesTablesOnlyForTheTypesItsRecordsHav
 	CRegistryStore adopted;
 	ASSERT_TRUE(RoundTrip(first.Live(), adopted, dir.Path / "adopted.snapshot"));
 	EXPECT_NE(FindTypeTable(GetTables(adopted.Live()), gadget), nullptr);
-	EXPECT_EQ(FindTypeTable(GetTables(adopted.Live()), reflect::core_types::Get().Texture), nullptr) << "no texture record, no table";
+	EXPECT_EQ(FindTypeTable(GetTables(adopted.Live()), reflect::core_types::Get().Texture), nullptr)
+		<< "no texture record, no table";
 	EXPECT_EQ(Dump(adopted.Live()), Dump(first.Live()));
 }
 
@@ -1563,7 +1779,12 @@ TEST(RegistryTypeTablesTest, ARegistryLeavesARecordOfATypeItLacksUnanalyzedAndBi
 	CAssetRegistry registry(makeDesc());
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(30)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(30)));
 	EXPECT_EQ(registry.GetCounters().Analyzed, 0u) << "the waiting record is not analyzed";
 	EXPECT_EQ(SAssetRegistryTestAccess::GetStore(registry).GetPendingCount(), 1u);
 	EXPECT_EQ(GetType(registry.Live(), path), reflect::core_types::Get().Unknown);
@@ -1580,13 +1801,19 @@ TEST(RegistryTypeTablesTest, ARegistryLeavesARecordOfATypeItLacksUnanalyzedAndBi
 	EXPECT_EQ(GetIntTag(registry.Live(), path, "Charges"), 7);
 	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(registry.GetRevision(), registry.Live().GetRevision()) << "the bind is published";
-	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(30)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(30)));
 	EXPECT_EQ(registry.GetCounters().Analyzed, 0u);
 	registry.ShutDown();
 }
 
 
 // ---------------- The module barrier's pool drain and the registry's own work ----------------
+
 
 namespace
 {
@@ -1606,14 +1833,24 @@ int RunRegistryDrainChild (std::span<const FString> /*Arguments*/)
 	constexpr uint32 FileCount = 12u;
 	for (uint32 i = 0u; i < FileCount; ++i)
 	{
-		tree.WriteProjectContent(FString::Format("Тека {}/IA_{}.frtinputaction", i % 3u, i).View(),
+		tree.WriteProjectContent(
+			FString::Format("Тека {}/IA_{}.frtinputaction", i % 3u, i).View(),
 			FString::Format("version: 1\naction: IA_{}\ntype: Button\n", i).View());
 	}
 	static const uint8 fakeImage[16] = {};
 	const platform::SModuleImage image { fakeImage, fakeImage + sizeof(fakeImage) };
-	struct SRun { const char* Name; bool bBlocked; bool bReload; };
-	for (const SRun run : { SRun { "cold-blocked-reload", true, true }, SRun { "cold-ran-unload", false, false },
-		SRun { "warm-blocked-unload", true, false }, SRun { "warm-ran-reload", false, true } })
+	struct SRun
+	{
+		const char* Name;
+		bool bBlocked;
+		bool bReload;
+	};
+	for (const SRun run : {
+		SRun { "cold-blocked-reload", true, true },
+		SRun { "cold-ran-unload", false, false },
+		SRun { "warm-blocked-unload", true, false },
+		SRun { "warm-ran-reload", false, true }
+	})
 	{
 		jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = run.bBlocked ? 1u : 2u });
 		std::atomic<bool> bBlocking = false;
@@ -1662,11 +1899,17 @@ int RunRegistryDrainChild (std::span<const FString> /*Arguments*/)
 			platform::NotifyModuleLoaded(platform::SModuleLoadInfo { image, {} });
 		}
 		const bool bScanned = registry.WaitForInitialScan(30.0);
-		const bool bIdle = test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(30));
+		const bool bIdle = test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(30));
 		uint32 records = 0u;
 		registry.Live().ForEachRecord([&] (SRecordId) { ++records; });
-		std::printf("%s ready-after-barrier %d scanned %d idle %d records %u\n", run.Name, bReadyAfter ? 1 : 0, bScanned ? 1 : 0,
-			bIdle ? 1 : 0, records);
+		std::printf(
+			"%s ready-after-barrier %d scanned %d idle %d records %u\n", run.Name, bReadyAfter ? 1 : 0,
+			bScanned ? 1 : 0, bIdle ? 1 : 0, records);
 		std::fflush(stdout);
 		registry.ShutDown();
 		std::printf("%s shut down\n", run.Name);
@@ -1678,24 +1921,29 @@ int RunRegistryDrainChild (std::span<const FString> /*Arguments*/)
 const bool bRegistryDrainChildRegistered = test::RegisterChildMode("registry-drain", &RunRegistryDrainChild);
 }
 
+
 TEST(RegistryTypeTablesTest, AModuleBarrierThatDrainsThePoolLosesNoneOfTheRegistrysScansOrItsSnapshotLoad)
 {
 	// No gate waits for the registry: it is a module-release listener whose pool work survives a drain (§6.7). A hang
 	// would end in the child's kill and this test's failure.
 	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "registry-drain" };
-	const test::SProcessResult result = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
-	ASSERT_EQ(result.ExitCode, 0) << "a registry did not finish after the drain (killed after 120 s): " << result.Output.CStr()
-		<< result.Errors.CStr();
-	EXPECT_EQ(result.Output.Replace("\r\n", "\n"),
+	const test::SProcessResult result =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
+	ASSERT_EQ(result.ExitCode, 0) << "a registry did not finish after the drain (killed after 120 s): "
+		<< result.Output.CStr() << result.Errors.CStr();
+	EXPECT_EQ(
+		result.Output.Replace("\r\n", "\n"),
 		"cold-blocked-reload ready-after-barrier 0 scanned 1 idle 1 records 12\ncold-blocked-reload shut down\n"
 		"cold-ran-unload ready-after-barrier 0 scanned 1 idle 1 records 12\ncold-ran-unload shut down\n"
 		"warm-blocked-unload ready-after-barrier 0 scanned 1 idle 1 records 12\nwarm-blocked-unload shut down\n"
-		"warm-ran-reload ready-after-barrier 0 scanned 1 idle 1 records 12\nwarm-ran-reload shut down\n") << result.Errors.CStr();
+		"warm-ran-reload ready-after-barrier 0 scanned 1 idle 1 records 12\nwarm-ran-reload shut down\n")
+		<< result.Errors.CStr();
 }
 
 
 #if !FRT_MONOLITHIC
 // ---------------- Core-TestGame (Debug and Development) ----------------
+
 
 namespace
 {
@@ -1705,14 +1953,17 @@ using namespace frt::test_game;
 {
 	std::error_code ec;
 	const std::filesystem::path file = GetModuleFile(GetTestBinariesDir(), ModuleName);
-	return std::filesystem::is_regular_file(file, ec) ? ::testing::AssertionSuccess()
-		: (::testing::AssertionFailure() << FString::FromPath(file).CStr() << " is not built: build Core-TestGame (it builds with Core-Test)");
+	return std::filesystem::is_regular_file(file, ec)
+		? ::testing::AssertionSuccess()
+		: (::testing::AssertionFailure() << FString::FromPath(file).CStr()
+			<< " is not built: build Core-TestGame (it builds with Core-Test)");
 }
 
 reflect::TypeId FindType (FStringView Name)
 {
 	return reflect::CTypeRegistry::Get().Find(Name).Type;
 }
+
 
 // What CAssetRegistry::OnModuleLoaded does to its store (AssetRegistry.cpp), for a store a test drives on its own.
 class CStoreTypeListener final : public platform::IModuleReleaseListener
@@ -1724,7 +1975,7 @@ public:
 		bAdded = platform::AddModuleReleaseListener(*this);
 	}
 
-	~CStoreTypeListener () override
+	virtual ~CStoreTypeListener () override
 	{
 		if (bAdded)
 		{
@@ -1732,9 +1983,12 @@ public:
 		}
 	}
 
-	void OnModuleRelease (platform::EModuleReleasePhase /*Phase*/, const platform::SModuleImage& /*Image*/) override {}
+	virtual void OnModuleRelease (
+		platform::EModuleReleasePhase /*Phase*/,
+		const platform::SModuleImage& /*Image*/) override
+	{}
 
-	void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override
+	virtual void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override
 	{
 		std::vector<reflect::TypeId> changed;
 		std::vector<reflect::TypeId> gone;
@@ -1754,6 +2008,7 @@ public:
 	bool bAdded = false;
 };
 
+
 /**
  * The typed fixture of Core-TestGame's types: a weapon data asset with three tags and two typed edges (a texture and a
  * name target), an ammo table with two rows, the texture it names. TypeIds come from the registry now, so the same
@@ -1761,7 +2016,8 @@ public:
  */
 SRegistryDelta MakeTypedContent ()
 {
-	const reflect::TypeId weapon = FindType(WeaponTypeName) != reflect::InvalidTypeId ? FindType(WeaponTypeName) : FindType(BlasterTypeName);
+	const reflect::TypeId weapon =
+		FindType(WeaponTypeName) != reflect::InvalidTypeId ? FindType(WeaponTypeName) : FindType(BlasterTypeName);
 	const reflect::TypeId row = FindType(AmmoRowTypeName);
 	SRegistryDelta delta = MakeProjectMountDelta();
 	AddTexture(delta, "/Project/Textures/Rifle.png");
@@ -1790,8 +2046,10 @@ SRegistryDelta MakeTypedContent ()
 	delta.FileUpserts.push_back(MakeFile("/Project/Data/Ammo.frt"));
 	SRecordUpsert table = MakeRecord("/Project/Data/Ammo.frt", reflect::core_types::Get().DataTable, "Document");
 	table.AssetType = EAssetTypeIndex::DataTable;
-	for (const auto& [key, damage, caliber] : { std::tuple(FStringView("Rifle556"), 12, FStringView("5.56")),
-		std::tuple(FStringView("Pistol9"), 8, FStringView("9mm")) })
+	for (const auto& [key, damage, caliber] : {
+		std::tuple(FStringView("Rifle556"), 12, FStringView("5.56")),
+		std::tuple(FStringView("Pistol9"), 8, FStringView("9mm"))
+	})
 	{
 		SSubEntryDecl sub;
 		sub.Label = FString(key);
@@ -1805,6 +2063,7 @@ SRegistryDelta MakeTypedContent ()
 	delta.RecordUpserts.push_back(std::move(table));
 	return delta;
 }
+
 
 // The variant's module loaded through CGameModule with the core release listener (what CEngine registers).
 struct SModuleHarness
@@ -1827,8 +2086,9 @@ struct SModuleHarness
 		}
 		if (Module.GetRefusedTypeCount() != 0u)
 		{
-			return ::testing::AssertionFailure() << Module.GetRefusedTypeCount() << " type(s) refused: "
-				<< FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
+			return ::testing::AssertionFailure()
+				<< Module.GetRefusedTypeCount()
+				<< " type(s) refused: " << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 		}
 		return ::testing::AssertionSuccess();
 	}
@@ -1838,6 +2098,7 @@ struct SModuleHarness
 	const CCoreModuleReleaseListener Core;
 	CGameModule Module;
 };
+
 
 /**
  * The rename step of AReloadReGathersExactlyTheTypesWhoseTagSchemaChanged, in a child process. Once TestGame.Blaster
@@ -1865,7 +2126,8 @@ int RunTypeRenameChild (std::span<const FString> Arguments)
 	{
 		return 4;
 	}
-	std::printf("blaster-is-weapon=%d old-name-is-weapon=%d dropped=%u damage=%lld row-drops=%u\n",
+	std::printf(
+		"blaster-is-weapon=%d old-name-is-weapon=%d dropped=%u damage=%lld row-drops=%u\n",
 		FindType(BlasterTypeName) == weapon ? 1 : 0, FindType(WeaponTypeName) == weapon ? 1 : 0,
 		static_cast<unsigned>(listener.Last.Dropped.size()),
 		static_cast<long long>(GetIntTag(store.Live(), "/Project/Data/Rifle.frt", "Damage").value_or(-1)),
@@ -1875,6 +2137,7 @@ int RunTypeRenameChild (std::span<const FString> Arguments)
 
 const bool bTypeRenameChildRegistered = test::RegisterChildMode("registry-type-rename", &RunTypeRenameChild);
 }
+
 
 TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAndItsCoreStructsStayCores)
 {
@@ -1895,25 +2158,32 @@ TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAn
 	// One reference per Core asset type that has a reflected type, each target resolved by name to Core's TypeId.
 	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
 	const std::pair<FStringView, reflect::TypeId> expected[] = {
-		{ "Icon", core.Texture }, { "Model", core.Model }, { "Mesh", core.Mesh }, { "Material", core.Material }, { "Raw", core.Raw },
-		{ "Unknown", core.Unknown }, { "InputMap", core.InputActionMap }, { "InputAction", core.InputAction }, { "Table", core.DataTable },
-		{ "Ammo", row }, { "SpareAmmo", row } };
+		{ "Icon", core.Texture },
+		{ "Model", core.Model },
+		{ "Mesh", core.Mesh },
+		{ "Material", core.Material },
+		{ "Raw", core.Raw },
+		{ "Unknown", core.Unknown },
+		{ "InputMap", core.InputActionMap },
+		{ "InputAction", core.InputAction },
+		{ "Table", core.DataTable },
+		{ "Ammo", row },
+		{ "SpareAmmo", row }
+	};
 	for (const auto& [path, target] : expected)
 	{
-		const auto found = std::find_if(info.References.begin(), info.References.end(), [&] (const reflect::SReferenceInfo& Reference)
-		{
-			return Reference.Path == path;
-		});
+		const auto found = std::find_if(
+			info.References.begin(), info.References.end(),
+			[&] (const reflect::SReferenceInfo& Reference) { return Reference.Path == path; });
 		ASSERT_NE(found, info.References.end()) << FString(path).CStr();
 		EXPECT_EQ(found->Target, target) << FString(path).CStr();
 	}
 	// Each reference kind once: hard and soft asset references, hard and soft row references.
 	const auto kindOf = [&] (FStringView Path)
 	{
-		const auto found = std::find_if(info.References.begin(), info.References.end(), [&] (const reflect::SReferenceInfo& Reference)
-		{
-			return Reference.Path == Path;
-		});
+		const auto found = std::find_if(
+			info.References.begin(), info.References.end(),
+			[&] (const reflect::SReferenceInfo& Reference) { return Reference.Path == Path; });
 		return found != info.References.end() ? found->Kind : reflect::EKind::Bool;
 	};
 	EXPECT_EQ(kindOf("Icon"), reflect::EKind::AssetRef);
@@ -1948,8 +2218,10 @@ TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAn
 	const platform::SModuleImage image = harness.Module.GetImage();
 	harness.Module.Unload();
 	EXPECT_FALSE(registry.IsBound(weapon));
-	for (const reflect::TypeId type : { transform, color, core.Unknown, core.Raw, core.Texture, core.Model, core.Mesh, core.Material,
-		core.InputActionMap, core.InputAction, core.DataTable })
+	for (const reflect::TypeId type : {
+		transform, color, core.Unknown, core.Raw, core.Texture, core.Model, core.Mesh, core.Material,
+		core.InputActionMap, core.InputAction, core.DataTable
+	})
 	{
 		EXPECT_TRUE(registry.IsBound(type)) << FString(GetTypeName(type)).CStr();
 		EXPECT_NE(reflect::CTypeRegistry::Get().GetDefaultInstance(type), nullptr) << FString(GetTypeName(type)).CStr();
@@ -1983,7 +2255,9 @@ TEST(RegistryTypeTablesTest, AReloadReGathersExactlyTheTypesWhoseTagSchemaChange
 	const auto damageOffset = [] (reflect::TypeId Type)
 	{
 		const reflect::STypeInfo& info = *reflect::CTypeRegistry::Get().Get(Type);
-		const auto found = std::find_if(info.Fields.begin(), info.Fields.end(), [] (const reflect::SFieldInfo& Field) { return Field.Name == "Damage"; });
+		const auto found = std::find_if(
+			info.Fields.begin(), info.Fields.end(),
+			[] (const reflect::SFieldInfo& Field) { return Field.Name == "Damage"; });
 		return found != info.Fields.end() ? found->Offset : ~0u;
 	};
 	const uint32 baseOffset = damageOffset(weapon);
@@ -2017,16 +2291,19 @@ TEST(RegistryTypeTablesTest, AReloadReGathersExactlyTheTypesWhoseTagSchemaChange
 
 	// Renamed: the type rebinds its TypeId through FormerTypeNames; no type name enters the TagSchemaHash, so records and
 	// tags stay. In a child process (RunTypeRenameChild says why), from base.
-	const test::SProcessResult renamed = test::RunProcess(platform::GetExecutablePath(),
+	const test::SProcessResult renamed = test::RunProcess(
+		platform::GetExecutablePath(),
 		std::vector<FString> { FString(test::ChildModeSwitch) + "registry-type-rename" });
 	ASSERT_EQ(renamed.ExitCode, 0) << renamed.Output.CStr() << renamed.Errors.CStr();
-	EXPECT_TRUE(renamed.Output.View().Contains("blaster-is-weapon=1 old-name-is-weapon=1 dropped=0 damage=10 row-drops=0"))
+	EXPECT_TRUE(
+		renamed.Output.View().Contains("blaster-is-weapon=1 old-name-is-weapon=1 dropped=0 damage=10 row-drops=0"))
 		<< "the old name finds the renamed type, whose TypeId it rebinds: " << renamed.Output.CStr();
 
 	// Unloaded for good: the module's types are gone, their records keep their tags and become StaleTags.
 	harness.Module.Unload();
 	EXPECT_TRUE(store.IsTypeTableBound(row)) << "only CAssetRegistry unbinds tables (this test's listener does not)";
 }
+
 
 // A listener added after the registry: whether the registry's store has the type's table bound at ReleaseModule.
 class CTableBoundProbe final : public platform::IModuleReleaseListener
@@ -2039,7 +2316,7 @@ public:
 		bAdded = platform::AddModuleReleaseListener(*this);
 	}
 
-	~CTableBoundProbe () override
+	virtual ~CTableBoundProbe () override
 	{
 		if (bAdded)
 		{
@@ -2047,7 +2324,7 @@ public:
 		}
 	}
 
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
 	{
 		if (Phase == platform::EModuleReleasePhase::ReleaseModule)
 		{
@@ -2055,13 +2332,14 @@ public:
 		}
 	}
 
-	void OnModuleLoaded (const platform::SModuleLoadInfo& /*Info*/) override {}
+	virtual void OnModuleLoaded (const platform::SModuleLoadInfo& /*Info*/) override {}
 
 	const CRegistryStore& Store;
 	const reflect::TypeId Type;
 	bool bBoundAtReleaseModule = true;
 	bool bAdded = false;
 };
+
 
 TEST(RegistryTypeTablesTest, TheRegistryUnbindsRebindsAndReGathersAModulesTypeTablesAcrossItsReloads)
 {
@@ -2119,7 +2397,8 @@ TEST(RegistryTypeTablesTest, TheRegistryUnbindsRebindsAndReGathersAModulesTypeTa
 	EXPECT_FALSE(store.IsTypeTableBound(weapon));
 	EXPECT_FALSE(store.IsTypeTableBound(row));
 	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Rifle.frt"), ERecordFlags::StaleTags));
-	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Ammo.frt"), ERecordFlags::StaleTags)) << "its rows' type went";
+	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Ammo.frt"), ERecordFlags::StaleTags))
+		<< "its rows' type went";
 	EXPECT_EQ(GetIntTag(registry.Live(), "/Project/Data/Rifle.frt", "Damage"), 10);
 	EXPECT_EQ(registry.GetRevision(), store.GetRevision());
 
@@ -2160,9 +2439,12 @@ int RunTypeRemapChild (std::span<const FString> Arguments)
 	}
 	const auto writeText = [&] (FStringView Name, const FString& Text)
 	{
-		return platform::WriteFileBytes(dir / Name.ToPath(), std::span<const uint8>(reinterpret_cast<const uint8*>(Text.GetData()), Text.Len()));
+		return platform::WriteFileBytes(
+			dir / Name.ToPath(), std::span<const uint8>(reinterpret_cast<const uint8*>(Text.GetData()), Text.Len()));
 	};
-	std::printf("weapon=%u row=%u\n", static_cast<unsigned>(FindType(WeaponTypeName)), static_cast<unsigned>(FindType(AmmoRowTypeName)));
+	std::printf(
+		"weapon=%u row=%u\n", static_cast<unsigned>(FindType(WeaponTypeName)),
+		static_cast<unsigned>(FindType(AmmoRowTypeName)));
 	CRegistryStore store;
 	if (bWrite)
 	{
@@ -2183,7 +2465,8 @@ int RunTypeRemapChild (std::span<const FString> Arguments)
 	{
 		return 6;
 	}
-	std::printf("dropped=%u stale=%u pending=%u\n", static_cast<unsigned>(load.Files[0].DroppedTypeTables.size()),
+	std::printf(
+		"dropped=%u stale=%u pending=%u\n", static_cast<unsigned>(load.Files[0].DroppedTypeTables.size()),
 		load.Files[0].StaleRecords, store.GetPendingCount());
 	if (!writeText(FString::Format("{}.txt", variant).View(), Dump(store.Live())))
 	{
@@ -2200,7 +2483,8 @@ int RunTypeRemapChild (std::span<const FString> Arguments)
 			return 8;
 		}
 		const SStoreTypeRefresh bind = store.RefreshAllTypeTables();
-		std::printf("after-module regathered=%u bound=%u pending=%u\n", static_cast<unsigned>(bind.Dropped.size()), bind.Bound,
+		std::printf(
+			"after-module regathered=%u bound=%u pending=%u\n", static_cast<unsigned>(bind.Dropped.size()), bind.Bound,
 			store.GetPendingCount());
 		if (!writeText("none-bound.txt", Dump(store.Live())))
 		{
@@ -2215,7 +2499,9 @@ const bool bTypeRemapChildRegistered = test::RegisterChildMode("registry-type-re
 FString ReadText (const std::filesystem::path& Path)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path);
-	return bytes ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+	return bytes
+		? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+		: FString();
 }
 
 FString ReplaceAll (FString Text, FStringView From, FStringView To)
@@ -2242,8 +2528,10 @@ TEST(RegistryTypeTablesTest, ASnapshotWrittenUnderOneTypeNumberingLoadsByNameUnd
 	ASSERT_TRUE(std::filesystem::create_directories(dir, ec));
 	const auto run = [&] (FStringView Variant, FStringView Role)
 	{
-		const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "registry-type-remap", FString(Variant), FString::FromPath(dir),
-			FString(Role) };
+		const std::vector<FString> arguments = {
+			FString(test::ChildModeSwitch) + "registry-type-remap", FString(Variant), FString::FromPath(dir),
+			FString(Role)
+		};
 		return test::RunProcess(platform::GetExecutablePath(), arguments);
 	};
 
@@ -2256,7 +2544,8 @@ TEST(RegistryTypeTablesTest, ASnapshotWrittenUnderOneTypeNumberingLoadsByNameUnd
 	const test::SProcessResult insert = run("insert", "read");
 	ASSERT_EQ(insert.ExitCode, 0) << insert.Output.CStr() << insert.Errors.CStr();
 	const FString firstLine = FString(base.Output.View().SplitFirst('\n').Left);
-	ASSERT_NE(FString(insert.Output.View().SplitFirst('\n').Left), firstLine) << "the insert variant did not move the TypeIds: vacuous";
+	ASSERT_NE(FString(insert.Output.View().SplitFirst('\n').Left), firstLine)
+		<< "the insert variant did not move the TypeIds: vacuous";
 	EXPECT_TRUE(insert.Output.View().Contains("dropped=0 stale=0 pending=0")) << insert.Output.CStr();
 	EXPECT_TRUE(insert.Output.View().Contains("regathered=0 bound=0")) << insert.Output.CStr();
 	EXPECT_EQ(ReadText(dir / "insert.txt"), baseDump) << "tags, edges and type names equal";
@@ -2267,9 +2556,13 @@ TEST(RegistryTypeTablesTest, ASnapshotWrittenUnderOneTypeNumberingLoadsByNameUnd
 	ASSERT_EQ(renamed.ExitCode, 0) << renamed.Output.CStr() << renamed.Errors.CStr();
 	EXPECT_TRUE(renamed.Output.View().Contains("dropped=0 stale=0 pending=0")) << renamed.Output.CStr();
 	const FString renamedDump = ReadText(dir / "renamed.txt");
-	EXPECT_TRUE(renamedDump.View().Contains("type=TestGame.Blaster assetType=frt.DataAsset importer=Document status=Analyzed "
-		"stamp=0000000000000000 cook=Auto chunk=0 flags=Primary|LoadedThroughRedirect")) << renamedDump.CStr();
-	EXPECT_EQ(ReplaceAll(ReplaceAll(renamedDump, "|LoadedThroughRedirect", ""), "TestGame.Blaster", "TestGame.Weapon"), baseDump);
+	EXPECT_TRUE(
+		renamedDump.View().Contains("type=TestGame.Blaster assetType=frt.DataAsset importer=Document status=Analyzed "
+			"stamp=0000000000000000 cook=Auto chunk=0 flags=Primary|LoadedThroughRedirect"))
+		<< renamedDump.CStr();
+	EXPECT_EQ(
+		ReplaceAll(ReplaceAll(renamedDump, "|LoadedThroughRedirect", ""), "TestGame.Blaster", "TestGame.Weapon"),
+		baseDump);
 
 	// No module: the records wait Schemaless | StaleTags with their tags kept; the module registering binds them.
 	const test::SProcessResult none = run("none", "read");
@@ -2303,6 +2596,7 @@ void BlockOnceInModule (FStringView /*MountPath*/)
 	}
 }
 
+
 // Releases the gate from another thread once the barrier's Gate phase ran (or after 10 s, failing the test).
 class CGateReleaser final : public platform::IModuleReleaseListener
 {
@@ -2323,7 +2617,7 @@ public:
 		});
 	}
 
-	~CGateReleaser () override
+	virtual ~CGateReleaser () override
 	{
 		Gate.Release.store(true);
 		Thread.join();
@@ -2333,7 +2627,7 @@ public:
 		}
 	}
 
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
 	{
 		if (Phase == platform::EModuleReleasePhase::Gate)
 		{
@@ -2348,6 +2642,7 @@ public:
 	bool bAdded = false;
 };
 
+
 TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItCutShortAgain)
 {
 	ASSERT_TRUE(IsTestGameBuilt());
@@ -2357,7 +2652,9 @@ TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItC
 	constexpr uint32 FileCount = 6u;
 	for (uint32 i = 0u; i < FileCount; ++i)
 	{
-		tree.WriteProjectContent(FString::Format("Input/IA_Дія{}.frtinputaction", i).View(), FString::Format("version: 1\naction: IA_{}\ntype: Button\n", i).View());
+		tree.WriteProjectContent(
+			FString::Format("Input/IA_Дія{}.frtinputaction", i).View(),
+			FString::Format("version: 1\naction: IA_{}\ntype: Button\n", i).View());
 	}
 	SModuleHarness harness("base");
 	ASSERT_TRUE(harness.Load("base"));
@@ -2365,7 +2662,7 @@ TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItC
 	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
 	desc.Pool = &harness.Pool;
 	desc.bLoadSnapshots = false;
-	desc.FrameBudgetMs = 0.0;          // one delta a Pump: what the workers produce waits in the queue
+	desc.FrameBudgetMs = 0.0;   // one delta a Pump: what the workers produce waits in the queue
 	desc.AnalyzeBatchFiles = 1u;
 	CAssetRegistry registry(std::move(desc));
 	registry.Start();
@@ -2386,9 +2683,13 @@ TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItC
 		}
 		return Done();
 	};
-	ASSERT_TRUE(pumpUntil([&] { return registry.GetScanState() == EScanState::Scanning && registry.GetCounters().Passes == 0u
-		&& registry.GetCounters().Committed > 0u; }, true));
-	ASSERT_TRUE(pumpUntil([&] { return registry.GetCounters().Analyzed >= FileCount; }, false)) << registry.GetCounters().Analyzed;
+	ASSERT_TRUE(pumpUntil([&]
+	{
+		return registry.GetScanState() == EScanState::Scanning && registry.GetCounters().Passes == 0u
+			&& registry.GetCounters().Committed > 0u;
+	}, true));
+	ASSERT_TRUE(pumpUntil([&] { return registry.GetCounters().Analyzed >= FileCount; }, false))
+		<< registry.GetCounters().Analyzed;
 
 	// Phase 2: the reload drops the queued results (made under the old epoch) and the pass they belonged to.
 	ASSERT_TRUE(harness.Load("base"));
@@ -2415,8 +2716,12 @@ TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItC
 	// Started, but not waited for: the Analyze blocks inside the module.
 	const uint64 analyzedBefore = registry.GetCounters().Analyzed;
 	(void)registry.ScanPathsSynchronous(paths, 0.0);
-	ASSERT_TRUE(test::WaitUntil([&] { harness.Pool.PumpCompletions(); registry.Pump(); return gate.Entered.load(); },
-		std::chrono::seconds(20)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		harness.Pool.PumpCompletions();
+		registry.Pump();
+		return gate.Entered.load();
+	}, std::chrono::seconds(20)));
 	{
 		CGateReleaser releaser(gate);
 		GBlockInModule = nullptr;   // the module is about to go: the hook must not call into it again

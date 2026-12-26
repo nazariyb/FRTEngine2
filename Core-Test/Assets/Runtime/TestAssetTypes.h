@@ -49,6 +49,7 @@ namespace frt::test
 {
 using assets::SAssetId64;
 
+
 struct STestBlob
 {
 	FString Text;
@@ -57,18 +58,24 @@ struct STestBlob
 	std::atomic<uint32>* DestroyCounter = nullptr;   // the type's, for payloads it made; a copy counts nothing
 
 	STestBlob () = default;
+
 	explicit STestBlob (FStringView InText, std::atomic<uint32>* Counter = nullptr)
-		: Text(InText), DestroyCounter(Counter)
+		: Text(InText)
+		, DestroyCounter(Counter)
 	{}
+
 	STestBlob (const STestBlob& Other)
-		: Text(Other.Text), Number(Other.Number)
+		: Text(Other.Text)
+		, Number(Other.Number)
 	{}
+
 	STestBlob& operator= (const STestBlob& Other)
 	{
 		Text = Other.Text;
 		Number = Other.Number;
 		return *this;
 	}
+
 	~STestBlob ()
 	{
 		if (DestroyCounter != nullptr)
@@ -78,19 +85,22 @@ struct STestBlob
 	}
 };
 
+
 struct STestModel : STestBlob
 {
 	using STestBlob::STestBlob;
-	std::vector<assets::HAsset> Deps;      // the hard dependencies' slots, then the own imports'
-	std::vector<SAssetId64> OwnIds;        // what each "import-own" line resolved to, in order
+	std::vector<assets::HAsset> Deps;   // the hard dependencies' slots, then the own imports'
+	std::vector<SAssetId64> OwnIds;     // what each "import-own" line resolved to, in order
 	bool bDepsSettled = true;
 };
+
 
 struct STestWorkerPayload : STestBlob
 {
 	using STestBlob::STestBlob;
 	assets::SAssetHeapBlock Self;   // the block it lives in: adopted by Finalize, released after the destructor by Unload
 };
+
 
 // A gate a decode waits at while closed (at most 10 s, so a test cannot hang on it).
 class CTestGate
@@ -101,6 +111,7 @@ public:
 		const std::lock_guard lock(Mutex);
 		bOpen = false;
 	}
+
 	void Open ()
 	{
 		{
@@ -109,6 +120,7 @@ public:
 		}
 		Changed.notify_all();
 	}
+
 	void Pass ()
 	{
 		std::unique_lock lock(Mutex);
@@ -116,12 +128,14 @@ public:
 		Changed.notify_all();
 		Changed.wait_for(lock, std::chrono::seconds(10), [this] () { return bOpen; });
 	}
+
 	// Until Count passes have entered (at most 10 s).
 	bool WaitForEntered (uint32 Count)
 	{
 		std::unique_lock lock(Mutex);
 		return Changed.wait_for(lock, std::chrono::seconds(10), [&] () { return Entered >= Count; });
 	}
+
 	[[nodiscard]] uint32 GetEntered () const
 	{
 		const std::lock_guard lock(Mutex);
@@ -135,6 +149,7 @@ private:
 	uint32 Entered = 0u;
 };
 
+
 class CTestAssetType final : public assets::IAssetType
 {
 public:
@@ -147,7 +162,10 @@ public:
 	};
 
 	CTestAssetType (EKind InKind, FStringView InName)
-		: Kind(InKind), Name(InName), Loading(FString::Format("{}:loading", InName)), Failed(FString::Format("{}:failed", InName))
+		: Kind(InKind)
+		, Name(InName)
+		, Loading(FString::Format("{}:loading", InName))
+		, Failed(FString::Format("{}:failed", InName))
 	{
 		Info.Name = Name;
 		Info.Runtime = this;
@@ -155,8 +173,8 @@ public:
 
 	// ---- What tests set and read ----
 	CTestGate DecodeGate;
-	std::function<void (const assets::SFinalizeContext&)> FinalizeHook;
-	std::function<void (const assets::SUnloadContext&)> UnloadHook;
+	std::function<void(const assets::SFinalizeContext&)> FinalizeHook;
+	std::function<void(const assets::SUnloadContext&)> UnloadHook;
 	assets::IResidencyPool* Pool = nullptr;   // GetPool's answer; null: the manager's CpuData pool
 	uint32 ContinueSteps = 3u;
 	std::atomic<uint32> Decodes { 0u };
@@ -168,6 +186,7 @@ public:
 	[[nodiscard]] const assets::SAssetTypeInfo& GetInfoRef () const noexcept { return Info; }
 	[[nodiscard]] const STestBlob& GetLoading () const noexcept { return Loading; }
 	[[nodiscard]] const STestBlob& GetFailed () const noexcept { return Failed; }
+
 	void ResetCounters () noexcept
 	{
 		Decodes = 0u;
@@ -177,9 +196,9 @@ public:
 	}
 
 	// ---- IAssetType ----
-	[[nodiscard]] const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
+	[[nodiscard]] virtual const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override
+	virtual assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override
 	{
 		const_cast<CTestAssetType*>(this)->DecodeGate.Pass();
 		const_cast<CTestAssetType*>(this)->Decodes.fetch_add(1u, std::memory_order_relaxed);
@@ -191,13 +210,15 @@ public:
 		}
 		if (Kind == EKind::Worker)
 		{
-			assets::SAssetHeapBlock block = In.Heap->Allocate(sizeof(STestWorkerPayload), alignof(STestWorkerPayload), In.Tag);
+			assets::SAssetHeapBlock block =
+				In.Heap->Allocate(sizeof(STestWorkerPayload), alignof(STestWorkerPayload), In.Tag);
 			if (!block)
 			{
 				Out.ErrorText = "no memory";
 				return assets::EDecodeResult::Failed;
 			}
-			Out.WorkerPayload = new (block.GetData()) STestWorkerPayload(text, &const_cast<CTestAssetType*>(this)->Destroyed);
+			Out.WorkerPayload =
+				new (block.GetData()) STestWorkerPayload(text, &const_cast<CTestAssetType*>(this)->Destroyed);
 			Out.Blocks.push_back(std::move(block));
 			Out.ResidentBytes = sizeof(STestWorkerPayload);
 			return assets::EDecodeResult::Ok;
@@ -210,7 +231,8 @@ public:
 			const std::vector<assets::SGuid> upstreams = ParseHardDependencies(text);
 			if (!upstreams.empty())
 			{
-				assets::SAssetHeapBlock block = In.Heap->Allocate(upstreams.size() * sizeof(assets::SGuid), 16u, In.Tag);
+				assets::SAssetHeapBlock block =
+					In.Heap->Allocate(upstreams.size() * sizeof(assets::SGuid), 16u, In.Tag);
 				std::memcpy(block.GetData(), upstreams.data(), upstreams.size() * sizeof(assets::SGuid));
 				Out.Blocks.push_back(std::move(block));
 			}
@@ -227,7 +249,10 @@ public:
 		return assets::EDecodeResult::Ok;
 	}
 
-	assets::EFinalizeResult Finalize (assets::SFinalizeContext& Ctx, assets::SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual assets::EFinalizeResult Finalize (
+		assets::SFinalizeContext& Ctx,
+		assets::SDecodeOutput&& In,
+		void*& InOutPayload) const override
 	{
 		const_cast<CTestAssetType*>(this)->Finalizes.fetch_add(1u, std::memory_order_relaxed);
 		if (FinalizeHook)
@@ -254,12 +279,11 @@ public:
 				{
 					return assets::EFinalizeResult::Continue;
 				}
-				static_cast<STestBlob*>(InOutPayload)->Text = TextOf(std::span<const assets::SAssetHeapBlock>(In.Blocks.data(),
-					static_cast<size_t>(In.Values[0])));
+				static_cast<STestBlob*>(InOutPayload)->Text = TextOf(
+					std::span<const assets::SAssetHeapBlock>(In.Blocks.data(), static_cast<size_t>(In.Values[0])));
 				return assets::EFinalizeResult::Done;
 			}
-			default:
-				break;
+			default: break;
 		}
 		const size_t chunkCount = static_cast<size_t>(In.Values[0]);
 		const FString text = TextOf(std::span<const assets::SAssetHeapBlock>(In.Blocks.data(), chunkCount));
@@ -289,7 +313,8 @@ public:
 		const size_t own = static_cast<size_t>(In.Values[2]);
 		if (own != 0u)
 		{
-			const auto* subIds = static_cast<const uint64*>(In.Blocks[chunkCount + (upstreams != 0u ? 1u : 0u)].GetData());
+			const auto* subIds =
+				static_cast<const uint64*>(In.Blocks[chunkCount + (upstreams != 0u ? 1u : 0u)].GetData());
 			for (size_t i = 0u; i < own; ++i)
 			{
 				// "This asset" (§4.5): a zero GUID, the sub-asset's SubId; the manager gives it the owner's GUID.
@@ -304,7 +329,7 @@ public:
 		return assets::EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, assets::SUnloadContext& Ctx) const override
+	virtual void Unload (void* Payload, assets::SUnloadContext& Ctx) const override
 	{
 		if (UnloadHook)
 		{
@@ -321,25 +346,24 @@ public:
 				self.Reset();
 				break;
 			}
-			case EKind::Model:
-				delete static_cast<STestModel*>(Payload);
-				break;
-			default:
-				delete static_cast<STestBlob*>(Payload);
-				break;
+			case EKind::Model: delete static_cast<STestModel*>(Payload); break;
+			default: delete static_cast<STestBlob*>(Payload); break;
 		}
 	}
 
-	[[nodiscard]] const void* GetPlaceholder (assets::EPlaceholder Placeholder, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	[[nodiscard]] virtual const void* GetPlaceholder (
+		assets::EPlaceholder Placeholder,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		return Placeholder == assets::EPlaceholder::Loading ? &Loading : &Failed;
 	}
 
 	// Pool, null by default: the manager charges the slot to its CpuData pool.
-	[[nodiscard]] assets::IResidencyPool* GetPool () const override { return Pool; }
+	[[nodiscard]] virtual assets::IResidencyPool* GetPool () const override { return Pool; }
 
 	// The eviction tie-break (§8.7): the payload's text length, so tests can order equal candidates by it.
-	[[nodiscard]] uint64 GetReloadCost (const void* Payload) const override
+	[[nodiscard]] virtual uint64 GetReloadCost (const void* Payload) const override
 	{
 		return Payload != nullptr ? static_cast<const STestBlob*>(Payload)->Text.Len() : 0u;
 	}
@@ -356,7 +380,8 @@ public:
 			{
 				text += "|";
 			}
-			text += FStringView(static_cast<const char*>(Chunks[i].GetData()), static_cast<uint32>(Chunks[i].GetSize()));
+			text +=
+				FStringView(static_cast<const char*>(Chunks[i].GetData()), static_cast<uint32>(Chunks[i].GetSize()));
 		}
 		return text;
 	}
@@ -370,7 +395,8 @@ public:
 		{
 			if (at + prefix.Len() + assets::SGuid::TextLength <= Text.Len())
 			{
-				if (const std::optional<assets::SGuid> guid = assets::SGuid::Parse(Text.Mid(at + prefix.Len(), assets::SGuid::TextLength)))
+				if (const std::optional<assets::SGuid> guid =
+					assets::SGuid::Parse(Text.Mid(at + prefix.Len(), assets::SGuid::TextLength)))
 				{
 					guids.push_back(*guid);
 				}
@@ -408,6 +434,7 @@ private:
 	assets::SAssetTypeInfo Info;
 };
 
+
 /**
  * The family in a local CAssetTypeRegistry, at fixed indices: 0 an unknown type with no runtime, 1 Model (index 1 is
  * EAssetTypeIndex::Raw, which the build service's test importers record, so a real registry's records load as models),
@@ -439,7 +466,8 @@ struct STestAssetTypes
 
 	[[nodiscard]] bool IsRegistered () const noexcept
 	{
-		return Registry.GetCount() == 5u && Registry.Get(ModelIndex).Runtime == &Model && Registry.Get(WorkerIndex).Runtime == &Worker;
+		return Registry.GetCount() == 5u && Registry.Get(ModelIndex).Runtime == &Model
+			&& Registry.Get(WorkerIndex).Runtime == &Worker;
 	}
 
 	void ResetCounters () noexcept
@@ -451,5 +479,6 @@ struct STestAssetTypes
 	}
 };
 }
+
 
 FRT_DECLARE_TYPE(frt::test::STestBlob, "Test.RuntimeBlob");

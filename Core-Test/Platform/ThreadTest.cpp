@@ -23,7 +23,7 @@ namespace
 template <typename TBody>
 auto OnNewThread (TBody&& Body)
 {
-	decltype(Body()) result{};
+	decltype(Body()) result {};
 	std::thread thread([&] () { result = Body(); });
 	thread.join();
 	return result;

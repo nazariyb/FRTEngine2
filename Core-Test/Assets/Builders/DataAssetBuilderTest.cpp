@@ -44,10 +44,14 @@ std::vector<uint8> CookFingerprint (reflect::TypeId Type, const void* Value)
 {
 	struct SIdSink
 	{
-		static uint32 Import (void* /*User*/, SAssetId64 Target, EDepFlags /*Flags*/) { return static_cast<uint32>(Target.Value ^ (Target.Value >> 32u)); }
+		static uint32 Import (void* /*User*/, SAssetId64 Target, EDepFlags /*Flags*/)
+		{
+			return static_cast<uint32>(Target.Value ^ (Target.Value >> 32u));
+		}
 	};
 	std::vector<uint8> bytes;
-	EXPECT_TRUE(reflect::cooked::WriteValue(reflect::CTypeRegistry::Get(), Type, Value, reflect::cooked::EVariant::Cook,
+	EXPECT_TRUE(reflect::cooked::WriteValue(
+		reflect::CTypeRegistry::Get(), Type, Value, reflect::cooked::EVariant::Cook,
 		reflect::cooked::SReferenceSink { nullptr, &SIdSink::Import }, bytes));
 	return bytes;
 }
@@ -57,7 +61,8 @@ std::vector<uint8> TreeFingerprint (reflect::TypeId Type, FStringView Document)
 {
 	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
 	std::vector<uint8> storage(info->Size + info->Alignment);
-	void* object = storage.data() + (info->Alignment - reinterpret_cast<uintptr_t>(storage.data()) % info->Alignment) % info->Alignment;
+	void* object = storage.data()
+		+ (info->Alignment - reinterpret_cast<uintptr_t>(storage.data()) % info->Alignment) % info->Alignment;
 	info->Desc->Construct(object);
 	const reflect::CDataTree tree = ParseText(Document);
 	const reflect::HDataNode layers[] = { tree.GetRoot() };
@@ -97,7 +102,8 @@ TEST(DataAssetBuilderTest, TheHeaderIsTheCookedContainerAndThePayloadHasGoldenBy
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
 	ASSERT_TRUE(types.Scope.IsRegistered());
-	CFakeBuildContext context("$type: H6Test.Simple\nValue: 3\nText: hi\n", "/Project/Data/Simple.frt", MakeGuid(SelfGuid), types.Simple);
+	CFakeBuildContext context(
+		"$type: H6Test.Simple\nValue: 3\nText: hi\n", "/Project/Data/Simple.frt", MakeGuid(SelfGuid), types.Simple);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataAssetBuilder(), context);
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 	EXPECT_TRUE(context.Diagnostics.empty()) << context.Describe().CStr();
@@ -155,10 +161,12 @@ TEST(DataAssetBuilderTest, ACookedPayloadLoadsAsTheDocumentReadsForEveryTestType
 		const std::optional<std::vector<uint8>> header = BuildHeader(GetDataAssetBuilder(), context);
 		ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 		const std::vector<std::vector<uint8>> chunks { *header };
-		const SDriveResult loaded = driver.Load(GetDataAssetType(), chunks, SAssetId { guid, ++n }, EAssetTypeIndex::DataAsset, testCase.Type,
+		const SDriveResult loaded = driver.Load(
+			GetDataAssetType(), chunks, SAssetId { guid, ++n }, EAssetTypeIndex::DataAsset, testCase.Type,
 			reflect::InvalidTypeId);
 		ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
-		EXPECT_EQ(CookFingerprint(testCase.Type, loaded.Payload), TreeFingerprint(testCase.Type, testCase.Document.View()));
+		EXPECT_EQ(
+			CookFingerprint(testCase.Type, loaded.Payload), TreeFingerprint(testCase.Type, testCase.Document.View()));
 	}
 }
 
@@ -171,12 +179,13 @@ TEST(DataAssetBuilderTest, EditorOnlyFieldsNeverReachThePayload)
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataAssetBuilder(), context);
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 	const FStringView secret("do-not-ship");
-	EXPECT_EQ(std::search(header->begin(), header->end(), secret.GetData(), secret.GetData() + secret.Len()), header->end());
+	EXPECT_EQ(
+		std::search(header->begin(), header->end(), secret.GetData(), secret.GetData() + secret.Len()), header->end());
 
 	CTypeDriver driver;
 	const std::vector<std::vector<uint8>> chunks { *header };
-	const SDriveResult loaded = driver.Load(GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Weapon,
-		reflect::InvalidTypeId);
+	const SDriveResult loaded = driver.Load(
+		GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Weapon, reflect::InvalidTypeId);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
 	const SWeapon& weapon = *static_cast<const SWeapon*>(loaded.Payload);
 	EXPECT_TRUE(weapon.Notes.IsEmpty()) << "an EditorOnly field keeps its C++ default at run time";
@@ -187,15 +196,17 @@ TEST(DataAssetBuilderTest, TheTypesUpgradersRunFromVersionOneToThreeAtBuild)
 {
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
-	CFakeBuildContext context("$type: H6Test.Weapon\n$version: 1\nDmg: 5\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
+	CFakeBuildContext context(
+		"$type: H6Test.Weapon\n$version: 1\nDmg: 5\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataAssetBuilder(), context);
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 	CTypeDriver driver;
 	const std::vector<std::vector<uint8>> chunks { *header };
-	const SDriveResult loaded = driver.Load(GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Weapon,
-		reflect::InvalidTypeId);
+	const SDriveResult loaded = driver.Load(
+		GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Weapon, reflect::InvalidTypeId);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
-	EXPECT_EQ(static_cast<const SWeapon*>(loaded.Payload)->Damage, 10.f) << "v1 Dmg 5 -> v2 DamageBase 5 -> v3 Damage 10";
+	EXPECT_EQ(static_cast<const SWeapon*>(loaded.Payload)->Damage, 10.f)
+		<< "v1 Dmg 5 -> v2 DamageBase 5 -> v3 Damage 10";
 }
 
 TEST(DataAssetBuilderTest, ReferencesAreImportsAsAuthoredWithAZeroGuidForTheAssetItselfAndLoadCanonical)
@@ -229,7 +240,8 @@ TEST(DataAssetBuilderTest, ReferencesAreImportsAsAuthoredWithAZeroGuidForTheAsse
 	const SAssetId64 canonical { 0x00c0ffee12345678ull };
 	driver.Aliases.emplace(TargetId().Value, canonical);
 	const std::vector<std::vector<uint8>> chunks { *header };
-	const SDriveResult loaded = driver.Load(GetDataAssetType(), chunks, SAssetId { self, 0u }, EAssetTypeIndex::DataAsset, types.Weapon,
+	const SDriveResult loaded = driver.Load(
+		GetDataAssetType(), chunks, SAssetId { self, 0u }, EAssetTypeIndex::DataAsset, types.Weapon,
 		reflect::InvalidTypeId);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
 	const SWeapon& weapon = *static_cast<const SWeapon*>(loaded.Payload);
@@ -245,7 +257,8 @@ TEST(DataAssetBuilderTest, TextFormReferencesResolveThroughTheContextAndAnUnknow
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
 	{
-		CFakeBuildContext context("$type: H6Test.Weapon\nMuzzle: /Project/Data/Target.frt\nAmmo: DataTable:Ammo#Heavy\n", WeaponPath,
+		CFakeBuildContext context(
+			"$type: H6Test.Weapon\nMuzzle: /Project/Data/Target.frt\nAmmo: DataTable:Ammo#Heavy\n", WeaponPath,
 			MakeGuid(SelfGuid), types.Weapon);
 		context.Paths.emplace_back(FString("/Project/Data/Target.frt"), SAssetId { MakeGuid(TargetGuid), 0u });
 		context.Paths.emplace_back(FString("DataTable:Ammo#Heavy"), SAssetId { MakeGuid(TableGuid), RowIdOf("Heavy") });
@@ -259,7 +272,8 @@ TEST(DataAssetBuilderTest, TextFormReferencesResolveThroughTheContextAndAnUnknow
 		EXPECT_EQ(view.GetImport(1u), (SCookedImport { MakeGuid(TableGuid), 0u }));
 	}
 	{
-		CFakeBuildContext context("$type: H6Test.Weapon\nMuzzle: /Project/Data/Gone.frt\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
+		CFakeBuildContext context(
+			"$type: H6Test.Weapon\nMuzzle: /Project/Data/Gone.frt\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(BuildHeader(GetDataAssetBuilder(), context, {}, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
@@ -300,8 +314,10 @@ TEST(DataAssetBuilderTest, ANestedVersionKeyInAStructValueBuildsIsSkippedAndIsNo
 {
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
-	CFakeBuildContext nested("$type: H6Test.Weapon\nStats: { $version: 1, Health: 5 }\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
-	CFakeBuildContext plain("$type: H6Test.Weapon\nStats: { Health: 5 }\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
+	CFakeBuildContext nested(
+		"$type: H6Test.Weapon\nStats: { $version: 1, Health: 5 }\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
+	CFakeBuildContext plain(
+		"$type: H6Test.Weapon\nStats: { Health: 5 }\n", WeaponPath, MakeGuid(SelfGuid), types.Weapon);
 	const std::optional<std::vector<uint8>> withVersion = BuildHeader(GetDataAssetBuilder(), nested);
 	const std::optional<std::vector<uint8>> without = BuildHeader(GetDataAssetBuilder(), plain);
 	ASSERT_TRUE(withVersion.has_value()) << nested.Describe().CStr();
@@ -330,7 +346,8 @@ TEST(DataAssetBuilderTest, AWorkerConstructibleTypeIsBuiltOnTheWorkerAndTheOther
 		ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 		GetProbeThread().store(0u);
 		const std::vector<std::vector<uint8>> chunks { *header };
-		const SDriveResult loaded = driver.Load(GetDataAssetType(), chunks, SAssetId { MakeGuid(SelfGuid), ++n }, EAssetTypeIndex::DataAsset, type,
+		const SDriveResult loaded = driver.Load(
+			GetDataAssetType(), chunks, SAssetId { MakeGuid(SelfGuid), ++n }, EAssetTypeIndex::DataAsset, type,
 			reflect::InvalidTypeId);
 		ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
 		const uint64 worker = static_cast<uint64>(std::hash<std::thread::id> {}(driver.DecodeThread));
@@ -365,8 +382,8 @@ TEST(DataAssetBuilderTest, AnImportIndexOutsideTheTableIsLoad004)
 	(*header)[12] = 0u;
 	CTypeDriver driver;
 	const std::vector<std::vector<uint8>> chunks { *header };
-	const SDriveResult loaded = driver.Load(GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Weapon,
-		reflect::InvalidTypeId);
+	const SDriveResult loaded = driver.Load(
+		GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Weapon, reflect::InvalidTypeId);
 	EXPECT_EQ(loaded.Finalize, EFinalizeResult::Failed);
 	EXPECT_EQ(loaded.ErrorCode, Load004) << loaded.ErrorText.CStr();
 	EXPECT_EQ(loaded.Payload, nullptr);
@@ -376,19 +393,21 @@ TEST(DataAssetBuilderTest, ADecoderRefusesAHeaderOfAnotherTypeOrSchema)
 {
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
-	CFakeBuildContext context("$type: H6Test.Simple\nValue: 1\n", "/Project/Data/Simple.frt", MakeGuid(SelfGuid), types.Simple);
+	CFakeBuildContext context(
+		"$type: H6Test.Simple\nValue: 1\n", "/Project/Data/Simple.frt", MakeGuid(SelfGuid), types.Simple);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataAssetBuilder(), context);
 	ASSERT_TRUE(header.has_value());
 	CTypeDriver driver;
 	const std::vector<std::vector<uint8>> chunks { *header };
-	const SDriveResult wrongType = driver.Load(GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Target,
-		reflect::InvalidTypeId);
+	const SDriveResult wrongType = driver.Load(
+		GetDataAssetType(), chunks, context.Asset.Id, EAssetTypeIndex::DataAsset, types.Target, reflect::InvalidTypeId);
 	EXPECT_EQ(wrongType.Decode, EDecodeResult::Failed);
 	EXPECT_EQ(wrongType.ErrorCode, Load001);
 	std::vector<std::vector<uint8>> changed { *header };
 	changed[0][24] ^= 0x01u;   // the SchemaHash
-	const SDriveResult wrongSchema = driver.Load(GetDataAssetType(), changed, SAssetId { MakeGuid(SelfGuid), 2u }, EAssetTypeIndex::DataAsset,
-		types.Simple, reflect::InvalidTypeId);
+	const SDriveResult wrongSchema = driver.Load(
+		GetDataAssetType(), changed, SAssetId { MakeGuid(SelfGuid), 2u }, EAssetTypeIndex::DataAsset, types.Simple,
+		reflect::InvalidTypeId);
 	EXPECT_EQ(wrongSchema.Decode, EDecodeResult::Failed);
 	EXPECT_EQ(wrongSchema.ErrorCode, Load001) << wrongSchema.ErrorText.CStr();
 }

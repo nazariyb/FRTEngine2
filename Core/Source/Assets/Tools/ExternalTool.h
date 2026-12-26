@@ -33,22 +33,24 @@ namespace frt::assets
  */
 struct SToolIdentity
 {
-	FString Exe;                       // where it was found, absolute: shown to the user, never in a key
-	FString Version;                   // the tool's own version string; empty until a process has said it
-	hash::SContentHash ScriptHash;     // BLAKE3-160 of the export script the process read
-	SGuid BridgeVersion;               // the tool's bridge constant (decision 23)
+	FString Exe;                     // where it was found, absolute: shown to the user, never in a key
+	FString Version;                 // the tool's own version string; empty until a process has said it
+	hash::SContentHash ScriptHash;   // BLAKE3-160 of the export script the process read
+	SGuid BridgeVersion;             // the tool's bridge constant (decision 23)
 
 	[[nodiscard]] bool operator== (const SToolIdentity&) const = default;
 };
+
 
 // One tool of the code list (ExternalTools.cpp; invariant 11). Name and ExeSetting are stable: keys, diagnostics and the
 // [Tools] section name them.
 struct SExternalToolInfo
 {
-	FStringLiteral Name;                      // "Blender": stable, in keys and diagnostics
-	FStringLiteral ExeSetting;                // "BlenderExe": the [Tools] key that names the executable (Local/UserSettings.ini)
-	bool bDeterministic = true;               // false: its outputs stay in the local store (§7.7); so does a version in ToolVerdicts.txt
+	FStringLiteral Name;          // "Blender": stable, in keys and diagnostics
+	FStringLiteral ExeSetting;    // "BlenderExe": the [Tools] key that names the executable (Local/UserSettings.ini)
+	bool bDeterministic = true;   // false: its outputs stay in the local store (§7.7); so does a version in ToolVerdicts.txt
 };
+
 
 // A file the tool wrote for a request: Name is relative to the request's export directory and '/'-separated - never
 // absolute, never with a drive or a ".." segment (the bridge refuses a reply that names one: decision 20).
@@ -57,6 +59,7 @@ struct SToolFile
 	FString Name;
 	std::vector<uint8> Bytes;
 };
+
 
 /**
  * One request (decision 13). Source is the source file's absolute path, which RunTool fills; Settings are the importer's
@@ -71,14 +74,15 @@ struct SToolFile
  */
 struct SToolRequest
 {
-	FStringLiteral Tool;                                    // the code list's name ("Blender")
-	FString Source;                                         // absolute; RunTool fills it
-	std::vector<std::pair<FString, FString>> Settings;      // the tool settings by name, as text
+	FStringLiteral Tool;                                 // the code list's name ("Blender")
+	FString Source;                                      // absolute; RunTool fills it
+	std::vector<std::pair<FString, FString>> Settings;   // the tool settings by name, as text
 	bool bFreshProcess = false;
 	bool bWarmUpIfFresh = false;   // M9c decision 24: when the process that takes this request has served none, it exports the same source once first and discards that export (Log says so)
 	uint32 DebugDelayMs = 0u;
 	bool bDebugCrash = false;
 };
+
 
 /**
  * A file the tool reports it read for the request (decision 21: linked libraries, images whose pixels entered the export,
@@ -97,6 +101,7 @@ struct SToolInput
 	FString MountPath;
 };
 
+
 /**
  * A written image that is a byte-equal copy of an existing, unpacked file the source uses (decision 21): File names it among
  * SToolResult::Files, Source is the file it copies (absolute), and RunTool fills MountPath. The translation reads such an
@@ -108,6 +113,7 @@ struct SToolPassThrough
 	FString Source;
 	FString MountPath;
 };
+
 
 /**
  * What a request produced (decision 13). Identity is the identity of the process that served it - its hello, plus the
@@ -126,6 +132,7 @@ struct SToolResult
 	FString Log;
 	bool bCrashed = false;
 };
+
 
 /**
  * One external tool (§7.12; decisions 13, 14 and 18). Dev hosts only; host code, outside the pipeline lint (§7.3).
@@ -148,9 +155,9 @@ class IExternalTool
 public:
 	virtual ~IExternalTool () = default;
 	[[nodiscard]] virtual const SExternalToolInfo& GetInfo () const = 0;
-	virtual bool Locate (SToolIdentity& Out, FString& OutReason) = 0;                   // any thread; false = unavailable
-	virtual bool EnsureIdentity (SToolIdentity& Out, FString& OutReason) = 0;           // worker; may start a process
-	virtual EBuildResult Run (const SToolRequest& Request, SToolResult& Out) = 0;       // worker; one request per process at a time
+	virtual bool Locate (SToolIdentity& Out, FString& OutReason) = 0;               // any thread; false = unavailable
+	virtual bool EnsureIdentity (SToolIdentity& Out, FString& OutReason) = 0;       // worker; may start a process
+	virtual EBuildResult Run (const SToolRequest& Request, SToolResult& Out) = 0;   // worker; one request per process at a time
 	virtual void Abort () = 0;
 	virtual void Shutdown () = 0;
 };

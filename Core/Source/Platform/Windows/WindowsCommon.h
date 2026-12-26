@@ -23,7 +23,11 @@ class CScopedHandle
 {
 public:
 	CScopedHandle () noexcept = default;
-	explicit CScopedHandle (HANDLE InHandle) noexcept : Handle(InHandle == INVALID_HANDLE_VALUE ? nullptr : InHandle) {}
+
+	explicit CScopedHandle (HANDLE InHandle) noexcept
+		: Handle(InHandle == INVALID_HANDLE_VALUE ? nullptr : InHandle)
+	{}
+
 	~CScopedHandle () { Reset(); }
 
 	CScopedHandle (const CScopedHandle&) = delete;
@@ -31,6 +35,7 @@ public:
 
 	[[nodiscard]] bool IsValid () const noexcept { return Handle != nullptr; }
 	[[nodiscard]] HANDLE Get () const noexcept { return Handle; }
+
 	// Gives up ownership: the caller closes it.
 	[[nodiscard]] HANDLE Release () noexcept
 	{
@@ -50,6 +55,7 @@ public:
 private:
 	HANDLE Handle = nullptr;
 };
+
 
 // The longest path CreateDirectoryW takes without the extended-length prefix: MAX_PATH less room for
 // an 8.3 name inside the new directory. Unprefixed, a 248-259 unit directory path fails with
@@ -72,11 +78,14 @@ inline constexpr size_t MaxDirectoryPathUnits = MAX_PATH - 12u;
 // One rule for this directory: every path handed to a Win32 call goes through ToWin32Path, so the
 // file layer reads, lists and stats every path it can write. Error messages name the caller's
 // spelling of the path, never this one.
-[[nodiscard]] inline std::filesystem::path ToWin32Path (const std::filesystem::path& Path, size_t PrefixFromUnits = MAX_PATH)
+[[nodiscard]] inline std::filesystem::path ToWin32Path (
+	const std::filesystem::path& Path,
+	size_t PrefixFromUnits = MAX_PATH)
 {
 	const auto isDeviceOrExtended = [] (const std::filesystem::path::string_type& Text)
 	{
-		return Text.size() >= 4u && Text[0] == L'\\' && Text[1] == L'\\' && (Text[2] == L'?' || Text[2] == L'.') && Text[3] == L'\\';
+		return Text.size() >= 4u && Text[0] == L'\\' && Text[1] == L'\\' && (Text[2] == L'?' || Text[2] == L'.')
+			&& Text[3] == L'\\';
 	};
 	if (isDeviceOrExtended(Path.native()))
 	{
@@ -119,7 +128,8 @@ inline constexpr size_t MaxDirectoryPathUnits = MAX_PATH - 12u;
 // itself), or nullopt when Path is not at or below it. Either may carry the extended-length prefix or
 // not, and a trailing separator or not; names compare ignoring case as NTFS does (ordinal, the OS's
 // upcase table).
-[[nodiscard]] inline std::optional<std::filesystem::path::string_type> GetPathBelow (const std::filesystem::path& Path,
+[[nodiscard]] inline std::optional<std::filesystem::path::string_type> GetPathBelow (
+	const std::filesystem::path& Path,
 	const std::filesystem::path& Directory)
 {
 	const std::filesystem::path::string_type path = StripExtendedPrefix(Path).native();
@@ -129,8 +139,9 @@ inline constexpr size_t MaxDirectoryPathUnits = MAX_PATH - 12u;
 		directory.pop_back();
 	}
 	if (directory.empty() || path.size() < directory.size()
-		|| CompareStringOrdinal(path.c_str(), static_cast<int>(directory.size()), directory.c_str(), static_cast<int>(directory.size()), TRUE)
-			!= CSTR_EQUAL)
+		|| CompareStringOrdinal(
+			path.c_str(), static_cast<int>(directory.size()), directory.c_str(), static_cast<int>(directory.size()),
+			TRUE) != CSTR_EQUAL)
 	{
 		return std::nullopt;
 	}
@@ -150,7 +161,8 @@ inline void SetError (FString* OutError, FStringView What, const std::filesystem
 {
 	if (OutError != nullptr)
 	{
-		*OutError = FString::Format("{} '{}': {} ({})", What, FString::FromPath(Path), GetSystemErrorMessage(ErrorCode), ErrorCode);
+		*OutError = FString::Format(
+			"{} '{}': {} ({})", What, FString::FromPath(Path), GetSystemErrorMessage(ErrorCode), ErrorCode);
 	}
 }
 
@@ -160,7 +172,8 @@ inline void SetErrorHresult (FString* OutError, FStringView What, const std::fil
 	if (OutError != nullptr)
 	{
 		const uint32 code = static_cast<uint32>(Result);
-		*OutError = FString::Format("{} '{}': {} (0x{:08X})", What, FString::FromPath(Path), GetSystemErrorMessage(code), code);
+		*OutError =
+			FString::Format("{} '{}': {} (0x{:08X})", What, FString::FromPath(Path), GetSystemErrorMessage(code), code);
 	}
 }
 

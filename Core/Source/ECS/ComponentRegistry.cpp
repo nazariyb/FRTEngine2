@@ -5,7 +5,7 @@
 
 namespace frt
 {
-CComponentRegistry& CComponentRegistry::Get()
+CComponentRegistry& CComponentRegistry::Get ()
 {
 	// One instance, and because this function is exported from Core every module
 	// resolves to the same object.
@@ -16,7 +16,7 @@ CComponentRegistry& CComponentRegistry::Get()
 	return instance;
 }
 
-ComponentId CComponentRegistry::Register(const SComponentInfo& InInfo)
+ComponentId CComponentRegistry::Register (const SComponentInfo& InInfo)
 {
 	frt_assert(!InInfo.Name.IsEmpty());
 
@@ -66,7 +66,7 @@ ComponentId CComponentRegistry::Register(const SComponentInfo& InInfo)
 	return id;
 }
 
-void CComponentRegistry::ReleaseModule(const platform::SModuleImage& InImage)
+void CComponentRegistry::ReleaseModule (const platform::SModuleImage& InImage)
 {
 	for (uint32 i = 0u; i < Count; ++i)
 	{
@@ -83,7 +83,7 @@ void CComponentRegistry::ReleaseModule(const platform::SModuleImage& InImage)
 	}
 }
 
-const SComponentInfo* CComponentRegistry::Find(ComponentId InId) const
+const SComponentInfo* CComponentRegistry::Find (ComponentId InId) const
 {
 	if (InId >= Count)
 	{
@@ -93,7 +93,7 @@ const SComponentInfo* CComponentRegistry::Find(ComponentId InId) const
 	return &Components[InId];
 }
 
-const SComponentInfo* CComponentRegistry::FindByName(FStringView InName) const
+const SComponentInfo* CComponentRegistry::FindByName (FStringView InName) const
 {
 	for (uint32 i = 0u; i < Count; ++i)
 	{

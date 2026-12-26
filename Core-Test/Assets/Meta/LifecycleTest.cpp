@@ -27,8 +27,8 @@ using namespace frt::assets;
 namespace
 {
 constexpr uint64 T0 = 1'700'000'000'000ull;   // any clock above 0
-constexpr uint64 Settled = 2000u;               // past MetaCreationDelayMs and RemoveGraceMs, inside OrphanPairWindowMs
-constexpr uint64 LongAgo = 60000u;              // outside OrphanPairWindowMs
+constexpr uint64 Settled = 2000u;             // past MetaCreationDelayMs and RemoveGraceMs, inside OrphanPairWindowMs
+constexpr uint64 LongAgo = 60000u;            // outside OrphanPairWindowMs
 
 hash::SContentHash MakeContent (FStringView Text)
 {
@@ -54,6 +54,7 @@ SGuid MakeGuid (uint8 N)
 
 const SGuid G1 = MakeGuid(1u);
 const SGuid G2 = MakeGuid(2u);
+
 
 /**
  * A mount's facts as F4 would gather them, plus what the caller would answer when asked: each file's content, and the
@@ -142,14 +143,21 @@ struct SWorld
 		return Metas.back();
 	}
 
-	void AddTombstone (const SGuid& Guid, FStringView LastPath, FStringView Text, const platform::SFileIdentity& Identity, uint64 AgoMs)
+	void AddTombstone (
+		const SGuid& Guid,
+		FStringView LastPath,
+		FStringView Text,
+		const platform::SFileIdentity& Identity,
+		uint64 AgoMs)
 	{
 		Tombstones.push_back(SLifecycleTombstone { Guid, FString(LastPath), MakeContent(Text), Identity, Now - AgoMs });
 	}
 
 	[[nodiscard]] SLifecycleSource* FindSource (FStringView Path)
 	{
-		const auto found = std::find_if(Sources.begin(), Sources.end(), [Path] (const SLifecycleSource& Source) { return Source.MountPath == Path; });
+		const auto found = std::find_if(
+			Sources.begin(), Sources.end(),
+			[Path] (const SLifecycleSource& Source) { return Source.MountPath == Path; });
 		return found != Sources.end() ? &*found : nullptr;
 	}
 
@@ -179,7 +187,8 @@ struct SWorld
 		for (const FString& path : Result.NeedContentHash)
 		{
 			SLifecycleSource* source = FindSource(path);
-			const auto disk = std::find_if(Disk.begin(), Disk.end(), [&path] (const auto& Entry) { return Entry.first == path; });
+			const auto disk =
+				std::find_if(Disk.begin(), Disk.end(), [&path] (const auto& Entry) { return Entry.first == path; });
 			if (source != nullptr && disk != Disk.end() && !source->Content.has_value())
 			{
 				source->Content = disk->second;
@@ -194,6 +203,7 @@ struct SWorld
 		return bAnswered;
 	}
 };
+
 
 // RunLifecycle, answering what it asks for until it asks for nothing new.
 SLifecycleResult RunAnswering (SWorld& World)
@@ -214,102 +224,110 @@ void ApplyRepairs (SWorld& World, const SLifecycleResult& Result)
 	for (const SLifecycleAction& action : Result.Repairs)
 	{
 		// A known identity is never reminted: only a new identity (CreateMeta, ReGuid) may leave its GUID to the planner.
-		if (!action.Guid.IsValid() && (action.Kind == ELifecycleAction::RestoreMeta || action.Kind == ELifecycleAction::MoveMeta))
+		if (!action.Guid.IsValid()
+			&& (action.Kind == ELifecycleAction::RestoreMeta || action.Kind == ELifecycleAction::MoveMeta))
 		{
-			ADD_FAILURE() << DescribeAction(action) << " carries no GUID: the planner would mint a fresh one for a known asset";
+			ADD_FAILURE() << DescribeAction(action)
+				<< " carries no GUID: the planner would mint a fresh one for a known asset";
 		}
 		const SGuid guid = action.Guid.IsValid() ? action.Guid : World.MintRandom();
 		switch (action.Kind)
 		{
-		case ELifecycleAction::CreateMeta:
-		case ELifecycleAction::RestoreMeta:
-		{
-			SLifecycleSource* source = World.FindSource(action.Path);
-			ASSERT_NE(source, nullptr) << action.Path;
-			source->bMetaOnDisk = true;
-			source->RecordGuid = guid;
-			source->Stored = EMetaState::Paired;
-			source->MetaGoneMs = 0u;
-			World.Live.push_back(SLiveGuid { guid, GetMetaPath(action.Path) });
-			std::erase_if(World.Tombstones, [&guid] (const SLifecycleTombstone& Tombstone) { return Tombstone.Guid == guid; });
-			break;
-		}
-		case ELifecycleAction::MoveMeta:
-		{
-			const auto meta = std::find_if(World.Metas.begin(), World.Metas.end(), [&action] (const SLifecycleMeta& Meta) { return Meta.MountPath == action.Path; });
-			ASSERT_NE(meta, World.Metas.end()) << action.Path;
-			const SGuid moved = meta->Guid;
-			EXPECT_EQ(action.Guid, moved) << DescribeAction(action) << ": a moved meta keeps its GUID";
-			World.Metas.erase(meta);
-			for (SLiveGuid& entry : World.Live)
+			case ELifecycleAction::CreateMeta:
+			case ELifecycleAction::RestoreMeta:
 			{
-				if (entry.MetaPath == action.Path)
-				{
-					entry.MetaPath = action.ToPath;
-				}
+				SLifecycleSource* source = World.FindSource(action.Path);
+				ASSERT_NE(source, nullptr) << action.Path;
+				source->bMetaOnDisk = true;
+				source->RecordGuid = guid;
+				source->Stored = EMetaState::Paired;
+				source->MetaGoneMs = 0u;
+				World.Live.push_back(SLiveGuid { guid, GetMetaPath(action.Path) });
+				std::erase_if(
+					World.Tombstones,
+					[&guid] (const SLifecycleTombstone& Tombstone) { return Tombstone.Guid == guid; });
+				break;
 			}
-			SLifecycleSource* source = World.FindSource(*GetMetaSource(action.ToPath));
-			ASSERT_NE(source, nullptr) << action.ToPath;
-			source->bMetaOnDisk = true;
-			source->RecordGuid = moved;
-			source->Stored = EMetaState::Paired;
-			std::erase_if(World.Tombstones, [&moved] (const SLifecycleTombstone& Tombstone) { return Tombstone.Guid == moved; });
-			break;
-		}
-		case ELifecycleAction::FixMetaCase:
-			for (SLifecycleSource& source : World.Sources)
+			case ELifecycleAction::MoveMeta:
 			{
-				if (source.MetaSpelling == action.Path)
+				const auto meta = std::find_if(
+					World.Metas.begin(), World.Metas.end(),
+					[&action] (const SLifecycleMeta& Meta) { return Meta.MountPath == action.Path; });
+				ASSERT_NE(meta, World.Metas.end()) << action.Path;
+				const SGuid moved = meta->Guid;
+				EXPECT_EQ(action.Guid, moved) << DescribeAction(action) << ": a moved meta keeps its GUID";
+				World.Metas.erase(meta);
+				for (SLiveGuid& entry : World.Live)
 				{
-					source.bMetaCaseDiffers = false;
-					source.MetaSpelling = FString();
+					if (entry.MetaPath == action.Path)
+					{
+						entry.MetaPath = action.ToPath;
+					}
 				}
+				SLifecycleSource* source = World.FindSource(*GetMetaSource(action.ToPath));
+				ASSERT_NE(source, nullptr) << action.ToPath;
+				source->bMetaOnDisk = true;
+				source->RecordGuid = moved;
+				source->Stored = EMetaState::Paired;
+				std::erase_if(
+					World.Tombstones,
+					[&moved] (const SLifecycleTombstone& Tombstone) { return Tombstone.Guid == moved; });
+				break;
 			}
-			for (SLiveGuid& entry : World.Live)
-			{
-				if (entry.MetaPath == action.Path)
+			case ELifecycleAction::FixMetaCase:
+				for (SLifecycleSource& source : World.Sources)
 				{
-					entry.MetaPath = action.ToPath;
+					if (source.MetaSpelling == action.Path)
+					{
+						source.bMetaCaseDiffers = false;
+						source.MetaSpelling = FString();
+					}
 				}
-			}
-			for (SLifecycleMeta& meta : World.Metas)
-			{
-				if (meta.MountPath == action.Path)
+				for (SLiveGuid& entry : World.Live)
 				{
-					meta.MountPath = action.ToPath;
-					meta.SourcePath = FString(*GetMetaSource(action.ToPath));
+					if (entry.MetaPath == action.Path)
+					{
+						entry.MetaPath = action.ToPath;
+					}
 				}
-			}
-			break;
-		case ELifecycleAction::ReGuid:
-			for (SLiveGuid& entry : World.Live)
-			{
-				if (entry.MetaPath == action.Path)
+				for (SLifecycleMeta& meta : World.Metas)
 				{
-					entry.Guid = guid;
+					if (meta.MountPath == action.Path)
+					{
+						meta.MountPath = action.ToPath;
+						meta.SourcePath = FString(*GetMetaSource(action.ToPath));
+					}
 				}
-			}
-			for (SLifecycleMeta& meta : World.Metas)
-			{
-				if (meta.MountPath == action.Path)
+				break;
+			case ELifecycleAction::ReGuid:
+				for (SLiveGuid& entry : World.Live)
 				{
-					meta.Guid = guid;
+					if (entry.MetaPath == action.Path)
+					{
+						entry.Guid = guid;
+					}
 				}
-			}
-			for (SLifecycleSource& source : World.Sources)
-			{
-				if (GetMetaPath(source.MountPath) == action.Path)
+				for (SLifecycleMeta& meta : World.Metas)
 				{
-					source.RecordGuid = guid;
+					if (meta.MountPath == action.Path)
+					{
+						meta.Guid = guid;
+					}
 				}
-			}
-			break;
-		case ELifecycleAction::KeepAliasB:
-			ADD_FAILURE() << "keep A, alias B is a person's choice, never a repair";
-			break;
-		case ELifecycleAction::PinRow:
-			ADD_FAILURE() << "a row pin is REF002's fix-it, never a lifecycle repair";
-			break;
+				for (SLifecycleSource& source : World.Sources)
+				{
+					if (GetMetaPath(source.MountPath) == action.Path)
+					{
+						source.RecordGuid = guid;
+					}
+				}
+				break;
+			case ELifecycleAction::KeepAliasB:
+				ADD_FAILURE() << "keep A, alias B is a person's choice, never a repair";
+				break;
+			case ELifecycleAction::PinRow:
+				ADD_FAILURE() << "a row pin is REF002's fix-it, never a lifecycle repair";
+				break;
 		}
 	}
 }
@@ -397,8 +415,9 @@ FString DescribeExactly (const SLifecycleResult& Result)
 	}
 	for (const SDiagnostic& problem : Result.Problems)
 	{
-		text += FString::Format("problem {} {} {} {}\n", GetSeverityName(problem.Severity), FormatDiagnosticCode(problem.Code), problem.Subject,
-			problem.Message);
+		text += FString::Format(
+			"problem {} {} {} {}\n", GetSeverityName(problem.Severity), FormatDiagnosticCode(problem.Code),
+			problem.Subject, problem.Message);
 	}
 	for (const FString& path : Result.NeedContentHash)
 	{
@@ -408,6 +427,7 @@ FString DescribeExactly (const SLifecycleResult& Result)
 	return text;
 }
 
+
 struct SExpect
 {
 	std::vector<FStringView> Repairs;
@@ -415,6 +435,7 @@ struct SExpect
 	std::vector<FStringView> Problems;
 	std::vector<FStringView> States;
 };
+
 
 std::vector<FString> Sorted (const std::vector<FStringView>& Lines)
 {
@@ -438,19 +459,28 @@ void ExpectResult (const SLifecycleResult& Result, const SExpect& Expected)
 
 // ---- The table: every transition, with each default-on switch on, then off ----
 
-enum class ESwitch : uint8 { None, AutoRepairMetas, DerivedAutoGuids, AutoResolveDuplicates, OrphanPairing };
+enum class ESwitch : uint8
+{
+	None,
+	AutoRepairMetas,
+	DerivedAutoGuids,
+	AutoResolveDuplicates,
+	OrphanPairing
+};
 
-constexpr ESwitch SwitchesOff[] = { ESwitch::AutoRepairMetas, ESwitch::DerivedAutoGuids, ESwitch::AutoResolveDuplicates, ESwitch::OrphanPairing };
+constexpr ESwitch SwitchesOff[] = {
+	ESwitch::AutoRepairMetas, ESwitch::DerivedAutoGuids, ESwitch::AutoResolveDuplicates, ESwitch::OrphanPairing
+};
 
 const char* GetSwitchName (ESwitch Switch)
 {
 	switch (Switch)
 	{
-	case ESwitch::None: return "all on";
-	case ESwitch::AutoRepairMetas: return "AutoRepairMetas off";
-	case ESwitch::DerivedAutoGuids: return "DerivedAutoGuids off";
-	case ESwitch::AutoResolveDuplicates: return "AutoResolveDuplicates off";
-	case ESwitch::OrphanPairing: return "OrphanPairing off";
+		case ESwitch::None: return "all on";
+		case ESwitch::AutoRepairMetas: return "AutoRepairMetas off";
+		case ESwitch::DerivedAutoGuids: return "DerivedAutoGuids off";
+		case ESwitch::AutoResolveDuplicates: return "AutoResolveDuplicates off";
+		case ESwitch::OrphanPairing: return "OrphanPairing off";
 	}
 	return "";
 }
@@ -459,18 +489,19 @@ void TurnOff (SSafetySwitches& Safety, ESwitch Switch)
 {
 	switch (Switch)
 	{
-	case ESwitch::None: break;
-	case ESwitch::AutoRepairMetas: Safety.bAutoRepairMetas = false; break;
-	case ESwitch::DerivedAutoGuids: Safety.bDerivedAutoGuids = false; break;
-	case ESwitch::AutoResolveDuplicates: Safety.bAutoResolveDuplicates = false; break;
-	case ESwitch::OrphanPairing: Safety.bOrphanPairing = false; break;
+		case ESwitch::None: break;
+		case ESwitch::AutoRepairMetas: Safety.bAutoRepairMetas = false; break;
+		case ESwitch::DerivedAutoGuids: Safety.bDerivedAutoGuids = false; break;
+		case ESwitch::AutoResolveDuplicates: Safety.bAutoResolveDuplicates = false; break;
+		case ESwitch::OrphanPairing: Safety.bOrphanPairing = false; break;
 	}
 }
+
 
 struct SCase
 {
 	const char* Name;
-	void (*Build) (SWorld&);
+	void (*Build)(SWorld&);
 	SExpect On;
 	std::vector<std::pair<ESwitch, SExpect>> Off;   // a switch not listed changes nothing in this case
 
@@ -487,83 +518,165 @@ struct SCase
 	}
 };
 
+
 const std::vector<SCase>& GetCases ()
 {
 	static const std::vector<SCase> cases = {
-		{ "a new file waits for its meta during the creation delay",
+		{
+			"a new file waits for its meta during the creation delay",
 			[] (SWorld& W) { W.AddNewFile("/Project/Скелі/Камінь.png", "rock", 500u); },
-			{ .States = { "/Project/Скелі/Камінь.png PendingMeta" } } },
+			{ .States = { "/Project/Скелі/Камінь.png PendingMeta" } }
+		},
 
-		{ "a new file gets a meta once the delay is over",
+		{
+			"a new file gets a meta once the delay is over",
 			[] (SWorld& W) { W.AddNewFile("/Project/Скелі/Камінь.png", "rock"); },
-			{ .Repairs = { "CreateMeta /Project/Скелі/Камінь.png" }, .States = { "/Project/Скелі/Камінь.png PendingMeta" } },
-			{ { ESwitch::AutoRepairMetas, { .FixIts = { "CreateMeta /Project/Скелі/Камінь.png" }, .Problems = { "META001 /Project/Скелі/Камінь.png" },
-				.States = { "/Project/Скелі/Камінь.png PendingMeta" } } } } },
+			{
+				.Repairs = { "CreateMeta /Project/Скелі/Камінь.png" },
+				.States = { "/Project/Скелі/Камінь.png PendingMeta" }
+			},
+			{
+				{
+					ESwitch::AutoRepairMetas,
+					{
+						.FixIts = { "CreateMeta /Project/Скелі/Камінь.png" },
+						.Problems = { "META001 /Project/Скелі/Камінь.png" },
+						.States = { "/Project/Скелі/Камінь.png PendingMeta" }
+					}
+				}
+			}
+		},
 
-		{ "a new file in a process that does not write here is ErrorMissingMeta",
+		{
+			"a new file in a process that does not write here is ErrorMissingMeta",
 			[] (SWorld& W) { W.AddNewFile("/Project/Скелі/Камінь.png", "rock").bWritable = false; },
-			{ .FixIts = { "CreateMeta /Project/Скелі/Камінь.png" }, .Problems = { "META001 /Project/Скелі/Камінь.png" },
-				.States = { "/Project/Скелі/Камінь.png PendingMeta" } } },
+			{
+				.FixIts = { "CreateMeta /Project/Скелі/Камінь.png" },
+				.Problems = { "META001 /Project/Скелі/Камінь.png" },
+				.States = { "/Project/Скелі/Камінь.png PendingMeta" }
+			}
+		},
 
-		{ "a file moved without its meta pairs with the orphan by FileId",
+		{
+			"a file moved without its meta pairs with the orphan by FileId",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Old/Rock.png", "rock", MakeIdentity(900u), 2500u);
 				W.AddMeta("/Project/Old/Rock.png.meta", G1, 2500u);
 				W.AddNewFile("/Project/New/Rock.png", "rock", 2500u).Identity = MakeIdentity(900u);
 			},
-			{ .Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" }, .States = { "/Project/New/Rock.png PendingMeta" } },
-			{ { ESwitch::OrphanPairing, { .FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
-				.Problems = { "META008 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta", "META002 /Project/Old/Rock.png.meta" },
-				.States = { "/Project/New/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" } } } } },
+			{
+				.Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+				.States = { "/Project/New/Rock.png PendingMeta" }
+			},
+			{
+				{
+					ESwitch::OrphanPairing,
+					{
+						.FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+						.Problems = {
+							"META008 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta",
+							"META002 /Project/Old/Rock.png.meta"
+						},
+						.States = { "/Project/New/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" }
+					}
+				}
+			}
+		},
 
-		{ "a file moved without its meta pairs with the orphan by content inside the move window",
+		{
+			"a file moved without its meta pairs with the orphan by content inside the move window",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Old/Rock.png", "rock", MakeIdentity(901u), 2500u);
 				W.AddMeta("/Project/Old/Rock.png.meta", G1, 2500u);
 				W.AddNewFile("/Project/New/Rock.png", "rock");
 			},
-			{ .Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" }, .States = { "/Project/New/Rock.png PendingMeta" } },
-			{ { ESwitch::OrphanPairing, { .FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
-				.Problems = { "META008 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta", "META002 /Project/Old/Rock.png.meta" },
-				.States = { "/Project/New/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" } } } } },
+			{
+				.Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+				.States = { "/Project/New/Rock.png PendingMeta" }
+			},
+			{
+				{
+					ESwitch::OrphanPairing,
+					{
+						.FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+						.Problems = {
+							"META008 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta",
+							"META002 /Project/Old/Rock.png.meta"
+						},
+						.States = { "/Project/New/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" }
+					}
+				}
+			}
+		},
 
-		{ "an older orphan with the same content is only a suggestion, and the file gets its own identity",
+		{
+			"an older orphan with the same content is only a suggestion, and the file gets its own identity",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Old/Rock.png", "rock", MakeIdentity(902u), LongAgo);
 				W.AddMeta("/Project/Old/Rock.png.meta", G1, LongAgo);
 				W.AddNewFile("/Project/New/Rock.png", "rock");
 			},
-			{ .Repairs = { "CreateMeta /Project/New/Rock.png" }, .FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+			{
+				.Repairs = { "CreateMeta /Project/New/Rock.png" },
+				.FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
 				.Problems = { "META009 /Project/Old/Rock.png.meta", "META002 /Project/Old/Rock.png.meta" },
-				.States = { "/Project/New/Rock.png PendingMeta", "/Project/Old/Rock.png.meta Orphan" } },
+				.States = { "/Project/New/Rock.png PendingMeta", "/Project/Old/Rock.png.meta Orphan" }
+			},
 			// OrphanPairing off changes nothing here: it removes an automatic pairing, and this match would never have paired.
-			{ { ESwitch::AutoRepairMetas, { .FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta", "CreateMeta /Project/New/Rock.png" },
-				.Problems = { "META001 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta", "META002 /Project/Old/Rock.png.meta" },
-				.States = { "/Project/New/Rock.png PendingMeta", "/Project/Old/Rock.png.meta Orphan" } } } } },
+			{
+				{
+					ESwitch::AutoRepairMetas,
+					{
+						.FixIts = {
+							"MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta",
+							"CreateMeta /Project/New/Rock.png"
+						},
+						.Problems = {
+							"META001 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta",
+							"META002 /Project/Old/Rock.png.meta"
+						},
+						.States = { "/Project/New/Rock.png PendingMeta", "/Project/Old/Rock.png.meta Orphan" }
+					}
+				}
+			}
+		},
 
-		{ "delete, then an identical file at that path later, its meta gone too: CreateMeta",
+		{
+			"delete, then an identical file at that path later, its meta gone too: CreateMeta",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Rock.png", "rock", MakeIdentity(903u), LongAgo);
 				W.AddNewFile("/Project/Rock.png", "rock");
 			},
 			{ .Repairs = { "CreateMeta /Project/Rock.png" }, .States = { "/Project/Rock.png PendingMeta" } },
-			{ { ESwitch::AutoRepairMetas, { .FixIts = { "CreateMeta /Project/Rock.png" }, .Problems = { "META001 /Project/Rock.png" },
-				.States = { "/Project/Rock.png PendingMeta" } } } } },
+			{
+				{
+					ESwitch::AutoRepairMetas,
+					{
+						.FixIts = { "CreateMeta /Project/Rock.png" },
+						.Problems = { "META001 /Project/Rock.png" },
+						.States = { "/Project/Rock.png PendingMeta" }
+					}
+				}
+			}
+		},
 
-		{ "delete, then an identical file at that path later, where the old meta still sits: it pairs",
+		{
+			"delete, then an identical file at that path later, where the old meta still sits: it pairs",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Rock.png", "rock", MakeIdentity(904u), LongAgo);
 				W.AddPaired("/Project/Rock.png", G1, "rock").LastEventMs = W.Now - Settled;
 				W.AddMeta("/Project/Rock.png.meta", G1, LongAgo, false);
 			},
-			{ .States = { "/Project/Rock.png Paired", "/Project/Rock.png.meta Paired" } } },
+			{ .States = { "/Project/Rock.png Paired", "/Project/Rock.png.meta Paired" } }
+		},
 
-		{ "two new files that match one orphan pair with neither, and never mint a second identity",
+		{
+			"two new files that match one orphan pair with neither, and never mint a second identity",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Old/Rock.png", "rock", MakeIdentity(905u), 2500u);
@@ -571,12 +684,24 @@ const std::vector<SCase>& GetCases ()
 				W.AddNewFile("/Project/A/Rock.png", "rock");
 				W.AddNewFile("/Project/B/Rock.png", "rock");
 			},
-			{ .FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/A/Rock.png.meta", "MoveMeta /Project/Old/Rock.png.meta -> /Project/B/Rock.png.meta" },
-				.Problems = { "META008 /Project/A/Rock.png", "META008 /Project/B/Rock.png", "META009 /Project/Old/Rock.png.meta",
-					"META009 /Project/Old/Rock.png.meta", "META002 /Project/Old/Rock.png.meta" },
-				.States = { "/Project/A/Rock.png MissingMeta", "/Project/B/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" } } },
+			{
+				.FixIts = {
+					"MoveMeta /Project/Old/Rock.png.meta -> /Project/A/Rock.png.meta",
+					"MoveMeta /Project/Old/Rock.png.meta -> /Project/B/Rock.png.meta"
+				},
+				.Problems = {
+					"META008 /Project/A/Rock.png", "META008 /Project/B/Rock.png", "META009 /Project/Old/Rock.png.meta",
+					"META009 /Project/Old/Rock.png.meta", "META002 /Project/Old/Rock.png.meta"
+				},
+				.States = {
+					"/Project/A/Rock.png MissingMeta", "/Project/B/Rock.png MissingMeta",
+					"/Project/Old/Rock.png.meta Orphan"
+				}
+			}
+		},
 
-		{ "a FileId match outranks another file's content match: the moved file pairs, the copy gets its own identity",
+		{
+			"a FileId match outranks another file's content match: the moved file pairs, the copy gets its own identity",
 			[] (SWorld& W)
 			{
 				// Explorer: Rock.png copied to Copy/, then moved to New/ without its meta, in one batch.
@@ -585,17 +710,43 @@ const std::vector<SCase>& GetCases ()
 				W.AddNewFile("/Project/New/Rock.png", "rock", 2500u).Identity = MakeIdentity(909u);
 				W.AddNewFile("/Project/Copy/Rock.png", "rock");
 			},
-			{ .Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta", "CreateMeta /Project/Copy/Rock.png" },
-				.States = { "/Project/New/Rock.png PendingMeta", "/Project/Copy/Rock.png PendingMeta" } },
-			{ { ESwitch::AutoRepairMetas, { .Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
-				.FixIts = { "CreateMeta /Project/Copy/Rock.png" }, .Problems = { "META001 /Project/Copy/Rock.png" },
-				.States = { "/Project/New/Rock.png PendingMeta", "/Project/Copy/Rock.png PendingMeta" } } },
-			  { ESwitch::OrphanPairing, { .Repairs = { "CreateMeta /Project/Copy/Rock.png" },
-				.FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
-				.Problems = { "META008 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta", "META002 /Project/Old/Rock.png.meta" },
-				.States = { "/Project/New/Rock.png MissingMeta", "/Project/Copy/Rock.png PendingMeta", "/Project/Old/Rock.png.meta Orphan" } } } } },
+			{
+				.Repairs = {
+					"MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta",
+					"CreateMeta /Project/Copy/Rock.png"
+				},
+				.States = { "/Project/New/Rock.png PendingMeta", "/Project/Copy/Rock.png PendingMeta" }
+			},
+			{
+				{
+					ESwitch::AutoRepairMetas,
+					{
+						.Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+						.FixIts = { "CreateMeta /Project/Copy/Rock.png" },
+						.Problems = { "META001 /Project/Copy/Rock.png" },
+						.States = { "/Project/New/Rock.png PendingMeta", "/Project/Copy/Rock.png PendingMeta" }
+					}
+				},
+				{
+					ESwitch::OrphanPairing,
+					{
+						.Repairs = { "CreateMeta /Project/Copy/Rock.png" },
+						.FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+						.Problems = {
+							"META008 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta",
+							"META002 /Project/Old/Rock.png.meta"
+						},
+						.States = {
+							"/Project/New/Rock.png MissingMeta", "/Project/Copy/Rock.png PendingMeta",
+							"/Project/Old/Rock.png.meta Orphan"
+						}
+					}
+				}
+			}
+		},
 
-		{ "a lost meta is restored from its verified copy after the grace",
+		{
+			"a lost meta is restored from its verified copy after the grace",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Дерево.png", G1, "tree");
@@ -603,27 +754,45 @@ const std::vector<SCase>& GetCases ()
 				W.Verified.push_back(G1);
 			},
 			{ .Repairs = { "RestoreMeta /Project/Дерево.png" }, .States = { "/Project/Дерево.png MissingMeta" } },
-			{ { ESwitch::AutoRepairMetas, { .FixIts = { "RestoreMeta /Project/Дерево.png" }, .Problems = { "META008 /Project/Дерево.png" },
-				.States = { "/Project/Дерево.png MissingMeta" } } } } },
+			{
+				{
+					ESwitch::AutoRepairMetas,
+					{
+						.FixIts = { "RestoreMeta /Project/Дерево.png" },
+						.Problems = { "META008 /Project/Дерево.png" },
+						.States = { "/Project/Дерево.png MissingMeta" }
+					}
+				}
+			}
+		},
 
-		{ "a lost meta waits out its grace: a VCS sync may put it back",
+		{
+			"a lost meta waits out its grace: a VCS sync may put it back",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Дерево.png", G1, "tree");
 				W.LoseMeta("/Project/Дерево.png", 500u);
 				W.Verified.push_back(G1);
 			},
-			{} },
+			{}
+		},
 
-		{ "a lost meta with no verified copy is MissingMeta, never a fresh GUID",
+		{
+			"a lost meta with no verified copy is MissingMeta, never a fresh GUID",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Дерево.png", G1, "tree");
 				W.LoseMeta("/Project/Дерево.png", Settled);
 			},
-			{ .FixIts = { "CreateMeta /Project/Дерево.png" }, .Problems = { "META008 /Project/Дерево.png" }, .States = { "/Project/Дерево.png MissingMeta" } } },
+			{
+				.FixIts = { "CreateMeta /Project/Дерево.png" },
+				.Problems = { "META008 /Project/Дерево.png" },
+				.States = { "/Project/Дерево.png MissingMeta" }
+			}
+		},
 
-		{ "a meta swap transfers the identity, and the old source is offered a new GUID",
+		{
+			"a meta swap transfers the identity, and the old source is offered a new GUID",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Img.png", G1, "png bytes");
@@ -632,35 +801,46 @@ const std::vector<SCase>& GetCases ()
 				W.AddMeta("/Project/Img.psd.meta", G1, Settled, false);
 				W.Verified.push_back(G1);
 			},
-			{ .FixIts = { "CreateMeta /Project/Img.png" }, .Problems = { "META008 /Project/Img.png" },
-				.States = { "/Project/Img.png MissingMeta", "/Project/Img.psd Paired", "/Project/Img.psd.meta Paired" } } },
+			{
+				.FixIts = { "CreateMeta /Project/Img.png" },
+				.Problems = { "META008 /Project/Img.png" },
+				.States = { "/Project/Img.png MissingMeta", "/Project/Img.psd Paired", "/Project/Img.psd.meta Paired" }
+			}
+		},
 
-		{ "a CSV converted to .frt keeps its identity: no tombstone, no MissingMeta",
+		{
+			"a CSV converted to .frt keeps its identity: no tombstone, no MissingMeta",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Таблиці/T.frt", G1, "rows").LastEventMs = W.Now - Settled;
 				W.AddMeta("/Project/Таблиці/T.frt.meta", G1, Settled, false);
 				W.AddTombstone(G1, "/Project/Таблиці/T.csv", "a,b", MakeIdentity(906u), Settled);
 			},
-			{ .States = { "/Project/Таблиці/T.frt Paired", "/Project/Таблиці/T.frt.meta Paired" } } },
+			{ .States = { "/Project/Таблиці/T.frt Paired", "/Project/Таблиці/T.frt.meta Paired" } }
+		},
 
-		{ "an orphan meta waits out the grace of its source's removal",
+		{
+			"an orphan meta waits out the grace of its source's removal",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Gone.png", "gone", MakeIdentity(907u), 500u);
 				W.AddMeta("/Project/Gone.png.meta", G1, 500u);
 			},
-			{} },
+			{}
+		},
 
-		{ "an orphan meta is reported after the grace and never deleted",
+		{
+			"an orphan meta is reported after the grace and never deleted",
 			[] (SWorld& W)
 			{
 				W.AddTombstone(G1, "/Project/Gone.png", "gone", MakeIdentity(907u), Settled);
 				W.AddMeta("/Project/Gone.png.meta", G1, Settled);
 			},
-			{ .Problems = { "META002 /Project/Gone.png.meta" }, .States = { "/Project/Gone.png.meta Orphan" } } },
+			{ .Problems = { "META002 /Project/Gone.png.meta" }, .States = { "/Project/Gone.png.meta Orphan" } }
+		},
 
-		{ "a folder copy re-GUIDs the copies, the committed originals keep theirs",
+		{
+			"a folder copy re-GUIDs the copies, the committed originals keep theirs",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Pack/Model.gltf", G1, "model");
@@ -671,15 +851,38 @@ const std::vector<SCase>& GetCases ()
 				W.AddMeta("/Project/Pack (копія)/Skin.png.meta", G2, Settled, false);
 				W.CommittedOnDisk = { "/Project/Pack/Model.gltf.meta", "/Project/Pack/Skin.png.meta" };
 			},
-			{ .Repairs = { "ReGuid /Project/Pack (копія)/Model.gltf.meta", "ReGuid /Project/Pack (копія)/Skin.png.meta" },
-				.States = { "/Project/Pack/Model.gltf Paired", "/Project/Pack/Skin.png Paired", "/Project/Pack (копія)/Model.gltf Paired",
-					"/Project/Pack (копія)/Model.gltf.meta Paired", "/Project/Pack (копія)/Skin.png Paired", "/Project/Pack (копія)/Skin.png.meta Paired" } },
-			{ { ESwitch::AutoResolveDuplicates, { .FixIts = { "ReGuid /Project/Pack (копія)/Model.gltf.meta", "ReGuid /Project/Pack (копія)/Skin.png.meta" },
-				.Problems = { "META003 /Project/Pack (копія)/Model.gltf", "META003 /Project/Pack (копія)/Skin.png" },
-				.States = { "/Project/Pack/Model.gltf Paired", "/Project/Pack/Skin.png Paired", "/Project/Pack (копія)/Model.gltf Paired",
-					"/Project/Pack (копія)/Model.gltf.meta Paired", "/Project/Pack (копія)/Skin.png Paired", "/Project/Pack (копія)/Skin.png.meta Paired" } } } } },
+			{
+				.Repairs = {
+					"ReGuid /Project/Pack (копія)/Model.gltf.meta", "ReGuid /Project/Pack (копія)/Skin.png.meta"
+				},
+				.States = {
+					"/Project/Pack/Model.gltf Paired", "/Project/Pack/Skin.png Paired",
+					"/Project/Pack (копія)/Model.gltf Paired", "/Project/Pack (копія)/Model.gltf.meta Paired",
+					"/Project/Pack (копія)/Skin.png Paired", "/Project/Pack (копія)/Skin.png.meta Paired"
+				}
+			},
+			{
+				{
+					ESwitch::AutoResolveDuplicates,
+					{
+						.FixIts = {
+							"ReGuid /Project/Pack (копія)/Model.gltf.meta", "ReGuid /Project/Pack (копія)/Skin.png.meta"
+						},
+						.Problems = {
+							"META003 /Project/Pack (копія)/Model.gltf", "META003 /Project/Pack (копія)/Skin.png"
+						},
+						.States = {
+							"/Project/Pack/Model.gltf Paired", "/Project/Pack/Skin.png Paired",
+							"/Project/Pack (копія)/Model.gltf Paired", "/Project/Pack (копія)/Model.gltf.meta Paired",
+							"/Project/Pack (копія)/Skin.png Paired", "/Project/Pack (копія)/Skin.png.meta Paired"
+						}
+					}
+				}
+			}
+		},
 
-		{ "a duplicate in a process that does not write there is an error with the re-GUID fix-it",
+		{
+			"a duplicate in a process that does not write there is an error with the re-GUID fix-it",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Pack/Skin.png", G2, "skin");
@@ -689,10 +892,18 @@ const std::vector<SCase>& GetCases ()
 				W.AddMeta("/Project/Pack (копія)/Skin.png.meta", G2, Settled, false).bWritable = false;
 				W.CommittedOnDisk = { "/Project/Pack/Skin.png.meta" };
 			},
-			{ .FixIts = { "ReGuid /Project/Pack (копія)/Skin.png.meta" }, .Problems = { "META003 /Project/Pack (копія)/Skin.png" },
-				.States = { "/Project/Pack/Skin.png Paired", "/Project/Pack (копія)/Skin.png Paired", "/Project/Pack (копія)/Skin.png.meta Paired" } } },
+			{
+				.FixIts = { "ReGuid /Project/Pack (копія)/Skin.png.meta" },
+				.Problems = { "META003 /Project/Pack (копія)/Skin.png" },
+				.States = {
+					"/Project/Pack/Skin.png Paired", "/Project/Pack (копія)/Skin.png Paired",
+					"/Project/Pack (копія)/Skin.png.meta Paired"
+				}
+			}
+		},
 
-		{ "a broken meta is never overwritten, and two Guid lines offer keep A, alias B",
+		{
+			"a broken meta is never overwritten, and two Guid lines offer keep A, alias B",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/Конфлікт.png", G1, "x");
@@ -700,10 +911,15 @@ const std::vector<SCase>& GetCases ()
 				meta.Parse = EMetaParseState::Broken;
 				meta.SalvagedGuids = { G2, G1 };
 			},
-			{ .FixIts = { "KeepAliasB /Project/Конфлікт.png.meta", "KeepAliasB /Project/Конфлікт.png.meta" }, .Problems = { "META004 /Project/Конфлікт.png.meta" },
-				.States = { "/Project/Конфлікт.png Broken", "/Project/Конфлікт.png.meta Broken" } } },
+			{
+				.FixIts = { "KeepAliasB /Project/Конфлікт.png.meta", "KeepAliasB /Project/Конфлікт.png.meta" },
+				.Problems = { "META004 /Project/Конфлікт.png.meta" },
+				.States = { "/Project/Конфлікт.png Broken", "/Project/Конфлікт.png.meta Broken" }
+			}
+		},
 
-		{ "a broken orphan meta is reported as broken, never paired",
+		{
+			"a broken orphan meta is reported as broken, never paired",
 			[] (SWorld& W)
 			{
 				SLifecycleMeta& meta = W.AddMeta("/Project/Сирота.png.meta", SGuid {}, Settled, false);
@@ -711,13 +927,25 @@ const std::vector<SCase>& GetCases ()
 				meta.SalvagedGuids = { G1 };
 				W.AddNewFile("/Project/Інший.png", "other").Content = MakeContent("other");
 			},
-			{ .Repairs = { "CreateMeta /Project/Інший.png" }, .Problems = { "META004 /Project/Сирота.png.meta" },
-				.States = { "/Project/Інший.png PendingMeta", "/Project/Сирота.png.meta Broken" } },
-			{ { ESwitch::AutoRepairMetas, { .FixIts = { "CreateMeta /Project/Інший.png" },
-				.Problems = { "META001 /Project/Інший.png", "META004 /Project/Сирота.png.meta" },
-				.States = { "/Project/Інший.png PendingMeta", "/Project/Сирота.png.meta Broken" } } } } },
+			{
+				.Repairs = { "CreateMeta /Project/Інший.png" },
+				.Problems = { "META004 /Project/Сирота.png.meta" },
+				.States = { "/Project/Інший.png PendingMeta", "/Project/Сирота.png.meta Broken" }
+			},
+			{
+				{
+					ESwitch::AutoRepairMetas,
+					{
+						.FixIts = { "CreateMeta /Project/Інший.png" },
+						.Problems = { "META001 /Project/Інший.png", "META004 /Project/Сирота.png.meta" },
+						.States = { "/Project/Інший.png PendingMeta", "/Project/Сирота.png.meta Broken" }
+					}
+				}
+			}
+		},
 
-		{ "a meta whose case differs from its source's is renamed to the source's case",
+		{
+			"a meta whose case differs from its source's is renamed to the source's case",
 			[] (SWorld& W)
 			{
 				SLifecycleSource& source = W.AddPaired("/Project/Rock.png", G1, "rock");
@@ -726,9 +954,14 @@ const std::vector<SCase>& GetCases ()
 				source.LastEventMs = W.Now - Settled;
 				W.Live.back().MetaPath = "/Project/rock.PNG.meta";
 			},
-			{ .Repairs = { "FixMetaCase /Project/rock.PNG.meta -> /Project/Rock.png.meta" }, .States = { "/Project/Rock.png Paired" } } },
+			{
+				.Repairs = { "FixMetaCase /Project/rock.PNG.meta -> /Project/Rock.png.meta" },
+				.States = { "/Project/Rock.png Paired" }
+			}
+		},
 
-		{ "a meta whose case differs, in a process that does not write there, is META006 with the fix-it",
+		{
+			"a meta whose case differs, in a process that does not write there, is META006 with the fix-it",
 			[] (SWorld& W)
 			{
 				SLifecycleSource& source = W.AddPaired("/Project/Rock.png", G1, "rock");
@@ -737,23 +970,35 @@ const std::vector<SCase>& GetCases ()
 				source.bWritable = false;
 				W.Live.back().MetaPath = "/Project/rock.PNG.meta";
 			},
-			{ .FixIts = { "FixMetaCase /Project/rock.PNG.meta -> /Project/Rock.png.meta" }, .Problems = { "META006 /Project/Rock.png" },
-				.States = { "/Project/Rock.png Paired" } } },
+			{
+				.FixIts = { "FixMetaCase /Project/rock.PNG.meta -> /Project/Rock.png.meta" },
+				.Problems = { "META006 /Project/Rock.png" },
+				.States = { "/Project/Rock.png Paired" }
+			}
+		},
 
-		{ "a Git LFS pointer stays PendingMeta and is never given a meta",
-			[] (SWorld& W) { W.AddNewFile("/Project/Big.psd", "version https://git-lfs.github.com/spec/v1").bLfsPointer = true; },
-			{ .Problems = { "VCS004 /Project/Big.psd" }, .States = { "/Project/Big.psd PendingMeta" } } },
+		{
+			"a Git LFS pointer stays PendingMeta and is never given a meta",
+			[] (SWorld& W)
+			{
+				W.AddNewFile("/Project/Big.psd", "version https://git-lfs.github.com/spec/v1").bLfsPointer = true;
+			},
+			{ .Problems = { "VCS004 /Project/Big.psd" }, .States = { "/Project/Big.psd PendingMeta" } }
+		},
 
-		{ "a GUID edited by hand is registered, and its old GUID's tombstone asks for nothing",
+		{
+			"a GUID edited by hand is registered, and its old GUID's tombstone asks for nothing",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/A.png", G2, "a").LastEventMs = W.Now - Settled;
 				W.AddMeta("/Project/A.png.meta", G2, Settled, false);
 				W.AddTombstone(G1, "/Project/A.png", "a", MakeIdentity(908u), Settled);
 			},
-			{ .States = { "/Project/A.png Paired", "/Project/A.png.meta Paired" } } },
+			{ .States = { "/Project/A.png Paired", "/Project/A.png.meta Paired" } }
+		},
 
-		{ "a lost meta whose GUID now sits in an orphan offers to move it back",
+		{
+			"a lost meta whose GUID now sits in an orphan offers to move it back",
 			[] (SWorld& W)
 			{
 				W.AddPaired("/Project/A.png", G1, "a");
@@ -761,15 +1006,20 @@ const std::vector<SCase>& GetCases ()
 				W.AddMeta("/Project/A2.png.meta", G1, Settled);
 				W.Verified.push_back(G1);
 			},
-			{ .FixIts = { "MoveMeta /Project/A2.png.meta -> /Project/A.png.meta", "CreateMeta /Project/A.png" },
+			{
+				.FixIts = { "MoveMeta /Project/A2.png.meta -> /Project/A.png.meta", "CreateMeta /Project/A.png" },
 				.Problems = { "META008 /Project/A.png", "META002 /Project/A2.png.meta" },
-				.States = { "/Project/A.png MissingMeta", "/Project/A2.png.meta Orphan" } } },
+				.States = { "/Project/A.png MissingMeta", "/Project/A2.png.meta Orphan" }
+			}
+		},
 
-		{ "a meta beside an excluded file is left alone",
-			[] (SWorld& W) { W.AddMeta("/Project/Readme.md.meta", G1).bSourceExcluded = true; },
-			{} },
+		{
+			"a meta beside an excluded file is left alone",
+			[] (SWorld& W) { W.AddMeta("/Project/Readme.md.meta", G1).bSourceExcluded = true; }, {}
+		},
 
-		{ "a meta beside a file of a class that gets no meta is left alone, not taken for an orphan",
+		{
+			"a meta beside a file of a class that gets no meta is left alone, not taken for an orphan",
 			[] (SWorld& W)
 			{
 				W.AddNewFile("/Project/Notes.txt", "notes").Class = EFileClass::Unclaimed;   // its Importer: pin no longer resolves
@@ -777,9 +1027,21 @@ const std::vector<SCase>& GetCases ()
 				W.AddTombstone(G1, "/Project/Elsewhere/Notes.txt", "notes", MakeIdentity(910u), Settled);
 				W.AddNewFile("/Project/Elsewhere/Notes.png", "notes").Identity = MakeIdentity(910u);
 			},
-			{ .Repairs = { "CreateMeta /Project/Elsewhere/Notes.png" }, .States = { "/Project/Elsewhere/Notes.png PendingMeta" } },
-			{ { ESwitch::AutoRepairMetas, { .FixIts = { "CreateMeta /Project/Elsewhere/Notes.png" }, .Problems = { "META001 /Project/Elsewhere/Notes.png" },
-				.States = { "/Project/Elsewhere/Notes.png PendingMeta" } } } } },
+			{
+				.Repairs = { "CreateMeta /Project/Elsewhere/Notes.png" },
+				.States = { "/Project/Elsewhere/Notes.png PendingMeta" }
+			},
+			{
+				{
+					ESwitch::AutoRepairMetas,
+					{
+						.FixIts = { "CreateMeta /Project/Elsewhere/Notes.png" },
+						.Problems = { "META001 /Project/Elsewhere/Notes.png" },
+						.States = { "/Project/Elsewhere/Notes.png PendingMeta" }
+					}
+				}
+			}
+		},
 	};
 	return cases;
 }
@@ -815,7 +1077,8 @@ TEST(LifecycleTest, ApplyingTheRepairsLeavesNothingToRepair)
 			const SLifecycleResult first = RunAnswering(world);
 			ApplyRepairs(world, first);
 			const SLifecycleResult second = RunAnswering(world);
-			EXPECT_TRUE(second.Repairs.empty()) << Describe(second.Repairs).size() << " more: " << DescribeExactly(second);
+			EXPECT_TRUE(second.Repairs.empty())
+				<< Describe(second.Repairs).size() << " more: " << DescribeExactly(second);
 		}
 	}
 }
@@ -851,7 +1114,8 @@ TEST(LifecycleTest, OrphanPairingOffKeepsARelinkAFixItEvenForACommand)
 	const SLifecycleResult result = RunAnswering(world);
 	EXPECT_TRUE(result.Repairs.empty()) << DescribeExactly(result);
 	EXPECT_EQ(Describe(result.FixIts), Sorted({ "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" }));
-	EXPECT_EQ(Describe(result.States), Sorted({ "/Project/New/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" }));
+	EXPECT_EQ(
+		Describe(result.States), Sorted({ "/Project/New/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" }));
 }
 
 // Identity must not depend on the order the caller happened to gather the facts in: two machines list differently.
@@ -926,7 +1190,9 @@ TEST(LifecycleTest, ADerivedGuidReRollsPastALiveOne)
 	const SLifecycleResult result = RunAnswering(world);
 	ASSERT_EQ(result.Repairs.size(), 1u);
 	EXPECT_NE(result.Repairs[0].Guid, first);
-	EXPECT_EQ(result.Repairs[0].Guid, MakeCreateMetaGuid("Demo", "/Project/A.png", content, [&first] (const SGuid& Guid) { return Guid == first; }));
+	EXPECT_EQ(
+		result.Repairs[0].Guid,
+		MakeCreateMetaGuid("Demo", "/Project/A.png", content, [&first] (const SGuid& Guid) { return Guid == first; }));
 }
 
 // §4.6, §4.7: never a fresh GUID for a known asset, whatever the switches. A restore, the "create from registry" fix-it and
@@ -970,7 +1236,8 @@ TEST(LifecycleTest, AKnownIdentityKeepsItsGuidWithEachSwitchOnAndOff)
 			const SLifecycleResult result = RunAnswering(world);
 			const auto creates = findAll(result, ELifecycleAction::CreateMeta);
 			ASSERT_EQ(creates.size(), 1u);
-			EXPECT_EQ(creates[0]->Guid, G1) << "create from registry keeps the record's GUID, never a derived or random one";
+			EXPECT_EQ(creates[0]->Guid, G1)
+				<< "create from registry keeps the record's GUID, never a derived or random one";
 		}
 		for (const bool bByFileId : { true, false })
 		{
@@ -1076,8 +1343,14 @@ TEST(LifecycleTest, EachCopyOfAFolderCopiedTwiceMapsToItsOwnCopies)
 		EXPECT_EQ(modelAction->Kind, ELifecycleAction::ReGuid);
 		EXPECT_EQ(modelAction->Guid, expected(G1, model));
 		EXPECT_EQ(skinAction->Guid, expected(G2, skin));
-		const std::vector<std::pair<SGuid, SGuid>> modelRemap { { G1, expected(G1, model) }, { G2, expected(G2, skin) } };
-		const std::vector<std::pair<SGuid, SGuid>> skinRemap { { G2, expected(G2, skin) }, { G1, expected(G1, model) } };
+		const std::vector<std::pair<SGuid, SGuid>> modelRemap {
+			{ G1, expected(G1, model) },
+			{ G2, expected(G2, skin) }
+		};
+		const std::vector<std::pair<SGuid, SGuid>> skinRemap {
+			{ G2, expected(G2, skin) },
+			{ G1, expected(G1, model) }
+		};
 		EXPECT_EQ(modelAction->Remap, modelRemap) << "its own pair first, then its folder's copy of every other asset";
 		EXPECT_EQ(skinAction->Remap, skinRemap);
 		minted.insert(modelAction->Guid);
@@ -1186,7 +1459,8 @@ TEST(LifecycleTest, AFileWhoseHashIsNotInYetHoldsBackOnlyItselfAndTheFilesThatMa
 	world.AddNewFile("/Project/B.png", "b");
 	SLifecycleResult result = RunLifecycle(world.GetFacts());
 	EXPECT_EQ(result.NeedContentHash, std::vector<FString> { "/Project/B.png" });
-	EXPECT_EQ(Describe(result.Repairs), Sorted({ "CreateMeta /Project/A.png" })) << "no orphan: B's hash decides nothing of A's";
+	EXPECT_EQ(Describe(result.Repairs), Sorted({ "CreateMeta /Project/A.png" }))
+		<< "no orphan: B's hash decides nothing of A's";
 	EXPECT_TRUE(result.Problems.empty());
 
 	// An orphan A matches by content: B's hash, not in yet, could claim it too, so A waits.
@@ -1197,7 +1471,9 @@ TEST(LifecycleTest, AFileWhoseHashIsNotInYetHoldsBackOnlyItselfAndTheFilesThatMa
 	EXPECT_TRUE(result.Repairs.empty()) << Describe(result.Repairs).front().CStr();
 	world.Answer(result);
 	result = RunLifecycle(world.GetFacts());
-	EXPECT_EQ(Describe(result.Repairs), Sorted({ "CreateMeta /Project/B.png", "MoveMeta /Project/Old/A.png.meta -> /Project/A.png.meta" }));
+	EXPECT_EQ(
+		Describe(result.Repairs),
+		Sorted({ "CreateMeta /Project/B.png", "MoveMeta /Project/Old/A.png.meta -> /Project/A.png.meta" }));
 
 	// An orphan A does not match holds A back no more than none does.
 	SWorld other;
@@ -1272,7 +1548,8 @@ TEST(LifecycleTest, DuplicatesWaitForTheCommittedFacts)
 	EXPECT_EQ(Describe(RunLifecycle(world.GetFacts()).Repairs), Sorted({ "ReGuid /Project/Pack/Skin.png.meta" }));
 
 	world.Committed = std::vector<FString> { "/Project/Pack/Skin.png.meta" };
-	EXPECT_EQ(Describe(RunLifecycle(world.GetFacts()).Repairs), Sorted({ "ReGuid /Project/Pack (копія)/Skin.png.meta" }));
+	EXPECT_EQ(
+		Describe(RunLifecycle(world.GetFacts()).Repairs), Sorted({ "ReGuid /Project/Pack (копія)/Skin.png.meta" }));
 }
 
 // A read-only run (`--ci`, a guest) with two copies here: one of them loses whoever wins, so META003 is certain, and a
@@ -1287,7 +1564,8 @@ TEST(LifecycleTest, ADuplicateNoRepairCanRewriteIsReportedBeforeTheWinnerIsKnown
 		copy.bWritable = false;
 		W.AddMeta("/Project/Pack (копія)/Skin.png.meta", G2, Settled, false).bWritable = false;
 	};
-	const std::vector<FString> both = Sorted({ "META003 /Project/Pack (копія)/Skin.png", "META003 /Project/Pack/Skin.png" });
+	const std::vector<FString> both =
+		Sorted({ "META003 /Project/Pack (копія)/Skin.png", "META003 /Project/Pack/Skin.png" });
 
 	SWorld asking;
 	build(asking);
@@ -1395,7 +1673,8 @@ TEST(LifecycleTest, ARunWakesWhenTheFirstDelayRunsOut)
 	world.LoseMeta("/Project/B.png", 200u);
 	const SLifecycleResult result = RunAnswering(world);
 	EXPECT_TRUE(result.Repairs.empty());
-	EXPECT_EQ(result.WakeAtMs, world.Now - 200u + world.Times.RemoveGraceMs) << "the grace ends before the creation delay";
+	EXPECT_EQ(result.WakeAtMs, world.Now - 200u + world.Times.RemoveGraceMs)
+		<< "the grace ends before the creation delay";
 
 	SWorld quiet;
 	quiet.AddPaired("/Project/B.png", G1, "b");
@@ -1425,7 +1704,8 @@ TEST(LifecycleTest, AnOrphanAWaitingFileMatchesByFileIdIsNotReported)
 
 	world.Now += 300u;
 	const SLifecycleResult paired = RunAnswering(world);
-	EXPECT_EQ(Describe(paired.Repairs), Sorted({ "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" }));
+	EXPECT_EQ(
+		Describe(paired.Repairs), Sorted({ "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" }));
 	EXPECT_TRUE(paired.Problems.empty());
 }
 
@@ -1437,7 +1717,8 @@ TEST(LifecycleTest, ATimeNotTrackedIsADelayAlreadyOver)
 	world.LoseMeta("/Project/B.png", 0u);
 	world.FindSource("/Project/B.png")->MetaGoneMs = 0u;
 	world.Verified.push_back(G1);
-	EXPECT_EQ(Describe(RunAnswering(world).Repairs), Sorted({ "CreateMeta /Project/A.png", "RestoreMeta /Project/B.png" }));
+	EXPECT_EQ(
+		Describe(RunAnswering(world).Repairs), Sorted({ "CreateMeta /Project/A.png", "RestoreMeta /Project/B.png" }));
 }
 
 // §4.7 slow sync: the source lands, git is still writing, the meta lands seconds later. No step creates a meta.
@@ -1456,7 +1737,8 @@ TEST(LifecycleTest, ASlowCheckoutNeverCreatesAMeta)
 		EXPECT_EQ(Describe(result.States), Sorted({ "/Project/Big.png PendingMeta" })) << later;
 	}
 
-	EXPECT_FALSE(world.FindSource("/Project/Big.png")->Content.has_value()) << "never hashed while the VCS may still be writing it";
+	EXPECT_FALSE(world.FindSource("/Project/Big.png")->Content.has_value())
+		<< "never hashed while the VCS may still be writing it";
 
 	world.Now = T0 + 12000u;
 	world.bVcsHold = false;

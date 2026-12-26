@@ -29,17 +29,21 @@ const MountId EngineMounts[] = { EngineMountId };
 const MountId ProjectMounts[] = { ProjectMountId, FirstPluginMountId };
 
 // An invalid ProjectId takes the file whatever project it names (bAnyProject: the test inspects a given file).
-SSnapshotLoadResult Load (CRegistryStore& Store, const std::filesystem::path& Path, const SGuid& ProjectId = SGuid {},
+SSnapshotLoadResult Load (
+	CRegistryStore& Store,
+	const std::filesystem::path& Path,
+	const SGuid& ProjectId = SGuid {},
 	std::span<const SMountUpsert> Mounts = {})
 {
 	const SSnapshotSource sources[] = { SSnapshotSource { Path, ProjectId, !ProjectId.IsValid() } };
 	return LoadSnapshots(Store, sources, Mounts);
 }
 
+
 class SnapshotRoundTripTest : public SnapshotTest
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		SnapshotTest::SetUp();
 		Original.Commit(MakeContent());
@@ -96,7 +100,9 @@ TEST_F(SnapshotRoundTripTest, TheLastValuesOfTheStoredEnumsSurviveASnapshot)
 	SRegistryDelta delta;
 	delta.FileUpserts.push_back(MakeStatFile("/Project/T/Rock.png.meta", 90u, 700u, EFileClass::Meta));
 	delta.FileUpserts[0].Meta = SFileMetaState { EMetaState::MissingMeta, delta.FileUpserts[0].Meta->Hash };
-	delta.Problems.push_back(SProblemsSet { "/Project/T/Rock.png", EProblemSource::Lifecycle, { MakeWarning("/Project/T/Rock.png", "no meta", Meta001) } });
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T/Rock.png", EProblemSource::Lifecycle, { MakeWarning("/Project/T/Rock.png", "no meta", Meta001) }
+	});
 	Original.Commit(std::move(delta));
 	ASSERT_TRUE(WriteSnapshot(Original.Live(), {}, Path, ProjectId, 0u));
 
@@ -184,7 +190,9 @@ TEST_F(SnapshotTest, EngineAndProjectFilesLoadedTogetherEqualOneFreshCommit)
 		CRegistryStore merged;
 		const SSnapshotSource engineSource { engine, engineId };
 		const SSnapshotSource projectSource { project, projectId };
-		const SSnapshotSource sources[] = { bEngineFirst ? engineSource : projectSource, bEngineFirst ? projectSource : engineSource };
+		const SSnapshotSource sources[] = {
+			bEngineFirst ? engineSource : projectSource, bEngineFirst ? projectSource : engineSource
+		};
 		const SSnapshotLoadResult result = LoadSnapshots(merged, sources);
 		ASSERT_EQ(result.Files.size(), 2u);
 		for (const SSnapshotFileReport& file : result.Files)
@@ -201,11 +209,13 @@ TEST_F(SnapshotTest, EngineAndProjectFilesLoadedTogetherEqualOneFreshCommit)
 	// The project alone: its edges into /Engine wait, unresolved, and the engine's rule file is not in it.
 	CRegistryStore alone;
 	ASSERT_TRUE(Load(alone, project, projectId).AnyLoaded());
-	const std::vector<SDependencyView> edges = GetDependencies(alone.Live(), FindRecord(alone.Live(), "/Project/M/m.frtmat.yml"));
+	const std::vector<SDependencyView> edges =
+		GetDependencies(alone.Live(), FindRecord(alone.Live(), "/Project/M/m.frtmat.yml"));
 	ASSERT_FALSE(edges.empty());
 	EXPECT_TRUE(std::any_of(edges.begin(), edges.end(), [] (const SDependencyView& Edge)
 	{
-		return Edge.TargetPath == FStringView("/Engine/textures/white.png") && HasAnyFlags(Edge.Flags, EDepFlags::Unresolved);
+		return Edge.TargetPath == FStringView("/Engine/textures/white.png")
+			&& HasAnyFlags(Edge.Flags, EDepFlags::Unresolved);
 	}));
 	EXPECT_FALSE(alone.Live().FindMount("Engine").has_value());
 	EXPECT_FALSE(alone.Live().FindRuleFile("Engine", "").has_value());
@@ -219,12 +229,16 @@ TEST_F(SnapshotTest, EngineAndProjectFilesLoadedTogetherEqualOneFreshCommit)
 	const SSnapshotSource sources[] = { SSnapshotSource { project, projectId }, SSnapshotSource { engine, engineId } };
 	ASSERT_TRUE(LoadSnapshots(merged, sources).AnyLoaded());
 	const SRecordId white = FindRecord(merged.Live(), "/Engine/Textures/White.png");
-	const std::vector<SDependencyView> heroEdges = GetDependencies(merged.Live(), FindRecord(merged.Live(), "/Project/Hero.gltf"));
+	const std::vector<SDependencyView> heroEdges =
+		GetDependencies(merged.Live(), FindRecord(merged.Live(), "/Project/Hero.gltf"));
 	EXPECT_TRUE(std::any_of(heroEdges.begin(), heroEdges.end(), [&] (const SDependencyView& Edge)
 	{
-		return Edge.To == white && Edge.TargetPath == FStringView("/Engine/Textures/White.png") && !HasAnyFlags(Edge.Flags, EDepFlags::Unresolved);
+		return Edge.To == white && Edge.TargetPath == FStringView("/Engine/Textures/White.png")
+			&& !HasAnyFlags(Edge.Flags, EDepFlags::Unresolved);
 	}));
-	EXPECT_EQ(GetReferencers(merged.Live(), white).size(), GetReferencers(withId.Live(), FindRecord(withId.Live(), "/Engine/Textures/White.png")).size());
+	EXPECT_EQ(
+		GetReferencers(merged.Live(), white).size(),
+		GetReferencers(withId.Live(), FindRecord(withId.Live(), "/Engine/Textures/White.png")).size());
 }
 
 TEST_F(SnapshotTest, MountsAreRemappedByNameToThisProcesssIds)
@@ -236,8 +250,10 @@ TEST_F(SnapshotTest, MountsAreRemappedByNameToThisProcesssIds)
 
 	// Another plugin sorts before Trees now: Trees gets id 3.
 	{
-		const SMountUpsert mounts[] = { MakeMount("Engine", EngineMountId), MakeMount("Project", ProjectMountId),
-			MakeMount("Plugin.Apples", FirstPluginMountId), MakeMount("Plugin.Trees", FirstPluginMountId + 1u, true) };
+		const SMountUpsert mounts[] = {
+			MakeMount("Engine", EngineMountId), MakeMount("Project", ProjectMountId),
+			MakeMount("Plugin.Apples", FirstPluginMountId), MakeMount("Plugin.Trees", FirstPluginMountId + 1u, true)
+		};
 		CRegistryStore loaded;
 		const SSnapshotLoadResult result = Load(loaded, project, SGuid {}, mounts);
 		ASSERT_EQ(result.Files[0].State, ESnapshotFileState::Loaded) << result.Files[0].Message.CStr();
@@ -290,7 +306,8 @@ TEST_F(SnapshotTest, MountsAreRemappedByNameToThisProcesssIds)
 
 TEST_F(SnapshotRoundTripTest, AFileWithoutItsStructureIsNotUsed)
 {
-	for (const ESnapshotSection section : { ESnapshotSection::Mounts, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files })
+	for (const ESnapshotSection section :
+		{ ESnapshotSection::Mounts, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files })
 	{
 		ASSERT_TRUE(WriteSnapshot(Original.Live(), {}, Path, ProjectId, 0u));
 		DamageSection(Path, section);
@@ -355,12 +372,16 @@ TEST_F(SnapshotRoundTripTest, LostAnalyzeOutputsMakeOnlyTheirRecordsStale)
 		const SSnapshotFileReport report = Load(loaded, Path, ProjectId).Files[0];
 		EXPECT_TRUE(HasDropped(report, ESnapshotSection::Deps));
 		EXPECT_EQ(report.StaleRecords, 5u);   // three materials, the model, the input map
-		for (const FStringView path : { "/Project/M/m.frtmat.yml", "/Plugin.Trees/Oak.frtmat.yml", "/Project/M/old.frtmat.yml", "/Project/Hero.gltf",
-			"/Project/Input/Map.frtinputmap" })
+		for (const FStringView path : {
+			"/Project/M/m.frtmat.yml", "/Plugin.Trees/Oak.frtmat.yml", "/Project/M/old.frtmat.yml",
+			"/Project/Hero.gltf", "/Project/Input/Map.frtinputmap"
+		})
 		{
-			EXPECT_TRUE(HasAnyFlags(GetData(loaded.Live(), path).Flags, ERecordFlags::StaleTags)) << FString(path).CStr();
+			EXPECT_TRUE(HasAnyFlags(GetData(loaded.Live(), path).Flags, ERecordFlags::StaleTags))
+				<< FString(path).CStr();
 		}
-		EXPECT_FALSE(HasAnyFlags(GetData(loaded.Live(), "/Project/Input/Jump.frtinputaction").Flags, ERecordFlags::StaleTags));
+		EXPECT_FALSE(
+			HasAnyFlags(GetData(loaded.Live(), "/Project/Input/Jump.frtinputaction").Flags, ERecordFlags::StaleTags));
 		SFileData bin;
 		ASSERT_TRUE(loaded.Live().GetFile(*loaded.Live().FindFileExact("/Project/Hero.bin"), bin));
 		EXPECT_EQ(bin.Class, EFileClass::Unclaimed);
@@ -394,7 +415,8 @@ TEST_F(SnapshotRoundTripTest, LostRuleOutputsDropTheRuleHashes)
 		EXPECT_EQ(report.StaleRecords, 0u);
 		EXPECT_FALSE(loaded.Live().FindRuleFile("Project", "").has_value());
 		uint32 labels = 0u;
-		loaded.Live().ForEachLabel(FindRecord(loaded.Live(), "/Project/Hero.gltf"), [&] (FStringView, bool) { ++labels; });
+		loaded.Live().ForEachLabel(
+			FindRecord(loaded.Live(), "/Project/Hero.gltf"), [&] (FStringView, bool) { ++labels; });
 		EXPECT_EQ(labels, 0u);
 	}
 	// RULEFILES alone: the hashes go, the labels stay.
@@ -406,7 +428,8 @@ TEST_F(SnapshotRoundTripTest, LostRuleOutputsDropTheRuleHashes)
 		EXPECT_EQ(report.DroppedSections, std::vector<ESnapshotSection> { ESnapshotSection::RuleFiles });
 		EXPECT_FALSE(loaded.Live().FindRuleFile("Project", "/Project/T").has_value());
 		uint32 labels = 0u;
-		loaded.Live().ForEachLabel(FindRecord(loaded.Live(), "/Project/Hero.gltf"), [&] (FStringView, bool) { ++labels; });
+		loaded.Live().ForEachLabel(
+			FindRecord(loaded.Live(), "/Project/Hero.gltf"), [&] (FStringView, bool) { ++labels; });
 		EXPECT_EQ(labels, 2u);
 		EXPECT_EQ(report.StaleRecords, 0u);
 	}
@@ -420,7 +443,10 @@ TEST_F(SnapshotRoundTripTest, LostRuleOutputsDropTheRuleHashes)
 		EXPECT_TRUE(report.bRuleFilesDropped);
 		EXPECT_EQ(report.StaleRecords, Original.Live().GetRecordCount());
 		uint32 analyzeProblems = 0u;
-		loaded.Live().ForEachProblem([&] (FStringView, EProblemSource Source, const SDiagnostic&) { analyzeProblems += Source == EProblemSource::Analyze ? 1u : 0u; });
+		loaded.Live().ForEachProblem([&] (FStringView, EProblemSource Source, const SDiagnostic&)
+		{
+			analyzeProblems += Source == EProblemSource::Analyze ? 1u : 0u;
+		});
 		EXPECT_EQ(analyzeProblems, 0u);
 	}
 	// STRINGS: edges, companions and problems go with it.
@@ -440,7 +466,8 @@ TEST_F(SnapshotRoundTripTest, LostRuleOutputsDropTheRuleHashes)
 	}
 	// METAS (and the metas' outputs, ALIASES and FORMERPATHS): the copies go, and the mounts are re-evaluated, which
 	// reads every meta again. TOMBSTONES alone: forgotten, nothing else.
-	for (const ESnapshotSection section : { ESnapshotSection::Metas, ESnapshotSection::Aliases, ESnapshotSection::FormerPaths })
+	for (const ESnapshotSection section :
+		{ ESnapshotSection::Metas, ESnapshotSection::Aliases, ESnapshotSection::FormerPaths })
 	{
 		ASSERT_TRUE(WriteSnapshot(Original.Live(), {}, Path, ProjectId, 0u));
 		DamageSection(Path, section);
@@ -462,6 +489,7 @@ TEST_F(SnapshotRoundTripTest, LostRuleOutputsDropTheRuleHashes)
 	}
 }
 
+
 namespace
 {
 // Where a type table's name ends inside TYPETABLES (its schema hash follows), for byte surgery.
@@ -477,6 +505,7 @@ size_t FindTypeTable (std::span<const uint8> Bytes, FStringView TypeName)
 	return found == body.end() ? 0u : section->first + static_cast<size_t>(found - body.begin()) + TypeName.Len();
 }
 }
+
 
 TEST_F(SnapshotRoundTripTest, OneDamagedTypeTableDropsOnlyItsType)
 {
@@ -503,7 +532,9 @@ TEST_F(SnapshotRoundTripTest, OneDamagedTypeTableDropsOnlyItsType)
 	EXPECT_TRUE(loaded.Live().GetTag(FindRecord(loaded.Live(), "/Project/Hero.gltf#mesh:Body"), "VertexCount", value));
 	EXPECT_FALSE(HasAnyFlags(GetData(loaded.Live(), "/Project/Input/Map.frtinputmap").Flags, ERecordFlags::StaleTags));
 	uint32 actions = 0u;
-	loaded.Live().ForEachTagValue(FindRecord(loaded.Live(), "/Project/Input/Map.frtinputmap"), "Actions.Name", [&] (const STagValue&) { ++actions; });
+	loaded.Live().ForEachTagValue(
+		FindRecord(loaded.Live(), "/Project/Input/Map.frtinputmap"), "Actions.Name",
+		[&] (const STagValue&) { ++actions; });
 	EXPECT_EQ(actions, 2u);
 }
 
@@ -592,7 +623,8 @@ TEST_F(SnapshotRoundTripTest, TypeTablesOfAnOlderLayoutAreRefusedWholeAndCounted
 		EXPECT_TRUE(HasAnyFlags(after.Flags, ERecordFlags::StaleTags)) << data.MountPath.CStr();
 		bool bAfterTags = false;
 		FString afterReferenceTags;
-		loaded.Live().ForEachTag(FindRecord(loaded.Live(), data.MountPath), [&] (FStringView Key, const STagValue& Value)
+		loaded.Live().ForEachTag(
+			FindRecord(loaded.Live(), data.MountPath), [&] (FStringView Key, const STagValue& Value)
 		{
 			if (Value.Type == ETagType::AssetRef)
 			{
@@ -646,8 +678,15 @@ TEST_F(SnapshotTest, AFileOfAnIntermediateM5BuildOrOfBaseLosesItsRecordsAndAlias
 		EXPECT_EQ(Dump(loaded.Live()), Dump(original.Live()));
 	}
 	// Each section's layout as an older build wrote it: ASSETS, DEPS, ALIASES (every other section at 4 in all three).
-	struct SOlderBuild { const char* Name; uint32 Assets; uint32 Deps; uint32 Aliases; };
-	for (const SOlderBuild older : { SOlderBuild { "an intermediate M5 build", 5u, 5u, 4u }, SOlderBuild { "BASE (M4)", 4u, 4u, 4u } })
+	struct SOlderBuild
+	{
+		const char* Name;
+		uint32 Assets;
+		uint32 Deps;
+		uint32 Aliases;
+	};
+	for (const SOlderBuild older :
+		{ SOlderBuild { "an intermediate M5 build", 5u, 5u, 4u }, SOlderBuild { "BASE (M4)", 4u, 4u, 4u } })
 	{
 		SCOPED_TRACE(older.Name);
 		std::vector<uint8> bytes = written;
@@ -656,8 +695,10 @@ TEST_F(SnapshotTest, AFileOfAnIntermediateM5BuildOrOfBaseLosesItsRecordsAndAlias
 		{
 			const size_t entry = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
 			const auto section = static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u));
-			const uint32 layout = section == ESnapshotSection::Assets ? older.Assets : section == ESnapshotSection::Deps ? older.Deps
-				: section == ESnapshotSection::Aliases ? older.Aliases : 4u;
+			const uint32 layout = section == ESnapshotSection::Assets ? older.Assets
+				: section == ESnapshotSection::Deps ? older.Deps
+				: section == ESnapshotSection::Aliases ? older.Aliases
+				: 4u;
 			binary::WriteLittleEndianAt(bytes, entry + 4u, layout, 4u);
 		}
 		WriteBytes(path, bytes);
@@ -667,8 +708,10 @@ TEST_F(SnapshotTest, AFileOfAnIntermediateM5BuildOrOfBaseLosesItsRecordsAndAlias
 		EXPECT_TRUE(HasDropped(result.Files[0], ESnapshotSection::Assets)) << result.Files[0].Message.CStr();
 		EXPECT_TRUE(HasDropped(result.Files[0], ESnapshotSection::Aliases)) << result.Files[0].Message.CStr();
 		EXPECT_EQ(loaded.Live().GetRecordCount(), 0u) << "every record is analyzed again";
-		EXPECT_EQ(loaded.Live().GetFileCount(), original.Live().GetFileCount()) << "the files keep their stats and hashes";
-		EXPECT_FALSE(loaded.Live().Find(SAssetId { MakeTestGuid("consolidated"), 0u }).has_value()) << "no alias of the old file";
+		EXPECT_EQ(loaded.Live().GetFileCount(), original.Live().GetFileCount())
+			<< "the files keep their stats and hashes";
+		EXPECT_FALSE(loaded.Live().Find(SAssetId { MakeTestGuid("consolidated"), 0u }).has_value())
+			<< "no alias of the old file";
 	}
 }
 
@@ -680,7 +723,10 @@ TEST_F(SnapshotTest, ADamagedFileLeavesTheOtherFileIntact)
 	const std::filesystem::path project = Dir / "AssetRegistry.snapshot";
 	ASSERT_TRUE(WriteSnapshot(original.Live(), EngineMounts, engine, SGuid {}, 0u));
 	ASSERT_TRUE(WriteSnapshot(original.Live(), ProjectMounts, project, SGuid {}, 0u));
-	const SSnapshotSource sources[] = { SSnapshotSource { engine, SGuid {}, true }, SSnapshotSource { project, SGuid {}, true } };
+	const SSnapshotSource sources[] = {
+		SSnapshotSource { engine, SGuid {}, true },
+		SSnapshotSource { project, SGuid {}, true }
+	};
 
 	DamageSection(engine, ESnapshotSection::Files);
 	{
@@ -811,6 +857,7 @@ TEST_F(SnapshotTest, TheProjectIdIsCreatedOnceAndReadBack)
 
 // ---------------- Loading on a pool ----------------
 
+
 namespace
 {
 void ExpectSameReport (const SSnapshotFileReport& Expected, const SSnapshotFileReport& Actual)
@@ -827,6 +874,7 @@ void ExpectSameReport (const SSnapshotFileReport& Expected, const SSnapshotFileR
 	EXPECT_EQ(Expected.JournalCommits, Actual.JournalCommits);
 }
 }
+
 
 TEST_F(SnapshotTest, ALoadOnAPoolGivesTheStoreAndReportsOfALoadOnOneThread)
 {
@@ -848,7 +896,9 @@ TEST_F(SnapshotTest, ALoadOnAPoolGivesTheStoreAndReportsOfALoadOnOneThread)
 		{
 			const SSnapshotSource engineSource { engine, SGuid {}, true };
 			const SSnapshotSource projectSource { project, SGuid {}, true };
-			const SSnapshotSource sources[] = { bEngineFirst ? engineSource : projectSource, bEngineFirst ? projectSource : engineSource };
+			const SSnapshotSource sources[] = {
+				bEngineFirst ? engineSource : projectSource, bEngineFirst ? projectSource : engineSource
+			};
 			CRegistryStore alone;
 			CRegistryStore pooled;
 			const SSnapshotLoadResult expected = LoadSnapshots(alone, sources);

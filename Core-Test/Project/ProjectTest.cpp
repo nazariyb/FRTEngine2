@@ -26,12 +26,13 @@ namespace
 class ProjectTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
 		// Of this process's own: test runs of several configurations may share the temp directory
 		// (PlatformTest.cpp), and each points FRT_USER_DATA_DIR into its tree.
-		Root = std::filesystem::temp_directory_path() / FString::Format("FrtProjectTest Тест 漢字 😀 {}", GetCurrentProcessId()).ToPath()
+		Root = std::filesystem::temp_directory_path()
+			/ FString::Format("FrtProjectTest Тест 漢字 😀 {}", GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Root, ec);
@@ -42,7 +43,7 @@ protected:
 		platform::SetEnvironmentPath("FRT_ENGINE_DIR", {});
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		platform::SetEnvironmentPath("FRT_USER_DATA_DIR", SavedUserDataDir);
 		platform::SetEnvironmentPath("FRT_ENGINE_DIR", SavedEngineDir);
@@ -307,8 +308,11 @@ TEST_F(ProjectTest, RecentProjectsAreOneEntryPerProjectNewestFirst)
 	EXPECT_EQ(project::GetRecentProjects().size(), 2u);
 
 	// Newest first, by the recorded time.
-	Write(project::GetUserDataDir() / "Projects.ini", FString::Format("[Recent]\n{}=100\n{}=200\n",
-		FString::FromPath(a, EPathStyle::Preferred), FString::FromPath(b, EPathStyle::Preferred)));
+	Write(
+		project::GetUserDataDir() / "Projects.ini",
+		FString::Format(
+			"[Recent]\n{}=100\n{}=200\n", FString::FromPath(a, EPathStyle::Preferred),
+			FString::FromPath(b, EPathStyle::Preferred)));
 	const std::vector<project::SRecentProject> recent = project::GetRecentProjects();
 	ASSERT_EQ(recent.size(), 2u);
 	EXPECT_TRUE(IsSame(recent[0].File, b));
@@ -349,7 +353,8 @@ TEST_F(ProjectTest, NonAsciiDirectoriesAndEngineNames)
 	// A message naming the file names it in UTF-8.
 	project::SProjectDescriptor descriptor;
 	FString error;
-	EXPECT_FALSE(project::SProjectDescriptor::Load(file.parent_path() / FStringView("Відсутній.frtproject").ToPath(), descriptor, &error));
+	EXPECT_FALSE(project::SProjectDescriptor::Load(
+		file.parent_path() / FStringView("Відсутній.frtproject").ToPath(), descriptor, &error));
 	EXPECT_TRUE(error.Contains("Відсутній.frtproject"));
 }
 
@@ -357,7 +362,9 @@ TEST_F(ProjectTest, PackageMarkerIsTheProjectDescriptorOfItsDirectory)
 {
 	// As FRT.bat package writes it: the project's descriptor, plus what built it.
 	const std::filesystem::path file = Root / "MyGame-Win64" / "MyGame.frtpackage";
-	Write(file, "; a comment\n[Project]\nName=MyGame\nModule=MyGameCode\n\n[Package]\nEngine=FRTEngine2 0.1\nConfiguration=Release-Default\n");
+	Write(
+		file,
+		"; a comment\n[Project]\nName=MyGame\nModule=MyGameCode\n\n[Package]\nEngine=FRTEngine2 0.1\nConfiguration=Release-Default\n");
 	Write(Root / "MyGame-Win64" / "MyGame.frtproject", "[Project]\nName=Other\n");
 
 	const std::filesystem::path found = project::FindPackageFile(Root / "MyGame-Win64");

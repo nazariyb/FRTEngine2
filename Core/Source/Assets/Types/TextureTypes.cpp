@@ -16,7 +16,10 @@ namespace frt::assets
 static_assert(TextureChunkMaxBytes == platform::MaxIoRequestBytes, "a chunk is at most one I/O request (§11.4)");
 static_assert(CookedTexturePayloadBytes == 2u + 1u + 1u + 4u + 4u + 2u + 2u + 16u + 8u + 8u);
 static_assert(CookedTextureMipBytes == 4u * 4u + 2u * 2u + 4u + 8u);
-static_assert((TexturePitchAlignment & (TexturePitchAlignment - 1u)) == 0u && (TexturePlacementAlignment & (TexturePlacementAlignment - 1u)) == 0u);
+static_assert(
+	(TexturePitchAlignment & (TexturePitchAlignment - 1u)) == 0u
+	&& (TexturePlacementAlignment & (TexturePlacementAlignment - 1u)) == 0u);
+
 
 namespace
 {
@@ -68,21 +71,33 @@ bool FailText (FString& Error, FString Message)
 
 // The rows of a footprint copied between its tight form (Tight: RowBytes a row) and its layout in Laid (RowPitch a row,
 // from Offset); FirstRow and Rows select rows of the mip, laid from the footprint's start.
-void CopyRowsToLayout (const STextureFootprint& Footprint, std::span<const uint8> Tight, uint32 FirstRow, uint32 Rows, uint8* Laid) noexcept
+void CopyRowsToLayout (
+	const STextureFootprint& Footprint,
+	std::span<const uint8> Tight,
+	uint32 FirstRow,
+	uint32 Rows,
+	uint8* Laid) noexcept
 {
 	for (uint32 row = 0u; row < Rows; ++row)
 	{
-		std::memcpy(Laid + static_cast<size_t>(row) * Footprint.RowPitch, Tight.data() + static_cast<size_t>(FirstRow + row) * Footprint.RowBytes,
-			Footprint.RowBytes);
+		std::memcpy(
+			Laid + static_cast<size_t>(row) * Footprint.RowPitch,
+			Tight.data() + static_cast<size_t>(FirstRow + row) * Footprint.RowBytes, Footprint.RowBytes);
 	}
 }
 
-void CopyRowsFromLayout (const STextureFootprint& Footprint, const uint8* Laid, uint32 FirstRow, uint32 Rows, uint8* Tight) noexcept
+void CopyRowsFromLayout (
+	const STextureFootprint& Footprint,
+	const uint8* Laid,
+	uint32 FirstRow,
+	uint32 Rows,
+	uint8* Tight) noexcept
 {
 	for (uint32 row = 0u; row < Rows; ++row)
 	{
-		std::memcpy(Tight + static_cast<size_t>(FirstRow + row) * Footprint.RowBytes, Laid + static_cast<size_t>(row) * Footprint.RowPitch,
-			Footprint.RowBytes);
+		std::memcpy(
+			Tight + static_cast<size_t>(FirstRow + row) * Footprint.RowBytes,
+			Laid + static_cast<size_t>(row) * Footprint.RowPitch, Footprint.RowBytes);
 	}
 }
 }
@@ -118,7 +133,12 @@ uint32 ComputeTextureMipCount (uint32 Width, uint32 Height) noexcept
 	return levels;
 }
 
-uint64 ComputeTextureFootprints (uint32 Width, uint32 Height, uint32 FirstMip, uint32 Count, std::span<STextureFootprint> Out) noexcept
+uint64 ComputeTextureFootprints (
+	uint32 Width,
+	uint32 Height,
+	uint32 FirstMip,
+	uint32 Count,
+	std::span<STextureFootprint> Out) noexcept
 {
 	if (Width == 0u || Height == 0u || Count == 0u || FirstMip >= ComputeTextureMipCount(Width, Height)
 		|| Count > ComputeTextureMipCount(Width, Height) - FirstMip)
@@ -150,13 +170,18 @@ bool PlanTextureChunks (uint32 Width, uint32 Height, uint32 MipCount, STexturePl
 	}
 	if (Width > MaxTextureDimension || Height > MaxTextureDimension)
 	{
-		return Fail(OutError, FString::Format("a {}x{} texture is larger than {} on a side", Width, Height, MaxTextureDimension));
+		return Fail(
+			OutError,
+			FString::Format("a {}x{} texture is larger than {} on a side", Width, Height, MaxTextureDimension));
 	}
 	const uint32 chain = ComputeTextureMipCount(Width, Height);
 	if (MipCount == 0u || MipCount > chain || MipCount > MaxTextureMips)
 	{
-		return Fail(OutError, FString::Format("{} mips for a {}x{} texture, whose chain has {} (at most {})", MipCount, Width, Height, chain,
-			MaxTextureMips));
+		return Fail(
+			OutError,
+			FString::Format(
+				"{} mips for a {}x{} texture, whose chain has {} (at most {})", MipCount, Width, Height, chain,
+				MaxTextureMips));
 	}
 	Out.Width = Width;
 	Out.Height = Height;
@@ -200,15 +225,18 @@ bool PlanTextureChunks (uint32 Width, uint32 Height, uint32 MipCount, STexturePl
 		}
 		// Bands: the most whole rows whose footprint fits one chunk, the last band the rest. A row fits a chunk, as a side
 		// is at most MaxTextureDimension texels.
-		const uint32 rowsPerBand = static_cast<uint32>((TextureChunkMaxBytes - footprint.RowBytes) / footprint.RowPitch + 1u);
+		const uint32 rowsPerBand =
+			static_cast<uint32>((TextureChunkMaxBytes - footprint.RowBytes) / footprint.RowPitch + 1u);
 		entry.RowsPerBand = rowsPerBand;
 		entry.BulkCount = static_cast<uint16>((footprint.RowCount + rowsPerBand - 1u) / rowsPerBand);
 		for (uint32 band = 0u; band < entry.BulkCount; ++band)
 		{
 			const uint32 first = band * rowsPerBand;
 			const uint32 rows = (std::min)(rowsPerBand, footprint.RowCount - first);
-			Out.Chunks.push_back(STextureChunk { ETextureChunkKind::Band, mip, 1u, band, first, rows,
-				GetTextureRowsBytes(footprint.RowPitch, footprint.RowBytes, rows) });
+			Out.Chunks.push_back(STextureChunk {
+				ETextureChunkKind::Band, mip, 1u, band, first, rows,
+				GetTextureRowsBytes(footprint.RowPitch, footprint.RowBytes, rows)
+			});
 		}
 	}
 	if (tailStart < MipCount)
@@ -231,16 +259,17 @@ FString GetTextureChunkName (const STextureChunk& Chunk)
 {
 	switch (Chunk.Kind)
 	{
-	case ETextureChunkKind::Band:
-		return FString::Format("Mip{}Band{}", Chunk.Mip, Chunk.Band);
-	case ETextureChunkKind::Tail:
-		return FString("Tail");
-	default:
-		return FString::Format("Mip{}", Chunk.Mip);
+		case ETextureChunkKind::Band: return FString::Format("Mip{}Band{}", Chunk.Mip, Chunk.Band);
+		case ETextureChunkKind::Tail: return FString("Tail");
+		default: return FString::Format("Mip{}", Chunk.Mip);
 	}
 }
 
-bool WriteTextureChunk (const STexturePlan& Plan, const STextureChunk& Chunk, std::span<const std::vector<uint8>> TightMips, std::vector<uint8>& Out)
+bool WriteTextureChunk (
+	const STexturePlan& Plan,
+	const STextureChunk& Chunk,
+	std::span<const std::vector<uint8>> TightMips,
+	std::vector<uint8>& Out)
 {
 	Out.assign(static_cast<size_t>(Chunk.RawSize), 0u);
 	if (TightMips.size() < Plan.MipCount || Chunk.Mip + Chunk.MipCount > Plan.MipCount)
@@ -264,7 +293,11 @@ bool WriteTextureChunk (const STexturePlan& Plan, const STextureChunk& Chunk, st
 	return true;
 }
 
-bool ReadTextureMipTight (const STexturePlan& Plan, uint32 Mip, std::span<const std::span<const uint8>> Bulk, std::vector<uint8>& Out)
+bool ReadTextureMipTight (
+	const STexturePlan& Plan,
+	uint32 Mip,
+	std::span<const std::span<const uint8>> Bulk,
+	std::vector<uint8>& Out)
 {
 	Out.clear();
 	if (Mip >= Plan.MipCount)
@@ -292,8 +325,10 @@ bool ReadTextureMipTight (const STexturePlan& Plan, uint32 Mip, std::span<const 
 
 std::array<float, 4> SCookedTexture::GetMeanColor () const noexcept
 {
-	return { std::bit_cast<float>(MeanColorBits[0]), std::bit_cast<float>(MeanColorBits[1]), std::bit_cast<float>(MeanColorBits[2]),
-		std::bit_cast<float>(MeanColorBits[3]) };
+	return {
+		std::bit_cast<float>(MeanColorBits[0]), std::bit_cast<float>(MeanColorBits[1]),
+		std::bit_cast<float>(MeanColorBits[2]), std::bit_cast<float>(MeanColorBits[3])
+	};
 }
 
 void SCookedTexture::SetMeanColor (const float (&Color)[4]) noexcept
@@ -354,11 +389,17 @@ bool ReadCookedTexturePayload (const SCookedContainerView& Container, SCookedTex
 	Out = SCookedTexture {};
 	if (Container.TypeId != GetTextureTypeId())
 	{
-		return FailText(Error, FString::Format("the payload is of another type than {} (type id {:016x})", TextureTypeName, Container.TypeId));
+		return FailText(
+			Error,
+			FString::Format(
+				"the payload is of another type than {} (type id {:016x})", TextureTypeName, Container.TypeId));
 	}
 	if (Container.TypeVersion != TextureTypeVersion)
 	{
-		return FailText(Error, FString::Format("texture payload layout version {}, this build reads {}", Container.TypeVersion, TextureTypeVersion));
+		return FailText(
+			Error,
+			FString::Format(
+				"texture payload layout version {}, this build reads {}", Container.TypeVersion, TextureTypeVersion));
 	}
 	if (Container.ImportCount != 0u || Container.SchemaHash != 0u || Container.LayoutHash != 0u)
 	{
@@ -367,8 +408,11 @@ bool ReadCookedTexturePayload (const SCookedContainerView& Container, SCookedTex
 	const std::span<const uint8> payload = Container.Payload;
 	if (payload.size() < CookedTexturePayloadBytes)
 	{
-		return FailText(Error, FString::Format("the texture payload has {} bytes, fewer than its {}-byte header", payload.size(),
-			CookedTexturePayloadBytes));
+		return FailText(
+			Error,
+			FString::Format(
+				"the texture payload has {} bytes, fewer than its {}-byte header", payload.size(),
+				CookedTexturePayloadBytes));
 	}
 	const uint64 format = ReadCookedLe(payload, 0u, 2u);
 	if (format != static_cast<uint16>(ETextureFormat::Rgba8Unorm))
@@ -400,7 +444,10 @@ bool ReadCookedTexturePayload (const SCookedContainerView& Container, SCookedTex
 	const uint64 expectedSize = CookedTexturePayloadBytes + static_cast<uint64>(mipCount) * CookedTextureMipBytes;
 	if (payload.size() != expectedSize)
 	{
-		return FailText(Error, FString::Format("the texture payload has {} bytes, not the {} of {} mips", payload.size(), expectedSize, mipCount));
+		return FailText(
+			Error,
+			FString::Format(
+				"the texture payload has {} bytes, not the {} of {} mips", payload.size(), expectedSize, mipCount));
 	}
 	Out.Format = ETextureFormat::Rgba8Unorm;
 	Out.ColorSpace = static_cast<ETextureColorSpace>(space);
@@ -415,8 +462,9 @@ bool ReadCookedTexturePayload (const SCookedContainerView& Container, SCookedTex
 	Out.FootprintBytes = ReadCookedLe(payload, 40u, 8u);
 	if (Out.TightBytes != plan.TightBytes || Out.FootprintBytes != plan.FootprintBytes)
 	{
-		const FString message = FString::Format("tight bytes {} and footprint bytes {}, not the {} and {} of a {}x{} texture of {} mips",
-			Out.TightBytes, Out.FootprintBytes, plan.TightBytes, plan.FootprintBytes, width, height, mipCount);
+		const FString message = FString::Format(
+			"tight bytes {} and footprint bytes {}, not the {} and {} of a {}x{} texture of {} mips", Out.TightBytes,
+			Out.FootprintBytes, plan.TightBytes, plan.FootprintBytes, width, height, mipCount);
 		Out = SCookedTexture {};
 		return FailText(Error, message);
 	}
@@ -436,25 +484,33 @@ bool ReadCookedTexturePayload (const SCookedContainerView& Container, SCookedTex
 		if (!(entry == plan.Mips[mip]))
 		{
 			Out = SCookedTexture {};
-			return FailText(Error, FString::Format("mip {}'s table entry is not the layout of a {}x{} texture of {} mips", mip, width, height,
-				mipCount));
+			return FailText(
+				Error,
+				FString::Format(
+					"mip {}'s table entry is not the layout of a {}x{} texture of {} mips", mip, width, height,
+					mipCount));
 		}
 	}
 	if (Container.BulkCount != plan.Chunks.size())
 	{
-		const FString message = FString::Format("{} bulk chunks, not the {} of a {}x{} texture of {} mips", Container.BulkCount,
-			plan.Chunks.size(), width, height, mipCount);
+		const FString message = FString::Format(
+			"{} bulk chunks, not the {} of a {}x{} texture of {} mips", Container.BulkCount, plan.Chunks.size(), width,
+			height, mipCount);
 		Out = SCookedTexture {};
 		return FailText(Error, message);
 	}
 	for (uint32 i = 0u; i < Container.BulkCount; ++i)
 	{
 		const SCookedBulkEntry bulk = Container.GetBulk(i);
-		const SCookedBulkEntry expected { static_cast<uint16>(i + 1u), CookedBulkKindBulk, CookedDestinationGpuTexture, 0u, plan.Chunks[i].RawSize };
+		const SCookedBulkEntry expected {
+			static_cast<uint16>(i + 1u), CookedBulkKindBulk, CookedDestinationGpuTexture, 0u, plan.Chunks[i].RawSize
+		};
 		if (!(bulk == expected))
 		{
-			const FString message = FString::Format("bulk entry {} (chunk {}, kind {}, destination {}, flags {}, {} bytes) is not {}'s: chunk {}, "
-				"a GPU texture bulk value of {} bytes", i, bulk.Index, bulk.Kind, bulk.Destination, bulk.Flags, bulk.RawSize,
+			const FString message = FString::Format(
+				"bulk entry {} (chunk {}, kind {}, destination {}, flags {}, {} bytes) is not {}'s: chunk {}, "
+				"a GPU texture bulk value of {} bytes",
+				i, bulk.Index, bulk.Kind, bulk.Destination, bulk.Flags, bulk.RawSize,
 				GetTextureChunkName(plan.Chunks[i]), expected.Index, expected.RawSize);
 			Out = SCookedTexture {};
 			return FailText(Error, message);
@@ -470,17 +526,23 @@ bool WriteCookedTextureHeader (const SCookedTexture& Texture, std::vector<uint8>
 	{
 		return false;
 	}
-	if (Texture.Mips != plan.Mips || Texture.TightBytes != plan.TightBytes || Texture.FootprintBytes != plan.FootprintBytes
-		|| Texture.ArraySize != 1u || Texture.Format != ETextureFormat::Rgba8Unorm)
+	if (Texture.Mips != plan.Mips || Texture.TightBytes != plan.TightBytes
+		|| Texture.FootprintBytes != plan.FootprintBytes || Texture.ArraySize != 1u
+		|| Texture.Format != ETextureFormat::Rgba8Unorm)
 	{
-		return Fail(OutError, FString::Format("the texture's mip table or charges are not the layout of a {}x{} texture of {} mips",
-			Texture.Width, Texture.Height, Texture.GetMipCount()));
+		return Fail(
+			OutError,
+			FString::Format(
+				"the texture's mip table or charges are not the layout of a {}x{} texture of {} mips", Texture.Width,
+				Texture.Height, Texture.GetMipCount()));
 	}
 	std::vector<SCookedBulkEntry> bulk;
 	bulk.reserve(plan.Chunks.size());
 	for (size_t i = 0u; i < plan.Chunks.size(); ++i)
 	{
-		bulk.push_back(SCookedBulkEntry { static_cast<uint16>(i + 1u), CookedBulkKindBulk, CookedDestinationGpuTexture, 0u, plan.Chunks[i].RawSize });
+		bulk.push_back(SCookedBulkEntry {
+			static_cast<uint16>(i + 1u), CookedBulkKindBulk, CookedDestinationGpuTexture, 0u, plan.Chunks[i].RawSize
+		});
 	}
 	std::vector<uint8> payload;
 	WriteCookedTexturePayload(Texture, payload);
@@ -505,7 +567,11 @@ bool ReadCookedTextureHeader (std::span<const uint8> Header, SCookedTexture& Out
 }
 
 
-bool ParseTextureVariants (FStringView Text, ETextureColorSpace Main, std::vector<ETextureColorSpace>& Out, FString& Error)
+bool ParseTextureVariants (
+	FStringView Text,
+	ETextureColorSpace Main,
+	std::vector<ETextureColorSpace>& Out,
+	FString& Error)
 {
 	Out.clear();
 	bool listed[TextureColorSpaceCount] = {};

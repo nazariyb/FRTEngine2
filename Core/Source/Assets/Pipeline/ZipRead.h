@@ -29,11 +29,13 @@ namespace frt::assets
 // The end of central directory record (22 bytes and a comment of up to 65535), the ZIP64 locator (20) and the smallest ZIP64
 // end record (56): the file's last bytes ReadZipDirectory looks through for them.
 inline constexpr uint64 ZipTailMaxBytes = 65535u + 22u + 20u + 56u;
+
 // The tail of a file of FileSize bytes to read first.
 [[nodiscard]] constexpr uint64 GetZipTailBytes (uint64 FileSize) noexcept
 {
 	return FileSize < ZipTailMaxBytes ? FileSize : ZipTailMaxBytes;
 }
+
 // The largest central directory ReadZipDirectory asks for when it starts before the tail it was given
 // (SZipDirectory::TailBytesNeeded; about 700 000 entries of Krita's names): a larger one, or one - or a ZIP64 end record - that
 // lies further than this and ZipTailMaxBytes from the file's end, is refused, so a damaged offset never asks for the file.
@@ -58,19 +60,21 @@ inline constexpr uint32 ZipPrefixOutputBytes = 64u * 1024u;
 inline constexpr uint32 ZipStoredBlockMaxBytes = 65535u;
 inline constexpr uint32 ZipPrefixInputBytes = 256u * 1024u;
 
+
 // One central directory record.
 struct SZipEntry
 {
-	FString Name;                  // as stored, read as UTF-8 (flag bit 11; CP437 otherwise, whose ASCII is the same; any byte that is
-	                               // not UTF-8 replaced): FRT looks up ASCII names only
-	uint32 NameBytes = 0u;         // the stored name's length in bytes, which its local header repeats
-	uint16 Flags = 0u;             // general-purpose bits: 0 encrypted, 3 sizes in a data descriptor, 11 UTF-8 name
-	uint16 Method = 0u;            // 0 stored, 8 deflated; every other one is refused at extraction
+	FString Name;            // as stored, read as UTF-8 (flag bit 11; CP437 otherwise, whose ASCII is the same; any byte that is
+							 // not UTF-8 replaced): FRT looks up ASCII names only
+	uint32 NameBytes = 0u;   // the stored name's length in bytes, which its local header repeats
+	uint16 Flags = 0u;       // general-purpose bits: 0 encrypted, 3 sizes in a data descriptor, 11 UTF-8 name
+	uint16 Method = 0u;      // 0 stored, 8 deflated; every other one is refused at extraction
 	uint32 Crc32 = 0u;
-	uint64 CompressedSize = 0u;    // with the ZIP64 extra applied
+	uint64 CompressedSize = 0u;   // with the ZIP64 extra applied
 	uint64 UncompressedSize = 0u;
 	uint64 LocalHeaderOffset = 0u;
 };
+
 
 // What ReadZipDirectory found.
 struct SZipDirectory
@@ -78,7 +82,7 @@ struct SZipDirectory
 	std::vector<SZipEntry> Entries;   // in the central directory's order
 	uint64 DirectoryOffset = 0u;      // the central directory's offset and size in the file
 	uint64 DirectorySize = 0u;
-	bool bZip64 = false;              // the end record named a ZIP64 end record
+	bool bZip64 = false;   // the end record named a ZIP64 end record
 	// Set (non-zero) by a ReadZipDirectory that failed because the central directory, or the ZIP64 end record, starts before
 	// the tail it was given: call it again with the file's last TailBytesNeeded bytes (more than were given). A call for a
 	// ZIP64 end record can then ask once more, for the directory before the record. 0 for every other failure.
@@ -88,6 +92,7 @@ struct SZipDirectory
 	[[nodiscard]] FRT_CORE_API const SZipEntry* Find (FStringView Name, uint32* OutCount = nullptr) const noexcept;
 };
 
+
 // An extraction's result.
 enum class EZipRead : uint8
 {
@@ -96,8 +101,8 @@ enum class EZipRead : uint8
 	Unsupported,   // encrypted, or a method other than stored (0) and deflated (8)
 	TooLarge,      // over ZipEntryMaxBytes uncompressed (or a compressed size past INT_MAX): refused before any allocation
 	Undecided,     // DecodeZipEntryPrefix only: its data was cut short of the entry's end, and the inflate failed or ended before
-	               // the prefix was complete, which the cut can cause (a stored block or a symbol across it, the zero bits padded
-	               // past it read as a final block's end): ExtractZipEntry decides
+				   // the prefix was complete, which the cut can cause (a stored block or a symbol across it, the zero bits padded
+				   // past it read as a final block's end): ExtractZipEntry decides
 };
 
 /**
@@ -110,7 +115,11 @@ enum class EZipRead : uint8
  * (the directory or the ZIP64 end record starts before the tail; at most ZipDirectoryMaxBytes of directory): a caller asks
  * again while that grows, at most twice.
  */
-[[nodiscard]] FRT_CORE_API bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirectory& Out, FString& OutError);
+[[nodiscard]] FRT_CORE_API bool ReadZipDirectory (
+	std::span<const uint8> Tail,
+	uint64 FileSize,
+	SZipDirectory& Out,
+	FString& OutError);
 
 /**
  * The offset of Entry's data in its file of FileSize bytes, from its local header: Header holds the file's bytes from
@@ -118,7 +127,11 @@ enum class EZipRead : uint8
  * Damaged for a missing signature, a name or a method other than the central directory's, or data that would pass the
  * file's end; the local sizes, CRC and flags are never read.
  */
-[[nodiscard]] FRT_CORE_API EZipRead ReadZipLocalHeader (std::span<const uint8> Header, const SZipEntry& Entry, uint64 FileSize, uint64& OutDataOffset,
+[[nodiscard]] FRT_CORE_API EZipRead ReadZipLocalHeader (
+	std::span<const uint8> Header,
+	const SZipEntry& Entry,
+	uint64 FileSize,
+	uint64& OutDataOffset,
 	FString& OutError);
 
 /**
@@ -141,7 +154,10 @@ enum class EZipRead : uint8
  * or allocated, as DecodeZipEntryPrefix checks them: a TooLarge, an Unsupported or such a Damaged call leaves Out empty with
  * its capacity untouched. Out is empty after any failure.
  */
-[[nodiscard]] FRT_CORE_API EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry, std::vector<uint8>& Out,
+[[nodiscard]] FRT_CORE_API EZipRead ExtractZipEntry (
+	std::span<const uint8> Archive,
+	const SZipEntry& Entry,
+	std::vector<uint8>& Out,
 	FString& OutError);
 
 /**
@@ -162,6 +178,9 @@ enum class EZipRead : uint8
  * buffer's end, those bits never reach the first 64 KiB: the buffer's 65535 bytes past them are far more than the few
  * symbols they decode.
  */
-[[nodiscard]] FRT_CORE_API EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Entry, std::vector<uint8>& Out,
+[[nodiscard]] FRT_CORE_API EZipRead DecodeZipEntryPrefix (
+	std::span<const uint8> Data,
+	const SZipEntry& Entry,
+	std::vector<uint8>& Out,
 	FString& OutError);
 }

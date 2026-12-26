@@ -150,6 +150,11 @@ class StepsNameSteps(unittest.TestCase):
                 self.assertEqual([name for name, _ in failed], [f'--steps {pattern!r}' for pattern in unnamed])
                 self.assertIn('names no step of the', failed[0][1])
 
+    def test_the_style_of_every_file_and_of_the_branch_s_names_is_in_every_mode(self):
+        for mode in ([], ['--quick']):
+            code, ran, _, failed = self.run_gate(*mode, '--steps=lint style*')
+            self.assertEqual((code, ran, failed), (0, ['lint style', 'lint style names', 'lint style self-test'], []))
+
     def test_a_step_the_mode_skips_is_named(self):
         code, ran, _, failed = self.run_gate('--steps=capture with auto exposure')
         self.assertEqual((code, ran, failed), (0, [], []))

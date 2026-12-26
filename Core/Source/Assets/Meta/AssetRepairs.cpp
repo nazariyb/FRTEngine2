@@ -38,14 +38,15 @@ namespace frt::assets
 {
 namespace
 {
-constexpr uint64 BusyPollMs = 100u;                 // §4.7: IsBusy polled every 100 ms while something is pending
-constexpr uint32 MaxLifecycleCalls = 4u;            // a run, then again with the hashes, then with the committed facts
-constexpr uint32 MaxCommandRounds = 6u;             // RunNow: repair, rescan, again, until nothing is planned
-constexpr uint32 MaxKindRuns = 3u;                  // a mount run again for the repairs a run's Kinds leave out
-constexpr uint64 UntrackedRecheckMs = 30000u;       // VCS003: StatusOf asked again after this, then twice as long each time
+constexpr uint64 BusyPollMs = 100u;             // §4.7: IsBusy polled every 100 ms while something is pending
+constexpr uint32 MaxLifecycleCalls = 4u;        // a run, then again with the hashes, then with the committed facts
+constexpr uint32 MaxCommandRounds = 6u;         // RunNow: repair, rescan, again, until nothing is planned
+constexpr uint32 MaxKindRuns = 3u;              // a mount run again for the repairs a run's Kinds leave out
+constexpr uint64 UntrackedRecheckMs = 30000u;   // VCS003: StatusOf asked again after this, then twice as long each time
 constexpr uint64 UntrackedRecheckMaxMs = 960000u;
-constexpr uint64 LfsPointerMaxBytes = 1024u;        // §13.3: a Git LFS pointer is a small text file
+constexpr uint64 LfsPointerMaxBytes = 1024u;   // §13.3: a Git LFS pointer is a small text file
 constexpr FStringLiteral LfsPointerPrefix = "version https://git-lfs.github.com/spec/";
+
 
 // What a file's FILES row says about its bytes: a cached fact holds while these do.
 struct SStatKey
@@ -60,12 +61,14 @@ struct SStatKey
 	}
 };
 
+
 struct SHashed
 {
 	SStatKey Stat;
 	std::optional<hash::SContentHash> Hash;   // nullopt: a pointer, or it kept changing
 	bool bLfsPointer = false;
 };
+
 
 // An orphan's or a broken meta's identity, read from its file (nothing of it is stored in the registry).
 struct SMetaRead
@@ -77,12 +80,14 @@ struct SMetaRead
 	bool bCrLf = false;
 };
 
+
 // Read and written only by the job in flight (there is at most one), so they need no lock.
 struct SCaches
 {
 	TStringMap<SHashed> Hashes;
 	TStringMap<SMetaRead> Metas;
 };
+
 
 [[nodiscard]] SStatKey GetStatKey (const SFileData& File) noexcept
 {
@@ -132,7 +137,8 @@ struct SCaches
 	const FStringView asset = GetAssetOf(Path);
 	return std::any_of(Paths.begin(), Paths.end(), [&] (const FString& Root)
 	{
-		return IsMountPathAtOrBelow(Path, Root.View()) || IsMountPathAtOrBelow(asset, Root.View()) || IsMountPathAtOrBelow(asset, GetAssetOf(Root));
+		return IsMountPathAtOrBelow(Path, Root.View()) || IsMountPathAtOrBelow(asset, Root.View())
+			|| IsMountPathAtOrBelow(asset, GetAssetOf(Root));
 	});
 }
 
@@ -181,7 +187,8 @@ struct SCaches
 		return out;
 	}
 	if (stat->Size < LfsPointerMaxBytes
-		&& FStringView(reinterpret_cast<const char*>(head.data()), static_cast<uint32>(head.size())).StartsWith(LfsPointerPrefix))
+		&& FStringView(reinterpret_cast<const char*>(head.data()), static_cast<uint32>(head.size()))
+			.StartsWith(LfsPointerPrefix))
 	{
 		out.bLfsPointer = true;
 		return out;
@@ -214,12 +221,14 @@ struct SCaches
 
 constexpr uint8 NoRoot = 0xFFu;
 
+
 struct SPlannedOp
 {
 	SAssetOp Op;
 	std::vector<SLifecycleAction> Actions;
-	uint8 Root = 0u;                               // the writer it runs through (SCycleInput::Writers)
+	uint8 Root = 0u;   // the writer it runs through (SCycleInput::Writers)
 };
+
 
 struct SCycleInput
 {
@@ -228,29 +237,31 @@ struct SCycleInput
 	const CRulesEngine* Rules = nullptr;
 	const SLifecycleDesc* Lifecycle = nullptr;
 	std::shared_ptr<SCaches> Caches;
-	std::vector<IVcsProvider*> Providers;          // by MountId; null: None
-	std::vector<uint8> Writable;                   // by MountId: this process repairs there
+	std::vector<IVcsProvider*> Providers;   // by MountId; null: None
+	std::vector<uint8> Writable;            // by MountId: this process repairs there
 	std::vector<MountId> RunMounts;
-	std::vector<FString> Paths;                    // RunNow's scope; empty: the whole of each run mount
-	TStringMap<uint64> Events;                     // mount path -> the time of the first tick after a pass touched it
-	std::vector<SDiagnostic> MemoryProblems;       // VCS002 and VCS003 this process keeps (Subject set)
-	std::vector<FString> RecheckUntracked;         // the sources of the VCS003 kept, when StatusOf is asked again
-	FStringSet CrLfMetas;                          // metas known to hold CRLF (VCS001)
-	FStringSet Refused;                            // MakeActionKey of the repairs the VCS refused
-	std::vector<ELifecycleAction> Kinds;           // empty: all
-	std::vector<const CAssetWriter*> Writers;      // by root (0: the owner root, 1: the engine root); plans when any is set
-	std::vector<uint8> RootOf;                     // by MountId: the root whose writer repairs it, NoRoot for none
-	std::vector<uint8> OwnerMounts;                // by MountId: the owner root's mounts (a guest's META001 names the owner)
-	std::vector<SLifecycleAction> FixActions;      // a fix: plans these and gathers nothing
+	std::vector<FString> Paths;                 // RunNow's scope; empty: the whole of each run mount
+	TStringMap<uint64> Events;                  // mount path -> the time of the first tick after a pass touched it
+	std::vector<SDiagnostic> MemoryProblems;    // VCS002 and VCS003 this process keeps (Subject set)
+	std::vector<FString> RecheckUntracked;      // the sources of the VCS003 kept, when StatusOf is asked again
+	FStringSet CrLfMetas;                       // metas known to hold CRLF (VCS001)
+	FStringSet Refused;                         // MakeActionKey of the repairs the VCS refused
+	std::vector<ELifecycleAction> Kinds;        // empty: all
+	std::vector<const CAssetWriter*> Writers;   // by root (0: the owner root, 1: the engine root); plans when any is set
+	std::vector<uint8> RootOf;                  // by MountId: the root whose writer repairs it, NoRoot for none
+	std::vector<uint8> OwnerMounts;             // by MountId: the owner root's mounts (a guest's META001 names the owner)
+	std::vector<SLifecycleAction> FixActions;   // a fix: plans these and gathers nothing
 	uint64 NowMs = 0u;
 	bool bCommand = false;
 	bool bHold = false;
 	bool bCheckAllCrLf = false;
-	bool bNoHashing = false;                       // RunNow's SRepairOptions::bNoHashing
+	bool bNoHashing = false;   // RunNow's SRepairOptions::bNoHashing
 	// The id ledger (decision 16): the owner root whose ledger this live run appends (empty: none - a guest, `--ci`, a
 	// read-only or a scripted run, RunNow, providers not settled yet), with the provider of its first ledger mount.
 	std::filesystem::path LedgerAppendRoot;
 	IVcsProvider* LedgerProvider = nullptr;
+
+
 	// Each owner root with mounts whose Safety.IdLedger is on (read on the owner thread): its directory, its first mount's
 	// root mount path (META010's subject) and those mounts.
 	struct SLedgerRoot
@@ -260,8 +271,11 @@ struct SCycleInput
 		bool bEngine = false;
 		std::vector<MountId> Mounts;
 	};
+
+
 	std::vector<SLedgerRoot> LedgerRoots;
 };
+
 
 struct SCycleOutput
 {
@@ -269,20 +283,21 @@ struct SCycleOutput
 	std::vector<MountId> RunMounts;
 	SRegistryDelta Delta;
 	std::vector<SLifecycleAction> FixIts;
-	std::vector<SLifecycleAction> Repairs;          // the proposals that may be applied (Kinds, refusals), all of them
+	std::vector<SLifecycleAction> Repairs;   // the proposals that may be applied (Kinds, refusals), all of them
 	std::vector<SPlannedOp> Ops;
-	std::vector<SDiagnostic> Problems;              // the Lifecycle problems in scope after this run, as committed
-	std::vector<SDiagnostic> PlanProblems;          // repairs that could not be planned
+	std::vector<SDiagnostic> Problems;       // the Lifecycle problems in scope after this run, as committed
+	std::vector<SDiagnostic> PlanProblems;   // repairs that could not be planned
 	std::vector<std::pair<FString, bool>> CrLfChecked;
-	std::vector<FString> NowTracked;                // of RecheckUntracked: the pairs the VCS now tracks alike (VCS003 gone)
+	std::vector<FString> NowTracked;   // of RecheckUntracked: the pairs the VCS now tracks alike (VCS003 gone)
 	bool bUntrackedChecked = false;
 	uint64 WakeAtMs = ~0ull;
 	bool bHeld = false;
-	bool bPending = false;                          // held with something to decide: run again when the hold ends
+	bool bPending = false;   // held with something to decide: run again when the hold ends
 	uint32 Runs = 0u;
-	uint32 LedgerAppended = 0u;                     // entries this run appended to the owner root's id ledger
-	std::filesystem::path LedgerPath;               // that ledger's file
+	uint32 LedgerAppended = 0u;         // entries this run appended to the owner root's id ledger
+	std::filesystem::path LedgerPath;   // that ledger's file
 };
+
 
 /**
  * One run of the lifecycle over the mounts asked for (a worker job): the facts gathered from the view and the caches, one
@@ -333,11 +348,13 @@ private:
 		uint32 MetaRow = InvalidRow;
 	};
 
+
 	struct SOrphanRow
 	{
 		uint32 Row = InvalidRow;
 		bool bSourceExcluded = false;
 	};
+
 
 	const SCycleInput& In;
 	const CRegistryView& View;
@@ -351,22 +368,16 @@ private:
 	std::vector<std::pair<FString, SDiagnostic>> CrLf;   // meta path, VCS001
 	TStringMap<SHashed> NewHashes;                       // hashed in this run (committed into FILES)
 	std::vector<SLifecycleState> States;
-	std::vector<uint8> CopyBytes;                        // scratch: a METAS copy read for its CRLF check
+	std::vector<uint8> CopyBytes;   // scratch: a METAS copy read for its CRLF check
 
-	[[nodiscard]] const SMount* FindMount (MountId Id) const noexcept
-	{
-		return In.Mounts->Find(Id);
-	}
+	[[nodiscard]] const SMount* FindMount (MountId Id) const noexcept { return In.Mounts->Find(Id); }
 
 	[[nodiscard]] std::optional<std::filesystem::path> ToAbsolute (FStringView MountPath) const
 	{
 		return In.Mounts->FromMountPath(MountPath);
 	}
 
-	[[nodiscard]] bool HasEvent (FStringView Path) const
-	{
-		return In.Events.contains(FString(Path));
-	}
+	[[nodiscard]] bool HasEvent (FStringView Path) const { return In.Events.contains(FString(Path)); }
 
 	[[nodiscard]] uint64 GetEventMs (FStringView Path) const
 	{
@@ -395,7 +406,8 @@ private:
 	{
 		const SStatKey stat = GetStatKey(Meta);
 		const FString key(Meta.MountPath);
-		if (const auto found = In.Caches->Metas.find(key); found != In.Caches->Metas.end() && found->second.Stat == stat)
+		if (const auto found = In.Caches->Metas.find(key);
+			found != In.Caches->Metas.end() && found->second.Stat == stat)
 		{
 			return &found->second;
 		}
@@ -416,10 +428,7 @@ private:
 		}
 	}
 
-	void CheckCrLf (FStringView MetaPath, bool bCrLf)
-	{
-		Out.CrLfChecked.emplace_back(FString(MetaPath), bCrLf);
-	}
+	void CheckCrLf (FStringView MetaPath, bool bCrLf) { Out.CrLfChecked.emplace_back(FString(MetaPath), bCrLf); }
 
 	// ---- Facts every mount needs: one walk of FILES ----
 
@@ -484,7 +493,8 @@ private:
 		// No source row: an orphan, or the meta of a file the rules exclude. The latter's file is not an asset, so its GUID
 		// is no member of a duplicate group: were it one, a copy at a smaller path would win and re-GUID the asset.
 		const std::optional<std::filesystem::path> sourcePath = ToAbsolute(*source);
-		const std::optional<platform::SFileStat> sourceStat = bBesideSource || !sourcePath.has_value() ? std::nullopt : platform::Stat(*sourcePath);
+		const std::optional<platform::SFileStat> sourceStat =
+			bBesideSource || !sourcePath.has_value() ? std::nullopt : platform::Stat(*sourcePath);
 		const bool bExcluded = sourceStat.has_value() && !sourceStat->bDirectory;
 		if (const SMetaRead* read = ReadMeta(Meta); read != nullptr)
 		{
@@ -533,11 +543,13 @@ private:
 				else if (Source.MetaState == EMetaState::Paired)
 				{
 					AddLive(guid, meta.MountPath);
-					const bool bAsked = In.bCheckAllCrLf || HasEvent(meta.MountPath) || In.CrLfMetas.contains(FString(meta.MountPath));
+					const bool bAsked =
+						In.bCheckAllCrLf || HasEvent(meta.MountPath) || In.CrLfMetas.contains(FString(meta.MountPath));
 					if (bAsked && guid.IsValid())
 					{
 						const std::optional<SMetaCopyView> copy = View.FindMetaCopy(guid);
-						if (copy.has_value() && copy->Hash == Source.MetaHash && View.ReadMetaCopyBytes(*copy, CopyBytes))
+						if (copy.has_value() && copy->Hash == Source.MetaHash
+							&& View.ReadMetaCopyBytes(*copy, CopyBytes))
 						{
 							CheckCrLf(meta.MountPath, HasCrLf(CopyBytes));
 						}
@@ -602,10 +614,13 @@ private:
 			// once deleted, is a new file again (orphan pairing, then a derived GUID), never META008 with that id.
 			const SGuid fileGuid = GetRecordGuid(file);
 			const SGuid recordGuid = IsMetaGivenGuid(file.MetaState, fileGuid, file.MountPath) ? fileGuid : SGuid {};
-			const bool bDirty = HasEvent(file.MountPath) || HasEvent(exactMeta) || (bMetaOnDisk && HasEvent(meta.MountPath));
+			const bool bDirty =
+				HasEvent(file.MountPath) || HasEvent(exactMeta) || (bMetaOnDisk && HasEvent(meta.MountPath));
 			const bool bDuplicate = bMetaOnDisk && recordGuid.IsValid() && Duplicates.contains(recordGuid);
-			const bool bBroken = file.MetaState == EMetaState::Broken || (bMetaOnDisk && meta.MetaState == EMetaState::Broken);
-			if (file.MetaState == EMetaState::Paired && bMetaOnDisk && !bCaseDiffers && !bDirty && !bDuplicate && !bBroken)
+			const bool bBroken =
+				file.MetaState == EMetaState::Broken || (bMetaOnDisk && meta.MetaState == EMetaState::Broken);
+			if (file.MetaState == EMetaState::Paired && bMetaOnDisk && !bCaseDiffers && !bDirty && !bDuplicate
+				&& !bBroken)
 			{
 				continue;   // nothing a run could decide about it
 			}
@@ -677,8 +692,10 @@ private:
 			FStringView relative;
 			if (SplitMountPath(Tombstone.LastPath, mountName, relative) && mountName == mount->Name.View())
 			{
-				tombstones.push_back(SLifecycleTombstone { Tombstone.Guid, FString(Tombstone.LastPath), Tombstone.Hash, Tombstone.Identity,
-					FileTimeToLifecycleMs(Tombstone.RemovedFileTime) });
+				tombstones.push_back(SLifecycleTombstone {
+					Tombstone.Guid, FString(Tombstone.LastPath), Tombstone.Hash, Tombstone.Identity,
+					FileTimeToLifecycleMs(Tombstone.RemovedFileTime)
+				});
 			}
 		});
 
@@ -724,7 +741,10 @@ private:
 		// A repair of a kind this run does not apply is not dropped in silence (the lifecycle reports nothing where a repair
 		// is coming): its files are taken as not writable here and the mount runs again, so the condition is reported with
 		// its fix-it, as for any repair this process cannot make.
-		const auto isKind = [&] (ELifecycleAction Kind) { return In.Kinds.empty() || std::find(In.Kinds.begin(), In.Kinds.end(), Kind) != In.Kinds.end(); };
+		const auto isKind = [&] (ELifecycleAction Kind)
+		{
+			return In.Kinds.empty() || std::find(In.Kinds.begin(), In.Kinds.end(), Kind) != In.Kinds.end();
+		};
 		std::vector<SLifecycleAction> leftOut;
 		for (uint32 again = 0u; again < MaxKindRuns; ++again)
 		{
@@ -742,7 +762,9 @@ private:
 			}
 			const auto concernsAny = [&] (FStringView Path)
 			{
-				return std::any_of(excluded.begin(), excluded.end(), [&] (const SLifecycleAction& Action) { return Concerns(Action, Path); });
+				return std::any_of(
+					excluded.begin(), excluded.end(),
+					[&] (const SLifecycleAction& Action) { return Concerns(Action, Path); });
 			};
 			for (SLifecycleSource& source : sources)
 			{
@@ -757,10 +779,13 @@ private:
 		}
 		for (SDiagnostic& problem : result.Problems)
 		{
-			const auto action = std::find_if(leftOut.begin(), leftOut.end(), [&] (const SLifecycleAction& Action) { return Concerns(Action, problem.Subject); });
+			const auto action = std::find_if(
+				leftOut.begin(), leftOut.end(),
+				[&] (const SLifecycleAction& Action) { return Concerns(Action, problem.Subject); });
 			if (action != leftOut.end())
 			{
-				problem.Message += FString::Format(" ({} is not among this run's repairs)", enum_::ToString(action->Kind));
+				problem.Message +=
+					FString::Format(" ({} is not among this run's repairs)", enum_::ToString(action->Kind));
 			}
 		}
 
@@ -795,7 +820,9 @@ private:
 		bool bLearned = false;
 		for (const FString& path : Paths)
 		{
-			const auto source = std::find_if(Sources.begin(), Sources.end(), [&] (const SLifecycleSource& Source) { return Source.MountPath == path; });
+			const auto source = std::find_if(
+				Sources.begin(), Sources.end(),
+				[&] (const SLifecycleSource& Source) { return Source.MountPath == path; });
 			const std::optional<std::filesystem::path> absolute = ToAbsolute(path);
 			if (source == Sources.end() || !absolute.has_value())
 			{
@@ -852,7 +879,9 @@ private:
 			const SVcsResult result = provider->GetCommittedFacts(files, isCommitted);
 			if (result.Error != EVcsError::None)
 			{
-				log::Warning(log::Assets, "the VCS gives no committed facts for duplicate GUIDs ({}): the smallest path wins", result.Message);
+				log::Warning(
+					log::Assets, "the VCS gives no committed facts for duplicate GUIDs ({}): the smallest path wins",
+					result.Message);
 				continue;
 			}
 			for (size_t i = 0u; i < paths.size() && i < isCommitted.size(); ++i)
@@ -875,7 +904,8 @@ private:
 			FStringView mountName;
 			FStringView relative;
 			const SMount* mount = SplitMountPath(Subject, mountName, relative) ? In.Mounts->Find(mountName) : nullptr;
-			return mount != nullptr && std::find(In.RunMounts.begin(), In.RunMounts.end(), mount->Id) != In.RunMounts.end()
+			return mount != nullptr
+				&& std::find(In.RunMounts.begin(), In.RunMounts.end(), mount->Id) != In.RunMounts.end()
 				&& IsInScope(Subject, In.Paths);
 		};
 		// VCS001 for every meta known to hold CRLF: those this run looked at, and the others it did not look at again.
@@ -892,7 +922,8 @@ private:
 			}
 		}
 		std::vector<FString> sorted(crLf.begin(), crLf.end());
-		std::sort(sorted.begin(), sorted.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+		std::sort(
+			sorted.begin(), sorted.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
 		for (const FString& path : sorted)
 		{
 			if (inRun(path) && View.FindFileExact(path).has_value())
@@ -901,14 +932,16 @@ private:
 				problem.Severity = ESeverity::Error;
 				problem.Code = Vcs001;
 				problem.Subject = path;
-				problem.Message = "CRLF line endings in a meta, a hashed FRT text file: other machines hash other bytes. Give `*.meta` "
+				problem.Message =
+					"CRLF line endings in a meta, a hashed FRT text file: other machines hash other bytes. Give `*.meta` "
 					"`text eol=lf` in .gitattributes and renormalize";
 				Problems.push_back(std::move(problem));
 			}
 		}
 		for (const SDiagnostic& problem : In.MemoryProblems)
 		{
-			const bool bTracked = problem.Code == Vcs003 && std::find(Out.NowTracked.begin(), Out.NowTracked.end(), problem.Subject) != Out.NowTracked.end();
+			const bool bTracked = problem.Code == Vcs003
+				&& std::find(Out.NowTracked.begin(), Out.NowTracked.end(), problem.Subject) != Out.NowTracked.end();
 			if (inRun(problem.Subject) && !bTracked)
 			{
 				Problems.push_back(problem);
@@ -931,7 +964,8 @@ private:
 			FStringView mountName;
 			FStringView relative;
 			const SMount* mount = SplitMountPath(subject, mountName, relative) ? In.Mounts->Find(mountName) : nullptr;
-			IVcsProvider* provider = mount != nullptr && mount->Id < In.Providers.size() ? In.Providers[mount->Id] : nullptr;
+			IVcsProvider* provider =
+				mount != nullptr && mount->Id < In.Providers.size() ? In.Providers[mount->Id] : nullptr;
 			const std::optional<std::filesystem::path> source = ToAbsolute(subject);
 			const std::optional<std::filesystem::path> meta = ToAbsolute(GetMetaPath(subject));
 			if (provider == nullptr || !source.has_value() || !meta.has_value())
@@ -998,7 +1032,8 @@ private:
 				Problems.push_back(MakeIdLedgerGap({}, subject.View(), bEngine, error.Message.View()));
 				continue;
 			}
-			const std::vector<SIdLedgerEntry> missing = FindMissingLedgerEntries(CollectLiveRedirects(View, root.Mounts), ledger);
+			const std::vector<SIdLedgerEntry> missing =
+				FindMissingLedgerEntries(CollectLiveRedirects(View, root.Mounts), ledger);
 			if (missing.empty())
 			{
 				continue;
@@ -1027,7 +1062,8 @@ private:
 		{
 			FStringView mountName;
 			FStringView relative;
-			const SMount* mount = SplitMountPath(problem.Subject, mountName, relative) ? In.Mounts->Find(mountName) : nullptr;
+			const SMount* mount =
+				SplitMountPath(problem.Subject, mountName, relative) ? In.Mounts->Find(mountName) : nullptr;
 			if (mount == nullptr)
 			{
 				continue;
@@ -1041,9 +1077,13 @@ private:
 			const bool bRepairedHere = mount->Id < In.RootOf.size() && In.RootOf[mount->Id] != NoRoot;
 			if (problem.Code == Meta001 && !In.Lifecycle->Owner.IsEmpty() && bOwnersMount && !bRepairedHere)
 			{
-				problem.Message += FString::Format(" ({} owns /{}: it creates the meta)", In.Lifecycle->Owner, mount->Name);
+				problem.Message +=
+					FString::Format(" ({} owns /{}: it creates the meta)", In.Lifecycle->Owner, mount->Name);
 			}
-			const FString folder(GetMountPathParent(problem.Subject).IsEmpty() ? problem.Subject.View() : GetMountPathParent(problem.Subject));
+			const FString folder(
+				GetMountPathParent(problem.Subject).IsEmpty()
+					? problem.Subject.View()
+					: GetMountPathParent(problem.Subject));
 			std::shared_ptr<const SScanScope>& scope = scopes[folder];
 			if (scope == nullptr)
 			{
@@ -1149,7 +1189,8 @@ private:
 
 	[[nodiscard]] bool HasWriters () const noexcept
 	{
-		return std::any_of(In.Writers.begin(), In.Writers.end(), [] (const CAssetWriter* Writer) { return Writer != nullptr; });
+		return std::any_of(
+			In.Writers.begin(), In.Writers.end(), [] (const CAssetWriter* Writer) { return Writer != nullptr; });
 	}
 
 	// The root whose writer repairs the mount Path is in, NoRoot where nothing is written.
@@ -1223,7 +1264,8 @@ private:
 		SPlannedOp planned;
 		planned.Root = Root;
 		std::vector<bool> pinned;
-		if (PlanRowPins(*In.Writers[Root], Table, rows, planned.Op, Out.PlanProblems, &pinned) && !planned.Op.Steps.empty())
+		if (PlanRowPins(*In.Writers[Root], Table, rows, planned.Op, Out.PlanProblems, &pinned)
+			&& !planned.Op.Steps.empty())
 		{
 			for (size_t i = 0u; i < Actions.size(); ++i)
 			{
@@ -1248,11 +1290,13 @@ private:
 	}
 };
 
+
 struct SOpResult
 {
 	std::vector<SLifecycleAction> Actions;
 	SAssetCommandResult Result;
 };
+
 
 struct SOpsOutput
 {
@@ -1260,6 +1304,7 @@ struct SOpsOutput
 	std::vector<SDiagnostic> Untracked;   // VCS003
 	std::vector<FString> Touched;         // mount paths whose folders a rescan must read again
 };
+
 
 // Each op's actions into Report's AppliedActions or RefusedActions, before ApplyOps moves the refused ones away. A
 // stale op (the disk moved on since its plan) is in neither: ApplyOps counts it as neither, and the run that follows
@@ -1285,9 +1330,9 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 	SOpsOutput out;
 	struct SCreated
 	{
-		std::vector<FString> Subjects;   // the sources, as mount paths
-		std::vector<FString> MetaFiles;  // each subject's meta as a diagnostic's File (relative to its owner root)
-		std::vector<FString> Files;      // source and meta, absolute, two per subject
+		std::vector<FString> Subjects;    // the sources, as mount paths
+		std::vector<FString> MetaFiles;   // each subject's meta as a diagnostic's File (relative to its owner root)
+		std::vector<FString> Files;       // source and meta, absolute, two per subject
 	};
 	std::map<IVcsProvider*, SCreated> created;
 	bool bUnfinished = false;
@@ -1334,14 +1379,16 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 			}
 			out.Touched.insert(out.Touched.end(), report.RolledForward.begin(), report.RolledForward.end());
 		}
-		const bool bCreated = result.Result.Op.Verb == FStringView("create-meta") || result.Result.Op.Verb == FStringView("restore-meta");
+		const bool bCreated =
+			result.Result.Op.Verb == FStringView("create-meta") || result.Result.Op.Verb == FStringView("restore-meta");
 		if (result.Result.Vcs.Error == EVcsError::None && bCreated && writer.GetMounts() != nullptr)
 		{
 			for (const SAssetOpStep& step : result.Result.Op.Steps)
 			{
 				const std::optional<FStringView> source = GetMetaSource(step.Path);
 				IVcsProvider* provider = source.has_value() ? writer.FindProvider(*source) : nullptr;
-				const std::optional<std::filesystem::path> sourcePath = source.has_value() ? writer.GetMounts()->FromMountPath(*source) : std::nullopt;
+				const std::optional<std::filesystem::path> sourcePath =
+					source.has_value() ? writer.GetMounts()->FromMountPath(*source) : std::nullopt;
 				const std::optional<std::filesystem::path> metaPath = writer.GetMounts()->FromMountPath(step.Path);
 				if (provider == nullptr || !sourcePath.has_value() || !metaPath.has_value())
 				{
@@ -1351,7 +1398,8 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 				batch.Subjects.emplace_back(*source);
 				FStringView mountName;
 				FStringView relative;
-				const SMount* mount = SplitMountPath(step.Path, mountName, relative) ? writer.GetMounts()->Find(mountName) : nullptr;
+				const SMount* mount =
+					SplitMountPath(step.Path, mountName, relative) ? writer.GetMounts()->Find(mountName) : nullptr;
 				batch.MetaFiles.push_back(mount != nullptr ? mount->GetSourceFile(relative) : FString());
 				batch.Files.push_back(FString::FromPath(*sourcePath));
 				batch.Files.push_back(FString::FromPath(*metaPath));
@@ -1378,8 +1426,10 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 			problem.Subject = batch.Subjects[i];
 			problem.File = batch.MetaFiles[i];   // the half to add, as validate's VCS003 names it (Validation.h)
 			const FString command = provider->GetAddCommand(batch.Files[2u * i + 1u]);
-			problem.Message = command.IsEmpty() ? FString("generated locally: commit it. Its source is tracked and its new meta is not")
-				: FString::Format("generated locally: commit it. Its source is tracked and its new meta is not ({})", command);
+			problem.Message = command.IsEmpty()
+				? FString("generated locally: commit it. Its source is tracked and its new meta is not")
+				: FString::Format(
+					"generated locally: commit it. Its source is tracked and its new meta is not ({})", command);
 			out.Untracked.push_back(std::move(problem));
 		}
 	}
@@ -1453,10 +1503,7 @@ struct CAssetRepairs::SImpl
 		}
 	}
 
-	~SImpl ()
-	{
-		ClearBusyQuery();
-	}
+	~SImpl () { ClearBusyQuery(); }
 
 	void ClearBusyQuery ()
 	{
@@ -1507,10 +1554,9 @@ struct CAssetRepairs::SImpl
 		for (size_t root = 0u; root < Roots.size(); ++root)
 		{
 			SRoot& entry = Roots[root];
-			const bool bWrites = std::any_of(entry.Mounts.begin(), entry.Mounts.end(), [&] (MountId Mount)
-			{
-				return Mount < RootOf.size() && RootOf[Mount] == root;
-			});
+			const bool bWrites = std::any_of(
+				entry.Mounts.begin(), entry.Mounts.end(),
+				[&] (MountId Mount) { return Mount < RootOf.size() && RootOf[Mount] == root; });
 			if (!bWrites)
 			{
 				continue;
@@ -1577,7 +1623,8 @@ struct CAssetRepairs::SImpl
 	{
 		for (size_t i = 0u; i < Providers.size(); ++i)
 		{
-			if (i < Writable.size() && Writable[i] != 0u && Settled[i] != 0u && Providers[i] != nullptr && Providers[i]->IsBusy())
+			if (i < Writable.size() && Writable[i] != 0u && Settled[i] != 0u && Providers[i] != nullptr
+				&& Providers[i]->IsBusy())
 			{
 				return true;
 			}
@@ -1643,7 +1690,8 @@ struct CAssetRepairs::SImpl
 			EndRefusals(ended);
 			std::erase_if(Refusals, [&] (const auto& Entry)
 			{
-				return Entry.first.View() == path.View() || Entry.first.View() == asset || IsMountPathAtOrBelow(Entry.first.View(), path.View());
+				return Entry.first.View() == path.View() || Entry.first.View() == asset
+					|| IsMountPathAtOrBelow(Entry.first.View(), path.View());
 			});
 		}
 		PendingEvents.clear();
@@ -1733,7 +1781,8 @@ struct CAssetRepairs::SImpl
 	void PruneEvents (uint64 NowMs)
 	{
 		const SAssetEditorSettings& times = Lifecycle.Settings;
-		const uint64 keep = uint64(std::max({ times.MetaCreationDelayMs, times.RemoveGraceMs, times.OrphanPairWindowMs })) + 1000u;
+		const uint64 keep =
+			uint64(std::max({ times.MetaCreationDelayMs, times.RemoveGraceMs, times.OrphanPairWindowMs })) + 1000u;
 		std::erase_if(Events, [&] (const auto& Entry) { return GetElapsedMs(NowMs, Entry.second) > keep; });
 	}
 
@@ -1767,10 +1816,14 @@ struct CAssetRepairs::SImpl
 		input->RunMounts = GetAllMounts();
 		for (const SMount& mount : Desc.Mounts->GetMounts())
 		{
-			auto root = std::find_if(input->LedgerRoots.begin(), input->LedgerRoots.end(), [&] (const SCycleInput::SLedgerRoot& Root) { return Root.Path == mount.OwnerRoot; });
+			auto root = std::find_if(
+				input->LedgerRoots.begin(), input->LedgerRoots.end(),
+				[&] (const SCycleInput::SLedgerRoot& Root) { return Root.Path == mount.OwnerRoot; });
 			if (root == input->LedgerRoots.end())
 			{
-				input->LedgerRoots.push_back(SCycleInput::SLedgerRoot { mount.OwnerRoot, mount.GetRootMountPath(), mount.Id == EngineMountId, {} });
+				input->LedgerRoots.push_back(SCycleInput::SLedgerRoot {
+					mount.OwnerRoot, mount.GetRootMountPath(), mount.Id == EngineMountId, {}
+				});
 				root = input->LedgerRoots.end() - 1;
 			}
 			if (Desc.Rules->GetSafety(mount.Name).bIdLedger)
@@ -1853,8 +1906,10 @@ struct CAssetRepairs::SImpl
 		{
 			FStringView mountName;
 			FStringView relative;
-			const SMount* mount = SplitMountPath(Action.Path, mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr;
-			return mount != nullptr && std::find(RunMounts.begin(), RunMounts.end(), mount->Id) != RunMounts.end() && IsInScope(Action.Path, Paths);
+			const SMount* mount =
+				SplitMountPath(Action.Path, mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr;
+			return mount != nullptr && std::find(RunMounts.begin(), RunMounts.end(), mount->Id) != RunMounts.end()
+				&& IsInScope(Action.Path, Paths);
 		});
 		for (SLifecycleAction& fixIt : Output.FixIts)
 		{
@@ -1878,7 +1933,11 @@ struct CAssetRepairs::SImpl
 	// (the disk moved on since its plan) is neither: nothing is remembered of it, and the run that follows (bDirty, after
 	// the rescan of its files) plans from what is there now. OutRefusal: the first refusal's message; OutStale: the first
 	// stale op's problems.
-	void ApplyOps (SOpsOutput& Output, uint32& OutApplied, uint32& OutRefused, FString* OutRefusal = nullptr,
+	void ApplyOps (
+		SOpsOutput& Output,
+		uint32& OutApplied,
+		uint32& OutRefused,
+		FString* OutRefusal = nullptr,
 		std::vector<SDiagnostic>* OutStale = nullptr)
 	{
 		OutApplied = 0u;
@@ -1903,14 +1962,17 @@ struct CAssetRepairs::SImpl
 			OutRefused += count;
 			if (OutRefusal != nullptr && OutRefusal->IsEmpty())
 			{
-				*OutRefusal = !result.Result.Problems.empty() ? result.Result.Problems.front().Message : FString("refused");
+				*OutRefusal =
+					!result.Result.Problems.empty() ? result.Result.Problems.front().Message : FString("refused");
 			}
 			// Every action of the op is refused, so each one's asset shows the refusal (and GetFixIts finds each): the op's
 			// problem names its first asset only.
 			const SDiagnostic* first = nullptr;
 			for (const SDiagnostic& problem : result.Result.Problems)
 			{
-				first = first == nullptr && !problem.Subject.IsEmpty() && problem.Severity == ESeverity::Error ? &problem : first;
+				first = first == nullptr && !problem.Subject.IsEmpty() && problem.Severity == ESeverity::Error
+					? &problem
+					: first;
 			}
 			if (first != nullptr)
 			{
@@ -1926,7 +1988,9 @@ struct CAssetRepairs::SImpl
 					together.File.Clear();
 					FStringView mountName;
 					FStringView relative;
-					if (const SMount* mount = SplitMountPath(asset, mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr; mount != nullptr)
+					if (const SMount* mount =
+						SplitMountPath(asset, mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr;
+						mount != nullptr)
 					{
 						together.File = mount->GetSourceFile(relative);
 					}
@@ -1986,7 +2050,8 @@ struct CAssetRepairs::SImpl
 		{
 			ForEachExpectedWrite(planned.Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
 			{
-				if (const std::optional<std::filesystem::path> path = Desc.Mounts->FromMountPath(MountPath); path.has_value())
+				if (const std::optional<std::filesystem::path> path = Desc.Mounts->FromMountPath(MountPath);
+					path.has_value())
 				{
 					Desc.Watcher->ExpectWrite(*path, Hash, Size, platform::MakeDeadline(10.0));
 				}
@@ -2003,47 +2068,52 @@ struct CAssetRepairs::SImpl
 		bDirty = false;
 		bWorking = true;
 		auto output = std::make_shared<SCycleOutput>();
-		Desc.Pool->Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup,
-			[Input, output] () { *output = CCycle(*Input).Run(); },
+		Desc.Pool->Submit(
+			jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [Input, output] () { *output = CCycle(*Input).Run(); },
 			[this, output, bFix = !Input->FixActions.empty(), FixTicket] ()
+		{
+			bWorking = false;
+			if (output->LedgerAppended != 0u)
 			{
-				bWorking = false;
-				if (output->LedgerAppended != 0u)
+				log::Info(
+					log::Assets, "{} entr{} appended to {}", output->LedgerAppended,
+					output->LedgerAppended == 1u ? "y" : "ies",
+					unicode::ToDisplayText(FString::FromPath(output->LedgerPath)));
+			}
+			if (bStopping)
+			{
+				return;
+			}
+			if (bFix)
+			{
+				// A person's fix: what could not be planned is said, since no run reports it.
+				for (const SDiagnostic& problem : output->PlanProblems)
 				{
-					log::Info(log::Assets, "{} entr{} appended to {}", output->LedgerAppended, output->LedgerAppended == 1u ? "y" : "ies",
-						unicode::ToDisplayText(FString::FromPath(output->LedgerPath)));
+					log::Warning(log::Assets, "fix not applied: {}: {}", problem.Subject, problem.Message);
 				}
-				if (bStopping)
+				if (output->Ops.empty())
 				{
-					return;
-				}
-				if (bFix)
-				{
-					// A person's fix: what could not be planned is said, since no run reports it.
-					for (const SDiagnostic& problem : output->PlanProblems)
-					{
-						log::Warning(log::Assets, "fix not applied: {}: {}", problem.Subject, problem.Message);
-					}
-					if (output->Ops.empty())
-					{
-						RecordFix(FixTicket, EFixResult::NotApplied, !output->PlanProblems.empty() ? output->PlanProblems.front().Message
+					RecordFix(
+						FixTicket, EFixResult::NotApplied,
+						!output->PlanProblems.empty()
+							? output->PlanProblems.front().Message
 							: FString("nothing to do: the tree no longer needs it"));
-						return;
-					}
-					StartOps(std::move(output->Ops), true, FixTicket);
 					return;
 				}
-				if (!Desc.Host->IsQuiet() || Desc.Host->GetLiveView().GetRevision() != output->Revision)
-				{
-					bDirty = true;   // the tree moved while it ran: run again on the final one
-					return;
-				}
-				ApplyCycle(*output, output->RunMounts, {});
-				if (!output->Ops.empty() && !output->bHeld)
-				{
-					StartOps(std::move(output->Ops), false);
-				}
-			});
+				StartOps(std::move(output->Ops), true, FixTicket);
+				return;
+			}
+			if (!Desc.Host->IsQuiet() || Desc.Host->GetLiveView().GetRevision() != output->Revision)
+			{
+				bDirty = true;   // the tree moved while it ran: run again on the final one
+				return;
+			}
+			ApplyCycle(*output, output->RunMounts, {});
+			if (!output->Ops.empty() && !output->bHeld)
+			{
+				StartOps(std::move(output->Ops), false);
+			}
+		});
 	}
 
 	// bCommand: a person's fix, which the hold of automatic writes does not cover (§4.7), as RunNow's ops.
@@ -2073,30 +2143,31 @@ struct CAssetRepairs::SImpl
 		bWorking = true;
 		auto output = std::make_shared<SOpsOutput>();
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
-		Desc.Pool->Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup,
-			[ops, output, writers = GetWriters()] () { *output = RunOps(writers, std::move(*ops)); },
-			[this, output, FixTicket] ()
+		Desc.Pool->Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [ops, output, writers = GetWriters()] ()
+		{
+			*output = RunOps(writers, std::move(*ops));
+		}, [this, output, FixTicket] ()
+		{
+			bWorking = false;
+			uint32 applied = 0u;
+			uint32 refused = 0u;
+			FString refusal;
+			std::vector<SDiagnostic> stale;
+			ApplyOps(*output, applied, refused, &refusal, &stale);
+			if (refused == 0u && applied == 0u && !stale.empty())
 			{
-				bWorking = false;
-				uint32 applied = 0u;
-				uint32 refused = 0u;
-				FString refusal;
-				std::vector<SDiagnostic> stale;
-				ApplyOps(*output, applied, refused, &refusal, &stale);
-				if (refused == 0u && applied == 0u && !stale.empty())
-				{
-					RecordFix(FixTicket, EFixResult::NotApplied, stale.front().Message);   // the tree moved on since the fix was offered
-				}
-				else
-				{
-					RecordFix(FixTicket, refused > 0u ? EFixResult::Refused : EFixResult::Applied, std::move(refusal));
-				}
-				if (!bStopping && !output->Touched.empty())
-				{
-					Desc.Host->RequestRescan(output->Touched);
-				}
-				MaybeRebuildWriter();
-			});
+				RecordFix(FixTicket, EFixResult::NotApplied, stale.front().Message);   // the tree moved on since the fix was offered
+			}
+			else
+			{
+				RecordFix(FixTicket, refused > 0u ? EFixResult::Refused : EFixResult::Applied, std::move(refusal));
+			}
+			if (!bStopping && !output->Touched.empty())
+			{
+				Desc.Host->RequestRescan(output->Touched);
+			}
+			MaybeRebuildWriter();
+		});
 	}
 
 	// Blocking forms, for RunNow and a tool host's ApplyFix: the same jobs, waited for through the registry's pump loop.
@@ -2105,8 +2176,8 @@ struct CAssetRepairs::SImpl
 		auto output = std::make_shared<SCycleOutput>();
 		bool bDone = false;
 		bWorking = true;
-		Desc.Pool->Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup,
-			[Input, output] () { *output = CCycle(*Input).Run(); },
+		Desc.Pool->Submit(
+			jobs::EWorkPriority::High, jobs::NoCancelGroup, [Input, output] () { *output = CCycle(*Input).Run(); },
 			[&bDone] () { bDone = true; });
 		(void)Desc.Host->WaitUntil([&bDone] { return bDone; }, -1.0);
 		bWorking = false;
@@ -2121,9 +2192,10 @@ struct CAssetRepairs::SImpl
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
 		bool bDone = false;
 		bWorking = true;
-		Desc.Pool->Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup,
-			[ops, output, writers = GetWriters()] () { *output = RunOps(writers, std::move(*ops)); },
-			[&bDone] () { bDone = true; });
+		Desc.Pool->Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [ops, output, writers = GetWriters()] ()
+		{
+			*output = RunOps(writers, std::move(*ops));
+		}, [&bDone] () { bDone = true; });
 		(void)Desc.Host->WaitUntil([&bDone] { return bDone; }, -1.0);
 		bWorking = false;
 		return std::move(*output);
@@ -2153,7 +2225,9 @@ struct CAssetRepairs::SImpl
 		const auto add = [&actions] (const SLifecycleAction& Action)
 		{
 			const FString key = MakeActionKey(Action);
-			if (std::none_of(actions.begin(), actions.end(), [&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
+			if (std::none_of(
+				actions.begin(), actions.end(),
+				[&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
 			{
 				actions.push_back(Action);
 			}
@@ -2188,7 +2262,9 @@ struct CAssetRepairs::SImpl
 		const auto shares = [&olds] (const SLifecycleAction& Other)
 		{
 			return Other.Kind == ELifecycleAction::ReGuid
-				&& std::any_of(Other.Remap.begin(), Other.Remap.end(), [&] (const auto& Pair) { return olds.contains(Pair.first); });
+				&& std::any_of(
+					Other.Remap.begin(), Other.Remap.end(),
+					[&] (const auto& Pair) { return olds.contains(Pair.first); });
 		};
 		for (const SLifecycleAction& other : FixIts)
 		{
@@ -2213,15 +2289,19 @@ struct CAssetRepairs::SImpl
 	std::vector<IVcsProvider*> Providers;
 	std::vector<uint8> Settled;
 	std::vector<uint8> Writable;
-	std::vector<uint8> RootOf;          // by MountId: the index in Roots of the writer that repairs it, NoRoot for none
-	std::vector<uint8> OwnerMounts;     // by MountId: OwnerRoot's mounts
+	std::vector<uint8> RootOf;        // by MountId: the index in Roots of the writer that repairs it, NoRoot for none
+	std::vector<uint8> OwnerMounts;   // by MountId: OwnerRoot's mounts
 	bool bProvidersPending = false;
+
+
 	struct SRoot
 	{
 		std::filesystem::path Path;
 		std::vector<MountId> Mounts;
 		std::unique_ptr<CAssetWriter> Writer;   // null: nothing of the root is written
 	};
+
+
 	std::vector<SRoot> Roots;
 	bool bRebuildWriter = false;
 	bool bBusyQuerySet = false;
@@ -2229,7 +2309,7 @@ struct CAssetRepairs::SImpl
 	bool bInitialComplete = false;
 	bool bStopping = false;
 	bool bWorking = false;
-	bool bInCommand = false;      // RunNow or a blocking ApplyFix: the registry's pump inside it must not start a live run
+	bool bInCommand = false;   // RunNow or a blocking ApplyFix: the registry's pump inside it must not start a live run
 
 	bool bDirty = false;
 	bool bLastHeldPending = false;
@@ -2245,38 +2325,52 @@ struct CAssetRepairs::SImpl
 	std::vector<FString> PendingEvents;
 	TStringMap<uint64> Events;
 	std::vector<SLifecycleAction> FixIts;
+
+
 	struct SRefusedAction
 	{
 		SLifecycleAction Action;
-		uint64 Group = 0u;                 // the refused op it was in: its actions end and are retried together
+		uint64 Group = 0u;   // the refused op it was in: its actions end and are retried together
 	};
+
+
 	std::vector<SRefusedAction> RefusedActions;
 	uint64 LastRefusedGroup = 0u;
-	TStringMap<SDiagnostic> Refusals;      // VCS002 (or a failure's code 0) by subject, one per action of a refused op
-	TStringMap<SDiagnostic> Untracked;     // VCS003 by subject
-	uint64 UntrackedCheckAtMs = 0u;        // when StatusOf is asked about them again
+	TStringMap<SDiagnostic> Refusals;    // VCS002 (or a failure's code 0) by subject, one per action of a refused op
+	TStringMap<SDiagnostic> Untracked;   // VCS003 by subject
+	uint64 UntrackedCheckAtMs = 0u;      // when StatusOf is asked about them again
 	uint64 UntrackedRecheckIntervalMs = UntrackedRecheckMs;
 	FStringSet CrLfMetas;
+
+
 	struct SQueuedFix
 	{
 		uint64 Ticket = 0u;
 		std::vector<SLifecycleAction> Actions;
 	};
+
+
 	std::vector<SQueuedFix> PendingFixes;   // a live host's, run one at a time in this order
 	uint64 LastFixTicket = 0u;
+
+
 	struct SFixRecord
 	{
 		uint64 Ticket = 0u;
 		EFixResult Result = EFixResult::Queued;
 		FString Message;
 	};
-	std::deque<SFixRecord> FixResults;      // the last FixResultsKept outcomes, in ticket order
+
+
+	std::deque<SFixRecord> FixResults;   // the last FixResultsKept outcomes, in ticket order
 };
 
 
 CAssetRepairs::CAssetRepairs (SAssetRepairsDesc Desc)
 {
-	frt_assert(Desc.Lifecycle != nullptr && Desc.Mounts != nullptr && Desc.Rules != nullptr && Desc.Pool != nullptr && Desc.Host != nullptr);
+	frt_assert(
+		Desc.Lifecycle != nullptr && Desc.Mounts != nullptr && Desc.Rules != nullptr && Desc.Pool != nullptr
+		&& Desc.Host != nullptr);
 	Impl = std::make_unique<SImpl>(std::move(Desc));
 }
 
@@ -2295,11 +2389,15 @@ void CAssetRepairs::Start ()
 		FString error;
 		if (writer->RollForward(&error))
 		{
-			log::Info(log::Assets, "finished an operation a previous run left unfinished ({})", FString::FromPath(writer->GetJournalPath()));
+			log::Info(
+				log::Assets, "finished an operation a previous run left unfinished ({})",
+				FString::FromPath(writer->GetJournalPath()));
 		}
 		else
 		{
-			log::Warning(log::Assets, "an unfinished operation in {} could not be finished: {}", FString::FromPath(writer->GetJournalPath()), error);
+			log::Warning(
+				log::Assets, "an unfinished operation in {} could not be finished: {}",
+				FString::FromPath(writer->GetJournalPath()), error);
 		}
 	}
 }
@@ -2325,7 +2423,8 @@ void CAssetRepairs::SetProvider (MountId Mount, IVcsProvider* Provider)
 	}
 	impl.Providers[Mount] = Provider;
 	impl.Settled[Mount] = 1u;
-	const bool bPending = std::any_of(impl.Settled.begin(), impl.Settled.end(), [] (uint8 Value) { return Value == 0u; });
+	const bool bPending =
+		std::any_of(impl.Settled.begin(), impl.Settled.end(), [] (uint8 Value) { return Value == 0u; });
 	if (impl.bProvidersPending && !bPending)
 	{
 		impl.bProvidersPending = false;
@@ -2410,7 +2509,12 @@ bool CAssetRepairs::Settle (uint64 NowMs, double TimeoutSeconds)
 {
 	SImpl& impl = *Impl;
 	const uint64 deadline = TimeoutSeconds >= 0.0 ? platform::MakeDeadline(TimeoutSeconds) : ~0ull;
-	const auto remaining = [&] { return deadline == ~0ull ? -1.0 : std::max(0.0, platform::TimestampToSeconds(deadline - std::min(deadline, platform::ReadTimestamp()))); };
+	const auto remaining = [&]
+	{
+		return deadline == ~0ull
+			? -1.0
+			: std::max(0.0, platform::TimestampToSeconds(deadline - std::min(deadline, platform::ReadTimestamp())));
+	};
 	for (uint32 round = 0u; round < 64u; ++round)
 	{
 		Tick(NowMs);
@@ -2435,7 +2539,8 @@ ERepairOutcome GetRepairOutcome (const SRepairReport& Report, const SLifecycleAc
 	const FString key = MakeActionKey(Action);
 	const auto contains = [&] (std::span<const SLifecycleAction> Actions)
 	{
-		return std::any_of(Actions.begin(), Actions.end(), [&] (const SLifecycleAction& Done) { return MakeActionKey(Done) == key; });
+		return std::any_of(
+			Actions.begin(), Actions.end(), [&] (const SLifecycleAction& Done) { return MakeActionKey(Done) == key; });
 	};
 	// Applied first: an action refused in one round and applied in a later one was applied.
 	if (contains(Report.AppliedActions))
@@ -2449,7 +2554,8 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 {
 	SImpl& impl = *Impl;
 	SRepairReport report;
-	if (impl.bStopping || !impl.Desc.Host->WaitUntil([&impl] { return !impl.bWorking && impl.Desc.Host->IsQuiet(); }, -1.0))
+	if (impl.bStopping
+		|| !impl.Desc.Host->WaitUntil([&impl] { return !impl.bWorking && impl.Desc.Host->IsQuiet(); }, -1.0))
 	{
 		return report;
 	}
@@ -2525,39 +2631,39 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 	using enum ELifecycleAction;
 	switch (Problem.Code)
 	{
-	case Meta001: take(impl.FixIts, { CreateMeta }); break;
-	case Meta003: take(impl.FixIts, { ReGuid }); break;
-	case Meta004: take(impl.FixIts, { KeepAliasB }); break;
-	case Meta006: take(impl.FixIts, { FixMetaCase }); break;
-	case Meta008: take(impl.FixIts, { RestoreMeta, CreateMeta, MoveMeta }); break;
-	case Meta009: take(impl.FixIts, { MoveMeta }); break;
-	case Ref002:
-	{
-		// The registry's problem carries its pin as data (FindRowPinFix checks it against the live view); a CSV table's
-		// rows take no `$id`, so only a `.frt` table offers it.
-		const std::optional<SRowPinFix> pin = FindRowPinFix(impl.Desc.Host->GetLiveView(), Problem);
-		if (pin.has_value() && IsDocumentPath(pin->Table))
+		case Meta001: take(impl.FixIts, { CreateMeta }); break;
+		case Meta003: take(impl.FixIts, { ReGuid }); break;
+		case Meta004: take(impl.FixIts, { KeepAliasB }); break;
+		case Meta006: take(impl.FixIts, { FixMetaCase }); break;
+		case Meta008: take(impl.FixIts, { RestoreMeta, CreateMeta, MoveMeta }); break;
+		case Meta009: take(impl.FixIts, { MoveMeta }); break;
+		case Ref002:
 		{
-			SLifecycleAction action;
-			action.Kind = PinRow;
-			action.Path = pin->Table;
-			action.Row = pin->Row;
-			action.Pin = pin->Pin;
-			found.push_back(std::move(action));
+			// The registry's problem carries its pin as data (FindRowPinFix checks it against the live view); a CSV table's
+			// rows take no `$id`, so only a `.frt` table offers it.
+			const std::optional<SRowPinFix> pin = FindRowPinFix(impl.Desc.Host->GetLiveView(), Problem);
+			if (pin.has_value() && IsDocumentPath(pin->Table))
+			{
+				SLifecycleAction action;
+				action.Kind = PinRow;
+				action.Path = pin->Table;
+				action.Row = pin->Row;
+				action.Pin = pin->Pin;
+				found.push_back(std::move(action));
+			}
+			break;
 		}
-		break;
-	}
-	case Vcs002:
-	{
-		std::vector<SLifecycleAction> refused;
-		for (const SImpl::SRefusedAction& entry : impl.RefusedActions)
+		case Vcs002:
 		{
-			refused.push_back(entry.Action);
+			std::vector<SLifecycleAction> refused;
+			for (const SImpl::SRefusedAction& entry : impl.RefusedActions)
+			{
+				refused.push_back(entry.Action);
+			}
+			take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow });
+			break;
 		}
-		take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow });
-		break;
-	}
-	default: break;
+		default: break;
 	}
 	return found;
 }
@@ -2577,7 +2683,9 @@ SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIt
 		for (SLifecycleAction& action : impl.ExpandFix(fixIt))
 		{
 			const FString key = MakeActionKey(action);
-			if (std::none_of(actions.begin(), actions.end(), [&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
+			if (std::none_of(
+				actions.begin(), actions.end(),
+				[&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
 			{
 				actions.push_back(std::move(action));
 			}
@@ -2589,7 +2697,10 @@ SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIt
 	}
 	for (const SLifecycleAction& action : actions)
 	{
-		std::erase_if(impl.RefusedActions, [&] (const SImpl::SRefusedAction& Refused) { return MakeActionKey(Refused.Action) == MakeActionKey(action); });
+		std::erase_if(impl.RefusedActions, [&] (const SImpl::SRefusedAction& Refused)
+		{
+			return MakeActionKey(Refused.Action) == MakeActionKey(action);
+		});
 		impl.Refusals.erase(FString(GetAssetOf(action.Path)));
 		impl.Refusals.erase(action.Path);
 	}
@@ -2660,7 +2771,9 @@ EFixResult CAssetRepairs::GetFixResult (uint64 Ticket, FString* OutMessage) cons
 	}
 	// Outcomes arrive in ticket order: one newer than the last is still queued or in flight.
 	const uint64 lastDone = impl.FixResults.empty() ? 0u : impl.FixResults.back().Ticket;
-	return Ticket != 0u && Ticket <= impl.LastFixTicket && Ticket > lastDone ? EFixResult::Queued : EFixResult::Forgotten;
+	return Ticket != 0u && Ticket <= impl.LastFixTicket && Ticket > lastDone
+		? EFixResult::Queued
+		: EFixResult::Forgotten;
 }
 
 bool CAssetRepairs::IsWorking () const noexcept
@@ -2676,7 +2789,9 @@ CAssetWriter* CAssetRepairs::GetWriter () noexcept
 CAssetWriter* CAssetRepairs::GetWriterOf (MountId Mount) noexcept
 {
 	const SImpl& impl = *Impl;
-	return Mount < impl.RootOf.size() && impl.RootOf[Mount] < impl.Roots.size() ? impl.Roots[impl.RootOf[Mount]].Writer.get() : nullptr;
+	return Mount < impl.RootOf.size() && impl.RootOf[Mount] < impl.Roots.size()
+		? impl.Roots[impl.RootOf[Mount]].Writer.get()
+		: nullptr;
 }
 
 IVcsProvider* CAssetRepairs::GetProvider (MountId Mount) const noexcept
@@ -2694,12 +2809,18 @@ SAssetRepairsStats CAssetRepairs::GetStats () const noexcept
 }
 
 
-SOwnership TakeOwnership (const std::filesystem::path& Root, const CMountTable& Mounts, std::span<const std::pair<MountId, IVcsProvider*>> Providers)
+SOwnership TakeOwnership (
+	const std::filesystem::path& Root,
+	const CMountTable& Mounts,
+	std::span<const std::pair<MountId, IVcsProvider*>> Providers)
 {
 	return TakeOwnership(Root, Mounts, [Providers] { return Providers; });
 }
 
-SOwnership TakeOwnership (const std::filesystem::path& Root, const CMountTable& Mounts, const FRollForwardProviders& DetectProviders)
+SOwnership TakeOwnership (
+	const std::filesystem::path& Root,
+	const CMountTable& Mounts,
+	const FRollForwardProviders& DetectProviders)
 {
 	SOwnership out;
 	FString owner;
@@ -2735,7 +2856,9 @@ SOwnership TakeOwnership (const std::filesystem::path& Root, const CMountTable& 
 	if (writer.RollForward(&rollError))
 	{
 		out.bRolledForward = true;
-		log::Info(log::Assets, "finished an operation a previous run left unfinished ({})", FString::FromPath(writer.GetJournalPath()));
+		log::Info(
+			log::Assets, "finished an operation a previous run left unfinished ({})",
+			FString::FromPath(writer.GetJournalPath()));
 	}
 	else
 	{
@@ -2751,6 +2874,7 @@ bool HasUnfinishedOperation (const std::filesystem::path& Root)
 	return ReadOpJournal(GetOpJournalPath(Root), contents) && contents.Unfinished.has_value();
 }
 
+
 namespace
 {
 // TakeOwnership when the request can roll forward, else the lock alone, with an unfinished operation reported either way.
@@ -2758,7 +2882,8 @@ namespace
 {
 	if (Request.Mounts != nullptr)
 	{
-		return Request.DetectProviders ? TakeOwnership(Root, *Request.Mounts, Request.DetectProviders)
+		return Request.DetectProviders
+			? TakeOwnership(Root, *Request.Mounts, Request.DetectProviders)
 			: TakeOwnership(Root, *Request.Mounts, Request.Providers);
 	}
 	SOwnership out;
@@ -2774,6 +2899,7 @@ namespace
 	return out;
 }
 }
+
 
 SAssetOwnership ClaimAssetOwnership (const SAssetOwnershipRequest& Request)
 {
@@ -2799,20 +2925,25 @@ SAssetOwnership ClaimAssetOwnership (const SAssetOwnershipRequest& Request)
 		out.Role = EOwnerRole::Failed;
 	}
 	std::error_code ec;
-	if (out.Role == EOwnerRole::Writer && !Request.EngineRoot.empty() && !std::filesystem::equivalent(Request.EngineRoot, Request.Root, ec))
+	if (out.Role == EOwnerRole::Writer && !Request.EngineRoot.empty()
+		&& !std::filesystem::equivalent(Request.EngineRoot, Request.Root, ec))
 	{
 		out.Engine = TakeRoot(Request.EngineRoot, Request);
 	}
 	return out;
 }
 
-bool IsEngineOwnerMode (const std::filesystem::path& EngineRoot, const std::filesystem::path& ProjectRoot, bool bEngineWritable)
+bool IsEngineOwnerMode (
+	const std::filesystem::path& EngineRoot,
+	const std::filesystem::path& ProjectRoot,
+	bool bEngineWritable)
 {
 	if (EngineRoot.empty() || ProjectRoot.empty())
 	{
 		return false;
 	}
-	return bEngineWritable || platform::IsAtOrBelow(platform::NormalizePath(ProjectRoot), platform::NormalizePath(EngineRoot));
+	return bEngineWritable
+		|| platform::IsAtOrBelow(platform::NormalizePath(ProjectRoot), platform::NormalizePath(EngineRoot));
 }
 
 bool ClaimsEngineOwnership (bool bEngineOwnerMode, const SLifecycleDesc* Lifecycle) noexcept
@@ -2820,7 +2951,9 @@ bool ClaimsEngineOwnership (bool bEngineOwnerMode, const SLifecycleDesc* Lifecyc
 	return bEngineOwnerMode && Lifecycle != nullptr && Lifecycle->bRepairs;
 }
 
-std::vector<FString> DescribeUnfinishedOperations (const SAssetOwnershipRequest& Request, const SAssetOwnership& Ownership,
+std::vector<FString> DescribeUnfinishedOperations (
+	const SAssetOwnershipRequest& Request,
+	const SAssetOwnership& Ownership,
 	bool bLifecycleRollsForward)
 {
 	std::vector<FString> lines;
@@ -2833,16 +2966,19 @@ std::vector<FString> DescribeUnfinishedOperations (const SAssetOwnershipRequest&
 		const FString journal = FString::FromPath(GetOpJournalPath(Root));
 		if (!Claim.Lock.has_value())
 		{
-			lines.push_back(FString::Format("an unfinished operation waits in {}: {} finishes it", journal,
+			lines.push_back(FString::Format(
+				"an unfinished operation waits in {}: {} finishes it", journal,
 				Claim.Owner.IsEmpty() ? FString("its owner") : Claim.Owner));
 		}
 		else if (!Claim.Error.IsEmpty())
 		{
-			lines.push_back(FString::Format("an unfinished operation waits in {}: it could not be finished ({})", journal, Claim.Error));
+			lines.push_back(FString::Format(
+				"an unfinished operation waits in {}: it could not be finished ({})", journal, Claim.Error));
 		}
 		else if (!bLifecycleRollsForward)
 		{
-			lines.push_back(FString::Format("an unfinished operation waits in {}: it is finished when the lifecycle starts", journal));
+			lines.push_back(FString::Format(
+				"an unfinished operation waits in {}: it is finished when the lifecycle starts", journal));
 		}
 	};
 	describe(Request.Root, Ownership.Root);

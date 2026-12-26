@@ -17,14 +17,25 @@ namespace frt::profiler
 {
 using namespace DirectX;
 
+
 namespace
 {
 // Sutherland-Hodgman clip of a clip-space polygon against the near plane (w > eps),
 // then perspective divide, then clip the resulting NDC polygon to [-1,1]^2.
 // Returns NDC-space area; screen-coverage fraction = area / 4 (NDC spans 2x2).
 
-struct Vec4 { float x, y, z, w; };
-struct Vec2 { float x, y; };
+
+struct Vec4
+{
+	float x, y, z, w;
+};
+
+
+struct Vec2
+{
+	float x, y;
+};
+
 
 std::vector<Vec4> ClipNearPlane (const std::vector<Vec4>& In, float Eps)
 {
@@ -36,7 +47,10 @@ std::vector<Vec4> ClipNearPlane (const std::vector<Vec4>& In, float Eps)
 		const Vec4& b = In[(i + 1) % n];
 		const bool aIn = a.w > Eps;
 		const bool bIn = b.w > Eps;
-		if (aIn) out.push_back(a);
+		if (aIn)
+		{
+			out.push_back(a);
+		}
 		if (aIn != bIn)
 		{
 			const float t = (Eps - a.w) / (b.w - a.w);
@@ -44,7 +58,8 @@ std::vector<Vec4> ClipNearPlane (const std::vector<Vec4>& In, float Eps)
 				a.x + t * (b.x - a.x),
 				a.y + t * (b.y - a.y),
 				a.z + t * (b.z - a.z),
-				a.w + t * (b.w - a.w) });
+				a.w + t * (b.w - a.w)
+			});
 		}
 	}
 	return out;
@@ -63,7 +78,10 @@ std::vector<Vec2> ClipAxis (const std::vector<Vec2>& In, int Axis, float Lim, bo
 		const Vec2& b = In[(i + 1) % n];
 		const bool aIn = inside(a);
 		const bool bIn = inside(b);
-		if (aIn) out.push_back(a);
+		if (aIn)
+		{
+			out.push_back(a);
+		}
 		if (aIn != bIn)
 		{
 			const float ca = coord(a);
@@ -77,7 +95,10 @@ std::vector<Vec2> ClipAxis (const std::vector<Vec2>& In, int Axis, float Lim, bo
 
 float PolygonArea (const std::vector<Vec2>& P)
 {
-	if (P.size() < 3) return 0.0f;
+	if (P.size() < 3)
+	{
+		return 0.0f;
+	}
 	float area = 0.0f;
 	const size_t n = P.size();
 	for (size_t i = 0; i < n; ++i)
@@ -91,10 +112,7 @@ float PolygonArea (const std::vector<Vec2>& P)
 
 // CornersWorld are already in render world space (entity matrix applied) — same space the
 // camera view matrix lives in. WVP = ViewProj.
-float ComputeScreenCoverage (
-	const XMVECTOR CornersWorld[4],
-	const XMMATRIX& ViewProj,
-	SPortalInfo* Dbg = nullptr)
+float ComputeScreenCoverage (const XMVECTOR CornersWorld[4], const XMMATRIX& ViewProj, SPortalInfo* Dbg = nullptr)
 {
 	std::vector<Vec4> clip;
 	clip.reserve(4);
@@ -113,8 +131,14 @@ float ComputeScreenCoverage (
 	}
 
 	clip = ClipNearPlane(clip, 1e-4f);
-	if (Dbg) Dbg->DbgClipCount = static_cast<int>(clip.size());
-	if (clip.size() < 3) return 0.0f;
+	if (Dbg)
+	{
+		Dbg->DbgClipCount = static_cast<int>(clip.size());
+	}
+	if (clip.size() < 3)
+	{
+		return 0.0f;
+	}
 
 	std::vector<Vec2> ndc;
 	ndc.reserve(clip.size());
@@ -124,12 +148,18 @@ float ComputeScreenCoverage (
 		ndc.push_back({ c.x * invW, c.y * invW });
 	}
 
-	ndc = ClipAxis(ndc, 0, -1.0f, false); // x >= -1
-	ndc = ClipAxis(ndc, 0,  1.0f, true);  // x <=  1
-	ndc = ClipAxis(ndc, 1, -1.0f, false); // y >= -1
-	ndc = ClipAxis(ndc, 1,  1.0f, true);  // y <=  1
-	if (Dbg) Dbg->DbgNdcCount = static_cast<int>(ndc.size());
-	if (ndc.size() < 3) return 0.0f;
+	ndc = ClipAxis(ndc, 0, -1.0f, false);   // x >= -1
+	ndc = ClipAxis(ndc, 0, 1.0f, true);     // x <=  1
+	ndc = ClipAxis(ndc, 1, -1.0f, false);   // y >= -1
+	ndc = ClipAxis(ndc, 1, 1.0f, true);     // y <=  1
+	if (Dbg)
+	{
+		Dbg->DbgNdcCount = static_cast<int>(ndc.size());
+	}
+	if (ndc.size() < 3)
+	{
+		return 0.0f;
+	}
 
 	// NDC viewport is 2x2 = area 4; coverage fraction = polyArea / 4.
 	return std::min(PolygonArea(ndc) / 4.0f, 1.0f);
@@ -151,9 +181,7 @@ SSceneDescriptor CaptureSceneDescriptor (
 	d.CameraPosition = Camera.Transform.GetTranslation();
 	d.CameraRotation = Camera.Transform.GetRotation();
 
-	const float aspect = RenderHeight > 0u
-		? static_cast<float>(RenderWidth) / static_cast<float>(RenderHeight)
-		: 1.0f;
+	const float aspect = RenderHeight > 0u ? static_cast<float>(RenderWidth) / static_cast<float>(RenderHeight) : 1.0f;
 	const XMMATRIX view = Camera.GetViewMatrix();
 	const XMMATRIX proj = Camera.GetProjectionMatrix(math::PI_OVER_TWO, aspect, 1.0f, 1000.0f);
 	const XMMATRIX viewProj = XMMatrixMultiply(view, proj);
@@ -184,9 +212,9 @@ SSceneDescriptor CaptureSceneDescriptor (
 		{
 			switch (e->Light->Kind)
 			{
-				case graphics::Comp_Light::EKind::Point:       ++d.PointLightCount; break;
+				case graphics::Comp_Light::EKind::Point: ++d.PointLightCount; break;
 				case graphics::Comp_Light::EKind::Directional: ++d.DirectionalLightCount; break;
-				case graphics::Comp_Light::EKind::AreaQuad:    ++d.AreaQuadLightCount; break;
+				case graphics::Comp_Light::EKind::AreaQuad: ++d.AreaQuadLightCount; break;
 			}
 		}
 
@@ -200,9 +228,7 @@ SSceneDescriptor CaptureSceneDescriptor (
 			SPortalInfo info;
 			info.bEllipse = (cp.Shape == graphics::Comp_Portal::EShape::Ellipse);
 			// Rect area = 4*|e1|*|e2|; ellipse inscribed = pi*|e1|*|e2|.
-			info.WorldArea = info.bEllipse
-				? (math::PI * e1Len * e2Len)
-				: (4.0f * e1Len * e2Len);
+			info.WorldArea = info.bEllipse ? (math::PI * e1Len * e2Len) : (4.0f * e1Len * e2Len);
 
 			// Same local quad BuildPortalQuad emits, through the same entity world matrix the
 			// renderer uses — guarantees coverage matches the on-screen viz mesh.
@@ -220,13 +246,12 @@ SSceneDescriptor CaptureSceneDescriptor (
 			for (int k = 0; k < 4; ++k)
 			{
 				cornersWorld[k] = XMVector4Transform(
-					XMVectorSet(localCorners[k].x, localCorners[k].y, localCorners[k].z, 1.0f),
-					world);
+					XMVectorSet(localCorners[k].x, localCorners[k].y, localCorners[k].z, 1.0f), world);
 			}
 			info.ScreenCoverage = ComputeScreenCoverage(cornersWorld, viewProj, &info);
 			if (info.bEllipse)
 			{
-				info.ScreenCoverage *= (math::PI / 4.0f); // ellipse fills pi/4 of the quad
+				info.ScreenCoverage *= (math::PI / 4.0f);   // ellipse fills pi/4 of the quad
 			}
 
 			d.Portals.Add(info);

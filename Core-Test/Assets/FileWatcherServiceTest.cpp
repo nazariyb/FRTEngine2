@@ -73,7 +73,9 @@ static_assert(!CanSubscribe<FString>);
 testing::AssertionResult MoveFolder (const std::filesystem::path& From, const std::filesystem::path& To)
 {
 	FString error;
-	return platform::MoveFolderNoReplace(From, To, &error) ? testing::AssertionSuccess() : testing::AssertionFailure() << error.CStr();
+	return platform::MoveFolderNoReplace(From, To, &error)
+		? testing::AssertionSuccess()
+		: testing::AssertionFailure() << error.CStr();
 }
 
 // Win32's replacement of a file, asked again for up to about ten seconds while a program that opened the new file or the old
@@ -89,7 +91,8 @@ testing::AssertionResult ReplaceOnceFree (FReplace&& Replace)
 			return testing::AssertionSuccess();
 		}
 		error = GetLastError();
-		if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_UNABLE_TO_REMOVE_REPLACED)
+		if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION
+			&& error != ERROR_UNABLE_TO_REMOVE_REPLACED)
 		{
 			break;
 		}
@@ -102,14 +105,15 @@ const char* KindName (assets::EFileChange Kind)
 {
 	switch (Kind)
 	{
-	case assets::EFileChange::Added: return "Added";
-	case assets::EFileChange::Modified: return "Modified";
-	case assets::EFileChange::Removed: return "Removed";
-	case assets::EFileChange::Moved: return "Moved";
-	case assets::EFileChange::Rescan: return "Rescan";
+		case assets::EFileChange::Added: return "Added";
+		case assets::EFileChange::Modified: return "Modified";
+		case assets::EFileChange::Removed: return "Removed";
+		case assets::EFileChange::Moved: return "Moved";
+		case assets::EFileChange::Rescan: return "Rescan";
 	}
 	return "?";
 }
+
 
 // What one subscription was told: every change, and every callback (its time and size).
 struct SRecorder
@@ -119,6 +123,7 @@ struct SRecorder
 		std::chrono::steady_clock::time_point Time;
 		size_t Changes = 0u;
 	};
+
 
 	std::vector<assets::SFileChange> Changes;
 	std::vector<SCall> Calls;
@@ -143,7 +148,9 @@ struct SRecorder
 		FString text;
 		for (const assets::SFileChange& change : Changes)
 		{
-			text.AppendFormat("  {}{} '{}'", KindName(change.Kind), change.bDirectory ? " (directory)" : "", FString::FromPath(change.Path));
+			text.AppendFormat(
+				"  {}{} '{}'", KindName(change.Kind), change.bDirectory ? " (directory)" : "",
+				FString::FromPath(change.Path));
 			if (!change.OldPath.empty())
 			{
 				text.AppendFormat(" from '{}'", FString::FromPath(change.OldPath));
@@ -175,10 +182,12 @@ struct SRecorder
 	}
 };
 
+
 void WriteText (const std::filesystem::path& Path, FStringView Text)
 {
 	ASSERT_TRUE(platform::WriteFileBytes(Path, Text.AsBytes())) << FString::FromPath(Path).CStr();
 }
+
 
 // A platform watcher the test speaks for, reporting what a file system without entry types reports
 // (ReadDirectoryChangesW's fallback on FAT, ReFS or a share): every event's EntryType is Unknown.
@@ -200,31 +209,27 @@ public:
 		}
 	};
 
+
 	explicit CScriptedWatcher (std::shared_ptr<SQueue> InQueue)
 		: Queue(std::move(InQueue))
 	{}
 
-	uint32 Arm (const std::filesystem::path&, FString*) override
-	{
-		return ++Queue->LastRootId;
-	}
+	virtual uint32 Arm (const std::filesystem::path&, FString*) override { return ++Queue->LastRootId; }
 
-	void Disarm (uint32) override {}
+	virtual void Disarm (uint32) override {}
 
-	void TakeEvents (std::vector<platform::SFileEvent>& Out) override
+	virtual void TakeEvents (std::vector<platform::SFileEvent>& Out) override
 	{
 		Out.insert(Out.end(), Queue->Events.begin(), Queue->Events.end());
 		Queue->Events.clear();
 	}
 
-	bool WaitForEvents (double) override
-	{
-		return !Queue->Events.empty();
-	}
+	virtual bool WaitForEvents (double) override { return !Queue->Events.empty(); }
 
 private:
 	std::shared_ptr<SQueue> Queue;
 };
+
 
 std::optional<std::filesystem::path> FindGitOnPath ()
 {
@@ -251,7 +256,7 @@ std::optional<std::filesystem::path> FindGitOnPath ()
 class CWatcherTestBase : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		if (bPooled)
 		{
@@ -260,8 +265,8 @@ protected:
 			desc.Name = "Watcher Test Worker";
 			Pool = std::make_unique<jobs::CWorkerPool>(desc);
 		}
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Служба 服务 😀 {}", platform::GetCurrentProcessId()).ToPath()
-			/ "FileWatcherService";
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Служба 服务 😀 {}", platform::GetCurrentProcessId()).ToPath() / "FileWatcherService";
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		Content = Dir / FStringView("Вміст 内容").ToPath();
@@ -270,7 +275,7 @@ protected:
 		ASSERT_TRUE(std::filesystem::create_directories(Outside, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Service.reset();
 		Pool.reset();
@@ -289,7 +294,8 @@ protected:
 	}
 
 	// A service on Pool when there is one.
-	[[nodiscard]] std::unique_ptr<assets::CFileWatcherService> MakeService (const assets::SFileWatcherSettings& Settings = {},
+	[[nodiscard]] std::unique_ptr<assets::CFileWatcherService> MakeService (
+		const assets::SFileWatcherSettings& Settings = {},
 		std::unique_ptr<platform::IFileWatcher> Watcher = nullptr) const
 	{
 		auto service = std::make_unique<assets::CFileWatcherService>(Settings, std::move(Watcher));
@@ -302,13 +308,10 @@ protected:
 		return Content / RelativePath.ToPath();
 	}
 
-	void Flush ()
-	{
-		ASSERT_TRUE(Service->Flush(Content));
-	}
+	void Flush () { ASSERT_TRUE(Service->Flush(Content)); }
 
 	// Pumps every few milliseconds until Done() or Timeout.
-	bool PumpUntil (const std::function<bool ()>& Done, std::chrono::milliseconds Timeout = 5s)
+	bool PumpUntil (const std::function<bool()>& Done, std::chrono::milliseconds Timeout = 5s)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + Timeout;
 		for (;;)
@@ -336,22 +339,24 @@ protected:
 	SDelegateHandle Handle;
 };
 
+
 // The service's rules, inline and on a pool.
 class FileWatcherServiceTest : public CWatcherTestBase, public ::testing::WithParamInterface<bool>
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		bPooled = GetParam();
 		CWatcherTestBase::SetUp();
 	}
 };
 
+
 // What only a pool has.
 class FileWatcherPoolTest : public CWatcherTestBase
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		bPooled = true;
 		CWatcherTestBase::SetUp();
@@ -387,7 +392,8 @@ TEST_P(FileWatcherServiceTest, ACreatedFileSettlesIntoOneAddedWithoutAFlush)
 	Start();
 	WriteText(File("Матеріал.frtmat.yml"), "a: 1\n");
 
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	std::this_thread::sleep_for(300ms);
 	Service->Pump();
 	EXPECT_TRUE(Recorder.HasOnly("Матеріал.frtmat.yml", assets::EFileChange::Added)) << Recorder.Describe().CStr();
@@ -516,8 +522,9 @@ TEST_P(FileWatcherServiceTest, AtomicSavesChangeTheIdentityAndAreStillOneModifie
 	WriteText(File("Документ.yml.new"), "v: 3\n");
 	ASSERT_TRUE(ReplaceOnceFree([&]
 	{
-		return ReplaceFileW(File("Документ.yml").c_str(), File("Документ.yml.new").c_str(), File("Документ.yml.bak").c_str(), 0u, nullptr,
-			nullptr);
+		return ReplaceFileW(
+			File("Документ.yml").c_str(), File("Документ.yml.new").c_str(), File("Документ.yml.bak").c_str(), 0u,
+			nullptr, nullptr);
 	}));
 	Flush();
 	EXPECT_TRUE(Recorder.HasOnly("Документ.yml", assets::EFileChange::Modified)) << Recorder.Describe().CStr();
@@ -564,9 +571,11 @@ TEST_P(FileWatcherServiceTest, ARenamedDirectoryIsOneMovedAndWhatWasPendingBelow
 	const assets::SFileChange& moved = *Recorder.Find("Нова")[0];
 	EXPECT_TRUE(moved.bDirectory);
 	EXPECT_EQ(moved.OldPath, File("Стара"));
-	EXPECT_TRUE(Recorder.HasOnly("Нова/Нове.txt", assets::EFileChange::Added)) << "re-pathed\n" << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("Нова/Нове.txt", assets::EFileChange::Added)) << "re-pathed\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.Find("Стара/Нове.txt").empty()) << Recorder.Describe().CStr();
-	EXPECT_TRUE(Recorder.Find("Нова/f.txt").empty()) << "a paired rename is not enumerated\n" << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.Find("Нова/f.txt").empty()) << "a paired rename is not enumerated\n"
+		<< Recorder.Describe().CStr();
 }
 
 TEST_P(FileWatcherServiceTest, ADirectoryMovedOutIsOneRemovedForItsWholeSubtree)
@@ -609,8 +618,10 @@ TEST_P(FileWatcherServiceTest, ADirectoryMovedInHasItsSubtreeEnumerated)
 	ASSERT_TRUE(MoveFolder(package, File("Відновлений 恢复")));
 	Flush();
 	EXPECT_TRUE(Recorder.HasOnly("Відновлений 恢复/a.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
-	EXPECT_TRUE(Recorder.HasOnly("Відновлений 恢复/Вкладене/b.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
-	EXPECT_TRUE(Recorder.HasOnly("Відновлений 恢复/Вкладене/Ще/c.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("Відновлений 恢复/Вкладене/b.txt", assets::EFileChange::Added))
+		<< Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("Відновлений 恢复/Вкладене/Ще/c.txt", assets::EFileChange::Added))
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 3u) << Recorder.Describe().CStr();
 	EXPECT_GE(Service->GetStats().DirectoriesEnumerated, 3u);
 
@@ -664,11 +675,13 @@ TEST_P(FileWatcherServiceTest, AFileMovedIntoADirectoryThatThenGoesIsRemovedWher
 	std::filesystem::rename(File("Звідки/X.txt"), File("Куди/X.txt"), ec);
 	ASSERT_FALSE(ec);
 	ASSERT_TRUE(MoveFolder(File("Куди"), Outside / "Куди"));
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Find("Звідки/X.txt").empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Find("Звідки/X.txt").empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	PumpUntil([] { return false; }, 300ms);
 	EXPECT_TRUE(Recorder.HasOnly("Звідки/X.txt", assets::EFileChange::Removed)) << Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("Куди", assets::EFileChange::Removed)) << Recorder.Describe().CStr();
-	EXPECT_TRUE(Recorder.Find("Куди/X.txt").empty()) << "the directory's removal stands for it\n" << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.Find("Куди/X.txt").empty()) << "the directory's removal stands for it\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 2u) << Recorder.Describe().CStr();
 }
 
@@ -794,9 +807,11 @@ TEST_P(FileWatcherServiceTest, WithoutEntryTypesADirectorysOwnModifiedIsDropped)
 	WriteText(File("Шейдери/Common.hlsli"), "// two\n");
 	queue->Push(platform::EFileEventKind::Modified, "Шейдери/Common.hlsli");
 	queue->Push(platform::EFileEventKind::Modified, "Шейдери");
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("Шейдери/Common.hlsli", assets::EFileChange::Modified)) << Recorder.Describe().CStr();
-	EXPECT_EQ(Recorder.Changes.size(), 1u) << "no Rescan of the edited file's directory\n" << Recorder.Describe().CStr();
+	EXPECT_EQ(Recorder.Changes.size(), 1u) << "no Rescan of the edited file's directory\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Service->GetStats().Rescans, 0u);
 
 	// A directory that appears is still known as one, by the disk, and enumerated.
@@ -805,7 +820,8 @@ TEST_P(FileWatcherServiceTest, WithoutEntryTypesADirectorysOwnModifiedIsDropped)
 	WriteText(File("Нова/x.hlsli"), "x");
 	queue->Push(platform::EFileEventKind::Added, "Нова");
 	queue->Push(platform::EFileEventKind::Modified, "Нова");
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("Нова/x.hlsli", assets::EFileChange::Added)) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 1u) << Recorder.Describe().CStr();
 }
@@ -833,11 +849,13 @@ TEST_P(FileWatcherServiceTest, WithoutEntryTypesARemovedDirectoryIsADirectoryRem
 	std::filesystem::remove_all(File("Матеріали"), ec);
 	ASSERT_FALSE(ec);
 	queue->Push(platform::EFileEventKind::Removed, "Матеріали");
-	ASSERT_TRUE(PumpUntil([&] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([&] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	ASSERT_EQ(Recorder.Changes.size(), 1u) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Removed);
 	EXPECT_TRUE(Recorder.Changes[0].bDirectory) << "everything at or below it is gone";
-	ASSERT_EQ(materials.Changes.size(), 1u) << "an extension filter does not hide a directory\n" << materials.Describe().CStr();
+	ASSERT_EQ(materials.Changes.size(), 1u) << "an extension filter does not hide a directory\n"
+		<< materials.Describe().CStr();
 	EXPECT_EQ(materials.Changes[0].RelativePath, "Матеріали");
 	EXPECT_TRUE(materials.Changes[0].bDirectory);
 	ASSERT_EQ(inner.Changes.size(), 1u) << inner.Describe().CStr();
@@ -867,12 +885,15 @@ TEST_P(FileWatcherServiceTest, WithoutEntryTypesARenamedDirectoryIsOneMovedAndWh
 	ASSERT_TRUE(MoveFolder(File("Стара"), File("Нова")));
 	queue->Push(platform::EFileEventKind::RenamedOld, "Стара");
 	queue->Push(platform::EFileEventKind::RenamedNew, "Нова");
-	ASSERT_TRUE(PumpUntil([&] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([&] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	ASSERT_TRUE(Recorder.HasOnly("Нова", assets::EFileChange::Moved)) << Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.Find("Нова")[0]->bDirectory);
 	EXPECT_EQ(Recorder.Find("Нова")[0]->OldPath, File("Стара"));
-	EXPECT_TRUE(Recorder.HasOnly("Нова/f.frtmat.yml", assets::EFileChange::Modified)) << "re-pathed\n" << Recorder.Describe().CStr();
-	EXPECT_EQ(Recorder.Changes.size(), 2u) << "no Removed of the old name, no Added below the new one\n" << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("Нова/f.frtmat.yml", assets::EFileChange::Modified)) << "re-pathed\n"
+		<< Recorder.Describe().CStr();
+	EXPECT_EQ(Recorder.Changes.size(), 2u) << "no Removed of the old name, no Added below the new one\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(materials.HasOnly("Нова", assets::EFileChange::Moved)) << materials.Describe().CStr();
 	EXPECT_EQ(materials.Changes.size(), 2u) << materials.Describe().CStr();
 }
@@ -917,10 +938,12 @@ TEST_P(FileWatcherServiceTest, ARescanMakesTheWalkOfADirectoryThatAppearedMoot)
 
 	queue->Push(platform::EFileEventKind::Added, "Нова");
 	queue->Push(platform::EFileEventKind::Overflow, "");
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	ASSERT_EQ(Recorder.Changes.size(), 1u) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Rescan);
-	EXPECT_EQ(Service->GetStats().DirectoriesEnumerated, 0u) << "the Rescan stands for the directory: nothing walked it";
+	EXPECT_EQ(Service->GetStats().DirectoriesEnumerated, 0u)
+		<< "the Rescan stands for the directory: nothing walked it";
 }
 
 TEST_P(FileWatcherServiceTest, FlushOnARootThatOverflowsTellsItsRescanAtOnce)
@@ -936,7 +959,8 @@ TEST_P(FileWatcherServiceTest, FlushOnARootThatOverflowsTellsItsRescanAtOnce)
 	const auto start = std::chrono::steady_clock::now();
 	EXPECT_TRUE(Service->Flush(Content)) << "the loss stands for the fence";
 	EXPECT_LT(std::chrono::steady_clock::now() - start, 2s) << "not the whole timeout";
-	ASSERT_EQ(Recorder.Changes.size(), 1u) << "told within the Flush, not after the overflow's hold\n" << Recorder.Describe().CStr();
+	ASSERT_EQ(Recorder.Changes.size(), 1u) << "told within the Flush, not after the overflow's hold\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Rescan);
 	EXPECT_EQ(Recorder.Changes[0].Path, Content);
 }
@@ -953,7 +977,8 @@ TEST_P(FileWatcherServiceTest, ALostRootIsARescanAndSoIsItsReturn)
 	std::filesystem::remove_all(Content, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty(); })) << Recorder.Describe().CStr();
-	ASSERT_EQ(Recorder.Changes.size(), 1u) << "the rescan stands for the removals before it\n" << Recorder.Describe().CStr();
+	ASSERT_EQ(Recorder.Changes.size(), 1u) << "the rescan stands for the removals before it\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Rescan);
 	EXPECT_EQ(Recorder.Changes[0].Path, Content);
 	EXPECT_EQ(Service->GetStats().RootsLost, 1u);
@@ -961,7 +986,8 @@ TEST_P(FileWatcherServiceTest, ALostRootIsARescanAndSoIsItsReturn)
 	Recorder.Clear();
 	ASSERT_TRUE(std::filesystem::create_directories(Content, ec));
 	WriteText(File("b.txt"), "b");
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Rescan) << Recorder.Describe().CStr();
 
 	// Watching again.
@@ -1027,7 +1053,8 @@ TEST_P(FileWatcherServiceTest, FlushReachesEveryRootWhenADirectoryWasSubscribedB
 	WriteText(File("Моделі/Спонза/a.frtmat.yml"), "a");
 	ASSERT_TRUE(Service->Flush(File("Моделі/Спонза")));
 	EXPECT_TRUE(inner.HasOnly("a.frtmat.yml", assets::EFileChange::Added)) << inner.Describe().CStr();
-	EXPECT_TRUE(Recorder.HasOnly("Моделі/Спонза/a.frtmat.yml", assets::EFileChange::Added)) << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("Моделі/Спонза/a.frtmat.yml", assets::EFileChange::Added))
+		<< Recorder.Describe().CStr();
 
 	// ... and flushing the outer one tells the inner root's.
 	inner.Clear();
@@ -1035,7 +1062,8 @@ TEST_P(FileWatcherServiceTest, FlushReachesEveryRootWhenADirectoryWasSubscribedB
 	WriteText(File("Моделі/Спонза/b.frtmat.yml"), "b");
 	ASSERT_TRUE(Service->Flush(Content));
 	EXPECT_TRUE(inner.HasOnly("b.frtmat.yml", assets::EFileChange::Added)) << inner.Describe().CStr();
-	EXPECT_TRUE(Recorder.HasOnly("Моделі/Спонза/b.frtmat.yml", assets::EFileChange::Added)) << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("Моделі/Спонза/b.frtmat.yml", assets::EFileChange::Added))
+		<< Recorder.Describe().CStr();
 
 	// No root ever tells a fence, its own or the other's.
 	inner.Clear();
@@ -1103,7 +1131,8 @@ TEST_P(FileWatcherServiceTest, ASlowCheckoutTellsEveryFileOnceAsModified)
 	EXPECT_EQ(Recorder.Changes.size(), fileCount) << Recorder.Describe().CStr();
 	for (uint32 i = 0u; i < fileCount; ++i)
 	{
-		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Повільний {:02}.yml", i), assets::EFileChange::Modified)) << Recorder.Describe().CStr();
+		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Повільний {:02}.yml", i), assets::EFileChange::Modified))
+			<< Recorder.Describe().CStr();
 	}
 }
 
@@ -1122,10 +1151,12 @@ TEST_P(FileWatcherServiceTest, ARemovalWaitsItsGraceForAFileThatLandsLater)
 	PumpUntil([] { return false; }, 700ms);
 	EXPECT_TRUE(Recorder.Changes.empty()) << "nothing told within the grace\n" << Recorder.Describe().CStr();
 	WriteText(File("Пізній.yml"), "new\n");
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Find("Запізнілий.yml").empty(); }, 3s)) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Find("Запізнілий.yml").empty(); }, 3s))
+		<< Recorder.Describe().CStr();
 	EXPECT_GE(std::chrono::steady_clock::now() - start, 1100ms) << "the removal waited SettleMs + RemoveGraceMs";
 	WriteText(File("Запізнілий.yml"), "new\n");
-	ASSERT_TRUE(PumpUntil([this] { return Recorder.Find("Запізнілий.yml").size() >= 2u && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return Recorder.Find("Запізнілий.yml").size() >= 2u && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 
 	EXPECT_TRUE(Recorder.HasOnly("Пізній.yml", assets::EFileChange::Modified)) << Recorder.Describe().CStr();
 	const std::vector<const assets::SFileChange*> late = Recorder.Find("Запізнілий.yml");
@@ -1190,11 +1221,20 @@ TEST_P(FileWatcherServiceTest, HalvesOfAMoveFartherApartThanThePairWindowAreARem
 		event.Timestamp = Timestamp;
 		queue->Events.push_back(std::move(event));
 	};
-	push(platform::EFileEventKind::Removed, "Звідки/далеко.txt", "Куди/далеко.txt", now - platform::MillisecondsToTimestamp(400u));
-	push(platform::EFileEventKind::Added, "Куди/далеко.txt", "Куди/далеко.txt", now - platform::MillisecondsToTimestamp(100u));
-	push(platform::EFileEventKind::Removed, "Звідки/близько.txt", "Куди/близько.txt", now - platform::MillisecondsToTimestamp(60u));
-	push(platform::EFileEventKind::Added, "Куди/близько.txt", "Куди/близько.txt", now - platform::MillisecondsToTimestamp(10u));
-	ASSERT_TRUE(PumpUntil([this] { return Recorder.Changes.size() >= 3u && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	push(
+		platform::EFileEventKind::Removed, "Звідки/далеко.txt", "Куди/далеко.txt",
+		now - platform::MillisecondsToTimestamp(400u));
+	push(
+		platform::EFileEventKind::Added, "Куди/далеко.txt", "Куди/далеко.txt",
+		now - platform::MillisecondsToTimestamp(100u));
+	push(
+		platform::EFileEventKind::Removed, "Звідки/близько.txt", "Куди/близько.txt",
+		now - platform::MillisecondsToTimestamp(60u));
+	push(
+		platform::EFileEventKind::Added, "Куди/близько.txt", "Куди/близько.txt",
+		now - platform::MillisecondsToTimestamp(10u));
+	ASSERT_TRUE(PumpUntil([this] { return Recorder.Changes.size() >= 3u && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("Звідки/далеко.txt", assets::EFileChange::Removed)) << Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("Куди/далеко.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
 	ASSERT_TRUE(Recorder.HasOnly("Куди/близько.txt", assets::EFileChange::Moved)) << Recorder.Describe().CStr();
@@ -1215,11 +1255,18 @@ TEST_P(FileWatcherServiceTest, AGitCheckoutOf300FilesIsOneBatchAfterTheTreeSettl
 	ASSERT_TRUE(std::filesystem::create_directories(content / "Materials", ec));
 	const auto runGit = [&] (std::vector<FString> Arguments)
 	{
-		const std::vector<FString> prefix = { "-C", FString::FromPath(repository), "-c", "core.autocrlf=false", "-c", "user.name=FRT Test", "-c",
-			"user.email=frt-test@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main" };
+		const std::vector<FString> prefix = {
+			"-C", FString::FromPath(repository),
+			"-c", "core.autocrlf=false",
+			"-c", "user.name=FRT Test",
+			"-c", "user.email=frt-test@example.invalid",
+			"-c", "commit.gpgsign=false",
+			"-c", "init.defaultBranch=main"
+		};
 		Arguments.insert(Arguments.begin(), prefix.begin(), prefix.end());
 		const test::SProcessResult result = test::RunProcess(*git, Arguments, repository);
-		ASSERT_EQ(result.ExitCode, 0) << Arguments.back().CStr() << ": " << result.Errors.CStr() << result.Output.CStr();
+		ASSERT_EQ(result.ExitCode, 0) << Arguments.back().CStr() << ": " << result.Errors.CStr()
+			<< result.Output.CStr();
 	};
 
 	// main: 300 materials and 10 files that feature deletes; feature: every material changed, 10 files added.
@@ -1227,7 +1274,9 @@ TEST_P(FileWatcherServiceTest, AGitCheckoutOf300FilesIsOneBatchAfterTheTreeSettl
 	runGit({ "init", "-q" });
 	for (uint32 i = 0u; i < materialCount; ++i)
 	{
-		WriteText(content / FString::Format("Materials/Матеріал {:03}.frtmat.yml", i).ToPath(), FString::Format("Roughness: 0.{}\n", i));
+		WriteText(
+			content / FString::Format("Materials/Матеріал {:03}.frtmat.yml", i).ToPath(),
+			FString::Format("Roughness: 0.{}\n", i));
 	}
 	for (uint32 i = 0u; i < 10u; ++i)
 	{
@@ -1238,7 +1287,9 @@ TEST_P(FileWatcherServiceTest, AGitCheckoutOf300FilesIsOneBatchAfterTheTreeSettl
 	runGit({ "checkout", "-q", "-b", "feature" });
 	for (uint32 i = 0u; i < materialCount; ++i)
 	{
-		WriteText(content / FString::Format("Materials/Матеріал {:03}.frtmat.yml", i).ToPath(), FString::Format("Roughness: 0.{}5\n", i));
+		WriteText(
+			content / FString::Format("Materials/Матеріал {:03}.frtmat.yml", i).ToPath(),
+			FString::Format("Roughness: 0.{}5\n", i));
 	}
 	for (uint32 i = 0u; i < 10u; ++i)
 	{
@@ -1255,7 +1306,9 @@ TEST_P(FileWatcherServiceTest, AGitCheckoutOf300FilesIsOneBatchAfterTheTreeSettl
 
 	// The checkout runs while the service is pumped as a frame loop would.
 	test::CTestProcess checkout;
-	const std::vector<FString> arguments = { "-C", FString::FromPath(repository), "-c", "core.autocrlf=false", "checkout", "-q", "feature" };
+	const std::vector<FString> arguments = {
+		"-C", FString::FromPath(repository), "-c", "core.autocrlf=false", "checkout", "-q", "feature"
+	};
 	FString error;
 	ASSERT_TRUE(checkout.Start(*git, arguments, false, repository, &error)) << error.CStr();
 	checkout.CloseInput();
@@ -1278,13 +1331,16 @@ TEST_P(FileWatcherServiceTest, AGitCheckoutOf300FilesIsOneBatchAfterTheTreeSettl
 	EXPECT_EQ(Recorder.Changes.size(), materialCount + 20u) << Recorder.Describe().CStr();
 	for (uint32 i = 0u; i < materialCount; ++i)
 	{
-		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Materials/Матеріал {:03}.frtmat.yml", i), assets::EFileChange::Modified))
+		EXPECT_TRUE(
+			Recorder.HasOnly(FString::Format("Materials/Матеріал {:03}.frtmat.yml", i), assets::EFileChange::Modified))
 			<< "G1: unlink and write again is one Modified (" << i << ")";
 	}
 	for (uint32 i = 0u; i < 10u; ++i)
 	{
-		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Старий {:02}.yml", i), assets::EFileChange::Removed)) << Recorder.Describe().CStr();
-		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Новий {:02}.yml", i), assets::EFileChange::Added)) << Recorder.Describe().CStr();
+		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Старий {:02}.yml", i), assets::EFileChange::Removed))
+			<< Recorder.Describe().CStr();
+		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Новий {:02}.yml", i), assets::EFileChange::Added))
+			<< Recorder.Describe().CStr();
 	}
 }
 
@@ -1314,7 +1370,8 @@ TEST_P(FileWatcherServiceTest, FiltersSelectByPrefixAndExtensionAndShareOneRoot)
 	WriteText(File("Input/Other.ini"), "d");
 	Flush();
 	EXPECT_EQ(materials.Changes.size(), 1u) << materials.Describe().CStr();
-	EXPECT_TRUE(materials.HasOnly("Цегла.frtmat.yml", assets::EFileChange::Added)) << "relative to the subscription's directory\n"
+	EXPECT_TRUE(materials.HasOnly("Цегла.frtmat.yml", assets::EFileChange::Added))
+		<< "relative to the subscription's directory\n"
 		<< materials.Describe().CStr();
 	EXPECT_EQ(ini.Changes.size(), 1u) << ini.Describe().CStr();
 	EXPECT_TRUE(ini.HasOnly("Input/EditorInput.ini", assets::EFileChange::Added)) << ini.Describe().CStr();
@@ -1394,7 +1451,8 @@ TEST_P(FileWatcherServiceTest, ADirectoryThatDoesNotExistYetIsWatchedOnceItAppea
 	ASSERT_TRUE(std::filesystem::create_directories(later, ec));
 	WriteText(later / "a.txt", "a");
 	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty(); })) << Recorder.Describe().CStr();
-	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Rescan) << "whatever is in it is news\n" << Recorder.Describe().CStr();
+	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Rescan) << "whatever is in it is news\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Service->GetStats().Roots, 1u);
 
 	Recorder.Clear();
@@ -1486,7 +1544,8 @@ TEST_P(FileWatcherServiceTest, EnabledForSomeDirectoriesOnlyTheRootsInOrAboveThe
 	EXPECT_TRUE(outside.HasOnly("d.txt", assets::EFileChange::Added)) << outside.Describe().CStr();
 	EXPECT_TRUE(outside.Find("b.txt").empty()) << outside.Describe().CStr();
 	ASSERT_TRUE(Service->Flush(Content));
-	EXPECT_TRUE(Recorder.HasOnly("c.txt", assets::EFileChange::Added)) << "kept, not re-armed\n" << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("c.txt", assets::EFileChange::Added)) << "kept, not re-armed\n"
+		<< Recorder.Describe().CStr();
 
 	// Narrowed again: the roots that left the scope are disarmed.
 	const std::filesystem::path onlyOutside[] = { Outside };
@@ -1591,11 +1650,13 @@ TEST_P(FileWatcherServiceTest, TheCapLeavesSettledPathsToLaterPumpsButKeepsADire
 	{
 		WriteText(File(FString::Format("Файл {:02}.txt", i)), "x");
 	}
-	ASSERT_TRUE(PumpUntil([this] { return Recorder.Changes.size() >= 10u && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return Recorder.Changes.size() >= 10u && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 10u) << Recorder.Describe().CStr();
 	for (uint32 i = 0u; i < 10u; ++i)
 	{
-		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Файл {:02}.txt", i), assets::EFileChange::Added)) << Recorder.Describe().CStr();
+		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Файл {:02}.txt", i), assets::EFileChange::Added))
+			<< Recorder.Describe().CStr();
 	}
 	EXPECT_GE(Recorder.Calls.size(), 4u) << "three a Pump";
 	for (const SRecorder::SCall& call : Recorder.Calls)
@@ -1614,7 +1675,8 @@ TEST_P(FileWatcherServiceTest, TheCapLeavesSettledPathsToLaterPumpsButKeepsADire
 		WriteText(package / FString::Format("Вміст {:02}.txt", i).ToPath(), "y");
 	}
 	ASSERT_TRUE(MoveFolder(package, File("Пакет")));
-	ASSERT_TRUE(PumpUntil([this] { return Recorder.Changes.size() >= 8u && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return Recorder.Changes.size() >= 8u && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 8u) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Calls.size(), 1u) << "one directory, one batch\n" << Recorder.Describe().CStr();
 }
@@ -1649,8 +1711,10 @@ TEST_F(FileWatcherPoolTest, ChecksRunOnThePoolAndALaterPumpTellsThem)
 
 	WriteText(File("a.txt"), "a");
 	ASSERT_TRUE(PumpUntil([this] { return Service->GetStats().VerifyTasks >= 1u; }));
-	EXPECT_TRUE(Recorder.Changes.empty()) << "the Pump that sends the checks does not tell them\n" << Recorder.Describe().CStr();
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.Changes.empty()) << "the Pump that sends the checks does not tell them\n"
+		<< Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("a.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
 	EXPECT_EQ(Service->GetStats().VerifyingPaths, 0u);
 }
@@ -1669,7 +1733,8 @@ TEST_F(FileWatcherPoolTest, AGroupThePoolDropsUnrunIsCheckedAgain)
 
 	// The module barrier: the blocker stops, the checks are dropped without running.
 	Pool->CancelAllAndDrain();
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("a.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
 	EXPECT_GE(Service->GetStats().VerifyTasks, 2u) << "sent again";
 }
@@ -1688,7 +1753,8 @@ TEST_F(FileWatcherPoolTest, APathThatChangesWhileItsChecksRunIsCheckedAgain)
 	std::this_thread::sleep_for(100ms);
 	Service->Pump();
 	Release = true;
-	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty() && Service->IsIdle(); }))
+		<< Recorder.Describe().CStr();
 	PumpUntil([] { return false; }, 200ms);
 	EXPECT_TRUE(Recorder.HasOnly("a.txt", assets::EFileChange::Added)) << "one change, from the checks made after it\n"
 		<< Recorder.Describe().CStr();
@@ -1708,7 +1774,8 @@ TEST_F(FileWatcherPoolTest, FlushResolvesInlineWhatThePoolCannotCheckBeforeItsTi
 	const auto start = std::chrono::steady_clock::now();
 	EXPECT_TRUE(Service->Flush(Content, 1.0));
 	EXPECT_LT(std::chrono::steady_clock::now() - start, 3s);
-	EXPECT_TRUE(Recorder.HasOnly("a.txt", assets::EFileChange::Added)) << "told within the Flush\n" << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("a.txt", assets::EFileChange::Added)) << "told within the Flush\n"
+		<< Recorder.Describe().CStr();
 	EXPECT_TRUE(Service->IsIdle());
 
 	// The checks it gave up on finish later and change nothing.
@@ -1742,7 +1809,8 @@ TEST_F(FileWatcherPoolTest, FlushWaitsForNoOlderGroupAndOnlyAMomentForItsOwn)
 
 	// The older group is still in flight, and told by a Pump once the pool gets to it.
 	Release = true;
-	ASSERT_TRUE(PumpUntil([&outside, this] { return !outside.Changes.empty() && Service->IsIdle(); })) << outside.Describe().CStr();
+	ASSERT_TRUE(PumpUntil([&outside, this] { return !outside.Changes.empty() && Service->IsIdle(); }))
+		<< outside.Describe().CStr();
 	EXPECT_TRUE(outside.HasOnly("Інший.txt", assets::EFileChange::Added)) << outside.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 1u) << Recorder.Describe().CStr();
 	Service->Unsubscribe(outsideHandle);
@@ -1831,5 +1899,8 @@ TEST_F(FileWatcherPoolTest, GroupsAppliedInOnePumpAreToldInPathOrder)
 	EXPECT_EQ(Recorder.Changes[1].RelativePath, "z.txt") << Recorder.Describe().CStr();
 }
 
-INSTANTIATE_TEST_SUITE_P(Checks, FileWatcherServiceTest, ::testing::Values(false, true),
+INSTANTIATE_TEST_SUITE_P(
+	Checks,
+	FileWatcherServiceTest,
+	::testing::Values(false, true),
 	[] (const ::testing::TestParamInfo<bool>& Info) { return Info.param ? "OnAPool" : "Inline"; });

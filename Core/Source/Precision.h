@@ -17,11 +17,11 @@
 // This is a CPU-side choice only. DirectXMath and every GPU-facing struct stay 32-bit;
 // double precision buys simulation and measurement range, not upload width.
 #ifndef FRT_REAL_PRECISION
-	#define FRT_REAL_PRECISION 32
+#define FRT_REAL_PRECISION 32
 #endif
 
 #if FRT_REAL_PRECISION != 32 && FRT_REAL_PRECISION != 64
-	#error "FRT_REAL_PRECISION must be 32 (float) or 64 (double)"
+#error "FRT_REAL_PRECISION must be 32 (float) or 64 (double)"
 #endif
 
 // Within one image - any DLL, and everything in a monolithic build - the linker checks this
@@ -42,8 +42,8 @@ using Real = float;
 inline constexpr bool bDoublePrecision = (FRT_REAL_PRECISION == 64);
 
 inline constexpr Real RealEpsilon = (std::numeric_limits<Real>::epsilon)();
-inline constexpr Real RealMax     = (std::numeric_limits<Real>::max)();
-inline constexpr Real RealLowest  = (std::numeric_limits<Real>::lowest)();
+inline constexpr Real RealMax = (std::numeric_limits<Real>::max)();
+inline constexpr Real RealLowest = (std::numeric_limits<Real>::lowest)();
 
 static_assert(sizeof(Real) * 8u == FRT_REAL_PRECISION, "Real does not match FRT_REAL_PRECISION");
 
@@ -82,5 +82,6 @@ FRT_CORE_API uint32 GetCoreRealPrecision ();
 /** Reports and aborts if InHostPrecision disagrees with Core. Fatal in all configurations. */
 FRT_CORE_API void VerifyRealPrecisionAbi (uint32 InHostPrecision);
 }
+
 
 #define FRT_VERIFY_REAL_PRECISION_ABI() ::frt::VerifyRealPrecisionAbi(FRT_REAL_PRECISION)

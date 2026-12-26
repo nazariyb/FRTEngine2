@@ -52,7 +52,8 @@ class CLegacyMaterialDir
 {
 public:
 	CLegacyMaterialDir ()
-		: Dir(std::filesystem::temp_directory_path() / FString::Format("FRT Матеріал 材质 {}", platform::GetCurrentProcessId()).ToPath())
+		: Dir(std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Матеріал 材质 {}", platform::GetCurrentProcessId()).ToPath())
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -78,13 +79,17 @@ public:
 	std::filesystem::path Dir;
 };
 
+
 // BASE's bytes of Templates/Demo/Content/Models/Duck/Duck_mat0.frtmat.yml (v2: the albedo texture and the roughness).
-constexpr FStringLiteral DuckMat0 = "version: 2\nname: blinn3-fx\n\nshaders:\n  vertex: VertexShader\n  pixel: PixelShader\n\n"
+constexpr FStringLiteral DuckMat0 =
+	"version: 2\nname: blinn3-fx\n\nshaders:\n  vertex: VertexShader\n  pixel: PixelShader\n\n"
 	"albedo:\n  texture: DuckCM.png\n\nroughness: 0.9\n";
 // BASE's bytes of Templates/Demo/Content/Light/light_mat0.frtmat.yml (v2, no name of its own: a partial colour).
-constexpr FStringLiteral LightMat0 = "version: 2\nname: light_mat0\n\nemissive:\n  color: { r: 0.75, g: 0.3, b: 0.1 }\n  intensity: 50\n";
+constexpr FStringLiteral LightMat0 =
+	"version: 2\nname: light_mat0\n\nemissive:\n  color: { r: 0.75, g: 0.3, b: 0.1 }\n  intensity: 50\n";
 // A v1 key:value file with no name, read by the legacy text reader (and upgraded by the library on load).
-constexpr FStringLiteral LegacyV1 = "version: 1\nroughness: 0.25\ncolor: #FF8000\nalpha_blend: no\nbase_color_texture: Цегла.png\n";
+constexpr FStringLiteral LegacyV1 =
+	"version: 1\nroughness: 0.25\ncolor: #FF8000\nalpha_blend: no\nbase_color_texture: Цегла.png\n";
 
 // An imported default with every field set, alpha blended, and legacy members of its own.
 SMaterialFields MakeImportedDefault ()
@@ -119,7 +124,8 @@ TEST(LegacyMaterialFile, AYamlFileOverlaysTheWholeDefaultNamesItFromTheStemAndDe
 	FRT_TEST_MEMORY_POOL();
 	const CLegacyMaterialDir dir;
 	const std::filesystem::path duck = dir.Write("Duck_mat0.frtmat.yml", DuckMat0);
-	const std::filesystem::path light = dir.Write(FStringView("Світло_mat0.frtmat.yml"), "version: 3\nroughness: 0.5\n");
+	const std::filesystem::path light =
+		dir.Write(FStringView("Світло_mat0.frtmat.yml"), "version: 3\nroughness: 0.5\n");
 	const SMaterialFields imported = MakeImportedDefault();
 
 	SMaterialFields read;
@@ -142,13 +148,15 @@ TEST(LegacyMaterialFile, AYamlFileOverlaysTheWholeDefaultNamesItFromTheStemAndDe
 
 	SMaterialFields named;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(light, {}, named, error)) << error.CStr();
-	EXPECT_EQ(named.Name, FString::FromPath(light.stem())) << "no name in the file or the default: the stem, as the library names it";
+	EXPECT_EQ(named.Name, FString::FromPath(light.stem()))
+		<< "no name in the file or the default: the stem, as the library names it";
 	EXPECT_EQ(named.Roughness, 0.5f);
 	EXPECT_FALSE(named.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 
 	// A partial colour keeps the default's other components.
 	SMaterialFields partial;
-	ASSERT_TRUE(assets::ReadLegacyMaterialFile(dir.Write("light_mat0.frtmat.yml", LightMat0), imported, partial, error)) << error.CStr();
+	ASSERT_TRUE(assets::ReadLegacyMaterialFile(dir.Write("light_mat0.frtmat.yml", LightMat0), imported, partial, error))
+		<< error.CStr();
 	EXPECT_EQ(partial.Emissive.R, 0.75f);
 	EXPECT_EQ(partial.Emissive.A, 1.0f);
 	EXPECT_EQ(partial.EmissiveIntensity, 50.0f);
@@ -169,7 +177,8 @@ TEST(LegacyMaterialFile, AVersionOneFileIsReadByTheKeyValueReaderAndAFileNoReade
 	EXPECT_TRUE(read.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 
 	const SMaterialFields imported = MakeImportedDefault();
-	for (const std::filesystem::path& file : { dir.Dir / "Missing.frtmat.yml", dir.Write("Newer.frtmat.yml", "version: 9\nroughness: 0.1\n") })
+	for (const std::filesystem::path& file :
+		{ dir.Dir / "Missing.frtmat.yml", dir.Write("Newer.frtmat.yml", "version: 9\nroughness: 0.1\n") })
 	{
 		SMaterialFields fallback;
 		EXPECT_FALSE(assets::ReadLegacyMaterialFile(file, imported, fallback, error));
@@ -196,11 +205,14 @@ TEST(LegacyMaterialFile, TheReadWritesNothingNotEvenAVersionOneFilesUpgrade)
 	FString error;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(legacy, imported, read, error)) << error.CStr();
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(duck, imported, read, error)) << error.CStr();
-	EXPECT_FALSE(assets::ReadLegacyMaterialFile(dir.Dir / FStringView("Нове_mat0.frtmat.yml").ToPath(), imported, read, error));
-	EXPECT_EQ(ReadBytes(legacy), std::vector<uint8>(LegacyV1.AsBytes().begin(), LegacyV1.AsBytes().end())) << "a v1 file is not upgraded";
+	EXPECT_FALSE(
+		assets::ReadLegacyMaterialFile(dir.Dir / FStringView("Нове_mat0.frtmat.yml").ToPath(), imported, read, error));
+	EXPECT_EQ(ReadBytes(legacy), std::vector<uint8>(LegacyV1.AsBytes().begin(), LegacyV1.AsBytes().end()))
+		<< "a v1 file is not upgraded";
 	EXPECT_EQ(std::filesystem::last_write_time(legacy, ec), legacyTime);
 	EXPECT_EQ(ReadBytes(duck), std::vector<uint8>(DuckMat0.AsBytes().begin(), DuckMat0.AsBytes().end()));
-	EXPECT_FALSE(std::filesystem::exists(dir.Dir / FStringView("Нове_mat0.frtmat.yml").ToPath(), ec)) << "a missing file is not created";
+	EXPECT_FALSE(std::filesystem::exists(dir.Dir / FStringView("Нове_mat0.frtmat.yml").ToPath(), ec))
+		<< "a missing file is not created";
 }
 
 
@@ -255,7 +267,8 @@ TEST(MaterialGoldens, TheFieldGoldensWriterAndReaderAgreeByteForByteAndRefuseAMa
 		MakeBlock("9fc0d4010bbf28b4594072e72b8655ab", "standalone", 0xa386840526b34507ull),
 	};
 	const FString text = FormatMaterialFields(blocks);
-	EXPECT_TRUE(text.Contains("\nDiffuseAlbedo 3f4ccccd 3ee66666 3e800000 3f800000 # 0.8 0.45 0.25 1\n")) << text.CStr();
+	EXPECT_TRUE(text.Contains("\nDiffuseAlbedo 3f4ccccd 3ee66666 3e800000 3f800000 # 0.8 0.45 0.25 1\n"))
+		<< text.CStr();
 	EXPECT_TRUE(text.Contains("\nBaseColorTexturePath \"/Project/Текстури/A \\\"b\\\" c\\\\d.png\"\n")) << text.CStr();
 	EXPECT_TRUE(text.Contains("\nRoughness 3dcccccd # 0.1\nEmissive")) << text.CStr();
 	EXPECT_TRUE(text.Contains("\nAlphaMode mask\n")) << text.CStr();
@@ -281,7 +294,8 @@ TEST(MaterialGoldens, TheFieldGoldensWriterAndReaderAgreeByteForByteAndRefuseAMa
 		EXPECT_TRUE(message.StartsWith(FString::Format("line {}: ", Line).View())) << Why << ": " << message.CStr();
 	};
 	refused(text.Replace("# FRT material fields v1", "# FRT material fields v2"), 1u, "another version");
-	refused(text.Replace("Roughness 3dcccccd # 0.1", "Roughness 3dcccccd # 0.10"), 7u, "a comment that is not the value's");
+	refused(
+		text.Replace("Roughness 3dcccccd # 0.1", "Roughness 3dcccccd # 0.10"), 7u, "a comment that is not the value's");
 	refused(text.Replace("Roughness 3dcccccd", "Roughness 3DCCCCCD"), 14u, "uppercase bits");
 	refused(text.Replace("AlphaMode mask", "AlphaMode Mask"), 23u, "a misspelt mode");
 	refused(text.Replace("\nOcclusionStrength", "\nOcclusionStrengthX"), 22u, "a field misnamed");
@@ -291,7 +305,8 @@ TEST(MaterialGoldens, TheFieldGoldensWriterAndReaderAgreeByteForByteAndRefuseAMa
 	const SMaterialFieldBlock twice[] = { blocks[2], blocks[2] };
 	refused(FormatMaterialFields(twice), 31u, "a key twice");
 	std::vector<SMaterialFieldBlock> none;
-	EXPECT_FALSE(ReadMaterialFields(text.Replace("\n", "\r\n").View(), none, error)) << "CRLF (ReadGoldenText reads a checkout's as LF)";
+	EXPECT_FALSE(ReadMaterialFields(text.Replace("\n", "\r\n").View(), none, error))
+		<< "CRLF (ReadGoldenText reads a checkout's as LF)";
 }
 
 TEST(MaterialGoldens, TheOneDefaultPerMaterialRuleNamesAMaterialWhoseUsesCarryTwoDefaults)
@@ -340,17 +355,20 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 
 		const auto findMaterial = [&] (const assets::SGuid& Guid) -> const SCommittedMaterial*
 		{
-			const auto it = std::find_if(materials.begin(), materials.end(), [&] (const SCommittedMaterial& M) { return M.Guid == Guid; });
+			const auto it = std::find_if(
+				materials.begin(), materials.end(), [&] (const SCommittedMaterial& M) { return M.Guid == Guid; });
 			return it != materials.end() ? &*it : nullptr;
 		};
-		const auto add = [&] (const SCommittedMaterial& Material, FString Use, uint64 Hash, const SMaterialFields& Default)
+		const auto add =
+			[&] (const SCommittedMaterial& Material, FString Use, uint64 Hash, const SMaterialFields& Default)
 		{
 			SExpected entry;
 			entry.Block.Guid = Material.Guid;
 			entry.Block.Use = std::move(Use);
 			entry.Block.DefaultHash = Hash;
 			entry.Block.File = Material.MountPath;
-			const bool bKnown = std::any_of(expected.begin(), expected.end(), [&] (const SExpected& E) { return E.Block.HasKeyOf(entry.Block); });
+			const bool bKnown = std::any_of(
+				expected.begin(), expected.end(), [&] (const SExpected& E) { return E.Block.HasKeyOf(entry.Block); });
 			if (bKnown)
 			{
 				return;
@@ -359,10 +377,12 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 			{
 				SMaterialFields read;
 				FString readError;
-				ASSERT_TRUE(assets::ReadLegacyMaterialFile(Material.File, Default, read, readError)) << readError.CStr();
+				ASSERT_TRUE(assets::ReadLegacyMaterialFile(Material.File, Default, read, readError))
+					<< readError.CStr();
 				// The block's fields as the legacy runtime held them: its texture strings resolved against the material's file.
 				SMaterialFields fields = read;
-				ASSERT_TRUE(ToMountTextures(fields, Material.File, mounts, readError)) << Material.MountPath.CStr() << ": " << readError.CStr();
+				ASSERT_TRUE(ToMountTextures(fields, Material.File, mounts, readError))
+					<< Material.MountPath.CStr() << ": " << readError.CStr();
 				entry.Block.Fields = std::move(fields);
 				entry.bDerived = true;
 			}
@@ -373,43 +393,56 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 		{
 			const SCommittedMaterial* material = findMaterial(use.Guid);
 			ASSERT_NE(material, nullptr) << name.CStr() << ": the use of " << use.MaterialPath.CStr() << " names "
-				<< (use.Guid.IsValid() ? use.Guid.ToString() : FString("no GUID (-)")).CStr() << ", no committed material";
-			EXPECT_TRUE(HasPath(*material, use.MaterialPath.View())) << name.CStr() << ": " << use.MaterialPath.CStr()
-				<< " is neither the path nor a former path of " << material->MountPath.CStr();
+				<< (use.Guid.IsValid() ? use.Guid.ToString() : FString("no GUID (-)")).CStr()
+				<< ", no committed material";
+			EXPECT_TRUE(HasPath(*material, use.MaterialPath.View()))
+				<< name.CStr() << ": " << use.MaterialPath.CStr() << " is neither the path nor a former path of "
+				<< material->MountPath.CStr();
 			add(*material, DescribeCaller(use), use.DefaultHash, MakeRecordedDefault(use));
 		}
 		uint32 unused = 0u;
 		for (const SCommittedMaterial& material : materials)
 		{
-			if (std::none_of(uses.begin(), uses.end(), [&] (const SMaterialUse& Use) { return Use.Guid == material.Guid; }))
+			if (std::none_of(
+				uses.begin(), uses.end(), [&] (const SMaterialUse& Use) { return Use.Guid == material.Guid; }))
 			{
 				add(material, FString(UnusedMaterial), GetUnusedMaterialHash(), SMaterialFields {});
 				++unused;
 			}
 		}
-		counts += FString::Format("{}{}: {} materials, {} uses, {} unused", counts.IsEmpty() ? "" : "; ", name, materials.size(), uses.size(), unused);
+		counts += FString::Format(
+			"{}{}: {} materials, {} uses, {} unused", counts.IsEmpty() ? "" : "; ", name, materials.size(), uses.size(),
+			unused);
 		allUses.insert(allUses.end(), uses.begin(), uses.end());
 		allMaterials.insert(allMaterials.end(), materials.begin(), materials.end());
 	}
 
 	// M7 decision 5: the runtime that was recorded gave a material the first default it was asked for with, so its uses must agree.
 	const std::vector<FString> offenders = MaterialsWithSeveralDefaults(allUses);
-	EXPECT_TRUE(offenders.empty()) << "STOP (M7, piece G7): materials whose recorded uses pass different defaults, which the recorded "
-		"runtime would merge (decision 5); the orchestrator decides before R7 starts: " << offenders.front().CStr();
+	EXPECT_TRUE(offenders.empty())
+		<< "STOP (M7, piece G7): materials whose recorded uses pass different defaults, which the recorded "
+			"runtime would merge (decision 5); the orchestrator decides before R7 starts: "
+		<< offenders.front().CStr();
 
-	std::sort(expected.begin(), expected.end(), [] (const SExpected& A, const SExpected& B) { return A.Block.IsBefore(B.Block); });
-	const uint32 derived = static_cast<uint32>(std::count_if(expected.begin(), expected.end(), [] (const SExpected& E) { return E.bDerived; }));
+	std::sort(
+		expected.begin(), expected.end(),
+		[] (const SExpected& A, const SExpected& B) { return A.Block.IsBefore(B.Block); });
+	const uint32 derived = static_cast<uint32>(
+		std::count_if(expected.begin(), expected.end(), [] (const SExpected& E) { return E.bDerived; }));
 	if (bUpdate)
 	{
-		ASSERT_EQ(derived, expected.size()) << "a migrated material's block cannot be read by the legacy runtime any more: the golden is a "
-			"frozen record (FRT_UPDATE_GOLDENS=1 writes it only while every material is a v1-v3 .frtmat.yml)";
+		ASSERT_EQ(derived, expected.size())
+			<< "a migrated material's block cannot be read by the legacy runtime any more: the golden is a "
+				"frozen record (FRT_UPDATE_GOLDENS=1 writes it only while every material is a v1-v3 .frtmat.yml)";
 		std::vector<SMaterialFieldBlock> blocks;
 		for (const SExpected& entry : expected)
 		{
 			blocks.push_back(entry.Block);
 		}
 		FString error;
-		ASSERT_TRUE(platform::WriteFileAtomic(GetMaterialFieldsPath(), FormatMaterialFields(blocks).View(), true, &error)) << error.CStr();
+		ASSERT_TRUE(
+			platform::WriteFileAtomic(GetMaterialFieldsPath(), FormatMaterialFields(blocks).View(), true, &error))
+			<< error.CStr();
 		std::printf("[ golden   ] wrote %s\n", FString::FromPath(GetMaterialFieldsPath()).CStr());
 	}
 
@@ -422,16 +455,20 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 
 	for (const SExpected& entry : expected)
 	{
-		const auto it = std::find_if(golden.begin(), golden.end(), [&] (const SMaterialFieldBlock& Block) { return Block.HasKeyOf(entry.Block); });
+		const auto it = std::find_if(
+			golden.begin(), golden.end(),
+			[&] (const SMaterialFieldBlock& Block) { return Block.HasKeyOf(entry.Block); });
 		if (it == golden.end())
 		{
-			ADD_FAILURE() << "no block for " << entry.Block.Guid.ToString().CStr() << " (" << entry.Block.File.CStr() << ") use "
-				<< entry.Block.Use.CStr() << FString::Format(" default {:016x}", entry.Block.DefaultHash).CStr();
+			ADD_FAILURE() << "no block for " << entry.Block.Guid.ToString().CStr() << " (" << entry.Block.File.CStr()
+				<< ") use " << entry.Block.Use.CStr()
+				<< FString::Format(" default {:016x}", entry.Block.DefaultHash).CStr();
 			continue;
 		}
 		if (entry.bDerived)
 		{
-			EXPECT_EQ(FormatMaterialFieldBlock(*it), FormatMaterialFieldBlock(entry.Block)) << "the legacy runtime reads " << entry.Block.File.CStr()
+			EXPECT_EQ(FormatMaterialFieldBlock(*it), FormatMaterialFieldBlock(entry.Block))
+				<< "the legacy runtime reads " << entry.Block.File.CStr()
 				<< " otherwise now (FRT_UPDATE_GOLDENS=1 while every material is legacy)";
 		}
 	}
@@ -442,24 +479,31 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 	const bool bRewritable = derived == expected.size();
 	for (const SMaterialFieldBlock& block : golden)
 	{
-		EXPECT_TRUE(std::any_of(allMaterials.begin(), allMaterials.end(), [&] (const SCommittedMaterial& M) { return M.Guid == block.Guid; }))
-			<< "the golden's block for " << block.Guid.ToString().CStr() << " (" << block.File.CStr() << ") names no committed material";
+		EXPECT_TRUE(std::any_of(
+			allMaterials.begin(), allMaterials.end(),
+			[&] (const SCommittedMaterial& M) { return M.Guid == block.Guid; }))
+			<< "the golden's block for " << block.Guid.ToString().CStr() << " (" << block.File.CStr()
+			<< ") names no committed material";
 		if (bRewritable)
 		{
-			EXPECT_TRUE(std::any_of(expected.begin(), expected.end(), [&] (const SExpected& E) { return E.Block.HasKeyOf(block); }))
-				<< "the golden's block for " << block.Guid.ToString().CStr() << " (" << block.File.CStr() << ") use " << block.Use.CStr()
-				<< FString::Format(" default {:016x}", block.DefaultHash).CStr() << " is no recorded use's and no unused material's any "
-				"more (FRT_UPDATE_GOLDENS=1 drops it)";
+			EXPECT_TRUE(std::any_of(
+				expected.begin(), expected.end(), [&] (const SExpected& E) { return E.Block.HasKeyOf(block); }))
+				<< "the golden's block for " << block.Guid.ToString().CStr() << " (" << block.File.CStr() << ") use "
+				<< block.Use.CStr() << FString::Format(" default {:016x}", block.DefaultHash).CStr()
+				<< " is no recorded use's and no unused material's any "
+					"more (FRT_UPDATE_GOLDENS=1 drops it)";
 		}
 	}
-	std::printf("[ golden   ] %s; %u blocks, %u read now by the legacy runtime, %u from the frozen record\n", counts.CStr(),
+	std::printf(
+		"[ golden   ] %s; %u blocks, %u read now by the legacy runtime, %u from the frozen record\n", counts.CStr(),
 		static_cast<uint32>(expected.size()), derived, static_cast<uint32>(expected.size()) - derived);
 }
 #else
 TEST(LegacyMaterialFile, IsADevTool)
 {
-	GTEST_SKIP() << "the legacy material read is a dev tool since D7 (only the migrations and the field golden read a legacy "
-		"file)";
+	GTEST_SKIP()
+		<< "the legacy material read is a dev tool since D7 (only the migrations and the field golden read a legacy "
+			"file)";
 }
 
 TEST(MaterialFieldGoldenTest, IsADevTool)

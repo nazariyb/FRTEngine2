@@ -47,9 +47,9 @@ class TView
 	static constexpr uint32 ComponentCount = sizeof...(TComponents);
 
 public:
-	TView(CWorld* InWorld, TPoolFor<TComponents>&... InPools)
+	TView (CWorld* InWorld, TPoolFor<TComponents>&... InPools)
 		: Pools(&InPools...)
-		, Generic{ static_cast<const IComponentPool*>(&InPools)... }
+		, Generic { static_cast<const IComponentPool*>(&InPools)... }
 		, SourceWorld(InWorld)
 	{
 		// Drive off the rarest component: it bounds how many entities are ever visited.
@@ -82,34 +82,35 @@ public:
 	 * Defined in World.h, where CWorld is complete.
 	 */
 	template <class... TExcludes>
-	TView Exclude() const;
+	TView Exclude () const;
+
 
 	class CIterator
 	{
 	public:
-		CIterator(const TView* InView, uint32 InIndex)
+		CIterator (const TView* InView, uint32 InIndex)
 			: View(InView)
 			, Index(InIndex)
 		{
 			SkipToMatch();
 		}
 
-		bool operator!=(const CIterator& Rhs) const { return Index != Rhs.Index; }
+		bool operator!= (const CIterator& Rhs) const { return Index != Rhs.Index; }
 
-		CIterator& operator++()
+		CIterator& operator++ ()
 		{
 			++Index;
 			SkipToMatch();
 			return *this;
 		}
 
-		std::tuple<EntityId, TComponents&...> operator*() const
+		std::tuple<EntityId, TComponents&...> operator* () const
 		{
 			return View->Fetch(View->Driver()->EntityAt(Index));
 		}
 
 	private:
-		void SkipToMatch()
+		void SkipToMatch ()
 		{
 			const uint32 count = View->Driver()->Count();
 			while (Index < count && !View->Matches(View->Driver()->EntityAt(Index)))
@@ -119,19 +120,20 @@ public:
 		}
 
 		const TView* View = nullptr;
-		uint32       Index = 0u;
+		uint32 Index = 0u;
 	};
 
-	CIterator begin() const { return CIterator(this, 0u); }
-	CIterator end() const   { return CIterator(this, Driver()->Count()); }
+
+	CIterator begin () const { return CIterator(this, 0u); }
+	CIterator end () const { return CIterator(this, Driver()->Count()); }
 
 	/** Upper bound only: the driver pool's size, before intersection and exclusion. */
-	uint32 GetDriverCount() const { return Driver()->Count(); }
+	uint32 GetDriverCount () const { return Driver()->Count(); }
 
 private:
-	const IComponentPool* Driver() const { return Generic[DriverIndex]; }
+	const IComponentPool* Driver () const { return Generic[DriverIndex]; }
 
-	bool Matches(EntityId InEntity) const
+	bool Matches (EntityId InEntity) const
 	{
 		for (uint32 i = 0u; i < ComponentCount; ++i)
 		{
@@ -153,7 +155,7 @@ private:
 	}
 
 	template <class T>
-	static T& FetchOne(TPoolFor<T>* InPool, EntityId InEntity)
+	static T& FetchOne (TPoolFor<T>* InPool, EntityId InEntity)
 	{
 		// Routing const arguments to the pool's const accessor is what keeps a read-only
 		// view from bumping the change version.
@@ -167,12 +169,11 @@ private:
 		}
 	}
 
-	std::tuple<EntityId, TComponents&...> Fetch(EntityId InEntity) const
+	std::tuple<EntityId, TComponents&...> Fetch (EntityId InEntity) const
 	{
-		return std::apply([&](auto*... InPools)
+		return std::apply([&] (auto*... InPools)
 		{
-			return std::tuple<EntityId, TComponents&...>(
-				InEntity, FetchOne<TComponents>(InPools, InEntity)...);
+			return std::tuple<EntityId, TComponents&...>(InEntity, FetchOne<TComponents>(InPools, InEntity)...);
 		}, Pools);
 	}
 
@@ -183,11 +184,11 @@ private:
 	const IComponentPool* Generic[ComponentCount];
 
 #pragma warning(push)
-#pragma warning(disable: 4251)
+#pragma warning(disable : 4251)
 	TArray<const IComponentPool*> Excluded;
 #pragma warning(pop)
 
 	CWorld* SourceWorld = nullptr;
-	uint32  DriverIndex = 0u;
+	uint32 DriverIndex = 0u;
 };
 }

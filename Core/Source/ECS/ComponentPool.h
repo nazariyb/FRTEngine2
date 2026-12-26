@@ -24,32 +24,32 @@ namespace frt
 class IComponentPool
 {
 public:
-	virtual ~IComponentPool() = default;
+	virtual ~IComponentPool () = default;
 
-	virtual ComponentId GetComponentId() const = 0;
-	virtual uint32      Count() const = 0;
-	virtual bool        Contains(EntityId InEntity) const = 0;
+	virtual ComponentId GetComponentId () const = 0;
+	virtual uint32 Count () const = 0;
+	virtual bool Contains (EntityId InEntity) const = 0;
 
 	/** No-op if the entity does not have this component. */
-	virtual void        Remove(EntityId InEntity) = 0;
+	virtual void Remove (EntityId InEntity) = 0;
 
-	virtual EntityId    EntityAt(uint32 InDenseIndex) const = 0;
+	virtual EntityId EntityAt (uint32 InDenseIndex) const = 0;
 
 	// ----- Duplication (CWorld::CopyFrom) -----
 
 	/** A new, empty pool of the same component type, allocated the way CWorld allocates pools. */
-	virtual IComponentPool* CreateEmpty() const = 0;
+	virtual IComponentPool* CreateEmpty () const = 0;
 
 	/** Replaces this pool's contents with a copy of InSource, which must hold the same type. */
-	virtual void        CopyFrom(const IComponentPool& InSource) = 0;
+	virtual void CopyFrom (const IComponentPool& InSource) = 0;
 
 	// ----- Change tracking (TComponentPool's section of that name says what bumps each) -----
 
 	/** Moves on with every write and every mutable access: a consumer that kept an older value has something to read again. */
-	virtual uint64      GetVersion() const = 0;
+	virtual uint64 GetVersion () const = 0;
 
 	/** Moves on only when the SET of entities changes. */
-	virtual uint64      GetStructuralVersion() const = 0;
+	virtual uint64 GetStructuralVersion () const = 0;
 };
 
 
@@ -80,10 +80,12 @@ public:
 	// allocation per entity once the text outgrows its 22 inline bytes, and cannot be memcpy'd
 	// to the GPU or over a socket - which is why Comp_Name is a fixed buffer. Keep hot
 	// components trivially copyable; reserve the rest for cold metadata.
-	static_assert(std::is_move_constructible_v<T> && std::is_move_assignable_v<T>,
+	static_assert(
+		std::is_move_constructible_v<T> && std::is_move_assignable_v<T>,
 		"Component must be move-constructible and move-assignable: pool growth relocates by "
 		"moving, and swap-and-pop removal move-assigns the tail element into the hole.");
-	static_assert(std::is_copy_constructible_v<T> && std::is_copy_assignable_v<T>,
+	static_assert(
+		std::is_copy_constructible_v<T> && std::is_copy_assignable_v<T>,
 		"Component must be copyable: worlds are duplicated wholesale (the editor plays a copy "
 		"of its edit world). Shared, immutable data belongs behind a shared reference.");
 
@@ -98,43 +100,37 @@ public:
 
 	// Qualified: the member GetComponentId() below would otherwise shadow the free
 	// template and be parsed as a member template.
-	TComponentPool()
+	TComponentPool ()
 		: ComponentIdValue(frt::GetComponentId<T>())
 	{}
 
-	~TComponentPool() override
-	{
-		FreeSparsePages();
-	}
+	virtual ~TComponentPool () override { FreeSparsePages(); }
 
-	TComponentPool(const TComponentPool&) = delete;
-	TComponentPool& operator=(const TComponentPool&) = delete;
+	TComponentPool (const TComponentPool&) = delete;
+	TComponentPool& operator= (const TComponentPool&) = delete;
 
 
 	// ----- IComponentPool -----
 
-	ComponentId GetComponentId() const override { return ComponentIdValue; }
-	uint32      Count() const override          { return Dense.Count(); }
+	virtual ComponentId GetComponentId () const override { return ComponentIdValue; }
+	virtual uint32 Count () const override { return Dense.Count(); }
 
-	bool Contains(EntityId InEntity) const override
-	{
-		return FindDenseIndex(InEntity) != InvalidDenseIndex;
-	}
+	virtual bool Contains (EntityId InEntity) const override { return FindDenseIndex(InEntity) != InvalidDenseIndex; }
 
-	EntityId EntityAt(uint32 InDenseIndex) const override
+	virtual EntityId EntityAt (uint32 InDenseIndex) const override
 	{
 		frt_assert(InDenseIndex < Dense.Count());
 		return Dense[InDenseIndex];
 	}
 
-	IComponentPool* CreateEmpty() const override
+	virtual IComponentPool* CreateEmpty () const override
 	{
 		void* storage = memory::NewUnmanaged(sizeof(TComponentPool<T>));
 		frt_assert(storage != nullptr);
 		return new (storage) TComponentPool<T>();
 	}
 
-	void CopyFrom(const IComponentPool& InSource) override
+	virtual void CopyFrom (const IComponentPool& InSource) override
 	{
 		frt_assert(InSource.GetComponentId() == ComponentIdValue);
 		const TComponentPool<T>& source = static_cast<const TComponentPool<T>&>(InSource);
@@ -160,7 +156,8 @@ public:
 		// Newer than anything either pool reported, and every block dirty: a consumer that
 		// tracked this pool before sees all of its contents as changed.
 		Version = (Version > source.Version ? Version : source.Version) + 1ull;
-		StructuralVersion = (StructuralVersion > source.StructuralVersion ? StructuralVersion : source.StructuralVersion) + 1ull;
+		StructuralVersion =
+			(StructuralVersion > source.StructuralVersion ? StructuralVersion : source.StructuralVersion) + 1ull;
 		BlockVersions.Clear();
 		for (uint32 block = 0u; block < GetBlockCount(); ++block)
 		{
@@ -168,7 +165,7 @@ public:
 		}
 	}
 
-	void Remove(EntityId InEntity) override
+	virtual void Remove (EntityId InEntity) override
 	{
 		const uint32 denseIndex = FindDenseIndex(InEntity);
 		if (denseIndex == InvalidDenseIndex)
@@ -183,7 +180,7 @@ public:
 		if (denseIndex != lastIndex)
 		{
 			Dense[denseIndex] = Dense[lastIndex];
-			Data[denseIndex]  = std::move(Data[lastIndex]);
+			Data[denseIndex] = std::move(Data[lastIndex]);
 			SetSparse(Dense[denseIndex], denseIndex);
 
 			// The moved entity's data changed location, so both blocks are stale.
@@ -205,14 +202,14 @@ public:
 
 	/** Overwrites the existing component if the entity already has one. */
 	template <class... TArgs>
-	T& Add(EntityId InEntity, TArgs&&... InArgs)
+	T& Add (EntityId InEntity, TArgs&&... InArgs)
 	{
 		frt_assert(InEntity.IsValid());
 
 		const uint32 existing = FindDenseIndex(InEntity);
 		if (existing != InvalidDenseIndex)
 		{
-			Data[existing] = T{ std::forward<TArgs>(InArgs)... };
+			Data[existing] = T { std::forward<TArgs>(InArgs)... };
 			MarkDirty(existing);
 			++Version;
 			return Data[existing];
@@ -221,7 +218,7 @@ public:
 		const uint32 denseIndex = Dense.Count();
 
 		Dense.Add(InEntity);
-		Data.Add(T{ std::forward<TArgs>(InArgs)... });
+		Data.Add(T { std::forward<TArgs>(InArgs)... });
 		SetSparse(InEntity, denseIndex);
 
 		MarkDirty(denseIndex);
@@ -232,7 +229,7 @@ public:
 	}
 
 	/** Asserts the entity has the component. Bumps the version - this is a write. */
-	T& Get(EntityId InEntity)
+	T& Get (EntityId InEntity)
 	{
 		const uint32 denseIndex = FindDenseIndex(InEntity);
 		frt_assert(denseIndex != InvalidDenseIndex);
@@ -244,7 +241,7 @@ public:
 	}
 
 	/** Read-only, so it does not mark anything dirty. */
-	const T& Get(EntityId InEntity) const
+	const T& Get (EntityId InEntity) const
 	{
 		const uint32 denseIndex = FindDenseIndex(InEntity);
 		frt_assert(denseIndex != InvalidDenseIndex);
@@ -252,7 +249,7 @@ public:
 		return Data[denseIndex];
 	}
 
-	T* TryGet(EntityId InEntity)
+	T* TryGet (EntityId InEntity)
 	{
 		const uint32 denseIndex = FindDenseIndex(InEntity);
 		if (denseIndex == InvalidDenseIndex)
@@ -266,7 +263,7 @@ public:
 		return &Data[denseIndex];
 	}
 
-	const T* TryGet(EntityId InEntity) const
+	const T* TryGet (EntityId InEntity) const
 	{
 		const uint32 denseIndex = FindDenseIndex(InEntity);
 		return denseIndex == InvalidDenseIndex ? nullptr : &Data[denseIndex];
@@ -282,7 +279,7 @@ public:
 	 * the call itself counts as a write to all of them; a write through a pointer kept from an
 	 * earlier call is not seen.
 	 */
-	T* GetData()
+	T* GetData ()
 	{
 		for (uint32 block = 0u; block < GetBlockCount(); ++block)
 		{
@@ -291,12 +288,19 @@ public:
 		++Version;
 		return Data.GetData();
 	}
-	const T* GetData() const          { return Data.GetData(); }
 
-	const EntityId* GetEntities() const { return Dense.GetData(); }
+	const T* GetData () const { return Data.GetData(); }
 
-	T&       AtDense(uint32 InIndex)       { MarkDirty(InIndex); ++Version; return Data[InIndex]; }
-	const T& AtDense(uint32 InIndex) const { return Data[InIndex]; }
+	const EntityId* GetEntities () const { return Dense.GetData(); }
+
+	T& AtDense (uint32 InIndex)
+	{
+		MarkDirty(InIndex);
+		++Version;
+		return Data[InIndex];
+	}
+
+	const T& AtDense (uint32 InIndex) const { return Data[InIndex]; }
 
 
 	// ----- Change tracking -----
@@ -306,7 +310,7 @@ public:
 	// reported clean - only wrongly reported dirty, which costs recomputation and
 	// nothing else.
 
-	uint64 GetVersion() const override { return Version; }
+	virtual uint64 GetVersion () const override { return Version; }
 
 	/**
 	 * Bumped only when the SET of entities changes - an insert or a removal - and never by
@@ -318,26 +322,23 @@ public:
 	 * something order-dependent - a TLAS with per-instance shader-table offsets, say - can
 	 * refit against it and only rebuild when this changes.
 	 */
-	uint64 GetStructuralVersion() const override { return StructuralVersion; }
+	virtual uint64 GetStructuralVersion () const override { return StructuralVersion; }
 
-	uint32 GetBlockCount() const
-	{
-		return (Dense.Count() + DirtyBlockSize - 1u) / DirtyBlockSize;
-	}
+	uint32 GetBlockCount () const { return (Dense.Count() + DirtyBlockSize - 1u) / DirtyBlockSize; }
 
-	static uint32 BlockOf(uint32 InDenseIndex) { return InDenseIndex / DirtyBlockSize; }
+	static uint32 BlockOf (uint32 InDenseIndex) { return InDenseIndex / DirtyBlockSize; }
 
-	uint64 GetBlockVersion(uint32 InBlock) const
+	uint64 GetBlockVersion (uint32 InBlock) const
 	{
 		return InBlock < BlockVersions.Count() ? BlockVersions[InBlock] : 0ull;
 	}
 
-	bool IsBlockDirtySince(uint32 InBlock, uint64 InSinceVersion) const
+	bool IsBlockDirtySince (uint32 InBlock, uint64 InSinceVersion) const
 	{
 		return GetBlockVersion(InBlock) > InSinceVersion;
 	}
 
-	bool IsDirtySince(EntityId InEntity, uint64 InSinceVersion) const
+	bool IsDirtySince (EntityId InEntity, uint64 InSinceVersion) const
 	{
 		const uint32 denseIndex = FindDenseIndex(InEntity);
 		if (denseIndex == InvalidDenseIndex)
@@ -348,7 +349,7 @@ public:
 		return IsBlockDirtySince(BlockOf(denseIndex), InSinceVersion);
 	}
 
-	void Clear()
+	void Clear ()
 	{
 		Dense.Clear();
 		Data.Clear();
@@ -359,15 +360,15 @@ public:
 	}
 
 private:
-	uint32 FindDenseIndex(EntityId InEntity) const
+	uint32 FindDenseIndex (EntityId InEntity) const
 	{
 		if (!InEntity.IsValid())
 		{
 			return InvalidDenseIndex;
 		}
 
-		const uint32 index    = InEntity.GetIndex();
-		const uint32 pageIdx  = index / SparsePageSize;
+		const uint32 index = InEntity.GetIndex();
+		const uint32 pageIdx = index / SparsePageSize;
 		const uint32 pageSlot = index % SparsePageSize;
 
 		if (pageIdx >= SparsePages.Count() || SparsePages[pageIdx] == nullptr)
@@ -387,10 +388,10 @@ private:
 		return Dense[denseIndex] == InEntity ? denseIndex : InvalidDenseIndex;
 	}
 
-	void SetSparse(EntityId InEntity, uint32 InDenseIndex)
+	void SetSparse (EntityId InEntity, uint32 InDenseIndex)
 	{
-		const uint32 index    = InEntity.GetIndex();
-		const uint32 pageIdx  = index / SparsePageSize;
+		const uint32 index = InEntity.GetIndex();
+		const uint32 pageIdx = index / SparsePageSize;
 		const uint32 pageSlot = index % SparsePageSize;
 
 		while (SparsePages.Count() <= pageIdx)
@@ -400,8 +401,7 @@ private:
 
 		if (SparsePages[pageIdx] == nullptr)
 		{
-			uint32* page = static_cast<uint32*>(
-				memory::NewUnmanaged(sizeof(uint32) * SparsePageSize));
+			uint32* page = static_cast<uint32*>(memory::NewUnmanaged(sizeof(uint32) * SparsePageSize));
 
 			for (uint32 i = 0u; i < SparsePageSize; ++i)
 			{
@@ -414,7 +414,7 @@ private:
 		SparsePages[pageIdx][pageSlot] = InDenseIndex;
 	}
 
-	void MarkDirty(uint32 InDenseIndex)
+	void MarkDirty (uint32 InDenseIndex)
 	{
 		const uint32 block = BlockOf(InDenseIndex);
 
@@ -426,7 +426,7 @@ private:
 		BlockVersions[block] = Version + 1ull;
 	}
 
-	void FreeSparsePages()
+	void FreeSparsePages ()
 	{
 		for (uint32 i = 0u; i < SparsePages.Count(); ++i)
 		{
@@ -441,14 +441,14 @@ private:
 	}
 
 
-	ComponentId      ComponentIdValue = InvalidComponentId;
+	ComponentId ComponentIdValue = InvalidComponentId;
 
-	TArray<uint32*>  SparsePages;
+	TArray<uint32*> SparsePages;
 	TArray<EntityId> Dense;
-	TArray<T>        Data;
+	TArray<T> Data;
 
-	uint64           Version = 0ull;
-	uint64           StructuralVersion = 0ull;
-	TArray<uint64>   BlockVersions;
+	uint64 Version = 0ull;
+	uint64 StructuralVersion = 0ull;
+	TArray<uint64> BlockVersions;
 };
 }

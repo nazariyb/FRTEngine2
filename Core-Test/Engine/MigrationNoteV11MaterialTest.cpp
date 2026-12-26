@@ -14,16 +14,18 @@
 #include "Assets/Manager/LoadSet.h"
 #include "Graphics/Render/Material.h"
 
+
 namespace
 {
 using namespace frt;
 
 constexpr assets::SAssetRefConst Paint = FRT_ASSET("5f0c1d2e3b4a49688796a5b4c3d2e1f0", "/Project/Paint.frt");
 
+
 class CMaterialNoteGame final : public GameInstance
 {
 public:
-	void BuildWorld (const SGameContext& Context) override
+	virtual void BuildWorld (const SGameContext& Context) override
 	{
 		// Was: Material = Context.Materials.LoadOrCreateMaterial(content / "Paint.frt", {});
 		Context.WorldAssets.Preload({ Paint });
@@ -32,7 +34,8 @@ public:
 		// Was: Glow = Context.Materials.LoadOrCreateMaterial("", glow);
 		graphics::SMaterial glow;
 		glow.EmissiveIntensity = GlowIntensity;
-		Glow = Context.Assets.RegisterTransient<graphics::SMaterial>(std::move(glow), { "MaterialNoteGame.Glow", static_cast<uint64>(GlowIntensity) });
+		Glow = Context.Assets.RegisterTransient<graphics::SMaterial>(
+			std::move(glow), { "MaterialNoteGame.Glow", static_cast<uint64>(GlowIntensity) });
 	}
 
 	static constexpr float GlowIntensity = 6.0f;
@@ -40,6 +43,7 @@ public:
 	assets::TAssetPtr<graphics::SMaterial> Glow;
 };
 }
+
 
 // ---------------- The host ----------------
 
@@ -58,14 +62,17 @@ TEST(MigrationNoteV11Test, ASourceWithMaterialsAndNoModelCompilesWithTheNotesInc
 {
 	FRT_TEST_MEMORY_POOL();
 	test::material_stage::CMaterialStage stage("Нотатка 迁移 матеріал");
-	ASSERT_TRUE(test::material_stage::WriteAsset(stage.Content("Paint.frt"), test::material_stage::MaterialDocument("roughness: 0.25\n"),
+	ASSERT_TRUE(test::material_stage::WriteAsset(
+		stage.Content("Paint.frt"), test::material_stage::MaterialDocument("roughness: 0.25\n"),
 		"5f0c1d2e3b4a49688796a5b4c3d2e1f0"));
 	ASSERT_TRUE(stage.Start().IsEmpty());
 	const uint64 syncBefore = stage.Manager().GetStats().SyncLoadsInGameplay;
 	{
 		CWorldScene world;
 		ASSERT_TRUE(world.Initialize());
-		const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+		const SGameContext context {
+			world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config
+		};
 		CMaterialNoteGame game;
 		{
 			assets::SLoadingPhaseScope phase = stage.Manager().BeginLoadingPhase("BuildWorld");

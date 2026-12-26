@@ -55,8 +55,9 @@ FString Describe (const SCsvReadResult& Result)
 	FString text;
 	for (const SDiagnostic& diagnostic : Result.Diagnostics)
 	{
-		text.AppendFormat("{}:{} {} [{}] {}\n", diagnostic.Line, diagnostic.Column, GetSeverityName(diagnostic.Severity), diagnostic.FieldPath.View(),
-			diagnostic.Message.View());
+		text.AppendFormat(
+			"{}:{} {} [{}] {}\n", diagnostic.Line, diagnostic.Column, GetSeverityName(diagnostic.Severity),
+			diagnostic.FieldPath.View(), diagnostic.Message.View());
 	}
 	return text;
 }
@@ -65,7 +66,7 @@ FString Describe (const SCsvReadResult& Result)
 
 // ---- The tree ----
 
-TEST (CsvTest, ATableBecomesTheRowsOfAFrtTableWithTheSameContent)
+TEST(CsvTest, ATableBecomesTheRowsOfAFrtTableWithTheSameContent)
 {
 	const SCsvReadResult result = Read("Key,Damage,Penetration,Name\nRifle556,24,0.5,Rifle\nPistol9mm,18,,Pistol\n");
 	EXPECT_TRUE(result.Diagnostics.empty()) << Describe(result).CStr();
@@ -87,7 +88,7 @@ TEST (CsvTest, ATableBecomesTheRowsOfAFrtTableWithTheSameContent)
 	EXPECT_EQ(result.Tree.Find("Rows.Rifle556.Penetration").AsDouble(), std::optional<double>(0.5));
 }
 
-TEST (CsvTest, EveryCellAndKeyPointsAtItsLineAndColumn)
+TEST(CsvTest, EveryCellAndKeyPointsAtItsLineAndColumn)
 {
 	const SCsvReadResult result = Read("Key,Damage,Name\nRifle,24,\"Long\nname\"\nPistol,18,P\n");
 	EXPECT_TRUE(result.Diagnostics.empty()) << Describe(result).CStr();
@@ -105,7 +106,7 @@ TEST (CsvTest, EveryCellAndKeyPointsAtItsLineAndColumn)
 	EXPECT_EQ(result.Tree.Find("Rows.Pistol.Damage").GetColumn(), 8u);
 }
 
-TEST (CsvTest, QuotedCellsHoldDelimitersQuotesAndLineBreaksAndSayNothingAboutType)
+TEST(CsvTest, QuotedCellsHoldDelimitersQuotesAndLineBreaksAndSayNothingAboutType)
 {
 	const SCsvReadResult result = Read("Key,A,B,C,D\nR,\"x, y\",\"say \"\"hi\"\"\",\"5\",\"a\r\nb\"\n");
 	EXPECT_TRUE(result.Diagnostics.empty()) << Describe(result).CStr();
@@ -117,7 +118,7 @@ TEST (CsvTest, QuotedCellsHoldDelimitersQuotesAndLineBreaksAndSayNothingAboutTyp
 	EXPECT_EQ(result.Tree.Find("Rows.R.D").GetText(), "a\r\nb");
 }
 
-TEST (CsvTest, AnEmptyCellIsADefaultAndAQuotedEmptyOrNullCellIsExplicitText)
+TEST(CsvTest, AnEmptyCellIsADefaultAndAQuotedEmptyOrNullCellIsExplicitText)
 {
 	const SCsvReadResult result = Read("Key,A,B,C,D,E\nR,,\"\",\"null\",null,\"~\"\n");
 	EXPECT_TRUE(result.Diagnostics.empty()) << Describe(result).CStr();
@@ -132,7 +133,7 @@ TEST (CsvTest, AnEmptyCellIsADefaultAndAQuotedEmptyOrNullCellIsExplicitText)
 	EXPECT_EQ(row.FindChild("E").GetScalarStyle(), EScalarStyle::DoubleQuoted);
 }
 
-TEST (CsvTest, TheKeyColumnSettingPicksAnyColumnAndTheOthersKeepHeaderOrder)
+TEST(CsvTest, TheKeyColumnSettingPicksAnyColumnAndTheOthersKeepHeaderOrder)
 {
 	const SCsvReadResult result = Read("Damage,Id,Name\n24,Rifle,R\n18,Pistol,P\n", { .KeyColumn = "Id" });
 	EXPECT_TRUE(result.Diagnostics.empty()) << Describe(result).CStr();
@@ -143,9 +144,10 @@ TEST (CsvTest, TheKeyColumnSettingPicksAnyColumnAndTheOthersKeepHeaderOrder)
 	EXPECT_EQ(rifle.GetKey(1u), "Name");
 }
 
-TEST (CsvTest, ASemicolonFileWithDecimalCommasKeepsItsCellsAndReadsItsNumbers)
+TEST(CsvTest, ASemicolonFileWithDecimalCommasKeepsItsCellsAndReadsItsNumbers)
 {
-	const SCsvReadResult result = Read("Key;Scale;Note\nA;1,5;a, b\nB;-2;x\n", { .Delimiter = ';', .DecimalSeparator = ',' });
+	const SCsvReadResult result =
+		Read("Key;Scale;Note\nA;1,5;a, b\nB;-2;x\n", { .Delimiter = ';', .DecimalSeparator = ',' });
 	EXPECT_TRUE(result.Diagnostics.empty()) << Describe(result).CStr();
 	EXPECT_EQ(result.Tree.Find("Rows.A.Scale").GetText(), "1,5");
 	EXPECT_EQ(result.Tree.Find("Rows.A.Note").GetText(), "a, b");
@@ -171,7 +173,7 @@ TEST (CsvTest, ASemicolonFileWithDecimalCommasKeepsItsCellsAndReadsItsNumbers)
 	EXPECT_EQ(number.View(), "untouched");
 }
 
-TEST (CsvTest, LineEndingsBlankLinesAndEmptyRowsAreNotRows)
+TEST(CsvTest, LineEndingsBlankLinesAndEmptyRowsAreNotRows)
 {
 	const SCsvReadResult result = Read("\n\nKey,A\r\nR1,1\r\n\r\n,\rR2,2\n,,\nR3,3");
 	EXPECT_TRUE(Find(result, assets::Row001).empty()) << Describe(result).CStr();
@@ -183,7 +185,7 @@ TEST (CsvTest, LineEndingsBlankLinesAndEmptyRowsAreNotRows)
 	EXPECT_TRUE(format.empty()) << Describe(result).CStr();
 }
 
-TEST (CsvTest, TheTreeEmitsAsATableDocumentWouldAndReadsBack)
+TEST(CsvTest, TheTreeEmitsAsATableDocumentWouldAndReadsBack)
 {
 	const SCsvReadResult result = Read("Key,Damage,Name\nb,2,\"x: y\"\na,1,plain\n");
 	const SEmitRule rules[] = { { .Path = "Rows", .bSortKeys = true } };
@@ -196,7 +198,7 @@ TEST (CsvTest, TheTreeEmitsAsATableDocumentWouldAndReadsBack)
 
 // ---- DATA008: the file's format ----
 
-TEST (CsvTest, AByteOrderMarkIsAWarningAndIsSkipped)
+TEST(CsvTest, AByteOrderMarkIsAWarningAndIsSkipped)
 {
 	const SCsvReadResult result = Read("\xEF\xBB\xBFKey,A\nR,1\n");
 	const std::vector<SDiagnostic> found = Find(result, assets::Data008);
@@ -208,7 +210,7 @@ TEST (CsvTest, AByteOrderMarkIsAWarningAndIsSkipped)
 	EXPECT_EQ(result.Tree.Find("Rows.R.A").GetText(), "1");
 }
 
-TEST (CsvTest, AHeaderAnotherDelimiterWouldSplitIsADelimiterMismatch)
+TEST(CsvTest, AHeaderAnotherDelimiterWouldSplitIsADelimiterMismatch)
 {
 	const SCsvReadResult result = Read("Key;A;B\nR;1;2\n");
 	const std::vector<SDiagnostic> found = Find(result, assets::Data008);
@@ -222,7 +224,7 @@ TEST (CsvTest, AHeaderAnotherDelimiterWouldSplitIsADelimiterMismatch)
 	EXPECT_TRUE(Read("Key\nR\n").Diagnostics.empty());
 }
 
-TEST (CsvTest, TheOtherDecimalSeparatorIsReportedOncePerColumn)
+TEST(CsvTest, TheOtherDecimalSeparatorIsReportedOncePerColumn)
 {
 	const SCsvReadResult result = Read("Key;Scale;Speed;Name\nA;1,5;2,5;v1.2\nB;2,5;3;x\n", { .Delimiter = ';' });
 	const std::vector<SDiagnostic> found = Find(result, assets::Data008);
@@ -236,7 +238,7 @@ TEST (CsvTest, TheOtherDecimalSeparatorIsReportedOncePerColumn)
 	EXPECT_EQ(Find(commas, assets::Data008)[0].FieldPath.View(), "Rows.A.Scale");
 }
 
-TEST (CsvTest, BadQuotingIsAWarningAndTheTextIsKept)
+TEST(CsvTest, BadQuotingIsAWarningAndTheTextIsKept)
 {
 	const SCsvReadResult inside = Read("Key,A\nR,ab\"c\n");
 	ASSERT_EQ(Find(inside, assets::Data008).size(), 1u) << Describe(inside).CStr();
@@ -259,7 +261,7 @@ TEST (CsvTest, BadQuotingIsAWarningAndTheTextIsKept)
 	EXPECT_EQ(open.RowCount, 1u);
 }
 
-TEST (CsvTest, ARaggedRowIsAnErrorAndStillReadsWhatItHas)
+TEST(CsvTest, ARaggedRowIsAnErrorAndStillReadsWhatItHas)
 {
 	const SCsvReadResult result = Read("Key,A,B\nShort,1\nLong,1,2,3\nFine,1,2\n");
 	const std::vector<SDiagnostic> found = Find(result, assets::Data008);
@@ -274,7 +276,7 @@ TEST (CsvTest, ARaggedRowIsAnErrorAndStillReadsWhatItHas)
 	EXPECT_EQ(result.Tree.Find("Rows.Long").GetCount(), 2u);
 }
 
-TEST (CsvTest, ExcelsManglingOfTheKeyColumnIsReported)
+TEST(CsvTest, ExcelsManglingOfTheKeyColumnIsReported)
 {
 	const SCsvReadResult scientific = Read("Id,A\n1.23457E+11,1\nItem,2\n");
 	const std::vector<SDiagnostic> found = Find(scientific, assets::Data008);
@@ -295,7 +297,7 @@ TEST (CsvTest, ExcelsManglingOfTheKeyColumnIsReported)
 	EXPECT_TRUE(Read("Id,A\nR,1.5E+11\n").Diagnostics.empty());
 }
 
-TEST (CsvTest, AnEmptyOrRepeatedColumnNameIsDroppedWithAWarning)
+TEST(CsvTest, AnEmptyOrRepeatedColumnNameIsDroppedWithAWarning)
 {
 	const SCsvReadResult result = Read("Key,,A,A\nR,x,1,2\n");
 	const std::vector<SDiagnostic> found = Find(result, assets::Data008);
@@ -308,7 +310,7 @@ TEST (CsvTest, AnEmptyOrRepeatedColumnNameIsDroppedWithAWarning)
 	EXPECT_EQ(row.FindChild("A").GetText(), "1");
 }
 
-TEST (CsvTest, NothingIsReadWithoutAHeaderAKeyColumnOrValidSettings)
+TEST(CsvTest, NothingIsReadWithoutAHeaderAKeyColumnOrValidSettings)
 {
 	const auto expectFailure = [] (FStringView Text, const SCsvReadOptions& Options)
 	{
@@ -338,7 +340,7 @@ TEST (CsvTest, NothingIsReadWithoutAHeaderAKeyColumnOrValidSettings)
 
 // ---- ROW001: keys ----
 
-TEST (CsvTest, ARepeatedKeyIsAnErrorAndTheLaterRowIsNotRead)
+TEST(CsvTest, ARepeatedKeyIsAnErrorAndTheLaterRowIsNotRead)
 {
 	const SCsvReadResult result = Read("Key,A\nR,1\nR,2\n");
 	const std::vector<SDiagnostic> found = Find(result, assets::Row001);
@@ -350,7 +352,7 @@ TEST (CsvTest, ARepeatedKeyIsAnErrorAndTheLaterRowIsNotRead)
 	EXPECT_EQ(result.Tree.Find("Rows.R.A").GetText(), "1");
 }
 
-TEST (CsvTest, KeysThatDifferOnlyInCaseAreAnErrorAndBothAreKept)
+TEST(CsvTest, KeysThatDifferOnlyInCaseAreAnErrorAndBothAreKept)
 {
 	const SCsvReadResult result = Read("Key,A\nRifle,1\nrifle,2\nЗброя,3\nзброя,4\n");
 	const std::vector<SDiagnostic> found = Find(result, assets::Row001);
@@ -361,7 +363,7 @@ TEST (CsvTest, KeysThatDifferOnlyInCaseAreAnErrorAndBothAreKept)
 	EXPECT_EQ(result.RowCount, 4u);
 }
 
-TEST (CsvTest, ARowWithoutAKeyIsAnErrorAndIsNotRead)
+TEST(CsvTest, ARowWithoutAKeyIsAnErrorAndIsNotRead)
 {
 	const SCsvReadResult result = Read("Key,A\n,1\nR,2\n");
 	const std::vector<SDiagnostic> found = Find(result, assets::Row001);

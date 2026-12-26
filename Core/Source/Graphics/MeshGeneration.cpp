@@ -18,12 +18,15 @@ struct SMeshStreams
 	TArray<uint32> Indices;
 };
 
+
 SMesh Finish (const SMeshStreams& Streams)
 {
-	return MakeMesh(std::span<const SVertex>(Streams.Vertices.GetData(), Streams.Vertices.Count()),
+	return MakeMesh(
+		std::span<const SVertex>(Streams.Vertices.GetData(), Streams.Vertices.Count()),
 		std::span<const uint32>(Streams.Indices.GetData(), Streams.Indices.Count()));
 }
 }
+
 
 static void FlipTriangleWinding (TArray<uint32>& Indices)
 {
@@ -36,7 +39,7 @@ static void FlipTriangleWinding (TArray<uint32>& Indices)
 }
 
 // TODO: SubdivisionsCount is currently ignored; the cube is always generated without subdivisions.
-FRT_CORE_API SMesh GenerateCube(const Vector3f& Extent, [[maybe_unused]] uint32 SubdivisionsCount)
+FRT_CORE_API SMesh GenerateCube (const Vector3f& Extent, [[maybe_unused]] uint32 SubdivisionsCount)
 {
 	SMeshStreams result;
 
@@ -56,165 +59,165 @@ FRT_CORE_API SMesh GenerateCube(const Vector3f& Extent, [[maybe_unused]] uint32 
 	const float zHalf = Extent.z * 0.5f;
 
 	// Front face
-	v[0] = SVertex
-	{
+	v[0] = SVertex {
 		.Position = { +xHalf, -yHalf, +zHalf }, .Uv = { 0.f, 1.f },
 		.Normal = { 0.f, 0.f, 1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[1] = SVertex
-	{
+	v[1] = SVertex {
 		.Position = { +xHalf, +yHalf, +zHalf }, .Uv = { 0.f, 0.f },
 		.Normal = { 0.f, 0.f, 1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[2] = SVertex
-	{
+	v[2] = SVertex {
 		.Position = { -xHalf, +yHalf, +zHalf }, .Uv = { 1.f, 0.f },
 		.Normal = { 0.f, 0.f, 1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[3] = SVertex
-	{
+	v[3] = SVertex {
 		.Position = { -xHalf, -yHalf, +zHalf }, .Uv = { 1.f, 1.f },
 		.Normal = { 0.f, 0.f, 1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
 
 	// Back face
-	v[4] = SVertex
-	{
+	v[4] = SVertex {
 		.Position = { +xHalf, -yHalf, -zHalf }, .Uv = { 0.f, 1.f },
 		.Normal = { 0.f, 0.f, -1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[5] = SVertex
-	{
+	v[5] = SVertex {
 		.Position = { -xHalf, -yHalf, -zHalf }, .Uv = { 1.f, 1.f },
 		.Normal = { 0.f, 0.f, -1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[6] = SVertex
-	{
+	v[6] = SVertex {
 		.Position = { -xHalf, +yHalf, -zHalf }, .Uv = { 1.f, 0.f },
 		.Normal = { 0.f, 0.f, -1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[7] = SVertex
-	{
+	v[7] = SVertex {
 		.Position = { +xHalf, +yHalf, -zHalf }, .Uv = { 0.f, 0.f },
 		.Normal = { 0.f, 0.f, -1.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
 
 	// Top face
-	v[8] = SVertex
-	{
+	v[8] = SVertex {
 		.Position = { +xHalf, +yHalf, -zHalf }, .Uv = { 0.f, 1.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[9] = SVertex
-	{
+	v[9] = SVertex {
 		.Position = { -xHalf, +yHalf, -zHalf }, .Uv = { 1.f, 1.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[10] = SVertex
-	{
+	v[10] = SVertex {
 		.Position = { -xHalf, +yHalf, +zHalf }, .Uv = { 1.f, 0.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[11] = SVertex
-	{
+	v[11] = SVertex {
 		.Position = { +xHalf, +yHalf, +zHalf }, .Uv = { 0.f, 0.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
 
 	// Bottom face
-	v[12] = SVertex
-	{
+	v[12] = SVertex {
 		.Position = { +xHalf, -yHalf, -zHalf }, .Uv = { 0.f, 1.f },
 		.Normal = { 0.f, -1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[13] = SVertex
-	{
+	v[13] = SVertex {
 		.Position = { +xHalf, -yHalf, +zHalf }, .Uv = { 0.f, 0.f },
 		.Normal = { 0.f, -1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[14] = SVertex
-	{
+	v[14] = SVertex {
 		.Position = { -xHalf, -yHalf, +zHalf }, .Uv = { 1.f, 0.f },
 		.Normal = { 0.f, -1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
-	v[15] = SVertex
-	{
+	v[15] = SVertex {
 		.Position = { -xHalf, -yHalf, -zHalf }, .Uv = { 1.f, 1.f },
 		.Normal = { 0.f, -1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f },
 	};
 
 	// Left face
-	v[16] = SVertex
-	{
+	v[16] = SVertex {
 		.Position = { +xHalf, -yHalf, -zHalf }, .Uv = { 0.f, 1.f },
 		.Normal = { 1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
-	v[17] = SVertex
-	{
+	v[17] = SVertex {
 		.Position = { +xHalf, +yHalf, -zHalf }, .Uv = { 0.f, 0.f },
 		.Normal = { 1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
-	v[18] = SVertex
-	{
+	v[18] = SVertex {
 		.Position = { +xHalf, +yHalf, +zHalf }, .Uv = { 1.f, 0.f },
 		.Normal = { 1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
-	v[19] = SVertex
-	{
+	v[19] = SVertex {
 		.Position = { +xHalf, -yHalf, +zHalf }, .Uv = { 1.f, 1.f },
 		.Normal = { 1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
 
 	// Right face
-	v[20] = SVertex
-	{
+	v[20] = SVertex {
 		.Position = { -xHalf, -yHalf, -zHalf }, .Uv = { 0.f, 1.f },
 		.Normal = { -1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
-	v[21] = SVertex
-	{
+	v[21] = SVertex {
 		.Position = { -xHalf, -yHalf, +zHalf }, .Uv = { 1.f, 1.f },
 		.Normal = { -1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
-	v[22] = SVertex
-	{
+	v[22] = SVertex {
 		.Position = { -xHalf, +yHalf, +zHalf }, .Uv = { 1.f, 0.f },
 		.Normal = { -1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
-	v[23] = SVertex
-	{
+	v[23] = SVertex {
 		.Position = { -xHalf, +yHalf, -zHalf }, .Uv = { 0.f, 0.f },
 		.Normal = { -1.f, 0.f, 0.f }, .Tangent = { 0.f, 0.f, 1.f },
 	};
 
 	// Front face
-	i[0] = 0; i[1] = 1; i[2] = 2;
-	i[3] = 0; i[4] = 2; i[5] = 3;
+	i[0] = 0;
+	i[1] = 1;
+	i[2] = 2;
+	i[3] = 0;
+	i[4] = 2;
+	i[5] = 3;
 
 	// Back face
-	i[6] = 4; i[7]  = 5; i[8]  = 6;
-	i[9] = 4; i[10] = 6; i[11] = 7;
+	i[6] = 4;
+	i[7] = 5;
+	i[8] = 6;
+	i[9] = 4;
+	i[10] = 6;
+	i[11] = 7;
 
 	// Top face
-	i[12] = 8; i[13] =  9; i[14] = 10;
-	i[15] = 8; i[16] = 10; i[17] = 11;
+	i[12] = 8;
+	i[13] = 9;
+	i[14] = 10;
+	i[15] = 8;
+	i[16] = 10;
+	i[17] = 11;
 
 	// Bottom face
-	i[18] = 12; i[19] = 13; i[20] = 14;
-	i[21] = 12; i[22] = 14; i[23] = 15;
+	i[18] = 12;
+	i[19] = 13;
+	i[20] = 14;
+	i[21] = 12;
+	i[22] = 14;
+	i[23] = 15;
 
 	// Left face
-	i[24] = 16; i[25] = 17; i[26] = 18;
-	i[27] = 16; i[28] = 18; i[29] = 19;
+	i[24] = 16;
+	i[25] = 17;
+	i[26] = 18;
+	i[27] = 16;
+	i[28] = 18;
+	i[29] = 19;
 
 	// Right face
-	i[30] = 20; i[31] = 21; i[32] = 22;
-	i[33] = 20; i[34] = 22; i[35] = 23;
+	i[30] = 20;
+	i[31] = 21;
+	i[32] = 22;
+	i[33] = 20;
+	i[34] = 22;
+	i[35] = 23;
 
 	return Finish(result);
 }
 
-FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackCount)
+FRT_CORE_API SMesh GenerateSphere (float Radius, uint32 SliceCount, uint32 StackCount)
 {
 	frt_assert(SliceCount > 1u);
 	frt_assert(StackCount > 1u);
@@ -234,19 +237,19 @@ FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackC
 	auto& v = result.Vertices;
 	auto& i = result.Indices;
 
-	v[0] = SVertex // Top vertex
-	{
-		.Position = { 0.f, +Radius, 0.f }, .Uv = { 0.f, 0.f },
-		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { 1.f, 0.f, 0.f },
-		.Color = { 0.f, 0.f, 0.f, 1.f }
-	};
+	v[0] = SVertex   // Top vertex
+		{
+			.Position = { 0.f, +Radius, 0.f }, .Uv = { 0.f, 0.f },
+			.Normal = { 0.f, 1.f, 0.f }, .Tangent = { 1.f, 0.f, 0.f },
+			.Color = { 0.f, 0.f, 0.f, 1.f }
+		};
 
-	v[vertexCount - 1] = SVertex // Bottom vertex
-	{
-		.Position = { 0.f, -Radius, 0.f }, .Uv = { 0.f, 1.f },
-		.Normal = { 0.f, -1.f, 0.f }, .Tangent = { 1.f, 0.f, 0.f },
-		.Color = { 0.f, 0.f, 0.f, 1.f }
-	};
+	v[vertexCount - 1] = SVertex   // Bottom vertex
+		{
+			.Position = { 0.f, -Radius, 0.f }, .Uv = { 0.f, 1.f },
+			.Normal = { 0.f, -1.f, 0.f }, .Tangent = { 1.f, 0.f, 0.f },
+			.Color = { 0.f, 0.f, 0.f, 1.f }
+		};
 
 	const float phiStep = math::PI / static_cast<float>(StackCount);
 	const float thetaStep = math::TWO_PI / static_cast<float>(SliceCount);
@@ -260,17 +263,14 @@ FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackC
 		{
 			const float theta = thetaStep * static_cast<float>(sliceIdx);
 
-			v[vertexIdx] = SVertex
-			{
-				.Position =
-				{
+			v[vertexIdx] = SVertex {
+				.Position = {
 					Radius * sinf(phi) * sinf(theta),
 					Radius * cosf(phi),
 					Radius * sinf(phi) * cosf(theta)
 				},
 				.Uv = { theta / math::TWO_PI, phi / math::PI },
-				.Tangent =
-				{
+				.Tangent = {
 					Radius * sinf(phi) * cosf(theta),
 					0.f,
 					-Radius * sinf(phi) * sinf(theta)
@@ -291,7 +291,7 @@ FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackC
 	}
 
 	// Inner stacks
-	uint32 baseIdx = 1u; // Offset for nort pole
+	uint32 baseIdx = 1u;   // Offset for nort pole
 	const uint32 ringVertexCount = SliceCount + 1u;
 	uint32 curIdx = SliceCount * 3u;
 	for (uint32 stackIdx = 0; stackIdx < StackCount - 2u; ++stackIdx)
@@ -325,7 +325,7 @@ FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackC
 	return Finish(result);
 }
 
-FRT_CORE_API SMesh GenerateGeosphere(float Radius, uint32 SubdivisionsCount)
+FRT_CORE_API SMesh GenerateGeosphere (float Radius, uint32 SubdivisionsCount)
 {
 	SMeshStreams result;
 
@@ -343,10 +343,7 @@ FRT_CORE_API SMesh GenerateGeosphere(float Radius, uint32 SubdivisionsCount)
 	constexpr float X = 0.525731f;
 	constexpr float Z = 0.850651f;
 
-	const auto toLuf = [] (float x, float y, float z)
-	{
-		return Vector3f(-y, z, x);
-	};
+	const auto toLuf = [] (float x, float y, float z) { return Vector3f(-y, z, x); };
 
 	v[0].Position = toLuf(-X, Z, 0.f);
 	v[1].Position = toLuf(X, Z, 0.f);
@@ -361,13 +358,12 @@ FRT_CORE_API SMesh GenerateGeosphere(float Radius, uint32 SubdivisionsCount)
 	v[10].Position = toLuf(Z, 0.f, -X);
 	v[11].Position = toLuf(-Z, 0.f, -X);
 
-	i =
-		{
-			1u, 4u, 0u,    4u,9u,0u,   4u,5u, 9u,   8u,5u,4u,    1u, 8u,4u,
-			1u, 10u,8u,   10u,3u,8u,   8u,3u, 5u,   3u,2u,5u,    3u, 7u,2u,
-			3u, 10u,7u,   10u,6u,7u,   6u,11u,7u,   6u,0u,11u,   6u, 1u,0u,
-			10u,1u, 6u,   11u,0u,9u,   2u,11u,9u,   5u,2u,9u,    11u,2u,7u,
-		};
+	i = {
+		1u, 4u, 0u,    4u,9u,0u,   4u,5u, 9u,   8u,5u,4u,    1u, 8u,4u,
+		1u, 10u,8u,   10u,3u,8u,   8u,3u, 5u,   3u,2u,5u,    3u, 7u,2u,
+		3u, 10u,7u,   10u,6u,7u,   6u,11u,7u,   6u,0u,11u,   6u, 1u,0u,
+		10u,1u, 6u,   11u,0u,9u,   2u,11u,9u,   5u,2u,9u,    11u,2u,7u,
+	};
 
 	Subdivide(v, i, subdivisions);
 
@@ -406,7 +402,12 @@ FRT_CORE_API SMesh GenerateGeosphere(float Radius, uint32 SubdivisionsCount)
 	return Finish(result);
 }
 
-FRT_CORE_API SMesh GenerateCylinder(float BottomRadius, float TopRadius, float Height, uint32 SliceCount, uint32 StackCount)
+FRT_CORE_API SMesh GenerateCylinder (
+	float BottomRadius,
+	float TopRadius,
+	float Height,
+	uint32 SliceCount,
+	uint32 StackCount)
 {
 	SMeshStreams result;
 
@@ -434,22 +435,20 @@ FRT_CORE_API SMesh GenerateCylinder(float BottomRadius, float TopRadius, float H
 
 			SVertex vertex;
 			vertex.Position = Vector3f::ForwardVector * radius * sinTheta
-							+ Vector3f::UpVector * y
-							+ Vector3f::RightVector * radius * cosTheta;
+				+ Vector3f::UpVector * y
+				+ Vector3f::RightVector * radius * cosTheta;
 			vertex.Uv.x = static_cast<float>(sliceIdx) / static_cast<float>(SliceCount);
 			vertex.Uv.y = static_cast<float>(stackIdx) / static_cast<float>(StackCount);
 
 			// Derivative by azimuth angle (theta), normalized.
-			vertex.Tangent = (Vector3f::ForwardVector * cosTheta
-							+ Vector3f::RightVector * -sinTheta)
-							.GetNormalizedUnsafe();
+			vertex.Tangent =
+				(Vector3f::ForwardVector * cosTheta + Vector3f::RightVector * -sinTheta).GetNormalizedUnsafe();
 
 			// Analytic cone side normal (outward). Reduces seam/tilt artifacts.
 			const float dr = BottomRadius - TopRadius;
 			vertex.Normal = (Vector3f::RightVector * cosTheta
-							+ Vector3f::UpVector * (dr / Height)
-							+ Vector3f::ForwardVector * sinTheta)
-							.GetNormalizedUnsafe();
+				+ Vector3f::UpVector * (dr / Height)
+				+ Vector3f::ForwardVector * sinTheta).GetNormalizedUnsafe();
 
 			v.Add(vertex);
 		}
@@ -479,7 +478,7 @@ FRT_CORE_API SMesh GenerateCylinder(float BottomRadius, float TopRadius, float H
 	return Finish(result);
 }
 
-FRT_CORE_API SMesh GenerateGrid(float Width, float Depth, uint32 CellCountWidth, uint32 CellCountDepth)
+FRT_CORE_API SMesh GenerateGrid (float Width, float Depth, uint32 CellCountWidth, uint32 CellCountDepth)
 {
 	SMeshStreams result;
 
@@ -507,8 +506,8 @@ FRT_CORE_API SMesh GenerateGrid(float Width, float Depth, uint32 CellCountWidth,
 			const uint32 idx = z * CellCountWidth + x;
 
 			v[idx].Position = Vector3f::ForwardVector * (halfDepth - static_cast<float>(z) * dz)
-							+ Vector3f::UpVector * 0.f
-							+ Vector3f::RightVector * (-halfWidth + static_cast<float>(x) * dx);
+				+ Vector3f::UpVector * 0.f
+				+ Vector3f::RightVector * (-halfWidth + static_cast<float>(x) * dx);
 
 			v[idx].Uv.x = static_cast<float>(x) * du;
 			v[idx].Uv.y = static_cast<float>(z) * dv;
@@ -540,7 +539,7 @@ FRT_CORE_API SMesh GenerateGrid(float Width, float Depth, uint32 CellCountWidth,
 	return Finish(result);
 }
 
-FRT_CORE_API SMesh GenerateQuad(float Width, float Depth)
+FRT_CORE_API SMesh GenerateQuad (float Width, float Depth)
 {
 	SMeshStreams result;
 
@@ -553,46 +552,46 @@ FRT_CORE_API SMesh GenerateQuad(float Width, float Depth)
 	const float halfWidth = Width * 0.5f;
 	const float halfDepth = Depth * 0.5f;
 
-	v[0] = SVertex
-	{
+	v[0] = SVertex {
 		.Position = Vector3f::ForwardVector * halfDepth + Vector3f::LeftVector * halfWidth,
 		.Uv = { 0.f, 1.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f }
 	};
 
-	v[1] = SVertex
-	{
+	v[1] = SVertex {
 		.Position = Vector3f::BackwardVector * halfDepth + Vector3f::LeftVector * halfWidth,
 		.Uv = { 0.f, 0.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f }
 	};
 
-	v[2] = SVertex
-	{
+	v[2] = SVertex {
 		.Position = Vector3f::BackwardVector * halfDepth + Vector3f::RightVector * halfWidth,
 		.Uv = { 1.f, 0.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f }
 	};
 
-	v[3] = SVertex
-	{
+	v[3] = SVertex {
 		.Position = Vector3f::ForwardVector * halfDepth + Vector3f::RightVector * halfWidth,
 		.Uv = { 1.f, 1.f },
 		.Normal = { 0.f, 1.f, 0.f }, .Tangent = { -1.f, 0.f, 0.f }
 	};
 
 	// Winding is chosen to match the +Y vertex normal.
-	i[0] = 0u; i[1] = 2u; i[2] = 1u;
-	i[3] = 0u; i[4] = 3u; i[5] = 2u;
+	i[0] = 0u;
+	i[1] = 2u;
+	i[2] = 1u;
+	i[3] = 0u;
+	i[4] = 3u;
+	i[5] = 2u;
 
 	return Finish(result);
 }
 
-void Subdivide(TArray<SVertex>& InOutVertices, TArray<uint32>& InOutIndices, uint32 SubdivisionsCount)
+void Subdivide (TArray<SVertex>& InOutVertices, TArray<uint32>& InOutIndices, uint32 SubdivisionsCount)
 {
 	if (InOutVertices.Count() == 0 || InOutIndices.Count() == 0)
 	{
-		return; // Nothing to subdivide.
+		return;   // Nothing to subdivide.
 	}
 
 	for (uint32 sub = 0; sub < SubdivisionsCount; ++sub)
@@ -638,12 +637,12 @@ void Subdivide(TArray<SVertex>& InOutVertices, TArray<uint32>& InOutIndices, uin
 			// Add new geometry.
 			//
 
-			newVertices.Add(v0); // 0
-			newVertices.Add(v1); // 1
-			newVertices.Add(v2); // 2
-			newVertices.Add(m0); // 3
-			newVertices.Add(m1); // 4
-			newVertices.Add(m2); // 5
+			newVertices.Add(v0);   // 0
+			newVertices.Add(v1);   // 1
+			newVertices.Add(v2);   // 2
+			newVertices.Add(m0);   // 3
+			newVertices.Add(m1);   // 4
+			newVertices.Add(m2);   // 5
 
 			newIndices.Add(i * 6 + 0);
 			newIndices.Add(i * 6 + 3);
@@ -664,10 +663,9 @@ void Subdivide(TArray<SVertex>& InOutVertices, TArray<uint32>& InOutIndices, uin
 	}
 }
 
-SVertex MidPoint(const SVertex& A, const SVertex& B)
+SVertex MidPoint (const SVertex& A, const SVertex& B)
 {
-	return SVertex
-	{
+	return SVertex {
 		.Position = (A.Position + B.Position) * 0.5f,
 		.Uv = (A.Uv + B.Uv) * 0.5f,
 		.Normal = (A.Normal + B.Normal).GetNormalizedUnsafe(),
@@ -676,7 +674,7 @@ SVertex MidPoint(const SVertex& A, const SVertex& B)
 	};
 }
 
-void _private::BuildCylinderCap(
+void _private::BuildCylinderCap (
 	bool bTop,
 	float Radius,
 	float Height,
@@ -696,28 +694,24 @@ void _private::BuildCylinderCap(
 
 		// vertex.Tangent = Vector3f(-sinf(theta), 0.f, cosf(theta));
 
-		OutVertices.Add(
-			SVertex
-			{
-				.Position = Vector3f::ForwardVector * x
-							+ Vector3f::UpVector * y
-							+ Vector3f::RightVector * z,
-				.Uv = Vector2f(
-					Radius > 0.0f ? (z / (2.0f * Radius) + 0.5f) : 0.5f,
-					Radius > 0.0f ? (x / (2.0f * Radius) + 0.5f) : 0.5f),
-				.Normal = Vector3f::UpVector * normalY,
-				.Tangent = Vector3f::ForwardVector
-			});
-	}
-
-	OutVertices.Add(
-		SVertex
-		{
-			.Position = Vector3f::UpVector * y,
-			.Uv = Vector2f(0.5f, 0.5f),
+		OutVertices.Add(SVertex {
+			.Position = Vector3f::ForwardVector * x
+				+ Vector3f::UpVector * y
+				+ Vector3f::RightVector * z,
+			.Uv = Vector2f(
+				Radius > 0.0f ? (z / (2.0f * Radius) + 0.5f) : 0.5f,
+				Radius > 0.0f ? (x / (2.0f * Radius) + 0.5f) : 0.5f),
 			.Normal = Vector3f::UpVector * normalY,
 			.Tangent = Vector3f::ForwardVector
 		});
+	}
+
+	OutVertices.Add(SVertex {
+		.Position = Vector3f::UpVector * y,
+		.Uv = Vector2f(0.5f, 0.5f),
+		.Normal = Vector3f::UpVector * normalY,
+		.Tangent = Vector3f::ForwardVector
+	});
 
 	const uint32 centerIndex = OutVertices.Count() - 1u;
 
@@ -740,5 +734,4 @@ void _private::BuildCylinderCap(
 		}
 	}
 }
-
 }

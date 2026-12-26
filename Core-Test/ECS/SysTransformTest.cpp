@@ -8,6 +8,7 @@
 
 using namespace frt;
 
+
 namespace
 {
 constexpr double Tolerance = 1e-5;
@@ -107,8 +108,7 @@ TEST(SysTransform, ParentRotationAppliesToChildOffset)
 	Sys_Transform system(world);
 
 	const EntityId parent = SpawnTransformed(world, Vector3r(10, 0, 0));
-	world.Get<Comp_LocalTransform>(parent).SetRotation(
-		Vector3r(0, static_cast<Real>(math::PI_OVER_TWO), 0));
+	world.Get<Comp_LocalTransform>(parent).SetRotation(Vector3r(0, static_cast<Real>(math::PI_OVER_TWO), 0));
 
 	const EntityId child = SpawnTransformed(world, Vector3r(0, 0, 5));
 
@@ -171,7 +171,7 @@ TEST(SysTransform, ChildrenCreatedBeforeParentsStillResolveCorrectly)
 	CHierarchy& h = world.GetHierarchy();
 
 	const EntityId leaf = SpawnTransformed(world, Vector3r(1, 0, 0));
-	const EntityId mid  = SpawnTransformed(world, Vector3r(10, 0, 0));
+	const EntityId mid = SpawnTransformed(world, Vector3r(10, 0, 0));
 	const EntityId root = SpawnTransformed(world, Vector3r(100, 0, 0));
 
 	ASSERT_TRUE(h.SetParent(leaf, mid));
@@ -180,7 +180,7 @@ TEST(SysTransform, ChildrenCreatedBeforeParentsStillResolveCorrectly)
 	system.Run();
 
 	ExpectTranslation(world, root, Real(100), Real(0), Real(0));
-	ExpectTranslation(world, mid,  Real(110), Real(0), Real(0));
+	ExpectTranslation(world, mid, Real(110), Real(0), Real(0));
 	ExpectTranslation(world, leaf, Real(111), Real(0), Real(0));
 }
 
@@ -227,7 +227,7 @@ TEST(SysTransform, MovingAParentMovesItsWholeSubtree)
 	system.Run();
 
 	ExpectTranslation(world, root, Real(100), Real(0), Real(0));
-	ExpectTranslation(world, mid,  Real(101), Real(0), Real(0));
+	ExpectTranslation(world, mid, Real(101), Real(0), Real(0));
 	ExpectTranslation(world, leaf, Real(102), Real(0), Real(0));
 }
 
@@ -451,13 +451,19 @@ TEST(SysTransform, MatchesBruteForceOnRandomForest)
 	constexpr uint32 entityCount = 300u;
 
 	uint32 seed = 987654321u;
-	auto next = [&seed]() { seed = seed * 1664525u + 1013904223u; return seed; };
+	auto next = [&seed] ()
+	{
+		seed = seed * 1664525u + 1013904223u;
+		return seed;
+	};
 
 	TArray<EntityId> entities;
 	for (uint32 i = 0u; i < entityCount; ++i)
 	{
-		const EntityId e = SpawnTransformed(world,
-			Vector3r(static_cast<Real>(next() % 20u), static_cast<Real>(next() % 20u), static_cast<Real>(next() % 20u)));
+		const EntityId e = SpawnTransformed(
+			world,
+			Vector3r(
+				static_cast<Real>(next() % 20u), static_cast<Real>(next() % 20u), static_cast<Real>(next() % 20u)));
 
 		world.Get<Comp_LocalTransform>(e).SetRotation(
 			Vector3r(static_cast<Real>((next() % 100u)) / Real(50), Real(0), Real(0)));
@@ -471,7 +477,7 @@ TEST(SysTransform, MatchesBruteForceOnRandomForest)
 	{
 		if ((next() & 3u) == 0u)
 		{
-			continue; // stays a root
+			continue;   // stays a root
 		}
 
 		h.SetParent(entities[i], entities[next() % i]);
@@ -493,13 +499,11 @@ TEST(SysTransform, MatchesBruteForceOnRandomForest)
 		}
 
 		// Compose downwards from the root.
-		Comp_WorldTransform expected =
-			Comp_WorldTransform::FromLocal(world.Get<Comp_LocalTransform>(chain.Last()));
+		Comp_WorldTransform expected = Comp_WorldTransform::FromLocal(world.Get<Comp_LocalTransform>(chain.Last()));
 
 		for (int64 c = static_cast<int64>(chain.Count()) - 2; c >= 0; --c)
 		{
-			expected = Comp_WorldTransform::Compose(
-				expected, world.Get<Comp_LocalTransform>(chain[c]));
+			expected = Comp_WorldTransform::Compose(expected, world.Get<Comp_LocalTransform>(chain[c]));
 		}
 
 		const Comp_WorldTransform& actual = world.Get<Comp_WorldTransform>(entities[i]);

@@ -81,7 +81,8 @@ std::vector<SDiagnostic> ReportUnclaimed (const SScanBatch& Batch, const CMountT
 		{
 			if (other.Folder == file.Folder && other.Name.EndsWith<ESearchCase::IgnoreCase>(".gltf"))
 			{
-				const std::optional<std::filesystem::path> gltf = Mounts.FromMountPath(MakeChildMountPath(folder, other.Name));
+				const std::optional<std::filesystem::path> gltf =
+					Mounts.FromMountPath(MakeChildMountPath(folder, other.Name));
 				const std::optional<FString> text = gltf.has_value() ? platform::ReadFileText(*gltf) : std::nullopt;
 				bCompanion = bCompanion || (text.has_value() && text->Contains(FString::Format("\"{}\"", file.Name)));
 			}
@@ -108,8 +109,10 @@ TEST(RulesScan, TheScannerFollowsTheRulesEngineFolderByFolder)
 	tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Exclude: [ \"Attic/**\" ]\n  Quiet: [ \"*.md\" ]\n");
 	tree.WriteProjectContent("Art/Rock.png");
 	tree.WriteProjectContent("Art/notes.md");
-	tree.WriteProjectContent("Art/Assets.yml", "FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Never, Labels: [ Art ] } ]\n");
-	tree.WriteProjectContent("Art/Broken/Assets.yml", "FormatVersion: 1\nRules: [ { Match: \"*.png\", Kook: Never } ]\n");
+	tree.WriteProjectContent(
+		"Art/Assets.yml", "FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Never, Labels: [ Art ] } ]\n");
+	tree.WriteProjectContent(
+		"Art/Broken/Assets.yml", "FormatVersion: 1\nRules: [ { Match: \"*.png\", Kook: Never } ]\n");
 	tree.WriteProjectContent("Art/Broken/A.png");
 	tree.WriteProjectContent("Attic/Assets.yml", "not: [ valid");
 	tree.WriteProjectContent("Attic/Old.png");
@@ -123,8 +126,11 @@ TEST(RulesScan, TheScannerFollowsTheRulesEngineFolderByFolder)
 	EXPECT_EQ(FindFolder(batch, "/Project/Attic"), nullptr) << "an excluded folder is not descended";
 	// The oracle's diagnostics come in their own member, so the consumer routes them to the Rules source by member.
 	EXPECT_EQ(CountCode(batch.Diagnostics, Rule001), 0u) << DescribeDiagnostics(batch.Diagnostics).CStr();
-	ASSERT_EQ(CountCode(batch.RuleDiagnostics, Rule001), 1u) << "the Attic's broken file is never read" << DescribeDiagnostics(batch.RuleDiagnostics).CStr();
-	const auto rule001 = std::find_if(batch.RuleDiagnostics.begin(), batch.RuleDiagnostics.end(), [] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Rule001; });
+	ASSERT_EQ(CountCode(batch.RuleDiagnostics, Rule001), 1u)
+		<< "the Attic's broken file is never read" << DescribeDiagnostics(batch.RuleDiagnostics).CStr();
+	const auto rule001 = std::find_if(
+		batch.RuleDiagnostics.begin(), batch.RuleDiagnostics.end(),
+		[] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Rule001; });
 	EXPECT_EQ(rule001->Subject, "/Project/Art/Broken");
 	EXPECT_EQ(rule001->File, "Content/Art/Broken/Assets.yml");
 	EXPECT_EQ(rule001->Line, 2u);
@@ -143,12 +149,15 @@ TEST(RulesScan, TheScannerFollowsTheRulesEngineFolderByFolder)
 	const SScanFile* rock = FindFile(batch, "/Project/Art/Rock.png");
 	ASSERT_NE(rock, nullptr);
 	EXPECT_EQ(rock->Verdict, (SFileVerdict { EFileClass::Asset, false }));
-	const SEffectiveFileSettings rockSettings = engine.ResolveFile(*batch.Folders[rock->Folder].Scope, "/Project/Art/Rock.png");
+	const SEffectiveFileSettings rockSettings =
+		engine.ResolveFile(*batch.Folders[rock->Folder].Scope, "/Project/Art/Rock.png");
 	EXPECT_EQ(rockSettings.CookRule, ECookRule::Never);
 	EXPECT_EQ(rockSettings.RuleLabels, (std::vector<FString> { "Art" }));
 	const SScanFile* brokenPng = FindFile(batch, "/Project/Art/Broken/A.png");
 	ASSERT_NE(brokenPng, nullptr);
-	EXPECT_EQ(engine.ResolveFile(*batch.Folders[brokenPng->Folder].Scope, "/Project/Art/Broken/A.png").CookRule, ECookRule::Never);
+	EXPECT_EQ(
+		engine.ResolveFile(*batch.Folders[brokenPng->Folder].Scope, "/Project/Art/Broken/A.png").CookRule,
+		ECookRule::Never);
 	EXPECT_EQ(FindFile(batch, "/Project/Art/notes.md")->Verdict, (SFileVerdict { EFileClass::Unclaimed, true }));
 	EXPECT_EQ(FindFile(batch, "/Project/Data/blob.xyz")->Verdict, (SFileVerdict { EFileClass::Unclaimed, false }));
 
@@ -158,8 +167,10 @@ TEST(RulesScan, TheScannerFollowsTheRulesEngineFolderByFolder)
 	EXPECT_EQ(unclaimed[0].Code, Rule002);
 
 	// A rescan finds the same rules without parsing again, and a fix of the broken file lands.
-	tree.WriteProjectContent("Art/Broken/Assets.yml", "FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Always } ]\n");
-	const SScanBatch fixed = CMountScanner::ScanBlocking(*pool, *mounts.Find("Project"), "/Project/Art", engine, nullptr);
+	tree.WriteProjectContent(
+		"Art/Broken/Assets.yml", "FormatVersion: 1\nRules: [ { Match: \"*.png\", Cook: Always } ]\n");
+	const SScanBatch fixed =
+		CMountScanner::ScanBlocking(*pool, *mounts.Find("Project"), "/Project/Art", engine, nullptr);
 	EXPECT_EQ(CountCode(fixed.RuleDiagnostics, Rule001), 0u) << DescribeDiagnostics(fixed.RuleDiagnostics).CStr();
 	const SScanFolder* fixedBroken = FindFolder(fixed, "/Project/Art/Broken");
 	ASSERT_NE(fixedBroken, nullptr);
@@ -171,14 +182,17 @@ TEST(RulesScan, TheScannerFollowsTheRulesEngineFolderByFolder)
 TEST(RulesScan, VerdictsScopesAndHashesDoNotDependOnTheThreadCount)
 {
 	CRulesTree tree("Threads");
-	tree.WriteProjectRules("FormatVersion: 1\nScan: { Exclude: [ \"**/Skip/**\" ], Quiet: [ \"*.txt\" ] }\n"
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nScan: { Exclude: [ \"**/Skip/**\" ], Quiet: [ \"*.txt\" ] }\n"
 		"Rules: [ { Match: \"**/*.png\", Labels: [ Png ] } ]\n");
 	for (uint32 folder = 0u; folder < 12u; ++folder)
 	{
 		const FString base = FString::Format("Тека {}/Під {}", folder % 3u, folder);
 		if (folder % 4u == 0u)
 		{
-			tree.WriteProjectContent(base + "/Assets.yml", FString::Format("FormatVersion: 1\nRules: [ {{ Match: \"*\", Chunk: {} }} ]\n", folder));
+			tree.WriteProjectContent(
+				base + "/Assets.yml",
+				FString::Format("FormatVersion: 1\nRules: [ {{ Match: \"*\", Chunk: {} }} ]\n", folder));
 		}
 		for (uint32 file = 0u; file < 8u; ++file)
 		{
@@ -204,7 +218,8 @@ TEST(RulesScan, VerdictsScopesAndHashesDoNotDependOnTheThreadCount)
 		{
 			const FString path = MakeChildMountPath(batch.Folders[file.Folder].MountPath, file.Name);
 			const SEffectiveFileSettings settings = engine.ResolveFile(*batch.Folders[file.Folder].Scope, path);
-			text += FString::Format("{} {} {} {} {}\n", path, enum_::ToString(file.Verdict.Class), file.Verdict.bQuiet, settings.Chunk,
+			text += FString::Format(
+				"{} {} {} {} {}\n", path, enum_::ToString(file.Verdict.Class), file.Verdict.bQuiet, settings.Chunk,
 				settings.RuleLabels.size());
 		}
 		return text;
@@ -225,7 +240,8 @@ TEST(RulesScan, TheCommittedEngineAndTemplateRulesRaiseNoRule001AndNoRule002)
 	{
 		const std::filesystem::path projectDir = engineDir / "Templates" / FStringView(templateName).ToPath();
 		std::vector<SDiagnostic> diagnostics;
-		const CMountTable mounts = CMountTable::Resolve(paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), projectDir, &diagnostics);
+		const CMountTable mounts = CMountTable::Resolve(
+			paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), projectDir, &diagnostics);
 		CRulesEngine engine(mounts);
 		engine.LoadMountRules(&diagnostics);
 		EXPECT_EQ(engine.GetMountRulesHash("Engine") != 0u, true) << "Core/Config/Assets.yml";
@@ -235,7 +251,8 @@ TEST(RulesScan, TheCommittedEngineAndTemplateRulesRaiseNoRule001AndNoRule002)
 		{
 			const SMount* mount = mounts.Find(mountName);
 			ASSERT_NE(mount, nullptr);
-			const SScanBatch batch = CMountScanner::ScanBlocking(*pool, *mount, mount->GetRootMountPath(), engine, nullptr);
+			const SScanBatch batch =
+				CMountScanner::ScanBlocking(*pool, *mount, mount->GetRootMountPath(), engine, nullptr);
 			diagnostics.insert(diagnostics.end(), batch.Diagnostics.begin(), batch.Diagnostics.end());
 			diagnostics.insert(diagnostics.end(), batch.RuleDiagnostics.begin(), batch.RuleDiagnostics.end());
 			const std::vector<SDiagnostic> unclaimed = ReportUnclaimed(batch, mounts);
@@ -244,8 +261,10 @@ TEST(RulesScan, TheCommittedEngineAndTemplateRulesRaiseNoRule001AndNoRule002)
 			EXPECT_EQ(FindFolder(batch, "/Engine/Shaders"), nullptr) << "engine shaders are excluded";
 		}
 		EXPECT_GT(files, 6u) << templateName.GetData();
-		EXPECT_EQ(CountCode(diagnostics, Rule001), 0u) << templateName.GetData() << DescribeDiagnostics(diagnostics).CStr();
-		EXPECT_EQ(CountCode(diagnostics, Rule002), 0u) << templateName.GetData() << DescribeDiagnostics(diagnostics).CStr();
+		EXPECT_EQ(CountCode(diagnostics, Rule001), 0u)
+			<< templateName.GetData() << DescribeDiagnostics(diagnostics).CStr();
+		EXPECT_EQ(CountCode(diagnostics, Rule002), 0u)
+			<< templateName.GetData() << DescribeDiagnostics(diagnostics).CStr();
 	}
 }
 
@@ -257,10 +276,12 @@ TEST(RulesScan, AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget)
 	const double slack = bStrict ? 1.0 : 2.0;
 
 	CRulesTree tree("Budget");
-	tree.WriteEngineRules("FormatVersion: 1\nScan:\n  Exclude: [ \"/Engine/Shaders/**\" ]\n  Quiet: [ \"**/README.md\" ]\nPresets:\n"
+	tree.WriteEngineRules(
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"/Engine/Shaders/**\" ]\n  Quiet: [ \"**/README.md\" ]\nPresets:\n"
 		"  Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }\n  Texture/Normal: { ColorSpace: Normal, Mips: Box, Compression: None }\n"
 		"Rules:\n  - { Match: \"/Engine/Defaults/**\", Cook: Always }\n  - { Match: \"**/*.{png,jpg,jpeg,tga,bmp,psd,kra,ora}\", Preset: Texture/Color }\n");
-	tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Exclude: [ \"**/Reference/**\", \"Docs/**\" ]\n  Quiet: [ \"license.txt\", \"*.md\" ]\n"
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"**/Reference/**\", \"Docs/**\" ]\n  Quiet: [ \"license.txt\", \"*.md\" ]\n"
 		"  Raw: [ \"Data/Raw/**\" ]\nPresets:\n  Texture/Mask: { ColorSpace: Linear, Mips: Box, Compression: None }\nRules:\n"
 		"  - { Match: \"Ui/**/*.{png,tga}\", For: Texture, Settings: { MaxSize: 1024, Mips: None }, Labels: [ Ui ] }\n"
 		"  - { Match: [ \"*_n.*\", \"*_normal.*\" ], Preset: Texture/Normal }\n  - { Match: [ \"*_orm.*\", \"*_mr.*\" ], Preset: Texture/Mask }\n"
@@ -272,11 +293,14 @@ TEST(RulesScan, AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget)
 	ASSERT_TRUE(diagnostics.empty()) << DescribeDiagnostics(diagnostics).CStr();
 
 	// 1000 files in 20 folders below /Project/Environment, whose Assets.yml is edited.
-	constexpr FStringLiteral Extensions[] = { ".png", "_n.png", "_orm.png", ".jpg", ".gltf", ".frtmat.yml", ".txt", ".md" };
+	constexpr FStringLiteral Extensions[] = {
+		".png", "_n.png", "_orm.png", ".jpg", ".gltf", ".frtmat.yml", ".txt", ".md"
+	};
 	std::vector<FString> files;
 	for (uint32 i = 0u; i < 1000u; ++i)
 	{
-		files.push_back(FString::Format("/Project/Environment/Тека {:02}/Файл_{}{}", i / 50u, i, Extensions[i % std::size(Extensions)]));
+		files.push_back(FString::Format(
+			"/Project/Environment/Тека {:02}/Файл_{}{}", i / 50u, i, Extensions[i % std::size(Extensions)]));
 	}
 	constexpr FStringLiteral texts[] = {
 		"FormatVersion: 1\nScan: { Exclude: [ \"Scans/**\" ] }\nRules:\n  - { Match: \"*.{png,psd}\", For: Texture, Settings: { MaxSize: 1024 }, Labels: [ Foliage ] }\n"
@@ -289,14 +313,16 @@ TEST(RulesScan, AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget)
 	{
 		uint64 rulesHash = 0u;
 		std::vector<SDiagnostic> bindDiagnostics;
-		const std::shared_ptr<const SScanScope> scope = engine.EnterFolderFromText(project, "/Project/Environment", Text, rulesHash, bindDiagnostics);
+		const std::shared_ptr<const SScanScope> scope =
+			engine.EnterFolderFromText(project, "/Project/Environment", Text, rulesHash, bindDiagnostics);
 		EXPECT_TRUE(bindDiagnostics.empty());
 		uint64 checksum = rulesHash;
 		for (const FString& file : files)
 		{
 			// Membership included: an excluded file comes back as Class Excluded.
 			const SEffectiveFileSettings settings = engine.ResolveFile(*scope, file, {}, bProvenance);
-			checksum = checksum * 31u + static_cast<uint64>(settings.Class) + settings.Chunk + settings.Settings.Values.size() + settings.RuleLabels.size()
+			checksum = checksum * 31u + static_cast<uint64>(settings.Class) + settings.Chunk
+				+ settings.Settings.Values.size() + settings.RuleLabels.size()
 				+ (settings.Settings.Values.empty() ? 0u : settings.Settings.Values.back().Text.Len());
 		}
 		OutChecksum = checksum;
@@ -323,12 +349,14 @@ TEST(RulesScan, AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget)
 		}
 	}
 	EXPECT_NE(checksums[0], checksums[1]) << "the edit changed something";
-	std::printf("[ budget ] folder Assets.yml edit over a %zu-file interval: %.3f ms (budget 2 ms); with provenance %.3f ms\n", files.size(), best,
-		bestWithProvenance);
+	std::printf(
+		"[ budget ] folder Assets.yml edit over a %zu-file interval: %.3f ms (budget 2 ms); with provenance %.3f ms\n",
+		files.size(), best, bestWithProvenance);
 	RecordProperty("FolderEditMilliseconds", FString::Format("{:.3f}", best).CStr());
 	RecordProperty("FolderEditWithProvenanceMilliseconds", FString::Format("{:.3f}", bestWithProvenance).CStr());
 	bench::ReportFigure("rules", "FolderRuleReevaluate1kMs", best, "ms", bench::SBudget { 2.0, -1.0, 4.0, 4.0 }, true);
-	bench::ReportFigure("rules", "FolderRuleReevaluate1kProvenanceMs", bestWithProvenance, "ms", bench::SBudget {}, false);
+	bench::ReportFigure(
+		"rules", "FolderRuleReevaluate1kProvenanceMs", bestWithProvenance, "ms", bench::SBudget {}, false);
 	if constexpr (bOptimized)
 	{
 		if (bench::IsPerfJudged())

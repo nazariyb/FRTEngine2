@@ -62,22 +62,24 @@ SToolIdentityKey MakeKey (FStringView Exe, uint64 Size = 127372248u)
 class ToolIdentityCacheTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Ідентичність 工具 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Ідентичність 工具 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 		Cache = GetToolIdentityCachePath(Dir / FStringView("Кеш DDC").ToPath());
 		Exe = Dir / FStringView("Блендер 5.3").ToPath() / "blender.exe";
-		Exporter = Dir / FStringView("Блендер 5.3").ToPath() / "5.3" / "scripts" / "addons_core" / "io_scene_gltf2" / "__init__.py";
+		Exporter = Dir / FStringView("Блендер 5.3").ToPath() / "5.3" / "scripts" / "addons_core" / "io_scene_gltf2"
+			/ "__init__.py";
 		ASSERT_TRUE(platform::WriteFileText(Exe, "MZ a fake executable"));
 		ASSERT_TRUE(platform::WriteFileText(Exporter, "bl_info = {'version': (5, 3, 43)}\n"));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -171,13 +173,14 @@ TEST_F(ToolIdentityCacheTest, ABadLineIsAMissAndTheOthersStillAnswer)
 	const SToolIdentityKey second = MakeKey("C:/Blender B/blender.exe");
 	const SToolIdentityKey third = MakeKey("C:/Blender C/blender.exe");
 	FString text = FormatToolIdentityCache(std::vector<SToolIdentityEntry> { { first, FString(Version531) } });
-	text += "Blender\tC:/Blender C/blender.exe\t1\t2\t3\t4\n";                                   // six fields
-	text += "Blender\tC:/Blender C/blender.exe\tbig\t2\t3\t4\t5.3.1 x\n";                         // not a number
-	text += "Blender\tC:/Blender C/blender.exe\t1\t2\t3\t4\t5.3.1 x\textra\n";                    // eight fields
-	text += "Blender\tC:/Blender C/blender.exe\t-1\t2\t3\t4\t5.3.1 x\n";                          // a negative size
+	text += "Blender\tC:/Blender C/blender.exe\t1\t2\t3\t4\n";                   // six fields
+	text += "Blender\tC:/Blender C/blender.exe\tbig\t2\t3\t4\t5.3.1 x\n";        // not a number
+	text += "Blender\tC:/Blender C/blender.exe\t1\t2\t3\t4\t5.3.1 x\textra\n";   // eight fields
+	text += "Blender\tC:/Blender C/blender.exe\t-1\t2\t3\t4\t5.3.1 x\n";         // a negative size
 	text += "\n";
-	text += "\tC:/Blender C/blender.exe\t1\t2\t3\t4\t5.3.1 x\n";                                  // no tool
-	text += FormatToolIdentityCache(std::vector<SToolIdentityEntry> { { second, FString(Version532) } }).Mid(FStringView(ToolIdentityCacheHeader).Len() + 1u);   // after the header line
+	text += "\tC:/Blender C/blender.exe\t1\t2\t3\t4\t5.3.1 x\n";   // no tool
+	text += FormatToolIdentityCache(std::vector<SToolIdentityEntry> { { second, FString(Version532) } })
+		.Mid(FStringView(ToolIdentityCacheHeader).Len() + 1u);   // after the header line
 	ASSERT_TRUE(platform::WriteFileText(Cache, text));
 
 	EXPECT_EQ(ParseToolIdentityCache(text).size(), 2u) << text.CStr();
@@ -199,7 +202,8 @@ TEST_F(ToolIdentityCacheTest, ABadLineIsAMissAndTheOthersStillAnswer)
 	// A store over a damaged file keeps the lines that parse and drops the rest.
 	ASSERT_TRUE(platform::WriteFileText(Cache, text));
 	ASSERT_TRUE(StoreToolIdentity(Cache, third, "5.3.1 third"));
-	const std::vector<SToolIdentityEntry> entries = ParseToolIdentityCache(platform::ReadFileText(Cache).value_or(FString()));
+	const std::vector<SToolIdentityEntry> entries =
+		ParseToolIdentityCache(platform::ReadFileText(Cache).value_or(FString()));
 	ASSERT_EQ(entries.size(), 3u);
 	EXPECT_EQ(entries[2].Version, "5.3.1 third");
 }
@@ -224,12 +228,14 @@ TEST_F(ToolIdentityCacheTest, AStoreReplacesTheSameExecutablesEntryAndKeepsTheOt
 	EXPECT_FALSE(FindToolIdentity(Cache, key).has_value());
 	EXPECT_EQ(FindToolIdentity(Cache, updated), std::optional<FString>(FString(Version531)));
 
-	const std::vector<SToolIdentityEntry> entries = ParseToolIdentityCache(platform::ReadFileText(Cache).value_or(FString()));
+	const std::vector<SToolIdentityEntry> entries =
+		ParseToolIdentityCache(platform::ReadFileText(Cache).value_or(FString()));
 	ASSERT_EQ(entries.size(), 3u) << "one entry per tool and executable";
 	EXPECT_EQ(entries[0].Key.Exe, "C:/Blender 4.5/blender.exe");
 	EXPECT_EQ(entries[1].Key.Tool, "FakeTool");
 	EXPECT_EQ(entries[2].Key, updated);
-	EXPECT_EQ(FindToolIdentity(Cache, other), std::optional<FString>(FString("4.5.3 aaaaaaaaaaaa io_scene_gltf2 4.5.1")));
+	EXPECT_EQ(
+		FindToolIdentity(Cache, other), std::optional<FString>(FString("4.5.3 aaaaaaaaaaaa io_scene_gltf2 4.5.1")));
 	EXPECT_EQ(FindToolIdentity(Cache, otherTool), std::optional<FString>(FString("1.0.0 fake")));
 }
 
@@ -237,9 +243,11 @@ TEST_F(ToolIdentityCacheTest, TheStoreKeepsTheNewestEntriesAndLeavesNothingElse)
 {
 	for (uint32 i = 0u; i < ToolIdentityCacheMaxEntries + 8u; ++i)
 	{
-		ASSERT_TRUE(StoreToolIdentity(Cache, MakeKey(FString::Format("C:/Blender {}/blender.exe", i)), FString::Format("5.3.{} build", i)));
+		ASSERT_TRUE(StoreToolIdentity(
+			Cache, MakeKey(FString::Format("C:/Blender {}/blender.exe", i)), FString::Format("5.3.{} build", i)));
 	}
-	const std::vector<SToolIdentityEntry> entries = ParseToolIdentityCache(platform::ReadFileText(Cache).value_or(FString()));
+	const std::vector<SToolIdentityEntry> entries =
+		ParseToolIdentityCache(platform::ReadFileText(Cache).value_or(FString()));
 	ASSERT_EQ(entries.size(), ToolIdentityCacheMaxEntries);
 	EXPECT_EQ(entries.front().Key.Exe, "C:/Blender 8/blender.exe") << "the eight oldest dropped";
 	EXPECT_EQ(entries.back().Key.Exe, "C:/Blender 39/blender.exe");
@@ -248,7 +256,8 @@ TEST_F(ToolIdentityCacheTest, TheStoreKeepsTheNewestEntriesAndLeavesNothingElse)
 
 	// The DDC folder holds the file and nothing else: no temporary file of the atomic writes is left.
 	std::vector<FString> names;
-	ASSERT_TRUE(platform::EnumerateDirectory(Cache.parent_path(), [&names] (const platform::SDirectoryEntry& Entry) { names.emplace_back(Entry.Name); }));
+	ASSERT_TRUE(platform::EnumerateDirectory(
+		Cache.parent_path(), [&names] (const platform::SDirectoryEntry& Entry) { names.emplace_back(Entry.Name); }));
 	EXPECT_EQ(names, (std::vector<FString> { "ToolIdentity.cache" }));
 }
 
@@ -270,7 +279,7 @@ TEST_F(ToolIdentityCacheTest, AFieldWithATabOrLineBreakIsNeverStored)
 class ToolIdentityCacheBridgeTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		CExternalTools::Get().ResetForTest();
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
@@ -279,7 +288,8 @@ protected:
 		{
 			base = std::filesystem::temp_directory_path();
 		}
-		Dir = base / FString::Format("TIC Ідентичність {}", platform::GetCurrentProcessId()).ToPath() / FStringView(test->name()).ToPath();
+		Dir = base / FString::Format("TIC Ідентичність {}", platform::GetCurrentProcessId()).ToPath()
+			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		std::filesystem::create_directories(Dir, ec);
@@ -291,13 +301,14 @@ protected:
 		CExternalTools::Get().Configure(settings);
 		CExternalTools::Get().SetLocatorRootsForTest(Roots);
 		// The cache's key for the fake: Core-Test.exe, and the exporter file its stand-in version 4.5 names (none: 0 and 0).
-		const std::optional<SToolIdentityKey> key = MakeToolIdentityKey("Blender", Roots.ExeOverride,
+		const std::optional<SToolIdentityKey> key = MakeToolIdentityKey(
+			"Blender", Roots.ExeOverride,
 			GetBlenderExporterFile(Roots.ExeOverride, platform::SFileVersion { 4u, 5u, 0u, 0u }));
 		ASSERT_TRUE(key.has_value());
 		Key = *key;
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		CExternalTools::Get().ResetForTest();
 		std::error_code ec;
@@ -321,6 +332,7 @@ protected:
 	SToolLocatorRoots Roots;
 	SToolIdentityKey Key;
 };
+
 
 // Decision 16: the cache is the warm start - its version for the executable is the status's identity, with no start.
 TEST_F(ToolIdentityCacheBridgeTest, AWarmHitNeedsNoStart)
@@ -354,7 +366,8 @@ TEST_F(ToolIdentityCacheBridgeTest, AHandshakeMismatchUpdatesTheCacheAndTheGener
 	const SToolStatus after = tools.GetStatus("Blender");
 	EXPECT_EQ(after.Identity, result.Identity);
 	EXPECT_GT(after.Generation, before.Generation);
-	EXPECT_EQ(FindToolIdentity(cache, Key), std::optional<FString>(FString("4.5.3 0123456789ab io_scene_gltf2 4.5.47")));
+	EXPECT_EQ(
+		FindToolIdentity(cache, Key), std::optional<FString>(FString("4.5.3 0123456789ab io_scene_gltf2 4.5.47")));
 
 	// Wrong identity on restart: the next process says 4.5.4.
 	EXPECT_EQ(tools.KillProcessesForTest(), 1u);
@@ -363,7 +376,8 @@ TEST_F(ToolIdentityCacheBridgeTest, AHandshakeMismatchUpdatesTheCacheAndTheGener
 	const SToolStatus restarted = tools.GetStatus("Blender");
 	EXPECT_EQ(restarted.Identity, result.Identity);
 	EXPECT_GT(restarted.Generation, after.Generation);
-	EXPECT_EQ(FindToolIdentity(cache, Key), std::optional<FString>(FString("4.5.4 0123456789ab io_scene_gltf2 4.5.47")));
+	EXPECT_EQ(
+		FindToolIdentity(cache, Key), std::optional<FString>(FString("4.5.4 0123456789ab io_scene_gltf2 4.5.47")));
 	EXPECT_EQ(Fake->GetStarts(), 2u);
 }
 #endif

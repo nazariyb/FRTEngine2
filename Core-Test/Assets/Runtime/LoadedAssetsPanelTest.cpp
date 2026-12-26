@@ -109,7 +109,8 @@ namespace
 {
 const ui::SLoadedAssetRow* FindRow (const std::vector<ui::SLoadedAssetRow>& Rows, HAsset Slot)
 {
-	const auto it = std::find_if(Rows.begin(), Rows.end(), [&] (const ui::SLoadedAssetRow& Row) { return Row.Slot == Slot; });
+	const auto it =
+		std::find_if(Rows.begin(), Rows.end(), [&] (const ui::SLoadedAssetRow& Row) { return Row.Slot == Slot; });
 	return it != Rows.end() ? &*it : nullptr;
 }
 
@@ -170,7 +171,11 @@ public:
 	}
 
 	// The same; InWindow runs in the panel's window before the panel draws it (to open one of its nodes).
-	int DrawFrame (ui::CLoadedAssetsPanel& Panel, CStreamableManager* Manager, bool& bOpen, TFunctionRef<void ()> InWindow)
+	int DrawFrame (
+		ui::CLoadedAssetsPanel& Panel,
+		CStreamableManager* Manager,
+		bool& bOpen,
+		TFunctionRef<void()> InWindow)
 	{
 		ImGui::NewFrame();
 		ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
@@ -207,7 +212,8 @@ TEST(LoadedAssetsPanelTest, TheModelListsEverySlotWithItsTypesCountsBytesVersion
 	world.AddAsset(alpha, test::STestAssetTypes::BlobIndex, { "alpha" }, EChunkCodec::None, blobType);
 	world.AddAsset(beta, test::STestAssetTypes::BlobIndex, { "beta, a longer text" }, EChunkCodec::None, blobType);
 	world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "gamma" }, EChunkCodec::None, blobType);
-	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", TestGuid(1u).ToString()) });
+	world.AddAsset(
+		owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", TestGuid(1u).ToString()) });
 	world.Catalog.AddHardDependency(owner, alpha);
 	world.Provider.SetFailed(broken, "the test builder refuses it");
 
@@ -219,7 +225,9 @@ TEST(LoadedAssetsPanelTest, TheModelListsEverySlotWithItsTypesCountsBytesVersion
 	set.Preload(std::span<const SAssetId64>(&beta, 1u));
 	ASSERT_TRUE(world.Get().PumpUntil([&]
 	{
-		return std::all_of(world.Handles.begin(), world.Handles.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); })
+		return std::all_of(
+			world.Handles.begin(), world.Handles.end(),
+			[] (const CStreamableHandle& Handle) { return Handle.IsComplete(); })
 			&& set.IsComplete();
 	}, 10.0));
 	world.Pump();
@@ -262,7 +270,8 @@ TEST(LoadedAssetsPanelTest, TheModelListsEverySlotWithItsTypesCountsBytesVersion
 	EXPECT_EQ(a->Bytes, GetCpuDataPool(world.Get()).GetCharge(alphaSlot));
 	EXPECT_GE(a->Bytes, 5u) << "at least its text";
 	EXPECT_EQ(a->ContentVersion, 1u);
-	EXPECT_TRUE(a->FirstRequester.EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", requestLine).View())) << a->FirstRequester.CStr();
+	EXPECT_TRUE(a->FirstRequester.EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", requestLine).View()))
+		<< a->FirstRequester.CStr();
 	EXPECT_TRUE(a->Error.IsEmpty());
 	EXPECT_FALSE(a->bReload);
 	const ui::SLoadedAssetRow* o = FindRow(rows, ownerSlot);
@@ -295,9 +304,11 @@ TEST(LoadedAssetsPanelTest, TheModelListsEverySlotWithItsTypesCountsBytesVersion
 	model.Refresh(world.Get());
 	EXPECT_EQ(model.GetStats().SyncLoadsInGameplay, 3u);
 	ASSERT_EQ(model.GetSyncLoadLocations().size(), 2u);
-	EXPECT_TRUE(model.GetSyncLoadLocations()[0].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", repeatedLine).View()))
+	EXPECT_TRUE(
+		model.GetSyncLoadLocations()[0].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", repeatedLine).View()))
 		<< model.GetSyncLoadLocations()[0].CStr();
-	EXPECT_TRUE(model.GetSyncLoadLocations()[1].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", laterLine).View()))
+	EXPECT_TRUE(
+		model.GetSyncLoadLocations()[1].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", laterLine).View()))
 		<< model.GetSyncLoadLocations()[1].CStr();
 	EXPECT_EQ(model.GetLiveCount(), 4u) << "loading what is loaded makes no slot";
 
@@ -386,7 +397,8 @@ TEST(LoadedAssetsPanelTest, TheRequestsShowTheirPrimaryAssetsBundlesAndWhatThese
 	EXPECT_EQ(changed.Bundles, (std::vector<FString> { "World" }));
 	EXPECT_EQ(changed.Assets, 2u);
 	EXPECT_EQ(changed.Leaving, 1u);
-	EXPECT_TRUE(changed.Requester.EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", rifleLine).View())) << changed.Requester.CStr();
+	EXPECT_TRUE(changed.Requester.EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", rifleLine).View()))
+		<< changed.Requester.CStr();
 
 	const std::vector<ui::SLoadedAssetRequestEntry> entries = model.DescribeRequestEntries(2u);
 	ASSERT_EQ(entries.size(), 3u);
@@ -409,7 +421,8 @@ TEST(LoadedAssetsPanelTest, TheRequestsShowTheirPrimaryAssetsBundlesAndWhatThese
 		ui::CLoadedAssetsPanel panel;
 		bool bOpen = true;
 		const int closed = frames.DrawFrame(panel, &world.Get(), bOpen);
-		(void)frames.DrawFrame(panel, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
+		(void)frames.DrawFrame(
+			panel, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
 		(void)frames.DrawFrame(panel, &world.Get(), bOpen, [&changed]
 		{
 			if (ImGui::BeginChild("##requests"))
@@ -429,7 +442,8 @@ TEST(LoadedAssetsPanelTest, TheRequestsShowTheirPrimaryAssetsBundlesAndWhatThese
 		CImGuiFrames otherFrames;
 		ui::CLoadedAssetsPanel other;   // the same window with every node closed
 		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen);
-		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
+		(void)otherFrames.DrawFrame(
+			other, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
 		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen);
 		const int withoutAssets = otherFrames.DrawFrame(other, &world.Get(), bOpen);
 		EXPECT_GT(still, withoutAssets) << "its assets are listed though it is the second request now";
@@ -469,7 +483,9 @@ TEST(LoadedAssetsPanelTest, RetryIsOfferedOnAFailedSlotWithABuildProviderAndLeav
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&undecodable, 1u)));
 	ASSERT_TRUE(world.Get().PumpUntil([&]
 	{
-		return std::all_of(world.Handles.begin(), world.Handles.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
+		return std::all_of(
+			world.Handles.begin(), world.Handles.end(),
+			[] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
 	}, 10.0));
 	world.Pump();
 	const HAsset brokenSlot = world.Table.Find(broken);
@@ -510,7 +526,8 @@ TEST(LoadedAssetsPanelTest, ARetryThatTimesOutStopsALoadNothingElseHoldsAndLeave
 	world.Provider.SetFailed(held, "the test builder refuses it");
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&loose, 1u)));
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&held, 1u)));
-	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete() && world.Handles[1].IsComplete(); }, 10.0));
+	ASSERT_TRUE(
+		world.Get().PumpUntil([&] { return world.Handles[0].IsComplete() && world.Handles[1].IsComplete(); }, 10.0));
 	world.Handles.erase(world.Handles.begin());   // the loose one's request goes: its Failed slot stays, held by nothing
 	world.Pump();
 	const HAsset looseSlot = world.Table.Find(loose);
@@ -527,7 +544,8 @@ TEST(LoadedAssetsPanelTest, ARetryThatTimesOutStopsALoadNothingElseHoldsAndLeave
 	ASSERT_TRUE(model.CanRetry(looseSlot));
 	ASSERT_TRUE(model.CanRetry(heldSlot));
 	constexpr double TimeoutSeconds = 0.05;
-	EXPECT_EQ(model.Retry(looseSlot, TimeoutSeconds), EAssetState::Registered) << "nothing else held it: its load stopped";
+	EXPECT_EQ(model.Retry(looseSlot, TimeoutSeconds), EAssetState::Registered)
+		<< "nothing else held it: its load stopped";
 	EXPECT_FALSE(world.Table.IsLive(looseSlot));
 	const EAssetState heldState = model.Retry(heldSlot, TimeoutSeconds);
 	EXPECT_EQ(heldState, EAssetState::Building) << ui::GetAssetStateName(heldState).CStr();
@@ -597,8 +615,9 @@ TEST(LoadedAssetsPanelTest, AManagerThatWentIsNotReadAgainAndASelectionDoesNotCa
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&other, 1u)));
 	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
 	const HAsset secondSlot = world.Table.Find(other);
-	std::printf("[loaded assets] first slot %u/%u, second slot %u/%u\n", firstSlot.Index, firstSlot.Generation, secondSlot.Index,
-		secondSlot.Generation);
+	std::printf(
+		"[loaded assets] first slot %u/%u, second slot %u/%u\n", firstSlot.Index, firstSlot.Generation,
+		secondSlot.Index, secondSlot.Generation);
 	model.Refresh(world.Get());
 	EXPECT_TRUE(model.HasManager());
 	EXPECT_FALSE(model.GetSelection().IsValid()) << "a selection never carries over to another manager";
@@ -617,26 +636,34 @@ TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNam
 	const EAssetTypeIndex dataAsset = world.Types.Registry.Register(GetDataAssetType().GetInfo());
 	const EAssetTypeIndex dataTable = world.Types.Registry.Register(GetDataTableType().GetInfo());
 	const EAssetTypeIndex inputAction = world.Types.Registry.Register(GetInputActionType().GetInfo());
-	ASSERT_TRUE(world.Types.Registry.IsValid(dataAsset) && world.Types.Registry.IsValid(dataTable) && world.Types.Registry.IsValid(inputAction));
-	ASSERT_NE(dataAsset, EAssetTypeIndex::DataAsset) << "this manager's registry has indices of its own, so the view may not ask the process-wide one";
+	ASSERT_TRUE(
+		world.Types.Registry.IsValid(dataAsset) && world.Types.Registry.IsValid(dataTable)
+		&& world.Types.Registry.IsValid(inputAction));
+	ASSERT_NE(dataAsset, EAssetTypeIndex::DataAsset)
+		<< "this manager's registry has indices of its own, so the view may not ask the process-wide one";
 
 	const auto build = [] (const IAssetBuilder& Builder, test::datatypes::CFakeBuildContext& Context)
 	{
 		const std::optional<std::vector<uint8>> header = test::datatypes::BuildHeader(Builder, Context);
 		EXPECT_TRUE(header.has_value()) << Context.Describe().CStr();
-		return header ? FString(FStringView(reinterpret_cast<const char*>(header->data()), static_cast<uint32>(header->size()))) : FString();
+		return header
+			? FString(FStringView(reinterpret_cast<const char*>(header->data()), static_cast<uint32>(header->size())))
+			: FString();
 	};
 	const SAssetId64 simple = TestId(21u);
-	test::datatypes::CFakeBuildContext simpleContext("$type: H6Test.Simple\nValue: 3\nText: Текст\n", "/Project/Panel/Simple.frt", TestGuid(21u),
-		types.Simple);
+	test::datatypes::CFakeBuildContext simpleContext(
+		"$type: H6Test.Simple\nValue: 3\nText: Текст\n", "/Project/Panel/Simple.frt", TestGuid(21u), types.Simple);
 	world.AddAsset(simple, dataAsset, { build(GetDataAssetBuilder(), simpleContext) }, EChunkCodec::None, types.Simple);
 	const SAssetId64 waiting = TestId(22u);
-	test::datatypes::CFakeBuildContext waitingContext("$type: H6Test.Simple\nValue: 5\n", "/Project/Panel/Waiting.frt", TestGuid(22u), types.Simple);
-	world.AddAsset(waiting, dataAsset, { build(GetDataAssetBuilder(), waitingContext) }, EChunkCodec::None, types.Simple);
+	test::datatypes::CFakeBuildContext waitingContext(
+		"$type: H6Test.Simple\nValue: 5\n", "/Project/Panel/Waiting.frt", TestGuid(22u), types.Simple);
+	world.AddAsset(
+		waiting, dataAsset, { build(GetDataAssetBuilder(), waitingContext) }, EChunkCodec::None, types.Simple);
 	world.Provider.SetBuilding(waiting, test::CFakeBuildProvider::Held);
 	const SAssetId64 table = TestId(23u);
 	const reflect::TypeId tableType = reflect::core_types::Get().DataTable;
-	test::datatypes::CFakeBuildContext tableContext("$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  Heavy: { Damage: 40 }\n  Light: { Damage: 12 }\n",
+	test::datatypes::CFakeBuildContext tableContext(
+		"$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  Heavy: { Damage: 40 }\n  Light: { Damage: 12 }\n",
 		"/Project/Panel/Ammo.frt", TestGuid(23u), tableType, types.PodRow);
 	world.AddAsset(table, dataTable, { build(GetDataTableBuilder(), tableContext) }, EChunkCodec::None, tableType);
 	world.Catalog.Add(table, dataTable, tableType, "/Project/Panel/Ammo.frt", types.PodRow);
@@ -644,8 +671,8 @@ TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNam
 	world.AddAsset(blob, test::STestAssetTypes::BlobIndex, { "a test blob" });
 	const SAssetId64 action = TestId(25u);
 	const reflect::TypeId actionType = reflect::core_types::Get().InputAction;
-	test::datatypes::CFakeBuildContext actionContext("$type: frt.InputAction\n$version: 2\nKind: Axis\n", "/Project/Panel/IA_Fly.frt", TestGuid(25u),
-		actionType);
+	test::datatypes::CFakeBuildContext actionContext(
+		"$type: frt.InputAction\n$version: 2\nKind: Axis\n", "/Project/Panel/IA_Fly.frt", TestGuid(25u), actionType);
 	world.AddAsset(action, inputAction, { build(GetDataAssetBuilder(), actionContext) }, EChunkCodec::None, actionType);
 
 	const SAssetId64 loaded[] = { simple, table, blob, action };
@@ -734,19 +761,33 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 
 	const auto build = [&] (FStringView Body, FStringView Path, uint32 N)
 	{
-		test::datatypes::CFakeBuildContext context(FString::Format("$type: frt.Material\n$version: 4\n{}", Body).View(), Path, TestGuid(N), dataType);
+		test::datatypes::CFakeBuildContext context(
+			FString::Format("$type: frt.Material\n$version: 4\n{}", Body).View(), Path, TestGuid(N), dataType);
 		const std::optional<std::vector<uint8>> header = test::datatypes::BuildHeader(GetMaterialBuilder(), context);
 		EXPECT_TRUE(header.has_value()) << context.Describe().CStr();
-		return header ? FString(FStringView(reinterpret_cast<const char*>(header->data()), static_cast<uint32>(header->size()))) : FString();
+		return header
+			? FString(FStringView(reinterpret_cast<const char*>(header->data()), static_cast<uint32>(header->size())))
+			: FString();
 	};
 	const SAssetId64 texture = TestId(51u);
 	world.Catalog.Add(texture, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Panel/Камінь.png");
 	const SAssetId64 rock = TestId(52u);
-	world.AddAsset(rock, materialType, { build(FString::Format("albedo: {{ texture: {{ $asset: {}, path: /Project/Panel/Камінь.png }} }}\n"
-		"roughness: 0.25\nalpha: {{ mode: mask }}\n", TestGuid(51u).ToString()).View(), "/Project/Panel/Rock.frt", 52u) }, EChunkCodec::None, dataType);
+	world.AddAsset(
+		rock, materialType,
+		{
+			build(
+				FString::Format(
+					"albedo: {{ texture: {{ $asset: {}, path: /Project/Panel/Камінь.png }} }}\n"
+					"roughness: 0.25\nalpha: {{ mode: mask }}\n",
+					TestGuid(51u).ToString()).View(),
+				"/Project/Panel/Rock.frt", 52u)
+		},
+		EChunkCodec::None, dataType);
 	world.Catalog.Add(rock, materialType, dataType, "/Project/Panel/Rock.frt");
 	const SAssetId64 waiting = TestId(53u);
-	world.AddAsset(waiting, materialType, { build("metallic: 1\n", "/Project/Panel/Waiting.frt", 53u) }, EChunkCodec::None, dataType);
+	world.AddAsset(
+		waiting, materialType, { build("metallic: 1\n", "/Project/Panel/Waiting.frt", 53u) }, EChunkCodec::None,
+		dataType);
 	world.Catalog.Add(waiting, materialType, dataType, "/Project/Panel/Waiting.frt");
 	world.Provider.SetBuilding(waiting, test::CFakeBuildProvider::Held);
 
@@ -771,9 +812,13 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	model.Refresh(world.Get());
 	EXPECT_EQ(model.DescribeSlot(rockSlot).AssetType, "frt.Material");
 	// M9a (piece V9): then its textures by id and mount path, and the leaves its payload holds away from SMaterial's defaults.
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}\ntextures: albedo.texture {:016x} "
-		"/Project/Panel/Камінь.png\nleaves away from SMaterial's defaults (0100a; the present mask is not kept past Decode): albedo.texture, roughness, "
-		"alpha.mode", rockPayload->Name, world.Table.GetContentVersion(rockSlot), texture.Value));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format(
+			"frt.Material: payload '{}' at content version {}\ntextures: albedo.texture {:016x} "
+			"/Project/Panel/Камінь.png\nleaves away from SMaterial's defaults (0100a; the present mask is not kept past Decode): albedo.texture, roughness, "
+			"alpha.mode",
+			rockPayload->Name, world.Table.GetContentVersion(rockSlot), texture.Value));
 	ASSERT_EQ(model.GetPayloadLinks().size(), 1u) << "its texture, linked";
 	EXPECT_EQ(model.GetPayloadLinks()[0].Role, "albedo.texture");
 	EXPECT_EQ(model.GetPayloadLinks()[0].Id, texture);
@@ -788,7 +833,8 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 
 	// The texture renamed (its record's mount path moved) while the material stays selected, the material's payload untouched: the
 	// note and the link name it as the catalog does now (piece V9's refix: a link's name is read again at every Refresh).
-	const FString renamedNote = FString(model.GetPayloadNote()).Replace("/Project/Panel/Камінь.png", "/Project/Panel/Moved.png");
+	const FString renamedNote =
+		FString(model.GetPayloadNote()).Replace("/Project/Panel/Камінь.png", "/Project/Panel/Moved.png");
 	world.Catalog.Add(texture, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Panel/Moved.png");
 	model.Refresh(world.Get());
 	EXPECT_EQ(FString(model.GetPayloadNote()), renamedNote);
@@ -801,8 +847,10 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	// A material still building: its slot serves the placeholder, which the note says, with the placeholder's fields.
 	model.Select(waitingSlot);
 	model.Refresh(world.Get());
-	EXPECT_TRUE(FString(model.GetPayloadNote()).StartsWith(FString::Format("handles get the placeholder ({}); frt.Material: payload ",
-		ui::GetAssetStateName(world.StateOf(waitingSlot))).View())) << FString(model.GetPayloadNote()).CStr();
+	EXPECT_TRUE(FString(model.GetPayloadNote()).StartsWith(FString::Format(
+		"handles get the placeholder ({}); frt.Material: payload ",
+		ui::GetAssetStateName(world.StateOf(waitingSlot))).View()))
+		<< FString(model.GetPayloadNote()).CStr();
 
 	// Once it loads, its fields show.
 	world.Provider.Finish(waiting);
@@ -811,8 +859,12 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	model.Refresh(world.Get());
 	const auto* const waitingPayload = static_cast<const graphics::SMaterial*>(world.Table.GetPayload(waitingSlot));
 	ASSERT_NE(waitingPayload, nullptr);
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}\ntextures: none\nleaves away from "
-		"SMaterial's defaults (00004; the present mask is not kept past Decode): metallic", waitingPayload->Name, world.Table.GetContentVersion(waitingSlot)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format(
+			"frt.Material: payload '{}' at content version {}\ntextures: none\nleaves away from "
+			"SMaterial's defaults (00004; the present mask is not kept past Decode): metallic",
+			waitingPayload->Name, world.Table.GetContentVersion(waitingSlot)));
 	EXPECT_TRUE(model.GetPayloadLinks().empty());
 	ASSERT_TRUE(model.DescribePayload(fields));
 	EXPECT_TRUE(Fields(fields).Contains("metallic=1;")) << Fields(fields).CStr();
@@ -828,7 +880,8 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	{
 		EXPECT_GT(frames.DrawFrame(panel, &world.Get(), bOpen), 0) << frame;
 	}
-	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Material: payload ")) << FString(panel.GetModel().GetPayloadNote()).CStr();
+	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Material: payload "))
+		<< FString(panel.GetModel().GetPayloadNote()).CStr();
 	EXPECT_NE(panel.GetModel().GetPayloadAccess(), nullptr);
 #endif
 #endif
@@ -858,7 +911,9 @@ TEST(LoadedAssetsPanelTest, TheWindowDrawsWithAndWithoutAManagerAndHoldsNothingA
 		for (uint32 i = 0u; i < 300u; ++i)
 		{
 			ids.push_back(TestId(100u + i));
-			world.AddAsset(ids.back(), test::STestAssetTypes::BlobIndex, { FString::Format("blob {}", i) }, EChunkCodec::None, blobType);
+			world.AddAsset(
+				ids.back(), test::STestAssetTypes::BlobIndex, { FString::Format("blob {}", i) }, EChunkCodec::None,
+				blobType);
 		}
 		world.Provider.SetFailed(ids[7], "the test builder refuses it");
 		CLoadSet set("World:Draw");
@@ -901,6 +956,7 @@ namespace
 constexpr double TextureWaitSeconds = 10.0;
 constexpr uint32 GpuTexturesColumn = 1u;   // SlotTable.h: CpuData 0, GpuTextures 1
 
+
 /**
  * The test world with the texture runtime the renderer sets up (M8 decision 5), as GpuTexturePoolTest's: frt.Texture in the
  * world's type registry, the pool over the fake device registered with the manager, attached to its dispatcher and installed,
@@ -911,7 +967,11 @@ class CPanelTextureWorld
 {
 public:
 	CPanelTextureWorld ()
-		: World(test::SStreamableWorldDesc { .Mode = test::CFakeIoBackend::EMode::ManualStep, .bProvider = true, .Name = "LoadedAssetsTexture" })
+		: World(test::SStreamableWorldDesc {
+			.Mode = test::CFakeIoBackend::EMode::ManualStep,
+			.bProvider = true,
+			.Name = "LoadedAssetsTexture"
+		})
 	{
 		TextureIndex = World.Types.Registry.Register(GetTextureAssetType().GetInfo());
 		Pool.Initialize(Device);
@@ -943,7 +1003,7 @@ public:
 	}
 
 	// Completes the fake's reads (no GPU tick) until Done holds; false after the deadline.
-	bool ReadUntil (TFunctionRef<bool ()> Done)
+	bool ReadUntil (TFunctionRef<bool()> Done)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(TextureWaitSeconds);
 		while (!Done())
@@ -969,33 +1029,44 @@ public:
 	int DeviceToken = 0;
 };
 
+
 // The pool's line of a texture slot's view.
 FString PoolLine (FStringView States, FStringView Srv, uint64 Bytes)
 {
 	return FString::Format("GpuTextures: {}; {}; {} bytes charged", States, Srv, Bytes);
 }
 
+
 // A GpuTextures pool installed after a texture finalized: it never admitted it, so it holds no entry for it.
 class CStubTexturePool final : public ITexturePool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "GpuTextures"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return ~0ull; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return 0u; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
-	void Admit (HAsset /*Owner*/, SIssueOrder /*Order*/, const graphics::STexture& /*Desc*/, std::span<const SCookedTextureMip> /*Mips*/,
-		std::vector<SAssetHeapBlock>&& /*Bulk*/) override {}
-	void Remove (HAsset /*Owner*/) override {}
-	void CancelReplacement (HAsset /*Owner*/) override {}
-	[[nodiscard]] STexturePoolSlotState GetSlotState (HAsset /*Owner*/) const override { return {}; }
-	[[nodiscard]] STexturePoolStats GetStats () const override { return {}; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "GpuTextures"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return ~0ull; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return 0u; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
+
+	virtual void Admit (
+		HAsset /*Owner*/,
+		SIssueOrder /*Order*/,
+		const graphics::STexture& /*Desc*/,
+		std::span<const SCookedTextureMip> /*Mips*/,
+		std::vector<SAssetHeapBlock>&& /*Bulk*/) override
+	{}
+
+	virtual void Remove (HAsset /*Owner*/) override {}
+	virtual void CancelReplacement (HAsset /*Owner*/) override {}
+	[[nodiscard]] virtual STexturePoolSlotState GetSlotState (HAsset /*Owner*/) const override { return {}; }
+	[[nodiscard]] virtual STexturePoolStats GetStats () const override { return {}; }
 };
 }
 #endif
 
-TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueuedToPublishedAndAReloadShowsItsOwnersEntry)
+TEST(
+	LoadedAssetsPanelTest,
+	ATextureSlotShowsItsPayloadAndThePoolsStateFromQueuedToPublishedAndAReloadShowsItsOwnersEntry)
 {
 #if defined(FRT_HEADLESS)
 	GTEST_SKIP() << "Headless builds compile no GpuTextures pool";
@@ -1025,11 +1096,16 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	// The slot's charges: its GPU footprint and, in the CpuData column, its CPU bytes (M9a decision 23: every slot's).
 	const uint64 cpuBytes = world.World.Table.GetResidentBytes(slot, CpuDataPoolColumn);
 	EXPECT_GT(cpuBytes, 0u) << "its payload's TLSF bytes";
-	EXPECT_EQ(row.Bytes, world.World.Table.GetResidentBytes(slot, GpuTexturesColumn) + cpuBytes) << "the slot's charges";
+	EXPECT_EQ(row.Bytes, world.World.Table.GetResidentBytes(slot, GpuTexturesColumn) + cpuBytes)
+		<< "the slot's charges";
 	EXPECT_EQ(row.Bytes, first.Plan.FootprintBytes + cpuBytes);
-	const FString firstLine = FString::Format("frt.Texture: 256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.027, 0.250, 0.500, 1.000); {} tight bytes, "
-		"{} footprint bytes", first.Plan.TightBytes, first.Plan.FootprintBytes);
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, PoolLine("queued", "no SRV", first.Plan.FootprintBytes)));
+	const FString firstLine = FString::Format(
+		"frt.Texture: 256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.027, 0.250, 0.500, 1.000); {} tight bytes, "
+		"{} footprint bytes",
+		first.Plan.TightBytes, first.Plan.FootprintBytes);
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format("{}\n{}", firstLine, PoolLine("queued", "no SRV", first.Plan.FootprintBytes)));
 	std::vector<ui::SLoadedAssetField> fields;
 	EXPECT_FALSE(model.DescribePayload(fields)) << "a texture's payload has no reflected fields";
 	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
@@ -1038,7 +1114,9 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	world.Tick();
 	ASSERT_TRUE(world.Pool.GetSlotState(slot).bWritten);
 	model.Refresh(world.World.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, PoolLine("written", "no SRV", first.Plan.FootprintBytes)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format("{}\n{}", firstLine, PoolLine("written", "no SRV", first.Plan.FootprintBytes)));
 
 	// Reported, then published by the next tick: its SRV.
 	ASSERT_EQ(world.World.Fake.CompleteAll(), 1u);
@@ -1049,8 +1127,11 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	ASSERT_EQ(world.World.Table.GetContentVersion(slot), contentVersion);
 	ASSERT_EQ(world.World.Table.GetPayload(slot), payload);
 	model.Refresh(world.World.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, PoolLine("published", FString::Format("SRV {}", firstSrv).View(),
-		first.Plan.FootprintBytes)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format(
+			"{}\n{}", firstLine,
+			PoolLine("published", FString::Format("SRV {}", firstSrv).View(), first.Plan.FootprintBytes)));
 	std::printf("[loaded assets] texture view:\n%s\n", FString(model.GetPayloadNote()).CStr());
 
 	// A reload (decision 19): the shadow's texture is admitted as the owner's replacement, the owner's still published.
@@ -1059,7 +1140,8 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	world.World.Republish(id);
 	world.World.Catalog.MarkChanged(id);
 	world.World.Pump();
-	ASSERT_TRUE(world.ReadUntil([&] { return world.Pool.GetSlotState(slot).bQueued; })) << "the shadow finalized and was admitted for its owner";
+	ASSERT_TRUE(world.ReadUntil([&] { return world.Pool.GetSlotState(slot).bQueued; }))
+		<< "the shadow finalized and was admitted for its owner";
 	model.Refresh(world.World.Get());
 	HAsset shadow;
 	for (uint32 i = 0u; i < model.GetRowCount(); ++i)
@@ -1072,15 +1154,22 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	ASSERT_TRUE(shadow.IsValid()) << "the reload's shadow is listed";
 	const uint64 bothCharged = first.Plan.FootprintBytes + next.Plan.FootprintBytes;
 	const FString bothLine = PoolLine("queued, published", FString::Format("SRV {}", firstSrv).View(), bothCharged);
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, bothLine)) << "the owner's view: its replacement queued";
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, bothLine))
+		<< "the owner's view: its replacement queued";
 	model.Select(shadow);
 	model.Refresh(world.World.Get());
-	const FString nextLine = FString::Format("frt.Texture: 128x64, 8 mip(s), Srgb, Rgba8Unorm, mean colour (0.031, 0.250, 0.500, 1.000); {} tight bytes, "
-		"{} footprint bytes", next.Plan.TightBytes, next.Plan.FootprintBytes);
-	std::printf("[loaded assets] a reload's shadow (%s):\n%s\n", ui::GetAssetStateName(world.World.StateOf(shadow)).CStr(),
+	const FString nextLine = FString::Format(
+		"frt.Texture: 128x64, 8 mip(s), Srgb, Rgba8Unorm, mean colour (0.031, 0.250, 0.500, 1.000); {} tight bytes, "
+		"{} footprint bytes",
+		next.Plan.TightBytes, next.Plan.FootprintBytes);
+	std::printf(
+		"[loaded assets] a reload's shadow (%s):\n%s\n", ui::GetAssetStateName(world.World.StateOf(shadow)).CStr(),
 		FString(model.GetPayloadNote()).CStr());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{} (a reload of slot {}: the pool holds its texture as that slot's replacement)\n{}", nextLine,
-		slot.Index, bothLine));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format(
+			"{} (a reload of slot {}: the pool holds its texture as that slot's replacement)\n{}", nextLine, slot.Index,
+			bothLine));
 
 	// The swap, the replacement written and published: the owner's view is the new texture's, its old charge gone.
 	model.Select(slot);
@@ -1092,8 +1181,11 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	ASSERT_NE(nextSrv, firstSrv);
 	model.Refresh(world.World.Get());
 	EXPECT_FALSE(world.World.Table.IsLive(shadow)) << "the shadow went with the swap";
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", nextLine, PoolLine("published", FString::Format("SRV {}", nextSrv).View(),
-		next.Plan.FootprintBytes)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format(
+			"{}\n{}", nextLine,
+			PoolLine("published", FString::Format("SRV {}", nextSrv).View(), next.Plan.FootprintBytes)));
 
 	// The window draws the texture's view, the swatch and the pool's figures, frame after frame.
 	CImGuiFrames frames;
@@ -1104,7 +1196,8 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	{
 		EXPECT_GT(frames.DrawFrame(panel, &world.World.Get(), bOpen), 0) << frame;
 	}
-	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Texture: 128x64")) << FString(panel.GetModel().GetPayloadNote()).CStr();
+	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Texture: 128x64"))
+		<< FString(panel.GetModel().GetPayloadNote()).CStr();
 	const STexturePoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.ResidentCount, 1u);
 	EXPECT_EQ(stats.Replaced, 1u);
@@ -1140,8 +1233,12 @@ TEST(LoadedAssetsPanelTest, ATextureWhoseGpuWriteFailedIsShownFailedAndAnswersTh
 	model.Refresh(world.World.Get());
 	const EAssetState loading = world.World.StateOf(slot);
 	ASSERT_NE(loading, EAssetState::Ready);
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("placeholder ({}): frt.Texture's empty payload\nGpuTextures: no entry for it (the pool "
-		"admits a texture when it finalizes)", ui::GetAssetStateName(loading)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format(
+			"placeholder ({}): frt.Texture's empty payload\nGpuTextures: no entry for it (the pool "
+			"admits a texture when it finalizes)",
+			ui::GetAssetStateName(loading)));
 
 	ASSERT_TRUE(world.ReadUntil([&] { return world.World.Handles[0].IsComplete(); }));
 	ASSERT_FALSE(world.World.Handles[0].HasFailures());
@@ -1152,7 +1249,8 @@ TEST(LoadedAssetsPanelTest, ATextureWhoseGpuWriteFailedIsShownFailedAndAnswersTh
 	ASSERT_NE(newline, FStringView::NotFound);
 	const FString payloadLine(queuedNote.View().Left(newline));
 	EXPECT_TRUE(payloadLine.View().StartsWith("frt.Texture: 64x64, 7 mip(s), Srgb")) << payloadLine.CStr();
-	EXPECT_EQ(queuedNote, FString::Format("{}\n{}", payloadLine, PoolLine("queued", "no SRV", texture.Plan.FootprintBytes)));
+	EXPECT_EQ(
+		queuedNote, FString::Format("{}\n{}", payloadLine, PoolLine("queued", "no SRV", texture.Plan.FootprintBytes)));
 
 	// Issued, then its write fails; the manager's CPU tick takes the report in and the pool fails the texture: its entry stays
 	// with nothing queued, written, published or charged, and the slot stays Ready. No checker yet (the pool makes it in
@@ -1172,7 +1270,8 @@ TEST(LoadedAssetsPanelTest, ATextureWhoseGpuWriteFailedIsShownFailedAndAnswersTh
 	}
 	EXPECT_EQ(failureLines, 1u) << "the pool's failure line";
 	model.Refresh(world.World.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", payloadLine, PoolLine("failed", "no SRV", 0u)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()), FString::Format("{}\n{}", payloadLine, PoolLine("failed", "no SRV", 0u)));
 
 	// The next GPU tick makes the checker (decision 18), whose SRV the failed texture answers from now on: named failed, the
 	// SRV named the checker's, nothing charged.
@@ -1183,8 +1282,10 @@ TEST(LoadedAssetsPanelTest, ATextureWhoseGpuWriteFailedIsShownFailedAndAnswersTh
 	ASSERT_EQ(checker->Name, FString("FRT failed texture"));
 	model.Refresh(world.World.Get());
 	std::printf("[loaded assets] a failed texture's view:\n%s\n", FString(model.GetPayloadNote()).CStr());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", payloadLine, PoolLine("failed", FString::Format("the checker's SRV {}",
-		checkerSrv).View(), 0u)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format(
+			"{}\n{}", payloadLine, PoolLine("failed", FString::Format("the checker's SRV {}", checkerSrv).View(), 0u)));
 #endif
 }
 
@@ -1196,7 +1297,8 @@ TEST(LoadedAssetsPanelTest, WithNoGpuPoolInstalledATextureSlotFailsAndItsViewSay
 	const EAssetTypeIndex textureType = world.Types.Registry.Register(GetTextureAssetType().GetInfo());
 	ASSERT_TRUE(world.Types.Registry.IsValid(textureType));
 	const SAssetId64 id = TestId(71u);
-	world.AddAsset(id, textureType, test::MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Linear, 3u).GetChunkTexts());
+	world.AddAsset(
+		id, textureType, test::MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Linear, 3u).GetChunkTexts());
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&id, 1u)));
 	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
 	const HAsset slot = world.Table.Find(id);
@@ -1206,7 +1308,9 @@ TEST(LoadedAssetsPanelTest, WithNoGpuPoolInstalledATextureSlotFailsAndItsViewSay
 	model.Refresh(world.Get());
 	EXPECT_EQ(model.DescribeSlot(slot).Error, "finalize failed: frt.Texture has no GPU pool in this host");
 #if FRT_WITH_EDITOR_DATA
-	EXPECT_EQ(FString(model.GetPayloadNote()), "placeholder (Failed): frt.Texture's empty payload\nGpuTextures: no GPU pool is installed in this host");
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		"placeholder (Failed): frt.Texture's empty payload\nGpuTextures: no GPU pool is installed in this host");
 #else
 	EXPECT_EQ(model.GetPayloadNote(), FStringView("payloads are shown where editor data is compiled"));
 #endif
@@ -1250,12 +1354,15 @@ TEST(LoadedAssetsPanelTest, ATextureFinalizedBeforeTheInstalledPoolWasInstalledH
 	}
 	world.Installed.emplace(world.Pool);
 	model.Refresh(world.World.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", payloadLine, PoolLine("queued", "no SRV", texture.Plan.FootprintBytes)));
+	EXPECT_EQ(
+		FString(model.GetPayloadNote()),
+		FString::Format("{}\n{}", payloadLine, PoolLine("queued", "no SRV", texture.Plan.FootprintBytes)));
 #endif
 }
 
 
 // ---------------- Meshes and models (M9a; piece V9) ----------------
+
 
 namespace
 {
@@ -1266,27 +1373,38 @@ namespace
 class CPanelGeometryPool final : public IGeometryPool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "GpuGeometry"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return ~0ull; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return 0u; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
-	void Admit (HAsset Owner, SIssueOrder /*Order*/, const SGeometryStreams& /*Streams*/) override { States[Key(Owner)].bAdmitted = true; }
-	void Remove (HAsset Owner) override { States.erase(Key(Owner)); }
-	void CancelReplacement (HAsset /*Owner*/) override {}
-	[[nodiscard]] SGeometryPoolSlotState GetSlotState (HAsset Owner) const override
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "GpuGeometry"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return ~0ull; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return 0u; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
+
+	virtual void Admit (HAsset Owner, SIssueOrder /*Order*/, const SGeometryStreams& /*Streams*/) override
+	{
+		States[Key(Owner)].bAdmitted = true;
+	}
+
+	virtual void Remove (HAsset Owner) override { States.erase(Key(Owner)); }
+	virtual void CancelReplacement (HAsset /*Owner*/) override {}
+
+	[[nodiscard]] virtual SGeometryPoolSlotState GetSlotState (HAsset Owner) const override
 	{
 		const auto it = States.find(Key(Owner));
 		return it != States.end() ? it->second : SGeometryPoolSlotState {};
 	}
-	[[nodiscard]] SGeometryPoolStats GetStats () const override { return {}; }
 
-	[[nodiscard]] static uint64 Key (HAsset Owner) noexcept { return (static_cast<uint64>(Owner.Generation) << 32u) | Owner.Index; }
+	[[nodiscard]] virtual SGeometryPoolStats GetStats () const override { return {}; }
+
+	[[nodiscard]] static uint64 Key (HAsset Owner) noexcept
+	{
+		return (static_cast<uint64>(Owner.Generation) << 32u) | Owner.Index;
+	}
 
 	std::map<uint64, SGeometryPoolSlotState> States;
 };
 }
+
 
 // M9a (piece V9; decisions 3, 21-25, 36): a mesh slot's view is its payload - counts, sections, bounds, the vertex and RT layouts,
 // its CPU bytes - and, last, the installed GpuGeometry pool's state for it, followed as the pool's state moves (admitted, used,
@@ -1335,13 +1453,21 @@ TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlo
 	ui::CLoadedAssetsModel panel;
 	panel.Select(meshSlot);
 	panel.Refresh(world.World.Get());
-	const FString cpu = FString::Format("{} CPU bytes (vertices {}, indices {}, RT {}, sections {})", 8u * assets::SVertexBytes + 12u * 4u + 8u * assets::SRtVertexBytes
-		+ sizeof(graphics::SMeshSection), 8u * assets::SVertexBytes, 12u * 4u, 8u * assets::SRtVertexBytes, sizeof(graphics::SMeshSection));
-	const FString payloadLine = FString::Format("frt.Mesh: 8 vertices, 12 indices, 1 section(s), bounds (0.000, 0.000, 0.000) .. (0.000, 0.000, 0.000); vertex layout "
-		"Vertex72 (72 bytes), RT stream Rt28 (28 bytes); {}\nsection 0: indices 0 +12, vertices 0 +8, material 0, area 0", cpu);
+	const FString cpu = FString::Format(
+		"{} CPU bytes (vertices {}, indices {}, RT {}, sections {})",
+		8u * assets::SVertexBytes + 12u * 4u + 8u * assets::SRtVertexBytes + sizeof(graphics::SMeshSection),
+		8u * assets::SVertexBytes, 12u * 4u, 8u * assets::SRtVertexBytes, sizeof(graphics::SMeshSection));
+	const FString payloadLine = FString::Format(
+		"frt.Mesh: 8 vertices, 12 indices, 1 section(s), bounds (0.000, 0.000, 0.000) .. (0.000, 0.000, 0.000); vertex layout "
+		"Vertex72 (72 bytes), RT stream Rt28 (28 bytes); {}\nsection 0: indices 0 +12, vertices 0 +8, material 0, area 0",
+		cpu);
 	std::printf("[loaded assets] mesh view:\n%s\n", FString(panel.GetPayloadNote()).CStr());
-	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 0 GPU use(s), not published (no GPU use: it has no buffer until a "
-		"model that names it is drawn); 0 GPU bytes charged; no SRVs", payloadLine));
+	EXPECT_EQ(
+		FString(panel.GetPayloadNote()),
+		FString::Format(
+			"{}\nGpuGeometry: admitted, 0 GPU use(s), not published (no GPU use: it has no buffer until a "
+			"model that names it is drawn); 0 GPU bytes charged; no SRVs",
+			payloadLine));
 	EXPECT_TRUE(panel.GetPayloadLinks().empty()) << "a mesh names no other slot";
 
 	// Used and published: the view follows the pool's state though the slot's payload, state and ContentVersion stay.
@@ -1353,18 +1479,39 @@ TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlo
 	state.IndexSrv = 7u;
 	state.RtVertexSrv = 8u;
 	panel.Refresh(world.World.Get());
-	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 1 GPU use(s), published from content version {}; 196608 GPU bytes "
-		"charged; index SRV 7, RT vertex SRV 8", payloadLine, state.PublishedContentVersion));
+	EXPECT_EQ(
+		FString(panel.GetPayloadNote()),
+		FString::Format(
+			"{}\nGpuGeometry: admitted, 1 GPU use(s), published from content version {}; 196608 GPU bytes "
+			"charged; index SRV 7, RT vertex SRV 8",
+			payloadLine, state.PublishedContentVersion));
 	state = SGeometryPoolSlotState { .bAdmitted = true, .Uses = 1u, .bQueued = true, .bFailed = true };
 	panel.Refresh(world.World.Get());
-	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 1 GPU use(s), queued, failed, not published; 0 GPU bytes charged; no "
-		"SRVs", payloadLine));
+	EXPECT_EQ(
+		FString(panel.GetPayloadNote()),
+		FString::Format(
+			"{}\nGpuGeometry: admitted, 1 GPU use(s), queued, failed, not published; 0 GPU bytes charged; no "
+			"SRVs",
+			payloadLine));
 	// Kept (M9b decision 8): published at zero uses, still charged, with its kept tick; a new kept tick rebuilds the line.
-	state = SGeometryPoolSlotState { .bAdmitted = true, .Uses = 0u, .bPublished = true, .PublishedContentVersion = 1u, .Bytes = 196608u, .IndexSrv = 7u,
-		.RtVertexSrv = 8u, .bKept = true, .KeptTick = 41u };
+	state = SGeometryPoolSlotState {
+		.bAdmitted = true,
+		.Uses = 0u,
+		.bPublished = true,
+		.PublishedContentVersion = 1u,
+		.Bytes = 196608u,
+		.IndexSrv = 7u,
+		.RtVertexSrv = 8u,
+		.bKept = true,
+		.KeptTick = 41u
+	};
 	panel.Refresh(world.World.Get());
-	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 0 GPU use(s), kept since tick 41, published from content version 1; "
-		"196608 GPU bytes charged; index SRV 7, RT vertex SRV 8", payloadLine));
+	EXPECT_EQ(
+		FString(panel.GetPayloadNote()),
+		FString::Format(
+			"{}\nGpuGeometry: admitted, 0 GPU use(s), kept since tick 41, published from content version 1; "
+			"196608 GPU bytes charged; index SRV 7, RT vertex SRV 8",
+			payloadLine));
 	state.KeptTick = 57u;
 	panel.Refresh(world.World.Get());
 	EXPECT_TRUE(panel.GetPayloadNote().Contains(", kept since tick 57, ")) << FString(panel.GetPayloadNote()).CStr();
@@ -1372,7 +1519,9 @@ TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlo
 	// No pool installed: the host has none; a pool installed after the mesh finalized: no entry for it.
 	installed.reset();
 	panel.Refresh(world.World.Get());
-	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: no GPU pool is installed in this host", payloadLine));
+	EXPECT_EQ(
+		FString(panel.GetPayloadNote()),
+		FString::Format("{}\nGpuGeometry: no GPU pool is installed in this host", payloadLine));
 	{
 		CPanelGeometryPool later;
 		CScopedGeometryPool scoped(later);
@@ -1405,18 +1554,23 @@ TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlo
 	EXPECT_EQ(links[1].Slot, transient->Materials[0].Handle);
 	EXPECT_EQ(links[1].State, EAssetState::Ready);
 	EXPECT_TRUE(panel.GetPayloadNote().StartsWith("frt.Model: mesh ")) << FString(panel.GetPayloadNote()).CStr();
-	EXPECT_TRUE(panel.GetPayloadNote().Contains("; 1 material(s)\nmaterial 0: ")) << FString(panel.GetPayloadNote()).CStr();
+	EXPECT_TRUE(panel.GetPayloadNote().Contains("; 1 material(s)\nmaterial 0: "))
+		<< FString(panel.GetPayloadNote()).CStr();
 	panel.Select(transient->Mesh.Handle);
 	panel.Refresh(world.World.Get());
 	EXPECT_TRUE(panel.GetPayloadNote().Contains("\nsection 7: ")) << FString(panel.GetPayloadNote()).CStr();
 	EXPECT_FALSE(panel.GetPayloadNote().Contains("\nsection 8: ")) << FString(panel.GetPayloadNote()).CStr();
-	EXPECT_TRUE(panel.GetPayloadNote().Contains("\n... and 2 more section(s)\nGpuGeometry: ")) << FString(panel.GetPayloadNote()).CStr();
+	EXPECT_TRUE(panel.GetPayloadNote().Contains("\n... and 2 more section(s)\nGpuGeometry: "))
+		<< FString(panel.GetPayloadNote()).CStr();
 
 	// The stats: one CpuData figure, every slot's CPU charge (decision 23; M9b decision 9), the mesh's among it.
 	EXPECT_EQ(panel.GetStats().CpuDataResidentBytes, GetCpuDataPool(world.World.Get()).GetResidentBytes());
-	EXPECT_GE(panel.GetStats().CpuDataResidentBytes, world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn)
-		+ world.World.Table.GetResidentBytes(modelSlot, CpuDataPoolColumn));
-	EXPECT_GT(world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn), 0u) << "the mesh's CPU bytes are charged though its pool is not CpuData";
+	EXPECT_GE(
+		panel.GetStats().CpuDataResidentBytes,
+		world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn)
+			+ world.World.Table.GetResidentBytes(modelSlot, CpuDataPoolColumn));
+	EXPECT_GT(world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn), 0u)
+		<< "the mesh's CPU bytes are charged though its pool is not CpuData";
 
 #if !defined(FRT_HEADLESS)
 	// The window draws a model's view with its links as buttons, and the pools' figures, frame after frame.

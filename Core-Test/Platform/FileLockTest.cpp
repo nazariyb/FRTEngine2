@@ -31,7 +31,10 @@ namespace
 {
 // Narrow text never becomes a path (Platform.h).
 template <typename T>
-concept CanLock = requires (const T& Path) { { platform::TryLockFileExclusive(Path, "x", nullptr) }; };
+concept CanLock = requires (const T& Path)
+{
+	{ platform::TryLockFileExclusive(Path, "x", nullptr) };
+};
 
 static_assert(CanLock<std::filesystem::path>);
 static_assert(!CanLock<const char*>);
@@ -48,7 +51,8 @@ int RunLockHolder (std::span<const FString> Arguments)
 	{
 		return 2;
 	}
-	const std::optional<platform::CExclusiveFileLock> lock = platform::TryLockFileExclusive(Arguments[0].ToPath(), Arguments[1], nullptr);
+	const std::optional<platform::CExclusiveFileLock> lock =
+		platform::TryLockFileExclusive(Arguments[0].ToPath(), Arguments[1], nullptr);
 	if (!lock.has_value())
 	{
 		return 1;
@@ -63,25 +67,23 @@ const bool bLockHolderRegistered = test::RegisterChildMode("file-lock-holder", &
 class FileLockTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Замок 锁 🔒 {}", GetCurrentProcessId()).ToPath() / "FileLock";
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Замок 锁 🔒 {}", GetCurrentProcessId()).ToPath() / "FileLock";
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		std::filesystem::remove(Dir.parent_path(), ec);
 	}
 
-	[[nodiscard]] std::filesystem::path File (FStringView Name) const
-	{
-		return Dir / Name.ToPath();
-	}
+	[[nodiscard]] std::filesystem::path File (FStringView Name) const { return Dir / Name.ToPath(); }
 
 	std::filesystem::path Dir;
 };
@@ -94,7 +96,8 @@ TEST_F(FileLockTest, TheHolderWritesItsTextAndTheFileGoesWithTheLock)
 	const std::filesystem::path path = File("Локальне 本地") / FStringView("Assets/Власник.lock").ToPath();
 	FString holder = "stale";
 	FString error = "stale";
-	std::optional<platform::CExclusiveFileLock> lock = platform::TryLockFileExclusive(path, "Pid=1\nExe=Тест.exe\n", &holder, &error);
+	std::optional<platform::CExclusiveFileLock> lock =
+		platform::TryLockFileExclusive(path, "Pid=1\nExe=Тест.exe\n", &holder, &error);
 	ASSERT_TRUE(lock.has_value()) << error.CStr();
 	EXPECT_TRUE(holder.IsEmpty());
 	EXPECT_TRUE(error.IsEmpty());
@@ -113,7 +116,8 @@ TEST_F(FileLockTest, TheHolderWritesItsTextAndTheFileGoesWithTheLock)
 
 	// And the destructor lets go the same way.
 	{
-		const std::optional<platform::CExclusiveFileLock> scoped = platform::TryLockFileExclusive(path, "scoped", nullptr);
+		const std::optional<platform::CExclusiveFileLock> scoped =
+			platform::TryLockFileExclusive(path, "scoped", nullptr);
 		ASSERT_TRUE(scoped.has_value());
 		EXPECT_TRUE(std::filesystem::exists(path));
 	}
@@ -123,24 +127,28 @@ TEST_F(FileLockTest, TheHolderWritesItsTextAndTheFileGoesWithTheLock)
 TEST_F(FileLockTest, ASecondLockIsRefusedAndReadsWhoHoldsIt)
 {
 	const std::filesystem::path path = File("Owner.lock");
-	std::optional<platform::CExclusiveFileLock> first = platform::TryLockFileExclusive(path, "Pid=1234\nExe=Редактор.exe\n", nullptr);
+	std::optional<platform::CExclusiveFileLock> first =
+		platform::TryLockFileExclusive(path, "Pid=1234\nExe=Редактор.exe\n", nullptr);
 	ASSERT_TRUE(first.has_value());
 
 	// Locks are per open: this process is refused like any other.
 	FString holder;
 	FString error;
 	const auto start = std::chrono::steady_clock::now();
-	const std::optional<platform::CExclusiveFileLock> second = platform::TryLockFileExclusive(path, "Pid=5678\n", &holder, &error);
+	const std::optional<platform::CExclusiveFileLock> second =
+		platform::TryLockFileExclusive(path, "Pid=5678\n", &holder, &error);
 	EXPECT_FALSE(second.has_value());
 	EXPECT_LT(std::chrono::steady_clock::now() - start, 400ms);   // a live holder is reported at once
 	EXPECT_EQ(holder, "Pid=1234\nExe=Редактор.exe\n");
 	EXPECT_TRUE(error.Contains("Owner.lock")) << error.CStr();
 
 	// The holder's text is unchanged by the attempt.
-	EXPECT_EQ(platform::ReadFileText(path, ETextFileEncoding::Raw).value_or("<unreadable>"), "Pid=1234\nExe=Редактор.exe\n");
+	EXPECT_EQ(
+		platform::ReadFileText(path, ETextFileEncoding::Raw).value_or("<unreadable>"), "Pid=1234\nExe=Редактор.exe\n");
 
 	first.reset();
-	const std::optional<platform::CExclusiveFileLock> third = platform::TryLockFileExclusive(path, "Pid=5678\n", &holder, &error);
+	const std::optional<platform::CExclusiveFileLock> third =
+		platform::TryLockFileExclusive(path, "Pid=5678\n", &holder, &error);
 	ASSERT_TRUE(third.has_value()) << error.CStr();
 	EXPECT_TRUE(holder.IsEmpty());
 	EXPECT_EQ(platform::ReadFileText(path, ETextFileEncoding::Raw).value_or("<unreadable>"), "Pid=5678\n");
@@ -184,7 +192,8 @@ TEST_F(FileLockTest, AFileLeftByAPowerCutIsTakenOver)
 	ASSERT_TRUE(platform::WriteFileBytes(path, stale.AsBytes()));
 
 	FString error;
-	const std::optional<platform::CExclusiveFileLock> lock = platform::TryLockFileExclusive(path, "Pid=7\n", nullptr, &error);
+	const std::optional<platform::CExclusiveFileLock> lock =
+		platform::TryLockFileExclusive(path, "Pid=7\n", nullptr, &error);
 	ASSERT_TRUE(lock.has_value()) << error.CStr();
 	EXPECT_EQ(platform::ReadFileText(path, ETextFileEncoding::Raw).value_or("<unreadable>"), "Pid=7\n");
 }
@@ -198,14 +207,20 @@ TEST_F(FileLockTest, ALockFreedWhileSomeoneReadsTheFileIsTakenOnceTheReaderClose
 	ASSERT_TRUE(first.has_value());
 
 	// A reader as ReadFileText opens it: sharing everything, so the holder is never blocked.
-	const HANDLE reader = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE reader = CreateFileW(
+		path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(reader, INVALID_HANDLE_VALUE);
 	first.reset();
-	std::thread closeLater([reader] { std::this_thread::sleep_for(100ms); CloseHandle(reader); });
+	std::thread closeLater([reader]
+	{
+		std::this_thread::sleep_for(100ms);
+		CloseHandle(reader);
+	});
 
 	FString error;
-	const std::optional<platform::CExclusiveFileLock> second = platform::TryLockFileExclusive(path, "second", nullptr, &error);
+	const std::optional<platform::CExclusiveFileLock> second =
+		platform::TryLockFileExclusive(path, "second", nullptr, &error);
 	closeLater.join();
 	ASSERT_TRUE(second.has_value()) << error.CStr();
 	EXPECT_EQ(platform::ReadFileText(path, ETextFileEncoding::Raw).value_or("<unreadable>"), "second");
@@ -247,8 +262,10 @@ TEST_F(FileLockTest, ALockHeldByAChildProcessGoesAwayWhenTheChildIsKilled)
 	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &startError)) << startError.CStr();
 
 	// Held: the file has the child's text.
-	EXPECT_TRUE(test::WaitUntil([&] { return platform::ReadFileText(path, ETextFileEncoding::Raw) == std::optional<FString>(text); }))
-		<< "the child never took the lock; its errors: " << child.ReadErrors().CStr();
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		return platform::ReadFileText(path, ETextFileEncoding::Raw) == std::optional<FString>(text);
+	})) << "the child never took the lock; its errors: " << child.ReadErrors().CStr();
 	ASSERT_TRUE(child.IsRunning());
 
 	FString holder;
@@ -259,7 +276,8 @@ TEST_F(FileLockTest, ALockHeldByAChildProcessGoesAwayWhenTheChildIsKilled)
 	EXPECT_FALSE(child.IsRunning());
 	EXPECT_FALSE(std::filesystem::exists(path));
 	FString error;
-	const std::optional<platform::CExclusiveFileLock> lock = platform::TryLockFileExclusive(path, "Pid=parent\n", &holder, &error);
+	const std::optional<platform::CExclusiveFileLock> lock =
+		platform::TryLockFileExclusive(path, "Pid=parent\n", &holder, &error);
 	ASSERT_TRUE(lock.has_value()) << error.CStr() << " / holder: " << holder.CStr();
 	EXPECT_EQ(platform::ReadFileText(path, ETextFileEncoding::Raw).value_or("<unreadable>"), "Pid=parent\n");
 }

@@ -28,6 +28,7 @@
 
 using namespace frt;
 
+
 namespace
 {
 constexpr double Tolerance = 1e-5;
@@ -66,8 +67,8 @@ TEST(ExtractLights, AppendsRatherThanReplacing)
 	// The caller owns the array and puts the sun and sky entries in first; those come from
 	// sky settings, not from any entity.
 	TArray<graphics::SLight> lights;
-	lights.Add(graphics::SLight{});
-	lights.Add(graphics::SLight{});
+	lights.Add(graphics::SLight {});
+	lights.Add(graphics::SLight {});
 
 	const EntityId e = SpawnAt(world, Vector3r(1, 0, 0));
 	world.Add<graphics::Comp_Light>(e);
@@ -387,6 +388,7 @@ TEST(ExtractPortals, DestroyedPortalDropsOut)
 // Mesh instances
 // ---------------------------------------------------------------------------------
 
+
 namespace
 {
 /**
@@ -405,6 +407,7 @@ EntityId SpawnMesh (CWorld& InWorld, const Vector3r& InTranslation, uint32 InSec
 	return e;
 }
 }
+
 
 TEST(ExtractMeshInstances, EmptyWorldAppendsNothing)
 {
@@ -750,10 +753,12 @@ TEST(ExtractMeshInstances, AReadyModelOfAnEmptyMeshIsExtractedButTheSceneMakesNo
 	ASSERT_TRUE(scene.FramesUntilDrawn(instances, 1u)) << "the model with triangles is drawn";
 	for (uint32 frame = 0u; frame < 4u; ++frame)
 	{
-		EXPECT_EQ(scene.Frame(instances).TlasInstances, 1u) << "frame " << frame << ": the empty mesh's model is never a TLAS instance";
+		EXPECT_EQ(scene.Frame(instances).TlasInstances, 1u)
+			<< "frame " << frame << ": the empty mesh's model is never a TLAS instance";
 	}
 	const assets::HAsset emptyModel = world.Get<graphics::Comp_RenderModel>(empty).Model.GetSlot();
-	const test::CGpuSceneTestAccess::SModelEntryView entry = test::CGpuSceneTestAccess::ModelEntry(scene.Scene, emptyModel);
+	const test::CGpuSceneTestAccess::SModelEntryView entry =
+		test::CGpuSceneTestAccess::ModelEntry(scene.Scene, emptyModel);
 	EXPECT_FALSE(entry.bPublished) << "no published buffers";
 	EXPECT_FALSE(entry.bBlas) << "no BLAS";
 	EXPECT_EQ(scene.Device.Sets.size(), 1u) << "one buffer set, the other model's: none was created for the empty mesh";
@@ -767,6 +772,7 @@ TEST(ExtractMeshInstances, AReadyModelOfAnEmptyMeshIsExtractedButTheSceneMakesNo
 // Read only (M9b decision 25)
 // ---------------------------------------------------------------------------------
 
+
 namespace
 {
 uint32 CountPools (const CWorld& InWorld)
@@ -776,6 +782,7 @@ uint32 CountPools (const CWorld& InWorld)
 	return count;
 }
 }
+
 
 // Over a const world: the pools the three read (Comp_WorldTransform, Comp_Light, Comp_Portal, Comp_RenderModel) all missing,
 // then only the transforms present. Each gives nothing, and the world keeps its pool count. Seen failing with SceneExtraction's
@@ -832,8 +839,8 @@ TEST(ToWorldMatrix, RoundTripsSTransformsWorldMatrix)
 	// structure takes the instance form directly, and raster object constants come from
 	// this conversion. If it is wrong, every rasterised object is silently misplaced.
 	const Vector3f translations[] = { { 0.0f, 0.0f, 0.0f }, { 1.0f, 2.0f, 3.0f }, { -5.0f, 0.5f, 9.0f } };
-	const Vector3f rotations[]    = { { 0.0f, 0.0f, 0.0f }, { 0.3f, 0.7f, 1.1f }, { -1.2f, 2.4f, -0.6f } };
-	const Vector3f scales[]       = { { 1.0f, 1.0f, 1.0f }, { 2.0f, 2.0f, 2.0f }, { 1.5f, 1.0f, 1.0f } };
+	const Vector3f rotations[] = { { 0.0f, 0.0f, 0.0f }, { 0.3f, 0.7f, 1.1f }, { -1.2f, 2.4f, -0.6f } };
+	const Vector3f scales[] = { { 1.0f, 1.0f, 1.0f }, { 2.0f, 2.0f, 2.0f }, { 1.5f, 1.0f, 1.0f } };
 
 	for (uint32 c = 0u; c < 3u; ++c)
 	{

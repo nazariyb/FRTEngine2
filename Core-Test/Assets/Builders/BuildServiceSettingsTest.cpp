@@ -76,6 +76,7 @@ struct SPartlyRelevantSettings
 };
 }
 
+
 FRT_DECLARE_TYPE(build_settings_test::SPartlyRelevantSettings, "SettingsTest.PartlyRelevantSettings");
 
 FRT_REFLECT_STRUCT(build_settings_test::SPartlyRelevantSettings, meta::ImporterSettings)
@@ -137,7 +138,9 @@ std::vector<uint8> MakePng (uint8 Seed)
 		b = (b + a) % 65521u;
 	}
 	const uint16 length = static_cast<uint16>(pixels.size());
-	std::vector<uint8> zlib = { 0x78u, 0x01u, 0x01u, uint8(length), uint8(length >> 8u), uint8(~length), uint8(~length >> 8u) };
+	std::vector<uint8> zlib = {
+		0x78u, 0x01u, 0x01u, uint8(length), uint8(length >> 8u), uint8(~length), uint8(~length >> 8u)
+	};
 	zlib.insert(zlib.end(), pixels.begin(), pixels.end());
 	AppendU32BE(zlib, (b << 16u) | a);
 
@@ -160,14 +163,20 @@ constexpr FStringLiteral ModelLikeExtensions[] = { ".ml.bin" };
 constexpr FStringLiteral PartlyRelevantExtensions[] = { ".pr.bin" };
 constexpr FStringLiteral TextureLikeBuilderName = "Test.TextureLike";
 
+
 // Claims Extensions with SettingsType's settings and names the texture-like builder for the main asset. With
 // bTextureAnalyze it analyzes as the Texture importer does (a PNG's header: an frt.Texture record with its tags);
 // otherwise it records the file and reads nothing.
 class CSettingsTestImporter final : public IAssetImporter
 {
 public:
-	CSettingsTestImporter (FStringLiteral Name, std::span<const FStringLiteral> Extensions, FStringView Version, EAssetTypeIndex MainType,
-		FStringLiteral SettingsType, bool bInTextureAnalyze)
+	CSettingsTestImporter (
+		FStringLiteral Name,
+		std::span<const FStringLiteral> Extensions,
+		FStringView Version,
+		EAssetTypeIndex MainType,
+		FStringLiteral SettingsType,
+		bool bInTextureAnalyze)
 		: bTextureAnalyze(bInTextureAnalyze)
 	{
 		Desc.Name = Name;
@@ -178,9 +187,12 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& Settings,
+		SAnalyzeResult& Out) const override
 	{
 		if (!bTextureAnalyze)
 		{
@@ -190,7 +202,7 @@ public:
 		return texture != nullptr && texture->Analyze(In, Settings, Out);
 	}
 
-	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
 	{
 		Out.push_back(SBuildRequest { TextureLikeBuilderName, 0u });
 	}
@@ -200,13 +212,30 @@ private:
 	bool bTextureAnalyze = false;
 };
 
-const CSettingsTestImporter GTextureLikeImporter("Test.TextureLikeImporter", TextureLikeExtensions, "5b1c9d2e3f4a4b5c8d6e7f8091a2b3c4",
-	EAssetTypeIndex::Texture, "frt.TextureSettings", true);
-const CSettingsTestImporter GModelLikeImporter("Test.ModelLikeImporter", ModelLikeExtensions, "6c2d0e3f4a5b4c6d9e7f8091a2b3c4d5",
-	EAssetTypeIndex::Raw, "frt.GltfSettings", false);
+
+const CSettingsTestImporter GTextureLikeImporter(
+	"Test.TextureLikeImporter",
+	TextureLikeExtensions,
+	"5b1c9d2e3f4a4b5c8d6e7f8091a2b3c4",
+	EAssetTypeIndex::Texture,
+	"frt.TextureSettings",
+	true);
+const CSettingsTestImporter GModelLikeImporter(
+	"Test.ModelLikeImporter",
+	ModelLikeExtensions,
+	"6c2d0e3f4a5b4c6d9e7f8091a2b3c4d5",
+	EAssetTypeIndex::Raw,
+	"frt.GltfSettings",
+	false);
 // Registered by the one test that needs it, with its settings type (SetSettingsTypeForTest).
-const CSettingsTestImporter GPartlyRelevantImporter("Test.PartlyRelevantImporter", PartlyRelevantExtensions,
-	"8e4f2a5b6c7d4e8fb09102a3b4c5d6e7", EAssetTypeIndex::Raw, "SettingsTest.PartlyRelevantSettings", false);
+const CSettingsTestImporter GPartlyRelevantImporter(
+	"Test.PartlyRelevantImporter",
+	PartlyRelevantExtensions,
+	"8e4f2a5b6c7d4e8fb09102a3b4c5d6e7",
+	EAssetTypeIndex::Raw,
+	"SettingsTest.PartlyRelevantSettings",
+	false);
+
 
 /**
  * A texture-like builder (facet Rhi, as Texture's): it keys every resolved setting by its field name - over Texture's
@@ -217,10 +246,16 @@ class CTextureLikeTestBuilder final : public test::CTestBuilderBase
 {
 public:
 	CTextureLikeTestBuilder () noexcept
-		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(TextureLikeBuilderName, "7d3e1f4a5b6c4d7eaf8091a2b3c4d5e6", ETargetFacet::Rhi))
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(
+			TextureLikeBuilderName,
+			"7d3e1f4a5b6c4d7eaf8091a2b3c4d5e6",
+			ETargetFacet::Rhi))
 	{}
 
-	void WriteKeySettings (const SResolvedSettings& Settings, const STargetView& /*Target*/, CKeyWriter& Writer) const override
+	virtual void WriteKeySettings (
+		const SResolvedSettings& Settings,
+		const STargetView& /*Target*/,
+		CKeyWriter& Writer) const override
 	{
 		for (const SSettingValue& value : Settings.Values)
 		{
@@ -231,7 +266,10 @@ public:
 		}
 	}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		SBuildOutputs& Out) const override
 	{
 		CountBuild();
 		if (Context.IsCancelled())
@@ -244,7 +282,8 @@ public:
 		{
 			if (Settings.Table != nullptr && value.Field < Settings.Table->Fields.size())
 			{
-				test::detail::AppendText(header, FString::Format(" {}={}", Settings.Table->Fields[value.Field].Name, value.Text).View());
+				test::detail::AppendText(
+					header, FString::Format(" {}={}", Settings.Table->Fields[value.Field].Name, value.Text).View());
 			}
 		}
 		test::detail::AppendText(header, "\n");
@@ -252,6 +291,7 @@ public:
 		return EBuildResult::Ok;
 	}
 };
+
 
 CTextureLikeTestBuilder GTextureLikeBuilder;
 
@@ -306,7 +346,9 @@ std::vector<uint8> ToVersion2 (std::span<const uint8> Bytes)
 			ADD_FAILURE() << "no record at " << offset;
 			return {};
 		}
-		record_frames::AppendFrame(version2, frame->Kind, frame->Kind == 1u ? frame->Payload.first(frame->Payload.size() - 8u) : frame->Payload);
+		record_frames::AppendFrame(
+			version2, frame->Kind,
+			frame->Kind == 1u ? frame->Payload.first(frame->Payload.size() - 8u) : frame->Payload);
 		offset += frame->Size;
 	}
 	return version2;
@@ -352,10 +394,11 @@ constexpr FStringLiteral MossGuid = "b2c3d4e5f6a748b9c0d1e2f3a4b5c6d7";
 
 // ---------------- The fixture ----------------
 
+
 class BuildServiceSettingsTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the build service is a dev tool: Release hosts read cooked chunks and register no builder";
@@ -383,7 +426,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Services.clear();
 		Chunks.clear();
@@ -404,7 +447,11 @@ protected:
 	}
 
 	[[nodiscard]] std::filesystem::path ProjectDir () const { return Tree->Tree.ProjectDir(); }
-	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const { return Tree->Tree.ProjectContent() / Relative.ToPath(); }
+
+	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const
+	{
+		return Tree->Tree.ProjectContent() / Relative.ToPath();
+	}
 
 	void WriteContent (FStringView Relative, std::span<const uint8> Bytes) const
 	{
@@ -432,7 +479,12 @@ protected:
 
 	bool Settle ()
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	// The registry analyzes the textures' folder again (a rule file or a meta edited); returns how many files it analyzed.
@@ -526,7 +578,8 @@ protected:
 		{
 			return {};
 		}
-		std::vector<uint8> stored(file.begin() + static_cast<ptrdiff_t>(location.Offset),
+		std::vector<uint8> stored(
+			file.begin() + static_cast<ptrdiff_t>(location.Offset),
 			file.begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
 		if (location.Codec == EChunkCodec::Zstd)
 		{
@@ -546,7 +599,8 @@ protected:
 	void BuildCold ()
 	{
 		CBuildService& cold = MakeService();
-		for (const FStringView path : { FStringView("/Project/Текстури/Rock.tl.png"), FStringView("/Project/Текстури/Moss.tl.png") })
+		for (const FStringView path :
+			{ FStringView("/Project/Текстури/Rock.tl.png"), FStringView("/Project/Текстури/Moss.tl.png") })
 		{
 			const SAssetId64 id = IdOf(path);
 			ASSERT_EQ(cold.EnsureNow(id), EEnsureResult::Ready) << Failure(cold, id).CStr();
@@ -564,6 +618,7 @@ protected:
 	std::vector<std::unique_ptr<CBuildService>> Services;
 	bool bRegistered = false;
 };
+
 
 constexpr FStringLiteral RockPath = "/Project/Текстури/Rock.tl.png";
 constexpr FStringLiteral MossPath = "/Project/Текстури/Moss.tl.png";
@@ -591,7 +646,8 @@ TEST_F(BuildServiceSettingsTest, AWarmTextureStepIsAMainThreadStateHitWithNoSour
 		EXPECT_EQ(EntryOf(cold, ids[1]).value_or(SBuildStateEntry()).AnalyzeStamp, StampOf(MossPath));
 		EXPECT_EQ(cold.GetCounters().Builds, 2u);
 		EXPECT_EQ(GSourceReads.load(), 2u);
-		EXPECT_TRUE(Contains(HeaderOf(ids[0]), "texture-like ColorSpace=Srgb Mips=Box Compression=None MaxSize=0 Variants=\n"))
+		EXPECT_TRUE(
+			Contains(HeaderOf(ids[0]), "texture-like ColorSpace=Srgb Mips=Box Compression=None MaxSize=0 Variants=\n"))
 			<< "every texture setting keyed and built with";
 		EndServices();
 	}
@@ -604,7 +660,8 @@ TEST_F(BuildServiceSettingsTest, AWarmTextureStepIsAMainThreadStateHitWithNoSour
 		CBuildService& warm = MakeService(bWriter);
 		for (size_t i = 0u; i < std::size(ids); ++i)
 		{
-			EXPECT_EQ(warm.Ensure(ids[i], EBuildPriority::Visible), EEnsureResult::Ready) << i << ": " << Failure(warm, ids[i]).CStr();
+			EXPECT_EQ(warm.Ensure(ids[i], EBuildPriority::Visible), EEnsureResult::Ready)
+				<< i << ": " << Failure(warm, ids[i]).CStr();
 			EXPECT_EQ(warm.GetLocations(ids[i]), std::optional<std::vector<SDdcValueLocation>>(built[i])) << i;
 		}
 		const SBuildServiceCounters counters = warm.GetCounters();
@@ -636,7 +693,8 @@ TEST_F(BuildServiceSettingsTest, TheOwnersFastPathReadsNoBuildStateRecord)
 	ASSERT_EQ(ZeroKeyBlobRecords(GetBuildStatePath(ProjectDir())), 2u);
 	for (const SAssetId64 id : ids)
 	{
-		EXPECT_EQ(warm.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << "keyed with the blob read at the start";
+		EXPECT_EQ(warm.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready)
+			<< "keyed with the blob read at the start";
 	}
 	const SBuildServiceCounters counters = warm.GetCounters();
 	EXPECT_EQ(counters.StateHits, 2u);
@@ -698,7 +756,8 @@ TEST_F(BuildServiceSettingsTest, ARuleEditAndAMetaEditOfColorSpaceEachMakeItAWor
 		const uint64 before = StampOf(RockPath);
 		if (FStringView(edit.What) == "rule")
 		{
-			Tree->WriteProjectContent("Текстури/Assets.yml",
+			Tree->WriteProjectContent(
+				"Текстури/Assets.yml",
 				"FormatVersion: 1\nRules:\n  - { Match: \"Rock.tl.png\", For: Texture, Settings: { ColorSpace: Linear } }\n");
 		}
 		else
@@ -710,8 +769,10 @@ TEST_F(BuildServiceSettingsTest, ARuleEditAndAMetaEditOfColorSpaceEachMakeItAWor
 		EXPECT_NE(after, before) << "every texture setting is Analyze-relevant: the stamp moved";
 
 		CBuildService& service = MakeService();
-		EXPECT_EQ(service.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building) << "not current on the main thread";
-		EXPECT_EQ(service.Ensure(moss, EBuildPriority::Visible), EEnsureResult::Ready) << "Moss's settings did not change";
+		EXPECT_EQ(service.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building)
+			<< "not current on the main thread";
+		EXPECT_EQ(service.Ensure(moss, EBuildPriority::Visible), EEnsureResult::Ready)
+			<< "Moss's settings did not change";
 		ASSERT_EQ(service.EnsureNow(rock), EEnsureResult::Ready) << Failure(service, rock).CStr();
 		const SBuildServiceCounters counters = service.GetCounters();
 		EXPECT_EQ(counters.StateHits, 1u) << "Moss";
@@ -762,7 +823,8 @@ TEST_F(BuildServiceSettingsTest, AnEntryWithoutAStampGoesToAWorkerOnceAndThenHit
 	{
 		SCOPED_TRACE(FString(Case).CStr());
 		CBuildService& first = MakeService();
-		EXPECT_EQ(first.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building) << "no stamp: a worker judges it";
+		EXPECT_EQ(first.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building)
+			<< "no stamp: a worker judges it";
 		ASSERT_EQ(first.EnsureNow(rock), EEnsureResult::Ready) << Failure(first, rock).CStr();
 		ASSERT_EQ(first.EnsureNow(moss), EEnsureResult::Ready) << Failure(first, moss).CStr();
 		const SBuildServiceCounters counters = first.GetCounters();
@@ -792,7 +854,8 @@ TEST_F(BuildServiceSettingsTest, AnEntryWithoutAStampGoesToAWorkerOnceAndThenHit
 	{
 		SCOPED_TRACE("format version 2, read-only");
 		CBuildService& readOnly = MakeService(false);
-		EXPECT_EQ(readOnly.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building) << "no stamp: a worker judges it";
+		EXPECT_EQ(readOnly.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building)
+			<< "no stamp: a worker judges it";
 		ASSERT_EQ(readOnly.EnsureNow(rock), EEnsureResult::Ready) << Failure(readOnly, rock).CStr();
 		ASSERT_EQ(readOnly.EnsureNow(moss), EEnsureResult::Ready) << Failure(readOnly, moss).CStr();
 		const SBuildServiceCounters counters = readOnly.GetCounters();
@@ -826,7 +889,8 @@ TEST_F(BuildServiceSettingsTest, AnEntryRecordsTheStampOfTheSettingsItWasKeyedWi
 	// entry is gone - resolves the edit from disk and builds it, while the record still has the stamp of before.
 	WriteMeta("Текстури/Rock.tl.png", RockGuid, "Settings:\n  ColorSpace: Linear\n");
 	std::error_code ec;
-	ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(ProjectDir()), ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+	ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(ProjectDir()), ec))
+		<< FString::FromUtf8Lossy(ec.message()).CStr();
 	{
 		CBuildService& service = MakeService();
 		ASSERT_EQ(service.EnsureNow(rock), EEnsureResult::Ready) << Failure(service, rock).CStr();
@@ -844,7 +908,8 @@ TEST_F(BuildServiceSettingsTest, AnEntryRecordsTheStampOfTheSettingsItWasKeyedWi
 	// with Linear must not answer for it from the main thread: a worker resolves Srgb and serves its output.
 	WriteMeta("Текстури/Rock.tl.png", RockGuid);
 	CBuildService& service = MakeService();
-	EXPECT_EQ(service.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building) << "never Linear's output from the main thread";
+	EXPECT_EQ(service.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building)
+		<< "never Linear's output from the main thread";
 	ASSERT_EQ(service.EnsureNow(rock), EEnsureResult::Ready) << Failure(service, rock).CStr();
 	EXPECT_EQ(service.GetCounters().StateHits, 0u);
 	EXPECT_EQ(service.GetCounters().Builds, 0u) << "Srgb's output is in the DDC";
@@ -865,12 +930,14 @@ TEST_F(BuildServiceSettingsTest, AModelStepWithGltfSettingsTakesTheFastPathAndAS
 	StartRegistry();
 	const SAssetId64 ship = IdOf(shipPath);
 	ASSERT_TRUE(FindImporter("Model.Gltf")->GetSettings()->bAllAnalyzeRelevant);
-	ASSERT_EQ(FindImporter("Test.ModelLikeImporter")->GetSettings(), FindImporter("Model.Gltf")->GetSettings()) << "frt.GltfSettings";
+	ASSERT_EQ(FindImporter("Test.ModelLikeImporter")->GetSettings(), FindImporter("Model.Gltf")->GetSettings())
+		<< "frt.GltfSettings";
 	{
 		CBuildService& cold = MakeService();
 		ASSERT_EQ(cold.EnsureNow(ship), EEnsureResult::Ready) << Failure(cold, ship).CStr();
 		EXPECT_EQ(cold.GetCounters().Builds, 1u);
-		EXPECT_TRUE(Contains(HeaderOf(ship), "texture-like Hierarchy=Flatten Tangents=Generate ScaleFactor=1\n")) << "every setting keyed";
+		EXPECT_TRUE(Contains(HeaderOf(ship), "texture-like Hierarchy=Flatten Tangents=Generate ScaleFactor=1\n"))
+			<< "every setting keyed";
 		EXPECT_EQ(EntryOf(cold, ship).value_or(SBuildStateEntry()).AnalyzeStamp, StampOf(shipPath));
 		EndServices();
 	}
@@ -888,11 +955,14 @@ TEST_F(BuildServiceSettingsTest, AModelStepWithGltfSettingsTakesTheFastPathAndAS
 		const char* Settings;
 		const char* Expected;
 	};
-	for (const SEdit edit : { SEdit { "ScaleFactor: 0.5", "ScaleFactor=0.5" }, SEdit { "Tangents: Import", "Tangents=Import" } })
+	for (const SEdit edit :
+		{ SEdit { "ScaleFactor: 0.5", "ScaleFactor=0.5" }, SEdit { "Tangents: Import", "Tangents=Import" } })
 	{
 		SCOPED_TRACE(edit.Settings);
 		const uint64 before = StampOf(shipPath);
-		WriteMeta("Моделі/Ship.ml.bin", "c3d4e5f6a7b849c0d1e2f3a4b5c6d7e8", FString::Format("Settings:\n  {}\n", edit.Settings).View());
+		WriteMeta(
+			"Моделі/Ship.ml.bin", "c3d4e5f6a7b849c0d1e2f3a4b5c6d7e8",
+			FString::Format("Settings:\n  {}\n", edit.Settings).View());
 		const FString paths[] = { FString("/Project/Моделі") };
 		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
 		ASSERT_TRUE(Settle());
@@ -900,11 +970,13 @@ TEST_F(BuildServiceSettingsTest, AModelStepWithGltfSettingsTakesTheFastPathAndAS
 		EXPECT_NE(after, before) << "every Model.Gltf setting is Analyze-relevant: the stamp moved";
 		{
 			CBuildService& service = MakeService();
-			EXPECT_EQ(service.Ensure(ship, EBuildPriority::Visible), EEnsureResult::Building) << "not current on the main thread";
+			EXPECT_EQ(service.Ensure(ship, EBuildPriority::Visible), EEnsureResult::Building)
+				<< "not current on the main thread";
 			ASSERT_EQ(service.EnsureNow(ship), EEnsureResult::Ready) << Failure(service, ship).CStr();
 			EXPECT_EQ(service.GetCounters().Builds, 1u);
 			EXPECT_TRUE(Contains(HeaderOf(ship), edit.Expected)) << "built with the new value";
-			EXPECT_EQ(EntryOf(service, ship).value_or(SBuildStateEntry()).AnalyzeStamp, after) << "the worker recorded the stamp it built for";
+			EXPECT_EQ(EntryOf(service, ship).value_or(SBuildStateEntry()).AnalyzeStamp, after)
+				<< "the worker recorded the stamp it built for";
 			EndServices();
 		}
 		CBuildService& next = MakeService();
@@ -950,15 +1022,18 @@ TEST_F(BuildServiceSettingsTest, AnImporterWhoseSettingsAreNotAllAnalyzeRelevant
 		ASSERT_EQ(cold.EnsureNow(ship), EEnsureResult::Ready) << Failure(cold, ship).CStr();
 		EXPECT_EQ(cold.GetCounters().Builds, 1u);
 		EXPECT_TRUE(Contains(HeaderOf(ship), "texture-like Mode=Plain Lod=")) << "its settings keyed";
-		EXPECT_EQ(EntryOf(cold, ship).value_or(SBuildStateEntry()).AnalyzeStamp, StampOf("/Project/Моделі/Ship.pr.bin"));
+		EXPECT_EQ(
+			EntryOf(cold, ship).value_or(SBuildStateEntry()).AnalyzeStamp, StampOf("/Project/Моделі/Ship.pr.bin"));
 		EndServices();
 	}
 	CBuildService& warm = MakeService();
-	EXPECT_EQ(warm.Ensure(ship, EBuildPriority::Visible), EEnsureResult::Building) << "a stamp does not cover its settings";
+	EXPECT_EQ(warm.Ensure(ship, EBuildPriority::Visible), EEnsureResult::Building)
+		<< "a stamp does not cover its settings";
 	ASSERT_EQ(warm.EnsureNow(ship), EEnsureResult::Ready) << Failure(warm, ship).CStr();
 	const SBuildServiceCounters counters = warm.GetCounters();
 	EXPECT_EQ(counters.StateHits, 0u);
-	EXPECT_EQ(counters.WorkerStateHits, 1u) << "its worker reads the meta and the rules, hashes the source and finds the entry current";
+	EXPECT_EQ(counters.WorkerStateHits, 1u)
+		<< "its worker reads the meta and the rules, hashes the source and finds the entry current";
 	EXPECT_EQ(counters.Steps, 1u);
 	EXPECT_EQ(counters.Builds, 0u);
 	EXPECT_EQ(counters.StateAppends, 0u) << "nothing new to record";

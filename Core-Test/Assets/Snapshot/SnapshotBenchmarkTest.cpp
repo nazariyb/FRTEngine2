@@ -49,6 +49,7 @@ struct SSnapshotBudgets
 	bool bMetas = false;   // every asset with a meta (M4, edit [63]): the 100k columns
 };
 
+
 void Check (const char* Name, double Measured, const SBudget& Budget, const char* Unit, const char* Note = "")
 {
 	CheckBudget("[snapshot]", Name, Measured, Budget, Unit, Note);
@@ -56,8 +57,9 @@ void Check (const char* Name, double Measured, const SBudget& Budget, const char
 
 FString DescribeLoad (const SSnapshotLoadResult& Load)
 {
-	return FString::Format("read {:.2f} + decode {:.2f} + adopt {:.2f} ({}) + journal replay {:.2f} ms", Load.ReadMs, Load.DecodeMs, Load.AdoptMs,
-		Load.bAdoptedInBulk ? "bulk" : "replayed", Load.ReplayMs);
+	return FString::Format(
+		"read {:.2f} + decode {:.2f} + adopt {:.2f} ({}) + journal replay {:.2f} ms", Load.ReadMs, Load.DecodeMs,
+		Load.AdoptMs, Load.bAdoptedInBulk ? "bulk" : "replayed", Load.ReplayMs);
 }
 
 void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Rows, const SSnapshotBudgets& Budgets)
@@ -71,9 +73,10 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 	spec.Rows = Rows;
 	spec.bMetas = Budgets.bMetas;
 	const query_bench::SGeneratorReport generated = query_bench::Generate(store, spec);
-	std::printf("[snapshot] generated %u assets, %u rows: %u records, %u sub-entries, %u files, %u edges; %u metas, %.2f MB of meta bytes\n", Assets,
-		Rows, store.Live().GetRecordCount(), store.Live().GetSubEntryCount(), store.Live().GetFileCount(), GetTables(store.Live()).Graph.LiveEdges,
-		generated.Metas, generated.MetaBytes / 1048576.0);
+	std::printf(
+		"[snapshot] generated %u assets, %u rows: %u records, %u sub-entries, %u files, %u edges; %u metas, %.2f MB of meta bytes\n",
+		Assets, Rows, store.Live().GetRecordCount(), store.Live().GetSubEntryCount(), store.Live().GetFileCount(),
+		GetTables(store.Live()).Graph.LiveEdges, generated.Metas, generated.MetaBytes / 1048576.0);
 	// The engine's content for the two-file load: textures under /Engine, written to a file of their own.
 	{
 		SRegistryDelta engine;
@@ -97,27 +100,34 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 	{
 		SSnapshotWriteStats stats;
 		FString error;
-		ASSERT_TRUE(WriteSnapshot(*store.Acquire(), projectMounts, path, projectId, 0u, &error, &stats)) << error.CStr();
+		ASSERT_TRUE(WriteSnapshot(*store.Acquire(), projectMounts, path, projectId, 0u, &error, &stats))
+			<< error.CStr();
 		if (stats.ExportMs + stats.EncodeMs < write.ExportMs + write.EncodeMs)
 		{
 			write = stats;
 		}
 	}
-	std::printf("[snapshot] file: %.2f MB; export %.2f ms, encode %.2f ms, write to disk %.2f ms\n", write.Bytes / 1048576.0, write.ExportMs,
-		write.EncodeMs, write.WriteMs);
+	std::printf(
+		"[snapshot] file: %.2f MB; export %.2f ms, encode %.2f ms, write to disk %.2f ms\n", write.Bytes / 1048576.0,
+		write.ExportMs, write.EncodeMs, write.WriteMs);
 	Check("SnapshotWriteCpuMs", write.ExportMs + write.EncodeMs, Budgets.WriteCpu, "ms", "(export + encode, worker)");
-	Check("SnapshotWriteTotalMs", write.ExportMs + write.EncodeMs + write.WriteMs, Budgets.WriteTotal, "ms",
-		FString::Format("(export + encode + flushed atomic write {:.2f} ms; 5.11 budgets the CPU part)", write.WriteMs).CStr());
+	Check(
+		"SnapshotWriteTotalMs", write.ExportMs + write.EncodeMs + write.WriteMs, Budgets.WriteTotal, "ms",
+		FString::Format("(export + encode + flushed atomic write {:.2f} ms; 5.11 budgets the CPU part)", write.WriteMs)
+			.CStr());
 
 	// The journal: one-edit commits as F3 appends them (journal first), median of 101.
 	CRegistryJournal journal;
 	FString error;
-	ASSERT_TRUE(journal.Open(GetJournalPath(path), projectId, store.GetRevision(), { "Project" }, &error)) << error.CStr();
+	ASSERT_TRUE(journal.Open(GetJournalPath(path), projectId, store.GetRevision(), { "Project" }, &error))
+		<< error.CStr();
 	std::vector<double> appends;
 	for (uint32 i = 0u; i < 101u; ++i)
 	{
 		SRegistryDelta edit;
-		AddMaterial(edit, query_bench::GetMaterialPath(7u), { query_bench::GetTexturePath(i), query_bench::GetTexturePath(i + 1u) });
+		AddMaterial(
+			edit, query_bench::GetMaterialPath(7u),
+			{ query_bench::GetTexturePath(i), query_bench::GetTexturePath(i + 1u) });
 		ASSERT_TRUE(journal.Append(edit, store.GetRevision() + 1u, &error)) << error.CStr();
 		appends.push_back(journal.GetStats().LastAppendMs);
 		store.Commit(std::move(edit));
@@ -152,8 +162,12 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 		}
 	}
 	std::printf("[snapshot] best load: %s\n", DescribeLoad(best).CStr());
-	Check("SnapshotLoadMs", best.TotalMs, Budgets.Load, "ms", FString::Format("(best of 3 on {} workers)", pool.GetThreadCount()).CStr());
-	Check("SnapshotLoadFirstMs", first.TotalMs, SBudget {}, "ms", FString::Format("(the first load in this process: {})", DescribeLoad(first)).CStr());
+	Check(
+		"SnapshotLoadMs", best.TotalMs, Budgets.Load, "ms",
+		FString::Format("(best of 3 on {} workers)", pool.GetThreadCount()).CStr());
+	Check(
+		"SnapshotLoadFirstMs", first.TotalMs, SBudget {}, "ms",
+		FString::Format("(the first load in this process: {})", DescribeLoad(first)).CStr());
 	{
 		double oneThreadMs = 1e30;
 		for (uint32 round = 0u; round < 3u; ++round)
@@ -171,8 +185,11 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 			ASSERT_TRUE(platform::ReadFileBytesUncached(path).has_value());
 			uncachedMs = (std::min)(uncachedMs, platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
 		}
-		Check("SnapshotReadUncachedMs", uncachedMs, SBudget {}, "ms",
-			FString::Format("(the file read past the OS cache: a cold read of its data; the load above read it warm in {:.2f} ms)", best.ReadMs).CStr());
+		Check(
+			"SnapshotReadUncachedMs", uncachedMs, SBudget {}, "ms",
+			FString::Format(
+				"(the file read past the OS cache: a cold read of its data; the load above read it warm in {:.2f} ms)",
+				best.ReadMs).CStr());
 	}
 
 	// The engine's and the project's files together, as at start-up, in either order (the larger image is merged
@@ -205,11 +222,15 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 				}
 			}
 		}
-		Check("SnapshotLoadAloneLaterMs", bestOf[2].TotalMs, SBudget {}, "ms",
-			FString::Format("(AssetRegistry.snapshot alone, in the rounds beside the pairs: {})", DescribeLoad(bestOf[2])).CStr());
-		Check("SnapshotLoadEngineFirstMs", bestOf[1].TotalMs, SBudget {}, "ms",
+		Check(
+			"SnapshotLoadAloneLaterMs", bestOf[2].TotalMs, SBudget {}, "ms",
+			FString::Format(
+				"(AssetRegistry.snapshot alone, in the rounds beside the pairs: {})", DescribeLoad(bestOf[2])).CStr());
+		Check(
+			"SnapshotLoadEngineFirstMs", bestOf[1].TotalMs, SBudget {}, "ms",
 			FString::Format("(Engine.snapshot, then AssetRegistry.snapshot: {})", DescribeLoad(bestOf[1])).CStr());
-		Check("SnapshotLoadProjectFirstMs", bestOf[0].TotalMs, SBudget {}, "ms",
+		Check(
+			"SnapshotLoadProjectFirstMs", bestOf[0].TotalMs, SBudget {}, "ms",
 			FString::Format("(AssetRegistry.snapshot, then Engine.snapshot: {})", DescribeLoad(bestOf[0])).CStr());
 	}
 
@@ -220,7 +241,8 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 		ASSERT_TRUE(LoadSnapshots(loaded, std::span(&source, 1u), {}, &pool).AnyLoaded());
 		const double afterLoadMB = loaded.GetMemoryStats().Total / 1048576.0;
 		const uint64 loadedRevision = loaded.GetRevision();   // the ring reports nothing older (AdoptImage)
-		for (uint32 round = 0u; round < 16u && loaded.ForEachChangeSince(loadedRevision, [] (const SRecordChange&) {}); ++round)
+		for (uint32 round = 0u; round < 16u && loaded.ForEachChangeSince(loadedRevision, [] (const SRecordChange&) {});
+			++round)
 		{
 			query_bench::Generate(loaded, spec);
 		}
@@ -229,7 +251,8 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 		if (Budgets.bMetas)
 		{
 			EXPECT_EQ(loaded.Live().GetMetaCopyCount(), Assets);
-			Check("LoadedIdentityMemoryMB", memory.Identity / 1048576.0, SBudget {}, "MB",
+			Check(
+				"LoadedIdentityMemoryMB", memory.Identity / 1048576.0, SBudget {}, "MB",
 				"(METAS bytes and columns, aliases, former paths, tombstones; part of the total below)");
 		}
 		const double ringMB = memory.ChangeRing / 1048576.0;
@@ -255,7 +278,9 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 	const auto makeEdit = [] (uint32 I)
 	{
 		SRegistryDelta edit;
-		AddMaterial(edit, query_bench::GetMaterialPath(7u), { query_bench::GetTexturePath(I), query_bench::GetTexturePath(I + 1u) });
+		AddMaterial(
+			edit, query_bench::GetMaterialPath(7u),
+			{ query_bench::GetTexturePath(I), query_bench::GetTexturePath(I + 1u) });
 		return edit;
 	};
 	for (uint32 round = 0u; round < 5u; ++round)
@@ -300,13 +325,19 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
 	std::sort(ownerRounds.begin(), ownerRounds.end());
 	const double ownerMs = ownerRounds[ownerRounds.size() / 2u];
 	Check("JournalRestartOwnerMs", ownerMs, Budgets.Restart, "ms", "(owner thread, median of 5)");
-	Check("JournalRestartOwnerWorstMs", ownerRounds.back(), SBudget {}, "ms",
+	Check(
+		"JournalRestartOwnerWorstMs", ownerRounds.back(), SBudget {}, "ms",
 		FString::Format("(owner thread, worst of 5; file work at most {:.3f} ms of a round)", ownerFileMs).CStr());
-	Check("JournalRestartCloseMs", closeMs, SBudget {}, "ms", "(the replaced journal's handle closed, on a worker in the registry; worst of 5)");
+	Check(
+		"JournalRestartCloseMs", closeMs, SBudget {}, "ms",
+		"(the replaced journal's handle closed, on a worker in the registry; worst of 5)");
 	Check("JournalRestartWorkerMs", workerMs, SBudget {}, "ms", "(Prepare on the worker, worst of 5)");
-	Check("JournalRestartOneCallMs", oneCallMs, SBudget {}, "ms", "(Restart, all on the owner thread, worst of 5; a full write does not use it)");
+	Check(
+		"JournalRestartOneCallMs", oneCallMs, SBudget {}, "ms",
+		"(Restart, all on the owner thread, worst of 5; a full write does not use it)");
 }
 }
+
 
 /**
  * §5.11 as revised at M3: the full write is budgeted as worker CPU (export + encode), the flushed atomic write is
@@ -382,12 +413,14 @@ TEST_F(SnapshotTest, DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows)
 	MeasureSnapshot(Dir, 100000u, 500000u, budgets);
 }
 
+
 namespace
 {
 // The bench types' TypeIds, one line ("row=7 rich=8 weapon=9 deferred=10").
 FString DescribeBenchTypeIds (const query_bench::CBenchTypes& Types)
 {
-	return FString::Format("row={} rich={} weapon={} deferred={}", Types.Row, Types.RichRow, Types.Weapon, Types.RowDeferred);
+	return FString::Format(
+		"row={} rich={} weapon={} deferred={}", Types.Row, Types.RichRow, Types.Weapon, Types.RowDeferred);
 }
 
 /**
@@ -420,7 +453,8 @@ int RunTypeRemapBenchmarkChild (std::span<const FString> Arguments)
 	{
 		CRegistryStore loaded;
 		const SSnapshotLoadResult result = LoadSnapshots(loaded, std::span(&source, 1u), {}, &pool);
-		if (result.Files.empty() || result.Files[0].State != ESnapshotFileState::Loaded || !result.bAdoptedInBulk || loaded.GetPendingCount() != 0u)
+		if (result.Files.empty() || result.Files[0].State != ESnapshotFileState::Loaded || !result.bAdoptedInBulk
+			|| loaded.GetPendingCount() != 0u)
 		{
 			return 4;
 		}
@@ -447,7 +481,8 @@ int RunTypeRemapBenchmarkChild (std::span<const FString> Arguments)
 	return 0;
 }
 
-const bool bTypeRemapBenchmarkChildRegistered = test::RegisterChildMode("snapshot-type-remap-benchmark", &RunTypeRemapBenchmarkChild);
+const bool bTypeRemapBenchmarkChildRegistered =
+	test::RegisterChildMode("snapshot-type-remap-benchmark", &RunTypeRemapBenchmarkChild);
 
 // The value after Key in a child's output line ("load 432.1 ..."), or a negative number.
 double ParseChildFigure (FStringView Output, FStringView Key)
@@ -466,6 +501,7 @@ double ParseChildFigure (FStringView Output, FStringView Key)
 	return rest.Left(length).ToDouble().value_or(-1.0);
 }
 }
+
 
 /**
  * The snapshot type remap at scale (§5.11, verification item "snapshot type remap"; decision 5's fixture): a snapshot of
@@ -505,16 +541,21 @@ TEST_F(SnapshotTest, DISABLED_TypeRemapAt100kAssetsAnd500kRows)
 			unshiftedMs = (std::min)(unshiftedMs, result.TotalMs);
 		}
 	}
-	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "snapshot-type-remap-benchmark", FString::FromPath(path), FString(projectText) };
+	const std::vector<FString> arguments {
+		FString(test::ChildModeSwitch) + "snapshot-type-remap-benchmark", FString::FromPath(path), FString(projectText)
+	};
 	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments);
 	ASSERT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
 	std::printf("[snapshot] unshifted types %s; child: %s", unshiftedTypes.CStr(), child.Output.CStr());
-	ASSERT_FALSE(child.Output.View().Contains(FString::Format("types {}", unshiftedTypes).View())) << "the child's TypeIds did not move: vacuous";
+	ASSERT_FALSE(child.Output.View().Contains(FString::Format("types {}", unshiftedTypes).View()))
+		<< "the child's TypeIds did not move: vacuous";
 	EXPECT_TRUE(child.Output.View().Contains("records 100000")) << child.Output.CStr();
 	const double shiftedMs = ParseChildFigure(child.Output.View(), "load ");
 	const double resolveMs = ParseChildFigure(child.Output.View(), "resolve ");
 	ASSERT_GE(shiftedMs, 0.0);
-	Check("SnapshotLoadShiftedTypesMs", shiftedMs, SBudget { 550.0, -1.0, 570.0, 1100.0 }, "ms",
-		FString::Format("(a child with every bench TypeId shifted, best of 3; the unshifted load here {:.1f} ms; type resolution {:.4f} ms)", unshiftedMs,
-			resolveMs).CStr());
+	Check(
+		"SnapshotLoadShiftedTypesMs", shiftedMs, SBudget { 550.0, -1.0, 570.0, 1100.0 }, "ms",
+		FString::Format(
+			"(a child with every bench TypeId shifted, best of 3; the unshifted load here {:.1f} ms; type resolution {:.4f} ms)",
+			unshiftedMs, resolveMs).CStr());
 }

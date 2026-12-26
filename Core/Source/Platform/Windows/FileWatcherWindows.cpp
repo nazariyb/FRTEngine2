@@ -152,7 +152,10 @@ std::filesystem::path QueryFinalPath (HANDLE Handle)
 
 std::filesystem::path GetLongPath (const std::filesystem::path& Path)
 {
-	return QueryPathText([&Path] (wchar_t* Buffer, DWORD Size) { return GetLongPathNameW(Path.c_str(), Buffer, Size); });
+	return QueryPathText([&Path] (wchar_t* Buffer, DWORD Size)
+	{
+		return GetLongPathNameW(Path.c_str(), Buffer, Size);
+	});
 }
 
 // The first Units units of A and B are equal, ignoring case as NTFS does (ordinal, upcase table).
@@ -213,10 +216,11 @@ const TInfo* GetRecord (const uint8* Base, size_t Offset, size_t Size) noexcept
 	return Size - Offset - nameOffset < info->FileNameLength ? nullptr : info;
 }
 
+
 // A root's directory, opened for watching, with what the watcher records of it.
 struct SOpenedDirectory
 {
-	HANDLE Directory = nullptr;    // owned until adopted
+	HANDLE Directory = nullptr;   // owned until adopted
 	uint64 VolumeSerial = 0u;
 	std::filesystem::path FinalPath;    // GetFinalPathNameByHandleW
 	std::filesystem::path LongPrefix;   // GetLongPathNameW of the root, without the extended-length prefix
@@ -224,6 +228,7 @@ struct SOpenedDirectory
 	SOpenedDirectory () = default;
 	SOpenedDirectory (const SOpenedDirectory&) = delete;
 	SOpenedDirectory& operator= (const SOpenedDirectory&) = delete;
+
 	~SOpenedDirectory ()
 	{
 		if (Directory != nullptr)
@@ -233,14 +238,19 @@ struct SOpenedDirectory
 	}
 };
 
+
 // Opens Path's directory for watching: the blocking half of arming a root, made on any thread but
 // the completion thread. Null on failure, with the error in OutError (and OutErrorText, when given).
-std::unique_ptr<SOpenedDirectory> OpenDirectory (const std::filesystem::path& Path, DWORD& OutError, FString* OutErrorText)
+std::unique_ptr<SOpenedDirectory> OpenDirectory (
+	const std::filesystem::path& Path,
+	DWORD& OutError,
+	FString* OutErrorText)
 {
 	const std::filesystem::path win32 = windows::ToWin32Path(Path);
-	CScopedHandle directory(CreateFileW(win32.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-		nullptr));
+	CScopedHandle directory(CreateFileW(
+		win32.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr));
 	if (!directory.IsValid())
 	{
 		OutError = GetLastError();
@@ -286,12 +296,14 @@ struct SPollShared
 		bool bPosted = false;                    // a finding is on its way: not looked at again until told
 	};
 
+
 	// What it found: Opened, the lost root's directory back; null, an armed root renamed.
 	struct SFinding
 	{
 		uint32 Id = 0u;
 		std::unique_ptr<SOpenedDirectory> Opened;
 	};
+
 
 	HANDLE Port = nullptr;
 	DWORD PollMs = 1000u;
@@ -308,6 +320,7 @@ struct SPollShared
 	SPollShared () = default;
 	SPollShared (const SPollShared&) = delete;
 	SPollShared& operator= (const SPollShared&) = delete;
+
 	~SPollShared ()
 	{
 		if (Port != nullptr)
@@ -316,6 +329,7 @@ struct SPollShared
 		}
 	}
 };
+
 
 // The poll thread: every PollMs, opens lost roots again and compares armed roots' final paths, both
 // calls that may block for as long as the file system takes, and posts what it found to the port.
@@ -416,7 +430,7 @@ public:
 		PollThread = std::thread(PollMain, Shared);
 	}
 
-	~CFileWatcherWindows () override
+	virtual ~CFileWatcherWindows () override
 	{
 		if (Port == nullptr)
 		{
@@ -447,7 +461,7 @@ public:
 	CFileWatcherWindows (const CFileWatcherWindows&) = delete;
 	CFileWatcherWindows& operator= (const CFileWatcherWindows&) = delete;
 
-	uint32 Arm (const std::filesystem::path& Root, FString* OutError) override
+	virtual uint32 Arm (const std::filesystem::path& Root, FString* OutError) override
 	{
 		if (Port == nullptr)
 		{
@@ -487,7 +501,7 @@ public:
 		return arm.RootId;
 	}
 
-	void Disarm (uint32 RootId) override
+	virtual void Disarm (uint32 RootId) override
 	{
 		if (RootId == 0u || Port == nullptr)
 		{
@@ -507,7 +521,7 @@ public:
 		Post(disarm.release());
 	}
 
-	void TakeEvents (std::vector<SFileEvent>& Out) override
+	virtual void TakeEvents (std::vector<SFileEvent>& Out) override
 	{
 		std::vector<SFileEvent> taken;
 		{
@@ -526,7 +540,7 @@ public:
 		}
 	}
 
-	bool WaitForEvents (double TimeoutSeconds) override
+	virtual bool WaitForEvents (double TimeoutSeconds) override
 	{
 		std::unique_lock lock(QueueMutex);
 		const auto ready = [this] { return !Queue.empty(); };
@@ -546,6 +560,7 @@ private:
 		Quit,
 	};
 
+
 	// A request run on the watcher thread (all reads are issued there). Either the caller waits for
 	// it, and it lives on the caller's stack, or nobody does, and the thread deletes it.
 	struct SCommand
@@ -560,24 +575,26 @@ private:
 		bool bOwnedByThread = false;
 	};
 
+
 	struct SRoot
 	{
 		uint32 Id = 0u;
-		std::filesystem::path Path;    // absolute, as armed
-		std::filesystem::path LongPrefix;   // GetLongPathNameW of the root: for 8.3 names
+		std::filesystem::path Path;               // absolute, as armed
+		std::filesystem::path LongPrefix;         // GetLongPathNameW of the root: for 8.3 names
 		std::optional<CScopedHandle> Directory;   // empty while lost (CScopedHandle does not move)
 		uint64 VolumeSerial = 0u;
-		OVERLAPPED Overlapped = {};    // the pending read's; SRoot lives in a unique_ptr, so it never moves
+		OVERLAPPED Overlapped = {};       // the pending read's; SRoot lives in a unique_ptr, so it never moves
 		std::vector<uint64> Buffers[2];   // 8-byte aligned (the records hold LARGE_INTEGERs)
-		uint32 Active = 0u;            // the buffer the pending read fills
+		uint32 Active = 0u;               // the buffer the pending read fills
 		DWORD BufferBytes = 0u;
-		bool bExtended = true;         // ReadDirectoryChangesExW works on this volume
+		bool bExtended = true;   // ReadDirectoryChangesExW works on this volume
 		bool bReadPending = false;
 		bool bLost = false;
-		bool bDisarmed = false;        // freed when its cancelled read completes
+		bool bDisarmed = false;   // freed when its cancelled read completes
 		std::optional<SFileEvent> HeldRemoved;
 		uint64 HeldSince = 0u;
 	};
+
 
 	// ---- caller side ----
 
@@ -663,17 +680,17 @@ private:
 			}
 			switch (command->Type)
 			{
-			case ECommand::Arm:
-				command->bSucceeded = ArmRoot(command->Path, command->RootId, *command->Opened, command->Error);
-				break;
-			case ECommand::Disarm:
-				DisarmRoot(command->RootId);
-				command->bSucceeded = true;
-				break;
-			case ECommand::Quit:
-				bQuit = true;
-				command->bSucceeded = true;
-				break;
+				case ECommand::Arm:
+					command->bSucceeded = ArmRoot(command->Path, command->RootId, *command->Opened, command->Error);
+					break;
+				case ECommand::Disarm:
+					DisarmRoot(command->RootId);
+					command->bSucceeded = true;
+					break;
+				case ECommand::Quit:
+					bQuit = true;
+					command->bSucceeded = true;
+					break;
 			}
 		}
 		{
@@ -746,7 +763,8 @@ private:
 
 		HANDLE duplicate = nullptr;
 		const HANDLE process = GetCurrentProcess();
-		const bool bDuplicated = DuplicateHandle(process, Root.Directory->Get(), process, &duplicate, 0u, FALSE, DUPLICATE_SAME_ACCESS) != 0;
+		const bool bDuplicated =
+			DuplicateHandle(process, Root.Directory->Get(), process, &duplicate, 0u, FALSE, DUPLICATE_SAME_ACCESS) != 0;
 		const std::lock_guard lock(Shared->Mutex);
 		SPollShared::SEntry& entry = Shared->Entries[Root.Id];
 		entry.Path = Root.Path;
@@ -765,9 +783,11 @@ private:
 		}
 		Root.Overlapped = {};
 		const BOOL bQueued = Root.bExtended
-			? ReadDirectoryChangesExW(Root.Directory->Get(), buffer.data(), Root.BufferBytes, TRUE, NotifyFilter, nullptr, &Root.Overlapped,
+			? ReadDirectoryChangesExW(
+				Root.Directory->Get(), buffer.data(), Root.BufferBytes, TRUE, NotifyFilter, nullptr, &Root.Overlapped,
 				nullptr, ReadDirectoryNotifyExtendedInformation)
-			: ReadDirectoryChangesW(Root.Directory->Get(), buffer.data(), Root.BufferBytes, TRUE, NotifyFilter, nullptr, &Root.Overlapped,
+			: ReadDirectoryChangesW(
+				Root.Directory->Get(), buffer.data(), Root.BufferBytes, TRUE, NotifyFilter, nullptr, &Root.Overlapped,
 				nullptr);
 		if (!bQueued)
 		{
@@ -968,9 +988,11 @@ private:
 		{
 			// GetLongPathNameW answers in the form it is asked in: with the extended-length prefix when the
 			// full path is long, whatever the root's length. GetPathBelow compares without it.
-			const std::filesystem::path full = windows::ToWin32Path(Root.Path / std::filesystem::path(Name, Name + Units));
+			const std::filesystem::path full =
+				windows::ToWin32Path(Root.Path / std::filesystem::path(Name, Name + Units));
 			const std::filesystem::path longPath = GetLongPath(full);
-			if (const std::optional<std::filesystem::path::string_type> below = windows::GetPathBelow(longPath, Root.LongPrefix);
+			if (const std::optional<std::filesystem::path::string_type> below =
+				windows::GetPathBelow(longPath, Root.LongPrefix);
 				below && !below->empty())
 			{
 				FString path = FString::FromWide(below->data(), below->size());
@@ -987,12 +1009,12 @@ private:
 	{
 		switch (Action)
 		{
-		case FILE_ACTION_ADDED: return EFileEventKind::Added;
-		case FILE_ACTION_REMOVED: return EFileEventKind::Removed;
-		case FILE_ACTION_MODIFIED: return EFileEventKind::Modified;
-		case FILE_ACTION_RENAMED_OLD_NAME: return EFileEventKind::RenamedOld;
-		case FILE_ACTION_RENAMED_NEW_NAME: return EFileEventKind::RenamedNew;
-		default: return std::nullopt;
+			case FILE_ACTION_ADDED: return EFileEventKind::Added;
+			case FILE_ACTION_REMOVED: return EFileEventKind::Removed;
+			case FILE_ACTION_MODIFIED: return EFileEventKind::Modified;
+			case FILE_ACTION_RENAMED_OLD_NAME: return EFileEventKind::RenamedOld;
+			case FILE_ACTION_RENAMED_NEW_NAME: return EFileEventKind::RenamedNew;
+			default: return std::nullopt;
 		}
 	}
 
@@ -1074,7 +1096,8 @@ private:
 				if (i + 1u < events.size())
 				{
 					const SFileEvent& next = events[i + 1u];
-					if (next.Kind == EFileEventKind::RenamedOld && next.Path == event.Path && next.Identity == event.Identity)
+					if (next.Kind == EFileEventKind::RenamedOld && next.Path == event.Path
+						&& next.Identity == event.Identity)
 					{
 						continue;
 					}
@@ -1167,7 +1190,8 @@ private:
 			DWORD bytes = 0u;
 			ULONG_PTR key = 0u;
 			OVERLAPPED* overlapped = nullptr;
-			GetQueuedCompletionStatus(Port, &bytes, &key, &overlapped, static_cast<DWORD>((deadline - now) * 1000u / frequency + 1u));
+			GetQueuedCompletionStatus(
+				Port, &bytes, &key, &overlapped, static_cast<DWORD>((deadline - now) * 1000u / frequency + 1u));
 			if (overlapped != nullptr)
 			{
 				const auto it = Roots.find(static_cast<uint32>(key));
@@ -1220,22 +1244,20 @@ EWriterProbe ProbeFileWriters (const std::filesystem::path& Path) noexcept
 {
 	// Reading, sharing reading and deleting but not writing: refused while any handle with write
 	// access is open, or one that denies reading. Closed at once.
-	const CScopedHandle file(CreateFileW(windows::ToWin32Path(Path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+	const CScopedHandle file(CreateFileW(
+		windows::ToWin32Path(Path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, nullptr));
 	if (file.IsValid())
 	{
 		return EWriterProbe::Free;
 	}
 	switch (GetLastError())
 	{
-	case ERROR_SHARING_VIOLATION:
-	case ERROR_LOCK_VIOLATION:
-		return EWriterProbe::Held;
-	case ERROR_FILE_NOT_FOUND:
-	case ERROR_PATH_NOT_FOUND:
-		return EWriterProbe::Missing;
-	default:
-		return EWriterProbe::Failed;
+		case ERROR_SHARING_VIOLATION:
+		case ERROR_LOCK_VIOLATION: return EWriterProbe::Held;
+		case ERROR_FILE_NOT_FOUND:
+		case ERROR_PATH_NOT_FOUND: return EWriterProbe::Missing;
+		default: return EWriterProbe::Failed;
 	}
 }
 }

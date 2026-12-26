@@ -13,25 +13,26 @@ namespace
 // Unreal's constants (FEditorViewportClient, FCameraControllerConfig, ULevelEditorViewportSettings),
 // centimetres converted to metres.
 constexpr float DegreesToRadians = 0.017453292519943295f;
-constexpr float DragMetresPerCount = 0.01f;          // mouse translation at speed 1: 1 cm per count
-constexpr float InitialLookAtDistance = 10.24f;      // 1024 cm ahead
-constexpr float KeyAcceleration = 200.0f;            // m/s^2 at speed 1 (20000 cm/s^2)
-constexpr float VelocityDamping = 10.0f;             // 1/s: about 20 m/s top speed at speed 1
+constexpr float DragMetresPerCount = 0.01f;       // mouse translation at speed 1: 1 cm per count
+constexpr float InitialLookAtDistance = 10.24f;   // 1024 cm ahead
+constexpr float KeyAcceleration = 200.0f;         // m/s^2 at speed 1 (20000 cm/s^2)
+constexpr float VelocityDamping = 10.0f;          // 1/s: about 20 m/s top speed at speed 1
 // Unreal stops at 1e-6 m/s, which leaves the camera creeping invisibly for about 1.7 s after a
 // key is released - and a progressive render restarting all that time. 1 cm/s stops in 0.8 s.
-constexpr float StopSpeed = 0.01f;                   // m/s
+constexpr float StopSpeed = 0.01f;   // m/s
 constexpr float FovAcceleration = 1200.0f * DegreesToRadians;
-constexpr float FovDamping = 10.0f;                  // 1/s
-constexpr float FovRecoilRate = 10.0f;               // 1/s
+constexpr float FovDamping = 10.0f;      // 1/s
+constexpr float FovRecoilRate = 10.0f;   // 1/s
 constexpr float FovSnap = 0.1f * DegreesToRadians;
-constexpr float MinFov = 0.1f;                       // the renderer's lower clamp (Unreal: 5 degrees)
+constexpr float MinFov = 0.1f;   // the renderer's lower clamp (Unreal: 5 degrees)
 constexpr float MaxFov = 170.0f * DegreesToRadians;
-constexpr float WheelSpeedUp = 1.1f;                 // per notch while a button is held
+constexpr float WheelSpeedUp = 1.1f;   // per notch while a button is held
 constexpr float WheelSpeedDown = 0.9f;
 // Short of straight up or down, where the view's up vector degenerates (Unreal: 90 - 1e-4 degrees).
 constexpr float PitchLimit = 1.5707963f - 1e-3f;
 // A dolly stops this far short of the pivot rather than passing through it.
 constexpr float MinPivotDistance = 0.01f;
+
 
 // The camera's axes in engine space (left-up-forward: +X left, +Y up, +Z forward), for
 // Transform rotation (pitch, yaw, roll) as XMMatrixRotationRollPitchYaw reads it: +pitch looks
@@ -41,8 +42,9 @@ struct SBasis
 	Vector3f Forward;
 	Vector3f Right;
 	Vector3f Up;
-	Vector3f GroundForward;                          // forward flattened onto the ground
+	Vector3f GroundForward;   // forward flattened onto the ground
 };
+
 
 SBasis MakeBasis (float Pitch, float Yaw)
 {
@@ -76,7 +78,11 @@ bool SameVector (const Vector3f& A, const Vector3f& B)
 }
 }
 
-void CViewportCameraController::Update (graphics::CCamera& Camera, const SViewportNavigationInput& Input, float DeltaSeconds)
+
+void CViewportCameraController::Update (
+	graphics::CCamera& Camera,
+	const SViewportNavigationInput& Input,
+	float DeltaSeconds)
 {
 	const float dt = std::clamp(DeltaSeconds, 0.0f, 1.0f);
 	math::STransform& transform = Camera.Transform;
@@ -88,7 +94,8 @@ void CViewportCameraController::Update (graphics::CCamera& Camera, const SViewpo
 	// First use, or the camera was moved by something else: carry on from where it is now.
 	if (!bHasState || !SameVector(position, LastPosition) || !SameVector(rotation, LastRotation))
 	{
-		const float distance = bHasState ? std::max(Length(LookAt - LastPosition), MinPivotDistance) : InitialLookAtDistance;
+		const float distance =
+			bHasState ? std::max(Length(LookAt - LastPosition), MinPivotDistance) : InitialLookAtDistance;
 		LookAt = position + MakeBasis(pitch, yaw).Forward * distance;
 		Velocity = Vector3f(0.0f, 0.0f, 0.0f);
 		bHasState = true;
@@ -132,7 +139,8 @@ void CViewportCameraController::Update (graphics::CCamera& Camera, const SViewpo
 		else if (bMiddle && !bLeft && !bRight)
 		{
 			// Track: camera and pivot move together, in the view plane.
-			const Vector3f delta = (before.Right * dx + before.Up * dyUp) * (drag * (Settings.bInvertMiddleMousePan ? -1.0f : 1.0f));
+			const Vector3f delta =
+				(before.Right * dx + before.Up * dyUp) * (drag * (Settings.bInvertMiddleMousePan ? -1.0f : 1.0f));
 			position = position + delta;
 			LookAt = LookAt + delta;
 		}
@@ -156,7 +164,8 @@ void CViewportCameraController::Update (graphics::CCamera& Camera, const SViewpo
 		}
 		else if (bMiddle)
 		{
-			position = position + (before.Right * dx + before.Up * dyUp) * (drag * (Settings.bInvertMiddleMousePan ? -1.0f : 1.0f));
+			position = position
+				+ (before.Right * dx + before.Up * dyUp) * (drag * (Settings.bInvertMiddleMousePan ? -1.0f : 1.0f));
 		}
 		else if (bLeft && bRight)
 		{
@@ -165,7 +174,8 @@ void CViewportCameraController::Update (graphics::CCamera& Camera, const SViewpo
 		else
 		{
 			yaw -= dx * turn;
-			pitch = std::clamp(pitch - dyUp * turn * (Settings.bInvertMouseLookY ? -1.0f : 1.0f), -PitchLimit, PitchLimit);
+			pitch =
+				std::clamp(pitch - dyUp * turn * (Settings.bInvertMouseLookY ? -1.0f : 1.0f), -PitchLimit, PitchLimit);
 		}
 		bLookAtFollows = true;
 	}
@@ -194,11 +204,10 @@ void CViewportCameraController::Update (graphics::CCamera& Camera, const SViewpo
 	{
 		return (Input.IsKeyDown(Positive) ? 1.0f : 0.0f) - (Input.IsKeyDown(Negative) ? 1.0f : 0.0f);
 	};
-	const Vector3f impulse =
-		basis.Forward * axis(EViewportKey::Forward, EViewportKey::Backward) +
-		basis.Right * axis(EViewportKey::Right, EViewportKey::Left) +
-		basis.Up * axis(EViewportKey::LocalUp, EViewportKey::LocalDown) +
-		WorldUp * axis(EViewportKey::WorldUp, EViewportKey::WorldDown);
+	const Vector3f impulse = basis.Forward * axis(EViewportKey::Forward, EViewportKey::Backward)
+		+ basis.Right * axis(EViewportKey::Right, EViewportKey::Left)
+		+ basis.Up * axis(EViewportKey::LocalUp, EViewportKey::LocalDown)
+		+ WorldUp * axis(EViewportKey::WorldUp, EViewportKey::WorldDown);
 	Velocity = (Velocity + impulse * (KeyAcceleration * Speed * dt)) * std::exp(-VelocityDamping * dt);
 	if (Dot(Velocity, Velocity) < StopSpeed * StopSpeed)
 	{

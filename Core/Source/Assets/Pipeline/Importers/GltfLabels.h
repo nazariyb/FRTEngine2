@@ -79,6 +79,7 @@ inline constexpr FStringLiteral DefaultMaterialLabel = "material:#default";
  */
 [[nodiscard]] FRT_CORE_API FString DecodeGltfJsonString (const char* Raw, bool& bOutReplaced);
 
+
 // A glTF material's label (the label rule above) and whether Analyze declares it (see above: false when an earlier label of
 // the file has its SubId, so Label is another entry's and the material has no sub-asset).
 struct SGltfMaterialLabel
@@ -86,6 +87,7 @@ struct SGltfMaterialLabel
 	FString Label;
 	bool bDeclared = false;
 };
+
 
 /**
  * Every glTF material's label in document order (index = glTF material index), as Analyze gives them, and whether Analyze
@@ -109,7 +111,10 @@ struct SGltfMaterialLabel
  * glTF material Analyze declares no sub-entry for), DefaultMaterialLabel at Order.size(), empty past it. Order is
  * GltfAssimpMaterialOrder(Data).
  */
-[[nodiscard]] FRT_CORE_API FString GltfMaterialLabelOfAssimpIndex (const cgltf_data& Data, std::span<const uint32> Order, uint32 AssimpIndex);
+[[nodiscard]] FRT_CORE_API FString GltfMaterialLabelOfAssimpIndex (
+	const cgltf_data& Data,
+	std::span<const uint32> Order,
+	uint32 AssimpIndex);
 
 // An image's label and whether Analyze declares it: the same pair as a material's.
 using SGltfImageLabel = SGltfMaterialLabel;
@@ -145,7 +150,11 @@ using SGltfImageLabel = SGltfMaterialLabel;
  * own. A texture's image is its KHR_texture_basisu source when the file uses that extension and the texture names one,
  * else its `source`.
  */
-FRT_CORE_API void GltfMaterialSlotImages (const cgltf_data& Data, const cgltf_material& Material, const cgltf_image* (&Out)[ModelMaterialSlotCount]);
+FRT_CORE_API void GltfMaterialSlotImages (
+	const cgltf_data& Data,
+	const cgltf_material& Material,
+	const cgltf_image* (&Out)[ModelMaterialSlotCount]);
+
 
 /**
  * One image a built material uses (decisions 45, 46): an image a texture slot of a material Assimp imports reads
@@ -155,15 +164,18 @@ FRT_CORE_API void GltfMaterialSlotImages (const cgltf_data& Data, const cgltf_ma
  */
 struct SGltfUsedImage
 {
-	uint32 Image = 0u;      // its glTF index
-	FString Label;          // its sub-asset label, "image:<name>"
+	uint32 Image = 0u;   // its glTF index
+	FString Label;       // its sub-asset label, "image:<name>"
 	ETranslatedImageSpace Space = ETranslatedImageSpace::Srgb;
 	bool bOtherSpace = false;
 };
 
+
 // The images the built materials use (see SGltfUsedImage), each once, in glTF image index order. Order is
 // GltfAssimpMaterialOrder(Data).
-[[nodiscard]] FRT_CORE_API std::vector<SGltfUsedImage> GltfUsedImages (const cgltf_data& Data, std::span<const uint32> Order);
+[[nodiscard]] FRT_CORE_API std::vector<SGltfUsedImage> GltfUsedImages (
+	const cgltf_data& Data,
+	std::span<const uint32> Order);
 
 // The colour space a texture slot (EModelMaterialSlot) builds its image in: the GPU scene's claims (M8 decision 10), and
 // Linear for occlusion.
@@ -180,7 +192,10 @@ struct SGltfUsedImage
  * clearcoatRoughness, clearcoatNormal), KHR_materials_transmission, KHR_materials_volume (thickness) and
  * KHR_materials_anisotropy; a texture once, its `source` and then, the file using KHR_texture_basisu, that source.
  */
-[[nodiscard]] FRT_CORE_API std::vector<uint32> GltfAssimpEmbeddedImageOrder (const cgltf_data& Data, std::span<const uint32> Order);
+[[nodiscard]] FRT_CORE_API std::vector<uint32> GltfAssimpEmbeddedImageOrder (
+	const cgltf_data& Data,
+	std::span<const uint32> Order);
+
 
 /**
  * What a buffer's or an image's URI names, as a label resolver answers it (DescribeGltfLabels): the mount path a model's
@@ -196,6 +211,7 @@ struct SGltfUriPaths
 	bool bEmbedded = false;
 };
 
+
 /**
  * What DescribeGltfLabels asks about the files a glTF names, the one thing that differs between its callers (decision 26):
  * Model.Gltf's Analyze answers with its file probes beside the analyzed file, the Blender Translate with the export's
@@ -207,11 +223,12 @@ struct SGltfLabelResolver
 	const SAnalyzeInput& Input;
 	// The files URI names (its JSON escapes decoded; never a `data:` URI), FieldPath where the glTF writes it; bImage for an
 	// image's URI (else a buffer's). A URI that names no file is a warning the resolver adds to Out at FieldPath.
-	TFunctionRef<SGltfUriPaths (FStringView Uri, FStringView FieldPath, bool bImage, SAnalyzeResult& Out)> ResolveUri;
+	TFunctionRef<SGltfUriPaths(FStringView Uri, FStringView FieldPath, bool bImage, SAnalyzeResult& Out)> ResolveUri;
 	// Whether an available importer claims the file at MountPath, so that it is an asset of its own (a texture's record):
 	// an edge's target, never a companion.
-	TFunctionRef<bool (FStringView MountPath)> IsClaimed;
+	TFunctionRef<bool(FStringView MountPath)> IsClaimed;
 };
+
 
 /**
  * What a glTF's record declares (Model.Gltf's Analyze, §7.11; M9a decisions 9, 10, 21; M9c decisions 26, 45), from its
@@ -261,6 +278,7 @@ private:
 	TStringMap<uint32> Uses;
 	std::unordered_map<uint64, FString> Labels;
 };
+
 
 /**
  * The labels of one file's imported objects as an Analyze declares them, in the order it declares them (see the label rule

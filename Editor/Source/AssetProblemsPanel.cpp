@@ -151,7 +151,9 @@ bool CAssetProblemsPanel::TakeJob ()
 	Counts = {};
 	for (const assets::SProblemEntry& entry : Entries)
 	{
-		++(entry.Problem.Severity == ESeverity::Error ? Counts.Errors : entry.Problem.Severity == ESeverity::Warning ? Counts.Warnings : Counts.Infos);
+		++(entry.Problem.Severity == ESeverity::Error ? Counts.Errors
+			: entry.Problem.Severity == ESeverity::Warning ? Counts.Warnings
+			: Counts.Infos);
 	}
 	Types = assets::GetProblemTypes(Entries);
 	Rebuild();
@@ -185,14 +187,15 @@ void CAssetProblemsPanel::StartRefresh (CEngine& Engine, bool bUrgent)
 	}
 	// The options point into the registry, which outlives the job: ShutDown cancels or waits for it before the registry goes.
 	// Background work, unless someone waits for it.
-	Pool->Submit(bUrgent ? jobs::EWorkPriority::High : jobs::EWorkPriority::Low, CancelGroup,
+	Pool->Submit(
+		bUrgent ? jobs::EWorkPriority::High : jobs::EWorkPriority::Low, CancelGroup,
 		[guard = SFinishGuard(Job), view = std::move(view), options = assets::MakeProblemListOptions(registry)] ()
-		{
-			const uint64 start = platform::ReadTimestamp();
-			guard.Job->Entries = assets::ListAssetProblems(*view, options);
-			guard.Job->Milliseconds = platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1000.0;
-			guard.Job->bRan.store(true, std::memory_order_release);
-		});
+	{
+		const uint64 start = platform::ReadTimestamp();
+		guard.Job->Entries = assets::ListAssetProblems(*view, options);
+		guard.Job->Milliseconds = platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1000.0;
+		guard.Job->bRan.store(true, std::memory_order_release);
+	});
 }
 
 void CAssetProblemsPanel::ResolvePendingFixes (CEngine& Engine)
@@ -203,26 +206,27 @@ void CAssetProblemsPanel::ResolvePendingFixes (CEngine& Engine)
 	std::erase_if(Pending, [&] (assets::SPendingFix& Fix)
 	{
 		FString resultMessage;
-		const assets::EFixResult result = repairs != nullptr ? repairs->GetFixResult(Fix.Ticket, &resultMessage) : assets::EFixResult::Forgotten;
+		const assets::EFixResult result =
+			repairs != nullptr ? repairs->GetFixResult(Fix.Ticket, &resultMessage) : assets::EFixResult::Forgotten;
 		FString message;
 		const FString what = FString::Format("{} - {}", Fix.Label, unicode::ToDisplayText(Fix.Subject));
 		switch (assets::ResolvePendingFix(Fix, result, resultMessage, Entries, ListMs, now, &message))
 		{
-		case assets::EFixOutcome::Pending:
-			return false;
-		case assets::EFixOutcome::Fixed:
-			Post("Fixed: " + what, false);
-			break;
-		case assets::EFixOutcome::Refused:
-			Post(FString::Format("Refused: {} ({})", what, unicode::ToDisplayText(message)), true);
-			break;
-		case assets::EFixOutcome::NotApplied:
-			Post(FString::Format("Not applied: {} ({})", what, unicode::ToDisplayText(message)), true);
-			break;
-		case assets::EFixOutcome::NoChange:
-			Post(FString::Format("No change {} s after it was applied: {} ({})", assets::FixOutcomeTimeoutMs / 1000u, what,
-				unicode::ToDisplayText(message)), true);
-			break;
+			case assets::EFixOutcome::Pending: return false;
+			case assets::EFixOutcome::Fixed: Post("Fixed: " + what, false); break;
+			case assets::EFixOutcome::Refused:
+				Post(FString::Format("Refused: {} ({})", what, unicode::ToDisplayText(message)), true);
+				break;
+			case assets::EFixOutcome::NotApplied:
+				Post(FString::Format("Not applied: {} ({})", what, unicode::ToDisplayText(message)), true);
+				break;
+			case assets::EFixOutcome::NoChange:
+				Post(
+					FString::Format(
+						"No change {} s after it was applied: {} ({})", assets::FixOutcomeTimeoutMs / 1000u, what,
+						unicode::ToDisplayText(message)),
+					true);
+				break;
 		}
 		return true;
 	});
@@ -236,10 +240,12 @@ void CAssetProblemsPanel::MaybeRefresh (CEngine& Engine, bool bVisible)
 		return;
 	}
 	const assets::CAssetRepairs* repairs = registry->GetRepairs();
-	const bool bMoved = registry->GetRevision() != RanAt || (repairs != nullptr && repairs->GetStats().Changes != ListChanges);
+	const bool bMoved =
+		registry->GetRevision() != RanAt || (repairs != nullptr && repairs->GetStats().Changes != ListChanges);
 	const bool bDue = GetSeconds() - RefreshedAt >= MinRefreshSeconds;
 	// An applied fix waits for a list made after it, shown or not, moved or not (its problem may simply stay).
-	const bool bAwaitingList = std::any_of(Pending.begin(), Pending.end(), [] (const assets::SPendingFix& Fix) { return Fix.DoneMs != 0u; });
+	const bool bAwaitingList =
+		std::any_of(Pending.begin(), Pending.end(), [] (const assets::SPendingFix& Fix) { return Fix.DoneMs != 0u; });
 	if (bRefreshRequested || RanAt == NeverRan || (bDue && ((bMoved && bVisible) || bAwaitingList)))
 	{
 		StartRefresh(Engine, false);
@@ -300,8 +306,10 @@ void CAssetProblemsPanel::Draw (CEngine& Engine, CAssetsPanel& Assets)
 			{
 				shown += static_cast<uint32>(group.Entries.size());
 			}
-			ImGui::TextDisabled("%u problem(s) in %u asset(s) shown of %u - revision %llu, %.1f ms%s", shown, static_cast<uint32>(Groups.size()),
-				static_cast<uint32>(Entries.size()), static_cast<unsigned long long>(RanAt), Milliseconds, Job != nullptr ? " (validating...)" : "");
+			ImGui::TextDisabled(
+				"%u problem(s) in %u asset(s) shown of %u - revision %llu, %.1f ms%s", shown,
+				static_cast<uint32>(Groups.size()), static_cast<uint32>(Entries.size()),
+				static_cast<unsigned long long>(RanAt), Milliseconds, Job != nullptr ? " (validating...)" : "");
 			if (registry->GetRepairs() == nullptr)
 			{
 				ImGui::SameLine();
@@ -331,8 +339,9 @@ void CAssetProblemsPanel::Draw (CEngine& Engine, CAssetsPanel& Assets)
 				bRowsDirty = false;
 			}
 
-			constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV
-				| ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit;
+			constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg
+				| ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX
+				| ImGuiTableFlags_SizingFixedFit;
 			if (ImGui::BeginTable("##problems", 4, tableFlags))
 			{
 				ImGui::TableSetupScrollFreeze(0, 1);
@@ -361,10 +370,12 @@ void CAssetProblemsPanel::Draw (CEngine& Engine, CAssetsPanel& Assets)
 						ImGui::PushID(i);
 						ImGui::SetNextItemOpen(!bCollapsed, ImGuiCond_Always);
 						ImGui::PushStyleColor(ImGuiCol_Text, GetSeverityColor(group.Worst));
-						const FString label = FString::Format("{}{}{} - {} problem(s)", unicode::ToDisplayText(group.Asset),
+						const FString label = FString::Format(
+							"{}{}{} - {} problem(s)", unicode::ToDisplayText(group.Asset),
 							group.Type.IsEmpty() ? "" : "  ", group.Type, group.Entries.size());
-						const bool bNowOpen = ImGui::TreeNodeEx("##group", ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen,
-							"%.*s", static_cast<int>(label.Len()), label.GetData());
+						const bool bNowOpen = ImGui::TreeNodeEx(
+							"##group", ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen, "%.*s",
+							static_cast<int>(label.Len()), label.GetData());
 						ImGui::PopStyleColor();
 						ImGui::PopID();
 						if (bNowOpen == bCollapsed)
@@ -457,7 +468,9 @@ void CAssetProblemsPanel::DrawEntry (CEngine& Engine, CAssetsPanel& Assets, uint
 	Tooltip("Lists it in the Assets panel");
 	if (registry != nullptr)
 	{
-		if (const std::optional<std::filesystem::path> file = assets::GetProblemFilePath(problem, registry->GetMounts()); file.has_value())
+		if (const std::optional<std::filesystem::path> file =
+			assets::GetProblemFilePath(problem, registry->GetMounts());
+			file.has_value())
 		{
 			ImGui::SameLine();
 			std::error_code ec;
@@ -468,34 +481,46 @@ void CAssetProblemsPanel::DrawEntry (CEngine& Engine, CAssetsPanel& Assets, uint
 			if (ImGui::SmallButton(bRunnable ? "Show" : "Open"))
 			{
 				// A document opens in its program; a file the shell would run is only shown in Explorer.
-				const platform::EShellOpen result = bRunnable ? platform::ShowInFileManager(*file) : platform::OpenWithShell(*file);
+				const platform::EShellOpen result =
+					bRunnable ? platform::ShowInFileManager(*file) : platform::OpenWithShell(*file);
 				if (result != platform::EShellOpen::Done)
 				{
-					Post(FString::Format("Cannot open {}: {}", shown, result == platform::EShellOpen::NotFound ? "it does not exist"
-						: result == platform::EShellOpen::NoProgram ? "no program is set to open it" : "the shell refused"), true);
+					Post(
+						FString::Format(
+							"Cannot open {}: {}", shown,
+							result == platform::EShellOpen::NotFound ? "it does not exist"
+								: result == platform::EShellOpen::NoProgram ? "no program is set to open it"
+								: "the shell refused"),
+						true);
 				}
 			}
 			ImGui::EndDisabled();
-			Tooltip(!bExists ? FString::Format("{} does not exist (yet)", shown)
-				: bRunnable ? FString::Format("Shows {} in Explorer: opened, it would run", shown) : FString::Format("Opens {}", shown));
+			Tooltip(
+				!bExists ? FString::Format("{} does not exist (yet)", shown)
+					: bRunnable ? FString::Format("Shows {} in Explorer: opened, it would run", shown)
+					: FString::Format("Opens {}", shown));
 			if (problem.Line > 0u)
 			{
 				ImGui::SameLine();
 				if (ImGui::SmallButton("Copy line"))
 				{
 					// An IDE's go-to-location form: path(line,column).
-					const FString location = FString::Format("{}({},{})", FString::FromPath(*file), problem.Line, std::max(problem.Column, 1u));
+					const FString location = FString::Format(
+						"{}({},{})", FString::FromPath(*file), problem.Line, std::max(problem.Column, 1u));
 					ImGui::SetClipboardText(location.CStr());
 					Post("Copied: " + unicode::ToDisplayText(location), false);
 				}
-				Tooltip(FString::Format("Copies the file with line {} and column {}", problem.Line, std::max(problem.Column, 1u)));
+				Tooltip(FString::Format(
+					"Copies the file with line {} and column {}", problem.Line, std::max(problem.Column, 1u)));
 			}
 		}
 
 		std::optional<std::vector<assets::SProblemFixIt>>& fixIts = FixIts[Index];
 		if (!fixIts.has_value())
 		{
-			const assets::SProblemFixContext context { &registry->GetMounts(), registry->GetRepairs(), &registry->Live() };
+			const assets::SProblemFixContext context {
+				&registry->GetMounts(), registry->GetRepairs(), &registry->Live()
+			};
 			fixIts = assets::GetProblemFixIts(problem, context);
 		}
 		std::optional<assets::SProblemFixIt> clicked;
@@ -506,40 +531,42 @@ void CAssetProblemsPanel::DrawEntry (CEngine& Engine, CAssetsPanel& Assets, uint
 			ImGui::SameLine();
 			switch (fix.Kind)
 			{
-			case assets::EProblemFixKind::Apply:
-			{
-				const bool bQueued = std::any_of(Pending.begin(), Pending.end(), [&] (const assets::SPendingFix& Fixing)
+				case assets::EProblemFixKind::Apply:
 				{
-					return Fixing.Code == problem.Code && Fixing.Subject == problem.Subject;
-				});
-				ImGui::BeginDisabled(!fix.Disabled.IsEmpty() || bQueued);
-				if (ImGui::SmallButton(fix.Label.CStr()))
-				{
-					clicked = fix;
+					const bool bQueued = std::any_of(
+						Pending.begin(), Pending.end(), [&] (const assets::SPendingFix& Fixing)
+					{
+						return Fixing.Code == problem.Code && Fixing.Subject == problem.Subject;
+					});
+					ImGui::BeginDisabled(!fix.Disabled.IsEmpty() || bQueued);
+					if (ImGui::SmallButton(fix.Label.CStr()))
+					{
+						clicked = fix;
+					}
+					ImGui::EndDisabled();
+					if (!fix.Disabled.IsEmpty())
+					{
+						Tooltip(FString::Format("{}\n(not here: {})", fix.Text, fix.Disabled));
+					}
+					else
+					{
+						Tooltip(bQueued ? FStringView("Queued: its outcome shows with a later list") : fix.Text.View());
+					}
+					break;
 				}
-				ImGui::EndDisabled();
-				if (!fix.Disabled.IsEmpty())
-				{
-					Tooltip(FString::Format("{}\n(not here: {})", fix.Text, fix.Disabled));
-				}
-				else
-				{
-					Tooltip(bQueued ? FStringView("Queued: its outcome shows with a later list") : fix.Text.View());
-				}
-				break;
-			}
-			case assets::EProblemFixKind::Copy:
-				if (ImGui::SmallButton(FString::Format("Copy: {}", fix.Label).CStr()))
-				{
-					ImGui::SetClipboardText(fix.Text.CStr());
-					Post("Copied: " + unicode::ToDisplayText(fix.Text), false);
-				}
-				Tooltip(FString::Format("{}\n(shown and copied, never run here)", unicode::ToDisplayText(fix.Text)));
-				break;
-			case assets::EProblemFixKind::Note:
-				ImGui::TextDisabled("(%.*s)", static_cast<int>(fix.Label.Len()), fix.Label.GetData());
-				Tooltip(fix.Text);
-				break;
+				case assets::EProblemFixKind::Copy:
+					if (ImGui::SmallButton(FString::Format("Copy: {}", fix.Label).CStr()))
+					{
+						ImGui::SetClipboardText(fix.Text.CStr());
+						Post("Copied: " + unicode::ToDisplayText(fix.Text), false);
+					}
+					Tooltip(
+						FString::Format("{}\n(shown and copied, never run here)", unicode::ToDisplayText(fix.Text)));
+					break;
+				case assets::EProblemFixKind::Note:
+					ImGui::TextDisabled("(%.*s)", static_cast<int>(fix.Label.Len()), fix.Label.GetData());
+					Tooltip(fix.Text);
+					break;
 			}
 			ImGui::PopID();
 		}
@@ -571,7 +598,9 @@ void CAssetProblemsPanel::ApplyFix (CEngine& Engine, uint32 Index, const assets:
 	}
 	if (!report.Problems.empty())
 	{
-		Post(FString::Format("Not applied: {} ({})", what, unicode::ToDisplayText(report.Problems.front().Message)), true);
+		Post(
+			FString::Format("Not applied: {} ({})", what, unicode::ToDisplayText(report.Problems.front().Message)),
+			true);
 		return;
 	}
 	// The live editor's ApplyFix queues the op: the lifecycle says when it ran, and the lists that follow whether it fixed.

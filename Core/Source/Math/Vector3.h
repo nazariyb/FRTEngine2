@@ -26,22 +26,26 @@ public:
 	constexpr TVector3 ()
 		: x(0)
 		, y(0)
-		, z(0) {}
+		, z(0)
+	{}
 
 	constexpr explicit TVector3 (Real F)
 		: x(F)
 		, y(F)
-		, z(F) {}
+		, z(F)
+	{}
 
 	constexpr TVector3 (Real X, Real Y)
 		: x(X)
 		, y(Y)
-		, z(0) {}
+		, z(0)
+	{}
 
 	constexpr TVector3 (Real X, Real Y, Real Z)
 		: x(X)
 		, y(Y)
-		, z(Z) {}
+		, z(Z)
+	{}
 
 	TVector3 (const TVector3<Real>&) = default;
 	TVector3 (TVector3<Real>&&) = default;
@@ -60,17 +64,28 @@ public:
 	TVector3<Real>& operator*= (const Real& Rhs);
 	TVector3<Real>& operator/= (const Real& Rhs);
 
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator+(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator-(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator*(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator/(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator+(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator-(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator*(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator/(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<R> operator+(const L& lhs, const TVector3<R>& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<R> operator-(const L& lhs, const TVector3<R>& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<R> operator*(const L& lhs, const TVector3<R>& rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector3<N> operator+ (const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector3<N> operator- (const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector3<N> operator* (const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector3<N> operator/ (const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator+ (const TVector3<L>& lhs, const R& rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator- (const TVector3<L>& lhs, const R& rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator* (const TVector3<L>& lhs, const R& rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator/ (const TVector3<L>& lhs, const R& rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<R> operator+ (const L& lhs, const TVector3<R>& rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<R> operator- (const L& lhs, const TVector3<R>& rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<R> operator* (const L& lhs, const TVector3<R>& rhs) noexcept;
 
 	TVector3<T>& NormalizeUnsafe ();
 	TVector3<T> GetNormalizedUnsafe () const;
@@ -102,7 +117,7 @@ public:
 	static Real DistSquared (const TVector3<Real>& Lhs, const TVector3<Real>& Rhs);
 
 	FString ToString () const;
-	template<concepts::Numerical N> friend std::ostream& operator << (std::ostream& Stream, const TVector3<N>& Vector);
+	template <concepts::Numerical N> friend std::ostream& operator<< (std::ostream& Stream, const TVector3<N>& Vector);
 
 	static const TVector3<Real> ZeroVector;
 	static const TVector3<Real> OneVector;
@@ -311,12 +326,7 @@ typename TVector3<T>::Real TVector3<T>::ProjectOnToNormal (const TVector3<Real>&
 template <concepts::Numerical Real>
 TVector3<Real> TVector3<Real>::Cross (const TVector3<Real>& Rhs)
 {
-	return TVector3<Real>
-		(
-			y * Rhs.z - z * Rhs.y,
-			z * Rhs.x - x * Rhs.z,
-			x * Rhs.y - y * Rhs.x
-			);
+	return TVector3<Real>(y * Rhs.z - z * Rhs.y, z * Rhs.x - x * Rhs.z, x * Rhs.y - y * Rhs.x);
 }
 
 template <concepts::Numerical Real>
@@ -379,28 +389,28 @@ Real TVector3<Real>::DistSquared (const TVector3<Real>& Lhs, const TVector3<Real
 	return Lhs.DistSquared(Rhs);
 }
 
-template <concepts::Numerical Real> 
+template <concepts::Numerical Real>
 FString TVector3<Real>::ToString () const
 {
 	return FString::Format("({}, {}, {})", x, y, z);
 }
 
 template <concepts::Numerical N>
-std::ostream& operator << (std::ostream& Stream, const TVector3<N>& Vector)
+std::ostream& operator<< (std::ostream& Stream, const TVector3<N>& Vector)
 {
 	return Stream << Vector.ToString();
 }
 
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::ZeroVector = TVector3<Real>(0, 0, 0);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::OneVector = TVector3<Real>(1, 1, 1);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::UpVector = TVector3<Real>(0, 1, 0);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::DownVector = TVector3<Real>(0, -1, 0);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::ForwardVector = TVector3<Real>(0, 0, 1);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::BackwardVector = TVector3<Real>(0, 0, -1);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::RightVector = TVector3<Real>(-1, 0, 0);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::LeftVector = TVector3<Real>(1, 0, 0);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::XAxisVector = TVector3<Real>(1, 0, 0);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::YAxisVector = TVector3<Real>(0, 1, 0);
-template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::ZAxisVector = TVector3<Real>(0, 0, 1);
-
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::ZeroVector = TVector3<Real>(0, 0, 0);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::OneVector = TVector3<Real>(1, 1, 1);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::UpVector = TVector3<Real>(0, 1, 0);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::DownVector = TVector3<Real>(0, -1, 0);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::ForwardVector = TVector3<Real>(0, 0, 1);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::BackwardVector =
+	TVector3<Real>(0, 0, -1);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::RightVector = TVector3<Real>(-1, 0, 0);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::LeftVector = TVector3<Real>(1, 0, 0);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::XAxisVector = TVector3<Real>(1, 0, 0);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::YAxisVector = TVector3<Real>(0, 1, 0);
+template <concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::ZAxisVector = TVector3<Real>(0, 0, 1);
 }

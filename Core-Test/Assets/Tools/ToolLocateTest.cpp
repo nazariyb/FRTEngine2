@@ -45,7 +45,9 @@ using namespace frt::assets;
 namespace
 {
 // Blender's install layout (decision 15), as BlenderTool gives it.
-constexpr SToolInstallLayout BlenderLayout { "Blender Foundation", "Blender ", "Blender", "blender.exe", platform::SFileVersion { 4u, 2u, 0u, 0u } };
+constexpr SToolInstallLayout BlenderLayout {
+	"Blender Foundation", "Blender ", "Blender", "blender.exe", platform::SFileVersion { 4u, 2u, 0u, 0u }
+};
 constexpr SExternalToolInfo Blender { "Blender", "BlenderExe", true };
 
 platform::SFileVersion V (uint16 Major, uint16 Minor, uint16 Build = 0u)
@@ -63,10 +65,11 @@ FString Escaped (const std::filesystem::path& Path)
 class ToolLocateTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Пошук 工具 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Пошук 工具 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -77,7 +80,7 @@ protected:
 		Library = Dir / FStringView("Бібліотека Steam").ToPath();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -95,12 +98,17 @@ protected:
 		return platform::NormalizePath(Path);
 	}
 
-	std::filesystem::path ProgramFilesExe (const std::filesystem::path& Root, FStringView Folder, std::optional<platform::SFileVersion> Version)
+	std::filesystem::path ProgramFilesExe (
+		const std::filesystem::path& Root,
+		FStringView Folder,
+		std::optional<platform::SFileVersion> Version)
 	{
 		return MakeExe(Root / FStringView("Blender Foundation").ToPath() / Folder.ToPath() / "blender.exe", Version);
 	}
 
-	std::filesystem::path SteamExe (const std::filesystem::path& LibraryRoot, std::optional<platform::SFileVersion> Version)
+	std::filesystem::path SteamExe (
+		const std::filesystem::path& LibraryRoot,
+		std::optional<platform::SFileVersion> Version)
 	{
 		return MakeExe(LibraryRoot / "steamapps" / "common" / "Blender" / "blender.exe", Version);
 	}
@@ -111,7 +119,8 @@ protected:
 		FString vdf = "\"libraryfolders\"\n{\n";
 		for (size_t i = 0u; i < Libraries.size(); ++i)
 		{
-			vdf += FString::Format("\t\"{}\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t\t\"label\"\t\t\"\"\n\t\t\"apps\"\n\t\t{{\n\t\t\t\"365670\"\t\t\"1234\"\n\t\t}}\n\t}}\n",
+			vdf += FString::Format(
+				"\t\"{}\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t\t\"label\"\t\t\"\"\n\t\t\"apps\"\n\t\t{{\n\t\t\t\"365670\"\t\t\"1234\"\n\t\t}}\n\t}}\n",
 				i, Escaped(Libraries[i]));
 		}
 		vdf += "}\n";
@@ -137,12 +146,15 @@ protected:
 
 	[[nodiscard]] SToolLocation Locate (FStringView Explicit, const SToolSearchRoots& Roots) const
 	{
-		return LocateToolExecutable(Blender, Explicit, BlenderLayout, Roots, [this] (const std::filesystem::path& Exe) { return VersionOf(Exe); });
+		return LocateToolExecutable(
+			Blender, Explicit, BlenderLayout, Roots,
+			[this] (const std::filesystem::path& Exe) { return VersionOf(Exe); });
 	}
 
 	[[nodiscard]] std::vector<SToolCandidate> Candidates (const SToolSearchRoots& Roots) const
 	{
-		return FindToolCandidates(BlenderLayout, Roots, [this] (const std::filesystem::path& Exe) { return VersionOf(Exe); });
+		return FindToolCandidates(
+			BlenderLayout, Roots, [this] (const std::filesystem::path& Exe) { return VersionOf(Exe); });
 	}
 
 	std::filesystem::path Dir;
@@ -239,7 +251,8 @@ TEST_F(ToolLocateTest, TiesKeepTheSearchOrder)
 	{
 		order.push_back(candidate.Exe);
 	}
-	EXPECT_EQ(order, (std::vector<std::filesystem::path> { pfA, pfB, pfX86, root, listedFirst, listedSecond, unversioned }));
+	EXPECT_EQ(
+		order, (std::vector<std::filesystem::path> { pfA, pfB, pfX86, root, listedFirst, listedSecond, unversioned }));
 	EXPECT_FALSE(candidates.back().Version.has_value());
 	EXPECT_EQ(Locate("", AllRoots()).Exe, pfA);
 
@@ -259,7 +272,8 @@ TEST_F(ToolLocateTest, OnlyTheToolsOwnExecutableInItsOwnFoldersIsACandidate)
 	}
 	(void)MakeExe(steamFolder / "5.2" / "blender.exe", V(5u, 2u));   // never looked for in a version folder
 	// Program Files: a launcher alone, and a folder that is not "Blender *".
-	(void)MakeExe(ProgramFiles / FStringView("Blender Foundation").ToPath() / "Blender 5.3" / "blender-launcher.exe", V(5u, 3u));
+	(void)MakeExe(
+		ProgramFiles / FStringView("Blender Foundation").ToPath() / "Blender 5.3" / "blender-launcher.exe", V(5u, 3u));
 	(void)MakeExe(ProgramFiles / FStringView("Blender Foundation").ToPath() / "Tools" / "blender.exe", V(9u, 0u));
 	(void)MakeExe(ProgramFiles / "Blender" / "blender.exe", V(9u, 0u));
 	EXPECT_TRUE(Candidates(AllRoots()).empty());
@@ -283,7 +297,8 @@ TEST_F(ToolLocateTest, NothingIsFoundWithEmptyRootsOrEmptyFolders)
 	SToolStatus status;
 	status.Info = Blender;
 	status.Reason = none.Reason;
-	EXPECT_EQ(DescribeToolUnavailable(status), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
+	EXPECT_EQ(
+		DescribeToolUnavailable(status), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
 
 	// Roots that exist but hold nothing, and roots that do not exist.
 	std::error_code ec;
@@ -340,7 +355,8 @@ TEST_F(ToolLocateTest, LibraryFoldersVdfIsReadWithItsEscapesUndone)
 	EXPECT_EQ(FString::FromPath(old[0]), "D:\\Games\\Steam");
 
 	// A malformed file keeps what came before the fault; a file of another kind gives nothing.
-	const std::vector<std::filesystem::path> cut = ParseSteamLibraryFolders("\"libraryfolders\" { \"0\" { \"path\" \"E:\\\\A\" } \"1\" { \"path\" \"E:\\\\B");
+	const std::vector<std::filesystem::path> cut =
+		ParseSteamLibraryFolders("\"libraryfolders\" { \"0\" { \"path\" \"E:\\\\A\" } \"1\" { \"path\" \"E:\\\\B");
 	ASSERT_EQ(cut.size(), 1u);
 	EXPECT_EQ(FString::FromPath(cut[0]), "E:\\A");
 	EXPECT_TRUE(ParseSteamLibraryFolders("\"config\" { \"0\" { \"path\" \"E:\\\\A\" } }").empty());
@@ -352,10 +368,14 @@ TEST_F(ToolLocateTest, TheSteamRootIsALibraryWhetherOrNotTheFileListsIt)
 {
 	std::error_code ec;
 	std::filesystem::create_directories(SteamRoot, ec);
-	EXPECT_EQ(ListSteamLibraries(SteamRoot), (std::vector<std::filesystem::path> { platform::NormalizePath(SteamRoot) })) << "no file: the root alone";
+	EXPECT_EQ(
+		ListSteamLibraries(SteamRoot), (std::vector<std::filesystem::path> { platform::NormalizePath(SteamRoot) }))
+		<< "no file: the root alone";
 
 	WriteLibraryFolders({ Library });
-	EXPECT_EQ(ListSteamLibraries(SteamRoot), (std::vector<std::filesystem::path> { platform::NormalizePath(SteamRoot), platform::NormalizePath(Library) }));
+	EXPECT_EQ(
+		ListSteamLibraries(SteamRoot),
+		(std::vector<std::filesystem::path> { platform::NormalizePath(SteamRoot), platform::NormalizePath(Library) }));
 
 	// Listed (in another case, after another library): the file's order, and each library once.
 	const std::filesystem::path upper = FString::FromPath(SteamRoot).ToUpper().ToPath();
@@ -376,10 +396,15 @@ TEST(ToolLocateVersionTest, VersionsFormatAndCompareFieldByField)
 	EXPECT_EQ(FormatFileVersion(platform::SFileVersion { 5u, 3u, 0u, 0u }), "5.3");
 	EXPECT_EQ(FormatFileVersion(platform::SFileVersion { 4u, 2u, 1u, 0u }), "4.2.1");
 	EXPECT_EQ(FormatFileVersion(platform::SFileVersion { 1u, 2u, 0u, 4u }), "1.2.0.4");
-	EXPECT_LT(CompareFileVersions(platform::SFileVersion { 4u, 10u, 0u, 0u }, platform::SFileVersion { 5u, 0u, 0u, 0u }), 0);
-	EXPECT_GT(CompareFileVersions(platform::SFileVersion { 4u, 10u, 0u, 0u }, platform::SFileVersion { 4u, 2u, 0u, 0u }), 0) << "numeric, not text";
-	EXPECT_GT(CompareFileVersions(platform::SFileVersion { 5u, 3u, 1u, 0u }, platform::SFileVersion { 5u, 3u, 0u, 9u }), 0);
-	EXPECT_EQ(CompareFileVersions(platform::SFileVersion { 5u, 3u, 1u, 2u }, platform::SFileVersion { 5u, 3u, 1u, 2u }), 0);
+	EXPECT_LT(
+		CompareFileVersions(platform::SFileVersion { 4u, 10u, 0u, 0u }, platform::SFileVersion { 5u, 0u, 0u, 0u }), 0);
+	EXPECT_GT(
+		CompareFileVersions(platform::SFileVersion { 4u, 10u, 0u, 0u }, platform::SFileVersion { 4u, 2u, 0u, 0u }), 0)
+		<< "numeric, not text";
+	EXPECT_GT(
+		CompareFileVersions(platform::SFileVersion { 5u, 3u, 1u, 0u }, platform::SFileVersion { 5u, 3u, 0u, 9u }), 0);
+	EXPECT_EQ(
+		CompareFileVersions(platform::SFileVersion { 5u, 3u, 1u, 2u }, platform::SFileVersion { 5u, 3u, 1u, 2u }), 0);
 }
 
 
@@ -404,12 +429,14 @@ TEST_F(ToolLocateTest, TheRegistryLocatesInTheSeamsRootsOnly)
 	tools.Configure(SToolSettings {});
 	const SToolStatus found = tools.GetStatus("Blender");
 	ASSERT_TRUE(found.bAvailable) << found.Reason.CStr();
-	EXPECT_EQ(found.Exe, FString::FromPath(platform::NormalizePath(steam), EPathStyle::Generic)) << "the highest version in the seam's roots";
+	EXPECT_EQ(found.Exe, FString::FromPath(platform::NormalizePath(steam), EPathStyle::Generic))
+		<< "the highest version in the seam's roots";
 
 	tools.SetLocatorRootsForTest(SToolLocatorRoots {});
 	const SToolStatus none = tools.GetStatus("Blender");
 	EXPECT_FALSE(none.bAvailable) << "empty roots: found nowhere, never in the platform's folders";
-	EXPECT_EQ(DescribeToolUnavailable(none), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
+	EXPECT_EQ(
+		DescribeToolUnavailable(none), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
 	EXPECT_TRUE(none.Exe.IsEmpty());
 	EXPECT_GT(none.Generation, found.Generation);
 	EXPECT_EQ(tools.GetCounters().Starts, 0u);

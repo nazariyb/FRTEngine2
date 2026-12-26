@@ -41,8 +41,20 @@ std::vector<std::pair<uint32, uint32>> TestSizes ()
 	{
 		sizes.emplace_back(size, size);
 	}
-	const std::pair<uint32, uint32> odd[] = { { 3u, 5u }, { 17u, 1u }, { 1u, 17u }, { 255u, 129u }, { 257u, 257u }, { 1000u, 750u },
-		{ 4095u, 1u }, { 1u, 4095u }, { 333u, 4096u }, { 2049u, 2048u }, { 63u, 64u }, { 65u, 63u } };
+	const std::pair<uint32, uint32> odd[] = {
+		{ 3u, 5u },
+		{ 17u, 1u },
+		{ 1u, 17u },
+		{ 255u, 129u },
+		{ 257u, 257u },
+		{ 1000u, 750u },
+		{ 4095u, 1u },
+		{ 1u, 4095u },
+		{ 333u, 4096u },
+		{ 2049u, 2048u },
+		{ 63u, 64u },
+		{ 65u, 63u }
+	};
 	sizes.insert(sizes.end(), std::begin(odd), std::end(odd));
 	return sizes;
 }
@@ -72,7 +84,9 @@ STexturePlan Plan (uint32 Width, uint32 Height, uint32 MipCount = 0u)
 {
 	STexturePlan plan;
 	FString error;
-	EXPECT_TRUE(PlanTextureChunks(Width, Height, MipCount != 0u ? MipCount : ComputeTextureMipCount(Width, Height), plan, &error)) << error.CStr();
+	EXPECT_TRUE(PlanTextureChunks(
+		Width, Height, MipCount != 0u ? MipCount : ComputeTextureMipCount(Width, Height), plan, &error))
+		<< error.CStr();
 	return plan;
 }
 
@@ -169,7 +183,8 @@ TEST(TextureTypesTest, EveryFootprintIsItsRowsAtA256BytePitchWithTheLastUnpadded
 			EXPECT_LT(f.RowPitch - f.RowBytes, 256u) << "the smallest pitch that holds a row";
 			EXPECT_EQ(f.RowCount, f.Height);
 			EXPECT_EQ(f.Offset % 512u, 0u);
-			EXPECT_EQ(f.Offset, mip == 0u ? 0u : AlignUp(end, 512u)) << "the next 512-byte boundary after the previous mip";
+			EXPECT_EQ(f.Offset, mip == 0u ? 0u : AlignUp(end, 512u))
+				<< "the next 512-byte boundary after the previous mip";
 			end = f.Offset + static_cast<uint64>(f.RowPitch) * (f.RowCount - 1u) + f.RowBytes;
 		}
 		EXPECT_EQ(total, end) << "the total ends at the last row's tight end";
@@ -217,8 +232,11 @@ TEST(TextureTypesTest, TheTailAndBandThresholdsSitAtTheirEdges)
 		ASSERT_GE(plan.Chunks.size(), 2u);
 		EXPECT_EQ(plan.Mips[0].BulkCount, 2u);
 		EXPECT_EQ(plan.Mips[0].RowsPerBand, 1985u);
-		EXPECT_EQ(plan.Chunks[0], (STextureChunk { ETextureChunkKind::Band, 0u, 1u, 0u, 0u, 1985u, 8448ull * 1984u + 8196u }));
-		EXPECT_EQ(plan.Chunks[1], (STextureChunk { ETextureChunkKind::Band, 0u, 1u, 1u, 1985u, 63u, 8448ull * 62u + 8196u }));
+		EXPECT_EQ(
+			plan.Chunks[0],
+			(STextureChunk { ETextureChunkKind::Band, 0u, 1u, 0u, 0u, 1985u, 8448ull * 1984u + 8196u }));
+		EXPECT_EQ(
+			plan.Chunks[1], (STextureChunk { ETextureChunkKind::Band, 0u, 1u, 1u, 1985u, 63u, 8448ull * 62u + 8196u }));
 		EXPECT_LE(plan.Chunks[0].RawSize, 16u << 20u);
 		EXPECT_GT(plan.Chunks[0].RawSize + 8448u, 16u << 20u) << "one more row would not fit";
 		EXPECT_EQ(plan.Chunks[2].Kind, ETextureChunkKind::Mip) << "mip 1 (1024x1024, 4 MiB) is its own chunk";
@@ -274,7 +292,10 @@ TEST(TextureTypesTest, EveryPlanCoversEachMipOnceAndEachChunkIsItsRangesFootprin
 		{
 			if (chunk.Kind == ETextureChunkKind::Band)
 			{
-				EXPECT_EQ(chunk.RawSize, GetTextureRowsBytes(plan.Mips[chunk.Mip].RowPitch, plan.Mips[chunk.Mip].Width * 4u, chunk.RowCount));
+				EXPECT_EQ(
+					chunk.RawSize,
+					GetTextureRowsBytes(
+						plan.Mips[chunk.Mip].RowPitch, plan.Mips[chunk.Mip].Width * 4u, chunk.RowCount));
 			}
 			else
 			{
@@ -366,8 +387,11 @@ TEST(TextureTypesTest, TheHeaderPayloadRoundTripsThroughTheContainer)
 	ASSERT_EQ(view.BulkCount, plan.Chunks.size());
 	for (uint32 i = 0u; i < view.BulkCount; ++i)
 	{
-		EXPECT_EQ(view.GetBulk(i), (SCookedBulkEntry { static_cast<uint16>(i + 1u), CookedBulkKindBulk, CookedDestinationGpuTexture, 0u,
-			plan.Chunks[i].RawSize }));
+		EXPECT_EQ(
+			view.GetBulk(i),
+			(SCookedBulkEntry {
+				static_cast<uint16>(i + 1u), CookedBulkKindBulk, CookedDestinationGpuTexture, 0u, plan.Chunks[i].RawSize
+			}));
 	}
 	EXPECT_EQ(view.Payload.size(), CookedTexturePayloadBytes + plan.MipCount * CookedTextureMipBytes);
 
@@ -515,24 +539,28 @@ TEST(TextureTypesTest, VariantsAreSpaceSeparatedOtherSpacesInEnumOrder)
 	EXPECT_TRUE(ParseTextureVariants("Linear", ETextureColorSpace::Srgb, variants, error)) << error.CStr();
 	EXPECT_EQ(variants, std::vector<ETextureColorSpace>({ ETextureColorSpace::Linear }));
 	EXPECT_TRUE(ParseTextureVariants("Normal  Linear", ETextureColorSpace::Srgb, variants, error)) << error.CStr();
-	EXPECT_EQ(variants, std::vector<ETextureColorSpace>({ ETextureColorSpace::Linear, ETextureColorSpace::Normal })) << "in enum order";
+	EXPECT_EQ(variants, std::vector<ETextureColorSpace>({ ETextureColorSpace::Linear, ETextureColorSpace::Normal }))
+		<< "in enum order";
 	EXPECT_TRUE(ParseTextureVariants("\tSrgb Normal ", ETextureColorSpace::Linear, variants, error)) << error.CStr();
 	EXPECT_EQ(variants, std::vector<ETextureColorSpace>({ ETextureColorSpace::Srgb, ETextureColorSpace::Normal }));
 
 	EXPECT_FALSE(ParseTextureVariants("Linear Bogus", ETextureColorSpace::Srgb, variants, error));
 	EXPECT_TRUE(error.Contains("'Bogus' is no colour space")) << error.CStr();
 	EXPECT_TRUE(variants.empty());
-	EXPECT_FALSE(ParseTextureVariants("linear", ETextureColorSpace::Srgb, variants, error)) << "names are matched byte for byte";
+	EXPECT_FALSE(ParseTextureVariants("linear", ETextureColorSpace::Srgb, variants, error))
+		<< "names are matched byte for byte";
 	EXPECT_FALSE(ParseTextureVariants("Linear Normal Linear", ETextureColorSpace::Srgb, variants, error));
 	EXPECT_TRUE(error.Contains("'Linear' is listed twice")) << error.CStr();
 	EXPECT_FALSE(ParseTextureVariants("Normal", ETextureColorSpace::Normal, variants, error));
 	EXPECT_TRUE(error.Contains("'Normal' is the main ColorSpace")) << error.CStr();
-	EXPECT_FALSE(ParseTextureVariants("Linear,Normal", ETextureColorSpace::Srgb, variants, error)) << "spaces separate, not commas";
+	EXPECT_FALSE(ParseTextureVariants("Linear,Normal", ETextureColorSpace::Srgb, variants, error))
+		<< "spaces separate, not commas";
 }
 
 TEST(TextureTypesTest, VariantLabelsRoundTrip)
 {
-	for (const ETextureColorSpace space : { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
+	for (const ETextureColorSpace space :
+		{ ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
 	{
 		const FStringView label = TextureVariantLabel(space);
 		EXPECT_EQ(FString(label), FString::Format("variant:{}", GetTextureColorSpaceName(space)));

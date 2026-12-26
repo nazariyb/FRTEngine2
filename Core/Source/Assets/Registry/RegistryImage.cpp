@@ -94,6 +94,7 @@ private:
 };
 }
 
+
 /**
  * The image of the given mounts, read straight from the tables (row by row, column by column) rather than through
  * the record accessors, with every text added to the image's tables through CImageTexts. The order of first uses -
@@ -108,18 +109,22 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 	CImageTexts strings(image.Strings);
 	CImageTexts typeNames(image.TypeNames);
 	CImageTexts importerNames(image.ImporterNames);
-	std::vector<uint32> nameIds;        // NAMES id -> image name
-	std::vector<uint32> pathIds;        // PATHS id -> image string
-	std::vector<uint32> textIds;        // STRINGS id -> image string
-	std::vector<uint32> typeIds;        // TypeId -> image type name
-	std::vector<uint32> importerIds;    // importer index -> image importer name
+	std::vector<uint32> nameIds;       // NAMES id -> image name
+	std::vector<uint32> pathIds;       // PATHS id -> image string
+	std::vector<uint32> textIds;       // STRINGS id -> image string
+	std::vector<uint32> typeIds;       // TypeId -> image type name
+	std::vector<uint32> importerIds;   // importer index -> image importer name
 	const auto nameOf = [&] (uint32 NameId) { return names.AddDistinct(nameIds, NameId, tables.Names.Get(NameId)); };
 	const auto pathOf = [&] (uint32 PathId) { return strings.Add(pathIds, PathId, tables.Paths.Get(PathId)); };
-	const auto typeOf = [&] (reflect::TypeId Type) { return static_cast<uint16>(typeNames.Add(typeIds, Type, GetTypeName(Type))); };
+	const auto typeOf = [&] (reflect::TypeId Type)
+	{
+		return static_cast<uint16>(typeNames.Add(typeIds, Type, GetTypeName(Type)));
+	};
 	std::vector<uint32> assetTypeIds;   // EAssetTypeIndex -> image type name
 	const auto assetTypeOf = [&] (EAssetTypeIndex Type)
 	{
-		return static_cast<uint16>(typeNames.Add(assetTypeIds, static_cast<uint32>(Type), CAssetTypeRegistry::Get().Get(Type).Name));
+		return static_cast<uint16>(
+			typeNames.Add(assetTypeIds, static_cast<uint32>(Type), CAssetTypeRegistry::Get().Get(Type).Name));
 	};
 	// A pending entry's type (SPendingTypeTags): its name, and its schema beside it - the keys as the snapshot it came
 	// from had them, verbatim (so a process with the type reads the table it would have written), else as its tags
@@ -137,7 +142,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		{
 			schema.TagSchemaHash = pending.TagSchemaHash;
 			schema.bPending = true;
-			schema.Stamps = Entry.Type < tables.Pending->Stamps.size() ? tables.Pending->Stamps[Entry.Type] : STypeStamps {};
+			schema.Stamps =
+				Entry.Type < tables.Pending->Stamps.size() ? tables.Pending->Stamps[Entry.Type] : STypeStamps {};
 			if (pending.Keys != nullptr)
 			{
 				schema.Keys = *pending.Keys;
@@ -149,7 +155,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		}
 		for (const STagDecl& tag : Entry.Tags)
 		{
-			const auto known = std::find_if(schema.Keys.begin(), schema.Keys.end(), [&] (const SImageTagKey& Key) { return Key.Name == tag.Key; });
+			const auto known = std::find_if(
+				schema.Keys.begin(), schema.Keys.end(), [&] (const SImageTagKey& Key) { return Key.Name == tag.Key; });
 			if (known == schema.Keys.end())
 			{
 				schema.Keys.push_back(SImageTagKey { tag.Key, tag.Value.Type, ETagFlags::None });
@@ -245,7 +252,9 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 	}
 	{
 		std::vector<std::pair<uint32, uint32>> scratch;
-		RadixSortByKey(rankedFiles, scratch, [] (const std::pair<uint32, uint32>& File) { return static_cast<uint64>(File.first); });
+		RadixSortByKey(
+			rankedFiles, scratch,
+			[] (const std::pair<uint32, uint32>& File) { return static_cast<uint64>(File.first); });
 	}
 	// A meta whose path is its exported source's + ".meta" names the source (SImageFile::MetaSource), which path order
 	// puts before it (a path sorts before the paths it is a prefix of, folded too). The store links a meta to the row
@@ -263,7 +272,9 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			}
 		}
 		return source != InvalidRow && files.Folder[source] != InvalidRow && files.BaseClass[source] != EFileClass::Meta
-			&& fileIndex[source] != ~0u ? fileIndex[source] : ~0u;
+				&& fileIndex[source] != ~0u
+			? fileIndex[source]
+			: ~0u;
 	};
 	image.Files.reserve(rankedFiles.size());
 	for (const auto& [rank, row] : rankedFiles)
@@ -305,8 +316,10 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			continue;
 		}
 		const uint32 folder = tables.RuleFiles.Folder[row];
-		image.RuleFiles.push_back(SImageRuleFile { static_cast<uint16>(mountIndex[mount]), folder != InvalidRow ? folderIndex[folder] : ~0u,
-			tables.RuleFiles.RulesHash[row] });
+		image.RuleFiles.push_back(SImageRuleFile {
+			static_cast<uint16>(mountIndex[mount]), folder != InvalidRow ? folderIndex[folder] : ~0u,
+			tables.RuleFiles.RulesHash[row]
+		});
 	}
 
 	// A type row's present values, key by key in the type's key order (a MultiValue key's list in order).
@@ -341,7 +354,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 				}
 				else if (desc.Type == ETagType::String)
 				{
-					tag.Text = strings.Add(textIds, static_cast<uint32>(Bits), tables.Strings.Get(static_cast<uint32>(Bits)));
+					tag.Text =
+						strings.Add(textIds, static_cast<uint32>(Bits), tables.Strings.Get(static_cast<uint32>(Bits)));
 					tag.Bits = 0u;
 				}
 				image.Tags.push_back(tag);
@@ -391,7 +405,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, assets.AssetId64[row]);
 		record.Type = pending != nullptr ? pendingTypeOf(*pending) : typeOf(assets.Type[row]);
 		record.AssetType = assetTypeOf(assets.AssetType[row]);
-		if (const FStringView pendingRowType = FindPendingRowType(tables, assets.AssetId64[row]); !pendingRowType.IsEmpty())
+		if (const FStringView pendingRowType = FindPendingRowType(tables, assets.AssetId64[row]);
+			!pendingRowType.IsEmpty())
 		{
 			record.RowType = static_cast<uint16>(typeNames.AddText(pendingRowType));
 		}
@@ -404,7 +419,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			? static_cast<uint16>(importerNames.Add(importerIds, importer, (*tables.Importers)[importer]))
 			: uint16(0xFFFFu);
 		// The flags the record was stored with: the store's own marks of a pending type are not persisted (it adds them again).
-		record.Flags = persistedFlags(assets.Flags[row] & ~GetPendingAddedFlags(tables.Pending.get(), assets.AssetId64[row]));
+		record.Flags =
+			persistedFlags(assets.Flags[row] & ~GetPendingAddedFlags(tables.Pending.get(), assets.AssetId64[row]));
 		record.CookRule = assets.CookRule[row];
 		record.Chunk = assets.Chunk[row];
 		record.PrimaryName = assets.PrimaryName[row] != InvalidRow ? nameOf(assets.PrimaryName[row]) : ~0u;
@@ -420,7 +436,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		}
 		record.Labels.Count = labels.Count;
 
-		record.Tags = pending != nullptr ? exportPendingTags(*pending) : exportTags(assets.Type[row], assets.TypeRow[row]);
+		record.Tags =
+			pending != nullptr ? exportPendingTags(*pending) : exportTags(assets.Type[row], assets.TypeRow[row]);
 
 		record.SubEntries.Begin = static_cast<uint32>(image.SubEntries.size());
 		const uint32 firstSub = assets.FirstSub[row];
@@ -432,8 +449,10 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			entry.SubId = subs.SubId[sub];
 			const SPendingTypeTags::SEntry* subPending = FindPendingTags(tables, subs.AssetId64[sub]);
 			entry.Type = subPending != nullptr ? pendingTypeOf(*subPending) : typeOf(subs.Type[sub]);
-			entry.Flags = persistedFlags(subs.Flags[sub] & ~GetPendingAddedFlags(tables.Pending.get(), subs.AssetId64[sub]));
-			entry.Tags = subPending != nullptr ? exportPendingTags(*subPending) : exportTags(subs.Type[sub], subs.TypeRow[sub]);
+			entry.Flags =
+				persistedFlags(subs.Flags[sub] & ~GetPendingAddedFlags(tables.Pending.get(), subs.AssetId64[sub]));
+			entry.Tags =
+				subPending != nullptr ? exportPendingTags(*subPending) : exportTags(subs.Type[sub], subs.TypeRow[sub]);
 			image.SubEntries.push_back(entry);
 		}
 		record.SubEntries.Count = assets.NumSubs[row];
@@ -447,7 +466,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			edge.FromSub = GetEdgeFromSubId(tables, row, edgeRow);
 			edge.Flags = edgeRow.Flags;
 			edge.FieldPath = edgeRow.FieldPath != InvalidRow ? nameOf(edgeRow.FieldPath) : ~0u;
-			edge.ExpectedType = edgeRow.ExpectedType != reflect::InvalidTypeId ? typeOf(edgeRow.ExpectedType) : uint16(0xFFFFu);
+			edge.ExpectedType =
+				edgeRow.ExpectedType != reflect::InvalidTypeId ? typeOf(edgeRow.ExpectedType) : uint16(0xFFFFu);
 			if (target.Kind == ETargetKind::Path || target.Kind == ETargetKind::Name)
 			{
 				edge.TargetPath = pathOf(target.Text);
@@ -458,7 +478,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 				// Leaves the image's mounts: by the target's mount path, re-resolved wherever it is loaded.
 				FString path(tables.Paths.Get(files.Path[assets.File[target.Resolved]]));
 				const uint64 resolvedSub = GetResolvedSub(tables, target);
-				const uint32 sub = resolvedSub != 0u ? FindSubEntryRow(tables, target.Resolved, resolvedSub) : InvalidRow;
+				const uint32 sub =
+					resolvedSub != 0u ? FindSubEntryRow(tables, target.Resolved, resolvedSub) : InvalidRow;
 				if (sub != InvalidRow)
 				{
 					path += '#';
@@ -534,7 +555,10 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 					const SBundleRow& member = tables.Bundles[bundles.Begin + i];
 					if (const auto found = edgeByTarget.find(member.Target); found != edgeByTarget.end())
 					{
-						image.Bundles.push_back(SImageBundle { nameOf(member.Bundle), member.Field != InvalidRow ? nameOf(member.Field) : ~0u, found->second });
+						image.Bundles.push_back(SImageBundle {
+							nameOf(member.Bundle), member.Field != InvalidRow ? nameOf(member.Field) : ~0u,
+							found->second
+						});
 					}
 				}
 				record.Bundles.Count = static_cast<uint32>(image.Bundles.size()) - record.Bundles.Begin;
@@ -567,7 +591,9 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			const FProblemList& list = tables.Problems.Lists[source][subject];
 			if (list != nullptr && !list->empty())
 			{
-				image.Problems.push_back(SImageProblems { pathOf(tables.Problems.Subject[subject]), static_cast<EProblemSource>(source), *list });
+				image.Problems.push_back(SImageProblems {
+					pathOf(tables.Problems.Subject[subject]), static_cast<EProblemSource>(source), *list
+				});
 			}
 		}
 	}
@@ -579,16 +605,22 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		const SMountRow* mount = FindMountRowForPath(tables, Path);
 		return mount != nullptr && isExported(mount->Id);
 	};
-	const auto byGuid = [] (const SGuid& A, const SGuid& B) { return std::memcmp(A.Bytes, B.Bytes, sizeof(A.Bytes)) < 0; };
+	const auto byGuid = [] (const SGuid& A, const SGuid& B)
+	{
+		return std::memcmp(A.Bytes, B.Bytes, sizeof(A.Bytes)) < 0;
+	};
 	std::vector<uint32> rows;
 	for (uint32 row = 0u; row < tables.MetaCopies.Guid.Size(); ++row)
 	{
-		if (tables.MetaCopies.Guid[row].IsValid() && isPathExported(tables.Paths.Get(tables.MetaCopies.SourcePath[row])))
+		if (tables.MetaCopies.Guid[row].IsValid()
+			&& isPathExported(tables.Paths.Get(tables.MetaCopies.SourcePath[row])))
 		{
 			rows.push_back(row);
 		}
 	}
-	std::sort(rows.begin(), rows.end(), [&] (uint32 A, uint32 B) { return byGuid(tables.MetaCopies.Guid[A], tables.MetaCopies.Guid[B]); });
+	std::sort(
+		rows.begin(), rows.end(),
+		[&] (uint32 A, uint32 B) { return byGuid(tables.MetaCopies.Guid[A], tables.MetaCopies.Guid[B]); });
 	// A copy names its source by the file's index when the file is exported with the copy's PATHS id (the store gives
 	// a copy its file's), and its block by the image's index of it; the open block's copies carry their bytes.
 	std::vector<uint32> fileOfPath;
@@ -642,12 +674,16 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			rows.push_back(row);
 		}
 	}
-	std::sort(rows.begin(), rows.end(), [&] (uint32 A, uint32 B) { return byGuid(tables.Tombstones.Guid[A], tables.Tombstones.Guid[B]); });
+	std::sort(
+		rows.begin(), rows.end(),
+		[&] (uint32 A, uint32 B) { return byGuid(tables.Tombstones.Guid[A], tables.Tombstones.Guid[B]); });
 	image.Tombstones.reserve(rows.size());
 	for (const uint32 row : rows)
 	{
-		image.Tombstones.push_back(SImageTombstone { tables.Tombstones.Guid[row], pathOf(tables.Tombstones.LastPath[row]), tables.Tombstones.Hash[row],
-			tables.Tombstones.Identity[row], tables.Tombstones.RemovedFileTime[row] });
+		image.Tombstones.push_back(SImageTombstone {
+			tables.Tombstones.Guid[row], pathOf(tables.Tombstones.LastPath[row]), tables.Tombstones.Hash[row],
+			tables.Tombstones.Identity[row], tables.Tombstones.RemovedFileTime[row]
+		});
 	}
 	// Each exported type's table's (configuration id, CodeStamp) pairs (decision 9), which TYPETABLES writes beside its
 	// TagSchemaHash: the store's, never this process's stamps now, so a table not yet compared after a reload is written as
@@ -675,8 +711,14 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 {
 	SRegistryDelta delta;
-	const auto name = [&] (uint32 Index) -> FStringView { return Index < Image.Names.size() ? Image.Names[Index].View() : FStringView(); };
-	const auto text = [&] (uint32 Index) -> FStringView { return Index < Image.Strings.size() ? Image.Strings[Index].View() : FStringView(); };
+	const auto name = [&] (uint32 Index) -> FStringView
+	{
+		return Index < Image.Names.size() ? Image.Names[Index].View() : FStringView();
+	};
+	const auto text = [&] (uint32 Index) -> FStringView
+	{
+		return Index < Image.Strings.size() ? Image.Strings[Index].View() : FStringView();
+	};
 
 	for (const SImageMount& mount : Image.Mounts)
 	{
@@ -748,7 +790,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		}
 		if (file.MetaSource != ~0u)
 		{
-			if (file.MetaSource >= i || filePaths[file.MetaSource].IsEmpty() || Image.Files[file.MetaSource].Folder != file.Folder)
+			if (file.MetaSource >= i || filePaths[file.MetaSource].IsEmpty()
+				|| Image.Files[file.MetaSource].Folder != file.Folder)
 			{
 				continue;   // not an earlier file of its folder: dropped, like any item with a bad index
 			}
@@ -799,7 +842,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 	// sub-entry of it, is LoadedThroughRedirect; a sub-entry never is (the gatherer flags no row either).
 	const auto redirectOf = [&] (uint16 Index) -> ERecordFlags
 	{
-		return Index < types.ThroughRedirect.size() && types.ThroughRedirect[Index] != 0u ? ERecordFlags::LoadedThroughRedirect
+		return Index < types.ThroughRedirect.size() && types.ThroughRedirect[Index] != 0u
+			? ERecordFlags::LoadedThroughRedirect
 			: ERecordFlags::None;
 	};
 	// A reflected name this process lacks: the record keeps its tags as pending, with the hash they were gathered under
@@ -863,7 +907,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		record.Flags = (image.Flags & ~ERecordFlags::HasProblems) | redirectOf(image.Type);
 		const std::optional<reflect::TypeId> type = findType(image.Type);
 		record.Type = type.value_or(reflect::InvalidTypeId);
-		record.AssetType = image.AssetType < types.Asset.size() ? types.Asset[image.AssetType] : EAssetTypeIndex::Unknown;
+		record.AssetType =
+			image.AssetType < types.Asset.size() ? types.Asset[image.AssetType] : EAssetTypeIndex::Unknown;
 		if (!type)
 		{
 			record.Pending = pendingOf(image.Type);   // the store adds Schemaless | StaleTags, and knows they are its own
@@ -883,11 +928,13 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		record.AnalyzeStamp = image.AnalyzeStamp;
 		for (uint32 i = image.Labels.Begin; i < image.Labels.Begin + image.Labels.Count && i < Image.Labels.size(); ++i)
 		{
-			std::vector<FString>& labels = (Image.Labels[i] & RuleLabelBit) != 0u ? record.RuleLabels : record.AuthoredLabels;
+			std::vector<FString>& labels =
+				(Image.Labels[i] & RuleLabelBit) != 0u ? record.RuleLabels : record.AuthoredLabels;
 			labels.push_back(FString(name(Image.Labels[i] & ~RuleLabelBit)));
 		}
 		makeTags(image.Tags, record.Tags);
-		for (uint32 i = image.SubEntries.Begin; i < image.SubEntries.Begin + image.SubEntries.Count && i < Image.SubEntries.size(); ++i)
+		for (uint32 i = image.SubEntries.Begin;
+			i < image.SubEntries.Begin + image.SubEntries.Count && i < Image.SubEntries.size(); ++i)
 		{
 			const SImageSubEntry& sub = Image.SubEntries[i];
 			SSubEntryDecl decl;
@@ -910,34 +957,42 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			SEdgeDecl decl;
 			decl.FromSub = edge.FromSub;
 			decl.Target = edge.Target;
-			(edge.bNameTarget ? decl.TargetName : decl.TargetPath) = edge.TargetPath != ~0u ? FString(text(edge.TargetPath)) : FString();
+			(edge.bNameTarget ? decl.TargetName : decl.TargetPath) =
+				edge.TargetPath != ~0u ? FString(text(edge.TargetPath)) : FString();
 			decl.Flags = edge.Flags;
 			decl.FieldPath = edge.FieldPath != ~0u ? FString(name(edge.FieldPath)) : FString();
-			const std::optional<reflect::TypeId> expected = edge.ExpectedType != 0xFFFFu ? findType(edge.ExpectedType) : std::nullopt;
+			const std::optional<reflect::TypeId> expected =
+				edge.ExpectedType != 0xFFFFu ? findType(edge.ExpectedType) : std::nullopt;
 			decl.ExpectedType = expected.value_or(reflect::InvalidTypeId);
 			record.Edges.push_back(std::move(decl));
 		}
 		RestoreExpectedTypes(record);   // an expected type stored as none where it was missing, named by the field again
-		for (uint32 i = image.Companions.Begin; i < image.Companions.Begin + image.Companions.Count && i < Image.Companions.size(); ++i)
+		for (uint32 i = image.Companions.Begin;
+			i < image.Companions.Begin + image.Companions.Count && i < Image.Companions.size(); ++i)
 		{
 			record.Companions.push_back(FString(text(Image.Companions[i])));
 		}
-		for (uint32 i = image.Aliases.Begin; i < image.Aliases.Begin + image.Aliases.Count && i < Image.Aliases.size(); ++i)
+		for (uint32 i = image.Aliases.Begin; i < image.Aliases.Begin + image.Aliases.Count && i < Image.Aliases.size();
+			++i)
 		{
 			record.Aliases.push_back(Image.Aliases[i]);
 		}
-		for (uint32 i = image.FormerPaths.Begin; i < image.FormerPaths.Begin + image.FormerPaths.Count && i < Image.FormerPaths.size(); ++i)
+		for (uint32 i = image.FormerPaths.Begin;
+			i < image.FormerPaths.Begin + image.FormerPaths.Count && i < Image.FormerPaths.size(); ++i)
 		{
 			record.FormerPaths.push_back(FString(text(Image.FormerPaths[i])));
 		}
-		for (uint32 i = image.FormerNames.Begin; i < image.FormerNames.Begin + image.FormerNames.Count && i < Image.FormerNames.size(); ++i)
+		for (uint32 i = image.FormerNames.Begin;
+			i < image.FormerNames.Begin + image.FormerNames.Count && i < Image.FormerNames.size(); ++i)
 		{
 			record.FormerNames.push_back(FString(name(Image.FormerNames[i])));
 		}
-		for (uint32 i = image.Bundles.Begin; i < image.Bundles.Begin + image.Bundles.Count && i < Image.Bundles.size(); ++i)
+		for (uint32 i = image.Bundles.Begin; i < image.Bundles.Begin + image.Bundles.Count && i < Image.Bundles.size();
+			++i)
 		{
 			const SImageBundle& bundle = Image.Bundles[i];
-			record.Bundles.push_back(SBundleDecl { FString(name(bundle.Bundle)), FString(name(bundle.FieldPath)), bundle.Edge });
+			record.Bundles.push_back(
+				SBundleDecl { FString(name(bundle.Bundle)), FString(name(bundle.FieldPath)), bundle.Edge });
 		}
 		delta.RecordUpserts.push_back(std::move(record));
 	}
@@ -946,7 +1001,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 	{
 		if (problems.Subject < Image.Strings.size())
 		{
-			delta.Problems.push_back(SProblemsSet { Image.Strings[problems.Subject], problems.Source, std::move(problems.Diagnostics) });
+			delta.Problems.push_back(
+				SProblemsSet { Image.Strings[problems.Subject], problems.Source, std::move(problems.Diagnostics) });
 		}
 	}
 	// A copy in a block is read out of it (each block decompressed once, when first needed); a ref outside its block
@@ -955,7 +1011,9 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 	std::vector<uint8> blockState(Image.MetaBlocks.size(), 0u);   // 0 not read, 1 read, 2 failed
 	for (SImageMetaCopy& copy : Image.Metas)
 	{
-		FString sourcePath = copy.SourceFile != ~0u ? (copy.SourceFile < filePaths.size() ? filePaths[copy.SourceFile] : FString()) : FString(text(copy.SourcePath));
+		FString sourcePath = copy.SourceFile != ~0u
+			? (copy.SourceFile < filePaths.size() ? filePaths[copy.SourceFile] : FString())
+			: FString(text(copy.SourcePath));
 		if (copy.Block != ~0u)
 		{
 			if (copy.Block >= Image.MetaBlocks.size())
@@ -964,7 +1022,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			}
 			if (blockState[copy.Block] == 0u)
 			{
-				blockState[copy.Block] = ReadMetaBlock(*Image.MetaBlocks[copy.Block], 0u, blockBytes[copy.Block]) ? 1u : 2u;
+				blockState[copy.Block] =
+					ReadMetaBlock(*Image.MetaBlocks[copy.Block], 0u, blockBytes[copy.Block]) ? 1u : 2u;
 			}
 			const std::vector<uint8>& raw = blockBytes[copy.Block];
 			if (blockState[copy.Block] != 1u || static_cast<uint64>(copy.Offset) + copy.Size > raw.size())
@@ -977,7 +1036,10 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 	}
 	for (const SImageTombstone& tombstone : Image.Tombstones)
 	{
-		delta.Tombstones.push_back(STombstone { tombstone.Guid, FString(text(tombstone.LastPath)), tombstone.Hash, tombstone.Identity, tombstone.RemovedFileTime });
+		delta.Tombstones.push_back(STombstone {
+			tombstone.Guid, FString(text(tombstone.LastPath)), tombstone.Hash, tombstone.Identity,
+			tombstone.RemovedFileTime
+		});
 	}
 	return delta;
 }

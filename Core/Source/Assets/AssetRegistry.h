@@ -24,6 +24,7 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+
 namespace frt::reflect
 {
 class CDataTree;
@@ -130,9 +131,9 @@ struct SMetaParseResult;
 enum class EAssetRegistryOwner : uint8
 {
 	Project,   // /Engine, /Project and the plugins; writes AssetRegistry.snapshot (+ journal), Rules.cache and ProjectId
-	           // under the project; reads Engine.snapshot and never writes or journals /Engine
+			   // under the project; reads Engine.snapshot and never writes or journals /Engine
 	Engine,    // /Engine alone, no project (`FRT.bat assets scan --engine`, a subset of M4's engine-owner mode); writes
-	           // Engine.snapshot (+ journal) under <engine>/Local/Registry, ProjectId and Rules.cache under <engine>/Local/Assets
+			   // Engine.snapshot (+ journal) under <engine>/Local/Registry, ProjectId and Rules.cache under <engine>/Local/Assets
 };
 
 enum class EScanState : uint8
@@ -143,6 +144,7 @@ enum class EScanState : uint8
 	Ready,              // the initial scan is complete: every mount scanned, analyzed, RULE002 known
 	ShutDown,
 };
+
 
 struct SAssetRegistryDesc
 {
@@ -187,33 +189,35 @@ struct SAssetRegistryDesc
 	CDerivedDataCache* Ddc = nullptr;
 };
 
+
 // What the registry did since construction.
 struct SAssetRegistryCounters
 {
-	uint64 Analyzed = 0u;       // AnalyzeFile calls (retries included)
-	uint64 Hashed = 0u;         // content hashes computed (the importers that read a whole file hash it in that pass)
-	uint64 ReEvaluated = 0u;    // records whose rule outputs were resolved again without Analyze
-	uint64 MetasRead = 0u;      // metas whose bytes a conversion read (changed ones, and those of files worked on)
-	uint64 Committed = 0u;      // deltas committed
-	uint64 Scanned = 0u;        // files listed by scans
-	uint64 Passes = 0u;         // scans completed (whole mounts and subtrees)
+	uint64 Analyzed = 0u;      // AnalyzeFile calls (retries included)
+	uint64 Hashed = 0u;        // content hashes computed (the importers that read a whole file hash it in that pass)
+	uint64 ReEvaluated = 0u;   // records whose rule outputs were resolved again without Analyze
+	uint64 MetasRead = 0u;     // metas whose bytes a conversion read (changed ones, and those of files worked on)
+	uint64 Committed = 0u;     // deltas committed
+	uint64 Scanned = 0u;       // files listed by scans
+	uint64 Passes = 0u;        // scans completed (whole mounts and subtrees)
 	uint64 SnapshotsWritten = 0u;
 	uint64 Compactions = 0u;
-	uint64 RepairsApplied = 0u; // lifecycle repairs written (an action each: a meta created, restored, moved, re-GUIDed)
-	uint64 RepairsRefused = 0u; // lifecycle repairs the VCS or the writer refused (VCS002): kept as proposals
-	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash or stamp): their types re-gathered
+	uint64 RepairsApplied = 0u;      // lifecycle repairs written (an action each: a meta created, restored, moved, re-GUIDed)
+	uint64 RepairsRefused = 0u;      // lifecycle repairs the VCS or the writer refused (VCS002): kept as proposals
+	uint64 TypeTablesDropped = 0u;   // type tables a module load dropped (another TagSchemaHash or stamp): their types re-gathered
 	// M6 (decision 9): type tables the snapshot load dropped because the running configuration's recorded CodeStamp was not
 	// the type's now (SSnapshotFileReport::StampDroppedTypeTables); and snapshot files whose TYPETABLES had another
 	// layout (an older build's, decision 43), refused whole.
 	uint64 TypeTablesStampDropped = 0u;
 	uint64 TypeTableLayoutsRefused = 0u;
-	uint64 PendingBound = 0u;   // records of types this process lacked, bound when a module registered them (no Analyze)
-	uint64 DiscardedDeltas = 0u;    // queued results a module barrier dropped (made under an older pool epoch)
-	uint64 DeferredGathers = 0u;    // M5: records whose computed tags and validators the main-thread step published (TagsPending)
-	uint64 DeferredDropped = 0u;    // M5: main-thread steps a module barrier dropped (made under an older pool epoch), asked again after it
-	uint64 Revalidated = 0u;    // M5: records analyzed again because a validator's DATA007 may be stale (what it names changed since)
-	double CommitMs = 0.0;      // owner-thread time of the commits, journal appends included
+	uint64 PendingBound = 0u;      // records of types this process lacked, bound when a module registered them (no Analyze)
+	uint64 DiscardedDeltas = 0u;   // queued results a module barrier dropped (made under an older pool epoch)
+	uint64 DeferredGathers = 0u;   // M5: records whose computed tags and validators the main-thread step published (TagsPending)
+	uint64 DeferredDropped = 0u;   // M5: main-thread steps a module barrier dropped (made under an older pool epoch), asked again after it
+	uint64 Revalidated = 0u;       // M5: records analyzed again because a validator's DATA007 may be stale (what it names changed since)
+	double CommitMs = 0.0;         // owner-thread time of the commits, journal appends included
 };
+
 
 // One record of an SAssetChangeSet: its id and mount path ("#label" for a sub-entry) when the change was made.
 struct SAssetChange
@@ -221,6 +225,7 @@ struct SAssetChange
 	SAssetId Id;
 	FString MountPath;
 };
+
 
 /**
  * What changed since the last OnAssetsChanged (§5.9). Added, Removed and Modified come from the store's change ring
@@ -244,14 +249,15 @@ struct SAssetChangeSet
 	std::vector<SAssetChange> DependenciesChanged;
 	bool bRefreshAll = false;
 	bool bScanCompleted = false;
-	uint64 Revision = 0u;       // the revision the set brings a listener to
+	uint64 Revision = 0u;   // the revision the set brings a listener to
 
 	[[nodiscard]] bool IsEmpty () const noexcept
 	{
-		return Added.empty() && Removed.empty() && Moved.empty() && Modified.empty() && TagsChanged.empty() && DependenciesChanged.empty()
-			&& !bRefreshAll && !bScanCompleted;
+		return Added.empty() && Removed.empty() && Moved.empty() && Modified.empty() && TagsChanged.empty()
+			&& DependenciesChanged.empty() && !bRefreshAll && !bScanCompleted;
 	}
 };
+
 
 // Appends the change ring's entries of one broadcast window (oldest first, CRegistryStore::ForEachChangeSince) to Out's
 // Added, Removed, Modified and Moved, as SAssetChangeSet says: per id, the k-th path it left (by its last Removed) and
@@ -278,25 +284,30 @@ FRT_CORE_API void AddRecordChanges (std::span<const SRecordChange> Changes, SAss
  * the settings its record's Analyze did - and a tool step keys the label index as that Analyze reads it. Reads the copy's
  * bytes. Any thread that may read View.
  */
-[[nodiscard]] FRT_CORE_API bool ReadLastGoodMetaOf (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out);
+[[nodiscard]] FRT_CORE_API bool ReadLastGoodMetaOf (
+	const CRegistryView& View,
+	FStringView MountPath,
+	SMetaParseResult& Out);
+
 
 // The start-up as the hosts log it (`[assets] initial scan: ...`).
 struct SInitialScanReport
 {
 	bool bComplete = false;
-	uint32 Files = 0u;            // FILES rows when it completed
-	uint32 Records = 0u;          // asset records when it completed
-	double LoadMs = 0.0;          // snapshot read + adoption (on a worker)
-	double ScanMs = 0.0;          // the mounts' stat scans (workers), summed
-	double ConvertMs = 0.0;       // batches made deltas (workers), summed
-	double CommitMs = 0.0;        // commits and journal appends (the owner thread)
-	double UnclaimedMs = 0.0;     // RULE002 recomputed (workers, summed; skipped where no file, record or rule changed)
-	double TotalMs = 0.0;         // Start to complete
-	uint64 Analyzed = 0u;         // during the initial scan
+	uint32 Files = 0u;          // FILES rows when it completed
+	uint32 Records = 0u;        // asset records when it completed
+	double LoadMs = 0.0;        // snapshot read + adoption (on a worker)
+	double ScanMs = 0.0;        // the mounts' stat scans (workers), summed
+	double ConvertMs = 0.0;     // batches made deltas (workers), summed
+	double CommitMs = 0.0;      // commits and journal appends (the owner thread)
+	double UnclaimedMs = 0.0;   // RULE002 recomputed (workers, summed; skipped where no file, record or rule changed)
+	double TotalMs = 0.0;       // Start to complete
+	uint64 Analyzed = 0u;       // during the initial scan
 	uint64 Hashed = 0u;
 	uint64 ReEvaluated = 0u;
 	uint64 EngineAnalyzed = 0u;   // of Analyzed, files of /Engine (Project owner: Engine.snapshot is behind the disk)
 };
+
 
 class FRT_CORE_API CAssetRegistry
 {
@@ -431,9 +442,9 @@ public:
 	// The revision of the last commit (any thread; what panels poll once per frame).
 	[[nodiscard]] uint64 GetRevision () const noexcept;
 	// The store's change ring (false: refresh everything). Owner thread.
-	bool ForEachChangeSince (uint64 Revision, TFunctionRef<void (const SRecordChange&)> Visit) const;
+	bool ForEachChangeSince (uint64 Revision, TFunctionRef<void(const SRecordChange&)> Visit) const;
 	// The ring's companion file rows (CRegistryStore::ForEachCompanionChangeSince; false: refresh everything). Owner thread.
-	bool ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const;
+	bool ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void(FStringView MountPath)> Visit) const;
 	// EExists::Unknown until the initial scan is complete, then the view's answer (§5.7's tri-state).
 	[[nodiscard]] EExists Exists (const SAssetId& Id) const;
 	// Fires once per Pump (and per round of a wait) whenever the revision moved; owner thread.
@@ -461,7 +472,7 @@ public:
 
 	// Core-Test only: Hook runs on the worker at the start of every file's Analyze (code of a test module in flight while a
 	// module barrier runs); null removes it. Owner thread.
-	void SetAnalyzeHookForTest (void (*Hook) (FStringView MountPath));
+	void SetAnalyzeHookForTest (void (*Hook)(FStringView MountPath));
 
 	struct SImpl;
 
@@ -485,7 +496,11 @@ private:
 	// An Analyze result queued as a worker's is (the registry benchmark's deferred edits, M5 decision 11): the next Pump
 	// commits Delta within its frame budget, then the main-thread step of the record at Path (Type; RowType for a table)
 	// runs from Tree in slices, as for a record Analyze left TagsPending. Owner thread, after the snapshots loaded.
-	void QueueAnalyzedForTest (SRegistryDelta&& Delta, FString Path, reflect::TypeId Type, reflect::TypeId RowType,
+	void QueueAnalyzedForTest (
+		SRegistryDelta&& Delta,
+		FString Path,
+		reflect::TypeId Type,
+		reflect::TypeId RowType,
 		std::shared_ptr<const reflect::CDataTree> Tree);
 
 

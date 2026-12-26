@@ -36,35 +36,43 @@ public:
 		Info.Runtime = this;
 	}
 
-	[[nodiscard]] const SAssetTypeInfo& GetInfo () const override { return Info; }
+	[[nodiscard]] virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	EDecodeResult Decode (const SDecodeInput& /*In*/, SDecodeOutput& Out) const override
+	virtual EDecodeResult Decode (const SDecodeInput& /*In*/, SDecodeOutput& Out) const override
 	{
 		Out.ErrorCode = Load001;
 		Out.ErrorText = FString(Why);
 		return EDecodeResult::Failed;
 	}
 
-	EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& /*In*/, void*& /*InOutPayload*/) const override
+	virtual EFinalizeResult Finalize (
+		SFinalizeContext& Ctx,
+		SDecodeOutput&& /*In*/,
+		void*& /*InOutPayload*/) const override
 	{
 		Ctx.ErrorCode = Load001;
 		Ctx.ErrorText = FString(Why);
 		return EFinalizeResult::Failed;
 	}
 
-	void Unload (void* /*Payload*/, SUnloadContext& /*Ctx*/) const override {}
+	virtual void Unload (void* /*Payload*/, SUnloadContext& /*Ctx*/) const override {}
 
-	[[nodiscard]] const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	[[nodiscard]] virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		return CSlotTable::GetUnboundSentinel();
 	}
 
-	[[nodiscard]] IResidencyPool* GetPool () const override { return nullptr; }
+	[[nodiscard]] virtual IResidencyPool* GetPool () const override { return nullptr; }
 
 private:
-	static constexpr FStringLiteral Why = "its asset type was released with its game module, which did not register it again";
+	static constexpr FStringLiteral Why =
+		"its asset type was released with its game module, which did not register it again";
 	SAssetTypeInfo Info;
 };
+
 
 const IAssetType& GetUnboundAssetType () noexcept
 {
@@ -72,6 +80,7 @@ const IAssetType& GetUnboundAssetType () noexcept
 	return type;
 }
 }
+
 
 /**
  * Fixed storage, never the TLSF pool (registration runs before the memory pool exists, like the type registry's): the
@@ -87,8 +96,9 @@ struct CAssetTypeRegistry::SStorage
 		bool bReleased = false;
 		platform::SModuleImage Image;
 		platform::SCodeStamp CodeStamp;   // with Image, which load of the module registered it
-		FStringView ModuleName;   // a copy in NameBytes, kept while released (a reload that reached no release compares it)
+		FStringView ModuleName;           // a copy in NameBytes, kept while released (a reload that reached no release compares it)
 	};
+
 
 	std::array<SAssetTypeEntry, MaxAssetTypes> Entries {};
 	std::array<SModuleOwner, MaxAssetTypes> Owners {};
@@ -176,6 +186,7 @@ struct CAssetTypeRegistry::SStorage
 	}
 };
 
+
 CAssetTypeRegistry& CAssetTypeRegistry::Get ()
 {
 	static CAssetTypeRegistry registry;
@@ -193,7 +204,8 @@ EAssetTypeIndex CAssetTypeRegistry::Register (const SAssetTypeInfo& Info)
 	SStorage& s = *Storage;
 	if (!reflect::IsHeaderName(Info.Name))
 	{
-		s.SetError(FString::Format("asset type '{}' refused: the name is not a type name ([A-Za-z_][A-Za-z0-9_.-]*)", Info.Name).View());
+		s.SetError(FString::Format(
+			"asset type '{}' refused: the name is not a type name ([A-Za-z_][A-Za-z0-9_.-]*)", Info.Name).View());
 		return EAssetTypeIndex::Invalid;
 	}
 	if (const uint32 existing = s.FindExactIndex(Info.Name); existing != MaxAssetTypes)
@@ -202,13 +214,18 @@ EAssetTypeIndex CAssetTypeRegistry::Register (const SAssetTypeInfo& Info)
 		{
 			return s.Entries[existing].Index;   // idempotent: the first registration stands
 		}
-		s.SetError(FString::Format("asset type '{}' refused: it is a former name of {}", Info.Name, s.Entries[existing].Name).View());
+		s.SetError(
+			FString::Format("asset type '{}' refused: it is a former name of {}", Info.Name, s.Entries[existing].Name)
+				.View());
 		return EAssetTypeIndex::Invalid;
 	}
 	// Find matches under the portable fold, so a name another entry has in another case would make lookups ambiguous.
 	if (const uint32 folded = s.FindFoldedIndex(Info.Name); folded != MaxAssetTypes)
 	{
-		s.SetError(FString::Format("asset type '{}' refused: {} already has that name in another case", Info.Name, s.Entries[folded].Name).View());
+		s.SetError(
+			FString::Format(
+				"asset type '{}' refused: {} already has that name in another case", Info.Name, s.Entries[folded].Name)
+				.View());
 		return EAssetTypeIndex::Invalid;
 	}
 	const SStringEqualIgnoreCase equal;
@@ -222,7 +239,8 @@ EAssetTypeIndex CAssetTypeRegistry::Register (const SAssetTypeInfo& Info)
 		}
 		if (!reflect::IsHeaderName(former) || s.FindFoldedIndex(former) != MaxAssetTypes || bRepeated)
 		{
-			s.SetError(FString::Format("asset type '{}' refused: its former name '{}' is malformed or taken", Info.Name, former).View());
+			s.SetError(FString::Format(
+				"asset type '{}' refused: its former name '{}' is malformed or taken", Info.Name, former).View());
 			return EAssetTypeIndex::Invalid;
 		}
 	}
@@ -270,7 +288,9 @@ EAssetTypeIndex CAssetTypeRegistry::Register (const SAssetTypeInfo& Info)
 	return entry.Index;
 }
 
-EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& Info, const reflect::SRegisterContext& Module)
+EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (
+	const SAssetTypeInfo& Info,
+	const reflect::SRegisterContext& Module)
 {
 	SStorage& s = *Storage;
 	const FStringView moduleName = Module.ModuleName.IsEmpty() ? FStringView("the game module") : Module.ModuleName;
@@ -287,12 +307,14 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 	}
 	if (Info.Runtime == nullptr)
 	{
-		return refuse("it has no Runtime: a game asset type decodes and finalizes through its own IAssetType, in every configuration");
+		return refuse(
+			"it has no Runtime: a game asset type decodes and finalizes through its own IAssetType, in every configuration");
 	}
 	// Decision 7: GPU pools take bytes through layouts that are not module ABI, so a game type's slots are CpuData.
 	if (Info.Runtime->GetPool() != nullptr)
 	{
-		return refuse("its GetPool() answers a residency pool: a game asset type's GetPool() returns null and its slots are CpuData "
+		return refuse(
+			"its GetPool() answers a residency pool: a game asset type's GetPool() returns null and its slots are CpuData "
 			"(the GPU pools are Core's, not module ABI)");
 	}
 
@@ -303,8 +325,9 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 	// listener: the old object went with its image).
 	const auto isSameLoad = [&Module] (const SStorage::SModuleOwner& Owner)
 	{
-		return Owner.bModule && !Owner.bReleased && Owner.Image.Begin != Owner.Image.End && Owner.Image.Begin == Module.Image.Begin
-			&& Owner.Image.End == Module.Image.End && Owner.CodeStamp == Module.CodeStamp;
+		return Owner.bModule && !Owner.bReleased && Owner.Image.Begin != Owner.Image.End
+			&& Owner.Image.Begin == Module.Image.Begin && Owner.Image.End == Module.Image.End
+			&& Owner.CodeStamp == Module.CodeStamp;
 	};
 	const auto isRebindable = [&Module, &isSameLoad] (const SStorage::SModuleOwner& Owner)
 	{
@@ -312,7 +335,8 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		{
 			return false;
 		}
-		const bool bSameImage = Owner.Image.Begin != Owner.Image.End && Owner.Image.Begin == Module.Image.Begin && Owner.Image.End == Module.Image.End;
+		const bool bSameImage = Owner.Image.Begin != Owner.Image.End && Owner.Image.Begin == Module.Image.Begin
+			&& Owner.Image.End == Module.Image.End;
 		return Owner.bReleased || bSameImage || (!Module.ModuleName.IsEmpty() && Owner.ModuleName == Module.ModuleName);
 	};
 
@@ -326,7 +350,10 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		const SStorage::SModuleOwner& owner = s.Owners[match];
 		if (!owner.bModule)
 		{
-			return refuse(FString::Format("{} is Core's asset type: a game asset type may not take a Core type's name or former name", other.Name).View());
+			return refuse(
+				FString::Format(
+					"{} is Core's asset type: a game asset type may not take a Core type's name or former name",
+					other.Name).View());
 		}
 		if (isSameLoad(owner) && other.Name == Info.Name)
 		{
@@ -340,9 +367,12 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		{
 			if (other.Name != Info.Name)
 			{
-				return refuse(FString::Format("{} has that name in another case, or as a former name", other.Name).View());
+				return refuse(
+					FString::Format("{} has that name in another case, or as a former name", other.Name).View());
 			}
-			return refuse(FString::Format("the name is {}'s already", owner.ModuleName.IsEmpty() ? FStringView("another module") : owner.ModuleName).View());
+			return refuse(FString::Format(
+				"the name is {}'s already",
+				owner.ModuleName.IsEmpty() ? FStringView("another module") : owner.ModuleName).View());
 		}
 		self = match;
 	}
@@ -374,16 +404,20 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		}
 		if (self != MaxAssetTypes)
 		{
-			return refuse(FString::Format("its former name '{}' is {}'s, and its name or another former name {}'s: a type takes one index",
-				former, s.Entries[taken].Name, s.Entries[self].Name).View());
+			return refuse(
+				FString::Format(
+					"its former name '{}' is {}'s, and its name or another former name {}'s: a type takes one index",
+					former, s.Entries[taken].Name, s.Entries[self].Name).View());
 		}
 		self = taken;
 	}
 
 	// A rebind keeps every string equal to the one stored; former names are copied again only when the list changed.
 	SAssetTypeEntry entry = self != MaxAssetTypes ? s.Entries[self] : SAssetTypeEntry {};
-	const bool bSameFormers = std::equal(entry.FormerNames.begin(), entry.FormerNames.end(), Info.FormerNames.begin(), Info.FormerNames.end());
-	if ((self == MaxAssetTypes && s.Count >= MaxAssetTypes) || (!bSameFormers && MaxFormerNames - s.FormerNamesUsed < Info.FormerNames.size()))
+	const bool bSameFormers = std::equal(
+		entry.FormerNames.begin(), entry.FormerNames.end(), Info.FormerNames.begin(), Info.FormerNames.end());
+	if ((self == MaxAssetTypes && s.Count >= MaxAssetTypes)
+		|| (!bSameFormers && MaxFormerNames - s.FormerNamesUsed < Info.FormerNames.size()))
 	{
 		return refuse("the asset type table is full");
 	}
@@ -576,6 +610,7 @@ FStringView CAssetTypeRegistry::GetLastErrorText () const noexcept
 
 // ---------------- The game asset type registrar (M9a decision 8) ----------------
 
+
 namespace
 {
 bool RegisterGameAssetType (void* Context, const IAssetType* Type)
@@ -591,12 +626,15 @@ bool RegisterGameAssetType (void* Context, const IAssetType* Type)
 	if (info.Runtime != nullptr && info.Runtime != Type)
 	{
 		// The index would bind to an object the module did not offer.
-		log::Warning(log::Assets, "{}: game asset type '{}' refused: its GetInfo().Runtime is not the object offered", module, info.Name);
+		log::Warning(
+			log::Assets, "{}: game asset type '{}' refused: its GetInfo().Runtime is not the object offered", module,
+			info.Name);
 		return false;
 	}
 	return CAssetTypeRegistry::Get().RegisterModuleType(info, context) != EAssetTypeIndex::Invalid;
 }
 }
+
 
 SAssetTypeRegistrar MakeModuleAssetTypeRegistrar (const reflect::SRegisterContext& Context)
 {
@@ -606,12 +644,15 @@ SAssetTypeRegistrar MakeModuleAssetTypeRegistrar (const reflect::SRegisterContex
 
 // ---------------- Reflected types as record types ----------------
 
+
 namespace
 {
 const reflect::STypeInfo* GetRecordTypeInfo (reflect::TypeId Type) noexcept
 {
 	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
-	return info != nullptr && info->Kind == reflect::EKind::Struct && !info->bRefused && info->bFinalized ? info : nullptr;
+	return info != nullptr && info->Kind == reflect::EKind::Struct && !info->bRefused && info->bFinalized
+		? info
+		: nullptr;
 }
 
 void AppendBytes (std::vector<uint8>& Out, const void* Bytes, size_t Size)
@@ -627,6 +668,7 @@ void AppendText (std::vector<uint8>& Out, FStringView Text)
 	AppendBytes(Out, Text.GetData(), Text.Len());
 }
 }
+
 
 FStringView GetTypeName (reflect::TypeId Type) noexcept
 {
@@ -764,13 +806,15 @@ EAssetTypeIndex GetDefaultAssetType (reflect::TypeId Type) noexcept
 bool IsDataAssetKind (EAssetTypeIndex AssetType) noexcept
 {
 	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
-	return AssetType == EAssetTypeIndex::DataAsset || (registry.IsValid(AssetType) && IsDataAssetKind(registry.Get(AssetType)));
+	return AssetType == EAssetTypeIndex::DataAsset
+		|| (registry.IsValid(AssetType) && IsDataAssetKind(registry.Get(AssetType)));
 }
 
 bool IsDataAssetKind (const SAssetTypeEntry& Entry) noexcept
 {
 	return Entry.Name == FStringView("frt.DataAsset")
-		|| (!Entry.DocumentType.IsEmpty() && (Entry.DocumentBuilder.IsEmpty() || Entry.DocumentBuilder == FStringView("DataAsset")));
+		|| (!Entry.DocumentType.IsEmpty()
+			&& (Entry.DocumentBuilder.IsEmpty() || Entry.DocumentBuilder == FStringView("DataAsset")));
 }
 
 bool IsSubAssetOnlyType (reflect::TypeId Type) noexcept

@@ -17,6 +17,7 @@ namespace
 }
 }
 
+
 const reflect::STypeInfo* FindBoundType (FStringView Name, bool* bOutThroughRedirect) noexcept
 {
 	if (Name.IsEmpty())
@@ -37,6 +38,7 @@ const reflect::STypeInfo* FindBoundType (FStringView Name, bool* bOutThroughRedi
 	return info;
 }
 
+
 namespace
 {
 struct SNameMatch
@@ -46,10 +48,14 @@ struct SNameMatch
 	bool bThroughRedirect = false;
 };
 
+
 // Decision 28's passes over the reflected types the scope and Accept take (bound ones first, then released stubs when the
 // scope admits them, each in TypeId order; the dotted and former steps over the bound types before either over a stub) and, when the scope says so, the asset types, with no allocation unless
 // Candidates is given: the type, or nothing (Candidates, when given, gets the names only when several have the short name).
-SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, const STypeNameScope& Scope,
+SNameMatch MatchTypeName (
+	FStringView Name,
+	TFunctionRef<bool(const reflect::STypeInfo&)> Accept,
+	const STypeNameScope& Scope,
 	std::vector<FStringView>* Candidates)
 {
 	SNameMatch match;
@@ -67,8 +73,8 @@ SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::ST
 		for (uint32 i = 0u; i < count; ++i)
 		{
 			const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
-			if (info != nullptr && info->bBound == bBound && !info->bRefused && info->bFinalized && !info->Name.IsEmpty() && HasName(*info)
-				&& Accept(*info) && Visit(*info))
+			if (info != nullptr && info->bBound == bBound && !info->bRefused && info->bFinalized
+				&& !info->Name.IsEmpty() && HasName(*info) && Accept(*info) && Visit(*info))
 			{
 				return info->Id;
 			}
@@ -85,7 +91,9 @@ SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::ST
 	const auto dotted = [&] (const reflect::STypeInfo& Info) { return EqualPortable(Info.Name, Name); };
 	const auto former = [&] (const reflect::STypeInfo& Info)
 	{
-		return std::any_of(Info.FormerTypeNames.begin(), Info.FormerTypeNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); });
+		return std::any_of(
+			Info.FormerTypeNames.begin(), Info.FormerTypeNames.end(),
+			[&] (FStringView Former) { return EqualPortable(Former, Name); });
 	};
 	for (const bool bBound : { true, false })
 	{
@@ -110,7 +118,9 @@ SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::ST
 	{
 		const SAssetTypeEntry& entry = assetTypes->Get(static_cast<EAssetTypeIndex>(a));
 		const bool bFormer = !EqualPortable(entry.Name, Name)
-			&& std::any_of(entry.FormerNames.begin(), entry.FormerNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); });
+			&& std::any_of(
+				entry.FormerNames.begin(), entry.FormerNames.end(),
+				[&] (FStringView Former) { return EqualPortable(Former, Name); });
 		if (bFormer || EqualPortable(entry.Name, Name))
 		{
 			match.AssetType = static_cast<EAssetTypeIndex>(a);
@@ -138,8 +148,15 @@ SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::ST
 	// Every reflected type the scope admits that has the short name: the bound ones, then the released stubs.
 	const auto eachShort = [&] (auto&& Visit)
 	{
-		const auto hasShort = [&] (const reflect::STypeInfo& Info) { return EqualPortable(GetShortTypeName(Info.Name), Name); };
-		const auto visitAll = [&] (const reflect::STypeInfo& Info) { Visit(Info); return false; };
+		const auto hasShort = [&] (const reflect::STypeInfo& Info)
+		{
+			return EqualPortable(GetShortTypeName(Info.Name), Name);
+		};
+		const auto visitAll = [&] (const reflect::STypeInfo& Info)
+		{
+			Visit(Info);
+			return false;
+		};
 		(void)eachOf(true, hasShort, visitAll);
 		if (Scope.bReleasedStubs)
 		{
@@ -171,7 +188,8 @@ SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::ST
 	{
 		const auto add = [&] (FStringView Full)
 		{
-			if (std::none_of(Candidates->begin(), Candidates->end(), [&] (FStringView Known) { return EqualPortable(Known, Full); }))
+			if (std::none_of(
+				Candidates->begin(), Candidates->end(), [&] (FStringView Known) { return EqualPortable(Known, Full); }))
 			{
 				Candidates->push_back(Full);
 			}
@@ -185,13 +203,18 @@ SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::ST
 				add(entry.Name);
 			}
 		}
-		std::sort(Candidates->begin(), Candidates->end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
+		std::sort(
+			Candidates->begin(), Candidates->end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
 	}
 	return match;
 }
 }
 
-STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, const STypeNameScope& Scope)
+
+STypeNameResolution ResolveTypeName (
+	FStringView Name,
+	TFunctionRef<bool(const reflect::STypeInfo&)> Accept,
+	const STypeNameScope& Scope)
 {
 	STypeNameResolution result;
 	const SNameMatch match = MatchTypeName(Name, Accept, Scope, &result.Candidates);
@@ -201,7 +224,10 @@ STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const 
 	return result;
 }
 
-reflect::TypeId FindTypeByName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, bool* bOutThroughRedirect) noexcept
+reflect::TypeId FindTypeByName (
+	FStringView Name,
+	TFunctionRef<bool(const reflect::STypeInfo&)> Accept,
+	bool* bOutThroughRedirect) noexcept
 {
 	const SNameMatch match = MatchTypeName(Name, Accept, STypeNameScope {}, nullptr);
 	if (bOutThroughRedirect != nullptr)

@@ -56,26 +56,31 @@ struct SItem
 	int32 Price = 10;
 };
 
+
 struct SWeapon : SItem
 {
 	int32 Damage = 3;
 };
+
 
 struct SOther
 {
 	int32 Charges = 1;
 };
 
+
 struct SRowA
 {
 	int32 A = 0;
 };
+
 
 struct SRowB
 {
 	int32 B = 0;
 };
 }
+
 
 FRT_DECLARE_TYPE(slottest::SItem, "SlotTest.Item");
 FRT_DECLARE_TYPE(slottest::SWeapon, "SlotTest.Weapon");
@@ -99,6 +104,7 @@ FRT_REFLECT_STRUCT(slottest::SRowB, meta::TableRow)
 	FRT_FIELD(B)
 FRT_REFLECT_END()
 
+
 namespace
 {
 using slottest::SItem;
@@ -113,6 +119,7 @@ SAssetId64 TestId (uint32 N)
 {
 	return SAssetId64 { 0x5107000000000000ull + N };
 }
+
 
 // A started table of its own, current for the test, shut down and released at the end; and the test types.
 class CSlotTableFixture
@@ -129,12 +136,13 @@ public:
 		RowB = test::CScopedTestTypes::Find<SRowB>();
 	}
 
-	~CSlotTableFixture ()
-	{
-		Table.ShutDown();
-	}
+	~CSlotTableFixture () { Table.ShutDown(); }
 
-	HAsset Create (uint32 N, reflect::TypeId Type, const void* Payload = &Placeholder, reflect::TypeId Row = reflect::InvalidTypeId)
+	HAsset Create (
+		uint32 N,
+		reflect::TypeId Type,
+		const void* Payload = &Placeholder,
+		reflect::TypeId Row = reflect::InvalidTypeId)
 	{
 		SSlotInit init;
 		init.Id64 = TestId(N);
@@ -146,8 +154,10 @@ public:
 		return Table.CreateSlot(init);
 	}
 
-	test::CScopedTestTypes Types { test::TypeDescOf<SItem>(), test::TypeDescOf<SWeapon>(), test::TypeDescOf<SOther>(),
-		test::TypeDescOf<SRowA>(), test::TypeDescOf<SRowB>() };
+	test::CScopedTestTypes Types {
+		test::TypeDescOf<SItem>(), test::TypeDescOf<SWeapon>(), test::TypeDescOf<SOther>(), test::TypeDescOf<SRowA>(),
+		test::TypeDescOf<SRowB>()
+	};
 	CSlotTable Table;
 	reflect::TypeId Item = reflect::InvalidTypeId;
 	reflect::TypeId Weapon = reflect::InvalidTypeId;
@@ -157,6 +167,7 @@ public:
 
 	static inline const SItem Placeholder {};
 };
+
 
 uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
 {
@@ -237,40 +248,40 @@ TEST(SlotTable, SixteenThreadsCopyingAndDroppingRefsNeverFreeAHeldSlotAndPushEac
 			heldButFreed.fetch_add(table.IsLive(held.Slot) ? 0u : 1u);
 			switch (random() % 4u)
 			{
-			case 0u:
-				if (held.Count == ESlotCount::Public)
-				{
-					copies.push_back(held.Pointer);   // from one or more: any thread
-				}
-				else
-				{
-					table.AddRef(held.Slot, held.Count);
-					extraCounts.push_back(SHolding { held.Slot, held.Count, {} });
-				}
-				break;
-			case 1u:
-				if (!copies.empty())
-				{
-					const size_t index = static_cast<size_t>(random() % copies.size());
-					std::swap(copies[index], copies.back());
-					copies.pop_back();
-				}
-				break;
-			case 2u:
-				if (!extraCounts.empty())
-				{
-					const SHolding extra = extraCounts.back();
-					extraCounts.pop_back();
-					table.ReleaseRef(extra.Slot, extra.Count);
-				}
-				break;
-			default:
-				if (held.Pointer.IsValid())
-				{
-					const TAssetPtr<SItem> copy = held.Pointer;
-					heldButFreed.fetch_add(copy.Get() == &CSlotTableFixture::Placeholder ? 0u : 1u);
-				}
-				break;
+				case 0u:
+					if (held.Count == ESlotCount::Public)
+					{
+						copies.push_back(held.Pointer);   // from one or more: any thread
+					}
+					else
+					{
+						table.AddRef(held.Slot, held.Count);
+						extraCounts.push_back(SHolding { held.Slot, held.Count, {} });
+					}
+					break;
+				case 1u:
+					if (!copies.empty())
+					{
+						const size_t index = static_cast<size_t>(random() % copies.size());
+						std::swap(copies[index], copies.back());
+						copies.pop_back();
+					}
+					break;
+				case 2u:
+					if (!extraCounts.empty())
+					{
+						const SHolding extra = extraCounts.back();
+						extraCounts.pop_back();
+						table.ReleaseRef(extra.Slot, extra.Count);
+					}
+					break;
+				default:
+					if (held.Pointer.IsValid())
+					{
+						const TAssetPtr<SItem> copy = held.Pointer;
+						heldButFreed.fetch_add(copy.Get() == &CSlotTableFixture::Placeholder ? 0u : 1u);
+					}
+					break;
 			}
 		}
 		// Everything back, in a random order: the last release of each slot happens on whichever thread comes last.
@@ -403,8 +414,8 @@ TEST(SlotTable, AReleaserThatReachesItsPushAfterTheDrainReportedItsZeroPushesNot
 	CSlotTable& table = fixture.Table;
 	const HAsset slot = fixture.Create(1u, fixture.Item);
 	table.AddRef(slot, ESlotCount::Public);
-	table.ReleaseRef(slot, ESlotCount::Public);    // pushed
-	table.AddRef(slot, ESlotCount::InFlight);       // raised again before the drain looked
+	table.ReleaseRef(slot, ESlotCount::Public);   // pushed
+	table.AddRef(slot, ESlotCount::InFlight);     // raised again before the drain looked
 	const uint64 pushes = table.GetZeroQueuePushCount();
 
 	struct SGate
@@ -508,7 +519,8 @@ TEST(SlotTable, TheDrainReportsOnlySlotsThatAreAllocatedAndAtZeroWhenItLooks)
 	EXPECT_EQ(table.DrainZeroQueue(collect), 0u) << "a slot whose counts were never raised dropped to no zero";
 	table.AddRef(fresh, ESlotCount::Private);
 	table.ReleaseRef(fresh, ESlotCount::Private);
-	EXPECT_EQ(table.GetZeroQueuePushCount(), pushesBeforeFresh + 1u) << "the old entry was retired: its own drop pushes";
+	EXPECT_EQ(table.GetZeroQueuePushCount(), pushesBeforeFresh + 1u)
+		<< "the old entry was retired: its own drop pushes";
 	EXPECT_EQ(table.DrainZeroQueue(collect), 1u);
 	ASSERT_EQ(reported.size(), 1u);
 	EXPECT_EQ(reported[0], fresh);
@@ -658,9 +670,15 @@ TEST(SlotIdMap, AnswersAsStdUnorderedMapDoesOverAMillionRandomOperations)
 		else
 		{
 			const auto found = reference.find(key);
-			mismatches += map.Find(SAssetId64 { key }) == (found != reference.end() ? found->second : CSlotIdMap::NotFound) ? 0u : 1u;
+			mismatches +=
+				map.Find(SAssetId64 { key }) == (found != reference.end() ? found->second : CSlotIdMap::NotFound)
+					? 0u
+					: 1u;
 		}
-		overfull += static_cast<uint64>(map.GetCount() + map.GetTombstoneCount()) * 4u > static_cast<uint64>(map.GetCapacity()) * 3u ? 1u : 0u;
+		overfull += static_cast<uint64>(map.GetCount() + map.GetTombstoneCount()) * 4u
+				> static_cast<uint64>(map.GetCapacity()) * 3u
+			? 1u
+			: 0u;
 		if (mismatches != 0u)
 		{
 			FAIL() << "first mismatch at operation " << op;
@@ -692,14 +710,20 @@ TEST(SlotTable, FindResidentAndFindLoadedAnswerByState)
 		bool bResident;
 		bool bLoaded;
 	} cases[] = {
-		{ EAssetState::Registered, false, false }, { EAssetState::Queued, false, false }, { EAssetState::Reading, false, false },
-		{ EAssetState::Finalizing, false, false }, { EAssetState::Ready, true, true }, { EAssetState::Cached, true, true },
-		{ EAssetState::Failed, false, true }, { EAssetState::Unbound, false, false },
+		{ EAssetState::Registered, false, false },
+		{ EAssetState::Queued, false, false },
+		{ EAssetState::Reading, false, false },
+		{ EAssetState::Finalizing, false, false },
+		{ EAssetState::Ready, true, true },
+		{ EAssetState::Cached, true, true },
+		{ EAssetState::Failed, false, true },
+		{ EAssetState::Unbound, false, false },
 	};
 	for (const auto& entry : cases)
 	{
 		table.SetState(slot, entry.State);
-		EXPECT_EQ(assets::detail::FindResident(TestId(1u)).IsValid(), entry.bResident) << static_cast<uint32>(entry.State);
+		EXPECT_EQ(assets::detail::FindResident(TestId(1u)).IsValid(), entry.bResident)
+			<< static_cast<uint32>(entry.State);
 		EXPECT_EQ(assets::detail::FindLoaded(TestId(1u)).IsValid(), entry.bLoaded) << static_cast<uint32>(entry.State);
 		EXPECT_EQ(assets::detail::IsReady(slot), entry.bResident) << static_cast<uint32>(entry.State);
 		EXPECT_EQ(assets::detail::HasFailed(slot), entry.State == EAssetState::Failed);
@@ -871,7 +895,9 @@ TEST(SlotTable, TheDependencyGoneBitIsClearedByAStateChangeAndByFreeSlotAndAStal
 // writer goes on until the reader has seen each of the three pairs the slot holds 1000 times. Seen failing with the bit
 // answered false (for every state, and the reader never saw Cached with the bit), and with the accessor made of two loads:
 // the bit first, torn pairs in 10 runs of 10; the state first, in 9 of 10.
-TEST(SlotTable, TheStateAndTheDependencyGoneBitComeFromOneLoadSoAReaderOnAnotherThreadNeverPairsAStateWithABitItDidNotHold)
+TEST(
+	SlotTable,
+	TheStateAndTheDependencyGoneBitComeFromOneLoadSoAReaderOnAnotherThreadNeverPairsAStateWithABitItDidNotHold)
 {
 	CSlotTableFixture fixture;
 	CSlotTable& table = fixture.Table;
@@ -920,8 +946,9 @@ TEST(SlotTable, TheStateAndTheDependencyGoneBitComeFromOneLoadSoAReaderOnAnother
 	constexpr uint64 Seen = 1000u;
 	constexpr uint64 MaxRounds = 200'000'000u;
 	uint64 rounds = 0u;
-	while (rounds < MaxRounds && (cachedClear.load(std::memory_order_relaxed) < Seen || cachedGone.load(std::memory_order_relaxed) < Seen
-		|| waitingClear.load(std::memory_order_relaxed) < Seen))
+	while (rounds < MaxRounds
+		&& (cachedClear.load(std::memory_order_relaxed) < Seen || cachedGone.load(std::memory_order_relaxed) < Seen
+			|| waitingClear.load(std::memory_order_relaxed) < Seen))
 	{
 		table.SetState(owner, EAssetState::Cached);
 		table.SetDependencyGone(owner, true);
@@ -955,7 +982,8 @@ TEST(SlotTable, AFirstRequesterRecordedFromATestDllSurvivesItsUnload)
 	HMODULE module = LoadLibraryW(path.c_str());
 	ASSERT_NE(module, nullptr) << "cannot load " << FString::FromPath(path).CStr() << " (built with Core-Test)";
 	const platform::SModuleImage image = platform::GetModuleImage(module);
-	const auto getScopeName = reinterpret_cast<GetScopeNameFunction>(reinterpret_cast<void*>(GetProcAddress(module, GetScopeNameName)));
+	const auto getScopeName =
+		reinterpret_cast<GetScopeNameFunction>(reinterpret_cast<void*>(GetProcAddress(module, GetScopeNameName)));
 	ASSERT_NE(getScopeName, nullptr);
 	FStringLiteral fileInModule;
 	getScopeName(&fileInModule);
@@ -1085,7 +1113,11 @@ TEST(SlotTableDeathTest, RaisingACountFromZeroOffTheMainThreadAsserts)
 		},
 		"ASSERT FAILED");
 	assets::detail::AddPublicRef(slot);
-	std::thread holder([slot] () { assets::detail::AddPublicRef(slot); assets::detail::ReleasePublicRef(slot); });
+	std::thread holder([slot] ()
+	{
+		assets::detail::AddPublicRef(slot);
+		assets::detail::ReleasePublicRef(slot);
+	});
 	holder.join();
 	EXPECT_EQ(fixture.Table.GetCount(slot, ESlotCount::Public), 1u) << "from one: fine on any thread";
 	assets::detail::ReleasePublicRef(slot);

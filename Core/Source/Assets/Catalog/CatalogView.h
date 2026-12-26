@@ -32,38 +32,41 @@ namespace frt::assets
 {
 struct SCatalogColumn
 {
-	FStringView Name;                      // "$Name", "Damage", "FireModes.Name"
+	FStringView Name;   // "$Name", "Damage", "FireModes.Name"
 	ETagType Type = ETagType::None;
 	bool bMultiValue = false;
-	std::span<const uint64> Cells;         // one a row; for a multi-value key the row's first value
-	std::span<const uint64> Present;       // bit r % 64 of word r / 64
-	std::span<const uint32> Ranges;        // multi-value: rows + 1 offsets into Pool
+	std::span<const uint64> Cells;     // one a row; for a multi-value key the row's first value
+	std::span<const uint64> Present;   // bit r % 64 of word r / 64
+	std::span<const uint32> Ranges;    // multi-value: rows + 1 offsets into Pool
 	std::span<const uint64> Pool;
 };
+
 
 // A row that is not named by its key's hash: pinned, or renamed.
 struct SCatalogKeyId
 {
-	uint64 KeyHash = 0u;                   // the id that the key alone would give
+	uint64 KeyHash = 0u;   // the id that the key alone would give
 	uint64 RowId = 0u;
 };
 
+
 struct SCatalogTable
 {
-	reflect::TypeId Type = reflect::InvalidTypeId;    // this executable's; a row table's row type
-	SAssetId64 Owner;                                 // a row table's asset; a type table: none
-	bool bRowColumns = false;                         // a row table with meta::CookRowTags; false: ids only
-	std::span<const uint64> Ids;                      // ascending: asset ids, or row ids
-	std::span<const uint64> SubAssets;                // type tables: bit r set for a sub-asset
+	reflect::TypeId Type = reflect::InvalidTypeId;   // this executable's; a row table's row type
+	SAssetId64 Owner;                                // a row table's asset; a type table: none
+	bool bRowColumns = false;                        // a row table with meta::CookRowTags; false: ids only
+	std::span<const uint64> Ids;                     // ascending: asset ids, or row ids
+	std::span<const uint64> SubAssets;               // type tables: bit r set for a sub-asset
 	std::span<const SCatalogColumn> Columns;
-	std::span<const SCatalogKeyId> KeyIds;            // row tables: ascending by KeyHash
+	std::span<const SCatalogKeyId> KeyIds;   // row tables: ascending by KeyHash
 };
+
 
 struct SCatalogView
 {
-	std::span<const SCatalogTable> Types;             // by type name
-	std::span<const SCatalogTable> Rows;              // by Owner
+	std::span<const SCatalogTable> Types;   // by type name
+	std::span<const SCatalogTable> Rows;    // by Owner
 	std::span<const char> Strings;
-	uint64 Revision = 0u;                             // changes when the content does
+	uint64 Revision = 0u;   // changes when the content does
 };
 }

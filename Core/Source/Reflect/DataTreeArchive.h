@@ -49,7 +49,10 @@ FRT_CORE_API void AppendBase64 (FString& Out, std::span<const uint8> Bytes);
  * a row without a key, and is malformed too); OutError then has Severity Error, the offending node's Line and Column,
  * FieldPath the key below the reference ("sub", or empty) and the Message.
  */
-[[nodiscard]] FRT_CORE_API bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool ReadAssetRefNode (
+	HDataNode Node,
+	assets::SArchiveRef& Out,
+	SDiagnostic* OutError = nullptr);
 
 /**
  * Ref as one value of Builder, where a value is due: `null`, or the §4.4 flow map `{ $asset, sub | row + id?, path? }`
@@ -59,7 +62,10 @@ FRT_CORE_API void AppendBase64 (FString& Out, std::span<const uint8> Bytes);
  * that is the hash of "row:" (the row without a key), text that is not valid UTF-8, a `path` that is not a well-formed
  * mount path.
  */
-[[nodiscard]] FRT_CORE_API bool WriteAssetRefNode (CDataTreeBuilder& Builder, const assets::SArchiveRef& Ref, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool WriteAssetRefNode (
+	CDataTreeBuilder& Builder,
+	const assets::SArchiveRef& Ref,
+	FString* OutError = nullptr);
 
 
 /**
@@ -72,27 +78,27 @@ public:
 	explicit CTreeReadArchive (HDataNode Root);
 
 	using IReadArchive::Read;
-	bool Read (FStringLiteral Name, bool& V) override;
-	bool Read (FStringLiteral Name, int32& V) override;
-	bool Read (FStringLiteral Name, uint32& V) override;
-	bool Read (FStringLiteral Name, int64& V) override;
-	bool Read (FStringLiteral Name, uint64& V) override;
-	bool Read (FStringLiteral Name, float& V) override;
-	bool Read (FStringLiteral Name, double& V) override;
-	bool Read (FStringLiteral Name, FString& V) override;
-	bool Has (FStringLiteral Name) const override;
-	bool BeginGroup (FStringLiteral Name) override;
-	void EndGroup () override;
-	bool BeginArray (FStringLiteral Name, uint32& OutCount) override;
-	void EndArray () override;
-	bool BeginMap (FStringLiteral Name, uint32& OutCount) override;
-	void EndMap () override;
-	[[nodiscard]] FStringView GetKey (uint32 Index) const override;
-	bool BeginItem (uint32 Index) override;
-	void EndItem () override;
-	bool ReadBlob (FStringLiteral Name, std::vector<uint8>& Out) override;
-	bool ReadSubtree (FStringLiteral Name, CDataTree& Out) override;
-	bool ReadAssetRef (FStringLiteral Name, assets::SArchiveRef& Out) override;
+	virtual bool Read (FStringLiteral Name, bool& V) override;
+	virtual bool Read (FStringLiteral Name, int32& V) override;
+	virtual bool Read (FStringLiteral Name, uint32& V) override;
+	virtual bool Read (FStringLiteral Name, int64& V) override;
+	virtual bool Read (FStringLiteral Name, uint64& V) override;
+	virtual bool Read (FStringLiteral Name, float& V) override;
+	virtual bool Read (FStringLiteral Name, double& V) override;
+	virtual bool Read (FStringLiteral Name, FString& V) override;
+	virtual bool Has (FStringLiteral Name) const override;
+	virtual bool BeginGroup (FStringLiteral Name) override;
+	virtual void EndGroup () override;
+	virtual bool BeginArray (FStringLiteral Name, uint32& OutCount) override;
+	virtual void EndArray () override;
+	virtual bool BeginMap (FStringLiteral Name, uint32& OutCount) override;
+	virtual void EndMap () override;
+	[[nodiscard]] virtual FStringView GetKey (uint32 Index) const override;
+	virtual bool BeginItem (uint32 Index) override;
+	virtual void EndItem () override;
+	virtual bool ReadBlob (FStringLiteral Name, std::vector<uint8>& Out) override;
+	virtual bool ReadSubtree (FStringLiteral Name, CDataTree& Out) override;
+	virtual bool ReadAssetRef (FStringLiteral Name, assets::SArchiveRef& Out) override;
 
 private:
 	enum class EFrame : uint8
@@ -104,6 +110,7 @@ private:
 		Item,
 	};
 
+
 	struct SFrame
 	{
 		HDataNode Node;
@@ -111,7 +118,8 @@ private:
 		bool bPushedPath = false;
 	};
 
-	void LocateField (FStringView Name, uint32& OutLine, uint32& OutColumn) const override;
+
+	virtual void LocateField (FStringView Name, uint32& OutLine, uint32& OutColumn) const override;
 
 	// The current node for "", else that key of the current node when it is a map; invalid when absent.
 	[[nodiscard]] HDataNode GetChild (FStringView Name) const noexcept;
@@ -146,25 +154,25 @@ public:
 	bool Finish (CDataTree& Out, SDiagnostic* OutError = nullptr);
 
 	using IWriteArchive::Write;
-	void Write (FStringLiteral Name, bool V) override;
-	void Write (FStringLiteral Name, int32 V) override;
-	void Write (FStringLiteral Name, uint32 V) override;
-	void Write (FStringLiteral Name, int64 V) override;
-	void Write (FStringLiteral Name, uint64 V) override;
-	void Write (FStringLiteral Name, float V) override;
-	void Write (FStringLiteral Name, double V) override;
-	void Write (FStringLiteral Name, FStringView V) override;
-	void BeginGroup (FStringLiteral Name) override;
-	void BeginGroupFlow (FStringLiteral Name) override;
-	void EndGroup () override;
-	void BeginArray (FStringLiteral Name, uint32 Count) override;
-	void EndArray () override;
-	void BeginMap (FStringLiteral Name, uint32 Count) override;
-	void EndMap () override;
-	void Key (FStringView Key) override;
-	void WriteBlob (FStringLiteral Name, std::span<const uint8> Bytes) override;
-	void WriteSubtree (FStringLiteral Name, HDataNode Node) override;
-	void WriteAssetRef (FStringLiteral Name, const assets::SArchiveRef& Ref) override;
+	virtual void Write (FStringLiteral Name, bool V) override;
+	virtual void Write (FStringLiteral Name, int32 V) override;
+	virtual void Write (FStringLiteral Name, uint32 V) override;
+	virtual void Write (FStringLiteral Name, int64 V) override;
+	virtual void Write (FStringLiteral Name, uint64 V) override;
+	virtual void Write (FStringLiteral Name, float V) override;
+	virtual void Write (FStringLiteral Name, double V) override;
+	virtual void Write (FStringLiteral Name, FStringView V) override;
+	virtual void BeginGroup (FStringLiteral Name) override;
+	virtual void BeginGroupFlow (FStringLiteral Name) override;
+	virtual void EndGroup () override;
+	virtual void BeginArray (FStringLiteral Name, uint32 Count) override;
+	virtual void EndArray () override;
+	virtual void BeginMap (FStringLiteral Name, uint32 Count) override;
+	virtual void EndMap () override;
+	virtual void Key (FStringView Key) override;
+	virtual void WriteBlob (FStringLiteral Name, std::span<const uint8> Bytes) override;
+	virtual void WriteSubtree (FStringLiteral Name, HDataNode Node) override;
+	virtual void WriteAssetRef (FStringLiteral Name, const assets::SArchiveRef& Ref) override;
 
 private:
 	enum class EFrame : uint8
@@ -175,6 +183,7 @@ private:
 		Map,
 	};
 
+
 	struct SFrame
 	{
 		EFrame Kind = EFrame::Root;
@@ -182,9 +191,10 @@ private:
 		uint32 Written = 0u;    // Array, Map: items or entries begun
 		bool bKeyPending = false;
 		bool bPushedPath = false;
-		FString PendingKey;     // Map: the last Key, the name of its value's field path
-		FStringSet Keys;        // Root, Group, Map: the keys written, so a duplicate is refused at once
+		FString PendingKey;   // Map: the last Key, the name of its value's field path
+		FStringSet Keys;      // Root, Group, Map: the keys written, so a duplicate is refused at once
 	};
+
 
 	// Where Name's value goes: the field path segment of a value written now ("" when it would be a misuse).
 	[[nodiscard]] FString GetSegment (FStringView Name) const;

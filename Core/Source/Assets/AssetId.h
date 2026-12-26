@@ -99,7 +99,10 @@ struct SGuid
  * keep ("ab", "c") and ("a", "bc") apart. Never re-rolled (the result is never written as text a
  * YAML reader types).
  */
-[[nodiscard]] FRT_CORE_API SGuid MakeDerivedGuid (const SGuid& Parent, FStringView Generator, FStringView Label) noexcept;
+[[nodiscard]] FRT_CORE_API SGuid MakeDerivedGuid (
+	const SGuid& Parent,
+	FStringView Generator,
+	FStringView Label) noexcept;
 
 /**
  * Reproducible identity for metas a tool creates on its own (the meta lifecycle's CreateMeta,
@@ -115,15 +118,25 @@ struct SGuid
  * project's ([Project] AssetSalt, else its Name; "FRT.Engine" for the engine); Input is what the
  * caller derives from (for an automatic meta: the case-folded mount path, then the content's BLAKE3).
  */
-[[nodiscard]] FRT_CORE_API SGuid MakeAutoGuidCandidate (FStringView Salt, FStringView Generator, std::span<const uint8> Input,
+[[nodiscard]] FRT_CORE_API SGuid MakeAutoGuidCandidate (
+	FStringView Salt,
+	FStringView Generator,
+	std::span<const uint8> Input,
 	uint32 Attempt) noexcept;
 
-[[nodiscard]] FRT_CORE_API SGuid MakeAutoGuid (FStringView Salt, FStringView Generator, std::span<const uint8> Input) noexcept;
+[[nodiscard]] FRT_CORE_API SGuid MakeAutoGuid (
+	FStringView Salt,
+	FStringView Generator,
+	std::span<const uint8> Input) noexcept;
 
 // IsTaken(const SGuid&) -> bool: true re-rolls (a collision with a live GUID).
 template <typename TIsTaken>
 	requires std::is_invocable_r_v<bool, TIsTaken&, const SGuid&>
-[[nodiscard]] SGuid MakeAutoGuid (FStringView Salt, FStringView Generator, std::span<const uint8> Input, TIsTaken&& IsTaken)
+[[nodiscard]] SGuid MakeAutoGuid (
+	FStringView Salt,
+	FStringView Generator,
+	std::span<const uint8> Input,
+	TIsTaken&& IsTaken)
 {
 	for (uint32 attempt = 0u;; ++attempt)
 	{
@@ -149,6 +162,7 @@ struct SAssetId
 	constexpr auto operator<=> (const SAssetId&) const = default;
 };
 
+
 /**
  * The 64-bit form of an SAssetId, for cooked data, saves and network messages:
  *
@@ -165,6 +179,7 @@ struct SAssetId64
 
 	constexpr auto operator<=> (const SAssetId64&) const = default;
 };
+
 
 inline constexpr uint64 AssetId64Seed = 0x5445535341545246ull;
 

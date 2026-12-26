@@ -117,27 +117,30 @@ class CTypeRegistry;
 // former names) read; `schema-lock --update` rewrites them at 3.
 inline constexpr uint32 SchemaLockFormatVersion = 3u;
 
+
 struct SSchemaLockField
 {
 	FString Name;
 	// The field's kind first, then each container's element kind down to the leaf: { Int32 }, { Array, Struct },
 	// { Array, Optional, Float }. Never empty.
 	std::vector<EKind> Kinds;
-	FString Keyed;                          // meta::Keyed: a keyed array's key field; empty for any other field
-	FString Type;                           // the field type's registered name
-	std::vector<FString> FormerNames;       // meta::FormerNames, in declaration order
+	FString Keyed;                      // meta::Keyed: a keyed array's key field; empty for any other field
+	FString Type;                       // the field type's registered name
+	std::vector<FString> FormerNames;   // meta::FormerNames, in declaration order
 
 	[[nodiscard]] bool operator== (const SSchemaLockField&) const = default;
 };
+
 
 // One enum entry that has former names (FormatVersion 3).
 struct SSchemaLockEntryFormerNames
 {
 	FString Entry;
-	std::vector<FString> FormerNames;       // FRT_ENUM_FORMER_NAMES, in declaration order
+	std::vector<FString> FormerNames;   // FRT_ENUM_FORMER_NAMES, in declaration order
 
 	[[nodiscard]] bool operator== (const SSchemaLockEntryFormerNames&) const = default;
 };
+
 
 struct SSchemaLockType
 {
@@ -145,9 +148,9 @@ struct SSchemaLockType
 	EKind Kind = EKind::Struct;
 	ETypeRole Role = ETypeRole::Plain;
 	uint32 Version = 1u;
-	FString Base;                           // meta::Base: the base type's name; empty for none
-	std::vector<FString> FormerNames;       // meta::FormerTypeNames, in declaration order
-	std::vector<FString> Entries;           // Enum, Flags: the entry names, sorted (ordinal); empty otherwise
+	FString Base;                       // meta::Base: the base type's name; empty for none
+	std::vector<FString> FormerNames;   // meta::FormerTypeNames, in declaration order
+	std::vector<FString> Entries;       // Enum, Flags: the entry names, sorted (ordinal); empty otherwise
 	// Enum, Flags: the entries that have former names, sorted by entry name (ordinal); empty otherwise.
 	std::vector<SSchemaLockEntryFormerNames> EntryFormerNames;
 	std::vector<SSchemaLockField> Fields;   // the base chain's fields and the type's own, sorted by name (ordinal)
@@ -157,14 +160,16 @@ struct SSchemaLockType
 	[[nodiscard]] bool operator== (const SSchemaLockType&) const = default;
 };
 
+
 struct SSchemaLock
 {
 	uint32 FormatVersion = SchemaLockFormatVersion;
 	FString Module;
-	std::vector<SSchemaLockType> Types;     // sorted by name (ordinal)
+	std::vector<SSchemaLockType> Types;   // sorted by name (ordinal)
 
 	[[nodiscard]] bool operator== (const SSchemaLock&) const = default;
 };
+
 
 // "Schemas/<Module>.types.lock.yml", relative to the engine root (Module "Core") or the project root.
 [[nodiscard]] FRT_CORE_API FString GetSchemaLockPath (FStringView Module);
@@ -194,6 +199,9 @@ struct SSchemaLock
  * Lock (the committed file) against Live (BuildSchemaLock of the same module): appends one TYPE002 diagnostic per
  * violation to Out, in the order of Lock's types, then Live's, each with Subject. Nothing appended means the lock holds.
  */
-FRT_CORE_API void CheckSchemaLock (const SSchemaLock& Lock, const SSchemaLock& Live, FStringView Subject,
+FRT_CORE_API void CheckSchemaLock (
+	const SSchemaLock& Lock,
+	const SSchemaLock& Live,
+	FStringView Subject,
 	std::vector<SDiagnostic>& Out);
 }

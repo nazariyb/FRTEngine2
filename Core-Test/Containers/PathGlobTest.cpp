@@ -22,6 +22,7 @@ struct SGlobCase
 	bool bMatches = false;
 };
 
+
 void ExpectCases (std::span<const SGlobCase> Cases)
 {
 	for (const SGlobCase& entry : Cases)
@@ -252,6 +253,7 @@ constexpr SGlobCase FolderCases[] = {
 	{ "abc/**", "abc", false },
 };
 
+
 struct SCoverCase
 {
 	FStringLiteral Pattern;
@@ -261,6 +263,7 @@ struct SCoverCase
 	// shows the answer is exact rather than cautious.
 	FStringLiteral Uncovered;
 };
+
 
 constexpr SCoverCase CoverCases[] = {
 	{ "Temp", "Temp", true, "" },
@@ -352,8 +355,8 @@ TEST(PathGlob, CoversFolderSaysWhenEveryPathBelowMatches)
 		}
 		else
 		{
-			EXPECT_FALSE(glob->Matches(entry.Uncovered)) << "pattern \"" << entry.Pattern.CStr() << "\", path \""
-				<< entry.Uncovered.CStr() << "\"";
+			EXPECT_FALSE(glob->Matches(entry.Uncovered))
+				<< "pattern \"" << entry.Pattern.CStr() << "\", path \"" << entry.Uncovered.CStr() << "\"";
 		}
 	}
 }

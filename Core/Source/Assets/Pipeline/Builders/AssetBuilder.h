@@ -59,7 +59,7 @@ enum class EBuildResult : uint8
 	Ok,
 	Failed,       // with a diagnostic Reported; writes nothing to the DDC and keeps the last good output (decision 54)
 	NeedInputs,   // GetUpstream answered NotReady: the scheduler builds the needs first and restarts the step (never a
-	              // Translate step's, which needs nothing: one returned anyway fails it with BUILD001)
+				  // Translate step's, which needs nothing: one returned anyway fails it with BUILD001)
 	Cancelled,
 };
 
@@ -85,18 +85,20 @@ enum class EOutputDestination : uint8
 	GpuTexture,
 };
 
+
 // One builder (§7.2). Name and Bucket are stable: they name the DDC bucket and the BuilderVersions.inl row.
 struct SAssetBuilderInfo
 {
-	FStringLiteral Name;                          // "DataAsset", "DataTable", "Raw", "Test.Blob"
-	SGuid Version;                                // composite (§7.3): own GUID + sub-feature GUIDs + output-affecting 3rd-party versions
-	FStringLiteral Bucket;                        // DDC bucket
-	ETargetFacet Facet = ETargetFacet::None;      // the only part of the target in the key and visible to Build (§7.13)
-	bool bNeedsRhi = false;                       // nothing is built for a target without an RHI
-	bool bDeterministic = true;                   // false: local cache only, never shared, skipped by verification
+	FStringLiteral Name;                       // "DataAsset", "DataTable", "Raw", "Test.Blob"
+	SGuid Version;                             // composite (§7.3): own GUID + sub-feature GUIDs + output-affecting 3rd-party versions
+	FStringLiteral Bucket;                     // DDC bucket
+	ETargetFacet Facet = ETargetFacet::None;   // the only part of the target in the key and visible to Build (§7.13)
+	bool bNeedsRhi = false;                    // nothing is built for a target without an RHI
+	bool bDeterministic = true;                // false: local cache only, never shared, skipped by verification
 	bool bThreadSafe = true;
 	ECachePolicy Cache = ECachePolicy::Store;
 };
+
 
 // An upstream's output value by content: its raw bytes and their hash (the step's recorded input).
 struct SBlobView
@@ -105,16 +107,18 @@ struct SBlobView
 	hash::SContentHash Hash;
 };
 
+
 // The (sub)asset a step builds, as the build service resolved it.
 struct SBuildAssetInfo
 {
 	SAssetId Id;
 	SAssetId64 Id64;
-	FStringView MountPath;                                // as spelled on disk ("/Project/Data/Rifle.frt")
+	FStringView MountPath;   // as spelled on disk ("/Project/Data/Rifle.frt")
 	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
-	reflect::TypeId Type = reflect::InvalidTypeId;        // the record's reflected type
-	reflect::TypeId RowType = reflect::InvalidTypeId;     // a table's row type
+	reflect::TypeId Type = reflect::InvalidTypeId;      // the record's reflected type
+	reflect::TypeId RowType = reflect::InvalidTypeId;   // a table's row type
 };
+
 
 /**
  * One output value. Values are the chunks a loader reads, in this order: Values[0] is the Header chunk (index 0), then
@@ -128,6 +132,7 @@ struct SBuildOutputValue
 	bool bOptional = false;   // a streamable value (high mips, M13)
 };
 
+
 // A step's outputs (§7.2): named values in chunk order, and AfterBuild registry tags as text (MeanColor, VertexCount;
 // none in M6).
 struct SBuildOutputs
@@ -136,7 +141,10 @@ struct SBuildOutputs
 	std::vector<std::pair<FString, FString>> Tags;
 
 	// Appends a value and returns its bytes to fill.
-	std::vector<uint8>& Add (FStringView Name, EOutputDestination Destination = EOutputDestination::Cpu, bool bOptional = false)
+	std::vector<uint8>& Add (
+		FStringView Name,
+		EOutputDestination Destination = EOutputDestination::Cpu,
+		bool bOptional = false)
 	{
 		SBuildOutputValue& value = Values.emplace_back();
 		value.Name = Name;
@@ -144,7 +152,9 @@ struct SBuildOutputs
 		value.bOptional = bOptional;
 		return value.Bytes;
 	}
+
 	void AddTag (FStringView Key, FStringView Value) { Tags.emplace_back(FString(Key), FString(Value)); }
+
 	[[nodiscard]] const SBuildOutputValue* Find (FStringView Name) const noexcept
 	{
 		for (const SBuildOutputValue& value : Values)
@@ -157,6 +167,7 @@ struct SBuildOutputs
 		return nullptr;
 	}
 };
+
 
 /**
  * A step's only door to the world (§7.2); every call is recorded as an input of the step's key. Called on the step's
@@ -255,15 +266,23 @@ protected:
 	~IBuildContext () = default;
 };
 
+
 class IAssetBuilder
 {
 public:
 	virtual ~IAssetBuilder () = default;
 	[[nodiscard]] virtual const SAssetBuilderInfo& GetInfo () const = 0;
 	// Writes only the settings that can affect THIS output: baseline-omitted, conditionally irrelevant fields skipped.
-	virtual void WriteKeySettings (const SResolvedSettings& Settings, const STargetView& Target, CKeyWriter& Writer) const = 0;
-	virtual EBuildResult Build (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const = 0;
+	virtual void WriteKeySettings (
+		const SResolvedSettings& Settings,
+		const STargetView& Target,
+		CKeyWriter& Writer) const = 0;
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		SBuildOutputs& Out) const = 0;
 };
+
 
 // What an importer's GetBuilds asks for: one builder per (sub)asset. Builder names SAssetBuilderInfo::Name; SubId 0 is the
 // main asset.
@@ -272,6 +291,7 @@ struct SBuildRequest
 	FStringView Builder;
 	uint64 SubId = 0u;
 };
+
 
 /**
  * Raw's outputs (§7.11, §11.3: Header = the size, Data = the bytes unchanged) for Bytes, appended to Out: the one writer

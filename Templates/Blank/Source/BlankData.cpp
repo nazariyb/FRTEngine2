@@ -14,6 +14,7 @@ struct SFormerMaterial
 	frt::FStringLiteral Path;
 };
 
+
 constexpr SFormerMaterial FormerMaterials[] = {
 	{ "Floor", "55f7bd0fe90549b99f3a850eed11b1b9", "/Project/Materials/Floor.frt" },
 	{ "Shape", "38b60dc10f7b44c4a521f8867f856994", "/Project/Materials/Shape.frt" },
@@ -65,9 +66,11 @@ bool UpgradeShapeRowV1 (frt::reflect::SUpgradeContext& Ctx, frt::reflect::SDataN
 		former = &FormerDefaultMaterial;
 	}
 	const frt::reflect::SDataNodeRef reference = Row.AddMap("Material");
-	return reference.IsValid() && reference.SetString("$asset", former->Guid) && reference.SetString("path", former->Path);
+	return reference.IsValid() && reference.SetString("$asset", former->Guid)
+		&& reference.SetString("path", former->Path);
 }
 }
+
 
 // The descriptors of BlankData.h's types: each field serialized under its member's name, in this order. The enum is
 // described by its declaration there. A generator's divisions are held to what it takes (MinShapeDivisions).

@@ -26,6 +26,7 @@ struct SLegacyLine
 	reflect::EScalarStyle Style = reflect::EScalarStyle::Plain;
 };
 
+
 // TryParseKeyValue over the line LineNumber, with positions; false for what the runtime skips, and for an empty key.
 [[nodiscard]] bool ReadLegacyLine (FStringView Line, uint32 LineNumber, SLegacyLine& Out);
 

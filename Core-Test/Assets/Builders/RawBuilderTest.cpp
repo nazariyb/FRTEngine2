@@ -37,28 +37,77 @@ namespace
 class CSourceOnlyContext final : public IBuildContext
 {
 public:
-	explicit CSourceOnlyContext (std::vector<uint8> InSource) : Source(std::move(InSource)) {}
+	explicit CSourceOnlyContext (std::vector<uint8> InSource)
+		: Source(std::move(InSource))
+	{}
 
-	std::span<const uint8> ReadSource () override { ++SourceReads; return Source; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { ++OtherCalls; return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { ++OtherCalls; return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { ++OtherCalls; return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { ++OtherCalls; return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { ++OtherCalls; return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { ++OtherCalls; return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { ++OtherCalls; return false; }
-	void* AllocScratch (size_t, size_t) override { ++OtherCalls; return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic&) override { ++OtherCalls; }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+	virtual std::span<const uint8> ReadSource () override
+	{
+		++SourceReads;
+		return Source;
+	}
+
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override
+	{
+		++OtherCalls;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		++OtherCalls;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override
+	{
+		++OtherCalls;
+		return EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView) override
+	{
+		++OtherCalls;
+		return reflect::InvalidTypeId;
+	}
+
+	virtual SAssetId ResolvePath (FStringView, FStringView) override
+	{
+		++OtherCalls;
+		return SAssetId {};
+	}
+
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override
+	{
+		++OtherCalls;
+		return 0u;
+	}
+
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override
+	{
+		++OtherCalls;
+		return false;
+	}
+
+	virtual void* AllocScratch (size_t, size_t) override
+	{
+		++OtherCalls;
+		return nullptr;
+	}
+
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic&) override { ++OtherCalls; }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
 	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
-	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
+	virtual EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
 	{
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
@@ -66,15 +115,12 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here, and the record has no Translate step.
-	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	virtual EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
 	{
 		return EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return false;
-	}
+	virtual bool HasTranslate () const override { return false; }
 
 	std::vector<uint8> Source;
 	STargetView Target;
@@ -82,6 +128,7 @@ public:
 	uint32 SourceReads = 0u;
 	uint32 OtherCalls = 0u;
 };
+
 
 uint64 ReadLe (std::span<const uint8> Bytes, uint32 Offset, uint32 Count)
 {
@@ -124,22 +171,22 @@ TEST(RawBuilderTest, TheHeaderIsTheCookedContainerOfTheSizeAndDataIsTheBytesUnch
 		EXPECT_EQ(header[1], 'R');
 		EXPECT_EQ(header[2], 'T');
 		EXPECT_EQ(header[3], 'C');
-		EXPECT_EQ(ReadLe(header, 4u, 2u), 1u);                                  // ContainerVersion
-		EXPECT_EQ(ReadLe(header, 6u, 2u), 1u);                                  // TypeVersion
-		EXPECT_EQ(ReadLe(header, 8u, 4u), 0u);                                  // ByteOrder and Reserved
-		EXPECT_EQ(ReadLe(header, 12u, 4u), 0u);                                 // ImportCount
+		EXPECT_EQ(ReadLe(header, 4u, 2u), 1u);    // ContainerVersion
+		EXPECT_EQ(ReadLe(header, 6u, 2u), 1u);    // TypeVersion
+		EXPECT_EQ(ReadLe(header, 8u, 4u), 0u);    // ByteOrder and Reserved
+		EXPECT_EQ(ReadLe(header, 12u, 4u), 0u);   // ImportCount
 		EXPECT_EQ(ReadLe(header, 16u, 8u), hash::Xxh3_64(FStringView("frt.Raw")));
-		EXPECT_EQ(ReadLe(header, 24u, 8u), 0u);                                 // SchemaHash
-		EXPECT_EQ(ReadLe(header, 32u, 8u), 0u);                                 // LayoutHash
-		EXPECT_EQ(ReadLe(header, 40u, 4u), 1u);                                 // BulkCount
-		EXPECT_EQ(ReadLe(header, 44u, 4u), 68u);                                // PayloadOffset
-		EXPECT_EQ(ReadLe(header, 48u, 4u), 8u);                                 // PayloadSize
-		EXPECT_EQ(ReadLe(header, 52u, 2u), 1u);                                 // the bulk entry: Data's index
+		EXPECT_EQ(ReadLe(header, 24u, 8u), 0u);    // SchemaHash
+		EXPECT_EQ(ReadLe(header, 32u, 8u), 0u);    // LayoutHash
+		EXPECT_EQ(ReadLe(header, 40u, 4u), 1u);    // BulkCount
+		EXPECT_EQ(ReadLe(header, 44u, 4u), 68u);   // PayloadOffset
+		EXPECT_EQ(ReadLe(header, 48u, 4u), 8u);    // PayloadSize
+		EXPECT_EQ(ReadLe(header, 52u, 2u), 1u);    // the bulk entry: Data's index
 		EXPECT_EQ(ReadLe(header, 54u, 1u), static_cast<uint64>(EIoChunkKind::Raw));
-		EXPECT_EQ(ReadLe(header, 55u, 1u), 0u);                                 // Cpu
-		EXPECT_EQ(ReadLe(header, 56u, 4u), 0u);                                 // required
-		EXPECT_EQ(ReadLe(header, 60u, 8u), size);                               // RawSize
-		EXPECT_EQ(ReadLe(header, 68u, 8u), size);                               // the payload
+		EXPECT_EQ(ReadLe(header, 55u, 1u), 0u);     // Cpu
+		EXPECT_EQ(ReadLe(header, 56u, 4u), 0u);     // required
+		EXPECT_EQ(ReadLe(header, 60u, 8u), size);   // RawSize
+		EXPECT_EQ(ReadLe(header, 68u, 8u), size);   // the payload
 		EXPECT_EQ(ReadRawHeader(header), std::optional<uint64>(size));
 	}
 }

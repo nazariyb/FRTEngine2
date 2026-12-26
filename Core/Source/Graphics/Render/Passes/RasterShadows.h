@@ -12,7 +12,11 @@ class CGpuScene;
 
 // True when the box is entirely outside one clip plane of ViewProj (row-vector convention,
 // reversed Z: 0 <= z <= w): the draw cannot touch the view.
-FRT_CORE_API bool IsBoxOutsideView (const DirectX::XMMATRIX& ViewProj, const DirectX::XMFLOAT3& Min, const DirectX::XMFLOAT3& Max);
+FRT_CORE_API bool IsBoxOutsideView (
+	const DirectX::XMMATRIX& ViewProj,
+	const DirectX::XMFLOAT3& Min,
+	const DirectX::XMFLOAT3& Max);
+
 
 /**
  * Shadow maps of the raster preview, the renderer that has to work without ray tracing:
@@ -37,7 +41,12 @@ public:
 	// Writes the emitters (up to MaxEmitters), the views and the shadow-map indices into
 	// Constants and renders the views (all of them unshadowed when !bShadows). Reads the portals
 	// the caller put into Constants.
-	void Execute (CRenderContext& Context, const CGpuScene& Scene, bool bShadows, uint32 MaxEmitters, gpu::SRasterConstants& Constants);
+	void Execute (
+		CRenderContext& Context,
+		const CGpuScene& Scene,
+		bool bShadows,
+		uint32 MaxEmitters,
+		gpu::SRasterConstants& Constants);
 
 	static constexpr uint32 SunShadowSize = 2048u;
 	static constexpr uint32 CubeTileSize = 512u;
@@ -55,15 +64,21 @@ public:
 	static nvrhi::Viewport MakeFaceViewport (uint32 Cube, uint32 Face);
 
 private:
-	void RenderView (CRenderContext& Context, const CGpuScene& Scene, uint32 ViewIndex, nvrhi::IFramebuffer* Framebuffer,
-		const nvrhi::Viewport& Viewport, const DirectX::XMMATRIX& ViewProj, uint32 SkipInstance);
+	void RenderView (
+		CRenderContext& Context,
+		const CGpuScene& Scene,
+		uint32 ViewIndex,
+		nvrhi::IFramebuffer* Framebuffer,
+		const nvrhi::Viewport& Viewport,
+		const DirectX::XMMATRIX& ViewProj,
+		uint32 SkipInstance);
 
 	rhi::CDevice* Device = nullptr;
 	rhi::CPipelineLibrary* Pipelines = nullptr;
 	rhi::HPipeline OpaquePipeline = rhi::InvalidPipelineHandle;
 	rhi::HPipeline MaskedPipeline = rhi::InvalidPipelineHandle;
 	rhi::SGpuTexture SunShadow;
-	rhi::SGpuTexture LocalShadow;     // 6 x RasterMaxCubeShadows tiles of CubeTileSize
+	rhi::SGpuTexture LocalShadow;   // 6 x RasterMaxCubeShadows tiles of CubeTileSize
 	// Each map as a framebuffer's depth attachment, written (not read-only): the DSV nvrhi makes and keeps in it.
 	nvrhi::FramebufferHandle SunFramebuffer;
 	nvrhi::FramebufferHandle AtlasFramebuffer;

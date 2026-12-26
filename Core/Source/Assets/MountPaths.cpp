@@ -18,10 +18,13 @@ namespace
 
 // The runtime's join (AnchorTexturePaths, then SMaterial::ResolveTexturePath): the requested file's absolute folder joined
 // with the string, lexically normal, as the mount table names it.
-[[nodiscard]] std::optional<FString> AnchorThroughMounts (FStringView RequestedMountPath, FStringView Texture, const CMountTable& Mounts)
+[[nodiscard]] std::optional<FString> AnchorThroughMounts (
+	FStringView RequestedMountPath,
+	FStringView Texture,
+	const CMountTable& Mounts)
 {
-	std::optional<std::filesystem::path> requested = IsWellFormedMountPath(RequestedMountPath) ? Mounts.FromMountPath(RequestedMountPath)
-		: std::nullopt;
+	std::optional<std::filesystem::path> requested =
+		IsWellFormedMountPath(RequestedMountPath) ? Mounts.FromMountPath(RequestedMountPath) : std::nullopt;
 	if (!requested.has_value())
 	{
 		requested = RequestedMountPath.TryToPath();
@@ -41,7 +44,10 @@ namespace
 }
 
 
-std::optional<FString> AnchorTextureMountPath (FStringView RequestedMountPath, FStringView Texture, const CMountTable* Mounts)
+std::optional<FString> AnchorTextureMountPath (
+	FStringView RequestedMountPath,
+	FStringView Texture,
+	const CMountTable* Mounts)
 {
 	if (Texture.IsEmpty())
 	{

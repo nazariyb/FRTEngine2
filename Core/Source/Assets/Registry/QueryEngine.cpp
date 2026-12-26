@@ -18,11 +18,12 @@ namespace frt::assets
 {
 using namespace query_values;
 
+
 namespace
 {
 constexpr FStringLiteral SystemColumnNames[] = {
-	"$Type", "$Name", "$Path", "$Folder", "$Labels", "$Size", "$ImportStatus", "$Problems", "$Referencers", "$Dependencies",
-	"$CookRule", "$Chunk", "$PrimaryName",
+	"$Type", "$Name", "$Path", "$Folder", "$Labels", "$Size", "$ImportStatus", "$Problems", "$Referencers",
+	"$Dependencies", "$CookRule", "$Chunk", "$PrimaryName",
 };
 static_assert(std::size(SystemColumnNames) == SystemColumnCount);
 }
@@ -50,6 +51,7 @@ std::optional<ESystemColumn> FindSystemColumn (FStringView Name) noexcept
 
 // ---------------- The plan ----------------
 
+
 namespace
 {
 // A tag predicate bound to one type's key.
@@ -60,28 +62,29 @@ struct SColumnTest : SCompiledTest
 	bool bMulti = false;
 };
 
+
 struct SSystemTest : SCompiledTest
 {
 	ESystemColumn Column = ESystemColumn::Type;
-	bool bCheap = false;            // one value read straight from a column: tested in the scan loop (IsCheapColumn)
+	bool bCheap = false;   // one value read straight from a column: tested in the scan loop (IsCheapColumn)
 };
+
 
 // The system columns that hold exactly one value read from one or two columns.
 [[nodiscard]] bool IsCheapColumn (ESystemColumn Column) noexcept
 {
 	switch (Column)
 	{
-	case ESystemColumn::Type:
-	case ESystemColumn::Name:
-	case ESystemColumn::Size:
-	case ESystemColumn::ImportStatus:
-	case ESystemColumn::CookRule:
-	case ESystemColumn::Chunk:
-		return true;
-	default:
-		return false;
+		case ESystemColumn::Type:
+		case ESystemColumn::Name:
+		case ESystemColumn::Size:
+		case ESystemColumn::ImportStatus:
+		case ESystemColumn::CookRule:
+		case ESystemColumn::Chunk: return true;
+		default: return false;
 	}
 }
+
 
 // A folder of a dir: term: its subtree (the mount's pre-order interval) or the folder alone.
 struct SFolderRange
@@ -93,12 +96,14 @@ struct SFolderRange
 	bool bRecursive = true;
 };
 
+
 struct SLabelTest
 {
-	uint32 ExactId = InvalidRow;    // NAMES id of the label as written, when interned
+	uint32 ExactId = InvalidRow;   // NAMES id of the label as written, when interned
 	FString Folded;
 	bool bExclude = false;
 };
+
 
 struct SGraphSpec
 {
@@ -110,6 +115,7 @@ struct SGraphSpec
 	uint32 TargetRecord = InvalidRow;   // the target's SRecordId value (GetGraphTargets)
 };
 
+
 /**
  * One SAssetQuery (the root or an AnyOf alternative). AllowedTypes folds the type terms of this node and its
  * ancestors and the keys of its tag predicates: a record of another type fails the node before anything else is
@@ -120,34 +126,42 @@ struct SQueryNode
 {
 	std::vector<uint8> AllowedTypes;
 	std::vector<uint8> AdmittedSubAssets;
-	SAssetTypeTerms TypeTerms;          // its terms naming an asset type (type:frt.DataAsset), tested against ASSETS.AssetType
+	SAssetTypeTerms TypeTerms;   // its terms naming an asset type (type:frt.DataAsset), tested against ASSETS.AssetType
 	std::vector<std::vector<SColumnTest>> TypeTests;
 	std::vector<SSystemTest> SystemTests;
 	std::vector<SFolderRange> Folders;
 	std::vector<SLabelTest> Labels;
-	std::vector<uint32> Guids;          // sorted record values
-	std::vector<uint32> TableOwners;    // sorted ASSETS rows
-	std::vector<FString> Texts;         // folded
-	std::vector<uint32> Graph;          // indices into SQueryPlan::Graph
+	std::vector<uint32> Guids;         // sorted record values
+	std::vector<uint32> TableOwners;   // sorted ASSETS rows
+	std::vector<FString> Texts;        // folded
+	std::vector<uint32> Graph;         // indices into SQueryPlan::Graph
 	std::vector<ESystemPredicate> Is;
 	std::vector<std::vector<SQueryNode>> AnyOf;
 	bool bHasGuids = false;
 	bool bHasTables = false;
 	bool bMatchesNothing = false;
-	bool bHasRowTests = false;          // anything but types and tag predicates
-	bool bOnlyCheapRowTests = false;    // every row test is a cheap system test (PassesCheapTests is all of them)
+	bool bHasRowTests = false;         // anything but types and tag predicates
+	bool bOnlyCheapRowTests = false;   // every row test is a cheap system test (PassesCheapTests is all of them)
 };
 
-enum class EOrderKind : uint8 { None, Tag, System };
+
+enum class EOrderKind : uint8
+{
+	None,
+	Tag,
+	System
+};
+
 
 struct SOrderSpec
 {
 	EOrderKind Kind = EOrderKind::None;
 	ESystemColumn Column = ESystemColumn::Type;
-	std::vector<uint32> KeyPerType;     // Tag: the key index per TypeId, InvalidRow when the type has none
+	std::vector<uint32> KeyPerType;   // Tag: the key index per TypeId, InvalidRow when the type has none
 	bool bAscending = true;
 };
 }
+
 
 struct SQueryPlan
 {
@@ -176,6 +190,7 @@ void AppendSeparator (FString& Out)
 
 // ---------------- Compiler ----------------
 
+
 class CQueryCompiler
 {
 public:
@@ -184,8 +199,7 @@ public:
 		, Tables(GetTables(InView))
 		, Plan(InPlan)
 		, Notes(InNotes)
-	{
-	}
+	{}
 
 	bool Compile (const SAssetQuery& Query)
 	{
@@ -241,10 +255,8 @@ private:
 	std::vector<SDiagnostic>& Notes;
 	SQueryError Error;
 
-	bool Fail (uint32 Column, FString Message)
-	{
-		return Error.Set(Column, std::move(Message));
-	}
+	bool Fail (uint32 Column, FString Message) { return Error.Set(Column, std::move(Message)); }
+
 
 	// A tag key as this view's table of the type holds it: Run indexes that table's columns, so the index, value type and
 	// MultiValue flag come from the table's own keys (made when the table was, possibly under another build of the type),
@@ -257,6 +269,7 @@ private:
 		ETagType Type = ETagType::None;
 		ETagFlags Flags = ETagFlags::None;
 	};
+
 
 	/**
 	 * A record type a query can name: one a module (or Core) has registered now, or a released module's stub this view
@@ -301,7 +314,13 @@ private:
 	}
 
 	// Depth: how many groups Query lies in.
-	bool CompileNode (const SAssetQuery& Query, const STypeScope& Parent, uint32 Depth, SQueryNode& Out, FString& Describe, STypeScope& OutScope)
+	bool CompileNode (
+		const SAssetQuery& Query,
+		const STypeScope& Parent,
+		uint32 Depth,
+		SQueryNode& Out,
+		FString& Describe,
+		STypeScope& OutScope)
 	{
 		if (!CheckGroupDepth(Query, Depth, Error))
 		{
@@ -311,7 +330,9 @@ private:
 
 		// Types: a node's own terms OR together and AND with its ancestors'.
 		STypeScope scope = Parent;
-		if (!CompileTypeTerms(Query.Types, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, scope, Out.TypeTerms, &Describe, Error))
+		if (!CompileTypeTerms(
+			Query.Types, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, scope, Out.TypeTerms,
+			&Describe, Error))
 		{
 			return false;
 		}
@@ -381,7 +402,8 @@ private:
 				}
 				if ((value & SubEntryBit) != 0u)
 				{
-					return Fail(table.Column, FString::Format("table:{} names a sub-entry; a table is a file", table.Name));
+					return Fail(
+						table.Column, FString::Format("table:{} names a sub-entry; a table is a file", table.Name));
 				}
 				Out.TableOwners.push_back(value);
 			}
@@ -412,7 +434,10 @@ private:
 			if (!HasSystemPredicateData(system.Predicate))
 			{
 				Out.bMatchesNothing = true;
-				Note(system.Column, FString::Format("is:{} matches nothing until its milestone", GetSystemPredicateName(system.Predicate)));
+				Note(
+					system.Column,
+					FString::Format(
+						"is:{} matches nothing until its milestone", GetSystemPredicateName(system.Predicate)));
 				continue;
 			}
 			Out.Is.push_back(system.Predicate);
@@ -428,7 +453,8 @@ private:
 				Describe += i == 0u ? "" : " | ";
 				FString inner;
 				STypeScope innerScope;
-				if (!CompileNode(group.Alternatives[i], scope, Depth + 1u, alternatives.emplace_back(), inner, innerScope))
+				if (!CompileNode(
+					group.Alternatives[i], scope, Depth + 1u, alternatives.emplace_back(), inner, innerScope))
 				{
 					return false;
 				}
@@ -437,9 +463,11 @@ private:
 			Describe += ')';
 		}
 
-		const bool bOtherRowTests = !Out.Folders.empty() || !Out.Labels.empty() || Out.bHasGuids || Out.bHasTables || !Out.Texts.empty()
-			|| !Out.Graph.empty() || !Out.Is.empty() || !Out.AnyOf.empty() || !Out.TypeTerms.AssetTypes.empty();
-		const bool bAllCheap = std::all_of(Out.SystemTests.begin(), Out.SystemTests.end(), [] (const SSystemTest& Test) { return Test.bCheap; });
+		const bool bOtherRowTests = !Out.Folders.empty() || !Out.Labels.empty() || Out.bHasGuids || Out.bHasTables
+			|| !Out.Texts.empty() || !Out.Graph.empty() || !Out.Is.empty() || !Out.AnyOf.empty()
+			|| !Out.TypeTerms.AssetTypes.empty();
+		const bool bAllCheap = std::all_of(
+			Out.SystemTests.begin(), Out.SystemTests.end(), [] (const SSystemTest& Test) { return Test.bCheap; });
 		Out.bHasRowTests = !Out.SystemTests.empty() || bOtherRowTests;
 		Out.bOnlyCheapRowTests = Out.bHasRowTests && !bOtherRowTests && bAllCheap;
 		return true;
@@ -447,7 +475,11 @@ private:
 
 	// ---- Predicates ----
 
-	bool CompilePredicate (const SQueryPredicate& Predicate, const STypeScope& Scope, SQueryNode& Out, FString& Describe)
+	bool CompilePredicate (
+		const SQueryPredicate& Predicate,
+		const STypeScope& Scope,
+		SQueryNode& Out,
+		FString& Describe)
 	{
 		if (Predicate.Key.View().StartsWith('$'))
 		{
@@ -458,7 +490,8 @@ private:
 			}
 			SSystemTest test;
 			test.Column = *column;
-			if (!CompileSystemValues(Predicate, *column, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, test, Error))
+			if (!CompileSystemValues(
+				Predicate, *column, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, test, Error))
 			{
 				return false;
 			}
@@ -483,7 +516,8 @@ private:
 			OutKey = SScopedKey { key->Name, key->Type, FindTypeTable(Tables, Type) != nullptr };
 			return true;
 		};
-		const auto resolveReference = [this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
+		const auto resolveReference =
+			[this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
 		{
 			if (ResolveReference(Value, Column, What, OutId64))
 			{
@@ -501,7 +535,8 @@ private:
 			test.bMulti = HasAnyFlags(found.Flags, ETagFlags::MultiValue);
 			Out.TypeTests[Type].push_back(std::move(test));
 		};
-		return CompileKeyPredicate(Predicate, Scope, findKey, resolveReference, onTest, Out.AllowedTypes, &Describe, Error);
+		return CompileKeyPredicate(
+			Predicate, Scope, findKey, resolveReference, onTest, Out.AllowedTypes, &Describe, Error);
 	}
 
 	// A reference value's target. A literal names it like ref: does; an id from code is compared as it is stored.
@@ -523,7 +558,9 @@ private:
 
 	[[nodiscard]] uint64 GetId64 (uint32 RecordValue) const noexcept
 	{
-		return (RecordValue & SubEntryBit) != 0u ? Tables.SubEntries.AssetId64[RecordValue & ~SubEntryBit] : Tables.Assets.AssetId64[RecordValue];
+		return (RecordValue & SubEntryBit) != 0u
+			? Tables.SubEntries.AssetId64[RecordValue & ~SubEntryBit]
+			: Tables.Assets.AssetId64[RecordValue];
 	}
 
 	// ---- Folders ----
@@ -534,7 +571,8 @@ private:
 		std::vector<uint32> rows;
 		Tables.Indices.FoldersByPortablePath.ForEach(HashPortable(path), [&] (uint32 Row)
 		{
-			if (Tables.Folders.Mount[Row] != InvalidMountId && EqualPortable(Tables.Paths.Get(Tables.Folders.Path[Row]), path))
+			if (Tables.Folders.Mount[Row] != InvalidMountId
+				&& EqualPortable(Tables.Paths.Get(Tables.Folders.Path[Row]), path))
 			{
 				rows.push_back(Row);
 			}
@@ -554,8 +592,9 @@ private:
 			range.Row = row;
 			range.bRecursive = Folder.bRecursive;
 			AppendSeparator(Describe);
-			Describe.AppendFormat("dir{}{}[{}:{}..{})", Folder.bRecursive ? ":" : "=", Tables.Paths.Get(Tables.Folders.Path[row]), range.Mount,
-				range.Begin, range.bRecursive ? range.End : range.Begin + 1u);
+			Describe.AppendFormat(
+				"dir{}{}[{}:{}..{})", Folder.bRecursive ? ":" : "=", Tables.Paths.Get(Tables.Folders.Path[row]),
+				range.Mount, range.Begin, range.bRecursive ? range.End : range.Begin + 1u);
 			Out.Folders.push_back(range);
 		}
 		return true;
@@ -566,7 +605,9 @@ private:
 	bool CompileGraph (const SQueryGraph& Graph, SQueryNode& Out, FString& Describe)
 	{
 		uint32 value = InvalidRow;
-		if (!ResolveTarget(Graph.TargetText.View(), Graph.Target, Graph.Column, Graph.Direction == EQueryGraphDirection::References ? "ref" : "dep", value))
+		if (!ResolveTarget(
+			Graph.TargetText.View(), Graph.Target, Graph.Column,
+			Graph.Direction == EQueryGraphDirection::References ? "ref" : "dep", value))
 		{
 			return false;
 		}
@@ -591,7 +632,9 @@ private:
 		SAssetData data;
 		View.GetRecord(SRecordId { value, static_cast<uint32>(Tables.Revision) }, data);
 		AppendSeparator(Describe);
-		Describe.AppendFormat("{}:{}{}", Graph.Direction == EQueryGraphDirection::References ? "ref" : "dep", Graph.bTransitive ? "~" : "", data.MountPath);
+		Describe.AppendFormat(
+			"{}:{}{}", Graph.Direction == EQueryGraphDirection::References ? "ref" : "dep",
+			Graph.bTransitive ? "~" : "", data.MountPath);
 		if (static_cast<uint16>(Graph.Mask) != 0u)
 		{
 			Describe.AppendFormat("[mask {:#x}]", static_cast<uint16>(Graph.Mask));
@@ -653,7 +696,11 @@ private:
 			const uint32 primary = match.Row;
 			if (match.LiveCount > 1u)
 			{
-				return Fail(Column, FString::Format("{}:{} names {} assets called {}:{} (NAME001): rename one", What, Text, match.LiveCount, alias, primaryName));
+				return Fail(
+					Column,
+					FString::Format(
+						"{}:{} names {} assets called {}:{} (NAME001): rename one", What, Text, match.LiveCount, alias,
+						primaryName));
 			}
 			if (primary != InvalidRow)
 			{
@@ -667,7 +714,9 @@ private:
 				const uint32 sub = FindTableRowRedirected(Tables, primary, rowKey, bFormerKey);
 				if (sub == InvalidRow)
 				{
-					return Fail(Column, FString::Format("{}:{} names no row '{}' of {}:{}", What, Text, rowKey, alias, primaryName));
+					return Fail(
+						Column,
+						FString::Format("{}:{} names no row '{}' of {}:{}", What, Text, rowKey, alias, primaryName));
 				}
 				OutValue = SubEntryBit | sub;
 				return true;
@@ -710,7 +759,9 @@ private:
 		}
 		if (found.empty())
 		{
-			return Fail(Column, FString::Format("{}:{} names no record (give a mount path, an Alias:Name or a $Name)", What, Text));
+			return Fail(
+				Column,
+				FString::Format("{}:{} names no record (give a mount path, an Alias:Name or a $Name)", What, Text));
 		}
 		FString examples;
 		for (size_t i = 0u; i < found.size() && i < 3u; ++i)
@@ -720,7 +771,11 @@ private:
 			examples += i == 0u ? "" : ", ";
 			examples += data.MountPath;
 		}
-		return Fail(Column, FString::Format("{}:{} names {} records ({}{}): give a mount path", What, Text, found.size(), examples, found.size() > 3u ? ", ..." : ""));
+		return Fail(
+			Column,
+			FString::Format(
+				"{}:{} names {} records ({}{}): give a mount path", What, Text, found.size(), examples,
+				found.size() > 3u ? ", ..." : ""));
 	}
 
 	// ---- Order ----
@@ -738,7 +793,8 @@ private:
 			}
 			spec.Kind = EOrderKind::System;
 			spec.Column = *column;
-			Plan.Description.AppendFormat(" order:{} {}", GetSystemColumnName(*column), Order.bAscending ? "asc" : "desc");
+			Plan.Description.AppendFormat(
+				" order:{} {}", GetSystemColumnName(*column), Order.bAscending ? "asc" : "desc");
 			return true;
 		}
 		spec.Kind = EOrderKind::Tag;
@@ -760,6 +816,7 @@ private:
 
 
 // ---------------- Reading records ----------------
+
 
 // A record of one view as the run reads it.
 // Reads a paged column at rows that mostly ascend (a scan's hits): the page is looked up only when the row leaves it.
@@ -788,17 +845,19 @@ private:
 	const T* Rows = nullptr;
 };
 
+
 struct SRowContext
 {
-	uint32 Value = InvalidRow;     // SRecordId value
-	uint32 Asset = InvalidRow;     // the file's ASSETS row
-	uint32 Sub = InvalidRow;       // SUBENTRY row, InvalidRow for an asset record
+	uint32 Value = InvalidRow;   // SRecordId value
+	uint32 Asset = InvalidRow;   // the file's ASSETS row
+	uint32 Sub = InvalidRow;     // SUBENTRY row, InvalidRow for an asset record
 	uint32 File = InvalidRow;
 	reflect::TypeId Type = 0u;
 	uint32 TypeRow = InvalidRow;
-	uint32 Name = InvalidRow;      // NAMES id of $Name when the scan has read it already
-	uint64 PathKey = ~uint64(0u);  // SResult::PathKey when the scan has read it already
+	uint32 Name = InvalidRow;       // NAMES id of $Name when the scan has read it already
+	uint64 PathKey = ~uint64(0u);   // SResult::PathKey when the scan has read it already
 };
+
 
 [[nodiscard]] SRowContext MakeContext (const SRegistryTables& Tables, uint32 Value) noexcept
 {
@@ -838,9 +897,12 @@ void ForEachEdgeInto (const SRegistryTables& Tables, uint32 AssetRow, uint64 Sub
 	Tables.Graph.TargetsByResolved.ForEach(MixRegistryKey(AssetRow), [&] (uint32 TargetRow)
 	{
 		const STargetRow& target = Tables.Graph.Targets[TargetRow];
-		if (target.Resolved == AssetRow && target.State == ETargetState::Resolved && (SubId == 0u || GetResolvedSub(Tables, target) == SubId))
+		if (target.Resolved == AssetRow && target.State == ETargetState::Resolved
+			&& (SubId == 0u || GetResolvedSub(Tables, target) == SubId))
 		{
-			ForEachLiveReverseEdge(Tables, TargetRow, [&] (const SReverseEdge& Entry) { Visit(Entry.Source, GetEdgeRow(Tables, Entry.Edge)); });
+			ForEachLiveReverseEdge(
+				Tables, TargetRow,
+				[&] (const SReverseEdge& Entry) { Visit(Entry.Source, GetEdgeRow(Tables, Entry.Edge)); });
 		}
 		return true;
 	});
@@ -892,7 +954,9 @@ void ForEachOwnEdge (const SRegistryTables& Tables, const SRowContext& Context, 
 [[nodiscard]] uint32 CountReferencers (const SRegistryTables& Tables, const SRowContext& Context)
 {
 	std::vector<uint32> sources;
-	ForEachEdgeInto(Tables, Context.Asset, GetSubId(Tables, Context), [&] (uint32 Source, const SEdgeRow&) { sources.push_back(Source); });
+	ForEachEdgeInto(
+		Tables, Context.Asset, GetSubId(Tables, Context),
+		[&] (uint32 Source, const SEdgeRow&) { sources.push_back(Source); });
 	std::sort(sources.begin(), sources.end());
 	return static_cast<uint32>(std::unique(sources.begin(), sources.end()) - sources.begin());
 }
@@ -912,6 +976,7 @@ void ForEachOwnEdge (const SRegistryTables& Tables, const SRowContext& Context, 
 	return path.Len() > leaf.Len() ? path.Left(path.Len() - leaf.Len() - 1u) : FStringView();
 }
 
+
 // One value of a system column: numbers and ids in Bits, text in Text (folded or as stored, as asked).
 struct SCell
 {
@@ -919,110 +984,130 @@ struct SCell
 	FStringView Text;
 };
 
+
 /**
  * Visit(const SCell&) for each value of a system column of a record (none when absent: $PrimaryName of an asset that is
  * not primary, $Labels without labels). Scratch holds composed text ($Path of a sub-entry).
  */
 template <typename TVisit>
-void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, const SRowContext& Context, ESystemColumn Column,
-	bool bFolded, FString& Scratch, TVisit&& Visit)
+void ForEachSystemValue (
+	const SRegistryTables& Tables,
+	const SQueryPlan* Plan,
+	const SRowContext& Context,
+	ESystemColumn Column,
+	bool bFolded,
+	FString& Scratch,
+	TVisit&& Visit)
 {
 	SCell cell;
 	switch (Column)
 	{
-	case ESystemColumn::Type:
-		cell.Bits = Context.Type;
-		cell.Text = Plan != nullptr && bFolded ? Plan->FoldedTypeNames[Context.Type].View() : GetTypeName(Context.Type);
-		Visit(cell);
-		return;
-	case ESystemColumn::Name:
-	{
-		const uint32 name = Context.Sub != InvalidRow ? Tables.SubEntries.Key[Context.Sub] : Tables.Assets.Name[Context.Asset];
-		cell.Text = bFolded ? Tables.Names.GetFolded(name) : Tables.Names.Get(name);
-		Visit(cell);
-		return;
-	}
-	case ESystemColumn::Path:
-		cell.Text = bFolded ? GetFoldedFilePath(Tables, Context.File) : Tables.Paths.Get(Tables.Files.Path[Context.File]);
-		if (Context.Sub != InvalidRow)
-		{
-			const uint32 label = Tables.SubEntries.Key[Context.Sub];
-			Scratch = FString(cell.Text);
-			Scratch += '#';
-			Scratch += bFolded ? Tables.Names.GetFolded(label) : Tables.Names.Get(label);
-			cell.Text = Scratch.View();
-		}
-		Visit(cell);
-		return;
-	case ESystemColumn::Folder:
-		cell.Text = bFolded ? GetFoldedFolderPath(Tables, Context.File) : Tables.Paths.Get(Tables.Folders.Path[Tables.Files.Folder[Context.File]]);
-		Visit(cell);
-		return;
-	case ESystemColumn::Labels:
-	{
-		const SPoolRange range = Tables.Assets.Labels[Context.Asset];
-		for (uint32 i = 0u; i < range.Count; ++i)
-		{
-			const uint32 label = Tables.Labels[range.Begin + i] & ~RuleLabelBit;
-			cell.Text = bFolded ? Tables.Names.GetFolded(label) : Tables.Names.Get(label);
+		case ESystemColumn::Type:
+			cell.Bits = Context.Type;
+			cell.Text =
+				Plan != nullptr && bFolded ? Plan->FoldedTypeNames[Context.Type].View() : GetTypeName(Context.Type);
 			Visit(cell);
-		}
-		return;
-	}
-	case ESystemColumn::Size:
-		cell.Bits = Tables.Files.Size[Context.File];
-		Visit(cell);
-		return;
-	case ESystemColumn::ImportStatus:
-		cell.Bits = static_cast<uint64>(Tables.Assets.ImportStatus[Context.Asset]);
-		cell.Text = enum_::ToString(Tables.Assets.ImportStatus[Context.Asset]);
-		Visit(cell);
-		return;
-	case ESystemColumn::Problems:
-		cell.Bits = CountOwnProblems(Tables, Context, Scratch);
-		Visit(cell);
-		return;
-	case ESystemColumn::Referencers:
-		cell.Bits = CountReferencers(Tables, Context);
-		Visit(cell);
-		return;
-	case ESystemColumn::Dependencies:
-		cell.Bits = CountDependencies(Tables, Context);
-		Visit(cell);
-		return;
-	case ESystemColumn::CookRule:
-		cell.Bits = static_cast<uint64>(Tables.Assets.CookRule[Context.Asset]);
-		cell.Text = enum_::ToString(Tables.Assets.CookRule[Context.Asset]);
-		Visit(cell);
-		return;
-	case ESystemColumn::Chunk:
-		cell.Bits = Tables.Assets.Chunk[Context.Asset];
-		Visit(cell);
-		return;
-	case ESystemColumn::PrimaryName:
-	{
-		// What Alias:Name finds the asset by now (GetPrimaryName's rule), as in a package.
-		if (Context.Sub == InvalidRow && !GetPrimaryAlias(Tables.Assets.AssetType[Context.Asset], Tables.Assets.Type[Context.Asset]).IsEmpty())
+			return;
+		case ESystemColumn::Name:
 		{
-			const uint32 name = GetPrimaryNameId(Tables, Context.Asset);
+			const uint32 name =
+				Context.Sub != InvalidRow ? Tables.SubEntries.Key[Context.Sub] : Tables.Assets.Name[Context.Asset];
 			cell.Text = bFolded ? Tables.Names.GetFolded(name) : Tables.Names.Get(name);
 			Visit(cell);
+			return;
 		}
-		return;
-	}
+		case ESystemColumn::Path:
+			cell.Text =
+				bFolded ? GetFoldedFilePath(Tables, Context.File) : Tables.Paths.Get(Tables.Files.Path[Context.File]);
+			if (Context.Sub != InvalidRow)
+			{
+				const uint32 label = Tables.SubEntries.Key[Context.Sub];
+				Scratch = FString(cell.Text);
+				Scratch += '#';
+				Scratch += bFolded ? Tables.Names.GetFolded(label) : Tables.Names.Get(label);
+				cell.Text = Scratch.View();
+			}
+			Visit(cell);
+			return;
+		case ESystemColumn::Folder:
+			cell.Text = bFolded
+				? GetFoldedFolderPath(Tables, Context.File)
+				: Tables.Paths.Get(Tables.Folders.Path[Tables.Files.Folder[Context.File]]);
+			Visit(cell);
+			return;
+		case ESystemColumn::Labels:
+		{
+			const SPoolRange range = Tables.Assets.Labels[Context.Asset];
+			for (uint32 i = 0u; i < range.Count; ++i)
+			{
+				const uint32 label = Tables.Labels[range.Begin + i] & ~RuleLabelBit;
+				cell.Text = bFolded ? Tables.Names.GetFolded(label) : Tables.Names.Get(label);
+				Visit(cell);
+			}
+			return;
+		}
+		case ESystemColumn::Size:
+			cell.Bits = Tables.Files.Size[Context.File];
+			Visit(cell);
+			return;
+		case ESystemColumn::ImportStatus:
+			cell.Bits = static_cast<uint64>(Tables.Assets.ImportStatus[Context.Asset]);
+			cell.Text = enum_::ToString(Tables.Assets.ImportStatus[Context.Asset]);
+			Visit(cell);
+			return;
+		case ESystemColumn::Problems:
+			cell.Bits = CountOwnProblems(Tables, Context, Scratch);
+			Visit(cell);
+			return;
+		case ESystemColumn::Referencers:
+			cell.Bits = CountReferencers(Tables, Context);
+			Visit(cell);
+			return;
+		case ESystemColumn::Dependencies:
+			cell.Bits = CountDependencies(Tables, Context);
+			Visit(cell);
+			return;
+		case ESystemColumn::CookRule:
+			cell.Bits = static_cast<uint64>(Tables.Assets.CookRule[Context.Asset]);
+			cell.Text = enum_::ToString(Tables.Assets.CookRule[Context.Asset]);
+			Visit(cell);
+			return;
+		case ESystemColumn::Chunk:
+			cell.Bits = Tables.Assets.Chunk[Context.Asset];
+			Visit(cell);
+			return;
+		case ESystemColumn::PrimaryName:
+		{
+			// What Alias:Name finds the asset by now (GetPrimaryName's rule), as in a package.
+			if (Context.Sub == InvalidRow
+				&& !GetPrimaryAlias(Tables.Assets.AssetType[Context.Asset], Tables.Assets.Type[Context.Asset])
+					.IsEmpty())
+			{
+				const uint32 name = GetPrimaryNameId(Tables, Context.Asset);
+				cell.Text = bFolded ? Tables.Names.GetFolded(name) : Tables.Names.Get(name);
+				Visit(cell);
+			}
+			return;
+		}
 	}
 }
 
 
 // ---------------- Comparisons ----------------
 
-[[nodiscard]] bool TestColumnRow (const SRegistryTables& Tables, const CTypeTable& Table, const SColumnTest& Test, uint32 Row) noexcept
+[[nodiscard]] bool TestColumnRow (
+	const SRegistryTables& Tables,
+	const CTypeTable& Table,
+	const SColumnTest& Test,
+	uint32 Row) noexcept
 {
 	frt_assert(Test.Key < Table.Columns.size());   // compiled against this view's table (FindViewKey)
 	const STagColumn& column = Table.Columns[Test.Key];
 	const auto foldedText = [&] (uint64 Bits)
 	{
-		return Test.KeyType == ETagType::String ? Tables.Strings.GetFolded(static_cast<uint32>(Bits)) : Tables.Names.GetFolded(static_cast<uint32>(Bits));
+		return Test.KeyType == ETagType::String
+			? Tables.Strings.GetFolded(static_cast<uint32>(Bits))
+			: Tables.Names.GetFolded(static_cast<uint32>(Bits));
 	};
 	return HoldsForRow(Test.Op, column.PresentBits.Test(Row), [&] (EOp Op)
 	{
@@ -1040,7 +1125,12 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 	});
 }
 
-[[nodiscard]] bool TestSystem (const SRegistryTables& Tables, const SQueryPlan& Plan, const SSystemTest& Test, const SRowContext& Context, FString& Scratch)
+[[nodiscard]] bool TestSystem (
+	const SRegistryTables& Tables,
+	const SQueryPlan& Plan,
+	const SSystemTest& Test,
+	const SRowContext& Context,
+	FString& Scratch)
 {
 	bool bPresent = false;
 	bool bAny = false;
@@ -1060,14 +1150,16 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 
 // ---------------- Runner ----------------
 
+
 // The records a graph term admits: files (and, for a direct term, the sub-entries an edge names or declares).
 struct SGraphSet
 {
-	std::vector<uint8> Files;           // per ASSETS row
-	std::vector<uint32> Subs;           // sorted SUBENTRY record values (direct terms)
-	std::vector<uint32> FileList;       // the reached files, for candidate lists
+	std::vector<uint8> Files;       // per ASSETS row
+	std::vector<uint32> Subs;       // sorted SUBENTRY record values (direct terms)
+	std::vector<uint32> FileList;   // the reached files, for candidate lists
 	bool bTransitive = false;
 };
+
 
 /**
  * A hit as the sort sees it, kept small (the sort moves these): the order key (a number in Bits, or folded text)
@@ -1080,14 +1172,22 @@ struct SResult
 {
 	uint32 Value = InvalidRow;
 	uint32 Asset = InvalidRow;
-	uint64 Bits = 0u;                   // Int: int64; Real: double bits; Text from a pool: the NAMES / STRINGS id
-	uint64 PathKey = 0u;                // PathRank << 32 | (a sub-entry: LabelRank + 1; the asset record: 0)
-	FStringView Text;                   // Text: the folded order text
-	uint8 Class = 0u;                   // EOrderClass
-	uint8 TextSource = 0u;              // ETextSource: where the raw spelling of Text comes from
+	uint64 Bits = 0u;        // Int: int64; Real: double bits; Text from a pool: the NAMES / STRINGS id
+	uint64 PathKey = 0u;     // PathRank << 32 | (a sub-entry: LabelRank + 1; the asset record: 0)
+	FStringView Text;        // Text: the folded order text
+	uint8 Class = 0u;        // EOrderClass
+	uint8 TextSource = 0u;   // ETextSource: where the raw spelling of Text comes from
 };
 
-enum ETextSource : uint8 { TextIsRaw = 0u, TextFromNames = 1u, TextFromStrings = 2u, TextFromColumn = 3u };
+
+enum ETextSource : uint8
+{
+	TextIsRaw = 0u,
+	TextFromNames = 1u,
+	TextFromStrings = 2u,
+	TextFromColumn = 3u
+};
+
 
 /**
  * A thread's working buffers for runs, kept between runs: a result of 70k hits takes megabytes of vectors, which
@@ -1126,11 +1226,13 @@ struct SQueryScratch
 	}
 };
 
+
 SQueryScratch& GetQueryScratch () noexcept
 {
 	thread_local SQueryScratch scratch;
 	return scratch;
 }
+
 
 class CQueryRunner
 {
@@ -1139,8 +1241,7 @@ public:
 		: Tables(InTables)
 		, Plan(InPlan)
 		, Buffers(InScratch)
-	{
-	}
+	{}
 
 	void Collect (std::vector<SResult>& Out, uint32& OutCandidates)
 	{
@@ -1174,7 +1275,8 @@ public:
 			ScanAssets(Out, OutCandidates);
 			return;
 		}
-		const uint32 typeCount = static_cast<uint32>((std::min)(Tables.Types.size(), static_cast<size_t>(GetTypeCount())));
+		const uint32 typeCount =
+			static_cast<uint32>((std::min)(Tables.Types.size(), static_cast<size_t>(GetTypeCount())));
 		for (uint32 type = 0u; type < typeCount; ++type)
 		{
 			ScanTypeTable(static_cast<reflect::TypeId>(type), Out, OutCandidates);
@@ -1188,7 +1290,8 @@ public:
 		{
 			const uint64 end = static_cast<uint64>(Plan.Offset) + Plan.Limit;
 			const size_t keep = end < Results.size() ? static_cast<size_t>(end) : Results.size();
-			std::partial_sort(Results.begin(), Results.begin() + static_cast<std::ptrdiff_t>(keep), Results.end(), less);
+			std::partial_sort(
+				Results.begin(), Results.begin() + static_cast<std::ptrdiff_t>(keep), Results.end(), less);
 		}
 		else if (Plan.Order.Kind == EOrderKind::None)
 		{
@@ -1204,17 +1307,14 @@ private:
 	const SRegistryTables& Tables;
 	const SQueryPlan& Plan;
 	std::vector<SGraphSet> GraphSets;
-	SQueryScratch& Buffers;             // RowLabels: per NAMES id, 0 not yet known, 1 a row key, 2 an importer label
+	SQueryScratch& Buffers;   // RowLabels: per NAMES id, 0 not yet known, 1 a row key, 2 an importer label
 	bool bRowLabelsReady = false;
 	FString Scratch;
 
 	// ---- Scope ----
 
 	// IsRowLabel of a sub-entry, remembered per label: rows of different tables share their keys.
-	[[nodiscard]] bool IsRow (uint32 Sub)
-	{
-		return IsRowKey(Tables.SubEntries.Key[Sub]);
-	}
+	[[nodiscard]] bool IsRow (uint32 Sub) { return IsRowKey(Tables.SubEntries.Key[Sub]); }
 
 	[[nodiscard]] bool IsRowKey (uint32 Key)
 	{
@@ -1237,14 +1337,13 @@ private:
 		const bool bSub = Context.Sub != InvalidRow;
 		switch (Plan.Records)
 		{
-		case ERecordScope::Assets:
-			return !bSub || (Plan.AdmittedSubAssets[Context.Type] != 0u && !IsRow(Context.Sub) && AdmitsSubAsset(Plan.Root, Context));
-		case ERecordScope::Rows:
-			return bSub && IsRow(Context.Sub);
-		case ERecordScope::SubAssets:
-			return bSub && !IsRow(Context.Sub);
-		case ERecordScope::All:
-			return true;
+			case ERecordScope::Assets:
+				return !bSub
+					|| (Plan.AdmittedSubAssets[Context.Type] != 0u && !IsRow(Context.Sub)
+						&& AdmitsSubAsset(Plan.Root, Context));
+			case ERecordScope::Rows: return bSub && IsRow(Context.Sub);
+			case ERecordScope::SubAssets: return bSub && !IsRow(Context.Sub);
+			case ERecordScope::All: return true;
 		}
 		return false;
 	}
@@ -1324,7 +1423,8 @@ private:
 			{
 				const SEdgeRow& edge = GetEdgeRow(Tables, EdgeRef);
 				const STargetRow& target = Tables.Graph.Targets[edge.Target];
-				if ((SubId == 0u || GetEdgeFromSubId(Tables, Row, edge) == SubId) && target.State == ETargetState::Resolved && HasAllFlags(edge.Flags, Spec.Mask))
+				if ((SubId == 0u || GetEdgeFromSubId(Tables, Row, edge) == SubId)
+					&& target.State == ETargetState::Resolved && HasAllFlags(edge.Flags, Spec.Mask))
 				{
 					enter(target.Resolved);
 					addSub(target.Resolved, GetResolvedSub(Tables, target));
@@ -1433,7 +1533,9 @@ private:
 		const uint32 preorder = Tables.Folders.PreorderBegin[folder];
 		for (const SFolderRange& range : Node.Folders)
 		{
-			if (range.bRecursive ? (range.Mount == mount && preorder >= range.Begin && preorder < range.End) : folder == range.Row)
+			if (range.bRecursive
+				? (range.Mount == mount && preorder >= range.Begin && preorder < range.End)
+				: folder == range.Row)
 			{
 				return true;
 			}
@@ -1444,7 +1546,8 @@ private:
 	[[nodiscard]] bool MatchesText (const SQueryNode& Node, const SRowContext& Context) const noexcept
 	{
 		const FStringView path = GetFoldedFilePath(Tables, Context.File);
-		const FStringView label = Context.Sub != InvalidRow ? Tables.Names.GetFolded(Tables.SubEntries.Key[Context.Sub]) : FStringView();
+		const FStringView label =
+			Context.Sub != InvalidRow ? Tables.Names.GetFolded(Tables.SubEntries.Key[Context.Sub]) : FStringView();
 		for (const FString& text : Node.Texts)
 		{
 			if (!path.Contains(text.View()) && !label.Contains(text.View()))
@@ -1464,60 +1567,60 @@ private:
 
 	[[nodiscard]] bool MatchesPredicate (ESystemPredicate Predicate, const SRowContext& Context)
 	{
-		const ERecordFlags flags = Context.Sub != InvalidRow ? Tables.SubEntries.Flags[Context.Sub] : Tables.Assets.Flags[Context.Asset];
+		const ERecordFlags flags =
+			Context.Sub != InvalidRow ? Tables.SubEntries.Flags[Context.Sub] : Tables.Assets.Flags[Context.Asset];
 		switch (Predicate)
 		{
-		case ESystemPredicate::BrokenRef:
-		{
-			// An unresolved or ambiguous target, or a row reference whose table is there without that row (REF002).
-			bool bBroken = false;
-			ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow& Edge, const STargetRow& Target)
+			case ESystemPredicate::BrokenRef:
 			{
-				bBroken = bBroken || Target.State == ETargetState::Unresolved || Target.State == ETargetState::Ambiguous
-					|| (HasAnyFlags(Edge.Flags, EDepFlags::Row) && Target.State == ETargetState::Resolved && IsDanglingRow(Target));
-			});
-			return bBroken;
-		}
-		case ESystemPredicate::Unused:
-		{
-			bool bUsed = false;
-			ForEachEdgeInto(Tables, Context.Asset, GetSubId(Tables, Context), [&] (uint32, const SEdgeRow&) { bUsed = true; });
-			return !bUsed;
-		}
-		case ESystemPredicate::LegacyRef:
-			return HasAnyFlags(flags, ERecordFlags::LegacyReferences);
-		case ESystemPredicate::Excluded:
-			return Tables.Files.Class[Context.File] == EFileClass::Excluded || HasAnyFlags(flags, ERecordFlags::TypeExcluded)
-				|| HasAnyFlags(Tables.Assets.Flags[Context.Asset], ERecordFlags::TypeExcluded);
-		case ESystemPredicate::Problem:
-			return CountOwnProblems(Tables, Context, Scratch) != 0u;
-		case ESystemPredicate::StaleTags:
-			return HasAnyFlags(flags, ERecordFlags::StaleTags);
-		case ESystemPredicate::Primary:
-			return HasAnyFlags(flags, ERecordFlags::Primary);
-		case ESystemPredicate::Redirected:
-		{
-			// Loaded through a redirect (a FormerName, a FormerTypeName or an upgrader read it: LoadedThroughRedirect, which
-			// `resave --redirected` writes back), or an edge of its own resolved through an alias, a row pin or a
-			// FormerPath (§5.2, REF006).
-			if (HasAnyFlags(flags, ERecordFlags::LoadedThroughRedirect))
-			{
-				return true;
+				// An unresolved or ambiguous target, or a row reference whose table is there without that row (REF002).
+				bool bBroken = false;
+				ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow& Edge, const STargetRow& Target)
+				{
+					bBroken = bBroken || Target.State == ETargetState::Unresolved
+						|| Target.State == ETargetState::Ambiguous
+						|| (HasAnyFlags(Edge.Flags, EDepFlags::Row) && Target.State == ETargetState::Resolved
+							&& IsDanglingRow(Target));
+				});
+				return bBroken;
 			}
-			bool bRedirected = false;
-			ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow&, const STargetRow& Target)
+			case ESystemPredicate::Unused:
 			{
-				bRedirected = bRedirected || (Target.State == ETargetState::Resolved && Target.bRedirected);
-			});
-			return bRedirected;
-		}
-		case ESystemPredicate::PendingMeta:
-			// Only a file that gets a meta waits for one: a type-excluded record's file (class Excluded) stays
-			// PendingMeta for good, since nothing creates a meta for it or reports it (the lifecycle and `status` skip it).
-			return GetsMeta(Tables.Files.Class[Context.File])
-				&& Tables.Files.MetaState[Context.File] == EMetaState::PendingMeta;
-		case ESystemPredicate::Unsaved:
-			return false;
+				bool bUsed = false;
+				ForEachEdgeInto(
+					Tables, Context.Asset, GetSubId(Tables, Context), [&] (uint32, const SEdgeRow&) { bUsed = true; });
+				return !bUsed;
+			}
+			case ESystemPredicate::LegacyRef: return HasAnyFlags(flags, ERecordFlags::LegacyReferences);
+			case ESystemPredicate::Excluded:
+				return Tables.Files.Class[Context.File] == EFileClass::Excluded
+					|| HasAnyFlags(flags, ERecordFlags::TypeExcluded)
+					|| HasAnyFlags(Tables.Assets.Flags[Context.Asset], ERecordFlags::TypeExcluded);
+			case ESystemPredicate::Problem: return CountOwnProblems(Tables, Context, Scratch) != 0u;
+			case ESystemPredicate::StaleTags: return HasAnyFlags(flags, ERecordFlags::StaleTags);
+			case ESystemPredicate::Primary: return HasAnyFlags(flags, ERecordFlags::Primary);
+			case ESystemPredicate::Redirected:
+			{
+				// Loaded through a redirect (a FormerName, a FormerTypeName or an upgrader read it: LoadedThroughRedirect, which
+				// `resave --redirected` writes back), or an edge of its own resolved through an alias, a row pin or a
+				// FormerPath (§5.2, REF006).
+				if (HasAnyFlags(flags, ERecordFlags::LoadedThroughRedirect))
+				{
+					return true;
+				}
+				bool bRedirected = false;
+				ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow&, const STargetRow& Target)
+				{
+					bRedirected = bRedirected || (Target.State == ETargetState::Resolved && Target.bRedirected);
+				});
+				return bRedirected;
+			}
+			case ESystemPredicate::PendingMeta:
+				// Only a file that gets a meta waits for one: a type-excluded record's file (class Excluded) stays
+				// PendingMeta for good, since nothing creates a meta for it or reports it (the lifecycle and `status` skip it).
+				return GetsMeta(Tables.Files.Class[Context.File])
+					&& Tables.Files.MetaState[Context.File] == EMetaState::PendingMeta;
+			case ESystemPredicate::Unsaved: return false;
 		}
 		return false;
 	}
@@ -1551,7 +1654,8 @@ private:
 		if (!Node.TypeTerms.AssetTypes.empty())
 		{
 			// An asset-type term (decision 28): the record's ASSETS.AssetType (a sub-entry's: its type's default).
-			const EAssetTypeIndex assetType = Context.Sub != InvalidRow ? GetDefaultAssetType(Context.Type) : Tables.Assets.AssetType[Context.Asset];
+			const EAssetTypeIndex assetType =
+				Context.Sub != InvalidRow ? GetDefaultAssetType(Context.Type) : Tables.Assets.AssetType[Context.Asset];
 			const uint32 index = static_cast<uint32>(assetType);
 			const std::vector<uint8>& assetTypes = Node.TypeTerms.AssetTypes;
 			const std::vector<uint8>& ownTypes = Node.TypeTerms.OwnTypes;
@@ -1562,11 +1666,13 @@ private:
 				return false;
 			}
 		}
-		if (Node.bHasGuids &&!std::binary_search(Node.Guids.begin(), Node.Guids.end(), Context.Value))
+		if (Node.bHasGuids && !std::binary_search(Node.Guids.begin(), Node.Guids.end(), Context.Value))
 		{
 			return false;
 		}
-		if (Node.bHasTables && (Context.Sub == InvalidRow || !std::binary_search(Node.TableOwners.begin(), Node.TableOwners.end(), Context.Asset)))
+		if (Node.bHasTables
+			&& (Context.Sub == InvalidRow
+				|| !std::binary_search(Node.TableOwners.begin(), Node.TableOwners.end(), Context.Asset)))
 		{
 			return false;
 		}
@@ -1670,7 +1776,8 @@ private:
 			}
 			return;
 		}
-		if (!Test.bMulti && MaskNumbers(Test, Test.KeyType, [&] (auto&& TestValue) { MaskColumn(column, Masks, TestValue); }))
+		if (!Test.bMulti
+			&& MaskNumbers(Test, Test.KeyType, [&] (auto&& TestValue) { MaskColumn(column, Masks, TestValue); }))
 		{
 			return;
 		}
@@ -1713,32 +1820,38 @@ private:
 			bool bMatch = false;
 			switch (test.Column)
 			{
-			case ESystemColumn::Type:
-				bMatch = test.Kind == EValueKind::Text ? TestText(op, test.Values, Plan.FoldedTypeNames[Context.Type].View()) : TestBits(op, test.Values, Context.Type);
-				break;
-			case ESystemColumn::Name:
-			{
-				const uint32 name = Context.Name != InvalidRow ? Context.Name
-					: (Context.Sub != InvalidRow ? Tables.SubEntries.Key[Context.Sub] : Tables.Assets.Name[Context.Asset]);
-				bMatch = TestText(op, test.Values, Tables.Names.GetFolded(name));
-				break;
-			}
-			case ESystemColumn::Size:
-				bMatch = test.Kind == EValueKind::Real ? TestReal(op, test.Values, static_cast<double>(Tables.Files.Size[Context.File]))
-					: TestInt(op, test.Values, static_cast<int64>(Tables.Files.Size[Context.File]));
-				break;
-			case ESystemColumn::ImportStatus:
-				bMatch = TestBits(op, test.Values, static_cast<uint64>(Tables.Assets.ImportStatus[Context.Asset]));
-				break;
-			case ESystemColumn::CookRule:
-				bMatch = TestBits(op, test.Values, static_cast<uint64>(Tables.Assets.CookRule[Context.Asset]));
-				break;
-			case ESystemColumn::Chunk:
-				bMatch = test.Kind == EValueKind::Real ? TestReal(op, test.Values, static_cast<double>(Tables.Assets.Chunk[Context.Asset]))
-					: TestInt(op, test.Values, static_cast<int64>(Tables.Assets.Chunk[Context.Asset]));
-				break;
-			default:
-				break;
+				case ESystemColumn::Type:
+					bMatch = test.Kind == EValueKind::Text
+						? TestText(op, test.Values, Plan.FoldedTypeNames[Context.Type].View())
+						: TestBits(op, test.Values, Context.Type);
+					break;
+				case ESystemColumn::Name:
+				{
+					const uint32 name = Context.Name != InvalidRow
+						? Context.Name
+						: (Context.Sub != InvalidRow
+							? Tables.SubEntries.Key[Context.Sub]
+							: Tables.Assets.Name[Context.Asset]);
+					bMatch = TestText(op, test.Values, Tables.Names.GetFolded(name));
+					break;
+				}
+				case ESystemColumn::Size:
+					bMatch = test.Kind == EValueKind::Real
+						? TestReal(op, test.Values, static_cast<double>(Tables.Files.Size[Context.File]))
+						: TestInt(op, test.Values, static_cast<int64>(Tables.Files.Size[Context.File]));
+					break;
+				case ESystemColumn::ImportStatus:
+					bMatch = TestBits(op, test.Values, static_cast<uint64>(Tables.Assets.ImportStatus[Context.Asset]));
+					break;
+				case ESystemColumn::CookRule:
+					bMatch = TestBits(op, test.Values, static_cast<uint64>(Tables.Assets.CookRule[Context.Asset]));
+					break;
+				case ESystemColumn::Chunk:
+					bMatch = test.Kind == EValueKind::Real
+						? TestReal(op, test.Values, static_cast<double>(Tables.Assets.Chunk[Context.Asset]))
+						: TestInt(op, test.Values, static_cast<int64>(Tables.Assets.Chunk[Context.Asset]));
+					break;
+				default: break;
 			}
 			if (bMatch == (test.Op == EOp::Ne))
 			{
@@ -1780,11 +1893,13 @@ private:
 		{
 			Out.reserve(Out.size() + Tables.LiveRecords);   // every record of an allowed type is a hit
 		}
-		const bool bReadNames = std::any_of(root.SystemTests.begin(), root.SystemTests.end(),
+		const bool bReadNames = std::any_of(
+			root.SystemTests.begin(), root.SystemTests.end(),
 			[] (const SSystemTest& Test) { return Test.bCheap && Test.Column == ESystemColumn::Name; });
 		ScanAssetsWith(Out, OutCandidates, bReadNames, [&] (const SRowContext& Context)
 		{
-			return !root.bHasRowTests || (PassesCheapTests(root, Context) && (root.bOnlyCheapRowTests || MatchesNode(root, Context, true)));
+			return !root.bHasRowTests
+				|| (PassesCheapTests(root, Context) && (root.bOnlyCheapRowTests || MatchesNode(root, Context, true)));
 		});
 	}
 
@@ -1796,7 +1911,8 @@ private:
 	bool ScanAssetNames (std::vector<SResult>& Out, uint32& OutCandidates)
 	{
 		const SQueryNode& root = Plan.Root;
-		if (!root.bOnlyCheapRowTests || root.SystemTests.size() != 1u || !root.AnyOf.empty() || Plan.Order.Kind != EOrderKind::None)
+		if (!root.bOnlyCheapRowTests || root.SystemTests.size() != 1u || !root.AnyOf.empty()
+			|| Plan.Order.Kind != EOrderKind::None)
 		{
 			return false;
 		}
@@ -1826,7 +1942,9 @@ private:
 				}
 				++candidates;
 				const FStringView folded = Tables.Names.GetFolded(names[i]);
-				const bool bMatch = test.Op == EOp::Contains ? folded.Contains(needle) : (test.Op == EOp::Prefix ? folded.StartsWith(needle) : folded == needle);
+				const bool bMatch = test.Op == EOp::Contains
+					? folded.Contains(needle)
+					: (test.Op == EOp::Prefix ? folded.StartsWith(needle) : folded == needle);
 				if (bMatch)
 				{
 					SRowContext context;
@@ -1898,31 +2016,32 @@ private:
 		bool bWantRows = false;
 		switch (Plan.Records)
 		{
-		case ERecordScope::Assets:
-			bAssets = true;
-			bSubs = Plan.AdmittedSubAssets[Type] != 0u;
-			bClassify = true;
-			break;
-		case ERecordScope::Rows:
-			bSubs = true;
-			bClassify = true;
-			bWantRows = true;
-			break;
-		case ERecordScope::SubAssets:
-			bSubs = true;
-			bClassify = true;
-			break;
-		case ERecordScope::All:
-			bAssets = true;
-			bSubs = true;
-			break;
+			case ERecordScope::Assets:
+				bAssets = true;
+				bSubs = Plan.AdmittedSubAssets[Type] != 0u;
+				bClassify = true;
+				break;
+			case ERecordScope::Rows:
+				bSubs = true;
+				bClassify = true;
+				bWantRows = true;
+				break;
+			case ERecordScope::SubAssets:
+				bSubs = true;
+				bClassify = true;
+				break;
+			case ERecordScope::All:
+				bAssets = true;
+				bSubs = true;
+				break;
 		}
 		if (!bAssets && !bSubs)
 		{
 			return;
 		}
 		// Records Assets with the type admitted by an alternative only: each sub-asset asks which node admits it.
-		const bool bCheckAdmission = Plan.Records == ERecordScope::Assets && bSubs && root.AdmittedSubAssets[Type] == 0u;
+		const bool bCheckAdmission =
+			Plan.Records == ERecordScope::Assets && bSubs && root.AdmittedSubAssets[Type] == 0u;
 		const CTypeTable& table = Tables.Types[Type];
 		const uint32 rows = table.Records.Size();
 		if (table.LiveRows == 0u || rows == 0u)
@@ -2030,7 +2149,9 @@ private:
 				}
 				context.File = lastFile;
 				context.PathKey = lastFileKey | subKey;
-				if (root.bHasRowTests && (!PassesCheapTests(root, context) || (!root.bOnlyCheapRowTests && !MatchesNode(root, context, true))))
+				if (root.bHasRowTests
+					&& (!PassesCheapTests(root, context)
+						|| (!root.bOnlyCheapRowTests && !MatchesNode(root, context, true))))
 				{
 					continue;
 				}
@@ -2051,8 +2172,10 @@ private:
 		result.Value = Context.Value;
 		result.Asset = Context.Asset;
 		result.Class = OrderAbsent;
-		result.PathKey = Context.PathKey != ~uint64(0u) ? Context.PathKey : (static_cast<uint64>(Tables.Files.PathRank[Context.File]) << 32u)
-			| (Context.Sub != InvalidRow ? static_cast<uint64>(Tables.SubEntries.LabelRank[Context.Sub]) + 1u : 0u);
+		result.PathKey = Context.PathKey != ~uint64(0u)
+			? Context.PathKey
+			: (static_cast<uint64>(Tables.Files.PathRank[Context.File]) << 32u)
+				| (Context.Sub != InvalidRow ? static_cast<uint64>(Tables.SubEntries.LabelRank[Context.Sub]) + 1u : 0u);
 		const SOrderSpec& order = Plan.Order;
 		if (order.Kind == EOrderKind::None)
 		{
@@ -2106,26 +2229,26 @@ private:
 			bFirst = false;
 			switch (column)
 			{
-			case ESystemColumn::Type:
-			case ESystemColumn::ImportStatus:
-			case ESystemColumn::CookRule:
-				// By name, so the order reads alphabetically in a result table.
-				Result.Class = OrderText;
-				Result.Text = column == ESystemColumn::Type ? Plan.FoldedTypeNames[Context.Type].View() : Cell.Text;
-				Result.TextSource = TextIsRaw;
-				break;
-			case ESystemColumn::Name:
-			case ESystemColumn::Folder:
-			case ESystemColumn::Labels:
-			case ESystemColumn::PrimaryName:
-				Result.Class = OrderText;
-				Result.Text = Cell.Text;
-				Result.TextSource = TextFromColumn;
-				break;
-			default:
-				Result.Class = OrderInt;
-				Result.Bits = Cell.Bits;
-				break;
+				case ESystemColumn::Type:
+				case ESystemColumn::ImportStatus:
+				case ESystemColumn::CookRule:
+					// By name, so the order reads alphabetically in a result table.
+					Result.Class = OrderText;
+					Result.Text = column == ESystemColumn::Type ? Plan.FoldedTypeNames[Context.Type].View() : Cell.Text;
+					Result.TextSource = TextIsRaw;
+					break;
+				case ESystemColumn::Name:
+				case ESystemColumn::Folder:
+				case ESystemColumn::Labels:
+				case ESystemColumn::PrimaryName:
+					Result.Class = OrderText;
+					Result.Text = Cell.Text;
+					Result.TextSource = TextFromColumn;
+					break;
+				default:
+					Result.Class = OrderInt;
+					Result.Bits = Cell.Bits;
+					break;
 			}
 		});
 	}
@@ -2135,25 +2258,24 @@ private:
 	{
 		switch (Result.TextSource)
 		{
-		case TextFromNames:
-			return Tables.Names.Get(static_cast<uint32>(Result.Bits));
-		case TextFromStrings:
-			return Tables.Strings.Get(static_cast<uint32>(Result.Bits));
-		case TextFromColumn:
-		{
-			FStringView raw;
-			FString scratch;
-			ForEachSystemValue(Tables, &Plan, MakeContext(Tables, Result.Value), Plan.Order.Column, false, scratch, [&] (const SCell& Cell)
+			case TextFromNames: return Tables.Names.Get(static_cast<uint32>(Result.Bits));
+			case TextFromStrings: return Tables.Strings.Get(static_cast<uint32>(Result.Bits));
+			case TextFromColumn:
 			{
-				if (raw.IsEmpty())
+				FStringView raw;
+				FString scratch;
+				ForEachSystemValue(
+					Tables, &Plan, MakeContext(Tables, Result.Value), Plan.Order.Column, false, scratch,
+					[&] (const SCell& Cell)
 				{
-					raw = Cell.Text;   // a view into the pools: $Name, $Folder, $Labels and $PrimaryName never compose text
-				}
-			});
-			return raw;
-		}
-		default:
-			return Result.Text;
+					if (raw.IsEmpty())
+					{
+						raw = Cell.Text;   // a view into the pools: $Name, $Folder, $Labels and $PrimaryName never compose text
+					}
+				});
+				return raw;
+			}
+			default: return Result.Text;
 		}
 	}
 
@@ -2174,7 +2296,8 @@ private:
 		{
 			return Plan.Order.bAscending ? ComparePaths(A, B) : -ComparePaths(A, B);
 		}
-		return CompareOrderKeys(A, B, Plan.Order.bAscending, [this] (const SResult& Result) { return GetRawText(Result); });
+		return CompareOrderKeys(
+			A, B, Plan.Order.bAscending, [this] (const SResult& Result) { return GetRawText(Result); });
 	}
 
 	[[nodiscard]] bool Less (const SResult& A, const SResult& B) const noexcept
@@ -2265,9 +2388,12 @@ private:
 				keys[i].second = wide[i].second;
 			}
 		}
-		else if (!std::is_sorted(keys.begin(), keys.end(), [] (const auto& A, const auto& B) { return A.first < B.first; }))
+		else if (!std::is_sorted(
+			keys.begin(), keys.end(), [] (const auto& A, const auto& B) { return A.first < B.first; }))
 		{
-			RadixSortByKey(keys, Buffers.KeyScratch, [] (const std::pair<uint32, uint32>& Key) { return static_cast<uint64>(Key.first); });
+			RadixSortByKey(
+				keys, Buffers.KeyScratch,
+				[] (const std::pair<uint32, uint32>& Key) { return static_cast<uint64>(Key.first); });
 		}
 		// Results[i] = old Results[keys[i].second], in place: follow each cycle of the permutation.
 		for (uint32 i = 0u; i < count; ++i)
@@ -2371,7 +2497,11 @@ uint32 CRegistryView::Run (const SCompiledQuery& Query, std::vector<SRecordId>& 
 	return matched;
 }
 
-std::optional<uint32> CRegistryView::RunText (FStringView Text, std::vector<SRecordId>& Out, SDiagnostic* OutError, SQueryStats* OutStats,
+std::optional<uint32> CRegistryView::RunText (
+	FStringView Text,
+	std::vector<SRecordId>& Out,
+	SDiagnostic* OutError,
+	SQueryStats* OutStats,
 	std::vector<SDiagnostic>* OutNotes) const
 {
 	Out.clear();
@@ -2397,7 +2527,11 @@ std::optional<uint32> CRegistryView::RunText (FStringView Text, std::vector<SRec
 	return matched;
 }
 
-void ForEachColumnValue (const CRegistryView& View, SRecordId Record, FStringView Key, TFunctionRef<void (const STagValue&)> Visit)
+void ForEachColumnValue (
+	const CRegistryView& View,
+	SRecordId Record,
+	FStringView Key,
+	TFunctionRef<void(const STagValue&)> Visit)
 {
 	if (!View.IsValid(Record))
 	{
@@ -2420,19 +2554,15 @@ void ForEachColumnValue (const CRegistryView& View, SRecordId Record, FStringVie
 	{
 		switch (*column)
 		{
-		case ESystemColumn::Type:
-		case ESystemColumn::Name:
-		case ESystemColumn::Path:
-		case ESystemColumn::Folder:
-		case ESystemColumn::Labels:
-		case ESystemColumn::PrimaryName:
-		case ESystemColumn::ImportStatus:
-		case ESystemColumn::CookRule:
-			Visit(STagValue::FromName(Cell.Text));
-			return;
-		default:
-			Visit(STagValue::FromInt64(static_cast<int64>(Cell.Bits)));
-			return;
+			case ESystemColumn::Type:
+			case ESystemColumn::Name:
+			case ESystemColumn::Path:
+			case ESystemColumn::Folder:
+			case ESystemColumn::Labels:
+			case ESystemColumn::PrimaryName:
+			case ESystemColumn::ImportStatus:
+			case ESystemColumn::CookRule: Visit(STagValue::FromName(Cell.Text)); return;
+			default: Visit(STagValue::FromInt64(static_cast<int64>(Cell.Bits))); return;
 		}
 	});
 }
@@ -2442,29 +2572,15 @@ FString FormatColumnValue (const STagValue& Value)
 	FString text;
 	switch (Value.Type)
 	{
-	case ETagType::Int64:
-		text.AppendNumber(Value.AsInt64());
-		break;
-	case ETagType::Double:
-		text.AppendNumber(Value.AsDouble());
-		break;
-	case ETagType::Bool:
-		text = Value.AsBool() ? "true" : "false";
-		break;
-	case ETagType::Name:
-	case ETagType::String:
-		text = Value.Text;
-		break;
-	case ETagType::Enum:
-		text.AppendNumber(Value.Bits);
-		break;
-	case ETagType::AssetRef:
-	case ETagType::RowRef:
-		text.AppendFormat("{:016x}", Value.Bits);
-		break;
-	case ETagType::None:
-		text = "-";
-		break;
+		case ETagType::Int64: text.AppendNumber(Value.AsInt64()); break;
+		case ETagType::Double: text.AppendNumber(Value.AsDouble()); break;
+		case ETagType::Bool: text = Value.AsBool() ? "true" : "false"; break;
+		case ETagType::Name:
+		case ETagType::String: text = Value.Text; break;
+		case ETagType::Enum: text.AppendNumber(Value.Bits); break;
+		case ETagType::AssetRef:
+		case ETagType::RowRef: text.AppendFormat("{:016x}", Value.Bits); break;
+		case ETagType::None: text = "-"; break;
 	}
 	return text;
 }
@@ -2495,7 +2611,8 @@ SColumnFormat GetColumnFormat (const CRegistryView& View, SRecordId Record, FStr
 		{
 			if (const std::optional<uint32> key = FindTagKey(context.Type, name))
 			{
-				const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(GetTagKeys(context.Type)[*key].ValueType);
+				const reflect::STypeInfo* info =
+					reflect::CTypeRegistry::Get().Get(GetTagKeys(context.Type)[*key].ValueType);
 				if (info != nullptr)
 				{
 					format.EnumEntries = info->EnumEntries;
@@ -2578,7 +2695,8 @@ void CollectColumnKeys (const CRegistryView& View, std::span<const SRecordId> Re
 				continue;
 			}
 			const FStringView name = tables.Names.Get(desc.NameId);
-			if (std::none_of(Out.begin(), Out.end(), [&] (const FString& Known) { return EqualPortable(Known.View(), name); }))
+			if (std::none_of(
+				Out.begin(), Out.end(), [&] (const FString& Known) { return EqualPortable(Known.View(), name); }))
 			{
 				Out.emplace_back(name);
 			}

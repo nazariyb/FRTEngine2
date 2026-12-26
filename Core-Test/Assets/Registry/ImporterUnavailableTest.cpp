@@ -75,24 +75,29 @@ std::vector<uint8> BytesOf (FStringView Text)
 	return std::vector<uint8>(bytes.begin(), bytes.end());
 }
 
+
 class ImporterUnavailableTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		ASSERT_TRUE(Records.IsRegistered());
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Без інструмента 无工具 {}", test->line()).View());
+		Tree = std::make_unique<test::rules::CRulesTree>(
+			FString::Format("Без інструмента 无工具 {}", test->line()).View());
 		Tree->WriteEngineRules("FormatVersion: 1\n");
 		Tree->WriteProjectRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Raw/*.bin\" ]\n");
 		Tree->WriteProjectContent(BoatRelative, BoatText);
-		Tree->WriteProjectContent(FString::Format("{}.meta", BoatRelative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", BoatGuid).View());
+		Tree->WriteProjectContent(
+			FString::Format("{}.meta", BoatRelative).View(),
+			FString::Format("FormatVersion: 1\nGuid: {}\n", BoatGuid).View());
 		Tree->WriteProjectContent(BlobRelative, "a blob");
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT ImporterUnavailable" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT ImporterUnavailable" });
 		SetToolMissing(true);
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		StopRuntime();
 		StopRegistry();
@@ -144,7 +149,12 @@ protected:
 
 	bool Settle ()
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	void Rescan ()
@@ -153,10 +163,7 @@ protected:
 		ASSERT_TRUE(Settle());
 	}
 
-	[[nodiscard]] std::optional<SStoredFile> Boat () const
-	{
-		return FindStoredFile(Registry->Live(), BoatPath);
-	}
+	[[nodiscard]] std::optional<SStoredFile> Boat () const { return FindStoredFile(Registry->Live(), BoatPath); }
 
 	[[nodiscard]] std::vector<SDiagnostic> BoatProblems () const
 	{
@@ -171,10 +178,7 @@ protected:
 		return problems;
 	}
 
-	[[nodiscard]] uint64 Analyzed () const
-	{
-		return Registry->GetCounters().Analyzed;
-	}
+	[[nodiscard]] uint64 Analyzed () const { return Registry->GetCounters().Analyzed; }
 
 	// The dev runtime over the registry: the DDC, the build service, the chunk source, the dispatcher, the catalog, a
 	// manager over Core's asset types.
@@ -269,6 +273,7 @@ protected:
 };
 }
 
+
 // Registered and explained: the record keeps its meta's GUID and its importer, is ImporterUnavailable, stamped with the tool
 // term "unavailable", and its Analyze problem is IMP010 - a warning with DescribeToolUnavailable's text.
 TEST_F(ImporterUnavailableTest, AFileOfAMissingToolIsRegisteredWithItsMetaAndIMP010)
@@ -314,7 +319,8 @@ TEST_F(ImporterUnavailableTest, RescansSnapshotsAndRepairsKeepIt)
 	ASSERT_TRUE(Settle());
 	ASSERT_TRUE(Boat().has_value() && Boat()->Record.IsValid());
 	EXPECT_EQ(Boat()->Guid, *SGuid::Parse(BoatGuid));
-	EXPECT_TRUE(std::filesystem::exists(Tree->Tree.ProjectContent() / FString::Format("{}.meta", BoatRelative).View().ToPath()));
+	EXPECT_TRUE(std::filesystem::exists(
+		Tree->Tree.ProjectContent() / FString::Format("{}.meta", BoatRelative).View().ToPath()));
 
 	ASSERT_TRUE(Registry->WriteSnapshotNow());
 	StopRegistry();
@@ -412,7 +418,8 @@ TEST_F(ImporterUnavailableTest, AToolMissingForAnotherReasonAnalyzesItsFilesAgai
 	SetToolMissing(true, first);
 	const uint32 beforeLoad = ToolRecordsState().Analyzes.load();
 	StartRegistry(false, true);
-	EXPECT_EQ(ToolRecordsState().Analyzes.load(), beforeLoad + 1u) << "the boat from the snapshot, analyzed again for the first reason";
+	EXPECT_EQ(ToolRecordsState().Analyzes.load(), beforeLoad + 1u)
+		<< "the boat from the snapshot, analyzed again for the first reason";
 	EXPECT_EQ(Boat()->ImportStatus, EImportStatus::ImporterUnavailable);
 	ASSERT_EQ(BoatProblems().size(), 1u);
 	EXPECT_EQ(BoatProblems()[0].Message, first);

@@ -21,6 +21,7 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
@@ -50,6 +51,7 @@ constexpr float kClearOutput[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 constexpr float kClearUi[4] = { 0.2f, 0.4f, 0.6f, 1.0f };
 constexpr float kClearDepth = 0.0f;   // reversed Z: far
 
+
 // SVertex (GraphicsCoreTypes.h): position, uv, normal, tangent, bitangent, colour; 72 bytes.
 struct SPortVertex
 {
@@ -60,7 +62,10 @@ struct SPortVertex
 	float Bitangent[3];
 	float Color[4];
 };
+
+
 static_assert(sizeof(SPortVertex) == kVertexStride, "SVertex is 72 bytes");
+
 
 // Two draws as the passes issue them: their own b0 value, index offset and base vertex (DrawIndexedInstanced).
 struct SMeshDraw
@@ -70,6 +75,8 @@ struct SMeshDraw
 	uint32 VertexOffset;
 	float Tag;
 };
+
+
 using SMeshDraws = SMeshDraw[2];
 constexpr SMeshDraws kDraws = { { 60u, 5u, 7u, 0.03125f }, { 60u, 65u, 67u, -0.046875f } };
 // The blend pass draws the same triangles with other values, so what it blends differs from what the opaque pass left;
@@ -141,8 +148,14 @@ std::vector<D3D12_INPUT_ELEMENT_DESC> MakeTodayShadowLayout ()
 // attribute of both carries SVertex's 72 bytes (R5).
 nvrhi::VertexAttributeDesc MakeAttribute (const char* Name, nvrhi::Format Format, uint32 Offset)
 {
-	return nvrhi::VertexAttributeDesc().setName(Name).setFormat(Format).setArraySize(1u).setBufferIndex(0u).setOffset(Offset)
-		.setElementStride(kVertexStride).setIsInstanced(false);
+	return nvrhi::VertexAttributeDesc()
+		.setName(Name)
+		.setFormat(Format)
+		.setArraySize(1u)
+		.setBufferIndex(0u)
+		.setOffset(Offset)
+		.setElementStride(kVertexStride)
+		.setIsInstanced(false);
 }
 
 std::vector<nvrhi::VertexAttributeDesc> MakePortVertexAttributes ()
@@ -178,6 +191,7 @@ enum EShape : uint32
 	Shape_Count
 };
 
+
 struct SShape
 {
 	const char* Name = "";
@@ -186,6 +200,7 @@ struct SShape
 	STodayGraphicsDesc Today;
 	SGraphicsPipelineState Port;
 };
+
 
 std::vector<SShape> MakeShapes ()
 {
@@ -313,8 +328,13 @@ const SMeshDraws& ShadingDraws (EShape Shape)
 // for every program (an empty one included) and the pipeline layouts, then createGraphicsPipeline. Adjust is the
 // negative controls' hook into the translated description.
 template <typename TAdjust>
-nvrhi::GraphicsPipelineHandle CreatePortPipeline (nvrhi::IDevice* Device, const SGraphicsPipelineState& In, nvrhi::IShader* Vs,
-	nvrhi::IShader* Ps, const nvrhi::BindingLayoutVector& Layouts, TAdjust&& Adjust)
+nvrhi::GraphicsPipelineHandle CreatePortPipeline (
+	nvrhi::IDevice* Device,
+	const SGraphicsPipelineState& In,
+	nvrhi::IShader* Vs,
+	nvrhi::IShader* Ps,
+	const nvrhi::BindingLayoutVector& Layouts,
+	TAdjust&& Adjust)
 {
 	nvrhi::GraphicsPipelineDesc desc;
 	nvrhi::FramebufferInfo framebuffer;
@@ -328,6 +348,7 @@ nvrhi::GraphicsPipelineHandle CreatePortPipeline (nvrhi::IDevice* Device, const 
 }
 
 // ---- Barriers, targets and captures ----------------------------------------------------------------
+
 
 // The end state's barrier source (Port-Brief.md 2.6, CBarrierBatch): one engine state per texture, updated when a
 // transition is recorded; Flush replays the requests into nvrhi's tracker (beginTrackingTextureState, then
@@ -367,7 +388,9 @@ public:
 	}
 
 	// The states a step's textures need, moved there and committed.
-	void Prepare (nvrhi::ICommandList* CommandList, std::initializer_list<std::pair<nvrhi::ITexture*, nvrhi::ResourceStates>> Wanted)
+	void Prepare (
+		nvrhi::ICommandList* CommandList,
+		std::initializer_list<std::pair<nvrhi::ITexture*, nvrhi::ResourceStates>> Wanted)
 	{
 		for (const std::pair<nvrhi::ITexture*, nvrhi::ResourceStates>& wanted : Wanted)
 		{
@@ -382,15 +405,20 @@ private:
 		nvrhi::ITexture* Texture;
 		nvrhi::ResourceStates State;
 	};
+
+
 	struct SRequest
 	{
 		nvrhi::ITexture* Texture;
 		nvrhi::ResourceStates Before;
 		nvrhi::ResourceStates After;
 	};
+
+
 	std::vector<SEntry> States;
 	std::vector<SRequest> Requests;
 };
+
 
 struct STargets
 {
@@ -403,23 +431,27 @@ struct STargets
 	nvrhi::TextureHandle Ui;       // RGBA8 UNORM: the scissored draw
 };
 
+
 nvrhi::TextureHandle CreateTarget (nvrhi::IDevice* Device, nvrhi::Format Format, const float* Clear, const char* Name)
 {
 	const bool bDepth = Format == nvrhi::Format::D32;
 	nvrhi::TextureDesc desc;
-	desc.setWidth(kWidth).setHeight(kHeight).setFormat(Format).setIsRenderTarget(true).setIsTypeless(bDepth)
-		.setInitialState(bDepth ? nvrhi::ResourceStates::DepthWrite : nvrhi::ResourceStates::RenderTarget).setDebugName(Name);
+	desc.setWidth(kWidth)
+		.setHeight(kHeight)
+		.setFormat(Format)
+		.setIsRenderTarget(true)
+		.setIsTypeless(bDepth)
+		.setInitialState(bDepth ? nvrhi::ResourceStates::DepthWrite : nvrhi::ResourceStates::RenderTarget)
+		.setDebugName(Name);
 	// The clear value the targets are cleared with, as the engine creates its targets, so D3D12 sees fast clears.
-	desc.setClearValue(bDepth ? nvrhi::Color(Clear[0], 0.0f, 0.0f, 0.0f) : nvrhi::Color(Clear[0], Clear[1], Clear[2], Clear[3]));
+	desc.setClearValue(
+		bDepth ? nvrhi::Color(Clear[0], 0.0f, 0.0f, 0.0f) : nvrhi::Color(Clear[0], Clear[1], Clear[2], Clear[3]));
 	return Device->createTexture(desc);
 }
 
 STargets CreateTargets (nvrhi::IDevice* Device, const char* Prefix)
 {
-	auto name = [&] (const char* What)
-	{
-		return std::string(Prefix) + What;
-	};
+	auto name = [&] (const char* What) { return std::string(Prefix) + What; };
 	STargets t;
 	t.Depth = CreateTarget(Device, nvrhi::Format::D32, &kClearDepth, name("Depth").c_str());
 	t.Color = CreateTarget(Device, nvrhi::Format::RGBA16_FLOAT, kClearColor, name("Color").c_str());
@@ -431,6 +463,7 @@ STargets CreateTargets (nvrhi::IDevice* Device, const char* Prefix)
 	return t;
 }
 
+
 // A target's bytes after a step: copied to a staging texture where the step ends, read back after execution.
 struct SCapture
 {
@@ -440,12 +473,17 @@ struct SCapture
 	std::vector<uint8_t> Bytes;   // tight rows
 };
 
+
 class CCaptures
 {
 public:
 	// One step's targets, moved to CopySource through the barriers and copied out, as FrameCapture copies a source (the
 	// next step moves them on).
-	void Record (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList, CPortBarriers& Barriers, const char* Step,
+	void Record (
+		nvrhi::IDevice* Device,
+		nvrhi::ICommandList* CommandList,
+		CPortBarriers& Barriers,
+		const char* Step,
 		std::initializer_list<std::pair<const char*, nvrhi::ITexture*>> Targets)
 	{
 		for (const std::pair<const char*, nvrhi::ITexture*>& target : Targets)
@@ -469,8 +507,8 @@ public:
 		for (SCapture& capture : Captures)
 		{
 			size_t rowPitch = 0u;
-			const uint8_t* mapped = static_cast<const uint8_t*>(Device->mapStagingTexture(capture.Staging, nvrhi::TextureSlice(),
-				nvrhi::CpuAccessMode::Read, &rowPitch));
+			const uint8_t* mapped = static_cast<const uint8_t*>(Device->mapStagingTexture(
+				capture.Staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch));
 			if (!mapped)
 			{
 				return false;
@@ -502,19 +540,44 @@ public:
 	std::vector<SCapture> Captures;
 };
 
-void CaptureShading (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList, CPortBarriers& Barriers, CCaptures& Captures,
-	const char* Step, const STargets& t)
+
+void CaptureShading (
+	nvrhi::IDevice* Device,
+	nvrhi::ICommandList* CommandList,
+	CPortBarriers& Barriers,
+	CCaptures& Captures,
+	const char* Step,
+	const STargets& t)
 {
-	Captures.Record(Device, CommandList, Barriers, Step,
-		{ { "Color", t.Color.Get() }, { "Motion", t.Motion.Get() }, { "ViewZ", t.ViewZ.Get() }, { "Depth", t.Depth.Get() } });
+	Captures.Record(
+		Device, CommandList, Barriers, Step,
+		{
+			{ "Color", t.Color.Get() },
+			{ "Motion", t.Motion.Get() },
+			{ "ViewZ", t.ViewZ.Get() },
+			{ "Depth", t.Depth.Get() }
+		});
 }
 
-void CaptureAll (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList, CPortBarriers& Barriers, CCaptures& Captures,
-	const char* Step, const STargets& t)
+void CaptureAll (
+	nvrhi::IDevice* Device,
+	nvrhi::ICommandList* CommandList,
+	CPortBarriers& Barriers,
+	CCaptures& Captures,
+	const char* Step,
+	const STargets& t)
 {
-	Captures.Record(Device, CommandList, Barriers, Step,
-		{ { "Color", t.Color.Get() }, { "Motion", t.Motion.Get() }, { "ViewZ", t.ViewZ.Get() }, { "Depth", t.Depth.Get() },
-		  { "Output", t.Output.Get() }, { "Atlas", t.Atlas.Get() }, { "Ui", t.Ui.Get() } });
+	Captures.Record(
+		Device, CommandList, Barriers, Step,
+		{
+			{ "Color", t.Color.Get() },
+			{ "Motion", t.Motion.Get() },
+			{ "ViewZ", t.ViewZ.Get() },
+			{ "Depth", t.Depth.Get() },
+			{ "Output", t.Output.Get() },
+			{ "Atlas", t.Atlas.Get() },
+			{ "Ui", t.Ui.Get() }
+		});
 }
 
 // Every target where the clears need it.
@@ -522,15 +585,30 @@ void PrepareClears (nvrhi::ICommandList* CommandList, CPortBarriers& Barriers, c
 {
 	constexpr nvrhi::ResourceStates rt = nvrhi::ResourceStates::RenderTarget;
 	constexpr nvrhi::ResourceStates depth = nvrhi::ResourceStates::DepthWrite;
-	Barriers.Prepare(CommandList, { { t.Color.Get(), rt }, { t.Motion.Get(), rt }, { t.ViewZ.Get(), rt }, { t.Output.Get(), rt },
-		{ t.Ui.Get(), rt }, { t.Depth.Get(), depth }, { t.Atlas.Get(), depth } });
+	Barriers.Prepare(
+		CommandList,
+		{
+			{ t.Color.Get(), rt },
+			{ t.Motion.Get(), rt },
+			{ t.ViewZ.Get(), rt },
+			{ t.Output.Get(), rt },
+			{ t.Ui.Get(), rt },
+			{ t.Depth.Get(), depth },
+			{ t.Atlas.Get(), depth }
+		});
 }
 
 // The shading passes' targets: the three colour targets, and the depth in the state the passes leave it in.
-void PrepareShading (nvrhi::ICommandList* CommandList, CPortBarriers& Barriers, const STargets& t, nvrhi::ResourceStates DepthState)
+void PrepareShading (
+	nvrhi::ICommandList* CommandList,
+	CPortBarriers& Barriers,
+	const STargets& t,
+	nvrhi::ResourceStates DepthState)
 {
 	constexpr nvrhi::ResourceStates rt = nvrhi::ResourceStates::RenderTarget;
-	Barriers.Prepare(CommandList, { { t.Color.Get(), rt }, { t.Motion.Get(), rt }, { t.ViewZ.Get(), rt }, { t.Depth.Get(), DepthState } });
+	Barriers.Prepare(
+		CommandList,
+		{ { t.Color.Get(), rt }, { t.Motion.Get(), rt }, { t.ViewZ.Get(), rt }, { t.Depth.Get(), DepthState } });
 }
 
 // Pixels that differ between two captures of one size, optionally only inside or outside a rectangle.
@@ -552,7 +630,8 @@ uint32 CountDifferentPixels (const SCapture& A, const SCapture& B, ERegion Regio
 	{
 		for (uint32 x = 0u; x < kWidth; ++x)
 		{
-			const bool bInside = LONG(x) >= kScissorLeft && LONG(x) < kScissorRight && LONG(y) >= kScissorTop && LONG(y) < kScissorBottom;
+			const bool bInside = LONG(x) >= kScissorLeft && LONG(x) < kScissorRight && LONG(y) >= kScissorTop
+				&& LONG(y) < kScissorBottom;
 			if ((Region == ERegion::Inside && !bInside) || (Region == ERegion::Outside && bInside))
 			{
 				continue;
@@ -566,11 +645,13 @@ uint32 CountDifferentPixels (const SCapture& A, const SCapture& B, ERegion Regio
 
 // ---- Recording -------------------------------------------------------------------------------------
 
+
 struct SMesh
 {
 	nvrhi::BufferHandle Vertices;
 	nvrhi::BufferHandle Indices;
 };
+
 
 // The constants both paths read: b1 and b2 are written once into the list's volatile buffers, before the first pass.
 // b1's second tag is the material texture's absolute heap index.
@@ -588,6 +669,7 @@ uint32 FloatBits (float Value)
 	std::memcpy(&bits, &Value, sizeof(bits));
 	return bits;
 }
+
 
 // Today's recording, natively inside an nvrhi command list as the W6 native graphics adapter recorded it until W8: the
 // barriers put the targets in their states, a native island records exactly what the passes record today, then
@@ -655,16 +737,21 @@ struct SNativePath
 	}
 };
 
+
 constexpr D3D12_VIEWPORT kTodayFullViewport = { 0.0f, 0.0f, float(kWidth), float(kHeight), 0.0f, 1.0f };
 constexpr D3D12_RECT kTodayFullScissor = { 0, 0, LONG(kWidth), LONG(kHeight) };
-constexpr D3D12_VIEWPORT kTodayFaceViewport = { float(kFaceX), float(kFaceY), float(kFaceSize), float(kFaceSize), 0.0f, 1.0f };
+constexpr D3D12_VIEWPORT kTodayFaceViewport = {
+	float(kFaceX), float(kFaceY), float(kFaceSize), float(kFaceSize), 0.0f, 1.0f
+};
 constexpr D3D12_RECT kTodaySmallScissor = { kScissorLeft, kScissorTop, kScissorRight, kScissorBottom };
 
 // RasterShadows.cpp:119-121: the face's scissor from its viewport.
 D3D12_RECT MakeTodayScissor (const D3D12_VIEWPORT& Viewport)
 {
-	return { static_cast<LONG>(Viewport.TopLeftX), static_cast<LONG>(Viewport.TopLeftY),
-		static_cast<LONG>(Viewport.TopLeftX + Viewport.Width), static_cast<LONG>(Viewport.TopLeftY + Viewport.Height) };
+	return {
+		static_cast<LONG>(Viewport.TopLeftX), static_cast<LONG>(Viewport.TopLeftY),
+		static_cast<LONG>(Viewport.TopLeftX + Viewport.Width), static_cast<LONG>(Viewport.TopLeftY + Viewport.Height)
+	};
 }
 
 // What nvrhi records for a viewport given with addViewportAndScissorRect and scissorEnable set: the viewport in
@@ -672,15 +759,18 @@ D3D12_RECT MakeTodayScissor (const D3D12_VIEWPORT& Viewport)
 bool SameViewport (const D3D12_VIEWPORT& Today, const D3D12_RECT& TodayScissor, const nvrhi::Viewport& Port)
 {
 	const nvrhi::Rect scissor(Port);
-	return Port.minX == Today.TopLeftX && Port.minY == Today.TopLeftY && Port.maxX - Port.minX == Today.Width &&
-		Port.maxY - Port.minY == Today.Height && Port.minZ == Today.MinDepth && Port.maxZ == Today.MaxDepth &&
-		LONG(scissor.minX) == TodayScissor.left && LONG(scissor.minY) == TodayScissor.top &&
-		LONG(scissor.maxX) == TodayScissor.right && LONG(scissor.maxY) == TodayScissor.bottom;
+	return Port.minX == Today.TopLeftX && Port.minY == Today.TopLeftY && Port.maxX - Port.minX == Today.Width
+		&& Port.maxY - Port.minY == Today.Height && Port.minZ == Today.MinDepth && Port.maxZ == Today.MaxDepth
+		&& LONG(scissor.minX) == TodayScissor.left && LONG(scissor.minY) == TodayScissor.top
+		&& LONG(scissor.maxX) == TodayScissor.right && LONG(scissor.maxY) == TodayScissor.bottom;
 }
 
-const nvrhi::Viewport kPortFullViewport{ float(kWidth), float(kHeight) };
-const nvrhi::Viewport kPortFaceViewport{ float(kFaceX), float(kFaceX + kFaceSize), float(kFaceY), float(kFaceY + kFaceSize), 0.0f, 1.0f };
-const nvrhi::Rect kPortSmallScissor{ int(kScissorLeft), int(kScissorRight), int(kScissorTop), int(kScissorBottom) };
+const nvrhi::Viewport kPortFullViewport { float(kWidth), float(kHeight) };
+const nvrhi::Viewport kPortFaceViewport {
+	float(kFaceX), float(kFaceX + kFaceSize), float(kFaceY), float(kFaceY + kFaceSize), 0.0f, 1.0f
+};
+const nvrhi::Rect kPortSmallScissor { int(kScissorLeft), int(kScissorRight), int(kScissorTop), int(kScissorBottom) };
+
 
 // The nvrhi recording the engine does since W8: one GraphicsState per pass, per draw the b0 shadow, the buffers with
 // every field set (R6), setGraphicsState and the whole 64-byte push (Context.SetGraphicsState, Port-Brief.md 2.8),
@@ -691,7 +781,10 @@ struct SPortPath
 	const SPortBindings* Bindings = nullptr;
 	SMesh Mesh;
 
-	nvrhi::GraphicsState MakeState (nvrhi::IGraphicsPipeline* Pipeline, nvrhi::IFramebuffer* Framebuffer, const nvrhi::ViewportState& Viewport) const
+	nvrhi::GraphicsState MakeState (
+		nvrhi::IGraphicsPipeline* Pipeline,
+		nvrhi::IFramebuffer* Framebuffer,
+		const nvrhi::ViewportState& Viewport) const
 	{
 		nvrhi::GraphicsState state;
 		state.setPipeline(Pipeline).setFramebuffer(Framebuffer).setViewport(Viewport);
@@ -702,7 +795,8 @@ struct SPortPath
 	void DrawMesh (nvrhi::GraphicsState& State, const SMeshDraws& Draws, uint32 ViewIndex) const
 	{
 		State.vertexBuffers = { nvrhi::VertexBufferBinding().setBuffer(Mesh.Vertices).setSlot(0u).setOffset(0u) };
-		State.setIndexBuffer(nvrhi::IndexBufferBinding().setBuffer(Mesh.Indices).setFormat(nvrhi::Format::R32_UINT).setOffset(0u));
+		State.setIndexBuffer(
+			nvrhi::IndexBufferBinding().setBuffer(Mesh.Indices).setFormat(nvrhi::Format::R32_UINT).setOffset(0u));
 		for (const SMeshDraw& draw : Draws)
 		{
 			uint32 shadow[16] = {};
@@ -710,7 +804,9 @@ struct SPortPath
 			shadow[2] = ViewIndex;
 			CommandList->setGraphicsState(State);
 			CommandList->setPushConstants(shadow, sizeof(shadow));
-			CommandList->drawIndexed(nvrhi::DrawArguments().setVertexCount(draw.IndexCount).setStartIndexLocation(draw.IndexOffset)
+			CommandList->drawIndexed(nvrhi::DrawArguments()
+				.setVertexCount(draw.IndexCount)
+				.setStartIndexLocation(draw.IndexOffset)
 				.setStartVertexLocation(draw.VertexOffset));
 		}
 	}
@@ -724,6 +820,7 @@ struct SPortPath
 	}
 };
 
+
 struct SPortFramebuffers
 {
 	nvrhi::FramebufferHandle Depth;
@@ -733,12 +830,16 @@ struct SPortFramebuffers
 	nvrhi::FramebufferHandle Ui;
 };
 
+
 SPortFramebuffers CreateFramebuffers (nvrhi::IDevice* Device, const STargets& t)
 {
 	SPortFramebuffers fb;
 	fb.Depth = Device->createFramebuffer(nvrhi::FramebufferDesc().setDepthAttachment(t.Depth));
-	fb.Shade = Device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(t.Color).addColorAttachment(t.Motion)
-		.addColorAttachment(t.ViewZ).setDepthAttachment(t.Depth));
+	fb.Shade = Device->createFramebuffer(nvrhi::FramebufferDesc()
+		.addColorAttachment(t.Color)
+		.addColorAttachment(t.Motion)
+		.addColorAttachment(t.ViewZ)
+		.setDepthAttachment(t.Depth));
 	fb.Output = Device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(t.Output));
 	fb.Atlas = Device->createFramebuffer(nvrhi::FramebufferDesc().setDepthAttachment(t.Atlas));
 	fb.Ui = Device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(t.Ui));
@@ -747,10 +848,7 @@ SPortFramebuffers CreateFramebuffers (nvrhi::IDevice* Device, const STargets& t)
 
 void ClearTargetsPort (nvrhi::ICommandList* CommandList, const STargets& t)
 {
-	auto color = [] (const float* Value)
-	{
-		return nvrhi::Color(Value[0], Value[1], Value[2], Value[3]);
-	};
+	auto color = [] (const float* Value) { return nvrhi::Color(Value[0], Value[1], Value[2], Value[3]); };
 	CommandList->clearDepthStencilTexture(t.Depth, nvrhi::AllSubresources, true, kClearDepth, false, 0u);
 	CommandList->clearTextureFloat(t.Color, nvrhi::AllSubresources, color(kClearColor));
 	CommandList->clearTextureFloat(t.Motion, nvrhi::AllSubresources, color(kClearMotion));
@@ -761,6 +859,7 @@ void ClearTargetsPort (nvrhi::ICommandList* CommandList, const STargets& t)
 }
 }
 
+
 void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 {
 	nvrhi::IDevice* device = Context.Device;
@@ -768,17 +867,24 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 	constexpr nvrhi::ResourceStates kRenderTarget = nvrhi::ResourceStates::RenderTarget;
 	constexpr nvrhi::ResourceStates kDepthWrite = nvrhi::ResourceStates::DepthWrite;
 	// The depth under the shading passes: RasterPreview.cpp:226's state with legacy barriers, the port's (Q1, N6).
-	const nvrhi::ResourceStates shadingDepth = Context.bEnhancedBarriers ? nvrhi::ResourceStates::DepthWrite
+	const nvrhi::ResourceStates shadingDepth = Context.bEnhancedBarriers
+		? nvrhi::ResourceStates::DepthWrite
 		: nvrhi::ResourceStates::DepthRead | nvrhi::ResourceStates::ShaderResource;
-	Report.Info("PSO check: automatic barriers off, the engine's states replayed; depth under the shading passes in %s",
-		Context.bEnhancedBarriers ? "DepthWrite (enhanced barriers)" : "DepthRead | ShaderResource with a writable DSV (legacy barriers)");
+	Report.Info(
+		"PSO check: automatic barriers off, the engine's states replayed; depth under the shading passes in %s",
+		Context.bEnhancedBarriers
+			? "DepthWrite (enhanced barriers)"
+			: "DepthRead | ShaderResource with a writable DSV (legacy barriers)");
 
 	// Today's viewports and scissors against what addViewportAndScissorRect gives nvrhi (R7): the passes' full-target
 	// viewport and a shadow face in min/max form.
-	const bool bViewportsSame = SameViewport(kTodayFullViewport, kTodayFullScissor, kPortFullViewport) &&
-		SameViewport(kTodayFaceViewport, MakeTodayScissor(kTodayFaceViewport), kPortFaceViewport);
-	Report.Check(bViewportsSame, "PSO check: today's viewport and scissor equal what addViewportAndScissorRect gives nvrhi, "
-		"for the full target (%ux%u) and a shadow face at (%u, %u) of %u", kWidth, kHeight, kFaceX, kFaceY, kFaceSize);
+	const bool bViewportsSame = SameViewport(kTodayFullViewport, kTodayFullScissor, kPortFullViewport)
+		&& SameViewport(kTodayFaceViewport, MakeTodayScissor(kTodayFaceViewport), kPortFaceViewport);
+	Report.Check(
+		bViewportsSame,
+		"PSO check: today's viewport and scissor equal what addViewportAndScissorRect gives nvrhi, "
+		"for the full target (%ux%u) and a shadow face at (%u, %u) of %u",
+		kWidth, kHeight, kFaceX, kFaceY, kFaceSize);
 
 	// The programs, both PSO kinds of every shape, and the negative controls' pipelines.
 	ComPtr<ID3D12RootSignature> rootSignature = CreateEngineRootSignature(Context.NativeDevice, true);
@@ -796,15 +902,18 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 	{
 		SShape& shape = shapes[s];
 		std::vector<uint8_t> vs, ps;
-		if (!CompilePortShader(Context, L"PortRaster.hlsl", shape.VertexEntry, L"vs_6_6", vs, Report) ||
-			!CompilePortShader(Context, L"PortRaster.hlsl", shape.PixelEntry, L"ps_6_6", ps, Report))
+		if (!CompilePortShader(Context, L"PortRaster.hlsl", shape.VertexEntry, L"vs_6_6", vs, Report)
+			|| !CompilePortShader(Context, L"PortRaster.hlsl", shape.PixelEntry, L"ps_6_6", ps, Report))
 		{
 			return;
 		}
 		todayPipelines[s] = CreateTodayGraphicsPipeline(Context.NativeDevice, rootSignature.Get(), shape.Today, vs, ps);
-		nvrhi::ShaderHandle vsHandle = device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Vertex), vs.data(), vs.size());
-		nvrhi::ShaderHandle psHandle = device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Pixel), ps.data(), ps.size());
-		portPipelines[s] = CreatePortPipeline(device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts, noAdjust);
+		nvrhi::ShaderHandle vsHandle =
+			device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Vertex), vs.data(), vs.size());
+		nvrhi::ShaderHandle psHandle =
+			device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Pixel), ps.data(), ps.size());
+		portPipelines[s] =
+			CreatePortPipeline(device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts, noAdjust);
 		if (!todayPipelines[s] || !portPipelines[s])
 		{
 			Report.Check(false, "PSO check: %s: today's PSO and the translated nvrhi pipeline created", shape.Name);
@@ -813,33 +922,31 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		if (s == Shape_Depth)
 		{
 			// R2: nvrhi's default raster state, back-face culling without depth clip.
-			defaultRasterPipeline = CreatePortPipeline(device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts,
-				[] (nvrhi::GraphicsPipelineDesc& Desc)
-				{
-					Desc.renderState.rasterState.cullMode = nvrhi::RasterCullMode::Back;
-					Desc.renderState.rasterState.depthClipEnable = false;
-				});
+			defaultRasterPipeline = CreatePortPipeline(
+				device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts, [] (nvrhi::GraphicsPipelineDesc& Desc)
+			{
+				Desc.renderState.rasterState.cullMode = nvrhi::RasterCullMode::Back;
+				Desc.renderState.rasterState.depthClipEnable = false;
+			});
 		}
 		else if (s == Shape_Blend)
 		{
 			// R4: the blend described for target 0 only; nvrhi's IndependentBlendEnable leaves 1-7 at its defaults.
-			targetZeroBlendPipeline = CreatePortPipeline(device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts,
-				[] (nvrhi::GraphicsPipelineDesc& Desc)
+			targetZeroBlendPipeline = CreatePortPipeline(
+				device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts, [] (nvrhi::GraphicsPipelineDesc& Desc)
+			{
+				for (uint32 i = 1u; i < nvrhi::c_MaxRenderTargets; ++i)
 				{
-					for (uint32 i = 1u; i < nvrhi::c_MaxRenderTargets; ++i)
-					{
-						Desc.renderState.blendState.targets[i] = nvrhi::BlendState::RenderTarget();
-					}
-				});
+					Desc.renderState.blendState.targets[i] = nvrhi::BlendState::RenderTarget();
+				}
+			});
 		}
 		else if (s == Shape_Final)
 		{
 			// R7: nvrhi's default scissorEnable = false.
-			noScissorPipeline = CreatePortPipeline(device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts,
-				[] (nvrhi::GraphicsPipelineDesc& Desc)
-				{
-					Desc.renderState.rasterState.scissorEnable = false;
-				});
+			noScissorPipeline = CreatePortPipeline(
+				device, shape.Port, vsHandle, psHandle, bindings.PipelineLayouts,
+				[] (nvrhi::GraphicsPipelineDesc& Desc) { Desc.renderState.rasterState.scissorEnable = false; });
 		}
 	}
 	if (!defaultRasterPipeline || !targetZeroBlendPipeline || !noScissorPipeline)
@@ -870,8 +977,14 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		desc.initialState = nvrhi::ResourceStates::IndexBuffer;
 		mesh.Indices = device->createBuffer(desc);
 		nvrhi::TextureDesc materialDesc;
-		materialDesc.setWidth(kMaterialSize).setHeight(kMaterialSize).setMipLevels(kMaterialMips).setFormat(nvrhi::Format::RGBA8_UNORM)
-			.setIsTypeless(true).setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(true).setDebugName("PsoMaterial");
+		materialDesc.setWidth(kMaterialSize)
+			.setHeight(kMaterialSize)
+			.setMipLevels(kMaterialMips)
+			.setFormat(nvrhi::Format::RGBA8_UNORM)
+			.setIsTypeless(true)
+			.setInitialState(nvrhi::ResourceStates::ShaderResource)
+			.setKeepInitialState(true)
+			.setDebugName("PsoMaterial");
 		material = device->createTexture(materialDesc);
 		if (!mesh.Vertices || !mesh.Indices || !material)
 		{
@@ -893,7 +1006,8 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		device->executeCommandList(upload);
 		device->waitForIdle();
 	}
-	device->writeDescriptorTable(bindings.Table, nvrhi::BindingSetItem::Texture_SRV(PortSlot_PsoTexture, material, nvrhi::Format::SRGBA8_UNORM));
+	device->writeDescriptorTable(
+		bindings.Table, nvrhi::BindingSetItem::Texture_SRV(PortSlot_PsoTexture, material, nvrhi::Format::SRGBA8_UNORM));
 	const uint32 materialIndex = bindings.TableBase + PortSlot_PsoTexture;
 
 	// The shading steps in recording order (RasterPreview.cpp:254-301), then (c') at the engine's output widths.
@@ -905,7 +1019,8 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 	CCaptures todayCaptures;
 	{
 		SNativePath native;
-		native.SrvHeap = Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)->getShaderVisibleHeap();
+		native.SrvHeap = Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)
+			->getShaderVisibleHeap();
 		native.RootSignature = rootSignature.Get();
 		native.SceneTlas = Context.SceneTlas->getDeviceAddress();
 		native.VertexBuffer.BufferLocation = mesh.Vertices->getGpuVirtualAddress();
@@ -926,14 +1041,19 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		native.RtvStride = Context.NativeDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 		native.DsvStride = Context.NativeDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
 		const std::pair<nvrhi::ITexture*, DXGI_FORMAT> rtvs[5] = {
-			{ today.Color, DXGI_FORMAT_R16G16B16A16_FLOAT }, { today.Motion, DXGI_FORMAT_R16G16_FLOAT },
-			{ today.ViewZ, DXGI_FORMAT_R32_FLOAT }, { today.Output, DXGI_FORMAT_R8G8B8A8_UNORM }, { today.Ui, DXGI_FORMAT_R8G8B8A8_UNORM } };
+			{ today.Color, DXGI_FORMAT_R16G16B16A16_FLOAT },
+			{ today.Motion, DXGI_FORMAT_R16G16_FLOAT },
+			{ today.ViewZ, DXGI_FORMAT_R32_FLOAT },
+			{ today.Output, DXGI_FORMAT_R8G8B8A8_UNORM },
+			{ today.Ui, DXGI_FORMAT_R8G8B8A8_UNORM }
+		};
 		for (uint32 i = 0u; i < 5u; ++i)
 		{
 			D3D12_RENDER_TARGET_VIEW_DESC rtv = {};
 			rtv.Format = rtvs[i].second;
 			rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-			Context.NativeDevice->CreateRenderTargetView(rtvs[i].first->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &rtv, native.Rtv(i));
+			Context.NativeDevice->CreateRenderTargetView(
+				rtvs[i].first->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &rtv, native.Rtv(i));
 		}
 		nvrhi::ITexture* dsvs[2] = { today.Depth, today.Atlas };
 		for (uint32 i = 0u; i < 2u; ++i)
@@ -941,14 +1061,16 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 			D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
 			dsv.Format = DXGI_FORMAT_D32_FLOAT;
 			dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-			Context.NativeDevice->CreateDepthStencilView(dsvs[i]->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &dsv, native.Dsv(i));
+			Context.NativeDevice->CreateDepthStencilView(
+				dsvs[i]->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &dsv, native.Dsv(i));
 		}
 
 		nvrhi::CommandListHandle commandList = device->createCommandList();
 		commandList->open();
 		commandList->setEnableAutomaticBarriers(false);
 		WriteConstants(commandList, bindings, materialIndex);
-		nvrhi::d3d12::ICommandList* d3d12List = commandList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
+		nvrhi::d3d12::ICommandList* d3d12List =
+			commandList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
 		native.List = commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
 		if (!d3d12List || !native.List)
 		{
@@ -1070,7 +1192,8 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		path.Mesh = mesh;
 		const nvrhi::ViewportState fullViewport = nvrhi::ViewportState().addViewportAndScissorRect(kPortFullViewport);
 		const nvrhi::ViewportState faceViewport = nvrhi::ViewportState().addViewportAndScissorRect(kPortFaceViewport);
-		const nvrhi::ViewportState smallScissor = nvrhi::ViewportState().addViewport(kPortFullViewport).addScissorRect(kPortSmallScissor);
+		const nvrhi::ViewportState smallScissor =
+			nvrhi::ViewportState().addViewport(kPortFullViewport).addScissorRect(kPortSmallScissor);
 
 		PrepareClears(commandList, barriers, port);
 		ClearTargetsPort(commandList, port);
@@ -1125,7 +1248,9 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		nvrhi::GraphicsState chainState = path.MakeState(portPipelines[Shape_Depth], negativeFb.Depth, fullViewport);
 		path.DrawMesh(chainState, kDraws, 0u);
 		PrepareShading(commandList, barriers, negative, shadingDepth);
-		nvrhi::IGraphicsPipeline* chain[3] = { portPipelines[Shape_Opaque], portPipelines[Shape_Sky], targetZeroBlendPipeline };
+		nvrhi::IGraphicsPipeline* chain[3] = {
+			portPipelines[Shape_Opaque], portPipelines[Shape_Sky], targetZeroBlendPipeline
+		};
 		for (uint32 i = 0u; i < 3u; ++i)
 		{
 			nvrhi::GraphicsState state = path.MakeState(chain[i], negativeFb.Shade, fullViewport);
@@ -1177,7 +1302,8 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 	// after the step before it (or as cleared), so the comparison is not over untouched pixels. A shading step must
 	// change its colour targets and leave the depth alone. The cleared step compares ClearRenderTargetView and
 	// ClearDepthStencilView with clearTextureFloat and clearDepthStencilTexture.
-	auto compareStep = [&] (const char* Step, const char* Previous, const char* Title, std::initializer_list<const char*> Targets)
+	auto compareStep =
+		[&] (const char* Step, const char* Previous, const char* Title, std::initializer_list<const char*> Targets)
 	{
 		std::string text = std::string("PSO ") + Title + ":";
 		bool bSame = true;
@@ -1213,7 +1339,8 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		}
 		Report.Check(bSame, "%s, of %u pixels", text.c_str(), kWidth * kHeight);
 	};
-	compareStep("cleared", nullptr, "cleared targets", { "Color", "Motion", "ViewZ", "Output", "Atlas", "Ui", "Depth" });
+	compareStep(
+		"cleared", nullptr, "cleared targets", { "Color", "Motion", "ViewZ", "Output", "Atlas", "Ui", "Depth" });
 	compareStep("a", "cleared", shapes[Shape_Depth].Name, { "Depth" });
 	compareStep("b", "a", shapes[Shape_Opaque].Name, { "Color", "Motion", "ViewZ", "Depth" });
 	compareStep("d", "b", shapes[Shape_Sky].Name, { "Color", "Motion", "ViewZ", "Depth" });
@@ -1228,7 +1355,8 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		const SCapture* todayColor = todayCaptures.Find("c2/Color");
 		const uint32 colorDiffer = CountDifferentPixels(*todayColor, *portCaptures.Find("c2/Color"));
 		const uint32 colorChanged = CountDifferentPixels(*todayColor, *todayCaptures.Find("c/Color"));
-		Report.Check(colorDiffer == 0u && colorChanged > 0u, "PSO %s: Color %u differ (%u changed), of %u pixels",
+		Report.Check(
+			colorDiffer == 0u && colorChanged > 0u, "PSO %s: Color %u differ (%u changed), of %u pixels",
 			shapes[Shape_BlendEngine].Name, colorDiffer, colorChanged, kWidth * kHeight);
 		for (const char* target : { "Motion", "ViewZ" })
 		{
@@ -1236,8 +1364,10 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 			const SCapture* portTarget = portCaptures.Find(std::string("c2/") + target);
 			const SCapture* before = todayCaptures.Find(std::string("c/") + target);
 			const SCapture* portBefore = portCaptures.Find(std::string("c/") + target);
-			Report.Info("PSO (c') %s, blended with an undefined source alpha (not judged): %u of %u pixels differ between today's PSO "
-				"and nvrhi's; today's changed %u, nvrhi's %u", target, CountDifferentPixels(*todayTarget, *portTarget), kWidth * kHeight,
+			Report.Info(
+				"PSO (c') %s, blended with an undefined source alpha (not judged): %u of %u pixels differ between today's PSO "
+				"and nvrhi's; today's changed %u, nvrhi's %u",
+				target, CountDifferentPixels(*todayTarget, *portTarget), kWidth * kHeight,
 				CountDifferentPixels(*todayTarget, *before), CountDifferentPixels(*portTarget, *portBefore));
 		}
 	}
@@ -1250,7 +1380,9 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		depthWrites += CountDifferentPixels(*prepass, *todayCaptures.Find(std::string(step) + "/Depth"));
 		depthWrites += CountDifferentPixels(*prepass, *portCaptures.Find(std::string(step) + "/Depth"));
 	}
-	Report.Check(depthWrites == 0u, "PSO depth tested, not written: (b), (d), (c) and (c') leave the prepass depth unchanged on both paths (%u pixels changed)",
+	Report.Check(
+		depthWrites == 0u,
+		"PSO depth tested, not written: (b), (d), (c) and (c') leave the prepass depth unchanged on both paths (%u pixels changed)",
 		depthWrites);
 
 	// The scissor smaller than the viewport: identical, every pixel inside drawn, none outside.
@@ -1262,22 +1394,31 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 	const uint32 portInside = CountDifferentPixels(*portUi, *clearedUi, ERegion::Inside);
 	const uint32 portOutside = CountDifferentPixels(*portUi, *clearedUi, ERegion::Outside);
 	const uint32 todayOutside = CountDifferentPixels(*todayUi, *clearedUi, ERegion::Outside);
-	Report.Check(uiDiffer == 0u && portInside == scissorPixels && portOutside == 0u && todayOutside == 0u,
+	Report.Check(
+		uiDiffer == 0u && portInside == scissorPixels && portOutside == 0u && todayOutside == 0u,
 		"PSO scissor smaller than the viewport, kept by nvrhi with scissorEnable: %u pixels differ; %u of %u inside drawn, %u outside "
-		"(today: %u outside)", uiDiffer, portInside, scissorPixels, portOutside, todayOutside);
+		"(today: %u outside)",
+		uiDiffer, portInside, scissorPixels, portOutside, todayOutside);
 
 	// The negative controls: each must differ from today's result.
 	const uint32 r2 = CountDifferentPixels(*prepass, *portCaptures.Find("R2/Depth"));
-	Report.Check(r2 > 0u, "PSO negative control R2: nvrhi's default raster state (back faces culled, no depth clip) on (a) changes %u depth pixels", r2);
+	Report.Check(
+		r2 > 0u,
+		"PSO negative control R2: nvrhi's default raster state (back faces culled, no depth clip) on (a) changes %u depth pixels",
+		r2);
 	const uint32 r4Color = CountDifferentPixels(*todayCaptures.Find("c/Color"), *portCaptures.Find("R4/Color"));
 	const uint32 r4Motion = CountDifferentPixels(*todayCaptures.Find("c/Motion"), *portCaptures.Find("R4/Motion"));
 	const uint32 r4ViewZ = CountDifferentPixels(*todayCaptures.Find("c/ViewZ"), *portCaptures.Find("R4/ViewZ"));
-	Report.Check(r4Color == 0u && r4Motion > 0u && r4ViewZ > 0u,
-		"PSO negative control R4: the blend described for target 0 only, on (c): Color %u, Motion %u, ViewZ %u pixels differ", r4Color, r4Motion, r4ViewZ);
+	Report.Check(
+		r4Color == 0u && r4Motion > 0u && r4ViewZ > 0u,
+		"PSO negative control R4: the blend described for target 0 only, on (c): Color %u, Motion %u, ViewZ %u pixels differ",
+		r4Color, r4Motion, r4ViewZ);
 	const uint32 r7Outside = CountDifferentPixels(*portCaptures.Find("R7/Ui"), *clearedUi, ERegion::Outside);
 	const uint32 r7Differ = CountDifferentPixels(*todayUi, *portCaptures.Find("R7/Ui"));
-	Report.Check(r7Outside > 0u && r7Differ == r7Outside,
-		"PSO negative control R7: scissorEnable false draws %u pixels outside the scissor (%u differ from today)", r7Outside, r7Differ);
+	Report.Check(
+		r7Outside > 0u && r7Differ == r7Outside,
+		"PSO negative control R7: scissorEnable false draws %u pixels outside the scissor (%u differ from today)",
+		r7Outside, r7Differ);
 	device->runGarbageCollection();
 }
 }

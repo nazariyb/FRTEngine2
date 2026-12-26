@@ -48,7 +48,8 @@ public:
 		{
 			for (uint32 v = 0u; v < 3u; ++v)
 			{
-				vertices[3u * s + v].Position = Vector3f(static_cast<float>(s) + (v == 1u ? 1.0f : 0.0f), v == 2u ? 1.0f : 0.0f, 0.0f);
+				vertices[3u * s + v].Position =
+					Vector3f(static_cast<float>(s) + (v == 1u ? 1.0f : 0.0f), v == 2u ? 1.0f : 0.0f, 0.0f);
 				vertices[3u * s + v].Normal = Vector3f(0.0f, 0.0f, 1.0f);
 				indices[3u * s + v] = v;
 			}
@@ -59,7 +60,8 @@ public:
 			sections[s].MaterialIndex = s;
 		}
 		graphics::SMesh mesh = graphics::MakeMesh(vertices, indices);
-		assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(sections.size() * sizeof(graphics::SMeshSection), 16u,
+		assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(
+			sections.size() * sizeof(graphics::SMeshSection), 16u,
 			assets::SAssetHeapTag { assets::EAssetHeapClass::Test, 0u, 0u });
 		std::memcpy(block.GetData(), sections.data(), sections.size() * sizeof(graphics::SMeshSection));
 		mesh.Sections = assets::MakeAssetSpan<graphics::SMeshSection>(block, 0u, SectionCount);
@@ -81,14 +83,19 @@ public:
 	assets::SAssetId64 AddCookedModel (const assets::SGuid& Guid, uint32 Quads)
 	{
 		const assets::SAssetId64 modelId = assets::MakeAssetId64(assets::SAssetId { Guid, 0u });
-		const assets::SAssetId64 meshId = assets::MakeAssetId64(assets::SAssetId { Guid, assets::MakeSubId(assets::FlatMeshLabel) });
+		const assets::SAssetId64 meshId =
+			assets::MakeAssetId64(assets::SAssetId { Guid, assets::MakeSubId(assets::FlatMeshLabel) });
 		assets::SCookedModel model;
 		model.Imports = { { Guid, assets::MakeSubId(assets::FlatMeshLabel) } };
 		model.MeshImport = 0u;
 		std::vector<uint8> header;
 		EXPECT_TRUE(assets::WriteCookedModel(model, header));
-		World.AddAsset(meshId, MeshIndex, CookedQuadsChunks(Quads), assets::EChunkCodec::None, assets::detail::FindRefTypeId(assets::MeshTypeName));
-		World.AddAsset(modelId, ModelIndex, { ChunkText(header) }, assets::EChunkCodec::None, assets::detail::FindRefTypeId(assets::ModelTypeName));
+		World.AddAsset(
+			meshId, MeshIndex, CookedQuadsChunks(Quads), assets::EChunkCodec::None,
+			assets::detail::FindRefTypeId(assets::MeshTypeName));
+		World.AddAsset(
+			modelId, ModelIndex, { ChunkText(header) }, assets::EChunkCodec::None,
+			assets::detail::FindRefTypeId(assets::ModelTypeName));
 		World.Catalog.AddHardDependency(modelId, meshId);
 		return modelId;
 	}
@@ -119,8 +126,14 @@ public:
 		{
 			std::memcpy(indices.data() + 24u * q, quad, sizeof(quad));
 		}
-		return { ChunkText(header), ChunkText(std::vector<uint8>(uint64 { mesh.VertexCount } * assets::SVertexBytes, static_cast<uint8>(0x10u + Quads))),
-			ChunkText(indices), ChunkText(std::vector<uint8>(uint64 { mesh.VertexCount } * assets::SRtVertexBytes, static_cast<uint8>(0x20u + Quads))) };
+		return {
+			ChunkText(header),
+			ChunkText(std::vector<uint8>(
+				uint64 { mesh.VertexCount } * assets::SVertexBytes, static_cast<uint8>(0x10u + Quads))),
+			ChunkText(indices),
+			ChunkText(std::vector<uint8>(
+				uint64 { mesh.VertexCount } * assets::SRtVertexBytes, static_cast<uint8>(0x20u + Quads)))
+		};
 	}
 
 	// The section count of Model's mesh (0 when either is not Ready).

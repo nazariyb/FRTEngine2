@@ -65,6 +65,7 @@ namespace frt::reflect
 {
 class CTypeRegistry;
 
+
 struct SJsonSchemaOptions
 {
 	// The modules whose types the schema covers, by registering module name ("Core", the game module's): the engine's
@@ -73,11 +74,15 @@ struct SJsonSchemaOptions
 	FStringView Title = "FRT documents";
 };
 
+
 /**
  * The schema of Registry's bound types of Options.Modules into Out (replacing it). False with Out empty when it cannot
  * be written (a build without editor data, a name that is not UTF-8, a field type the registry does not know), with
  * OutError's Message set.
  */
-[[nodiscard]] FRT_CORE_API bool WriteJsonSchema (const CTypeRegistry& Registry, const SJsonSchemaOptions& Options, FString& Out,
+[[nodiscard]] FRT_CORE_API bool WriteJsonSchema (
+	const CTypeRegistry& Registry,
+	const SJsonSchemaOptions& Options,
+	FString& Out,
 	SDiagnostic* OutError = nullptr);
 }

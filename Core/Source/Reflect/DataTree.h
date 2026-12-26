@@ -73,6 +73,7 @@ enum class ECollectionStyle : uint8
 // One child of a map (Key and its position set) or a sequence (Key empty, KeyLine and KeyColumn 0).
 struct SDataChild;
 
+
 /**
  * A node of a CDataTree: the tree and an index into it, copied freely. Valid while its tree lives and is not
  * reassigned. A default-constructed handle names no node; every accessor of it returns the empty answer (kind Null,
@@ -96,7 +97,7 @@ public:
 	[[nodiscard]] bool IsNull () const noexcept;
 
 	[[nodiscard]] uint32 GetLine () const noexcept;
-	[[nodiscard]] uint32 GetColumn () const noexcept;   // bytes, from 1
+	[[nodiscard]] uint32 GetColumn () const noexcept;                      // bytes, from 1
 	[[nodiscard]] EScalarStyle GetScalarStyle () const noexcept;           // Plain for anything but a scalar
 	[[nodiscard]] ECollectionStyle GetCollectionStyle () const noexcept;   // Block for anything but a map or sequence
 	// A scalar's text (after YAML's unescaping and folding) or a Raw node's source text; empty for anything else.
@@ -151,6 +152,7 @@ private:
 	uint32 Index = 0u;
 };
 
+
 struct SDataChild
 {
 	FStringView Key;
@@ -158,6 +160,7 @@ struct SDataChild
 	uint32 KeyColumn = 0u;   // bytes, from 1
 	HDataNode Value;
 };
+
 
 class HDataNode::CChildIterator
 {
@@ -169,20 +172,37 @@ public:
 	using reference = SDataChild;
 
 	CChildIterator () noexcept = default;
+
 	CChildIterator (HDataNode InParent, uint32 InIndex) noexcept
 		: Parent(InParent)
 		, Index(InIndex)
 	{}
 
 	[[nodiscard]] SDataChild operator* () const noexcept { return Parent.GetChild(Index); }
-	CChildIterator& operator++ () noexcept { ++Index; return *this; }
-	CChildIterator operator++ (int) noexcept { CChildIterator previous = *this; ++Index; return previous; }
-	[[nodiscard]] bool operator== (const CChildIterator& Other) const noexcept { return Index == Other.Index && Parent == Other.Parent; }
+
+	CChildIterator& operator++ () noexcept
+	{
+		++Index;
+		return *this;
+	}
+
+	CChildIterator operator++ (int) noexcept
+	{
+		CChildIterator previous = *this;
+		++Index;
+		return previous;
+	}
+
+	[[nodiscard]] bool operator== (const CChildIterator& Other) const noexcept
+	{
+		return Index == Other.Index && Parent == Other.Parent;
+	}
 
 private:
 	HDataNode Parent;
 	uint32 Index = 0u;
 };
+
 
 class HDataNode::CChildRange
 {
@@ -199,6 +219,7 @@ public:
 private:
 	HDataNode Parent;
 };
+
 
 inline HDataNode::CChildRange HDataNode::GetChildren () const noexcept
 {
@@ -252,6 +273,7 @@ private:
 	friend class HDataNode;
 	friend class CDataTreeBuilder;
 
+
 	// Scalar and Raw: First/Count = the text's offset and length in Text. Map: First/Count = its entries in Entries
 	// (and the same range of SortedEntries). Sequence: First/Count = its items in Items. Null: unused.
 	struct SNode
@@ -264,6 +286,7 @@ private:
 		uint8 Style = 0u;   // EScalarStyle or ECollectionStyle
 	};
 
+
 	struct SEntry
 	{
 		uint32 KeyOffset = 0u;
@@ -273,14 +296,15 @@ private:
 		uint32 Value = 0u;   // node index
 	};
 
+
 	[[nodiscard]] FStringView GetTextAt (uint32 Offset, uint32 Length) const noexcept;
 	[[nodiscard]] std::optional<uint32> FindEntry (const SNode& Map, FStringView Key) const noexcept;
 
-	std::vector<SNode> Nodes;              // Nodes[0] is the root; a parent's index is below its children's
-	std::vector<SEntry> Entries;           // each map's entries contiguous, in source order
-	std::vector<uint32> SortedEntries;     // per map, the same range of Entries indices ordered by key bytes
-	std::vector<uint32> Items;             // each sequence's items contiguous (node indices)
-	std::vector<char> Text;                // every key and scalar's bytes
+	std::vector<SNode> Nodes;            // Nodes[0] is the root; a parent's index is below its children's
+	std::vector<SEntry> Entries;         // each map's entries contiguous, in source order
+	std::vector<uint32> SortedEntries;   // per map, the same range of Entries indices ordered by key bytes
+	std::vector<uint32> Items;           // each sequence's items contiguous (node indices)
+	std::vector<char> Text;              // every key and scalar's bytes
 };
 
 
@@ -340,9 +364,10 @@ private:
 		uint32 Node = 0u;
 		uint32 PendingStart = 0u;   // first of its entries in PendingEntries, or of its items in PendingItems
 		bool bMap = false;
-		bool bHasKey = false;       // a map whose Key awaits its value
+		bool bHasKey = false;   // a map whose Key awaits its value
 		CDataTree::SEntry Key;
 	};
+
 
 	bool BeginValue (uint32 Line, uint32 Column);
 	uint32 AddNode (EDataNodeKind Kind, uint8 Style, uint32 Line, uint32 Column);

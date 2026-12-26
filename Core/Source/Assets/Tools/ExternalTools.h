@@ -47,16 +47,17 @@ namespace frt::assets
 // What a host configures (decision 14), from its config ([Tools]) and its DDC.
 struct SToolSettings
 {
-	FString BlenderExe;                    // [Tools] BlenderExe=, used as given (decision 15); empty: auto-detect
-	uint32 BlenderProcesses = 1u;          // [Tools] BlenderProcesses (AssetTool's); 1 in the editor and every game dev host
+	FString BlenderExe;             // [Tools] BlenderExe=, used as given (decision 15); empty: auto-detect
+	uint32 BlenderProcesses = 1u;   // [Tools] BlenderProcesses (AssetTool's); 1 in the editor and every game dev host
 	// The hosts take each of the next two as 1 to 4294967 s: 0 or more is refused, with a warning, for its default here
 	// (ValidateToolTimeSettings, ToolBridge.h).
-	uint32 IdleExitSec = 300u;             // [Tools] ToolIdleExitSec: a process idle this long after its last reply exits
-	uint32 TimeoutSec = 600u;              // [Tools] ToolTimeoutSec: a request unanswered this long is killed, not retried
+	uint32 IdleExitSec = 300u;   // [Tools] ToolIdleExitSec: a process idle this long after its last reply exits
+	uint32 TimeoutSec = 600u;    // [Tools] ToolTimeoutSec: a request unanswered this long is killed, not retried
 	// The machine's DDC root: process and export directories under <DdcRoot>/Tmp/Tools/ (decision 19), the identity cache
 	// at <DdcRoot>/ToolIdentity.cache (decision 16). Empty: Run fails Missing with "no scratch directory".
 	std::filesystem::path DdcRoot;
 };
+
 
 /**
  * A thread-safe snapshot of one tool's state (GetStatus). Info is the code list's entry (ExternalTools.cpp; empty for a
@@ -81,22 +82,24 @@ struct SToolStatus
 	uint64 Generation = 0u;
 };
 
+
 // What the tools did in this process, all tools together (counted from piece T on).
 struct SExternalToolCounters
 {
 	uint64 Locates = 0u;         // locate passes (a GetStatus that found no located state, a Reconfigure)
 	uint64 Starts = 0u;          // processes started
 	uint64 StartFailures = 0u;   // starts that failed (decision 18): no connect or hello in time, a protocol error, an end
-	                             // before a valid hello, or a hello the tool refused (exporter arguments missing, too old)
+								 // before a valid hello, or a hello the tool refused (exporter arguments missing, too old)
 	uint64 Exports = 0u;         // the tool's replies: requests answered (exported or failed by the tool), and a determinism
-	                             // check's warm-up export (SToolRequest::bWarmUpIfFresh, decision 24), which a request makes first
-	                             // on a process that has served nothing
+								 // check's warm-up export (SToolRequest::bWarmUpIfFresh, decision 24), which a request makes first
+								 // on a process that has served nothing
 	uint64 Retries = 0u;         // requests sent again to a fresh process after a crash
 	uint64 Kills = 0u;           // processes killed (timeout, hard cancel, idle close past its wait, shutdown, a failed start;
-	                             // a start's process that ends on its own - a refused hello's, or one whose pipe closed
-	                             // before its hello - only past its exit wait)
+								 // a start's process that ends on its own - a refused hello's, or one whose pipe closed
+								 // before its hello - only past its exit wait)
 	uint64 Timeouts = 0u;        // requests killed by ToolTimeoutSec
 };
+
 
 #if FRT_WITH_DEV_TOOLS
 /**
@@ -116,6 +119,7 @@ struct SToolLocatorRoots
 	std::vector<std::pair<std::filesystem::path, platform::SFileVersion>> Versions;
 };
 #endif
+
 
 class FRT_CORE_API CExternalTools
 {
@@ -196,6 +200,7 @@ private:
 
 	std::unique_ptr<SImpl> Impl;
 };
+
 
 /**
  * The one IMP010 text (decision 14): why Status's tool is unavailable - its Reason when it has one (decision 15's "Blender

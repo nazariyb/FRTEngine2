@@ -30,21 +30,24 @@ struct STextureImage
 	std::vector<uint8> Texels;   // Width * Height * 4 bytes
 };
 
+
 // What BuildTextureMips keeps of the full box chain (decision 22): the resolved `MaxSize` and `Mips` settings.
 struct STextureMipOptions
 {
-	uint32 MaxSize = 0u;    // > 0: whole top mips dropped until mip 0 fits MaxSize on both axes (no resize filter); 0: all
-	bool bMips = true;      // false (`Mips: None`): mip 0 alone
+	uint32 MaxSize = 0u;   // > 0: whole top mips dropped until mip 0 fits MaxSize on both axes (no resize filter); 0: all
+	bool bMips = true;     // false (`Mips: None`): mip 0 alone
 };
+
 
 // The kept mips, tight RGBA8 (mip k: Width_k x Height_k x 4 bytes), and the mean colour of the full chain's 1x1 mip.
 struct STextureMips
 {
-	uint32 Width = 0u;                    // the first kept mip's
+	uint32 Width = 0u;   // the first kept mip's
 	uint32 Height = 0u;
 	std::vector<std::vector<uint8>> Mips;
 	float MeanColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };   // Srgb: through the sRGB table; Linear and Normal: raw / 255
 };
+
 
 /**
  * Decodes FileBytes to RGBA8 and counts it (GetImagesDecodedCount), one decoder per format (M9c decision 9):
@@ -56,7 +59,11 @@ struct STextureMips
  * False with Error saying why; then *bOutUnsupported (when given) says whether the image is one the decoders refuse by design
  * - a PSD composite CheckPsdSupported refuses, which the Texture builder reports as IMP011 - rather than a damaged one.
  */
-[[nodiscard]] FRT_CORE_API bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, FString& Error, bool* bOutUnsupported = nullptr);
+[[nodiscard]] FRT_CORE_API bool DecodeTextureImage (
+	std::span<const uint8> FileBytes,
+	STextureImage& Out,
+	FString& Error,
+	bool* bOutUnsupported = nullptr);
 
 // How far CheckPngChunks walks: as far as the stb call it stands before does.
 enum class EPngWalk : uint8
@@ -78,7 +85,12 @@ enum class EPngWalk : uint8
  * the file has left. OutMoreMayPass says whether a longer start could pass, so whether reading on makes sense: the walk ran
  * out of Bytes and not of the file. Any other failure is the file's, however much of it was read.
  */
-[[nodiscard]] bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Walk, FString& Error, bool& OutMoreMayPass);
+[[nodiscard]] bool CheckPngChunks (
+	std::span<const uint8> Bytes,
+	uint64 FileBytes,
+	EPngWalk Walk,
+	FString& Error,
+	bool& OutMoreMayPass);
 // The same of a whole file.
 [[nodiscard]] bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error);
 
@@ -87,7 +99,10 @@ enum class EPngWalk : uint8
  * linear; the chain min(ComputeTextureMipCount, MaxTextureMips) long), its mean colour, then Options' cut. False for an
  * empty image.
  */
-[[nodiscard]] FRT_CORE_API bool BuildTextureMips (const STextureImage& Image, ETextureColorSpace Space, const STextureMipOptions& Options,
+[[nodiscard]] FRT_CORE_API bool BuildTextureMips (
+	const STextureImage& Image,
+	ETextureColorSpace Space,
+	const STextureMipOptions& Options,
 	STextureMips& Out);
 
 // The images DecodeTextureImage has decoded in this process (decision 31's `images decoded`). Any thread.

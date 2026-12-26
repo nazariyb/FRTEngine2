@@ -39,10 +39,14 @@ namespace
 {
 // ---- What compiles ----
 
-enum class EUnreflected : uint8 { A };
+enum class EUnreflected : uint8
+{
+	A
+};
 
 template <typename TRecord, typename M, typename TOut>
-concept CanGetTag = requires (const CAssetManager& Manager, M Field, TOut& Out) { Manager.GetTag<TRecord>(SAssetId64 {}, Field, Out); };
+concept CanGetTag =
+	requires (const CAssetManager& Manager, M Field, TOut& Out) { Manager.GetTag<TRecord>(SAssetId64 {}, Field, Out); };
 
 static_assert(CanGetTag<void, bool SWeapon::*, bool>);
 static_assert(CanGetTag<void, int32 SWeapon::*, int32>);
@@ -54,12 +58,18 @@ static_assert(CanGetTag<void, TAssetRef<SPart> SWeapon::*, SAssetId64>);
 static_assert(CanGetTag<void, TSoftAssetRef<SPart> SWeapon::*, SAssetId64>);
 static_assert(CanGetTag<SWeapon, int32 SWeapon::*, int32>);
 static_assert(!CanGetTag<void, int32 SWeapon::*, float>, "the field's own type");
-static_assert(!CanGetTag<void, TAssetRef<SPart> SWeapon::*, TAssetRef<SPart>>, "a reference reads as an id: nothing loads here");
+static_assert(
+	!CanGetTag<void, TAssetRef<SPart> SWeapon::*, TAssetRef<SPart>>,
+	"a reference reads as an id: nothing loads here");
 static_assert(!CanGetTag<void, TArray<FString> SWeapon::*, TArray<FString>>, "a multi-value field");
 static_assert(!CanGetTag<void, TArray<FString> SWeapon::*, FString>, "a multi-value field");
-static_assert(!CanGetTag<void, test::manager::EWeaponSlot SWeapon::*, test::manager::EWeaponSlot>, "a set of flags: a multi-value field");
+static_assert(
+	!CanGetTag<void, test::manager::EWeaponSlot SWeapon::*, test::manager::EWeaponSlot>,
+	"a set of flags: a multi-value field");
 static_assert(CanGetTag<void, int8 SWeapon::*, int8> && CanGetTag<void, uint64 SWeapon::*, uint64>, "every integer");
-static_assert(!CanGetTag<void, EUnreflected SWeapon::*, EUnreflected>, "no reflected field is of an enum that is not reflected");
+static_assert(
+	!CanGetTag<void, EUnreflected SWeapon::*, EUnreflected>,
+	"no reflected field is of an enum that is not reflected");
 static_assert(!CanGetTag<void, long double SWeapon::*, long double>, "nor a long double");
 static_assert(!CanGetTag<void, TSoftRowRef<SAmmoRow> SWeapon::*, SRowKey>, "a row reference");
 static_assert(!CanGetTag<void, test::manager::SSkin SWeapon::*, test::manager::SSkin>, "a struct");
@@ -73,12 +83,17 @@ concept CanRegisterTransient = requires (CAssetManager& Manager, T&& Payload)
 
 static_assert(CanRegisterTransient<SWeapon>);
 static_assert(CanRegisterTransient<graphics::SMaterial>);
-static_assert(!CanRegisterTransient<SWeapon&> && !CanRegisterTransient<const SWeapon&>, "moved from, so the caller moves");
+static_assert(
+	!CanRegisterTransient<SWeapon&> && !CanRegisterTransient<const SWeapon&>,
+	"moved from, so the caller moves");
 static_assert(!CanRegisterTransient<const SWeapon>);
-static_assert(!CanRegisterTransient<graphics::SMesh> && !CanRegisterTransient<graphics::SRenderModel>, "SRenderModel::FromMesh");
+static_assert(
+	!CanRegisterTransient<graphics::SMesh> && !CanRegisterTransient<graphics::SRenderModel>,
+	"SRenderModel::FromMesh");
 static_assert(!CanRegisterTransient<graphics::SMaterialData>, "the payload is SMaterial");
 static_assert(!CanRegisterTransient<TDataTable<SAmmoRow>>, "a table is no document of one value");
 static_assert(!CanRegisterTransient<int32> && !CanRegisterTransient<FString>);
+
 
 // A manager over the fake catalog, without a build provider.
 class CManagerWorld
@@ -93,6 +108,7 @@ public:
 	CStreamableTestWorld World;
 	CAssetManager Manager;
 };
+
 
 FString ToText (const SPrimaryAssetId& Id)
 {
@@ -157,7 +173,8 @@ TEST(AssetManagerApiTest, GetPrimaryAssetIdsListsAnAliasByFoldedName)
 
 	std::vector<SPrimaryAssetId> ids { SPrimaryAssetId {} };
 	world.Manager.GetPrimaryAssetIds("apitest.WEAPON", ids);
-	EXPECT_EQ(ToTexts(ids), (std::vector<FString> { "ApiTest.Weapon:Bow", "ApiTest.Weapon:Rifle", "ApiTest.Weapon:sword" }));
+	EXPECT_EQ(
+		ToTexts(ids), (std::vector<FString> { "ApiTest.Weapon:Bow", "ApiTest.Weapon:Rifle", "ApiTest.Weapon:sword" }));
 	world.Manager.GetPrimaryAssetIds("ApiTest.NoSuchAlias", ids);
 	EXPECT_TRUE(ids.empty()) << "replaced, not appended to";
 }

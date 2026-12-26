@@ -53,7 +53,7 @@ void CRayCounters::Init (graphics::rhi::CDevice& Device, uint32 InFrameCount)
 {
 	frt_assert(InFrameCount > 0u);
 	FrameCount = InFrameCount;
-	CurrentFrame = FrameCount - 1u; // first BeginFrame wraps to 0
+	CurrentFrame = FrameCount - 1u;   // first BeginFrame wraps to 0
 	bWarmedUp = false;
 
 	// The counter buffer first. CreateBuffer allocates its UAV slot and writes the raw view over the bytes asked for

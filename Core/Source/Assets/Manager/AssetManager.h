@@ -44,6 +44,7 @@ namespace frt::assets
 {
 class ICatalog;
 
+
 /**
  * What the stage builds the front door over. Catalog and Streamable outlive it. IsPipelineIdle (dev, optional): the
  * registry's initial scan is done and the watcher queue is empty - IsIdle's dev half (§8.10); null: always idle.
@@ -53,8 +54,9 @@ struct SAssetManagerDesc
 	const ICatalog* Catalog = nullptr;
 	CStreamableManager* Streamable = nullptr;
 	void* PipelineUser = nullptr;
-	bool (*IsPipelineIdle) (void* User) = nullptr;
+	bool (*IsPipelineIdle)(void* User) = nullptr;
 };
+
 
 class FRT_CORE_API CAssetManager final
 {
@@ -86,6 +88,7 @@ public:
 	// The same over the rows of the tables whose row type has meta::CookRowTags, ordered by the order key, the table's id,
 	// then the row's. A query of assets does not compile here.
 	uint32 QueryRows (const SAssetQuery& Query, std::vector<SRowKey>& Out, SDiagnostic* OutError = nullptr) const;
+
 	/**
 	 * The cooked tag of the reflected field Field of asset Id, without loading it: `GetTag(Id, &SWeapon::Damage, Out)`, or
 	 * `GetTag<SWeapon>(Id, &SItem::Price, Out)` for a field of a base. Out is the field's own type - a bool, a number, a
@@ -115,22 +118,35 @@ public:
 	 * a module barrier, is not complete before it has been expanded. At Normal and below it waits while a pool it needs is over
 	 * its budget: a caller about to wait asks for High. A plain asset is loaded by CStreamableManager::Request or a load set.
 	 */
-	CStreamableHandle LoadPrimary (const SPrimaryAssetId& Id, std::initializer_list<FStringView> Bundles = {},
-		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());
-	CStreamableHandle LoadPrimary (SAssetId64 Id, std::initializer_list<FStringView> Bundles = {},
-		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());
+	CStreamableHandle LoadPrimary (
+		const SPrimaryAssetId& Id,
+		std::initializer_list<FStringView> Bundles = {},
+		ELoadPriority Priority = ELoadPriority::Normal,
+		std::source_location Where = std::source_location::current());
+	CStreamableHandle LoadPrimary (
+		SAssetId64 Id,
+		std::initializer_list<FStringView> Bundles = {},
+		ELoadPriority Priority = ELoadPriority::Normal,
+		std::source_location Where = std::source_location::current());
 	// The same for several assets, of one type or of many: entries 0 to n - 1 are Ids in order - a null, unknown or non-primary
 	// one as a failed entry, a repeated one at each of its places - and the bundles' members follow, each once.
-	CStreamableHandle LoadPrimaries (std::span<const SAssetId64> Ids, std::initializer_list<FStringView> Bundles,
-		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());
+	CStreamableHandle LoadPrimaries (
+		std::span<const SAssetId64> Ids,
+		std::initializer_list<FStringView> Bundles,
+		ELoadPriority Priority = ELoadPriority::Normal,
+		std::source_location Where = std::source_location::current());
 	// One request for what Query answers, in its order. The query runs once, when the request resolves: assets that match
 	// later are not added. Nothing found is a completed handle; a query that does not compile is one with a failure
 	// (COOK004 when a package lacks what it names).
 	// One that ran while the game's module was missing, its new build not loaded, runs again when a build loads.
-	CStreamableHandle LoadByQuery (const SAssetQuery& Query, ELoadPriority Priority = ELoadPriority::Normal,
+	CStreamableHandle LoadByQuery (
+		const SAssetQuery& Query,
+		ELoadPriority Priority = ELoadPriority::Normal,
 		std::source_location Where = std::source_location::current());
 	// One request for the tables of these rows, each table once, in the order they first appear.
-	CStreamableHandle LoadRows (std::span<const SRowKey> Rows, ELoadPriority Priority = ELoadPriority::Normal,
+	CStreamableHandle LoadRows (
+		std::span<const SRowKey> Rows,
+		ELoadPriority Priority = ELoadPriority::Normal,
 		std::source_location Where = std::source_location::current());
 	/**
 	 * Makes Request, a request of LoadPrimary or LoadPrimaries, one for its bundles with Add added and then Remove taken
@@ -140,7 +156,10 @@ public:
 	 * once, when the request next completes. No difference: nothing happens. Any other handle - of a plain request, a query
 	 * or a combined one, empty, released or cancelled - is refused with one error and stays as it is.
 	 */
-	void ChangeBundles (CStreamableHandle& Request, std::initializer_list<FStringView> Add, std::initializer_list<FStringView> Remove);
+	void ChangeBundles (
+		CStreamableHandle& Request,
+		std::initializer_list<FStringView> Add,
+		std::initializer_list<FStringView> Remove);
 
 	// Explicit, accounted synchronous loads (§8.11): the payload when Ready, the Failed placeholder after a failure;
 	// empty when the reference does not resolve or names another type.
@@ -149,26 +168,25 @@ public:
 	{
 		return TAssetPtr<T>::FromSlot(LoadNowSlot(Ref, Where));
 	}
+
 	template <typename T>
 	TAssetPtr<T> LoadNow (FStringView Text, std::source_location Where = std::source_location::current())
 	{
 		return TAssetPtr<T>::FromSlot(LoadNowSlot(Text, Where));
 	}
+
 	// Resident (Ready or Cached) only; no I/O.
 	template <typename T>
-	TAssetPtr<T> TryGet (SAssetRefConst Ref) const
-	{
-		return TAssetPtr<T>::FromSlot(TryGetSlot(Ref));
-	}
+	TAssetPtr<T> TryGet (SAssetRefConst Ref) const { return TAssetPtr<T>::FromSlot(TryGetSlot(Ref)); }
 	// The same by primary name: Resolve, then TryGet. Empty when the name resolves to nothing or its asset is not resident.
 	template <typename T>
-	TAssetPtr<T> TryGet (const SPrimaryAssetId& Id) const
-	{
-		return TAssetPtr<T>::FromSlot(TryGetSlot(Id));
-	}
+	TAssetPtr<T> TryGet (const SPrimaryAssetId& Id) const { return TAssetPtr<T>::FromSlot(TryGetSlot(Id)); }
 	// A Raw asset's bytes (fonts, JSON): LoadNow, a copy into Out, the release (the slot drops to the soft cache). False,
 	// Out empty, when it does not resolve, failed or is not frt.Raw.
-	bool ReadRaw (SAssetRefConst Ref, std::vector<uint8>& Out, std::source_location Where = std::source_location::current());
+	bool ReadRaw (
+		SAssetRefConst Ref,
+		std::vector<uint8>& Out,
+		std::source_location Where = std::source_location::current());
 
 	/**
 	 * An asset made at run time (§8.14): Payload - a value of a reflected DataAsset type, or a graphics::SMaterial - as a slot
@@ -191,7 +209,10 @@ public:
 	 */
 	template <typename T>
 		requires (!std::is_reference_v<T> && !std::is_const_v<T>) && CTransientPayload<T>
-	TAssetPtr<T> RegisterTransient (T&& Payload, const SDerivedIdentity& Identity, std::source_location Where = std::source_location::current())
+	TAssetPtr<T> RegisterTransient (
+		T&& Payload,
+		const SDerivedIdentity& Identity,
+		std::source_location Where = std::source_location::current())
 	{
 		return RegisterTransientPayload(reflect::TTypeTraits<T>::Name, &Payload, Identity, Where).template Get<T>();
 	}
@@ -205,7 +226,11 @@ public:
 	bool GetTagValue (SAssetId64 Id, FStringView TypeName, FStringView Key, STagValue& Out) const;
 	// Payload: an object of the C++ type whose reflected name is TypeName, which the call may move from. A completed request
 	// that holds the slot, or an empty handle when nothing was registered.
-	CStreamableHandle RegisterTransientPayload (FStringView TypeName, void* Payload, const SDerivedIdentity& Identity, std::source_location Where);
+	CStreamableHandle RegisterTransientPayload (
+		FStringView TypeName,
+		void* Payload,
+		const SDerivedIdentity& Identity,
+		std::source_location Where);
 
 	// ---- Mechanism and audit ----
 	[[nodiscard]] CStreamableManager& GetStreamableManager ();

@@ -64,6 +64,7 @@ struct SNoteRow
 };
 }
 
+
 FRT_DECLARE_TYPE(dataview::SNoteRow, "DataViewTest.NoteRow");
 FRT_REFLECT_STRUCT(dataview::SNoteRow, meta::TableRow)
 	FRT_FIELD(Damage)
@@ -81,6 +82,7 @@ struct SReservedItem
 	int32 Label = 0;
 };
 
+
 // One stable name, two definitions (a module reloaded with another C++ default for a slow field).
 struct SSlowBefore
 {
@@ -88,12 +90,14 @@ struct SSlowBefore
 	FString Notes = FString("before");
 };
 
+
 struct SSlowAfter
 {
 	int32 Damage = 1;
 	FString Notes = FString("after");
 };
 }
+
 
 FRT_DECLARE_TYPE(dataview::SReservedItem, "DataViewTest.ReservedItem");
 FRT_REFLECT_STRUCT(dataview::SReservedItem, meta::DataAsset)
@@ -118,7 +122,12 @@ namespace
 {
 bool Settle (jobs::CWorkerPool& Pool, CAssetRegistry& Registry)
 {
-	return test::WaitUntil([&] { Pool.PumpCompletions(); Registry.Pump(); return Registry.IsIdle(); }, std::chrono::seconds(60));
+	return test::WaitUntil([&]
+	{
+		Pool.PumpCompletions();
+		Registry.Pump();
+		return Registry.IsIdle();
+	}, std::chrono::seconds(60));
 }
 
 std::vector<FString> ColumnKeys (const std::vector<SDataColumn>& Columns)
@@ -133,7 +142,9 @@ std::vector<FString> ColumnKeys (const std::vector<SDataColumn>& Columns)
 
 bool HasColumn (const std::vector<SDataColumn>& Columns, FStringView Key, EDataColumnKind Kind)
 {
-	return std::any_of(Columns.begin(), Columns.end(), [&] (const SDataColumn& Column) { return Column.Key.View() == Key && Column.Kind == Kind; });
+	return std::any_of(
+		Columns.begin(), Columns.end(),
+		[&] (const SDataColumn& Column) { return Column.Key.View() == Key && Column.Kind == Kind; });
 }
 
 FString Join (const std::vector<FString>& Keys)
@@ -255,7 +266,8 @@ TEST(DataViewTest, AColumnSpelledLikeAReservedQueryWordFiltersLikeAnyOther)
 	view.SetQuery("type:DataViewTest.ReservedItem");
 	ASSERT_TRUE(view.Update(store.Live()));
 	ASSERT_EQ(view.GetMatched(), 4u) << view.GetError().CStr();
-	ASSERT_TRUE(view.FindColumn("Type") && view.FindColumn("Order") && view.FindColumn("Label")) << Join(ColumnKeys(view.GetColumns())).CStr();
+	ASSERT_TRUE(view.FindColumn("Type") && view.FindColumn("Order") && view.FindColumn("Label"))
+		<< Join(ColumnKeys(view.GetColumns())).CStr();
 
 	view.SetColumnFilter("Type", ">=2");
 	ASSERT_TRUE(view.Update(store.Live()));
@@ -272,11 +284,13 @@ TEST(DataViewTest, AColumnSpelledLikeAReservedQueryWordFiltersLikeAnyOther)
 	ASSERT_TRUE(view.Update(store.Live()));
 	EXPECT_TRUE(view.GetError().IsEmpty()) << view.GetError().CStr();
 	ASSERT_EQ(view.GetMatched(), 2u) << "Label in (1), not a label: term";
-	EXPECT_EQ(view.FormatCell(store.Live(), 0u, *view.FindColumn("$Name")), FString("Item3")) << "sorted by Order, descending";
+	EXPECT_EQ(view.FormatCell(store.Live(), 0u, *view.FindColumn("$Name")), FString("Item3"))
+		<< "sorted by Order, descending";
 
 	view.SetColumnFilter("Label", "in (1) extra");
 	ASSERT_TRUE(view.Update(store.Live()));
-	EXPECT_TRUE(view.GetError().View().Contains("Label")) << "the filter that is not one comparison is named: " << view.GetError().CStr();
+	EXPECT_TRUE(view.GetError().View().Contains("Label"))
+		<< "the filter that is not one comparison is named: " << view.GetError().CStr();
 }
 
 TEST(DataViewTest, SavedViewsRoundTripThroughTheirCanonicalYaml)
@@ -286,7 +300,11 @@ TEST(DataViewTest, SavedViewsRoundTripThroughTheirCanonicalYaml)
 	ammo.Query = "rows type:TestGame.AmmoRow";
 	ammo.Columns = { "Notes" };
 	// Filters are written by column, `$`-columns first (the canonical emitter's rule), and read back in that order.
-	ammo.Filters = { SDataColumnFilter { "$Name", "Rifle: \"x\"" }, SDataColumnFilter { "Caliber", "5.56" }, SDataColumnFilter { "Damage", ">=10" } };
+	ammo.Filters = {
+		SDataColumnFilter { "$Name", "Rifle: \"x\"" },
+		SDataColumnFilter { "Caliber", "5.56" },
+		SDataColumnFilter { "Damage", ">=10" }
+	};
 	ammo.SortColumn = "Damage";
 	ammo.bDescending = true;
 	SDataViewSettings textures;
@@ -472,9 +490,11 @@ TEST(DataViewTest, AComputedColumnOfATagsPendingRecordSaysPending)
 	ASSERT_EQ(view.GetMatched(), 2u) << view.GetError().CStr();
 	ASSERT_TRUE(view.FindColumn("SlotCount").has_value()) << Join(ColumnKeys(view.GetColumns())).CStr();
 	EXPECT_EQ(CellOf(view, store.Live(), "Pending", "SlotCount"), FString(CDataView::PendingText));
-	EXPECT_EQ(CellOf(view, store.Live(), "Pending", "Weight"), FString("4")) << "a column gathered on the worker is shown";
+	EXPECT_EQ(CellOf(view, store.Live(), "Pending", "Weight"), FString("4"))
+		<< "a column gathered on the worker is shown";
 	EXPECT_EQ(CellOf(view, store.Live(), "Done", "SlotCount"), FString("3"));
-	EXPECT_TRUE(HasAnyFlags(view.GetRowFlags(store.Live(), 1u), ERecordFlags::TagsPending)) << "rows sort by path: Done, Pending";
+	EXPECT_TRUE(HasAnyFlags(view.GetRowFlags(store.Live(), 1u), ERecordFlags::TagsPending))
+		<< "rows sort by path: Done, Pending";
 }
 
 TEST(DataViewTest, ANotSearchableFieldIsReadFromTheCachedTreesAndCounted)
@@ -507,19 +527,27 @@ TEST(DataViewTest, ANotSearchableFieldIsReadFromTheCachedTreesAndCounted)
 	ASSERT_EQ(view.GetMatched(), 2u) << view.GetError().CStr();
 	EXPECT_FALSE(view.FindColumn("Secret").has_value()) << "NotSearchable: not a column until asked for";
 	EXPECT_TRUE(view.FindColumn("Damage").has_value());
-	ASSERT_TRUE(HasColumn(view.GetOptionalColumns(), "Secret", EDataColumnKind::Slow)) << Join(ColumnKeys(view.GetOptionalColumns())).CStr();
+	ASSERT_TRUE(HasColumn(view.GetOptionalColumns(), "Secret", EDataColumnKind::Slow))
+		<< Join(ColumnKeys(view.GetOptionalColumns())).CStr();
 
 	const uint64 parses = reflect::GetYamlParseCount();
 	view.ShowColumn("Secret", true);
 	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
 	ASSERT_TRUE(view.FindColumn("Secret").has_value());
 	EXPECT_EQ(view.GetColumns().back().Kind, EDataColumnKind::Slow);
-	EXPECT_EQ(CellOf(view, registry.Live(), "Alpha", "Secret"), FString(CDataView::LoadingText)) << "read on a worker: not there yet";
+	EXPECT_EQ(CellOf(view, registry.Live(), "Alpha", "Secret"), FString(CDataView::LoadingText))
+		<< "read on a worker: not there yet";
 	DrawAll(view, registry.Live());
-	EXPECT_EQ(view.GetStats().SlowInFlight + view.GetStats().SlowFilesRead, 2u) << "one read per document, however often its cells are drawn";
-	ASSERT_TRUE(test::WaitUntil([&] { view.Update(registry.Live(), &registry.GetMounts()); return view.GetStats().SlowInFlight == 0u; }));
+	EXPECT_EQ(view.GetStats().SlowInFlight + view.GetStats().SlowFilesRead, 2u)
+		<< "one read per document, however often its cells are drawn";
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		view.Update(registry.Live(), &registry.GetMounts());
+		return view.GetStats().SlowInFlight == 0u;
+	}));
 	EXPECT_EQ(CellOf(view, registry.Live(), "Alpha", "Secret"), FString("42"));
-	EXPECT_EQ(CellOf(view, registry.Live(), "Beta", "Secret"), FString("7")) << "absent from the document: the C++ default";
+	EXPECT_EQ(CellOf(view, registry.Live(), "Beta", "Secret"), FString("7"))
+		<< "absent from the document: the C++ default";
 	const SDataViewStats stats = view.GetStats();
 	EXPECT_EQ(stats.SlowFilesRead, 2u);
 	EXPECT_EQ(stats.SlowFromCache, 2u) << "the binary trees the Analyze put in the DDC";
@@ -552,9 +580,11 @@ TEST(DataViewTest, ASlowCellOfARowTakesTheTablesDefaultsOverTheCppDefault)
 	const test::rules::CRulesTree tree("Рядки з нотатками");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
-	tree.WriteProjectContent("Data/Notes.frt",
+	tree.WriteProjectContent(
+		"Data/Notes.frt",
 		"$type: frt.DataTable\n$rowType: DataViewTest.NoteRow\nDefaults:\n  Notes: from defaults\nRows:\n  Own: { Notes: own text }\n  Inherits: { Damage: 2 }\n");
-	tree.WriteProjectContent("Data/Plain.frt", "$type: frt.DataTable\n$rowType: DataViewTest.NoteRow\nRows:\n  Bare: { Damage: 3 }\n");
+	tree.WriteProjectContent(
+		"Data/Plain.frt", "$type: frt.DataTable\n$rowType: DataViewTest.NoteRow\nRows:\n  Bare: { Damage: 3 }\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
@@ -569,7 +599,9 @@ TEST(DataViewTest, ASlowCellOfARowTakesTheTablesDefaultsOverTheCppDefault)
 	view.ShowColumn("Notes", true);
 	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
 	ASSERT_EQ(view.GetMatched(), 3u) << view.GetError().CStr();
-	EXPECT_EQ(ColumnKeys(view.GetColumns()), (std::vector<FString> { "$Name", "$Path", "$Problems", "$Referencers", "Damage", "Notes" }));
+	EXPECT_EQ(
+		ColumnKeys(view.GetColumns()),
+		(std::vector<FString> { "$Name", "$Path", "$Problems", "$Referencers", "Damage", "Notes" }));
 	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Notes"), FString("own text"));
 	EXPECT_EQ(CellOf(view, registry.Live(), "Inherits", "Notes"), FString("from defaults"));
 	EXPECT_EQ(CellOf(view, registry.Live(), "Bare", "Notes"), FString("none"));
@@ -595,7 +627,8 @@ TEST(DataViewTest, ACsvTablesRowsReadTheirSlowCellsFromTheTreeItsImporterCached)
 	ASSERT_TRUE(types.IsRegistered());
 	const test::rules::CRulesTree tree("Нотатки в CSV");
 	tree.WriteEngineRules("FormatVersion: 1\n");
-	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DataViewTest.NoteRow } }\n");
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DataViewTest.NoteRow } }\n");
 	tree.WriteProjectContent("Data/Notes.csv", "Key,Damage,Notes\nOwn,2,own text\nBare,3,\n");
 	CDerivedDataCache ddc;
 	FString error;
@@ -614,12 +647,17 @@ TEST(DataViewTest, ACsvTablesRowsReadTheirSlowCellsFromTheTreeItsImporterCached)
 	view.SetQuery("rows type:DataViewTest.NoteRow");
 	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
 	ASSERT_EQ(view.GetMatched(), 2u) << view.GetError().CStr();
-	ASSERT_TRUE(HasColumn(view.GetOptionalColumns(), "Notes", EDataColumnKind::Slow)) << Join(ColumnKeys(view.GetOptionalColumns())).CStr();
+	ASSERT_TRUE(HasColumn(view.GetOptionalColumns(), "Notes", EDataColumnKind::Slow))
+		<< Join(ColumnKeys(view.GetOptionalColumns())).CStr();
 	const uint64 parses = reflect::GetYamlParseCount();
 	view.ShowColumn("Notes", true);
 	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
 	DrawAll(view, registry.Live());
-	ASSERT_TRUE(test::WaitUntil([&] { view.Update(registry.Live(), &registry.GetMounts()); return view.GetStats().SlowInFlight == 0u; }));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		view.Update(registry.Live(), &registry.GetMounts());
+		return view.GetStats().SlowInFlight == 0u;
+	}));
 	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Notes"), FString("own text"));
 	EXPECT_EQ(CellOf(view, registry.Live(), "Bare", "Notes"), FString("none")) << "an empty cell: the C++ default";
 	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Damage"), FString("2"));
@@ -651,7 +689,8 @@ TEST(DataViewTest, ACsvTableWhoseTreeLeftTheDdcIsAnalyzedAgainAndShowsItsSlowCel
 	ASSERT_TRUE(types.IsRegistered());
 	const test::rules::CRulesTree tree("Нотатки після прибирання");
 	tree.WriteEngineRules("FormatVersion: 1\n");
-	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DataViewTest.NoteRow } }\n");
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DataViewTest.NoteRow } }\n");
 	tree.WriteProjectContent("Data/Notes.csv", "Key,Damage,Notes\nOwn,2,own text\nBare,3,\n");
 	CDerivedDataCache ddc;
 	FString error;
@@ -671,7 +710,11 @@ TEST(DataViewTest, ACsvTableWhoseTreeLeftTheDdcIsAnalyzedAgainAndShowsItsSlowCel
 	{
 		ASSERT_TRUE(View.Update(registry.Live(), &registry.GetMounts()));
 		DrawAll(View, registry.Live());
-		ASSERT_TRUE(test::WaitUntil([&] { View.Update(registry.Live(), &registry.GetMounts()); return View.GetStats().SlowInFlight == 0u; }));
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			View.Update(registry.Live(), &registry.GetMounts());
+			return View.GetStats().SlowInFlight == 0u;
+		}));
 	};
 
 	CDataView unable(&ddc, &pool);
@@ -691,18 +734,19 @@ TEST(DataViewTest, ACsvTableWhoseTreeLeftTheDdcIsAnalyzedAgainAndShowsItsSlowCel
 	view.SetQuery("rows type:DataViewTest.NoteRow");
 	view.ShowColumn("Notes", true);
 	readAll(view);
-	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Notes"), FString(CDataView::LoadingText)) << "the table is being analyzed again";
+	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Notes"), FString(CDataView::LoadingText))
+		<< "the table is being analyzed again";
 	EXPECT_EQ(CellOf(view, registry.Live(), "Bare", "Notes"), FString(CDataView::LoadingText));
 	EXPECT_EQ(asked, 1u) << "once per table, however many rows and draws";
 
 	EXPECT_TRUE(Settle(pool, registry));
 	EXPECT_TRUE(test::WaitUntil([&]
-		{
-			pool.PumpCompletions();
-			view.Update(registry.Live(), &registry.GetMounts());
-			DrawAll(view, registry.Live());
-			return CellOf(view, registry.Live(), "Own", "Notes") == FString("own text");
-		})) << CellOf(view, registry.Live(), "Own", "Notes").CStr();
+	{
+		pool.PumpCompletions();
+		view.Update(registry.Live(), &registry.GetMounts());
+		DrawAll(view, registry.Live());
+		return CellOf(view, registry.Live(), "Own", "Notes") == FString("own text");
+	})) << CellOf(view, registry.Live(), "Own", "Notes").CStr();
 	EXPECT_EQ(CellOf(view, registry.Live(), "Bare", "Notes"), FString("none"));
 	EXPECT_EQ(asked, 1u);
 	EXPECT_EQ(view.GetStats().SlowParsed, 0u) << "a CSV is never parsed as YAML";
@@ -740,8 +784,10 @@ TEST(DataViewTest, ATreeTheCacheCannotHoldIsReadOnceAndShown)
 	{
 		view.Update(registry.Live(), &registry.GetMounts());
 		DrawAll(view, registry.Live());
-		return CellOf(view, registry.Live(), "Alpha", "Secret") == FString("42") && CellOf(view, registry.Live(), "Beta", "Secret") == FString("7");
-	}, std::chrono::seconds(30))) << "a tree the LRU does not hold is shown: " << CellOf(view, registry.Live(), "Alpha", "Secret").CStr();
+		return CellOf(view, registry.Live(), "Alpha", "Secret") == FString("42")
+			&& CellOf(view, registry.Live(), "Beta", "Secret") == FString("7");
+	}, std::chrono::seconds(30)))
+		<< "a tree the LRU does not hold is shown: " << CellOf(view, registry.Live(), "Alpha", "Secret").CStr();
 	for (int frame = 0; frame < 20; ++frame)
 	{
 		view.Update(registry.Live(), &registry.GetMounts());
@@ -860,9 +906,12 @@ using namespace frt::test_game;
 {
 	std::error_code ec;
 	const std::filesystem::path file = GetModuleFile(GetTestBinariesDir(), ModuleName);
-	return std::filesystem::is_regular_file(file, ec) ? ::testing::AssertionSuccess()
-		: (::testing::AssertionFailure() << FString::FromPath(file).CStr() << " is not built: build Core-TestGame (it builds with Core-Test)");
+	return std::filesystem::is_regular_file(file, ec)
+		? ::testing::AssertionSuccess()
+		: (::testing::AssertionFailure() << FString::FromPath(file).CStr()
+			<< " is not built: build Core-TestGame (it builds with Core-Test)");
 }
+
 
 // Core-TestGame loaded through CGameModule as the engine loads a game, with its own pool.
 struct SGame
@@ -895,20 +944,29 @@ struct SGame
 	CGameModule Module;
 };
 
+
 void WriteGameFixture (const test::rules::CRulesTree& Tree)
 {
 	Tree.WriteEngineRules("FormatVersion: 1\n");
 	Tree.WriteProjectRules("FormatVersion: 1\n");
 	const FString ammo = MakeProvisionalGuid("/Project/Data/Ammo.frt").ToString();
 	const FString rifle = MakeProvisionalGuid("/Project/Weapons/Rifle.frt").ToString();
-	Tree.WriteProjectContent("Weapons/Rifle.frt", FString::Format(
-		"$type: TestGame.Weapon\n$version: 2\nDamage: 12\nDamageType: Fire\nSpareAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo).View());
-	Tree.WriteProjectContent("Data/Ammo.frt",
+	Tree.WriteProjectContent(
+		"Weapons/Rifle.frt",
+		FString::Format(
+			"$type: TestGame.Weapon\n$version: 2\nDamage: 12\nDamageType: Fire\nSpareAmmo: {{ $asset: {}, row: Rifle556 }}\n",
+			ammo).View());
+	Tree.WriteProjectContent(
+		"Data/Ammo.frt",
 		"$type: frt.DataTable\n$rowType: TestGame.AmmoRow\nRows:\n  Rifle556: { Damage: 9, Caliber: \"5.56\" }\n  Pistol9: { Speed: 250 }\n");
-	Tree.WriteProjectContent("Gadgets/Grapple.frt", FString::Format(
-		"$type: TestGame.Gadget\nCharges: 5\nWeapon: {{ $asset: {}, path: /Project/Weapons/Rifle.frt }}\n", rifle).View());
+	Tree.WriteProjectContent(
+		"Gadgets/Grapple.frt",
+		FString::Format(
+			"$type: TestGame.Gadget\nCharges: 5\nWeapon: {{ $asset: {}, path: /Project/Weapons/Rifle.frt }}\n", rifle)
+			.View());
 }
 }
+
 
 TEST(DataViewTest, TheRowsOfATestGameRowTypeShowItsFieldsAsColumnsAndPivot)
 {
@@ -930,7 +988,9 @@ TEST(DataViewTest, TheRowsOfATestGameRowTypeShowItsFieldsAsColumnsAndPivot)
 	view.SetQuery("rows type:TestGame.AmmoRow");
 	ASSERT_TRUE(view.Update(live, &registry.GetMounts()));
 	ASSERT_EQ(view.GetMatched(), 2u) << view.GetError().CStr();
-	EXPECT_EQ(ColumnKeys(view.GetColumns()), (std::vector<FString> { "$Name", "$Path", "$Problems", "$Referencers", "Damage", "Speed", "Caliber" }));
+	EXPECT_EQ(
+		ColumnKeys(view.GetColumns()),
+		(std::vector<FString> { "$Name", "$Path", "$Problems", "$Referencers", "Damage", "Speed", "Caliber" }));
 	EXPECT_EQ(CellOf(view, live, "Rifle556", "Damage"), FString("9"));
 	EXPECT_EQ(CellOf(view, live, "Pistol9", "Damage"), FString("10")) << "the C++ default";
 	EXPECT_EQ(CellOf(view, live, "Pistol9", "Speed"), FString("250"));
@@ -946,7 +1006,8 @@ TEST(DataViewTest, TheRowsOfATestGameRowTypeShowItsFieldsAsColumnsAndPivot)
 	view.SetColumnFilter("Damage", ">=abc");
 	ASSERT_TRUE(view.Update(live, &registry.GetMounts()));
 	EXPECT_FALSE(view.GetError().IsEmpty()) << "an integer column compared with text";
-	EXPECT_TRUE(view.FindColumn("Damage").has_value()) << "the columns stay, so the filter can be fixed where it was typed";
+	EXPECT_TRUE(view.FindColumn("Damage").has_value())
+		<< "the columns stay, so the filter can be fixed where it was typed";
 	view.SetColumnFilter("Damage", "");
 	view.SetSort("Damage", false);
 	ASSERT_TRUE(view.Update(live, &registry.GetMounts()));
@@ -1020,7 +1081,8 @@ TEST(DataViewTest, TheColumnSetIsResolvedAgainAfterABaseToFieldReload)
 	// The field variant adds a searchable Weight to TestGame.Weapon: the barrier moves the pool epoch, and the view
 	// resolves its layout again, then shows the new column once the registry has gathered the type again.
 	ASSERT_TRUE(game.Load("field"));
-	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts())) << "the epoch moved: the view runs again before any commit";
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()))
+		<< "the epoch moved: the view runs again before any commit";
 	EXPECT_EQ(view.GetStats().LayoutResolves, resolves + 1u);
 	ASSERT_TRUE(Settle(game.Pool, registry));
 	view.Update(registry.Live(), &registry.GetMounts());
@@ -1045,6 +1107,7 @@ TEST(DataViewTest, TheColumnSetIsResolvedAgainAfterABaseToFieldReload)
 
 // ---- The frame cost of a large result (§12.2: "virtualized rows (500k-row result: frame cost reported)") ----
 
+
 namespace
 {
 // Generates Spec into a store and measures what the panel does: the first run (compile, run, partial sort of the first
@@ -1059,7 +1122,10 @@ void MeasureLargeResult (const query_bench::SGeneratorSpec& Spec, FStringView La
 	ASSERT_TRUE(report.bRealRows);
 	const CRegistryView& live = store.Live();
 	constexpr uint32 VisibleRows = 40u;
-	const auto milliseconds = [] (uint64 Start) { return platform::TimestampToSeconds(platform::ReadTimestamp() - Start) * 1000.0; };
+	const auto milliseconds = [] (uint64 Start)
+	{
+		return platform::TimestampToSeconds(platform::ReadTimestamp() - Start) * 1000.0;
+	};
 
 	CDataView view;
 	view.SetQuery("rows type:Bench.Row");
@@ -1098,9 +1164,11 @@ void MeasureLargeResult (const query_bench::SGeneratorSpec& Spec, FStringView La
 	ASSERT_TRUE(view.Update(live));
 	const double sort = milliseconds(start);
 	const double sortedFrame = drawFrame(0u);
-	std::printf("[ DataView ] %.*s: %u rows - first run %.2f ms, a frame of %u visible rows %.3f ms; scroll to row %u %.2f ms "
-		"(frame %.3f ms); sort by VertexCount %.2f ms (frame %.3f ms)\n", static_cast<int>(Label.Len()), Label.GetData(), report.Rows,
-		firstRun, VisibleRows, topFrame, middle, scroll, middleFrame, sort, sortedFrame);
+	std::printf(
+		"[ DataView ] %.*s: %u rows - first run %.2f ms, a frame of %u visible rows %.3f ms; scroll to row %u %.2f ms "
+		"(frame %.3f ms); sort by VertexCount %.2f ms (frame %.3f ms)\n",
+		static_cast<int>(Label.Len()), Label.GetData(), report.Rows, firstRun, VisibleRows, topFrame, middle, scroll,
+		middleFrame, sort, sortedFrame);
 	namespace bench = frt::assets::bench;
 	bench::ReportFigure("dataview", "DataViewFirstRunMs", firstRun, "ms", bench::SBudget {}, false);
 	bench::ReportFigure("dataview", "DataViewFrameMs", topFrame, "ms", bench::SBudget {}, false);
@@ -1108,6 +1176,7 @@ void MeasureLargeResult (const query_bench::SGeneratorSpec& Spec, FStringView La
 	bench::ReportFigure("dataview", "DataViewSortMs", sort, "ms", bench::SBudget {}, false);
 }
 }
+
 
 TEST(DataViewTest, ALargeResultCostsAPageToRunAndItsVisibleRowsToDraw)
 {

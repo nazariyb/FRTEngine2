@@ -61,8 +61,10 @@ constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 [[nodiscard]] bool IsHashedText (FStringView MountPath) noexcept
 {
 	const FStringView leaf = GetMountPathLeaf(MountPath);
-	return std::any_of(std::begin(HashedTextExtensions), std::end(HashedTextExtensions),
-		[&] (FStringLiteral Extension) { return leaf.Len() > Extension.Len() && leaf.EndsWith<ESearchCase::IgnoreCase>(Extension); });
+	return std::any_of(std::begin(HashedTextExtensions), std::end(HashedTextExtensions), [&] (FStringLiteral Extension)
+	{
+		return leaf.Len() > Extension.Len() && leaf.EndsWith<ESearchCase::IgnoreCase>(Extension);
+	});
 }
 
 [[nodiscard]] bool HasCrLf (FStringView Bytes) noexcept
@@ -91,6 +93,7 @@ constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 {
 	return Status.State != EVcsState::Untracked;
 }
+
 
 class CValidation
 {
@@ -134,12 +137,14 @@ public:
 		{
 			const FStringView subject = Diagnostic.Subject.IsEmpty() ? Subject : Diagnostic.Subject.View();
 			// A mount's own rule file is named by the mount root, which no staged content path is at or below.
-			const bool bStagedRules = Source == EProblemSource::Rules && IsInMountScope(subject) && IsStagedRuleMount(subject);
+			const bool bStagedRules =
+				Source == EProblemSource::Rules && IsInMountScope(subject) && IsStagedRuleMount(subject);
 			if (!IsInScope(subject) && !bStagedRules)
 			{
 				return;
 			}
-			if (Source == EProblemSource::Analyze && Diagnostic.Code == Type001 && !Options.MissingGameModule.IsEmpty() && IsWaitingForTypes(subject))
+			if (Source == EProblemSource::Analyze && Diagnostic.Code == Type001 && !Options.MissingGameModule.IsEmpty()
+				&& IsWaitingForTypes(subject))
 			{
 				unchecked.insert(FString(subject));
 				return;
@@ -149,7 +154,8 @@ public:
 		});
 		if (!Options.MissingGameModule.IsEmpty())
 		{
-			Own.push_back(MakeMissingGameModuleInfo(GetScopeRoot(), Options.MissingGameModule, static_cast<uint32>(unchecked.size())));
+			Own.push_back(MakeMissingGameModuleInfo(
+				GetScopeRoot(), Options.MissingGameModule, static_cast<uint32>(unchecked.size())));
 		}
 
 		std::vector<SPair> pairs;
@@ -178,7 +184,8 @@ public:
 					CheckTextureSpaces(file);
 					CheckModelMaterial(file);
 				}
-				if (GetsMeta(file.Class) && (file.MetaState == EMetaState::Paired || file.MetaState == EMetaState::Broken))
+				if (GetsMeta(file.Class)
+					&& (file.MetaState == EMetaState::Paired || file.MetaState == EMetaState::Broken))
 				{
 					AddPair(file, pairs);
 				}
@@ -237,12 +244,14 @@ private:
 		std::vector<FString> Labels;
 	};
 
+
 	struct SPair
 	{
 		MountId Mount = InvalidMountId;
-		FString Source;    // mount paths
+		FString Source;   // mount paths
 		FString Meta;
 	};
+
 
 	const CRegistryView& View;
 	const SValidateOptions& Options;
@@ -252,8 +261,8 @@ private:
 	std::vector<FString> FoldedPaths;
 	std::vector<SDiagnostic> Own;
 	std::vector<std::pair<std::filesystem::path, std::vector<FString>>> RootLedgers;   // MIG002: each owner root's recorded steps
-	std::map<SGuid, std::optional<ETextureColorSpace>> TextureSpaces;                   // MIG002: a texture's main space, once
-	TStringMap<SModelMaterials> ModelMaterials;                                         // MIG002: each model's Remap and labels, once
+	std::map<SGuid, std::optional<ETextureColorSpace>> TextureSpaces;                  // MIG002: a texture's main space, once
+	TStringMap<SModelMaterials> ModelMaterials;                                        // MIG002: each model's Remap and labels, once
 
 	[[nodiscard]] const SMount* MountOf (FStringView Subject) const noexcept
 	{
@@ -273,19 +282,19 @@ private:
 			return true;
 		}
 		const FString folded = FString(GetAssetOf(Subject)).FoldCase();
-		return std::any_of(FoldedPaths.begin(), FoldedPaths.end(), [&] (const FString& Path) { return IsMountPathAtOrBelow(folded, Path, true); });
+		return std::any_of(
+			FoldedPaths.begin(), FoldedPaths.end(),
+			[&] (const FString& Path) { return IsMountPathAtOrBelow(folded, Path, true); });
 	}
 
-	[[nodiscard]] bool IsInScope (FStringView Subject) const
-	{
-		return IsInMountScope(Subject) && IsInPaths(Subject);
-	}
+	[[nodiscard]] bool IsInScope (FStringView Subject) const { return IsInMountScope(Subject) && IsInPaths(Subject); }
 
 	// RootMountPath is one of Options.StagedRuleMounts (ASCII and Unicode case folded, as mount names are).
 	[[nodiscard]] bool IsStagedRuleMount (FStringView RootMountPath) const
 	{
 		const FString folded = FString(RootMountPath).FoldCase();
-		return std::any_of(Options.StagedRuleMounts.begin(), Options.StagedRuleMounts.end(),
+		return std::any_of(
+			Options.StagedRuleMounts.begin(), Options.StagedRuleMounts.end(),
 			[&] (const FString& Staged) { return FString(Staged).FoldCase() == folded; });
 	}
 
@@ -296,7 +305,8 @@ private:
 		const std::optional<uint32> row = View.FindFile(Subject);
 		SFileData file;
 		SAssetData data;
-		if (!row.has_value() || !View.GetFile(*row, file) || !file.Record.IsValid() || !View.GetRecord(file.Record, data))
+		if (!row.has_value() || !View.GetFile(*row, file) || !file.Record.IsValid()
+			|| !View.GetRecord(file.Record, data))
 		{
 			return false;
 		}
@@ -322,7 +332,8 @@ private:
 	{
 		FStringView mountName;
 		FStringView relative;
-		if (const SMount* mount = MountOf(MountPath); mount != nullptr && SplitMountPath(MountPath, mountName, relative) && !relative.IsEmpty())
+		if (const SMount* mount = MountOf(MountPath);
+			mount != nullptr && SplitMountPath(MountPath, mountName, relative) && !relative.IsEmpty())
 		{
 			return mount->GetSourceFile(relative);
 		}
@@ -362,8 +373,11 @@ private:
 		}
 		if (sourceFile.has_value() && !GetsMeta(sourceFile->Class))
 		{
-			Add(ESeverity::Warning, Meta007, Meta.MountPath, FString::Format("'{}' is the meta of a {} file, which takes no meta: delete the meta, "
-				"or claim the file in a rule", ToDisplayText(Meta.MountPath), enum_::ToString(sourceFile->Class)));
+			Add(ESeverity::Warning, Meta007, Meta.MountPath,
+				FString::Format(
+					"'{}' is the meta of a {} file, which takes no meta: delete the meta, "
+					"or claim the file in a rule",
+					ToDisplayText(Meta.MountPath), enum_::ToString(sourceFile->Class)));
 		}
 		else if (!sourceFile.has_value())
 		{
@@ -371,8 +385,11 @@ private:
 			const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
 			if (stat.has_value() && !stat->bDirectory)
 			{
-				Add(ESeverity::Warning, Meta007, Meta.MountPath, FString::Format("'{}' is the meta of a file the rules exclude: delete the meta, "
-					"or include the file", ToDisplayText(Meta.MountPath)));
+				Add(ESeverity::Warning, Meta007, Meta.MountPath,
+					FString::Format(
+						"'{}' is the meta of a file the rules exclude: delete the meta, "
+						"or include the file",
+						ToDisplayText(Meta.MountPath)));
 			}
 			return;   // an orphan otherwise: META002 is the lifecycle's
 		}
@@ -391,14 +408,15 @@ private:
 		}
 		if (!parsed.bCanonical)
 		{
-			Add(ESeverity::Warning, Meta005, Meta.MountPath, FString::Format("'{}' is not canonical: `resave --metas` rewrites it",
-				ToDisplayText(Meta.MountPath)));
+			Add(ESeverity::Warning, Meta005, Meta.MountPath,
+				FString::Format("'{}' is not canonical: `resave --metas` rewrites it", ToDisplayText(Meta.MountPath)));
 		}
 		for (const SDiagnostic& diagnostic : parsed.Diagnostics)
 		{
 			if (diagnostic.Code == 0u)
 			{
-				SDiagnostic& problem = Add(ESeverity::Warning, 0u, Meta.MountPath, diagnostic.Message, diagnostic.FieldPath);
+				SDiagnostic& problem =
+					Add(ESeverity::Warning, 0u, Meta.MountPath, diagnostic.Message, diagnostic.FieldPath);
 				problem.Line = diagnostic.Line;
 				problem.Column = diagnostic.Column;
 			}
@@ -415,8 +433,10 @@ private:
 	void CheckRenamedRows (FStringView MetaPath, const SFileData& Source, const SAssetMeta& Meta)
 	{
 		SAssetData data;
-		const reflect::HDataNode renamed = Meta.SubAssets.IsEmpty() ? reflect::HDataNode() : Meta.SubAssets.GetRoot().FindChild("Renamed");
-		if (!renamed.IsMap() || !Source.Record.IsValid() || !View.GetRecord(Source.Record, data) || data.AssetType != EAssetTypeIndex::DataTable)
+		const reflect::HDataNode renamed =
+			Meta.SubAssets.IsEmpty() ? reflect::HDataNode() : Meta.SubAssets.GetRoot().FindChild("Renamed");
+		if (!renamed.IsMap() || !Source.Record.IsValid() || !View.GetRecord(Source.Record, data)
+			|| data.AssetType != EAssetTypeIndex::DataTable)
 		{
 			return;
 		}
@@ -429,9 +449,13 @@ private:
 				continue;
 			}
 			const FStringView oldText = old.value_or(FStringView());
-			SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("SubAssets.Renamed: a table's rows are named "
-				"\"row:<key>\": write \"row:{}\": \"row:{}\", or the row keeps the id of the label '{}', not of the row", bare(entry.Key),
-				bare(oldText), oldText), FString::Format("SubAssets.Renamed.{}", entry.Key));
+			SDiagnostic& problem = Add(
+				ESeverity::Warning, 0u, MetaPath,
+				FString::Format(
+					"SubAssets.Renamed: a table's rows are named "
+					"\"row:<key>\": write \"row:{}\": \"row:{}\", or the row keeps the id of the label '{}', not of the row",
+					bare(entry.Key), bare(oldText), oldText),
+				FString::Format("SubAssets.Renamed.{}", entry.Key));
 			problem.Line = entry.KeyLine;
 			problem.Column = entry.KeyColumn;
 		}
@@ -443,10 +467,12 @@ private:
 	{
 		if (!Meta.Importer.IsEmpty() && FindImporter(Meta.Importer) == nullptr)
 		{
-			Add(ESeverity::Warning, 0u, MetaPath, FString::Format("Importer: {} is no importer this build knows: the rules decide",
-				Meta.Importer), "Importer");
+			Add(ESeverity::Warning, 0u, MetaPath,
+				FString::Format("Importer: {} is no importer this build knows: the rules decide", Meta.Importer),
+				"Importer");
 		}
-		const SImporterDesc* importer = Source.Record.IsValid() ? FindImporter(View.GetImporterName(Source.Record)) : nullptr;
+		const SImporterDesc* importer =
+			Source.Record.IsValid() ? FindImporter(View.GetImporterName(Source.Record)) : nullptr;
 		if (importer == nullptr)
 		{
 			return;
@@ -460,19 +486,26 @@ private:
 			for (const reflect::SDataChild& child : Map.GetChildren())
 			{
 				const FString fieldPath = FString::Format("{}.{}", Prefix, child.Key);
-				const int32 field = importer->GetSettings() != nullptr ? FindSettingsField(*importer->GetSettings(), child.Key) : -1;
+				const int32 field =
+					importer->GetSettings() != nullptr ? FindSettingsField(*importer->GetSettings(), child.Key) : -1;
 				if (field < 0)
 				{
-					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("{} is no setting of the importer {}: it is ignored",
-						fieldPath, importer->Name), fieldPath);
+					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath,
+						FString::Format(
+							"{} is no setting of the importer {}: it is ignored", fieldPath, importer->Name),
+						fieldPath);
 					problem.Line = child.KeyLine;
 					continue;
 				}
 				const SSettingsField& definition = importer->GetSettings()->Fields[static_cast<uint32>(field)];
 				if (!NormalizeMetaSettingValue(child.Value, definition).has_value())
 				{
-					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("{}: '{}' is no value of {}'s {}: the rules' value "
-						"stands", fieldPath, child.Value.GetText(), importer->Name, definition.Name), fieldPath);
+					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath,
+						FString::Format(
+							"{}: '{}' is no value of {}'s {}: the rules' value "
+							"stands",
+							fieldPath, child.Value.GetText(), importer->Name, definition.Name),
+						fieldPath);
 					problem.Line = child.KeyLine;
 				}
 			}
@@ -498,8 +531,11 @@ private:
 		const std::optional<FString> bytes = path.has_value() ? ReadStable(*path) : std::nullopt;
 		if (bytes.has_value() && HasCrLf(*bytes))
 		{
-			Add(ESeverity::Error, Vcs001, Subject, FString::Format("'{}' has CRLF line endings: its content hash would differ between checkouts. "
-				"Give it LF (FRT.bat setup normalises a Git checkout)", ToDisplayText(MountPath)));
+			Add(ESeverity::Error, Vcs001, Subject,
+				FString::Format(
+					"'{}' has CRLF line endings: its content hash would differ between checkouts. "
+					"Give it LF (FRT.bat setup normalises a Git checkout)",
+					ToDisplayText(MountPath)));
 		}
 	}
 
@@ -528,9 +564,13 @@ private:
 				const std::optional<FString> bytes = ReadStable(mount->RulesFile);
 				if (bytes.has_value() && HasCrLf(*bytes))
 				{
-					SDiagnostic& problem = Add(ESeverity::Error, Vcs001, mount->GetRootMountPath(), FString::Format("'{}' has CRLF line endings: "
-						"rule files are hashed. Give it LF (FRT.bat setup normalises a Git checkout)", ToDisplayText(FString::FromPath(mount->RulesFile))));
-					problem.File = platform::GetRelativePath(mount->RulesFile, mount->OwnerRoot).value_or(FString::FromPath(mount->RulesFile));
+					SDiagnostic& problem = Add(ESeverity::Error, Vcs001, mount->GetRootMountPath(),
+						FString::Format(
+							"'{}' has CRLF line endings: "
+							"rule files are hashed. Give it LF (FRT.bat setup normalises a Git checkout)",
+							ToDisplayText(FString::FromPath(mount->RulesFile))));
+					problem.File = platform::GetRelativePath(mount->RulesFile, mount->OwnerRoot)
+						.value_or(FString::FromPath(mount->RulesFile));
 				}
 				return;
 			}
@@ -550,7 +590,8 @@ private:
 	void CheckPrimaryDirectory (const SFileData& File)
 	{
 		SAssetData asset;
-		if (Options.Rules == nullptr || !File.Record.IsValid() || !View.GetRecord(File.Record, asset) || GetPrimaryAlias(asset.AssetType, asset.Type).IsEmpty())
+		if (Options.Rules == nullptr || !File.Record.IsValid() || !View.GetRecord(File.Record, asset)
+			|| GetPrimaryAlias(asset.AssetType, asset.Type).IsEmpty())
 		{
 			return;
 		}
@@ -562,11 +603,15 @@ private:
 			found = PrimaryScopes.emplace(folder, Options.Rules->OpenFolderScope(folder, ignored)).first;
 		}
 		const std::optional<SPrimaryDirectories> missed = found->second != nullptr
-			? Options.Rules->FindMissedPrimaryDirectories(*found->second, File.MountPath, asset.Type) : std::nullopt;
+			? Options.Rules->FindMissedPrimaryDirectories(*found->second, File.MountPath, asset.Type)
+			: std::nullopt;
 		if (missed)
 		{
-			Add(ESeverity::Warning, Rule003, File.MountPath, FString::Format("a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
-				"add its folder to Directories", GetTypeName(asset.Type), missed->Directories, missed->Source));
+			Add(ESeverity::Warning, Rule003, File.MountPath,
+				FString::Format(
+					"a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
+					"add its folder to Directories",
+					GetTypeName(asset.Type), missed->Directories, missed->Source));
 		}
 	}
 
@@ -634,14 +679,19 @@ private:
 				}
 				const FString command = provider->GetAddCommand(files[2u * i + (bSource ? 1u : 0u)]);
 				const FString hint = command.IsEmpty() ? FString() : FString::Format(" ({})", command);
-				SDiagnostic& problem = Add(ESeverity::Warning, Vcs003, asked[i]->Source, bSource
-					? FString::Format("generated locally: commit it. '{}' is tracked and its meta is not{}", ToDisplayText(asked[i]->Source), hint)
-					: FString::Format("'{}' is not tracked and its meta is: add it{}", ToDisplayText(asked[i]->Source), hint));
+				SDiagnostic& problem = Add(ESeverity::Warning, Vcs003, asked[i]->Source,
+					bSource
+						? FString::Format(
+							"generated locally: commit it. '{}' is tracked and its meta is not{}",
+							ToDisplayText(asked[i]->Source), hint)
+						: FString::Format(
+							"'{}' is not tracked and its meta is: add it{}", ToDisplayText(asked[i]->Source), hint));
 				// File names the half the VCS does not track, the one to add (the problems panel's fix-it).
 				FStringView mountName;
 				FStringView relative;
 				const FStringView untracked = bSource ? asked[i]->Meta.View() : asked[i]->Source.View();
-				if (const SMount* mount = MountOf(untracked); mount != nullptr && SplitMountPath(untracked, mountName, relative))
+				if (const SMount* mount = MountOf(untracked);
+					mount != nullptr && SplitMountPath(untracked, mountName, relative))
 				{
 					problem.File = mount->GetSourceFile(relative);
 				}
@@ -662,7 +712,8 @@ private:
 			{
 				continue;
 			}
-			const bool bKnown = std::any_of(roots.begin(), roots.end(), [&] (const SMount* Root) { return Root->OwnerRoot == mount.OwnerRoot; });
+			const bool bKnown = std::any_of(
+				roots.begin(), roots.end(), [&] (const SMount* Root) { return Root->OwnerRoot == mount.OwnerRoot; });
 			if (!bKnown)
 			{
 				roots.push_back(&mount);
@@ -693,7 +744,8 @@ private:
 		for (const SMount* mount : Roots)
 		{
 			// The hosts' gate reads the same (Migrations.h), so `validate` and a refused run say one thing.
-			std::optional<SDiagnostic> gap = FindMigrationGap(mount->OwnerRoot, mount->GetRootMountPath(), mount->Kind == EMountKind::Engine);
+			std::optional<SDiagnostic> gap =
+				FindMigrationGap(mount->OwnerRoot, mount->GetRootMountPath(), mount->Kind == EMountKind::Engine);
 			if (!gap.has_value())
 			{
 				continue;
@@ -712,7 +764,8 @@ private:
 	// nothing (its MIG001 says why).
 	[[nodiscard]] bool RecordsStep (const SMount& Mount, FStringView Step)
 	{
-		auto known = std::find_if(RootLedgers.begin(), RootLedgers.end(), [&] (const auto& Root) { return Root.first == Mount.OwnerRoot; });
+		auto known = std::find_if(
+			RootLedgers.begin(), RootLedgers.end(), [&] (const auto& Root) { return Root.first == Mount.OwnerRoot; });
 		if (known == RootLedgers.end())
 		{
 			SMigrationsFile ledger;
@@ -723,13 +776,12 @@ private:
 			RootLedgers.emplace_back(Mount.OwnerRoot, std::move(ledger.Applied));
 			known = RootLedgers.end() - 1;
 		}
-		return std::any_of(known->second.begin(), known->second.end(), [&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(Step); });
+		return std::any_of(
+			known->second.begin(), known->second.end(),
+			[&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(Step); });
 	}
 
-	[[nodiscard]] bool HasMigratedMaterials (const SMount& Mount)
-	{
-		return RecordsStep(Mount, DocumentsMaterialStep);
-	}
+	[[nodiscard]] bool HasMigratedMaterials (const SMount& Mount) { return RecordsStep(Mount, DocumentsMaterialStep); }
 
 	// A .frtmat.yml asset (Material.Legacy's) in such a root. The message names the steps that make it a .frt: `migrate
 	// documents` alone for one at the legacy header's version 4 (what `migrate material-refs` leaves), and `migrate
@@ -738,7 +790,8 @@ private:
 	void CheckLegacyMaterial (const SFileData& File)
 	{
 		const FStringView leaf = GetMountPathLeaf(File.MountPath);
-		if (File.Class != EFileClass::Asset || leaf.Len() <= LegacyMaterialExtension.Len() || !leaf.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension))
+		if (File.Class != EFileClass::Asset || leaf.Len() <= LegacyMaterialExtension.Len()
+			|| !leaf.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension))
 		{
 			return;
 		}
@@ -751,14 +804,19 @@ private:
 		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(File.MountPath);
 		std::optional<FString> decoded = path.has_value() ? ReadStable(*path) : std::nullopt;
 		decoded = decoded.has_value() ? platform::DecodeTextFile(std::move(*decoded)) : std::nullopt;
-		const bool bHeader = decoded.has_value() && text::GetTextAssetVersionFromText(*decoded) == LegacyMaterialHeaderVersion;
+		const bool bHeader =
+			decoded.has_value() && text::GetTextAssetVersionFromText(*decoded) == LegacyMaterialHeaderVersion;
 		const FStringView engine = mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView();
-		Add(ESeverity::Warning, Mig002, File.MountPath, bHeader
-			? FString::Format("'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate documents{} to make it "
-				"a .frt (it refuses one with a .frt beside it)", ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine)
-			: FString::Format("'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate material-refs{}, then "
-				"FRT.bat assets migrate documents{}, to make it a .frt (documents refuses one with a .frt beside it)",
-				ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine, engine));
+		Add(ESeverity::Warning, Mig002, File.MountPath,
+			bHeader
+				? FString::Format(
+					"'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate documents{} to make it "
+					"a .frt (it refuses one with a .frt beside it)",
+					ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine)
+				: FString::Format(
+					"'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate material-refs{}, then "
+					"FRT.bat assets migrate documents{}, to make it a .frt (documents refuses one with a .frt beside it)",
+					ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine, engine));
 	}
 
 	// ---- The input files: MIG002's pattern for version 1 ones, and the documents' kind overrides ----
@@ -782,18 +840,25 @@ private:
 		const FString document = FString::Format("{}.frt", File.MountPath.LeftChop(extension.Len()));
 		SAssetData beside;
 		// A former path may resolve to a document elsewhere, so verify that its file is the one beside this one.
-		if (const std::optional<SRecordId> record = View.FindByPath(document); record.has_value() && View.GetRecord(*record, beside)
+		if (const std::optional<SRecordId> record = View.FindByPath(document);
+			record.has_value() && View.GetRecord(*record, beside)
 			&& beside.MountPath.View().Equals<ESearchCase::IgnoreCase>(document)
 			&& beside.AssetType == (bMap ? EAssetTypeIndex::InputActionMap : EAssetTypeIndex::InputAction))
 		{
-			Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy input file, and {} records {}: {} beside it took its "
-				"place, so nothing reads it: carry over what a branch changed in it, if anything, and delete it with its .meta",
-				ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep, ToDisplayText(beside.MountPath)));
+			Add(ESeverity::Warning, Mig002, File.MountPath,
+				FString::Format(
+					"'{}' is a legacy input file, and {} records {}: {} beside it took its "
+					"place, so nothing reads it: carry over what a branch changed in it, if anything, and delete it with its .meta",
+					ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep,
+					ToDisplayText(beside.MountPath)));
 			return;
 		}
-		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy input file, and {} records {}: run FRT.bat assets migrate "
-			"documents{} to make it a .frt (it refuses one with a .frt beside it)", ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep,
-			mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView()));
+		Add(ESeverity::Warning, Mig002, File.MountPath,
+			FString::Format(
+				"'{}' is a legacy input file, and {} records {}: run FRT.bat assets migrate "
+				"documents{} to make it a .frt (it refuses one with a .frt beside it)",
+				ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep,
+				mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView()));
 	}
 
 	/**
@@ -811,8 +876,8 @@ private:
 		View.ForEachRecord([&] (SRecordId Record)
 		{
 			SAssetData map;
-			if (!View.GetRecord(Record, map) || map.AssetType != EAssetTypeIndex::InputActionMap || !IsDocumentPath(map.MountPath)
-				|| !IsCrossAssetInScope(map.MountPath))
+			if (!View.GetRecord(Record, map) || map.AssetType != EAssetTypeIndex::InputActionMap
+				|| !IsDocumentPath(map.MountPath) || !IsCrossAssetInScope(map.MountPath))
 			{
 				return;
 			}
@@ -826,7 +891,8 @@ private:
 			}
 			ValidateInputActionKinds(View, Record, tree, [&] (const SDiagnostic& Result)
 			{
-				SDiagnostic& problem = Add(Result.Severity, Result.Code, Result.Subject, Result.Message, Result.FieldPath);
+				SDiagnostic& problem =
+					Add(Result.Severity, Result.Code, Result.Subject, Result.Message, Result.FieldPath);
 				problem.File = GetSourceFileOf(Result.Subject);
 				problem.Line = Result.Line;
 				problem.Column = Result.Column;
@@ -852,12 +918,14 @@ private:
 		{
 			SMetaParseResult meta;
 			const std::optional<std::filesystem::path> metaPath = Mounts.FromMountPath(GetMetaPath(Texture.MountPath));
-			if (const std::optional<FString> bytes = metaPath.has_value() ? ReadStable(*metaPath) : std::nullopt; bytes.has_value())
+			if (const std::optional<FString> bytes = metaPath.has_value() ? ReadStable(*metaPath) : std::nullopt;
+				bytes.has_value())
 			{
 				ParseMeta(*bytes, meta);
 			}
 			const SAssetMeta* facts = meta.State == EMetaParseState::Ok ? &meta.Meta : nullptr;
-			if (const std::optional<STextureSpaces> spaces = ResolveTextureSpaces(*Options.Rules, Texture.MountPath, Texture.Type, facts))
+			if (const std::optional<STextureSpaces> spaces =
+				ResolveTextureSpaces(*Options.Rules, Texture.MountPath, Texture.Type, facts))
 			{
 				space = spaces->Main;
 			}
@@ -901,34 +969,45 @@ private:
 		{
 			const reflect::HDataNode field = tree.GetRoot().Find(slot.Path);
 			SArchiveRef reference;
-			if (!field.IsValid() || field.IsNull() || !reflect::ReadAssetRefNode(field, reference) || reference.IsNull() || reference.IsRow())
+			if (!field.IsValid() || field.IsNull() || !reflect::ReadAssetRefNode(field, reference) || reference.IsNull()
+				|| reference.IsRow())
 			{
 				continue;
 			}
 			const std::optional<SRecordId> record = View.Find(SAssetId { reference.Id.Guid, 0u });
 			SAssetData texture;
-			if (!record.has_value() || !View.GetRecord(View.GetOwner(*record), texture) || texture.AssetType != EAssetTypeIndex::Texture)
+			if (!record.has_value() || !View.GetRecord(View.GetOwner(*record), texture)
+				|| texture.AssetType != EAssetTypeIndex::Texture)
 			{
 				continue;
 			}
-			const std::optional<ETextureColorSpace> built = reference.Id.SubId == 0u ? GetMainSpace(texture) : FindTextureVariantOfSubId(reference.Id.SubId);
+			const std::optional<ETextureColorSpace> built =
+				reference.Id.SubId == 0u ? GetMainSpace(texture) : FindTextureVariantOfSubId(reference.Id.SubId);
 			if (!built.has_value() || *built == slot.Space)
 			{
 				continue;
 			}
-			const FString used = FString::Format("'{}': {}, a {} slot, uses '{}'{}, which is built as {}", ToDisplayText(File.MountPath), slot.Path,
-				GetTextureColorSpaceName(slot.Space), ToDisplayText(texture.MountPath), reference.Id.SubId == 0u ? FString()
-				: FString::Format(" ({})", TextureVariantLabel(*built)), GetTextureColorSpaceName(*built));
+			const FString used = FString::Format(
+				"'{}': {}, a {} slot, uses '{}'{}, which is built as {}", ToDisplayText(File.MountPath), slot.Path,
+				GetTextureColorSpaceName(slot.Space), ToDisplayText(texture.MountPath),
+				reference.Id.SubId == 0u ? FString() : FString::Format(" ({})", TextureVariantLabel(*built)),
+				GetTextureColorSpaceName(*built));
 			// A texture of another repository root takes its space from that root's own uses (each root migrates with its own
 			// documents and recordings), so this root's step cannot settle it: the fix-it is a person's.
 			const SMount* textureMount = MountOf(texture.MountPath);
 			const bool bForeign = textureMount != nullptr && textureMount->OwnerRoot != mount->OwnerRoot;
-			SDiagnostic& problem = Add(ESeverity::Warning, Mig002, File.MountPath, bForeign
-				? FString::Format("{}, and that texture is of another repository root ({}), whose migrate {} counts that root's uses alone: list {} in "
-					"its meta's Settings.Variants and claim it here with sub: \"{}\", or use a texture of this root", used, textureMount->GetRootMountPath(),
-					TextureColorSpacesStep, GetTextureColorSpaceName(slot.Space), TextureVariantLabel(slot.Space))
-				: FString::Format("{}, and {} records {}: run FRT.bat assets migrate {}{} to give it the space its uses need", used, MigrationsFile,
-					TextureColorSpacesStep, TextureColorSpacesStep, engine), slot.Path);
+			SDiagnostic& problem = Add(
+				ESeverity::Warning, Mig002, File.MountPath,
+				bForeign
+					? FString::Format(
+						"{}, and that texture is of another repository root ({}), whose migrate {} counts that root's uses alone: list {} in "
+						"its meta's Settings.Variants and claim it here with sub: \"{}\", or use a texture of this root",
+						used, textureMount->GetRootMountPath(), TextureColorSpacesStep,
+						GetTextureColorSpaceName(slot.Space), TextureVariantLabel(slot.Space))
+					: FString::Format(
+						"{}, and {} records {}: run FRT.bat assets migrate {}{} to give it the space its uses need",
+						used, MigrationsFile, TextureColorSpacesStep, TextureColorSpacesStep, engine),
+				slot.Path);
 			problem.Line = field.GetLine();
 			problem.Column = field.GetColumn();
 		}
@@ -1045,8 +1124,8 @@ private:
 			const SRecordId owner = View.GetOwner(*record);
 			SAssetData model;
 			// A former path may resolve to a model elsewhere, so verify that its source is beside the document.
-			if (!View.GetImporterName(owner).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf") || !View.GetRecord(owner, model)
-				|| !model.MountPath.View().Equals<ESearchCase::IgnoreCase>(path))
+			if (!View.GetImporterName(owner).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf")
+				|| !View.GetRecord(owner, model) || !model.MountPath.View().Equals<ESearchCase::IgnoreCase>(path))
 			{
 				continue;
 			}
@@ -1091,10 +1170,13 @@ private:
 		}
 
 		const FStringView engine = mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView();
-		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is named as material {} of '{}' ({}), and neither the model's "
-			"SubAssets.Remap nor the document's base: links them, while {} records {}: run FRT.bat assets migrate {} --material-uses=<file>{} "
-			"to make it that material's override, or rename it if it is standalone", ToDisplayText(File.MountPath), index,
-			ToDisplayText(reportModel->MountPath), label, MigrationsFile, ModelMaterialsStep, ModelMaterialsStep, engine));
+		Add(ESeverity::Warning, Mig002, File.MountPath,
+			FString::Format(
+				"'{}' is named as material {} of '{}' ({}), and neither the model's "
+				"SubAssets.Remap nor the document's base: links them, while {} records {}: run FRT.bat assets migrate {} --material-uses=<file>{} "
+				"to make it that material's override, or rename it if it is standalone",
+				ToDisplayText(File.MountPath), index, ToDisplayText(reportModel->MountPath), label, MigrationsFile,
+				ModelMaterialsStep, ModelMaterialsStep, engine));
 	}
 
 	// ---- META010: each root's id ledger, where Safety.IdLedger is on (decision 16) ----
@@ -1110,7 +1192,8 @@ private:
 			std::vector<MountId> ledgerMounts;
 			for (const SMount& mount : Mounts.GetMounts())
 			{
-				if (mount.OwnerRoot == root->OwnerRoot && InScopeMount[mount.Id] != 0u && Options.Rules->GetSafety(mount.Name).bIdLedger)
+				if (mount.OwnerRoot == root->OwnerRoot && InScopeMount[mount.Id] != 0u
+					&& Options.Rules->GetSafety(mount.Name).bIdLedger)
 				{
 					ledgerMounts.push_back(mount.Id);
 				}
@@ -1133,7 +1216,8 @@ private:
 			}
 			if (gap.has_value())
 			{
-				SDiagnostic& problem = Add(gap->Severity, gap->Code, gap->Subject, std::move(gap->Message), gap->FieldPath);
+				SDiagnostic& problem =
+					Add(gap->Severity, gap->Code, gap->Subject, std::move(gap->Message), gap->FieldPath);
 				problem.File = std::move(gap->File);
 				problem.Line = gap->Line;
 				problem.Column = gap->Column;
@@ -1159,7 +1243,8 @@ private:
 			SAssetData data;
 			View.ForEachFormerName(Record, [&] (FStringView Former, EFormerNameSource Source, bool bResolves)
 			{
-				if (Source != EFormerNameSource::Meta || !bResolves || (data.MountPath.IsEmpty() && !View.GetRecord(Record, data)) || !IsInScope(data.MountPath))
+				if (Source != EFormerNameSource::Meta || !bResolves
+					|| (data.MountPath.IsEmpty() && !View.GetRecord(Record, data)) || !IsInScope(data.MountPath))
 				{
 					return;
 				}
@@ -1170,13 +1255,18 @@ private:
 					FStringView edgeAlias;
 					FStringView name;
 					FStringView row;
-					bUsed = bUsed || (Edge.bNameTarget && SplitPrimaryText(Edge.TargetPath, edgeAlias, name, row) && EqualPortable(edgeAlias, alias)
-						&& EqualPortable(name, Former));
+					bUsed = bUsed
+						|| (Edge.bNameTarget && SplitPrimaryText(Edge.TargetPath, edgeAlias, name, row)
+							&& EqualPortable(edgeAlias, alias) && EqualPortable(name, Former));
 				});
 				if (!bUsed)
 				{
-					Add(ESeverity::Info, Name003, data.MountPath, FString::Format("no reference in the data uses the former name '{}:{}': FormerNames may drop "
-						"it once no code and no save uses it either", alias, Former), FString::Format("FormerNames[{}]", Former));
+					Add(ESeverity::Info, Name003, data.MountPath,
+						FString::Format(
+							"no reference in the data uses the former name '{}:{}': FormerNames may drop "
+							"it once no code and no save uses it either",
+							alias, Former),
+						FString::Format("FormerNames[{}]", Former));
 				}
 			});
 		});
@@ -1235,7 +1325,8 @@ private:
 		{
 			return MountPath;
 		}
-		for (uint32 hash = MountPath.FindLast('#'); hash != FStringView::NotFound && hash > 0u; hash = MountPath.FindLast('#', hash))
+		for (uint32 hash = MountPath.FindLast('#'); hash != FStringView::NotFound && hash > 0u;
+			hash = MountPath.FindLast('#', hash))
 		{
 			if (View.FindFile(MountPath.Left(hash)).has_value())
 			{
@@ -1305,8 +1396,10 @@ SDiagnostic MakeMissingGameModuleInfo (FStringView RootMountPath, FStringView Wh
 	info.Severity = ESeverity::Info;
 	info.Code = Type001;
 	info.Subject = FString(RootMountPath);
-	info.Message = FString::Format("game module not loaded ({}): {} document{} not checked, nor the project's schema lock (TYPE002); build the "
-		"module and validate again", Why, Documents, Documents == 1u ? "" : "s");
+	info.Message = FString::Format(
+		"game module not loaded ({}): {} document{} not checked, nor the project's schema lock (TYPE002); build the "
+		"module and validate again",
+		Why, Documents, Documents == 1u ? "" : "s");
 	return info;
 }
 
@@ -1326,9 +1419,9 @@ SValidationCounts CountValidation (std::span<const SDiagnostic> Problems) noexce
 	{
 		switch (problem.Severity)
 		{
-		case ESeverity::Error: ++counts.Errors; break;
-		case ESeverity::Warning: ++counts.Warnings; break;
-		case ESeverity::Info: ++counts.Infos; break;
+			case ESeverity::Error: ++counts.Errors; break;
+			case ESeverity::Warning: ++counts.Warnings; break;
+			case ESeverity::Info: ++counts.Infos; break;
 		}
 	}
 	return counts;

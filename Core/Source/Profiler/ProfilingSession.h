@@ -23,8 +23,8 @@ struct SProfileConfig
 struct SProfileResult
 {
 	SProfileConfig Config;
-	SFrameMetrics Avg;                 // window average (console log convenience)
-	std::vector<SFrameMetrics> Frames; // every measured frame — full CSV history
+	SFrameMetrics Avg;                   // window average (console log convenience)
+	std::vector<SFrameMetrics> Frames;   // every measured frame — full CSV history
 };
 
 
@@ -36,8 +36,8 @@ class FRT_CORE_API CProfilingSession
 public:
 	bool IsActive () const { return State != EState::Idle; }
 
-	void Start (); // build queue, begin at profile 0
-	void Stop ();  // abort, go Idle
+	void Start ();   // build queue, begin at profile 0
+	void Stop ();    // abort, go Idle
 
 	// Drive the state machine. Call once per frame AFTER Metrics.Sample().
 	void Update (CMetricsAggregator& Metrics);
@@ -63,7 +63,12 @@ public:
 	static constexpr uint32 WarmupFrames = 60u;
 
 private:
-	enum class EState { Idle, Warmup, Measure };
+	enum class EState
+	{
+		Idle,
+		Warmup,
+		Measure
+	};
 
 
 	void RecordAndAdvance (CMetricsAggregator& Metrics);
@@ -75,6 +80,6 @@ private:
 	uint32 WarmupLeft = 0u;
 	bool bProfileChanged = false;
 	bool bFinished = false;
-	int32 CompletedIndex = -1; // profile index just recorded, consumed once
+	int32 CompletedIndex = -1;   // profile index just recorded, consumed once
 };
 }

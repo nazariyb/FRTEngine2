@@ -22,6 +22,7 @@
 	extern "C" { __declspec(dllexport) extern const unsigned int D3D12SDKVersion = 619u; }\
 	extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
 
+
 namespace frt
 {
 // A host that cannot start says why: on the console it was started from (scripts, CI), else in a

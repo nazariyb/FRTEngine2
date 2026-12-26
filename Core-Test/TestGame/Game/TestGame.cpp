@@ -56,19 +56,40 @@ using namespace frt::test_game;
  */
 namespace frt::test_game::types
 {
-enum class EDamage : uint8 { Kinetic, Fire, Shock };
+enum class EDamage : uint8
+{
+	Kinetic,
+	Fire,
+	Shock
+};
+
 
 // Stand-ins naming Core's import-facts types and frt.DataTable as reference targets (FRT_DECLARE_TYPE alone: targets
 // are named, never described by the module).
-struct SUnknownTarget {};
-struct SRawTarget {};
-struct SInputActionMapTarget {};
-struct SInputActionTarget {};
-struct SDataTableTarget {};
+struct SUnknownTarget
+{};
+
+
+struct SRawTarget
+{};
+
+
+struct SInputActionMapTarget
+{};
+
+
+struct SInputActionTarget
+{};
+
+
+struct SDataTableTarget
+{};
+
 
 // Every construction of a row runs it (FrtTestGame_ArmRowGate, M6 piece K6's V19): a table's decode builds its rows on a
 // worker, so this is the module's code running inside a decode.
 void OnAmmoRowConstructed () noexcept;
+
 
 struct SAmmoRow
 {
@@ -82,6 +103,7 @@ struct SAmmoRow
 	SAmmoRow& operator= (const SAmmoRow&) = default;
 	SAmmoRow& operator= (SAmmoRow&&) noexcept = default;
 };
+
 
 // The fields every Weapon variant shares, in the base order.
 #define FRT_TEST_WEAPON_MEMBERS(DamageDefault) \
@@ -102,11 +124,37 @@ struct SAmmoRow
 	assets::TSoftRowRef<SAmmoRow> Ammo; \
 	assets::TRowRef<SAmmoRow> SpareAmmo;
 
-struct SWeapon { FRT_TEST_WEAPON_MEMBERS(10) };
-struct SWeaponDefault { FRT_TEST_WEAPON_MEMBERS(11) };
-struct SBlaster { FRT_TEST_WEAPON_MEMBERS(10) };
-struct SWeaponField { FRT_TEST_WEAPON_MEMBERS(10) int32 Weight = 5; };
-struct SWeaponRules { FRT_TEST_WEAPON_MEMBERS(10) };
+
+struct SWeapon
+{
+	FRT_TEST_WEAPON_MEMBERS(10)
+};
+
+
+struct SWeaponDefault
+{
+	FRT_TEST_WEAPON_MEMBERS(11)
+};
+
+
+struct SBlaster
+{
+	FRT_TEST_WEAPON_MEMBERS(10)
+};
+
+
+struct SWeaponField
+{
+	FRT_TEST_WEAPON_MEMBERS(10) int32 Weight = 5;
+};
+
+
+struct SWeaponRules
+{
+	FRT_TEST_WEAPON_MEMBERS(10)
+};
+
+
 // The same fields behind 16 bytes of runtime-only state (FRT_TRANSIENT): every offset moves, the schema does not.
 struct SWeaponLayout
 {
@@ -114,13 +162,17 @@ struct SWeaponLayout
 	uint64 RuntimeCache1 = 0u;
 	FRT_TEST_WEAPON_MEMBERS(10)
 };
+
+
 #undef FRT_TEST_WEAPON_MEMBERS
+
 
 struct SGadget
 {
 	int32 Charges = 3;
 	assets::TSoftAssetRef<SWeapon> Weapon;
 };
+
 
 struct SKit
 {
@@ -129,13 +181,16 @@ struct SKit
 	assets::TSoftAssetRef<SWeapon> Weapon;
 };
 
+
 struct SInserted
 {
 	int32 Value = 1;
 };
 
+
 // What Test.Named's destructor counts into: every destruction of an instance (a payload, a default instance, a copy).
 inline SDestroyCounter NamedDestroyed;
+
 
 // TestGame.TallyData (module ABI 10): the document type of the game asset type TestGame.Tally - a .frt document of it is
 // an asset of that type, built by the game builder Test.Tally and loaded by the module's own IAssetType.
@@ -144,6 +199,7 @@ struct STallyData
 	int32 Count = 0;
 };
 
+
 struct SNamed
 {
 	FString DisplayName;
@@ -151,11 +207,9 @@ struct SNamed
 	SNamed () = default;
 	SNamed (const SNamed&) = default;
 	SNamed& operator= (const SNamed&) = default;
-	~SNamed ()
-	{
-		NamedDestroyed.Destroyed.fetch_add(1, std::memory_order_acq_rel);
-	}
+	~SNamed () { NamedDestroyed.Destroyed.fetch_add(1, std::memory_order_acq_rel); }
 };
+
 
 template <typename TWeapon>
 float ComputeDps (const TWeapon& Weapon)
@@ -181,7 +235,9 @@ bool UpgradeWeaponV1 (reflect::SUpgradeContext& /*Context*/, reflect::SDataNodeR
 }
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::test_game::types::EDamage,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test_game::types::EDamage,
 	FRT_ENUM_ENTRY(frt::test_game::types::EDamage, Kinetic),
 	FRT_ENUM_ENTRY(frt::test_game::types::EDamage, Fire),
 	FRT_ENUM_ENTRY(frt::test_game::types::EDamage, Shock));
@@ -232,19 +288,28 @@ FRT_REFLECT_END()
 	FRT_FIELD(Ammo) \
 	FRT_FIELD(SpareAmmo)
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SWeapon, meta::Primary("Weapon"), meta::Version(2),
+FRT_REFLECT_STRUCT(
+	frt::test_game::types::SWeapon,
+	meta::Primary("Weapon"),
+	meta::Version(2),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
 	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeapon>>("DPS"))
 	FRT_TEST_WEAPON_FIELDS
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponDefault, meta::Primary("Weapon"), meta::Version(2),
+FRT_REFLECT_STRUCT(
+	frt::test_game::types::SWeaponDefault,
+	meta::Primary("Weapon"),
+	meta::Version(2),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
 	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponDefault>>("DPS"))
 	FRT_TEST_WEAPON_FIELDS
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponLayout, meta::Primary("Weapon"), meta::Version(2),
+FRT_REFLECT_STRUCT(
+	frt::test_game::types::SWeaponLayout,
+	meta::Primary("Weapon"),
+	meta::Version(2),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
 	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponLayout>>("DPS"))
 	FRT_TRANSIENT(RuntimeCache0)
@@ -252,21 +317,30 @@ FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponLayout, meta::Primary("Weapon")
 	FRT_TEST_WEAPON_FIELDS
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponField, meta::Primary("Weapon"), meta::Version(2),
+FRT_REFLECT_STRUCT(
+	frt::test_game::types::SWeaponField,
+	meta::Primary("Weapon"),
+	meta::Version(2),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
 	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponField>>("DPS"))
 	FRT_TEST_WEAPON_FIELDS
 	FRT_FIELD(Weight)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponRules, meta::Primary("Weapon"), meta::Version(2),
+FRT_REFLECT_STRUCT(
+	frt::test_game::types::SWeaponRules,
+	meta::Primary("Weapon"),
+	meta::Version(2),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
 	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponRules>>("DPS"))
 	FRT_FIELD(Damage, meta::FormerNames("Dmg"), meta::Range(0.0, 11.0))
 	FRT_TEST_WEAPON_FIELDS_AFTER_DAMAGE
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SBlaster, meta::Primary("Weapon"), meta::Version(2),
+FRT_REFLECT_STRUCT(
+	frt::test_game::types::SBlaster,
+	meta::Primary("Weapon"),
+	meta::Version(2),
 	meta::FormerTypeNames("TestGame.Weapon"),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
 	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SBlaster>>("DPS"))
@@ -280,7 +354,9 @@ FRT_REFLECT_STRUCT(frt::test_game::types::SGadget, meta::DataAsset)
 	FRT_FIELD(Weapon)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SKit, meta::Primary("Kit"),
+FRT_REFLECT_STRUCT(
+	frt::test_game::types::SKit,
+	meta::Primary("Kit"),
 	meta::ComputedTag<&frt::test_game::types::CountParts>("PartCount", meta::CookTag))
 	FRT_FIELD(Emblem, meta::Bundle("UI"))
 	FRT_FIELD(Parts, meta::Bundle("UI"))
@@ -298,6 +374,7 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::test_game::types::STallyData, meta::DataAsset)
 	FRT_FIELD(Count)
 FRT_REFLECT_END()
+
 
 namespace
 {
@@ -365,28 +442,36 @@ namespace frt::test_game::assets_v9
 {
 constexpr FStringLiteral BlobExtensions[] = { ".testblob" };
 
+
 class CBlobImporter final : public assets::IAssetImporter
 {
 public:
-	const assets::SImporterDesc& GetInfo () const noexcept override
+	virtual const assets::SImporterDesc& GetInfo () const noexcept override
 	{
-		static const assets::SImporterDesc desc { BlobImporterName, BlobExtensions,
-			assets::SGuid::Parse("526dd503af6a44008c8bdffc782882a2").value_or(assets::SGuid {}), assets::EAssetTypeIndex::Raw, {},
-			true };
+		static const assets::SImporterDesc desc {
+			BlobImporterName, BlobExtensions,
+			assets::SGuid::Parse("526dd503af6a44008c8bdffc782882a2").value_or(assets::SGuid {}),
+			assets::EAssetTypeIndex::Raw, {}, true
+		};
 		return desc;
 	}
 
-	bool Analyze (const assets::SAnalyzeInput& /*In*/, const assets::SResolvedSettings& /*Settings*/,
+	virtual bool Analyze (
+		const assets::SAnalyzeInput& /*In*/,
+		const assets::SResolvedSettings& /*Settings*/,
 		assets::SAnalyzeResult& /*Out*/) const override
 	{
 		return true;
 	}
 
-	void GetBuilds (const assets::SAnalyzeResult& /*Analysis*/, std::vector<assets::SBuildRequest>& Out) const override
+	virtual void GetBuilds (
+		const assets::SAnalyzeResult& /*Analysis*/,
+		std::vector<assets::SBuildRequest>& Out) const override
 	{
 		Out.push_back(assets::SBuildRequest { BlobBuilderName, 0u });
 	}
 };
+
 
 class CBlobBuilder final : public assets::IAssetBuilder
 {
@@ -399,13 +484,17 @@ public:
 		Info.Facet = assets::ETargetFacet::None;
 	}
 
-	const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
+	virtual const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
 
-	void WriteKeySettings (const assets::SResolvedSettings& /*Settings*/, const assets::STargetView& /*Target*/,
+	virtual void WriteKeySettings (
+		const assets::SResolvedSettings& /*Settings*/,
+		const assets::STargetView& /*Target*/,
 		assets::CKeyWriter& /*Writer*/) const override
 	{}
 
-	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+	virtual assets::EBuildResult Build (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
 		assets::SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())
@@ -422,15 +511,18 @@ private:
 	assets::SAssetBuilderInfo Info;
 };
 
+
 class CUniqueDisplayNameValidator final : public assets::IDataValidator
 {
 public:
-	assets::SDataValidatorInfo GetInfo () const noexcept override
+	virtual assets::SDataValidatorInfo GetInfo () const noexcept override
 	{
 		return assets::SDataValidatorInfo { UniqueDisplayNameValidatorName, NamedTypeName };
 	}
 
-	void Validate (const assets::SDataValidatorLookup& Lookup, assets::SDataValidateContext& Context) const override
+	virtual void Validate (
+		const assets::SDataValidatorLookup& Lookup,
+		assets::SDataValidateContext& Context) const override
 	{
 		std::vector<assets::SAssetId64> ids;
 		if (!Lookup.QueryIds(FString::Format("type:{}", NamedTypeName).View(), ids))
@@ -474,14 +566,17 @@ public:
 					}
 					records += path;
 				}
-				Context.Report(ESeverity::Error, ids[names[begin].second], "DisplayName",
-					FString::Format("DisplayName '{}' is shared by {} {} records: {}", names[begin].first, end - begin, NamedTypeName,
-						records).View());
+				Context.Report(
+					ESeverity::Error, ids[names[begin].second], "DisplayName",
+					FString::Format(
+						"DisplayName '{}' is shared by {} {} records: {}", names[begin].first, end - begin,
+						NamedTypeName, records).View());
 			}
 			begin = end;
 		}
 	}
 };
+
 
 const CBlobImporter BlobImporter;
 const CBlobBuilder BlobBuilder;
@@ -506,6 +601,7 @@ namespace frt::test_game::assets_v10
 STally LoadingTally { -1, nullptr };
 STally FailedTally { -2, nullptr };
 
+
 class CTallyType final : public assets::IAssetType
 {
 public:
@@ -517,9 +613,9 @@ public:
 		Info.DocumentBuilder = TallyBuilderName;
 	}
 
-	const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
+	virtual const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override
+	virtual assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override
 	{
 		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
 		{
@@ -527,7 +623,8 @@ public:
 			Out.ErrorText = "a TestGame.Tally has no Header chunk";
 			return assets::EDecodeResult::Failed;
 		}
-		const FStringView text(static_cast<const char*>(In.Chunks[0].GetData()), static_cast<uint32>(In.Chunks[0].GetSize()));
+		const FStringView text(
+			static_cast<const char*>(In.Chunks[0].GetData()), static_cast<uint32>(In.Chunks[0].GetSize()));
 		for (const FStringView line : text.Lines())
 		{
 			FStringView rest = line.TrimStartAndEnd();
@@ -545,13 +642,16 @@ public:
 		return assets::EDecodeResult::Failed;
 	}
 
-	assets::EFinalizeResult Finalize (assets::SFinalizeContext& /*Ctx*/, assets::SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual assets::EFinalizeResult Finalize (
+		assets::SFinalizeContext& /*Ctx*/,
+		assets::SDecodeOutput&& In,
+		void*& InOutPayload) const override
 	{
 		InOutPayload = new STally { static_cast<int32>(static_cast<uint32>(In.Values[0])), this };
 		return assets::EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, assets::SUnloadContext& /*Ctx*/) const override
+	virtual void Unload (void* Payload, assets::SUnloadContext& /*Ctx*/) const override
 	{
 		if (Payload != nullptr && Payload != &LoadingTally && Payload != &FailedTally)
 		{
@@ -559,16 +659,20 @@ public:
 		}
 	}
 
-	const void* GetPlaceholder (assets::EPlaceholder Kind, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	virtual const void* GetPlaceholder (
+		assets::EPlaceholder Kind,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		return Kind == assets::EPlaceholder::Loading ? &LoadingTally : &FailedTally;
 	}
 
-	assets::IResidencyPool* GetPool () const override { return nullptr; }
+	virtual assets::IResidencyPool* GetPool () const override { return nullptr; }
 
 private:
 	assets::SAssetTypeInfo Info;
 };
+
 
 class CTallyBuilder final : public assets::IAssetBuilder
 {
@@ -581,13 +685,17 @@ public:
 		Info.Facet = assets::ETargetFacet::None;
 	}
 
-	const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
+	virtual const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
 
-	void WriteKeySettings (const assets::SResolvedSettings& /*Settings*/, const assets::STargetView& /*Target*/,
+	virtual void WriteKeySettings (
+		const assets::SResolvedSettings& /*Settings*/,
+		const assets::STargetView& /*Target*/,
 		assets::CKeyWriter& /*Writer*/) const override
 	{}
 
-	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+	virtual assets::EBuildResult Build (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
 		assets::SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())
@@ -603,6 +711,7 @@ public:
 private:
 	assets::SAssetBuilderInfo Info;
 };
+
 
 const CTallyType TallyType;
 const CTallyBuilder TallyBuilder;
@@ -623,13 +732,22 @@ void WaitAtGate (SModuleGate& Gate)
 	}
 }
 
+
 // A capture whose destructor is this module's code: destroying the callable after the unload would run freed code.
 struct SCountedCapture
 {
 	SDestroyCounter* Counter = nullptr;
 
-	explicit SCountedCapture (SDestroyCounter* InCounter) : Counter(InCounter) {}
-	SCountedCapture (SCountedCapture&& Other) noexcept : Counter(Other.Counter) { Other.Counter = nullptr; }
+	explicit SCountedCapture (SDestroyCounter* InCounter)
+		: Counter(InCounter)
+	{}
+
+	SCountedCapture (SCountedCapture&& Other) noexcept
+		: Counter(Other.Counter)
+	{
+		Other.Counter = nullptr;
+	}
+
 	SCountedCapture& operator= (SCountedCapture&&) = delete;
 	SCountedCapture (const SCountedCapture&) = delete;
 	SCountedCapture& operator= (const SCountedCapture&) = delete;
@@ -643,6 +761,7 @@ struct SCountedCapture
 	}
 };
 
+
 // Records the last scope of the module's code while it unloads (its static destructors run at DLL_PROCESS_DETACH),
 // named by this module's literal: the profiler must collect it without reading the name.
 struct SDetachScope
@@ -652,7 +771,10 @@ struct SDetachScope
 		profiler::CCpuProfiler::RecordScope("TestGame.Detach", DetachScopeBeginTicks, DetachScopeEndTicks, 0u);
 	}
 };
+
+
 SDetachScope DetachScope;
+
 
 class CTestGame final : public GameInstance
 {
@@ -673,7 +795,7 @@ public:
 		(void)Registrar.Builders.Add(test_game::assets_v10::TallyBuilder);
 	}
 
-	void BuildWorld (const SGameContext& /*Context*/) override {}
+	virtual void BuildWorld (const SGameContext& /*Context*/) override {}
 };
 }
 
@@ -694,13 +816,13 @@ extern "C" __declspec(dllexport) void FrtTestGame_MakeCallback (TestCallback* Ou
 
 extern "C" __declspec(dllexport) void FrtTestGame_MakeBuildStep (void* OutStep, SModuleGate* Gate)
 {
-	*static_cast<assets::FBuildStepFunction*>(OutStep) = assets::FBuildStepFunction(
-		[Gate] (assets::CBuildStepContext& /*Context*/)
-		{
-			WaitAtGate(*Gate);
-			Gate->Returned.fetch_add(1, std::memory_order_acq_rel);
-			return assets::SBuildStepResult::Success(std::vector<uint8> { 42u });
-		});
+	*static_cast<assets::FBuildStepFunction*>(OutStep) =
+		assets::FBuildStepFunction([Gate] (assets::CBuildStepContext& /*Context*/)
+	{
+		WaitAtGate(*Gate);
+		Gate->Returned.fetch_add(1, std::memory_order_acq_rel);
+		return assets::SBuildStepResult::Success(std::vector<uint8> { 42u });
+	});
 }
 
 extern "C" __declspec(dllexport) void FrtTestGame_Decode (SModuleGate* Gate, SDecodeSlot* Slot)
@@ -747,6 +869,7 @@ extern "C" __declspec(dllexport) SDestroyCounter* FrtTestGame_GetPayloadCounters
 
 // ---- M6 piece K6: the asset stage's tests (Core-Test/Engine/AssetStageTest.cpp) ----
 
+
 namespace
 {
 std::atomic<uint32> RowConstructions = 0u;
@@ -757,6 +880,7 @@ std::atomic<uint64> RowGateOwner = 0u;
 // (DLL_PROCESS_DETACH), so after the barrier's phases ran.
 assets::TAssetPtr<test_game::types::SRawTarget> HeldRaw;
 }
+
 
 void test_game::types::OnAmmoRowConstructed () noexcept
 {

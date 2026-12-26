@@ -35,10 +35,10 @@ using reflect::TypeId;
 {
 	switch (Role)
 	{
-	case ETypeRole::TableRow: return "a row type (the rows of a frt.DataTable)";
-	case ETypeRole::ImporterSettings: return "an importer's settings type";
-	case ETypeRole::Component: return "a component type";
-	default: return "a nested struct type";
+		case ETypeRole::TableRow: return "a row type (the rows of a frt.DataTable)";
+		case ETypeRole::ImporterSettings: return "an importer's settings type";
+		case ETypeRole::Component: return "a component type";
+		default: return "a nested struct type";
 	}
 }
 
@@ -88,7 +88,8 @@ void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In
 			const FStringView text = node.IsNull() ? FStringView() : node.GetText();
 			const auto report = [&] (ESeverity Severity, FStringView What)
 			{
-				SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, FString::Format("the binding '{}': {}", text, What), Data007);
+				SDiagnostic diagnostic = importers::MakeFileDiagnostic(
+					In, Severity, FString::Format("the binding '{}': {}", text, What), Data007);
 				diagnostic.FieldPath = FString::Format("Actions.{}.Bindings.{}", owner, b);
 				diagnostic.Line = node.GetLine();
 				diagnostic.Column = node.GetColumn();
@@ -115,6 +116,7 @@ void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In
 	}
 }
 
+
 /**
  * `.frt` documents (DocumentImporter.h). Settings: none (§6.2: a document's meta holds identity and asset-level fields,
  * never settings).
@@ -122,13 +124,16 @@ void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In
 class CDocumentImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Document");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& Out) const override
 	{
 		static const SAnalyzeContext noContext;
 		const SAnalyzeContext& context = In.Context != nullptr ? *In.Context : noContext;
@@ -200,7 +205,8 @@ public:
 			timings.Parse += Lap(clock);
 			if (!bParsed)
 			{
-				SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("not a YAML document: {}", error.Message));
+				SDiagnostic diagnostic = importers::MakeFileDiagnostic(
+					In, ESeverity::Error, FString::Format("not a YAML document: {}", error.Message));
 				diagnostic.Line = error.Line;
 				diagnostic.Column = error.Column;
 				Out.Diagnostics.push_back(std::move(diagnostic));
@@ -214,7 +220,8 @@ public:
 		}
 		if (!tree.GetRoot().IsMap())
 		{
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error, "a .frt document is a map whose first key is $type", Type001));
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error, "a .frt document is a map whose first key is $type", Type001));
 			return false;
 		}
 
@@ -263,7 +270,8 @@ public:
 			}
 			else
 			{
-				Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error,
+				Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+					In, ESeverity::Error,
 					FString::Format("the upgraded document could not be finished: {}", error.Message)));
 			}
 		}
@@ -286,7 +294,7 @@ public:
 
 	// The routed asset type's builder (M7 decision 21): DataAsset for every data asset kind (IsDataAssetKind), else the
 	// DocumentBuilder of the asset type that names the document's type. A document no asset type took (TYPE001's) has none.
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		if (IsDataAssetKind(Analysis.AssetType))
 		{
@@ -310,7 +318,8 @@ private:
 		Out.Type = Route.Type;
 		Out.AssetType = Route.AssetType;
 		const STypeInfo* type = CTypeRegistry::Get().Get(Route.Type);
-		if ((type != nullptr && !type->PrimaryAlias.IsEmpty()) || CAssetTypeRegistry::Get().Get(Route.AssetType).Role == EAssetRole::Primary)
+		if ((type != nullptr && !type->PrimaryAlias.IsEmpty())
+			|| CAssetTypeRegistry::Get().Get(Route.AssetType).Role == EAssetRole::Primary)
 		{
 			Out.Flags |= ERecordFlags::Primary;
 			Out.PrimaryName = FString(GetAssetStem(GetMountPathLeaf(In.FileMountPath)));
@@ -331,12 +340,18 @@ private:
 	}
 
 	// TYPE001 about Route's ProblemField, at its value in Tree (null: the header's verdict, before any parse).
-	static void ReportRoute (const SDocumentRoute& Route, const reflect::CDataTree* Tree, const SAnalyzeInput& In, SAnalyzeResult& Out)
+	static void ReportRoute (
+		const SDocumentRoute& Route,
+		const reflect::CDataTree* Tree,
+		const SAnalyzeInput& In,
+		SAnalyzeResult& Out)
 	{
-		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("{}: the data is preserved", Route.Problem), Type001);
+		SDiagnostic diagnostic = importers::MakeFileDiagnostic(
+			In, ESeverity::Error, FString::Format("{}: the data is preserved", Route.Problem), Type001);
 		diagnostic.FieldPath = FString(Route.ProblemField);
 		const reflect::HDataNode root = Tree != nullptr ? Tree->GetRoot() : reflect::HDataNode();
-		if (const std::optional<uint32> index = root.IsMap() ? root.FindKeyIndex(Route.ProblemField) : std::nullopt; index.has_value())
+		if (const std::optional<uint32> index = root.IsMap() ? root.FindKeyIndex(Route.ProblemField) : std::nullopt;
+			index.has_value())
 		{
 			const reflect::SDataChild child = root.GetChild(*index);
 			diagnostic.Line = child.Value.GetLine();
@@ -361,7 +376,9 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 	if (type == nullptr)
 	{
 		route.bUnknownName = true;
-		route.Problem = FString::Format("$type names no registered type '{}' (the game module not built or loaded, the type removed or renamed, a typo)", TypeName);
+		route.Problem = FString::Format(
+			"$type names no registered type '{}' (the game module not built or loaded, the type removed or renamed, a typo)",
+			TypeName);
 		return route;
 	}
 	route.bThroughRedirect = bRedirect;
@@ -376,7 +393,8 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 	}
 	else
 	{
-		route.Problem = FString::Format("{} is {}, not a data asset: no document can be one", type->Name, DescribeRole(type->Role));
+		route.Problem =
+			FString::Format("{} is {}, not a data asset: no document can be one", type->Name, DescribeRole(type->Role));
 		return route;
 	}
 	route.Type = type->Id;
@@ -396,7 +414,8 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 	if (row == nullptr)
 	{
 		route.bUnknownName = true;
-		route.Problem = FString::Format("$rowType names no registered type '{}' (the game module not built or loaded, the type removed or renamed, a typo)",
+		route.Problem = FString::Format(
+			"$rowType names no registered type '{}' (the game module not built or loaded, the type removed or renamed, a typo)",
 			RowTypeName);
 		return route;
 	}
@@ -410,6 +429,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 	route.ProblemField = "$type";
 	return route;
 }
+
 
 namespace importers
 {

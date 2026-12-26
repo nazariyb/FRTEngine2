@@ -33,8 +33,7 @@ void Spin (double Milliseconds)
 {
 	const uint64 start = platform::ReadTimestamp();
 	while (platform::TimestampToMilliseconds(platform::ReadTimestamp() - start) < Milliseconds)
-	{
-	}
+	{}
 }
 
 // The last frame's events whose names start with Prefix: whatever else ran may have recorded scopes.

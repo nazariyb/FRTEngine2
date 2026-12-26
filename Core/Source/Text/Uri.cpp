@@ -8,7 +8,7 @@ namespace frt::text
 std::optional<FString> DecodeUriEscapes (FStringView Uri)
 {
 	FString decoded;
-	uint32 copied = 0u;         // Uri[0, copied) is in decoded
+	uint32 copied = 0u;   // Uri[0, copied) is in decoded
 	for (uint32 i = Uri.Find('%'); i != FStringView::NotFound; i = Uri.Find('%', i + 1u))
 	{
 		uint8 byte = 0u;

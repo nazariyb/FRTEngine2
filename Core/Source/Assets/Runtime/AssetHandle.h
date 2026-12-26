@@ -19,6 +19,7 @@ namespace frt::assets
 template <typename T>
 class TAssetPtr;
 
+
 /**
  * One slot: its index in the slot table and the generation it had when the handle was made. Generation 0 is never a live
  * slot's (the slot table starts every slot at 1 and skips 0 when it wraps), so a zero-initialized handle is invalid. In a
@@ -34,7 +35,9 @@ struct HAsset
 	constexpr auto operator<=> (const HAsset&) const noexcept = default;
 };
 
+
 static_assert(sizeof(HAsset) == 8u);
+
 
 /**
  * A weak, typed handle (§8.3): a POD HAsset that holds nothing. Resolve (main thread, decision 21) checks the generation

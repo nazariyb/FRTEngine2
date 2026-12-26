@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 
+
 namespace spike
 {
 namespace
@@ -23,6 +24,7 @@ constexpr uint32_t kSlotRayTracing = 2u;
 constexpr uint32_t kSlotRayTracingSer = 3u;
 constexpr uint32_t kSlotRayQuery = 4u;
 
+
 struct SPushConstants
 {
 	uint32_t TableBase;
@@ -32,7 +34,10 @@ struct SPushConstants
 	uint32_t Height;
 	uint32_t Pad[3];
 };
+
+
 static_assert(sizeof(SPushConstants) == 32u);
+
 
 struct SConstants
 {
@@ -40,10 +45,16 @@ struct SConstants
 	float Pad[3];
 };
 
+
 constexpr float kFrameScale = 3.0f;
 constexpr float kPassBias = 0.5f;
 
-nvrhi::BufferHandle CreateStructured (nvrhi::IDevice* Device, uint32_t Count, uint32_t Stride, bool bUav, const char* Name)
+nvrhi::BufferHandle CreateStructured (
+	nvrhi::IDevice* Device,
+	uint32_t Count,
+	uint32_t Stride,
+	bool bUav,
+	const char* Name)
 {
 	nvrhi::BufferDesc desc;
 	desc.byteSize = uint64_t(Count) * Stride;
@@ -93,7 +104,11 @@ SPushConstants MakePush (STestScene& Scene, uint32_t InputSlot, uint32_t OutputS
 	return push;
 }
 
-nvrhi::ShaderHandle CreateShader (const STestOptions& Options, const SShaderSource& Source, nvrhi::ShaderType Type, CReport& Report)
+nvrhi::ShaderHandle CreateShader (
+	const STestOptions& Options,
+	const SShaderSource& Source,
+	nvrhi::ShaderType Type,
+	CReport& Report)
 {
 	std::vector<uint8_t> binary;
 	std::string errors;
@@ -182,7 +197,8 @@ bool CheckImage (const std::vector<uint32_t>& Pixels, CReport& Report, const cha
 			}
 		}
 	}
-	return Report.Check(wrong == 0u && flagged == 0u,
+	return Report.Check(
+		wrong == 0u && flagged == 0u,
 		"%s: %u + %u pixels on the two instances, %u misses, %u edge pixels; %u wrong, %u with a bad hit distance or constants",
 		What, hits[0], hits[1], misses, edges, wrong, flagged);
 }
@@ -224,13 +240,20 @@ bool BuildScene (const STestOptions& Options, STestScene& Scene, CReport& Report
 	nvrhi::BufferHandle indexBuffer = device->createBuffer(indexDesc);
 
 	nvrhi::rt::GeometryTriangles triangles;
-	triangles.setVertexBuffer(vertexBuffer).setVertexFormat(nvrhi::Format::RGB32_FLOAT).setVertexStride(12u).setVertexCount(3u)
-		.setIndexBuffer(indexBuffer).setIndexFormat(nvrhi::Format::R32_UINT).setIndexCount(3u);
+	triangles.setVertexBuffer(vertexBuffer)
+		.setVertexFormat(nvrhi::Format::RGB32_FLOAT)
+		.setVertexStride(12u)
+		.setVertexCount(3u)
+		.setIndexBuffer(indexBuffer)
+		.setIndexFormat(nvrhi::Format::R32_UINT)
+		.setIndexCount(3u);
 	nvrhi::rt::GeometryDesc geometry;
 	geometry.setTriangles(triangles);   // not opaque: any hit runs, as for alpha-tested materials
 
 	nvrhi::rt::AccelStructDesc blasDesc;
-	blasDesc.addBottomLevelGeometry(geometry).setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace).setDebugName("Blas");
+	blasDesc.addBottomLevelGeometry(geometry)
+		.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace)
+		.setDebugName("Blas");
 	Scene.Blas = device->createAccelStruct(blasDesc);
 
 	nvrhi::rt::AccelStructDesc tlasDesc;
@@ -273,7 +296,9 @@ bool CreateLayouts (const STestOptions& Options, STestScene& Scene, CReport& Rep
 	Scene.GlobalLayout = device->createBindingLayout(layoutDesc);
 
 	nvrhi::BindlessLayoutDesc bindlessDesc;
-	bindlessDesc.setVisibility(nvrhi::ShaderType::All).setFirstSlot(0u).setMaxCapacity(1024u)
+	bindlessDesc.setVisibility(nvrhi::ShaderType::All)
+		.setFirstSlot(0u)
+		.setMaxCapacity(1024u)
 		.setLayoutType(nvrhi::BindlessLayoutDesc::LayoutType::MutableSrvUavCbv);
 	Scene.BindlessLayout = device->createBindlessLayout(bindlessDesc);
 	if (!Scene.GlobalLayout || !Scene.BindlessLayout)
@@ -293,7 +318,8 @@ bool CreateLayouts (const STestOptions& Options, STestScene& Scene, CReport& Rep
 		.addItem(nvrhi::BindingSetItem::ConstantBuffer(2u, Scene.PassConstants))
 		.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(0u, Scene.Tlas));
 	Scene.GlobalSet = device->createBindingSet(setDesc, Scene.GlobalLayout);
-	Report.Info("bindless table: %u descriptors from heap index %u", kTableSize, Scene.Table->getFirstDescriptorIndexInHeap());
+	Report.Info(
+		"bindless table: %u descriptors from heap index %u", kTableSize, Scene.Table->getFirstDescriptorIndexInHeap());
 	return Scene.GlobalSet != nullptr;
 }
 
@@ -306,8 +332,8 @@ std::vector<uint32_t> TraceImage (const STestOptions& Options, STestScene& Scene
 	std::vector<uint8_t> library;
 	std::string errors;
 	const SShaderSource source = bSer
-		? SShaderSource{ L"RayTracing.hlsl", L"", L"lib_6_9", { L"FRT_SER=1" } }
-		: SShaderSource{ L"RayTracing.hlsl", L"", L"lib_6_8", { L"FRT_SER=0" } };
+		? SShaderSource { L"RayTracing.hlsl", L"", L"lib_6_9", { L"FRT_SER=1" } }
+		: SShaderSource { L"RayTracing.hlsl", L"", L"lib_6_8", { L"FRT_SER=0" } };
 	if (!CompileShader(Options.Backend, Options.ShaderDir, source, library, errors))
 	{
 		Report.Check(false, "%s: compile: %s", what, errors.c_str());
@@ -321,13 +347,19 @@ std::vector<uint32_t> TraceImage (const STestOptions& Options, STestScene& Scene
 	}
 
 	nvrhi::rt::PipelineDesc pipelineDesc;
-	pipelineDesc.addBindingLayout(Scene.GlobalLayout).addBindingLayout(Scene.BindlessLayout)
-		.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("RayGen").setShader(shaders->getShader("RayGen", nvrhi::ShaderType::RayGeneration)))
-		.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("Miss").setShader(shaders->getShader("Miss", nvrhi::ShaderType::Miss)))
-		.addHitGroup(nvrhi::rt::PipelineHitGroupDesc().setExportName("HitGroup")
+	pipelineDesc.addBindingLayout(Scene.GlobalLayout)
+		.addBindingLayout(Scene.BindlessLayout)
+		.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("RayGen").setShader(
+			shaders->getShader("RayGen", nvrhi::ShaderType::RayGeneration)))
+		.addShader(nvrhi::rt::PipelineShaderDesc().setExportName("Miss").setShader(
+			shaders->getShader("Miss", nvrhi::ShaderType::Miss)))
+		.addHitGroup(nvrhi::rt::PipelineHitGroupDesc()
+			.setExportName("HitGroup")
 			.setClosestHitShader(shaders->getShader("ClosestHit", nvrhi::ShaderType::ClosestHit))
 			.setAnyHitShader(shaders->getShader("AnyHit", nvrhi::ShaderType::AnyHit)))
-		.setMaxPayloadSize(4u).setMaxAttributeSize(8u).setMaxRecursionDepth(1u);
+		.setMaxPayloadSize(4u)
+		.setMaxAttributeSize(8u)
+		.setMaxRecursionDepth(1u);
 	nvrhi::rt::PipelineHandle pipeline = device->createRayTracingPipeline(pipelineDesc);
 	if (!pipeline)
 	{
@@ -359,7 +391,9 @@ std::vector<uint32_t> TraceImage (const STestOptions& Options, STestScene& Scene
 	ExecuteAndWait(device, commandList);
 	if (device->pollTimerQuery(timer))
 	{
-		Report.Info("%s: dispatchRays %ux%u took %.3f ms (timer query)", what, kImageWidth, kImageHeight, device->getTimerQueryTime(timer) * 1000.0f);
+		Report.Info(
+			"%s: dispatchRays %ux%u took %.3f ms (timer query)", what, kImageWidth, kImageHeight,
+			device->getTimerQueryTime(timer) * 1000.0f);
 	}
 
 	std::vector<uint32_t> pixels = ToPixels(ReadBack(device, output, uint64_t(kImageWidth) * kImageHeight * 4u));
@@ -370,7 +404,8 @@ std::vector<uint32_t> TraceImage (const STestOptions& Options, STestScene& Scene
 std::vector<uint32_t> RayQueryImage (const STestOptions& Options, STestScene& Scene, CReport& Report)
 {
 	nvrhi::IDevice* device = Options.Device;
-	nvrhi::ShaderHandle shader = CreateShader(Options, { L"RayQuery.hlsl", L"main", L"cs_6_6", {} }, nvrhi::ShaderType::Compute, Report);
+	nvrhi::ShaderHandle shader =
+		CreateShader(Options, { L"RayQuery.hlsl", L"main", L"cs_6_6", {} }, nvrhi::ShaderType::Compute, Report);
 	if (!shader)
 	{
 		return {};
@@ -405,6 +440,7 @@ std::vector<uint32_t> RayQueryImage (const STestOptions& Options, STestScene& Sc
 }
 }
 
+
 // ---- Shared with the backends -------------------------------------------------------------
 
 std::vector<uint8_t> ReadBack (nvrhi::IDevice* Device, nvrhi::IBuffer* Buffer, uint64_t ByteSize)
@@ -434,8 +470,13 @@ std::vector<uint8_t> ReadBack (nvrhi::IDevice* Device, nvrhi::IBuffer* Buffer, u
 	return bytes;
 }
 
-bool RunBindlessDispatch (nvrhi::IDevice* Device, STestScene& Scene, nvrhi::IBuffer* Output, uint32_t OutputSlot,
-	CReport& Report, const char* What)
+bool RunBindlessDispatch (
+	nvrhi::IDevice* Device,
+	STestScene& Scene,
+	nvrhi::IBuffer* Output,
+	uint32_t OutputSlot,
+	CReport& Report,
+	const char* What)
 {
 	if (!Scene.BindlessPipeline)
 	{
@@ -470,9 +511,11 @@ void RunCommonTests (const STestOptions& Options, CReport& Report, STestScene& S
 {
 	nvrhi::IDevice* device = Options.Device;
 	const bool bHeapIndexing = device->queryFeatureSupport(nvrhi::Feature::HeapDirectlyIndexed);
-	Report.Info("features: HeapDirectlyIndexed=%d RayTracingPipeline=%d RayQuery=%d SER=%d EnhancedBarriers=%d",
-		bHeapIndexing, device->queryFeatureSupport(nvrhi::Feature::RayTracingPipeline),
-		device->queryFeatureSupport(nvrhi::Feature::RayQuery), device->queryFeatureSupport(nvrhi::Feature::ShaderExecutionReordering),
+	Report.Info(
+		"features: HeapDirectlyIndexed=%d RayTracingPipeline=%d RayQuery=%d SER=%d EnhancedBarriers=%d", bHeapIndexing,
+		device->queryFeatureSupport(nvrhi::Feature::RayTracingPipeline),
+		device->queryFeatureSupport(nvrhi::Feature::RayQuery),
+		device->queryFeatureSupport(nvrhi::Feature::ShaderExecutionReordering),
 		device->queryFeatureSupport(nvrhi::Feature::EnhancedBarriers));
 	Report.Check(bHeapIndexing, "directly indexed descriptor heap (ResourceDescriptorHeap) available");
 
@@ -482,11 +525,14 @@ void RunCommonTests (const STestOptions& Options, CReport& Report, STestScene& S
 	}
 
 	// 1. The engine's root layout and SM 6.6 bindless.
-	nvrhi::ShaderHandle bindless = CreateShader(Options, { L"Bindless.hlsl", L"main", L"cs_6_6", {} }, nvrhi::ShaderType::Compute, Report);
+	nvrhi::ShaderHandle bindless =
+		CreateShader(Options, { L"Bindless.hlsl", L"main", L"cs_6_6", {} }, nvrhi::ShaderType::Compute, Report);
 	if (bindless)
 	{
 		nvrhi::ComputePipelineDesc pipelineDesc;
-		pipelineDesc.setComputeShader(bindless).addBindingLayout(Scene.GlobalLayout).addBindingLayout(Scene.BindlessLayout);
+		pipelineDesc.setComputeShader(bindless)
+			.addBindingLayout(Scene.GlobalLayout)
+			.addBindingLayout(Scene.BindlessLayout);
 		Scene.BindlessPipeline = device->createComputePipeline(pipelineDesc);
 
 		std::vector<float> input(kElementCount);
@@ -503,7 +549,8 @@ void RunCommonTests (const STestOptions& Options, CReport& Report, STestScene& S
 		device->writeDescriptorTable(Scene.Table, nvrhi::BindingSetItem::StructuredBuffer_SRV(kSlotInput, Scene.Input));
 
 		nvrhi::BufferHandle output = CreateStructured(device, kElementCount, 4u, true, "Output");
-		RunBindlessDispatch(device, Scene, output, kSlotOutput, Report, "bindless compute through the engine's root layout");
+		RunBindlessDispatch(
+			device, Scene, output, kSlotOutput, Report, "bindless compute through the engine's root layout");
 	}
 
 	// 2. Ray tracing pipelines and inline ray queries over the same scene.
@@ -515,9 +562,11 @@ void RunCommonTests (const STestOptions& Options, CReport& Report, STestScene& S
 	}
 	else
 	{
-		Report.Info("SER variant skipped: %s", Options.Backend == EBackend::Vulkan
-			? "DXC's SPIR-V backend does not implement dx::HitObject (the engine selects lib_6_8 there)"
-			: "the device lacks SM 6.9 / DXR 1.2");
+		Report.Info(
+			"SER variant skipped: %s",
+			Options.Backend == EBackend::Vulkan
+				? "DXC's SPIR-V backend does not implement dx::HitObject (the engine selects lib_6_8 there)"
+				: "the device lacks SM 6.9 / DXR 1.2");
 	}
 	const std::vector<uint32_t> queried = RayQueryImage(Options, Scene, Report);
 	Report.Check(!traced.empty() && queried == traced, "RayQuery image identical to the RT pipeline image");

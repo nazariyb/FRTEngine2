@@ -25,8 +25,8 @@ constexpr size_t MaxKeyListLength = 10000u;
 // Microseconds since Start, on the monotonic clock.
 uint64 MicrosecondsSince (std::chrono::steady_clock::time_point Start)
 {
-	return static_cast<uint64>(std::chrono::duration_cast<std::chrono::microseconds>(
-		std::chrono::steady_clock::now() - Start).count());
+	return static_cast<uint64>(
+		std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - Start).count());
 }
 
 // A list in a KeyBlob: a record whose fields are named by four-digit indices, so they sort in list
@@ -60,8 +60,9 @@ FString DescribeProgram (const SShaderCompileDesc& Desc)
 
 std::span<const uint8> GetBlobBytes (IDxcBlob* Blob)
 {
-	return Blob ? std::span<const uint8>(static_cast<const uint8*>(Blob->GetBufferPointer()), Blob->GetBufferSize())
-				: std::span<const uint8>();
+	return Blob
+		? std::span<const uint8>(static_cast<const uint8*>(Blob->GetBufferPointer()), Blob->GetBufferSize())
+		: std::span<const uint8>();
 }
 
 // What a compile prints for its warnings, printed again for a hit that recorded some.
@@ -130,8 +131,8 @@ void CShaderCache::ResetCounters () noexcept
 
 FString CShaderCache::FormatCounters (const SShaderCacheCounters& Counters)
 {
-	return FString::Format("{} hits, {} compiled ({} ms)", Counters.Hits, Counters.Compiled,
-		Counters.Microseconds / 1000u);
+	return FString::Format(
+		"{} hits, {} compiled ({} ms)", Counters.Hits, Counters.Compiled, Counters.Microseconds / 1000u);
 }
 
 SShaderBinary CShaderCache::Compile (const SShaderCompileDesc& Desc)
@@ -159,14 +160,16 @@ SShaderBinary CShaderCache::Lookup (const SShaderCompileDesc& Desc)
 
 	assets::SDdcManifestMatch match;
 	const auto isCurrent = [this] (const assets::SDdcInput& Recorded) { return IsInputCurrent(Recorded); };
-	const std::optional<assets::SDdcRecord> record = Settings.Cache->Get(ShaderCacheBucket, key->StaticKey, isCurrent,
-		assets::EDdcRead::Values, &match);
+	const std::optional<assets::SDdcRecord> record =
+		Settings.Cache->Get(ShaderCacheBucket, key->StaticKey, isCurrent, assets::EDdcRead::Values, &match);
 	if (record && record->Builder == ShaderDxilBuilder)
 	{
 		const assets::SDdcValue* dxil = record->FindValue(DxilValueName);
 		const assets::SDdcValue* logValue = record->FindValue(LogValueName);
-		const FStringView log = logValue ? FStringView(reinterpret_cast<const char*>(logValue->Bytes.data()),
-			static_cast<uint32>(logValue->Bytes.size())) : FStringView();
+		const FStringView log = logValue
+			? FStringView(
+				reinterpret_cast<const char*>(logValue->Bytes.data()), static_cast<uint32>(logValue->Bytes.size()))
+			: FStringView();
 		std::optional<SShaderBinary> hit = dxil ? MakeHit(*key, dxil->Bytes, log, match.Inputs) : std::nullopt;
 		if (hit)
 		{
@@ -235,7 +238,7 @@ std::optional<std::vector<assets::SDdcInput>> CShaderCache::MakeInputs (const SS
 		{
 			return std::nullopt;
 		}
-		inputs.push_back({ FString(AbsentInputKind), std::move(*mountPath), hash::SContentHash{}, 0u });
+		inputs.push_back({ FString(AbsentInputKind), std::move(*mountPath), hash::SContentHash {}, 0u });
 	}
 	return inputs;
 }
@@ -246,14 +249,16 @@ bool CShaderCache::Store (const SShaderCacheKey& Key, const SShaderBinary& Binar
 	// once, every include nameable without a path.
 	const bool bSameSource = !Binary.FilesRead.empty() && Binary.FilesRead.front().Hash == Key.Source.Hash
 		&& Binary.FilesRead.front().Size == Key.Source.Size;
-	const std::optional<std::vector<assets::SDdcInput>> inputs = bSameSource && Binary.bInputsStable
-		? MakeInputs(Binary) : std::nullopt;
+	const std::optional<std::vector<assets::SDdcInput>> inputs =
+		bSameSource && Binary.bInputsStable ? MakeInputs(Binary) : std::nullopt;
 	if (!inputs)
 	{
 		Counters.NotStored.fetch_add(1u, std::memory_order_relaxed);
-		log::Info(LogCategory, "{}: not cached: {}", Label, !bSameSource || !Binary.bInputsStable
-			? "a source changed, or could not be read, while it was compiled"
-			: "it looks for an include outside the shader root");
+		log::Info(
+			LogCategory, "{}: not cached: {}", Label,
+			!bSameSource || !Binary.bInputsStable
+				? "a source changed, or could not be read, while it was compiled"
+				: "it looks for an include outside the shader root");
 		return false;
 	}
 
@@ -284,8 +289,12 @@ bool CShaderCache::Store (const SShaderCacheKey& Key, const SShaderBinary& Binar
 	return true;
 }
 
-SShaderBinary CShaderCache::VerifyHit (const SShaderCompileDesc& Desc, const SShaderCacheKey& Key, SShaderBinary Hit,
-	const assets::SDdcManifestMatch& Match, FStringView Label)
+SShaderBinary CShaderCache::VerifyHit (
+	const SShaderCompileDesc& Desc,
+	const SShaderCacheKey& Key,
+	SShaderBinary Hit,
+	const assets::SDdcManifestMatch& Match,
+	FStringView Label)
 {
 	const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 	SShaderBinary fresh = Compiler->Compile(Desc);
@@ -295,10 +304,11 @@ SShaderBinary CShaderCache::VerifyHit (const SShaderCompileDesc& Desc, const SSh
 	// compile that failed, proves nothing about the cache.
 	const bool bSameSource = !fresh.FilesRead.empty() && fresh.FilesRead.front().Hash == Key.Source.Hash
 		&& fresh.FilesRead.front().Size == Key.Source.Size;
-	const std::optional<std::vector<assets::SDdcInput>> inputs = fresh.bSuccess && fresh.bInputsStable && bSameSource
-		? MakeInputs(fresh) : std::nullopt;
-	if (!inputs || assets::CDerivedDataCache::NormalizeInputs(*inputs)
-		!= assets::CDerivedDataCache::NormalizeInputs(Match.Inputs))
+	const std::optional<std::vector<assets::SDdcInput>> inputs =
+		fresh.bSuccess && fresh.bInputsStable && bSameSource ? MakeInputs(fresh) : std::nullopt;
+	if (!inputs
+		|| assets::CDerivedDataCache::NormalizeInputs(*inputs)
+			!= assets::CDerivedDataCache::NormalizeInputs(Match.Inputs))
 	{
 		log::Info(LogCategory, "{}: not verified: its sources changed, or the compile failed", Label);
 		return Hit;
@@ -312,14 +322,20 @@ SShaderBinary CShaderCache::VerifyHit (const SShaderCompileDesc& Desc, const SSh
 	}
 
 	Counters.VerifyMismatches.fetch_add(1u, std::memory_order_relaxed);
-	log::Error(LogCategory, "BUILD002 {}: the cached DXIL ({} bytes, key {}) differs from a fresh compile ({} bytes): "
-		"the fresh one is used and stored", Label, cached.size(), Match.Key.ToString(), compiled.size());
+	log::Error(
+		LogCategory,
+		"BUILD002 {}: the cached DXIL ({} bytes, key {}) differs from a fresh compile ({} bytes): "
+		"the fresh one is used and stored",
+		Label, cached.size(), Match.Key.ToString(), compiled.size());
 	Store(Key, fresh, MicrosecondsSince(start) / 1000u, Label);
 	return fresh;
 }
 
-std::optional<SShaderBinary> CShaderCache::MakeHit (const SShaderCacheKey& Key, const std::vector<uint8>& Dxil,
-	FStringView Log, const std::vector<assets::SDdcInput>& Inputs) const
+std::optional<SShaderBinary> CShaderCache::MakeHit (
+	const SShaderCacheKey& Key,
+	const std::vector<uint8>& Dxil,
+	FStringView Log,
+	const std::vector<assets::SDdcInput>& Inputs) const
 {
 	SShaderBinary binary;
 	binary.Dependencies.reserve(Inputs.size() + 1u);
@@ -385,7 +401,8 @@ std::optional<SShaderCacheKey> CShaderCache::MakeKey (const SShaderCompileDesc& 
 	const std::optional<FString> sourceDir = ToMountPath(sourcePath.parent_path());
 	if (!sourceDir || !ToMountPath(sourcePath))
 	{
-		return fail(FString::FromPath(sourcePath) + " is outside the shader root "
+		return fail(
+			FString::FromPath(sourcePath) + " is outside the shader root "
 			+ FString::FromPath(Compiler->GetShaderRoot()));
 	}
 	const std::optional<SShaderFileRead> source = HashCurrentFile(sourcePath);
@@ -398,7 +415,8 @@ std::optional<SShaderCacheKey> CShaderCache::MakeKey (const SShaderCompileDesc& 
 	const SDxcIdentity& dxc = CShaderCompiler::GetDxcIdentity();
 	if (!dxc.Dxcompiler.IsValid() || !dxc.Dxil.IsValid() || !dxc.VersionText.IsValid())
 	{
-		return fail(FString::Format("DXC identity unknown (dxcompiler.dll {}, dxil.dll {}, ThirdParty/Dxc/VERSION.txt {})",
+		return fail(FString::Format(
+			"DXC identity unknown (dxcompiler.dll {}, dxil.dll {}, ThirdParty/Dxc/VERSION.txt {})",
 			dxc.Dxcompiler.IsValid() ? "hashed" : "not found", dxc.Dxil.IsValid() ? "hashed" : "not loaded",
 			dxc.VersionText.IsValid() ? "hashed" : "not found"));
 	}
@@ -432,8 +450,8 @@ std::optional<SShaderCacheKey> CShaderCache::MakeKey (const SShaderCompileDesc& 
 		}
 		key.EndRecord();
 	}
-	const std::vector<FString> fixedArguments = Compiler->MakeFixedArguments(FString::FromPath(sourcePath.filename()),
-		Desc.Profile, Settings.RootMountPath, *sourceDir);
+	const std::vector<FString> fixedArguments = Compiler->MakeFixedArguments(
+		FString::FromPath(sourcePath.filename()), Desc.Profile, Settings.RootMountPath, *sourceDir);
 	if ((!Desc.ExtraArguments.empty() && !WriteKeyList(key, "ExtraArguments", Desc.ExtraArguments))
 		|| !WriteKeyList(key, "FixedArguments", fixedArguments))
 	{
@@ -451,7 +469,8 @@ std::optional<SShaderCacheKey> CShaderCache::MakeKey (const SShaderCompileDesc& 
 		key.BeginRecord("Discriminators");
 		if (Compiler->HasDebugInfo())
 		{
-			key.WriteHash160("DebugInfoRoot", hash::HashContent(FString::FromPath(Compiler->GetShaderRoot()).AsBytes()));
+			key.WriteHash160(
+				"DebugInfoRoot", hash::HashContent(FString::FromPath(Compiler->GetShaderRoot()).AsBytes()));
 		}
 		assets::WriteLocalSourceDiscriminator(key, version);
 		key.EndRecord();
@@ -561,7 +580,7 @@ std::optional<SShaderFileRead> CShaderCache::HashCurrentFile (const std::filesys
 		std::lock_guard lock(MemoMutex);
 		if (const auto it = Memo.find(Path); it != Memo.end() && sameFile(it->second.Stat, *before))
 		{
-			return SShaderFileRead{ Path, it->second.Hash, before->Size };
+			return SShaderFileRead { Path, it->second.Hash, before->Size };
 		}
 	}
 
@@ -584,8 +603,8 @@ std::optional<SShaderFileRead> CShaderCache::HashCurrentFile (const std::filesys
 	if (after && sameFile(*after, *before) && size == before->Size)
 	{
 		std::lock_guard lock(MemoMutex);
-		Memo.insert_or_assign(Path, SFileHashMemo{ *before, contentHash });
+		Memo.insert_or_assign(Path, SFileHashMemo { *before, contentHash });
 	}
-	return SShaderFileRead{ Path, contentHash, size };
+	return SShaderFileRead { Path, contentHash, size };
 }
 }

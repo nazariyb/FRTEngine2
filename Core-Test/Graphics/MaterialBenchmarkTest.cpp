@@ -77,12 +77,14 @@ double Median (std::vector<double> Values)
 	return Values[Values.size() / 2u];
 }
 
+
 struct SPass
 {
 	double LoadMs = 0.0;
 	double MainThreadUs = 0.0;
 	uint32 Mismatches = 0u;
 };
+
 
 // One pass: a new stage over the warm BuildState and DDC, the phase, the requests, the phase's end; every value checked.
 SPass RunPass (CMaterialStage& World, uint32 Count)
@@ -104,7 +106,8 @@ SPass RunPass (CMaterialStage& World, uint32 Count)
 		{
 			const auto call = std::chrono::steady_clock::now();
 			materials.push_back(World.Request<SMaterial>(MaterialName(i).View()));
-			pass.MainThreadUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - call).count();
+			pass.MainThreadUs +=
+				std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - call).count();
 		}
 		EXPECT_TRUE(phase.End(120.0));
 	}
@@ -120,12 +123,16 @@ SPass RunPass (CMaterialStage& World, uint32 Count)
 		}
 		const SMaterial& material = *materials[i];
 		pass.Mismatches += material.Roughness != RoughnessOf(i) || material.BaseColorTexture.Id != IdOf(GuidAlbedo)
-			|| material.NormalTexture.Id != IdOf(GuidNormal) || !material.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture) ? 1u : 0u;
+				|| material.NormalTexture.Id != IdOf(GuidNormal)
+				|| !material.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)
+			? 1u
+			: 0u;
 	}
 	materials.clear();
 	World.Stop();
 	return pass;
 }
+
 
 // A material's built chunks as the DDC stores them, decompressed: what each Finalize round decodes afresh.
 struct SBuiltMaterial
@@ -133,6 +140,7 @@ struct SBuiltMaterial
 	assets::SAssetId64 Id;
 	std::vector<std::vector<uint8>> Chunks;
 };
+
 
 // Every material ensured built and its chunks read from the DDC once, so the rounds repeat only decoding and Finalize.
 std::vector<SBuiltMaterial> ReadBuiltMaterials (CMaterialStage& World, uint32 Count)
@@ -143,16 +151,20 @@ std::vector<SBuiltMaterial> ReadBuiltMaterials (CMaterialStage& World, uint32 Co
 	{
 		SBuiltMaterial& material = materials[i];
 		material.Id = IdOf(MaterialGuid(i).View());
-		EXPECT_EQ(builds.EnsureNow(material.Id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0), assets::EEnsureResult::Ready);
+		EXPECT_EQ(
+			builds.EnsureNow(material.Id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0),
+			assets::EEnsureResult::Ready);
 		const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(material.Id);
 		for (const assets::SDdcValueLocation& location : locations.value_or(std::vector<assets::SDdcValueLocation> {}))
 		{
-			const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(builds.GetDdc().GetRoot() / location.File.ToPath());
+			const std::optional<std::vector<uint8>> bytes =
+				platform::ReadFileBytes(builds.GetDdc().GetRoot() / location.File.ToPath());
 			std::vector<uint8>& raw = material.Chunks.emplace_back();
 			if (bytes && bytes->size() >= location.Offset + location.StoredSize)
 			{
 				const std::span<const uint8> stored(bytes->data() + location.Offset, location.StoredSize);
-				raw = location.Codec == assets::EChunkCodec::Zstd ? compression::DecompressZstd(stored, location.RawSize).value_or(std::vector<uint8> {})
+				raw = location.Codec == assets::EChunkCodec::Zstd
+					? compression::DecompressZstd(stored, location.RawSize).value_or(std::vector<uint8> {})
 					: std::vector<uint8>(stored.begin(), stored.end());
 			}
 		}
@@ -166,7 +178,9 @@ std::vector<SBuiltMaterial> ReadBuiltMaterials (CMaterialStage& World, uint32 Co
 double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& Materials)
 {
 	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
-	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	const assets::SAssetHeapTag tag {
+		assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u
+	};
 	const assets::IAssetType& type = assets::GetMaterialAssetType();
 	const uint32 count = static_cast<uint32>(Materials.size());
 	std::vector<assets::SDecodeOutput> decoded(count);
@@ -199,11 +213,14 @@ double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& 
 		context.Manager = const_cast<assets::ICatalog*>(&World.Assets().GetCatalog());
 		context.ResolveIdFn = [] (void* Catalog, const assets::SAssetId& Authored) -> assets::SAssetId64
 		{
-			return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
+			return Authored.Guid.IsValid()
+				? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored))
+				: assets::SAssetId64 {};
 		};
 		EXPECT_EQ(type.Finalize(context, std::move(decoded[i]), payloads[i]), assets::EFinalizeResult::Done);
 	}
-	const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / count;
+	const double us =
+		std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / count;
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		const auto* const material = static_cast<const SMaterial*>(payloads[i]);
@@ -217,11 +234,13 @@ double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& 
 	return us;
 }
 
+
 struct SFinalizeRounds
 {
 	double WarmUpUs = 0.0;
 	std::vector<double> Us;
 };
+
 
 // FinalizeUsPerMaterial as decision 41 takes every figure: one warm-up round, then the median of 5 rounds, so one stall
 // in a round's 30-70 us window (100 calls at 0.3-0.7 us; a preemption beside other builds) moves no judged value. The
@@ -254,14 +273,18 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadInAPhaseFromAWarmDdc)
 	FRT_TEST_MEMORY_POOL();
 	const uint32 count = assets::bench::FixtureSize(100u);
 	CMaterialStage world("Матеріали 材料 100");
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Текстури/Альбедо.png")), std::span<const uint8>(TinyPng), GuidAlbedo));
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Текстури/Нормаль.png")), std::span<const uint8>(TinyPng), GuidNormal));
+	ASSERT_TRUE(
+		WriteAsset(world.Content(FStringView("Текстури/Альбедо.png")), std::span<const uint8>(TinyPng), GuidAlbedo));
+	ASSERT_TRUE(
+		WriteAsset(world.Content(FStringView("Текстури/Нормаль.png")), std::span<const uint8>(TinyPng), GuidNormal));
 	for (uint32 i = 0u; i < count; ++i)
 	{
-		const FString body = FString::Format("albedo: {{ texture: {{ $asset: {}, path: \"/Project/Текстури/Альбедо.png\" }} }}\n"
-			"roughness: {}\nnormal: {{ texture: {{ $asset: {}, path: \"/Project/Текстури/Нормаль.png\" }} }}\n", FStringView(GuidAlbedo),
-			RoughnessOf(i), FStringView(GuidNormal));
-		ASSERT_TRUE(WriteAsset(world.Content(MaterialName(i).View()), MaterialDocument(body.View()).View(), MaterialGuid(i).View()));
+		const FString body = FString::Format(
+			"albedo: {{ texture: {{ $asset: {}, path: \"/Project/Текстури/Альбедо.png\" }} }}\n"
+			"roughness: {}\nnormal: {{ texture: {{ $asset: {}, path: \"/Project/Текстури/Нормаль.png\" }} }}\n",
+			FStringView(GuidAlbedo), RoughnessOf(i), FStringView(GuidNormal));
+		ASSERT_TRUE(WriteAsset(
+			world.Content(MaterialName(i).View()), MaterialDocument(body.View()).View(), MaterialGuid(i).View()));
 	}
 
 	const SPass warmUp = RunPass(world, count);
@@ -289,11 +312,14 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadInAPhaseFromAWarmDdc)
 	// 26.0-36.5 us, 0.326-0.670 us; whole-suite 4.86-5.27 ms, 34.2-35.2 us, 0.462-0.799 us. So 9.9 ms, 72.9 us and
 	// 1.34 us: the three guards hold unchanged. No design target: §5.11 has no material row.
 	const bool bJudge = assets::bench::IsPerfJudged();
-	assets::bench::CheckBudget(Prefix, "LoadMs", Median(loadMs), assets::bench::SBudget { .Development = 10.0 }, "ms",
+	assets::bench::CheckBudget(
+		Prefix, "LoadMs", Median(loadMs), assets::bench::SBudget { .Development = 10.0 }, "ms",
 		"one loading phase of the materials' requests, a new stage over the warm DDC", bJudge);
-	assets::bench::CheckBudget(Prefix, "MainThreadUsPerMaterial", Median(mainUs), assets::bench::SBudget { .Development = 80.0 }, "us",
+	assets::bench::CheckBudget(
+		Prefix, "MainThreadUsPerMaterial", Median(mainUs), assets::bench::SBudget { .Development = 80.0 }, "us",
 		"a request by path on the main thread, per material", bJudge);
-	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", Median(finalize.Us), assets::bench::SBudget { .Development = 1.5 }, "us",
+	assets::bench::CheckBudget(
+		Prefix, "FinalizeUsPerMaterial", Median(finalize.Us), assets::bench::SBudget { .Development = 1.5 }, "us",
 		"the material type's Finalize, per material", bJudge);
 	std::printf("%s %u materials, warm-up %.1f ms; passes (ms):", Prefix, count, warmUp.LoadMs);
 	for (const double ms : loadMs)
@@ -310,6 +336,7 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadInAPhaseFromAWarmDdc)
 #else
 TEST(MaterialBenchmarkTest, HundredMaterialsLoadInAPhaseFromAWarmDdc)
 {
-	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
+	GTEST_SKIP()
+		<< "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
 }
 #endif

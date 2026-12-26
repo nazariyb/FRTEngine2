@@ -40,15 +40,15 @@ public:
 	// DdcRoot: the open store's root (CDerivedDataCache::GetRoot()); File names resolve below it. The constructing thread
 	// is the owner (the main thread).
 	explicit CDdcChunkSource (const std::filesystem::path& DdcRoot);
-	~CDdcChunkSource () override;
+	virtual ~CDdcChunkSource () override;
 
 	CDdcChunkSource (const CDdcChunkSource&) = delete;
 	CDdcChunkSource& operator= (const CDdcChunkSource&) = delete;
 
 	// ---- IChunkSource ----
-	[[nodiscard]] bool Resolve (const SIoChunkId& Id, SIoChunkLocation& Out) const override;
-	[[nodiscard]] bool OpenFile (uint32 FileIndex, FString& OutPath) const override;
-	[[nodiscard]] uint32 GetChunkCount (SAssetId64 Asset) const override;
+	[[nodiscard]] virtual bool Resolve (const SIoChunkId& Id, SIoChunkLocation& Out) const override;
+	[[nodiscard]] virtual bool OpenFile (uint32 FileIndex, FString& OutPath) const override;
+	[[nodiscard]] virtual uint32 GetChunkCount (SAssetId64 Asset) const override;
 
 	// ---- Publishing (owner thread) ----
 

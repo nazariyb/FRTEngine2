@@ -55,8 +55,9 @@ bool AllocatorReusesAFreedMaterialsAddress ()
 TEST(MaterialAbaTest, AFreedMaterialAllocationIsReusedSoTheScenarioCanSeeReuse)
 {
 	FRT_TEST_MEMORY_POOL();
-	ASSERT_TRUE(AllocatorReusesAFreedMaterialsAddress()) << "this configuration's allocator does not hand a freed SMaterial's address to the next "
-		"one: the ABA scenario cannot detect a reuse here, so it proves nothing (adjust the control before trusting it)";
+	ASSERT_TRUE(AllocatorReusesAFreedMaterialsAddress())
+		<< "this configuration's allocator does not hand a freed SMaterial's address to the next "
+			"one: the ABA scenario cannot detect a reuse here, so it proves nothing (adjust the control before trusting it)";
 }
 
 
@@ -82,8 +83,11 @@ enum class EKey : uint8
 ::testing::AssertionResult RunAbaScenario (EKey Key)
 {
 	CMaterialStage world(Key == EKey::Address ? FStringView("ABA 复用 адреса") : FStringView("ABA 复用"));
-	if (!WriteAsset(world.Content(FStringView("Матеріал А.frt")), MaterialDocument("roughness: 0.25\nmetallic: 0.5\n").View(), GuidA)
-		|| !WriteAsset(world.Content(FStringView("Матеріал Б.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidB))
+	if (!WriteAsset(
+		world.Content(FStringView("Матеріал А.frt")), MaterialDocument("roughness: 0.25\nmetallic: 0.5\n").View(),
+		GuidA)
+		|| !WriteAsset(
+			world.Content(FStringView("Матеріал Б.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidB))
 	{
 		return ::testing::AssertionFailure() << "the scratch project was not written";
 	}
@@ -99,7 +103,8 @@ enum class EKey : uint8
 	assets::HAsset slotA;
 	const SMaterial* addressA = nullptr;
 	{
-		const assets::TAssetPtr<SMaterial> a = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
+		const assets::TAssetPtr<SMaterial> a =
+			test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
 		if (!a.IsReady() || a->Roughness != 0.25f)
 		{
 			return ::testing::AssertionFailure() << "A did not load";
@@ -120,7 +125,8 @@ enum class EKey : uint8
 	}
 
 	// B, loaded by a handle: never under A's key.
-	assets::TAssetPtr<SMaterial> b = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidB) }, 10.0);
+	assets::TAssetPtr<SMaterial> b =
+		test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidB) }, 10.0);
 	if (!b.IsReady() || b->Roughness != 0.75f)
 	{
 		return ::testing::AssertionFailure() << "B did not load";
@@ -139,7 +145,8 @@ enum class EKey : uint8
 	}
 
 	// A again: a slot of its own, A's values.
-	assets::TAssetPtr<SMaterial> again = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
+	assets::TAssetPtr<SMaterial> again =
+		test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
 	if (!again.IsReady() || again->Roughness != 0.25f || again->Metallic != 0.5f)
 	{
 		return ::testing::AssertionFailure() << "loading A again did not give A's values";
@@ -158,7 +165,8 @@ enum class EKey : uint8
 TEST(MaterialAbaTest, AFreedMaterialSlotsKeyIsNeverTakenByAnotherMaterialWhileItsAddressIs)
 {
 	FRT_TEST_MEMORY_POOL();
-	ASSERT_TRUE(AllocatorReusesAFreedMaterialsAddress()) << "the control failed: see AFreedMaterialAllocationIsReusedSoTheScenarioCanSeeReuse";
+	ASSERT_TRUE(AllocatorReusesAFreedMaterialsAddress())
+		<< "the control failed: see AFreedMaterialAllocationIsReusedSoTheScenarioCanSeeReuse";
 	EXPECT_TRUE(RunAbaScenario(EKey::Slot));
 	const ::testing::AssertionResult byAddress = RunAbaScenario(EKey::Address);
 	EXPECT_FALSE(byAddress) << "keyed by the payload's address the scenario must fail, and it held";

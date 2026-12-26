@@ -59,9 +59,10 @@ struct SCatalogEntry
 {
 	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;   // how it loads (CAssetTypeRegistry)
 	reflect::TypeId Type = reflect::InvalidTypeId;          // what its data is: the slot's Type column
-	uint32 Index = ~0u;                                      // the catalog's record index (cooked: the slot index)
+	uint32 Index = ~0u;                                     // the catalog's record index (cooked: the slot index)
 	reflect::TypeId RowType = reflect::InvalidTypeId;       // a table's row type (its empty-table placeholder); else invalid
 };
+
 
 class ICatalog
 {
@@ -80,7 +81,9 @@ public:
 	 * cooked HARDDEPS), each once, in a stable order: what the closure walk pins (§8.5 step 1). bRow: the edge names a row
 	 * of the target table (the table is the dependency). Edges flagged EditorOnly or Build are not visited.
 	 */
-	virtual void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const = 0;
+	virtual void ForEachHardDependency (
+		SAssetId64 Id,
+		TFunctionRef<void(SAssetId64 Target, bool bRow)> Visit) const = 0;
 
 	// A mount path, with an optional "#label" for a sub-entry, under the portable fold, FormerPaths followed (the cook
 	// writes them into PATHS, decision 4); never a file-system search.
@@ -113,7 +116,7 @@ public:
 	 * resident slot as a shadow load, so the old payload serves until the swap (step 7). Main thread. Default: nothing
 	 * changes (a cooked catalog).
 	 */
-	virtual void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) { (void)Visit; }
+	virtual void DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit) { (void)Visit; }
 
 	/**
 	 * The persistent id (§4.5) of a canonical id's record: its GUID and SubId (a sub-entry's GUID is its asset's), whose
@@ -130,26 +133,36 @@ public:
 	 * fold. False, nothing visited: Id is not a primary asset, or has no such bundle. A member that is itself primary is
 	 * visited like any other: following its own bundle is the caller's part (§10.3).
 	 */
-	virtual bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const = 0;
+	virtual bool ForEachBundleMember (
+		SAssetId64 Id,
+		FStringView Bundle,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const = 0;
 	// Visits the shipped primary assets of an alias, by folded name, then id. An unknown alias has none.
-	virtual void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const = 0;
+	virtual void ForEachPrimary (
+		FStringView Alias,
+		TFunctionRef<void(FStringView Name, SAssetId64 Id)> Visit) const = 0;
 	// Id's alias and current name (never a former one). False, Out untouched: Id is not a primary asset.
 	[[nodiscard]] virtual bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const = 0;
 	// What runtime queries read (§10.6); valid until the next Tick or, behind a dev catalog, an earlier commit of the registry or
 	// registration of a type: read it at once and ask again, never keep it. Never null.
 	[[nodiscard]] virtual const SCatalogView* GetView () const = 0;
+
 	/**
 	 * Visits the direct members of Id's bundle that ForEachBundleMember leaves out, by id: those the cook does not ship, and
 	 * those that name no record here (Find answers nullopt). A request's expansion logs one line for each (§10.3), and needs
 	 * them named: after ForEachBundleMember alone, a bundle without members, which is no news, looks like one whose members
 	 * were all left out. Default: none (a cooked catalog: its cook said so).
 	 */
-	virtual void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
+	virtual void ForEachOmittedBundleMember (
+		SAssetId64 Id,
+		FStringView Bundle,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const
 	{
 		(void)Id;
 		(void)Bundle;
 		(void)Visit;
 	}
+
 	/**
 	 * Whether the package keeps its mount paths (Cook.PathLookup), so that ResolvePath can answer there: a runtime query that
 	 * names an asset by its path is an error where it cannot, in dev too (§10.6). Default: it does.

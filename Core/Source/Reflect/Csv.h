@@ -52,6 +52,7 @@ struct SCsvReadOptions
 	FStringView KeyColumn;         // the key column's name in the header; empty: the first column
 };
 
+
 // One column of the header, in file order.
 struct SCsvColumn
 {
@@ -60,14 +61,16 @@ struct SCsvColumn
 	uint32 Column = 0u;
 };
 
+
 struct SCsvReadResult
 {
-	CDataTree Tree;                       // `Rows: { ... }`; empty when ReadCsv failed
-	std::vector<SCsvColumn> Columns;      // every column the rows' maps may hold, the key column included, in file order
-	uint32 KeyColumnIndex = 0u;           // into Columns
-	uint32 RowCount = 0u;                 // rows in Tree
+	CDataTree Tree;                    // `Rows: { ... }`; empty when ReadCsv failed
+	std::vector<SCsvColumn> Columns;   // every column the rows' maps may hold, the key column included, in file order
+	uint32 KeyColumnIndex = 0u;        // into Columns
+	uint32 RowCount = 0u;              // rows in Tree
 	std::vector<SDiagnostic> Diagnostics;
 };
+
 
 /**
  * Reads Text into Out (replacing it). False when nothing can be read as a table (invalid options, no header, no key

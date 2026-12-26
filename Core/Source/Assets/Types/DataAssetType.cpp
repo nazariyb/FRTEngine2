@@ -24,12 +24,14 @@ std::atomic<IResidencyPool*> GDataTypesPool { nullptr };
 // The instance sits HolderBytes into its block, after this holder (so a type aligned up to HolderBytes is aligned).
 constexpr uint32 HolderBytes = 64u;
 
+
 struct SDataAssetHolder
 {
 	SAssetHeapBlock Self;   // the block itself, from Finalize on (empty for a worker-built payload not published yet)
 	uint64 Bytes = 0u;      // the block's size: the payload's resident bytes
 	reflect::TypeId Type = reflect::InvalidTypeId;
 };
+
 
 static_assert(sizeof(SDataAssetHolder) <= HolderBytes && alignof(SDataAssetHolder) <= HolderBytes);
 
@@ -49,7 +51,8 @@ EDecodeResult FailDecode (SDecodeOutput& Out, uint32 Code, FString Text)
 // HolderBytes.
 bool IsConstructible (const reflect::STypeInfo& Info) noexcept
 {
-	return Info.bBound && Info.Desc != nullptr && Info.Desc->Construct != nullptr && Info.Alignment <= HolderBytes && Info.Size != 0u;
+	return Info.bBound && Info.Desc != nullptr && Info.Desc->Construct != nullptr && Info.Alignment <= HolderBytes
+		&& Info.Size != 0u;
 }
 
 // The block an instance of Info lives in (its holder first), allocated as Tag (a payload of the slot's asset type and load
@@ -87,7 +90,8 @@ void DestroyInstance (void* Instance) noexcept
 	}
 	else
 	{
-		log::Warning(log::Assets, "a payload of {} is freed without its destructor: its type is not bound",
+		log::Warning(
+			log::Assets, "a payload of {} is freed without its destructor: its type is not bound",
 			info != nullptr ? info->Name : FStringView("an unregistered type"));
 	}
 	SAssetHeapBlock self = std::move(holder->Self);
@@ -100,11 +104,13 @@ FString CheckDataHeader (const SCookedDataView& View, const reflect::STypeInfo& 
 {
 	if (View.Header.TypeVersion != DataAssetTypeVersion)
 	{
-		return FString::Format("payload layout version {}, this build reads {}", View.Header.TypeVersion, DataAssetTypeVersion);
+		return FString::Format(
+			"payload layout version {}, this build reads {}", View.Header.TypeVersion, DataAssetTypeVersion);
 	}
 	if (!detail::IsCookedTypeIdOf(Info, View.Header.TypeId))
 	{
-		return FString::Format("the payload is of another type than {} (type id {:016x})", Info.Name, View.Header.TypeId);
+		return FString::Format(
+			"the payload is of another type than {} (type id {:016x})", Info.Name, View.Header.TypeId);
 	}
 	if (View.Header.SchemaHash != GetCookedHashPrefix(Info.Schema.SchemaHashCook))
 	{
@@ -117,6 +123,7 @@ FString CheckDataHeader (const SCookedDataView& View, const reflect::STypeInfo& 
 	return FString();
 }
 
+
 class CDataAssetType final : public IAssetType
 {
 public:
@@ -128,9 +135,9 @@ public:
 		Info.Runtime = this;
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
 	{
 		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
 		{
@@ -139,7 +146,10 @@ public:
 		const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(In.Type);
 		if (info == nullptr || info->Kind != reflect::EKind::Struct || !info->bFinalized)
 		{
-			return FailDecode(Out, Load001, FString::Format("{} is no registered data-asset type", info != nullptr ? info->Name : FStringView("its type")));
+			return FailDecode(
+				Out, Load001,
+				FString::Format(
+					"{} is no registered data-asset type", info != nullptr ? info->Name : FStringView("its type")));
 		}
 		SCookedDataView view;
 		FString error;
@@ -157,7 +167,8 @@ public:
 		// load set (SDecodeInput::Tag, which Finalize does not have), not as a decode output. Empty when the type cannot be
 		// constructed: Finalize reports why.
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
-		SAssetHeapBlock block = AllocateInstance(*info, heap, SAssetHeapTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet });
+		SAssetHeapBlock block =
+			AllocateInstance(*info, heap, SAssetHeapTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet });
 		if (!info->bWorkerConstructible || info->bHasRefs || !block.IsValid())
 		{
 			// Finalize constructs it (TLSF, or references to resolve) from the cooked stream (Blocks[0]) into that block
@@ -173,8 +184,12 @@ public:
 		if (reflect::ReadCooked(In.Type, view.Payload, instance, {}) != view.Payload.size())
 		{
 			DestroyInstance(instance);
-			return FailDecode(Out, Load004, FString::Format("the cooked payload of {} does not read (an import index outside its table of {}, or "
-				"bytes the type cannot take)", info->Name, view.ImportCount));
+			return FailDecode(
+				Out, Load004,
+				FString::Format(
+					"the cooked payload of {} does not read (an import index outside its table of {}, or "
+					"bytes the type cannot take)",
+					info->Name, view.ImportCount));
 		}
 		// Built here: the payload's block is Blocks[0] and the output's only block (SDecodeOutput's contract); the Header
 		// chunk is not kept, the instance holds everything it read.
@@ -184,7 +199,7 @@ public:
 		return EDecodeResult::Ok;
 	}
 
-	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		if (In.WorkerPayload != nullptr)
 		{
@@ -206,23 +221,29 @@ public:
 		void* const instance = ConstructInstance(*info, block);
 		if (instance == nullptr)
 		{
-			return FailFinalize(Context, Load001, FString::Format("{} cannot be constructed (not bound, or aligned beyond {} bytes)", info->Name,
-				HolderBytes));
+			return FailFinalize(
+				Context, Load001,
+				FString::Format(
+					"{} cannot be constructed (not bound, or aligned beyond {} bytes)", info->Name, HolderBytes));
 		}
 		std::vector<SAssetId64> imports;
 		detail::ResolveCookedImports(Context, view, imports);
 		if (reflect::ReadCooked(Context.Type, view.Payload, instance, imports) != view.Payload.size())
 		{
 			DestroyInstance(instance);
-			return FailFinalize(Context, Load004, FString::Format("the cooked payload of {} does not read (an import index outside its table of {}, "
-				"or bytes the type cannot take)", info->Name, view.ImportCount));
+			return FailFinalize(
+				Context, Load004,
+				FString::Format(
+					"the cooked payload of {} does not read (an import index outside its table of {}, "
+					"or bytes the type cannot take)",
+					info->Name, view.ImportCount));
 		}
 		GetHolder(instance)->Self = std::move(block);
 		InOutPayload = instance;
 		return EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, SUnloadContext& /*Context*/) const override
+	virtual void Unload (void* Payload, SUnloadContext& /*Context*/) const override
 	{
 		if (Payload != nullptr)
 		{
@@ -230,14 +251,20 @@ public:
 		}
 	}
 
-	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId Type, reflect::TypeId /*RowType*/) const override
+	virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId Type,
+		reflect::TypeId /*RowType*/) const override
 	{
 		return reflect::CTypeRegistry::Get().GetDefaultInstance(Type);
 	}
 
-	IResidencyPool* GetPool () const override { return GetDataTypesPool(); }
+	virtual IResidencyPool* GetPool () const override { return GetDataTypesPool(); }
 
-	uint64 GetReloadCost (const void* Payload) const override { return Payload != nullptr ? GetHolder(Payload)->Bytes : 0u; }
+	virtual uint64 GetReloadCost (const void* Payload) const override
+	{
+		return Payload != nullptr ? GetHolder(Payload)->Bytes : 0u;
+	}
 
 private:
 	static EFinalizeResult FailFinalize (SFinalizeContext& Context, uint32 Code, FString Text)
@@ -260,8 +287,12 @@ const IAssetType& GetDataAssetType () noexcept
 
 const IAssetType& GetInputActionMapType () noexcept
 {
-	static const CDataAssetType type({ .Name = "frt.InputActionMap", .Role = EAssetRole::Primary, .PrimaryAlias = "InputMap",
-		.DocumentType = "frt.InputActionMap" });
+	static const CDataAssetType type({
+		.Name = "frt.InputActionMap",
+		.Role = EAssetRole::Primary,
+		.PrimaryAlias = "InputMap",
+		.DocumentType = "frt.InputActionMap"
+	});
 	return type;
 }
 

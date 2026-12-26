@@ -21,6 +21,7 @@ namespace frt::graphics
 class CRenderContext;
 }
 
+
 namespace frt::graphics::rhi
 {
 class CDevice;
@@ -41,13 +42,19 @@ struct SImGuiDrawConstants
 	uint32 Texture = 0u;   // the texture's bindless slot: its ImGui id less one (CImGuiRenderer::ToSlot)
 	uint32 Sampler = 0u;   // SImGuiRenderState::SamplerLinear or SamplerPoint
 };
+
+
 static_assert(sizeof(SImGuiDrawConstants) == 24u, "UI/ImGui.hlsl's g_Draw is 6 DWORDs");
-static_assert(offsetof(SImGuiDrawConstants, Scale) == 0u && offsetof(SImGuiDrawConstants, Translate) == 8u,
+static_assert(
+	offsetof(SImGuiDrawConstants, Scale) == 0u && offsetof(SImGuiDrawConstants, Translate) == 8u,
 	"UI/ImGui.hlsl's g_Draw: Scale at 0, Translate at 8");
-static_assert(offsetof(SImGuiDrawConstants, Texture) == 16u && offsetof(SImGuiDrawConstants, Sampler) == 20u,
+static_assert(
+	offsetof(SImGuiDrawConstants, Texture) == 16u && offsetof(SImGuiDrawConstants, Sampler) == 20u,
 	"UI/ImGui.hlsl's g_Draw: Texture at 16, Sampler at 20");
-static_assert(sizeof(SImGuiDrawConstants) <= graphics::rhi::CGlobalBindings::PushConstantBytes,
+static_assert(
+	sizeof(SImGuiDrawConstants) <= graphics::rhi::CGlobalBindings::PushConstantBytes,
 	"UI/ImGui.hlsl's g_Draw must fit in b0's push constants");
+
 
 // What CImGuiRenderer::Render publishes in ImGuiPlatformIO::Renderer_RenderState while it walks the draw lists, as
 // ImGui's DX12 backend published its own: the sampler selector the next draws push, which the draw lists' sampler
@@ -60,6 +67,7 @@ struct SImGuiRenderState
 
 	uint32 Sampler = SamplerLinear;
 };
+
 
 /**
  * Dear ImGui's renderer on nvrhi (brief 4.11, Q14, N15), in place of ImGui's DX12 backend: one graphics program of
@@ -97,7 +105,9 @@ public:
 	// ImGui what it renders: its name, RendererHasVtxOffset and RendererHasTextures (no RendererHasViewports: the
 	// engine never turns multi-viewports on), and the three draw callbacks (RegisterCallbacks). TargetFormat: the
 	// format of the framebuffers Render draws into, the back buffers' RGBA8_UNORM.
-	void Init (graphics::rhi::CDevice& InDevice, graphics::rhi::CPipelineLibrary& InPipelines,
+	void Init (
+		graphics::rhi::CDevice& InDevice,
+		graphics::rhi::CPipelineLibrary& InPipelines,
 		nvrhi::Format TargetFormat);
 
 	// Records DrawData on Context's command list into Target, a framebuffer of TargetFormat (asserted in Debug and
@@ -129,14 +139,20 @@ public:
 	// A command's scissor as ImGui's DX12 backend set it: ClipRect less DisplayPos, times FramebufferScale, each
 	// coordinate truncated toward zero as its (LONG) casts are; none, and the command is skipped, when the rectangle is
 	// empty or inverted on either axis. Never Rect(Viewport), which floors and ceils.
-	static std::optional<nvrhi::Rect> MakeScissor (const ImVec4& ClipRect, const ImVec2& DisplayPos,
+	static std::optional<nvrhi::Rect> MakeScissor (
+		const ImVec4& ClipRect,
+		const ImVec2& DisplayPos,
 		const ImVec2& FramebufferScale);
 	// A command's draw: ElemCount indices of one instance from index IdxOffset + GlobalIdx, with base vertex
 	// VtxOffset + GlobalVtx, as the DrawIndexedInstanced of ImGui's DX12 backend (nvrhi records it as that, its start
 	// vertex being the base vertex). GlobalIdx and GlobalVtx: the indices and vertices of the draw lists before the
 	// command's.
-	static nvrhi::DrawArguments MakeDrawArguments (uint32 ElemCount, uint32 IdxOffset, uint32 VtxOffset,
-		uint32 GlobalIdx, uint32 GlobalVtx);
+	static nvrhi::DrawArguments MakeDrawArguments (
+		uint32 ElemCount,
+		uint32 IdxOffset,
+		uint32 VtxOffset,
+		uint32 GlobalIdx,
+		uint32 GlobalVtx);
 	// An ImGui texture id is a bindless slot + 1, so ImGui's invalid id, 0, is no slot's.
 	static ImTextureID ToTextureId (uint32 Slot);
 	// The slot of an id: InvalidDescriptorIndex for 0, ImGui's invalid id, and for an id no slot + 1 can be.
@@ -164,6 +180,7 @@ private:
 		graphics::rhi::SGpuTexture Texture;
 	};
 
+
 	void UpdateTexture (graphics::CRenderContext& Context, ImTextureData& Texture);
 	void DestroyTexture (ImTextureData& Texture);
 	bool IsOwnRecord (const void* BackendUserData) const;
@@ -172,8 +189,12 @@ private:
 	void UploadGeometry (graphics::CRenderContext& Context, const ImDrawData& DrawData);
 	// The state at the setup and at every reset: the projection in b0's first four DWORDs and the sampler linear, and
 	// State value-initialized with the program, Target and the two buffers (each command adds its viewport state).
-	void SetupRenderState (graphics::CRenderContext& Context, nvrhi::IGraphicsPipeline* Pipeline,
-		nvrhi::IFramebuffer* Target, const ImDrawData& DrawData, nvrhi::GraphicsState& State,
+	void SetupRenderState (
+		graphics::CRenderContext& Context,
+		nvrhi::IGraphicsPipeline* Pipeline,
+		nvrhi::IFramebuffer* Target,
+		const ImDrawData& DrawData,
+		nvrhi::GraphicsState& State,
 		SImGuiRenderState& RenderState) const;
 
 	graphics::rhi::CDevice* Device = nullptr;

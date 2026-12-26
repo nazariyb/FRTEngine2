@@ -32,25 +32,57 @@ struct SMaxBytes
 	uint32 Value;   // > 0 (asserted)
 };
 
+
 // Edits an FString in place, imgui_stdlib-style: ImGuiInputTextFlags_CallbackResize grows Value as
 // the text grows, and every other callback event (CharFilter, Completion, History, ...) goes to
 // Callback with UserData. The resize callback is this wrapper's: Flags must not ask for it.
-FRT_CORE_API bool InputText (const char* Label, FString& Value, ImGuiInputTextFlags Flags = 0,
-	ImGuiInputTextCallback Callback = nullptr, void* UserData = nullptr);
-FRT_CORE_API bool InputTextWithHint (const char* Label, const char* Hint, FString& Value, ImGuiInputTextFlags Flags = 0,
-	ImGuiInputTextCallback Callback = nullptr, void* UserData = nullptr);
-FRT_CORE_API bool InputTextMultiline (const char* Label, FString& Value, const ImVec2& Size = ImVec2(0.0f, 0.0f),
-	ImGuiInputTextFlags Flags = 0, ImGuiInputTextCallback Callback = nullptr, void* UserData = nullptr);
+FRT_CORE_API bool InputText (
+	const char* Label,
+	FString& Value,
+	ImGuiInputTextFlags Flags = 0,
+	ImGuiInputTextCallback Callback = nullptr,
+	void* UserData = nullptr);
+FRT_CORE_API bool InputTextWithHint (
+	const char* Label,
+	const char* Hint,
+	FString& Value,
+	ImGuiInputTextFlags Flags = 0,
+	ImGuiInputTextCallback Callback = nullptr,
+	void* UserData = nullptr);
+FRT_CORE_API bool InputTextMultiline (
+	const char* Label,
+	FString& Value,
+	const ImVec2& Size = ImVec2(0.0f, 0.0f),
+	ImGuiInputTextFlags Flags = 0,
+	ImGuiInputTextCallback Callback = nullptr,
+	void* UserData = nullptr);
 
 // The same with the text limited to MaxBytes bytes: ui::InputText("##name", Name, ui::SMaxBytes(63)).
 // Value is first TruncateInline(MaxBytes)'d, then edited in a fixed buffer of MaxBytes + 1 bytes,
 // where ImGui never inserts a partial UTF-8 sequence.
-FRT_CORE_API bool InputText (const char* Label, FString& Value, SMaxBytes MaxBytes, ImGuiInputTextFlags Flags = 0,
-	ImGuiInputTextCallback Callback = nullptr, void* UserData = nullptr);
-FRT_CORE_API bool InputTextWithHint (const char* Label, const char* Hint, FString& Value, SMaxBytes MaxBytes,
-	ImGuiInputTextFlags Flags = 0, ImGuiInputTextCallback Callback = nullptr, void* UserData = nullptr);
-FRT_CORE_API bool InputTextMultiline (const char* Label, FString& Value, SMaxBytes MaxBytes, const ImVec2& Size = ImVec2(0.0f, 0.0f),
-	ImGuiInputTextFlags Flags = 0, ImGuiInputTextCallback Callback = nullptr, void* UserData = nullptr);
+FRT_CORE_API bool InputText (
+	const char* Label,
+	FString& Value,
+	SMaxBytes MaxBytes,
+	ImGuiInputTextFlags Flags = 0,
+	ImGuiInputTextCallback Callback = nullptr,
+	void* UserData = nullptr);
+FRT_CORE_API bool InputTextWithHint (
+	const char* Label,
+	const char* Hint,
+	FString& Value,
+	SMaxBytes MaxBytes,
+	ImGuiInputTextFlags Flags = 0,
+	ImGuiInputTextCallback Callback = nullptr,
+	void* UserData = nullptr);
+FRT_CORE_API bool InputTextMultiline (
+	const char* Label,
+	FString& Value,
+	SMaxBytes MaxBytes,
+	const ImVec2& Size = ImVec2(0.0f, 0.0f),
+	ImGuiInputTextFlags Flags = 0,
+	ImGuiInputTextCallback Callback = nullptr,
+	void* UserData = nullptr);
 
 // The view's bytes exactly: no format string, no NUL needed.
 inline void TextUnformatted (FStringView Text)
@@ -62,5 +94,9 @@ inline void TextUnformatted (FStringView Text)
 // tables (enum_::GetValueNames<E>()), with no void* getter casting UserData at the call site.
 // Index is the selected item, as for ImGui::Combo.
 FRT_CORE_API bool Combo (const char* Label, int* Index, std::span<const FString> Items, int PopupMaxHeightInItems = -1);
-FRT_CORE_API bool Combo (const char* Label, int* Index, std::span<const FStringLiteral> Items, int PopupMaxHeightInItems = -1);
+FRT_CORE_API bool Combo (
+	const char* Label,
+	int* Index,
+	std::span<const FStringLiteral> Items,
+	int PopupMaxHeightInItems = -1);
 }

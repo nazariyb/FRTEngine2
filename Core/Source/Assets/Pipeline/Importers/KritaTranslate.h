@@ -32,7 +32,9 @@ inline constexpr FStringLiteral KritaMimetype = "application/x-krita";
 inline constexpr FStringLiteral OpenRasterMimetype = "image/openraster";
 
 // The root `mergedimage.png` of Directory, with OutCount how many it has (more than one is a damaged archive): null when none.
-[[nodiscard]] FRT_CORE_API const SZipEntry* FindKritaMergedImage (const SZipDirectory& Directory, uint32& OutCount) noexcept;
+[[nodiscard]] FRT_CORE_API const SZipEntry* FindKritaMergedImage (
+	const SZipDirectory& Directory,
+	uint32& OutCount) noexcept;
 
 /**
  * The Translate step's body (IAssetImporter::Translate of Texture.Krita): the source's merged image into Out's value `Image`.

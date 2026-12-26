@@ -120,6 +120,7 @@ std::filesystem::path ScratchBase ()
 	return std::filesystem::temp_directory_path(ec);
 }
 
+
 // make_fixtures.py's files, made once per run by the first case that needs them, removed with the process.
 struct SBlendFixtures
 {
@@ -136,6 +137,7 @@ struct SBlendFixtures
 	}
 };
 
+
 const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 {
 	static SBlendFixtures fixtures;
@@ -149,10 +151,17 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		std::filesystem::create_directories(fixtures.Dir / "temp", ec);
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
-		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim,names,decoy,alias" };
+		desc.Arguments = {
+			"--background", "--factory-startup", "--python",
+			FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests" / "make_fixtures.py"), "--",
+			FString::FromPath(fixtures.Dir / "fix"),
+			"lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim,names,decoy,alias"
+		};
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
-		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
+		desc.SetEnvironment = {
+			{ "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") },
+			{ "PYTHONHASHSEED", "0" }
+		};
 		desc.TempDir = fixtures.Dir / "temp";
 		desc.WorkingDir = fixtures.Dir;
 		desc.TimeoutMs = 300000u;
@@ -187,6 +196,7 @@ std::vector<std::array<uint8, 12>> PositionsOf (std::span<const uint8> Intermedi
 	return positions;
 }
 
+
 /**
  * Blender through the code list's own tool, behind the seam so that a case can delay a request (DebugDelayMs, which only
  * Core-Test and the dev smoke set: decision 18's tests) and kill its process: a CBlenderTool of its own, located as the engine
@@ -205,10 +215,15 @@ public:
 		Inner.SetLocateConfig(std::move(config), false);
 	}
 
-	[[nodiscard]] const SExternalToolInfo& GetInfo () const override { return Inner.GetInfo(); }
-	bool Locate (SToolIdentity& Out, FString& OutReason) override { return Inner.Locate(Out, OutReason); }
-	bool EnsureIdentity (SToolIdentity& Out, FString& OutReason) override { return Inner.EnsureIdentity(Out, OutReason); }
-	EBuildResult Run (const SToolRequest& Request, SToolResult& Out) override
+	[[nodiscard]] virtual const SExternalToolInfo& GetInfo () const override { return Inner.GetInfo(); }
+	virtual bool Locate (SToolIdentity& Out, FString& OutReason) override { return Inner.Locate(Out, OutReason); }
+
+	virtual bool EnsureIdentity (SToolIdentity& Out, FString& OutReason) override
+	{
+		return Inner.EnsureIdentity(Out, OutReason);
+	}
+
+	virtual EBuildResult Run (const SToolRequest& Request, SToolResult& Out) override
 	{
 		SToolRequest request = Request;
 		if (uint32 left = DelayedRequests.load(); left > 0u && DelayedRequests.compare_exchange_strong(left, left - 1u))
@@ -217,8 +232,9 @@ public:
 		}
 		return Inner.Run(request, Out);
 	}
-	void Abort () override { Inner.Abort(); }
-	void Shutdown () override { Inner.Shutdown(); }
+
+	virtual void Abort () override { Inner.Abort(); }
+	virtual void Shutdown () override { Inner.Shutdown(); }
 
 	CBlenderTool Inner;
 
@@ -227,21 +243,26 @@ private:
 	const uint32 DelayMs;
 };
 
+
 class BlenderEndToEndTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Root = ScratchBase() / FString::Format("BET Блендер {} {}", platform::GetCurrentProcessId(), test->line()).ToPath();
+		Root = ScratchBase()
+			/ FString::Format("BET Блендер {} {}", platform::GetCurrentProcessId(), test->line()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Root, ec);
-		for (const std::filesystem::path& dir : { EngineDir() / "Content", EngineDir() / "Config", ProjectDir() / "Content", ProjectDir() / "Config" })
+		for (const std::filesystem::path& dir :
+			{ EngineDir() / "Content", EngineDir() / "Config", ProjectDir() / "Content", ProjectDir() / "Config" })
 		{
 			std::filesystem::create_directories(dir, ec);
 		}
-		ASSERT_TRUE(platform::WriteFileBytes(EngineDir() / "Config" / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes()));
-		ASSERT_TRUE(platform::WriteFileBytes(ProjectDir() / "Config" / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes()));
+		ASSERT_TRUE(platform::WriteFileBytes(
+			EngineDir() / "Config" / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes()));
+		ASSERT_TRUE(platform::WriteFileBytes(
+			ProjectDir() / "Config" / "Assets.yml", FStringView("FormatVersion: 1\n").AsBytes()));
 		CExternalTools& tools = CExternalTools::Get();
 		tools.SetLocatorRootsForTest(std::nullopt);
 		SToolSettings settings;
@@ -258,10 +279,11 @@ protected:
 		Fixtures = fixtures.Dir / "fix";
 		FString error;
 		ASSERT_TRUE(Ddc.Open(DdcRoot(), &error)) << error.CStr();
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 8u, .Name = "FRT Blender end to end" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = 8u, .Name = "FRT Blender end to end" });
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Resolver.reset();
 		Services.clear();
@@ -281,7 +303,12 @@ protected:
 	[[nodiscard]] std::filesystem::path EngineDir () const { return Root / "Engine"; }
 	[[nodiscard]] std::filesystem::path ProjectDir () const { return Root / FStringView("Проєкт").ToPath(); }
 	[[nodiscard]] std::filesystem::path DdcRoot () const { return Root / "ddc"; }
-	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const { return ProjectDir() / "Content" / Relative.ToPath(); }
+
+	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const
+	{
+		return ProjectDir() / "Content" / Relative.ToPath();
+	}
+
 	[[nodiscard]] static FString MountPathOf (FStringView Relative) { return FString::Format("/Project/{}", Relative); }
 
 	// A fixture file (below make_fixtures.py's out folder) copied to the same relative path in Content.
@@ -289,7 +316,8 @@ protected:
 	{
 		std::error_code ec;
 		std::filesystem::create_directories(ContentPath(Relative).parent_path(), ec);
-		std::filesystem::copy_file(Fixtures / Relative.ToPath(), ContentPath(Relative), std::filesystem::copy_options::overwrite_existing, ec);
+		std::filesystem::copy_file(
+			Fixtures / Relative.ToPath(), ContentPath(Relative), std::filesystem::copy_options::overwrite_existing, ec);
 		ASSERT_FALSE(ec) << FString(Relative).CStr() << ": " << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
@@ -300,7 +328,8 @@ protected:
 		std::filesystem::path temporary = target;
 		temporary += "@";
 		std::error_code ec;
-		std::filesystem::copy_file(Fixtures / Variant.ToPath(), temporary, std::filesystem::copy_options::overwrite_existing, ec);
+		std::filesystem::copy_file(
+			Fixtures / Variant.ToPath(), temporary, std::filesystem::copy_options::overwrite_existing, ec);
 		ASSERT_FALSE(ec) << FString(Variant).CStr();
 		FString error;
 		ASSERT_TRUE(test::RenameWithRetry(temporary, target, &error)) << error.CStr();
@@ -325,7 +354,12 @@ protected:
 
 	bool Settle ()
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	void Rescan (std::initializer_list<FStringView> MountPaths)
@@ -376,7 +410,9 @@ protected:
 		{
 			return ::testing::AssertionFailure() << "pending labels did not resolve";
 		}
-		return Settle() ? ::testing::AssertionSuccess() : ::testing::AssertionFailure() << "the registry did not settle";
+		return Settle()
+			? ::testing::AssertionSuccess()
+			: ::testing::AssertionFailure() << "the registry did not settle";
 	}
 
 	[[nodiscard]] SAssetId64 IdOf (FStringView MountPath) const
@@ -388,7 +424,11 @@ protected:
 		return record && view.GetRecord(*record, data) ? data.Id64 : SAssetId64 {};
 	}
 
-	static EEnsureResult Build (CBuildService& Service, SAssetId64 Id, FString* OutFailure = nullptr, EBuildCheck Check = EBuildCheck::None)
+	static EEnsureResult Build (
+		CBuildService& Service,
+		SAssetId64 Id,
+		FString* OutFailure = nullptr,
+		EBuildCheck Check = EBuildCheck::None)
 	{
 		const EEnsureResult result = Service.EnsureNow(Id, EBuildPriority::Escalated, Check, 180.0);
 		if (OutFailure != nullptr)
@@ -480,6 +520,7 @@ protected:
 	std::filesystem::path EngineContent;          // the /Engine mount's root when set (the corpus run's folder, read in place)
 };
 
+
 // The first diagnostic code a failure's text names ("IMP012", "BUILD001"), never the text itself (it names paths).
 FString CodeOf (FStringView Text)
 {
@@ -494,8 +535,9 @@ FString CodeOf (FStringView Text)
 		{
 			++letters;
 		}
-		if (letters >= 3u && letters <= 5u && i + letters + 3u <= length && digit(data[i + letters]) && digit(data[i + letters + 1u])
-			&& digit(data[i + letters + 2u]) && (i + letters + 3u == length || !digit(data[i + letters + 3u])))
+		if (letters >= 3u && letters <= 5u && i + letters + 3u <= length && digit(data[i + letters])
+			&& digit(data[i + letters + 1u]) && digit(data[i + letters + 2u])
+			&& (i + letters + 3u == length || !digit(data[i + letters + 3u])))
 		{
 			return FString(Text.Mid(i, letters + 3u));
 		}
@@ -515,7 +557,8 @@ TEST_F(BlenderEndToEndTest, AFirstImportWaitsForItsExportThenGetsItsLabelsAndBui
 {
 	Copy("lib.blend");
 	Copy("main.blend");
-	for (const FStringView texture : { "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
+	for (const FStringView texture :
+		{ "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
 	{
 		Copy(texture);
 	}
@@ -541,8 +584,10 @@ TEST_F(BlenderEndToEndTest, TheDeterminismCheckOfABlendEitherPassesOrIsBuild002W
 {
 	Copy("lib.blend");
 	Copy("determinism.blend");
-	for (const FStringView file : { "textures/determinism_color.png", "textures/determinism_metal.png", "textures/determinism_rough.png",
-		"textures/determinism_attr_uva.png", "textures/determinism_attr_uvb.png" })
+	for (const FStringView file : {
+		"textures/determinism_color.png", "textures/determinism_metal.png", "textures/determinism_rough.png",
+		"textures/determinism_attr_uva.png", "textures/determinism_attr_uvb.png"
+	})
 	{
 		Copy(file);
 	}
@@ -562,7 +607,10 @@ TEST_F(BlenderEndToEndTest, TheDeterminismCheckOfABlendEitherPassesOrIsBuild002W
 		// lib.blend first: the check's first build follows another export of its process.
 		FString failure;
 		ASSERT_EQ(service.EnsureTranslate(IdOf(LibPath), EBuildPriority::Escalated), EEnsureResult::Building);
-		ASSERT_TRUE(service.PumpUntil([&] { return service.EnsureTranslate(IdOf(LibPath), EBuildPriority::Escalated) != EEnsureResult::Building; }, 180.0));
+		ASSERT_TRUE(service.PumpUntil([&]
+		{
+			return service.EnsureTranslate(IdOf(LibPath), EBuildPriority::Escalated) != EEnsureResult::Building;
+		}, 180.0));
 	}
 	ASSERT_TRUE(Resolve());
 	const uint64 exportsBefore = CExternalTools::Get().GetCounters().Exports;
@@ -590,7 +638,8 @@ TEST_F(BlenderEndToEndTest, TheDeterminismCheckOfABlendEitherPassesOrIsBuild002W
 		EXPECT_TRUE(failure.Contains("BUILD002")) << failure.CStr();
 		EXPECT_GE(service.GetCounters().DeterminismMismatches, 1u);
 		EXPECT_TRUE(bListed) << "BUILD002 appends the identity's verdict line: " << verdict.CStr();
-		std::printf("[ real ] determinism: BUILD002, verdict '%s' %s\n", verdict.CStr(), bListed ? "listed" : "NOT listed");
+		std::printf(
+			"[ real ] determinism: BUILD002, verdict '%s' %s\n", verdict.CStr(), bListed ? "listed" : "NOT listed");
 	}
 }
 
@@ -600,7 +649,8 @@ TEST_F(BlenderEndToEndTest, ALinkedLibrarysEditExportsTheModelAgainWithExactlyTh
 {
 	Copy("lib.blend");
 	Copy("main.blend");
-	for (const FStringView texture : { "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
+	for (const FStringView texture :
+		{ "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
 	{
 		Copy(texture);
 	}
@@ -627,7 +677,8 @@ TEST_F(BlenderEndToEndTest, ALinkedLibrarysEditExportsTheModelAgainWithExactlyTh
 		CBuildService& service = *serviceStarted;
 		FString failure;
 		ASSERT_EQ(Build(service, IdOf(MainPath), &failure), EEnsureResult::Ready) << failure.CStr();
-		EXPECT_EQ(service.GetCounters().Translated, 1u) << "main.blend exported again (its library is a Build:File input)";
+		EXPECT_EQ(service.GetCounters().Translated, 1u)
+			<< "main.blend exported again (its library is a Build:File input)";
 		EndServices();
 		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(MainPath);
 		ASSERT_TRUE(entry.has_value());
@@ -653,7 +704,9 @@ TEST_F(BlenderEndToEndTest, ALinkedLibrarysEditExportsTheModelAgainWithExactlyTh
 		to = after[i];
 	}
 	EXPECT_GT(moved, 0u) << "the moved vertex";
-	std::printf("[ real ] the library's moved vertex: %u of %zu exported vertices moved, all from one position to one\n", moved, before.size());
+	std::printf(
+		"[ real ] the library's moved vertex: %u of %zu exported vertices moved, all from one position to one\n", moved,
+		before.size());
 }
 
 // The Blender early cutoff (decision 25): main.blend replaced by its B, which moves only its 3D view, exports again, and its
@@ -662,7 +715,8 @@ TEST_F(BlenderEndToEndTest, AViewportOnlySaveExportsAgainAndBuildsNothingDownstr
 {
 	Copy("lib.blend");
 	Copy("main.blend");
-	for (const FStringView texture : { "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
+	for (const FStringView texture :
+		{ "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
 	{
 		Copy(texture);
 	}
@@ -715,7 +769,8 @@ TEST_F(BlenderEndToEndTest, ABlenderKilledDuringAnExportLosesNoRequest)
 	Copy("lib.blend");
 	Copy("main.blend");
 	Copy("cache.blend");
-	for (const FStringView texture : { "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
+	for (const FStringView texture :
+		{ "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
 	{
 		Copy(texture);
 	}
@@ -830,10 +885,12 @@ TEST_F(BlenderEndToEndTest, AMissingFileCreatedOrACacheEditedExportsAgainAndAnOu
 	}
 	// The missing image written; the cache rewritten with 64 bytes more after its end (an Alembic archive's reader goes by the
 	// offsets its header holds, so the cube reads as before: the content changed, the mesh did not).
-	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/missing_missing.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_color.png")
-		.value_or(std::vector<uint8>())));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		ContentPath("textures/missing_missing.png"),
+		platform::ReadFileBytes(Fixtures / "textures" / "main_color.png").value_or(std::vector<uint8>())));
 	{
-		std::vector<uint8> bytes = platform::ReadFileBytes(ContentPath(cacheName.View())).value_or(std::vector<uint8>());
+		std::vector<uint8> bytes =
+			platform::ReadFileBytes(ContentPath(cacheName.View())).value_or(std::vector<uint8>());
 		ASSERT_FALSE(bytes.empty());
 		bytes.insert(bytes.end(), 64u, static_cast<uint8>(0u));
 		std::filesystem::path temporary = ContentPath(cacheName.View());
@@ -860,7 +917,8 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 {
 	Copy("lib.blend");
 	Copy("main.blend");
-	for (const FStringView texture : { "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
+	for (const FStringView texture :
+		{ "textures/main_color.png", "textures/main_metal.png", "textures/main_rough.png" })
 	{
 		Copy(texture);
 	}
@@ -880,7 +938,8 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 		view.ForEachSubEntry(*record, [&] (SRecordId Sub)
 		{
 			SAssetData data;
-			if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:") && HasAnyFlags(data.Flags, ERecordFlags::Embedded))
+			if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:")
+				&& HasAnyFlags(data.Flags, ERecordFlags::Embedded))
 			{
 				embedded.push_back(data.Id64);
 			}
@@ -896,8 +955,12 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 	EndServices();
 	const std::optional<SBuildStateEntry> entry = TranslateEntryOf(MainPath);
 	ASSERT_TRUE(entry.has_value());
-	EXPECT_EQ(std::count_if(entry->ValueNames.begin(), entry->ValueNames.end(), [] (const FString& Name) { return Name.View().StartsWith("Image:"); }),
-		static_cast<std::ptrdiff_t>(embedded.size())) << "one value per embedded image";
+	EXPECT_EQ(
+		std::count_if(
+			entry->ValueNames.begin(), entry->ValueNames.end(),
+			[] (const FString& Name) { return Name.View().StartsWith("Image:"); }),
+		static_cast<std::ptrdiff_t>(embedded.size()))
+		<< "one value per embedded image";
 	SModelIntermediate intermediate;
 	FString error;
 	const std::vector<uint8> bytes = ValueOf(*entry, ModelIntermediateValue);
@@ -905,15 +968,18 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 	bool bNamesColor = false;
 	for (const SModelMaterial& material : intermediate.Materials)
 	{
-		bNamesColor = bNamesColor || (material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)] == FString("/Project/textures/main_color.png")
-			&& material.SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty());
+		bNamesColor = bNamesColor
+			|| (material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)]
+					== FString("/Project/textures/main_color.png")
+				&& material.SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty());
 	}
 	EXPECT_TRUE(bNamesColor) << "the base colour's slot names the file's own texture record";
 
 	// The pass-through image repainted (another of the fixtures' PNGs): its texture rebuilds, nothing exports.
 	const uint64 exports = CExternalTools::Get().GetCounters().Exports;
-	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/main_color.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
-		.value_or(std::vector<uint8>())));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		ContentPath("textures/main_color.png"),
+		platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png").value_or(std::vector<uint8>())));
 	Rescan({ "/Project/textures/main_color.png" });
 	CBuildService* const againStarted = StartService();
 	ASSERT_NE(againStarted, nullptr);
@@ -932,7 +998,10 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 // PNG is an input, and its repaint exports both models again with every image of theirs changed - the composed ones included.
 TEST_F(BlenderEndToEndTest, AFileCopiedAndComposedIsAnInputAndItsRepaintChangesTheComposedImage)
 {
-	for (const FStringView file : { "shared.blend", "textures/shared_shared.png", "alpha.blend", "textures/alpha_albedo.png", "textures/alpha_opacity.png" })
+	for (const FStringView file : {
+		"shared.blend", "textures/shared_shared.png", "alpha.blend", "textures/alpha_albedo.png",
+		"textures/alpha_opacity.png"
+	})
 	{
 		Copy(file);
 	}
@@ -956,14 +1025,17 @@ TEST_F(BlenderEndToEndTest, AFileCopiedAndComposedIsAnInputAndItsRepaintChangesT
 		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(models[i]);
 		ASSERT_TRUE(entry.has_value());
 		before[i] = ImageValuesOf(*entry);
-		EXPECT_EQ(before[i].size(), 2u) << FString(models[i]).CStr() << ": the copy and the composed image, both images the export wrote";
+		EXPECT_EQ(before[i].size(), 2u) << FString(models[i]).CStr()
+			<< ": the copy and the composed image, both images the export wrote";
 	}
 
 	// Both PNGs repainted (other fixture PNGs of the same size): each model exports again.
-	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/shared_shared.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
-		.value_or(std::vector<uint8>())));
-	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/alpha_albedo.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_rough.png")
-		.value_or(std::vector<uint8>())));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		ContentPath("textures/shared_shared.png"),
+		platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png").value_or(std::vector<uint8>())));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		ContentPath("textures/alpha_albedo.png"),
+		platform::ReadFileBytes(Fixtures / "textures" / "main_rough.png").value_or(std::vector<uint8>())));
 	Rescan({ "/Project/textures/shared_shared.png", "/Project/textures/alpha_albedo.png" });
 	{
 		CBuildService* const serviceStarted = StartService();
@@ -991,7 +1063,9 @@ TEST_F(BlenderEndToEndTest, AFileCopiedAndComposedIsAnInputAndItsRepaintChangesT
 			EXPECT_TRUE(bChanged) << FString(models[i]).CStr() << ": " << name.CStr() << " did not follow the repaint";
 			changed += bChanged ? 1u : 0u;
 		}
-		std::printf("[ real ] %s: %u of %zu images the export wrote changed with the repaint\n", FString(models[i]).CStr(), changed, before[i].size());
+		std::printf(
+			"[ real ] %s: %u of %zu images the export wrote changed with the repaint\n", FString(models[i]).CStr(),
+			changed, before[i].size());
 	}
 }
 
@@ -1025,8 +1099,9 @@ TEST_F(BlenderEndToEndTest, AUdimTilesFileCopiedAndComposedIsAnInputAndItsRepain
 	}
 
 	// The tile's file repainted (another of the fixtures' 8x8 PNGs): the model exports again, and both images change.
-	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/udim_tile.1001.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
-		.value_or(std::vector<uint8>())));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		ContentPath("textures/udim_tile.1001.png"),
+		platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png").value_or(std::vector<uint8>())));
 	Rescan({ "/Project/textures/udim_tile.1001.png" });
 	CBuildService* const serviceStarted = StartService();
 	ASSERT_NE(serviceStarted, nullptr);
@@ -1046,8 +1121,11 @@ TEST_F(BlenderEndToEndTest, AUdimTilesFileCopiedAndComposedIsAnInputAndItsRepain
 		EXPECT_TRUE(bChanged) << name.CStr() << " did not follow the repaint";
 		changed += bChanged ? 1u : 0u;
 	}
-	std::printf("[ real ] udim.blend: %u of %zu images the export wrote changed with the tile's repaint\n", changed, before.size());
+	std::printf(
+		"[ real ] udim.blend: %u of %zu images the export wrote changed with the tile's repaint\n", changed,
+		before.size());
 }
+
 
 namespace
 {
@@ -1058,6 +1136,7 @@ std::vector<uint8> TranslatedImageBytes (std::span<const uint8> Value)
 	return image ? std::vector<uint8>(image->Image.begin(), image->Image.end()) : std::vector<uint8>();
 }
 }
+
 
 // Image file names the exporter would get wrong on Windows (the XF2 review's Codex findings 1 and 2): names.blend's generated
 // image "../names_escape", which the exporter names a file after, '/' and all; and textures/names_wood.png, one material's
@@ -1088,7 +1167,8 @@ TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfIts
 			view.ForEachSubEntry(*record, [&] (SRecordId Sub)
 			{
 				SAssetData data;
-				if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:") && HasAnyFlags(data.Flags, ERecordFlags::Embedded))
+				if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:")
+					&& HasAnyFlags(data.Flags, ERecordFlags::Embedded))
 				{
 					embedded.emplace_back(data.Name, data.Id64);
 				}
@@ -1097,7 +1177,8 @@ TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfIts
 		EXPECT_GE(embedded.size(), 2u) << "the escape's image and the WebP's PNG";
 		for (const auto& [label, id] : embedded)
 		{
-			EXPECT_EQ(Build(service, id, &failure), EEnsureResult::Ready) << label.CStr() << "'s texture: " << failure.CStr();
+			EXPECT_EQ(Build(service, id, &failure), EEnsureResult::Ready)
+				<< label.CStr() << "'s texture: " << failure.CStr();
 		}
 		EndServices();
 	}
@@ -1112,8 +1193,8 @@ TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfIts
 	// Nothing outside the export's folder: no file the escape's name would make anywhere below the bridge's folders.
 	uint32 strays = 0u;
 	std::error_code ec;
-	for (auto it = std::filesystem::recursive_directory_iterator(DdcRoot() / "Tmp", ec); !ec && it != std::filesystem::recursive_directory_iterator();
-		it.increment(ec))
+	for (auto it = std::filesystem::recursive_directory_iterator(DdcRoot() / "Tmp", ec);
+		!ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
 	{
 		if (it->path().filename() == "names_escape.png")
 		{
@@ -1130,10 +1211,9 @@ TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfIts
 	const uint32 slot = static_cast<uint32>(EModelMaterialSlot::BaseColor);
 	const auto materialOf = [&] (FStringView Label) -> const SModelMaterial*
 	{
-		const auto found = std::find_if(intermediate.Materials.begin(), intermediate.Materials.end(), [&] (const SModelMaterial& Material)
-		{
-			return Material.Label == Label;
-		});
+		const auto found = std::find_if(
+			intermediate.Materials.begin(), intermediate.Materials.end(),
+			[&] (const SModelMaterial& Material) { return Material.Label == Label; });
 		return found != intermediate.Materials.end() ? &*found : nullptr;
 	};
 	// The pixels of a material's base colour: its texture file's bytes, or the embedded image's.
@@ -1155,18 +1235,23 @@ TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfIts
 	const SModelMaterial* const wood = materialOf("material:WoodMaterial");
 	const SModelMaterial* const webp = materialOf("material:WoodWebpMaterial");
 	ASSERT_TRUE(escape != nullptr && wood != nullptr && webp != nullptr);
-	EXPECT_EQ(escape->SlotMountPaths[slot], FString(model)) << "the escape's image is one the export wrote: '" << escape->SlotLabels[slot].CStr() << "'";
+	EXPECT_EQ(escape->SlotMountPaths[slot], FString(model))
+		<< "the escape's image is one the export wrote: '" << escape->SlotLabels[slot].CStr() << "'";
 	EXPECT_FALSE(pixelsOf(*escape).empty()) << "no translated image for '" << escape->SlotLabels[slot].CStr() << "'";
-	const std::vector<uint8> woodFile = platform::ReadFileBytes(ContentPath("textures/names_wood.png")).value_or(std::vector<uint8>());
+	const std::vector<uint8> woodFile =
+		platform::ReadFileBytes(ContentPath("textures/names_wood.png")).value_or(std::vector<uint8>());
 	ASSERT_FALSE(woodFile.empty());
-	EXPECT_TRUE(pixelsOf(*wood) == woodFile) << "the wood's base colour is its PNG: " << wood->SlotMountPaths[slot].CStr() << "#"
+	EXPECT_TRUE(pixelsOf(*wood) == woodFile)
+		<< "the wood's base colour is its PNG: " << wood->SlotMountPaths[slot].CStr() << "#"
 		<< wood->SlotLabels[slot].CStr();
 	EXPECT_EQ(webp->SlotMountPaths[slot], FString(model)) << "the WebP's base colour is the PNG the export wrote of it";
 	const std::vector<uint8> webpPixels = pixelsOf(*webp);
 	EXPECT_FALSE(webpPixels.empty()) << "no translated image for '" << webp->SlotLabels[slot].CStr() << "'";
 	EXPECT_TRUE(webpPixels != woodFile) << "the WebP's PNG holds the wood PNG's bytes";
-	std::printf("[ real ] names.blend: the escape's image '%s', the wood's %s#%s, the WebP's '%s'\n", escape->SlotLabels[slot].CStr(),
-		wood->SlotMountPaths[slot].CStr(), wood->SlotLabels[slot].CStr(), webp->SlotLabels[slot].CStr());
+	std::printf(
+		"[ real ] names.blend: the escape's image '%s', the wood's %s#%s, the WebP's '%s'\n",
+		escape->SlotLabels[slot].CStr(), wood->SlotMountPaths[slot].CStr(), wood->SlotLabels[slot].CStr(),
+		webp->SlotLabels[slot].CStr());
 }
 
 // A file that only holds the bytes of an image the export wrote is no pass-through of it (the XF2 review's Codex finding 3):
@@ -1193,10 +1278,9 @@ TEST_F(BlenderEndToEndTest, AFileThatOnlyHoldsAWrittenImagesBytesIsNoPassThrough
 			ADD_FAILURE() << "no intermediate: " << error.CStr();
 			return {};
 		}
-		const auto material = std::find_if(intermediate.Materials.begin(), intermediate.Materials.end(), [] (const SModelMaterial& Material)
-		{
-			return Material.Label == FString("material:DecoyMaterial");
-		});
+		const auto material = std::find_if(
+			intermediate.Materials.begin(), intermediate.Materials.end(),
+			[] (const SModelMaterial& Material) { return Material.Label == FString("material:DecoyMaterial"); });
 		if (material == intermediate.Materials.end())
 		{
 			ADD_FAILURE() << "no material:DecoyMaterial";
@@ -1204,7 +1288,8 @@ TEST_F(BlenderEndToEndTest, AFileThatOnlyHoldsAWrittenImagesBytesIsNoPassThrough
 		}
 		OutPath = material->SlotMountPaths[slot];
 		OutLabel = material->SlotLabels[slot];
-		return OutLabel.View().StartsWith("image:") ? TranslatedImageBytes(ValueOf(*entry, FString::Format("Image:{}", OutLabel.View().Mid(6u)).View()))
+		return OutLabel.View().StartsWith("image:")
+			? TranslatedImageBytes(ValueOf(*entry, FString::Format("Image:{}", OutLabel.View().Mid(6u)).View()))
 			: std::vector<uint8>();
 	};
 	const auto buildModel = [&] () -> uint64
@@ -1239,7 +1324,8 @@ TEST_F(BlenderEndToEndTest, AFileThatOnlyHoldsAWrittenImagesBytesIsNoPassThrough
 	Rescan({ "/Project/textures/decoy_rock.png" });
 	EXPECT_EQ(buildModel(), 1u) << "the unused image's file was an absent input";
 	const std::vector<uint8> again = baseColour(path, label);
-	EXPECT_EQ(path, FString(model)) << "the PNG is still an image the export wrote, not a pass-through of the file that holds its bytes: "
+	EXPECT_EQ(path, FString(model))
+		<< "the PNG is still an image the export wrote, not a pass-through of the file that holds its bytes: "
 		<< path.CStr() << "#" << label.CStr();
 
 	// The WebP repainted: an input of the export, so the model exports again and its PNG changes.
@@ -1249,7 +1335,8 @@ TEST_F(BlenderEndToEndTest, AFileThatOnlyHoldsAWrittenImagesBytesIsNoPassThrough
 	const std::vector<uint8> repainted = baseColour(path, label);
 	EXPECT_EQ(path, FString(model));
 	EXPECT_TRUE(!repainted.empty() && repainted != png) << "the PNG of the repainted WebP";
-	std::printf("[ real ] decoy.blend: the base colour %s#%s %s the WebP's repaint\n", path.CStr(), label.CStr(),
+	std::printf(
+		"[ real ] decoy.blend: the base colour %s#%s %s the WebP's repaint\n", path.CStr(), label.CStr(),
 		!repainted.empty() && repainted != png ? "followed" : "did NOT follow");
 }
 
@@ -1265,7 +1352,8 @@ TEST_F(BlenderEndToEndTest, AFileAComposedImageNamesByAnotherSpellingIsNoPassThr
 	Copy("alias.blend");
 	Copy("textures/alias_tex.png");
 	std::error_code ec;
-	std::filesystem::create_hard_link(ContentPath("textures/alias_tex.png"), ContentPath("textures/alias_link.png"), ec);
+	std::filesystem::create_hard_link(
+		ContentPath("textures/alias_tex.png"), ContentPath("textures/alias_link.png"), ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	StartRegistry();
 	std::map<FString, std::vector<uint8>> before;
@@ -1284,8 +1372,9 @@ TEST_F(BlenderEndToEndTest, AFileAComposedImageNamesByAnotherSpellingIsNoPassThr
 	}
 
 	// The file repainted in place (both names see it): the model exports again, and both images change.
-	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/alias_tex.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
-		.value_or(std::vector<uint8>())));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		ContentPath("textures/alias_tex.png"),
+		platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png").value_or(std::vector<uint8>())));
 	Rescan({ "/Project/textures/alias_tex.png", "/Project/textures/alias_link.png" });
 	CBuildService* const serviceStarted = StartService();
 	ASSERT_NE(serviceStarted, nullptr);
@@ -1304,7 +1393,8 @@ TEST_F(BlenderEndToEndTest, AFileAComposedImageNamesByAnotherSpellingIsNoPassThr
 		changed += found != after.end() && !found->second.empty() && found->second != bytes ? 1u : 0u;
 	}
 	EXPECT_EQ(changed, before.size());
-	std::printf("[ real ] alias.blend: %u of %zu images the export wrote changed with the repaint\n", changed, before.size());
+	std::printf(
+		"[ real ] alias.blend: %u of %zu images the export wrote changed with the repaint\n", changed, before.size());
 }
 
 // A file a geometry-nodes Import node reads (the cross-piece review's recheck-2): gnimport.blend's Import OBJ node reads
@@ -1315,7 +1405,8 @@ TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathI
 {
 	if (!std::filesystem::exists(Fixtures / "gnimport.blend"))
 	{
-		GTEST_SKIP() << "make_fixtures.py wrote no gnimport.blend: this Blender has no Import OBJ node (it came in 4.5)";
+		GTEST_SKIP()
+			<< "make_fixtures.py wrote no gnimport.blend: this Blender has no Import OBJ node (it came in 4.5)";
 	}
 	constexpr FStringView model = "/Project/gnimport.blend";
 	Copy("gnimport.blend");
@@ -1333,15 +1424,16 @@ TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathI
 		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
 		ASSERT_TRUE(entry.has_value());
 		a = ValueOf(*entry, ModelIntermediateValue);
-		const auto warned = std::find_if(entry->Diagnostics.begin(), entry->Diagnostics.end(), [] (const FString& Diagnostic)
+		const auto warned = std::find_if(
+			entry->Diagnostics.begin(), entry->Diagnostics.end(), [] (const FString& Diagnostic)
 		{
-			return Diagnostic.Contains("not tracked as an input: geometry-nodes import node ImportRock/Computed Import");
+			return Diagnostic.Contains(
+				"not tracked as an input: geometry-nodes import node ImportRock/Computed Import");
 		});
 		EXPECT_NE(warned, entry->Diagnostics.end()) << "the computed Path's warning";
-		const auto other = std::find_if(entry->Diagnostics.begin(), entry->Diagnostics.end(), [] (const FString& Diagnostic)
-		{
-			return Diagnostic.Contains("Import Rock");
-		});
+		const auto other = std::find_if(
+			entry->Diagnostics.begin(), entry->Diagnostics.end(),
+			[] (const FString& Diagnostic) { return Diagnostic.Contains("Import Rock"); });
 		EXPECT_EQ(other, entry->Diagnostics.end()) << "no warning for the node whose Path is a file: " << other->CStr();
 	}
 	Replace("meshes/gnimport_rock.obj", "B/meshes/gnimport_rock.obj");
@@ -1377,7 +1469,8 @@ TEST_F(BlenderEndToEndTest, AnImportedFileReplacedWhileItsBlendOpensExportsTheNe
 {
 	if (!std::filesystem::exists(Fixtures / "gnimport.blend"))
 	{
-		GTEST_SKIP() << "make_fixtures.py wrote no gnimport.blend: this Blender has no Import OBJ node (it came in 4.5)";
+		GTEST_SKIP()
+			<< "make_fixtures.py wrote no gnimport.blend: this Blender has no Import OBJ node (it came in 4.5)";
 	}
 	constexpr FStringView model = "/Project/gnimport.blend";
 	Copy("gnimport.blend");
@@ -1437,7 +1530,8 @@ TEST_F(BlenderEndToEndTest, AnImportedFileReplacedWhileItsBlendOpensExportsTheNe
 	FString failure;
 	ASSERT_EQ(Build(service, IdOf(copy), &failure), EEnsureResult::Ready) << failure.CStr();
 	ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
-	EXPECT_EQ(service.GetCounters().Translated, 1u) << "the copy's export alone: the raced export's recorded OBJ is the file there is";
+	EXPECT_EQ(service.GetCounters().Translated, 1u)
+		<< "the copy's export alone: the raced export's recorded OBJ is the file there is";
 	EndServices();
 	const std::optional<SBuildStateEntry> reference = TranslateEntryOf(copy);
 	ASSERT_TRUE(reference.has_value());
@@ -1446,8 +1540,10 @@ TEST_F(BlenderEndToEndTest, AnImportedFileReplacedWhileItsBlendOpensExportsTheNe
 	EXPECT_TRUE(raced == fresh) << "the raced export holds the replaced OBJ's geometry";
 	const std::optional<SBuildStateEntry> after = TranslateEntryOf(model);
 	ASSERT_TRUE(after.has_value());
-	EXPECT_TRUE(PositionsOf(ValueOf(*after, ModelIntermediateValue)) == fresh) << "the model's geometry is the OBJ's there is";
-	std::printf("[ real ] the OBJ replaced while gnimport.blend opened: its export %s the replaced file's geometry\n",
+	EXPECT_TRUE(PositionsOf(ValueOf(*after, ModelIntermediateValue)) == fresh)
+		<< "the model's geometry is the OBJ's there is";
+	std::printf(
+		"[ real ] the OBJ replaced while gnimport.blend opened: its export %s the replaced file's geometry\n",
 		raced == fresh ? "holds" : "does NOT hold");
 }
 
@@ -1478,7 +1574,8 @@ TEST_F(BlenderEndToEndTest, AWebpBaseColourIsThePngTheExportWroteAndIsAWarning)
 		view.ForEachSubEntry(*record, [&] (SRecordId Sub)
 		{
 			SAssetData data;
-			if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:") && HasAnyFlags(data.Flags, ERecordFlags::Embedded))
+			if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:")
+				&& HasAnyFlags(data.Flags, ERecordFlags::Embedded))
 			{
 				embedded.insert(data.Name);
 			}
@@ -1486,8 +1583,8 @@ TEST_F(BlenderEndToEndTest, AWebpBaseColourIsThePngTheExportWroteAndIsAWarning)
 	}
 	for (const FString& label : embedded)
 	{
-		EXPECT_EQ(Build(service, IdOf(FString::Format("{}#{}", model, label).View()), &failure), EEnsureResult::Ready) << label.CStr()
-			<< "'s texture: " << failure.CStr();
+		EXPECT_EQ(Build(service, IdOf(FString::Format("{}#{}", model, label).View()), &failure), EEnsureResult::Ready)
+			<< label.CStr() << "'s texture: " << failure.CStr();
 	}
 	EndServices();
 	std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
@@ -1500,20 +1597,24 @@ TEST_F(BlenderEndToEndTest, AWebpBaseColourIsThePngTheExportWroteAndIsAWarning)
 	for (const FStringView name : { "PackedWebp", "FileWebp" })
 	{
 		const FString materialLabel = FString::Format("material:{}Material", name);
-		const auto material = std::find_if(intermediate.Materials.begin(), intermediate.Materials.end(), [&] (const SModelMaterial& Material)
-		{
-			return Material.Label == materialLabel;
-		});
+		const auto material = std::find_if(
+			intermediate.Materials.begin(), intermediate.Materials.end(),
+			[&] (const SModelMaterial& Material) { return Material.Label == materialLabel; });
 		ASSERT_NE(material, intermediate.Materials.end()) << materialLabel.CStr();
 		const uint32 slot = static_cast<uint32>(EModelMaterialSlot::BaseColor);
-		EXPECT_EQ(material->SlotMountPaths[slot], FString(model)) << materialLabel.CStr() << ": the slot names an image the export wrote";
+		EXPECT_EQ(material->SlotMountPaths[slot], FString(model))
+			<< materialLabel.CStr() << ": the slot names an image the export wrote";
 		const FString& label = material->SlotLabels[slot];
-		EXPECT_TRUE(embedded.contains(label)) << materialLabel.CStr() << " names '" << label.CStr() << "', no embedded image";
-		EXPECT_TRUE(label.View().StartsWith("image:") && !ValueOf(*entry, FString::Format("Image:{}", label.View().Mid(6u)).View()).empty())
+		EXPECT_TRUE(embedded.contains(label))
+			<< materialLabel.CStr() << " names '" << label.CStr() << "', no embedded image";
+		EXPECT_TRUE(
+			label.View().StartsWith("image:")
+			&& !ValueOf(*entry, FString::Format("Image:{}", label.View().Mid(6u)).View()).empty())
 			<< materialLabel.CStr() << ": no translated image for '" << label.CStr() << "'";
 		fileLabel = name == FStringView("FileWebp") ? material->SlotLabels[slot] : fileLabel;
 		const FString warning = FString::Format("image '{}' is written as WebP", name);
-		const auto warned = std::find_if(entry->Diagnostics.begin(), entry->Diagnostics.end(), [&] (const FString& Diagnostic)
+		const auto warned = std::find_if(
+			entry->Diagnostics.begin(), entry->Diagnostics.end(), [&] (const FString& Diagnostic)
 		{
 			return Diagnostic.Contains(warning.View()) && Diagnostic.Contains("convert it to PNG or JPEG");
 		});
@@ -1538,7 +1639,8 @@ TEST_F(BlenderEndToEndTest, AWebpBaseColourIsThePngTheExportWroteAndIsAWarning)
 	const std::map<FString, std::vector<uint8>> after = ImageValuesOf(*entry);
 	ASSERT_TRUE(after.contains(fileValue)) << fileValue.CStr();
 	EXPECT_NE(after.at(fileValue), before.at(fileValue)) << "the PNG of the replaced WebP";
-	std::printf("[ real ] WebP base colours: %zu embedded images; the PNG of the WebP file %s its edit\n", embedded.size(),
+	std::printf(
+		"[ real ] WebP base colours: %zu embedded images; the PNG of the WebP file %s its edit\n", embedded.size(),
 		after.at(fileValue) != before.at(fileValue) ? "followed" : "did NOT follow");
 }
 
@@ -1598,7 +1700,8 @@ TEST_F(BlenderEndToEndTest, DISABLED_ACorpusFolderAnalyzesAndTranslates)
 	}
 	std::vector<FString> blends;
 	uint64 bytes = 0u;
-	for (const auto& entry : std::filesystem::recursive_directory_iterator(EngineContent, std::filesystem::directory_options::skip_permission_denied))
+	for (const auto& entry : std::filesystem::recursive_directory_iterator(
+		EngineContent, std::filesystem::directory_options::skip_permission_denied))
 	{
 		if (entry.is_regular_file() && entry.path().extension() == ".blend")
 		{
@@ -1610,7 +1713,10 @@ TEST_F(BlenderEndToEndTest, DISABLED_ACorpusFolderAnalyzesAndTranslates)
 	}
 	ASSERT_FALSE(blends.empty());
 	using clock = std::chrono::steady_clock;
-	const auto seconds = [] (clock::time_point Start) { return std::chrono::duration<double>(clock::now() - Start).count(); };
+	const auto seconds = [] (clock::time_point Start)
+	{
+		return std::chrono::duration<double>(clock::now() - Start).count();
+	};
 
 	clock::time_point start = clock::now();
 	StartRegistry();
@@ -1666,7 +1772,8 @@ TEST_F(BlenderEndToEndTest, DISABLED_ACorpusFolderAnalyzesAndTranslates)
 			FString why;
 			(void)service.GetFailure(IdOf(path.View()), why);
 			FString code = why.IsEmpty() ? FString() : CodeOf(why.View());
-			if (const std::optional<SBuildStateEntry> entry = TranslateEntryOf(path.View()); entry && (code.IsEmpty() || code == "(no code)"))
+			if (const std::optional<SBuildStateEntry> entry = TranslateEntryOf(path.View());
+				entry && (code.IsEmpty() || code == "(no code)"))
 			{
 				for (const FString& diagnostic : entry->Diagnostics)
 				{
@@ -1692,23 +1799,31 @@ TEST_F(BlenderEndToEndTest, DISABLED_ACorpusFolderAnalyzesAndTranslates)
 			meshes += data.Name.View().StartsWith("mesh:") ? 1u : 0u;
 			materials += data.Name.View().StartsWith("material:") ? 1u : 0u;
 			images += data.Name.View().StartsWith("image:") ? 1u : 0u;
-			embedded += data.Name.View().StartsWith("image:") && HasAnyFlags(data.Flags, ERecordFlags::Embedded) ? 1u : 0u;
+			embedded +=
+				data.Name.View().StartsWith("image:") && HasAnyFlags(data.Flags, ERecordFlags::Embedded) ? 1u : 0u;
 		});
 		view.ForEachDiagnosticAt(path.View(), [&warnings] (EProblemSource /*Source*/, const SDiagnostic& Problem)
 		{
 			warnings += Problem.Severity == ESeverity::Warning ? 1u : 0u;
 		});
 	}
-	std::printf("[ corpus ] %zu .blend files, %.1f MB; initial scan %.2f s (every file of the folder); %u LabelsPending, %u without a "
-		"record\n", blends.size(), static_cast<double>(bytes) / (1024.0 * 1024.0), scan, pending, analyzeFailed);
-	std::printf("[ corpus ] Analyze again one at a time (header + label index miss, with the registry's commit): %.1f ms per file\n",
+	std::printf(
+		"[ corpus ] %zu .blend files, %.1f MB; initial scan %.2f s (every file of the folder); %u LabelsPending, %u without a "
+		"record\n",
+		blends.size(), static_cast<double>(bytes) / (1024.0 * 1024.0), scan, pending, analyzeFailed);
+	std::printf(
+		"[ corpus ] Analyze again one at a time (header + label index miss, with the registry's commit): %.1f ms per file\n",
 		analyze * 1000.0 / static_cast<double>(blends.size()));
-	std::printf("[ corpus ] ResolveNow %s in %.1f s: Blender starts %llu, exports %llu, retries %llu, kills %llu, timeouts %llu "
-		"(%.2f s per export, wall)\n", bResolved ? "resolved" : "did NOT resolve", resolve, static_cast<unsigned long long>(tool.Starts),
-		static_cast<unsigned long long>(tool.Exports), static_cast<unsigned long long>(tool.Retries), static_cast<unsigned long long>(tool.Kills),
-		static_cast<unsigned long long>(tool.Timeouts), tool.Exports != 0u ? resolve / static_cast<double>(tool.Exports) : 0.0);
-	std::printf("[ corpus ] labelled %u: %u sub-entries (%u meshes, %u materials, %u images of which %u embedded), %u warnings\n", labelled,
-		subs, meshes, materials, images, embedded, warnings);
+	std::printf(
+		"[ corpus ] ResolveNow %s in %.1f s: Blender starts %llu, exports %llu, retries %llu, kills %llu, timeouts %llu "
+		"(%.2f s per export, wall)\n",
+		bResolved ? "resolved" : "did NOT resolve", resolve, static_cast<unsigned long long>(tool.Starts),
+		static_cast<unsigned long long>(tool.Exports), static_cast<unsigned long long>(tool.Retries),
+		static_cast<unsigned long long>(tool.Kills), static_cast<unsigned long long>(tool.Timeouts),
+		tool.Exports != 0u ? resolve / static_cast<double>(tool.Exports) : 0.0);
+	std::printf(
+		"[ corpus ] labelled %u: %u sub-entries (%u meshes, %u materials, %u images of which %u embedded), %u warnings\n",
+		labelled, subs, meshes, materials, images, embedded, warnings);
 	for (const auto& [code, count] : failures)
 	{
 		std::printf("[ corpus ] not labelled: %u x %s\n", count, code.CStr());

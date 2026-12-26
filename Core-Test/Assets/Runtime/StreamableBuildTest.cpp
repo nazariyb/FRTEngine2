@@ -67,13 +67,20 @@ namespace
 {
 // ---------------- The route from a test file to a test builder ----------------
 
+
 // A test importer: records frt.Raw, names one builder for the main asset and - for a model - one Hard edge per "hard
 // <guid>" line of its source.
 class CStreamTestImporter final : public IAssetImporter
 {
 public:
-	CStreamTestImporter (FStringLiteral Name, std::span<const FStringLiteral> Extensions, FStringLiteral Builder, FStringView Version, bool bInHardEdges)
-		: BuilderName(Builder), bHardEdges(bInHardEdges)
+	CStreamTestImporter (
+		FStringLiteral Name,
+		std::span<const FStringLiteral> Extensions,
+		FStringLiteral Builder,
+		FStringView Version,
+		bool bInHardEdges)
+		: BuilderName(Builder)
+		, bHardEdges(bInHardEdges)
 	{
 		Desc.Name = Name;
 		Desc.Extensions = Extensions;
@@ -82,9 +89,9 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
 
-	bool Analyze (const SAnalyzeInput& Input, const SResolvedSettings&, SAnalyzeResult& Out) const override
+	virtual bool Analyze (const SAnalyzeInput& Input, const SResolvedSettings&, SAnalyzeResult& Out) const override
 	{
 		if (!bHardEdges)
 		{
@@ -106,7 +113,10 @@ public:
 		return true;
 	}
 
-	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { BuilderName, 0u }); }
+	virtual void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { BuilderName, 0u });
+	}
 
 private:
 	SImporterDesc Desc {};
@@ -114,10 +124,21 @@ private:
 	bool bHardEdges = false;
 };
 
+
 constexpr FStringLiteral CountExtensions[] = { ".stcount" };
 constexpr FStringLiteral ModelExtensions[] = { ".stmodel" };
-const CStreamTestImporter GCountImporter("Test.StreamCountImporter", CountExtensions, "Test.Counting", "5b1c9d2e3f4a4b5c8d6e7f8091a2b3c4", false);
-const CStreamTestImporter GModelImporter("Test.StreamModelImporter", ModelExtensions, "Test.Upstream", "6c2d0e3f4a5b4c6d9e7f8091a2b3c4d5", true);
+const CStreamTestImporter GCountImporter(
+	"Test.StreamCountImporter",
+	CountExtensions,
+	"Test.Counting",
+	"5b1c9d2e3f4a4b5c8d6e7f8091a2b3c4",
+	false);
+const CStreamTestImporter GModelImporter(
+	"Test.StreamModelImporter",
+	ModelExtensions,
+	"Test.Upstream",
+	"6c2d0e3f4a5b4c6d9e7f8091a2b3c4d5",
+	true);
 
 reflect::SRegisterContext MakeRegisterContext ()
 {
@@ -136,7 +157,10 @@ bool RegisterPipeline ()
 	static const reflect::SRegisterContext context = MakeRegisterContext();
 	bool bRegistered = RegisterGameImporter(GCountImporter, context);
 	bRegistered = RegisterGameImporter(GModelImporter, context) && bRegistered;
-	for (test::CTestBuilderBase* builder : { static_cast<test::CTestBuilderBase*>(&test::GCountingTestBuilder), static_cast<test::CTestBuilderBase*>(&test::GUpstreamTestBuilder) })
+	for (test::CTestBuilderBase* builder : {
+		static_cast<test::CTestBuilderBase*>(&test::GCountingTestBuilder),
+		static_cast<test::CTestBuilderBase*>(&test::GUpstreamTestBuilder)
+	})
 	{
 		bRegistered = CBuilderRegistry::Get().RegisterModule(*builder, context) && bRegistered;
 		builder->ResetBuildCount();
@@ -167,8 +191,11 @@ void WriteProject (const test::rules::CRulesTree& Tree)
 	Tree.WriteProjectContent("Data/H.stcount", "hard data");
 	Tree.WriteProjectContent("Data/A.stcount", "alpha");
 	Tree.WriteProjectContent("Data/B.stcount", "beta");
-	Tree.WriteProjectContent("Data/Model.stmodel", FString::Format("upstream {}\nhard {}\n", MakeProvisionalGuid("/Project/Data/U.stcount").ToString(),
-		MakeProvisionalGuid("/Project/Data/H.stcount").ToString()).View());
+	Tree.WriteProjectContent(
+		"Data/Model.stmodel",
+		FString::Format(
+			"upstream {}\nhard {}\n", MakeProvisionalGuid("/Project/Data/U.stcount").ToString(),
+			MakeProvisionalGuid("/Project/Data/H.stcount").ToString()).View());
 }
 
 /**
@@ -201,6 +228,7 @@ void CommitModelEdges (CAssetRegistry& Registry)
 	SAssetRegistryTestAccess::Commit(Registry, std::move(delta));
 	Registry.Pump();
 }
+
 
 /**
  * The dev runtime over a scratch project, in this process or the child's: a registry, a DDC, the build service, the chunk
@@ -322,6 +350,7 @@ public:
 	bool bOk = false;
 };
 
+
 SMountRoots RootsOf (const test::rules::CRulesTree& Tree)
 {
 	SMountRoots roots;
@@ -374,11 +403,15 @@ int RunStreamableColdLoad (std::span<const FString> Arguments)
 		published += change.Change == EAssetChange::Published ? 1u : 0u;
 	}
 	const auto* payload = static_cast<const test::STestModel*>(assets::detail::GetPayload(slot));
-	const bool bDepSettled = payload != nullptr && payload->Deps.size() == 1u && payload->bDepsSettled && payload->Deps[0] == world->Table.Find(hard);
-	std::printf("steps-before=%llu restarts=%llu steps=%llu upstream-builds=%u model-builds=%u state=%s deps-settled=%d failed=%u published=%u\n",
-		static_cast<unsigned long long>(before.Steps), static_cast<unsigned long long>(after.Restarts - before.Restarts),
-		static_cast<unsigned long long>(after.Steps - before.Steps), test::GCountingTestBuilder.GetBuildCount(), test::GUpstreamTestBuilder.GetBuildCount(),
-		assets::detail::IsReady(slot) ? "Ready" : "other", bDepSettled ? 1 : 0, failed, published);
+	const bool bDepSettled = payload != nullptr && payload->Deps.size() == 1u && payload->bDepsSettled
+		&& payload->Deps[0] == world->Table.Find(hard);
+	std::printf(
+		"steps-before=%llu restarts=%llu steps=%llu upstream-builds=%u model-builds=%u state=%s deps-settled=%d failed=%u published=%u\n",
+		static_cast<unsigned long long>(before.Steps),
+		static_cast<unsigned long long>(after.Restarts - before.Restarts),
+		static_cast<unsigned long long>(after.Steps - before.Steps), test::GCountingTestBuilder.GetBuildCount(),
+		test::GUpstreamTestBuilder.GetBuildCount(), assets::detail::IsReady(slot) ? "Ready" : "other",
+		bDepSettled ? 1 : 0, failed, published);
 	std::fflush(stdout);
 	std::_Exit(0);   // the world is not torn down: nothing here needs it
 }
@@ -387,12 +420,16 @@ const bool bColdLoadRegistered = test::RegisterChildMode("streamable-cold-load",
 
 void RunColdLoadChild (uint32 Threads, bool bDeterministic)
 {
-	test::rules::CRulesTree tree(FString::Format("Потік збірки 流 {} {}", Threads, bDeterministic ? "det" : "int").View());
+	test::rules::CRulesTree tree(
+		FString::Format("Потік збірки 流 {} {}", Threads, bDeterministic ? "det" : "int").View());
 	WriteProject(tree);
 	const std::filesystem::path ddc = tree.Tree.Root / FStringView("Кеш DDC").ToPath();
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "streamable-cold-load", FString::FromPath(tree.Tree.EngineDir()),
-		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()), FString::FromPath(tree.Tree.ProjectDir()),
-		FString::FromPath(ddc), FString::Format("{}", Threads), FString(bDeterministic ? "deterministic" : "interactive") };
+	const std::vector<FString> arguments = {
+		FString(test::ChildModeSwitch) + "streamable-cold-load", FString::FromPath(tree.Tree.EngineDir()),
+		FString::FromPath(tree.Tree.EngineContent()), FString::FromPath(tree.Tree.EngineConfig()),
+		FString::FromPath(tree.Tree.ProjectDir()), FString::FromPath(ddc), FString::Format("{}", Threads),
+		FString(bDeterministic ? "deterministic" : "interactive")
+	};
 	test::CTestProcess child;
 	FString error;
 	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
@@ -401,14 +438,17 @@ void RunColdLoadChild (uint32 Threads, bool bDeterministic)
 	if (code == -1)
 	{
 		child.Kill();
-		FAIL() << "the cold load did not end within 10 s: a deadlock\n" << child.ReadOutput().CStr() << child.ReadErrors().CStr();
+		FAIL() << "the cold load did not end within 10 s: a deadlock\n"
+			<< child.ReadOutput().CStr() << child.ReadErrors().CStr();
 	}
 	const FString output = child.ReadOutput();
 	ASSERT_EQ(code, 0) << output.CStr() << child.ReadErrors().CStr();
 	EXPECT_TRUE(output.Contains("steps-before=0 ")) << output.CStr();
 	EXPECT_TRUE(output.Contains(" restarts=1 ")) << "NotReady once, then built: " << output.CStr();
-	EXPECT_TRUE(output.Contains(" steps=2 ")) << "the model and its hard dependency (the upstream builds inside the model's restart): " << output.CStr();
-	EXPECT_TRUE(output.Contains(" upstream-builds=2 ")) << "U through the restart, H through its own ensure: " << output.CStr();
+	EXPECT_TRUE(output.Contains(" steps=2 "))
+		<< "the model and its hard dependency (the upstream builds inside the model's restart): " << output.CStr();
+	EXPECT_TRUE(output.Contains(" upstream-builds=2 "))
+		<< "U through the restart, H through its own ensure: " << output.CStr();
 	EXPECT_TRUE(output.Contains(" model-builds=2 ")) << "NotReady, then Ok: " << output.CStr();
 	EXPECT_TRUE(output.Contains(" state=Ready ")) << output.CStr();
 	EXPECT_TRUE(output.Contains(" deps-settled=1 ")) << "the hard dependency finalized first: " << output.CStr();
@@ -418,18 +458,34 @@ void RunColdLoadChild (uint32 Threads, bool bDeterministic)
 }
 
 
-TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsInteractivelyWithOneWorker) { RunColdLoadChild(1u, false); }
-TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsInteractivelyWithFourWorkers) { RunColdLoadChild(4u, false); }
-TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsDeterministicallyWithOneWorker) { RunColdLoadChild(1u, true); }
-TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsDeterministicallyWithFourWorkers) { RunColdLoadChild(4u, true); }
+TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsInteractivelyWithOneWorker)
+{
+	RunColdLoadChild(1u, false);
+}
+
+TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsInteractivelyWithFourWorkers)
+{
+	RunColdLoadChild(4u, false);
+}
+
+TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsDeterministicallyWithOneWorker)
+{
+	RunColdLoadChild(1u, true);
+}
+
+TEST(StreamableColdLoad, AColdLoadNowWithARestartEndsDeterministicallyWithFourWorkers)
+{
+	RunColdLoadChild(4u, true);
+}
 
 
 // ---------------- Decision 36 and the empty-versus-warm proof ----------------
 
+
 class StreamableBuildTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
 		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Потік 流 {}", test->name()).View());
@@ -439,7 +495,7 @@ protected:
 		ASSERT_TRUE(World->bOk);
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		World.reset();
 		UnregisterPipeline();
@@ -449,6 +505,7 @@ protected:
 	std::unique_ptr<test::rules::CRulesTree> Tree;
 	std::unique_ptr<CBuildWorld> World;
 };
+
 
 namespace
 {
@@ -464,7 +521,8 @@ void RunMissCase (CBuildWorld& World, EDamage Damage)
 	ASSERT_TRUE(a.IsValid());
 	// A warm BuildState: built once, then a new service over it publishes the recorded locations without I/O.
 	ASSERT_EQ(World.Service->EnsureNow(a), EEnsureResult::Ready);
-	const std::vector<SDdcValueLocation> locations = World.Service->GetLocations(a).value_or(std::vector<SDdcValueLocation>());
+	const std::vector<SDdcValueLocation> locations =
+		World.Service->GetLocations(a).value_or(std::vector<SDdcValueLocation>());
 	ASSERT_EQ(locations.size(), 1u);
 	World.Service.reset();
 	World.MakeService();
@@ -503,7 +561,9 @@ void RunMissCase (CBuildWorld& World, EDamage Damage)
 	}
 	const std::vector<uint8> rewritten = ReadBytes(file);
 	ASSERT_GE(rewritten.size(), locations[0].Offset + locations[0].StoredSize) << "the record is written again";
-	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(rewritten.data()) + locations[0].Offset, locations[0].StoredSize), "counting:alpha");
+	EXPECT_EQ(
+		FStringView(reinterpret_cast<const char*>(rewritten.data()) + locations[0].Offset, locations[0].StoredSize),
+		"counting:alpha");
 
 	// A second load (a new manager over the same service) reads the new record and builds nothing.
 	World.DropManager();
@@ -514,6 +574,7 @@ void RunMissCase (CBuildWorld& World, EDamage Damage)
 	EXPECT_EQ(World.Service->GetCounters().Misses, 1u);
 }
 }
+
 
 #if !FRT_BUILD_RELEASE
 TEST_F(StreamableBuildTest, AValueWithAFlippedByteIsAMissRebuiltOnceAndTheNextLoadReadsTheNewRecord)
@@ -531,7 +592,10 @@ TEST_F(StreamableBuildTest, AValueFileDeletedAfterEnsureIsAMissRebuiltOnceAndThe
 // built, the model through a restart) and from the warm one (every location published from BuildState at Ensure).
 TEST_F(StreamableBuildTest, AnEmptyAndAWarmDdcPublishTheSameSequenceInDeterministicMode)
 {
-	const SAssetId64 ids[] = { World->IdOf("/Project/Data/A.stcount"), World->IdOf("/Project/Data/Model.stmodel"), World->IdOf("/Project/Data/B.stcount") };
+	const SAssetId64 ids[] = {
+		World->IdOf("/Project/Data/A.stcount"), World->IdOf("/Project/Data/Model.stmodel"),
+		World->IdOf("/Project/Data/B.stcount")
+	};
 	const auto run = [&] ()
 	{
 		CStreamableManager& manager = World->MakeManager(true);
@@ -545,7 +609,9 @@ TEST_F(StreamableBuildTest, AnEmptyAndAWarmDdcPublishTheSameSequenceInDeterminis
 			World->Pump();
 			for (const SStreamableChange& change : manager.GetChanges())
 			{
-				sequence.push_back(FString::Format("{}:{:016x}:{}:{}", World->Frame, change.Id.Value, static_cast<int>(change.Change), change.ContentVersion));
+				sequence.push_back(FString::Format(
+					"{}:{:016x}:{}:{}", World->Frame, change.Id.Value, static_cast<int>(change.Change),
+					change.ContentVersion));
 			}
 		}
 		World->DropManager();
@@ -568,10 +634,12 @@ TEST_F(StreamableBuildTest, AnEmptyAndAWarmDdcPublishTheSameSequenceInDeterminis
 	EXPECT_EQ(empty.size(), 4u) << "A, H, the model and B published";
 }
 
+
 namespace
 {
 // Bytes standing in for a game module's image in the reload test: no type, builder or callback lies in them.
 constexpr uint8 GReloadedImageBytes[16] = {};
+
 
 struct SReloadOutcome
 {
@@ -580,13 +648,19 @@ struct SReloadOutcome
 	bool bIdle = false;     // the manager and the build service went idle (not the 10 s timeout)
 };
 
+
 /**
  * A hot reload of the module that registered Test.Counting, as CGameModule::Load runs it: the barrier over the module's
  * image (the builder released with it), the "new" module's builder registered under CodeStamp bytes Stamp, the load
  * notified to every listener and the asset stage's resume (CEngineAccess::OnModuleLoaded). Then frames until the held
  * asset reloaded (or, with bExpectReload false, at least 10 frames) and both the manager and the build service are idle.
  */
-SReloadOutcome ReloadCountingModule (CBuildWorld& World, uint8 Stamp, SAssetId64 Held, SAssetId64 Released, bool bExpectReload)
+SReloadOutcome ReloadCountingModule (
+	CBuildWorld& World,
+	uint8 Stamp,
+	SAssetId64 Held,
+	SAssetId64 Released,
+	bool bExpectReload)
 {
 	const platform::SModuleImage image { GReloadedImageBytes, GReloadedImageBytes + sizeof(GReloadedImageBytes) };
 	platform::SModuleReleaseSteps steps;
@@ -614,9 +688,11 @@ SReloadOutcome ReloadCountingModule (CBuildWorld& World, uint8 Stamp, SAssetId64
 		for (const SStreamableChange& change : World.Manager->GetChanges())
 		{
 			outcome.Reloaded += change.Id == Held && change.Change == EAssetChange::Reloaded ? 1u : 0u;
-			outcome.Failed += (change.Id == Held || change.Id == Released) && change.Change == EAssetChange::Failed ? 1u : 0u;
+			outcome.Failed +=
+				(change.Id == Held || change.Id == Released) && change.Change == EAssetChange::Failed ? 1u : 0u;
 		}
-		if ((bExpectReload ? outcome.Reloaded != 0u : frame >= 10u) && World.Manager->IsIdle() && World.Service->IsIdle())
+		if ((bExpectReload ? outcome.Reloaded != 0u : frame >= 10u) && World.Manager->IsIdle()
+			&& World.Service->IsIdle())
 		{
 			outcome.bIdle = true;
 			break;
@@ -626,6 +702,7 @@ SReloadOutcome ReloadCountingModule (CBuildWorld& World, uint8 Stamp, SAssetId64
 	return outcome;
 }
 }
+
 
 // Decision 55 at the manager: a game builder's outputs never go stale across a hot reload of its module. Test.Counting's
 // outputs are frt.Raw, a Core type, so no barrier unbinds their slots and nothing else ensures them again: the build

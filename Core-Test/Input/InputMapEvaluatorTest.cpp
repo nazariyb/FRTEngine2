@@ -108,6 +108,7 @@ void SendPadAxis (uint8 Pad, EGamepadAxis Axis, float Value)
 	CPlatformInputQueue::Enqueue(data);
 }
 
+
 // A device of the test's own: what another test queued is dropped.
 struct SDevice
 {
@@ -116,6 +117,7 @@ struct SDevice
 		System.Clear();
 		System.SetDefaultWindow(TestWindow);
 	}
+
 	~SDevice () { System.Clear(); }
 
 	// One frame after the events sent since the last.
@@ -137,7 +139,11 @@ FString ActionDocument (EInputActionKind Kind)
 }
 
 // One entry of a map's document: `Name` over the action asset TestGuid(Action).
-FString MapEntry (FStringView Name, uint32 Action, std::initializer_list<FStringView> Bindings, std::optional<EInputActionKind> Override = std::nullopt)
+FString MapEntry (
+	FStringView Name,
+	uint32 Action,
+	std::initializer_list<FStringView> Bindings,
+	std::optional<EInputActionKind> Override = std::nullopt)
 {
 	FString text = FString::Format("  {}:\n    Action: {{ $asset: {} }}\n", Name, test::TestGuid(Action).ToString());
 	if (Override.has_value())
@@ -161,6 +167,7 @@ FString MapDocument (std::initializer_list<FString> Entries)
 	}
 	return text;
 }
+
 
 /**
  * The streamable manager's test world over Core's own asset types, with input documents as its assets: each built by the
@@ -191,6 +198,7 @@ public:
 	}
 
 	void AddAction (uint32 N, EInputActionKind Kind) { Add(test::TestGuid(N), ActionDocument(Kind)); }
+
 	void AddMap (uint32 N, FStringView Document, std::initializer_list<uint32> Actions)
 	{
 		std::vector<SAssetId64> needs;
@@ -210,6 +218,7 @@ public:
 		World.Pump();
 		return asset;
 	}
+
 	[[nodiscard]] TAssetPtr<SInputActionMapData> LoadMap (uint32 N) { return Load(test::TestId(N)); }
 
 	// The asset N asked for and not loaded yet: the next Pumps load it. Its request stays in OutRequest.
@@ -226,7 +235,13 @@ public:
 		const SAssetId64 id = test::TestId(N);
 		const uint32 before = assets::detail::GetContentVersion(World.Table.Find(id));
 		const reflect::SCoreTypeIds& core = reflect::core_types::Get();
-		World.SetChunks(id, { Build(Document, test::TestGuid(N), Document.StartsWith("$type: frt.InputActionMap") ? core.InputActionMap : core.InputAction) });
+		World.SetChunks(
+			id,
+			{
+				Build(
+					Document, test::TestGuid(N),
+					Document.StartsWith("$type: frt.InputActionMap") ? core.InputActionMap : core.InputAction)
+			});
 		World.Republish(id);
 		World.Catalog.MarkChanged(id);
 		ASSERT_TRUE(test::WaitUntil([&]
@@ -259,6 +274,7 @@ private:
 
 // ---------------- States ----------------
 
+
 struct SStateBits
 {
 	bool bDown = false;
@@ -269,9 +285,11 @@ struct SStateBits
 	[[nodiscard]] bool operator== (const SStateBits& Other) const = default;
 };
 
+
 SStateBits BitsOf (const SInputActionState* State)
 {
-	return State != nullptr ? SStateBits { State->bDown, State->bPressed, State->bReleased, std::bit_cast<uint32>(State->Value) }
+	return State != nullptr
+		? SStateBits { State->bDown, State->bPressed, State->bReleased, std::bit_cast<uint32>(State->Value) }
 		: SStateBits { true, true, true, 0xDEADu };
 }
 
@@ -295,26 +313,38 @@ T Pick (std::mt19937& Random, std::initializer_list<T> Values)
 	return Values.begin()[std::uniform_int_distribution<size_t>(0u, Values.size() - 1u)(Random)];
 }
 
-constexpr std::initializer_list<KeyCode> TestKeys = { KeyCode::A, KeyCode::W, KeyCode::S, KeyCode::D, KeyCode::Digit1, KeyCode::Space, KeyCode::F11,
-	KeyCode::ArrowUp };
-constexpr std::initializer_list<KeyCode> ModifierKeys = { KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftCtrl, KeyCode::RightCtrl, KeyCode::LeftAlt,
-	KeyCode::RightAlt, KeyCode::LeftMeta, KeyCode::RightMeta, KeyCode::CapsLock, KeyCode::NumLock };
+constexpr std::initializer_list<KeyCode> TestKeys = {
+	KeyCode::A, KeyCode::W, KeyCode::S, KeyCode::D, KeyCode::Digit1, KeyCode::Space, KeyCode::F11, KeyCode::ArrowUp
+};
+constexpr std::initializer_list<KeyCode> ModifierKeys = {
+	KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftCtrl, KeyCode::RightCtrl, KeyCode::LeftAlt, KeyCode::RightAlt,
+	KeyCode::LeftMeta, KeyCode::RightMeta, KeyCode::CapsLock, KeyCode::NumLock
+};
 
 SInputBinding MakeRandomBinding (std::mt19937& Random)
 {
 	const auto chance = [&] (int Percent) { return std::uniform_int_distribution<int>(0, 99)(Random) < Percent; };
 	SInputBinding binding;
-	binding.Type = Pick(Random, { EInputBindingType::Key, EInputBindingType::Key, EInputBindingType::MouseButton, EInputBindingType::GamepadButton,
-		EInputBindingType::GamepadAxis, EInputBindingType::GamepadAxis });
+	binding.Type = Pick(
+		Random,
+		{
+			EInputBindingType::Key, EInputBindingType::Key, EInputBindingType::MouseButton,
+			EInputBindingType::GamepadButton, EInputBindingType::GamepadAxis, EInputBindingType::GamepadAxis
+		});
 	switch (binding.Type)
 	{
-		case EInputBindingType::Key: binding.Key = Pick(Random, TestKeys);
+		case EInputBindingType::Key: binding.Key = Pick(Random, TestKeys); break;
+		case EInputBindingType::MouseButton:
+			binding.MouseButton =
+				static_cast<EMouseButton>(std::uniform_int_distribution<int>(0, int(MouseButtonCount) - 1)(Random));
 			break;
-		case EInputBindingType::MouseButton: binding.MouseButton = static_cast<EMouseButton>(std::uniform_int_distribution<int>(0, int(MouseButtonCount) - 1)(Random));
+		case EInputBindingType::GamepadButton:
+			binding.GamepadButton =
+				Pick(Random, { EGamepadButton::A, EGamepadButton::Start, EGamepadButton::DpadLeft });
 			break;
-		case EInputBindingType::GamepadButton: binding.GamepadButton = Pick(Random, { EGamepadButton::A, EGamepadButton::Start, EGamepadButton::DpadLeft });
-			break;
-		default: binding.GamepadAxis = static_cast<EGamepadAxis>(std::uniform_int_distribution<int>(0, int(GamepadAxisCount) - 1)(Random));
+		default:
+			binding.GamepadAxis =
+				static_cast<EGamepadAxis>(std::uniform_int_distribution<int>(0, int(GamepadAxisCount) - 1)(Random));
 			break;
 	}
 	if (binding.Type == EInputBindingType::GamepadButton || binding.Type == EInputBindingType::GamepadAxis)
@@ -323,14 +353,20 @@ SInputBinding MakeRandomBinding (std::mt19937& Random)
 	}
 	if (chance(20))
 	{
-		binding.Modifiers = Pick(Random, { EInputModifier::Shift, EInputModifier::Ctrl, EInputModifier::Alt, EInputModifier::Super, EInputModifier::CapsLock,
-			EInputModifier::NumLock });
+		binding.Modifiers = Pick(
+			Random,
+			{
+				EInputModifier::Shift, EInputModifier::Ctrl, EInputModifier::Alt, EInputModifier::Super,
+				EInputModifier::CapsLock, EInputModifier::NumLock
+			});
 		if (chance(30))
 		{
 			binding.Modifiers += EInputModifier::Shift;
 		}
 	}
-	binding.Scale = chance(50) ? Pick(Random, { 1.0f, -1.0f, 0.5f, 0.0f }) : std::uniform_real_distribution<float>(-2.5f, 2.5f)(Random);
+	binding.Scale = chance(50)
+		? Pick(Random, { 1.0f, -1.0f, 0.5f, 0.0f })
+		: std::uniform_real_distribution<float>(-2.5f, 2.5f)(Random);
 	if (binding.Type == EInputBindingType::GamepadAxis && chance(70))
 	{
 		binding.Deadzone = std::uniform_real_distribution<float>(0.0f, 0.6f)(Random);
@@ -380,7 +416,9 @@ void SendRandomFrame (std::mt19937& Random)
 		{
 			if (chance(25))
 			{
-				SendPadAxis(pad, static_cast<EGamepadAxis>(axis), chance(20) ? 0.0f : std::uniform_real_distribution<float>(-1.0f, 1.0f)(Random));
+				SendPadAxis(
+					pad, static_cast<EGamepadAxis>(axis),
+					chance(20) ? 0.0f : std::uniform_real_distribution<float>(-1.0f, 1.0f)(Random));
 			}
 		}
 	}
@@ -395,7 +433,9 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheStatesOfAVersionOneMapBitForBit)
 	constexpr uint32 FrameCount = 2000u;
 	constexpr uint32 FirstMap = 1000u;
 	constexpr uint32 ActionAssets = 8u;
-	constexpr FStringLiteral names[] = { "IA_Fire", "IA_Jump", "IA_Look", "IA_Move", "Стрибок", "ia_fire", "IA_Use Item", "Z" };
+	constexpr FStringLiteral names[] = {
+		"IA_Fire", "IA_Jump", "IA_Look", "IA_Move", "Стрибок", "ia_fire", "IA_Use Item", "Z"
+	};
 	std::mt19937 random(20261223u);
 
 	CInputWorld world;
@@ -430,7 +470,8 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheStatesOfAVersionOneMapBitForBit)
 			}
 			const uint32 action = std::uniform_int_distribution<uint32>(0u, ActionAssets - 1u)(random);
 			const EInputActionKind kind = Pick(random, { EInputActionKind::Button, EInputActionKind::Axis });
-			FString entry = FString::Format("  \"{}\":\n    Action: {{ $asset: {} }}\n", name, test::TestGuid(action).ToString());
+			FString entry =
+				FString::Format("  \"{}\":\n    Action: {{ $asset: {} }}\n", name, test::TestGuid(action).ToString());
 			FString block = FString::Format("action: {}\ntype: {}\n", name, enum_::ToString(kind));
 			if (kind != kinds[action])
 			{
@@ -441,7 +482,8 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheStatesOfAVersionOneMapBitForBit)
 			for (uint32 b = 0u; b < bindings; ++b)
 			{
 				const FString text = FormatInputBinding(MakeRandomBinding(random));
-				entry.AppendFormat("{}      - \"{}\"\n", b == 0u ? FStringView("    Bindings:\n") : FStringView(), text);
+				entry.AppendFormat(
+					"{}      - \"{}\"\n", b == 0u ? FStringView("    Bindings:\n") : FStringView(), text);
 				block.AppendFormat("bind: {}\n", text);
 			}
 			entries.emplace(name, entry);
@@ -487,7 +529,8 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheStatesOfAVersionOneMapBitForBit)
 			{
 				const SInputActionState* const old = pair.Old->FindActionState(name);
 				ASSERT_NE(old, nullptr) << name.CStr();
-				ASSERT_EQ(BitsOf(pair.New.FindActionState(name)), BitsOf(old)) << "map " << m << ", frame " << frame << ", " << name.CStr();
+				ASSERT_EQ(BitsOf(pair.New.FindActionState(name)), BitsOf(old))
+					<< "map " << m << ", frame " << frame << ", " << name.CStr();
 				++compared;
 				presses += old->bPressed ? 1u : 0u;
 				fractions += old->Value != 0.0f && std::abs(old->Value) != 1.0f ? 1u : 0u;
@@ -505,7 +548,8 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheStatesOfAVersionOneMapBitForBit)
 std::vector<uint32> BitsOf (const graphics::CCamera& Camera)
 {
 	std::vector<uint32> bits;
-	for (const Vector3f& vector : { Camera.Transform.GetTranslation(), Camera.Transform.GetRotation(), Camera.Transform.GetScale() })
+	for (const Vector3f& vector :
+		{ Camera.Transform.GetTranslation(), Camera.Transform.GetRotation(), Camera.Transform.GetScale() })
 	{
 		for (const float value : { vector.x, vector.y, vector.z })
 		{
@@ -539,14 +583,19 @@ TEST(InputMapEvaluatorTest, TheFlyCameraFliesTheSameWayWithTheMigratedMapAsWithT
 	// What a fly camera reads of its actions, whatever evaluated them.
 	const auto readFly = [] (const auto& Map, const CInputSystem& Device, const Vector2f& Look)
 	{
-		const auto value = [&] (FStringView Name) { const SInputActionState* state = Map.FindActionState(Name); return state != nullptr ? state->Value : 0.0f; };
+		const auto value = [&] (FStringView Name)
+		{
+			const SInputActionState* state = Map.FindActionState(Name);
+			return state != nullptr ? state->Value : 0.0f;
+		};
 		graphics::SFlyCameraInput out;
 		const SInputActionState* const enable = Map.FindActionState("IA_EnableMove");
 		out.bActive = enable != nullptr && enable->bDown;
 		if (out.bActive)
 		{
 			out.LookDelta = Look;
-			out.Move = Vector3f::ForwardVector * value("IA_MoveForward") + Vector3f::LeftVector * value("IA_MoveLeft") + Vector3f::UpVector * value("IA_MoveUp");
+			out.Move = Vector3f::ForwardVector * value("IA_MoveForward") + Vector3f::LeftVector * value("IA_MoveLeft")
+				+ Vector3f::UpVector * value("IA_MoveUp");
 			out.Wheel = Device.GetMouseWheelDelta();
 		}
 		return out;
@@ -560,9 +609,19 @@ TEST(InputMapEvaluatorTest, TheFlyCameraFliesTheSameWayWithTheMigratedMapAsWithT
 	};
 	constexpr SScripted script[] = {
 		{ 5u, KeyCode::W, true },   // before the button: moves nothing yet
-		{ 60u, KeyCode::A, true }, { 90u, KeyCode::W, false }, { 100u, KeyCode::S, true }, { 120u, KeyCode::A, false }, { 121u, KeyCode::D, true },
-		{ 150u, KeyCode::Space, true }, { 170u, KeyCode::LeftCtrl, true }, { 180u, KeyCode::Space, false }, { 200u, KeyCode::LeftCtrl, false },
-		{ 230u, KeyCode::S, false }, { 240u, KeyCode::RightCtrl, true }, { 280u, KeyCode::RightCtrl, false }, { 285u, KeyCode::D, false },
+		{ 60u, KeyCode::A, true },
+		{ 90u, KeyCode::W, false },
+		{ 100u, KeyCode::S, true },
+		{ 120u, KeyCode::A, false },
+		{ 121u, KeyCode::D, true },
+		{ 150u, KeyCode::Space, true },
+		{ 170u, KeyCode::LeftCtrl, true },
+		{ 180u, KeyCode::Space, false },
+		{ 200u, KeyCode::LeftCtrl, false },
+		{ 230u, KeyCode::S, false },
+		{ 240u, KeyCode::RightCtrl, true },
+		{ 280u, KeyCode::RightCtrl, false },
+		{ 285u, KeyCode::D, false },
 	};
 	SDevice device;
 	graphics::CCamera oldCamera;
@@ -603,7 +662,8 @@ TEST(InputMapEvaluatorTest, TheFlyCameraFliesTheSameWayWithTheMigratedMapAsWithT
 		ASSERT_EQ(BitsOf(newCamera), BitsOf(oldCamera)) << "frame " << frame;
 	}
 	EXPECT_EQ(active, (210u - 20u) + (290u - 215u));
-	EXPECT_GT((newCamera.Transform.GetTranslation() - still.Transform.GetTranslation()).Size(), 1.0f) << "the camera moved";
+	EXPECT_GT((newCamera.Transform.GetTranslation() - still.Transform.GetTranslation()).Size(), 1.0f)
+		<< "the camera moved";
 	EXPECT_GT((newCamera.Transform.GetRotation() - still.Transform.GetRotation()).Size(), 0.1f) << "and turned";
 	EXPECT_NE(newCamera.MovementSpeed, still.MovementSpeed);
 }
@@ -614,7 +674,8 @@ TEST(InputMapEvaluatorTest, TheDemosDocumentsGiveTheMigratedOnesStatesWithoutThe
 	namespace fly = test::flyinput;
 	const auto readDemos = [] (const fly::SFlyInputFile& File)
 	{
-		const std::optional<FString> text = platform::ReadFileText(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Input"
+		const std::optional<FString> text = platform::ReadFileText(
+			paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Input"
 			/ FString::Format("{}.frt", File.Name).ToPath());
 		EXPECT_TRUE(text.has_value()) << FString(File.Name).CStr();
 		return text.value_or(FString());
@@ -625,7 +686,7 @@ TEST(InputMapEvaluatorTest, TheDemosDocumentsGiveTheMigratedOnesStatesWithoutThe
 
 	// Every action's state of every frame, one after another. A world at a time: it holds the process's slot table.
 	constexpr uint32 frameCount = 2'000u;
-	const auto evaluate = [] (FString (*Read) (const fly::SFlyInputFile&))
+	const auto evaluate = [] (FString (*Read)(const fly::SFlyInputFile&))
 	{
 		CInputWorld world;
 		std::vector<SAssetId64> actions;
@@ -659,7 +720,8 @@ TEST(InputMapEvaluatorTest, TheDemosDocumentsGiveTheMigratedOnesStatesWithoutThe
 	uint32 backwards = 0u;
 	for (size_t i = 0u; i < migrated.size(); ++i)
 	{
-		ASSERT_EQ(demos[i], migrated[i]) << "frame " << i / std::size(fly::Actions) << ", " << FString(fly::Actions[i % std::size(fly::Actions)].Name).CStr();
+		ASSERT_EQ(demos[i], migrated[i]) << "frame " << i / std::size(fly::Actions) << ", "
+			<< FString(fly::Actions[i % std::size(fly::Actions)].Name).CStr();
 		backwards += std::bit_cast<float>(migrated[i].Value) < 0.0f ? 1u : 0u;
 	}
 	EXPECT_GT(backwards, 500u) << "an axis goes both ways, a button does not";
@@ -681,7 +743,9 @@ TEST(InputMapEvaluatorTest, NoMapHasNoActionsAndNoDeviceReleasesThemAll)
 	CInputWorld world;
 	world.AddAction(1u, EInputActionKind::Button);
 	world.AddAction(2u, EInputActionKind::Axis);
-	world.AddMap(10u, MapDocument({ MapEntry("IA_Fire", 1u, { "Key W" }), MapEntry("IA_Move", 2u, { "Key W scale=0.5" }) }), { 1u, 2u });
+	world.AddMap(
+		10u, MapDocument({ MapEntry("IA_Fire", 1u, { "Key W" }), MapEntry("IA_Move", 2u, { "Key W scale=0.5" }) }),
+		{ 1u, 2u });
 	CInputMapEvaluator input { world.LoadMap(10u) };
 	EXPECT_EQ(input.FindActionState("IA_Nothing"), nullptr);
 	EXPECT_EQ(input.FindActionState("ia_fire"), nullptr) << "a name is the entry's, letter case included";
@@ -708,7 +772,9 @@ TEST(InputMapEvaluatorTest, AnActionHeldThroughAReloadOrAnotherMapStaysHeld)
 	CInputWorld world;
 	world.AddAction(1u, EInputActionKind::Button);
 	world.AddAction(2u, EInputActionKind::Button);
-	world.AddMap(10u, MapDocument({ MapEntry("IA_Fire", 1u, { "Key W" }), MapEntry("IA_Jump", 2u, { "Key Space" }) }), { 1u, 2u });
+	world.AddMap(
+		10u, MapDocument({ MapEntry("IA_Fire", 1u, { "Key W" }), MapEntry("IA_Jump", 2u, { "Key Space" }) }),
+		{ 1u, 2u });
 	world.AddMap(11u, MapDocument({ MapEntry("IA_Fire", 1u, { "Key S" }) }), { 1u });
 	CInputMapEvaluator input { world.LoadMap(10u) };
 	const TAssetPtr<SInputActionMapData> other = world.LoadMap(11u);
@@ -722,7 +788,8 @@ TEST(InputMapEvaluatorTest, AnActionHeldThroughAReloadOrAnotherMapStaysHeld)
 	EXPECT_EQ(BitsOf(input.FindActionState("IA_Jump")), JustPressed);
 
 	// The map's file is saved with another key for IA_Fire, which is down too: it was held and is held.
-	ASSERT_NO_FATAL_FAILURE(world.Edit(10u, MapDocument({ MapEntry("IA_Fire", 1u, { "Key S" }), MapEntry("IA_Jump", 2u, { "Key D" }) })));
+	ASSERT_NO_FATAL_FAILURE(
+		world.Edit(10u, MapDocument({ MapEntry("IA_Fire", 1u, { "Key S" }), MapEntry("IA_Jump", 2u, { "Key D" }) })));
 	input.Evaluate(device.Tick());
 	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), HeldDown) << "neither pressed nor released";
 	EXPECT_EQ(BitsOf(input.FindActionState("IA_Jump")), Released) << "its new key is up";
@@ -760,7 +827,8 @@ TEST(InputMapEvaluatorTest, AnActionHeldWhileTheNextMapLoadsStaysHeldUntilTheDev
 		world.AddMap(map, MapDocument({ MapEntry("IA_Fire", 1u, { "Key W" }) }), { 1u });
 	}
 	constexpr uint32 broken = 14u;
-	world.World.AddAsset(test::TestId(broken), EAssetTypeIndex::InputActionMap, { FString("no map") }, EChunkCodec::None,
+	world.World.AddAsset(
+		test::TestId(broken), EAssetTypeIndex::InputActionMap, { FString("no map") }, EChunkCodec::None,
 		reflect::core_types::Get().InputActionMap);
 
 	SDevice device;
@@ -799,7 +867,8 @@ TEST(InputMapEvaluatorTest, AnActionHeldWhileTheNextMapLoadsStaysHeldUntilTheDev
 	input.Evaluate(nullptr);
 	ASSERT_NO_FATAL_FAILURE(finishLoad());
 	input.Evaluate(device.Tick());
-	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), JustPressed) << "the device is back with the key down: a new press";
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), JustPressed)
+		<< "the device is back with the key down: a new press";
 
 	ASSERT_NO_FATAL_FAILURE(switchTo(13u));
 	input.Evaluate(nullptr);
@@ -825,7 +894,12 @@ TEST(InputMapEvaluatorTest, AnActionsEditedKindTakesEffectWhileItsMapStays)
 	FRT_TEST_MEMORY_POOL();
 	CInputWorld world;
 	world.AddAction(1u, EInputActionKind::Button);
-	world.AddMap(10u, MapDocument({ MapEntry("IA_Move", 1u, { "Key W scale=0.25" }), MapEntry("IA_Turn", 1u, { "Key W scale=0.25" }, EInputActionKind::Button) }),
+	world.AddMap(
+		10u,
+		MapDocument({
+			MapEntry("IA_Move", 1u, { "Key W scale=0.25" }),
+			MapEntry("IA_Turn", 1u, { "Key W scale=0.25" }, EInputActionKind::Button)
+		}),
 		{ 1u });
 	CInputMapEvaluator input { world.LoadMap(10u) };
 	const uint32 mapVersion = input.GetMap().GetContentVersion();
@@ -837,7 +911,9 @@ TEST(InputMapEvaluatorTest, AnActionsEditedKindTakesEffectWhileItsMapStays)
 	ASSERT_NO_FATAL_FAILURE(world.Edit(1u, ActionDocument(EInputActionKind::Axis)));
 	EXPECT_EQ(input.GetMap().GetContentVersion(), mapVersion) << "only the action was reloaded";
 	input.Evaluate(device.Tick());
-	EXPECT_EQ(BitsOf(input.FindActionState("IA_Move")), (SStateBits { true, false, false, std::bit_cast<uint32>(0.25f) })) << "an axis now, and still held";
+	EXPECT_EQ(
+		BitsOf(input.FindActionState("IA_Move")), (SStateBits { true, false, false, std::bit_cast<uint32>(0.25f) }))
+		<< "an axis now, and still held";
 	EXPECT_EQ(BitsOf(input.FindActionState("IA_Turn")), HeldDown) << "the map's KindOverride decides";
 }
 
@@ -855,7 +931,8 @@ TEST(InputMapEvaluatorTest, TwoEvaluatorsOfOneMapKeepTheirOwnStatesAndAMovedOneK
 	const CInputSystem* const system = device.Tick();
 	first.Evaluate(system);
 	second.Evaluate(nullptr);
-	EXPECT_EQ(BitsOf(first.FindActionState("IA_Fire")), JustPressed) << "the binding that does not parse counts for nothing";
+	EXPECT_EQ(BitsOf(first.FindActionState("IA_Fire")), JustPressed)
+		<< "the binding that does not parse counts for nothing";
 	EXPECT_EQ(BitsOf(second.FindActionState("IA_Fire")), Up);
 	first.Evaluate(system);
 	second.Evaluate(system);
@@ -915,7 +992,8 @@ TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeGivesTheStatesOfAFileWithTheS
 			}
 			const uint32 action = below(ActionAssets);
 			entry.Action.Id = test::TestId(action);
-			FString text = FString::Format("  \"{}\":\n    Action: {{ $asset: {} }}\n", entry.Name, test::TestGuid(action).ToString());
+			FString text = FString::Format(
+				"  \"{}\":\n    Action: {{ $asset: {} }}\n", entry.Name, test::TestGuid(action).ToString());
 			if (below(2u) == 0u)
 			{
 				entry.KindOverride = Pick(random, { EInputActionKind::Button, EInputActionKind::Axis });
@@ -925,7 +1003,8 @@ TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeGivesTheStatesOfAFileWithTheS
 			for (uint32 b = 0u, bindings = below(5u); b < bindings; ++b)
 			{
 				const FString& binding = entry.Bindings.Add(FormatInputBinding(MakeRandomBinding(random)));
-				text.AppendFormat("{}      - \"{}\"\n", b == 0u ? FStringView("    Bindings:\n") : FStringView(), binding);
+				text.AppendFormat(
+					"{}      - \"{}\"\n", b == 0u ? FStringView("    Bindings:\n") : FStringView(), binding);
 			}
 			entries.emplace(entry.Name, text);
 			needs.push_back(test::TestId(action));
@@ -941,7 +1020,8 @@ TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeGivesTheStatesOfAFileWithTheS
 		SPair& pair = pairs.emplace_back();
 		world.Add(test::TestGuid(FirstMap + m), document, needs);
 		pair.File.SetMap(world.LoadMap(FirstMap + m));   // its actions are loaded with it, which the registration needs
-		TAssetPtr<SInputActionMapData> registered = manager.RegisterTransient(std::move(made), SDerivedIdentity { "Test.InputMap", m });
+		TAssetPtr<SInputActionMapData> registered =
+			manager.RegisterTransient(std::move(made), SDerivedIdentity { "Test.InputMap", m });
 		ASSERT_TRUE(registered.IsReady());
 		ASSERT_NE(registered.GetSlot(), pair.File.GetMap().GetSlot());
 		pair.Made.SetMap(std::move(registered));
@@ -971,7 +1051,8 @@ TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeGivesTheStatesOfAFileWithTheS
 			for (uint32 a = 0u; a < entries.Actions.Count(); ++a)
 			{
 				const FString& name = entries.Actions[a].Name;
-				ASSERT_EQ(BitsOf(&made[a]), BitsOf(&file[a])) << "map " << m << ", frame " << frame << ", " << name.CStr();
+				ASSERT_EQ(BitsOf(&made[a]), BitsOf(&file[a]))
+					<< "map " << m << ", frame " << frame << ", " << name.CStr();
 				ASSERT_EQ(pair.Made.FindActionState(name), &made[a]) << "map " << m << ", " << name.CStr();
 				++compared;
 				presses += file[a].bPressed ? 1u : 0u;
@@ -997,8 +1078,11 @@ TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeKeepsItsActionsLoadedAndFollo
 	const HAsset actionSlot = action.GetSlot();
 
 	SInputActionMapData map;
-	map.Actions.Add(SInputActionEntry { "IA_Turn", { test::TestId(1u) }, EInputActionKind::Button, { FString("Key W scale=0.25") } });
-	map.Actions.Add(SInputActionEntry { "IA_Move", { test::TestId(1u) }, std::nullopt, { FString("Key W scale=0.25") } });
+	map.Actions.Add(SInputActionEntry {
+		"IA_Turn", { test::TestId(1u) }, EInputActionKind::Button, { FString("Key W scale=0.25") }
+	});
+	map.Actions.Add(
+		SInputActionEntry { "IA_Move", { test::TestId(1u) }, std::nullopt, { FString("Key W scale=0.25") } });
 	CInputMapEvaluator input { manager.RegisterTransient(std::move(map), SDerivedIdentity { "Test.InputMap", 1u }) };
 	const HAsset mapSlot = input.GetMap().GetSlot();
 	action = {};
@@ -1013,7 +1097,9 @@ TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeKeepsItsActionsLoadedAndFollo
 
 	ASSERT_NO_FATAL_FAILURE(world.Edit(1u, ActionDocument(EInputActionKind::Axis)));
 	input.Evaluate(device.Tick());
-	EXPECT_EQ(BitsOf(input.FindActionState("IA_Move")), (SStateBits { true, false, false, std::bit_cast<uint32>(0.25f) })) << "an axis now, and still held";
+	EXPECT_EQ(
+		BitsOf(input.FindActionState("IA_Move")), (SStateBits { true, false, false, std::bit_cast<uint32>(0.25f) }))
+		<< "an axis now, and still held";
 	EXPECT_EQ(BitsOf(input.FindActionState("IA_Turn")), HeldDown) << "the map's KindOverride decides";
 
 	input.SetMap({});

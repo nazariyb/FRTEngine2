@@ -12,9 +12,9 @@ public:
 	// Its reflected types (data assets, table rows): none yet. FRT_REGISTER_TYPES(Registrar.Types, ...) adds them.
 	static void RegisterTypes (frt::SGameTypeRegistrar& /*Registrar*/) {}
 
-	void BuildWorld (const frt::SGameContext& Context) override;
-	void BeginPlay (const frt::SGameContext& Context) override;
-	void Tick (const frt::SGameContext& Context, const frt::SGameFrame& Frame) override;
+	virtual void BuildWorld (const frt::SGameContext& Context) override;
+	virtual void BeginPlay (const frt::SGameContext& Context) override;
+	virtual void Tick (const frt::SGameContext& Context, const frt::SGameFrame& Frame) override;
 
 private:
 	frt::input::CInputMapEvaluator FlyInput;   // IAM_Editor: RMB + WASD fly camera

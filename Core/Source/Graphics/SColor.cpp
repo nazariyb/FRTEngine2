@@ -13,54 +13,54 @@ namespace frt
 {
 namespace
 {
-	bool TryParseHexColor (FStringView Hex, SColor& out)
+bool TryParseHexColor (FStringView Hex, SColor& out)
+{
+	(void)Hex.ConsumeChar('#');
+
+	std::array<uint8, 4> bytes = { 0, 0, 0, 255 };
+	if (Hex.Len() == 3)
 	{
-		(void)Hex.ConsumeChar('#');
-
-		std::array<uint8, 4> bytes = { 0, 0, 0, 255 };
-		if (Hex.Len() == 3)
+		// #RGB: each digit stands for itself twice (#F80 is #FF8800).
+		for (uint32 i = 0; i < 3; ++i)
 		{
-			// #RGB: each digit stands for itself twice (#F80 is #FF8800).
-			for (uint32 i = 0; i < 3; ++i)
-			{
-				const int32 digit = ascii::HexValue(Hex[i]);
-				if (digit < 0)
-				{
-					return false;
-				}
-
-				bytes[i] = static_cast<uint8>(digit * 17);
-			}
-		}
-		else if (Hex.Len() == 6 || Hex.Len() == 8)
-		{
-			if (!Hex.DecodeHex(std::span(bytes).first(Hex.Len() / 2)))
+			const int32 digit = ascii::HexValue(Hex[i]);
+			if (digit < 0)
 			{
 				return false;
 			}
+
+			bytes[i] = static_cast<uint8>(digit * 17);
 		}
-		else
+	}
+	else if (Hex.Len() == 6 || Hex.Len() == 8)
+	{
+		if (!Hex.DecodeHex(std::span(bytes).first(Hex.Len() / 2)))
 		{
 			return false;
 		}
-
-		constexpr float inv = 1.0f / 255.0f;
-		out = {
-			static_cast<float>(bytes[0]) * inv,
-			static_cast<float>(bytes[1]) * inv,
-			static_cast<float>(bytes[2]) * inv,
-			static_cast<float>(bytes[3]) * inv
-		};
-		return true;
 	}
-
-	// Channel clamped to [0, 1] (NaN to 0) and rounded to the nearest of the 256 values two hex
-	// digits hold, so FromHex reads back what ToHex wrote.
-	uint32 ToHexByte (float Channel)
+	else
 	{
-		const float clamped = Channel > 0.0f ? std::min(Channel, 1.0f) : 0.0f;
-		return static_cast<uint32>(clamped * 255.0f + 0.5f);
+		return false;
 	}
+
+	constexpr float inv = 1.0f / 255.0f;
+	out = {
+		static_cast<float>(bytes[0]) * inv,
+		static_cast<float>(bytes[1]) * inv,
+		static_cast<float>(bytes[2]) * inv,
+		static_cast<float>(bytes[3]) * inv
+	};
+	return true;
+}
+
+// Channel clamped to [0, 1] (NaN to 0) and rounded to the nearest of the 256 values two hex
+// digits hold, so FromHex reads back what ToHex wrote.
+uint32 ToHexByte (float Channel)
+{
+	const float clamped = Channel > 0.0f ? std::min(Channel, 1.0f) : 0.0f;
+	return static_cast<uint32>(clamped * 255.0f + 0.5f);
+}
 }
 
 

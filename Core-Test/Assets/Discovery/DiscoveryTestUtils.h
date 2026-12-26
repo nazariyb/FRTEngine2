@@ -37,7 +37,8 @@ inline std::filesystem::path ToVerbatim (const std::filesystem::path& Path)
 // Creates (or truncates) a file under its exact name, through the verbatim path.
 inline bool WriteVerbatimFile (const std::filesystem::path& Path, FStringView Bytes = "x")
 {
-	const HANDLE file = CreateFileW(ToVerbatim(Path).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE file = CreateFileW(
+		ToVerbatim(Path).c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
 	{
 		return false;
@@ -70,7 +71,8 @@ inline bool MakeJunction (const std::filesystem::path& Link, const std::filesyst
 	{
 		return false;
 	}
-	const HANDLE handle = CreateFileW(ToVerbatim(Link).c_str(), GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING,
+	const HANDLE handle = CreateFileW(
+		ToVerbatim(Link).c_str(), GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING,
 		FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 	if (handle == INVALID_HANDLE_VALUE)
 	{
@@ -97,17 +99,18 @@ inline bool MakeJunction (const std::filesystem::path& Link, const std::filesyst
 	};
 	const DWORD tag = IO_REPARSE_TAG_MOUNT_POINT;
 	std::memcpy(buffer.data(), &tag, sizeof(tag));
-	put16(4u, 8u + pathBytes);                                  // ReparseDataLength
-	put16(8u, 0u);                                              // SubstituteNameOffset
-	put16(10u, substituteBytes);                                // SubstituteNameLength
-	put16(12u, substituteBytes + sizeof(FUnit));                // PrintNameOffset
-	put16(14u, printBytes);                                     // PrintNameLength
+	put16(4u, 8u + pathBytes);                     // ReparseDataLength
+	put16(8u, 0u);                                 // SubstituteNameOffset
+	put16(10u, substituteBytes);                   // SubstituteNameLength
+	put16(12u, substituteBytes + sizeof(FUnit));   // PrintNameOffset
+	put16(14u, printBytes);                        // PrintNameLength
 	std::memcpy(buffer.data() + 16u, substitute.c_str(), substituteBytes);
 	std::memcpy(buffer.data() + 16u + substituteBytes + sizeof(FUnit), print.c_str(), printBytes);
 
 	DWORD returned = 0u;
-	const bool bSet = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, 0u,
-		&returned, nullptr) != 0;
+	const bool bSet = DeviceIoControl(
+		handle, FSCTL_SET_REPARSE_POINT, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr,
+		0u, &returned, nullptr) != 0;
 	CloseHandle(handle);
 	if (!bSet)
 	{
@@ -129,8 +132,9 @@ inline void RemoveJunction (const std::filesystem::path& Link)
  */
 inline bool MakeCaseSensitive (const std::filesystem::path& Directory)
 {
-	const HANDLE handle = CreateFileW(Directory.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	const HANDLE handle = CreateFileW(
+		Directory.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 	if (handle == INVALID_HANDLE_VALUE)
 	{
 		return false;
@@ -178,6 +182,7 @@ inline void RemoveTree (const std::filesystem::path& Root)
 	}
 }
 
+
 /**
  * Every test gets <temp>/FRT Пошук 发现 😀 <pid>/<Name> (removed before and after), with the layout
  * Resolve expects: Engine/{Content,Config}, Проєкт 项目/{Content,Config,Plugins}.
@@ -187,7 +192,8 @@ class CDiscoveryTree
 public:
 	explicit CDiscoveryTree (FStringView Name)
 	{
-		Base = std::filesystem::temp_directory_path() / FString::Format("FRT Пошук 发现 😀 {}", platform::GetCurrentProcessId()).ToPath();
+		Base = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Пошук 发现 😀 {}", platform::GetCurrentProcessId()).ToPath();
 		Root = Base / Name.ToPath();
 		RemoveTree(Root);
 		std::error_code ec;

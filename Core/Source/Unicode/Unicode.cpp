@@ -11,9 +11,12 @@
 
 namespace frt::unicode
 {
-static_assert(static_cast<uint32>(EGeneralCategory::Count) == 30u, "the generator emits the 30 UCD categories in this order");
+static_assert(
+	static_cast<uint32>(EGeneralCategory::Count) == 30u,
+	"the generator emits the 30 UCD categories in this order");
 static_assert(tables::TotalBytes < 48u * 1024u, "the generator enforces this budget; a hand edit would not");
 static_assert(tables::UnassignedRecord < tables::RecordCount);
+
 
 namespace
 {
@@ -206,6 +209,7 @@ const SCharRecord& GetCharRecord (char32_t C) noexcept
 	return tables::LookupRecord(C);
 }
 }
+
 
 const char* GetUnicodeVersion () noexcept
 {

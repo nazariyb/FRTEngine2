@@ -28,7 +28,9 @@ using namespace frt;
 
 namespace typeverbtest
 {
-struct SMissing {};
+struct SMissing
+{};
+
 
 // Refused at finalize: its reference names a type nobody registered.
 struct SBroken
@@ -37,17 +39,20 @@ struct SBroken
 	assets::TSoftAssetRef<SMissing> Icon;
 };
 
+
 // Refused with SBroken, which it embeds; its registration itself is accepted.
 struct SHolder
 {
 	SBroken Broken;
 };
 
+
 struct SHealthy
 {
 	int32 Value = 1;
 };
 }
+
 
 FRT_DECLARE_TYPE(typeverbtest::SMissing, "TypeVerbTest.Missing");
 FRT_DECLARE_TYPE(typeverbtest::SBroken, "TypeVerbTest.Broken");
@@ -71,7 +76,8 @@ FRT_REFLECT_END()
 TEST(TypeCommandletsTest, AProjectThatNamesNoGameModuleIsToldSoAsTheEngineSaysIt)
 {
 	assettool::CCommandletContext context;
-	EXPECT_EQ(assettool::type_verbs::DescribeMissingGameModule(context), "the project names no game module ([Game] Module)");
+	EXPECT_EQ(
+		assettool::type_verbs::DescribeMissingGameModule(context), "the project names no game module ([Game] Module)");
 	// What AssetTool hands the verbs for such a project: the engine's module, never loaded, so without a name.
 	CGameModule module;
 	context.GameModule = &module;
@@ -144,8 +150,10 @@ TEST(TypeCommandletsTest, ValidateChecksTheProjectLockInAWholeRunAndInAStagedRun
 	const std::filesystem::path root = std::filesystem::temp_directory_path() / FStringView("Проєкт").ToPath();
 	const std::filesystem::path lock = root / reflect::GetSchemaLockPath("Game").ToPath();
 	const FString code[] = { FString::FromPath(root / "Source" / "Game.cpp") };
-	const FString withLock[] = { FString::FromPath(root / "Source" / "Game.cpp"),
-		FString::FromPath(root / "schemas" / "Sub" / ".." / "game.types.lock.yml").Replace("\\", "/") };
+	const FString withLock[] = {
+		FString::FromPath(root / "Source" / "Game.cpp"),
+		FString::FromPath(root / "schemas" / "Sub" / ".." / "game.types.lock.yml").Replace("\\", "/")
+	};
 	using assettool::type_verbs::IsProjectLockChecked;
 	EXPECT_TRUE(IsProjectLockChecked(false, false, {}, lock)) << "the whole project";
 	EXPECT_FALSE(IsProjectLockChecked(true, true, {}, lock)) << "--staged with nothing staged";

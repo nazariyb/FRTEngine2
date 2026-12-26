@@ -38,11 +38,15 @@ using graphics::SMaterialFields;
 
 CMaterialMigrationCompare::CMaterialMigrationCompare (const SMigrateContext& InContext)
 	: Context(InContext)
-{
-}
+{}
 
-bool CMaterialMigrationCompare::ReadDocument (reflect::HDataNode Root, FStringView MountPath, const std::filesystem::path& File,
-	const SMaterialFields& Default, SMaterialFields& Out, SDiagnostic& Error) const
+bool CMaterialMigrationCompare::ReadDocument (
+	reflect::HDataNode Root,
+	FStringView MountPath,
+	const std::filesystem::path& File,
+	const SMaterialFields& Default,
+	SMaterialFields& Out,
+	SDiagnostic& Error) const
 {
 	SMaterialData data;
 	reflect::SWalkOptions options;
@@ -51,7 +55,8 @@ bool CMaterialMigrationCompare::ReadDocument (reflect::HDataNode Root, FStringVi
 	const reflect::HDataNode layers[] = { Root };
 	if (!reflect::ReadEffective(GetMaterialType(), layers, &data, options, &report) || report.HasErrors())
 	{
-		const auto first = std::find_if(report.Diagnostics.begin(), report.Diagnostics.end(),
+		const auto first = std::find_if(
+			report.Diagnostics.begin(), report.Diagnostics.end(),
 			[] (const SDiagnostic& Diagnostic) { return Diagnostic.Severity == ESeverity::Error; });
 		if (first != report.Diagnostics.end())
 		{
@@ -68,13 +73,20 @@ bool CMaterialMigrationCompare::ReadDocument (reflect::HDataNode Root, FStringVi
 	return true;
 }
 
-void CMaterialMigrationCompare::ReadMaterialData (const SMaterialData& Data, uint64 Mask, const std::filesystem::path& File,
-	const SMaterialFields& Default, SMaterialFields& Out) const
+void CMaterialMigrationCompare::ReadMaterialData (
+	const SMaterialData& Data,
+	uint64 Mask,
+	const std::filesystem::path& File,
+	const SMaterialFields& Default,
+	SMaterialFields& Out) const
 {
-	graphics::ApplyMaterialData(Data, Mask, Default, [this] (SAssetId64 Id) { return Context.Registry->Live().Find(Id).has_value(); }, {}, Out);
+	graphics::ApplyMaterialData(
+		Data, Mask, Default, [this] (SAssetId64 Id) { return Context.Registry->Live().Find(Id).has_value(); }, {}, Out);
 	CompareTextures(Out, File);
-	FString* const fields[graphics::MaterialTextureCount] = { &Out.BaseColorTexturePath, &Out.EmissiveTexturePath,
-		&Out.MetallicRoughnessTexturePath, &Out.NormalTexturePath, &Out.OcclusionTexturePath };
+	FString* const fields[graphics::MaterialTextureCount] = {
+		&Out.BaseColorTexturePath, &Out.EmissiveTexturePath, &Out.MetallicRoughnessTexturePath, &Out.NormalTexturePath,
+		&Out.OcclusionTexturePath
+	};
 	const std::array<SAssetId64, graphics::MaterialTextureCount> ids = graphics::GetMaterialTextureIds(Data);
 	for (uint32 i = 0u; i < graphics::MaterialTextureCount; ++i)
 	{
@@ -101,8 +113,10 @@ FString CMaterialMigrationCompare::DecidedTextureMountPath (SAssetId64 Id) const
 void CMaterialMigrationCompare::CompareTextures (SMaterialFields& Fields, const std::filesystem::path& File) const
 {
 	frt_assert(Context.Registry != nullptr && Context.Mounts != nullptr);
-	FString* const fields[] = { &Fields.BaseColorTexturePath, &Fields.EmissiveTexturePath, &Fields.MetallicRoughnessTexturePath,
-		&Fields.NormalTexturePath, &Fields.OcclusionTexturePath };
+	FString* const fields[] = {
+		&Fields.BaseColorTexturePath, &Fields.EmissiveTexturePath, &Fields.MetallicRoughnessTexturePath,
+		&Fields.NormalTexturePath, &Fields.OcclusionTexturePath
+	};
 	const CRegistryView& view = Context.Registry->Live();
 	for (FString* field : fields)
 	{
@@ -119,27 +133,38 @@ void CMaterialMigrationCompare::CompareTextures (SMaterialFields& Fields, const 
 		}
 		*field = *mountPath;
 		SAssetData data;
-		if (const std::optional<SRecordId> record = view.FindByPath(*mountPath); record.has_value()
-			&& view.GetRecord(view.GetOwner(*record), data) && data.MountPath.FoldCase() == mountPath->FoldCase())
+		if (const std::optional<SRecordId> record = view.FindByPath(*mountPath);
+			record.has_value() && view.GetRecord(view.GetOwner(*record), data)
+			&& data.MountPath.FoldCase() == mountPath->FoldCase())
 		{
 			*field = data.MountPath;
 		}
 	}
 }
 
-std::vector<SMaterialCompareDefault> CMaterialMigrationCompare::GetDefaults (std::span<const graphics::SMaterialUse> Uses)
+std::vector<SMaterialCompareDefault> CMaterialMigrationCompare::GetDefaults (
+	std::span<const graphics::SMaterialUse> Uses)
 {
 	std::vector<SMaterialCompareDefault> defaults;
 	defaults.push_back({ SMaterialFields(), FString("SMaterial{}") });
 	for (const graphics::SMaterialUse& use : Uses)
 	{
-		defaults.push_back({ graphics::MakeRecordedDefault(use), FString::Format("the default recorded for {} {} ({:016x})", use.MaterialPath,
-			use.IsStandalone() ? FString("standalone") : FString::Format("model:{}#{}", use.ModelPath, use.AssimpIndex), use.DefaultHash) });
+		defaults.push_back({
+			graphics::MakeRecordedDefault(use),
+			FString::Format(
+				"the default recorded for {} {} ({:016x})", use.MaterialPath,
+				use.IsStandalone()
+					? FString("standalone")
+					: FString::Format("model:{}#{}", use.ModelPath, use.AssimpIndex),
+				use.DefaultHash)
+		});
 	}
 	return defaults;
 }
 
-SMaterialComparison CMaterialMigrationCompare::Compare (std::span<const SMaterialCompareDefault> Defaults, FMaterialFieldsRead ReadOld,
+SMaterialComparison CMaterialMigrationCompare::Compare (
+	std::span<const SMaterialCompareDefault> Defaults,
+	FMaterialFieldsRead ReadOld,
 	FMaterialFieldsRead ReadNew)
 {
 	SMaterialComparison out;
@@ -159,7 +184,8 @@ SMaterialComparison CMaterialMigrationCompare::Compare (std::span<const SMateria
 			out.Failed = std::move(error);
 			return out;
 		}
-		if (const std::optional<FString> difference = graphics::DiffMaterialFields(before, after); difference.has_value())
+		if (const std::optional<FString> difference = graphics::DiffMaterialFields(before, after);
+			difference.has_value())
 		{
 			out.Difference = FString::Format("over {}: {}", entry.Label, *difference);
 			return out;

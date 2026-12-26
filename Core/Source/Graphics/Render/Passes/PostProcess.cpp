@@ -21,7 +21,7 @@ constexpr uint32 kMaxBloomLevels = 8u;
 constexpr uint32 kReadbackSlots = rhi::MaxFramesInFlight + 1u;
 constexpr nvrhi::Format kBloomFormat = nvrhi::Format::RGBA16_FLOAT;
 constexpr nvrhi::Format kDefaultOutputFormat = nvrhi::Format::RGBA8_UNORM;
-constexpr uint32 kHistogramTile = 64u;      // pixels per histogram group side (ExposureHistogram.hlsl)
+constexpr uint32 kHistogramTile = 64u;   // pixels per histogram group side (ExposureHistogram.hlsl)
 
 // Read-only state usable by compute and pixel shaders at once.
 constexpr nvrhi::ResourceStates kAnyShaderRead = nvrhi::ResourceStates::ShaderResource;
@@ -58,10 +58,12 @@ float SanitizeFloat (float Value, float Fallback, float Min, float Max)
 // Colour science (CPU, double precision): white balance + saturation folded into one 3x3.
 // ---------------------------------------------------------------------------------------------
 
+
 struct SMat3
 {
 	double M[3][3] = {};
 };
+
 
 SMat3 Multiply (const SMat3& A, const SMat3& B)
 {
@@ -119,13 +121,15 @@ void Transform (const SMat3& A, const double (&V)[3], double (&Out)[3])
 constexpr SMat3 kRec709ToXyz = { {
 	{ 0.4123907992659595, 0.3575843393838780, 0.1804807884018343 },
 	{ 0.2126390058715104, 0.7151686787677559, 0.0721923153607337 },
-	{ 0.0193308187155918, 0.1191947797946259, 0.9505321522496608 } } };
+	{ 0.0193308187155918, 0.1191947797946259, 0.9505321522496608 }
+} };
 
 // Bradford cone response (Lam 1985), the CAT used by ICC v4 / Lindbloom.
 constexpr SMat3 kBradford = { {
 	{ 0.8951, 0.2664, -0.1614 },
 	{ -0.7502, 1.7135, 0.0367 },
-	{ 0.0389, -0.0685, 1.0296 } } };
+	{ 0.0389, -0.0685, 1.0296 }
+} };
 
 // CCT -> CIE 1931 xy on the Planckian locus: Kang et al. 2002 ("Design of advanced color
 // temperature control system for HDTV applications", J. Korean Phys. Soc. 41) cubic fit,
@@ -273,13 +277,15 @@ bool IsNearIdentity (const SMat3& A)
 
 gpu::float4 MatrixRow (const SMat3& A, int Row)
 {
-	return gpu::float4(static_cast<float>(A.M[Row][0]), static_cast<float>(A.M[Row][1]), static_cast<float>(A.M[Row][2]), 0.0f);
+	return gpu::float4(
+		static_cast<float>(A.M[Row][0]), static_cast<float>(A.M[Row][1]), static_cast<float>(A.M[Row][2]), 0.0f);
 }
 
 
 // ---------------------------------------------------------------------------------------------
 // Output encodings by render target format.
 // ---------------------------------------------------------------------------------------------
+
 
 struct SOutputEncoding
 {
@@ -288,6 +294,7 @@ struct SOutputEncoding
 	bool bScRgb = false;        // FP16 linear (no OETF, no dither)
 };
 
+
 SOutputEncoding ClassifyOutputFormat (nvrhi::Format Format)
 {
 	SOutputEncoding encoding;
@@ -295,20 +302,11 @@ SOutputEncoding ClassifyOutputFormat (nvrhi::Format Format)
 	{
 		case nvrhi::Format::SRGBA8_UNORM:
 		case nvrhi::Format::SBGRA8_UNORM:
-		case nvrhi::Format::SBGRX8_UNORM:
-			encoding.bSrgbTarget = true;
-			break;
-		case nvrhi::Format::R10G10B10A2_UNORM:
-			encoding.QuantizationLevels = 1023.0f;
-			break;
-		case nvrhi::Format::RGBA16_UNORM:
-			encoding.QuantizationLevels = 65535.0f;
-			break;
-		case nvrhi::Format::RGBA16_FLOAT:
-			encoding.bScRgb = true;
-			break;
-		default:
-			break;
+		case nvrhi::Format::SBGRX8_UNORM: encoding.bSrgbTarget = true; break;
+		case nvrhi::Format::R10G10B10A2_UNORM: encoding.QuantizationLevels = 1023.0f; break;
+		case nvrhi::Format::RGBA16_UNORM: encoding.QuantizationLevels = 65535.0f; break;
+		case nvrhi::Format::RGBA16_FLOAT: encoding.bScRgb = true; break;
+		default: break;
 	}
 	return encoding;
 }
@@ -318,12 +316,14 @@ SOutputEncoding ClassifyOutputFormat (nvrhi::Format Format)
 // Settings as the GPU sees them (every value clamped / repaired, user settings untouched).
 // ---------------------------------------------------------------------------------------------
 
+
 struct SResolvedSettings
 {
 	SPostProcessSettings S;
 	float HistogramMinLog2 = 0.0f;
 	float HistogramRange = 1.0f;
 };
+
 
 SResolvedSettings Resolve (const SPostProcessSettings& In)
 {
@@ -381,8 +381,13 @@ SResolvedSettings Resolve (const SPostProcessSettings& In)
 nvrhi::TextureDesc MakeBloomDesc (uint32 Width, uint32 Height, const char* Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(kBloomFormat).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName(Name);
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(kBloomFormat)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess)
+		.setKeepInitialState(false)
+		.setDebugName(Name);
 	desc.isShaderResource = true;
 	return desc;
 }
@@ -397,13 +402,15 @@ struct CPostProcess::SImpl
 		rhi::HPipeline Pipeline = rhi::InvalidPipelineHandle;
 	};
 
+
 	struct SReadbackSlot
 	{
 		rhi::SGpuBuffer Buffer;
-		uint64 Fence = 0u;      // submission fence of the frame that recorded the copy
-		uint64 Serial = 0u;     // Execute counter of that frame
-		bool bPending = false;  // copy recorded, not consumed yet
+		uint64 Fence = 0u;       // submission fence of the frame that recorded the copy
+		uint64 Serial = 0u;      // Execute counter of that frame
+		bool bPending = false;   // copy recorded, not consumed yet
 	};
+
 
 	rhi::CPipelineLibrary* Pipelines = nullptr;
 
@@ -436,10 +443,7 @@ struct CPostProcess::SImpl
 	bool bHasReadback = false;
 	float UiHistogram[gpu::ExposureHistogramBins] = {};
 
-	bool HasPipeline (rhi::HPipeline Handle) const
-	{
-		return Pipelines && Pipelines->IsReady(Handle);
-	}
+	bool HasPipeline (rhi::HPipeline Handle) const { return Pipelines && Pipelines->IsReady(Handle); }
 
 	void DestroyBloomChain (rhi::CDevice& Device)
 	{
@@ -523,7 +527,8 @@ struct CPostProcess::SImpl
 		SReadbackSlot* newest = nullptr;
 		for (SReadbackSlot& slot : Readback)
 		{
-			if (slot.bPending && slot.Buffer.Mapped && IsSlotComplete(slot, fence) && (!newest || slot.Serial > newest->Serial))
+			if (slot.bPending && slot.Buffer.Mapped && IsSlotComplete(slot, fence)
+				&& (!newest || slot.Serial > newest->Serial))
 			{
 				newest = &slot;
 			}
@@ -562,7 +567,7 @@ struct CPostProcess::SImpl
 				return &slot;
 			}
 		}
-		return nullptr; // every slot still in flight: skip this frame's copy
+		return nullptr;   // every slot still in flight: skip this frame's copy
 	}
 };
 
@@ -601,29 +606,37 @@ void CPostProcess::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipe
 	SImpl& impl = *Impl;
 	impl.Pipelines = &Pipelines;
 
-	impl.ExposureHistogram = Pipelines.CreateCompute("PostProcess_ExposureHistogram",
-		MakeShaderDesc("PostProcess/ExposureHistogram.hlsl", "main", "cs_6_6"));
-	impl.ExposureAdapt = Pipelines.CreateCompute("PostProcess_ExposureAdapt",
-		MakeShaderDesc("PostProcess/ExposureAdapt.hlsl", "main", "cs_6_6"));
-	impl.BloomPrefilter = Pipelines.CreateCompute("PostProcess_BloomPrefilter",
-		MakeShaderDesc("PostProcess/BloomPrefilter.hlsl", "main", "cs_6_6"));
-	impl.BloomDownsample = Pipelines.CreateCompute("PostProcess_BloomDownsample",
-		MakeShaderDesc("PostProcess/BloomDownsample.hlsl", "main", "cs_6_6"));
-	impl.BloomUpsample = Pipelines.CreateCompute("PostProcess_BloomUpsample",
-		MakeShaderDesc("PostProcess/BloomUpsample.hlsl", "main", "cs_6_6"));
+	impl.ExposureHistogram = Pipelines.CreateCompute(
+		"PostProcess_ExposureHistogram", MakeShaderDesc("PostProcess/ExposureHistogram.hlsl", "main", "cs_6_6"));
+	impl.ExposureAdapt = Pipelines.CreateCompute(
+		"PostProcess_ExposureAdapt", MakeShaderDesc("PostProcess/ExposureAdapt.hlsl", "main", "cs_6_6"));
+	impl.BloomPrefilter = Pipelines.CreateCompute(
+		"PostProcess_BloomPrefilter", MakeShaderDesc("PostProcess/BloomPrefilter.hlsl", "main", "cs_6_6"));
+	impl.BloomDownsample = Pipelines.CreateCompute(
+		"PostProcess_BloomDownsample", MakeShaderDesc("PostProcess/BloomDownsample.hlsl", "main", "cs_6_6"));
+	impl.BloomUpsample = Pipelines.CreateCompute(
+		"PostProcess_BloomUpsample", MakeShaderDesc("PostProcess/BloomUpsample.hlsl", "main", "cs_6_6"));
 	impl.GetFinalPipeline(kDefaultOutputFormat);
 
 	// The histogram, a raw UAV slot; the exposure buffer, raw SRV and UAV slots; both created in Common (brief 4.7).
 	nvrhi::BufferDesc histogramDesc;
-	histogramDesc.setByteSize(gpu::ExposureHistogramBins * sizeof(uint32)).setCanHaveUAVs(true).setCanHaveRawViews(true)
-		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName("PostProcess.ExposureHistogram");
+	histogramDesc.setByteSize(gpu::ExposureHistogramBins * sizeof(uint32))
+		.setCanHaveUAVs(true)
+		.setCanHaveRawViews(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
+		.setDebugName("PostProcess.ExposureHistogram");
 	rhi::SBufferViews histogramViews;
 	histogramViews.Uav = rhi::EBufferViewKind::Raw;
 	impl.HistogramBuffer = Device.CreateBuffer(histogramDesc, histogramViews);
 
 	nvrhi::BufferDesc exposureDesc;
-	exposureDesc.setByteSize(gpu::ExposureBufferBytes).setCanHaveUAVs(true).setCanHaveRawViews(true)
-		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName("PostProcess.Exposure");
+	exposureDesc.setByteSize(gpu::ExposureBufferBytes)
+		.setCanHaveUAVs(true)
+		.setCanHaveRawViews(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
+		.setDebugName("PostProcess.Exposure");
 	rhi::SBufferViews exposureViews;
 	exposureViews.Srv = rhi::EBufferViewKind::Raw;
 	exposureViews.Uav = rhi::EBufferViewKind::Raw;
@@ -631,8 +644,11 @@ void CPostProcess::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipe
 
 	// The readback slots: read by the CPU, so created in CopyDest, where they stay, and mapped once by CreateBuffer.
 	nvrhi::BufferDesc readbackDesc;
-	readbackDesc.setByteSize(gpu::ExposureBufferBytes).setCpuAccess(nvrhi::CpuAccessMode::Read)
-		.setInitialState(nvrhi::ResourceStates::CopyDest).setKeepInitialState(false).setDebugName("PostProcess.ExposureReadback");
+	readbackDesc.setByteSize(gpu::ExposureBufferBytes)
+		.setCpuAccess(nvrhi::CpuAccessMode::Read)
+		.setInitialState(nvrhi::ResourceStates::CopyDest)
+		.setKeepInitialState(false)
+		.setDebugName("PostProcess.ExposureReadback");
 	for (uint32 i = 0; i < kReadbackSlots; ++i)
 	{
 		impl.Readback[i].Buffer = Device.CreateBuffer(readbackDesc);
@@ -701,10 +717,14 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	const SResolvedSettings resolved = Resolve(Settings);
 	const SPostProcessSettings& s = resolved.S;
 
-	rhi::SGpuTexture* hdr = (Inputs.HdrColor && Inputs.HdrColor->IsValid() && Inputs.HdrColor->Srv != rhi::InvalidDescriptorIndex)
-		? Inputs.HdrColor : nullptr;
-	rhi::SGpuTexture* debug = (Inputs.DebugTexture && Inputs.DebugTexture->IsValid() && Inputs.DebugTexture->Srv != rhi::InvalidDescriptorIndex)
-		? Inputs.DebugTexture : nullptr;
+	rhi::SGpuTexture* hdr =
+		(Inputs.HdrColor && Inputs.HdrColor->IsValid() && Inputs.HdrColor->Srv != rhi::InvalidDescriptorIndex)
+			? Inputs.HdrColor
+			: nullptr;
+	rhi::SGpuTexture* debug = (Inputs.DebugTexture && Inputs.DebugTexture->IsValid()
+		&& Inputs.DebugTexture->Srv != rhi::InvalidDescriptorIndex)
+		? Inputs.DebugTexture
+		: nullptr;
 
 	uint32 outputWidth = Inputs.OutputWidth;
 	uint32 outputHeight = Inputs.OutputHeight;
@@ -742,7 +762,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	// Wall-clock frame time, only used by the shader while g_Frame.DeltaTime is not provided.
 	const auto now = std::chrono::steady_clock::now();
 	const float cpuDeltaTime = impl.bHasLastExecuteTime
-		? std::clamp(std::chrono::duration<float>(now - impl.LastExecuteTime).count(), 0.0f, 1.0f) : 0.0f;
+		? std::clamp(std::chrono::duration<float>(now - impl.LastExecuteTime).count(), 0.0f, 1.0f)
+		: 0.0f;
 	impl.LastExecuteTime = now;
 	impl.bHasLastExecuteTime = true;
 
@@ -756,7 +777,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		constants.HistogramBuffer = impl.HistogramBuffer.Uav;
 		constants.ExposureBuffer = impl.ExposureBuffer.Uav;
 		constants.InputSize = gpu::uint2(hdr ? hdr->Width : 0u, hdr ? hdr->Height : 0u);
-		constants.InvInputSize = gpu::float2(hdr ? 1.0f / static_cast<float>(hdr->Width) : 0.0f, hdr ? 1.0f / static_cast<float>(hdr->Height) : 0.0f);
+		constants.InvInputSize = gpu::float2(
+			hdr ? 1.0f / static_cast<float>(hdr->Width) : 0.0f, hdr ? 1.0f / static_cast<float>(hdr->Height) : 0.0f);
 		constants.MinLog2Luminance = resolved.HistogramMinLog2;
 		constants.Log2LuminanceRange = resolved.HistogramRange;
 		constants.InvLog2LuminanceRange = 1.0f / resolved.HistogramRange;
@@ -798,8 +820,9 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			Context.Barriers.Transition(*hdr, nvrhi::ResourceStates::NonPixelShaderResource);
 			constants.Flags = gpu::ExposureFlag_Auto;
 			Context.PushPassConstants(constants);
-			Context.Dispatch(impl.ExposureHistogram,
-				rhi::DivideRoundUp(hdr->Width, kHistogramTile), rhi::DivideRoundUp(hdr->Height, kHistogramTile), 1u);
+			Context.Dispatch(
+				impl.ExposureHistogram, rhi::DivideRoundUp(hdr->Width, kHistogramTile),
+				rhi::DivideRoundUp(hdr->Height, kHistogramTile), 1u);
 			Context.Barriers.Uav(impl.HistogramBuffer);
 		}
 
@@ -809,7 +832,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		}
 		const bool bSnapExposure = impl.ExposureSettleFramesLeft > 0u;
 		impl.ExposureSettleFramesLeft -= bSnapExposure ? 1u : 0u;
-		constants.Flags = (s.bAutoExposure ? gpu::ExposureFlag_Auto : 0u) | (bSnapExposure ? gpu::ExposureFlag_Reset : 0u);
+		constants.Flags =
+			(s.bAutoExposure ? gpu::ExposureFlag_Auto : 0u) | (bSnapExposure ? gpu::ExposureFlag_Reset : 0u);
 		Context.PushPassConstants(constants);
 		Context.Dispatch(impl.ExposureAdapt, 1u, 1u, 1u);
 
@@ -821,7 +845,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		{
 			// The CopyBufferRegion of before (brief 4.7, R24): with automatic barriers off nvrhi's copy requires no state and
 			// commits nothing, as the flush above left nothing pending; the slot stays in the CopyDest it was created in.
-			Context.CommandList->copyBuffer(slot->Buffer.Buffer, 0u, impl.ExposureBuffer.Buffer, 0u, gpu::ExposureBufferBytes);
+			Context.CommandList->copyBuffer(
+				slot->Buffer.Buffer, 0u, impl.ExposureBuffer.Buffer, 0u, gpu::ExposureBufferBytes);
 			slot->Fence = device.GetSubmissionFenceValue();
 			slot->Serial = impl.ExecuteSerial;
 			slot->bPending = true;
@@ -832,7 +857,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	rhi::SGpuTexture* bloomResult = nullptr;
 	uint32 bloomLevels = 0u;
 	const bool bBloom = hdr && s.bBloom && s.BloomIntensity > 0.0f && impl.BloomLevelCount > 0u
-		&& impl.HasPipeline(impl.BloomPrefilter) && impl.HasPipeline(impl.BloomDownsample) && impl.HasPipeline(impl.BloomUpsample);
+		&& impl.HasPipeline(impl.BloomPrefilter) && impl.HasPipeline(impl.BloomDownsample)
+		&& impl.HasPipeline(impl.BloomUpsample);
 	if (bBloom)
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Bloom");
@@ -851,8 +877,10 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			constants.OutputTexture = Output.Uav;
 			constants.SourceSize = gpu::uint2(Source.Width, Source.Height);
 			constants.OutputSize = gpu::uint2(Output.Width, Output.Height);
-			constants.SourceTexelSize = gpu::float2(1.0f / static_cast<float>(Source.Width), 1.0f / static_cast<float>(Source.Height));
-			constants.InvOutputSize = gpu::float2(1.0f / static_cast<float>(Output.Width), 1.0f / static_cast<float>(Output.Height));
+			constants.SourceTexelSize =
+				gpu::float2(1.0f / static_cast<float>(Source.Width), 1.0f / static_cast<float>(Source.Height));
+			constants.InvOutputSize =
+				gpu::float2(1.0f / static_cast<float>(Output.Width), 1.0f / static_cast<float>(Output.Height));
 		};
 
 		// Level 0: exposed, sanitised, Karis-weighted 13-tap downsample of the HDR image.
@@ -906,7 +934,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Final");
 
-		const nvrhi::Format outputFormat = Inputs.OutputFormat != nvrhi::Format::UNKNOWN ? Inputs.OutputFormat : kDefaultOutputFormat;
+		const nvrhi::Format outputFormat =
+			Inputs.OutputFormat != nvrhi::Format::UNKNOWN ? Inputs.OutputFormat : kDefaultOutputFormat;
 		nvrhi::IGraphicsPipeline* pipeline = Context.Pipelines->GetGraphics(impl.GetFinalPipeline(outputFormat));
 
 		if (hdr)
@@ -928,7 +957,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			// Nothing to show (or the pass failed to compile): a defined black frame, cleared through the attachment's RTV,
 			// which nvrhi makes and keeps in the texture (d3d12-texture.cpp:1096-1113). The target is a render target here
 			// (the caller's request), so with automatic barriers off the clear requests nothing.
-			Context.CommandList->clearTextureFloat(Inputs.OutputTexture, nvrhi::AllSubresources, nvrhi::Color(0.0f, 0.0f, 0.0f, 1.0f));
+			Context.CommandList->clearTextureFloat(
+				Inputs.OutputTexture, nvrhi::AllSubresources, nvrhi::Color(0.0f, 0.0f, 0.0f, 1.0f));
 		}
 		else
 		{
@@ -944,10 +974,13 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			constants.ExposureBuffer = bExposureBuffer ? impl.ExposureBuffer.Srv : rhi::InvalidDescriptorIndex;
 			constants.DebugTexture = debug ? debug->Srv : rhi::InvalidDescriptorIndex;
 			constants.OutputSize = gpu::float2(static_cast<float>(outputWidth), static_cast<float>(outputHeight));
-			constants.InvOutputSize = gpu::float2(1.0f / static_cast<float>(outputWidth), 1.0f / static_cast<float>(outputHeight));
+			constants.InvOutputSize =
+				gpu::float2(1.0f / static_cast<float>(outputWidth), 1.0f / static_cast<float>(outputHeight));
 			if (bloomResult)
 			{
-				constants.BloomTapOffset = gpu::float2(s.BloomRadius / static_cast<float>(bloomResult->Width), s.BloomRadius / static_cast<float>(bloomResult->Height));
+				constants.BloomTapOffset = gpu::float2(
+					s.BloomRadius / static_cast<float>(bloomResult->Width),
+					s.BloomRadius / static_cast<float>(bloomResult->Height));
 			}
 			constants.BloomIntensity = s.BloomIntensity;
 			constants.Contrast = s.Contrast;
@@ -967,7 +1000,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			flags |= (debug && Inputs.bDebugIsLinear) ? gpu::FinalFlag_DebugLinear : 0u;
 			flags |= (debug && Inputs.bDebugIsLinear && s.bDebugToneMap) ? gpu::FinalFlag_DebugToneMap : 0u;
 			flags |= hdr ? gpu::FinalFlag_HasHdr : 0u;
-			flags |= (hdr && hdr->Width == outputWidth && hdr->Height == outputHeight) ? gpu::FinalFlag_HdrSameSize : 0u;
+			flags |=
+				(hdr && hdr->Width == outputWidth && hdr->Height == outputHeight) ? gpu::FinalFlag_HdrSameSize : 0u;
 			flags |= encoding.bSrgbTarget ? gpu::FinalFlag_SrgbRenderTarget : 0u;
 			flags |= encoding.bScRgb ? gpu::FinalFlag_ScRgbOutput : 0u;
 			flags |= (!IsNearIdentity(colorMatrix) || s.Contrast != 1.0f) ? gpu::FinalFlag_Grading : 0u;
@@ -978,8 +1012,9 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			// validation wants after every state set. The viewport and its integer scissor cover the output, and the
 			// full-screen triangle's three vertices come from SV_VertexID, so no vertex or index buffer is bound.
 			Context.PushGraphicsPassConstants(constants);
-			nvrhi::GraphicsState state{};
-			state.setPipeline(pipeline).setFramebuffer(Inputs.OutputFramebuffer)
+			nvrhi::GraphicsState state {};
+			state.setPipeline(pipeline)
+				.setFramebuffer(Inputs.OutputFramebuffer)
 				.setViewport(nvrhi::ViewportState().addViewportAndScissorRect(
 					nvrhi::Viewport(static_cast<float>(outputWidth), static_cast<float>(outputHeight))));
 			Context.SetGraphicsState(state);
@@ -1017,11 +1052,15 @@ void CPostProcess::DrawSettingsUi (SPostProcessSettings& s)
 	else
 	{
 		ImGui::DragFloatRange2("EV100 clamp", &s.MinEV, &s.MaxEV, 0.05f, -16.0f, 28.0f, "min %.1f", "max %.1f");
-		ImGui::SliderFloat("Adapt to bright (EV/s)", &s.AdaptationSpeedUp, 0.05f, 50.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-		ImGui::SliderFloat("Adapt to dark (EV/s)", &s.AdaptationSpeedDown, 0.05f, 50.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderFloat(
+			"Adapt to bright (EV/s)", &s.AdaptationSpeedUp, 0.05f, 50.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderFloat(
+			"Adapt to dark (EV/s)", &s.AdaptationSpeedDown, 0.05f, 50.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
 		ImGui::SliderFloat("Ease-in distance (EV)", &s.AdaptationTransitionEV, 0.05f, 4.0f, "%.2f");
 		ImGui::SetItemTooltip("Farther than this the adaptation is linear (EV/s); closer it settles exponentially.");
-		ImGui::DragFloatRange2("Metered percentiles", &s.HistogramLowPercentile, &s.HistogramHighPercentile, 0.002f, 0.0f, 1.0f, "low %.3f", "high %.3f");
+		ImGui::DragFloatRange2(
+			"Metered percentiles", &s.HistogramLowPercentile, &s.HistogramHighPercentile, 0.002f, 0.0f, 1.0f,
+			"low %.3f", "high %.3f");
 		ImGui::SetItemTooltip("Average of log luminance between these fractions of the weighted histogram.");
 		ImGui::SliderFloat("Centre weighting", &s.MeteringCenterWeight, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderFloat("Centre spot size", &s.MeteringSpotSize, 0.1f, 2.0f, "%.2f");
@@ -1046,11 +1085,12 @@ void CPostProcess::DrawSettingsUi (SPostProcessSettings& s)
 			}
 			const SResolvedSettings resolved = Resolve(s);
 			char overlay[64];
-			FormatToBuffer(overlay, "EV100 {:.1f} .. {:.1f}",
-				resolved.HistogramMinLog2 + gpu::ExposureLog2CalibrationOffset,
+			FormatToBuffer(
+				overlay, "EV100 {:.1f} .. {:.1f}", resolved.HistogramMinLog2 + gpu::ExposureLog2CalibrationOffset,
 				resolved.HistogramMinLog2 + resolved.HistogramRange + gpu::ExposureLog2CalibrationOffset);
-			ImGui::PlotHistogram("##ExposureHistogram", Impl->UiHistogram, static_cast<int>(gpu::ExposureHistogramBins), 0,
-				overlay, 0.0f, 1.0f, ImVec2(0.0f, 64.0f));
+			ImGui::PlotHistogram(
+				"##ExposureHistogram", Impl->UiHistogram, static_cast<int>(gpu::ExposureHistogramBins), 0, overlay,
+				0.0f, 1.0f, ImVec2(0.0f, 64.0f));
 		}
 	}
 
@@ -1060,7 +1100,8 @@ void CPostProcess::DrawSettingsUi (SPostProcessSettings& s)
 	ImGui::SliderFloat("Intensity", &s.BloomIntensity, 0.0f, 0.5f, "%.3f", ImGuiSliderFlags_Logarithmic);
 	ImGui::SetItemTooltip("Fraction of the image energy redistributed into the bloom (energy conserving).");
 	ImGui::SliderFloat("Falloff per level", &s.BloomFalloff, 0.1f, 1.0f, "%.2f");
-	ImGui::SetItemTooltip("Energy ratio between successive pyramid levels (radius doubles per level). "
+	ImGui::SetItemTooltip(
+		"Energy ratio between successive pyramid levels (radius doubles per level). "
 		"0.5: glare tail ~ r^-3 (camera / eye veiling glare). 1: equal energy per octave (wide haze).");
 	ImGui::SliderFloat("Radius", &s.BloomRadius, 0.25f, 3.0f, "%.2f");
 	int mips = static_cast<int>(s.BloomMips);
@@ -1071,7 +1112,9 @@ void CPostProcess::DrawSettingsUi (SPostProcessSettings& s)
 	ImGui::EndDisabled();
 
 	ImGui::SeparatorText("Tone mapping");
-	static const char* const kToneMappers[] = { "AgX", "ACES (Hill fit)", "Khronos PBR Neutral", "Reinhard (luminance)", "Linear (clip)" };
+	static const char* const kToneMappers[] = {
+		"AgX", "ACES (Hill fit)", "Khronos PBR Neutral", "Reinhard (luminance)", "Linear (clip)"
+	};
 	int toneMapper = static_cast<int>(s.ToneMapper);
 	if (ImGui::Combo("Tone mapper", &toneMapper, kToneMappers, static_cast<int>(std::size(kToneMappers))))
 	{
@@ -1092,13 +1135,15 @@ void CPostProcess::DrawSettingsUi (SPostProcessSettings& s)
 	}
 	ImGui::Checkbox("Dither (TPDF, 1 LSB)", &s.bDither);
 	ImGui::Checkbox("Expose + tone map debug views", &s.bDebugToneMap);
-	ImGui::SetItemTooltip("For radiance debug views (direct / indirect only, emission). Off: linear debug values are shown exactly.");
+	ImGui::SetItemTooltip(
+		"For radiance debug views (direct / indirect only, emission). Off: linear debug values are shown exactly.");
 	ImGui::SliderFloat("HDR paper white (nits)", &s.HdrPaperWhiteNits, 80.0f, 500.0f, "%.0f");
 	ImGui::SetItemTooltip("Only used for an FP16 (scRGB) swap chain.");
 
 	ImGui::SeparatorText("Grading");
 	ImGui::SliderFloat("White balance (K)", &s.WhiteBalanceTemperature, 2000.0f, 12000.0f, "%.0f K");
-	ImGui::SetItemTooltip("Scene illuminant to neutralise: lights of this temperature render white (lower = cooler image).");
+	ImGui::SetItemTooltip(
+		"Scene illuminant to neutralise: lights of this temperature render white (lower = cooler image).");
 	ImGui::SliderFloat("Tint", &s.WhiteBalanceTint, -1.0f, 1.0f, "%+.2f");
 	ImGui::SetItemTooltip("+ = magenta (removes a green cast), - = green.");
 	ImGui::SliderFloat("Saturation", &s.Saturation, 0.0f, 2.0f, "%.2f");

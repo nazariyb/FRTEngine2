@@ -59,6 +59,7 @@ void AppendPreview (FString& Out, reflect::HDataNode Node, uint32 Depth)
 }
 }
 
+
 FString FormatReflectedValue (reflect::HDataNode Value)
 {
 	FString text;
@@ -101,6 +102,7 @@ const ImVec4 MarkerColor(0.45f, 0.75f, 1.0f, 1.0f);
 constexpr float InheritedAlpha = 0.55f;
 constexpr FStringLiteral NoteKey = "$note";
 
+
 /**
  * The one item being edited (ImGui has one active item at a time): the value a drag, slider or text box shows while it is
  * held, committed as one edit when it is released after a change. Main thread.
@@ -112,6 +114,8 @@ struct SActiveEdit
 	uint64 Bits = 0u;
 	FString Text;
 };
+
+
 SActiveEdit GActive;
 
 // Per-widget state that outlives a frame: a reference field's last resolution error, a container's key being typed.
@@ -243,7 +247,9 @@ void ReadNumbers (HDataNode Node, double* Out, uint32 Count)
 		if (!info->Fields.empty() && Field >= info->Fields.data() && Field < info->Fields.data() + info->Fields.size())
 		{
 			const size_t index = static_cast<size_t>(Field - info->Fields.data());
-			return info->bBound && info->Desc != nullptr && index < info->Desc->Fields.size() ? info->Desc->Fields[index].Meta : nullptr;
+			return info->bBound && info->Desc != nullptr && index < info->Desc->Fields.size()
+				? info->Desc->Fields[index].Meta
+				: nullptr;
 		}
 		StructType = info->Base;
 	}
@@ -258,34 +264,43 @@ void ReadNumbers (HDataNode Node, double* Out, uint32 Count)
 {
 	switch (Kind)
 	{
-	case EKind::Int8: return ImGuiDataType_S8;
-	case EKind::Int16: return ImGuiDataType_S16;
-	case EKind::Int32: return ImGuiDataType_S32;
-	case EKind::Int64: return ImGuiDataType_S64;
-	case EKind::UInt8: return ImGuiDataType_U8;
-	case EKind::UInt16: return ImGuiDataType_U16;
-	case EKind::UInt32: return ImGuiDataType_U32;
-	case EKind::UInt64: return ImGuiDataType_U64;
-	case EKind::Float: return ImGuiDataType_Float;
-	default: return ImGuiDataType_Double;
+		case EKind::Int8: return ImGuiDataType_S8;
+		case EKind::Int16: return ImGuiDataType_S16;
+		case EKind::Int32: return ImGuiDataType_S32;
+		case EKind::Int64: return ImGuiDataType_S64;
+		case EKind::UInt8: return ImGuiDataType_U8;
+		case EKind::UInt16: return ImGuiDataType_U16;
+		case EKind::UInt32: return ImGuiDataType_U32;
+		case EKind::UInt64: return ImGuiDataType_U64;
+		case EKind::Float: return ImGuiDataType_Float;
+		default: return ImGuiDataType_Double;
 	}
 }
+
 
 // What a field row shows about the field: its label, metadata, and where it lives.
 struct SRow
 {
 	FString Label;
 	FString Path;
-	TypeId Type = reflect::InvalidTypeId;       // the value's type (an optional's own)
-	HDataNode Value;                            // effective
+	TypeId Type = reflect::InvalidTypeId;   // the value's type (an optional's own)
+	HDataNode Value;                        // effective
 	bool bPresent = false;
 	bool bKeyField = false;
 	const reflect::SFieldMeta* Meta = nullptr;
+
 	// A container's entry: what its row's buttons do.
-	enum class EEntry : uint8 { None, ListItem, KeyedEntry } Entry = EEntry::None;
+	enum class EEntry : uint8
+	{
+		None,
+		ListItem,
+		KeyedEntry
+	} Entry = EEntry::None;
+
 	uint32 Index = 0u;
 	uint32 Count = 0u;
 };
+
 
 class CDrawer
 {
@@ -306,7 +321,8 @@ public:
 		}
 		DrawLooseProblems();
 		DrawNote();
-		constexpr ImGuiTableFlags flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg;
+		constexpr ImGuiTableFlags flags =
+			ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg;
 		if (ImGui::BeginTable("##reflected", 2, flags))
 		{
 			ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthStretch, 0.4f);
@@ -344,7 +360,8 @@ private:
 	{
 		ImGui::PushStyleColor(ImGuiCol_Text, Problem.Severity == ESeverity::Error ? ProblemColor : WarningColor);
 		ImGui::PushTextWrapPos(0.0f);
-		const FString code = Problem.Code != 0u ? FString::Format("{}: ", FormatDiagnosticCode(Problem.Code)) : FString();
+		const FString code =
+			Problem.Code != 0u ? FString::Format("{}: ", FormatDiagnosticCode(Problem.Code)) : FString();
 		ImGui::TextUnformatted(FString::Format("{}{}", code, Problem.Message).CStr());
 		ImGui::PopTextWrapPos();
 		ImGui::PopStyleColor();
@@ -448,8 +465,10 @@ private:
 			ImGui::TableSetColumnIndex(0);
 			const FString label(category);
 			ImGui::PushID(label.CStr());
-			const bool bOpen = ImGui::TreeNodeEx("##category", ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_DefaultOpen
-				| ImGuiTreeNodeFlags_Framed, "%s", label.CStr());
+			const bool bOpen = ImGui::TreeNodeEx(
+				"##category",
+				ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed, "%s",
+				label.CStr());
 			if (bOpen)
 			{
 				for (const SReflectedField& field : fields)
@@ -510,7 +529,8 @@ private:
 			ImGui::SameLine(0.0f, 2.0f);
 			const ImVec2 at = ImGui::GetCursorScreenPos();
 			ImGui::TextUnformatted(Row.Label.CStr());
-			ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 1.0f, at.y), ImGui::GetColorU32(ImGuiCol_Text), Row.Label.CStr());
+			ImGui::GetWindowDrawList()->AddText(
+				ImVec2(at.x + 1.0f, at.y), ImGui::GetColorU32(ImGuiCol_Text), Row.Label.CStr());
 		}
 		else
 		{
@@ -558,7 +578,9 @@ private:
 		bool bOpen = false;
 		if (bComposite)
 		{
-			bOpen = ImGui::TreeNodeEx("##node", ImGuiTreeNodeFlags_SpanFullWidth | (Options.bDefaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0));
+			bOpen = ImGui::TreeNodeEx(
+				"##node",
+				ImGuiTreeNodeFlags_SpanFullWidth | (Options.bDefaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0));
 			ImGui::SameLine();
 		}
 		else
@@ -577,7 +599,8 @@ private:
 		{
 			ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * InheritedAlpha);
 		}
-		const float buttons = EntryButtonsWidth(Row) + (Row.bPresent && !bReadOnly && Row.Entry == SRow::EEntry::None ? ResetWidth() : 0.0f);
+		const float buttons = EntryButtonsWidth(Row)
+			+ (Row.bPresent && !bReadOnly && Row.Entry == SRow::EEntry::None ? ResetWidth() : 0.0f);
 		ImGui::SetNextItemWidth(-FLT_MIN);
 		if (bOptional && !Row.bKeyField)
 		{
@@ -596,7 +619,9 @@ private:
 		}
 		if (Row.bKeyField)
 		{
-			const FStringView key = Row.Path.View().Contains('.') ? FStringView(Row.Path.View()).RightChop(Row.Path.View().FindLast('.') + 1u) : Row.Path.View();
+			const FStringView key = Row.Path.View().Contains('.')
+				? FStringView(Row.Path.View()).RightChop(Row.Path.View().FindLast('.') + 1u)
+				: Row.Path.View();
 			ImGui::TextDisabled("%s (the entry's key)", FString(key).CStr());
 		}
 		else if (!bEngaged)
@@ -648,7 +673,8 @@ private:
 
 	[[nodiscard]] static float ResetWidth ()
 	{
-		return ImGui::CalcTextSize("Reset").x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetStyle().ItemSpacing.x;
+		return ImGui::CalcTextSize("Reset").x + ImGui::GetStyle().FramePadding.x * 2.0f
+			+ ImGui::GetStyle().ItemSpacing.x;
 	}
 
 	void DrawEntryButtons (const SRow& Row)
@@ -657,7 +683,8 @@ private:
 		{
 			return;
 		}
-		const FStringView container = Row.Path.View().Left(Row.Path.View().FindLast('.') == FStringView::NotFound ? 0u : Row.Path.View().FindLast('.'));
+		const FStringView container = Row.Path.View().Left(
+			Row.Path.View().FindLast('.') == FStringView::NotFound ? 0u : Row.Path.View().FindLast('.'));
 		if (Row.Entry == SRow::EEntry::ListItem)
 		{
 			ImGui::SameLine();
@@ -724,49 +751,42 @@ private:
 	{
 		switch (Info.Kind)
 		{
-		case EKind::Bool:
-		{
-			bool value = Row.Value.AsBool().value_or(false);
-			ImGui::BeginDisabled(bReadOnly);
-			if (ImGui::Checkbox("##value", &value))
+			case EKind::Bool:
 			{
-				Request(EReflectedEditOp::Set, Row.Path, ScalarTree(value ? "true" : "false"));
-			}
-			ImGui::EndDisabled();
-			return;
-		}
-		case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64:
-		case EKind::Float: case EKind::Double:
-			DrawNumber(Row, Info.Kind);
-			return;
-		case EKind::String:
-			DrawText(Row, Row.Meta != nullptr && IsMultiline(Row.Meta));
-			return;
-		case EKind::Enum:
-			DrawEnum(Row, Info);
-			return;
-		case EKind::Flags:
-			DrawFlags(Row, Info);
-			return;
-		case EKind::Custom:
-			DrawCustom(Row, Info);
-			return;
-		case EKind::Struct:
-			ImGui::TextDisabled("%s", FString(Info.Name).CStr());
-			return;
-		case EKind::Array:
-		case EKind::StringMap:
-			DrawContainerHeader(Row, Info);
-			return;
-		default:
-			if (IsReference(Info.Kind))
-			{
-				DrawReference(Row, Info);
+				bool value = Row.Value.AsBool().value_or(false);
+				ImGui::BeginDisabled(bReadOnly);
+				if (ImGui::Checkbox("##value", &value))
+				{
+					Request(EReflectedEditOp::Set, Row.Path, ScalarTree(value ? "true" : "false"));
+				}
+				ImGui::EndDisabled();
 				return;
 			}
-			ui::TextUnformatted(FormatReflectedValue(Row.Value));
-			return;
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double: DrawNumber(Row, Info.Kind); return;
+			case EKind::String: DrawText(Row, Row.Meta != nullptr && IsMultiline(Row.Meta)); return;
+			case EKind::Enum: DrawEnum(Row, Info); return;
+			case EKind::Flags: DrawFlags(Row, Info); return;
+			case EKind::Custom: DrawCustom(Row, Info); return;
+			case EKind::Struct: ImGui::TextDisabled("%s", FString(Info.Name).CStr()); return;
+			case EKind::Array:
+			case EKind::StringMap: DrawContainerHeader(Row, Info); return;
+			default:
+				if (IsReference(Info.Kind))
+				{
+					DrawReference(Row, Info);
+					return;
+				}
+				ui::TextUnformatted(FormatReflectedValue(Row.Value));
+				return;
 		}
 	}
 
@@ -814,10 +834,23 @@ private:
 		{
 			switch (Kind)
 			{
-			case EKind::Float: { const float v = static_cast<float>(Value); std::memcpy(&Out, &v, sizeof(v)); break; }
-			case EKind::Double: std::memcpy(&Out, &Value, sizeof(Value)); break;
-			case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: Out = static_cast<uint64>(Value); break;
-			default: { const int64 v = static_cast<int64>(Value); std::memcpy(&Out, &v, sizeof(v)); break; }
+				case EKind::Float:
+				{
+					const float v = static_cast<float>(Value);
+					std::memcpy(&Out, &v, sizeof(v));
+					break;
+				}
+				case EKind::Double: std::memcpy(&Out, &Value, sizeof(Value)); break;
+				case EKind::UInt8:
+				case EKind::UInt16:
+				case EKind::UInt32:
+				case EKind::UInt64: Out = static_cast<uint64>(Value); break;
+				default:
+				{
+					const int64 v = static_cast<int64>(Value);
+					std::memcpy(&Out, &v, sizeof(v));
+					break;
+				}
 			}
 		};
 		// Integer widths below 64 read their low bytes: ImGui reads p_data as the type it is told.
@@ -839,8 +872,9 @@ private:
 				store(max, hi);
 			}
 			const float speed = step > 0.0 ? static_cast<float>(step) : bFloat ? 0.01f : 0.25f;
-			bChanged = ImGui::DragScalar("##value", type, &bits, speed, bClamp ? &lo : nullptr, bClamp ? &hi : nullptr, bFloat ? "%.6g" : nullptr,
-				bClamp ? ImGuiSliderFlags_AlwaysClamp : 0);
+			bChanged = ImGui::DragScalar(
+				"##value", type, &bits, speed, bClamp ? &lo : nullptr, bClamp ? &hi : nullptr,
+				bFloat ? "%.6g" : nullptr, bClamp ? ImGuiSliderFlags_AlwaysClamp : 0);
 		}
 		ImGui::EndDisabled();
 		if (bChanged || (ImGui::IsItemActive() && !bMine))
@@ -855,9 +889,12 @@ private:
 			if (Kind != EKind::Float && Kind != EKind::Double)
 			{
 				// Sign- or zero-extend the width ImGui wrote into the 64 bits the canonical text reads.
-				const uint32 size = Kind == EKind::Int8 || Kind == EKind::UInt8 ? 1u : Kind == EKind::Int16 || Kind == EKind::UInt16 ? 2u
-					: Kind == EKind::Int32 || Kind == EKind::UInt32 ? 4u : 8u;
-				const bool bSigned = Kind == EKind::Int8 || Kind == EKind::Int16 || Kind == EKind::Int32 || Kind == EKind::Int64;
+				const uint32 size = Kind == EKind::Int8 || Kind == EKind::UInt8 ? 1u
+					: Kind == EKind::Int16 || Kind == EKind::UInt16 ? 2u
+					: Kind == EKind::Int32 || Kind == EKind::UInt32 ? 4u
+					: 8u;
+				const bool bSigned =
+					Kind == EKind::Int8 || Kind == EKind::Int16 || Kind == EKind::Int32 || Kind == EKind::Int64;
 				if (size < 8u)
 				{
 					const uint64 mask = (1ull << (size * 8u)) - 1ull;
@@ -903,7 +940,9 @@ private:
 		}
 		if (ImGui::IsItemDeactivatedAfterEdit())
 		{
-			Request(EReflectedEditOp::Set, Row.Path, ScalarTree(GActive.Id == id ? GActive.Text : buffer, reflect::EScalarStyle::DoubleQuoted));
+			Request(
+				EReflectedEditOp::Set, Row.Path,
+				ScalarTree(GActive.Id == id ? GActive.Text : buffer, reflect::EScalarStyle::DoubleQuoted));
 		}
 		if (ImGui::IsItemDeactivated() && GActive.Id == id)
 		{
@@ -987,7 +1026,8 @@ private:
 		{
 			shown[i] = static_cast<float>(bMine ? GActive.Numbers[i] : Values[i]);
 		}
-		const bool bChanged = ImGui::DragScalarN(Label, ImGuiDataType_Float, shown, static_cast<int>(Count), 0.01f, nullptr, nullptr, "%.6g");
+		const bool bChanged = ImGui::DragScalarN(
+			Label, ImGuiDataType_Float, shown, static_cast<int>(Count), 0.01f, nullptr, nullptr, "%.6g");
 		if (bChanged || (ImGui::IsItemActive() && !bMine))
 		{
 			GActive.Id = Id;
@@ -1025,7 +1065,8 @@ private:
 			{
 				shown[i] = static_cast<float>(bMine ? GActive.Numbers[i] : rgba[i]);
 			}
-			const bool bChanged = ImGui::ColorEdit4("##value", shown, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_AlphaBar);
+			const bool bChanged =
+				ImGui::ColorEdit4("##value", shown, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_AlphaBar);
 			if (bChanged || (ImGui::IsItemActive() && !bMine))
 			{
 				GActive.Id = id;
@@ -1107,7 +1148,8 @@ private:
 	{
 		const uint32 count = Row.Value.GetCount();
 		const bool bKeyed = Info.Kind == EKind::StringMap || IsKeyedArray(Row.Path);
-		ImGui::TextDisabled(bKeyed ? "%u entr%s" : "%u item%s", count, bKeyed ? (count == 1u ? "y" : "ies") : (count == 1u ? "" : "s"));
+		ImGui::TextDisabled(
+			bKeyed ? "%u entr%s" : "%u item%s", count, bKeyed ? (count == 1u ? "y" : "ies") : (count == 1u ? "" : "s"));
 		if (bReadOnly)
 		{
 			return;
@@ -1127,7 +1169,8 @@ private:
 		}
 		const ImGuiID id = ImGui::GetID("##key");
 		FString& key = GKeyBuffers[id];
-		const float add = ImGui::CalcTextSize("+").x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetStyle().ItemSpacing.x;
+		const float add =
+			ImGui::CalcTextSize("+").x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetStyle().ItemSpacing.x;
 		ImGui::SetNextItemWidth((std::max)(60.0f, ImGui::GetContentRegionAvail().x - add));
 		const bool bEnter = ui::InputTextWithHint("##key", "new key", key, ImGuiInputTextFlags_EnterReturnsTrue);
 		// The key's checks: not empty, no '.', not a `$`-key, not there already.
@@ -1193,7 +1236,8 @@ private:
 		const ImGuiID id = ImGui::GetID("##ref");
 		FString scratch;
 		FString& buffer = GActive.Id == id ? GActive.Text : scratch;
-		const bool bEnter = ui::InputTextWithHint("##ref", bRow ? "DataTable:Name#Row or /Project/...frt#Row" : "/Project/... or Alias:Name", buffer,
+		const bool bEnter = ui::InputTextWithHint(
+			"##ref", bRow ? "DataTable:Name#Row or /Project/...frt#Row" : "/Project/... or Alias:Name", buffer,
 			ImGuiInputTextFlags_EnterReturnsTrue);
 		if (ImGui::IsItemActivated())
 		{
@@ -1250,6 +1294,7 @@ private:
 	bool bReadOnly = true;
 };
 }
+
 
 void DrawReflectedObject (reflect::IReflectedAccess& Access, const SReflectedObjectOptions& Options)
 {

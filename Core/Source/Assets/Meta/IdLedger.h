@@ -61,23 +61,32 @@ class IVcsProvider;
 inline constexpr uint32 IdLedgerFormatVersion = 1u;
 inline constexpr FStringLiteral IdLedgerFile = "Schemas/Ids.lock.yml";   // relative to its owner root
 
-enum class EIdLedgerKind : uint8 { Alias, Pin, FormerName, Consolidation };
+enum class EIdLedgerKind : uint8
+{
+	Alias,
+	Pin,
+	FormerName,
+	Consolidation
+};
+
 
 struct SIdLedgerEntry
 {
-	SAssetId Retired;          // Alias, Pin, Consolidation: the retired id
-	FString RetiredName;       // FormerName: the primary id it had, "Alias:Name"
+	SAssetId Retired;      // Alias, Pin, Consolidation: the retired id
+	FString RetiredName;   // FormerName: the primary id it had, "Alias:Name"
 	SAssetId Canonical;
 	EIdLedgerKind Kind = EIdLedgerKind::Alias;
 
 	[[nodiscard]] bool operator== (const SIdLedgerEntry&) const = default;
 };
 
+
 struct SIdLedger
 {
 	bool bExists = false;
 	std::vector<SIdLedgerEntry> Entries;   // canonical order (SortIdLedger), each once
 };
+
 
 // "<32 hex>" for a main asset, "<32 hex>#<16 hex>" for a sub-asset or a row; ParseLedgerId reads that form back.
 [[nodiscard]] FRT_CORE_API FString FormatLedgerId (const SAssetId& Id);
@@ -88,7 +97,9 @@ struct SIdLedger
 // Canonical order: by Retired text (bytes), then Canonical, then Kind; equal entries once.
 FRT_CORE_API void SortIdLedger (std::vector<SIdLedgerEntry>& Entries);
 // The union of two ledgers in canonical order (two branches' appends merged).
-[[nodiscard]] FRT_CORE_API std::vector<SIdLedgerEntry> MergeIdLedgers (std::span<const SIdLedgerEntry> A, std::span<const SIdLedgerEntry> B);
+[[nodiscard]] FRT_CORE_API std::vector<SIdLedgerEntry> MergeIdLedgers (
+	std::span<const SIdLedgerEntry> A,
+	std::span<const SIdLedgerEntry> B);
 
 // <Root>/Schemas/Ids.lock.yml.
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetIdLedgerPath (const std::filesystem::path& Root);
@@ -100,9 +111,15 @@ FRT_CORE_API void SortIdLedger (std::vector<SIdLedgerEntry>& Entries);
  */
 [[nodiscard]] FRT_CORE_API bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError = nullptr);
 // Root's file; a missing one is no error (bExists false, no entries).
-[[nodiscard]] FRT_CORE_API bool ReadIdLedger (const std::filesystem::path& Root, SIdLedger& Out, SDiagnostic* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool ReadIdLedger (
+	const std::filesystem::path& Root,
+	SIdLedger& Out,
+	SDiagnostic* OutError = nullptr);
 // The file's canonical bytes for Entries (sorted, each once). False only when the emitter refuses a name.
-[[nodiscard]] FRT_CORE_API bool EmitIdLedger (std::span<const SIdLedgerEntry> Entries, FString& Out, SDiagnostic* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool EmitIdLedger (
+	std::span<const SIdLedgerEntry> Entries,
+	FString& Out,
+	SDiagnostic* OutError = nullptr);
 
 /**
  * Every redirect the registry resolves for the records of Mounts: their alias index entries (§5.2) - consolidated GUIDs,
@@ -110,21 +127,33 @@ FRT_CORE_API void SortIdLedger (std::vector<SIdLedgerEntry>& Entries);
  * (FormerName; one another asset hides or claims too finds nothing, NAME003), in canonical order. What a ledger of those
  * mounts must hold.
  */
-[[nodiscard]] FRT_CORE_API std::vector<SIdLedgerEntry> CollectLiveRedirects (const CRegistryView& View, std::span<const MountId> Mounts);
+[[nodiscard]] FRT_CORE_API std::vector<SIdLedgerEntry> CollectLiveRedirects (
+	const CRegistryView& View,
+	std::span<const MountId> Mounts);
 // The entries of Live that Ledger lacks, in canonical order.
-[[nodiscard]] FRT_CORE_API std::vector<SIdLedgerEntry> FindMissingLedgerEntries (std::span<const SIdLedgerEntry> Live, const SIdLedger& Ledger);
+[[nodiscard]] FRT_CORE_API std::vector<SIdLedgerEntry> FindMissingLedgerEntries (
+	std::span<const SIdLedgerEntry> Live,
+	const SIdLedger& Ledger);
 
 /**
  * META010 (warning) for the owner root whose root mount path is RootMountPath ("/Project", "/Engine"): its ledger lacks
  * entries for the live redirects of Mounts (the mounts of that root whose Safety.IdLedger is on). File IdLedgerFile; the
  * message counts them and names `FRT.bat assets fix` (with --engine for bEngine). nullopt when it holds them all.
  */
-[[nodiscard]] FRT_CORE_API std::optional<SDiagnostic> FindIdLedgerGap (const CRegistryView& View, std::span<const MountId> Mounts,
-	const SIdLedger& Ledger, FStringView RootMountPath, bool bEngine);
+[[nodiscard]] FRT_CORE_API std::optional<SDiagnostic> FindIdLedgerGap (
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	const SIdLedger& Ledger,
+	FStringView RootMountPath,
+	bool bEngine);
 // FindIdLedgerGap's META010 for entries already found missing (not empty), or, with Missing empty, for a ledger that
 // cannot be read (Failure says why). A Failure beside missing entries is why the owner's append did not write them.
-[[nodiscard]] FRT_CORE_API SDiagnostic MakeIdLedgerGap (std::span<const SIdLedgerEntry> Missing, FStringView RootMountPath, bool bEngine,
+[[nodiscard]] FRT_CORE_API SDiagnostic MakeIdLedgerGap (
+	std::span<const SIdLedgerEntry> Missing,
+	FStringView RootMountPath,
+	bool bEngine,
 	FStringView Failure = FStringView());
+
 
 struct SIdLedgerUpdate
 {
@@ -133,6 +162,7 @@ struct SIdLedgerUpdate
 	FString Error;
 };
 
+
 /**
  * Appends to Root's ledger the live redirects of Mounts it lacks (CollectLiveRedirects, FindMissingLedgerEntries) and
  * writes it with platform::WriteFileAtomic (creating Schemas/ when missing), after Provider's CheckOut of an existing
@@ -140,12 +170,19 @@ struct SIdLedgerUpdate
  * over (Error says why). The owner's repairs and `assets fix` call it, only with Safety.IdLedger on; the file lies
  * outside every mount, so it is no step of an op (OpJournal.h), as with RecordMigration.
  */
-[[nodiscard]] FRT_CORE_API SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegistryView& View,
-	std::span<const MountId> Mounts, IVcsProvider* Provider);
+[[nodiscard]] FRT_CORE_API SIdLedgerUpdate UpdateIdLedger (
+	const std::filesystem::path& Root,
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	IVcsProvider* Provider);
 // UpdateIdLedger's write for a ledger already read (Ledger, ReadIdLedger's) and the entries it lacks (Missing,
 // FindMissingLedgerEntries'): nothing when Missing is empty.
-[[nodiscard]] FRT_CORE_API SIdLedgerUpdate AppendIdLedger (const std::filesystem::path& Root, const SIdLedger& Ledger,
-	std::span<const SIdLedgerEntry> Missing, IVcsProvider* Provider);
+[[nodiscard]] FRT_CORE_API SIdLedgerUpdate AppendIdLedger (
+	const std::filesystem::path& Root,
+	const SIdLedger& Ledger,
+	std::span<const SIdLedgerEntry> Missing,
+	IVcsProvider* Provider);
+
 
 /**
  * REF002's pin fix-it as data (§4.3, decision 15; N5b's document writer applies it through CDataTreeEdit and
@@ -163,7 +200,11 @@ struct SRowPinFix
 	FString Row;     // the row key that takes the pin
 	uint64 Pin = 0u;
 };
-[[nodiscard]] FRT_CORE_API std::optional<SRowPinFix> FindRowPinFix (const CRegistryView& View, const SDiagnostic& Problem);
+
+
+[[nodiscard]] FRT_CORE_API std::optional<SRowPinFix> FindRowPinFix (
+	const CRegistryView& View,
+	const SDiagnostic& Problem);
 
 /**
  * The id entries of Ledger as the registry's alias index takes them (SRegistryDelta::IdLedgers): Retired -> Canonical

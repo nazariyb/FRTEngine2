@@ -97,8 +97,8 @@ struct SGeneratedSourceHash
 	FStringLiteral Hash;
 };
 
-constexpr SGeneratedSourceHash GeneratedSourceHashes[] =
-{
+
+constexpr SGeneratedSourceHash GeneratedSourceHashes[] = {
 #define FRT_BUILDER_SOURCE_HASH(Name, Hash) SGeneratedSourceHash{ FStringLiteral(Name), CheckedSourceHash(FStringLiteral(Hash)) },
 #include "BuilderSourceHashes.gen.h"
 #undef FRT_BUILDER_SOURCE_HASH
@@ -126,8 +126,7 @@ consteval FStringLiteral CurrentSourceHash (FStringLiteral, FStringLiteral Commi
 }
 #endif
 
-constexpr SBuilderInfo Builders[] =
-{
+constexpr SBuilderInfo Builders[] = {
 #define FRT_BUILDER(Name, VersionGuid, CommittedSourceHash, Globs) SBuilderInfo{ FStringLiteral(Name), GuidFromTable(FStringLiteral(VersionGuid)),\
 	CheckedSourceHash(FStringLiteral(CommittedSourceHash)), CurrentSourceHash(FStringLiteral(Name), FStringLiteral(CommittedSourceHash)),\
 	FStringLiteral(Globs) },
@@ -175,7 +174,10 @@ const SBuilderInfo* FindBuilder (FStringView Name) noexcept
 	return nullptr;
 }
 
-SBuilderKeyVersion ResolveBuilderKeyVersion (const SGuid& Version, FStringView CommittedSourceHash, FStringView CurrentSourceHash,
+SBuilderKeyVersion ResolveBuilderKeyVersion (
+	const SGuid& Version,
+	FStringView CommittedSourceHash,
+	FStringView CurrentSourceHash,
 	bool bGuard)
 {
 	SBuilderKeyVersion result;
@@ -200,11 +202,13 @@ SBuilderKeyVersion GetBuilderKeyVersion (FStringView Builder)
 		return unknown;
 	}
 
-	SBuilderKeyVersion result = ResolveBuilderKeyVersion(builder->Version, builder->CommittedSourceHash, builder->CurrentSourceHash,
-		IsBuilderSourceGuardEnabled());
+	SBuilderKeyVersion result = ResolveBuilderKeyVersion(
+		builder->Version, builder->CommittedSourceHash, builder->CurrentSourceHash, IsBuilderSourceGuardEnabled());
 	if (result.bLocalOnly && !bLoggedLocalOnly[builder - Builders].exchange(true, std::memory_order_relaxed))
 	{
-		log::Info(log::Assets, "BUILD003 builder {}: its sources changed (hash {}, committed with its version: {}), so its outputs are "
+		log::Info(
+			log::Assets,
+			"BUILD003 builder {}: its sources changed (hash {}, committed with its version: {}), so its outputs are "
 			"local-only until its version GUID is bumped (FRT.bat assets newguid, then FRT.bat check-builders --update)",
 			builder->Name, builder->CurrentSourceHash, builder->CommittedSourceHash);
 	}

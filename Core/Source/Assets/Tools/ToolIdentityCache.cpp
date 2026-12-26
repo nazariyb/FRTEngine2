@@ -26,7 +26,8 @@ constexpr uint32 FieldCount = 7u;
 
 [[nodiscard]] bool IsSameExecutable (const SToolIdentityKey& A, const SToolIdentityKey& B)
 {
-	return FStringView(A.Tool).Equals<ESearchCase::IgnoreCase>(B.Tool) && string_impl::EqualsPath(ToEntryPath(A.Exe), ToEntryPath(B.Exe));
+	return FStringView(A.Tool).Equals<ESearchCase::IgnoreCase>(B.Tool)
+		&& string_impl::EqualsPath(ToEntryPath(A.Exe), ToEntryPath(B.Exe));
 }
 
 [[nodiscard]] std::optional<SToolIdentityEntry> ParseLine (FStringView Line)
@@ -49,7 +50,8 @@ constexpr uint32 FieldCount = 7u;
 	const std::optional<int64> exeTime = fields[3].ToInt64();
 	const std::optional<uint64> exporterSize = fields[4].ToUInt64();
 	const std::optional<int64> exporterTime = fields[5].ToInt64();
-	if (fields[0].IsEmpty() || fields[1].IsEmpty() || fields[6].IsEmpty() || !exeSize || !exeTime || !exporterSize || !exporterTime)
+	if (fields[0].IsEmpty() || fields[1].IsEmpty() || fields[6].IsEmpty() || !exeSize || !exeTime || !exporterSize
+		|| !exporterTime)
 	{
 		return std::nullopt;
 	}
@@ -77,7 +79,10 @@ std::filesystem::path GetToolIdentityCachePath (const std::filesystem::path& Ddc
 	return DdcRoot / FStringView(ToolIdentityCacheFileName).ToPath();
 }
 
-std::optional<SToolIdentityKey> MakeToolIdentityKey (FStringView Tool, const std::filesystem::path& Exe, const std::filesystem::path& Exporter)
+std::optional<SToolIdentityKey> MakeToolIdentityKey (
+	FStringView Tool,
+	const std::filesystem::path& Exe,
+	const std::filesystem::path& Exporter)
 {
 	const std::optional<platform::SFileStat> exe = platform::Stat(Exe);
 	if (!exe.has_value() || exe->bDirectory)
@@ -89,7 +94,8 @@ std::optional<SToolIdentityKey> MakeToolIdentityKey (FStringView Tool, const std
 	key.Exe = FString::FromPath(platform::NormalizePath(Exe), EPathStyle::Generic);
 	key.ExeSize = exe->Size;
 	key.ExeWriteTime = exe->LastWriteTime;
-	if (const std::optional<platform::SFileStat> exporter = platform::Stat(Exporter); exporter.has_value() && !exporter->bDirectory)
+	if (const std::optional<platform::SFileStat> exporter = platform::Stat(Exporter);
+		exporter.has_value() && !exporter->bDirectory)
 	{
 		key.ExporterSize = exporter->Size;
 		key.ExporterWriteTime = exporter->LastWriteTime;
@@ -101,8 +107,9 @@ std::optional<FString> FindToolIdentity (const std::filesystem::path& CacheFile,
 {
 	for (const SToolIdentityEntry& entry : ReadEntries(CacheFile))
 	{
-		if (IsSameExecutable(entry.Key, Key) && entry.Key.ExeSize == Key.ExeSize && entry.Key.ExeWriteTime == Key.ExeWriteTime
-			&& entry.Key.ExporterSize == Key.ExporterSize && entry.Key.ExporterWriteTime == Key.ExporterWriteTime)
+		if (IsSameExecutable(entry.Key, Key) && entry.Key.ExeSize == Key.ExeSize
+			&& entry.Key.ExeWriteTime == Key.ExeWriteTime && entry.Key.ExporterSize == Key.ExporterSize
+			&& entry.Key.ExporterWriteTime == Key.ExporterWriteTime)
 		{
 			return entry.Version;
 		}
@@ -110,7 +117,11 @@ std::optional<FString> FindToolIdentity (const std::filesystem::path& CacheFile,
 	return std::nullopt;
 }
 
-bool StoreToolIdentity (const std::filesystem::path& CacheFile, const SToolIdentityKey& Key, FStringView Version, FString* OutError)
+bool StoreToolIdentity (
+	const std::filesystem::path& CacheFile,
+	const SToolIdentityKey& Key,
+	FStringView Version,
+	FString* OutError)
 {
 	SToolIdentityEntry entry { Key, FString(Version) };
 	entry.Key.Exe = ToEntryPath(Key.Exe);
@@ -119,17 +130,21 @@ bool StoreToolIdentity (const std::filesystem::path& CacheFile, const SToolIdent
 	{
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("not stored in {}: an empty field, or a tab or line break in '{}' '{}' '{}'",
+			*OutError = FString::Format(
+				"not stored in {}: an empty field, or a tab or line break in '{}' '{}' '{}'",
 				FString::FromPath(CacheFile), entry.Key.Tool, entry.Key.Exe, Version);
 		}
 		return false;
 	}
 	std::vector<SToolIdentityEntry> entries = ReadEntries(CacheFile);
-	std::erase_if(entries, [&entry] (const SToolIdentityEntry& Known) { return IsSameExecutable(Known.Key, entry.Key); });
+	std::erase_if(
+		entries, [&entry] (const SToolIdentityEntry& Known) { return IsSameExecutable(Known.Key, entry.Key); });
 	entries.push_back(std::move(entry));
 	if (entries.size() > ToolIdentityCacheMaxEntries)
 	{
-		entries.erase(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(entries.size() - ToolIdentityCacheMaxEntries));
+		entries.erase(
+			entries.begin(),
+			entries.begin() + static_cast<std::ptrdiff_t>(entries.size() - ToolIdentityCacheMaxEntries));
 	}
 	return platform::WriteFileAtomic(CacheFile, FStringView(FormatToolIdentityCache(entries)), true, OutError);
 }
@@ -162,7 +177,8 @@ FString FormatToolIdentityCache (std::span<const SToolIdentityEntry> Entries)
 	FString text = FString::Format("{}\n", FStringView(ToolIdentityCacheHeader));
 	for (const SToolIdentityEntry& entry : Entries)
 	{
-		text += FString::Format("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", entry.Key.Tool, entry.Key.Exe, entry.Key.ExeSize, entry.Key.ExeWriteTime,
+		text += FString::Format(
+			"{}\t{}\t{}\t{}\t{}\t{}\t{}\n", entry.Key.Tool, entry.Key.Exe, entry.Key.ExeSize, entry.Key.ExeWriteTime,
 			entry.Key.ExporterSize, entry.Key.ExporterWriteTime, entry.Version);
 	}
 	return text;

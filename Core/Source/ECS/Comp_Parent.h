@@ -25,15 +25,16 @@ namespace frt
  */
 struct Comp_Parent
 {
-	EntityId Parent      = InvalidEntity;
+	EntityId Parent = InvalidEntity;
 
 	/** Previous / next child of the same parent. Invalid at the ends of the list. */
 	EntityId PrevSibling = InvalidEntity;
 	EntityId NextSibling = InvalidEntity;
 
-	uint16   Depth       = 0u;
+	uint16 Depth = 0u;
 };
 }
+
 
 // Named rather than stringized: FRT_DECLARE_COMPONENT would capture the qualification
 // exactly as written ("frt::Comp_Parent"), and this name ends up in save files.

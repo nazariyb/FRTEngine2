@@ -57,7 +57,12 @@ template <class F>
 }
 
 // A query by both executors in turn, the best of the rounds each: the same hits, and what each took.
-void Compare (const char* Name, const CRegistryView& Registry, const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query)
+void Compare (
+	const char* Name,
+	const CRegistryView& Registry,
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	const SAssetQuery& Query)
 {
 	SDiagnostic error;
 	const bool bRows = Query.Records == ERecordScope::Rows;
@@ -78,17 +83,21 @@ void Compare (const char* Name, const CRegistryView& Registry, const SCatalogVie
 		ASSERT_TRUE(bCompiled) << error.Message.CStr();
 		runtimeMs = (std::min)(runtimeMs, Time([&]
 		{
-			bCompiled = bRows ? RunCatalogQuery(View, Catalog, Query, rows, error) : RunCatalogQuery(View, Catalog, Query, ids, error);
+			bCompiled = bRows
+				? RunCatalogQuery(View, Catalog, Query, rows, error)
+				: RunCatalogQuery(View, Catalog, Query, ids, error);
 		}));
 		ASSERT_TRUE(bCompiled) << error.Message.CStr();
 	}
 	EXPECT_GT(records.size(), 0u) << Name;
 	EXPECT_EQ(bRows ? rows.size() : ids.size(), records.size()) << Name;
 	const double times = runtimeMs / engineMs;
-	Report(FString::Format("{}Ms", FStringView(Name)).CStr(), runtimeMs, "ms",
+	Report(
+		FString::Format("{}Ms", FStringView(Name)).CStr(), runtimeMs, "ms",
 		FString::Format("[{} hits; the query engine {:.4f} ms: {:.2f}x]", records.size(), engineMs, times).CStr());
 }
 }
+
 
 TEST(CatalogQueryBenchmarkTest, ARuntimeQueryAgainstTheQueryEngineAndTheMakingOfItsView)
 {
@@ -108,7 +117,9 @@ TEST(CatalogQueryBenchmarkTest, ARuntimeQueryAgainstTheQueryEngineAndTheMakingOf
 	rules.LoadMountRules();
 	// The client target in every build: a Headless package has no textures, which most of the cases ask for.
 	CStoredCookRules cookRules(rules, ETarget::Win64_D3D12);
-	const std::vector<SCookedTagsList> listed { { reflect::core_types::Get().Texture, "frt.Texture", { "Width", "$Labels" } } };
+	const std::vector<SCookedTagsList> listed {
+		{ reflect::core_types::Get().Texture, "frt.Texture", { "Width", "$Labels" } }
+	};
 	const SCookedKeys keys = MakeCookedKeys(listed);
 	SCatalogViewData data;
 	const auto update = [&] (std::vector<SAssetId64> Changed)
@@ -146,11 +157,18 @@ TEST(CatalogQueryBenchmarkTest, ARuntimeQueryAgainstTheQueryEngineAndTheMakingOf
 		const std::shared_ptr<const CRegistryView> view = store.Acquire();
 		const test::CFakeCatalog catalog;
 		Compare("UnindexedPredicate", *view, data.View, catalog, Parse("type:Texture Width>=8192"));
-		Compare("ThreePredicateRow", *view, data.View, catalog, Parse("rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000"));
-		Compare("ThreePredicateRowLimit50", *view, data.View, catalog, Parse("rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000 limit:50"));
+		Compare(
+			"ThreePredicateRow", *view, data.View, catalog,
+			Parse("rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000"));
+		Compare(
+			"ThreePredicateRowLimit50", *view, data.View, catalog,
+			Parse("rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000 limit:50"));
 		Compare("OrderByTagLimit50", *view, data.View, catalog, Parse("type:Texture order:Width desc limit:50"));
-		Compare("NameSubstring", *view, data.View, catalog,
-			SAssetQuery().OfType("frt.Texture").Where("$Name", ECompare::Contains, STagValue::FromName("rock_detail_1")));
+		Compare(
+			"NameSubstring", *view, data.View, catalog,
+			SAssetQuery()
+				.OfType("frt.Texture")
+				.Where("$Name", ECompare::Contains, STagValue::FromName("rock_detail_1")));
 	}
 
 	// One record changed, as an edit in the editor commits it: only its type's table is made again.

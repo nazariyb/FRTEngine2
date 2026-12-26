@@ -54,12 +54,14 @@ struct SOrderA
 	int32 Second = 2;
 };
 
+
 struct SOrderB
 {
 	int32 Second = 2;
 	int32 First = 1;
 };
 }
+
 
 FRT_DECLARE_TYPE(inputdocumentstest::SOrderA, "InputDocumentsTest.Order");
 FRT_DECLARE_TYPE(inputdocumentstest::SOrderB, "InputDocumentsTest.Order");
@@ -101,8 +103,10 @@ TEST(InputDocumentsTest, TheInputTypesAreDataAssetsOfVersionTwoWithAnAssetTypeOf
 		EAssetTypeIndex AssetType;
 		const IAssetType* Loader = nullptr;
 	};
-	for (const SCase& c : { SCase { core.InputActionMap, EAssetTypeIndex::InputActionMap, &GetInputActionMapType() },
-		SCase { core.InputAction, EAssetTypeIndex::InputAction, &GetInputActionType() } })
+	for (const SCase& c : {
+		SCase { core.InputActionMap, EAssetTypeIndex::InputActionMap, &GetInputActionMapType() },
+		SCase { core.InputAction, EAssetTypeIndex::InputAction, &GetInputActionType() }
+	})
 	{
 		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(c.Type);
 		ASSERT_NE(info, nullptr);
@@ -136,12 +140,15 @@ TEST(InputDocumentsTest, ADocumentHasOneCanonicalTextWithItsActionsByName)
 		"  Zoom:\n    Bindings:\n      - \"GamepadAxis RightY deadzone=0.2\"\n      - Key E\n    KindOverride: Axis\n"
 		"    Action: { path: /Project/Input/Zoom.frt, $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n"
 		"  Fire:\n    Bindings: [ MouseButton Left ]\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd02 }\n"
-		"$version: 2\n$type: frt.InputActionMap\n", core.InputActionMap);
-	EXPECT_EQ(scrambled, FStringView(
-		"$type: frt.InputActionMap\n$version: 2\nActions:\n"
-		"  Fire:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd02 }\n    Bindings:\n      - MouseButton Left\n"
-		"  Zoom:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01, path: /Project/Input/Zoom.frt }\n    KindOverride: Axis\n"
-		"    Bindings:\n      - GamepadAxis RightY deadzone=0.2\n      - Key E\n"));
+		"$version: 2\n$type: frt.InputActionMap\n",
+		core.InputActionMap);
+	EXPECT_EQ(
+		scrambled,
+		FStringView(
+			"$type: frt.InputActionMap\n$version: 2\nActions:\n"
+			"  Fire:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd02 }\n    Bindings:\n      - MouseButton Left\n"
+			"  Zoom:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01, path: /Project/Input/Zoom.frt }\n    KindOverride: Axis\n"
+			"    Bindings:\n      - GamepadAxis RightY deadzone=0.2\n      - Key E\n"));
 	EXPECT_EQ(Emit(scrambled, core.InputActionMap), scrambled) << "a second pass changes nothing";
 }
 
@@ -149,8 +156,10 @@ TEST(InputDocumentsTest, MapsAreFoundByTheirActionsAndActionsByTheirKind)
 {
 	test::CInputPipeline project("Пошук вводу");
 	project.WriteFlyInput();
-	project.Write("Input/IA_Zoom.frt", "$type: frt.InputAction\n$version: 2\nKind: Axis\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
-	project.Write("Input/IAM_Меню.frt",
+	project.Write(
+		"Input/IA_Zoom.frt", "$type: frt.InputAction\n$version: 2\nKind: Axis\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	project.Write(
+		"Input/IAM_Меню.frt",
 		"$type: frt.InputActionMap\n$version: 2\nActions:\n  Open:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings: [ Key M ]\n",
 		"1b0c2d3e4f5a46b7889900aabbccdd02");
 	const CRegistryView& view = project.Scan();
@@ -175,7 +184,8 @@ TEST(InputDocumentsTest, MapsAreFoundByTheirActionsAndActionsByTheirKind)
 TEST(InputDocumentsTest, ABindingThatDoesNotParseIsAnErrorAtItsLineAndAnIgnoredOptionAWarning)
 {
 	const test::importers::CImporterTree tree("Прив'язки");
-	tree.Write("Input/Map.frt",
+	tree.Write(
+		"Input/Map.frt",
 		"$type: frt.InputActionMap\n$version: 2\nActions:\n"
 		"  Fire:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings:\n      - Key W\n      - Kye W\n      - MouseButton Left turbo=1\n"
 		"  UI.Open:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings: [ Key Enter, \"Key Q scale=fast\", Key ]\n");
@@ -188,8 +198,7 @@ TEST(InputDocumentsTest, ABindingThatDoesNotParseIsAnErrorAtItsLineAndAnIgnoredO
 		uint32 Column;
 		FStringLiteral Text;
 	};
-	constexpr SCase cases[] =
-	{
+	constexpr SCase cases[] = {
 		{ "Actions.Fire.Bindings.1", ESeverity::Error, 8u, 9u, "'Kye' is no input device" },
 		{ "Actions.Fire.Bindings.2", ESeverity::Warning, 9u, 9u, "'turbo' is no option of a binding" },
 		{ "Actions.UI.Open.Bindings.1", ESeverity::Warning, 12u, 28u, "'scale=fast' has no value of scale" },
@@ -221,18 +230,22 @@ TEST(InputDocumentsTest, ABindingThatDoesNotParseIsAnErrorAtItsLineAndAnIgnoredO
 TEST(InputDocumentsTest, AnEmptyBindingIsAnErrorHoweverItIsWritten)
 {
 	const test::importers::CImporterTree tree("Порожні прив'язки");
-	tree.Write("Input/Map.frt",
+	tree.Write(
+		"Input/Map.frt",
 		"$type: frt.InputActionMap\n$version: 2\nActions:\n"
 		"  Fire:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings:\n      - Key W\n      -\n      - ~\n      - \"\"\n");
 	const SAnalyzeResult map = tree.Analyze("Input/Map.frt");
-	EXPECT_EQ(test::importers::CountDiagnostics(map, ESeverity::Error, Data007), 3u) << test::importers::DescribeDiagnostics(map).CStr();
+	EXPECT_EQ(test::importers::CountDiagnostics(map, ESeverity::Error, Data007), 3u)
+		<< test::importers::DescribeDiagnostics(map).CStr();
 	// The YAML reader gives a dash with nothing behind it the place of what comes next; the field path counts the entries.
 	constexpr uint32 lines[] = { 9u, 9u, 10u };
 	for (uint32 i = 0u; i < std::size(lines); ++i)
 	{
 		const FString fieldPath = FString::Format("Actions.Fire.Bindings.{}", i + 1u);
 		SCOPED_TRACE(fieldPath.CStr());
-		const auto it = std::find_if(map.Diagnostics.begin(), map.Diagnostics.end(), [&] (const SDiagnostic& Diagnostic) { return Diagnostic.FieldPath == fieldPath; });
+		const auto it = std::find_if(
+			map.Diagnostics.begin(), map.Diagnostics.end(),
+			[&] (const SDiagnostic& Diagnostic) { return Diagnostic.FieldPath == fieldPath; });
 		ASSERT_NE(it, map.Diagnostics.end()) << test::importers::DescribeDiagnostics(map).CStr();
 		EXPECT_EQ(it->Severity, ESeverity::Error);
 		EXPECT_EQ(it->Line, lines[i]);
@@ -245,8 +258,11 @@ TEST(InputDocumentsTest, AnEmptyBindingIsAnErrorHoweverItIsWritten)
 TEST(InputDocumentsTest, ActionsWrittenAsAListAreAnErrorAsNoBuildTakesThem)
 {
 	test::CInputPipeline project("Дії списком");
-	project.Write("Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
-	project.Write("Input/List.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n"
+	project.Write(
+		"Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	project.Write(
+		"Input/List.frt",
+		"$type: frt.InputActionMap\n$version: 2\nActions:\n"
 		"  - { Name: Fire, Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }, KindOverride: Axis, Bindings: [ Mouse Left ] }\n",
 		"1b0c2d3e4f5a46b7889900aabbccdd02");
 	project.Scan();
@@ -268,21 +284,28 @@ TEST(InputDocumentsTest, ActionsWrittenAsAListAreAnErrorAsNoBuildTakesThem)
 TEST(InputDocumentsTest, ABindingsIgnoredOptionsAreOneWarningThatNamesThemAll)
 {
 	test::CInputPipeline project("Зайві параметри");
-	project.Write("Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
-	project.Write("Input/Map.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n"
-		"    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings: [ Key W turbo=1 foo=2 ]\n", "1b0c2d3e4f5a46b7889900aabbccdd02");
+	project.Write(
+		"Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	project.Write(
+		"Input/Map.frt",
+		"$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n"
+		"    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings: [ Key W turbo=1 foo=2 ]\n",
+		"1b0c2d3e4f5a46b7889900aabbccdd02");
 	project.Scan();
 	const std::vector<SDiagnostic> problems = project.ValidateFor(Data007);
 	ASSERT_EQ(problems.size(), 1u) << test::rules::DescribeDiagnostics(problems).CStr();
 	EXPECT_EQ(problems[0].Severity, ESeverity::Warning);
 	EXPECT_EQ(problems[0].FieldPath, "Actions.Fire.Bindings.0");
-	EXPECT_TRUE(problems[0].Message.View().Contains("'turbo'") && problems[0].Message.View().Contains("'foo'")) << problems[0].Message.CStr();
+	EXPECT_TRUE(problems[0].Message.View().Contains("'turbo'") && problems[0].Message.View().Contains("'foo'"))
+		<< problems[0].Message.CStr();
 }
 
 TEST(InputDocumentsTest, AnEntryWithoutAnActionIsData001)
 {
 	const test::importers::CImporterTree tree("Без дії");
-	tree.Write("Input/Map.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n    Bindings: [ Key W ]\n  Jump:\n    Action: ~\n");
+	tree.Write(
+		"Input/Map.frt",
+		"$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n    Bindings: [ Key W ]\n  Jump:\n    Action: ~\n");
 	const SAnalyzeResult map = tree.Analyze("Input/Map.frt");
 	std::vector<FString> paths;
 	for (const SDiagnostic& diagnostic : map.Diagnostics)
@@ -302,12 +325,21 @@ TEST(InputDocumentsTest, AnEntryWithoutAnActionIsData001)
 TEST(InputDocumentsTest, EveryKindOverrideIsAWarningWhetherItDiffersFromItsActionsKindOrRepeatsIt)
 {
 	test::CInputPipeline project("Перевизначення виду");
-	project.Write("Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
-	project.Write("Input/UI.Zoom.frt", "$type: frt.InputAction\n$version: 2\nKind: Axis\n", "1b0c2d3e4f5a46b7889900aabbccdd02");
+	project.Write(
+		"Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	project.Write(
+		"Input/UI.Zoom.frt", "$type: frt.InputAction\n$version: 2\nKind: Axis\n", "1b0c2d3e4f5a46b7889900aabbccdd02");
 	const FStringView actions = "    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n";
-	project.Write("Input/Overrides.frt", FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  Differs:\n{0}    KindOverride: Axis\n"
-		"  Plain:\n{0}  UI.Same:\n    Action: {{ $asset: 1b0c2d3e4f5a46b7889900aabbccdd02 }}\n    KindOverride: Axis\n", actions), "1b0c2d3e4f5a46b7889900aabbccdd03");
-	project.Write("Input/Plain.frt", FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n{}", actions), "1b0c2d3e4f5a46b7889900aabbccdd04");
+	project.Write(
+		"Input/Overrides.frt",
+		FString::Format(
+			"$type: frt.InputActionMap\n$version: 2\nActions:\n  Differs:\n{0}    KindOverride: Axis\n"
+			"  Plain:\n{0}  UI.Same:\n    Action: {{ $asset: 1b0c2d3e4f5a46b7889900aabbccdd02 }}\n    KindOverride: Axis\n",
+			actions),
+		"1b0c2d3e4f5a46b7889900aabbccdd03");
+	project.Write(
+		"Input/Plain.frt", FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n{}", actions),
+		"1b0c2d3e4f5a46b7889900aabbccdd04");
 	project.Scan();
 
 	const auto expectBoth = [] (const std::vector<SDiagnostic>& Problems)
@@ -324,10 +356,13 @@ TEST(InputDocumentsTest, EveryKindOverrideIsAWarningWhetherItDiffersFromItsActio
 		const SDiagnostic& same = Problems[bInOrder ? 1u : 0u];
 		EXPECT_EQ(differs.FieldPath, "Actions.Differs.KindOverride");
 		EXPECT_EQ(differs.Line, 6u);
-		EXPECT_TRUE(differs.Message.View().Contains("'/Project/Input/Fire.frt' is of kind Button: set the action's Kind")) << differs.Message.CStr();
+		EXPECT_TRUE(
+			differs.Message.View().Contains("'/Project/Input/Fire.frt' is of kind Button: set the action's Kind"))
+			<< differs.Message.CStr();
 		EXPECT_EQ(same.FieldPath, "Actions.UI.Same.KindOverride");
 		EXPECT_EQ(same.Line, 11u);
-		EXPECT_TRUE(same.Message.View().Contains("repeats the kind its action '/Project/Input/UI.Zoom.frt' has (Axis)")) << same.Message.CStr();
+		EXPECT_TRUE(same.Message.View().Contains("repeats the kind its action '/Project/Input/UI.Zoom.frt' has (Axis)"))
+			<< same.Message.CStr();
 	};
 	expectBoth(project.ValidateKinds());
 	expectBoth(project.ValidateKinds(std::vector<FString> { FString("/Project/Input/Overrides.frt") }, true));
@@ -339,7 +374,11 @@ TEST(InputDocumentsTest, EveryKindOverrideIsAWarningWhetherItDiffersFromItsActio
 	project.Tree.WriteProjectContent("Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Axis\n");
 	project.Rescan("/Project/Input/Fire.frt");
 	const std::vector<SDiagnostic> after = project.ValidateKinds();
-	EXPECT_EQ(std::count_if(after.begin(), after.end(), [] (const SDiagnostic& Problem) { return Problem.Message.View().Contains("repeats"); }), 2)
+	EXPECT_EQ(
+		std::count_if(
+			after.begin(), after.end(),
+			[] (const SDiagnostic& Problem) { return Problem.Message.View().Contains("repeats"); }),
+		2)
 		<< test::rules::DescribeDiagnostics(after).CStr();
 }
 
@@ -357,7 +396,9 @@ TEST(InputDocumentsTest, AnotherFieldOrderBuildsADocumentOfAnAssetTypeOfItsOwnAg
 	ASSERT_NE(assetType, EAssetTypeIndex::Invalid) << CAssetTypeRegistry::Get().GetLastErrorText().ToStdString();
 	ASSERT_TRUE(IsDataAssetKind(assetType));
 	test::CInputPipeline project("Порядок полів");
-	project.Write("Дані/Порядок.frt", "$type: InputDocumentsTest.Order\nFirst: 7\nSecond: 9\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	project.Write(
+		"Дані/Порядок.frt", "$type: InputDocumentsTest.Order\nFirst: 7\nSecond: 9\n",
+		"1b0c2d3e4f5a46b7889900aabbccdd01");
 
 	const auto build = [&] (const reflect::STypeDesc* Type) -> uint64
 	{
@@ -395,8 +436,8 @@ TEST(InputDocumentsTest, TheFlyCamerasDocumentsReachAnEvaluatorThroughTheRegistr
 	ASSERT_NE(project.Service, nullptr);
 
 	CRegistryCatalog catalog(*project.Registry);
-	const test::CInputPipeline::SKeyResult key = project.PressKeyThroughMap(catalog, *project.Dispatcher, project.Service.get(), "IAM_Editor",
-		input::KeyCode::S, "IA_MoveForward");
+	const test::CInputPipeline::SKeyResult key = project.PressKeyThroughMap(
+		catalog, *project.Dispatcher, project.Service.get(), "IAM_Editor", input::KeyCode::S, "IA_MoveForward");
 	EXPECT_TRUE(key.bLoaded);
 	EXPECT_EQ(key.Actions, 4u);
 	EXPECT_TRUE(key.State.bPressed);

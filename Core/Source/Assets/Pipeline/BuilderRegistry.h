@@ -45,14 +45,16 @@ enum class EBuilderOrigin : uint8
 	Module,   // a game module's (or a test's): keyed with its own version and its module's CodeStamp (decision 55)
 };
 
+
 struct SRegisteredBuilder
 {
 	const IAssetBuilder* Builder = nullptr;
 	EBuilderOrigin Origin = EBuilderOrigin::Core;
-	platform::SModuleImage Image;        // Module: the image it registered from (empty for a test's)
-	platform::SCodeStamp CodeStamp;      // Module: its module's CodeStamp for the running configuration
-	FString ModuleName;                  // Module: for messages
+	platform::SModuleImage Image;     // Module: the image it registered from (empty for a test's)
+	platform::SCodeStamp CodeStamp;   // Module: its module's CodeStamp for the running configuration
+	FString ModuleName;               // Module: for messages
 };
+
 
 class FRT_CORE_API CBuilderRegistry
 {
@@ -88,7 +90,7 @@ public:
 	// By name, byte for byte (names are key content); nullopt when none. Any thread.
 	[[nodiscard]] std::optional<SRegisteredBuilder> Find (FStringView Name) const;
 	// Every registered builder, in registration order (a copy of the table is visited, outside the lock). Any thread.
-	void ForEach (TFunctionRef<void (const SRegisteredBuilder&)> Visit) const;
+	void ForEach (TFunctionRef<void(const SRegisteredBuilder&)> Visit) const;
 	[[nodiscard]] uint32 GetCount () const;
 	// Moves on every registration and release: a cached plan that names a builder is stale once it moved.
 	[[nodiscard]] uint64 GetRevision () const;

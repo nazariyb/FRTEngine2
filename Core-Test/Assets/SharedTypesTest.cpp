@@ -34,9 +34,20 @@ using namespace frt::assets;
 
 namespace sharedtypestest
 {
-struct SArmor { int32 Rating = 1; };      // a Component ([G1]): never a document $type
-struct SCrate { int32 Slots = 4; };       // a data asset, for contrast
+// A Component ([G1]): never a document $type.
+struct SArmor
+{
+	int32 Rating = 1;
+};
+
+
+// A data asset, for contrast.
+struct SCrate
+{
+	int32 Slots = 4;
+};
 }
+
 
 FRT_DECLARE_TYPE(sharedtypestest::SArmor, "SharedTypesTest.Armor");
 FRT_DECLARE_TYPE(sharedtypestest::SCrate, "SharedTypesTest.Crate");
@@ -56,6 +67,7 @@ struct SSplitResult
 	FString MountName;
 	FString Relative;
 };
+
 
 SSplitResult Split (FStringView Path)
 {
@@ -133,13 +145,17 @@ TEST(SharedTypesTest, JoinMountPathIsTheInverseOfSplit)
 
 TEST(SharedTypesTest, WellFormedMountPathsHaveNoEmptyOrDotSegments)
 {
-	for (const FStringView path : { "/Project", "/Project/A", "/Project/A/b.png", "/Plugin.X/a.b/c..d/.e", "/Project/漢字/ї.png",
-		"/Project/...", "/Project/a.", "/Project/ space " })
+	for (const FStringView path : {
+		"/Project", "/Project/A", "/Project/A/b.png", "/Plugin.X/a.b/c..d/.e", "/Project/漢字/ї.png", "/Project/...",
+		"/Project/a.", "/Project/ space "
+	})
 	{
 		EXPECT_TRUE(IsWellFormedMountPath(path)) << path;
 	}
-	for (const FStringView path : { "", "/", "//", "Project", "Project/A", "/Project/", "/Project//A", "//Project", "/Project/A/",
-		"/Project/./A", "/Project/../A", "/Project/A/.", "/Project/A/..", "/.", "/..", "/./A" })
+	for (const FStringView path : {
+		"", "/", "//", "Project", "Project/A", "/Project/", "/Project//A", "//Project", "/Project/A/",
+		"/Project/./A", "/Project/../A", "/Project/A/.", "/Project/A/..", "/.", "/..", "/./A"
+	})
 	{
 		EXPECT_FALSE(IsWellFormedMountPath(path)) << path;
 	}
@@ -219,7 +235,8 @@ TEST(SharedTypesTest, ResolveMountPathCollapsesRelativeReferences)
 		{ "/Project/Models", "A/../../../x.png" }, { "/Project/Models", "/Project/../Engine/x.png" },
 		{ "/Project/Models", "" }, { "/Project/Models", "/" }, { "/Project/Models", "//Engine/x" },
 		{ "/Project/Models", "/../x" }, { "/Project/Models", "/./x" }, { "Project/Models", "x.png" },
-		{ "/Project/", "x.png" }, { "", "x.png" } })
+		{ "/Project/", "x.png" }, { "", "x.png" }
+	})
 	{
 		EXPECT_EQ(resolve(folder, reference), "<none>") << folder << " + " << reference;
 	}
@@ -255,10 +272,14 @@ TEST(SharedTypesTest, AssetTypeIndicesAreFrozen)
 	// Decision 9: Core registers its asset types in EAssetTypeIndex order, M3's eight first; short names are derived.
 	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
 	ASSERT_GE(registry.GetCount(), 10u);
-	const FStringView names[] = { "frt.Unknown", "frt.Raw", "frt.Texture", "frt.Model", "frt.Mesh", "frt.Material",
-		"frt.InputActionMap", "frt.InputAction", "frt.DataAsset", "frt.DataTable" };
-	const FStringView shortNames[] = { "Unknown", "Raw", "Texture", "Model", "Mesh", "Material", "InputActionMap",
-		"InputAction", "DataAsset", "DataTable" };
+	const FStringView names[] = {
+		"frt.Unknown", "frt.Raw", "frt.Texture", "frt.Model", "frt.Mesh", "frt.Material", "frt.InputActionMap",
+		"frt.InputAction", "frt.DataAsset", "frt.DataTable"
+	};
+	const FStringView shortNames[] = {
+		"Unknown", "Raw", "Texture", "Model", "Mesh", "Material", "InputActionMap", "InputAction", "DataAsset",
+		"DataTable"
+	};
 	for (uint32 i = 0u; i < std::size(names); ++i)
 	{
 		const SAssetTypeEntry& entry = registry.Get(static_cast<EAssetTypeIndex>(i));
@@ -289,10 +310,16 @@ TEST(SharedTypesTest, CoreAssetTypesHaveSameNamedReflectedTypesExceptDataAsset)
 	// The reflected TypeIds are resolved by name (core_types), never assumed equal to the asset-type indices.
 	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
 	const std::pair<EAssetTypeIndex, reflect::TypeId> pairs[] = {
-		{ EAssetTypeIndex::Unknown, core.Unknown }, { EAssetTypeIndex::Raw, core.Raw }, { EAssetTypeIndex::Texture, core.Texture },
-		{ EAssetTypeIndex::Model, core.Model }, { EAssetTypeIndex::Mesh, core.Mesh }, { EAssetTypeIndex::Material, core.Material },
-		{ EAssetTypeIndex::InputActionMap, core.InputActionMap }, { EAssetTypeIndex::InputAction, core.InputAction },
-		{ EAssetTypeIndex::DataTable, core.DataTable } };
+		{ EAssetTypeIndex::Unknown, core.Unknown },
+		{ EAssetTypeIndex::Raw, core.Raw },
+		{ EAssetTypeIndex::Texture, core.Texture },
+		{ EAssetTypeIndex::Model, core.Model },
+		{ EAssetTypeIndex::Mesh, core.Mesh },
+		{ EAssetTypeIndex::Material, core.Material },
+		{ EAssetTypeIndex::InputActionMap, core.InputActionMap },
+		{ EAssetTypeIndex::InputAction, core.InputAction },
+		{ EAssetTypeIndex::DataTable, core.DataTable }
+	};
 	for (const auto& [assetType, type] : pairs)
 	{
 		ASSERT_NE(type, reflect::InvalidTypeId);
@@ -321,16 +348,37 @@ TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 	};
 	using FKeys = std::vector<std::tuple<FString, ETagType, ETagFlags>>;
 	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
-	EXPECT_EQ(keys(core.Texture), (FKeys { { "Width", ETagType::Int64, ETagFlags::None }, { "Height", ETagType::Int64, ETagFlags::None },
-		{ "Channels", ETagType::Int64, ETagFlags::None }, { "HasAlpha", ETagType::Bool, ETagFlags::None } }));
-	EXPECT_EQ(keys(core.Model), (FKeys { { "MeshCount", ETagType::Int64, ETagFlags::None }, { "MaterialCount", ETagType::Int64, ETagFlags::None },
-		{ "ImageCount", ETagType::Int64, ETagFlags::None }, { "VertexCount", ETagType::Int64, ETagFlags::None },
-		{ "TriangleCount", ETagType::Int64, ETagFlags::None },
-		{ "BlenderVersion", ETagType::Name, ETagFlags::None } }));   // M9c decision 35: appended, so no key's index moved
-	EXPECT_EQ(keys(core.Mesh), (FKeys { { "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } }));
+	EXPECT_EQ(
+		keys(core.Texture),
+		(FKeys {
+			{ "Width", ETagType::Int64, ETagFlags::None },
+			{ "Height", ETagType::Int64, ETagFlags::None },
+			{ "Channels", ETagType::Int64, ETagFlags::None },
+			{ "HasAlpha", ETagType::Bool, ETagFlags::None }
+		}));
+	EXPECT_EQ(
+		keys(core.Model),
+		(FKeys {
+			{ "MeshCount", ETagType::Int64, ETagFlags::None },
+			{ "MaterialCount", ETagType::Int64, ETagFlags::None },
+			{ "ImageCount", ETagType::Int64, ETagFlags::None },
+			{ "VertexCount", ETagType::Int64, ETagFlags::None },
+			{ "TriangleCount", ETagType::Int64, ETagFlags::None },
+			{ "BlenderVersion", ETagType::Name, ETagFlags::None }   // M9c decision 35: appended, so no key's index moved
+		}));
+	EXPECT_EQ(
+		keys(core.Mesh),
+		(FKeys {
+			{ "VertexCount", ETagType::Int64, ETagFlags::None },
+			{ "TriangleCount", ETagType::Int64, ETagFlags::None }
+		}));
 	// The input types are data assets: their searchable fields are their keys (Input/InputActionData.h).
-	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions.Name", ETagType::Name, ETagFlags::MultiValue },
-		{ "Actions.Action", ETagType::AssetRef, ETagFlags::MultiValue } }));
+	EXPECT_EQ(
+		keys(core.InputActionMap),
+		(FKeys {
+			{ "Actions.Name", ETagType::Name, ETagFlags::MultiValue },
+			{ "Actions.Action", ETagType::AssetRef, ETagFlags::MultiValue }
+		}));
 	EXPECT_EQ(keys(core.InputAction), (FKeys { { "Kind", ETagType::Enum, ETagFlags::None } }));
 	EXPECT_TRUE(keys(core.Unknown).empty());
 	EXPECT_TRUE(keys(core.Raw).empty());
@@ -397,20 +445,27 @@ TEST(SharedTypesTest, ALocalAssetTypeRegistryRefusesMalformedAndTakenNamesAndIsI
 	EXPECT_TRUE(registry.GetLastErrorText().Contains("another case")) << FString(registry.GetLastErrorText()).CStr();
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "GAME.OLDWEAPON" }), EAssetTypeIndex::Invalid);
 	const FStringView foldedFormer[] = { "frt.texture" };
-	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = foldedFormer }), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(
+		registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = foldedFormer }),
+		EAssetTypeIndex::Invalid);
 	const FStringView repeatedFormers[] = { "Game.Old", "game.old" };
-	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = repeatedFormers }), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(
+		registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = repeatedFormers }),
+		EAssetTypeIndex::Invalid);
 	EXPECT_EQ(registry.Find("Game.Weapon"), weapon);
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "not a name" }), EAssetTypeIndex::Invalid);
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "" }), EAssetTypeIndex::Invalid);
 	const FStringView taken[] = { "frt.Texture" };
-	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = taken }), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(
+		registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = taken }), EAssetTypeIndex::Invalid);
 	EXPECT_EQ(registry.GetCount(), 11u);
 
 	// Fixed storage: a full table refuses with a message that says so.
 	for (uint32 i = registry.GetCount(); i < CAssetTypeRegistry::MaxAssetTypes; ++i)
 	{
-		ASSERT_NE(registry.Register(SAssetTypeInfo { .Name = FString::Format("Game.T{}", i).View() }), EAssetTypeIndex::Invalid);
+		ASSERT_NE(
+			registry.Register(SAssetTypeInfo { .Name = FString::Format("Game.T{}", i).View() }),
+			EAssetTypeIndex::Invalid);
 	}
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.OneTooMany" }), EAssetTypeIndex::Invalid);
 	EXPECT_TRUE(registry.GetLastErrorText().Contains("full"));
@@ -420,15 +475,19 @@ TEST(SharedTypesTest, AComponentTypeNamedAsADocumentTypeResolvesToNoAssetType)
 {
 	// Addendum [G1]: a type of role Component is never a document $type (TYPE001 "wrong role"), so no asset type routes it,
 	// whatever an asset type names as its DocumentType; a data asset named the same way does route.
-	const test::CScopedTestTypes types { test::TypeDescOf<sharedtypestest::SArmor>(), test::TypeDescOf<sharedtypestest::SCrate>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<sharedtypestest::SArmor>(), test::TypeDescOf<sharedtypestest::SCrate>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId armor = test::CScopedTestTypes::Find<sharedtypestest::SArmor>();
 	const reflect::TypeId crate = test::CScopedTestTypes::Find<sharedtypestest::SCrate>();
 	ASSERT_EQ(reflect::CTypeRegistry::Get().Get(armor)->Role, reflect::ETypeRole::Component);
 	CAssetTypeRegistry registry;
 	RegisterCoreAssetTypes(registry);
-	const EAssetTypeIndex armorAsset = registry.Register(SAssetTypeInfo { .Name = "SharedTypesTest.ArmorAsset", .DocumentType = "SharedTypesTest.Armor" });
-	const EAssetTypeIndex crateAsset = registry.Register(SAssetTypeInfo { .Name = "SharedTypesTest.CrateAsset", .DocumentType = "SharedTypesTest.Crate" });
+	const EAssetTypeIndex armorAsset = registry.Register(
+		SAssetTypeInfo { .Name = "SharedTypesTest.ArmorAsset", .DocumentType = "SharedTypesTest.Armor" });
+	const EAssetTypeIndex crateAsset = registry.Register(
+		SAssetTypeInfo { .Name = "SharedTypesTest.CrateAsset", .DocumentType = "SharedTypesTest.Crate" });
 	ASSERT_NE(armorAsset, EAssetTypeIndex::Invalid);
 	ASSERT_NE(crateAsset, EAssetTypeIndex::Invalid);
 	EXPECT_EQ(registry.FindByDocumentType(armor), std::nullopt);
@@ -449,7 +508,7 @@ TEST(SharedTypesTest, TheAssetStemIsTheNameUpToItsFirstDot)
 	EXPECT_EQ(GetAssetStem("notes.v2.txt"), "notes");
 	EXPECT_EQ(GetAssetStem("Makefile"), "Makefile");
 	EXPECT_EQ(GetAssetStem("trailing."), "trailing");
-	EXPECT_EQ(GetAssetStem(".gitkeep"), ".gitkeep");               // leading dots belong to the name
+	EXPECT_EQ(GetAssetStem(".gitkeep"), ".gitkeep");   // leading dots belong to the name
 	EXPECT_EQ(GetAssetStem(".png"), ".png");
 	EXPECT_EQ(GetAssetStem(".hidden.png"), ".hidden");
 	EXPECT_EQ(GetAssetStem(""), "");
@@ -479,8 +538,8 @@ TEST(SharedTypesTest, ImportersClaimTheirExtensionsUnderTheFold)
 	EXPECT_EQ(ImporterNameForFile("/Project/Textures/Rock.png"), "Texture");
 
 	// Nothing claims these.
-	for (const FStringView name : { "readme.md", "a.yml", "Assets.yml", "a.png.txt", "png", "a.frtmat", "a.frtmat.yaml",
-		"a.gltf.bak", "" })
+	for (const FStringView name :
+		{ "readme.md", "a.yml", "Assets.yml", "a.png.txt", "png", "a.frtmat", "a.frtmat.yaml", "a.gltf.bak", "" })
 	{
 		EXPECT_EQ(ImporterNameForFile(name), "<none>") << name;
 	}
@@ -519,10 +578,10 @@ TEST(SharedTypesTest, TheDccImportersAreAvailableAndClaimTheirFiles)
 	ASSERT_NE(FindImporter("Texture.Psd"), nullptr);
 	ASSERT_NE(FindImporter("Texture.Krita"), nullptr);
 	ASSERT_NE(FindImporter("Model.Blender"), nullptr);
-	EXPECT_TRUE(FindImporter("Texture.Psd")->bAvailable);   // M9c piece X
+	EXPECT_TRUE(FindImporter("Texture.Psd")->bAvailable);     // M9c piece X
 	EXPECT_TRUE(FindImporter("Texture.Krita")->bAvailable);   // M9c piece X
 	EXPECT_TRUE(FindImporter("Model.Blender")->bAvailable);   // M9c piece M
-	EXPECT_TRUE(FindImporter("Document")->bAvailable);   // M5: .frt documents
+	EXPECT_TRUE(FindImporter("Document")->bAvailable);        // M5: .frt documents
 	EXPECT_TRUE(FindImporter("DataTable.Csv")->bAvailable);   // M5: CSV tables, claimed through a rule or a meta only
 	EXPECT_EQ(ImporterNameForFile("Level.frt"), "Document");
 	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "Texture.Psd");
@@ -660,7 +719,8 @@ TEST(SharedTypesTest, AnalyzeStampIsXxh3OfTheVersionAndTheLittleEndianHash)
 
 	EXPECT_NE(MakeAnalyzeStamp(*version, 1u), MakeAnalyzeStamp(*version, 0u));
 	// That GUID was the Texture importer's from M3 to M7; M8's Analyze declares variants (decision 25): a new one.
-	EXPECT_EQ(FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
+	EXPECT_EQ(
+		FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
 }
 
 // M9c decision 38: the stamp's tool term. ToolTerm 0 is the stamp of before M9c exactly - a fixed GUID and hash written here,
@@ -697,7 +757,9 @@ TEST(SharedTypesTest, AnAnalyzeStampWithoutAToolTermIsTheStampOfBeforeTheToolTer
 	{
 		if (GetExternalTool(importer).IsEmpty())
 		{
-			EXPECT_EQ(MakeRecordAnalyzeStamp(importer, analyzeHash), MakeAnalyzeStamp(importer.AnalyzeVersion, analyzeHash)) << importer.Name.GetData();
+			EXPECT_EQ(
+				MakeRecordAnalyzeStamp(importer, analyzeHash), MakeAnalyzeStamp(importer.AnalyzeVersion, analyzeHash))
+				<< importer.Name.GetData();
 		}
 	}
 }
@@ -741,7 +803,8 @@ TEST(SharedTypesTest, BlenderSettingsListTheGltfFieldsFirstAtTheirIndicesThenThe
 	}
 	EXPECT_TRUE(blender->bAllAnalyzeRelevant);
 	EXPECT_NE(blender, gltf) << "a schema of its own";
-	EXPECT_EQ(reflect::CTypeRegistry::Get().Get(blender->Type)->Base, gltf->Type) << "frt.GltfSettings is its reflected base";
+	EXPECT_EQ(reflect::CTypeRegistry::Get().Get(blender->Type)->Base, gltf->Type)
+		<< "frt.GltfSettings is its reflected base";
 }
 
 
@@ -790,7 +853,8 @@ TEST(SharedTypesTest, FlagEnumsCombineAndTest)
 	EXPECT_FALSE(HasAllFlags(flags, EDepFlags::Build | EDepFlags::Hard));
 	EXPECT_FALSE(HasAnyFlags(flags, EDepFlags::Hard | EDepFlags::Unresolved));
 	EXPECT_FALSE(HasAnyFlags(flags, EDepFlags {}));
-	EXPECT_EQ(static_cast<uint16>(flags & ~EDepFlags::Path), static_cast<uint16>(EDepFlags::Build | EDepFlags::Declared));
+	EXPECT_EQ(
+		static_cast<uint16>(flags & ~EDepFlags::Path), static_cast<uint16>(EDepFlags::Build | EDepFlags::Declared));
 
 	ERecordFlags record {};
 	record |= ERecordFlags::Primary;
@@ -862,7 +926,8 @@ TEST(SharedTypesTest, RecordIdsAndTagValuesHaveUsefulDefaults)
 	delta.FileUpserts.push_back(SFileUpsert { "/Project/Rock.png" });
 	EXPECT_FALSE(delta.IsEmpty());
 	EXPECT_EQ(SMountUpsert().Id, InvalidMountId);
-	EXPECT_FALSE(delta.FileUpserts[0].Meta.has_value()) << "keeps the stored meta columns; a new row starts PendingMeta";
+	EXPECT_FALSE(delta.FileUpserts[0].Meta.has_value())
+		<< "keeps the stored meta columns; a new row starts PendingMeta";
 	EXPECT_EQ(SFileMetaState().State, EMetaState::PendingMeta);
 	EXPECT_EQ(delta.FileUpserts[0].Class, EFileClass::Unclaimed);
 	EXPECT_FALSE(delta.FileUpserts[0].ContentHash.has_value());
@@ -910,6 +975,7 @@ void ExpectNamesRoundTrip (bool bFlags, size_t ExpectedCount)
 	}
 }
 }
+
 
 TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 {
@@ -1002,14 +1068,17 @@ TEST(SharedTypesTest, AnImportersExternalToolIsItsRowsOrTheSeamsForItsScope)
 		EXPECT_EQ(GetExternalTool(importer), FStringView(row->ExternalTool)) << importer.Name.GetData();
 	}
 	EXPECT_TRUE(GetExternalTool(*FindImporter("Model.Gltf")).IsEmpty());
-	EXPECT_EQ(GetExternalTool(*FindImporter("Model.Blender")), FStringView("Blender")) << "its row names Blender (M9c piece M)";
-	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Blender")), "Translate:Model.Blender") << "its one Translate step (decision 25)";
+	EXPECT_EQ(GetExternalTool(*FindImporter("Model.Blender")), FStringView("Blender"))
+		<< "its row names Blender (M9c piece M)";
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Blender")), "Translate:Model.Blender")
+		<< "its one Translate step (decision 25)";
 
 #if FRT_WITH_DEV_TOOLS
 	static constexpr SImporterDesc game { "Test.ToolTranslated", {}, SGuid {}, EAssetTypeIndex::Raw, {}, true };
 	EXPECT_TRUE(GetExternalTool(game).IsEmpty());
 	{
-		const CScopedTranslateRowForTest seam("test.tooltranslated", "Translate:Test.Tool", SBuilderKeyVersion {}, "FakeTool");
+		const CScopedTranslateRowForTest seam(
+			"test.tooltranslated", "Translate:Test.Tool", SBuilderKeyVersion {}, "FakeTool");
 		EXPECT_EQ(GetExternalTool(game), FStringView("FakeTool")) << "the importer's name under the fold";
 		EXPECT_EQ(GetTranslateBuilder(game), "Translate:Test.Tool");
 		EXPECT_TRUE(GetExternalTool(*FindImporter("Model.Gltf")).IsEmpty()) << "the seam names one importer";

@@ -237,7 +237,10 @@ TEST(PsdImporterTest, APsdRewrittenBetweenAnalyzesReadsGivesBSourceChanged)
 		int64 Height;
 	} cases[] = {
 		{ "rewritten at the same length", rewritten, 20, 48 },
-		{ "cut after the compression field", std::vector<uint8>(bytes.begin(), bytes.begin() + static_cast<ptrdiff_t>(info.CompositeOffset + 2u)), 40, 24 },
+		{
+			"cut after the compression field",
+			std::vector<uint8>(bytes.begin(), bytes.begin() + static_cast<ptrdiff_t>(info.CompositeOffset + 2u)), 40, 24
+		},
 	};
 	for (const auto& c : cases)
 	{
@@ -245,7 +248,8 @@ TEST(PsdImporterTest, APsdRewrittenBetweenAnalyzesReadsGivesBSourceChanged)
 		tree.WriteBinary("Шар.psd", bytes);
 		// The first version an hour old, so the rewrite's write time differs whatever the file system clock's tick.
 		std::error_code ec;
-		std::filesystem::last_write_time(tree.File("Шар.psd"), std::filesystem::file_time_type::clock::now() - std::chrono::hours(1), ec);
+		std::filesystem::last_write_time(
+			tree.File("Шар.psd"), std::filesystem::file_time_type::clock::now() - std::chrono::hours(1), ec);
 		ASSERT_FALSE(ec) << ec.message();
 		GPsdRewrite = c.Rewrite;
 		GPsdRewritten = false;
@@ -265,6 +269,7 @@ TEST(PsdImporterTest, APsdRewrittenBetweenAnalyzesReadsGivesBSourceChanged)
 #endif
 }
 
+
 namespace
 {
 // The effective settings and Analyze of /Project/T/<File> under a project rule file Rules (the engine's presets as
@@ -275,10 +280,17 @@ struct SResolved
 	SAnalyzeResult Result;
 };
 
-SResolved ResolveAndAnalyze (FStringView Name, FStringView File, std::span<const uint8> Bytes, FStringView Rules, FStringView Meta)
+
+SResolved ResolveAndAnalyze (
+	FStringView Name,
+	FStringView File,
+	std::span<const uint8> Bytes,
+	FStringView Rules,
+	FStringView Meta)
 {
 	const test::rules::CRulesTree tree(Name);
-	tree.WriteEngineRules("FormatVersion: 1\nPresets:\n  Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }\n"
+	tree.WriteEngineRules(
+		"FormatVersion: 1\nPresets:\n  Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }\n"
 		"  Texture/Normal: { ColorSpace: Normal, Mips: Box, Compression: None }\nRules:\n"
 		"  - { Match: \"**/*.{png,jpg,jpeg,tga,bmp,psd,kra,ora}\", Preset: Texture/Color }\n");
 	tree.WriteProjectRules(Rules);
@@ -319,17 +331,21 @@ SResolved ResolveAndAnalyze (FStringView Name, FStringView File, std::span<const
 }
 }
 
+
 // Decision 12: Texture's settings, presets and variants apply to a `.psd` as to a `.png`.
 TEST(PsdImporterTest, ThePresetsAndVariantsApplyAsToAPng)
 {
 	const std::vector<uint8> psd = test::MakePsd(Spec(3u, 8u, 4u, -1));
-	const SResolved normal = ResolveAndAnalyze("Psd preset", "Rock_n.psd", psd,
-		"FormatVersion: 1\nRules:\n  - { Match: \"*_n.*\", Preset: Texture/Normal }\n", "");
+	const SResolved normal = ResolveAndAnalyze(
+		"Psd preset", "Rock_n.psd", psd, "FormatVersion: 1\nRules:\n  - { Match: \"*_n.*\", Preset: Texture/Normal }\n",
+		"");
 	EXPECT_EQ(normal.Settings.Importer, FindImporter("Texture.Psd"));
-	EXPECT_EQ(FindSettingValue(normal.Settings.Settings, "ColorSpace"), "Normal") << "Rock_n.psd matches *_n.* like Rock_n.png";
+	EXPECT_EQ(FindSettingValue(normal.Settings.Settings, "ColorSpace"), "Normal")
+		<< "Rock_n.psd matches *_n.* like Rock_n.png";
 	EXPECT_EQ(normal.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(normal.Result).CStr();
 
-	const SResolved variants = ResolveAndAnalyze("Psd variants", "Rock.psd", psd, "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
+	const SResolved variants = ResolveAndAnalyze(
+		"Psd variants", "Rock.psd", psd, "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
 	ASSERT_EQ(variants.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(variants.Result).CStr();
 	EXPECT_EQ(FindSettingValue(variants.Settings.Settings, "ColorSpace"), "Srgb");
 	ASSERT_EQ(variants.Result.SubEntries.size(), 2u);
@@ -345,7 +361,8 @@ TEST(PsdImporterTest, ThePresetsAndVariantsApplyAsToAPng)
 	EXPECT_EQ(builds[1].SubId, MakeSubId("variant:Linear"));
 	EXPECT_EQ(builds[2].SubId, MakeSubId("variant:Normal"));
 
-	const SResolved bad = ResolveAndAnalyze("Psd bad variant", "Rock.psd", psd, "FormatVersion: 1\n", "Settings:\n  Variants: Purple\n");
+	const SResolved bad =
+		ResolveAndAnalyze("Psd bad variant", "Rock.psd", psd, "FormatVersion: 1\n", "Settings:\n  Variants: Purple\n");
 	EXPECT_EQ(bad.Result.Status, EImportStatus::AnalyzeFailed);
 	ASSERT_EQ(bad.Result.Diagnostics.size(), 1u) << DescribeDiagnostics(bad.Result).CStr();
 	EXPECT_EQ(bad.Result.Diagnostics[0].FieldPath, "Settings.Variants");
@@ -356,19 +373,23 @@ TEST(PsdImporterTest, ThePresetsAndVariantsApplyAsToAPng)
 // same tags (a saved alpha channel is no transparency, where stb's header reader said 4 channels) and the same IMP011.
 TEST(PsdImporterTest, PsdBytesTheTextureImporterGetsAreReadAsTexturePsdReadsThem)
 {
-	const SResolved pinned = ResolveAndAnalyze("Psd pinned", "Rock.psd", test::MakePsd(Spec(3u, 8u, 4u, 1)),
+	const SResolved pinned = ResolveAndAnalyze(
+		"Psd pinned", "Rock.psd", test::MakePsd(Spec(3u, 8u, 4u, 1)),
 		"FormatVersion: 1\nRules:\n  - { Match: \"*.psd\", Importer: Texture }\n", "");
 	EXPECT_EQ(pinned.Settings.Importer, FindImporter("Texture"));
 	ExpectTags(pinned.Result, 40, 24, 3, false);
 
-	const SResolved misnamed = ResolveAndAnalyze("Psd misnamed", "Rock.png", test::MakePsd(Spec(3u, 8u, 4u, -1)), "FormatVersion: 1\n", "");
+	const SResolved misnamed =
+		ResolveAndAnalyze("Psd misnamed", "Rock.png", test::MakePsd(Spec(3u, 8u, 4u, -1)), "FormatVersion: 1\n", "");
 	EXPECT_EQ(misnamed.Settings.Importer, FindImporter("Texture"));
 	ExpectTags(misnamed.Result, 40, 24, 4, true);
 
-	const SResolved cmyk = ResolveAndAnalyze("Psd pinned CMYK", "Rock.psd", test::MakePsd(Spec(4u, 8u, 4u, 0)),
+	const SResolved cmyk = ResolveAndAnalyze(
+		"Psd pinned CMYK", "Rock.psd", test::MakePsd(Spec(4u, 8u, 4u, 0)),
 		"FormatVersion: 1\nRules:\n  - { Match: \"*.psd\", Importer: Texture }\n", "");
 	EXPECT_EQ(cmyk.Result.Status, EImportStatus::AnalyzeFailed);
 	ASSERT_EQ(cmyk.Result.Diagnostics.size(), 1u) << DescribeDiagnostics(cmyk.Result).CStr();
 	EXPECT_EQ(cmyk.Result.Diagnostics[0].Code, Imp011);
-	EXPECT_TRUE(cmyk.Result.Diagnostics[0].Message.Contains("convert to RGB")) << cmyk.Result.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(cmyk.Result.Diagnostics[0].Message.Contains("convert to RGB"))
+		<< cmyk.Result.Diagnostics[0].Message.CStr();
 }

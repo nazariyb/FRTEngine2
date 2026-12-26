@@ -90,6 +90,7 @@ namespace frt::assets
 {
 struct SToolHello;
 
+
 // What one process of a tool starts with (the bridge fills it; the tool's SToolBridgeDesc turns it into its command line
 // and environment).
 struct SToolLaunch
@@ -100,23 +101,25 @@ struct SToolLaunch
 	std::filesystem::path ProcessDir;   // <DdcRoot>/Tmp/Tools/<host pid>-<host start, hex>/p<n>
 };
 
+
 // A tool's facts, for its bridge (decision 14): Blender's are BlenderTool.cpp's.
 struct SToolBridgeDesc
 {
-	SExternalToolInfo Info;                     // the code list's entry: its Name starts every reason
-	SGuid BridgeVersion;                        // decision 23: in every identity the bridge reports
-	FStringView PipeTag;                        // "blender": the pipe's name part
-	std::filesystem::path Script;               // absolute; hashed right before each spawn (SToolIdentity::ScriptHash)
+	SExternalToolInfo Info;         // the code list's entry: its Name starts every reason
+	SGuid BridgeVersion;            // decision 23: in every identity the bridge reports
+	FStringView PipeTag;            // "blender": the pipe's name part
+	std::filesystem::path Script;   // absolute; hashed right before each spawn (SToolIdentity::ScriptHash)
 	// The process's arguments after its executable (a test's PrependArguments come before them).
-	std::vector<FString> (*MakeArguments) (const SToolLaunch& Launch) = nullptr;
+	std::vector<FString> (*MakeArguments)(const SToolLaunch& Launch) = nullptr;
 	// The environment: this process's minus UnsetEnvironment (an entry ending in '*' is a prefix), plus MakeEnvironment's;
 	// the OS's temporary-directory variables point at <ProcessDir>/temp.
 	std::vector<FString> UnsetEnvironment;
-	std::vector<std::pair<FString, FString>> (*MakeEnvironment) (const SToolLaunch& Launch) = nullptr;
+	std::vector<std::pair<FString, FString>> (*MakeEnvironment)(const SToolLaunch& Launch) = nullptr;
 	// The identity's version string from a hello (SToolIdentity::Version); false refuses the process - a start failure -
 	// with OutReason saying why ("its glTF exporter lacks export_keep_originals", "it is Blender 4.1, older than 4.2").
-	bool (*ReadHello) (const SToolHello& Hello, FString& OutVersion, FString& OutReason) = nullptr;
+	bool (*ReadHello)(const SToolHello& Hello, FString& OutVersion, FString& OutReason) = nullptr;
 };
+
 
 // Where and how the bridge runs its processes now: the tool's locate sets it (CBlenderTool).
 struct SToolBridgeConfig
@@ -132,6 +135,7 @@ struct SToolBridgeConfig
 	[[nodiscard]] bool operator== (const SToolBridgeConfig&) const = default;
 };
 
+
 /**
  * [Tools] ToolIdleExitSec and ToolTimeoutSec as every host reads them (the asset stage's tool settings, AssetTool's
  * ConfigureTools): 0 - which would mean at once, not never: every export killed as a hang, every process closed when it
@@ -139,6 +143,7 @@ struct SToolBridgeConfig
  * setting and its default, and the default (SToolSettings': 300 and 600 s) is used.
  */
 FRT_CORE_API void ValidateToolTimeSettings (SToolSettings& Settings);
+
 
 class FRT_CORE_API CToolBridge
 {
@@ -199,6 +204,7 @@ private:
 	std::shared_ptr<SImpl> Impl;   // shared with the bridge's threads, which a destructor without Shutdown detaches
 };
 
+
 #if FRT_WITH_DEV_TOOLS
 /**
  * Tests only (dev builds; M9c [69]): deterministic points inside every bridge of this process, and the shortened waits.
@@ -221,13 +227,15 @@ struct SToolBridgeTestHooks
 {
 	uint32 ExitWaitMs = 10000u;
 	uint32 StartWaitMs = 60000u;
-	std::function<void (uint32 ProcessId, FStringView PipeName)> OnSpawned;
-	std::function<void ()> OnIdleClose;
-	std::function<void ()> OnRunEntered;
-	std::function<void (uint32 ProcessId)> OnBeforeSend;
-	std::function<void (uint32 ProcessId)> OnReplied;
-	std::function<std::unique_ptr<platform::IToolProcess> (std::unique_ptr<platform::IToolProcess> Process)> WrapProcess;
+	std::function<void(uint32 ProcessId, FStringView PipeName)> OnSpawned;
+	std::function<void()> OnIdleClose;
+	std::function<void()> OnRunEntered;
+	std::function<void(uint32 ProcessId)> OnBeforeSend;
+	std::function<void(uint32 ProcessId)> OnReplied;
+	std::function<std::unique_ptr<platform::IToolProcess>(std::unique_ptr<platform::IToolProcess> Process)> WrapProcess;
 };
+
+
 // Sets every bridge's hooks; CExternalTools::ResetForTest gives the defaults back.
 FRT_CORE_API void SetToolBridgeTestHooks (SToolBridgeTestHooks Hooks);
 FRT_CORE_API void ResetToolBridgeTestHooks ();

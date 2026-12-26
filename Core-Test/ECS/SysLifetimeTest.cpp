@@ -9,6 +9,7 @@
 
 using namespace frt;
 
+
 namespace
 {
 /** One frame: run the system, then apply whatever it queued. */
@@ -185,7 +186,7 @@ TEST(SysLifetime, ExpiryRunsHierarchyFixups)
 	Sys_Lifetime system(world, commands);
 	CHierarchy& hierarchy = world.GetHierarchy();
 
-	const EntityId root  = world.Spawn();
+	const EntityId root = world.Spawn();
 	const EntityId child = SpawnWithLifetime(world, Real(0.5));
 	const EntityId grand = world.Spawn();
 

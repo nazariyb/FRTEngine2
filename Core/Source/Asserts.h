@@ -16,7 +16,7 @@
  * want them in Release deliberately.
  */
 #ifndef FRT_ASSERTIONS_ENABLED
-	#define FRT_ASSERTIONS_ENABLED (!FRT_BUILD_RELEASE)
+#define FRT_ASSERTIONS_ENABLED (!FRT_BUILD_RELEASE)
 #endif
 
 // Kept for source compatibility with the old spelling.
@@ -27,7 +27,8 @@
 
 // Declared by hand rather than including Windows.h: Asserts.h is pulled in by Core.h and
 // so by very nearly every translation unit.
-extern "C" __declspec(dllimport) void __stdcall OutputDebugStringA(const char* lpOutputString);
+extern "C" __declspec(dllimport) void __stdcall OutputDebugStringA (const char* lpOutputString);
+
 
 namespace frt::asserts
 {
@@ -44,8 +45,7 @@ namespace frt::asserts
 inline void ReportFailure (const char* InExpression, const char* InFile, int InLine)
 {
 	char message[1024];
-	std::snprintf(message, sizeof(message),
-		"ASSERT FAILED: %s\n  at %s:%d\n", InExpression, InFile, InLine);
+	std::snprintf(message, sizeof(message), "ASSERT FAILED: %s\n  at %s:%d\n", InExpression, InFile, InLine);
 
 	std::fputs(message, stderr);
 	std::fflush(stderr);
@@ -53,6 +53,7 @@ inline void ReportFailure (const char* InExpression, const char* InFile, int InL
 	OutputDebugStringA(message);
 }
 }
+
 
 // Deliberately an if/else rather than do/while(false): several call sites omit the
 // trailing semicolon (Renderer.cpp among them), and this form tolerates that. The usual

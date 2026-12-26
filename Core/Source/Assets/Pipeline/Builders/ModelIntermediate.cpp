@@ -15,6 +15,7 @@ namespace frt::assets
 {
 static_assert(sizeof(graphics::SVertex) == 72u, "the intermediate's vertex record is graphics::SVertex, 18 floats");
 
+
 namespace
 {
 constexpr uint8 Magic[4] = { 'F', 'R', 'M', 'I' };
@@ -37,16 +38,20 @@ void AppendFloat (std::vector<uint8>& Out, float Value)
 void AppendText (std::vector<uint8>& Out, FStringView Text)
 {
 	AppendCookedLe(Out, Text.Len(), 4u);
-	Out.insert(Out.end(), reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+	Out.insert(
+		Out.end(), reinterpret_cast<const uint8*>(Text.GetData()),
+		reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
 	PadCooked(Out, 4u);
 }
 
 // The floats of Vertex in the intermediate's order.
 void GetVertexFloats (const graphics::SVertex& Vertex, float (&Out)[VertexFloats]) noexcept
 {
-	const float values[VertexFloats] = { Vertex.Position.x, Vertex.Position.y, Vertex.Position.z, Vertex.Uv.x, Vertex.Uv.y, Vertex.Normal.x,
-		Vertex.Normal.y, Vertex.Normal.z, Vertex.Tangent.x, Vertex.Tangent.y, Vertex.Tangent.z, Vertex.Bitangent.x, Vertex.Bitangent.y,
-		Vertex.Bitangent.z, Vertex.Color.x, Vertex.Color.y, Vertex.Color.z, Vertex.Color.w };
+	const float values[VertexFloats] = {
+		Vertex.Position.x, Vertex.Position.y, Vertex.Position.z, Vertex.Uv.x, Vertex.Uv.y, Vertex.Normal.x,
+		Vertex.Normal.y, Vertex.Normal.z, Vertex.Tangent.x, Vertex.Tangent.y, Vertex.Tangent.z, Vertex.Bitangent.x,
+		Vertex.Bitangent.y, Vertex.Bitangent.z, Vertex.Color.x, Vertex.Color.y, Vertex.Color.z, Vertex.Color.w
+	};
 	std::copy(std::begin(values), std::end(values), std::begin(Out));
 }
 
@@ -64,23 +69,31 @@ void GetVertexFloats (const graphics::SVertex& Vertex, float (&Out)[VertexFloats
 // A stored slot's label: empty (the file's main asset), or an `image:` label of a slot that names a file (decision 47).
 [[nodiscard]] bool IsSlotLabel (FStringView Label, FStringView Path) noexcept
 {
-	return Label.IsEmpty() || (!Path.IsEmpty() && Label.StartsWith(ImageLabelPrefix) && Label.Len() > ImageLabelPrefix.Len());
+	return Label.IsEmpty()
+		|| (!Path.IsEmpty() && Label.StartsWith(ImageLabelPrefix) && Label.Len() > ImageLabelPrefix.Len());
 }
 
 // Why the materials or sections cannot be stored or read, or empty.
-FString CheckContent (uint32 VertexCount, uint32 IndexCount, std::span<const SModelSection> Sections, std::span<const SModelMaterial> Materials)
+FString CheckContent (
+	uint32 VertexCount,
+	uint32 IndexCount,
+	std::span<const SModelSection> Sections,
+	std::span<const SModelMaterial> Materials)
 {
 	for (size_t i = 0u; i < Sections.size(); ++i)
 	{
 		const SModelSection& section = Sections[i];
 		if (section.IndexOffset > IndexCount || section.IndexCount > IndexCount - section.IndexOffset)
 		{
-			return FString::Format("section {}'s indices [{}, +{}) lie outside the {} indices", i, section.IndexOffset, section.IndexCount, IndexCount);
+			return FString::Format(
+				"section {}'s indices [{}, +{}) lie outside the {} indices", i, section.IndexOffset, section.IndexCount,
+				IndexCount);
 		}
 		if (section.VertexOffset > VertexCount || section.VertexCount > VertexCount - section.VertexOffset)
 		{
-			return FString::Format("section {}'s vertices [{}, +{}) lie outside the {} vertices", i, section.VertexOffset, section.VertexCount,
-				VertexCount);
+			return FString::Format(
+				"section {}'s vertices [{}, +{}) lie outside the {} vertices", i, section.VertexOffset,
+				section.VertexCount, VertexCount);
 		}
 		if (section.MaterialIndex >= Materials.size())
 		{
@@ -102,25 +115,31 @@ FString CheckContent (uint32 VertexCount, uint32 IndexCount, std::span<const SMo
 		{
 			if (!IsMountPathOrEmpty(material.SlotMountPaths[slot]))
 			{
-				return FString::Format("material {}'s slot {} names '{}', no mount path", i, slot, material.SlotMountPaths[slot]);
+				return FString::Format(
+					"material {}'s slot {} names '{}', no mount path", i, slot, material.SlotMountPaths[slot]);
 			}
 			if (!IsSlotLabel(material.SlotLabels[slot], material.SlotMountPaths[slot]))
 			{
-				return FString::Format("material {}'s slot {} names the label '{}' of '{}', no image: label of a file", i, slot, material.SlotLabels[slot],
-					material.SlotMountPaths[slot]);
+				return FString::Format(
+					"material {}'s slot {} names the label '{}' of '{}', no image: label of a file", i, slot,
+					material.SlotLabels[slot], material.SlotMountPaths[slot]);
 			}
 		}
 	}
 	return FString();
 }
 
+
 // A cursor over the value: every read checks its range and fails the cursor once.
 class CReader
 {
 public:
-	explicit CReader (std::span<const uint8> InBytes) noexcept : Bytes(InBytes) {}
+	explicit CReader (std::span<const uint8> InBytes) noexcept
+		: Bytes(InBytes)
+	{}
 
 	[[nodiscard]] bool Has (uint64 Count) const noexcept { return bOk && Count <= Bytes.size() - At; }
+
 	uint64 Read (uint32 Size) noexcept
 	{
 		if (!Has(Size))
@@ -132,7 +151,9 @@ public:
 		At += Size;
 		return value;
 	}
+
 	float ReadFloat () noexcept { return std::bit_cast<float>(static_cast<uint32>(Read(4u))); }
+
 	std::span<const uint8> Take (uint64 Count) noexcept
 	{
 		if (!Has(Count))
@@ -144,6 +165,7 @@ public:
 		At += Count;
 		return span;
 	}
+
 	// A length-prefixed text and its zero padding to 4; false (the cursor failed) when it does not fit or the padding is
 	// not zero.
 	bool ReadText (FString& Out) noexcept
@@ -197,21 +219,24 @@ bool SModelMaterial::IsStoredEqual (const SModelMaterial& Other) const noexcept
 			return false;
 		}
 	}
-	return Label == Other.Label && GltfIndex == Other.GltfIndex && bits(Metallic) == bits(Other.Metallic) && bits(Roughness) == bits(Other.Roughness)
-		&& bits(EmissiveIntensity) == bits(Other.EmissiveIntensity) && AlphaMode == Other.AlphaMode && bits(AlphaCutoff) == bits(Other.AlphaCutoff)
-		&& bDoubleSided == Other.bDoubleSided && bits(SpecularFactor) == bits(Other.SpecularFactor) && bits(Ior) == bits(Other.Ior)
-		&& bits(Transmission) == bits(Other.Transmission);
+	return Label == Other.Label && GltfIndex == Other.GltfIndex && bits(Metallic) == bits(Other.Metallic)
+		&& bits(Roughness) == bits(Other.Roughness) && bits(EmissiveIntensity) == bits(Other.EmissiveIntensity)
+		&& AlphaMode == Other.AlphaMode && bits(AlphaCutoff) == bits(Other.AlphaCutoff)
+		&& bDoubleSided == Other.bDoubleSided && bits(SpecularFactor) == bits(Other.SpecularFactor)
+		&& bits(Ior) == bits(Other.Ior) && bits(Transmission) == bits(Other.Transmission);
 }
 
 void SModelIntermediate::ReadVertices (std::vector<graphics::SVertex>& Out) const
 {
 	Out.resize(VertexCount);
-	for (uint32 v = 0u; v < VertexCount && (static_cast<uint64>(v) + 1u) * sizeof(graphics::SVertex) <= VertexBytes.size(); ++v)
+	for (uint32 v = 0u;
+		v < VertexCount && (static_cast<uint64>(v) + 1u) * sizeof(graphics::SVertex) <= VertexBytes.size(); ++v)
 	{
 		float values[VertexFloats];
 		for (uint32 f = 0u; f < VertexFloats; ++f)
 		{
-			values[f] = std::bit_cast<float>(static_cast<uint32>(ReadCookedLe(VertexBytes, static_cast<uint64>(v) * sizeof(graphics::SVertex) + 4u * f, 4u)));
+			values[f] = std::bit_cast<float>(static_cast<uint32>(
+				ReadCookedLe(VertexBytes, static_cast<uint64>(v) * sizeof(graphics::SVertex) + 4u * f, 4u)));
 		}
 		graphics::SVertex& vertex = Out[v];
 		vertex.Position = Vector3f(values[0], values[1], values[2]);
@@ -232,8 +257,14 @@ void SModelIntermediate::ReadIndices (std::vector<uint32>& Out) const
 	}
 }
 
-bool WriteModelIntermediate (const SModelSettingsEcho& Settings, std::span<const graphics::SVertex> Vertices, std::span<const uint32> Indices,
-	std::span<const SModelSection> Sections, std::span<const SModelMaterial> Materials, std::vector<uint8>& Out, FString* OutError)
+bool WriteModelIntermediate (
+	const SModelSettingsEcho& Settings,
+	std::span<const graphics::SVertex> Vertices,
+	std::span<const uint32> Indices,
+	std::span<const SModelSection> Sections,
+	std::span<const SModelMaterial> Materials,
+	std::vector<uint8>& Out,
+	FString* OutError)
 {
 	const auto fail = [OutError] (FString Message)
 	{
@@ -243,7 +274,8 @@ bool WriteModelIntermediate (const SModelSettingsEcho& Settings, std::span<const
 		}
 		return false;
 	};
-	if (Vertices.size() > 0xFFFFFFFFu || Indices.size() > 0xFFFFFFFFu || Sections.size() > 0xFFFFFFFFu || Materials.size() > 0xFFFFFFFFu)
+	if (Vertices.size() > 0xFFFFFFFFu || Indices.size() > 0xFFFFFFFFu || Sections.size() > 0xFFFFFFFFu
+		|| Materials.size() > 0xFFFFFFFFu)
 	{
 		return fail(FString("a count does not fit 32 bits"));
 	}
@@ -251,13 +283,15 @@ bool WriteModelIntermediate (const SModelSettingsEcho& Settings, std::span<const
 	{
 		return fail(FString("the settings echo holds a value no setting has"));
 	}
-	if (const FString problem = CheckContent(static_cast<uint32>(Vertices.size()), static_cast<uint32>(Indices.size()), Sections, Materials);
+	if (const FString problem = CheckContent(
+			static_cast<uint32>(Vertices.size()), static_cast<uint32>(Indices.size()), Sections, Materials);
 		!problem.IsEmpty())
 	{
 		return fail(problem);
 	}
 	std::vector<uint8> value;
-	value.reserve(ModelIntermediateHeaderBytes + Vertices.size() * sizeof(graphics::SVertex) + Indices.size() * 4u
+	value.reserve(
+		ModelIntermediateHeaderBytes + Vertices.size() * sizeof(graphics::SVertex) + Indices.size() * 4u
 		+ Sections.size() * ModelIntermediateSectionBytes + Materials.size() * 256u);
 	value.insert(value.end(), std::begin(Magic), std::end(Magic));
 	AppendCookedLe(value, ModelIntermediateVersion, 4u);
@@ -328,7 +362,11 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 	Out = SModelIntermediate {};
 	if (Value.size() < ModelIntermediateHeaderBytes)
 	{
-		return Fail(Error, FString::Format("the intermediate has {} bytes, fewer than its {}-byte header", Value.size(), ModelIntermediateHeaderBytes));
+		return Fail(
+			Error,
+			FString::Format(
+				"the intermediate has {} bytes, fewer than its {}-byte header", Value.size(),
+				ModelIntermediateHeaderBytes));
 	}
 	if (std::memcmp(Value.data(), Magic, sizeof(Magic)) != 0)
 	{
@@ -339,7 +377,8 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 	const uint64 version = reader.Read(4u);
 	if (version != ModelIntermediateVersion)
 	{
-		return Fail(Error, FString::Format("intermediate version {}, this build reads {}", version, ModelIntermediateVersion));
+		return Fail(
+			Error, FString::Format("intermediate version {}, this build reads {}", version, ModelIntermediateVersion));
 	}
 	SModelIntermediate intermediate;
 	intermediate.VertexCount = static_cast<uint32>(reader.Read(4u));
@@ -348,9 +387,13 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 	const uint32 materialCount = static_cast<uint32>(reader.Read(4u));
 	const uint64 hierarchy = reader.Read(1u);
 	const uint64 tangents = reader.Read(1u);
-	if (hierarchy > static_cast<uint8>(EModelHierarchy::Preserve) || tangents > static_cast<uint8>(EModelTangents::Import))
+	if (hierarchy > static_cast<uint8>(EModelHierarchy::Preserve)
+		|| tangents > static_cast<uint8>(EModelTangents::Import))
 	{
-		return Fail(Error, FString::Format("the settings echo's Hierarchy {} or Tangents {} is no setting's value", hierarchy, tangents));
+		return Fail(
+			Error,
+			FString::Format(
+				"the settings echo's Hierarchy {} or Tangents {} is no setting's value", hierarchy, tangents));
 	}
 	if (reader.Read(2u) != 0u || reader.Read(4u) != 0u)
 	{
@@ -363,10 +406,14 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 	const uint64 vertexBytes = static_cast<uint64>(intermediate.VertexCount) * sizeof(graphics::SVertex);
 	const uint64 indexBytes = static_cast<uint64>(intermediate.IndexCount) * 4u;
 	const uint64 sectionBytes = static_cast<uint64>(sectionCount) * ModelIntermediateSectionBytes;
-	if (!reader.Has(vertexBytes) || !reader.Has(vertexBytes + indexBytes) || !reader.Has(vertexBytes + indexBytes + sectionBytes))
+	if (!reader.Has(vertexBytes) || !reader.Has(vertexBytes + indexBytes)
+		|| !reader.Has(vertexBytes + indexBytes + sectionBytes))
 	{
-		return Fail(Error, FString::Format("the intermediate has {} bytes, too few for {} vertices, {} indices and {} sections", Value.size(),
-			intermediate.VertexCount, intermediate.IndexCount, sectionCount));
+		return Fail(
+			Error,
+			FString::Format(
+				"the intermediate has {} bytes, too few for {} vertices, {} indices and {} sections", Value.size(),
+				intermediate.VertexCount, intermediate.IndexCount, sectionCount));
 	}
 	intermediate.VertexBytes = reader.Take(vertexBytes);
 	intermediate.IndexBytes = reader.Take(indexBytes);
@@ -385,7 +432,9 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 		SModelMaterial& material = intermediate.Materials.emplace_back();
 		if (!reader.ReadText(material.Label))
 		{
-			return Fail(Error, FString::Format("material {}'s label does not fit the intermediate or its padding is not zero", m));
+			return Fail(
+				Error,
+				FString::Format("material {}'s label does not fit the intermediate or its padding is not zero", m));
 		}
 		material.GltfIndex = static_cast<uint32>(reader.Read(4u));
 		for (float& component : material.BaseColor)
@@ -404,8 +453,11 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 		const uint64 reserved = reader.Read(2u);
 		if (alphaMode > static_cast<uint8>(EModelAlphaMode::Blend) || doubleSided > 1u || reserved != 0u)
 		{
-			return Fail(Error, FString::Format("material {}'s alpha mode {}, double-sided flag {} or reserved bytes are out of range", m, alphaMode,
-				doubleSided));
+			return Fail(
+				Error,
+				FString::Format(
+					"material {}'s alpha mode {}, double-sided flag {} or reserved bytes are out of range", m,
+					alphaMode, doubleSided));
 		}
 		material.AlphaMode = static_cast<EModelAlphaMode>(alphaMode);
 		material.bDoubleSided = doubleSided != 0u;
@@ -417,11 +469,18 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 		{
 			if (!reader.ReadText(material.SlotMountPaths[slot]))
 			{
-				return Fail(Error, FString::Format("material {}'s slot {} does not fit the intermediate or its padding is not zero", m, slot));
+				return Fail(
+					Error,
+					FString::Format(
+						"material {}'s slot {} does not fit the intermediate or its padding is not zero", m, slot));
 			}
 			if (!reader.ReadText(material.SlotLabels[slot]))
 			{
-				return Fail(Error, FString::Format("material {}'s slot {} label does not fit the intermediate or its padding is not zero", m, slot));
+				return Fail(
+					Error,
+					FString::Format(
+						"material {}'s slot {} label does not fit the intermediate or its padding is not zero", m,
+						slot));
 			}
 		}
 		if (!reader.IsOk())
@@ -431,9 +490,12 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 	}
 	if (!reader.IsAtEnd())
 	{
-		return Fail(Error, FString::Format("the intermediate has {} bytes, not the {} its counts give", Value.size(), reader.GetAt()));
+		return Fail(
+			Error,
+			FString::Format("the intermediate has {} bytes, not the {} its counts give", Value.size(), reader.GetAt()));
 	}
-	if (const FString problem = CheckContent(intermediate.VertexCount, intermediate.IndexCount, intermediate.Sections, intermediate.Materials);
+	if (const FString problem = CheckContent(
+			intermediate.VertexCount, intermediate.IndexCount, intermediate.Sections, intermediate.Materials);
 		!problem.IsEmpty())
 	{
 		return Fail(Error, problem);

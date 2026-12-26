@@ -152,7 +152,7 @@ TEST(WorldClone, SimulatingTheCopyLeavesTheSourceUntouched)
 	{
 		copy->Update(1.0f / 60.0f);
 	}
-	source.Update(0.0f); // the edit world is synced, never simulated
+	source.Update(0.0f);   // the edit world is synced, never simulated
 
 	EXPECT_NE(copy->GetEntities()[0]->Transform.GetRotation().y, sourceYaw);
 	EXPECT_EQ(spinner->Transform.GetRotation().y, sourceYaw);

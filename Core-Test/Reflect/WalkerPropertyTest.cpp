@@ -33,9 +33,13 @@ struct alignas(8) SBlob
 	uint8 Bytes[64] {};
 };
 
+
 constexpr FStringLiteral FieldNames[] = { "F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7" };
-constexpr EKind ScalarKinds[] = { EKind::Bool, EKind::Int8, EKind::Int16, EKind::Int32, EKind::Int64, EKind::UInt8,
-	EKind::UInt16, EKind::UInt32, EKind::UInt64, EKind::Float, EKind::Double };
+constexpr EKind ScalarKinds[] = {
+	EKind::Bool, EKind::Int8, EKind::Int16, EKind::Int32, EKind::Int64, EKind::UInt8, EKind::UInt16, EKind::UInt32,
+	EKind::UInt64, EKind::Float, EKind::Double
+};
+
 
 struct SGenerated
 {
@@ -47,10 +51,13 @@ struct SGenerated
 	uint32 FieldCount = 0u;
 };
 
+
 void Generate (SGenerated& G, std::mt19937& Random)
 {
-	for (const STypeDesc* builtin : { &BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc,
-		&UInt8TypeDesc, &UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc })
+	for (const STypeDesc* builtin : {
+		&BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc, &UInt8TypeDesc,
+		&UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc
+	})
 	{
 		(void)G.Registry->RegisterCore(*builtin);
 	}
@@ -95,30 +102,28 @@ void Randomize (const SGenerated& G, SBlob& Blob, std::mt19937_64& Random)
 		uint64 bits = Random();
 		switch (Random() % 4u)
 		{
-		case 0u: bits = 0u; break;
-		case 1u: bits = ~0ull; break;
-		default: break;
+			case 0u: bits = 0u; break;
+			case 1u: bits = ~0ull; break;
+			default: break;
 		}
 		switch (field.Type->Kind)
 		{
-		case EKind::Bool:
-			*reinterpret_cast<bool*>(at) = (bits & 1u) != 0u;
-			break;
-		case EKind::Float:
-		{
-			const float value = std::ldexp(static_cast<float>(static_cast<int32>(bits >> 40u)), static_cast<int32>(bits % 60u) - 40);
-			std::memcpy(at, &value, sizeof(value));
-			break;
-		}
-		case EKind::Double:
-		{
-			const double value = std::ldexp(static_cast<double>(static_cast<int64>(bits >> 11u)), static_cast<int32>(bits % 600u) - 300);
-			std::memcpy(at, &value, sizeof(value));
-			break;
-		}
-		default:
-			std::memcpy(at, &bits, field.Type->Size);
-			break;
+			case EKind::Bool: *reinterpret_cast<bool*>(at) = (bits & 1u) != 0u; break;
+			case EKind::Float:
+			{
+				const float value = std::ldexp(
+					static_cast<float>(static_cast<int32>(bits >> 40u)), static_cast<int32>(bits % 60u) - 40);
+				std::memcpy(at, &value, sizeof(value));
+				break;
+			}
+			case EKind::Double:
+			{
+				const double value = std::ldexp(
+					static_cast<double>(static_cast<int64>(bits >> 11u)), static_cast<int32>(bits % 600u) - 300);
+				std::memcpy(at, &value, sizeof(value));
+				break;
+			}
+			default: std::memcpy(at, &bits, field.Type->Size); break;
 		}
 	}
 }
@@ -130,14 +135,13 @@ std::vector<uint8> Cooked (const SGenerated& G, const SBlob& Blob)
 	return bytes;
 }
 
+
 struct SNoImports final : SCookSink
 {
-	uint32 ImportIndex (assets::SAssetId64, assets::EDepFlags) override
-	{
-		return 0u;
-	}
+	virtual uint32 ImportIndex (assets::SAssetId64, assets::EDepFlags) override { return 0u; }
 };
 }
+
 
 TEST(WalkerPropertyTest, GeneratedDescriptorsRoundTripThroughEveryWalker)
 {
@@ -204,6 +208,7 @@ TEST(WalkerPropertyTest, GeneratedDescriptorsRoundTripThroughEveryWalker)
 		CDataTree againstBaseline;
 		ASSERT_TRUE(WriteTree(g.Type, &other, &original, againstBaseline, options));
 		const HDataNode baselineLayers[] = { tree.GetRoot(), againstBaseline.GetRoot() };
-		EXPECT_TRUE(walktest::SameIgnoringNulls(MergeLayers(g.Type, baselineLayers, options).GetRoot(), otherTree.GetRoot()));
+		EXPECT_TRUE(
+			walktest::SameIgnoringNulls(MergeLayers(g.Type, baselineLayers, options).GetRoot(), otherTree.GetRoot()));
 	}
 }

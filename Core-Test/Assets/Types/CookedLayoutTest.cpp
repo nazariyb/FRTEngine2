@@ -111,7 +111,10 @@ void AppendOracleLe (std::vector<uint8>& Out, uint64 Value, uint32 Bytes)
 
 // The data container (CookedContainer.h's table) written field by field: no bulk, imports at 52, zero bytes to the next
 // multiple of 16 from the chunk's start, the payload.
-void WriteDataChunkOracle (const SCookedDataHeader& Header, std::span<const SCookedImport> Imports, std::span<const uint8> Payload,
+void WriteDataChunkOracle (
+	const SCookedDataHeader& Header,
+	std::span<const SCookedImport> Imports,
+	std::span<const uint8> Payload,
 	std::vector<uint8>& Out)
 {
 	const size_t start = Out.size();
@@ -165,6 +168,7 @@ std::vector<uint8> WriteRawHeaderOracle (uint64 Size)
 	AppendOracleLe(out, Size, 8u);
 	return out;
 }
+
 
 // A texture-shaped container: two imports, three bulk entries, a payload of 21 bytes.
 struct STextureShaped
@@ -238,15 +242,20 @@ TEST(CookedLayoutTest, RawsHeaderReadsAsReadRawHeaderReadsItAndIsWrittenAgainByt
 TEST(CookedLayoutTest, TheDataAndRawWritersWriteTheOraclesBytesForEveryShapeOfHeader)
 {
 	FRT_TEST_MEMORY_POOL();
-	const SCookedImport imports[3] = { SCookedImport { MakeGuid(TextureGuid), 0u }, SCookedImport { SGuid {}, 0x8000000000000001ull },
-		SCookedImport { MakeGuid(OtherTextureGuid), 42u } };
+	const SCookedImport imports[3] = {
+		SCookedImport { MakeGuid(TextureGuid), 0u },
+		SCookedImport { SGuid {}, 0x8000000000000001ull },
+		SCookedImport { MakeGuid(OtherTextureGuid), 42u }
+	};
 	std::vector<uint8> payload(33u);
 	for (uint32 i = 0u; i < payload.size(); ++i)
 	{
 		payload[i] = static_cast<uint8>(0xF0u - i * 7u);
 	}
-	const SCookedDataHeader headers[2] = { SCookedDataHeader {},
-		SCookedDataHeader { 0xBEEFu, 0x0123456789ABCDEFull, 0xFEDCBA9876543210ull, 0x8877665544332211ull } };
+	const SCookedDataHeader headers[2] = {
+		SCookedDataHeader {},
+		SCookedDataHeader { 0xBEEFu, 0x0123456789ABCDEFull, 0xFEDCBA9876543210ull, 0x8877665544332211ull }
+	};
 	uint32 compared = 0u;
 	for (const SCookedDataHeader& header : headers)
 	{
@@ -256,20 +265,25 @@ TEST(CookedLayoutTest, TheDataAndRawWritersWriteTheOraclesBytesForEveryShapeOfHe
 			{
 				for (const uint32 before : { 0u, 5u })   // appended after what Out already holds: padded from the chunk's own start
 				{
-					const std::span<const SCookedImport> table = std::span<const SCookedImport>(imports).first(importCount);
+					const std::span<const SCookedImport> table =
+						std::span<const SCookedImport>(imports).first(importCount);
 					const std::span<const uint8> bytes = std::span<const uint8>(payload).first(payloadBytes);
 					std::vector<uint8> expected(before, 0xEEu);
 					std::vector<uint8> written(before, 0xEEu);
 					WriteDataChunkOracle(header, table, bytes, expected);
 					WriteCookedDataChunk(header, table, bytes, written);
-					ASSERT_EQ(written, expected) << importCount << " imports, " << payloadBytes << " payload bytes after " << before;
+					ASSERT_EQ(written, expected)
+						<< importCount << " imports, " << payloadBytes << " payload bytes after " << before;
 					++compared;
 
 					SCookedDataView view;
 					FString error;
-					ASSERT_TRUE(ReadCookedDataChunk(std::span<const uint8>(written).subspan(before), view, &error)) << error.CStr();
+					ASSERT_TRUE(ReadCookedDataChunk(std::span<const uint8>(written).subspan(before), view, &error))
+						<< error.CStr();
 					ASSERT_EQ(view.ImportCount, importCount);
-					ASSERT_EQ(std::vector<uint8>(view.Payload.begin(), view.Payload.end()), std::vector<uint8>(bytes.begin(), bytes.end()));
+					ASSERT_EQ(
+						std::vector<uint8>(view.Payload.begin(), view.Payload.end()),
+						std::vector<uint8>(bytes.begin(), bytes.end()));
 				}
 			}
 		}
@@ -303,7 +317,8 @@ TEST(CookedLayoutTest, ADataAssetsHeaderWithImportsReadsAsReadCookedDataChunkRea
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 	ExpectDataCodecsAgree(*header, 3u);
 
-	CFakeBuildContext simple("$type: H6Test.Simple\nValue: 3\nText: hi\n", "/Project/Data/Simple.frt", MakeGuid(SelfGuid), types.Simple);
+	CFakeBuildContext simple(
+		"$type: H6Test.Simple\nValue: 3\nText: hi\n", "/Project/Data/Simple.frt", MakeGuid(SelfGuid), types.Simple);
 	const std::optional<std::vector<uint8>> plain = BuildHeader(GetDataAssetBuilder(), simple, NoSettings());
 	ASSERT_TRUE(plain.has_value()) << simple.Describe().CStr();
 	ExpectDataCodecsAgree(*plain, 0u);
@@ -321,7 +336,8 @@ TEST(CookedLayoutTest, ADataTablesHeaderWithInPlaceRowsReadsAsReadCookedDataChun
 		"Rows:\n"
 		"  Light: ~\n"
 		"  Heavy: { bRare: true, Damage: 40, Weight: 3.5, Grade: Epic, Tier: 3, Offset: { X: 1, Y: -2 }, Bias: Low }\n";
-	CFakeBuildContext context(table, "/Project/Data/Ammo.frt", MakeGuid(TableGuid), reflect::core_types::Get().DataTable, types.PodRow);
+	CFakeBuildContext context(
+		table, "/Project/Data/Ammo.frt", MakeGuid(TableGuid), reflect::core_types::Get().DataTable, types.PodRow);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataTableBuilder(), context, NoSettings());
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
 	ExpectDataCodecsAgree(*header, 0u);
@@ -342,7 +358,8 @@ TEST(CookedLayoutTest, AMaterialsHeaderWithTextureImportsReadsAsReadCookedDataCh
 		"albedo: {{ color: [0.5, 0.25, 1, 1], texture: {{ $asset: {}, path: /Project/T/Rock.png }} }}\n"
 		"normal: {{ texture: {{ $asset: {} }} }}\nroughness: 0.5\n",
 		TextureGuid, OtherTextureGuid);
-	CFakeBuildContext context(document.View(), "/Project/Materials/Rock.frt", MakeGuid(SelfGuid),
+	CFakeBuildContext context(
+		document.View(), "/Project/Materials/Rock.frt", MakeGuid(SelfGuid),
 		reflect::CTypeRegistry::Get().Find("frt.Material").Type);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context, NoSettings());
 	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
@@ -354,7 +371,10 @@ TEST(CookedLayoutTest, AMaterialsHeaderWithTextureImportsReadsAsReadCookedDataCh
 // the order it looks - the shared header fields, then the bulk table, then the import table and the payload together.
 TEST(CookedLayoutTest, TheDataReaderRefusesEachHostileHeaderWithItsOwnMessage)
 {
-	const SCookedImport imports[2] = { SCookedImport { MakeGuid(TextureGuid), 0u }, SCookedImport { MakeGuid(OtherTextureGuid), 3u } };
+	const SCookedImport imports[2] = {
+		SCookedImport { MakeGuid(TextureGuid), 0u },
+		SCookedImport { MakeGuid(OtherTextureGuid), 3u }
+	};
 	const std::vector<uint8> payload(20u, 0xA5u);
 	std::vector<uint8> good;
 	WriteDataChunkOracle(SCookedDataHeader { 2u, 7u, 8u, 9u }, imports, payload, good);
@@ -373,18 +393,30 @@ TEST(CookedLayoutTest, TheDataReaderRefusesEachHostileHeaderWithItsOwnMessage)
 		{ "byte order", 8u, 1u, 1u, "the payload is not little endian" },
 		{ "reserved bytes", 11u, 0x80u, 1u, "the header's reserved bytes are not zero" },
 		{ "a bulk entry in a data chunk", 40u, 1u, 4u, "a reflected payload has bulk chunks" },
-		{ "an import count past the end", 12u, 4u, 4u,
-			"the import table (4 entries) or the payload (20 bytes at 112) lies outside the 132-byte chunk" },
-		{ "an import count whose bytes overflow 32 bits", 12u, 0xFFFFFFFFu, 4u,
-			"the import table (4294967295 entries) or the payload (20 bytes at 112) lies outside the 132-byte chunk" },
-		{ "a payload offset past the end", 44u, 0xFFFFFFF0u, 4u,
-			"the import table (2 entries) or the payload (20 bytes at 4294967280) lies outside the 132-byte chunk" },
-		{ "a payload offset in the tables", 44u, 96u, 4u,
-			"the import table (2 entries) or the payload (20 bytes at 96) lies outside the 132-byte chunk" },
-		{ "a payload not at a multiple of 16", 44u, 104u, 4u,
-			"the import table (2 entries) or the payload (20 bytes at 104) lies outside the 132-byte chunk" },
-		{ "a payload size past the end", 48u, 21u, 4u,
-			"the import table (2 entries) or the payload (21 bytes at 112) lies outside the 132-byte chunk" },
+		{
+			"an import count past the end", 12u, 4u, 4u,
+			"the import table (4 entries) or the payload (20 bytes at 112) lies outside the 132-byte chunk"
+		},
+		{
+			"an import count whose bytes overflow 32 bits", 12u, 0xFFFFFFFFu, 4u,
+			"the import table (4294967295 entries) or the payload (20 bytes at 112) lies outside the 132-byte chunk"
+		},
+		{
+			"a payload offset past the end", 44u, 0xFFFFFFF0u, 4u,
+			"the import table (2 entries) or the payload (20 bytes at 4294967280) lies outside the 132-byte chunk"
+		},
+		{
+			"a payload offset in the tables", 44u, 96u, 4u,
+			"the import table (2 entries) or the payload (20 bytes at 96) lies outside the 132-byte chunk"
+		},
+		{
+			"a payload not at a multiple of 16", 44u, 104u, 4u,
+			"the import table (2 entries) or the payload (20 bytes at 104) lies outside the 132-byte chunk"
+		},
+		{
+			"a payload size past the end", 48u, 21u, 4u,
+			"the import table (2 entries) or the payload (21 bytes at 112) lies outside the 132-byte chunk"
+		},
 	};
 	for (const SCase& hostile : cases)
 	{
@@ -426,7 +458,8 @@ TEST(CookedLayoutTest, ATextureShapedHeaderPutsImportsThenBulkThenThePaddedPaylo
 	EXPECT_EQ(ReadCookedLe(bytes, 40u, 4u), 3u);
 	EXPECT_EQ(ReadCookedLe(bytes, 44u, 4u), 160u);
 	EXPECT_EQ(ReadCookedLe(bytes, 48u, 4u), 21u);
-	EXPECT_EQ(ReadCookedLe(bytes, CookedLayoutHeaderBytes + 2u * CookedImportBytes, 2u), 1u) << "the bulk table after the imports";
+	EXPECT_EQ(ReadCookedLe(bytes, CookedLayoutHeaderBytes + 2u * CookedImportBytes, 2u), 1u)
+		<< "the bulk table after the imports";
 	for (uint32 i = tablesEnd; i < 160u; ++i)
 	{
 		EXPECT_EQ(bytes[i], 0u) << "zero padding at " << i;
@@ -482,9 +515,14 @@ TEST(CookedLayoutTest, TheReaderRefusesEachMalformedFieldOnce)
 		{ "payload offset inside the tables", 44u, 140u, 4u, "over its tables" },
 		{ "payload offset past the end", 44u, 1000u, 4u, "lies outside" },
 		{ "payload size", 48u, 1000u, 4u, "lies outside" },
-		{ "a bulk entry naming the Header", CookedLayoutHeaderBytes + 2u * CookedImportBytes, 0u, 2u, "bulk entry 0 names chunk 0" },
-		{ "bulk entries out of order", CookedLayoutHeaderBytes + 2u * CookedImportBytes + CookedBulkEntryBytes, 1u, 2u,
-			"bulk entry 1 names chunk 1, not one after 1" },
+		{
+			"a bulk entry naming the Header", CookedLayoutHeaderBytes + 2u * CookedImportBytes, 0u, 2u,
+			"bulk entry 0 names chunk 0"
+		},
+		{
+			"bulk entries out of order", CookedLayoutHeaderBytes + 2u * CookedImportBytes + CookedBulkEntryBytes, 1u,
+			2u, "bulk entry 1 names chunk 1, not one after 1"
+		},
 	};
 	for (const SCase& malformed : cases)
 	{

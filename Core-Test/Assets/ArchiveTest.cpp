@@ -42,34 +42,37 @@ class CRecordingWriteArchive final : public assets::IWriteArchive
 {
 public:
 	using IWriteArchive::Write;
-	void Write (FStringLiteral, bool V) override { Last = V ? "bool:true" : "bool:false"; }
-	void Write (FStringLiteral, int32 V) override { Last = FString::Format("int32:{}", V); }
-	void Write (FStringLiteral, uint32 V) override { Last = FString::Format("uint32:{}", V); }
-	void Write (FStringLiteral, int64 V) override { Last = FString::Format("int64:{}", V); }
-	void Write (FStringLiteral, uint64 V) override { Last = FString::Format("uint64:{}", V); }
-	void Write (FStringLiteral, float V) override { Last = FString::Format("float:{}", V); }
-	void Write (FStringLiteral, double V) override { Last = FString::Format("double:{}", V); }
-	void Write (FStringLiteral, FStringView V) override { Last = FString::Format("text:{}", V); }
-	void BeginGroup (FStringLiteral) override {}
-	void EndGroup () override {}
-	void BeginArray (FStringLiteral, uint32) override {}
-	void EndArray () override {}
-	void BeginMap (FStringLiteral, uint32) override {}
-	void EndMap () override {}
-	void Key (FStringView) override {}
-	void WriteBlob (FStringLiteral, std::span<const uint8>) override {}
-	void WriteSubtree (FStringLiteral, reflect::HDataNode) override {}
-	void WriteAssetRef (FStringLiteral, const assets::SArchiveRef&) override {}
+	virtual void Write (FStringLiteral, bool V) override { Last = V ? "bool:true" : "bool:false"; }
+	virtual void Write (FStringLiteral, int32 V) override { Last = FString::Format("int32:{}", V); }
+	virtual void Write (FStringLiteral, uint32 V) override { Last = FString::Format("uint32:{}", V); }
+	virtual void Write (FStringLiteral, int64 V) override { Last = FString::Format("int64:{}", V); }
+	virtual void Write (FStringLiteral, uint64 V) override { Last = FString::Format("uint64:{}", V); }
+	virtual void Write (FStringLiteral, float V) override { Last = FString::Format("float:{}", V); }
+	virtual void Write (FStringLiteral, double V) override { Last = FString::Format("double:{}", V); }
+	virtual void Write (FStringLiteral, FStringView V) override { Last = FString::Format("text:{}", V); }
+	virtual void BeginGroup (FStringLiteral) override {}
+	virtual void EndGroup () override {}
+	virtual void BeginArray (FStringLiteral, uint32) override {}
+	virtual void EndArray () override {}
+	virtual void BeginMap (FStringLiteral, uint32) override {}
+	virtual void EndMap () override {}
+	virtual void Key (FStringView) override {}
+	virtual void WriteBlob (FStringLiteral, std::span<const uint8>) override {}
+	virtual void WriteSubtree (FStringLiteral, reflect::HDataNode) override {}
+	virtual void WriteAssetRef (FStringLiteral, const assets::SArchiveRef&) override {}
 
 	FString Last;
 };
+
 
 template <typename TArchive, typename TValue>
 concept CanWrite = requires (TArchive& Ar, TValue Value) { Ar.Write("key", Value); };
 
 // Text a value may spell, and keys a map may have (at namespace scope: literals in a template trip C7595 on 14.38).
-constexpr FStringLiteral ArchiveTexts[] = { "", "plain", "1", "-2.5", "true", "null", "~", " leading", "trailing ", "a: b", "# not a comment",
-	"Матеріал", "line\nbreak", "tab\there", "'single' \"double\"", "{ flow }", "[x]", "*alias", "&anchor", "!tag", "$asset" };
+constexpr FStringLiteral ArchiveTexts[] = {
+	"", "plain", "1", "-2.5", "true", "null", "~", " leading", "trailing ", "a: b", "# not a comment", "Матеріал",
+	"line\nbreak", "tab\there", "'single' \"double\"", "{ flow }", "[x]", "*alias", "&anchor", "!tag", "$asset"
+};
 constexpr FStringLiteral MapKeys[] = { "Single", "Burst", "a: b", "Ключ", "1", "true" };
 
 constexpr FStringLiteral GuidText = "2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50";
@@ -86,7 +89,8 @@ reflect::CDataTree Parse (FStringView Text)
 {
 	reflect::CDataTree tree;
 	SDiagnostic error;
-	EXPECT_TRUE(reflect::ParseYaml(Text, tree, &error)) << error.Line << ":" << error.Column << " " << error.Message.CStr();
+	EXPECT_TRUE(reflect::ParseYaml(Text, tree, &error))
+		<< error.Line << ":" << error.Column << " " << error.Message.CStr();
 	return tree;
 }
 
@@ -103,13 +107,15 @@ FString DescribeDiagnostics (std::span<const SDiagnostic> Diagnostics)
 	FString text;
 	for (const SDiagnostic& diagnostic : Diagnostics)
 	{
-		text.Append(FString::Format("{}:{} [{}] {}\n", diagnostic.Line, diagnostic.Column, diagnostic.FieldPath, diagnostic.Message));
+		text.Append(FString::Format(
+			"{}:{} [{}] {}\n", diagnostic.Line, diagnostic.Column, diagnostic.FieldPath, diagnostic.Message));
 	}
 	return text;
 }
 
 
 // ---- Backends: write with one archive, read the result with its counterpart ----
+
 
 // The tree a CTreeWriteArchive built, read as it is.
 struct STreeBackend
@@ -123,7 +129,8 @@ struct STreeBackend
 		Write(writer);
 		reflect::CDataTree tree;
 		SDiagnostic error;
-		ASSERT_TRUE(writer.Finish(tree, &error)) << error.Message.CStr() << "\n" << DescribeDiagnostics(writer.GetDiagnostics()).CStr();
+		ASSERT_TRUE(writer.Finish(tree, &error)) << error.Message.CStr() << "\n"
+			<< DescribeDiagnostics(writer.GetDiagnostics()).CStr();
 		EXPECT_TRUE(writer.GetDiagnostics().empty()) << DescribeDiagnostics(writer.GetDiagnostics()).CStr();
 
 		reflect::CTreeReadArchive reader(tree.GetRoot());
@@ -132,6 +139,7 @@ struct STreeBackend
 		EXPECT_TRUE(reader.GetFieldPath().IsEmpty());
 	}
 };
+
 
 // The same tree through its canonical bytes and ParseYaml: what a file the engine wrote reads back as.
 struct SCanonicalTextBackend
@@ -145,7 +153,8 @@ struct SCanonicalTextBackend
 		Write(writer);
 		reflect::CDataTree tree;
 		SDiagnostic error;
-		ASSERT_TRUE(writer.Finish(tree, &error)) << error.Message.CStr() << "\n" << DescribeDiagnostics(writer.GetDiagnostics()).CStr();
+		ASSERT_TRUE(writer.Finish(tree, &error)) << error.Message.CStr() << "\n"
+			<< DescribeDiagnostics(writer.GetDiagnostics()).CStr();
 
 		const reflect::CDataTree reparsed = Parse(Emit(tree));
 		reflect::CTreeReadArchive reader(reparsed.GetRoot());
@@ -154,19 +163,18 @@ struct SCanonicalTextBackend
 	}
 };
 
+
 struct SBackendNames
 {
 	template <typename T>
-	static std::string GetName (int)
-	{
-		return T::Name;
-	}
+	static std::string GetName (int) { return T::Name; }
 };
+
 
 template <typename T>
 class ArchiveKinds : public ::testing::Test
-{
-};
+{};
+
 
 using FBackends = ::testing::Types<STreeBackend, SCanonicalTextBackend>;
 TYPED_TEST_SUITE(ArchiveKinds, FBackends, SBackendNames);
@@ -257,354 +265,343 @@ TEST(Archive, EveryNumberTypeReachesItsOwnOverload)
 
 TYPED_TEST(ArchiveKinds, BooleansRoundTrip)
 {
-	TypeParam::RoundTrip(
-		[] (assets::IWriteArchive& Ar)
-		{
-			Ar.Write("Yes", true);
-			Ar.Write("No", false);
-		},
-		[] (assets::IReadArchive& Ar)
-		{
-			bool yes = false;
-			bool no = true;
-			EXPECT_TRUE(Ar.Read("Yes", yes));
-			EXPECT_TRUE(Ar.Read("No", no));
-			EXPECT_TRUE(yes);
-			EXPECT_FALSE(no);
-		});
+	TypeParam::RoundTrip([] (assets::IWriteArchive& Ar)
+	{
+		Ar.Write("Yes", true);
+		Ar.Write("No", false);
+	}, [] (assets::IReadArchive& Ar)
+	{
+		bool yes = false;
+		bool no = true;
+		EXPECT_TRUE(Ar.Read("Yes", yes));
+		EXPECT_TRUE(Ar.Read("No", no));
+		EXPECT_TRUE(yes);
+		EXPECT_FALSE(no);
+	});
 }
 
 TYPED_TEST(ArchiveKinds, Int32AndUInt32RoundTripAtTheirExtremes)
 {
-	TypeParam::RoundTrip(
-		[] (assets::IWriteArchive& Ar)
-		{
-			Ar.Write("Min", std::numeric_limits<int32>::min());
-			Ar.Write("Max", std::numeric_limits<int32>::max());
-			Ar.Write("Zero", int32 { 0 });
-			Ar.Write("UMax", std::numeric_limits<uint32>::max());
-		},
-		[] (assets::IReadArchive& Ar)
-		{
-			int32 min = 0;
-			int32 max = 0;
-			int32 zero = 1;
-			uint32 umax = 0u;
-			EXPECT_TRUE(Ar.Read("Min", min));
-			EXPECT_TRUE(Ar.Read("Max", max));
-			EXPECT_TRUE(Ar.Read("Zero", zero));
-			EXPECT_TRUE(Ar.Read("UMax", umax));
-			EXPECT_EQ(min, std::numeric_limits<int32>::min());
-			EXPECT_EQ(max, std::numeric_limits<int32>::max());
-			EXPECT_EQ(zero, 0);
-			EXPECT_EQ(umax, std::numeric_limits<uint32>::max());
-		});
+	TypeParam::RoundTrip([] (assets::IWriteArchive& Ar)
+	{
+		Ar.Write("Min", std::numeric_limits<int32>::min());
+		Ar.Write("Max", std::numeric_limits<int32>::max());
+		Ar.Write("Zero", int32 { 0 });
+		Ar.Write("UMax", std::numeric_limits<uint32>::max());
+	}, [] (assets::IReadArchive& Ar)
+	{
+		int32 min = 0;
+		int32 max = 0;
+		int32 zero = 1;
+		uint32 umax = 0u;
+		EXPECT_TRUE(Ar.Read("Min", min));
+		EXPECT_TRUE(Ar.Read("Max", max));
+		EXPECT_TRUE(Ar.Read("Zero", zero));
+		EXPECT_TRUE(Ar.Read("UMax", umax));
+		EXPECT_EQ(min, std::numeric_limits<int32>::min());
+		EXPECT_EQ(max, std::numeric_limits<int32>::max());
+		EXPECT_EQ(zero, 0);
+		EXPECT_EQ(umax, std::numeric_limits<uint32>::max());
+	});
 }
 
 TYPED_TEST(ArchiveKinds, Int64AndUInt64RoundTripAtTheirExtremes)
 {
-	TypeParam::RoundTrip(
-		[] (assets::IWriteArchive& Ar)
-		{
-			Ar.Write("Min", std::numeric_limits<int64>::min());
-			Ar.Write("Max", std::numeric_limits<int64>::max());
-			Ar.Write("UMax", std::numeric_limits<uint64>::max());
-			Ar.Write("UHigh", uint64 { 1u } << 63u);
-			Ar.Write("UZero", uint64 { 0u });
-		},
-		[] (assets::IReadArchive& Ar)
-		{
-			int64 min = 0;
-			int64 max = 0;
-			uint64 umax = 0u;
-			uint64 uhigh = 0u;
-			uint64 uzero = 1u;
-			EXPECT_TRUE(Ar.Read("Min", min));
-			EXPECT_TRUE(Ar.Read("Max", max));
-			EXPECT_TRUE(Ar.Read("UMax", umax));
-			EXPECT_TRUE(Ar.Read("UHigh", uhigh));
-			EXPECT_TRUE(Ar.Read("UZero", uzero));
-			EXPECT_EQ(min, std::numeric_limits<int64>::min());
-			EXPECT_EQ(max, std::numeric_limits<int64>::max());
-			EXPECT_EQ(umax, std::numeric_limits<uint64>::max());
-			EXPECT_EQ(uhigh, uint64 { 1u } << 63u);
-			EXPECT_EQ(uzero, 0u);
-		});
+	TypeParam::RoundTrip([] (assets::IWriteArchive& Ar)
+	{
+		Ar.Write("Min", std::numeric_limits<int64>::min());
+		Ar.Write("Max", std::numeric_limits<int64>::max());
+		Ar.Write("UMax", std::numeric_limits<uint64>::max());
+		Ar.Write("UHigh", uint64 { 1u } << 63u);
+		Ar.Write("UZero", uint64 { 0u });
+	}, [] (assets::IReadArchive& Ar)
+	{
+		int64 min = 0;
+		int64 max = 0;
+		uint64 umax = 0u;
+		uint64 uhigh = 0u;
+		uint64 uzero = 1u;
+		EXPECT_TRUE(Ar.Read("Min", min));
+		EXPECT_TRUE(Ar.Read("Max", max));
+		EXPECT_TRUE(Ar.Read("UMax", umax));
+		EXPECT_TRUE(Ar.Read("UHigh", uhigh));
+		EXPECT_TRUE(Ar.Read("UZero", uzero));
+		EXPECT_EQ(min, std::numeric_limits<int64>::min());
+		EXPECT_EQ(max, std::numeric_limits<int64>::max());
+		EXPECT_EQ(umax, std::numeric_limits<uint64>::max());
+		EXPECT_EQ(uhigh, uint64 { 1u } << 63u);
+		EXPECT_EQ(uzero, 0u);
+	});
 }
 
 TYPED_TEST(ArchiveKinds, FloatsRoundTripToTheBit)
 {
-	const float values[] = { 0.1f, -0.0f, 1.0f, std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(),
-		std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity() };
-	TypeParam::RoundTrip(
-		[&] (assets::IWriteArchive& Ar)
+	const float values[] = {
+		0.1f, -0.0f, 1.0f, std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(),
+		std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::infinity(),
+		-std::numeric_limits<float>::infinity()
+	};
+	TypeParam::RoundTrip([&] (assets::IWriteArchive& Ar)
+	{
+		Ar.BeginArray("Values", static_cast<uint32>(std::size(values)));
+		for (const float value : values)
 		{
-			Ar.BeginArray("Values", static_cast<uint32>(std::size(values)));
-			for (const float value : values)
-			{
-				Ar.Write("", value);
-			}
-			Ar.EndArray();
-			Ar.Write("NaN", std::numeric_limits<float>::quiet_NaN());
-		},
-		[&] (assets::IReadArchive& Ar)
+			Ar.Write("", value);
+		}
+		Ar.EndArray();
+		Ar.Write("NaN", std::numeric_limits<float>::quiet_NaN());
+	}, [&] (assets::IReadArchive& Ar)
+	{
+		uint32 count = 0u;
+		ASSERT_TRUE(Ar.BeginArray("Values", count));
+		ASSERT_EQ(count, std::size(values));
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			uint32 count = 0u;
-			ASSERT_TRUE(Ar.BeginArray("Values", count));
-			ASSERT_EQ(count, std::size(values));
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				float value = 12345.0f;
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_TRUE(Ar.Read("", value));
-				EXPECT_EQ(Bits(value), Bits(values[i])) << "item " << i;
-				Ar.EndItem();
-			}
-			Ar.EndArray();
-			float nan = 0.0f;
-			EXPECT_TRUE(Ar.Read("NaN", nan));
-			EXPECT_TRUE(std::isnan(nan));
-		});
+			float value = 12345.0f;
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_TRUE(Ar.Read("", value));
+			EXPECT_EQ(Bits(value), Bits(values[i])) << "item " << i;
+			Ar.EndItem();
+		}
+		Ar.EndArray();
+		float nan = 0.0f;
+		EXPECT_TRUE(Ar.Read("NaN", nan));
+		EXPECT_TRUE(std::isnan(nan));
+	});
 }
 
 TYPED_TEST(ArchiveKinds, DoublesRoundTripToTheBit)
 {
-	const double values[] = { 0.1, -0.0, 1e300, -2.5e-300, std::numeric_limits<double>::max(), std::numeric_limits<double>::denorm_min(),
-		std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 1.0 / 3.0 };
-	TypeParam::RoundTrip(
-		[&] (assets::IWriteArchive& Ar)
+	const double values[] = {
+		0.1, -0.0, 1e300, -2.5e-300, std::numeric_limits<double>::max(), std::numeric_limits<double>::denorm_min(),
+		std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(), 1.0 / 3.0
+	};
+	TypeParam::RoundTrip([&] (assets::IWriteArchive& Ar)
+	{
+		Ar.BeginArray("Values", static_cast<uint32>(std::size(values)));
+		for (const double value : values)
 		{
-			Ar.BeginArray("Values", static_cast<uint32>(std::size(values)));
-			for (const double value : values)
-			{
-				Ar.Write("", value);
-			}
-			Ar.EndArray();
-			Ar.Write("NaN", std::numeric_limits<double>::quiet_NaN());
-		},
-		[&] (assets::IReadArchive& Ar)
+			Ar.Write("", value);
+		}
+		Ar.EndArray();
+		Ar.Write("NaN", std::numeric_limits<double>::quiet_NaN());
+	}, [&] (assets::IReadArchive& Ar)
+	{
+		uint32 count = 0u;
+		ASSERT_TRUE(Ar.BeginArray("Values", count));
+		ASSERT_EQ(count, std::size(values));
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			uint32 count = 0u;
-			ASSERT_TRUE(Ar.BeginArray("Values", count));
-			ASSERT_EQ(count, std::size(values));
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				double value = 12345.0;
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_TRUE(Ar.Read("", value));
-				EXPECT_EQ(Bits(value), Bits(values[i])) << "item " << i;
-				Ar.EndItem();
-			}
-			Ar.EndArray();
-			double nan = 0.0;
-			EXPECT_TRUE(Ar.Read("NaN", nan));
-			EXPECT_TRUE(std::isnan(nan));
-		});
+			double value = 12345.0;
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_TRUE(Ar.Read("", value));
+			EXPECT_EQ(Bits(value), Bits(values[i])) << "item " << i;
+			Ar.EndItem();
+		}
+		Ar.EndArray();
+		double nan = 0.0;
+		EXPECT_TRUE(Ar.Read("NaN", nan));
+		EXPECT_TRUE(std::isnan(nan));
+	});
 }
 
 TYPED_TEST(ArchiveKinds, TextRoundTripsWhateverItSpells)
 {
 	const auto& texts = ArchiveTexts;
-	TypeParam::RoundTrip(
-		[&] (assets::IWriteArchive& Ar)
+	TypeParam::RoundTrip([&] (assets::IWriteArchive& Ar)
+	{
+		Ar.BeginArray("Texts", static_cast<uint32>(std::size(texts)));
+		for (const FStringLiteral text : texts)
 		{
-			Ar.BeginArray("Texts", static_cast<uint32>(std::size(texts)));
-			for (const FStringLiteral text : texts)
-			{
-				Ar.Write("", FStringView(text));
-			}
-			Ar.EndArray();
-			Ar.Write("Named", "value");
-		},
-		[&] (assets::IReadArchive& Ar)
+			Ar.Write("", FStringView(text));
+		}
+		Ar.EndArray();
+		Ar.Write("Named", "value");
+	}, [&] (assets::IReadArchive& Ar)
+	{
+		uint32 count = 0u;
+		ASSERT_TRUE(Ar.BeginArray("Texts", count));
+		ASSERT_EQ(count, std::size(texts));
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			uint32 count = 0u;
-			ASSERT_TRUE(Ar.BeginArray("Texts", count));
-			ASSERT_EQ(count, std::size(texts));
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				FString value("unchanged");
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_TRUE(Ar.Read("", value));
-				EXPECT_EQ(value, FStringView(texts[i])) << "item " << i;
-				Ar.EndItem();
-			}
-			Ar.EndArray();
-			FString named;
-			EXPECT_TRUE(Ar.Read("Named", named));
-			EXPECT_EQ(named, "value");
-		});
+			FString value("unchanged");
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_TRUE(Ar.Read("", value));
+			EXPECT_EQ(value, FStringView(texts[i])) << "item " << i;
+			Ar.EndItem();
+		}
+		Ar.EndArray();
+		FString named;
+		EXPECT_TRUE(Ar.Read("Named", named));
+		EXPECT_EQ(named, "value");
+	});
 }
 
 TYPED_TEST(ArchiveKinds, ArraysOfScalarsGroupsAndArraysRoundTrip)
 {
-	TypeParam::RoundTrip(
-		[] (assets::IWriteArchive& Ar)
+	TypeParam::RoundTrip([] (assets::IWriteArchive& Ar)
+	{
+		Ar.BeginArray("Weights", 3u);
+		Ar.Write("", int32 { 1 });
+		Ar.Write("", int32 { 2 });
+		Ar.Write("", int32 { 3 });
+		Ar.EndArray();
+
+		Ar.BeginArray("Empty", 0u);
+		Ar.EndArray();
+
+		Ar.BeginArray("Rules", 2u);
+		for (int32 i = 0; i < 2; ++i)
 		{
-			Ar.BeginArray("Weights", 3u);
-			Ar.Write("", int32 { 1 });
-			Ar.Write("", int32 { 2 });
-			Ar.Write("", int32 { 3 });
-			Ar.EndArray();
+			Ar.BeginGroup("");
+			Ar.Write("Match", i == 0 ? "*.png" : "*.gltf");
+			Ar.Write("Weight", i + 10);
+			Ar.EndGroup();
+		}
+		Ar.EndArray();
 
-			Ar.BeginArray("Empty", 0u);
-			Ar.EndArray();
-
-			Ar.BeginArray("Rules", 2u);
-			for (int32 i = 0; i < 2; ++i)
-			{
-				Ar.BeginGroup("");
-				Ar.Write("Match", i == 0 ? "*.png" : "*.gltf");
-				Ar.Write("Weight", i + 10);
-				Ar.EndGroup();
-			}
-			Ar.EndArray();
-
-			Ar.BeginArray("Grid", 2u);
-			Ar.BeginArray("", 2u);
-			Ar.Write("", 1.5f);
-			Ar.Write("", 2.5f);
-			Ar.EndArray();
-			Ar.BeginArray("", 1u);
-			Ar.Write("", 3.5f);
-			Ar.EndArray();
-			Ar.EndArray();
-		},
-		[] (assets::IReadArchive& Ar)
+		Ar.BeginArray("Grid", 2u);
+		Ar.BeginArray("", 2u);
+		Ar.Write("", 1.5f);
+		Ar.Write("", 2.5f);
+		Ar.EndArray();
+		Ar.BeginArray("", 1u);
+		Ar.Write("", 3.5f);
+		Ar.EndArray();
+		Ar.EndArray();
+	}, [] (assets::IReadArchive& Ar)
+	{
+		uint32 count = 0u;
+		ASSERT_TRUE(Ar.BeginArray("Weights", count));
+		ASSERT_EQ(count, 3u);
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			uint32 count = 0u;
-			ASSERT_TRUE(Ar.BeginArray("Weights", count));
-			ASSERT_EQ(count, 3u);
-			for (uint32 i = 0u; i < count; ++i)
+			int32 value = 0;
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_EQ(Ar.GetFieldPath(), FString::Format("Weights.{}", i));
+			EXPECT_TRUE(Ar.Read("", value));
+			EXPECT_EQ(value, static_cast<int32>(i) + 1);
+			Ar.EndItem();
+		}
+		EXPECT_EQ(Ar.GetKey(0u), "");   // items have no key
+		Ar.EndArray();
+
+		ASSERT_TRUE(Ar.BeginArray("Empty", count));
+		EXPECT_EQ(count, 0u);
+		Ar.EndArray();
+
+		ASSERT_TRUE(Ar.BeginArray("Rules", count));
+		ASSERT_EQ(count, 2u);
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			FString match;
+			int32 weight = 0;
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_TRUE(Ar.Read("Match", match));
+			EXPECT_TRUE(Ar.Read("Weight", weight));
+			EXPECT_EQ(match, i == 0u ? "*.png" : "*.gltf");
+			EXPECT_EQ(weight, static_cast<int32>(i) + 10);
+			Ar.EndItem();
+		}
+		Ar.EndArray();
+
+		ASSERT_TRUE(Ar.BeginArray("Grid", count));
+		ASSERT_EQ(count, 2u);
+		std::vector<std::vector<float>> grid;
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			ASSERT_TRUE(Ar.BeginItem(i));
+			uint32 inner = 0u;
+			ASSERT_TRUE(Ar.BeginArray("", inner));
+			grid.emplace_back();
+			for (uint32 j = 0u; j < inner; ++j)
 			{
-				int32 value = 0;
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_EQ(Ar.GetFieldPath(), FString::Format("Weights.{}", i));
+				float value = 0.0f;
+				ASSERT_TRUE(Ar.BeginItem(j));
+				EXPECT_EQ(Ar.GetFieldPath(), FString::Format("Grid.{}.{}", i, j));
 				EXPECT_TRUE(Ar.Read("", value));
-				EXPECT_EQ(value, static_cast<int32>(i) + 1);
-				Ar.EndItem();
-			}
-			EXPECT_EQ(Ar.GetKey(0u), "");   // items have no key
-			Ar.EndArray();
-
-			ASSERT_TRUE(Ar.BeginArray("Empty", count));
-			EXPECT_EQ(count, 0u);
-			Ar.EndArray();
-
-			ASSERT_TRUE(Ar.BeginArray("Rules", count));
-			ASSERT_EQ(count, 2u);
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				FString match;
-				int32 weight = 0;
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_TRUE(Ar.Read("Match", match));
-				EXPECT_TRUE(Ar.Read("Weight", weight));
-				EXPECT_EQ(match, i == 0u ? "*.png" : "*.gltf");
-				EXPECT_EQ(weight, static_cast<int32>(i) + 10);
+				grid.back().push_back(value);
 				Ar.EndItem();
 			}
 			Ar.EndArray();
-
-			ASSERT_TRUE(Ar.BeginArray("Grid", count));
-			ASSERT_EQ(count, 2u);
-			std::vector<std::vector<float>> grid;
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				ASSERT_TRUE(Ar.BeginItem(i));
-				uint32 inner = 0u;
-				ASSERT_TRUE(Ar.BeginArray("", inner));
-				grid.emplace_back();
-				for (uint32 j = 0u; j < inner; ++j)
-				{
-					float value = 0.0f;
-					ASSERT_TRUE(Ar.BeginItem(j));
-					EXPECT_EQ(Ar.GetFieldPath(), FString::Format("Grid.{}.{}", i, j));
-					EXPECT_TRUE(Ar.Read("", value));
-					grid.back().push_back(value);
-					Ar.EndItem();
-				}
-				Ar.EndArray();
-				Ar.EndItem();
-			}
-			Ar.EndArray();
-			EXPECT_EQ(grid, (std::vector<std::vector<float>> { { 1.5f, 2.5f }, { 3.5f } }));
-		});
+			Ar.EndItem();
+		}
+		Ar.EndArray();
+		EXPECT_EQ(grid, (std::vector<std::vector<float>> { { 1.5f, 2.5f }, { 3.5f } }));
+	});
 }
 
 TYPED_TEST(ArchiveKinds, MapsKeepTheirDataKeysInOrder)
 {
 	const auto& keys = MapKeys;
-	TypeParam::RoundTrip(
-		[&] (assets::IWriteArchive& Ar)
+	TypeParam::RoundTrip([&] (assets::IWriteArchive& Ar)
+	{
+		Ar.BeginMap("FireModes", static_cast<uint32>(std::size(keys)));
+		for (uint32 i = 0u; i < std::size(keys); ++i)
 		{
-			Ar.BeginMap("FireModes", static_cast<uint32>(std::size(keys)));
-			for (uint32 i = 0u; i < std::size(keys); ++i)
-			{
-				Ar.Key(keys[i]);
-				Ar.BeginGroup("");
-				Ar.Write("RoundsPerMinute", static_cast<int32>(100u * (i + 1u)));
-				Ar.EndGroup();
-			}
-			Ar.EndMap();
-
-			Ar.BeginMap("Labels", 2u);
-			Ar.Key("en");
-			Ar.Write("", "Rifle");
-			Ar.Key("uk");
-			Ar.Write("", "Гвинтівка");
-			Ar.EndMap();
-
-			Ar.BeginMap("None", 0u);
-			Ar.EndMap();
-		},
-		[&] (assets::IReadArchive& Ar)
-		{
-			uint32 count = 0u;
-			ASSERT_TRUE(Ar.BeginMap("FireModes", count));
-			ASSERT_EQ(count, std::size(keys));
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				EXPECT_EQ(Ar.GetKey(i), FStringView(keys[i]));
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_EQ(Ar.GetFieldPath(), FString::Format("FireModes.{}", keys[i]));
-				// The map's keys stay readable from inside its entries, until EndMap.
-				EXPECT_EQ(Ar.GetKey(i), FStringView(keys[i]));
-				EXPECT_EQ(Ar.GetKey(0u), FStringView(keys[0]));
-				EXPECT_EQ(Ar.GetKey(count), FStringView());
-				int32 rate = 0;
-				EXPECT_TRUE(Ar.Read("RoundsPerMinute", rate));
-				EXPECT_EQ(rate, static_cast<int32>(100u * (i + 1u)));
-				Ar.EndItem();
-			}
-			Ar.EndMap();
-
-			ASSERT_TRUE(Ar.BeginMap("Labels", count));
-			ASSERT_EQ(count, 2u);
-			FString en;
-			FString uk;
-			ASSERT_TRUE(Ar.BeginItem(0u));
-			EXPECT_TRUE(Ar.Read("", en));
-			Ar.EndItem();
-			ASSERT_TRUE(Ar.BeginItem(1u));
-			EXPECT_TRUE(Ar.Read("", uk));
-			Ar.EndItem();
-			Ar.EndMap();
-			EXPECT_EQ(en, "Rifle");
-			EXPECT_EQ(uk, "Гвинтівка");
-
-			ASSERT_TRUE(Ar.BeginMap("None", count));
-			EXPECT_EQ(count, 0u);
-			Ar.EndMap();
-			EXPECT_EQ(Ar.GetKey(0u), FStringView());   // no map open
-
-			// A map read as a group reads its literal keys.
-			ASSERT_TRUE(Ar.BeginGroup("Labels"));
-			FString again;
-			EXPECT_TRUE(Ar.Read("en", again));
-			EXPECT_EQ(again, "Rifle");
+			Ar.Key(keys[i]);
+			Ar.BeginGroup("");
+			Ar.Write("RoundsPerMinute", static_cast<int32>(100u * (i + 1u)));
 			Ar.EndGroup();
-		});
+		}
+		Ar.EndMap();
+
+		Ar.BeginMap("Labels", 2u);
+		Ar.Key("en");
+		Ar.Write("", "Rifle");
+		Ar.Key("uk");
+		Ar.Write("", "Гвинтівка");
+		Ar.EndMap();
+
+		Ar.BeginMap("None", 0u);
+		Ar.EndMap();
+	}, [&] (assets::IReadArchive& Ar)
+	{
+		uint32 count = 0u;
+		ASSERT_TRUE(Ar.BeginMap("FireModes", count));
+		ASSERT_EQ(count, std::size(keys));
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			EXPECT_EQ(Ar.GetKey(i), FStringView(keys[i]));
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_EQ(Ar.GetFieldPath(), FString::Format("FireModes.{}", keys[i]));
+			// The map's keys stay readable from inside its entries, until EndMap.
+			EXPECT_EQ(Ar.GetKey(i), FStringView(keys[i]));
+			EXPECT_EQ(Ar.GetKey(0u), FStringView(keys[0]));
+			EXPECT_EQ(Ar.GetKey(count), FStringView());
+			int32 rate = 0;
+			EXPECT_TRUE(Ar.Read("RoundsPerMinute", rate));
+			EXPECT_EQ(rate, static_cast<int32>(100u * (i + 1u)));
+			Ar.EndItem();
+		}
+		Ar.EndMap();
+
+		ASSERT_TRUE(Ar.BeginMap("Labels", count));
+		ASSERT_EQ(count, 2u);
+		FString en;
+		FString uk;
+		ASSERT_TRUE(Ar.BeginItem(0u));
+		EXPECT_TRUE(Ar.Read("", en));
+		Ar.EndItem();
+		ASSERT_TRUE(Ar.BeginItem(1u));
+		EXPECT_TRUE(Ar.Read("", uk));
+		Ar.EndItem();
+		Ar.EndMap();
+		EXPECT_EQ(en, "Rifle");
+		EXPECT_EQ(uk, "Гвинтівка");
+
+		ASSERT_TRUE(Ar.BeginMap("None", count));
+		EXPECT_EQ(count, 0u);
+		Ar.EndMap();
+		EXPECT_EQ(Ar.GetKey(0u), FStringView());   // no map open
+
+		// A map read as a group reads its literal keys.
+		ASSERT_TRUE(Ar.BeginGroup("Labels"));
+		FString again;
+		EXPECT_TRUE(Ar.Read("en", again));
+		EXPECT_EQ(again, "Rifle");
+		Ar.EndGroup();
+	});
 }
 
 TYPED_TEST(ArchiveKinds, BlobsRoundTrip)
@@ -614,63 +611,60 @@ TYPED_TEST(ArchiveKinds, BlobsRoundTrip)
 	{
 		blobs.back().push_back(static_cast<uint8>(i));
 	}
-	TypeParam::RoundTrip(
-		[&] (assets::IWriteArchive& Ar)
+	TypeParam::RoundTrip([&] (assets::IWriteArchive& Ar)
+	{
+		Ar.BeginArray("Blobs", static_cast<uint32>(blobs.size()));
+		for (const std::vector<uint8>& blob : blobs)
 		{
-			Ar.BeginArray("Blobs", static_cast<uint32>(blobs.size()));
-			for (const std::vector<uint8>& blob : blobs)
-			{
-				Ar.WriteBlob("", blob);
-			}
-			Ar.EndArray();
-			Ar.WriteBlob("Named", blobs[3]);
-		},
-		[&] (assets::IReadArchive& Ar)
+			Ar.WriteBlob("", blob);
+		}
+		Ar.EndArray();
+		Ar.WriteBlob("Named", blobs[3]);
+	}, [&] (assets::IReadArchive& Ar)
+	{
+		uint32 count = 0u;
+		ASSERT_TRUE(Ar.BeginArray("Blobs", count));
+		ASSERT_EQ(count, blobs.size());
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			uint32 count = 0u;
-			ASSERT_TRUE(Ar.BeginArray("Blobs", count));
-			ASSERT_EQ(count, blobs.size());
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				std::vector<uint8> blob = { 0xAAu };
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_TRUE(Ar.ReadBlob("", blob));
-				EXPECT_EQ(blob, blobs[i]) << "item " << i;
-				Ar.EndItem();
-			}
-			Ar.EndArray();
-			std::vector<uint8> named;
-			EXPECT_TRUE(Ar.ReadBlob("Named", named));
-			EXPECT_EQ(named, blobs[3]);
-		});
+			std::vector<uint8> blob = { 0xAAu };
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_TRUE(Ar.ReadBlob("", blob));
+			EXPECT_EQ(blob, blobs[i]) << "item " << i;
+			Ar.EndItem();
+		}
+		Ar.EndArray();
+		std::vector<uint8> named;
+		EXPECT_TRUE(Ar.ReadBlob("Named", named));
+		EXPECT_EQ(named, blobs[3]);
+	});
 }
 
 TYPED_TEST(ArchiveKinds, RawSubtreesComeBackSayingTheSame)
 {
 	// Plain scalars (TheTreeArchiveKeepsARawSubtreesQuotesAndPositions has quoted ones).
-	const reflect::CDataTree section = Parse("Mode: fast\nLimits: [1, 2.5, ~, { Deep: [a, b] }]\nTags:\n  - one\n  - two\nEmpty: {}\n");
-	TypeParam::RoundTrip(
-		[&] (assets::IWriteArchive& Ar)
-		{
-			Ar.WriteSubtree("Unknown", section.GetRoot());
-			Ar.WriteSubtree("Scalar", section.Find("Mode"));
-			Ar.WriteSubtree("Nothing", reflect::HDataNode());
-		},
-		[&] (assets::IReadArchive& Ar)
-		{
-			reflect::CDataTree unknown;
-			ASSERT_TRUE(Ar.ReadSubtree("Unknown", unknown));
-			EXPECT_TRUE(reflect::IsSameContent(unknown, section)) << Emit(unknown).CStr();
+	const reflect::CDataTree section =
+		Parse("Mode: fast\nLimits: [1, 2.5, ~, { Deep: [a, b] }]\nTags:\n  - one\n  - two\nEmpty: {}\n");
+	TypeParam::RoundTrip([&] (assets::IWriteArchive& Ar)
+	{
+		Ar.WriteSubtree("Unknown", section.GetRoot());
+		Ar.WriteSubtree("Scalar", section.Find("Mode"));
+		Ar.WriteSubtree("Nothing", reflect::HDataNode());
+	}, [&] (assets::IReadArchive& Ar)
+	{
+		reflect::CDataTree unknown;
+		ASSERT_TRUE(Ar.ReadSubtree("Unknown", unknown));
+		EXPECT_TRUE(reflect::IsSameContent(unknown, section)) << Emit(unknown).CStr();
 
-			reflect::CDataTree scalar;
-			ASSERT_TRUE(Ar.ReadSubtree("Scalar", scalar));
-			EXPECT_EQ(scalar.GetRoot().GetText(), "fast");
+		reflect::CDataTree scalar;
+		ASSERT_TRUE(Ar.ReadSubtree("Scalar", scalar));
+		EXPECT_EQ(scalar.GetRoot().GetText(), "fast");
 
-			reflect::CDataTree nothing = section;
-			EXPECT_FALSE(Ar.ReadSubtree("Nothing", nothing));   // null, like an absent value
-			EXPECT_TRUE(nothing.IsEmpty());
-			EXPECT_FALSE(Ar.ReadSubtree("Absent", nothing));
-		});
+		reflect::CDataTree nothing = section;
+		EXPECT_FALSE(Ar.ReadSubtree("Nothing", nothing));   // null, like an absent value
+		EXPECT_TRUE(nothing.IsEmpty());
+		EXPECT_FALSE(Ar.ReadSubtree("Absent", nothing));
+	});
 }
 
 TYPED_TEST(ArchiveKinds, ReferencesRoundTripInEveryForm)
@@ -695,36 +689,34 @@ TYPED_TEST(ArchiveKinds, ReferencesRoundTripInEveryForm)
 		assets::SArchiveRef::MakeRow(other, "Shotgun12ga", "/Project/Data/Ammo.frt", 0x4c1f9e27a05d3b68ull),
 		assets::SArchiveRef {},
 	};
-	TypeParam::RoundTrip(
-		[&] (assets::IWriteArchive& Ar)
+	TypeParam::RoundTrip([&] (assets::IWriteArchive& Ar)
+	{
+		Ar.BeginArray("Refs", static_cast<uint32>(refs.size()));
+		for (const assets::SArchiveRef& ref : refs)
 		{
-			Ar.BeginArray("Refs", static_cast<uint32>(refs.size()));
-			for (const assets::SArchiveRef& ref : refs)
-			{
-				Ar.WriteAssetRef("", ref);
-			}
-			Ar.EndArray();
-			Ar.WriteAssetRef("Icon", refs[0]);
-		},
-		[&] (assets::IReadArchive& Ar)
+			Ar.WriteAssetRef("", ref);
+		}
+		Ar.EndArray();
+		Ar.WriteAssetRef("Icon", refs[0]);
+	}, [&] (assets::IReadArchive& Ar)
+	{
+		uint32 count = 0u;
+		ASSERT_TRUE(Ar.BeginArray("Refs", count));
+		ASSERT_EQ(count, refs.size());
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			uint32 count = 0u;
-			ASSERT_TRUE(Ar.BeginArray("Refs", count));
-			ASSERT_EQ(count, refs.size());
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				assets::SArchiveRef ref = assets::SArchiveRef::MakeAsset(other, "/Project/Unchanged.png");
-				ASSERT_TRUE(Ar.BeginItem(i));
-				EXPECT_TRUE(Ar.ReadAssetRef("", ref));
-				EXPECT_EQ(ref, refs[i]) << "item " << i;
-				Ar.EndItem();
-			}
-			Ar.EndArray();
-			assets::SArchiveRef icon;
-			EXPECT_TRUE(Ar.ReadAssetRef("Icon", icon));
-			EXPECT_EQ(icon, refs[0]);
-			EXPECT_FALSE(Ar.ReadAssetRef("Absent", icon));
-		});
+			assets::SArchiveRef ref = assets::SArchiveRef::MakeAsset(other, "/Project/Unchanged.png");
+			ASSERT_TRUE(Ar.BeginItem(i));
+			EXPECT_TRUE(Ar.ReadAssetRef("", ref));
+			EXPECT_EQ(ref, refs[i]) << "item " << i;
+			Ar.EndItem();
+		}
+		Ar.EndArray();
+		assets::SArchiveRef icon;
+		EXPECT_TRUE(Ar.ReadAssetRef("Icon", icon));
+		EXPECT_EQ(icon, refs[0]);
+		EXPECT_FALSE(Ar.ReadAssetRef("Absent", icon));
+	});
 }
 
 
@@ -742,9 +734,14 @@ TEST(Archive, TheTreeArchiveWritesWhatTheCanonicalEmitterWantsAndReferencesInThe
 	ar.Write("Shiny", true);
 	ar.WriteBlob("Hash", std::vector<uint8> { 'f', 'o', 'o', 'b' });
 	ar.WriteAssetRef("Icon", assets::SArchiveRef::MakeAsset(MakeGuid(GuidText), "/Project/UI/Icons/rifle.png"));
-	ar.WriteAssetRef("Mesh", assets::SArchiveRef::MakeSub(MakeGuid(GuidText), "mesh:Body", "/Project/Characters/Hero/Hero.gltf"));
-	ar.WriteAssetRef("Ammo", assets::SArchiveRef::MakeRow(MakeGuid(OtherGuidText), "Rifle556", "/Project/Data/Ammo.frt"));
-	ar.WriteAssetRef("Shell", assets::SArchiveRef::MakeRow(MakeGuid(OtherGuidText), "Shotgun12ga", "/Project/Data/Ammo.frt", 0x4c1f9e27a05d3b68ull));
+	ar.WriteAssetRef(
+		"Mesh", assets::SArchiveRef::MakeSub(MakeGuid(GuidText), "mesh:Body", "/Project/Characters/Hero/Hero.gltf"));
+	ar.WriteAssetRef(
+		"Ammo", assets::SArchiveRef::MakeRow(MakeGuid(OtherGuidText), "Rifle556", "/Project/Data/Ammo.frt"));
+	ar.WriteAssetRef(
+		"Shell",
+		assets::SArchiveRef::MakeRow(
+			MakeGuid(OtherGuidText), "Shotgun12ga", "/Project/Data/Ammo.frt", 0x4c1f9e27a05d3b68ull));
 	ar.WriteAssetRef("Decal", assets::SArchiveRef {});
 	ar.BeginArray("Weights", 2u);
 	ar.Write("", int32 { 1 });
@@ -759,7 +756,8 @@ TEST(Archive, TheTreeArchiveWritesWhatTheCanonicalEmitterWantsAndReferencesInThe
 
 	reflect::CDataTree tree;
 	ASSERT_TRUE(ar.Finish(tree));
-	EXPECT_EQ(Emit(tree),
+	EXPECT_EQ(
+		Emit(tree),
 		"Version: 3\n"
 		"Name: Rifle\n"
 		"Code: \"007\"\n"
@@ -784,7 +782,8 @@ TEST(Archive, TheTreeArchiveWritesWhatTheCanonicalEmitterWantsAndReferencesInThe
 TEST(Archive, Base64IsRfc4648AndHasOneSpellingPerByteString)
 {
 	const std::pair<const char*, const char*> vectors[] = {
-		{ "", "" }, { "f", "Zg==" }, { "fo", "Zm8=" }, { "foo", "Zm9v" }, { "foob", "Zm9vYg==" }, { "fooba", "Zm9vYmE=" }, { "foobar", "Zm9vYmFy" },
+		{ "", "" }, { "f", "Zg==" }, { "fo", "Zm8=" }, { "foo", "Zm9v" }, { "foob", "Zm9vYg==" },
+		{ "fooba", "Zm9vYmE=" }, { "foobar", "Zm9vYmFy" },
 	};
 	for (const auto& [plain, encoded] : vectors)
 	{
@@ -896,7 +895,8 @@ TEST(Archive, MalformedValuesAreReportedAndLeaveTheFieldAsItWas)
 		"NullRef: { $asset: null, path: /Project/Gone.png }\n"
 		"MinusZero: -0\n"
 		"MinusZeros: -00\n"
-		+ FString::Format("EmptyRowId: {{ $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: ${:016x} }}\n", assets::MakeSubId("row:")));
+		+ FString::Format(
+			"EmptyRowId: {{ $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: ${:016x} }}\n", assets::MakeSubId("row:")));
 	reflect::CTreeReadArchive ar(tree.GetRoot());
 
 	size_t expected = 0u;
@@ -904,7 +904,8 @@ TEST(Archive, MalformedValuesAreReportedAndLeaveTheFieldAsItWas)
 	{
 		EXPECT_FALSE(bRead) << FieldPath.ToStdString();
 		++expected;
-		ASSERT_EQ(ar.GetDiagnostics().size(), expected) << FieldPath.ToStdString() << "\n" << DescribeDiagnostics(ar.GetDiagnostics()).CStr();
+		ASSERT_EQ(ar.GetDiagnostics().size(), expected) << FieldPath.ToStdString() << "\n"
+			<< DescribeDiagnostics(ar.GetDiagnostics()).CStr();
 		EXPECT_EQ(ar.GetDiagnostics().back().FieldPath, FieldPath);
 		EXPECT_EQ(ar.GetDiagnostics().back().Severity, ESeverity::Error);
 		EXPECT_NE(ar.GetDiagnostics().back().Line, 0u) << FieldPath.ToStdString();
@@ -1014,7 +1015,8 @@ TEST(Archive, ReferenceIdsFollowTheTextRules)
 		again.WriteAssetRef("Upper", upper);
 		reflect::CDataTree rewritten;
 		ASSERT_TRUE(again.Finish(rewritten));
-		EXPECT_EQ(Emit(rewritten),
+		EXPECT_EQ(
+			Emit(rewritten),
 			"Zero: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: $0000000000000001 }\n"
 			"Upper: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: $3f9c0a7e5d21b864 }\n");
 	}
@@ -1031,7 +1033,8 @@ TEST(Archive, ReferenceIdsFollowTheTextRules)
 	writer.WriteAssetRef("Unpinned", assets::SArchiveRef::MakeRow(guid, "Rifle", {}, assets::MakeSubId("row:Rifle")));
 	reflect::CDataTree written;
 	ASSERT_TRUE(writer.Finish(written));
-	EXPECT_EQ(Emit(written),
+	EXPECT_EQ(
+		Emit(written),
 		"Unlabelled: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: $0000000000000abc }\n"
 		"Unpinned: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, row: Rifle }\n");
 }
@@ -1051,76 +1054,124 @@ TEST(Archive, AMisusedTreeWriterReportsWhereAndGivesNoTree)
 		EXPECT_TRUE(tree.IsEmpty());
 		ASSERT_FALSE(ar.GetDiagnostics().empty()) << MessagePart.ToStdString();
 		EXPECT_EQ(ar.GetDiagnostics().front().FieldPath, FieldPath) << DescribeDiagnostics(ar.GetDiagnostics()).CStr();
-		EXPECT_TRUE(ar.GetDiagnostics().front().Message.Contains(MessagePart)) << DescribeDiagnostics(ar.GetDiagnostics()).CStr();
+		EXPECT_TRUE(ar.GetDiagnostics().front().Message.Contains(MessagePart))
+			<< DescribeDiagnostics(ar.GetDiagnostics()).CStr();
 		EXPECT_FALSE(error.Message.IsEmpty());
 	};
 
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginArray("Items", 1u); Ar.Write("Name", int32 { 1 }); Ar.EndArray(); },
-		"Items.0", "an array item has no name");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginGroup("Group"); Ar.Write("", int32 { 1 }); Ar.EndGroup(); }, "Group", "needs a name");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginMap("Modes", 1u); Ar.Write("", int32 { 1 }); Ar.EndMap(); }, "Modes", "needs its Key first");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginMap("Modes", 1u); Ar.Key("Burst"); Ar.EndMap(); }, "Modes", "has no value");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginArray("Items", 2u); Ar.Write("", int32 { 1 }); Ar.EndArray(); }, "Items", "1 items written, 2 declared");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.BeginArray("Items", 1u);
+		Ar.Write("Name", int32 { 1 });
+		Ar.EndArray();
+	}, "Items.0", "an array item has no name");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.BeginGroup("Group");
+		Ar.Write("", int32 { 1 });
+		Ar.EndGroup();
+	}, "Group", "needs a name");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.BeginMap("Modes", 1u);
+		Ar.Write("", int32 { 1 });
+		Ar.EndMap();
+	}, "Modes", "needs its Key first");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.BeginMap("Modes", 1u);
+		Ar.Key("Burst");
+		Ar.EndMap();
+	}, "Modes", "has no value");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.BeginArray("Items", 2u);
+		Ar.Write("", int32 { 1 });
+		Ar.EndArray();
+	}, "Items", "1 items written, 2 declared");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginGroup("Open"); }, "Open", "still open");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.EndGroup(); }, "", "an End without its Begin");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.Key("Loose"); }, "", "outside a map");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginMap("Modes", 1u); Ar.Key(""); Ar.EndMap(); }, "Modes", "an empty key");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.BeginGroup("G"); Ar.Write("Bad", FStringView("\xFF", 1u)); Ar.EndGroup(); }, "G.Bad", "not valid UTF-8");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar)
-		{
-			assets::SArchiveRef ref = assets::SArchiveRef::MakeSub(MakeGuid(GuidText), "mesh:Body");
-			ref.Id.SubId = 5u;
-			Ar.WriteAssetRef("Mesh", ref);
-		}, "Mesh", "does not name");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.WriteAssetRef("Icon", assets::SArchiveRef::MakeAsset(MakeGuid(GuidText), "Icons/rifle.png")); },
-		"Icon", "not a mount path");
+	{
+		Ar.BeginMap("Modes", 1u);
+		Ar.Key("");
+		Ar.EndMap();
+	}, "Modes", "an empty key");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar)
-		{
-			assets::SArchiveRef ref = assets::SArchiveRef::MakeRow(MakeGuid(GuidText), "Rifle");
-			ref.Sub = "mesh:Body";
-			Ar.BeginArray("Refs", 1u);
-			Ar.WriteAssetRef("", ref);
-			Ar.EndArray();
-		}, "Refs.0", "not both");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.WriteAssetRef("Ammo", assets::SArchiveRef::MakeRow(MakeGuid(GuidText), FStringView("\xFF", 1u))); },
-		"Ammo", "'row' is not valid UTF-8");
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.WriteAssetRef("Mesh", assets::SArchiveRef::MakeSub(MakeGuid(GuidText), FStringView("mesh:\xC3", 6u))); },
-		"Mesh", "'sub' is not valid UTF-8");
+	{
+		Ar.BeginGroup("G");
+		Ar.Write("Bad", FStringView("\xFF", 1u));
+		Ar.EndGroup();
+	}, "G.Bad", "not valid UTF-8");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar)
-		{
-			Ar.WriteAssetRef("Icon", assets::SArchiveRef::MakeAsset(MakeGuid(GuidText), FStringView("/Project/\xFF.png", 14u)));
-		}, "Icon", "'path' is not valid UTF-8");
+	{
+		assets::SArchiveRef ref = assets::SArchiveRef::MakeSub(MakeGuid(GuidText), "mesh:Body");
+		ref.Id.SubId = 5u;
+		Ar.WriteAssetRef("Mesh", ref);
+	}, "Mesh", "does not name");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar)
-		{
-			// A native id is Id.SubId alone; as Sub it would be a second spelling of the same reference.
-			assets::SArchiveRef ref = assets::SArchiveRef::MakeAsset(MakeGuid(GuidText));
-			ref.Id.SubId = 0x3f9c0a7e5d21b864ull;
-			ref.Sub = "$3f9c0a7e5d21b864";
-			Ar.WriteAssetRef("Socket", ref);
-		}, "Socket", "no label");
+	{
+		Ar.WriteAssetRef("Icon", assets::SArchiveRef::MakeAsset(MakeGuid(GuidText), "Icons/rifle.png"));
+	}, "Icon", "not a mount path");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		assets::SArchiveRef ref = assets::SArchiveRef::MakeRow(MakeGuid(GuidText), "Rifle");
+		ref.Sub = "mesh:Body";
+		Ar.BeginArray("Refs", 1u);
+		Ar.WriteAssetRef("", ref);
+		Ar.EndArray();
+	}, "Refs.0", "not both");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.WriteAssetRef("Ammo", assets::SArchiveRef::MakeRow(MakeGuid(GuidText), FStringView("\xFF", 1u)));
+	}, "Ammo", "'row' is not valid UTF-8");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.WriteAssetRef("Mesh", assets::SArchiveRef::MakeSub(MakeGuid(GuidText), FStringView("mesh:\xC3", 6u)));
+	}, "Mesh", "'sub' is not valid UTF-8");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.WriteAssetRef(
+			"Icon", assets::SArchiveRef::MakeAsset(MakeGuid(GuidText), FStringView("/Project/\xFF.png", 14u)));
+	}, "Icon", "'path' is not valid UTF-8");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		// A native id is Id.SubId alone; as Sub it would be a second spelling of the same reference.
+		assets::SArchiveRef ref = assets::SArchiveRef::MakeAsset(MakeGuid(GuidText));
+		ref.Id.SubId = 0x3f9c0a7e5d21b864ull;
+		ref.Sub = "$3f9c0a7e5d21b864";
+		Ar.WriteAssetRef("Socket", ref);
+	}, "Socket", "no label");
 	// A row without a key is no row, and no sub-asset either.
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.WriteAssetRef("Ammo", assets::SArchiveRef::MakeRow(MakeGuid(GuidText), "")); },
-		"Ammo", "a row without a key");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.WriteAssetRef("Ammo", assets::SArchiveRef::MakeRow(MakeGuid(GuidText), ""));
+	}, "Ammo", "a row without a key");
 
 	// A duplicate key is refused where the second one would have gone, by name in a group or by Key in a map.
-	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.Write("Same", int32 { 1 }); Ar.Write("Same", int32 { 2 }); }, "Same", "in the map already");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar)
-		{
-			Ar.BeginGroup("Stats");
-			Ar.Write("Damage", int32 { 1 });
-			Ar.BeginGroup("Damage");
-			Ar.EndGroup();
-			Ar.EndGroup();
-		}, "Stats.Damage", "in the map already");
+	{
+		Ar.Write("Same", int32 { 1 });
+		Ar.Write("Same", int32 { 2 });
+	}, "Same", "in the map already");
 	expectFailure([] (reflect::CTreeWriteArchive& Ar)
-		{
-			Ar.BeginMap("FireModes", 2u);
-			Ar.Key("Burst");
-			Ar.Write("", int32 { 1 });
-			Ar.Key("Burst");
-			Ar.Write("", int32 { 2 });
-			Ar.EndMap();
-		}, "FireModes.Burst", "in the map already");
+	{
+		Ar.BeginGroup("Stats");
+		Ar.Write("Damage", int32 { 1 });
+		Ar.BeginGroup("Damage");
+		Ar.EndGroup();
+		Ar.EndGroup();
+	}, "Stats.Damage", "in the map already");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+	{
+		Ar.BeginMap("FireModes", 2u);
+		Ar.Key("Burst");
+		Ar.Write("", int32 { 1 });
+		Ar.Key("Burst");
+		Ar.Write("", int32 { 2 });
+		Ar.EndMap();
+	}, "FireModes.Burst", "in the map already");
 	reflect::CDataTree tree;
 
 	// Once finished, nothing more is written.

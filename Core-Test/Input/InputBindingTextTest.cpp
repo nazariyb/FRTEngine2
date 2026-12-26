@@ -76,8 +76,7 @@ TEST(InputBindingTextTest, ATextThatNamesNoControlIsRefusedWithTheReasonAndLeave
 		FStringLiteral Text;
 		FStringLiteral Reason;
 	};
-	constexpr SCase cases[] =
-	{
+	constexpr SCase cases[] = {
 		{ "", "the binding is empty" },
 		{ " \t ", "the binding is empty" },
 		{ "Keyboard W", "'Keyboard' is no input device" },
@@ -107,7 +106,8 @@ TEST(InputBindingTextTest, AnOptionThatSaysNothingIsSkippedAndNamed)
 {
 	SInputBinding binding;
 	SInputBindingIssues issues;
-	ASSERT_TRUE(ParseInputBinding("Key W scale=fast turbo=1 deadzone gamepad=900 mods=Hyper|Shift scale=2", binding, &issues));
+	ASSERT_TRUE(
+		ParseInputBinding("Key W scale=fast turbo=1 deadzone gamepad=900 mods=Hyper|Shift scale=2", binding, &issues));
 	EXPECT_TRUE(issues.Error.IsEmpty());
 	constexpr FStringLiteral expected[] = { "'scale=fast'", "'turbo'", "'deadzone'", "'gamepad=900'", "'Hyper'" };
 	ASSERT_EQ(issues.Ignored.size(), std::size(expected));
@@ -126,8 +126,10 @@ TEST(InputBindingTextTest, ANumberThatIsNotFiniteCountsForNothingAsOneThatDoesNo
 {
 	for (const FStringView option : { FStringView("scale"), FStringView("deadzone") })
 	{
-		for (const FStringView value : { FStringView("nan"), FStringView("-NaN"), FStringView("nan(ind)"), FStringView("inf"), FStringView("-inf"),
-			FStringView("Infinity"), FStringView("1e99"), FStringView("\"inf\"") })
+		for (const FStringView value : {
+			FStringView("nan"), FStringView("-NaN"), FStringView("nan(ind)"), FStringView("inf"),
+			FStringView("-inf"), FStringView("Infinity"), FStringView("1e99"), FStringView("\"inf\"")
+		})
 		{
 			const FString text = FString::Format("GamepadAxis LeftX {0}=0.5 {0}={1} gamepad=2", option, value);
 			SCOPED_TRACE(text.CStr());
@@ -146,7 +148,9 @@ TEST(InputBindingTextTest, ANumberThatIsNotFiniteCountsForNothingAsOneThatDoesNo
 TEST(InputBindingTextTest, ANumberThatIsNotFiniteIsAWarningAtItsLineOfADocument)
 {
 	const test::importers::CImporterTree tree("Нескінченність");
-	tree.Write("Input/Map.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n"
+	tree.Write(
+		"Input/Map.frt",
+		"$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n"
 		"    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings:\n      - Key W scale=2\n      - Key S scale=nan\n"
 		"      - GamepadAxis LeftX deadzone=inf\n");
 	const assets::SAnalyzeResult map = tree.Analyze("Input/Map.frt");
@@ -158,7 +162,10 @@ TEST(InputBindingTextTest, ANumberThatIsNotFiniteIsAWarningAtItsLineOfADocument)
 		EXPECT_EQ(diagnostic.Code, assets::Data007) << said.CStr();
 		EXPECT_EQ(diagnostic.Severity, ESeverity::Warning) << said.CStr();
 		EXPECT_EQ(diagnostic.Line, 8u + i) << said.CStr();
-		EXPECT_TRUE(diagnostic.Message.Contains(i == 0u ? "'scale=nan' has no value of scale (a number)" : "'deadzone=inf' has no value of deadzone (a number)"))
+		EXPECT_TRUE(diagnostic.Message.Contains(
+			i == 0u
+				? "'scale=nan' has no value of scale (a number)"
+				: "'deadzone=inf' has no value of deadzone (a number)"))
 			<< said.CStr();
 	}
 }
@@ -179,9 +186,14 @@ TEST(InputBindingTextTest, WhatIsWrittenReadsBackBitForBit)
 			}
 		}
 	};
-	constexpr KeyCode keys[] = { KeyCode::W, KeyCode::Digit7, KeyCode::Space, KeyCode::LeftCtrl, KeyCode::RightShift, KeyCode::Escape, KeyCode::F11 };
-	constexpr EInputModifier modifiers[] = { EInputModifier::Shift, EInputModifier::Ctrl, EInputModifier::Alt, EInputModifier::Super,
-		EInputModifier::CapsLock, EInputModifier::NumLock };
+	constexpr KeyCode keys[] = {
+		KeyCode::W, KeyCode::Digit7, KeyCode::Space, KeyCode::LeftCtrl, KeyCode::RightShift, KeyCode::Escape,
+		KeyCode::F11
+	};
+	constexpr EInputModifier modifiers[] = {
+		EInputModifier::Shift, EInputModifier::Ctrl, EInputModifier::Alt, EInputModifier::Super,
+		EInputModifier::CapsLock, EInputModifier::NumLock
+	};
 	for (uint32 i = 0u; i < 20000u; ++i)
 	{
 		SInputBinding binding;
@@ -190,7 +202,9 @@ TEST(InputBindingTextTest, WhatIsWrittenReadsBackBitForBit)
 		{
 			case EInputBindingType::Key: binding.Key = keys[below(static_cast<uint32>(std::size(keys)))]; break;
 			case EInputBindingType::MouseButton: binding.MouseButton = static_cast<EMouseButton>(below(3u)); break;
-			case EInputBindingType::GamepadButton: binding.GamepadButton = static_cast<EGamepadButton>(below(15u)); break;
+			case EInputBindingType::GamepadButton:
+				binding.GamepadButton = static_cast<EGamepadButton>(below(15u));
+				break;
 			case EInputBindingType::GamepadAxis: binding.GamepadAxis = static_cast<EGamepadAxis>(below(6u)); break;
 		}
 		binding.Scale = below(3u) == 0u ? 1.0f : number();

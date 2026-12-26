@@ -49,10 +49,16 @@ inline constexpr FStringLiteral DataAssetBucket = "DataAsset";
 // The DataAsset builder, a stateless singleton (any thread).
 [[nodiscard]] FRT_CORE_API const IAssetBuilder& GetDataAssetBuilder () noexcept;
 
+
 namespace data_build
 {
 // A diagnostic about the step's asset (Subject its mount path), reported through Context.
-void Report (IBuildContext& Context, ESeverity Severity, uint32 Code, FString Message, FStringView FieldPath = FStringView(),
+void Report (
+	IBuildContext& Context,
+	ESeverity Severity,
+	uint32 Code,
+	FString Message,
+	FStringView FieldPath = FStringView(),
 	reflect::HDataNode At = reflect::HDataNode());
 // Reports a walk's diagnostics (Subject the asset's mount path); true when none is an error.
 bool ReportWalk (IBuildContext& Context, const reflect::SWalkReport& Walk);
@@ -63,6 +69,7 @@ bool ReportWalk (IBuildContext& Context, const reflect::SWalkReport& Walk);
  * text is no YAML map, or an upgrader failed.
  */
 [[nodiscard]] bool ReadDocumentTree (IBuildContext& Context, reflect::TypeId DocumentType, reflect::CDataTree& Out);
+
 
 /**
  * Tree with every text-form reference (§4.4) that Type's descriptors place at Node resolved through Context.ResolvePath
@@ -76,8 +83,14 @@ struct STypedNode
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	reflect::HDataNode Node;
 };
-[[nodiscard]] bool ResolveTextReferences (IBuildContext& Context, const reflect::CDataTree& Tree, std::span<const STypedNode> Nodes,
+
+
+[[nodiscard]] bool ResolveTextReferences (
+	IBuildContext& Context,
+	const reflect::CDataTree& Tree,
+	std::span<const STypedNode> Nodes,
 	reflect::CDataTree& Out);
+
 
 /**
  * The import table a cooked stream indexes (§11.3 SCookedImport), as tree -> cooked calls ImportIndex: imports in
@@ -91,7 +104,7 @@ class CImportTable final : public reflect::SCookSink
 public:
 	CImportTable (IBuildContext& InContext, reflect::HDataNode Root);
 
-	uint32 ImportIndex (SAssetId64 Target, EDepFlags Flags) override;
+	virtual uint32 ImportIndex (SAssetId64 Target, EDepFlags Flags) override;
 
 	[[nodiscard]] std::span<const SCookedImport> GetImports () const noexcept { return Imports; }
 	[[nodiscard]] bool HasErrors () const noexcept { return bErrors; }
@@ -101,14 +114,21 @@ private:
 
 	IBuildContext& Context;
 	SGuid Self;
-	std::map<uint64, SAssetId> Authored;      // 64-bit id -> as authored
-	std::map<uint64, uint32> Indices;         // 64-bit id -> import index
+	std::map<uint64, SAssetId> Authored;   // 64-bit id -> as authored
+	std::map<uint64, uint32> Indices;      // 64-bit id -> import index
 	std::vector<SCookedImport> Imports;
 	bool bErrors = false;
 };
 
+
 // The Header chunk of a cooked payload of the reflected type Info (CookedContainer.h): appended to Out.
-void WriteHeaderChunk (uint16 TypeVersion, FStringView TypeName, uint64 SchemaHash, uint64 LayoutHash, std::span<const SCookedImport> Imports,
-	std::span<const uint8> Payload, std::vector<uint8>& Out);
+void WriteHeaderChunk (
+	uint16 TypeVersion,
+	FStringView TypeName,
+	uint64 SchemaHash,
+	uint64 LayoutHash,
+	std::span<const SCookedImport> Imports,
+	std::span<const uint8> Payload,
+	std::vector<uint8>& Out);
 }
 }

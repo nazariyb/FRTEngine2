@@ -97,7 +97,9 @@ const bool bUnattendedRegistered = test::RegisterChildMode("unattended", &RunUna
 
 test::SProcessResult RunCrashChild (FStringView How, int32 ExitCode)
 {
-	const FString arguments[] = { FString(test::ChildModeSwitch) + "crash", FString(How), FString::Format("{}", ExitCode) };
+	const FString arguments[] = {
+		FString(test::ChildModeSwitch) + "crash", FString(How), FString::Format("{}", ExitCode)
+	};
 	return test::RunProcess(platform::GetExecutablePath(), arguments);
 }
 
@@ -120,6 +122,7 @@ int RunToolEcho (std::span<const FString> Arguments)
 	WriteTo(STD_ERROR_HANDLE, "на stderr");
 	return Arguments[0].View().ToInt32().value_or(99);
 }
+
 const bool bToolEchoRegistered = test::RegisterChildMode("tool-echo", &RunToolEcho);
 
 // "tool-env <names>...": each variable on a line, as name=value, or name! when it is not set.
@@ -128,10 +131,13 @@ int RunToolEnv (std::span<const FString> Arguments)
 	for (const FString& name : Arguments)
 	{
 		const std::optional<FString> value = platform::GetEnvironmentValue(name);
-		WriteTo(STD_OUTPUT_HANDLE, value.has_value() ? FString::Format("{}={}\n", name, *value) : FString::Format("{}!\n", name));
+		WriteTo(
+			STD_OUTPUT_HANDLE,
+			value.has_value() ? FString::Format("{}={}\n", name, *value) : FString::Format("{}!\n", name));
 	}
 	return 0;
 }
+
 const bool bToolEnvRegistered = test::RegisterChildMode("tool-env", &RunToolEnv);
 
 // "tool-noisy <bytes>": that many bytes on each stream, in turns, far past what a pipe buffers.
@@ -146,15 +152,18 @@ int RunToolNoisy (std::span<const FString> Arguments)
 	}
 	return 0;
 }
+
 const bool bToolNoisyRegistered = test::RegisterChildMode("tool-noisy", &RunToolNoisy);
 
 // "tool-sleep <pid file>": says who it is, then outlives any test that does not end it.
 int RunToolSleep (std::span<const FString> Arguments)
 {
-	platform::WriteFileAtomic(Arguments[0].ToPath(), FString::Format("{}", ::GetCurrentProcessId()).View().AsBytes(), false);
+	platform::WriteFileAtomic(
+		Arguments[0].ToPath(), FString::Format("{}", ::GetCurrentProcessId()).View().AsBytes(), false);
 	std::this_thread::sleep_for(std::chrono::seconds(120));
 	return 0;
 }
+
 const bool bToolSleepRegistered = test::RegisterChildMode("tool-sleep", &RunToolSleep);
 
 std::vector<FString> SleepArguments (const std::filesystem::path& PidFile)
@@ -167,13 +176,15 @@ std::vector<FString> SleepArguments (const std::filesystem::path& PidFile)
 int RunToolLeaver (std::span<const FString> Arguments)
 {
 	SetHandleInformation(GetStdHandle(STD_OUTPUT_HANDLE), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-	FString commandLine = FString::Format("\"{}\" {}tool-sleep \"{}\"", FString::FromPath(platform::GetExecutablePath()),
+	FString commandLine = FString::Format(
+		"\"{}\" {}tool-sleep \"{}\"", FString::FromPath(platform::GetExecutablePath()),
 		FStringView(test::ChildModeSwitch), Arguments[0]);
 	FWideString wide(commandLine.View());
 	STARTUPINFOW startup = {};
 	startup.cb = sizeof(startup);
 	PROCESS_INFORMATION process = {};
-	if (!CreateProcessW(nullptr, wide.GetData(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
+	if (!CreateProcessW(
+		nullptr, wide.GetData(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
 	{
 		return 3;
 	}
@@ -182,6 +193,7 @@ int RunToolLeaver (std::span<const FString> Arguments)
 	test::WaitUntil([&] { return platform::Stat(Arguments[0].ToPath()).has_value(); });
 	return 0;
 }
+
 const bool bToolLeaverRegistered = test::RegisterChildMode("tool-leaver", &RunToolLeaver);
 
 // "tool-host <pid file>": runs a tool-sleep through RunToolProcess, for a test to kill.
@@ -193,6 +205,7 @@ int RunToolHost (std::span<const FString> Arguments)
 	desc.TimeoutMs = 120000u;
 	return platform::RunToolProcess(desc).ExitCode;
 }
+
 const bool bToolHostRegistered = test::RegisterChildMode("tool-host", &RunToolHost);
 
 // The process named in PidFile ends within a few seconds. A process that cannot be opened has ended, and one that never
@@ -214,19 +227,21 @@ bool HasEnded (const std::filesystem::path& PidFile)
 	return bEnded;
 }
 
+
 // A directory of this test's own with a non-ASCII name, gone afterwards.
 class ToolProcessTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Інструмент 工具 {}", ::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Інструмент 工具 {}", ::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -234,6 +249,7 @@ protected:
 
 	std::filesystem::path Dir;
 };
+
 
 // PATH for as long as it exists.
 class CScopedPath
@@ -245,14 +261,12 @@ public:
 		platform::SetEnvironmentValue("PATH", Value);
 	}
 
-	~CScopedPath ()
-	{
-		platform::SetEnvironmentValue("PATH", Saved);
-	}
+	~CScopedPath () { platform::SetEnvironmentValue("PATH", Saved); }
 
 private:
 	FString Saved;
 };
+
 
 // FILETIME ticks of now: what GetProcessStartTime must not be after.
 int64 GetNowFileTime ()
@@ -274,7 +288,8 @@ TEST(ProcessTest, IdAndStartTimeAreThisProcesses)
 	FILETIME kernel = {};
 	FILETIME user = {};
 	ASSERT_TRUE(GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user));
-	const int64 expected = static_cast<int64>((static_cast<uint64>(creation.dwHighDateTime) << 32u) | creation.dwLowDateTime);
+	const int64 expected =
+		static_cast<int64>((static_cast<uint64>(creation.dwHighDateTime) << 32u) | creation.dwLowDateTime);
 	EXPECT_EQ(platform::GetProcessStartTime(), expected);
 	EXPECT_EQ(platform::GetProcessStartTime(), platform::GetProcessStartTime());
 
@@ -312,7 +327,8 @@ TEST(ProcessTest, AProcessThatExitsOnCrashNeverStopsAtADialog)
 
 	// ShowErrorMessage prints: a message box would hold the child until the timeout, and its exit code would be -1.
 	const FString arguments[] = { FString(test::ChildModeSwitch) + "unattended" };
-	const test::SProcessResult unattended = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(20));
+	const test::SProcessResult unattended =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(20));
 	EXPECT_EQ(unattended.ExitCode, 0) << unattended.Errors.CStr();
 	EXPECT_TRUE(unattended.Errors.Contains("FRTEngine: CreateWindow failed.")) << unattended.Errors.CStr();
 }
@@ -322,14 +338,20 @@ TEST_F(ToolProcessTest, ArgumentsArriveAsGivenAndTheResultComesBack)
 	platform::SToolProcessDesc desc;
 	desc.Executable = platform::GetExecutablePath();
 	desc.WorkingDir = Dir;
-	desc.Arguments = { FString(test::ChildModeSwitch) + "tool-echo", "7", "прості слова 词", "ends with \\", "a \"quoted\" one", "", "back\\slash\\\"" };
+	desc.Arguments = {
+		FString(test::ChildModeSwitch) + "tool-echo", "7", "прості слова 词", "ends with \\", "a \"quoted\" one", "",
+		"back\\slash\\\""
+	};
 	const platform::SToolProcessResult run = platform::RunToolProcess(desc);
 
 	EXPECT_TRUE(run.bStarted);
 	EXPECT_FALSE(run.bTimedOut);
 	EXPECT_EQ(run.ExitCode, 7);
-	const FString expected = FString::Format("прості слова 词\nends with \\\na \"quoted\" one\n\nback\\slash\\\"\n{}", FString::FromPath(Dir));
-	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(run.Stdout.data()), static_cast<uint32>(run.Stdout.size())), expected.View());
+	const FString expected = FString::Format(
+		"прості слова 词\nends with \\\na \"quoted\" one\n\nback\\slash\\\"\n{}", FString::FromPath(Dir));
+	EXPECT_EQ(
+		FStringView(reinterpret_cast<const char*>(run.Stdout.data()), static_cast<uint32>(run.Stdout.size())),
+		expected.View());
 	EXPECT_EQ(run.Stderr, "на stderr");
 }
 
@@ -345,7 +367,8 @@ TEST_F(ToolProcessTest, TheChildInheritsTheEnvironmentButWhatItIsToldToDrop)
 	{
 		const platform::SToolProcessResult run = platform::RunToolProcess(desc);
 		EXPECT_EQ(run.ExitCode, 0) << run.Stderr.CStr();
-		return FString(FStringView(reinterpret_cast<const char*>(run.Stdout.data()), static_cast<uint32>(run.Stdout.size())));
+		return FString(
+			FStringView(reinterpret_cast<const char*>(run.Stdout.data()), static_cast<uint32>(run.Stdout.size())));
 	};
 
 	EXPECT_EQ(runToText(), "FRT_TOOL_DROP=занадто\nFRT_TOOL_KEEP=лишається 留\n");
@@ -440,7 +463,8 @@ TEST_F(ToolProcessTest, FindOnPathLooksOnPathAlone)
 	const std::filesystem::path previous = std::filesystem::current_path();
 	std::filesystem::current_path(current);
 	{
-		const CScopedPath path(FString::Format(".;;\"{}\";{}", FString::FromPath(listed), FString::FromPath(Dir)).View());
+		const CScopedPath path(
+			FString::Format(".;;\"{}\";{}", FString::FromPath(listed), FString::FromPath(Dir)).View());
 		EXPECT_EQ(platform::FindOnPath("інструмент"), listed / FStringView("інструмент.exe").ToPath());
 		EXPECT_EQ(platform::FindOnPath("інструмент.EXE"), listed / FStringView("інструмент.EXE").ToPath());
 		// In the working directory, and "." is on PATH: this is the search a bare CreateProcess would make.

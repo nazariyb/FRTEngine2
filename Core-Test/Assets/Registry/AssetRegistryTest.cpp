@@ -55,8 +55,6 @@ using frt::test::rules::CRulesTree;
 using frt::test::rules::DescribeDiagnostics;
 
 
-
-
 namespace
 {
 constexpr FStringLiteral EngineRulesText =
@@ -82,7 +80,10 @@ std::vector<uint8> MakePng (uint32 Width, uint32 Height)
 	{
 		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
 	};
-	const auto chunk = [&] (const char (&Type)[5], std::initializer_list<uint8> Data, std::span<const uint32> Words = {})
+	const auto chunk = [&] (
+		const char (&Type)[5],
+		std::initializer_list<uint8> Data,
+		std::span<const uint32> Words = {})
 	{
 		u32(static_cast<uint32>(Data.size() + Words.size() * 4u));
 		png.insert(png.end(), Type, Type + 4);
@@ -99,6 +100,7 @@ std::vector<uint8> MakePng (uint32 Width, uint32 Height)
 	chunk("IEND", {});
 	return png;
 }
+
 
 /**
  * /Engine with textures and a quiet README; /Project with textures, a legacy material naming one, a glTF with its
@@ -119,8 +121,11 @@ public:
 		WriteProjectPng("Textures/Камінь.png");
 		WriteProjectPng("Textures/Камінь_n.png");
 		WriteProjectPng("Textures/Трава.png");
-		WriteProjectContent("Materials/Камінь.frtmat.yml", "version: 2\nname: Камінь\n\nalbedo:\n  texture: ../Textures/Камінь.png\n");
-		WriteProjectContent("Models/Box/Box.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"Box.bin\",\"byteLength\":4}]}");
+		WriteProjectContent(
+			"Materials/Камінь.frtmat.yml", "version: 2\nname: Камінь\n\nalbedo:\n  texture: ../Textures/Камінь.png\n");
+		WriteProjectContent(
+			"Models/Box/Box.gltf",
+			"{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"Box.bin\",\"byteLength\":4}]}");
 		WriteProjectContent("Models/Box/Box.bin", "abcd");
 		WriteProjectContent("Input/IA_Стрибок.frtinputaction", "version: 1\naction: IA_Стрибок\ntype: Button\n");
 		WriteProjectContent("Notes/нотатки.txt", "notes");
@@ -131,14 +136,33 @@ public:
 		WritePluginPng("Textures/Значок.png");
 	}
 
-	void WriteEnginePng (FStringView Relative, uint32 Size = 4u) const { WriteBytes(Tree.EngineContent() / Relative.ToPath(), Size); }
-	void WriteProjectPng (FStringView Relative, uint32 Size = 4u) const { WriteBytes(Tree.ProjectContent() / Relative.ToPath(), Size); }
-	void WritePluginPng (FStringView Relative) const { WriteBytes(PluginDir(Plugin) / "Content" / Relative.ToPath(), 4u); }
+	void WriteEnginePng (FStringView Relative, uint32 Size = 4u) const
+	{
+		WriteBytes(Tree.EngineContent() / Relative.ToPath(), Size);
+	}
 
-	[[nodiscard]] std::filesystem::path ProjectContent (FStringView Relative) const { return Tree.ProjectContent() / Relative.ToPath(); }
+	void WriteProjectPng (FStringView Relative, uint32 Size = 4u) const
+	{
+		WriteBytes(Tree.ProjectContent() / Relative.ToPath(), Size);
+	}
+
+	void WritePluginPng (FStringView Relative) const
+	{
+		WriteBytes(PluginDir(Plugin) / "Content" / Relative.ToPath(), 4u);
+	}
+
+	[[nodiscard]] std::filesystem::path ProjectContent (FStringView Relative) const
+	{
+		return Tree.ProjectContent() / Relative.ToPath();
+	}
+
 	[[nodiscard]] std::filesystem::path FolderRules () const { return ProjectContent(Foliage) / "Assets.yml"; }
 
-	[[nodiscard]] std::shared_ptr<const CMountTable> Project () const { return std::make_shared<const CMountTable>(Resolve()); }
+	[[nodiscard]] std::shared_ptr<const CMountTable> Project () const
+	{
+		return std::make_shared<const CMountTable>(Resolve());
+	}
+
 	[[nodiscard]] std::shared_ptr<const CMountTable> EngineOnly () const
 	{
 		SMountRoots roots;
@@ -157,6 +181,7 @@ private:
 	}
 };
 
+
 struct SOpen
 {
 	EAssetRegistryOwner Owner = EAssetRegistryOwner::Project;
@@ -167,6 +192,7 @@ struct SOpen
 	FString Target;
 };
 
+
 // What one run of a registry left: its dump and counters, and what its start-up loaded.
 struct SRun
 {
@@ -174,6 +200,7 @@ struct SRun
 	SAssetRegistryCounters Counters;
 	std::vector<SSnapshotFileReport> Reports;
 };
+
 
 FString DumpOf (const CRegistryView& View)
 {
@@ -190,7 +217,10 @@ jobs::SWorkerPoolDesc MakePoolDesc (uint32 Threads)
 	return desc;
 }
 
-std::unique_ptr<CAssetRegistry> Open (jobs::CWorkerPool& Pool, std::shared_ptr<const CMountTable> Mounts, const SOpen& Options = {})
+std::unique_ptr<CAssetRegistry> Open (
+	jobs::CWorkerPool& Pool,
+	std::shared_ptr<const CMountTable> Mounts,
+	const SOpen& Options = {})
 {
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::move(Mounts);
@@ -354,7 +384,8 @@ TEST(AssetRegistry, AColdScanCommitsWhatTheFilesSayAndARestartAnalyzesAndHashesN
 		EXPECT_EQ(TypeOf(view, "/Project/Input/IA_Стрибок.frtinputaction"), reflect::core_types::Get().InputAction);
 		std::vector<SRecordId> found;
 		SDiagnostic error;
-		EXPECT_EQ(view.RunText("ref:/Project/Textures/Камінь.png", found, &error), std::optional<uint32>(1u)) << error.Message.CStr();
+		EXPECT_EQ(view.RunText("ref:/Project/Textures/Камінь.png", found, &error), std::optional<uint32>(1u))
+			<< error.Message.CStr();
 		EXPECT_TRUE(ProblemsOf(view, Rule001).empty()) << DescribeDiagnostics(ProblemsOf(view, Rule001)).CStr();
 		const std::vector<SDiagnostic> rule002 = ProblemsOf(view, Rule002);
 		ASSERT_EQ(rule002.size(), 1u) << DescribeDiagnostics(rule002).CStr();
@@ -447,7 +478,9 @@ TEST(AssetRegistry, AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFro
 		<< "the premise: the record has its own edges now";
 
 	std::vector<SImporterDesc> older(GetImporters().begin(), GetImporters().end());
-	const auto gltf = std::find_if(older.begin(), older.end(), [] (const SImporterDesc& Importer) { return FStringView(Importer.Name) == "Model.Gltf"; });
+	const auto gltf = std::find_if(
+		older.begin(), older.end(),
+		[] (const SImporterDesc& Importer) { return FStringView(Importer.Name) == "Model.Gltf"; });
 	ASSERT_NE(gltf, older.end());
 	gltf->AnalyzeVersion = SGuid::Parse("7c130ccd0c494b7fa1f6b5e7dacca7ba").value_or(SGuid {});   // M9a's before the G1 amendment
 	const uint64 olderBasis = CRulesEngine(*mounts, SRulesOptions { FString(), older }).GetRulesBasis(true);
@@ -470,8 +503,10 @@ TEST(AssetRegistry, AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFro
 	// Both files as the start-up reads them (no basis checked), into a store of the test's own.
 	const auto load = [&] (CRegistryStore& Store)
 	{
-		const SSnapshotSource sources[] = { SSnapshotSource { GetEngineSnapshotPath(tree.Tree.EngineDir()), *engineId, false, 0u },
-			SSnapshotSource { snapshot, *projectId, false, 0u } };
+		const SSnapshotSource sources[] = {
+			SSnapshotSource { GetEngineSnapshotPath(tree.Tree.EngineDir()), *engineId, false, 0u },
+			SSnapshotSource { snapshot, *projectId, false, 0u }
+		};
 		return LoadSnapshots(Store, sources, mountUpserts).AnyLoaded();
 	};
 	// Box.gltf's record as the older build analyzed it.
@@ -484,7 +519,10 @@ TEST(AssetRegistry, AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFro
 		{
 			SRecordUpsert upsert = MakeRecordUpsertFromView(View, *record);
 			upsert.AnalyzeStamp ^= 0x5eedu;
-			std::erase_if(upsert.Edges, [] (const SEdgeDecl& Edge) { return Edge.TargetPath.View().StartsWith("/Project/Models/Box/Box.gltf#"); });
+			std::erase_if(upsert.Edges, [] (const SEdgeDecl& Edge)
+			{
+				return Edge.TargetPath.View().StartsWith("/Project/Models/Box/Box.gltf#");
+			});
 			delta.RecordUpserts.push_back(std::move(upsert));
 		}
 		return delta;
@@ -509,7 +547,8 @@ TEST(AssetRegistry, AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFro
 		CRegistryStore store;
 		ASSERT_TRUE(load(store));
 		store.Commit(olderBox(store.Live()));
-		ASSERT_TRUE(WriteSnapshot(store.Live(), projectMounts, snapshot, *projectId, olderBasis, &error)) << error.CStr();
+		ASSERT_TRUE(WriteSnapshot(store.Live(), projectMounts, snapshot, *projectId, olderBasis, &error))
+			<< error.CStr();
 		std::error_code ec;
 		std::filesystem::remove(GetJournalPath(snapshot), ec);
 	}
@@ -519,7 +558,8 @@ TEST(AssetRegistry, AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFro
 	{
 		CRegistryStore store;
 		ASSERT_TRUE(load(store));
-		ASSERT_TRUE(WriteSnapshot(store.Live(), projectMounts, snapshot, *projectId, olderBasis, &error)) << error.CStr();
+		ASSERT_TRUE(WriteSnapshot(store.Live(), projectMounts, snapshot, *projectId, olderBasis, &error))
+			<< error.CStr();
 		std::vector<FString> names;
 		for (const SMount& mount : mounts->GetMounts())
 		{
@@ -529,7 +569,8 @@ TEST(AssetRegistry, AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFro
 			}
 		}
 		CRegistryJournal journal;
-		ASSERT_TRUE(journal.Open(GetJournalPath(snapshot), *projectId, store.GetRevision(), std::move(names), &error)) << error.CStr();
+		ASSERT_TRUE(journal.Open(GetJournalPath(snapshot), *projectId, store.GetRevision(), std::move(names), &error))
+			<< error.CStr();
 		SRegistryDelta delta = olderBox(store.Live());
 		ASSERT_TRUE(journal.Append(delta, store.GetRevision() + 1u, &error)) << error.CStr();
 		store.Commit(std::move(delta));
@@ -553,7 +594,8 @@ TEST(AssetRegistry, AFolderRuleEditReAnalyzesOnlyChangedStampsAndReEvaluatesOnly
 	writer.bWriter = true;
 
 	// A labels edit (no setting): the folder's two textures re-evaluated, none analyzed.
-	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Labels: [ Листя ] }\n");
+	frt::test::rules::WriteFile(
+		tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Labels: [ Листя ] }\n");
 	const SRun labels = RunOnce(pool, tree.Project(), writer);
 	EXPECT_EQ(labels.Counters.Analyzed, 0u);
 	EXPECT_EQ(labels.Counters.Hashed, 0u);
@@ -561,17 +603,21 @@ TEST(AssetRegistry, AFolderRuleEditReAnalyzesOnlyChangedStampsAndReEvaluatesOnly
 
 	// A settings edit: since M8 every texture setting is Analyze-relevant (decision 25), so the folder's two textures are
 	// analyzed again (in M3 a ColorSpace edit only re-evaluated them).
-	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", For: Texture, Settings: { ColorSpace: Linear } }\n");
+	frt::test::rules::WriteFile(
+		tree.FolderRules(),
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.png\", For: Texture, Settings: { ColorSpace: Linear } }\n");
 	const SRun colorSpace = RunOnce(pool, tree.Project(), writer);
 	EXPECT_EQ(colorSpace.Counters.Analyzed, 2u) << "exactly the folder's two textures";
 	EXPECT_EQ(colorSpace.Counters.Hashed, 0u);
 
 	// An importer switch changes the AnalyzeStamp: exactly those two PNGs analyzed again, now frt.Raw.
-	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");
+	frt::test::rules::WriteFile(
+		tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), writer);
 	EXPECT_EQ(registry->GetCounters().Analyzed, 2u);
 	EXPECT_EQ(registry->GetCounters().ReEvaluated, 0u);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), reflect::core_types::Get().Raw);
+	EXPECT_EQ(
+		TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), reflect::core_types::Get().Raw);
 	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Environment/Дерева/Дуб.png"), reflect::core_types::Get().Texture);
 	const SRun raw = Close(registry);
 	EXPECT_EQ(raw.Dump, FreshDump(pool, tree.Project()));
@@ -584,12 +630,15 @@ TEST(AssetRegistry, AFolderRuleEditReAnalyzesOnlyChangedStampsAndReEvaluatesOnly
 	EXPECT_EQ(removed.Dump, FreshDump(pool, tree.Project()));
 }
 
+
 namespace
 {
 // A glTF with a mesh and a material (sub-entries the Types filter can leave out) beside the tree's Box.
 void WriteCube (const CServiceTree& Tree)
 {
-	Tree.WriteProjectContent("Models/Куб/Куб.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"Куб.bin\",\"byteLength\":4}],"
+	Tree.WriteProjectContent(
+		"Models/Куб/Куб.gltf",
+		"{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"Куб.bin\",\"byteLength\":4}],"
 		"\"meshes\":[{\"name\":\"Сітка\",\"primitives\":[]}],\"materials\":[{\"name\":\"Метал\"}]}");
 	Tree.WriteProjectContent("Models/Куб/Куб.bin", "abcd");
 }
@@ -601,12 +650,16 @@ constexpr FStringLiteral CubeMaterial = "/Project/Models/Куб/Куб.gltf#mate
 std::optional<ESeverity> Ref007Severity (const CRegistryView& View)
 {
 	const std::vector<SDiagnostic> found = ProblemsOf(View, Ref007);
-	if (found.empty() || std::any_of(found.begin(), found.end(), [&] (const SDiagnostic& Diagnostic) { return Diagnostic.Severity != found[0].Severity; }))
+	if (found.empty()
+		|| std::any_of(
+			found.begin(), found.end(),
+			[&] (const SDiagnostic& Diagnostic) { return Diagnostic.Severity != found[0].Severity; }))
 	{
 		return std::nullopt;
 	}
 	return found[0].Severity;
 }
+
 
 // The Types and Validation edits both filter tests make, in order: (rule file, its text or none, the mesh then
 // registered, REF007's severity then, files analyzed again).
@@ -620,16 +673,26 @@ struct SFilterStep
 	uint64 Analyzed;
 };
 
+
 constexpr FStringView ModelsFolder = "Models";
 constexpr FStringView MaterialsFolder = "Materials";
 
 // Each edit analyzes the scope's records again: Models holds Box and Куб, Materials one legacy material.
 const SFilterStep FilterSteps[] = {
-	{ "a Types exclude of a sub-asset type", ModelsFolder, "FormatVersion: 1\nTypes: { Exclude: [ frt.Mesh ] }\n", false, ESeverity::Info, 2u },
+	{
+		"a Types exclude of a sub-asset type", ModelsFolder, "FormatVersion: 1\nTypes: { Exclude: [ frt.Mesh ] }\n",
+		false, ESeverity::Info, 2u
+	},
 	{ "the exclude lifted", ModelsFolder, std::nullopt, true, ESeverity::Info, 2u },
-	{ "a Types include without the type", ModelsFolder, "FormatVersion: 1\nTypes: { Include: [ frt.Model, frt.Material ] }\n", false, ESeverity::Info, 2u },
+	{
+		"a Types include without the type", ModelsFolder,
+		"FormatVersion: 1\nTypes: { Include: [ frt.Model, frt.Material ] }\n", false, ESeverity::Info, 2u
+	},
 	{ "the include removed", ModelsFolder, std::nullopt, true, ESeverity::Info, 2u },
-	{ "a Validation override of an Analyze problem", MaterialsFolder, "FormatVersion: 1\nValidation: { REF007: Warning }\n", true, ESeverity::Warning, 1u },
+	{
+		"a Validation override of an Analyze problem", MaterialsFolder,
+		"FormatVersion: 1\nValidation: { REF007: Warning }\n", true, ESeverity::Warning, 1u
+	},
 	{ "the override removed", MaterialsFolder, std::nullopt, true, ESeverity::Info, 1u },
 };
 
@@ -714,7 +777,8 @@ TEST(AssetRegistry, TypesAndValidationEditsReachTheSubEntriesAndProblemsOfStored
 	(void)Close(registry);
 	const std::optional<SRulesListing> listing = ReadRulesCache(GetRulesCachePath(tree.Tree.ProjectDir()));
 	ASSERT_TRUE(listing.has_value());
-	EXPECT_TRUE(*listing == expected) << FormatRulesCache(*listing).CStr() << "\n---\n" << FormatRulesCache(expected).CStr();
+	EXPECT_TRUE(*listing == expected) << FormatRulesCache(*listing).CStr() << "\n---\n"
+		<< FormatRulesCache(expected).CStr();
 }
 
 TEST(AssetRegistry, AFileInAnotherFolderGetsItsRule002WhenNoRecordNamesItAsACompanionAndLosesItWhenOneDoes)
@@ -723,14 +787,18 @@ TEST(AssetRegistry, AFileInAnotherFolderGetsItsRule002WhenNoRecordNamesItAsAComp
 	tree.WriteProjectContent("Models/Буфери/Спільний.bin", "abcd");
 	const auto writeModel = [&] (bool bNamesBuffer)
 	{
-		tree.WriteProjectContent("Models/Кулі/Куля.gltf", bNamesBuffer
-			? FStringView("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"../Буфери/Спільний.bin\",\"byteLength\":4}]}")
-			: FStringView("{\"asset\":{\"version\":\"2.0\"}}"));
+		tree.WriteProjectContent(
+			"Models/Кулі/Куля.gltf",
+			bNamesBuffer
+				? FStringView(
+					"{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"../Буфери/Спільний.bin\",\"byteLength\":4}]}")
+				: FStringView("{\"asset\":{\"version\":\"2.0\"}}"));
 	};
 	const auto rule002At = [] (const CRegistryView& View, FStringView Folder)
 	{
 		const std::vector<SDiagnostic> found = ProblemsOf(View, Rule002);
-		return std::count_if(found.begin(), found.end(), [&] (const SDiagnostic& Diagnostic) { return Diagnostic.Subject == Folder; });
+		return std::count_if(
+			found.begin(), found.end(), [&] (const SDiagnostic& Diagnostic) { return Diagnostic.Subject == Folder; });
 	};
 	constexpr FStringView buffers = "/Project/Models/Буфери";
 	const FString model[] = { "/Project/Models/Кулі/Куля.gltf" };
@@ -759,7 +827,8 @@ TEST(AssetRegistry, AFileInAnotherFolderGetsItsRule002WhenNoRecordNamesItAsAComp
 TEST(AssetRegistry, PluginRulesReachOnlyThePluginAndProjectRulesOnlyTheProject)
 {
 	const CServiceTree tree("Plugin Rules");
-	tree.WriteProjectRules(FString(ProjectRulesText) + "Rules:\n  - { Match: \"**/*.png\", Labels: [ ProjectLabel ] }\n");
+	tree.WriteProjectRules(
+		FString(ProjectRulesText) + "Rules:\n  - { Match: \"**/*.png\", Labels: [ ProjectLabel ] }\n");
 	jobs::CWorkerPool pool(MakePoolDesc(4u));
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project());
 	const CRegistryView& view = registry->Live();
@@ -770,7 +839,8 @@ TEST(AssetRegistry, PluginRulesReachOnlyThePluginAndProjectRulesOnlyTheProject)
 	// Explain shows the chains: the plugin's file and the engine fallback for the plugin's texture, never /Project's.
 	std::vector<SDiagnostic> diagnostics;
 	const CRulesEngine& rules = registry->GetRules();
-	const std::shared_ptr<const SScanScope> pluginScope = rules.OpenFolderScope(FString(GetMountPathParent(pluginTexture)), diagnostics);
+	const std::shared_ptr<const SScanScope> pluginScope =
+		rules.OpenFolderScope(FString(GetMountPathParent(pluginTexture)), diagnostics);
 	const SRuleExplanation pluginExplanation = rules.Explain(*pluginScope, pluginTexture);
 	ASSERT_FALSE(pluginExplanation.Chain.empty());
 	for (const SRuleChainEntry& entry : pluginExplanation.Chain)
@@ -780,7 +850,8 @@ TEST(AssetRegistry, PluginRulesReachOnlyThePluginAndProjectRulesOnlyTheProject)
 	const std::shared_ptr<const SScanScope> projectScope = rules.OpenFolderScope("/Project/Textures", diagnostics);
 	for (const SRuleChainEntry& entry : rules.Explain(*projectScope, "/Project/Textures/Камінь.png").Chain)
 	{
-		EXPECT_EQ(entry.Origin.MountName.View().Find(FStringView("Plugin.")), FStringView::NotFound) << entry.Origin.File.CStr();
+		EXPECT_EQ(entry.Origin.MountName.View().Find(FStringView("Plugin.")), FStringView::NotFound)
+			<< entry.Origin.File.CStr();
 	}
 	(void)Close(registry);
 }
@@ -842,7 +913,9 @@ TEST(AssetRegistry, ATornSnapshotSectionOrJournalTailCostsARescanNeverAWrongRegi
 	EXPECT_EQ(damaged.Dump, expected);
 	report = FindReport(damaged, "AssetRegistry.snapshot");
 	ASSERT_NE(report, nullptr);
-	EXPECT_TRUE(!report->DroppedSections.empty() || !report->DroppedTypeTables.empty() || report->State == ESnapshotFileState::Rejected)
+	EXPECT_TRUE(
+		!report->DroppedSections.empty() || !report->DroppedTypeTables.empty()
+		|| report->State == ESnapshotFileState::Rejected)
 		<< report->Message.CStr();
 	(void)first;
 
@@ -880,7 +953,9 @@ TEST(AssetRegistry, ATornSnapshotSectionOrJournalTailCostsARescanNeverAWrongRegi
 	report = FindReport(stale, "AssetRegistry.snapshot");
 	ASSERT_NE(report, nullptr);
 	EXPECT_EQ(report->State, ESnapshotFileState::Loaded) << report->Message.CStr();
-	EXPECT_NE(std::find(report->DroppedSections.begin(), report->DroppedSections.end(), ESnapshotSection::Deps), report->DroppedSections.end());
+	EXPECT_NE(
+		std::find(report->DroppedSections.begin(), report->DroppedSections.end(), ESnapshotSection::Deps),
+		report->DroppedSections.end());
 	EXPECT_GT(report->StaleRecords, 0u);
 	EXPECT_EQ(stale.Counters.Analyzed, report->StaleRecords) << "exactly the records that lost their edges";
 }
@@ -908,40 +983,43 @@ TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), writer);
 	uint32 notifications = 0u;
 	const SDelegateHandle handle = registry->OnAssetsChanged().Add([&] (const SAssetChangeSet&) { ++notifications; });
-	const auto settle = [&] (const char* Step)
-	{
-		ASSERT_TRUE(registry->Flush(30.0)) << Step;
-	};
+	const auto settle = [&] (const char* Step) { ASSERT_TRUE(registry->Flush(30.0)) << Step; };
 
-	tree.WriteProjectPng("Textures/Нова.png");                                  // create
+	tree.WriteProjectPng("Textures/Нова.png");   // create
 	settle("create");
 	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), reflect::core_types::Get().Texture);
-	tree.WriteProjectPng("Textures/Камінь.png", 16u);                           // modify
+	tree.WriteProjectPng("Textures/Камінь.png", 16u);   // modify
 	settle("modify");
 	std::error_code ec;
 	std::filesystem::rename(tree.ProjectContent("Textures/Трава.png"), tree.ProjectContent("Textures/Трава2.png"), ec);   // rename
 	ASSERT_FALSE(ec);
 	settle("rename");
 	EXPECT_FALSE(registry->Live().FindByPath("/Project/Textures/Трава.png").has_value());
-	std::filesystem::rename(tree.ProjectContent("Environment/Дерева"), tree.ProjectContent(FString::Format("{}/Дерева", Foliage)), ec);   // folder move
+	std::filesystem::rename(
+		tree.ProjectContent("Environment/Дерева"), tree.ProjectContent(FString::Format("{}/Дерева", Foliage)), ec);   // folder move
 	ASSERT_FALSE(ec);
 	settle("folder move");
-	for (uint32 i = 0u; i < 300u; ++i)                                            // a VCS-sized burst
+	for (uint32 i = 0u; i < 300u; ++i)   // a VCS-sized burst
 	{
 		tree.WriteProjectPng(FString::Format("Пакет/Файл_{:03}.png", i));
 	}
 	settle("burst");
 	const uint64 analyzed = registry->GetCounters().Analyzed;
-	frt::test::rules::WriteFile(tree.FolderRules(),                             // a folder rule that changes no stamp (a label;
+	frt::test::rules::WriteFile(
+		tree.FolderRules(),                                                           // a folder rule that changes no stamp (a label;
 		"FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Labels: [ Листя ] }\n");   // since M8 a texture setting would)
 	settle("folder settings");
 	EXPECT_EQ(registry->GetCounters().Analyzed, analyzed);
-	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");   // one that does
+	frt::test::rules::WriteFile(
+		tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");   // one that does
 	settle("folder rule");
 	// "*.png" floats (gitignore): the folder's two PNGs and the one in the subfolder moved into it, nothing else.
 	EXPECT_EQ(registry->GetCounters().Analyzed - analyzed, 3u);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Дерева/Дуб.png", Foliage)), reflect::core_types::Get().Raw);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Кора.png", Foliage)), reflect::core_types::Get().Raw);
+	EXPECT_EQ(
+		TypeOf(registry->Live(), FString::Format("/Project/{}/Дерева/Дуб.png", Foliage)),
+		reflect::core_types::Get().Raw);
+	EXPECT_EQ(
+		TypeOf(registry->Live(), FString::Format("/Project/{}/Кора.png", Foliage)), reflect::core_types::Get().Raw);
 	tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Quiet: [ \"license.txt\" ]\n  Exclude: [ \"Notes/**\" ]\n");   // a mount rule (membership)
 	settle("mount rule");
 
@@ -989,7 +1067,8 @@ TEST(AssetRegistry, AProcessWithoutTheWriterLockWritesNothing)
 TEST(AssetRegistry, ValidationSeveritiesReachTheScanAndUnclaimedProblemsUnderTheirFolderOnly)
 {
 	const CServiceTree tree("Validation");
-	frt::test::rules::WriteFile(tree.ProjectContent("Notes/Assets.yml"), "FormatVersion: 1\nValidation: { PATH003: Error, RULE002: Info }\n");
+	frt::test::rules::WriteFile(
+		tree.ProjectContent("Notes/Assets.yml"), "FormatVersion: 1\nValidation: { PATH003: Error, RULE002: Info }\n");
 	// PATH003: a relative path over 180 bytes, under Notes and outside it.
 	FString longName;
 	for (uint32 i = 0u; i < 18u; ++i)
@@ -1012,7 +1091,8 @@ TEST(AssetRegistry, ValidationSeveritiesReachTheScanAndUnclaimedProblemsUnderThe
 	ASSERT_EQ(rule002.size(), 2u) << DescribeDiagnostics(rule002).CStr();
 	for (const SDiagnostic& diagnostic : rule002)
 	{
-		EXPECT_EQ(diagnostic.Severity, diagnostic.Subject == "/Project/Notes" ? ESeverity::Info : ESeverity::Warning) << diagnostic.Subject.CStr();
+		EXPECT_EQ(diagnostic.Severity, diagnostic.Subject == "/Project/Notes" ? ESeverity::Info : ESeverity::Warning)
+			<< diagnostic.Subject.CStr();
 	}
 	(void)Close(registry);
 }
@@ -1028,7 +1108,10 @@ TEST(AssetRegistry, ExistsIsUnknownUntilTheInitialScanAndTheChangeSetSaysItCompl
 	const SAssetId rock { MakeProvisionalGuid("/Project/Textures/Камінь.png"), 0u };
 	EXPECT_EQ(registry.Exists(rock), EExists::Unknown);
 	bool bCompleted = false;
-	const SDelegateHandle handle = registry.OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { bCompleted = bCompleted || Changes.bScanCompleted; });
+	const SDelegateHandle handle = registry.OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes)
+	{
+		bCompleted = bCompleted || Changes.bScanCompleted;
+	});
 	registry.Start();
 	EXPECT_EQ(registry.Exists(rock), EExists::Unknown);
 	EXPECT_EQ(registry.GetScanState() == EScanState::Ready, false);
@@ -1070,12 +1153,14 @@ TEST(AssetRegistry, AFileThatKeepsChangingIsCommittedAnalyzeFailedAfterItsRetrie
 	bool bProblem = false;
 	registry.Live().ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Diagnostic)
 	{
-		bProblem = bProblem || (Subject == path && Source == EProblemSource::Analyze && Diagnostic.Code == 0u
-			&& Diagnostic.Severity == ESeverity::Error && Diagnostic.Message.Contains("kept changing"));
+		bProblem = bProblem
+			|| (Subject == path && Source == EProblemSource::Analyze && Diagnostic.Code == 0u
+				&& Diagnostic.Severity == ESeverity::Error && Diagnostic.Message.Contains("kept changing"));
 	});
 	EXPECT_TRUE(bProblem) << "a code-0 error says why";
 	registry.ShutDown();
 }
+
 
 namespace
 {
@@ -1087,11 +1172,14 @@ uint32 CountScanErrors (const CRegistryView& View, FStringView Subject, FStringV
 	{
 		const FStringView subject = Diagnostic.Subject.IsEmpty() ? ProblemSubject : Diagnostic.Subject.View();
 		found += subject == Subject && Source == EProblemSource::Scan && Diagnostic.Severity == ESeverity::Error
-			&& Diagnostic.Message.Contains(Text) ? 1u : 0u;
+				&& Diagnostic.Message.Contains(Text)
+			? 1u
+			: 0u;
 	});
 	return found;
 }
 }
+
 
 // A meta that changes while it is read (git or an editor writing it) leaves its file out of the conversion, rather than
 // committing a record made without it (a provisional id, no pin). The pass reads it again after the settle window,
@@ -1126,10 +1214,13 @@ TEST(AssetRegistry, AFileWhoseMetaKeepsChangingWhileReadIsNeverCommittedWithoutI
 		const CRegistryView& view = registry.Live();
 		EXPECT_FALSE(FindStoredFile(view, path).has_value()) << "nothing of the file without its meta";
 		EXPECT_FALSE(FindStoredFile(view, metaPath).has_value());
-		EXPECT_FALSE(view.Find(SAssetId { MakeProvisionalGuid(path), 0u }).has_value()) << "no provisional id for a file with a meta";
-		EXPECT_TRUE(FindStoredFile(view, "/Project/Textures/Камінь.png").has_value()) << "the rest of the folder is committed";
+		EXPECT_FALSE(view.Find(SAssetId { MakeProvisionalGuid(path), 0u }).has_value())
+			<< "no provisional id for a file with a meta";
+		EXPECT_TRUE(FindStoredFile(view, "/Project/Textures/Камінь.png").has_value())
+			<< "the rest of the folder is committed";
 		const uint32 retries = SAssetRegistryDesc {}.SourceChangedRetries;
-		EXPECT_EQ(registry.GetCounters().MetasRead, retries + 1u) << "the first read and its retries, in the initial scan";
+		EXPECT_EQ(registry.GetCounters().MetasRead, retries + 1u)
+			<< "the first read and its retries, in the initial scan";
 		EXPECT_GE(milliseconds, retries * 50.0) << "each retry waits for the settle window";
 		EXPECT_EQ(CountScanErrors(view, metaPath, "kept changing"), 1u);
 		registry.ShutDown();
@@ -1159,8 +1250,9 @@ TEST(AssetRegistry, AMetaHeldWhileTheInitialScanReadsItIsRegisteredInThatScan)
 	desc.Pool = &pool;
 	desc.RetryDelayMs = 50u;
 	CAssetRegistry registry(std::move(desc));
-	const HANDLE held = CreateFileW(tree.ProjectContent("Textures/Трава.png.meta").c_str(), GENERIC_READ, 0u, nullptr,
-		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE held = CreateFileW(
+		tree.ProjectContent("Textures/Трава.png.meta").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(held, INVALID_HANDLE_VALUE);
 	registry.Start();
 	const uint64 deadline = platform::MakeDeadline(30.0);
@@ -1192,7 +1284,8 @@ TEST(AssetRegistry, AMetaReadAgainInItsScanWaitsForItsPassesAnalysesSoEachFileIs
 	{
 		std::vector<uint8> png = MakePng(64u, 64u);
 		png.resize(png.size() + (32u << 20u), uint8(index));
-		ASSERT_TRUE(platform::WriteFileBytes(tree.ProjectContent(FString::Format("Textures/Великий_{}.png", index)), png));
+		ASSERT_TRUE(
+			platform::WriteFileBytes(tree.ProjectContent(FString::Format("Textures/Великий_{}.png", index)), png));
 	}
 	jobs::CWorkerPool pool(MakePoolDesc(2u));
 	const auto analyzed = [&] (bool bHeld)
@@ -1230,7 +1323,8 @@ TEST(AssetRegistry, AMetaReadAgainInAPassThatReEvaluatesEverythingIsReadAgain)
 {
 	const CServiceTree tree("Meta Retry Re-evaluates");
 	const FString metaPath = "/Project/Textures/Трава.png.meta";
-	tree.WriteProjectContent("Textures/Трава.png.meta", "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels: [ unclosed\n");
+	tree.WriteProjectContent(
+		"Textures/Трава.png.meta", "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels: [ unclosed\n");
 	jobs::CWorkerPool pool(MakePoolDesc(2u));
 	const auto makeDesc = [&]
 	{
@@ -1246,7 +1340,9 @@ TEST(AssetRegistry, AMetaReadAgainInAPassThatReEvaluatesEverythingIsReadAgain)
 		CAssetRegistry registry(makeDesc());
 		registry.Start();
 		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-		ASSERT_EQ(FindStoredFile(registry.Live(), "/Project/Textures/Трава.png").value_or(SStoredFile {}).MetaState, EMetaState::Broken);
+		ASSERT_EQ(
+			FindStoredFile(registry.Live(), "/Project/Textures/Трава.png").value_or(SStoredFile {}).MetaState,
+			EMetaState::Broken);
 		registry.ShutDown();
 	}
 	tree.WriteProjectRules(FString(ProjectRulesText) + "Rules:\n  - { Match: \"Textures/**\", Labels: [ Герой ] }\n");
@@ -1254,7 +1350,8 @@ TEST(AssetRegistry, AMetaReadAgainInAPassThatReEvaluatesEverythingIsReadAgain)
 	SAssetRegistryTestAccess::SetSourceChanged(registry, metaPath);
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-	EXPECT_EQ(registry.GetCounters().MetasRead, SAssetRegistryDesc {}.SourceChangedRetries + 1u) << "read again on every retry";
+	EXPECT_EQ(registry.GetCounters().MetasRead, SAssetRegistryDesc {}.SourceChangedRetries + 1u)
+		<< "read again on every retry";
 	EXPECT_EQ(CountScanErrors(registry.Live(), metaPath, "kept changing"), 1u) << "never dropped silently";
 	registry.ShutDown();
 }
@@ -1328,9 +1425,11 @@ TEST(AssetRegistry, CompactionKeepsTheDumpAndTheJournalReplay)
 			FString meshes;
 			for (uint32 mesh = 0u; mesh < 50u; ++mesh)
 			{
-				meshes.AppendFormat("{}{{\"name\":\"Сітка_{}_{}\",\"primitives\":[]}}", mesh == 0u ? "" : ",", Round, mesh);
+				meshes.AppendFormat(
+					"{}{{\"name\":\"Сітка_{}_{}\",\"primitives\":[]}}", mesh == 0u ? "" : ",", Round, mesh);
 			}
-			const FString text = FString::Format("{{\"asset\":{{\"version\":\"2.0\"}},\"meshes\":[{}]}}{:>{}}", meshes, "", Round);
+			const FString text =
+				FString::Format("{{\"asset\":{{\"version\":\"2.0\"}},\"meshes\":[{}]}}{:>{}}", meshes, "", Round);
 			tree.WriteProjectContent(FString::Format("Models/Many/Модель_{}.gltf", model), text);
 		}
 	};
@@ -1397,7 +1496,8 @@ TEST(AssetRegistry, APassCutShortAfterItsConversionLeavesTheNextStartEverythingT
 	tree.WriteProjectPng("Textures/Камінь.png", 16u);
 	tree.WriteProjectPng("Textures/Трава.png", 8u);
 	tree.WriteProjectPng("Textures/Нова.png");
-	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");
+	frt::test::rules::WriteFile(
+		tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");
 	{
 		SAssetRegistryDesc desc;
 		desc.Mounts = tree.Project();
@@ -1406,7 +1506,8 @@ TEST(AssetRegistry, APassCutShortAfterItsConversionLeavesTheNextStartEverythingT
 		desc.AnalyzeBatchFiles = 1u;
 		CAssetRegistry registry(std::move(desc));
 		registry.Start();
-		ASSERT_TRUE(PumpFramesUntil(pool, registry, [&] { return registry.GetScanState() != EScanState::LoadingSnapshots; }, 60.0));
+		ASSERT_TRUE(PumpFramesUntil(
+			pool, registry, [&] { return registry.GetScanState() != EScanState::LoadingSnapshots; }, 60.0));
 		// The first commit after the snapshots' adoption is the project's conversion; its Analyze tasks were submitted
 		// in the same frame, and ShutDown cancels them before any of their completions runs (a clean exit, or a crash
 		// once the journal holds the conversion).
@@ -1423,7 +1524,8 @@ TEST(AssetRegistry, APassCutShortAfterItsConversionLeavesTheNextStartEverythingT
 	SOpen writer;
 	writer.bWriter = true;
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), writer);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), reflect::core_types::Get().Raw);
+	EXPECT_EQ(
+		TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), reflect::core_types::Get().Raw);
 	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), reflect::core_types::Get().Texture);
 	EXPECT_EQ(Close(registry).Dump, fresh);
 }
@@ -1455,7 +1557,8 @@ TEST(AssetRegistry, ABrokenJournalIsRestartedByTheFullWriteItTriggersAndLosesNoC
 	tree.WriteProjectPng("Textures/Трава.png", 8u);
 	const FString modified[] = { "/Project/Textures/Трава.png" };
 	ASSERT_TRUE(registry.ScanPathsSynchronous(modified, 30.0));
-	EXPECT_TRUE(PumpFramesUntil(pool, registry, [&] { return registry.GetCounters().SnapshotsWritten > 0u && !journal->IsBroken(); }, 10.0))
+	EXPECT_TRUE(PumpFramesUntil(
+		pool, registry, [&] { return registry.GetCounters().SnapshotsWritten > 0u && !journal->IsBroken(); }, 10.0))
 		<< "the full write restarts the broken journal";
 	tree.WriteProjectPng("Textures/Камінь.png", 16u);
 	const FString later[] = { "/Project/Textures/Камінь.png" };
@@ -1522,7 +1625,8 @@ TEST(AssetRegistry, AProjectWriterFencesOnlyItsOwnMounts)
 	{
 		for (uint32 n = 1u; n <= 64u; ++n)
 		{
-			frt::test::rules::MakeDirectories(root / FString::Format(".frt-fence-{}-{}", platform::GetCurrentProcessId(), n).ToPath());
+			frt::test::rules::MakeDirectories(
+				root / FString::Format(".frt-fence-{}-{}", platform::GetCurrentProcessId(), n).ToPath());
 		}
 	}
 	jobs::CWorkerPool pool(MakePoolDesc(4u));

@@ -91,7 +91,9 @@ TEST(AssetHeap, SixteenThreadsAllocatingAndFreeingAcrossTheLargeBoundaryLeaveEve
 	const auto run = [&] (uint32 Thread)
 	{
 		std::mt19937_64 random(Seed + Thread);
-		const SAssetHeapTag ownTag { static_cast<EAssetHeapClass>(Thread % 4u), static_cast<uint16>(Thread + 1u), 1000u + Thread };
+		const SAssetHeapTag ownTag {
+			static_cast<EAssetHeapClass>(Thread % 4u), static_cast<uint16>(Thread + 1u), 1000u + Thread
+		};
 		const SAssetHeapTag sharedTag { EAssetHeapClass::Test, SharedAssetType, SharedLoadSet };
 		std::vector<SAssetHeapBlock> held;
 		uint64 liveBytes = 0u;
@@ -109,7 +111,7 @@ TEST(AssetHeap, SixteenThreadsAllocatingAndFreeingAcrossTheLargeBoundaryLeaveEve
 			wrongSize.fetch_add(block.GetSize() == Bytes ? 0u : 1u);
 			largeAllocations.fetch_add(Bytes >= CAssetHeap::LargeBlockBytes ? 1u : 0u);
 			uint8* const bytes = static_cast<uint8*>(block.GetData());
-			bytes[0] = static_cast<uint8>(Thread);           // both ends are writable memory
+			bytes[0] = static_cast<uint8>(Thread);   // both ends are writable memory
 			bytes[Bytes - 1u] = static_cast<uint8>(Thread);
 			return block;
 		};
@@ -189,7 +191,8 @@ TEST(AssetHeap, SixteenThreadsAllocatingAndFreeingAcrossTheLargeBoundaryLeaveEve
 	{
 		thread.join();
 	}
-	EXPECT_EQ(heap.GetAssetTypeCounters(SharedAssetType).Blocks, handOff.size()) << "what is left of the handed-off blocks";
+	EXPECT_EQ(heap.GetAssetTypeCounters(SharedAssetType).Blocks, handOff.size())
+		<< "what is left of the handed-off blocks";
 	handOff.clear();
 
 	EXPECT_EQ(failedAllocations.load(), 0u);
@@ -209,7 +212,8 @@ TEST(AssetHeap, SixteenThreadsAllocatingAndFreeingAcrossTheLargeBoundaryLeaveEve
 		const SAssetHeapCounters bySet = heap.GetLoadSetCounters(1000u + t);
 		EXPECT_TRUE(CountersAreZero(byType)) << "thread " << t;
 		EXPECT_TRUE(CountersAreZero(bySet)) << "thread " << t;
-		EXPECT_EQ(byType.PeakBytes, maxLiveBytes[t]) << "thread " << t << ": the per-type peak is the most it ever held";
+		EXPECT_EQ(byType.PeakBytes, maxLiveBytes[t])
+			<< "thread " << t << ": the per-type peak is the most it ever held";
 		EXPECT_EQ(bySet.PeakBytes, maxLiveBytes[t]) << "thread " << t << ": the per-set peak is the most it ever held";
 		largestTagPeak = std::max(largestTagPeak, byType.PeakBytes);
 		sumOfPeaks += byType.PeakBytes;
@@ -232,8 +236,10 @@ TEST(AssetHeap, SixteenThreadsAllocatingAndFreeingAcrossTheLargeBoundaryLeaveEve
 TEST(AssetHeap, EveryBlockIsAlignedAsAskedExactlyAsLargeAsAskedAndLargeOnesAreRangesOfTheirOwn)
 {
 	CAssetHeap heap;
-	const uint64 sizes[] = { 1u, 7u, 64u, 4095u, 65536u, CAssetHeap::LargeBlockBytes - 1u, CAssetHeap::LargeBlockBytes,
-		CAssetHeap::LargeBlockBytes + 1u, 3u * MiB + 5u };
+	const uint64 sizes[] = {
+		1u, 7u, 64u, 4095u, 65536u, CAssetHeap::LargeBlockBytes - 1u, CAssetHeap::LargeBlockBytes,
+		CAssetHeap::LargeBlockBytes + 1u, 3u * MiB + 5u
+	};
 	const uint32 aligns[] = { 1u, 2u, 4u, 8u, 16u, 64u, 256u, 4096u };
 	const uint64 granularity = platform::GetAllocationGranularity();
 	for (const uint64 size : sizes)
@@ -299,8 +305,10 @@ TEST(AssetHeap, ThePeakIsTheMostBytesEverLiveAtOnce)
 	SAssetHeapBlock c = heap.Allocate(300u, 8u, tag);
 	b.Reset();
 	SAssetHeapBlock d = heap.Allocate(50u, 8u, tag);
-	for (const SAssetHeapCounters& counters : { heap.GetTotal(), heap.GetClassCounters(EAssetHeapClass::Io),
-		heap.GetAssetTypeCounters(3u), heap.GetLoadSetCounters(5u) })
+	for (const SAssetHeapCounters& counters : {
+		heap.GetTotal(), heap.GetClassCounters(EAssetHeapClass::Io), heap.GetAssetTypeCounters(3u),
+		heap.GetLoadSetCounters(5u)
+	})
 	{
 		EXPECT_EQ(counters.Bytes, 450u);
 		EXPECT_EQ(counters.Blocks, 3u);
@@ -390,9 +398,16 @@ struct SPoisonProbe
 	bool bPoisonedBeforeTheCrtFree = false;
 };
 
+
 SPoisonProbe GPoisonProbe;
 
-int __cdecl PoisonProbeHook (int AllocType, void* UserData, size_t Size, int BlockType, long Request, const unsigned char* File,
+int __cdecl PoisonProbeHook (
+	int AllocType,
+	void* UserData,
+	size_t Size,
+	int BlockType,
+	long Request,
+	const unsigned char* File,
 	int Line)
 {
 	SPoisonProbe& probe = GPoisonProbe;
@@ -404,12 +419,14 @@ int __cdecl PoisonProbeHook (int AllocType, void* UserData, size_t Size, int Blo
 		if (block < data && data - block <= 512u)
 		{
 			probe.bSawFree = true;
-			probe.bPoisonedBeforeTheCrtFree = std::all_of(probe.Data, probe.Data + probe.Size, [] (uint8 Byte) { return Byte == 0xDDu; });
+			probe.bPoisonedBeforeTheCrtFree =
+				std::all_of(probe.Data, probe.Data + probe.Size, [] (uint8 Byte) { return Byte == 0xDDu; });
 		}
 	}
 	return probe.Previous != nullptr ? probe.Previous(AllocType, UserData, Size, BlockType, Request, File, Line) : TRUE;
 }
 }
+
 
 // Debug: the heap fills a freed small block with 0xDD before the CRT gets it back. The debug CRT fills freed blocks with
 // the same byte afterwards, so the check runs inside the CRT's allocation hook, which the CRT calls before its own fill:
@@ -456,7 +473,8 @@ TEST(AssetHeapDeathTest, ReadingAFreedLargeBlockFaultsInDebug)
 		{
 			GTEST_FLAG_SET(catch_exceptions, false);
 			CAssetHeap heap;
-			SAssetHeapBlock block = heap.Allocate(CAssetHeap::LargeBlockBytes, 16u, SAssetHeapTag { EAssetHeapClass::Test });
+			SAssetHeapBlock block =
+				heap.Allocate(CAssetHeap::LargeBlockBytes, 16u, SAssetHeapTag { EAssetHeapClass::Test });
 			const volatile uint8* const bytes = static_cast<const uint8*>(block.GetData());
 			block.Reset();
 			const uint8 late = bytes[100];

@@ -5,9 +5,9 @@ a few rules of `Tools/Lint/Style.py`; the names follow the rules below, which `S
 code (`ThirdParty/`), generated files (`*.generated.h`, `*.generated.inl`) and the templates frozen at an older game module
 ABI (`Core-Test/FrozenTemplates`, which are there to stay as they were) are never laid out nor checked.
 
-The code written before these rules has neither the layout nor the names everywhere: until one mass reformat and one
-rename pass (see [Enforcement](#enforcement)), only the lines a change touches are laid out, and only the names a change
-introduces are checked. Write new code in this style even beside legacy names such as `SFoo`, `CBar` or `EBaz`.
+Every file has this layout since one mass reformat. The code written before these rules does not have the names yet: until
+one rename pass (see [Enforcement](#enforcement)), only the names a change introduces are checked. Write new code in this
+style even beside legacy names such as `SFoo`, `CBar` or `EBaz`.
 
 ## Layout
 
@@ -232,7 +232,7 @@ the exemption holds for all its names (a function's parameters), but not for wha
 
 ## Enforcement
 
-Four layers, each catching what the one before let through:
+Five layers, each catching what the one before let through:
 
 1. **The editor**, best effort, while you type: `.clang-format` and `.editorconfig`. Visual Studio 2022 (Tools > Options >
    Text Editor > C/C++ > Code Style > Formatting: enable ClangFormat support) and Rider (ClangFormat support in its C++ code
@@ -245,23 +245,28 @@ Four layers, each catching what the one before let through:
    checkout of the engine that has `Style.py` and in the engine's projects: a session edits older worktrees and other
    repositories too, whose style is another. It installs nothing, so before `FRT.bat setup` or a first commit brought the
    tools it does nothing.
-3. **The pre-commit hook** (`Tools/GitHooks/pre-commit`, check 7), on in every clone `FRT.bat setup` ran in: it lays out the
-   staged lines, stages the result and writes it into the working file too, merged with any unstaged edits there, and
-   the commit goes on ("fix and continue"). A new name that breaks a rule refuses the commit, with the rule and a
-   suggestion: only a person can choose what a name should mean. So does a file the tool cannot lay out (`STYLE002` to
-   `STYLE004`). `git commit --no-verify` skips it once; `FRT.bat setup --hooks=off` turns it off for the clone and keeps it
-   off until `FRT.bat setup --hooks`.
-4. **CI** (`.github/workflows/Style.yml`): the same check, check only, over the lines each push or pull request changed,
-   then the tool's own tests (`Tools/Lint/StyleTest.py`).
+3. **The pre-commit hook** (`Tools/GitHooks/pre-commit`, check 7), on in a clone that `FRT.bat setup` ran in since
+   these rules came; in an older one `git config core.hooksPath` prints nothing until `FRT.bat setup --hooks`. It lays out
+   the staged files whole, stages the result and writes it into the working files too, merged with any unstaged edits
+   there, and the commit goes on ("fix and continue"). Of a merge commit it takes the files the merge itself made, out of
+   both sides or in a conflict; one git commits by itself no hook can change, so CI names a file it leaves not laid out. A
+   new name that breaks a rule refuses the commit, with the rule and a suggestion: only a person can choose what a name
+   should mean. So does a file the tool cannot lay out (`STYLE002` to `STYLE004`). `git commit --no-verify` skips it once;
+   `FRT.bat setup --hooks=off` turns it off for the clone and keeps it off until `FRT.bat setup --hooks`.
+4. **The merge gate** (`FRT.bat verify`): the layout of every file, the names a branch brings (against `main`), and the
+   tool's own tests (`Tools/Lint/StyleTest.py`), whether the hook is on in the clone or not.
+5. **CI** (`.github/workflows/Style.yml`): the same check, check only, over the files each push or pull request changed,
+   whole, and the names on the lines it changed; then the tool's own tests.
 
 By hand:
 
 ```
-FRT.bat style                    the working tree's changed C++ lines, against HEAD (untracked files whole)
+FRT.bat style                    the C++ files the working tree changed, against HEAD
 FRT.bat style --fix              lays them out
+FRT.bat style --fix <file>...    lays out these files, changed or not
 FRT.bat style --staged           what the hook would check
 FRT.bat style --base=origin/main what CI checks: the commits since the merge base
-FRT.bat style --whole <file>...  whole files, changed or not, and every name in them
+FRT.bat style --whole <file>...  these files and every name in them
 FRT.bat style --all              the layout of every tracked C++ file (its names too after the rename pass)
 ```
 
@@ -274,10 +279,39 @@ everywhere is the only way two machines agree on a layout. They live in a virtua
 which `FRT.bat setup` makes, and which Style.py makes on first use otherwise: the one download the engine needs. Python 3.11
 or newer runs it, as the pinned tree-sitter needs it.
 
-**The legacy period.** Two switches at the top of Style.py hold the rules back for the code written before them:
-`bWholeFiles = False` lays out only the lines a change touches, so a commit never reformats code it did not change, and
-`bLegacyNames = True` checks a declaration on a changed line only when its name is new: one the file's old version did
-not declare, and, for a type, a macro or a namespace, one no file declared before (moved code keeps its name). Once the
-branches in flight have landed, one commit lays out every file (`FRT.bat style --all --fix`), separate commits rename
-the legacy names, `.git-blame-ignore-revs` lists those commits so that blame skips them, and both switches flip: from then
-on the hook and CI check whole files and every name.
+**The legacy period.** One commit laid out every file (`FRT.bat style --all --fix`), and since then whole files are checked:
+the first of the two switches at the top of Style.py, `bWholeFiles = True`. The names are still to come: the second,
+`bLegacyNames = True`, checks a declaration on a changed line only when its name is new: one the file's old version did not
+declare, and, for a type, a macro or a namespace, one no file declared before (moved code keeps its name). Separate commits
+will rename the legacy names, and then it flips: from then on the hook and CI check every name of a file too.
+`.git-blame-ignore-revs` lists those commits so that blame skips them. GitHub reads it by itself; Git, once this ran in the
+clone's main checkout:
+
+```
+git config blame.ignoreRevsFile "$(git rev-parse --show-toplevel)/.git-blame-ignore-revs"
+```
+
+The name alone, without its folder, makes blame fail in every checkout older than that file; this way it fails only while
+the main checkout is.
+
+A project whose code was written before the reformat has it laid out file by file, as its commits touch them, or at once
+with its own `FRT.bat style --all --fix`.
+
+A branch begun before the reformat takes it in without a conflict over layout: it merges the commit before the reformat,
+then the reformat itself as a layout run of its own, then the rest. `git show main:.git-blame-ignore-revs` names the
+commit, `<reformat>` here. In PowerShell 7 or Git Bash:
+
+```
+git merge <reformat>~1 &&
+git merge -s ours --no-commit <reformat> &&
+./FRT.bat style --all --fix &&
+git commit -a --no-verify -m "Take in the reformat, this branch laid out the same way" &&
+git merge main
+```
+
+Each step needs the one before it (`&&`): `-s ours` takes none of the reformat's text and not that of a merge that failed
+above it, and would record both as taken. After a conflict commit its merge, then go on with the next line; until the
+layout run is committed, the branch would undo the reformat for every file. A conflict over a builder's GUID
+(`Core/Source/Assets/BuilderVersions.inl` and the tests that quote one) takes main's side, and then each builder
+`FRT.bat check-builders` names gets a new one. In the end `git diff --stat main` must list the files the branch changed
+and no other.

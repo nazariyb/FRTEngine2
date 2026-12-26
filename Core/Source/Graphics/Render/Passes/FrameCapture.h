@@ -43,7 +43,10 @@ public:
 	// Copies Source, a 2D texture of one mip and one array slice, on CommandList, the frame's list. The round trip's
 	// transitions go through Barriers, whose requests already recorded are flushed first; Source is left in the state it
 	// is in.
-	void Record (nvrhi::ICommandList* CommandList, rhi::CBarrierBatch& Barriers, rhi::SGpuTexture& Source,
+	void Record (
+		nvrhi::ICommandList* CommandList,
+		rhi::CBarrierBatch& Barriers,
+		rhi::SGpuTexture& Source,
 		const std::filesystem::path& Path);
 
 	// Writes every capture whose copy has completed. Returns the number of files written.
@@ -56,45 +59,55 @@ public:
 	bool IsDumpFrame (uint64 Frame) const { return DumpFrame != 0u && Frame == DumpFrame; }
 	// A raw copy of Source, made as Record makes one, listed as Name. Names are unique within the first view that
 	// dumps on the frame; another view's names are prefixed with its own name.
-	void RecordDump (nvrhi::ICommandList* CommandList, rhi::CBarrierBatch& Barriers, FStringView View, FStringView Name,
+	void RecordDump (
+		nvrhi::ICommandList* CommandList,
+		rhi::CBarrierBatch& Barriers,
+		FStringView View,
+		FStringView Name,
 		rhi::SGpuTexture& Source);
 
 private:
 	// The file a copy becomes, chosen by its texture's format (FrameCapture.cpp).
 	enum class EWriter : uint8
 	{
-		Raw,        // the raw format: every pass dump, and a capture whose format neither image writer takes
-		Png,        // 8-bit RGBA, alpha forced to 255
-		PngBgra,    // 8-bit BGRA, swapped to RGBA, alpha forced to 255
-		Pfm,        // RGBA16_FLOAT or RGBA32_FLOAT, as RGB floats, bottom-up
+		Raw,       // the raw format: every pass dump, and a capture whose format neither image writer takes
+		Png,       // 8-bit RGBA, alpha forced to 255
+		PngBgra,   // 8-bit BGRA, swapped to RGBA, alpha forced to 255
+		Pfm,       // RGBA16_FLOAT or RGBA32_FLOAT, as RGB floats, bottom-up
 	};
+
 
 	struct SPending
 	{
 		nvrhi::StagingTextureHandle Staging;   // the copy: a readback buffer at the source's footprint
 		uint32 Width = 0u;
 		uint32 Height = 0u;
-		uint32 Rows = 0u;          // rows of texel blocks (Height for every uncompressed format)
-		uint64 RowBytes = 0u;      // bytes of one row without padding
+		uint32 Rows = 0u;       // rows of texel blocks (Height for every uncompressed format)
+		uint64 RowBytes = 0u;   // bytes of one row without padding
 		nvrhi::Format Format = nvrhi::Format::UNKNOWN;
-		FString FormatName;        // the raw header's and dumps.txt's name of the format
+		FString FormatName;   // the raw header's and dumps.txt's name of the format
 		EWriter Writer = EWriter::Raw;
 		std::filesystem::path Path;   // the file written: the path asked for, with .raw added for a capture written raw
 		uint64 FenceValue = 0u;
-		int32 DumpIndex = -1;      // into Dumps, for a pass dump
+		int32 DumpIndex = -1;   // into Dumps, for a pass dump
 	};
+
 
 	struct SDump
 	{
 		FString Name;
-		FString File;              // relative to DumpDirectory
+		FString File;   // relative to DumpDirectory
 		uint32 Width = 0u;
 		uint32 Height = 0u;
 		FString Format;
 		uint32 BytesPerPixel = 0u;
 	};
 
-	SPending& Enqueue (nvrhi::ICommandList* CommandList, rhi::CBarrierBatch& Barriers, rhi::SGpuTexture& Source,
+
+	SPending& Enqueue (
+		nvrhi::ICommandList* CommandList,
+		rhi::CBarrierBatch& Barriers,
+		rhi::SGpuTexture& Source,
 		const std::filesystem::path& Path);
 	bool WriteFile (const SPending& Capture, const uint8* Base, uint32 RowPitch) const;
 	void WriteDumpList ();
@@ -105,7 +118,7 @@ private:
 
 	uint64 DumpFrame = 0u;
 	std::filesystem::path DumpDirectory;
-	FString DumpFirstView;          // the first view that dumped on the frame: its names have no prefix
+	FString DumpFirstView;   // the first view that dumped on the frame: its names have no prefix
 	std::vector<SDump> Dumps;
 	bool bDumpListWritten = false;
 };

@@ -15,7 +15,10 @@ namespace frt::profiler
 
 static CGpuProfiler* gCurrent = nullptr;
 
-CGpuProfiler* CGpuProfiler::GetCurrent () { return gCurrent; }
+CGpuProfiler* CGpuProfiler::GetCurrent ()
+{
+	return gCurrent;
+}
 
 
 // ----- CGpuScope ctor/dtor -----
@@ -87,8 +90,11 @@ void CGpuProfiler::Init (
 		if (!query)
 		{
 			// A null query would pass the validation layer and be dereferenced when it is recorded.
-			log::Error("rhi", "error: GPU profiler: timer query {} of {} could not be created (nvrhi's pool holds "
-				"maxTimerQueries, D3D12Backend.cpp)", i + 1u, queryCount);
+			log::Error(
+				"rhi",
+				"error: GPU profiler: timer query {} of {} could not be created (nvrhi's pool holds "
+				"maxTimerQueries, D3D12Backend.cpp)",
+				i + 1u, queryCount);
 			throw std::runtime_error("nvrhi: a timer query of the GPU profiler could not be created");
 		}
 		LiveObjects.Add(query.Get(), "timer query", "GpuProfiler");
@@ -203,8 +209,8 @@ void CGpuProfiler::EndFrame ()
 	{
 		if (!frame.ScopeEnded[i])
 		{
-			log::Error("rhi", "error: GPU profiler: scope '{}' was begun and not ended in this frame",
-				frame.ScopeNames[i]);
+			log::Error(
+				"rhi", "error: GPU profiler: scope '{}' was begun and not ended in this frame", frame.ScopeNames[i]);
 			++openScopes;
 		}
 	}
@@ -253,7 +259,8 @@ void CGpuProfiler::ReadbackFrame (uint32 FrameSlot)
 		}
 		else
 		{
-			log::Error("rhi", "error: GPU profiler: scope '{}' read before its frame's fence passed; no result",
+			log::Error(
+				"rhi", "error: GPU profiler: scope '{}' read before its frame's fence passed; no result",
 				frame.ScopeNames[i]);
 		}
 		Device->resetTimerQuery(query);

@@ -24,24 +24,23 @@ namespace
 class AutomationRulesTest : public testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		Root = std::filesystem::temp_directory_path()
 			/ FString::Format("FRT Автоматизація {}", platform::GetCurrentProcessId()).ToPath();
 		test::discovery::RemoveTree(Root);
 		std::error_code ec;
-		for (const std::filesystem::path& dir : { Engine() / "Core" / "Content" / "Shaders", Engine() / "Templates" / "Demo",
-			Outside() / "Project", Outside() / "Shaders" })
+		for (const std::filesystem::path& dir : {
+			Engine() / "Core" / "Content" / "Shaders", Engine() / "Templates" / "Demo", Outside() / "Project",
+			Outside() / "Shaders"
+		})
 		{
 			std::filesystem::create_directories(dir, ec);
 			ASSERT_TRUE(std::filesystem::is_directory(dir)) << FString::FromPath(dir).CStr();
 		}
 	}
 
-	void TearDown () override
-	{
-		test::discovery::RemoveTree(Root);
-	}
+	virtual void TearDown () override { test::discovery::RemoveTree(Root); }
 
 	std::filesystem::path Engine () const { return Root / FStringView("Рушій").ToPath(); }
 	std::filesystem::path Outside () const { return Root / FStringView("Копія 副本").ToPath(); }
@@ -60,7 +59,10 @@ protected:
 	}
 
 	// ApplyScriptedRunRules on Config for a project at ProjectDir: [Assets] ReadOnly after it.
-	static bool IsReadOnlyAfterRules (config::CConfig& Config, const std::filesystem::path& ProjectDir, const std::filesystem::path& EngineDir)
+	static bool IsReadOnlyAfterRules (
+		config::CConfig& Config,
+		const std::filesystem::path& ProjectDir,
+		const std::filesystem::path& EngineDir)
 	{
 		CAutomation::ApplyScriptedRunRules(Config, ProjectDir, EngineDir);
 		EXPECT_FALSE(Config.Get("Assets", "Watch", true)) << "no scripted run reloads files behind its back";
@@ -71,10 +73,12 @@ protected:
 	std::filesystem::path Root;
 };
 
+
 // Release has no smoke test and no [Render] ShaderRoot (FRT_WITH_DEV_TOOLS off): there every scripted run is read-only,
 // the scratch copy's included.
 constexpr bool bScratchEditsExist = FRT_WITH_DEV_TOOLS != 0;
 }
+
 
 // The scratch copy's run is its writer: everything the smoke test needs to edit files lies outside the engine.
 TEST_F(AutomationRulesTest, TheScratchCopysSmokeRunWithFileEditsIsTheCopysWriter)
@@ -144,7 +148,8 @@ TEST_F(AutomationRulesTest, AProjectReachedThroughAJunctionIntoTheEngineIsInside
 	}
 	EXPECT_TRUE(platform::IsAtOrBelowResolved(link, Engine()));
 	EXPECT_FALSE(platform::IsAtOrBelow(link, Engine())) << "lexically it is outside";
-	EXPECT_TRUE(platform::IsAtOrBelowResolved(Engine() / "Templates" / ".." / "Templates" / "Demo" / "Missing", Engine()))
+	EXPECT_TRUE(
+		platform::IsAtOrBelowResolved(Engine() / "Templates" / ".." / "Templates" / "Demo" / "Missing", Engine()))
 		<< "a path that does not exist (yet) is resolved as far as it does";
 	EXPECT_FALSE(platform::IsAtOrBelowResolved(Outside() / "Project", Engine()));
 

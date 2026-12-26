@@ -38,7 +38,7 @@
 // developer tools are: SFieldMeta exists only there. SFieldDesc::Meta exists in every configuration (null where there
 // is no metadata), so the descriptors' layout is the same in all of them.
 #ifndef FRT_WITH_EDITOR_DATA
-	#define FRT_WITH_EDITOR_DATA FRT_WITH_DEV_TOOLS
+#define FRT_WITH_EDITOR_DATA FRT_WITH_DEV_TOOLS
 #endif
 
 
@@ -83,13 +83,21 @@ enum class EKind : uint8
 	EntityRef,
 	GameplayTag, GameplayTagContainer
 };
+
 inline constexpr uint32 KindCount = static_cast<uint32>(EKind::GameplayTagContainer) + 1u;
 
 // DataAsset: may be a .frt document's $type (§6.2). TableRow: the rows of a frt.DataTable ($rowType). ImporterSettings:
 // an importer's settings in a .meta or a rule file (§3.5.2, §7.5). Component: an ECS component (reserved by the
 // gameplay addendum [G1], unused in M5): exhaustive like DataAsset and TableRow, its fields searchable only with
 // meta::Searchable, and never a document's $type (TYPE001, wrong role).
-enum class ETypeRole : uint8 { Plain, DataAsset, TableRow, ImporterSettings, Component };
+enum class ETypeRole : uint8
+{
+	Plain,
+	DataAsset,
+	TableRow,
+	ImporterSettings,
+	Component
+};
 
 /**
  * Per-field attributes (meta::...). On STypeDesc::Flags, the type-level ones (Flow: the struct is written in flow style
@@ -143,7 +151,15 @@ constexpr EFieldFlags& operator|= (EFieldFlags& A, EFieldFlags B) noexcept
 }
 
 // How an inspector edits a field (meta::Ui).
-enum class EUiHint : uint8 { Default, Color, Radians, Multiline, Slider, AssetThumbnail };
+enum class EUiHint : uint8
+{
+	Default,
+	Color,
+	Radians,
+	Multiline,
+	Slider,
+	AssetThumbnail
+};
 
 // SFieldMeta's "no bound": a range end that is NaN is not checked.
 inline constexpr double NoLimit = std::numeric_limits<double>::quiet_NaN();
@@ -172,13 +188,14 @@ struct SFieldMeta
 {
 	FStringLiteral DisplayName, Tooltip, Category, Unit;
 	double Min = NoLimit, Max = NoLimit, UiMin = NoLimit, UiMax = NoLimit, Step = 0.0;
-	EUiHint Ui = EUiHint::Default;                    // Color, Radians, Multiline, Slider, AssetThumbnail
-	std::span<const FStringLiteral> AllowedTypes;     // narrows TAssetRef<SItemData> to some derived types
-	bool (*Validate) (const void* Value, SValidateContext& Ctx) = nullptr;   // meta::Validate on the field
+	EUiHint Ui = EUiHint::Default;                                          // Color, Radians, Multiline, Slider, AssetThumbnail
+	std::span<const FStringLiteral> AllowedTypes;                           // narrows TAssetRef<SItemData> to some derived types
+	bool (*Validate)(const void* Value, SValidateContext& Ctx) = nullptr;   // meta::Validate on the field
 };
 #else
 struct SFieldMeta;
 #endif
+
 
 /**
  * One serialized member. Type points at a descriptor in the same image or at a header-inline builtin (every image has
@@ -186,20 +203,21 @@ struct SFieldMeta;
  */
 struct SFieldDesc
 {
-	FStringLiteral    Name;                           // serialized name: explicit (meta::Name), default = member name
-	const STypeDesc*  Type = nullptr;                 // same-image or header-inline builtin descriptor only
-	uint32            Offset = 0u;
-	EFieldFlags       Flags = EFieldFlags::None;
-	FStringLiteral    Bundle;                         // meta::Bundle; empty = inherit the parent field's bundle
+	FStringLiteral Name;               // serialized name: explicit (meta::Name), default = member name
+	const STypeDesc* Type = nullptr;   // same-image or header-inline builtin descriptor only
+	uint32 Offset = 0u;
+	EFieldFlags Flags = EFieldFlags::None;
+	FStringLiteral Bundle;   // meta::Bundle; empty = inherit the parent field's bundle
 	std::span<const FStringLiteral> FormerNames;
-	const SFieldMeta* Meta = nullptr;                 // null when FRT_WITH_EDITOR_DATA == 0 or the field has none
+	const SFieldMeta* Meta = nullptr;   // null when FRT_WITH_EDITOR_DATA == 0 or the field has none
 	// meta::Keyed("Name"): the array is a keyed set (§6.3.3), written as a map keyed by that string field of its element.
 	// In every configuration, not in SFieldMeta: the key decides the text and cooked forms and the schema hashes.
-	FStringLiteral    KeyField;
+	FStringLiteral KeyField;
 };
 
 
 // ---- Upgraders (§6.6): pure functions on the document's tree, run before anything typed reads it ----
+
 
 /**
  * A node of a document being upgraded or written: the working copy (CDataTreeEdit, Reflect/DataTreeEdit.h) and a node
@@ -267,6 +285,7 @@ struct SDataNodeRef
 	FRT_CORE_API bool RemoveAt (uint32 Index) const;
 };
 
+
 /**
  * What an upgrader may ask of the run it is part of: which version it upgrades from, the type's current version, the
  * whole document (a row's upgrader may read the table's Defaults), and a way to report a problem with its field path.
@@ -282,16 +301,18 @@ struct SUpgradeContext
 	FRT_CORE_API void Report (ESeverity Severity, FStringView FieldPath, FStringView Message) const;
 };
 
+
 // meta::Upgrade(From, &Fn): turns a FromVersion tree into FromVersion + 1. False: the document cannot be upgraded (the
 // upgrader reported why).
 struct SUpgradeStep
 {
 	uint32 FromVersion = 0u;
-	bool (*Upgrade) (SUpgradeContext& Ctx, SDataNodeRef Object) = nullptr;
+	bool (*Upgrade)(SUpgradeContext& Ctx, SDataNodeRef Object) = nullptr;
 };
 
 
 // ---- Computed tags, enums, containers, custom value types ----
+
 
 /**
  * meta::ComputedTag<&Fn>("Key", attrs...): a registry tag computed from a typed instance (the temporary one gathering
@@ -304,10 +325,11 @@ struct SComputedTagDesc
 {
 	FStringLiteral Key;
 	const STypeDesc* Result = nullptr;
-	bool (*Compute) (const void* Object, SComputedValue& Out) = nullptr;
-	EFieldFlags Flags = EFieldFlags::None;            // CookTag, EditorOnly, TagAsName
+	bool (*Compute)(const void* Object, SComputedValue& Out) = nullptr;
+	EFieldFlags Flags = EFieldFlags::None;   // CookTag, EditorOnly, TagAsName
 	FStringLiteral Unit;
 };
+
 
 // One value of a reflected enum, bridged from TEnumTraits<E>::Entries (Enum.h). Value: the enumerator's value,
 // sign-extended from a signed underlying type. FormerNames (module ABI v9, M6 decision 8): names the entry had, which
@@ -321,13 +343,15 @@ struct SEnumEntry
 	std::span<const FStringLiteral> FormerNames;
 };
 
+
 struct SEnumDesc
 {
-	std::span<const SEnumEntry> Entries;              // declaration order
-	uint8 UnderlyingSize = 0u;                        // bytes
+	std::span<const SEnumEntry> Entries;   // declaration order
+	uint8 UnderlyingSize = 0u;             // bytes
 	bool bSigned = false;
-	bool bFlags = false;                              // FRT_DECLARE_FLAG_ENUM: written as a list of names
+	bool bFlags = false;   // FRT_DECLARE_FLAG_ENUM: written as a list of names
 };
+
 
 /**
  * Element access for TArray<T>, TStringMap<T> and std::optional<T>, instantiated in the image that uses the container
@@ -342,16 +366,19 @@ struct SEnumDesc
  */
 struct SContainerOps
 {
-	uint32 (*GetCount) (const void* Container) = nullptr;
-	const void* (*GetElement) (const void* Container, uint32 Index) = nullptr;
-	void* (*GetMutableElement) (void* Container, uint32 Index) = nullptr;
-	void (*ForEach) (const void* Container, void* User,
-		void (*Visit) (void* User, FStringView Key, const void* Element)) = nullptr;
-	const void* (*Find) (const void* Container, FStringView Key) = nullptr;
-	void (*Clear) (void* Container) = nullptr;
-	void (*Reserve) (void* Container, uint32 Count) = nullptr;
-	void* (*Add) (void* Container, FStringView Key) = nullptr;
+	uint32 (*GetCount)(const void* Container) = nullptr;
+	const void* (*GetElement)(const void* Container, uint32 Index) = nullptr;
+	void* (*GetMutableElement)(void* Container, uint32 Index) = nullptr;
+	void (*ForEach)(
+		const void* Container,
+		void* User,
+		void (*Visit)(void* User, FStringView Key, const void* Element)) = nullptr;
+	const void* (*Find)(const void* Container, FStringView Key) = nullptr;
+	void (*Clear)(void* Container) = nullptr;
+	void (*Reserve)(void* Container, uint32 Count) = nullptr;
+	void* (*Add)(void* Container, FStringView Key) = nullptr;
 };
+
 
 /**
  * A custom value type (SColor, vectors, Quaternion, STransform, SGuid): its own text, cooked and tag forms. Never over an
@@ -368,13 +395,13 @@ struct SContainerOps
  */
 struct SCustomOps
 {
-	bool (*ReadTree) (HDataNode Node, void* Value, FString* OutMessage) = nullptr;
-	bool (*WriteTree) (const void* Value, CDataTreeBuilder& Out) = nullptr;
-	uint32 (*ReadCooked) (std::span<const uint8> Bytes, void* Value) = nullptr;
-	void (*WriteCooked) (const void* Value, std::vector<uint8>& Out) = nullptr;
-	bool (*Equals) (const void* A, const void* B) = nullptr;
+	bool (*ReadTree)(HDataNode Node, void* Value, FString* OutMessage) = nullptr;
+	bool (*WriteTree)(const void* Value, CDataTreeBuilder& Out) = nullptr;
+	uint32 (*ReadCooked)(std::span<const uint8> Bytes, void* Value) = nullptr;
+	void (*WriteCooked)(const void* Value, std::vector<uint8>& Out) = nullptr;
+	bool (*Equals)(const void* A, const void* B) = nullptr;
 	const STypeDesc* TagResult = nullptr;
-	bool (*GetTag) (const void* Value, SComputedValue& Out) = nullptr;
+	bool (*GetTag)(const void* Value, SComputedValue& Out) = nullptr;
 };
 
 
@@ -386,30 +413,33 @@ struct SCustomOps
  */
 struct STypeDesc
 {
-	uint32                LayoutVersion = ReflectLayoutVersion;   // refused at registration when it differs (every configuration)
-	FStringLiteral        Name;                       // "Game.WeaponData": namespaced, never a C++ spelling
-	EKind                 Kind = EKind::Struct;
-	ETypeRole             Role = ETypeRole::Plain;
-	FStringLiteral        PrimaryAlias;               // meta::Primary("Weapon"); empty = not primary
-	uint32                Size = 0u, Alignment = 0u, Version = 1u;
-	EFieldFlags           Flags = EFieldFlags::None;  // type-level attributes (Flow)
-	FStringLiteral        BaseName;                   // single, non-virtual base, by stable name
-	std::span<const SFieldDesc>     Fields;
-	std::span<const SUpgradeStep>   Upgrades;
+	uint32 LayoutVersion = ReflectLayoutVersion;   // refused at registration when it differs (every configuration)
+	FStringLiteral Name;                           // "Game.WeaponData": namespaced, never a C++ spelling
+	EKind Kind = EKind::Struct;
+	ETypeRole Role = ETypeRole::Plain;
+	FStringLiteral PrimaryAlias;   // meta::Primary("Weapon"); empty = not primary
+	uint32 Size = 0u, Alignment = 0u, Version = 1u;
+	EFieldFlags Flags = EFieldFlags::None;   // type-level attributes (Flow)
+	FStringLiteral BaseName;                 // single, non-virtual base, by stable name
+	std::span<const SFieldDesc> Fields;
+	std::span<const SUpgradeStep> Upgrades;
 	std::span<const FStringLiteral> FormerTypeNames;
-	void (*Construct) (void*) = nullptr; void (*Destruct) (void*) = nullptr; void (*Copy) (void*, const void*) = nullptr;
-	const STypeDesc*      Element = nullptr;          // Array/StringMap/Optional: element type (same image or builtin)
-	FStringLiteral        TargetTypeName;             // AssetRef/SoftAssetRef/RowRef/SoftRowRef: target type BY NAME
-	const SContainerOps*  Container = nullptr;        // instantiated in the image that uses the container
-	const SEnumDesc*      Enum = nullptr;             // from TEnumTraits<E>::Entries; interned at registration
-	const SCustomOps*     Custom = nullptr;           // tree read/write, cooked read/write, tag value
-	std::span<const SComputedTagDesc> ComputedTags;   // meta::ComputedTag
-	bool (*ValidateObject) (const void* Object, SValidateContext& Ctx) = nullptr;   // meta::Validate on the type
-	const SFieldMeta*     Meta = nullptr;             // type-level editor metadata (DisplayName, Tooltip, Category)
+	void (*Construct)(void*) = nullptr;
+	void (*Destruct)(void*) = nullptr;
+	void (*Copy)(void*, const void*) = nullptr;
+	const STypeDesc* Element = nullptr;                                            // Array/StringMap/Optional: element type (same image or builtin)
+	FStringLiteral TargetTypeName;                                                 // AssetRef/SoftAssetRef/RowRef/SoftRowRef: target type BY NAME
+	const SContainerOps* Container = nullptr;                                      // instantiated in the image that uses the container
+	const SEnumDesc* Enum = nullptr;                                               // from TEnumTraits<E>::Entries; interned at registration
+	const SCustomOps* Custom = nullptr;                                            // tree read/write, cooked read/write, tag value
+	std::span<const SComputedTagDesc> ComputedTags;                                // meta::ComputedTag
+	bool (*ValidateObject)(const void* Object, SValidateContext& Ctx) = nullptr;   // meta::Validate on the type
+	const SFieldMeta* Meta = nullptr;                                              // type-level editor metadata (DisplayName, Tooltip, Category)
 };
 
 
 // ---- Validation (§6.8 layers 1-2) ----
+
 
 /**
  * Read-only registry lookups a layer-2 validator may make (§6.8: "the Ammo row's Caliber matches this weapon's"), as a
@@ -422,11 +452,16 @@ struct STypeDesc
 struct SValidateLookup
 {
 	void* Context = nullptr;
-	bool (*FindPrimary) (void* Context, FStringView Alias, FStringView Name, assets::SAssetId64* OutAsset) = nullptr;
-	bool (*FindRow) (void* Context, assets::SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId) = nullptr;
-	bool (*GetTag) (void* Context, assets::SAssetId64 Asset, uint64 RowId, FStringView Key,
+	bool (*FindPrimary)(void* Context, FStringView Alias, FStringView Name, assets::SAssetId64* OutAsset) = nullptr;
+	bool (*FindRow)(void* Context, assets::SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId) = nullptr;
+	bool (*GetTag)(
+		void* Context,
+		assets::SAssetId64 Asset,
+		uint64 RowId,
+		FStringView Key,
 		SComputedValue* OutValue) = nullptr;
 };
+
 
 /**
  * What a validator (meta::Validate on a field or a type) reports: it returns false and says why here. Core fills
@@ -446,6 +481,7 @@ struct SValidateContext
 
 // ---- Registration ----
 
+
 /**
  * How a module registers its types without importing a Core symbol (FRT_REGISTER_TYPES(Registrar.Types, T...)): Core
  * hands it this pair (MakeTypeRegistrar, Reflect/TypeRegistry.h) inside SGameTypeRegistrar (Engine/GameTypes.h).
@@ -454,8 +490,9 @@ struct SValidateContext
 struct STypeRegistrar
 {
 	void* Context = nullptr;
-	bool (*Register) (void* Context, const STypeDesc* Type) = nullptr;
+	bool (*Register)(void* Context, const STypeDesc* Type) = nullptr;
 };
+
 
 // A C++ type's reflected name and descriptor: specialized by FRT_DECLARE_TYPE (Reflect/ReflectMacros.h), the one naming
 // macro for reflected structs, reflected enums and runtime payload types used as reference targets.
@@ -464,6 +501,7 @@ struct TTypeTraits;
 
 
 // ---- Built-in kind conversions (§6.6) ----
+
 
 namespace detail
 {
@@ -482,11 +520,15 @@ namespace detail
 {
 	switch (Kind)
 	{
-	case EKind::Int8: case EKind::UInt8: return 1u;
-	case EKind::Int16: case EKind::UInt16: return 2u;
-	case EKind::Int32: case EKind::UInt32: return 4u;
-	case EKind::Int64: case EKind::UInt64: return 8u;
-	default: return 0u;
+		case EKind::Int8:
+		case EKind::UInt8: return 1u;
+		case EKind::Int16:
+		case EKind::UInt16: return 2u;
+		case EKind::Int32:
+		case EKind::UInt32: return 4u;
+		case EKind::Int64:
+		case EKind::UInt64: return 8u;
+		default: return 0u;
 	}
 }
 
@@ -530,6 +572,7 @@ namespace detail
 	return table;
 }
 }
+
 
 /**
  * Which kind changes a document survives without an upgrader (§6.6 "Change kind"), [From][To]: a value written as From

@@ -49,6 +49,7 @@ struct CGpuRangeAllocator::SImpl
 		std::map<uint64, uint64> Used;   // offset -> bytes
 	};
 
+
 	uint64 BlockBytes = GpuHeapBlockBytes;
 	std::vector<SHeap> Heaps;
 	// Every free range of every live heap, by (bytes, heap, offset): the best fit is the first that fits.
@@ -95,6 +96,7 @@ struct CGpuRangeAllocator::SImpl
 		++Ranges;
 	}
 };
+
 
 CGpuRangeAllocator::CGpuRangeAllocator (uint64 BlockBytes)
 	: Impl(std::make_unique<SImpl>())
@@ -268,9 +270,9 @@ struct CGpuHeapAllocator::SImpl
 
 	explicit SImpl (uint64 BlockBytes)
 		: Ranges(BlockBytes)
-	{
-	}
+	{}
 };
+
 
 CGpuHeapAllocator::CGpuHeapAllocator (nvrhi::IDevice& Device, FStringView Name, uint64 BlockBytes)
 	: Impl(std::make_unique<SImpl>(BlockBytes))
@@ -287,8 +289,9 @@ CGpuHeapAllocator::~CGpuHeapAllocator ()
 	const SGpuHeapAllocatorStats stats = Impl->Ranges.GetStats();
 	if (stats.Ranges != 0u)
 	{
-		log::Error("rhi", "error: the placement allocator '{}' goes with {} range(s) of {} byte(s) still placed", Impl->Name, stats.Ranges,
-			stats.UsedBytes);
+		log::Error(
+			"rhi", "error: the placement allocator '{}' goes with {} range(s) of {} byte(s) still placed", Impl->Name,
+			stats.Ranges, stats.UsedBytes);
 	}
 	frt_assert(stats.Ranges == 0u);
 }
@@ -299,8 +302,9 @@ CGpuHeapAllocator::SPlacement CGpuHeapAllocator::Allocate (const nvrhi::MemoryRe
 	const CGpuRangeAllocator::SAllocation allocation = impl.Ranges.Allocate(Requirements.size, Requirements.alignment);
 	if (!allocation.Range.IsValid())
 	{
-		log::Error("rhi", "error: the placement allocator '{}' cannot place {} byte(s) at an alignment of {}", impl.Name, Requirements.size,
-			Requirements.alignment);
+		log::Error(
+			"rhi", "error: the placement allocator '{}' cannot place {} byte(s) at an alignment of {}", impl.Name,
+			Requirements.size, Requirements.alignment);
 		return SPlacement {};
 	}
 	const uint32 heap = allocation.Range.Heap;

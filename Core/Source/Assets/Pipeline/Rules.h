@@ -115,7 +115,12 @@ class HDataNode;
  */
 namespace frt::assets
 {
-enum class ERuleFileLevel : uint8 { Mount, Folder };
+enum class ERuleFileLevel : uint8
+{
+	Mount,
+	Folder
+};
+
 
 /**
  * Where a rule file sits. MountName is the mount it belongs to ("Engine", "Project", "Plugin.X"); FolderMountPath
@@ -132,6 +137,7 @@ struct SRuleFileOrigin
 	bool operator== (const SRuleFileOrigin&) const = default;
 };
 
+
 /**
  * The registry's RULEFILES row of a rule file (RegistryDelta.h's spelling): a mount's Config/Assets.yml has an empty
  * FolderMountPath there, while an origin, a chain entry and Rules.cache name it by the mount root, as they name the
@@ -139,8 +145,11 @@ struct SRuleFileOrigin
  */
 [[nodiscard]] inline SRuleFileUpsert ToRuleFileUpsert (const SRuleFileOrigin& Origin, uint64 RulesHash)
 {
-	return SRuleFileUpsert { Origin.MountName, Origin.Level == ERuleFileLevel::Mount ? FString() : Origin.FolderMountPath, RulesHash };
+	return SRuleFileUpsert {
+		Origin.MountName, Origin.Level == ERuleFileLevel::Mount ? FString() : Origin.FolderMountPath, RulesHash
+	};
 }
+
 
 /**
  * One normalised entry of a rule file, as `list-rules` and `Rules.cache` show it. Kind names the section
@@ -161,6 +170,7 @@ struct SRuleListEntry
 	bool operator== (const SRuleListEntry&) const = default;
 };
 
+
 /**
  * A parsed rule file: immutable once made, shared by every scope that chains to it. Parse is the only way to make
  * one, so every instance is a file without errors.
@@ -176,9 +186,16 @@ public:
 	 * keeps the last good rules. A text of comments only is a valid file with no rules. Never throws, never reads
 	 * the disk; safe on any thread.
 	 */
-	[[nodiscard]] static std::shared_ptr<const CRuleFile> Parse (FStringView Text, const SRuleFileOrigin& Origin, std::vector<SDiagnostic>& OutDiagnostics);
+	[[nodiscard]] static std::shared_ptr<const CRuleFile> Parse (
+		FStringView Text,
+		const SRuleFileOrigin& Origin,
+		std::vector<SDiagnostic>& OutDiagnostics);
 
-	CRuleFile (SRuleFileOrigin InOrigin, std::unique_ptr<const SData> InData, std::vector<SRuleListEntry> InEntries, uint64 InRulesHash) noexcept;
+	CRuleFile (
+		SRuleFileOrigin InOrigin,
+		std::unique_ptr<const SData> InData,
+		std::vector<SRuleListEntry> InEntries,
+		uint64 InRulesHash) noexcept;
 	~CRuleFile ();
 	CRuleFile (const CRuleFile&) = delete;
 	CRuleFile& operator= (const CRuleFile&) = delete;
@@ -194,6 +211,7 @@ private:
 	std::vector<SRuleListEntry> Entries;
 	uint64 RulesHash = 0u;
 };
+
 
 /**
  * Every rule file the engine knows, for `list-rules`, `Rules.cache` and the editor's "Effective rules" view: each
@@ -212,6 +230,7 @@ struct SRuleFileListing
 	bool operator== (const SRuleFileListing&) const = default;
 };
 
+
 struct SRulesListing
 {
 	std::vector<SRuleFileListing> Files;
@@ -219,7 +238,9 @@ struct SRulesListing
 	bool operator== (const SRulesListing&) const = default;
 };
 
+
 struct SAssetMeta;
+
 
 // What is known about a file besides its path: its type once Analyze ran, for the `Type` selectors (InvalidTypeId
 // before Analyze: Type rules match nothing), and its meta (an Ok parse; null: none, or a Broken one), whose values
@@ -230,13 +251,15 @@ struct SFileFacts
 	const SAssetMeta* Meta = nullptr;
 };
 
+
 // One type of a mount file's Cook.CookedTags (§10.6). Type: this process's, InvalidTypeId for a type it does not have.
 struct SCookedTagsList
 {
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	FString TypeName;
-	std::vector<FString> Keys;       // canonical; $Labels among them
+	std::vector<FString> Keys;   // canonical; $Labels among them
 };
+
 
 // Where the PrimaryAssetTypes entries of a type want its assets: their Directories as a list, and the first one's place.
 struct SPrimaryDirectories
@@ -244,6 +267,7 @@ struct SPrimaryDirectories
 	FString Directories;
 	FString Source;
 };
+
 
 // How the engine resolves. Target: the target a host builds and loads for ("Win64-D3D12", "Win64-Headless"),
 // whose `Targets:` blocks apply (its platform's blocks too); empty: none apply, only the plain fields.
@@ -256,12 +280,14 @@ struct SRulesOptions
 	std::span<const SImporterDesc> SemanticsImporters;
 };
 
+
 // A rule file a file's chain consulted, deepest first: what explain lists.
 struct SRuleChainEntry
 {
 	SRuleFileOrigin Origin;
 	uint64 RulesHash = 0u;
 };
+
 
 /**
  * Everything explain shows for one file. Verdict nullopt: excluded, and ExcludedBy says why ("built-in exclude",
@@ -278,6 +304,7 @@ struct SRuleExplanation
 	std::vector<FString> Notes;
 	bool bTypeIncluded = true;
 };
+
 
 /**
  * The rules of a process's mounts, and the scan oracle over them. Construct it from the mount table (copied), then
@@ -298,7 +325,7 @@ class FRT_CORE_API CRulesEngine final : public IScanMembership
 {
 public:
 	explicit CRulesEngine (const CMountTable& Mounts, SRulesOptions Options = {});
-	~CRulesEngine () override;
+	virtual ~CRulesEngine () override;
 	CRulesEngine (const CRulesEngine&) = delete;
 	CRulesEngine& operator= (const CRulesEngine&) = delete;
 
@@ -318,7 +345,9 @@ public:
 	 * list with it (SProblemsSet). OpenScope of a mount root reports nothing: the root's EnterFolder that follows it
 	 * (the scan protocol, ScanTypes.h) does.
 	 */
-	void LoadMountRules (std::vector<SDiagnostic>* OutDiagnostics = nullptr, std::vector<FString>* OutChangedMounts = nullptr);
+	void LoadMountRules (
+		std::vector<SDiagnostic>* OutDiagnostics = nullptr,
+		std::vector<FString>* OutChangedMounts = nullptr);
 	// The RulesHash of a mount's `Config/Assets.yml` (RULEFILES' row with no folder); 0 when it has none or no good parse.
 	[[nodiscard]] uint64 GetMountRulesHash (FStringView MountName) const;
 	// The mount's `Safety:` switches (§4.8) from its `Config/Assets.yml`'s last good parse; the defaults for a key it
@@ -364,33 +393,49 @@ public:
 	// diagnostics come with the root's EnterFolder, see LoadMountRules); for a subtree root, the ancestors' folder
 	// files are read and bound too (their diagnostics belong to their own folders' scans and are not repeated). An
 	// unknown mount gives a scope that excludes everything, with a code-0 error.
-	std::shared_ptr<const SScanScope> OpenScope (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const override;
-	std::shared_ptr<const SScanScope> EnterFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-		const std::filesystem::path* RuleFile, uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics) const override;
-	bool ShouldDescend (const SScanScope& Scope, FStringView FolderMountPath) const override;
-	std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const override;
+	virtual std::shared_ptr<const SScanScope> OpenScope (
+		FStringView FolderMountPath,
+		std::vector<SDiagnostic>& OutDiagnostics) const override;
+	virtual std::shared_ptr<const SScanScope> EnterFolder (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		const std::filesystem::path* RuleFile,
+		uint64& OutRulesHash,
+		std::vector<SDiagnostic>& OutDiagnostics) const override;
+	virtual bool ShouldDescend (const SScanScope& Scope, FStringView FolderMountPath) const override;
+	virtual std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const override;
 
 	/**
 	 * EnterFolder with the rule file's text given instead of read: Text nullopt = the folder has no Assets.yml.
 	 * FileName is the rule file's on-disk spelling (for provenance). Updates the folder's last good parse like
 	 * EnterFolder does.
 	 */
-	std::shared_ptr<const SScanScope> EnterFolderFromText (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-		std::optional<FStringView> Text, uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics, FStringView FileName = RuleFileName) const;
+	std::shared_ptr<const SScanScope> EnterFolderFromText (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		std::optional<FStringView> Text,
+		uint64& OutRulesHash,
+		std::vector<SDiagnostic>& OutDiagnostics,
+		FStringView FileName = RuleFileName) const;
 	/**
 	 * EnterFolder from the folder's last read, no I/O: for re-evaluating a subtree in memory after an outer rule
 	 * file changed (the folders' own files did not). Repeats that read's diagnostics. A folder never read, or
 	 * whose file was gone at the last read, has no rules (Parent, RulesHash 0).
 	 */
-	std::shared_ptr<const SScanScope> EnterFolderCached (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-		uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics) const;
+	std::shared_ptr<const SScanScope> EnterFolderCached (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		uint64& OutRulesHash,
+		std::vector<SDiagnostic>& OutDiagnostics) const;
 	/**
 	 * The scope OF a folder, its own Assets.yml included, read from disk without a scan: OpenScope followed by the
 	 * folder's own EnterFolder. For explain, list panels and a single file a watcher reports. OutDiagnostics gets the
 	 * folder's own file's problems (and the mount file's for a mount root); an excluded folder gives a scope that
 	 * excludes everything.
 	 */
-	[[nodiscard]] std::shared_ptr<const SScanScope> OpenFolderScope (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const;
+	[[nodiscard]] std::shared_ptr<const SScanScope> OpenFolderScope (
+		FStringView FolderMountPath,
+		std::vector<SDiagnostic>& OutDiagnostics) const;
 	// Forgets the folder files at or below SubtreeMountPath (a folder removed from disk), so listings stop naming them.
 	void ForgetFolders (FStringView SubtreeMountPath);
 
@@ -402,7 +447,10 @@ public:
 	 * form for re-evaluating many files). An excluded file comes back with Class Excluded and nothing else. Facts
 	 * feeds the Type and Label selectors; without it those rules match nothing.
 	 */
-	[[nodiscard]] SEffectiveFileSettings ResolveFile (const SScanScope& Scope, FStringView FileMountPath, const SFileFacts& Facts = {},
+	[[nodiscard]] SEffectiveFileSettings ResolveFile (
+		const SScanScope& Scope,
+		FStringView FileMountPath,
+		const SFileFacts& Facts = {},
 		bool bProvenance = true) const;
 	/**
 	 * Whether a file's cook rule is the same for every target and without one, as the registry stores it: no rule in reach
@@ -414,7 +462,9 @@ public:
 	[[nodiscard]] bool IsCookRuleSameForEveryTarget (const SScanScope& Scope, reflect::TypeId Type) const;
 	// The Directories that the chain's PrimaryAssetTypes entries give the type of a file which lies in none of them (RULE003);
 	// nullopt when it lies in one, and when no entry names any.
-	[[nodiscard]] std::optional<SPrimaryDirectories> FindMissedPrimaryDirectories (const SScanScope& Scope, FStringView FileMountPath,
+	[[nodiscard]] std::optional<SPrimaryDirectories> FindMissedPrimaryDirectories (
+		const SScanScope& Scope,
+		FStringView FileMountPath,
 		reflect::TypeId Type) const;
 	// Every mount file's Cook.CookedTags, in mount order: the types a rule file ships tags of. Their union is in force.
 	[[nodiscard]] std::vector<SCookedTagsList> GetCookedTags () const;
@@ -434,7 +484,10 @@ public:
 	 */
 	[[nodiscard]] uint64 GetAnalyzeFilterHash (const SScanScope& Scope) const;
 	// The `explain <file>` data.
-	[[nodiscard]] SRuleExplanation Explain (const SScanScope& Scope, FStringView FileMountPath, const SFileFacts& Facts = {}) const;
+	[[nodiscard]] SRuleExplanation Explain (
+		const SScanScope& Scope,
+		FStringView FileMountPath,
+		const SFileFacts& Facts = {}) const;
 
 	// The `list-rules` data (see SRuleFileListing).
 	[[nodiscard]] SRulesListing GetListing () const;
@@ -450,28 +503,45 @@ private:
 		SRuleFileOrigin Origin;
 		std::shared_ptr<const CRuleFile> LastGood;
 		uint64 TextHash = 0u;
-		bool bRead = false;          // a text was read and parsed (the hash is valid)
-		bool bMalformed = false;     // the latest read failed (parse errors or unreadable)
+		bool bRead = false;                     // a text was read and parsed (the hash is valid)
+		bool bMalformed = false;                // the latest read failed (parse errors or unreadable)
 		std::vector<SDiagnostic> Diagnostics;   // of the latest read
 	};
 
+
 	void EnsureLoaded () const;
 	void LoadMountRulesLocked (std::vector<SDiagnostic>* OutDiagnostics, std::vector<FString>* OutChangedMounts);   // LoadMutex held
-	[[nodiscard]] std::shared_ptr<const SScanScope> OpenScopeImpl (FStringView FolderMountPath, bool bIncludeSelf, std::vector<SDiagnostic>& OutDiagnostics) const;
-	[[nodiscard]] std::shared_ptr<const SScanScope> BindFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-		std::optional<FStringView> Text, bool bReadFailed, FStringView ReadError, FStringView FileName, uint64& OutRulesHash,
+	[[nodiscard]] std::shared_ptr<const SScanScope> OpenScopeImpl (
+		FStringView FolderMountPath,
+		bool bIncludeSelf,
+		std::vector<SDiagnostic>& OutDiagnostics) const;
+	[[nodiscard]] std::shared_ptr<const SScanScope> BindFolder (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		std::optional<FStringView> Text,
+		bool bReadFailed,
+		FStringView ReadError,
+		FStringView FileName,
+		uint64& OutRulesHash,
 		std::vector<SDiagnostic>* OutDiagnostics) const;
-	[[nodiscard]] SRuleFileOrigin MakeFolderOrigin (uint32 MountIndex, FStringView FolderMountPath, FStringView FileName) const;
+	[[nodiscard]] SRuleFileOrigin MakeFolderOrigin (
+		uint32 MountIndex,
+		FStringView FolderMountPath,
+		FStringView FileName) const;
 	[[nodiscard]] int32 FindMountIndex (FStringView MountName) const noexcept;
-	void UpdateFileState (SFileState& State, const SRuleFileOrigin& Origin, std::optional<FStringView> Text, FStringView ReadError) const;
+	void UpdateFileState (
+		SFileState& State,
+		const SRuleFileOrigin& Origin,
+		std::optional<FStringView> Text,
+		FStringView ReadError) const;
 	// For a mount root: the mount file's diagnostics (parse and bind), which share the root's Subject with the
 	// content root's Assets.yml.
 	void AppendMountRootDiagnostics (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const;
 
 	CMountTable Mounts;
 	SRulesOptions Options;
-	FString TargetPlatform;                     // Options.Target's platform ("Win64"), empty without a target
-	uint64 SemanticsHash = 0u;                  // GetSemanticsHash
+	FString TargetPlatform;      // Options.Target's platform ("Win64"), empty without a target
+	uint64 SemanticsHash = 0u;   // GetSemanticsHash
 
 	// LoadMutex serialises LoadMountRules whole (read, parse, store), so an older read never lands after a newer one;
 	// it is taken before Mutex, never while holding it. Mutex guards the state below for a lookup or a store only.
@@ -483,6 +553,7 @@ private:
 	mutable std::vector<std::vector<SDiagnostic>> MountDiagnostics;   // by mount index: parse + bind of its own file
 	mutable TStringMap<SFileState> FolderFiles;                       // by folder mount path, byte-exact
 };
+
 
 /**
  * RULE002 (§3.5.2, §13.4): files still Unclaimed after Analyze (companions known), reported once per folder and
@@ -497,6 +568,7 @@ struct SUnclaimedFile
 	FStringView MountPath;
 	bool bQuiet = false;
 };
+
 
 [[nodiscard]] FRT_CORE_API std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> Files);
 
@@ -516,14 +588,18 @@ struct SUnclaimedFile
  * `.gltf`). The one test of the rules engine's settings, preset and `For:` matching. Any thread (the type registry is
  * read-only once the asset stage runs).
  */
-[[nodiscard]] FRT_CORE_API bool IsSettingsSchemaOf (const SSettingsSchema* Record, const SSettingsSchema* Rule) noexcept;
+[[nodiscard]] FRT_CORE_API bool IsSettingsSchemaOf (
+	const SSettingsSchema* Record,
+	const SSettingsSchema* Rule) noexcept;
 
 /**
  * A meta's value for a settings field normalised as ResolveFile applies it (an enum value in its canonical spelling,
  * numbers through their parse, true or false); nullopt when it is no value of the field, which ResolveFile leaves out so
  * the rules' value stands. `validate` reports those (Assets/Meta/Validation.h).
  */
-[[nodiscard]] FRT_CORE_API std::optional<FString> NormalizeMetaSettingValue (reflect::HDataNode Node, const SSettingsField& Field);
+[[nodiscard]] FRT_CORE_API std::optional<FString> NormalizeMetaSettingValue (
+	reflect::HDataNode Node,
+	const SSettingsField& Field);
 
 /**
  * `Local/Assets/Rules.cache` (§3.5, §3.5.4; GetRulesCachePath): a listing flattened to JSON lines, for shell hooks,
@@ -536,8 +612,13 @@ struct SUnclaimedFile
  * back (nullopt for anything malformed or another version). Diagnostics are not stored.
  */
 [[nodiscard]] FRT_CORE_API FString FormatRulesCache (const SRulesListing& Listing);
-FRT_CORE_API bool WriteRulesCache (const std::filesystem::path& Path, const SRulesListing& Listing, FString* OutError = nullptr);
-[[nodiscard]] FRT_CORE_API std::optional<SRulesListing> ReadRulesCache (const std::filesystem::path& Path, FString* OutError = nullptr);
+FRT_CORE_API bool WriteRulesCache (
+	const std::filesystem::path& Path,
+	const SRulesListing& Listing,
+	FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<SRulesListing> ReadRulesCache (
+	const std::filesystem::path& Path,
+	FString* OutError = nullptr);
 }
 
 

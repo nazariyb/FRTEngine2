@@ -92,24 +92,29 @@ bool ReadLegacyMaterial (const CMountTable& Mounts, FStringView MountPath, SDocu
 	{
 		if (OutProblem != nullptr)
 		{
-			*OutProblem = SDiagnostic { ESeverity::Error, Code, FString(MountPath), {}, 0u, 0u, {}, std::move(Message) };
+			*OutProblem =
+				SDiagnostic { ESeverity::Error, Code, FString(MountPath), {}, 0u, 0u, {}, std::move(Message) };
 		}
 		return false;
 	};
 	const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
 	FString bytes;
-	const platform::EStableRead stable = path.has_value() ? platform::ReadFileChunksStable(*path, [&bytes] (std::span<const uint8> Chunk)
+	const auto append = [&bytes] (std::span<const uint8> Chunk)
 	{
 		bytes += FStringView(reinterpret_cast<const char*>(Chunk.data()), static_cast<uint32>(Chunk.size()));
-	}) : platform::EStableRead::Failed;
+	};
+	const platform::EStableRead stable =
+		path.has_value() ? platform::ReadFileChunksStable(*path, append) : platform::EStableRead::Failed;
 	if (stable != platform::EStableRead::Stable)
 	{
-		return fail(0u, FString::Format("cannot read {} (gone, or changing while read)", unicode::ToDisplayText(MountPath)));
+		return fail(
+			0u, FString::Format("cannot read {} (gone, or changing while read)", unicode::ToDisplayText(MountPath)));
 	}
 	const std::optional<FString> decoded = platform::DecodeTextFile(bytes);
 	if (!decoded.has_value() || !decoded->IsValidUtf8())
 	{
-		return fail(0u, FString::Format("{}: the legacy material is not UTF-8 text", unicode::ToDisplayText(MountPath)));
+		return fail(
+			0u, FString::Format("{}: the legacy material is not UTF-8 text", unicode::ToDisplayText(MountPath)));
 	}
 	const int32 version = text::GetTextAssetVersionFromText(*decoded);
 	CDataTree legacy;
@@ -118,7 +123,10 @@ bool ReadLegacyMaterial (const CMountTable& Mounts, FStringView MountPath, SDocu
 		SDiagnostic error;
 		if (!reflect::ParseYaml(*decoded, legacy, &error))
 		{
-			return fail(0u, FString::Format("{}: the legacy material does not parse: {}", unicode::ToDisplayText(MountPath), error.Message));
+			return fail(
+				0u,
+				FString::Format(
+					"{}: the legacy material does not parse: {}", unicode::ToDisplayText(MountPath), error.Message));
 		}
 	}
 	else if (version == 1)
@@ -127,13 +135,17 @@ bool ReadLegacyMaterial (const CMountTable& Mounts, FStringView MountPath, SDocu
 	}
 	else
 	{
-		return fail(0u, FString::Format("{}: the legacy material's version {} has no reader (versions 1 to 4 have one)",
-			unicode::ToDisplayText(MountPath), version));
+		return fail(
+			0u,
+			FString::Format(
+				"{}: the legacy material's version {} has no reader (versions 1 to 4 have one)",
+				unicode::ToDisplayText(MountPath), version));
 	}
 	SLegacyMaterialRead read = ConvertLegacyMaterialTree(legacy, MountPath);
 	if (read.Error.has_value())
 	{
-		return fail(read.Error->Code, FString::Format("{}: {}", unicode::ToDisplayText(MountPath), read.Error->Message));
+		return fail(
+			read.Error->Code, FString::Format("{}: {}", unicode::ToDisplayText(MountPath), read.Error->Message));
 	}
 	Out.Hash = hash::HashContent(bytes.View().AsBytes());
 	// Routed as a `.frt` frt.Material document would be (Out is a fresh read: no problem set).
@@ -210,12 +222,14 @@ bool ReadLegacyMaterial (const CMountTable& Mounts, FStringView MountPath, SDocu
 	return info != nullptr ? info->Kind : EKind::Bool;
 }
 
+
 // What one prefix of a field path names: its value's type and the unit it merges by.
 struct SStep
 {
 	TypeId Type = reflect::InvalidTypeId;
 	EMergeUnit Unit = EMergeUnit::Whole;
 };
+
 
 // Each prefix of Segments (canonical) in ObjectType; false when one names nothing.
 [[nodiscard]] bool DescribePath (TypeId ObjectType, std::span<const FStringView> Segments, std::vector<SStep>& Out)
@@ -234,7 +248,8 @@ struct SStep
 		{
 			return false;
 		}
-		const reflect::EFieldFlags flags = resolved.Field != nullptr ? resolved.Field->Flags : reflect::EFieldFlags::None;
+		const reflect::EFieldFlags flags =
+			resolved.Field != nullptr ? resolved.Field->Flags : reflect::EFieldFlags::None;
 		const bool bKeyed = resolved.Field != nullptr && !resolved.Field->KeyField.IsEmpty();
 		Out.push_back({ resolved.Type, reflect::GetMergeUnit(resolved.Type, flags, bKeyed) });
 	}
@@ -259,15 +274,13 @@ struct SStep
 {
 	switch (Tree.GetKind(Node))
 	{
-	case EDataNodeKind::Map:
-		return Tree.FindChild(Node, Segment);
-	case EDataNodeKind::Sequence:
-	{
-		const std::optional<uint32> index = ParseIndex(Segment);
-		return index.has_value() && *index < Tree.GetCount(Node) ? Tree.GetValue(Node, *index) : InvalidNode;
-	}
-	default:
-		return InvalidNode;
+		case EDataNodeKind::Map: return Tree.FindChild(Node, Segment);
+		case EDataNodeKind::Sequence:
+		{
+			const std::optional<uint32> index = ParseIndex(Segment);
+			return index.has_value() && *index < Tree.GetCount(Node) ? Tree.GetValue(Node, *index) : InvalidNode;
+		}
+		default: return InvalidNode;
 	}
 }
 
@@ -343,6 +356,7 @@ uint32 EnsureMaps (CDataTreeEdit& Tree, uint32 Node, std::span<const FStringView
 	return out;
 }
 
+
 // FindLeftOutDefault's walk: the C++ default the value at Path reads as when a whole value holding it leaves it out, and
 // the type there (an optional's own when the path ends on one).
 struct SLeftOutDefault
@@ -350,6 +364,7 @@ struct SLeftOutDefault
 	HDataNode Node;
 	TypeId Type = reflect::InvalidTypeId;
 };
+
 
 [[nodiscard]] SLeftOutDefault WalkLeftOutDefault (TypeId ObjectType, FStringView Path)
 {
@@ -425,8 +440,13 @@ struct SLeftOutDefault
  * Edit applied at Rel (at least one segment, RelSteps their types) inside Unit, a whole value's working copy (its root the
  * value at the unit root): the change inside a whole value. Containers on the way that are absent are made (Set, AddKey).
  */
-bool ApplyInsideUnit (CDataTreeEdit& Unit, std::span<const FStringView> Rel, std::span<const SStep> RelSteps, const SReflectedEdit& Edit,
-	HDataNode Value, FString* OutError)
+bool ApplyInsideUnit (
+	CDataTreeEdit& Unit,
+	std::span<const FStringView> Rel,
+	std::span<const SStep> RelSteps,
+	const SReflectedEdit& Edit,
+	HDataNode Value,
+	FString* OutError)
 {
 	const bool bCreates = Edit.Op == EReflectedEditOp::Set || Edit.Op == EReflectedEditOp::AddKey;
 	uint32 parent = Unit.GetRoot();
@@ -439,7 +459,9 @@ bool ApplyInsideUnit (CDataTreeEdit& Unit, std::span<const FStringView> Rel, std
 			{
 				return Fail(OutError, FString::Format("'{}' names nothing here", JoinPath(Rel.first(i + 1u))));
 			}
-			child = KindOf(RelSteps[i].Type) == EKind::Array ? Unit.SetSequence(parent, Rel[i]) : Unit.SetMap(parent, Rel[i]);
+			child = KindOf(RelSteps[i].Type) == EKind::Array
+				? Unit.SetSequence(parent, Rel[i])
+				: Unit.SetMap(parent, Rel[i]);
 		}
 		parent = child;
 	}
@@ -458,56 +480,60 @@ bool ApplyInsideUnit (CDataTreeEdit& Unit, std::span<const FStringView> Rel, std
 	}
 	switch (Edit.Op)
 	{
-	case EReflectedEditOp::Set:
-		if (bSequence)
-		{
-			if (*index >= count)
+		case EReflectedEditOp::Set:
+			if (bSequence)
 			{
-				return Fail(OutError, FString::Format("index {} is past the {} item(s) of the list", *index, count));
+				if (*index >= count)
+				{
+					return Fail(
+						OutError, FString::Format("index {} is past the {} item(s) of the list", *index, count));
+				}
+				return Unit.SetSubtreeAt(parent, *index, Value) != InvalidNode;
 			}
-			return Unit.SetSubtreeAt(parent, *index, Value) != InvalidNode;
-		}
-		return Unit.SetSubtree(parent, last, Value) != InvalidNode;
-	case EReflectedEditOp::AddKey:
-		if (bSequence)
-		{
-			if (*index > count)
+			return Unit.SetSubtree(parent, last, Value) != InvalidNode;
+		case EReflectedEditOp::AddKey:
+			if (bSequence)
 			{
-				return Fail(OutError, FString::Format("index {} is past the end of the list ({} item(s))", *index, count));
+				if (*index > count)
+				{
+					return Fail(
+						OutError, FString::Format("index {} is past the end of the list ({} item(s))", *index, count));
+				}
+				if (Unit.AppendSubtree(parent, Value) == InvalidNode)
+				{
+					return Fail(OutError, "the item could not be added");
+				}
+				return *index == count || Unit.SetEntryOrder(parent, MakeMoveOrder(count + 1u, count, *index));
 			}
-			if (Unit.AppendSubtree(parent, Value) == InvalidNode)
+			if (const uint32 existing = Unit.FindChild(parent, last); existing != InvalidNode && !Unit.IsNull(existing))
 			{
-				return Fail(OutError, "the item could not be added");
+				return Fail(OutError, FString::Format("'{}' is there already", last));
 			}
-			return *index == count || Unit.SetEntryOrder(parent, MakeMoveOrder(count + 1u, count, *index));
-		}
-		if (const uint32 existing = Unit.FindChild(parent, last); existing != InvalidNode && !Unit.IsNull(existing))
-		{
-			return Fail(OutError, FString::Format("'{}' is there already", last));
-		}
-		return Unit.SetSubtree(parent, last, Value) != InvalidNode;
-	case EReflectedEditOp::RemoveKey:
-		if (bSequence)
-		{
-			if (*index >= count)
+			return Unit.SetSubtree(parent, last, Value) != InvalidNode;
+		case EReflectedEditOp::RemoveKey:
+			if (bSequence)
 			{
-				return Fail(OutError, FString::Format("index {} is past the {} item(s) of the list", *index, count));
+				if (*index >= count)
+				{
+					return Fail(
+						OutError, FString::Format("index {} is past the {} item(s) of the list", *index, count));
+				}
+				return Unit.RemoveAt(parent, *index);
 			}
-			return Unit.RemoveAt(parent, *index);
-		}
-		if (Unit.FindChild(parent, last) == InvalidNode)
-		{
-			return Fail(OutError, FString::Format("'{}' has no entry '{}'", JoinPath(Rel.first(Rel.size() - 1u)), last));
-		}
-		return Unit.Remove(parent, last);
-	case EReflectedEditOp::MoveItem:
-		if (!bSequence || *index >= count || Edit.ToIndex >= count)
-		{
-			return Fail(OutError, FString::Format("cannot move item {} to {} in a list of {}", last, Edit.ToIndex, count));
-		}
-		return *index == Edit.ToIndex || Unit.SetEntryOrder(parent, MakeMoveOrder(count, *index, Edit.ToIndex));
-	case EReflectedEditOp::Reset:
-		break;
+			if (Unit.FindChild(parent, last) == InvalidNode)
+			{
+				return Fail(
+					OutError, FString::Format("'{}' has no entry '{}'", JoinPath(Rel.first(Rel.size() - 1u)), last));
+			}
+			return Unit.Remove(parent, last);
+		case EReflectedEditOp::MoveItem:
+			if (!bSequence || *index >= count || Edit.ToIndex >= count)
+			{
+				return Fail(
+					OutError, FString::Format("cannot move item {} to {} in a list of {}", last, Edit.ToIndex, count));
+			}
+			return *index == Edit.ToIndex || Unit.SetEntryOrder(parent, MakeMoveOrder(count, *index, Edit.ToIndex));
+		case EReflectedEditOp::Reset: break;
 	}
 	return Fail(OutError, "that edit does not apply inside a whole value");
 }
@@ -534,7 +560,8 @@ HDataNode FindWholeValueDefaults (TypeId ObjectType, FStringView CanonicalPath)
 void CDataDocument::SetRecordProblems (std::vector<SDiagnostic> InProblems)
 {
 	Problems = OpenProblems;
-	Problems.insert(Problems.end(), std::make_move_iterator(InProblems.begin()), std::make_move_iterator(InProblems.end()));
+	Problems.insert(
+		Problems.end(), std::make_move_iterator(InProblems.begin()), std::make_move_iterator(InProblems.end()));
 }
 
 void CDataDocument::SetStatus (FString Text, bool bError)
@@ -545,7 +572,11 @@ void CDataDocument::SetStatus (FString Text, bool bError)
 
 CDataDocument::~CDataDocument () = default;
 
-std::unique_ptr<CDataDocument> CDataDocument::Open (IDataDocumentHost* Host, const SAssetId& Id, FStringView MountPath, SDiagnostic* OutProblem)
+std::unique_ptr<CDataDocument> CDataDocument::Open (
+	IDataDocumentHost* Host,
+	const SAssetId& Id,
+	FStringView MountPath,
+	SDiagnostic* OutProblem)
 {
 	std::unique_ptr<CDataDocument> document(new CDataDocument());
 	document->Host = Host;
@@ -576,7 +607,9 @@ bool CDataDocument::Load (SDiagnostic* OutProblem)
 	SDocumentRead read;
 	SDiagnostic problem;
 	const bool bLegacyMaterial = IsLegacyMaterialPath(MountPath);
-	if (bLegacyMaterial ? !ReadLegacyMaterial(*mounts, MountPath, read, &problem) : !ReadDocumentForWrite(*mounts, MountPath, read, &problem))
+	if (bLegacyMaterial
+		? !ReadLegacyMaterial(*mounts, MountPath, read, &problem)
+		: !ReadDocumentForWrite(*mounts, MountPath, read, &problem))
 	{
 		if (OutProblem != nullptr)
 		{
@@ -606,10 +639,12 @@ bool CDataDocument::Load (SDiagnostic* OutProblem)
 	}
 	else if (!upgraded.bOk)
 	{
-		const auto error = std::find_if(upgraded.Diagnostics.begin(), upgraded.Diagnostics.end(),
+		const auto error = std::find_if(
+			upgraded.Diagnostics.begin(), upgraded.Diagnostics.end(),
 			[] (const SDiagnostic& Diagnostic) { return Diagnostic.Severity == ESeverity::Error; });
-		readOnly = FString::Format("its upgrade failed ({}): it opens as read", error != upgraded.Diagnostics.end() ? error->Message.View()
-			: FStringView("an upgrader returned false"));
+		readOnly = FString::Format(
+			"its upgrade failed ({}): it opens as read",
+			error != upgraded.Diagnostics.end() ? error->Message.View() : FStringView("an upgrader returned false"));
 	}
 	CDataTree finished;
 	SDiagnostic error;
@@ -757,13 +792,10 @@ bool CDataDocument::CheckOutForEdit (FString* OutError)
 	SCheckOutTask task;
 	switch (PrepareCheckOut(task, OutError))
 	{
-	case ECheckOutStep::Done:
-		return true;
-	case ECheckOutStep::Busy:
-	case ECheckOutStep::Refused:
-		return false;
-	case ECheckOutStep::Run:
-		break;
+		case ECheckOutStep::Done: return true;
+		case ECheckOutStep::Busy:
+		case ECheckOutStep::Refused: return false;
+		case ECheckOutStep::Run: break;
 	}
 	return FinishCheckOut(RunCheckOut(task), OutError);
 }
@@ -793,7 +825,8 @@ CDataDocument::ECheckOutStep CDataDocument::PrepareCheckOut (SCheckOutTask& OutT
 		return ECheckOutStep::Refused;
 	}
 	IVcsProvider* provider = access.Writer->FindProvider(MountPath);
-	const std::optional<std::filesystem::path> path = mounts != nullptr ? mounts->FromMountPath(MountPath) : std::nullopt;
+	const std::optional<std::filesystem::path> path =
+		mounts != nullptr ? mounts->FromMountPath(MountPath) : std::nullopt;
 	if (provider == nullptr || !path.has_value())
 	{
 		MakeReadOnly(FString::Format("{} is in no mount this process writes", unicode::ToDisplayText(MountPath)));
@@ -842,8 +875,10 @@ bool CDataDocument::FinishCheckOut (const SCheckOutOutcome& Outcome, FString* Ou
 	{
 		return Fail(OutError, FString::Format("the version control is busy ({}): try again", Outcome.Result.Message));
 	}
-	MakeReadOnly(Outcome.Owner.IsEmpty() ? FString::Format("the version control refused to check it out: {}", Outcome.Result.Message)
-		: FString::Format("checked out by {}: {}", Outcome.Owner, Outcome.Result.Message));
+	MakeReadOnly(
+		Outcome.Owner.IsEmpty()
+			? FString::Format("the version control refused to check it out: {}", Outcome.Result.Message)
+			: FString::Format("checked out by {}: {}", Outcome.Owner, Outcome.Result.Message));
 	return Fail(OutError, ReadOnlyReason);
 }
 
@@ -888,7 +923,8 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 	}
 	if (Command.Target.Guid != Id.Guid || (IsTable() != (Command.Target.SubId != 0u)))
 	{
-		(void)Fail(OutError, IsTable() ? "an edit of a table names one of its rows" : "the edit is not of this document");
+		(void)Fail(
+			OutError, IsTable() ? "an edit of a table names one of its rows" : "the edit is not of this document");
 		return std::nullopt;
 	}
 	FString rowKey;
@@ -917,14 +953,16 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 	FString canonical;
 	if (!raw.empty() && !reflect::CanonicalReflectedPath(Types(), objectType, JoinPath(raw), canonical))
 	{
-		(void)Fail(OutError, FString::Format("'{}' names no field of {}", edit.FieldPath, Types().Get(objectType)->Name));
+		(void)Fail(
+			OutError, FString::Format("'{}' names no field of {}", edit.FieldPath, Types().Get(objectType)->Name));
 		return std::nullopt;
 	}
 	const std::vector<FStringView> segments = SplitPath(canonical);
 	std::vector<SStep> steps;
 	if (!DescribePath(objectType, segments, steps))
 	{
-		(void)Fail(OutError, FString::Format("'{}' names no field of {}", edit.FieldPath, Types().Get(objectType)->Name));
+		(void)Fail(
+			OutError, FString::Format("'{}' names no field of {}", edit.FieldPath, Types().Get(objectType)->Name));
 		return std::nullopt;
 	}
 	const bool bWholeRow = segments.empty() && !bNote;
@@ -939,7 +977,8 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 		(void)Fail(OutError, "Set needs a value");
 		return std::nullopt;
 	}
-	if (bNote && (edit.Op == EReflectedEditOp::Set ? !edit.Value.GetRoot().IsScalar() : edit.Op != EReflectedEditOp::Reset))
+	if (bNote
+		&& (edit.Op == EReflectedEditOp::Set ? !edit.Value.GetRoot().IsScalar() : edit.Op != EReflectedEditOp::Reset))
 	{
 		(void)Fail(OutError, "$note takes Set with text, or Reset");
 		return std::nullopt;
@@ -1018,14 +1057,18 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 		if (bNote)
 		{
 			const uint32 owner = FindPath(Tree, object, segments);
-			bOk = edit.Op == EReflectedEditOp::Set ? Tree.SetSubtree(owner, NoteKey, edit.Value.GetRoot()) != InvalidNode : Tree.Remove(owner, NoteKey);
+			bOk = edit.Op == EReflectedEditOp::Set
+				? Tree.SetSubtree(owner, NoteKey, edit.Value.GetRoot()) != InvalidNode
+				: Tree.Remove(owner, NoteKey);
 		}
 		else if (edit.Op == EReflectedEditOp::Reset)
 		{
 			// The own key goes, at any depth the source holds it (inside a whole value too).
-			const std::span<const FStringView> parentSegments = std::span<const FStringView>(segments).first(segments.size() - 1u);
+			const std::span<const FStringView> parentSegments =
+				std::span<const FStringView>(segments).first(segments.size() - 1u);
 			const uint32 parent = FindPath(Tree, object, parentSegments);
-			if (parent == InvalidNode || Tree.GetKind(parent) != EDataNodeKind::Map || Tree.FindChild(parent, segments.back()) == InvalidNode)
+			if (parent == InvalidNode || Tree.GetKind(parent) != EDataNodeKind::Map
+				|| Tree.FindChild(parent, segments.back()) == InvalidNode)
 			{
 				restore();
 				(void)Fail(OutError, FString::Format("'{}' is not set here: nothing to reset", canonical));
@@ -1046,13 +1089,15 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 			{
 				(void)Tree.FinishSubtree(ownUnit, base);
 			}
-			else if (const HDataNode inherited = FindPath(effective.GetRoot(), unitSegments); inherited.IsValid() && !inherited.IsNull())
+			else if (const HDataNode inherited = FindPath(effective.GetRoot(), unitSegments);
+				inherited.IsValid() && !inherited.IsNull())
 			{
 				base = CopySubtree(inherited);
 			}
 			const bool bStruct = KindOf(unitType) == EKind::Struct;
 			// What the whole value takes the fields it leaves out from: a keyed entry's or an optional's from its element type.
-			const HDataNode defaults = bStruct ? FindWholeValueDefaults(objectType, JoinPath(unitSegments)) : HDataNode();
+			const HDataNode defaults =
+				bStruct ? FindWholeValueDefaults(objectType, JoinPath(unitSegments)) : HDataNode();
 			if (base.IsEmpty() || !(base.GetRoot().IsMap() || base.GetRoot().IsSequence()))
 			{
 				base = MakeEmpty(KindOf(unitType) == EKind::Array);
@@ -1063,10 +1108,13 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 				base = reflect::MergeLayers(SkipOptionals(unitType), layers);
 			}
 			CDataTreeEdit unit(base);
-			const CDataTree defaultValue = edit.Op == EReflectedEditOp::AddKey && edit.Value.IsEmpty() ? MakeDefaultEditValue(steps.back().Type) : CDataTree();
+			const CDataTree defaultValue = edit.Op == EReflectedEditOp::AddKey && edit.Value.IsEmpty()
+				? MakeDefaultEditValue(steps.back().Type)
+				: CDataTree();
 			const HDataNode value = edit.Value.IsEmpty() ? defaultValue.GetRoot() : edit.Value.GetRoot();
-			if (!ApplyInsideUnit(unit, std::span<const FStringView>(segments).subspan(unitRoot), std::span<const SStep>(steps).subspan(unitRoot),
-				edit, value, OutError))
+			if (!ApplyInsideUnit(
+				unit, std::span<const FStringView>(segments).subspan(unitRoot),
+				std::span<const SStep>(steps).subspan(unitRoot), edit, value, OutError))
 			{
 				restore();
 				return std::nullopt;
@@ -1087,7 +1135,8 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 					for (uint32 i = 0u; i < Tree.GetCount(ownUnit); ++i)
 					{
 						const FStringView key = Tree.GetKey(ownUnit, i);
-						const bool bField = !key.StartsWith('$') && reflect::FindSerializedField(Types(), SkipOptionals(unitType), key) != nullptr;
+						const bool bField = !key.StartsWith('$')
+							&& reflect::FindSerializedField(Types(), SkipOptionals(unitType), key) != nullptr;
 						if (!bField && kept.FindChild(kept.GetRoot(), key) == InvalidNode)
 						{
 							CDataTree keptValue;
@@ -1104,64 +1153,71 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 		else
 		{
 			// At the unit root, under own keys that merge per field or per key.
-			const std::span<const FStringView> parentSegments = std::span<const FStringView>(segments).first(segments.size() - 1u);
+			const std::span<const FStringView> parentSegments =
+				std::span<const FStringView>(segments).first(segments.size() - 1u);
 			const FStringView last = segments.back();
 			switch (edit.Op)
 			{
-			case EReflectedEditOp::Set:
-				bOk = Tree.SetSubtree(EnsureMaps(Tree, object, parentSegments), last, edit.Value.GetRoot()) != InvalidNode;
-				break;
-			case EReflectedEditOp::AddKey:
-			case EReflectedEditOp::RemoveKey:
-			{
-				const EKind container = parentSegments.empty() ? EKind::Struct : KindOf(steps[parentSegments.size() - 1u].Type);
-				if (container != EKind::Array && container != EKind::StringMap)
+				case EReflectedEditOp::Set:
+					bOk = Tree.SetSubtree(EnsureMaps(Tree, object, parentSegments), last, edit.Value.GetRoot())
+						!= InvalidNode;
+					break;
+				case EReflectedEditOp::AddKey:
+				case EReflectedEditOp::RemoveKey:
 				{
-					restore();
-					(void)Fail(OutError, FString::Format("'{}' is no entry of a keyed list or a map", canonical));
-					return std::nullopt;
-				}
-				const CDataTree effective = reflect::MergeLayers(objectType, GetLayers(Command.Target));
-				const HDataNode present = FindPath(effective.GetRoot(), segments);
-				if (edit.Op == EReflectedEditOp::AddKey)
-				{
-					if (last.IsEmpty() || last.Contains('.') || (last.StartsWith('$') && !reflect::IsDollarIdKey(last)))
+					const EKind container =
+						parentSegments.empty() ? EKind::Struct : KindOf(steps[parentSegments.size() - 1u].Type);
+					if (container != EKind::Array && container != EKind::StringMap)
 					{
 						restore();
-						(void)Fail(OutError, FString::Format("'{}' cannot be a key", last));
+						(void)Fail(OutError, FString::Format("'{}' is no entry of a keyed list or a map", canonical));
 						return std::nullopt;
 					}
-					if (present.IsValid() && !present.IsNull())
+					const CDataTree effective = reflect::MergeLayers(objectType, GetLayers(Command.Target));
+					const HDataNode present = FindPath(effective.GetRoot(), segments);
+					if (edit.Op == EReflectedEditOp::AddKey)
+					{
+						if (last.IsEmpty() || last.Contains('.')
+							|| (last.StartsWith('$') && !reflect::IsDollarIdKey(last)))
+						{
+							restore();
+							(void)Fail(OutError, FString::Format("'{}' cannot be a key", last));
+							return std::nullopt;
+						}
+						if (present.IsValid() && !present.IsNull())
+						{
+							restore();
+							(void)Fail(OutError, FString::Format("'{}' is there already", last));
+							return std::nullopt;
+						}
+						const CDataTree defaultValue =
+							edit.Value.IsEmpty() ? MakeDefaultEditValue(steps.back().Type) : CDataTree();
+						const HDataNode value = edit.Value.IsEmpty() ? defaultValue.GetRoot() : edit.Value.GetRoot();
+						bOk = Tree.SetSubtree(EnsureMaps(Tree, object, parentSegments), last, value) != InvalidNode;
+						break;
+					}
+					if (!present.IsValid() || present.IsNull())
 					{
 						restore();
-						(void)Fail(OutError, FString::Format("'{}' is there already", last));
+						(void)Fail(OutError, FString::Format("'{}' has no entry '{}'", JoinPath(parentSegments), last));
 						return std::nullopt;
 					}
-					const CDataTree defaultValue = edit.Value.IsEmpty() ? MakeDefaultEditValue(steps.back().Type) : CDataTree();
-					const HDataNode value = edit.Value.IsEmpty() ? defaultValue.GetRoot() : edit.Value.GetRoot();
-					bOk = Tree.SetSubtree(EnsureMaps(Tree, object, parentSegments), last, value) != InvalidNode;
+					// Inherited from a layer below (a table's `Defaults:`, the C++ default): a tombstone; only own: deleted.
+					std::vector<HDataNode> lower = GetLayers(Command.Target);
+					lower.pop_back();
+					const CDataTree below = reflect::MergeLayers(objectType, lower);
+					const HDataNode inherited = FindPath(below.GetRoot(), segments);
+					const uint32 parent = EnsureMaps(Tree, object, parentSegments);
+					bOk = inherited.IsValid() && !inherited.IsNull()
+						? Tree.SetNull(parent, last) != InvalidNode
+						: Tree.Remove(parent, last);
 					break;
 				}
-				if (!present.IsValid() || present.IsNull())
-				{
+				case EReflectedEditOp::MoveItem:
+				case EReflectedEditOp::Reset:
 					restore();
-					(void)Fail(OutError, FString::Format("'{}' has no entry '{}'", JoinPath(parentSegments), last));
+					(void)Fail(OutError, FString::Format("'{}' is no item of a list", canonical));
 					return std::nullopt;
-				}
-				// Inherited from a layer below (a table's `Defaults:`, the C++ default): a tombstone; only own: deleted.
-				std::vector<HDataNode> lower = GetLayers(Command.Target);
-				lower.pop_back();
-				const CDataTree below = reflect::MergeLayers(objectType, lower);
-				const HDataNode inherited = FindPath(below.GetRoot(), segments);
-				const uint32 parent = EnsureMaps(Tree, object, parentSegments);
-				bOk = inherited.IsValid() && !inherited.IsNull() ? Tree.SetNull(parent, last) != InvalidNode : Tree.Remove(parent, last);
-				break;
-			}
-			case EReflectedEditOp::MoveItem:
-			case EReflectedEditOp::Reset:
-				restore();
-				(void)Fail(OutError, FString::Format("'{}' is no item of a list", canonical));
-				return std::nullopt;
 			}
 		}
 	}
@@ -1248,8 +1304,11 @@ bool CDataDocument::Save (FString* OutError, bool* bOutBusy, SAssetCommandResult
 		{
 			*bOutBusy = true;
 		}
-		return Fail(OutError, access.bBusy ? FString("the asset writer is busy: the save waits") : access.Reason.IsEmpty()
-			? FString("this process writes nothing there") : access.Reason);
+		return Fail(
+			OutError,
+			access.bBusy ? FString("the asset writer is busy: the save waits")
+				: access.Reason.IsEmpty() ? FString("this process writes nothing there")
+				: access.Reason);
 	}
 	SAssetOp op;
 	op.Id = SGuid::NewRandom();
@@ -1262,7 +1321,9 @@ bool CDataDocument::Save (FString* OutError, bool* bOutBusy, SAssetCommandResult
 	step.PriorHash = DiskHash;
 	if (!FitsOpJournalFrame(step))
 	{
-		return Fail(OutError, FString::Format("{} is too large to write in one journalled step", unicode::ToDisplayText(MountPath)));
+		return Fail(
+			OutError,
+			FString::Format("{} is too large to write in one journalled step", unicode::ToDisplayText(MountPath)));
 	}
 	if (Host != nullptr)
 	{
@@ -1279,7 +1340,8 @@ bool CDataDocument::Save (FString* OutError, bool* bOutBusy, SAssetCommandResult
 	{
 		if (result.Report.bStale)
 		{
-			why = FString::Format("{} changed on disk since it was read: Revert takes that version (your edits go)",
+			why = FString::Format(
+				"{} changed on disk since it was read: Revert takes that version (your edits go)",
 				unicode::ToDisplayText(MountPath));
 		}
 		else if (result.Vcs.Error != EVcsError::None)
@@ -1288,7 +1350,8 @@ bool CDataDocument::Save (FString* OutError, bool* bOutBusy, SAssetCommandResult
 		}
 		else
 		{
-			const auto problem = std::find_if(result.Problems.begin(), result.Problems.end(),
+			const auto problem = std::find_if(
+				result.Problems.begin(), result.Problems.end(),
 				[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; });
 			why = problem != result.Problems.end() ? problem->Message : FString("the write failed");
 		}

@@ -36,6 +36,7 @@ enum class EInputBindingType : uint8
 	GamepadAxis
 };
 
+
 struct SInputBinding
 {
 	EInputBindingType Type = EInputBindingType::Key;
@@ -49,6 +50,7 @@ struct SInputBinding
 	float Deadzone = 0.0f;
 };
 
+
 // What a parse has to say about a binding's text.
 struct SInputBindingIssues
 {
@@ -56,12 +58,16 @@ struct SInputBindingIssues
 	std::vector<FString> Ignored;   // each option that counts for nothing, as a sentence without its full stop
 };
 
+
 /**
  * Text as a binding. False, leaving Out alone, when it names no device or no control of it. An option that says nothing (an
  * unknown name or modifier, a value that does not parse, a scale or dead zone that is not finite, no `=`) is skipped and the
  * binding taken without it: Issues, when given, names each one.
  */
-[[nodiscard]] FRT_CORE_API bool ParseInputBinding (FStringView Text, SInputBinding& Out, SInputBindingIssues* Issues = nullptr);
+[[nodiscard]] FRT_CORE_API bool ParseInputBinding (
+	FStringView Text,
+	SInputBinding& Out,
+	SInputBindingIssues* Issues = nullptr);
 
 // Binding as ParseInputBinding reads it back bit for bit: options that hold their default are left out.
 [[nodiscard]] FRT_CORE_API FString FormatInputBinding (const SInputBinding& Binding);

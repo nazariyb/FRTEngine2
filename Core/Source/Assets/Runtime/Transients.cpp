@@ -123,15 +123,16 @@ bool IsHeldTransient (const CStreamableManager::SImpl& Impl, HAsset Slot)
 	return false;
 }
 
+
 namespace
 {
 // How a transient's kept registration compares with a new one (M9b decision 19).
 enum class ERegistrationMatch : uint8
 {
-	Identical,        // the same chunk bytes and the same imports, by authored id and slot, in order: the slot may be shared
-	OtherImportSlots, // the same bytes and import ids, but an import is another slot of the same identity (itself registered
-	                  // apart): no collision, but not the same registration either
-	Different,        // other bytes, another chunk or import count, or another import id: an identity collision
+	Identical,          // the same chunk bytes and the same imports, by authored id and slot, in order: the slot may be shared
+	OtherImportSlots,   // the same bytes and import ids, but an import is another slot of the same identity (itself registered
+						// apart): no collision, but not the same registration either
+	Different,          // other bytes, another chunk or import count, or another import id: an identity collision
 };
 
 /**
@@ -139,8 +140,11 @@ enum class ERegistrationMatch : uint8
  * chunk count and each chunk's bytes (a memcmp of bytes already resident), then the imports - the live ones, the ones a
  * registration keeps - by authored id and slot, in order.
  */
-[[nodiscard]] ERegistrationMatch CompareRegistration (const CStreamableManager::SImpl& Impl, const SSlotLoad& Kept,
-	std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports)
+[[nodiscard]] ERegistrationMatch CompareRegistration (
+	const CStreamableManager::SImpl& Impl,
+	const SSlotLoad& Kept,
+	std::span<const SAssetHeapBlock> Chunks,
+	std::span<const STransientImport> Imports)
 {
 	if (Kept.TransientChunks.size() != Chunks.size())
 	{
@@ -154,7 +158,8 @@ enum class ERegistrationMatch : uint8
 		{
 			return ERegistrationMatch::Different;
 		}
-		if (size != 0u && kept.GetData() != Chunks[i].GetData() && std::memcmp(kept.GetData(), Chunks[i].GetData(), static_cast<size_t>(size)) != 0)
+		if (size != 0u && kept.GetData() != Chunks[i].GetData()
+			&& std::memcmp(kept.GetData(), Chunks[i].GetData(), static_cast<size_t>(size)) != 0)
 		{
 			return ERegistrationMatch::Different;
 		}
@@ -188,8 +193,10 @@ const char* WhyTransientCannotRestart (const CStreamableManager::SImpl& Impl, HA
 {
 	const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(Impl.Table.GetType(Slot));
 	SCookedDataView view;
-	if (info != nullptr && !Load.TransientChunks.empty() && ReadCookedDataChunk(Load.TransientChunks[0].Block.GetBytes(), view)
-		&& detail::IsCookedTypeIdOf(*info, view.Header.TypeId) && view.Header.SchemaHash != GetCookedHashPrefix(info->Schema.SchemaHashCook))
+	if (info != nullptr && !Load.TransientChunks.empty()
+		&& ReadCookedDataChunk(Load.TransientChunks[0].Block.GetBytes(), view)
+		&& detail::IsCookedTypeIdOf(*info, view.Header.TypeId)
+		&& view.Header.SchemaHash != GetCookedHashPrefix(info->Schema.SchemaHashCook))
 	{
 		return "its type has another schema after the module load";
 	}
@@ -201,7 +208,9 @@ const char* WhyTransientCannotRestart (const CStreamableManager::SImpl& Impl, HA
 		// An import with a file whose slot is Unbound itself comes back only when the catalog still has it; one no id lookup
 		// finds is another transient, which has its own registration.
 		const bool bUnboundFile = import != nullptr && dep == byId && Impl.Table.GetState(dep) == EAssetState::Unbound;
-		if (bUnboundFile ? !Impl.MatchesCatalog(dep, *import) : !Impl.Table.IsLive(dep) && !Impl.Catalog.Find(Load.DepIds[i]).has_value())
+		if (bUnboundFile
+			? !Impl.MatchesCatalog(dep, *import)
+			: !Impl.Table.IsLive(dep) && !Impl.Catalog.Find(Load.DepIds[i]).has_value())
 		{
 			return "an asset it refers to is gone after the module load";
 		}
@@ -209,7 +218,12 @@ const char* WhyTransientCannotRestart (const CStreamableManager::SImpl& Impl, HA
 	return nullptr;
 }
 
-void RestartTransient (CStreamableManager::SImpl& Impl, HAsset Slot, ELoadPriority Priority, bool bWalk, std::vector<HAsset>& Started)
+void RestartTransient (
+	CStreamableManager::SImpl& Impl,
+	HAsset Slot,
+	ELoadPriority Priority,
+	bool bWalk,
+	std::vector<HAsset>& Started)
 {
 	CSlotTable& table = Impl.Table;
 	SSlotLoad& load = Impl.Loads[Slot.Index];   // a record never moves, so it stays valid while the walks make slots
@@ -259,23 +273,37 @@ FString DescribeTransient (const CStreamableManager::SImpl& Impl, HAsset Slot)
 {
 	const FStringView generator = Impl.Table.GetDebugName(Slot);   // empty without dev tools
 	const SSlotRequester requester = Impl.Table.GetFirstRequester(Slot);
-	return FString::Format("the transient {}{}{:016x} (registered at {}:{})", generator, generator.IsEmpty() ? "" : " ",
+	return FString::Format(
+		"the transient {}{}{:016x} (registered at {}:{})", generator, generator.IsEmpty() ? "" : " ",
 		Impl.Table.GetId64(Slot).Value, requester.File, requester.Line);
 }
 
 
 // ---------------- The registration ----------------
 
-CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType,
-	reflect::TypeId Type, std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
-	ELoadPriority Priority, std::source_location Where)
+CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (
+	const SDerivedIdentity& Identity,
+	EAssetTypeIndex AssetType,
+	reflect::TypeId Type,
+	std::span<const SAssetHeapBlock> Chunks,
+	std::span<const STransientImport> Imports,
+	ETransientPublish Publish,
+	ELoadPriority Priority,
+	std::source_location Where)
 {
 	return RegisterTransientSlot(*Manager.Impl, Identity, AssetType, Type, Chunks, Imports, Publish, Priority, Where);
 }
 
-CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const SDerivedIdentity& Identity, EAssetTypeIndex AssetType,
-	reflect::TypeId Type, std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
-	ELoadPriority Priority, const std::source_location& Where)
+CStreamableHandle RegisterTransientSlot (
+	CStreamableManager::SImpl& Impl,
+	const SDerivedIdentity& Identity,
+	EAssetTypeIndex AssetType,
+	reflect::TypeId Type,
+	std::span<const SAssetHeapBlock> Chunks,
+	std::span<const STransientImport> Imports,
+	ETransientPublish Publish,
+	ELoadPriority Priority,
+	const std::source_location& Where)
 {
 	CStreamableManager::SImpl& impl = Impl;
 	frt_assert(impl.IsMainThread());
@@ -288,8 +316,10 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 	// stderr before the assert fires.
 	if (GNoTransientScopes != 0u)
 	{
-		const FString message = FString::Format("RegisterTransient of {} inside SNoTransientScope \"{}\": no transient may be registered there "
-			"(M9b decision 25)\n", Identity.Generator, GNoTransientScopeWhere);
+		const FString message = FString::Format(
+			"RegisterTransient of {} inside SNoTransientScope \"{}\": no transient may be registered there "
+			"(M9b decision 25)\n",
+			Identity.Generator, GNoTransientScopeWhere);
 		std::fputs(message.CStr(), stderr);
 		std::fflush(stderr);
 	}
@@ -371,8 +401,10 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 		if (kept != nullptr && kept->bTransient && IsHeldTransient(impl, candidate))
 		{
 			EAssetState state = impl.Table.GetState(candidate);
-			const ERegistrationMatch match = impl.Table.GetAssetType(candidate) == AssetType && impl.Table.GetType(candidate) == Type
-				? CompareRegistration(impl, *kept, Chunks, Imports) : ERegistrationMatch::Different;
+			const ERegistrationMatch match =
+				impl.Table.GetAssetType(candidate) == AssetType && impl.Table.GetType(candidate) == Type
+					? CompareRegistration(impl, *kept, Chunks, Imports)
+					: ERegistrationMatch::Different;
 			const bool bWasUnbound = state == EAssetState::Unbound;
 			if (bWasUnbound && match == ERegistrationMatch::Identical)
 			{
@@ -396,7 +428,9 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 				}
 				state = impl.Table.GetState(candidate);
 			}
-			else if (Publish == ETransientPublish::Now && match == ERegistrationMatch::Identical && IsLoadingState(state) && kept->bRebind && !impl.bGated)
+			else if (
+				Publish == ETransientPublish::Now && match == ERegistrationMatch::Identical && IsLoadingState(state)
+				&& kept->bRebind && !impl.bGated)
 			{
 				// The resume has started it and no frame finished it: its load ends here, from the same chunks. A slot of its own
 				// would serve this content twice for as long as both are held.
@@ -406,7 +440,8 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 				state = impl.Table.GetState(candidate);
 			}
 			const bool bSettled = state == EAssetState::Ready || state == EAssetState::Failed;
-			if (match == ERegistrationMatch::Identical && (bSettled || (Publish == ETransientPublish::Pump && IsLoadingState(state))))
+			if (match == ERegistrationMatch::Identical
+				&& (bSettled || (Publish == ETransientPublish::Pump && IsLoadingState(state))))
 			{
 				CStreamableHandle shared = impl.MakeRequest({}, Priority, Where.file_name(), Where.line());
 				SRequest* const request = impl.FindRequest(shared);
@@ -448,7 +483,9 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 				// A log line, not a code (decision 35): once per indexed slot. A registration that differs only by an import's slot
 				// (its import itself registered apart: a model over such a mesh) is no collision of its own.
 				kept->bTransientCollisionLogged = true;
-				log::Info(log::Assets, "transient identity collision: {} {:016x}: registered apart", Identity.Generator, id.Value);
+				log::Info(
+					log::Assets, "transient identity collision: {} {:016x}: registered apart", Identity.Generator,
+					id.Value);
 			}
 #endif
 		}
@@ -459,10 +496,12 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 	init.Id = SAssetId { guid, 0u };
 	init.AssetType = AssetType;
 	init.Type = Type;
-	init.Payload = type != nullptr ? type->GetPlaceholder(EPlaceholder::Loading, Type, reflect::InvalidTypeId) : nullptr;
+	init.Payload =
+		type != nullptr ? type->GetPlaceholder(EPlaceholder::Loading, Type, reflect::InvalidTypeId) : nullptr;
 	init.DebugName = Identity.Generator;
 	init.bMapId = false;
-	const std::vector<reflect::TypeId> closure = CStreamableManager::SImpl::ComputeCodeTypeClosure(Type, reflect::InvalidTypeId);
+	const std::vector<reflect::TypeId> closure =
+		CStreamableManager::SImpl::ComputeCodeTypeClosure(Type, reflect::InvalidTypeId);
 	init.CodeTypeClosure = closure;
 	const HAsset slot = impl.Table.CreateSlot(init);
 	if (!slot.IsValid())

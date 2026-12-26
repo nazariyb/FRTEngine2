@@ -23,6 +23,7 @@
 #include "Graphics/Render/MaterialFields.h"
 #include "Platform/FileSystem.h"
 
+
 namespace frt::test::models
 {
 // Assimp reads the root and its side files through the platform filesystem.
@@ -33,7 +34,7 @@ public:
 		: File(InFile)
 	{}
 
-	std::optional<std::span<const uint8>> ReadRoot () override
+	virtual std::optional<std::span<const uint8>> ReadRoot () override
 	{
 		if (!Root)
 		{
@@ -42,7 +43,7 @@ public:
 		return Root ? std::optional<std::span<const uint8>>(*Root) : std::nullopt;
 	}
 
-	std::optional<std::vector<uint8>> Read (FStringView Name) override
+	virtual std::optional<std::vector<uint8>> Read (FStringView Name) override
 	{
 		return platform::ReadFileBytes(Name.ToPath());
 	}
@@ -52,6 +53,7 @@ private:
 	std::optional<std::vector<uint8>> Root;
 };
 
+
 inline bool ImportModelScene (const std::filesystem::path& File, assets::CGltfScene& Out, FString& Error)
 {
 	const FString name = FString::FromPath(File);
@@ -60,12 +62,16 @@ inline bool ImportModelScene (const std::filesystem::path& File, assets::CGltfSc
 	return assets::ImportGltfScene(io.GetIoSystem(), name.View(), assets::SModelSettingsEcho {}, Out, Error);
 }
 
+
 namespace legacy_model_import
 {
 using namespace graphics;
 
 // The v9 import used the decoded URI when only that spelling named an existing file.
-inline std::filesystem::path ToTexturePath (FStringView Uri, FStringView DecodedUri, const std::filesystem::path& ModelDir)
+inline std::filesystem::path ToTexturePath (
+	FStringView Uri,
+	FStringView DecodedUri,
+	const std::filesystem::path& ModelDir)
 {
 	if (Uri.IsEmpty())
 	{
@@ -101,20 +107,27 @@ inline FString MakeMaterialRelative (const std::filesystem::path& TexturePath, c
 // A model material's default as the runtime imported it until M9a (ImportMaterial): the model kernel's description
 // (ConvertMaterial: the factors, the emissive-texture fixup and each slot's URI), the material's Assimp name (else
 // FallbackName), the shader names, and each slot's texture file found next to the model (ToTexturePath) relative to it.
-inline SMaterialFields MakeDefaultMaterial (const aiMaterial& Material, const assets::SModelMaterial& Description, FStringView FallbackName,
+inline SMaterialFields MakeDefaultMaterial (
+	const aiMaterial& Material,
+	const assets::SModelMaterial& Description,
+	FStringView FallbackName,
 	const std::filesystem::path& MaterialDir)
 {
-	static_assert(static_cast<uint8>(assets::EModelAlphaMode::Opaque) == static_cast<uint8>(EAlphaMode::Opaque)
+	static_assert(
+		static_cast<uint8>(assets::EModelAlphaMode::Opaque) == static_cast<uint8>(EAlphaMode::Opaque)
 		&& static_cast<uint8>(assets::EModelAlphaMode::Mask) == static_cast<uint8>(EAlphaMode::Mask)
 		&& static_cast<uint8>(assets::EModelAlphaMode::Blend) == static_cast<uint8>(EAlphaMode::Blend));
 
 	SMaterialFields material;
 	aiString aiName;
-	material.Name = Material.Get(AI_MATKEY_NAME, aiName) == AI_SUCCESS && aiName.length > 0 ? FStringView(aiName.data, aiName.length) : FallbackName;
+	material.Name = Material.Get(AI_MATKEY_NAME, aiName) == AI_SUCCESS && aiName.length > 0
+		? FStringView(aiName.data, aiName.length)
+		: FallbackName;
 	material.VertexShaderName = "VertexShader";
 	material.PixelShaderName = "PixelShader";
 
-	material.DiffuseAlbedo = SColor(Description.BaseColor[0], Description.BaseColor[1], Description.BaseColor[2], Description.BaseColor[3]);
+	material.DiffuseAlbedo =
+		SColor(Description.BaseColor[0], Description.BaseColor[1], Description.BaseColor[2], Description.BaseColor[3]);
 	material.Metallic = Description.Metallic;
 	material.Roughness = Description.Roughness;
 	material.Emissive = SColor(Description.Emissive[0], Description.Emissive[1], Description.Emissive[2], 1.0f);
@@ -129,7 +142,8 @@ inline SMaterialFields MakeDefaultMaterial (const aiMaterial& Material, const as
 	const auto texture = [&] (assets::EModelMaterialSlot Slot)
 	{
 		const uint32 slot = static_cast<uint32>(Slot);
-		return MakeMaterialRelative(ToTexturePath(Description.SlotUris[slot].View(), Description.SlotDecodedUris[slot].View(), MaterialDir),
+		return MakeMaterialRelative(
+			ToTexturePath(Description.SlotUris[slot].View(), Description.SlotDecodedUris[slot].View(), MaterialDir),
 			MaterialDir);
 	};
 	material.BaseColorTexturePath = texture(assets::EModelMaterialSlot::BaseColor);
@@ -139,7 +153,8 @@ inline SMaterialFields MakeDefaultMaterial (const aiMaterial& Material, const as
 	material.OcclusionTexturePath = texture(assets::EModelMaterialSlot::Occlusion);
 
 	// The legacy fixup required a surviving texture path. Relativizing a path on another root can clear it.
-	if (material.EmissiveTexturePath.IsEmpty() && !Description.SlotUris[static_cast<uint32>(assets::EModelMaterialSlot::Emissive)].IsEmpty())
+	if (material.EmissiveTexturePath.IsEmpty()
+		&& !Description.SlotUris[static_cast<uint32>(assets::EModelMaterialSlot::Emissive)].IsEmpty())
 	{
 		aiMaterial withoutTexture;
 		aiMaterial::CopyPropertyList(&withoutTexture, &Material);
@@ -153,14 +168,19 @@ inline SMaterialFields MakeDefaultMaterial (const aiMaterial& Material, const as
 }
 }
 
+
 // Reproduce v9's no-override material default, including the flags derived by its empty-mask apply.
-inline graphics::SMaterialFields ImportLegacyMaterial (const aiScene& Scene, uint32 Index, const std::filesystem::path& File)
+inline graphics::SMaterialFields ImportLegacyMaterial (
+	const aiScene& Scene,
+	uint32 Index,
+	const std::filesystem::path& File)
 {
 	const aiMaterial& source = *Scene.mMaterials[Index];
 	assets::SModelMaterial description;
 	assets::ConvertMaterial(source, description);
 	const FString fallback = FString::Format("{}_mat{}", FString::FromPath(File.stem()), Index);
-	graphics::SMaterialFields material = legacy_model_import::MakeDefaultMaterial(source, description, fallback.View(), File.parent_path());
+	graphics::SMaterialFields material =
+		legacy_model_import::MakeDefaultMaterial(source, description, fallback.View(), File.parent_path());
 	material.Flags << (graphics::EMaterialFlags::UseBaseColorTexture + !material.BaseColorTexturePath.IsEmpty());
 	material.bAlphaBlend = material.AlphaMode == graphics::EAlphaMode::Blend;
 	return material;

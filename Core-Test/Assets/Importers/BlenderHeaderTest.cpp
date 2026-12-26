@@ -26,7 +26,8 @@ namespace
 {
 std::vector<uint8> Bytes (FStringView Text)
 {
-	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+	return std::vector<uint8>(
+		reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
 }
 
 // Header followed by Length bytes of a block's worth of what a .blend holds after it (here: a counter's bytes).
@@ -69,7 +70,13 @@ EBlenderHeaderError FailureOf (std::span<const uint8> Bytes)
 	return Read(Bytes, error).has_value() ? Unset : error;
 }
 
-SBlenderHeader MakeHeader (EBlenderCompression Compression, uint8 Size, uint8 PointerSize, bool bBigEndian, uint8 Format, uint16 Version)
+SBlenderHeader MakeHeader (
+	EBlenderCompression Compression,
+	uint8 Size,
+	uint8 PointerSize,
+	bool bBigEndian,
+	uint8 Format,
+	uint16 Version)
 {
 	SBlenderHeader header;
 	header.Compression = Compression;
@@ -89,13 +96,15 @@ FString CheckDefined (const std::optional<SBlenderHeader>& Header, EBlenderHeade
 {
 	if (!Header.has_value())
 	{
-		const bool bKnown = Error == EBlenderHeaderError::Truncated || Error == EBlenderHeaderError::NotBlend || Error == EBlenderHeaderError::BadField
-			|| Error == EBlenderHeaderError::BadZstd;
+		const bool bKnown = Error == EBlenderHeaderError::Truncated || Error == EBlenderHeaderError::NotBlend
+			|| Error == EBlenderHeaderError::BadField || Error == EBlenderHeaderError::BadZstd;
 		if (!bKnown)
 		{
 			return FString::Format("an undefined error {}", static_cast<uint32>(Error));
 		}
-		return DescribeBlenderHeaderError(Error).StartsWith("not a .blend file: ") ? FString() : FString("an error text of another form");
+		return DescribeBlenderHeaderError(Error).StartsWith("not a .blend file: ")
+			? FString()
+			: FString("an error text of another form");
 	}
 	if (Error != Unset)
 	{
@@ -103,14 +112,19 @@ FString CheckDefined (const std::optional<SBlenderHeader>& Header, EBlenderHeade
 	}
 	if (Header->Compression == EBlenderCompression::Gzip)
 	{
-		return *Header == MakeHeader(EBlenderCompression::Gzip, 0u, 0u, false, 0u, 0u) ? FString() : FString("a gzip header with fields");
+		return *Header == MakeHeader(EBlenderCompression::Gzip, 0u, 0u, false, 0u, 0u)
+			? FString()
+			: FString("a gzip header with fields");
 	}
 	const bool bOld = Header->HeaderSize == 12u && Header->FormatVersion == 0u;
 	const bool bNew = Header->HeaderSize == 17u && Header->FormatVersion >= 1u && Header->FormatVersion <= 99u;
-	const bool bCompression = Header->Compression == EBlenderCompression::None || Header->Compression == EBlenderCompression::Zstd;
+	const bool bCompression =
+		Header->Compression == EBlenderCompression::None || Header->Compression == EBlenderCompression::Zstd;
 	const bool bPointer = Header->PointerSize == 4u || Header->PointerSize == 8u;
 	const bool bVersion = Header->Version >= 1u && Header->Version <= (bOld ? 999u : 9999u);
-	return (bOld || bNew) && bCompression && bPointer && bVersion ? FString() : FString("a header with a field out of its range");
+	return (bOld || bNew) && bCompression && bPointer && bVersion
+		? FString()
+		: FString("a header with a field out of its range");
 }
 
 // Every prefix of Bytes shorter than it, then every change of one byte to each other value: each a copy of exactly its
@@ -130,7 +144,9 @@ void Sweep (std::span<const uint8> Bytes, uint32 ValuesPerByte, TCheck&& Check)
 		for (uint32 step = 1u; step <= ValuesPerByte; ++step)
 		{
 			// Every other value (ValuesPerByte 255), or a flip of one bit each (ValuesPerByte 8).
-			changed[at] = ValuesPerByte == 8u ? static_cast<uint8>(original ^ (1u << (step - 1u))) : static_cast<uint8>(original + step);
+			changed[at] = ValuesPerByte == 8u
+				? static_cast<uint8>(original ^ (1u << (step - 1u)))
+				: static_cast<uint8>(original + step);
 			Check(changed, Bytes.size(), static_cast<int32>(at), changed[at]);
 		}
 		changed[at] = original;
@@ -142,8 +158,10 @@ void Sweep (std::span<const uint8> Bytes, uint32 ValuesPerByte, TCheck&& Check)
 TEST(BlenderHeaderTest, TheTwelveByteHeaderGivesItsPointerSizeByteOrderAndVersion)
 {
 	EBlenderHeaderError error = Unset;
-	EXPECT_EQ(Read(WithBody("BLENDER-v279", 500u), error), MakeHeader(EBlenderCompression::None, 12u, 8u, false, 0u, 279u));
-	EXPECT_EQ(Read(Bytes("BLENDER_V403"), error), MakeHeader(EBlenderCompression::None, 12u, 4u, true, 0u, 403u)) << "the header alone";
+	EXPECT_EQ(
+		Read(WithBody("BLENDER-v279", 500u), error), MakeHeader(EBlenderCompression::None, 12u, 8u, false, 0u, 279u));
+	EXPECT_EQ(Read(Bytes("BLENDER_V403"), error), MakeHeader(EBlenderCompression::None, 12u, 4u, true, 0u, 403u))
+		<< "the header alone";
 	EXPECT_EQ(Read(Bytes("BLENDER-V300REND"), error), MakeHeader(EBlenderCompression::None, 12u, 8u, true, 0u, 300u));
 	EXPECT_EQ(Read(Bytes("BLENDER_v100"), error), MakeHeader(EBlenderCompression::None, 12u, 4u, false, 0u, 100u));
 	EXPECT_EQ(error, Unset) << "a read writes no error";
@@ -158,8 +176,11 @@ TEST(BlenderHeaderTest, TheTwelveByteHeaderGivesItsPointerSizeByteOrderAndVersio
 TEST(BlenderHeaderTest, TheSeventeenByteHeaderOfBlender5GivesItsFormatVersionToo)
 {
 	EBlenderHeaderError error = Unset;
-	EXPECT_EQ(Read(WithBody("BLENDER17-01v0501", 500u), error), MakeHeader(EBlenderCompression::None, 17u, 8u, false, 1u, 501u));
-	EXPECT_EQ(Read(Bytes("BLENDER17-01v0500"), error), MakeHeader(EBlenderCompression::None, 17u, 8u, false, 1u, 500u)) << "the header alone";
+	EXPECT_EQ(
+		Read(WithBody("BLENDER17-01v0501", 500u), error),
+		MakeHeader(EBlenderCompression::None, 17u, 8u, false, 1u, 501u));
+	EXPECT_EQ(Read(Bytes("BLENDER17-01v0500"), error), MakeHeader(EBlenderCompression::None, 17u, 8u, false, 1u, 500u))
+		<< "the header alone";
 	EXPECT_EQ(Read(Bytes("BLENDER17_02V1203"), error), MakeHeader(EBlenderCompression::None, 17u, 4u, true, 2u, 1203u));
 	EXPECT_EQ(error, Unset);
 	EXPECT_EQ(FormatBlenderVersion(501u), "5.1");
@@ -179,7 +200,8 @@ TEST(BlenderHeaderTest, AZstdFileIsReadThroughTheStartOfItsFirstFrame)
 	// Raw blocks of 128 KiB: the first block ends inside the bytes Analyze reads, and is all a read needs.
 	const std::vector<uint8> raw = compression::CompressZstd(WithIncompressibleBody("BLENDER17-01v0502", 1u << 20u));
 	ASSERT_GT(raw.size(), BlenderHeaderReadBytes);
-	EXPECT_EQ(Read(std::span<const uint8>(raw).first(BlenderHeaderReadBytes), error),
+	EXPECT_EQ(
+		Read(std::span<const uint8>(raw).first(BlenderHeaderReadBytes), error),
 		MakeHeader(EBlenderCompression::Zstd, 17u, 8u, false, 1u, 502u));
 	EXPECT_EQ(error, Unset);
 
@@ -192,7 +214,8 @@ TEST(BlenderHeaderTest, AZstdFileIsReadThroughTheStartOfItsFirstFrame)
 	EXPECT_EQ(FailureOf(damaged), EBlenderHeaderError::BadZstd);
 	EXPECT_EQ(FailureOf(compression::CompressZstd(Bytes("PK\x03\x04 not a blend"))), EBlenderHeaderError::NotBlend);
 	EXPECT_EQ(FailureOf(compression::CompressZstd(Bytes("BLENDER-x279"))), EBlenderHeaderError::BadField);
-	EXPECT_EQ(FailureOf(compression::CompressZstd(Bytes("BLENDER-v27"))), EBlenderHeaderError::Truncated) << "a frame of fewer bytes than a header";
+	EXPECT_EQ(FailureOf(compression::CompressZstd(Bytes("BLENDER-v27"))), EBlenderHeaderError::Truncated)
+		<< "a frame of fewer bytes than a header";
 	std::vector<uint8> badBlock = { 0x28u, 0xB5u, 0x2Fu, 0xFDu, 0x00u, 0x38u, 0x07u, 0x00u, 0x00u, 0x00u };   // a block of the reserved type 3
 	EXPECT_EQ(FailureOf(badBlock), EBlenderHeaderError::BadZstd);
 }
@@ -203,7 +226,9 @@ TEST(BlenderHeaderTest, AGzipMemberIsRecognisedWithoutAVersion)
 	EBlenderHeaderError error = Unset;
 	const std::vector<uint8> gzip = { 0x1Fu, 0x8Bu, 0x08u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x03u };
 	EXPECT_EQ(Read(gzip, error), MakeHeader(EBlenderCompression::Gzip, 0u, 0u, false, 0u, 0u));
-	EXPECT_EQ(Read(std::span<const uint8>(gzip).first(2u), error), MakeHeader(EBlenderCompression::Gzip, 0u, 0u, false, 0u, 0u));
+	EXPECT_EQ(
+		Read(std::span<const uint8>(gzip).first(2u), error),
+		MakeHeader(EBlenderCompression::Gzip, 0u, 0u, false, 0u, 0u));
 	EXPECT_EQ(error, Unset);
 	EXPECT_EQ(FailureOf(std::span<const uint8>(gzip).first(1u)), EBlenderHeaderError::Truncated);
 }
@@ -242,8 +267,10 @@ TEST(BlenderHeaderTest, AnythingElseIsNotABlendFileWithItsReason)
 	const std::vector<uint8> notZstd = { 0x28u, 0xB5u, 0x2Fu, 0xFEu, 0x00u };
 	EXPECT_EQ(FailureOf(notZstd), EBlenderHeaderError::NotBlend);
 
-	for (const EBlenderHeaderError error : { EBlenderHeaderError::Truncated, EBlenderHeaderError::NotBlend, EBlenderHeaderError::BadField,
-		EBlenderHeaderError::BadZstd })
+	for (const EBlenderHeaderError error : {
+		EBlenderHeaderError::Truncated, EBlenderHeaderError::NotBlend, EBlenderHeaderError::BadField,
+		EBlenderHeaderError::BadZstd
+	})
 	{
 		EXPECT_TRUE(DescribeBlenderHeaderError(error).StartsWith("not a .blend file: ")) << static_cast<uint32>(error);
 	}
@@ -265,8 +292,8 @@ TEST(BlenderHeaderTest, EveryPrefixAndEveryChangedByteOfAHeaderGivesADefinedResu
 			EBlenderHeaderError error = Unset;
 			const std::optional<SBlenderHeader> read = Read(Case, error);
 			const FString problem = CheckDefined(read, error);
-			EXPECT_TRUE(problem.IsEmpty()) << FString(text).CStr() << ", length " << Length << ", byte " << At << " = " << uint32 { Value } << ": "
-				<< problem.CStr();
+			EXPECT_TRUE(problem.IsEmpty()) << FString(text).CStr() << ", length " << Length << ", byte " << At << " = "
+				<< uint32 { Value } << ": " << problem.CStr();
 			if (At < 0)
 			{
 				EXPECT_EQ(error, EBlenderHeaderError::Truncated) << FString(text).CStr() << ", length " << Length;
@@ -283,7 +310,8 @@ TEST(BlenderHeaderTest, EveryPrefixAndEveryChangedByteOfAHeaderGivesADefinedResu
 		EBlenderHeaderError error = Unset;
 		const std::optional<SBlenderHeader> read = Read(Case, error);
 		const FString problem = CheckDefined(read, error);
-		EXPECT_TRUE(problem.IsEmpty()) << "zstd, length " << Length << ", byte " << At << " = " << uint32 { Value } << ": " << problem.CStr();
+		EXPECT_TRUE(problem.IsEmpty()) << "zstd, length " << Length << ", byte " << At << " = " << uint32 { Value }
+			<< ": " << problem.CStr();
 	});
 	EXPECT_EQ(cases, 17u + 17u * 255u + 12u + 12u * 255u + frame.size() * 9u);
 }
@@ -326,10 +354,13 @@ TEST(BlenderHeaderTest, DISABLED_TheFilesAListNamesHaveHeaders)
 			continue;
 		}
 		++counts[static_cast<uint32>(header->Compression)];
-		std::printf("file %u: %s, header %u bytes, pointers %u bytes, %s-endian, format %u, Blender %s\n", index,
-			header->Compression == EBlenderCompression::Zstd ? "zstd" : (header->Compression == EBlenderCompression::Gzip ? "gzip" : "plain"),
-			uint32 { header->HeaderSize }, uint32 { header->PointerSize }, header->bBigEndian ? "big" : "little", uint32 { header->FormatVersion },
-			FormatBlenderVersion(header->Version).CStr());
+		std::printf(
+			"file %u: %s, header %u bytes, pointers %u bytes, %s-endian, format %u, Blender %s\n", index,
+			header->Compression == EBlenderCompression::Zstd
+				? "zstd"
+				: (header->Compression == EBlenderCompression::Gzip ? "gzip" : "plain"),
+			uint32 { header->HeaderSize }, uint32 { header->PointerSize }, header->bBigEndian ? "big" : "little",
+			uint32 { header->FormatVersion }, FormatBlenderVersion(header->Version).CStr());
 	}
 	std::printf("%u files: %u plain, %u zstd, %u gzip\n", index, counts[0], counts[1], counts[2]);
 	EXPECT_GT(index, 0u);

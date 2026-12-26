@@ -11,9 +11,11 @@
 
 
 NAMESPACE_FRT_START
+
+
 namespace graphics
 {
-	struct SDisplayOptions;
+struct SDisplayOptions;
 }
 
 

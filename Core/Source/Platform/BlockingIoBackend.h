@@ -45,20 +45,23 @@ class FRT_CORE_API CBlockingIoBackend final : public IIoBackend
 public:
 	CBlockingIoBackend ();
 	// Closes whatever is still open (a dispatcher closes its files first).
-	~CBlockingIoBackend () override;
+	virtual ~CBlockingIoBackend () override;
 
 	CBlockingIoBackend (const CBlockingIoBackend&) = delete;
 	CBlockingIoBackend& operator= (const CBlockingIoBackend&) = delete;
 
-	[[nodiscard]] FStringView GetName () const noexcept override;
-	HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override;
-	void CloseFile (HIoFile File) override;
-	void AttachGpuDevice (void* NativeDevice) override;
-	HIoBatch Issue (std::span<const SIoRead> Reads, std::span<const uint32> GroupEnds, EIoPriority Priority,
+	[[nodiscard]] virtual FStringView GetName () const noexcept override;
+	virtual HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override;
+	virtual void CloseFile (HIoFile File) override;
+	virtual void AttachGpuDevice (void* NativeDevice) override;
+	virtual HIoBatch Issue (
+		std::span<const SIoRead> Reads,
+		std::span<const uint32> GroupEnds,
+		EIoPriority Priority,
 		IIoCompletionSink& Sink) override;
-	void Cancel (uint64 TagMask, uint64 TagValue) override;
-	bool GetGpuFence (HIoBatch Batch, SNativeFence& Out) const override;
-	[[nodiscard]] SIoBackendStats GetStats () const override;
+	virtual void Cancel (uint64 TagMask, uint64 TagValue) override;
+	virtual bool GetGpuFence (HIoBatch Batch, SNativeFence& Out) const override;
+	[[nodiscard]] virtual SIoBackendStats GetStats () const override;
 
 private:
 	struct SImpl;

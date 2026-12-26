@@ -14,7 +14,7 @@ struct FRT_CORE_API STransform
 
 private:
 #pragma warning(push)
-#pragma warning(disable: 4251)
+#pragma warning(disable : 4251)
 	mutable DirectX::XMFLOAT4X4 Matrix4x4;
 	mutable DirectX::XMMATRIX MatrixIntr;
 #pragma warning(pop)
@@ -87,10 +87,12 @@ inline DirectX::XMFLOAT3X4 STransform::GetRaytracingTransform () const
 {
 	const DirectX::XMFLOAT4X4& m = GetMatrix();
 
+	// clang-format off
 	return DirectX::XMFLOAT3X4(
 		m._11, m._21, m._31, m._41,
 		m._12, m._22, m._32, m._42,
 		m._13, m._23, m._33, m._43);
+	// clang-format on
 }
 
 inline void STransform::SetTranslation (float X, float Y, float Z)

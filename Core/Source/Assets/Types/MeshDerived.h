@@ -32,6 +32,7 @@ struct SMeshDerived
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
 };
 
+
 /**
  * The RT stream and bounds of a mesh, and each section's derived fields (decision 18; today's GpuScene.cpp:559-631): per
  * vertex its 28-byte RT record - the position, the octahedral snorm2x16 normal, the octahedral snorm2x16 tangent with the
@@ -40,6 +41,9 @@ struct SMeshDerived
  * from float cross products, its area-weighted Centroid (each triangle's (a + b + c) summed in float, then divided by 3.0),
  * its bounds over its triangles' vertices, or the model's bounds when it has no triangle. Out is replaced.
  */
-FRT_CORE_API void ComputeMeshDerived (std::span<const graphics::SVertex> Vertices, std::span<const uint32> Indices,
-	std::span<graphics::SMeshSection> InOutSections, SMeshDerived& Out);
+FRT_CORE_API void ComputeMeshDerived (
+	std::span<const graphics::SVertex> Vertices,
+	std::span<const uint32> Indices,
+	std::span<graphics::SMeshSection> InOutSections,
+	SMeshDerived& Out);
 }

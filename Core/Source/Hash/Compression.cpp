@@ -90,7 +90,8 @@ std::optional<std::vector<uint8>> DecompressZstdPrefix (std::span<const uint8> F
 		{
 			break;
 		}
-		const size_t result = ZSTD_decompressContinue(context.get(), decoded.data() + written, decoded.size() - written, Frame.data() + read, next);
+		const size_t result = ZSTD_decompressContinue(
+			context.get(), decoded.data() + written, decoded.size() - written, Frame.data() + read, next);
 		if (ZSTD_isError(result))
 		{
 			return std::nullopt;
@@ -98,6 +99,7 @@ std::optional<std::vector<uint8>> DecompressZstdPrefix (std::span<const uint8> F
 		read += next;
 		written += result;
 	}
-	return std::vector<uint8>(decoded.begin(), decoded.begin() + static_cast<std::ptrdiff_t>((std::min)(written, capacity)));
+	return std::vector<uint8>(
+		decoded.begin(), decoded.begin() + static_cast<std::ptrdiff_t>((std::min)(written, capacity)));
 }
 }

@@ -10,11 +10,16 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
 {
-D3D12_STATIC_SAMPLER_DESC MakeEngineSampler (UINT Register, D3D12_FILTER Filter, D3D12_TEXTURE_ADDRESS_MODE Address, UINT Anisotropy = 1u)
+D3D12_STATIC_SAMPLER_DESC MakeEngineSampler (
+	UINT Register,
+	D3D12_FILTER Filter,
+	D3D12_TEXTURE_ADDRESS_MODE Address,
+	UINT Anisotropy = 1u)
 {
 	// Pipelines.cpp MakeSampler, as the engine's root signatures took it until W7 (compute) and W8 (graphics), at 54b58e5.
 	D3D12_STATIC_SAMPLER_DESC desc = {};
@@ -35,30 +40,19 @@ D3D12_STATIC_SAMPLER_DESC MakeEngineSampler (UINT Register, D3D12_FILTER Filter,
 }
 }
 
+
 nvrhi::SamplerDesc MakePortSamplerDesc (uint32 Register)
 {
 	using EMode = nvrhi::SamplerAddressMode;
 	nvrhi::SamplerDesc desc;
 	switch (Register)
 	{
-	case 0u:
-		desc.setAllFilters(true).setAllAddressModes(EMode::Wrap);
-		break;
-	case 1u:
-		desc.setAllFilters(true).setAllAddressModes(EMode::Clamp);
-		break;
-	case 2u:
-		desc.setAllFilters(false).setAllAddressModes(EMode::Clamp);
-		break;
-	case 3u:
-		desc.setAllFilters(false).setAllAddressModes(EMode::Wrap);
-		break;
-	case 4u:
-		desc.setMaxAnisotropy(16.0f).setAllAddressModes(EMode::Wrap);
-		break;
-	default:
-		desc.setAllFilters(true).setAllAddressModes(EMode::Border).setBorderColor(nvrhi::Color(0.0f));
-		break;
+		case 0u: desc.setAllFilters(true).setAllAddressModes(EMode::Wrap); break;
+		case 1u: desc.setAllFilters(true).setAllAddressModes(EMode::Clamp); break;
+		case 2u: desc.setAllFilters(false).setAllAddressModes(EMode::Clamp); break;
+		case 3u: desc.setAllFilters(false).setAllAddressModes(EMode::Wrap); break;
+		case 4u: desc.setMaxAnisotropy(16.0f).setAllAddressModes(EMode::Wrap); break;
+		default: desc.setAllFilters(true).setAllAddressModes(EMode::Border).setBorderColor(nvrhi::Color(0.0f)); break;
 	}
 	return desc;
 }
@@ -81,12 +75,17 @@ nvrhi::BindingLayoutHandle CreatePortGlobalLayout (nvrhi::IDevice* Device)
 nvrhi::BindingLayoutHandle CreatePortBindlessLayout (nvrhi::IDevice* Device, uint32 Capacity)
 {
 	nvrhi::BindlessLayoutDesc desc;
-	desc.setVisibility(nvrhi::ShaderType::All).setFirstSlot(0u).setMaxCapacity(Capacity)
+	desc.setVisibility(nvrhi::ShaderType::All)
+		.setFirstSlot(0u)
+		.setMaxCapacity(Capacity)
 		.setLayoutType(nvrhi::BindlessLayoutDesc::LayoutType::MutableSrvUavCbv);
 	return Device->createBindlessLayout(desc);
 }
 
-nvrhi::BindingSetHandle CreatePortGlobalSet (nvrhi::IDevice* Device, const SPortBindings& Bindings, nvrhi::IBuffer* PassConstants,
+nvrhi::BindingSetHandle CreatePortGlobalSet (
+	nvrhi::IDevice* Device,
+	const SPortBindings& Bindings,
+	nvrhi::IBuffer* PassConstants,
 	nvrhi::rt::IAccelStruct* Tlas)
 {
 	nvrhi::BindingSetDesc desc;
@@ -144,16 +143,21 @@ ComPtr<ID3D12RootSignature> CreateEngineRootSignature (ID3D12Device* Device, boo
 	ComPtr<ID3DBlob> blob;
 	ComPtr<ID3DBlob> error;
 	ComPtr<ID3D12RootSignature> rootSignature;
-	if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error)) ||
-		FAILED(Device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature))))
+	if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error))
+		|| FAILED(Device->CreateRootSignature(
+			0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature))))
 	{
 		return nullptr;
 	}
 	return rootSignature;
 }
 
-ComPtr<ID3D12PipelineState> CreateTodayGraphicsPipeline (ID3D12Device* Device, ID3D12RootSignature* RootSignature,
-	const STodayGraphicsDesc& g, const std::vector<uint8_t>& Vs, const std::vector<uint8_t>& Ps)
+ComPtr<ID3D12PipelineState> CreateTodayGraphicsPipeline (
+	ID3D12Device* Device,
+	ID3D12RootSignature* RootSignature,
+	const STodayGraphicsDesc& g,
+	const std::vector<uint8_t>& Vs,
+	const std::vector<uint8_t>& Ps)
 {
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
 	desc.pRootSignature = RootSignature;
@@ -201,8 +205,13 @@ ComPtr<ID3D12PipelineState> CreateTodayGraphicsPipeline (ID3D12Device* Device, I
 	return pso;
 }
 
-bool CompilePortShader (const SPortContext& Context, const wchar_t* File, const wchar_t* EntryPoint, const wchar_t* Profile,
-	std::vector<uint8_t>& OutBinary, CReport& Report)
+bool CompilePortShader (
+	const SPortContext& Context,
+	const wchar_t* File,
+	const wchar_t* EntryPoint,
+	const wchar_t* Profile,
+	std::vector<uint8_t>& OutBinary,
+	CReport& Report)
 {
 	std::string errors;
 	if (!CompileShader(EBackend::D3D12, Context.ShaderDir, { File, EntryPoint, Profile, {} }, OutBinary, errors))
@@ -213,8 +222,13 @@ bool CompilePortShader (const SPortContext& Context, const wchar_t* File, const 
 	return true;
 }
 
-nvrhi::ShaderHandle CreatePortShader (const SPortContext& Context, const wchar_t* File, const wchar_t* EntryPoint,
-	const wchar_t* Profile, nvrhi::ShaderType Type, CReport& Report)
+nvrhi::ShaderHandle CreatePortShader (
+	const SPortContext& Context,
+	const wchar_t* File,
+	const wchar_t* EntryPoint,
+	const wchar_t* Profile,
+	nvrhi::ShaderType Type,
+	CReport& Report)
 {
 	std::vector<uint8_t> binary;
 	if (!CompilePortShader(Context, File, EntryPoint, Profile, binary, Report))
@@ -223,10 +237,14 @@ nvrhi::ShaderHandle CreatePortShader (const SPortContext& Context, const wchar_t
 	}
 	char entry[64] = {};
 	std::snprintf(entry, sizeof(entry), "%ls", EntryPoint);
-	return Context.Device->createShader(nvrhi::ShaderDesc().setShaderType(Type).setEntryName(entry), binary.data(), binary.size());
+	return Context.Device->createShader(
+		nvrhi::ShaderDesc().setShaderType(Type).setEntryName(entry), binary.data(), binary.size());
 }
 
-nvrhi::DeviceHandle CreateSideDevice (const SPortContext& Context, uint32 ShaderResourceViewHeapSize, nvrhi::IMessageCallback* Callback)
+nvrhi::DeviceHandle CreateSideDevice (
+	const SPortContext& Context,
+	uint32 ShaderResourceViewHeapSize,
+	nvrhi::IMessageCallback* Callback)
 {
 	nvrhi::d3d12::DeviceDesc desc;
 	desc.errorCB = Callback;
@@ -270,8 +288,8 @@ bool CreateNativeStaging (ID3D12Device* Device, uint64_t Size, SNativeStaging& O
 	desc.SampleDesc.Count = 1;
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	Out = {};
-	if (FAILED(Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-		IID_PPV_ARGS(&Out.Buffer))))
+	if (FAILED(Device->CreateCommittedResource(
+		&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&Out.Buffer))))
 	{
 		return false;
 	}
@@ -293,8 +311,12 @@ uint64_t GetTodayUploadBytes (ID3D12Device* Device, ID3D12Resource* Destination,
 	return totalBytes + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
 }
 
-bool RecordTodayTextureUpload (ID3D12Device* Device, ID3D12GraphicsCommandList* CommandList, SNativeStaging& Staging,
-	ID3D12Resource* Destination, const std::vector<std::vector<uint8_t>>& MipData)
+bool RecordTodayTextureUpload (
+	ID3D12Device* Device,
+	ID3D12GraphicsCommandList* CommandList,
+	SNativeStaging& Staging,
+	ID3D12Resource* Destination,
+	const std::vector<std::vector<uint8_t>>& MipData)
 {
 	const D3D12_RESOURCE_DESC desc = Destination->GetDesc();
 	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[16] = {};
@@ -321,7 +343,8 @@ bool RecordTodayTextureUpload (ID3D12Device* Device, ID3D12GraphicsCommandList* 
 		uint8_t* dst = Staging.Mapped + offset + footprints[mip].Offset;
 		for (UINT row = 0; row < rowCounts[mip]; ++row)
 		{
-			std::memcpy(dst + row * footprints[mip].Footprint.RowPitch, src + row * rowSizes[mip], size_t(rowSizes[mip]));
+			std::memcpy(
+				dst + row * footprints[mip].Footprint.RowPitch, src + row * rowSizes[mip], size_t(rowSizes[mip]));
 		}
 
 		D3D12_TEXTURE_COPY_LOCATION dstLocation = {};
@@ -364,8 +387,15 @@ void FillRandom (std::vector<uint8_t>& Bytes, uint32 Seed)
 
 static_assert(PortSlot_Count <= SPortBindings::TableCapacity, "every check's slots fit the checks' table");
 
-void RunPortChecks (ID3D12Device* NativeDevice, ID3D12CommandQueue* Queue, nvrhi::IDevice* Device,
-	const std::filesystem::path& ShaderDir, bool bValidation, bool bEnhancedBarriers, STestScene& Scene, CReport& Report)
+void RunPortChecks (
+	ID3D12Device* NativeDevice,
+	ID3D12CommandQueue* Queue,
+	nvrhi::IDevice* Device,
+	const std::filesystem::path& ShaderDir,
+	bool bValidation,
+	bool bEnhancedBarriers,
+	STestScene& Scene,
+	CReport& Report)
 {
 	SPortContext context;
 	context.NativeDevice = NativeDevice;
@@ -402,7 +432,8 @@ void RunPortChecks (ID3D12Device* NativeDevice, ID3D12CommandQueue* Queue, nvrhi
 	};
 	bindings.FrameConstants = makeConstants(SPortBindings::FrameConstantBytes, 64u, "PortFrameConstants");
 	bindings.ComputePassConstants = makeConstants(SPortBindings::PassConstantBytes, 1024u, "PortComputePassConstants");
-	bindings.GraphicsPassConstants = makeConstants(SPortBindings::PassConstantBytes, 1024u, "PortGraphicsPassConstants");
+	bindings.GraphicsPassConstants =
+		makeConstants(SPortBindings::PassConstantBytes, 1024u, "PortGraphicsPassConstants");
 	bindings.ComputeSet = CreatePortGlobalSet(Device, bindings, bindings.ComputePassConstants, context.SceneTlas);
 	bindings.GraphicsSet = CreatePortGlobalSet(Device, bindings, bindings.GraphicsPassConstants, context.SceneTlas);
 	bindings.Table = Device->createDescriptorTable(bindings.BindlessLayout);
@@ -411,12 +442,14 @@ void RunPortChecks (ID3D12Device* NativeDevice, ID3D12CommandQueue* Queue, nvrhi
 		Device->resizeDescriptorTable(bindings.Table, SPortBindings::TableCapacity, false);
 		bindings.TableBase = bindings.Table->getFirstDescriptorIndexInHeap();
 	}
-	if (!bindings.GlobalLayout || !bindings.BindlessLayout || !bindings.ComputeSet || !bindings.GraphicsSet || !bindings.Table)
+	if (!bindings.GlobalLayout || !bindings.BindlessLayout || !bindings.ComputeSet || !bindings.GraphicsSet
+		|| !bindings.Table)
 	{
 		Report.Check(false, "port checks: the end state's global layout, sets and a table created");
 		return;
 	}
-	Report.Info("port checks: global layout of 2.7, volatile b1/b2 per kind, table of %u slots at heap index %u",
+	Report.Info(
+		"port checks: global layout of 2.7, volatile b1/b2 per kind, table of %u slots at heap index %u",
 		SPortBindings::TableCapacity, bindings.TableBase);
 
 	// The run fails only on errors, so each check also asserts that it left no warning either: the debug layer's, or
@@ -430,7 +463,8 @@ void RunPortChecks (ID3D12Device* NativeDevice, ID3D12CommandQueue* Queue, nvrhi
 		const uint32 errors = messages.Errors;
 		const uint32 warnings = messages.Warnings;
 		Check(context, Report);
-		Report.Check(messages.Errors == errors && messages.Warnings == warnings,
+		Report.Check(
+			messages.Errors == errors && messages.Warnings == warnings,
 			"%s: nvrhi, its validation layer and the debug layer reported %u errors and %u warnings", Name,
 			messages.Errors - errors, messages.Warnings - warnings);
 	};

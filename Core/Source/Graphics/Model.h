@@ -40,11 +40,15 @@ struct SRenderModel
 	 * is freed once nothing holds it, so a world built again after its drop registers its transients anew. Main thread, while
 	 * an asset stage runs; a null handle when none does.
 	 */
-	FRT_CORE_API static assets::TAssetPtr<SRenderModel> FromMesh (SMesh&& Mesh, assets::TAssetPtr<SMaterial> Material = {});
+	FRT_CORE_API static assets::TAssetPtr<SRenderModel> FromMesh (
+		SMesh&& Mesh,
+		assets::TAssetPtr<SMaterial> Material = {});
 };
+
 
 static_assert(sizeof(SRenderModel) == 32u && alignof(SRenderModel) == 8u);
 static_assert(offsetof(SRenderModel, Mesh) == 0u && offsetof(SRenderModel, Materials) == 8u);
+
 
 /**
  * An entity's model (decision 2): the strong handle, so a copy is one atomic AddRef (a world clone shares handles, decision
@@ -63,7 +67,10 @@ struct Comp_RenderModel
 	// TODO: material overrides, bone pose, per-instance params.
 };
 
-static_assert(sizeof(Comp_RenderModel) == 12u && alignof(Comp_RenderModel) == 4u && offsetof(Comp_RenderModel, bVisible) == 8u);
+
+static_assert(
+	sizeof(Comp_RenderModel) == 12u && alignof(Comp_RenderModel) == 4u && offsetof(Comp_RenderModel, bVisible) == 8u);
 }
+
 
 FRT_DECLARE_COMPONENT_NAMED(frt::graphics::Comp_RenderModel, "Comp_RenderModel");

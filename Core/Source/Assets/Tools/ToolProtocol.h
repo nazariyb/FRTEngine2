@@ -10,6 +10,7 @@
 #include "Assets/Tools/ExternalTool.h"
 #include "Containers/String.h"
 
+
 namespace frt::platform
 {
 class IToolPipe;
@@ -60,31 +61,34 @@ inline constexpr FStringLiteral ToolFailedType = "failed";
 // The log marker line's text before the request id: "[frt-export] end <id>".
 inline constexpr FStringLiteral ToolLogMarkerPrefix = "[frt-export] end ";
 
+
 // hello: what the process says of itself, first. HashRandomization is -1 until read.
 struct SToolHello
 {
-	FString VersionString;                 // bpy.app.version_string: "5.3.1"
-	FString BuildHash;                     // bpy.app.build_hash as text: "6dba84d904e6"
-	FString ExporterVersion;               // the exporter's own version: "5.3.43"
-	FString Python;                        // the embedded Python's version: "3.13.13"
-	int64 HashRandomization = -1;          // sys.flags.hash_randomization: 0 when PYTHONHASHSEED pins it
-	std::vector<FString> MissingArguments; // exporter arguments the script needs that this exporter lacks
+	FString VersionString;                   // bpy.app.version_string: "5.3.1"
+	FString BuildHash;                       // bpy.app.build_hash as text: "6dba84d904e6"
+	FString ExporterVersion;                 // the exporter's own version: "5.3.43"
+	FString Python;                          // the embedded Python's version: "3.13.13"
+	int64 HashRandomization = -1;            // sys.flags.hash_randomization: 0 when PYTHONHASHSEED pins it
+	std::vector<FString> MissingArguments;   // exporter arguments the script needs that this exporter lacks
 
 	[[nodiscard]] bool operator== (const SToolHello&) const = default;
 };
+
 
 // export: one request. DelayMs and bCrash are written only when set (the host sets them only in dev builds).
 struct SToolExportMessage
 {
 	uint64 Id = 0u;
-	FString Source;                                         // absolute
-	FString OutDir;                                         // absolute; the request's own export directory
-	std::vector<std::pair<FString, FString>> Settings;      // the tool settings by name, as text, in this order
+	FString Source;                                      // absolute
+	FString OutDir;                                      // absolute; the request's own export directory
+	std::vector<std::pair<FString, FString>> Settings;   // the tool settings by name, as text, in this order
 	uint32 DelayMs = 0u;
 	bool bCrash = false;
 
 	[[nodiscard]] bool operator== (const SToolExportMessage&) const = default;
 };
+
 
 // exported or failed: a reply. Files are names only (the bridge reads their bytes from the export directory); Inputs and
 // PassThrough leave MountPath empty (RunTool fills it); Message is a failed reply's text.
@@ -93,6 +97,7 @@ enum class EToolReplyKind : uint8
 	Exported,
 	Failed,
 };
+
 
 struct SToolReply
 {
@@ -104,6 +109,7 @@ struct SToolReply
 	std::vector<FString> Warnings;
 	FString Message;
 };
+
 
 // How a frame read ended: Ok; the pipe's own endings (platform::EPipeRead); TooLarge: the length is over the cap or zero,
 // a protocol error (nothing of the payload was read).
@@ -143,7 +149,11 @@ FRT_CORE_API bool WriteToolFrame (platform::IToolPipe& Pipe, FStringView Json);
 [[nodiscard]] FRT_CORE_API bool ParseToolHello (FStringView Json, SToolHello& Out, FString& OutError);
 [[nodiscard]] FRT_CORE_API bool ParseToolExport (FStringView Json, SToolExportMessage& Out, FString& OutError);
 // A reply to the request ExpectedId: exported or failed, with every name check above; another id is a protocol error.
-[[nodiscard]] FRT_CORE_API bool ParseToolReply (FStringView Json, uint64 ExpectedId, SToolReply& Out, FString& OutError);
+[[nodiscard]] FRT_CORE_API bool ParseToolReply (
+	FStringView Json,
+	uint64 ExpectedId,
+	SToolReply& Out,
+	FString& OutError);
 
 /**
  * Whether Name may name a file a tool wrote below its export directory: relative, '/'-separated segments, none empty,

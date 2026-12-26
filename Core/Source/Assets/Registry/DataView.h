@@ -81,48 +81,53 @@ enum class EDataColumnKind : uint8
 	Slow,     // a field with no tag, read from the document's tree on request
 };
 
+
 struct SDataColumn
 {
-	FString Key;                        // "$Name", "Damage", "Notes"
+	FString Key;   // "$Name", "Damage", "Notes"
 	EDataColumnKind Kind = EDataColumnKind::Tag;
-	FString Unit;                       // a tag key's unit ("m"), for the header
+	FString Unit;   // a tag key's unit ("m"), for the header
 
 	// Sorting and filtering go through the query engine: the system and tag columns (Hidden ones too).
 	[[nodiscard]] bool IsQueryable () const noexcept { return Kind != EDataColumnKind::Slow; }
 };
 
+
 struct SDataColumnFilter
 {
 	FString Column;
-	FString Text;                       // as typed: ">=10", "Fire", "in (a, b)"
+	FString Text;   // as typed: ">=10", "Fire", "in (a, b)"
 
 	bool operator== (const SDataColumnFilter&) const = default;
 };
+
 
 // What a saved view keeps (Local/Editor/DataViews.yml, written only on an explicit Save, never in a scripted run).
 struct SDataViewSettings
 {
 	FString Name;
 	FString Query;
-	std::vector<FString> Columns;       // the optional columns shown
+	std::vector<FString> Columns;   // the optional columns shown
 	std::vector<SDataColumnFilter> Filters;
-	FString SortColumn;                 // empty: the query's own order
+	FString SortColumn;   // empty: the query's own order
 	bool bDescending = false;
 
 	bool operator== (const SDataViewSettings&) const = default;
 };
 
+
 struct SDataViewStats
 {
-	uint32 Runs = 0u;                   // query runs since construction
-	uint32 LayoutResolves = 0u;         // pool epochs seen: the column layout resolved again from the registry
-	double QueryMilliseconds = 0.0;     // the last run: compile, run, columns
-	uint32 SlowFilesRead = 0u;          // files whose trees the slow columns read since the query last changed
-	uint32 SlowFromCache = 0u;          // of those, binary trees from the DDC (no parse)
-	uint32 SlowParsed = 0u;             // of those, parsed from the file's text
-	uint32 SlowUnreadable = 0u;         // files that could not be read or parsed
-	uint32 SlowInFlight = 0u;           // reads queued or running now
+	uint32 Runs = 0u;                 // query runs since construction
+	uint32 LayoutResolves = 0u;       // pool epochs seen: the column layout resolved again from the registry
+	double QueryMilliseconds = 0.0;   // the last run: compile, run, columns
+	uint32 SlowFilesRead = 0u;        // files whose trees the slow columns read since the query last changed
+	uint32 SlowFromCache = 0u;        // of those, binary trees from the DDC (no parse)
+	uint32 SlowParsed = 0u;           // of those, parsed from the file's text
+	uint32 SlowUnreadable = 0u;       // files that could not be read or parsed
+	uint32 SlowInFlight = 0u;         // reads queued or running now
 };
+
 
 class FRT_CORE_API CDataView
 {
@@ -141,7 +146,10 @@ public:
 	 * where slow reads run (null: at once, on the calling thread); its epoch is the type epoch Update watches (§6.7).
 	 * Both outlive this view model's reads (the engine drains its pool before it closes its DDC).
 	 */
-	explicit CDataView (CDerivedDataCache* Ddc = nullptr, jobs::CWorkerPool* Pool = nullptr, uint64 TreeCacheBytes = 64ull * 1024u * 1024u);
+	explicit CDataView (
+		CDerivedDataCache* Ddc = nullptr,
+		jobs::CWorkerPool* Pool = nullptr,
+		uint64 TreeCacheBytes = 64ull * 1024u * 1024u);
 	~CDataView ();
 	CDataView (const CDataView&) = delete;
 	CDataView& operator= (const CDataView&) = delete;
@@ -154,7 +162,7 @@ public:
 	 * shows "..." until the registry commits the table again, then reads once more. Unset, or in a view with no DDC, such
 	 * a cell says "?".
 	 */
-	void SetAnalyzeAgain (TUniqueFunction<bool (FStringView MountPath)> Request);
+	void SetAnalyzeAgain (TUniqueFunction<bool(FStringView MountPath)> Request);
 
 	// ---- What to show ----
 	void SetQuery (FStringView Text);
@@ -187,7 +195,10 @@ public:
 	 * parsed under a placeholder key, then keyed by Column, whatever its spelling. nullopt for a blank filter (OutError
 	 * empty) and for a filter that is not exactly one comparison (OutError says why: "in (a, b) x" adds a text term).
 	 */
-	[[nodiscard]] static std::optional<SQueryPredicate> ParseColumnFilter (FStringView Column, FStringView Text, FString* OutError = nullptr);
+	[[nodiscard]] static std::optional<SQueryPredicate> ParseColumnFilter (
+		FStringView Column,
+		FStringView Text,
+		FString* OutError = nullptr);
 	// A value as the query syntax takes it: bare when it can be, else double-quoted with \" and \\ escaped.
 	[[nodiscard]] static FString QuoteQueryValue (FStringView Value);
 
@@ -230,7 +241,10 @@ public:
 
 	// ---- Pivots (§12.2) ----
 	// The record a reference cell names (its first value that resolves), or nothing.
-	[[nodiscard]] std::optional<SRecordId> FindReferenceTarget (const CRegistryView& View, uint32 Row, uint32 Column) const;
+	[[nodiscard]] std::optional<SRecordId> FindReferenceTarget (
+		const CRegistryView& View,
+		uint32 Row,
+		uint32 Column) const;
 	// A query that lists exactly Record: a row by its table and key, an asset by its exact type and path.
 	[[nodiscard]] static FString MakeOpenQuery (const CRegistryView& View, SRecordId Record);
 	// The records that reference Record ("ref:/Project/Data/Ammo.frt#Rifle556").
@@ -241,8 +255,8 @@ public:
 	void CancelReads ();
 
 private:
-	struct SShared;      // the slow reads' state, shared with the workers
-	struct STypeLayout;  // per record type: computed keys, slow fields, the C++ defaults as a tree
+	struct SShared;       // the slow reads' state, shared with the workers
+	struct STypeLayout;   // per record type: computed keys, slow fields, the C++ defaults as a tree
 
 	// Trees that finished reads handed back, kept until used even when the LRU did not hold them (a tree over its whole
 	// capacity, or one evicted by reads that finished at the same time): the most recent few.
@@ -257,7 +271,10 @@ private:
 	FString FormatSlowCell (const CRegistryView& View, SRecordId Record, const SDataColumn& Column);
 	// The tree cached under Hash, or null while it is read (or when it cannot be). bParseOnMiss: a document, whose file
 	// MountPath names, is parsed when the DDC has no tree for it; a CSV table is not.
-	std::shared_ptr<const reflect::CDataTree> FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath, bool bParseOnMiss);
+	std::shared_ptr<const reflect::CDataTree> FindDocumentTree (
+		const hash::SContentHash& Hash,
+		FStringView MountPath,
+		bool bParseOnMiss);
 	[[nodiscard]] std::shared_ptr<const reflect::CDataTree> FindReady (const hash::SContentHash& Hash) const;
 	void PumpReads ();
 
@@ -267,14 +284,14 @@ private:
 	bool bSortDescending = false;
 	std::vector<FString> ShownOptional;   // in the order asked
 
-	bool bDirty = true;                   // query, filters, sort or shown columns changed
-	bool bResetWindow = true;             // query, filters or sort changed: the next run fetches the first page
-	bool bSlowCountsDirty = true;         // the query changed: the slow counts start again
+	bool bDirty = true;             // query, filters, sort or shown columns changed
+	bool bResetWindow = true;       // query, filters or sort changed: the next run fetches the first page
+	bool bSlowCountsDirty = true;   // the query changed: the slow counts start again
 	uint64 RanAt = NeverRan;
 	uint64 RanEpoch = ~0ull;
-	uint32 Window = PageRows;             // rows asked of the engine
-	uint32 Wanted = 0u;                   // RequireRows since the last Update
-	uint32 UserLimit = 0u;                // the query's own limit:N (0: none)
+	uint32 Window = PageRows;   // rows asked of the engine
+	uint32 Wanted = 0u;         // RequireRows since the last Update
+	uint32 UserLimit = 0u;      // the query's own limit:N (0: none)
 	uint32 Matched = 0u;
 	std::vector<SRecordId> Records;
 	std::vector<SDataColumn> Columns;
@@ -301,6 +318,8 @@ private:
 	// Files whose bytes no longer hash to what the registry holds (changed on disk, not rescanned yet): not read again
 	// before the next run, which the rescan's commit brings.
 	std::unordered_set<hash::SContentHash, hash::SContentHashHasher> Changed;
+
+
 	// CSV tables' trees the DDC did not have (SetAnalyzeAgain), by tree key: the table record's revision when last read,
 	// and whether a new Analyze was asked for since.
 	struct SCsvMiss
@@ -308,9 +327,12 @@ private:
 		uint64 Revision = 0u;
 		bool bAwaiting = false;
 	};
+
+
 	std::unordered_map<hash::SContentHash, SCsvMiss, hash::SContentHashHasher> CsvMisses;
-	TUniqueFunction<bool (FStringView MountPath)> AnalyzeAgain;
+	TUniqueFunction<bool(FStringView MountPath)> AnalyzeAgain;
 };
+
 
 // Saved views as Local/Editor/DataViews.yml holds them: canonical YAML (FormatVersion 1, Views by name, sorted).
 [[nodiscard]] FRT_CORE_API FString EmitSavedViews (std::span<const SDataViewSettings> Views);
@@ -321,9 +343,14 @@ FRT_CORE_API bool ParseSavedViews (FStringView Text, std::vector<SDataViewSettin
  * the view of its name, and the whole file emitted into OutText; OutViews is what it holds. False (nothing to write,
  * OutError says why) when FileText is not a saved-views file: a save never drops views it could not read.
  */
-FRT_CORE_API bool UpsertSavedView (FStringView FileText, const SDataViewSettings& View, FString& OutText, std::vector<SDataViewSettings>& OutViews,
+FRT_CORE_API bool UpsertSavedView (
+	FStringView FileText,
+	const SDataViewSettings& View,
+	FString& OutText,
+	std::vector<SDataViewSettings>& OutViews,
 	FString* OutError = nullptr);
 }
+
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::assets::EDataColumnKind,

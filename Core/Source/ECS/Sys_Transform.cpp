@@ -6,18 +6,17 @@
 
 namespace frt
 {
-Sys_Transform::Sys_Transform(CWorld& InWorld)
+Sys_Transform::Sys_Transform (CWorld& InWorld)
 	: World(InWorld)
-{
-}
+{}
 
-void Sys_Transform::Finalize(const SUpdateContext& Context)
+void Sys_Transform::Finalize (const SUpdateContext& Context)
 {
 	(void)Context;
 	Run();
 }
 
-void Sys_Transform::Run()
+void Sys_Transform::Run ()
 {
 	CHierarchy& hierarchy = World.GetHierarchy();
 	hierarchy.RefreshDepthOrder();
@@ -115,7 +114,7 @@ void Sys_Transform::Run()
 }
 
 
-void Sys_Transform::ResetChangedFlags(uint32 InEntityCount)
+void Sys_Transform::ResetChangedFlags (uint32 InEntityCount)
 {
 	const uint32 wordCount = (InEntityCount + 63u) / 64u;
 
@@ -130,7 +129,7 @@ void Sys_Transform::ResetChangedFlags(uint32 InEntityCount)
 	}
 }
 
-void Sys_Transform::SetChanged(EntityId InEntity)
+void Sys_Transform::SetChanged (EntityId InEntity)
 {
 	const uint32 index = InEntity.GetIndex();
 	const uint32 word = index / 64u;
@@ -143,7 +142,7 @@ void Sys_Transform::SetChanged(EntityId InEntity)
 	ChangedWords[word] |= (1ull << (index % 64u));
 }
 
-bool Sys_Transform::IsChanged(EntityId InEntity) const
+bool Sys_Transform::IsChanged (EntityId InEntity) const
 {
 	if (!InEntity.IsValid())
 	{

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
+
 namespace spike
 {
 namespace
@@ -25,6 +26,7 @@ uint32 MipSize (uint32 Size, uint32 Mip)
 	return (std::max)(Size >> Mip, 1u);
 }
 }
+
 
 // Check 3 (R23). The texture manager uploads each texture's CPU mip chain with tight rows (TextureManager.cpp, Device.cpp
 // UploadTexture). W2 replaces the footprint copy by writeTexture per mip with rowPitch = mip width x 4 (Q13), which
@@ -57,8 +59,13 @@ void CheckWriteTexture (SPortContext& Context, CReport& Report)
 		}
 
 		nvrhi::TextureDesc desc;
-		desc.setWidth(size.Width).setHeight(size.Height).setMipLevels(mipCount).setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
-			.setInitialState(nvrhi::ResourceStates::CopyDest).setKeepInitialState(true);
+		desc.setWidth(size.Width)
+			.setHeight(size.Height)
+			.setMipLevels(mipCount)
+			.setFormat(nvrhi::Format::RGBA8_UNORM)
+			.setIsTypeless(true)
+			.setInitialState(nvrhi::ResourceStates::CopyDest)
+			.setKeepInitialState(true);
 		desc.setDebugName("WriteTextureToday");
 		nvrhi::TextureHandle today = device->createTexture(desc);
 		desc.setDebugName("WriteTexturePort");
@@ -66,9 +73,11 @@ void CheckWriteTexture (SPortContext& Context, CReport& Report)
 		desc.setDebugName("WriteTextureNegative");
 		nvrhi::TextureHandle negative = device->createTexture(desc);
 		SNativeStaging staging;
-		ID3D12Resource* todayResource = today ? static_cast<ID3D12Resource*>(today->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)) : nullptr;
-		if (!today || !port || !negative || !todayResource ||
-			!CreateNativeStaging(Context.NativeDevice, GetTodayUploadBytes(Context.NativeDevice, todayResource, mipCount), staging))
+		ID3D12Resource* todayResource =
+			today ? static_cast<ID3D12Resource*>(today->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)) : nullptr;
+		if (!today || !port || !negative || !todayResource
+			|| !CreateNativeStaging(
+				Context.NativeDevice, GetTodayUploadBytes(Context.NativeDevice, todayResource, mipCount), staging))
 		{
 			Report.Check(false, "writeTexture check: textures and the staging chunk created");
 			return;
@@ -81,13 +90,16 @@ void CheckWriteTexture (SPortContext& Context, CReport& Report)
 		commandList->setTextureState(today, nvrhi::AllSubresources, nvrhi::ResourceStates::CopyDest);
 		commandList->commitBarriers();
 		ID3D12GraphicsCommandList* native = commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
-		const bool bRecorded = native && RecordTodayTextureUpload(Context.NativeDevice, native, staging, todayResource, mips);
+		const bool bRecorded =
+			native && RecordTodayTextureUpload(Context.NativeDevice, native, staging, todayResource, mips);
 		commandList->clearState();
 		for (uint32 mip = 0u; mip < mipCount; ++mip)
 		{
 			const size_t tightPitch = size_t(MipSize(size.Width, mip)) * 4u;
 			commandList->writeTexture(port, 0u, mip, mips[mip].data(), tightPitch, 0u);
-			commandList->writeTexture(negative, 0u, mip, padded[mip].data(), size_t(PortAlignUp(tightPitch, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT)), 0u);
+			commandList->writeTexture(
+				negative, 0u, mip, padded[mip].data(),
+				size_t(PortAlignUp(tightPitch, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT)), 0u);
 		}
 		for (uint32 i = 0u; i < 3u; ++i)
 		{
@@ -119,7 +131,8 @@ void CheckWriteTexture (SPortContext& Context, CReport& Report)
 			size_t pitches[3] = {};
 			for (uint32 i = 0u; i < 3u; ++i)
 			{
-				rows[i] = static_cast<const uint8_t*>(device->mapStagingTexture(readbacks[i], slice, nvrhi::CpuAccessMode::Read, &pitches[i]));
+				rows[i] = static_cast<const uint8_t*>(
+					device->mapStagingTexture(readbacks[i], slice, nvrhi::CpuAccessMode::Read, &pitches[i]));
 			}
 			if (rows[0] && rows[1] && rows[2])
 			{
@@ -150,11 +163,14 @@ void CheckWriteTexture (SPortContext& Context, CReport& Report)
 				}
 			}
 		}
-		Report.Check(todayDiffer == 0u && portDiffer == 0u,
+		Report.Check(
+			todayDiffer == 0u && portDiffer == 0u,
 			"writeTexture (rowPitch = mip width x 4) equals today's footprint upload: RGBA8 %ux%u, %u mips, %llu bytes: %llu differ "
-			"(today's upload against the source: %llu)", size.Width, size.Height, mipCount, (unsigned long long)bytes,
-			(unsigned long long)portDiffer, (unsigned long long)todayDiffer);
-		Report.Check(negativeMips == paddedMips && negativeMips > 0u,
+			"(today's upload against the source: %llu)",
+			size.Width, size.Height, mipCount, (unsigned long long)bytes, (unsigned long long)portDiffer,
+			(unsigned long long)todayDiffer);
+		Report.Check(
+			negativeMips == paddedMips && negativeMips > 0u,
 			"writeTexture negative control: the footprint pitch given as rowPitch changes %u of the %u mips whose footprint rows are padded",
 			negativeMips, paddedMips);
 		device->runGarbageCollection();
@@ -208,25 +224,34 @@ void CheckStagingPitch (SPortContext& Context, CReport& Report)
 				entry.Width = width;
 				entry.Height = 1u + width % 5u;
 				nvrhi::TextureDesc desc;
-				desc.setWidth(width).setHeight(entry.Height).setFormat(format.Format).setInitialState(nvrhi::ResourceStates::CopyDest)
-					.setKeepInitialState(true).setDebugName("StagingPitchSource");
+				desc.setWidth(width)
+					.setHeight(entry.Height)
+					.setFormat(format.Format)
+					.setInitialState(nvrhi::ResourceStates::CopyDest)
+					.setKeepInitialState(true)
+					.setDebugName("StagingPitchSource");
 				entry.Texture = device->createTexture(desc);
 				entry.Staging = device->createStagingTexture(desc, nvrhi::CpuAccessMode::Read);
 				if (!entry.Texture || !entry.Staging)
 				{
-					Report.Check(false, "staging pitch check: %s %ux%u texture and staging texture created", format.Name, width, entry.Height);
+					Report.Check(
+						false, "staging pitch check: %s %ux%u texture and staging texture created", format.Name, width,
+						entry.Height);
 					return;
 				}
 				entry.Data.resize(1u);
 				entry.Data[0].resize(size_t(width) * entry.Height * format.BytesPerPixel);
 				FillRandom(entry.Data[0], 0x9E3779B9u ^ (width * 2654435761u) ^ uint32(format.Format));
-				uploadBytes += GetTodayUploadBytes(Context.NativeDevice,
-					static_cast<ID3D12Resource*>(entry.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)), 1u);
+				uploadBytes += GetTodayUploadBytes(
+					Context.NativeDevice,
+					static_cast<ID3D12Resource*>(entry.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)),
+					1u);
 			}
 			SNativeStaging staging;
 			if (!CreateNativeStaging(Context.NativeDevice, uploadBytes, staging))
 			{
-				Report.Check(false, "staging pitch check: staging chunk of %llu bytes created", (unsigned long long)uploadBytes);
+				Report.Check(
+					false, "staging pitch check: staging chunk of %llu bytes created", (unsigned long long)uploadBytes);
 				return;
 			}
 
@@ -237,12 +262,17 @@ void CheckStagingPitch (SPortContext& Context, CReport& Report)
 				commandList->setTextureState(entry.Texture, nvrhi::AllSubresources, nvrhi::ResourceStates::CopyDest);
 			}
 			commandList->commitBarriers();
-			ID3D12GraphicsCommandList* native = commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
+			ID3D12GraphicsCommandList* native =
+				commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
 			bool bRecorded = native != nullptr;
 			for (SEntry& entry : entries)
 			{
-				bRecorded = bRecorded && RecordTodayTextureUpload(Context.NativeDevice, native, staging,
-					static_cast<ID3D12Resource*>(entry.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)), entry.Data);
+				bRecorded = bRecorded
+					&& RecordTodayTextureUpload(
+						Context.NativeDevice, native, staging,
+						static_cast<ID3D12Resource*>(
+							entry.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)),
+						entry.Data);
 			}
 			commandList->clearState();
 			for (SEntry& entry : entries)
@@ -260,15 +290,17 @@ void CheckStagingPitch (SPortContext& Context, CReport& Report)
 
 			for (SEntry& entry : entries)
 			{
-				ID3D12Resource* resource = static_cast<ID3D12Resource*>(entry.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
+				ID3D12Resource* resource =
+					static_cast<ID3D12Resource*>(entry.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
 				const D3D12_RESOURCE_DESC resourceDesc = resource->GetDesc();
 				D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
 				UINT64 totalBytes = 0u;
-				Context.NativeDevice->GetCopyableFootprints(&resourceDesc, 0, 1, 0, &footprint, nullptr, nullptr, &totalBytes);
+				Context.NativeDevice->GetCopyableFootprints(
+					&resourceDesc, 0, 1, 0, &footprint, nullptr, nullptr, &totalBytes);
 
 				size_t rowPitch = 0u;
-				const uint8_t* mapped = static_cast<const uint8_t*>(device->mapStagingTexture(entry.Staging, nvrhi::TextureSlice(),
-					nvrhi::CpuAccessMode::Read, &rowPitch));
+				const uint8_t* mapped = static_cast<const uint8_t*>(device->mapStagingTexture(
+					entry.Staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch));
 				if (!mapped)
 				{
 					Report.Check(false, "staging pitch check: %s width %u mapped", format.Name, entry.Width);
@@ -313,14 +345,18 @@ void CheckStagingPitch (SPortContext& Context, CReport& Report)
 		char failures[160] = "";
 		if (firstPitchFailure != 0u || firstContentFailure != 0u)
 		{
-			std::snprintf(failures, sizeof(failures), " (first pitch failure at width %u: %zu, expected %zu; first content failure at width %u)",
+			std::snprintf(
+				failures, sizeof(failures),
+				" (first pitch failure at width %u: %zu, expected %zu; first content failure at width %u)",
 				firstPitchFailure, failedPitch, expectedPitch, firstContentFailure);
 		}
-		Report.Check(pitchSame == kMaxWidth && contentExact == kMaxWidth,
+		Report.Check(
+			pitchSame == kMaxWidth && contentExact == kMaxWidth,
 			"staging %s, widths 1-%u, heights 1-5: the mapped row pitch equals GetCopyableFootprints' for %u, the rows are the source's for %u%s",
 			format.Name, kMaxWidth, pitchSame, contentExact, failures);
 	}
-	Report.Check(negativeExpected > 0u && negativeMismatches == negativeExpected,
+	Report.Check(
+		negativeExpected > 0u && negativeMismatches == negativeExpected,
 		"staging negative control: rows read at the tight pitch mismatch for %u of the %u textures whose rows the footprint pads",
 		negativeMismatches, negativeExpected);
 }

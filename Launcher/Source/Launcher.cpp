@@ -101,7 +101,8 @@ int RunGameLoop (CEngine& Engine)
 			graphics::BuildPortalMeshes(*world);
 #endif
 		}
-		log::Info("world", "BuildWorld: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
+		log::Info(
+			"world", "BuildWorld: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
 		ApplySceneLaunchConfig(config, *world);
 		world->Clock.bPaused = config.Get("Scene", "PauseWorld", false);
 		return true;
@@ -240,7 +241,8 @@ int RunGameLoop (CEngine& Engine)
 
 		// Ctrl is the UI's modifier (Ctrl+Wheel zoom): it outranks every other binding. Keys typed
 		// into a text field, and a right-drag that started over a debug panel, belong to the UI.
-		const bool bCtrlDown = device.IsKeyDown(input::KeyCode::LeftCtrl) || device.IsKeyDown(input::KeyCode::RightCtrl);
+		const bool bCtrlDown =
+			device.IsKeyDown(input::KeyCode::LeftCtrl) || device.IsKeyDown(input::KeyCode::RightCtrl);
 #if !defined(FRT_HEADLESS)
 		const ImGuiIO& io = ImGui::GetIO();
 		const bool bTyping = io.WantTextInput;
@@ -270,7 +272,9 @@ int RunGameLoop (CEngine& Engine)
 			if (device.WasKeyPressed(input::KeyCode::F2))
 			{
 				// Raster preview <-> path tracing (Hybrid is an alias of path tracing).
-				const graphics::ERenderMode mode = view->GetRenderMode() == graphics::ERenderMode::Raster ? graphics::ERenderMode::Raytracing : graphics::ERenderMode::Raster;
+				const graphics::ERenderMode mode = view->GetRenderMode() == graphics::ERenderMode::Raster
+					? graphics::ERenderMode::Raytracing
+					: graphics::ERenderMode::Raster;
 				Engine.GetUserSettings().DisplaySettings.RenderMode = mode;
 				view->SetRenderMode(mode);
 			}
@@ -329,6 +333,7 @@ int RunGameLoop (CEngine& Engine)
 }
 }
 
+
 int RunLauncher ()
 {
 	// The game to run: its project names the module and holds the content and config.
@@ -337,9 +342,10 @@ int RunLauncher ()
 	project::SProjectDescriptor gameProject;
 	if (projectFile.empty() || !project::SProjectDescriptor::Load(projectFile, gameProject, &error))
 	{
-		ReportStartupError(error.IsEmpty()
-			? "No project to run. Start the launcher with -Project=<project file>, or from a project's directory."
-			: error);
+		ReportStartupError(
+			error.IsEmpty()
+				? "No project to run. Start the launcher with -Project=<project file>, or from a project's directory."
+				: error);
 		return 1;
 	}
 	paths::SetProject(gameProject);

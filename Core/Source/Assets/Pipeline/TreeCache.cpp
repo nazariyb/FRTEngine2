@@ -15,7 +15,8 @@ namespace frt::assets
 namespace
 {
 // The record's Version: a tree record has no builder code to version (the versions are in the key), so it is fixed.
-constexpr SGuid TreeRecordVersion = SGuid { { 0x6a, 0x3e, 0x1f, 0x02, 0x5c, 0x7b, 0x4d, 0x19, 0x9e, 0x28, 0xa4, 0xb6, 0x0d, 0x71, 0xc3, 0xf5 } };
+constexpr SGuid TreeRecordVersion =
+	SGuid { { 0x6a, 0x3e, 0x1f, 0x02, 0x5c, 0x7b, 0x4d, 0x19, 0x9e, 0x28, 0xa4, 0xb6, 0x0d, 0x71, 0xc3, 0xf5 } };
 
 [[nodiscard]] hash::SContentHash ComputeStaticKey (uint32 ParserVersion, uint32 BinaryVersion)
 {
@@ -50,9 +51,17 @@ CTreeCache::CTreeCache (CDerivedDataCache* InDdc, uint32 InParserVersion) noexce
 	, ParserVersion(InParserVersion)
 {}
 
-hash::SContentHash CTreeCache::ComputeKey (const hash::SContentHash& ContentHash, uint32 ParserVersion, uint32 BinaryVersion)
+hash::SContentHash CTreeCache::ComputeKey (
+	const hash::SContentHash& ContentHash,
+	uint32 ParserVersion,
+	uint32 BinaryVersion)
 {
-	const SDdcInput input = { .Kind = FString("Content"), .Name = FString("Document"), .Hash = ContentHash, .Size = 0u };
+	const SDdcInput input = {
+		.Kind = FString("Content"),
+		.Name = FString("Document"),
+		.Hash = ContentHash,
+		.Size = 0u
+	};
 	return CDerivedDataCache::ComputeKey(ComputeStaticKey(ParserVersion, BinaryVersion), std::span(&input, 1u));
 }
 

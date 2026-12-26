@@ -56,17 +56,22 @@ TEST(MeshBuilderGoldenTest, EveryDemoModelsMeshBuildsToItsKernelGoldenLineOneAtA
 			FString counts;
 			std::vector<std::vector<uint8>> values = CDemoInPlace::ValuesOf(Service, meshes[i], Cache);
 			const FString contents = MeshContentsOf(values, &counts);
-			EXPECT_EQ(contents, golden[i].Contents) << FString(Run).CStr() << ": " << golden[i].Model.CStr() << "'s cooked mesh is not the golden's; its vertices: "
-				<< (values.size() > 1u && !goldenVertices[i].empty() ? DescribeByteDifference(values[1], goldenVertices[i], sizeof(graphics::SVertex)).CStr()
+			EXPECT_EQ(contents, golden[i].Contents)
+				<< FString(Run).CStr() << ": " << golden[i].Model.CStr()
+				<< "'s cooked mesh is not the golden's; its vertices: "
+				<< (values.size() > 1u && !goldenVertices[i].empty()
+					? DescribeByteDifference(values[1], goldenVertices[i], sizeof(graphics::SVertex)).CStr()
 					: "nothing to compare with");
 			if (values.size() > 1u && goldenVertices[i].empty() && contents == golden[i].Contents)
 			{
 				goldenVertices[i] = std::move(values[1]);
 			}
-			EXPECT_TRUE(golden[i].Counts.View().StartsWith(counts.View())) << FString(Run).CStr() << ": " << golden[i].Model.CStr() << ": " << counts.CStr()
+			EXPECT_TRUE(golden[i].Counts.View().StartsWith(counts.View()))
+				<< FString(Run).CStr() << ": " << golden[i].Model.CStr() << ": " << counts.CStr()
 				<< " (golden: " << golden[i].Counts.CStr() << ")";
 		}
-		EXPECT_EQ(Service.GetCounters().Translated, golden.size()) << FString(Run).CStr() << ": each glTF translated once";
+		EXPECT_EQ(Service.GetCounters().Translated, golden.size())
+			<< FString(Run).CStr() << ": each glTF translated once";
 		EXPECT_EQ(Service.GetCounters().Failed, 0u) << FString(Run).CStr();
 	};
 
@@ -77,7 +82,8 @@ TEST(MeshBuilderGoldenTest, EveryDemoModelsMeshBuildsToItsKernelGoldenLineOneAtA
 		for (size_t i = 0u; i < meshes.size(); ++i)
 		{
 			FString failure;
-			const EEnsureResult result = service->EnsureNow(meshes[i], EBuildPriority::Escalated, EBuildCheck::None, 300.0);
+			const EEnsureResult result =
+				service->EnsureNow(meshes[i], EBuildPriority::Escalated, EBuildCheck::None, 300.0);
 			if (result != EEnsureResult::Ready)
 			{
 				(void)service->GetFailure(meshes[i], failure);
@@ -105,7 +111,8 @@ TEST(MeshBuilderGoldenTest, EveryDemoModelsMeshBuildsToItsKernelGoldenLineOneAtA
 			return bAny;
 		};
 		(void)building();
-		ASSERT_TRUE(service->PumpUntil([&] { return !building(); }, 600.0)) << "run " << run << ": the six builds did not end within 600 s";
+		ASSERT_TRUE(service->PumpUntil([&] { return !building(); }, 600.0))
+			<< "run " << run << ": the six builds did not end within 600 s";
 		for (size_t i = 0u; i < meshes.size(); ++i)
 		{
 			FString failure;
@@ -119,8 +126,10 @@ TEST(MeshBuilderGoldenTest, EveryDemoModelsMeshBuildsToItsKernelGoldenLineOneAtA
 		togetherSeconds[run] = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart).count();
 	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ golden   ] %u Demo meshes built through the service and matched, one at a time (%.2f s with the registry) and six at once "
-		"on %u workers (%.2f, %.2f, %.2f s); %.2f s\n", static_cast<uint32>(golden.size()), serialSeconds, threads, togetherSeconds[0],
-		togetherSeconds[1], togetherSeconds[2], seconds);
+	std::printf(
+		"[ golden   ] %u Demo meshes built through the service and matched, one at a time (%.2f s with the registry) and six at once "
+		"on %u workers (%.2f, %.2f, %.2f s); %.2f s\n",
+		static_cast<uint32>(golden.size()), serialSeconds, threads, togetherSeconds[0], togetherSeconds[1],
+		togetherSeconds[2], seconds);
 #endif
 }

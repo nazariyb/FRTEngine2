@@ -41,7 +41,8 @@ std::vector<uint8> MakeGlb (FStringView Json, uint32 BinBytes)
 	{
 		json.push_back(' ');
 	}
-	const uint32 total = GlbHeaderBytes + GlbChunkHeaderBytes + static_cast<uint32>(json.size()) + GlbChunkHeaderBytes + BinBytes;
+	const uint32 total =
+		GlbHeaderBytes + GlbChunkHeaderBytes + static_cast<uint32>(json.size()) + GlbChunkHeaderBytes + BinBytes;
 	std::vector<uint8> glb;
 	AppendU32(glb, GlbMagic);
 	AppendU32(glb, 2u);
@@ -56,7 +57,8 @@ std::vector<uint8> MakeGlb (FStringView Json, uint32 BinBytes)
 	return glb;
 }
 
-constexpr FStringLiteral MinimalGltf = R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":12}],"meshes":[{"name":"Тест","primitives":[{"attributes":{}}]}]})";
+constexpr FStringLiteral MinimalGltf =
+	R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":12}],"meshes":[{"name":"Тест","primitives":[{"attributes":{}}]}]})";
 }
 
 
@@ -169,18 +171,20 @@ TEST(GltfParseTest, DamagedGlbHeadersAreRefused)
 	EXPECT_TRUE(error.Contains("past")) << error.CStr();
 }
 
+
 class GltfFileTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT glTF Тест {}", GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT glTF Тест {}", GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -188,6 +192,7 @@ protected:
 
 	std::filesystem::path Dir;
 };
+
 
 TEST_F(GltfFileTest, ReadGlbJsonChunkReadsOnlyTheJson)
 {
@@ -231,7 +236,8 @@ TEST(GltfParseTest, InvalidJsonOrGltfFails)
 	EXPECT_FALSE(ParseGltfJson(garbage.AsBytes(), &error));
 	EXPECT_TRUE(error.StartsWith("cgltf:")) << error.CStr();
 
-	const FStringView badIndex = R"({"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":7}}]}]})";
+	const FStringView badIndex =
+		R"({"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":7}}]}]})";
 	EXPECT_FALSE(ParseGltfJson(badIndex.AsBytes(), &error));
 	EXPECT_FALSE(error.IsEmpty());
 

@@ -50,11 +50,18 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+
 namespace frt::assets
 {
 // What happened to an asset record (its sub-entries, tags and edges are part of it). A record whose GUID changed in
 // place (its file's meta appeared or was edited) is a Removed of the old id and an Added of the new one, one revision.
-enum class ERecordChange : uint8 { Added, Removed, Modified };
+enum class ERecordChange : uint8
+{
+	Added,
+	Removed,
+	Modified
+};
+
 
 struct SRecordChange
 {
@@ -64,9 +71,10 @@ struct SRecordChange
 	FString MountPath;
 };
 
+
 struct SRegistryCommitStats
 {
-	double Milliseconds = 0.0;          // the last Commit, AdoptImage or compaction, publication included
+	double Milliseconds = 0.0;   // the last Commit, AdoptImage or compaction, publication included
 	uint32 RecordsChanged = 0u;
 	// The files (as spelled on disk) whose class the companion rule switched in the last Commit: named by a record
 	// for the first time (now Companion), or by none any more (back to their own class). What RULE002 of their
@@ -74,7 +82,7 @@ struct SRegistryCommitStats
 	std::vector<FString> CompanionClassChanges;
 	bool bCompactedGraph = false;
 	bool bCompactedTables = false;
-	bool bReplayedImage = false;        // AdoptImage replayed the image as a delta instead of taking it in bulk
+	bool bReplayedImage = false;   // AdoptImage replayed the image as a delta instead of taking it in bulk
 	// The last Commit's or type commit's derived work (M5): the targets it resolved again (a touched primary name's name
 	// targets, a touched path's or GUID's candidates) and the records whose row references it collected again. A
 	// value-only re-upsert of a table its name targets point into resolves none of them and collects nothing.
@@ -89,6 +97,7 @@ struct SRegistryCommitStats
 	// scanned again (CAssetRegistry), which analyzes them.
 	std::vector<FString> RevalidateFiles;
 };
+
 
 // What CRegistryStore::RefreshTypeTables did: the types whose tables it dropped, the pending entries it bound, and the
 // files whose records it flagged StaleTags (to be analyzed again).
@@ -133,7 +142,7 @@ public:
 
 	// Every record change with a revision above Revision, oldest first. False when the bounded ring has
 	// dropped some of them (64k entries): refresh everything instead. Owner thread.
-	bool ForEachChangeSince (uint64 Revision, TFunctionRef<void (const SRecordChange&)> Visit) const;
+	bool ForEachChangeSince (uint64 Revision, TFunctionRef<void(const SRecordChange&)> Visit) const;
 	/**
 	 * The companions (§5.2: a FILES row a record's Companions names, with no record of its own - a glTF's buffer) whose row
 	 * a commit with a revision above Revision added, removed or gave another stat or hash, by their mount paths as spelled
@@ -144,7 +153,7 @@ public:
 	 * companion), so a reader that follows the owners' loads (the dev catalog, decision 37's feed) maps each path to them
 	 * itself. Costs the window's entries. Owner thread.
 	 */
-	bool ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const;
+	bool ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void(FStringView MountPath)> Visit) const;
 
 	/**
 	 * Commits an image (a snapshot's tables, RegistryTables.h) as one delta over the current state - on an

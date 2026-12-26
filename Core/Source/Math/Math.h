@@ -29,36 +29,32 @@ using Matrix3x3r = frt::math::TMatrix3x3<frt::Real>;
 using Matrix3x4f = frt::math::TMatrix3x4<float>;
 using Matrix3x4d = frt::math::TMatrix3x4<double>;
 
+
 namespace frt::math
 {
-	// TVector3 has no cross-type converting constructor, so precision changes are
-	// always explicit. Element-wise, so a narrowing cast is visible at the call site.
-	template <concepts::Numerical TTo, concepts::Numerical TFrom>
-	constexpr TVector3<TTo> VectorCast (const TVector3<TFrom>& InVector)
-	{
-		return TVector3<TTo>(
-			static_cast<TTo>(InVector.x),
-			static_cast<TTo>(InVector.y),
-			static_cast<TTo>(InVector.z));
-	}
+// TVector3 has no cross-type converting constructor, so precision changes are
+// always explicit. Element-wise, so a narrowing cast is visible at the call site.
+template <concepts::Numerical TTo, concepts::Numerical TFrom>
+constexpr TVector3<TTo> VectorCast (const TVector3<TFrom>& InVector)
+{
+	return TVector3<TTo>(static_cast<TTo>(InVector.x), static_cast<TTo>(InVector.y), static_cast<TTo>(InVector.z));
+}
 
-	template <concepts::Numerical TTo, concepts::Numerical TFrom>
-	constexpr TVector2<TTo> VectorCast (const TVector2<TFrom>& InVector)
-	{
-		return TVector2<TTo>(
-			static_cast<TTo>(InVector.x),
-			static_cast<TTo>(InVector.y));
-	}
+template <concepts::Numerical TTo, concepts::Numerical TFrom>
+constexpr TVector2<TTo> VectorCast (const TVector2<TFrom>& InVector)
+{
+	return TVector2<TTo>(static_cast<TTo>(InVector.x), static_cast<TTo>(InVector.y));
+}
 
-	template <typename T>
-	inline TVector3<T> ToDirectXCoordinates (const TVector3<T>& Value)
-	{
-		return TVector3<T>(-Value.x, Value.y, Value.z);
-	}
+template <typename T>
+inline TVector3<T> ToDirectXCoordinates (const TVector3<T>& Value)
+{
+	return TVector3<T>(-Value.x, Value.y, Value.z);
+}
 
-	template <typename T>
-	inline TVector3<T> RubToLuf (const TVector3<T>& Value)
-	{
-		return TVector3<T>(-Value.x, Value.y, Value.z);
-	}
+template <typename T>
+inline TVector3<T> RubToLuf (const TVector3<T>& Value)
+{
+	return TVector3<T>(-Value.x, Value.y, Value.z);
+}
 }

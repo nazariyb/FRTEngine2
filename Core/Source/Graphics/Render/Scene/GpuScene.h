@@ -27,15 +27,18 @@ namespace frt::test
 class CGpuSceneTestAccess;   // Core-Test's fixture: an Update's material and model entries without a device
 }
 
+
 namespace frt::assets
 {
 class CAssetManager;
 }
 
+
 namespace frt::graphics
 {
 struct SRenderModel;
 struct SMaterial;
+
 
 // One TLAS instance as described by the game side for this frame: a Ready model's slot (M9a decision 31: the scene's keys
 // are HAssets) and its payload, valid from the frame's Pump to its Update (§8.3).
@@ -48,13 +51,15 @@ struct SSceneInstance
 	bool bHelper = false;                     // debug geometry: camera rays only, not lit/shadowing
 };
 
+
 struct SSceneSky
 {
 	SSkyConstants Constants;
-	float SunAngularRadius = 0.004654f;       // radians (~0.267 deg, the real sun)
+	float SunAngularRadius = 0.004654f;   // radians (~0.267 deg, the real sun)
 	bool bSunEnabled = true;
 	bool bSkyEnabled = true;
 };
+
 
 struct SSceneStats
 {
@@ -71,6 +76,7 @@ struct SSceneStats
 	uint64 TextureBytes = 0u;
 };
 
+
 // Raster preview draw (one per instance x section).
 struct SSceneDraw
 {
@@ -81,16 +87,17 @@ struct SSceneDraw
 	nvrhi::IBuffer* VertexBuffer = nullptr;
 	nvrhi::IBuffer* IndexBuffer = nullptr;
 	uint32 InstanceIndex = 0u;
-	uint32 GeometryIndex = 0u;     // global SGeometryData index
+	uint32 GeometryIndex = 0u;   // global SGeometryData index
 	uint32 IndexCount = 0u;
 	uint32 IndexOffset = 0u;
 	int32 VertexOffset = 0;
 	bool bAlphaBlend = false;
-	bool bAlphaTested = false;     // alpha-masked material: depth-only passes must run the alpha test
-	bool bHelper = false;          // debug geometry (portal quads): seen by the camera, casts no shadow
+	bool bAlphaTested = false;          // alpha-masked material: depth-only passes must run the alpha test
+	bool bHelper = false;               // debug geometry (portal quads): seen by the camera, casts no shadow
 	DirectX::XMFLOAT3 BoundsMin = {};   // world-space AABB of the section (culling)
 	DirectX::XMFLOAT3 BoundsMax = {};
 };
+
 
 // Raster preview stand-in for an emissive instance: a sphere light of the same power and area,
 // centred on the emitting surface (exact for emissive spheres). The path tracer samples the
@@ -103,6 +110,7 @@ struct SRasterEmitter
 	float Power = 0.0f;                // luminance flux, the ranking key
 	uint32 InstanceIndex = 0u;         // the emitter itself, left out of its own shadow map
 };
+
 
 // Energy balance of an enclosed scene (one that declares sky portals), the raster preview's
 // substitute for global illumination: the "ambient term" of progressive radiosity (Cohen et al.
@@ -121,6 +129,7 @@ struct SRasterAmbient
 	// side of the opening that holds the area-weighted centroid of the scene's surfaces.
 	std::vector<gpu::SPortalData> Portals;
 };
+
 
 /**
  * GPU-side mirror of the scene: everything the path tracer and the raster preview read.
@@ -155,7 +164,11 @@ public:
 	// LiveObjects: the backend's live-object guard, which every acceleration structure joins (brief 4.0 rule 9): they
 	// come from nvrhi directly, without a bindless slot, so not through CDevice, which keeps its guard to itself.
 	// Backend: the GpuTextures pool's device side (CGpuTexturePool::Initialize: creation, the native resource for I/O).
-	void Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backend, rhi::CLiveNvrhiObjects& LiveObjects, rhi::CPipelineLibrary& Pipelines);
+	void Initialize (
+		rhi::CDevice& Device,
+		rhi::IGpuBackend& Backend,
+		rhi::CLiveNvrhiObjects& LiveObjects,
+		rhi::CPipelineLibrary& Pipelines);
 	// Every claim released (ReleaseAssetClaims), then the pool's resources and the scene's own.
 	void Shutdown ();
 
@@ -223,7 +236,10 @@ public:
 		uint32 Mismatched = 0u;
 		FString FirstMismatch;
 	};
+
+
 	[[nodiscard]] SMaterialEntriesCheck CheckMaterialEntries () const;
+
 	// Asks the next Update to run CheckMaterialEntries as its last step, right after it wrote the frame's material entries
 	// and before anything can write a material again; GetRequestedMaterialEntriesCheck holds that result from then on, and
 	// nothing while the request waits for an Update (a new request drops the last result).
@@ -232,7 +248,11 @@ public:
 		bMaterialEntriesCheckRequested = true;
 		RequestedMaterialEntriesCheck.reset();
 	}
-	[[nodiscard]] const std::optional<SMaterialEntriesCheck>& GetRequestedMaterialEntriesCheck () const { return RequestedMaterialEntriesCheck; }
+
+	[[nodiscard]] const std::optional<SMaterialEntriesCheck>& GetRequestedMaterialEntriesCheck () const
+	{
+		return RequestedMaterialEntriesCheck;
+	}
 #endif
 
 	// The asset system's GPU residency tick (asset-manager M6 decision 40): Update calls it once, with its context, where
@@ -241,7 +261,7 @@ public:
 	// streamable manager's CEngineAccess::TickGpu, which ticks the manager's registered GPU pools - the GpuTextures pool
 	// (Textures) from M8, then the GpuGeometry pool (Geometry) from M9a - and clears it when it detaches. Shutdown clears it
 	// too.
-	void SetResidencyTick (TUniqueFunction<void (CRenderContext&)> Tick);
+	void SetResidencyTick (TUniqueFunction<void(CRenderContext&)> Tick);
 #if FRT_WITH_DEV_TOOLS
 	/**
 	 * The texture claims' regression check (M8 decision 10; dev builds), reading only, exact at the end of an Update: for
@@ -258,6 +278,8 @@ public:
 		uint32 Stale = 0u;
 		FString FirstStale;
 	};
+
+
 	STextureClaimsCheck CheckTextureClaims () const;
 #endif
 
@@ -300,6 +322,7 @@ private:
 	// Core-Test: drives EnsureMaterial and the check as an Update does, without a device.
 	friend class frt::test::CGpuSceneTestAccess;
 
+
 	/**
 	 * A model's entry (M9a decisions 25, 30, 31, 33), keyed by the model slot's HAsset: the ContentVersion it was built for,
 	 * the mesh it holds a GPU use of (one use per mesh per entry; a mesh HAsset change or a released use adds one again), the
@@ -321,17 +344,17 @@ private:
 		assets::HAsset RowsMesh;
 		uint32 RowsModelVersion = 0u;
 		uint64 OpacitySignature = 0u;
-		uint32 GeometryBase = 0u;                // into the geometry table
+		uint32 GeometryBase = 0u;   // into the geometry table
 		uint32 SectionCount = 0u;
 		uint64 TriangleCount = 0u;
-		uint32 EmissiveTriangleCount = 0u;       // per instance of this model
+		uint32 EmissiveTriangleCount = 0u;   // per instance of this model
 		DirectX::XMFLOAT3 BoundsMin = {};
 		DirectX::XMFLOAT3 BoundsMax = {};
 		uint64 LastUsedFrame = 0u;
 		const SGeometryBuffers* Published = nullptr;   // this Update's: GetBuffers of Mesh (valid until the pool's next tick)
 		nvrhi::rt::IAccelStruct* Blas = nullptr;       // this Update's BLAS (its record's, read after the queue was served:
-		                                               // ServeBlases), null when it has none: published buffers with no BLAS
-		                                               // are drawn in raster, an inactive TLAS instance (M9b decision 17)
+													   // ServeBlases), null when it has none: published buffers with no BLAS
+													   // are drawn in raster, an inactive TLAS instance (M9b decision 17)
 		uint64 BlasBytes = 0u;
 		// The last Update in which the entry was an instance (its model drawn with published buffers) left it an inactive TLAS
 		// instance, with no BLAS: the next Update that gives it one raises HasDeferredBlasLanded (M9b decision 43 item 6, K2F).
@@ -339,6 +362,7 @@ private:
 		// published) keeps it.
 		bool bInactiveInstance = false;
 	};
+
 
 	// The HAsset keys' hash and equality (index and generation): a slot freed and reused is another key (decision 31).
 	struct SAssetHash
@@ -348,6 +372,8 @@ private:
 			return std::hash<uint64> {}((uint64 { KeyGeneration(Slot) } << 32u) | Slot.Index);
 		}
 	};
+
+
 	struct SAssetKeyEqual
 	{
 		[[nodiscard]] bool operator() (assets::HAsset A, assets::HAsset B) const noexcept
@@ -355,6 +381,8 @@ private:
 			return A.Index == B.Index && KeyGeneration(A) == KeyGeneration(B);
 		}
 	};
+
+
 	// A key's generation: the slot's, or 0 while Core-Test's key seam is set (dev builds; GpuSceneKeyTest's "the check can
 	// fail": keyed by the slot index alone, its ABA scenario fails).
 	[[nodiscard]] static uint32 KeyGeneration (assets::HAsset Slot) noexcept
@@ -369,6 +397,7 @@ private:
 	static bool bKeyBySlotIndexForTest;   // the key seam, set only by CGpuSceneTestAccess
 #endif
 
+
 	// One texture slot's claim (M8 decision 10, M9a decision 32): the id the material payload holds for it (null: no claim),
 	// the request that holds it and its slot, which the pool answers by (GetSrv, GetAverageColor: no SRV and white for a null
 	// HAsset), and the slot's space. Slot is the request's, read again once per Update that draws the entry
@@ -381,8 +410,10 @@ private:
 		assets::ETextureColorSpace Space = assets::ETextureColorSpace::Srgb;
 	};
 
+
 	// The four texture slots, in claim order: base colour, normal, metallic-roughness, emissive (assets::MaterialTextureSlots).
 	static constexpr uint32 TextureSlotCount = 4u;
+
 
 	struct SMaterialEntry
 	{
@@ -397,6 +428,7 @@ private:
 		bool bClaimed = false;    // Claims hold ContentVersion's claims; false before the first and after a release (decision 12)
 		bool bReleased = false;   // its claims were released (undrawn for 600 Updates, or ReleaseAssetClaims): retaken silently
 	};
+
 
 	// Decision 26's geometry-use pass, before the residency tick: each frame instance's model entry (made when new, its
 	// ContentVersion recorded) holds a GPU use of its model's mesh, added in instance order when the entry is new, its mesh
@@ -469,7 +501,13 @@ private:
 	DirectX::XMFLOAT4 GetTextureAverage (assets::HAsset Material, uint32 TextureSlot) const;
 	// WriteMaterialData's values but the four texture indices, which Out keeps (CheckMaterialEntries compares with them).
 	static void WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out);
-	void UploadTable (CRenderContext& Context, rhi::SGpuBuffer& Buffer, const void* Data, uint64 Size, uint32 Stride, FStringView Name);
+	void UploadTable (
+		CRenderContext& Context,
+		rhi::SGpuBuffer& Buffer,
+		const void* Data,
+		uint64 Size,
+		uint32 Stride,
+		FStringView Name);
 	// The flags BuildTlas passes to the TLAS's build call: the description's (DescriptionFlags) with AllowEmptyInstances ORed
 	// in (M9b decision 17: an inactive instance, a model whose BLAS waits or failed, names no BLAS, which nvrhi's validation
 	// layer refuses without it). One function, so the hardware test's TLAS (GpuGeometryPoolGpuTest) builds with the very flags.
@@ -490,7 +528,7 @@ private:
 	// SetAssets': the asset manager claims go through; null while none is attached.
 	assets::CAssetManager* Assets = nullptr;
 	// SetResidencyTick's: empty while no streamable manager is attached to the renderer.
-	TUniqueFunction<void (CRenderContext&)> ResidencyTick;
+	TUniqueFunction<void(CRenderContext&)> ResidencyTick;
 	// The (texture, slot space) pairs MIG002 named (decision 28).
 	std::unordered_set<uint64> SpaceMismatchLogged;
 	std::unordered_set<uint64> FailedClaimLogged;   // dev: the (texture, material, slot) referrer lines logged
@@ -554,7 +592,7 @@ private:
 	bool bMaterialVersionChanged = false;   // HasMaterialVersionChanged, set by the Update in progress
 	bool bDeferredBlasLanded = false;       // HasDeferredBlasLanded, set by the Update in progress (ServeBlases)
 #if FRT_WITH_DEV_TOOLS
-	bool bMaterialEntriesCheckRequested = false;                        // RequestMaterialEntriesCheck, for the next Update
+	bool bMaterialEntriesCheckRequested = false;                          // RequestMaterialEntriesCheck, for the next Update
 	std::optional<SMaterialEntriesCheck> RequestedMaterialEntriesCheck;   // what that Update's check found
 #endif
 	bool bGeometryTableDirty = true;

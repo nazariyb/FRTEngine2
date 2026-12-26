@@ -45,10 +45,12 @@
 using namespace frt;
 using namespace frt::assets;
 
+
 namespace
 {
 using code_stamp_test::CScopedCodeStamps;
 using code_stamp_test::MakeTestStamp;
+
 
 // One start of the matrix: the configuration, the module build it runs (none: the DLL's own) and the stamps the test
 // gives Core types; bOlderTypeTables patches the snapshot's TYPETABLES to M5's layout first.
@@ -60,6 +62,7 @@ struct SStart
 	bool bCoreTypeStamped;
 	bool bOlderTypeTables;
 };
+
 
 // The snapshot file's TYPETABLES entry set to layout 4 (what an M5 build wrote). False when there is none.
 bool PatchTypeTablesToM5Layout (const std::filesystem::path& Snapshot)
@@ -74,7 +77,8 @@ bool PatchTypeTablesToM5Layout (const std::filesystem::path& Snapshot)
 	{
 		const size_t entry = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
 		if (entry + SnapshotSectionEntryBytes <= bytes.size()
-			&& static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u)) == ESnapshotSection::TypeTables)
+			&& static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u))
+				== ESnapshotSection::TypeTables)
 		{
 			binary::WriteLittleEndianAt(bytes, entry + 4u, 4u, 4u);
 			snapshot_test::WriteBytes(Snapshot, bytes);
@@ -95,13 +99,16 @@ int RunCodeStampChild (std::span<const FString> /*Arguments*/)
 	const test::rules::CRulesTree tree("Штампи коду");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
-	tree.WriteProjectContent("Зброя/Rifle.frt", "$type: TestGame.Weapon\n$version: 2\nDamage: 12\nRoundsPerMinute: 600\n");
-	tree.WriteProjectContent("Дані/Ammo.frt",
+	tree.WriteProjectContent(
+		"Зброя/Rifle.frt", "$type: TestGame.Weapon\n$version: 2\nDamage: 12\nRoundsPerMinute: 600\n");
+	tree.WriteProjectContent(
+		"Дані/Ammo.frt",
 		"$type: frt.DataTable\n$rowType: TestGame.AmmoRow\nRows:\n  Rifle556: { Damage: 12, Caliber: \"5.56\" }\n  Pistol9: { Damage: 8, Caliber: 9mm }\n");
 	tree.WriteProjectContent("Дані/Drone.frt", "$type: TestGame.Gadget\nCharges: 4\n");
 	tree.WriteProjectContent("Дані/Alpha.frt", "$type: Test.Named\nDisplayName: Alpha\n");
 	tree.WriteProjectContent("Input/IA_Jump.frtinputaction", "version: 1\naction: IA_Jump\ntype: Button\n");
-	tree.WriteProjectContent("Input/IAM_Play.frtinputmap", "version: 1\naction: IA_Fire\ntype: Button\nbind: MouseButton Left\n");
+	tree.WriteProjectContent(
+		"Input/IAM_Play.frtinputmap", "version: 1\naction: IA_Fire\ntype: Button\nbind: MouseButton Left\n");
 
 	test::CScopedEnvironment variant("FRT_TEST_GAME_VARIANT", "base");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
@@ -115,11 +122,14 @@ int RunCodeStampChild (std::span<const FString> /*Arguments*/)
 	}
 	if (module.GetRefusedTypeCount() != 0u)
 	{
-		std::printf("%u type(s) refused: %s\n", module.GetRefusedTypeCount(), FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr());
+		std::printf(
+			"%u type(s) refused: %s\n", module.GetRefusedTypeCount(),
+			FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr());
 		return 3;
 	}
 	const reflect::TypeId weapon = reflect::CTypeRegistry::Get().Find(test_game::WeaponTypeName).Type;
-	if (!GetTypeCodeStamp(weapon).IsValid() || GetTypeCodeStamp(reflect::CTypeRegistry::Get().Find(test_game::GadgetTypeName).Type).IsValid())
+	if (!GetTypeCodeStamp(weapon).IsValid()
+		|| GetTypeCodeStamp(reflect::CTypeRegistry::Get().Find(test_game::GadgetTypeName).Type).IsValid())
 	{
 		std::printf("the weapon has no stamp, or the gadget has one\n");
 		return 4;
@@ -137,8 +147,10 @@ int RunCodeStampChild (std::span<const FString> /*Arguments*/)
 		{ "A-older-typetables", EStampConfiguration::Debug, 2u, true, true },
 		{ "A-after-older", EStampConfiguration::Debug, 2u, true, false },
 	};
-	const FStringView typeNames[] = { test_game::WeaponTypeName, test_game::AmmoRowTypeName, "frt.DataTable", test_game::GadgetTypeName,
-		test_game::NamedTypeName, "frt.InputAction", "frt.InputActionMap" };
+	const FStringView typeNames[] = {
+		test_game::WeaponTypeName, test_game::AmmoRowTypeName, "frt.DataTable", test_game::GadgetTypeName,
+		test_game::NamedTypeName, "frt.InputAction", "frt.InputActionMap"
+	};
 	const char* const labels[] = { "weapon", "ammo-row", "table", "gadget", "named", "action", "map" };
 	for (const SStart& start : starts)
 	{
@@ -147,7 +159,8 @@ int RunCodeStampChild (std::span<const FString> /*Arguments*/)
 		{
 			typeStamps.emplace_back(FString("frt.InputAction"), MakeTestStamp(200u));
 		}
-		const CScopedCodeStamps stamps(start.Configuration, start.ModuleBuild != 0u ? MakeTestStamp(start.ModuleBuild) : hash::SContentHash {},
+		const CScopedCodeStamps stamps(
+			start.Configuration, start.ModuleBuild != 0u ? MakeTestStamp(start.ModuleBuild) : hash::SContentHash {},
 			std::move(typeStamps));
 		SAssetRegistryDesc desc;
 		desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
@@ -161,13 +174,21 @@ int RunCodeStampChild (std::span<const FString> /*Arguments*/)
 		}
 		registry.Start();
 		const bool bScanned = registry.WaitForInitialScan(60.0);
-		const bool bIdle = test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60));
-		FString line = FString::Format("{} scanned={} idle={} analyzed={}", start.Name, bScanned ? 1 : 0, bIdle ? 1 : 0, registry.GetCounters().Analyzed);
+		const bool bIdle = test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(60));
+		FString line = FString::Format(
+			"{} scanned={} idle={} analyzed={}", start.Name, bScanned ? 1 : 0, bIdle ? 1 : 0,
+			registry.GetCounters().Analyzed);
 		for (size_t i = 0u; i < std::size(typeNames); ++i)
 		{
 			line += FString::Format(" {}={}", labels[i], registry.GetTypeReGatherCount(typeNames[i]));
 		}
-		line += FString::Format(" stamp-dropped={} layout-refused={}", registry.GetCounters().TypeTablesStampDropped,
+		line += FString::Format(
+			" stamp-dropped={} layout-refused={}", registry.GetCounters().TypeTablesStampDropped,
 			registry.GetCounters().TypeTableLayoutsRefused);
 		registry.Quiesce();
 		registry.ShutDown();
@@ -181,18 +202,22 @@ int RunCodeStampChild (std::span<const FString> /*Arguments*/)
 const bool bCodeStampChildRegistered = test::RegisterChildMode("registry-code-stamps", &RunCodeStampChild);
 }
 
+
 TEST(RegistryCodeStampTest, EachConfigurationReGathersTheTypesWithFunctionsOnceAndSwitchingBackReGathersNothing)
 {
 	std::error_code ec;
-	ASSERT_TRUE(std::filesystem::is_regular_file(test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName), ec))
+	ASSERT_TRUE(std::filesystem::is_regular_file(
+		test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName), ec))
 		<< "Core-TestGame is not built: build Core-Test (it builds the module)";
 	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "registry-code-stamps" };
-	const test::SProcessResult result = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(180));
-	ASSERT_EQ(result.ExitCode, 0) << "the starts did not finish (killed after 180 s, or a setup failure): " << result.Output.CStr()
-		<< result.Errors.CStr();
+	const test::SProcessResult result =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(180));
+	ASSERT_EQ(result.ExitCode, 0) << "the starts did not finish (killed after 180 s, or a setup failure): "
+		<< result.Output.CStr() << result.Errors.CStr();
 	// Per start: analyzed records, then re-gathers per type. Only the weapon has functions; frt.InputAction is the Core
 	// type the test stamps from A-core-stamped on.
-	EXPECT_EQ(result.Output.Replace("\r\n", "\n"),
+	EXPECT_EQ(
+		result.Output.Replace("\r\n", "\n"),
 		"A scanned=1 idle=1 analyzed=6 weapon=0 ammo-row=0 table=0 gadget=0 named=0 action=0 map=0 stamp-dropped=0 layout-refused=0\n"
 		"B scanned=1 idle=1 analyzed=1 weapon=1 ammo-row=0 table=0 gadget=0 named=0 action=0 map=0 stamp-dropped=1 layout-refused=0\n"
 		"A-again scanned=1 idle=1 analyzed=0 weapon=0 ammo-row=0 table=0 gadget=0 named=0 action=0 map=0 stamp-dropped=0 layout-refused=0\n"

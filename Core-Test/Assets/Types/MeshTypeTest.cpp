@@ -59,12 +59,14 @@ constexpr uint32 ExpectedFailure = FRT_WITH_DEV_TOOLS ? Load001 : Load003;
 
 const SAssetId MeshId { SGuid::Parse("3d5a0b7e1c2f4e6d8a9b0c1d2e3f4a5b").value_or(SGuid {}), 0x51u };
 
+
 // A cooked mesh as the Mesh builder writes one: its description and its chunks (Header, Vertices, Indices, RtVertices).
 struct SCookedMeshChunks
 {
 	SCookedMesh Mesh;
 	std::vector<std::vector<uint8>> Chunks;
 };
+
 
 // Sections sections of 4 vertices and 6 indices each (two triangles), every byte from Seed; the RT stream with bRt.
 SCookedMeshChunks MakeCookedMesh (uint32 Sections, bool bRt, uint32 Seed)
@@ -130,30 +132,43 @@ SCookedMeshChunks MakeCookedMesh (uint32 Sections, bool bRt, uint32 Seed)
 	return *static_cast<const graphics::SMesh*>(Result.Payload);
 }
 
-void ExpectSectionsEqual (std::span<const graphics::SMeshSection> Actual, const std::vector<graphics::SMeshSection>& Expected)
+void ExpectSectionsEqual (
+	std::span<const graphics::SMeshSection> Actual,
+	const std::vector<graphics::SMeshSection>& Expected)
 {
 	ASSERT_EQ(Actual.size(), Expected.size());
 	for (size_t i = 0u; i < Expected.size(); ++i)
 	{
-		EXPECT_EQ(std::memcmp(&Actual[i], &Expected[i], sizeof(graphics::SMeshSection)), 0) << "section " << i << " field for field";
+		EXPECT_EQ(std::memcmp(&Actual[i], &Expected[i], sizeof(graphics::SMeshSection)), 0)
+			<< "section " << i << " field for field";
 	}
 }
 
 // A slot of the driver's table for the mesh (Loading placeholder), mapped by its id unless bMapped is false (a transient's).
-HAsset MakeSlot (CTypeDriver& Driver, uint64 SubId, bool bMapped, FStringView DebugName = "/Project/Ящик/Box.gltf#mesh:#flat")
+HAsset MakeSlot (
+	CTypeDriver& Driver,
+	uint64 SubId,
+	bool bMapped,
+	FStringView DebugName = "/Project/Ящик/Box.gltf#mesh:#flat")
 {
 	SSlotInit init;
 	init.Id = SAssetId { MeshId.Guid, SubId };
 	init.Id64 = MakeAssetId64(init.Id);
 	init.AssetType = EAssetTypeIndex::Mesh;
-	init.Payload = GetMeshAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId);
+	init.Payload =
+		GetMeshAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId);
 	init.DebugName = DebugName;
 	init.bMapId = bMapped;
 	return Driver.Table.CreateSlot(init);
 }
 
 // Decode on the driver's worker and Finalize for Slot and Owner, outside the driver's bookkeeping (the caller unloads).
-void* FinalizeFor (CTypeDriver& Driver, std::span<const std::vector<uint8>> Chunks, HAsset Slot, HAsset Owner, SIssueOrder Order,
+void* FinalizeFor (
+	CTypeDriver& Driver,
+	std::span<const std::vector<uint8>> Chunks,
+	HAsset Slot,
+	HAsset Owner,
+	SIssueOrder Order,
 	SDriveResult& Result)
 {
 	Result.Chunks = CTypeDriver::MakeChunks(Chunks, EAssetTypeIndex::Mesh);
@@ -198,7 +213,8 @@ SUnloadContext UnloadContext (HAsset Slot, HAsset Owner, bool bSwapped)
 
 SDriveResult Load (CTypeDriver& Driver, std::span<const std::vector<uint8>> Chunks, uint64 SubId = 0x51u)
 {
-	return Driver.Load(GetMeshAssetType(), Chunks, SAssetId { MeshId.Guid, SubId }, EAssetTypeIndex::Mesh, reflect::InvalidTypeId,
+	return Driver.Load(
+		GetMeshAssetType(), Chunks, SAssetId { MeshId.Guid, SubId }, EAssetTypeIndex::Mesh, reflect::InvalidTypeId,
 		reflect::InvalidTypeId);
 }
 
@@ -316,17 +332,27 @@ TEST(MeshTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDecode
 		C[0].clear();
 		EXPECT_TRUE(WriteCookedModel(model, C[0]));
 	});
-	with("another payload layout version", "layout version", [] (auto& C) { PokeLe(C[0], 6u, MeshTypeVersion + 1u, 2u); });
+	with(
+		"another payload layout version", "layout version",
+		[] (auto& C) { PokeLe(C[0], 6u, MeshTypeVersion + 1u, 2u); });
 	with("an unknown vertex layout", "vertex layout", [&] (auto& C) { PokeLe(C[0], payload + 12u, 2u, 2u); });
 	with("the RT flag without its layout", "RT stream flag", [&] (auto& C) { PokeLe(C[0], payload + 14u, 0u, 2u); });
-	with("a flag no cooked mesh sets", "flags", [&] (auto& C) { PokeLe(C[0], payload + 16u, MeshFlagHasRtStream | MeshFlagCpuRtResident, 4u); });
-	with("a section count the payload's size does not hold", "sections", [&] (auto& C) { PokeLe(C[0], payload + 8u, 3u, 4u); });
+	with(
+		"a flag no cooked mesh sets", "flags",
+		[&] (auto& C) { PokeLe(C[0], payload + 16u, MeshFlagHasRtStream | MeshFlagCpuRtResident, 4u); });
+	with(
+		"a section count the payload's size does not hold", "sections",
+		[&] (auto& C) { PokeLe(C[0], payload + 8u, 3u, 4u); });
 	with("a section's indices past the stream", "lie outside", [&] (auto& C) { PokeLe(C[0], section1 + 0u, 10u, 4u); });
-	with("a section of no whole triangle", "whole number of triangles", [&] (auto& C) { PokeLe(C[0], section1 + 4u, 4u, 4u); });
+	with(
+		"a section of no whole triangle", "whole number of triangles",
+		[&] (auto& C) { PokeLe(C[0], section1 + 4u, 4u, 4u); });
 	with("a section's vertices past the stream", "lie outside", [&] (auto& C) { PokeLe(C[0], section1 + 8u, 6u, 4u); });
 	with("a section's reserved field set", "reserved", [&] (auto& C) { PokeLe(C[0], section1 + 20u, 1u, 4u); });
-	with("the RT bulk entry with another destination", "bulk entry 2",
-		[] (auto& C) { PokeLe(C[0], CookedLayoutHeaderBytes + 2u * CookedBulkEntryBytes + 3u, CookedDestinationCpu, 1u); });
+	with("the RT bulk entry with another destination", "bulk entry 2", [] (auto& C)
+	{
+		PokeLe(C[0], CookedLayoutHeaderBytes + 2u * CookedBulkEntryBytes + 3u, CookedDestinationCpu, 1u);
+	});
 	with("the RT chunk missing", "bulk chunk(s) were read", [] (auto& C) { C.pop_back(); });
 	with("a chunk too many", "bulk chunk(s) were read", [] (auto& C) { C.push_back(std::vector<uint8>(16u, 0u)); });
 	with("a vertex chunk a byte short", "bulk chunk 1 (Vertices)", [] (auto& C) { C[1].pop_back(); });
@@ -438,7 +464,8 @@ TEST(MeshTypeTest, FinalizeAdmitsTheRtStreamFlagOfTheHeaderForACookedMeshAndForA
 			ASSERT_FALSE(pool.Admits.empty());
 			const SGeometryStreams& streams = pool.Admits.back().Streams;
 			EXPECT_EQ(streams.bHasRtStream, entry.bRtStream);
-			EXPECT_EQ(streams.bHasRtStream, static_cast<const graphics::SMesh*>(payload)->HasRtStream()) << "the payload's flag";
+			EXPECT_EQ(streams.bHasRtStream, static_cast<const graphics::SMesh*>(payload)->HasRtStream())
+				<< "the payload's flag";
 			EXPECT_EQ(streams.RtVertices.empty(), !entry.bRtStream || entry.Chunks.Mesh.VertexCount == 0u);
 			SUnloadContext unload = UnloadContext(slot, slot, false);
 			GetMeshAssetType().Unload(payload, unload);
@@ -518,7 +545,8 @@ TEST(MeshTypeTest, UnloadRemovesItsOwnSlotsMeshCancelsAnUnswappedShadowsAndLeave
 
 	SUnloadContext swap = UnloadContext(slot, slot, true);
 	GetMeshAssetType().Unload(swapped, swap);
-	EXPECT_TRUE(pool.Removes.empty()) << "a swap's old payload: the pool releases its buffers when the replacement publishes";
+	EXPECT_TRUE(pool.Removes.empty())
+		<< "a swap's old payload: the pool releases its buffers when the replacement publishes";
 	EXPECT_TRUE(pool.Cancels.empty());
 
 	SUnloadContext cancel = UnloadContext(shadow, slot, false);
@@ -543,7 +571,9 @@ TEST(MeshTypeTest, ThePlaceholdersAreEmptyMeshesAndTheReloadCostIsTheCpuBytesAnd
 		GetMeshAssetType().GetPlaceholder(EPlaceholder::Failed, reflect::InvalidTypeId, reflect::InvalidTypeId));
 	ASSERT_NE(loading, nullptr);
 	EXPECT_EQ(loading, failed) << "Loading and Failed alike (decision 36)";
-	EXPECT_TRUE(loading->Vertices.empty() && loading->Indices.empty() && loading->RtVertices.empty() && loading->Sections.empty());
+	EXPECT_TRUE(
+		loading->Vertices.empty() && loading->Indices.empty() && loading->RtVertices.empty()
+		&& loading->Sections.empty());
 	EXPECT_EQ(loading->Flags, 0u);
 	EXPECT_EQ(GetMeshAssetType().GetInfo().Name, MeshTypeName);
 	EXPECT_EQ(GetMeshAssetType().GetInfo().TypeVersion, MeshTypeVersion);
@@ -566,6 +596,7 @@ TEST(MeshTypeTest, ThePlaceholdersAreEmptyMeshesAndTheReloadCostIsTheCpuBytesAnd
 
 // ---------------- The Mesh builder's output (dev builds) ----------------
 
+
 namespace
 {
 constexpr FStringLiteral DuckMesh = "/Project/Качка/Duck.gltf#mesh:#flat";
@@ -579,7 +610,9 @@ FString GoldenContents (FStringView Model)
 	{
 		return {};
 	}
-	const FString text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))).Replace("\r\n", "\n");
+	const FString text =
+		FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			.Replace("\r\n", "\n");
 	const FString prefix = FString::Format("{} vertices ", Model);
 	for (FStringView rest = text.View(); !rest.IsEmpty();)
 	{
@@ -593,10 +626,11 @@ FString GoldenContents (FStringView Model)
 	return {};
 }
 
+
 class MeshTypeBuilderTest : public test::models::CModelProjectTest
-{
-};
+{};
 }
+
 
 TEST_F(MeshTypeBuilderTest, WhatTheMeshBuilderMakesOfDuckDecodesIntoAPayloadWhoseContentsAreItsKernelGoldenLine)
 {
@@ -618,13 +652,16 @@ TEST_F(MeshTypeBuilderTest, WhatTheMeshBuilderMakesOfDuckDecodesIntoAPayloadWhos
 	ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
 	const graphics::SMesh& mesh = MeshOf(result);
 	SMeshContents contents;
-	contents.Vertices = std::span<const uint8>(reinterpret_cast<const uint8*>(mesh.Vertices.Data), mesh.Vertices.size() * sizeof(graphics::SVertex));
-	contents.Indices = std::span<const uint8>(reinterpret_cast<const uint8*>(mesh.Indices.Data), mesh.Indices.size() * sizeof(uint32));
+	contents.Vertices = std::span<const uint8>(
+		reinterpret_cast<const uint8*>(mesh.Vertices.Data), mesh.Vertices.size() * sizeof(graphics::SVertex));
+	contents.Indices =
+		std::span<const uint8>(reinterpret_cast<const uint8*>(mesh.Indices.Data), mesh.Indices.size() * sizeof(uint32));
 	contents.RtVertices = mesh.RtVertices.AsSpan();
 	contents.Sections = mesh.Sections.AsSpan();
 	contents.BoundsMin = mesh.BoundsMin;
 	contents.BoundsMax = mesh.BoundsMax;
 	const FString golden = GoldenContents("/Project/Models/Duck/Duck.gltf");
 	ASSERT_FALSE(golden.IsEmpty()) << "MeshKernel-Demo.txt has Duck's line";
-	EXPECT_EQ(FormatMeshContentsLine(contents), golden) << "the runtime's decode of the builder's chunks is today's mesh";
+	EXPECT_EQ(FormatMeshContentsLine(contents), golden)
+		<< "the runtime's decode of the builder's chunks is today's mesh";
 }

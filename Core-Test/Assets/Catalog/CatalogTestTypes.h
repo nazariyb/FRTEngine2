@@ -21,8 +21,19 @@
  */
 namespace frt::test::catalog
 {
-enum class EElement : uint8 { None, Fire, Ice };
-enum class EShape : uint8 { Round, Tower };
+enum class EElement : uint8
+{
+	None,
+	Fire,
+	Ice
+};
+
+enum class EShape : uint8
+{
+	Round,
+	Tower
+};
+
 
 struct SGear
 {
@@ -31,16 +42,19 @@ struct SGear
 	FString Vendor;
 };
 
+
 struct SHelmet : SGear
 {
 	EElement Element = EElement::None;
 };
+
 
 struct SShield
 {
 	int32 Armor = 1;
 	EShape Element = EShape::Round;
 };
+
 
 struct SRelic
 {
@@ -54,6 +68,7 @@ struct SRelic
 	FString Notes;
 };
 
+
 struct SStatRow
 {
 	int32 Points = 0;
@@ -63,10 +78,12 @@ struct SStatRow
 	int32 Cost = 0;
 };
 
+
 struct SPlainRow
 {
 	int32 Points = 0;
 };
+
 
 // Every type above in the process-wide type registry for the length of a scope.
 class CCatalogTestTypes final
@@ -88,12 +105,15 @@ private:
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::test::catalog::EElement,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::catalog::EElement,
 	FRT_ENUM_ENTRY(frt::test::catalog::EElement, None),
 	FRT_ENUM_ENTRY(frt::test::catalog::EElement, Fire),
 	FRT_ENUM_ENTRY(frt::test::catalog::EElement, Ice));
 FRT_ENUM_FORMER_NAMES(frt::test::catalog::EElement, Fire, "Burn");
-FRT_DECLARE_ENUM_REFLECTION(frt::test::catalog::EShape,
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::catalog::EShape,
 	FRT_ENUM_ENTRY(frt::test::catalog::EShape, Round),
 	FRT_ENUM_ENTRY(frt::test::catalog::EShape, Tower));
 

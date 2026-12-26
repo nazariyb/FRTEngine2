@@ -32,9 +32,14 @@ public:
 	uint32 NotReadyCalls = 0u;
 	std::vector<SDiagnostic> Reported;
 
-	std::span<const uint8> ReadSource () override { return Source; }
-	EInputResult ReadInputFile (FStringView /*MountPath*/, std::vector<uint8>& /*Out*/) override { return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) override
+	virtual std::span<const uint8> ReadSource () override { return Source; }
+
+	virtual EInputResult ReadInputFile (FStringView /*MountPath*/, std::vector<uint8>& /*Out*/) override
+	{
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) override
 	{
 		const auto it = Upstreams.find(Id);
 		if (it == Upstreams.end() || Value != FStringView("Header"))
@@ -50,23 +55,35 @@ public:
 		Out.Hash = hash::HashContent(it->second);
 		return EInputResult::Ok;
 	}
-	EInputResult GetConfig (FStringView /*Section*/, FStringView /*Key*/, FString& /*Out*/) override { return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView /*Name*/) override { return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView /*MountPath*/, FStringView /*Label*/) override { return {}; }
-	uint32 AddReference (const SAssetId& /*Id*/, EDepFlags /*Kind*/, FStringView /*FieldPath*/) override { return 0u; }
-	bool PeekForValidation (FStringView /*MountPath*/, std::vector<uint8>& /*Out*/) override { return false; }
-	void* AllocScratch (size_t /*Bytes*/, size_t /*Align*/) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Reported.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual EInputResult GetConfig (FStringView /*Section*/, FStringView /*Key*/, FString& /*Out*/) override
+	{
+		return EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView /*Name*/) override { return reflect::InvalidTypeId; }
+	virtual SAssetId ResolvePath (FStringView /*MountPath*/, FStringView /*Label*/) override { return {}; }
+
+	virtual uint32 AddReference (const SAssetId& /*Id*/, EDepFlags /*Kind*/, FStringView /*FieldPath*/) override
+	{
+		return 0u;
+	}
+
+	virtual bool PeekForValidation (FStringView /*MountPath*/, std::vector<uint8>& /*Out*/) override { return false; }
+	virtual void* AllocScratch (size_t /*Bytes*/, size_t /*Align*/) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Reported.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
 	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
-	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
+	virtual EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
 	{
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
@@ -74,16 +91,14 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here, and the record has no Translate step.
-	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	virtual EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
 	{
 		return EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return false;
-	}
+	virtual bool HasTranslate () const override { return false; }
 };
+
 
 std::vector<uint8> Bytes (FStringView Text)
 {
@@ -93,7 +108,9 @@ std::vector<uint8> Bytes (FStringView Text)
 FString HeaderText (const SBuildOutputs& Outputs)
 {
 	const SBuildOutputValue* header = Outputs.Find("Header");
-	return header != nullptr ? FString(FStringView(reinterpret_cast<const char*>(header->Bytes.data()), static_cast<uint32>(header->Bytes.size())))
+	return header != nullptr
+		? FString(FStringView(
+			reinterpret_cast<const char*>(header->Bytes.data()), static_cast<uint32>(header->Bytes.size())))
 		: FString();
 }
 
@@ -153,7 +170,8 @@ TEST(TestBuilders, TheUpstreamBuilderNeedsInputsUntilItsUpstreamIsReady)
 	const std::vector<uint8>& header = outputs.Values[0].Bytes;
 	const hash::SContentHash expected = hash::HashContent(Bytes("the upstream's header"));
 	ASSERT_GE(header.size(), hash::SContentHash::Size);
-	EXPECT_TRUE(std::equal(expected.Bytes, expected.Bytes + hash::SContentHash::Size, header.end() - hash::SContentHash::Size));
+	EXPECT_TRUE(
+		std::equal(expected.Bytes, expected.Bytes + hash::SContentHash::Size, header.end() - hash::SContentHash::Size));
 	EXPECT_EQ(builder.GetBuildCount(), 2u);
 
 	CTestBuildContext missing;

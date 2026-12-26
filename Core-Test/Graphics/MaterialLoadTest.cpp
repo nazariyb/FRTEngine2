@@ -68,7 +68,9 @@ std::map<FString, std::vector<uint8>> SnapshotFiles (const std::filesystem::path
 		if (it->is_regular_file(ec))
 		{
 			std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(it->path());
-			files.emplace(FString::FromPath(it->path().lexically_relative(Root), EPathStyle::Generic), bytes ? std::move(*bytes) : std::vector<uint8>());
+			files.emplace(
+				FString::FromPath(it->path().lexically_relative(Root), EPathStyle::Generic),
+				bytes ? std::move(*bytes) : std::vector<uint8>());
 		}
 	}
 	return files;
@@ -76,7 +78,8 @@ std::map<FString, std::vector<uint8>> SnapshotFiles (const std::filesystem::path
 
 uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
 {
-	return static_cast<uint32>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(),
+	return static_cast<uint32>(std::count_if(
+		Capture.GetEntries().begin(), Capture.GetEntries().end(),
 		[&] (const test::CLogCapture::SEntry& Entry) { return Entry.Line.Contains(Text); }));
 }
 
@@ -96,7 +99,8 @@ TEST(MaterialLoadTest, InsideALoadingPhaseTheRequestReturnsAtOnceAndThePhasesEnd
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Матеріал 材质 фаза");
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Матеріали/Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
+	ASSERT_TRUE(WriteAsset(
+		world.Content(FStringView("Матеріали/Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
 	ASSERT_TRUE(world.Start().IsEmpty());
 	assets::CStreamableManager& manager = world.Manager();
 	const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
@@ -118,7 +122,8 @@ TEST(MaterialLoadTest, OutsideAPhaseLoadNowWaitsAndCountsASyncLoadWhichIsLoad002
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Матеріал 材质 синхронно");
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
+	ASSERT_TRUE(
+		WriteAsset(world.Content(FStringView("Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
 	world.Config.SetOverride("Assets", "SyncLoadPolicy", "Fail");
 	ASSERT_TRUE(world.Start().IsEmpty());
 	assets::CStreamableManager& manager = world.Manager();
@@ -142,9 +147,11 @@ TEST(MaterialLoadTest, EverySpellingOfOneMaterialIsOneSlot)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Матеріал 材质 написання");
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Матеріали/Brick.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick,
+	ASSERT_TRUE(WriteAsset(
+		world.Content(FStringView("Матеріали/Brick.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick,
 		{ FString("/Project/Old/Brick.frtmat.yml"), FString("/Project/Older/Brick.frtmat.yml") }));
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Матеріали/Камінь#1.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidStone));
+	ASSERT_TRUE(WriteAsset(
+		world.Content(FStringView("Матеріали/Камінь#1.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidStone));
 	ASSERT_TRUE(world.Start().IsEmpty());
 
 	test::CLogCapture capture;
@@ -152,8 +159,10 @@ TEST(MaterialLoadTest, EverySpellingOfOneMaterialIsOneSlot)
 	assets::TAssetPtr<SMaterial> stone;
 	{
 		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
-		for (const FStringView spelling : { FStringView("Матеріали/Brick.frt"), FStringView("Older/Brick.frtmat.yml"),
-			FStringView("Old/Brick.frtmat.yml"), FStringView("Матеріали/BRICK.FRT") })
+		for (const FStringView spelling : {
+			FStringView("Матеріали/Brick.frt"), FStringView("Older/Brick.frtmat.yml"),
+			FStringView("Old/Brick.frtmat.yml"), FStringView("Матеріали/BRICK.FRT")
+		})
 		{
 			spellings.push_back(world.Request<SMaterial>(spelling));
 			ASSERT_TRUE(spellings.back().IsValid()) << FString(spelling).CStr();
@@ -161,7 +170,8 @@ TEST(MaterialLoadTest, EverySpellingOfOneMaterialIsOneSlot)
 		stone = world.Request<SMaterial>("Матеріали/Камінь#1.frt");
 		ASSERT_TRUE(phase.End(30.0));
 	}
-	EXPECT_EQ(stone.GetSlot(), CMaterialStage::SlotOf(IdOf(GuidStone))) << "a '#' in a file's name begins no sub-asset label";
+	EXPECT_EQ(stone.GetSlot(), CMaterialStage::SlotOf(IdOf(GuidStone)))
+		<< "a '#' in a file's name begins no sub-asset label";
 	EXPECT_TRUE(stone.IsReady());
 	const assets::TAssetPtr<SMaterial>& current = spellings[0];
 	ASSERT_TRUE(current.IsReady());
@@ -185,9 +195,11 @@ TEST(MaterialLoadTest, AMovedModelMaterialDocumentLoadsThroughItsFormerSpellingA
 	CMaterialStage world("Матеріал 材质 переміщений");
 	const std::filesystem::path normal = world.Content(FStringView("Моделі/Качка/Качка нормаль.png"));
 	ASSERT_TRUE(WriteAsset(normal, test::material_stage::TinyPng, GuidTexture));
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Моделі/Качка/Качка_mat0.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick,
-		{ FString("/Project/Моделі/Качка/Качка_mat0.frtmat.yml") }));
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Матеріали/Качка_mat1.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidMoss,
+	ASSERT_TRUE(WriteAsset(
+		world.Content(FStringView("Моделі/Качка/Качка_mat0.frt")), MaterialDocument("roughness: 0.25\n").View(),
+		GuidBrick, { FString("/Project/Моделі/Качка/Качка_mat0.frtmat.yml") }));
+	ASSERT_TRUE(WriteAsset(
+		world.Content(FStringView("Матеріали/Качка_mat1.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidMoss,
 		{ FString("/Project/Моделі/Качка/Качка_mat1.frtmat.yml") }));
 	ASSERT_TRUE(world.Start().IsEmpty());
 
@@ -214,7 +226,8 @@ TEST(MaterialLoadTest, AMissingMaterialGivesAnEmptyPointerWithLoad001AndWritesNo
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Матеріал 材质 відсутній");
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
+	ASSERT_TRUE(
+		WriteAsset(world.Content(FStringView("Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
 	ASSERT_TRUE(world.Start().IsEmpty());
 	ASSERT_TRUE(world.WaitIdle());
 	const std::map<FString, std::vector<uint8>> before = SnapshotFiles(world.ProjectDir / "Content");
@@ -223,12 +236,15 @@ TEST(MaterialLoadTest, AMissingMaterialGivesAnEmptyPointerWithLoad001AndWritesNo
 	EXPECT_FALSE(world.Assets().Resolve("/Project/Матеріали/Немає.frt").has_value());
 	EXPECT_FALSE(world.Assets().LoadNow<SMaterial>("/Project/Матеріали/Немає.frt").IsValid());
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
-	EXPECT_EQ(CountLines(capture, "the path /Project/Матеріали/Немає.frt names no asset the catalog holds"), 1u) << "its subject the path";
+	EXPECT_EQ(CountLines(capture, "the path /Project/Матеріали/Немає.frt names no asset the catalog holds"), 1u)
+		<< "its subject the path";
 	EXPECT_TRUE(world.WaitIdle());
 	EXPECT_EQ(SnapshotFiles(world.ProjectDir / "Content"), before) << "a missing material is never created";
 }
 
-TEST(MaterialLoadTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAndTimeAndGivesTheFailedPlaceholderWithLoad001Once)
+TEST(
+	MaterialLoadTest,
+	AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAndTimeAndGivesTheFailedPlaceholderWithLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Матеріал 材质 залишок");
@@ -261,14 +277,20 @@ TEST(MaterialLoadTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAn
 	}
 	ASSERT_TRUE(stone.IsValid());
 	EXPECT_TRUE(stone.HasFailed()) << "no build (Material.Legacy names none)";
-	const void* const placeholder = assets::GetMaterialAssetType().GetPlaceholder(assets::EPlaceholder::Failed, reflect::core_types::Get().Material,
-		reflect::InvalidTypeId);
+	const void* const placeholder = assets::GetMaterialAssetType().GetPlaceholder(
+		assets::EPlaceholder::Failed, reflect::core_types::Get().Material, reflect::InvalidTypeId);
 	EXPECT_EQ(static_cast<const void*>(stone.Get()), placeholder) << "the Failed placeholder, not the file's 0.25";
-	EXPECT_EQ(world.Request<SMaterial>("Матеріали/Камінь.frtmat.yml").GetSlot(), stone.GetSlot()) << "one slot for the path";
+	EXPECT_EQ(world.Request<SMaterial>("Матеріали/Камінь.frtmat.yml").GetSlot(), stone.GetSlot())
+		<< "one slot for the path";
 	ASSERT_TRUE(world.WaitIdle());
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "LOAD001 once, for both requests";
-	EXPECT_EQ(CountLines(capture, "/Project/Матеріали/Камінь.frtmat.yml: its build failed: /Project/Матеріали/Камінь.frtmat.yml: "
-		"its importer Material.Legacy names no build for it"), 1u) << "its subject the path, its reason the importer's";
+	EXPECT_EQ(
+		CountLines(
+			capture,
+			"/Project/Матеріали/Камінь.frtmat.yml: its build failed: /Project/Матеріали/Камінь.frtmat.yml: "
+			"its importer Material.Legacy names no build for it"),
+		1u)
+		<< "its subject the path, its reason the importer's";
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
 	ASSERT_TRUE(bytes.has_value());
 	EXPECT_EQ(*bytes, std::vector<uint8>(stray.AsBytes().begin(), stray.AsBytes().end())) << "no upgrade-on-load write";
