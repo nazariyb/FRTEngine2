@@ -246,7 +246,7 @@ public:
 	// What the panel lists: on this thread here, on a worker in the editor.
 	[[nodiscard]] std::vector<SProblemEntry> List () const
 	{
-		return ListAssetProblems(*Registry->Acquire(), MakeProblemListOptions(*Registry));
+		return ListAssetProblems(*Registry->Acquire(), MakeProblemListOptions(*Registry, nullptr, nullptr));
 	}
 
 	[[nodiscard]] SProblemFixContext Context () const
@@ -312,7 +312,7 @@ TEST(ProblemList, TheListIsValidatesWithEachProblemsAssetAndTypeGroupedByAssetAn
 
 	const std::vector<SProblemEntry> entries = rig.List();
 	std::vector<SDiagnostic> validate;
-	RunValidation(*rig.Registry->Acquire(), MakeProblemListOptions(*rig.Registry), validate);
+	RunValidation(*rig.Registry->Acquire(), MakeProblemListOptions(*rig.Registry, nullptr, nullptr), validate);
 	ASSERT_EQ(entries.size(), validate.size()) << Describe(entries).CStr();
 	for (size_t i = 0u; i < entries.size(); ++i)
 	{
@@ -782,6 +782,62 @@ TEST(ProblemList, ProvidersSettlingMoveTheRepairsChangesThoughNotTheRevisionAndT
 	{
 		EXPECT_EQ(entries[i].Problem, validate[i]);
 	}
+}
+
+// A host that keeps a status table hands validate the pairs it found (SValidateOptions::PairProblems): they are taken for what
+// is in scope, under the folder's `Validation:`, and no provider is asked, not even for a pair that the table did not name.
+TEST(ProblemList, TheStatusTablesPairsTakeThePlaceOfAskingTheProviders)
+{
+	CProblemTree tree("Таблиця станів");
+	tree.WriteProjectRules("FormatVersion: 1\nSafety:\n  AutoRepairMetas: false\nValidation:\n  VCS003: Error\n");
+	tree.WritePng("in/a.png");
+	tree.WriteMeta("in/a.png", MetaText(GuidA));
+	tree.WritePng("in/b.png", 5u);
+	tree.WriteMeta("in/b.png", MetaText(GuidB));
+	tree.WritePng("out/c.png", 6u);
+	tree.WriteMeta("out/c.png", MetaText(GuidC));
+	CCommandProvider vcs;
+	// The provider's own answer would name b alone.
+	vcs.Inner.SetStatus(tree.Vcs("in/b.png"), SVcsStatus { EVcsState::Clean, {} });
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+
+	SValidateOptions options = MakeProblemListOptions(*rig.Registry, nullptr, nullptr);
+	ASSERT_EQ(options.PairProblems, nullptr) << "without a table nothing takes the providers' place";
+	ASSERT_FALSE(options.Providers.empty());
+	std::vector<SDiagnostic> asked;
+	RunValidation(*rig.Registry->Acquire(), options, asked);
+	EXPECT_EQ(frt::test::rules::CountCode(asked, Vcs003), 1u) << frt::test::rules::DescribeDiagnostics(asked).CStr();
+
+	std::vector<SDiagnostic> pairs(2u);
+	for (SDiagnostic& pair : pairs)
+	{
+		pair.Severity = ESeverity::Warning;
+		pair.Code = Vcs003;
+		pair.Message = "from the table";
+	}
+	pairs[0].Subject = P("in/a.png");
+	pairs[1].Subject = P("out/c.png");
+	options.PairProblems = std::make_shared<const std::vector<SDiagnostic>>(pairs);
+	options.Paths = std::vector<FString> { P("in") };
+	vcs.Inner.ClearCalls();
+	std::vector<SDiagnostic> told;
+	RunValidation(*rig.Registry->Acquire(), options, told);
+	std::erase_if(told, [] (const SDiagnostic& Problem) { return Problem.Code != Vcs003; });
+	ASSERT_EQ(told.size(), 1u) << frt::test::rules::DescribeDiagnostics(told).CStr();
+	EXPECT_EQ(told[0].Subject, P("in/a.png"));
+	EXPECT_EQ(told[0].Message, "from the table");
+	EXPECT_EQ(told[0].Severity, ESeverity::Error) << "the folder's Validation: applies to it as to any other";
+	EXPECT_TRUE(vcs.Inner.GetCalls().empty()) << "a provider was asked";
+
+	// A table that found nothing says so: an empty list, not a null one.
+	options.PairProblems = std::make_shared<const std::vector<SDiagnostic>>();
+	options.Paths.reset();
+	told.clear();
+	RunValidation(*rig.Registry->Acquire(), options, told);
+	EXPECT_EQ(frt::test::rules::CountCode(told, Vcs003), 0u);
+	EXPECT_TRUE(vcs.Inner.GetCalls().empty());
 }
 
 // MIG002's first reporter (M7 decision 20; Validation.h): in a root whose Schemas/Migrations.yml records documents.material,

@@ -6814,7 +6814,7 @@ void CEditorSmokeTest::CheckProblemsPanel (CEditor& Editor, CEngine& Engine)
 	panel.RefreshNow(Engine);
 	const std::shared_ptr<const assets::CRegistryView> view = registry->Acquire();
 	std::vector<SDiagnostic> expected;
-	assets::RunValidation(*view, assets::MakeProblemListOptions(*registry), expected);
+	assets::RunValidation(*view, assets::MakeProblemListOptions(*registry, nullptr, nullptr), expected);
 	const std::vector<assets::SProblemEntry>& entries = panel.GetEntries();
 	bool bSame = panel.GetShownRevision() == view->GetRevision() && entries.size() == expected.size();
 	for (size_t i = 0u; bSame && i < entries.size(); ++i)
@@ -6824,7 +6824,7 @@ void CEditorSmokeTest::CheckProblemsPanel (CEditor& Editor, CEngine& Engine)
 	const assets::SValidationCounts counts = assets::CountValidation(expected);
 	panel.SetFilter(assets::SProblemFilter {});
 	// The panel's options, which are validate's but for the providers: the lifecycle's, none where no lifecycle runs.
-	const size_t providers = assets::MakeProblemListOptions(*registry).Providers.size();
+	const size_t providers = assets::MakeProblemListOptions(*registry, nullptr, nullptr).Providers.size();
 	Check(
 		bSame,
 		FString::Format(

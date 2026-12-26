@@ -50,7 +50,9 @@ namespace frt::assets
 class CAssetRegistry;
 class CAssetRepairs;
 class CMountTable;
+class CodeUses_T;
 class CRegistryView;
+class VcsStatusTable_T;
 
 // The file Subject is about: a meta's source, a sub-entry's file ("<file>#<label>"), else Subject itself (a file, a folder,
 // a mount root).
@@ -67,11 +69,16 @@ struct SProblemEntry
 
 
 /**
- * The panel's options: every mount of Registry, the rule files' Validation: severities, and each mount's provider as the
- * lifecycle uses it (none without a lifecycle, so no VCS is asked). The smoke test validates with the same options and
- * compares. Owner thread; the options point into Registry, which must outlive their use.
+ * The panel's options: every mount of Registry, the rule files' Validation: severities, what the source code names and which
+ * pairs are half tracked, as CodeUses and StatusTable know it now, and each mount's provider as the lifecycle uses it (none
+ * without a lifecycle, so no VCS is asked), which is asked only while the table knows nothing. Without CodeUses code is not
+ * checked. The smoke test validates with the same options and compares. Owner thread; the options point into Registry,
+ * which must outlive their use, and hold what they took of the two tables.
  */
-[[nodiscard]] FRT_CORE_API SValidateOptions MakeProblemListOptions (CAssetRegistry& Registry);
+[[nodiscard]] FRT_CORE_API SValidateOptions MakeProblemListOptions (
+	CAssetRegistry& Registry,
+	const CodeUses_T* CodeUses,
+	const VcsStatusTable_T* StatusTable);
 
 // RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Reads files and asks
 // the providers: on a worker.

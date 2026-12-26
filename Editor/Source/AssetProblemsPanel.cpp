@@ -189,7 +189,8 @@ void CAssetProblemsPanel::StartRefresh (CEngine& Engine, bool bUrgent)
 	// Background work, unless someone waits for it.
 	Pool->Submit(
 		bUrgent ? jobs::EWorkPriority::High : jobs::EWorkPriority::Low, CancelGroup,
-		[guard = SFinishGuard(Job), view = std::move(view), options = assets::MakeProblemListOptions(registry)] ()
+		[guard = SFinishGuard(Job), view = std::move(view),
+			options = assets::MakeProblemListOptions(registry, nullptr, nullptr)] ()
 	{
 		const uint64 start = platform::ReadTimestamp();
 		guard.Job->Entries = assets::ListAssetProblems(*view, options);

@@ -1,6 +1,8 @@
 #include "Assets/Meta/ValidationImpl.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <span>
@@ -27,7 +29,7 @@ namespace
 
 void ValidationRun_T::AddPair (const SFileData& Source, std::vector<SPair>& Pairs) const
 {
-	if (Source.Mount >= Providers.size() || Providers[Source.Mount] == nullptr)
+	if (Options.PairProblems != nullptr || Source.Mount >= Providers.size() || Providers[Source.Mount] == nullptr)
 	{
 		return;
 	}
@@ -45,6 +47,13 @@ void ValidationRun_T::AddPair (const SFileData& Source, std::vector<SPair>& Pair
 
 void ValidationRun_T::CheckTracking (std::span<const SPair> Pairs)
 {
+	if (Options.PairProblems != nullptr)
+	{
+		std::copy_if(
+			Options.PairProblems->begin(), Options.PairProblems->end(), std::back_inserter(Own),
+			[this] (const SDiagnostic& Problem) { return IsInScope(Problem.Subject); });
+		return;
+	}
 	std::map<MountId, std::vector<const SPair*>> byMount;
 	for (const SPair& pair : Pairs)
 	{
