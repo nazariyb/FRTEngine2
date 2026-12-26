@@ -25,6 +25,7 @@ class CEngine;
 
 namespace frt::assets
 {
+struct SelectionEntry_D;
 class AssetSelection_T;
 class CDataView;
 class CRegistryView;
@@ -152,7 +153,9 @@ public:
 	void Execute (EEditorCommand Command, const EditorContext_H& Context);
 	// Whether it had the keyboard's focus when it was last drawn.
 	[[nodiscard]] bool HasFocus () const noexcept { return bFocused; }
-	// Selects Target, as InspectRecord does.
+	// Selects the entry, its path within the asset included, and opens for it at the next Draw, as InspectRecord does; one that
+	// the inspector cannot show does nothing.
+	void Open (const assets::SelectionEntry_D& Entry);
 	void Open (const SInspectorTarget& NewTarget);
 	[[nodiscard]] const SInspectorTarget& GetTarget () const noexcept { return Target; }
 	// The accessor the panel draws through (null with no document): the smoke steps read and edit through it.

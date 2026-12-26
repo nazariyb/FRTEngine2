@@ -43,6 +43,7 @@ struct SInspectRequest
 	bool bPending = false;
 	std::optional<SInspectorTarget> Target;   // resolved by the panel that asked
 	FString Path;                             // else a mount path the inspector resolves
+	FString Field;                            // within Target: SelectionEntry_D::Path
 };
 
 
@@ -106,13 +107,13 @@ void InspectRecord (const assets::CRegistryView& View, assets::SRecordId Record)
 {
 	if (std::optional<SInspectorTarget> target = MakeInspectorTarget(View, Record))
 	{
-		GRequest = SInspectRequest { true, std::move(target), {} };
+		GRequest = SInspectRequest { true, std::move(target), {}, {} };
 	}
 }
 
 void InspectPath (FStringView MountPath)
 {
-	GRequest = SInspectRequest { true, std::nullopt, FString(MountPath) };
+	GRequest = SInspectRequest { true, std::nullopt, FString(MountPath), {} };
 }
 
 bool IsInspected (const assets::SAssetId& Id) noexcept
@@ -326,9 +327,24 @@ void CInspectorPanel::CloseCsvView ()
 	CsvView.reset();
 }
 
+void CInspectorPanel::Open (const assets::SelectionEntry_D& Entry)
+{
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr)
+	{
+		return;
+	}
+	const assets::CRegistryView& view = registry->Live();
+	const std::optional<assets::SRecordId> record = view.Find(Entry.Asset);
+	if (std::optional<SInspectorTarget> target = record.has_value() ? MakeInspectorTarget(view, *record) : std::nullopt)
+	{
+		GRequest = SInspectRequest { true, std::move(target), {}, Entry.Path };
+	}
+}
+
 void CInspectorPanel::Open (const SInspectorTarget& NewTarget)
 {
-	GRequest = SInspectRequest { true, NewTarget, {} };
+	GRequest = SInspectRequest { true, NewTarget, {}, {} };
 }
 
 void CInspectorPanel::SetTarget (const SInspectorTarget& NewTarget)
@@ -395,7 +411,7 @@ void CInspectorPanel::TakeRequests (assets::AssetSelection_T& Selection)
 	}
 	if (request.Target.has_value())
 	{
-		Selection.Select({ { request.Target->Id, {} } });
+		Selection.Select({ { request.Target->Id, std::move(request.Field) } });
 		Asked = std::move(request.Target);
 	}
 }

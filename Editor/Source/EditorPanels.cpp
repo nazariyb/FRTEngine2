@@ -169,7 +169,7 @@ void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)
 		}
 		return;
 	}
-	InspectRecord(view, *record);
+	Inspector.Open(Entry);
 }
 
 void EditorPanels_T::ShowInBrowser (const assets::SelectionEntry_D& Entry)
