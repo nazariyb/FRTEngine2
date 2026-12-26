@@ -270,31 +270,39 @@ TEST(EditorClosingTest, WhatIsEditedAfterItWasGivenUpIsAskedAboutAgain)
 	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "26");
 }
 
-TEST(EditorClosingTest, AnEditThatWaitsWhenItsFileIsGivenUpGoesWithIt)
+TEST(EditorClosingTest, AnEditThatWaitsWhenItsFileIsGivenUpGoesWithItAndNotOneAfterIt)
 {
-	ClosingWorld_T world("Правка в черзі");
-	world.World.bCheckOutOnPool = true;
-	world.World.SetDamage(1u, "25");
-	world.World.bBusy = true;
-	// The first edit of its document: it waits until the file can be checked out.
-	(void)world.World.Commands->Submit(world.World.MakeEdit(world.World.Ids[0], "Damage", "24"));
-	world.Closing.Request(ClosingKind_E::Exit, true);
-	EXPECT_EQ(world.Run(), ClosingKind_E::None);
-	ASSERT_TRUE(world.Question.has_value());
-	ASSERT_EQ(world.Question->Dialog.Lines.size(), 2u)
-		<< "one is not in its document yet, and would be lost all the same";
-	ASSERT_NO_FATAL_FAILURE(world.Untick(0u));
-	world.Press(kSave);
-	EXPECT_EQ(world.Run(), ClosingKind_E::None);
-	world.World.bBusy = false;
-	world.World.BeginFrame();
-	EXPECT_TRUE(world.World.Pool.PumpUntil([&world] { return world.World.Pool.IsIdle(); }, 60.0));
-	world.World.BeginFrame();
-	EXPECT_EQ(world.World.GetDamage(0u), "24") << "it has arrived meanwhile";
-	EXPECT_EQ(world.Run(), ClosingKind_E::Exit);
-	EXPECT_EQ(world.Asked, 1u) << "it was given up before";
-	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "10");
-	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "25");
+	for (const bool bGoesOn : { false, true })
+	{
+		SCOPED_TRACE(bGoesOn);
+		ClosingWorld_T world(bGoesOn ? "Правка після відмови" : "Правка в черзі");
+		world.World.bCheckOutOnPool = true;
+		world.World.SetDamage(1u, "25");
+		world.World.bBusy = true;
+		// The first edit of its document: it waits until the file can be checked out.
+		(void)world.World.Commands->Submit(world.World.MakeEdit(world.World.Ids[0], "Damage", "24"));
+		world.Closing.Request(ClosingKind_E::Exit, true);
+		EXPECT_EQ(world.Run(), ClosingKind_E::None);
+		ASSERT_TRUE(world.Question.has_value());
+		ASSERT_EQ(world.Question->Dialog.Lines.size(), 2u)
+			<< "one is not in its document yet, and would be lost all the same";
+		ASSERT_NO_FATAL_FAILURE(world.Untick(0u));
+		world.Press(kSave);
+		EXPECT_EQ(world.Run(), ClosingKind_E::None);
+		if (bGoesOn)
+		{
+			(void)world.World.Commands->Submit(world.World.MakeEdit(world.World.Ids[0], "Damage", "26"));
+		}
+		world.World.bBusy = false;
+		world.World.BeginFrame();
+		EXPECT_TRUE(world.World.Pool.PumpUntil([&world] { return world.World.Pool.IsIdle(); }, 60.0));
+		world.World.BeginFrame();
+		EXPECT_EQ(world.World.GetDamage(0u), bGoesOn ? "26" : "24") << "it has arrived meanwhile";
+		EXPECT_EQ(world.Run(), bGoesOn ? ClosingKind_E::None : ClosingKind_E::Exit);
+		EXPECT_EQ(world.Asked, bGoesOn ? 2u : 1u) << "24 was given up before";
+		EXPECT_EQ(world.World.GetDamageOnDisk(0u), "10");
+		EXPECT_EQ(world.World.GetDamageOnDisk(1u), "25");
+	}
 }
 
 TEST(EditorClosingTest, WithNobodyToAskItEndsAndTheLogNamesWhatIsLost)
