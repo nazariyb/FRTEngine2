@@ -47,7 +47,8 @@ class CEditor;
  * ASCII in the Editor panel after checking the UI font has a glyph for each of their characters,
  * captures the whole window to PNG along the way, and exits with 0 when every check passed (2
  * otherwise). Captures and a log go to [Editor] SmokeTestDir, by default <project>/Local/SmokeTest
- * (also where a run whose SmokeTestDir is not UTF-8 fails).
+ * (also where a run whose SmokeTestDir is not UTF-8 fails). [Editor] SmokeTestScale=<percent>
+ * draws the editor in that scale whatever the monitor's is; without it nothing changes.
  *
  * A smoke test is a scripted run, so the file watcher starts disabled ([Assets] Watch=0,
  * Engine/Automation.h); the steps that need it turn it on for themselves and Flush it after they
