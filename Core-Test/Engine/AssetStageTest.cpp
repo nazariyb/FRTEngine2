@@ -127,6 +127,7 @@
 #include "BuildConfig.h"
 #include "Config/Config.h"
 #include "Engine/AssetStage.h"
+#include "Engine/Automation.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "EnginePaths.h"
@@ -3766,6 +3767,39 @@ TEST_F(AssetStageTest, TheEditorsCommandsArePlannedByThePumpFromTheirStartToThei
 	stage.StopAssetCommands();
 	World->Frame();
 	EXPECT_TRUE(stage.StartAssetCommands({})) << "another editor over the same stage";
+	World->Exit();
+}
+
+// "Edit engine content" is for the next start, by way of the user's settings, and a scripted run has none of it.
+TEST_F(AssetStageTest, AskedToEditTheEnginesContentTheNextStartDoesAndAScriptedRunNever)
+{
+	const std::filesystem::path settings = ProjectDirOf(Tree->Root) / "Local" / "UserSettings.ini";
+	ASSERT_TRUE(platform::WriteFileText(settings, "[Audio]\nMasterVolume=0.5\n"));
+	const auto start = [&] (bool bScripted)
+	{
+		World->Exit();
+		World->Config.ResetUserLayer();
+		ASSERT_TRUE(World->Config.LoadLayer(config::EConfigLayer::User, settings));
+		if (bScripted)
+		{
+			CAutomation::ApplyScriptedRunRules(World->Config, ProjectDirOf(Tree->Root), EngineDirOf(Tree->Root));
+		}
+		Start();
+	};
+	start(false);
+	EXPECT_FALSE(World->Stage->IsEngineOwnerMode()) << "a project beside the engine";
+	const std::filesystem::path lock = EngineDirOf(Tree->Root) / "Local" / "Assets" / "Owner.lock";
+	EXPECT_FALSE(std::filesystem::exists(lock));
+	ASSERT_TRUE(CAssetStage::RequestEngineOwnerMode(World->Config));
+	EXPECT_FALSE(World->Stage->IsEngineOwnerMode()) << "not in this run";
+
+	start(false);
+	EXPECT_TRUE(World->Stage->IsEngineOwnerMode());
+	EXPECT_TRUE(std::filesystem::exists(lock)) << "it is this process that may write there";
+	EXPECT_EQ(World->Config.Get("Audio", "MasterVolume", 0.0f), 0.5f) << "the user's other settings stay";
+
+	start(true);
+	EXPECT_FALSE(World->Stage->IsEngineOwnerMode()) << "whatever the user's settings say";
 	World->Exit();
 }
 

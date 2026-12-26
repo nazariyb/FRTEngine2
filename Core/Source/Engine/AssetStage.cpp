@@ -87,6 +87,7 @@ struct CAssetStage::SImpl
 	// ---- Dev ----
 	std::unique_ptr<platform::CExclusiveFileLock> AssetOwnerLock;
 	std::unique_ptr<platform::CExclusiveFileLock> EngineOwnerLock;
+	bool bEngineOwnerMode = false;   // assets::IsEngineOwnerMode of the project's registry
 	// The registry's lifecycle and the writer's VCS providers, which it points into: both outlive it.
 	std::unique_ptr<assets::SLifecycleDesc> Lifecycle;
 	std::unique_ptr<assets::CVcsProviderSet> VcsProviders;
@@ -491,10 +492,9 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	Stage.Lifecycle->bLive = true;
 	Stage.Lifecycle->bRepairs = !request.bReadOnly;   // what this host asks for; the claim below settles it
 	registry.Lifecycle = Stage.Lifecycle.get();
-	if (engine != nullptr
-		&& assets::ClaimsEngineOwnership(
-			assets::IsEngineOwnerMode(engine->OwnerRoot, request.Root, config.Get("Assets", "EngineWritable", false)),
-			registry.Lifecycle))
+	Stage.bEngineOwnerMode = engine != nullptr
+		&& assets::IsEngineOwnerMode(engine->OwnerRoot, request.Root, config.Get("Assets", "EngineWritable", false));
+	if (assets::ClaimsEngineOwnership(Stage.bEngineOwnerMode, registry.Lifecycle))
 	{
 		request.EngineRoot = engine->OwnerRoot;
 	}
@@ -1383,6 +1383,17 @@ assets::VcsStatusTable_T* CAssetStage::GetVcsStatusTable () const noexcept
 assets::CodeUses_T* CAssetStage::GetCodeUses () const noexcept
 {
 	return Impl->CodeUses.get();
+}
+
+bool CAssetStage::IsEngineOwnerMode () const noexcept
+{
+	return Impl->bEngineOwnerMode;
+}
+
+bool CAssetStage::RequestEngineOwnerMode (config::CConfig& Config)
+{
+	Config.Set("Assets", "EngineWritable", true);
+	return Config.Save();
 }
 #endif
 

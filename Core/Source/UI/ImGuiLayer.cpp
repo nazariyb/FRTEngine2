@@ -126,7 +126,7 @@ void CImGuiLayer::SaveIniFile ()
 
 void CImGuiLayer::ApplyStyle (float DpiScale)
 {
-	const float wantedScale = Zoom * DpiScale;
+	const float wantedScale = ScaleOverride > 0.0f ? ScaleOverride : Zoom * DpiScale;
 	const bool bTintChanged = Tint[0] != TintApplied[0] || Tint[1] != TintApplied[1] || Tint[2] != TintApplied[2];
 	if (wantedScale == ScaleApplied && !bTintChanged)
 	{

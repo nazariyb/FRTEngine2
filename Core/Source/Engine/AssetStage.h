@@ -295,6 +295,11 @@ public:
 	[[nodiscard]] assets::AssetCommands_T* GetAssetCommands () const noexcept;
 	[[nodiscard]] assets::VcsStatusTable_T* GetVcsStatusTable () const noexcept;
 	[[nodiscard]] assets::CodeUses_T* GetCodeUses () const noexcept;
+	// Whether this run edits the engine's content too (assets::IsEngineOwnerMode); false without a project's registry.
+	[[nodiscard]] bool IsEngineOwnerMode () const noexcept;
+	// Has the next run of this project edit the engine's content as well: [Assets] EngineWritable=1 in Config's user layer,
+	// which is saved. This run goes on as it is. False: the file could not be written.
+	static bool RequestEngineOwnerMode (config::CConfig& Config);
 #endif
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
