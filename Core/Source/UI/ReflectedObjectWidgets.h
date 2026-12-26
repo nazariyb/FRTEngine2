@@ -105,6 +105,7 @@ struct SReflectedObjectOptions
 FRT_CORE_API void DrawReflectedObject (reflect::IReflectedAccess& Access, const SReflectedObjectOptions& Options = {});
 
 
+#if FRT_WITH_DEV_TOOLS
 // One value that stands for itself: a table's cell, a row of a form that somebody else lays out.
 struct ValueCell_D
 {
@@ -126,6 +127,7 @@ FRT_CORE_API bool DrawReflectedValue (
 	reflect::IReflectedAccess& Access,
 	const ValueCell_D& Cell,
 	const SReflectedObjectOptions& Options = {});
+#endif
 
 // A reference as one line of text, "/Project/Textures/T_Floor.png (frt.Texture)", or "None (frt.Texture)"; its path as
 // References describes it, where there is one.

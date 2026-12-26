@@ -187,6 +187,7 @@ TEST(WindowPresenceTest, ImmersiveModeGivesAnOffScreenWindowTheMonitorsSizeAndBa
 	ExpectNotActivated(window);
 }
 
+#if FRT_WITH_DEV_TOOLS
 TEST(WindowPresenceTest, AMinimizedOffScreenWindowComesBackWithoutBeingActivated)
 {
 	COffScreenWindow test;
@@ -211,7 +212,7 @@ TEST(WindowPresenceTest, AMinimizedOffScreenWindowComesBackWithoutBeingActivated
 	ExpectNotActivated(window);
 }
 
-#if FRT_WITH_DEV_TOOLS
+
 namespace
 {
 // What the Explorer sends with WM_DROPFILES, which DragFinish frees.

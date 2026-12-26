@@ -264,6 +264,7 @@ TEST(ReflectedObjectWidgetsTest, EveryKindDrawsOpenThroughADocumentAndATypedInst
 }
 
 
+#if FRT_WITH_DEV_TOOLS
 namespace
 {
 // Knows one asset by its name.
@@ -536,5 +537,6 @@ TEST(ReflectedObjectWidgetsTest, WhatIsTypedIntoAReferenceIsNotLostWhenTheKeyboa
 	(void)world.Draw("Next");
 	EXPECT_FALSE(world.Documents.HasPending()) << "an empty field clears no reference by itself";
 }
+#endif
 
 #endif

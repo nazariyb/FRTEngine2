@@ -281,6 +281,7 @@ void ReadNumbers (HDataNode Node, double* Out, uint32 Count)
 	return nullptr;
 }
 
+#if FRT_WITH_DEV_TOOLS
 // Of a list or a map its count and what is in it, "2: Burst, Single"; a struct as it is written.
 [[nodiscard]] FString SummarizeComposite (HDataNode Value, EKind Kind)
 {
@@ -301,6 +302,7 @@ void ReadNumbers (HDataNode Node, double* Out, uint32 Count)
 	}
 	return text;
 }
+#endif
 
 [[nodiscard]] ImGuiDataType ToImGuiType (EKind Kind) noexcept
 {
@@ -374,6 +376,7 @@ public:
 		}
 	}
 
+#if FRT_WITH_DEV_TOOLS
 	// Whether it is being edited.
 	bool DrawAlone (const ValueCell_D& Cell)
 	{
@@ -413,6 +416,7 @@ public:
 		}
 		return ImGui::IsItemActive();
 	}
+#endif
 
 private:
 	// A field of a struct, and the path that names it.
@@ -1370,6 +1374,7 @@ private:
 }
 
 
+#if FRT_WITH_DEV_TOOLS
 bool DrawReflectedValue (
 	reflect::IReflectedAccess& Access,
 	const ValueCell_D& Cell,
@@ -1377,6 +1382,7 @@ bool DrawReflectedValue (
 {
 	return CDrawer(Access, Options).DrawAlone(Cell);
 }
+#endif
 
 void DrawReflectedObject (reflect::IReflectedAccess& Access, const SReflectedObjectOptions& Options)
 {

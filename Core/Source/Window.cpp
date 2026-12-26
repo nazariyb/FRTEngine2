@@ -165,6 +165,7 @@ bool CWindow::IsForeground () const
 	return GetForegroundWindow() == hWindow;
 }
 
+#if FRT_WITH_DEV_TOOLS
 void CWindow::BringForward ()
 {
 	const bool bInteractive = Params.Presence == EWindowPresence::Interactive;
@@ -178,6 +179,7 @@ void CWindow::BringForward ()
 		SetForegroundWindow(hWindow);
 	}
 }
+#endif
 
 void CWindow::Maximize ()
 {
