@@ -5,8 +5,8 @@
 //   that makes no sense costs that value alone, and nothing of a hostile file gets through: no number that is none, no path
 //   that leaves its mount, no list without an end;
 // - the file is written when the state changed, at most once in kWriteInterval seconds, and once more at the end; the last
-//   state is the one that stays, also from a worker; a newer editor's file keeps every byte, and so does any file when the
-//   state has no text.
+//   state is the one that stays, also from a worker; a newer editor's file keeps every byte, and so does one that is there and
+//   cannot be read, and any file when the state has no text.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -14,6 +14,8 @@
 #include "Assets/Browsing/EditorAssetState.h"
 
 #if FRT_WITH_DEV_TOOLS
+#include <Windows.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <optional>
@@ -345,6 +347,32 @@ TEST(EditorAssetStateTest, ABrokenFileIsReplacedAndANewerEditorsKeepsEveryByte)
 		9.0f);
 	constexpr FStringView kNewer = "FormatVersion: 2\nBrowser: { Tiles: large }\n";
 	EXPECT_EQ(load(kNewer, 1u), kNewer);
+}
+
+TEST(EditorAssetStateTest, AFileThatIsThereAndCannotBeReadIsNotWrittenOver)
+{
+	const StateFolder_T folder("Зайнятий");
+	std::error_code ec;
+	std::filesystem::create_directories(folder.File.parent_path(), ec);
+	const FString text = EmitEditorAssetState(MakeState());
+	ASSERT_TRUE(platform::WriteFileText(folder.File, text));
+	EditorAssetStateFile_T file;
+	EditorAssetState_D state;
+	{
+		// As a backup or a virus scanner holds it.
+		const HANDLE holder =
+			CreateFileW(folder.File.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		const test::CLogCapture log;
+		state = file.Load(folder.File);
+		EXPECT_EQ(log.GetEntries().size(), 1u);
+		CloseHandle(holder);
+	}
+	EXPECT_EQ(state, EditorAssetState_D {});
+	state.TileSize = 9.0f;
+	file.Update(state, 1.0);
+	file.Flush(state);
+	EXPECT_EQ(ReadText(folder.File), text) << "what the user had is there at the next start";
 }
 
 TEST(EditorAssetStateTest, AStateWithoutATextLeavesTheFileAsItWas)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <mutex>
 #include <span>
+#include <system_error>
 #include <utility>
 
 #include "Assets/Registry/RegistryTypes.h"
@@ -438,7 +439,9 @@ EditorAssetStateFile_T::~EditorAssetStateFile_T () = default;
 EditorAssetState_D EditorAssetStateFile_T::Load (std::filesystem::path Path)
 {
 	EditorAssetStateText_D read;
-	if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path))
+	FString error;
+	std::error_code ec;
+	if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path, &error))
 	{
 		read = ParseEditorAssetState(
 			FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
@@ -446,6 +449,14 @@ EditorAssetState_D EditorAssetStateFile_T::Load (std::filesystem::path Path)
 		{
 			log::Warning("editor", "{}: {}; ignored", FString::FromPath(Path), read.Problem);
 		}
+	}
+	else if (std::filesystem::exists(Path, ec) || ec)
+	{
+		// What it says is still wanted: the next start may read it.
+		log::Warning(
+			"editor", "{}: {}; the asset panels start afresh and remember nothing of this run", FString::FromPath(Path),
+			error);
+		return {};
 	}
 	if (!read.bNewer)
 	{

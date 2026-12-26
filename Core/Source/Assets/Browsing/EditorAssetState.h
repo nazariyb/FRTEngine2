@@ -86,7 +86,7 @@ struct EditorAssetStateText_D
 
 /**
  * The file. It is written when the state changed, at most every kWriteInterval seconds, on a worker, and once more at the end.
- * One that a newer editor wrote is left alone.
+ * One that a newer editor wrote is left alone, and so is one that is there and cannot be read.
  *
  * Main thread only.
  */
