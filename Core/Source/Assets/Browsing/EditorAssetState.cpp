@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -24,6 +25,7 @@ constexpr int64 kFormatVersion = 1;
 // Far more than anyone has, and few enough that a broken file costs nothing.
 constexpr size_t kMaxFolders = 4096u;
 constexpr size_t kMaxRecentTypes = 256u;
+constexpr size_t kMaxPanels = 256u;
 constexpr float kMinStoredTileSize = 1.0f;
 constexpr float kMaxStoredTileSize = 64.0f;
 
@@ -58,6 +60,11 @@ void AddTexts (reflect::CDataTreeBuilder& Builder, FStringView Key, std::span<co
 		Builder.Scalar(text, reflect::EScalarStyle::DoubleQuoted, 0u, 0u);
 	}
 	Builder.End();
+}
+
+[[nodiscard]] FStringView GetPanelName (const RememberedPanel_D& Panel) noexcept
+{
+	return Panel.Name.View();
 }
 
 // "<guid>", or "<guid>:<sub id>".
@@ -200,6 +207,23 @@ const std::vector<SAssetId>* FindRecentAssets (const EditorAssetState_D& State, 
 	return nullptr;
 }
 
+void NotePanel (EditorAssetState_D& State, FStringView Name, bool bOpen)
+{
+	const auto known = std::ranges::lower_bound(State.Panels, Name, {}, &GetPanelName);
+	if (known != State.Panels.end() && known->Name.View() == Name)
+	{
+		known->bOpen = bOpen;
+		return;
+	}
+	State.Panels.insert(known, RememberedPanel_D { FString(Name), bOpen });
+}
+
+bool IsPanelOpen (const EditorAssetState_D& State, FStringView Name, bool bDefault)
+{
+	const auto known = std::ranges::lower_bound(State.Panels, Name, {}, &GetPanelName);
+	return known != State.Panels.end() && known->Name.View() == Name ? known->bOpen : bDefault;
+}
+
 FString EmitEditorAssetState (const EditorAssetState_D& State)
 {
 	reflect::CDataTreeBuilder builder;
@@ -231,10 +255,13 @@ FString EmitEditorAssetState (const EditorAssetState_D& State)
 	AddText(builder, "DecimalSign", FStringView(&State.CsvDecimalSign, 1u));
 	AddBool(builder, "ForExcel", State.bCsvForExcel);
 	builder.End();
-	if (State.OpenPanels.has_value())
+	AddKey(builder, "Panels");
+	builder.BeginMap(0u, 0u);
+	for (const RememberedPanel_D& panel : State.Panels)
 	{
-		AddTexts(builder, "Panels", *State.OpenPanels);
+		AddBool(builder, panel.Name, panel.bOpen);
 	}
+	builder.End();
 	builder.End();
 
 	static constexpr FStringLiteral kRootKeys[] = { "FormatVersion", "Browser", "Recent", "Csv", "Panels" };
@@ -245,6 +272,7 @@ FString EmitEditorAssetState (const EditorAssetState_D& State)
 		{ "Browser", kBrowserKeys },
 		{ "Recent", {}, false, true },
 		{ "Csv", kCsvKeys },
+		{ "Panels", {}, false, true },
 	};
 	reflect::CDataTree tree;
 	FString text;
@@ -377,21 +405,20 @@ EditorAssetStateText_D ParseEditorAssetState (FStringView Text)
 	});
 	reader.ReadFlag(csv, "ForExcel", state.bCsvForExcel);
 
-	if (const reflect::HDataNode panels = reader.Find(root, "Panels"); panels.IsValid())
+	const reflect::HDataNode panels = reader.Find(root, "Panels");
+	if (panels.IsValid() && !panels.IsMap())
 	{
-		if (panels.IsSequence())
+		reader.Ignore("Panels is not a map");
+	}
+	for (uint32 i = 0u; panels.IsMap() && i < panels.GetCount(); ++i)
+	{
+		const std::optional<bool> bOpen = panels.GetValue(i).AsBool();
+		if (!bOpen.has_value() || panels.GetKey(i).IsEmpty() || state.Panels.size() == kMaxPanels)
 		{
-			state.OpenPanels.emplace();
+			reader.Ignore("Panels has an entry that makes no sense");
+			continue;
 		}
-		reader.ReadTexts(panels, "Panels", [&state] (FStringView Panel)
-		{
-			if (Panel.IsEmpty() || state.OpenPanels->size() == kMaxFolders)
-			{
-				return false;
-			}
-			state.OpenPanels->emplace_back(Panel);
-			return true;
-		});
+		NotePanel(state, panels.GetKey(i), *bOpen);
 	}
 	result.Problem = reader.GetProblem();
 	return result;

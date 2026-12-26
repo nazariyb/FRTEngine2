@@ -1,9 +1,5 @@
 #pragma once
 
-#include <span>
-#include <vector>
-
-#include "Containers/String.h"
 #include "Input/KeyScopes.h"
 
 #include "AssetProblemsPanel.h"
@@ -24,6 +20,7 @@ class CEngine;
 
 namespace frt::assets
 {
+struct EditorAssetState_D;
 struct SelectionEntry_D;
 }
 
@@ -57,9 +54,10 @@ public:
 	[[nodiscard]] input::CommandScopeFlags_E GetFocusedScope () const noexcept;
 	// Whether a panel that is not one of these has the focus now: a viewport, a tool of the scene.
 	[[nodiscard]] bool IsOtherPanelFocused () const noexcept { return bOtherFocused; }
-	// The open ones, by the names of the View menu, and opening just these. What is not shown yet is left out of both.
-	[[nodiscard]] std::vector<FString> GetOpenPanels () const;
-	void SetOpenPanels (std::span<const FString> Names);
+	// Opens and closes each as the state says; one that it does not name is left as it is.
+	void Restore (const assets::EditorAssetState_D& State);
+	// Writes down which are open. What the state says of a panel that is not shown here stays.
+	void Remember (assets::EditorAssetState_D& State);
 	/**
 	 * What Enter and a double click do, in every panel: a folder is shown in the browser, a table in the table editor,
 	 * anything else in the inspector. The panel comes to the front. An entry that names nothing any more does nothing.

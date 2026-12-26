@@ -1,5 +1,7 @@
 // What the editor's asset panels remember (Assets/Browsing/EditorAssetState.h). Invariants:
 // - every field comes back from its text, names in any script among them, and the text of what came back is the same;
+// - a panel is as the user left it, one that is new to him as the editor has it, and one that this editor does not know is
+//   written again as it was read;
 // - the recent assets of each picker are the newest first, each once, kMaxRecentAssets of them;
 // - a text that is broken, of a newer editor or of another program gives the defaults with one line that says why; a value
 //   that makes no sense costs that value alone, and nothing of a hostile file gets through: no number that is none, no path
@@ -59,7 +61,7 @@ EditorAssetState_D MakeState ()
 	state.CsvDelimiter = '\t';
 	state.CsvDecimalSign = ',';
 	state.bCsvForExcel = false;
-	state.OpenPanels = std::vector<FString> { "Content Browser", "Inspector" };
+	state.Panels = { { "Content Browser", true }, { "Inspector", false } };
 	return state;
 }
 
@@ -114,10 +116,24 @@ TEST(EditorAssetStateTest, EveryFieldComesBackFromItsText)
 	const EditorAssetStateText_D fresh = ParseEditorAssetState(EmitEditorAssetState({}));
 	EXPECT_TRUE(fresh.Problem.IsEmpty()) << fresh.Problem.CStr();
 	EXPECT_EQ(fresh.State, EditorAssetState_D {});
-	EXPECT_FALSE(fresh.State.OpenPanels.has_value()) << "none that are open is not the same as never asked";
-	EditorAssetState_D closed;
-	closed.OpenPanels.emplace();
-	EXPECT_EQ(ParseEditorAssetState(EmitEditorAssetState(closed)).State, closed);
+}
+
+TEST(EditorAssetStateTest, APanelThatTheFileDoesNotNameComesAsItIsAndOneThatIsNotHereIsKept)
+{
+	EditorAssetStateText_D read = ParseEditorAssetState(
+		"FormatVersion: 1\nPanels: { Inspector: false, Assets: true, 'Of a later editor': true }\n");
+	EXPECT_TRUE(read.Problem.IsEmpty()) << read.Problem.CStr();
+	EXPECT_TRUE(IsPanelOpen(read.State, "Assets", false));
+	EXPECT_FALSE(IsPanelOpen(read.State, "Inspector", true)) << "the user closed it";
+	EXPECT_TRUE(IsPanelOpen(read.State, "Content Browser", true)) << "it came with this version";
+	EXPECT_FALSE(IsPanelOpen(read.State, "Data Browser", false));
+	NotePanel(read.State, "Inspector", true);
+	NotePanel(read.State, "Content Browser", false);
+	const std::vector<RememberedPanel_D> expected = {
+		{ "Assets", true }, { "Content Browser", false }, { "Inspector", true }, { "Of a later editor", true }
+	};
+	EXPECT_EQ(read.State.Panels, expected);
+	EXPECT_EQ(ParseEditorAssetState(EmitEditorAssetState(read.State)).State.Panels, expected);
 }
 
 TEST(EditorAssetStateTest, TheRecentAssetsOfAPickerAreTheNewestFirstAndEachOnce)
@@ -220,6 +236,8 @@ TEST(EditorAssetStateTest, AValueThatMakesNoSenseCostsThatValueAlone)
 		{ "Csv: { DecimalSign: x }", "DecimalSign" },
 		{ "Csv: { ForExcel: 7.5 }", "ForExcel" },
 		{ "Panels: Inspector", "Panels" },
+		{ "Panels: [Inspector]", "Panels" },
+		{ "Panels: { Inspector: ajar }", "Panels" },
 		{ "Shortcuts: { Ctrl+S: format }", "Shortcuts" },
 		{ "Browser: { Colour: red }", "Colour" },
 	};

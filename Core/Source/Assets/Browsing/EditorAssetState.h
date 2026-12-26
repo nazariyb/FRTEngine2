@@ -2,7 +2,6 @@
 
 #include <filesystem>
 #include <memory>
-#include <optional>
 #include <vector>
 
 #include "Core.h"
@@ -39,6 +38,16 @@ struct RecentAssets_D
 };
 
 
+// A panel, by its name in the View menu.
+struct RememberedPanel_D
+{
+	FString Name;
+	bool bOpen = false;
+
+	[[nodiscard]] bool operator== (const RememberedPanel_D&) const = default;
+};
+
+
 struct EditorAssetState_D
 {
 	// ---- the browser ----
@@ -53,8 +62,9 @@ struct EditorAssetState_D
 	char CsvDelimiter = ',';     // ',', ';' or a tab
 	char CsvDecimalSign = '.';   // '.' or ','
 	bool bCsvForExcel = true;    // with a byte order mark, and in the way that Excel reads here
-	// ---- the panels that are open, by the names of the View menu; none given: as they come ----
-	std::optional<std::vector<FString>> OpenPanels;
+	// ---- the panels, open and closed, in the order of their names ----
+	// One that this editor does not have stays, for the editor that has it.
+	std::vector<RememberedPanel_D> Panels;
 
 	[[nodiscard]] bool operator== (const EditorAssetState_D&) const = default;
 };
@@ -66,6 +76,11 @@ FRT_CORE_API void NoteRecentAsset (EditorAssetState_D& State, FStringView Type, 
 [[nodiscard]] FRT_CORE_API const std::vector<SAssetId>* FindRecentAssets (
 	const EditorAssetState_D& State,
 	FStringView Type);
+
+
+FRT_CORE_API void NotePanel (EditorAssetState_D& State, FStringView Name, bool bOpen);
+// bDefault: for a panel that the state says nothing of, one that is new to this user.
+[[nodiscard]] FRT_CORE_API bool IsPanelOpen (const EditorAssetState_D& State, FStringView Name, bool bDefault);
 
 
 // What a file's text says.

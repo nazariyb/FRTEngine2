@@ -145,10 +145,7 @@ bool CEditor::StartUp ()
 	if (paths::HasProject() && !CAutomation::IsScriptedRun(config))
 	{
 		AssetState = AssetStateFile.Load(paths::GetLocalDir() / "Editor" / "AssetEditor.yml");
-		if (AssetState.OpenPanels.has_value())
-		{
-			Panels.SetOpenPanels(*AssetState.OpenPanels);
-		}
+		Panels.Restore(AssetState);
 	}
 	CWindow& window = *Engine.GetWindow();
 	CloseRequested = window.CloseRequestEvent.Add([this] { ExecuteOnceTyped(EEditorCommand::Exit); });
@@ -319,7 +316,7 @@ int CEditor::Run ()
 		Panels.Draw(context);
 		Dialogs.Draw(context);
 		DroppedFiles.Files.clear();
-		AssetState.OpenPanels = Panels.GetOpenPanels();
+		Panels.Remember(AssetState);
 		AssetStateFile.Update(AssetState, ImGui::GetTime());
 
 		// ---- input: routed from what the panels reported ----

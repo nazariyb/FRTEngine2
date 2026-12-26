@@ -1,6 +1,5 @@
 #include "EditorPanels.h"
 
-#include <algorithm>
 #include <optional>
 
 #include "imgui.h"
@@ -8,6 +7,7 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Browsing/EditorAssetState.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
@@ -108,26 +108,14 @@ void EditorPanels_T::DrawViewMenu ()
 	ForEachShown([] (const char* Name, bool& bOpen) { ImGui::MenuItem(Name, nullptr, &bOpen); });
 }
 
-std::vector<FString> EditorPanels_T::GetOpenPanels () const
+void EditorPanels_T::Restore (const assets::EditorAssetState_D& State)
 {
-	std::vector<FString> names;
-	// It only reads here.
-	const_cast<EditorPanels_T*>(this)->ForEachShown([&names] (const char* Name, const bool& bOpen)
-	{
-		if (bOpen)
-		{
-			names.emplace_back(Name);
-		}
-	});
-	return names;
+	ForEachShown([&State] (const char* Name, bool& bOpen) { bOpen = assets::IsPanelOpen(State, Name, bOpen); });
 }
 
-void EditorPanels_T::SetOpenPanels (std::span<const FString> Names)
+void EditorPanels_T::Remember (assets::EditorAssetState_D& State)
 {
-	ForEachShown([Names] (const char* Name, bool& bOpen)
-	{
-		bOpen = std::ranges::find(Names, FString(Name)) != Names.end();
-	});
+	ForEachShown([&State] (const char* Name, const bool& bOpen) { assets::NotePanel(State, Name, bOpen); });
 }
 
 void EditorPanels_T::Execute (EEditorCommand Command, const EditorContext_H& Context)
