@@ -11,13 +11,11 @@
 #include "Assets/Editing/DocumentSet.h"
 #include "UI/DebugTools.h"
 
-#include "AssetProblemsPanel.h"
-#include "AssetsPanel.h"
-#include "DataBrowserPanel.h"
 #include "CursorCapture.h"
 #include "EditorCommands.h"
 #include "EditorInput.h"
 #include "EditorLayout.h"
+#include "EditorPanels.h"
 #include "InspectorPanel.h"
 #include "PlaySession.h"
 #include "ViewportCamera.h"
@@ -118,13 +116,13 @@ public:
 	const CGameModule& GetGameModule () const { return Module; }
 	CDebugTools& GetTools () { return Tools; }
 	// The Assets panel: the registry's search and result list (read-only in M3).
-	CAssetsPanel& GetAssetsPanel () { return AssetsPanel; }
+	CAssetsPanel& GetAssetsPanel () { return Panels.AssetsPanel; }
 	// The Asset problems panel: what `validate` lists, grouped by asset, with its fix-its (M4).
-	CAssetProblemsPanel& GetProblemsPanel () { return ProblemsPanel; }
+	CAssetProblemsPanel& GetProblemsPanel () { return Panels.ProblemsPanel; }
 	// The Data Browser: the registry as a read-only spreadsheet (M5, §12.2).
-	CDataBrowserPanel& GetDataBrowser () { return DataBrowser; }
+	CDataBrowserPanel& GetDataBrowser () { return Panels.DataBrowser; }
 	// The inspector: the selected data asset or table row, edited through its open document (M6, §12.3).
-	CInspectorPanel& GetInspector () { return Inspector; }
+	CInspectorPanel& GetInspector () { return Panels.Inspector; }
 	// The open data documents and their command queue, applied at the start of each frame; their edits load as transient
 	// builds (M6 decision 25, CAssetStage::UpdateTransientBuilds).
 	assets::CDocumentSet& GetDocuments () { return Documents; }
@@ -195,13 +193,10 @@ private:
 
 	CEditorLayout Layout;
 	CDebugTools Tools;
-	CAssetsPanel AssetsPanel;
-	CAssetProblemsPanel ProblemsPanel;
-	CDataBrowserPanel DataBrowser;
-	// The inspector's documents (declared before the inspector, whose accessor reads them, so it goes first).
+	// The inspector's documents (declared before the panels, whose inspector's accessor reads them, so they go first).
 	CEditorDocumentHost DocumentHost;
 	assets::CDocumentSet Documents;
-	CInspectorPanel Inspector;
+	EditorPanels_T Panels;
 	graphics::SRenderExtractOptions Extract;
 	CCursorCapture Capture;
 

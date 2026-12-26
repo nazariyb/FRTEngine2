@@ -29,6 +29,7 @@
 #include "Project/Project.h"
 #include "UI/ImGuiLayer.h"
 
+#include "EditorContext.h"
 #include "EditorSmokeTest.h"
 #include "MainToolbar.h"
 #include "ToolProcess.h"
@@ -70,7 +71,7 @@ CEditor::CEditor (CEngine& InEngine)
 	, Viewports { { EViewportKind::Scene, "Scene" }, { EViewportKind::Game, "Game" } }
 	, DocumentHost(InEngine)
 	, Documents(&DocumentHost)
-	, Inspector(InEngine)
+	, Panels(InEngine)
 {}
 
 CEditor::~CEditor ()
@@ -144,11 +145,8 @@ void CEditor::ShutDown ()
 	{
 		stage->SetDirtyDocumentsHook({});
 	}
-	// Its validation job reads the registry's mounts, rules and providers: done before the registry goes, and first, since
-	// waiting for a running one pumps the pool's completions while everything they may touch still stands.
-	ProblemsPanel.ShutDown();
-	DataBrowser.ShutDown();
-	Inspector.ShutDown();
+	// First, while everything the panels' jobs read still stands.
+	Panels.ShutDown();
 	// A first check-out on the pool uses a VCS provider: waited for before the registry and the providers go.
 	Documents.ShutDown();
 	if (const size_t dirty = Documents.GetDirtyDocuments().size(); dirty != 0u)
@@ -253,10 +251,7 @@ int CEditor::Run ()
 		// Also under a fullscreen viewport: a docked window left out for a frame gives up its
 		// dock node, and the layout would come back rearranged.
 		Tools.Draw(tools);
-		AssetsPanel.Draw(Engine.GetAssetRegistry());
-		ProblemsPanel.Draw(Engine, AssetsPanel);
-		DataBrowser.Draw(Engine);
-		Inspector.Draw(Documents);
+		Panels.Draw(EditorContext_H { Engine, Documents });
 
 		// ---- input: routed from what the panels reported ----
 		HandleShortcuts();
@@ -742,10 +737,7 @@ void CEditor::DrawMainMenu ()
 				FocusRequest = i;
 			}
 		}
-		ImGui::MenuItem(CAssetsPanel::Name, nullptr, &AssetsPanel.bOpen);
-		ImGui::MenuItem(CAssetProblemsPanel::Name, nullptr, &ProblemsPanel.bOpen);
-		ImGui::MenuItem(CDataBrowserPanel::Name, nullptr, &DataBrowser.bOpen);
-		ImGui::MenuItem(CInspectorPanel::Name, nullptr, &Inspector.bOpen);
+		Panels.DrawViewMenu();
 		ImGui::Separator();
 		if (ImGui::MenuItem("Maximize Viewport", shortcut(EEditorCommand::ToggleMaximize), MaximizedViewport >= 0))
 		{
