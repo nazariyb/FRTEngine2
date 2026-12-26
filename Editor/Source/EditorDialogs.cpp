@@ -1,7 +1,12 @@
 #include "EditorDialogs.h"
 
+#include <utility>
 
-// No dialog is drawn yet: what is asked is dropped, and nothing asks.
+#include "Platform/Process.h"
+
+
+// The dialogs of the commands and the picker are not built yet: Open and PickAssetToOpen do nothing, and nothing calls them
+// but the key of "Open an asset".
 namespace frt::editor
 {
 void EditorDialogs_T::Open (assets::SAssetCommand Command)
@@ -11,30 +16,24 @@ void EditorDialogs_T::Open (assets::SAssetCommand Command)
 
 void EditorDialogs_T::PickAssetToOpen () {}
 
-void EditorDialogs_T::Ask (
-	EditorDialog_D Dialog,
-	std::function<void(const EditorDialog_D& Dialog, uint32 Button)> OnAnswer,
-	std::function<void(EditorDialog_D& Dialog)> OnChanged)
+void EditorDialogs_T::Ask (EditorDialog_D Dialog, DialogQueue_T::Answer_T OnAnswer, DialogQueue_T::Change_T OnChanged)
 {
-	(void)Dialog;
-	(void)OnAnswer;
-	(void)OnChanged;
+	Questions.Ask(std::move(Dialog), std::move(OnAnswer), std::move(OnChanged));
 }
 
 void EditorDialogs_T::Answer (DialogAnswer_D NextAnswer)
 {
-	(void)NextAnswer;
-}
-
-bool EditorDialogs_T::IsOpen () const noexcept
-{
-	return false;
+	Questions.Answer(std::move(NextAnswer));
 }
 
 void EditorDialogs_T::Draw (const EditorContext_H& Context)
 {
 	(void)Context;
+	Questions.Draw(platform::IsUnattended());
 }
 
-void EditorDialogs_T::ShutDown () {}
+void EditorDialogs_T::ShutDown ()
+{
+	Questions.Clear();
+}
 }

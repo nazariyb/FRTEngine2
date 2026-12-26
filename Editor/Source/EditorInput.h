@@ -11,6 +11,7 @@
 #include "Containers/String.h"
 #include "Functional/MulticastDelegate.h"
 #include "Input/InputChord.h"
+#include "Input/KeyScopes.h"
 
 #include "EditorCommands.h"
 
@@ -80,6 +81,10 @@ struct SViewportCameraSettings
  * while the editor runs. Problems - unknown names, chords that do not parse - are logged and
  * listed, and never stop the editor: a bad entry is simply skipped.
  *
+ * The files say which keys a command has, the code where it applies (GetCommandScopes): one chord may
+ * run a command of the browser and another one of the viewports, and only two within one scope are a
+ * problem.
+ *
  * Mouse navigation is fixed, as in Unreal; only its settings are configurable.
  */
 class CEditorInput
@@ -103,8 +108,10 @@ public:
 	bool ReloadIfChanged ();
 
 	// ---- commands ----
-	// A chord bound to the command was pressed this frame, with exactly its modifiers.
-	bool WasCommandPressed (EEditorCommand Command, const input::CInputSystem& Input) const;
+	// Those whose chords were pressed this frame, with exactly their modifiers, and reach them (input::FindPressedCommands).
+	[[nodiscard]] std::vector<EEditorCommand> FindPressedCommands (
+		const input::CInputSystem& Input,
+		const input::KeyFocus_D& Focus) const;
 	const std::vector<input::SInputChord>& GetChords (EEditorCommand Command) const;
 	// The first chord, as menus show it ("Ctrl+P"); empty when the command is unbound.
 	const FString& GetShortcutText (EEditorCommand Command) const;
@@ -151,6 +158,7 @@ private:
 
 	std::array<std::vector<input::SInputChord>, static_cast<size_t>(EEditorCommand::Count)> CommandChords;
 	std::array<FString, static_cast<size_t>(EEditorCommand::Count)> ShortcutTexts;
+	std::vector<input::ScopedChord_D> Bindings;   // all of CommandChords, with the commands' scopes
 	std::array<
 		std::array<std::vector<input::KeyCode>, static_cast<size_t>(EViewportKey::Count)>,
 		static_cast<size_t>(EViewportKeySet::Count)> ViewportKeys;

@@ -4,8 +4,10 @@
 #include <cstdio>
 #include <span>
 #include <thread>
+#include <utility>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // ending a field's editing
 
 #include "EnginePaths.h"
 #include "GameInstance.h"
@@ -32,6 +34,7 @@
 #include "Platform/Timestamp.h"
 #include "Project/Project.h"
 #include "UI/ImGuiLayer.h"
+#include "Unicode/DisplayText.h"
 
 #include "EditorContext.h"
 #include "EditorSmokeTest.h"
@@ -76,6 +79,16 @@ CEditor::CEditor (CEngine& InEngine)
 	, DocumentHost(InEngine)
 	, Documents(&DocumentHost)
 	, Panels(InEngine)
+	, Closing(
+		Documents, [this] (EditorDialog_D Dialog, DialogQueue_T::Answer_T OnAnswer, DialogQueue_T::Change_T OnChanged)
+	{
+		Dialogs.Ask(std::move(Dialog), std::move(OnAnswer), std::move(OnChanged));
+	})
+	, CommandLine([this] (EditorDialog_D Dialog, DialogQueue_T::Answer_T OnAnswer)
+	{
+		Dialogs.Ask(std::move(Dialog), std::move(OnAnswer));
+	}, [this] { Closing.CloseNow(); })
+	, AssetStateFile(&InEngine.GetWorkerPool())
 {}
 
 CEditor::~CEditor ()
@@ -126,6 +139,24 @@ bool CEditor::StartUp ()
 		// Scripted runs start from the default layout and leave the user's alone. The layout is
 		// read on the first frame, which has not happened yet.
 		Engine.GetUi()->DisableIniFile();
+		// In percent; without it the monitor's scale and the zoom count, as for a person.
+		Engine.GetUi()->SetScaleOverride(config.Get("Editor", "SmokeTestScale", 0.0f) / 100.0f);
+	}
+	if (paths::HasProject() && !CAutomation::IsScriptedRun(config))
+	{
+		AssetState = AssetStateFile.Load(paths::GetLocalDir() / "Editor" / "AssetEditor.yml");
+		if (AssetState.OpenPanels.has_value())
+		{
+			Panels.SetOpenPanels(*AssetState.OpenPanels);
+		}
+	}
+	CWindow& window = *Engine.GetWindow();
+	CloseRequested = window.CloseRequestEvent.Add([this] { ExecuteOnceTyped(EEditorCommand::Exit); });
+	if constexpr (ContentBrowserPanel_T::kbShown)
+	{
+		window.AcceptDroppedFiles();
+		FilesDropped =
+			window.PostDropFilesEvent.Add([this] (const DroppedFiles_D& Dropped) { DroppedFiles = Dropped; });
 	}
 
 	// Shipped bindings, then the user's overrides - a scripted run's own, so that it neither
@@ -150,11 +181,15 @@ void CEditor::ShutDown ()
 	{
 		stage->SetDirtyDocumentsHook({});
 	}
+	CWindow& window = *Engine.GetWindow();
+	window.CloseRequestEvent.Remove(CloseRequested);
+	window.PostDropFilesEvent.Remove(FilesDropped);
+	AssetStateFile.Flush(AssetState);
 	// First, while everything the panels' jobs read still stands.
 	Dialogs.ShutDown();
 	Panels.ShutDown();
 	// The commands write what the documents and the selection hold.
-	Engine.GetWindow()->PostGainFocusEvent.Remove(FocusGained);
+	window.PostGainFocusEvent.Remove(FocusGained);
 	if (CAssetStage* stage = Engine.GetAssetStage())
 	{
 		stage->StopAssetCommands();
@@ -166,7 +201,7 @@ void CEditor::ShutDown ()
 		std::printf("[editor] %u document(s) had unsaved edits; they were not saved\n", static_cast<unsigned>(dirty));
 	}
 	graphics::CRenderer& renderer = *Engine.GetRenderer();
-	Capture.Release(*Engine.GetWindow());
+	Capture.Release(window);
 	renderer.FlushCommandQueue();
 	Play.End();
 	for (CViewportPanel& viewport : Viewports)
@@ -209,7 +244,9 @@ void CEditor::StartAssetCommands ()
 
 EditorContext_H CEditor::MakeContext ()
 {
-	EditorContext_H context { Engine, Panels, Dialogs, Selection, Documents, FocusedDocument };
+	EditorContext_H context {
+		Engine, Panels, Dialogs, Selection, Documents, FocusedDocument, AssetState, CommandLine
+	};
 	if (const assets::CAssetRegistry* registry = Engine.GetAssetRegistry())
 	{
 		context.View = registry->Acquire();
@@ -218,6 +255,7 @@ EditorContext_H CEditor::MakeContext ()
 	context.Commands = stage.GetAssetCommands();
 	context.VcsStatus = stage.GetVcsStatusTable();
 	context.CodeUses = stage.GetCodeUses();
+	context.DroppedFiles = DroppedFiles.Files.empty() ? nullptr : &DroppedFiles;
 	return context;
 }
 
@@ -262,34 +300,7 @@ int CEditor::Run ()
 		// Submitted under a fullscreen viewport too - ImGui applies a bar's inset a frame late,
 		// so a bar that comes back would cover the dock space's top row for a frame.
 		DrawMainMenu();
-		{
-			SToolbarState toolbar;
-			toolbar.bPlaying = Play.IsPlaying();
-			toolbar.bPaused = Play.IsPlaying() ? Play.IsPaused() : bStartPaused;
-			if (const CWorldScene* playWorld = Play.GetWorld())
-			{
-				toolbar.PlaySeconds = playWorld->Clock.TotalSeconds;
-				toolbar.PlayFrames = playWorld->Clock.SimulatedFrames;
-			}
-			toolbar.bCanPlay = Module.IsLoaded();
-			if (!Notice.IsEmpty() && ImGui::GetTime() - NoticeTime < NoticeSeconds)
-			{
-				toolbar.Message = Notice;
-				toolbar.bMessageIsError = bNoticeIsError;
-			}
-			else if (!GameProblem.IsEmpty())
-			{
-				toolbar.Message = GameProblem;
-				toolbar.bMessageIsError = true;
-			}
-			toolbar.PlayShortcut = Input.GetShortcutText(EEditorCommand::TogglePlay);
-			toolbar.PauseShortcut = Input.GetShortcutText(EEditorCommand::TogglePause);
-			toolbar.StepShortcut = Input.GetShortcutText(EEditorCommand::Step);
-			if (const std::optional<EEditorCommand> command = DrawMainToolbar(toolbar))
-			{
-				Execute(*command);
-			}
-		}
+		DrawToolbar();
 		if (Layout.Draw())
 		{
 			FocusRequest = SceneIndex;   // a fresh layout opens on the Scene view
@@ -307,6 +318,9 @@ int CEditor::Run ()
 		const EditorContext_H context = MakeContext();
 		Panels.Draw(context);
 		Dialogs.Draw(context);
+		DroppedFiles.Files.clear();
+		AssetState.OpenPanels = Panels.GetOpenPanels();
+		AssetStateFile.Update(AssetState, ImGui::GetTime());
 
 		// ---- input: routed from what the panels reported ----
 		HandleShortcuts();
@@ -342,6 +356,18 @@ int CEditor::Run ()
 void CEditor::Execute (EEditorCommand Command, EViewportTarget Viewport)
 {
 	Commands.push_back({ Command, static_cast<EViewportTarget>(ResolveViewport(Viewport)) });
+}
+
+void CEditor::ExecuteOnceTyped (EEditorCommand Command)
+{
+	if (!ImGui::GetIO().WantTextInput)
+	{
+		Execute(Command);
+		return;
+	}
+	// The field ends its editing when it is drawn next, as if the focus had gone elsewhere, and its panel makes the edit then.
+	ImGui::ClearActiveID();
+	Held.push_back(Command);
 }
 
 void CEditor::FocusViewport (EViewportTarget Viewport)
@@ -448,7 +474,9 @@ void CEditor::ApplyCommands ()
 	// The inspector's edits and its Save, Revert, Undo and Redo (SAssetCommand, M6 decision 44): at frame start too, so no
 	// tree changes while a panel draws from it. Then what they changed loads (decision 25): a document's edits as a transient
 	// build of its working copy, swapped into the loaded asset in a later Pump.
+	NoteEditsWhilePlaying();
 	(void)Documents.ApplyPending();
+	UpdateClosing();
 	if (!ImGui::IsAnyItemActive())
 	{
 		Documents.EndLostInteraction();
@@ -553,11 +581,118 @@ void CEditor::ApplyCommand (const SEditorCommand& Command)
 		}
 		case EEditorCommand::Exit:
 		{
-			Engine.RequestQuit(0);
+			RequestClosing(ClosingKind_E::Exit);
+			break;
+		}
+		case EEditorCommand::SwitchProject:
+		{
+			RequestClosing(ClosingKind_E::SwitchProject);
+			break;
+		}
+		case EEditorCommand::Undo:
+		case EEditorCommand::Redo:
+		{
+			if (assets::AssetCommands_T* commands = Engine.GetAssetStage()->GetAssetCommands())
+			{
+				Command.Id == EEditorCommand::Undo ? commands->Undo() : commands->Redo();
+			}
+			break;
+		}
+		case EEditorCommand::Save:
+		{
+			Save();
+			break;
+		}
+		case EEditorCommand::SaveAll:
+		{
+			SaveAll();
+			break;
+		}
+		case EEditorCommand::OpenAsset:
+		{
+			Dialogs.PickAssetToOpen();
 			break;
 		}
 		default: Panels.Execute(Command.Id, MakeContext()); break;
 	}
+}
+
+void CEditor::Save ()
+{
+	const assets::CDataDocument* const document = Documents.Find(FocusedDocument);
+	assets::AssetCommands_T* const commands = Engine.GetAssetStage()->GetAssetCommands();
+	// Behind an edit that waits, whether there is something to save is known only when the save's turn comes.
+	if (commands == nullptr || document == nullptr
+		|| (!document->IsDirty() && !Documents.HasPending(document->GetId())))
+	{
+		return;
+	}
+	assets::SAssetCommand save;
+	save.Kind = assets::AssetCommandKind_E::Save;
+	save.Items.push_back({ .Asset = document->GetId() });
+	commands->Submit(std::move(save));
+}
+
+void CEditor::SaveAll ()
+{
+	assets::AssetCommands_T* const commands = Engine.GetAssetStage()->GetAssetCommands();
+	if (commands != nullptr && (Documents.HasPending() || !Documents.GetDirtyDocuments().empty()))
+	{
+		assets::SAssetCommand save;
+		save.Kind = assets::AssetCommandKind_E::Save;
+		commands->Submit(std::move(save));
+	}
+}
+
+void CEditor::RequestClosing (ClosingKind_E Kind)
+{
+	Closing.Request(Kind, !CAutomation::IsScriptedRun(Engine.GetConfig()) || Dialogs.HasAnswer());
+}
+
+void CEditor::UpdateClosing ()
+{
+	const ClosingKind_E now = Closing.Update(Engine.GetAssetStage()->GetAssetCommands());
+	if (now == ClosingKind_E::None)
+	{
+		return;
+	}
+	if (now == ClosingKind_E::SwitchProject)
+	{
+		if (CAutomation::IsScriptedRun(Engine.GetConfig()))
+		{
+			log::Info("editor", "a scripted run starts no project manager");
+		}
+		else if (!StartDetached(platform::GetExecutablePath(), "-ProjectManager", paths::GetEngineDir()))
+		{
+			PostNotice("Cannot start the project manager", true);
+			return;
+		}
+	}
+	Engine.RequestQuit(0);
+}
+
+void CEditor::EditEngineContent ()
+{
+	if (CAssetStage::RequestEngineOwnerMode(Engine.GetConfig()))
+	{
+		PostNotice("Editing the engine's content applies after a restart", false);
+	}
+	else
+	{
+		PostNotice(FString::Format("Cannot write {}", FString::FromPath(Engine.GetConfig().GetUserLayerPath())), true);
+	}
+}
+
+void CEditor::NoteEditsWhilePlaying ()
+{
+	const assets::AssetCommands_T* const commands = Engine.GetAssetStage()->GetAssetCommands();
+	if (!Play.IsPlaying() || bPlayNoteShown || commands == nullptr
+		|| (!Documents.HasPending() && commands->GetStatus().Ticket <= PlayTicket))
+	{
+		return;
+	}
+	bPlayNoteShown = true;
+	PostNotice("Asset edits are kept when you stop. World changes are not.", false);
 }
 
 void CEditor::ForgetClosedViewports ()
@@ -720,6 +855,9 @@ void CEditor::StartPlay ()
 		return;
 	}
 	bStartPaused = false;
+	const assets::AssetCommands_T* const commands = Engine.GetAssetStage()->GetAssetCommands();
+	PlayTicket = commands != nullptr ? commands->GetStatus().Ticket : 0u;
+	bPlayNoteShown = false;
 	// Another world: no history carries over.
 	Engine.GetRenderer()->ResetAccumulation();
 	Engine.GetUi()->SetTint(PlayTint[0], PlayTint[1], PlayTint[2]);
@@ -751,6 +889,100 @@ void CEditor::StopPlay ()
 	Engine.GetUi()->SetTint(1.0f, 1.0f, 1.0f);
 }
 
+void CEditor::DrawFileMenu ()
+{
+	const auto shortcut = [this] (EEditorCommand Command) { return Input.GetShortcutText(Command).CStr(); };
+	// FRT.bat open: the project's solution, in whatever opens .sln files - generated first if
+	// there is none yet.
+	if (ImGui::MenuItem("Open Solution", nullptr, false, paths::HasProject()))
+	{
+		if (!StartEngineTool("open --project=" + QuoteArgument(paths::GetProject().File)))
+		{
+			PostNotice("Cannot run the engine's FRT.bat", true);
+		}
+	}
+	// The project manager, in a new editor; this one closes.
+	if (ImGui::MenuItem("Switch Project...", shortcut(EEditorCommand::SwitchProject)))
+	{
+		ExecuteOnceTyped(EEditorCommand::SwitchProject);
+	}
+	if (Engine.GetAssetRegistry() != nullptr && !Engine.GetAssetStage()->IsEngineOwnerMode())
+	{
+		// Asked for in this run or before it, by a file that something else kept from working.
+		const bool bAsked = Engine.GetConfig().Get("Assets", "EngineWritable", false);
+		if (ImGui::MenuItem("Edit engine content", bAsked ? "after a restart" : nullptr, bAsked, !bAsked))
+		{
+			EditEngineContent();
+		}
+		ImGui::SetItemTooltip("The engine's own assets are read-only for a project; this lets it change them.");
+	}
+	ImGui::Separator();
+	// Alt+F4 is the window's own, whatever is bound.
+	if (ImGui::MenuItem("Exit", *shortcut(EEditorCommand::Exit) ? shortcut(EEditorCommand::Exit) : "Alt+F4"))
+	{
+		ExecuteOnceTyped(EEditorCommand::Exit);
+	}
+}
+
+void CEditor::DrawEditMenu ()
+{
+	const assets::AssetCommands_T* const commands = Engine.GetAssetStage()->GetAssetCommands();
+	// "Undo Set Damage in Weapons.frt"; the entry's id does not follow its text.
+	const auto drawEntry = [this] (const char* Verb, const FString& What, bool bEnabled, EEditorCommand Command)
+	{
+		const FString label =
+			What.IsEmpty() ? FString::Format("{0}###{0}", Verb) : FString::Format("{0} {1}###{0}", Verb, What);
+		if (ImGui::MenuItem(label.CStr(), Input.GetShortcutText(Command).CStr(), false, bEnabled))
+		{
+			ExecuteOnceTyped(Command);
+		}
+	};
+	const FString undo = commands != nullptr ? commands->DescribeUndo() : FString();
+	const FString redo = commands != nullptr ? commands->DescribeRedo() : FString();
+	drawEntry("Undo", undo, !undo.IsEmpty(), EEditorCommand::Undo);
+	drawEntry("Redo", redo, !redo.IsEmpty(), EEditorCommand::Redo);
+	ImGui::Separator();
+	const assets::CDataDocument* const document = Documents.Find(FocusedDocument);
+	drawEntry(
+		"Save",
+		document != nullptr ? unicode::ToDisplayText(assets::GetMountPathLeaf(document->GetMountPath())) : FString(),
+		document != nullptr && document->IsDirty() && !document->IsReadOnly(), EEditorCommand::Save);
+	drawEntry("Save all", {}, !Documents.GetDirtyDocuments().empty(), EEditorCommand::SaveAll);
+}
+
+void CEditor::DrawToolbar ()
+{
+	SToolbarState toolbar;
+	toolbar.bPlaying = Play.IsPlaying();
+	toolbar.bPaused = Play.IsPlaying() ? Play.IsPaused() : bStartPaused;
+	if (const CWorldScene* playWorld = Play.GetWorld())
+	{
+		toolbar.PlaySeconds = playWorld->Clock.TotalSeconds;
+		toolbar.PlayFrames = playWorld->Clock.SimulatedFrames;
+	}
+	toolbar.bCanPlay = Module.IsLoaded();
+	if (!Notice.IsEmpty() && ImGui::GetTime() - NoticeTime < NoticeSeconds)
+	{
+		toolbar.Message = Notice;
+		toolbar.bMessageIsError = bNoticeIsError;
+	}
+	else if (!GameProblem.IsEmpty())
+	{
+		toolbar.Message = GameProblem;
+		toolbar.bMessageIsError = true;
+	}
+	toolbar.PlayShortcut = Input.GetShortcutText(EEditorCommand::TogglePlay);
+	toolbar.PauseShortcut = Input.GetShortcutText(EEditorCommand::TogglePause);
+	toolbar.StepShortcut = Input.GetShortcutText(EEditorCommand::Step);
+	assets::AssetCommands_T* const commands = Engine.GetAssetStage()->GetAssetCommands();
+	CommandLine.Update(commands, Closing.IsFinishing(), ImGui::GetTime());
+	const auto drawLine = [this, commands] (float Width) { CommandLine.Draw(commands, Width); };
+	if (const std::optional<EEditorCommand> command = DrawMainToolbar(toolbar, drawLine))
+	{
+		Execute(*command);
+	}
+}
+
 void CEditor::DrawMainMenu ()
 {
 	if (!ImGui::BeginMainMenuBar())
@@ -760,37 +992,12 @@ void CEditor::DrawMainMenu ()
 	const auto shortcut = [this] (EEditorCommand Command) { return Input.GetShortcutText(Command).CStr(); };
 	if (ImGui::BeginMenu("File"))
 	{
-		// FRT.bat open: the project's solution, in whatever opens .sln files - generated first if
-		// there is none yet.
-		if (ImGui::MenuItem("Open Solution", nullptr, false, paths::HasProject()))
-		{
-			if (!StartEngineTool("open --project=" + QuoteArgument(paths::GetProject().File)))
-			{
-				PostNotice("Cannot run the engine's FRT.bat", true);
-			}
-		}
-		// The project manager, in a new editor; this one closes.
-		if (ImGui::MenuItem("Switch Project..."))
-		{
-			if (StartDetached(platform::GetExecutablePath(), "-ProjectManager", paths::GetEngineDir()))
-			{
-				Execute(EEditorCommand::Exit);
-			}
-			else
-			{
-				PostNotice("Cannot start the project manager", true);
-			}
-		}
-		ImGui::Separator();
-		// Alt+F4 is the window's own, whatever is bound.
-		if (ImGui::MenuItem("Exit", *shortcut(EEditorCommand::Exit) ? shortcut(EEditorCommand::Exit) : "Alt+F4"))
-		{
-			Execute(EEditorCommand::Exit);
-		}
+		DrawFileMenu();
 		ImGui::EndMenu();
 	}
 	if (ImGui::BeginMenu("Edit"))
 	{
+		DrawEditMenu();
 		ImGui::EndMenu();
 	}
 	if (ImGui::BeginMenu("View"))
@@ -884,23 +1091,47 @@ void CEditor::DrawViewports ()
 	FocusRequest = -1;
 }
 
+input::KeyFocus_D CEditor::FindKeyFocus ()
+{
+	using enum input::CommandScopeFlags_E;
+	// A viewport is a panel like the others; the menu bar, the toolbar and a dialog leave the keys where they were.
+	if (Viewports[SceneIndex].GetFrame().bFocused || Viewports[GameIndex].GetFrame().bFocused)
+	{
+		KeyScope = Viewport;
+	}
+	else if (Panels.IsOtherPanelFocused())
+	{
+		KeyScope = None;
+	}
+	else if (const input::CommandScopeFlags_E scope = Panels.GetFocusedScope(); scope != None)
+	{
+		KeyScope = scope;
+	}
+	input::KeyFocus_D focus;
+	focus.Scope = KeyScope;
+	// While the Scene camera navigates, the keys move it (Unreal swallows them while its camera flies). A button held in
+	// the Game view is the game's input, not a navigation: Stop and Pause must still work then.
+	const bool bTaken = Dialogs.IsOpen() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)
+		|| ImGui::GetDragDropPayload() != nullptr || Viewports[SceneIndex].GetFrame().bNavigating || Capture.IsActive();
+	// The key that closed a menu or a dialog has done its work, though nothing is open any more.
+	const bool bWasTaken = std::exchange(bKeysTaken, bTaken);
+	focus.bTaken = bTaken || bWasTaken;
+	focus.bTextField = ImGui::GetIO().WantTextInput;
+	return focus;
+}
+
 void CEditor::HandleShortcuts ()
 {
-	// Typing belongs to the text field; while the Scene camera navigates, the keys move it
-	// (Unreal swallows them while its camera flies). A button held in the Game view is the
-	// game's input, not a navigation: Stop and Pause must still work then.
-	if (ImGui::GetIO().WantTextInput || Viewports[SceneIndex].GetFrame().bNavigating || Capture.IsActive())
+	// The panels were drawn since these were given: the fields have handed over what was typed.
+	for (const EEditorCommand command : std::exchange(Held, {}))
 	{
-		return;
+		Execute(command);
 	}
-	const input::CInputSystem& device = Engine.GetInput();
-	for (uint8 i = 0u; i < static_cast<uint8>(EEditorCommand::Count); ++i)
+	for (const EEditorCommand command : Input.FindPressedCommands(Engine.GetInput(), FindKeyFocus()))
 	{
-		const EEditorCommand command = static_cast<EEditorCommand>(i);
-		if (Input.WasCommandPressed(command, device))
-		{
-			Execute(command);
-		}
+		const bool bNeedsTyped = command == EEditorCommand::Save || command == EEditorCommand::SaveAll
+			|| command == EEditorCommand::Exit || command == EEditorCommand::SwitchProject;
+		bNeedsTyped ? ExecuteOnceTyped(command) : Execute(command);
 	}
 }
 

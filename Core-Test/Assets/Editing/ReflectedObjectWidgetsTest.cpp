@@ -5,6 +5,10 @@
 // document accessor (editable) and through a typed instance (read-only), frame after frame, with ImGui's own checks of
 // its stacks at every frame's end, and drawing alone asks for no edit. Headless builds have no ImGui: the test is not
 // compiled there. Types are registered per test (CScopedTestTypes); one document under a non-ASCII scratch tree.
+//
+// One value alone (DrawReflectedValue), for a table's cell: every field draws without asking for an edit; what is typed is one
+// edit, at Enter and also when something else takes the keyboard before; a list or a map stands as one line. A reference's cell
+// (UI/Assets/ReferenceCell.h) takes what its text names, clears it by "None", and says what is wrong with any other text.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -16,6 +20,7 @@
 #include "TestCommon.h"
 #include "Assets/Meta/AssetWriterTestUtils.h"
 #include "Reflect/ScopedTestTypes.h"
+#include "UI/ImGuiTestUtils.h"
 
 #include "Assets/AssetRef.h"
 #include "Assets/Editing/DataDocument.h"
@@ -26,7 +31,9 @@
 #include "Math/Math.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/ReflectedAccess.h"
+#include "Memory/MemoryPool.h"
 #include "Reflect/TypeRegistry.h"
+#include "UI/Assets/ReferenceCell.h"
 #include "UI/ReflectedObjectWidgets.h"
 
 using namespace frt;
@@ -152,41 +159,6 @@ constexpr FStringLiteral EverythingGuid = "5e1a7a3b9c0f42d68e1a2b3c4d5e6f73";
 constexpr FStringLiteral EverythingPath = "/Project/Віджети/Усе.frt";
 
 
-// An ImGui context of the test's own with its font atlas built (no renderer: draw data is made and dropped), current
-// while it lives.
-class CImGuiFrames
-{
-public:
-	CImGuiFrames ()
-		: Previous(ImGui::GetCurrentContext())
-		, Context(ImGui::CreateContext())
-	{
-		ImGui::SetCurrentContext(Context);
-		ImGuiIO& io = ImGui::GetIO();
-		io.DisplaySize = ImVec2(1280.0f, 900.0f);
-		io.DeltaTime = 1.0f / 60.0f;
-		io.IniFilename = nullptr;
-		unsigned char* pixels = nullptr;
-		int width = 0;
-		int height = 0;
-		io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-	}
-
-	~CImGuiFrames ()
-	{
-		ImGui::DestroyContext(Context);
-		ImGui::SetCurrentContext(Previous);
-	}
-
-	CImGuiFrames (const CImGuiFrames&) = delete;
-	CImGuiFrames& operator= (const CImGuiFrames&) = delete;
-
-private:
-	ImGuiContext* Previous = nullptr;
-	ImGuiContext* Context = nullptr;
-};
-
-
 class CHost final : public IDataDocumentHost
 {
 public:
@@ -209,6 +181,11 @@ public:
 	{
 		OutError = "no registry in this test";
 		return false;
+	}
+
+	[[nodiscard]] virtual bool DrawCell (const ui::ReferenceCell_D& Cell, SArchiveRef& Out) const override
+	{
+		return ui::DrawReferenceCell(*this, {}, Cell, Out);
 	}
 };
 }
@@ -246,7 +223,7 @@ TEST(ReflectedObjectWidgetsTest, EveryKindDrawsOpenThroughADocumentAndATypedInst
 	reflect::CTypedInstanceAccess typed(everything, &instance);
 	ASSERT_TRUE(typed.IsReadOnly());
 
-	CImGuiFrames frames;
+	test::ImGuiFrames_T frames;
 	CNoReferences references;
 	const SDiagnostic problems[] = {
 		SDiagnostic {
@@ -279,6 +256,210 @@ TEST(ReflectedObjectWidgetsTest, EveryKindDrawsOpenThroughADocumentAndATypedInst
 	}
 	EXPECT_FALSE(documents.HasPending()) << "drawing asks for no edit";
 	EXPECT_FALSE(document->IsDirty());
+}
+
+
+namespace
+{
+// Knows one asset by its name.
+class OneReference_T final : public ui::IReferenceTextResolver
+{
+public:
+	virtual bool Resolve (
+		FStringView Text,
+		reflect::TypeId Target,
+		bool bRow,
+		SArchiveRef& Out,
+		FString& OutError) const override
+	{
+		LastTarget = Target;
+		if (bRow || Text != FStringView("/Project/Інше.frt"))
+		{
+			OutError = FString::Format("no such asset: {}", Text);
+			return false;
+		}
+		Out.Id.Guid = SGuid::Parse(EverythingGuid).value_or(SGuid {});
+		Out.Path = "/Project/Старе.frt";
+		return true;
+	}
+
+	[[nodiscard]] virtual FString Describe (const SArchiveRef& Ref) const override
+	{
+		return Ref.Id.Guid == SGuid::Parse(EverythingGuid) ? FString("/Project/Інше.frt") : FString();
+	}
+
+	[[nodiscard]] virtual bool DrawCell (const ui::ReferenceCell_D& Cell, SArchiveRef& Out) const override
+	{
+		return ui::DrawReferenceCell(*this, {}, Cell, Out);
+	}
+
+	mutable reflect::TypeId LastTarget = reflect::InvalidTypeId;
+};
+
+
+struct PrimaryPool_T
+{
+	PrimaryPool_T ()
+		: Pool(64ull * 1024ull * 1024ull)
+	{
+		Pool.MakeThisPrimaryInstance();
+	}
+
+	memory::CMemoryPool Pool;
+};
+
+
+// An open document, and a window in which one value of it is drawn.
+struct ValueWorld_T
+{
+	explicit ValueWorld_T (FStringView Name, FStringView Text)
+		: Types({ test::TypeDescOf<widgettest::SEverything>(), test::TypeDescOf<widgettest::SLootRow>() })
+		, Tree(Name)
+		, Host(Tree)
+		, Documents(&Host)
+	{
+		const SAssetId id { SGuid::Parse(EverythingGuid).value_or(SGuid {}), 0u };
+		Tree.Write(EverythingPath, FString::Format("$type: WidgetTest.Everything\n{}", Text));
+		Tree.Write(FString::Format("{}.meta", EverythingPath), test::meta::MakeMetaText(id.Guid));
+		SDiagnostic problem;
+		CDataDocument* const document = Documents.Open(id, EverythingPath, &problem);
+		EXPECT_NE(document, nullptr) << problem.Message.CStr();
+		if (document != nullptr)
+		{
+			Access.emplace(Documents, id, document->GetObjectType());
+		}
+	}
+
+	// A frame with the value at Path; its text as it is drawn.
+	FString Draw (FStringView Path, bool bFocus = false)
+	{
+		FString text;
+		Frames.Run([&]
+		{
+			ImGui::SetNextWindowSize(ImVec2(600.0f, 200.0f));
+			ImGui::Begin("Клітинка");
+			ImGui::LogToBuffer();
+			ui::SReflectedObjectOptions options;
+			options.References = &References;
+			ImGui::PushID("cell");
+			bEditing = ui::DrawReflectedValue(*Access, { Path, bFocus }, options);
+			ImGui::PopID();
+			text = FString(FStringView(GImGui->LogBuffer.c_str()).TrimStartAndEnd());
+			ImGui::LogFinish();
+			ImGui::End();
+		});
+		return text;
+	}
+
+	// The value at Path as the document has it, once it took what waits for it.
+	FString Read (FStringView Path)
+	{
+		(void)Documents.ApplyPending();
+		return ui::FormatReflectedValue(Access->Read(Path));
+	}
+
+	// Goes to the field of the value at Path and types Text into it.
+	void Type (FStringView Path, const char* Text)
+	{
+		(void)Draw(Path, true);
+		(void)Draw(Path);
+		ImGui::GetIO().AddInputCharactersUTF8(Text);
+		(void)Draw(Path);
+	}
+
+	void Press (FStringView Path, ImGuiKey Key)
+	{
+		ImGui::GetIO().AddKeyEvent(Key, true);
+		(void)Draw(Path);
+		ImGui::GetIO().AddKeyEvent(Key, false);
+		(void)Draw(Path);
+	}
+
+	PrimaryPool_T Memory;
+	test::CScopedTestTypes Types;
+	test::meta::CWriterTree Tree;
+	CHost Host;
+	CDocumentSet Documents;
+	std::optional<CDocumentAccess> Access;
+	test::ImGuiFrames_T Frames;
+	OneReference_T References;
+	bool bEditing = false;
+};
+}
+
+
+TEST(ReflectedObjectWidgetsTest, EveryValueIsDrawnAloneAndAListOrAMapAsOneLine)
+{
+	ValueWorld_T world(
+		"Клітинки",
+		"Inner: { Level: 4 }\nAmmo: [1, 2, 3]\nModes:\n  Burst: { Rate: 9 }\n  Single: { Rate: 1 }\nTags: { heavy: 1 }\n");
+	ASSERT_TRUE(world.Access.has_value());
+	std::vector<FString> paths;
+	(void)world.Access->ForEachField(
+		"", [&paths] (const reflect::SReflectedField& Field) { paths.push_back(Field.Path); });
+	ASSERT_GT(paths.size(), 20u);
+	for (const FString& path : paths)
+	{
+		SCOPED_TRACE(path.CStr());
+		(void)world.Draw(path);
+		EXPECT_FALSE(world.Draw(path).IsEmpty());
+		EXPECT_FALSE(world.bEditing);
+	}
+	EXPECT_EQ(world.Draw("Ammo"), "3: 1, 2, 3");
+	EXPECT_EQ(world.Draw("Modes"), "2: Burst, Single");
+	EXPECT_EQ(world.Draw("Tags"), "1: heavy");
+	EXPECT_EQ(world.Draw("Inner"), "{ Level: 4 }");
+	EXPECT_TRUE(world.Draw("Next").View().StartsWith("None (WidgetTest.Everything)"));
+	EXPECT_TRUE(world.Draw("Loot").View().StartsWith("None (WidgetTest.LootRow row)"));
+	EXPECT_EQ(world.Draw("Nothing"), "?");
+	EXPECT_FALSE(world.Documents.HasPending()) << "drawing asks for no edit";
+}
+
+TEST(ReflectedObjectWidgetsTest, WhatIsTypedIntoAValueIsOneEditAtEnterAndWhenTheKeyboardIsTakenAway)
+{
+	ValueWorld_T world("Набір", "Big: 7\nCharge: 5\n");
+	ASSERT_TRUE(world.Access.has_value());
+	world.Type("Big", "18");
+	EXPECT_TRUE(world.bEditing);
+	EXPECT_FALSE(world.Documents.HasPending()) << "it is typed, not given";
+	world.Press("Big", ImGuiKey_Enter);
+	EXPECT_FALSE(world.bEditing);
+	EXPECT_EQ(world.Read("Big"), "18");
+
+	// Past the tick of an optional.
+	world.Type("Charge", "26");
+	EXPECT_FALSE(world.Documents.HasPending());
+	ImGui::ClearActiveID();   // as before a save, or by a click into another panel
+	(void)world.Draw("Charge");
+	EXPECT_EQ(world.Read("Charge"), "26");
+
+	world.Type("Big", "34");
+	world.Press("Big", ImGuiKey_Escape);
+	EXPECT_FALSE(world.Documents.HasPending()) << "Esc gives it up";
+	EXPECT_EQ(world.Read("Big"), "18");
+}
+
+TEST(ReflectedObjectWidgetsTest, AReferencesCellTakesWhatItsTextNamesAndSaysWhatIsWrongWithAnyOther)
+{
+	ValueWorld_T world("Посилання", "Next: ~\n");
+	ASSERT_TRUE(world.Access.has_value());
+	world.Type("Next", "/Project/Нема.frt");
+	world.Press("Next", ImGuiKey_Enter);
+	EXPECT_FALSE(world.Documents.HasPending());
+	EXPECT_EQ(world.References.LastTarget, test::CScopedTestTypes::Find<widgettest::SEverything>());
+	EXPECT_TRUE(world.Draw("Next").View().Contains("no such asset: /Project/Нема.frt"));
+
+	world.Type("Next", " /Project/Інше.frt ");
+	world.Press("Next", ImGuiKey_Enter);
+	const FString value = world.Read("Next");
+	EXPECT_TRUE(value.View().Contains(EverythingGuid)) << value.CStr();
+	const FString drawn = world.Draw("Next");
+	EXPECT_TRUE(drawn.View().StartsWith("/Project/Інше.frt (WidgetTest.Everything)")) << "the path of today";
+	EXPECT_FALSE(drawn.View().Contains("no such asset")) << drawn.CStr();
+
+	world.Type("Next", "None");
+	world.Press("Next", ImGuiKey_Enter);
+	EXPECT_EQ(world.Read("Next"), "~");
 }
 
 #endif

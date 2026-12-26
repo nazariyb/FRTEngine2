@@ -84,7 +84,9 @@ bool IconButton (const char* Id, EIcon Icon, bool bToggled, bool bEnabled, const
 }
 
 
-std::optional<EEditorCommand> DrawMainToolbar (const SToolbarState& State)
+std::optional<EEditorCommand> DrawMainToolbar (
+	const SToolbarState& State,
+	const std::function<void(float Width)>& DrawLine)
 {
 	std::optional<EEditorCommand> command;
 	const ImGuiStyle& style = ImGui::GetStyle();
@@ -98,10 +100,13 @@ std::optional<EEditorCommand> DrawMainToolbar (const SToolbarState& State)
 	ImGui::PopStyleVar();
 	if (bOpen)
 	{
-		// Centred play controls.
+		// Centred play controls, the line on what they leave to the left of them.
 		const float button = ImGui::GetFrameHeight() * 1.6f;
 		const float controls = button * 3.0f + style.ItemSpacing.x * 2.0f;
-		ImGui::SetCursorPosX((ImGui::GetWindowWidth() - controls) * 0.5f);
+		const float left = (ImGui::GetWindowWidth() - controls) * 0.5f;
+		const ImVec2 start = ImGui::GetCursorPos();
+		DrawLine(left - start.x - style.ItemSpacing.x * 2.0f);
+		ImGui::SetCursorPos(ImVec2(left, start.y));
 		if (IconButton(
 			"##Play", EIcon::Play, State.bPlaying, State.bPlaying || State.bCanPlay,
 			State.bPlaying ? "Stop" : "Play", State.PlayShortcut))

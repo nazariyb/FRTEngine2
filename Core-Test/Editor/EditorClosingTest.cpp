@@ -1,0 +1,291 @@
+// What stands between the wish to close the editor and its end (Editor/Source/EditorClosing.h). Invariants:
+// - nothing unsaved: it ends at once, and says so once;
+// - somebody to ask: one question names every document with changes, also one that has not taken its edit yet, all of them
+//   ticked; Cancel changes nothing, and the next wish asks anew;
+// - it ends only when what was ticked is saved: what was not is lost, and said before; a save that is refused brings the
+//   question back with the reason beside its file, and so does an edit that was made while it waited;
+// - nobody to ask: it ends, and the log names what is lost;
+// - it waits for the command at work, unless it is told not to.
+#include <gtest/gtest.h>
+
+#include "BuildConfig.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <algorithm>
+#include <optional>
+
+#include "TestCommon.h"
+#include "Assets/Editing/OpenDocumentsTestUtils.h"
+#include "Log/LogCapture.h"
+
+#include "EditorClosing.h"
+
+using namespace frt;
+using namespace frt::assets;
+using editor::ClosingKind_E;
+
+
+namespace
+{
+// The places of the question's buttons.
+constexpr uint32 kSave = 0u;
+constexpr uint32 kDiscard = 1u;
+constexpr uint32 kCancel = 2u;
+
+
+// The question that waits for its answer.
+struct Question_D
+{
+	editor::EditorDialog_D Dialog;
+	editor::DialogQueue_T::Answer_T OnAnswer;
+	editor::DialogQueue_T::Change_T OnChanged;
+};
+
+
+class ClosingWorld_T
+{
+public:
+	explicit ClosingWorld_T (FStringView Name)
+		: World(Name, { "Лук", "Меч", "Спис" })
+		, Closing(World.Documents, [this] (
+			editor::EditorDialog_D Dialog,
+			editor::DialogQueue_T::Answer_T OnAnswer,
+			editor::DialogQueue_T::Change_T OnChanged)
+		{
+			++Asked;
+			Question = Question_D { std::move(Dialog), std::move(OnAnswer), std::move(OnChanged) };
+			Question->OnChanged(Question->Dialog);
+		})
+	{}
+
+	// Unticks the line of a weapon.
+	void Untick (uint32 Index)
+	{
+		const auto line =
+			std::ranges::find(Question->Dialog.Lines, World.Get(Index).GetMountPath(), &PlanChoice_D::Subject);
+		ASSERT_NE(line, Question->Dialog.Lines.end());
+		line->bSelected = false;
+		Question->OnChanged(Question->Dialog);
+	}
+
+	void Press (uint32 Button)
+	{
+		const Question_D answered = std::move(*Question);
+		Question.reset();
+		answered.OnAnswer(answered.Dialog, Button);
+	}
+
+	// Frames until it says what to do, or Count of them.
+	[[nodiscard]] ClosingKind_E Run (uint32 Count = 10u)
+	{
+		for (uint32 frame = 0u; frame < Count; ++frame)
+		{
+			World.BeginFrame();
+			if (const ClosingKind_E kind = Closing.Update(World.Commands.get()); kind != ClosingKind_E::None)
+			{
+				return kind;
+			}
+		}
+		return ClosingKind_E::None;
+	}
+
+	test::documents::OpenDocuments_T World;
+	std::optional<Question_D> Question;
+	uint32 Asked = 0u;
+	editor::EditorClosing_T Closing;
+};
+}
+
+
+TEST(EditorClosingTest, WithNothingUnsavedItEndsAtOnceAndSaysSoOnce)
+{
+	ClosingWorld_T world("Кінець без змін");
+	EXPECT_EQ(world.Run(), ClosingKind_E::None) << "nobody wants to close it";
+	world.Closing.Request(ClosingKind_E::SwitchProject, true);
+	EXPECT_EQ(world.Run(1u), ClosingKind_E::SwitchProject);
+	EXPECT_EQ(world.Asked, 0u);
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+}
+
+TEST(EditorClosingTest, OneQuestionNamesWhatIsUnsavedAndCancelChangesNothing)
+{
+	ClosingWorld_T world("Запитання");
+	world.World.SetDamage(0u, "24");
+	// Typed last: its document has not taken it yet.
+	(void)world.World.Commands->Submit(world.World.MakeEdit(world.World.Ids[2], "Damage", "26"));
+	world.Closing.Request(ClosingKind_E::Exit, true);
+	EXPECT_EQ(world.Closing.Update(world.World.Commands.get()), ClosingKind_E::None);
+	ASSERT_TRUE(world.Question.has_value());
+	const editor::EditorDialog_D dialog = world.Question->Dialog;
+	EXPECT_EQ(dialog.Title, "Save changes before closing?");
+	ASSERT_EQ(dialog.Lines.size(), 2u);
+	EXPECT_EQ(dialog.Lines[0].Subject, "/Project/Зброя/Лук.frt");
+	EXPECT_EQ(dialog.Lines[1].Subject, "/Project/Зброя/Спис.frt");
+	EXPECT_TRUE(dialog.Lines[0].bSelected && dialog.Lines[1].bSelected && dialog.bTicks);
+	EXPECT_TRUE(dialog.Notes.empty());
+	ASSERT_EQ(dialog.Buttons.size(), 3u);
+	EXPECT_EQ(dialog.Buttons[kSave].Label, "Save and close");
+	EXPECT_EQ(dialog.Buttons[kDiscard].Label, "Discard all and close");
+	EXPECT_EQ(dialog.Buttons[kCancel].Label, "Cancel");
+
+	// The window's cross again, and Switch Project: one question is enough.
+	world.Closing.Request(ClosingKind_E::SwitchProject, true);
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	EXPECT_EQ(world.Asked, 1u);
+	world.Press(kCancel);
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	EXPECT_EQ(world.World.Documents.GetDirtyDocuments().size(), 2u);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "10");
+
+	world.Closing.Request(ClosingKind_E::Exit, true);
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	EXPECT_EQ(world.Asked, 2u) << "a question that was answered with no is asked again";
+}
+
+TEST(EditorClosingTest, ItSavesWhatIsTickedThenEndsAndLosesOnlyWhatIsNot)
+{
+	ClosingWorld_T world("Збереження");
+	for (uint32 index = 0u; index < 3u; ++index)
+	{
+		world.World.SetDamage(index, "24");
+	}
+	world.Closing.Request(ClosingKind_E::Exit, true);
+	EXPECT_EQ(world.Run(1u), ClosingKind_E::None);
+	ASSERT_TRUE(world.Question.has_value());
+	ASSERT_NO_FATAL_FAILURE(world.Untick(1u));
+	EXPECT_EQ(world.Question->Dialog.Notes, (std::vector<FString> { "Changes in 1 file will be lost." }));
+	ASSERT_NO_FATAL_FAILURE(world.Untick(2u));
+	EXPECT_EQ(world.Question->Dialog.Notes, (std::vector<FString> { "Changes in 2 files will be lost." }));
+	world.Press(kSave);
+	// The writer has something else to do: the editor waits for it.
+	world.World.bBusy = true;
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "10");
+	world.World.bBusy = false;
+	EXPECT_EQ(world.Run(), ClosingKind_E::Exit);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "24");
+	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "10");
+	EXPECT_EQ(world.World.GetDamageOnDisk(2u), "10");
+	EXPECT_EQ(world.Asked, 1u);
+}
+
+TEST(EditorClosingTest, DiscardAllEndsAndWritesNothing)
+{
+	ClosingWorld_T world("Без збереження");
+	world.World.SetDamage(0u, "24");
+	world.Closing.Request(ClosingKind_E::Exit, true);
+	EXPECT_EQ(world.Run(1u), ClosingKind_E::None);
+	ASSERT_TRUE(world.Question.has_value());
+	EXPECT_TRUE(world.Question->Dialog.Buttons[kDiscard].bDiscards);
+	world.Press(kDiscard);
+	EXPECT_EQ(world.Run(), ClosingKind_E::Exit);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "10");
+}
+
+TEST(EditorClosingTest, ARefusedSaveBringsTheQuestionBackWithItsReason)
+{
+	ClosingWorld_T world("Відмова у збереженні");
+	for (uint32 index = 0u; index < 3u; ++index)
+	{
+		world.World.SetDamage(index, "24");
+	}
+	world.World.ChangeOnDisk(0u, "99");
+	world.Closing.Request(ClosingKind_E::SwitchProject, true);
+	EXPECT_EQ(world.Run(1u), ClosingKind_E::None);
+	ASSERT_TRUE(world.Question.has_value());
+	ASSERT_NO_FATAL_FAILURE(world.Untick(2u));
+	world.Press(kSave);
+	EXPECT_EQ(world.Run(), ClosingKind_E::None) << "a file that is not saved keeps the editor open";
+	ASSERT_TRUE(world.Question.has_value());
+	const std::vector<PlanChoice_D> lines = world.Question->Dialog.Lines;
+	ASSERT_EQ(lines.size(), 2u) << "the one that is saved is gone from the list";
+	EXPECT_EQ(lines[0].Subject, "/Project/Зброя/Лук.frt");
+	EXPECT_FALSE(lines[0].Refusal.IsEmpty());
+	EXPECT_TRUE(lines[0].bSelected);
+	EXPECT_EQ(lines[1].Subject, "/Project/Зброя/Спис.frt");
+	EXPECT_TRUE(lines[1].Refusal.IsEmpty());
+	EXPECT_FALSE(lines[1].bSelected) << "what nobody wanted is not wanted now either";
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "99");
+	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "24");
+
+	ASSERT_NO_FATAL_FAILURE(world.Untick(0u));
+	world.Press(kSave);
+	EXPECT_EQ(world.Run(), ClosingKind_E::SwitchProject) << "nothing is ticked: nothing is left to save";
+}
+
+TEST(EditorClosingTest, WhatIsEditedWhileItWaitsIsAskedAboutToo)
+{
+	ClosingWorld_T world("Правка наприкінці");
+	world.World.SetDamage(0u, "24");
+	world.Closing.Request(ClosingKind_E::Exit, true);
+	EXPECT_EQ(world.Run(1u), ClosingKind_E::None);
+	ASSERT_TRUE(world.Question.has_value());
+	world.Press(kDiscard);
+	world.World.bBusy = true;
+	(void)world.World.Save({ 1u });
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	EXPECT_TRUE(world.Closing.IsFinishing());
+	world.World.bBusy = false;
+	world.World.SetDamage(1u, "25");
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	EXPECT_EQ(world.Asked, 2u);
+	ASSERT_TRUE(world.Question.has_value());
+	ASSERT_EQ(world.Question->Dialog.Lines.size(), 2u);
+	EXPECT_FALSE(world.Question->Dialog.Lines[0].bSelected);
+	EXPECT_TRUE(world.Question->Dialog.Lines[1].bSelected);
+	world.Press(kSave);
+	EXPECT_EQ(world.Run(), ClosingKind_E::Exit);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "10");
+	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "25");
+}
+
+TEST(EditorClosingTest, WithNobodyToAskItEndsAndTheLogNamesWhatIsLost)
+{
+	ClosingWorld_T world("Сценарій");
+	world.World.SetDamage(1u, "24");
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	std::vector<FString> lines;
+	{
+		const test::CLogCapture capture;
+		EXPECT_EQ(world.Run(1u), ClosingKind_E::Exit);
+		lines = capture.GetLines();
+	}
+	EXPECT_EQ(world.Asked, 0u);
+	EXPECT_EQ(
+		lines, (std::vector<FString> { "[editor] closing without the unsaved changes in /Project/Зброя/Меч.frt\n" }));
+	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "10");
+}
+
+TEST(EditorClosingTest, WithNobodyToAskASaveAtWorkIsWaitedForAndNotCalledLost)
+{
+	ClosingWorld_T world("Сценарій зі збереженням");
+	world.World.SetDamage(0u, "24");
+	world.World.bBusy = true;
+	(void)world.World.Save({ 0u });
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	const test::CLogCapture capture;
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	world.World.bBusy = false;
+	EXPECT_EQ(world.Run(), ClosingKind_E::Exit);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "24");
+	EXPECT_TRUE(capture.GetLines().empty());
+}
+
+TEST(EditorClosingTest, ItWaitsForTheCommandAtWorkUnlessItIsToldNotTo)
+{
+	ClosingWorld_T world("Черга");
+	world.World.bBusy = true;
+	(void)world.World.Save({ 0u });
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	EXPECT_EQ(world.Run(), ClosingKind_E::None);
+	EXPECT_TRUE(world.Closing.IsFinishing());
+	world.Closing.CloseNow();
+	EXPECT_EQ(world.Run(1u), ClosingKind_E::Exit);
+	EXPECT_FALSE(world.Closing.IsFinishing());
+
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	EXPECT_EQ(world.Run(), ClosingKind_E::None) << "the next time it waits again";
+	world.World.bBusy = false;
+	EXPECT_EQ(world.Run(), ClosingKind_E::Exit);
+}
+#endif

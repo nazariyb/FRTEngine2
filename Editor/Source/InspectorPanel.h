@@ -13,6 +13,7 @@
 #include "Diagnostics/Diagnostics.h"
 #include "Hash/StableHash.h"
 #include "Reflect/TypeDesc.h"
+#include "UI/Assets/ReferenceCell.h"
 #include "UI/ReflectedObjectWidgets.h"
 
 
@@ -24,6 +25,7 @@ class CEngine;
 
 namespace frt::assets
 {
+class AssetSelection_T;
 class CDataView;
 class CRegistryView;
 }
@@ -52,10 +54,11 @@ struct SInspectorTarget
 
 /**
  * Asking the inspector to show something, from the panels that select (the Data Browser's row, the Asset problems panel's
- * "Go to"), which hold no reference to it: the request waits until the inspector's next Draw, which opens the panel and
- * takes it. A record the registry has (InspectRecord) or a mount path ("<file>" or "<file>#<row>", InspectPath) that the
- * inspector resolves through the registry when it draws, waiting while the registry's initial scan runs; one that names no
- * data asset or table row is ignored (a later request replaces one still waiting). Main thread.
+ * "Go to"), which hold no reference to it. The request waits until the inspector's next Draw, which makes it the editor's
+ * selection (AssetSelection_T); the inspector shows that, and opens, a frame later. A record the registry has (InspectRecord)
+ * or a mount path ("<file>" or "<file>#<row>", InspectPath) that the inspector resolves through the registry when it draws,
+ * waiting while the registry's initial scan runs; one that names no data asset or table row is ignored (a later request
+ * replaces one still waiting). Main thread.
  */
 void InspectRecord (const assets::CRegistryView& View, assets::SRecordId Record);
 void InspectPath (FStringView MountPath);
@@ -95,14 +98,13 @@ private:
 /**
  * Typed text as a reference (ui::IReferenceTextResolver) through the registry's live view: a mount path with an optional
  * `#label` (FindByPath), `Alias:Name` and `DataTable:T#Row` (FindPrimaryText); the record must be of the field's target
- * type (or derive from it), a row for a row reference. Describe shows a target's current path.
+ * type (or derive from it), a row for a row reference. Describe shows a target's current path. The cell is the editor's
+ * (ui::DrawReferenceCell). Every panel that draws references makes one for the drawing of a frame, over its context.
  */
 class CRegistryReferenceResolver final : public ui::IReferenceTextResolver
 {
 public:
-	explicit CRegistryReferenceResolver (CEngine& InEngine) noexcept
-		: Engine(InEngine)
-	{}
+	explicit CRegistryReferenceResolver (const EditorContext_H& Context);
 
 	virtual bool Resolve (
 		FStringView Text,
@@ -111,9 +113,11 @@ public:
 		assets::SArchiveRef& Out,
 		FString& OutError) const override;
 	[[nodiscard]] virtual FString Describe (const assets::SArchiveRef& Ref) const override;
+	[[nodiscard]] virtual bool DrawCell (const ui::ReferenceCell_D& Cell, assets::SArchiveRef& Out) const override;
 
 private:
 	CEngine& Engine;
+	ui::ReferenceCellHost_H Host;
 };
 
 
@@ -121,10 +125,11 @@ private:
  * The inspector (design §12.3, M6 piece J6): the data asset, or the one row of a `.frt` table, chosen in the Data Browser
  * (or opened by the Asset problems panel's "Go to"), drawn by DrawReflectedObject through the document accessor
  * (assets::CDocumentAccess). Its header says the value's `$type` (read-only), its path, whether it has unsaved edits (*)
- * and why it is read-only, with Save, Revert, Undo and Redo (also Ctrl+S, Ctrl+Z, Ctrl+Y while the panel has focus); the
- * status line says what the last of them did. A row of a CSV table is read-only, saying so, and shows its record's
- * values (editing CSV is M11). Everything it does is a request the editor applies at the next frame's start
- * (CDocumentSet::ApplyPending). Every open document whose file changed on disk, shown or not, is read again when it has
+ * and why it is read-only, with Save, Revert, Undo and Redo; the status line says what the last of them did. It shows what the
+ * editor's selection has in focus (AssetSelection_T), and keeps what it shows when that is nothing it can show. A row of a
+ * CSV table is read-only, saying so, and shows its record's values (editing CSV is M11). Save, Undo and Redo are the
+ * editor's commands, the same as in its menu and by key (AssetCommands_T); Revert is a request to the document, which asks
+ * first where something would be lost. All of it applies at the next frame's start (CDocumentSet::ApplyPending). Every open document whose file changed on disk, shown or not, is read again when it has
  * no unsaved edits and says so when it has (CDocumentSet::ReconcileWithDisk, at each registry revision). The record's
  * problems are shown under their fields. Closed until opened from the View menu or by a selection.
  */
@@ -141,13 +146,13 @@ public:
 	// Before the registry and the DDC go (CEditor::ShutDown): the CSV row's queued slow reads are dropped.
 	void ShutDown ();
 	// Every frame (also when closed: it takes requests then, and returns).
-	void Draw (assets::CDocumentSet& Documents);
+	void Draw (const EditorContext_H& Context);
 	// A command given while the panel has the focus (EditorPanels_T::Execute); one that is not the panel's does nothing.
 	void Execute (EEditorCommand Command, const EditorContext_H& Context);
 	// Whether it had the keyboard's focus when it was last drawn.
 	[[nodiscard]] bool HasFocus () const noexcept { return bFocused; }
-	// Shows Target (opening its document at the next Draw) and opens the panel.
-	void Open (const SInspectorTarget& Target);
+	// Selects Target, as InspectRecord does.
+	void Open (const SInspectorTarget& NewTarget);
 	[[nodiscard]] const SInspectorTarget& GetTarget () const noexcept { return Target; }
 	// The accessor the panel draws through (null with no document): the smoke steps read and edit through it.
 	[[nodiscard]] assets::CDocumentAccess* GetAccess () noexcept { return Access.has_value() ? &*Access : nullptr; }
@@ -157,18 +162,23 @@ public:
 	bool bOpen = false;
 
 private:
-	void TakeRequests ();
+	void TakeRequests (assets::AssetSelection_T& Selection);
+	// Takes what the selection has in focus since the last frame, and opens the panel when it was asked for.
+	void FollowSelection (const assets::AssetSelection_T& Selection);
+	void SetTarget (const SInspectorTarget& NewTarget);
 	void Sync (assets::CDocumentSet& Documents);
 	// Reads again every clean open document whose file changed on disk, and flags a dirty one (see the .cpp).
 	void ReconcileDocuments (assets::CDocumentSet& Documents);
 	void RefreshProblems ();
-	void DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document);
+	void DrawHeader (const EditorContext_H& Context, assets::CDataDocument& Document);
+	void Revert (const EditorContext_H& Context, const assets::CDataDocument& Document);
 	void DrawCsvRow ();
 	void CloseCsvView ();
 
 	CEngine& Engine;
-	CRegistryReferenceResolver References;
 	SInspectorTarget Target;
+	std::optional<SInspectorTarget> Asked;        // selected on request: the panel opens when the selection has it
+	uint64 SelectionRevision = 0u;                // the selection's, as FollowSelection last saw it
 	std::unique_ptr<assets::CDataView> CsvView;   // a CSV row's cells, as the Data Browser formats them
 	bool bTargetChanged = false;
 	std::optional<assets::CDocumentAccess> Access;

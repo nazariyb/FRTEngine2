@@ -1,0 +1,207 @@
+#include "EditorClosing.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSet.h"
+#include "Assets/Meta/AssetCommandRunner.h"
+#include "Log/Log.h"
+
+
+namespace frt::editor
+{
+namespace
+{
+// The dialog's buttons, from left to right.
+enum class Button_E : uint8
+{
+	Save,
+	Discard,
+	Cancel,
+};
+
+
+[[nodiscard]] bool HasEnded (assets::AssetCommandState_E State) noexcept
+{
+	return State != assets::AssetCommandState_E::Queued && State != assets::AssetCommandState_E::Running;
+}
+
+void NoteLosses (EditorDialog_D& Dialog)
+{
+	const size_t lost =
+		std::ranges::count_if(Dialog.Lines, [] (const assets::PlanChoice_D& Line) { return !Line.bSelected; });
+	Dialog.Notes.clear();
+	if (lost != 0u)
+	{
+		Dialog.Notes.push_back(FString::Format("Changes in {} {} will be lost.", lost, lost == 1u ? "file" : "files"));
+	}
+}
+}
+
+
+EditorClosing_T::EditorClosing_T (const assets::CDocumentSet& InDocuments, Ask_T InAsk)
+	: Documents(InDocuments)
+	, AskUser(std::move(InAsk))
+{}
+
+void EditorClosing_T::Request (ClosingKind_E Wanted, bool bAsk)
+{
+	if (Step != Step_E::None || Wanted == ClosingKind_E::None)
+	{
+		return;
+	}
+	Kind = Wanted;
+	Step = Step_E::Requested;
+	bAskUser = bAsk;
+	bCloseNow = false;
+	Discarded.clear();
+}
+
+std::vector<const assets::CDataDocument*> EditorClosing_T::FindUnsaved () const
+{
+	std::vector<const assets::CDataDocument*> unsaved;
+	for (const assets::CDataDocument* document : Documents.GetDocuments())
+	{
+		if (document->IsDirty() || Documents.HasPendingEdit(document->GetId()))
+		{
+			unsaved.push_back(document);
+		}
+	}
+	return unsaved;
+}
+
+void EditorClosing_T::Ask (
+	std::vector<const assets::CDataDocument*> Unsaved,
+	const assets::AssetCommandOutcome_D& LastSave)
+{
+	EditorDialog_D dialog;
+	dialog.Title = "Save changes before closing?";
+	dialog.bTicks = true;
+	Listed.clear();
+	for (const assets::CDataDocument* document : Unsaved)
+	{
+		Listed.push_back(document->GetId());
+		assets::PlanChoice_D& line = dialog.Lines.emplace_back();
+		line.Subject = FString(document->GetMountPath());
+		line.bSelected = std::ranges::find(Discarded, document->GetId()) == Discarded.end();
+		const auto problem = std::ranges::find(LastSave.Problems, line.Subject, &SDiagnostic::Subject);
+		if (problem != LastSave.Problems.end())
+		{
+			line.Refusal = problem->Message;
+		}
+	}
+	dialog.Buttons = { { "Save and close" }, { "Discard all and close", {}, true }, { "Cancel" } };
+	Step = Step_E::Asking;
+	AskUser(
+		std::move(dialog), [this] (const EditorDialog_D& Answered, uint32 Button) { TakeAnswer(Answered, Button); },
+		&NoteLosses);
+}
+
+void EditorClosing_T::TakeAnswer (const EditorDialog_D& Dialog, uint32 Button)
+{
+	Ticked.clear();
+	Discarded.clear();
+	switch (static_cast<Button_E>(Button))
+	{
+		case Button_E::Save:
+		{
+			for (size_t i = 0u; i < Listed.size(); ++i)
+			{
+				(Dialog.Lines[i].bSelected ? Ticked : Discarded).push_back(Listed[i]);
+			}
+			Step = Step_E::Answered;
+			return;
+		}
+		case Button_E::Discard:
+		{
+			Discarded = Listed;
+			Step = Step_E::Answered;
+			return;
+		}
+		case Button_E::Cancel: break;
+	}
+	Step = Step_E::None;
+	Kind = ClosingKind_E::None;
+}
+
+bool EditorClosing_T::AskAboutUnsaved (const assets::AssetCommandOutcome_D& LastSave)
+{
+	std::vector<const assets::CDataDocument*> unsaved = FindUnsaved();
+	const auto isWanted = [this] (const assets::CDataDocument* Document)
+	{
+		return std::ranges::find(Discarded, Document->GetId()) == Discarded.end();
+	};
+	if (!bAskUser || std::ranges::none_of(unsaved, isWanted))
+	{
+		return false;
+	}
+	Ask(std::move(unsaved), LastSave);
+	return true;
+}
+
+ClosingKind_E EditorClosing_T::Update (assets::AssetCommands_T* Commands)
+{
+	if (Step == Step_E::Requested)
+	{
+		if (AskAboutUnsaved({}))
+		{
+			return ClosingKind_E::None;
+		}
+		Step = Step_E::Finishing;
+	}
+	if (Step == Step_E::Answered)
+	{
+		assets::SAssetCommand save;
+		save.Kind = assets::AssetCommandKind_E::Save;
+		for (const assets::SAssetId& id : Ticked)
+		{
+			save.Items.push_back({ .Asset = id });
+		}
+		// Documents are open only where the commands run.
+		SaveTicket = save.Items.empty() || Commands == nullptr ? 0u : Commands->Submit(std::move(save));
+		Step = Step_E::Saving;
+	}
+	if (Step == Step_E::Saving)
+	{
+		assets::AssetCommandOutcome_D outcome;
+		if (SaveTicket != 0u)
+		{
+			outcome = Commands->GetOutcome(SaveTicket);
+			if (!HasEnded(outcome.State))
+			{
+				return ClosingKind_E::None;
+			}
+		}
+		if (AskAboutUnsaved(outcome))
+		{
+			return ClosingKind_E::None;
+		}
+		Step = Step_E::Finishing;
+	}
+	if (Step != Step_E::Finishing
+		|| (!bCloseNow && Commands != nullptr && !HasEnded(Commands->GetOutcome(Commands->GetStatus().Ticket).State)))
+	{
+		return ClosingKind_E::None;
+	}
+	// While the commands were at work the user could go on editing.
+	if (AskAboutUnsaved({}))
+	{
+		return ClosingKind_E::None;
+	}
+	if (!bAskUser)
+	{
+		for (const assets::CDataDocument* document : FindUnsaved())
+		{
+			log::Warning("editor", "closing without the unsaved changes in {}", document->GetMountPath());
+		}
+	}
+	Step = Step_E::None;
+	return std::exchange(Kind, ClosingKind_E::None);
+}
+
+void EditorClosing_T::CloseNow () noexcept
+{
+	bCloseNow = true;
+}
+}

@@ -38,6 +38,19 @@ project "Core-Test"
 		rootpath("Editor/Source"),
 	}
 
+	-- More of the editor (Core-Test/Editor, Core-Test/Input/KeyScopesTest.cpp): which command gets a
+	-- key, the queue of dialogs, what closing asks, and the line about the commands. None of it knows
+	-- the engine. Only where the editor itself is built: Debug and Development.
+	filter { "configurations:not Release*", "configurations:not *-Headless" }
+		files
+		{
+			rootpath("Editor/Source/CommandLine.cpp"),
+			rootpath("Editor/Source/DialogQueue.cpp"),
+			rootpath("Editor/Source/EditorClosing.cpp"),
+			rootpath("Editor/Source/EditorInput.cpp"),
+		}
+	filter {}
+
 	defines { "_CONSOLE" }
 
 	-- AssetTool: its tests run the executable beside Core-Test (Core-Test/AssetTool). The test game modules and

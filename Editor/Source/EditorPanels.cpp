@@ -1,8 +1,10 @@
 #include "EditorPanels.h"
 
+#include <algorithm>
 #include <optional>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // the window with the focus
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetSelection.h"
@@ -17,16 +19,23 @@
 
 namespace frt::editor
 {
-namespace
+template <typename TVisitor>
+void EditorPanels_T::ForEachShown (TVisitor&& Visit)
 {
-template <typename TPanel>
-void DrawMenuItem (TPanel& Panel)
-{
-	if constexpr (TPanel::kbShown)
+	const auto visitShown = [&Visit]<typename TPanel>(TPanel& Panel)
 	{
-		ImGui::MenuItem(TPanel::kName, nullptr, &Panel.bOpen);
-	}
-}
+		if constexpr (TPanel::kbShown)
+		{
+			Visit(TPanel::kName, Panel.bOpen);
+		}
+	};
+	Visit(CAssetsPanel::Name, AssetsPanel.bOpen);
+	visitShown(ContentBrowser);
+	Visit(CAssetProblemsPanel::Name, ProblemsPanel.bOpen);
+	Visit(CDataBrowserPanel::Name, DataBrowser.bOpen);
+	visitShown(TableEditor);
+	visitShown(ReferenceViewer);
+	Visit(CInspectorPanel::Name, Inspector.bOpen);
 }
 
 
@@ -42,38 +51,97 @@ void EditorPanels_T::Draw (const EditorContext_H& Context)
 	ProblemsPanel.Draw(Context);
 	DataBrowser.Draw(Context.Engine);
 	ReferenceViewer.Draw(Context);
-	Inspector.Draw(Context.Documents);
+	Inspector.Draw(Context);
 	// Save is for the inspector's document, unless a panel below has the focus and one of its own (EditorContext_H).
 	Context.FocusedDocument =
 		Inspector.GetAccess() != nullptr ? assets::SAssetId { Inspector.GetTarget().Id.Guid } : assets::SAssetId {};
 	TableEditor.Draw(Context);
 	Thumbnails.Draw(Context);   // last: it hears from the others what is on the screen
+	UpdateFocus();
+}
+
+void EditorPanels_T::UpdateFocus ()
+{
+	bOtherFocused = false;
+	const auto findFocused = [this]
+	{
+		return ContentBrowser.HasFocus() ? PanelFocus_E::ContentBrowser
+			: ProblemsPanel.HasFocus() ? PanelFocus_E::Problems
+			: DataBrowser.HasFocus() ? PanelFocus_E::DataBrowser
+			: ReferenceViewer.HasFocus() ? PanelFocus_E::ReferenceViewer
+			: Inspector.HasFocus() ? PanelFocus_E::Inspector
+			: TableEditor.HasFocus() ? PanelFocus_E::TableEditor
+			: PanelFocus_E::None;
+	};
+	if (const PanelFocus_E focused = findFocused(); focused != PanelFocus_E::None)
+	{
+		Focused = focused;
+		return;
+	}
+	// The menu bar, the toolbar, a popup and a dialog cannot be docked, as every panel can.
+	const ImGuiWindow* const window = ImGui::GetCurrentContext()->NavWindow;
+	const ImGuiWindow* const root = window != nullptr ? window->RootWindow : nullptr;
+	if (root != nullptr && (root->Flags & (ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_Popup)) == 0)
+	{
+		Focused = PanelFocus_E::Other;
+		bOtherFocused = true;
+	}
+}
+
+input::CommandScopeFlags_E EditorPanels_T::GetFocusedScope () const noexcept
+{
+	using enum input::CommandScopeFlags_E;
+	switch (Focused)
+	{
+		case PanelFocus_E::ContentBrowser: return Browser;
+		case PanelFocus_E::Problems:
+		case PanelFocus_E::ReferenceViewer: return Lists;
+		case PanelFocus_E::DataBrowser:
+		case PanelFocus_E::TableEditor: return Tables;
+		case PanelFocus_E::Inspector: return Inspector;
+		default: return None;
+	}
 }
 
 void EditorPanels_T::DrawViewMenu ()
 {
-	ImGui::MenuItem(CAssetsPanel::Name, nullptr, &AssetsPanel.bOpen);
-	DrawMenuItem(ContentBrowser);
-	ImGui::MenuItem(CAssetProblemsPanel::Name, nullptr, &ProblemsPanel.bOpen);
-	ImGui::MenuItem(CDataBrowserPanel::Name, nullptr, &DataBrowser.bOpen);
-	DrawMenuItem(TableEditor);
-	DrawMenuItem(ReferenceViewer);
-	ImGui::MenuItem(CInspectorPanel::Name, nullptr, &Inspector.bOpen);
+	ForEachShown([] (const char* Name, bool& bOpen) { ImGui::MenuItem(Name, nullptr, &bOpen); });
+}
+
+std::vector<FString> EditorPanels_T::GetOpenPanels () const
+{
+	std::vector<FString> names;
+	// It only reads here.
+	const_cast<EditorPanels_T*>(this)->ForEachShown([&names] (const char* Name, const bool& bOpen)
+	{
+		if (bOpen)
+		{
+			names.emplace_back(Name);
+		}
+	});
+	return names;
+}
+
+void EditorPanels_T::SetOpenPanels (std::span<const FString> Names)
+{
+	ForEachShown([Names] (const char* Name, bool& bOpen)
+	{
+		bOpen = std::ranges::find(Names, FString(Name)) != Names.end();
+	});
 }
 
 void EditorPanels_T::Execute (EEditorCommand Command, const EditorContext_H& Context)
 {
-	const auto give = [&] (auto& Panel)
+	switch (Focused)
 	{
-		if (!Panel.HasFocus())
-		{
-			return false;
-		}
-		Panel.Execute(Command, Context);
-		return true;
-	};
-	(void)(give(ContentBrowser) || give(ProblemsPanel) || give(DataBrowser) || give(ReferenceViewer) || give(Inspector)
-		|| give(TableEditor));
+		case PanelFocus_E::ContentBrowser: ContentBrowser.Execute(Command, Context); break;
+		case PanelFocus_E::Problems: ProblemsPanel.Execute(Command, Context); break;
+		case PanelFocus_E::DataBrowser: DataBrowser.Execute(Command, Context); break;
+		case PanelFocus_E::ReferenceViewer: ReferenceViewer.Execute(Command, Context); break;
+		case PanelFocus_E::Inspector: Inspector.Execute(Command, Context); break;
+		case PanelFocus_E::TableEditor: TableEditor.Execute(Command, Context); break;
+		default: break;
+	}
 }
 
 void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)

@@ -6,8 +6,10 @@
 #include "imgui.h"
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileWatcherService.h"
+#include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/DocumentWriters.h"
@@ -21,6 +23,10 @@
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
 
+#include "EditorContext.h"
+#include "EditorDialogs.h"
+#include "EditorPanels.h"
+
 
 namespace frt::editor
 {
@@ -31,7 +37,7 @@ const ImVec4 ReadOnlyColor(1.0f, 0.8f, 0.2f, 1.0f);
 const ImVec4 DirtyColor(1.0f, 0.75f, 0.35f, 1.0f);
 
 
-// The selection's mailbox: whoever selects asks here, the inspector takes it at its next Draw (main thread).
+// The mailbox: whoever selects asks here, and the inspector makes it the selection at its next Draw (main thread).
 struct SInspectRequest
 {
 	bool bPending = false;
@@ -192,6 +198,23 @@ void CEditorDocumentHost::AfterWrite (const assets::SAssetOp& Op)
 }
 
 
+CRegistryReferenceResolver::CRegistryReferenceResolver (const EditorContext_H& Context)
+	: Engine(Context.Engine)
+{
+	Host.View = Context.View.get();
+	Host.State = &Context.State;
+	Host.FindPicture = [&panels = Context.Panels] (const assets::SAssetId& Asset)
+	{
+		return panels.Thumbnails.Find(Asset);
+	};
+	Host.ShowTarget = [&panels = Context.Panels] (const assets::SAssetId& Asset) { panels.OpenAsset({ Asset, {} }); };
+}
+
+bool CRegistryReferenceResolver::DrawCell (const ui::ReferenceCell_D& Cell, assets::SArchiveRef& Out) const
+{
+	return ui::DrawReferenceCell(*this, Host, Cell, Out);
+}
+
 bool CRegistryReferenceResolver::Resolve (
 	FStringView Text,
 	reflect::TypeId Target,
@@ -284,7 +307,6 @@ FString CRegistryReferenceResolver::Describe (const assets::SArchiveRef& Ref) co
 
 CInspectorPanel::CInspectorPanel (CEngine& InEngine) noexcept
 	: Engine(InEngine)
-	, References(InEngine)
 {}
 
 CInspectorPanel::~CInspectorPanel () = default;
@@ -305,16 +327,51 @@ void CInspectorPanel::CloseCsvView ()
 
 void CInspectorPanel::Open (const SInspectorTarget& NewTarget)
 {
+	GRequest = SInspectRequest { true, NewTarget, {} };
+}
+
+void CInspectorPanel::SetTarget (const SInspectorTarget& NewTarget)
+{
 	if (!(NewTarget.Id == Target.Id && NewTarget.MountPath == Target.MountPath))
 	{
 		Target = NewTarget;
 		bTargetChanged = true;
 	}
-	bOpen = true;
-	bFocusNextDraw = true;
 }
 
-void CInspectorPanel::TakeRequests ()
+void CInspectorPanel::FollowSelection (const assets::AssetSelection_T& Selection)
+{
+	const assets::SelectionEntry_D* const focused = Selection.GetFocused();
+	if (std::optional<SInspectorTarget> asked = std::exchange(Asked, std::nullopt);
+		asked.has_value() && focused != nullptr && focused->Asset == asked->Id)
+	{
+		SelectionRevision = Selection.GetRevision();
+		SetTarget(*asked);
+		bOpen = true;
+		bFocusNextDraw = true;
+		return;
+	}
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (Selection.GetRevision() == SelectionRevision || registry == nullptr || !registry->IsInitialScanComplete())
+	{
+		return;
+	}
+	SelectionRevision = Selection.GetRevision();
+	if (focused == nullptr || !focused->Asset.IsValid())
+	{
+		return;
+	}
+	const assets::CRegistryView& view = registry->Live();
+	if (const std::optional<assets::SRecordId> record = view.Find(focused->Asset))
+	{
+		if (const std::optional<SInspectorTarget> target = MakeInspectorTarget(view, *record))
+		{
+			SetTarget(*target);
+		}
+	}
+}
+
+void CInspectorPanel::TakeRequests (assets::AssetSelection_T& Selection)
 {
 	if (!GRequest.bPending)
 	{
@@ -327,22 +384,18 @@ void CInspectorPanel::TakeRequests ()
 	}
 	SInspectRequest request = std::move(GRequest);
 	GRequest = {};
+	if (!request.Target.has_value() && registry != nullptr)
+	{
+		const assets::CRegistryView& view = registry->Live();
+		if (const std::optional<assets::SRecordId> record = view.FindByPath(request.Path))
+		{
+			request.Target = MakeInspectorTarget(view, *record);
+		}
+	}
 	if (request.Target.has_value())
 	{
-		Open(*request.Target);
-		return;
-	}
-	if (registry == nullptr)
-	{
-		return;
-	}
-	const assets::CRegistryView& view = registry->Live();
-	if (const std::optional<assets::SRecordId> record = view.FindByPath(request.Path))
-	{
-		if (std::optional<SInspectorTarget> target = MakeInspectorTarget(view, *record))
-		{
-			Open(*target);
-		}
+		Selection.Select({ { request.Target->Id, {} } });
+		Asked = std::move(request.Target);
 	}
 }
 
@@ -508,7 +561,29 @@ FString GetDrawnMaterialBase (const assets::CDataDocument& Document)
 	return &Document == GDrawnBaseDocument ? GDrawnBase : FString();
 }
 
-void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document)
+void CInspectorPanel::Revert (const EditorContext_H& Context, const assets::CDataDocument& Document)
+{
+	const assets::SAssetId id = Document.GetId();
+	if (!Document.IsDirty())
+	{
+		Context.Documents.RequestRevert(id);
+		return;
+	}
+	EditorDialog_D dialog;
+	dialog.Title = FString::Format(
+		"Throw away the unsaved changes in {}?",
+		unicode::ToDisplayText(assets::GetMountPathLeaf(Document.GetMountPath())));
+	dialog.Buttons = { { "Revert", {}, true }, { "Cancel" } };
+	Context.Dialogs.Ask(std::move(dialog), [&documents = Context.Documents, id] (const EditorDialog_D&, uint32 Button)
+	{
+		if (Button == 0u)
+		{
+			documents.RequestRevert(id);
+		}
+	});
+}
+
+void CInspectorPanel::DrawHeader (const EditorContext_H& Context, assets::CDataDocument& Document)
 {
 	const assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
 	const FString base = DescribeMaterialBase(
@@ -555,12 +630,14 @@ void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CData
 		ImGui::PopStyleColor();
 	}
 
-	const assets::SAssetId id = Document.GetId();
-	const bool bCanWrite = !Document.IsReadOnly();
-	ImGui::BeginDisabled(!bCanWrite || !Document.IsDirty());
+	assets::AssetCommands_T* const commands = Context.Commands;
+	ImGui::BeginDisabled(commands == nullptr || Document.IsReadOnly() || !Document.IsDirty());
 	if (ImGui::Button("Save"))
 	{
-		Documents.RequestSave(id);
+		assets::SAssetCommand save;
+		save.Kind = assets::AssetCommandKind_E::Save;
+		save.Items.push_back({ .Asset = Document.GetId() });
+		commands->Submit(std::move(save));
 	}
 	ImGui::EndDisabled();
 	ImGui::SameLine();
@@ -569,46 +646,32 @@ void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CData
 	ImGui::BeginDisabled(!Document.IsDirty() && Document.GetUndoStack().empty() && !Document.IsReadOnly());
 	if (ImGui::Button("Revert"))
 	{
-		Documents.RequestRevert(id);
+		Revert(Context, Document);
 	}
 	if (Document.IsReadOnly() && ImGui::IsItemHovered())
 	{
 		ImGui::SetTooltip("Read the file again, and ask again whether it can be written");
 	}
 	ImGui::EndDisabled();
-	ImGui::SameLine();
-	ImGui::BeginDisabled(!bCanWrite || !Document.CanUndo());
-	if (ImGui::Button("Undo"))
+	const auto drawStep = [] (const char* Label, const FString& What)
 	{
-		Documents.RequestUndo(id);
-	}
-	if (Document.CanUndo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-	{
-		ImGui::SetTooltip("Undo %s", assets::DescribeAssetCommand(Document.GetUndoStack().back()).CStr());
-	}
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	ImGui::BeginDisabled(!bCanWrite || !Document.CanRedo());
-	if (ImGui::Button("Redo"))
-	{
-		Documents.RequestRedo(id);
-	}
-	ImGui::EndDisabled();
-	// The panel's shortcuts, while it (or a child of it) has focus; a text box being typed in keeps its own Ctrl+Z.
-	if (bCanWrite)
-	{
-		if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S) && Document.IsDirty())
+		ImGui::SameLine();
+		ImGui::BeginDisabled(What.IsEmpty());
+		const bool bPressed = ImGui::Button(Label);
+		if (!What.IsEmpty() && ImGui::IsItemHovered())
 		{
-			Documents.RequestSave(id);
+			ImGui::SetTooltip("%s %s", Label, What.CStr());
 		}
-		if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z) && Document.CanUndo())
-		{
-			Documents.RequestUndo(id);
-		}
-		if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y) && Document.CanRedo())
-		{
-			Documents.RequestRedo(id);
-		}
+		ImGui::EndDisabled();
+		return bPressed;
+	};
+	if (drawStep("Undo", commands != nullptr ? commands->DescribeUndo() : FString()))
+	{
+		commands->Undo();
+	}
+	if (drawStep("Redo", commands != nullptr ? commands->DescribeRedo() : FString()))
+	{
+		commands->Redo();
 	}
 	if (!Document.GetStatus().IsEmpty())
 	{
@@ -686,18 +749,19 @@ void CInspectorPanel::Execute (EEditorCommand Command, const EditorContext_H& Co
 	(void)Context;
 }
 
-void CInspectorPanel::Draw (assets::CDocumentSet& Documents)
+void CInspectorPanel::Draw (const EditorContext_H& Context)
 {
-	TakeRequests();
+	FollowSelection(Context.Selection);
+	TakeRequests(Context.Selection);
 	GInspected = Target.Id;
-	ReconcileDocuments(Documents);
+	ReconcileDocuments(Context.Documents);
 	bFocused = false;
 	if (!bOpen)
 	{
 		bWasVisible = false;
 		return;
 	}
-	Sync(Documents);
+	Sync(Context.Documents);
 	if (bFocusNextDraw)
 	{
 		// A selection brings a hidden tab forward; one already on screen keeps the focus where it is.
@@ -733,13 +797,14 @@ void CInspectorPanel::Draw (assets::CDocumentSet& Documents)
 		else if (assets::CDataDocument* document = Access.has_value() ? Access->GetDocument() : nullptr)
 		{
 			RefreshProblems();
-			DrawHeader(Documents, *document);
+			DrawHeader(Context, *document);
 			ImGui::Separator();
 			if (ImGui::BeginChild("##fields"))
 			{
 				const FString prefix = Target.RowKey.IsEmpty() ? FString() : FString::Format("Rows.{}.", Target.RowKey);
+				const CRegistryReferenceResolver references(Context);
 				ui::SReflectedObjectOptions options;
-				options.References = &References;
+				options.References = &references;
 				options.Problems = Problems;
 				options.ProblemPathPrefix = prefix;
 				ui::DrawReflectedObject(*Access, options);

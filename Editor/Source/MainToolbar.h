@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 
 #include "CoreTypes.h"
@@ -30,8 +31,11 @@ struct SToolbarState
 
 /**
  * Unity's toolbar: Play, Pause and Step centred under the main menu, the play state on the
- * right. Every frame, after the main menu bar and before the dock space, whose work area it
- * takes its row from. Returns the command a click asked for.
+ * right, on the left the line about the asset commands (CommandLine_T): DrawLine gets the width
+ * there is for it. Every frame, after the main menu bar and before the dock space, whose work
+ * area it takes its row from. Returns the command a click asked for.
  */
-std::optional<EEditorCommand> DrawMainToolbar (const SToolbarState& State);
+std::optional<EEditorCommand> DrawMainToolbar (
+	const SToolbarState& State,
+	const std::function<void(float Width)>& DrawLine);
 }

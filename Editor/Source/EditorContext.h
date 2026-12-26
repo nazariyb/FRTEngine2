@@ -6,6 +6,7 @@
 namespace frt
 {
 class CEngine;
+struct DroppedFiles_D;
 }
 
 
@@ -17,12 +18,14 @@ class CDocumentSet;
 class CodeUses_T;
 class CRegistryView;
 class VcsStatusTable_T;
+struct EditorAssetState_D;
 struct SAssetId;
 }
 
 
 namespace frt::editor
 {
+class CommandLine_T;
 class EditorDialogs_T;
 class EditorPanels_T;
 
@@ -48,10 +51,18 @@ struct EditorContext_H
 	 * focus. Invalid: there is none.
 	 */
 	assets::SAssetId& FocusedDocument;
+	// What the panels remember of the user from one run to the next, which each reads and writes as it likes: the file follows
+	// (EditorAssetStateFile_T). A scripted run starts with the defaults and leaves nothing behind.
+	assets::EditorAssetState_D& State;
+	// The line about the commands at work. The toolbar has it, and a panel may draw it in a place of its own as well.
+	CommandLine_T& Line;
 	// The registry as it was when the context was made: the same one for everything that is drawn in the frame.
 	std::shared_ptr<const assets::CRegistryView> View;
 	assets::AssetCommands_T* Commands = nullptr;
 	const assets::VcsStatusTable_T* VcsStatus = nullptr;
 	const assets::CodeUses_T* CodeUses = nullptr;
+	// Files that were dropped on the window since the last frame, for the panel under their point; null: none. Windows gives
+	// none while no panel takes files.
+	const DroppedFiles_D* DroppedFiles = nullptr;
 };
 }

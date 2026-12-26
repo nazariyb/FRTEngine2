@@ -1,0 +1,227 @@
+// The editor's dialogs (Editor/Source/DialogQueue.h), drawn without a device and answered by the keyboard. Invariants:
+// - one dialog at a time, in the order they were asked, and an answer may ask the next one;
+// - the focus starts on the first button that can be pressed, or on the last where the first one discards something; Enter
+//   presses it, Esc always the last;
+// - whoever asked hears of every tick, and of the list as it was before the first one;
+// - in a scripted run the dialog is drawn once and takes the answer that was given for it, as data: the ticks, then the
+//   button; without an answer, or with one that it does not know, its last button.
+#include <gtest/gtest.h>
+
+#include "BuildConfig.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <vector>
+
+#include "TestCommon.h"
+#include "UI/ImGuiTestUtils.h"
+
+#include "DialogQueue.h"
+
+using namespace frt;
+using editor::DialogAnswer_D;
+using editor::DialogQueue_T;
+using editor::EditorDialog_D;
+
+
+namespace
+{
+EditorDialog_D MakeDialog (FStringView Title, bool bFirstDiscards = false)
+{
+	EditorDialog_D dialog;
+	dialog.Title = FString(Title);
+	dialog.Buttons = { { "Так", {}, bFirstDiscards }, { "Інакше" }, { "Скасувати" } };
+	return dialog;
+}
+
+
+// A queue in frames of its own, and what was answered.
+struct DialogWorld_T
+{
+	void Ask (EditorDialog_D Dialog, DialogQueue_T::Change_T OnChanged = {})
+	{
+		Queue.Ask(std::move(Dialog), [this] (const EditorDialog_D& Answered, uint32 Button)
+		{
+			Answers.push_back(FString::Format("{}: {}", Answered.Title, Answered.Buttons[Button].Label));
+			Last = Answered;
+		}, std::move(OnChanged));
+	}
+
+	void Run (uint32 Count = 1u)
+	{
+		Frames.Run([this] { Queue.Draw(bUnattended); }, Count);
+	}
+
+	void Press (ImGuiKey Key)
+	{
+		Frames.Press(Key, [this] { Queue.Draw(bUnattended); });
+	}
+
+	test::ImGuiFrames_T Frames;
+	DialogQueue_T Queue;
+	std::vector<FString> Answers;
+	EditorDialog_D Last;
+	bool bUnattended = false;
+};
+
+
+using Answers_T = std::vector<FString>;
+
+// How far the list of the dialog that is shown scrolls; negative when there is none.
+[[nodiscard]] float GetListScroll ()
+{
+	for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows)
+	{
+		if (window->WasActive && FStringView(window->Name).Contains("##lines"))
+		{
+			return window->ScrollMax.y;
+		}
+	}
+	return -1.0f;
+}
+}
+
+
+TEST(DialogQueueTest, EnterPressesTheFirstButtonAndEscTheLast)
+{
+	DialogWorld_T world;
+	world.Ask(MakeDialog("Перший"));
+	world.Ask(MakeDialog("Другий"));
+	world.Run(3u);
+	EXPECT_TRUE(world.Queue.IsOpen());
+	EXPECT_TRUE(world.Answers.empty()) << "nobody has pressed anything";
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers, (Answers_T { "Перший: Так" })) << "one press answers one dialog";
+	world.Run(3u);
+	EXPECT_TRUE(world.Queue.IsOpen()) << "the second waited for the first";
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Answers, (Answers_T { "Перший: Так", "Другий: Скасувати" }));
+	world.Run(3u);
+	EXPECT_FALSE(world.Queue.IsOpen());
+	EXPECT_FALSE(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+}
+
+TEST(DialogQueueTest, EnterDeletesNothingAndPressesNoButtonThatIsRefused)
+{
+	DialogWorld_T world;
+	world.Ask(MakeDialog("Видалити?", true));
+	world.Run(3u);
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers, (Answers_T { "Видалити?: Скасувати" }));
+
+	EditorDialog_D refused = MakeDialog("Перенести");
+	refused.Buttons[0].Refusal = "the name is taken";
+	world.Ask(std::move(refused));
+	world.Run(3u);
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers.back(), "Перенести: Інакше");
+}
+
+TEST(DialogQueueTest, AnAnswerMayAskTheNextQuestion)
+{
+	DialogWorld_T world;
+	uint32 asked = 0u;
+	const DialogQueue_T::Answer_T again = [&] (const EditorDialog_D&, uint32)
+	{
+		++asked;
+		world.Ask(MakeDialog("Ще раз"));
+	};
+	world.Queue.Ask(MakeDialog("Перший"), again);
+	world.Run(3u);
+	world.Press(ImGuiKey_Enter);
+	world.Run(3u);
+	EXPECT_EQ(asked, 1u);
+	ASSERT_TRUE(world.Queue.IsOpen());
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers, (Answers_T { "Ще раз: Так" })) << "its first button has the focus, as in any other";
+}
+
+TEST(DialogQueueTest, WhoeverAskedHearsOfEveryTick)
+{
+	DialogWorld_T world;
+	EditorDialog_D dialog = MakeDialog("Зберегти?");
+	dialog.bTicks = true;
+	dialog.Lines.resize(2u);
+	dialog.Lines[0].Subject = "/Project/Лук.frt";
+	dialog.Lines[1].Subject = "/Project/Меч.frt";
+	std::vector<bool> ticks;
+	world.Ask(std::move(dialog), [&ticks] (EditorDialog_D& Changed)
+	{
+		ticks.push_back(Changed.Lines[1].bSelected);
+		Changed.Notes = { Changed.Lines[1].bSelected ? FString("нічого") : FString("Меч") };
+	});
+	world.Run(3u);
+	EXPECT_EQ(ticks, (std::vector<bool> { true })) << "once, before the first tick";
+	// The second line's tick.
+	const ImGuiWindow* lines = nullptr;
+	for (const ImGuiWindow* window : GImGui->Windows)
+	{
+		lines = window->ParentWindow != nullptr && FStringView(window->Name).Contains("##lines") ? window : lines;
+	}
+	ASSERT_NE(lines, nullptr);
+	const int line = 1;
+	const ImGuiID tick = ImHashStr("##tick", 0, ImHashData(&line, sizeof(line), lines->ID));
+	world.Frames.Activate(tick, [&world] { world.Queue.Draw(false); });
+	EXPECT_EQ(ticks, (std::vector<bool> { true, false }));
+	world.Press(ImGuiKey_Escape);
+	EXPECT_FALSE(world.Last.Lines[1].bSelected);
+	EXPECT_TRUE(world.Last.Lines[0].bSelected);
+	EXPECT_EQ(world.Last.Notes, (std::vector<FString> { "Меч" }));
+}
+
+TEST(DialogQueueTest, AScriptedRunGivesItsAnswerAsDataAndTheDialogIsDrawnOnce)
+{
+	DialogWorld_T world;
+	world.bUnattended = true;
+	EditorDialog_D dialog = MakeDialog("Зберегти?");
+	dialog.Lines.resize(2u);
+	dialog.Lines[0].Subject = "/Project/Лук.frt";
+	dialog.Lines[1].Subject = "/Project/Меч.frt";
+	dialog.Lines[1].Proposed = "Меч.frt";
+	world.Queue.Answer(
+		{ "Інакше", { { .Subject = "/Project/Меч.frt", .Proposed = "Шабля.frt", .bSelected = false } } });
+	EXPECT_TRUE(world.Queue.HasAnswer());
+	world.Ask(dialog);
+	world.Run();
+	EXPECT_TRUE(world.Answers.empty()) << "a frame shows it first";
+	world.Run();
+	EXPECT_EQ(world.Answers, (Answers_T { "Зберегти?: Інакше" }));
+	EXPECT_TRUE(world.Last.Lines[0].bSelected);
+	EXPECT_FALSE(world.Last.Lines[1].bSelected);
+	EXPECT_EQ(world.Last.Lines[1].Proposed, "Шабля.frt");
+	EXPECT_FALSE(world.Queue.HasAnswer());
+
+	world.Ask(dialog);
+	world.Run(2u);
+	EXPECT_EQ(world.Answers.back(), "Зберегти?: Скасувати") << "nobody answers it";
+
+	EditorDialog_D refused = dialog;
+	refused.Buttons[0].Refusal = "the name is taken";
+	world.Queue.Answer({ "Так", {} });
+	world.Ask(refused);
+	world.Run(2u);
+	EXPECT_EQ(world.Answers.back(), "Зберегти?: Скасувати") << "nobody could press that button";
+	EXPECT_FALSE(world.Queue.IsOpen());
+}
+
+TEST(DialogQueueTest, AListIsAsTallAsItsLinesUntilItScrolls)
+{
+	DialogWorld_T world;
+	EditorDialog_D dialog = MakeDialog("Список");
+	dialog.bTicks = true;
+	dialog.Lines.resize(3u);
+	for (assets::PlanChoice_D& line : dialog.Lines)
+	{
+		line.Subject = "/Project/Лук.frt";
+		line.Refusal = FString::Repeat("another program changed the file since it was read, and it ", 4u);
+	}
+	world.Ask(dialog);
+	world.Run(4u);
+	EXPECT_EQ(GetListScroll(), 0.0f) << "a reason in several lines is seen whole";
+	world.Press(ImGuiKey_Escape);
+
+	dialog.Lines.resize(40u);
+	world.Ask(dialog);
+	world.Run(4u);
+	EXPECT_GT(GetListScroll(), 0.0f);
+}
+#endif

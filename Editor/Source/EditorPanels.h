@@ -1,5 +1,11 @@
 #pragma once
 
+#include <span>
+#include <vector>
+
+#include "Containers/String.h"
+#include "Input/KeyScopes.h"
+
 #include "AssetProblemsPanel.h"
 #include "AssetsPanel.h"
 #include "ContentBrowserPanel.h"
@@ -42,8 +48,18 @@ public:
 	void Draw (const EditorContext_H& Context);
 	// An entry for each that is shown (kbShown), inside the open View menu.
 	void DrawViewMenu ();
-	// A command that the editor does not run itself, at the start of a frame: it is given to the panel that has the focus.
+	// A command that the editor does not run itself, at the start of a frame: it is given to the panel with the focus.
 	void Execute (EEditorCommand Command, const EditorContext_H& Context);
+	/**
+	 * Where the keys of the panel with the focus are looked up, as the panels were last drawn; None: it is not one of these.
+	 * A panel keeps its commands while a menu, the toolbar or a dialog has the focus, which act for it.
+	 */
+	[[nodiscard]] input::CommandScopeFlags_E GetFocusedScope () const noexcept;
+	// Whether a panel that is not one of these has the focus now: a viewport, a tool of the scene.
+	[[nodiscard]] bool IsOtherPanelFocused () const noexcept { return bOtherFocused; }
+	// The open ones, by the names of the View menu, and opening just these. What is not shown yet is left out of both.
+	[[nodiscard]] std::vector<FString> GetOpenPanels () const;
+	void SetOpenPanels (std::span<const FString> Names);
 	/**
 	 * What Enter and a double click do, in every panel: a folder is shown in the browser, a table in the table editor,
 	 * anything else in the inspector. The panel comes to the front. An entry that names nothing any more does nothing.
@@ -64,6 +80,25 @@ public:
 	ThumbnailCache_T Thumbnails;
 
 private:
+	enum class PanelFocus_E : uint8
+	{
+		None,   // none had it yet
+		Other,
+		ContentBrowser,
+		Problems,
+		DataBrowser,
+		ReferenceViewer,
+		Inspector,
+		TableEditor,
+	};
+
+	void UpdateFocus ();
+	// Each that is shown, in the order of the View menu: Visit(const char* Name, bool& bOpen).
+	template <typename TVisitor>
+	void ForEachShown (TVisitor&& Visit);
+
 	CEngine& Engine;
+	PanelFocus_E Focused = PanelFocus_E::None;
+	bool bOtherFocused = false;
 };
 }
