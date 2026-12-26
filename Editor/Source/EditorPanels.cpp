@@ -6,6 +6,7 @@
 #include "imgui_internal.h"   // the window with the focus
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Browsing/EditorAssetState.h"
 #include "Assets/Meta/ProblemList.h"
@@ -154,7 +155,8 @@ void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)
 	{
 		return;
 	}
-	if (view.GetRowType(*record) != reflect::InvalidTypeId)
+	// Also a table whose rows are of a type that is not loaded, which has to be seen to be put right.
+	if (!record->IsSubEntry() && data.AssetType == assets::EAssetTypeIndex::DataTable)
 	{
 		if constexpr (TableEditorPanel_T::kbShown)
 		{
