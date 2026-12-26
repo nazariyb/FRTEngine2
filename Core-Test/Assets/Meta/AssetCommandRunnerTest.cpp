@@ -10,7 +10,7 @@
 //   part or none, and a save that one file refuses writes the others; without items a Save is about every document with
 //   changes, and no other;
 // - each ends with what became of its own requests, whatever the documents were asked behind them, and a refusal stays in the
-//   status line until a later command ends;
+//   status line until a later command ends; WaitFor waits for all that they wait for, a first check-out included;
 // - Undo and Redo move in the document that is selected, take the edit that still waits before those that were made, and do
 //   nothing where none is selected.
 // A small tree with a texture, a table and a document, through a real registry with a lifecycle of its own.
@@ -618,6 +618,21 @@ TEST(AssetCommandRunnerTest, EachCommandEndsWithWhatBecameOfItsOwnRequest)
 	const AssetCommandOutcome_D gone = world.Commands->WaitFor(closed);
 	EXPECT_EQ(gone.State, AssetCommandState_E::Refused);
 	EXPECT_EQ(gone.Text, "Not saved: Меч.frt: its document was closed");
+}
+
+TEST(AssetCommandRunnerTest, WaitForWaitsForTheCheckOutToo)
+{
+	test::documents::OpenDocuments_T world("Перша правка", { "Лук", "Меч" });
+	world.bCheckOutOnPool = true;
+	EXPECT_EQ(
+		world.Commands->WaitFor(world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "24"))).State,
+		AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "24");
+	world.Tree.Vcs.Refuse("CheckOut", EVcsError::LockedByOther, "locked in another workspace");
+	const AssetCommandOutcome_D refused =
+		world.Commands->WaitFor(world.Commands->Submit(world.MakeEdit(world.Ids[1], "Damage", "24")));
+	EXPECT_EQ(refused.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(refused.Text.View().Contains("locked in another workspace")) << refused.Text.CStr();
 }
 
 TEST(AssetCommandRunnerTest, ASaveThatWaitsForTheWriterIsGivenUpAtTheEnd)

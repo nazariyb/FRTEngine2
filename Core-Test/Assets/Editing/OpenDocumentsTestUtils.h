@@ -84,6 +84,8 @@ public:
 			: assets::SDocumentWriteAccess { nullptr, ReadOnlyReason };
 	}
 
+	virtual jobs::CWorkerPool* GetWorkerPool () override { return bCheckOutOnPool ? &Pool : nullptr; }
+
 	[[nodiscard]] assets::CDataDocument& Get (uint32 Index) const { return *Documents.Find(Ids[Index]); }
 
 	void Select (uint32 Index)
@@ -155,8 +157,9 @@ public:
 	assets::AssetSelection_T Selection;
 	std::unique_ptr<assets::AssetCommands_T> Commands;
 	std::vector<assets::SAssetId> Ids;
-	bool bBusy = false;       // the writer is not there yet
-	FString ReadOnlyReason;   // empty: every file can be written
+	bool bBusy = false;             // the writer is not there yet
+	bool bCheckOutOnPool = false;   // a document's first edit waits for a worker, as in the editor
+	FString ReadOnlyReason;         // empty: every file can be written
 
 private:
 	static jobs::SWorkerPoolDesc MakePoolDesc ()

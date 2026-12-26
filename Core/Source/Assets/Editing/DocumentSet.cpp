@@ -297,6 +297,11 @@ bool CDocumentSet::HasPendingEdit (const SAssetId& Document) const noexcept
 	});
 }
 
+bool CDocumentSet::IsCheckingOut (const SAssetId& Document) const noexcept
+{
+	return CheckOuts.contains(Document.Guid);
+}
+
 void CDocumentSet::EndLostInteraction ()
 {
 	// No edit belongs to a drag yet: each is a step of its own, and nothing is left open.

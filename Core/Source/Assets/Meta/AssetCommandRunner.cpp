@@ -17,8 +17,8 @@
 
 #if FRT_WITH_DEV_TOOLS
 // The tickets and the plans, and the commands about open documents: an Edit, a Save, Undo and Redo become requests to
-// CDocumentSet, and their ticket ends when the documents have taken them or refused them. Nothing else is run yet: Submit plans the command and
-// refuses it, with the plan's reasons or, where the plan has none, as "not built yet".
+// CDocumentSet, and their ticket ends when the documents have taken them or refused them. Nothing else is run yet: Submit
+// plans the command and refuses it, with the plan's reasons or, where the plan has none, as "not built yet".
 //
 // There is no history over all commands yet. What stands for it is the undo stack of the document that is selected, which is
 // the one that the inspector shows.
@@ -713,8 +713,15 @@ AssetCommandOutcome_D AssetCommands_T::WaitFor (uint64 Ticket)
 		const Ticket_T* const ticket = Impl->Find(Ticket);
 		return ticket == nullptr || HasEnded(ticket->Outcome.State);
 	};
-	// The pool gives up when it was idle before it asked; what Pump has handed it since is one more reason to wait.
-	while (!Impl->Desc.WorkerPool->PumpUntil(done) && bMoved)
+	const auto isCheckingOut = [this, Ticket]
+	{
+		const Ticket_T* const waiting = Impl->Find(Ticket);
+		return std::ranges::any_of(
+			waiting->Documents,
+			[this] (const DocumentPart_D& Part) { return Impl->Desc.Documents->IsCheckingOut(Part.Id); });
+	};
+	// The pool gives up when it was idle before it asked; what it was handed since is one more reason to wait.
+	while (!Impl->Desc.WorkerPool->PumpUntil(done) && (bMoved || isCheckingOut()))
 	{}
 	return GetOutcome(Ticket);
 }
