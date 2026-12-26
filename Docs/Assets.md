@@ -3349,6 +3349,72 @@ skip.
   under `Intermediate`, found by the step's builder). Verify's package step prints each package's size and texture
   bytes.
 
+## The editor's Content Browser and commands (M11)
+
+Whatever changes an asset is an **asset command**: one `SAssetCommand` (`Assets/Meta/AssetCommands.h`: a kind, the items
+it is about, its options), made alike by a menu, a key, a dialog, the smoke test and an AssetTool verb, and handed to one
+runner, `AssetCommands_T` (`Assets/Meta/AssetCommandRunner.h`, dev builds only). `RequestPlan` has it planned on a worker:
+who uses what it touches, what stays behind, what refuses it, which files it would write. A plan writes nothing; a dialog
+and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothing plans or runs is refused by its name
+("Move: not built yet").
+
+<!-- M11, J: an operation of the journal: its steps, what is checked before the first write, undo, the undo folder, the Recycle Bin -->
+<!-- M11, J: end -->
+
+<!-- M11, R: `REF001`, `REF005` and `REF006` for former row keys: when each is found and when it waits; candidates; the limits of the registry that stay -->
+<!-- M11, R: end -->
+
+<!-- M11, B: Rebuild, the nonce, Retry, a tool set anew, build problems, a renamed `material:` sub-asset -->
+<!-- M11, B: end -->
+
+<!-- M11, N: the source scanner, `REF008`, `REF010`, the rewriter of references. The row of `scan-code` goes after `fix`'s in the verb table, and in the table of `--json`'s lines -->
+<!-- M11, N: end -->
+
+<!-- M11, Y: the status table, `$Vcs` and `vcs:` -->
+<!-- M11, Y: end -->
+
+<!-- M11, W: the tile, the query bar, the asset picker, the reference cell, the dialogs -->
+<!-- M11, W: end -->
+
+<!-- M11, C1: the runner, the history, create, import, move, duplicate, delete, save. The rows of `move`, `delete` and `duplicate` go after `new-meta`'s in both tables -->
+<!-- M11, C1: end -->
+
+<!-- M11, C2: consolidate, replace, refresh, prune, extract, confirm a rename. The rows of its verbs go after `resave`'s in both tables -->
+<!-- M11, C2: end -->
+
+<!-- M11, U: the Content Browser -->
+<!-- M11, U: end -->
+
+<!-- M11, P: the Asset problems panel's fix-its, the reference viewer -->
+<!-- M11, P: end -->
+
+<!-- M11, VA: what the smoke test shows of the browser and the commands -->
+<!-- M11, VA: end -->
+
+<!-- M11, D: open documents: interactions, groups, snapshots, metas as documents -->
+<!-- M11, D: end -->
+
+<!-- M11, H: thumbnails -->
+<!-- M11, H: end -->
+
+<!-- M11, Z: the AddressSanitizer build, the stress test -->
+<!-- M11, Z: end -->
+
+<!-- M11, A: the asset audit: eviction order, bytes by type, Unload, the placeholder cube -->
+<!-- M11, A: end -->
+
+<!-- M11, L: live tuning: the overlay of unsaved documents, `is:unsaved` -->
+<!-- M11, L: end -->
+
+<!-- M11, I: the inspector on source files, bases and sub-assets' overrides -->
+<!-- M11, I: end -->
+
+<!-- M11, T: the table editor, the Data Browser's editing, CSV. The rows of `rename-row` and `csv` go after `schema-lock`'s in both tables -->
+<!-- M11, T: end -->
+
+<!-- M11, VB: what the smoke test shows of live tuning -->
+<!-- M11, VB: end -->
+
 ## The inspector (M6)
 
 View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked beside the Renderer panel), a Data Browser
