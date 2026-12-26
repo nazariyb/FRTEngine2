@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <system_error>
 
+#include "imgui.h"
+#include "imgui_internal.h"
+
 #include "Assets/FileWatcherService.h"
 #include "Input/InputSystem.h"
 
@@ -23,6 +26,14 @@ constexpr FStringLiteral CameraKeys[] = {
 
 // How often a file that exists but could not be read is tried again.
 constexpr std::chrono::milliseconds RetryInterval(250);
+}
+
+
+bool IsItemHeld ()
+{
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	return context.ActiveId != 0u && context.ActiveIdSource == ImGuiInputSource_Mouse && ImGui::IsAnyMouseDown()
+		&& !context.IO.WantTextInput;
 }
 
 

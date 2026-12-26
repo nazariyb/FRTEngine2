@@ -1,6 +1,6 @@
 // Who gets a key (Input/KeyScopes.h, decided once for the whole editor), and the editor's bindings over it (EditorInput.h). Invariants:
 // - of two commands with one chord the one of the focused panel runs, and without such a one the one that applies everywhere;
-// - an open popup or dialog, and a drag, leave no key to any command;
+// - an open popup or dialog, and a drag, leave no key to any command; a value under the mouse is one, marking a text is none;
 // - a text field keeps every key but Ctrl+S, Ctrl+Shift+S and the function keys;
 // - one chord twice is a problem within one scope, and none in two;
 // - the shipped bindings have no such problem, and a file that a user wrote before the scopes were there works unchanged.
@@ -21,6 +21,7 @@
 #include "EnginePaths.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Process.h"
+#include "UI/ImGuiTestUtils.h"
 #endif
 
 
@@ -233,6 +234,63 @@ TEST_F(EditorKeys_T, TheShippedFileBindsEveryCommandWithoutAProblem)
 		EXPECT_EQ(Press("F11", scope), EditorCommands_T { EEditorCommand::ToggleFullscreen });
 		EXPECT_EQ(Press("Escape", scope), EditorCommands_T { EEditorCommand::ExitFullscreen });
 	}
+}
+
+TEST(EditorInputTest, AValueThatIsDraggedIsHeldAndATextThatIsMarkedIsNot)
+{
+	test::ImGuiFrames_T frames;
+	int value = 5;
+	char text[32] = "Меч";
+	ImVec2 valueAt;
+	ImVec2 textAt;
+	const auto draw = [&]
+	{
+		ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+		ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+		ImGui::Begin("Поля");
+		const auto drawn = []
+		{
+			const ImVec2 min = ImGui::GetItemRectMin();
+			return ImVec2(min.x + 20.0f, min.y + 5.0f);
+		};
+		ImGui::DragInt("##value", &value);
+		valueAt = drawn();
+		ImGui::InputText("##text", text, sizeof(text));
+		textAt = drawn();
+		ImGui::End();
+	};
+	const auto drag = [&] (const ImVec2& From)
+	{
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMousePosEvent(From.x, From.y);
+		frames.Run(draw, 2u);
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+		frames.Run(draw, 2u);
+		io.AddMousePosEvent(From.x + 30.0f, From.y);
+		frames.Run(draw, 2u);
+	};
+	const auto release = [&]
+	{
+		ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+		frames.Run(draw, 2u);
+	};
+	frames.Run(draw, 2u);
+	EXPECT_FALSE(editor::IsItemHeld());
+	drag(valueAt);
+	EXPECT_NE(value, 5);
+	EXPECT_TRUE(editor::IsItemHeld());
+	release();
+	EXPECT_FALSE(editor::IsItemHeld());
+
+	drag(textAt);
+	EXPECT_TRUE(ImGui::GetIO().WantTextInput);
+	EXPECT_FALSE(editor::IsItemHeld()) << "Ctrl+S saves from a text field, whatever the mouse does in it";
+	release();
+
+	// The mouse is down over nothing that takes it.
+	drag(ImVec2(900.0f, 700.0f));
+	EXPECT_FALSE(editor::IsItemHeld());
+	release();
 }
 
 TEST_F(EditorKeys_T, AUsersFileFromBeforeTheScopesWorksUnchanged)

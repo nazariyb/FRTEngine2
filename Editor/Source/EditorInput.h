@@ -168,6 +168,11 @@ private:
 	std::vector<FString> Problems;
 	uint32 Generation = 0u;
 };
+
+
+// Whether the mouse holds something of ImGui: a value that is dragged, a slider, a panel's edge. No key is a command then,
+// least of all an Undo of the value that is being dragged. Not a text field, which has a rule of its own for keys.
+[[nodiscard]] bool IsItemHeld ();
 }
 
 

@@ -1108,8 +1108,10 @@ input::KeyFocus_D CEditor::FindKeyFocus ()
 	focus.Scope = KeyScope;
 	// While the Scene camera navigates, the keys move it (Unreal swallows them while its camera flies). A button held in
 	// the Game view is the game's input, not a navigation: Stop and Pause must still work then.
+	const bool bHeld = IsItemHeld() && !Viewports[GameIndex].GetFrame().bNavigating;
 	const bool bTaken = Dialogs.IsOpen() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)
-		|| ImGui::GetDragDropPayload() != nullptr || Viewports[SceneIndex].GetFrame().bNavigating || Capture.IsActive();
+		|| ImGui::GetDragDropPayload() != nullptr || bHeld || Viewports[SceneIndex].GetFrame().bNavigating
+		|| Capture.IsActive();
 	// The key that closed a menu or a dialog has done its work, though nothing is open any more.
 	const bool bWasTaken = std::exchange(bKeysTaken, bTaken);
 	focus.bTaken = bTaken || bWasTaken;
