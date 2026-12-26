@@ -72,7 +72,8 @@ MaxEmptyLinesToKeep: 2
 # None, not Rider's Inner: the code leaves nested namespaces unindented too (Inner would change ~10% more lines).
 NamespaceIndentation: None
 PackConstructorInitializers: Never
-# A return type stays on its function's line.
+# A return type stays on its function's line, and a name with its scope.
+PenaltyBreakScopeResolution: 1000
 PenaltyReturnTypeOnItsOwnLine: 1000
 PointerAlignment: Left
 ReflowComments: false

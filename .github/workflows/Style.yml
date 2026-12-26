@@ -14,10 +14,10 @@ jobs:
   style:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Check the changed lines
@@ -35,11 +35,6 @@ jobs:
             base=$BEFORE
           else
             base=origin/$DEFAULT_BRANCH
-          fi
-          # Never since before the merge that brought these rules: the code of the 1,900 commits before it is not theirs.
-          rules=$(git log --first-parent -m --diff-filter=A --format=%H -1 -- Tools/Lint/Style.py)
-          if [ -n "$rules" ] && git merge-base --is-ancestor "$base" "$rules"; then
-            base=$rules
           fi
           python -I Tools/Lint/Style.py --base="$base"
       - name: Test the style tool

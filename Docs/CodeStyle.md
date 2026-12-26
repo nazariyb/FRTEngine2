@@ -11,32 +11,40 @@ introduces are checked. Write new code in this style even beside legacy names su
 
 ## Layout
 
-clang-format 19.1.5 with `.clang-format`, the version Visual Studio 2022 ships, so its Format Document agrees but for the
-rules Style.py adds. It is the layout of the Rider profile the engine was begun with; where that says nothing, an option has
-the value the code followed most when this was written.
+clang-format 19.1.5 with `.clang-format`, and what Style.py adds. It is the layout of the Rider profile the engine was begun
+with; where that says nothing, an option has the value the code followed most when this was written.
+
+**Lay a file out with `FRT.bat style --fix <file>`, not with an editor's Format Document.** Visual Studio 2022 ships the same
+clang-format and knows none of the rules Style.py adds: it fills or breaks the rows of tables and enums, and no later run can
+tell what they were. Rider formats with a clang-format of its own, a newer one.
 
 - tabs for indentation, 4 columns wide, blanks for what is aligned within a line; lines up to 120 columns. A comment and a
   string literal stay as their author wrote them: a comment behind code may pass column 120, and the code before it is laid
   out as if it were not there;
 - braces on their own line (Allman) for namespaces, types, functions, control statements, `case` blocks, lambdas and
-  `extern "C"`; empty bodies stay together (`{}`); braces always, even around one statement. A function of one statement
-  inside its class (below the line of its `template <...>` too), a lambda of one and a `case` of one or two stand on one line
-  where they fit (`uint32 Count () const { return Dense.Count(); }`, `case 2: Run(); break;`), but not a function whose
-  statement holds a lambda;
+  `extern "C"`; empty bodies stay together (`{}`); braces always, even around one statement. `case` and `default` stand one
+  tab in from their `switch`. A function of one statement inside its class (below the line of its `template <...>` too), a
+  lambda of one and a `case` of one or two stand on one line where they fit
+  (`uint32 Count () const { return Dense.Count(); }`, `case 2: Run(); break;`), but not a function whose statement holds a
+  lambda;
 - a space between a declared function's name and its parentheses, an operator's too, before a lambda's and a reference to an
   array's: `void Run (int X);`, `bool operator== (const Id& Rhs) const;`, `[&] (int Y) { ... }`, `float (&Out)[4]`, but none
   in a call, a macro's neither, and in the type of a function: `Run(3)`, `FRT_FIELD(X)`, `std::function<void(int)>`;
 - a call or a declaration that does not fit on its line goes on below the parenthesis, one tab deeper: a call's arguments as
-  many to a line as fit, the parameters of a function or a lambda one to a line. clang-format takes a `static_assert`, a
-  variable at namespace scope and what a constructor initializes a member with for a declaration: their arguments may stand
-  one to a line as well. A condition begins beside its parenthesis, and so do the arguments of a name so short that a break
-  wins no room (`Add(`) and at times a chain of calls that is the only argument;
+  many to a line as fit, the parameters of a function, a pointer to one or a lambda one to a line. clang-format takes a
+  `static_assert`, a variable at namespace scope and what a constructor initializes a member with for a declaration: their
+  arguments may stand one to a line as well. A condition begins beside its parenthesis; one behind a declaration
+  (`if (T X = F(); X && ...)`) that does not fit there begins below the `;`. The arguments of a name so short that a break
+  wins no room (`Add(`) begin beside the parenthesis too, and at times a chain of calls that is the only argument;
 - an operator leads the line it wraps to, one tab deeper (`&&`, `<<`, `+`, `?`, `:`), but an `=` ends its line; a lambda's
   body stands under the statement that holds it;
 - a constructor's initializers stand below its head, one to a line, each behind its colon or comma, and so do two bases or
-  more that do not fit beside the name of their class; a `requires` clause has a line of its own;
+  more that do not fit beside the name of their class; a `requires` clause has a line of its own (put one of several parts
+  in parentheses: behind `A<T> && (B)` clang-format takes the function for a part of it), and `template <...>` the one its
+  author gave it;
 - namespaces are not indented, nested ones neither; a directive stands at the beginning of its line, one within an `#if` too;
-- `T* Name`, `T& Name`: the `*` and `&` beside the type; a return type stays on its function's line;
+- `T* Name`, `T& Name`: the `*` and `&` beside the type; a return type stands on its function's line, but a word of five
+  capitals or more typed alone above it (`HRESULT`) stays there, as it could be a macro;
 - a space before a braced initializer and inside it (`Id { 1u, 2u }`); three blanks before a comment behind code, and such
   comments on neighbouring lines aligned;
 - `<...>` includes before `"..."` ones, by hand: nothing sorts includes, as their order can matter (`<dxcapi.h>` needs
@@ -54,7 +62,8 @@ Style.py adds what clang-format cannot say, or lays out as no one here would:
   (`virtual void Run () override;`);
 - **a lambda in several lines** has its braces on lines of their own, as a `requires` expression has; the call, its other
   arguments and the lambda's head stay together on one line where they fit, and what follows goes on behind its `}`. In a
-  braced list, and in what a constructor initializes a member with, its body stands under the element that holds it;
+  braced list, and in what a constructor initializes a member with, its body stands under the element that holds it, and in
+  the head of an `if` or a loop one tab further in than that, so that it is not taken for the statement's own;
   clang-format counts the body's columns from the statement, so there a line can be a little wider than 120. Within a `?`, a
   `||` or a call within a call the body of such a lambda reads badly under the statement: give the lambda a name above it;
 - **a conditional expression in several lines** has `?` and `:` both at the beginning of a line, and what is left of a
@@ -71,14 +80,16 @@ Style.py adds what clang-format cannot say, or lays out as no one here would:
   of the bracket, the rest of a statement or an argument from its first line, never from a column in the middle of a line.
   Only where two brackets open on one line and more of the outer one follows, what is in the inner one stands another tab in;
 - **what takes several lines anyway begins behind what comes before it**: a value behind its `=` or `return` (a lambda whose
-  head does not fit there, below it), an operand behind its operator, and `.View()` or `!= 0` behind the bracket that closes
-  before it;
+  head does not fit there, below it), an operand behind its operator, and `.View()`, `!= 0` or `/ 1000.0` behind the bracket
+  that closes before it, as the message of a check (`<< "why"`) does behind the end of a lambda;
 - **string literals** side by side stay so, and those below one another too: at one column if the first of them begins its
-  line, one tab in if it stands behind something (`<<`, `return`, a parenthesis);
+  line, one tab in if it stands behind something (`<<`, `return`, a parenthesis). An operator before the first of them leads
+  its line;
 - **the rows of a braced list stay** when it breaks right after its `{`, those of an enum too: a table says something by its
   rows. With several elements on a line, columns made by hand or comments behind the rows, nothing within a row moves (one
   wider than 120 columns is broken before an element, one element that needs several lines gets them); with one element to a
-  line, each keeps its line and is laid out. A list with a directive (`#if`) in it keeps all its lines.
+  line, each keeps its line and is laid out. A list with a directive (`#if`) or a `// clang-format off` in it keeps all its
+  lines.
 
 Columns made by hand anywhere else (the `=` of neighbouring lines below one another, the arguments of one call below those of
 another) go. A table of that kind stands between `// clang-format off` and `// clang-format on`, where nothing is laid out.
@@ -86,7 +97,7 @@ What a macro stands for keeps the layout its author gave it, too.
 
 Style.py also helps clang-format with comments: one that goes on below the code it stands after stays aligned with its first
 line, and one on a line of its own stays with the code it is indented like (clang-format counts a tab as one column there,
-and moves such comments to and fro).
+and moves such comments to and fro). In a block comment whose lines all begin with a `*`, each stands below the first one's.
 
 A new macro that is written as a statement without a semicolon, as `FRT_FIELD(X)` is, goes into `StatementMacros` in
 `.clang-format`. Else two of them on one line, and what follows, are one statement to clang-format; and behind an `if` without
@@ -203,7 +214,7 @@ the exemption holds for all its names (a function's parameters), but not for wha
 | `STYLE001` | lines not laid out (without `--fix`) |
 | `STYLE002` | lines that change on every run of the layout: the file keeps the one it has until they are written another way |
 | `STYLE003` | a layout that would change what the code says: the file keeps the one it has. Most often there is a slip on the line named or above it (a parenthesis too many), or an unknown macro behind an `if` without braces; if not, Style.py is at fault |
-| `STYLE004` | a file that was not checked: it is no code yet (an unresolved merge conflict, no UTF-8 text), or Style.py stopped at it by a fault of its own, which the message names |
+| `STYLE004` | a file that was not checked: it is no code yet (an unresolved merge conflict, a bracket or an `#if` without an end, UTF-16 text), or Style.py or clang-format stopped at it by a fault of its own, which the message names |
 | `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
 | `NAME002` | a kind that does not fit the type (a `_D` with a virtual function, an enum that is not `_E`, ...) |
 | `NAME003` | a function name |
@@ -220,15 +231,17 @@ the exemption holds for all its names (a function's parameters), but not for wha
 
 Four layers, each catching what the one before let through:
 
-1. **The editor**, best effort: `.clang-format` and `.editorconfig`. Visual Studio 2022 formats with its bundled
-   clang-format (Tools > Options > Text Editor > C/C++ > Code Style > Formatting: enable ClangFormat support). Rider: turn
-   on ClangFormat support in its C++ code style settings, and drop its own naming rules (`C`/`S` prefixes), which these
-   replace.
+1. **The editor**, best effort, while you type: `.clang-format` and `.editorconfig`. Visual Studio 2022 (Tools > Options >
+   Text Editor > C/C++ > Code Style > Formatting: enable ClangFormat support) and Rider (ClangFormat support in its C++ code
+   style settings) read them, each with the clang-format it ships; whole files are for `FRT.bat style --fix <file>` (see
+   [Layout](#layout)). Drop Rider's own naming rules (`C`/`S` prefixes), which these replace.
 2. **Claude Code's hook** (`.claude/settings.json`): after each edit, `Style.py --claude-hook` lays out the changed lines of
-   the C++ file the agent touched and tells it which lines moved. It waits while an edit has left the file half written (a
-   brace open until the next one), and then lays out what all of them changed. Only in a checkout of the engine that has
-   `Style.py` and in the engine's projects: a session edits older worktrees and other repositories too, whose style is
-   another. It installs nothing, so before `FRT.bat setup` or a first commit brought the tools it does nothing.
+   the C++ file the agent touched, with those the edit put deeper in braces or less deep, and tells it which lines moved. It
+   waits while an edit has left the file half written (a bracket open until the next one), and then lays out what all of
+   them changed; where it cannot read the code, or the layout would change it, it says so and leaves the file. Only in a
+   checkout of the engine that has `Style.py` and in the engine's projects: a session edits older worktrees and other
+   repositories too, whose style is another. It installs nothing, so before `FRT.bat setup` or a first commit brought the
+   tools it does nothing.
 3. **The pre-commit hook** (`Tools/GitHooks/pre-commit`, check 7), on in every clone `FRT.bat setup` ran in: it lays out the
    staged lines, stages the result and writes it into the working file too, merged with any unstaged edits there, and
    the commit goes on ("fix and continue"). A new name that breaks a rule refuses the commit, with the rule and a

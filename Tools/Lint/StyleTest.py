@@ -2,9 +2,10 @@
 working-tree, CI and Claude Code flows in throwaway git repositories (fix and continue, unstaged edits, CRLF working
 files, legacy names, merge commits), once with changed lines as the rule and once with whole files.
 
-    python -I Tools/Lint/StyleTest.py
+    python -I Tools/Lint/StyleTest.py [unittest's options and names, such as Layout.test_blanks]
 
-Runs in Style.py's tools environment (it installs it on first use, as Style.py does).
+Without any, all classes run side by side, each in a process of its own. Runs in Style.py's tools environment (it installs
+it on first use, as Style.py does).
 """
 import json
 import os
@@ -16,6 +17,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
 sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
@@ -252,7 +254,10 @@ class Layout(unittest.TestCase):
                        'VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE\n\nnamespace a\n{\n}\n',
                        'void F (int X)\n{\n\tfrt_assert(X > 0)\n\tUse(X);\n\tEXPECT_TRUE(X == 0)\n\t\t<< "why";\n}\n',
                        'TEST(Suite, Name)\n{\n\tEXPECT_EQ(1, 1);\n}\n',
-                       'static_assert(TIsField<bool SWeapon::*>);\n#define FRT_CORE_API\nstatic void CALLBACK F (int X);\n'):
+                       'static_assert(TIsField<bool SWeapon::*>);\n#define FRT_CORE_API\nstatic void CALLBACK F (int X);\n',
+                       'struct A { [[nodiscard]] friend bool operator== (A X, A Y) { return true; } uint16 Height : 15 = 3; };',
+                       'bool Move (const A& From, FString* = nullptr);\nA Make (const char*, int) = delete;\n',
+                       'void F () { (Object->*Method)(1); }\n'):
             self.assertFalse(Style.Parser().parse(source.encode()).root_node.has_error, source)
 
     def test_virtual(self):
@@ -487,6 +492,38 @@ as
             const bool Values[] = { bFirst && Second(Argument), !bFirst && bSecond };
             '''))
 
+    def test_a_function_declared_in_a_namespace_or_a_body(self):
+        # clang-format takes many of them for objects. What could be one stays without the blank.
+        self.check(('''
+            extern "C" _ACRTIMP void __cdecl _wassert(wchar_t const* Message, unsigned Line);
+            void Set(EMode);
+            FString Read(std::string_view) = delete;
+            const FString kName(Other);
+
+            void F ()
+            {
+            	extern LRESULT Handle(HWND Window, UINT Message);
+            	CFoo foo(Bar);
+            	CFoo area(Width * Height);
+            	CFoo moved(std::move(Other));
+            	void* memory(Pool);
+            }
+            ''', '''
+            extern "C" _ACRTIMP void __cdecl _wassert (wchar_t const* Message, unsigned Line);
+            void Set (EMode);
+            FString Read (std::string_view) = delete;
+            const FString kName(Other);
+
+            void F ()
+            {
+            	extern LRESULT Handle (HWND Window, UINT Message);
+            	CFoo foo(Bar);
+            	CFoo area(Width * Height);
+            	CFoo moved(std::move(Other));
+            	void* memory(Pool);
+            }
+            '''))
+
     def test_a_comment_may_stand_out(self):
         # What stands in front of it is laid out as if it were not there, and it goes on below in its own column.
         long = 'the same bytes the heap counts for them, summed only when the panel asks for them, and that is not often'
@@ -670,6 +707,75 @@ as
             }
             '''))
 
+    def test_comments_in_an_opened_list(self):
+        # A comment stays behind its element and lines up with the one below; one between two elements has a line of its own.
+        self.check(('''
+            void F()
+            {
+            	const std::vector<SKey> Keys { { "MeshCount", ETagType::Int64, ETagFlags::None }, { "Count", ETagType::Int64, ETagFlags::None }, // one
+            		{ "ImageCount", ETagType::Int64, ETagFlags::None }, // two
+            		{ "Path", ETagType::Name, ETagFlags::None }, /* all of them */ { "Hash", ETagType::Name, ETagFlags::None } /* old */,
+            		// The last of them.
+            		{ "Version", ETagType::Name, ETagFlags::None } // three
+            	};
+            	const std::vector<FString> Names { "one name that is long enough", "another name that is long enough", // two
+            		"a third name, long enough", "and a fourth one, too" };
+            }
+            ''', '''
+            void F ()
+            {
+            	const std::vector<SKey> Keys {
+            		{ "MeshCount", ETagType::Int64, ETagFlags::None },
+            		{ "Count", ETagType::Int64, ETagFlags::None },        // one
+            		{ "ImageCount", ETagType::Int64, ETagFlags::None },   // two
+            		{ "Path", ETagType::Name, ETagFlags::None },
+            		/* all of them */
+            		{ "Hash", ETagType::Name, ETagFlags::None } /* old */,
+            		// The last of them.
+            		{ "Version", ETagType::Name, ETagFlags::None }   // three
+            	};
+            	const std::vector<FString> Names {
+            		"one name that is long enough", "another name that is long enough",   // two
+            		"a third name, long enough", "and a fourth one, too"
+            	};
+            }
+            '''))
+
+    def test_the_last_argument_where_a_comment_needs_room(self):
+        # The code fits, the two characters of the comment behind it do not: an argument that clang-format moves down for them
+        # goes up again, in a list that it puts further in for a while too.
+        self.check(('''
+            void F()
+            {
+            	for (const FString& Line : {
+            		FString::Format("  TestRelic:%s -> {:016x} (by a former name, {:016x})\\n", Relic.Value, HashCookedText("Old_Name")),
+            		FString::Format("  {:016x} UI", Relic.Value) })
+            	{
+            		Check(Line);
+            	}
+            }
+            ''' % ('x' * 8), '''
+            void F ()
+            {
+            	for (const FString& Line : {
+            		FString::Format(
+            			"  TestRelic:%s -> {:016x} (by a former name, {:016x})\\n", Relic.Value, HashCookedText("Old_Name")),
+            		FString::Format("  {:016x} UI", Relic.Value)
+            	})
+            	{
+            		Check(Line);
+            	}
+            }
+            ''' % ('x' * 8)))
+        # But only in a statement that a change touches.
+        old = ('void F ()\n{\n\tRun(1);\n\tCall(\n\t\t"a text that is quite long, so that all of them fit on this one line without the comment",\n'
+               '\t\tSecond, TheLast);   // why\n}\n')
+        self.assertIn('without the comment", Second, TheLast);   // why\n', laid_out(old, 'Src/A.cpp'))
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            new = old.replace('Run(1)', 'Run( 2 )')
+            [found] = Style.Worker(Style.ENGINE_ROOT, scratch).check([Style.Item('Src/A.cpp', old.encode(), new.encode())], True, False)
+        self.assertEqual(found.text.decode(), old.replace('Run(1)', 'Run(2)'))
+
     def test_lambdas_within_calls(self):
         # The head stands behind whatever holds it, the rest of the calls behind the closing brace.
         self.check(('''
@@ -790,6 +896,229 @@ as
             {
             	int A;
             };
+            '''))
+
+    def test_what_goes_up_behind_a_call(self):
+        # What follows the last bracket of a call goes up behind it, and so does what stands before it.
+        self.check(('''
+            void F ()
+            {
+            	EXPECT_TRUE(Service.PumpUntil([&Pool, &Labels] { Pool->PumpCompletions(); return Labels->IsIdle(); },
+            		30.0)) << "the hook did not tell of the export";
+            	EXPECT_EQ(Labels->GetCountersOfThisModule().Asked, CDerivedDataCache::ComputeKey(MakeStaticKey(1u),
+            		2u)) << "once per stat";
+            	Check(FString::Format("FindRowByIdUs{}", At).CStr(), TimeLookups(static_cast<uint32>(Rows.size()), [&] (
+            		uint32 I) { return View->FindRow(Rows[I].Table, Rows[I].RowId).has_value(); }) / 1000.0, Row, "us");
+            	const uint64 NowMs = static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            		std::chrono::steady_clock::now().time_since_epoch()).count()) + 1u;
+            	EXPECT_EQ(Tree.Writer->Run(MakeOp({ PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/X.png"),
+            		PathStep(EAssetOpStep::Move, "/Project/x.png.meta", "/Project/X.png.meta") })).Error,
+            		EVcsError::None);
+            	Record.Edges = { MakePathEdge("/Project/hero.BIN",
+            		EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers.0.uri") };
+            }
+            ''', '''
+            void F ()
+            {
+            	EXPECT_TRUE(Service.PumpUntil([&Pool, &Labels]
+            	{
+            		Pool->PumpCompletions();
+            		return Labels->IsIdle();
+            	}, 30.0)) << "the hook did not tell of the export";
+            	EXPECT_EQ(Labels->GetCountersOfThisModule().Asked, CDerivedDataCache::ComputeKey(MakeStaticKey(1u), 2u))
+            		<< "once per stat";
+            	Check(
+            		FString::Format("FindRowByIdUs{}", At).CStr(),
+            		TimeLookups(
+            			static_cast<uint32>(Rows.size()),
+            			[&] (uint32 I) { return View->FindRow(Rows[I].Table, Rows[I].RowId).has_value(); }) / 1000.0,
+            		Row, "us");
+            	const uint64 NowMs = static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            		std::chrono::steady_clock::now().time_since_epoch()).count()) + 1u;
+            	EXPECT_EQ(
+            		Tree.Writer->Run(MakeOp({
+            			PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/X.png"),
+            			PathStep(EAssetOpStep::Move, "/Project/x.png.meta", "/Project/X.png.meta")
+            		})).Error,
+            		EVcsError::None);
+            	Record.Edges = {
+            		MakePathEdge("/Project/hero.BIN", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers.0.uri")
+            	};
+            }
+            '''))
+
+    def test_arguments_filled_again(self):
+        # clang-format fills their lines from further right than they stand in the end. One bracket on a line is no
+        # reason for a second tab, whatever follows it.
+        self.check(('''
+            bool F ()
+            {
+            	Tree.Write("Weapons/Rifle.frt", FString::Format(
+            		"$type: DocTest.Weapon\\nDisplayName: Rifle\\nDamage: 31\\nAmmo: {{ $asset: {}, row: Rifle556 }}\\n",
+            		Ammo).View());
+            	return bFound ? FString::Format(
+            		"`{}` of `{}` is EditorOnly, so a package does not have it: narrow the query with `OfType`", Key,
+            		Type) : FString::Format("`{}`", Key);
+            }
+            ''', '''
+            bool F ()
+            {
+            	Tree.Write(
+            		"Weapons/Rifle.frt",
+            		FString::Format(
+            			"$type: DocTest.Weapon\\nDisplayName: Rifle\\nDamage: 31\\nAmmo: {{ $asset: {}, row: Rifle556 }}\\n", Ammo)
+            			.View());
+            	return bFound
+            		? FString::Format(
+            			"`{}` of `{}` is EditorOnly, so a package does not have it: narrow the query with `OfType`", Key, Type)
+            		: FString::Format("`{}`", Key);
+            }
+            '''))
+
+    def test_a_condition_begins_beside_its_parenthesis(self):
+        # Also behind `else if (`, where clang-format puts one that then fits below it.
+        self.check(('''
+            void F ()
+            {
+            	if (A)
+            	{
+            		Run();
+            	}
+            	else if (Outcome.Outcome == EBuildOutcome::Succeeded && Outcome.bSucceeded &&
+            		Revision > Transient.PublishedRevisionOf())
+            	{
+            		Run();
+            	}
+            	else if (std::find(After->Variants.begin(), After->Variants.end(),
+            		Use.SpaceOfThisVariant()) == After->Variants.end())
+            	{
+            		Run();
+            	}
+            }
+            ''', '''
+            void F ()
+            {
+            	if (A)
+            	{
+            		Run();
+            	}
+            	else if (Outcome.Outcome == EBuildOutcome::Succeeded && Outcome.bSucceeded
+            		&& Revision > Transient.PublishedRevisionOf())
+            	{
+            		Run();
+            	}
+            	else if (std::find(After->Variants.begin(), After->Variants.end(), Use.SpaceOfThisVariant())
+            		== After->Variants.end())
+            	{
+            		Run();
+            	}
+            }
+            '''))
+
+    def test_pointers_to_functions(self):
+        # Nothing breaks within the name or before the value, and the parameters stand as a function's.
+        self.check(('''
+            struct SContext
+            {
+            	bool (*FindRow)(void* Context, SAssetId64 Table, FStringView Key, uint64 RowId,
+            		uint64* OutRowId) = nullptr;
+            	void (*ReportFn)(void* Context, ESeverity Severity, SAssetId64 Subject, FStringView FieldPath,
+            		FStringView Message) = nullptr;
+            	bool (*GetTag)(void* Context, SAssetId64 Asset, uint64 RowId, FStringView Key,
+            		SComputedValue* OutTheValue) = nullptr;
+            	void (*// why
+            		Release)(void* Context) = nullptr;
+            };
+            static_assert(std::is_same_v<decltype(&IAssetImporter::Translate), EBuildResult (IAssetImporter::*)(
+            	IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Outputs) const>);
+            uint64 (*const HashPath)(FStringView) = Options.PathHashForTest != nullptr ?
+            	Options.PathHashForTest : &cooked_registry::HashCookedText;
+            ''', '''
+            struct SContext
+            {
+            	bool (*FindRow)(void* Context, SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId) = nullptr;
+            	void (*ReportFn)(
+            		void* Context,
+            		ESeverity Severity,
+            		SAssetId64 Subject,
+            		FStringView FieldPath,
+            		FStringView Message) = nullptr;
+            	bool (*GetTag)(
+            		void* Context,
+            		SAssetId64 Asset,
+            		uint64 RowId,
+            		FStringView Key,
+            		SComputedValue* OutTheValue) = nullptr;
+            	void (*   // why
+            		Release)(void* Context) = nullptr;
+            };
+
+
+            static_assert(std::is_same_v<
+            	decltype(&IAssetImporter::Translate),
+            	EBuildResult (IAssetImporter::*)(
+            		IBuildContext& Context,
+            		const SResolvedSettings& Settings,
+            		SBuildOutputs& Outputs) const>);
+            uint64 (*const HashPath)(FStringView) = Options.PathHashForTest != nullptr
+            	? Options.PathHashForTest
+            	: &cooked_registry::HashCookedText;
+            '''))
+
+    def test_a_lambda_in_the_head_of_a_statement(self):
+        # Its body is not taken for the statement's.
+        self.check(('''
+            void F ()
+            {
+            	if (Path.has_value() && ReadFileChunksStable(*Path, [&Bytes] (std::span<const uint8> Chunk) {
+            		Bytes += FStringView(Chunk); Count += Chunk.size(); }) == EStableRead::Stable)
+            	{
+            		Parse(Bytes);
+            	}
+            	for (const FString& Name : CollectNames([&] (const FString& Name) { Seen.push_back(Name);
+            		return Name != Other; }))
+            	{
+            		Use(Name);
+            	}
+            	while (!Pump([&] { Pool->PumpCompletions(); return Service.IsIdle(); }))
+            	{
+            		Wait();
+            	}
+            	Pump([&] { Pool->PumpCompletions(); return Service.IsIdle(); });
+            }
+            ''', '''
+            void F ()
+            {
+            	if (Path.has_value() && ReadFileChunksStable(*Path, [&Bytes] (std::span<const uint8> Chunk)
+            		{
+            			Bytes += FStringView(Chunk);
+            			Count += Chunk.size();
+            		}) == EStableRead::Stable)
+            	{
+            		Parse(Bytes);
+            	}
+            	for (const FString& Name : CollectNames([&] (const FString& Name)
+            		{
+            			Seen.push_back(Name);
+            			return Name != Other;
+            		}))
+            	{
+            		Use(Name);
+            	}
+            	while (!Pump([&]
+            		{
+            			Pool->PumpCompletions();
+            			return Service.IsIdle();
+            		}))
+            	{
+            		Wait();
+            	}
+            	Pump([&]
+            	{
+            		Pool->PumpCompletions();
+            		return Service.IsIdle();
+            	});
+            }
             '''))
 
     def test_operands_one_to_a_line(self):
@@ -1072,6 +1401,214 @@ as
         condition = 'Node->State == EBuildStepState::Running && Node->Run != nullptr && Priority < Node->Run->WorkPriority'
         text = laid_out(f'void F() {{ if (bFirst) {{ Use(1); }} else if ({condition} && Order == 0) {{ Use(2); }} }}')
         self.assertIn(f'\telse if ({condition}\n\t\t&& Order == 0)\n\t{{\n', text)
+
+    def test_a_condition_behind_a_declaration(self):
+        # Below the `;` where it takes several lines, too: clang-format leaves the first operand beside it.
+        self.check(('''
+            void F ()
+            {
+            	if (const std::optional<FString> value = platform::FindCommandLineValue(CommandLine, "Project"); value && !value->IsEmpty() && !value->StartsWith('-') && project::HasProjectFileExtension(value->ToPath()) && bAllowNamed)
+            	{
+            		Run();
+            	}
+            	else if (const STypeLayout* layout = GetLayout(data.Type); layout != nullptr && std::any_of(layout->ComputedKeys.begin(), layout->ComputedKeys.end(), [&] (const FString& Key) { return EqualKey(Key.View(), column.Key.View()); }))
+            	{
+            		Run();
+            	}
+            	if (const std::optional<FString> value = platform::FindCommandLineValue(CommandLine, "Project"); value && Ok)
+            	{
+            		Run();
+            	}
+            }
+            ''', '''
+            void F ()
+            {
+            	if (const std::optional<FString> value = platform::FindCommandLineValue(CommandLine, "Project");
+            		value && !value->IsEmpty() && !value->StartsWith('-') && project::HasProjectFileExtension(value->ToPath())
+            		&& bAllowNamed)
+            	{
+            		Run();
+            	}
+            	else if (const STypeLayout* layout = GetLayout(data.Type);
+            		layout != nullptr
+            		&& std::any_of(layout->ComputedKeys.begin(), layout->ComputedKeys.end(),
+            			[&] (const FString& Key) { return EqualKey(Key.View(), column.Key.View()); }))
+            	{
+            		Run();
+            	}
+            	if (const std::optional<FString> value = platform::FindCommandLineValue(CommandLine, "Project"); value && Ok)
+            	{
+            		Run();
+            	}
+            }
+            '''))
+
+    def test_a_conditional_sign_at_the_end_of_its_line(self):
+        # What it brings goes along, though it takes several lines.
+        self.assertEqual(laid_out('''
+            void F ()
+            {
+            	Section.Centroid = Area > 0.0 ?
+            		SVector {
+            			1.0f,
+            			2.0f,
+            		} :
+            		SVector {};
+            }
+            '''), '''void F ()
+{
+	Section.Centroid = Area > 0.0
+		? SVector {
+			1.0f,
+			2.0f,
+		}
+		: SVector {};
+}
+''')
+
+    def test_a_changed_comment_above_a_held_line(self):
+        # clang-format puts it in one column with what holds that line's end, though no change touches the line.
+        old = '''void F ()
+{
+	Released.store(true);   // the request
+	ASSERT_TRUE(Service.PumpUntil(First, Second, Third, 10.0))
+		<< "the request was "
+			"recorded";
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            worker = Style.Worker(Style.ENGINE_ROOT, scratch)
+            new = old.replace('// the request', '// the requests').encode()
+            self.assertEqual(worker.settle([Style.Item('Src/A.cpp', old.encode(), new)]), ([new], [None]))
+
+    def test_a_comment_below_a_last_element_of_several_lines(self):
+        # Without a comma behind that one, a name in the comment's place would go on with it.
+        source = '''void F ()
+{
+	return {
+		First, Second,
+		Implementation->CookRulesOfTheProject->GetResolvedCount() + Implementation->GetCountWithoutThem()
+			+ Implementation->GetLast()
+		// The rest is zero.
+	};
+}
+'''
+        self.assertEqual(laid_out(source), source)
+
+    def test_comments_behind_access_specifiers(self):
+        # clang-format alone moves them on every run, or breaks before the colon, where only comments follow.
+        source = '''class CFoo
+{
+public:   // for the tools
+	// void Stop ();
+protected:   // what they need
+	// is here
+#if FRT_X
+	int B;
+#endif
+	const char* const Name = "private: // no";
+
+private:   // for later
+	// Nothing yet.
+};
+'''
+        self.assertEqual(laid_out(source), source)
+        self.assertEqual(laid_out(source.replace(':   //', ' : //').replace('int B', 'int  B')), source)
+        # A line no change touches keeps its blanks.
+        old = source.replace(':   // for', ': // for').encode()
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            worker = Style.Worker(Style.ENGINE_ROOT, scratch)
+            texts, _ = worker.settle([Style.Item('Src/A.h', old, old.replace(b'int B', b'int  C'))])
+        self.assertEqual(texts[0], old.replace(b'int B', b'int C'))
+
+    def test_a_literal_behind_the_call_of_a_macro(self):
+        # The parser cannot read the two as one, and no more takes the call for a statement if the literal has a prefix.
+        rows = [f'const SRow kRows[] = {{\n\t{{ FRT_TEXT(X) {literal}\n\t\t"a comma",\n\t\t9 }},\n}};\n'
+                for literal in ('"two"', 'L"two"', 'u8"two"', 'LR"(two)"')]
+        self.assertEqual(all_laid_out(rows, 'Src/A.cpp'), rows)
+
+    def test_literals_where_clang_format_is_off(self):
+        source = '''// clang-format off
+static const SRow kRows[] = {
+	{ "first"     "one",       1 },
+	{ "second"    "two",      10 },
+};
+// clang-format on
+const char* const kText = "first" "one";
+'''
+        self.assertEqual(laid_out(source.replace('"first" "one"', '"first"     "one"')), source)
+
+    def test_where_clang_format_is_off_nothing_moves(self):
+        # Not with the body of the lambda it stands in, which clang-format lays out too far to the left, nor away from the
+        # end of a type whose head is above it. A list with such a part in it keeps all its lines: clang-format has the
+        # comment around a row somewhere else on every run, and a comment below a last row without a comma behind that.
+        self.check(*[(source, source) for source in ('''
+            static const SStep kSteps[] = {
+            	{
+            		190u, "playing",
+            		[] (CEditor& E)
+            		{
+            			const SContext context = E.MakeContext();
+            			// clang-format off
+            			const SAssetId64 shapes[] = { GetIdOf( Shapes ) };
+            	const  int  kFar = 1;
+            			// clang-format on
+            			context.Preload(shapes);
+            		}
+            	},
+            };
+            ''', '''
+            template <typename T>
+            // clang-format off
+            struct THandle
+            {
+                HAsset  Handle;
+            };
+            // clang-format on
+            int B;
+            ''', '''
+            const SRow kRows[] = {
+            	{ 1, "one", true },
+            	{ 22, "two", false },
+            	// clang-format off
+            	{ 333,   "three", true    },
+            	// clang-format on
+            };
+            ''', '''
+            constexpr SGuid kVersion {
+            	// clang-format off
+            	{ 0x93, 0xa4,   0x77, 0xe6,   0x29, 0x87 }
+            	// clang-format on
+            };
+            ''')])
+
+    def test_a_friend_with_a_body(self):
+        # One of several lines is a function like any other.
+        self.check(('''
+            class CFoo
+            {
+            	bool A () const { return true; }
+            	[[nodiscard]] friend bool operator== (const CFoo& Lhs, const CFoo& Rhs) { Run(); return true; }
+            	friend class CBar;
+            	friend void Other (CFoo& Lhs);
+            	void Last () override, First () override;
+            };
+            ''', '''
+            class CFoo
+            {
+            	bool A () const { return true; }
+
+            	[[nodiscard]] friend bool operator== (const CFoo& Lhs, const CFoo& Rhs)
+            	{
+            		Run();
+            		return true;
+            	}
+
+            	friend class CBar;
+            	friend void Other (CFoo& Lhs);
+            	virtual void Last () override, First () override;
+            };
+            '''))
 
     def test_conditional_expression(self):
         self.assertEqual(laid_out('''
@@ -1414,6 +1951,122 @@ const std::array<float3, 2> Rows = { {
             ('#endif   // FRT_WITH', '#endif // FRT_WITH', '#endif   // FRT_WITH'), ('int B;', 'int  B;', 'int B;'),
             ('// and more', '// and so on', '// and so on'))
 
+    def test_a_file_without_a_last_line_end(self):
+        for given in ('void F (int First,\n\tint Second);', 'FRT_REGISTER(First,\n\tSecond)', 'constexpr int A = B\n\t? 1\n\t: 2;',
+                      'void F () { if (T X = G(); X && ' + 'Something(X) && ' * 7 + 'H(X)) { Run(); } }',
+                      'const int kRows[] = { 1,\n\t2 };', 'struct A : B,\n\tC {};', 'enum class E { A,\n\tB };',
+                      'static_assert(sizeof(int) == 4,\n\t"one"\n\t"two");', 'void F () { Run([&]\n{ A(); B(); },\n1); }', '// the end'):
+            with self.subTest(given=given):
+                self.assertEqual(laid_out(given), laid_out(given + '\n'))
+
+    def test_a_message_behind_a_lambda_that_is_not_last(self):
+        self.check(('''
+            void F()
+            {
+            	EXPECT_EQ(Commit([&] (SDelta& Delta) { Delta.Add("/Project/Sword.frt"); Delta.Remove("/Project/Bow.frt"); }), Expected) << "the sword lists it again\\n" << Text;
+            	EXPECT_EQ(std::count_if(Asked.begin(), Asked.end(), [] (const SAsk& Ask) { ++Count; return Ask.bAgain; }), 1)
+            		<< "it asks for its main asset only";
+            }
+            ''', '''
+            void F ()
+            {
+            	EXPECT_EQ(Commit([&] (SDelta& Delta)
+            	{
+            		Delta.Add("/Project/Sword.frt");
+            		Delta.Remove("/Project/Bow.frt");
+            	}), Expected) << "the sword lists it again\\n"
+            		<< Text;
+            	EXPECT_EQ(std::count_if(Asked.begin(), Asked.end(), [] (const SAsk& Ask)
+            	{
+            		++Count;
+            		return Ask.bAgain;
+            	}), 1) << "it asks for its main asset only";
+            }
+            '''))
+
+    def test_a_name_keeps_its_scope(self):
+        self.check(('''
+            static_assert(typed_query::CanWhere<SWeapon, assets::TSoftAssetRef<graphics::STexture>, assets::TSoftAssetRef<graphics::STexture>>);
+            ''', '''
+            static_assert(typed_query::CanWhere<
+            	SWeapon,
+            	assets::TSoftAssetRef<graphics::STexture>,
+            	assets::TSoftAssetRef<graphics::STexture>>);
+            '''))
+
+    def test_a_comment_put_behind_code(self):
+        # It stands three blanks behind the code, not where a row of the list in the call ends, or one of the operands below,
+        # and nothing else moves: not the last of the parameters above it, nor a macro's call that goes on below.
+        self.check_edits('''
+            void F ()
+            {
+            	EXPECT_TRUE(test::WaitUntil([&] (int32 Count)
+            	{
+            		Pump(Count);
+            		return IsIdle();
+            	}, std::chrono::seconds(10)))
+            		<< "a message that has a line of its own, since it does not fit behind what closes the call";
+            	Take(Join({
+            		{ Rifle },
+            		ById({ "Parts/Mesh.frt", "Parts/Decal.frt", "Parts/Sticker.frt", "Heroes/Hero.frt", "Tables/Ammo.frt", "a" })
+            	}));
+            	Out.Look = Look;
+            	Out.Move = Vector3f::ForwardVector * AxisValue(Input, "IA_MoveForward")
+            		+ Vector3f::RightVector * AxisValue(Input, "IA_MoveRight")
+            		+ Vector3f::UpVector * AxisValue(Input, "IA_MoveUp");
+            }
+
+            void Load (
+            	std::span<const SAssetId64> NewIds,
+            	std::initializer_list<FStringView> AllBundles = {},
+            	std::source_location Where = std::source_location::current());
+
+            // The last argument stays below the first one, where the two do not fit on one line, in a list one to a line too.
+            void Check ()
+            {
+            	EXPECT_EQ(
+            		AssetsOf(All),
+            		(std::vector<FString> { "/Engine", "/Project", Path("Other/c.png"), Path("Textures/a.png"), Path("Text/b") }));
+            }
+
+            static_assert(std::is_same_v<
+            	decltype(&assets::ICatalog::ResolveAlias),
+            	assets::SAssetId64 (assets::ICatalog::*)(assets::SAssetId64) const>);
+
+            // Nor does the head of a lambda fall apart, whose line clang-format puts too far to the right for a while.
+            bool Any (const TList* List)
+            {
+            	return List != nullptr
+            		&& std::any_of(
+            			List->begin(), List->end(), [] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Data0000007; });
+            }
+            ''',
+            ('(10)))\n', '(10)))   // so\n', '(10)))   // so\n'),
+            ('\t}));\n', '\t}));   // so\n', '\t}));   // so\n'),
+            ('= Look;', '= Look;   // so', '= Look;   // so'),
+            ('::current());', '::current());   // so', '::current());   // so'),
+            ('b") }));', 'b") }));   // so', 'b") }));   // so'), ('const>);', 'const>);   // so', 'const>);   // so'),
+            ('07; });', '07; });   // so', '07; });   // so'))
+
+    def test_a_comment_in_a_lambda_of_a_table(self):
+        # clang-format lays out the table along with the comments in it: its other rows stay, which end near the last column.
+        self.check_edits('''
+            const SPhase kPhases[] = {
+            	{ 1021u, "the second such name, by id", [] (CSmokeTest& T, CEditor& E, CEngine&) { T.SelectNamed(E, 1u, true); } },
+            	{
+            		1030u, "the module is loaded",
+            		[] (CSmokeTest& T, CEditor&, CEngine& G)
+            		{
+            			T.Expect(G.IsLoaded(), "a newer build of the game module is loaded");
+            			T.Next();
+            		}
+            	},
+            	// The material's reload is polled each frame from here.
+            	{ 1051u, "edit a material", [] (CSmokeTest& T, CEditor&, CEngine& G) { T.EditMaterial(G); } },
+            };
+            ''',
+            ('is loaded");', 'is loaded");   // so', 'is loaded");   // so'))
+
     def test_rows_no_change_touches(self):
         # With changed lines as the rule, a list stays byte for byte, unless the statement around it moves.
         old = 'void F ()\n{\n\tRun({\n\t\t  1,2,  3, \n\t\t4, 5 }, A);\n\tint B;\n}\n'
@@ -1539,6 +2192,31 @@ void F ()
         self.assertEqual((stopped[0].text, stopped[1].text), (fine.text, None))
         self.assertEqual(stopped[1].unread, (1, 'Tools/Lint/Style.py stopped at it (KeyError: 7)'))
 
+    def test_a_file_clang_format_stops_at(self):
+        run = Style.ClangFormat.run
+
+        def run_on_some(self, style, *args, data=None):
+            listed = [Path(arg[len('--files='):]) for arg in args if arg.startswith('--files=')]
+            texts = [data or b'', *(Path(name).read_bytes() for listing in listed for name in listing.read_text().splitlines())]
+            if any(b'Stop' in text for text in texts):
+                return subprocess.CompletedProcess(args, 1, b'', b'Clang-formating 1 files\nLLVM ERROR: out of memory\n')
+            return run(self, style, *args, data=data)
+
+        def run_on_none(self, style, *args, data=None):
+            return subprocess.CompletedProcess(args, 1, b'', b'.clang-format:3:1: error: unknown key')
+
+        for old in (None, b'int A;\n'):
+            items = [Style.Item(f'Src/{name}.cpp', old, b'int A;\nint   %s;\n' % name.encode()) for name in ('Fine', 'Stop', 'Last')]
+            with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+                with mock.patch.object(Style.ClangFormat, 'run', run_on_some):
+                    fine, stopped, last = Style.Worker(Style.ENGINE_ROOT, scratch).check(items, True, False)
+                self.assertEqual((fine.text, last.text), (b'int A;\nint Fine;\n', b'int A;\nint Last;\n'))
+                self.assertEqual(stopped.unread, (1, 'clang-format stopped at it (LLVM ERROR: out of memory)'))
+                # Where it stops at everything, no file is at fault.
+                with mock.patch.object(Style.ClangFormat, 'run', run_on_none):
+                    with self.assertRaisesRegex(Style.StyleError, 'unknown key'):
+                        Style.Worker(Style.ENGINE_ROOT, scratch).check(items, True, False)
+
     def test_what_a_layout_may_change(self):
         old = (b'#define TWICE(X) \\\n\t((X) + (X))\n#if FRT_X\nstruct A : B { void F () override; };\n#endif\n'
                b'void G ()\n{\n\tif (a) Run("a  b", 1);   // why  so\n}\n')
@@ -1557,7 +2235,8 @@ void F ()
 
     def test_a_brace_only_around_a_statement(self):
         # clang-format puts braces around the body of an `if` that has none. Of code it cannot read, half an edit or a
-        # macro it does not know, it gets the wrong part between them, and the text would mean something else.
+        # macro it does not know, it gets the wrong part between them, and the text would mean something else. A bracket too
+        # many is seen before.
         for body, line in (
                 ('for (int A : B)\n\t\tif (A)\n\t\t\tRun(1);\n#if FRT_EDITOR\n\t\telse\n\t\t\tRun(2);\n#endif', 3),
                 ('if (A)\n\t\tRun(1,\n#if FRT_EDITOR\n\t\t\t2);\n#else\n\t\t\t3);\n#endif', 3),
@@ -1567,13 +2246,15 @@ void F ()
                 ('if (A && Has(B)))\n\t{\n\t\tRun(1);\n\t}', 3),
                 ('if (A) && (B)\n\t{\n\t\tRun(1);\n\t}', 3),
                 ('if (A)\n\t\tcheck_it(B)\n\tRun(1);', 3),
-                ('if (A)\n\t\tRun({\n\t\t// clang-format off\n\t\t\t1,  2\n\t\t// clang-format on\n\t\t});', 3),
+                ('if (A)\n\t\t// clang-format off\n\t\tRun(1,  2);\n\t\t// clang-format on', 3),
                 ('if A:\n\t\tRun(1);', 3)):
             with self.subTest(body=body):
                 found = outcome(f'void F ()\n{{\n\t{body}\n\tRun(3);\n}}\n')
-                self.assertEqual((found.text, found.unsettled, found.lost), (None, None, line))
+                self.assertEqual((found.text, found.unsettled, found.lost or found.unread[0]), (None, None, line))
         braced = '\t{\n\t\tRun(1);\n\t}\n'
         self.check(*((f'void F ()\n{{\n{given}}}\n', f'void F ()\n{{\n{wanted}}}\n') for given, wanted in (
+            ('\tif (A)\n\t\tRun({\n\t\t// clang-format off\n\t\t\t1,  2\n\t\t// clang-format on\n\t\t});\n',
+             '\tif (A)\n\t{\n\t\tRun({\n\t\t// clang-format off\n\t\t\t1,  2\n\t\t// clang-format on\n\t\t});\n\t}\n'),
             ('\tif (A) Run(1); else if (B) Run(1); else Run(1);\n',
              f'\tif (A)\n{braced}\telse if (B)\n{braced}\telse\n{braced}'),
             ('\tdo Run(1); while (A);\n\tif (B) [[likely]] Run(1);\n',
@@ -1595,6 +2276,127 @@ void F ()
                 with self.subTest(new=new):
                     found, = Style.Worker(Style.ENGINE_ROOT, scratch).check([Style.Item('Src/A.cpp', old.encode(), new.encode())], True, False)
                     self.assertEqual((found.text, found.unsettled, found.lost), (None, None, 3))
+
+    def test_a_file_the_parser_gives_up_on(self):
+        # Half an edit: its tree has an error for a root, and nothing in it holds the comment.
+        half = b'\tif constexpr (A)\n\t\tdo\n\t\t// why\nelse if constexpr (B) if constexpr (C)\n\tif (D) [[likely]]\n\tif (E)\n\tRun(%d)'
+        self.assertEqual(Style.Parser().parse(half % 1).root_node.type, 'ERROR')
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            for old in (None, half % 2):
+                [found] = Style.Worker(Style.ENGINE_ROOT, scratch).check([Style.Item('Src/A.cpp', old, half % 1)], True, True)
+                self.assertIsNone(found.unread)
+
+    def test_steps_that_met_a_comment_or_each_other(self):
+        for source, line in (
+                # A lambda within the captures of another: both bodies are opened.
+                ('Pool.Submit([this, guard = CGuard([this// line\n, PassId]  { OnLost(PassId); })] () mutable\n\t{\n\t\tRun();\n\t});',
+                 '\t\tRun();\n'),
+                # A comma below the comment of what it follows, in a list that would stand one to a line.
+                ('for (const auto& [a, b] : { std::pair { A, B }// line\n, std::pair { B, A } })\n\t{\n\t\tUse(a);\n\t}',
+                 '\t\tUse(a);\n')):
+            [found] = Style.Worker(Style.ENGINE_ROOT, tempfile.gettempdir()).check(
+                [Style.Item('Src/A.cpp', None, b'void F ()\n{\n\t%s\n}\n' % source.encode())], True, False)
+            self.assertEqual((found.lost, found.unsettled), (None, None), source)
+            self.assertIn(line, found.text.decode())
+
+    def test_a_last_argument_on_a_line_of_its_own(self):
+        # clang-format takes a comment behind the call for that argument's own, and keeps the line break before it.
+        self.assertEqual(laid_out('''
+            void F ()
+            {
+            \tRun(First,
+            \t\tSecond);   // why
+            \tRun(First,   // the first
+            \t\tSecond);
+            }
+            void Run (int First,
+            \tint Second);   // why
+            '''), '''\
+void F ()
+{
+\tRun(First, Second);   // why
+\tRun(First,            // the first
+\t\tSecond);
+}
+
+void Run (int First, int Second);   // why
+''')
+
+    def test_an_operator_before_literals_below_one_another(self):
+        self.assertEqual(laid_out('''
+            void F ()
+            {
+            \tLog(Text + Name +
+            \t\t"one"
+            \t\t"two" + Other);
+            \tconst FString text = Text +
+            \t\t"one"
+            \t\t"two";
+            \tstd::cout << Text <<
+            \t\t"one"
+            \t\t"two";
+            }
+            '''), '''\
+void F ()
+{
+\tLog(Text + Name
+\t\t+ "one"
+\t\t"two" + Other);
+\tconst FString text = Text
+\t\t+ "one"
+\t\t"two";
+\tstd::cout << Text
+\t\t<< "one"
+\t\t\t"two";
+}
+''')
+
+    def test_the_stars_of_a_comment(self):
+        # Pasted with only its first line in place, or its other lines; what stands behind a star stays.
+        right = '''\
+struct FThing
+{
+\t/** What it is,
+\t *   - in two lines.
+\t */
+\tint A;
+\t/*
+\t* Below the slash.
+\t*/
+\tint B;
+\t/* No star
+\t\there. */
+\tint C;
+};
+'''
+        self.assertEqual(laid_out(right), right)
+        for first, others in (('', '\t *'), ('\t', '*'), ('\t\t\t', '\t *'), ('\t', '\t\t\t*')):
+            wrong = right.replace('\t/** What', first + '/** What').replace('\t *   -', others + '   -').replace('\t */', others + '/')
+            self.assertEqual(laid_out(wrong), right, (first, others))
+
+    def test_a_brace_behind_a_label(self):
+        # A label belongs to the statement behind it, and the `else` to the `if` within.
+        for body, right, wrong in (
+                ('if (A) Again: if (B) Run(1); else Run(2);', '{ Again: if (B) Run(1); else Run(2); }', '{ Again: if (B) Run(1); } else Run(2);'),
+                ('switch (A) case C::D: Run(1); Run(2);', '{ case C::D: Run(1); } Run(2);', '{ case C::D: Run(1); Run(2); }'),
+                ('while (A) case B ? 1 : 2: default: Run(1); Run(2);', '{ case B ? 1 : 2: default: Run(1); } Run(2);',
+                 '{ case B ? 1 : 2: } default: Run(1); Run(2);')):
+            head = body[:body.index(')') + 2]
+            with self.subTest(body=body):
+                self.assertIsNone(Style.lost(body.encode(), (head + right).encode()))
+                self.assertEqual(Style.lost(body.encode(), (head + wrong).encode()), 1)
+
+    def test_a_macro_without_a_semicolon(self):
+        # A statement of its own, as its author's lines say: what begins the next one does not go on with it.
+        for call, after in (('check_it(B)', '++i;'), ('trace_step(i)', '*Result = 1;'), ('halt', 'Run(3);'), ('check_it(B)', 'Run(1);')):
+            old, wrong = f'if (A)\n\t{call}\n{after}\n', f'if (A)\n{{\n\t{call} {after}\n}}\n'
+            with self.subTest(old=old):
+                self.assertEqual(Style.lost(old.encode(), wrong.encode()), 1)
+                self.assertEqual(outcome('void F ()\n{\n' + old + '}\n').lost, 3)
+        for old in ('if (A)\n\tGet(B)++;\n', 'if (A)\n\tGet(B)(C);\n', 'if (A)\n\treturn\n\t\tB;\n', 'if (A)\n\tRun(B)\n\t\t.Then(C);\n'):
+            head, body = old.split('\n', 1)
+            with self.subTest(old=old):
+                self.assertIsNone(Style.lost(old.encode(), f'{head}\n{{\n{body}}}\n'.encode()))
 
     def test_a_blank_that_parts_or_joins(self):
         old = (b'#define BOTH(A) (A)\n#define NONE (A)\nint F (int* A)\n{\n\treturn B - -1 + +C & &D | E->*F ? G::H : "%" PRIx64 L"x"sv;\n}\n'
@@ -1825,6 +2627,19 @@ class Flows(unittest.TestCase):
         code, output = self.repo.style(f'--base={main}', '--fix')
         self.assertEqual(code, 2)
 
+    def test_base_from_before_the_rules(self):
+        self.repo.write('Src/Old.cpp', 'void Free(int X){ }\n')
+        self.repo.commit_all('before the rules')
+        self.repo.write('Tools/Lint/Style.py', '# they came\n')
+        self.repo.commit_all('the rules')
+        self.repo.write('Src/New.cpp', 'void Free(int Y){ }\n')
+        self.repo.commit_all('after')
+        for base in ('HEAD~3', 'HEAD~1'):       # what is older than they are is not theirs to judge
+            code, output = self.repo.style(f'--base={base}')
+            self.assertEqual(code, 1, output)
+            self.assertIn('Src/New.cpp', output)
+            self.assertNotIn('Src/Old.cpp', output)
+
     def test_merge_commit_is_not_checked(self):
         self.repo.git('checkout', '-q', '-b', 'topic')
         self.edit()
@@ -2031,11 +2846,16 @@ class WholeFiles(unittest.TestCase):
         self.assertIn('void First (int Y)\n', self.repo.staged('Src/A.h'))
         self.assertIn('void Middle(int  count)\n', self.repo.staged('Src/B.h'))
 
-    def hook(self, path):
+    def said(self, path):
+        """What the edit hook tells after an edit of the file."""
         self.repo.write('Game.frtproject', '[Project]\nName=Game\n')
         event = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': str(self.repo.top / path)}})
         code, output = self.repo.style('--claude-hook', stdin=event.encode())
         self.assertEqual(code, 0, output)
+        return json.loads(output)['hookSpecificOutput']['additionalContext'] if output else ''
+
+    def hook(self, path):
+        self.said(path)
         return self.repo.read(path).decode().replace('\r\n', '\n')
 
     def test_claude_hook_waits_for_the_other_half_of_an_edit(self):
@@ -2046,18 +2866,62 @@ class WholeFiles(unittest.TestCase):
         text = self.hook('Src/B.h')
         self.assertIn('\tif (X)\n\t{\n\t\tUse(X);\n\t}\n}\n', text)
         self.assertIn('\nvoid Middle(int  count)\n', text)       # and nothing the edits left alone
-        # So too in a file the parser cannot read in full, here for a default argument.
-        self.repo.write('Src/C.h', 'static bool Stat (const int&, int* = nullptr) = delete;\nvoid F ()\n{\n\tRun();\n}\n')
+        # So too in a file the parser cannot read in full.
+        self.repo.write('Src/C.h', 'extern template class TList<int>;\nvoid F ()\n{\n\tRun();\n}\n')
+        self.assertTrue(any(Style.unread_parts(Style.Parser().parse(self.repo.read('Src/C.h')).root_node)))
         self.repo.commit_all('C')
         self.edit('Src/C.h', ('\tRun();', '\tif( X )\r\n\t{\r\n\tRun();'))
         self.assertIn('\tif( X )\n\t{\n\tRun();\n}\n', self.hook('Src/C.h'))
         self.edit('Src/C.h', ('\tRun();', '\tRun();\r\n\t}'))
         self.assertIn('\tif (X)\n\t{\n\t\tRun();\n\t}\n}\n', self.hook('Src/C.h'))
+        # A reflected type is a block too: without its end all below would be one of its fields.
+        self.repo.write('Src/D.cpp', 'void F ()\n{\n\tRun();\n}\n')
+        self.repo.commit_all('D')
+        self.edit('Src/D.cpp', ('void F', 'FRT_REFLECT_STRUCT( SThing )\r\n\tFRT_FIELD(Name)\r\n\r\nvoid F'))
+        self.assertEqual(self.hook('Src/D.cpp'), 'FRT_REFLECT_STRUCT( SThing )\n\tFRT_FIELD(Name)\n\nvoid F ()\n{\n\tRun();\n}\n')
+        self.edit('Src/D.cpp', ('FRT_FIELD(Name)\r\n', 'FRT_FIELD(Name)\r\nFRT_REFLECT_END()\r\n'))
+        self.assertEqual(self.hook('Src/D.cpp'),
+                         'FRT_REFLECT_STRUCT(SThing)\n\tFRT_FIELD(Name)\nFRT_REFLECT_END()\n\nvoid F ()\n{\n\tRun();\n}\n')
         # A new file is laid out whole, once it can be read.
         self.repo.write('Src/New.h', 'template <typename T>\nstruct SNew { int  A;\n')
         self.assertEqual(self.hook('Src/New.h'), 'template <typename T>\nstruct SNew { int  A;\n')
         self.repo.write('Src/New.h', 'template <typename T>\nstruct SNew { int  A; };\n')
         self.assertEqual(self.hook('Src/New.h'), 'template <typename T>\nstruct SNew\n{\n\tint A;\n};\n')
+
+    def test_claude_hook_says_why_it_did_nothing(self):
+        # Not of a bracket, which the next edit closes.
+        self.repo.write('Src/B.h', self.repo.read('Src/B.h').decode().replace('\r\n', '\n') + 'void Open ()\n{\n')
+        self.assertEqual(self.said('Src/B.h'), '')
+        # C++ the parser does not know: this file is laid out by hand, in all else.
+        self.edit('Src/A.h', ('void Last (int X)', 'extern  template class TList<int>;\r\nvoid Last(int  X)'))
+        before = self.repo.read('Src/A.h')
+        self.assertIn('left Src/A.h as it is: the code cannot be read there, at line 15. ', self.said('Src/A.h'))
+        self.assertIn('`FRT.bat style --fix Src/A.h`', self.said('Src/A.h'))
+        self.assertEqual(self.repo.read('Src/A.h'), before)
+        self.assertEqual(self.repo.style('--fix', 'Src/A.h')[0], 0)
+        self.assertIn(b'extern template class TList<int>;\r\nvoid Last (int X)', self.repo.read('Src/A.h'))
+        # What the layout would change, or changes for ever.
+        self.repo.write('Src/New.h', 'void F ()\n{\n\tif (X)\n\t\tRUN(1)\n\tNext();\n}\n')
+        self.assertIn('left Src/New.h as it is: the layout would change what the code says, at line 3.', self.said('Src/New.h'))
+        # And a deleted function is known.
+        self.repo.write('Src/New.h', 'FString Make(const char*,  int) = delete;\nbool Has(const TList<int>&) = delete;\n')
+        self.assertIn('laid out Src/New.h (lines 1-2)', self.said('Src/New.h'))
+
+    def test_claude_hook_lays_out_what_an_edit_put_elsewhere(self):
+        # Deeper in braces, or less deep, or beside another function; and nothing else.
+        rest = '\nvoid Last(int  X)\n{\n}\n'
+        self.repo.write('Src/E.cpp', 'void F ()\n{\n\tBegin();\n\tUse(1);\n\t// Two.\n\tUse(2);\n\tUse(3);\n\tEnd();\n}\n\n'
+                                     'void G ()\n{\n\tUse(4);\n\tUse(5);\n}\n\nvoid H ()\n{\n\tUse(6);\n\tUse(7);\n}\n' + rest)
+        self.repo.commit_all('E')
+        before = self.repo.read('Src/E.cpp').decode().replace('\r\n', '\n')
+        self.edit('Src/E.cpp', ('\tBegin();\r\n', '\tBegin();\r\n\tif (X)\r\n\t{\r\n'), ('\tEnd();', '\t}\r\n\tEnd();'))
+        self.assertEqual(self.hook('Src/E.cpp'), before.replace(
+            '\tUse(1);\n\t// Two.\n\tUse(2);\n\tUse(3);\n',
+            '\tif (X)\n\t{\n\t\tUse(1);\n\t\t// Two.\n\t\tUse(2);\n\t\tUse(3);\n\t}\n'))
+        self.repo.commit_all('wrapped')
+        self.edit('Src/E.cpp', ('\tif (X)\r\n\t{\r\n', ''), ('\t}\r\n\tEnd();', '\tEnd();'),
+                  ('\r\nvoid G ()\r\n{\r\n\tUse(4);\r\n\tUse(5);\r\n}\r\n\r\n', ''))
+        self.assertEqual(self.hook('Src/E.cpp'), before.replace('void G ()\n{\n\tUse(4);\n\tUse(5);\n}\n\n', ''))
 
     def test_the_lines_named_are_the_files(self):
         self.edit('Src/A.h', ('\tBegin();\r\n\tUse(X);\r\n}\r\n\r\nvoid Middle',
@@ -2082,9 +2946,38 @@ class WholeFiles(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn('STYLE004 Src/New.h:2: a merge conflict is not resolved there', output)
         self.assertIn('STYLE004 Src/resource.h:1: it is not UTF-8 text', output)
+        # Not what would take all of the machine's memory either.
+        deep = ''.join(f'#if A{n}\n#else\n' for n in range(40)) + '#endif\n' * 40
+        self.assertEqual(Style.unreadable(deep.encode()), (25, 'more than 12 `#if` are open there'))
         self.assertIn('laid out and staged Src/A.h', output)
         self.assertNotIn('Src/Text.h', output)
         self.assertEqual(self.hook('Src/New.h'), 'int  A;\n<<<<<<< HEAD\nint B;\n=======\nint C;\n>>>>>>> topic\n')
+
+    def test_a_bracket_without_an_end(self):
+        # All below it would move in, and out again with the next commit.
+        for name, slip, line in (
+                ('Brace', ('\tif (X)\r\n\t{\r\n\t\tRun();\r\n\t}\r\n', '\tif (X)\r\n\t{\r\n\t\tRun();\r\n'), 6),
+                ('Twice', ('\t\tRun();\r\n\t}\r\n', '\t\tRun();\r\n\t}\r\n\t}\r\n'), 9),
+                ('Parenthesis', ('Use((X));', 'Use((X);'), 9),
+                ('Closed', ('Use((X));', 'Use((X)));'), 9),
+                ('If', ('#endif\r\n', ''), 12),
+                ('Reflected', ('\r\nvoid G', '\r\nFRT_REFLECT_STRUCT(SThing)\r\n\r\nvoid G'), 15)):
+            path = f'Src/{name}.cpp'
+            self.repo.write(path, 'namespace frt\n{\nvoid F ()\n{\n\tif (X)\n\t{\n\t\tRun();\n\t}\n\tUse((X));\n}\n\n#if 1\n#endif\n'
+                                  '\nvoid G ()\n{\n\tRun();\n}\n}\n')
+            self.repo.git('add', '-A')
+            self.edit(path, slip)
+            before = self.repo.read(path)
+            code, output = self.repo.style('--fix', path)
+            self.assertEqual(code, 1, output)
+            self.assertIn(f'STYLE004 {path}:{line}: a bracket, an `#if` or an FRT_REFLECT_STRUCT there has no end', output)
+            self.assertEqual(self.repo.read(path), before)
+            self.repo.git('checkout', '--', path)
+        # One another file closes keeps being checked, once it is there.
+        self.repo.write('Src/Begin.inl', 'namespace frt\n{\n')
+        self.repo.commit_all('Begin')
+        self.repo.write('Src/Begin.inl', 'namespace frt\n{\nint  A;\n')
+        self.assertIn('laid out Src/Begin.inl', self.repo.style('--fix', 'Src/Begin.inl')[1])
 
     def test_a_working_file_that_cannot_be_written(self):
         file = self.repo.top / 'Src/A.h'
@@ -2174,6 +3067,22 @@ class ManyFiles(unittest.TestCase):
             self.assertEqual(repo.read('Src/1.h'), repo.read('Src/0.h'))
 
 
+def run_side_by_side():
+    """Every class in a process of its own, as most of their time is a wait for git and clang-format. The last line says it all."""
+    names = [name for name, value in globals().items() if isinstance(value, type) and issubclass(value, unittest.TestCase)]
+    running = [subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()), name], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT) for name in names]
+    failed, count = [], 0
+    for name, process in zip(names, running):
+        output = process.communicate()[0].decode(errors='replace').replace('\r\n', '\n')
+        ran = re.search(r'(?m)^Ran (\d+) tests? in ', output)
+        count += int(ran.group(1)) if ran else 0
+        failed += [name] if process.returncode or not ran else []
+        print(f'{name}: {output.strip()}\n', flush=True)
+    print(f'{count} tests, ' + (f'FAILED in {", ".join(failed)}' if failed else 'all passed'))
+    return 1 if failed else 0
+
+
 if __name__ == '__main__':
     if os.environ.get('FRT_STYLE_IN_TOOLS') != '1':
         try:
@@ -2183,4 +3092,6 @@ if __name__ == '__main__':
             sys.exit(2)
         sys.exit(subprocess.run([str(python), '-I', str(Path(__file__).resolve()), *sys.argv[1:]],
                                 env=dict(os.environ, FRT_STYLE_IN_TOOLS='1')).returncode)
+    if len(sys.argv) == 1:
+        sys.exit(run_side_by_side())
     unittest.main()
