@@ -198,8 +198,8 @@ struct AssetCommands_T::Impl_T
 		return job;
 	}
 
-	// PlanContext_H::Writer stays null: CAssetRepairs makes its writers anew when a version control provider settles, so a
-	// plan on a worker needs one that it can keep until it is made.
+	// PlanContext_H::Writer stays null, as for a reader. CAssetRepairs makes its writers anew once every version control
+	// provider has settled, so before that a worker must not read one.
 	void FillContext (PlanJob_T& Job) const
 	{
 		PlanContext_H& context = Job.Context;
