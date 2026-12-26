@@ -148,6 +148,7 @@ bool CDocumentSet::Close (const SAssetId& Id, bool bDiscard)
 		EndRequest(Request, true, kClosed);
 		return true;
 	});
+	LastEdits.erase(Id.Guid);
 	CheckOuts.erase(Id.Guid);   // a check-out in flight finishes on its own state; its answer is dropped
 	ReconciledHashes.erase(Id.Guid);
 	Documents.erase(found);
@@ -235,32 +236,39 @@ uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringV
 	return changed;
 }
 
+void CDocumentSet::AddRequest (ERequest Kind, const SAssetId& Document, SAssetCommand Command)
+{
+	Pending.push_back(SRequest { Kind, MainOf(Document), std::move(Command), nullptr });
+	if (Kind != ERequest::Save && Kind != ERequest::Revert)
+	{
+		LastEdits[Document.Guid] = ++EditCount;
+	}
+}
+
 void CDocumentSet::Enqueue (SAssetCommand Command)
 {
-	SRequest& request = Pending.emplace_back();
-	request.Kind = ERequest::Edit;
-	request.Document = MainOf(Command.Target);
-	request.Command = std::move(Command);
+	const SAssetId document = Command.Target;
+	AddRequest(ERequest::Edit, document, std::move(Command));
 }
 
 void CDocumentSet::RequestUndo (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Undo, MainOf(Document), {} });
+	AddRequest(ERequest::Undo, Document);
 }
 
 void CDocumentSet::RequestRedo (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Redo, MainOf(Document), {} });
+	AddRequest(ERequest::Redo, Document);
 }
 
 void CDocumentSet::RequestSave (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Save, MainOf(Document), {} });
+	AddRequest(ERequest::Save, Document);
 }
 
 void CDocumentSet::RequestRevert (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Revert, MainOf(Document), {} });
+	AddRequest(ERequest::Revert, Document);
 }
 
 std::shared_ptr<const DocumentRequest_D> CDocumentSet::FollowLastRequest ()
@@ -300,6 +308,12 @@ bool CDocumentSet::HasPendingEdit (const SAssetId& Document) const noexcept
 bool CDocumentSet::IsCheckingOut (const SAssetId& Document) const noexcept
 {
 	return CheckOuts.contains(Document.Guid);
+}
+
+uint64 CDocumentSet::GetLastEdit (const SAssetId& Document) const noexcept
+{
+	const auto found = LastEdits.find(Document.Guid);
+	return found != LastEdits.end() ? found->second : 0u;
 }
 
 void CDocumentSet::EndLostInteraction ()

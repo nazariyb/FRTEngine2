@@ -33,7 +33,7 @@ enum class ClosingKind_E : uint8
  * commands that are still at work. The window, the menu and the keys all come here (CEditor), and nothing else ends the editor.
  *
  * It ends when all that was to be saved is saved. A save that is refused brings the question back, with the reason beside the
- * file, so nothing is lost without a word.
+ * file, and so does an edit after the answer, also in a file whose changes were given up: nothing is lost without a word.
  *
  * Main thread only.
  */
@@ -70,9 +70,20 @@ private:
 	};
 
 
+	// A document whose changes the user gave up, as they were then: he said nothing about one that he makes later.
+	struct GivenUp_D
+	{
+		assets::SAssetId Id;
+		uint64 LastEdit = 0u;   // CDocumentSet::GetLastEdit
+		uint64 Revision = 0u;   // CDataDocument::GetRevision; 0: it still changes, by an edit that waits and was given up too
+	};
+
+
+	void GiveUp (const assets::SAssetId& Id);
+	[[nodiscard]] bool IsGivenUp (const assets::CDataDocument& Document) const;
 	// The documents with unsaved edits, and those that an edit waits for.
 	[[nodiscard]] std::vector<const assets::CDataDocument*> FindUnsaved () const;
-	// Asks, when there is somebody to ask and one of them is unsaved that he did not give up. LastSave: whose reasons are shown.
+	// Asks, when there is somebody to ask and one of them has changes that he did not give up. LastSave: whose reasons are shown.
 	[[nodiscard]] bool AskAboutUnsaved (const assets::AssetCommandOutcome_D& LastSave);
 	void Ask (std::vector<const assets::CDataDocument*> Unsaved, const assets::AssetCommandOutcome_D& LastSave);
 	void TakeAnswer (const EditorDialog_D& Dialog, uint32 Button);
@@ -85,7 +96,7 @@ private:
 	bool bCloseNow = false;
 	std::vector<assets::SAssetId> Listed;   // the dialog's lines
 	std::vector<assets::SAssetId> Ticked;
-	std::vector<assets::SAssetId> Discarded;
+	std::vector<GivenUp_D> Discarded;
 	uint64 SaveTicket = 0u;
 };
 }

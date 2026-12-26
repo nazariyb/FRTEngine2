@@ -96,6 +96,9 @@ public:
 	[[nodiscard]] bool HasPending (const SAssetId& Document) const noexcept;
 	// Whether what waits for it may leave it with unsaved edits: an edit, an undo or a redo.
 	[[nodiscard]] bool HasPendingEdit (const SAssetId& Document) const noexcept;
+	// The number of the last edit, undo or redo that was asked of it, each a new one, applied or not; 0: none since it was
+	// opened.
+	[[nodiscard]] uint64 GetLastEdit (const SAssetId& Document) const noexcept;
 	// Whether its first check-out is on a worker, or its answer waits for the next ApplyPending: that call goes on with the edit.
 	[[nodiscard]] bool IsCheckingOut (const SAssetId& Document) const noexcept;
 	/**
@@ -163,6 +166,7 @@ private:
 		Refused
 	};
 
+	void AddRequest (ERequest Kind, const SAssetId& Document, SAssetCommand Command = {});
 	static void EndRequest (const SRequest& Request, bool bRefused, FStringView Reason);
 
 	// The check-out an edit of Document waits for: Ready (checked out now), Hold (asked, or the writer busy: keep the
@@ -176,6 +180,8 @@ private:
 	IDataDocumentHost* Host = nullptr;
 	std::map<SGuid, std::unique_ptr<CDataDocument>> Documents;
 	std::vector<SRequest> Pending;
+	std::map<SGuid, uint64> LastEdits;   // by document
+	uint64 EditCount = 0u;               // of all documents
 	std::map<SGuid, SReconciled> ReconciledHashes;
 	std::map<SGuid, std::shared_ptr<SCheckOutJob>> CheckOuts;   // by document
 	jobs::CWorkerPool* CheckOutPool = nullptr;                  // the pool CheckOutGroup belongs to

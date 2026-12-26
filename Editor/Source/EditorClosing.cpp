@@ -71,6 +71,23 @@ std::vector<const assets::CDataDocument*> EditorClosing_T::FindUnsaved () const
 	return unsaved;
 }
 
+void EditorClosing_T::GiveUp (const assets::SAssetId& Id)
+{
+	const assets::CDataDocument* const document = Documents.Find(Id);
+	if (document != nullptr)
+	{
+		const uint64 revision = Documents.HasPendingEdit(Id) ? 0u : document->GetRevision();
+		Discarded.push_back({ Id, Documents.GetLastEdit(Id), revision });
+	}
+}
+
+bool EditorClosing_T::IsGivenUp (const assets::CDataDocument& Document) const
+{
+	const auto found = std::ranges::find(Discarded, Document.GetId(), &GivenUp_D::Id);
+	return found != Discarded.end() && found->LastEdit == Documents.GetLastEdit(found->Id)
+		&& (found->Revision == 0u || found->Revision == Document.GetRevision());
+}
+
 void EditorClosing_T::Ask (
 	std::vector<const assets::CDataDocument*> Unsaved,
 	const assets::AssetCommandOutcome_D& LastSave)
@@ -84,7 +101,7 @@ void EditorClosing_T::Ask (
 		Listed.push_back(document->GetId());
 		assets::PlanChoice_D& line = dialog.Lines.emplace_back();
 		line.Subject = FString(document->GetMountPath());
-		line.bSelected = std::ranges::find(Discarded, document->GetId()) == Discarded.end();
+		line.bSelected = !IsGivenUp(*document);
 		const auto problem = std::ranges::find(LastSave.Problems, line.Subject, &SDiagnostic::Subject);
 		if (problem != LastSave.Problems.end())
 		{
@@ -108,14 +125,24 @@ void EditorClosing_T::TakeAnswer (const EditorDialog_D& Dialog, uint32 Button)
 		{
 			for (size_t i = 0u; i < Listed.size(); ++i)
 			{
-				(Dialog.Lines[i].bSelected ? Ticked : Discarded).push_back(Listed[i]);
+				if (Dialog.Lines[i].bSelected)
+				{
+					Ticked.push_back(Listed[i]);
+				}
+				else
+				{
+					GiveUp(Listed[i]);
+				}
 			}
 			Step = Step_E::Answered;
 			return;
 		}
 		case Button_E::Discard:
 		{
-			Discarded = Listed;
+			for (const assets::SAssetId& id : Listed)
+			{
+				GiveUp(id);
+			}
 			Step = Step_E::Answered;
 			return;
 		}
@@ -128,10 +155,7 @@ void EditorClosing_T::TakeAnswer (const EditorDialog_D& Dialog, uint32 Button)
 bool EditorClosing_T::AskAboutUnsaved (const assets::AssetCommandOutcome_D& LastSave)
 {
 	std::vector<const assets::CDataDocument*> unsaved = FindUnsaved();
-	const auto isWanted = [this] (const assets::CDataDocument* Document)
-	{
-		return std::ranges::find(Discarded, Document->GetId()) == Discarded.end();
-	};
+	const auto isWanted = [this] (const assets::CDataDocument* Document) { return !IsGivenUp(*Document); };
 	if (!bAskUser || std::ranges::none_of(unsaved, isWanted))
 	{
 		return false;
