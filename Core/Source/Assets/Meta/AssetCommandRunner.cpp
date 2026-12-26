@@ -132,6 +132,7 @@ void MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 		case AssetCommandKind_E::Rebuild:
 		case AssetCommandKind_E::RetryBuild:
 		case AssetCommandKind_E::EditSource:
+		case AssetCommandKind_E::CheckOut:
 			Refuse(FString::Format("{}: not built yet", enum_::ToString(Command.Kind)), Out);
 			return;
 	}

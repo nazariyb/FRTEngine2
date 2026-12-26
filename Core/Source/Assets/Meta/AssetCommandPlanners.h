@@ -78,7 +78,7 @@ struct PlanContext_H
  * why; without one, a line of Out.Choices waits for somebody's decision (a taken name with OnTaken_E::Ask, a label whose new
  * one nobody has named), and a dialog may ask for it.
  *
- * The other kinds have no planner: an edit is planned by nobody, and PinCodeUse, Rebuild, RetryBuild, EditSource,
+ * The other kinds have no planner: an edit is planned by nobody, and PinCodeUse, Rebuild, RetryBuild, EditSource, CheckOut,
  * RetryOperation and AbandonOperation have nothing to show before they run.
  */
 

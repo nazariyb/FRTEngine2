@@ -288,7 +288,8 @@ constexpr AssetCommandKind_E kNotBuilt[] = {
 	AssetCommandKind_E::PinCodeUse,
 	AssetCommandKind_E::Rebuild,
 	AssetCommandKind_E::RetryBuild,
-	AssetCommandKind_E::EditSource
+	AssetCommandKind_E::EditSource,
+	AssetCommandKind_E::CheckOut
 };
 }
 

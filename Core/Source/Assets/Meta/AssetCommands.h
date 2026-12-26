@@ -155,7 +155,8 @@ enum class AssetCommandKind_E : uint8
 	PinCodeUse,
 	Rebuild,
 	RetryBuild,
-	EditSource
+	EditSource,
+	CheckOut   // the files as they are, the half of a pair that the VCS does not have added
 };
 
 
@@ -216,7 +217,8 @@ struct AssetCommandOptions_D
  * Every other kind names what it is about in Items, and in Options what it needs beside them. What one item holds, by kind:
  *
  *   Edit, SetMeta, Save, ConvertTable,       Asset. A Save without items: every unsaved document
- *   Rebuild, RetryBuild, EditSource
+ *   Rebuild, RetryBuild, EditSource,
+ *   CheckOut
  *   Create, NewFolder                        To, the new mount path
  *   Import                                   From, the file on disk; To, the new mount path; OnTaken
  *   Move, Duplicate                          Asset, or From for a folder and for a file without a record (no rule claims it);
@@ -295,4 +297,5 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, PinCodeUse),
 	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Rebuild),
 	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, RetryBuild),
-	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, EditSource));
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, EditSource),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, CheckOut));
