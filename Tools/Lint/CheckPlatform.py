@@ -28,9 +28,13 @@ IDStorage* interfaces, DSTORAGE_* names and DStorage* functions) in the files DS
 I/O layer's DirectStorage backend alone (AssetManager-Design §8.6, M6 decision 11), so no renderer, editor or
 Core-Test file reaches it, not even the D3D12 backend. An allowed file that is not on disk reports itself.
 
+A fourth gate, on two files, keeps the asset system out of the reflected-object widgets (UI/ReflectedObjectWidgets.*):
+they draw any reflected object through its accessor, whoever edits it, so they include nothing below Core/Source/Assets
+but what WIDGET_GATES names.
+
     python -I Tools/Lint/CheckPlatform.py
 
-Prints every hit, then a count per gate of the three scans and one for the allowances; exit code 1 when
+Prints every hit, then a count per gate of the four and one for the allowances; exit code 1 when
 there is any. Comments are not checked; string literals are. Standard library only. Later milestones
 add their directories to SCANNED (the registry, the DDC, the loader). Which gates apply to a file is a
 function of its repository-relative path alone (gate_groups), and check_lines runs them over lines in
@@ -53,13 +57,15 @@ from CheckStrings import strip_comments  # noqa: E402
 # log, functions, CPU scopes, the memory pool, the worker pool), reflection, and the engine's start-up and game
 # module (M5: modules load through Platform/Module.h). M6 (decision 11) adds the platform-neutral blocking I/O
 # backend (decision 13) and the asset system's UI outside these directories: the reflected-object widgets of the
-# inspector and the Loaded assets window.
+# inspector and the Loaded assets window. The blocks that the editor's asset panels are built of (UI/Assets) and the
+# rules of which command a key gives (Input/KeyScopes) know no operating system either.
 SCANNED_DIRS = ['Core/Source/Assets', 'Core/Source/Hash', 'Core/Source/Diagnostics', 'Core/Source/Log',
                 'Core/Source/Functional', 'Core/Source/Jobs', 'AssetTool/Source', 'Core/Source/Engine',
-                'Core/Source/Reflect']
+                'Core/Source/Reflect', 'Core/Source/UI/Assets']
 SCANNED_FILES = ['Core/Source/Platform/*.h', 'Core/Source/Containers/PathGlob.*', 'Core/Source/Profiler/CpuProfiler.*',
                  'Core/Source/Memory/MemoryPool.*', 'Core/Source/Platform/BlockingIoBackend.*',
-                 'Core/Source/UI/ReflectedObjectWidgets.*', 'Core/Source/UI/LoadedAssetsPanel.*']
+                 'Core/Source/UI/ReflectedObjectWidgets.*', 'Core/Source/UI/LoadedAssetsPanel.*',
+                 'Core/Source/Input/KeyScopes.*']
 EXTENSIONS = ('.h', '.hpp', '.cpp', '.inl')
 # Files inside the scanned directories that are not engine code but part of an executable, each with why.
 EXEMPT_FILES = {
@@ -156,6 +162,15 @@ DSTORAGE_GATES = [
                  r'|\b(IDStorage\w+|DSTORAGE_\w+|DStorage\w+\s*\()', 0),
 ]
 
+# The widgets that draw a reflected object. Of the asset system they know the archive, whose types reflection's own
+# headers name, and the asset commands, for MakeDefaultEditValue. Any directory above, separator or case counts, as the
+# compiler takes it; UI/Assets is not the asset system.
+WIDGET_FILES = 'Core/Source/UI/ReflectedObjectWidgets.*'
+WIDGET_GATES = [
+    ('widget-asset-header', r'#\s*include\s*[<"]([^>"]*[/\\])?(?<!UI/)(?<!UI\\)Assets[/\\]'
+                            r'(?!(Archive|Meta[/\\]AssetCommands)\.h[>"])', re.IGNORECASE),
+]
+
 
 def glob_regex(pattern):
     """A repository-relative glob (* and ? stay inside one directory) as a regular expression without its anchors."""
@@ -182,11 +197,14 @@ def is_renderer_allowed(relative):
 
 
 def gate_groups(relative):
-    """The gate lists that apply to the repository-relative path: GATES for the asset system, RENDERER_GATES
-    outside the files RENDERER_ALLOWED gives the native API, DSTORAGE_GATES outside DSTORAGE_ALLOWED."""
+    """The gate lists that apply to the repository-relative path: GATES for the asset system, WIDGET_GATES for
+    WIDGET_FILES, RENDERER_GATES outside the files RENDERER_ALLOWED gives the native API, DSTORAGE_GATES outside
+    DSTORAGE_ALLOWED."""
     groups = []
     if is_scanned(relative):
         groups.append(GATES)
+    if relative.endswith(EXTENSIONS) and re.fullmatch(glob_regex(WIDGET_FILES), relative):
+        groups.append(WIDGET_GATES)
     if is_under_renderer_roots(relative):
         if not is_renderer_allowed(relative):
             groups.append(RENDERER_GATES)
@@ -245,7 +263,7 @@ def stripped_lines(relative):
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    hits = {name: 0 for gates in (GATES, RENDERER_GATES, DSTORAGE_GATES) for name, _, _ in gates}
+    hits = {name: 0 for gates in (GATES, WIDGET_GATES, RENDERER_GATES, DSTORAGE_GATES) for name, _, _ in gates}
     allowance_counts = [0] * len(RENDERER_LINE_ALLOWANCES)
     files = checked_files()
     for relative in files:
