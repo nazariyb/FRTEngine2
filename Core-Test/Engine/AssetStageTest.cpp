@@ -3803,6 +3803,27 @@ TEST_F(AssetStageTest, AskedToEditTheEnginesContentTheNextStartDoesAndAScriptedR
 	World->Exit();
 }
 
+TEST_F(AssetStageTest, AskedInVainToEditTheEnginesContentNothingOfItStays)
+{
+	Start();
+	const std::filesystem::path local = ProjectDirOf(Tree->Root) / "Local";
+	ASSERT_TRUE(platform::WriteFileText(local / "Blocked", "a file where a folder should be"));
+	World->Config.SetUserLayerPath(local / "Blocked" / "UserSettings.ini");
+	EXPECT_FALSE(CAssetStage::RequestEngineOwnerMode(World->Config));
+	EXPECT_FALSE(World->Config.Has("Assets", "EngineWritable")) << "it can be asked for again";
+
+	// Nor does it hide what the project says.
+	ASSERT_TRUE(platform::WriteFileText(local / "Game.ini", "[Assets]\nEngineWritable=false\n"));
+	ASSERT_TRUE(World->Config.LoadLayer(config::EConfigLayer::Project, local / "Game.ini"));
+	EXPECT_FALSE(CAssetStage::RequestEngineOwnerMode(World->Config));
+	EXPECT_EQ(World->Config.Get("Assets", "EngineWritable", "none"), "false");
+
+	World->Config.SetUserLayerPath(local / "UserSettings.ini");
+	EXPECT_TRUE(CAssetStage::RequestEngineOwnerMode(World->Config));
+	EXPECT_TRUE(World->Config.Get("Assets", "EngineWritable", false));
+	World->Exit();
+}
+
 TEST_F(AssetStageTest, AStageWithNoProjectsRegistryHasNoCommands)
 {
 	SStageWorld::SOptions options;

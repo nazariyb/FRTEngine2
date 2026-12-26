@@ -1392,8 +1392,15 @@ bool CAssetStage::IsEngineOwnerMode () const noexcept
 
 bool CAssetStage::RequestEngineOwnerMode (config::CConfig& Config)
 {
+	const config::CConfig before = Config;
 	Config.Set("Assets", "EngineWritable", true);
-	return Config.Save();
+	if (Config.Save())
+	{
+		return true;
+	}
+	// The next save of any other setting must not bring it about, long after the user was told that it failed.
+	Config = before;
+	return false;
 }
 #endif
 
