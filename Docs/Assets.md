@@ -4441,7 +4441,9 @@ reader's shared extraction check) and `Translate:Model.Blender` (XF2's written-i
 M10 added `Translate:DataTable.Csv` (`CsvTableImporter.*`, `Csv.cpp`, `DataTree.cpp`, `TextDecoding.cpp`), took the CSV
 sources and `MetaPaths.h` out of `DataTable`, added `CookedLayout.*` to `Raw`, `DataAsset`, `DataTable` and `Material`
 and `CookedContainer.*` to `Raw`, and gave these and `Texture`, `Mesh` and `Model` new GUIDs: an edit of
-`CookedLayout.*` moves seven rows, one of `DataTree.cpp` four. `check-builders` lists 12 rows.
+`CookedLayout.*` moves seven rows, one of `DataTree.cpp` four. `check-builders` lists 12 rows. The mass reformat touched
+every row's sources and gave all twelve new GUIDs for the same outputs; a later change of `.clang-format` or of the pinned
+clang-format does the same.
 
 ### Build scheduler (`Assets/BuildScheduler.h`)
 

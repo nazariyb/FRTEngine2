@@ -26,7 +26,7 @@
  * writes as Discriminators.LocalSource - so its outputs never collide with the committed code's, and
  * it marks them local-only, like bDeterministic = false outputs: they stay in the local store and
  * never reach a shared one (§7.4 "Store chain"). The missing bump itself is an error where it belongs:
- * FRT.bat check-builders, in FRT.bat verify and the opt-in pre-commit hook.
+ * FRT.bat check-builders, in FRT.bat verify and the pre-commit hook.
  *
  * Usage, in the code that writes a builder's KeyBlob - one way for every builder, and the version
  * resolved once per key (the guard's switch may flip on another thread between two calls):
