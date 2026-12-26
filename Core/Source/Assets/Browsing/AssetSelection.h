@@ -56,6 +56,10 @@ private:
 	std::vector<SelectionEntry_D> Entries;
 	uint32 Focused = 0u;   // into Entries
 	uint64 Revision = 0u;
+	// What Select was given since the last ApplyPending, brought into order.
+	std::vector<SelectionEntry_D> PendingEntries;
+	uint32 PendingFocused = 0u;
+	bool bPending = false;
 };
 #endif
 }
