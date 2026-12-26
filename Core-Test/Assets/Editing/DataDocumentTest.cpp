@@ -18,6 +18,7 @@
 // - a clean open document whose file changed on disk is read again and a dirty one says so, once per registry hash, and
 //   a registry that has not seen a save yet changes nothing;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;
+// - a snapshot keeps the bytes of the revision it was taken at, whatever happens to the document;
 // - an empty optional of every kind (custom value types too) takes the value the inspector gives it (MakeDefaultEditValue);
 // - materials (M7 decision 26): a Material.Legacy `.frtmat.yml` opens read-only, naming the two steps that make it a `.frt`
 //   ("legacy material: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents`, to edit it":
@@ -44,6 +45,7 @@
 
 #include "Assets/AssetId.h"
 #include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Editing/DocumentSet.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Registry/RegistryDelta.h"
@@ -524,6 +526,52 @@ TEST(DataDocumentTest, EveryOpAndItsUndoLeaveTheEmittedBytesAsTheyWereAndRedoGiv
 	EXPECT_EQ(document->GetRedoStack().size(), 1u);
 	ASSERT_TRUE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Set, "Count", "8") }));
 	EXPECT_TRUE(document->GetRedoStack().empty()) << "a new edit empties the redo stack";
+}
+
+// What a worker gets of an open document: the bytes a save would have written when it was taken, whatever is edited, undone
+// or closed after it; and it outlives the document.
+TEST(DataDocumentTest, ASnapshotKeepsTheBytesOfItsRevisionWhateverHappensToTheDocument)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - знімок");
+	const auto emit = [] (const DocumentSnapshot_D& Snapshot, reflect::TypeId Type)
+	{
+		FString text;
+		SDiagnostic error;
+		EXPECT_TRUE(Snapshot.Emit(Type, text, &error)) << error.Message.CStr();
+		return text;
+	};
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	const reflect::TypeId type = document->GetType();
+	const FString first = Emitted(*document);
+	const std::shared_ptr<const DocumentSnapshot_D> before = document->TakeSnapshot();
+	EXPECT_EQ(emit(*before, type), first);
+
+	FString error;
+	ASSERT_TRUE(document->Execute(
+		SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "7") }, &error))
+		<< error.CStr();
+	const FString second = Emitted(*document);
+	ASSERT_NE(second, first);
+	const std::shared_ptr<const DocumentSnapshot_D> after = document->TakeSnapshot();
+	EXPECT_EQ(emit(*before, type), first) << "the edit changed a snapshot taken before it";
+	EXPECT_EQ(emit(*after, type), second);
+
+	ASSERT_TRUE(document->Undo(&error)) << error.CStr();
+	EXPECT_EQ(emit(*after, type), second);
+	document.reset();
+	EXPECT_EQ(emit(*before, type), first);
+	EXPECT_EQ(emit(*after, type), second);
+
+	// What cannot be written says so, as the document's own Emit does.
+	FString text = "left over";
+	SDiagnostic refusal;
+	EXPECT_FALSE(DocumentSnapshot_D::FromTree(Yaml("[1, 2]\n"))->Emit(type, text, &refusal));
+	EXPECT_TRUE(text.IsEmpty());
+	EXPECT_FALSE(refusal.Message.IsEmpty());
 }
 
 TEST(DataDocumentTest, ResetDeletesTheKeyAndTheValueComesFromTheTablesDefaultsAndAnInheritedEntryIsTombstoned)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -39,7 +40,8 @@
  *	  VCS001   CRLF in a hashed FRT text file the lifecycle does not read: a rule file, a `.yml`, `.frt`, `.csv`, `.ini`,
  *	           `.frtinputmap` or `.frtinputaction` source (metas are the lifecycle's). Not with bQuick, except for Paths;
  *	  VCS003   a pair the VCS tracks differently, one StatusOf per provider over every pair in scope ("commit it"), its
- *	           File the half the VCS does not track (what the problems panel's add command names);
+ *	           File the half the VCS does not track (what the problems panel's add command names); in a host that keeps a
+ *	           status table (SValidateOptions::PairProblems), what the table found, and nothing is asked;
  *	  MIG001   a repository root of the scope whose Schemas/Migrations.yml lacks a step this engine requires, or an available
  *	           part of one (GetMissingMigrations: documents.material from M7) (with Paths, a root that one of them lies in,
  *	           or whose Schemas/Migrations.yml is staged: StagedMigrationRoots).
@@ -106,6 +108,7 @@ class CMountTable;
 class CRegistryView;
 class CRulesEngine;
 class IVcsProvider;
+struct CodeUse_D;   // Assets/Meta/CodeUses.h
 
 
 struct SValidateOptions
@@ -126,6 +129,11 @@ struct SValidateOptions
 	bool bQuick = false;                                        // no reads of text sources but those in Paths (the lifecycle hashes
 																// nothing; the scan still hashes new and changed files)
 	std::vector<std::pair<MountId, IVcsProvider*>> Providers;   // VCS003; absent, null or None: no status asked
+	// VCS003 as a status table found it (VcsStatusTable_T::GetPairProblems): taken as it is for what is in scope, and no
+	// provider is asked. Null: Providers are.
+	std::shared_ptr<const std::vector<SDiagnostic>> PairProblems;
+	// What the source code names (CodeUses_T::GetSnapshot; dev builds only). Null: code is not checked.
+	std::shared_ptr<const std::vector<CodeUse_D>> CodeUses;
 	// A project run without its game module's types: why, as the info line says it ("the game module Demo is not built").
 	// Empty: the module's types are registered, or the run has none to miss (--engine).
 	FString MissingGameModule;

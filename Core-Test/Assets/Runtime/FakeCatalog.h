@@ -470,7 +470,11 @@ public:
 		}
 	}
 
-	virtual void RunTransient (SAssetId64 /*Id*/, const reflect::CDataTree& /*Tree*/, uint64 /*Revision*/) override {}
+	virtual void RunTransient (
+		SAssetId64 /*Id*/,
+		std::shared_ptr<const assets::DocumentSnapshot_D> /*Document*/,
+		uint64 /*Revision*/) override
+	{}
 
 	[[nodiscard]] virtual assets::EEnsureResult ReportReadFailure (SAssetId64 Id) override
 	{

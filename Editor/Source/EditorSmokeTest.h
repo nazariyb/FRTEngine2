@@ -11,6 +11,8 @@
 #include "Assets/Meta/ProblemList.h"
 #include "Math/Math.h"
 
+#include "SmokeSequence.h"
+
 
 namespace frt
 {
@@ -45,7 +47,8 @@ class CEditor;
  * ASCII in the Editor panel after checking the UI font has a glyph for each of their characters,
  * captures the whole window to PNG along the way, and exits with 0 when every check passed (2
  * otherwise). Captures and a log go to [Editor] SmokeTestDir, by default <project>/Local/SmokeTest
- * (also where a run whose SmokeTestDir is not UTF-8 fails).
+ * (also where a run whose SmokeTestDir is not UTF-8 fails). [Editor] SmokeTestScale=<percent>
+ * draws the editor in that scale whatever the monitor's is; without it nothing changes.
  *
  * A smoke test is a scripted run, so the file watcher starts disabled ([Assets] Watch=0,
  * Engine/Automation.h); the steps that need it turn it on for themselves and Flush it after they
@@ -153,6 +156,10 @@ class CEditor;
  * process (the restart's seam, Blender's settings).
  * Without the .blend files: "skip  dcc: the .blend steps: Blender not found (I29)". EditorSmokeTest.cpp's SDccSmoke has the
  * details.
+ *
+ * All of these run at fixed frames, or are polled from there. A step that waits for something else to happen first belongs in
+ * the sequence that follows them (SmokeSequence.h): it starts when the last fixed step ran and nothing is awaited, and the
+ * run ends after it.
  */
 class CEditorSmokeTest
 {
@@ -173,8 +180,20 @@ public:
 	// Where captures, the log and the run's own input overrides go.
 	const std::filesystem::path& GetOutputDir () const { return OutputDir; }
 
-private:
+	// ---- for the steps, wherever they are written ----
+	// A line of the log; one that did not pass fails the run.
 	void Check (bool bPassed, FStringView What);
+	// The whole window into OutputDir, as the frame's end leaves it.
+	void Capture (CEngine& Engine, FStringLiteral Name);
+	void Log (FStringView Line);
+	// The file watcher on or off for the steps that need it ([Assets] Watch is off in scripted runs),
+	// on for the roots in or above OnlyUnder only (CFileWatcherService::SetEnabled): a step watches
+	// its own files, never the rest of the checkout it runs in, which a developer may be editing.
+	void WatchFiles (CEngine& Engine, bool bOn, std::initializer_list<std::filesystem::path> OnlyUnder = {});
+	// Everything the watcher has seen happen in Directory's root is told now (CFileWatcherService::Flush).
+	void FlushWatcher (CEngine& Engine, const std::filesystem::path& Directory, FStringView What);
+
+private:
 	// The registry's initial scan is complete (CEditor::StartUp waited for it); the Assets panel is given a query.
 	void CheckAssetRegistry (CEditor& Editor, CEngine& Engine);
 	// The panel shows what the registry answers for that query.
@@ -199,12 +218,6 @@ private:
 	void OpenBaseMaterial (CEditor& Editor, CEngine& Engine);
 	void CheckBaseMaterial (CEditor& Editor, CEngine& Engine);
 	void WriteInputOverrides (FStringView Text);
-	// The file watcher on or off for the steps that need it ([Assets] Watch is off in scripted runs),
-	// on for the roots in or above OnlyUnder only (CFileWatcherService::SetEnabled): a step watches
-	// its own files, never the rest of the checkout it runs in, which a developer may be editing.
-	void WatchFiles (CEngine& Engine, bool bOn, std::initializer_list<std::filesystem::path> OnlyUnder = {});
-	// Everything the watcher has seen happen in Directory's root is told now (CFileWatcherService::Flush).
-	void FlushWatcher (CEngine& Engine, const std::filesystem::path& Directory, FStringView What);
 	// [Editor] SmokeTestEdits: checks that the files to edit are a scratch copy's, picks them, watches.
 	void BeginFileEdits (CEngine& Engine);
 	void EditMaterial (CEngine& Engine);
@@ -231,12 +244,11 @@ private:
 	// panel after checking the UI font has a glyph for each of its characters; Which 0 finds them.
 	void SelectNamedEntity (CEditor& Editor, uint32 Which);
 	void CaptureNamedEntity (CEngine& Engine, uint32 Which, FStringLiteral Name);
-	void Capture (CEngine& Engine, FStringLiteral Name);
-	void Log (FStringView Line);
 
 	std::filesystem::path OutputDir;
 	uint64 StartFrame = 0u;
 	uint32 NextStep = 0u;
+	SmokeSequence_T Sequence;   // after the steps at fixed frames; filled in the run's first Update
 	uint32 Failures = 0u;
 	float LongestFrameMs = 0.0f;
 	uint64 EditWorldHash = 0u;

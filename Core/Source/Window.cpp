@@ -1,6 +1,7 @@
 ﻿#include "Window.h"
 
 #include <ShellScalingApi.h>
+#include <shellapi.h>
 
 #include <iostream>
 #include <iterator>
@@ -164,6 +165,22 @@ bool CWindow::IsForeground () const
 	return GetForegroundWindow() == hWindow;
 }
 
+#if FRT_WITH_DEV_TOOLS
+void CWindow::BringForward ()
+{
+	const bool bInteractive = Params.Presence == EWindowPresence::Interactive;
+	if (IsIconic(hWindow))
+	{
+		ShowWindow(hWindow, bInteractive ? SW_RESTORE : SW_SHOWNOACTIVATE);
+	}
+	if (bInteractive)
+	{
+		// Windows may refuse it while the user works in another program; the taskbar button blinks then.
+		SetForegroundWindow(hWindow);
+	}
+}
+#endif
+
 void CWindow::Maximize ()
 {
 	if (Params.Presence == EWindowPresence::Interactive)
@@ -306,6 +323,13 @@ Vector2i CWindow::GetCursorClientPosition () const
 	ScreenToClient(hWindow, &point);
 	return Vector2i(point.x, point.y);
 }
+
+#if FRT_WITH_DEV_TOOLS
+void CWindow::AcceptDroppedFiles ()
+{
+	DragAcceptFiles(hWindow, TRUE);
+}
+#endif
 
 void CWindow::SetCursorClientPosition (const Vector2i& Position) const
 {
@@ -614,6 +638,38 @@ LRESULT CALLBACK CWindow::WindowProcessMessage (HWND hWnd, UINT Message, WPARAM 
 				}
 			}
 			return 0;
+
+#if FRT_WITH_DEV_TOOLS
+		// The close box, Alt+F4, the taskbar, another program that asks. DefWindowProc destroys the window.
+		case WM_CLOSE:
+		{
+			if (CloseRequestEvent.IsEmpty())
+			{
+				return DefWindowProc(hWnd, Message, wParam, lParam);
+			}
+			CloseRequestEvent.Broadcast();
+			return 0;
+		}
+
+		case WM_DROPFILES:
+		{
+			const HDROP drop = reinterpret_cast<HDROP>(wParam);
+			DroppedFiles_D dropped;
+			POINT point = {};
+			(void)DragQueryPoint(drop, &point);
+			dropped.Point = Vector2i(point.x, point.y);
+			const UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0u);
+			for (UINT i = 0u; i < count; ++i)
+			{
+				std::vector<WCHAR> name(DragQueryFileW(drop, i, nullptr, 0u) + 1u);   // with its terminator
+				(void)DragQueryFileW(drop, i, name.data(), static_cast<UINT>(name.size()));
+				dropped.Files.emplace_back(name.data());
+			}
+			DragFinish(drop);
+			PostDropFilesEvent.Broadcast(dropped);
+			return 0;
+		}
+#endif
 
 		// WM_EXITSIZEMOVE is sent when the user grabs the resize bars.
 		/* TODO:

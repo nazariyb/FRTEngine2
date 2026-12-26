@@ -71,6 +71,28 @@ FString FormatReflectedValue (reflect::HDataNode Value)
 	}
 	return text;
 }
+
+
+FString FormatReference (const ReferenceCell_D& Cell, const IReferenceTextResolver* References)
+{
+	const reflect::STypeInfo* const target = reflect::CTypeRegistry::Get().Get(Cell.Target);
+	const FString type = FString::Format(
+		"({}{})", target != nullptr ? FStringView(target->Name) : FStringView("?"), Cell.bRow ? " row" : "");
+	if (Cell.Ref.IsNull())
+	{
+		return FString::Format("None {}", type);
+	}
+	FString where = References != nullptr ? References->Describe(Cell.Ref) : FString();
+	if (where.IsEmpty())
+	{
+		where = Cell.Ref.Path.IsEmpty() ? Cell.Ref.Id.Guid.ToString() : Cell.Ref.Path;
+		if (Cell.Ref.IsRow())
+		{
+			where += FString::Format("#{}", Cell.Ref.Row);
+		}
+	}
+	return FString::Format("{} {}", where, type);
+}
 }
 
 
@@ -118,8 +140,7 @@ struct SActiveEdit
 
 SActiveEdit GActive;
 
-// Per-widget state that outlives a frame: a reference field's last resolution error, a container's key being typed.
-std::unordered_map<ImGuiID, FString> GReferenceErrors;
+// Per-widget state that outlives a frame: a container's key being typed.
 std::unordered_map<ImGuiID, FString> GKeyBuffers;
 
 [[nodiscard]] const reflect::CTypeRegistry& Types () noexcept
@@ -260,6 +281,29 @@ void ReadNumbers (HDataNode Node, double* Out, uint32 Count)
 	return nullptr;
 }
 
+#if FRT_WITH_DEV_TOOLS
+// Of a list or a map its count and what is in it, "2: Burst, Single"; a struct as it is written.
+[[nodiscard]] FString SummarizeComposite (HDataNode Value, EKind Kind)
+{
+	if (Kind == EKind::Struct || !(Value.IsMap() || Value.IsSequence()))
+	{
+		return FormatReflectedValue(Value);
+	}
+	FString text = FString::Format("{}", Value.GetCount());
+	for (uint32 i = 0u; i < Value.GetCount(); ++i)
+	{
+		if (text.Len() > MaxPreviewBytes)
+		{
+			text += ", ...";
+			break;
+		}
+		text += i == 0u ? ": " : ", ";
+		text += Value.IsMap() ? FString(Value.GetKey(i)) : FormatReflectedValue(Value.GetValue(i));
+	}
+	return text;
+}
+#endif
+
 [[nodiscard]] ImGuiDataType ToImGuiType (EKind Kind) noexcept
 {
 	switch (Kind)
@@ -332,7 +376,76 @@ public:
 		}
 	}
 
+#if FRT_WITH_DEV_TOOLS
+	// Whether it is being edited.
+	bool DrawAlone (const ValueCell_D& Cell)
+	{
+		const reflect::SReflectedPath resolved = reflect::ResolveReflectedPath(Types(), Access.GetType(), Cell.Path);
+		const STypeInfo* const info = resolved.bValid ? Types().Get(SkipOptionals(resolved.Type)) : nullptr;
+		if (info == nullptr)
+		{
+			ImGui::TextDisabled("?");
+			return false;
+		}
+		SRow row;
+		row.Path = FString(Cell.Path);
+		row.Type = resolved.Type;
+		row.Value = Access.Read(Cell.Path);
+		row.bPresent = Access.IsPresent(Cell.Path);
+		if (resolved.Field != nullptr)
+		{
+			row.Meta = FindField(Cell.Path).Meta;
+		}
+		if (!row.bPresent)
+		{
+			ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * InheritedAlpha);
+		}
+		ImGui::BeginGroup();
+		if (IsComposite(info->Kind))
+		{
+			ui::TextUnformatted(SummarizeComposite(row.Value, info->Kind));
+		}
+		else
+		{
+			DrawEditor(row, *info, Cell.bFocus);
+		}
+		ImGui::EndGroup();
+		if (!row.bPresent)
+		{
+			ImGui::PopStyleVar();
+		}
+		return ImGui::IsItemActive();
+	}
+#endif
+
 private:
+	// A field of a struct, and the path that names it.
+	struct Field_D
+	{
+		const SFieldInfo* Info = nullptr;
+		const reflect::SFieldMeta* Meta = nullptr;
+		FStringView Path;
+	};
+
+
+	// The field that the value at Path belongs to: an entry of a list or a map belongs to the list's or the map's.
+	[[nodiscard]] Field_D FindField (FStringView Path) const
+	{
+		while (!Path.IsEmpty())
+		{
+			const uint32 dot = Path.FindLast('.');
+			const FStringView outer = dot == FStringView::NotFound ? FStringView() : Path.Left(dot);
+			const reflect::SReflectedPath resolved = reflect::ResolveReflectedPath(Types(), Access.GetType(), Path);
+			if (resolved.Field != nullptr)
+			{
+				const reflect::SReflectedPath parent = reflect::ResolveReflectedPath(Types(), Access.GetType(), outer);
+				return { resolved.Field, FindFieldMeta(SkipOptionals(parent.Type), resolved.Field), Path };
+			}
+			Path = outer;
+		}
+		return {};
+	}
+
 	// Problems whose FieldPath names no field: above the fields.
 	void DrawLooseProblems ()
 	{
@@ -601,22 +714,7 @@ private:
 		}
 		const float buttons = EntryButtonsWidth(Row)
 			+ (Row.bPresent && !bReadOnly && Row.Entry == SRow::EEntry::None ? ResetWidth() : 0.0f);
-		ImGui::SetNextItemWidth(-FLT_MIN);
-		if (bOptional && !Row.bKeyField)
-		{
-			bool bSet = bEngaged;
-			ImGui::BeginDisabled(bReadOnly);
-			if (ImGui::Checkbox("##set", &bSet))
-			{
-				Request(EReflectedEditOp::Set, Row.Path, bSet ? assets::MakeDefaultEditValue(valueType) : NullTree());
-			}
-			ImGui::EndDisabled();
-			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-			{
-				ImGui::SetTooltip(bEngaged ? "set: clear to leave it empty" : "empty: check to give it a value");
-			}
-			ImGui::SameLine();
-		}
+		ImGui::PushItemWidth(buttons > 0.0f ? -buttons : -FLT_MIN);
 		if (Row.bKeyField)
 		{
 			const FStringView key = Row.Path.View().Contains('.')
@@ -624,16 +722,11 @@ private:
 				: Row.Path.View();
 			ImGui::TextDisabled("%s (the entry's key)", FString(key).CStr());
 		}
-		else if (!bEngaged)
-		{
-			ImGui::TextDisabled("(empty)");
-		}
 		else
 		{
-			ImGui::PushItemWidth(buttons > 0.0f ? -buttons : -FLT_MIN);
-			DrawValue(Row, *info);
-			ImGui::PopItemWidth();
+			DrawEditor(Row, *info, false);
 		}
+		ImGui::PopItemWidth();
 		DrawEntryButtons(Row);
 		if (Row.bPresent && !bReadOnly && Row.Entry == SRow::EEntry::None)
 		{
@@ -659,6 +752,39 @@ private:
 			ImGui::TreePop();
 		}
 		ImGui::PopID();
+	}
+
+	// What is in the value column: the tick that gives an optional its value, then the value. Info: the value's own type.
+	// bFocus: the value's widget takes the keyboard.
+	void DrawEditor (const SRow& Row, const STypeInfo& Info, bool bFocus)
+	{
+		const STypeInfo* const outer = Types().Get(Row.Type);
+		if (outer != nullptr && outer->Kind == EKind::Optional)
+		{
+			bool bSet = Row.Value.IsValid() && !Row.Value.IsNull();
+			const bool bEngaged = bSet;
+			ImGui::BeginDisabled(bReadOnly);
+			if (ImGui::Checkbox("##set", &bSet))
+			{
+				Request(EReflectedEditOp::Set, Row.Path, bSet ? assets::MakeDefaultEditValue(Info.Id) : NullTree());
+			}
+			ImGui::EndDisabled();
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+			{
+				ImGui::SetTooltip(bEngaged ? "set: clear to leave it empty" : "empty: check to give it a value");
+			}
+			ImGui::SameLine();
+			if (!bEngaged)
+			{
+				ImGui::TextDisabled("(empty)");
+				return;
+			}
+		}
+		if (bFocus)
+		{
+			ImGui::SetKeyboardFocusHere();
+		}
+		DrawValue(Row, Info);
 	}
 
 	[[nodiscard]] float EntryButtonsWidth (const SRow& Row) const
@@ -1205,87 +1331,39 @@ private:
 
 	void DrawReference (const SRow& Row, const STypeInfo& Info)
 	{
-		const bool bRow = Info.Kind == EKind::RowRef || Info.Kind == EKind::SoftRowRef;
-		const STypeInfo* target = Types().Get(Info.Target);
-		const FString targetName = target != nullptr ? FString(target->Name) : FString("?");
-		assets::SArchiveRef ref;
-		const bool bRead = Row.Value.IsValid() && reflect::ReadAssetRefNode(Row.Value, ref);
-		FString shown;
-		if (!bRead || ref.IsNull())
+		ReferenceCell_D cell;
+		cell.Target = Info.Target;
+		cell.bRow = Info.Kind == EKind::RowRef || Info.Kind == EKind::SoftRowRef;
+		cell.bReadOnly = bReadOnly;
+		const Field_D field = FindField(Row.Path);
+#if FRT_WITH_EDITOR_DATA
+		if (field.Meta != nullptr)
 		{
-			shown = FString::Format("None ({}{})", targetName, bRow ? " row" : "");
+			cell.AllowedTypes = field.Meta->AllowedTypes;
 		}
-		else
+#endif
+		// Of a list it says that there is an entry, not what each of them names.
+		cell.bRequired = field.Info != nullptr && field.Path == FStringView(Row.Path)
+			&& reflect::HasAnyFlags(field.Info->Flags, reflect::EFieldFlags::Required);
+		if (!Row.Value.IsValid() || !reflect::ReadAssetRefNode(Row.Value, cell.Ref))
 		{
-			FString where = Options.References != nullptr ? Options.References->Describe(ref) : FString();
-			if (where.IsEmpty())
-			{
-				where = ref.Path.IsEmpty() ? FString(ref.Id.Guid.ToString()) : ref.Path;
-				if (ref.IsRow())
-				{
-					where += FString::Format("#{}", ref.Row);
-				}
-			}
-			shown = FString::Format("{} ({}{})", where, targetName, bRow ? " row" : "");
+			cell.Ref = {};
 		}
-		ui::TextUnformatted(shown);
-		if (bReadOnly || Options.References == nullptr)
+		if (Options.References == nullptr)
+		{
+			ui::TextUnformatted(FormatReference(cell, nullptr));
+			return;
+		}
+		assets::SArchiveRef chosen;
+		if (!Options.References->DrawCell(cell, chosen))
 		{
 			return;
 		}
-		const ImGuiID id = ImGui::GetID("##ref");
-		FString scratch;
-		FString& buffer = GActive.Id == id ? GActive.Text : scratch;
-		const bool bEnter = ui::InputTextWithHint(
-			"##ref", bRow ? "DataTable:Name#Row or /Project/...frt#Row" : "/Project/... or Alias:Name", buffer,
-			ImGuiInputTextFlags_EnterReturnsTrue);
-		if (ImGui::IsItemActivated())
+		CDataTree value;
+		CDataTreeBuilder builder;
+		if (reflect::WriteAssetRefNode(builder, chosen) && builder.Finish(value))
 		{
-			GActive.Id = id;
-			GActive.Text = buffer;
-		}
-		if (bEnter)
-		{
-			const FString text = FString(buffer.View().TrimStartAndEnd());
-			FString error;
-			assets::SArchiveRef resolved;
-			if (text.IsEmpty() || text == "None" || text == "~")
-			{
-				Request(EReflectedEditOp::Set, Row.Path, NullTree());
-				GReferenceErrors.erase(id);
-			}
-			else if (Options.References->Resolve(text, Info.Target, bRow, resolved, error))
-			{
-				CDataTree value;
-				CDataTreeBuilder builder;
-				FString why;
-				if (reflect::WriteAssetRefNode(builder, resolved, &why) && builder.Finish(value))
-				{
-					Request(EReflectedEditOp::Set, Row.Path, std::move(value));
-					GReferenceErrors.erase(id);
-				}
-				else
-				{
-					GReferenceErrors[id] = why;
-				}
-			}
-			else
-			{
-				GReferenceErrors[id] = error;
-			}
-			buffer.Clear();
-		}
-		if (ImGui::IsItemDeactivated() && GActive.Id == id)
-		{
-			GActive.Id = 0;
-		}
-		if (const auto found = GReferenceErrors.find(id); found != GReferenceErrors.end())
-		{
-			ImGui::PushStyleColor(ImGuiCol_Text, ProblemColor);
-			ImGui::PushTextWrapPos(0.0f);
-			ui::TextUnformatted(found->second);
-			ImGui::PopTextWrapPos();
-			ImGui::PopStyleColor();
+			Request(EReflectedEditOp::Set, Row.Path, std::move(value));
 		}
 	}
 
@@ -1295,6 +1373,16 @@ private:
 };
 }
 
+
+#if FRT_WITH_DEV_TOOLS
+bool DrawReflectedValue (
+	reflect::IReflectedAccess& Access,
+	const ValueCell_D& Cell,
+	const SReflectedObjectOptions& Options)
+{
+	return CDrawer(Access, Options).DrawAlone(Cell);
+}
+#endif
 
 void DrawReflectedObject (reflect::IReflectedAccess& Access, const SReflectedObjectOptions& Options)
 {

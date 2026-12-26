@@ -1,0 +1,146 @@
+#include "CommandLine.h"
+
+#include <algorithm>
+#include <iterator>
+#include <utility>
+
+#include "imgui.h"
+#include "imgui_internal.h"   // a text cut with an ellipsis
+
+#include "UI/Assets/AssetStyle.h"
+#include "UI/ImGuiString.h"
+
+
+namespace frt::editor
+{
+namespace
+{
+const ImVec4 kDoneColor(0.55f, 0.85f, 0.55f, 1.0f);
+
+// The buttons behind the text, from left to right.
+enum class LineAction_E : uint8
+{
+	Undo,
+	Details,
+	Dismiss,
+	CloseNow,
+	Count,
+};
+
+
+// The text in at most Width pixels, whole in its tooltip when it does not fit.
+void DrawCutText (const FString& Text, const ImVec4& Color, float Width)
+{
+	const ImVec2 size = ImGui::CalcTextSize(Text.CStr());
+	ImGui::PushStyleColor(ImGuiCol_Text, Color);
+	if (size.x <= Width)
+	{
+		ImGui::TextUnformatted(Text.CStr());
+	}
+	else
+	{
+		const ImVec2 min = ImGui::GetCursorScreenPos();
+		const ImVec2 max(min.x + Width, min.y + size.y);
+		ImGui::Dummy(ImVec2(Width, size.y));
+		ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), min, max, max.x, Text.CStr(), nullptr, &size);
+	}
+	ImGui::PopStyleColor();
+	if (size.x > Width)
+	{
+		ImGui::SetItemTooltip("%s", Text.CStr());
+	}
+}
+}
+
+
+CommandLine_T::CommandLine_T (Ask_T InAsk, std::function<void()> InCloseNow)
+	: Ask(std::move(InAsk))
+	, CloseNow(std::move(InCloseNow))
+{}
+
+void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFinishing, double Now)
+{
+	const assets::AssetCommandStatus_D status =
+		Commands != nullptr ? Commands->GetStatus() : assets::AssetCommandStatus_D {};
+	bool bNowRunning = false;
+	if (status.Ticket != 0u)
+	{
+		const assets::AssetCommandState_E state = Commands->GetOutcome(status.Ticket).State;
+		bNowRunning = state == assets::AssetCommandState_E::Queued || state == assets::AssetCommandState_E::Running;
+	}
+	if (status != Status || bNowRunning != bRunning)
+	{
+		Status = status;
+		bRunning = bNowRunning;
+		Since = Now;
+	}
+	bFinishing = bInFinishing;
+	Text.Clear();
+	if (Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds))
+	{
+		Text = bFinishing && bRunning ? FString::Format("Finishing: {}", Status.Text) : Status.Text;
+	}
+}
+
+void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
+{
+	if (Text.IsEmpty() || Commands == nullptr)
+	{
+		return;
+	}
+	const std::pair<const char*, bool> actions[] = {
+		{ "Undo", Status.bCanUndo && !bRunning },
+		{ "Details", Status.bRefused },
+		{ ui::kClearText, Status.bRefused },
+		{ "Close now", bFinishing && bRunning },
+	};
+	static_assert(std::size(actions) == static_cast<size_t>(LineAction_E::Count));
+	const ImGuiStyle& style = ImGui::GetStyle();
+	float room = Width;
+	for (const auto& [label, bShown] : actions)
+	{
+		room -= bShown ? style.ItemSpacing.x + ImGui::CalcTextSize(label).x + 2.0f * style.FramePadding.x : 0.0f;
+	}
+	ImGui::PushID("##CommandLine");
+	// A click here leaves the focus, and with it the keys, with the panel that has it.
+	ImGui::PushItemFlag(ImGuiItemFlags_NoFocus, true);
+	ImGui::AlignTextToFramePadding();
+	DrawCutText(
+		Text, Status.bRefused ? ui::kErrorColor : bRunning ? ui::kPendingColor : kDoneColor,
+		std::max(room, ImGui::GetFontSize()));
+	LineAction_E pressed = LineAction_E::Count;
+	for (uint32 i = 0u; i < std::size(actions); ++i)
+	{
+		if (actions[i].second)
+		{
+			ImGui::SameLine();
+			pressed = ImGui::SmallButton(actions[i].first) ? static_cast<LineAction_E>(i) : pressed;
+		}
+	}
+	ImGui::PopItemFlag();
+	ImGui::PopID();
+	switch (pressed)
+	{
+		case LineAction_E::Undo: Commands->Undo(); break;
+		case LineAction_E::Details: ShowDetails(*Commands); break;
+		case LineAction_E::Dismiss: Commands->DismissStatus(); break;
+		case LineAction_E::CloseNow: CloseNow(); break;
+		case LineAction_E::Count: break;
+	}
+}
+
+void CommandLine_T::ShowDetails (const assets::AssetCommands_T& Commands) const
+{
+	EditorDialog_D dialog;
+	dialog.Title = "What was refused";
+	dialog.Text = Status.Text;
+	for (const SDiagnostic& problem : Commands.GetOutcome(Status.Ticket).Problems)
+	{
+		assets::PlanChoice_D& line = dialog.Lines.emplace_back();
+		line.Subject = problem.Subject;
+		line.Refusal = problem.Message;
+	}
+	dialog.Buttons = { { "Close" } };
+	Ask(std::move(dialog), {});
+}
+}

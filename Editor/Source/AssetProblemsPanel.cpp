@@ -5,9 +5,11 @@
 
 #include "imgui.h"
 
-#include "AssetsPanel.h"
+#include "EditorContext.h"
+#include "EditorPanels.h"
 #include "InspectorPanel.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Registry/RegistryView.h"
@@ -15,6 +17,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
+#include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
 
@@ -23,13 +26,32 @@ namespace frt::editor
 {
 namespace
 {
-const ImVec4 ErrorColor(1.0f, 0.45f, 0.35f, 1.0f);
-const ImVec4 WarningColor(1.0f, 0.8f, 0.2f, 1.0f);
-const ImVec4 InfoColor(0.65f, 0.65f, 0.65f, 1.0f);
-
 [[nodiscard]] const ImVec4& GetSeverityColor (ESeverity Severity) noexcept
 {
-	return Severity == ESeverity::Error ? ErrorColor : Severity == ESeverity::Warning ? WarningColor : InfoColor;
+	return Severity == ESeverity::Error ? ui::kErrorColor
+		: Severity == ESeverity::Warning ? ui::kWarningColor
+		: ui::kInfoColor;
+}
+
+// What a problem is about, as a selection names it: its asset by the id. What has no record under exactly its path (a folder,
+// a file that is gone, one whose GUID another file has too) by that path.
+[[nodiscard]] assets::SelectionEntry_D MakeSelectionEntry (
+	const assets::CRegistryView& View,
+	const assets::SProblemEntry& Entry)
+{
+	assets::SelectionEntry_D selection;
+	assets::SAssetData data;
+	const std::optional<assets::SRecordId> record = Entry.bFolder ? std::nullopt : View.FindByPath(Entry.Asset);
+	if (record.has_value() && View.GetRecord(*record, data) && data.MountPath == Entry.Asset
+		&& View.Find(data.Id) == record)
+	{
+		selection.Asset = data.Id;
+	}
+	else
+	{
+		selection.Path = Entry.Asset;
+	}
+	return selection;
 }
 
 [[nodiscard]] double GetSeconds () noexcept
@@ -90,10 +112,10 @@ void CAssetProblemsPanel::WaitForRefresh ()
 	(void)TakeJob();
 }
 
-void CAssetProblemsPanel::RefreshNow (CEngine& Engine)
+void CAssetProblemsPanel::RefreshNow (const EditorContext_H& Context)
 {
 	WaitForRefresh();
-	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	assets::CAssetRegistry* registry = Context.Engine.GetAssetRegistry();
 	if (registry == nullptr || !registry->IsInitialScanComplete())
 	{
 		return;
@@ -101,7 +123,7 @@ void CAssetProblemsPanel::RefreshNow (CEngine& Engine)
 	// The pump may commit while the list is made: again until the list is of the revision it ends at.
 	for (uint32 attempt = 0u; attempt < 16u; ++attempt)
 	{
-		StartRefresh(Engine, true);
+		StartRefresh(Context, true);
 		WaitForRefresh();
 		if (RanAt == registry->GetRevision())
 		{
@@ -110,13 +132,20 @@ void CAssetProblemsPanel::RefreshNow (CEngine& Engine)
 	}
 }
 
-void CAssetProblemsPanel::GoTo (CAssetsPanel& Assets, const assets::SProblemEntry& Entry)
+void CAssetProblemsPanel::GoTo (const EditorContext_H& Context, const assets::SProblemEntry& Entry)
 {
 	// The inspector opens the subject when it is a data asset or a table row (M6), at its next draw.
 	InspectPath(Entry.Problem.Subject.IsEmpty() ? Entry.Asset.View() : Entry.Problem.Subject.View());
-	Assets.bOpen = true;
-	Assets.SetQuery(assets::MakeGoToQuery(Entry));
-	ImGui::SetWindowFocus(CAssetsPanel::Name);
+	if (Context.View != nullptr)
+	{
+		Context.Panels.ShowInBrowser(MakeSelectionEntry(*Context.View, Entry));
+	}
+}
+
+void CAssetProblemsPanel::Execute (EEditorCommand Command, const EditorContext_H& Context)
+{
+	(void)Command;
+	(void)Context;
 }
 
 void CAssetProblemsPanel::ShutDown ()
@@ -166,9 +195,9 @@ void CAssetProblemsPanel::Rebuild ()
 	bRowsDirty = true;
 }
 
-void CAssetProblemsPanel::StartRefresh (CEngine& Engine, bool bUrgent)
+void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUrgent)
 {
-	assets::CAssetRegistry& registry = *Engine.GetAssetRegistry();
+	assets::CAssetRegistry& registry = *Context.Engine.GetAssetRegistry();
 	std::shared_ptr<const assets::CRegistryView> view = registry.Acquire();
 	if (view == nullptr)
 	{
@@ -180,7 +209,7 @@ void CAssetProblemsPanel::StartRefresh (CEngine& Engine, bool bUrgent)
 	Job->Revision = view->GetRevision();
 	Job->Changes = registry.GetRepairs() != nullptr ? registry.GetRepairs()->GetStats().Changes : 0u;
 	Job->MadeMs = assets::GetLifecycleNowMs();
-	Pool = &Engine.GetWorkerPool();
+	Pool = &Context.Engine.GetWorkerPool();
 	if (CancelGroup == 0u)
 	{
 		CancelGroup = Pool->CreateCancelGroup();
@@ -189,7 +218,8 @@ void CAssetProblemsPanel::StartRefresh (CEngine& Engine, bool bUrgent)
 	// Background work, unless someone waits for it.
 	Pool->Submit(
 		bUrgent ? jobs::EWorkPriority::High : jobs::EWorkPriority::Low, CancelGroup,
-		[guard = SFinishGuard(Job), view = std::move(view), options = assets::MakeProblemListOptions(registry)] ()
+		[guard = SFinishGuard(Job), view = std::move(view),
+			options = assets::MakeProblemListOptions(registry, Context.CodeUses, Context.VcsStatus)] ()
 	{
 		const uint64 start = platform::ReadTimestamp();
 		guard.Job->Entries = assets::ListAssetProblems(*view, options);
@@ -232,9 +262,9 @@ void CAssetProblemsPanel::ResolvePendingFixes (CEngine& Engine)
 	});
 }
 
-void CAssetProblemsPanel::MaybeRefresh (CEngine& Engine, bool bVisible)
+void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bVisible)
 {
-	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	assets::CAssetRegistry* registry = Context.Engine.GetAssetRegistry();
 	if (registry == nullptr || !registry->IsInitialScanComplete() || Job != nullptr)
 	{
 		return;
@@ -248,7 +278,7 @@ void CAssetProblemsPanel::MaybeRefresh (CEngine& Engine, bool bVisible)
 		std::any_of(Pending.begin(), Pending.end(), [] (const assets::SPendingFix& Fix) { return Fix.DoneMs != 0u; });
 	if (bRefreshRequested || RanAt == NeverRan || (bDue && ((bMoved && bVisible) || bAwaitingList)))
 	{
-		StartRefresh(Engine, false);
+		StartRefresh(Context, false);
 	}
 }
 
@@ -258,13 +288,14 @@ void CAssetProblemsPanel::Post (FString Text, bool bError)
 	bStatusIsError = bError;
 }
 
-void CAssetProblemsPanel::Draw (CEngine& Engine, CAssetsPanel& Assets)
+void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 {
-	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	assets::CAssetRegistry* registry = Context.Engine.GetAssetRegistry();
+	bFocused = false;
 	(void)TakeJob();
 	if (!Pending.empty())
 	{
-		ResolvePendingFixes(Engine);   // the lifecycle's outcome needs no new list
+		ResolvePendingFixes(Context.Engine);   // the lifecycle's outcome needs no new list
 	}
 	if (registry != nullptr && registry->GetRepairs() != nullptr)
 	{
@@ -278,11 +309,12 @@ void CAssetProblemsPanel::Draw (CEngine& Engine, CAssetsPanel& Assets)
 
 	if (!bOpen)
 	{
-		MaybeRefresh(Engine, false);   // a fix applied before it was closed still gets its lists
+		MaybeRefresh(Context, false);   // a fix applied before it was closed still gets its lists
 		return;
 	}
 	const bool bVisible = ImGui::Begin(Name, &bOpen);
-	MaybeRefresh(Engine, bVisible);
+	bFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+	MaybeRefresh(Context, bVisible);
 	if (bVisible)
 	{
 		RowsDrawn = 0u;
@@ -317,7 +349,7 @@ void CAssetProblemsPanel::Draw (CEngine& Engine, CAssetsPanel& Assets)
 			}
 			if (!Status.IsEmpty())
 			{
-				ImGui::PushStyleColor(ImGuiCol_Text, bStatusIsError ? ErrorColor : InfoColor);
+				ImGui::PushStyleColor(ImGuiCol_Text, bStatusIsError ? ui::kErrorColor : ui::kInfoColor);
 				ui::TextUnformatted(Status);
 				ImGui::PopStyleColor();
 			}
@@ -362,7 +394,7 @@ void CAssetProblemsPanel::Draw (CEngine& Engine, CAssetsPanel& Assets)
 						ImGui::TableNextColumn();
 						if (row.Entry >= 0)
 						{
-							DrawEntry(Engine, Assets, static_cast<uint32>(row.Entry));
+							DrawEntry(Context, static_cast<uint32>(row.Entry));
 							continue;
 						}
 						const assets::SProblemGroup& group = Groups[row.Group];
@@ -438,11 +470,11 @@ void CAssetProblemsPanel::DrawFilters ()
 	}
 }
 
-void CAssetProblemsPanel::DrawEntry (CEngine& Engine, CAssetsPanel& Assets, uint32 Index)
+void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Index)
 {
 	const assets::SProblemEntry& entry = Entries[Index];
 	const SDiagnostic& problem = entry.Problem;
-	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	assets::CAssetRegistry* registry = Context.Engine.GetAssetRegistry();
 	ImGui::PushID(static_cast<int>(Index));
 
 	ImGui::Indent();
@@ -463,7 +495,7 @@ void CAssetProblemsPanel::DrawEntry (CEngine& Engine, CAssetsPanel& Assets, uint
 	ImGui::TableNextColumn();
 	if (ImGui::SmallButton("Go to"))
 	{
-		GoTo(Assets, entry);
+		GoTo(Context, entry);
 	}
 	Tooltip("Lists it in the Assets panel");
 	if (registry != nullptr)
@@ -572,7 +604,7 @@ void CAssetProblemsPanel::DrawEntry (CEngine& Engine, CAssetsPanel& Assets, uint
 		}
 		if (clicked.has_value())
 		{
-			ApplyFix(Engine, Index, *clicked);
+			ApplyFix(Context.Engine, Index, *clicked);
 		}
 	}
 	ImGui::PopID();

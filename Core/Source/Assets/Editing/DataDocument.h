@@ -72,6 +72,7 @@ namespace frt::assets
 {
 class CAssetWriter;
 class CMountTable;
+class DocumentSnapshot_D;
 struct SAssetCommandResult;
 
 
@@ -154,6 +155,8 @@ public:
 
 	// The working copy as a tree (what EmitDocument writes and a transient build reads); valid until the next change.
 	[[nodiscard]] const reflect::CDataTree& GetTree () const noexcept { return Finished; }
+	// The same, unchanged by later edits and safe to read on any thread: what a worker gets.
+	[[nodiscard]] std::shared_ptr<const DocumentSnapshot_D> TakeSnapshot () const;
 	// New at every change (Open, Apply, Undo, Redo, Revert), from one counter of the process: it never goes back, and no two
 	// documents ever share one (a document closed and opened again starts above the closed one's).
 	[[nodiscard]] uint64 GetRevision () const noexcept { return Revision; }

@@ -51,6 +51,20 @@ class AssetSystemGates(unittest.TestCase):
                 self.assertEqual(gates_hit(path, '#include <Windows.h>\n'), ['os-header'])
         self.assertEqual(gates_hit('Core/Source/UI/ImGuiLayer.cpp', '#include <Windows.h>\n'), [])
 
+    def test_the_blocks_of_the_asset_panels_are_scanned(self):
+        for path in ('Core/Source/UI/Assets/AssetStyle.h', 'Core/Source/UI/Assets/AssetPicker.cpp',
+                     'Core/Source/UI/Assets/Grid/Clipboard.cpp'):
+            with self.subTest(path=path):
+                self.assertEqual(gates_hit(path, '#include <Windows.h>\n'), ['os-header'])
+                self.assertEqual(gates_hit(path, 'SHFileOperationW(&Operation);\n'), ['win32-call'])
+        self.assertEqual(gates_hit('Core/Source/UI/AssetsLegend.cpp', '#include <Windows.h>\n'), [])
+
+    def test_the_key_scopes_are_scanned_and_the_input_beside_them_is_not(self):
+        for path in ('Core/Source/Input/KeyScopes.h', 'Core/Source/Input/KeyScopes.cpp'):
+            with self.subTest(path=path):
+                self.assertEqual(gates_hit(path, 'void OnKey (HWND Window);\n'), ['win32-type'])
+        self.assertEqual(gates_hit('Core/Source/Input/Input.cpp', 'void OnKey (HWND Window);\n'), [])
+
     def test_a_scanned_glob_stays_inside_its_directory(self):
         # Platform/Windows/ is the Win32 implementation's home: Core/Source/Platform/*.h must not reach into it.
         self.assertEqual(gates_hit('Core/Source/Platform/Windows/FileSystemWindows.h', '#include <Windows.h>\n'), [])
@@ -62,6 +76,33 @@ class AssetSystemGates(unittest.TestCase):
                 'const uint32 StoredSize = Location.StoredSize;\n'
                 'std::unique_ptr<platform::IIoBackend> Backend = platform::CreateBlockingIoBackend();\n')
         self.assertEqual(gates_hit(ASSET_FILE, text), [])
+
+
+class WidgetGate(unittest.TestCase):
+    WIDGETS = 'Core/Source/UI/ReflectedObjectWidgets.cpp'
+
+    def test_the_widgets_include_no_header_of_the_asset_system(self):
+        for header in ('Assets/AssetRegistry.h', 'Assets/Registry/RegistryView.h', 'Assets/Meta/AssetRepairs.h',
+                       'Assets/Meta/AssetCommandsExtra.h', 'Assets/ArchiveNodes.h', 'assets\\assetid.h',
+                       '../Assets/AssetId.h'):
+            for path in (self.WIDGETS, 'Core/Source/UI/ReflectedObjectWidgets.h'):
+                with self.subTest(header=header, path=path):
+                    self.assertEqual(gates_hit(path, f'#include "{header}"\n'), ['widget-asset-header'])
+        self.assertEqual(gates_hit(self.WIDGETS, '#  include <Assets/AssetId.h>\n'), ['widget-asset-header'])
+
+    def test_the_two_headers_they_need_are_allowed(self):
+        text = ('#include "Assets/Archive.h"\n'
+                '#include "Assets/Meta/AssetCommands.h"\n')
+        self.assertEqual(gates_hit(self.WIDGETS, text), [])
+
+    def test_the_blocks_of_the_asset_panels_are_not_the_asset_system(self):
+        self.assertEqual(gates_hit(self.WIDGETS, '#include "UI/Assets/ReferenceCell.h"\n'), [])
+
+    def test_no_other_file_has_the_gate(self):
+        for path in ('Core/Source/UI/LoadedAssetsPanel.cpp', 'Core/Source/UI/Assets/ReferenceCell.cpp',
+                     'Core/Source/UI/ReflectedObjectWidgetsExtra.cpp', 'Core/Source/Assets/AssetRegistry.cpp'):
+            with self.subTest(path=path):
+                self.assertEqual(gates_hit(path, '#include "Assets/AssetRegistry.h"\n'), [])
 
 
 class RendererAndDirectStorageGates(unittest.TestCase):

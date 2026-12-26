@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <system_error>
 
+#include "imgui.h"
+#include "imgui_internal.h"
+
 #include "Assets/FileWatcherService.h"
 #include "Input/InputSystem.h"
 
@@ -23,6 +26,14 @@ constexpr FStringLiteral CameraKeys[] = {
 
 // How often a file that exists but could not be read is tried again.
 constexpr std::chrono::milliseconds RetryInterval(250);
+}
+
+
+bool IsItemHeld ()
+{
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	return context.ActiveId != 0u && context.ActiveIdSource == ImGuiInputSource_Mouse && ImGui::IsAnyMouseDown()
+		&& !context.IO.WantTextInput;
 }
 
 
@@ -200,11 +211,16 @@ void CEditorInput::Read ()
 		Report(FString::Format("no editor input defaults at {}: nothing is bound", FString::FromPath(Defaults.Path)));
 	}
 
+	Bindings.clear();
 	for (size_t i = 0u; i < CommandChords.size(); ++i)
 	{
-		const FStringLiteral name = enum_::ToString(static_cast<EEditorCommand>(i));
-		CommandChords[i] = ReadChords(CommandsSection, name, false);
+		const EEditorCommand command = static_cast<EEditorCommand>(i);
+		CommandChords[i] = ReadChords(CommandsSection, enum_::ToString(command), false);
 		ShortcutTexts[i] = CommandChords[i].empty() ? FString() : input::FormatInputChord(CommandChords[i].front());
+		for (const input::SInputChord& chord : CommandChords[i])
+		{
+			Bindings.push_back({ chord, static_cast<uint32>(i), GetCommandScopes(command) });
+		}
 	}
 
 	for (size_t set = 0u; set < ViewportKeys.size(); ++set)
@@ -322,35 +338,26 @@ void CEditorInput::Validate ()
 		}
 	}
 
-	// One chord, two commands: both would run.
-	for (size_t a = 0u; a < CommandChords.size(); ++a)
+	// One chord, two commands in one place: both would run.
+	for (const auto& [a, b] : input::FindChordConflicts(Bindings))
 	{
-		for (size_t b = a + 1u; b < CommandChords.size(); ++b)
-		{
-			for (const input::SInputChord& chord : CommandChords[a])
-			{
-				if (std::find(CommandChords[b].begin(), CommandChords[b].end(), chord) != CommandChords[b].end())
-				{
-					Report(FString::Format(
-						"{} is bound to both {} and {}", input::FormatInputChord(chord),
-						enum_::ToString(static_cast<EEditorCommand>(a)),
-						enum_::ToString(static_cast<EEditorCommand>(b))));
-				}
-			}
-		}
+		Report(FString::Format(
+			"{} is bound to both {} and {}", input::FormatInputChord(Bindings[a].Chord),
+			enum_::ToString(static_cast<EEditorCommand>(Bindings[a].Command)),
+			enum_::ToString(static_cast<EEditorCommand>(Bindings[b].Command))));
 	}
 }
 
-bool CEditorInput::WasCommandPressed (EEditorCommand Command, const input::CInputSystem& Input) const
+std::vector<EEditorCommand> CEditorInput::FindPressedCommands (
+	const input::CInputSystem& Input,
+	const input::KeyFocus_D& Focus) const
 {
-	for (const input::SInputChord& chord : GetChords(Command))
+	std::vector<EEditorCommand> commands;
+	for (const uint32 command : input::FindPressedCommands(Input, Bindings, Focus))
 	{
-		if (input::WasChordPressed(Input, chord))
-		{
-			return true;
-		}
+		commands.push_back(static_cast<EEditorCommand>(command));
 	}
-	return false;
+	return commands;
 }
 
 const std::vector<input::SInputChord>& CEditorInput::GetChords (EEditorCommand Command) const

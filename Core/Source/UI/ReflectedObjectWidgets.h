@@ -27,9 +27,8 @@
  * - nested structs as tree nodes, plain arrays (add, remove, move up and down), keyed arrays and string maps (entries
  *   labelled by their key, add with the key checked: not empty, no '.', not there already), optionals (a checkbox that sets
  *   or clears the value);
- * - references and row references shown as their target's path and type, edited by typing a mount path (with an optional
- *   `#label`), `Alias:Name` or `DataTable:T#Row`, resolved through SReflectedObjectOptions::References, an error shown
- *   inline;
+ * - references and row references in the cell that SReflectedObjectOptions::References draws; without it as their target's
+ *   path and type, which nothing edits;
  * - the override marker (a dot and a bold label: the source holds the key itself), Reset (the field's own key deleted, so
  *   it inherits again), the effective value greyed where the source holds none, the value's `$note` as a text box, and the
  *   record's problems under the field their FieldPath names (the others above the fields). `$`-keys at any depth are kept
@@ -42,9 +41,23 @@
  */
 namespace frt::ui
 {
+// A reference, or a reference to a row, as a cell shows it.
+struct ReferenceCell_D
+{
+	assets::SArchiveRef Ref;   // null: it names nothing
+	// What the field takes: an asset of this type, or a row of a table whose rows are of it (bRow).
+	reflect::TypeId Target = reflect::InvalidTypeId;
+	bool bRow = false;
+	// Only these of them, where the field says so (meta::AllowedTypes); empty: all, and always without editor data.
+	std::span<const FStringLiteral> AllowedTypes;
+	bool bRequired = false;   // meta::Required: to name nothing is an error
+	bool bReadOnly = false;
+};
+
+
 /**
- * How typed text becomes a reference (the editor: through the asset registry's view, the §4.4 text forms) and how one is
- * shown. Main thread.
+ * How typed text becomes a reference (the editor: through the asset registry's view, the §4.4 text forms), how one is shown,
+ * and how a cell picks another: these widgets know no picker and no registry. Main thread.
  */
 class IReferenceTextResolver
 {
@@ -65,6 +78,12 @@ public:
 		(void)Ref;
 		return {};
 	}
+
+	/**
+	 * Draws Cell where the cursor is, in the item width that is set, under the caller's ids. True, once, when the user chose
+	 * another reference: Out is it, null for none.
+	 */
+	[[nodiscard]] virtual bool DrawCell (const ReferenceCell_D& Cell, assets::SArchiveRef& Out) const = 0;
 };
 
 
@@ -84,6 +103,37 @@ struct SReflectedObjectOptions
 
 
 FRT_CORE_API void DrawReflectedObject (reflect::IReflectedAccess& Access, const SReflectedObjectOptions& Options = {});
+
+
+#if FRT_WITH_DEV_TOOLS
+// One value that stands for itself: a table's cell, a row of a form that somebody else lays out.
+struct ValueCell_D
+{
+	FStringView Path;      // its field path from the accessor's root
+	bool bFocus = false;   // its widget takes the keyboard now, as when F2 is pressed on a table's cell
+};
+
+
+/**
+ * Draws the value at Cell.Path as DrawReflectedObject draws it in the value column, without its label, its marker, its
+ * buttons and its problems (Options.Problems is for the caller): the widget of its type, greyed where the source holds
+ * none, a struct, a list or a map as a summary in one line ("2: Burst, Single"), which edits nothing. A change is one
+ * RequestEdit of the accessor, as there.
+ *
+ * Where the cursor is, in the item width that is set, under an id of the caller's own for each value. Whether the value is
+ * being edited now: its widget is the active one. Main thread, inside an ImGui window.
+ */
+FRT_CORE_API bool DrawReflectedValue (
+	reflect::IReflectedAccess& Access,
+	const ValueCell_D& Cell,
+	const SReflectedObjectOptions& Options = {});
+#endif
+
+// A reference as one line of text, "/Project/Textures/T_Floor.png (frt.Texture)", or "None (frt.Texture)"; its path as
+// References describes it, where there is one.
+[[nodiscard]] FRT_CORE_API FString FormatReference (
+	const ReferenceCell_D& Cell,
+	const IReferenceTextResolver* References);
 
 // A value as one line (scalars as their text, `~` for null, maps and sequences in flow form, cut at about 200 bytes): what a
 // summary or a tooltip shows of a value the inspector draws no widget for.

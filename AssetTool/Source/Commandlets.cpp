@@ -34,6 +34,15 @@ constexpr FStringLiteral BuildOptions[] = { "target", "determinism-check", "retr
 constexpr FStringLiteral CookOptions[] = { "target", "loose", "development-content", "keep-going", "verify" };
 constexpr FStringLiteral SizeOptions[] = { "target", "top", "ddc" };
 
+// ---------------- Moving, copying and deleting assets ----------------
+
+// ---------------- Changing references ----------------
+
+// ---------------- References in the source code ----------------
+
+// ---------------- Rows and CSV files ----------------
+
+
 /**
  * Every verb, in the order help lists them. A new verb is a function and a line here (§13.1: no
  * registration framework); a verb with a file of its own declares its Run function in Commandlet.h.
@@ -231,6 +240,16 @@ constexpr SCommandlet Commandlets[] = {
 		"its raw hash (count, stored and raw bytes; a model's Translate step's intermediate under Intermediate)",
 		false, SizeOptions
 	},
+	// The verbs below make an asset command (AssetCommands.h) and hand it to the runner, as the editor's menus do
+	// (AssetCommandRunner.h); with --dry-run they print its plan and write nothing.
+
+	// ---------------- Moving, copying and deleting assets (AssetCommandlets.cpp) ----------------
+
+	// ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
+
+	// ---------------- References in the source code (CodeCommandlets.cpp) ----------------
+
+	// ---------------- Rows and CSV files (TableCommandlets.cpp) ----------------
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same

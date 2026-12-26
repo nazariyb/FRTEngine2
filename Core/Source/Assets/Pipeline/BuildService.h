@@ -14,6 +14,8 @@
 #include "Assets/Runtime/BuildProvider.h"
 #include "Assets/Targets.h"
 #include "Containers/String.h"
+#include "Containers/StringView.h"
+#include "Diagnostics/Diagnostics.h"
 #include "Functional/FunctionRef.h"
 #include "Functional/UniqueFunction.h"
 
@@ -21,6 +23,12 @@
 namespace frt::jobs
 {
 class CWorkerPool;
+}
+
+
+namespace frt::assets
+{
+struct SToolSettings;   // Assets/Tools/ExternalTools.h
 }
 
 
@@ -262,6 +270,36 @@ struct SBuildStepProblem
 };
 
 
+#if FRT_WITH_DEV_TOOLS
+// What a Rebuild found (CBuildService::GetRebuildResult).
+struct RebuildResult_D
+{
+	bool bDone = false;        // false: it runs still, or the ticket is not known
+	bool bIdentical = false;   // the new bytes are the stored ones
+	uint32 Milliseconds = 0u;
+	std::vector<SDiagnostic> Problems;   // BUILD002 for bytes that differ, and what made the build fail
+};
+
+
+// Where the build of an unsaved document stands.
+enum class TransientState_E : uint8
+{
+	None,       // none was asked for, or the document's file changed since
+	Building,   // runs or waits
+	Published,
+	Failed
+};
+
+
+struct TransientStatus_D
+{
+	TransientState_E State = TransientState_E::None;
+	uint64 Revision = 0u;                // the newest one given to RunTransient, which State is about
+	std::vector<SDiagnostic> Problems;   // Failed: why
+};
+#endif
+
+
 class FRT_CORE_API CBuildService final : public IBuildProvider
 {
 public:
@@ -274,7 +312,10 @@ public:
 	virtual void Escalate (SAssetId64 Id, ELoadPriority Priority) override;
 	virtual void Retry (SAssetId64 Id) override;
 	virtual void Tick (EPumpScope Scope) override;
-	virtual void RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision) override;
+	virtual void RunTransient (
+		SAssetId64 Id,
+		std::shared_ptr<const DocumentSnapshot_D> Document,
+		uint64 Revision) override;
 	[[nodiscard]] virtual EEnsureResult ReportReadFailure (SAssetId64 Id) override;
 	virtual bool GetFailure (SAssetId64 Id, FString& Out) const override;
 	[[nodiscard]] virtual double GetNextDeadline () const override;
@@ -371,6 +412,32 @@ public:
 	 */
 	void SetReadSourceHookForTest (void (*Hook)(const SBuildStepId& Step));
 #if FRT_WITH_DEV_TOOLS
+	// ---- What the editor asks for (dev only). Owner thread ----
+
+	/**
+	 * Builds Id's outputs once more over the inputs they were built from, on a worker, and compares the bytes with the stored
+	 * ones as -Ddc:Verify=100 does; other bytes are BUILD002, and they take the stored ones' place. The ticket; 0: nothing was
+	 * started (Id has no build, or the service has quiesced).
+	 */
+	uint64 Rebuild (SAssetId64 Id);
+	[[nodiscard]] RebuildResult_D GetRebuildResult (uint64 Ticket) const;
+	// Of the newest revision given to RunTransient, never of the stored output behind it.
+	[[nodiscard]] TransientStatus_D GetTransientStatus (SAssetId64 Id) const;
+	/**
+	 * What every failed build says, stored and unsaved ones, for as long as it fails (EProblemSource::Build): each with its
+	 * asset as the subject and the severity that the folder's `Validation:` gives its code. For a worker to read; null: none. A
+	 * new list only when something in it changed.
+	 */
+	[[nodiscard]] std::shared_ptr<const std::vector<SDiagnostic>> GetBuildProblems () const;
+	/**
+	 * New settings for the external tools while builds may wait for Tool: takes back the requests of it that no worker has
+	 * started, gives the settings to CExternalTools::Reconfigure and lets the availability check plan them anew. A step that
+	 * runs goes on with the tool that its key names.
+	 */
+	void ReconfigureTool (FStringView Tool, const SToolSettings& Settings);
+
+	// ---- Core-Test ----
+
 	// Core-Test (dev only, as every M9c test seam): Quiesce's window for the running steps and tool requests to finish,
 	// Seconds instead of 60, so a test of its hard cancel (M9c decision 18) does not wait a minute. Owner thread, before
 	// Quiesce.

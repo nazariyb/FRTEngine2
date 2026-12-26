@@ -987,7 +987,7 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	ExpectNamesRoundTrip<ECompare>(false, 12u);
 	ExpectNamesRoundTrip<EExists>(false, 3u);
 	ExpectNamesRoundTrip<ERecordScope>(false, 4u);
-	ExpectNamesRoundTrip<EProblemSource>(false, 6u);
+	ExpectNamesRoundTrip<EProblemSource>(false, 7u);
 	ExpectNamesRoundTrip<EScanFileState>(false, 4u);
 	ExpectNamesRoundTrip<ERecordFlags>(true, 15u);   // M9a decision 10: NoBuild; M9c decisions 30, 45: LabelsPending, Embedded
 	ExpectNamesRoundTrip<ETagFlags>(true, 5u);

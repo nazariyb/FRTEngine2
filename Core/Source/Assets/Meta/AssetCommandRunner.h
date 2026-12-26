@@ -1,0 +1,246 @@
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Enum.h"
+#include "Assets/AssetId.h"
+#include "Assets/Meta/AssetCommands.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Containers/String.h"
+#include "Containers/StringView.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Reflect/ReflectedAccess.h"
+
+
+/**
+ * Planning and running the asset commands (design §12's head, §12.6): one runner, one queue and one list of tickets for
+ * panels, menus, keys, dialogs, the smoke test and AssetTool's verbs. Dev builds only.
+ *
+ * - A plan (RequestPlan, GetPlan) is made on a worker over an acquired registry view and writes nothing: it lists and stats
+ *   files, it never hashes or copies. It is what a dialog and `--dry-run` show.
+ * - Submit plans the command again and never trusts a plan that somebody was shown. Everything that writes files, a save
+ *   included, is an operation in the queue of the owner root's CAssetRepairs, the one worker that writes under a content
+ *   folder, in the order submitted; edits of open documents apply on the main thread at frame start, through CDocumentSet.
+ *   What changed since the plan is found by the operation's own preconditions: it is planned again, at most kMaxReplans
+ *   times, and is NotApplied then.
+ * - Undo and Redo go over one history for the project and the session (CommandHistory.h), whichever panel has the focus.
+ */
+#if FRT_WITH_DEV_TOOLS
+namespace frt::jobs
+{
+class CWorkerPool;
+}
+
+
+namespace frt::assets
+{
+class AssetSelection_T;   // Assets/Browsing/AssetSelection.h
+class CAssetRegistry;
+class CAssetRepairs;
+class CBuildService;
+class CDocumentSet;
+class CodeUses_T;         // Assets/Meta/CodeUses.h
+class VcsStatusTable_T;   // Assets/Vcs/VcsStatusTable.h
+struct CsvDiff_D;         // Assets/Meta/CsvMerge.h
+
+// How many tickets are remembered, plans and commands together: GetOutcome answers Forgotten for an older one.
+inline constexpr uint32 kMaxOutcomes = 256u;
+// How often a command whose files changed since its plan is planned again before it is given up; an undo never is.
+inline constexpr uint32 kMaxReplans = 2u;
+// Above this many assets a move asks first, and a value dragged over them is applied at its release only.
+inline constexpr uint32 kLargeEditAssets = 20u;
+
+enum class AssetUseKind_E : uint8
+{
+	Reference,   // of the asset by its id, in a document or a meta
+	Path,        // of the file by its path: a glTF's URI, a build input
+	Row,         // of a row
+	Code         // by the source code (CodeUses.h)
+};
+
+
+// Who uses what a command touches: one line of a dialog's list.
+struct AssetUse_D
+{
+	SAssetId User;      // invalid for code
+	FString UserPath;   // the user's mount path (a row's with "#<key>"); of code, the file as CodeUse_D names it
+	FString Where;      // the field path; of code, "<line>:<column>"
+	AssetUseKind_E Kind = AssetUseKind_E::Reference;
+
+	[[nodiscard]] bool operator== (const AssetUse_D&) const = default;
+};
+
+
+// One line of a plan that the user can tick or change. What it is about, by kind, stands at AssetCommandPlan_D.
+struct PlanChoice_D
+{
+	FString Subject;                   // a file, label or referrer
+	FString Proposed;                  // the name or path it gets
+	std::vector<FString> Candidates;   // what it may be instead (ConfirmRename), or what is in its way (Import)
+	FString Refusal;                   // why this line cannot be done; empty: it can
+	uint32 Uses = 0u;
+	bool bSelected = true;
+
+	[[nodiscard]] bool operator== (const PlanChoice_D&) const = default;
+};
+
+
+/**
+ * What a command would do, and what a person should know before it does: a dialog and `--dry-run` show it. Nothing is written.
+ *
+ * The steps stand in Op (files) or in Edits (open documents), never in both. Choices, by kind, in the order of the command's
+ * items where it names them:
+ *
+ *   Import             Subject: the file on disk. Proposed: the mount path it gets, a free one. Candidates: the mount path of
+ *                      the file that has its name already; empty: the name is free. Uses: how many files come with it. Refusal: a
+ *                      URI that leaves the folder, a broken meta
+ *   Duplicate          of a folder, one line per primary asset whose name would exist twice. Subject: that name. Proposed: the
+ *                      next free one
+ *   ReplaceReferences  Subject: a referrer's mount path. Refusal: a CSV table, a glTF, code
+ *   ExtractMaterials   Subject: the label. Proposed: the mount path of its new file; of one that is remapped already its
+ *                      target, with a Refusal that says so
+ *   ConfirmRename      Subject: the label that is gone. Candidates: the new labels of its kind that nothing refers to.
+ *                      Proposed: the only one of them, else empty
+ *
+ * Whoever shows the plan writes a line back into the item it stands for: an unticked line's item goes, a changed Proposed is
+ * the item's To, a referrer the item's From.
+ */
+struct AssetCommandPlan_D
+{
+	std::vector<SDiagnostic> Refusals;     // not empty: it cannot be done, and Submit refuses with them
+	std::vector<AssetUse_D> Uses;          // who uses what the command touches
+	std::vector<FString> LeftBehind;       // mount paths: used by path by what moves, and not moving along
+	std::vector<FString> DirtyDocuments;   // mount paths: open with unsaved changes, and to be saved first
+	std::vector<FString> Notes;            // sentences: what the command does beside what its name says
+	std::vector<PlanChoice_D> Choices;
+	std::shared_ptr<const CsvDiff_D> Csv;   // ImportCsv
+	SAssetOp Op;                            // files: what would run; its steps are the file list, without hashes
+	// Open documents: the edits by target, one group and one entry of the history.
+	std::vector<std::pair<SAssetId, reflect::SReflectedEdit>> Edits;
+};
+
+
+enum class AssetCommandState_E : uint8
+{
+	Queued,
+	Running,
+	Applied,      // done; of a plan: made, and nothing refuses the command (a line may still wait for a decision)
+	Refused,      // nothing was written, and Problems say why
+	NotApplied,   // given up: what it was planned over changed each time, or an operation could not be finished
+	Forgotten     // more than kMaxOutcomes tickets ago, or never a ticket
+};
+
+
+struct AssetCommandOutcome_D
+{
+	AssetCommandState_E State = AssetCommandState_E::Queued;
+	FString Text;   // one line, as the status line shows it: "Moved 3 assets."
+	uint32 FilesDone = 0u;
+	uint32 FilesTotal = 0u;
+	std::vector<SDiagnostic> Problems;
+	std::vector<SAssetId> Assets;   // what was made or moved: selected afterwards
+};
+
+
+// The one line that says what the commands do now, the same in every panel.
+struct AssetCommandStatus_D
+{
+	uint64 Ticket = 0u;   // the command that Text is about; 0: there is nothing to say
+	FString Text;
+	bool bRefused = false;   // drawn red, until DismissStatus or the next command's end
+	bool bCanUndo = false;   // it is the history's last entry
+
+	[[nodiscard]] bool operator== (const AssetCommandStatus_D&) const = default;
+};
+
+
+/**
+ * What the runner works with. Registry and WorkerPool are required, and all of it must outlive the runner, or its Quiesce.
+ * What is null is not there in this process, and a command that needs it is refused with the reason.
+ */
+struct AssetCommandsDesc_D
+{
+	CAssetRegistry* Registry = nullptr;
+	jobs::CWorkerPool* WorkerPool = nullptr;
+	CAssetRepairs* Repairs = nullptr;          // whose queue the operations join, and whose writers they are; null: read-only
+	CDocumentSet* Documents = nullptr;         // the editor's open documents
+	CodeUses_T* CodeUses = nullptr;            // what the source code names
+	VcsStatusTable_T* StatusTable = nullptr;   // asked again after a command wrote
+	CBuildService* BuildService = nullptr;     // Rebuild, RetryBuild
+	AssetSelection_T* Selection = nullptr;     // kept with an entry of the history, and restored with it
+	// EditSource: opens File with the program that the system has for it, false when it could not. Empty: the platform's own
+	// way (platform::OpenWithShell). A test and a scripted run give theirs, since neither may start a program.
+	std::function<bool(const std::filesystem::path& File)> OpenFile;
+};
+
+
+/**
+ * Main thread only, every function (asserted). A ticket is never 0 and never given twice; plans and commands draw them from
+ * one row. GetOutcome and WaitFor take a plan's ticket too: Queued or Running until the plan is there.
+ */
+class FRT_CORE_API AssetCommands_T
+{
+public:
+	explicit AssetCommands_T (const AssetCommandsDesc_D& Desc);
+	~AssetCommands_T ();
+	AssetCommands_T (const AssetCommands_T&) = delete;
+	AssetCommands_T& operator= (const AssetCommands_T&) = delete;
+
+	// Has Command planned, always on a worker; the ticket. A kind that needs no plan gets an empty one.
+	uint64 RequestPlan (SAssetCommand Command);
+	// Null while it is being made, and for a ticket that is no plan's or was forgotten. The pointer holds until the next call
+	// that is not const.
+	[[nodiscard]] const AssetCommandPlan_D* GetPlan (uint64 Ticket) const;
+	// Queues Command, planned again; the ticket.
+	uint64 Submit (SAssetCommand Command);
+	// Of the last kMaxOutcomes tickets.
+	[[nodiscard]] AssetCommandOutcome_D GetOutcome (uint64 Ticket) const;
+	// While a command runs or waits, the status is that command's: a host that is to close waits until the outcome of this
+	// ticket is neither Queued nor Running.
+	[[nodiscard]] AssetCommandStatus_D GetStatus () const;
+	// Takes the red line away, wherever it is drawn.
+	void DismissStatus ();
+	/**
+	 * A queued or running command names Asset, its document or a folder above MountPath: it is drawn dimmed, and takes no
+	 * command and no edit. Either may be left out (an invalid id, an empty path).
+	 */
+	[[nodiscard]] bool IsTouched (const SAssetId& Asset, FStringView MountPath) const;
+	// Takes what the workers finished and starts what can start. The stage calls it once a frame, in its own Pump.
+	void Pump ();
+	// Pumps until Ticket has ended (a command) or is made (a plan). For tools and tests: the editor never waits.
+	AssetCommandOutcome_D WaitFor (uint64 Ticket);
+	// What Undo would undo, "Move 3 assets"; empty: nothing.
+	[[nodiscard]] FString DescribeUndo () const;
+	[[nodiscard]] FString DescribeRedo () const;
+	// Undoes the history's last entry. One whose command still waits or runs is undone when that has ended, never the entry
+	// before it. The ticket; 0: there is nothing to undo.
+	uint64 Undo ();
+	uint64 Redo ();
+	/**
+	 * Before the registry, the worker pool and the providers go: drops the commands that wait (NotApplied), waits for the
+	 * one that runs and takes nothing more. The destructor calls it.
+	 */
+	void Quiesce ();
+
+private:
+	struct Impl_T;
+	std::unique_ptr<Impl_T> Impl;
+};
+}
+
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::assets::AssetCommandState_E,
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandState_E, Queued),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandState_E, Running),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandState_E, Applied),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandState_E, Refused),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandState_E, NotApplied),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandState_E, Forgotten));
+#endif

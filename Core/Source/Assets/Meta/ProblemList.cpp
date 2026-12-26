@@ -7,11 +7,13 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsProvider.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -224,7 +226,10 @@ FStringView GetProblemAsset (FStringView Subject) noexcept
 	return GetMetaSource(Subject).value_or(Subject);
 }
 
-SValidateOptions MakeProblemListOptions (CAssetRegistry& Registry)
+SValidateOptions MakeProblemListOptions (
+	CAssetRegistry& Registry,
+	const CodeUses_T* CodeUses,
+	const VcsStatusTable_T* StatusTable)
 {
 	SValidateOptions options;
 	options.Mounts = &Registry.GetMounts();
@@ -239,6 +244,19 @@ SValidateOptions MakeProblemListOptions (CAssetRegistry& Registry)
 			}
 		}
 	}
+#if FRT_WITH_DEV_TOOLS
+	if (CodeUses != nullptr)
+	{
+		options.CodeUses = CodeUses->GetSnapshot();
+	}
+	if (StatusTable != nullptr)
+	{
+		options.PairProblems = StatusTable->GetPairProblems();
+	}
+#else
+	(void)CodeUses;
+	(void)StatusTable;
+#endif
 	return options;
 }
 

@@ -5,7 +5,9 @@
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Enum.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/AssetId.h"
@@ -16,12 +18,14 @@
 
 
 /**
- * M4's commands that need only the operation journal and the asset writer (design §4.6, §12.6): create a meta, move or
- * rename assets (case-only included), delete assets. They live in Core, not in AssetTool, so that the verbs, the lifecycle's
- * repairs and the problems panel are thin callers of one implementation, and Core-Test can run each against the recording
- * provider and in a child process it kills. Duplicate, duplicate folder, consolidate, replace references, extract
- * materials and CSV conversion are M11's and M5's; the lifecycle's own repairs (restore, re-GUID, relink, keep A alias B)
- * are planned in F4.
+ * Two things. SAssetCommand, below, is the one record of what a person or a tool asks of the assets (design §12.6): an edit,
+ * a rename, an import. The runner plans and runs it (AssetCommandRunner.h), and there is no second way to write a file.
+ *
+ * Before it stand three commands that need only the operation journal and the asset writer (design §4.6): create a meta,
+ * move or rename assets (case-only included), delete assets. The lifecycle's repairs and the planners of the record's kinds
+ * (AssetCommandPlanners.h) build on them; the repairs that need more (restore, re-GUID, relink, keep A alias B) are
+ * PlanRepairOp's (AssetRepairs.h). All of it lives in Core, not in AssetTool, so that the verbs and the panels are thin
+ * callers of one implementation, and Core-Test can run each against the recording provider and in a child process it kills.
  *
  * Each command is a plan and a run. Plan* reads what it must (which files exist, the meta whose FormerPaths a move
  * extends) and returns the op, refusing with reasons rather than half-planning: a live host registers the op's expected
@@ -112,27 +116,145 @@ struct SAssetDelete
 	std::span<const SAssetDelete> Deletes);
 
 
+// What a command does. A rename is a Move within its folder.
+enum class AssetCommandKind_E : uint8
+{
+	// Open documents, through CDocumentSet; SetMeta is an edit whose document is the asset's `.meta`.
+	Edit,
+	SetMeta,
+	AddRow,
+	RenameRow,
+	DuplicateRows,
+	DeleteRows,
+	ImportCsv,
+
+	// Files.
+	Save,
+	Create,
+	Import,
+	NewFolder,
+	Move,
+	Duplicate,
+	Delete,
+
+	// References, and what else is told apart by its name.
+	Consolidate,
+	ReplaceReferences,
+	RefreshReferences,
+	PruneAliases,
+	ExtractMaterials,
+	ConfirmRename,
+	ConvertTable,
+
+	// The lifecycle's actions, and an operation that cannot roll forward.
+	Repair,
+	RetryOperation,
+	AbandonOperation,
+
+	// No operation of the journal, and no undo.
+	PinCodeUse,
+	Rebuild,
+	RetryBuild,
+	EditSource,
+	CheckOut   // the files as they are, the half of a pair that the VCS does not have added
+};
+
+
+// Import: what to do where the file's name is taken.
+enum class OnTaken_E : uint8
+{
+	Ask,               // the plan says that it is, and Submit refuses the command until something is chosen
+	ReplaceContents,   // the asset keeps its identity and gets the file's bytes
+	KeepBoth,          // the next free name
+	Skip
+};
+
+
+// One of the things a command is about; which members it uses is its command's kind's to say (see SAssetCommand).
+struct AssetCommandItem_D
+{
+	SAssetId Asset;   // what it acts on, a row by its id; invalid for what does not exist yet and for what From names
+	FString From;     // the mount path of a folder or of a file without a record, an imported file, an old key or label
+	FString To;       // the new path, key or label
+	SAssetId With;    // Consolidate, ReplaceReferences, DeleteRows: what takes its place
+	OnTaken_E OnTaken = OnTaken_E::Ask;
+
+	[[nodiscard]] bool operator== (const AssetCommandItem_D&) const = default;
+};
+
+
+struct AssetCommandOptions_D
+{
+	FString DocumentType;              // Create: the `$type` of the document; empty: To is a folder's `Assets.yml`
+	FString RowType;                   // Create, of a table: its `$rowType`
+	uint64 Interaction = 0u;           // Edit: the drag it belongs to, all of whose edits are one undo step; 0: a single edit
+	bool bEndsInteraction = false;     // Edit: the drag is over; without path and value it only ends it
+	bool bSaveDirty = false;           // the unsaved documents that the command touches are saved first
+	bool bMoveTogether = false;        // Move: what uses the moved files by path, and what they use so, goes along
+	bool bSkipUnwritable = false;      // ReplaceReferences: the referrers that cannot be rewritten stay as they are
+	bool bUpdateReferences = false;    // RenameRow: the referrers get the new key, instead of the row keeping its id
+	bool bHintsOnly = false;           // RefreshReferences: the `path` hints alone
+	bool bDeleteMissingRows = false;   // ImportCsv: a row that the file lacks goes
+	char CsvDelimiter = ',';           // ImportCsv
+	char CsvDecimalSign = '.';         // ImportCsv
+
+	[[nodiscard]] bool operator== (const AssetCommandOptions_D&) const = default;
+};
+
+
 /**
- * One edit of an open data document (design §12's head, §12.3; M6 decisions 25 and 44): what the inspector asks for, the
- * editor's command queue holds until the frame starts (CDocumentSet::ApplyPending, Assets/Editing/DocumentSet.h) and the
- * undo and redo stacks keep. Target is the asset whose value the edit changes: a data asset (SubId 0), or a row of a
- * `.frt` table (its SubId: the `$id` pin, else MakeRowId(key)), whose document is the table's (Target with SubId 0).
- * Edit is the one edit-op vocabulary (reflect::SReflectedEdit: Set, Reset, AddKey, RemoveKey, MoveItem), its FieldPath
- * from the target's value (the data asset's root, the row), never "Rows.<key>...". CDataDocument::Apply takes one and
- * returns its inverse as another (the edited subtree as it was, at MakeOverrides' granularity), so undo is a command
- * like any other. M11's commands (rename a row, duplicate, a CSV edit) extend this record, never with a second op
- * vocabulary. Dev builds only use it (FRT_WITH_DEV_TOOLS); it compiles everywhere, as M3-M5's commands do.
+ * What a person or a tool asks of the assets (design §12's head, §12.3, §12.6): panels, menus, keys, dialogs, the smoke test
+ * and AssetTool's verbs all make one and hand it to AssetCommands_T::Submit. Plain data: it is kept, compared and made again.
+ *
+ * An edit is Target and Edit. Target is the asset whose value it changes: a data asset (SubId 0), or a row of a `.frt` table
+ * (its SubId: the `$id` pin, else MakeRowId(key)), whose document is the table's (Target with SubId 0). Edit is the one
+ * edit-op vocabulary (reflect::SReflectedEdit: Set, Reset, AddKey, RemoveKey, MoveItem), its FieldPath from the target's
+ * value (the data asset's root, the row). An edit whose target is the table itself (SubId 0) has its path from the document's
+ * root, `Rows.<key>` or `Defaults.<field>`. CDataDocument::Apply takes one and returns its inverse as another (the edited
+ * subtree as it was, at MakeOverrides' granularity), so undo is a command like any other. With Items it is the same edit on
+ * each of them, Target unused: all apply or none.
+ *
+ * Every other kind names what it is about in Items, and in Options what it needs beside them. What one item holds, by kind:
+ *
+ *   Edit, SetMeta, Save, ConvertTable,       Asset. A Save without items: every unsaved document
+ *   Rebuild, RetryBuild, EditSource,
+ *   CheckOut
+ *   Create, NewFolder                        To, the new mount path
+ *   Import                                   From, the file on disk; To, the new mount path; OnTaken
+ *   Move, Duplicate                          Asset, or From for a folder and for a file without a record (no rule claims it);
+ *                                            To, the new mount path (of a duplicate empty: the next free name)
+ *   Delete, RefreshReferences                Asset, or From as above
+ *   Consolidate                              Asset goes, With takes its place
+ *   ReplaceReferences                        Asset is replaced by With; From, the mount path of one referrer to rewrite (one
+ *                                            item with an empty From: every referrer)
+ *   PruneAliases                             Asset; From, one alias as text (empty: all)
+ *   ExtractMaterials                         Asset, the `material:` entry; To, its new file (empty: the name the plan gives)
+ *   ConfirmRename                            Asset, the file; From, the old label; To, the new one
+ *   AddRow                                   Asset, the table; To, the key
+ *   ImportCsv                                Asset, the table; From, the file on disk
+ *   RenameRow, DuplicateRows                 Asset, the row; To, the new key (of a duplicate empty: the next free one)
+ *   DeleteRows                               Asset, the row; With, the row used instead (invalid: none)
+ *   RetryOperation, AbandonOperation         From, the owner root's mount path, `/Project` or `/Engine`
+ *   PinCodeUse                               From, `<file>:<line>:<column>`; Asset, what the macro shall name
+ *
+ * Repair has no items but Repairs, the lifecycle's own actions. Dev builds only use a command (FRT_WITH_DEV_TOOLS); the
+ * record compiles everywhere.
  */
 struct SAssetCommand
 {
 	SAssetId Target;
 	reflect::SReflectedEdit Edit;
+	AssetCommandKind_E Kind = AssetCommandKind_E::Edit;
+	std::vector<AssetCommandItem_D> Items;
+	AssetCommandOptions_D Options;
+	std::vector<SLifecycleAction> Repairs;   // Repair
 
 	[[nodiscard]] bool operator== (const SAssetCommand&) const = default;
 };
 
 
-// "Set Stats.Health", "Add FireModes.Burst", "Move Ammo.2 to 0": a command as a person reads it (the undo menu, the log).
+// "Set Stats.Health", "Add FireModes.Burst", "Move Ammo.2 to 0": a command as a person reads it (the undo menu, the status
+// line, the log).
 [[nodiscard]] FRT_CORE_API FString DescribeAssetCommand (const SAssetCommand& Command);
 
 /**
@@ -144,3 +266,36 @@ struct SAssetCommand
  */
 [[nodiscard]] FRT_CORE_API reflect::CDataTree MakeDefaultEditValue (reflect::TypeId Type);
 }
+
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::assets::AssetCommandKind_E,
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Edit),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, SetMeta),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, AddRow),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, RenameRow),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, DuplicateRows),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, DeleteRows),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, ImportCsv),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Save),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Create),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Import),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, NewFolder),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Move),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Duplicate),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Delete),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Consolidate),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, ReplaceReferences),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, RefreshReferences),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, PruneAliases),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, ExtractMaterials),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, ConfirmRename),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, ConvertTable),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Repair),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, RetryOperation),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, AbandonOperation),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, PinCodeUse),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, Rebuild),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, RetryBuild),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, EditSource),
+	FRT_ENUM_ENTRY(frt::assets::AssetCommandKind_E, CheckOut));

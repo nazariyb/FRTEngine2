@@ -33,6 +33,15 @@
  */
 namespace frt::assets
 {
+// What became of one request to a document, for whoever made it (CDocumentSet::FollowLastRequest).
+struct DocumentRequest_D
+{
+	bool bEnded = false;   // the document took it or refused it, or was closed before its turn came
+	bool bRefused = false;
+	FString Reason;   // of the refusal
+};
+
+
 class FRT_CORE_API CDocumentSet
 {
 public:
@@ -77,7 +86,21 @@ public:
 	void RequestRedo (const SAssetId& Document);
 	void RequestSave (const SAssetId& Document);
 	void RequestRevert (const SAssetId& Document);
+	/**
+	 * The request that was made last, which says what becomes of it. A document's status line cannot: it says what became of
+	 * the last one that anybody made.
+	 */
+	[[nodiscard]] std::shared_ptr<const DocumentRequest_D> FollowLastRequest ();
 	[[nodiscard]] bool HasPending () const noexcept { return !Pending.empty(); }
+	// Whether something waits for this document (any SubId of it).
+	[[nodiscard]] bool HasPending (const SAssetId& Document) const noexcept;
+	// Whether what waits for it may leave it with unsaved edits: an edit, an undo or a redo.
+	[[nodiscard]] bool HasPendingEdit (const SAssetId& Document) const noexcept;
+	// The number of the last edit, undo or redo that was asked of it, each a new one, applied or not; 0: none since it was
+	// opened.
+	[[nodiscard]] uint64 GetLastEdit (const SAssetId& Document) const noexcept;
+	// Whether its first check-out is on a worker, or its answer waits for the next ApplyPending: that call goes on with the edit.
+	[[nodiscard]] bool IsCheckingOut (const SAssetId& Document) const noexcept;
 	/**
 	 * Applies the queue in order: each edit through CDataDocument::Execute, each request through Undo, Redo, Save or Revert,
 	 * its outcome the document's status line. A save the writer cannot run yet (busy) stays queued for the next call, and
@@ -87,6 +110,12 @@ public:
 	 * nothing. Returns how many were applied.
 	 */
 	uint32 ApplyPending ();
+	/**
+	 * Ends a drag (AssetCommandOptions_D::Interaction) that got no edit since the frame before: its widget is gone and sent no
+	 * command that ends it, since its panel was closed or shows another asset. The editor calls it after ApplyPending in
+	 * every frame that begins without an active ImGui item.
+	 */
+	void EndLostInteraction ();
 	// Before the pool and the VCS providers go (CEditor::ShutDown): a check-out not started is dropped, a running one waited
 	// for (pumping the pool, PumpUntil). The destructor touches no pool.
 	void ShutDown ();
@@ -105,8 +134,9 @@ private:
 	struct SRequest
 	{
 		ERequest Kind = ERequest::Edit;
-		SAssetId Document;       // the main asset's id
-		SAssetCommand Command;   // Edit only
+		SAssetId Document;                             // the main asset's id
+		SAssetCommand Command;                         // Edit only
+		std::shared_ptr<DocumentRequest_D> Followed;   // null: nobody asks what becomes of it
 	};
 
 
@@ -136,6 +166,9 @@ private:
 		Refused
 	};
 
+	void AddRequest (ERequest Kind, const SAssetId& Document, SAssetCommand Command = {});
+	static void EndRequest (const SRequest& Request, bool bRefused, FStringView Reason);
+
 	// The check-out an edit of Document waits for: Ready (checked out now), Hold (asked, or the writer busy: keep the
 	// request), Refused (the edit does not apply, or the document is read-only now: OutError says why).
 	ECheckOutWait StepCheckOut (
@@ -147,6 +180,8 @@ private:
 	IDataDocumentHost* Host = nullptr;
 	std::map<SGuid, std::unique_ptr<CDataDocument>> Documents;
 	std::vector<SRequest> Pending;
+	std::map<SGuid, uint64> LastEdits;   // by document
+	uint64 EditCount = 0u;               // of all documents
 	std::map<SGuid, SReconciled> ReconciledHashes;
 	std::map<SGuid, std::shared_ptr<SCheckOutJob>> CheckOuts;   // by document
 	jobs::CWorkerPool* CheckOutPool = nullptr;                  // the pool CheckOutGroup belongs to

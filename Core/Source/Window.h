@@ -1,5 +1,8 @@
 ﻿#pragma once
 
+#include <filesystem>
+#include <vector>
+
 #include <Windows.h>
 
 #include "Core.h"
@@ -52,6 +55,16 @@ struct FRT_CORE_API SWindowParams
 };
 
 
+#if FRT_WITH_DEV_TOOLS
+// Files that someone dropped on a window, and where.
+struct DroppedFiles_D
+{
+	std::vector<std::filesystem::path> Files;
+	Vector2i Point;   // client pixels
+};
+#endif
+
+
 class FRT_CORE_API CWindow
 {
 public:
@@ -90,6 +103,15 @@ public:
 	// primary monitor's size.
 	void SetImmersive (bool bImmersive);
 	bool IsImmersive () const { return bImmersive; }
+
+#if FRT_WITH_DEV_TOOLS
+	// From now on files can be dropped on it (PostDropFilesEvent); before, whoever drags some over it is shown that they
+	// cannot.
+	void AcceptDroppedFiles ();
+	// Back from the taskbar and in front of the other windows: somebody is asked something here. A window that is not
+	// Interactive is neither activated nor raised.
+	void BringForward ();
+#endif
 
 	// ---- cursor capture (a viewport flying its camera) ----
 	// Client-area rectangle, in client pixels; the cursor cannot leave it until released.
@@ -137,6 +159,16 @@ public:
 	TMulticastDelegate<> PostGainFocusEvent;
 	TMulticastDelegate<> PostMinimizeEvent;
 	TMulticastDelegate<> PostRestoreFromMinimizeEvent;
+#if FRT_WITH_DEV_TOOLS
+	/**
+	 * Someone wants to close the window: its close box, Alt+F4, the taskbar. With a subscriber it stays open, and the program
+	 * goes on until the subscriber ends it (CEngine::RequestQuit), so what is unsaved can be asked about first. Without one
+	 * it closes, and ends the program.
+	 */
+	TMulticastDelegate<> CloseRequestEvent;
+	// Files were dropped on it (AcceptDroppedFiles).
+	TMulticastDelegate<const DroppedFiles_D&> PostDropFilesEvent;
+#endif
 
 protected:
 	SWindowParams Params;

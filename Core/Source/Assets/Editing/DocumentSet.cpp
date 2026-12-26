@@ -12,6 +12,7 @@ namespace frt::assets
 namespace
 {
 constexpr FStringLiteral NoteKey = "$note";
+constexpr FStringLiteral kClosed = "its document was closed";
 
 [[nodiscard]] SAssetId MainOf (const SAssetId& Id) noexcept
 {
@@ -138,7 +139,16 @@ bool CDocumentSet::Close (const SAssetId& Id, bool bDiscard)
 	{
 		return false;
 	}
-	std::erase_if(Pending, [&] (const SRequest& Request) { return Request.Document.Guid == Id.Guid; });
+	std::erase_if(Pending, [&] (const SRequest& Request)
+	{
+		if (Request.Document.Guid != Id.Guid)
+		{
+			return false;
+		}
+		EndRequest(Request, true, kClosed);
+		return true;
+	});
+	LastEdits.erase(Id.Guid);
 	CheckOuts.erase(Id.Guid);   // a check-out in flight finishes on its own state; its answer is dropped
 	ReconciledHashes.erase(Id.Guid);
 	Documents.erase(found);
@@ -226,32 +236,89 @@ uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringV
 	return changed;
 }
 
+void CDocumentSet::AddRequest (ERequest Kind, const SAssetId& Document, SAssetCommand Command)
+{
+	Pending.push_back(SRequest { Kind, MainOf(Document), std::move(Command), nullptr });
+	if (Kind != ERequest::Save && Kind != ERequest::Revert)
+	{
+		LastEdits[Document.Guid] = ++EditCount;
+	}
+}
+
 void CDocumentSet::Enqueue (SAssetCommand Command)
 {
-	SRequest& request = Pending.emplace_back();
-	request.Kind = ERequest::Edit;
-	request.Document = MainOf(Command.Target);
-	request.Command = std::move(Command);
+	const SAssetId document = Command.Target;
+	AddRequest(ERequest::Edit, document, std::move(Command));
 }
 
 void CDocumentSet::RequestUndo (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Undo, MainOf(Document), {} });
+	AddRequest(ERequest::Undo, Document);
 }
 
 void CDocumentSet::RequestRedo (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Redo, MainOf(Document), {} });
+	AddRequest(ERequest::Redo, Document);
 }
 
 void CDocumentSet::RequestSave (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Save, MainOf(Document), {} });
+	AddRequest(ERequest::Save, Document);
 }
 
 void CDocumentSet::RequestRevert (const SAssetId& Document)
 {
-	Pending.push_back(SRequest { ERequest::Revert, MainOf(Document), {} });
+	AddRequest(ERequest::Revert, Document);
+}
+
+std::shared_ptr<const DocumentRequest_D> CDocumentSet::FollowLastRequest ()
+{
+	frt_assert(!Pending.empty());
+	SRequest& last = Pending.back();
+	if (last.Followed == nullptr)
+	{
+		last.Followed = std::make_shared<DocumentRequest_D>();
+	}
+	return last.Followed;
+}
+
+void CDocumentSet::EndRequest (const SRequest& Request, bool bRefused, FStringView Reason)
+{
+	if (Request.Followed != nullptr)
+	{
+		*Request.Followed = { true, bRefused, FString(Reason) };
+	}
+}
+
+bool CDocumentSet::HasPending (const SAssetId& Document) const noexcept
+{
+	return std::ranges::any_of(
+		Pending, [&Document] (const SRequest& Request) { return Request.Document.Guid == Document.Guid; });
+}
+
+bool CDocumentSet::HasPendingEdit (const SAssetId& Document) const noexcept
+{
+	return std::ranges::any_of(Pending, [&Document] (const SRequest& Request)
+	{
+		return Request.Document.Guid == Document.Guid && Request.Kind != ERequest::Save
+			&& Request.Kind != ERequest::Revert;
+	});
+}
+
+bool CDocumentSet::IsCheckingOut (const SAssetId& Document) const noexcept
+{
+	return CheckOuts.contains(Document.Guid);
+}
+
+uint64 CDocumentSet::GetLastEdit (const SAssetId& Document) const noexcept
+{
+	const auto found = LastEdits.find(Document.Guid);
+	return found != LastEdits.end() ? found->second : 0u;
+}
+
+void CDocumentSet::EndLostInteraction ()
+{
+	// No edit belongs to a drag yet: each is a step of its own, and nothing is left open.
 }
 
 uint32 CDocumentSet::ApplyPending ()
@@ -270,6 +337,7 @@ uint32 CDocumentSet::ApplyPending ()
 		CDataDocument* document = Find(request.Document);
 		if (document == nullptr)
 		{
+			EndRequest(request, true, kClosed);
 			continue;
 		}
 		FString error;
@@ -343,6 +411,7 @@ uint32 CDocumentSet::ApplyPending ()
 				}
 				break;
 		}
+		EndRequest(request, !bOk, error);
 		if (!bOk)
 		{
 			document->SetStatus(std::move(error), true);

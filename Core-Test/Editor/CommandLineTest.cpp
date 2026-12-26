@@ -1,0 +1,161 @@
+// The one line that says what the asset commands do (Editor/Source/CommandLine.h). Invariants:
+// - what went well is said for kSeconds; what is at work as long as it takes; what was refused until it is dismissed or the next
+//   command ends;
+// - "Details" shows every reason, "x" takes the line away, and while the editor waits for the commands "Close now" is there;
+// - the line keeps to its width, however long its text is.
+#include <gtest/gtest.h>
+
+#include "BuildConfig.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <optional>
+
+#include "TestCommon.h"
+#include "Assets/Editing/OpenDocumentsTestUtils.h"
+#include "UI/ImGuiTestUtils.h"
+
+#include "CommandLine.h"
+#include "UI/Assets/AssetStyle.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+namespace
+{
+struct LineWorld_T
+{
+	explicit LineWorld_T (FStringView Name)
+		: World(Name, { "Лук", "Меч" })
+		, Line(
+			[this] (editor::EditorDialog_D Dialog, editor::DialogQueue_T::Answer_T) { Asked = std::move(Dialog); },
+			[this] { bClosedNow = true; })
+	{}
+
+	// The line's text at Now.
+	FString At (double Now, bool bFinishing = false)
+	{
+		Line.Update(World.Commands.get(), bFinishing, Now);
+		return Line.GetText();
+	}
+
+	void Draw ()
+	{
+		ImGui::Begin("Панель");
+		ImGui::PushID("##CommandLine");
+		Details = ImGui::GetID("Details");
+		Dismiss = ImGui::GetID(ui::kClearText);
+		Close = ImGui::GetID("Close now");
+		ImGui::PopID();
+		ImGui::BeginGroup();
+		Line.Draw(World.Commands.get(), Width);
+		ImGui::EndGroup();
+		Drawn = ImGui::GetItemRectSize().x;
+		ImGui::End();
+	}
+
+	void Press (const ImGuiID& Id)
+	{
+		Frames.Run([this] { Draw(); }, 2u);
+		Frames.Activate(Id, [this] { Draw(); });
+	}
+
+	// "Not saved: ...", since another program wrote the file.
+	void RefuseASave ()
+	{
+		World.SetDamage(0u, "24");
+		World.ChangeOnDisk(0u, "99");
+		EXPECT_EQ(World.Commands->WaitFor(World.Save({ 0u })).State, AssetCommandState_E::Refused);
+	}
+
+	test::ImGuiFrames_T Frames;
+	test::documents::OpenDocuments_T World;
+	editor::CommandLine_T Line;
+	std::optional<editor::EditorDialog_D> Asked;
+	bool bClosedNow = false;
+	float Width = 800.0f;
+	float Drawn = 0.0f;
+	ImGuiID Details = 0;
+	ImGuiID Dismiss = 0;
+	ImGuiID Close = 0;
+};
+}
+
+
+TEST(CommandLineTest, WhatWentWellIsSaidForAWhileAndWhatIsAtWorkAsLongAsItTakes)
+{
+	LineWorld_T world("Рядок");
+	EXPECT_TRUE(world.At(0.0).IsEmpty());
+	world.World.SetDamage(0u, "24");
+	world.World.bBusy = true;
+	const uint64 save = world.World.Save({ 0u });
+	EXPECT_EQ(world.At(1.0), "Saving Лук.frt");
+	EXPECT_EQ(world.At(100.0), "Saving Лук.frt");
+	EXPECT_EQ(world.At(101.0, true), "Finishing: Saving Лук.frt");
+	world.World.bBusy = false;
+	EXPECT_EQ(world.World.Commands->WaitFor(save).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.At(110.0, true), "Saved Лук.frt.") << "it is done: nothing is finished any more";
+	EXPECT_FALSE(world.Line.IsRefused());
+	EXPECT_EQ(world.At(110.0 + editor::CommandLine_T::kSeconds - 0.1), "Saved Лук.frt.");
+	EXPECT_TRUE(world.At(110.0 + editor::CommandLine_T::kSeconds + 0.1).IsEmpty());
+	// Another one that says the same is said again.
+	world.World.SetDamage(0u, "25");
+	(void)world.World.Commands->WaitFor(world.World.Save({ 0u }));
+	EXPECT_EQ(world.At(200.0), "Saved Лук.frt.");
+}
+
+TEST(CommandLineTest, ARefusalStaysUntilItIsDismissedOrTheNextCommandEnds)
+{
+	LineWorld_T world("Відмова в рядку");
+	world.RefuseASave();
+	const FString refusal = world.At(0.0);
+	EXPECT_TRUE(refusal.View().StartsWith("Not saved: Лук.frt: ")) << refusal.CStr();
+	EXPECT_TRUE(world.Line.IsRefused());
+	EXPECT_EQ(world.At(1000.0), refusal);
+
+	world.Press(world.Details);
+	ASSERT_TRUE(world.Asked.has_value());
+	EXPECT_EQ(world.Asked->Text, refusal);
+	ASSERT_EQ(world.Asked->Lines.size(), 1u);
+	EXPECT_EQ(world.Asked->Lines.front().Subject, "/Project/Зброя/Лук.frt");
+	EXPECT_FALSE(world.Asked->Lines.front().Refusal.IsEmpty());
+	EXPECT_EQ(world.At(1001.0), refusal) << "looking at it does not take it away";
+
+	world.Press(world.Dismiss);
+	EXPECT_TRUE(world.At(1002.0).IsEmpty());
+
+	(void)world.World.Commands->WaitFor(world.World.Save({ 0u }));
+	EXPECT_TRUE(world.At(1003.0).View().StartsWith("Not saved"));
+	world.World.SetDamage(1u, "25");
+	EXPECT_TRUE(world.At(1004.0).IsEmpty()) << "an edit that went well";
+}
+
+TEST(CommandLineTest, WhileTheEditorWaitsItCanBeToldToCloseNow)
+{
+	LineWorld_T world("Закрити зараз");
+	world.World.SetDamage(0u, "24");
+	world.World.bBusy = true;
+	(void)world.World.Save({ 0u });
+	(void)world.At(0.0);
+	world.Press(world.Close);
+	EXPECT_FALSE(world.bClosedNow) << "nobody closes the editor: there is no such button";
+	(void)world.At(1.0, true);
+	world.Press(world.Close);
+	EXPECT_TRUE(world.bClosedNow);
+}
+
+TEST(CommandLineTest, ItKeepsToItsWidth)
+{
+	LineWorld_T world("Вузько");
+	world.RefuseASave();
+	ASSERT_FALSE(world.At(0.0).IsEmpty());
+	world.Width = 4000.0f;
+	world.Frames.Run([&world] { world.Draw(); }, 2u);
+	const float whole = world.Drawn;
+	ASSERT_GT(whole, 300.0f);
+	world.Width = 250.0f;
+	world.Frames.Run([&world] { world.Draw(); }, 2u);
+	EXPECT_LE(world.Drawn, 250.5f);
+	EXPECT_GT(world.Drawn, 200.0f) << "it uses the room that it has";
+}
+#endif

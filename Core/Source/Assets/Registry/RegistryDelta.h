@@ -368,7 +368,8 @@ enum class EProblemSource : uint8
 	Analyze,
 	Registry,
 	Unclaimed,
-	Lifecycle
+	Lifecycle,
+	Build   // the build service's, for as long as a step fails: listed beside the registry's, never in it and never stored
 };
 
 
@@ -472,6 +473,12 @@ struct SRegistryDelta
 	 * never journaled.
 	 */
 	std::shared_ptr<const CRegistryView> ValidatedIn;
+	/**
+	 * The unsaved state of open documents (ERecordFlags::Unsaved), not what any file holds: the commit appends nothing to the
+	 * registry's journal, leaves the snapshot and LastCommitTimestamp as they are and rescans no referrer. In memory only, never
+	 * journaled.
+	 */
+	bool bOverlay = false;
 
 	// Nothing to apply (Sequence aside).
 	[[nodiscard]] bool IsEmpty () const noexcept
@@ -493,4 +500,5 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::EProblemSource, Analyze),
 	FRT_ENUM_ENTRY(frt::assets::EProblemSource, Registry),
 	FRT_ENUM_ENTRY(frt::assets::EProblemSource, Unclaimed),
-	FRT_ENUM_ENTRY(frt::assets::EProblemSource, Lifecycle));
+	FRT_ENUM_ENTRY(frt::assets::EProblemSource, Lifecycle),
+	FRT_ENUM_ENTRY(frt::assets::EProblemSource, Build));

@@ -77,6 +77,10 @@ public:
 	// frame on.
 	void SetTint (float R, float G, float B);
 
+	// From the next frame on this scale (1 = 100 %) instead of the zoom times the monitor's; 0: as they say. For pictures of a
+	// scale that no monitor here has.
+	void SetScaleOverride (float Scale) { ScaleOverride = Scale; }
+
 	float GetScale () const { return ScaleApplied; }
 
 private:
@@ -92,6 +96,7 @@ private:
 	bool bIniLoaded = false;   // the first frame has read the layout (or there was none)
 	ui::CFontSet Fonts;        // the atlas reads the fonts' bytes from here until ShutDown
 	float Zoom = 1.0f;
+	float ScaleOverride = 0.0f;
 	float ScaleApplied = 0.0f;
 	float Tint[3] = { 1.0f, 1.0f, 1.0f };
 	float TintApplied[3] = { 1.0f, 1.0f, 1.0f };

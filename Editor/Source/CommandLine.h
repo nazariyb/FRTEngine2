@@ -1,0 +1,51 @@
+#pragma once
+
+#include <functional>
+
+#include "CoreTypes.h"
+#include "Assets/Meta/AssetCommandRunner.h"
+#include "Containers/String.h"
+
+#include "DialogQueue.h"
+
+
+namespace frt::editor
+{
+/**
+ * The one line that says what the asset commands do, the same wherever it is drawn: the toolbar's for most panels, the
+ * browser's own status line. What is at work stays until it has ended, and what went well for kSeconds after that; what was
+ * refused is red and stays until it is dismissed or the next command ends.
+ *
+ * Main thread only.
+ */
+class CommandLine_T
+{
+public:
+	static constexpr double kSeconds = 8.0;
+	using Ask_T = std::function<void(EditorDialog_D Dialog, DialogQueue_T::Answer_T OnAnswer)>;
+
+	// InAsk: how "Details" shows the reasons of a refusal. InCloseNow: "Close now" was pressed.
+	CommandLine_T (Ask_T InAsk, std::function<void()> InCloseNow);
+
+	// Every frame, before the line is drawn, with the time in seconds. bInFinishing: the editor closes when the commands are
+	// done. Commands: null where there are none.
+	void Update (const assets::AssetCommands_T* Commands, bool bInFinishing, double Now);
+	// Empty: there is nothing to say, and Draw draws nothing.
+	[[nodiscard]] const FString& GetText () const noexcept { return Text; }
+	[[nodiscard]] bool IsRefused () const noexcept { return !Text.IsEmpty() && Status.bRefused; }
+	// On the line where the cursor is, Width pixels at most: the text, cut where it does not fit, and what can be done about
+	// it. Commands: Update's.
+	void Draw (assets::AssetCommands_T* Commands, float Width);
+
+private:
+	void ShowDetails (const assets::AssetCommands_T& Commands) const;
+
+	Ask_T Ask;
+	std::function<void()> CloseNow;
+	assets::AssetCommandStatus_D Status;
+	double Since = 0.0;   // when Status became what it is
+	bool bRunning = false;
+	bool bFinishing = false;
+	FString Text;
+};
+}

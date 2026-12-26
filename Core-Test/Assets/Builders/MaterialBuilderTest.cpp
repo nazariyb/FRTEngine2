@@ -793,8 +793,8 @@ TEST(MaterialBuilderTest, TheBuilderCarriesItsRowsVersionAndIsACoreBuilder)
 TEST(MaterialBuilderTest, TheKeyGoldenIsTheRowsVersionNoSettingsForEveryTargetAndTheInputsABuildRecords)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	// What the build service's KeyBlob takes from the builder (BuildService.cpp MakeKeyBlob: the Core builder's header, then
-	// its settings), for both targets of facet None: a material has no settings.
+	// What the build service's KeyBlob takes from the builder (BuildServicePlan.cpp MakeKeyBlob: the Core builder's header,
+	// then its settings), for both targets of facet None: a material has no settings.
 	const IAssetBuilder& builder = GetMaterialBuilder();
 	const auto blobFor = [&] (const STargetView& Target)
 	{

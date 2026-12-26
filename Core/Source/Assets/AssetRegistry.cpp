@@ -1972,6 +1972,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			Repairs->Start();   // an unfinished operation is finished before anything is scanned
 		}
 		Subscribe();
+#if FRT_WITH_DEV_TOOLS
+		SubscribeSources();
+#endif
 
 		// The ids the snapshot files are tied to: a writer creates its own, a reader only reads (a cold start
 		// without one).
@@ -2365,6 +2368,56 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		Subscriptions.clear();
 	}
 
+#if FRT_WITH_DEV_TOOLS
+	[[nodiscard]] std::vector<std::filesystem::path> GetSourceDirs () const
+	{
+		std::vector<std::filesystem::path> dirs;
+		const bool bEngineOwner = Desc.Owner == EAssetRegistryOwner::Engine;
+		if (!bEngineOwner)
+		{
+			dirs.push_back(OwnerRoot / "Source");
+		}
+		if (Desc.bWriter && (bEngineOwner || Desc.bEngineMetasWritable))
+		{
+			dirs.push_back(EngineDir / "Core" / "Source");
+		}
+		return dirs;
+	}
+
+	void SubscribeSources ()
+	{
+		if (Desc.Watcher == nullptr || !OnSourcesBatch)
+		{
+			return;
+		}
+		SWatchFilter filter;
+		filter.bVerify = false;   // our own writes are told too, and whoever hears of them reads the files
+		for (const std::filesystem::path& dir : GetSourceDirs())
+		{
+			SourceSubscriptions.push_back(Desc.Watcher->Subscribe(
+				dir, filter, [this] (std::span<const SFileChange> Changes) { OnSourcesBatch(Changes); }));
+		}
+	}
+
+	void SetBatchHooks (
+		TUniqueFunction<void(std::span<const SFileChange>)> OnSources,
+		TUniqueFunction<void()> OnContent)
+	{
+		for (const SDelegateHandle handle : SourceSubscriptions)
+		{
+			Desc.Watcher->Unsubscribe(handle);
+		}
+		SourceSubscriptions.clear();
+		OnSourcesBatch = std::move(OnSources);
+		OnContentBatch = std::move(OnContent);
+		// Start subscribes to what was set before it.
+		if (State != EScanState::NotStarted)
+		{
+			SubscribeSources();
+		}
+	}
+#endif
+
 	// Only queues (a watcher callback may not pump or flush); the paths are mount paths of the subscription's mount.
 	void OnContentChanges (uint32 MountIndex, std::span<const SFileChange> Changes)
 	{
@@ -2394,6 +2447,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			}
 			WatchEvents.push_back(std::move(event));
 		}
+#if FRT_WITH_DEV_TOOLS
+		if (OnContentBatch)
+		{
+			OnContentBatch();
+		}
+#endif
 	}
 
 	void ProcessWatchEvents ()
@@ -4361,6 +4420,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			WaitUntilImpl([this] { return !Repairs->IsWorking(); }, -1.0);
 		}
 		Unsubscribe();
+#if FRT_WITH_DEV_TOOLS
+		SetBatchHooks({}, {});
+#endif
 		// The main-thread steps waiting now are finished, so the records leave as complete as they were gathered.
 		while (CanRunDeferred())
 		{
@@ -4452,6 +4514,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	uint32 UnclaimedTasksInFlight = 0u;
 
 	std::vector<SDelegateHandle> Subscriptions;
+#if FRT_WITH_DEV_TOOLS
+	// SetBatchHooks, and the subscriptions to the source folders, made while OnSourcesBatch is set.
+	TUniqueFunction<void(std::span<const SFileChange>)> OnSourcesBatch;
+	TUniqueFunction<void()> OnContentBatch;
+	std::vector<SDelegateHandle> SourceSubscriptions;
+#endif
 	std::vector<SWatchEvent> WatchEvents;
 	bool bMountRulesChanged = false;
 	bool bIdLedgerChanged = false;                                 // the watcher saw an owner root's Schemas/Ids.lock.yml change
@@ -4930,6 +4998,24 @@ TMulticastDelegate<const SAssetChangeSet&>& CAssetRegistry::OnAssetsChanged () n
 {
 	return Impl->AssetsChanged;
 }
+
+#if FRT_WITH_DEV_TOOLS
+std::vector<std::filesystem::path> CAssetRegistry::GetSourceDirs () const
+{
+	return Impl->GetSourceDirs();
+}
+
+void CAssetRegistry::SetBatchHooks (
+	TUniqueFunction<void(std::span<const SFileChange> Changes)> OnSources,
+	TUniqueFunction<void()> OnContent)
+{
+	frt_assert(Impl->Pool.IsOwnerThread());
+	if (!Impl->bQuiesced)
+	{
+		Impl->SetBatchHooks(std::move(OnSources), std::move(OnContent));
+	}
+}
+#endif
 
 CAssetRepairs* CAssetRegistry::GetRepairs () noexcept
 {

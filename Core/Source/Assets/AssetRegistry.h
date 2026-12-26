@@ -17,6 +17,7 @@
 #include "Containers/String.h"
 #include "Functional/FunctionRef.h"
 #include "Functional/MulticastDelegate.h"
+#include "Functional/UniqueFunction.h"
 
 
 namespace frt::jobs
@@ -124,6 +125,7 @@ class CAssetRepairs;
 class CDerivedDataCache;
 class CFileWatcherService;
 class CRegistryJournal;
+struct SFileChange;
 struct SLifecycleDesc;
 struct SMetaParseResult;
 
@@ -449,6 +451,26 @@ public:
 	[[nodiscard]] EExists Exists (const SAssetId& Id) const;
 	// Fires once per Pump (and per round of a wait) whenever the revision moved; owner thread.
 	[[nodiscard]] TMulticastDelegate<const SAssetChangeSet&>& OnAssetsChanged () noexcept;
+
+#if FRT_WITH_DEV_TOOLS
+	/**
+	 * Where the source code of this registry's mounts lies: the project's Source/, and the engine's Core/Source/ in a process
+	 * that owns the engine (a writer of the Engine owner, or one with bEngineMetasWritable). A folder that is not there is
+	 * named too.
+	 */
+	[[nodiscard]] std::vector<std::filesystem::path> GetSourceDirs () const;
+	/**
+	 * What the tables beside the registry hear of the file watcher, one call for each batch that settled: OnSources with the
+	 * changes below one of GetSourceDirs, told as the disk's events say and compared with nothing (SWatchFilter::bVerify), of
+	 * which the registry itself reads none; OnContent when files of a mount changed, before the registry has looked at them.
+	 * The source folders are watched only while somebody hears of them. New hooks replace the ones before; an empty one hears
+	 * nothing. The hooks may neither pump nor flush, nor set hooks. Quiesce drops them, and after it none is taken. Owner
+	 * thread.
+	 */
+	void SetBatchHooks (
+		TUniqueFunction<void(std::span<const SFileChange> Changes)> OnSources,
+		TUniqueFunction<void()> OnContent);
+#endif
 
 	[[nodiscard]] const SAssetRegistryCounters& GetCounters () const noexcept;
 	/**

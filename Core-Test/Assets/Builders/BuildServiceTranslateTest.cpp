@@ -35,7 +35,7 @@
 //   the Translate step, one mismatch counted; from an empty DDC over a kept BuildState (a fresh FRT_DDC_DIR, a collected DDC)
 //   the intermediate its checks read, and the main asset's output a ".tupl" record's check reads through GetUpstream (the
 //   test family's Test.Upstream), are state hits with no record behind them: each is repaired (decision 36) and the checks
-//   that failed on it run again, MaxUpstreamRepairRetries times at most, so every check passes;
+//   that failed on it run again, kMaxUpstreamRepairRetries times at most, so every check passes;
 // - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
 //   holds - no second translation - in this service and the next; a transient build of the record's main asset fails on
 //   it too, and says why: GetFailure answers the scheduler's line and the Translate step's own failure, and each line is
@@ -97,6 +97,7 @@
 #include "Assets/BuildState.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/DerivedDataCache.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Pipeline/BuildService.h"
@@ -2001,7 +2002,7 @@ TEST_F(
 	Rescan({ ShipPath });
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
-	service.RunTransient(Ship, edit, 1u);
+	service.RunTransient(Ship, DocumentSnapshot_D::FromTree(edit), 1u);
 	// The edit's step returns Need of the Translate step at once, and this thread joins it.
 	(void)service.PumpUntil([] { return false; }, 1.0);
 	GTranslateRelease.store(true, std::memory_order_release);
@@ -2346,7 +2347,7 @@ TEST_F(BuildServiceTranslateTest, AFailedTransientBuildSaysWhyWithItsFailedInput
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
 	test::CLogCapture capture;
-	service.RunTransient(Ship, edit, 1u);
+	service.RunTransient(Ship, DocumentSnapshot_D::FromTree(edit), 1u);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
 	const FString why = Failure(service, Ship);
 	EXPECT_TRUE(why.Contains("its input 'I:")) << why.CStr();
@@ -2371,7 +2372,7 @@ TEST_F(BuildServiceTranslateTest, AFailedTransientBuildSaysWhyWithItsFailedInput
 	// A later build of the edit that publishes ends it.
 	WriteContent("Моделі/Корабель.tlate", ShipSource);
 	Rescan({ ShipPath });
-	service.RunTransient(Ship, edit, 2u);
+	service.RunTransient(Ship, DocumentSnapshot_D::FromTree(edit), 2u);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
 	EXPECT_TRUE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location))
 		<< Failure(service, Ship).CStr();
@@ -2514,9 +2515,9 @@ TEST_F(BuildServiceTranslateTest, AStepWhoseUpstreamFailedSaysWhyThatUpstreamFai
 // its record's Translate step, a state hit of BuildState with no record behind it in this DDC; the check of a step that
 // reads the main asset through GetUpstream (the Test.Upstream reader) reads a state hit of that asset's step, whose record
 // is not there either. Each check reports what it found unreadable, gets decision 36's repair of it (the intermediate, then
-// the main asset's output, built again into the DDC) and is requested again, at most MaxUpstreamRepairRetries times in a
-// row, as a Store step's request is (CommitStore): every check passes. The intermediate is built once more, beside its own
-// check's two runs, and only the checks that ended are counted. (Seen failing at 41658316: each of the record's three
+// the main asset's output, built again into the DDC) and is requested again, at most kMaxUpstreamRepairRetries times in
+// a row, as a Store step's request is (CommitStore): every check passes. The intermediate is built once more, beside its
+// own check's two runs, and only the checks that ended are counted. (Seen failing at 41658316: each of the record's three
 // checks Failed with "its Translate step's stored intermediate is not readable from the DDC: it is built again", and the
 // reader's on its input 'A:'; the repairs were armed but no check ran again.)
 TEST_F(BuildServiceTranslateTest, ADeterminismCheckFromAnEmptyDdcOverAKeptBuildStateRepairsWhatItReadsAndPasses)

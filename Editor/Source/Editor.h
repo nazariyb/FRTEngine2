@@ -6,18 +6,26 @@
 #include "CoreTypes.h"
 #include "GameInstance.h"
 #include "Containers/String.h"
+#include "Functional/MulticastDelegate.h"
 #include "Graphics/Camera.h"
 #include "Graphics/Render/Scene/WorldExtraction.h"
+#include "Assets/AssetId.h"
+#include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Browsing/EditorAssetState.h"
 #include "Assets/Editing/DocumentSet.h"
+#include "Input/KeyScopes.h"
 #include "UI/DebugTools.h"
+#include "Window.h"
 
-#include "AssetProblemsPanel.h"
-#include "AssetsPanel.h"
-#include "DataBrowserPanel.h"
+#include "CommandLine.h"
 #include "CursorCapture.h"
+#include "EditorClosing.h"
 #include "EditorCommands.h"
+#include "EditorContext.h"
+#include "EditorDialogs.h"
 #include "EditorInput.h"
 #include "EditorLayout.h"
+#include "EditorPanels.h"
 #include "InspectorPanel.h"
 #include "PlaySession.h"
 #include "ViewportCamera.h"
@@ -74,11 +82,17 @@ class CEditorSmokeTest;
  * The asset stage (Engine/AssetStage.h) serves it as it serves the launcher: the first BuildWorld
  * waits for the registry's initial scan; BuildWorld, the frame's commands and a module reload are
  * loading phases (design §8.11); the inspector's edits load as transient builds of the documents'
- * working copies, never written to the DDC (CAssetStage::UpdateTransientBuilds).
+ * working copies, never written to the DDC (CAssetStage::UpdateTransientBuilds). It also runs the asset commands and keeps
+ * the tables of version control's status and of the code's uses, which only the editor asks for
+ * (CAssetStage::StartAssetCommands): it has the documents and the selection that the commands work on.
  *
  * The editor's own input is plain key bindings (CEditorInput, Editor/Config/EditorInput.ini):
- * chords that run commands, and keys that move the Scene camera, which navigates the way
- * Unreal's level viewport does (CViewportCameraController).
+ * chords that run commands, each where its command applies (Input/KeyScopes.h), and keys that move
+ * the Scene camera, which navigates the way Unreal's level viewport does
+ * (CViewportCameraController).
+ *
+ * Nothing ends the editor but EditorClosing_T, which asks about unsaved documents: the window only
+ * says that someone wants to close it, as the menu and the key do.
  */
 class CEditor
 {
@@ -118,16 +132,18 @@ public:
 	const CGameModule& GetGameModule () const { return Module; }
 	CDebugTools& GetTools () { return Tools; }
 	// The Assets panel: the registry's search and result list (read-only in M3).
-	CAssetsPanel& GetAssetsPanel () { return AssetsPanel; }
+	CAssetsPanel& GetAssetsPanel () { return Panels.AssetsPanel; }
 	// The Asset problems panel: what `validate` lists, grouped by asset, with its fix-its (M4).
-	CAssetProblemsPanel& GetProblemsPanel () { return ProblemsPanel; }
+	CAssetProblemsPanel& GetProblemsPanel () { return Panels.ProblemsPanel; }
 	// The Data Browser: the registry as a read-only spreadsheet (M5, §12.2).
-	CDataBrowserPanel& GetDataBrowser () { return DataBrowser; }
+	CDataBrowserPanel& GetDataBrowser () { return Panels.DataBrowser; }
 	// The inspector: the selected data asset or table row, edited through its open document (M6, §12.3).
-	CInspectorPanel& GetInspector () { return Inspector; }
+	CInspectorPanel& GetInspector () { return Panels.Inspector; }
 	// The open data documents and their command queue, applied at the start of each frame; their edits load as transient
 	// builds (M6 decision 25, CAssetStage::UpdateTransientBuilds).
 	assets::CDocumentSet& GetDocuments () { return Documents; }
+	// What the panels are handed (EditorContext_H), for one call.
+	[[nodiscard]] EditorContext_H MakeContext ();
 	// Newer builds of the game module loaded so far.
 	uint32 GetGameReloads () const { return GameReloads; }
 	// Whether the asset registry's initial scan was complete when the first BuildWorld ran (design §5.4: game code
@@ -138,12 +154,30 @@ public:
 	void PollGameModuleNow () { NextGamePoll = 0.0; }
 
 private:
+	// The asset stage's part that an editor needs (CAssetStage::StartAssetCommands), and version control asked again whenever
+	// the window gets the focus. Without a project's registry: neither.
+	void StartAssetCommands ();
 	void ApplyCommands ();
 	void ForgetClosedViewports ();
 	void ApplyCommand (const SEditorCommand& Command);
+	// ApplyCommand for a command that has to have what is being typed: a field that is typed in hands it over first, and the
+	// command runs when its document has it.
+	void ExecuteOnceTyped (EEditorCommand Command);
+	void Save ();
+	void SaveAll ();
+	// Someone wants to close the editor. A scripted run is asked only when a step gave it the answer.
+	void RequestClosing (ClosingKind_E Kind);
+	void UpdateClosing ();
+	void EditEngineContent ();
+	// Says once in each play session that changes to assets stay, as soon as there is one.
+	void NoteEditsWhilePlaying ();
 	void DrawMainMenu ();
+	void DrawFileMenu ();
+	void DrawEditMenu ();
+	void DrawToolbar ();
 	void DrawViewports ();
 	void HandleShortcuts ();
+	[[nodiscard]] input::KeyFocus_D FindKeyFocus ();
 	void UpdateCameraInput (float RealDeltaSeconds);
 	SGameInput RouteGameInput () const;
 	bool BuildEditWorld ();
@@ -195,17 +229,32 @@ private:
 
 	CEditorLayout Layout;
 	CDebugTools Tools;
-	CAssetsPanel AssetsPanel;
-	CAssetProblemsPanel ProblemsPanel;
-	CDataBrowserPanel DataBrowser;
-	// The inspector's documents (declared before the inspector, whose accessor reads them, so it goes first).
+	// The inspector's documents (declared before the panels, whose inspector's accessor reads them, so they go first).
 	CEditorDocumentHost DocumentHost;
 	assets::CDocumentSet Documents;
-	CInspectorPanel Inspector;
+	assets::AssetSelection_T Selection;
+	assets::SAssetId FocusedDocument;   // EditorContext_H::FocusedDocument
+	EditorDialogs_T Dialogs;
+	EditorPanels_T Panels;
+	EditorClosing_T Closing;
+	CommandLine_T CommandLine;
+	assets::EditorAssetState_D AssetState;           // what the asset panels remember
+	assets::EditorAssetStateFile_T AssetStateFile;   // reads and writes nothing in a scripted run
+	// The window's events, while the editor runs.
+	SDelegateHandle FocusGained;
+	SDelegateHandle CloseRequested;
+	SDelegateHandle FilesDropped;
+	DroppedFiles_D DroppedFiles;   // since the last frame
 	graphics::SRenderExtractOptions Extract;
 	CCursorCapture Capture;
 
 	std::vector<SEditorCommand> Commands;
+	std::vector<EEditorCommand> Held;                                         // ExecuteOnceTyped's, for the next frame
+	input::CommandScopeFlags_E KeyScope = input::CommandScopeFlags_E::None;   // of the panel that had the focus last
+	bool bKeysTaken = false;                                                  // KeyFocus_D::bTaken of the last frame
+	// The runner's last ticket when play began, and whether this session has said that edits stay.
+	uint64 PlayTicket = 0u;
+	bool bPlayNoteShown = false;
 	std::unique_ptr<CEditorSmokeTest> SmokeTest;
 	bool bStarted = false;
 };

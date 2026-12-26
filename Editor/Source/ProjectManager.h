@@ -2,7 +2,7 @@
 
 #include <atomic>
 #include <filesystem>
-#include <thread>
+#include <memory>
 #include <vector>
 
 #include "CoreTypes.h"
@@ -153,10 +153,17 @@ private:
 	CToolProcess Tool;
 	size_t ShownOutputSize = 0u;
 
+
+	// What the file dialog answered, written on its thread, which may outlive this object.
+	struct BrowseAnswer_T
+	{
+		std::filesystem::path Picked;   // empty: cancelled
+		std::atomic<bool> bDone = false;
+	};
+
+
 	EBrowse Browse = EBrowse::None;
-	std::thread BrowseThread;
-	std::atomic<bool> bBrowseDone = false;
-	std::filesystem::path BrowseResult;
+	std::shared_ptr<BrowseAnswer_T> BrowseAnswer;   // while a dialog is open
 
 	bool bSmokeTest = false;
 	std::filesystem::path SmokeDir;

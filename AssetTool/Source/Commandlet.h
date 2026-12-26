@@ -269,6 +269,14 @@ int32 RunCook (CCommandletContext& Context);
 int32 RunWhy (CCommandletContext& Context);
 int32 RunSize (CCommandletContext& Context);
 
+// ---------------- Moving, copying and deleting assets (AssetCommandlets.cpp) ----------------
+
+// ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
+
+// ---------------- References in the source code (CodeCommandlets.cpp) ----------------
+
+// ---------------- Rows and CSV files (TableCommandlets.cpp) ----------------
+
 /**
  * What every JSON summary of build, cook, scan, status and validate carries (M9c decision 41, [57], [72]): `translated`, the
  * run's Translate runs (SBuildServiceCounters::Translated; 0 for a verb that builds nothing; the cook's summary had it
