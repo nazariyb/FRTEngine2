@@ -43,6 +43,8 @@ using frt::test::meta::CWriterTree;
 
 namespace
 {
+constexpr FStringLiteral kTheirText = "their own";   // what each text that somebody else writes begins with
+
 using Texts_D = std::map<FString, FString, SStringLess>;   // by mount path
 using FNames = std::set<FString, SStringLess>;
 
@@ -602,6 +604,23 @@ private:
 
 	void Tell (FString Line) { Story.push_back(std::move(Line)); }
 
+	// A file that an undo brought back without its meta, because it had none, may have got one from somebody else since. The next
+	// redo does not know of that meta: it takes the file alone, and it is the registry that tells of the orphan (META002).
+	void FindMetasUnknownTo (const SAssetOp& Op)
+	{
+		for (const SAssetOpStep& step : Op.Steps)
+		{
+			const FString meta = GetMetaPath(step.Path);
+			const FString* held = Model.Find(meta);
+			if (step.Kind == EAssetOpStep::Trash && !GetMetaSource(step.Path).has_value() && held != nullptr
+				&& held->StartsWith(kTheirText)
+				&& std::ranges::none_of(Op.Steps, [&meta] (const SAssetOpStep& Other) { return Other.Path == meta; }))
+			{
+				UnknownMetas.insert(meta);
+			}
+		}
+	}
+
 	[[nodiscard]] FString MakeText (FStringView What)
 	{
 		FString text = FString::Format("{} {}", What, ++LastText);
@@ -614,7 +633,7 @@ private:
 	// In place, as most programs write, or with a new file over the old one, as careful ones do. Neither waits for the disk.
 	void OutsideWrite (const FString& Path)
 	{
-		const FString text = MakeText("their own");
+		const FString text = MakeText(kTheirText);
 		if (const FString* held = Model.Find(Path))
 		{
 			Alive.erase(*held);
@@ -1044,6 +1063,7 @@ private:
 			Tell(FString::Format("    {}", GetKey(step)));
 		}
 		Before = Model;
+		FindMetasUnknownTo(Op);
 		FString why;
 		const std::filesystem::path undoFolder = GetUndoFolder(Tree.Tree.ProjectDir(), Op.Id);
 
@@ -1361,8 +1381,8 @@ private:
 		{
 			const FString pair = GetPair(path);
 			if (tree.Find(pair) == nullptr && Before.Find(path) != nullptr && Before.Find(pair) != nullptr
-				&& !TheirDeletes.contains(pair) && !TheirNew.contains(path) && !Reported.contains(path)
-				&& !Reported.contains(pair))
+				&& !TheirDeletes.contains(pair) && !TheirNew.contains(path) && !UnknownMetas.contains(path)
+				&& !Reported.contains(path) && !Reported.contains(pair))
 			{
 				Fail(FString::Format("'{}' lost its other half, and nobody says so", path));
 			}
@@ -1370,6 +1390,7 @@ private:
 		Reported.clear();
 		TheirDeletes.clear();
 		TheirNew.clear();
+		UnknownMetas.clear();
 		Before = Model;
 	}
 
@@ -1386,10 +1407,11 @@ private:
 	FNames Alive;     // texts that nobody but an operation took away
 	Texts_D Theirs;   // what somebody else wrote in this round, by path
 	FNames TheirDeletes;
-	FNames TheirNew;   // of Theirs, where no file was
-	FNames Spoiled;    // files kept for undos that somebody has written into since
-	FNames Reported;   // files that the reports of this round name
-	FNames Planned;    // new paths of the plan being made
+	FNames TheirNew;       // of Theirs, where no file was
+	FNames UnknownMetas;   // FindMetasUnknownTo
+	FNames Spoiled;        // files kept for undos that somebody has written into since
+	FNames Reported;       // files that the reports of this round name
+	FNames Planned;        // new paths of the plan being made
 	std::vector<FString> Story;
 	FString Failure;
 	uint32 LastText = 0u;
