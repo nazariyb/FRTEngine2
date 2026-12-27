@@ -191,7 +191,12 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 	EditorDialog_D dialog = world.Show(command, plan);
 	EXPECT_EQ(dialog.Title, "Delete 2 assets: Цегла.png, Дерево.png");
 	EXPECT_EQ(dialog.Text, "Nothing uses them.");
-	EXPECT_EQ(dialog.Notes, (Names_T { "The files go to the Recycle Bin. Ctrl+Z brings them back." }));
+	EXPECT_EQ(
+		dialog.Notes,
+		(Names_T {
+			"Paths written as plain text in code are not found.",
+			"The files go to the Recycle Bin. Ctrl+Z brings them back."
+		}));
 	EXPECT_FALSE(dialog.Pick);
 
 	plan.Uses = {
@@ -325,6 +330,7 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 	EXPECT_EQ(dialog.Lists[0].Text, "2 files use what you move by its path:");
 	EXPECT_EQ(dialog.Lists[0].Lines[0].Subject, "Wall.gltf");
 	EXPECT_EQ(dialog.Lists[1].Text, "These files are used by it and would stay behind:");
+	EXPECT_EQ(dialog.Notes, (Names_T { "Paths written as plain text in code are not found." }));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Move together", "Move anyway", "Cancel" }));
 	EXPECT_TRUE(MakeAnsweredCommand(command, dialog, 0u)->Options.bMoveTogether);
 	EXPECT_FALSE(MakeAnsweredCommand(command, dialog, 1u)->Options.bMoveTogether);
@@ -334,7 +340,11 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 	dialog = world.Show(command, plan);
 	EXPECT_EQ(dialog.Title, "Rename Цегла.png to Стіна.png");
 	EXPECT_EQ(dialog.Lists[0].Text, "2 files use Цегла.png by its path:");
-	EXPECT_EQ(dialog.Notes, (Names_T { "They keep working through the old path." }));
+	EXPECT_EQ(
+		dialog.Notes,
+		(Names_T {
+			"They keep working through the old path.", "Paths written as plain text in code are not found."
+		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Rename anyway", "Cancel" }));
 	// Two files of the same name: each with its folder.
 	plan.Uses[1] = world.MakeUse("/Project/Models/Wall.gltf", "images[1]", AssetUseKind_E::Path);

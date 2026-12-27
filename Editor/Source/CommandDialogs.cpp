@@ -45,6 +45,8 @@ constexpr FStringLiteral kSaveAndContinue = "Save and continue";
 constexpr FStringLiteral kReplace = "Replace";
 constexpr FStringLiteral kReplaceTheRest = "Replace the rest";
 
+constexpr FStringLiteral kTextPaths = "Paths written as plain text in code are not found.";
+
 constexpr FStringLiteral kReplaceContents = "Replace its contents";
 constexpr FStringLiteral kSkip = "Skip";
 // ConfirmRename: the last of a line's options, after the new names.
@@ -462,6 +464,7 @@ void MakeMoveDialog (
 			uses.Text = FString::Format("{} {} by its path:", files, GetItemName(View, Command.Items.front()));
 			Dialog.Lists.push_back(std::move(uses));
 			Dialog.Notes.emplace_back("They keep working through the old path.");
+			Dialog.Notes.emplace_back(kTextPaths);
 		}
 		Dialog.Buttons = { { Dialog.Lists.empty() ? "Rename" : "Rename anyway" }, { kCancel } };
 		return;
@@ -473,6 +476,7 @@ void MakeMoveDialog (
 	{
 		uses.Text = FString::Format("{} what you move by its path:", files);
 		Dialog.Lists.push_back(std::move(uses));
+		Dialog.Notes.emplace_back(kTextPaths);
 	}
 	if (!Plan.LeftBehind.empty())
 	{
@@ -852,15 +856,11 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 	{
 		case AssetCommandKind_E::Delete:
 		{
-			Dialog.Notes.clear();
-			if (!Plan.Uses.empty())
+			Dialog.Notes = { FString(kTextPaths) };
+			if (!Plan.Uses.empty() && !bTicked)
 			{
-				Dialog.Notes.emplace_back("Paths written as plain text in code are not found.");
-				if (!bTicked)
-				{
-					Dialog.Notes.push_back(
-						FString::Format("{} will be reported as REF001.", Count(Plan.Uses.size(), "reference")));
-				}
+				Dialog.Notes.push_back(
+					FString::Format("{} will be reported as REF001.", Count(Plan.Uses.size(), "reference")));
 			}
 			Dialog.Notes.insert(Dialog.Notes.end(), Plan.Notes.begin(), Plan.Notes.end());
 			Dialog.Notes.emplace_back("The files go to the Recycle Bin. Ctrl+Z brings them back.");
