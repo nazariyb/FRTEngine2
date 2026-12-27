@@ -1798,23 +1798,34 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 		return false;
 	};
 	FString error;
-	std::optional<SOpJournalEntry> unfinished = GetUnfinished(&error);
-	if (!unfinished.has_value())
+	SOpJournalContents contents;
+	if (!ReadOpJournal(Journal.GetPath(), contents, &error) && !contents.bDamaged)
 	{
-		return fail(error.IsEmpty() ? FString("no operation is unfinished") : std::move(error));
+		return fail(std::move(error));
 	}
+	if (!contents.bDamaged && !contents.Unfinished.has_value())
+	{
+		return fail("no operation is unfinished");
+	}
+	const FString journal = ToDisplayText(FString::FromPath(Journal.GetPath()));
 	if (!Desc.bHoldsLock)
 	{
 		return fail(FString::Format(
-			"the operation '{}' in '{}' is unfinished, and only the holder of the writer lock ends it",
-			unfinished->Op.Verb, ToDisplayText(FString::FromPath(Journal.GetPath()))));
+			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
 	}
 	if (!Journal.Clear(&error))
 	{
 		return fail(std::move(error));
 	}
+	if (contents.bDamaged)
+	{
+		OutLeft = SOpJournalEntry();
+		log::Warning(
+			log::Assets, "The damaged operation journal '{}' was emptied: what it held is not known.", journal);
+		return true;
+	}
 
-	OutLeft = std::move(*unfinished);
+	OutLeft = std::move(*contents.Unfinished);
 	FileHashes_T hashes;
 	for (size_t index = 0u; index < OutLeft.Op.Steps.size(); ++index)
 	{

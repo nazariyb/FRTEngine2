@@ -105,7 +105,8 @@ struct SAssetOp
  * append, and flushes it to disk before the writer touches anything: a process killed or a machine that bugchecks before
  * that flush has changed nothing, so an op whose frames are incomplete is dropped as a torn tail. End appends the End
  * frame, flushes it, and empties the log. A crash between the two leaves a finished op, which a reader treats as nothing
- * to do. Frames are Assets/RecordFrames.h's: checksummed, so a torn or damaged tail never reads as a step.
+ * to do. Frames are Assets/RecordFrames.h's: checksummed, so a torn or damaged tail never reads as a step. A frame that does
+ * not read and has whole ones behind it is no tail: it was damaged after it had been logged, and its op may be half done.
  *
  * Not thread-safe: the writer runs one op at a time.
  */
@@ -123,12 +124,15 @@ struct SOpJournalContents
 	std::optional<SOpJournalEntry> Unfinished;   // begun, every step logged, no End
 	bool bEmpty = true;                          // no byte at all
 	bool bDroppedTail = false;                   // bytes after the last whole frame, or an op whose frames were incomplete
+	// The log cannot be read, because a frame in the middle of it is damaged. Nobody can finish that op or say what it did:
+	// only a person can end it (CAssetWriter::Abandon).
+	bool bDamaged = false;
 };
 
 
-// What File holds. A missing file is empty. False when it exists and cannot be read, or when a newer engine wrote it: a whole
-// frame in a format this build does not know, which must not be taken for the torn tail of a crash and thrown away (OutError
-// says which).
+// What File holds. A missing file is empty. False when it exists and cannot be read, when a newer engine wrote it (a whole
+// frame in a format this build does not know) or when it is damaged in the middle (bDamaged): neither must be taken for the
+// torn tail of a crash and thrown away. OutError says which.
 [[nodiscard]] FRT_CORE_API bool ReadOpJournal (
 	const std::filesystem::path& File,
 	SOpJournalContents& Out,

@@ -191,6 +191,43 @@ TEST_F(OpJournalTest, ADamagedFrameEndsTheReading)
 	EXPECT_TRUE(contents.bDroppedTail);
 }
 
+// What a crash tears off is the end. A frame that does not read with whole ones behind it was logged and damaged since: the op
+// may be half done, so it is neither run nor thrown away.
+TEST_F(OpJournalTest, ADamagedFrameWithWholeOnesBehindItIsAnErrorAndNoTornTail)
+{
+	const SOpJournalEntry entry = MakeEntry();
+	const std::vector<uint8> whole = EncodeOpJournalBegin(entry);
+	std::vector<size_t> frames;   // where each begins
+	for (size_t offset = 0u; offset < whole.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(whole, offset);
+		ASSERT_TRUE(frame.has_value());
+		frames.push_back(offset);
+		offset += frame->Size;
+	}
+	ASSERT_EQ(frames.size(), entry.Op.Steps.size() + 1u);
+	for (size_t damaged = 0u; damaged < frames.size(); ++damaged)
+	{
+		SCOPED_TRACE(damaged);
+		std::vector<uint8> bytes = whole;
+		bytes[frames[damaged] + record_frames::FrameHeaderBytes + 3u] ^= 0x20u;
+		WriteLog(bytes);
+		SOpJournalContents contents;
+		FString error;
+		if (damaged + 1u == frames.size())
+		{
+			EXPECT_TRUE(ReadOpJournal(File, contents, &error)) << error.CStr();
+			EXPECT_TRUE(contents.bDroppedTail) << "no different from a torn one";
+			continue;
+		}
+		EXPECT_FALSE(ReadOpJournal(File, contents, &error));
+		EXPECT_FALSE(contents.Unfinished.has_value());
+		EXPECT_FALSE(contents.bEmpty);
+		EXPECT_TRUE(error.Contains("damaged")) << error.CStr();
+		EXPECT_EQ(error.Contains("'move'"), damaged != 0u) << "the frame that names it reads: " << error.CStr();
+	}
+}
+
 TEST_F(OpJournalTest, AFinishedOpIsNothingToDoAndALaterOpIsReadAfterIt)
 {
 	const SOpJournalEntry first = MakeEntry();

@@ -3448,3 +3448,55 @@ TEST(AssetRepairs, ANewerEnginesJournalIsAnUnfinishedOperationThatThisEngineLeav
 	EXPECT_TRUE(IsFolder(kept));
 	EXPECT_EQ(platform::ReadFileBytes(journal), bytes);
 }
+
+// Nobody can finish an operation of which a part cannot be read, and nobody may take it for finished: it is told, it keeps
+// others from starting, and what it kept stays, until a person gives it up.
+TEST(AssetRepairs, ADamagedJournalWaitsUntilSomebodyGivesTheOperationUp)
+{
+	CRepairTree tree("Пошкоджений журнал");
+	WritePair(tree, "a.png", GuidA);
+	const std::filesystem::path kept = MakeKept(tree, SGuid::NewRandom());
+	SOpJournalEntry entry;
+	entry.Op = MakePairTrash(tree, "/Project/a.png");
+	std::vector<uint8> bytes = EncodeOpJournalBegin(entry);
+	const std::optional<record_frames::SFrame> begin = record_frames::ReadFrame(bytes, 0u);
+	ASSERT_TRUE(begin.has_value());
+	bytes[begin->Size + record_frames::FrameHeaderBytes + 3u] ^= 0x20u;   // the first step; the second is whole
+	const std::filesystem::path journal = GetOpJournalPath(tree.Tree.ProjectDir());
+	ASSERT_TRUE(platform::MakeFolder(journal.parent_path()));
+	ASSERT_TRUE(platform::WriteFileBytes(journal, bytes));
+
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_TRUE(lines[0].Why.Contains("damaged")) << lines[0].Why.CStr();
+	EXPECT_TRUE(lines[0].Why.Contains("OpJournal.log")) << lines[0].Why.CStr();
+	Told_T told;
+	const OpMaker_T move = [&] (const CRegistryView&)
+	{
+		return MakePairMove(tree, "/Project/a.png", "/Project/b.png");
+	};
+	(void)repairs.SubmitOp(MakeRequest(told, move));
+	(void)repairs.SubmitRetry(ProjectMountId, lines[0].Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 2u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused) << told.Describe().CStr();
+	EXPECT_TRUE(IsFolder(kept)) << "nobody knows whose files the operation needs";
+	EXPECT_EQ(platform::ReadFileBytes(journal), bytes);
+
+	(void)repairs.SubmitAbandon(ProjectMountId, lines[0].Id, told.Listen());
+	(void)repairs.SubmitOp(MakeRequest(told, move));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 4u);
+	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Abandoned) << told.Describe().CStr();
+	ASSERT_EQ(told.Outcomes[2].Problems.size(), 1u) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[2].Problems[0].Severity, ESeverity::Warning);
+	EXPECT_TRUE(told.Outcomes[2].Problems[0].Message.Contains("damaged")) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[3].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+	EXPECT_TRUE(tree.Exists("b.png"));
+}

@@ -7,6 +7,7 @@
 #include "Assets/ByteStream.h"
 #include "Assets/RecordFrames.h"
 #include "Platform/Platform.h"
+#include "Unicode/DisplayText.h"
 
 
 namespace frt::assets
@@ -226,6 +227,23 @@ bool EncodeBeginFrames (const SOpJournalEntry& Entry, std::vector<uint8>& Out, F
 }
 
 
+namespace
+{
+[[nodiscard]] bool HasWholeFrameAfter (std::span<const uint8> Bytes, size_t Offset)
+{
+	for (size_t at = record_frames::FindNextMagic(Bytes, Offset); at < Bytes.size();
+		at = record_frames::FindNextMagic(Bytes, at))
+	{
+		if (record_frames::ReadFrame(Bytes, at).has_value())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+}
+
+
 bool FitsOpJournalFrame (const SAssetOpStep& Step) noexcept
 {
 	// EncodeStepPayload's layout, with every varint at its widest.
@@ -269,9 +287,10 @@ std::vector<uint8> EncodeOpJournalEnd (const SGuid& OpId)
 /**
  * Frames in order. An op is a Begin, then exactly its steps by index, then an End with its id. Anything that breaks that
  * shape (a frame that fails its checksum, a step of another op or out of order, an End of another op) ends the reading
- * there: the log is appended by one writer, so whatever follows a bad frame is the torn tail of a crash, and an op whose
+ * there: the log is appended by one writer, so a bad frame at its end is the torn tail of a crash, and an op whose
  * steps were not all logged had not started touching the disk. A whole frame of a format this build does not know is no such
- * tail but a newer engine's operation, which only that engine can finish.
+ * tail but a newer engine's operation, which only that engine can finish. Nor is a frame that does not read while a later
+ * one does: a crash tears off the end.
  */
 bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, FString* OutError)
 {
@@ -293,6 +312,23 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 	while (offset < bytes->size())
 	{
 		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(*bytes, offset);
+		if (!frame.has_value() && HasWholeFrameAfter(*bytes, offset))
+		{
+			Out = SOpJournalContents();
+			Out.bEmpty = false;
+			Out.bDamaged = true;
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format(
+					"'{}' is damaged: {} in it may be half done, and nobody can finish it. Look at the files that it was "
+					"to change, and then abandon it",
+					unicode::ToDisplayText(FString::FromPath(File)),
+					open.has_value()
+						? FString::Format("the operation '{}'", open->Entry.Op.Verb)
+						: FString("an operation"));
+			}
+			return false;
+		}
 		if (!frame.has_value())
 		{
 			break;

@@ -1801,15 +1801,28 @@ struct QueuedRun_D
 	std::vector<FString> whys(Set.Writers.size());
 	SOpJournalEntry left;
 	const std::optional<SOpJournalEntry> entry = writer.GetUnfinished(&whys[Root]);
-	if (whys[Root].IsEmpty() && !IsAskedFor(entry, Id, out))
+	const bool bReadable = whys[Root].IsEmpty();
+	if (bReadable && !IsAskedFor(entry, Id, out))
 	{
 		ReadUnfinished(Set, whys, out.Set);
 		return out;
 	}
-	if (whys[Root].IsEmpty() && writer.Abandon(left, out.Op.Report, &whys[Root]))
+	// A log that cannot be read names no op, so neither may who asks: only a damaged one can be given up so.
+	if ((bReadable || !Id.IsValid()) && writer.Abandon(left, out.Op.Report, &whys[Root]))
 	{
 		out.State = AssetOpState_E::Abandoned;
 		out.Op.Op = std::move(left.Op);
+		if (!bReadable)
+		{
+			out.Problems.push_back(MakeOpProblem(
+				ESeverity::Warning,
+				"the damaged journal was emptied: nobody can say what the operation in it had not done yet"));
+			if (const std::shared_ptr<const LeftOp_D> known = Root < Set.Left.size() ? Set.Left[Root] : nullptr;
+				known != nullptr)
+			{
+				out.Op.Op = known->Op;   // it was this process's own
+			}
+		}
 		for (size_t index = 0u; index < out.Op.Op.Steps.size() && index < out.Op.Report.Results.size(); ++index)
 		{
 			if (out.Op.Report.Results[index] == AssetStepResult_E::NotRun)

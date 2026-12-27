@@ -231,7 +231,9 @@ struct UnfinishedOp_D
 {
 	MountId Mount = InvalidMountId;   // of its owner root
 	FString Root;                     // that root's mount path, "/Project"
-	SGuid Id;                         // SubmitRetry's and SubmitAbandon's. Invalid: the log is a newer engine's, or cannot be read
+	// SubmitRetry's and SubmitAbandon's. Invalid where the log cannot be read: a newer engine's, which stays, or a damaged one,
+	// which only SubmitAbandon ends.
+	SGuid Id;
 	FString Verb;
 	FString Why;
 	uint64 Ticket = 0u;   // SubmitOp's; 0: a repair, or an earlier process's

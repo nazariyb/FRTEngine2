@@ -174,13 +174,14 @@ public:
 	 * Ends the op that the log holds unfinished where it stands: the log is emptied, no file is written, moved or trashed, and
 	 * only the temporary file of a copy that was not finished goes. For an op that nothing can finish (a refused provider, a
 	 * file that somebody keeps open), when a person says so. OutLeft is that op, and OutReport.Results say of each step
-	 * whether the disk is as it leaves it (AlreadySo) or not (NotRun). False without the writer lock, when the log cannot be
-	 * read or emptied, and when it holds nothing unfinished.
+	 * whether the disk is as it leaves it (AlreadySo) or not (NotRun). A log that is damaged in the middle (SOpJournalContents)
+	 * is emptied too: OutLeft has no Id then, and nobody can say what was left. False without the writer lock, when the log
+	 * cannot be read or emptied, and when it holds nothing unfinished.
 	 */
 	bool Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutReport, FString* OutError = nullptr);
 
-	// The op the log holds unfinished, if any. With OutError, also why there is none to be told: a log that cannot be read, or
-	// a newer engine's.
+	// The op the log holds unfinished, if any. With OutError, also why there is none to be told: a log that cannot be read, a
+	// newer engine's, or one that is damaged.
 	[[nodiscard]] std::optional<SOpJournalEntry> GetUnfinished (FString* OutError = nullptr) const;
 
 	[[nodiscard]] const CMountTable* GetMounts () const noexcept { return Desc.Mounts; }
