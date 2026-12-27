@@ -26,6 +26,7 @@ namespace frt::assets
 class CAssetRegistry;
 class CBuildService;
 class CDerivedDataCache;
+struct CodeScan_D;
 }
 
 
@@ -274,6 +275,15 @@ int32 RunSize (CCommandletContext& Context);
 // ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
 
 // ---------------- References in the source code (CodeCommandlets.cpp) ----------------
+
+struct SRegistryRun;
+
+int32 RunScanCode (CCommandletContext& Context);
+
+// The source files of the run: the project's Source/, with --engine Core/Source/ (whoever holds the engine's writer lock).
+[[nodiscard]] assets::CodeScan_D ScanRunCode (const SRegistryRun& Run);
+// A warning for each file that the scan could not read.
+void AddUnreadCode (const CCommandletContext& Context, const assets::CodeScan_D& Scan, std::vector<SDiagnostic>& Out);
 
 // ---------------- Rows and CSV files (TableCommandlets.cpp) ----------------
 

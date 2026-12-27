@@ -33,6 +33,9 @@
 // - a cooked asset's Header is read for its imports by the container's one reader
 //   (ReadCookedContainer, M8 decisions 23 and 29): a Header of another container version fails the cook with that reader's
 //   reason, and nothing moves into place.
+// - a cook reads the source code of the project, or of the engine when it cooks that: an FRT_ASSET that names nothing fails
+//   it before any build, whatever Validation: says, and one that has a path alone only when the package has no path lookup; a
+//   stale path or a former GUID fails nothing.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -446,10 +449,16 @@ protected:
 		WriteContent(FString::Format("{}.meta", Relative).View(), text.View());
 	}
 
-	CAssetRegistry& StartRegistry ()
+	CAssetRegistry& StartRegistry (EAssetRegistryOwner Owner = EAssetRegistryOwner::Project)
 	{
 		SAssetRegistryDesc desc;
-		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		desc.Owner = Owner;
+		SMountRoots engine;
+		engine.EngineDir = Tree->Tree.EngineDir();
+		engine.EngineContentDir = Tree->Tree.EngineContent();
+		engine.EngineConfigDir = Tree->Tree.EngineConfig();
+		desc.Mounts = std::make_shared<const CMountTable>(
+			Owner == EAssetRegistryOwner::Engine ? CMountTable::Resolve(engine, nullptr) : Tree->Resolve());
 		desc.Pool = Pool.get();
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
@@ -1189,4 +1198,94 @@ TEST_F(CookTest, AHeaderOfAContainerVersionThisBuildDoesNotReadFailsTheCookWithT
 		<< result.Problems[0].Message.CStr();
 	EXPECT_EQ(GForeignContainerTestBuilder.GetBuildCount(), 1u);
 	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
+}
+
+TEST_F(CookTest, AConstantOfTheSourceCodeThatThePackageCannotResolveFailsTheCookBeforeItBuilds)
+{
+	const FStringView guid = "6c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c";
+	WriteContent("Bin/Шум.bin", "noise");
+	WriteMeta("Bin/Шум.bin", guid, { FString("/Project/Старе.bin") });
+	const std::filesystem::path source = ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath();
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const auto cook = [&] (FStringView Uses, bool bPathLookup, FStringView MoreRules = {})
+	{
+		StopRegistry();
+		Tree->WriteProjectRules(FString::Format(
+			"FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n{}{}",
+			bPathLookup ? "" : "Cook:\n  PathLookup: false\n", MoreRules));
+		test::rules::WriteFile(source, Uses);
+		StartRegistry();
+		SCookOptions options;
+		options.bKeepGoing = true;
+		return Cook(MakeService({}), output, options);
+	};
+	const FString good = FString::Format("FRT_ASSET(\"{}\", \"/Project/Bin/Шум.bin\");\n", guid);
+	const FString stale = FString::Format("FRT_ASSET(\"{}\", \"/Project/Старе.bin\");\n", guid);
+	const FString byPath = "FRT_ASSET(\"/Project/Bin/Шум.bin\");\n";
+	const FString dead = "FRT_ASSET(\"/Project/Нема.bin\");\n";
+
+	const SCookResult fine = cook(good + stale + byPath, true);
+	EXPECT_TRUE(fine.bSucceeded) << DescribeProblems(fine.Problems).CStr();
+	const SCookResult pathless = cook(good + stale + byPath, false);
+	EXPECT_FALSE(pathless.bSucceeded);
+	ASSERT_EQ(pathless.Problems.size(), 1u) << DescribeProblems(pathless.Problems).CStr();
+	EXPECT_EQ(pathless.Problems[0].Code, kRef010);
+	EXPECT_EQ(pathless.Problems[0].Severity, ESeverity::Error);
+	EXPECT_EQ(pathless.Problems[0].File, "Source/Гра.cpp");
+	EXPECT_EQ(pathless.Problems[0].Line, 3u);
+	EXPECT_TRUE(pathless.Problems[0].Message.Contains("Cook.PathLookup")) << pathless.Problems[0].Message.CStr();
+	EXPECT_TRUE(cook(good + stale, false).bSucceeded);
+
+	const SCookResult broken = cook(dead + byPath + dead, true);
+	EXPECT_FALSE(broken.bSucceeded);
+	ASSERT_EQ(broken.Problems.size(), 2u) << DescribeProblems(broken.Problems).CStr();
+	EXPECT_EQ(broken.Problems[0].Code, kRef008);
+	EXPECT_EQ(broken.Problems[0].Severity, ESeverity::Error);
+	EXPECT_EQ(broken.Problems[1].Line, 3u);
+	const SCookResult asInfo = cook(dead, true, "Validation: { REF008: Info }\n");
+	EXPECT_FALSE(asInfo.bSucceeded) << "a package without the asset is broken, whatever validate calls it";
+	ASSERT_EQ(asInfo.Problems.size(), 1u) << DescribeProblems(asInfo.Problems).CStr();
+	EXPECT_EQ(asInfo.Problems[0].Severity, ESeverity::Error);
+
+	// Without --keep-going it stops there, with nothing built, and the last good cook stays.
+	WriteContent("Bin/Новий.bin", "another one");
+	StopRegistry();
+	StartRegistry();
+	const SCookResult stopped = Cook(MakeService({}), output);
+	EXPECT_FALSE(stopped.bSucceeded);
+	EXPECT_EQ(stopped.Problems.size(), 1u) << DescribeProblems(stopped.Problems).CStr();
+	EXPECT_EQ(stopped.Builds.Builds, 0u);
+	EXPECT_TRUE(std::filesystem::exists(output / "Content" / "AssetRegistry.bin"));
+
+	// Nobody knows what a file names that cannot be read.
+	test::rules::WriteFile(source, good);
+	const HANDLE busy = ::CreateFileW(
+		source.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(busy, INVALID_HANDLE_VALUE);
+	const SCookResult unread = Cook(MakeService({}), output);
+	::CloseHandle(busy);
+	EXPECT_FALSE(unread.bSucceeded);
+	ASSERT_EQ(unread.Problems.size(), 1u) << DescribeProblems(unread.Problems).CStr();
+	EXPECT_EQ(unread.Problems[0].Severity, ESeverity::Error);
+	EXPECT_TRUE(unread.Problems[0].File.EndsWith("Source/Гра.cpp")) << unread.Problems[0].File.CStr();
+	EXPECT_TRUE(Cook(MakeService({}), output).bSucceeded);
+}
+
+TEST_F(CookTest, ACookOfTheEngineReadsTheEnginesSourceCode)
+{
+	Tree->WriteEngineRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Engine/Bin/*.bin\" ]\n");
+	Tree->WriteEngineContent("Bin/Шум.bin", "noise");
+	const std::filesystem::path source = Tree->Tree.EngineDir() / "Core" / "Source" / FStringView("Рушій.h").ToPath();
+	const std::filesystem::path output = Tree->Tree.Root / "Cooked";
+	StartRegistry(EAssetRegistryOwner::Engine);
+	test::rules::WriteFile(source, "FRT_ASSET(\"/Engine/Bin/Нема.bin\");\n");
+	const SCookResult broken = Cook(MakeService({}), output);
+	EXPECT_FALSE(broken.bSucceeded);
+	ASSERT_EQ(broken.Problems.size(), 1u) << DescribeProblems(broken.Problems).CStr();
+	EXPECT_EQ(broken.Problems[0].Code, kRef008);
+	EXPECT_EQ(broken.Problems[0].Subject, "/Engine");
+	EXPECT_EQ(broken.Problems[0].File, "Core/Source/Рушій.h");
+	test::rules::WriteFile(source, "FRT_ASSET(\"/Engine/Bin/Шум.bin\");\n");
+	const SCookResult fine = Cook(MakeService({}), output);
+	EXPECT_TRUE(fine.bSucceeded) << DescribeProblems(fine.Problems).CStr();
 }

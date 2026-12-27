@@ -37,6 +37,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/Lifecycle.h"
@@ -477,6 +478,30 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	{
 		options.Paths = paths;
 	}
+	assets::CodeScan_D code = ScanRunCode(run);
+	options.CodeUses =
+		std::make_shared<const std::vector<assets::CodeUse_D>>(assets::ResolveCodeUses(code, run.View()));
+	// A staged source file is limited to like an asset, by its absolute path (ValidateCode.cpp).
+	std::vector<std::filesystem::path> stagedCode;
+	for (const FString& file : stagedOutside)
+	{
+		const std::filesystem::path path = platform::NormalizePath(file.ToPath());
+		if (assets::IsCodeFileName(FString::FromPath(path.filename())))
+		{
+			options.Paths->push_back(FString::FromPath(path, EPathStyle::Generic));
+			stagedCode.push_back(path);
+		}
+	}
+	// One that cannot be read, or a folder, is the matter of the whole mount and of a commit that has something of it.
+	if (bLimited && std::find(paths.begin(), paths.end(), Context.GetMountName()) == paths.end())
+	{
+		std::erase_if(code.Unread, [&stagedCode] (const FString& Unread)
+		{
+			return std::none_of(
+				stagedCode.begin(), stagedCode.end(),
+				[&Unread] (const std::filesystem::path& Path) { return platform::IsAtOrBelow(Path, Unread.ToPath()); });
+		});
+	}
 	options.StagedRuleMounts = std::move(stagedRuleMounts);
 	options.StagedMigrationRoots = std::move(stagedMigrationRoots);
 	options.bQuick = bQuick;
@@ -490,6 +515,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	std::vector<SDiagnostic> problems;
 	assets::RunValidation(run.View(), options, problems);
 	CheckProjectLock(Context, bLimited, bStaged, stagedOutside, problems);
+	AddUnreadCode(Context, code, problems);
 	// A refusal of this run's plan (a file it does not write) is no registry problem: shown once, with the rest.
 	for (const SDiagnostic& plan : report.Problems)
 	{

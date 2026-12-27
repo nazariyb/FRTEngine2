@@ -3368,6 +3368,49 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
 <!-- M11, B: end -->
 
 <!-- M11, N: the source scanner, `REF008`, `REF010`, the rewriter of references. The row of `scan-code` goes after `fix`'s in the verb table, and in the table of `--json`'s lines -->
+**What the source code names.** Game code names an asset with `FRT_ASSET` (`Assets/AssetRefConst.h`), and no registry
+edge says so: the source scanner (`Assets/Meta/CodeUseScan.h`, dev builds only) reads the C++ files of the project's
+`Source/`, or of the engine's `Core/Source/` for the engine (`--engine`; the editor's table has both when it may write the
+engine's metas). It reads tokens, not C++: a use in a comment, a string or a raw string is none, one in an `#if 0` is one,
+and an argument that is no string literal (a named array, a macro's parameter) is not found. **Neither is a path in a plain
+string literal**: whoever deletes or renames an asset is told so. No link is followed, and a file in UTF-16 that has the
+macro in it counts as one that cannot be read. `Assets/Meta/CodeUses.h` says which asset a use leads to and what is wrong
+with it:
+
+- `REF008`: nothing. No asset has the GUID, or took one over that had it (whatever the path beside it leads to: at run time
+  a constant with a GUID resolves by it alone), or a path alone is no asset's and was none's;
+- `REF010`: an asset, by its path alone, also behind a GUID of zeros;
+- `REF006` (info): an asset, by a GUID that it took over or beside a path that is not its own any more.
+
+The messages have the GUID to write, or say why there is none yet: the asset has no `.meta`, two files have one GUID
+(`META003`), or it is a sub-asset or a row, which the macro cannot name by a GUID.
+
+In the editor `CodeUses_T` keeps the table (`CAssetStage::GetCodeUses`): the files are read on a worker, one again only
+when its size or time changed, one that is being written a little later, and nothing is cached on disk. `validate` and `fix`
+report the three codes; `validate --staged` those of the source files the commit holds and of the assets it changes. The
+cook stops on `REF008`, on `REF010` when `Cook.PathLookup` is false, and on a source file it cannot read, whatever
+`Validation:` says; everywhere else that list sets the severities.
+
+The fix-it of `REF010` and `REF006` (`AssetCommandKind_E::PinCodeUse`, `scan-code --fix`) writes the right GUID and path
+into the macro and no other byte of the file, while the file still has the content that the scan read; a read-only file is
+refused. It is no operation of the journal and has no undo here: undo it in your code editor. A use that no GUID can name
+(yet) stays as it is, and so does one of `REF008`: what that shall name only a person can say.
+
+| Verb | What it does |
+|---|---|
+| `scan-code [--fix] [--dry-run]` | every use of `FRT_ASSET` in the project's `Source/` (with `--engine`, in `Core/Source/`) with its place, its form and the asset it names, then the problems, with the severities that the rule files' `Validation:` gives them. `--fix` writes the right GUID and path into the uses of `REF010` and `REF006` and lists those it left, each with the reason; with `--dry-run` it only says so. It takes no writer lock, so it runs beside an open editor. Exit 1 for an error, a `REF008` unless the rules make it an info, a whole asset's use that could not be fixed and a file that could not be read; with `--ci` for any warning |
+
+| Verb | `--json` lines and fields |
+|---|---|
+| `scan-code` | with `--fix`, one `{"kind":"left"}` per use left (`file`, `line`, `column`, `why`) and one `{"kind":"fix"}` per use written (`file`, `line`, `column`: where it was; `guid`, `path`: what it says now; `dryRun`), then one `{"kind":"use"}` per use (`file`, `line`, `column`, `form`: `guid` or `path`, `guid`, `path`: as written; `asset`: the mount path of what it names, else ""; `code`), one `{"kind":"problem"}` per problem (as `validate`'s; `field` is the whole place), `{"kind":"summary"}` (`verb`, `files`, `uses`, `dead`, `pathOnly`, `stale`, `fixed`, `refused`, `unread`, `dryRun`, `clean`) |
+
+**The one rewriter of references** is `RewriteReferences` (`Assets/Meta/ReferenceRewriter.h`). Whatever changes a reference
+in a YAML asset or a meta uses it: the dedupe's new GUIDs (in a document's `$asset` and a meta's `SubAssets.Remap`), the
+hints that `migrate` refreshes, and every command on references. It works on the document's tree, without the types: a map
+with `$asset`, and its `sub`, `row`, `id` and `path`. A change is of one reference (this GUID with this sub-asset or row
+becomes that) or of every reference to an asset; a reference is changed once, so two assets can change places; a hint is
+refreshed where there is one and never added; a `$note` is not looked into. It names what it had to leave: a malformed
+reference to the asset, a new target that no reference can say, or a hint that is no text.
 <!-- M11, N: end -->
 
 <!-- M11, Y: the status table, `$Vcs` and `vcs:` -->
