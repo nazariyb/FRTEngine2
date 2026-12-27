@@ -341,7 +341,8 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 			return IsRename(Command, View)
 				? FString::Format("Rename {} to {}", first, GetLeaf(items.front().To))
 				: FString::Format("Move {}", CountItems(View, items));
-		case AssetCommandKind_E::Duplicate: return FString::Format("Duplicate {}", first);
+		case AssetCommandKind_E::Duplicate:
+			return FString::Format("Duplicate {}", items.size() == 1u ? first : CountItems(View, items));
 		case AssetCommandKind_E::ReplaceReferences: return FString::Format("Replace references to {}", first);
 		case AssetCommandKind_E::Consolidate: return FString::Format("Replace {}", JoinNames(View, items));
 		case AssetCommandKind_E::ExtractMaterials:
@@ -525,10 +526,22 @@ void MakeDuplicateDialog (
 	const CRegistryView& View,
 	EditorDialog_D& Dialog)
 {
-	const AssetCommandItem_D& item = Command.Items.front();
-	Dialog.Name = DialogName_D { FString::Format("Duplicate {} as", item.From), FString(GetLeaf(item.To)), {} };
-	Dialog.Text = FString::Format(
-		"{}. References between them will point at the copies.", Count(CountFilesUnder(View, item.From), "file"));
+	uint32 files = 0u;
+	for (const AssetCommandItem_D& item : Command.Items)
+	{
+		files += IsFolder(View, item) ? CountFilesUnder(View, item.From) : 1u;
+	}
+	Dialog.Text = FString::Format("{}. References between them will point at the copies.", Count(files, "file"));
+	if (Command.Items.size() == 1u)
+	{
+		const AssetCommandItem_D& item = Command.Items.front();
+		Dialog.Name = DialogName_D { FString::Format("Duplicate {} as", item.From), FString(GetLeaf(item.To)), {} };
+	}
+	else
+	{
+		Dialog.Text =
+			FString::Format("Copy {}, each under the next free name: {}", JoinNames(View, Command.Items), Dialog.Text);
+	}
 	if (!Plan.Choices.empty())
 	{
 		DialogList_D renamed;
@@ -759,7 +772,8 @@ bool AsksSomething (const SAssetCommand& Command, const AssetCommandPlan_D& Plan
 		case AssetCommandKind_E::ExtractMaterials:
 		case AssetCommandKind_E::ConfirmRename:
 		case AssetCommandKind_E::ImportCsv: return true;
-		case AssetCommandKind_E::Duplicate: return Command.Items.size() == 1u && IsFolder(View, Command.Items.front());
+		case AssetCommandKind_E::Duplicate:
+			return std::ranges::any_of(Command.Items, [&] (const auto& Item) { return IsFolder(View, Item); });
 		case AssetCommandKind_E::Import:
 			return std::ranges::any_of(Plan.Choices, [&] (const PlanChoice_D& Choice)
 			{

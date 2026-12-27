@@ -1063,6 +1063,26 @@ TEST(CommandDialogsTest, AFolderIsCopiedUnderANameThatIsFree)
 	EXPECT_EQ(world.Requested.back(), world.Submitted[0]) << "it was planned under that name";
 }
 
+TEST(CommandDialogsTest, SeveralFoldersAreCopiedAfterAQuestionToo)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand copy = world.Make(Duplicate, { kBrick });
+	EXPECT_FALSE(AsksSomething(copy, {}, world.View())) << "a file is copied at once";
+	copy.Items.push_back({ {}, "/Project/Images", {} });
+	copy.Items.push_back({ {}, "/Project/Data", {} });
+	ASSERT_TRUE(AsksSomething(copy, {}, world.View()));
+	const EditorDialog_D dialog = world.Show(copy, {});
+	EXPECT_EQ(dialog.Title, "Duplicate 2 folders and 1 asset");
+	EXPECT_EQ(
+		dialog.Text,
+		"Copy Цегла.png, Images, Data, each under the next free name: 9 files. References between them will point at the "
+		"copies.");
+	EXPECT_FALSE(dialog.Name);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Duplicate", "Cancel" }));
+	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 0u), copy);
+}
+
 TEST(CommandDialogsTest, TheCopyOfAFolderStandsBesideItWhateverWasTyped)
 {
 	FRT_TEST_MEMORY_POOL();
