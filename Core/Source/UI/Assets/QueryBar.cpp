@@ -11,6 +11,7 @@
 #include "Reflect/TypeRegistry.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
+#include "Unicode/Ascii.h"
 
 #if !defined(FRT_HEADLESS)
 #include "imgui_internal.h"
@@ -38,11 +39,21 @@ constexpr bool IsSpace (char Ch) noexcept
 	return At;
 }
 
+// Whether Word, which is ASCII, stands at At in either case. By its bytes and through no view of a part: At plus the word's
+// length may be inside a letter.
+[[nodiscard]] bool StandsAt (FStringView Text, uint32 At, FStringView Word) noexcept
+{
+	return At <= Text.Len() && Word.Len() <= Text.Len() - At
+		&& std::equal(
+			Word.begin(), Word.end(), Text.begin() + At,
+			[] (char A, char B) { return ascii::ToLower(A) == ascii::ToLower(B); });
+}
+
 // A word that stands alone: "or", "in", "desc".
 [[nodiscard]] bool IsWordAt (FStringView Text, uint32 At, FStringView Word) noexcept
 {
 	const uint32 end = At + Word.Len();
-	return end <= Text.Len() && Text.Mid(At, Word.Len()).Equals<ESearchCase::IgnoreCaseAscii>(Word)
+	return StandsAt(Text, At, Word)
 		&& (end == Text.Len() || IsSpace(Text[end]) || Text[end] == '(' || Text[end] == ')');
 }
 
@@ -124,7 +135,7 @@ constexpr bool IsSpace (char Ch) noexcept
 			return SkipGroup(Text, list);
 		}
 	}
-	if (Text.Mid(start, 6u).Equals<ESearchCase::IgnoreCaseAscii>("order:"))
+	if (StandsAt(Text, start, "order:"))
 	{
 		return IsWordAt(Text, next, "asc") ? next + 3u : IsWordAt(Text, next, "desc") ? next + 4u : At;
 	}

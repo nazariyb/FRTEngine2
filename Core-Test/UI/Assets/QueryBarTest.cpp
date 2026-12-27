@@ -1,6 +1,7 @@
 // The field for a query (UI/Assets/QueryBar.h), without a device. Invariants:
 // - the parts of a text that parses are found where they stand, and one that does not has none;
 // - what is taken out or added leaves a text that parses, and a term that is added narrows every alternative;
+// - no word is looked for inside a letter;
 // - Esc clears the text first and leaves the field second; in a picker it is not the field's, and Up and Down go to the lines
 //   while the text keeps the keyboard;
 // - a text that is set from outside replaces the one that is being typed.
@@ -97,6 +98,20 @@ TEST(QueryBarTest, WhatIsTakenOutOrAddedLeavesAQuery)
 	EXPECT_EQ(ui::AddQueryTerm("a or b", "type:Model"), "(a or b) type:Model") << "it narrows both";
 	EXPECT_EQ(ui::AddQueryTerm("(a or b) c", "type:Model"), "(a or b) c type:Model");
 	EXPECT_EQ(ui::AddQueryTerm("order:Width", "type:Model"), "order:Width type:Model") << "no \"or\" in it";
+}
+
+TEST(QueryBarTest, AWordInAnyLettersIsATerm)
+{
+	// "or", "in" and "order:" are looked for where the second byte of a letter may stand.
+	for (const char* const text :
+		{ "aдерево", "x aд", "Mode aд", "ціна5", "зріз aдерево -label:іржа", "a oд", "a iн (б)" })
+	{
+		EXPECT_FALSE(ui::FindQueryChips(text).empty()) << text;
+		EXPECT_EQ(ui::AddQueryTerm(text, "type:Model"), FString::Format("{} type:Model", text));
+	}
+	EXPECT_EQ(PartsOf("x aд"), (Names_T { "x", "aд" }));
+	EXPECT_EQ(PartsOf("aдерево OR Їжак"), (Names_T { "aдерево", "Їжак" }));
+	EXPECT_EQ(ui::RemoveQueryChip("x aд", ui::FindQueryChips("x aд")[0]), "aд");
 }
 
 TEST(QueryBarTest, EscClearsTheTextAndThenLeavesTheField)
