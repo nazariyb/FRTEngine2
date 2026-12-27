@@ -6,7 +6,8 @@
 // - in a scripted run the dialog is drawn once and takes the answer that was given for it, as data: the ticks, then the
 //   button; without an answer, or with one that it does not know, its last button;
 // - a name, a menu and a tick are heard of as the ticks of the list are; Esc closes what is open over the dialog first;
-// - a dialog that is taken away answers nothing, and the next one begins as any other.
+// - a dialog that is taken away answers nothing, and the next one begins as any other;
+// - whatever the names and lists in it, its fields and buttons stand inside the window.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
@@ -275,6 +276,36 @@ TEST(DialogQueueTest, ALongLineIsCutAndItsOptionsStandBelowEachOther)
 	ASSERT_NE(list, nullptr);
 	EXPECT_LT(list->ContentSize.y, height);
 	EXPECT_EQ(GetListScroll(), 0.0f);
+}
+
+TEST(DialogQueueTest, ALongNameLeavesTheFieldsInsideTheDialog)
+{
+	DialogWorld_T world;
+	const FString name = FString::Repeat("Довга_назва", 8u);
+	EditorDialog_D dialog = MakeDialog(FString::Format("Замінити {}", name));
+	dialog.Name = editor::DialogName_D { FString::Format("Дублювати /Project/{} як", name), "Лук", {} };
+	dialog.Pick = editor::DialogPick_D { FString::Format("Замінити {} на", name), false };
+	dialog.Pick->bAbove = true;
+	dialog.Pick->Picked = { assets::SGuid::NewRandom(), 0u };
+	dialog.Pick->PickedText = name;
+	dialog.Text = "у 3 файлах:";
+	world.Ask(dialog);
+	world.Run(4u);
+	const ImGuiWindow& window = GetDialogWindow();
+	EXPECT_LE(window.ContentSize.x, window.WorkRect.GetWidth() + 0.5f) << "nothing is out of reach";
+	EXPECT_LT(ImGui::CalcTextSize(window.Name, nullptr, true).x, window.Size.x);
+	world.Press(ImGuiKey_Escape);
+
+	// Without a sentence what comes next has a line of its own too.
+	dialog.Text = FString();
+	world.Ask(dialog);
+	world.Run(4u);
+	const float height = GetDialogWindow().ContentSize.y;
+	world.Press(ImGuiKey_Escape);
+	dialog.Notes.emplace_back("Два");
+	world.Ask(dialog);
+	world.Run(4u);
+	EXPECT_GT(GetDialogWindow().ContentSize.y, height + ImGui::GetTextLineHeight());
 }
 
 TEST(DialogQueueTest, ANameIsTypedAndEnterInItPressesTheFirstButton)

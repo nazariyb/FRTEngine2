@@ -455,13 +455,21 @@ void DrawTable (const DialogTable_D& Table)
 
 // ---------------- The single fields ----------------
 
+// What stands before a field on its line, which leaves kFieldWidth for the field.
+void DrawBeforeField (FStringView Text)
+{
+	ImGui::AlignTextToFramePadding();
+	ui::DrawTextCut(
+		unicode::ToDisplayText(Text),
+		ImGui::GetContentRegionAvail().x - kFieldWidth * ImGui::GetFontSize() - ImGui::GetStyle().ItemSpacing.x);
+	ImGui::SameLine();
+}
+
 // 1: the text was changed, 2: Enter was pressed in it; or both.
 uint32 DrawName (DialogName_D& Name)
 {
-	ImGui::AlignTextToFramePadding();
-	ui::TextUnformatted(unicode::ToDisplayText(Name.Before));
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(std::max(kFieldWidth * ImGui::GetFontSize(), ImGui::GetContentRegionAvail().x));
+	DrawBeforeField(Name.Before);
+	ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
 	const bool bChanged = ui::InputText("##name", Name.Value, ImGuiInputTextFlags_AutoSelectAll);
 	const bool bEnter = ImGui::IsItemDeactivated()
 		&& (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
@@ -635,20 +643,25 @@ bool DialogQueue_T::DrawPick (DialogPick_D& Pick, const ui::AssetPickerHost_H& P
 		{
 			Picker.Open({ Pick.Request, {}, {}, false, false });
 		}
+		ImGui::SameLine();
 	}
 	else
 	{
-		ImGui::AlignTextToFramePadding();
-		ui::TextUnformatted(unicode::ToDisplayText(Pick.Before));
+		DrawBeforeField(Pick.Before);
 	}
-	ImGui::SameLine();
 	const FString what = assets::DescribePicked(Pick.Request);
 	const FString label = Pick.Picked.IsValid()
 		? unicode::ToDisplayText(Pick.PickedText)
 		: FString::Format("pick {} {}", FStringView("aeioAEIO").Contains(what[0u]) ? "an" : "a", what);
-	if (ImGui::Button(FString::Format("{}###picked", label).CStr()))
+	const float room = ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().FramePadding.x;
+	const FString shown = ui::CutText(label, room, 1u).front();
+	if (ImGui::Button(FString::Format("{}###picked", shown).CStr()))
 	{
 		Picker.Open({ Pick.Request, {}, {}, false, false });
+	}
+	if (shown != label && ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("%s", label.CStr());
 	}
 	if (const std::optional<ui::PickedAsset_D> picked = Picker.Draw(PickerHost))
 	{
@@ -685,12 +698,18 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	const float width = std::min(ui::kDialogWidth * ImGui::GetFontSize(), ui::kMaxDialogShare * viewport.WorkSize.x);
 	ImGui::SetNextWindowPos(viewport.GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
 	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, ui::kMaxDialogShare * viewport.WorkSize.y));
-	const FString name = unicode::ToDisplayText(dialog.Title) + kPopupId;
+	const FString title = unicode::ToDisplayText(dialog.Title);
+	const FString shownTitle = ui::CutText(title, width - 2.0f * ImGui::GetStyle().FramePadding.x, 1u).front();
+	const FString name = shownTitle + kPopupId;
 	if (!ImGui::BeginPopupModal(
 		name.CStr(), nullptr,
 		ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings))
 	{
 		return none;
+	}
+	if (shownTitle != title && ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("%s", title.CStr());
 	}
 	// Esc is the field's first that is being edited, and the one's that is open over the dialog.
 	const bool bEscapes =
@@ -706,10 +725,11 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	{
 		bChanged = DrawPick(*dialog.Pick, PickerHost) || bChanged;
 		// One sentence, if there is room for it.
-		ImGui::SameLine();
-		if (ImGui::CalcTextSize(unicode::ToDisplayText(dialog.Text).CStr()).x > ImGui::GetContentRegionAvail().x)
+		const float start = ImGui::GetCurrentWindowRead()->DC.CursorPosPrevLine.x + ImGui::GetStyle().ItemSpacing.x;
+		const float end = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+		if (!dialog.Text.IsEmpty() && start + ImGui::CalcTextSize(unicode::ToDisplayText(dialog.Text).CStr()).x <= end)
 		{
-			ImGui::NewLine();
+			ImGui::SameLine();
 		}
 	}
 	if (!dialog.Text.IsEmpty())
