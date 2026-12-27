@@ -1271,4 +1271,59 @@ TEST(AssetBrowserTest, AFolderThatIsLetGoOverItselfStays)
 	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
 	EXPECT_EQ(world.Commands.size(), 1u);
 }
+
+TEST(AssetBrowserTest, WhatIsScrolledOutOfItsPaneTakesNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	for (uint32 i = 0u; i < 200u; ++i)
+	{
+		delta.FolderUpserts.push_back({ .MountPath = FString::Format("/Project/Many/F_{:03}", i) });
+	}
+	world.Store.Commit(std::move(delta));
+	world.GoTo("/Project/Many");
+	world.ClickOn(world.RowAt("/Project/Many"));
+	world.Press(ImGuiKey_RightArrow);
+	world.Run(30u);
+	for (const float size : { 3.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f })
+	{
+		world.State.TileSize = size;
+		for (const float x : { 60.0f, 700.0f })
+		{
+			world.MoveTo(ImVec2(x, 500.0f));
+			ImGui::GetIO().AddMouseWheelEvent(0.0f, -2.3f);
+			world.Run(5u);
+		}
+		uint32 found = 0u;
+		for (const float x : { 60.0f, 300.0f, 500.0f, 700.0f, 900.0f })
+		{
+			const auto isOverOne = [&] (float Y)
+			{
+				const std::optional<FString> folder = world.Browser.FindDropFolder(ImVec2(x, Y));
+				return folder && folder->View().Contains("/F_");
+			};
+			// In the lines above and below both panes.
+			for (const float y : { 12.0f, 20.0f, 27.0f, 826.0f, 832.0f, 838.0f })
+			{
+				EXPECT_FALSE(isOverOne(y)) << size << ": " << x << ", " << y;
+			}
+			for (float y = 60.0f; y < 800.0f; y += 10.0f)
+			{
+				found += isOverOne(y) ? 1u : 0u;
+			}
+		}
+		EXPECT_GT(found, 100u) << size;
+		if (size < ui::kMinTileSize)
+		{
+			// The rows go through behind the headers.
+			uint32 header = 0u;
+			for (float y = 36.0f; y < 70.0f; y += 1.0f)
+			{
+				header += world.Browser.FindDropFolder(ImVec2(700.0f, y)) == FString("/Project/Many") ? 1u : 0u;
+			}
+			EXPECT_GE(header, 15u);
+		}
+	}
+}
 #endif

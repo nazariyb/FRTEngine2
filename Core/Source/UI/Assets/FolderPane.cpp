@@ -179,7 +179,12 @@ void FolderPane_T::DrawRow (const FolderPaneHost_H& Host, uint32 Place, FolderPa
 	ImGui::PopStyleColor();
 	const ImVec2 min = ImGui::GetItemRectMin();
 	const ImVec2 max = ImGui::GetItemRectMax();
-	Rows.push_back({ folder.Path, ImVec4(min.x, min.y, max.x, max.y) });
+	ImRect seen(min, max);
+	seen.ClipWithFull(ImGui::GetCurrentWindow()->InnerRect);
+	if (seen.GetWidth() > 0.0f && seen.GetHeight() > 0.0f)
+	{
+		Rows.push_back({ folder.Path, seen.ToVec4() });
+	}
 	const bool bMovedHere = ImGui::GetCurrentContext()->NavJustMovedToId == ImGui::GetItemID();
 	if (bPressed || (bMovedHere && bPaneFocused))
 	{

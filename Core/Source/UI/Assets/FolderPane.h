@@ -66,7 +66,7 @@ public:
 	[[nodiscard]] bool IsPaneFocused () const noexcept { return bPaneFocused; }
 	// Whose row was drawn at that point of the screen in the last frame; null: none.
 	[[nodiscard]] const FString* FindFolderAt (ImVec2 Point) const noexcept;
-	// Where the row of Folder was drawn: its upper left and its lower right corner. nullopt: it was not.
+	// Where the row of Folder was seen: its upper left and its lower right corner. nullopt: it was not.
 	[[nodiscard]] std::optional<ImVec4> FindRow (FStringView Folder) const noexcept;
 
 private:

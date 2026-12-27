@@ -494,7 +494,14 @@ void AssetPane_T::FinishItem (const AssetPaneHost_H& Host, uint32 Place, AssetPa
 	const assets::AssetTile_D& tile = GetTile(Host, Place);
 	const ImVec2 min = ImGui::GetItemRectMin();
 	const ImVec2 max = ImGui::GetItemRectMax();
-	Drawn.push_back({ tile.Entry, ImVec4(min.x, min.y, max.x, max.y) });
+	// What the pane cuts off is not there for the mouse either; in the list that is also what is behind its headers.
+	const ImGuiTable* const table = ImGui::GetCurrentTable();
+	ImRect seen(min, max);
+	seen.ClipWithFull(table != nullptr ? table->BgClipRect : ImGui::GetCurrentWindow()->InnerRect);
+	if (seen.GetWidth() > 0.0f && seen.GetHeight() > 0.0f)
+	{
+		Drawn.push_back({ tile.Entry, seen.ToVec4() });
+	}
 	if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
 	{
 		bOpenMenu = true;

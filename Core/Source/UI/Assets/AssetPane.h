@@ -112,7 +112,7 @@ public:
 	[[nodiscard]] assets::SelectionEntry_D FindNeighbour (std::span<const assets::SelectionEntry_D> Gone);
 	// The folder whose tile or row was drawn at that point of the screen; null: none.
 	[[nodiscard]] const FString* FindFolderAt (ImVec2 Point) const noexcept;
-	// Where Entry was drawn: its upper left and its lower right corner. nullopt: it was not.
+	// Where Entry was seen: its upper left and its lower right corner. nullopt: it was not.
 	[[nodiscard]] std::optional<ImVec4> FindItem (const assets::SelectionEntry_D& Entry) const noexcept;
 
 	// The slow reads of its rows are dropped (CDataView::CancelReads).
