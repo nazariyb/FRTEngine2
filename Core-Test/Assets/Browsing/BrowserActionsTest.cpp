@@ -1,0 +1,480 @@
+// What the Content Browser's menus, keys and drags do (Assets/Browsing/BrowserActions.h). Invariants:
+// - an action that is not one for what is selected is not shown, and one that is refused says why;
+// - a mount, a part of a file, a row, what is read-only and what a command is at work on are changed by nothing;
+// - a name is refused with its reason, and a rename changes nothing but the name;
+// - what a drag says is what its command does, and none leaves its owner root or goes into itself;
+// - a copied C++ reference is read back by the scan of the source code as what it names.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <filesystem>
+
+#include "TestCommon.h"
+
+#include "Assets/Browsing/BrowsingTestWorld.h"
+
+#include "Assets/AssetTypes.h"
+#include "Assets/Browsing/BrowserActions.h"
+#include "Assets/Browsing/PickerQuery.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/CodeUseScan.h"
+#include "Reflect/DataTree.h"
+
+#if FRT_WITH_DEV_TOOLS
+using namespace frt;
+using namespace frt::assets;
+using test::browsing::BrowsingWorld_T;
+
+
+namespace
+{
+struct ActionsWorld_T : BrowsingWorld_T
+{
+	ActionsWorld_T ()
+	{
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, "/Engine/White.png");
+		AddTable(
+			delta, "/Project/Data/Prices.csv", test::CScopedTestTypes::Find<test::browsing::AmmoRow_D>(), { "Nut" });
+		Store.Commit(std::move(delta));
+	}
+
+	[[nodiscard]] BrowserFacts_H Facts () const
+	{
+		BrowserFacts_H facts { View() };
+		facts.FindOwnerRoot = [this] (MountId Mount) -> std::optional<uint32>
+		{
+			return Mount == EngineMountId && !bOwnsEngine ? std::nullopt : std::optional<uint32>(Mount);
+		};
+		facts.IsTouched = [this] (const SAssetId& Asset, FStringView MountPath)
+		{
+			return (Asset.IsValid() && Asset == Touched) || (!TouchedPath.IsEmpty() && MountPath == TouchedPath);
+		};
+		facts.HasBuild = [] (const SAssetId&) { return true; };
+		facts.FindBuild = [this] (const SAssetId&) { return AssetBuild_D { Build }; };
+		facts.IsInspectable = [this] (SRecordId Record)
+		{
+			SAssetData data;
+			return View().GetRecord(Record, data) && data.MountPath.View().EndsWith(".frt");
+		};
+		return facts;
+	}
+
+	[[nodiscard]] SelectionEntry_D At (FStringView Path) const
+	{
+		return View().FindFolder(Path) ? SelectionEntry_D { {}, FString(Path) } : EntryOf(Path);
+	}
+
+	[[nodiscard]] BrowserTargets_D Select (std::initializer_list<const char*> Paths) const
+	{
+		std::vector<SelectionEntry_D> entries;
+		for (const char* const path : Paths)
+		{
+			entries.push_back(At(path));
+		}
+		return MakeBrowserTargets(Facts(), entries);
+	}
+
+	// "-": it is not shown; empty: it can run; else why not.
+	[[nodiscard]] FString Judge (std::initializer_list<const char*> Paths, BrowserAction_E Action) const
+	{
+		const BrowserVerdict_D verdict = JudgeBrowserAction(Facts(), Select(Paths), Action);
+		return verdict.bShown ? verdict.Refusal : FString("-");
+	}
+
+	[[nodiscard]] std::optional<SAssetCommand> Make (
+		std::initializer_list<const char*> Paths,
+		BrowserAction_E Action) const
+	{
+		return MakeBrowserCommand(Facts(), Select(Paths), Action);
+	}
+
+	// What a drop says: the text, or "no: " and the refusal.
+	[[nodiscard]] FString Drop (std::initializer_list<const char*> Paths, FStringView Folder, bool bDuplicate = false)
+	{
+		std::vector<SelectionEntry_D> entries;
+		for (const char* const path : Paths)
+		{
+			entries.push_back(At(path));
+		}
+		BrowserDrop_D drop = JudgeBrowserDrop(Facts(), entries, Folder, bDuplicate);
+		EXPECT_NE(drop.Command.has_value(), !drop.Refusal.IsEmpty());
+		Dropped = std::move(drop.Command);
+		return drop.Refusal.IsEmpty() ? drop.Text : FString::Format("no: {}", drop.Refusal);
+	}
+
+	bool bOwnsEngine = false;
+	SAssetId Touched;
+	FString TouchedPath;
+	EBuildStatus Build = EBuildStatus::Ok;
+	std::optional<SAssetCommand> Dropped;
+};
+
+
+constexpr const char* kTexture = "/Project/Images/Rock2.png";
+constexpr const char* kModel = "/Project/Models/Crate.gltf";
+constexpr const char* kSkin = "/Project/Models/Crate.gltf#material:Skin";
+constexpr const char* kTable = "/Project/Data/Weapons.frt";
+constexpr const char* kRow = "/Project/Data/Weapons.frt#Axe";
+constexpr const char* kCsv = "/Project/Data/Prices.csv";
+constexpr const char* kMaterial = "/Project/Models/Old/M_Rust.frt";
+constexpr const char* kFolder = "/Project/Models";
+constexpr const char* kEngineTexture = "/Engine/White.png";
+}
+
+
+TEST(BrowserActionsTest, WhatIsNotForASelectionIsNotShown)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	world.Build = EBuildStatus::Failed;
+	using enum BrowserAction_E;
+	const auto shown = [&] (std::initializer_list<const char*> Paths)
+	{
+		FString names;
+		for (uint32 i = 0u; i < static_cast<uint32>(Count); ++i)
+		{
+			const auto action = static_cast<BrowserAction_E>(i);
+			if (JudgeBrowserAction(world.Facts(), world.Select(Paths), action).bShown)
+			{
+				names.Append(names.IsEmpty() ? "" : " ").Append(enum_::ToString(action));
+			}
+		}
+		return names;
+	};
+	EXPECT_EQ(
+		shown({ kFolder }),
+		"Open Create Import NewFolder Rename Duplicate Delete OpenFolderRules ShowInExplorer ExpandAll RefreshReferences");
+	EXPECT_EQ(
+		shown({ kTexture }),
+		"Open Rename Duplicate Delete EditSource ShowInExplorer CopyReference CopyCppReference CopyCppPath FindReferences "
+		"ReplaceReferences RefreshReferences Rebuild RetryBuild RebuildEveryTime ExplainSettings");
+	EXPECT_EQ(
+		shown({ kModel }),
+		"Open Rename Duplicate Delete EditSource ShowInExplorer CopyReference CopyCppReference CopyCppPath FindReferences "
+		"ReplaceReferences RefreshReferences Rebuild RetryBuild RebuildEveryTime ExplainSettings ExtractMaterials "
+		"ConfirmRename");
+	EXPECT_EQ(
+		shown({ kCsv }),
+		"Open Rename Duplicate Delete EditSource ShowInExplorer CopyReference CopyCppReference CopyCppPath FindReferences "
+		"ReplaceReferences RefreshReferences Rebuild RetryBuild RebuildEveryTime ExplainSettings EditInSpreadsheet "
+		"ConfirmRename");
+	// Code cannot name a part of a file or a row.
+	EXPECT_EQ(
+		shown({ kSkin }),
+		"Open Rename Duplicate Delete EditSource ShowInExplorer CopyReference FindReferences ReplaceReferences Rebuild "
+		"RetryBuild ExplainSettings ExtractMaterials ConfirmRename");
+	EXPECT_EQ(
+		shown({ kRow }),
+		"Open Rename Duplicate Delete EditSource ShowInExplorer CopyReference FindReferences ReplaceReferences");
+	EXPECT_EQ(shown({ kTexture, kFolder }), "Open Rename Duplicate Delete EditSource ShowInExplorer RefreshReferences");
+	EXPECT_EQ(shown({}), "");
+	world.Build = EBuildStatus::Ok;
+	EXPECT_EQ(world.Judge({ kTexture }, RetryBuild), "-");
+}
+
+TEST(BrowserActionsTest, WhatIsRefusedSaysWhy)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	using enum BrowserAction_E;
+	for (const BrowserAction_E action : { Rename, Duplicate, Delete })
+	{
+		EXPECT_EQ(world.Judge({ "/Project" }, action), "a mount");
+		EXPECT_EQ(world.Judge({ kSkin }, action), "part of Crate.gltf");
+		EXPECT_EQ(world.Judge({ kRow }, action), "rows are edited in the file for now");
+		EXPECT_EQ(world.Judge({ kEngineTexture }, action), "/Engine is read-only");
+		EXPECT_EQ(world.Judge({ kTexture }, action), "");
+		EXPECT_EQ(world.Judge({ kFolder }, action), "");
+	}
+	EXPECT_EQ(world.Judge({ kTexture, kMaterial }, Rename), "one at a time");
+	EXPECT_EQ(world.Judge({ kTexture, kMaterial }, Delete), "");
+	// One among many is enough.
+	EXPECT_EQ(world.Judge({ kTexture, kEngineTexture }, Delete), "/Engine is read-only");
+	EXPECT_EQ(world.Judge({ "/Engine" }, NewFolder), "/Engine is read-only");
+	EXPECT_EQ(world.Judge({ "/Engine" }, ShowInExplorer), "");
+	// What the browser can show, and what waits for the import settings.
+	EXPECT_EQ(world.Judge({ kMaterial }, Open), "");
+	EXPECT_EQ(world.Judge({ kTable }, Open), "");
+	EXPECT_EQ(world.Judge({ kCsv }, Open), "");
+	EXPECT_EQ(world.Judge({ kFolder }, Open), "");
+	EXPECT_EQ(world.Judge({ kTexture }, Open), "its settings are in its .meta file for now");
+
+	world.Touched = world.IdOf(kTexture);
+	EXPECT_EQ(world.Judge({ kMaterial, kTexture }, Delete), "a command is at work on it");
+	EXPECT_EQ(world.Judge({ kTexture }, CopyReference), "");
+	EXPECT_FALSE(world.Make({ kTexture }, Delete));
+
+	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), ""), "choose a folder first");
+	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Project/Gone"), "choose a folder first");
+	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Engine"), "/Engine is read-only");
+	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Project/Models"), "");
+	world.bOwnsEngine = true;
+	EXPECT_EQ(world.Judge({ kEngineTexture }, Delete), "");
+	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Engine"), "");
+}
+
+TEST(BrowserActionsTest, EachActionMakesItsCommand)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	using enum BrowserAction_E;
+	const std::optional<SAssetCommand> erase = world.Make({ kTexture, kFolder }, Delete);
+	ASSERT_TRUE(erase);
+	EXPECT_EQ(erase->Kind, AssetCommandKind_E::Delete);
+	ASSERT_EQ(erase->Items.size(), 2u);
+	EXPECT_EQ(erase->Items[0].Asset, world.IdOf(kTexture));
+	EXPECT_TRUE(erase->Items[0].From.IsEmpty());
+	EXPECT_EQ(erase->Items[1].From, kFolder);
+	const std::optional<SAssetCommand> copy = world.Make({ kTexture }, Duplicate);
+	ASSERT_TRUE(copy);
+	EXPECT_EQ(copy->Kind, AssetCommandKind_E::Duplicate);
+	EXPECT_TRUE(copy->Items[0].To.IsEmpty());   // the next free name
+
+	// The file of a part, and the materials of a model.
+	const std::optional<SAssetCommand> edit = world.Make({ kSkin }, EditSource);
+	ASSERT_TRUE(edit);
+	EXPECT_EQ(edit->Items[0].Asset, world.IdOf(kModel));
+	for (const char* const path : { kModel, kSkin })
+	{
+		const std::optional<SAssetCommand> extract = world.Make({ path }, ExtractMaterials);
+		ASSERT_TRUE(extract);
+		EXPECT_EQ(extract->Kind, AssetCommandKind_E::ExtractMaterials);
+		ASSERT_EQ(extract->Items.size(), 1u);
+		EXPECT_EQ(extract->Items[0].Asset, world.IdOf(kSkin));
+	}
+	EXPECT_EQ(world.Make({ kModel }, ConfirmRename)->Items[0].Asset, world.IdOf(kModel));
+	EXPECT_EQ(world.Make({ kRow }, ReplaceReferences)->Items[0].Asset, world.IdOf(kRow));
+	EXPECT_EQ(world.Make({ kCsv }, EditInSpreadsheet)->Kind, AssetCommandKind_E::EditSource);
+
+	// A nonce that no build had, each time another.
+	const std::optional<SAssetCommand> first = world.Make({ kTexture, kMaterial }, RebuildEveryTime);
+	const std::optional<SAssetCommand> second = world.Make({ kTexture, kMaterial }, RebuildEveryTime);
+	ASSERT_TRUE(first && second);
+	EXPECT_EQ(first->Kind, AssetCommandKind_E::SetMeta);
+	EXPECT_EQ(first->Items.size(), 2u);
+	EXPECT_EQ(first->Edit.FieldPath, "RebuildNonce");
+	const std::optional<SGuid> nonce = SGuid::Parse(first->Edit.Value.GetRoot().GetText());
+	ASSERT_TRUE(nonce);
+	EXPECT_TRUE(nonce->IsValid());
+	EXPECT_NE(first->Edit.Value, second->Edit.Value);
+	EXPECT_FALSE(world.Make({ kTexture }, Open));
+	EXPECT_FALSE(world.Make({ kTexture }, Rename));
+}
+
+TEST(BrowserActionsTest, ANameIsRefusedWithItsReason)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	const auto refuse = [&] (const char* Name, const char* From = kTexture)
+	{
+		return RefuseBrowserName(
+			world.View(), GetMountPathParent(From), Name, From, world.View().FindFolder(From).has_value());
+	};
+	EXPECT_EQ(SplitBrowserName(kTexture, false), (BrowserName_D { "Rock2", ".png" }));
+	EXPECT_EQ(SplitBrowserName("/Project/A.b.frt", false), (BrowserName_D { "A.b", ".frt" }));
+	EXPECT_EQ(SplitBrowserName("/Project/A.b", true), (BrowserName_D { "A.b", "" }));
+	EXPECT_EQ(SplitBrowserName("/Project/Readme", false), (BrowserName_D { "Readme", "" }));
+	EXPECT_EQ(refuse("Rock2.png"), "");
+	EXPECT_EQ(refuse("Stone.png"), "");
+	EXPECT_EQ(refuse("ROCK2.png"), "");   // a file's case can change by itself
+	EXPECT_EQ(refuse("Rock10.png"), "there is a Rock10.png already");
+	EXPECT_EQ(refuse("rock10.PNG"), "there is a rock10.PNG already");
+	EXPECT_EQ(refuse(".png"), "it needs a name");
+	EXPECT_EQ(refuse("  .png"), "it needs a name");
+	EXPECT_EQ(refuse(" A.png"), "a space at an end is not seen");
+	EXPECT_EQ(refuse("A .png"), "a space at an end is not seen");
+	EXPECT_NE(refuse("a/b.png"), "");
+	EXPECT_NE(refuse("a:b.png"), "");
+	EXPECT_NE(refuse("con.png"), "");
+	EXPECT_NE(refuse(".a.png"), "");
+	const FString longName = FString::Format("{:x>180}.png", "");
+	EXPECT_EQ(refuse(longName.CStr()), "the path has 191 bytes, and at most 180 are portable");
+	EXPECT_EQ(refuse("Data", kFolder), "there is a Data already");
+	EXPECT_EQ(refuse("models", kFolder), "rename the folder to another name first, then to this one");
+	EXPECT_EQ(refuse("Models", kFolder), "");
+	EXPECT_EQ(
+		RefuseBrowserName(world.View(), "/Project/Models", "assets.yml", {}, false),
+		"that is the name of a folder's rules");
+	EXPECT_EQ(FindFreeName(world.View(), "/Project/Images", "Rock2", ".png"), "Rock2_1.png");
+	EXPECT_EQ(FindFreeName(world.View(), "/Project/Images", "M_New", ".frt"), "M_New.frt");
+	EXPECT_EQ(FindFreeName(world.View(), "/Project", "Models", ""), "Models_1");
+
+	const std::optional<SAssetCommand> rename = MakeRenameCommand(world.View(), world.At(kTexture), "Stone.png");
+	ASSERT_TRUE(rename);
+	EXPECT_EQ(rename->Kind, AssetCommandKind_E::Move);
+	EXPECT_EQ(rename->Items[0].Asset, world.IdOf(kTexture));
+	EXPECT_EQ(rename->Items[0].To, "/Project/Images/Stone.png");
+	EXPECT_EQ(MakeRenameCommand(world.View(), world.At(kFolder), "Things")->Items[0].To, "/Project/Things");
+	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At(kTexture), "Rock2.png"));   // the name that it has
+	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At(kTexture), "Rock10.png"));
+	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At("/Project"), "Game"));
+	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At(kSkin), "Skin2"));
+}
+
+TEST(BrowserActionsTest, ADragSaysWhatItsReleaseDoes)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	EXPECT_EQ(world.Drop({ kTexture }, "/Project/Models"), "Move Rock2.png to /Project/Models");
+	ASSERT_TRUE(world.Dropped);
+	EXPECT_EQ(world.Dropped->Kind, AssetCommandKind_E::Move);
+	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Models/Rock2.png");
+	EXPECT_EQ(world.Drop({ kTexture, kMaterial, kModel }, "/Project"), "Move 3 assets to /Project");
+	EXPECT_EQ(
+		world.Drop({ kTexture, "/Project/Data" }, "/Project/Models"), "Move 1 folder and 1 asset to /Project/Models");
+	EXPECT_EQ(world.Dropped->Items[1].From, "/Project/Data");
+	EXPECT_EQ(world.Dropped->Items[1].To, "/Project/Models/Data");
+	// What is there stays there and is not counted.
+	EXPECT_EQ(world.Drop({ kTexture, kModel }, "/Project/Models"), "Move Rock2.png to /Project/Models");
+	EXPECT_EQ(world.Dropped->Items.size(), 1u);
+	EXPECT_EQ(world.Drop({ kModel }, "/Project/Models"), "no: already here");
+	EXPECT_EQ(world.Drop({ kFolder }, "/Project/Models"), "no: a folder cannot go into itself");
+	EXPECT_EQ(world.Drop({ kFolder }, "/Project/Models/Old"), "no: a folder cannot go into itself");
+	EXPECT_EQ(world.Drop({ kTexture }, "/Engine"), "no: /Engine is read-only");
+	EXPECT_EQ(world.Drop({ kTexture }, ""), "no: choose a folder first");
+	EXPECT_EQ(world.Drop({ kRow }, "/Project"), "no: a row stays in its table");
+	EXPECT_EQ(world.Drop({ kSkin }, "/Project"), "no: part of Crate.gltf");
+	EXPECT_EQ(world.Drop({ "/Project" }, "/Project/Models"), "no: a mount");
+	EXPECT_EQ(world.Drop({ kEngineTexture }, "/Project"), "no: it cannot leave /Engine: duplicate it there (Ctrl)");
+
+	EXPECT_EQ(world.Drop({ kTexture }, "/Project/Models", true), "Duplicate Rock2.png to /Project/Models");
+	EXPECT_EQ(world.Dropped->Kind, AssetCommandKind_E::Duplicate);
+	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Models/Rock2.png");
+	EXPECT_EQ(world.Drop({ kModel }, "/Project/Models", true), "Duplicate Crate.gltf to /Project/Models");
+	EXPECT_TRUE(world.Dropped->Items[0].To.IsEmpty());   // the next free name
+}
+
+TEST(BrowserActionsTest, ADragBetweenOwnersIsACopyAndEqualNamesDoNotMeet)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	// Read-only content can be copied out of it.
+	EXPECT_EQ(world.Drop({ kEngineTexture }, "/Project", true), "Duplicate White.png to /Project");
+	world.bOwnsEngine = true;
+	EXPECT_EQ(world.Drop({ kTexture }, "/Engine"), "no: it cannot leave /Project: duplicate it there (Ctrl)");
+	EXPECT_EQ(world.Drop({ kTexture }, "/Engine", true), "Duplicate Rock2.png to /Engine");
+
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/Models/Rock2.png");
+	world.Store.Commit(std::move(delta));
+	EXPECT_EQ(world.Drop({ kTexture }, "/Project/Models"), "no: there is a Rock2.png in /Project/Models already");
+	EXPECT_EQ(world.Drop({ kTexture }, "/Project/Models", true), "Duplicate Rock2.png to /Project/Models");
+	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Models/Rock2_1.png");
+	EXPECT_EQ(
+		world.Drop({ kTexture, "/Project/Models/Rock2.png" }, "/Project"), "no: two of them are called Rock2.png");
+	EXPECT_EQ(
+		world.Drop({ kTexture, "/Project/Models/Rock2.png" }, "/Project", true), "Duplicate 2 assets to /Project");
+	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Rock2.png");
+	EXPECT_EQ(world.Dropped->Items[1].To, "/Project/Rock2_1.png");
+}
+
+TEST(BrowserActionsTest, FilesOfTheDiskAreToldApartByWhereTheyLie)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	const std::filesystem::path root = FString(u8"C:/Проєкт").ToPath();
+	const std::filesystem::path elsewhere = FString(u8"D:/Завантаження").ToPath();
+	const CMountTable mounts = CMountTable::ForPackage(root / "Engine", root / "Content");
+	const std::vector<std::filesystem::path> files = {
+		elsewhere / FString(u8"Камінь.png").ToPath(),
+		elsewhere / FString(u8"Камінь.png.meta").ToPath(),
+		elsewhere / FString(u8"Самотній.png.meta").ToPath(),
+		elsewhere / "Pack",
+		root / "Content" / "Images" / "Rock2.png",
+		root / "Content" / "Models",
+		root / "Content" / "Notes.txt",
+	};
+	const DroppedAssets_D dropped = SortDroppedFiles(world.View(), mounts, files);
+	EXPECT_EQ(dropped.Outside, (std::vector<std::filesystem::path> { files[0], files[2], files[3] }));
+	EXPECT_EQ(dropped.Inside, (std::vector<SelectionEntry_D> { world.At(kTexture), world.At(kFolder) }));
+	EXPECT_EQ(dropped.UnknownCount, 1u);
+
+	const SAssetCommand import = MakeImportCommand(dropped.Outside, "/Project/Images");
+	EXPECT_EQ(import.Kind, AssetCommandKind_E::Import);
+	ASSERT_EQ(import.Items.size(), 3u);
+	EXPECT_EQ(import.Items[0].From, FString::FromPath(files[0], EPathStyle::Generic));
+	EXPECT_EQ(import.Items[0].To, u8"/Project/Images/Камінь.png");
+	EXPECT_EQ(import.Items[2].To, "/Project/Images/Pack");
+}
+
+TEST(BrowserActionsTest, ACopiedCppReferenceIsReadBackAsItsAsset)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	constexpr const char* kPaths[] = { "/Project/M_Pinned.png", "/Project/A \"quoted\", (б).png" };
+	SRegistryDelta delta;
+	for (const char* const path : kPaths)
+	{
+		registry_test::AddTexture(delta, path);
+		delta.RecordUpserts.back().Guid = SGuid::NewRandom();   // as its .meta has it
+	}
+	world.Store.Commit(std::move(delta));
+	for (const char* const path : kPaths)
+	{
+		const SAssetId asset = world.IdOf(path);
+		const FString pinned = MakeCppReference(world.View(), asset, false);
+		const std::vector<CodeUse_D> uses = ScanCodeUses(FString::Format("Load({});\n", pinned));
+		ASSERT_EQ(uses.size(), 1u) << pinned.CStr();
+		EXPECT_EQ(uses[0].Form, CodeUseForm_E::GuidAndPath);
+		EXPECT_EQ(uses[0].Guid, asset.Guid);
+		EXPECT_EQ(uses[0].Path, path);
+		const FString plain = MakeCppReference(world.View(), asset, true);
+		const std::vector<CodeUse_D> plainUses = ScanCodeUses(FString::Format("Load({});\n", plain));
+		ASSERT_EQ(plainUses.size(), 1u) << plain.CStr();
+		EXPECT_EQ(plainUses[0].Form, CodeUseForm_E::PathOnly);
+		EXPECT_EQ(plainUses[0].Path, path);
+	}
+	// One that no .meta has given yet is another one tomorrow.
+	EXPECT_TRUE(MakeCppReference(world.View(), world.IdOf(kMaterial), false).IsEmpty());
+	EXPECT_TRUE(world.Judge({ kMaterial }, BrowserAction_E::CopyCppReference).View().Contains("has no .meta yet"));
+	EXPECT_EQ(world.Judge({ kPaths[0] }, BrowserAction_E::CopyCppReference), "");
+	EXPECT_EQ(
+		MakeCppReference(world.View(), world.IdOf(kMaterial), true), "FRT_ASSET(\"/Project/Models/Old/M_Rust.frt\")");
+	EXPECT_TRUE(MakeCppReference(world.View(), world.IdOf(kSkin), true).IsEmpty());
+	EXPECT_TRUE(MakeCppReference(world.View(), world.IdOf(kRow), false).IsEmpty());
+
+	const std::vector<SelectionEntry_D> entries = { world.At(kMaterial), world.At(kRow) };
+	const FString texts = MakeReferenceTexts(world.View(), entries);
+	const auto [first, second, bFound] = texts.View().SplitFirst('\n');
+	EXPECT_EQ(FindByReferenceText(world.View(), first), world.Find(kMaterial));
+	EXPECT_EQ(FindByReferenceText(world.View(), second), world.Find(kRow));
+}
+
+TEST(BrowserActionsTest, OnlyTypesThatAreThereCanBeCreated)
+{
+	FRT_TEST_MEMORY_POOL();
+	FString labels;
+	for (const CreateKind_D& kind : GetCreateKinds())
+	{
+		labels.Append(labels.IsEmpty() ? "" : ", ").Append(kind.Label);
+	}
+	EXPECT_EQ(labels, "Material, Data asset..., Data table..., Input action, Input action map");
+	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
+	EXPECT_EQ(GetCreateKinds()[0].DocumentType, GetTypeName(core.Material));
+	EXPECT_EQ(GetCreateKinds()[2].DocumentType, GetTypeName(core.DataTable));
+	EXPECT_EQ(GetCreateKinds()[3].DocumentType, GetTypeName(core.InputAction));
+	EXPECT_EQ(GetCreateKinds()[4].DocumentType, GetTypeName(core.InputActionMap));
+	const auto has = [] (bool bRow, FStringView Name)
+	{
+		const std::vector<FString> names = FindCreatableTypes(bRow);
+		return std::ranges::find(names, Name) != names.end();
+	};
+	EXPECT_FALSE(has(false, "BrowsingTest.Weapon"));
+	{
+		ActionsWorld_T world;
+		EXPECT_TRUE(has(false, "BrowsingTest.Weapon"));
+		EXPECT_TRUE(has(true, "BrowsingTest.AmmoRow"));
+		EXPECT_FALSE(has(true, "BrowsingTest.Weapon"));
+		EXPECT_FALSE(has(false, "BrowsingTest.AmmoRow"));
+		EXPECT_FALSE(has(false, "frt.InputAction"));   // it has an entry of its own
+	}
+	EXPECT_FALSE(has(false, "BrowsingTest.Weapon"));   // its module is gone
+
+	const SAssetCommand table = MakeCreateCommand("/Project/Data/T.frt", "frt.DataTable", "BrowsingTest.AmmoRow");
+	EXPECT_EQ(table.Kind, AssetCommandKind_E::Create);
+	EXPECT_EQ(table.Items[0].To, "/Project/Data/T.frt");
+	EXPECT_EQ(table.Options.DocumentType, "frt.DataTable");
+	EXPECT_EQ(table.Options.RowType, "BrowsingTest.AmmoRow");
+}
+#endif
