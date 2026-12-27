@@ -3414,6 +3414,41 @@ reference to the asset, a new target that no reference can say, or a hint that i
 <!-- M11, N: end -->
 
 <!-- M11, Y: the status table, `$Vcs` and `vcs:` -->
+### Version control status (`Assets/Vcs/VcsStatusTable.h`)
+
+The editor knows the state in version control of every file of every mount whose provider is not None: `clean`,
+`modified`, `added`, `deleted`, `untracked`, `conflicted`, `openedbyother`, `locked` (by somebody else) and `outofdate`.
+Git gives the first six; the last three are for a server that knows who works on what. `VcsStatusTable_T` keeps them
+(`CAssetStage::GetVcsStatusTable`), a state for the source and one for its meta.
+
+- **When it asks:** once when a mount's provider is found, then after a settled batch of the file watcher, when the
+  window gets the focus, and after a command of the editor wrote. It waits until the registry has looked at what changed,
+  so a new file is asked about too, and asks at most once per `[AssetsEditor] VcsSettleMs` (1500) and mount. A commit made
+  in a terminal changes no file of the content, so its letters go when you come back to the editor.
+- **What it asks:** one `StatusOf` per mount with all its files: sources, metas, rule files in the folders of the content,
+  and the files that went away lately (those alone can be `deleted`). The mount's own `Config/Assets.yml` lies outside of
+  the content and has no state here. The engine's files are asked of the engine's own repository, a submodule too.
+- **It never waits.** The question runs on a worker, and until the first answer nothing is known and nothing shown. An
+  answer that a newer request has overtaken is dropped and the question put again, but never two in a row. When the
+  provider refuses, one warning in the log says why, and what was known stays.
+- **`VCS003`**, one half of a pair tracked and the other not, comes from the same answer, so the Asset problems panel asks
+  no provider itself. `assets validate` has no table and asks once.
+
+**In a query** `$Vcs` is the state of the record's source file, a sub-asset's or a row's too, and `vcs:modified` and
+`-vcs:modified` are other spellings of `$Vcs=modified` and `$Vcs!=modified`. A file whose state is not known matches
+neither of the two. `$Vcs in (added, modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any
+system column. Where nothing is known - in `FRT.bat assets query`, which asks no version control, and in a mount without
+one - the term matches nothing, and a note says so. A runtime query and `query --cooked` refuse it with `COOK004`: a
+package has no version control. `vcs` is a reserved key, as `ref` and `label` are: a text cannot name a tag called so.
+
+Code gives the states beside the view: `CompileQuery(view, query, table->GetSnapshot(), compiled)`. The compiled query
+keeps the snapshot, so whoever shows its result compiles again when `UsesVcsStatus(compiled)` and
+`VcsStatusTable_T::GetRevision` moved.
+
+**The terms of a query text**, for whoever draws them (`Assets/Registry/AssetQuery.h`): `SAssetQuery::Parse` with a list
+fills it with one `QueryTermRange_D` per term, option and group, in the text's order: its bytes, the group it lies in and
+which `or` alternative of it. `CutQueryTerms` gives the text without some of them, together with an `or` or a group that
+has nothing left, and the others as they were written.
 <!-- M11, Y: end -->
 
 <!-- M11, W: the tile, the query bar, the asset picker, the reference cell, the dialogs -->

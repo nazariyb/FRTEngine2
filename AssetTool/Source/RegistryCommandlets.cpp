@@ -1336,6 +1336,13 @@ int32 RunQuery (CCommandletContext& Context)
 	{
 		Context.PrintError(FString::Format("note: {}", note.Message));
 	}
+	if (!assets::UsesVcsStatus(compiled) && std::any_of(columns.begin(), columns.end(), [] (const SQueryColumn& Column)
+		{
+			return Column.Key == assets::GetSystemColumnName(assets::ESystemColumn::Vcs);
+		}))
+	{
+		Context.PrintError("note: $Vcs is empty: only the editor asks for the status in version control");
+	}
 	std::vector<assets::SRecordId> records;
 	const uint32 matched = view.Run(compiled, records);
 	if (bRowColumns)

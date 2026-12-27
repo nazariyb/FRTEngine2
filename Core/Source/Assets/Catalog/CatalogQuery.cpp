@@ -156,6 +156,7 @@ struct SShippedAsset
 		case ESystemColumn::Referencers:
 		case ESystemColumn::Dependencies: return "reference graph";
 		case ESystemColumn::CookRule: return "rule files";
+		case ESystemColumn::Vcs: return "version control";
 		case ESystemColumn::Type:
 		case ESystemColumn::Name:
 		case ESystemColumn::Labels:

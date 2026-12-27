@@ -4,12 +4,14 @@
 #include <bit>
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/QueryValues.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -23,7 +25,7 @@ namespace
 {
 constexpr FStringLiteral SystemColumnNames[] = {
 	"$Type", "$Name", "$Path", "$Folder", "$Labels", "$Size", "$ImportStatus", "$Problems", "$Referencers",
-	"$Dependencies", "$CookRule", "$Chunk", "$PrimaryName",
+	"$Dependencies", "$CookRule", "$Chunk", "$PrimaryName", "$Vcs",
 };
 static_assert(std::size(SystemColumnNames) == SystemColumnCount);
 }
@@ -171,6 +173,8 @@ struct SQueryPlan
 	std::vector<SGraphSpec> Graph;
 	std::vector<FString> FoldedTypeNames;   // per TypeId, for $Type prefix / contains
 	SOrderSpec Order;
+	std::shared_ptr<const VcsSnapshot_D> Vcs;   // null: none was given
+	bool bUsesVcs = false;
 	uint32 Limit = 0u;
 	uint32 Offset = 0u;
 	FString Description;
@@ -226,6 +230,7 @@ public:
 		{
 			return false;
 		}
+		NoteUnknownVcs();
 		Plan.Limit = Query.LimitCount;
 		Plan.Offset = Query.OffsetCount;
 		if (Plan.Limit != 0u || Plan.Offset != 0u)
@@ -254,6 +259,8 @@ private:
 	SQueryPlan& Plan;
 	std::vector<SDiagnostic>& Notes;
 	SQueryError Error;
+	std::optional<uint32> VcsTerm;    // the column of the first term that needs a status in version control
+	std::optional<uint32> VcsOrder;   // and of an order: by it
 
 
 	// An id that leads to a record without being its own.
@@ -322,6 +329,40 @@ private:
 		note.Column = Column;
 		note.Message = std::move(Message);
 		Notes.push_back(std::move(note));
+	}
+
+	// A status that is asked for and not known matches nothing, and says so: there is no version control, or no answer yet.
+	void NoteUnknownVcs ()
+	{
+		if (!VcsTerm.has_value() && !VcsOrder.has_value())
+		{
+			return;
+		}
+		const uint32 column = VcsTerm.has_value() ? *VcsTerm : *VcsOrder;
+		const FStringView what =
+			VcsTerm.has_value() ? FStringView("$Vcs matches nothing") : FStringView("order:$Vcs orders nothing");
+		if (Plan.Vcs == nullptr)
+		{
+			Note(column, FString::Format("{}: only the editor asks for the status in version control", what));
+			return;
+		}
+		FString mounts;
+		for (const SMountRow& mount : *Tables.Mounts)
+		{
+			const std::vector<SFolderRange>& folders = Plan.Root.Folders;
+			const bool bInReach = folders.empty()
+				|| std::any_of(folders.begin(), folders.end(),
+					[&mount] (const SFolderRange& Folder) { return Folder.Mount == mount.Id; });
+			if (bInReach && !Plan.Vcs->IsKnown(mount.Id))
+			{
+				mounts += mounts.IsEmpty() ? "/" : ", /";
+				mounts += mount.Name;
+			}
+		}
+		if (!mounts.IsEmpty())
+		{
+			Note(column, FString::Format("{} in {}: no status in version control is known there", what, mounts));
+		}
 	}
 
 	// Depth: how many groups Query lies in.
@@ -510,6 +551,14 @@ private:
 			Describe.AppendFormat("where:{} {}", GetSystemColumnName(*column), GetOpName(test.Op));
 			AppendValues(Describe, test.Kind, test.Values);
 			test.bCheap = IsCheapColumn(*column);
+			if (*column == ESystemColumn::Vcs)
+			{
+				Plan.bUsesVcs = true;
+				if (test.Op != EOp::Missing)
+				{
+					VcsTerm = (std::min)(VcsTerm.value_or(Predicate.Column), Predicate.Column);
+				}
+			}
 			Out.SystemTests.push_back(std::move(test));
 			return true;
 		}
@@ -904,6 +953,11 @@ private:
 			}
 			spec.Kind = EOrderKind::System;
 			spec.Column = *column;
+			if (*column == ESystemColumn::Vcs)
+			{
+				Plan.bUsesVcs = true;
+				VcsOrder = Order.Column;
+			}
 			Plan.Description.AppendFormat(
 				" order:{} {}", GetSystemColumnName(*column), Order.bAscending ? "asc" : "desc");
 			return true;
@@ -1098,12 +1152,13 @@ struct SCell
 
 /**
  * Visit(const SCell&) for each value of a system column of a record (none when absent: $PrimaryName of an asset that is
- * not primary, $Labels without labels). Scratch holds composed text ($Path of a sub-entry).
+ * not primary, $Labels without labels, $Vcs where no status is known). Scratch holds composed text ($Path of a sub-entry).
  */
 template <typename TVisit>
 void ForEachSystemValue (
 	const SRegistryTables& Tables,
 	const SQueryPlan* Plan,
+	const VcsSnapshot_D* Vcs,
 	const SRowContext& Context,
 	ESystemColumn Column,
 	bool bFolded,
@@ -1200,6 +1255,16 @@ void ForEachSystemValue (
 			}
 			return;
 		}
+		case ESystemColumn::Vcs:
+			if (const VcsStatus_D* status = Vcs != nullptr
+				? Vcs->Find(Tables.Files.Mount[Context.File], Tables.Paths.Get(Tables.Files.Path[Context.File]))
+				: nullptr)
+			{
+				cell.Bits = static_cast<uint64>(status->State);
+				cell.Text = GetVcsStateName(status->State);
+				Visit(cell);
+			}
+			return;
 	}
 }
 
@@ -1246,7 +1311,7 @@ void ForEachSystemValue (
 	bool bPresent = false;
 	bool bAny = false;
 	const EOp op = GetPositiveOp(Test.Op);
-	ForEachSystemValue(Tables, &Plan, Context, Test.Column, true, Scratch, [&] (const SCell& Cell)
+	ForEachSystemValue(Tables, &Plan, Plan.Vcs.get(), Context, Test.Column, true, Scratch, [&] (const SCell& Cell)
 	{
 		bPresent = true;
 		if (!bAny && Test.Op != EOp::Exists && Test.Op != EOp::Missing)
@@ -2331,7 +2396,7 @@ private:
 			return;
 		}
 		bool bFirst = true;
-		ForEachSystemValue(Tables, &Plan, Context, column, true, Scratch, [&] (const SCell& Cell)
+		ForEachSystemValue(Tables, &Plan, Plan.Vcs.get(), Context, column, true, Scratch, [&] (const SCell& Cell)
 		{
 			if (!bFirst)
 			{
@@ -2343,6 +2408,7 @@ private:
 				case ESystemColumn::Type:
 				case ESystemColumn::ImportStatus:
 				case ESystemColumn::CookRule:
+				case ESystemColumn::Vcs:
 					// By name, so the order reads alphabetically in a result table.
 					Result.Class = OrderText;
 					Result.Text = column == ESystemColumn::Type ? Plan.FoldedTypeNames[Context.Type].View() : Cell.Text;
@@ -2376,7 +2442,7 @@ private:
 				FStringView raw;
 				FString scratch;
 				ForEachSystemValue(
-					Tables, &Plan, MakeContext(Tables, Result.Value), Plan.Order.Column, false, scratch,
+					Tables, &Plan, nullptr, MakeContext(Tables, Result.Value), Plan.Order.Column, false, scratch,
 					[&] (const SCell& Cell)
 				{
 					if (raw.IsEmpty())
@@ -2537,9 +2603,19 @@ private:
 
 bool CRegistryView::Compile (const SAssetQuery& Query, SCompiledQuery& Out, SDiagnostic* OutError) const
 {
-	const CRegistryView& View = *this;
+	return CompileQuery(*this, Query, nullptr, Out, OutError);
+}
+
+bool CompileQuery (
+	const CRegistryView& View,
+	const SAssetQuery& Query,
+	std::shared_ptr<const VcsSnapshot_D> Vcs,
+	SCompiledQuery& Out,
+	SDiagnostic* OutError)
+{
 	Out = SCompiledQuery {};
 	std::shared_ptr<SQueryPlan> plan = std::make_shared<SQueryPlan>();
+	plan->Vcs = std::move(Vcs);
 	std::vector<SDiagnostic> notes;
 	CQueryCompiler compiler(View, *plan, notes);
 	if (!compiler.Compile(Query))
@@ -2555,6 +2631,11 @@ bool CRegistryView::Compile (const SAssetQuery& Query, SCompiledQuery& Out, SDia
 	Out.Plan = std::move(plan);
 	Out.Notes = std::move(notes);
 	return true;
+}
+
+bool UsesVcsStatus (const SCompiledQuery& Query) noexcept
+{
+	return Query.Plan != nullptr && Query.Plan->bUsesVcs;
 }
 
 uint32 CRegistryView::Run (const SCompiledQuery& Query, std::vector<SRecordId>& Out, SQueryStats* OutStats) const
@@ -2644,6 +2725,16 @@ void ForEachColumnValue (
 	FStringView Key,
 	TFunctionRef<void(const STagValue&)> Visit)
 {
+	ForEachColumnValue(View, Record, Key, nullptr, Visit);
+}
+
+void ForEachColumnValue (
+	const CRegistryView& View,
+	SRecordId Record,
+	FStringView Key,
+	const VcsSnapshot_D* Vcs,
+	TFunctionRef<void(const STagValue&)> Visit)
+{
 	if (!View.IsValid(Record))
 	{
 		return;
@@ -2661,7 +2752,7 @@ void ForEachColumnValue (
 	const SRegistryTables& tables = GetTables(View);
 	const SRowContext context = MakeContext(tables, Record.Value);
 	FString scratch;
-	ForEachSystemValue(tables, nullptr, context, *column, false, scratch, [&] (const SCell& Cell)
+	ForEachSystemValue(tables, nullptr, Vcs, context, *column, false, scratch, [&] (const SCell& Cell)
 	{
 		switch (*column)
 		{
@@ -2672,7 +2763,8 @@ void ForEachColumnValue (
 			case ESystemColumn::Labels:
 			case ESystemColumn::PrimaryName:
 			case ESystemColumn::ImportStatus:
-			case ESystemColumn::CookRule: Visit(STagValue::FromName(Cell.Text)); return;
+			case ESystemColumn::CookRule:
+			case ESystemColumn::Vcs: Visit(STagValue::FromName(Cell.Text)); return;
 			default: Visit(STagValue::FromInt64(static_cast<int64>(Cell.Bits))); return;
 		}
 	});
@@ -2758,10 +2850,15 @@ FString FormatColumnValue (const STagValue& Value, const SColumnFormat& Format)
 
 FString FormatColumnValues (const CRegistryView& View, SRecordId Record, FStringView Key)
 {
+	return FormatColumnValues(View, Record, Key, nullptr);
+}
+
+FString FormatColumnValues (const CRegistryView& View, SRecordId Record, FStringView Key, const VcsSnapshot_D* Vcs)
+{
 	FString text;
 	bool bFirst = true;
 	const SColumnFormat format = GetColumnFormat(View, Record, Key);
-	ForEachColumnValue(View, Record, Key, [&] (const STagValue& Value)
+	ForEachColumnValue(View, Record, Key, Vcs, [&] (const STagValue& Value)
 	{
 		if (!bFirst)
 		{

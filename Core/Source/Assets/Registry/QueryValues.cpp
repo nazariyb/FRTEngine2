@@ -6,6 +6,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/TypeNames.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -411,7 +412,7 @@ bool ConvertValue (
 	return mismatch();
 }
 
-// $CookRule and $ImportStatus by name or number.
+// $CookRule, $ImportStatus and $Vcs by name or number.
 bool ConvertEnumName (
 	const SQueryPredicate& Predicate,
 	ESystemColumn Column,
@@ -425,6 +426,20 @@ bool ConvertEnumName (
 		return true;
 	}
 	const FStringView text = Value.Text.View();
+	if (Column == ESystemColumn::Vcs)
+	{
+		if (const std::optional<EVcsState> state = FindVcsState(text))
+		{
+			Out.Bits.push_back(static_cast<uint64>(*state));
+			return true;
+		}
+		return OutError.Set(
+			Predicate.Column,
+			FString::Format(
+				"$Vcs takes clean, modified, added, deleted, untracked, conflicted, openedbyother, locked or outofdate, not "
+				"'{}'",
+				text));
+	}
 	if (Column == ESystemColumn::CookRule)
 	{
 		ECookRule rule = ECookRule::Auto;
@@ -698,7 +713,8 @@ bool CompileSystemValues (
 		case ESystemColumn::Labels:
 		case ESystemColumn::PrimaryName: kind = EValueKind::Text; break;
 		case ESystemColumn::ImportStatus:
-		case ESystemColumn::CookRule: kind = EValueKind::Bits; break;
+		case ESystemColumn::CookRule:
+		case ESystemColumn::Vcs: kind = EValueKind::Bits; break;
 		case ESystemColumn::Size:
 		case ESystemColumn::Problems:
 		case ESystemColumn::Referencers:
@@ -751,7 +767,7 @@ bool CompileSystemValues (
 			}
 			continue;
 		}
-		if (Column == ESystemColumn::ImportStatus || Column == ESystemColumn::CookRule)
+		if (kind == EValueKind::Bits)
 		{
 			if (!ConvertEnumName(Predicate, Column, value, Out.Values, OutError))
 			{

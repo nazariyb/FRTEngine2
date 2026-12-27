@@ -9,24 +9,15 @@
 #include <utility>
 #include <vector>
 
-#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsProvider.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 
 
 namespace frt::assets
 {
-namespace
-{
-[[nodiscard]] bool IsTracked (const SVcsStatus& Status) noexcept
-{
-	return Status.State != EVcsState::Untracked;
-}
-}
-
-
 void ValidationRun_T::AddPair (const SFileData& Source, std::vector<SPair>& Pairs) const
 {
 	if (Options.PairProblems != nullptr || Source.Mount >= Providers.size() || Providers[Source.Mount] == nullptr)
@@ -88,30 +79,14 @@ void ValidationRun_T::CheckTracking (std::span<const SPair> Pairs)
 		}
 		for (size_t i = 0u; i < asked.size(); ++i)
 		{
-			const bool bSource = IsTracked(status[2u * i]);
-			const bool bMeta = IsTracked(status[2u * i + 1u]);
-			if (bSource == bMeta)
+			const auto addCommand = [&] (bool bMeta)
 			{
-				continue;
-			}
-			const FString command = provider->GetAddCommand(files[2u * i + (bSource ? 1u : 0u)]);
-			const FString hint = command.IsEmpty() ? FString() : FString::Format(" ({})", command);
-			SDiagnostic& problem = Add(
-				ESeverity::Warning, Vcs003, asked[i]->Source,
-				bSource
-					? FString::Format(
-						"generated locally: commit it. '{}' is tracked and its meta is not{}",
-						ToDisplayText(asked[i]->Source), hint)
-					: FString::Format(
-						"'{}' is not tracked and its meta is: add it{}", ToDisplayText(asked[i]->Source), hint));
-			// File names the half the VCS does not track, the one to add (the problems panel's fix-it).
-			FStringView mountName;
-			FStringView relative;
-			const FStringView untracked = bSource ? asked[i]->Meta.View() : asked[i]->Source.View();
-			if (const SMount* mount = MountOf(untracked);
-				mount != nullptr && SplitMountPath(untracked, mountName, relative))
+				return provider->GetAddCommand(files[2u * i + (bMeta ? 1u : 0u)]);
+			};
+			if (std::optional<SDiagnostic> problem = CheckPairTracking(
+				Mounts, asked[i]->Source, asked[i]->Meta, status[2u * i], status[2u * i + 1u], addCommand))
 			{
-				problem.File = mount->GetSourceFile(relative);
+				Own.push_back(std::move(*problem));
 			}
 		}
 	}
