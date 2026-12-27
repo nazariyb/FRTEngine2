@@ -4,7 +4,7 @@
 // - candidates stand first, then the recent ones, then all, and what was picked is the first recent one the next time;
 // - a text that is wrong picks nothing that the last right one did not find, and a part that is taken out of it changes the
 //   lines at once;
-// - whatever is clicked, the keyboard is in the search field again;
+// - whatever is clicked, the keyboard is in the search field again; Esc closes the menu of the folders before the picker;
 // - a picker of rows shows them below their tables; one of a field that needs a value offers no "None".
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -70,6 +70,17 @@ struct PickerWorld_T : test::WidgetTestWorld_T
 			window.Min.x + style.WindowPadding.x + style.FramePadding.x * 3.0f + ImGui::CalcTextSize(Part).x + 2.0f,
 			window.Min.y + style.WindowPadding.y + ImGui::GetTextLineHeightWithSpacing()
 				+ ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeight() * 0.5f));
+	}
+
+	// The menu of the folders, at the right end of the field's line.
+	void ClickFolders ()
+	{
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const ImRect window = GetWindow();
+		Click(ImVec2(
+			window.Max.x - style.WindowPadding.x - 5.0f,
+			window.Min.y + style.WindowPadding.y + ImGui::GetTextLineHeightWithSpacing()
+				+ ImGui::GetFrameHeight() * 0.5f));
 	}
 
 	[[nodiscard]] FString Marked () const { return NameOf(Picker.GetMarked()); }
@@ -189,6 +200,25 @@ TEST(AssetPickerTest, TheKeyboardIsInTheFieldWhateverWasClicked)
 	EXPECT_EQ(world.Marked(), "Rock10") << "and is typed on";
 	world.Press(ImGuiKey_Enter);
 	EXPECT_EQ(world.Picked, (PickedAsset_D { world.IdOf("/Project/Images/Rock10.png"), false }));
+}
+
+TEST(AssetPickerTest, EscClosesTheMenuOfTheFoldersFirst)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	world.OpenImages();
+	world.ClickFolders();
+	world.Run(2u);
+	ASSERT_EQ(ImGui::GetCurrentContext()->OpenPopupStack.Size, 2) << "the menu is open over the picker";
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(ImGui::GetCurrentContext()->OpenPopupStack.Size, 1);
+	EXPECT_TRUE(world.Picker.IsOpen());
+	world.Run(4u);
+	world.Type("rock");
+	EXPECT_EQ(world.Marked(), "Rock2") << "and the keyboard is in the field";
+	world.Press(ImGuiKey_Escape);
+	EXPECT_FALSE(world.Picker.IsOpen());
+	EXPECT_FALSE(world.Picked);
 }
 
 TEST(AssetPickerTest, TheMarkStaysOnItsAssetWhileTheProjectChanges)

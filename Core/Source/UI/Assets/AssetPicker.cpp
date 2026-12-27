@@ -95,6 +95,7 @@ void AssetPicker_T::Open (AssetPickerSetup_D NewSetup)
 	MarkedAsset = {};
 	bOpen = true;
 	bOpening = true;
+	bCovered = false;
 	bLinesDirty = true;
 }
 
@@ -555,7 +556,6 @@ std::optional<PickedAsset_D> AssetPicker_T::DrawContent (const AssetPickerHost_H
 	{
 		TakeKeyboard();   // Enter found nothing: the field is still what the user is in
 	}
-	KeepKeyboard();
 	return picked;
 }
 
@@ -567,8 +567,6 @@ void AssetPicker_T::TakeKeyboard () noexcept
 
 void AssetPicker_T::KeepKeyboard ()
 {
-	const ImGuiContext& context = *ImGui::GetCurrentContext();
-	const bool bCovered = context.OpenPopupStack.Size > context.BeginPopupStack.Size;
 	if (Search.IsFieldActive() || ImGui::IsAnyItemActive() || bCovered)
 	{
 		FramesWithoutKeyboard = 0u;
@@ -608,7 +606,11 @@ std::optional<PickedAsset_D> AssetPicker_T::Draw (const AssetPickerHost_H& Host)
 	}
 	bOpening = false;
 	std::optional<PickedAsset_D> picked = DrawContent(Host);
-	if (picked || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+	const bool bEscape = !bCovered && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	bCovered = context.OpenPopupStack.Size > context.BeginPopupStack.Size;
+	KeepKeyboard();
+	if (picked || bEscape)
 	{
 		bOpen = false;
 		ImGui::CloseCurrentPopup();

@@ -135,6 +135,7 @@ private:
 	bool bLinesDirty = false;
 	bool bScroll = false;   // the marked line was moved
 	uint32 FramesWithoutKeyboard = 0u;
+	bool bCovered = false;   // of the last frame: a menu was open over it, and Esc is that one's
 };
 }
 #endif
