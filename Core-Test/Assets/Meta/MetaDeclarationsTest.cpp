@@ -234,7 +234,9 @@ TEST(MetaDeclarationsTest, TheNewEnumsHaveTheirNames)
 	ExpectNames<ELifecycleAction>(std::array<FStringView, 7u> {
 		"CreateMeta", "RestoreMeta", "MoveMeta", "FixMetaCase", "ReGuid", "KeepAliasB", "PinRow"
 	});
-	ExpectNames<EAssetOpStep>(std::array<FStringView, 4u> { "WriteFile", "CopyFile", "Move", "Trash" });
+	ExpectNames<EAssetOpStep>(std::array<FStringView, 6u> {
+		"WriteFile", "CopyFile", "Move", "Trash", "MakeFolder", "RemoveEmptyFolder"
+	});
 	ExpectNames<EVcsError>(
 		std::array<FStringView, 7u> { "None", "Busy", "ReadOnly", "LockedByOther", "NotLatest", "Offline", "Failed" });
 	ExpectNames<EVcsState>(std::array<FStringView, 9u> {

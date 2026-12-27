@@ -30,8 +30,51 @@ SVcsResult CheckOutFiles (std::span<const FString> Files)
 	return { EVcsError::ReadOnly, FString::Format("read-only, so not written: {}", readOnly) };
 }
 
+FString GetTrashProblem (const std::filesystem::path& File)
+{
+	const size_t pathLimit = platform::GetTrashPathLimit();
+	if (File.native().size() > pathLimit)
+	{
+		return FString::Format(
+			"its full path has {} characters, and the Recycle Bin takes {} at most", File.native().size(), pathLimit);
+	}
+	const std::optional<uint64> capacity = platform::GetTrashCapacity(File);
+	if (!capacity.has_value())
+	{
+		return "its drive has no Recycle Bin, or it is switched off there";
+	}
+	const std::optional<platform::SFileStat> stat = platform::Stat(File);
+	if (stat.has_value() && stat->Size > *capacity)
+	{
+		return FString::Format(
+			"it has {} MB, and the Recycle Bin of its drive takes {} MB at most", stat->Size >> 20u, *capacity >> 20u);
+	}
+	return {};
+}
+
 SVcsResult TrashFiles (std::span<const FString> Files)
 {
+	for (const FString& file : Files)
+	{
+		const std::filesystem::path path = file.ToPath();
+		if (!platform::Stat(path).has_value())
+		{
+			continue;
+		}
+		FString problem = GetTrashProblem(path);
+		if (FString error; problem.IsEmpty() && !platform::CanOpenForDelete(path, &error))
+		{
+			problem = FString::Format(
+				"another program holds it, or it may not be deleted ({})", unicode::ToDisplayText(error));
+		}
+		if (!problem.IsEmpty())
+		{
+			return {
+				EVcsError::Failed,
+				FString::Format("cannot move '{}' to the Recycle Bin: {}", unicode::ToDisplayText(file), problem)
+			};
+		}
+	}
 	for (const FString& file : Files)
 	{
 		const std::filesystem::path path = file.ToPath();

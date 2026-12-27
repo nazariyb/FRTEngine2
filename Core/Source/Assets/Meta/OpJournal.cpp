@@ -7,6 +7,7 @@
 #include "Assets/ByteStream.h"
 #include "Assets/RecordFrames.h"
 #include "Platform/Platform.h"
+#include "Unicode/DisplayText.h"
 
 
 namespace frt::assets
@@ -14,13 +15,15 @@ namespace frt::assets
 namespace
 {
 // Frame kinds. The payload of each starts with a format byte, so a later layout is told apart rather than misread.
-// Format 2 gave each step its precondition (SAssetOpStep::Prior); a format-1 log, which an earlier build may have left
-// unfinished, still reads back, its WriteFiles Unchecked.
+// Format 2 gave each step its precondition (SAssetOpStep::Prior), format 3 two kinds more (MakeFolder, RemoveEmptyFolder), a
+// Move's and a Trash's Hash and a CopyFile's Prior. A log of an earlier format, which an earlier build may have left
+// unfinished, still reads back: a format-1 WriteFile Unchecked, a Move and a Trash without a hash to compare.
 constexpr uint8 BeginKind = 'B';
 constexpr uint8 StepKind = 'S';
 constexpr uint8 EndKind = 'E';
-constexpr uint8 PayloadFormat = 2u;
+constexpr uint8 PayloadFormat = 3u;
 constexpr uint8 PayloadFormatNoPrior = 1u;
+constexpr uint8 kPayloadFormatNoFolders = 2u;
 
 void AppendGuid (std::vector<uint8>& Out, const SGuid& Guid)
 {
@@ -41,7 +44,7 @@ bool ReadGuid (binary::CByteReader& Reader, SGuid& Out) noexcept
 bool ReadFormat (binary::CByteReader& Reader, uint8* OutFormat = nullptr) noexcept
 {
 	uint8 format = 0u;
-	if (!Reader.ReadU8(format) || (format != PayloadFormat && format != PayloadFormatNoPrior))
+	if (!Reader.ReadU8(format) || format < PayloadFormatNoPrior || format > PayloadFormat)
 	{
 		return false;
 	}
@@ -144,10 +147,15 @@ std::optional<SAssetOpStep> DecodeStep (std::span<const uint8> Payload, const SG
 	uint8 kind = 0u;
 	SAssetOpStep step;
 	std::span<const uint8> bytes;
+	const auto isKnownKind = [&format] (uint8 Kind)
+	{
+		const EAssetOpStep last =
+			format <= kPayloadFormatNoFolders ? EAssetOpStep::Trash : EAssetOpStep::RemoveEmptyFolder;
+		return Kind <= static_cast<uint8>(last);
+	};
 	if (!ReadFormat(reader, &format) || !ReadGuid(reader, id) || id != OpId || !reader.ReadVarint(index)
-		|| index != Index || !reader.ReadU8(kind) || kind > static_cast<uint8>(EAssetOpStep::Trash)
-		|| !reader.ReadText(step.Path) || !reader.ReadText(step.ToPath) || !reader.ReadSized(bytes)
-		|| !reader.ReadHash(step.Hash))
+		|| index != Index || !reader.ReadU8(kind) || !isKnownKind(kind) || !reader.ReadText(step.Path)
+		|| !reader.ReadText(step.ToPath) || !reader.ReadSized(bytes) || !reader.ReadHash(step.Hash))
 	{
 		return std::nullopt;
 	}
@@ -219,6 +227,23 @@ bool EncodeBeginFrames (const SOpJournalEntry& Entry, std::vector<uint8>& Out, F
 }
 
 
+namespace
+{
+[[nodiscard]] bool HasWholeFrameAfter (std::span<const uint8> Bytes, size_t Offset)
+{
+	for (size_t at = record_frames::FindNextMagic(Bytes, Offset); at < Bytes.size();
+		at = record_frames::FindNextMagic(Bytes, at))
+	{
+		if (record_frames::ReadFrame(Bytes, at).has_value())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+}
+
+
 bool FitsOpJournalFrame (const SAssetOpStep& Step) noexcept
 {
 	// EncodeStepPayload's layout, with every varint at its widest.
@@ -226,6 +251,19 @@ bool FitsOpJournalFrame (const SAssetOpStep& Step) noexcept
 	const size_t size = 1u + SGuid::Size + VarintBytes + 1u + VarintBytes + Step.Path.View().AsBytes().size()
 		+ VarintBytes + Step.ToPath.View().AsBytes().size() + VarintBytes + Step.Bytes.size() + hash::SContentHash::Size
 		+ 1u + hash::SContentHash::Size;
+	return size <= record_frames::MaxPayloadBytes;
+}
+
+bool FitsOpJournal (const SOpJournalEntry& Entry) noexcept
+{
+	// EncodeBeginPayload's layout, with every varint at its widest.
+	constexpr size_t varintBytes = 10u;
+	size_t size = 1u + SGuid::Size + varintBytes + Entry.Op.Verb.View().AsBytes().size() + varintBytes
+		+ Entry.Op.PlannedGuids.size() * SGuid::Size + varintBytes + varintBytes;
+	for (const FString& file : Entry.AddFiles)
+	{
+		size += varintBytes + file.View().AsBytes().size();
+	}
 	return size <= record_frames::MaxPayloadBytes;
 }
 
@@ -249,8 +287,10 @@ std::vector<uint8> EncodeOpJournalEnd (const SGuid& OpId)
 /**
  * Frames in order. An op is a Begin, then exactly its steps by index, then an End with its id. Anything that breaks that
  * shape (a frame that fails its checksum, a step of another op or out of order, an End of another op) ends the reading
- * there: the log is appended by one writer, so whatever follows a bad frame is the torn tail of a crash, and an op whose
- * steps were not all logged had not started touching the disk.
+ * there: the log is appended by one writer, so a bad frame at its end is the torn tail of a crash, and an op whose
+ * steps were not all logged had not started touching the disk. A whole frame of a format this build does not know is no such
+ * tail but a newer engine's operation, which only that engine can finish. Nor is a frame that does not read while a later
+ * one does: a crash tears off the end.
  */
 bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, FString* OutError)
 {
@@ -272,9 +312,40 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 	while (offset < bytes->size())
 	{
 		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(*bytes, offset);
+		if (!frame.has_value() && HasWholeFrameAfter(*bytes, offset))
+		{
+			Out = SOpJournalContents();
+			Out.bEmpty = false;
+			Out.bDamaged = true;
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format(
+					"'{}' is damaged: {} in it may be half done, and nobody can finish it. Look at the files that it was "
+					"to change, and then abandon it",
+					unicode::ToDisplayText(FString::FromPath(File)),
+					open.has_value()
+						? FString::Format("the operation '{}'", open->Entry.Op.Verb)
+						: FString("an operation"));
+			}
+			return false;
+		}
 		if (!frame.has_value())
 		{
 			break;
+		}
+		if (!frame->Payload.empty() && (frame->Payload[0] == 0u || frame->Payload[0] > PayloadFormat))
+		{
+			const uint32 format = frame->Payload[0];
+			Out = SOpJournalContents();
+			Out.bEmpty = false;
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format(
+					"a newer engine wrote '{}' (its format is {}, this engine reads up to {}): "
+					"finish the operation there, with the engine that began it",
+					unicode::ToDisplayText(FString::FromPath(File)), format, uint32(PayloadFormat));
+			}
+			return false;
 		}
 		bool bShaped = false;
 		if (frame->Kind == BeginKind)

@@ -53,6 +53,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Input/InputActionData.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Reflect/ReflectMacros.h"
 #include "Text/JsonWriter.h"
@@ -898,31 +899,35 @@ TEST(MigrateInputTest, AFileWhoseGuidAnotherAssetHasIsLeftUntilEachHasItsOwn)
 		<< project.Read("Input/Fires.frt").CStr();
 }
 
-// A volume holds names of 255 units, and the longest one an action needs is its meta's.
+// A volume holds names of 255 units and the trash takes paths up to a limit, and the longest of both that an action needs is
+// its meta's. A map that asks for more is refused by itself, and the others of the root migrate.
 TEST(MigrateInputTest, AnActionWhoseMetaWouldHaveTooLongANameIsNotMade)
 {
-	const auto name = [] (uint32 Letters)
-	{
-		FString letters;
-		for (uint32 i = 0u; i < Letters; ++i)
-		{
-			letters += "ї";
-		}
-		return letters;
-	};
+	const auto name = [] (size_t Letters) { return FString::Repeat("ї", static_cast<uint32>(Letters)); };
 	CInputProject project("Довгі імена");
-	project.WriteAsset("Input/Longest.frtinputmap", FString::Format("version: 1\naction: {}\n", name(246u)), MapGuid);
+	// The meta's full path as long as the trash takes one, and one letter longer; then a name that no volume takes.
+	const size_t fits =
+		platform::GetTrashPathLimit() - project.Abs("Input/x").native().size() + 1u - FStringView(".frt.meta").Len();
+	ASSERT_LT(fits, 246u);
+	project.WriteAsset("Input/Longest.frtinputmap", FString::Format("version: 1\naction: {}\n", name(fits)), MapGuid);
 	project.WriteAsset(
-		"Input/TooLong.frtinputmap", FString::Format("version: 1\naction: {}\n", name(247u)), OtherMapGuid);
+		"Input/TooDeep.frtinputmap", FString::Format("version: 1\naction: {}\n", name(fits + 1u)), OtherMapGuid);
+	project.WriteAsset("Input/TooLong.frtinputmap", FString::Format("version: 1\naction: {}\n", name(247u)), JumpGuid);
 	CMigrateRig rig(project, true);
 	const SMigrateResult result = rig.Run();
-	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Input/TooLong.frtinputmap" }))
+	EXPECT_EQ(
+		result.Refused,
+		(std::vector<FString> { "/Project/Input/TooDeep.frtinputmap", "/Project/Input/TooLong.frtinputmap" }))
 		<< Describe(result).CStr();
+	const FString limits = FString::Format(
+		"would have {} characters, and one that can be deleted to the Recycle Bin has {} at most",
+		platform::GetTrashPathLimit() + 1u, platform::GetTrashPathLimit());
+	EXPECT_NE(FindProblem(result, "/Project/Input/TooDeep.frtinputmap", limits), nullptr) << Describe(result).CStr();
 	EXPECT_NE(FindProblem(result, "/Project/Input/TooLong.frtinputmap", "is too long for a file"), nullptr)
 		<< Describe(result).CStr();
-	EXPECT_EQ(result.Changed, 2u) << "the other map, and an action whose meta has a name of 255 units";
-	EXPECT_EQ(project.Read(FString::Format("Input/{}.frt", name(246u))), ButtonDocument);
-	EXPECT_TRUE(project.ReadMeta(FString::Format("Input/{}.frt", name(246u))).Guid.IsValid());
+	EXPECT_EQ(result.Changed, 2u) << "the other map, and the action whose meta has the longest path there may be";
+	EXPECT_EQ(project.Read(FString::Format("Input/{}.frt", name(fits))), ButtonDocument);
+	EXPECT_TRUE(project.ReadMeta(FString::Format("Input/{}.frt", name(fits))).Guid.IsValid());
 	EXPECT_FALSE(rig.Writer()->GetUnfinished().has_value());
 }
 
