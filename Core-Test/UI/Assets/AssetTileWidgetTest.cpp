@@ -1,0 +1,262 @@
+// How assets are drawn, selected and dragged (UI/Assets/AssetTileWidget.h), without a device. Invariants:
+// - a press selects nothing, its release does, and from the next frame on: what is being typed elsewhere arrives first;
+// - a drag of an asset that is not selected takes it alone and changes no selection, one of a selected asset takes them all;
+// - a place that refuses gets nothing;
+// - a range by Shift begins at the asset that was clicked, never at another one that stands in its place now;
+// - every tile of a grid is as large as the others, and a text that is too long loses its middle.
+#include "UI/Assets/WidgetTestWorld.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <unordered_map>
+
+#include "TestCommon.h"
+
+#include "Assets/Browsing/AssetTile.h"
+#include "UI/Assets/AssetTileWidget.h"
+#include "UI/ImGuiString.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+namespace
+{
+using Names_T = std::vector<FString>;
+
+
+// The images of the project as tiles, a field for a value of the one that has the focus, and a place to drop on.
+struct TileWorld_T : test::WidgetTestWorld_T
+{
+	TileWorld_T ()
+	{
+		for (const char* const image : { "Rock2", "Rock10", "Дерево", "Цегла" })
+		{
+			Tiles.push_back(MakeAssetTile(View(), Find(FString::Format("/Project/Images/{}.png", image))));
+		}
+		Tiles.push_back(MakeAssetTile(View(), Find("/Project/Models/Crate.gltf")));
+		Tiles.push_back(MakeFolderTile(View(), "/Project/Models"));
+		DrawContent = [this] { DrawAll(); };
+		Run(3u);
+	}
+
+	void DrawAll ()
+	{
+		ImGui::BeginChild("tiles", ImVec2(0.0f, 420.0f));
+		Scope.Begin(
+			Selection, static_cast<uint32>(Tiles.size()), [this] (uint32 Index) { return Tiles[Index].Entry; }, true);
+		for (uint32 i = 0u; i < Tiles.size(); ++i)
+		{
+			if (i % 4u != 0u)
+			{
+				ImGui::SameLine();
+			}
+			ui::AssetTileLook_D look;
+			look.bSelected = Scope.BeginItem(i);
+			(void)ui::DrawAssetTile(Tiles[i], look);
+			Note(Tiles[i].Name);
+			ui::DragAsset(Tiles[i].Entry, Tiles[i].Name, &Selection);
+			Scope.EndItem();
+		}
+		Scope.End();
+		ImGui::EndChild();
+
+		if (const SelectionEntry_D* const focused = Selection.GetFocused())
+		{
+			const FString name = NameOf(focused->Asset);
+			ImGui::PushID(name.CStr());
+			FString text = Values[name];
+			(void)ui::InputText("##value", text);
+			if (ImGui::IsItemDeactivatedAfterEdit())
+			{
+				Values[name] = text;
+			}
+			Note("value");
+			ImGui::PopID();
+		}
+		ImGui::Button("target", ImVec2(200.0f, 40.0f));
+		Note("target");
+		if (ui::AcceptAssets([this] (const std::vector<SelectionEntry_D>&) { return Offer; }))
+		{
+			for (const SelectionEntry_D& entry : *ui::GetDraggedAssets())
+			{
+				Dropped.push_back(NameOf(entry.Asset));
+			}
+		}
+	}
+
+	std::vector<AssetTile_D> Tiles;
+	ui::AssetSelectionScope_T Scope;
+	std::unordered_map<FString, FString, NameHasher_T> Values;
+	ui::AssetDropOffer_D Offer { "Take them", {} };
+	Names_T Dropped;
+};
+}
+
+
+TEST(AssetTileWidgetTest, TheReleaseSelectsAndTheKeysAddToWhatIsSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "a window that opens selects nothing";
+	world.MoveTo("Rock10");
+	world.Hold(true);
+	world.Run(3u);
+	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "it may become a drag";
+	world.Hold(false);
+	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "not in the middle of a frame";
+	world.Run();
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10" }));
+	world.Wait();
+
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	world.Click("Цегла");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10", "Цегла" }));
+	EXPECT_EQ(world.NameOf(world.Selection.GetFocused()->Asset), "Цегла");
+	world.Wait();
+	world.Click("Rock10");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Цегла" }));
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	world.Wait();
+
+	world.Click("Rock2");
+	world.Wait();
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+	world.Click("Дерево");
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2", "Rock10", "Дерево" }));
+	EXPECT_EQ(world.NameOf(world.Selection.GetFocused()->Asset), "Дерево");
+	world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
+	EXPECT_EQ(world.SelectedNames().size(), world.Tiles.size());
+	EXPECT_EQ(world.SelectedNames().back(), "/Project/Models") << "a folder is selected as an asset is";
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.SelectedNames(), Names_T {});
+
+	world.Wait();
+	world.Click("Rock2");
+	world.Press(ImGuiKey_RightArrow);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10" })) << "the arrows select";
+	const ImRect last = world.PlaceOf("Models");
+	world.Click(ImVec2(last.Max.x + 40.0f, last.GetCenter().y));
+	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "a click beside the tiles";
+}
+
+TEST(AssetTileWidgetTest, AValueThatIsBeingTypedArrivesBeforeAnotherTileIsSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Click("Rock2");
+	ASSERT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+	world.Click("value");
+	world.Type("сорок два");
+	EXPECT_EQ(world.Values["Rock2"], "") << "it is typed, not given";
+	world.Click("Цегла");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Цегла" }));
+	EXPECT_EQ(world.Values["Rock2"], "сорок два");
+	EXPECT_EQ(world.Values["Цегла"], "");
+}
+
+TEST(AssetTileWidgetTest, ADragTakesWhatIsSelectedOrTheOneAssetUnderIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Click("Rock2");
+	world.Wait();
+	world.Drag("Цегла", "target");
+	ASSERT_NE(ui::GetDraggedAssets(), nullptr);
+	EXPECT_EQ(*ui::GetDraggedAssets(), (std::vector<SelectionEntry_D> { world.Tiles[3].Entry }));
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+	world.Hold(false);
+	world.Run(2u);
+	EXPECT_EQ(world.Dropped, (Names_T { "Цегла" }));
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" })) << "a drag selects nothing, neither at its end";
+	EXPECT_EQ(ui::GetDraggedAssets(), nullptr);
+
+	world.Wait();
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	world.Click("Дерево");
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	world.Wait();
+	world.Dropped.clear();
+	world.Drag("Rock2", "target");
+	world.Hold(false);
+	world.Run(2u);
+	EXPECT_EQ(world.Dropped, (Names_T { "Rock2", "Дерево" }));
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2", "Дерево" }));
+
+	world.Wait();
+	world.Dropped.clear();
+	world.Drag("Rock2", "target");
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(ui::GetDraggedAssets(), nullptr);
+	world.Hold(false);
+	world.Run(2u);
+	EXPECT_EQ(world.Dropped, Names_T {}) << "Esc gave it up";
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2", "Дерево" })) << "and the selection stays";
+
+	world.Wait();
+	world.Offer = { {}, "/Engine is read-only" };
+	world.Drag("Rock2", "target");
+	world.Hold(false);
+	world.Run(2u);
+	EXPECT_EQ(world.Dropped, Names_T {});
+}
+
+TEST(AssetTileWidgetTest, ARangeBeginsAtTheAssetThatWasClickedAndNotAtItsPlace)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Click("Rock2");
+	world.Wait();
+	std::swap(world.Tiles[0], world.Tiles[3]);   // another order: "Цегла" stands first now
+	world.Run(2u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+	world.Click("Rock10");
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10", "Дерево", "Rock2" }))
+		<< "nobody chose the one that stands first";
+}
+
+TEST(AssetTileWidgetTest, EveryTileHasTheSameSizeWhateverItSays)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	AssetTile_D& changed = world.Tiles[1];
+	changed.Name = "Дуже довга назва каменю, яка не вміщується ні в один рядок, ні у два рядки під картинкою";
+	changed.Badges = {
+		{ AssetBadge_E::Failed, true, {} }, { AssetBadge_E::Problems, true, {} }, { AssetBadge_E::Unsaved, false, {} }
+	};
+	changed.Vcs = EVcsState::LockedByOther;
+	world.Run(2u);
+	// ImGui lets an item reach into the space between it and the next one.
+	const ImVec2 tile = ui::GetAssetTileSize(ui::AssetTileLook_D().Size, false);
+	const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
+	const ImVec2 size(tile.x + spacing.x, tile.y + spacing.y);
+	for (const AssetTile_D& each : world.Tiles)
+	{
+		const ImRect place = world.PlaceOf(each.Name);
+		EXPECT_FLOAT_EQ(place.GetWidth(), size.x) << each.Name.CStr();
+		EXPECT_FLOAT_EQ(place.GetHeight(), size.y) << each.Name.CStr();
+	}
+	const ImRect crate = world.PlaceOf("Crate");
+	const ImRect models = world.PlaceOf("Models");
+	EXPECT_FLOAT_EQ(models.Min.y, crate.Min.y) << "the arrow on a tile moves nothing beside it";
+	EXPECT_FLOAT_EQ(models.Min.x, crate.Max.x);
+	EXPECT_GT(ui::GetAssetTileSize(7.0f, true).y, ui::GetAssetTileSize(7.0f, false).y) << "the folder's line";
+
+	world.DrawContent = []
+	{
+		const FString name = "Дуже_довга_назва_каменю_01_Color.png";
+		const float width = ImGui::CalcTextSize(name.CStr()).x;
+		EXPECT_EQ(ui::CutText(name, width + 1.0f, 1u), (Names_T { name }));
+		const Names_T cut = ui::CutText(name, width * 0.5f, 1u);
+		ASSERT_EQ(cut.size(), 1u);
+		EXPECT_LE(ImGui::CalcTextSize(cut.front().CStr()).x, width * 0.5f);
+		EXPECT_TRUE(cut.front().View().Contains("...")) << cut.front().CStr();
+		EXPECT_TRUE(cut.front().View().StartsWith("Дуж")) << cut.front().CStr();
+		EXPECT_TRUE(cut.front().View().EndsWith(".png")) << "the end tells one from the next: " << cut.front().CStr();
+		EXPECT_LE(ui::CutText(name, width * 0.4f, 2u).size(), 2u);
+	};
+	world.Run();
+}
+#endif

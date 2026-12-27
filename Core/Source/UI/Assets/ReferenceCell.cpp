@@ -19,10 +19,6 @@
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
 
-#if !defined(FRT_HEADLESS)
-#include "imgui_internal.h"
-#endif
-
 
 #if !defined(FRT_HEADLESS)
 namespace frt::ui
@@ -272,7 +268,6 @@ void DrawTarget (
 	draw.AddRectFilled(
 		min, max, ImGui::GetColorU32(bHovered && !Cell.bReadOnly ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg),
 		style.FrameRounding);
-	const ImVec2 back = ImGui::GetCursorScreenPos();
 	ImGui::SetCursorScreenPos(ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y));
 	ImGui::PushClipRect(min, max, true);
 	const float right = max.x - style.FramePadding.x;
@@ -305,7 +300,6 @@ void DrawTarget (
 		ImGui::PopStyleColor();
 	}
 	ImGui::PopClipRect();
-	ImGui::SetCursorScreenPos(back);
 	if (bHovered)
 	{
 		ImGui::SetTooltip(
@@ -402,10 +396,7 @@ bool DrawLine (
 	ImGui::BeginGroup();
 	const bool bPressed =
 		ImGui::InvisibleButton("##cell", ImVec2(std::max(width, height), height), ImGuiButtonFlags_EnableNav);
-	// The cell stays the item that is asked about, whatever stands on it.
-	const ImGuiLastItemData item = ImGui::GetCurrentContext()->LastItemData;
-	DrawTarget(References, Host, Cell, target);
-	ImGui::GetCurrentContext()->LastItemData = item;
+	DrawOverItem([&] { DrawTarget(References, Host, Cell, target); });
 	bChosen = TakeReference(id, Host, Cell, target, Out);
 	if (bArrow)
 	{

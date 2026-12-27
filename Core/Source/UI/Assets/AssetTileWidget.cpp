@@ -234,6 +234,7 @@ FString gDraggedName;
 AssetDropOffer_D gOffer;   // of the place under the mouse
 int gOfferFrame = -1;      // in which frame it was made
 int gTooltipFrame = -1;    // in which frame the drag was last shown
+int gEndFrame = -1;        // in which frame it ended, by a drop or by Esc
 
 [[nodiscard]] bool IsDraggingAssets ()
 {
@@ -254,6 +255,7 @@ void DrawDrag ()
 	{
 		ImGui::ClearDragDrop();
 		ImGui::ClearActiveID();   // or it would begin again: the button is still down
+		gEndFrame = frame;
 		return;
 	}
 	// The place under the mouse may be drawn after this: what it said in the last frame counts too.
@@ -345,6 +347,34 @@ bool DrawVcsLetter (const assets::AssetTile_D& Tile)
 	return true;
 }
 
+void DrawOverItem (TFunctionRef<void()> DrawContent)
+{
+	ImGuiWindowTempData& layout = ImGui::GetCurrentWindow()->DC;
+	const ImGuiLastItemData item = ImGui::GetCurrentContext()->LastItemData;
+	const ImVec2 cursor = layout.CursorPos;
+	const ImVec2 previous = layout.CursorPosPrevLine;
+	const ImVec2 maximum = layout.CursorMaxPos;
+	const ImVec2 ideal = layout.IdealMaxPos;
+	const ImVec2 currentSize = layout.CurrLineSize;
+	const ImVec2 previousSize = layout.PrevLineSize;
+	const float currentBase = layout.CurrLineTextBaseOffset;
+	const float previousBase = layout.PrevLineTextBaseOffset;
+	const bool bSameLine = layout.IsSameLine;
+	const bool bSet = layout.IsSetPos;
+	DrawContent();
+	layout.CursorPos = cursor;
+	layout.CursorPosPrevLine = previous;
+	layout.CursorMaxPos = maximum;
+	layout.IdealMaxPos = ideal;
+	layout.CurrLineSize = currentSize;
+	layout.PrevLineSize = previousSize;
+	layout.CurrLineTextBaseOffset = currentBase;
+	layout.PrevLineTextBaseOffset = previousBase;
+	layout.IsSameLine = bSameLine;
+	layout.IsSetPos = bSet;
+	ImGui::GetCurrentContext()->LastItemData = item;
+}
+
 void DrawAssetPicture (const assets::AssetTile_D& Tile, ImTextureID Picture, float Size)
 {
 	const ImVec2 min = ImGui::GetCursorScreenPos();
@@ -410,7 +440,6 @@ AssetTileClick_D DrawAssetTile (const assets::AssetTile_D& Tile, const AssetTile
 	ImGui::PushStyleColor(ImGuiCol_Header, fill);
 	ImGui::Selectable("##tile", Look.bSelected, ImGuiSelectableFlags_AllowOverlap, size);
 	ImGui::PopStyleColor();
-	const ImGuiLastItemData item = ImGui::GetCurrentContext()->LastItemData;
 	if (!ImGui::IsItemVisible())
 	{
 		ImGui::PopStyleVar();
@@ -463,20 +492,21 @@ AssetTileClick_D DrawAssetTile (const assets::AssetTile_D& Tile, const AssetTile
 	}
 	if (bArrow)
 	{
-		const ImVec2 next = ImGui::GetCursorScreenPos();
-		ImGui::SetCursorScreenPos(ImVec2(max.x - arrow - pad * 0.5f, min.y + picture));
-		click.bExpand = ImGui::InvisibleButton("##expand", ImVec2(arrow, line), ImGuiButtonFlags_EnableNav);
-		if (ImGui::IsItemHovered())
+		DrawOverItem([&]
 		{
-			list.AddRectFilled(
-				ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_ButtonHovered), pad);
-			tooltip = Look.bExpanded ? "Hide what is in it" : "Show what is in it";
-			click.bOpen = false;
-		}
-		ImGui::RenderArrow(
-			&list, ImVec2(max.x - arrow, min.y + picture), ink, Look.bExpanded ? ImGuiDir_Down : ImGuiDir_Right, 0.8f);
-		ImGui::SetCursorScreenPos(next);
-		ImGui::GetCurrentContext()->LastItemData = item;
+			ImGui::SetCursorScreenPos(ImVec2(max.x - arrow - pad * 0.5f, min.y + picture));
+			click.bExpand = ImGui::InvisibleButton("##expand", ImVec2(arrow, line), ImGuiButtonFlags_EnableNav);
+			if (ImGui::IsItemHovered())
+			{
+				list.AddRectFilled(
+					ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_ButtonHovered), pad);
+				tooltip = Look.bExpanded ? "Hide what is in it" : "Show what is in it";
+				click.bOpen = false;
+			}
+			ImGui::RenderArrow(
+				&list, ImVec2(max.x - arrow, min.y + picture), ink, Look.bExpanded ? ImGuiDir_Down : ImGuiDir_Right,
+				0.8f);
+		});
 	}
 	ImGui::PopStyleVar();
 	if (tooltip.IsEmpty() && bTooltip)
@@ -520,8 +550,17 @@ void AssetSelectionScope_T::Begin (assets::AssetSelection_T& InSelection, uint32
 	ItemCount = Count;
 	bChosen = false;
 	ReadSelection();
-	const ImGuiMultiSelectFlags flags = ImGuiMultiSelectFlags_ClearOnEscape | ImGuiMultiSelectFlags_ClearOnClickVoid
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	// Esc ends a drag, and the selection stays.
+	const bool bEscapeClears = !IsDraggingAssets() && gEndFrame != ImGui::GetFrameCount();
+	// ImGui puts the keyboard on the first item of a window that opens, which is nobody's choice.
+	const bool bLanded = Landing != 0u && context.NavJustMovedToId == Landing;
+	const ImGuiMultiSelectFlags flags = ImGuiMultiSelectFlags_ClearOnClickVoid
 		| ImGuiMultiSelectFlags_SelectOnClickRelease
+		| (bEscapeClears ? ImGuiMultiSelectFlags_ClearOnEscape : ImGuiMultiSelectFlags_None)
+		| (bLanded
+			? ImGuiMultiSelectFlags_NoAutoSelect | ImGuiMultiSelectFlags_NoAutoClear
+			: ImGuiMultiSelectFlags_None)
 		| (bGrid
 			? ImGuiMultiSelectFlags_BoxSelect2d | ImGuiMultiSelectFlags_NavWrapX
 			: ImGuiMultiSelectFlags_BoxSelect1d);
@@ -627,6 +666,10 @@ void AssetSelectionScope_T::Apply (const ImGuiMultiSelectIO& Requests)
 
 void AssetSelectionScope_T::End ()
 {
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	Landing = !context.NavInitRequestFromMove && context.NavInitResult.FocusScopeId == context.CurrentFocusScopeId
+		? context.NavInitResult.ID
+		: 0u;
 	Apply(*ImGui::EndMultiSelect());
 	bPaneFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
 	if (bChosen)
@@ -677,7 +720,7 @@ void DragAsset (const assets::SelectionEntry_D& Entry, FStringView Name, const a
 
 const std::vector<assets::SelectionEntry_D>* GetDraggedAssets () noexcept
 {
-	return IsDraggingAssets() ? &gDragged : nullptr;
+	return IsDraggingAssets() || gEndFrame == ImGui::GetFrameCount() ? &gDragged : nullptr;
 }
 
 bool AcceptAssets (const std::function<AssetDropOffer_D(const std::vector<assets::SelectionEntry_D>& Dragged)>& Judge)
@@ -692,6 +735,7 @@ bool AcceptAssets (const std::function<AssetDropOffer_D(const std::vector<assets
 		gOffer = Judge(gDragged);
 		gOfferFrame = ImGui::GetFrameCount();
 		bDropped = gOffer.Refusal.IsEmpty() && ImGui::AcceptDragDropPayload(kAssetPayload) != nullptr;
+		gEndFrame = bDropped ? ImGui::GetFrameCount() : gEndFrame;
 	}
 	ImGui::EndDragDropTarget();
 	return bDropped;

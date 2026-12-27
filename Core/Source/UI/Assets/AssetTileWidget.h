@@ -12,6 +12,7 @@
 #include "Assets/Browsing/AssetTile.h"
 #include "Containers/String.h"
 #include "Containers/StringView.h"
+#include "Functional/FunctionRef.h"
 #include "UI/Assets/AssetStyle.h"
 
 
@@ -31,6 +32,11 @@ FRT_CORE_API bool DrawAssetBadges (const assets::AssetTile_D& Tile, uint32 MaxSh
 FRT_CORE_API bool DrawVcsLetter (const assets::AssetTile_D& Tile);
 // A square of Size pixels at the cursor: the picture, or the icon of the type while there is none.
 FRT_CORE_API void DrawAssetPicture (const assets::AssetTile_D& Tile, ImTextureID Picture, float Size);
+/**
+ * What DrawContent draws, wherever it puts the cursor, stands on the item that was drawn last: that one is still the last item
+ * afterwards, and the next one goes where it would have gone.
+ */
+FRT_CORE_API void DrawOverItem (TFunctionRef<void()> DrawContent);
 // Text on one line of at most Width pixels: its middle gives way to "..." and the whole stands in the tooltip.
 FRT_CORE_API void DrawTextCut (FStringView Text, float Width);
 // Text as at most MaxLines lines of at most Width pixels each, its middle cut out where it is too long.
@@ -77,7 +83,8 @@ FRT_CORE_API AssetTileClick_D DrawAssetTile (const assets::AssetTile_D& Tile, co
  * change their order, go and come back between two frames. A press selects nothing, its release does, and what is chosen is the
  * selection from the next frame on (AssetSelection_T::Select).
  *
- * In a frame: Begin; each drawn item between BeginItem and EndItem, and those that IsNeeded names, drawn or not; End. One
+ * In a frame: Begin; each drawn item between BeginItem and EndItem, and the one that GetNeededItem names, drawn or not; End.
+ * The pane is an ImGui window (or child window) of its own: a click anywhere in it that hits no item selects nothing. One
  * object for a pane, which outlives the frame.
  */
 class FRT_CORE_API AssetSelectionScope_T
@@ -116,6 +123,7 @@ private:
 	Entry_T GetEntry;
 	uint32 ItemCount = 0u;
 	int Needed = -1;
+	ImGuiID Landing = 0u;                  // the item on which ImGui itself put the keyboard, as the pane opened
 	int64 RangePlace = -1;                 // what ImGui remembers for Shift is a place in the list
 	assets::SelectionEntry_D RangeStart;   // the entry that stood there
 	uint64 ReadRevision = ~0ull;           // of the selection that Selected was made of
@@ -141,7 +149,7 @@ FRT_CORE_API void DragAsset (
 	const assets::SelectionEntry_D& Entry,
 	FStringView Name,
 	const assets::AssetSelection_T* Selection);
-// What is dragged now; null: no assets.
+// What is dragged now, or was dropped in this frame; null: no assets.
 [[nodiscard]] FRT_CORE_API const std::vector<assets::SelectionEntry_D>* GetDraggedAssets () noexcept;
 
 

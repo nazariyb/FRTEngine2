@@ -83,7 +83,7 @@ public:
 	AssetGridInput_D Draw (const char* Id, const AssetGridHost_H& Host, assets::AssetSelection_T& Selection);
 	// The next Draw scrolls to that row and gives it the keyboard.
 	void FocusRow (uint32 Row) noexcept { RowToFocus = Row; }
-	// Of the last Draw (bCells), until the rows change; nullopt: none.
+	// Of the last Draw (bCells); nullopt: none. Where other rows stand now, the cell with the keyboard alone, at its new place.
 	[[nodiscard]] const std::optional<AssetGridCells_D>& GetCells () const noexcept { return Cells; }
 	// How many rows the last Draw submitted.
 	[[nodiscard]] uint32 GetDrawnRows () const noexcept { return DrawnRows; }
