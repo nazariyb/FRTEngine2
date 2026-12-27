@@ -1441,11 +1441,9 @@ private:
 				bByText = bByText || Edge.bRedirected;
 				return;
 			}
-			if (AddChanges(Edge, *owner, changes))
-			{
-				bInMeta = bInMeta || StandsInMeta(Edge);
-				bInFile = bInFile || !StandsInMeta(Edge);
-			}
+			AddChanges(Edge, *owner, changes);
+			bInMeta = bInMeta || StandsInMeta(Edge);
+			bInFile = bInFile || !StandsInMeta(Edge);
 		});
 		if (bByText)
 		{
@@ -1455,47 +1453,41 @@ private:
 		{
 			return;
 		}
-		if (!CanWrite(Path))
-		{
-			Elsewhere.push_back(Path);
-			return;
-		}
+		const bool bWritten = CanWrite(Path);
+		const size_t commented = Commented.size();
+		std::vector<SAssetOpStep> steps;
 		FString why;
-		if (!Rewrite(Path, changes, bInMeta, bInFile, Out.Op.Steps, why))
+		if (!Rewrite(Path, changes, bInMeta, bInFile, bWritten ? Out.Op.Steps : steps, why))
 		{
 			// The others of a whole project do not wait for one file that somebody has to look at.
 			Note(FString::Format("'{}' stays as it is: {}.", ToDisplayText(Path), why));
 		}
+		else if (!steps.empty())
+		{
+			Commented.resize(commented);
+			Elsewhere.push_back(Path);
+		}
 	}
 
-	// What changes in the reference that Edge is; false: nothing.
-	[[nodiscard]] bool AddChanges (
+	// What the reference that Edge is says today. Whether that is news only the file shows: the registry keeps one hint of
+	// each target, that of the file it read first.
+	void AddChanges (
 		const SDependencyView& Edge,
 		const SAssetData& Owner,
 		std::vector<ReferenceChange_D>& Changes) const
 	{
-		const bool bHint = !Edge.TargetPath.IsEmpty() && Edge.TargetPath != Owner.MountPath.View();
 		if (Command.Options.bHintsOnly)
 		{
-			if (bHint)
-			{
-				Changes.push_back(ReferenceChange_D::OfAsset(Edge.TargetId.Guid, Edge.TargetId.Guid, Owner.MountPath));
-			}
-			return bHint;
+			Changes.push_back(ReferenceChange_D::OfAsset(Edge.TargetId.Guid, Edge.TargetId.Guid, Owner.MountPath));
+			return;
 		}
 		const std::optional<SAssetData> part = Edge.To.IsSubEntry() ? GetData(Edge.To) : std::nullopt;
-		// The key that a pinned row had is as good a reference as the one it has: only the file shows which one it says.
-		const bool bPinnedRow = part.has_value() && IsRowType(part->Type) && part->Id.SubId != MakeRowId(part->Name);
-		if (!bHint && !bPinnedRow && !Edge.bRedirected)
-		{
-			return false;
-		}
-		if (bPinnedRow)
+		// The key that a pinned row had is as good a reference as the one it has.
+		if (part.has_value() && IsRowType(part->Type) && part->Id.SubId != MakeRowId(part->Name))
 		{
 			Changes.push_back(ReferenceChange_D::OfReference(Edge.TargetId, MakeReference(View(), Edge.To)));
 		}
 		Changes.push_back(ReferenceChange_D::OfAsset(Edge.TargetId.Guid, Owner.Id.Guid, Owner.MountPath));
-		return true;
 	}
 
 	std::unordered_set<FString> Scope;

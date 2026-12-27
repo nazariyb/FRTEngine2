@@ -805,6 +805,14 @@ TEST(ConsolidateTest, AChainHandsOnEveryIdOfTheFirstWithItsRowsAndPaths)
 	world.Open();
 	const Files_T before = world.Capture();
 
+	for (const SAssetOpStep& step : world.Plan(MakeConsolidate(kGuidB, kGuidA)).Op.Steps)
+	{
+		const std::optional<std::vector<uint8>> bytes =
+			platform::ReadFileBytes(world.Abs(step.Path.View().RightChop(FStringView("/Project/").Len())));
+		ASSERT_TRUE(bytes.has_value());
+		EXPECT_EQ(step.Kind == EAssetOpStep::Trash ? step.Hash : step.PriorHash, hash::HashContent(*bytes))
+			<< step.Path.CStr() << ": the step says which file it means";
+	}
 	const AssetOpOutcome_D first = world.Run(MakeConsolidate(kGuidB, kGuidA));
 	const AssetOpOutcome_D second = world.Run(MakeConsolidate(kGuidA, kGuidC));
 	EXPECT_EQ(world.Where(IdOf(kGuidB)), "/Project/Дані/Третя.frt");
@@ -1220,6 +1228,42 @@ TEST(RefreshReferencesTest, WhatSaysAFormerGuidPathOrKeySaysTodaysAndASecondRunC
 	EXPECT_EQ(world.ChangesSince(before), "");
 }
 
+// The registry keeps one hint of each GUID, that of the file it read first. Fails when that one is taken for every file's.
+TEST(RefreshReferencesTest, EachFileIsReadForItsOwnHint)
+{
+	for (const bool bHintsOnly : { false, true })
+	{
+		SCOPED_TRACE(bHintsOnly);
+		ReferenceWorld_T world("Підказки");
+		world.WritePng("Арт/Нова.png", kGuidA, 90u);
+		const FStringView hints[] = { "", "/Project/Арт/Нова.png", "/Project/Арт/Давня.png", "/Project/Арт/Стара.png" };
+		const FStringView guids[] = { kGuidB, kGuidC, kGuidD, kGuidE };
+		for (uint32 gun = 0u; gun < 4u; ++gun)
+		{
+			world.WriteGun(
+				FString::Format("Зброя/{}.frt", gun), guids[gun],
+				FString::Format("Icon: {}\n", RefTo(kGuidA, hints[gun])));
+			world.WriteGun(
+				FString::Format("Зброя/{}.frt", 7u - gun), SGuid::NewRandom().ToString(),
+				FString::Format("Icon: {}\n", RefTo(kGuidA, hints[gun])));
+		}
+		world.Open();
+		SAssetCommand command = MakeRefresh();
+		command.Options.bHintsOnly = bHintsOnly;
+		EXPECT_EQ(world.Plan(command).Op.Steps.size(), 4u);
+		(void)world.Run(command);
+		for (uint32 gun = 0u; gun < 8u; ++gun)
+		{
+			const FStringView hint = hints[std::min(gun, 7u - gun)];
+			EXPECT_EQ(
+				world.Read(FString::Format("Зброя/{}.frt", gun)),
+				FString::Format(
+					"$type: RefPlan.Gun\nIcon: {}\n", RefTo(kGuidA, hint.IsEmpty() ? hint : "/Project/Арт/Нова.png")));
+		}
+		EXPECT_TRUE(world.Plan(command).Op.Steps.empty());
+	}
+}
+
 TEST(RefreshReferencesTest, TheHintsAloneLeaveEveryGuidAndKeyAsItIs)
 {
 	ReferenceWorld_T world("Підказки");
@@ -1578,6 +1622,19 @@ TEST(ConfirmRenameTest, WhereTwoMayBeMeantAPersonSaysWhich)
 		DescribeChoices(world.Plan(MakeConfirm(kGuidA), false)),
 		"material:Дерево [material:Дуб | material:Сталь] | material:Залізо [material:Дуб | material:Сталь]");
 	(void)world.Run(MakeConfirm(kGuidA), AssetOpState_E::Refused);
+	{
+		ReferenceWorld_T one("Один новий");
+		one.WriteModel("Арт/Щит.gltf", kGuidA, { "Дуб" });
+		one.WriteGun(
+			"Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Дерево\"")));
+		one.WriteGun(
+			"Зброя/Меч.frt", kGuidD, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Залізо\"")));
+		one.Open();
+		EXPECT_EQ(
+			DescribeChoices(one.Plan(MakeConfirm(kGuidA), false)),
+			"material:Дерево [material:Дуб] | material:Залізо [material:Дуб]")
+			<< "one new label cannot be both of the old ones";
+	}
 
 	const auto refusal = [&world] (std::vector<std::pair<FStringView, FStringView>> Pairs)
 	{
