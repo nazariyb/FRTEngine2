@@ -52,7 +52,8 @@ struct CodeUse_D
  * The uses of FRT_ASSET in Text, in their order, without File and Resolved. It reads tokens, not C++:
  *
  * - what stands in a comment, a string or a raw string is no use, and neither is the macro's own #define; an argument list
- *   may go over several lines and have comments in it;
+ *   may go over several lines and have comments in it. A "\" at a line's end joins it with the next, but a macro's name that
+ *   goes over two lines so is not found;
  * - no preprocessor runs: a use in an `#if 0`, or in the body of another macro, is found like any other;
  * - an argument is one string literal, raw or not, or several side by side, which C++ joins, with its escapes read (\u041A).
  *   A list the compiler refuses (a GUID that is not 32 hex digits, a path without its '/', a text that ends inside it) is no

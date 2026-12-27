@@ -121,6 +121,19 @@ TEST(CodeUseScan, TakesNoCommentNoStringAndNotTheMacrosOwnDefinitionForAUse)
 		ScanCodeUses("#define FRT_ASSET(...) ::frt::MakeRef(__VA_ARGS__)\n#  define FRT_ASSET(\"/A\")\n").empty());
 	EXPECT_TRUE(ScanCodeUses("MY_FRT_ASSET(\"/A\") FRT_ASSET_PATH(\"/A\") FRT_ASSET FRT_ASSET;").empty());
 
+	// A '\' at the end of a line joins it with the next one before anything else is read.
+	for (const FStringView end : { "\n", "\r\n" })
+	{
+		EXPECT_TRUE(ScanCodeUses(FString("/\\") + end + "/ " + use + end).empty());
+		EXPECT_TRUE(ScanCodeUses(FString("/\\") + end + "\\" + end + "* " + use + " */").empty());
+		EXPECT_TRUE(ScanCodeUses(FString("MY_\\") + end + use).empty());
+		EXPECT_EQ(
+			PathsIn(FString("/* *\\") + end + "/ FRT_ASSET(\"/Project/Yes.png\")"),
+			Paths_D { FString("/Project/Yes.png") });
+		EXPECT_EQ(
+			PathsIn(FString("FRT_ASSET\\") + end + "(\"/Project/Yes.png\")"), Paths_D { FString("/Project/Yes.png") });
+	}
+
 	// None of these hides the use behind it.
 	constexpr FStringLiteral befores[] = {
 		"/* \" */ ", "// it's\n", "'\"' ", "'\\'' ", "\"//\" ", "\"/*\" ", "R\"(\")\" ", "R\"x()\")x\" ", "1'000'000 ",

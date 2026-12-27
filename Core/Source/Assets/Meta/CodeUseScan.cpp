@@ -51,14 +51,24 @@ public:
 		return Offset < Text.Len() - At ? Text.GetData()[At + Offset] : '\0';
 	}
 
-	// A line end within a line of the preprocessor's or of a comment: "\" and the line end.
-	[[nodiscard]] uint32 GetSpliceLength () const noexcept
+	// A line end that is none to C++, "\" and the line end, Offset further on: its length, else 0.
+	[[nodiscard]] uint32 GetSpliceLength (uint32 Offset = 0u) const noexcept
 	{
-		if (Peek() != '\\')
+		if (Peek(Offset) != '\\')
 		{
 			return 0u;
 		}
-		return Peek(1u) == '\n' ? 2u : Peek(1u) == '\r' && Peek(2u) == '\n' ? 3u : 0u;
+		return Peek(Offset + 1u) == '\n' ? 2u : Peek(Offset + 1u) == '\r' && Peek(Offset + 2u) == '\n' ? 3u : 0u;
+	}
+
+	// The offset of what C++ sees at Offset: behind the splices there.
+	[[nodiscard]] uint32 PassSplices (uint32 Offset) const noexcept
+	{
+		while (const uint32 splice = GetSpliceLength(Offset))
+		{
+			Offset += splice;
+		}
+		return Offset;
 	}
 
 	// Blanks, line ends and comments. False when Text ends inside a comment.
@@ -75,15 +85,15 @@ public:
 			{
 				At += splice;
 			}
-			else if (ch == '/' && Peek(1u) == '/')
+			else if (const uint32 second = PassSplices(1u); ch == '/' && Peek(second) == '/')
 			{
+				At += second + 1u;
 				SkipLineComment();
 			}
-			else if (ch == '/' && Peek(1u) == '*')
+			else if (ch == '/' && Peek(second) == '*')
 			{
-				const uint32 end = Text.Find("*/", At + 2u);
-				At = end != FStringView::NotFound ? end + 2u : Text.Len();
-				if (end == FStringView::NotFound)
+				At += second + 1u;
+				if (!SkipBlockComment())
 				{
 					return false;
 				}
@@ -96,15 +106,16 @@ public:
 		return true;
 	}
 
-	// The identifier here; empty when there is none.
+	// The identifier here; empty when there is none. One that goes on behind a splice has that in it: it is one name, and no
+	// other that it begins or ends with.
 	FStringView ReadIdentifier ()
 	{
 		const uint32 begin = At;
 		if (!IsAtEnd() && IsIdentifierStart(Peek()))
 		{
-			while (!IsAtEnd() && IsIdentifierPart(Peek()))
+			for (uint32 next = 0u; IsIdentifierPart(Peek(next)); next = PassSplices(0u))
 			{
-				++At;
+				At += next + 1u;
 			}
 		}
 		return Text.Mid(begin, At - begin);
@@ -210,6 +221,7 @@ public:
 		return true;
 	}
 
+	// Behind the "//".
 	void SkipLineComment ()
 	{
 		while (!IsAtEnd() && Peek() != '\n')
@@ -223,6 +235,26 @@ public:
 	uint32 At = 0u;
 
 private:
+	// Behind the "/*". False when Text ends inside the comment.
+	bool SkipBlockComment ()
+	{
+		for (;;)
+		{
+			const uint32 star = Text.Find('*', At);
+			if (star == FStringView::NotFound)
+			{
+				At = Text.Len();
+				return false;
+			}
+			At = star + 1u;
+			if (const uint32 next = PassSplices(0u); Peek(next) == '/')
+			{
+				At += next + 1u;
+				return true;
+			}
+		}
+	}
+
 	// The escape whose '\' is read. False, with At somewhere in it, for one that is none or that stands for a control character.
 	bool ReadEscape (FString& OutValue)
 	{
