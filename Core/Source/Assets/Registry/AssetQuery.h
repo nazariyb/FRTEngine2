@@ -505,7 +505,8 @@ struct FRT_CORE_API SAssetQuery
  * Text without the terms at Cut (indices of Terms, which Parse gave for this Text). It parses, and holds every other term
  * unchanged. An alternative whose filters are all gone goes with one `or`, a group that is left empty goes whole; rows, order:
  * and limit: stay, as they are the whole query's. Blanks at a cut become one space. A word that would become a part of the term
- * it then stands behind (`order:Name x desc` without x) gets quotes.
+ * it then stands behind (`order:Name x desc` without x) gets quotes; if it is a key (`order:Name x Desc in (1)`), the order gets
+ * the `asc` that it left out.
  */
 [[nodiscard]] FRT_CORE_API FString CutQueryTerms (
 	FStringView Text,

@@ -918,7 +918,8 @@ struct ByteRange_D
 
 /**
  * Takes terms out of a text that parsed, with the `or` that has nothing left on one of its sides. What stays is copied as it
- * is written, but for the blanks at a cut, and for a word that would be read as a part of the term it now stands behind.
+ * is written, but for the blanks at a cut, and for a word that would be read as a part of the term it now stands behind: that
+ * one gets quotes, or the `asc` before it that its order: leaves out.
  */
 class QueryCutter_T
 {
@@ -1045,7 +1046,7 @@ private:
 		{
 			QuoteListWordBefore(Begin);
 			const uint32 word = GetMisreadWord(Begin);
-			Out += ' ';
+			Out += NeedsDirection(Begin) ? " asc " : " ";
 			if (word != 0u)
 			{
 				Out += '"';
@@ -1058,16 +1059,19 @@ private:
 		LastEnd = End;
 	}
 
-	// How many bytes at the end of Out, before Behind, belong to one bare word.
-	[[nodiscard]] uint32 GetLastWord (uint32 Behind) const noexcept
+	// How many bytes at the end of In belong to one bare word.
+	[[nodiscard]] static uint32 GetLastWordOf (FStringView In) noexcept
 	{
-		uint32 begin = Behind;
-		while (begin > 0u && IsKeyChar(Out[begin - 1u]))
+		uint32 begin = In.Len();
+		while (begin > 0u && IsKeyChar(In[begin - 1u]))
 		{
 			--begin;
 		}
-		return Behind - begin;
+		return In.Len() - begin;
 	}
+
+	// The same of Out, before Behind.
+	[[nodiscard]] uint32 GetLastWord (uint32 Behind) const noexcept { return GetLastWordOf(Out.View().Left(Behind)); }
 
 	// The word before Behind in Out is a key if `in (` follows it. Yes for the `desc` of an order: too, which does no harm.
 	[[nodiscard]] bool EndsWithKey (uint32 Behind) const noexcept
@@ -1100,26 +1104,71 @@ private:
 		}
 	}
 
-	// The length of the word at Next if what was copied last would take it: `order:Name x desc` and `Width "x" in (1)` without x.
-	[[nodiscard]] uint32 GetMisreadWord (uint32 Next) const
+	[[nodiscard]] FStringView GetWordAt (uint32 At) const noexcept
 	{
-		uint32 end = Next;
+		uint32 end = At;
 		while (end < Text.Len() && !IsSpace(Text[end]) && Text[end] != '(' && Text[end] != ')')
 		{
 			++end;
 		}
-		const FStringView word = Text.Mid(Next, end - Next);
-		const auto is = [&word] (FStringView Word) { return word.Equals<ESearchCase::IgnoreCaseAscii>(Word); };
-		if (is("asc") || is("desc"))
+		return Text.Mid(At, end - At);
+	}
+
+	[[nodiscard]] static bool IsDirection (FStringView Word) noexcept
+	{
+		return Word.Equals<ESearchCase::IgnoreCaseAscii>("asc") || Word.Equals<ESearchCase::IgnoreCaseAscii>("desc");
+	}
+
+	// The order: that was copied last; null when that was something else.
+	[[nodiscard]] const QueryTermRange_D* FindOrderBefore () const
+	{
+		const auto last = std::find_if(Terms.begin(), Terms.end(), [this] (const QueryTermRange_D& Term)
 		{
-			const auto last = std::find_if(Terms.begin(), Terms.end(), [this] (const QueryTermRange_D& Term)
-			{
-				return Term.bOption && Term.End == LastEnd && ascii::ToLower(Text[Term.Begin]) == 'o';
-			});
-			return last != Terms.end() ? word.Len() : 0u;
+			return Term.bOption && Term.End == LastEnd && ascii::ToLower(Text[Term.Begin]) == 'o';
+		});
+		return last != Terms.end() ? &*last : nullptr;
+	}
+
+	// Whether Word at Next is the key of a list: `Desc in (1)`.
+	[[nodiscard]] bool IsListKey (uint32 Next, FStringView Word) const
+	{
+		return std::any_of(
+			Terms.begin(), Terms.end(),
+			[Next, Word] (const QueryTermRange_D& Term) { return Term.Begin == Next && Term.End > Next + Word.Len(); });
+	}
+
+	// The length of the word at Next if what was copied last would take it: `order:Name x desc` and `Width "x" in (1)` without x.
+	[[nodiscard]] uint32 GetMisreadWord (uint32 Next) const
+	{
+		const FStringView word = GetWordAt(Next);
+		if (IsDirection(word))
+		{
+			return FindOrderBefore() != nullptr && !IsListKey(Next, word) ? word.Len() : 0u;
 		}
-		const uint32 behind = SkipSpaces(end);
-		return is("in") && behind < Text.Len() && Text[behind] == '(' && EndsWithKey(Out.Len()) ? word.Len() : 0u;
+		const uint32 behind = SkipSpaces(Next + word.Len());
+		return word.Equals<ESearchCase::IgnoreCaseAscii>("in") && behind < Text.Len() && Text[behind] == '('
+				&& EndsWithKey(Out.Len())
+			? word.Len()
+			: 0u;
+	}
+
+	// `order:Name x Desc in (1)` without x: a key takes no quotes, so the order that was copied last says its direction.
+	[[nodiscard]] bool NeedsDirection (uint32 Next) const
+	{
+		const FStringView word = GetWordAt(Next);
+		if (!IsDirection(word) || !IsListKey(Next, word))
+		{
+			return false;
+		}
+		const QueryTermRange_D* const order = FindOrderBefore();
+		if (order == nullptr)
+		{
+			return false;
+		}
+		// A direction stands behind a blank, and a key that has one inside ends with a quote.
+		const FStringView text = Text.Mid(order->Begin, order->End - order->Begin);
+		const uint32 last = GetLastWordOf(text);
+		return last == text.Len() || !IsSpace(text[text.Len() - last - 1u]) || !IsDirection(text.Right(last));
 	}
 
 	FStringView Text;

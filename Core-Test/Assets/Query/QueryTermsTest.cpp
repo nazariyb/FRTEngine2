@@ -131,6 +131,13 @@ TEST(QueryTermsTest, CuttingATermLeavesTheOthersAsTheyAreWritten)
 		{ "order:Name x desc", 1u, "order:Name \"desc\"" },
 		{ "order:Name (x) ASC", 1u, "order:Name \"ASC\"" },
 		{ "order:Name desc x asc", 1u, "order:Name desc \"asc\"" },
+		// A key that is called so keeps its list: the order says its own direction instead.
+		{ "order:$Name x Desc in (\"a\", \"b\")", 1u, "order:$Name asc Desc in (\"a\", \"b\")" },
+		{ "order:Name x asc in(1)", 1u, "order:Name asc asc in(1)" },
+		{ "order:\"a b\" x desc  in (1)", 1u, "order:\"a b\" asc desc  in (1)" },
+		{ "order:desc x Desc in (1)", 1u, "order:desc asc Desc in (1)" },
+		{ "order:Name desc x Desc in (1)", 1u, "order:Name desc Desc in (1)" },
+		{ "order:Name  ASC x Asc in (1)", 1u, "order:Name  ASC Asc in (1)" },
 		{ "Width \"x\" in (1)", 1u, "Width \"in\" (1)" },
 		{ "Width (x) in (1)", 1u, "Width \"in\" (1)" },
 		{ "Width In x (1)", 2u, "Width \"In\" (1)" },
@@ -225,6 +232,10 @@ struct Expected_D
 		index[i] = static_cast<uint32>(left.size());
 		Expected_D& one = left.emplace_back();
 		one.Text = Text[Terms[i].Begin] == '(' ? FString("(") : Unquote(TextOf(Text, Terms[i]));
+		if (one.Text.StartsWith("order:") && one.Text.EndsWith(" asc"))
+		{
+			one.Text.LeftChopInline(4u);   // said or not, it is the same order
+		}
 		one.Parent = Terms[i].Parent != kNoQueryTerm ? index[Terms[i].Parent] : kNoQueryTerm;
 		one.bOption = Terms[i].bOption;
 		if (one.bOption)
@@ -254,11 +265,12 @@ TEST(QueryTermsTest, RandomCutsLeaveExactlyTheOtherTerms)
 		"Width in (1, 2)",
 		"Name in(\"a b\" , c)", "Width>=5", "ref:~\"/Project/A b\"", "vcs:modified", "-vcs:clean", "камінь",
 		"order:Name",
-		"order:\"a b\" desc", "limit:3", "rows", "x:y", "$Vcs in (clean modified)",
+		"order:\"a b\" desc", "limit:3", "rows", "x:y", "$Vcs in (clean modified)", "Desc in (1, 2)", "asc in(3)",
 	};
 	std::mt19937 random(20261227u);
 	uint32 cuts = 0u;
 	uint32 quoted = 0u;
+	uint32 directed = 0u;
 	for (uint32 iteration = 0u; iteration < 40000u; ++iteration)
 	{
 		FString text;
@@ -316,7 +328,9 @@ TEST(QueryTermsTest, RandomCutsLeaveExactlyTheOtherTerms)
 		}
 		++cuts;
 		quoted += left.Contains("\"in\"") || left.Contains("\"desc\"") || left.Contains("\"asc\"") ? 1u : 0u;
+		directed += left.Contains(" asc Desc in") || left.Contains(" asc asc in(") ? 1u : 0u;
 	}
 	EXPECT_GT(cuts, 10000u);
 	EXPECT_GT(quoted, 20u) << "the words that need quotes hardly came up";
+	EXPECT_GT(directed, 5u) << "the keys that are called like a direction hardly came up";
 }
