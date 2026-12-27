@@ -19,7 +19,8 @@
 //   more than kMaxPeopleSorted rows in the engine's, whichever pages were fetched when;
 // - commits that stream in run the query at most four times a second, and the last of them is never missed;
 // - a query that is wrong changes no row, and no query takes away what the list is limited to (SetScope, SetFilter);
-// - what is wrong in one part of what is asked holds back no other part: the rows of a new scope are never those of the old.
+// - what is wrong in one part of what is asked holds back no other part: the rows of a new scope are never those of the old;
+// - a limit counts the rows that are shown, and what it leaves out is not shown.
 // Core-TestGame exists in Debug and Development only: its tests skip in Release (monolithic), saying why; the slow-column
 // tests use types registered through CScopedTestTypes and run in every configuration.
 #include <gtest/gtest.h>
@@ -727,6 +728,46 @@ TEST(DataViewTest, WhatIsWrongInOnePartHoldsBackNoOther)
 	(void)list.Update(world.View());
 	EXPECT_TRUE(list.GetError().IsEmpty()) << list.GetError().CStr();
 	EXPECT_EQ(list.GetRowCount(), 4u);
+}
+
+TEST(DataViewTest, ALimitCountsTheRowsThatAreShown)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetSort("$Name", false);
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+	list.SetQuery("limit:2");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock2", "Rock10" })) << "the first of the list without it";
+	const SAssetId asked[] = { world.IdOf("/Project/Images/Цегла.png"), world.IdOf("/Project/Images/Rock10.png") };
+	EXPECT_EQ(list.FindShown(asked), std::vector<SAssetId> { asked[1] });
+
+	// The first row is refused by the filter.
+	list.SetFilter([] (const CRegistryView& View, SRecordId Record)
+	{
+		SAssetData data;
+		return View.GetRecord(Record, data) && data.Name != FStringView("Rock2");
+	});
+	for (const char* const column : { "$Name", "" })
+	{
+		list.SetSort(column, false);
+		for (const uint32 limit : { 1u, 2u, 3u, 4u })
+		{
+			list.SetQuery(FString::Format("limit:{}", limit));
+			(void)list.Update(world.View());
+			EXPECT_EQ(list.GetFetchedCount(), std::min(limit, 3u)) << limit;
+			EXPECT_EQ(list.GetRowCount(), std::min(limit, 3u)) << limit;
+			const uint32 runs = list.GetStats().Runs;
+			for (uint32 frame = 0u; frame < 5u; ++frame)
+			{
+				list.RequireRows(list.GetRowCount());
+				(void)list.Update(world.View());
+			}
+			EXPECT_EQ(list.GetStats().Runs, runs) << "every row is there";
+		}
+	}
 }
 
 #if FRT_WITH_DEV_TOOLS

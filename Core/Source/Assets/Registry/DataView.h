@@ -212,7 +212,7 @@ public:
 	 */
 	void SetScope (SAssetQuery NewScope);
 	// The last word on each row that was found; null: none. It is for the few rows that a query cannot tell apart: the count of
-	// a long result is right only when all of it was fetched.
+	// a long result is right only when all of it was fetched. A limit counts what the filter leaves.
 	void SetFilter (RowFilter_T NewFilter);
 
 	[[nodiscard]] SDataViewSettings GetSettings () const;
@@ -273,8 +273,9 @@ public:
 	// The rows fetched so far (a prefix of GetRowCount, in result order).
 	[[nodiscard]] uint32 GetFetchedCount () const noexcept { return static_cast<uint32>(Records.size()); }
 	[[nodiscard]] SRecordId GetRecord (uint32 Row) const noexcept;
-	// Those of Assets that the result has, fetched or not, in no order: which of the selected ones a list does not show.
-	[[nodiscard]] std::vector<SAssetId> FindShown (std::span<const SAssetId> Assets) const;
+	// Those of Assets that are among the rows, fetched or not, in no order: which of the selected ones a list shows. Of a result
+	// that a limit cuts it fetches every row, since only their order tells which ones are left.
+	[[nodiscard]] std::vector<SAssetId> FindShown (std::span<const SAssetId> Assets);
 	[[nodiscard]] const std::vector<SDataColumn>& GetColumns () const noexcept { return Columns; }
 	[[nodiscard]] const std::vector<SDataColumn>& GetOptionalColumns () const noexcept { return OptionalColumns; }
 	[[nodiscard]] std::optional<uint32> FindColumn (FStringView Key) const noexcept;

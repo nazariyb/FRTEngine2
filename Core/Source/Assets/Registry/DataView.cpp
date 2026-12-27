@@ -653,11 +653,26 @@ void CDataView::FetchAll ()
 	}
 }
 
-std::vector<SAssetId> CDataView::FindShown (std::span<const SAssetId> Assets) const
+std::vector<SAssetId> CDataView::FindShown (std::span<const SAssetId> Assets)
 {
 	std::vector<SAssetId> shown;
 	if (!Ran || Assets.empty())
 	{
+		return shown;
+	}
+	if (UserLimit != 0u && UserLimit < Matched)
+	{
+		FetchAll();
+		const auto hash = [] (const SAssetId& Asset) { return static_cast<size_t>(MakeAssetId64(Asset).Value); };
+		const std::unordered_set<SAssetId, decltype(hash)> asked(Assets.begin(), Assets.end());
+		for (const SRecordId record : Records)
+		{
+			SAssetData data;
+			if (Shown->GetRecord(record, data) && asked.contains(data.Id))
+			{
+				shown.push_back(data.Id);
+			}
+		}
 		return shown;
 	}
 	SAssetQuery query = *Ran;
@@ -729,21 +744,25 @@ void CDataView::Fetch (const CRegistryView& View, const SCompiledQuery& Compiled
 		Refused = static_cast<uint32>(std::erase_if(Records, [&] (SRecordId Record) { return !Filter(View, Record); }));
 		Matched -= Refused;
 	}
-	if (!bPeopleOrder)
+	if (bPeopleOrder)
 	{
-		return;
+		std::vector<std::pair<FString, SRecordId>> named;
+		named.reserve(Records.size());
+		for (const SRecordId record : Records)
+		{
+			SAssetData data;
+			named.emplace_back(View.GetRecord(record, data) ? MakeDisplayKey(data.Name) : FString(), record);
+		}
+		std::ranges::stable_sort(named, [bDescending] (const auto& A, const auto& B)
+		{
+			return bDescending ? B.first < A.first : A.first < B.first;
+		});
+		std::ranges::transform(named, Records.begin(), [] (const auto& Named) { return Named.second; });
 	}
-	std::vector<std::pair<FString, SRecordId>> named;
-	named.reserve(Records.size());
-	for (const SRecordId record : Records)
+	if (UserLimit != 0u && Records.size() > UserLimit)
 	{
-		SAssetData data;
-		named.emplace_back(View.GetRecord(record, data) ? MakeDisplayKey(data.Name) : FString(), record);
+		Records.resize(UserLimit);
 	}
-	std::ranges::stable_sort(
-		named,
-		[bDescending] (const auto& A, const auto& B) { return bDescending ? B.first < A.first : A.first < B.first; });
-	std::ranges::transform(named, Records.begin(), [] (const auto& Named) { return Named.second; });
 }
 
 void CDataView::Run (const CRegistryView& View)
@@ -788,7 +807,9 @@ void CDataView::Run (const CRegistryView& View)
 		// The engine partial-sorts exactly the window (OrderBy with a Limit): the rows fetched so far. A result that may be
 		// put in people's order has to be there as a whole.
 		const uint32 window = bByName ? (std::max)(Window, kMaxPeopleSorted) : Window;
-		made->LimitCount = limit != 0u ? (std::min)(limit, window) : window;
+		// It knows neither that order nor the filter: which rows the user's limit leaves is seen behind them (Fetch).
+		const bool bCuts = limit != 0u && !bByName && !Filter;
+		made->LimitCount = bCuts ? (std::min)(limit, window) : window;
 		const bool bCompiled = View.Compile(*made, compiled, &OutError);
 		made->LimitCount = limit;
 		return bCompiled ? made : std::nullopt;
