@@ -2,8 +2,9 @@
 // bytes, hashes, planned GUIDs and the files to add included, until End empties the log; a log torn anywhere before its
 // last step frame, or damaged in a frame, holds no unfinished op, because its writer had not touched the disk yet; a
 // finished op is nothing to do; frames of another op are never taken for this one's; a missing log is empty. Each
-// WriteFile's precondition (Prior, PriorHash) reads back too, and a log an earlier build wrote without them (payload format
-// 1) still reads back, its writes Unchecked.
+// write's precondition (Prior, PriorHash) reads back too, and the logs of earlier builds still do: one without them (payload
+// format 1), its writes Unchecked, and one from before there were folder steps (2). A log of a newer format is an error that
+// names the newer engine, and stays; a Begin frame that a reader would not take is refused before it is written.
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -53,7 +54,19 @@ SOpJournalEntry MakeEntry ()
 	SAssetOpStep trash;
 	trash.Kind = EAssetOpStep::Trash;
 	trash.Path = "/Project/old.png";
-	entry.Op.Steps = { move, write, copy, trash };
+	trash.Hash = hash::HashContent(FStringView("old").AsBytes());
+	SAssetOpStep folder;
+	folder.Kind = EAssetOpStep::MakeFolder;
+	folder.Path = "/Project/Нове";
+	SAssetOpStep emptied;
+	emptied.Kind = EAssetOpStep::RemoveEmptyFolder;
+	emptied.Path = "/Project/Старе";
+	SAssetOpStep replace = copy;
+	replace.Path = "C:\\Ззовні\\c.png";
+	replace.ToPath = "/Project/c.png";
+	replace.Prior = EAssetOpPrior::Holds;
+	replace.PriorHash = hash::HashContent(FStringView("c").AsBytes());
+	entry.Op.Steps = { folder, move, write, copy, replace, trash, emptied };
 	entry.AddFiles = { "/Plugin.X/b.png", "/Plugin.X/b.png.meta" };
 	return entry;
 }
@@ -178,6 +191,43 @@ TEST_F(OpJournalTest, ADamagedFrameEndsTheReading)
 	EXPECT_TRUE(contents.bDroppedTail);
 }
 
+// What a crash tears off is the end. A frame that does not read with whole ones behind it was logged and damaged since: the op
+// may be half done, so it is neither run nor thrown away.
+TEST_F(OpJournalTest, ADamagedFrameWithWholeOnesBehindItIsAnErrorAndNoTornTail)
+{
+	const SOpJournalEntry entry = MakeEntry();
+	const std::vector<uint8> whole = EncodeOpJournalBegin(entry);
+	std::vector<size_t> frames;   // where each begins
+	for (size_t offset = 0u; offset < whole.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(whole, offset);
+		ASSERT_TRUE(frame.has_value());
+		frames.push_back(offset);
+		offset += frame->Size;
+	}
+	ASSERT_EQ(frames.size(), entry.Op.Steps.size() + 1u);
+	for (size_t damaged = 0u; damaged < frames.size(); ++damaged)
+	{
+		SCOPED_TRACE(damaged);
+		std::vector<uint8> bytes = whole;
+		bytes[frames[damaged] + record_frames::FrameHeaderBytes + 3u] ^= 0x20u;
+		WriteLog(bytes);
+		SOpJournalContents contents;
+		FString error;
+		if (damaged + 1u == frames.size())
+		{
+			EXPECT_TRUE(ReadOpJournal(File, contents, &error)) << error.CStr();
+			EXPECT_TRUE(contents.bDroppedTail) << "no different from a torn one";
+			continue;
+		}
+		EXPECT_FALSE(ReadOpJournal(File, contents, &error));
+		EXPECT_FALSE(contents.Unfinished.has_value());
+		EXPECT_FALSE(contents.bEmpty);
+		EXPECT_TRUE(error.Contains("damaged")) << error.CStr();
+		EXPECT_EQ(error.Contains("'move'"), damaged != 0u) << "the frame that names it reads: " << error.CStr();
+	}
+}
+
 TEST_F(OpJournalTest, AFinishedOpIsNothingToDoAndALaterOpIsReadAfterIt)
 {
 	const SOpJournalEntry first = MakeEntry();
@@ -265,4 +315,90 @@ TEST_F(OpJournalTest, ALogWrittenBeforePreconditionsReadsBackWithItsWritesUnchec
 	EXPECT_EQ(contents.Unfinished->Op.Steps[0].Prior, EAssetOpPrior::Unchecked);
 	EXPECT_EQ(contents.Unfinished->Op.Steps[0].Path, "/Project/a.png.meta");
 	EXPECT_EQ(contents.Unfinished->AddFiles, std::vector<FString> { "/Project/a.png.meta" });
+}
+
+
+namespace
+{
+// The log of one operation as a build wrote it whose payload format was Format (2: today's fields, and four kinds of step).
+std::vector<uint8> EncodeAsFormat (const SOpJournalEntry& Entry, uint8 Format)
+{
+	std::vector<uint8> begin = { Format };
+	binary::AppendRaw(begin, std::span<const uint8>(Entry.Op.Id.Bytes, SGuid::Size));
+	binary::AppendText(begin, Entry.Op.Verb);
+	binary::AppendVarint(begin, 0u);
+	binary::AppendVarint(begin, 0u);
+	binary::AppendVarint(begin, Entry.Op.Steps.size());
+	std::vector<uint8> bytes;
+	record_frames::AppendFrame(bytes, 'B', begin);
+	for (size_t index = 0u; index < Entry.Op.Steps.size(); ++index)
+	{
+		const SAssetOpStep& step = Entry.Op.Steps[index];
+		std::vector<uint8> payload = { Format };
+		binary::AppendRaw(payload, std::span<const uint8>(Entry.Op.Id.Bytes, SGuid::Size));
+		binary::AppendVarint(payload, index);
+		payload.push_back(static_cast<uint8>(step.Kind));
+		binary::AppendText(payload, step.Path);
+		binary::AppendText(payload, step.ToPath);
+		binary::AppendSized(payload, step.Bytes);
+		binary::AppendHash(payload, step.Hash);
+		payload.push_back(static_cast<uint8>(step.Prior));
+		binary::AppendHash(payload, step.PriorHash);
+		record_frames::AppendFrame(bytes, 'S', payload);
+	}
+	return bytes;
+}
+}
+
+
+TEST_F(OpJournalTest, ALogOfTheFormatBeforeFolderStepsReadsBack)
+{
+	SOpJournalEntry entry = MakeEntry();
+	entry.Op.PlannedGuids.clear();
+	entry.AddFiles.clear();
+	std::erase_if(entry.Op.Steps, [] (const SAssetOpStep& Step) { return Step.Kind > EAssetOpStep::Trash; });
+	WriteLog(EncodeAsFormat(entry, 2u));
+	const SOpJournalContents contents = ReadBack();
+	ASSERT_TRUE(contents.Unfinished.has_value());
+	EXPECT_FALSE(contents.bDroppedTail);
+	ExpectSameEntry(*contents.Unfinished, entry);
+
+	// That format had no folder steps: a log that says so is damaged, not read halfway.
+	WriteLog(EncodeAsFormat(MakeEntry(), 2u));
+	EXPECT_FALSE(ReadBack().Unfinished.has_value());
+	EXPECT_TRUE(ReadBack().bDroppedTail);
+}
+
+// A whole frame of an unknown format is no torn tail: a newer engine has an operation unfinished there, which would be lost if
+// this one took the log for empty.
+TEST_F(OpJournalTest, ALogOfANewerFormatIsAnErrorAndStays)
+{
+	const std::vector<uint8> bytes = EncodeAsFormat(MakeEntry(), 4u);
+	WriteLog(bytes);
+	SOpJournalContents contents;
+	FString error;
+	EXPECT_FALSE(ReadOpJournal(File, contents, &error));
+	EXPECT_TRUE(error.Contains("newer engine")) << error.CStr();
+	EXPECT_FALSE(contents.Unfinished.has_value());
+	EXPECT_EQ(platform::ReadFileBytes(File), bytes);
+
+	// Torn, it was never begun, whatever its format is.
+	WriteLog(std::span<const uint8>(bytes).first(20u));
+	EXPECT_TRUE(ReadBack().bDroppedTail);
+}
+
+TEST_F(OpJournalTest, AnOpWhoseFirstFrameNoReaderWouldTakeIsNotBegun)
+{
+	SOpJournalEntry entry = MakeEntry();
+	EXPECT_TRUE(FitsOpJournal(entry));
+	entry.Op.PlannedGuids.resize(record_frames::MaxPayloadBytes / SGuid::Size);
+	EXPECT_FALSE(FitsOpJournal(entry));
+	entry.Op.PlannedGuids.clear();
+	entry.AddFiles.assign(record_frames::MaxPayloadBytes / 256u, FString::Repeat("п", 128u));
+	EXPECT_FALSE(FitsOpJournal(entry)) << "the names' lengths count too";
+	COpJournal journal(File);
+	FString error;
+	EXPECT_FALSE(journal.Begin(entry, &error));
+	EXPECT_FALSE(error.IsEmpty());
+	EXPECT_TRUE(ReadBack().bEmpty);
 }

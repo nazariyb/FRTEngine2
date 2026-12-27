@@ -554,6 +554,8 @@ static_assert(std::is_same_v<decltype(&assets::IBuildContext::HasTranslate), boo
 static_assert(std::is_same_v<
 	decltype(&assets::IBuildContext::GetSubAssetRenames),
 	void (assets::IBuildContext::*)(std::vector<std::pair<FString, FString>>&)>);
+static_assert(
+	std::is_same_v<decltype(&assets::IBuildContext::GetSubAssetId), uint64 (assets::IBuildContext::*)(FStringView)>);
 static_assert(std::is_same_v<
 	decltype(&assets::IDataValidator::GetInfo),
 	assets::SDataValidatorInfo (assets::IDataValidator::*)() const noexcept>);
