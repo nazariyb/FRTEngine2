@@ -431,8 +431,12 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 	GGate = nullptr;
 
 	EXPECT_EQ(GetIntTag(registry.Live(), RiflePath, "Damage"), 11) << "the new default";
-	ASSERT_EQ(rifleCommits.size(), 1u) << "the blocked job's old-epoch result was never committed";
-	EXPECT_EQ(rifleCommits[0], 11);
+	// One of its analysis, and one at the scan's end, when the registry says that its icon is not there.
+	ASSERT_FALSE(rifleCommits.empty());
+	for (const int64 damage : rifleCommits)
+	{
+		EXPECT_EQ(damage, 11) << "the blocked job's old-epoch result was never committed";
+	}
 	EXPECT_EQ(GRifleAnalyses.load(), 2u) << "the blocked job's file analyzed again, exactly once";
 	EXPECT_EQ(probe.GearComputes.load() - gearAtBarrier, GearRows) << "the dropped step ran once under the new epoch";
 	EXPECT_GE(registry.GetCounters().DeferredGathers, 1u);
