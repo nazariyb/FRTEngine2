@@ -148,7 +148,8 @@ private:
 
 /**
  * AssetCommandKind_E::PinCodeUse: each item's use, `<file>:<line>:<column>` in From (the file absolute, in any spelling),
- * looked up in Uses and pinned to the item's Asset. A place where Uses has none is refused. Main thread.
+ * looked up in Uses and pinned to the item's Asset. A place where Uses has none is refused, and so is a use that names
+ * another asset there: the file has changed since the item was made. One that names nothing takes any. Main thread.
  */
 FRT_CORE_API CodePinResult_D PinCodeUses (
 	const CodeUses_T& Uses,

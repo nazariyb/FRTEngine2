@@ -696,6 +696,16 @@ CodePinResult_D PinCodeUses (
 				ToDisplayText(item.From));
 			continue;
 		}
+		if (use->Resolved.IsValid() && use->Resolved != item.Asset)
+		{
+			const std::optional<SAssetData> named = FindCodeTarget(View, *use);
+			refused.Refused.push_back(RefusePin(
+				*use,
+				FString::Format(
+					"the FRT_ASSET here names '{}' and not the asset that it was to get: if the file has changed, try again",
+					ToDisplayText(named.has_value() ? named->MountPath : use->Path))));
+			continue;
+		}
 		pins.push_back(CodePin_D { *use, *Uses.GetScannedHash(use->File), item.Asset });
 	}
 	// As with the pins of one file: a wrong place says that the table is of another state than whoever chose the items.

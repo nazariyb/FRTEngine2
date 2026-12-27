@@ -573,6 +573,37 @@ TEST_F(CodeUsesTest_T, ACommandNamesItsUsesByFileLineAndColumn)
 	EXPECT_EQ(pin(FileOf("Гра.cpp"), "2:2").Refused.size(), 1u);
 }
 
+// The item says which use, not what stood there when somebody chose it.
+TEST_F(CodeUsesTest_T, ACommandForOneAssetLeavesAUseThatNamesAnotherByNow)
+{
+	WriteSource("A.cpp", PathForm(kRockPath));
+	StartRegistry();
+	Uses = std::make_unique<CodeUses_T>(*Registry, *Pool);
+	const auto say = [&] (FStringView Path)
+	{
+		WriteSource("A.cpp", PathForm(Path));
+		SFileChange change;
+		change.Kind = EFileChange::Rescan;
+		Uses->OnSourcesChanged({ &change, 1u });
+		return FramesUntil([&] { return PathsInTable() == std::vector<FString> { FString(Path) }; });
+	};
+	AssetCommandItem_D item;
+	item.Asset = SAssetId { GuidOf(kRock), 0u };
+	item.From = FileOf("A.cpp") + ":1:1";
+	ASSERT_TRUE(say("/Project/Дані/Пісок.bin"));
+	const CodePinResult_D other = PinCodeUses(*Uses, Registry->Live(), { &item, 1u });
+	EXPECT_EQ(ReadSource("A.cpp"), PathForm("/Project/Дані/Пісок.bin"));
+	ASSERT_EQ(other.Refused.size(), 1u);
+	EXPECT_TRUE(other.Refused[0].Message.Contains("names '/Project/Дані/Пісок.bin'"))
+		<< other.Refused[0].Message.CStr();
+
+	// One that names nothing takes what somebody chose for it.
+	ASSERT_TRUE(say("/Project/Нема такого.bin"));
+	const CodePinResult_D dead = PinCodeUses(*Uses, Registry->Live(), { &item, 1u });
+	EXPECT_TRUE(dead.Refused.empty()) << DescribeDiagnostics(dead.Refused).CStr();
+	EXPECT_EQ(ReadSource("A.cpp"), GuidForm(kRock, kRockPath));
+}
+
 
 // ---------------- Validation ----------------
 
