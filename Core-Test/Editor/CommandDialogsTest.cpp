@@ -437,7 +437,7 @@ TEST(CommandDialogsTest, TheDialogsOfAModelWriteTheirLinesIntoTheItems)
 	EXPECT_EQ(dialog.Text, "These names are gone from Crate.gltf, and something uses them:");
 	EXPECT_EQ(dialog.Choices[0].Text, "used by 4, is now");
 	EXPECT_EQ(dialog.Choices[0].Chosen, 1u);
-	EXPECT_GE(dialog.Choices[1].Chosen, 2u) << "two may be meant: the user says which";
+	EXPECT_GE(dialog.Choices[1].Chosen, dialog.Choices[1].Options.size()) << "two may be meant: the user says which";
 	answered = MakeAnsweredCommand(confirm, dialog, 0u);
 	ASSERT_TRUE(answered);
 	EXPECT_EQ(
@@ -445,6 +445,31 @@ TEST(CommandDialogsTest, TheDialogsOfAModelWriteTheirLinesIntoTheItems)
 		(std::vector<AssetCommandItem_D> {
 			{ world.IdOf("/Project/Models/Crate.gltf"), "material:Шкіра", "material:Skin" }
 		}));
+	dialog.Choices[0].Chosen = 2u;
+	EXPECT_EQ(dialog.Choices[0].Options[2], "leave it out");
+	UpdateCommandDialog(confirm, plan, dialog);
+	EXPECT_EQ(dialog.Buttons[0].Refusal, "Choose a new name first");
+	dialog.Choices[1].Chosen = 1u;
+	UpdateCommandDialog(confirm, plan, dialog);
+	EXPECT_TRUE(dialog.Buttons[0].Refusal.IsEmpty());
+	answered = MakeAnsweredCommand(confirm, dialog, 0u);
+	ASSERT_TRUE(answered);
+	ASSERT_EQ(answered->Items.size(), 1u);
+	EXPECT_EQ(answered->Items[0].To, "mesh:B");
+
+	// One new material, and two old ones that it may be.
+	plan.Choices = {
+		MakeChoice("material:Шкіра", "material:Skin", { "material:Skin" }),
+		MakeChoice("material:Обличчя", "material:Skin", { "material:Skin" })
+	};
+	dialog = world.Show(confirm, plan);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Confirm)", "Cancel" })) << "it says for neither that it is meant";
+	dialog.Choices[1].Chosen = 0u;
+	UpdateCommandDialog(confirm, plan, dialog);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Confirm", "Cancel" }));
+	dialog.Choices[0].Chosen = 0u;
+	UpdateCommandDialog(confirm, plan, dialog);
+	EXPECT_EQ(dialog.Buttons[0].Refusal, "material:Skin is chosen twice");
 }
 
 TEST(CommandDialogsTest, TheDialogsOfATablesRows)

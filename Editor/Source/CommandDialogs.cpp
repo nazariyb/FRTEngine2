@@ -47,6 +47,8 @@ constexpr FStringLiteral kReplaceTheRest = "Replace the rest";
 
 constexpr FStringLiteral kReplaceContents = "Replace its contents";
 constexpr FStringLiteral kSkip = "Skip";
+// ConfirmRename: the last of a line's options, after the new names.
+constexpr FStringLiteral kLeaveOut = "leave it out";
 
 
 // How a CSV file may be read: what the menu says, and the character.
@@ -273,6 +275,28 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 	return Plan.Uses.size() <= kMaxRowReferences
 		? FString()
 		: FString::Format("it has {} references, and {} are the most", Plan.Uses.size(), kMaxRowReferences);
+}
+
+// The new name that a line of ConfirmRename has; empty: none was chosen.
+[[nodiscard]] FStringView GetNewName (const DialogLineChoice_D& Choice) noexcept
+{
+	return static_cast<size_t>(Choice.Chosen) + 1u < Choice.Options.size()
+		? Choice.Options[Choice.Chosen].View()
+		: FStringView();
+}
+
+// One that two lines have; empty: there is none.
+[[nodiscard]] FString FindSharedName (const std::vector<DialogLineChoice_D>& Choices)
+{
+	std::vector<FStringView> names;
+	for (const DialogLineChoice_D& choice : Choices)
+	{
+		names.push_back(GetNewName(choice));
+	}
+	std::ranges::sort(names);
+	const auto shared =
+		std::ranges::adjacent_find(names, [] (FStringView A, FStringView B) { return !A.IsEmpty() && A == B; });
+	return shared != names.end() ? FString(*shared) : FString();
 }
 
 [[nodiscard]] bool IsAmong (const std::vector<AssetCommandItem_D>& Items, const assets::SAssetId& Asset) noexcept
@@ -580,10 +604,16 @@ void MakeConfirmDialog (
 		DialogLineChoice_D& choice = Dialog.Choices.emplace_back();
 		choice.bMenu = true;
 		choice.Options = line.Candidates;
+		if (!choice.Options.empty())
+		{
+			choice.Options.emplace_back(kLeaveOut);
+		}
 		choice.Text = FString::Format(
 			"used by {}, {}", line.Uses, line.Candidates.empty() ? "and there is no new name for it" : "is now");
+		const bool bShared = std::ranges::count(Dialog.Lines, line.Proposed, &PlanChoice_D::Proposed) > 1;
 		const auto proposed = std::ranges::find(choice.Options, line.Proposed);
-		choice.Chosen = proposed != choice.Options.end() ? static_cast<uint32>(proposed - choice.Options.begin()) : ~0u;
+		choice.Chosen =
+			proposed != choice.Options.end() && !bShared ? static_cast<uint32>(proposed - choice.Options.begin()) : ~0u;
 	}
 	Dialog.Buttons = { { "Confirm" }, { kCancel } };
 }
@@ -837,11 +867,16 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 			break;
 		}
 		case AssetCommandKind_E::ConfirmRename:
-			refusal = std::ranges::any_of(
+			if (const FString shared = FindSharedName(Dialog.Choices); !shared.IsEmpty())
+			{
+				refusal = FString::Format("{} is chosen twice", shared);
+			}
+			else if (std::ranges::all_of(
 				Dialog.Choices,
-				[] (const DialogLineChoice_D& Choice) { return Choice.Chosen < Choice.Options.size(); })
-				? ""
-				: "Choose a new name first";
+				[] (const DialogLineChoice_D& Choice) { return GetNewName(Choice).IsEmpty(); }))
+			{
+				refusal = "Choose a new name first";
+			}
 			break;
 		case AssetCommandKind_E::Duplicate:
 			missing = Dialog.Name && Dialog.Name->Value.IsEmpty() ? "It needs a name" : "";
@@ -1035,10 +1070,9 @@ std::optional<SAssetCommand> MakeAnsweredCommand (
 			answered.Items.clear();
 			for (size_t i = 0u; i < Dialog.Lines.size(); ++i)
 			{
-				const DialogLineChoice_D& choice = Dialog.Choices[i];
-				if (choice.Chosen < choice.Options.size())
+				if (const FStringView name = GetNewName(Dialog.Choices[i]); !name.IsEmpty())
 				{
-					answered.Items.push_back({ file, Dialog.Lines[i].Subject, choice.Options[choice.Chosen] });
+					answered.Items.push_back({ file, Dialog.Lines[i].Subject, FString(name) });
 				}
 			}
 			break;
