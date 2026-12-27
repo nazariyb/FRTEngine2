@@ -772,7 +772,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	}
 #if FRT_WITH_DEV_TOOLS
 	// What the source code names, before any build too: a constant that the package cannot resolve.
-	const CodeScan_D code = ScanCodeFiles(Desc.Registry->GetSourceDirs());
+	const CodeScan_D code = ScanCodeFiles(GetCodeFolders(*Desc.Registry));
 	for (const FString& file : code.Unread)
 	{
 		SDiagnostic problem = MakeProblem(0u, {}, "cannot be read, so nobody knows what its FRT_ASSET name");

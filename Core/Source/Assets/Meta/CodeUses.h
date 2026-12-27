@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -36,6 +37,13 @@ struct AssetCommandItem_D;
 struct SAssetData;
 struct SFileChange;
 
+
+/**
+ * The folders with the source code that the registry's owner answers for: a project's `Source/`, or the engine's
+ * `Core/Source/`. For a tool that reads them once, and also in a run that writes nothing: what a live host watches is
+ * CAssetRegistry::GetSourceDirs.
+ */
+[[nodiscard]] FRT_CORE_API std::vector<std::filesystem::path> GetCodeFolders (const CAssetRegistry& Registry);
 
 /**
  * What Use leads to in View; nullopt: nothing. With a GUID it is the asset that has it now, also one that took it over

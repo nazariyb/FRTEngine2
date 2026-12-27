@@ -478,7 +478,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	{
 		options.Paths = paths;
 	}
-	const assets::CodeScan_D code = ScanRunCode(Context, run);
+	const assets::CodeScan_D code = ScanRunCode(run);
 	options.CodeUses =
 		std::make_shared<const std::vector<assets::CodeUse_D>>(assets::ResolveCodeUses(code, run.View()));
 	// A staged source file is limited to like an asset, by its absolute path (ValidateCode.cpp).

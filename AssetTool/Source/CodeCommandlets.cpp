@@ -96,18 +96,9 @@ uint32 FixCode (
 }
 
 
-assets::CodeScan_D ScanRunCode (const CCommandletContext& Context, const SRegistryRun& Run)
+assets::CodeScan_D ScanRunCode (const SRegistryRun& Run)
 {
-	std::vector<std::filesystem::path> folders;
-	if (Context.bEngineOwner)
-	{
-		folders.push_back(Context.EngineRoot / "Core" / "Source");
-	}
-	else
-	{
-		folders = Run.Registry->GetSourceDirs();
-	}
-	return assets::ScanCodeFiles(folders);
+	return assets::ScanCodeFiles(assets::GetCodeFolders(*Run.Registry));
 }
 
 void AddUnreadCode (const CCommandletContext& Context, const assets::CodeScan_D& Scan, std::vector<SDiagnostic>& Out)
@@ -149,7 +140,7 @@ int32 RunScanCode (CCommandletContext& Context)
 		return result;
 	}
 	const assets::CRegistryView& view = run.View();
-	assets::CodeScan_D scan = ScanRunCode(Context, run);
+	assets::CodeScan_D scan = ScanRunCode(run);
 	std::vector<assets::CodeUse_D> uses = assets::ResolveCodeUses(scan, view);
 	uint32 fixed = 0u;
 	uint32 refused = 0u;
@@ -158,7 +149,7 @@ int32 RunScanCode (CCommandletContext& Context)
 		refused = FixCode(Context, view, scan, uses, bDryRun, fixed);
 		if (fixed > 0u && !bDryRun)
 		{
-			scan = ScanRunCode(Context, run);
+			scan = ScanRunCode(run);
 			uses = assets::ResolveCodeUses(scan, view);
 		}
 	}

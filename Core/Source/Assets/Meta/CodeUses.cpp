@@ -235,6 +235,21 @@ struct CodePlace_D
 }
 
 
+std::vector<std::filesystem::path> GetCodeFolders (const CAssetRegistry& Registry)
+{
+	if (Registry.GetOwner() == EAssetRegistryOwner::Engine)
+	{
+		for (const SMount& mount : Registry.GetMounts().GetMounts())
+		{
+			if (mount.Kind == EMountKind::Engine)
+			{
+				return { mount.OwnerRoot / "Core" / "Source" };
+			}
+		}
+	}
+	return Registry.GetSourceDirs();
+}
+
 std::optional<SAssetData> FindCodeTarget (
 	const CRegistryView& View,
 	const CodeUse_D& Use,
