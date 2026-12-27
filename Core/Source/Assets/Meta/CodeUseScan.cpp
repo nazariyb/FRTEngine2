@@ -431,12 +431,6 @@ private:
 			if (read > 0u)
 			{
 				std::this_thread::sleep_for(kReadPause);
-				const std::optional<platform::SFileStat> now = platform::Stat(Path);
-				if (!now.has_value())
-				{
-					return;   // gone since it was listed
-				}
-				Stat = *now;
 			}
 			// The time is read before the bytes: if they are of a later version, the next scan reads the file again.
 			FString text;
@@ -445,10 +439,6 @@ private:
 			{
 				text += FStringView(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size()));
 			});
-			if (result == platform::EStableRead::Failed)
-			{
-				break;
-			}
 			if (result == platform::EStableRead::Stable)
 			{
 				CodeFile_D file { Stat.Size, Stat.LastWriteTime, hash::HashContent(text.View().AsBytes()), {} };
@@ -460,6 +450,13 @@ private:
 				Scan.Files.emplace(std::move(name), std::move(file));
 				return;
 			}
+			// A failure may pass too: a file that is being deleted is refused, and gone a moment later.
+			const std::optional<platform::SFileStat> now = platform::Stat(Path);
+			if (!now.has_value())
+			{
+				return;   // gone since it was listed
+			}
+			Stat = *now;
 		}
 		if (known != nullptr)
 		{

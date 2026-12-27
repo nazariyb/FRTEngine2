@@ -10,6 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include "Assets/Rules/RulesTestUtils.h"
@@ -269,6 +270,31 @@ TEST(CodeUseScan, AFileThatSomebodyIsWritingIsReadAgainAndOneThatStaysBusyIsName
 	EXPECT_EQ(known.Files, older.Files) << "what was known of it stays";
 	::CloseHandle(busy);
 	EXPECT_EQ(ScanCodeFiles(folders, &older).Files, before.Files);
+}
+
+TEST(CodeUseScan, AFileThatIsDeletedWhileItsFolderIsReadIsNoneThatCannotBeRead)
+{
+	const test::rules::CRulesTree tree("Видалені файли");
+	const std::filesystem::path source = tree.Tree.ProjectDir() / "Source";
+	constexpr uint32 count = 400u;
+	const auto file = [&source] (uint32 Index) { return source / FString::Format("File{:03}.cpp", Index).ToPath(); };
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		test::rules::WriteFile(file(i), "FRT_ASSET(\"/Project/A.png\");\n");
+	}
+	const std::filesystem::path folders[] = { source };
+	std::thread deleter([&file]
+	{
+		for (uint32 i = count; i > 0u; --i)
+		{
+			std::error_code ec;
+			std::filesystem::remove(file(i - 1u), ec);
+		}
+	});
+	const CodeScan_D scan = ScanCodeFiles(folders);
+	deleter.join();
+	EXPECT_EQ(scan.Unread, std::vector<FString> {});
+	EXPECT_TRUE(ScanCodeFiles(folders).Files.empty());
 }
 
 // By hand (grep FRT_ASSET): the engine's four constants of its fonts, and those of the two templates' games. The macro's own

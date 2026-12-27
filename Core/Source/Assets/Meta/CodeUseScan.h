@@ -98,7 +98,7 @@ struct CodeScan_D
 /**
  * Every C++ file at or below Folders (no link is followed into another folder). A file that Before has with the same size
  * and time is not read again, and one that changes while it is read is read again, a few times. A folder that is not there
- * holds nothing. On a pool's worker a cancelled task ends early, with a scan that is good for nothing.
+ * holds nothing, and a file that goes while its folder is read is none. On a pool's worker a cancelled task ends early, with a scan that is good for nothing.
  */
 [[nodiscard]] FRT_CORE_API CodeScan_D ScanCodeFiles (
 	std::span<const std::filesystem::path> Folders,
