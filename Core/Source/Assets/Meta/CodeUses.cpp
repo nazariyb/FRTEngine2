@@ -176,21 +176,24 @@ struct PlannedPin_D
 	return read == platform::EStableRead::Stable ? std::optional<FString>(std::move(text)) : std::nullopt;
 }
 
-// Writes the pins of one file, at least one, together; why it wrote none, else empty. OutPinned gets the uses that say
-// something else now.
-[[nodiscard]] FString PinFile (std::vector<PlannedPin_D>& Pins, bool bDryRun, std::vector<CodeUse_D>& OutPinned)
+// Writes the pins of one file, at least one, together; or why it wrote none, of the pin that it is about. OutPinned gets the
+// uses that say something else now.
+[[nodiscard]] std::optional<SDiagnostic> PinFile (
+	std::vector<PlannedPin_D>& Pins,
+	bool bDryRun,
+	std::vector<CodeUse_D>& OutPinned)
 {
+	std::sort(
+		Pins.begin(), Pins.end(),
+		[] (const PlannedPin_D& A, const PlannedPin_D& B) { return A.Pin->Use.Begin < B.Pin->Use.Begin; });
 	const std::filesystem::path path = Pins.front().Pin->Use.File.ToPath();
 	const std::optional<platform::SFileStat> stat = platform::Stat(path);
 	const std::optional<FString> text = ReadStableText(path);
 	if (!stat.has_value() || !text.has_value())
 	{
-		return "the file cannot be read";
+		return RefusePin(Pins.front().Pin->Use, "the file cannot be read: try again once no other program holds it");
 	}
 	const hash::SContentHash hash = hash::HashContent(text->View().AsBytes());
-	std::sort(
-		Pins.begin(), Pins.end(),
-		[] (const PlannedPin_D& A, const PlannedPin_D& B) { return A.Pin->Use.Begin < B.Pin->Use.Begin; });
 	FString pinned;
 	uint32 copied = 0u;
 	std::vector<CodeUse_D> changed;
@@ -199,13 +202,13 @@ struct PlannedPin_D
 		const CodeUse_D& use = pin.Pin->Use;
 		if (hash != pin.Pin->Hash || use.Begin < copied || use.End < use.Begin || use.End > text->Len())
 		{
-			return "the file has changed since it was scanned";
+			return RefusePin(use, "the file has changed since it was scanned: try again");
 		}
 		const FStringView old = text->View().Mid(use.Begin, use.End - use.Begin);
 		const std::optional<FString> arguments = PinCodeArguments(old, pin.Guid, pin.Path);
 		if (!arguments.has_value())
 		{
-			return FString::Format("the path '{}' cannot stand in the macro", ToDisplayText(pin.Path));
+			return RefusePin(use, FString::Format("the path '{}' cannot stand in the macro", ToDisplayText(pin.Path)));
 		}
 		pinned += text->View().Mid(copied, use.Begin - copied);
 		pinned += *arguments;
@@ -218,19 +221,19 @@ struct PlannedPin_D
 	pinned += text->View().Mid(copied);
 	if (changed.empty())
 	{
-		return {};
+		return std::nullopt;
 	}
 	if (stat->bReadOnly)
 	{
-		return "the file is read-only: check it out first";
+		return RefusePin(changed.front(), "the file is read-only: check it out first");
 	}
 	FString error;
 	if (!bDryRun && !platform::WriteFileAtomic(path, pinned, false, &error))
 	{
-		return FString::Format("the file cannot be written: {}", error);
+		return RefusePin(changed.front(), FString::Format("the file cannot be written: {}", error));
 	}
 	OutPinned.insert(OutPinned.end(), changed.begin(), changed.end());
-	return {};
+	return std::nullopt;
 }
 
 
@@ -414,26 +417,33 @@ CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_
 	std::vector<FString> written;
 	for (auto& [name, pins] : files)
 	{
-		const size_t refused = result.Refused.size();
+		std::vector<SDiagnostic> refused;
 		for (PlannedPin_D& pin : pins)
 		{
 			if (FString why = PlanPin(View, pin.Pin->Asset, pin); !why.IsEmpty())
 			{
-				result.Refused.push_back(RefusePin(pin.Pin->Use, std::move(why)));
+				refused.push_back(RefusePin(pin.Pin->Use, std::move(why)));
 			}
 		}
-		if (result.Refused.size() > refused)
-		{
-			continue;
-		}
 		const size_t pinned = result.Pinned.size();
-		if (FString why = PinFile(pins, bDryRun, result.Pinned); !why.IsEmpty())
+		if (refused.empty())
 		{
-			result.Refused.push_back(RefusePin(pins.front().Pin->Use, std::move(why)));
+			if (std::optional<SDiagnostic> problem = PinFile(pins, bDryRun, result.Pinned); problem.has_value())
+			{
+				refused.push_back(std::move(*problem));
+			}
 		}
-		else if (result.Pinned.size() > pinned)
+		if (result.Pinned.size() > pinned)
 		{
 			written.emplace_back(GetMountPathLeaf(name));
+		}
+		for (SDiagnostic& problem : refused)
+		{
+			if (pins.size() > 1u)
+			{
+				problem.Message += "; so no FRT_ASSET of this file was changed";
+			}
+			result.Refused.push_back(std::move(problem));
 		}
 	}
 	if (!written.empty() && !bDryRun)
@@ -681,7 +691,9 @@ CodePinResult_D PinCodeUses (
 		if (uses == nullptr || use == uses->end())
 		{
 			SDiagnostic& problem = refused.Refused.emplace_back();
-			problem.Message = FString::Format("there is no FRT_ASSET at '{}'", ToDisplayText(item.From));
+			problem.Message = FString::Format(
+				"there is no FRT_ASSET at '{}' that can be changed: if the file has changed, try again",
+				ToDisplayText(item.From));
 			continue;
 		}
 		pins.push_back(CodePin_D { *use, *Uses.GetScannedHash(use->File), item.Asset });

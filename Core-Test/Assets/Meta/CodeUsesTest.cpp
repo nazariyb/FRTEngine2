@@ -383,6 +383,8 @@ TEST_F(CodeUsesTest_T, AFileIsWrittenWithAllItsPinsOrWithNone)
 		EXPECT_EQ(result.Refused.size(), 1u) << DescribeDiagnostics(result.Refused).CStr();
 		EXPECT_TRUE(result.Pinned.empty());
 		EXPECT_TRUE(result.Notice.IsEmpty());
+		EXPECT_TRUE(DescribeDiagnostics(result.Refused).Contains("so no FRT_ASSET of this file was changed"))
+			<< DescribeDiagnostics(result.Refused).CStr();
 		EXPECT_EQ(ReadSource("A.cpp"), text);
 	}
 
@@ -398,6 +400,21 @@ TEST_F(CodeUsesTest_T, AFileIsWrittenWithAllItsPinsOrWithNone)
 	}
 	EXPECT_TRUE(::SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL));
 	EXPECT_EQ(ReadSource("A.cpp"), text);
+}
+
+TEST_F(CodeUsesTest_T, TheRefusalOfAReadOnlyFileNamesTheFirstUseThatWouldChange)
+{
+	WriteSource("A.cpp", GuidForm(kRock, kRockPath) + ";\n" + PathForm("/Project/Дані/Пісок.bin") + ";\n");
+	StartRegistry();
+	const std::vector<CodeUse_D> uses = Find();
+	ASSERT_EQ(uses.size(), 2u);
+	const std::filesystem::path file = Source / "A.cpp";
+	ASSERT_TRUE(::SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY));
+	const CodePin_D pins[] = { PinOf(uses[0]), PinOf(uses[1]) };
+	const CodePinResult_D result = PinCodeUses(Registry->Live(), pins);
+	EXPECT_TRUE(::SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL));
+	ASSERT_EQ(result.Refused.size(), 1u);
+	EXPECT_EQ(result.Refused[0].Line, 2u) << "the first says what it should already";
 }
 
 TEST_F(CodeUsesTest_T, AnAssetWithoutAMetaHasNoGuidToWrite)
