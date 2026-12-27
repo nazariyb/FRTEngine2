@@ -9,6 +9,7 @@
 
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Unicode/Unicode.h"
 
 
 namespace frt::assets
@@ -132,7 +133,7 @@ public:
 
 	/**
 	 * The literal at the quote here, " or ', without a prefix. Its value goes to OutValue, if given. False when it has none
-	 * here: it ends with its line (At is there then), or has an escape beside \\, \", \' and \?.
+	 * here: it ends with its line (At is there then), or has an escape that ReadEscape refuses.
 	 */
 	bool ReadQuoted (FString* OutValue = nullptr)
 	{
@@ -156,21 +157,22 @@ public:
 				At += splice;
 				continue;
 			}
+			++At;
 			if (ch == '\\')
 			{
-				++At;
-				const char escaped = Peek();
-				bPlain &= escaped == '\\' || escaped == '"' || escaped == '\'' || escaped == '?';
-				if (IsAtEnd() || escaped == '\n')
+				if (OutValue != nullptr)
 				{
-					return false;
+					bPlain &= ReadEscape(*OutValue);
+				}
+				else if (!IsAtEnd())
+				{
+					++At;   // it may be the quote; any other escape goes on like text
 				}
 			}
-			if (OutValue != nullptr)
+			else if (OutValue != nullptr)
 			{
-				*OutValue += Peek();
+				*OutValue += ch;
 			}
-			++At;
 		}
 		return false;
 	}
@@ -221,6 +223,58 @@ public:
 	uint32 At = 0u;
 
 private:
+	// The escape whose '\' is read. False, with At somewhere in it, for one that is none or that stands for a control character.
+	bool ReadEscape (FString& OutValue)
+	{
+		const char kind = Peek();
+		if (kind == '\\' || kind == '"' || kind == '\'' || kind == '?')
+		{
+			OutValue += kind;
+			++At;
+			return true;
+		}
+		uint32 value = 0u;
+		if (kind == 'u' || kind == 'U')
+		{
+			++At;
+			const uint32 count = kind == 'u' ? 4u : 8u;
+			if (ReadDigits(16u, count, value) < count || value < 0x20u || !unicode::IsScalarValue(value))
+			{
+				return false;
+			}
+			OutValue.AppendCodePoint(value);
+			return true;
+		}
+		At += kind == 'x' ? 1u : 0u;
+		const uint32 digits = kind == 'x' ? ReadDigits(16u, FStringView::NotFound, value) : ReadDigits(8u, 3u, value);
+		if (digits == 0u || value < 0x20u || value > 0xFFu)
+		{
+			return false;
+		}
+		OutValue += static_cast<char>(value);
+		return true;
+	}
+
+	// At most MaxDigits digits to Base; how many there are. A value past 32 bits stays there.
+	uint32 ReadDigits (uint32 Base, uint32 MaxDigits, uint32& OutValue)
+	{
+		uint32 count = 0u;
+		for (; count < MaxDigits; ++count, ++At)
+		{
+			const char ch = Peek();
+			const uint32 digit = IsDigit(ch) ? static_cast<uint32>(ch - '0')
+				: ch >= 'a' && ch <= 'f' ? static_cast<uint32>(ch - 'a' + 10)
+				: ch >= 'A' && ch <= 'F' ? static_cast<uint32>(ch - 'A' + 10)
+				: Base;
+			if (digit >= Base)
+			{
+				break;
+			}
+			OutValue = OutValue > (UINT32_MAX - digit) / Base ? UINT32_MAX : OutValue * Base + digit;
+		}
+		return count;
+	}
+
 	[[nodiscard]] static bool IsDelimiterPart (char Ch) noexcept
 	{
 		return Ch > ' ' && Ch != '(' && Ch != ')' && Ch != '\\' && Ch != '"';

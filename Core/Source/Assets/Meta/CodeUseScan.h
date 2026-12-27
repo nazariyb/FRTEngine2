@@ -54,8 +54,9 @@ struct CodeUse_D
  * - what stands in a comment, a string or a raw string is no use, and neither is the macro's own #define; an argument list
  *   may go over several lines and have comments in it;
  * - no preprocessor runs: a use in an `#if 0`, or in the body of another macro, is found like any other;
- * - an argument is one string literal, raw or not, or several side by side, which C++ joins. A list the compiler refuses (a
- *   GUID that is not 32 hex digits, a path without its '/', a text that ends inside it) is no use, and neither is one with
+ * - an argument is one string literal, raw or not, or several side by side, which C++ joins, with its escapes read (\u041A).
+ *   A list the compiler refuses (a GUID that is not 32 hex digits, a path without its '/', a text that ends inside it) is no
+ *   use, one with a control character in it (\n), which no path has, is none either, and neither is one with
  *   anything else in it, such as the name of an array or the parameter of a macro: those are not found;
  * - the null reference, a GUID of zeros with an empty path, names nothing on purpose and is no use.
  */

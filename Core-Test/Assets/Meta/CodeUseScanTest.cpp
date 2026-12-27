@@ -174,6 +174,24 @@ TEST(CodeUseScan, AGuidOfZerosIsNoneAsItIsAtRunTime)
 		FString::Format("\"{}\", \"/Project/A.png\"", kRock));
 }
 
+TEST(CodeUseScan, AnEscapeInALiteralIsWhatTheCompilerMakesOfIt)
+{
+	EXPECT_EQ(PathsIn("FRT_ASSET(\"/Project/\\u041A.png\")"), Paths_D { FString("/Project/К.png") });
+	EXPECT_EQ(PathsIn("FRT_ASSET(\"/Project/\\U0001F600.png\")"), Paths_D { FString("/Project/😀.png") });
+	EXPECT_EQ(PathsIn("FRT_ASSET(\"/Project/\\x41\\102\\1031.png\")"), Paths_D { FString("/Project/ABC1.png") });
+	for (const FStringView escape :
+		{ "\\n", "\\t", "\\0", "\\x1F", "\\x100", "\\x", "\\u04", "\\uD800", "\\U00110000", "\\400", "\\q", "\\8" })
+	{
+		EXPECT_TRUE(ScanCodeUses(FString::Format("FRT_ASSET(\"/A{}.png\")", escape)).empty())
+			<< FString(escape).CStr() << ": not C++, or no character of a path";
+		EXPECT_EQ(
+			PathsIn(FString::Format("auto s = \"{}\"; FRT_ASSET(\"/Project/Yes.png\")", escape)),
+			Paths_D { FString("/Project/Yes.png") });
+	}
+	const FString spelled = "\"" + FString(kRock) + "\", \"/Project/\\u041A.png\"";
+	EXPECT_EQ(PinCodeArguments(spelled, GuidOf(kRock), "/Project/К.png"), spelled) << "a right path stays as written";
+}
+
 TEST(CodeUseScan, ATextCutAnywhereIsReadToItsEnd)
 {
 	const FString text = FString::Format(
