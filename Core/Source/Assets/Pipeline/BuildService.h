@@ -194,6 +194,7 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  *   Retry is what allows it again.
  * - GetBuildProblems lists what fails now: the builders' failures that BuildState holds, the crashed steps, the failures that
  *   nothing records (an input that failed, a tool that is not there, a DDC write; of this run only), and the unsaved edits'.
+ *   A problem stands at the asset that it is about: one that fails on an input says which, and the input says why.
  *   It runs on what the main thread knows, without a build and without I/O. A failure goes when the source, an input or an
  *   output it was built from changes, not only when the asset is built again. What the main thread cannot tell counts as
  *   unchanged, so a failure that other settings have mended is listed until the asset's next build. An asset whose importer
@@ -298,7 +299,7 @@ struct RebuildResult_D
 	bool bDone = false;                  // false: it runs still, or the ticket is not known
 	bool bIdentical = false;             // the new bytes are the stored ones, of every step it built
 	uint32 Milliseconds = 0u;            // in the builders (the importer's Translate included), without the waits
-	std::vector<SDiagnostic> Problems;   // BUILD002 for bytes that differ, or what made the build fail
+	std::vector<SDiagnostic> Problems;   // BUILD002 for bytes that differ, or what made the build fail; the errors first
 };
 
 
@@ -316,7 +317,7 @@ struct TransientStatus_D
 {
 	TransientState_E State = TransientState_E::None;
 	uint64 Revision = 0u;                // the newest one given to RunTransient, which State is about
-	std::vector<SDiagnostic> Problems;   // Failed: why
+	std::vector<SDiagnostic> Problems;   // Failed: why, the errors first; what an input of it says has that input as subject
 };
 #endif
 
@@ -438,7 +439,8 @@ public:
 	/**
 	 * Builds Id's outputs once more on a worker, after its record's Translate step where it has one, and compares the bytes
 	 * with the stored ones as -Ddc:Verify=100 does; other bytes are BUILD002, and they take the stored ones' place. The record's
-	 * other sub-assets are not built. The ticket; 0: nothing was started (Id has no build, or the service has quiesced).
+	 * other sub-assets are not built. The ticket, whose result says why when nothing can be built; 0: the registry has no Id,
+	 * or the service has quiesced.
 	 */
 	uint64 Rebuild (SAssetId64 Id);
 	// The newest 64 results are kept.

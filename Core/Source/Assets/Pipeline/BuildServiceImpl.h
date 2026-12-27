@@ -294,15 +294,6 @@ hash::SContentHash HashReadRules (const reflect::CTypeRegistry& Types, const ref
 // The bound, finalized type named TypeName; null when there is none.
 const reflect::STypeInfo* FindBoundType (FStringView TypeName);
 
-#if FRT_WITH_DEV_TOOLS
-/**
- * A failed step's lines (DescribeDiagnostic's, the build service's "error: build step X: why", an external tool's) as
- * diagnostics about Subject. Lines that begin none continue the message before them. What the service says by itself has code
- * BUILD001, and "the X builder failed" is left out beside the builder's own reason.
- */
-std::vector<SDiagnostic> ParseFailureLines (FStringView Lines, FStringView Subject);
-#endif
-
 // Whether an unsaved build's blocks still decode with the types of now, as far as the decoders check them: each type bound
 // with the cook SchemaHash it was built for (DataAssetType's CheckDataHeader, DataTableType's Decode), and a table's row
 // type with its LayoutHash too (POD rows decode in place). False once a module reload changed one of those or left the type
@@ -619,6 +610,16 @@ struct CBuildService::SImpl
 	static constexpr uint32 kMaxUpstreamRepairRetries = 3u;
 
 
+	// What a failed build has to say, one step's part of it: the build's own, or that of a step it failed on.
+	struct FailurePart_D
+	{
+		FString Step;   // by scheduler key; empty: the build's own
+		std::vector<FString> Lines;
+
+		[[nodiscard]] bool operator== (const FailurePart_D&) const = default;
+	};
+
+
 	// What a failed build may have failed on besides its own document: once one of these moved, it may build.
 	struct Surroundings_D
 	{
@@ -638,8 +639,8 @@ struct CBuildService::SImpl
 		uint64 PublishedRevision = 0u;
 		std::shared_ptr<const DocumentSnapshot_D> PendingDocument;
 		uint64 PendingRevision = 0u;
-		FString Failure;              // the latest build's failure (DescribeFailure), until a later one publishes
-		uint64 FailedRevision = 0u;   // the revision Failure is about
+		std::vector<FailurePart_D> Failure;   // the latest build's failure (DescribeFailure), until a later one publishes
+		uint64 FailedRevision = 0u;           // the revision Failure is about
 		// That revision, to build again (BuildFailedEditsAgain); null once a newer one was given, or it is no edit any more.
 		std::shared_ptr<const DocumentSnapshot_D> FailedDocument;
 		Surroundings_D Surroundings;   // when the latest build was planned
@@ -957,11 +958,12 @@ struct CBuildService::SImpl
 	std::map<uint64, RebuildRequest_D> Rebuilds;   // by ticket: the open ones and the latest that are done
 	uint64 RebuildTickets = 0u;
 
-	// Requests the next step of the Rebuild Ticket, beside whatever answers the step's own key. False, with why, when none can
-	// be planned.
+	// Requests the next step of the Rebuild Ticket, beside whatever answers the step's own key. False when none can be, with
+	// why, which is empty when none is needed: the record's labels wait for the analysis after its export, which is done.
 	bool StartRebuildStep (uint64 Ticket, FString& OutWhy);
 	void CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome);
-	void FinishRebuild (uint64 Ticket, FStringView AssetMountPath);
+	// Ends it: Why it failed, or nothing.
+	void FinishRebuild (uint64 Ticket, std::span<const FailurePart_D> Why);
 
 	/**
 	 * A Rebuild stored another output for Plan's step. Every step with the same key has it too, for they share the stored
@@ -1021,6 +1023,10 @@ struct CBuildService::SImpl
 	std::optional<bool> FindStepVerdict (const std::map<FString, ProblemSource_D>& Sources, const FString& Key);
 	// Text with each scheduler key in it as the name of its asset.
 	[[nodiscard]] FString NameSteps (FStringView Text) const;
+	// Failure as problems, the errors first: each part's are those of the asset that its step builds, the first part's Subject's.
+	[[nodiscard]] std::vector<SDiagnostic> ParseFailure (
+		std::span<const FailurePart_D> Failure,
+		FStringView Subject) const;
 
 	// The record of Id is imported by an importer that runs the external tool Tool.
 	[[nodiscard]] bool IsFedByTool (SAssetId64 Id, FStringView Tool) const;
@@ -1274,6 +1280,8 @@ struct CBuildService::SImpl
 	void RetryLabelsPendingTranslate (SAssetId64 Id);
 
 	static FString JoinLines (std::span<const FString> First, std::span<const FString> Second);
+	// Every line of Failure, joined by '\n'.
+	static FString JoinFailure (std::span<const FailurePart_D> Failure);
 
 	/**
 	 * Requests Run's step, stamped with the revision its plan read (§7.9 "Cancellation", the scheduler's Stamps). Its plan is
@@ -1449,11 +1457,11 @@ struct CBuildService::SImpl
 
 	/**
 	 * A failed step's lines (StepLines, its own), then the scheduler's not among them (SchedulerLines: an input that failed, a
-	 * cycle), and after them the failure each failed input's step ended with when it ran only as an upstream (UpstreamFailures),
-	 * down a chain of inputs that failed on their inputs, each input once: what a failure caused by an input knows of it.
-	 * Lines joined by '\n'; never empty.
+	 * cycle), and after them, each a part of its own, the failure each failed input's step ended with (UpstreamFailures, else
+	 * LooseFailures), down a chain of inputs that failed on their inputs, each input once and each line once: what a failure
+	 * caused by an input knows of it. Its first part is the build's own, and never empty.
 	 */
-	[[nodiscard]] FString DescribeFailure (
+	[[nodiscard]] std::vector<FailurePart_D> DescribeFailure (
 		std::span<const FString> StepLines,
 		std::span<const FString> SchedulerLines) const;
 
@@ -1466,7 +1474,7 @@ struct CBuildService::SImpl
 		std::shared_ptr<const DocumentSnapshot_D> Document,
 		uint64 Revision,
 		FStringView AssetMountPath,
-		FString Why);
+		std::vector<FailurePart_D> Why);
 
 	/**
 	 * "Until the next good build" (GetBuildProblems) for the unsaved edits that failed, which nobody gives again because another

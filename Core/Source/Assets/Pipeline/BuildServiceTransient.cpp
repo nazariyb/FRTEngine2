@@ -112,9 +112,9 @@ void CBuildService::SImpl::CommitTransient (
 			CommitTransientBlocks(Id, out, &unsaved);
 			transient.PublishedRevision = Revision;
 			transient.FailedDocument.reset();
-			if (!transient.Failure.IsEmpty())
+			if (!transient.Failure.empty())
 			{
-				transient.Failure.Clear();
+				transient.Failure.clear();
 				++FailuresRevision;
 			}
 		}
@@ -151,7 +151,7 @@ void CBuildService::SImpl::FailTransient (
 	std::shared_ptr<const DocumentSnapshot_D> Document,
 	uint64 Revision,
 	FStringView AssetMountPath,
-	FString Why)
+	std::vector<FailurePart_D> Why)
 {
 	STransientState& transient = Transients[Id];
 	transient.FailedDocument = std::move(Document);
@@ -162,7 +162,8 @@ void CBuildService::SImpl::FailTransient (
 	}
 	transient.Failure = std::move(Why);
 	++FailuresRevision;
-	for (const FStringView line : transient.Failure.View().Lines())
+	const FString text = JoinFailure(transient.Failure);
+	for (const FStringView line : text.View().Lines())
 	{
 		log::Warning(log::Assets, "transient build of {}: {}", AssetMountPath, line);
 	}
@@ -187,7 +188,7 @@ void CBuildService::SImpl::BuildFailedEditsAgain ()
 			continue;
 		}
 		transient.FailedDocument.reset();
-		transient.Failure.Clear();
+		transient.Failure.clear();
 		++FailuresRevision;
 		if (Desc.Registry->Live().Find(id))
 		{
@@ -240,7 +241,11 @@ void CBuildService::SImpl::StartTransient (
 	{
 		FailTransient(
 			Id, std::move(Document), Revision, FString::Format("asset {}", ToHex64(Id.Value)),
-			plan.bNotYet ? FString("the registry does not know it yet") : plan.Failure);
+			{
+				FailurePart_D {
+					FString(), { plan.bNotYet ? FString("the registry does not know it yet") : plan.Failure }
+				}
+			});
 		return;
 	}
 	plan.Run->Plan.TransientDocument = std::move(Document);
@@ -265,7 +270,7 @@ void CBuildService::RunTransient (SAssetId64 Id, std::shared_ptr<const DocumentS
 	}
 	if (!Impl->IsTransientFileUnchanged(transient))
 	{
-		transient.Failure.Clear();   // of an edit of the file as it was: said again if this one fails so too
+		transient.Failure.clear();   // of an edit of the file as it was: said again if this one fails so too
 	}
 	transient.FailedDocument.reset();
 	transient.NewestRevision = Revision;
@@ -301,7 +306,7 @@ TransientStatus_D CBuildService::GetTransientStatus (SAssetId64 Id) const
 	else if (transient.FailedRevision == transient.NewestRevision)
 	{
 		status.State = TransientState_E::Failed;
-		status.Problems = ParseFailureLines(Impl->NameSteps(transient.Failure), Impl->NameAsset(Id));
+		status.Problems = Impl->ParseFailure(transient.Failure, Impl->NameAsset(Id));
 	}
 	return status;
 }

@@ -2444,6 +2444,55 @@ protected:
 }
 
 
+// Decisions 19 and 27: a model that cannot be built says why to who asked for a Rebuild, one whose labels are not known yet
+// too, once its export was tried; and an export that failed is one problem, without the log of the tool's run beside it.
+// Fails when: such a Rebuild is not started, or the log of the run is listed as an information.
+TEST_F(BuildServiceToolTest, ARebuildAndTheProblemsSayWhyAModelCannotBeExported)
+{
+	const auto rebuild = [this] (CBuildService& Service)
+	{
+		const uint64 ticket = Service.Rebuild(Model);
+		EXPECT_NE(ticket, 0u);
+		EXPECT_TRUE(Service.PumpUntil([&] { return Service.GetRebuildResult(ticket).bDone; }, 30.0));
+		return Service.GetRebuildResult(ticket);
+	};
+	const auto expectOne = [] (std::span<const SDiagnostic> Problems, uint32 Code, FStringView Why)
+	{
+		ASSERT_EQ(Problems.size(), 1u) << Problems.back().Message.CStr();
+		EXPECT_EQ(Problems[0].Subject, FString(ModelPath));
+		EXPECT_EQ(Problems[0].Severity, ESeverity::Error);
+		EXPECT_EQ(Problems[0].Code, Code);
+		EXPECT_TRUE(Problems[0].Message.StartsWith(Why)) << Problems[0].Message.CStr();
+	};
+	GLabelsPending.store(true);
+	StartRegistry();
+	CBuildService& service = MakeService();
+	Tool.SetOutcome(test::EFakeToolOutcome::Failed, 2u);
+	const FString failed = FString::Format("FakeTool could not export {}: ", ModelPath);
+	expectOne(rebuild(service).Problems, 0u, failed.View());
+	EXPECT_EQ(service.EnsureTranslate(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	EXPECT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	ASSERT_NE(service.GetBuildProblems(), nullptr);
+	expectOne(*service.GetBuildProblems(), 0u, failed.View());
+
+	Tool.SetMissing("no tool at the new path");
+	service.ReconfigureTool("FakeTool", SToolSettings {});
+	expectOne(rebuild(service).Problems, Imp010, "");
+	Tool.SetFound();
+	service.ReconfigureTool("FakeTool", SToolSettings {});
+	const RebuildResult_D exported = rebuild(service);
+	EXPECT_TRUE(exported.Problems.empty()) << exported.Problems[0].Message.CStr();
+	EXPECT_FALSE(exported.bIdentical) << "there was nothing to compare with";
+
+	GLabelsPending.store(false);
+	gbToolNotFound.store(true);
+	Tool.SetMissing("no tool here either");
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	WriteContent(ModelRelative, FString::Format("{}again\n", ModelSource).View());
+	Rescan({ ModelPath });
+	expectOne(rebuild(service).Problems, Imp010, "");
+}
+
 // Decision 27: a model that was analyzed without its tool has no build, so what reads it fails, until the model's record
 // changes. That the record has no build is the registry's problem and not listed here.
 // Fails when: the reader's problem ends with any registry commit, or outlives the model's next analysis.

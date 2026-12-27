@@ -3224,7 +3224,10 @@ TEST_F(BuildServiceTranslateTest, ARebuildThatTranslatesOtherwiseFeedsEveryStepO
 	EXPECT_FALSE(result.bIdentical);
 	ASSERT_EQ(result.Problems.size(), 1u);
 	EXPECT_EQ(result.Problems[0].Code, kBuild002);
-	EXPECT_TRUE(result.Problems[0].Message.Contains(TranslateBuilderName)) << result.Problems[0].Message.CStr();
+	EXPECT_EQ(
+		result.Problems[0].Message,
+		FString("a second build of the same inputs gave other bytes, which are stored now: the "
+			"Test.TranslatingImporter importer is not deterministic"));
 	std::set<SAssetId64> changed;
 	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
 	EXPECT_EQ(changed, std::set<SAssetId64>({ Ship, Parts[0], Parts[1] }));
@@ -3234,6 +3237,33 @@ TEST_F(BuildServiceTranslateTest, ARebuildThatTranslatesOtherwiseFeedsEveryStepO
 	{
 		EXPECT_NE(HeaderOf(Steps()[i]), stored[i]) << i;
 	}
+}
+
+// Decision 19: a Rebuild that Quiesce finds between its two steps ends as cancelled, and starts no other step.
+// Fails when: the asset's own step is requested after Quiesce, which waits for it or loses it.
+TEST_F(BuildServiceTranslateTest, ARebuildThatQuiesceFindsInItsTranslateStepIsCancelled)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	const uint32 mainRuns = GMainRuns.load();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	const uint64 ticket = service.Rebuild(Ship);
+	EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0));
+	std::thread release([]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		GTranslateRelease.store(true, std::memory_order_release);
+	});
+	service.Quiesce();
+	release.join();
+	const RebuildResult_D result = service.GetRebuildResult(ticket);
+	EXPECT_TRUE(result.bDone);
+	EXPECT_FALSE(result.bIdentical);
+	ASSERT_EQ(result.Problems.size(), 1u);
+	EXPECT_EQ(result.Problems[0].Message, FString("cancelled"));
+	EXPECT_EQ(GMainRuns.load(), mainRuns);
 }
 
 // Decision 27: the failure of a record's Translate step is one problem of the record, not one more for each asset that the step

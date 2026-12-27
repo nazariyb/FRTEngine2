@@ -718,17 +718,22 @@ protected:
 
 
 #if FRT_WITH_DEV_TOOLS
-// The list as text, a line for each problem: "<severity> <code> <subject> [<field>]: <message>".
-FString DescribeProblems (const std::shared_ptr<const std::vector<SDiagnostic>>& Problems)
+// Problems as text, a line for each: "<severity> <code> <subject> [<field>]: <message>".
+FString DescribeProblems (std::span<const SDiagnostic> Problems)
 {
 	FString text;
-	for (const SDiagnostic& problem : Problems ? *Problems : std::vector<SDiagnostic> {})
+	for (const SDiagnostic& problem : Problems)
 	{
 		text.AppendFormat(
 			"{} {} {} [{}]: {}\n", FStringView(GetSeverityName(problem.Severity)), FormatDiagnosticCode(problem.Code),
 			problem.Subject, problem.FieldPath, problem.Message);
 	}
 	return text;
+}
+
+FString DescribeProblems (const std::shared_ptr<const std::vector<SDiagnostic>>& Problems)
+{
+	return Problems ? DescribeProblems(std::span<const SDiagnostic>(*Problems)) : FString();
 }
 #endif
 
@@ -2439,6 +2444,14 @@ TEST_F(BuildServiceTest, AProcessKilledInsideABuilderLeavesTheStepCrashedUntilRe
 			"retried or its source changes\n"));
 #endif
 
+#if FRT_WITH_DEV_TOOLS
+	const uint64 ticket = service.Rebuild(a);
+	EXPECT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(ticket).bDone; }, 30.0));
+	EXPECT_EQ(DescribeProblems(service.GetRebuildResult(ticket).Problems), DescribeProblems(service.GetBuildProblems()))
+		<< "a rebuild is no Retry, and says it in the same words";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u);
+#endif
+
 	service.Retry(a);
 #if FRT_WITH_DEV_TOOLS
 	EXPECT_EQ(service.GetBuildProblems(), nullptr);
@@ -2542,6 +2555,18 @@ TEST_F(BuildServiceTest, AFailureCausedByAnUpstreamEndsWhenThatUpstreamAppears)
 // ---------------- What the editor asks for: rebuilds, the problem list, unsaved edits ----------------
 
 #if FRT_WITH_DEV_TOOLS
+void RunEdit (CBuildService& Service, SAssetId64 Id, FStringView Yaml, uint64 Revision)
+{
+	reflect::CDataTree tree;
+	EXPECT_TRUE(reflect::ParseYaml(Yaml, tree));
+	Service.RunTransient(Id, DocumentSnapshot_D::FromTree(tree), Revision);
+}
+
+bool PumpUntilIdle (CBuildService& Service)
+{
+	return Service.PumpUntil([&Service] { return Service.IsIdle(); }, 30.0);
+}
+
 RebuildResult_D RebuildNow (CBuildService& Service, SAssetId64 Id)
 {
 	const uint64 ticket = Service.Rebuild(Id);
@@ -2632,7 +2657,10 @@ TEST_F(BuildServiceTest, ARebuildThatGivesOtherBytesReportsBuild002AndItsBytesAr
 		EXPECT_EQ(result.Problems[0].Code, kBuild002);
 		EXPECT_EQ(result.Problems[0].Severity, ESeverity::Error);
 		EXPECT_EQ(result.Problems[0].Subject, FString("/Project/Data/N.nondet"));
-		EXPECT_TRUE(result.Problems[0].Message.Contains("is not deterministic")) << result.Problems[0].Message.CStr();
+		EXPECT_EQ(
+			result.Problems[0].Message,
+			FString("a second build of the same inputs gave other bytes, which are stored now: the "
+				"Test.Nondeterministic builder is not deterministic"));
 		EXPECT_EQ(service.GetCounters().VerifyMismatches, 1u);
 		EXPECT_EQ(service.GetBuildProblems(), nullptr) << "it did not fail";
 
@@ -2837,22 +2865,24 @@ TEST_F(BuildServiceTest, ARebuildThatCannotRunOrCompareSaysSo)
 	EXPECT_EQ(service.Rebuild(a), 0u);
 }
 
-// Decision 27. What a builder reported is listed with its asset, code, field and severity from the failure to the next good
-// build, in this service and in the next one, which builds nothing for it; a registry commit that changes nothing of it hands
-// out the same list, and an edit of the source ends it before anything is built.
-// Fails when: the failure is forgotten with the service, or the edit leaves it listed.
+// Decision 27. What a builder reported is listed with its asset, code, field and severity, the errors first, from the failure
+// to the next good build, in this service and in the next one, which builds nothing for it; a registry commit that changes
+// nothing of it hands out the same list, and an edit of the source ends it before anything is built.
+// Fails when: the failure is forgotten with the service, the edit leaves it listed, or a warning stands before the reason.
 TEST_F(BuildServiceTest, AFailedBuildIsListedWithWhatItsBuilderReportedForAsLongAsItFails)
 {
 	WriteContent(
 		"Data/Скеля.report",
-		"warning MESH002 Uv: stretched\nerror MESH001 Scale.X: must not be 0\nerror: no code, no field\nfail\n");
+		"info MESH003 Bounds: large\nwarning MESH002 Uv: stretched\nerror MESH009 Scale.X: must not be 0\n"
+		"error: no code, no field\nfail\n");
 	WriteContent("Data/A.counting", "alpha");
 	StartRegistry();
 	const SAssetId64 rock = IdOf("/Project/Data/Скеля.report");
 	const FString expected(
 		"error  /Project/Data/Скеля.report []: no code, no field\n"
-		"error MESH001 /Project/Data/Скеля.report [Scale.X]: must not be 0\n"
-		"warning MESH002 /Project/Data/Скеля.report [Uv]: stretched\n");
+		"error MESH009 /Project/Data/Скеля.report [Scale.X]: must not be 0\n"
+		"warning MESH002 /Project/Data/Скеля.report [Uv]: stretched\n"
+		"info MESH003 /Project/Data/Скеля.report [Bounds]: large\n");
 	{
 		CBuildService& service = MakeService();
 		EXPECT_EQ(service.GetBuildProblems(), nullptr);
@@ -2861,6 +2891,13 @@ TEST_F(BuildServiceTest, AFailedBuildIsListedWithWhatItsBuilderReportedForAsLong
 		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
 		EXPECT_EQ(DescribeProblems(problems), expected);
 		EXPECT_EQ(service.GetBuildProblems(), problems);
+		const RebuildResult_D rebuilt = RebuildNow(service, rock);
+		EXPECT_EQ(
+			DescribeProblems(rebuilt.Problems),
+			FString("error MESH009 /Project/Data/Скеля.report [Scale.X]: must not be 0\n"
+				"error  /Project/Data/Скеля.report []: no code, no field\n"
+				"warning MESH002 /Project/Data/Скеля.report [Uv]: stretched\n"
+				"info MESH003 /Project/Data/Скеля.report [Bounds]: large\n"));
 		WriteContent("Data/Other.counting", "a registry commit");
 		Rescan("/Project/Data/Other.counting");
 		EXPECT_EQ(service.GetBuildProblems(), problems) << "the same list, not an equal one";
@@ -2976,6 +3013,41 @@ TEST_F(BuildServiceTest, AChainOfFailedInputsIsListedUntilItsEndIsMended)
 	EXPECT_EQ(service.GetBuildProblems(), nullptr);
 }
 
+// Decision 27. A problem stands at the asset that it is about: what an input reported, a field of that input, is no problem of
+// the asset that needs it, whether a load, an unsaved edit or a rebuild asked.
+// Fails when: the lines of all the inputs are given to the asset that was asked for.
+TEST_F(BuildServiceTest, WhatAnInputReportedIsAProblemOfThatInput)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView middleGuid = "22222222222222222222222222222222";
+	WriteContent("Data/Base.report", "error MESH001 Scale.X: must not be 0\nfail\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Middle.upstream", FString::Format("upstream {}\n", baseGuid).View());
+	WriteMeta("Data/Middle.upstream", middleGuid);
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	WriteContent("Data/U.upstream", FString::Format("upstream {}\n", middleGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SAssetId64 u = IdOf("/Project/Data/U.upstream");
+	const FString base = "error MESH001 /Project/Data/Base.report [Scale.X]: must not be 0\n";
+	const FString middle =
+		"error BUILD001 /Project/Data/Middle.upstream []: its input '/Project/Data/Base.report' failed\n";
+	const FString reader =
+		"error BUILD001 /Project/Data/U.upstream []: its input '/Project/Data/Middle.upstream' failed\n";
+	const FString editOnBase = "error BUILD001 /Project/Data/D.tdoc []: its input '/Project/Data/Base.report' failed\n";
+
+	RunEdit(service, d, FString::Format("Upstream: {}\n", baseGuid).View(), 1u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(DescribeProblems(service.GetTransientStatus(d).Problems), editOnBase + base);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), base + editOnBase);
+
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/Middle.upstream")), EEnsureResult::Failed);
+	EXPECT_EQ(service.EnsureNow(u), EEnsureResult::Failed);
+	EXPECT_EQ(DescribeProblems(RebuildNow(service, u).Problems), reader + middle + base);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), base + editOnBase + middle + reader);
+}
+
 // Decision 27. A failure over what another asset gave stands while that output is the same, however often that asset is built,
 // and ends when a rebuild gives another one; the list says so without a registry commit or a build of the failed asset.
 // Fails when: only the failures' own changes make the list anew.
@@ -3084,18 +3156,6 @@ TEST_F(BuildServiceTest, AFailedUnsavedEditIsAProblemUntilTheNextOneBuilds)
 	// ... and an edit after it that fails as they did is a problem again.
 	EXPECT_EQ(edit(FString::Format("Upstream: {}\n", missing), 6u).State, TransientState_E::Failed);
 	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), listed);
-}
-
-void RunEdit (CBuildService& Service, SAssetId64 Id, FStringView Yaml, uint64 Revision)
-{
-	reflect::CDataTree tree;
-	EXPECT_TRUE(reflect::ParseYaml(Yaml, tree));
-	Service.RunTransient(Id, DocumentSnapshot_D::FromTree(tree), Revision);
-}
-
-bool PumpUntilIdle (CBuildService& Service)
-{
-	return Service.PumpUntil([&Service] { return Service.IsIdle(); }, 30.0);
 }
 
 // Decision 27: "until the next good build". Nobody edits a document again because another file was mended, so the service

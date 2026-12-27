@@ -4747,16 +4747,31 @@ void CBuildService::SImpl::CommitStore (SAssetId64 Id, const SBuildOutcome& Outc
 	}
 }
 
-FString CBuildService::SImpl::DescribeFailure (
+FString CBuildService::SImpl::JoinFailure (std::span<const FailurePart_D> Failure)
+{
+	FString text;
+	for (const FailurePart_D& part : Failure)
+	{
+		for (const FString& line : part.Lines)
+		{
+			text.AppendFormat("{}{}", text.IsEmpty() ? "" : "\n", line);
+		}
+	}
+	return text;
+}
+
+std::vector<CBuildService::SImpl::FailurePart_D> CBuildService::SImpl::DescribeFailure (
 	std::span<const FString> StepLines,
 	std::span<const FString> SchedulerLines) const
 {
-	FString why;
-	const auto add = [&why] (FStringView Line)
+	std::vector<FailurePart_D> parts(1u);
+	FString why;   // all of it
+	const auto add = [&parts, &why] (FStringView Line)
 	{
 		if (!Line.IsEmpty() && !why.Contains(Line))
 		{
 			why.AppendFormat("{}{}", why.IsEmpty() ? "" : "\n", Line);
+			parts.back().Lines.emplace_back(Line);
 		}
 	};
 	for (const FString& line : StepLines)
@@ -4767,39 +4782,50 @@ FString CBuildService::SImpl::DescribeFailure (
 	{
 		add(line);
 	}
-	// The failed inputs named so far, each followed once: its own failure when it ran (UpstreamFailures); for one the
-	// scheduler failed in turn (it never ran again, so it recorded nothing), the record's Translate step it needs first,
-	// when that step failed.
-	std::set<FString> named;
-	for (bool bMore = true; bMore;)
+	if (why.IsEmpty())
 	{
-		bMore = false;
-		for (const auto& [key, run] : Runs)
+		add("it failed, and no step said why");
+	}
+	// The failed inputs, each followed once: its own failure when it ran (UpstreamFailures); for one the scheduler failed in
+	// turn, which never ran again, the inputs it failed on (NoteFailedInputs), or its record's Translate step.
+	std::set<FString> named;
+	for (size_t at = 0u; at < parts.size(); ++at)
+	{
+		const FString text = JoinLines(parts[at].Lines, {});
+		for (FString& key : FindStepKeys(text))
 		{
-			const FString& translate = run->Plan.TranslateKey;
-			if (!named.contains(key) && !UpstreamFailures.contains(key) && !translate.IsEmpty()
-				&& UpstreamFailures.contains(translate)
-				&& why.Contains(FString::Format("its input '{}' failed", key).View()))
+			if (!text.Contains(DescribeFailedInput(key)) || !named.insert(key).second)
 			{
-				named.insert(key);
-				add(FString::Format("{}: its input '{}' failed", key, translate));
-				bMore = true;
+				continue;
 			}
-		}
-		for (const auto& [key, failure] : UpstreamFailures)
-		{
-			if (!named.contains(key) && why.Contains(FString::Format("its input '{}' failed", key).View()))
+			const auto run = Runs.find(key);
+			const FString translate = run != Runs.end() ? run->second->Plan.TranslateKey : FString();
+			parts.emplace_back().Step = key;
+			if (const auto failure = UpstreamFailures.find(key); failure != UpstreamFailures.end())
 			{
-				named.insert(key);
-				for (const FStringView line : failure.View().Lines())
+				for (const FStringView line : failure->second.View().Lines())
 				{
 					add(line);
 				}
-				bMore = true;
+			}
+			else if (!translate.IsEmpty() && UpstreamFailures.contains(translate))
+			{
+				add(DescribeFailedInput(translate));
+			}
+			else if (const auto loose = LooseFailures.find(key); loose != LooseFailures.end())
+			{
+				for (const FString& line : loose->second.Lines)
+				{
+					add(line);
+				}
+			}
+			if (parts.back().Lines.empty())
+			{
+				parts.pop_back();
 			}
 		}
 	}
-	return why.IsEmpty() ? FString("it failed, and no step said why") : why;
+	return parts;
 }
 
 void CBuildService::SImpl::ForgetFinishedRuns ()
@@ -5329,9 +5355,9 @@ bool CBuildService::GetFailure (SAssetId64 Id, FString& Out) const
 	// transient build's failure, until a later one publishes. An asset Ensure decided answers its stored step's only, as
 	// before: the manager reads GetFailure on Ready as a failed reload (decision 54), which an unsaved edit's build is not.
 	if (const auto transient = Impl->Transients.find(Id);
-		state == Impl->Assets.end() && transient != Impl->Transients.end() && !transient->second.Failure.IsEmpty())
+		state == Impl->Assets.end() && transient != Impl->Transients.end() && !transient->second.Failure.empty())
 	{
-		Out += transient->second.Failure;
+		Out += SImpl::JoinFailure(transient->second.Failure);
 		return true;
 	}
 	return false;

@@ -65,16 +65,41 @@ std::optional<SDiagnostic> ParseFailureLine (FStringView Line)
 	{
 		problem.FieldPath = rest.Mid(1u, colon - 1u);
 	}
-	else if (problem.Code == 0u && message.RemoveFromStart("build step "))
+	else if (message.RemoveFromStart("build step "))
 	{
 		// The service's own (CStepRunner::Fail): which step it was, then why, which may begin with a code.
 		const uint32 why = message.Find(": ");
 		message = why != FStringView::NotFound ? message.RightChop(why + 2u) : message;
-		const uint32 code = ConsumeCode(message, ": ");
+		const uint32 code = problem.Code == 0u ? ConsumeCode(message, ": ") : problem.Code;
 		problem.Code = code != 0u ? code : Build001;
 	}
 	problem.Message = message;
 	return problem;
+}
+
+// What the service says of a step, or of Subject, which has none, in a line without a severity.
+void DescribePlainLine (FStringView Line, FStringView Subject, SDiagnostic& Out)
+{
+	(void)Line.RemoveFromStart(FString::Format("{}: ", Subject));   // why it has no step (MakePlan)
+	Out.Code = ConsumeCode(Line, ": ");
+	Out.Code = Out.Code != 0u ? Out.Code : Build001;
+	const bool bCrashed = Line.StartsWith("build step ") && Line.Contains(" crashed its process when it last ran: ");
+	Out.Message = bCrashed ? FStringView(kCrashedStepWhy) : Line;
+}
+
+// The whole log of an external tool's run, which the step reports whatever came of it.
+bool IsToolLog (const SDiagnostic& Problem)
+{
+	const FStringView title = Problem.Message.View().Left(Problem.Message.View().Find('\n'));
+	return Problem.Severity == ESeverity::Info && Problem.Code == 0u && title.Contains(" log for /")
+		&& title.EndsWith(':');
+}
+
+void PutErrorsFirst (std::vector<SDiagnostic>& Problems)
+{
+	std::stable_sort(
+		Problems.begin(), Problems.end(),
+		[] (const SDiagnostic& A, const SDiagnostic& B) { return A.Severity > B.Severity; });
 }
 
 // The rules of the files in a folder, from its rule files as the registry read them last: CRulesEngine::OpenFolderScope lists
@@ -92,32 +117,36 @@ std::shared_ptr<const SScanScope> FindFolderScope (const CRulesEngine& Rules, FS
 	}
 	return scope;
 }
-}
 
-
-namespace build_service
-{
-std::vector<SDiagnostic> ParseFailureLines (FStringView Lines, FStringView Subject)
+/**
+ * What a failed step says (DescribeDiagnostic's texts, the build service's "error: build step X: why", an external tool's) as
+ * diagnostics about Subject, the errors first. Lines that begin none continue the message before them. What the service says by
+ * itself has code BUILD001. Beside a reason, "the X builder failed" and the log of the tool's whole run are left out.
+ */
+std::vector<SDiagnostic> ParseFailureLines (std::span<const FString> Lines, FStringView Subject)
 {
 	std::vector<SDiagnostic> problems;
-	for (const FStringView line : Lines.Lines())
+	for (const FString& text : Lines)
 	{
-		std::optional<SDiagnostic> problem = ParseFailureLine(line);
-		if (!problem && !problems.empty())
+		bool bReported = false;   // text is one diagnostic, whatever its message's lines look like
+		for (const FStringView line : text.View().Lines())
 		{
-			problems.back().Message.AppendFormat("\n{}", line);
-			continue;
-		}
-		if (!problem)
-		{
-			problem.emplace();
-			problem->Code = Build001;
-			problem->Message = line;
-		}
-		problem->Subject = Subject;
-		if (std::find(problems.begin(), problems.end(), *problem) == problems.end())
-		{
-			problems.push_back(std::move(*problem));
+			std::optional<SDiagnostic> problem = bReported ? std::nullopt : ParseFailureLine(line);
+			bReported = bReported || (problem && line.GetData() == text.GetData());
+			if (!problem && !problems.empty())
+			{
+				problems.back().Message.AppendFormat("\n{}", line);
+				continue;
+			}
+			if (!problem)
+			{
+				DescribePlainLine(line, Subject, problem.emplace());
+			}
+			problem->Subject = Subject;
+			if (std::find(problems.begin(), problems.end(), *problem) == problems.end())
+			{
+				problems.push_back(std::move(*problem));
+			}
 		}
 	}
 	const auto isReason = [] (const SDiagnostic& Problem)
@@ -129,9 +158,10 @@ std::vector<SDiagnostic> ParseFailureLines (FStringView Lines, FStringView Subje
 	{
 		std::erase_if(problems, [&isReason] (const SDiagnostic& Problem)
 		{
-			return Problem.Severity == ESeverity::Error && !isReason(Problem);
+			return IsToolLog(Problem) || (Problem.Severity == ESeverity::Error && !isReason(Problem));
 		});
 	}
+	PutErrorsFirst(problems);
 	return problems;
 }
 }
@@ -143,7 +173,7 @@ std::vector<SDiagnostic> ParseFailureLines (FStringView Lines, FStringView Subje
 uint64 CBuildService::Rebuild (SAssetId64 Id)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
-	if (Impl->bQuiesced)
+	if (Impl->bQuiesced || !Impl->Desc.Registry->Live().Find(Id))
 	{
 		return 0u;
 	}
@@ -152,8 +182,8 @@ uint64 CBuildService::Rebuild (SAssetId64 Id)
 	Impl->Rebuilds[ticket].Result.bIdentical = true;   // until one of its steps gives other values
 	if (FString why; !Impl->StartRebuildStep(ticket, why))
 	{
-		Impl->Rebuilds.erase(ticket);
-		return 0u;
+		const SImpl::FailurePart_D failure { FString(), { why } };
+		Impl->FinishRebuild(ticket, { &failure, 1u });
 	}
 	return ticket;
 }
@@ -168,16 +198,34 @@ RebuildResult_D CBuildService::GetRebuildResult (uint64 Ticket) const
 
 bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
 {
+	if (bQuiesced)
+	{
+		OutWhy = "cancelled";
+		return false;
+	}
 	CommitUpstreamRuns();   // their entries first, as Ensure does
 	RebuildRequest_D& rebuild = Rebuilds.at(Ticket);
 	SPlanResult plan = MakePlan(rebuild.Id, EStepKind::Store);
-	if (plan.Run && !rebuild.bTranslated && !plan.Run->Plan.TranslateKey.IsEmpty())
+	if (!rebuild.bTranslated && (plan.bNotYet || (plan.Run && !plan.Run->Plan.TranslateKey.IsEmpty())))
 	{
-		plan = MakeTranslatePlan(plan.Run->Plan.RecordId);
+		// A record whose labels are pending has no plan before its export, which may say why it has none.
+		const CRegistryView& view = Desc.Registry->Live();
+		const std::optional<SRecordId> record = view.Find(rebuild.Id);
+		SAssetData owner;
+		if (record && view.GetRecord(view.GetOwner(*record), owner))
+		{
+			if (SPlanResult translate = MakeTranslatePlan(owner.Id64); translate.Run || !plan.bNotYet)
+			{
+				plan = std::move(translate);
+			}
+		}
 	}
 	if (!plan.Run)
 	{
-		OutWhy = plan.bNotYet ? FString("the registry does not know it yet") : plan.Failure;
+		if (!plan.bNotYet || !rebuild.bTranslated)
+		{
+			OutWhy = plan.Failure.IsEmpty() ? FString("the registry does not know it yet") : plan.Failure;
+		}
 		return false;
 	}
 	SStepPlan& p = plan.Run->Plan;
@@ -208,7 +256,8 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 	RebuildResult_D& result = rebuild.Result;
 	rebuild.Request = 0u;
 	const SStepPlan& plan = Run.Plan;
-	FString why;
+	std::vector<FailurePart_D> failure;
+	FString why;   // no next step can be requested
 	if (Outcome.Outcome == EBuildOutcome::Cancelled)
 	{
 		why = "cancelled";   // its run may still be on a worker, which writes its outcome: not read
@@ -230,8 +279,11 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 					return;
 				}
 			}
-			NoteFailedInputs(Outcome.Diagnostics);
-			why = DescribeFailure(out.Entry.Diagnostics, Outcome.Diagnostics);
+			else
+			{
+				NoteFailedInputs(Outcome.Diagnostics);
+				failure = DescribeFailure(out.Entry.Diagnostics, Outcome.Diagnostics);
+			}
 		}
 		else
 		{
@@ -244,9 +296,18 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 				ReplaceOutput(plan);
 			}
 			result.bIdentical = result.bIdentical && out.bIdentical;
-			for (SDiagnostic& problem : ParseFailureLines(out.Mismatch, plan.AssetMountPath))
+			if (!out.Mismatch.IsEmpty())
 			{
-				result.Problems.push_back(std::move(problem));
+				SDiagnostic& problem = result.Problems.emplace_back();
+				problem.Code = kBuild002;
+				problem.Severity = ESeverity::Error;
+				problem.Subject = plan.AssetMountPath;
+				problem.Message = FString::Format(
+					"a second build of the same inputs gave other bytes, which are stored now: the {} is not "
+					"deterministic",
+					plan.Translator != nullptr
+						? FString::Format("{} importer", plan.Translator->GetInfo().Name)
+						: FString::Format("{} builder", plan.BuilderName));
 			}
 			if (plan.Translator != nullptr)
 			{
@@ -260,26 +321,29 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 	}
 	if (!why.IsEmpty())
 	{
-		result.bIdentical = false;
-		for (SDiagnostic& problem : ParseFailureLines(NameSteps(why), plan.AssetMountPath))
-		{
-			result.Problems.push_back(std::move(problem));
-		}
+		failure.push_back(FailurePart_D { FString(), { why } });
 	}
-	FinishRebuild(Ticket, plan.AssetMountPath);
+	FinishRebuild(Ticket, failure);
 }
 
-void CBuildService::SImpl::FinishRebuild (uint64 Ticket, FStringView AssetMountPath)
+void CBuildService::SImpl::FinishRebuild (uint64 Ticket, std::span<const FailurePart_D> Why)
 {
 	RebuildRequest_D& rebuild = Rebuilds.at(Ticket);
 	RebuildResult_D& result = rebuild.Result;
+	const FString assetMountPath = NameAsset(rebuild.Id);
+	for (SDiagnostic& problem : ParseFailure(Why, assetMountPath))
+	{
+		result.Problems.push_back(std::move(problem));
+	}
+	PutErrorsFirst(result.Problems);
+	result.bIdentical = result.bIdentical && Why.empty();
 	result.bDone = true;
 	result.Milliseconds = static_cast<uint32>(std::lround(rebuild.Milliseconds));
 	const bool bFailed = std::any_of(
 		result.Problems.begin(), result.Problems.end(),
 		[] (const SDiagnostic& Problem) { return Problem.Code != kBuild002; });
 	log::Info(
-		log::Assets, "rebuild of {}: {}, {} ms", AssetMountPath,
+		log::Assets, "rebuild of {}: {}, {} ms", assetMountPath,
 		result.bIdentical ? "identical" : bFailed ? "failed" : "stored anew", result.Milliseconds);
 	// The askers read a result soon; what an old ticket found is forgotten.
 	constexpr size_t kKeptResults = 64u;
@@ -410,7 +474,7 @@ std::shared_ptr<const std::vector<SDiagnostic>> CBuildService::SImpl::ListBuildP
 	std::vector<SDiagnostic> problems;
 	std::map<FString, std::shared_ptr<const SScanScope>> scopes;   // by folder
 	const CRulesEngine& rules = Desc.Registry->GetRules();
-	const auto add = [&] (FStringView Lines, FStringView AssetMountPath, FStringView FileMountPath)
+	const auto add = [&] (const FailurePart_D& Failure, FStringView AssetMountPath, FStringView FileMountPath)
 	{
 		const FString folder(GetMountPathParent(FileMountPath));
 		auto scope = scopes.find(folder);
@@ -418,7 +482,7 @@ std::shared_ptr<const std::vector<SDiagnostic>> CBuildService::SImpl::ListBuildP
 		{
 			scope = scopes.emplace(folder, FindFolderScope(rules, folder)).first;
 		}
-		for (SDiagnostic& problem : ParseFailureLines(NameSteps(Lines), AssetMountPath))
+		for (SDiagnostic& problem : ParseFailure({ &Failure, 1u }, AssetMountPath))
 		{
 			rules.ApplyValidation(*scope->second, problem);
 			problems.push_back(std::move(problem));
@@ -428,24 +492,29 @@ std::shared_ptr<const std::vector<SDiagnostic>> CBuildService::SImpl::ListBuildP
 	{
 		if (source.bStands)
 		{
-			add(JoinLines(source.Lines, {}), source.AssetMountPath, source.FileMountPath);
+			add(FailurePart_D { FString(), source.Lines }, source.AssetMountPath, source.FileMountPath);
 		}
 	}
 	for (const auto& [id, transient] : Transients)
 	{
-		if (!transient.Failure.IsEmpty() && !transient.FileMountPath.IsEmpty() && IsTransientFileUnchanged(transient))
+		// What the edit's inputs say is their problem, not the edit's.
+		if (!transient.Failure.empty() && !transient.FileMountPath.IsEmpty() && IsTransientFileUnchanged(transient))
 		{
-			add(transient.Failure, NameAsset(id), transient.FileMountPath);
+			add(transient.Failure.front(), NameAsset(id), transient.FileMountPath);
 		}
 	}
 
 	const auto order = [] (const SDiagnostic& Problem)
 	{
-		return std::tie(Problem.Subject, Problem.Code, Problem.FieldPath, Problem.Message, Problem.Severity);
+		return std::tie(Problem.Code, Problem.FieldPath, Problem.Message);
 	};
-	std::sort(
-		problems.begin(), problems.end(),
-		[&order] (const SDiagnostic& A, const SDiagnostic& B) { return order(A) < order(B); });
+	std::sort(problems.begin(), problems.end(), [&order] (const SDiagnostic& A, const SDiagnostic& B)
+	{
+		// An asset's errors first: a code says nothing of how bad it is.
+		return A.Subject != B.Subject ? A.Subject < B.Subject
+			: A.Severity != B.Severity ? A.Severity > B.Severity
+			: order(A) < order(B);
+	});
 	// The stored build and the unsaved edit's may fail alike.
 	problems.erase(std::unique(problems.begin(), problems.end()), problems.end());
 	if (problems.empty())
@@ -663,6 +732,29 @@ bool CBuildService::SImpl::IsInputUnchanged (const SStepPlan& Plan, const SDdcIn
 	}
 	// A record's renames are part of its AnalyzeStamp, which moves with the severities of its folder's rules too.
 	return Input.Kind == "MetaSection" || IsResolutionCurrentOnMainThread(Plan, Input);
+}
+
+std::vector<SDiagnostic> CBuildService::SImpl::ParseFailure (
+	std::span<const FailurePart_D> Failure,
+	FStringView Subject) const
+{
+	std::vector<SDiagnostic> problems;
+	for (const FailurePart_D& part : Failure)
+	{
+		std::vector<FString> lines;
+		for (const FString& line : part.Lines)
+		{
+			lines.push_back(NameSteps(line));
+		}
+		const FString subject =
+			part.Step.IsEmpty() ? FString(Subject) : NameAsset(ParseStepKey(part.Step).value_or(SAssetId64 {}));
+		for (SDiagnostic& problem : ParseFailureLines(lines, subject))
+		{
+			problems.push_back(std::move(problem));
+		}
+	}
+	PutErrorsFirst(problems);
+	return problems;
 }
 
 FString CBuildService::SImpl::NameSteps (FStringView Text) const
