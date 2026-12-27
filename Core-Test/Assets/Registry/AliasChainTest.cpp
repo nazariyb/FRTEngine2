@@ -164,11 +164,17 @@ TEST(AliasChainTest, ThirtyTwoStepsAreFollowedAndNoMore)
 				IdOf(i + 1u < steps ? FString::Format("Old{}", i + 1u) : FString("Ship"))
 			});
 		}
+		// A line that leads to nothing in an asset that is there: the part's id goes where its asset as a whole went, as far.
+		lines.push_back({ IdOf("Old0", "material:Hull"), IdOf("Buoy", "material:Gone") });
 		SetLedger(delta, std::move(lines));
-		AddModel(delta, "Ship", {});
+		AddModel(delta, "Ship", { "material:Hull" });
+		AddModel(delta, "Buoy", {});
 		store.Commit(std::move(delta));
 		EXPECT_EQ(Lead(store.Live(), IdOf("Old0")), steps <= 32u ? "/Project/Ship.gltf" : "-");
+		EXPECT_EQ(
+			Lead(store.Live(), IdOf("Old0", "material:Hull")), steps <= 32u ? "/Project/Ship.gltf#material:Hull" : "-");
 		EXPECT_EQ(Lead(store.Live(), IdOf("Old1")), "/Project/Ship.gltf");
+		EXPECT_EQ(Lead(store.Live(), IdOf("Old1", "material:Hull")), "/Project/Ship.gltf#material:Hull");
 	}
 }
 

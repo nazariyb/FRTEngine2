@@ -3183,8 +3183,8 @@ private:
 	 * lists the GUID; else by the last of its lines that leads to something, else the last that leads to a record at all
 	 * (ChooseLedgerLine); else, and also in place of such a line that leads to nothing there, an entry's id goes where the asset as
 	 * a whole went and keeps its SubId. At most kMaxAliasSteps from one id to the next; Via holds the ids the walk came through, so
-	 * a circle leads nowhere. It reads the ledger and the live redirects, never what the index says of a ledger's line, so the
-	 * order in which the groups are bound changes nothing.
+	 * a circle leads nowhere. That an entry's asset as a whole is asked is no step. It reads the ledger and the live redirects, never
+	 * what the index says of a ledger's line, so the order in which the groups are bound changes nothing.
 	 */
 	[[nodiscard]] FollowedId_D FollowId (const SAssetId& Id, std::vector<SAssetId>& Via, uint32& Visits) const
 	{
@@ -3200,27 +3200,54 @@ private:
 			return {};
 		}
 		++Visits;
-		if (const uint32 record = FindLiveRedirect(Id); record != InvalidRow && Id.SubId == 0u)
-		{
-			return FollowedId_D { record, 0u, true };
-		}
-		FollowedId_D lead;
 		Via.push_back(Id);
-		const auto group = std::ranges::equal_range(
-			W.Ledger, Id, {}, [] (const SWriterState::SLedgerAlias& Alias) { return Alias.Alias.Retired; });
-		const uint32 first = static_cast<uint32>(group.begin() - W.Ledger.begin());
-		(void)ChooseLedgerLine(first, first + static_cast<uint32>(group.size()), Via, Visits, lead);
-		if (!lead.bThere && Id.SubId != 0u)
+		FollowedId_D lead;
+		if (Id.SubId == 0u)
 		{
-			if (const FollowedId_D whole = FollowId(SAssetId { Id.Guid, 0u }, Via, Visits); whole.Record != InvalidRow)
+			lead = FollowGuid(Id.Guid, Via, Visits);
+		}
+		else
+		{
+			const auto [first, end] = FindLedgerGroup(Id);
+			(void)ChooseLedgerLine(first, end, Via, Visits, lead);
+			if (!lead.bThere)
 			{
-				lead = FollowedId_D {
-					whole.Record, Id.SubId, FindSubEntryRow(T, whole.Record, Id.SubId) != InvalidRow
-				};
+				if (const FollowedId_D whole = FollowGuid(Id.Guid, Via, Visits); whole.Record != InvalidRow)
+				{
+					lead = FollowedId_D {
+						whole.Record, Id.SubId, FindSubEntryRow(T, whole.Record, Id.SubId) != InvalidRow
+					};
+				}
 			}
 		}
 		Via.pop_back();
 		return lead;
+	}
+
+	// Where the asset Guid, which no record has, leads as a whole. Via ends with its id, or with that of an entry of it.
+	[[nodiscard]] FollowedId_D FollowGuid (const SGuid& Guid, std::vector<SAssetId>& Via, uint32& Visits) const
+	{
+		const SAssetId id { Guid, 0u };
+		FollowedId_D lead;
+		if (const uint32 record = FindLiveRedirect(id); record != InvalidRow)
+		{
+			lead = FollowedId_D { record, 0u, true };
+		}
+		else
+		{
+			const auto [first, end] = FindLedgerGroup(id);
+			(void)ChooseLedgerLine(first, end, Via, Visits, lead);
+		}
+		return lead;
+	}
+
+	// The lines of Retired: [first, second) of W.Ledger, which is sorted by it.
+	[[nodiscard]] std::pair<uint32, uint32> FindLedgerGroup (const SAssetId& Retired) const
+	{
+		const auto group = std::ranges::equal_range(
+			W.Ledger, Retired, {}, [] (const SWriterState::SLedgerAlias& Alias) { return Alias.Alias.Retired; });
+		const uint32 first = static_cast<uint32>(group.begin() - W.Ledger.begin());
+		return { first, first + static_cast<uint32>(group.size()) };
 	}
 
 	// The line of [First, End), all of one Retired id, that answers for it, and where it leads; InvalidRow when none leads to a
@@ -3273,7 +3300,7 @@ private:
 			// The ids of a live record are its own (ResolveTarget), so no alias of the whole GUID answers for them.
 			if (chosen != InvalidRow && !lead.bThere && retired.SubId != 0u
 				&& FindGuidRecord(retired.Guid) == InvalidRow
-				&& FollowId(SAssetId { retired.Guid, 0u }, via, visits).Record != InvalidRow)
+				&& FollowGuid(retired.Guid, via, visits).Record != InvalidRow)
 			{
 				chosen = InvalidRow;
 			}
