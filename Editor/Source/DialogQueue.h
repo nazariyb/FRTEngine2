@@ -143,7 +143,7 @@ struct DialogTable_D
 
 /**
  * What a dialog shows, from top to bottom, and what the user made of it: Name, Pick with bAbove, Text, Menus, Lines, Lists,
- * Table, Pick, Check, Notes, Buttons. What is empty takes no place.
+ * Table, Pick, Check, Notes, Refusals, Buttons. What is empty takes no place.
  */
 struct EditorDialog_D
 {
@@ -160,6 +160,7 @@ struct EditorDialog_D
 	std::vector<DialogMenu_D> Menus;
 	std::optional<DialogTable_D> Table;
 	std::optional<DialogCheck_D> Check;
+	std::vector<FString> Refusals;   // why what the dialog is about cannot be done as it is, in red
 	// What it says is being found out: only the last button can be pressed, and a scripted answer waits.
 	bool bBusy = false;
 

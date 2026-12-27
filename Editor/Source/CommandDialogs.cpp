@@ -221,7 +221,7 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 {
 	for (const SDiagnostic& refusal : Plan.Refusals)
 	{
-		Dialog.Notes.push_back(
+		Dialog.Refusals.push_back(
 			refusal.Line == 0u
 				? refusal.Message
 				: FString::Format("Line {}, column {}: {}", refusal.Line, refusal.Column, refusal.Message));
@@ -717,6 +717,8 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 	}
 	const FString planRefusal = Plan.Refusals.empty() ? FString() : Plan.Refusals.front().Message;
 	DialogButton_D& first = Dialog.Buttons.front();
+	FString missing;   // what the command cannot even be planned without
+	FString refusal;   // what the first button cannot do as the dialog is
 	const bool bTicked = Dialog.Pick && Dialog.Pick->bTicked;
 	const bool bPickedItself =
 		Dialog.Pick && Dialog.Pick->Picked.IsValid() && IsAmong(Command.Items, Dialog.Pick->Picked);
@@ -742,16 +744,15 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 			Dialog.Notes.insert(Dialog.Notes.end(), Plan.Notes.begin(), Plan.Notes.end());
 			Dialog.Notes.emplace_back("The files go to the Recycle Bin. Ctrl+Z brings them back.");
 			first.Label = FString(bTicked ? kReplaceAndDelete : kDelete);
-			first.Refusal = pickRefusal;
+			refusal = pickRefusal;
 			break;
 		}
-		case AssetCommandKind_E::DeleteRows: first.Refusal = pickRefusal; break;
+		case AssetCommandKind_E::DeleteRows: refusal = pickRefusal; break;
 		case AssetCommandKind_E::ReplaceReferences:
-			first.Refusal = !pickRefusal.IsEmpty() ? pickRefusal : bAnyTick ? FString() : FString("No file is ticked");
+			missing = pickRefusal;
+			refusal = bAnyTick ? "" : "No file is ticked";
 			break;
-		case AssetCommandKind_E::ExtractMaterials:
-			first.Refusal = bAnyTick ? FString() : FString("No material is ticked");
-			break;
+		case AssetCommandKind_E::ExtractMaterials: refusal = bAnyTick ? "" : "No material is ticked"; break;
 		case AssetCommandKind_E::Import:
 		{
 			bool bAny = false;
@@ -762,23 +763,28 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 					|| (Dialog.Lines[i].Refusal.IsEmpty()
 						&& (choice.Chosen >= choice.Options.size() || choice.Options[choice.Chosen] != kSkip));
 			}
-			first.Refusal = bAny ? FString() : FString("No file is left to import");
+			refusal = bAny ? "" : "No file is left to import";
 			break;
 		}
 		case AssetCommandKind_E::ConfirmRename:
-			first.Refusal = std::ranges::any_of(
+			refusal = std::ranges::any_of(
 				Dialog.Choices,
 				[] (const DialogLineChoice_D& Choice) { return Choice.Chosen < Choice.Options.size(); })
-				? FString()
-				: FString("Choose a new name first");
+				? ""
+				: "Choose a new name first";
 			break;
 		case AssetCommandKind_E::Duplicate:
-			if (Dialog.Name)
-			{
-				first.Refusal = Dialog.Name->Value.IsEmpty() ? FString("It needs a name") : planRefusal;
-			}
+			missing = Dialog.Name && Dialog.Name->Value.IsEmpty() ? "It needs a name" : "";
 			break;
 		default: break;
+	}
+	for (size_t i = 0u; i + 1u < Dialog.Buttons.size(); ++i)
+	{
+		DialogButton_D& button = Dialog.Buttons[i];
+		button.Refusal = i == 0u && !missing.IsEmpty() ? missing
+			: !planRefusal.IsEmpty() ? planRefusal
+			: i == 0u ? refusal
+			: FString();
 	}
 }
 

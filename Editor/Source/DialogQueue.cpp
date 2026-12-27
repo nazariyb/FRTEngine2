@@ -743,6 +743,10 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	{
 		DrawWrapped(note);
 	}
+	for (const FString& refusal : dialog.Refusals)
+	{
+		DrawRefusal(refusal);
+	}
 	ImGui::Separator();
 	uint32 pressed = DrawButtons(dialog, ImGui::IsWindowAppearing());
 	if (pressed == none && (named & 2u) != 0u && !bChanged && GetFirstButton(dialog) + 1u < none)

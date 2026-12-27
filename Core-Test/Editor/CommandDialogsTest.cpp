@@ -3,6 +3,7 @@
 //   commands shows;
 // - each dialog says what the plan found, and what the user makes of it is in the command that is submitted, by the items
 //   and options that its kind has;
+// - what refuses the plan is said in the dialog, whose last button alone can be pressed then;
 // - a deletion offers to put another asset in the place of what is deleted, and Enter alone never deletes;
 // - while a dialog is open the plan is made again when the registry, a document or what the user chose changes: until it is
 //   there only Cancel can be pressed, and what the user had changed stays;
@@ -511,9 +512,33 @@ TEST(CommandDialogsTest, ACsvFileIsReadAsTheMenusSay)
 	refused.Refusals[0].Column = 9u;
 	ASSERT_TRUE(AsksSomething(command, refused, world.View())) << "another delimiter may mend it";
 	dialog = MakeCommandDialog(command, refused, world.View(), {});
-	EXPECT_EQ(dialog.Notes, (Names_T { "Line 4, column 9: \"трохи\" is no number" }));
+	EXPECT_EQ(dialog.Refusals, (Names_T { "Line 4, column 9: \"трохи\" is no number" }));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Close" }));
 	EXPECT_EQ(MakeAnsweredCommand(command, dialog, 0u), std::nullopt);
+}
+
+TEST(CommandDialogsTest, APlanThatIsRefusedLeavesNoButtonButTheLast)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	AssetCommandPlan_D plan;
+	plan.Uses = { world.MakeUse("/Project/A.gltf", "images[0]", AssetUseKind_E::Path) };
+	plan.Choices = { MakeChoice("material:Шкіра", "material:Skin", { "material:Skin" }) };
+	plan.Refusals = { MakeRefusal("/Engine is read-only") };
+	for (const AssetCommandKind_E kind :
+		{ Delete, Import, Move, ReplaceReferences, ExtractMaterials, ConfirmRename, RenameRow, DeleteRows, SetMeta })
+	{
+		SAssetCommand command = world.Make(kind, { kBrick });
+		command.Items[0].To = "/Project/Models/Цегла.png";
+		command.Items[0].With = world.IdOf(kTree);
+		EditorDialog_D dialog = world.Show(command, plan);
+		EXPECT_EQ(dialog.Refusals, (Names_T { "/Engine is read-only" })) << dialog.Title.CStr();
+		for (size_t i = 0u; i + 1u < dialog.Buttons.size(); ++i)
+		{
+			EXPECT_EQ(dialog.Buttons[i].Refusal, "/Engine is read-only") << dialog.Title.CStr();
+		}
+		EXPECT_TRUE(dialog.Buttons.back().Refusal.IsEmpty()) << dialog.Title.CStr();
+	}
 }
 
 TEST(CommandDialogsTest, WhatAsksNothingIsSubmittedAtOnce)
