@@ -422,6 +422,7 @@ struct SStepPlan
 	CBuildJournal* Journal = nullptr;                // the owner's, else null
 	CDamagedUpstreams* DamagedUpstreams = nullptr;   // the service's: where GetUpstream reports an unreadable upstream output
 	std::optional<SBuildStateEntry> Previous;
+	uint64 ToolSettings = 0u;     // a Translate step's: the service's ToolSettingsGiven
 	bool bRetry = false;          // a Retry cleared the step: a recorded failure builds again
 	bool bRebuild = false;        // a Rebuild's: a current output is no answer, it is what the new build is compared with
 	bool bBypass = false;         // decision 36's rebuild: neither BuildState nor the DDC is trusted
@@ -724,10 +725,13 @@ struct CBuildService::SImpl
 		hash::SContentHash DeleteKey;
 		uint64 Repair = 0u;
 		ETranslateRetry Retry = ETranslateRetry::None;
+		// Its latest run failed, and ReconfigureTool came after it was planned: no answer for a plan of now.
+		bool bFailedBeforeSettings = false;
 	};
 
 
 	std::map<SAssetId64, STranslateState> Translates;   // by record id
+	uint64 ToolSettingsGiven = 0u;                      // the calls of ReconfigureTool
 	// The records whose Translate step -Ddc:Verify rebuilt in this service: planned without verification from then on. Each of
 	// a record's steps requested on its own resolves the Translate step anew, and its verification (Assimp, for a model) is
 	// paid once, not once per step.

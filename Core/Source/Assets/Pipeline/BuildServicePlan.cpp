@@ -677,6 +677,7 @@ CBuildService::SImpl::SPlanResult CBuildService::SImpl::MakeTranslatePlan (SAsse
 	plan.BuilderName = translateBuilder;
 	plan.Bucket = kIntermediateBucket;
 	plan.ToolName = FString(GetExternalTool(*importer));   // M9c decision 51: the one reader of the tool column
+	plan.ToolSettings = ToolSettingsGiven;
 	plan.ToolsInFlight = &ToolsInFlight;
 	plan.ToolsAborted = &bToolsAborted;
 	plan.ToolsHeld = &bToolsHeld;

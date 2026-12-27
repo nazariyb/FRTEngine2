@@ -813,7 +813,8 @@ void CBuildService::ReconfigureTool (FStringView Tool, const SToolSettings& Sett
 	Impl->CommitUpstreamRuns();
 
 	// What waits for an export of Tool that no worker has begun: the requests of Translate steps, and those of the assets such a
-	// step feeds. One that waits for the export that runs keeps waiting: it ends, and is recorded under the tool of its key.
+	// step feeds. One that waits for the export that runs keeps waiting: it ends, and is recorded under the tool of its key; if
+	// it fails, the new tool is asked (bFailedBeforeSettings).
 	std::vector<uint64> waiting;
 	for (auto& [record, translate] : Impl->TranslateRequests)
 	{
@@ -832,6 +833,7 @@ void CBuildService::ReconfigureTool (FStringView Tool, const SToolSettings& Sett
 		}
 	}
 	const uint32 numTakenBack = Impl->Scheduler->CancelUnstarted(waiting);
+	++Impl->ToolSettingsGiven;
 	CExternalTools::Get().Reconfigure(Settings);
 
 	// What failed with the tool of before is planned anew with this one.

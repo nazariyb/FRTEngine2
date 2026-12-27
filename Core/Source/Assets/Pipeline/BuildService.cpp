@@ -3792,6 +3792,11 @@ void CBuildService::SImpl::CommitUpstreamRuns ()
 			CrashedWhy[plan.StepText] = commit.ToolCrash;
 			++FailuresRevision;
 		}
+		if (plan.Translator != nullptr && RunsExternalTool(plan))
+		{
+			Translates[plan.RecordId].bFailedBeforeSettings =
+				!commit.bSucceeded && plan.ToolSettings != ToolSettingsGiven;
+		}
 		// A Translate run that committed since a plan took the record's Retry: how it ended is what a plan now would find
 		// (ETranslateRetry).
 		if (plan.Translator != nullptr)
@@ -4027,6 +4032,12 @@ EEnsureResult CBuildService::SImpl::EnsureTranslate (SAssetId64 Record, EBuildPr
 		// stamp says so - then the next call plans again.
 		done.RegistryRevision = OlderRevision(stamp, Outcome.Stamp);
 		done.BuilderRevision = builderRevision;
+		if (const auto state = Translates.find(Record);
+			done.bFailed && state != Translates.end() && state->second.bFailedBeforeSettings)
+		{
+			done.bDecided = false;
+			(void)Scheduler->DetachFinished(MakeTranslateKey(Record));
+		}
 		if (std::exchange(done.bAskAgain, false) && !done.bDecided)
 		{
 			(void)EnsureTranslate(Record, done.Priority);
@@ -4515,7 +4526,7 @@ void CBuildService::SImpl::CommitStore (SAssetId64 Id, const SBuildOutcome& Outc
 	};
 	const bool bTranslateRetryUnserved = translate != Translates.end()
 		&& (translate->second.Retry == ETranslateRetry::Armed || translate->second.Retry == ETranslateRetry::Running
-			|| translate->second.Retry == ETranslateRetry::Succeeded)
+			|| translate->second.Retry == ETranslateRetry::Succeeded || translate->second.bFailedBeforeSettings)
 		&& Outcome.Outcome == EBuildOutcome::Failed
 		&& std::any_of(Outcome.Diagnostics.begin(), Outcome.Diagnostics.end(), saysTranslateFailed);
 	const bool bRetryUnserved = (state.bRetry && !run->Plan.bRetry) || bTranslateRetryUnserved;
@@ -4610,7 +4621,8 @@ void CBuildService::SImpl::CommitStore (SAssetId64 Id, const SBuildOutcome& Outc
 		// asset's Retry, if it has one (and detaches a finished step of the key, this one or one a need of the asset has
 		// planned since - with the Retry, which stays armed; a failed Translate step, never requested, answers its key no
 		// longer once the steps that needed it failed on it, so the step's need plans the Translate step anew, with the
-		// record's Retry while it is armed or running) instead of answering this failure.
+		// record's Retry while it is armed or running) instead of answering this failure. So it goes with a failure under
+		// the settings that a tool had before ReconfigureTool.
 		state.Status = EAssetStatus::Unknown;
 		return;
 	}

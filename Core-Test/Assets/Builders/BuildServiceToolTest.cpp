@@ -2598,6 +2598,45 @@ TEST_F(BuildServiceReconfigureTest, WaitingAndFailedExportsRunWithTheNewToolAndT
 	EXPECT_EQ(service->GetBuildProblems(), nullptr);
 }
 
+// The export that runs may fail because of the very settings that the new ones replace: that failure is no answer, for an
+// asset that waits for the export and for the asset stage alike, and the new tool is asked.
+// Fails when: either settles on the failure of the tool of before.
+TEST_F(BuildServiceToolTest, ARunningExportThatFailsUnderTheOldSettingsRunsWithTheNewOnes)
+{
+	AddModel("Бриг", kBrigGuid);
+	StartRegistry();
+	const SAssetId64 brig = IdOf("/Project/Моделі/Бриг.toolmodel");
+	CBuildService& service = MakeService();
+	assets::SToolIdentity identity = Tool.GetIdentity();
+	const auto reconfigureWhileItRuns = [&] (FStringView Version, const std::function<EEnsureResult()>& Ask)
+	{
+		Tool.SetOutcome(test::EFakeToolOutcome::Failed, 1u);
+		Tool.HoldExports();
+		EXPECT_EQ(Ask(), EEnsureResult::Building);
+		EXPECT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0));
+		identity.Version = Version;
+		Tool.SetIdentity(identity);
+		service.ReconfigureTool("FakeTool", SToolSettings {});
+		Tool.OpenExports();
+		EEnsureResult result = EEnsureResult::Building;
+		EXPECT_TRUE(service.PumpUntil([&] { return (result = Ask()) != EEnsureResult::Building; }, 30.0));
+		return result;
+	};
+	EXPECT_EQ(
+		reconfigureWhileItRuns(
+			"2.0.0 222222222222 fake_exporter 2.0.0", [&] { return service.Ensure(Model, EBuildPriority::Visible); }),
+		EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
+	EXPECT_EQ(Tool.GetRuns(), 2u);
+	EXPECT_EQ(
+		reconfigureWhileItRuns(
+			"3.0.0 333333333333 fake_exporter 3.0.0",
+			[&] { return service.EnsureTranslate(brig, EBuildPriority::Visible); }),
+		EEnsureResult::Ready);
+	EXPECT_EQ(Tool.GetRuns(), 4u);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
 // A tool that is not there any more: what waited fails with IMP010, which the problem list has, and settings that find it
 // again end that (the boat's failure is then again the one recorded for that tool).
 // Fails when: a waiting request is sent to the old process, or the failures outlive the settings that caused them.

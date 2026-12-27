@@ -459,7 +459,7 @@ public:
 	 * New settings for the external tools while builds may wait for Tool: takes back the requests of it that no worker has
 	 * started, gives the settings to CExternalTools::Reconfigure and lets the availability check plan them anew at their next
 	 * Ensure. The exports that had failed are asked for again at once. A step that runs goes on with the tool that its key
-	 * names. A name that no tool has: the settings alone.
+	 * names, and is asked for again if it fails. A name that no tool has: the settings alone.
 	 */
 	void ReconfigureTool (FStringView Tool, const SToolSettings& Settings);
 
