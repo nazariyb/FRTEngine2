@@ -99,7 +99,8 @@ struct CodeScan_D
 [[nodiscard]] FRT_CORE_API bool IsCodeFileName (FStringView Name) noexcept;
 
 /**
- * Every C++ file at or below Folders (no link is followed into another folder). A file that Before has with the same size
+ * Every C++ file at or below Folders. No link is followed, to a folder or to a file, as in a mount: what is behind one is
+ * scanned where it is, if it is below a folder too. A file that Before has with the same size
  * and time is not read again, and one that changes while it is read is read again, a few times. A folder that is not there
  * holds nothing, and a file that goes while its folder is read is none. On a pool's worker a cancelled task ends early, with a scan that is good for nothing.
  */

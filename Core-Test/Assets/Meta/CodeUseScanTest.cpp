@@ -372,6 +372,26 @@ TEST(CodeUseScan, AFileInUtf16IsNamedWhenItHasTheMacroInIt)
 	EXPECT_EQ(scan.Files.size(), 1u) << "what names nothing is no trouble in any encoding";
 }
 
+// The file behind a link is another folder's, and writing it whole would put a copy in the link's place.
+TEST(CodeUseScan, ALinkToAFileIsNotFollowed)
+{
+	const test::rules::CRulesTree tree("Посилання на файл");
+	const std::filesystem::path source = tree.Tree.ProjectDir() / "Source";
+	const std::filesystem::path elsewhere = tree.Tree.ProjectDir() / "Elsewhere.cpp";
+	test::rules::WriteFile(source / "Game.cpp", "FRT_ASSET(\"/Project/A.png\");\n");
+	test::rules::WriteFile(elsewhere, "FRT_ASSET(\"/Project/B.png\");\n");
+	if (!::CreateSymbolicLinkW(
+		(source / "Linked.cpp").c_str(), elsewhere.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+	{
+		GTEST_SKIP() << "this account may not make symbolic links: " << ::GetLastError();
+	}
+	const std::filesystem::path folders[] = { source };
+	const CodeScan_D scan = ScanCodeFiles(folders);
+	EXPECT_TRUE(scan.Unread.empty());
+	ASSERT_EQ(scan.Files.size(), 1u);
+	EXPECT_TRUE(scan.Files.begin()->first.EndsWith("/Game.cpp"));
+}
+
 // By hand (grep FRT_ASSET): the engine's four constants of its fonts, and those of the two templates' games. The macro's own
 // header, comments, strings and the smoke test of the editor (no scanned folder) name it too.
 TEST(CodeUseScan, TheEnginesAndTheTemplatesSourcesHaveTheUsesThatTheyHaveByHand)

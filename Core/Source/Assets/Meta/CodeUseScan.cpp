@@ -487,12 +487,13 @@ public:
 		std::vector<Child_D> files;
 		const bool bListed = platform::EnumerateDirectory(Folder, [&] (const platform::SDirectoryEntry& Entry)
 		{
+			if (Entry.bNameSurrogate)
+			{
+				return;
+			}
 			if (Entry.Stat.bDirectory)
 			{
-				if (!Entry.bNameSurrogate)
-				{
-					folders.push_back(Folder / Entry.Name.ToPath());
-				}
+				folders.push_back(Folder / Entry.Name.ToPath());
 			}
 			else if (IsCodeFileName(Entry.Name))
 			{
