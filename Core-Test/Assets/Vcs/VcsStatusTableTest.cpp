@@ -612,6 +612,57 @@ TEST_F(VcsStatusTableTest_T, ARefusalLeavesWhatWasKnownAndIsSaidOnce)
 	EXPECT_EQ(StateOf(kRock), "clean");
 }
 
+// The module barrier (CGameModule) drops what waits in the pool and waits for what runs. A question that was dropped is put
+// again, without a word and without the wait that follows a refusal, and one that ran to its end is an answer.
+TEST_F(VcsStatusTableTest_T, AQuestionThatADrainOfThePoolDropsIsPutAgain)
+{
+	WriteAsset("Дані/Камінь.bin");
+	Tree->WriteEngineContent("Шрифт.bin");
+	Start({ .Providers = { { EngineMountId, &Other }, { ProjectMountId, &Project } } });
+	Set(kRock, EVcsState::Modified);
+	Other.Inner.SetStatus(Disk("/Engine/Шрифт.bin"), SVcsStatus { EVcsState::Added, {} });
+	const test::CLogCapture capture;
+	// One worker is taken and the engine's question has the other, so the project's waits.
+	std::atomic<bool> bLetGo = false;
+	std::atomic<bool> bTaken = false;
+	Pool->Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&]
+	{
+		bTaken = true;
+		while (!bLetGo)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	ASSERT_TRUE(test::WaitUntil([&] { return bTaken.load(); }, std::chrono::seconds(30)));
+	Other.Hold(true);
+	Table->Pump(NowMs);
+	ASSERT_TRUE(test::WaitUntil([this] { return Other.GetBegun() == 1u; }, std::chrono::seconds(30)));
+	ASSERT_EQ(Project.GetBegun(), 0u);
+	std::thread later([&]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		bLetGo = true;
+		Other.Hold(false);
+	});
+	Pool->CancelAllAndDrain();
+	later.join();
+	EXPECT_EQ(Project.GetBegun(), 0u) << "it was dropped";
+	Frame();
+	EXPECT_EQ(StateOf("/Engine/Шрифт.bin"), "added") << "the whole answer was there";
+	EXPECT_EQ(StateOf(kRock), "-");
+	NowMs += kSettleMs;
+	ASSERT_TRUE(test::WaitUntil([this]
+	{
+		Frame();
+		return StateOf(kRock) == "modified";
+	}, std::chrono::seconds(10)));
+	EXPECT_EQ(Other.GetBegun(), 1u);
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		EXPECT_FALSE(entry.Text.Contains("Version control")) << entry.Text.CStr();
+	}
+}
+
 TEST_F(VcsStatusTableTest_T, ARefusedQuestionIsPutAgainByItselfAfterLongerAndLongerWaits)
 {
 	WriteAsset("Дані/Камінь.bin");

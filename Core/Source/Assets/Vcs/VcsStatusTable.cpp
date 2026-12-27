@@ -114,7 +114,7 @@ std::optional<SDiagnostic> CheckPairTracking (
 namespace
 {
 // A question on its way. The worker writes Answer, Failure and bRan; bFinished is set when its work is gone, run or dropped (a
-// module barrier's drain), by the guard that the work holds.
+// module barrier's drain), by the guard that the work holds. bRan: there is an answer or a refusal, and not only an end.
 struct VcsQuestion_T
 {
 	const CMountTable* Mounts = nullptr;
@@ -389,7 +389,9 @@ struct VcsStatusTable_T::Impl_T
 			const uint64 start = platform::ReadTimestamp();
 			Answer(question);
 			question.Milliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
-			question.bRan.store(!jobs::CWorkerPool::IsCancelled(), std::memory_order_release);
+			// A drain that began meanwhile spoils no answer; what failed then may have been ended by it.
+			question.bRan.store(
+				question.Answer != nullptr || !jobs::CWorkerPool::IsCancelled(), std::memory_order_release);
 		});
 	}
 
