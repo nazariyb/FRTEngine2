@@ -770,6 +770,24 @@ TEST(DataViewTest, ALimitCountsTheRowsThatAreShown)
 	}
 }
 
+TEST(DataViewTest, AListWhoseRowsWereDroppedHoldsNoViewUntilItIsUpdated)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetQuery("Rock");
+	ASSERT_TRUE(list.Update(world.View()));
+	ASSERT_EQ(list.GetRowCount(), 2u);
+	list.DropRows();
+	EXPECT_EQ(list.GetRowCount(), 0u);
+	EXPECT_EQ(list.GetFetchedCount(), 0u);
+	EXPECT_EQ(list.GetView().GetRevision(), CRegistryView().GetRevision());
+	EXPECT_FALSE(list.GetView().Find(world.IdOf("/Project/Images/Rock2.png")));
+	EXPECT_TRUE(list.Update(world.View())) << "nothing changed but this";
+	EXPECT_EQ(list.GetRowCount(), 2u);
+}
+
 #if FRT_WITH_DEV_TOOLS
 TEST(DataViewTest, WhatIsSelectedStaysThroughASortAQueryAndARename)
 {

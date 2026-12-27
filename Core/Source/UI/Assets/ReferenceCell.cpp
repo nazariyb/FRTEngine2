@@ -223,13 +223,13 @@ bool DrawPicker (ImGuiID Id, const ReferenceCellHost_H& Host, assets::SArchiveRe
 	}
 	const int frame = ImGui::GetFrameCount();
 	const bool bLeft = frame < gPicker->DrawnFrame || frame > gPicker->DrawnFrame + 1;
-	if (gPicker->Id != Id)
-	{
-		return false;
-	}
-	if (bLeft || gPicker->Object != Host.Object)
+	if (bLeft || (gPicker->Id == Id && gPicker->Object != Host.Object))
 	{
 		gPicker.reset();   // its cell went away, or shows another object now
+		return false;
+	}
+	if (gPicker->Id != Id)
+	{
 		return false;
 	}
 	gPicker->DrawnFrame = frame;

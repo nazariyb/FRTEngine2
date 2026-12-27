@@ -578,6 +578,22 @@ void CDataView::SetAnalyzeAgain (TUniqueFunction<bool(FStringView MountPath)> Re
 	AnalyzeAgain = std::move(Request);
 }
 
+void CDataView::DropRows ()
+{
+	Records = {};
+	*Shown = CRegistryView();
+	Ran.reset();
+	LastGood.reset();
+	Matched = 0u;
+	Refused = 0u;
+	UserLimit = 0u;
+	SlowCells.clear();
+	RanAt = NeverRan;
+	RanAtSeconds.reset();
+	bDirty = true;
+	bResetWindow = true;
+}
+
 const CRegistryView& CDataView::GetView () const noexcept
 {
 	return *Shown;

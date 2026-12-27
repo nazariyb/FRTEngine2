@@ -257,6 +257,9 @@ public:
 	// Every row of the result at once, as Ctrl+A needs them, in GetView(). It keeps the rows that are there in their places.
 	void FetchAll ();
 
+	// Lets go of the rows and of the view that they are of, until the next Update: for a list that nobody sees any more.
+	void DropRows ();
+
 	// ---- Results (of the last run, against the view it ran on) ----
 	[[nodiscard]] uint64 GetShownRevision () const noexcept { return RanAt; }
 	// The view that the rows are of: an older one than Update was given while a run waits. An empty one before the first run.

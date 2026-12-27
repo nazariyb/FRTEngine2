@@ -99,6 +99,15 @@ void AssetPicker_T::Open (AssetPickerSetup_D NewSetup)
 	bLinesDirty = true;
 }
 
+void AssetPicker_T::Close ()
+{
+	bOpen = false;
+	bOpening = false;
+	Lines = {};
+	Folders = {};
+	Found.DropRows();
+}
+
 uint32 AssetPicker_T::GetLineCount () const noexcept
 {
 	return static_cast<uint32>(Lines.size()) + (Setup.Request.bRow ? 0u : Found.GetRowCount());
@@ -582,8 +591,13 @@ void AssetPicker_T::KeepKeyboard ()
 
 std::optional<PickedAsset_D> AssetPicker_T::Draw (const AssetPickerHost_H& Host)
 {
-	if (!bOpen || Host.View == nullptr)
+	if (!bOpen)
 	{
+		return std::nullopt;
+	}
+	if (Host.View == nullptr)
+	{
+		Close();
 		return std::nullopt;
 	}
 	if (bOpening)
@@ -600,8 +614,10 @@ std::optional<PickedAsset_D> AssetPicker_T::Draw (const AssetPickerHost_H& Host)
 		std::min(kPickerWidth * em, room.x * kMaxDialogShare), std::min(kPickerHeight * em, room.y * kMaxDialogShare)));
 	if (!ImGui::BeginPopup(kPopup, ImGuiWindowFlags_NoSavedSettings))
 	{
-		// A click beside it closed it.
-		bOpen = bOpening;
+		if (!bOpening)
+		{
+			Close();   // by a click beside it
+		}
 		bOpening = false;
 		return std::nullopt;
 	}
@@ -613,7 +629,7 @@ std::optional<PickedAsset_D> AssetPicker_T::Draw (const AssetPickerHost_H& Host)
 	KeepKeyboard();
 	if (picked || bEscape)
 	{
-		bOpen = false;
+		Close();
 		ImGui::CloseCurrentPopup();
 	}
 	ImGui::EndPopup();

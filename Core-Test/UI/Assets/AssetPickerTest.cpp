@@ -5,7 +5,8 @@
 // - a text that is wrong picks nothing that the last right one did not find, and a part that is taken out of it changes the
 //   lines at once;
 // - whatever is clicked, the keyboard is in the search field again; Esc closes the menu of the folders before the picker;
-// - a project that is still being read is not called empty;
+// - a project that is still being read is not called empty, and without one no picker stays open;
+// - a picker that is closed holds nothing of the project;
 // - a picker of rows shows them below their tables; one of a field that needs a value offers no "None".
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -241,6 +242,29 @@ TEST(AssetPickerTest, AProjectThatIsBeingReadIsNotCalledEmpty)
 	world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
 	world.Press(ImGuiKey_Delete);
 	EXPECT_TRUE(world.Read().View().Contains("No Texture in this project.")) << world.Read().CStr();
+}
+
+TEST(AssetPickerTest, WithoutAProjectNoPickerStaysOpen)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	world.Host.View = nullptr;
+	world.OpenImages();
+	EXPECT_FALSE(world.Picker.IsOpen()) << "nobody sees it, and its keys would go nowhere";
+}
+
+TEST(AssetPickerTest, AClosedPickerHoldsNothingOfTheProject)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	world.OpenImages();
+	ASSERT_TRUE(world.Picker.GetMarked().IsValid());
+	world.Press(ImGuiKey_Escape);
+	EXPECT_FALSE(world.Picker.GetMarked().IsValid());
+	world.OpenImages();
+	ASSERT_TRUE(world.Picker.GetMarked().IsValid());
+	world.Picker.Close();
+	EXPECT_FALSE(world.Picker.GetMarked().IsValid());
 }
 
 TEST(AssetPickerTest, TheMarkStaysOnItsAssetWhileTheProjectChanges)
