@@ -8,6 +8,7 @@
 
 #include "Assets/Vcs/VcsFileOps.h"
 #include "Containers/StringMap.h"
+#include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
 #include "Unicode/DisplayText.h"
@@ -83,7 +84,7 @@ constexpr uint32 GitTimeoutMs = 120000u;
 	{
 		return { EVcsError::Failed, Run.Stderr };
 	}
-	if (Run.bTimedOut)
+	if (Run.bTimedOut || Run.bStopped)
 	{
 		return { EVcsError::Failed, FString::Format("git {} did not finish and was stopped", Command) };
 	}
@@ -612,10 +613,12 @@ SVcsResult CGitVcsProvider::StatusOf (std::span<const FString> Files, std::vecto
 	// file by itself. --ignore-submodules=none: a submodule's changes show whatever .gitmodules (ignore = untracked, as
 	// art packs often set) or diff.ignoreSubmodules says. The paths are below the top level, whatever the working
 	// directory.
-	const platform::SToolProcessResult run = RunGit({
-		"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignored",
-		"--ignore-submodules=none", "--", "."
-	});
+	const platform::SToolProcessResult run = RunGit(
+		{
+			"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignored",
+			"--ignore-submodules=none", "--", "."
+		},
+		true);
 	if (!run.bStarted || run.bTimedOut || run.ExitCode != 0)
 	{
 		return MakeFailure("status", run);
@@ -773,14 +776,15 @@ std::filesystem::path CGitVcsProvider::GetWorkingDir () const
 	return WorkingDirWhileMissing.empty() || IsDirectory(MountRoot) ? MountRoot : WorkingDirWhileMissing;
 }
 
-platform::SToolProcessResult CGitVcsProvider::RunGit (std::vector<FString> Arguments) const
+platform::SToolProcessResult CGitVcsProvider::RunGit (std::vector<FString> Arguments, bool bStopsWithTask) const
 {
-	return RunGitIn(GetWorkingDir(), std::move(Arguments));
+	return RunGitIn(GetWorkingDir(), std::move(Arguments), bStopsWithTask);
 }
 
 platform::SToolProcessResult CGitVcsProvider::RunGitIn (
 	const std::filesystem::path& WorkingDir,
-	std::vector<FString> Arguments) const
+	std::vector<FString> Arguments,
+	bool bStopsWithTask) const
 {
 	// --no-optional-locks: a look at the tree never takes index.lock, so FRT never makes git, or its own IsBusy, see a lock.
 	// --literal-pathspecs: a name with [ or * in it is that name. core.fsmonitor off: the daemon it starts would be in this
@@ -794,6 +798,10 @@ platform::SToolProcessResult CGitVcsProvider::RunGitIn (
 	desc.WorkingDir = WorkingDir;
 	desc.TimeoutMs = GitTimeoutMs;
 	desc.UnsetEnvironment = UnsetEnvironment;
+	if (bStopsWithTask)
+	{
+		desc.ShouldStop = &jobs::CWorkerPool::IsCancelled;
+	}
 	return platform::RunToolProcess(desc);
 }
 
