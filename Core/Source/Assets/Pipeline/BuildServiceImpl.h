@@ -44,7 +44,8 @@
  *   commits, and CBuildService's own functions;
  * - BuildServicePlan.cpp: what a step's key is made of (MakeKeyBlob) and the plan of an asset's step and of a record's
  *   Translate step (MakePlan, MakeTranslatePlan);
- * - BuildServiceTransient.cpp: the builds of unsaved documents (RunTransient).
+ * - BuildServiceTransient.cpp: the builds of unsaved documents (RunTransient, GetTransientStatus);
+ * - BuildServiceEditor.cpp (dev only): what the editor asks for (Rebuild, GetBuildProblems, ReconfigureTool).
  */
 namespace frt::assets
 {
@@ -59,7 +60,8 @@ namespace build_service
 FString ToHex64 (uint64 Value);
 
 // The scheduler's step keys: "A:<id64>" builds and stores an asset's step (an upstream need names the same key), "D:<id64>"
-// is its determinism check, "T:<id64>:<revision>" a transient build, "I:<id64>" the Translate step of the record Id64 names
+// is its determinism check, "R:<ticket>:<key>" a Rebuild of the step <key>, "T:<id64>:<revision>" a transient build,
+// "I:<id64>" the Translate step of the record Id64 names
 // (M9a decision 12; needed by the record's steps through GetIntermediate, never requested on its own), and "D:I:<id64>"
 // that Translate step's determinism check (needed by the determinism checks of the record's steps).
 FString MakeStoreKey (SAssetId64 Id);
@@ -67,6 +69,11 @@ FString MakeStoreKey (SAssetId64 Id);
 FString MakeTranslateKey (SAssetId64 RecordId);
 
 FString MakeTransientKey (SAssetId64 Id, uint64 Revision);
+
+// The asset or the record that a MakeStoreKey or a MakeTranslateKey names; nullopt for any other key.
+std::optional<SAssetId64> ParseStoreKey (FStringView Key);
+
+std::optional<SAssetId64> ParseTranslateKey (FStringView Key);
 
 
 /**
@@ -81,6 +88,14 @@ struct SUpstreamInputName
 
 	[[nodiscard]] FString GetSchedulerKey () const { return bTranslate ? MakeTranslateKey(Id) : MakeStoreKey(Id); }
 };
+
+
+// nullopt for a Name that no "Upstream" input has.
+std::optional<SUpstreamInputName> ParseUpstreamInputName (FStringView Name);
+
+// What the lists of problems say of a step that crashed its process.
+inline constexpr FStringLiteral kCrashedStepWhy =
+	"it crashed its process when it last ran; skipped until it is retried or its source changes";
 
 
 // What a tool step's KeyBlob holds of its tool (decision 23, MakeKeyBlob): the code list's name and the identity it keys with.
@@ -267,6 +282,15 @@ hash::SContentHash HashReadRules (const reflect::CTypeRegistry& Types, const ref
 // The bound, finalized type named TypeName; null when there is none.
 const reflect::STypeInfo* FindBoundType (FStringView TypeName);
 
+#if FRT_WITH_DEV_TOOLS
+/**
+ * A failed step's lines (DescribeDiagnostic's, the build service's "error: build step X: why", an external tool's) as
+ * diagnostics about Subject. Lines that begin none continue the message before them. What the service says by itself has code
+ * BUILD001, and "the X builder failed" is left out beside the builder's own reason.
+ */
+std::vector<SDiagnostic> ParseFailureLines (FStringView Lines, FStringView Subject);
+#endif
+
 // Whether an unsaved build's blocks still decode with the types of now, as far as the decoders check them: each type bound
 // with the cook SchemaHash it was built for (DataAssetType's CheckDataHeader, DataTableType's Decode), and a table's row
 // type with its LayoutHash too (POD rows decode in place). False once a module reload changed one of those or left the type
@@ -396,6 +420,7 @@ struct SStepPlan
 	CDamagedUpstreams* DamagedUpstreams = nullptr;   // the service's: where GetUpstream reports an unreadable upstream output
 	std::optional<SBuildStateEntry> Previous;
 	bool bRetry = false;          // a Retry cleared the step: a recorded failure builds again
+	bool bRebuild = false;        // a Rebuild's: a current output is no answer, it is what the new build is compared with
 	bool bBypass = false;         // decision 36's rebuild: neither BuildState nor the DDC is trusted
 	bool bDeleteRecord = false;   // ... and what of the record is damaged goes first (DeleteRecordIfDamaged)
 	FString DeleteBucket;
@@ -420,8 +445,11 @@ struct SStepOutcome
 	uint32 BuildCount = 0u;
 	bool bStateHit = false;
 	bool bDdcHit = false;
-	bool bVerified = false;
-	bool bVerifyMismatch = false;
+	bool bVerified = false;         // -Ddc:Verify, or a Rebuild, compared a fresh build with the stored values ...
+	bool bVerifyMismatch = false;   // ... and they differ: BUILD002, in Mismatch
+	FString Mismatch;
+	bool bIdentical = false;          // a Rebuild's: the new values are the stored ones
+	double BuildMilliseconds = 0.0;   // in the builder, or in the importer's Translate
 	bool bDeterminismMismatch = false;
 	bool bTransient = false;   // built in memory (also a Store step whose record could not be deleted)
 	bool bRestarted = false;   // the last run returned NeedInputs (a failure after it is the scheduler's)
@@ -470,9 +498,10 @@ struct SUpstreamCommit
 	bool bRestarted = false;
 	bool bRecordFailure = true;
 	bool bCrashRefused = false;
-	bool bRepairable = false;            // it failed on a stored upstream output it could not read (its result's)
-	bool bVerified = false;              // -Ddc:Verify rebuilt its hit ...
-	bool bVerifyMismatch = false;        // ... and the values differed (BUILD002, the last of Entry's diagnostics)
+	bool bRepairable = false;       // it failed on a stored upstream output it could not read (its result's)
+	bool bVerified = false;         // -Ddc:Verify, or a Rebuild, rebuilt its hit ...
+	bool bVerifyMismatch = false;   // ... and the values differed (BUILD002, in Mismatch)
+	FString Mismatch;
 	bool bDeterminismMismatch = false;   // a determinism check's two builds differed ("D:I:")
 	// The scheduler cancelled it (its run may have gone on to its end: Translate polls no cancel): its result is discarded,
 	// as a cancelled request's is (CommitStore), and only the Translate runs it made are counted - but a tool step that ran
@@ -582,7 +611,11 @@ struct CBuildService::SImpl
 		uint64 PublishedRevision = 0u;
 		std::shared_ptr<const DocumentSnapshot_D> PendingDocument;
 		uint64 PendingRevision = 0u;
-		FString Failure;   // the latest build's failure (DescribeFailure), until a later one publishes
+		FString Failure;              // the latest build's failure (DescribeFailure), until a later one publishes
+		uint64 FailedRevision = 0u;   // the revision Failure is about
+		uint64 NewestRevision = 0u;   // the newest one given to RunTransient, and the document's file then
+		FString FileMountPath;        // empty: the registry did not know the document
+		SSourceFileStamp Stamp;
 	};
 
 
@@ -707,6 +740,8 @@ struct CBuildService::SImpl
 		bool bFailed = false;
 		uint64 RegistryRevision = 0u;
 		uint64 BuilderRevision = 0u;
+		EBuildPriority Priority = EBuildPriority::Background;   // the most urgent one asked for
+		bool bAskAgain = false;                                 // ReconfigureTool took it back: asked again once it is cancelled
 	};
 
 
@@ -826,6 +861,118 @@ struct CBuildService::SImpl
 	double QuiesceWindowSeconds = 60.0;
 	// A tool step's crash this session (decision 18), by step text beside its Crashed entry: what its refusal says again.
 	std::map<FString, FString> CrashedWhy;
+	// The crash that is recorded for the step ends: it ran to its end, or a Retry came. Whether there was one.
+	bool ForgetCrash (const FString& StepText);
+
+	// ---- Failed builds (GetBuildProblems) ----
+
+
+	/**
+	 * A failure that nothing records, so that the next plan tries again: a step whose input failed, an in-memory step's, a DDC
+	 * write that failed, an asset no step can be planned for. BuildState keeps a builder's failure (FailedSteps), the
+	 * journal a crash (Crashed). With what tells later that it is not the failure of the build of now: the source file, the
+	 * builders, the external tools and the registry as they were.
+	 */
+	struct LooseFailure_D
+	{
+		FString StepText;   // empty: no step could be planned
+		std::vector<FString> Lines;
+		SSourceFileStamp Stamp;
+		uint64 RegistryRevision = 0u;
+		uint64 BuilderRevision = 0u;
+		uint64 ToolGeneration = 0u;
+	};
+
+
+	std::map<FString, LooseFailure_D> LooseFailures;   // by the scheduler key of the asset's or the Translate step
+	std::set<FString> FailedSteps;                     // the Entries that are Failed, by step text
+	uint64 FailuresRevision = 0u;                      // moves with every change of what ListBuildProblems reads of the service
+
+	// Notes the failure of Run, which nothing records. Not one of a step whose record's Translate step failed: that step's
+	// own failure says it, once for all the steps of the record.
+	void NoteLooseFailure (const SStepPlan& Plan, std::span<const FString> Lines);
+	// Key's step ended otherwise, or its failure is recorded.
+	void ForgetLooseFailure (const FString& Key);
+
+#if FRT_WITH_DEV_TOOLS
+	// ---- What the editor asks for (BuildServiceEditor.cpp; dev only) ----
+
+
+	// A Rebuild: the record's Translate step first, where it has one, then the asset's own step.
+	struct RebuildRequest_D
+	{
+		SAssetId64 Id;
+		uint64 Request = 0u;        // the open one of its steps; 0 once it is done
+		bool bTranslated = false;   // its record's Translate step is done, or it has none
+		uint32 RepairRetries = 0u;
+		double Milliseconds = 0.0;
+		RebuildResult_D Result;
+	};
+
+
+	std::map<uint64, RebuildRequest_D> Rebuilds;   // by ticket: the open ones and the latest that are done
+	uint64 RebuildTickets = 0u;
+
+	// Requests the next step of the Rebuild Ticket, beside whatever answers the step's own key. False, with why, when none can
+	// be planned.
+	bool StartRebuildStep (uint64 Ticket, FString& OutWhy);
+	void CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome);
+	void FinishRebuild (uint64 Ticket, FStringView AssetMountPath);
+
+	// The output of Plan's step was replaced: each asset it feeds that has settled is planned anew at its next Ensure and
+	// listed for the manager (DrainChanged). A Translate step feeds every step of its record. bFailedOnly: only those that
+	// settled as Failed.
+	void PlanFedAnew (const SStepPlan& Plan, bool bFailedOnly);
+
+
+	// One failed build, while its list is made (ListBuildProblems).
+	struct ProblemSource_D
+	{
+		SAssetId64 Id;
+		FString AssetMountPath;
+		FString FileMountPath;
+		std::vector<FString> Lines;
+		std::vector<FString> Inputs;   // a loose failure's: the scheduler keys of the steps it says it failed on
+		uint64 RegistryRevision = 0u;
+		bool bStands = false;
+	};
+
+
+	// What ListBuildProblems made its list from.
+	struct ProblemStamp_D
+	{
+		uint64 RegistryRevision = 0u;
+		uint64 BuilderRevision = 0u;
+		uint64 ToolGeneration = 0u;
+		uint64 FailuresRevision = 0u;
+		bool bScanComplete = false;
+
+		[[nodiscard]] bool operator== (const ProblemStamp_D&) const = default;
+	};
+
+
+	std::optional<ProblemStamp_D> ProblemsStamp;
+	std::shared_ptr<const std::vector<SDiagnostic>> Problems;
+
+	std::shared_ptr<const std::vector<SDiagnostic>> ListBuildProblems ();
+	// The failures of the steps that BuildState or the journal has as failed, and the loose ones, by scheduler key.
+	std::map<FString, ProblemSource_D> FindProblemSources ();
+	// Whether a build of Plan's step now would find the failure that its entry (Plan.Previous) or its crash records, as far as
+	// that can be told with no I/O; what cannot be told counts as unchanged.
+	bool IsFailureCurrent (SStepPlan& Plan);
+	// The file that Plan's step is built from - its record's, for a step fed by a Translate step - is not the one that the
+	// step's entry was built from. False without an entry.
+	bool HasSourceChanged (const SStepPlan& Plan);
+	// Whether what the build of Plan's entry read as Input is there still, as far as the main thread can tell.
+	bool IsInputUnchanged (const SStepPlan& Plan, const SDdcInput& Input);
+	// Whether the step that Key names builds: true or false when the sources or its entry say, else nullopt.
+	std::optional<bool> FindStepVerdict (const std::map<FString, ProblemSource_D>& Sources, const FString& Key);
+	// Text with each scheduler key in it as the name of its asset.
+	[[nodiscard]] FString NameSteps (FStringView Text) const;
+
+	// The record of Id is imported by an importer that runs the external tool Tool.
+	[[nodiscard]] bool IsFedByTool (SAssetId64 Id, FStringView Tool) const;
+#endif
 
 	[[nodiscard]] CAssetHeap& GetHeap () const { return Desc.Heap != nullptr ? *Desc.Heap : CAssetHeap::Get(); }
 
@@ -979,6 +1126,13 @@ struct CBuildService::SImpl
 	 */
 	bool IsEntryCurrentOnMainThread (SStepPlan& Plan, uint32 Depth, std::vector<FString>& OutUpstreams);
 
+	// The StaticKey that Plan's step keys with now (IsEntryCurrentOnMainThread); nullopt when only a worker can tell. For a
+	// plan with an entry.
+	std::optional<hash::SContentHash> FindKeyOnMainThread (
+		SStepPlan& Plan,
+		uint32 Depth,
+		std::vector<FString>& OutUpstreams);
+
 	/**
 	 * A step whose fast path published (Key, its Entry, the Upstreams it rests on) counts as a state hit, and so does every
 	 * upstream step it rests on, down the chain, each once per Pump (SJudgement::bCounted): "every step a main-thread state
@@ -1094,6 +1248,12 @@ struct CBuildService::SImpl
 	// transient dropped for the stored (or a VCS001 in-memory) output once its file changed. A stored output replacing
 	// another is a source, settings or input change the manager hears from the catalog and loads itself; an in-memory
 	// output of a VCS001 source or a Transient builder answers the manager's own load. Neither is listed.
+
+	// The mount path of Id, or its hex text when the registry has no record of it.
+	[[nodiscard]] FString NameAsset (SAssetId64 Id) const;
+
+	// The asset record RecordId and its sub-assets.
+	[[nodiscard]] std::vector<SAssetId64> FindRecordAssets (SAssetId64 RecordId) const;
 
 	// The registry's row of a source file, as far as a change of it goes (a save through WriteFileAtomic replaces the file).
 	[[nodiscard]] SSourceFileStamp ReadFileStamp (FStringView FileMountPath) const;
@@ -1245,6 +1405,13 @@ struct CBuildService::SImpl
 		std::span<const FString> SchedulerLines) const;
 
 	void StartTransient (SAssetId64 Id, std::shared_ptr<const DocumentSnapshot_D> Document, uint64 Revision);
+
+	// The transient build of Id at Revision failed: Failure keeps why, and says it in the log unless the build before failed
+	// the same way (an edit of a broken document builds it again at every keystroke).
+	void FailTransient (SAssetId64 Id, uint64 Revision, FStringView AssetMountPath, FString Why);
+
+	// The document's file is the one that Transient's newest edit was made over.
+	[[nodiscard]] bool IsTransientFileUnchanged (const STransientState& Transient) const;
 
 	void ForgetFinishedRuns ();
 

@@ -80,6 +80,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -3171,3 +3172,93 @@ TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordPlannedAsANeedDefersItsEns
 	EXPECT_EQ(told.Events[0].second, EEnsureResult::Ready);
 #endif
 }
+
+#if FRT_WITH_DEV_TOOLS
+
+// ---------------- Rebuilds and the problem list ----------------
+
+// Decision 19 for a step fed by its record's Translate step: a rebuild of the record's main asset runs the Translate step and
+// the main step once each, nothing of its parts, and the time is that of both.
+// Fails when: the asset's step alone is built again (no translation), or the stored intermediate feeds a comparison of itself.
+TEST_F(BuildServiceTranslateTest, ARebuildRunsTheTranslateStepAndTheAssetsOwnOnce)
+{
+	StartRegistry();
+	BuildCold();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	ASSERT_EQ(GTranslateRuns.load(), 0u);
+	constexpr uint32 delayMs = 150u;
+	GTranslateDelayMs.store(delayMs);
+	const uint64 ticket = service.Rebuild(Ship);
+	ASSERT_NE(ticket, 0u);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(ticket).bDone; }, 30.0));
+	const RebuildResult_D result = service.GetRebuildResult(ticket);
+	EXPECT_TRUE(result.bIdentical);
+	EXPECT_TRUE(result.Problems.empty());
+	EXPECT_GE(result.Milliseconds, delayMs - 20u);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainBuilds.load(), 1u);
+	EXPECT_EQ(GPartRuns.load(), 0u);
+	EXPECT_EQ(service.GetCounters().StateAppends, 0u);
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+	service.DrainChanged([] (SAssetId64) { ADD_FAILURE() << "nothing changed for the manager"; });
+}
+
+// ... and a Translate step that gives other bytes is BUILD002, once; what it wrote takes the old intermediate's place for the
+// main step of the rebuild and for every part at its next Ensure.
+// Fails when: the parts keep serving what the old intermediate gave, or the main step compares over another intermediate.
+TEST_F(BuildServiceTranslateTest, ARebuildThatTranslatesOtherwiseFeedsEveryStepOfTheRecord)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}nondeterministic\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	std::vector<std::vector<uint8>> stored;
+	for (const SAssetId64 id : Steps())
+	{
+		stored.push_back(HeaderOf(id));
+	}
+	const uint64 ticket = service.Rebuild(Ship);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(ticket).bDone; }, 30.0));
+	const RebuildResult_D result = service.GetRebuildResult(ticket);
+	EXPECT_FALSE(result.bIdentical);
+	ASSERT_EQ(result.Problems.size(), 1u);
+	EXPECT_EQ(result.Problems[0].Code, kBuild002);
+	EXPECT_TRUE(result.Problems[0].Message.Contains(TranslateBuilderName)) << result.Problems[0].Message.CStr();
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ Ship, Parts[0], Parts[1] }));
+	BuildAll(service);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the first build's and the rebuild's";
+	for (size_t i = 0u; i < stored.size(); ++i)
+	{
+		EXPECT_NE(HeaderOf(Steps()[i]), stored[i]) << i;
+	}
+}
+
+// Decision 27: the failure of a record's Translate step is one problem of the record, not one more for each asset that the step
+// would have fed, and an edit of the source ends it.
+// Fails when: each asset's own failure ("its input failed") is listed beside it.
+TEST_F(BuildServiceTranslateTest, AFailedTranslateStepIsOneProblemOfItsRecord)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		ASSERT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	}
+	const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+	ASSERT_NE(problems, nullptr);
+	ASSERT_EQ(problems->size(), 1u) << problems->at(1).Message.CStr();
+	EXPECT_EQ(problems->front().Subject, FString(ShipPath));
+	EXPECT_EQ(problems->front().Code, Build001);
+	EXPECT_EQ(problems->front().Message, FString("Test.TranslatingImporter: the source asks to fail"));
+
+	WriteContent("Моделі/Корабель.tlate", ShipSource);
+	Rescan({ ShipPath });
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+	BuildAll(service);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+#endif
