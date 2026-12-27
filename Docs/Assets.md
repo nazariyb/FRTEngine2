@@ -3362,6 +3362,49 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
 <!-- M11, J: end -->
 
 <!-- M11, R: `REF001`, `REF005` and `REF006` for former row keys: when each is found and when it waits; candidates; the limits of the registry that stay -->
+
+### References that lead nowhere
+
+- **The three codes.** `REF001` is a declared reference that resolves to nothing. `REF005` is one whose asset is there
+  without the sub-asset it names. `REF006` says, besides what it said before, that a path names a row by a key the row had
+  once. All three are the registry's, made at the commit that breaks the reference and taken back by the one that repairs
+  it. They stand on the record that refers, at the field that does.
+- **Not before the initial scan is over.** Until then a missing file may only be unread, so the registry holds the three
+  back and computes them once, at the scan's end (`CRegistryStore::CompleteInitialScan`): one revision when there are any,
+  none otherwise. A start from a snapshot does the same, since no snapshot stores a registry problem. A row that its table
+  lacks (`REF002`) does not wait: the table is there.
+- **What gets no `REF001`:** what an importer reads by path itself (`Build | Path`, a material's old texture path; the
+  importer reports it), a companion such as a glTF's buffer, and text in a file without a schema that only looks like a
+  reference.
+- **What gets no `REF005`:** a sub-asset of a file whose labels are not known, because its export has not run
+  (`LabelsPending`), its importer is not available or its import failed. The reference is checked when the labels come.
+- **An image of a glTF that lives in a file of its own** has an `image:` entry in the model without a build. A reference to
+  that entry is `REF005`, and the message names the image file: refer to the file. An image embedded in the model is an
+  asset of the model's like any other.
+- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference may
+  have meant: the asset that is at its path or was once (`FormerPaths`), then one with the bytes of the file that is gone
+  (its tombstone keeps their hash), then one with its file name; only assets of the type the field takes, and for a
+  sub-asset or a row the one of that id, label or key. The message of `REF001` names the first of them, and is made again
+  when an edit changes which one that is.
+- **An asset that was consolidated twice.** An id that leads to an asset which was itself consolidated away leads on to the
+  one that is there, through metas and the id ledger alike, in the editor and in a package: at most 32 steps, and a circle
+  leads to nothing. A sub-asset or row keeps its own part of the id on the way. An id of an asset that is there is always
+  that asset's: when it lacks the row, nothing else answers.
+
+Known limits of the registry:
+
+1. For each target the graph keeps one path hint, and which of several depends on the order of the edits.
+2. A record that passed its checks without the thing it names is not looked at again when that thing appears.
+3. A record that failed on an id which the id ledger leads to a missing row is analyzed at every start. A reference to a row
+   that its table never had, and an entry of the ledger beside an alias in a meta, each cost one needless analysis.
+4. No journal holds the id ledger, and the engine's and the project's journals are replayed one after the other. After a
+   crash a record may therefore keep a pass that no longer holds until it is analyzed again.
+5. A record that passed in the snapshot itself is not analyzed again when the plugin of what it names is missing at the next
+   start.
+6. Of two files with one GUID (`META003`) a lookup finds only what the first one has.
+7. A validator's lookup by primary name returns 64 bits of an id, and one that finds nothing reads every alias.
+8. Two files whose paths differ only in case (`PATH001`) may resolve differently after another order of the same edits.
+
 <!-- M11, R: end -->
 
 <!-- M11, B: Rebuild, the nonce, Retry, a tool set anew, build problems, a renamed `material:` sub-asset -->

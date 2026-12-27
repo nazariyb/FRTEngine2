@@ -130,6 +130,17 @@ public:
 	[[nodiscard]] uint64 GetRevision () const noexcept;
 
 	/**
+	 * The initial scan of this process is over (CAssetRegistry): what no record names now is missing, and not only not read
+	 * yet. Before, the store reports no reference that leads nowhere (REF001), none whose sub-asset its file does not declare
+	 * any more or that names an image of a model which lives in its own file (REF005), and no path that uses a row's former key
+	 * (REF006), so a start shows none that the next second takes back; a dangling row of a table that is there (REF002) is told
+	 * at once. The call finds them all, with one revision when there are any and none otherwise; from then on every commit and
+	 * every adopted image has them. It stays so for the life of the store, and no image keeps it. Owner thread.
+	 */
+	void CompleteInitialScan ();
+	[[nodiscard]] bool IsInitialScanComplete () const noexcept { return bInitialScanComplete; }
+
+	/**
 	 * Hands the writer side to another thread: the next Commit, AdoptImage or compaction pins the thread that
 	 * makes it. For the start-up load on a worker (§5.4 step 2): the owner thread creates the store, a worker
 	 * runs ReadSnapshots and AdoptSnapshots on it (becoming its owner) and calls ReleaseOwner, and the job's
@@ -266,6 +277,7 @@ private:
 	std::atomic<std::shared_ptr<const CRegistryView>> Published;
 	uint64 Epoch = 1u;
 	uint64 OwnerThread = 0u;
+	bool bInitialScanComplete = false;
 	SRegistryCommitStats LastStats;
 };
 }
