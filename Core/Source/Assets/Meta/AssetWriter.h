@@ -52,7 +52,7 @@
  *    first try: the losers of one ReGuid set reference each other.
  *    Then everything that could stop the op halfway is asked: a file that somebody holds so that it cannot be moved,
  *    replaced or trashed now, a file the trash would not take (GetTrashProblem), a new path so long that the trash could
- *    never take the file again (platform::GetTrashPathLimit; a meta may still join a source that is there already). One
+ *never take the file again (platform::GetTrashPathLimit; a meta may still join a source that is there already, and a file whose path is as long already may move). One
  *    of them refuses the op, names the file, and leaves everything as it is.
  *    Within each run of consecutive writes, metas go before sources (a crash between them then leaves an orphan meta,
  *    which pairs, rather than a metaless source, which the lifecycle would give a new identity). A write whose target

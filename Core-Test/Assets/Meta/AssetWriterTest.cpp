@@ -1159,6 +1159,13 @@ TEST(AssetWriterTest, APathLongerThanTheTrashTakesRefusesTheOpBeforeItsFirstWrit
 	EXPECT_NE(result.Error, EVcsError::None);
 	EXPECT_TRUE(result.Message.Contains(FString::Format("{}", limit))) << result.Message.CStr();
 	EXPECT_TRUE(tree.Exists("/Project/a.png")) << "all of the batch or nothing";
+	// What is past the limit already may move, and so come nearer to it.
+	const FString deeper = nameOfLength(limit + 20u);
+	ASSERT_TRUE(platform::WriteFileAtomic(tree.Abs(deeper), FStringView("deep").AsBytes()));
+	result = tree.Writer->Run(MakeOp({ FileStep(EAssetOpStep::Move, deeper, "deep", tooLong) }));
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_EQ(tree.Read(tooLong), "deep");
+	platform::RemoveFile(tree.Abs(tooLong));
 	platform::RemoveFile(tree.Abs(GetMetaPath(longest)));
 }
 

@@ -948,7 +948,10 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 			}
 		}
 
-		const bool bNew = bMove || (IsWrite(step.Kind) && step.Prior == EAssetOpPrior::Absent);
+		// A file that is past the trash's limit already can be moved: it is no worse off where it goes.
+		const bool bNew = bMove
+			? planned.From.native().size() <= pathLimit
+			: IsWrite(step.Kind) && step.Prior == EAssetOpPrior::Absent;
 		if (!bNew)
 		{
 			continue;

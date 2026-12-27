@@ -45,6 +45,7 @@
 #include "Hash/StableHash.h"
 #include "Input/InputActionData.h"
 #include "Input/InputBindingText.h"
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
@@ -121,9 +122,10 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 
 /**
  * Why no file can be made at DocumentPath: a name on the way there that not every platform takes (PATH002), one too long for a
- * volume once ".meta" stands behind it, or a folder of it that is a link, or a file, or has a document's name, which this run
- * may give to a file. Empty when one can. It is asked before the op: the writer finds out only when it writes the file, with the
- * others moved already, and no replay could finish that op.
+ * volume once ".meta" stands behind it, a folder of it that is a link, or a file, or has a document's name, which this run may
+ * give to a file, or a whole path that the trash would never take the file's meta from again. Empty when one can. It is asked
+ * before the op, so that one map is refused: the writer would refuse the whole op, or find out only when it writes the file,
+ * with the others moved already, and no replay could finish that.
  *
  * DocumentPath gets each folder that is there as the disk spells it: a scan keys files by that spelling, and refuses a folder
  * under another one that NTFS would open all the same.
@@ -195,6 +197,14 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 			return FString::Format("'{}' is a document's name, not a folder's", ToDisplayText(name));
 		}
 		settled = MakeChildMountPath(settled, bOnDisk ? spelling.View() : name);
+	}
+	const size_t pathLimit = platform::GetTrashPathLimit();
+	const std::optional<std::filesystem::path> meta = Mounts.FromMountPath(GetMetaPath(settled));
+	if (meta.has_value() && meta->native().size() > pathLimit)
+	{
+		return FString::Format(
+			"the full path of its meta would have {} characters, and one that can be deleted to the Recycle Bin has {} at most",
+			meta->native().size(), pathLimit);
 	}
 	DocumentPath = std::move(settled);
 	return FString();
