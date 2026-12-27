@@ -2855,6 +2855,16 @@ TEST(AssetRepairs, AStaleOpIsPlannedAgainAsOftenAsItAskedForAndAnUndoNever)
 	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::NotApplied);
 	EXPECT_EQ(told.Outcomes[2].Report.Changed, std::vector<FString> { "/Project/a.png.meta" });
 	EXPECT_EQ(tree.Read("a.png.meta"), saved);
+	// Both are over, so neither is told as if somebody would try again; both say which file it was, and what became of it.
+	for (const size_t index : { size_t(1u), size_t(2u) })
+	{
+		ASSERT_EQ(told.Outcomes[index].Problems.size(), 1u) << told.Describe().CStr();
+		const FString& message = told.Outcomes[index].Problems[0].Message;
+		EXPECT_FALSE(message.Contains("planned again")) << message.CStr();
+		EXPECT_TRUE(message.Contains("'/Project/a.png.meta'")) << message.CStr();
+		EXPECT_TRUE(message.Contains("it changed, or is gone")) << message.CStr();
+		EXPECT_TRUE(message.EndsWith("nothing was written")) << message.CStr();
+	}
 }
 
 // Each of the refusals comes before anything is written or asked of the VCS.

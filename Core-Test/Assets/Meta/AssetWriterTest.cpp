@@ -656,6 +656,8 @@ TEST(AssetWriterTest, AMetaThatLandsWhileTheOpRunsIsKeptAndTheOpFailsStale)
 		}),
 		report);
 	EXPECT_NE(result.Error, EVcsError::None) << "not run as planned";
+	EXPECT_TRUE(result.Message.Contains("another file is there now")) << result.Message.CStr();
+	EXPECT_TRUE(result.Message.EndsWith("the rest of the operation is done")) << result.Message.CStr();
 	EXPECT_TRUE(report.bStale);
 	EXPECT_TRUE(report.bChangedDisk);
 	EXPECT_FALSE(report.bLeftUnfinished);

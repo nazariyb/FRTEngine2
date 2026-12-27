@@ -373,6 +373,16 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 	return FString::Format("'{}' was left as it is: {}", ToDisplayText(Path), Reason);
 }
 
+// The result of an op that was not run as it was planned: the first file that it left and why, how many more there are, and
+// what became of the rest of it. Whether it is planned again is its caller's to know.
+[[nodiscard]] SVcsResult FailStale (const SAssetWriteReport& Report)
+{
+	const size_t more = Report.Whys.size() - 1u;
+	return Failure(FString::Format(
+		"{}{}; {}", Report.Whys.front(), more > 0u ? FString::Format(" (and {} more)", more) : FString(),
+		Report.bChangedDisk ? "the rest of the operation is done" : "nothing was written"));
+}
+
 // A copy's source as a person knows it: a file kept for an undo by the one that it is of.
 [[nodiscard]] FString DescribeSource (const SAssetOpStep& Copy)
 {
@@ -882,10 +892,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		Report.bStale = true;
 		Report.Changed = std::move(stale);
 		Report.Whys = std::move(whys);
-		return Failure(FString::Format(
-			"'{}' changed since the operation '{}' was planned, so nothing was written: it is planned again from what "
-			"is there now",
-			ToDisplayText(Report.Changed.front()), Op.Verb));
+		return FailStale(Report);
 	}
 
 	// CheckOut: each written file as it is named before the op, and its pair. Add: the files the op creates, which exist
@@ -1129,15 +1136,6 @@ void Skip (SAssetWriteReport& Report, uint32 Origin, FStringView Verb, const FSt
 	Report.Results[Origin] = AssetStepResult_E::Skipped;
 	++Report.StepsSkipped;
 }
-
-// A first run finds, before it has changed anything, that a step cannot run as planned: the whole op is stale.
-[[nodiscard]] SVcsResult StaleBeforeTheFirstChange (const FString& Path, FStringView Verb)
-{
-	return Failure(FString::Format(
-		"'{}' changed since the operation '{}' was planned, so nothing was written: it is planned again from what is "
-		"there now",
-		ToDisplayText(Path), Verb));
-}
 }
 
 
@@ -1271,7 +1269,7 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			Skip(Report, planned.Origin, verb, steps[at].Path, reason);
 			if (!bReplay && !Report.bChangedDisk)
 			{
-				return StaleBeforeTheFirstChange(steps[at].Path, verb);
+				return FailStale(Report);   // before the first change: the whole op is given back
 			}
 			continue;
 		}
@@ -1465,7 +1463,7 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 	Skip(Report, planned.Origin, Plan.Entry.Op.Verb, step.ToPath, reason);
 	if (!bReplay && !Report.bChangedDisk)
 	{
-		return StaleBeforeTheFirstChange(step.ToPath, Plan.Entry.Op.Verb);
+		return FailStale(Report);
 	}
 	TrashMetaOfSkippedCopy(Plan, Index, Report);
 	return {};
@@ -1523,9 +1521,7 @@ SVcsResult CAssetWriter::ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay,
 			Skip(
 				Report, planned.Origin, Plan.Entry.Op.Verb, step.Path,
 				bFile ? "a file has the folder's name now" : "the folder above it is gone");
-			return !bReplay && !Report.bChangedDisk
-				? StaleBeforeTheFirstChange(step.Path, Plan.Entry.Op.Verb)
-				: SVcsResult();
+			return !bReplay && !Report.bChangedDisk ? FailStale(Report) : SVcsResult();
 		}
 		if (!platform::MakeFolder(planned.From, &error))
 		{
@@ -1659,7 +1655,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 					}
 				}
 				return Failure(FString::Format(
-					"the earlier operation '{}' was finished first and changed files '{}' was planned against: it is "
+					"the earlier operation '{}' was finished first and changed files '{}' was planned against: it has to be "
 					"planned again",
 					contents.Unfinished->Op.Verb, Op.Verb));
 			}
@@ -1721,11 +1717,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		// A file landed or changed after Prepare's check (during CheckOut, a p4 edit, or Begin) and was left as it is.
 		// The op is finished, the rest of it written, but it was not run as planned: its caller plans again from what
 		// is there now, never counts it as applied, and never takes the file it left for one this op created.
-		const FString changed = OutReport.Changed.empty() ? FString() : OutReport.Changed.front();
-		return Failure(FString::Format(
-			"'{}' changed while the operation '{}' ran, so it was left as it is: it is "
-			"planned again from what is there now",
-			ToDisplayText(changed), Op.Verb));
+		return FailStale(OutReport);
 	}
 	return result;
 }
