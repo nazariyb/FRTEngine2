@@ -3430,9 +3430,9 @@ Git gives the first six; the last three are for a server that knows who works on
   and the files that went away lately (those alone can be `deleted`). The mount's own `Config/Assets.yml` lies outside of
   the content and has no state here. The engine's files are asked of the engine's own repository, a submodule too.
 - **It never waits.** The question runs on a worker, and until the first answer nothing is known and nothing shown. An
-  answer that a newer request has overtaken is dropped and the question put again, but never two in a row. When the
-  provider refuses, one warning in the log says why, what was known stays, and the question is put again by itself: after
-  twice `VcsSettleMs`, then four times, up to 64 times.
+  answer that a newer request has overtaken is dropped and the question put again, but never two in a row; one that comes
+  while git rewrites the tree always is. When the provider refuses, one warning in the log says why, what was known stays,
+  and the question is put again by itself: after 2 times `VcsSettleMs`, then 4, 8 and so on up to 64.
 - **`VCS003`**, one half of a pair tracked and the other not, comes from the same answer, so the Asset problems panel asks
   no provider itself. `assets validate` has no table and asks once.
 
@@ -3443,10 +3443,11 @@ is does not count here: that is `VCS003`. `Find` gives the state of one file.
 
 **In a query** `$Vcs` is that state, for a sub-asset or a row its file's, and `vcs:modified` and `-vcs:modified` are other
 spellings of `$Vcs=modified` and `$Vcs!=modified`. A file whose state is not known matches neither of the two. A query
-lists what is there, so `vcs:deleted` does not find the files that are gone, and a note says so. `$Vcs in (added, modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any
-system column. Where nothing is known - in `FRT.bat assets query`, which asks no version control, and in a mount without
-one - the term matches nothing, and a note says so. A runtime query and `query --cooked` refuse it with `COOK004`: a
-package has no version control. `vcs` is a reserved key, as `ref` and `label` are: a text cannot name a tag called so.
+lists what is there, so `vcs:deleted` does not find the files that are gone, and a note says so. `$Vcs in (added,
+modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any system column. Where nothing is
+known - in `FRT.bat assets query`, which asks no version control, and in a mount without one - the term matches nothing,
+and a note says so. A runtime query and `query --cooked` refuse it with `COOK004`: a package has no version control.
+`vcs` is a reserved key, as `ref` and `label` are: a text cannot name a tag called so.
 
 Code gives the states beside the view: `CompileQuery(view, query, table->GetSnapshot(), compiled)`. The compiled query
 keeps the snapshot, so whoever shows its result compiles again when `UsesVcsStatus(compiled)` and
