@@ -12,8 +12,10 @@
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/ReferenceRewriter.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/DataTreeEdit.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -113,82 +115,6 @@ namespace
 {
 	return Writer.FindProvider(MountPath) != nullptr;
 }
-
-
-/**
- * One `$asset` rewriter for the metas (edit [73]): the tree copied node by node, styles and positions kept, with the value
- * of every `$asset` key that names an old GUID of Map replaced by its new GUID. A GUID is matched in any of the spellings
- * ParseMeta accepts and written canonically.
- */
-class CRefRewriter
-{
-public:
-	explicit CRefRewriter (const std::map<SGuid, SGuid>& InMap)
-		: Map(InMap)
-	{}
-
-	// False (Out untouched) when nothing changed or the copy failed.
-	bool Rewrite (const reflect::CDataTree& In, reflect::CDataTree& Out)
-	{
-		if (In.IsEmpty())
-		{
-			return false;
-		}
-		reflect::CDataTreeBuilder builder;
-		bChanged = false;
-		Copy(builder, In.GetRoot());
-		reflect::CDataTree tree;
-		if (!bChanged || !builder.Finish(tree))
-		{
-			return false;
-		}
-		Out = std::move(tree);
-		return true;
-	}
-
-private:
-	void Copy (reflect::CDataTreeBuilder& Builder, reflect::HDataNode Node)
-	{
-		if (Node.IsMap())
-		{
-			Builder.BeginMap(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
-			for (const reflect::SDataChild& child : Node.GetChildren())
-			{
-				Builder.Key(child.Key, child.KeyLine, child.KeyColumn);
-				if (child.Key == FStringView("$asset") && child.Value.IsScalar())
-				{
-					const std::optional<SGuid> guid = SGuid::Parse(child.Value.GetText());
-					const auto found = guid.has_value() ? Map.find(*guid) : Map.end();
-					if (found != Map.end())
-					{
-						bChanged = true;
-						Builder.Scalar(
-							found->second.ToString(), reflect::EScalarStyle::Plain, child.Value.GetLine(),
-							child.Value.GetColumn());
-						continue;
-					}
-				}
-				Copy(Builder, child.Value);
-			}
-			Builder.End();
-			return;
-		}
-		if (Node.IsSequence())
-		{
-			Builder.BeginSequence(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
-			for (const reflect::SDataChild& child : Node.GetChildren())
-			{
-				Copy(Builder, child.Value);
-			}
-			Builder.End();
-			return;
-		}
-		Builder.Subtree(Node);
-	}
-
-	const std::map<SGuid, SGuid>& Map;
-	bool bChanged = false;
-};
 
 
 /**
@@ -487,14 +413,15 @@ bool ApplyGuidRemap (SAssetMeta& Meta, std::span<const std::pair<SGuid, SGuid>> 
 	{
 		return false;
 	}
-	std::map<SGuid, SGuid> map;
+	std::vector<ReferenceChange_D> changes;
 	for (const auto& [from, to] : Map)
 	{
-		map.emplace(from, to);
+		changes.push_back(ReferenceChange_D::OfAsset(from, to));
 	}
-	CRefRewriter rewriter(map);
+	std::vector<FString> left;   // none: every new GUID is an asset's
+	reflect::CDataTreeEdit edit(Meta.SubAssets);
 	reflect::CDataTree subAssets;
-	if (!rewriter.Rewrite(Meta.SubAssets, subAssets))
+	if (!RewriteReferences(edit, changes, left) || !edit.Finish(subAssets))
 	{
 		return false;
 	}

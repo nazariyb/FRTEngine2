@@ -113,6 +113,11 @@
  * the one `validate` gives it: a `Validation:` list of the rule files of its subject's folder (the project's root for an
  * empty subject) applies, as the registry applies them to layers 1-2.
  *
+ * What the source code of the registry's owner names, the project's or the engine's (GetCodeFolders, ScanCodeFiles,
+ * CheckCodeUse), fails the cook where the package could not resolve it, whatever `Validation:` says: an FRT_ASSET that leads
+ * to nothing (REF008), and with Cook.PathLookup: false one that has a path alone (REF010). So does a source file that cannot
+ * be read.
+ *
  * Builds go through Service (the run's CBuildService for the target, EBuildPriority::Cook); a value's stored bytes are
  * copied from the DDC as the service located them. A value that cannot be read or fails its raw hash is a DDC miss: the
  * service rebuilds it (ReportReadFailure) and the copy is tried once more. A build that ran in memory only (a VCS001

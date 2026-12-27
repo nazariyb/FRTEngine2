@@ -343,7 +343,7 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult json = Run({ "help", "--json" });
 	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(json.Output);
-	ASSERT_EQ(lines.size(), 24u) << json.Output.CStr();
+	ASSERT_EQ(lines.size(), 25u) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"verb\":\"help\",\"usage\":\"help [verb]: ")) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].EndsWith("\",\"writes\":false}")) << json.Output.CStr();
 	EXPECT_TRUE(lines[1].StartsWith("{\"verb\":\"newguid\",\"usage\":\"newguid [n]: ")) << json.Output.CStr();
@@ -374,6 +374,11 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 		EXPECT_TRUE(lines[17u + i].StartsWith("{\"verb\":\"" + FString(TypeVerbs[i]) + "\",")) << json.Output.CStr();
 		EXPECT_TRUE(lines[17u + i].EndsWith("\"writes\":false}")) << json.Output.CStr();
 	}
+
+	// The source scanner writes source files, which are no mount's: no writer lock either.
+	EXPECT_TRUE(lines[24].StartsWith("{\"verb\":\"scan-code\",\"usage\":\"scan-code [--fix] [--dry-run]: "))
+		<< json.Output.CStr();
+	EXPECT_TRUE(lines[24].EndsWith("\"writes\":false}")) << json.Output.CStr();
 
 	const test::SProcessResult one = Run({ "help", "NewGuid" });
 	ASSERT_EQ(one.ExitCode, 0) << one.Errors.CStr();

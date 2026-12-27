@@ -135,23 +135,11 @@ struct SDocumentRead
 	SDiagnostic* OutProblem = nullptr);
 
 /**
- * The value of every `$asset` key (a reference map's, at any depth) that names an old GUID of Map, in any spelling SGuid
- * parses, replaced by its new GUID in canonical text, in place: nothing else of the reference map, or of the document,
- * changes. True when anything did.
- */
-FRT_CORE_API bool RemapDocumentGuids (reflect::CDataTreeEdit& Tree, std::span<const std::pair<SGuid, SGuid>> Map);
-
-/**
- * The `path` hint of every `$asset` reference map, at any depth, whose GUID is in NewPaths becomes the asset's new mount path
- * there; a reference without a hint keeps none (a hint is optional). True when anything changed.
- */
-bool RefreshReferenceHints (reflect::CDataTreeEdit& Tree, const std::map<SGuid, FString>& NewPaths);
-
-/**
- * The hint rewrites `migrate documents` makes in the op that renames assets (M7 decision 18): one step per `.frt` document of
- * OwnMounts that references one of Renamed (records of View) by GUID and whose hints RefreshReferenceHints changes, in path
- * order. A document that cannot be read or written again, is a newer build's (TYPE005) or would pass the journal's limit keeps
- * its hints, with a warning in OutProblems (the GUIDs still resolve). What names the assets in it: "renamed materials".
+ * The hint rewrites `migrate documents` makes in the op that renames assets (M7 decision 18): one step per `.frt`
+ * document of OwnMounts that references one of Renamed (records of View) by GUID and whose hints NewPaths changes
+ * (RewriteReferences), in path order. A document that cannot be read or written again, is a newer build's (TYPE005) or
+ * would pass the journal's limit keeps its hints, with a warning in OutProblems (the GUIDs still resolve). What names the
+ * assets in it: "renamed materials".
  */
 [[nodiscard]] std::vector<SAssetOpStep> PlanHintRefreshes (
 	const CMountTable& Mounts,
@@ -164,9 +152,9 @@ bool RefreshReferenceHints (reflect::CDataTreeEdit& Tree, const std::map<SGuid, 
 
 /**
  * The dedupe rewrite of the `.frt` document at MountPath (a duplicate loser's source, RepairPlanning.cpp): Map applied
- * (RemapDocumentGuids), emitted through EmitDocument with the document's type, as a WriteFile step whose precondition is
- * the bytes read. OutStep stays empty when nothing changes. False, with a problem in OutProblems, when the document is
- * not rewritten: unreadable, not YAML, or written by a newer build (TYPE005).
+ * (RewriteReferences: the first pair of a GUID counts), emitted through EmitDocument with the document's type, as a
+ * WriteFile step whose precondition is the bytes read. OutStep stays empty when nothing changes. False, with a problem in
+ * OutProblems, when the document is not rewritten: unreadable, not YAML, or written by a newer build (TYPE005).
  */
 [[nodiscard]] FRT_CORE_API bool PlanDocumentGuidRemap (
 	const CMountTable& Mounts,
