@@ -222,6 +222,27 @@ TEST_F(VcsQueryTest_T, ANoteSaysWhereNothingIsKnown)
 	EXPECT_FALSE(UsesVcsStatus(SCompiledQuery {}));
 }
 
+// A query lists what is there, and what is gone has no record, so whoever asks for deleted files hears why there are none.
+TEST_F(VcsQueryTest_T, ANoteSaysThatNoDeletedFileIsFound)
+{
+	Set("/Project/Textures/T_Gone.png", EVcsState::Deleted);
+	Set(kRock, EVcsState::Modified);
+	const std::shared_ptr<const VcsSnapshot_D> snapshot = Snapshot();
+	static constexpr FStringLiteral kNote = "a deleted file is not found: a query lists what is there";
+	EXPECT_EQ(Run("vcs:deleted"), List({}));
+	EXPECT_EQ(NotesOf(Compile("dir:/Project vcs:deleted", snapshot)), FString::Format("14: {}", kNote));
+	EXPECT_EQ(
+		NotesOf(Compile("dir:/Project (rock or $Vcs in (modified, deleted)) vcs:Deleted", snapshot)),
+		FString::Format("23: {}", kNote))
+		<< "once, at the first";
+	EXPECT_EQ(NotesOf(Compile("dir:/Project -vcs:deleted", snapshot)), "") << "that is every file that is there";
+	EXPECT_EQ(NotesOf(Compile("dir:/Project vcs:modified", snapshot)), "");
+	EXPECT_EQ(
+		NotesOf(Compile("vcs:deleted", nullptr)),
+		"1: $Vcs matches nothing: only the editor asks for the status in version control")
+		<< "the reason that comes first";
+}
+
 TEST_F(VcsQueryTest_T, AnUnknownStateIsAnErrorAtItsTerm)
 {
 	const SDiagnostic error = QueryError(Store.Live(), "rock vcs:change");

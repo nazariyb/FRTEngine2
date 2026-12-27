@@ -3436,7 +3436,8 @@ Git gives the first six; the last three are for a server that knows who works on
 
 **In a query** `$Vcs` is the state of the record's source file, a sub-asset's or a row's too, and `vcs:modified` and
 `-vcs:modified` are other spellings of `$Vcs=modified` and `$Vcs!=modified`. A file whose state is not known matches
-neither of the two. `$Vcs in (added, modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any
+neither of the two. A query lists what is there, so `vcs:deleted` does not find the files that are gone, and a
+note says so. `$Vcs in (added, modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any
 system column. Where nothing is known - in `FRT.bat assets query`, which asks no version control, and in a mount without
 one - the term matches nothing, and a note says so. A runtime query and `query --cooked` refuse it with `COOK004`: a
 package has no version control. `vcs` is a reserved key, as `ref` and `label` are: a text cannot name a tag called so.

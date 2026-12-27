@@ -337,6 +337,7 @@ private:
 	struct VcsTerm_D
 	{
 		uint32 TextColumn = 0u;
+		bool bDeleted = false;         // it asks for deleted files
 		std::vector<bool> Reachable;   // by index in Tables.Mounts: where a record can come to it
 	};
 
@@ -371,7 +372,10 @@ private:
 		{
 			if (test.Column == ESystemColumn::Vcs && test.Op != EOp::Missing)
 			{
-				Out.push_back({ test.TextColumn, reachable });
+				const std::vector<uint64>& states = test.Values.Bits;
+				const bool bDeleted = (test.Op == EOp::Eq || test.Op == EOp::In)
+					&& std::find(states.begin(), states.end(), static_cast<uint64>(EVcsState::Deleted)) != states.end();
+				Out.push_back({ test.TextColumn, bDeleted, reachable });
 			}
 		}
 		for (const std::vector<SQueryNode>& group : Node.AnyOf)
@@ -396,7 +400,10 @@ private:
 		}
 	}
 
-	// A status that is asked for and not known matches nothing, and says so: there is no version control, or no answer yet.
+	/**
+	 * What a person who asks for a status should know. One that is not known matches nothing: there is no version control, or no
+	 * answer yet. And a deleted file is not found, since it has no record any more.
+	 */
 	void NoteVcs ()
 	{
 		if (!Plan.bUsesVcs)
@@ -446,6 +453,12 @@ private:
 				FString::Format(
 					"{} in {}: no status in version control is known there",
 					bOrder ? "order:$Vcs orders nothing" : "$Vcs matches nothing", mounts));
+		}
+		const auto deleted =
+			std::find_if(terms.begin(), terms.end(), [] (const VcsTerm_D& Term) { return Term.bDeleted; });
+		if (deleted != terms.end())
+		{
+			Note(deleted->TextColumn, "a deleted file is not found: a query lists what is there");
 		}
 	}
 
