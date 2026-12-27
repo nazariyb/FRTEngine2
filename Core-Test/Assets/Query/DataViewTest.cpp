@@ -18,7 +18,8 @@
 // - a list with fixed columns that is sorted by name is in the order people expect from its first row to its last, and one of
 //   more than kMaxPeopleSorted rows in the engine's, whichever pages were fetched when;
 // - commits that stream in run the query at most four times a second, and the last of them is never missed;
-// - a query that is wrong changes no row, and no query takes away what the list is limited to (SetScope, SetFilter).
+// - a query that is wrong changes no row, and no query takes away what the list is limited to (SetScope, SetFilter);
+// - what is wrong in one part of what is asked holds back no other part: the rows of a new scope are never those of the old.
 // Core-TestGame exists in Debug and Development only: its tests skip in Release (monolithic), saying why; the slow-column
 // tests use types registered through CScopedTestTypes and run in every configuration.
 #include <gtest/gtest.h>
@@ -679,6 +680,53 @@ TEST(DataViewTest, AWrongQueryKeepsTheRowsAndNoQueryLeavesTheScope)
 		world.IdOf("/Project/Data/Ammo.frt")
 	};
 	EXPECT_EQ(list.FindShown(asked), std::vector<SAssetId> { asked[0] });
+}
+
+TEST(DataViewTest, WhatIsWrongInOnePartHoldsBackNoOther)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetSort("$Name", false);
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+	list.SetQuery("Rock");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock2", "Rock10" }));
+	list.SetQuery("Rock (");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock2", "Rock10" }));
+	EXPECT_EQ(list.GetShownQuery(), "Rock");
+
+	// Another folder is opened while the text is wrong.
+	list.SetScope(SAssetQuery().InFolder("/Project/Data", true));
+	(void)list.Update(world.View());
+	EXPECT_FALSE(list.GetError().IsEmpty());
+	EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> {}) << "no rock is there";
+	const SAssetId rock = world.IdOf("/Project/Images/Rock2.png");
+	EXPECT_TRUE(list.FindShown({ &rock, 1u }).empty());
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+
+	// A click on a header and the filter of a column count too, and a wrong filter does not take the text with it.
+	list.SetSort("$Name", true);
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock10", "Rock2" }));
+	list.SetColumnFilter("$Name", "Rock2");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> { "Rock2" });
+	EXPECT_FALSE(list.GetError().IsEmpty()) << "the text is still wrong";
+	list.SetQuery("Rock10 or Rock2");
+	list.SetColumnFilter("$Name", "in (a, b) c");
+	(void)list.Update(world.View());
+	EXPECT_FALSE(list.GetError().IsEmpty());
+	EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> { "Rock2" }) << "with the filter that was right";
+	EXPECT_EQ(list.GetShownQuery(), "Rock10 or Rock2");
+	list.SetQuery("");
+	list.SetColumnFilter("$Name", "");
+	list.SetScope(SAssetQuery().InFolder("/Project/Data", true));
+	(void)list.Update(world.View());
+	EXPECT_TRUE(list.GetError().IsEmpty()) << list.GetError().CStr();
+	EXPECT_EQ(list.GetRowCount(), 4u);
 }
 
 #if FRT_WITH_DEV_TOOLS

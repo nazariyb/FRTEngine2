@@ -70,8 +70,8 @@ class CWorkerPool;
  *
  * Commits: an editor gives Update the time, and a run that only a commit asks for then waits until a quarter of a second has
  * passed since the last one, since a scan commits many times a second. The old rows stay until then, with the view that they
- * are of (GetView). A query that does not parse or compile changes no row either: what was last found is found again, and
- * GetError says what is wrong with the text.
+ * are of (GetView). A text, a column's filter or an order that does not parse or compile changes no row either: the last one
+ * that was right stands in for it, within the scope and beside the others as they are now, and GetError says what is wrong.
  *
  * Threads: the owner thread (the main thread) calls everything; the view passed to Update must be the one the rows
  * are read from afterwards (CAssetRegistry::Live, valid until the next commit). File reads for slow columns run on the
@@ -264,6 +264,8 @@ public:
 	static constexpr uint64 NeverRan = ~0ull;
 	[[nodiscard]] const FString& GetError () const noexcept { return Error; }   // "" when the query ran
 	[[nodiscard]] uint32 GetErrorColumn () const noexcept { return ErrorColumn; }
+	// The text that the rows are of: GetQuery, or the last one that was right.
+	[[nodiscard]] const FString& GetShownQuery () const noexcept { return LastGood ? LastGood->Query : Query; }
 	[[nodiscard]] const std::vector<FString>& GetNotes () const noexcept { return Notes; }
 	// How many records matched (before the window and any limit:N), and how many rows the panel may show.
 	[[nodiscard]] uint32 GetMatched () const noexcept { return Matched; }
@@ -314,8 +316,8 @@ private:
 
 	bool UpdateAt (const CRegistryView& View, const CMountTable* InMounts, std::optional<double> Seconds);
 	void Run (const CRegistryView& View);
-	// The query with everything that is set beside it; nullopt: OutError says why.
-	[[nodiscard]] std::optional<SAssetQuery> MakeQuery (SDiagnostic& OutError) const;
+	// What is asked, within the scope; nullopt: OutError says why.
+	[[nodiscard]] std::optional<SAssetQuery> MakeQuery (const SDataViewSettings& Asked, SDiagnostic& OutError) const;
 	// The rows of a compiled query, into Records.
 	void Fetch (const CRegistryView& View, const struct SCompiledQuery& Compiled, bool bByName, bool bDescending);
 	void ResolveColumns (const CRegistryView& View, const struct SAssetQuery* Parsed);
@@ -345,12 +347,13 @@ private:
 	bool bSlowCountsDirty = true;   // the query changed: the slow counts start again
 	uint64 RanAt = NeverRan;
 	uint64 RanEpoch = ~0ull;
-	std::optional<double> RanAtSeconds;     // of the last run, where it was said
-	std::unique_ptr<CRegistryView> Shown;   // what Records are of
-	std::optional<SAssetQuery> LastGood;    // the last query that ran, with its own limit
-	uint32 Window = PageRows;               // rows asked of the engine
-	uint32 Wanted = 0u;                     // RequireRows since the last Update
-	uint32 UserLimit = 0u;                  // the query's own limit:N (0: none)
+	std::optional<double> RanAtSeconds;          // of the last run, where it was said
+	std::unique_ptr<CRegistryView> Shown;        // what Records are of
+	std::optional<SAssetQuery> Ran;              // the query that Records are of, with its own limit
+	std::optional<SDataViewSettings> LastGood;   // the text, the filters and the order that were right last
+	uint32 Window = PageRows;                    // rows asked of the engine
+	uint32 Wanted = 0u;                          // RequireRows since the last Update
+	uint32 UserLimit = 0u;                       // the query's own limit:N (0: none)
 	uint32 Matched = 0u;
 	uint32 Refused = 0u;   // of the fetched ones, by the filter
 	std::vector<SRecordId> Records;

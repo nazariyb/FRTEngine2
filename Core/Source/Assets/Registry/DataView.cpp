@@ -656,11 +656,11 @@ void CDataView::FetchAll ()
 std::vector<SAssetId> CDataView::FindShown (std::span<const SAssetId> Assets) const
 {
 	std::vector<SAssetId> shown;
-	if (!LastGood || Assets.empty())
+	if (!Ran || Assets.empty())
 	{
 		return shown;
 	}
-	SAssetQuery query = *LastGood;
+	SAssetQuery query = *Ran;
 	SAssetQuery named;
 	named.Records = query.Records;
 	named.Guids.assign(Assets.begin(), Assets.end());
@@ -684,15 +684,15 @@ std::vector<SAssetId> CDataView::FindShown (std::span<const SAssetId> Assets) co
 	return shown;
 }
 
-std::optional<SAssetQuery> CDataView::MakeQuery (SDiagnostic& OutError) const
+std::optional<SAssetQuery> CDataView::MakeQuery (const SDataViewSettings& Asked, SDiagnostic& OutError) const
 {
-	std::optional<SAssetQuery> query = SAssetQuery::Parse(Query, &OutError);
+	std::optional<SAssetQuery> query = SAssetQuery::Parse(Asked.Query, &OutError);
 	if (!query)
 	{
 		return std::nullopt;
 	}
 	// Each filter is a predicate keyed by its column (whatever its spelling), ANDed with the query's own.
-	for (const SDataColumnFilter& filter : Filters)
+	for (const SDataColumnFilter& filter : Asked.Filters)
 	{
 		FString why;
 		if (std::optional<SQueryPredicate> predicate =
@@ -711,9 +711,9 @@ std::optional<SAssetQuery> CDataView::MakeQuery (SDiagnostic& OutError) const
 	{
 		RestrictQuery(*query, *Scope);
 	}
-	if (!SortColumn.IsEmpty())
+	if (!Asked.SortColumn.IsEmpty())
 	{
-		query->Order = SQueryOrder { SortColumn, !bSortDescending, 0u };
+		query->Order = SQueryOrder { Asked.SortColumn, !Asked.bDescending, 0u };
 	}
 	return query;
 }
@@ -776,33 +776,59 @@ void CDataView::Run (const CRegistryView& View)
 	SDiagnostic error;
 	SCompiledQuery compiled;
 	bool bByName = false;
-	const auto compile = [&] (SAssetQuery& Asked)
+	const auto compile = [&] (const SDataViewSettings& Asked, SDiagnostic& OutError)
 	{
-		const uint32 limit = Asked.LimitCount;
-		bByName = !FixedColumns.empty() && Asked.Order && EqualKey(Asked.Order->Key.View(), "$Name");
+		std::optional<SAssetQuery> made = MakeQuery(Asked, OutError);
+		if (!made)
+		{
+			return made;
+		}
+		const uint32 limit = made->LimitCount;
+		bByName = !FixedColumns.empty() && made->Order && EqualKey(made->Order->Key.View(), "$Name");
 		// The engine partial-sorts exactly the window (OrderBy with a Limit): the rows fetched so far. A result that may be
 		// put in people's order has to be there as a whole.
 		const uint32 window = bByName ? (std::max)(Window, kMaxPeopleSorted) : Window;
-		Asked.LimitCount = limit != 0u ? (std::min)(limit, window) : window;
-		const bool bCompiled = View.Compile(Asked, compiled, &error);
-		Asked.LimitCount = limit;
-		return bCompiled;
+		made->LimitCount = limit != 0u ? (std::min)(limit, window) : window;
+		const bool bCompiled = View.Compile(*made, compiled, &OutError);
+		made->LimitCount = limit;
+		return bCompiled ? made : std::nullopt;
 	};
-	std::optional<SAssetQuery> query = MakeQuery(error);
-	if (query && compile(*query))
-	{
-		LastGood = query;
-	}
-	else
+	SDataViewSettings asked = GetSettings();
+	std::optional<SAssetQuery> query = compile(asked, error);
+	if (!query)
 	{
 		ErrorColumn = error.Column;
 		Error = error.Column > 0u ? FString::Format("column {}: {}", error.Column, error.Message) : error.Message;
-		query = LastGood;
-		if (query && !compile(*query))
-		{
-			query.reset();   // what it named is gone as well
-		}
 	}
+	// As few of the three parts as it takes are the ones that were right last: each bit of old is one of them. It may be that
+	// none will do, when what they named is gone too.
+	constexpr uint32 kOldText = 1u;
+	constexpr uint32 kOldFilters = 2u;
+	constexpr uint32 kOldOrder = 4u;
+	for (uint32 old = kOldText; !query && LastGood && old <= (kOldText | kOldFilters | kOldOrder); ++old)
+	{
+		asked = GetSettings();
+		if ((old & kOldText) != 0u)
+		{
+			asked.Query = LastGood->Query;
+		}
+		if ((old & kOldFilters) != 0u)
+		{
+			asked.Filters = LastGood->Filters;
+		}
+		if ((old & kOldOrder) != 0u)
+		{
+			asked.SortColumn = LastGood->SortColumn;
+			asked.bDescending = LastGood->bDescending;
+		}
+		SDiagnostic unsaid;
+		query = compile(asked, unsaid);
+	}
+	if (query)
+	{
+		LastGood = std::move(asked);
+	}
+	Ran = query;
 	if (&View != Shown.get())
 	{
 		*Shown = View;
