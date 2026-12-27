@@ -1138,6 +1138,21 @@ TEST(CommandDialogsTest, TheCopyOfAFolderStandsBesideItWhateverWasTyped)
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 0u), copy) << "what was planned is submitted";
 }
 
+TEST(CommandDialogsTest, WithoutARegistryNothingWaits)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Dialogs.Open(world.Make(Delete, { kTree }));
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	world.Host.View = nullptr;
+	world.Step(2u);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+	EXPECT_FALSE(world.Queue.IsOpen()) << "nobody would hear of its answer";
+	EXPECT_TRUE(world.Submitted.empty());
+}
+
 TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 {
 	FRT_TEST_MEMORY_POOL();

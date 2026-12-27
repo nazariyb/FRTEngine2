@@ -1221,7 +1221,15 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 
 void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& Queue)
 {
-	while (!Commands.empty() && Host.View != nullptr)
+	if (Host.View == nullptr)
+	{
+		for (const Command_D& command : Commands)
+		{
+			Queue.Drop(command.Dialog);
+		}
+		Commands.clear();
+	}
+	while (!Commands.empty())
 	{
 		Command_D& command = Commands.front();
 		if (command.bAnswered)

@@ -104,9 +104,10 @@ void EditorDialogs_T::DrawAssetToOpen (
 void EditorDialogs_T::Draw (const EditorContext_H& Context)
 {
 	const bool bUnattended = platform::IsUnattended();
+	CommandDialogsHost_H host;
+	host.Seconds = ImGui::GetTime();
 	if (assets::AssetCommands_T* const commands = Context.Commands)
 	{
-		CommandDialogsHost_H host;
 		host.RequestPlan = [commands] (assets::SAssetCommand Command)
 		{
 			return commands->RequestPlan(std::move(Command));
@@ -119,9 +120,8 @@ void EditorDialogs_T::Draw (const EditorContext_H& Context)
 			return GetDocumentStamp(documents, Command);
 		};
 		host.View = Context.View.get();
-		host.Seconds = ImGui::GetTime();
-		Commands.Update(host, Questions);
 	}
+	Commands.Update(host, Questions);
 	ui::AssetPickerHost_H pickerHost;
 	pickerHost.View = Context.View.get();
 	pickerHost.State = &Context.State;

@@ -81,7 +81,7 @@ struct CommandDialogsHost_H
 	// Changes whenever one of the open documents that the command names does; null: they never do.
 	std::function<uint64(const assets::SAssetCommand& Command)> GetDocumentStamp;
 	std::function<CsvPreview_D(const assets::CsvDiff_D& Diff)> DescribeCsv;   // null: the dialog has no counts and no table
-	const assets::CRegistryView* View = nullptr;                              // null: there is no registry, and no command
+	const assets::CRegistryView* View = nullptr;                              // null: no registry, and what waits is given up
 	double Seconds = 0.0;                                                     // now, on a clock of the caller's
 };
 
