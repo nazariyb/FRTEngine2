@@ -577,6 +577,13 @@ TEST(CommandDialogsTest, ACsvFileIsReadAsTheMenusSay)
 	EXPECT_EQ(dialog.Refusals, (Names_T { "Line 4, column 9: \"трохи\" is no number" }));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Close" }));
 	EXPECT_EQ(MakeAnsweredCommand(command, dialog, 0u), std::nullopt);
+	refused.Refusals.resize(500u, refused.Refusals[0]);
+	dialog = MakeCommandDialog(command, refused, world.View(), {});
+	EXPECT_TRUE(dialog.Refusals.empty());
+	ASSERT_EQ(dialog.Lists.size(), 1u);
+	EXPECT_EQ(dialog.Lists[0].Text, "500 problems:");
+	ASSERT_EQ(dialog.Lists[0].Lines.size(), 500u);
+	EXPECT_EQ(LinesOf(dialog.Lists[0])[7], "\"трохи\" is no number | line 4, column 9");
 }
 
 TEST(CommandDialogsTest, APlanThatIsRefusedLeavesNoButtonButTheLast)

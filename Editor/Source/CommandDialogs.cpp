@@ -31,6 +31,8 @@ constexpr double kPatienceSeconds = 0.3;
 constexpr double kRestSeconds = 0.25;
 // So many things are named in a title, and the rest counted.
 constexpr size_t kNamedInTitle = 3u;
+// So many refusals stand as sentences, and more as a list.
+constexpr size_t kMaxSingleRefusals = 3u;
 
 // So many references to a row are rewritten at once; the planner of the command has the same rule.
 constexpr size_t kMaxRowReferences = 50u;
@@ -229,6 +231,19 @@ constexpr auto kPathUse = [] (const AssetUse_D& Use) { return Use.Kind == AssetU
 
 void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 {
+	if (Plan.Refusals.size() > kMaxSingleRefusals)
+	{
+		DialogList_D& list = Dialog.Lists.emplace_back();
+		list.Text = FString::Format("{}:", Count(Plan.Refusals.size(), "problem"));
+		for (const SDiagnostic& refusal : Plan.Refusals)
+		{
+			list.Lines.push_back({
+				refusal.Message,
+				refusal.Line == 0u ? FString() : FString::Format("line {}, column {}", refusal.Line, refusal.Column)
+			});
+		}
+		return;
+	}
 	for (const SDiagnostic& refusal : Plan.Refusals)
 	{
 		Dialog.Refusals.push_back(
