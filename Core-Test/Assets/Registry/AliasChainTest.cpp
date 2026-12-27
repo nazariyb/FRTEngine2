@@ -178,6 +178,41 @@ TEST(AliasChainTest, ThirtyTwoStepsAreFollowedAndNoMore)
 	}
 }
 
+// Thirteen levels of two assets that are gone, each made into both of the next: 8192 ways to nothing, and the line that leads on
+// is tried after them all.
+TEST(AliasChainTest, ManyWaysToNothingDoNotHideTheOneThatLeadsOn)
+{
+	constexpr uint32 kLevels = 13u;
+	const auto lost = [] (uint32 Level, uint32 Which) { return IdOf(FString::Format("Lost{}-{}", Level, Which)); };
+	std::vector<SIdLedgerAlias> lines { { IdOf("Raft"), lost(0u, 0u) } };
+	for (uint32 level = 0u; level < kLevels; ++level)
+	{
+		for (const uint32 from : { 0u, 1u })
+		{
+			for (const uint32 to : { 0u, 1u })
+			{
+				lines.push_back({ lost(level, from), lost(level + 1u, to) });
+			}
+		}
+	}
+	// The lines of one id are tried in the order of the ids they lead to.
+	FString last;
+	for (uint32 i = 0u; last.IsEmpty() || !(lost(0u, 0u) < IdOf(last)); ++i)
+	{
+		last = FString::Format("Boat{}", i);
+	}
+	lines.push_back({ IdOf("Raft"), IdOf(last) });
+	lines.push_back({ IdOf(last), IdOf("Ship") });
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	SetLedger(delta, std::move(lines));
+	AddModel(delta, "Ship", { "material:Hull" });
+	store.Commit(std::move(delta));
+	EXPECT_EQ(Lead(store.Live(), IdOf("Raft")), "/Project/Ship.gltf");
+	EXPECT_EQ(Lead(store.Live(), IdOf("Raft", "material:Hull")), "/Project/Ship.gltf#material:Hull");
+	EXPECT_EQ(Lead(store.Live(), lost(0u, 0u)), "-");
+}
+
 TEST(AliasChainTest, ACircleLeadsToNothingUntilOneOfItsAssetsIsThere)
 {
 	CRegistryStore store;

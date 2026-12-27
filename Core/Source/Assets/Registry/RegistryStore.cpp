@@ -3175,18 +3175,30 @@ private:
 
 
 	static constexpr uint32 kMaxAliasSteps = 32u;      // §5.2
-	static constexpr uint32 kMaxAliasVisits = 4096u;   // of one id over all the lines it tries: ledgers that lead everywhere end there
+	static constexpr uint32 kMaxAliasVisits = 4096u;   // of one walk: lines that lead in many circles at once end there
+
+
+	// One walk along the ledger's lines (FollowId).
+	struct AliasWalk_D
+	{
+		std::vector<SAssetId> Via;   // the ids from the first to the one that is followed now
+		// Where an id leads that was followed before, that many steps from the first: two lines may come to one asset. Not kept of an
+		// id whose answer a circle through Via had a part in.
+		std::map<std::pair<SAssetId, size_t>, FollowedId_D> Known;
+		uint32 Visits = 0u;
+		bool bCircle = false;
+	};
+
 
 	/**
 	 * Where Id leads by the files as they are and the ledgers' lines. A GUID that a live record has ends the walk. One that no
 	 * record has is an asset's that was consolidated into another or that is gone, and the walk goes on: to the record whose meta
 	 * lists the GUID; else by the last of its lines that leads to something, else the last that leads to a record at all
 	 * (ChooseLedgerLine); else, and also in place of such a line that leads to nothing there, an entry's id goes where the asset as
-	 * a whole went and keeps its SubId. At most kMaxAliasSteps from one id to the next; Via holds the ids the walk came through, so
-	 * a circle leads nowhere. That an entry's asset as a whole is asked is no step. It reads the ledger and the live redirects, never
+	 * a whole went and keeps its SubId. At most kMaxAliasSteps from one id to the next, and a circle leads nowhere. That an entry's asset as a whole is asked is no step. It reads the ledger and the live redirects, never
 	 * what the index says of a ledger's line, so the order in which the groups are bound changes nothing.
 	 */
-	[[nodiscard]] FollowedId_D FollowId (const SAssetId& Id, std::vector<SAssetId>& Via, uint32& Visits) const
+	[[nodiscard]] FollowedId_D FollowId (const SAssetId& Id, AliasWalk_D& Walk) const
 	{
 		if (const uint32 holder = FindGuidRecord(Id.Guid); holder != InvalidRow)
 		{
@@ -3194,25 +3206,35 @@ private:
 				holder, Id.SubId, Id.SubId == 0u || FindSubEntryRow(T, holder, Id.SubId) != InvalidRow
 			};
 		}
-		if (Via.size() >= kMaxAliasSteps || Visits >= kMaxAliasVisits
-			|| std::find(Via.begin(), Via.end(), Id) != Via.end())
+		if (std::find(Walk.Via.begin(), Walk.Via.end(), Id) != Walk.Via.end())
+		{
+			Walk.bCircle = true;
+			return {};
+		}
+		const std::pair step(Id, Walk.Via.size());
+		if (const auto known = Walk.Known.find(step); known != Walk.Known.end())
+		{
+			return known->second;
+		}
+		if (Walk.Via.size() >= kMaxAliasSteps || Walk.Visits >= kMaxAliasVisits)
 		{
 			return {};
 		}
-		++Visits;
-		Via.push_back(Id);
+		++Walk.Visits;
+		const bool bCircleBefore = std::exchange(Walk.bCircle, false);
+		Walk.Via.push_back(Id);
 		FollowedId_D lead;
 		if (Id.SubId == 0u)
 		{
-			lead = FollowGuid(Id.Guid, Via, Visits);
+			lead = FollowGuid(Id.Guid, Walk);
 		}
 		else
 		{
 			const auto [first, end] = FindLedgerGroup(Id);
-			(void)ChooseLedgerLine(first, end, Via, Visits, lead);
+			(void)ChooseLedgerLine(first, end, Walk, lead);
 			if (!lead.bThere)
 			{
-				if (const FollowedId_D whole = FollowGuid(Id.Guid, Via, Visits); whole.Record != InvalidRow)
+				if (const FollowedId_D whole = FollowGuid(Id.Guid, Walk); whole.Record != InvalidRow)
 				{
 					lead = FollowedId_D {
 						whole.Record, Id.SubId, FindSubEntryRow(T, whole.Record, Id.SubId) != InvalidRow
@@ -3220,12 +3242,17 @@ private:
 				}
 			}
 		}
-		Via.pop_back();
+		Walk.Via.pop_back();
+		if (!Walk.bCircle)
+		{
+			Walk.Known.emplace(step, lead);
+		}
+		Walk.bCircle = Walk.bCircle || bCircleBefore;
 		return lead;
 	}
 
-	// Where the asset Guid, which no record has, leads as a whole. Via ends with its id, or with that of an entry of it.
-	[[nodiscard]] FollowedId_D FollowGuid (const SGuid& Guid, std::vector<SAssetId>& Via, uint32& Visits) const
+	// Where the asset Guid, which no record has, leads as a whole. Walk.Via ends with its id, or with that of an entry of it.
+	[[nodiscard]] FollowedId_D FollowGuid (const SGuid& Guid, AliasWalk_D& Walk) const
 	{
 		const SAssetId id { Guid, 0u };
 		FollowedId_D lead;
@@ -3236,7 +3263,7 @@ private:
 		else
 		{
 			const auto [first, end] = FindLedgerGroup(id);
-			(void)ChooseLedgerLine(first, end, Via, Visits, lead);
+			(void)ChooseLedgerLine(first, end, Walk, lead);
 		}
 		return lead;
 	}
@@ -3252,17 +3279,12 @@ private:
 
 	// The line of [First, End), all of one Retired id, that answers for it, and where it leads; InvalidRow when none leads to a
 	// record. The last one that leads to something there, the later line of a ledger's file, else the last one with a record.
-	[[nodiscard]] uint32 ChooseLedgerLine (
-		uint32 First,
-		uint32 End,
-		std::vector<SAssetId>& Via,
-		uint32& Visits,
-		FollowedId_D& OutLead) const
+	[[nodiscard]] uint32 ChooseLedgerLine (uint32 First, uint32 End, AliasWalk_D& Walk, FollowedId_D& OutLead) const
 	{
 		uint32 chosen = InvalidRow;
 		for (uint32 i = First; i < End; ++i)
 		{
-			const FollowedId_D line = FollowId(W.Ledger[i].Alias.Canonical, Via, Visits);
+			const FollowedId_D line = FollowId(W.Ledger[i].Alias.Canonical, Walk);
 			if (line.Record != InvalidRow && (line.bThere || !OutLead.bThere))
 			{
 				OutLead = line;
@@ -3294,13 +3316,11 @@ private:
 		FollowedId_D lead;
 		if (FindLiveRedirect(retired) == InvalidRow)
 		{
-			std::vector<SAssetId> via { retired };
-			uint32 visits = 0u;
-			chosen = ChooseLedgerLine(First, End, via, visits, lead);
+			AliasWalk_D walk { .Via = { retired } };
+			chosen = ChooseLedgerLine(First, End, walk, lead);
 			// The ids of a live record are its own (ResolveTarget), so no alias of the whole GUID answers for them.
 			if (chosen != InvalidRow && !lead.bThere && retired.SubId != 0u
-				&& FindGuidRecord(retired.Guid) == InvalidRow
-				&& FollowGuid(retired.Guid, via, visits).Record != InvalidRow)
+				&& FindGuidRecord(retired.Guid) == InvalidRow && FollowGuid(retired.Guid, walk).Record != InvalidRow)
 			{
 				chosen = InvalidRow;
 			}
