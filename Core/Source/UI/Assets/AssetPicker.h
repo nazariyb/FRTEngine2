@@ -91,7 +91,7 @@ private:
 	struct Line_D
 	{
 		FString Header;             // a title; empty: Record's line
-		assets::SRecordId Record;   // of a table's title the table
+		assets::SRecordId Record;   // of a table's title the table; of any other title none
 		uint32 Count = 0u;
 	};
 
@@ -111,7 +111,8 @@ private:
 	// The place of the line that was clicked, or GetLineCount().
 	uint32 DrawLines (const AssetPickerHost_H& Host);
 	void DrawAsset (const AssetPickerHost_H& Host, const assets::SAssetData& Data);
-	void DrawRow (const assets::SAssetData& Data);
+	// bApart: not below its table, which is said instead of the values then.
+	void DrawRow (const assets::SAssetData& Data, bool bApart);
 	std::optional<PickedAsset_D> DrawFooter ();
 
 	AssetPickerSetup_D Setup;
@@ -119,6 +120,7 @@ private:
 	QueryBar_T Search;
 	assets::CDataView Found;
 	std::vector<Line_D> Lines;
+	uint32 CandidateLines = 0u;   // how many of them are above everything else, with their title
 	std::vector<FString> RowColumns;
 	std::vector<assets::SAssetId> Folded;   // the tables whose rows are hidden
 	std::vector<FString> Folders;           // of the menu, read when it opens

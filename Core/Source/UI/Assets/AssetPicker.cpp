@@ -223,11 +223,6 @@ void AssetPicker_T::MakeRowLines ()
 void AssetPicker_T::MakeLines (const AssetPickerHost_H& Host)
 {
 	Lines.clear();
-	if (Setup.Request.bRow)
-	{
-		MakeRowLines();
-		return;
-	}
 	const assets::CRegistryView& view = Found.GetView();
 	// Not the one in the field, which may be wrong: the list keeps the rows of the last one that was right.
 	const std::optional<assets::SAssetQuery> typed = assets::SAssetQuery::Parse(Found.GetShownQuery());
@@ -246,6 +241,12 @@ void AssetPicker_T::MakeLines (const AssetPickerHost_H& Host)
 		}
 	};
 	addSection("May be meant", Setup.Candidates);
+	CandidateLines = static_cast<uint32>(Lines.size());
+	if (Setup.Request.bRow)
+	{
+		MakeRowLines();
+		return;
+	}
 	if (Host.State != nullptr)
 	{
 		const std::vector<assets::SAssetId>* const recent =
@@ -360,13 +361,23 @@ void AssetPicker_T::DrawAsset (const AssetPickerHost_H& Host, const assets::SAss
 	ImGui::PopStyleColor();
 }
 
-void AssetPicker_T::DrawRow (const assets::SAssetData& Data)
+void AssetPicker_T::DrawRow (const assets::SAssetData& Data, bool bApart)
 {
 	const float start = ImGui::GetCursorPosX() + ImGui::GetFontSize();
 	const float width = ImGui::GetContentRegionAvail().x - ImGui::GetFontSize();
 	const float column = width / static_cast<float>(RowColumns.size() + 2u);   // the name takes two
 	ImGui::SetCursorPosX(start);
 	DrawTextCut(unicode::ToDisplayText(Data.Name), column * 1.9f);
+	if (bApart)
+	{
+		assets::SAssetData table;
+		(void)Found.GetView().GetRecord(Found.GetView().GetOwner(Data.Record), table);
+		ImGui::SameLine(start + column * 2.0f);
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		DrawTextCut(unicode::ToDisplayText(table.MountPath), width - column * 2.0f);
+		ImGui::PopStyleColor();
+		return;
+	}
 	for (size_t i = 0u; i < RowColumns.size(); ++i)
 	{
 		ImGui::SameLine(start + column * static_cast<float>(i + 2u));
@@ -423,7 +434,7 @@ uint32 AssetPicker_T::DrawLines (const AssetPickerHost_H& Host)
 			++line)
 		{
 			ImGui::PushID(static_cast<int>(line));
-			if (IsTitle(line) && !Setup.Request.bRow)
+			if (IsTitle(line) && !Lines[line].Record.IsValid())
 			{
 				ImGui::TextDisabled("%s", Lines[line].Header.CStr());
 				ImGui::PopID();
@@ -465,7 +476,7 @@ uint32 AssetPicker_T::DrawLines (const AssetPickerHost_H& Host)
 			else
 			{
 				clicked = bPressed ? line : clicked;
-				Setup.Request.bRow ? DrawRow(data) : DrawAsset(Host, data);
+				Setup.Request.bRow ? DrawRow(data, line < CandidateLines) : DrawAsset(Host, data);
 			}
 			ImGui::PopID();
 		}

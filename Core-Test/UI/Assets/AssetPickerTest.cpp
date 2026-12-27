@@ -203,4 +203,27 @@ TEST(AssetPickerTest, RowsStandBelowTheirTables)
 	world.Press(ImGuiKey_Enter);
 	EXPECT_EQ(world.Picked->Asset, world.IdOf("/Project/Data/Weapons.frt#Axe"));
 }
+
+TEST(AssetPickerTest, CandidatesStandFirstAmongRowsToo)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	ui::AssetPickerSetup_D setup;
+	setup.Request.Target = test::CScopedTestTypes::Find<test::browsing::WeaponRow_D>();
+	setup.Request.bRow = true;
+	setup.Candidates = {
+		world.IdOf("/Project/Data/Weapons.frt#Rifle556"), world.IdOf("/Project/Data/Ammo.frt#Shell")
+	};
+	world.Open(std::move(setup));
+	const FString text = world.Read();
+	EXPECT_LT(text.View().Find("May be meant"), text.View().Find("Axe")) << text.CStr();
+	EXPECT_FALSE(text.View().Contains("Shell")) << "a row of another type";
+	EXPECT_EQ(world.Marked(), "Rifle556");
+	world.Press(ImGuiKey_DownArrow);
+	EXPECT_EQ(world.Marked(), "Axe") << "and then the tables";
+	world.Press(ImGuiKey_UpArrow);
+	world.Press(ImGuiKey_Enter);
+	ASSERT_TRUE(world.Picked);
+	EXPECT_EQ(world.Picked->Asset, world.IdOf("/Project/Data/Weapons.frt#Rifle556"));
+}
 #endif
