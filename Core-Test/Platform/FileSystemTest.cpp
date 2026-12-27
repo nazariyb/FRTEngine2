@@ -1773,13 +1773,20 @@ TEST_F(FileSystemTest, TheTrashTakesAPathUpToItsLimitAndNoLonger)
 	ASSERT_EQ(longest.native().size(), limit);
 	ASSERT_TRUE(platform::WriteFileBytes(longest, AsBytes("1")));
 	ASSERT_TRUE(platform::WriteFileBytes(tooLong, AsBytes("2")));
+	// A drive that keeps a short name beside each long one (C: does by default) lets the shell take a longer path by it.
+	wchar_t shortForm[MAX_PATH] = {};
+	const DWORD shortLength = GetShortPathNameW(longest.c_str(), shortForm, MAX_PATH);
+	ASSERT_NE(shortLength, 0u);
+	const bool bHasShortNames = shortLength < limit;
+
 	FString error;
 	EXPECT_TRUE(platform::MoveToTrash(longest, &error)) << error.CStr();
 	EXPECT_FALSE(platform::Stat(longest).has_value());
-	EXPECT_FALSE(platform::MoveToTrash(tooLong, &error));
-	EXPECT_TRUE(platform::Stat(tooLong).has_value()) << "what the Bin does not take stays where it is";
-	EXPECT_EQ(test::PurgeFromRecycleBin(stem, Dir), 1u);
-	EXPECT_TRUE(platform::RemoveFile(tooLong)) << "the fixture's clean-up takes no path that long";
+	const bool bTookTooLong = platform::MoveToTrash(tooLong, &error);
+	EXPECT_TRUE(bHasShortNames || !bTookTooLong);
+	EXPECT_EQ(platform::Stat(tooLong).has_value(), !bTookTooLong) << "what the Bin does not take stays where it is";
+	EXPECT_EQ(test::PurgeFromRecycleBin(stem, Dir), bTookTooLong ? 2u : 1u) << "and what it takes is in it";
+	EXPECT_TRUE(bTookTooLong || platform::RemoveFile(tooLong)) << "the fixture's clean-up takes no path that long";
 }
 
 TEST_F(FileSystemTest, TheTrashHasACapacityOnAFixedDriveAndNoneWithoutAVolume)
