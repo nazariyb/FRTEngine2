@@ -112,7 +112,7 @@ bool KeepForUndo (
 	FString error;
 	// What an attempt that was given up left there: the steps of this one are others.
 	bool bKept = platform::RemoveTree(UndoFolder, &error);
-	TStringMap<FString> movedFrom;
+	TStringMapIgnoreCase<FString> movedFrom;
 	bool bFolder = false;
 	const FString* file = nullptr;
 	for (size_t index = 0u; bKept && index < Op.Steps.size(); ++index)
@@ -169,7 +169,8 @@ std::optional<SAssetOp> MakeInverseOp (
 	}
 
 	// An asset and its meta go back together: where the op left one of the two as somebody else had made it, neither does.
-	FStringSet left;
+	// By the fold, as the registry pairs them.
+	FStringSetIgnoreCase left;
 	const FString* leftFile = nullptr;
 	for (size_t index = 0u; index < Finished.Steps.size(); ++index)
 	{
@@ -191,8 +192,8 @@ std::optional<SAssetOp> MakeInverseOp (
 		return Report.Results[Index] == AssetStepResult_E::Ran && !left.contains(GetAsset(GetTarget(step)))
 			&& (step.Kind != EAssetOpStep::Move || !left.contains(GetAsset(step.ToPath)));
 	};
-	TStringMap<FString> movedFrom;                // by the path it was moved to
-	TStringMap<hash::SContentHash> writtenHash;   // what a write left at its target
+	TStringMapIgnoreCase<FString> movedFrom;                // by the path it was moved to
+	TStringMapIgnoreCase<hash::SContentHash> writtenHash;   // what a write left at its target
 	for (size_t index = 0u; index < Finished.Steps.size(); ++index)
 	{
 		const SAssetOpStep& step = Finished.Steps[index];

@@ -618,6 +618,22 @@ TEST(OpUndoTest, AFileMovedAwayFromALongPathGoesBack)
 	}
 }
 
+// A copy found somebody else's file at its target, and its meta was made there in another case: the two are one asset, and it
+// is that file's now.
+TEST(OpUndoTest, AMetaInAnotherCaseStaysOutOfTheUndoWithItsFile)
+{
+	const CWriterTree tree("Інший регістр");
+	const SAssetOp op = MakeOp({
+		CopyStep("/Project/a.png", "/Project/b.png", "a"), WriteStep("/Project/B.PNG.META", "meta")
+	});
+	SAssetWriteReport report;
+	report.bChangedDisk = true;
+	report.Results = { AssetStepResult_E::Skipped, AssetStepResult_E::Ran };
+	FString why;
+	EXPECT_FALSE(MakeInverseOp(op, report, GetKeptFolder(tree, op), why).has_value());
+	EXPECT_TRUE(why.Contains("/Project/b.png")) << why.CStr();
+}
+
 TEST(OpUndoTest, OnlyWhatAnUnfinishedOperationNeedsOutlivesAStart)
 {
 	CWriterTree tree("Потрібне");

@@ -412,8 +412,9 @@ struct CAssetWriter::SPlan
 	SOpJournalEntry Entry;
 	std::vector<SStep> Steps;        // beside Entry.Op.Steps
 	std::vector<FString> CheckOut;   // mount paths
-	TStringMap<size_t> Written;      // by the mount path of a write's or a copy's target: its step
-	TStringMap<FString> MovedFrom;   // by a Move's ToPath: its Path
+	// By the fold, as an asset and its meta pair ("Rock.PNG.meta" is Rock.png's) and as the one-role rule compares.
+	TStringMapIgnoreCase<size_t> Written;      // by the mount path of a write's or a copy's target: its step
+	TStringMapIgnoreCase<FString> MovedFrom;   // by a Move's ToPath: its Path
 	FileHashes_T Hashes;
 	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
 
@@ -614,10 +615,10 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		}
 	}
 
-	FStringSet written;           // write targets
-	FStringSet madeFolders;       // folded mount paths of the folders that a step makes, or that a Move brings a file into
-	std::vector<FString> stale;   // first run: what is no longer as it was planned
-	std::vector<FString> whys;    // for each of stale
+	FStringSetIgnoreCase written;   // write targets
+	FStringSet madeFolders;         // folded mount paths of the folders that a step makes, or that a Move brings a file into
+	std::vector<FString> stale;     // first run: what is no longer as it was planned
+	std::vector<FString> whys;      // for each of stale
 	FPathRoles roles;
 	for (const SAssetOpStep& step : Op.Steps)
 	{
@@ -1169,7 +1170,7 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 
 	std::vector<FString> reasons(End - Begin);   // not empty: the step's file stays where it is
 	std::vector<size_t> waiting;
-	TStringMap<size_t> byPath;   // of those that wait or stay
+	TStringMapIgnoreCase<size_t> byPath;   // of those that wait or stay
 	for (size_t at = Begin; at < End; ++at)
 	{
 		const SAssetOpStep& step = steps[at];
@@ -1564,7 +1565,7 @@ SVcsResult CAssetWriter::ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay,
  */
 void CAssetWriter::AddCreated (const SPlan& Plan, SAssetWriteReport& Report)
 {
-	const FStringSet skipped(Report.Changed.begin(), Report.Changed.end());
+	const FStringSetIgnoreCase skipped(Report.Changed.begin(), Report.Changed.end());
 	std::vector<SProviderBatch<FString>> adds;
 	std::vector<SProviderBatch<FString>> mountPaths;
 	for (const FString& path : Plan.Entry.AddFiles)

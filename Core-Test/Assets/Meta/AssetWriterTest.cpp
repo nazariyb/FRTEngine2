@@ -993,6 +993,35 @@ TEST(AssetWriterTest, AFileSavedSinceThePlanIsNotMovedOrTrashed)
 	}
 }
 
+// The two halves of an asset are told by the fold, as the registry pairs them: "B.PNG.META" is b.png's.
+TEST(AssetWriterTest, AMetaInAnotherCaseStaysWithItsFileToo)
+{
+	const SAssetOp move = MakeOp({
+		FileStep(EAssetOpStep::Move, "/Project/b.png", "b", "/Project/d.png"),
+		FileStep(EAssetOpStep::Move, "/Project/B.PNG.META", "meta of b", "/Project/d.png.meta")
+	});
+	const SAssetOp trash = MakeOp({
+		FileStep(EAssetOpStep::Trash, "/Project/b.png", "b"),
+		FileStep(EAssetOpStep::Trash, "/Project/B.PNG.META", "meta of b")
+	});
+	for (const SAssetOp* op : { &move, &trash })
+	{
+		SCOPED_TRACE(op == &move ? "move" : "trash");
+		CWriterTree tree("Інший регістр");
+		tree.Write("/Project/b.png", "b");
+		tree.Write("/Project/B.PNG.META", "meta of b");
+		tree.Writer->SetStopAfterStepForTest(0u);
+		EXPECT_NE(tree.Writer->Run(*op).Error, EVcsError::None);
+		tree.Write("/Project/b.png", "saved since");
+		SAssetWriteReport report;
+		ASSERT_TRUE(tree.MakeWriter()->RollForward(report));
+		EXPECT_EQ(report.Results, std::vector<AssetStepResult_E>(2u, AssetStepResult_E::Skipped));
+		EXPECT_EQ(tree.Read("/Project/b.png"), "saved since");
+		EXPECT_TRUE(tree.IsSpelled("/Project/B.PNG.META"));
+		EXPECT_FALSE(tree.Exists("/Project/d.png.meta"));
+	}
+}
+
 // Between the check and the first step somebody deletes a meta and writes another one where it was to go. That is no move of
 // the op's, so its source stays too, and an undo has nothing to take apart.
 TEST(AssetWriterTest, AFirstRunTakesNobodyElsesFileForTheOneItWasToMove)
