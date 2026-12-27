@@ -299,6 +299,14 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 	return shared != names.end() ? FString(*shared) : FString();
 }
 
+// Why a folder cannot be called so; empty: the plan has the last word.
+[[nodiscard]] FStringView GetNameRefusal (FStringView Name) noexcept
+{
+	return Name.IsEmpty() ? "It needs a name"
+		: Name.Contains("/") || Name.Contains("\\") ? "A name has no slashes"
+		: "";
+}
+
 [[nodiscard]] bool IsAmong (const std::vector<AssetCommandItem_D>& Items, const assets::SAssetId& Asset) noexcept
 {
 	return std::ranges::find(Items, Asset, &AssetCommandItem_D::Asset) != Items.end();
@@ -879,7 +887,11 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 			}
 			break;
 		case AssetCommandKind_E::Duplicate:
-			missing = Dialog.Name && Dialog.Name->Value.IsEmpty() ? "It needs a name" : "";
+			if (Dialog.Name)
+			{
+				missing = FString(GetNameRefusal(Dialog.Name->Value));
+				Dialog.Name->Refusal = Dialog.Name->Value.IsEmpty() ? FString() : missing;
+			}
 			break;
 		default: break;
 	}
@@ -901,9 +913,9 @@ bool ReadPlannedInput (const EditorDialog_D& Dialog, SAssetCommand& Command)
 	}
 	const SAssetCommand before = Command;
 	AssetCommandItem_D& item = Command.Items.front();
-	if (Command.Kind == AssetCommandKind_E::Duplicate && Dialog.Name && !Dialog.Name->Value.IsEmpty())
+	if (Command.Kind == AssetCommandKind_E::Duplicate && Dialog.Name && GetNameRefusal(Dialog.Name->Value).IsEmpty())
 	{
-		item.To = FString::Format("{}/{}", assets::GetMountPathParent(item.To), Dialog.Name->Value);
+		item.To = FString::Format("{}/{}", assets::GetMountPathParent(item.From), Dialog.Name->Value);
 	}
 	if (Command.Kind == AssetCommandKind_E::ReplaceReferences && Dialog.Pick)
 	{

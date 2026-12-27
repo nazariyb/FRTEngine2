@@ -1063,6 +1063,29 @@ TEST(CommandDialogsTest, AFolderIsCopiedUnderANameThatIsFree)
 	EXPECT_EQ(world.Requested.back(), world.Submitted[0]) << "it was planned under that name";
 }
 
+TEST(CommandDialogsTest, TheCopyOfAFolderStandsBesideItWhateverWasTyped)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand copy = world.Make(Duplicate);
+	copy.Items.push_back({ {}, "/Project/Images", "/Project/Images_1" });
+	EditorDialog_D dialog = world.Show(copy, {});
+	for (const char* const wrong : { "a/b", "a\\b", "" })
+	{
+		dialog.Name->Value = wrong;
+		EXPECT_FALSE(ReadPlannedInput(dialog, copy)) << wrong;
+		UpdateCommandDialog(copy, {}, dialog);
+		EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Duplicate)", "Cancel" })) << wrong;
+		EXPECT_EQ(dialog.Name->Refusal.IsEmpty(), dialog.Name->Value.IsEmpty()) << wrong;
+	}
+	dialog.Name->Value = "ab";
+	EXPECT_TRUE(ReadPlannedInput(dialog, copy));
+	EXPECT_EQ(copy.Items[0].To, "/Project/ab");
+	UpdateCommandDialog(copy, {}, dialog);
+	EXPECT_TRUE(dialog.Name->Refusal.IsEmpty());
+	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 0u), copy) << "what was planned is submitted";
+}
+
 TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 {
 	FRT_TEST_MEMORY_POOL();
