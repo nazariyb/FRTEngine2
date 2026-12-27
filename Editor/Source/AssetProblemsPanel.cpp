@@ -334,17 +334,9 @@ void CAssetProblemsPanel::ShutDown ()
 	BuildProblems.reset();
 }
 
-CAssetProblemsPanel::ListSource_D CAssetProblemsPanel::GetSource (const EditorContext_H& Context)
+assets::ProblemListInputs_D CAssetProblemsPanel::GetInputs (const EditorContext_H& Context)
 {
-	assets::CAssetRegistry& registry = *Context.Engine.GetAssetRegistry();
-	const assets::CAssetRepairs* const repairs = registry.GetRepairs();
-	ListSource_D source;
-	source.Registry = registry.GetRevision();
-	source.Repairs = repairs != nullptr ? repairs->GetStats().Changes : 0u;
-	source.Code = Context.CodeUses != nullptr ? Context.CodeUses->GetRevision() : 0u;
-	source.VersionControl = Context.VcsStatus != nullptr ? Context.VcsStatus->GetRevision() : 0u;
-	source.Tools = assets::CExternalTools::Get().GetGeneration();
-	return source;
+	return assets::GetProblemListInputs(*Context.Engine.GetAssetRegistry(), Context.CodeUses, Context.VcsStatus);
 }
 
 assets::SProblemFixContext CAssetProblemsPanel::MakeFixContext (const EditorContext_H& Context) const
@@ -387,8 +379,8 @@ bool CAssetProblemsPanel::TakeJob ()
 		});
 		Current = again != Entries.end() ? static_cast<int32>(again - Entries.begin()) : -1;
 	}
-	Source = job->Source;
-	RanAt = job->Source.Registry;
+	Inputs = job->Inputs;
+	RanAt = job->Inputs.Registry;
 	Fixes.TakeList(Entries, job->MadeMs);
 	Tools = std::move(job->Tools);
 	CookLines = std::move(job->Cook.Entries);
@@ -515,8 +507,8 @@ void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUr
 	bRefreshRequested = false;
 	RefreshedAt = GetSeconds();
 	Job = std::make_shared<SJob>();
-	Job->Source = GetSource(Context);
-	Job->Source.Registry = view->GetRevision();
+	Job->Inputs = GetInputs(Context);
+	Job->Inputs.Registry = view->GetRevision();
 	Job->MadeMs = madeMs;
 	Pool = &Context.Engine.GetWorkerPool();
 	if (CancelGroup == 0u)
@@ -547,7 +539,7 @@ void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bVi
 	const bool bDue = GetSeconds() - RefreshedAt >= MinRefreshSeconds;
 	// A fix that was applied waits for a list made after it, shown or not, moved or not (its problem may simply stay).
 	if (bRefreshRequested || RanAt == NeverRan
-		|| (bDue && ((bVisible && GetSource(Context) != Source) || Fixes.IsAwaitingList())))
+		|| (bDue && ((bVisible && GetInputs(Context) != Inputs) || Fixes.IsAwaitingList())))
 	{
 		StartRefresh(Context, false);
 	}

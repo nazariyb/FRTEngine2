@@ -67,6 +67,7 @@
 #include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Tools/ToolLocate.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Config/Config.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
@@ -1292,6 +1293,7 @@ public:
 	virtual ~FixWorld_T () override
 	{
 		Commands.reset();
+		Status.reset();
 		Uses.reset();
 	}
 
@@ -1310,6 +1312,10 @@ public:
 		(void)Rig.Pool.PumpCompletions();
 		Rig.Registry->Pump();
 		Uses->Pump();
+		if (Status != nullptr)
+		{
+			Status->Pump(GetLifecycleNowMs());
+		}
 		Commands->Pump();
 		(void)Documents.ApplyPending();
 		Fixes.Update(*Commands, ListUnfinishedOperations(*Rig.Registry->GetRepairs()), GetLifecycleNowMs());
@@ -1336,9 +1342,26 @@ public:
 	{
 		Rig.Scan();
 		const uint64 madeMs = GetLifecycleNowMs();
-		Entries =
-			ListAssetProblems(*Rig.Registry->Acquire(), MakeProblemListOptions(*Rig.Registry, Uses.get(), nullptr));
+		Entries = ListAssetProblems(
+			*Rig.Registry->Acquire(), MakeProblemListOptions(*Rig.Registry, Uses.get(), Status.get()));
 		Fixes.TakeList(Entries, madeMs);
+	}
+
+	[[nodiscard]] ProblemListInputs_D GetInputs () const
+	{
+		return GetProblemListInputs(*Rig.Registry, Uses.get(), Status.get());
+	}
+
+	// Asks for the status of the files once, and waits for the answer that changed something.
+	[[nodiscard]] bool AskForStatus ()
+	{
+		if (!Run([this] { return Rig.Registry->IsIdle(); }))   // the table would ask again after a registry at work
+		{
+			return false;
+		}
+		const uint64 revision = Status->GetRevision();
+		Status->Request();
+		return Run([&] { return Status->GetRevision() != revision; });
 	}
 
 	[[nodiscard]] SProblemFixContext Context () const
@@ -1378,6 +1401,7 @@ public:
 
 	CRig Rig;
 	std::unique_ptr<CodeUses_T> Uses;
+	std::unique_ptr<VcsStatusTable_T> Status;   // null: the provider is asked itself, as in a process without the editor
 	CDocumentSet Documents;
 	AssetSelection_T Selection;
 	std::unique_ptr<AssetCommands_T> Commands;
@@ -1790,6 +1814,9 @@ TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNot
 	ASSERT_NE(world.Fixes.Find(entry.Problem), nullptr);
 	EXPECT_EQ(world.Fixes.Find(entry.Problem)->State, ProblemFixState_E::Fixing);
 	EXPECT_FALSE(world.Fixes.IsAwaitingList()) << "its command did not even begin";
+	SDiagnostic other = entry.Problem;
+	other.Message += "!";
+	EXPECT_EQ(world.Fixes.Find(other), nullptr) << "two rows that one table lost differ in the text alone";
 	world.Fixes.TakeList({}, GetLifecycleNowMs());
 	ASSERT_NE(world.Fixes.Find(entry.Problem), nullptr)
 		<< "a list without it, while the command waits, is not its doing";

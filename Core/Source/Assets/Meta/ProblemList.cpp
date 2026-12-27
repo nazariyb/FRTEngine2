@@ -31,6 +31,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/BlenderTool.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Assets/Vcs/VcsStatusTable.h"
 #include "Config/Config.h"
@@ -978,12 +979,12 @@ private:
 
 #if FRT_WITH_DEV_TOOLS
 // What tells one problem from another, from one list to the next.
-using ProblemKey_T = std::tuple<uint32, FStringView, FStringView>;
+using ProblemKey_T = std::tuple<uint32, FStringView, FStringView, FStringView>;
 
 template <typename TProblem>   // SDiagnostic, ProblemFix_D
 [[nodiscard]] ProblemKey_T MakeProblemKey (const TProblem& Problem) noexcept
 {
-	return { Problem.Code, Problem.Subject, Problem.FieldPath };
+	return { Problem.Code, Problem.Subject, Problem.FieldPath, Problem.Message };
 }
 
 // Why the command did not do what Fix asked for: what it says of that very file, else the first thing that went wrong.
@@ -1045,6 +1046,26 @@ SValidateOptions MakeProblemListOptions (
 	(void)StatusTable;
 #endif
 	return options;
+}
+
+ProblemListInputs_D GetProblemListInputs (
+	CAssetRegistry& Registry,
+	const CodeUses_T* CodeUses,
+	const VcsStatusTable_T* StatusTable)
+{
+	const CAssetRepairs* const repairs = Registry.GetRepairs();
+	ProblemListInputs_D inputs;
+	inputs.Registry = Registry.GetRevision();
+	inputs.Repairs = repairs != nullptr ? repairs->GetStats().Changes : 0u;
+	inputs.Tools = CExternalTools::Get().GetGeneration();
+#if FRT_WITH_DEV_TOOLS
+	inputs.Code = CodeUses != nullptr ? CodeUses->GetRevision() : 0u;
+	inputs.VersionControl = StatusTable != nullptr ? StatusTable->GetRevision() : 0u;
+#else
+	(void)CodeUses;
+	(void)StatusTable;
+#endif
+	return inputs;
 }
 
 std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const SValidateOptions& Options)
@@ -1527,6 +1548,7 @@ void ProblemFixes_T::Start (
 		fix.Code = entry->Problem.Code;
 		fix.Subject = entry->Problem.Subject;
 		fix.FieldPath = entry->Problem.FieldPath;
+		fix.Message = entry->Problem.Message;
 		fix.Origin = entry->Origin;
 	}
 	std::sort(

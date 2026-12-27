@@ -133,11 +133,34 @@ struct SProblemEntry
 /**
  * The panel's options: every mount of Registry, the rule files' Validation: severities, what the source code names and which
  * pairs are half tracked, as CodeUses and StatusTable know it now, and each mount's provider as the lifecycle uses it (none
- * without a lifecycle, so no VCS is asked), which is asked only while the table knows nothing. Without CodeUses code is not
+ * without a lifecycle, so no VCS is asked), which is asked only where there is no table. Without CodeUses code is not
  * checked. The smoke test validates with the same options and compares. Owner thread; the options point into Registry,
  * which must outlive their use, and hold what they took of the two tables.
  */
 [[nodiscard]] FRT_CORE_API SValidateOptions MakeProblemListOptions (
+	CAssetRegistry& Registry,
+	const CodeUses_T* CodeUses,
+	const VcsStatusTable_T* StatusTable);
+
+
+/**
+ * What a list depends on that changes while the editor runs, as numbers that grow. A list is due when they are not what the
+ * shown one was made at: a commit made in a terminal changes no file, and moves the status in version control alone.
+ */
+struct ProblemListInputs_D
+{
+	uint64 Registry = 0u;         // its revision
+	uint64 Repairs = 0u;          // SAssetRepairsStats::Changes: the lifecycle's fix-its and providers
+	uint64 Code = 0u;             // CodeUses_T's revision
+	uint64 VersionControl = 0u;   // VcsStatusTable_T's
+	uint64 Tools = 0u;            // CExternalTools::GetGeneration
+
+	[[nodiscard]] bool operator== (const ProblemListInputs_D&) const = default;
+};
+
+
+// As they are now, of what MakeProblemListOptions gets. Owner thread.
+[[nodiscard]] FRT_CORE_API ProblemListInputs_D GetProblemListInputs (
 	CAssetRegistry& Registry,
 	const CodeUses_T* CodeUses,
 	const VcsStatusTable_T* StatusTable);
@@ -325,9 +348,10 @@ enum class ProblemFixState_E : uint8
 // A fix-it that was pressed, at the problem that it was offered for.
 struct ProblemFix_D
 {
-	uint32 Code = 0u;   // the problem: its code, subject and field
+	uint32 Code = 0u;   // the problem: its code, subject, field and text (rows that one table lost differ in that alone)
 	FString Subject;
 	FString FieldPath;
+	FString Message;
 	ProblemOrigin_E Origin = ProblemOrigin_E::Validation;
 	FString Label;   // of the fix-it
 	ProblemFixState_E State = ProblemFixState_E::Fixing;
@@ -375,7 +399,7 @@ private:
 	// What lines that were made at LinesMs say about the fixes of what they list.
 	void CheckLines (std::span<const SProblemEntry> Lines, uint64 LinesMs, bool bList);
 
-	std::vector<ProblemFix_D> Fixes;   // by code, subject and field: a list of thousands looks each line up
+	std::vector<ProblemFix_D> Fixes;   // by their problems: a list of thousands looks each line up
 };
 #endif
 }

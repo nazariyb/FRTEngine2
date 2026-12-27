@@ -91,19 +91,6 @@ public:
 	bool bOpen = true;
 
 private:
-	// What a list was made from, by the revisions of each.
-	struct ListSource_D
-	{
-		uint64 Registry = NeverRan;
-		uint64 Repairs = 0u;   // SAssetRepairsStats::Changes
-		uint64 Code = 0u;
-		uint64 VersionControl = 0u;
-		uint64 Tools = 0u;
-
-		[[nodiscard]] bool operator== (const ListSource_D&) const = default;
-	};
-
-
 	struct SJob
 	{
 		std::atomic<bool> bRan = false;        // the work ran to its end: what it made is complete
@@ -111,7 +98,7 @@ private:
 		std::vector<assets::SProblemEntry> Entries;
 		assets::LastCook_D Cook;
 		std::vector<assets::ToolLine_D> Tools;
-		ListSource_D Source;
+		assets::ProblemListInputs_D Inputs;
 		uint64 MadeMs = 0u;   // GetLifecycleNowMs when its view was taken
 	};
 
@@ -154,7 +141,7 @@ private:
 	};
 
 
-	[[nodiscard]] static ListSource_D GetSource (const EditorContext_H& Context);
+	[[nodiscard]] static assets::ProblemListInputs_D GetInputs (const EditorContext_H& Context);
 	[[nodiscard]] assets::SProblemFixContext MakeFixContext (const EditorContext_H& Context) const;
 	[[nodiscard]] const assets::SProblemEntry& GetLine (uint32 Index) const;
 	void StartRefresh (const EditorContext_H& Context, bool bUrgent);
@@ -203,7 +190,7 @@ private:
 	std::shared_ptr<FileAnswer_T> ToolAnswer;   // null: no dialog is open
 	jobs::CWorkerPool* Pool = nullptr;          // the job's, for ShutDown
 	uint64 CancelGroup = 0u;                    // the panel's jobs, cancelled by ShutDown
-	ListSource_D Source;                        // the list's
+	assets::ProblemListInputs_D Inputs;         // the list's
 	uint64 RanAt = NeverRan;
 	uint64 FixItsChanges = NeverRan;   // SAssetRepairsStats::Changes that FixIts and SafeCount were asked at
 	uint32 SafeCount = 0u;             // what "Fix all safe" would do
