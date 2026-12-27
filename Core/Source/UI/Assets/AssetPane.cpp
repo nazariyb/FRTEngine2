@@ -163,6 +163,7 @@ void AssetPane_T::TakeSearch (const AssetPaneHost_H& Host)
 	bUnread = !query || !Host.View.Compile(*query, compiled);
 	if (!bUnread || bElsewhere)
 	{
+		bNewList |= Shown != Host.Search;
 		Shown = Host.Search;
 		Data.SetScope(assets::MakeBrowserScope(Shown));
 	}
@@ -465,6 +466,13 @@ void AssetPane_T::TakeRequests (const AssetPaneHost_H& Host)
 	{
 		PlaceToScroll = FindPlace(edit->Entry);
 	}
+	if (bNewList && !PlaceToScroll && !ToScroll && GetCount() != 0u)
+	{
+		const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
+		PlaceToScroll = focused != nullptr ? FindPlace(*focused) : std::nullopt;
+		bToTop = !PlaceToScroll;
+	}
+	bNewList = false;
 	const ImGuiIO& io = ImGui::GetIO();
 	if (bPaneFocused && (io.KeyShift || (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))))
 	{
@@ -556,6 +564,10 @@ void AssetPane_T::DrawTiles (const AssetPaneHost_H& Host, AssetPaneInput_D& Inpu
 	const uint32 columns = std::max(static_cast<uint32>((ImGui::GetContentRegionAvail().x + gap) / (size.x + gap)), 1u);
 	const uint32 count = GetCount();
 	const uint32 lines = (count + columns - 1u) / columns;
+	if (std::exchange(bToTop, false))
+	{
+		ImGui::SetScrollY(0.0f);
+	}
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
 	for (const ImGuiCol color : { ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive })
 	{
@@ -766,6 +778,10 @@ void AssetPane_T::DrawList (const AssetPaneHost_H& Host, AssetPaneInput_D& Input
 	grid.DrawCell = [&] (uint32 Place, uint32 Column) { DrawListCell(Host, Place, columns[Column].Key, Input); };
 	grid.AfterRow = [&] (uint32 Place)
 	{
+		if (std::exchange(bToTop, false))
+		{
+			ImGui::SetScrollY(0.0f);
+		}
 		if (PlaceToScroll && !PlaceToFocus)
 		{
 			// The current window is the table's own; every row is one line high.

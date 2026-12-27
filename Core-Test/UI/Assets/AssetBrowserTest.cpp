@@ -222,11 +222,11 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 				ASSERT_TRUE(view.GetFile(Row, file));
 				files.push_back({ FString(file.MountPath), place + file.MountPath.RightChop(Item.From.Len()) });
 			});
-			if (Command.Kind == Duplicate)
+			if (Command.Kind != Delete)
 			{
 				Delta.FolderUpserts.push_back({ .MountPath = place });
 			}
-			else
+			if (Command.Kind != Duplicate)
 			{
 				Delta.FolderRemoves.push_back(Item.From);
 			}
@@ -1590,6 +1590,38 @@ TEST(AssetBrowserTest, TheFolderThatIsShownIsRenamedWhereItsNameStands)
 		ASSERT_EQ(world.Commands.size(), bNarrow ? 2u : 1u);
 		EXPECT_EQ(world.Commands.back().Items[0].From, "/Project/Models/Old");
 		EXPECT_EQ(world.Commands.back().Items[0].To, bNarrow ? "/Project/Models/Narrow" : "/Project/Models/Wide");
+	}
+}
+
+TEST(AssetBrowserTest, AFolderBeginsAtItsTop)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	for (uint32 i = 0u; i < 300u; ++i)
+	{
+		registry_test::AddTexture(delta, FString::Format("/Project/Many/T_{:03}.png", i));
+		registry_test::AddTexture(delta, FString::Format("/Project/More/T_{:03}.png", i));
+	}
+	world.Store.Commit(std::move(delta));
+	const auto isSeen = [&] (FStringView Path) { return world.Browser.GetPane().FindItem(world.At(Path)).has_value(); };
+	for (const float size : { 5.0f, 3.0f })
+	{
+		world.State.TileSize = size;
+		world.GoTo("/Project/Many");
+		const SelectionEntry_D last = world.EntryOf("/Project/Many/T_290.png");
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show(last, Host); });
+		world.Run(5u);
+		EXPECT_TRUE(isSeen("/Project/Many/T_290.png")) << size;
+		world.GoTo("/Project/More");
+		world.Run(3u);
+		EXPECT_TRUE(isSeen("/Project/More/T_000.png")) << size;
+		// What was found is seen again among all the others.
+		world.GoTo("/Project/Many", "T_290");
+		world.Run(3u);
+		world.GoTo("/Project/Many");
+		world.Run(3u);
+		EXPECT_TRUE(isSeen("/Project/Many/T_290.png")) << size;
 	}
 }
 #endif

@@ -201,6 +201,8 @@ private:
 	bool bScrollFocus = false;
 	bool bOpenToScroll = false;
 	bool bFocusFirst = false;
+	bool bNewList = false;   // something else is listed: from its top, or from what is selected in it
+	bool bToTop = false;
 	std::optional<uint32> PlaceToFocus;   // in this frame
 	std::optional<uint32> PlaceToScroll;
 
