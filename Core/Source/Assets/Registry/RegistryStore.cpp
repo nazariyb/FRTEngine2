@@ -7193,7 +7193,7 @@ private:
 	/**
 	 * REF001 (§4.4, warning): a declared reference that leads to nothing, with where it last was - its tombstone's place, and the
 	 * path it carries as a hint, which may be from before a move - and the likeliest of what it may have meant (FindReferenceCandidates, dev builds; a primary name gives
-	 * nothing to look for). A companion has no record and is no such thing: it is there (ETargetState::Companion).
+	 * nothing to look for, but may be that of several assets). A companion has no record and is no such thing: it is there (ETargetState::Companion).
 	 */
 	void AppendMissingReference (
 		uint32 Row,
@@ -7207,6 +7207,10 @@ private:
 			return;
 		}
 		FString message = FString::Format("reference '{}' resolves to nothing", DescribeTarget(Target));
+		if (Target.Kind == ETargetKind::Name)
+		{
+			AppendNameClaims(T.Paths.Get(Target.Text), message);
+		}
 		const FStringView hint =
 			Target.Kind == ETargetKind::Guid && Target.Text != InvalidRow ? T.Paths.Get(Target.Text) : FStringView();
 		const uint32 tombstone = Target.Kind == ETargetKind::Guid ? FindTombstoneRow(T, Target.Guid) : InvalidRow;
@@ -7257,6 +7261,28 @@ private:
 		SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Warning, kRef001, Path, std::move(message));
 		diagnostic.FieldPath = GetEdgeFieldPath(Edge);
 		Out.push_back(std::move(diagnostic));
+	}
+
+	// How many assets have the name of a target that resolves to nothing, when that is why (NAME001), or had it before (NAME003).
+	void AppendNameClaims (FStringView Text, FString& OutMessage) const
+	{
+		FStringView alias;
+		FStringView name;
+		FStringView rowKey;
+		if (!SplitPrimaryText(Text, alias, name, rowKey))
+		{
+			return;
+		}
+		const SPrimaryNameMatch match = ResolvePrimaryName(T, alias, name);
+		if (match.LiveCount > 1u)
+		{
+			OutMessage.AppendFormat(": {} assets are named '{}:{}' (NAME001)", match.LiveCount, alias, name);
+		}
+		else if (match.LiveCount == 0u && match.FormerCount > 1u)
+		{
+			OutMessage.AppendFormat(
+				": {} assets had the name '{}:{}' before (NAME003)", match.FormerCount, alias, name);
+		}
 	}
 
 #if FRT_WITH_DEV_TOOLS

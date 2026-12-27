@@ -3379,6 +3379,8 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
 - **Where it was.** For a reference by id the message names the place that the asset's tombstone keeps, and beside it the
   path that the reference holds when that is another one: a move rewrites no reference. With no tombstone the path in the
   reference is all there is, and the message says that it comes from there.
+- **By a primary name** the message says when several assets have the name (`NAME001`) or had it before (`NAME003`): then it
+  leads to none of them.
 - **What gets no `REF005`:** a sub-asset of a file whose labels are not known, because its export has not run
   (`LabelsPending`), its importer is not available or its import failed. The reference is checked when the labels come. The
   registry keeps an id as the hash alone, so for a reference by id the message has the label only while the editor that saw
