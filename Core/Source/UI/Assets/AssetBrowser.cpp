@@ -606,6 +606,7 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 
 	// Several may end between two frames, and the status names one of them: each ticket is asked for by itself.
 	const uint64 told = Host.GetCommandStatus().Ticket;
+	bool bNews = std::exchange(ToldTicket, told) != told;
 	LastTicket = std::max(LastTicket, told - std::min<uint64>(told, assets::kMaxOutcomes));
 	while (LastTicket < told || Host.GetCommandOutcome(LastTicket + 1u).State != Forgotten)
 	{
@@ -625,6 +626,7 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 			bAtWork = true;
 			return false;
 		}
+		bNews = bNews || !outcome.Text.IsEmpty();   // a plan that was made says nothing
 		// What ended while nobody saw the browser is no news: something else may be selected and worked on by now.
 		if (outcome.State != Applied || bWasHidden)
 		{
@@ -644,6 +646,11 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	for (AwaitedPath_D& awaited : Awaited)
 	{
 		awaited.Since = bAtWork ? now : awaited.Since;
+	}
+	// What the browser itself refused leaves the line to the commands that came after it.
+	if (bNews && Notice.bRefused)
+	{
+		Notice = {};
 	}
 }
 

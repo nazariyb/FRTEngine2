@@ -250,6 +250,7 @@ private:
 	std::vector<CommandWatch_D> Watched;
 	std::vector<AwaitedPath_D> Awaited;
 	uint64 LastTicket = 0u;                          // that was seen
+	uint64 ToldTicket = 0u;                          // of the command that the status was about
 	int DrawnFrame = -2;                             // the last one
 	std::vector<assets::SelectionEntry_D> Deleted;   // that are about to go, if nobody refuses it
 	assets::SelectionEntry_D AfterDeleted;           // which is selected then

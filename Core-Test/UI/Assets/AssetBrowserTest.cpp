@@ -1079,4 +1079,30 @@ TEST(AssetBrowserTest, WhatEndedWhileTheBrowserWasHiddenIsNotSelected)
 	world.Run(30u);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "M_Other" }));
 }
+
+TEST(AssetBrowserTest, ARefusalOfTheBrowserGoesWithTheNextCommand)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const auto refuse = [&]
+	{
+		world.ClickOn(world.RowAt("/Engine"));
+		world.Do(BrowserAction_E::Delete);
+		ASSERT_FALSE(world.Browser.GetNotice().IsEmpty());
+		world.Run(1000u);
+		EXPECT_FALSE(world.Browser.GetNotice().IsEmpty()) << "it is red, and waits to be read";
+	};
+	refuse();
+	// From another panel, a key or a dialog.
+	world.Take(MakeCreateCommand("/Project/Models/M_New.frt", "frt.Material"));
+	world.Run(3u);
+	EXPECT_NE(world.Browser.GetNotice().View().Left(6u), "Delete");
+	world.bHoldCommands = true;
+	world.Take(MakeCreateCommand("/Project/Models/M_Other.frt", "frt.Material"));
+	world.Run(3u);
+	refuse();
+	world.Finish(true);
+	world.Run(3u);
+	EXPECT_TRUE(world.Browser.GetNotice().IsEmpty()) << "the line belongs to what that one says";
+}
 #endif
