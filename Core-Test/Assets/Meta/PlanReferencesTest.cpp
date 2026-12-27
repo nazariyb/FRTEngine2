@@ -1556,14 +1556,15 @@ TEST(ExtractMaterialsTest, AnExtractedMaterialIsWhatTheModelsOwnWasAndASecondExt
 TEST(ExtractMaterialsTest, ANewFileTakesNoNameThatIsTakenAndNoPlaceBehindALink)
 {
 	ReferenceWorld_T world("Імена");
-	world.WriteModel("Арт/Щит.gltf", kGuidA, { "a/b", "a:b" });
+	world.WriteModel("Арт/Щит.gltf", kGuidA, { "a/b", "a:b", "" });
 	world.Write("Арт/Щит_a_b.frt", "$type: frt.Material\n$version: 4\n", kGuidB);
 	test::rules::MakeDirectories(world.Tree.Tree.Root / "Деінде");
 	ASSERT_TRUE(test::discovery::MakeJunction(world.Abs("Лінк"), world.Tree.Tree.Root / "Деінде"));
 	world.Open();
 	EXPECT_EQ(
-		DescribeChoices(world.Plan(MakeExtract({ "material:a/b", "material:a:b" }))),
-		"material:a/b -> /Project/Арт/Щит_a_b_1.frt | material:a:b -> /Project/Арт/Щит_a_b_2.frt");
+		DescribeChoices(world.Plan(MakeExtract({ "material:a/b", "material:a:b", "material:#2" }))),
+		"material:a/b -> /Project/Арт/Щит_a_b_1.frt | material:a:b -> /Project/Арт/Щит_a_b_2.frt | "
+		"material:#2 -> /Project/Арт/Щит_2.frt");
 	const auto refusal = [&world] (FStringView To) { return RefusalOf(world, MakeExtract({ "material:a/b" }, To)); };
 	EXPECT_EQ(
 		refusal("/Project/Лінк/Новий.frt"),

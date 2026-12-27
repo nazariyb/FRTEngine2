@@ -1853,13 +1853,18 @@ private:
 		return asset.has_value() ? asset->MountPath : target.Path;
 	}
 
-	// "Sponza_Fabric.frt" beside the model, else the first of "Sponza_Fabric_1.frt" and so on that is free.
+	// "Sponza_Fabric.frt" beside the model, else the first of "Sponza_Fabric_1.frt" and so on that is free. A material without
+	// a name of its own has the label "material:#3": "Sponza_3.frt", since a '#' in a mount path begins the label of a part.
 	[[nodiscard]] FString FindFreeName (const Model_D& Model, FStringView Label)
 	{
 		FString name(Model.Asset.Name);
 		name += '_';
 		for (const char character : Label.RightChop(kMaterialKind.Len()))
 		{
+			if (character == '#')
+			{
+				continue;
+			}
 			const uint8 byte = static_cast<uint8>(character);
 			const bool bForbidden = byte < 0x20u || (byte < 0x80u && FStringView("<>:\"/\\|?*").Contains(character));
 			name += FStringView(bForbidden ? "_" : &character, 1u);
