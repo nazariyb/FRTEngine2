@@ -823,9 +823,14 @@ private:
 				const bool bByPath = !edge.Target.IsValid() && edge.TargetName.IsEmpty();
 				const std::optional<FStringView> ownLabel =
 					edge.FromSub == 0u && bByPath ? subLabelOf(edge.TargetPath.View()) : std::nullopt;
-				const bool bOwnUse = ownLabel.has_value()
-					&& std::any_of(upsert.SubEntries.begin(), upsert.SubEntries.end(),
-						[&ownLabel] (const SSubEntryDecl& Sub) { return Sub.Label.View() == *ownLabel; });
+				// By the label of now, or by the older one whose id the sub-asset keeps: a use is spelled with that where the
+				// label of now is another sub-asset's id (a chain of renames).
+				const auto isOwn = [&ownLabel] (const SSubEntryDecl& Sub)
+				{
+					return Sub.Label.View() == *ownLabel || Sub.SubId == MakeSubId(*ownLabel);
+				};
+				const bool bOwnUse =
+					ownLabel.has_value() && std::any_of(upsert.SubEntries.begin(), upsert.SubEntries.end(), isOwn);
 				if (edge.FromSub == 0u && !bOwnUse)
 				{
 					continue;   // the record's other edges are the new result's
