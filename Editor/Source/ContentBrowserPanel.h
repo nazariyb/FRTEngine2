@@ -1,12 +1,16 @@
 #pragma once
 
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <vector>
+
 #include "CoreTypes.h"
-
-
-namespace frt::assets
-{
-struct SelectionEntry_D;
-}
+#include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Browsing/BrowserActions.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/DataView.h"
+#include "UI/Assets/AssetBrowser.h"
 
 
 namespace frt::editor
@@ -18,13 +22,15 @@ struct EditorContext_H;
 /**
  * The Content Browser: the mounts' folders as a tree, and the folders and assets of the one that is shown as tiles or as a
  * list. A search field finds assets in that folder and below. Files are created, imported, moved, renamed and deleted here.
+ *
+ * What it shows and does is ui::AssetBrowser_T; the panel gives it the project, the commands and the dialogs.
  */
 class ContentBrowserPanel_T
 {
 public:
 	static constexpr const char* kName = "Content Browser";
 	// Whether the editor offers the panel: its entry in the View menu, and what leads to it from elsewhere.
-	static constexpr bool kbShown = false;
+	static constexpr bool kbShown = true;
 
 	// Every frame, open or not.
 	void Draw (const EditorContext_H& Context);
@@ -37,9 +43,64 @@ public:
 	// Before the registry, the build service and the pool go (CEditor::ShutDown): nothing of the panel runs on the pool after it.
 	void ShutDown ();
 
-	bool bOpen = false;
+	// ---- for scripted runs ----
+	// Goes to Folder with Text as the search, and comes to the front.
+	void GoTo (FStringView Folder, FStringView Text);
+	// Null before it was drawn for the first time.
+	[[nodiscard]] ui::AssetBrowser_T* GetBrowser () noexcept { return Browser.get(); }
+	[[nodiscard]] const ui::AssetBrowser_T* GetBrowser () const noexcept { return Browser.get(); }
+
+	bool bOpen = true;
 
 private:
+	struct Picked_T;   // the files that the system's dialog gives, on a thread of its own
+
+
+	struct Going_D
+	{
+		assets::SelectionEntry_D Entry;
+		FString Folder;
+		FString Text;
+		bool bToEntry = false;
+	};
+
+
+	// Calls Use(const ui::AssetBrowserHost_H&) with the editor as the browser sees it, where there is a registry.
+	template <typename TUse>
+	void WithHost (const EditorContext_H& Context, TUse&& Use);
+	[[nodiscard]] assets::AssetBuild_D FindBuild (const EditorContext_H& Context, const assets::SAssetId& Asset);
+	[[nodiscard]] FString GetVersionControl (const EditorContext_H& Context) const;
+
+	void TakeDroppedFiles (const EditorContext_H& Context, const ui::AssetBrowserHost_H& Host, bool bVisible);
+	void TakePickedFiles (const ui::AssetBrowserHost_H& Host);
+	void DrawNotice ();
+
+	void PickFiles (const EditorContext_H& Context, FStringView Folder);
+	void ShowInExplorer (const EditorContext_H& Context, FStringView MountPath);
+	void OpenFile (const EditorContext_H& Context, FStringView MountPath);
+	void Explain (const EditorContext_H& Context, const assets::SelectionEntry_D& Entry);
+
+	void ReadSaved ();
+	[[nodiscard]] FString Save (const EditorContext_H& Context, const assets::SDataViewSettings& Search);
+
+	std::unique_ptr<ui::AssetBrowser_T> Browser;
+	std::optional<Going_D> Going;   // until it is drawn next
 	bool bFocused = false;
+	bool bFocusSearch = false;
+
+	std::vector<assets::SDataViewSettings> Saved;
+
+	std::shared_ptr<Picked_T> Picked;
+	FString PickedFor;
+
+	// What the build service says is wrong, asked for a few times a second.
+	std::vector<assets::SBuildStepProblem> BuildProblems;
+	double BuildProblemsSince = -1.0;
+
+	// Said where files were dropped that nothing takes.
+	FString Notice;
+	float NoticeX = 0.0f;
+	float NoticeY = 0.0f;
+	double NoticeSince = 0.0;
 };
 }

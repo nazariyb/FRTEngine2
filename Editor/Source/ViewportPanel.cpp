@@ -9,6 +9,7 @@
 #include "Asserts.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/RenderView.h"
+#include "UI/Assets/AssetTileWidget.h"
 
 #include "ViewportCamera.h"
 
@@ -338,6 +339,10 @@ void CViewportPanel::DrawSurface (graphics::CRenderer& Renderer, const SViewport
 		"##Surface", area,
 		ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
 	const ImGuiID surface = ImGui::GetItemID();
+	(void)ui::AcceptAssets([] (const std::vector<assets::SelectionEntry_D>&)
+	{
+		return ui::AssetDropOffer_D { {}, "Assets cannot be placed here yet." };
+	});
 	bSurfaceDrawn = true;
 	Frame.bVisible = true;
 	Frame.bHovered = ImGui::IsItemHovered();
