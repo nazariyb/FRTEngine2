@@ -7442,9 +7442,20 @@ private:
 			}
 			const STargetRow& image = T.Graph.Targets[file];
 			message = FString::Format(
-				"'{}#{}' refers to an image of the model that lives in its own file: use '{}'", targetPath,
-				T.Names.Get(T.SubEntries.Key[Entry]),
-				image.State == ETargetState::Resolved ? GetRecordPath(image.Resolved) : T.Paths.Get(image.Text));
+				"'{}#{}' refers to an image of the model that lives in its own file", targetPath,
+				T.Names.Get(T.SubEntries.Key[Entry]));
+			if (image.State == ETargetState::Resolved)
+			{
+				message.AppendFormat(": use '{}'", GetRecordPath(image.Resolved));
+			}
+			else
+			{
+				message.AppendFormat(
+					", '{}', which {}", T.Paths.Get(image.Text),
+					image.State == ETargetState::Companion ? FStringView("no importer takes")
+						: image.State == ETargetState::Ambiguous ? FStringView("several files answer to")
+						: FStringView("is missing"));
+			}
 		}
 		SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Error, kRef005, Path, std::move(message));
 		diagnostic.FieldPath = GetEdgeFieldPath(Edge);

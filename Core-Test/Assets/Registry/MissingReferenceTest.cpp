@@ -613,24 +613,30 @@ TEST(MissingReferenceTest, AnImageOfAModelThatLivesInItsOwnFileIsRef005NamingThe
 	store.Commit(std::move(delta));
 	EXPECT_EQ(ProblemsOf(store.Live()), Lines_T {}) << "embedded: the model builds it";
 
-	const auto expected = [] (const char* Path)
+	const auto expected = [] (const char* Where)
 	{
 		const FString text = FString::Format(
-			"'/Project/Art/Ship.gltf#image:hull' refers to an image of the model that lives in its own file: use '{}'",
-			Path);
+			"'/Project/Art/Ship.gltf#image:hull' refers to an image of the model that lives in its own file{}", Where);
 		return Lines_T { "REF005 E byId: " + text, "REF005 E byPath: " + text };
 	};
 	SRegistryDelta external;
 	AddShip(external, MakeShip({}, "/Project/Art/HULL.png"));
 	store.Commit(std::move(external));
-	EXPECT_EQ(ProblemsOf(store.Live()), expected("/Project/Art/HULL.png")) << "the file is not there either";
+	EXPECT_EQ(ProblemsOf(store.Live()), expected(", '/Project/Art/HULL.png', which is missing"));
 	EXPECT_EQ(ProblemsOf(store.Live(), kShipPath), Lines_T {}) << "its importer follows its own images";
 
 	SRegistryDelta image;
 	AddTexture(image, kHullImagePath);
 	store.Commit(std::move(image));
-	EXPECT_EQ(ProblemsOf(store.Live()), expected("/Project/Art/hull.png")) << "as the file is spelled";
+	EXPECT_EQ(ProblemsOf(store.Live()), expected(": use '/Project/Art/hull.png'")) << "as the file is spelled";
 	ExpectSameAfterAdoption(store);
+
+	// No importer takes it: there is no asset to use.
+	SRegistryDelta unclaimed;
+	unclaimed.FileRemoves = { FString(kHullImagePath) };
+	unclaimed.FileUpserts.push_back(MakeFile("/Project/Art/HULL.png", 10u, EFileClass::Companion));
+	store.Commit(std::move(unclaimed));
+	EXPECT_EQ(ProblemsOf(store.Live()), expected(", '/Project/Art/HULL.png', which no importer takes"));
 
 	SRegistryDelta embedded;
 	AddShip(embedded, MakeShip({}));

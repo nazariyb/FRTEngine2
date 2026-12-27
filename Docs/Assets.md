@@ -3384,7 +3384,8 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   registry keeps an id as the hash alone, so for a reference by id the message has the label only while the editor that saw
   the sub-asset go runs; else it points to the label that the document holds beside the id (`sub`).
 - **An image of a glTF that lives in a file of its own** has an `image:` entry in the model without a build. A reference to
-  that entry is `REF005`, and the message names the image file: refer to the file. An image embedded in the model is an
+  that entry is `REF005`, and the message names the image file: refer to the file, or, when it is missing or no importer
+  takes it, there is nothing to refer to yet, which the message says. An image embedded in the model is an
   asset of the model's like any other.
 - **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference may
   have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes of the
