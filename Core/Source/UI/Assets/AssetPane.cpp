@@ -375,6 +375,29 @@ void AssetPane_T::ScrollTo (const assets::SelectionEntry_D& Entry, bool bFocus)
 	ToScroll = Entry;
 	ScrollFrames = 0u;
 	bScrollFocus = bFocus;
+	bOpenToScroll = false;
+}
+
+void AssetPane_T::Show (const assets::SelectionEntry_D& Entry)
+{
+	ScrollTo(Entry, false);
+	bOpenToScroll = true;
+}
+
+void AssetPane_T::OpenOwnerOf (const assets::SAssetId& Asset)
+{
+	const assets::CRegistryView& view = Data.GetView();
+	const std::optional<assets::SRecordId> record = view.Find(Asset);
+	assets::SAssetData owner;
+	if (!record || !record->IsSubEntry() || !view.GetRecord(view.GetOwner(*record), owner))
+	{
+		return;
+	}
+	// The rows down to the owner's are fetched, or its parts would not be listed.
+	if (FindPlace({ owner.Id, {} }) && OpenAssets.insert(owner.Id).second)
+	{
+		bListParts = true;
+	}
 }
 
 void AssetPane_T::TakeRequests (const AssetPaneHost_H& Host)
@@ -404,6 +427,10 @@ void AssetPane_T::TakeRequests (const AssetPaneHost_H& Host)
 		else if (++ScrollFrames > kScrollFrames)
 		{
 			ToScroll.reset();
+		}
+		else if (bOpenToScroll)
+		{
+			OpenOwnerOf(ToScroll->Asset);
 		}
 	}
 	else if (const NameEdit_D* const edit = Host.NameField.GetEdit();

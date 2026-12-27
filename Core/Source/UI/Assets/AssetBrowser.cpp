@@ -209,7 +209,7 @@ void AssetBrowser_T::Show (const assets::SelectionEntry_D& Entry, const AssetBro
 	else if (Entry.Asset.IsValid())
 	{
 		Host.Selection.Select({ Entry });
-		Pane.ScrollTo(Entry, false);
+		Pane.Show(Entry);
 	}
 }
 

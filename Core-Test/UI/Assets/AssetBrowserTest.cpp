@@ -1232,4 +1232,22 @@ TEST(AssetBrowserTest, TwoFilesOfOneIdKeepTheirOwnNames)
 	EXPECT_TRUE(world.Says("Copied"));
 	EXPECT_TRUE(world.Says("Rock2"));
 }
+
+TEST(AssetBrowserTest, APartIsShownBelowItsAsset)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const auto show = [&] (FStringView Path)
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show(world.EntryOf(Path), Host); });
+		world.Run(5u);
+		EXPECT_TRUE(world.Browser.GetPane().FindItem(world.EntryOf(Path))) << FString(Path).CStr();
+		EXPECT_EQ(world.SelectedNames(), (Names_T { world.NameOf(world.IdOf(Path)) }));
+	};
+	show("/Project/Models/Crate.gltf#material:Skin");
+	show("/Project/Data/Weapons.frt#Axe");
+	show("/Project/Data/Weapons.frt#Rifle");
+	// One that was opened by hand stays open, and a folder's part is a folder.
+	EXPECT_EQ(world.Listed(), (Names_T { "Ammo", "Weapons", "Rifle556", "Rifle", "Axe", "Річ", "Шабля" }));
+}
 #endif

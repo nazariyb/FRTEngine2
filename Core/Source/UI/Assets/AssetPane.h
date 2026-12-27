@@ -90,6 +90,8 @@ public:
 	// ---- what the next Draw does ----
 	// Scrolls to Entry, once it is among what is shown; bFocus: it gets the keyboard too.
 	void ScrollTo (const assets::SelectionEntry_D& Entry, bool bFocus);
+	// The same without the keyboard, and what Entry is a part of is opened, or there would be no place to scroll to.
+	void Show (const assets::SelectionEntry_D& Entry);
 	// The first item is selected and gets the keyboard.
 	void FocusFirst () noexcept { bFocusFirst = true; }
 
@@ -162,6 +164,7 @@ private:
 	void FinishItem (const AssetPaneHost_H& Host, uint32 Place, AssetPaneInput_D& Input);
 	void DrawBackground (const AssetPaneHost_H& Host);
 	void ToggleParts (const assets::SAssetId& Asset);
+	void OpenOwnerOf (const assets::SAssetId& Asset);
 
 	assets::CDataView Data;
 	assets::BrowserItems_T Items;
@@ -190,6 +193,7 @@ private:
 	std::optional<assets::SelectionEntry_D> ToScroll;
 	uint32 ScrollFrames = 0u;   // how long it has been waited for
 	bool bScrollFocus = false;
+	bool bOpenToScroll = false;
 	bool bFocusFirst = false;
 	std::optional<uint32> PlaceToFocus;   // in this frame
 	std::optional<uint32> PlaceToScroll;
