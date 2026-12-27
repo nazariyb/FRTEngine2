@@ -344,10 +344,14 @@ TEST_F(CodeUsesTest_T, AFileIsWrittenWithAllItsPinsOrWithNone)
 	const std::filesystem::path file = Source / "A.cpp";
 	ASSERT_TRUE(::SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY));
 	const CodePin_D pin[] = { PinOf(again[0]) };
-	result = PinCodeUses(Registry->Live(), pin);
+	for (const bool bDryRun : { false, true })
+	{
+		result = PinCodeUses(Registry->Live(), pin, bDryRun);
+		EXPECT_EQ(result.Refused.size(), 1u) << "dry run: " << bDryRun;
+		EXPECT_TRUE(DescribeDiagnostics(result.Refused).Contains("read-only")) << "dry run: " << bDryRun;
+		EXPECT_TRUE(result.Pinned.empty());
+	}
 	EXPECT_TRUE(::SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL));
-	ASSERT_EQ(result.Refused.size(), 1u);
-	EXPECT_TRUE(result.Refused[0].Message.Contains("read-only")) << result.Refused[0].Message.CStr();
 	EXPECT_EQ(ReadSource("A.cpp"), text);
 }
 
