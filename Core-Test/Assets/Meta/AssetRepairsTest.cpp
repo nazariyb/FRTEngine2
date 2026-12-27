@@ -2649,13 +2649,19 @@ AssetOpRequest_D MakeRequest (Told_T& Told, OpMaker_T Make, uint32 MaxReplans = 
 	return request;
 }
 
-AssetOpRequest_D MakeUndoRequest (Told_T& Told, const SAssetOp& Op)
+AssetOpRequest_D MakeUndoRequest (Told_T& Told, const AssetOpOutcome_D& Undone)
 {
+	EXPECT_EQ(Undone.Inverses.size(), 1u) << Undone.WhyNoInverse.CStr();
 	AssetOpRequest_D request;
 	request.Mount = ProjectMountId;
-	request.Op = Op;
+	request.Op = !Undone.Inverses.empty() ? Undone.Inverses.front() : SAssetOp();
 	request.OnDone = Told.Listen();
 	return request;
+}
+
+[[nodiscard]] FString GetLastProblem (const AssetOpOutcome_D& Outcome)
+{
+	return Outcome.Problems.empty() ? FString("no problem") : Outcome.Problems.back().Message;
 }
 
 [[nodiscard]] bool IsFolder (const std::filesystem::path& Path)
@@ -2721,7 +2727,7 @@ TEST(AssetRepairs, QueuedOpsRunInTheOrderSubmittedEachPlannedOverWhatTheLastOneL
 	Told_T undone;
 	for (size_t index = 3u; index-- > 0u;)
 	{
-		(void)repairs.SubmitOp(MakeUndoRequest(undone, told.Outcomes[index].Inverses.front()));
+		(void)repairs.SubmitOp(MakeUndoRequest(undone, told.Outcomes[index]));
 	}
 	ASSERT_TRUE(repairs.WaitForOps(30.0));
 	ASSERT_EQ(undone.Outcomes.size(), 3u);
@@ -2731,7 +2737,7 @@ TEST(AssetRepairs, QueuedOpsRunInTheOrderSubmittedEachPlannedOverWhatTheLastOneL
 	Told_T redone;
 	for (size_t index = 3u; index-- > 0u;)
 	{
-		(void)repairs.SubmitOp(MakeUndoRequest(redone, undone.Outcomes[index].Inverses.front()));
+		(void)repairs.SubmitOp(MakeUndoRequest(redone, undone.Outcomes[index]));
 	}
 	ASSERT_TRUE(repairs.WaitForOps(30.0));
 	EXPECT_EQ(redone.Outcomes.back().State, AssetOpState_E::Applied) << redone.Describe().CStr();
@@ -2843,7 +2849,7 @@ TEST(AssetRepairs, AStaleOpIsPlannedAgainAsOftenAsItAskedForAndAnUndoNever)
 
 	// The undo of the first write finds the file saved since: once, and nothing is written.
 	const FString saved = tree.Read("a.png.meta");
-	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0].Inverses.front()));
+	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0]));
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
 	ASSERT_EQ(told.Outcomes.size(), 3u);
 	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::NotApplied);
@@ -2871,8 +2877,8 @@ TEST(AssetRepairs, AnOpIsRefusedWhileTheVcsRewritesTheTreeByItsOwnerAndWhereNoth
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
 	ASSERT_EQ(told.Outcomes.size(), 1u);
 	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
-	ASSERT_EQ(told.Outcomes[0].Problems.size(), 1u);
-	EXPECT_EQ(told.Outcomes[0].Problems[0].Message, sentence);
+	EXPECT_EQ(told.Outcomes[0].Problems.size(), 1u);
+	EXPECT_EQ(GetLastProblem(told.Outcomes[0]), sentence);
 
 	AssetOpRequest_D edited = MakeRequest(told, move);
 	edited.OnStart = [] (const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)
@@ -2892,9 +2898,9 @@ TEST(AssetRepairs, AnOpIsRefusedWhileTheVcsRewritesTheTreeByItsOwnerAndWhereNoth
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
 	ASSERT_EQ(told.Outcomes.size(), 3u);
 	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused);
-	EXPECT_EQ(told.Outcomes[1].Problems.back().Message, "the document was edited since");
+	EXPECT_EQ(GetLastProblem(told.Outcomes[1]), "the document was edited since");
 	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Refused);
-	EXPECT_EQ(told.Outcomes[2].Problems.back().Message, "this process does not write /Engine");
+	EXPECT_EQ(GetLastProblem(told.Outcomes[2]), "this process does not write /Engine");
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
 	EXPECT_TRUE(tree.Exists("a.png"));
 
@@ -3002,7 +3008,7 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 
 		// One undo for what both runs did.
 		ASSERT_EQ(told.Outcomes[1].Inverses.size(), 1u) << told.Outcomes[1].WhyNoInverse.CStr();
-		(void)repairs.SubmitOp(MakeUndoRequest(told, told.Outcomes[1].Inverses.front()));
+		(void)repairs.SubmitOp(MakeUndoRequest(told, told.Outcomes[1]));
 		ASSERT_TRUE(repairs.WaitForOps(30.0));
 		EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
 		EXPECT_EQ(tree.Read("a.png"), before);
@@ -3026,7 +3032,7 @@ TEST(AssetRepairs, AnUndoThatWouldBringBackAnIdentityThatLivesElsewhereIsRefused
 	ASSERT_EQ(told.Outcomes.back().Inverses.size(), 1u);
 	WritePair(tree, "врятоване.png", GuidA);
 	rig.Scan();
-	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0].Inverses.front()));
+	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0]));
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
 	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused);
 	ASSERT_FALSE(told.Outcomes[1].Problems.empty());
@@ -3038,7 +3044,7 @@ TEST(AssetRepairs, AnUndoThatWouldBringBackAnIdentityThatLivesElsewhereIsRefused
 	tree.Remove("врятоване.png");
 	tree.Remove("врятоване.png.meta");
 	rig.Scan();
-	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0].Inverses.front()));
+	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0]));
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
 	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Applied) << told.Describe().CStr();
 	EXPECT_EQ(tree.MetaGuid("a.png"), MakeGuid(GuidA));
@@ -3181,7 +3187,7 @@ TEST(AssetRepairs, AGuestAndAReadOnlyProcessForgetNothingThatIsKept)
 		ASSERT_EQ(told.Outcomes.size(), 1u);
 		EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
 		EXPECT_EQ(
-			told.Outcomes[0].Problems[0].Message,
+			GetLastProblem(told.Outcomes[0]),
 			bGuest ? "Оля owns /Project: this process does not write there" : "this process does not write /Project");
 		rig.Registry->ShutDown();
 		rig.Registry.reset();
