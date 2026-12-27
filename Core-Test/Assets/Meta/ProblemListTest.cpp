@@ -6,10 +6,13 @@
 // the fix-its are the lifecycle's own actions (create, restore, relink, ...), disabled in a mount this process does not
 // write, a META001 on /Engine outside engine-owner mode offers the `assets fix --engine` command, a lost meta the
 // provider's restore command, an untracked half its add command (absent without a provider) and an LFS pointer a message;
-// a fix applied in a live host only queues, and its outcome (fixed, refused with VCS002, no change) comes from a later
-// list; the lifecycle says whether a queued fix ran or was refused (GetFixResult), so a retried refusal shows as refused
-// and a fix still queued never times out. A meta swap's old source gets no VCS restore, and each fix-it's label says what
-// its action gives the file. The repairs' change counter moves when providers settle, which the revision does not show.
+// a meta swap's old source gets no VCS restore, and each fix-it's label says what its action gives the file.
+// In a dev build the panel has more. Every fix-it is a command (SAssetCommand): run, its problem goes, and refused, the
+// problem stays with the reason beside it (ProblemFixes_T), until a list that was made after the command says otherwise.
+// "Fix all safe" is what `validate --fix` would do. Beside the list, never in it, stand the build's problems, what the last
+// cook left out and the operations that did not end; files that wait for one external tool are one group. A program that is
+// no Blender, or one that is too old, is refused, and the setting stays.
+// The repairs' change counter moves when providers settle, which the revision does not show.
 // A `.frtmat.yml` left in a root whose Schemas/Migrations.yml records documents.material is MIG002, its message the fix-it
 // naming the steps that take it (M7 decision 20): `migrate material-refs`, then `migrate documents`, or `documents` alone
 // for one at the legacy header's version 4.
@@ -25,33 +28,88 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <system_error>
+#include <thread>
 #include <vector>
 
+#include "../Discovery/DiscoveryTestUtils.h"
 #include "../Rules/RulesTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "TestCommon.h"
 
+#include "Reflect/ScopedTestTypes.h"
+
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Cook/CookReport.h"
+#include "Assets/Cook/Cooker.h"
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSet.h"
+#include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Tools/BlenderTool.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolLocate.h"
+#include "Config/Config.h"
+#include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeDesc.h"
 
 using namespace frt;
 using namespace frt::assets;
 using frt::test::CRecordingVcsProvider;
 using frt::test::rules::CRulesTree;
+
+
+namespace problemtest
+{
+struct Loot_D
+{
+	int32 Gold = 1;
+};
+
+
+struct Chest_D
+{
+	assets::TSoftRowRef<Loot_D> Loot;
+	assets::TSoftAssetRef<Chest_D> Next;
+	assets::TSoftAssetRef<Chest_D> Pair;   // it has to name one
+	int32 Size = 1;
+};
+}
+
+
+FRT_DECLARE_TYPE(problemtest::Loot_D, "ProblemTest.Loot");
+FRT_DECLARE_TYPE(problemtest::Chest_D, "ProblemTest.Chest");
+
+FRT_REFLECT_STRUCT(problemtest::Loot_D, meta::TableRow)
+	FRT_FIELD(Gold)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(problemtest::Chest_D, meta::Primary("ProblemTestChest"))
+	FRT_FIELD(Loot)
+	FRT_FIELD(Next)
+	FRT_FIELD(Pair, meta::Required)
+	FRT_FIELD(Size, meta::FormerNames("OldSize"))
+FRT_REFLECT_END()
 
 
 namespace
@@ -145,6 +203,11 @@ public:
 	{
 		std::error_code ec;
 		return std::filesystem::is_regular_file(Abs(Relative), ec);
+	}
+
+	[[nodiscard]] FString Read (FStringView Relative) const
+	{
+		return platform::ReadFileText(Abs(Relative)).value_or(FString());
 	}
 
 	// Automatic repairs off, so each problem stays for its fix-it.
@@ -270,6 +333,13 @@ const SProblemEntry* Find (std::span<const SProblemEntry> Entries, uint32 Code, 
 		Entries.begin(), Entries.end(),
 		[&] (const SProblemEntry& Entry) { return Entry.Problem.Code == Code && Entry.Asset == Asset; });
 	return found != Entries.end() ? &*found : nullptr;
+}
+
+// What the lifecycle does for a fix-it of its own.
+SLifecycleAction ActionOf (const SProblemFixIt& Fix)
+{
+	const bool bRepair = Fix.Command.Kind == AssetCommandKind_E::Repair && Fix.Command.Repairs.size() == 1u;
+	return bRepair ? Fix.Command.Repairs.front() : SLifecycleAction {};
 }
 
 FString Describe (std::span<const SProblemEntry> Entries)
@@ -483,7 +553,7 @@ TEST(ProblemList, FixItsAreTheLifecyclesActionsDisabledWhereThisProcessWritesNot
 	EXPECT_EQ(projectFixes[0].Kind, EProblemFixKind::Apply);
 	EXPECT_EQ(projectFixes[0].Label, "Create its meta");
 	EXPECT_TRUE(projectFixes[0].Disabled.IsEmpty()) << projectFixes[0].Disabled.CStr();
-	EXPECT_EQ(projectFixes[0].Action.Kind, ELifecycleAction::CreateMeta);
+	EXPECT_EQ(ActionOf(projectFixes[0]).Kind, ELifecycleAction::CreateMeta);
 
 	// /Engine is not this Project-owner process's (no engine-owner mode): the action is there, disabled, beside the command
 	// that fixes it from the engine's own checkout (edit [14]).
@@ -501,111 +571,10 @@ TEST(ProblemList, FixItsAreTheLifecyclesActionsDisabledWhereThisProcessWritesNot
 	EXPECT_TRUE(GetProblemFixIts(project->Problem, none).empty());
 
 	// Applied here, in a tool host (not live): at once, and the next list no longer has it.
-	const SRepairReport report = rig.Registry->GetRepairs()->ApplyFix(projectFixes[0].Action);
+	const SRepairReport report = rig.Registry->GetRepairs()->ApplyFix(ActionOf(projectFixes[0]));
 	EXPECT_EQ(report.Applied, 1u);
 	EXPECT_TRUE(tree.Exists("a.png.meta"));
 	EXPECT_EQ(Find(rig.List(), Meta001, P("a.png")), nullptr);
-}
-
-TEST(ProblemList, AFixAppliedInALiveHostOnlyQueuesAndItsOutcomeComesFromTheLifecycleAndALaterList)
-{
-	CProblemTree tree("Наживо");
-	tree.StopAutoRepairs();
-	tree.WritePng("a.png");
-	tree.WritePng("b.png", 5u);
-	CRecordingVcsProvider vcs;
-	CRig rig(tree, vcs, [] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc&) { Lifecycle.bLive = true; });
-	ASSERT_TRUE(rig.bOpened);
-	rig.Settle();
-	rig.Settle(1600u);
-	CAssetRepairs& repairs = *rig.Registry->GetRepairs();
-	const std::vector<SProblemEntry> before = rig.List();
-	const SProblemEntry* a = Find(before, Meta001, P("a.png"));
-	const SProblemEntry* b = Find(before, Meta001, P("b.png"));
-	ASSERT_NE(a, nullptr) << Describe(before).CStr();
-	ASSERT_NE(b, nullptr) << Describe(before).CStr();
-
-	const std::vector<SProblemFixIt> fixA = GetProblemFixIts(a->Problem, rig.Context());
-	ASSERT_EQ(fixA.size(), 1u);
-	const SRepairReport queued = repairs.ApplyFix(fixA[0].Action);
-	EXPECT_EQ(queued.Planned.size(), 1u);
-	EXPECT_EQ(queued.Applied + queued.Refused, 0u) << "a live host only queues";
-	ASSERT_NE(queued.Ticket, 0u);
-	SPendingFix pendingA = MakePendingFix(a->Problem, fixA[0].Label, queued.Ticket);
-	EXPECT_EQ(repairs.GetFixResult(queued.Ticket), EFixResult::Queued);
-	const uint64 late = rig.Now + 2u * FixOutcomeTimeoutMs;
-	EXPECT_EQ(ResolvePendingFix(pendingA, EFixResult::Queued, {}, before, late, late), EFixOutcome::Pending)
-		<< "queued however long: it waits for a quiet registry, and has not run";
-	EXPECT_EQ(pendingA.DoneMs, 0u);
-	rig.Settle();
-	EXPECT_TRUE(tree.Exists("a.png.meta"));
-	EXPECT_EQ(repairs.GetFixResult(queued.Ticket), EFixResult::Applied);
-	// A list made before the op ran says nothing; one made after it without the problem says fixed.
-	EXPECT_EQ(
-		ResolvePendingFix(pendingA, EFixResult::Applied, {}, before, rig.Now - 1u, rig.Now), EFixOutcome::Pending);
-	EXPECT_EQ(pendingA.DoneMs, rig.Now);
-	SPendingFix stuck = pendingA;
-	EXPECT_EQ(
-		ResolvePendingFix(stuck, EFixResult::Applied, {}, before, rig.Now + 1u, rig.Now + 1u), EFixOutcome::Pending);
-	EXPECT_EQ(
-		ResolvePendingFix(
-			stuck, EFixResult::Applied, {}, before, rig.Now + FixOutcomeTimeoutMs, rig.Now + FixOutcomeTimeoutMs),
-		EFixOutcome::NoChange)
-		<< "applied, and still reported by a list made long after";
-	EXPECT_EQ(ResolvePendingFix(pendingA, EFixResult::Applied, {}, rig.List(), rig.Now, rig.Now), EFixOutcome::Fixed);
-
-	// Refused by the VCS: the lifecycle says so, with the refusal's message.
-	vcs.Refuse("CheckOut", EVcsError::LockedByOther, "held by a colleague");
-	const std::vector<SProblemFixIt> fixB = GetProblemFixIts(b->Problem, rig.Context());
-	ASSERT_EQ(fixB.size(), 1u);
-	const SRepairReport queuedB = repairs.ApplyFix(fixB[0].Action);
-	SPendingFix pendingB = MakePendingFix(b->Problem, fixB[0].Label, queuedB.Ticket);
-	rig.Settle();
-	EXPECT_FALSE(tree.Exists("b.png.meta"));
-	const std::vector<SProblemEntry> after = rig.List();
-	FString resultMessage;
-	EXPECT_EQ(repairs.GetFixResult(queuedB.Ticket, &resultMessage), EFixResult::Refused);
-	FString message;
-	EXPECT_EQ(
-		ResolvePendingFix(pendingB, EFixResult::Refused, resultMessage, after, rig.Now, rig.Now, &message),
-		EFixOutcome::Refused)
-		<< Describe(after).CStr();
-	EXPECT_FALSE(message.IsEmpty());
-
-	// The refusal's own fix-it is the same action again, to retry: a create, since the file never had a meta.
-	const SProblemEntry* refusal = Find(after, Vcs002, P("b.png"));
-	ASSERT_NE(refusal, nullptr) << Describe(after).CStr();
-	const std::vector<SProblemFixIt> retry = GetProblemFixIts(refusal->Problem, rig.Context());
-	ASSERT_EQ(retry.size(), 1u);
-	EXPECT_EQ(retry[0].Label, "Retry: Create its meta");
-	EXPECT_EQ(retry[0].Action.Kind, ELifecycleAction::CreateMeta);
-
-	// Retried while the VCS still refuses: refused again, though the list alone shows the same VCS002 as before.
-	const SDiagnostic refused = refusal->Problem;
-	const SRepairReport queuedRetry = repairs.ApplyFix(retry[0].Action);
-	SPendingFix pendingRetry = MakePendingFix(refused, retry[0].Label, queuedRetry.Ticket);
-	rig.Settle();
-	const std::vector<SProblemEntry> again = rig.List();
-	EXPECT_NE(Find(again, Vcs002, P("b.png")), nullptr) << Describe(again).CStr();
-	EXPECT_EQ(repairs.GetFixResult(queuedRetry.Ticket, &resultMessage), EFixResult::Refused);
-	EXPECT_EQ(
-		ResolvePendingFix(pendingRetry, EFixResult::Refused, resultMessage, again, rig.Now, rig.Now, &message),
-		EFixOutcome::Refused);
-
-	// Let through: applied, and the VCS002 goes.
-	vcs.Refuse("CheckOut", EVcsError::None);
-	const SProblemEntry* still = Find(again, Vcs002, P("b.png"));
-	ASSERT_NE(still, nullptr);
-	const std::vector<SProblemFixIt> retryAgain = GetProblemFixIts(still->Problem, rig.Context());
-	ASSERT_EQ(retryAgain.size(), 1u);
-	const SRepairReport queuedLast = repairs.ApplyFix(retryAgain[0].Action);
-	SPendingFix pendingLast = MakePendingFix(still->Problem, retryAgain[0].Label, queuedLast.Ticket);
-	rig.Settle();
-	EXPECT_TRUE(tree.Exists("b.png.meta"));
-	EXPECT_EQ(repairs.GetFixResult(queuedLast.Ticket), EFixResult::Applied);
-	EXPECT_EQ(ResolvePendingFix(pendingLast, EFixResult::Applied, {}, rig.List(), rig.Now, rig.Now), EFixOutcome::Fixed)
-		<< Describe(rig.List()).CStr();
-	EXPECT_EQ(repairs.GetFixResult(queuedLast.Ticket + 1u), EFixResult::Forgotten) << "never queued";
 }
 
 TEST(ProblemList, TheProvidersCommandsAreShownForALostMetaAndAnUntrackedHalfAndAnLfsPointerIsAMessage)
@@ -635,7 +604,7 @@ TEST(ProblemList, TheProvidersCommandsAreShownForALostMetaAndAnUntrackedHalfAndA
 	const std::vector<SProblemFixIt> restore = GetProblemFixIts(lost->Problem, rig.Context());
 	ASSERT_EQ(restore.size(), 2u);
 	EXPECT_EQ(restore[0].Kind, EProblemFixKind::Apply);
-	EXPECT_EQ(restore[0].Action.Kind, ELifecycleAction::RestoreMeta);
+	EXPECT_EQ(ActionOf(restore[0]).Kind, ELifecycleAction::RestoreMeta);
 	EXPECT_EQ(restore[0].Label, "Restore the verified copy");
 	EXPECT_EQ(restore[1].Kind, EProblemFixKind::Copy);
 	EXPECT_EQ(restore[1].Label, "Restore from Probe");
@@ -644,9 +613,9 @@ TEST(ProblemList, TheProvidersCommandsAreShownForALostMetaAndAnUntrackedHalfAndA
 	const SProblemEntry* untracked = Find(entries, Vcs003, P("c.png"));
 	ASSERT_NE(untracked, nullptr) << Describe(entries).CStr();
 	const std::vector<SProblemFixIt> add = GetProblemFixIts(untracked->Problem, rig.Context());
-	ASSERT_EQ(add.size(), 1u);
-	EXPECT_EQ(add[0].Kind, EProblemFixKind::Copy);
-	EXPECT_EQ(add[0].Text, "probe add " + tree.Vcs("c.png.meta")) << "the half the VCS does not track";
+	ASSERT_FALSE(add.empty());
+	EXPECT_EQ(add.back().Kind, EProblemFixKind::Copy);
+	EXPECT_EQ(add.back().Text, "probe add " + tree.Vcs("c.png.meta")) << "the half the VCS does not track";
 	const SProblemFixContext noProvider { &rig.Registry->GetMounts(), nullptr, nullptr };
 	EXPECT_TRUE(GetProblemFixIts(untracked->Problem, noProvider).empty()) << "no provider (None): no command";
 
@@ -658,7 +627,7 @@ TEST(ProblemList, TheProvidersCommandsAreShownForALostMetaAndAnUntrackedHalfAndA
 	EXPECT_TRUE(note[0].Text.Contains("git lfs pull"));
 
 	// The restore, applied, writes the copy back: the problem and its commands go.
-	EXPECT_EQ(rig.Registry->GetRepairs()->ApplyFix(restore[0].Action).Applied, 1u);
+	EXPECT_EQ(rig.Registry->GetRepairs()->ApplyFix(ActionOf(restore[0])).Applied, 1u);
 	EXPECT_EQ(tree.Exists("a.png.meta"), true);
 	EXPECT_EQ(Find(rig.List(), Meta008, P("a.png")), nullptr);
 }
@@ -692,7 +661,7 @@ TEST(ProblemList, AMetaSwapsOldSourceOffersRelinkAndANewGuidButNoVcsRestore)
 	{
 		return std::any_of(fixIts.begin(), fixIts.end(), [&] (const SProblemFixIt& Fix)
 		{
-			return Fix.Kind == EProblemFixKind::Apply && Fix.Label == Label && Fix.Action.Kind == Kind;
+			return Fix.Kind == EProblemFixKind::Apply && Fix.Label == Label && ActionOf(Fix).Kind == Kind;
 		});
 	};
 	EXPECT_TRUE(has("Relink b.png.meta", ELifecycleAction::MoveMeta)) << labels.CStr();
@@ -725,15 +694,18 @@ TEST(ProblemList, EachFixItsLabelSaysWhatItsActionDoes)
 	const std::vector<SProblemFixIt> reGuid = GetProblemFixIts(copy->Problem, rig.Context());
 	ASSERT_FALSE(reGuid.empty()) << Describe(entries).CStr();
 	EXPECT_EQ(reGuid[0].Kind, EProblemFixKind::Apply);
-	EXPECT_EQ(reGuid[0].Action.Kind, ELifecycleAction::ReGuid);
+	EXPECT_EQ(ActionOf(reGuid[0]).Kind, ELifecycleAction::ReGuid);
 	EXPECT_EQ(reGuid[0].Label, "Give the copy a new GUID");
+	SProblemFixContext context = rig.Context();
+	context.Rules = &rig.Registry->GetRules();
+	EXPECT_TRUE(GetSafeFixes({ &*copy, 1u }, context).empty()) << "the project's rules leave a copy to a person";
 	EXPECT_TRUE(reGuid[0].Text.Contains(MakeGuid(GuidA).ToString())) << reGuid[0].Text.CStr();
 
 	const SProblemEntry* broken = Find(entries, Meta004, P("c.png"));
 	ASSERT_NE(broken, nullptr) << Describe(entries).CStr();
 	const std::vector<SProblemFixIt> keep = GetProblemFixIts(broken->Problem, rig.Context());
 	ASSERT_EQ(keep.size(), 2u);
-	EXPECT_EQ(keep[0].Action.Kind, ELifecycleAction::KeepAliasB);
+	EXPECT_EQ(ActionOf(keep[0]).Kind, ELifecycleAction::KeepAliasB);
 	EXPECT_EQ(keep[0].Label, FString::Format("Keep {{{}}}", MakeGuid(GuidB).ToString()));
 	EXPECT_EQ(keep[1].Label, FString::Format("Keep {{{}}}", MakeGuid(GuidC).ToString()));
 	EXPECT_TRUE(keep[0].Text.Contains(MakeGuid(GuidC).ToString())) << "the other as its alias: " << keep[0].Text.CStr();
@@ -1257,3 +1229,787 @@ TEST(ProblemList, AModelMaterialDocumentAtAModelsFormerPathIsNoMig002)
 	const std::vector<SProblemEntry> entries = rig.List();
 	EXPECT_EQ(Find(entries, Mig002, P("Models/Old/Качка_mat1.frt")), nullptr) << Describe(entries).CStr();
 }
+
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+constexpr FStringLiteral kUnknownGuid = "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a";
+
+
+// Git has a command to add a file; a provider without one takes files from here.
+class StagingProvider_T final : public IVcsProvider
+{
+public:
+	virtual bool Detect (const FString& Root) override { return Inner.Detect(Root); }
+	virtual bool IsBusy () const override { return Inner.IsBusy(); }
+	virtual SVcsResult CheckOut (std::span<const FString> Files) override { return Inner.CheckOut(Files); }
+	virtual SVcsResult Add (std::span<const FString> Files) override { return Inner.Add(Files); }
+	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override { return Inner.Move(Moves); }
+	virtual SVcsResult Delete (std::span<const FString> Files) override { return Inner.Delete(Files); }
+
+	virtual SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& Out) override
+	{
+		return Inner.GetCommittedFacts(Files, Out);
+	}
+
+	virtual SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override
+	{
+		return Inner.StatusOf(Files, Out);
+	}
+
+	virtual SVcsResult GetStaged (std::vector<FString>& Out) override { return Inner.GetStaged(Out); }
+	[[nodiscard]] virtual FStringView GetName () const override { return "Depot"; }
+	[[nodiscard]] virtual FString GetRestoreCommand (const FString&) const override { return {}; }
+	[[nodiscard]] virtual FString GetAddCommand (const FString&) const override { return {}; }
+
+	CRecordingVcsProvider Inner;
+};
+
+
+// A project that is open in the editor, as far as its problems need it: a live lifecycle, the source code's uses, the open
+// documents and the commands. A frame is one of the editor's.
+class FixWorld_T final : public IDataDocumentHost
+{
+public:
+	FixWorld_T (const CProblemTree& InTree, IVcsProvider& Provider)
+		: Rig(InTree, Provider, [] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc&) { Lifecycle.bLive = true; })
+		, Uses(std::make_unique<CodeUses_T>(*Rig.Registry, Rig.Pool))
+		, Documents(this)
+	{
+		AssetCommandsDesc_D desc;
+		desc.Registry = Rig.Registry.get();
+		desc.WorkerPool = &Rig.Pool;
+		desc.Repairs = Rig.Registry->GetRepairs();
+		desc.Documents = &Documents;
+		desc.CodeUses = Uses.get();
+		desc.Selection = &Selection;
+		desc.OpenFile = [] (const std::filesystem::path&) { return false; };
+		Commands = std::make_unique<AssetCommands_T>(desc);
+	}
+
+	virtual ~FixWorld_T () override
+	{
+		Commands.reset();
+		Uses.reset();
+	}
+
+	virtual const CMountTable* GetMounts () override { return &Rig.Registry->GetMounts(); }
+
+	virtual SDocumentWriteAccess GetWriteAccess (FStringView) override
+	{
+		CAssetRepairs& repairs = *Rig.Registry->GetRepairs();
+		return repairs.IsWorking()
+			? SDocumentWriteAccess { nullptr, {}, true }
+			: SDocumentWriteAccess { repairs.GetWriterOf(ProjectMountId), {} };
+	}
+
+	void Frame ()
+	{
+		(void)Rig.Pool.PumpCompletions();
+		Rig.Registry->Pump();
+		Uses->Pump();
+		Commands->Pump();
+		(void)Documents.ApplyPending();
+		Fixes.Update(*Commands, ListUnfinishedOperations(*Rig.Registry->GetRepairs()), GetLifecycleNowMs());
+	}
+
+	// Frames until bDone says so; false: it never did.
+	[[nodiscard]] bool Run (const std::function<bool()>& bDone)
+	{
+		const uint64 end = GetLifecycleNowMs() + 15000u;
+		while (!bDone())
+		{
+			if (GetLifecycleNowMs() > end)
+			{
+				return false;
+			}
+			Frame();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		return true;
+	}
+
+	// The project as its files are now, and what is wrong with it.
+	void List ()
+	{
+		Rig.Scan();
+		const uint64 madeMs = GetLifecycleNowMs();
+		Entries =
+			ListAssetProblems(*Rig.Registry->Acquire(), MakeProblemListOptions(*Rig.Registry, Uses.get(), nullptr));
+		Fixes.TakeList(Entries, madeMs);
+	}
+
+	[[nodiscard]] SProblemFixContext Context () const
+	{
+		return {
+			&Rig.Registry->GetMounts(), Rig.Registry->GetRepairs(), &Rig.Registry->Live(), Uses.get(),
+			&Rig.Registry->GetRules()
+		};
+	}
+
+	// The fix-it with that button; one without a label: there is none.
+	[[nodiscard]] SProblemFixIt FindFix (const SProblemEntry& Entry, FStringView Label) const
+	{
+		for (SProblemFixIt& fix : GetProblemFixIts(Entry, Context()))
+		{
+			if (fix.Label == Label)
+			{
+				return std::move(fix);
+			}
+		}
+		return {};
+	}
+
+	// Presses it, and lets what it began end.
+	void Press (const SProblemEntry& Entry, const SProblemFixIt& Fix)
+	{
+		const SProblemEntry* const entry = &Entry;
+		Fixes.Start(Fix, { &entry, 1u }, *Commands, &Documents);
+		ASSERT_TRUE(Run([this]
+		{
+			return std::none_of(Fixes.GetAll().begin(), Fixes.GetAll().end(), [] (const ProblemFix_D& Started)
+			{
+				return Started.State == ProblemFixState_E::Fixing && Started.DoneMs == 0u;
+			});
+		}));
+	}
+
+	CRig Rig;
+	std::unique_ptr<CodeUses_T> Uses;
+	CDocumentSet Documents;
+	AssetSelection_T Selection;
+	std::unique_ptr<AssetCommands_T> Commands;
+	ProblemFixes_T Fixes;
+	std::vector<SProblemEntry> Entries;
+};
+
+
+FString MaterialText (FStringView Reference)
+{
+	return FString::Format("$type: frt.Material\n$version: 4\nalbedo:\n  texture: {}\n", Reference);
+}
+
+FString DescribeFixes (std::span<const SProblemFixIt> FixIts)
+{
+	FString text;
+	for (const SProblemFixIt& fix : FixIts)
+	{
+		text.AppendFormat(
+			"[{}] {}{}{}\n", fix.Label, fix.Command.Items.empty() && fix.Command.Repairs.empty() ? "" : "a command of ",
+			enum_::ToString(fix.Command.Kind), fix.Disabled.IsEmpty() ? "" : " (not here)");
+	}
+	return text;
+}
+
+
+// What this build runs. A kind leaves the list with the piece of code that does it, and its case below then asks for more.
+constexpr AssetCommandKind_E kNotBuilt[] = {
+	AssetCommandKind_E::Move,
+	AssetCommandKind_E::ReplaceReferences,
+	AssetCommandKind_E::RefreshReferences,
+	AssetCommandKind_E::PruneAliases,
+	AssetCommandKind_E::ConfirmRename,
+	AssetCommandKind_E::Repair,
+	AssetCommandKind_E::RetryOperation,
+	AssetCommandKind_E::AbandonOperation,
+	AssetCommandKind_E::PinCodeUse,
+	AssetCommandKind_E::RetryBuild,
+	AssetCommandKind_E::CheckOut
+};
+
+[[nodiscard]] bool IsBuilt (AssetCommandKind_E Kind)
+{
+	return std::find(std::begin(kNotBuilt), std::end(kNotBuilt), Kind) == std::end(kNotBuilt);
+}
+
+
+// A project in which much is wrong, each thing once.
+class BrokenProject_T
+{
+public:
+	BrokenProject_T ()
+		: Tree("Зламане")
+		, Types({ test::TypeDescOf<problemtest::Loot_D>(), test::TypeDescOf<problemtest::Chest_D>() })
+	{
+		Tree.WriteProjectRules(
+			"FormatVersion: 1\nSafety:\n  AutoRepairMetas: false\nRules:\n"
+			"  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: ProblemTest.Loot } }\n");
+		Tree.WritePng("Textures/Камінь.png");
+		Tree.WriteMeta("Textures/Камінь.png", MetaText(GuidA));
+		Tree.WritePng("Textures/Нове/Іржа.png", 5u);
+		Tree.WriteMeta("Textures/Нове/Іржа.png", MetaText(GuidB));
+		Tree.WriteProjectContent("Data/Здобич.csv", "Name,Gold\nBow,9\n");
+		Tree.WriteMeta("Data/Здобич.csv", MetaText(GuidC));
+	}
+
+	void WriteAsset (FStringView Relative, FStringView Text, FStringView MoreMeta = {})
+	{
+		SGuid guid = MakeGuid(GuidD);
+		guid.Bytes[0] = ++Written;
+		Tree.WriteProjectContent(Relative, Text);
+		Tree.WriteMeta(Relative, MetaText(guid.ToString()) + MoreMeta);
+	}
+
+	CProblemTree Tree;
+	test::CScopedTestTypes Types;
+	StagingProvider_T Vcs;
+
+private:
+	uint8 Written = 0u;
+};
+}
+
+
+// Every fix-it is a command of the runner. Submitted, it takes its problem out of the next list, or it is refused, writes
+// nothing, and the reason stands beside the problem.
+TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheReason)
+{
+	BrokenProject_T project;
+	CProblemTree& tree = project.Tree;
+	const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid);
+	project.WriteAsset("Materials/Іржавий.frt", MaterialText(lost));
+	project.WriteAsset("Materials/Порожній.frt", MaterialText(lost));
+	project.WriteAsset(
+		"Materials/Варіант.frt",
+		MaterialText(
+			FString::Format("{{ $asset: {}, sub: \"variant:Старий\", path: /Project/Textures/Камінь.png }}", GuidA)));
+	project.WriteAsset("Materials/Переїзд.frt", MaterialText("/project/TEXTURES/камінь.png"));
+	project.WriteAsset(
+		"Data/Скриня.frt",
+		FString::Format(
+			"$type: ProblemTest.Chest\nLoot: {{ $asset: {}, row: Axe, path: /Project/Data/Здобич.csv }}\nСтаре: 3\n",
+			GuidC),
+		"FormerNames:\n  - Скринька\n");
+	// Its image is in a file of its own, so the model's entry for it is not built.
+	tree.WriteProjectContent(
+		"Models/Корабель.gltf",
+		"{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"hull.png\",\"name\":\"hull\"}],"
+		"\"textures\":[{\"source\":0}],"
+		"\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}]}");
+	tree.WriteMeta("Models/Корабель.gltf", MetaText("33d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	tree.WritePng("Models/hull.png", 9u);
+	tree.WriteMeta("Models/hull.png", MetaText("44d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	project.WriteAsset(
+		"Materials/Корпус.frt",
+		MaterialText(
+			"{ $asset: 33d1a2b3c4d5e6f708192a3b4c5d6e7f, sub: \"image:hull\", path: /Project/Models/Корабель.gltf }"));
+	tree.WritePng("Textures/Без.png", 6u);
+	// Two names to Windows, one to a drive that folds the Kelvin sign with the letter.
+	const FString kelvin = "Textures/\u212A-схід.png";
+	tree.WritePng(kelvin, 7u);
+	tree.WriteMeta(kelvin, MetaText("11d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	tree.WritePng("Textures/k-схід.png", 8u);
+	tree.WriteMeta("Textures/k-схід.png", MetaText("22d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	ASSERT_NE(tree.Read(kelvin), tree.Read("Textures/k-схід.png")) << "this drive takes the two names for one";
+	ASSERT_TRUE(test::discovery::WriteVerbatimFile(tree.Abs("Textures/aux.png")));
+	test::rules::WriteFile(
+		tree.Tree.ProjectDir() / "Source" / "Game.cpp", "auto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
+	project.Vcs.Inner.SetStatus(tree.Vcs("Materials/Варіант.frt"), SVcsStatus { EVcsState::Clean, {} });   // its meta is not tracked
+
+	FixWorld_T world(tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	ASSERT_TRUE(world.Run([&]
+	{
+		return world.Uses->GetSnapshot() != nullptr && !world.Rig.Registry->GetRepairs()->IsWorking();
+	}));
+
+
+	struct Case_D
+	{
+		uint32 Code;
+		FString Asset;
+		FString Label;
+		AssetCommandKind_E Kind;
+		EProblemFixKind Fix = EProblemFixKind::Apply;
+	};
+
+
+	const Case_D cases[] = {
+		{ kRef001, P("Materials/Іржавий.frt"), "Use Іржа.png", AssetCommandKind_E::Edit },
+		{ kRef001, P("Materials/Порожній.frt"), "Clear", AssetCommandKind_E::Edit },
+		{ kRef005, P("Materials/Корпус.frt"), "Use the file", AssetCommandKind_E::Edit },
+		{ Type003, P("Data/Скриня.frt"), "Drop the field", AssetCommandKind_E::Edit },
+		{
+			kRef005, P("Materials/Варіант.frt"), "Confirm rename...", AssetCommandKind_E::ConfirmRename,
+			EProblemFixKind::Ask
+		},
+		{ Ref002, P("Data/Скриня.frt"), "Confirm rename...", AssetCommandKind_E::ConfirmRename, EProblemFixKind::Ask },
+		{ Ref006, P("Materials/Переїзд.frt"), "Refresh its references", AssetCommandKind_E::RefreshReferences },
+		{ Name003, P("Data/Скриня.frt"), "Drop Скринька", AssetCommandKind_E::PruneAliases },
+		{ Path001, P(kelvin), "Rename to \u212A-схід_2.png", AssetCommandKind_E::Move, EProblemFixKind::Ask },
+		{ Path002, P("Textures/aux.png"), "Rename to aux_.png", AssetCommandKind_E::Move, EProblemFixKind::Ask },
+		{ kRef010, "/Project", "Write its GUID", AssetCommandKind_E::PinCodeUse },
+		{ Vcs003, P("Materials/Варіант.frt"), "Check out", AssetCommandKind_E::CheckOut },
+		{ Meta001, P("Textures/Без.png"), "Create its meta", AssetCommandKind_E::Repair },
+	};
+	for (const Case_D& wanted : cases)
+	{
+		SCOPED_TRACE(FString::Format("{} {} {}", FormatDiagnosticCode(wanted.Code), wanted.Asset, wanted.Label).CStr());
+		// The lifecycle proposes a meta only for a file that rests.
+		ASSERT_TRUE(world.Run([&]
+		{
+			world.List();
+			return Find(world.Entries, wanted.Code, wanted.Asset) != nullptr;
+		})) << Describe(world.Entries).CStr();
+		const SProblemEntry entry = *Find(world.Entries, wanted.Code, wanted.Asset);
+		const SProblemFixIt fix = world.FindFix(entry, wanted.Label);
+		ASSERT_EQ(fix.Label, wanted.Label) << DescribeFixes(GetProblemFixIts(entry, world.Context())).CStr();
+		EXPECT_EQ(fix.Kind, wanted.Fix);
+		EXPECT_EQ(fix.Disabled, "");
+		ASSERT_EQ(fix.Command.Kind, wanted.Kind);
+		world.Press(entry, fix);
+		world.List();
+		const ProblemFix_D* const left = world.Fixes.Find(entry.Problem);
+		// A field that is not in the type any more is no field of the document either, which refuses the reset of it.
+		if (IsBuilt(wanted.Kind) && wanted.Code != Type003)
+		{
+			EXPECT_EQ(Find(world.Entries, wanted.Code, wanted.Asset), nullptr) << Describe(world.Entries).CStr();
+			EXPECT_EQ(left, nullptr) << left->Text.CStr();
+			continue;
+		}
+		EXPECT_NE(Find(world.Entries, wanted.Code, wanted.Asset), nullptr) << "it was not repaired";
+		ASSERT_NE(left, nullptr);
+		EXPECT_EQ(left->State, ProblemFixState_E::Refused);
+		EXPECT_TRUE(left->Text.Contains(wanted.Code == Type003 ? "names no field" : "not built yet"))
+			<< left->Text.CStr();
+	}
+	EXPECT_TRUE(tree.Read("Materials/Іржавий.frt").Contains(GuidB)) << tree.Read("Materials/Іржавий.frt").CStr();
+	EXPECT_FALSE(tree.Read("Materials/Порожній.frt").Contains("$asset")) << tree.Read("Materials/Порожній.frt").CStr();
+	EXPECT_TRUE(tree.Read("Materials/Корпус.frt").Contains("44d1a2b3c4d5e6f708192a3b4c5d6e7f"))
+		<< tree.Read("Materials/Корпус.frt").CStr();
+}
+
+// An operation that did not end stands in the list until it is run on or given up: no other one of its root runs before.
+TEST(ProblemList, AnOperationThatDidNotEndIsOneEntryWithRetryAndAbandon)
+{
+	for (const FStringView label : { FStringView("Retry"), FStringView("Abandon") })
+	{
+		SCOPED_TRACE(FString(label).CStr());
+		BrokenProject_T project;
+		FixWorld_T world(project.Tree, project.Vcs);
+		ASSERT_TRUE(world.Rig.bOpened);
+		CAssetRepairs& repairs = *world.Rig.Registry->GetRepairs();
+		ASSERT_TRUE(world.Run([&] { return !repairs.IsWorking(); }));
+		EXPECT_TRUE(ListUnfinishedOperations(repairs).empty());
+
+		const auto moveStep = [&] (FStringView From, FStringView To)
+		{
+			SAssetOpStep step;
+			step.Kind = EAssetOpStep::Move;
+			step.Path = P(From);
+			step.ToPath = P(To);
+			step.Hash = hash::HashContent(project.Tree.Read(From).AsBytes());
+			return step;
+		};
+		AssetOpRequest_D move;
+		move.Mount = ProjectMountId;
+		move.Make = [&] (const CAssetWriter&, const CRegistryView&, SAssetOp& Out, std::vector<SDiagnostic>&)
+		{
+			Out.Id = SGuid::NewRandom();
+			Out.Verb = "move";
+			Out.Steps = {
+				moveStep("Textures/Камінь.png", "Textures/Скеля.png"),
+				moveStep("Textures/Камінь.png.meta", "Textures/Скеля.png.meta")
+			};
+			return true;
+		};
+		std::optional<AssetOpState_E> ended;
+		move.OnDone = [&] (const AssetOpOutcome_D& Outcome) { ended = Outcome.State; };
+		repairs.GetWriter()->SetStopAfterStepForTest(1u);
+		(void)repairs.SubmitOp(std::move(move));
+		ASSERT_TRUE(world.Run([&] { return ended.has_value(); }));
+		ASSERT_EQ(*ended, AssetOpState_E::Unfinished);
+
+		const std::vector<SProblemEntry> lines = ListUnfinishedOperations(repairs);
+		ASSERT_EQ(lines.size(), 1u);
+		EXPECT_EQ(lines[0].Origin, ProblemOrigin_E::Operation);
+		EXPECT_EQ(lines[0].Asset, "/Project");
+		EXPECT_EQ(lines[0].Problem.Severity, ESeverity::Error);
+		EXPECT_TRUE(lines[0].Problem.Message.Contains("'move'")) << lines[0].Problem.Message.CStr();
+		const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(lines[0], world.Context());
+		ASSERT_EQ(fixIts.size(), 2u) << DescribeFixes(fixIts).CStr();
+		EXPECT_EQ(fixIts[0].Label, "Retry");
+		EXPECT_EQ(fixIts[0].Command.Kind, AssetCommandKind_E::RetryOperation);
+		EXPECT_EQ(fixIts[1].Label, "Abandon");
+		EXPECT_EQ(fixIts[1].Command.Kind, AssetCommandKind_E::AbandonOperation);
+		const SProblemFixIt fix = world.FindFix(lines[0], label);
+		ASSERT_EQ(fix.Command.Items.size(), 1u);
+		EXPECT_EQ(fix.Command.Items[0].From, "/Project");
+		world.Press(lines[0], fix);
+		if (IsBuilt(fix.Command.Kind))
+		{
+			ASSERT_TRUE(world.Run([&] { return world.Fixes.Find(lines[0].Problem) == nullptr; }));
+			EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+			continue;
+		}
+		EXPECT_EQ(repairs.GetUnfinishedOps().size(), 1u);
+		const ProblemFix_D* const left = world.Fixes.Find(lines[0].Problem);
+		ASSERT_NE(left, nullptr);
+		EXPECT_EQ(left->State, ProblemFixState_E::Refused);
+		EXPECT_TRUE(left->Text.Contains("not built yet")) << left->Text.CStr();
+	}
+}
+
+// What the commands say, beyond their kind: whom they are about, as the runner's plans read it.
+TEST(ProblemList, AFixItsCommandNamesWhatItsProblemIsAbout)
+{
+	BrokenProject_T project;
+	CProblemTree& tree = project.Tree;
+	project.WriteAsset("Data/Інша.frt", "$type: ProblemTest.Chest\n");
+	project.WriteAsset(
+		"Data/Скриня.frt",
+		FString::Format(
+			"$type: ProblemTest.Chest\nLoot: {{ $asset: {0}, row: Axe, path: /Project/Data/Здобич.csv }}\n"
+			"Next: {{ $asset: {1}, path: /Project/Data/Стара.frt }}\nPair: {{ $asset: {1}, path: /Project/Data/Стара.frt }}\n"
+			"OldSize: 3\nSize: 4\n",
+			GuidC, kUnknownGuid));
+	test::rules::WriteFile(
+		tree.Tree.ProjectDir() / "Source" / "Game.cpp", "\nauto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
+	FixWorld_T world(tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	ASSERT_TRUE(world.Run([&] { return world.Uses->GetSnapshot() != nullptr; }));
+	world.List();
+	const CRegistryView& view = world.Rig.Registry->Live();
+	const SAssetId chest = [&]
+	{
+		SAssetData data;
+		(void)view.GetRecord(view.FindByPath(P("Data/Скриня.frt")).value_or(SRecordId {}), data);
+		return data.Id;
+	}();
+
+	const SProblemEntry* const row = Find(world.Entries, Ref002, P("Data/Скриня.frt"));
+	ASSERT_NE(row, nullptr) << Describe(world.Entries).CStr();
+	EXPECT_EQ(row->Reference.File, P("Data/Здобич.csv"));
+	EXPECT_EQ(row->Reference.Label, "Axe");
+	const SProblemFixIt rename = world.FindFix(*row, "Confirm rename...");
+	ASSERT_EQ(rename.Command.Items.size(), 1u);
+	EXPECT_EQ(rename.Command.Items[0].Asset, (SAssetId { MakeGuid(GuidC), 0u }))
+		<< "the table, whose meta takes the answer";
+
+	for (const SProblemEntry& entry : world.Entries)
+	{
+		if (entry.Problem.Code != kRef001)
+		{
+			continue;
+		}
+		const SProblemFixIt clear = world.FindFix(entry, "Clear");
+		EXPECT_EQ(clear.Command.Target, chest);
+		EXPECT_EQ(clear.Command.Edit.FieldPath, entry.Problem.FieldPath);
+		EXPECT_EQ(clear.Disabled.IsEmpty(), entry.Problem.FieldPath == "Next") << "Pair has to name something";
+	}
+
+	// A reset of a former name is one of the field that has the value now.
+	const SProblemEntry* const former = Find(world.Entries, Type003, P("Data/Скриня.frt"));
+	ASSERT_NE(former, nullptr) << Describe(world.Entries).CStr();
+	EXPECT_EQ(former->Field, "OldSize");
+	const std::vector<SProblemFixIt> ofFormer = GetProblemFixIts(*former, world.Context());
+	EXPECT_TRUE(ofFormer.empty()) << DescribeFixes(ofFormer).CStr();
+
+	const SProblemEntry* const code = Find(world.Entries, kRef010, "/Project");
+	ASSERT_NE(code, nullptr) << Describe(world.Entries).CStr();
+	const SProblemFixIt pin = world.FindFix(*code, "Write its GUID");
+	ASSERT_EQ(pin.Command.Items.size(), 1u);
+	EXPECT_EQ(pin.Command.Items[0].Asset, (SAssetId { MakeGuid(GuidA), 0u }));
+	EXPECT_TRUE(pin.Command.Items[0].From.EndsWith("/Source/Game.cpp:2:10")) << pin.Command.Items[0].From.CStr();
+}
+
+// The label of a sub-asset is in the document alone: the registry knows only the id that was made of it.
+TEST(ProblemList, AMissingSubAssetIsNamedAsTheDocumentNamesIt)
+{
+	BrokenProject_T project;
+	project.WriteAsset(
+		"Materials/Варіант.frt",
+		MaterialText(
+			FString::Format("{{ $asset: {}, sub: \"variant:Старий\", path: /Project/Textures/Камінь.png }}", GuidA)));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry* const missing = Find(world.Entries, kRef005, P("Materials/Варіант.frt"));
+	ASSERT_NE(missing, nullptr) << Describe(world.Entries).CStr();
+	EXPECT_EQ(missing->Reference.Label, "variant:Старий");
+	EXPECT_EQ(missing->Reference.File, P("Textures/Камінь.png"));
+	EXPECT_TRUE(GetProblemText(*missing).Contains("variant:Старий")) << GetProblemText(*missing).CStr();
+}
+
+// A document with changes of the user's is not saved behind their back: the fix is in it, and the line says so.
+TEST(ProblemList, AFixInADocumentWithUnsavedChangesWaitsForItsSave)
+{
+	BrokenProject_T project;
+	const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid);
+	project.WriteAsset("Materials/Іржавий.frt", MaterialText(lost));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry* const found = Find(world.Entries, kRef001, P("Materials/Іржавий.frt"));
+	ASSERT_NE(found, nullptr) << Describe(world.Entries).CStr();
+	const SProblemEntry entry = *found;
+
+	SAssetCommand roughness;
+	roughness.Kind = AssetCommandKind_E::Edit;
+	roughness.Target = entry.Id;
+	roughness.Edit.FieldPath = "roughness";
+	ASSERT_TRUE(reflect::ParseYaml("0.25", roughness.Edit.Value));
+	SDiagnostic problem;
+	ASSERT_NE(world.Documents.Open(entry.Id, entry.Asset, &problem), nullptr) << problem.Message.CStr();
+	const uint64 edit = world.Commands->Submit(std::move(roughness));
+	ASSERT_TRUE(world.Run([&] { return world.Commands->GetOutcome(edit).State == AssetCommandState_E::Applied; }));
+
+	const FString before = project.Tree.Read("Materials/Іржавий.frt");
+	world.Press(entry, world.FindFix(entry, "Use Іржа.png"));
+	world.List();
+	EXPECT_EQ(project.Tree.Read("Materials/Іржавий.frt"), before) << "nobody asked to save the roughness";
+	const ProblemFix_D* const waiting = world.Fixes.Find(entry.Problem);
+	ASSERT_NE(waiting, nullptr);
+	EXPECT_EQ(waiting->State, ProblemFixState_E::Unsaved) << waiting->Text.CStr();
+	EXPECT_TRUE(waiting->Text.Contains("saved")) << waiting->Text.CStr();
+
+	SAssetCommand save;
+	save.Kind = AssetCommandKind_E::Save;
+	const uint64 saved = world.Commands->Submit(std::move(save));
+	ASSERT_TRUE(world.Run([&] { return world.Commands->GetOutcome(saved).State == AssetCommandState_E::Applied; }));
+	world.List();
+	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << "the problem went with the save";
+}
+
+// Only a list that was made after the command ended says what it did.
+TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNothing)
+{
+	BrokenProject_T project;
+	const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid);
+	project.WriteAsset("Materials/Іржавий.frt", MaterialText(lost));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry* const found = Find(world.Entries, kRef001, P("Materials/Іржавий.frt"));
+	ASSERT_NE(found, nullptr) << Describe(world.Entries).CStr();
+	const SProblemEntry entry = *found;
+	const SProblemEntry* const pressed = &entry;
+	world.Fixes.Start(world.FindFix(entry, "Clear"), { &pressed, 1u }, *world.Commands, &world.Documents);
+	ASSERT_NE(world.Fixes.Find(entry.Problem), nullptr);
+	EXPECT_EQ(world.Fixes.Find(entry.Problem)->State, ProblemFixState_E::Fixing);
+	EXPECT_FALSE(world.Fixes.IsAwaitingList()) << "its command did not even begin";
+	world.Fixes.TakeList({}, GetLifecycleNowMs());
+	ASSERT_NE(world.Fixes.Find(entry.Problem), nullptr)
+		<< "a list without it, while the command waits, is not its doing";
+
+	ASSERT_TRUE(world.Run([&] { return world.Fixes.IsAwaitingList(); }));
+	const uint64 done = world.Fixes.Find(entry.Problem)->DoneMs;
+	world.Fixes.TakeList({}, done - 1u);
+	ASSERT_NE(world.Fixes.Find(entry.Problem), nullptr) << "that list was made before";
+	const std::vector<SProblemEntry> still { entry };
+	world.Fixes.TakeList(still, done + 1u);
+	EXPECT_EQ(world.Fixes.Find(entry.Problem)->State, ProblemFixState_E::Fixing);
+	world.Fixes.TakeList(still, done + kFixOutcomeTimeoutMs);
+	EXPECT_EQ(world.Fixes.Find(entry.Problem)->State, ProblemFixState_E::NoChange);
+	EXPECT_FALSE(world.Fixes.Find(entry.Problem)->Text.IsEmpty());
+	EXPECT_FALSE(world.Fixes.IsAwaitingList());
+	world.Fixes.TakeList({}, done + kFixOutcomeTimeoutMs + 1u);
+	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << "it went after all";
+}
+
+// "Fix all safe" is `validate --fix`, action for action.
+TEST(ProblemList, FixAllSafeIsWhatValidateFixWouldDo)
+{
+	CProblemTree tree("Безпечне");
+	tree.WriteProjectRules("FormatVersion: 1\nSafety:\n  AutoRepairMetas: false\n");
+	tree.WritePng("Без.png");
+	tree.WritePng("Іще без.png", 5u);
+	tree.WriteMeta("Нема.png", MetaText(GuidB));   // an orphan: a relink is a person's to decide
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	rig.Settle(1600u);
+	rig.Settle(1600u);
+	SProblemFixContext context = rig.Context();
+	context.Rules = &rig.Registry->GetRules();
+	const std::vector<SProblemEntry> entries = rig.List();
+	std::vector<SLifecycleAction> safe = GetSafeFixes(entries, context);
+	SRepairOptions options;
+	options.Kinds.assign(std::begin(SafeFixKinds), std::end(SafeFixKinds));
+	options.bDryRun = true;
+	const SRepairReport verb = rig.Registry->GetRepairs()->RunNow(options);
+	const auto describe = [] (std::span<const SLifecycleAction> Actions)
+	{
+		std::vector<FString> lines;
+		for (const SLifecycleAction& action : Actions)
+		{
+			lines.push_back(FString::Format("{} {}", enum_::ToString(action.Kind), action.Path));
+		}
+		std::sort(lines.begin(), lines.end());
+		return lines;
+	};
+	EXPECT_EQ(describe(safe), describe(verb.Planned)) << Describe(entries).CStr();
+	EXPECT_EQ(safe.size(), 2u);
+}
+
+// What the build, the last cook and the journal say stands beside validate's list, never in it.
+TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
+{
+	CProblemTree tree("Поруч");
+	tree.StopAutoRepairs();
+	tree.WritePng("Textures/а.png");
+	tree.WriteMeta("Textures/а.png", MetaText(GuidA));
+	tree.WritePng("Textures/б.png", 5u);
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	rig.Settle(1600u);
+	const CRegistryView& view = rig.Registry->Live();
+	const std::vector<SProblemEntry> entries = rig.List();
+	const SProblemEntry* const known = Find(entries, Meta001, P("Textures/б.png"));
+	ASSERT_NE(known, nullptr) << Describe(entries).CStr();
+
+	std::vector<SDiagnostic> failed(2u, known->Problem);
+	failed[1].Subject = P("Textures/а.png");
+	failed[1].Severity = ESeverity::Error;
+	failed[1].Code = Build001;
+	failed[1].Message = "не збирається";
+	const std::vector<SProblemEntry> build = ListBuildProblems(view, failed, entries);
+	ASSERT_EQ(build.size(), 1u) << "what validate lists already is not told twice";
+	EXPECT_EQ(build[0].Asset, P("Textures/а.png"));
+	EXPECT_EQ(build[0].Origin, ProblemOrigin_E::Build);
+	EXPECT_EQ(build[0].Id, (SAssetId { MakeGuid(GuidA), 0u }));
+	const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(build[0], rig.Context());
+	ASSERT_EQ(fixIts.size(), 1u) << DescribeFixes(fixIts).CStr();
+	EXPECT_EQ(fixIts[0].Command.Kind, AssetCommandKind_E::RetryBuild);
+	EXPECT_EQ(fixIts[0].Command.Items.front().Asset, build[0].Id);
+	EXPECT_TRUE(ListBuildProblems(view, {}, entries).empty());
+
+	const std::filesystem::path local = tree.Tree.ProjectDir() / "Local";
+	EXPECT_EQ(ReadLastCook(view, local).Time, 0) << "nothing was cooked here";
+	SCookReport report;
+	report.Target = "Win64-D3D12";
+	report.CookId = "0123456789abcdef0123456789abcdef01234567";
+	report.Excluded = {
+		{ P("Textures/а.png"), "frt.Texture", "Cook: Never (Config/Assets.yml:7)" },
+		{ P("Textures/Давно нема.png"), "frt.Texture", "Cook: Never (Config/Assets.yml:7)" }
+	};
+	test::rules::WriteFile(
+		local / "Cooked" / "Win64-D3D12" / "Metadata" / CookReportFileName.View().ToPath(), WriteCookReport(report));
+	const LastCook_D cook = ReadLastCook(view, local);
+	EXPECT_EQ(cook.Target, "Win64-D3D12");
+	const int64 now = static_cast<int64>(std::time(nullptr));
+	EXPECT_TRUE(cook.Time > now - 600 && cook.Time <= now + 5) << cook.Time << " at " << now;
+	ASSERT_EQ(cook.Entries.size(), 1u) << "what is gone is no problem any more";
+	EXPECT_EQ(cook.Entries[0].Origin, ProblemOrigin_E::Cook);
+	EXPECT_EQ(cook.Entries[0].Problem.Severity, ESeverity::Info);
+	EXPECT_TRUE(cook.Entries[0].Cause.Contains("Cook: Never")) << cook.Entries[0].Cause.CStr();
+	EXPECT_TRUE(GetProblemFixIts(cook.Entries[0], rig.Context()).empty());
+
+	// The groups count on from the list into the lines.
+	std::vector<SProblemEntry> lines = build;
+	lines.push_back(cook.Entries[0]);
+	SProblemFilter filter;
+	filter.Text = "НЕ ЗБИРАЄТЬСЯ";
+	const std::vector<SProblemGroup> groups = GroupProblems(entries, filter, lines);
+	ASSERT_EQ(groups.size(), 1u);
+	EXPECT_EQ(groups[0].Entries, (std::vector<uint32> { static_cast<uint32>(entries.size()) }));
+	filter = {};
+	filter.bErrors = false;
+	const SValidationCounts counts = CountProblems(entries, filter, lines);
+	const SValidationCounts alone = CountProblems(entries, filter);
+	EXPECT_EQ(counts.Errors, alone.Errors + 1u) << "a severity that is not shown is counted all the same";
+	EXPECT_EQ(counts.Infos, alone.Infos + 1u);
+}
+
+// 137 files that wait for one program are one line to repair.
+TEST(ProblemList, FilesThatWaitForOneToolAreOneGroupWithOneButton)
+{
+	CProblemTree tree("Інструмент");
+	for (uint32 i = 0u; i < 137u; ++i)
+	{
+		const FString path = FString::Format("Models/m{:03}.blend", i);
+		tree.WriteProjectContent(path, FString::Format("BLENDER {}", i));
+		SGuid guid = MakeGuid(GuidD);
+		guid.Bytes[0] = static_cast<uint8>(i);
+		tree.WriteMeta(path, MetaText(guid.ToString()));
+	}
+	tree.WritePng("Textures/а.png");
+	tree.WriteMeta("Textures/а.png", MetaText(GuidA));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	std::vector<SDiagnostic> problems;
+	for (uint32 i = 0u; i < 137u; ++i)
+	{
+		SDiagnostic& problem = problems.emplace_back();
+		problem.Code = Imp010;
+		problem.Severity = ESeverity::Error;
+		problem.Subject = P(FString::Format("Models/m{:03}.blend", i));
+		problem.Message = "Blender not found";
+	}
+	const std::vector<SProblemEntry> lines = ListBuildProblems(rig.Registry->Live(), problems, {});
+	ASSERT_EQ(lines.size(), 137u);
+	const std::vector<SProblemGroup> groups = GroupProblems({}, {}, lines);
+	ASSERT_EQ(groups.size(), 1u);
+	EXPECT_EQ(groups[0].Cause, "Model.Blender is not available");
+	EXPECT_EQ(groups[0].Entries.size(), 137u);
+	EXPECT_TRUE(groups[0].Asset.IsEmpty());
+	const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(lines[0], rig.Context());
+	const auto locate = std::find_if(
+		fixIts.begin(), fixIts.end(), [] (const SProblemFixIt& Fix) { return Fix.Kind == EProblemFixKind::Locate; });
+	ASSERT_NE(locate, fixIts.end()) << DescribeFixes(fixIts).CStr();
+	EXPECT_EQ(locate->Label, "Set Blender location...");
+	EXPECT_EQ(locate->Tool, "Blender");
+}
+
+// The program is judged before anything is written: one that is too old or no Blender changes nothing.
+TEST(ProblemList, ABlenderThatIsTooOldOrNoneIsRefusedAndTheOldSettingStays)
+{
+	CProblemTree tree("Програма");
+	const std::filesystem::path folder = tree.Tree.ProjectDir() / "Програми";
+	const auto makeBlender = [&] (FStringView Name, platform::SFileVersion Version, bool bExporter)
+	{
+		const std::filesystem::path exe = folder / Name.ToPath() / "blender.exe";
+		test::rules::WriteFile(exe, "MZ");
+		if (bExporter)
+		{
+			test::rules::WriteFile(GetBlenderExporterFile(exe, Version), "bl_info = {}\n");
+		}
+		return exe;
+	};
+	constexpr platform::SFileVersion kOld { 4, 1, 0, 0 };
+	constexpr platform::SFileVersion kNew { 5, 2, 0, 0 };
+	const std::filesystem::path old = makeBlender("Старий", kOld, true);
+	const std::filesystem::path good = makeBlender("Новий", kNew, true);
+	const std::filesystem::path bare = makeBlender("Голий", kNew, false);
+	const std::filesystem::path other = folder / "notepad.exe";
+	test::rules::WriteFile(other, "MZ");
+	const auto versionOf = [&] (const std::filesystem::path& Exe) -> std::optional<platform::SFileVersion>
+	{
+		return FString::FromPath(Exe).Contains("Старий") ? kOld : kNew;
+	};
+	const std::filesystem::path ini = tree.Tree.ProjectDir() / "Local" / "UserSettings.ini";
+	test::rules::WriteFile(ini, "[Tools]\nBlenderExe=C:/Old/blender.exe\n");
+	config::CConfig config;
+	ASSERT_TRUE(config.LoadLayer(config::EConfigLayer::User, ini));
+	SToolSettings settings;
+	settings.BlenderExe = "C:/Old/blender.exe";
+	settings.TimeoutSec = 77u;
+	std::vector<SToolSettings> given;
+	const auto set = [&] (const std::filesystem::path& Exe)
+	{
+		return SetBlenderLocation(
+			Exe, settings, config, [&] (const SToolSettings& Settings) { given.push_back(Settings); }, versionOf);
+	};
+	const std::optional<FString> before = platform::ReadFileText(ini);
+	const FString tooOld = set(old);
+	EXPECT_TRUE(tooOld.Contains("4.1") && tooOld.Contains("4.2")) << tooOld.CStr();
+	EXPECT_FALSE(set(bare).IsEmpty()) << "it has no exporter";
+	EXPECT_FALSE(set(other).IsEmpty());
+	EXPECT_FALSE(set(folder / "ніде" / "blender.exe").IsEmpty());
+	EXPECT_TRUE(given.empty()) << "a refusal reconfigures nothing";
+	EXPECT_EQ(platform::ReadFileText(ini), before);
+	EXPECT_EQ(config.Get("Tools", "BlenderExe", FStringView()), "C:/Old/blender.exe");
+
+	EXPECT_EQ(set(good), "");
+	ASSERT_EQ(given.size(), 1u);
+	EXPECT_EQ(given[0].BlenderExe, FString::FromPath(good, EPathStyle::Generic));
+	EXPECT_EQ(given[0].TimeoutSec, 77u) << "the other settings stay";
+	EXPECT_TRUE(platform::ReadFileText(ini).value_or(FString()).Contains("Новий/blender.exe"));
+}
+#endif

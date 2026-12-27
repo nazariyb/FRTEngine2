@@ -759,14 +759,16 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(dangling[0], context);
 	ASSERT_EQ(fixIts.size(), 1u) << dangling[0].Message.CStr();
 	EXPECT_EQ(fixIts[0].Kind, EProblemFixKind::Apply);
-	EXPECT_EQ(fixIts[0].Action.Kind, ELifecycleAction::PinRow);
-	EXPECT_EQ(fixIts[0].Action.Path, P("Data/Loot.frt"));
-	EXPECT_EQ(fixIts[0].Action.Row, "Rifle556");
-	EXPECT_EQ(fixIts[0].Action.Pin, MakeRowId("Rifle"));
+	ASSERT_EQ(fixIts[0].Command.Repairs.size(), 1u);
+	const SLifecycleAction& action = fixIts[0].Command.Repairs[0];
+	EXPECT_EQ(action.Kind, ELifecycleAction::PinRow);
+	EXPECT_EQ(action.Path, P("Data/Loot.frt"));
+	EXPECT_EQ(action.Row, "Rifle556");
+	EXPECT_EQ(action.Pin, MakeRowId("Rifle"));
 	EXPECT_TRUE(fixIts[0].Disabled.IsEmpty()) << fixIts[0].Disabled.CStr();
 	EXPECT_TRUE(fixIts[0].Label.Contains("Rifle556")) << fixIts[0].Label.CStr();
 
-	const SRepairReport applied = rig.Repairs().ApplyFix(fixIts[0].Action);
+	const SRepairReport applied = rig.Repairs().ApplyFix(action);
 	EXPECT_EQ(applied.Applied, 1u) << Describe(applied.Problems).CStr();
 	const FString pinned = tree.Read("Data/Loot.frt");
 	EXPECT_TRUE(pinned.Contains(FString::Format("$id: ${:016x}", MakeRowId("Rifle")))) << pinned.CStr();

@@ -1,36 +1,56 @@
 #include "AssetProblemsPanel.h"
 
 #include <algorithm>
-#include <system_error>
+#include <ctime>
 
 #include "imgui.h"
 
+#include "EditorCommands.h"
 #include "EditorContext.h"
+#include "EditorDialogs.h"
 #include "EditorPanels.h"
 #include "InspectorPanel.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Browsing/EditorAssetState.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/CodeUses.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Vcs/VcsStatusTable.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Engine.h"
+#include "EnginePaths.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/FileDialog.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 #include "Platform/Timestamp.h"
 #include "UI/Assets/AssetStyle.h"
+#include "UI/Assets/AssetTileWidget.h"
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
+#include "Window.h"
 
 
 namespace frt::editor
 {
 namespace
 {
-[[nodiscard]] const ImVec4& GetSeverityColor (ESeverity Severity) noexcept
+// A cause that more files have starts folded.
+constexpr size_t kMaxOpenCauseFiles = 20u;
+// The one tool whose program can be chosen here.
+constexpr const char* kBlender = "Blender";
+
+[[nodiscard]] const ui::AssetGlyph_D& GetSeverityGlyph (ESeverity Severity) noexcept
 {
-	return Severity == ESeverity::Error ? ui::kErrorColor
-		: Severity == ESeverity::Warning ? ui::kWarningColor
-		: ui::kInfoColor;
+	return Severity == ESeverity::Error ? ui::kErrorGlyph
+		: Severity == ESeverity::Warning ? ui::kWarningGlyph
+		: ui::kInfoGlyph;
 }
 
 // What a problem is about, as a selection names it: its asset by the id. What has no record under exactly its path (a folder,
@@ -59,6 +79,32 @@ namespace
 	return platform::TimestampToSeconds(platform::ReadTimestamp());
 }
 
+[[nodiscard]] FStringView GetLeaf (FStringView Path) noexcept
+{
+	const uint32 slash = Path.FindLast('/');
+	return slash != FStringView::NotFound ? Path.RightChop(slash + 1u) : Path;
+}
+
+[[nodiscard]] std::tm ToLocalTime (int64 Seconds)
+{
+	const std::time_t time = static_cast<std::time_t>(Seconds);
+	std::tm local {};
+	localtime_s(&local, &time);
+	return local;
+}
+
+// "14:02", with the day in front of it on another one.
+[[nodiscard]] FString FormatTime (int64 Seconds)
+{
+	const std::tm then = ToLocalTime(Seconds);
+	const std::tm now = ToLocalTime(static_cast<int64>(std::time(nullptr)));
+	const bool bToday = then.tm_year == now.tm_year && then.tm_yday == now.tm_yday;
+	const FString clock = FString::Format("{:02}:{:02}", then.tm_hour, then.tm_min);
+	return bToday
+		? clock
+		: FString::Format("{:04}-{:02}-{:02} {}", then.tm_year + 1900, then.tm_mon + 1, then.tm_mday, clock);
+}
+
 // "Content/Textures/a.png:12:3", or the subject when the problem names no file.
 [[nodiscard]] FString DescribeWhere (const SDiagnostic& Problem)
 {
@@ -73,20 +119,91 @@ namespace
 	}
 	if (!Problem.FieldPath.IsEmpty())
 	{
-		where += FString::Format(" ({})", Problem.FieldPath);
+		where += FString::Format(" ({})", unicode::ToDisplayText(Problem.FieldPath));
 	}
 	return where;
 }
 
+// The problem is of a text file that no panel shows: source code, a rule file.
+[[nodiscard]] bool IsOfTextFile (const assets::SProblemEntry& Entry) noexcept
+{
+	return !Entry.Id.IsValid() && !Entry.Problem.File.IsEmpty() && (!Entry.bFolder || Entry.Problem.Line > 0u)
+		&& !assets::GetMetaSource(Entry.Problem.File).has_value();
+}
+
+// The entry's line under its group's header.
+[[nodiscard]] FString MakeLineText (const assets::SProblemEntry& Entry)
+{
+	const SDiagnostic& problem = Entry.Problem;
+	const FString text = unicode::ToDisplayText(assets::GetProblemText(Entry));
+	if (!Entry.Cause.IsEmpty())
+	{
+		return unicode::ToDisplayText(Entry.Asset);   // the header says what they have in common
+	}
+	if (IsOfTextFile(Entry))
+	{
+		return FString::Format("{}:{} {}", unicode::ToDisplayText(GetLeaf(problem.File)), problem.Line, text);
+	}
+	const FString field = unicode::ToDisplayText(problem.FieldPath);
+	return field.IsEmpty() || text.StartsWith(field) ? text : FString::Format("{}: {}", field, text);
+}
+
 void Tooltip (FStringView Text)
 {
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip())
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)
+		&& ImGui::BeginTooltip())
 	{
 		ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
 		ui::TextUnformatted(Text);
 		ImGui::PopTextWrapPos();
 		ImGui::EndTooltip();
 	}
+}
+
+void DrawColored (FStringView Text, const ImVec4& Color)
+{
+	ImGui::PushStyleColor(ImGuiCol_Text, Color);
+	ui::TextUnformatted(Text);
+	ImGui::PopStyleColor();
+}
+
+[[nodiscard]] float GetTextWidth (FStringView Text)
+{
+	return ImGui::CalcTextSize(Text.GetData(), Text.GetData() + Text.Len()).x;
+}
+
+// Of a button with that text, and the gap in front of it.
+[[nodiscard]] float GetButtonWidth (FStringView Text)
+{
+	const ImGuiStyle& style = ImGui::GetStyle();
+	return GetTextWidth(Text) + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+}
+
+// On the same line where Width pixels are left on it, else on the next one.
+void ContinueLine (float Width)
+{
+	ImGui::SameLine();
+	if (ImGui::GetContentRegionAvail().x < Width)
+	{
+		ImGui::NewLine();
+	}
+}
+
+[[nodiscard]] FString GetButtonText (const assets::SProblemFixIt& Fix)
+{
+	const bool bNamed = Fix.Kind != assets::EProblemFixKind::Copy || Fix.Label.StartsWith("Copy");
+	return bNamed ? Fix.Label : FString::Format("Copy: {}", Fix.Label);
+}
+
+[[nodiscard]] bool IsOpenAtFirst (const assets::SProblemGroup& Group) noexcept
+{
+	return Group.Cause.IsEmpty() || Group.Entries.size() <= kMaxOpenCauseFiles;
+}
+
+// One name for a group from one list to the next.
+[[nodiscard]] const FString& GetGroupName (const assets::SProblemGroup& Group) noexcept
+{
+	return Group.Cause.IsEmpty() ? Group.Asset : Group.Cause;
 }
 }
 
@@ -99,6 +216,7 @@ CAssetProblemsPanel::~CAssetProblemsPanel ()
 void CAssetProblemsPanel::SetFilter (const assets::SProblemFilter& NewFilter)
 {
 	Filter = NewFilter;
+	bInFolder = false;
 	Rebuild();
 }
 
@@ -132,20 +250,76 @@ void CAssetProblemsPanel::RefreshNow (const EditorContext_H& Context)
 	}
 }
 
+void CAssetProblemsPanel::OpenFile (const EditorContext_H& Context, const SDiagnostic& Problem)
+{
+	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
+	const std::optional<std::filesystem::path> file =
+		registry != nullptr ? assets::GetProblemFilePath(Problem, registry->GetMounts()) : std::nullopt;
+	if (!file.has_value() || platform::IsUnattended())
+	{
+		return;
+	}
+	// A document opens in its program; a file that the shell would run is only shown in the file manager.
+	const platform::EShellOpen result =
+		platform::IsShellRunnable(*file) ? platform::ShowInFileManager(*file) : platform::OpenWithShell(*file);
+	if (result != platform::EShellOpen::Done)
+	{
+		Post(
+			FString::Format(
+				"Cannot open {}: {}", unicode::ToDisplayText(FString::FromPath(*file)),
+				result == platform::EShellOpen::NotFound ? "it does not exist"
+					: result == platform::EShellOpen::NoProgram ? "no program is set to open it"
+					: "the shell refused"),
+			true);
+	}
+}
+
 void CAssetProblemsPanel::GoTo (const EditorContext_H& Context, const assets::SProblemEntry& Entry)
 {
-	// The inspector opens the subject when it is a data asset or a table row (M6), at its next draw.
-	InspectPath(Entry.Problem.Subject.IsEmpty() ? Entry.Asset.View() : Entry.Problem.Subject.View());
-	if (Context.View != nullptr)
+	if (IsOfTextFile(Entry) && !platform::IsUnattended())
 	{
-		Context.Panels.ShowInBrowser(MakeSelectionEntry(*Context.View, Entry));
+		OpenFile(Context, Entry.Problem);
+		return;
+	}
+	if (Context.View == nullptr)
+	{
+		return;
+	}
+	Context.Panels.ShowInBrowser(MakeSelectionEntry(*Context.View, Entry));
+	if (Entry.Source.IsValid())
+	{
+		assets::SelectionEntry_D field;
+		field.Asset = Entry.Source;
+		field.Path = Entry.Field;
+		Context.Panels.OpenAsset(field);
+	}
+	else
+	{
+		// The inspector opens the subject when it is a data asset or a table row, at its next draw.
+		InspectPath(Entry.Problem.Subject.IsEmpty() ? Entry.Asset.View() : Entry.Problem.Subject.View());
 	}
 }
 
 void CAssetProblemsPanel::Execute (EEditorCommand Command, const EditorContext_H& Context)
 {
-	(void)Command;
-	(void)Context;
+	const bool bCurrent = Current >= 0 && static_cast<size_t>(Current) < Entries.size() + Lines.size();
+	switch (Command)
+	{
+		case EEditorCommand::Open:
+			if (bCurrent)
+			{
+				GoTo(Context, GetLine(static_cast<uint32>(Current)));
+			}
+			break;
+		case EEditorCommand::Copy:
+			if (bCurrent)
+			{
+				CopyLine(GetLine(static_cast<uint32>(Current)));
+			}
+			break;
+		case EEditorCommand::Find: bFocusFilter = true; break;
+		default: break;
+	}
 }
 
 void CAssetProblemsPanel::ShutDown ()
@@ -157,6 +331,31 @@ void CAssetProblemsPanel::ShutDown ()
 		(void)Pool->PumpUntil([this] { return Job->bFinished.load(std::memory_order_acquire); });
 	}
 	Job.reset();
+	BuildProblems.reset();
+}
+
+CAssetProblemsPanel::ListSource_D CAssetProblemsPanel::GetSource (const EditorContext_H& Context)
+{
+	assets::CAssetRegistry& registry = *Context.Engine.GetAssetRegistry();
+	const assets::CAssetRepairs* const repairs = registry.GetRepairs();
+	ListSource_D source;
+	source.Registry = registry.GetRevision();
+	source.Repairs = repairs != nullptr ? repairs->GetStats().Changes : 0u;
+	source.Code = Context.CodeUses != nullptr ? Context.CodeUses->GetRevision() : 0u;
+	source.VersionControl = Context.VcsStatus != nullptr ? Context.VcsStatus->GetRevision() : 0u;
+	source.Tools = assets::CExternalTools::Get().GetGeneration();
+	return source;
+}
+
+assets::SProblemFixContext CAssetProblemsPanel::MakeFixContext (const EditorContext_H& Context) const
+{
+	assets::CAssetRegistry& registry = *Context.Engine.GetAssetRegistry();
+	return { &registry.GetMounts(), registry.GetRepairs(), &registry.Live(), Context.CodeUses, &registry.GetRules() };
+}
+
+const assets::SProblemEntry& CAssetProblemsPanel::GetLine (uint32 Index) const
+{
+	return Index < Entries.size() ? Entries[Index] : Lines[Index - Entries.size()];
 }
 
 bool CAssetProblemsPanel::TakeJob ()
@@ -171,33 +370,143 @@ bool CAssetProblemsPanel::TakeJob ()
 		bRefreshRequested = true;   // dropped by a drain before it ran: once more
 		return false;
 	}
-	Entries = std::move(job->Entries);
-	RanAt = job->Revision;
-	ListChanges = job->Changes;
-	ListMs = job->MadeMs;
-	Milliseconds = job->Milliseconds;
-	FixIts.assign(Entries.size(), std::nullopt);
-	Counts = {};
-	for (const assets::SProblemEntry& entry : Entries)
+	// The line with the focus of the keys keeps it.
+	std::optional<SDiagnostic> current;
+	if (Current >= 0 && static_cast<size_t>(Current) < Entries.size())
 	{
-		++(entry.Problem.Severity == ESeverity::Error ? Counts.Errors
-			: entry.Problem.Severity == ESeverity::Warning ? Counts.Warnings
-			: Counts.Infos);
+		current = std::move(Entries[static_cast<size_t>(Current)].Problem);
 	}
-	Types = assets::GetProblemTypes(Entries);
+	Current = -1;
+	Entries = std::move(job->Entries);
+	if (current.has_value())
+	{
+		const auto again = std::find_if(Entries.begin(), Entries.end(), [&] (const assets::SProblemEntry& Entry)
+		{
+			return Entry.Problem.Code == current->Code && Entry.Problem.Subject == current->Subject
+				&& Entry.Problem.FieldPath == current->FieldPath;
+		});
+		Current = again != Entries.end() ? static_cast<int32>(again - Entries.begin()) : -1;
+	}
+	Source = job->Source;
+	RanAt = job->Source.Registry;
+	Fixes.TakeList(Entries, job->MadeMs);
+	Tools = std::move(job->Tools);
+	CookLines = std::move(job->Cook.Entries);
+	LastCookText = job->Cook.Time != 0 ? FormatTime(job->Cook.Time) : FString();
+	LastCookTarget = std::move(job->Cook.Target);
+	FixIts.assign(Entries.size() + Lines.size(), std::nullopt);
+	bSafeCounted = false;
+	bLinesDirty = true;
+	Types = assets::GetProblemTypes(Entries, Lines);
 	Rebuild();
 	return true;
 }
 
+void CAssetProblemsPanel::UpdateLines (const EditorContext_H& Context)
+{
+	assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
+	if (registry == nullptr || Context.View == nullptr)
+	{
+		return;
+	}
+	const CAssetStage* const stage = Context.Engine.GetAssetStage();
+	const assets::CBuildService* const service = stage != nullptr ? stage->GetBuildService() : nullptr;
+	std::shared_ptr<const std::vector<SDiagnostic>> problems =
+		service != nullptr ? service->GetBuildProblems() : nullptr;
+	std::vector<assets::SProblemEntry> operations;
+	if (const assets::CAssetRepairs* const repairs = registry->GetRepairs())
+	{
+		operations = assets::ListUnfinishedOperations(*repairs);
+	}
+	const bool bSameOperations = std::equal(
+		operations.begin(), operations.end(), Operations.begin(), Operations.end(),
+		[] (const assets::SProblemEntry& A, const assets::SProblemEntry& B)
+	{
+		return A.Problem.Subject == B.Problem.Subject && A.Problem.Message == B.Problem.Message;
+	});
+	if (!bLinesDirty && bSameOperations && problems == BuildProblems)
+	{
+		return;
+	}
+	bLinesDirty = false;
+	BuildProblems = std::move(problems);
+	Operations = std::move(operations);
+	Lines = Operations;
+	if (BuildProblems != nullptr)
+	{
+		std::vector<assets::SProblemEntry> failed = assets::ListBuildProblems(*Context.View, *BuildProblems, Entries);
+		std::move(failed.begin(), failed.end(), std::back_inserter(Lines));
+	}
+	Lines.insert(Lines.end(), CookLines.begin(), CookLines.end());
+	FixIts.resize(Entries.size());   // those of the lines anew
+	FixIts.resize(Entries.size() + Lines.size());
+	if (static_cast<size_t>(std::max(Current, 0)) >= Entries.size())
+	{
+		Current = -1;
+	}
+	Types = assets::GetProblemTypes(Entries, Lines);
+	Rebuild();
+}
+
+void CAssetProblemsPanel::UpdateFixes (const EditorContext_H& Context)
+{
+	if (Context.Commands != nullptr && !Fixes.GetAll().empty())
+	{
+		Fixes.Update(*Context.Commands, Lines, assets::GetLifecycleNowMs());
+	}
+	if (Fixes.GetAll() != ShownFixes)
+	{
+		ShownFixes = Fixes.GetAll();
+		bRowsDirty = true;
+	}
+	assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
+	if (registry != nullptr && registry->GetRepairs() != nullptr)
+	{
+		// The lifecycle's fix-its and providers moved without a revision: what each entry offers is asked again.
+		if (const uint64 changes = registry->GetRepairs()->GetStats().Changes; changes != FixItsChanges)
+		{
+			FixItsChanges = changes;
+			FixIts.assign(Entries.size() + Lines.size(), std::nullopt);
+			bSafeCounted = false;
+		}
+	}
+}
+
 void CAssetProblemsPanel::Rebuild ()
 {
-	Groups = assets::GroupProblems(Entries, Filter);
+	Groups = assets::GroupProblems(Entries, Filter, Lines);
+	Counts = assets::CountProblems(Entries, Filter, Lines);
 	bRowsDirty = true;
+}
+
+void CAssetProblemsPanel::RebuildRows ()
+{
+	bRowsDirty = false;
+	Rows.clear();
+	for (uint32 g = 0u; g < Groups.size(); ++g)
+	{
+		const assets::SProblemGroup& group = Groups[g];
+		Rows.push_back({ g, -1 });
+		if (IsOpenAtFirst(group) == Toggled.contains(GetGroupName(group)))
+		{
+			continue;
+		}
+		for (const uint32 index : group.Entries)
+		{
+			Rows.push_back({ g, static_cast<int32>(index) });
+			const assets::ProblemFix_D* const fix = Fixes.Find(GetLine(index).Problem);
+			if (fix != nullptr && fix->State != assets::ProblemFixState_E::Fixing)
+			{
+				Rows.push_back({ g, static_cast<int32>(index), true });
+			}
+		}
+	}
 }
 
 void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUrgent)
 {
 	assets::CAssetRegistry& registry = *Context.Engine.GetAssetRegistry();
+	const uint64 madeMs = assets::GetLifecycleNowMs();
 	std::shared_ptr<const assets::CRegistryView> view = registry.Acquire();
 	if (view == nullptr)
 	{
@@ -206,9 +515,9 @@ void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUr
 	bRefreshRequested = false;
 	RefreshedAt = GetSeconds();
 	Job = std::make_shared<SJob>();
-	Job->Revision = view->GetRevision();
-	Job->Changes = registry.GetRepairs() != nullptr ? registry.GetRepairs()->GetStats().Changes : 0u;
-	Job->MadeMs = assets::GetLifecycleNowMs();
+	Job->Source = GetSource(Context);
+	Job->Source.Registry = view->GetRevision();
+	Job->MadeMs = madeMs;
 	Pool = &Context.Engine.GetWorkerPool();
 	if (CancelGroup == 0u)
 	{
@@ -218,65 +527,27 @@ void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUr
 	// Background work, unless someone waits for it.
 	Pool->Submit(
 		bUrgent ? jobs::EWorkPriority::High : jobs::EWorkPriority::Low, CancelGroup,
-		[guard = SFinishGuard(Job), view = std::move(view),
+		[guard = SFinishGuard(Job), view = std::move(view), local = paths::GetLocalDir(),
 			options = assets::MakeProblemListOptions(registry, Context.CodeUses, Context.VcsStatus)] ()
 	{
-		const uint64 start = platform::ReadTimestamp();
 		guard.Job->Entries = assets::ListAssetProblems(*view, options);
-		guard.Job->Milliseconds = platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1000.0;
+		guard.Job->Cook = assets::ReadLastCook(*view, local);
+		guard.Job->Tools = assets::ListUsedTools(*view);
 		guard.Job->bRan.store(true, std::memory_order_release);
-	});
-}
-
-void CAssetProblemsPanel::ResolvePendingFixes (CEngine& Engine)
-{
-	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	const assets::CAssetRepairs* repairs = registry != nullptr ? registry->GetRepairs() : nullptr;
-	const uint64 now = assets::GetLifecycleNowMs();
-	std::erase_if(Pending, [&] (assets::SPendingFix& Fix)
-	{
-		FString resultMessage;
-		const assets::EFixResult result =
-			repairs != nullptr ? repairs->GetFixResult(Fix.Ticket, &resultMessage) : assets::EFixResult::Forgotten;
-		FString message;
-		const FString what = FString::Format("{} - {}", Fix.Label, unicode::ToDisplayText(Fix.Subject));
-		switch (assets::ResolvePendingFix(Fix, result, resultMessage, Entries, ListMs, now, &message))
-		{
-			case assets::EFixOutcome::Pending: return false;
-			case assets::EFixOutcome::Fixed: Post("Fixed: " + what, false); break;
-			case assets::EFixOutcome::Refused:
-				Post(FString::Format("Refused: {} ({})", what, unicode::ToDisplayText(message)), true);
-				break;
-			case assets::EFixOutcome::NotApplied:
-				Post(FString::Format("Not applied: {} ({})", what, unicode::ToDisplayText(message)), true);
-				break;
-			case assets::EFixOutcome::NoChange:
-				Post(
-					FString::Format(
-						"No change {} s after it was applied: {} ({})", assets::FixOutcomeTimeoutMs / 1000u, what,
-						unicode::ToDisplayText(message)),
-					true);
-				break;
-		}
-		return true;
 	});
 }
 
 void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bVisible)
 {
-	assets::CAssetRegistry* registry = Context.Engine.GetAssetRegistry();
+	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	if (registry == nullptr || !registry->IsInitialScanComplete() || Job != nullptr)
 	{
 		return;
 	}
-	const assets::CAssetRepairs* repairs = registry->GetRepairs();
-	const bool bMoved =
-		registry->GetRevision() != RanAt || (repairs != nullptr && repairs->GetStats().Changes != ListChanges);
 	const bool bDue = GetSeconds() - RefreshedAt >= MinRefreshSeconds;
-	// An applied fix waits for a list made after it, shown or not, moved or not (its problem may simply stay).
-	const bool bAwaitingList =
-		std::any_of(Pending.begin(), Pending.end(), [] (const assets::SPendingFix& Fix) { return Fix.DoneMs != 0u; });
-	if (bRefreshRequested || RanAt == NeverRan || (bDue && ((bMoved && bVisible) || bAwaitingList)))
+	// A fix that was applied waits for a list made after it, shown or not, moved or not (its problem may simply stay).
+	if (bRefreshRequested || RanAt == NeverRan
+		|| (bDue && ((bVisible && GetSource(Context) != Source) || Fixes.IsAwaitingList())))
 	{
 		StartRefresh(Context, false);
 	}
@@ -288,25 +559,27 @@ void CAssetProblemsPanel::Post (FString Text, bool bError)
 	bStatusIsError = bError;
 }
 
+void CAssetProblemsPanel::Copy (FStringView Text)
+{
+	ImGui::SetClipboardText(FString(Text).CStr());
+	Post("Copied: " + unicode::ToDisplayText(Text), false);
+}
+
+void CAssetProblemsPanel::CopyLine (const assets::SProblemEntry& Entry)
+{
+	const FString code = FormatDiagnosticCode(Entry.Problem.Code);
+	Copy(FString::Format(
+		"{}{}{}: {}", code, code.IsEmpty() ? "" : " ", DescribeWhere(Entry.Problem), assets::GetProblemText(Entry)));
+}
+
 void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 {
-	assets::CAssetRegistry* registry = Context.Engine.GetAssetRegistry();
+	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	bFocused = false;
 	(void)TakeJob();
-	if (!Pending.empty())
-	{
-		ResolvePendingFixes(Context.Engine);   // the lifecycle's outcome needs no new list
-	}
-	if (registry != nullptr && registry->GetRepairs() != nullptr)
-	{
-		// The lifecycle's fix-its and providers moved without a revision: what each entry offers is asked again.
-		if (const uint64 changes = registry->GetRepairs()->GetStats().Changes; changes != FixItsChanges)
-		{
-			FixItsChanges = changes;
-			FixIts.assign(Entries.size(), std::nullopt);
-		}
-	}
-
+	UpdateLines(Context);
+	UpdateFixes(Context);
+	TakeChosenTool(Context);
 	if (!bOpen)
 	{
 		MaybeRefresh(Context, false);   // a fix applied before it was closed still gets its lists
@@ -318,10 +591,6 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 	if (bVisible)
 	{
 		RowsDrawn = 0u;
-	}
-
-	if (bVisible)
-	{
 		if (registry == nullptr)
 		{
 			ImGui::TextDisabled("No asset registry here (Release, a project manager, or [Assets] Registry=0).");
@@ -332,118 +601,50 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 		}
 		else
 		{
-			DrawFilters();
-			uint32 shown = 0u;
-			for (const assets::SProblemGroup& group : Groups)
-			{
-				shown += static_cast<uint32>(group.Entries.size());
-			}
-			ImGui::TextDisabled(
-				"%u problem(s) in %u asset(s) shown of %u - revision %llu, %.1f ms%s", shown,
-				static_cast<uint32>(Groups.size()), static_cast<uint32>(Entries.size()),
-				static_cast<unsigned long long>(RanAt), Milliseconds, Job != nullptr ? " (validating...)" : "");
-			if (registry->GetRepairs() == nullptr)
-			{
-				ImGui::SameLine();
-				ImGui::TextDisabled("- no meta lifecycle runs here: nothing to apply, and no VCS is asked (no VCS003)");
-			}
+			DrawFilters(Context);
+			DrawButtons(Context);
+			DrawTools(Context);
 			if (!Status.IsEmpty())
 			{
 				ImGui::PushStyleColor(ImGuiCol_Text, bStatusIsError ? ui::kErrorColor : ui::kInfoColor);
-				ui::TextUnformatted(Status);
+				ui::DrawTextCut(Status, ImGui::GetContentRegionAvail().x);
 				ImGui::PopStyleColor();
 			}
-
-			if (bRowsDirty)
-			{
-				Rows.clear();
-				for (uint32 g = 0u; g < Groups.size(); ++g)
-				{
-					Rows.push_back({ g, -1 });
-					if (!Collapsed.contains(Groups[g].Asset))
-					{
-						for (const uint32 entry : Groups[g].Entries)
-						{
-							Rows.push_back({ g, static_cast<int32>(entry) });
-						}
-					}
-				}
-				bRowsDirty = false;
-			}
-
-			constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg
-				| ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX
-				| ImGuiTableFlags_SizingFixedFit;
-			if (ImGui::BeginTable("##problems", 4, tableFlags))
-			{
-				ImGui::TableSetupScrollFreeze(0, 1);
-				ImGui::TableSetupColumn("Asset / problem");
-				ImGui::TableSetupColumn("Code");
-				ImGui::TableSetupColumn("Where");
-				ImGui::TableSetupColumn("Actions");
-				ImGui::TableHeadersRow();
-				ImGuiListClipper clipper;
-				clipper.Begin(static_cast<int>(Rows.size()));
-				while (clipper.Step())
-				{
-					for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
-					{
-						++RowsDrawn;
-						const SRow row = Rows[static_cast<size_t>(i)];
-						ImGui::TableNextRow();
-						ImGui::TableNextColumn();
-						if (row.Entry >= 0)
-						{
-							DrawEntry(Context, static_cast<uint32>(row.Entry));
-							continue;
-						}
-						const assets::SProblemGroup& group = Groups[row.Group];
-						const bool bCollapsed = Collapsed.contains(group.Asset);
-						ImGui::PushID(i);
-						ImGui::SetNextItemOpen(!bCollapsed, ImGuiCond_Always);
-						ImGui::PushStyleColor(ImGuiCol_Text, GetSeverityColor(group.Worst));
-						const FString label = FString::Format(
-							"{}{}{} - {} problem(s)", unicode::ToDisplayText(group.Asset),
-							group.Type.IsEmpty() ? "" : "  ", group.Type, group.Entries.size());
-						const bool bNowOpen = ImGui::TreeNodeEx(
-							"##group", ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen, "%.*s",
-							static_cast<int>(label.Len()), label.GetData());
-						ImGui::PopStyleColor();
-						ImGui::PopID();
-						if (bNowOpen == bCollapsed)
-						{
-							if (bNowOpen)
-							{
-								Collapsed.erase(group.Asset);
-							}
-							else
-							{
-								Collapsed.insert(group.Asset);
-							}
-							bRowsDirty = true;
-						}
-					}
-				}
-				ImGui::EndTable();
-			}
+			DrawRows(Context);
 		}
 	}
 	ImGui::End();
 }
 
-void CAssetProblemsPanel::DrawFilters ()
+void CAssetProblemsPanel::DrawFilters (const EditorContext_H& Context)
 {
+	const float em = ImGui::GetFontSize();
 	bool bChanged = false;
-	bChanged |= ImGui::Checkbox(FString::Format("Errors ({})###errors", Counts.Errors).CStr(), &Filter.bErrors);
-	ImGui::SameLine();
-	bChanged |= ImGui::Checkbox(FString::Format("Warnings ({})###warnings", Counts.Warnings).CStr(), &Filter.bWarnings);
-	ImGui::SameLine();
-	bChanged |= ImGui::Checkbox(FString::Format("Infos ({})###infos", Counts.Infos).CStr(), &Filter.bInfos);
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
-	bChanged |= ui::InputTextWithHint("##code", "code", Filter.Code);
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
+	ImGui::SetNextItemWidth(em * 14.0f);
+	if (bFocusFilter)
+	{
+		ImGui::SetKeyboardFocusHere();
+		bFocusFilter = false;
+	}
+	bChanged |= ui::InputTextWithHint("##filter", "filter", Filter.Text);
+	Tooltip("What a line says, its code, or the name or path of its asset");
+
+	const auto drawSeverity =
+		[&] (const ui::AssetGlyph_D& Glyph, uint32 Count, const char* Id, const char* What, bool& bShown)
+	{
+		const FString label = FString::Format("{}{}", Glyph.Text, Count);
+		ContinueLine(GetButtonWidth(label) + ImGui::GetFrameHeight());
+		ImGui::PushStyleColor(ImGuiCol_Text, Glyph.Color);
+		bChanged |= ImGui::Checkbox((label + Id).CStr(), &bShown);
+		ImGui::PopStyleColor();
+		Tooltip(What);
+	};
+	drawSeverity(ui::kErrorGlyph, Counts.Errors, "###errors", "Errors", Filter.bErrors);
+	drawSeverity(ui::kWarningGlyph, Counts.Warnings, "###warnings", "Warnings", Filter.bWarnings);
+	drawSeverity(ui::kInfoGlyph, Counts.Infos, "###infos", "Infos", Filter.bInfos);
+
+	ContinueLine(em * 8.0f);
+	ImGui::SetNextItemWidth(em * 8.0f);
 	if (ImGui::BeginCombo("##type", Filter.Type.IsEmpty() ? "any type" : Filter.Type.CStr()))
 	{
 		if (ImGui::Selectable("any type", Filter.Type.IsEmpty()))
@@ -461,182 +662,468 @@ void CAssetProblemsPanel::DrawFilters ()
 		}
 		ImGui::EndCombo();
 	}
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(-1.0f);
-	bChanged |= ui::InputTextWithHint("##folder", "folder: /Project/Textures", Filter.Folder);
+
+	// The folder follows the browser's.
+	const FString& folder = Context.State.Folder;
+	const FString label = FString::Format(
+		"only in {}###folder",
+		folder.IsEmpty() ? FString("the browser's folder") : unicode::ToDisplayText(GetLeaf(folder)));
+	ContinueLine(GetTextWidth(label) + ImGui::GetFrameHeight());
+	ImGui::BeginDisabled(folder.IsEmpty() && !bInFolder);
+	const bool bTicked = ImGui::Checkbox(label.CStr(), &bInFolder);
+	ImGui::EndDisabled();
+	Tooltip(folder.IsEmpty() ? FStringView("The content browser shows no folder") : folder.View());
+	if (bTicked || (bInFolder && Filter.Folder != folder))
+	{
+		Filter.Folder = bInFolder ? folder : FString();
+		bChanged = true;
+	}
 	if (bChanged)
 	{
 		Rebuild();
 	}
 }
 
-void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Index)
+void CAssetProblemsPanel::DrawButtons (const EditorContext_H& Context)
 {
-	const assets::SProblemEntry& entry = Entries[Index];
-	const SDiagnostic& problem = entry.Problem;
-	assets::CAssetRegistry* registry = Context.Engine.GetAssetRegistry();
-	ImGui::PushID(static_cast<int>(Index));
-
-	ImGui::Indent();
-	ImGui::PushStyleColor(ImGuiCol_Text, GetSeverityColor(problem.Severity));
-	ui::TextUnformatted(GetSeverityName(problem.Severity));
-	ImGui::PopStyleColor();
-	ImGui::SameLine();
-	const FString message = unicode::ToDisplayText(problem.Message);
-	ui::TextUnformatted(message);
-	Tooltip(FString::Format("{}\n{}", unicode::ToDisplayText(problem.Subject), message));
-	ImGui::Unindent();
-
-	ImGui::TableNextColumn();
-	ui::TextUnformatted(FormatDiagnosticCode(problem.Code));
-	ImGui::TableNextColumn();
-	ui::TextUnformatted(DescribeWhere(problem));
-
-	ImGui::TableNextColumn();
-	if (ImGui::SmallButton("Go to"))
+	const bool bValidating = Job != nullptr;
+	ImGui::BeginDisabled(bValidating);
+	if (ImGui::Button(bValidating ? "Validating...###validate" : "Run validators###validate"))
 	{
-		GoTo(Context, entry);
+		StartRefresh(Context, true);
 	}
-	Tooltip("Lists it in the Assets panel");
-	if (registry != nullptr)
+	ImGui::EndDisabled();
+	Tooltip(
+		"Makes the whole list again, with what the project's own validators say. A file that changed does it by itself.");
+
+	const assets::CAssetRepairs* const repairs = Context.Engine.GetAssetRegistry()->GetRepairs();
+	if (!bSafeCounted)
 	{
-		if (const std::optional<std::filesystem::path> file =
-			assets::GetProblemFilePath(problem, registry->GetMounts());
-			file.has_value())
+		bSafeCounted = true;
+		SafeCount = static_cast<uint32>(assets::GetSafeFixes(Entries, MakeFixContext(Context)).size());
+	}
+	const FString label = FString::Format("Fix all safe ({})###safe", SafeCount);
+	ContinueLine(GetButtonWidth("Fix all safe (000)"));
+	ImGui::BeginDisabled(SafeCount == 0u || Context.Commands == nullptr);
+	if (ImGui::Button(label.CStr()))
+	{
+		FixAllSafe(Context);
+	}
+	ImGui::EndDisabled();
+	Tooltip(
+		repairs == nullptr ? "Nothing is repaired from here: this editor writes no meta"
+			: SafeCount == 0u ? "Nothing here can be repaired without a decision"
+			: "Everything that needs no decision, as `FRT.bat assets validate --fix` does");
+
+	if (!LastCookText.IsEmpty())
+	{
+		const FString cook = "last cook " + LastCookText;
+		ContinueLine(GetTextWidth(cook));
+		ImGui::AlignTextToFramePadding();
+		DrawColored(cook, ui::kInfoColor);
+		Tooltip(FString::Format("{}: {} file(s) were left out", LastCookTarget, CookLines.size()));
+	}
+}
+
+void CAssetProblemsPanel::DrawTools (const EditorContext_H& Context)
+{
+	for (const assets::ToolLine_D& tool : Tools)
+	{
+		ImGui::PushID(tool.Tool.CStr());
+		const bool bSettable = tool.Tool == kBlender;
+		const float button = bSettable ? GetButtonWidth("Set location...") : 0.0f;
+		const FString text = unicode::ToDisplayText(tool.Text);
+		const float width = std::max(
+			std::min(GetTextWidth(text), ImGui::GetContentRegionAvail().x - button), ImGui::GetFontSize() * 8.0f);
+		ImGui::PushStyleColor(ImGuiCol_Text, tool.bAvailable ? ui::kInfoColor : ui::kWarningColor);
+		ui::DrawTextCut(text, width);
+		ImGui::PopStyleColor();
+		if (bSettable)
 		{
 			ImGui::SameLine();
-			std::error_code ec;
-			const bool bExists = std::filesystem::is_regular_file(*file, ec);
-			const bool bRunnable = platform::IsShellRunnable(*file);
-			const FString shown = unicode::ToDisplayText(FString::FromPath(*file));
-			ImGui::BeginDisabled(!bExists);
-			if (ImGui::SmallButton(bRunnable ? "Show" : "Open"))
+			ImGui::BeginDisabled(ToolAnswer != nullptr);
+			if (ImGui::SmallButton("Set location..."))
 			{
-				// A document opens in its program; a file the shell would run is only shown in Explorer.
-				const platform::EShellOpen result =
-					bRunnable ? platform::ShowInFileManager(*file) : platform::OpenWithShell(*file);
-				if (result != platform::EShellOpen::Done)
-				{
-					Post(
-						FString::Format(
-							"Cannot open {}: {}", shown,
-							result == platform::EShellOpen::NotFound ? "it does not exist"
-								: result == platform::EShellOpen::NoProgram ? "no program is set to open it"
-								: "the shell refused"),
-						true);
-				}
+				ChooseTool(Context, tool.Tool);
 			}
 			ImGui::EndDisabled();
-			Tooltip(
-				!bExists ? FString::Format("{} does not exist (yet)", shown)
-					: bRunnable ? FString::Format("Shows {} in Explorer: opened, it would run", shown)
-					: FString::Format("Opens {}", shown));
-			if (problem.Line > 0u)
-			{
-				ImGui::SameLine();
-				if (ImGui::SmallButton("Copy line"))
-				{
-					// An IDE's go-to-location form: path(line,column).
-					const FString location = FString::Format(
-						"{}({},{})", FString::FromPath(*file), problem.Line, std::max(problem.Column, 1u));
-					ImGui::SetClipboardText(location.CStr());
-					Post("Copied: " + unicode::ToDisplayText(location), false);
-				}
-				Tooltip(FString::Format(
-					"Copies the file with line {} and column {}", problem.Line, std::max(problem.Column, 1u)));
-			}
 		}
+		ImGui::PopID();
+	}
+}
 
-		std::optional<std::vector<assets::SProblemFixIt>>& fixIts = FixIts[Index];
-		if (!fixIts.has_value())
+void CAssetProblemsPanel::DrawRows (const EditorContext_H& Context)
+{
+	if (bRowsDirty)
+	{
+		RebuildRows();
+	}
+	if (Rows.empty())
+	{
+		if (Entries.empty() && Lines.empty())
 		{
-			const assets::SProblemFixContext context {
-				&registry->GetMounts(), registry->GetRepairs(), &registry->Live()
-			};
-			fixIts = assets::GetProblemFixIts(problem, context);
+			ImGui::TextDisabled(
+				"No problems in %u assets.", Context.View != nullptr ? Context.View->GetRecordCount() : 0u);
+			return;
 		}
-		std::optional<assets::SProblemFixIt> clicked;
-		for (uint32 k = 0u; k < fixIts->size(); ++k)
+		ImGui::TextDisabled("Nothing of %u matches.", static_cast<uint32>(Entries.size() + Lines.size()));
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Show all"))
 		{
-			const assets::SProblemFixIt& fix = (*fixIts)[k];
-			ImGui::PushID(static_cast<int>(k));
-			ImGui::SameLine();
-			switch (fix.Kind)
+			SetFilter({});
+		}
+		return;
+	}
+	if (ImGui::BeginChild("##problems"))
+	{
+		ImGuiListClipper clipper;
+		clipper.Begin(static_cast<int>(Rows.size()), ImGui::GetTextLineHeightWithSpacing());
+		while (clipper.Step())
+		{
+			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
 			{
-				case assets::EProblemFixKind::Apply:
+				++RowsDrawn;
+				const SRow row = Rows[static_cast<size_t>(i)];
+				if (row.Entry < 0)
 				{
-					const bool bQueued = std::any_of(
-						Pending.begin(), Pending.end(), [&] (const assets::SPendingFix& Fixing)
-					{
-						return Fixing.Code == problem.Code && Fixing.Subject == problem.Subject;
-					});
-					ImGui::BeginDisabled(!fix.Disabled.IsEmpty() || bQueued);
-					if (ImGui::SmallButton(fix.Label.CStr()))
-					{
-						clicked = fix;
-					}
-					ImGui::EndDisabled();
-					if (!fix.Disabled.IsEmpty())
-					{
-						Tooltip(FString::Format("{}\n(not here: {})", fix.Text, fix.Disabled));
-					}
-					else
-					{
-						Tooltip(bQueued ? FStringView("Queued: its outcome shows with a later list") : fix.Text.View());
-					}
-					break;
+					DrawHeader(Context, Groups[row.Group]);
 				}
-				case assets::EProblemFixKind::Copy:
-					if (ImGui::SmallButton(FString::Format("Copy: {}", fix.Label).CStr()))
+				else if (row.bOutcome)
+				{
+					if (const assets::ProblemFix_D* const fix =
+						Fixes.Find(GetLine(static_cast<uint32>(row.Entry)).Problem))
 					{
-						ImGui::SetClipboardText(fix.Text.CStr());
-						Post("Copied: " + unicode::ToDisplayText(fix.Text), false);
+						DrawOutcome(*fix);
 					}
-					Tooltip(
-						FString::Format("{}\n(shown and copied, never run here)", unicode::ToDisplayText(fix.Text)));
-					break;
-				case assets::EProblemFixKind::Note:
-					ImGui::TextDisabled("(%.*s)", static_cast<int>(fix.Label.Len()), fix.Label.GetData());
-					Tooltip(fix.Text);
-					break;
+				}
+				else
+				{
+					DrawEntry(Context, static_cast<uint32>(row.Entry));
+				}
 			}
-			ImGui::PopID();
-		}
-		if (clicked.has_value())
-		{
-			ApplyFix(Context.Engine, Index, *clicked);
 		}
 	}
+	ImGui::EndChild();
+}
+
+void CAssetProblemsPanel::DrawHeader (const EditorContext_H& Context, const assets::SProblemGroup& Group)
+{
+	const FString& name = GetGroupName(Group);
+	const bool bShown = IsOpenAtFirst(Group) != Toggled.contains(name);
+	ImGui::PushID(name.GetData(), name.GetData() + name.Len());
+	const ImVec2 start = ImGui::GetCursorScreenPos();
+	ImGui::SetNextItemOpen(bShown, ImGuiCond_Always);
+	const bool bNowOpen = ImGui::TreeNodeEx(
+		"##group",
+		ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_AllowOverlap);
+	if (bNowOpen != bShown)
+	{
+		if (Toggled.erase(name) == 0u)
+		{
+			Toggled.insert(name);
+		}
+		bRowsDirty = true;
+	}
+	const bool bOfAsset = Group.Cause.IsEmpty();
+	Tooltip(
+		bOfAsset
+			? FString::Format(
+				"{}{}{}", unicode::ToDisplayText(Group.Asset), Group.Type.IsEmpty() ? "" : "\n", Group.Type)
+			: unicode::ToDisplayText(Group.Cause));
+	ui::DrawOverItem([&]
+	{
+		ImGui::SetCursorScreenPos(ImVec2(start.x + ImGui::GetTreeNodeToLabelSpacing(), start.y));
+		const FStringView leaf = GetLeaf(Group.Asset);
+		ui::TextUnformatted(unicode::ToDisplayText(
+			!bOfAsset ? Group.Cause.View() : leaf.IsEmpty() ? Group.Asset : leaf));
+		ImGui::SameLine(0.0f, ImGui::GetFontSize());
+		DrawColored(
+			bOfAsset ? FString::Format("{}", Group.Entries.size()) : FString::Format("{} files", Group.Entries.size()),
+			GetSeverityGlyph(Group.Worst).Color);
+		// One press repairs them all.
+		const std::vector<assets::SProblemFixIt>& fixIts = GetFixIts(Context, Group.Entries.front());
+		for (const assets::SProblemFixIt& fix : fixIts)
+		{
+			if (!bOfAsset && fix.Kind == assets::EProblemFixKind::Locate)
+			{
+				ImGui::SameLine();
+				DrawFixIt(Context, Group.Entries.front(), fix);
+			}
+		}
+	});
 	ImGui::PopID();
 }
 
-void CAssetProblemsPanel::ApplyFix (CEngine& Engine, uint32 Index, const assets::SProblemFixIt& Fix)
+void CAssetProblemsPanel::DrawOutcome (const assets::ProblemFix_D& Fix)
 {
-	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	assets::CAssetRepairs* repairs = registry != nullptr ? registry->GetRepairs() : nullptr;
-	if (repairs == nullptr || Index >= Entries.size())
+	ImGui::Indent(ImGui::GetFontSize() * 3.0f);
+	const FString text = FString::Format("{}: {}", Fix.Label, unicode::ToDisplayText(Fix.Text));
+	ImGui::PushStyleColor(
+		ImGuiCol_Text, Fix.State == assets::ProblemFixState_E::Unsaved ? ui::kPendingColor : ui::kErrorColor);
+	ui::DrawTextCut(text, std::max(ImGui::GetContentRegionAvail().x, 1.0f));
+	ImGui::PopStyleColor();
+	ImGui::Unindent(ImGui::GetFontSize() * 3.0f);
+}
+
+const std::vector<assets::SProblemFixIt>& CAssetProblemsPanel::GetFixIts (const EditorContext_H& Context, uint32 Index)
+{
+	std::optional<std::vector<assets::SProblemFixIt>>& fixIts = FixIts[Index];
+	if (!fixIts.has_value())
+	{
+		fixIts = assets::GetProblemFixIts(GetLine(Index), MakeFixContext(Context));
+	}
+	return *fixIts;
+}
+
+void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Index)
+{
+	const assets::SProblemEntry& entry = GetLine(Index);
+	const SDiagnostic& problem = entry.Problem;
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const float em = ImGui::GetFontSize();
+	ImGui::PushID(static_cast<int>(Index));
+
+	const ImVec2 start = ImGui::GetCursorScreenPos();
+	const float available = ImGui::GetContentRegionAvail().x;
+	if (ImGui::Selectable(
+		"##line", Current == static_cast<int32>(Index),
+		ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
+	{
+		Current = static_cast<int32>(Index);
+		if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+		{
+			GoTo(Context, entry);
+		}
+	}
+	if (ImGui::IsItemFocused())
+	{
+		Current = static_cast<int32>(Index);
+	}
+	Tooltip(FString::Format("{}\n{}", DescribeWhere(problem), unicode::ToDisplayText(assets::GetProblemText(entry))));
+	if (ImGui::BeginPopupContextItem("##menu"))
+	{
+		Current = static_cast<int32>(Index);
+		if (ImGui::MenuItem("Go to", "Enter"))
+		{
+			GoTo(Context, entry);
+		}
+		if (ImGui::MenuItem("Copy", "Ctrl+C"))
+		{
+			CopyLine(entry);
+		}
+		const std::optional<std::filesystem::path> file =
+			assets::GetProblemFilePath(problem, Context.Engine.GetAssetRegistry()->GetMounts());
+		if (file.has_value() && !entry.bFolder)
+		{
+			ImGui::Separator();
+			if (ImGui::MenuItem("Open the file"))
+			{
+				OpenFile(Context, problem);
+			}
+			if (problem.Line > 0u && ImGui::MenuItem("Copy the file and the line"))
+			{
+				// An IDE's go-to-location form: path(line,column).
+				Copy(
+					FString::Format("{}({},{})", FString::FromPath(*file), problem.Line, std::max(problem.Column, 1u)));
+			}
+		}
+		ImGui::EndPopup();
+	}
+
+	const assets::ProblemFix_D* const fix = Fixes.Find(problem);
+	const bool bFixing = fix != nullptr && fix->State == assets::ProblemFixState_E::Fixing;
+	const std::vector<assets::SProblemFixIt>& fixIts = GetFixIts(Context, Index);
+	// The header of a cause has the choice of the tool.
+	const auto isShown = [&] (const assets::SProblemFixIt& Fix)
+	{
+		return entry.Cause.IsEmpty() || Fix.Kind != assets::EProblemFixKind::Locate;
+	};
+	float buttons = GetButtonWidth("Go to");
+	if (bFixing)
+	{
+		buttons += GetTextWidth("fixing...") + style.ItemSpacing.x;
+	}
+	else
+	{
+		for (const assets::SProblemFixIt& offered : fixIts)
+		{
+			buttons += isShown(offered) ? GetButtonWidth(GetButtonText(offered)) : 0.0f;
+		}
+	}
+	ui::DrawOverItem([&]
+	{
+		ImGui::SetCursorScreenPos(ImVec2(start.x + ImGui::GetTreeNodeToLabelSpacing(), start.y));
+		const ui::AssetGlyph_D& glyph = GetSeverityGlyph(problem.Severity);
+		DrawColored(glyph.Text, glyph.Color);
+		ImGui::SameLine();
+		if (const FString code = FormatDiagnosticCode(problem.Code); !code.IsEmpty())
+		{
+			DrawColored(code, ui::kInfoColor);
+			ImGui::SameLine();
+		}
+		// The buttons follow the text while there is room for it, and it gives way to them, to a point.
+		const float used = ImGui::GetCursorScreenPos().x - start.x;
+		const FString text = MakeLineText(entry);
+		const float width = std::max(available - used - buttons, std::min(em * 12.0f, available - used));
+		ui::TextUnformatted(ui::CutText(text, std::max(width, em), 1u).front());
+		if (bFixing)
+		{
+			ImGui::SameLine();
+			DrawColored("fixing...", ui::kPendingColor);
+		}
+		else
+		{
+			for (uint32 k = 0u; k < fixIts.size(); ++k)
+			{
+				if (isShown(fixIts[k]))
+				{
+					ImGui::PushID(static_cast<int>(k));
+					ImGui::SameLine();
+					DrawFixIt(Context, Index, fixIts[k]);
+					ImGui::PopID();
+				}
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Go to"))
+		{
+			Current = static_cast<int32>(Index);
+			GoTo(Context, entry);
+		}
+		Tooltip(IsOfTextFile(entry) ? "Opens the file" : "Shows the asset, and the field that it is about");
+	});
+	ImGui::PopID();
+}
+
+void CAssetProblemsPanel::DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix)
+{
+	if (Fix.Kind == assets::EProblemFixKind::Note)
+	{
+		ImGui::TextDisabled("(%.*s)", static_cast<int>(Fix.Label.Len()), Fix.Label.GetData());
+		Tooltip(Fix.Text);
+		return;
+	}
+	const bool bCommand = Fix.Kind == assets::EProblemFixKind::Apply || Fix.Kind == assets::EProblemFixKind::Ask;
+	const bool bEnabled = Fix.Disabled.IsEmpty() && (!bCommand || Context.Commands != nullptr)
+		&& (Fix.Kind != assets::EProblemFixKind::Locate || ToolAnswer == nullptr);
+	ImGui::BeginDisabled(!bEnabled);
+	const bool bPressed = ImGui::SmallButton(GetButtonText(Fix).CStr());
+	ImGui::EndDisabled();
+	if (!Fix.Disabled.IsEmpty())
+	{
+		Tooltip(FString::Format("{}\n(not here: {})", Fix.Text, Fix.Disabled));
+	}
+	else
+	{
+		Tooltip(
+			Fix.Kind == assets::EProblemFixKind::Copy
+				? FString::Format("{}\n(copied for you to run, never run here)", unicode::ToDisplayText(Fix.Text))
+				: Fix.Text);
+	}
+	if (!bPressed)
 	{
 		return;
 	}
-	const SDiagnostic problem = Entries[Index].Problem;
-	const FString what = FString::Format("{} - {}", Fix.Label, unicode::ToDisplayText(problem.Subject));
-	const assets::SRepairReport report = repairs->ApplyFix(Fix.Action);
-	if (report.Applied + report.Refused > 0u)
+	Status.Clear();
+	switch (Fix.Kind)
 	{
-		// A host whose lifecycle is not live applies at once (AssetRepairs.h): the outcome is in the report.
-		Post(FString::Format("{}: {}", report.Refused > 0u ? "Refused" : "Fixed", what), report.Refused > 0u);
-		RequestRefresh();
+		case assets::EProblemFixKind::Apply:
+		{
+			const assets::SProblemEntry* const entry = &GetLine(Index);
+			Fixes.Start(Fix, { &entry, 1u }, *Context.Commands, &Context.Documents);
+			break;
+		}
+		case assets::EProblemFixKind::Ask: Context.Dialogs.Open(Fix.Command); break;
+		case assets::EProblemFixKind::Copy: Copy(Fix.Text); break;
+		case assets::EProblemFixKind::Locate: ChooseTool(Context, Fix.Tool); break;
+		case assets::EProblemFixKind::Note: break;
+	}
+}
+
+void CAssetProblemsPanel::FixAllSafe (const EditorContext_H& Context)
+{
+	const assets::SProblemFixContext fixContext = MakeFixContext(Context);
+	assets::SProblemFixIt all;
+	all.Kind = assets::EProblemFixKind::Apply;
+	all.Label = "Fix all safe";
+	all.Command.Kind = assets::AssetCommandKind_E::Repair;
+	all.Command.Repairs = assets::GetSafeFixes(Entries, fixContext);
+	if (all.Command.Repairs.empty())
+	{
 		return;
 	}
-	if (!report.Problems.empty())
+	std::vector<const assets::SProblemEntry*> fixed;
+	for (const assets::SProblemEntry& entry : Entries)
 	{
-		Post(
-			FString::Format("Not applied: {} ({})", what, unicode::ToDisplayText(report.Problems.front().Message)),
-			true);
+		if (!assets::GetSafeFixes({ &entry, 1u }, fixContext).empty())
+		{
+			fixed.push_back(&entry);
+		}
+	}
+	Status.Clear();
+	Fixes.Start(all, fixed, *Context.Commands, &Context.Documents);
+}
+
+void CAssetProblemsPanel::ChooseTool (const EditorContext_H& Context, FStringView Tool)
+{
+	if (ToolAnswer != nullptr || Tool != kBlender)
+	{
 		return;
 	}
-	// The live editor's ApplyFix queues the op: the lifecycle says when it ran, and the lists that follow whether it fixed.
-	Pending.push_back(assets::MakePendingFix(problem, Fix.Label, report.Ticket));
-	Post("Queued: " + what, false);
+	const assets::SToolStatus status = assets::CExternalTools::Get().GetStatus(Tool);
+	const auto answer = std::make_shared<FileAnswer_T>();
+	platform::FileDialogDesc_D dialog;
+	dialog.OwnerWindow = Context.Engine.GetWindow()->GetHandle();
+	dialog.Folder = status.Exe.ToPath().parent_path();
+	dialog.Title = "The Blender that reads this project's .blend files";
+	dialog.FilterName = "Blender (blender.exe)";
+	dialog.FilterPatterns = "blender.exe";
+	dialog.OnAnswer = [answer] (const std::vector<std::filesystem::path>& Picked)
+	{
+		answer->Picked = Picked.empty() ? std::filesystem::path() : Picked.front();
+		answer->bDone = true;
+	};
+	if (platform::ShowOpenFileDialog(std::move(dialog)))
+	{
+		ToolAnswer = answer;
+	}
+}
+
+void CAssetProblemsPanel::TakeChosenTool (const EditorContext_H& Context)
+{
+	if (ToolAnswer == nullptr || !ToolAnswer->bDone)
+	{
+		return;
+	}
+	const std::filesystem::path picked = std::move(ToolAnswer->Picked);
+	ToolAnswer.reset();
+	if (!picked.empty())
+	{
+		(void)SetToolLocation(Context, picked);
+	}
+}
+
+bool CAssetProblemsPanel::SetToolLocation (const EditorContext_H& Context, const std::filesystem::path& Exe)
+{
+	const CAssetStage* const stage = Context.Engine.GetAssetStage();
+	assets::CBuildService* const service = stage != nullptr ? stage->GetBuildService() : nullptr;
+	if (service == nullptr)
+	{
+		return false;
+	}
+	const FString refusal = assets::SetBlenderLocation(
+		Exe, stage->GetToolSettings(), Context.Engine.GetConfig(), [&] (const assets::SToolSettings& Settings)
+	{
+		service->ReconfigureTool(kBlender, Settings);
+	}, platform::GetExecutableVersion);
+	if (refusal.IsEmpty())
+	{
+		Post(FString::Format("Blender is {} now", unicode::ToDisplayText(FString::FromPath(Exe))), false);
+	}
+	else
+	{
+		Post(FString::Format("Blender stays as it was: {}", unicode::ToDisplayText(refusal)), true);
+	}
+	return refusal.IsEmpty();
 }
 }
