@@ -7335,18 +7335,56 @@ private:
 #endif
 
 	/**
-	 * The references with a REF001 whose candidates this commit may have changed compute their Registry problems again: an asset
+	 * The references with a REF001 that may say something else after this commit compute their Registry problems again. In every
+	 * build one by an id whose tombstone came, went or names another place; in dev builds, which name a candidate, also one whose
+	 * candidates may be others: an asset
 	 * came, went, moved, took another type or other sub-assets, or gives up or takes a former path, a file has other bytes, or a
 	 * tombstone came or went. Found by the file names and the bytes those have; nothing is asked while no reference is missing.
 	 * What a reloaded module's type now derives from is not among it: such a message keeps its asset until one of these comes.
 	 */
 	void MarkMissingReferencesDirty ()
 	{
-#if FRT_WITH_DEV_TOOLS
-		if (W.MissingTargets.empty())
+		std::vector<uint32> targets;
+		for (const uint64 guid : CandidateGuids)
 		{
-			return;
+			W.GuidTargets.ForEach(guid, [&] (uint32 Target)
+			{
+				targets.push_back(Target);
+				return true;
+			});
 		}
+#if FRT_WITH_DEV_TOOLS
+		if (!W.MissingTargets.empty())
+		{
+			CollectTargetsOfCandidates(targets);
+		}
+#endif
+		std::sort(targets.begin(), targets.end());
+		targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+		for (const uint32 target : targets)
+		{
+			bool bMissing = false;
+			if (T.Graph.Targets[target].State == ETargetState::Unresolved)
+			{
+				ForEachLiveReverseEdge(T, target, [&] (const SReverseEdge& Entry)
+				{
+					bMissing = true;
+					MarkDirty(Entry.Source);
+				});
+			}
+#if FRT_WITH_DEV_TOOLS
+			if (!bMissing)
+			{
+				ForgetMissingTarget(target);
+			}
+#endif
+		}
+	}
+
+#if FRT_WITH_DEV_TOOLS
+	// MarkMissingReferencesDirty's targets whose candidates may be others now.
+	void CollectTargetsOfCandidates (std::vector<uint32>& OutTargets)
+	{
 		for (const FString& path : TouchedRecordPaths)
 		{
 			CandidateKeys.insert(MakeFileNameKey(path));
@@ -7367,46 +7405,16 @@ private:
 				CandidateKeys.insert(MakeFileNameKey(T.Paths.Get(T.FormerPaths[i])));
 			}
 		}
-		std::vector<uint32> targets;
 		for (const uint64 key : CandidateKeys)
 		{
 			const auto [begin, end] = W.MissingByKey.equal_range(key);
 			for (auto it = begin; it != end; ++it)
 			{
-				targets.push_back(it->second);
+				OutTargets.push_back(it->second);
 			}
 		}
-		for (const uint64 guid : CandidateGuids)
-		{
-			W.GuidTargets.ForEach(guid, [&] (uint32 Target)
-			{
-				if (W.MissingTargets.contains(Target))
-				{
-					targets.push_back(Target);
-				}
-				return true;
-			});
-		}
-		std::sort(targets.begin(), targets.end());
-		targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-		for (const uint32 target : targets)
-		{
-			bool bMissing = false;
-			if (T.Graph.Targets[target].State == ETargetState::Unresolved)
-			{
-				ForEachLiveReverseEdge(T, target, [&] (const SReverseEdge& Entry)
-				{
-					bMissing = true;
-					MarkDirty(Entry.Source);
-				});
-			}
-			if (!bMissing)
-			{
-				ForgetMissingTarget(target);
-			}
-		}
-#endif
 	}
+#endif
 
 	void NoteCandidateContent (const hash::SContentHash& Content)
 	{
@@ -7418,10 +7426,10 @@ private:
 
 	void NoteCandidateTombstone (const SGuid& Guid, FStringView LastPath)
 	{
+		CandidateGuids.insert(HashGuid(Guid));
 		if (!W.MissingTargets.empty())
 		{
 			CandidateKeys.insert(MakeFileNameKey(LastPath));   // a reference by that path finds its bytes through it
-			CandidateGuids.insert(HashGuid(Guid));
 		}
 	}
 

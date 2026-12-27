@@ -222,16 +222,28 @@ TEST(MissingReferenceTest, ATargetThatGoesIsMissingUntilItIsBack)
 
 	SRegistryDelta gone;
 	gone.FileRemoves = { FString(kRockPath) };
-	gone.Tombstones.push_back(STombstone { GuidOf(kRockPath), FString(kRockPath), {}, {}, 1 });
 	store.Commit(std::move(gone));
-	const Lines_T missing {
-		FString::Format(
-			"REF001 W albedo: reference '{{{}}}' resolves to nothing; it was last at '/Project/Art/Rock.png'",
-			GuidOf(kRockPath).ToString()).CStr(),
-		"REF001 W normal: reference '/Project/Art/Rock.png' resolves to nothing"
+	const auto missing = [] (FStringView Last)
+	{
+		return Lines_T {
+			FString::Format(
+				"REF001 W albedo: reference '{{{}}}' resolves to nothing{}", GuidOf(kRockPath).ToString(), Last).CStr(),
+			"REF001 W normal: reference '/Project/Art/Rock.png' resolves to nothing"
+		};
 	};
-	EXPECT_EQ(ProblemsOf(store.Live()), missing) << "the tombstone knows where it was";
+	EXPECT_EQ(ProblemsOf(store.Live()), missing(""));
+
+	SRegistryDelta tombstone;
+	tombstone.Tombstones.push_back(STombstone { GuidOf(kRockPath), FString(kRockPath), {}, {}, 1 });
+	store.Commit(std::move(tombstone));
+	EXPECT_EQ(ProblemsOf(store.Live()), missing("; it was last at '/Project/Art/Rock.png'"))
+		<< "the tombstone knows where it was, in a commit of its own too";
 	ExpectSameAfterAdoption(store);
+
+	SRegistryDelta forgotten;
+	forgotten.TombstoneRemoves = { GuidOf(kRockPath) };
+	store.Commit(std::move(forgotten));
+	EXPECT_EQ(ProblemsOf(store.Live()), missing(""));
 
 	SRegistryDelta back;
 	AddTexture(back, kRockPath);
