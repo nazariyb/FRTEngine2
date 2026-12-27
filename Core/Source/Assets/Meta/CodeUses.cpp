@@ -98,6 +98,22 @@ using unicode::ToDisplayText;
 		: FString::Format("; '{}' may be meant", ToDisplayText(candidates.front().Path));
 }
 
+// Of a path "<file>#<label>" that leads to nothing, that the file is there without such a part; empty: it is not there.
+[[nodiscard]] FString DescribeMissingPart (const CRegistryView& View, FStringView Path)
+{
+	for (uint32 split = Path.FindLast('#'); split != FStringView::NotFound && split > 0u;
+		split = Path.FindLast('#', split))
+	{
+		if (const std::optional<SAssetData> data = GetData(View, View.FindByPath(Path.Left(split))); data.has_value())
+		{
+			return FString::Format(
+				"'{}' has no sub-asset or row '{}'", ToDisplayText(data->MountPath),
+				ToDisplayText(Path.Mid(split + 1u)));
+		}
+	}
+	return {};
+}
+
 [[nodiscard]] SDiagnostic RefusePin (const CodeUse_D& Use, FString Message)
 {
 	SDiagnostic problem;
@@ -337,7 +353,10 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 		}
 		else
 		{
-			problem.Message += FString::Format("no asset is at '{}', nor was one", ToDisplayText(Use.Path));
+			const FString missing = DescribeMissingPart(View, Use.Path);
+			problem.Message += missing.IsEmpty()
+				? FString::Format("no asset is at '{}', nor was one", ToDisplayText(Use.Path))
+				: missing;
 		}
 		problem.Message += DescribeCandidate(View, Use);
 	}
