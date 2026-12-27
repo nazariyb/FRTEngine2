@@ -117,6 +117,8 @@ public:
 		bool bAborted = false;   // a first run that could not make its first change: nothing is done
 		bool bChanged = false;
 		bool bLeft = false;   // a step was left out
+		// A move made the folder it goes into, which somebody had removed: the inverse does not know of it and leaves it there.
+		bool bFolderCameBack = false;
 		std::map<FString, AssetStepResult_E, SStringLess> Results;
 		FNames Named;   // the files of the steps that were left out
 	};
@@ -457,6 +459,7 @@ private:
 			}
 			if (bMove)
 			{
+				Out.bFolderCameBack = Out.bFolderCameBack || !Tree.Folders.contains(GetFolder(step.ToPath));
 				AddFolder(Tree, GetFolder(step.ToPath));
 				Tree.Files[step.ToPath] = Tree.Files.at(step.Path);
 			}
@@ -983,7 +986,8 @@ private:
 		if (!inverse.has_value())
 		{
 			// Only where somebody else was at every asset of it.
-			if (entry.Report.Changed.empty() || why.IsEmpty())
+			if (std::ranges::find(entry.Report.Results, AssetStepResult_E::Skipped) == entry.Report.Results.end()
+				|| why.IsEmpty())
 			{
 				Fail(FString::Format("no {} of '{}': {}", What, entry.Op.Verb, why));
 			}
@@ -1095,9 +1099,9 @@ private:
 			CompareResults(Op, report, outcome, !outcome.bAborted);
 			if (!outcome.bAborted && outcome.bChanged)
 			{
-				History.push_back(History_D {
-					Op, report, Before, Model, !outcome.bLeft && !bEditedMeanwhile && trouble != Trouble_E::BeforeTheRun
-				});
+				const bool bExact = !outcome.bLeft && !outcome.bFolderCameBack && !bEditedMeanwhile
+					&& trouble != Trouble_E::BeforeTheRun;
+				History.push_back(History_D { Op, report, Before, Model, bExact });
 			}
 			TakeReport(report, outcome);
 			return;
@@ -1170,7 +1174,8 @@ private:
 			AddRolledForward(Op, RolledOp_D { *unfinished, replay }, report);
 			if (std::ranges::find(report.Results, AssetStepResult_E::Ran) != report.Results.end())
 			{
-				History.push_back(History_D { Op, report, Before, Model, !bEdits });
+				const bool bExact = !bEdits && !first.bFolderCameBack && !outcome.bFolderCameBack;
+				History.push_back(History_D { Op, report, Before, Model, bExact });
 			}
 			return;
 		}

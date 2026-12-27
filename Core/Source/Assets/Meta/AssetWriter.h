@@ -107,7 +107,9 @@ enum class AssetStepResult_E : uint8
 	NotRun,   // the op ended before it
 	Ran,
 	AlreadySo,   // nothing to do: its bytes were there, the file was moved, copied or gone already
-	Skipped      // left as it was, with a warning (SAssetWriteReport::Changed); a folder that still holds something
+	// Left as it was, with a warning (SAssetWriteReport::Changed). Not in Changed: a folder that still holds something, and a
+	// file that a replay was to move and somebody has deleted since.
+	Skipped
 };
 
 
