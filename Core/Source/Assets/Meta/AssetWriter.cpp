@@ -555,6 +555,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 	Out.Entry.Op.Id = Op.Id;
 	Out.Entry.Op.Verb = Op.Verb;
 	Out.Entry.Op.PlannedGuids = Op.PlannedGuids;
+	Out.Entry.Op.bInverse = Op.bInverse;
 	Report.Results.assign(Op.Steps.size(), AssetStepResult_E::NotRun);
 
 	std::vector<uint32> order(Op.Steps.size());
@@ -948,9 +949,10 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 			}
 		}
 
-		// A file that is past the trash's limit already can be moved: it is no worse off where it goes.
+		// A file that is past the trash's limit already can be moved: it is no worse off where it goes. And one that was there
+		// before goes back.
 		const bool bNew = bMove
-			? planned.From.native().size() <= pathLimit
+			? !Plan.Entry.Op.bInverse && planned.From.native().size() <= pathLimit
 			: IsWrite(step.Kind) && step.Prior == EAssetOpPrior::Absent;
 		if (!bNew)
 		{
@@ -972,8 +974,9 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 			continue;
 		}
 		return Failure(FString::Format(
-			"cannot write '{}': its full path has {} characters, and one that can be deleted to the Recycle Bin has {} "
+			"cannot {}'{}': its full path would have {} characters, and one that can be deleted to the Recycle Bin has {} "
 			"at most",
+			bMove ? FString::Format("move '{}' to ", ToDisplayText(step.Path)) : FString("write "),
 			ToDisplayText(target), absolute.native().size(), pathLimit));
 	}
 	if (!FitsOpJournal(Plan.Entry))

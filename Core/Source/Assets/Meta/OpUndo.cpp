@@ -267,6 +267,7 @@ std::optional<SAssetOp> MakeInverseOp (
 
 	SAssetOp inverse;
 	inverse.Id = SGuid::NewRandom();
+	inverse.bInverse = true;
 	const FStringView verb = Finished.Verb.View();
 	inverse.Verb = verb.StartsWith(kUndoVerb)
 		? FString(verb.RightChop(FStringView(kUndoVerb).Len()))

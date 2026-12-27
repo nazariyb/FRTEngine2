@@ -1169,6 +1169,7 @@ TEST(AssetWriterTest, APathLongerThanTheTrashTakesRefusesTheOpBeforeItsFirstWrit
 		const SVcsResult result = tree.Writer->Run(ops[index], report);
 		EXPECT_NE(result.Error, EVcsError::None) << index;
 		EXPECT_TRUE(result.Message.Contains(FString::Format("{}", limit))) << index << ": " << result.Message.CStr();
+		EXPECT_EQ(result.Message.StartsWith("cannot move"), index == 2u) << result.Message.CStr();
 		EXPECT_FALSE(report.bChangedDisk) << index;
 	}
 	EXPECT_FALSE(tree.Exists("/Project/b.txt"));

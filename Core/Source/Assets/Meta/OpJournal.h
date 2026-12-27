@@ -91,6 +91,9 @@ struct SAssetOp
 	FString Verb;
 	std::vector<SAssetOpStep> Steps;
 	std::vector<SGuid> PlannedGuids;
+	// An undo or a redo (MakeInverseOp): each file that it moves goes back to where it was, however long its path is there.
+	// Not in the journal, because only a first run asks.
+	bool bInverse = false;
 };
 
 

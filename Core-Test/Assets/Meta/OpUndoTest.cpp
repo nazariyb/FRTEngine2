@@ -585,6 +585,39 @@ TEST(OpUndoTest, WhatWasNotKeptOrWasWrittenIntoSinceIsNotBroughtBack)
 	EXPECT_TRUE(KeepForUndo(MakeOp({ WriteStep("/Project/c.txt", "c") }), tree.Mounts, blocked / "undo", ran.Why));
 }
 
+// A file goes back to where it was, however long that path is: the asset is whole there again, and nowhere else.
+TEST(OpUndoTest, AFileMovedAwayFromALongPathGoesBack)
+{
+	// The file fits and the meta beside it does not; neither of them does.
+	const size_t limit = platform::GetTrashPathLimit();
+	for (const size_t length : { limit - 2u, limit + 20u })
+	{
+		SCOPED_TRACE(length);
+		CWriterTree tree("Довге повернення");
+		const size_t folder = tree.Abs("/Project/x").native().size() - 1u;
+		const FString name = FString::Repeat("n", static_cast<uint32>(length - folder - 4u));
+		const FString from = FString::Format("/Project/{}.png", name);
+		const FString fromMeta = GetMetaPath(from);
+		ASSERT_TRUE(platform::WriteFileAtomic(tree.Abs(from), FStringView("a").AsBytes()));
+		ASSERT_TRUE(platform::WriteFileAtomic(tree.Abs(fromMeta), FStringView("meta of a").AsBytes()));
+		Ran_D ran = RunKept(
+			tree,
+			MakeOp({
+				FileStep(EAssetOpStep::Move, from, "a", "/Project/b.png"),
+				FileStep(EAssetOpStep::Move, fromMeta, "meta of a", "/Project/b.png.meta")
+			}));
+		for (const bool bBack : { true, false, true })
+		{
+			ASSERT_TRUE(ran.Inverse.has_value()) << ran.Why.CStr() << ran.Result.Message.CStr();
+			ran = RunKept(tree, *ran.Inverse);
+			EXPECT_EQ(ran.Result.Error, EVcsError::None) << ran.Result.Message.CStr();
+			EXPECT_EQ(tree.Read(bBack ? from : FString("/Project/b.png")), "a");
+			EXPECT_EQ(tree.Read(bBack ? fromMeta : FString("/Project/b.png.meta")), "meta of a");
+			EXPECT_EQ(tree.Exists("/Project/b.png"), !bBack);
+		}
+	}
+}
+
 TEST(OpUndoTest, OnlyWhatAnUnfinishedOperationNeedsOutlivesAStart)
 {
 	CWriterTree tree("Потрібне");
