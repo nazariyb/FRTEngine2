@@ -114,6 +114,9 @@ private:
 	// bApart: not below its table, which is said instead of the values then.
 	void DrawRow (const assets::SAssetData& Data, bool bApart);
 	std::optional<PickedAsset_D> DrawFooter ();
+	// The search field takes the keyboard in the next frame.
+	void TakeKeyboard () noexcept;
+	void KeepKeyboard ();
 
 	AssetPickerSetup_D Setup;
 	FString Title;
@@ -131,6 +134,7 @@ private:
 	bool bOpening = false;   // the popup is not there yet
 	bool bLinesDirty = false;
 	bool bScroll = false;   // the marked line was moved
+	uint32 FramesWithoutKeyboard = 0u;
 };
 }
 #endif

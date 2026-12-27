@@ -13,6 +13,10 @@
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
 
+#if !defined(FRT_HEADLESS)
+#include "imgui_internal.h"
+#endif
+
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
 namespace frt::ui
@@ -81,7 +85,7 @@ void AssetPicker_T::Open (AssetPickerSetup_D NewSetup)
 	Title = Setup.Title.IsEmpty() ? MakeTitle(Setup.Request) : Setup.Title;
 	RowColumns = Setup.Request.bRow ? assets::FindRowColumns(Setup.Request.Target) : std::vector<FString> {};
 	Search.SetText({});
-	Search.Focus();
+	TakeKeyboard();
 	Found.SetQuery({});
 	// Rows stay below their table: in the order of the paths.
 	Found.SetSort(Setup.Request.bRow ? "" : "$Name", false);
@@ -331,7 +335,7 @@ void AssetPicker_T::DrawFolders (const assets::CRegistryView& View)
 		Setup.Request.Folder = std::move(*chosen);
 		MarkedAsset = {};
 		bLinesDirty = true;
-		Search.Focus();
+		TakeKeyboard();
 	}
 }
 
@@ -466,7 +470,7 @@ uint32 AssetPicker_T::DrawLines (const AssetPickerHost_H& Host)
 						Folded.push_back(data.Id);
 					}
 					bLinesDirty = true;
-					Search.Focus();
+					TakeKeyboard();
 				}
 			}
 			else if (!Found.GetView().GetRecord(GetRecord(line), data))
@@ -549,9 +553,32 @@ std::optional<PickedAsset_D> AssetPicker_T::DrawContent (const AssetPickerHost_H
 	}
 	else if (!picked && input.bEnter)
 	{
-		Search.Focus();   // Enter found nothing: the field is still what the user is in
+		TakeKeyboard();   // Enter found nothing: the field is still what the user is in
 	}
+	KeepKeyboard();
 	return picked;
+}
+
+void AssetPicker_T::TakeKeyboard () noexcept
+{
+	Search.Focus();
+	FramesWithoutKeyboard = 0u;
+}
+
+void AssetPicker_T::KeepKeyboard ()
+{
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	const bool bCovered = context.OpenPopupStack.Size > context.BeginPopupStack.Size;
+	if (Search.IsFieldActive() || ImGui::IsAnyItemActive() || bCovered)
+	{
+		FramesWithoutKeyboard = 0u;
+		return;
+	}
+	// A field that was told to take it has it one frame later. Told twice it would select its text again.
+	if (++FramesWithoutKeyboard > 1u)
+	{
+		TakeKeyboard();
+	}
 }
 
 std::optional<PickedAsset_D> AssetPicker_T::Draw (const AssetPickerHost_H& Host)

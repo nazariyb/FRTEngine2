@@ -4,6 +4,7 @@
 // - candidates stand first, then the recent ones, then all, and what was picked is the first recent one the next time;
 // - a text that is wrong picks nothing that the last right one did not find, and a part that is taken out of it changes the
 //   lines at once;
+// - whatever is clicked, the keyboard is in the search field again;
 // - a picker of rows shows them below their tables; one of a field that needs a value offers no "None".
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -165,6 +166,29 @@ TEST(AssetPickerTest, ThePartThatIsTakenOutCountsAtOnce)
 	world.ClickFirstCross("rock");
 	EXPECT_EQ(world.Marked(), "Цегла") << "the lines are those without it";
 	EXPECT_TRUE(world.Read().View().Contains("All 5")) << world.Read().CStr();
+}
+
+TEST(AssetPickerTest, TheKeyboardIsInTheFieldWhateverWasClicked)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	world.OpenImages();
+	world.Type("rock");
+	world.ClickFirstCross("rock");
+	world.Run(4u);
+	world.Type("дер");
+	EXPECT_EQ(world.Marked(), "Дерево");
+
+	// The title is no field.
+	const ImRect window = PickerWorld_T::GetWindow();
+	world.Click(ImVec2(window.GetCenter().x, window.Min.y + ImGui::GetStyle().WindowPadding.y + 4.0f));
+	world.Run(4u);
+	world.Type("rock");
+	EXPECT_EQ(world.Marked(), "Rock2") << "it takes the place of what was typed";
+	world.Type("10");
+	EXPECT_EQ(world.Marked(), "Rock10") << "and is typed on";
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Picked, (PickedAsset_D { world.IdOf("/Project/Images/Rock10.png"), false }));
 }
 
 TEST(AssetPickerTest, TheMarkStaysOnItsAssetWhileTheProjectChanges)
