@@ -3135,6 +3135,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return;
 		}
 		State = EScanState::Ready;
+		Store->CompleteInitialScan();   // the references that lead nowhere now are missing
+		PublishedRevision.store(Store->GetRevision(), std::memory_order_release);
 		const CRegistryView& view = Store->Live();
 		Initial.bComplete = true;
 		Initial.Files = view.GetFileCount();

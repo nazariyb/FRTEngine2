@@ -37,6 +37,10 @@ struct SPrimaryAssetId;          // Assets/PrimaryAssetId.h
  * "not known yet", not unknown: IsInitialScanComplete() is false, and the manager keeps such a request Queued (no slot
  * Failed, no LOAD001) until the scan commits it. A cooked catalog is always complete.
  *
+ * Unknown labels. A file whose labels wait for its tool's export, or whose importer is unavailable, may have sub-assets
+ * that no record here names. A reference to one is "not known yet" as well, or fails with what keeps the labels away:
+ * FindUnlabelledAsset names the file's asset, whose build says which (IBuildProvider::Ensure, GetFailure).
+ *
  * Commits (decisions 52, 53). A dev registry commits its deltas on the main thread, and the manager is the only thing
  * that drives it once a stage owns a manager: Tick(EPumpScope::Frame) is §8.4's full Pump, step 2 (the registry's frame
  * pump), and every PumpUntil iteration calls Tick(EPumpScope::Wait), which commits pending deltas whole and unbudgeted,
@@ -45,8 +49,8 @@ struct SPrimaryAssetId;          // Assets/PrimaryAssetId.h
  *
  * Module ABI v9 (decision 2, Engine/GameModule.h): game code reaches the const queries through CAssetManager::GetCatalog
  * and CStreamableManager::GetCatalog, so ICatalog, which Core implements and the game calls, grows only by appending
- * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the six
- * after it), and SCatalogEntry and the queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The
+ * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the
+ * eight after it), and SCatalogEntry and the queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The
  * non-const members are the manager's alone.
  *
  * Threads: the main thread (the manager's owner). A cooked catalog's reads are lock-free and safe anywhere; callers do
@@ -61,6 +65,14 @@ struct SCatalogEntry
 	reflect::TypeId Type = reflect::InvalidTypeId;          // what its data is: the slot's Type column
 	uint32 Index = ~0u;                                     // the catalog's record index (cooked: the slot index)
 	reflect::TypeId RowType = reflect::InvalidTypeId;       // a table's row type (its empty-table placeholder); else invalid
+};
+
+
+// An asset whose file's labels the catalog does not know. Its Id is invalid where there is none.
+struct UnlabelledAsset_D
+{
+	SAssetId64 Id;
+	bool bPending = false;   // its tool's export is awaited (ERecordFlags::LabelsPending); else its importer is unavailable
 };
 
 
@@ -168,5 +180,27 @@ public:
 	 * names an asset by its path is an error where it cannot, in dev too (§10.6). Default: it does.
 	 */
 	[[nodiscard]] virtual bool HasPathLookup () const { return true; }
+
+	/**
+	 * The asset whose unknown labels may explain why nothing here answers to a reference: to Id, or, when MountPath is not
+	 * empty, to that path ("<file>#<label>"). Id is a hash that names no file, so it is found among the references that the
+	 * records declare: an id that none of them declares gives none. Default: none (a cooked catalog knows every label).
+	 */
+	[[nodiscard]] virtual UnlabelledAsset_D FindUnlabelledAsset (SAssetId64 Id, FStringView MountPath) const
+	{
+		(void)Id;
+		(void)MountPath;
+		return {};
+	}
+
+	/**
+	 * Visits, each once, the assets whose labels are pending among those that Id's hard references lead into: until the labels
+	 * are there, ForEachHardDependency cannot name the sub-assets Id needs. Id's own file is not one. Default: none.
+	 */
+	virtual void ForEachPendingHardDependency (SAssetId64 Id, TFunctionRef<void(SAssetId64 Asset)> Visit) const
+	{
+		(void)Id;
+		(void)Visit;
+	}
 };
 }

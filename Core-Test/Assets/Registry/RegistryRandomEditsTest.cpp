@@ -1,4 +1,4 @@
-// Random edits of a small world, judged by five rules that hold after every commit, whatever the order of what came before:
+// Random edits of a small world, judged by six rules that hold after every commit, whatever the order of what came before:
 // - the live store says the same as a store that adopts its exported image, and as a new store given the final records in one
 //   delta: edges and what they resolve to, problems and their texts, reference tags, primary, former and retired names;
 // - a record whose validators ran is flagged for a new Analyze (StaleTags, its file in RevalidateFiles) when what one of its
@@ -7,21 +7,29 @@
 // - analyzing the flagged records again, until none is flagged, ends after a few rounds with every stored verdict what the
 //   present view gives;
 // - a validator's own lookups (validation::MakeViewLookup) find what the test says a reference leads to;
+// - each reference has the missing reference problem that what it leads to gives it (REF001, REF002, REF005, REF006 for a row's
+//   former key), and none has a REF001, a REF005 or such a REF006 before its process's initial scan is over;
+// - an id leads where the files, their metas and the id ledgers lead it by the test's own walk of them, a chain of consolidated
+//   assets to its end, a circle to nothing;
+// - a record of which a reference leads elsewhere after a commit is among the changes that the commit lists;
 // - after a crash the last full write and the journal give a store that says the same and flags the same records, also when the
 //   processes since that write were several, each with commits that no journal holds.
-// The world: tables with pinned and renamed rows, some with references of their own; models with sub-assets, some renamed;
-// weapons that reference by id, path, label, name, row, former path, former name, alias and retired id, or by what is not there.
+// The world: tables with pinned and renamed rows, some with references of their own; models with sub-assets, some renamed, some
+// images in files of their own, with a buffer beside them, now and then with labels that wait, a failed Analyze or no importer;
+// images, some with a reference to a sub-asset of a model, which no validator judges; weapons that reference by id, path, label,
+// name, row, former path, former name, alias and retired id, or by what is not there. What goes leaves a tombstone, or none.
 // The deltas: one to four records in random order, new, edited in place, rewritten, moved, removed (with their file or
 // without), re-GUIDed or made twins; the same records with other metas alone, committed again from a view some commits old and
 // validated by nobody, as a scan re-evaluates them; the results of main-thread steps, each judged in the view it began with;
-// and the id ledgers. Compactions, full writes, restarts and crashes come between them.
+// and the id ledgers. The end of the initial scan, compactions, full writes, restarts and crashes come between them.
 //
 // A failure is replayed without steps, edits and references until nothing more can go, and what is left is printed with its
 // seed. FRT_RANDOM_EDITS=<first seed>:<count>[:<steps>] runs other seeds than the few of every run, and prints one line
 // each 100 seeds.
 //
-// Left out, because the engine says so elsewhere: the key and the candidates of a REF002 (a restarted store has forgotten which
-// key a row that is gone had, RegistryStore.cpp MakeDanglingRowProblem; only that a pin it offers fits is checked), and a record
+// Left out, because the engine says so elsewhere: the key and the candidates of a REF002, and the label of a REF005 (a restarted
+// store has forgotten which key a row or a sub-asset that is gone had, RegistryStore.cpp MakeDanglingRowProblem and
+// MakeLostSubAssetProblem; only that a pin it offers fits is checked), and a record
 // that passed without what it names, when that comes (nobody looks again: MarkStaleValidations; the model's validator fails
 // then). The references to one GUID carry the same path hint each time: the graph keeps one a target, the first it was given, so
 // with several it would go by the order. A crash is a plain restart while an id ledger says anything: no journal has a ledger,
@@ -30,8 +38,9 @@
 //
 // Left out, and tested where it says:
 // - types this process lacks, and a type table dropped or refreshed between two commits (RegistryTypeTablesTest);
-// - labels pending (LabelsPendingTest);
-// - folder removes, companions, and two files whose paths differ in case alone, PATH001 (RegistryStoreTest);
+// - what gives a record pending labels, and what a load does meanwhile (LabelsPendingTest);
+// - folder removes, a companion's own class and history, and two files whose paths differ in case alone, PATH001
+//   (RegistryStoreTest);
 // - a table's main-thread step, whose rows get their tags in several slices, and a record of more edges than are compared one
 //   by one (ComputedTagsTest: ATableWithManyEdgesRewritesItsEdgesExactlyWhenTheirDeclarationsChange);
 // - what the service makes of its scans, their batches and their order (AssetRegistryTest, ValidatorRecheckTest).
@@ -44,6 +53,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -63,6 +73,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Registry/Snapshot.h"
+#include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -81,10 +92,11 @@ enum class EKind : uint8
 {
 	Table,
 	Model,
-	Weapon
+	Weapon,
+	Image
 };
 
-constexpr uint32 KindCount = 3u;
+constexpr uint32 KindCount = 4u;
 
 enum class EForm : uint8
 {
@@ -115,6 +127,16 @@ struct SEntry
 	bool bOtherType = false;
 	int64 Value = 0;
 	std::vector<SRef> Refs;
+	FString File;   // a model's image that lives in this file: an entry without a build of its own
+};
+
+
+// The buffer beside a model that its record names (CompanionOf): with bFile the file is there too.
+enum class Buffer_E : uint8
+{
+	None,
+	Named,
+	File
 };
 
 
@@ -129,6 +151,10 @@ struct SRecord
 	std::vector<SGuid> Aliases;
 	std::vector<FString> FormerPaths;
 	std::vector<FString> FormerNames;
+	EImportStatus Status = EImportStatus::Analyzed;
+	bool bLabelsPending = false;
+	Buffer_E Buffer = Buffer_E::None;
+	uint32 Content = 0u;   // which bytes the file holds; 0: its hash is not known
 };
 
 
@@ -136,14 +162,15 @@ using FWorld = std::map<FString, SRecord>;
 
 
 // One record's change: what its path holds afterwards (nothing: removed). bReplace: the file goes and comes in one delta.
-// bFileStays: a removed record's file does not go with it. bMainThread: the validators run after the commit, in the main-thread
-// step of the record's computed tags.
+// bFileStays: a removed record's file does not go with it. bNoTombstone: nor does anything say that it was there. bMainThread: the
+// validators run after the commit, in the main-thread step of the record's computed tags.
 struct SEdit
 {
 	FString Path;
 	std::optional<SRecord> Record;
 	bool bReplace = false;
 	bool bFileStays = false;
+	bool bNoTombstone = false;
 	bool bMainThread = false;
 };
 
@@ -163,6 +190,7 @@ struct SStep
 	bool bRestart = false;
 	bool bCrash = false;      // a restart from the last full write and the journal of the commits since
 	bool bContinue = false;   // the process after the crash goes on with that journal, without a full write
+	bool bEndScan = false;    // the initial scan of this process is over after this delta, unless it was already
 	bool bCompareFresh = false;
 };
 
@@ -179,7 +207,8 @@ const std::vector<FString>& PathsOf (EKind Kind)
 		{
 			"/Project/V/Carbine.frt", "/Project/V/Rifle.frt", "/Project/W/Rifle.frt", "/Project/W/Musket.frt",
 			"/Project/W/Sniper.frt", "/Project/W/Bow.frt"
-		}
+		},
+		{ "/Project/T/Oak.png", "/Project/T/Elm.png", "/Project/A/Oak.png" }
 	};
 	return paths[static_cast<uint32>(Kind)];
 }
@@ -189,7 +218,8 @@ const std::vector<FString>& NamesOf (EKind Kind)
 	static const std::vector<FString> names[KindCount] = {
 		{ "Ammo", "Perks", "Coins", "ammo" },
 		{},
-		{ "Carbine", "Rifle", "Musket", "rifle", "Bow" }
+		{ "Carbine", "Rifle", "Musket", "rifle", "Bow" },
+		{}
 	};
 	return names[static_cast<uint32>(Kind)];
 }
@@ -206,6 +236,17 @@ const std::vector<FString>& KeysOf (EKind Kind)
 	return Kind == EKind::Table ? rows : labels;
 }
 
+bool HasEntries (EKind Kind)
+{
+	return Kind == EKind::Table || Kind == EKind::Model;
+}
+
+// The buffer beside a model.
+FString CompanionOf (FStringView ModelPath)
+{
+	return FString(ModelPath.SplitLast('.').Left) + ".bin";
+}
+
 SGuid GuidOf (EKind Kind, uint32 Index)
 {
 	return MakeProvisionalGuid(FString::Format("guid {} {}", static_cast<uint32>(Kind), Index).View());
@@ -213,11 +254,22 @@ SGuid GuidOf (EKind Kind, uint32 Index)
 
 constexpr uint32 GuidCount = 5u;
 
-// The path hint every reference by a GUID carries: a target keeps the hint its first reference gave it, so two references to
-// one id with two hints would show the order they came in.
+// The path hint every reference by a GUID carries, a path where assets of its kind come and go: a target keeps the hint its first
+// reference gave it, so two references to one id with two hints would show the order they came in.
 FString HintOf (const SGuid& Guid)
 {
-	return FString::Format("/Project/Hint/{}.frt", Guid.ToString());
+	for (uint32 kind = 0u; kind < KindCount; ++kind)
+	{
+		const std::vector<FString>& paths = PathsOf(static_cast<EKind>(kind));
+		for (uint32 i = 0u; i < GuidCount; ++i)
+		{
+			if (GuidOf(static_cast<EKind>(kind), i) == Guid)
+			{
+				return paths[i % paths.size()];
+			}
+		}
+	}
+	return FString();
 }
 
 // A tag's value that tells one record or entry from another, whatever Value adds.
@@ -301,6 +353,14 @@ void AddReferenceTag (const SRef& Ref, std::vector<STagDecl>& Out)
 	}
 }
 
+SFileUpsert MakeFileOf (const FString& Path, const SRecord& Record)
+{
+	SFileUpsert file = MakeFile(Path);
+	const uint8 bytes[] = { static_cast<uint8>(Record.Content) };
+	file.ContentHash = Record.Content != 0u ? hash::HashContent(bytes) : hash::SContentHash {};
+	return file;
+}
+
 STagDecl MakeDps (const SRecord& Record)
 {
 	return MakeIntTag("DPS", 100 + Record.Value);
@@ -311,11 +371,11 @@ void SetRedirects (SRecordUpsert& Upsert, const SRecord& Record)
 {
 	Upsert.Guid = Record.Guid;
 	Upsert.Aliases.clear();
-	AppendRenamedSubAliases(Upsert.Guid, Upsert.SubEntries, Upsert.Aliases);
 	for (const SGuid& alias : Record.Aliases)
 	{
 		Upsert.Aliases.push_back(SAssetId { alias, 0u });
 	}
+	AppendRenamedSubAliases(Upsert.Guid, Upsert.SubEntries, Upsert.Aliases);
 	Upsert.FormerPaths = Record.FormerPaths;
 	Upsert.FormerNames = Record.FormerNames;
 }
@@ -324,11 +384,18 @@ void SetRedirects (SRecordUpsert& Upsert, const SRecord& Record)
 SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecord& Record, bool bStepWaits)
 {
 	const auto& core = reflect::core_types::Get();
-	SRecordUpsert upsert = MakeRecord(
-		Path, Record.Kind == EKind::Table ? core.DataTable : Record.Kind == EKind::Model ? core.Model : Types.Weapon,
-		Record.Kind == EKind::Model ? "Model.Gltf" : "Document");
+	const reflect::TypeId kinds[KindCount] = { core.DataTable, core.Model, Types.Weapon, core.Texture };
+	const FStringView importers[KindCount] = { "Document", "Model.Gltf", "Document", "Texture" };
+	SRecordUpsert upsert =
+		MakeRecord(Path, kinds[static_cast<uint32>(Record.Kind)], importers[static_cast<uint32>(Record.Kind)]);
 	upsert.Flags = (Record.Kind == EKind::Table ? ERecordFlags::Primary : ERecordFlags::None)
-		| (bStepWaits ? ERecordFlags::TagsPending : ERecordFlags::None);
+		| (bStepWaits ? ERecordFlags::TagsPending : ERecordFlags::None)
+		| (Record.bLabelsPending ? ERecordFlags::LabelsPending : ERecordFlags::None);
+	upsert.ImportStatus = Record.Status;
+	if (Record.Buffer != Buffer_E::None)
+	{
+		upsert.Companions.push_back(CompanionOf(Path));
+	}
 	upsert.PrimaryName = Record.PrimaryName;
 	upsert.AnalyzeStamp = 1u;
 	if (Record.Kind == EKind::Table)
@@ -345,7 +412,8 @@ SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecor
 	}
 	else
 	{
-		upsert.Tags.push_back(MakeIntTag("MeshCount", ValueOf(Path, FStringView(), Record.Value)));
+		upsert.Tags.push_back(MakeIntTag(
+			Record.Kind == EKind::Model ? "MeshCount" : "Width", ValueOf(Path, FStringView(), Record.Value)));
 	}
 	for (const SEntry& entry : Record.Entries)
 	{
@@ -366,12 +434,21 @@ SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecor
 			upsert.Edges.push_back(MakeEdge(Types, ref, sub.SubId, entry.Key));
 			AddReferenceTag(ref, sub.Tags);
 		}
+		if (!entry.File.IsEmpty())   // as the glTF importer declares it: the entry names the image file's own record
+		{
+			upsert.Edges.push_back(
+				MakePathEdge(entry.File, EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "images"));
+			upsert.Edges.back().FromSub = sub.SubId;
+		}
 		upsert.SubEntries.push_back(std::move(sub));
 	}
 	for (const SRef& ref : Record.Refs)
 	{
 		upsert.Edges.push_back(MakeEdge(Types, ref, 0u, FStringView()));
-		AddReferenceTag(ref, upsert.Tags);
+		if (Record.Kind != EKind::Image)   // a texture has no tag of that key
+		{
+			AddReferenceTag(ref, upsert.Tags);
+		}
 	}
 	SetRedirects(upsert, Record);
 	return upsert;
@@ -540,9 +617,9 @@ FString CompareLookups (const CRegistryView& View, const SRef& Ref)
 	return out;
 }
 
-// Calls Visit(reference, its field path) for the references whose source runs validators: a weapon's, an ammo row's.
+// Calls Visit(reference, its field path).
 template <typename TVisit>
-void ForEachJudgedRef (const SRecord& Record, TVisit&& Visit)
+void ForEachRef (const SRecord& Record, TVisit&& Visit)
 {
 	for (const SRef& ref : Record.Refs)
 	{
@@ -554,6 +631,16 @@ void ForEachJudgedRef (const SRecord& Record, TVisit&& Visit)
 		{
 			Visit(ref, FString::Format("Rows.{}.{}", entry.Key, ref.Field));
 		}
+	}
+}
+
+// The same for the references whose source runs validators: a weapon's, an ammo row's.
+template <typename TVisit>
+void ForEachJudgedRef (const SRecord& Record, TVisit&& Visit)
+{
+	if (Record.Kind != EKind::Image)
+	{
+		ForEachRef(Record, std::forward<TVisit>(Visit));
 	}
 }
 
@@ -590,6 +677,179 @@ FString TextOf (const std::vector<SDiagnostic>& Problems)
 	return text.IsEmpty() ? FString("passes") : text;
 }
 
+// ---------------- Where an id leads, and what a reference that leads nowhere gets ----------------
+
+
+// What an id leads to by the files, their metas and the id ledgers alone. No file: nowhere. bThere: the file has the entry too.
+struct Walked_D
+{
+	FString File;
+	uint64 Sub = 0u;
+	bool bThere = false;
+};
+
+
+bool HasIdOf (const SRecord& Record, uint64 SubId)
+{
+	return std::any_of(
+		Record.Entries.begin(), Record.Entries.end(),
+		[&] (const SEntry& Entry) { return IdOf(Record.Kind, Entry) == SubId; });
+}
+
+// The first file of a GUID, as the store prefers them (World is in the order of the files).
+FWorld::const_iterator FindHolder (const FWorld& World, const SGuid& Guid)
+{
+	return std::find_if(World.begin(), World.end(), [&] (const auto& Entry) { return Entry.second.Guid == Guid; });
+}
+
+/**
+ * The walk of an id whose GUID a file has ends there. One that no file has goes on: to the file whose meta lists it, else by the
+ * last line of the ledgers that leads somewhere, else, for an entry, to the entry of that id of what its asset as a whole was made
+ * into, and on from there. Via: the ids that the walk came through, so a circle leads nowhere.
+ */
+Walked_D Walk (
+	const FWorld& World,
+	const std::set<std::pair<SAssetId, SAssetId>>& Lines,
+	const SAssetId& Id,
+	std::vector<SAssetId> Via = {})
+{
+	if (std::find(Via.begin(), Via.end(), Id) != Via.end() || Via.size() >= 32u)
+	{
+		return {};
+	}
+	Via.push_back(Id);
+	if (const auto holder = FindHolder(World, Id.Guid); holder != World.end())
+	{
+		return Walked_D { holder->first, Id.SubId, Id.SubId == 0u || HasIdOf(holder->second, Id.SubId) };
+	}
+	Walked_D last;
+	SAssetId by;   // where the line that counts leads first
+	const auto follow = [&] (const SAssetId& Retired)
+	{
+		for (const auto& [retired, canonical] : Lines)
+		{
+			const Walked_D line = retired == Retired ? Walk(World, Lines, canonical, Via) : Walked_D {};
+			if (!line.File.IsEmpty() && (line.bThere || !last.bThere))
+			{
+				last = line;
+				by = canonical;
+			}
+		}
+	};
+	if (Id.SubId != 0u)
+	{
+		follow(Id);
+		if (last.bThere)
+		{
+			return last;
+		}
+	}
+	for (const auto& [path, record] : World)
+	{
+		if (std::find(record.Aliases.begin(), record.Aliases.end(), Id.Guid) != record.Aliases.end())
+		{
+			return Walked_D { path, Id.SubId, Id.SubId == 0u || HasIdOf(record, Id.SubId) };
+		}
+	}
+	const Walked_D lost = std::exchange(last, Walked_D {});
+	follow(SAssetId { Id.Guid, 0u });
+	if (Id.SubId != 0u && !last.File.IsEmpty())
+	{
+		last = Walk(World, Lines, SAssetId { by.Guid, Id.SubId }, Via);
+	}
+	return last.File.IsEmpty() ? lost : last;
+}
+
+// "path#id" of what a lookup by the id has to find; empty for nothing.
+FString LeadOfId (const FWorld& World, const std::set<std::pair<SAssetId, SAssetId>>& Lines, const SAssetId& Id)
+{
+	Walked_D lead = Walk(World, Lines, Id);
+	const auto holder = FindHolder(World, Id.Guid);
+	if (holder != World.end() && !lead.bThere)
+	{
+		// The file that has the GUID answers for its own entries alone: one whose key gives the id and that kept another, else what
+		// a line of the ledgers made of it.
+		lead = Walked_D {};
+		for (const SEntry& entry : holder->second.Entries)
+		{
+			if (IdOfKey(holder->second.Kind, entry.Key) == Id.SubId)
+			{
+				lead = Walked_D { holder->first, IdOf(holder->second.Kind, entry), true };
+			}
+		}
+		if (!lead.bThere)
+		{
+			for (const auto& [retired, canonical] : Lines)
+			{
+				if (const Walked_D line = retired == Id ? Walk(World, Lines, canonical, { Id }) : Walked_D {};
+					line.bThere || !lead.bThere)
+				{
+					lead = line.File.IsEmpty() ? lead : line;
+				}
+			}
+			if (lead.File != holder->first)
+			{
+				lead = Walked_D {};
+			}
+		}
+	}
+	return lead.bThere ? FString::Format("{}#{:016x}", lead.File, lead.Sub) : FString();
+}
+
+// The missing reference problem that a reference has once the initial scan is over; 0 for none.
+uint32 CodeOf (const CRegistryView& View, const FWorld& World, const SRef& Ref)
+{
+	const SRegistryTables& tables = GetTables(View);
+	const auto upToDate = [&] (SRecordId Record)   // whether the labels of the record's file are known
+	{
+		const SRecord& record = World.at(PathOfRecord(View, Record));
+		return record.Status == EImportStatus::Analyzed && !record.bLabelsPending;
+	};
+	const uint32 label = Ref.Text.Find('#');
+	if (const std::optional<SRecordId> lead = FindLead(View, Ref))
+	{
+		const SRecordId owner = View.GetOwner(*lead);
+		SAssetData data;
+		if (owner != *lead && View.GetRecord(*lead, data))
+		{
+			for (const SEntry& entry : World.at(PathOfRecord(View, owner)).Entries)
+			{
+				if (data.Name == entry.Key && !entry.File.IsEmpty() && data.Name.StartsWith("image:"))
+				{
+					return upToDate(owner) ? kRef005 : 0u;
+				}
+			}
+		}
+		SDiagnostic notice;
+		(void)(Ref.Form == EForm::Path ? View.FindByPath(Ref.Text, nullptr, &notice) : std::nullopt);
+		return notice.Message.Contains("former key") ? Ref006 : 0u;
+	}
+	std::optional<SRecordId> file;
+	if (Ref.Form == EForm::Id)
+	{
+		file = View.Find(SAssetId { Ref.Guid, 0u });
+		uint32 row = InvalidRow;
+		uint64 sub = 0u;
+		if (FindHolder(World, Ref.Guid) == World.end()
+			&& ResolveAlias(tables, SAssetId { Ref.Guid, Ref.Sub }, row, sub))
+		{
+			file = SRecordId { row, static_cast<uint32>(View.GetRevision()) };
+		}
+	}
+	else if (label != FStringView::NotFound)
+	{
+		const FStringView text = Ref.Text.View().Left(label);
+		file = Ref.Form == EForm::Path ? View.FindByPath(text) : View.FindPrimaryText(text);
+	}
+	if (file)
+	{
+		return Ref.Field == "Ammo" ? Ref002 : upToDate(*file) ? kRef005 : 0u;
+	}
+	const std::optional<SStoredFile> stored =
+		Ref.Form == EForm::Path ? FindStoredFile(View, Ref.Text) : std::optional<SStoredFile>();
+	return stored && stored->Class == EFileClass::Companion ? 0u : kRef001;
+}
+
 // ---------------- What a store says ----------------
 
 // Everything that one store is compared with another by, as text. StaleTags is what a commit's past leaves, and TagsPending
@@ -616,6 +876,10 @@ FString Describe (const CRegistryView& View)
 		if (Diagnostic.Code == Ref002)
 		{
 			message.LeftInline(message.Find('#'));   // without the key and the candidates (the file's head)
+		}
+		if (Diagnostic.Code == kRef005 && message.Contains(" has no sub-asset "))
+		{
+			message.LeftInline(message.Find(" has no sub-asset "));   // without the label
 		}
 		facts.push_back(FString::Format(
 			"problem {} {} {} {} {}: {}", Subject, static_cast<uint32>(Source), FormatDiagnosticCode(Diagnostic.Code),
@@ -678,7 +942,7 @@ FString Describe (const CRegistryView& View)
 				notice.Message));
 		}
 	}
-	for (const EKind kind : { EKind::Table, EKind::Model, EKind::Weapon })
+	for (const EKind kind : { EKind::Table, EKind::Model, EKind::Weapon, EKind::Image })
 	{
 		for (const FString& path : PathsOf(kind))
 		{
@@ -790,7 +1054,12 @@ private:
 		bool bMainThread = false)
 	{
 		const SRecord& record = World.at(Path);
-		Delta.FileUpserts.push_back(MakeFile(Path));
+		Delta.FileUpserts.push_back(MakeFileOf(Path, record));
+		if (const FString buffer = CompanionOf(Path);
+			record.Buffer == Buffer_E::File && BareFiles.emplace(buffer, EFileClass::Unclaimed).second)
+		{
+			Delta.FileUpserts.push_back(MakeFile(buffer, 100u, EFileClass::Unclaimed));
+		}
 		Delta.RecordUpserts.push_back(MakeUpsert(Types, Path, record, bMainThread));
 		Verdicts[Path] = bMainThread ? std::vector<SDiagnostic>() : Judge(*View, Path, record);
 		JudgedIn[Path] = View;
@@ -816,9 +1085,17 @@ private:
 		SRecordUpsert upsert = MakeRecordUpsertFromView(View, RecordAt(View, Path));
 		SetRedirects(upsert, record);
 		KeepLiveState(Store->Live(), upsert);
-		Delta.FileUpserts.push_back(MakeFile(Path));
+		Delta.FileUpserts.push_back(MakeFileOf(Path, record));
 		Delta.RecordUpserts.push_back(std::move(upsert));
 		WrittenAt[Path] = Store->GetRevision() + 1u;
+	}
+
+	// What a removed file's producer says was there (CAssetRegistry's MakeTombstone).
+	void AddTombstone (SRegistryDelta& Delta, const FString& Path) const
+	{
+		const SRecord& record = World.at(Path);
+		const hash::SContentHash content = MakeFileOf(Path, record).ContentHash.value_or(hash::SContentHash {});
+		Delta.Tombstones.push_back(STombstone { record.Guid, Path, content, {}, 1 });
 	}
 
 	void Forget (const FString& Path)
@@ -826,6 +1103,28 @@ private:
 		World.erase(Path);
 		Verdicts.erase(Path);
 		Waiting.erase(Path);
+	}
+
+	// Whether Record, which a delta brings without knowing its file's labels, keeps those that the record of its asset had there
+	// (CRegistryStore's KeepLabelsOfPendingResults). One that this delta moves keeps them too, spelled at its new path, which is
+	// LabelsPendingTest's: here it knows them.
+	static bool KeepLabels (const FWorld& Before, const FString& Path, SRecord& Record)
+	{
+		if (!Record.bLabelsPending || !Record.Entries.empty())
+		{
+			return false;
+		}
+		const auto there = Before.find(Path);
+		if (there == Before.end())
+		{
+			Record.bLabelsPending = FindHolder(Before, Record.Guid) == Before.end();
+			return false;
+		}
+		if (there->second.Guid == Record.Guid)
+		{
+			Record.Entries = there->second.Entries;
+		}
+		return !Record.Entries.empty();
 	}
 
 	void Apply (const SStep& InStep)
@@ -871,9 +1170,14 @@ private:
 			delta.ValidatedIn = view;
 		}
 		std::set<FString> brought;
+		const FWorld before = World;
 		for (const SEdit& edit : InStep.Edits)
 		{
 			const bool bThere = World.contains(edit.Path);
+			if (bThere && !edit.Record && !edit.bNoTombstone)
+			{
+				AddTombstone(delta, edit.Path);
+			}
 			if (InStep.bMetaOnly && edit.Record)
 			{
 				if (bThere)
@@ -885,7 +1189,7 @@ private:
 			if (bThere && !edit.Record && edit.bFileStays)
 			{
 				delta.RecordRemoves.push_back(edit.Path);
-				BareFiles.insert(edit.Path);
+				BareFiles.emplace(edit.Path, EFileClass::Asset);
 			}
 			else if (bThere && (!edit.Record || edit.bReplace))
 			{
@@ -897,10 +1201,17 @@ private:
 				Forget(edit.Path);
 				continue;
 			}
-			World[edit.Path] = *edit.Record;
+			SRecord& record = World[edit.Path] = *edit.Record;
+			const bool bKept = KeepLabels(before, edit.Path, record);
 			BareFiles.erase(edit.Path);
 			brought.insert(edit.Path);
 			AddRecord(delta, edit.Path, view, edit.bMainThread);
+			if (bKept)
+			{
+				SRecord asAnalyzed = record;
+				asAnalyzed.Entries.clear();
+				delta.RecordUpserts.back() = MakeUpsert(Types, edit.Path, asAnalyzed, edit.bMainThread);
+			}
 		}
 		if (InStep.bReanalyze && !InStep.bMetaOnly)
 		{
@@ -924,6 +1235,10 @@ private:
 		if (InStep.bEndSteps)
 		{
 			EndSteps();
+		}
+		if (InStep.bEndScan)
+		{
+			EndScan();
 		}
 		CompareWithAdopted();
 		if (InStep.bCompareFresh)
@@ -978,6 +1293,18 @@ private:
 				Commit(std::move(delta));
 			}
 		}
+	}
+
+	// The initial scan of this process is over: a commit of the store's own, which no journal holds.
+	void EndScan ()
+	{
+		const uint64 before = Store->GetRevision();
+		Store->CompleteInitialScan();
+		if (Store->GetRevision() != before)
+		{
+			AddView();
+		}
+		CheckCodes(Store->Live());
 	}
 
 	void Commit (SRegistryDelta&& Delta, bool bReplaced = false)
@@ -1072,6 +1399,9 @@ private:
 		}
 		FlaggedAt = std::move(flagged);
 		CheckPins(live);
+		CheckCodes(live);
+		CheckIds(live);
+		CheckListed(live);
 		AddView();
 		for (auto& [path, began] : Waiting)
 		{
@@ -1102,13 +1432,152 @@ private:
 		});
 	}
 
-	std::unique_ptr<CRegistryStore> Adopt () const
+	// Every reference has the missing reference problem that CodeOf gives it, and no other; none before the initial scan is over
+	// but the REF002 that says what a row reference lost.
+	void CheckCodes (const CRegistryView& Live)
 	{
+		std::set<FString> wanted;
+		for (const auto& [path, record] : World)
+		{
+			ForEachRef(record, [&] (const SRef& Ref, const FString& FieldPath)
+			{
+				const uint32 code = CodeOf(Live, World, Ref);
+				if (code == Ref002 || (code != 0u && Store->IsInitialScanComplete()))
+				{
+					wanted.insert(FString::Format("{} {} {}", path, FieldPath, FormatDiagnosticCode(code)));
+				}
+			});
+		}
+		std::set<FString> found;
+		Live.ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic& Diagnostic)
+		{
+			// Not the REF002 of a ledger's line ("Rows"), nor the REF006 of anything but a row's former key named by a path.
+			const bool bFormerKey = Diagnostic.Code == Ref006 && Diagnostic.Message.StartsWith("reference '/")
+				&& Diagnostic.Message.Contains(" through ") && !Diagnostic.Message.Contains("(FormerPaths)");
+			if ((Diagnostic.Code == Ref002 && Diagnostic.FieldPath != "Rows") || Diagnostic.Code == kRef001
+				|| Diagnostic.Code == kRef005 || bFormerKey)
+			{
+				found.insert(
+					FString::Format("{} {} {}", Subject, Diagnostic.FieldPath, FormatDiagnosticCode(Diagnostic.Code)));
+			}
+		});
+		FString text;
+		for (const auto& [these, others, what] :
+			{ std::tuple(&wanted, &found, "lacks"), std::tuple(&found, &wanted, "has") })
+		{
+			for (const FString& line : *these)
+			{
+				if (!others->contains(line))
+				{
+					text.AppendFormat("    {} {}\n", what, line);
+				}
+			}
+		}
+		if (!text.IsEmpty())
+		{
+			Fail(
+				"codes",
+				FString(Store->IsInitialScanComplete() ? "after" : "before") + " the initial scan's end the list\n"
+					+ text);
+		}
+	}
+
+	// A record of which a reference leads to something else than before the commit is one that the commit changed: what loads by
+	// it goes by the change ring alone.
+	void CheckListed (const CRegistryView& Live)
+	{
+		const CRegistryView& before = *History.back();
+		std::set<FString> listed;
+		if (!Store->ForEachChangeSince(
+			before.GetRevision(), [&] (const SRecordChange& Change) { listed.insert(Change.MountPath); }))
+		{
+			return;
+		}
+		for (const auto& [path, record] : World)
+		{
+			ForEachRef(record, [&] (const SRef& Ref, const FString& FieldPath)
+			{
+				if (!listed.contains(path) && LeadOf(before, Ref) != LeadOf(Live, Ref))
+				{
+					Fail(
+						"not listed",
+						path + " " + FieldPath + " led to '" + LeadOf(before, Ref) + "' and leads to '"
+							+ LeadOf(Live, Ref) + "', and no change of it is listed\n");
+				}
+			});
+		}
+	}
+
+	// A lookup by any id of the pools finds what the walk of the files and the ledgers finds; not asked of a GUID that two files have,
+	// whose lookup goes on with the second file's entries.
+	void CheckIds (const CRegistryView& Live)
+	{
+		std::set<std::pair<SAssetId, SAssetId>> lines;
+		for (const SIdLedgerSet& set : Ledgers)
+		{
+			for (const SIdLedgerAlias& alias : set.Aliases)
+			{
+				lines.emplace(alias.Retired, alias.Canonical);
+			}
+		}
+		std::map<SGuid, uint32> holders;
+		for (const auto& [path, record] : World)
+		{
+			++holders[record.Guid];
+		}
+		const auto check = [&] (const SAssetId& Id)
+		{
+			SAssetData data;
+			const std::optional<SRecordId> found = Live.Find(Id);
+			const FString got = found && Live.GetRecord(*found, data)
+				? FString::Format("{}#{:016x}", PathOfRecord(Live, Live.GetOwner(*found)), data.Id.SubId)
+				: FString();
+			if (const FString wanted = LeadOfId(World, lines, Id); got != wanted)
+			{
+				Fail(
+					"id",
+					FString::Format(
+						"{{{}}}#{:016x} leads to '{}', not to '{}'\n", Id.Guid.ToString(), Id.SubId, got, wanted));
+			}
+		};
+		for (uint32 kind = 0u; kind < KindCount; ++kind)
+		{
+			for (uint32 i = 0u; i < GuidCount; ++i)
+			{
+				const SGuid guid = GuidOf(static_cast<EKind>(kind), i);
+				if (const auto held = holders.find(guid); held != holders.end() && held->second > 1u)
+				{
+					continue;
+				}
+				check(SAssetId { guid, 0u });
+				for (const FString& key :
+					HasEntries(static_cast<EKind>(kind)) ? KeysOf(static_cast<EKind>(kind)) : std::vector<FString>())
+				{
+					check(SAssetId { guid, IdOfKey(static_cast<EKind>(kind), key) });
+				}
+			}
+		}
+	}
+
+	// bAsLive: its initial scan is over too when the live store's is, before it adopts the image or after, in turns. Else it is the
+	// store of a process that starts.
+	std::unique_ptr<CRegistryStore> Adopt (bool bAsLive) const
+	{
+		const bool bComplete = bAsLive && Store->IsInitialScanComplete();
+		const bool bFirst = Store->GetRevision() % 2u == 0u;
 		auto adopted = std::make_unique<CRegistryStore>();
+		if (bComplete && bFirst)
+		{
+			adopted->CompleteInitialScan();
+		}
 		adopted->AdoptImage(Store->Live().ExportImage({}), Store->Live().GetRevision());
 		SRegistryDelta delta;   // the ledger is no part of an image: its file is read again
 		delta.IdLedgers = Ledgers;
 		adopted->Commit(std::move(delta));
+		if (bComplete && !bFirst)
+		{
+			adopted->CompleteInitialScan();
+		}
 		return adopted;
 	}
 
@@ -1119,7 +1588,7 @@ private:
 			return;
 		}
 		const FString live = Describe(Store->Live());
-		const FString adopted = Describe(Adopt()->Live());
+		const FString adopted = Describe(Adopt(true)->Live());
 		if (live != adopted)
 		{
 			Fail(
@@ -1135,21 +1604,32 @@ private:
 			return;
 		}
 		SRegistryDelta delta = MakeMountsDelta();
-		for (const FString& path : BareFiles)
+		for (const auto& [path, fileClass] : BareFiles)
 		{
-			delta.FileUpserts.push_back(MakeFile(path));
+			delta.FileUpserts.push_back(MakeFile(path, 100u, fileClass));
 		}
+		Store->Live().ForEachTombstone([&] (const STombstoneView& Tombstone)
+		{
+			delta.Tombstones.push_back(STombstone {
+				Tombstone.Guid, FString(Tombstone.LastPath), Tombstone.Hash, Tombstone.Identity,
+				Tombstone.RemovedFileTime
+			});
+		});
 		for (const auto& [path, record] : World)
 		{
 			STagValue dps;
 			const bool bStepWaits =
 				record.Kind == EKind::Weapon && !Store->Live().GetTag(RecordAt(Store->Live(), path), "DPS", dps);
-			delta.FileUpserts.push_back(MakeFile(path));
+			delta.FileUpserts.push_back(MakeFileOf(path, record));
 			delta.RecordUpserts.push_back(MakeUpsert(Types, path, record, bStepWaits));
 			delta.Problems.push_back(SProblemsSet { path, EProblemSource::Analyze, Verdicts[path] });
 		}
 		delta.IdLedgers = Ledgers;
 		CRegistryStore fresh;
+		if (Store->IsInitialScanComplete())
+		{
+			fresh.CompleteInitialScan();
+		}
 		fresh.Commit(std::move(delta));
 		const FString live = Describe(Store->Live());
 		const FString other = Describe(fresh.Live());
@@ -1219,6 +1699,12 @@ private:
 		auto loaded = std::make_unique<CRegistryStore>();
 		const SSnapshotSource sources[] = { SSnapshotSource { path, project } };
 		const SSnapshotFileReport report = LoadSnapshots(*loaded, sources).Files[0];
+		CRegistryStore asLive;   // loaded is the next process's, whose initial scan has yet to end: compared is one that says as much
+		if (Store->IsInitialScanComplete())
+		{
+			asLive.CompleteInitialScan();
+			LoadSnapshots(asLive, sources);
+		}
 		const std::vector<uint32> seen = ReadJournal(GetJournalPath(path)).ValidatedAfter;
 		std::filesystem::remove(path, ec);
 		std::filesystem::remove(GetJournalPath(path), ec);
@@ -1253,7 +1739,7 @@ private:
 			}
 		}
 		const FString before = Describe(Store->Live());
-		const FString after = Describe(loaded->Live());
+		const FString after = Describe((Store->IsInitialScanComplete() ? asLive : *loaded).Live());
 		if (before != after)
 		{
 			Fail(
@@ -1274,7 +1760,7 @@ private:
 		Begin(std::move(loaded), bContinue);
 	}
 
-	void Restart () { Begin(Adopt(), false); }
+	void Restart () { Begin(Adopt(false), false); }
 
 	// The next process, over what the last one left. bContinue: with its journal, else after a full write.
 	void Begin (std::unique_ptr<CRegistryStore>&& Next, bool bContinue)
@@ -1345,7 +1831,7 @@ private:
 	std::map<FString, uint64> AnalyzedIn;                               // the revision of the view each record's Analyze had
 	std::map<FString, uint64> WrittenAt;                                // the commit that brought each record last
 	std::map<FString, std::shared_ptr<const CRegistryView>> Waiting;    // the TagsPending records, and the view their steps began in
-	std::set<FString> BareFiles;                                        // files whose records went without them
+	std::map<FString, EFileClass> BareFiles;                            // files without a record: theirs went, or a model's buffer
 	std::map<FString, uint64> FlaggedAt;                                // the StaleTags records, and since which revision
 	std::vector<SIdLedgerSet> Ledgers { SIdLedgerSet { "Project", {}, {} }, SIdLedgerSet { "Engine", {}, {} } };
 	SRegistryImage Image;        // the last full write, the commits since, and whether
@@ -1405,7 +1891,7 @@ private:
 	{
 		SRef ref;
 		ref.Field = FString(Field);
-		ref.Form = static_cast<EForm>(Below(Kind == EKind::Model ? 2u : 3u));
+		ref.Form = static_cast<EForm>(Below(NamesOf(Kind).empty() ? 2u : 3u));
 		const std::vector<FString> there = RecordsOf(Kind);
 		const SRecord* record = nullptr;
 		FString path = Pick(PathsOf(Kind));
@@ -1414,7 +1900,7 @@ private:
 			path = Pick(there);
 			record = &World.at(path);
 		}
-		FString key = Pick(KeysOf(Kind == EKind::Weapon ? EKind::Table : Kind));
+		FString key = Pick(KeysOf(HasEntries(Kind) ? Kind : EKind::Table));
 		uint64 sub = bEntry ? IdOfKey(Kind, key) : 0u;
 		if (record != nullptr && bEntry && !record->Entries.empty() && !OneIn(4u))
 		{
@@ -1471,12 +1957,28 @@ private:
 		}
 		if (OneIn(2u))
 		{
-			refs.push_back(MakeRef(EKind::Model, "Icon", !OneIn(6u)));
+			refs.push_back(
+				OneIn(4u) ? MakeRef(EKind::Image, "Icon", false) : MakeRef(EKind::Model, "Icon", !OneIn(6u)));
+			if (OneIn(12u))
+			{
+				refs.back().Form = EForm::Path;   // the buffer beside a model, which has no record
+				refs.back().Text = CompanionOf(Pick(PathsOf(EKind::Model)));
+			}
 		}
 		if (OneIn(3u))
 		{
 			refs.push_back(MakeRef(EKind::Weapon, "Upgrade", false));
 			refs.back().bHard = OneIn(3u);
+		}
+		return refs;
+	}
+
+	std::vector<SRef> MakeImageRefs ()
+	{
+		std::vector<SRef> refs;
+		if (OneIn(2u))
+		{
+			refs.push_back(MakeRef(EKind::Model, "Icon", true));
 		}
 		return refs;
 	}
@@ -1500,6 +2002,10 @@ private:
 		}
 		entry.bOtherType = OneIn(8u);
 		entry.Value = Below(3u);
+		if (Record.Kind == EKind::Model && OneIn(4u))
+		{
+			entry.File = Pick(PathsOf(EKind::Image));
+		}
 		if (Record.Kind == EKind::Table && !entry.bOtherType && OneIn(3u))
 		{
 			entry.Refs.push_back(MakeRef(EKind::Weapon, "Tracer", false));
@@ -1559,6 +2065,10 @@ private:
 					entry.bOtherType = !entry.bOtherType;
 					entry.Refs.clear();
 				}
+				else if (Record.Kind == EKind::Model)   // taken out of the model into a file of its own, and back
+				{
+					entry.File = entry.File.IsEmpty() ? Pick(PathsOf(EKind::Image)) : FString();
+				}
 				else if (Record.Kind == EKind::Table && !entry.bOtherType)
 				{
 					entry.Refs = { MakeRef(EKind::Weapon, "Tracer", false) };
@@ -1578,12 +2088,21 @@ private:
 		{
 			record.Guid = GuidOf(Kind, Below(GuidCount));
 		}
+		record.Content = Below(4u);
 		if (Kind == EKind::Weapon)
 		{
 			record.Refs = MakeWeaponRefs();
 		}
-		else
+		else if (Kind == EKind::Image)
 		{
+			record.Refs = MakeImageRefs();
+		}
+		else if (HasEntries(Kind))
+		{
+			if (OneIn(3u))
+			{
+				EditState(record);
+			}
 			for (uint32 i = 1u + Below(3u); i != 0u; --i)
 			{
 				AddEntry(record);
@@ -1594,6 +2113,25 @@ private:
 			EditRedirects(record);
 		}
 		return record;
+	}
+
+	// What an importer says of a model beside its labels: whether they are its own yet, and the buffer.
+	void EditState (SRecord& Record)
+	{
+		if (Record.Kind != EKind::Model)
+		{
+			return;
+		}
+		constexpr EImportStatus states[] = {
+			EImportStatus::Analyzed, EImportStatus::Analyzed, EImportStatus::AnalyzeFailed,
+			EImportStatus::ImporterUnavailable
+		};
+		switch (Below(3u))
+		{
+			case 0u: Record.bLabelsPending = !Record.bLabelsPending; break;
+			case 1u: Record.Status = states[Below(4u)]; break;
+			default: Record.Buffer = static_cast<Buffer_E>(Below(3u)); break;
+		}
 	}
 
 	bool IsGuidTaken (const SGuid& Guid) const
@@ -1624,7 +2162,7 @@ private:
 				}
 				break;
 			case 2u:
-				if (Record.Kind != EKind::Model)
+				if (!NamesOf(Record.Kind).empty())
 				{
 					Record.FormerNames.clear();
 					for (uint32 i = Below(3u); i != 0u; --i)
@@ -1634,7 +2172,7 @@ private:
 				}
 				break;
 			default:
-				if (Record.Kind != EKind::Model)
+				if (!NamesOf(Record.Kind).empty())
 				{
 					Record.PrimaryName = OneIn(3u) ? FString() : Pick(NamesOf(Record.Kind));
 				}
@@ -1655,7 +2193,12 @@ private:
 				SIdLedgerAlias line;
 				line.Retired.Guid = GuidOf(kind, Below(GuidCount));
 				line.Canonical.Guid = OneIn(2u) ? line.Retired.Guid : GuidOf(kind, Below(GuidCount));
-				if (kind != EKind::Weapon && (OneIn(2u) || line.Retired.Guid == line.Canonical.Guid))
+				if (!set.Aliases.empty() && OneIn(3u))   // an asset that was consolidated into the one before, or the one before it
+				{
+					const SAssetId& before = OneIn(4u) ? set.Aliases.back().Retired : set.Aliases.back().Canonical;
+					(OneIn(2u) ? line.Retired.Guid : line.Canonical.Guid) = before.Guid;
+				}
+				if (HasEntries(kind) && (OneIn(2u) || line.Retired.Guid == line.Canonical.Guid))
 				{
 					line.Retired.SubId = IdOfKey(kind, Pick(KeysOf(kind)));
 					line.Canonical.SubId = IdOfKey(kind, Pick(KeysOf(kind)));
@@ -1687,7 +2230,7 @@ private:
 		};
 		for (; Count != 0u; --Count)
 		{
-			const EKind kind = static_cast<EKind>(Below(5u) < 2u ? 2u : Below(3u));
+			const EKind kind = static_cast<EKind>(Below(5u) < 2u ? 2u : Below(KindCount));
 			const std::vector<FString> there = RecordsOf(kind);
 			if (step.bMetaOnly && there.empty())
 			{
@@ -1725,9 +2268,10 @@ private:
 				set(path, std::move(record));
 				continue;
 			}
-			switch (Below(9u))
+			switch (Below(10u))
 			{
 				case 0u:
+				case 9u:
 					World.erase(path);
 					changed[path] = false;
 					continue;
@@ -1739,7 +2283,7 @@ private:
 						if (!OneIn(3u))
 						{
 							record.FormerPaths.push_back(path);
-							if (kind != EKind::Model)
+							if (!NamesOf(kind).empty())
 							{
 								record.FormerNames.push_back(NameOf(path, record));
 							}
@@ -1767,6 +2311,18 @@ private:
 							record.Refs = MakeWeaponRefs();
 						}
 					}
+					else if (kind == EKind::Image && OneIn(2u))
+					{
+						record.Refs = MakeImageRefs();
+					}
+					else if (kind == EKind::Image || OneIn(8u))
+					{
+						record.Content = Below(4u);   // other bytes
+					}
+					else if (kind == EKind::Model && OneIn(3u))
+					{
+						EditState(record);
+					}
 					else
 					{
 						EditEntries(record);
@@ -1789,6 +2345,7 @@ private:
 			else
 			{
 				edit.bFileStays = OneIn(4u);
+				edit.bNoTombstone = OneIn(4u);
 			}
 		}
 		std::shuffle(step.Edits.begin(), step.Edits.end(), Random);
@@ -1806,6 +2363,7 @@ private:
 		step.bCrash = OneIn(CrashOneIn);
 		step.bContinue = !OneIn(4u);
 		step.bReloadLedgers = OneIn(3u);
+		step.bEndScan = OneIn(3u);
 		if (step.bCrash)
 		{
 			CrashOneIn = step.bContinue ? 4u : 12u;   // soon again, before a full write ends the journal of several processes
@@ -1885,6 +2443,7 @@ std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCrash, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bContinue, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCompareFresh, false); });
+			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bEndScan, false); });
 			for (size_t l = 0u; Steps[s].Ledgers && l < Steps[s].Ledgers->size(); ++l)
 			{
 				bAny |= eraseEach([s, l] (std::vector<SStep>& All) -> std::vector<SIdLedgerAlias>&
@@ -1909,6 +2468,10 @@ std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const
 				bAny |= attempt([s, e] (std::vector<SStep>& All)
 				{
 					return std::exchange(All[s].Edits[e].bMainThread, false);
+				});
+				bAny |= attempt([s, e] (std::vector<SStep>& All)
+				{
+					return !std::exchange(All[s].Edits[e].bNoTombstone, true);
 				});
 				if (!Steps[s].Edits[e].Record)
 				{
@@ -1936,8 +2499,29 @@ std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const
 				{
 					return !std::exchange(All[s].Edits[e].Record->PrimaryName, FString()).IsEmpty();
 				});
+				bAny |= attempt([s, e] (std::vector<SStep>& All)
+				{
+					return std::exchange(All[s].Edits[e].Record->Content, 0u) != 0u;
+				});
+				bAny |= attempt([s, e] (std::vector<SStep>& All)
+				{
+					return std::exchange(All[s].Edits[e].Record->Buffer, Buffer_E::None) != Buffer_E::None;
+				});
+				bAny |= attempt([s, e] (std::vector<SStep>& All)
+				{
+					return std::exchange(All[s].Edits[e].Record->bLabelsPending, false);
+				});
+				bAny |= attempt([s, e] (std::vector<SStep>& All)
+				{
+					return std::exchange(All[s].Edits[e].Record->Status, EImportStatus::Analyzed)
+						!= EImportStatus::Analyzed;
+				});
 				for (size_t i = 0u; i < Steps[s].Edits[e].Record->Entries.size(); ++i)
 				{
+					bAny |= attempt([s, e, i] (std::vector<SStep>& All)
+					{
+						return !std::exchange(All[s].Edits[e].Record->Entries[i].File, FString()).IsEmpty();
+					});
 					bAny |= eraseEach([s, e, i] (std::vector<SStep>& All) -> std::vector<SRef>&
 					{
 						return All[s].Edits[e].Record->Entries[i].Refs;
@@ -1958,7 +2542,8 @@ FString NameGuid (const SGuid& Guid)
 		{
 			if (GuidOf(static_cast<EKind>(kind), i) == Guid)
 			{
-				return FString::Format("{}Guid{}", kind == 0u ? "Table" : kind == 1u ? "Model" : "Weapon", i);
+				constexpr FStringView names[KindCount] = { "Table", "Model", "Weapon", "Image" };
+				return FString::Format("{}Guid{}", names[kind], i);
 			}
 		}
 	}
@@ -1998,7 +2583,8 @@ FString TextOf (const std::vector<SStep>& Steps)
 			+ (step.ViewAge != 0u ? FString::Format(" validated {} commits ago", step.ViewAge) : FString())
 			+ (step.bMetaOnly ? ", the metas alone" : "") + (step.bReanalyze ? " with the flagged records" : "")
 			+ (step.bEndSteps ? "" : ", main-thread steps still wait") + (step.bSettle ? "" : ", not settled")
-			+ (step.bCompact ? ", after a compaction" : "") + (step.bSnapshot ? ", after a full write" : "")
+			+ (step.bEndScan ? ", ends the initial scan" : "") + (step.bCompact ? ", after a compaction" : "")
+			+ (step.bSnapshot ? ", after a full write" : "")
 			+ (step.bCrash ? ", after a crash" : step.bRestart ? ", after a restart" : "")
 			+ (step.bCrash && step.bContinue ? " whose journal goes on" : "")
 			+ (step.bReloadLedgers ? ", after the ledgers alone" : "")
@@ -2008,7 +2594,8 @@ FString TextOf (const std::vector<SStep>& Steps)
 			text += "    " + edit.Path;
 			if (!edit.Record)
 			{
-				text += edit.bFileStays ? " removed, the file stays\n" : " removed\n";
+				text += edit.bFileStays ? " removed, the file stays" : " removed";
+				text += edit.bNoTombstone ? " and no tombstone\n" : "\n";
 				continue;
 			}
 			const SRecord& record = *edit.Record;
@@ -2030,13 +2617,25 @@ FString TextOf (const std::vector<SStep>& Steps)
 			{
 				text += " named " + record.PrimaryName;
 			}
+			if (record.Content != 0u)
+			{
+				text.AppendFormat(" of bytes {}", record.Content);
+			}
+			text += record.bLabelsPending ? " labels pending" : "";
+			text += record.Status == EImportStatus::Analyzed ? ""
+				: record.Status == EImportStatus::AnalyzeFailed ? " failed"
+				: " without its importer";
+			text += record.Buffer == Buffer_E::None ? ""
+				: record.Buffer == Buffer_E::Named ? " names its buffer"
+				: " and its buffer";
 			for (const SEntry& entry : record.Entries)
 			{
 				text += " [" + entry.Key
 					+ (entry.IdOf.IsEmpty()
 						? FString()
 						: (entry.bPinned ? " pinned to " : " renamed from ") + entry.IdOf)
-					+ (entry.bOtherType ? " of another type " : " ") + FString::FromNumber(entry.Value);
+					+ (entry.bOtherType ? " of another type " : " ") + FString::FromNumber(entry.Value)
+					+ (entry.File.IsEmpty() ? FString() : " in " + entry.File);
 				for (const SRef& ref : entry.Refs)
 				{
 					text += ", " + TextOf(ref);
