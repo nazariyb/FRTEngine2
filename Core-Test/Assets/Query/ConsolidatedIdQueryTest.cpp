@@ -212,6 +212,24 @@ TEST_F(ConsolidatedIdQueryTest_T, ARetiredRowWithAnEntryOfItsOwnStandsForTheRowT
 	EXPECT_EQ(Run("Ammo=/Project/D/Ammo.frt#Rifle"), "ABD");
 	EXPECT_EQ(Run("Ammo=/Project/D/Ammo.frt#Slug"), "CE");
 	EXPECT_EQ(Run("ref:/Project/D/Ammo.frt#Rifle"), "ABD") << "as the edges say";
+
+	// A third table was made into that one before, so its Buck went the same way, though no line of the ledger names it.
+	SRegistryDelta more;
+	AddUser(more, "F", SAssetId { Guid("pistol"), 0u }, RowOf("crates", "Buck"));
+	AddUser(more, "G", SAssetId { Guid("pistol"), 0u }, RowOf("crates", "Rifle"));
+	SIdLedgerSet& longer = more.IdLedgers.emplace_back();
+	longer.Root = "Project";
+	longer.Aliases = {
+		SIdLedgerAlias { SAssetId { Guid("ledger"), 0u }, SAssetId { Guid("carbine"), 0u } },
+		SIdLedgerAlias { RowOf("shells", "Buck"), RowOf("ammo", "Rifle") },
+		SIdLedgerAlias { SAssetId { Guid("crates"), 0u }, SAssetId { Guid("shells"), 0u } }
+	};
+	Store.Commit(std::move(more));
+	EXPECT_EQ(byRow(RowOf("crates", "Buck")), "ABDFG");
+	EXPECT_EQ(byRow(RowOf("crates", "Rifle")), "ABDFG");
+	EXPECT_EQ(byRow(RowOf("ammo", "Buck")), "CE");
+	EXPECT_EQ(Run("Ammo=/Project/D/Ammo.frt#Rifle"), "ABDFG");
+	EXPECT_EQ(Run("ref:/Project/D/Ammo.frt#Rifle"), "ABDFG");
 }
 
 TEST_F(ConsolidatedIdQueryTest_T, RefAndDepFollowEveryIdThatLeadsThere)
