@@ -180,7 +180,9 @@ void MeasureBrowser (uint32 Assets, double FrameTarget)
 			(void)world.RunFrame();
 		}
 	}
-	CheckBudget(kPrefix, "BrowserCommitUs", GetMedian(after), { .Spec = 2000.0 }, "us", note.CStr());
+	const double query = world.Browser.GetPane().GetData().GetStats().QueryMilliseconds * 1000.0;
+	const FString commitNote = FString::Format("{}; the last query took {:.0f} us of it", note, query);
+	CheckBudget(kPrefix, "BrowserCommitUs", GetMedian(after), { .Spec = 2000.0 }, "us", commitNote.CStr());
 }
 
 void MeasurePicker (uint32 Assets)
