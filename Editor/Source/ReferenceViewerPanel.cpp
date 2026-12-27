@@ -197,13 +197,21 @@ void ReferenceViewerPanel_T::Draw (const EditorContext_H& Context)
 					ImGui::TableSetupColumn("##used by", ImGuiTableColumnFlags_WidthStretch, 2.0f);
 					ImGui::TableSetupColumn("##asset", ImGuiTableColumnFlags_WidthStretch, 1.0f);
 					ImGui::TableSetupColumn("##uses", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+					// The heads in a row of their own, so that they stand at one height.
 					ImGui::TableNextRow();
 					ImGui::TableNextColumn();
-					DrawColumn(Context, "used by", Shown.UsedBy, UsedBy);
+					DrawTitle("used by", Shown.UsedBy, UsedBy);
+					ImGui::TableNextColumn();
+					ui::DrawTextCut(Tile.Name, ImGui::GetContentRegionAvail().x);
+					ImGui::TableNextColumn();
+					DrawTitle("uses", Shown.Uses, Uses);
+					ImGui::TableNextRow();
+					ImGui::TableNextColumn();
+					DrawColumn(Context, "##used by", UsedBy);
 					ImGui::TableNextColumn();
 					DrawMiddle(Context);
 					ImGui::TableNextColumn();
-					DrawColumn(Context, "uses", Shown.Uses, Uses);
+					DrawColumn(Context, "##uses", Uses);
 					bColumnFocused = UsedBy.Scope.IsPaneFocused() || Uses.Scope.IsPaneFocused();
 					ImGui::EndTable();
 				}
@@ -266,7 +274,6 @@ void ReferenceViewerPanel_T::DrawMiddle (const EditorContext_H& Context)
 		return;
 	}
 	const float picture = std::min(ImGui::GetFontSize() * kMiddlePictureSize, std::max(width, 1.0f));
-	ui::DrawTextCut(Tile.Name, width);
 	ImGui::PushStyleColor(ImGuiCol_Text, ui::kInfoColor);
 	ui::DrawTextCut(Tile.Type, width);
 	ImGui::PopStyleColor();
@@ -289,19 +296,22 @@ void ReferenceViewerPanel_T::DrawMiddle (const EditorContext_H& Context)
 	ImGui::SetItemTooltip("Shows it in the browser");
 }
 
-void ReferenceViewerPanel_T::DrawColumn (
-	const EditorContext_H& Context,
+void ReferenceViewerPanel_T::DrawTitle (
 	const char* Title,
 	const std::vector<assets::ReferenceRow_D>& Rows,
-	Column_T& Column)
+	const Column_T& Column)
 {
 	ui::TextUnformatted(
 		Column.Shown == Rows.size()
 			? FString::Format("{} ({})", Title, Rows.size())
 			: FString::Format("{} ({} of {})", Title, Column.Shown, Rows.size()));
-	// A copy: a press may change what is open, and the lines follow in the next frame.
+}
+
+void ReferenceViewerPanel_T::DrawColumn (const EditorContext_H& Context, const char* Id, Column_T& Column)
+{
+	// They stay as they are for the whole frame: what a press opens or closes is listed in the next one (bLinesDirty).
 	const std::vector<assets::ReferenceLine_H>& lines = Column.Lines;
-	if (ImGui::BeginChild(Title))
+	if (ImGui::BeginChild(Id))
 	{
 		Column.Scope.Begin(
 			Context.Selection, static_cast<uint32>(lines.size()),

@@ -1394,8 +1394,9 @@ std::vector<ToolLine_D> ListUsedTools (const CRegistryView& View)
 			line.Text = DescribeToolUnavailable(status);
 			continue;
 		}
-		// The version that a process of it said, else the one that the file has.
-		FString version = status.Identity.has_value() ? status.Identity->Version : FString();
+		// The version that a process of it said, without its build and its exporter, else the one that the file has.
+		FString version =
+			status.Identity.has_value() ? FString(status.Identity->Version.View().SplitFirst(' ').Left) : FString();
 		if (version.IsEmpty())
 		{
 			const std::optional<platform::SFileVersion> fileVersion =

@@ -666,6 +666,7 @@ TEST(ProblemList, AMetaSwapsOldSourceOffersRelinkAndANewGuidButNoVcsRestore)
 	};
 	EXPECT_TRUE(has("Relink b.png.meta", ELifecycleAction::MoveMeta)) << labels.CStr();
 	EXPECT_TRUE(has("Give it a new GUID", ELifecycleAction::CreateMeta)) << labels.CStr();
+	EXPECT_TRUE(GetSafeFixes(entries, rig.Context()).empty()) << "both are a person's to choose";
 	EXPECT_TRUE(std::none_of(
 		fixIts.begin(), fixIts.end(), [] (const SProblemFixIt& Fix) { return Fix.Kind == EProblemFixKind::Copy; }))
 		<< "a restore from the VCS would bring back a second meta with GuidA: " << labels.CStr();

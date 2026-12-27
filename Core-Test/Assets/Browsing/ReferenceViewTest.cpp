@@ -36,6 +36,7 @@ struct ReferenceWorld_T : BrowsingWorld_T
 		EDepFlags Flags = Hard | Declared;
 		FString FieldPath;
 		FString FromRow;   // empty: the file itself
+		SAssetId Id {};    // valid: the reference is by id, and Target is its hint
 	};
 
 
@@ -58,6 +59,7 @@ struct ReferenceWorld_T : BrowsingWorld_T
 		{
 			SEdgeDecl decl = registry_test::MakePathEdge(edge.Target, edge.Flags, edge.FieldPath);
 			decl.FromSub = edge.FromRow.IsEmpty() ? 0u : MakeRowId(edge.FromRow);
+			decl.Target = edge.Id;
 			record.Edges.push_back(std::move(decl));
 		}
 		Store.Commit(std::move(delta));
@@ -263,6 +265,22 @@ TEST(ReferenceViewTest, WhatNothingHasIsMissing)
 	EXPECT_EQ(view.Uses[0].Path, "/Project/Images/Gone.png");
 	EXPECT_EQ(view.Uses[1].Entry, world.EntryOf(kWeapons)) << "the table is there";
 	EXPECT_EQ(view.Uses[1].Path, "/Project/Data/Weapons.frt#Bow");
+
+	// By id, two rows that are gone are two entries of the table, each with its own id.
+	const SGuid weapons = world.IdOf(kWeapons).Guid;
+	world.SetEdges(
+		"/Project/Data/Шабля.frt",
+		{
+			{ FString(kWeapons), Row | Declared, "First", {}, { weapons, 0x1234u } },
+			{ FString(kWeapons), Row | Declared, "Second", {}, { weapons, 0xabcdu } },
+			{ FString(kWeapons), Row | Declared, "Third", {}, { weapons, MakeRowId("Axe") } }
+		});
+	EXPECT_EQ(
+		Describe(world.MakeView("/Project/Data/Шабля.frt").Uses),
+		"v Weapons row 3 rows\n"
+		"  $000000000000abcd! row Second\n"
+		"  $0000000000001234! row First\n"
+		"  Axe row Third\n");
 }
 
 TEST(ReferenceViewTest, AFilterShowsWhatItsTicksAndItsTextSay)

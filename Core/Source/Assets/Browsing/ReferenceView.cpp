@@ -79,11 +79,13 @@ public:
 			row.Type = DescribeAssetType(View, Record);
 			SAssetData owner;
 			file = View.GetRecord(View.GetOwner(Record), owner) ? owner.MountPath : data.MountPath;
-			// The row or the sub-asset is gone while its file is there.
-			if (row.bMissing && Record == Edge.To && Edge.TargetPath.Contains('#'))
+			// The row or the sub-asset is gone while its file is there: a reference by id knows no label of it.
+			if (row.bMissing && Record == Edge.To)
 			{
-				row.Path = unicode::ToDisplayText(Edge.TargetPath);
-				row.Name = FString::Format("{}#{}", row.Name, row.Path.View().SplitFirst('#').Right);
+				row.Name = Edge.TargetPath.Contains('#')
+					? unicode::ToDisplayText(Edge.TargetPath.SplitFirst('#').Right)
+					: FString::Format("${:016x}", Edge.TargetSub);
+				row.Path = FString::Format("{}#{}", row.Path, row.Name);
 			}
 		}
 		else
@@ -138,7 +140,8 @@ private:
 	{
 		const std::optional<SRecordId> record = Row.Entry.Asset.IsValid() ? View.Find(Row.Entry.Asset) : std::nullopt;
 		SAssetData owner;
-		if (record.has_value() && record->IsSubEntry() && View.GetRecord(View.GetOwner(*record), owner))
+		if (record.has_value() && (record->IsSubEntry() || Row.bMissing)
+			&& View.GetRecord(View.GetOwner(*record), owner))
 		{
 			Row.Name = FString::Format("{}#{}", unicode::ToDisplayText(owner.Name), Row.Name);
 		}
