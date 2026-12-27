@@ -2,8 +2,8 @@
 // FRT_ASSET with their place and the bytes between the parentheses, across line ends and with comments inside, and takes
 // nothing for a use that C++ takes for a comment, a string, a raw string or the macro's own #define; it runs no
 // preprocessor; it survives every cut of a file. PinCodeArguments writes the GUID and the path and leaves every other byte.
-// ScanCodeFiles reads a folder's C++ files, one again only when its size or time changed, and names what it cannot read.
-// Dev builds only.
+// ScanCodeFiles reads a folder's C++ files, one again only when its size or time changed, follows no link, and names what it
+// cannot read, a file in UTF-16 included. Dev builds only.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -237,6 +237,17 @@ TEST(CodeUseScan, TheEditWritesTheGuidAndThePathAndNoOtherByte)
 	EXPECT_EQ(PinCodeArguments(both, GuidOf(kSand), "/Project/Old.png"), both) << "nothing to write";
 	const FString spelled = "\"" + FString(kRock).ToUpper() + "\", R\"(/Project/Old.png)\"";
 	EXPECT_EQ(PinCodeArguments(spelled, rock, "/Project/Old.png"), spelled) << "another spelling of the same";
+
+	// The literals of a path or a GUID side by side become one; a comment between them stays where it is.
+	EXPECT_EQ(
+		PinCodeArguments("\"/Project/\" /* the old one */ \"Old\"\n\t\".png\" // why\n", rock, "/Project/New.png"),
+		FString::Format("\"{}\", \"/Project/New.png\" /* the old one */  // why\n", kRock));
+	EXPECT_EQ(
+		PinCodeArguments(
+			"\"" + FString(kSand.View().Left(8u)) + "\" // first\n\t\"" + FString(kSand.View().Mid(8u))
+				+ "\", \"/Project/New.png\"",
+			rock, "/Project/New.png"),
+		FString::Format("\"{}\" // first\n\t, \"/Project/New.png\"", kRock));
 
 	// What a path may hold, its literal says; what it cannot, it refuses.
 	const std::optional<FString> odd = PinCodeArguments("\"/A\"", rock, "/Project/a\"b\\Їжак ).png");

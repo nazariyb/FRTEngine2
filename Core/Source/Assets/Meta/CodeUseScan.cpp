@@ -320,12 +320,19 @@ private:
 }
 
 
-// An argument: its value and the bytes of its literal, [Begin, End), from the first quote or prefix to the last quote.
+// The bytes of a literal, [Begin, End), from its quote or prefix to its last quote.
+struct CodeSpan_D
+{
+	uint32 Begin = 0u;
+	uint32 End = 0u;
+};
+
+
+// An argument: its value and the literals side by side that say it, at least one.
 struct CodeLiteral_D
 {
 	FString Value;
-	uint32 Begin = 0u;
-	uint32 End = 0u;
+	std::vector<CodeSpan_D> Pieces;
 };
 
 
@@ -333,9 +340,9 @@ struct CodeLiteral_D
 [[nodiscard]] std::optional<CodeLiteral_D> ReadLiteral (CodeLexer_T& Lexer)
 {
 	CodeLiteral_D literal;
-	literal.Begin = Lexer.At;
 	for (;;)
 	{
+		const uint32 begin = Lexer.At;
 		if (Lexer.Peek() == 'R' && Lexer.Peek(1u) == '"')
 		{
 			++Lexer.At;
@@ -348,7 +355,7 @@ struct CodeLiteral_D
 		{
 			return std::nullopt;
 		}
-		literal.End = Lexer.At;
+		literal.Pieces.push_back(CodeSpan_D { begin, Lexer.At });
 		if (!Lexer.SkipTrivia())
 		{
 			return std::nullopt;
@@ -430,6 +437,26 @@ struct CodeArguments_D
 	}
 	literal += '"';
 	return literal;
+}
+
+/**
+ * Appends to Out the bytes of Arguments from Copied on, up to Old, and one literal of New in the place of its pieces. A gap
+ * between two pieces goes with them, unless it has a comment in it. Copied is behind the last one then.
+ */
+void ReplaceLiteral (FStringView Arguments, const CodeLiteral_D& Old, FStringView New, uint32& Copied, FString& Out)
+{
+	Out += Arguments.Mid(Copied, Old.Pieces.front().Begin - Copied);
+	Out += MakeLiteral(New);
+	Copied = Old.Pieces.front().End;
+	for (size_t i = 1u; i < Old.Pieces.size(); ++i)
+	{
+		// Blanks, line ends and splices beside comments: nothing else there has a '/'.
+		if (const FStringView gap = Arguments.Mid(Copied, Old.Pieces[i].Begin - Copied); gap.Contains('/'))
+		{
+			Out += gap;
+		}
+		Copied = Old.Pieces[i].End;
+	}
 }
 
 // What a literal can hold and say so in one line.
@@ -699,22 +726,18 @@ std::optional<FString> PinCodeArguments (FStringView Arguments, const SGuid& Gui
 	uint32 copied = 0u;
 	if (!old->Guid.has_value())
 	{
-		pinned = Arguments.Left(old->Path.Begin);
+		copied = old->Path.Pieces.front().Begin;
+		pinned = Arguments.Left(copied);
 		pinned += MakeLiteral(Guid.ToString());
 		pinned += ", ";
-		copied = old->Path.Begin;
 	}
 	else if (old->ParsedGuid != Guid)
 	{
-		pinned = Arguments.Left(old->Guid->Begin);
-		pinned += MakeLiteral(Guid.ToString());
-		copied = old->Guid->End;
+		ReplaceLiteral(Arguments, *old->Guid, Guid.ToString(), copied, pinned);
 	}
 	if (old->Path.Value != Path)
 	{
-		pinned += Arguments.Mid(copied, old->Path.Begin - copied);
-		pinned += MakeLiteral(Path);
-		copied = old->Path.End;
+		ReplaceLiteral(Arguments, old->Path, Path, copied, pinned);
 	}
 	pinned += Arguments.Mid(copied);
 	return pinned;

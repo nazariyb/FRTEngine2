@@ -66,7 +66,7 @@ struct CodeUse_D
 /**
  * Arguments (the text between the parentheses of a use) changed so that the macro names Guid, with Path as its hint. Only
  * the literals that say something else are written anew: comments, blanks, line ends and a literal that is right stay
- * byte for byte. nullopt when Arguments is no use's, or Path cannot stand in one (a line end, a NUL).
+ * byte for byte. Several side by side become one, and of what is between them only a comment stays. nullopt when Arguments is no use's, or Path cannot stand in one (a line end, a NUL).
  */
 [[nodiscard]] FRT_CORE_API std::optional<FString> PinCodeArguments (
 	FStringView Arguments,
