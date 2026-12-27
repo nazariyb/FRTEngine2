@@ -1,4 +1,4 @@
-// Random edits of a small world, judged by five rules that hold after every commit, whatever the order of what came before:
+// Random edits of a small world, judged by six rules that hold after every commit, whatever the order of what came before:
 // - the live store says the same as a store that adopts its exported image, and as a new store given the final records in one
 //   delta: edges and what they resolve to, problems and their texts, reference tags, primary, former and retired names;
 // - a record whose validators ran is flagged for a new Analyze (StaleTags, its file in RevalidateFiles) when what one of its
@@ -11,12 +11,13 @@
 //   former key), and none has a REF001, a REF005 or such a REF006 before its process's initial scan is over;
 // - an id leads where the files, their metas and the id ledgers lead it by the test's own walk of them, a chain of consolidated
 //   assets to its end, a circle to nothing;
+// - a record of which a reference leads elsewhere after a commit is among the changes that the commit lists;
 // - after a crash the last full write and the journal give a store that says the same and flags the same records, also when the
 //   processes since that write were several, each with commits that no journal holds.
 // The world: tables with pinned and renamed rows, some with references of their own; models with sub-assets, some renamed, some
 // images in files of their own, with a buffer beside them, now and then with labels that wait, a failed Analyze or no importer;
-// images; weapons that reference by id, path, label, name, row, former path, former name, alias and retired id, or by what is not
-// there. What goes leaves a tombstone, or none.
+// images, some with a reference to a sub-asset of a model, which no validator judges; weapons that reference by id, path, label,
+// name, row, former path, former name, alias and retired id, or by what is not there. What goes leaves a tombstone, or none.
 // The deltas: one to four records in random order, new, edited in place, rewritten, moved, removed (with their file or
 // without), re-GUIDed or made twins; the same records with other metas alone, committed again from a view some commits old and
 // validated by nobody, as a scan re-evaluates them; the results of main-thread steps, each judged in the view it began with;
@@ -444,7 +445,10 @@ SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecor
 	for (const SRef& ref : Record.Refs)
 	{
 		upsert.Edges.push_back(MakeEdge(Types, ref, 0u, FStringView()));
-		AddReferenceTag(ref, upsert.Tags);
+		if (Record.Kind != EKind::Image)   // a texture has no tag of that key
+		{
+			AddReferenceTag(ref, upsert.Tags);
+		}
 	}
 	SetRedirects(upsert, Record);
 	return upsert;
@@ -613,9 +617,9 @@ FString CompareLookups (const CRegistryView& View, const SRef& Ref)
 	return out;
 }
 
-// Calls Visit(reference, its field path) for the references whose source runs validators: a weapon's, an ammo row's.
+// Calls Visit(reference, its field path).
 template <typename TVisit>
-void ForEachJudgedRef (const SRecord& Record, TVisit&& Visit)
+void ForEachRef (const SRecord& Record, TVisit&& Visit)
 {
 	for (const SRef& ref : Record.Refs)
 	{
@@ -627,6 +631,16 @@ void ForEachJudgedRef (const SRecord& Record, TVisit&& Visit)
 		{
 			Visit(ref, FString::Format("Rows.{}.{}", entry.Key, ref.Field));
 		}
+	}
+}
+
+// The same for the references whose source runs validators: a weapon's, an ammo row's.
+template <typename TVisit>
+void ForEachJudgedRef (const SRecord& Record, TVisit&& Visit)
+{
+	if (Record.Kind != EKind::Image)
+	{
+		ForEachRef(Record, std::forward<TVisit>(Visit));
 	}
 }
 
@@ -1382,6 +1396,7 @@ private:
 		CheckPins(live);
 		CheckCodes(live);
 		CheckIds(live);
+		CheckListed(live);
 		AddView();
 		for (auto& [path, began] : Waiting)
 		{
@@ -1419,7 +1434,7 @@ private:
 		std::set<FString> wanted;
 		for (const auto& [path, record] : World)
 		{
-			ForEachJudgedRef(record, [&] (const SRef& Ref, const FString& FieldPath)
+			ForEachRef(record, [&] (const SRef& Ref, const FString& FieldPath)
 			{
 				const uint32 code = CodeOf(Live, World, Ref);
 				if (code == Ref002 || (code != 0u && Store->IsInitialScanComplete()))
@@ -1459,6 +1474,32 @@ private:
 				"codes",
 				FString(Store->IsInitialScanComplete() ? "after" : "before") + " the initial scan's end the list\n"
 					+ text);
+		}
+	}
+
+	// A record of which a reference leads to something else than before the commit is one that the commit changed: what loads by
+	// it goes by the change ring alone.
+	void CheckListed (const CRegistryView& Live)
+	{
+		const CRegistryView& before = *History.back();
+		std::set<FString> listed;
+		if (!Store->ForEachChangeSince(
+			before.GetRevision(), [&] (const SRecordChange& Change) { listed.insert(Change.MountPath); }))
+		{
+			return;
+		}
+		for (const auto& [path, record] : World)
+		{
+			ForEachRef(record, [&] (const SRef& Ref, const FString& FieldPath)
+			{
+				if (!listed.contains(path) && LeadOf(before, Ref) != LeadOf(Live, Ref))
+				{
+					Fail(
+						"not listed",
+						path + " " + FieldPath + " led to '" + LeadOf(before, Ref) + "' and leads to '"
+							+ LeadOf(Live, Ref) + "', and no change of it is listed\n");
+				}
+			});
 		}
 	}
 
@@ -1927,6 +1968,16 @@ private:
 		return refs;
 	}
 
+	std::vector<SRef> MakeImageRefs ()
+	{
+		std::vector<SRef> refs;
+		if (OneIn(2u))
+		{
+			refs.push_back(MakeRef(EKind::Model, "Icon", true));
+		}
+		return refs;
+	}
+
 	bool HasEntry (const SRecord& Record, FStringView Key, uint64 Id, const SEntry* Except = nullptr) const
 	{
 		return std::any_of(Record.Entries.begin(), Record.Entries.end(), [&] (const SEntry& Entry)
@@ -2036,6 +2087,10 @@ private:
 		if (Kind == EKind::Weapon)
 		{
 			record.Refs = MakeWeaponRefs();
+		}
+		else if (Kind == EKind::Image)
+		{
+			record.Refs = MakeImageRefs();
 		}
 		else if (HasEntries(Kind))
 		{
@@ -2250,6 +2305,10 @@ private:
 						{
 							record.Refs = MakeWeaponRefs();
 						}
+					}
+					else if (kind == EKind::Image && OneIn(2u))
+					{
+						record.Refs = MakeImageRefs();
 					}
 					else if (kind == EKind::Image || OneIn(8u))
 					{

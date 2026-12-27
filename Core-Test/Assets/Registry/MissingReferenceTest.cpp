@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -401,6 +402,56 @@ TEST(MissingReferenceTest, ASubAssetIsNotAskedForWhileItsFilesLabelsAreNotKnown)
 	pending.RecordUpserts.back().Flags = ERecordFlags::LabelsPending;
 	store.Commit(std::move(pending));
 	EXPECT_EQ(ProblemsOf(store.Live()), Lines_T {}) << "an edit the export has not read";
+}
+
+// What a reference leads to is part of what its record says, whatever problems it has: a loader walks the closure of a listed
+// record again.
+TEST(MissingReferenceTest, ARecordIsListedWhenASubAssetItNamesComesOrGoesThoughItsProblemsStay)
+{
+	CRegistryStore store;
+	Open(store);
+	const auto commitShip = [&store] (
+		std::initializer_list<FStringView> Materials,
+		ERecordFlags Flags,
+		EImportStatus Status = EImportStatus::Analyzed)
+	{
+		const uint64 before = store.GetRevision();
+		SRegistryDelta ship;
+		AddShip(ship, MakeShip(Materials));
+		ship.RecordUpserts.back().Flags = Flags;
+		ship.RecordUpserts.back().ImportStatus = Status;
+		store.Commit(std::move(ship));
+		std::set<FString> listed;
+		EXPECT_TRUE(store.ForEachChangeSince(before, [&] (const SRecordChange& Change)
+		{
+			EXPECT_EQ(ProblemsOf(store.Live(), Change.MountPath), Lines_T {}) << Change.MountPath.CStr();
+			listed.insert(FString(Change.MountPath));
+		}));
+		return listed;
+	};
+	(void)commitShip({ "material:Mast" }, ERecordFlags::LabelsPending);
+	SRegistryDelta delta;
+	AddDocument(
+		delta, { ById(SAssetId { GuidOf(kShipPath), MakeSubId("material:Hull") }, {}, "a") }, "/Project/Id.frt");
+	AddDocument(delta, { ByPath("/Project/Art/Ship.gltf#material:Hull", "a") }, "/Project/Path.frt");
+	AddDocument(
+		delta,
+		{
+			ByPath(kShipPath, "a"), ById(SAssetId { GuidOf(kShipPath), 0u }, {}, "b"),
+			ByPath("/Project/Art/Ship.gltf#material:Mast", "c")
+		},
+		"/Project/Other.frt");
+	store.Commit(std::move(delta));
+
+	const std::set<FString> alone { FString(kShipPath) };
+	std::set<FString> all = alone;
+	all.insert({ "/Project/Id.frt", "/Project/Path.frt" });
+	EXPECT_EQ(commitShip({ "material:Hull", "material:Mast" }, ERecordFlags::None), all) << "the labels came";
+	EXPECT_EQ(commitShip({ "material:Mast", "material:Hull" }, ERecordFlags::None), alone) << "in another order";
+	EXPECT_EQ(commitShip({ "material:Mast" }, ERecordFlags::LabelsPending), all) << "the part went";
+	EXPECT_EQ(commitShip({ "material:Mast" }, ERecordFlags::LabelsPending), alone);
+	EXPECT_EQ(commitShip({ "material:Mast" }, ERecordFlags::None, EImportStatus::ImporterUnavailable), all)
+		<< "nobody waits for the part any more";
 }
 
 TEST(MissingReferenceTest, AnImageOfAModelThatLivesInItsOwnFileIsRef005NamingTheFile)

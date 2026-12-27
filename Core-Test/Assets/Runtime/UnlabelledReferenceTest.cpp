@@ -29,6 +29,7 @@
 #include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Log/LogCapture.h"
+#include "Reflect/ScopedTestTypes.h"
 #include "TestCommon.h"
 #include "TestProcess.h"
 
@@ -48,6 +49,7 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/RawType.h"
+#include "Reflect/ReflectMacros.h"
 #include "Graphics/Render/Material.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/IoBackend.h"
@@ -55,6 +57,31 @@
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::test::tool_records;
+
+
+namespace unlabelledtest
+{
+// What a part of the ship is, and a document whose hard reference takes one: nothing is wrong with it before the labels are
+// there nor after.
+struct RawTarget_D
+{};
+
+
+struct Winch_D
+{
+	int32 Force = 1;
+	assets::TAssetRef<RawTarget_D> Part;
+};
+}
+
+
+FRT_DECLARE_TYPE(unlabelledtest::RawTarget_D, "frt.Raw");
+FRT_DECLARE_TYPE(unlabelledtest::Winch_D, "UnlabelledTest.Winch");
+
+FRT_REFLECT_STRUCT(unlabelledtest::Winch_D, meta::DataAsset)
+	FRT_FIELD(Force)
+	FRT_FIELD(Part)
+FRT_REFLECT_END()
 
 
 namespace
@@ -104,6 +131,7 @@ protected:
 	{
 		ASSERT_TRUE(Records.IsRegistered());
 		ASSERT_TRUE(Types.IsRegistered());
+		ASSERT_TRUE(Winch.IsRegistered());
 		ToolRecordsState().bMainBuild.store(true);
 		ToolRecordsState().bPartBuilds.store(true);
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
@@ -263,6 +291,7 @@ protected:
 	CScopedToolRecords Records;
 	PrimaryMemory_T Memory;
 	test::manager::CManagerTestTypes Types;
+	test::CScopedTestTypes Winch { { test::TypeDescOf<unlabelledtest::Winch_D>() }, "Core-Test.UnlabelledTypes" };
 	std::unique_ptr<test::rules::CRulesTree> Tree;
 	std::unique_ptr<jobs::CWorkerPool> Pool;
 	std::unique_ptr<CAssetRegistry> Registry;
@@ -440,6 +469,23 @@ TEST_P(UnlabelledReferenceWait_T, ADocumentWithAHardReferenceToAPendingPartIsRea
 	EXPECT_TRUE(assets::detail::IsReady(oar));
 	EXPECT_FALSE(IsShipPending());
 	EXPECT_TRUE(IsReady(PartId("hull"))) << "in the closure that the wait loaded";
+}
+
+// The same with a part of the type that the field takes: the document has no problem before nor after, so only what its
+// reference leads to tells the loader to walk its closure again.
+TEST_P(UnlabelledReferenceWait_T, ADocumentWithoutAnyProblemIsReadyAfterThePendingPartToo)
+{
+	Tree->WriteProjectContent(
+		"Winch.frt", FString::Format("$type: UnlabelledTest.Winch\nForce: 7\nPart: {}\n", PartRef("hull")).View());
+	Start(GetParam());
+	ASSERT_TRUE(IsShipPending());
+	const HAsset winch = test::LoadNowWithin(*Manager, IdAt("/Project/Winch.frt"), 30.0);
+	EXPECT_TRUE(assets::detail::IsReady(winch));
+	EXPECT_FALSE(IsShipPending());
+	EXPECT_TRUE(IsReady(PartId("hull"))) << "in the closure that the wait loaded";
+	SAssetData data;
+	ASSERT_TRUE(Registry->Live().GetRecord(*Registry->Live().FindByPath("/Project/Winch.frt"), data));
+	EXPECT_FALSE(HasAnyFlags(data.Flags, ERecordFlags::HasProblems));
 }
 
 TEST_F(UnlabelledReference_T, ADocumentWithAHardReferenceIsBuiltOnceTheExportFailed)

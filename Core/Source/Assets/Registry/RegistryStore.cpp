@@ -2411,6 +2411,7 @@ private:
 			: ERecordFlags {};
 		const ERecordFlags addedFlags = pendingFlags & ~producerFlags;
 		const bool bKnewLabels = bExisted && KnowsLabels(row);
+		const bool bLabelsWerePending = bExisted && HasAnyFlags(assets.Flags[row], ERecordFlags::LabelsPending);
 		assets.Flags.SetIfChanged(
 			row, producerFlags | addedFlags | (assets.Flags[row] & ERecordFlags::HasProblems), Epoch);
 		assets.CookRule.SetIfChanged(row, Upsert.CookRule, Epoch);
@@ -2421,6 +2422,10 @@ private:
 		if (bExisted && KnowsLabels(row) != bKnewLabels)
 		{
 			MarkReferrersDirty(row);   // REF005 is silent while the file's labels are not known
+		}
+		if (bExisted && HasAnyFlags(producerFlags, ERecordFlags::LabelsPending) != bLabelsWerePending)
+		{
+			EntriesChanged[row] = true;
 		}
 		assets.AnalyzeStamp.SetIfChanged(row, Upsert.AnalyzeStamp, Epoch);
 		assets.Name.SetIfChanged(row, T.Names.Intern(GetAssetStem(GetMountPathLeaf(path)), Epoch), Epoch);
@@ -2726,6 +2731,10 @@ private:
 					vanished.insert(labelId);   // else another entry has it as its own, there or gone as that one is
 				}
 				W.VanishedRows[{ Row, id }] = SWriterState::SVanishedRow { label, appeared };
+			}
+			if (bCameOrWent)
+			{
+				EntriesChanged.try_emplace(Row, false);
 			}
 		}
 		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32 Target)
@@ -8318,6 +8327,41 @@ private:
 	}
 
 	/**
+	 * Lists, among the records that this commit changes, those with a reference to a sub-asset or row that came or went. What it
+	 * leads to is part of what its record says, and a loader walks the closure of a listed record alone, while the target may say
+	 * the same (the id a label gives is the one its sub-asset has once it is there) and no problem of the record change. A
+	 * reference to one that is not there counts too when its file began or ceased to wait for its labels: who loads the record
+	 * waits for them, or no longer does.
+	 */
+	void TouchReferrersOfChangedEntries ()
+	{
+		if (EntriesChanged.empty())
+		{
+			return;
+		}
+		const std::shared_ptr<const CRegistryView> before = Store.Acquire();
+		for (const auto& [row, bWaitChanged] : EntriesChanged)
+		{
+			T.Graph.TargetsByResolved.ForEach(MixRegistryKey(row), [&] (uint32 Target)
+			{
+				const STargetRow& target = T.Graph.Targets[Target];
+				if (target.Resolved != row || target.TargetSub == 0u)
+				{
+					return true;
+				}
+				const FStringView text = target.Text != InvalidRow ? T.Paths.Get(target.Text) : FStringView();
+				const SLead now = FindLead(Store.LiveView, target, text);
+				if (now == FindLead(*before, target, text) && !(bWaitChanged && now.Sub == 0u))
+				{
+					return true;
+				}
+				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry) { Touch(Entry.Source, true); });
+				return true;
+			});
+		}
+	}
+
+	/**
 	 * Validators' DATA007 against what changed since they looked (open item 14). A worker validates against the view its
 	 * Analyze was submitted with, and a main-thread step against Live() as it began, so a record's DATA007 may name a
 	 * primary or a row that a later commit adds, and a removal may make a passing lookup fail. The records found here -
@@ -8542,6 +8586,7 @@ private:
 			W.TargetAskedAt[target] = Revision;
 		}
 		TargetsToResolve.clear();
+		TouchReferrersOfChangedEntries();
 		WriteReferenceTagsOfChanged();
 		if (Store.bInitialScanComplete)
 		{
@@ -9262,6 +9307,8 @@ private:
 	std::unordered_set<uint64> LostReferences;   // (source row << 32) | FromSub of references whose target went or moved
 	std::unordered_set<uint32> NewTargets;
 	std::unordered_set<uint32> PresenceChanged;
+	// The records of which a sub-entry came or went, or whose labels began or ceased to be pending (true): TouchReferrersOfChangedEntries.
+	std::unordered_map<uint32, bool> EntriesChanged;
 	// The text forms' reference tags (WriteReferenceTags): the records to write them for, and each source type's key
 	// by its field path without a row head (-1: none).
 	std::unordered_set<uint32> ReferenceTagRecords;
