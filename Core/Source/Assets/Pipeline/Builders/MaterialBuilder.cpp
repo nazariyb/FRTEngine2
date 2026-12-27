@@ -9,6 +9,7 @@
 #include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
+#include "Assets/Pipeline/Builders/MaterialBase.h"
 #include "Assets/Pipeline/Builders/ModelIntermediate.h"
 #include "Assets/Types/CookedContainer.h"
 #include "Graphics/Render/MaterialData.h"
@@ -34,10 +35,11 @@
  *    legacy texture path);
  * 3. `base:` (a reserved root key, decision 14: `{ $asset, sub?, path? }`): GetUpstream(base, "Header") - NotReady returns
  *    NeedInputs, and the scheduler restarts the step once the base built; the base's Header must be a frt.Material of this
- *    build's TypeVersion and cook schema; its payload's mask and stream read back with reflect::ReadCookedTree (the base's
- *    self-imports given its GUID) and pruned to the leaves its mask decides. A base may be a model's `material:` sub-asset
- *    (M9a decision 17): asked for by its own id, never through SubAssets.Remap (M9a decision 16), so a document that is its
- *    model's Remap target names the imported material, not itself;
+ *    build's TypeVersion and cook schema; its payload's mask and stream read back and pruned to the leaves its mask decides
+ *    (ReadMaterialBase, MaterialBase.h). A base may be a model's `material:` sub-asset (M9a decision 17): asked for by the id
+ *    its label gives - of a renamed one, the older label's or the current one's, which the registry's aliases lead to it -
+ *    never through SubAssets.Remap (M9a decision 16), so a document that is its model's Remap target names the imported
+ *    material, not itself;
  * 4. WriteCookedFromTree over [GetDefaultsTree(frt.Material), base, document] (the C++ defaults layer is the walker's), so
  *    a document key overrides the base per leaf and a null or `~` group tombstones the base's values for that group (they
  *    take the C++ defaults: orchestrator decision after S0); the import table (CImportTable) over the merged layers, so the
@@ -47,12 +49,14 @@
  * A model's `material:` sub-asset (M9a decision 17; the importer's GetBuilds names this builder for it) takes steps 2'-4'
  * instead of 2-4, and never reads its source (the model's file):
  * 2'. the intermediate: GetIntermediate("Intermediate") - the Upstream value of the record's own Translate step, by
- *     content (NotReady returns NeedInputs) - read with ReadModelIntermediate; the material is the one whose label's
- *     sub-id (MakeSubId) is the sub-asset's;
+ *     content (NotReady returns NeedInputs) - read with ReadModelIntermediate; the material is the one of the sub-asset's
+ *     current label, compared as text: a renamed one keeps an older label's id (SubAssets.Renamed), so a label's hash may
+ *     be the id of another material, or of none;
  * 3'. its description as a frt.Material tree, as a document would state it: the factors (each float in its shortest
  *     round-trip text, so the stream holds Translate's bits; see WriteNumber), the alpha mode by frt.AlphaMode's name, and
  *     each slot's texture through ModelTextureSlots' variant-first rule (M9a decision 15), or, for a slot whose
- *     intermediate names a label (FRMI v2, M9c decision 47: an embedded image), that sub-asset of the slot's file alone;
+ *     intermediate names a label (FRMI v2, M9c decision 47: an embedded image), the model's own sub-asset that has that
+ *     label now, by the id the registry gives it (IBuildContext::GetSubAssetId), alone;
  *     normal.scale and occlusion.strength, which the glTF import never reads, are the C++ defaults' layer;
  * 4'. WriteCookedFromTree over [GetDefaultsTree(frt.Material), the description], the import table over the description;
  *     the payload's mask is every leaf (MaterialAllLeavesMask, §14.1): an imported material decides all of them, so a
@@ -77,6 +81,7 @@ using reflect::HDataNode;
 
 constexpr FStringLiteral BaseKey = "base";
 constexpr FStringLiteral MaterialSubPrefix = "material:";
+constexpr FStringLiteral kMaterialLabelStart = "#material:";   // where such a label begins in a sub-asset's mount path
 
 
 /**
@@ -173,8 +178,10 @@ void WriteNumberField (CDataTreeBuilder& Builder, FStringView Key, float Value)
  * input, so a texture or variant that appears or goes rebuilds the material - written as `{ $asset, sub?, path }`; a null
  * when no record answers (an image no importer claims, a file gone), which renders the factors alone, as today's texture
  * manager did for a file it could not load, and is no error. An empty MountPath is no texture in the slot and asks nothing.
- * A slot with a Label (FRMI v2, M9c decision 47: an embedded image, the model's own `image:<label>` entry) names that
- * sub-asset alone - ResolvePath(MountPath, Label), with no variant probe - written as `{ $asset, sub: image:<label>, path }`.
+ * A slot with a Label (FRMI v2, M9c decision 47: an embedded image) names the entry of the model itself, whose file
+ * MountPath then is, that has this label now (IBuildContext::GetSubAssetId, a recorded input; none: a null), with no
+ * variant probe. Never by the path: "<file>#<label>" follows an older label to the image that has its id, and after a
+ * rename that may be another image than the one the material's source names today.
  */
 void WriteSlotTexture (
 	IBuildContext& Context,
@@ -189,7 +196,10 @@ void WriteSlotTexture (
 	FStringView label;
 	if (!MountPath.IsEmpty() && !Label.IsEmpty())
 	{
-		id = Context.ResolvePath(MountPath, Label);
+		if (const uint64 subId = Context.GetSubAssetId(Label); subId != 0u)
+		{
+			id = SAssetId { Context.GetAsset().Id.Guid, subId };
+		}
 		label = Label;
 	}
 	else
@@ -294,88 +304,15 @@ void WriteModelMaterialTree (
 	Builder.End();
 }
 
-// A reference's id as people read it: the GUID, and `#` with the sub-id when there is one.
-FString DescribeId (const SAssetId& Id)
+/**
+ * The current label of the model's material Asset, from its mount path ("<file>#<label>"): it begins at the first
+ * "#material:", since no file's path holds a ':', while a label may hold another '#'. Empty for a sub-asset of another kind.
+ */
+[[nodiscard]] FStringView GetMaterialLabel (const SBuildAssetInfo& Asset) noexcept
 {
-	return Id.SubId == 0u ? Id.Guid.ToString() : FString::Format("{}#{:016x}", Id.Guid.ToString(), Id.SubId);
+	const uint32 start = Asset.MountPath.Find(kMaterialLabelStart);
+	return start != FStringView::NotFound ? Asset.MountPath.Mid(start + 1u) : FStringView();
 }
-
-// The registered type whose cooked TypeId (XXH3_64 of its stable name) is TypeId: its name, else the id in hex.
-FString DescribeCookedType (const reflect::CTypeRegistry& Types, uint64 TypeId)
-{
-	for (uint32 i = 0u; i < Types.GetCount(); ++i)
-	{
-		const reflect::STypeInfo* const info = Types.Get(static_cast<reflect::TypeId>(i));
-		if (info != nullptr && GetCookedTypeId(info->Name) == TypeId)
-		{
-			return FString(info->Name);
-		}
-	}
-	return FString::Format("type {:016x}", TypeId);
-}
-
-// The leaves of Mask kept from a base's full tree (ReadCookedTree's: every field, in descriptor order): a root leaf by its
-// key, a group's leaves inside the group's map; a group none of whose leaves the mask has is left out.
-void CopyDecidedLeaves (HDataNode Base, uint64 Mask, reflect::CDataTreeBuilder& Builder)
-{
-	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
-	for (uint32 i = 0u; i < Base.GetCount(); ++i)
-	{
-		const reflect::SDataChild child = Base.GetChild(i);
-		bool bGroup = false;
-		uint64 groupMask = 0u;
-		for (uint32 leaf = 0u; leaf < graphics::MaterialLeafCount; ++leaf)
-		{
-			const FStringView path = graphics::MaterialLeafPaths[leaf];
-			const uint32 dot = path.Find('.');
-			const uint64 bit = uint64 { 1u } << leaf;
-			if (dot == FStringView::NotFound)
-			{
-				if (path == child.Key && (Mask & bit) != 0u)
-				{
-					Builder.Key(child.Key, 0u, 0u);
-					Builder.Subtree(child.Value);
-				}
-			}
-			else if (path.Left(dot) == child.Key)
-			{
-				bGroup = true;
-				groupMask |= Mask & bit;
-			}
-		}
-		if (!bGroup || groupMask == 0u || !child.Value.IsMap())
-		{
-			continue;
-		}
-		Builder.Key(child.Key, 0u, 0u);
-		Builder.BeginMap(0u, 0u, child.Value.GetCollectionStyle());
-		for (uint32 j = 0u; j < child.Value.GetCount(); ++j)
-		{
-			const reflect::SDataChild leafChild = child.Value.GetChild(j);
-			for (uint32 leaf = 0u; leaf < graphics::MaterialLeafCount; ++leaf)
-			{
-				const FStringView path = graphics::MaterialLeafPaths[leaf];
-				const uint32 dot = path.Find('.');
-				if (dot != FStringView::NotFound && path.Left(dot) == child.Key
-					&& path.RightChop(dot + 1u) == leafChild.Key && (Mask & (uint64 { 1u } << leaf)) != 0u)
-				{
-					Builder.Key(leafChild.Key, 0u, 0u);
-					Builder.Subtree(leafChild.Value);
-				}
-			}
-		}
-		Builder.End();
-	}
-	Builder.End();
-}
-
-
-// What a base contributes: its tree pruned to the leaves it decides, and its mask.
-struct SBaseLayer
-{
-	reflect::CDataTree Tree;
-	uint64 Mask = 0u;
-};
 
 
 class CMaterialBuilder final : public IAssetBuilder
@@ -446,7 +383,7 @@ public:
 		}
 
 		// 3. `base:`.
-		std::optional<SBaseLayer> base;
+		std::optional<MaterialBase_D> base;
 		if (const HDataNode baseNode = root.FindChild(BaseKey); baseNode.IsValid())
 		{
 			SArchiveRef ref;
@@ -458,7 +395,7 @@ public:
 			if (!ref.IsNull())
 			{
 				base.emplace();
-				const EBuildResult upstream = ReadBase(Context, *info, ref, *base);
+				const EBuildResult upstream = ReadBase(Context, ref, *base);
 				if (upstream != EBuildResult::Ok)
 				{
 					return upstream;
@@ -559,13 +496,14 @@ private:
 				FString::Format("its model's intermediate does not read: {}", why));
 			return EBuildResult::Failed;
 		}
+		const FStringView label = GetMaterialLabel(asset);
 		const SModelMaterial* material = nullptr;
 		uint32 matches = 0u;
 		FString labels;
 		for (const SModelMaterial& candidate : intermediate.Materials)
 		{
 			labels.AppendFormat("{}{}", labels.IsEmpty() ? "" : ", ", candidate.Label);
-			if (MakeSubId(candidate.Label.View()) == asset.Id.SubId)
+			if (candidate.Label == label)
 			{
 				material = material != nullptr ? material : &candidate;
 				++matches;
@@ -663,7 +601,7 @@ private:
 				FString::Format(
 					"base: names the sub-asset {} by its native id, which "
 					"does not say it is a material: name a model's material by its label (sub: \"material:<label>\")",
-					DescribeId(Out.Id)),
+					DescribeMaterialId(Out.Id)),
 				BaseKey, Node);
 			return EBuildResult::Failed;
 		}
@@ -671,19 +609,16 @@ private:
 		{
 			data_build::Report(
 				Context, ESeverity::Error, Build001,
-				FString::Format("base: names the sub-asset {} ({}), not a material", DescribeId(Out.Id), Out.Sub),
+				FString::Format(
+					"base: names the sub-asset {} ({}), not a material", DescribeMaterialId(Out.Id), Out.Sub),
 				BaseKey, Node);
 			return EBuildResult::Failed;
 		}
 		return EBuildResult::Ok;
 	}
 
-	// The base's output (decision 13): its Header through GetUpstream, checked, read back as a tree and pruned to its mask.
-	static EBuildResult ReadBase (
-		IBuildContext& Context,
-		const reflect::STypeInfo& Material,
-		const SArchiveRef& Ref,
-		SBaseLayer& Out)
+	// The base's output (decision 13): its Header through GetUpstream, read back as what the base decides (MaterialBase.h).
+	static EBuildResult ReadBase (IBuildContext& Context, const SArchiveRef& Ref, MaterialBase_D& Out)
 	{
 		SBlobView blob;
 		switch (Context.GetUpstream(Ref.Id, "Header", blob))
@@ -693,9 +628,9 @@ private:
 			case EInputResult::Missing:
 				if (Ref.Id.SubId != 0u)
 				{
-					// No record has the sub-asset (ReadBaseReference let only a `material:` label through): a label the model's
-					// source no longer has (renamed or gone; REF005 and SubAssets.Renamed arrive with M11's Confirm rename, M9a
-					// decision 16), or a model that went.
+					// No record has the sub-asset (ReadBaseReference let only a `material:` label through): a label that the model's
+					// source no longer has and that no entry of its meta's SubAssets.Renamed keeps (REF005 reports it), or a model
+					// that went.
 					data_build::Report(
 						Context, ESeverity::Error, Build001,
 						FString::Format(
@@ -707,7 +642,7 @@ private:
 				data_build::Report(
 					Context, ESeverity::Error, Build001,
 					FString::Format(
-						"base: names nothing ({}, path hint {})", DescribeId(Ref.Id),
+						"base: names nothing ({}, path hint {})", DescribeMaterialId(Ref.Id),
 						Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()),
 					BaseKey);
 				return EBuildResult::Failed;
@@ -722,64 +657,16 @@ private:
 					FString::Format(
 						"base: the output of {} (path hint {}) is not readable "
 						"by this build: built in memory only (the build service's error names it) or gone from the DDC",
-						DescribeId(Ref.Id), Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()),
+						DescribeMaterialId(Ref.Id), Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()),
 					BaseKey);
 				return EBuildResult::Failed;
 		}
-		const auto fail = [&] (FString Message)
-		{
-			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: {}", Message), BaseKey);
-			return EBuildResult::Failed;
-		};
-		SCookedDataView view;
 		FString why;
-		if (!ReadCookedDataChunk(blob.Bytes, view, &why))
+		if (!ReadMaterialBase(blob.Bytes, Ref.Id, Out, why))
 		{
-			return fail(FString::Format("the output of {} is no cooked Header: {}", DescribeId(Ref.Id), why));
+			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: {}", why), BaseKey);
+			return EBuildResult::Failed;
 		}
-		if (view.Header.TypeId != GetCookedTypeId(Material.Name))
-		{
-			return fail(FString::Format(
-				"names a {}, not a material", DescribeCookedType(reflect::CTypeRegistry::Get(), view.Header.TypeId)));
-		}
-		if (view.Header.TypeVersion != graphics::MaterialTypeVersion
-			|| view.Header.SchemaHash != GetCookedHashPrefix(Material.Schema.SchemaHashCook)
-			|| view.Payload.size() < 8u)
-		{
-			return fail(FString::Format(
-				"the output of {} is not this build's {} (TypeVersion {}, schema {:016x})", DescribeId(Ref.Id),
-				Material.Name, view.Header.TypeVersion, view.Header.SchemaHash));
-		}
-		const uint64 mask = ReadCookedLe(view.Payload, 0u, 8u);
-		if ((mask & ~graphics::MaterialAllLeavesMask) != 0u)
-		{
-			return fail(FString::Format(
-				"the output of {} has a present mask with bits past the {} leaves ({:016x})", DescribeId(Ref.Id),
-				graphics::MaterialLeafCount, mask));
-		}
-		// Its imports as authored, a zero GUID (the base itself) given the base's GUID: under this material it names the base.
-		std::vector<SAssetId> imports(view.ImportCount);
-		for (uint32 i = 0u; i < view.ImportCount; ++i)
-		{
-			const SCookedImport import = view.GetImport(i);
-			imports[i] = SAssetId { import.Guid.IsValid() ? import.Guid : Ref.Id.Guid, import.SubId };
-		}
-		const std::span<const uint8> stream = view.Payload.subspan(8u);
-		reflect::CDataTree full;
-		const uint32 read =
-			reflect::ReadCookedTree(Material.Id, stream, imports, full, reflect::cooked::EVariant::Cook);
-		if (read != stream.size() || !full.GetRoot().IsMap())
-		{
-			return fail(FString::Format("the payload of {} does not read as {}", DescribeId(Ref.Id), Material.Name));
-		}
-		reflect::CDataTreeBuilder builder;
-		CopyDecidedLeaves(full.GetRoot(), mask, builder);
-		SDiagnostic error;
-		if (!builder.Finish(Out.Tree, &error))
-		{
-			return fail(FString::Format("its decided leaves could not be kept: {}", error.Message));
-		}
-		Out.Mask = mask;
 		return EBuildResult::Ok;
 	}
 

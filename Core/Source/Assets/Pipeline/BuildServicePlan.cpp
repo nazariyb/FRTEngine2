@@ -31,6 +31,11 @@ constexpr FStringLiteral kIntermediateBucket = "Intermediate";
 // names nothing of its file (MakeKeyBlob's Declared).
 constexpr FStringLiteral kTranslateIntermediateName = "Intermediate";
 
+// The record of a KeyBlob that holds what tells two builds apart that nothing else in the key does, and its field for the
+// nonce of the file's meta.
+constexpr FStringLiteral kDiscriminatorsRecord = "Discriminators";
+constexpr FStringLiteral kRebuildNonceField = "RebuildNonce";
+
 // ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
 
 // Nesting a KeyBlob of a real builder never comes near; deeper is taken for damage.
@@ -77,6 +82,36 @@ bool SkipKeyRecord (CByteReader& Reader, uint32 Depth)
 		}
 	}
 	return true;
+}
+
+// Moves Reader from the start of a record (its field count, then its fields) to the value of its field Name of Type; false
+// when it has no such field or does not parse.
+bool SeekKeyField (CByteReader& Reader, FStringView Name, EKeyFieldType Type)
+{
+	uint64 count = 0u;
+	if (!Reader.ReadVarint(count) || count > Reader.GetRemaining())
+	{
+		return false;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!Reader.ReadU8(type) || !Reader.ReadSized(name))
+		{
+			return false;
+		}
+		if (type == static_cast<uint8>(Type)
+			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
+		{
+			return true;
+		}
+		if (!SkipKeyValue(Reader, type, 0u))
+		{
+			return false;
+		}
+	}
+	return false;
 }
 
 hash::SContentHash ToHash (const platform::SCodeStamp& Stamp) noexcept
@@ -157,65 +192,45 @@ namespace build_service
 std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> Blob, FStringView Name)
 {
 	CByteReader reader(Blob);
-	uint64 count = 0u;
-	if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+	if (!SeekKeyField(reader, Name, EKeyFieldType::Record))
 	{
 		return std::nullopt;
 	}
-	for (uint64 i = 0u; i < count; ++i)
+	const size_t start = reader.GetPosition();
+	if (!SkipKeyRecord(reader, 0u))
 	{
-		uint8 type = 0u;
-		std::span<const uint8> name;
-		if (!reader.ReadU8(type) || !reader.ReadSized(name))
-		{
-			return std::nullopt;
-		}
-		const size_t start = reader.GetPosition();
-		if (!SkipKeyValue(reader, type, 0u))
-		{
-			return std::nullopt;
-		}
-		if (type == static_cast<uint8>(EKeyFieldType::Record)
-			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
-		{
-			return Blob.subspan(start, reader.GetPosition() - start);
-		}
+		return std::nullopt;
 	}
-	return std::nullopt;
+	return Blob.subspan(start, reader.GetPosition() - start);
 }
 
 std::optional<FString> FindKeyRecordString (std::span<const uint8> Record, FStringView Name)
 {
 	CByteReader reader(Record);
-	uint64 count = 0u;
-	if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+	std::span<const uint8> text;
+	if (!SeekKeyField(reader, Name, EKeyFieldType::Str) || !reader.ReadSized(text))
 	{
 		return std::nullopt;
 	}
-	for (uint64 i = 0u; i < count; ++i)
+	return FString(FStringView(reinterpret_cast<const char*>(text.data()), static_cast<uint32>(text.size())));
+}
+
+std::optional<SGuid> FindKeyBlobNonce (std::span<const uint8> Blob)
+{
+	const std::optional<std::span<const uint8>> discriminators = FindKeyBlobRecord(Blob, kDiscriminatorsRecord);
+	if (!discriminators)
 	{
-		uint8 type = 0u;
-		std::span<const uint8> name;
-		if (!reader.ReadU8(type) || !reader.ReadSized(name))
-		{
-			return std::nullopt;
-		}
-		if (type == static_cast<uint8>(EKeyFieldType::Str)
-			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
-		{
-			std::span<const uint8> text;
-			if (!reader.ReadSized(text))
-			{
-				return std::nullopt;
-			}
-			return FString(FStringView(reinterpret_cast<const char*>(text.data()), static_cast<uint32>(text.size())));
-		}
-		if (!SkipKeyValue(reader, type, 1u))
-		{
-			return std::nullopt;
-		}
+		return std::nullopt;
 	}
-	return std::nullopt;
+	CByteReader reader(*discriminators);
+	SGuid nonce;
+	std::span<const uint8> bytes;
+	if (!SeekKeyField(reader, kRebuildNonceField, EKeyFieldType::Guid) || !reader.ReadSpan(sizeof(nonce.Bytes), bytes))
+	{
+		return std::nullopt;
+	}
+	std::memcpy(nonce.Bytes, bytes.data(), sizeof(nonce.Bytes));
+	return nonce;
 }
 
 std::optional<std::vector<uint8>> MakeKeyBlob (
@@ -228,7 +243,8 @@ std::optional<std::vector<uint8>> MakeKeyBlob (
 	FString* OutError,
 	std::optional<std::span<const uint8>> RecordedSettings,
 	std::span<const SDeclaredValue> Declared,
-	const SToolKey* Tool)
+	const SToolKey* Tool,
+	const std::optional<SGuid>& RebuildNonce)
 {
 	CKeyWriter key;
 	bool bDiscriminators = false;
@@ -259,16 +275,20 @@ std::optional<std::vector<uint8>> MakeKeyBlob (
 		key.WriteGuid("BuildSystem", BuildSystemVersion);
 		bDiscriminators = true;
 	}
-	if (bDiscriminators)
+	if (bDiscriminators || RebuildNonce)
 	{
-		key.BeginRecord("Discriminators");
-		if (Parts.Origin == EBuilderOrigin::Core)
+		key.BeginRecord(kDiscriminatorsRecord);
+		if (bDiscriminators && Parts.Origin == EBuilderOrigin::Core)
 		{
 			WriteLocalSourceDiscriminator(key, OutVersion);
 		}
-		else
+		else if (bDiscriminators)
 		{
 			key.WriteHash160("ModuleCodeStamp", ToHash(Parts.CodeStamp));
+		}
+		if (RebuildNonce)
+		{
+			key.WriteGuid(kRebuildNonceField, *RebuildNonce);
 		}
 		key.EndRecord();
 	}
@@ -433,6 +453,7 @@ CBuildService::SImpl::SPlanResult CBuildService::SImpl::MakePlan (
 		// or a Retry exports it again.
 		result.Failure = FString::Format(
 			"{}: its export succeeded but its labels were not found by its re-analysis", data.MountPath);
+		result.bLabelsNotFound = true;
 		return result;
 	}
 	if (!bPlanned)
@@ -656,6 +677,7 @@ CBuildService::SImpl::SPlanResult CBuildService::SImpl::MakeTranslatePlan (SAsse
 	plan.BuilderName = translateBuilder;
 	plan.Bucket = kIntermediateBucket;
 	plan.ToolName = FString(GetExternalTool(*importer));   // M9c decision 51: the one reader of the tool column
+	plan.ToolSettings = ToolSettingsGiven;
 	plan.ToolsInFlight = &ToolsInFlight;
 	plan.ToolsAborted = &bToolsAborted;
 	plan.ToolsHeld = &bToolsHeld;

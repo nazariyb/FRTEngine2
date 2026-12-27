@@ -34,7 +34,11 @@
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
 // - `assets build` builds a project's Raw file into the DDC and BuildState, and `assets status --json` lists a failed
-//   step's diagnostics (two AssetTool launches).
+//   step's diagnostics (two AssetTool launches);
+// - a Rebuild runs the builder once over a current output, whether BuildState or the DDC names it, and compares: the same
+//   bytes store and record nothing, others are BUILD002 and are served from then on; one that fails changes nothing;
+// - the problem list holds what a failed build reported, at the severity its folder gives, while a build would still fail
+//   that way: a recorded failure (also at the next start), a crash, one its input's failure caused, an unsaved edit's.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -56,9 +60,11 @@
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Types/DataTypesTestTypes.h"
+#include "Log/LogCapture.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "TestGame/TestGame.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildState.h"
 #include "Assets/DerivedDataCache.h"
@@ -140,6 +146,7 @@ constexpr FStringLiteral NondeterministicExtensions[] = { ".nondet" };
 constexpr FStringLiteral ReaderExtensions[] = { ".reader", ".reader.yml" };
 constexpr FStringLiteral DocumentExtensions[] = { ".tdoc" };
 constexpr FStringLiteral FlakyExtensions[] = { ".flaky" };
+constexpr FStringLiteral kReportExtensions[] = { ".report" };
 
 
 // "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - a file with no
@@ -286,6 +293,93 @@ public:
 
 const CFlakyTestBuilder GFlakyTestBuilder;
 
+
+// Defined below, with the other holds.
+void HoldUntilReleased (const SBuildStepId& Step);
+
+
+// "Test.Report" (this suite's own) does what the lines of its source say: "<severity>[ <code> <field>]: <message>" reports a
+// diagnostic, "read <mount path>" reads a file (a recorded File input), "upstream <guid>" reads that asset's Header, "hold"
+// waits for GReleaseHeld, "fail" makes the build fail, and "# ..." is a comment. Header = "report:" + the source without its
+// comments + what it read, an upstream as its hash.
+class ReportTestBuilder_T final : public test::CTestBuilderBase
+{
+public:
+	ReportTestBuilder_T () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.Report", "a6b7c8d9e0f14a2bb3c4d5e6f7a8b9c0"))
+	{}
+
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		const std::span<const uint8> source = Context.ReadSource();
+		FStringView rest(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
+		std::vector<uint8> kept;
+		std::vector<uint8> sides;
+		bool bFail = false;
+		while (!rest.IsEmpty())
+		{
+			FStringView line = rest.ConsumeToken('\n');
+			if (line.StartsWith('#'))
+			{
+				continue;
+			}
+			test::detail::AppendText(kept, line);
+			kept.push_back('\n');
+			std::vector<uint8> bytes;
+			if (line == "fail")
+			{
+				bFail = true;
+			}
+			else if (line == "hold")
+			{
+				HoldUntilReleased(SBuildStepId {});
+			}
+			else if (line.RemoveFromStart("upstream "))
+			{
+				SBlobView blob;
+				const SGuid guid = SGuid::Parse(line).value_or(SGuid {});
+				const EInputResult read = Context.GetUpstream(SAssetId { guid, 0u }, "Header", blob);
+				if (read == EInputResult::NotReady)
+				{
+					return EBuildResult::NeedInputs;
+				}
+				bFail = bFail || read != EInputResult::Ok;
+				sides.insert(sides.end(), std::begin(blob.Hash.Bytes), std::end(blob.Hash.Bytes));
+			}
+			else if (line.RemoveFromStart("read "))
+			{
+				(void)Context.ReadInputFile(line, bytes);
+				sides.insert(sides.end(), bytes.begin(), bytes.end());
+			}
+			else
+			{
+				FStringView where = line.ConsumeToken(':');
+				const FStringView severity = where.ConsumeToken(' ');
+				SDiagnostic diagnostic;
+				diagnostic.Severity = severity == "warning" ? ESeverity::Warning
+					: severity == "info" ? ESeverity::Info
+					: ESeverity::Error;
+				diagnostic.Code = EncodeDiagnosticCode(where.ConsumeToken(' ')).value_or(0u);
+				diagnostic.FieldPath = where;
+				diagnostic.Message = line.TrimStart();
+				Context.Report(diagnostic);
+			}
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "report:");
+		test::detail::AppendBytes(header, kept);
+		test::detail::AppendBytes(header, sides);
+		return bFail ? EBuildResult::Failed : EBuildResult::Ok;
+	}
+};
+
+
+ReportTestBuilder_T gReportTestBuilder;
+
 const CTestImporter GCountingImporter(
 	"Test.CountingImporter",
 	CountingExtensions,
@@ -317,14 +411,20 @@ const CTestImporter GFlakyImporter(
 	FlakyExtensions,
 	"Test.Flaky",
 	"8d3f1a6b4c5e4d7f0a9b2c3d4e5f6071");
+const CTestImporter kReportImporter(
+	"Test.ReportImporter",
+	kReportExtensions,
+	"Test.Report",
+	"9e4a2b7c5d6f4e8a1b0c3d4e5f607182");
 
 const CTestImporter* const TestImporters[] = {
 	&GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter, &GReaderImporter,
-	&GDocumentImporter, &GFlakyImporter
+	&GDocumentImporter, &GFlakyImporter, &kReportImporter
 };
 const test::CTestBuilderBase* const TestBuilderList[] = {
 	&test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
-	&test::GNondeterministicTestBuilder, &GReaderTestBuilder, &GDocumentTestBuilder, &GFlakyTestBuilder
+	&test::GNondeterministicTestBuilder, &GReaderTestBuilder, &GDocumentTestBuilder, &GFlakyTestBuilder,
+	&gReportTestBuilder
 };
 
 // The register context the tests' importers and builders arrive with: no module image, a CodeStamp of their own.
@@ -518,6 +618,12 @@ protected:
 
 	void WriteContent (FStringView Relative, FStringView Text) const { WriteContent(Relative, ToBytes(Text)); }
 
+	void WriteMeta (FStringView Relative, FStringView Guid) const
+	{
+		WriteContent(
+			FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
+	}
+
 	CAssetRegistry& StartRegistry ()
 	{
 		SAssetRegistryDesc desc;
@@ -609,6 +715,27 @@ protected:
 	std::vector<std::unique_ptr<CDdcChunkSource>> Chunks;
 	std::vector<std::unique_ptr<CBuildService>> Services;
 };
+
+
+#if FRT_WITH_DEV_TOOLS
+// Problems as text, a line for each: "<severity> <code> <subject> [<field>]: <message>".
+FString DescribeProblems (std::span<const SDiagnostic> Problems)
+{
+	FString text;
+	for (const SDiagnostic& problem : Problems)
+	{
+		text.AppendFormat(
+			"{} {} {} [{}]: {}\n", FStringView(GetSeverityName(problem.Severity)), FormatDiagnosticCode(problem.Code),
+			problem.Subject, problem.FieldPath, problem.Message);
+	}
+	return text;
+}
+
+FString DescribeProblems (const std::shared_ptr<const std::vector<SDiagnostic>>& Problems)
+{
+	return Problems ? DescribeProblems(std::span<const SDiagnostic>(*Problems)) : FString();
+}
+#endif
 
 
 // ---------------- The crashing child ----------------
@@ -2309,8 +2436,26 @@ TEST_F(BuildServiceTest, AProcessKilledInsideABuilderLeavesTheStepCrashedUntilRe
 	ASSERT_EQ(problems.size(), 1u);
 	EXPECT_EQ(problems[0].Status, EBuildStatus::Crashed);
 	EXPECT_EQ(problems[0].Step, crashed[0].Step);
+#if FRT_WITH_DEV_TOOLS
+	EXPECT_EQ(
+		DescribeProblems(service.GetBuildProblems()),
+		FString(
+			"error BUILD001 /Project/Data/A.counting []: it crashed its process when it last ran; skipped until it is "
+			"retried or its source changes\n"));
+#endif
+
+#if FRT_WITH_DEV_TOOLS
+	const uint64 ticket = service.Rebuild(a);
+	EXPECT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(ticket).bDone; }, 30.0));
+	EXPECT_EQ(DescribeProblems(service.GetRebuildResult(ticket).Problems), DescribeProblems(service.GetBuildProblems()))
+		<< "a rebuild is no Retry, and says it in the same words";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u);
+#endif
 
 	service.Retry(a);
+#if FRT_WITH_DEV_TOOLS
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+#endif
 	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
 	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
 	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha, edited")));
@@ -2406,6 +2551,718 @@ TEST_F(BuildServiceTest, AFailureCausedByAnUpstreamEndsWhenThatUpstreamAppears)
 	EXPECT_EQ(service.EnsureNow(yId), EEnsureResult::Ready) << Failure(service, yId).CStr();
 	EXPECT_TRUE(service.GetProblems().empty());
 }
+
+// ---------------- What the editor asks for: rebuilds, the problem list, unsaved edits ----------------
+
+#if FRT_WITH_DEV_TOOLS
+void RunEdit (CBuildService& Service, SAssetId64 Id, FStringView Yaml, uint64 Revision)
+{
+	reflect::CDataTree tree;
+	EXPECT_TRUE(reflect::ParseYaml(Yaml, tree));
+	Service.RunTransient(Id, DocumentSnapshot_D::FromTree(tree), Revision);
+}
+
+bool PumpUntilIdle (CBuildService& Service)
+{
+	return Service.PumpUntil([&Service] { return Service.IsIdle(); }, 30.0);
+}
+
+RebuildResult_D RebuildNow (CBuildService& Service, SAssetId64 Id)
+{
+	const uint64 ticket = Service.Rebuild(Id);
+	EXPECT_NE(ticket, 0u);
+	EXPECT_FALSE(Service.GetRebuildResult(ticket).bDone) << "its builder runs on a worker";
+	EXPECT_TRUE(Service.PumpUntil([&] { return Service.GetRebuildResult(ticket).bDone; }, 30.0));
+	return Service.GetRebuildResult(ticket);
+}
+
+// Decision 19. A rebuild runs the builder once, over a current output that BuildState or the DDC alone names, says how long
+// that took, and leaves no trace of itself.
+// Fails when: a current output answers the rebuild (no build), or the same bytes are stored or recorded again.
+TEST_F(BuildServiceTest, ARebuildThatGivesTheSameBytesSaysSoAndStoresNothing)
+{
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	const std::optional<std::vector<SDdcValueLocation>> locations = service.GetLocations(a);
+	const std::vector<uint8> log = ReadBytes(GetBuildStatePath(ProjectDir()));
+	test::GCountingTestBuilder.ResetBuildCount();
+	service.ResetCounters();
+	Ddc.ResetCounters();
+	ResetHeld();
+	service.SetReadSourceHookForTest(&HoldInsideTheBuilder);
+	const RebuildResult_D result = RebuildNow(service, a);
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_TRUE(result.bIdentical);
+	EXPECT_TRUE(result.Problems.empty());
+	EXPECT_GE(result.Milliseconds, HoldMilliseconds - 20u) << "the time in the builder";
+	EXPECT_LT(result.Milliseconds, 30000u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+	EXPECT_EQ(service.GetCounters().Builds, 1u);
+	EXPECT_EQ(service.GetCounters().VerifyChecks, 1u);
+	EXPECT_EQ(service.GetCounters().VerifyMismatches, 0u);
+	EXPECT_EQ(service.GetCounters().StateAppends, 0u);
+	const SDdcCounters ddc = Ddc.GetCounters();
+	EXPECT_EQ(ddc.RecordWrites + ddc.ValueWrites + ddc.ManifestWrites, 0u);
+	EXPECT_EQ(ReadBytes(GetBuildStatePath(ProjectDir())), log);
+	EXPECT_EQ(service.GetLocations(a), locations);
+	service.DrainChanged([] (SAssetId64) { ADD_FAILURE() << "nothing changed for the manager"; });
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Ready);
+
+	// The DDC alone has the output.
+	SServiceOptions inMemory;
+	inMemory.bState = false;
+	CBuildService& other = MakeService(inMemory);
+	const RebuildResult_D second = RebuildNow(other, a);
+	EXPECT_TRUE(second.bIdentical);
+	EXPECT_TRUE(second.Problems.empty());
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 2u);
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+}
+
+// Decision 19. Other bytes are BUILD002, and they are what is stored and served from then on, here and at the next start. What
+// reads the output builds again over them, and so does what reads that: the manager is told of each.
+// Fails when: the stored bytes keep their place, the mismatch is not reported, or a reader waits for a registry commit.
+TEST_F(BuildServiceTest, ARebuildThatGivesOtherBytesReportsBuild002AndItsBytesAreServed)
+{
+	constexpr FStringView noiseGuid = "11111111111111111111111111111111";
+	constexpr FStringView readerGuid = "22222222222222222222222222222222";
+	WriteContent("Data/N.nondet", "noise");
+	WriteMeta("Data/N.nondet", noiseGuid);
+	WriteContent("Data/U.upstream", FString::Format("upstream {}\n", noiseGuid).View());
+	WriteMeta("Data/U.upstream", readerGuid);
+	WriteContent("Data/V.upstream", FString::Format("upstream {}\n", readerGuid).View());
+	WriteContent("Data/Other.counting", "reads nothing of it");
+	StartRegistry();
+	const SAssetId64 n = IdOf("/Project/Data/N.nondet");
+	const SAssetId64 u = IdOf("/Project/Data/U.upstream");
+	const SAssetId64 v = IdOf("/Project/Data/V.upstream");
+	std::optional<std::vector<uint8>> rebuilt;
+	{
+		CBuildService& service = MakeService();
+		for (const SAssetId64 id : { v, u, n, IdOf("/Project/Data/Other.counting") })
+		{
+			ASSERT_EQ(service.EnsureNow(id), EEnsureResult::Ready) << Failure(service, id).CStr();
+		}
+		const std::optional<std::vector<uint8>> stored = ReadChunk(LastChunks(), n, 0u);
+		const std::optional<std::vector<uint8>> storedReader = ReadChunk(LastChunks(), u, 0u);
+		const std::optional<std::vector<uint8>> storedNext = ReadChunk(LastChunks(), v, 0u);
+		ASSERT_TRUE(stored.has_value());
+		service.ResetCounters();
+		const RebuildResult_D result = RebuildNow(service, n);
+		EXPECT_FALSE(result.bIdentical);
+		ASSERT_EQ(result.Problems.size(), 1u);
+		EXPECT_EQ(result.Problems[0].Code, kBuild002);
+		EXPECT_EQ(result.Problems[0].Severity, ESeverity::Error);
+		EXPECT_EQ(result.Problems[0].Subject, FString("/Project/Data/N.nondet"));
+		EXPECT_EQ(
+			result.Problems[0].Message,
+			FString("a second build of the same inputs gave other bytes, which are stored now: the "
+				"Test.Nondeterministic builder is not deterministic"));
+		EXPECT_EQ(service.GetCounters().VerifyMismatches, 1u);
+		EXPECT_EQ(service.GetBuildProblems(), nullptr) << "it did not fail";
+
+		std::set<SAssetId64> changed;
+		service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+		EXPECT_EQ(changed, std::set<SAssetId64>({ n, u, v })) << "the manager loads them again";
+		EXPECT_EQ(service.Ensure(n, EBuildPriority::Visible), EEnsureResult::Ready);
+		EXPECT_EQ(service.GetCounters().Builds, 1u);
+		rebuilt = ReadChunk(LastChunks(), n, 0u);
+		ASSERT_TRUE(rebuilt.has_value());
+		EXPECT_NE(rebuilt, stored);
+
+		EXPECT_EQ(service.EnsureNow(v), EEnsureResult::Ready) << Failure(service, v).CStr();
+		EXPECT_NE(ReadChunk(LastChunks(), v, 0u), storedNext);
+		EXPECT_EQ(service.EnsureNow(u), EEnsureResult::Ready) << Failure(service, u).CStr();
+		EXPECT_NE(ReadChunk(LastChunks(), u, 0u), storedReader) << "it holds the new output's hash";
+		Services.clear();
+	}
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.Ensure(n, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(ReadChunk(LastChunks(), n, 0u), rebuilt);
+}
+
+// A build that read the old output before the rebuild stored another one, and ends after it, is no answer: its asset is built
+// over the new one.
+// Fails when: the reader's request, open while the rebuild ends, settles on what it read.
+TEST_F(BuildServiceTest, AReaderThatRunsBesideTheRebuildOfItsInputIsBuiltOverTheNewOutput)
+{
+	constexpr FStringView noiseGuid = "11111111111111111111111111111111";
+	WriteContent("Data/N.nondet", "noise");
+	WriteMeta("Data/N.nondet", noiseGuid);
+	WriteContent("Data/R.report", FString::Format("upstream {}\nhold\n", noiseGuid).View());
+	StartRegistry();
+	const SAssetId64 n = IdOf("/Project/Data/N.nondet");
+	const SAssetId64 r = IdOf("/Project/Data/R.report");
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(n), EEnsureResult::Ready);
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	EXPECT_EQ(service.Ensure(r, EBuildPriority::Visible), EEnsureResult::Building);
+	EXPECT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 30.0))
+		<< "it has read the old output";
+	EXPECT_FALSE(RebuildNow(service, n).bIdentical);
+	GReleaseHeld.store(true, std::memory_order_release);
+	EXPECT_EQ(service.EnsureNow(r), EEnsureResult::Ready) << Failure(service, r).CStr();
+	EXPECT_EQ(service.EnsureNow(n), EEnsureResult::Ready);
+	const std::optional<std::vector<uint8>> output = ReadChunk(LastChunks(), n, 0u);
+	ASSERT_TRUE(output.has_value());
+	std::vector<uint8> expected = ToBytes(FString::Format("report:upstream {}\nhold\n", noiseGuid).View());
+	const hash::SContentHash hash = hash::HashContent(*output);
+	expected.insert(expected.end(), std::begin(hash.Bytes), std::end(hash.Bytes));
+	EXPECT_EQ(ReadChunk(LastChunks(), r, 0u), std::optional<std::vector<uint8>>(expected));
+}
+
+// Two files with the same bytes have one key and one stored output, which a rebuild of either replaces: the other serves it
+// too, from where it is stored now.
+// Fails when: the other asset goes on naming the place of the old output, where its next read finds other bytes.
+TEST_F(BuildServiceTest, ARebuildReplacesTheOutputOfEveryAssetThatHasItsKey)
+{
+	WriteContent("Data/One.nondet", "the same noise");
+	WriteContent("Data/Two.nondet", "the same noise");
+	StartRegistry();
+	const SAssetId64 one = IdOf("/Project/Data/One.nondet");
+	const SAssetId64 two = IdOf("/Project/Data/Two.nondet");
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(one), EEnsureResult::Ready);
+		ASSERT_EQ(service.EnsureNow(two), EEnsureResult::Ready);
+		ASSERT_EQ(service.GetLocations(one), service.GetLocations(two)) << "the premise";
+		EXPECT_FALSE(RebuildNow(service, one).bIdentical);
+		std::set<SAssetId64> changed;
+		service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+		EXPECT_EQ(changed, std::set<SAssetId64>({ one, two }));
+		EXPECT_EQ(service.Ensure(one, EBuildPriority::Visible), EEnsureResult::Ready);
+		EXPECT_EQ(service.Ensure(two, EBuildPriority::Visible), EEnsureResult::Ready);
+		EXPECT_EQ(service.GetLocations(two), service.GetLocations(one));
+		Services.clear();
+	}
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.Ensure(one, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(next.Ensure(two, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(next.GetLocations(two), next.GetLocations(one));
+	EXPECT_EQ(next.GetCounters().Builds, 0u);
+}
+
+// A rebuild that fails says why to who asked, and what is stored, served and recorded stays: the output is still the one of
+// its inputs. A rebuild of a step whose failure is recorded that builds now ends that failure.
+// Fails when: the failure is recorded, listed or served, or a recorded failure answers the rebuild.
+TEST_F(BuildServiceTest, ARebuildThatFailsChangesNothingAndOneThatBuildsEndsARecordedFailure)
+{
+	WriteContent("Data/F.flaky", "phi");
+	WriteContent("Data/G.flaky", "gamma");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 f = IdOf("/Project/Data/F.flaky");
+	const SAssetId64 g = IdOf("/Project/Data/G.flaky");
+	ASSERT_EQ(service.EnsureNow(f), EEnsureResult::Ready);
+	GFlakyFails.store(true);
+	ASSERT_EQ(service.EnsureNow(g), EEnsureResult::Failed);
+	const std::vector<uint8> log = ReadBytes(GetBuildStatePath(ProjectDir()));
+	const std::shared_ptr<const std::vector<SDiagnostic>> listed = service.GetBuildProblems();
+	const RebuildResult_D failed = RebuildNow(service, f);
+	GFlakyFails.store(false);
+	EXPECT_FALSE(failed.bIdentical);
+	ASSERT_EQ(failed.Problems.size(), 1u) << "without \"the Test.Flaky builder failed\", which says less";
+	EXPECT_EQ(failed.Problems[0].Subject, FString("/Project/Data/F.flaky"));
+	EXPECT_EQ(failed.Problems[0].Message, FString("Test.Flaky: asked to fail (GFlakyFails)"));
+	EXPECT_EQ(ReadBytes(GetBuildStatePath(ProjectDir())), log);
+	EXPECT_EQ(service.GetBuildProblems(), listed);
+	EXPECT_EQ(service.Ensure(f, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_TRUE(Failure(service, f).IsEmpty()) << Failure(service, f).CStr();
+	service.DrainChanged([] (SAssetId64) { ADD_FAILURE() << "nothing changed for the manager"; });
+
+	const RebuildResult_D built = RebuildNow(service, g);
+	EXPECT_TRUE(built.Problems.empty());
+	EXPECT_FALSE(built.bIdentical) << "there was no output to compare with";
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ g }));
+	EXPECT_EQ(service.Ensure(g, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(ReadChunk(LastChunks(), g, 0u), std::optional<std::vector<uint8>>(ToBytes("flaky:gamma")));
+
+	// The DDC alone has the output: the failure is not taken for the asset's own.
+	SServiceOptions inMemory;
+	inMemory.bState = false;
+	CBuildService& other = MakeService(inMemory);
+	GFlakyFails.store(true);
+	const RebuildResult_D second = RebuildNow(other, f);
+	GFlakyFails.store(false);
+	EXPECT_EQ(second.Problems.size(), 1u);
+	EXPECT_EQ(other.GetBuildProblems(), nullptr);
+	EXPECT_EQ(other.EnsureNow(f), EEnsureResult::Ready);
+	EXPECT_TRUE(Failure(other, f).IsEmpty()) << Failure(other, f).CStr();
+}
+
+// Decision 19. A file that the builder reads, saved while the rebuild runs, makes the output the next version of the asset and
+// no mismatch: it is stored without a BUILD002, and it is what a load gets.
+// Fails when: the bytes are compared whatever they were made of.
+TEST_F(BuildServiceTest, ARebuildOverAnInputSavedMeanwhileIsTheNextVersionAndNoMismatch)
+{
+	WriteContent("Data/R.report", "read /Project/Data/R.side\n");
+	WriteContent("Data/R.side", "one");
+	StartRegistry();
+	const SAssetId64 r = IdOf("/Project/Data/R.report");
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(r), EEnsureResult::Ready);
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	service.SetReadSourceHookForTest(&HoldUntilReleased);
+	const uint64 ticket = service.Rebuild(r);
+	EXPECT_NE(ticket, 0u);
+	EXPECT_TRUE(WaitUntilHeld()) << "it judged the stored output, and has not read the file yet";
+	WriteContent("Data/R.side", "two, saved meanwhile");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(ticket).bDone; }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	const RebuildResult_D result = service.GetRebuildResult(ticket);
+	EXPECT_FALSE(result.bIdentical);
+	EXPECT_TRUE(result.Problems.empty());
+	EXPECT_EQ(service.GetCounters().VerifyMismatches, 0u);
+	Rescan("/Project/Data/R.side");
+	EXPECT_EQ(service.EnsureNow(r), EEnsureResult::Ready);
+	EXPECT_EQ(
+		ReadChunk(LastChunks(), r, 0u),
+		std::optional<std::vector<uint8>>(ToBytes("report:read /Project/Data/R.side\ntwo, saved meanwhile")));
+}
+
+// Nothing starts for an id without a build, and after Quiesce; an open rebuild ends with Quiesce, which waits for no worker to
+// take it. An output that is kept in memory has nothing stored to compare with, and the result says that.
+// Fails when: Quiesce leaves the rebuild's request open (it waits for the busy workers), or the CRLF source's rebuild stores.
+TEST_F(BuildServiceTest, ARebuildThatCannotRunOrCompareSaysSo)
+{
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/C.counting.yml", "Value: 1\r\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	EXPECT_EQ(service.Rebuild(SAssetId64 { 0x1234u }), 0u);
+	EXPECT_FALSE(service.GetRebuildResult(0u).bDone);
+	EXPECT_FALSE(service.GetRebuildResult(77u).bDone);
+
+	const RebuildResult_D inMemory = RebuildNow(service, IdOf("/Project/Data/C.counting.yml"));
+	EXPECT_FALSE(inMemory.bIdentical);
+	ASSERT_EQ(inMemory.Problems.size(), 1u);
+	EXPECT_TRUE(inMemory.Problems[0].Message.Contains("nothing of it is stored to compare a rebuild with: VCS001"))
+		<< inMemory.Problems[0].Message.CStr();
+
+	test::CBusyWorkers busy(*Pool);
+	ASSERT_TRUE(busy.WaitUntilBusy());
+	const uint64 open = service.Rebuild(a);
+	ASSERT_NE(open, 0u);
+	service.Tick(EPumpScope::Frame);
+	EXPECT_TRUE(busy.IsStillBusyAfter([&] { service.Quiesce(); })) << "Quiesce waited for a worker to take the rebuild";
+	busy.LetGo();
+	const RebuildResult_D cancelled = service.GetRebuildResult(open);
+	EXPECT_TRUE(cancelled.bDone);
+	EXPECT_FALSE(cancelled.bIdentical);
+	ASSERT_EQ(cancelled.Problems.size(), 1u);
+	EXPECT_EQ(cancelled.Problems[0].Message, FString("cancelled"));
+	EXPECT_EQ(service.Rebuild(a), 0u);
+}
+
+// Decision 27. What a builder reported is listed with its asset, code, field and severity, the errors first, from the failure
+// to the next good build, in this service and in the next one, which builds nothing for it; a registry commit that changes
+// nothing of it hands out the same list, and an edit of the source ends it before anything is built.
+// Fails when: the failure is forgotten with the service, the edit leaves it listed, or a warning stands before the reason.
+TEST_F(BuildServiceTest, AFailedBuildIsListedWithWhatItsBuilderReportedForAsLongAsItFails)
+{
+	WriteContent(
+		"Data/Скеля.report",
+		"info MESH003 Bounds: large\nwarning MESH002 Uv: stretched\nerror MESH009 Scale.X: must not be 0\n"
+		"error: no code, no field\nfail\n");
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	const SAssetId64 rock = IdOf("/Project/Data/Скеля.report");
+	const FString expected(
+		"error  /Project/Data/Скеля.report []: no code, no field\n"
+		"error MESH009 /Project/Data/Скеля.report [Scale.X]: must not be 0\n"
+		"warning MESH002 /Project/Data/Скеля.report [Uv]: stretched\n"
+		"info MESH003 /Project/Data/Скеля.report [Bounds]: large\n");
+	{
+		CBuildService& service = MakeService();
+		EXPECT_EQ(service.GetBuildProblems(), nullptr);
+		ASSERT_EQ(service.EnsureNow(rock), EEnsureResult::Failed);
+		ASSERT_EQ(service.EnsureNow(IdOf("/Project/Data/A.counting")), EEnsureResult::Ready);
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+		EXPECT_EQ(DescribeProblems(problems), expected);
+		EXPECT_EQ(service.GetBuildProblems(), problems);
+		const RebuildResult_D rebuilt = RebuildNow(service, rock);
+		EXPECT_EQ(
+			DescribeProblems(rebuilt.Problems),
+			FString("error MESH009 /Project/Data/Скеля.report [Scale.X]: must not be 0\n"
+				"error  /Project/Data/Скеля.report []: no code, no field\n"
+				"warning MESH002 /Project/Data/Скеля.report [Uv]: stretched\n"
+				"info MESH003 /Project/Data/Скеля.report [Bounds]: large\n"));
+		WriteContent("Data/Other.counting", "a registry commit");
+		Rescan("/Project/Data/Other.counting");
+		EXPECT_EQ(service.GetBuildProblems(), problems) << "the same list, not an equal one";
+		Services.clear();
+	}
+	gReportTestBuilder.ResetBuildCount();
+	CBuildService& next = MakeService();
+	EXPECT_EQ(DescribeProblems(next.GetBuildProblems()), expected);
+	EXPECT_EQ(gReportTestBuilder.GetBuildCount(), 0u);
+
+	WriteContent("Data/Скеля.report", "error MESH001 Scale.X: reported, but it builds\n");
+	Rescan("/Project/Data/Скеля.report");
+	EXPECT_EQ(next.GetBuildProblems(), nullptr) << "another file";
+	ASSERT_EQ(next.EnsureNow(rock), EEnsureResult::Ready) << Failure(next, rock).CStr();
+	EXPECT_EQ(next.GetBuildProblems(), nullptr) << "it built";
+}
+
+// Decision 27. The folder's `Validation:` gives the severity, also one written after the failure, with no build and as the
+// registry read it (the list reads no file); none lowers IMP012.
+// Fails when: the builder's severity is listed as it is, the list reads the rule file, or IMP012 follows it.
+TEST_F(BuildServiceTest, TheSeverityOfABuildProblemIsTheOneItsFolderGives)
+{
+	WriteContent("Data/R.report", "error MESH001 Scale: must not be 0\nerror IMP012 : outside every mount\nfail\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(IdOf("/Project/Data/R.report")), EEnsureResult::Failed);
+	EXPECT_EQ(
+		DescribeProblems(service.GetBuildProblems()),
+		FString("error IMP012 /Project/Data/R.report []: outside every mount\n"
+			"error MESH001 /Project/Data/R.report [Scale]: must not be 0\n"));
+	gReportTestBuilder.ResetBuildCount();
+	const FString before = DescribeProblems(service.GetBuildProblems());
+	WriteContent("Data/Assets.yml", "FormatVersion: 1\nValidation: { MESH001: Warning, IMP012: Info }\n");
+	WriteContent("Elsewhere/O.counting", "a registry commit that has not seen the rules");
+	Rescan("/Project/Elsewhere");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), before);
+	Rescan("/Project/Data");
+	EXPECT_EQ(
+		DescribeProblems(service.GetBuildProblems()),
+		FString("error IMP012 /Project/Data/R.report []: outside every mount\n"
+			"warning MESH001 /Project/Data/R.report [Scale]: must not be 0\n"));
+	EXPECT_EQ(gReportTestBuilder.GetBuildCount(), 0u);
+}
+
+// Decision 27. A build that fails because an input failed is a problem of its own asset, which names the other by its path and
+// ends with it; a file the build read that appears ends the failure, and so does the asset that an absent one was.
+// Fails when: only recorded failures are listed (X's is not), or X outlives Y's failure.
+TEST_F(BuildServiceTest, ABuildProblemEndsWithTheInputThatCausedIt)
+{
+	constexpr FStringView lateGuid = "0123456789abcdef0123456789abcdef";
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/Y.upstream", FString::Format("upstream {}\n", lateGuid).View());
+	WriteContent("Data/R.report", "read /Project/Data/R.side\nerror: it needs R.side\nfail\n");
+	StartRegistry();
+	WriteContent(
+		"Data/X.upstream", FString::Format("upstream {}\n", GuidOf("/Project/Data/Y.upstream").ToString()).View());
+	Rescan("/Project/Data/X.upstream");
+	CBuildService& service = MakeService();
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/X.upstream")), EEnsureResult::Failed);
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/R.report")), EEnsureResult::Failed);
+	const FString read = "error  /Project/Data/R.report []: it needs R.side\n";
+	const FString upstream = FString::Format(
+		"error  /Project/Data/Y.upstream []: Test.Upstream: the upstream {} has no Header value\n", lateGuid);
+	const FString needing = "error BUILD001 /Project/Data/X.upstream []: its input '/Project/Data/Y.upstream' failed\n";
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), read + needing + upstream);
+
+	WriteContent("Data/Unrelated.counting", "a registry commit");
+	Rescan("/Project/Data/Unrelated.counting");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), read + needing + upstream);
+
+	WriteContent("Data/R.side", "there");
+	Rescan("/Project/Data");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), needing + upstream);
+
+	WriteContent("Data/Late.counting", "late");
+	WriteContent("Data/Late.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", lateGuid).View());
+	Rescan("/Project/Data");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), FString());
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/X.upstream")), EEnsureResult::Ready);
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/R.report")), EEnsureResult::Failed) << "it fails whatever it reads";
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), read);
+}
+
+// Decision 27. An asset that fails because an input of its input does is a problem for as long as that one is, and so is the
+// input between them, which nobody loaded: a registry commit that changes none of the three changes nothing.
+// Fails when: the step that the scheduler failed in turn is not known, so nothing says that its reader fails still.
+TEST_F(BuildServiceTest, AChainOfFailedInputsIsListedUntilItsEndIsMended)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView middleGuid = "22222222222222222222222222222222";
+	WriteContent("Data/Base.report", "error MESH001 Scale.X: must not be 0\nfail\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Middle.upstream", FString::Format("upstream {}\n", baseGuid).View());
+	WriteMeta("Data/Middle.upstream", middleGuid);
+	WriteContent("Data/Top.upstream", FString::Format("upstream {}\n", middleGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 top = IdOf("/Project/Data/Top.upstream");
+	EXPECT_EQ(service.EnsureNow(top), EEnsureResult::Failed);
+	const FString expected(
+		"error MESH001 /Project/Data/Base.report [Scale.X]: must not be 0\n"
+		"error BUILD001 /Project/Data/Middle.upstream []: its input '/Project/Data/Base.report' failed\n"
+		"error BUILD001 /Project/Data/Top.upstream []: its input '/Project/Data/Middle.upstream' failed\n");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), expected);
+	WriteContent("Data/Other.counting", "a registry commit");
+	Rescan("/Project/Data/Other.counting");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), expected);
+
+	WriteContent("Data/Base.report", "info: mended\n");
+	Rescan("/Project/Data/Base.report");
+	EXPECT_EQ(service.GetBuildProblems(), nullptr) << DescribeProblems(service.GetBuildProblems()).CStr();
+	EXPECT_EQ(service.EnsureNow(top), EEnsureResult::Ready) << Failure(service, top).CStr();
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
+// Decision 27. A problem stands at the asset that it is about: what an input reported, a field of that input, is no problem of
+// the asset that needs it, whether a load, an unsaved edit or a rebuild asked.
+// Fails when: the lines of all the inputs are given to the asset that was asked for.
+TEST_F(BuildServiceTest, WhatAnInputReportedIsAProblemOfThatInput)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView middleGuid = "22222222222222222222222222222222";
+	WriteContent("Data/Base.report", "error MESH001 Scale.X: must not be 0\nfail\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Middle.upstream", FString::Format("upstream {}\n", baseGuid).View());
+	WriteMeta("Data/Middle.upstream", middleGuid);
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	WriteContent("Data/U.upstream", FString::Format("upstream {}\n", middleGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SAssetId64 u = IdOf("/Project/Data/U.upstream");
+	const FString base = "error MESH001 /Project/Data/Base.report [Scale.X]: must not be 0\n";
+	const FString middle =
+		"error BUILD001 /Project/Data/Middle.upstream []: its input '/Project/Data/Base.report' failed\n";
+	const FString reader =
+		"error BUILD001 /Project/Data/U.upstream []: its input '/Project/Data/Middle.upstream' failed\n";
+	const FString editOnBase = "error BUILD001 /Project/Data/D.tdoc []: its input '/Project/Data/Base.report' failed\n";
+
+	RunEdit(service, d, FString::Format("Upstream: {}\n", baseGuid).View(), 1u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(DescribeProblems(service.GetTransientStatus(d).Problems), editOnBase + base);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), base + editOnBase);
+
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/Middle.upstream")), EEnsureResult::Failed);
+	EXPECT_EQ(service.EnsureNow(u), EEnsureResult::Failed);
+	EXPECT_EQ(DescribeProblems(RebuildNow(service, u).Problems), reader + middle + base);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), base + editOnBase + middle + reader);
+}
+
+// Decision 27. A failure over what another asset gave stands while that output is the same, however often that asset is built,
+// and ends when a rebuild gives another one; the list says so without a registry commit or a build of the failed asset.
+// Fails when: only the failures' own changes make the list anew.
+TEST_F(BuildServiceTest, TheProblemOfAReaderFollowsTheOutputThatItRead)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView noiseGuid = "22222222222222222222222222222222";
+	WriteContent("Data/Base.report", "# one\ninfo: the output\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Noise.nondet", "noise");
+	WriteMeta("Data/Noise.nondet", noiseGuid);
+	WriteContent("Data/A.report", FString::Format("upstream {}\nerror: the base is bad\nfail\n", baseGuid).View());
+	WriteContent("Data/B.report", FString::Format("upstream {}\nerror: the noise is bad\nfail\n", noiseGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 base = IdOf("/Project/Data/Base.report");
+	const SAssetId64 noise = IdOf("/Project/Data/Noise.nondet");
+	const SAssetId64 b = IdOf("/Project/Data/B.report");
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/A.report")), EEnsureResult::Failed);
+	EXPECT_EQ(service.EnsureNow(b), EEnsureResult::Failed);
+	ASSERT_EQ(service.EnsureNow(noise), EEnsureResult::Ready) << Failure(service, noise).CStr();
+	const FString ofA = "error  /Project/Data/A.report []: the base is bad\n";
+	const FString ofB = "error  /Project/Data/B.report []: the noise is bad\n";
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA + ofB);
+
+	WriteContent("Data/Base.report", "# two\ninfo: the output\n");
+	Rescan("/Project/Data/Base.report");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofB) << "the base may give another output now";
+	ASSERT_EQ(service.EnsureNow(base), EEnsureResult::Ready) << Failure(service, base).CStr();
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA + ofB) << "it gives the same";
+
+	EXPECT_FALSE(RebuildNow(service, noise).bIdentical);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA);
+	EXPECT_EQ(service.EnsureNow(b), EEnsureResult::Failed) << "it fails whatever it reads";
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA + ofB);
+}
+
+// Decision 27. An unsaved edit that does not build is a problem beside the good stored output, which goes on serving: its
+// status says so, the log says it once for each other text, and the next edit that builds ends it.
+// Fails when: GetTransientStatus answers for the stored output (as GetFailure does), or each edit logs the same failure.
+TEST_F(BuildServiceTest, AFailedUnsavedEditIsAProblemUntilTheNextOneBuilds)
+{
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::None);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 0u);
+
+	test::CLogCapture capture;
+	const auto countWarnings = [&capture]
+	{
+		const std::vector<test::CLogCapture::SEntry>& entries = capture.GetEntries();
+		return std::count_if(entries.begin(), entries.end(), [] (const test::CLogCapture::SEntry& Entry)
+		{
+			return Entry.Level == log::ELevel::Warning
+				&& Entry.Line.Contains("transient build of /Project/Data/D.tdoc");
+		});
+	};
+	const auto edit = [&] (FStringView Yaml, uint64 Revision)
+	{
+		reflect::CDataTree tree;
+		EXPECT_TRUE(reflect::ParseYaml(Yaml, tree));
+		service.RunTransient(d, DocumentSnapshot_D::FromTree(tree), Revision);
+		EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Building);
+		EXPECT_EQ(service.GetTransientStatus(d).Revision, Revision);
+		EXPECT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+		return service.GetTransientStatus(d);
+	};
+	constexpr FStringView missing = "0123456789abcdef0123456789abcdef";
+	const FString why = FString::Format("Test.Document: the upstream {} has no Header value", missing);
+	const TransientStatus_D failed = edit(FString::Format("Upstream: {}\n", missing), 1u);
+	EXPECT_EQ(failed.State, TransientState_E::Failed);
+	EXPECT_EQ(failed.Revision, 1u);
+	ASSERT_EQ(failed.Problems.size(), 1u);
+	EXPECT_EQ(failed.Problems[0].Message, why);
+	EXPECT_EQ(failed.Problems[0].Subject, FString("/Project/Data/D.tdoc"));
+	const FString listed = FString::Format("error  /Project/Data/D.tdoc []: {}\n", why);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), listed);
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(ReadChunk(LastChunks(), d, 0u), std::optional<std::vector<uint8>>(ToBytes("document:Value: 0\n")));
+	const auto warnings = countWarnings();
+	EXPECT_GT(warnings, 0);
+
+	// The same failure of the next edit is not logged again; another one is.
+	EXPECT_EQ(edit(FString::Format("Upstream: {}\nValue: 2\n", missing), 2u).State, TransientState_E::Failed);
+	EXPECT_EQ(countWarnings(), warnings);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), listed);
+	constexpr FStringView other = "fedcba9876543210fedcba9876543210";
+	EXPECT_EQ(edit(FString::Format("Upstream: {}\n", other), 3u).State, TransientState_E::Failed);
+	EXPECT_GT(countWarnings(), warnings);
+
+	EXPECT_EQ(edit("Value: 4\n", 4u).State, TransientState_E::Published);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+
+	// A save of the document ends what the edits before it said.
+	EXPECT_EQ(edit(FString::Format("Upstream: {}\n", missing), 5u).State, TransientState_E::Failed);
+	EXPECT_NE(service.GetBuildProblems(), nullptr);
+	WriteContent("Data/D.tdoc", "Value: 5, saved\n");
+	Rescan("/Project/Data/D.tdoc");
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::None);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 0u);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+
+	// ... and an edit after it that fails as they did is a problem again.
+	EXPECT_EQ(edit(FString::Format("Upstream: {}\n", missing), 6u).State, TransientState_E::Failed);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), listed);
+}
+
+// Decision 27: "until the next good build". Nobody edits a document again because another file was mended, so the service
+// builds the failed edit once more itself: after a registry commit and after a Retry, of a chain too, and once for each.
+// Fails when: only the next edit builds, or a failure that is found again asks for the next build.
+TEST_F(BuildServiceTest, AFailedUnsavedEditBuildsAgainWhenWhatItFailedOnMayBeMended)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView middleGuid = "22222222222222222222222222222222";
+	constexpr FStringView flakyGuid = "33333333333333333333333333333333";
+	WriteContent("Data/Base.report", "error MESH001 Scale: must not be 0\nfail\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Middle.upstream", FString::Format("upstream {}\n", baseGuid).View());
+	WriteMeta("Data/Middle.upstream", middleGuid);
+	WriteContent("Data/F.flaky", "phi");
+	WriteMeta("Data/F.flaky", flakyGuid);
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+
+	const FString onMiddle = FString::Format("Upstream: {}\n", middleGuid);
+	RunEdit(service, d, onMiddle, 1u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Failed);
+	EXPECT_TRUE(DescribeProblems(service.GetBuildProblems()).Contains("/Project/Data/D.tdoc"));
+
+	// A commit that mends nothing: it fails again, once.
+	service.ResetCounters();
+	WriteContent("Data/Other.counting", "a registry commit");
+	Rescan("/Project/Data/Other.counting");
+	EXPECT_TRUE(PumpUntilIdle(service)) << "a failure asks for no other build";
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Failed);
+	EXPECT_EQ(service.GetCounters().Failed, 1u);
+
+	WriteContent("Data/Base.report", "warning MESH002 Scale: small\n");
+	Rescan("/Project/Data/Base.report");
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Published);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 1u);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr) << DescribeProblems(service.GetBuildProblems()).CStr();
+	const std::optional<std::vector<uint8>> unsaved = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(unsaved.has_value());
+	EXPECT_TRUE(Contains(*unsaved, onMiddle.View()));
+
+	GFlakyFails.store(true);
+	RunEdit(service, d, FString::Format("Upstream: {}\n", flakyGuid).View(), 2u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	GFlakyFails.store(false);
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Failed);
+	service.Retry(IdOf("/Project/Data/F.flaky"));
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Published);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 2u);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr) << DescribeProblems(service.GetBuildProblems()).CStr();
+}
+
+// ... and an edit that is saved as it failed is the stored build's problem from then on, though nothing loads the document.
+// Fails when: the save ends the edit's problem and nothing builds the file.
+TEST_F(BuildServiceTest, AFailedEditThatIsSavedStaysAProblem)
+{
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	constexpr FStringView broken = "Upstream: 0123456789abcdef0123456789abcdef\n";
+	RunEdit(service, d, broken, 1u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	const FString listed = DescribeProblems(service.GetBuildProblems());
+	EXPECT_FALSE(listed.IsEmpty());
+	WriteContent("Data/D.tdoc", broken);
+	Rescan("/Project/Data/D.tdoc");
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::None);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), listed);
+	WriteContent("Data/D.tdoc", "Value: 1\n");
+	Rescan("/Project/Data/D.tdoc");
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
+// A save that the registry commits while an edit builds: the edit builds again over the file of now, and its status is that
+// build's.
+// Fails when: the status is judged by the file as it was when the edit was given.
+TEST_F(BuildServiceTest, TheStatusOfAnEditIsThatOfItsBuildOverTheFileOfNow)
+{
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	service.SetReadSourceHookForTest(&HoldUntilReleased);
+	RunEdit(service, d, "Value: 2\n", 1u);
+	EXPECT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 30.0));
+	WriteContent("Data/D.tdoc", "Value: 1\n");
+	Rescan("/Project/Data/D.tdoc");
+	GReleaseHeld.store(true, std::memory_order_release);
+	EXPECT_TRUE(PumpUntilIdle(service));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Published);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 1u);
+	EXPECT_EQ(ReadChunk(LastChunks(), d, 0u), std::optional<std::vector<uint8>>(ToBytes("document:Value: 2\n")));
+}
+#endif
 
 // ---------------- Exit ----------------
 

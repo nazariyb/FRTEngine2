@@ -1205,6 +1205,38 @@ TEST_F(CookModelTest, ACookedModelsHardDependenciesAreItsDevClosureAndItsHeaders
 	EXPECT_EQ(fromC, std::vector<SAssetId64> { IdOfGuid(DocumentGuid) }) << "C's own Remap edge, as in dev";
 }
 
+// The same with a chain of renames in the model's meta (what was A is B now, and what was B is C): the package pins both.
+// Fails when: the cook follows a use to the material that has the id of its label.
+TEST_F(CookModelTest, ACookedModelPinsTheMaterialsWhoseLabelsHaveTakenEachOthersIds)
+{
+	SGltfDesc desc = MakeClosureDesc();
+	desc.Materials[0].Name = "B";
+	desc.Materials[1].Name = "D";
+	WriteGltf(ClosureRelative, desc);
+	WriteMeta(
+		ClosureRelative, ModelGuid,
+		"SubAssets:\n  Renamed:\n    \"material:B\": \"material:A\"\n    \"material:C\": \"material:B\"\n");
+	StartRegistry();
+	const SAssetId64 model = IdOf(ClosurePath);
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+	const SGuid guid = *SGuid::Parse(ModelGuid);
+	const auto idOf = [&guid] (FStringView Label) { return MakeAssetId64(SAssetId { guid, MakeSubId(Label) }); };
+	const std::vector<SAssetId64> closure = ClosureOf(registry, model);
+	EXPECT_EQ(
+		closure,
+		SortedIds({ idOf(FlatMeshLabel), idOf("material:A"), idOf("material:B"), idOf(DefaultMaterialLabel) }));
+	const std::vector<std::vector<uint8>> chunks =
+		ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
+	ASSERT_EQ(chunks.size(), 1u);
+	SCookedModel header;
+	FString error;
+	ASSERT_TRUE(ReadCookedModel(chunks[0], header, error)) << error.CStr();
+	EXPECT_EQ(SortedIds(ResolveImports(registry, ModelGuid, header.Imports)), closure);
+}
+
 // The package's side of ModelClosure's manager case: over the mounted cooked registry (the test types at the indices of
 // frt.Model, frt.Mesh and frt.Material; the model's text written from its cooked import table), a request of the model alone
 // loads its mesh and materials first - at its Finalize every import names a Ready slot the model then holds (strict

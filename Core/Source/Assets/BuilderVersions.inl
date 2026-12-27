@@ -121,12 +121,15 @@ FRT_BUILDER(
 // as its recorded Schema input. The legacy conversion and its v1 line reader left the list with the builder's legacy
 // input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built. A model's
 // `material:` sub-assets are built from the model's intermediate (M9a piece B9, decisions 17 and 48): its codec joins the
-// list (the cooked mesh formats, MeshTypes.*, do not: an edit of a runtime reader moves the Mesh and Model rows only).
+// list (the cooked mesh formats, MeshTypes.*, do not: an edit of a runtime reader moves the Mesh and Model rows only). The
+// reading of a base is MaterialBase's, a pure function that the inspector shares. The ids of the model's own sub-assets come
+// from the build service by their current labels, each a key input.
 FRT_BUILDER(
 	"Material",
-	"a20c7e1a71b94cc39cde72836c3c18fc",
-	"b52a07ff0ebb180b",
+	"e130069249c949bb929c91290b85bab8",
+	"b8c4d816f2b1d3ca",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
+	"Core/Source/Assets/Pipeline/Builders/MaterialBase.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
 	"Core/Source/Reflect/CookedTreeReader.cpp;"
@@ -271,12 +274,13 @@ FRT_BUILDER(
 // Assimp's order or its SubAssets.Remap target (checked to be a frt.Material by the asset type the registry holds for it,
 // which the Remap input records; the target is never built for it) - and the payload indexing it, a Header only. The sources
 // are the builder, the cooked model format, the intermediate's codec, the cooked container layouts (CookedLayout's writer and
-// CookedContainer's little-endian codec and type ids, which the format writes through) and the asset ids (MakeSubId of each
-// label, written into the import table).
+// CookedContainer's little-endian codec and type ids, which the format writes through) and the asset ids. The id of each label
+// in the import table comes from the build service, a key input: MakeSubId of the label, or of the older one that a renamed
+// sub-asset keeps the id of.
 FRT_BUILDER(
 	"Model",
-	"902000af50b24a1db60d9bfd4a0c2865",
-	"f7dc97e9494bda1d",
+	"41cee25007e6435ba32daf900bbac2a8",
+	"5a442054b1d4a826",
 	"Core/Source/Assets/Pipeline/Builders/ModelBuilder.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"

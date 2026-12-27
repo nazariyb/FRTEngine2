@@ -20,15 +20,17 @@
  * Build, on a worker, for a `Model.Gltf` record's main asset:
  * 1. the intermediate: GetIntermediate("Intermediate") (NotReady returns NeedInputs), read with ReadModelIntermediate - its
  *    materials' labels, in Assimp index order (the appended default last);
- * 2. the import table (decision 21): import 0 the mesh `{zero GUID, SubId("mesh:#flat")}` (a zero GUID names this asset,
- *    §4.5), then one per Assimp material: `{zero GUID, SubId(label)}`, or the target the record's `SubAssets.Remap` names for
- *    that label (GetSubAssetRemap, a recorded key input: the one place Remap is applied, decision 16). A Remap target must be
- *    a frt.Material: GetSubAssetRemap answers its asset type from the registry (recorded with the target), and one of another
- *    type is BUILD001 at `SubAssets.Remap.<label>`; a target no record has is kept as written (the usual reference problem,
- *    which loads and the cook report). The target is never built for this: its content, its build's success (a document
- *    whose own build fails, one built in memory only) and its `base:` are its own, so an edit of it rebuilds no model and no
- *    model step waits on it or can close a cycle through it. The builder asks only for the labels the intermediate has, so a
- *    Remap key naming a vanished label changes nothing (the importer's Analyze warns about it);
+ * 2. the import table (decision 21): import 0 the mesh `{zero GUID, the id of "mesh:#flat"}` (a zero GUID names this asset,
+ *    §4.5), then one per Assimp material: `{zero GUID, the id of its label}` - the id the registry gives the record's entry
+ *    of that label, which a renamed one keeps from an older label (IBuildContext::GetSubAssetId, a recorded key input per
+ *    label) - or the target the record's `SubAssets.Remap` names for that label (GetSubAssetRemap, a recorded key input:
+ *    the one place Remap is applied, decision 16). A Remap target must be a frt.Material: GetSubAssetRemap answers its
+ *    asset type from the registry (recorded with the target), and one of another type is BUILD001 at
+ *    `SubAssets.Remap.<label>`; a target no record has is kept as written (the usual reference problem, which loads and the
+ *    cook report). The target is never built for this: its content, its build's success (a document whose own build fails,
+ *    one built in memory only) and its `base:` are its own, so an edit of it rebuilds no model and no model step waits on it
+ *    or can close a cycle through it. The builder asks only for the labels the intermediate has, so a Remap key naming a
+ *    vanished label changes nothing (the importer's Analyze warns about it);
  * 3. the Header (WriteCookedModel): the container with that import table and the payload indexing it - MeshImport 0, the
  *    materials' imports in index order, NodeCount 0 (no node table under `Hierarchy: Flatten`).
  * Each import is also an AddReference (Hard). Settings: none keyed (they are the Translate step's).
@@ -61,6 +63,14 @@ FStringView DescribeAssetType (EAssetTypeIndex Type) noexcept
 		case EAssetTypeIndex::DataTable: return "frt.DataTable";
 		default: return "a game module's asset type";
 	}
+}
+
+// The import of the record's own sub-asset with this label. One the registry has no entry of (its type excluded by a rule)
+// is imported by its label's id: nothing answers it, as a reference that leads nowhere.
+SCookedImport ImportOwn (IBuildContext& Context, FStringView Label)
+{
+	const uint64 subId = Context.GetSubAssetId(Label);
+	return SCookedImport { SGuid {}, subId != 0u ? subId : MakeSubId(Label) };
 }
 
 void Report (IBuildContext& Context, uint32 Code, FString Message, FStringView FieldPath = {})
@@ -141,12 +151,12 @@ public:
 
 		// 2. The import table: the mesh, then each material or its Remap target.
 		SCookedModel model;
-		model.Imports.push_back(SCookedImport { SGuid {}, MakeSubId(MeshLabel) });
+		model.Imports.push_back(ImportOwn(Context, MeshLabel));
 		model.MeshImport = 0u;
 		bool bFailed = false;
 		for (const SModelMaterial& material : intermediate.Materials)
 		{
-			SCookedImport import { SGuid {}, MakeSubId(material.Label.View()) };
+			SCookedImport import;
 			SAssetId target;
 			EAssetTypeIndex targetType = EAssetTypeIndex::Invalid;
 			if (Context.GetSubAssetRemap(material.Label.View(), target, targetType))
@@ -168,6 +178,10 @@ public:
 				// build, validation or load reports it - a load keeps a null handle for the material, and the model draws the
 				// default material in its place (ModelType.cpp's Finalize).
 				import = SCookedImport { target.Guid, target.SubId };
+			}
+			else
+			{
+				import = ImportOwn(Context, material.Label.View());
 			}
 			model.MaterialImports.push_back(static_cast<uint32>(model.Imports.size()));
 			model.Imports.push_back(import);

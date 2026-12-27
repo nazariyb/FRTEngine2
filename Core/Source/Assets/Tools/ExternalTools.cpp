@@ -185,16 +185,12 @@ struct CExternalTools::SImpl
 		}
 	}
 
-	// Whether Identity, which a process of Tool reported, may become the status's (Mutex held): the seam's always (S0's
-	// seam); the code list's tool's only when it names the executable the status located - a request of an executable a
-	// Reconfigure replaced while it ran says nothing of the new one (decision 38).
-	[[nodiscard]] bool IsCurrentIdentity (
-		FStringView Name,
-		const IExternalTool* Tool,
-		const SToolState& State,
-		const SToolIdentity& Identity) const
+	// Whether Identity, which a process of the tool reported, may become the status's (Mutex held): only when it names the
+	// executable the status located - a request of an executable a Reconfigure replaced while it ran says nothing of the new
+	// one (decision 38).
+	[[nodiscard]] static bool IsCurrentIdentity (const SToolState& State, const SToolIdentity& Identity)
 	{
-		return FindTestTool(Name) == Tool || Identity.Exe == State.Status.Exe;
+		return Identity.Exe == State.Status.Exe;
 	}
 
 	// After Tool answered Result (Mutex held): another identity than the status's updates it; a Run that did not succeed
@@ -211,7 +207,7 @@ struct CExternalTools::SImpl
 			Publish(*state, Locate(*state));
 		}
 		else if (!Identity.Version.IsEmpty() && state->Status.bAvailable && state->Status.Identity != Identity
-			&& IsCurrentIdentity(Name, Tool, *state, Identity))
+			&& IsCurrentIdentity(*state, Identity))
 		{
 			SToolStatus next = state->Status;
 			next.Identity = Identity;
@@ -324,7 +320,7 @@ std::optional<SToolIdentity> CExternalTools::EnsureIdentity (FStringView Name)
 	{
 		return bStarted ? std::optional<SToolIdentity>(std::move(identity)) : std::nullopt;   // the seam changed meanwhile
 	}
-	if (bStarted && !Impl->IsCurrentIdentity(Name, tool, *state, identity))
+	if (bStarted && !Impl->IsCurrentIdentity(*state, identity))
 	{
 		return identity;   // a process of an executable a Reconfigure replaced meanwhile: true, but not the status's
 	}

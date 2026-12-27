@@ -1212,6 +1212,26 @@ TEST(RulesEngine, TypesAndValidationFollowTheChain)
 	EXPECT_FALSE(explanation.bTypeIncluded);
 }
 
+// An input outside every mount (IMP012) stays an error whatever a rule file says of it, while the same line lowers another
+// code.
+TEST(RulesEngine, NoRuleFileChangesTheSeverityOfAnInputOutsideEveryMount)
+{
+	SEngineFixture fixture("InputOutsideMounts");
+	fixture.Tree.WriteEngineRules("FormatVersion: 1\nValidation: { IMP012: Warning }\n");
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\nValidation: { IMP010: Info, IMP012: Info }\n");
+	CRulesEngine& engine = fixture.Start();
+	const auto project = fixture.Open("/Project");
+	SDiagnostic diagnostic;
+	diagnostic.Severity = ESeverity::Error;
+	diagnostic.Code = Imp010;
+	engine.ApplyValidation(*project, diagnostic);
+	EXPECT_EQ(diagnostic.Severity, ESeverity::Info) << "the rule file is read";
+	diagnostic.Severity = ESeverity::Error;
+	diagnostic.Code = Imp012;
+	engine.ApplyValidation(*project, diagnostic);
+	EXPECT_EQ(diagnostic.Severity, ESeverity::Error);
+}
+
 TEST(RulesEngine, TypesListsMatchReflectedTypesByNameWithTheirDerivedTypes)
 {
 	// The rule files are read before the types register (a game module loaded later, M5): a name that matched nothing
@@ -2105,6 +2125,57 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 		engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::InvalidTypeId, &withSubAssets })
 			.Settings.AnalyzeHash,
 		renamed);
+}
+
+// The meta's RebuildNonce enters the Analyze hash of a file whose meta holds one, and of no other: every other hash is what
+// the values of the settings alone give, as it was before there was a nonce, so no record of a project is analyzed again.
+TEST(RulesEngine, ANonceEntersTheAnalyzeHashOnlyWhereAMetaHoldsOne)
+{
+	SEngineFixture fixture("Nonce");
+	fixture.Tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"**/*.png\", For: Texture, Settings: { MaxSize: 512 } }\n");
+	CRulesEngine& engine = fixture.Start();
+	const auto project = fixture.Open("/Project");
+	const auto hashOf = [&] (const SAssetMeta* Meta)
+	{
+		return engine
+			.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::core_types::Get().Texture, Meta })
+			.Settings;
+	};
+	const auto hashValues = [] (const SResolvedSettings& Settings)
+	{
+		FString text;
+		for (const SSettingValue& value : Settings.Values)
+		{
+			const SSettingsField& field = Settings.Table->Fields[value.Field];
+			if (field.bAnalyzeRelevant)
+			{
+				text += field.Name;
+				text += '\0';
+				text += value.Text;
+				text += '\0';
+			}
+		}
+		return hash::Xxh3_64(text.View());
+	};
+	SAssetMeta meta;
+	meta.Guid = SGuid::Parse("a1b2c3d4e5f647a8b9c0d1e2f3a4b5c6").value_or(SGuid {});
+	meta.Labels = { "Hero" };
+	const SResolvedSettings without = hashOf(nullptr);
+	ASSERT_NE(without.Table, nullptr);
+	EXPECT_EQ(without.AnalyzeHash, hashValues(without));
+	EXPECT_EQ(hashOf(&meta).AnalyzeHash, without.AnalyzeHash) << "a meta that changes no setting changes no hash";
+
+	const SGuid first = SGuid::Parse("1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b").value_or(SGuid {});
+	meta.RebuildNonce = first;
+	const uint64 withFirst = hashOf(&meta).AnalyzeHash;
+	EXPECT_NE(withFirst, without.AnalyzeHash);
+	meta.RebuildNonce = SGuid::Parse("2c7e0a9b33d24f1e9a6b0c1d2e3f4a5b").value_or(SGuid {});
+	EXPECT_NE(hashOf(&meta).AnalyzeHash, withFirst) << "another nonce is another hash";
+	meta.RebuildNonce = first;
+	EXPECT_EQ(hashOf(&meta).AnalyzeHash, withFirst);
+	meta.RebuildNonce.reset();
+	EXPECT_EQ(hashOf(&meta).AnalyzeHash, without.AnalyzeHash) << "taken out again, the hash is the old one";
 }
 
 // The Safety switches (§4.8) come from a mount's own Config/Assets.yml, defaults for what it does not say, nothing from

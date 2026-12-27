@@ -472,7 +472,8 @@ public:
 	[[nodiscard]] bool IsPathLookupCooked () const;
 	// Whether a record or sub-asset of this type is registered (Types.Include / Types.Exclude along the chain).
 	[[nodiscard]] bool IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type) const;
-	// Applies the chain's `Validation:` override for Diagnostic.Code (the deepest file that lists it wins).
+	// Applies the chain's `Validation:` override for Diagnostic.Code (the deepest file that lists it wins). None applies to
+	// IMP012, an input outside every mount: a build that reads it is right on this machine alone, whatever a project accepts.
 	void ApplyValidation (const SScanScope& Scope, SDiagnostic& Diagnostic) const;
 	/**
 	 * What the two filters above make of Analyze's results under Scope: XXH3 of the engine's types the chain leaves

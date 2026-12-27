@@ -47,7 +47,9 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * decision 55), the declared facet's part of the target only (§7.13), the builder's WriteKeySettings, the source's
  * content hash and size, the sub-asset label, and for documents (data assets and tables) the record's id64 - an import of
  * the asset itself is cooked as one - and the cook SchemaHash, DefaultsHash and LayoutHash of the record's type (and a
- * table's row type), with the former names and RuntimeIndex fields a build reads it by and those hashes leave out.
+ * table's row type), with the former names and RuntimeIndex fields a build reads it by and those hashes leave out. Where the
+ * file's meta holds a `RebuildNonce`, every step of the file has it among its Discriminators, so a new nonce builds them once
+ * more, and without one the output of before is found again; a key of a file without one says nothing of nonces.
  *
  * Ensure, on the main thread:
  *   1. a BuildState entry whose StaticKey still matches - recomputed from the registry's file hash, or from the entry's
@@ -85,9 +87,12 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
  * GetSubAssetRenames answers from the record's meta as Analyze reads it (one that cannot be read just now: as the registry
  * read it) and records a "MetaSection" input: the entries of `SubAssets.Renamed` alone, so no other edit of the meta
- * rebuilds the step. A Translate step of a text source with CRLF line
- * endings (VCS001: `DataTable.Csv`'s) builds in memory and hands its values on in its summary, and the steps it feeds build in
- * memory from them, so such a file still loads.
+ * rebuilds the step. GetSubAssetId answers from the registry - the id of the record's sub-asset of that label, the older
+ * label's when it was renamed - and records a "SubAsset" input: the label, and that id. GetUpstream of an id that no record
+ * has goes where the registry's alias index leads (a renamed sub-asset's label of now, a GUID another asset absorbed), as a
+ * load does, and records an "Asset" input: that id, and the asset that answered to it or none. A Translate step of a text
+ * source with CRLF line endings (VCS001: `DataTable.Csv`'s) builds in memory and hands its values on in its summary, and the
+ * steps it feeds build in memory from them, so such a file still loads.
  *
  * External tools (M9c decisions 16-18, 22-24, 29; §7.12). A Translate step whose importer names an external tool
  * (GetExternalTool: Model.Blender's Blender) runs it through IBuildContext::RunTool, on its worker: the request goes to
@@ -140,7 +145,7 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * the one the entry recorded it at (SBuildStateEntry::FileStamps), as the source is by its stamp.
  *
  * Failures (decision 54). A failed step writes nothing to the DDC; its BuildState entry records the StaticKey it failed
- * under, the inputs its builder read (an upstream no record has as an "Asset" input that holds while it is absent) and
+ * under, the inputs its builder read (an upstream no record has as an "Asset" input that holds while nothing answers) and
  * the last good Key and locations, which stay published (Ensure: Ready, GetFailure: why); with no last good output Ensure
  * answers Failed. Only a builder's failure is recorded: a step that failed because its input failed or in a cycle, a DDC
  * write or read-back failure and an in-memory step's failure are tried again at the next Ensure that plans anew. A step
@@ -158,7 +163,8 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * alone does not) is not served: Ensure answers Building while a transient build of it runs or waits (the dirty-documents hook's,
  * decision 25), else the stored output replaces it. A failed unsaved build says why: its own lines, the scheduler's (an
  * input that failed) and each failed input's own failure, every line logged as its warning; GetFailure answers them for an
- * id no Ensure has asked for, until a later build of the edit publishes.
+ * id no Ensure has asked for, until a later build of the edit publishes. It is built again once the registry, a builder, a
+ * tool or another asset's build changed, which may mend it; and when its file changes, the file's own build is asked for.
  * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, an unsaved
  * build dropped for the output of its changed file or schema, and (decision 55) every Ready or failed asset whose step's
  * module builder is registered again under another CodeStamp or version since - its module was rebuilt and reloaded - which
@@ -166,7 +172,8 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * other failed step of that record (it may have failed on the Translate step the Retry builds again), which the next Ensure
  * plans anew too - not retried itself: a failure of its own that is still current answers it again (one still building
  * when the Retry comes is not listed: it is not settled on a failure of a Translate run planned before the Retry, and the
- * load that waits on it plans anew). A stored output replacing another (a source, settings or
+ * load that waits on it plans anew); and in dev builds the assets that a Rebuild gave other bytes or whose failure it ended,
+ * and those whose failure ReconfigureTool asks about again. A stored output replacing another (a source, settings or
  * input change, which the manager hears from the catalog and loads itself) and the in-memory output of a VCS001 source or
  * Transient builder (the answer to the manager's own load) are not listed.
  * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),
@@ -179,6 +186,22 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * decision 12) needs that step's own check too, whose importer translates twice, once per record and service, and whose
  * BUILD002 fails the checks of every step that needs it. A difference is BUILD002: logged as an error line naming the step,
  * counted, and for a check the step's result.
+ *
+ * What an editor asks for (dev builds; M11 decisions 19, 27, 28; BuildServiceEditor.cpp).
+ * - Rebuild builds an asset once more over the inputs of now, its record's Translate step first where it has one, and
+ *   compares every value with the stored one as -Ddc:Verify does. The same bytes: nothing is written, and the entry stays.
+ *   Other bytes: BUILD002, and they take the stored ones' place, for every asset that read them. A rebuild that fails leaves
+ *   the stored output and its entry as they were; one that builds ends a recorded failure. A crashed step stays refused: its
+ *   Retry is what allows it again.
+ * - GetBuildProblems lists what fails now: the builders' failures that BuildState holds, the crashed steps, the failures that
+ *   nothing records (an input that failed, a tool that is not there, a DDC write; of this run only), and the unsaved edits'.
+ *   A problem stands at the asset that it is about: one that fails on an input says which, and the input says why.
+ *   It runs on what the main thread knows, without a build and without I/O. A failure goes when the source, an input or an
+ *   output it was built from changes, not only when the asset is built again. What the main thread cannot tell counts as
+ *   unchanged; whether other settings have mended a failure only a build can tell, so listing one after its settings changed
+ *   asks for that build, once and behind all others. An asset whose importer is not available has the registry's IMP010 and
+ *   no second line here.
+ * - ReconfigureTool gives the external tools new settings while builds wait for one of them.
  *
  * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels the
  * requests whose step no worker has started, whether it is queued, waits for inputs or waits in the pool, lets the requested
@@ -245,7 +268,7 @@ struct SBuildServiceCounters
 	uint64 TransientBuilds = 0u;
 	uint64 Failed = 0u;   // steps that failed (a crashed step's refusal included)
 	uint64 CrashedRefusals = 0u;
-	uint64 VerifyChecks = 0u;       // DDC hits rebuilt by -Ddc:Verify
+	uint64 VerifyChecks = 0u;       // DDC hits rebuilt by -Ddc:Verify, and the steps of a Rebuild that compared
 	uint64 VerifyMismatches = 0u;   // ... that differed (BUILD002)
 	uint64 DeterminismChecks = 0u;
 	uint64 DeterminismMismatches = 0u;   // BUILD002
@@ -271,13 +294,14 @@ struct SBuildStepProblem
 
 
 #if FRT_WITH_DEV_TOOLS
-// What a Rebuild found (CBuildService::GetRebuildResult).
+// What a Rebuild found (CBuildService::GetRebuildResult). Neither identical nor a problem: there was nothing to compare
+// with - the asset had failed before, or its inputs changed since it was built - and the new output is stored.
 struct RebuildResult_D
 {
-	bool bDone = false;        // false: it runs still, or the ticket is not known
-	bool bIdentical = false;   // the new bytes are the stored ones
-	uint32 Milliseconds = 0u;
-	std::vector<SDiagnostic> Problems;   // BUILD002 for bytes that differ, and what made the build fail
+	bool bDone = false;                  // false: it runs still, or the ticket is not known
+	bool bIdentical = false;             // the new bytes are the stored ones, of every step it built
+	uint32 Milliseconds = 0u;            // in the builders (the importer's Translate included), without the waits
+	std::vector<SDiagnostic> Problems;   // BUILD002 for bytes that differ, or what made the build fail; the errors first
 };
 
 
@@ -295,7 +319,7 @@ struct TransientStatus_D
 {
 	TransientState_E State = TransientState_E::None;
 	uint64 Revision = 0u;                // the newest one given to RunTransient, which State is about
-	std::vector<SDiagnostic> Problems;   // Failed: why
+	std::vector<SDiagnostic> Problems;   // Failed: why, the errors first; what an input of it says has that input as subject
 };
 #endif
 
@@ -415,24 +439,28 @@ public:
 	// ---- What the editor asks for (dev only). Owner thread ----
 
 	/**
-	 * Builds Id's outputs once more over the inputs they were built from, on a worker, and compares the bytes with the stored
-	 * ones as -Ddc:Verify=100 does; other bytes are BUILD002, and they take the stored ones' place. The ticket; 0: nothing was
-	 * started (Id has no build, or the service has quiesced).
+	 * Builds Id's outputs once more on a worker, after its record's Translate step where it has one, and compares the bytes
+	 * with the stored ones as -Ddc:Verify=100 does; other bytes are BUILD002, and they take the stored ones' place. The record's
+	 * other sub-assets are not built. The ticket, whose result says why when nothing can be built; 0: the registry has no Id,
+	 * or the service has quiesced.
 	 */
 	uint64 Rebuild (SAssetId64 Id);
+	// The newest 64 results are kept.
 	[[nodiscard]] RebuildResult_D GetRebuildResult (uint64 Ticket) const;
-	// Of the newest revision given to RunTransient, never of the stored output behind it.
+	// Of the newest revision given to RunTransient, never of the stored output behind it. The problems have the severities
+	// their builder gave them (GetBuildProblems: the folder's).
 	[[nodiscard]] TransientStatus_D GetTransientStatus (SAssetId64 Id) const;
 	/**
 	 * What every failed build says, stored and unsaved ones, for as long as it fails (EProblemSource::Build): each with its
 	 * asset as the subject and the severity that the folder's `Validation:` gives its code. For a worker to read; null: none. A
-	 * new list only when something in it changed.
+	 * new list only when something in it changed, and the same answer at once while nothing it reads has: for every frame.
 	 */
 	[[nodiscard]] std::shared_ptr<const std::vector<SDiagnostic>> GetBuildProblems () const;
 	/**
 	 * New settings for the external tools while builds may wait for Tool: takes back the requests of it that no worker has
-	 * started, gives the settings to CExternalTools::Reconfigure and lets the availability check plan them anew. A step that
-	 * runs goes on with the tool that its key names.
+	 * started, gives the settings to CExternalTools::Reconfigure and lets the availability check plan them anew at their next
+	 * Ensure. The exports that had failed are asked for again at once. A step that runs goes on with the tool that its key
+	 * names, and is asked for again if it fails. A name that no tool has: the settings alone.
 	 */
 	void ReconfigureTool (FStringView Tool, const SToolSettings& Settings);
 
@@ -459,6 +487,16 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
+/**
+ * The bytes of one stored value (CBuildService::GetLocations, CDerivedDataCache::LocateValue), read from Ddc and checked
+ * against their hash: what an editor's worker reads of an output - a base material's Header, a thumbnail's source - without
+ * the rest of its record. nullopt when its file is gone, too short or damaged. Reads a file: not on the main thread. Any
+ * thread.
+ */
+[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> ReadStoredValue (
+	const CDerivedDataCache& Ddc,
+	const SDdcValueLocation& Location);
 
 /**
  * The build service over Desc (see the class comment): its scheduler made, and - when Desc names a StateRoot - BuildState

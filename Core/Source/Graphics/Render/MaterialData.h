@@ -32,11 +32,12 @@
  * colour) and §6.5's granularity holds. Colours are the reflected SColor (`[r, g, b, a]`), textures soft references to
  * frt.Texture, alpha modes frt.AlphaMode with today's lowercase names. The fields are searchable (role DataAsset).
  *
- * Worker-constructible (no TArray, TRefShared or FString): Decode builds one on a worker; the bridge turns it into the
- * live SMaterial on the main thread (Graphics/Render/MaterialApply.h). The name frt.Material is shared with
- * TTypeTraits<graphics::SMaterial> (Reflect/Builtins.h: references and handles name the runtime payload); SMaterialData
- * is the descriptor and never a handle target (M7 decision 3). Compiled into every configuration; MaterialData.cpp is
- * among the Material builder's sources (Assets/BuilderVersions.inl), so it stays a pure file (Tools/Lint/CheckPipeline.py).
+ * Worker-constructible (no TArray, TRefShared or FString): the material asset type (Assets/Types/MaterialType.h) decodes
+ * one on a worker, and on the main thread applies it to the live SMaterial (Graphics/Render/MaterialApply.h). The name
+ * frt.Material is shared with TTypeTraits<graphics::SMaterial> (Reflect/Builtins.h: references and handles name the runtime
+ * payload); SMaterialData is the descriptor and never a handle target (M7 decision 3). Compiled into every configuration;
+ * MaterialData.cpp is among the Material builder's sources (Assets/BuilderVersions.inl), so it stays a pure file
+ * (Tools/Lint/CheckPipeline.py).
  */
 namespace frt::graphics
 {
@@ -163,8 +164,8 @@ inline constexpr FStringLiteral MaterialLeafPaths[MaterialLeafCount] = {
 // every material whose `base:` chain reaches one.
 inline constexpr uint64 MaterialAllLeavesMask = (uint64 { 1u } << MaterialLeafCount) - 1u;
 
-// The texture leaves, in leaf order: the order of a bridge entry's canonical texture ids (Assets/Types/MaterialType.h) and
-// of ApplyMaterialData's TextureIds (Graphics/Render/MaterialApply.h).
+// The texture leaves, in leaf order: the order of GetMaterialTextureIds, and so of the canonical texture ids that the
+// material asset type (Assets/Types/MaterialType.h) gives ApplyMaterialData (Graphics/Render/MaterialApply.h).
 inline constexpr uint32 MaterialTextureCount = 5u;
 inline constexpr EMaterialLeaf MaterialTextureLeaves[MaterialTextureCount] = {
 	EMaterialLeaf::AlbedoTexture,
