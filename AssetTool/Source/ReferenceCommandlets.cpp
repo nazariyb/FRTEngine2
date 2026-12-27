@@ -129,6 +129,17 @@ void PrintPlan (const CCommandletContext& Context, const assets::AssetCommandPla
 	}
 }
 
+void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t Files, bool bDone, FStringView Text)
+{
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "summary")
+		.AddString("verb", Verb)
+		.AddUInt("files", Files)
+		.AddBool("dryRun", Context.HasOption("dry-run"))
+		.AddBool("done", bDone)
+		.AddString("text", Text));
+}
+
 // Plans Command and prints the plan, then, unless this is a dry run, runs it.
 int32 RunCommand (
 	CCommandletContext& Context,
@@ -184,13 +195,7 @@ int32 RunCommand (
 			: files == 0u ? FString::Format("{}: nothing to change", Verb)
 			: bDryRun ? FString::Format("{}: {} file(s) would change (a dry run: nothing written)", Verb, files)
 			: FString::Format("{}: {} file(s) changed", Verb, files));
-	Context.PrintJson(CJsonObject()
-		.AddString("kind", "summary")
-		.AddString("verb", Verb)
-		.AddUInt("files", files)
-		.AddBool("dryRun", bDryRun)
-		.AddBool("done", bDone)
-		.AddString("text", outcome.Text));
+	PrintSummary(Context, Verb, files, bDone, outcome.Text);
 	return bDone ? ExitSuccess : ExitProblems;
 }
 
@@ -334,6 +339,7 @@ int32 RunPruneAliases (CCommandletContext& Context)
 		if (command.Items.empty())
 		{
 			Context.Print("prune-aliases: no asset has an alias");
+			PrintSummary(Context, kVerb, 0u, true, {});
 			return ExitSuccess;
 		}
 	}
