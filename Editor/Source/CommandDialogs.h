@@ -38,8 +38,9 @@ struct CsvPreview_D
 };
 
 
-// Whether a person has something to know or to decide before the command runs. Otherwise it is submitted at once, also when
-// the plan refuses it: the line about the commands says why.
+// Whether a person has something to know or to decide before the command runs. Also when the plan refuses it: it is planned
+// again as it is submitted, and may be refused no more then. Otherwise it is submitted at once, and when it is refused the
+// line about the commands says why.
 [[nodiscard]] bool AsksSomething (
 	const assets::SAssetCommand& Command,
 	const assets::AssetCommandPlan_D& Plan,

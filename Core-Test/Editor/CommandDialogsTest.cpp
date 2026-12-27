@@ -1,6 +1,6 @@
 // What the commands ask before they run (Editor/Source/CommandDialogs.h), over plans that nobody made. Invariants:
-// - a plan that has nothing to ask is submitted at once, and so is one that is refused, whose refusal the line about the
-//   commands shows;
+// - a plan that has nothing to ask is submitted at once, and when it is refused the line about the commands shows why; what
+//   has something to ask is never submitted unasked, refused or not;
 // - each dialog says what the plan found, and what the user makes of it is in the command that is submitted, by the items
 //   and options that its kind has;
 // - what refuses the plan is said in the dialog, whose last button alone can be pressed then;
@@ -553,19 +553,66 @@ TEST(CommandDialogsTest, WhatAsksNothingIsSubmittedAtOnce)
 	EXPECT_FALSE(world.Queue.IsOpen());
 	EXPECT_FALSE(world.Dialogs.IsWorking());
 
-	// A refused one too: the line about the commands shows the reason, and no dialog is in the way.
+	// A refused one too, of a kind that asks nothing: the line about the commands shows the reason.
 	world.Plan = [] (const SAssetCommand&)
 	{
 		AssetCommandPlan_D plan;
 		plan.Refusals = { MakeRefusal("/Engine is read-only") };
 		return plan;
 	};
-	const SAssetCommand deletion = world.Make(Delete, { kBrick });
-	world.Dialogs.Open(deletion);
+	SAssetCommand folder = world.Make(NewFolder);
+	folder.Items.push_back({ {}, {}, "/Engine/Нова" });
+	world.Dialogs.Open(folder);
 	world.Step();
 	ASSERT_EQ(world.Submitted.size(), 2u);
-	EXPECT_EQ(world.Submitted.back(), deletion);
+	EXPECT_EQ(world.Submitted.back(), folder);
 	EXPECT_FALSE(world.Queue.IsOpen());
+}
+
+TEST(CommandDialogsTest, WhatHasToAskIsNotSubmittedUnaskedWhenItIsRefused)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	bool bRefused = true;
+	world.Plan = [&] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		plan.Choices = { MakeChoice("material:Шкіра", "material:Skin", { "material:Skin" }) };
+		if (bRefused)
+		{
+			plan.Refusals = { MakeRefusal("another program holds the file") };
+		}
+		return plan;
+	};
+	uint32 images = 0u;
+	for (const AssetCommandKind_E kind : { Delete, ReplaceReferences, ExtractMaterials, ConfirmRename })
+	{
+		bRefused = true;
+		SAssetCommand command = world.Make(kind, { kBrick });
+		command.Items[0].With = world.IdOf(kTree);
+		world.Dialogs.Open(command);
+		world.Step(3u);
+		EXPECT_TRUE(world.Submitted.empty()) << FString(enum_::ToString(kind)).CStr();
+		const EditorDialog_D* shown = world.GetShown();
+		ASSERT_NE(shown, nullptr) << FString(enum_::ToString(kind)).CStr();
+		EXPECT_EQ(shown->Refusals.size(), 1u);
+		EXPECT_EQ(shown->Buttons[0].Refusal, "another program holds the file");
+
+		// It lets go of the file.
+		bRefused = false;
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, FString::Format("/Project/Images/Новий{}.png", ++images));
+		world.Store.Commit(std::move(delta));
+		world.Step(3u);
+		shown = world.GetShown();
+		ASSERT_NE(shown, nullptr);
+		EXPECT_TRUE(shown->Refusals.empty());
+		EXPECT_TRUE(shown->Buttons[0].Refusal.IsEmpty()) << shown->Buttons[0].Refusal.CStr();
+		world.PressKey(ImGuiKey_Escape);
+		world.Step(2u);
+		EXPECT_FALSE(world.Dialogs.IsWorking());
+	}
+	EXPECT_TRUE(world.Submitted.empty());
 }
 
 TEST(CommandDialogsTest, EnterDeletesNothing)

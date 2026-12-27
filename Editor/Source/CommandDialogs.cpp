@@ -312,7 +312,7 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 
 [[nodiscard]] bool AsksToSave (const SAssetCommand& Command, const AssetCommandPlan_D& Plan) noexcept
 {
-	return !Plan.DirtyDocuments.empty() && !Command.Options.bSaveDirty;
+	return Plan.Refusals.empty() && !Plan.DirtyDocuments.empty() && !Command.Options.bSaveDirty;
 }
 
 void MakeSaveDialog (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
@@ -336,7 +336,10 @@ void MakeDeleteDialog (
 {
 	if (Plan.Uses.empty())
 	{
-		Dialog.Text = Command.Items.size() == 1u ? "Nothing uses it." : "Nothing uses them.";
+		// A plan that is refused may not have looked.
+		Dialog.Text = !Plan.Refusals.empty() ? ""
+			: Command.Items.size() == 1u ? "Nothing uses it."
+			: "Nothing uses them.";
 	}
 	else
 	{
@@ -509,7 +512,7 @@ void MakeReplaceDialog (
 		}
 	}
 	Dialog.Text = Plan.Choices.empty()
-		? FString("Nothing refers to it.")
+		? FString(Plan.Refusals.empty() ? "Nothing refers to it." : "")
 		: FString::Format("in {}{}", Count(Dialog.Lines.size(), "file"), Dialog.Lines.empty() ? "." : ":");
 	Dialog.bTicks = true;
 	if (!fixed.IsEmpty())
@@ -539,8 +542,11 @@ void MakeConfirmDialog (
 	const CRegistryView& View,
 	EditorDialog_D& Dialog)
 {
-	Dialog.Text = FString::Format(
-		"These names are gone from {}, and something uses them:", GetItemName(View, Command.Items.front()));
+	if (!Plan.Choices.empty())
+	{
+		Dialog.Text = FString::Format(
+			"These names are gone from {}, and something uses them:", GetItemName(View, Command.Items.front()));
+	}
 	Dialog.Lines = Plan.Choices;
 	for (const PlanChoice_D& line : Dialog.Lines)
 	{
@@ -634,14 +640,7 @@ void MakeCsvDialog (
 
 bool AsksSomething (const SAssetCommand& Command, const AssetCommandPlan_D& Plan, const CRegistryView& View)
 {
-	const bool bFolderCopy = Command.Kind == AssetCommandKind_E::Duplicate && Command.Items.size() == 1u
-		&& IsFolder(View, Command.Items.front());
-	// What refuses these may be mended in the dialog itself.
-	if (Command.Kind == AssetCommandKind_E::ImportCsv || bFolderCopy)
-	{
-		return !Command.Items.empty();
-	}
-	if (!Plan.Refusals.empty() || Command.Items.empty())
+	if (Command.Items.empty())
 	{
 		return false;
 	}
@@ -654,7 +653,9 @@ bool AsksSomething (const SAssetCommand& Command, const AssetCommandPlan_D& Plan
 		case AssetCommandKind_E::Delete:
 		case AssetCommandKind_E::ReplaceReferences:
 		case AssetCommandKind_E::ExtractMaterials:
-		case AssetCommandKind_E::ConfirmRename: return true;
+		case AssetCommandKind_E::ConfirmRename:
+		case AssetCommandKind_E::ImportCsv: return true;
+		case AssetCommandKind_E::Duplicate: return Command.Items.size() == 1u && IsFolder(View, Command.Items.front());
 		case AssetCommandKind_E::Import:
 			return std::ranges::any_of(Plan.Choices, [&] (const PlanChoice_D& Choice)
 			{
