@@ -10,6 +10,7 @@
 #include "UI/Assets/WidgetTestWorld.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <deque>
 #include <filesystem>
 #include <optional>
 
@@ -74,11 +75,12 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 			.ScannedCount = 1240u,
 			.FileCount = 8150u,
 		};
-		host.GetCommandStatus = [this] { return AssetCommandStatus_D { .Ticket = Ticket, .Text = Outcome.Text }; };
-		host.GetCommandOutcome = [this] (uint64) { return Outcome; };
+		host.GetCommandStatus = [this] { return GetStatus(); };
+		host.GetCommandOutcome = [this] (uint64 Ticket) { return GetOutcome(Ticket); };
 		host.Run = [this] (SAssetCommand Command) { Take(std::move(Command)); };
 		host.Open = [this] (const SelectionEntry_D& Entry) { Opened.push_back(NameOf(Entry.Asset)); };
 		host.PickFiles = [this] (FStringView Folder) { PickedFor = FString(Folder); };
+		host.OpenFile = [this] (FStringView MountPath) { OpenedFiles.emplace_back(MountPath); };
 		host.Save = [this] (const SDataViewSettings& Search)
 		{
 			Saved.push_back(Search);
@@ -104,18 +106,63 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 	void Take (SAssetCommand Command)
 	{
 		Commands.push_back(Command);
-		if (bHoldCommands)
+		Outcomes.push_back({ .State = AssetCommandState_E::Queued, .Text = "Working." });
+		Waiting.push_back(std::move(Command));
+		if (!bHoldCommands)
 		{
-			return;
+			Finish();
+		}
+	}
+
+	// The one of the commands that has waited longest ends. bRefused: having done nothing.
+	void Finish (bool bRefused = false)
+	{
+		ASSERT_FALSE(Waiting.empty());
+		const SAssetCommand command = std::move(Waiting.front());
+		Waiting.pop_front();
+		Outcome = { .State = AssetCommandState_E::Applied, .Text = DoneText };
+		if (bRefused)
+		{
+			Outcome = { .State = AssetCommandState_E::Refused, .Text = "It cannot be done." };
 		}
 		SRegistryDelta delta;
-		Outcome = { .State = AssetCommandState_E::Applied, .Text = "Done." };
-		for (const AssetCommandItem_D& item : Command.Items)
+		for (const AssetCommandItem_D& item : command.Items)
 		{
-			Apply(Command, item, delta);
+			if (!bRefused)
+			{
+				Apply(command, item, delta);
+			}
 		}
-		++Ticket;
-		Store.Commit(std::move(delta));
+		Outcomes[Outcomes.size() - Waiting.size() - 1u] = Outcome;
+		Written.push_back(std::move(delta));
+		if (!bHoldFiles)
+		{
+			ReadFiles();
+		}
+	}
+
+	// What the commands wrote is in the registry now.
+	void ReadFiles ()
+	{
+		for (SRegistryDelta& delta : std::exchange(Written, {}))
+		{
+			Store.Commit(std::move(delta));
+		}
+	}
+
+	// Of the command at work, or of the last one.
+	[[nodiscard]] AssetCommandStatus_D GetStatus () const
+	{
+		const uint64 ticket = Outcomes.size() - (Waiting.empty() ? 0u : Waiting.size() - 1u);
+		const AssetCommandOutcome_D outcome = GetOutcome(ticket);
+		return { .Ticket = ticket, .Text = outcome.Text, .bRefused = outcome.State == AssetCommandState_E::Refused };
+	}
+
+	[[nodiscard]] AssetCommandOutcome_D GetOutcome (uint64 Ticket) const
+	{
+		return Ticket == 0u || Ticket > Outcomes.size()
+			? AssetCommandOutcome_D { .State = AssetCommandState_E::Forgotten }
+			: Outcomes[Ticket - 1u];
 	}
 
 	void Apply (const SAssetCommand& Command, const AssetCommandItem_D& Item, SRegistryDelta& Delta)
@@ -139,28 +186,47 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 			Delta.FolderUpserts.push_back({ .MountPath = Item.To });
 			return;
 		}
+		if (Command.Kind == Create && Item.To.View().EndsWith("/Assets.yml"))
+		{
+			Delta.RuleFileUpserts.push_back({ "Project", FString(GetMountPathParent(Item.To)) });
+			return;
+		}
 		if (Command.Kind == Create)
 		{
 			SRecordUpsert& record = Add(Delta, Item.To, GetCore().Material, "Document");
 			Outcome.Assets.push_back({ record.Guid });
 			return;
 		}
+		// A copy that nobody names stands beside what it is of.
+		const auto findPlace = [&] (FStringView From, bool bFolder)
+		{
+			const BrowserName_D name = SplitBrowserName(From, bFolder);
+			const FStringView folder = GetMountPathParent(From);
+			return !Item.To.IsEmpty() || Command.Kind != Duplicate
+				? Item.To
+				: MakeChildMountPath(folder, FindFreeName(view, folder, name.Stem, name.Extension));
+		};
 		SAssetData data;
 		std::vector<std::pair<FString, FString>> files;   // from and to
 		if (Item.Asset.IsValid())
 		{
 			ASSERT_TRUE(view.GetRecord(*view.Find(Item.Asset), data));
-			files.push_back({ FString(data.MountPath), Item.To });
+			files.push_back({ FString(data.MountPath), findPlace(data.MountPath, false) });
 		}
 		else
 		{
+			const FString place = findPlace(Item.From, true);
 			view.ForEachFileUnder(*view.FindFolder(Item.From), [&] (uint32 Row)
 			{
 				SFileData file;
 				ASSERT_TRUE(view.GetFile(Row, file));
-				files.push_back({ FString(file.MountPath), Item.To + file.MountPath.RightChop(Item.From.Len()) });
+				files.push_back({ FString(file.MountPath), place + file.MountPath.RightChop(Item.From.Len()) });
 			});
-			if (Command.Kind != Duplicate)
+			if (Command.Kind == Duplicate)
+			{
+				Delta.FolderUpserts.push_back({ .MountPath = place });
+			}
+			else
 			{
 				Delta.FolderRemoves.push_back(Item.From);
 			}
@@ -207,6 +273,66 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 		Wait();
 	}
 
+	void ClickRightOn (ImVec2 Point)
+	{
+		MoveTo(Point);
+		for (const bool bDown : { true, false })
+		{
+			ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Right, bDown);
+			Run();
+		}
+		Run(2u);
+	}
+
+	void DoubleClickOn (ImVec2 Point)
+	{
+		MoveTo(Point);
+		for (uint32 i = 0u; i < 2u; ++i)
+		{
+			Hold(true);
+			Hold(false);
+		}
+		Run(3u);
+	}
+
+	// What the keyboard does to an entry of the menu that was opened last.
+	void Choose (const char* Label)
+	{
+		const ImVector<ImGuiPopupData>& menus = ImGui::GetCurrentContext()->OpenPopupStack;
+		ASSERT_FALSE(menus.empty()) << Label;
+		ASSERT_NE(menus.back().Window, nullptr) << Label;
+		ImGui::ActivateItemByID(ImHashStr("", 0u, menus.back().Window->GetID(Label)));
+		Run(3u);
+	}
+
+	// Child: a part of the name of the child window that has the button; null: the browser's own.
+	void PressButton (const char* Label, const char* Child = nullptr)
+	{
+		for (ImGuiWindow* const window : ImGui::GetCurrentContext()->Windows)
+		{
+			const FStringView name = window->Name;
+			if (window->Active && (Child != nullptr ? name.Contains(Child) : name == "Панель"))
+			{
+				ImGui::ActivateItemByID(window->GetID(Label));
+			}
+		}
+		Run(3u);
+	}
+
+	// In a window so wide.
+	void MakeNarrow (float Width)
+	{
+		DrawContent = [this, Width]
+		{
+			if (ImGui::BeginChild("narrow", ImVec2(Width, 0.0f)))
+			{
+				WithHost([this] (const ui::AssetBrowserHost_H& Host) { Browser.Draw(Host); });
+			}
+			ImGui::EndChild();
+		};
+		Run(4u);
+	}
+
 	void ClickWith (ImGuiKey Modifier, ImVec2 Point)
 	{
 		ImGui::GetIO().AddKeyEvent(Modifier, true);
@@ -251,11 +377,16 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 	CMountTable Mounts = CMountTable::ForPackage(Root / "Engine", Root / "Content");
 	std::vector<SDataViewSettings> Saved;
 	std::vector<SAssetCommand> Commands;
-	AssetCommandOutcome_D Outcome;
-	uint64 Ticket = 0u;
+	std::vector<AssetCommandOutcome_D> Outcomes;   // by ticket, from 1 on
+	AssetCommandOutcome_D Outcome;                 // of the last one that ended
+	std::deque<SAssetCommand> Waiting;
+	std::vector<SRegistryDelta> Written;
+	FString DoneText = "Done.";
 	Names_T Opened;
+	Names_T OpenedFiles;
 	FString PickedFor;
-	bool bHoldCommands = false;
+	bool bHoldCommands = false;   // until Finish
+	bool bHoldFiles = false;      // what a command wrote, until ReadFiles
 	bool bInspectable = true;
 	bool bScanning = false;
 };
@@ -478,25 +609,15 @@ TEST(AssetBrowserTest, WhatCannotBeOpenedSaysWhy)
 	FRT_TEST_MEMORY_POOL();
 	BrowserWorld_T world;
 	world.GoTo(kModels);
-	const auto open = [&] (ImVec2 Point)
-	{
-		world.MoveTo(Point);
-		for (uint32 i = 0u; i < 2u; ++i)
-		{
-			world.Hold(true);
-			world.Hold(false);
-		}
-		world.Run(3u);
-	};
 	const ImVec2 crate = world.TileAt("/Project/Models/Crate.gltf");
-	open(crate);
+	world.DoubleClickOn(crate);
 	EXPECT_EQ(world.Opened, (Names_T { "Crate" }));
 	world.bInspectable = false;
 	world.Wait();
-	open(crate);
+	world.DoubleClickOn(crate);
 	EXPECT_EQ(world.Opened.size(), 1u);
 	EXPECT_EQ(world.Browser.GetNotice(), "Open: its settings are in its .meta file for now");
-	open(world.TileAt("/Project/Models/Old"));
+	world.DoubleClickOn(world.TileAt("/Project/Models/Old"));
 	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Models/Old") << "a folder can always be opened";
 }
 
@@ -531,9 +652,8 @@ TEST(AssetBrowserTest, WhatACommandMadeIsSelectedOrSaidToBeHidden)
 	world.GoTo(kModels);
 	const auto create = [&] (FStringView Path)
 	{
-		SAssetCommand command = MakeCreateCommand(Path, "frt.Material");
-		world.Take(std::move(command));
-		world.Outcome.Text = "Created it.";
+		world.DoneText = "Created it.";
+		world.Take(MakeCreateCommand(Path, "frt.Material"));
 		world.Run(30u);
 	};
 	create("/Project/Models/M_New.frt");
@@ -854,5 +974,109 @@ TEST(AssetBrowserTest, ASavedSearchIsTheWholeQuery)
 	EXPECT_EQ(world.Browser.GetQuery(), "dir=/Project/Images");
 	world.GoTo("", world.Browser.GetQuery());
 	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "" }));
+}
+
+TEST(AssetBrowserTest, EachOfSeveralCommandsSelectsWhatItMade)
+{
+	FRT_TEST_MEMORY_POOL();
+	for (const bool bTogether : { true, false })
+	{
+		BrowserWorld_T world;
+		world.GoTo(kModels);
+		world.bHoldCommands = true;
+		world.bHoldFiles = true;
+		world.Take(MakeCreateCommand("/Project/Models/M_One.frt", "frt.Material"));
+		world.Run(3u);
+		if (bTogether)
+		{
+			world.Take(MakeCreateCommand("/Project/Models/M_Two.frt", "frt.Material"));
+			world.Finish();   // and the other one is at work at once
+		}
+		else
+		{
+			world.Finish();
+			world.Run(3u);
+			world.Take(MakeCreateCommand("/Project/Models/M_Two.frt", "frt.Material"));
+		}
+		world.Run(3u);
+		EXPECT_EQ(world.SelectedNames(), Names_T {});
+		world.ReadFiles();
+		world.Run(30u);
+		EXPECT_EQ(world.SelectedNames(), (Names_T { "M_One" })) << bTogether;
+		world.Finish();
+		world.Run(3u);
+		world.ReadFiles();
+		world.Run(30u);
+		EXPECT_EQ(world.SelectedNames(), (Names_T { "M_Two" })) << bTogether;
+	}
+}
+
+TEST(AssetBrowserTest, ARefusalTakesNothingFromTheCommandsBesideIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.bHoldCommands = true;
+	world.bHoldFiles = true;
+	world.Do(BrowserAction_E::NewFolder);
+	world.Type("Props");
+	world.Press(ImGuiKey_Enter);
+	world.Take(MakeCreateCommand("/Project/Models/M_Refused.frt", "frt.Material"));
+	world.Finish();
+	world.Run(3u);
+	world.Finish(true);
+	world.Run(3u);
+	world.ReadFiles();
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Props" }));
+
+	// And a folder that was refused is not selected when another one makes it, long after.
+	world.Selection.Select({});
+	world.Do(BrowserAction_E::NewFolder);
+	world.Type("Later");
+	world.Press(ImGuiKey_Enter);
+	world.Finish(true);
+	world.Run(200u);
+	SRegistryDelta delta;
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Models/Later" });
+	world.Store.Commit(std::move(delta));
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), Names_T {});
+}
+
+TEST(AssetBrowserTest, WhatEndedWhileTheBrowserWasHiddenIsNotSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	const std::function<void()> content = std::exchange(world.DrawContent, [] {});
+	world.Take(MakeCreateCommand("/Project/Models/M_New.frt", "frt.Material"));
+	world.Run(5u);
+	world.Selection.Select({ world.At("/Project/Models/Crate.gltf") });
+	world.Run(5u);
+	world.DrawContent = content;
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" })) << "someone works with it by now";
+	world.bHoldCommands = true;
+	world.Do(BrowserAction_E::NewFolder);
+	world.Type("Props");
+	world.Press(ImGuiKey_Enter);
+	world.DrawContent = [] {};
+	world.Finish();
+	world.Selection.Select({ world.At("/Project/Models/Old") });
+	world.Run(5u);
+	world.DrawContent = content;
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Old" }));
+	// One that is at work when it is shown again is followed.
+	world.bHoldCommands = true;
+	world.DrawContent = [] {};
+	world.Take(MakeCreateCommand("/Project/Models/M_Other.frt", "frt.Material"));
+	world.Run(5u);
+	world.DrawContent = content;
+	world.Run(5u);
+	world.Finish();
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "M_Other" }));
 }
 #endif

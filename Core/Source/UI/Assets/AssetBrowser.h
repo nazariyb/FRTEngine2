@@ -138,6 +138,27 @@ private:
 	};
 
 
+	// A command that anybody gave, from its ticket on until it is seen what it made.
+	struct CommandWatch_D
+	{
+		uint64 Ticket = 0u;
+		std::shared_ptr<const assets::CRegistryView> ViewBefore;   // not null
+		bool bEnded = false;
+		// ---- of one that ended ----
+		double Since = 0.0;
+		FString Text;                         // "Created M_Rust."
+		std::vector<assets::SAssetId> Made;   // what was not there before
+	};
+
+
+	// What a command of the browser's own makes and only its path names, since no outcome does.
+	struct AwaitedPath_D
+	{
+		FString Path;
+		double Since = 0.0;   // as long as any command is at work: now
+	};
+
+
 	// A folder that a command of the browser moved. What names it by its path follows, also through an undo.
 	struct FolderMove_D
 	{
@@ -175,6 +196,10 @@ private:
 	void TakeName (const NameEdit_D& Named, const AssetBrowserHost_H& Host);
 	void WatchCommands (const AssetBrowserHost_H& Host);
 	void ShowMade (const AssetBrowserHost_H& Host);
+	// Whether nothing more is to be waited for.
+	[[nodiscard]] bool ShowMadeBy (const CommandWatch_D& Watch, const AssetBrowserHost_H& Host);
+	// Selects them and scrolls there, or says where they are. Text: what made them, a sentence.
+	void SelectMade (std::vector<assets::SelectionEntry_D> Entries, FStringView Text, const AssetBrowserHost_H& Host);
 	void Say (FString Text, bool bRefused);
 	[[nodiscard]] assets::BrowserTargets_D MakeFolderTargets (FStringView Folder, const AssetBrowserHost_H& Host) const;
 	const assets::BrowserTargets_D& GetTargets (const AssetBrowserHost_H& Host);
@@ -222,14 +247,11 @@ private:
 
 	// ---- what the commands do ----
 	std::vector<FolderMove_D> Moves;   // the newest last
-	uint64 WatchedTicket = 0u;
-	bool bWatching = false;                                    // until it has ended
-	std::shared_ptr<const assets::CRegistryView> ViewBefore;   // the command
-	std::vector<assets::SAssetId> Made;                        // that shall be selected as soon as it is in the view
-	std::optional<FString> MadeFolder;
-	FString MadeText;   // "Created M_Rust."
-	double MadeSince = 0.0;
-	std::vector<assets::SelectionEntry_D> Deleted;   // that are about to go
+	std::vector<CommandWatch_D> Watched;
+	std::vector<AwaitedPath_D> Awaited;
+	uint64 LastTicket = 0u;                          // that was seen
+	int DrawnFrame = -2;                             // the last one
+	std::vector<assets::SelectionEntry_D> Deleted;   // that are about to go, if nobody refuses it
 	assets::SelectionEntry_D AfterDeleted;           // which is selected then
 	Notice_D Notice;
 

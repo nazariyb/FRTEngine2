@@ -61,7 +61,7 @@ void AssetBrowser_T::ShutDown ()
 	Folders.ShutDown();
 	Pane.ShutDown();
 	LastView.reset();
-	ViewBefore.reset();
+	Watched.clear();
 }
 
 FStringView AssetBrowser_T::GetHere () const noexcept
@@ -548,7 +548,7 @@ void AssetBrowser_T::TakeName (const NameEdit_D& Named, const AssetBrowserHost_H
 		assets::SAssetCommand command;
 		command.Kind = assets::AssetCommandKind_E::NewFolder;
 		command.Items.emplace_back().To = path;
-		MadeFolder = path;
+		Awaited.push_back({ path, ImGui::GetTime() });
 		Run(std::move(command), Host);
 		return;
 	}
@@ -599,49 +599,77 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	{
 		return;
 	}
-	const assets::AssetCommandStatus_D status = Host.GetCommandStatus();
-	if (status.Ticket != 0u && status.Ticket != WatchedTicket)
+	using enum assets::AssetCommandState_E;
+	const double now = ImGui::GetTime();
+	const int frame = ImGui::GetFrameCount();
+	const bool bWasHidden = std::exchange(DrawnFrame, frame) < frame - 1;
+
+	// Several may end between two frames, and the status names one of them: each ticket is asked for by itself.
+	const uint64 told = Host.GetCommandStatus().Ticket;
+	LastTicket = std::max(LastTicket, told - std::min<uint64>(told, assets::kMaxOutcomes));
+	while (LastTicket < told || Host.GetCommandOutcome(LastTicket + 1u).State != Forgotten)
 	{
-		WatchedTicket = status.Ticket;
-		bWatching = true;
-		ViewBefore = LastView != nullptr ? LastView : Host.View;
+		Watched.push_back({ ++LastTicket, bWasHidden || LastView == nullptr ? Host.View : LastView });
 	}
-	if (!bWatching)
+
+	bool bAtWork = false;
+	std::erase_if(Watched, [&] (CommandWatch_D& Watch)
 	{
-		return;
-	}
-	const assets::AssetCommandOutcome_D outcome = Host.GetCommandOutcome(WatchedTicket);
-	if (outcome.State == assets::AssetCommandState_E::Queued || outcome.State == assets::AssetCommandState_E::Running)
+		if (Watch.bEnded)
+		{
+			return false;
+		}
+		assets::AssetCommandOutcome_D outcome = Host.GetCommandOutcome(Watch.Ticket);
+		if (outcome.State == Queued || outcome.State == Running)
+		{
+			bAtWork = true;
+			return false;
+		}
+		// What ended while nobody saw the browser is no news: something else may be selected and worked on by now.
+		if (outcome.State != Applied || bWasHidden)
+		{
+			return true;
+		}
+		Watch.bEnded = true;
+		Watch.Since = now;
+		Watch.Text = std::move(outcome.Text);
+		Watch.Made = std::move(outcome.Assets);
+		std::erase_if(
+			Watch.Made, [&] (const assets::SAssetId& Asset) { return Watch.ViewBefore->Find(Asset).has_value(); });
+		return Watch.Made.empty();
+	});
+	std::erase_if(
+		Awaited,
+		[&] (const AwaitedPath_D& Path) { return bWasHidden && Host.View->FindFolder(Path.Path).has_value(); });
+	for (AwaitedPath_D& awaited : Awaited)
 	{
-		return;
-	}
-	bWatching = false;
-	if (outcome.State != assets::AssetCommandState_E::Applied)
-	{
-		MadeFolder.reset();
-		Deleted.clear();
-		return;
-	}
-	MadeText = outcome.Text;
-	MadeSince = ImGui::GetTime();
-	Made = outcome.Assets;
-	std::erase_if(Made, [&] (const assets::SAssetId& Asset) { return ViewBefore->Find(Asset).has_value(); });
-	if (Made.empty())
-	{
-		ViewBefore.reset();
+		awaited.Since = bAtWork ? now : awaited.Since;
 	}
 }
 
 void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 {
-	if (Made.empty() && !MadeFolder)
+	const double now = ImGui::GetTime();
+	std::erase_if(Awaited, [&] (const AwaitedPath_D& Path)
 	{
-		return;
-	}
+		if (!Host.View->FindFolder(Path.Path))
+		{
+			return now - Path.Since > kMadePatience;
+		}
+		SelectMade(
+			{ { {}, Path.Path } },
+			FString::Format("Created {}.", unicode::ToDisplayText(assets::GetMountPathLeaf(Path.Path))), Host);
+		return true;
+	});
+	std::erase_if(Watched, [&] (const CommandWatch_D& Watch) { return Watch.bEnded && ShowMadeBy(Watch, Host); });
+}
+
+bool AssetBrowser_T::ShowMadeBy (const CommandWatch_D& Watch, const AssetBrowserHost_H& Host)
+{
 	const assets::CRegistryView& view = *Host.View;
 	std::vector<assets::SelectionEntry_D> entries;
 	uint32 missing = 0u;
-	for (const assets::SAssetId& id : Made)
+	for (const assets::SAssetId& id : Watch.Made)
 	{
 		assets::SelectionEntry_D entry { id, {} };
 		if (!Exists(view, entry))
@@ -654,7 +682,7 @@ void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 		for (FStringView folder = assets::GetMountPathParent(path); !folder.IsEmpty();
 			folder = assets::GetMountPathParent(folder))
 		{
-			if (assets::GetMountPathParent(folder) == Search.Folder && ViewBefore && !ViewBefore->FindFolder(folder))
+			if (assets::GetMountPathParent(folder) == Search.Folder && !Watch.ViewBefore->FindFolder(folder))
 			{
 				entry = { {}, FString(folder) };
 				break;
@@ -665,41 +693,37 @@ void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 			entries.push_back(std::move(entry));
 		}
 	}
-	if (MadeFolder)
-	{
-		if (!view.FindFolder(*MadeFolder))
-		{
-			return;
-		}
-		entries = { { {}, *MadeFolder } };
-		missing = 0u;
-	}
 	// The rows that are shown may be of an older view for a moment.
 	const uint64 shown = Pane.GetData().GetShownRevision();
 	const bool bOld = !Search.IsPlain() && shown != assets::CDataView::NeverRan && shown < view.GetRevision();
-	if ((missing != 0u || bOld) && ImGui::GetTime() - MadeSince < kMadePatience)
+	if ((missing != 0u || bOld) && ImGui::GetTime() - Watch.Since < kMadePatience)
 	{
-		return;
+		return false;
 	}
-	Made.clear();
-	MadeFolder.reset();
-	ViewBefore.reset();
-	if (entries.empty())
+	if (!entries.empty())
 	{
-		return;
+		SelectMade(std::move(entries), Watch.Text, Host);
 	}
-	const assets::SelectionEntry_D first = entries.front();
-	const FString folder = FString(assets::GetMountPathParent(GetPathOf(view, first)));
-	const bool bMany = entries.size() > 1u;
-	Host.Selection.Select(std::move(entries));
+	return true;
+}
+
+void AssetBrowser_T::SelectMade (
+	std::vector<assets::SelectionEntry_D> Entries,
+	FStringView Text,
+	const AssetBrowserHost_H& Host)
+{
+	const assets::SelectionEntry_D first = Entries.front();
+	const FString folder = FString(assets::GetMountPathParent(GetPathOf(*Host.View, first)));
+	const bool bMany = Entries.size() > 1u;
+	Host.Selection.Select(std::move(Entries));
 	if (Search.IsPlain() ? folder == Search.Folder : Pane.IsShown(first))
 	{
 		Pane.ScrollTo(first, Pane.IsPaneFocused());
 		return;
 	}
 	Say(Search.IsPlain()
-		? FString::Format("{} {} in {}.", MadeText, bMany ? "They are" : "It is", unicode::ToDisplayText(folder))
-		: FString::Format("{} The search hides {}.", MadeText, bMany ? "them" : "it"),
+		? FString::Format("{} {} in {}.", Text, bMany ? "They are" : "It is", unicode::ToDisplayText(folder))
+		: FString::Format("{} The search hides {}.", Text, bMany ? "them" : "it"),
 		false);
 	Notice.ToShow = first;
 }
