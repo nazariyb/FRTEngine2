@@ -83,7 +83,7 @@ class FRT_CORE_API AssetPane_T
 {
 public:
 	// Ddc and Pool: as CDataView's.
-	explicit AssetPane_T (assets::CDerivedDataCache* Ddc = nullptr, jobs::CWorkerPool* Pool = nullptr);
+	AssetPane_T (assets::CDerivedDataCache* Ddc, jobs::CWorkerPool* Pool);
 
 	AssetPaneInput_D Draw (const AssetPaneHost_H& Host);
 

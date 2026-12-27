@@ -137,6 +137,16 @@ void AssetBrowser_T::GoToParent (const AssetBrowserHost_H& Host)
 	}
 }
 
+void AssetBrowser_T::GoBack (const AssetBrowserHost_H& Host)
+{
+	Go(false, Host);
+}
+
+void AssetBrowser_T::GoForward (const AssetBrowserHost_H& Host)
+{
+	Go(true, Host);
+}
+
 void AssetBrowser_T::Go (bool bForward, const AssetBrowserHost_H& Host)
 {
 	const auto exists = [&] (const assets::NavigationPlace_D& Place)

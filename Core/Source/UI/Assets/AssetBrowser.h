@@ -93,7 +93,7 @@ class FRT_CORE_API AssetBrowser_T
 {
 public:
 	// Ddc and Pool: as CDataView's; the folder tree is made on the pool too.
-	explicit AssetBrowser_T (assets::CDerivedDataCache* Ddc = nullptr, jobs::CWorkerPool* Pool = nullptr);
+	AssetBrowser_T (assets::CDerivedDataCache* Ddc, jobs::CWorkerPool* Pool);
 
 	void Draw (const AssetBrowserHost_H& Host);
 
@@ -101,8 +101,8 @@ public:
 	// To what the pane with the keyboard has selected. What cannot be done is said in the line below.
 	void Do (assets::BrowserAction_E Action, const AssetBrowserHost_H& Host);
 	void FocusSearch () { Bar.Focus(); }
-	void GoBack (const AssetBrowserHost_H& Host) { Go(false, Host); }
-	void GoForward (const AssetBrowserHost_H& Host) { Go(true, Host); }
+	void GoBack (const AssetBrowserHost_H& Host);
+	void GoForward (const AssetBrowserHost_H& Host);
 	void GoToParent (const AssetBrowserHost_H& Host);
 
 	// ---- from elsewhere ----

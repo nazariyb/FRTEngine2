@@ -245,7 +245,7 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 
 	[[nodiscard]] bool Says (const char* Text) { return Read().View().Contains(Text); }
 
-	ui::AssetBrowser_T Browser;
+	ui::AssetBrowser_T Browser { nullptr, nullptr };
 	EditorAssetState_D State;
 	std::filesystem::path Root = FString(u8"C:/Проєкт").ToPath();
 	CMountTable Mounts = CMountTable::ForPackage(Root / "Engine", Root / "Content");
