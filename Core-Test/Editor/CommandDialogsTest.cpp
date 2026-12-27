@@ -1,6 +1,6 @@
 // What the commands ask before they run (Editor/Source/CommandDialogs.h), over plans that nobody made. Invariants:
 // - a plan that has nothing to ask is submitted at once, and when it is refused the line about the commands shows why; what
-//   has something to ask is never submitted unasked, refused or not;
+//   has something to ask is never submitted unasked, refused or not, nor on a plan of the project as it was before;
 // - each dialog says what the plan found, and what the user makes of it is in the command that is submitted, by the items
 //   and options that its kind has;
 // - what refuses the plan is said in the dialog, whose last button alone can be pressed then;
@@ -613,6 +613,67 @@ TEST(CommandDialogsTest, WhatHasToAskIsNotSubmittedUnaskedWhenItIsRefused)
 		EXPECT_FALSE(world.Dialogs.IsWorking());
 	}
 	EXPECT_TRUE(world.Submitted.empty());
+}
+
+TEST(CommandDialogsTest, NothingIsSubmittedOnAPlanOfAnOlderProject)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	uint32 images = 0u;
+	const auto commit = [&]
+	{
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, FString::Format("/Project/Images/Новий{}.png", ++images));
+		world.Store.Commit(std::move(delta));
+	};
+	SAssetCommand move = world.Make(Move, { kBrick });
+	move.Items[0].To = "/Project/Models/Цегла.png";
+	world.Plan = [&] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		if (world.Requested.size() > 1u)
+		{
+			plan.Uses = { world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path) };
+		}
+		return plan;
+	};
+	world.bHoldPlans = true;
+	world.Dialogs.Open(move);
+	world.Step();
+	commit();   // a model that names the image by its path
+	world.bHoldPlans = false;
+	world.Step(3u);
+	EXPECT_EQ(world.Requested.size(), 2u);
+	EXPECT_TRUE(world.Submitted.empty());
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Lists.size(), 1u);
+	world.PressKey(ImGuiKey_Escape);
+	world.Step(2u);
+	world.Requested.clear();
+
+	// A document that changed counts as well.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(move);
+	world.Step();
+	++world.DocumentStamp;
+	world.bHoldPlans = false;
+	world.Step(3u);
+	EXPECT_EQ(world.Requested.size(), 2u);
+	EXPECT_TRUE(world.Submitted.empty());
+	world.PressKey(ImGuiKey_Escape);
+	world.Step(2u);
+	world.Requested.clear();
+
+	// A project that never rests holds nobody up for ever.
+	world.Plan = [&] (const SAssetCommand&)
+	{
+		commit();
+		return AssetCommandPlan_D {};
+	};
+	world.Dialogs.Open(move);
+	world.Step(8u);
+	EXPECT_EQ(world.Submitted, (std::vector<SAssetCommand> { move }));
+	EXPECT_EQ(world.Requested.size(), 1u + kMaxReplans);
 }
 
 TEST(CommandDialogsTest, EnterDeletesNothing)

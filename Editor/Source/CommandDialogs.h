@@ -87,7 +87,7 @@ struct CommandDialogsHost_H
 
 /**
  * Takes the commands that may ask something, one after another: each is planned, its dialog asked when its plan asks for one,
- * and submitted. While a dialog is open its plan is made again whenever the registry, a document that the command names, or
+ * and submitted. A plan that asks nothing is made again when the project has moved on since (kMaxReplans times). While a dialog is open its plan is made again whenever the registry, a document that the command names, or
  * what the user chose changes, and its buttons are grey meanwhile.
  */
 class CommandDialogs_T
@@ -108,7 +108,8 @@ private:
 		uint64 Dialog = 0u;                // its number in the queue; 0: not asked yet
 		uint64 Revision = 0u;              // of the registry that it was planned over
 		uint64 DocumentStamp = 0u;
-		double Asked = 0.0;   // when the first plan was asked for
+		uint32 Replans = 0u;   // how often its plan was too old before a dialog was asked
+		double Asked = 0.0;    // when the first plan was asked for
 		bool bPlanned = false;
 		bool bWaits = false;   // the dialog only says that the plan is being made
 		bool bStale = false;   // the user chose something that it has to be planned with
@@ -117,7 +118,7 @@ private:
 	};
 
 
-	void RequestPlan (const CommandDialogsHost_H& Host, Command_D& Command);
+	static void RequestPlan (const CommandDialogsHost_H& Host, Command_D& Command);
 	// Whether Command is done with.
 	bool TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T& Queue, Command_D& Command);
 	void Ask (DialogQueue_T& Queue, Command_D& Command, EditorDialog_D Dialog);

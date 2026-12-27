@@ -631,6 +631,11 @@ void MakeCsvDialog (
 	Dialog.Buttons = { { "Apply" }, { kCancel } };
 }
 
+[[nodiscard]] uint64 GetDocumentStamp (const CommandDialogsHost_H& Host, const SAssetCommand& Command)
+{
+	return Host.GetDocumentStamp ? Host.GetDocumentStamp(Command) : 0u;
+}
+
 [[nodiscard]] bool IsPressed (const EditorDialog_D& Dialog, uint32 Button, FStringView Label) noexcept
 {
 	return Button < Dialog.Buttons.size() && Dialog.Buttons[Button].Label == Label;
@@ -982,7 +987,7 @@ void CommandDialogs_T::RequestPlan (const CommandDialogsHost_H& Host, Command_D&
 {
 	Command.bStale = false;
 	Command.Revision = Host.View->GetRevision();
-	Command.DocumentStamp = Host.GetDocumentStamp ? Host.GetDocumentStamp(Command.Command) : 0u;
+	Command.DocumentStamp = GetDocumentStamp(Host, Command.Command);
 	Command.Ticket = Host.RequestPlan(Command.Command);
 }
 
@@ -1018,14 +1023,22 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 	}
 	Command.Ticket = 0u;
 	Command.Plan = *plan;
-	Command.bPlanned = true;
 	EditorDialog_D* const shown = Command.Dialog != 0u ? Queue.Find(Command.Dialog) : nullptr;
-	const bool bWaited = std::exchange(Command.bWaits, false);
-	if ((shown == nullptr || bWaited) && !AsksSomething(Command.Command, Command.Plan, *Host.View))
+	if ((shown == nullptr || Command.bWaits) && !AsksSomething(Command.Command, Command.Plan, *Host.View))
 	{
+		const bool bOld = Command.Revision != Host.View->GetRevision()
+			|| Command.DocumentStamp != GetDocumentStamp(Host, Command.Command);
+		if (bOld && Command.Replans < assets::kMaxReplans)
+		{
+			++Command.Replans;
+			RequestPlan(Host, Command);
+			return false;
+		}
 		Host.Submit(Command.Command);
 		return true;
 	}
+	Command.bPlanned = true;
+	const bool bWaited = std::exchange(Command.bWaits, false);
 	const CsvPreview_D csv =
 		Command.Plan.Csv && Host.DescribeCsv ? Host.DescribeCsv(*Command.Plan.Csv) : CsvPreview_D {};
 	EditorDialog_D dialog = MakeCommandDialog(Command.Command, Command.Plan, *Host.View, csv);
@@ -1083,7 +1096,7 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 		{
 			// One plan at a time: while the registry moves on, the next is asked for when the last is there.
 			const bool bMoved = command.Revision != Host.View->GetRevision()
-				|| (Host.GetDocumentStamp && command.DocumentStamp != Host.GetDocumentStamp(command.Command));
+				|| command.DocumentStamp != GetDocumentStamp(Host, command.Command);
 			if (command.bStale || bMoved)
 			{
 				RequestPlan(Host, command);
