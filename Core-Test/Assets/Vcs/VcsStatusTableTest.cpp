@@ -512,10 +512,10 @@ TEST_F(VcsStatusTableTest_T, NoFrameWaitsForASlowProvider)
 		NowMs += kSettleMs;
 		Table->Request();
 		Table->Pump(NowMs);
-		EXPECT_EQ(StateOf(kRock), "-");
+		ASSERT_FALSE(Project.bTimedOut) << "the frame waited until the provider gave up";
+		ASSERT_EQ(StateOf(kRock), "-");
 	}
 	EXPECT_EQ(Project.GetBegun(), 1u) << "one question at a time";
-	EXPECT_FALSE(Project.bTimedOut) << "a frame waited until the provider gave up";
 	Project.Hold(false);
 	ASSERT_TRUE(Answered());
 	EXPECT_EQ(StateOf(kRock), "untracked");
