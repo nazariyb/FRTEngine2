@@ -991,6 +991,33 @@ TEST(AssetWriterTest, AFileSavedSinceThePlanIsNotMovedOrTrashed)
 	}
 }
 
+// Between the check and the first step somebody deletes a meta and writes another one where it was to go. That is no move of
+// the op's, so its source stays too, and an undo has nothing to take apart.
+TEST(AssetWriterTest, AFirstRunTakesNobodyElsesFileForTheOneItWasToMove)
+{
+	CWriterTree tree("Чужа на місці");
+	tree.Write("/Project/a.png", "a");
+	tree.Write("/Project/a.png.meta", "meta");
+	const SAssetOp op = MakeOp({
+		FileStep(EAssetOpStep::Move, "/Project/a.png", "a", "/Project/b.png"),
+		FileStep(EAssetOpStep::Move, "/Project/a.png.meta", "meta", "/Project/b.png.meta"),
+		RewriteStep("/Project/b.png.meta", "meta with a former path", "meta")
+	});
+	tree.Vcs.SetDuringNextCheckOut([&tree]
+	{
+		platform::RemoveFile(tree.Abs("/Project/a.png.meta"));
+		tree.Write("/Project/b.png.meta", "theirs");
+	});
+	SAssetWriteReport report;
+	EXPECT_NE(tree.Writer->Run(op, report).Error, EVcsError::None);
+	EXPECT_TRUE(report.bStale);
+	EXPECT_FALSE(report.bChangedDisk);
+	EXPECT_EQ(tree.Read("/Project/a.png"), "a");
+	EXPECT_FALSE(tree.Exists("/Project/b.png"));
+	EXPECT_EQ(tree.Read("/Project/b.png.meta"), "theirs");
+	EXPECT_FALSE(tree.JournalExists());
+}
+
 // After a crash somebody makes a new file under the old name of one that has moved: the move is done, and the new file is
 // theirs.
 TEST(AssetWriterTest, AReplayTellsAMovedFileFromANewOneUnderItsOldName)

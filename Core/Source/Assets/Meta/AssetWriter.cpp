@@ -1143,7 +1143,9 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			// that a folder move of N assets does not list its folder N times.
 			const bool bCaseOnly = IsCaseOnly(step.Path, step.ToPath);
 			const bool bFromThere = bCaseOnly ? IsSpelledOnDisk(planned.From) : Exists(planned.From);
-			if (!bFromThere && (bCaseOnly ? IsSpelledOnDisk(planned.To) : Exists(planned.To)))
+			// On a replay the file at the target is the one that moved before the crash. On a first run it was at its old place
+			// a moment ago, so somebody took it away since and made or moved another one there.
+			if (!bFromThere && (bReplay || bCaseOnly) && (bCaseOnly ? IsSpelledOnDisk(planned.To) : Exists(planned.To)))
 			{
 				result = AssetStepResult_E::AlreadySo;
 				++Report.StepsSkipped;

@@ -124,8 +124,8 @@ public:
 	};
 
 
-	// Whether every step of Op finds what it was planned with.
-	[[nodiscard]] static bool IsAsPlanned (const Tree_D& Tree, const SAssetOp& Op)
+	// Whether every step of Op finds what it was planned with. Spoiled: files kept for undos that somebody has written into.
+	[[nodiscard]] static bool IsAsPlanned (const Tree_D& Tree, const SAssetOp& Op, const FNames& Spoiled)
 	{
 		std::map<FString, FString, SStringLess> movedFrom;
 		FNames folders = Tree.Folders;
@@ -151,6 +151,10 @@ public:
 						&& *held == GetText(step))
 					{
 						continue;
+					}
+					if (Spoiled.contains(step.Path))
+					{
+						return false;
 					}
 					if (step.Kind == EAssetOpStep::CopyFile && step.Path.StartsWith("/Project/"))
 					{
@@ -409,7 +413,7 @@ private:
 			const FString* from = Tree.Find(step.Path);
 			const FString* to = bMove ? Tree.Find(step.ToPath) : nullptr;
 			if (from == nullptr
-				? !bMove || to != nullptr
+				? !bMove || (bReplay && to != nullptr)
 				: bReplay && to != nullptr && HashOf(*from) != step.Hash && IsOwn(*to, step, Steps))
 			{
 				Done(Out, step, true);
@@ -622,6 +626,10 @@ private:
 		const std::filesystem::path file = Tree.Abs(Path);
 		const std::filesystem::path beside = Tree.Tree / "їхній.tmp";
 		const bool bInPlace = Pick(2u) == 0u;
+		if (bInPlace)
+		{
+			SpoilKept(file);
+		}
 		std::error_code ec;
 		bool bWritten = platform::WriteFileText(bInPlace ? file : beside, text);
 		if (!bInPlace)
@@ -636,6 +644,27 @@ private:
 		Model.Files[Path] = text;
 		Alive.insert(text);
 		Theirs[Path] = text;
+	}
+
+	// A write into File in place goes into each name that it has: what is kept of it for an undo is not its old bytes any more.
+	void SpoilKept (const std::filesystem::path& File)
+	{
+		const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(File);
+		const std::filesystem::path undo = Tree.Tree.ProjectDir() / "Local" / "Assets" / "Undo";
+		platform::EnumerateDirectory(undo, [&] (const platform::SDirectoryEntry& Folder)
+		{
+			const std::filesystem::path folder = undo / Folder.Name.ToPath();
+			platform::EnumerateDirectory(folder, [&] (const platform::SDirectoryEntry& Entry)
+			{
+				const std::filesystem::path kept = folder / Entry.Name.ToPath();
+				if (identity.has_value() && platform::GetFileIdentity(kept) == identity)
+				{
+					Spoiled.insert(FString::FromPath(kept));
+				}
+				return true;
+			});
+			return true;
+		});
 	}
 
 	void OutsideDelete (const FString& Path)
@@ -1031,7 +1060,7 @@ private:
 			Fail(FString::Format("nothing is kept for an undo: {}", why));
 			return;
 		}
-		const bool bAsPlanned = Rules.IsAsPlanned(Model, Op);
+		const bool bAsPlanned = Rules.IsAsPlanned(Model, Op, Spoiled);
 		const std::vector<SAssetOpStep> logged = GetLoggedSteps(Model, Op);
 		uint32 stopAt = ~0u;
 		if (trouble == Trouble_E::Kill || trouble == Trouble_E::KillTwice || trouble == Trouble_E::LeftAndFinished)
@@ -1357,6 +1386,7 @@ private:
 	Texts_D Theirs;   // what somebody else wrote in this round, by path
 	FNames TheirDeletes;
 	FNames TheirNew;   // of Theirs, where no file was
+	FNames Spoiled;    // files kept for undos that somebody has written into since
 	FNames Reported;   // files that the reports of this round name
 	FNames Planned;    // new paths of the plan being made
 	std::vector<FString> Story;
