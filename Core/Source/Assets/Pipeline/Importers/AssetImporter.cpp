@@ -792,6 +792,7 @@ void ApplySubAssetOverrides (
 		{
 			ids.insert(sub.SubId != 0u ? sub.SubId : MakeSubId(sub.Label));
 		}
+		std::map<FString, FString> keptFrom;   // by the label of the file: the older label whose id it has
 		for (const auto& [label, oldLabel] : OrderSubAssetRenames(std::move(renames)))
 		{
 			SSubEntryDecl* const sub = findSub(label);
@@ -831,6 +832,28 @@ void ApplySubAssetOverrides (
 				edge.FromSub = edge.FromSub == current ? kept : edge.FromSub;
 			}
 			sub->SubId = kept;
+			keptFrom.insert_or_assign(sub->Label, oldLabel);
+		}
+		// A path leads to the sub-asset that has the id of its label. Where a label gave its id to another sub-asset (a chain
+		// of renames, a swap), the record's own use of it is spelled with the older label, whose id it has.
+		std::vector<std::pair<SEdgeDecl*, FStringView>> respelled;
+		for (const auto& [label, oldLabel] : keptFrom)
+		{
+			if (!ids.contains(MakeSubId(label)))
+			{
+				continue;
+			}
+			for (SEdgeDecl& edge : Result.Edges)
+			{
+				if (edge.FromSub == 0u && importers::NamesOwnSubAsset(edge, In.FileMountPath, label))
+				{
+					respelled.emplace_back(&edge, oldLabel);
+				}
+			}
+		}
+		for (const auto& [edge, oldLabel] : respelled)
+		{
+			edge->TargetPath = FString::Format("{}#{}", In.FileMountPath, oldLabel);
 		}
 	}
 
