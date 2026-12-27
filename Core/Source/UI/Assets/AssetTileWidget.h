@@ -134,6 +134,7 @@ private:
 	std::vector<assets::SelectionEntry_D> Chosen;   // of a frame in which something was chosen, in order
 	EntrySet_T ChosenSet;
 	assets::SelectionEntry_D ChosenFocus;
+	int ChosenFrame = -1;   // the frame of the last End: what End held back is chosen by the one of the next frame
 	bool bChosen = false;
 	bool bPaneFocused = false;
 };

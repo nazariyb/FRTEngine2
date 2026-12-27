@@ -94,6 +94,15 @@ struct WidgetTestWorld_T : browsing::BrowsingWorld_T
 		Run();
 	}
 
+	void ClickRight (FStringView Name)
+	{
+		MoveTo(Name);
+		ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+		Run();
+		ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+		Run(2u);
+	}
+
 	void Click (ImVec2 Place)
 	{
 		MoveTo(Place);

@@ -49,6 +49,10 @@ struct TileWorld_T : test::WidgetTestWorld_T
 
 	void DrawAll ()
 	{
+		if (bFieldFirst)
+		{
+			DrawField();
+		}
 		if (bOwnWindow)
 		{
 			ImGui::BeginChild("tiles", ImVec2(0.0f, 420.0f));
@@ -83,6 +87,24 @@ struct TileWorld_T : test::WidgetTestWorld_T
 			ImGui::EndChild();
 		}
 
+		if (!bFieldFirst)
+		{
+			DrawField();
+		}
+		ImGui::Button("target", ImVec2(200.0f, 40.0f));
+		Note("target");
+		if (ui::AcceptAssets([this] (const std::vector<SelectionEntry_D>&) { return Offer; }))
+		{
+			for (const SelectionEntry_D& entry : *ui::GetDraggedAssets())
+			{
+				Dropped.push_back(NameOf(entry.Asset));
+			}
+		}
+	}
+
+	// As an inspector has it: of the asset with the focus, and each asset's field has an id of its own.
+	void DrawField ()
+	{
 		if (const SelectionEntry_D* const focused = Selection.GetFocused())
 		{
 			const FString name = NameOf(focused->Asset);
@@ -96,15 +118,6 @@ struct TileWorld_T : test::WidgetTestWorld_T
 			Note("value");
 			ImGui::PopID();
 		}
-		ImGui::Button("target", ImVec2(200.0f, 40.0f));
-		Note("target");
-		if (ui::AcceptAssets([this] (const std::vector<SelectionEntry_D>&) { return Offer; }))
-		{
-			for (const SelectionEntry_D& entry : *ui::GetDraggedAssets())
-			{
-				Dropped.push_back(NameOf(entry.Asset));
-			}
-		}
 	}
 
 	std::vector<AssetTile_D> Tiles;
@@ -113,6 +126,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 	ui::AssetDropOffer_D Offer { "Take them", {} };
 	Names_T Dropped;
 	bool bOwnWindow = true;
+	bool bFieldFirst = false;    // the field is drawn before the tiles
 	bool bHidesRock10 = false;   // the pane counts it as not shown
 };
 }
@@ -190,6 +204,25 @@ TEST(AssetTileWidgetTest, AValueThatIsBeingTypedArrivesBeforeAnotherTileIsSelect
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Цегла" }));
 	EXPECT_EQ(world.Values["Rock2"], "сорок два");
 	EXPECT_EQ(world.Values["Цегла"], "");
+}
+
+TEST(AssetTileWidgetTest, ARightClickOnAnotherTileLosesNothingThatIsBeingTyped)
+{
+	FRT_TEST_MEMORY_POOL();
+	// The press itself selects. A field that is drawn before the tiles notices only in the next frame that it was left.
+	for (const bool bFieldFirst : { false, true })
+	{
+		TileWorld_T world;
+		world.bFieldFirst = bFieldFirst;
+		world.Open();
+		world.Click("Rock2");
+		world.Click("value");
+		world.Type("сорок два");
+		world.ClickRight("Цегла");
+		EXPECT_EQ(world.SelectedNames(), (Names_T { "Цегла" })) << bFieldFirst;
+		EXPECT_EQ(world.Values["Rock2"], "сорок два") << bFieldFirst;
+		EXPECT_EQ(world.Values["Цегла"], "") << bFieldFirst;
+	}
 }
 
 TEST(AssetTileWidgetTest, ADragTakesWhatIsSelectedOrTheOneAssetUnderIt)

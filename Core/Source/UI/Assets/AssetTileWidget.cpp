@@ -592,9 +592,12 @@ void AssetSelectionScope_T::Begin (assets::AssetSelection_T& InSelection, uint32
 	Selection = &InSelection;
 	GetEntry = std::move(InGetEntry);
 	ItemCount = Count;
-	bChosen = false;
 	ReadSelection();
 	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	if (ChosenFrame != context.FrameCount - 1)
+	{
+		bChosen = false;   // held back, and then the pane was not drawn any more
+	}
 	// Esc ends a drag, and the selection stays.
 	const bool bEscapeClears = !IsDraggingAssets() && gEndFrame != ImGui::GetFrameCount();
 	// ImGui puts the keyboard on the first item of a window that opens, which is nobody's choice.
@@ -705,7 +708,11 @@ void AssetSelectionScope_T::End ()
 		? GetEntry(static_cast<uint32>(rangeStart))
 		: assets::SelectionEntry_D {};
 	bPaneFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
-	if (bChosen)
+	ChosenFrame = context.FrameCount;
+	// A right click selects with its press. A field that lost the keyboard to it gives what was typed when it is drawn next:
+	// if it stands before this pane, in the next frame, which has to show the old selection still.
+	const bool bFieldHasToGive = context.InputTextDeactivatedState.ID != 0u;
+	if (bChosen && !bFieldHasToGive)
 	{
 		std::vector<assets::SelectionEntry_D> entries;
 		uint32 focused = ~0u;   // the last one, if the one with the focus is not selected any more
