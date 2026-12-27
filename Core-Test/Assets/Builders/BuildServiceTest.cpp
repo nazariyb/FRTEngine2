@@ -2597,26 +2597,33 @@ TEST_F(BuildServiceTest, ARebuildThatGivesTheSameBytesSaysSoAndStoresNothing)
 	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
 }
 
-// Decision 19. Other bytes are BUILD002, and they are what is stored and served from then on, here and at the next start; a
-// step that reads the output builds again over them.
-// Fails when: the stored bytes keep their place, or the mismatch is not reported.
+// Decision 19. Other bytes are BUILD002, and they are what is stored and served from then on, here and at the next start. What
+// reads the output builds again over them, and so does what reads that: the manager is told of each.
+// Fails when: the stored bytes keep their place, the mismatch is not reported, or a reader waits for a registry commit.
 TEST_F(BuildServiceTest, ARebuildThatGivesOtherBytesReportsBuild002AndItsBytesAreServed)
 {
+	constexpr FStringView noiseGuid = "11111111111111111111111111111111";
+	constexpr FStringView readerGuid = "22222222222222222222222222222222";
 	WriteContent("Data/N.nondet", "noise");
-	WriteContent("Data/U.upstream", "placeholder");
+	WriteMeta("Data/N.nondet", noiseGuid);
+	WriteContent("Data/U.upstream", FString::Format("upstream {}\n", noiseGuid).View());
+	WriteMeta("Data/U.upstream", readerGuid);
+	WriteContent("Data/V.upstream", FString::Format("upstream {}\n", readerGuid).View());
+	WriteContent("Data/Other.counting", "reads nothing of it");
 	StartRegistry();
 	const SAssetId64 n = IdOf("/Project/Data/N.nondet");
-	WriteContent(
-		"Data/U.upstream", FString::Format("upstream {}\n", GuidOf("/Project/Data/N.nondet").ToString()).View());
-	Rescan("/Project/Data/U.upstream");
 	const SAssetId64 u = IdOf("/Project/Data/U.upstream");
+	const SAssetId64 v = IdOf("/Project/Data/V.upstream");
 	std::optional<std::vector<uint8>> rebuilt;
 	{
 		CBuildService& service = MakeService();
-		ASSERT_EQ(service.EnsureNow(u), EEnsureResult::Ready) << Failure(service, u).CStr();
-		ASSERT_EQ(service.EnsureNow(n), EEnsureResult::Ready) << Failure(service, n).CStr();
+		for (const SAssetId64 id : { v, u, n, IdOf("/Project/Data/Other.counting") })
+		{
+			ASSERT_EQ(service.EnsureNow(id), EEnsureResult::Ready) << Failure(service, id).CStr();
+		}
 		const std::optional<std::vector<uint8>> stored = ReadChunk(LastChunks(), n, 0u);
 		const std::optional<std::vector<uint8>> storedReader = ReadChunk(LastChunks(), u, 0u);
+		const std::optional<std::vector<uint8>> storedNext = ReadChunk(LastChunks(), v, 0u);
 		ASSERT_TRUE(stored.has_value());
 		service.ResetCounters();
 		const RebuildResult_D result = RebuildNow(service, n);
@@ -2631,15 +2638,15 @@ TEST_F(BuildServiceTest, ARebuildThatGivesOtherBytesReportsBuild002AndItsBytesAr
 
 		std::set<SAssetId64> changed;
 		service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
-		EXPECT_EQ(changed, std::set<SAssetId64>({ n })) << "the manager loads it again";
+		EXPECT_EQ(changed, std::set<SAssetId64>({ n, u, v })) << "the manager loads them again";
 		EXPECT_EQ(service.Ensure(n, EBuildPriority::Visible), EEnsureResult::Ready);
 		EXPECT_EQ(service.GetCounters().Builds, 1u);
 		rebuilt = ReadChunk(LastChunks(), n, 0u);
 		ASSERT_TRUE(rebuilt.has_value());
 		EXPECT_NE(rebuilt, stored);
 
-		WriteContent("Data/Other.counting", "a registry commit");
-		Rescan("/Project/Data/Other.counting");
+		EXPECT_EQ(service.EnsureNow(v), EEnsureResult::Ready) << Failure(service, v).CStr();
+		EXPECT_NE(ReadChunk(LastChunks(), v, 0u), storedNext);
 		EXPECT_EQ(service.EnsureNow(u), EEnsureResult::Ready) << Failure(service, u).CStr();
 		EXPECT_NE(ReadChunk(LastChunks(), u, 0u), storedReader) << "it holds the new output's hash";
 		Services.clear();
@@ -2647,6 +2654,68 @@ TEST_F(BuildServiceTest, ARebuildThatGivesOtherBytesReportsBuild002AndItsBytesAr
 	CBuildService& next = MakeService();
 	EXPECT_EQ(next.Ensure(n, EBuildPriority::Visible), EEnsureResult::Ready);
 	EXPECT_EQ(ReadChunk(LastChunks(), n, 0u), rebuilt);
+}
+
+// A build that read the old output before the rebuild stored another one, and ends after it, is no answer: its asset is built
+// over the new one.
+// Fails when: the reader's request, open while the rebuild ends, settles on what it read.
+TEST_F(BuildServiceTest, AReaderThatRunsBesideTheRebuildOfItsInputIsBuiltOverTheNewOutput)
+{
+	constexpr FStringView noiseGuid = "11111111111111111111111111111111";
+	WriteContent("Data/N.nondet", "noise");
+	WriteMeta("Data/N.nondet", noiseGuid);
+	WriteContent("Data/R.report", FString::Format("upstream {}\nhold\n", noiseGuid).View());
+	StartRegistry();
+	const SAssetId64 n = IdOf("/Project/Data/N.nondet");
+	const SAssetId64 r = IdOf("/Project/Data/R.report");
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(n), EEnsureResult::Ready);
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	EXPECT_EQ(service.Ensure(r, EBuildPriority::Visible), EEnsureResult::Building);
+	EXPECT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 30.0))
+		<< "it has read the old output";
+	EXPECT_FALSE(RebuildNow(service, n).bIdentical);
+	GReleaseHeld.store(true, std::memory_order_release);
+	EXPECT_EQ(service.EnsureNow(r), EEnsureResult::Ready) << Failure(service, r).CStr();
+	EXPECT_EQ(service.EnsureNow(n), EEnsureResult::Ready);
+	const std::optional<std::vector<uint8>> output = ReadChunk(LastChunks(), n, 0u);
+	ASSERT_TRUE(output.has_value());
+	std::vector<uint8> expected = ToBytes(FString::Format("report:upstream {}\nhold\n", noiseGuid).View());
+	const hash::SContentHash hash = hash::HashContent(*output);
+	expected.insert(expected.end(), std::begin(hash.Bytes), std::end(hash.Bytes));
+	EXPECT_EQ(ReadChunk(LastChunks(), r, 0u), std::optional<std::vector<uint8>>(expected));
+}
+
+// Two files with the same bytes have one key and one stored output, which a rebuild of either replaces: the other serves it
+// too, from where it is stored now.
+// Fails when: the other asset goes on naming the place of the old output, where its next read finds other bytes.
+TEST_F(BuildServiceTest, ARebuildReplacesTheOutputOfEveryAssetThatHasItsKey)
+{
+	WriteContent("Data/One.nondet", "the same noise");
+	WriteContent("Data/Two.nondet", "the same noise");
+	StartRegistry();
+	const SAssetId64 one = IdOf("/Project/Data/One.nondet");
+	const SAssetId64 two = IdOf("/Project/Data/Two.nondet");
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(one), EEnsureResult::Ready);
+		ASSERT_EQ(service.EnsureNow(two), EEnsureResult::Ready);
+		ASSERT_EQ(service.GetLocations(one), service.GetLocations(two)) << "the premise";
+		EXPECT_FALSE(RebuildNow(service, one).bIdentical);
+		std::set<SAssetId64> changed;
+		service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+		EXPECT_EQ(changed, std::set<SAssetId64>({ one, two }));
+		EXPECT_EQ(service.Ensure(one, EBuildPriority::Visible), EEnsureResult::Ready);
+		EXPECT_EQ(service.Ensure(two, EBuildPriority::Visible), EEnsureResult::Ready);
+		EXPECT_EQ(service.GetLocations(two), service.GetLocations(one));
+		Services.clear();
+	}
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.Ensure(one, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(next.Ensure(two, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(next.GetLocations(two), next.GetLocations(one));
+	EXPECT_EQ(next.GetCounters().Builds, 0u);
 }
 
 // A rebuild that fails says why to who asked, and what is stored, served and recorded stays: the output is still the one of

@@ -261,7 +261,14 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 		}
 		else
 		{
-			PlanFedAnew(plan, out.bIdentical);
+			if (out.bIdentical)
+			{
+				PlanAnew(plan.Translator != nullptr ? MakeTranslateKey(plan.RecordId) : MakeStoreKey(plan.Id), true);
+			}
+			else
+			{
+				ReplaceOutput(plan);
+			}
 			result.bIdentical = result.bIdentical && out.bIdentical;
 			for (SDiagnostic& problem : ParseFailureLines(out.Mismatch, plan.AssetMountPath))
 			{
@@ -308,14 +315,89 @@ void CBuildService::SImpl::FinishRebuild (uint64 Ticket, FStringView AssetMountP
 	}
 }
 
-void CBuildService::SImpl::PlanFedAnew (const SStepPlan& Plan, bool bFailedOnly)
+void CBuildService::SImpl::ReplaceOutput (const SStepPlan& Plan)
 {
-	const bool bTranslate = Plan.Translator != nullptr;
-	if (!bFailedOnly)
+	++OutputsReplaced;
+	const auto makeKey = Plan.Translator != nullptr ? &MakeTranslateKey : &MakeStoreKey;
+	std::set<FString> steps { makeKey(Plan.Translator != nullptr ? Plan.RecordId : Plan.Id) };
+	if (const auto rebuilt = Entries.find(Plan.StepText); rebuilt != Entries.end())
 	{
-		(void)Scheduler->DetachFinished(bTranslate ? MakeTranslateKey(Plan.RecordId) : MakeStoreKey(Plan.Id));
+		const SBuildStateEntry entry = rebuilt->second;
+		std::vector<SBuildStateEntry> sharing;
+		for (const auto& [stepText, other] : Entries)
+		{
+			if (other.Step.Builder == entry.Step.Builder && other.Key == entry.Key && !other.Locations.empty())
+			{
+				sharing.push_back(other);
+			}
+		}
+		for (SBuildStateEntry& other : sharing)
+		{
+			const std::optional<SAssetId64> id = ParseStepAsset(other.Step.Asset);
+			if (id && Plan.Translator == nullptr && Published.contains(*id) && !Unsaved.contains(*id))
+			{
+				Publish(*id, entry.Locations);
+			}
+			if (id)
+			{
+				steps.insert(makeKey(*id));
+			}
+			if (other.Locations != entry.Locations)
+			{
+				other.Locations = entry.Locations;
+				other.ValueNames = entry.ValueNames;
+				AppendState(other);
+			}
+		}
 	}
-	for (const SAssetId64 id : bTranslate ? FindRecordAssets(Plan.RecordId) : std::vector<SAssetId64> { Plan.Id })
+	AddReaders(steps);
+	for (const FString& key : steps)
+	{
+		(void)Scheduler->DetachFinished(key);
+		PlanAnew(key, false);
+	}
+}
+
+void CBuildService::SImpl::AddReaders (std::set<FString>& Steps) const
+{
+	const auto isRead = [&Steps] (const SDdcInput& Input)
+	{
+		const std::optional<SUpstreamInputName> name =
+			Input.Kind == "Upstream" ? ParseUpstreamInputName(Input.Name) : std::nullopt;
+		return name && Steps.contains(name->GetSchedulerKey());
+	};
+	for (size_t known = 0u; known != Steps.size();)
+	{
+		known = Steps.size();
+		for (const FString& key : std::vector<FString>(Steps.begin(), Steps.end()))
+		{
+			if (const std::optional<SAssetId64> record = ParseTranslateKey(key))
+			{
+				for (const SAssetId64 id : FindRecordAssets(*record))
+				{
+					Steps.insert(MakeStoreKey(id));
+				}
+			}
+		}
+		for (const auto& [stepText, entry] : Entries)
+		{
+			// A Translate step reads no other step's output.
+			const std::optional<SAssetId64> id = std::any_of(entry.Inputs.begin(), entry.Inputs.end(), isRead)
+				? ParseStepAsset(entry.Step.Asset)
+				: std::nullopt;
+			if (id)
+			{
+				Steps.insert(MakeStoreKey(*id));
+			}
+		}
+	}
+}
+
+void CBuildService::SImpl::PlanAnew (const FString& Key, bool bFailedOnly)
+{
+	const std::optional<SAssetId64> record = ParseTranslateKey(Key);
+	for (const SAssetId64 id :
+		record ? FindRecordAssets(*record) : std::vector { ParseStoreKey(Key).value_or(SAssetId64 {}) })
 	{
 		const auto state = Assets.find(id);
 		if (state != Assets.end()

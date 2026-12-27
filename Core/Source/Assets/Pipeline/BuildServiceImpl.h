@@ -573,6 +573,7 @@ struct CBuildService::SImpl
 		uint64 BuilderRevision = 0u;            // the builder registry's
 		uint64 RequestRegistryRevision = 0u;    // the registry's revision its step was planned and requested at (MarkCommitted)
 		uint64 RequestBuilderRevision = 0u;     // the builder registry's
+		uint64 RequestOutputsReplaced = 0u;     // the service's OutputsReplaced
 		std::shared_ptr<SStepRun> RequestRun;   // the run its open request rides (RequestStep): what its commit reads
 		// Decision 55: the module builder its latest plan keyed with (empty for a Core builder's), its version and its
 		// module's CodeStamp then; NoteModuleRebuilds compares them with the builder registered now.
@@ -650,6 +651,7 @@ struct CBuildService::SImpl
 	std::set<SAssetId64> Changed;
 	CDamagedUpstreams DamagedUpstreams;   // reported by steps (GetUpstream), taken by ApplyUpstreamRepairs
 	uint64 RepairsArmed = 0u;             // decision 36's rebuilds armed so far: the last one's number (SAssetState::Repair)
+	uint64 OutputsReplaced = 0u;          // the outputs that a Rebuild gave other bytes so far (ReplaceOutput)
 	// Upstreams (scheduler keys, "A:" and "I:") whose repair was armed while a step of theirs planned without it still
 	// answered their key: DetachStaleUpstreams.
 	std::set<FString> StaleUpstreams;
@@ -919,10 +921,19 @@ struct CBuildService::SImpl
 	void CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome);
 	void FinishRebuild (uint64 Ticket, FStringView AssetMountPath);
 
-	// The output of Plan's step was replaced: each asset it feeds that has settled is planned anew at its next Ensure and
-	// listed for the manager (DrainChanged). A Translate step feeds every step of its record. bFailedOnly: only those that
-	// settled as Failed.
-	void PlanFedAnew (const SStepPlan& Plan, bool bFailedOnly);
+	/**
+	 * A Rebuild stored another output for Plan's step. Every step with the same key has it too, for they share the stored
+	 * record: their entries name where it lies now, and what is served moves there. All of them, and what has read any of them
+	 * at any depth, is planned anew (PlanAnew), and no finished step of theirs answers a need any more. A build that runs
+	 * meanwhile may have read the old output, so what it ends with is judged again (MarkCommitted).
+	 */
+	void ReplaceOutput (const SStepPlan& Plan);
+	// Adds to Steps, scheduler keys, the steps that read one of them when they were built last, at any depth. A Translate step
+	// is read by every step of its record.
+	void AddReaders (std::set<FString>& Steps) const;
+	// The assets that the step Key builds or, for a Translate step, feeds: each that has settled, or only as Failed, is planned
+	// anew at its next Ensure and listed for the manager (DrainChanged).
+	void PlanAnew (const FString& Key, bool bFailedOnly);
 
 
 	// One failed build, while its list is made (ListBuildProblems).
@@ -1310,9 +1321,10 @@ struct CBuildService::SImpl
 	 * failed one), runs again on a worker, so while commits land faster than it runs its load stays Building (a known
 	 * limit, §7.9). Without a commit in between, nothing changes: the next Ensure answers at once. The builder registry
 	 * needs no stamp: a barrier's Gate cancels every request and step before builders change, and a first module load only
-	 * adds builders no live plan used.
+	 * adds builders no live plan used. When a Rebuild replaced an output since the request, the decision is of no revision:
+	 * the step may have read the output of before, so the next Ensure plans again too.
 	 */
-	static void MarkCommitted (SAssetState& State, EAssetStatus Status, const SBuildOutcome& Outcome);
+	void MarkCommitted (SAssetState& State, EAssetStatus Status, const SBuildOutcome& Outcome) const;
 
 	// Decision 55: the module builder a plan keyed with, for NoteModuleRebuilds.
 	static void NoteBuilder (SAssetState& State, const SKeyParts& Parts);

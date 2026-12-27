@@ -4193,11 +4193,13 @@ uint64 CBuildService::SImpl::OlderRevision (uint64 Revision, uint64 Other) noexc
 	return Revision == 0u ? Other : (Other == 0u ? Revision : std::min(Revision, Other));
 }
 
-void CBuildService::SImpl::MarkCommitted (SAssetState& State, EAssetStatus Status, const SBuildOutcome& Outcome)
+void CBuildService::SImpl::MarkCommitted (SAssetState& State, EAssetStatus Status, const SBuildOutcome& Outcome) const
 {
 	State.Status = Status;
 	State.Request = 0u;
-	State.RegistryRevision = OlderRevision(State.RequestRegistryRevision, Outcome.Stamp);
+	State.RegistryRevision = State.RequestOutputsReplaced == OutputsReplaced
+		? OlderRevision(State.RequestRegistryRevision, Outcome.Stamp)
+		: 0u;
 	State.BuilderRevision = State.RequestBuilderRevision;
 }
 
@@ -4873,6 +4875,7 @@ EEnsureResult CBuildService::SImpl::Ensure (SAssetId64 Id, EBuildPriority Priori
 	state.RequestPriority = Priority;
 	state.RequestRegistryRevision = p.Stamp;   // what the plan read: its commit decides as of it, or of an older plan it rests on
 	state.RequestBuilderRevision = CBuilderRegistry::Get().GetRevision();
+	state.RequestOutputsReplaced = OutputsReplaced;
 	state.Request = RequestStep(
 		plan.Run, Priority, [this, Id] (const SBuildOutcome& Outcome) { CommitStore(Id, Outcome); }, &state.RequestRun);
 	return EEnsureResult::Building;
