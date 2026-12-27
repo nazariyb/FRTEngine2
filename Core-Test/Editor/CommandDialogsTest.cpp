@@ -192,7 +192,8 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 	EXPECT_FALSE(dialog.Pick);
 
 	plan.Uses = {
-		world.MakeUse("/Project/M_Floor.frt", "BaseColor"), world.MakeUse("/Project/M_Wall.frt", "Normal"),
+		world.MakeUse("/Project/M_Floor.frt", "BaseColor"),
+		world.MakeUse("/Project/Models/Crate.gltf#material:Дерево/Темне", "Normal"),
 		world.MakeUse("/Project/Data/Weapons.frt#Rifle", "Icon"),
 		world.MakeUse("Source/Game.cpp", "41:7", AssetUseKind_E::Code)
 	};
@@ -202,7 +203,8 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 	EXPECT_EQ(
 		LinesOf(dialog.Lists[0]),
 		(Names_T {
-			"M_Floor.frt | BaseColor", "M_Wall.frt | Normal", "Weapons.frt#Rifle | Icon", "Game.cpp:41 | FRT_ASSET"
+			"M_Floor.frt | BaseColor", "Crate.gltf#material:Дерево/Темне | Normal", "Weapons.frt#Rifle | Icon",
+			"Game.cpp:41 | FRT_ASSET"
 		}));
 	EXPECT_EQ(
 		dialog.Notes,
@@ -390,7 +392,7 @@ TEST(CommandDialogsTest, TheDialogsOfAModelWriteTheirLinesIntoTheItems)
 	FRT_TEST_MEMORY_POOL();
 	CommandWorld_T world;
 	const FStringView skin = "/Project/Models/Crate.gltf#material:Skin";
-	SAssetCommand extract = world.Make(ExtractMaterials, { skin, "/Project/Models/Crate.gltf#mesh:Body" });
+	SAssetCommand extract = world.Make(ExtractMaterials, { skin, "/Project/Models/Crate.gltf#mesh:Body/LOD0" });
 	AssetCommandPlan_D plan;
 	plan.Choices = {
 		MakeChoice("material:Skin", "/Project/Models/M_Skin.frt"),

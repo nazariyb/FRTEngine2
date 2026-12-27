@@ -140,11 +140,11 @@ TEST(PickerQueryTest, RecentOnesKeepTheirOrderAndTheirPlaceInASearch)
 	PickerRequest_D request;
 	request.Target = world.GetCore().Texture;
 	const SAssetId assets[] = {
-		world.IdOf("/Project/Images/Rock10.png"), world.IdOf("/Project/Models/Old/M_Rust.frt"),
-		world.IdOf("/Project/Images/Rock2.png"), SAssetId { SGuid::NewRandom(), 0u },
-		world.IdOf("/Project/Images/Rock10.png"),
+		world.IdOf("/Project/Images/Rock2.png"), world.IdOf("/Project/Models/Old/M_Rust.frt"),
+		world.IdOf("/Project/Images/Rock10.png"), SAssetId { SGuid::NewRandom(), 0u },
+		world.IdOf("/Project/Images/Rock2.png"),
 	};
-	EXPECT_EQ(NamesOf(world.View(), FindPickable(world.View(), request, assets)), (Names_T { "Rock10", "Rock2" }))
+	EXPECT_EQ(NamesOf(world.View(), FindPickable(world.View(), request, assets)), (Names_T { "Rock2", "Rock10" }))
 		<< "in the order they came, without the material, the one that is gone, and the second mention";
 	const std::optional<SAssetQuery> typed = SAssetQuery::Parse("rock2");
 	ASSERT_TRUE(typed);

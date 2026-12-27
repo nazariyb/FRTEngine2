@@ -1,5 +1,5 @@
 // How assets are drawn, selected and dragged (UI/Assets/AssetTileWidget.h), without a device. Invariants:
-// - a press selects nothing, its release does, and from the next frame on: what is being typed elsewhere arrives first;
+// - a pane that opens selects nothing, and neither does a press: its release does, and from the next frame on: what is being typed elsewhere arrives first;
 // - a drag of an asset that is not selected takes it alone and changes no selection, one of a selected asset takes them all;
 // - a place that refuses gets nothing;
 // - a range by Shift begins at the asset that was clicked, never at another one that stands in its place now;
@@ -36,12 +36,22 @@ struct TileWorld_T : test::WidgetTestWorld_T
 		Tiles.push_back(MakeAssetTile(View(), Find("/Project/Models/Crate.gltf")));
 		Tiles.push_back(MakeFolderTile(View(), "/Project/Models"));
 		DrawContent = [this] { DrawAll(); };
+	}
+
+	// The window opens. bInItself: the tiles stand in it and not in a window of their own, so it opens with the keyboard on
+	// the first one.
+	void Open (bool bInItself = false)
+	{
+		bOwnWindow = !bInItself;
 		Run(3u);
 	}
 
 	void DrawAll ()
 	{
-		ImGui::BeginChild("tiles", ImVec2(0.0f, 420.0f));
+		if (bOwnWindow)
+		{
+			ImGui::BeginChild("tiles", ImVec2(0.0f, 420.0f));
+		}
 		Scope.Begin(
 			Selection, static_cast<uint32>(Tiles.size()), [this] (uint32 Index) { return Tiles[Index].Entry; }, true);
 		for (uint32 i = 0u; i < Tiles.size(); ++i)
@@ -58,7 +68,10 @@ struct TileWorld_T : test::WidgetTestWorld_T
 			Scope.EndItem();
 		}
 		Scope.End();
-		ImGui::EndChild();
+		if (bOwnWindow)
+		{
+			ImGui::EndChild();
+		}
 
 		if (const SelectionEntry_D* const focused = Selection.GetFocused())
 		{
@@ -89,6 +102,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 	std::unordered_map<FString, FString, NameHasher_T> Values;
 	ui::AssetDropOffer_D Offer { "Take them", {} };
 	Names_T Dropped;
+	bool bOwnWindow = true;
 };
 }
 
@@ -97,7 +111,7 @@ TEST(AssetTileWidgetTest, TheReleaseSelectsAndTheKeysAddToWhatIsSelected)
 {
 	FRT_TEST_MEMORY_POOL();
 	TileWorld_T world;
-	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "a window that opens selects nothing";
+	world.Open();
 	world.MoveTo("Rock10");
 	world.Hold(true);
 	world.Run(3u);
@@ -140,10 +154,22 @@ TEST(AssetTileWidgetTest, TheReleaseSelectsAndTheKeysAddToWhatIsSelected)
 	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "a click beside the tiles";
 }
 
+TEST(AssetTileWidgetTest, APaneThatOpensWithTheKeyboardSelectsNothingYet)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Open(true);
+	EXPECT_NE(ImGui::GetCurrentContext()->NavId, 0u) << "the keyboard is on its first tile";
+	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "where nobody has put it";
+	world.Press(ImGuiKey_RightArrow);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10" })) << "the arrows select";
+}
+
 TEST(AssetTileWidgetTest, AValueThatIsBeingTypedArrivesBeforeAnotherTileIsSelected)
 {
 	FRT_TEST_MEMORY_POOL();
 	TileWorld_T world;
+	world.Open();
 	world.Click("Rock2");
 	ASSERT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
 	world.Click("value");
@@ -159,6 +185,7 @@ TEST(AssetTileWidgetTest, ADragTakesWhatIsSelectedOrTheOneAssetUnderIt)
 {
 	FRT_TEST_MEMORY_POOL();
 	TileWorld_T world;
+	world.Open();
 	world.Click("Rock2");
 	world.Wait();
 	world.Drag("Цегла", "target");
@@ -205,6 +232,7 @@ TEST(AssetTileWidgetTest, ARangeBeginsAtTheAssetThatWasClickedAndNotAtItsPlace)
 {
 	FRT_TEST_MEMORY_POOL();
 	TileWorld_T world;
+	world.Open();
 	world.Click("Rock2");
 	world.Wait();
 	std::swap(world.Tiles[0], world.Tiles[3]);   // another order: "Цегла" stands first now
@@ -221,6 +249,7 @@ TEST(AssetTileWidgetTest, EveryTileHasTheSameSizeWhateverItSays)
 {
 	FRT_TEST_MEMORY_POOL();
 	TileWorld_T world;
+	world.Open();
 	AssetTile_D& changed = world.Tiles[1];
 	changed.Name = "Дуже довга назва каменю, яка не вміщується ні в один рядок, ні у два рядки під картинкою";
 	changed.Badges = {

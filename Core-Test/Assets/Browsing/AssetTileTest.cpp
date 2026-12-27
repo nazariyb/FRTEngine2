@@ -174,6 +174,8 @@ TEST(AssetTileTest, PartsHaveTheirFilesFolderAndFoldersCountWhatIsBelow)
 	EXPECT_EQ(skin.Folder, "/Project/Models");
 	EXPECT_EQ(skin.Type, "Material");
 	EXPECT_FALSE(skin.bExpandable);
+	EXPECT_EQ(MakeAssetTile(world.View(), world.Find("/Project/Models/Crate.gltf#mesh:Body/LOD0")).Folder, skin.Folder)
+		<< "the slash is the name's own";
 	EXPECT_EQ(MakeAssetTile(world.View(), world.Find("/Project/Data/Weapons.frt")).Type, "DataTable<WeaponRow>");
 	EXPECT_EQ(MakeAssetTile(world.View(), world.Find("/Project/Data/Weapons.frt#Axe")).Type, "WeaponRow");
 	EXPECT_EQ(MakeAssetTile(world.View(), SRecordId {}).Entry, SelectionEntry_D {}) << "what is gone has no entry";

@@ -62,9 +62,10 @@ constexpr CsvSign_D kDecimalSigns[] = { { ".", '.' }, { ",", ',' } };
 	return FString::Format("{} {}{}", Number, One, Number == 1u ? "" : "s");
 }
 
+// "T_Rust.png", "Crate.gltf#material:Wood/Dark": a slash behind the file belongs to the part's own name.
 [[nodiscard]] FStringView GetLeaf (FStringView MountPath) noexcept
 {
-	const FStringView parent = assets::GetMountPathParent(MountPath);
+	const FStringView parent = assets::GetMountPathParent(MountPath.SplitFirst('#').Left);
 	return parent.IsEmpty() ? MountPath : MountPath.RightChop(parent.Len() + 1u);
 }
 

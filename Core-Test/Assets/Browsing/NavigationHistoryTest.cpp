@@ -46,7 +46,7 @@ TEST(NavigationHistoryTest, BackAndForwardGoThroughThePlaces)
 	EXPECT_EQ(FolderOf(history.GoForward(kAll)), "/Project/Моделі");
 	history.Visit(In("/Project/Звуки"));
 	EXPECT_FALSE(history.CanGoForward(kAll)) << "a new place forgets what forward led to";
-	EXPECT_EQ(FolderOf(history.GoBack(kAll)), "/Project/Моделі");
+	EXPECT_EQ(*history.GoBack(kAll), In("/Project/Моделі"));
 }
 
 TEST(NavigationHistoryTest, APlaceThatIsGoneIsSteppedOverUntilItIsBack)

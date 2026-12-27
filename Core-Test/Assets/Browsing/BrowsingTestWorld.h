@@ -60,7 +60,7 @@ namespace frt::test::browsing
 {
 /**
  * /Project/Images     Цегла.png, Дерево.png, Rock2.png, Rock10.png
- * /Project/Models     Crate.gltf with mesh:Body, material:Skin, image:Inside (in the file) and image:Beside (a file's)
+ * /Project/Models     Crate.gltf with mesh:Body/LOD0, material:Skin, image:Inside (in the file) and image:Beside (a file's)
  * /Project/Models/Old M_Rust.frt (a material)
  * /Project/Data       Річ.frt (an Item), Шабля.frt (a Weapon), Weapons.frt (Rifle, Rifle556, Axe), Ammo.frt (Shell)
  */
@@ -80,7 +80,7 @@ struct BrowsingWorld_T
 		assets::registry_test::AddMaterial(delta, "/Project/Models/Old/M_Rust.frt", { "/Project/Images/Цегла.png" });
 		assets::SRecordUpsert& crate = Add(delta, "/Project/Models/Crate.gltf", GetCore().Model, "Model.Gltf");
 		using enum assets::ERecordFlags;
-		crate.SubEntries.push_back({ "mesh:Body", 0u, GetCore().Mesh, None });
+		crate.SubEntries.push_back({ "mesh:Body/LOD0", 0u, GetCore().Mesh, None });
 		crate.SubEntries.push_back({ "material:Skin", 0u, GetCore().Material, None });
 		crate.SubEntries.push_back({ "image:Inside", 0u, GetCore().Texture, Embedded });
 		crate.SubEntries.push_back({ "image:Beside", 0u, GetCore().Texture, None });
