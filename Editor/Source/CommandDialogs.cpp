@@ -32,6 +32,9 @@ constexpr double kRestSeconds = 0.25;
 // So many things are named in a title, and the rest counted.
 constexpr size_t kNamedInTitle = 3u;
 
+// So many references to a row are rewritten at once; the planner of the command has the same rule.
+constexpr size_t kMaxRowReferences = 50u;
+
 constexpr FStringLiteral kCancel = "Cancel";
 constexpr FStringLiteral kClose = "Close";
 constexpr FStringLiteral kDelete = "Delete";
@@ -251,6 +254,27 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 	return Items.empty() ? std::nullopt : std::optional(request);
 }
 
+// Why the references to a row cannot be made to name another row or another key; empty: as far as Uses tells, they can.
+[[nodiscard]] FString GetRewriteRefusal (const AssetCommandPlan_D& Plan)
+{
+	for (const AssetUse_D& use : Plan.Uses)
+	{
+		const FStringView file = use.UserPath.View().SplitFirst('#').Left;
+		if (use.Kind == AssetUseKind_E::Code)
+		{
+			return FString::Format(
+				"{}:{} names it, and code is not written", GetFileName(file), use.Where.View().SplitFirst(':').Left);
+		}
+		if (file.EndsWith<ESearchCase::IgnoreCaseAscii>(".csv"))
+		{
+			return FString::Format("{} names it, and CSV tables are not written", GetFileName(file));
+		}
+	}
+	return Plan.Uses.size() <= kMaxRowReferences
+		? FString()
+		: FString::Format("it has {} references, and {} are the most", Plan.Uses.size(), kMaxRowReferences);
+}
+
 [[nodiscard]] bool IsAmong (const std::vector<AssetCommandItem_D>& Items, const assets::SAssetId& Asset) noexcept
 {
 	return std::ranges::find(Items, Asset, &AssetCommandItem_D::Asset) != Items.end();
@@ -349,7 +373,7 @@ void MakeDeleteDialog (
 		Dialog.Lists.push_back(ListUsers(Plan));
 		if (std::optional<assets::PickerRequest_D> request = MakeReplacementRequest(View, Command.Items))
 		{
-			Dialog.Pick = DialogPick_D { "Replace with:", true, false, false, std::move(*request), {}, {} };
+			Dialog.Pick = DialogPick_D { "Replace with:", true, false, false, std::move(*request), {}, {}, {} };
 		}
 	}
 	Dialog.Buttons = { { kDelete, {}, true }, { kCancel } };
@@ -494,7 +518,7 @@ void MakeReplaceDialog (
 {
 	const AssetCommandItem_D& item = Command.Items.front();
 	const FString name = GetItemName(View, item);
-	DialogPick_D pick { FString::Format("Replace {} with", name), false, false, true, {}, {}, {} };
+	DialogPick_D pick { FString::Format("Replace {} with", name), false, false, true, {}, {}, {}, {} };
 	pick.Request = MakeReplacementRequest(View, { item }).value_or(assets::PickerRequest_D {});
 	if (const std::optional<assets::SAssetData> with = FindRecord(View, item.With))
 	{
@@ -566,11 +590,13 @@ void MakeConfirmDialog (
 
 void MakeRenameRowDialog (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 {
+	const size_t references =
+		Plan.Uses.size() - static_cast<size_t>(std::ranges::count(Plan.Uses, AssetUseKind_E::Code, &AssetUse_D::Kind));
 	Dialog.Lists.push_back(ListUsers(Plan));
 	Dialog.Notes.emplace_back("\"Rename\" keeps the old name working.");
 	Dialog.Buttons = {
 		{ "Rename" },
-		{ FString::Format("Rename and update {}", Count(Plan.Uses.size(), "reference")) },
+		{ FString::Format("Rename and update {}", Count(references, "reference")) },
 		{ kCancel },
 	};
 }
@@ -582,9 +608,15 @@ void MakeDeleteRowsDialog (
 	EditorDialog_D& Dialog)
 {
 	Dialog.Lists.push_back(ListUsers(Plan));
-	if (std::optional<assets::PickerRequest_D> request = MakeReplacementRequest(View, Command.Items))
+	const std::optional<assets::PickerRequest_D> request = MakeReplacementRequest(View, Command.Items);
+	const FString refusal = GetRewriteRefusal(Plan);
+	if (request && !refusal.IsEmpty())
 	{
-		Dialog.Pick = DialogPick_D { "Use this row instead:", true, false, false, std::move(*request), {}, {} };
+		Dialog.Notes.push_back(FString::Format("Another row cannot take its place: {}.", refusal));
+	}
+	else if (request)
+	{
+		Dialog.Pick = DialogPick_D { "Use this row instead:", true, false, false, *request, {}, {}, {} };
 	}
 	Dialog.Buttons = { { kDelete, {}, true }, { kCancel } };
 }
@@ -754,6 +786,7 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 	DialogButton_D& first = Dialog.Buttons.front();
 	FString missing;   // what the command cannot even be planned without
 	FString refusal;   // what the first button cannot do as the dialog is
+	FString second;    // and the one beside it
 	const bool bTicked = Dialog.Pick && Dialog.Pick->bTicked;
 	const bool bPickedItself =
 		Dialog.Pick && Dialog.Pick->Picked.IsValid() && IsAmong(Command.Items, Dialog.Pick->Picked);
@@ -784,6 +817,7 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 			break;
 		}
 		case AssetCommandKind_E::DeleteRows: refusal = pickRefusal; break;
+		case AssetCommandKind_E::RenameRow: second = GetRewriteRefusal(Plan); break;
 		case AssetCommandKind_E::ReplaceReferences:
 			missing = pickRefusal;
 			refusal = bAnyTick ? "" : "No file is ticked";
@@ -820,7 +854,7 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 		button.Refusal = i == 0u && !missing.IsEmpty() ? missing
 			: !planRefusal.IsEmpty() ? planRefusal
 			: i == 0u ? refusal
-			: FString();
+			: second;
 	}
 }
 

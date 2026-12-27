@@ -479,6 +479,31 @@ TEST(CommandDialogsTest, TheDialogsOfATablesRows)
 	ASSERT_TRUE(answered);
 	EXPECT_EQ(answered->Kind, DeleteRows);
 	EXPECT_EQ(answered->Items[1].With, world.IdOf("/Project/Data/Weapons.frt#Rifle556"));
+
+	// What is not written, or too much at once.
+	const AssetCommandPlan_D used = plan;
+	const auto check = [&] (FStringView Button, FStringView Why)
+	{
+		SCOPED_TRACE(FString(Why).CStr());
+		const EditorDialog_D renames = world.Show(rename, plan);
+		EXPECT_EQ(ButtonsOf(renames), (Names_T { "Rename", FString(Button), "Cancel" }));
+		EXPECT_EQ(renames.Buttons[1].Refusal, Why);
+		const EditorDialog_D deletes = world.Show(rows, plan);
+		EXPECT_EQ(deletes.Pick.has_value(), Why.IsEmpty());
+		EXPECT_EQ(
+			std::ranges::count(deletes.Notes, FString::Format("Another row cannot take its place: {}.", Why)),
+			Why.IsEmpty() ? 0 : 1);
+	};
+	plan.Uses.push_back(world.MakeUse("Source/Game.cpp", "41:7", AssetUseKind_E::Code));
+	check("(Rename and update 2 references)", "Game.cpp:41 names it, and code is not written");
+	plan = used;
+	plan.Uses.push_back(world.MakeUse("/Project/Data/Prices.CSV#Rifle", "Item", AssetUseKind_E::Row));
+	check("(Rename and update 3 references)", "Prices.CSV names it, and CSV tables are not written");
+	plan = used;
+	plan.Uses.resize(50u, plan.Uses[0]);
+	check("Rename and update 50 references", "");
+	plan.Uses.resize(51u, plan.Uses[0]);
+	check("(Rename and update 51 references)", "it has 51 references, and 50 are the most");
 }
 
 TEST(CommandDialogsTest, ACsvFileIsReadAsTheMenusSay)
