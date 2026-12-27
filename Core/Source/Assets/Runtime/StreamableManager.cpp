@@ -170,7 +170,16 @@ SAssetId64 ResolveAuthoredId (const CStreamableManager::SImpl& impl, HAsset Self
 			}
 		}
 	}
-	return impl.Catalog.ResolveAlias(MakeAssetId64(Authored));   // decision 22: canonical ids into payloads
+	const SAssetId64 id = MakeAssetId64(Authored);
+	const SAssetId64 canonical = impl.Catalog.ResolveAlias(id);   // decision 22: canonical ids into payloads
+	if (!canonical.IsValid() && Authored.SubId != 0u && impl.Catalog.FindUnlabelledAsset(id, FStringView()).bPending)
+	{
+		// A sub-asset of a file whose labels are pending: it is no missing one yet, so the payload holds its id as authored,
+		// and a request for that id waits (ResolveEntries). When the labels come without it, the catalog lists this asset as
+		// changed, and its reload finds nothing here.
+		return id;
+	}
+	return canonical;
 }
 
 SAssetId64 ResolveFinalizeId (void* Manager, const SAssetId& Authored)
@@ -480,7 +489,8 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (
 	FStringView Path,
 	SRequest& Request,
 	SIssueOrder Key,
-	std::vector<HAsset>& Started)
+	std::vector<HAsset>& Started,
+	FStringView NoLabels)
 {
 	HAsset slot = Id.IsValid() ? Table.Find(Id) : HAsset {};
 	const bool bByPath = !Id.IsValid() && !Path.IsEmpty();
@@ -495,10 +505,12 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (
 	const auto why = [&]
 	{
 		// A path-only constant's mount path, or a bundle request's primary name.
-		return !Path.IsEmpty()
-			? FString::Format(
-				"the {} {} names no asset the catalog holds", Path.StartsWith('/') ? "path" : "name", Path)
-			: FString::Format("the id {:016x} names no asset the catalog holds", Id.Value);
+		const FString what = !Path.IsEmpty()
+			? FString::Format("the {} {}", Path.StartsWith('/') ? "path" : "name", Path)
+			: FString::Format("the id {:016x}", Id.Value);
+		return NoLabels.IsEmpty()
+			? FString::Format("{} names no asset the catalog holds", what)
+			: FString::Format("{} names a sub-asset of a file whose labels are not known: {}", what, NoLabels);
 	};
 	if (Table.IsLive(slot))
 	{
@@ -566,6 +578,36 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (
 	PendFailure(slot, load, Provider != nullptr ? Load001 : Load003, why(), EFailCause::Unknown);
 	Started.push_back(slot);
 	return slot;
+}
+
+bool CStreamableManager::SImpl::AwaitsLabels (SAssetId64 Asset, ELoadPriority Priority, FString* OutWhy)
+{
+	if (Provider == nullptr)
+	{
+		return false;
+	}
+	const EEnsureResult result = Provider->Ensure(Asset, Priority);
+	FString why;
+	// Ready with a failure: an earlier output stays in service while the export that has the new labels failed.
+	if (result == EEnsureResult::Building || (!Provider->GetFailure(Asset, why) && result == EEnsureResult::Ready))
+	{
+		return true;   // Ready: the export ran, and the file's re-analysis is on its way
+	}
+	if (OutWhy != nullptr)
+	{
+		*OutWhy = why.IsEmpty() ? FString("its build failed") : std::move(why);
+	}
+	return false;
+}
+
+bool CStreamableManager::SImpl::AwaitsDependencyLabels (HAsset Slot, const SSlotLoad& Load)
+{
+	bool bAwaits = false;
+	Catalog.ForEachPendingHardDependency(Table.GetId64(Slot), [&] (SAssetId64 Asset)
+	{
+		bAwaits = AwaitsLabels(Asset, Load.Priority) || bAwaits;   // every one asked for, so their exports run side by side
+	});
+	return bAwaits;
 }
 
 void CStreamableManager::SImpl::ForgetUnknownPath (const FString& Path)
@@ -1576,6 +1618,15 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			return;
 		}
 		const SAssetId64 id = Table.GetId64(Slot);
+		if (AwaitsDependencyLabels(Slot, *load))
+		{
+			if (state != EAssetState::Building)
+			{
+				Table.SetState(Slot, EAssetState::Building);
+				++progressed;
+			}
+			return;
+		}
 		if (Provider != nullptr)
 		{
 			// §8.5 step 2: a current BuildState entry or DDC hit publishes its locations at once; a miss builds.
@@ -3139,10 +3190,10 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 		{
 			continue;
 		}
-		// Waiting for the scan to commit an id (decision 52), or held by admission while its pools have room to admit it in a
-		// wait round (a wait never evicts, §8.11, so a request held by an over-budget pool cannot progress here; M8 decision
-		// 49: the pools of its entries).
-		if (request->bAdmissionHeld ? FindOverBudgetPool(*request) == nullptr : bScanRunning)
+		// Waiting for the scan to commit an id (decision 52) or for a file's labels, or held by admission while its pools have
+		// room to admit it in a wait round (a wait never evicts, §8.11, so a request held by an over-budget pool cannot
+		// progress here; M8 decision 49: the pools of its entries).
+		if (request->bAdmissionHeld ? FindOverBudgetPool(*request) == nullptr : bScanRunning || request->bAwaitsLabels)
 		{
 			return true;
 		}

@@ -319,6 +319,7 @@ struct SRequest
 	std::vector<HAsset> Pins;   // the hard closure, one InFlight count each while bPinsHeld
 	bool bPinsHeld = false;
 	uint32 Unresolved = 0u;
+	bool bAwaitsLabels = false;   // an unresolved entry names a sub-asset of a file whose labels are pending
 	std::vector<TUniqueFunction<void(CStreamableHandle&)>> Callbacks;
 	FString DebugName;       // "MyGame.cpp:142" (empty in Release)
 	FString RequesterFile;   // the requester's file, copied (never a pointer into its module)
@@ -798,13 +799,26 @@ struct CStreamableManager::SImpl
 	void RefreshCodeTypeClosure (HAsset Slot, const SSlotLoad& Load);
 	// The Failed slot of an id the catalog does not hold once its scan is complete (the one already made, or a new one
 	// whose failure is published in issue order, at Key; one that still loads moves to Key when that is earlier), pinned for
-	// Request.
+	// Request. NoLabels: why the labels of the file it is of will not come (AwaitsLabels); empty when no such file is known.
 	HAsset CreateUnknownSlot (
 		SAssetId64 Id,
 		FStringView Path,
 		SRequest& Request,
 		SIssueOrder Key,
-		std::vector<HAsset>& Started);
+		std::vector<HAsset>& Started,
+		FStringView NoLabels = {});
+	/**
+	 * Whether the labels of Asset's file are still to come, for something that names a sub-asset the catalog does not know:
+	 * asks the build provider for the asset at Priority, which escalates the export that gives them. False: they will not
+	 * come (the importer is unavailable, the export failed), and OutWhy, when given, takes the provider's text.
+	 */
+	[[nodiscard]] bool AwaitsLabels (SAssetId64 Asset, ELoadPriority Priority, FString* OutWhy = nullptr);
+	/**
+	 * Whether Slot's load waits because its asset has a hard reference into a file whose labels are pending: the closure it
+	 * walked lacks that sub-asset. Once the labels are there the catalog lists the asset as changed, and the load starts
+	 * again with the closure that has it.
+	 */
+	[[nodiscard]] bool AwaitsDependencyLabels (HAsset Slot, const SSlotLoad& Load);
 	// The path resolves now: its unknown slot is forgotten, and freed when nothing holds it (else at its zero refs).
 	void ForgetUnknownPath (const FString& Path);
 	void StartLoad (HAsset Slot, ELoadPriority Priority);

@@ -205,6 +205,7 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 	const bool bScanComplete = Catalog.IsInitialScanComplete();
 	std::vector<HAsset> started;
 	uint32 unresolved = 0u;
+	Request.bAwaitsLabels = false;
 	for (uint32 i = 0u; i < Request.Entries.size(); ++i)
 	{
 		SRequestEntry& entry = Request.Entries[i];
@@ -241,11 +242,21 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 		}
 		else
 		{
+			FString noLabels;
+			if (const UnlabelledAsset_D asset = Catalog.FindUnlabelledAsset(entry.Id, entry.Path); asset.Id.IsValid())
+			{
+				if (AwaitsLabels(asset.Id, Request.Priority, &noLabels) && asset.bPending)
+				{
+					++unresolved;   // its file's labels are pending: not known yet either
+					Request.bAwaitsLabels = true;
+					continue;
+				}
+			}
 			// Unknown once the scan is complete: one Failed slot per id, so asking again stays silent (§8.9). One made now is
 			// keyed as its entry's only load, so its LOAD001 is published after the loads asked for before it.
 			slot = CreateUnknownSlot(
-				entry.Id, entry.Path, Request, SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u },
-				started);
+				entry.Id, entry.Path, Request, SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u }, started,
+				noLabels);
 		}
 		if (entry.bRefHeld && entry.Slot != slot)
 		{
@@ -1070,13 +1081,17 @@ void CStreamableManager::SImpl::ExpandPart (
 		{
 			sayOnce(FString::Format("member {:016x}", Member.Value), [&] (const FString& Where)
 			{
-				// Not shipped is the author's choice, an id without a record is a mistake.
+				// Not shipped is the author's choice, a sub-asset whose file's labels are pending joins the request once they are
+				// there, and an id without a record is a mistake.
 				const bool bRecord = Catalog.Find(Member).has_value();
+				const bool bAwaited = !bRecord && Catalog.FindUnlabelledAsset(Member, FStringView()).bPending;
 				const FString line = FString::Format(
 					"the request for primary assets from {}: bundle {} of {} leaves out {}, which {}", Where, bundle,
 					DebugNameOf(step.Asset), DebugNameOf(Member),
-					bRecord ? FStringView("the cook does not ship") : FStringView("names no asset"));
-				if (bRecord)
+					bRecord ? FStringView("the cook does not ship")
+						: bAwaited ? FStringView("waits for its file's labels")
+						: FStringView("names no asset"));
+				if (bRecord || bAwaited)
 				{
 					log::Info(log::Assets, "{}", line);
 				}

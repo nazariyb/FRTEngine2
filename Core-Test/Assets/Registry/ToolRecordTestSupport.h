@@ -14,7 +14,7 @@
 // records its "label <name>" lines there - or fails, while ToolRecordsState().bTranslateFails is set or for a "fail" line -
 // so an EnsureTranslate followed by a re-analysis gives the record its labels. It names no builds (GetBuilds empty): the
 // cases plan, translate and analyze, and build nothing - unless bMainBuild names Core's Raw builder for the main asset (a
-// cook's member: the cook report's toolVersion case). Its counters (Analyzes, Translates) say what ran. Dev builds only.
+// cook's member: the cook report's toolVersion case) or bPartBuilds for the parts. Its counters (Analyzes, Translates) say what ran. Dev builds only.
 
 #include <algorithm>
 #include <atomic>
@@ -72,6 +72,8 @@ struct SToolRecordsState
 	// While set, GetBuilds names Core's Raw builder for the main asset, so a cook builds and cooks it (M9c decision 41's
 	// toolVersion in CookReport.json).
 	std::atomic<bool> bMainBuild { false };
+	// While set, GetBuilds names it for each part too, so that a load of a part ends Ready with the file's bytes.
+	std::atomic<bool> bPartBuilds { false };
 
 	void Reset () noexcept
 	{
@@ -85,6 +87,7 @@ struct SToolRecordsState
 		AnalyzesHeld.store(0u);
 		bOwnEdges.store(false);
 		bMainBuild.store(false);
+		bPartBuilds.store(false);
 	}
 };
 
@@ -254,12 +257,19 @@ public:
 	}
 
 	virtual void GetBuilds (
-		const assets::SAnalyzeResult& /*Analysis*/,
+		const assets::SAnalyzeResult& Analysis,
 		std::vector<assets::SBuildRequest>& Out) const override
 	{
 		if (ToolRecordsState().bMainBuild.load(std::memory_order_acquire))
 		{
 			Out.push_back(assets::SBuildRequest { assets::RawBuilderName, 0u });
+		}
+		if (ToolRecordsState().bPartBuilds.load(std::memory_order_acquire))
+		{
+			for (const assets::SSubEntryDecl& sub : Analysis.SubEntries)
+			{
+				Out.push_back(assets::SBuildRequest { assets::RawBuilderName, sub.SubId });
+			}
 		}
 	}
 
