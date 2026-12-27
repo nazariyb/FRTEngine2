@@ -245,7 +245,10 @@ TEST_F(CodeUsesTest_T, AUseLeadsToItsAssetByEveryNameItHasOrHadAndIsToldWhatIsWr
 			GuidForm(kUnknown, "/Project/Нема.bin"), "", kRef008,
 			"no asset has the GUID 8f3b4a5c6d7e4f809b1c2d3e4f506172"
 		},
-		{ GuidForm(kUnknown, kRockPath), "", kRef008, "which its path leads to, has another GUID" },
+		{
+			GuidForm(kUnknown, kRockPath), "", kRef008,
+			"the asset at '/Project/Дані/Камінь.bin' has the GUID 5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f"
+		},
 	};
 	FString text = "// Гра\n";
 	for (const Case_D& one : cases)

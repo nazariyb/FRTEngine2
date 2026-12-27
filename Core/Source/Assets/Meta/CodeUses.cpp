@@ -83,7 +83,12 @@ using unicode::ToDisplayText;
 	{
 		if (const std::optional<SAssetData> data = GetData(View, View.FindByPath(Use.Path)); data.has_value())
 		{
-			return FString::Format("; '{}', which its path leads to, has another GUID", ToDisplayText(data->MountPath));
+			const FString why = ExplainNoPin(View, data->Id);
+			return why.IsEmpty()
+				? FString::Format(
+					"; the asset at '{}' has the GUID {}: write that if it is the one meant",
+					ToDisplayText(data->MountPath), data->Id.Guid.ToString())
+				: FString::Format("; its path leads to '{}', but {}", ToDisplayText(data->MountPath), why);
 		}
 	}
 	const std::vector<ReferenceCandidate_D> candidates =
