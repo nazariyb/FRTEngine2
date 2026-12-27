@@ -182,6 +182,9 @@ private:
 	void SetSearch (assets::BrowserSearch_D NewSearch, const AssetBrowserHost_H& Host, bool bVisit);
 	void Go (bool bForward, const AssetBrowserHost_H& Host);
 	void TakeText (const AssetBrowserHost_H& Host, bool bStillTyping);
+	// The `order:` that stands in the search; null: none does.
+	[[nodiscard]] const assets::SQueryOrder* GetOwnOrder ();
+	[[nodiscard]] static FString RemoveOrder (FStringView Text);
 	void FollowView (const AssetBrowserHost_H& Host);
 	// Entries: what is selected; whether a path in it changed.
 	bool FollowMoves (const AssetBrowserHost_H& Host, std::vector<assets::SelectionEntry_D>& Entries);
@@ -236,6 +239,8 @@ private:
 	FolderPane_T Tree;
 	AssetPane_T Pane;
 	NameField_T NameField;
+	std::optional<assets::SQueryOrder> Order;   // in OrderText, or in the last one before it that could be read
+	FString OrderText;
 	bool bStarted = false;
 	bool bTyping = false;                                    // the search field has the keyboard
 	double GoneSince = -1.0;                                 // something selected is not in the view; -1: all is

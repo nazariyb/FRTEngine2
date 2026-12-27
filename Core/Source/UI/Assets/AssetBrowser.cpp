@@ -233,6 +233,31 @@ void AssetBrowser_T::TakeText (const AssetBrowserHost_H& Host, bool bStillTyping
 	History.Amend({ Search.Folder, Search.Text, {} });
 }
 
+const assets::SQueryOrder* AssetBrowser_T::GetOwnOrder ()
+{
+	if (OrderText != Search.Text)
+	{
+		OrderText = Search.Text;
+		if (std::optional<assets::SAssetQuery> query = assets::SAssetQuery::Parse(OrderText))
+		{
+			Order = std::move(query->Order);
+		}
+	}
+	return Order ? &*Order : nullptr;
+}
+
+FString AssetBrowser_T::RemoveOrder (FStringView Text)
+{
+	for (const QueryChip_D& chip : FindQueryChips(Text))
+	{
+		if (Text.RightChop(chip.Begin).StartsWith<ESearchCase::IgnoreCase>("order:"))
+		{
+			return RemoveQueryChip(Text, chip);
+		}
+	}
+	return FString(Text);
+}
+
 void AssetBrowser_T::NoteFocused (const AssetBrowserHost_H& Host)
 {
 	if (NotedSelection == Host.Selection.GetRevision() || History.GetCurrent() == nullptr)
@@ -868,7 +893,9 @@ void AssetBrowser_T::DrawAssetPane (const AssetBrowserHost_H& Host, float Height
 	if (ImGui::BeginChild("##assets", ImVec2(0.0f, Height), ImGuiChildFlags_Borders))
 	{
 		const assets::BrowserSearch_D search = Search;   // what is chosen in it goes elsewhere in the middle of it
-		const FString sortColumn = Host.State.SortColumn;
+		// The order that the search names counts before the one of the list.
+		const assets::SQueryOrder* const order = GetOwnOrder();
+		const FString sortColumn = order != nullptr ? order->Key : Host.State.SortColumn;
 		const AssetPaneHost_H pane {
 			.View = *Host.View,
 			.Mounts = Host.Mounts,
@@ -877,7 +904,7 @@ void AssetBrowser_T::DrawAssetPane (const AssetBrowserHost_H& Host, float Height
 			.Tree = Folders.GetTree(),
 			.TileSize = bOnlyList ? 0.0f : Host.State.TileSize,
 			.SortColumn = sortColumn,
-			.bSortDescending = Host.State.bSortDescending,
+			.bSortDescending = order != nullptr ? !order->bAscending : Host.State.bSortDescending,
 			.Sources = Host.Sources,
 			.IsTouched = Host.Facts.IsTouched,
 			.FindPicture = Host.FindPicture,
@@ -893,6 +920,11 @@ void AssetBrowser_T::DrawAssetPane (const AssetBrowserHost_H& Host, float Height
 		{
 			Host.State.SortColumn = std::move(input.SortColumn);
 			Host.State.bSortDescending = input.bSortDescending;
+			if (order != nullptr)
+			{
+				Bar.SetText(RemoveOrder(Search.Text));
+				TakeText(Host, false);
+			}
 		}
 		if (input.Named)
 		{

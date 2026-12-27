@@ -1392,4 +1392,31 @@ TEST(AssetBrowserTest, AFolderIsTakenOutOfASearchOnceItIsWhole)
 	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "" }));
 	EXPECT_FALSE(world.Says("dir:/Project/Models"));
 }
+
+TEST(AssetBrowserTest, ASearchKeepsTheOrderThatItNames)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages, "type:Texture order:$Path desc");
+	EXPECT_EQ(world.Listed(), (Names_T { "Цегла", "Дерево", "Rock2", "Rock10" }));
+	world.GoTo(kImages, "type:Texture order:$Path desc limit:1");
+	EXPECT_EQ(world.Listed(), (Names_T { "Цегла" }));
+	world.GoTo(kImages, "type:Texture");
+	EXPECT_EQ(world.Listed(), (Names_T { "Rock2", "Rock10", "Дерево", "Цегла" })) << "by name, as people count";
+	// A click on a header is the later word: it takes the other one out of the search.
+	world.State.TileSize = 3.0f;
+	world.GoTo(kImages, "order:$Type type:Texture");
+	const auto clickName = [&]
+	{
+		const ui::AssetPane_T& pane = world.Browser.GetPane();
+		const ImVec4 row = pane.FindItem(pane.GetEntry(0u)).value_or(ImVec4());
+		world.ClickOn(ImVec2(row.x + 60.0f, row.y - 8.0f));
+	};
+	clickName();
+	EXPECT_EQ(world.Browser.GetSearch().Text, "type:Texture");
+	EXPECT_EQ(world.State.SortColumn, "$Name");
+	clickName();
+	EXPECT_EQ(world.Listed().front(), "Цегла");
+	EXPECT_TRUE(world.State.bSortDescending);
+}
 #endif
