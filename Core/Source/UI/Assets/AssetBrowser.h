@@ -152,12 +152,20 @@ private:
 	};
 
 
-	// What a command of the browser's own makes and only its path names, since no outcome does.
+	// What a command of the browser's own brings to a path, and no outcome names.
 	struct AwaitedPath_D
 	{
+		enum class Kind_E : uint8
+		{
+			Folder,    // a new one, which is selected
+			Rules,     // of a folder: the file is opened
+			Renamed,   // From has that name now
+		};
+
 		FString Path;
-		bool bRules = false;   // the rules of a folder, a file that is opened; else a folder, which is selected
-		double Since = 0.0;    // as long as any command is at work: now
+		Kind_E Kind = Kind_E::Folder;
+		double Since = 0.0;   // as long as any command is at work: now
+		assets::SelectionEntry_D From;
 	};
 
 

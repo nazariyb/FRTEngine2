@@ -447,7 +447,7 @@ void AssetBrowser_T::Run (assets::SAssetCommand Command, const AssetBrowserHost_
 					? item.To
 					: assets::MakeChildMountPath(
 						folder, assets::FindFreeName(*Host.View, folder, assets::GetMountPathLeaf(item.From), {})),
-				false, ImGui::GetTime()
+				AwaitedPath_D::Kind_E::Folder, ImGui::GetTime()
 			});
 		}
 	}
@@ -578,7 +578,7 @@ void AssetBrowser_T::DoFor (
 			}
 			else
 			{
-				Awaited.push_back({ path, true, ImGui::GetTime() });
+				Awaited.push_back({ path, AwaitedPath_D::Kind_E::Rules, ImGui::GetTime() });
 				Run(assets::MakeCreateCommand(path, {}), Host);
 			}
 			break;
@@ -656,11 +656,18 @@ void AssetBrowser_T::TakeName (const NameEdit_D& Named, const AssetBrowserHost_H
 		if (std::optional<assets::SAssetCommand> command =
 			assets::MakeRenameCommand(*Host.View, Named.Entry, Named.GetName()))
 		{
-			Run(std::move(*command), Host);
+			// To its place now for the keyboard, and to its new one as soon as it has it.
+			if (!Named.bInTree)
+			{
+				Awaited.push_back({
+					command->Items.front().To, AwaitedPath_D::Kind_E::Renamed, ImGui::GetTime(), Named.Entry
+				});
+			}
 			if (Named.IsInList())
 			{
 				Pane.ScrollTo(Named.Entry, true);
 			}
+			Run(std::move(*command), Host);
 		}
 		return;
 	}
@@ -777,23 +784,40 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 
 bool AssetBrowser_T::IsThere (const assets::CRegistryView& View, const AwaitedPath_D& Path)
 {
-	return Path.bRules ? HasRules(View, assets::GetMountPathParent(Path.Path)) : View.FindFolder(Path.Path).has_value();
+	return Path.Kind == AwaitedPath_D::Kind_E::Rules ? HasRules(View, assets::GetMountPathParent(Path.Path))
+		: Path.From.Asset.IsValid() ? View.FindFileExact(Path.Path).has_value()
+		: View.FindFolder(Path.Path).has_value();
 }
 
 void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 {
 	const double now = ImGui::GetTime();
+	const uint64 shown = Pane.GetData().GetShownRevision();
+	const bool bOldRows = shown != assets::CDataView::NeverRan && shown < Host.View->GetRevision();
 	std::erase_if(Awaited, [&] (const AwaitedPath_D& Path)
 	{
-		if (!IsThere(*Host.View, Path))
+		const bool bRenamed = Path.Kind == AwaitedPath_D::Kind_E::Renamed;
+		if (!IsThere(*Host.View, Path) || (bRenamed && bOldRows))
 		{
 			return now - Path.Since > kMadePatience;
 		}
-		if (Path.bRules)
+		if (Path.Kind == AwaitedPath_D::Kind_E::Rules)
 		{
 			if (Host.OpenFile)
 			{
 				Host.OpenFile(Path.Path);
+			}
+			return true;
+		}
+		if (bRenamed)
+		{
+			const assets::SelectionEntry_D entry =
+				Path.From.Asset.IsValid() ? Path.From : assets::SelectionEntry_D { {}, Path.Path };
+			// Unless something else is worked on by now.
+			if (const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
+				focused != nullptr && (*focused == entry || *focused == Path.From))
+			{
+				Pane.ScrollTo(entry, Pane.IsPaneFocused());
 			}
 			return true;
 		}
@@ -830,8 +854,7 @@ bool AssetBrowser_T::ShowMadeBy (const CommandWatch_D& Watch, const AssetBrowser
 			entries.push_back(std::move(entry));
 		}
 	}
-	// The rows that are shown may be of an older view for a moment.
-	const uint64 shown = Pane.GetData().GetShownRevision();
+	const uint64 shown = Pane.GetData().GetShownRevision();   // it may be older for a moment
 	const bool bOld = !Search.IsPlain() && shown != assets::CDataView::NeverRan && shown < view.GetRevision();
 	if ((missing != 0u || bOld) && ImGui::GetTime() - Watch.Since < kMadePatience)
 	{

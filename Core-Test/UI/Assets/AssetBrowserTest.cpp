@@ -1624,4 +1624,39 @@ TEST(AssetBrowserTest, AFolderBeginsAtItsTop)
 		EXPECT_TRUE(isSeen("/Project/Many/T_290.png")) << size;
 	}
 }
+
+TEST(AssetBrowserTest, WhatWasRenamedIsInViewWhereItStandsNow)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	for (uint32 i = 0u; i < 300u; ++i)
+	{
+		registry_test::AddTexture(delta, FString::Format("/Project/Many/T_{:03}.png", i));
+		delta.FolderUpserts.push_back({ .MountPath = FString::Format("/Project/Folders/F_{:03}", i) });
+	}
+	world.Store.Commit(std::move(delta));
+	world.bHoldCommands = true;
+	world.bHoldFiles = true;
+	const auto rename = [&] (FStringView Folder, FStringView From, FStringView To)
+	{
+		world.GoTo(Folder);
+		world.Run(30u);
+		world.ClickOn(world.TileAt(From));
+		world.Do(BrowserAction_E::Rename);
+		world.Type("Z_Last");
+		world.Press(ImGuiKey_Enter);
+		world.Run(200u);   // Git may take its time
+		world.Finish();
+		world.Run(10u);
+		EXPECT_FALSE(world.Browser.GetPane().FindItem(world.At("/Project/Images")));
+		world.ReadFiles();
+		world.Run(30u);
+		EXPECT_TRUE(world.Browser.GetPane().FindItem(world.At(To))) << FString(To).CStr();
+		EXPECT_EQ(world.SelectedNames().size(), 1u);
+	};
+	rename("/Project/Many", "/Project/Many/T_002.png", "/Project/Many/Z_Last.png");
+	rename("/Project/Folders", "/Project/Folders/F_002", "/Project/Folders/Z_Last");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Folders/Z_Last" }));
+}
 #endif
