@@ -1105,4 +1105,35 @@ TEST(AssetBrowserTest, ARefusalOfTheBrowserGoesWithTheNextCommand)
 	world.Run(3u);
 	EXPECT_TRUE(world.Browser.GetNotice().IsEmpty()) << "the line belongs to what that one says";
 }
+
+TEST(AssetBrowserTest, ACopyOfAFolderIsOneThingWhereverItLies)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	SAssetCommand copy;
+	copy.Kind = AssetCommandKind_E::Duplicate;
+	copy.Items.push_back({ .From = kModels, .To = "/Project/Data/Models" });
+	world.Take(std::move(copy));
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Data/Models" }));
+	EXPECT_EQ(world.Browser.GetNotice(), "Done. It is in /Project/Data.");
+
+	// An empty one, and one that comes as a drop on another folder.
+	SRegistryDelta delta;
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Empty" });
+	world.Store.Commit(std::move(delta));
+	world.GoTo("/Project");
+	world.Run(30u);
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	world.DragTo(world.TileAt("/Project/Empty"), world.TileAt(kModels));
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Empty" }));
+	EXPECT_EQ(world.Browser.GetNotice(), "Created Empty. It is in /Project/Models.");
+	world.ClickOn(world.TileAt("/Project/Empty"));
+	world.Do(BrowserAction_E::Duplicate);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Empty_1" }));
+}
 #endif

@@ -338,6 +338,26 @@ void AssetBrowser_T::Run (assets::SAssetCommand Command, const AssetBrowserHost_
 			Moves.erase(Moves.begin(), Moves.end() - static_cast<std::ptrdiff_t>(kMaxFolderMoves));
 		}
 	}
+	// A folder has no id that the outcome could name.
+	if (Command.Kind == assets::AssetCommandKind_E::NewFolder || Command.Kind == assets::AssetCommandKind_E::Duplicate)
+	{
+		for (const assets::AssetCommandItem_D& item : Command.Items)
+		{
+			if (item.Asset.IsValid())
+			{
+				continue;
+			}
+			// A copy that is told no place stands beside what it is of.
+			const FStringView folder = assets::GetMountPathParent(item.From);
+			Awaited.push_back({
+				!item.To.IsEmpty()
+					? item.To
+					: assets::MakeChildMountPath(
+						folder, assets::FindFreeName(*Host.View, folder, assets::GetMountPathLeaf(item.From), {})),
+				ImGui::GetTime()
+			});
+		}
+	}
 	Notice = {};
 	Host.Run(std::move(Command));
 }
@@ -548,7 +568,6 @@ void AssetBrowser_T::TakeName (const NameEdit_D& Named, const AssetBrowserHost_H
 		assets::SAssetCommand command;
 		command.Kind = assets::AssetCommandKind_E::NewFolder;
 		command.Items.emplace_back().To = path;
-		Awaited.push_back({ path, ImGui::GetTime() });
 		Run(std::move(command), Host);
 		return;
 	}
@@ -643,9 +662,11 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	std::erase_if(
 		Awaited,
 		[&] (const AwaitedPath_D& Path) { return bWasHidden && Host.View->FindFolder(Path.Path).has_value(); });
+	// A dialog may ask something before there is a command at all.
+	const bool bAsked = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
 	for (AwaitedPath_D& awaited : Awaited)
 	{
-		awaited.Since = bAtWork ? now : awaited.Since;
+		awaited.Since = bAtWork || bAsked ? now : awaited.Since;
 	}
 	// What the browser itself refused leaves the line to the commands that came after it.
 	if (bNews && Notice.bRefused)
@@ -684,18 +705,14 @@ bool AssetBrowser_T::ShowMadeBy (const CommandWatch_D& Watch, const AssetBrowser
 			++missing;
 			continue;
 		}
-		// What came as a whole folder is one thing: the folder, where it stands among those that are shown.
+		// What came as a whole folder is one thing: the folder.
 		const FString path = GetPathOf(view, entry);
-		for (FStringView folder = assets::GetMountPathParent(path); !folder.IsEmpty();
-			folder = assets::GetMountPathParent(folder))
+		for (FStringView folder = assets::GetMountPathParent(path);
+			!folder.IsEmpty() && !Watch.ViewBefore->FindFolder(folder); folder = assets::GetMountPathParent(folder))
 		{
-			if (assets::GetMountPathParent(folder) == Search.Folder && !Watch.ViewBefore->FindFolder(folder))
-			{
-				entry = { {}, FString(folder) };
-				break;
-			}
+			entry = { {}, FString(folder) };
 		}
-		if (std::ranges::find(entries, entry) == entries.end())
+		if (entry.Asset.IsValid() || std::ranges::find(entries, entry) == entries.end())
 		{
 			entries.push_back(std::move(entry));
 		}
