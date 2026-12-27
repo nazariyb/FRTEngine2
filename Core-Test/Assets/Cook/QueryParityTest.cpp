@@ -1104,6 +1104,7 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 	// into them.
 	uint32 formerRows = 0u;
 	uint32 olderRows = 0u;
+	uint32 mergedRows = 0u;
 	uint32 deadRows = 0u;
 	for (uint32 t = 0u; t < TableCount; ++t)
 	{
@@ -1144,11 +1145,22 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 			{
 				const SAssetId64 former = MakeAssetId64(SAssetId { FormerGuidOf(TablePath(t)), sub });
 				const SAssetId64 expected = shipped.contains(table.Value) ? dev.ResolveAlias(former) : SAssetId64 {};
-				// The asset before that one: the same table, but for the row that the ledger names by the later GUID alone.
+				// The asset before that one, which the ledger names as a whole alone: its rows went into that one's, and with them on.
 				const SAssetId64 older = MakeAssetId64(SAssetId { OlderGuidOf(TablePath(t)), sub });
 				const SAssetId64 expectedOlder =
 					shipped.contains(table.Value) ? dev.ResolveAlias(older) : SAssetId64 {};
 				olderRows += expectedOlder.IsValid() ? 1u : 0u;
+				if (!IsEmptyTable(t))
+				{
+					EXPECT_EQ(expectedOlder, expected) << "row " << r << " (" << sub << ") of table " << t;
+				}
+				if (r == MergedRow && sub == MakeRowId(RowKey(MergedRow)) && expected.IsValid())
+				{
+					++mergedRows;
+					EXPECT_EQ(
+						expected, MakeAssetId64(SAssetId { GuidOf(TablePath(t)), MakeRowId(RowKey(MergedIntoRow)) }))
+						<< TablePath(t).CStr();
+				}
 				EXPECT_EQ(package.ResolveAlias(older), expectedOlder)
 					<< "row " << r << " (" << sub << ") of what became the table that became " << TablePath(t).CStr();
 				if (r == kDeadRow && sub == MakeRowId(RowKey(kDeadRow)) && expected.IsValid())
@@ -1184,6 +1196,7 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 	}
 	EXPECT_GT(formerRows, 100u);
 	EXPECT_GT(olderRows, 100u);
+	EXPECT_GT(mergedRows, 0u);
 	EXPECT_GT(deadRows, 5u);
 	// A row by its table's path is the row by its table's name: the same answer, and the same words where there is none.
 	uint32 namedRows = 0u;

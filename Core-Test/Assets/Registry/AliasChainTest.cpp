@@ -149,6 +149,104 @@ TEST(AliasChainTest, AnIdThatLeadsToAConsolidatedAssetFollowsOnInEveryOrder)
 	while (std::next_permutation(order.begin(), order.end()));
 }
 
+// Boat was made into Ship, Ship into Vessel, and Ship's Hull into Vessel's Keel: Boat's Hull is Ship's Hull, and so the Keel. The
+// part changes hands at each asset on the way, by what the ledger or a meta says of that asset, though Vessel has a Hull too.
+TEST(AliasChainTest, APartFollowsWhatBecameOfItAtEachAssetOnTheWay)
+{
+	const SAssetId ids[] {
+		IdOf("Boat", "material:Hull"), IdOf("Raft", "material:Hull"), IdOf("Ship", "material:Hull"),
+		IdOf("Buoy", "material:Side")
+	};
+	for (const bool bByMeta : { false, true })
+	{
+		for (const bool bHasHull : { false, true })
+		{
+			for (const bool bLedgerFirst : { false, true })
+			{
+				SCOPED_TRACE(
+					::testing::Message() << "meta " << bByMeta << ", hull " << bHasHull << ", ledger " << bLedgerFirst);
+				CRegistryStore store;
+				store.Commit(MakeMountsDelta());
+				SRegistryDelta ledger;
+				std::vector<SIdLedgerAlias> lines {
+					{ IdOf("Raft"), IdOf("Boat") },
+					{ IdOf("Boat"), IdOf("Ship") },
+					{ IdOf("Ship", "material:Hull"), IdOf("Vessel", "material:Keel") },
+					{ IdOf("Buoy", "material:Side"), IdOf("Boat", "material:Hull") }
+				};
+				if (!bByMeta)
+				{
+					lines.push_back({ IdOf("Ship"), IdOf("Vessel") });
+				}
+				SetLedger(ledger, std::move(lines));
+				SRegistryDelta vessel;
+				std::vector<FStringView> labels { "material:Keel", "material:Mast" };
+				if (bHasHull)
+				{
+					labels.push_back("material:Hull");
+				}
+				AddModel(vessel, "Vessel", {}, {});
+				vessel.RecordUpserts.back().SubEntries.clear();
+				for (const FStringView label : labels)
+				{
+					vessel.RecordUpserts.back().SubEntries.push_back(SSubEntryDecl {
+						FString(label), 0u, reflect::core_types::Get().Material, ERecordFlags::None, {}
+					});
+				}
+				if (bByMeta)
+				{
+					vessel.RecordUpserts.back().Aliases.push_back(IdOf("Ship"));
+				}
+				SRegistryDelta user;
+				user.FileUpserts.push_back(MakeFile("/Project/user.frt"));
+				SRecordUpsert record = MakeRecord("/Project/user.frt", reflect::core_types::Get().Material, "Document");
+				for (const SAssetId& id : ids)
+				{
+					SEdgeDecl edge;
+					edge.Target = id;
+					edge.Flags = EDepFlags::Declared;
+					record.Edges.push_back(std::move(edge));
+				}
+				user.RecordUpserts.push_back(std::move(record));
+				store.Commit(std::move(user));
+				store.Commit(std::move(bLedgerFirst ? ledger : vessel));
+				store.Commit(std::move(bLedgerFirst ? vessel : ledger));
+				const auto check = [&]
+				{
+					const CRegistryView& view = store.Live();
+					std::map<SAssetId, FString> retired;
+					view.ForEachRetiredId([&] (const SAssetId& Id) { retired.emplace(Id, Lead(view, Id)); });
+					for (const SAssetId& id : ids)
+					{
+						EXPECT_EQ(Lead(view, id), "/Project/Vessel.gltf#material:Keel");
+						ASSERT_TRUE(retired.contains(id)) << "the catalog and a package take it";
+						EXPECT_EQ(retired[id], "/Project/Vessel.gltf#material:Keel");
+					}
+					for (const SDependencyView& edge : GetDependencies(view, FindRecord(view, "/Project/user.frt")))
+					{
+						EXPECT_EQ(edge.To, FindRecord(view, "/Project/Vessel.gltf#material:Keel"));
+					}
+					EXPECT_EQ(Lead(view, IdOf("Raft", "material:Mast")), "/Project/Vessel.gltf#material:Mast");
+					EXPECT_EQ(Lead(view, IdOf("Raft")), "/Project/Vessel.gltf");
+				};
+				check();
+				store.CompactTables();
+				check();
+
+				// Ship is there again: its parts are its own, and Boat's Hull is Ship's.
+				SRegistryDelta ship;
+				AddModel(ship, "Ship", { "material:Hull" });
+				store.Commit(std::move(ship));
+				EXPECT_EQ(Lead(store.Live(), IdOf("Raft", "material:Hull")), "/Project/Ship.gltf#material:Hull");
+				SRegistryDelta gone;
+				gone.FileRemoves = { FString("/Project/Ship.gltf") };
+				store.Commit(std::move(gone));
+				check();
+			}
+		}
+	}
+}
+
 TEST(AliasChainTest, ThirtyTwoStepsAreFollowedAndNoMore)
 {
 	for (const uint32 steps : { 31u, 32u, 33u })

@@ -704,8 +704,8 @@ FWorld::const_iterator FindHolder (const FWorld& World, const SGuid& Guid)
 
 /**
  * The walk of an id whose GUID a file has ends there. One that no file has goes on: to the file whose meta lists it, else by the
- * last line of the ledgers that leads somewhere, else, for an entry, wherever its asset as a whole went. Via: the ids that the
- * walk came through, so a circle leads nowhere.
+ * last line of the ledgers that leads somewhere, else, for an entry, to the entry of that id of what its asset as a whole was made
+ * into, and on from there. Via: the ids that the walk came through, so a circle leads nowhere.
  */
 Walked_D Walk (
 	const FWorld& World,
@@ -722,37 +722,42 @@ Walked_D Walk (
 	{
 		return Walked_D { holder->first, Id.SubId, Id.SubId == 0u || HasIdOf(holder->second, Id.SubId) };
 	}
-	if (Id.SubId == 0u)
+	Walked_D last;
+	SAssetId by;   // where the line that counts leads first
+	const auto follow = [&] (const SAssetId& Retired)
 	{
-		for (const auto& [path, record] : World)
+		for (const auto& [retired, canonical] : Lines)
 		{
-			if (std::find(record.Aliases.begin(), record.Aliases.end(), Id.Guid) != record.Aliases.end())
+			const Walked_D line = retired == Retired ? Walk(World, Lines, canonical, Via) : Walked_D {};
+			if (!line.File.IsEmpty() && (line.bThere || !last.bThere))
 			{
-				return Walked_D { path, 0u, true };
+				last = line;
+				by = canonical;
 			}
 		}
-	}
-	Walked_D last;
-	for (const auto& [retired, canonical] : Lines)
+	};
+	if (Id.SubId != 0u)
 	{
-		if (retired != Id)
+		follow(Id);
+		if (last.bThere)
 		{
-			continue;
-		}
-		if (const Walked_D line = Walk(World, Lines, canonical, Via);
-			!line.File.IsEmpty() && (line.bThere || !last.bThere))
-		{
-			last = line;
+			return last;
 		}
 	}
-	if (!last.bThere && Id.SubId != 0u)
+	for (const auto& [path, record] : World)
 	{
-		if (const Walked_D whole = Walk(World, Lines, SAssetId { Id.Guid, 0u }, Via); !whole.File.IsEmpty())
+		if (std::find(record.Aliases.begin(), record.Aliases.end(), Id.Guid) != record.Aliases.end())
 		{
-			last = Walked_D { whole.File, Id.SubId, HasIdOf(World.at(whole.File), Id.SubId) };
+			return Walked_D { path, Id.SubId, Id.SubId == 0u || HasIdOf(record, Id.SubId) };
 		}
 	}
-	return last;
+	const Walked_D lost = std::exchange(last, Walked_D {});
+	follow(SAssetId { Id.Guid, 0u });
+	if (Id.SubId != 0u && !last.File.IsEmpty())
+	{
+		last = Walk(World, Lines, SAssetId { by.Guid, Id.SubId }, Via);
+	}
+	return last.File.IsEmpty() ? lost : last;
 }
 
 // "path#id" of what a lookup by the id has to find; empty for nothing.

@@ -3393,8 +3393,9 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   the project names (a constant in the code, a console command) is an unknown id at once, as before.
 - **An asset that was consolidated twice.** An id that leads to an asset which was itself consolidated away leads on to the
   one that is there, through metas and the id ledger alike, in the editor and in a package: at most 32 steps, and a circle
-  leads to nothing. A sub-asset or row keeps its own part of the id on the way. An id of an asset that is there is always
-  that asset's: when it lacks the row, nothing else answers.
+  leads to nothing. A sub-asset or row goes with its asset, from one to the next: it is the one with the same part of the id
+  in the asset that its own was made into, unless a line of the ledger says what became of it there, and then that one. An id
+  of an asset that is there is always that asset's: when it lacks the row, nothing else answers.
 - **Naming** (`NAME002`). `Validation.Naming` in a rule file lists `{ Type: <type>, Pattern: <glob> }`, matched against the
   file's name without its extension, in any case. The deepest rule file above an asset that names its type decides, then the
   project's or plugin's own, then the engine's; in one file an entry for the asset's own type goes before one for a base of

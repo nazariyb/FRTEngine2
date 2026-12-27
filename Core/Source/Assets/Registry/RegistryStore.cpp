@@ -292,7 +292,8 @@ struct CRegistryStore::SWriterState
 	// the alias index - there, or where an asset that was consolidated away itself leads on to (FollowId): one entry of a Retired
 	// id at most, and none while a live record's own REDIRECTS hold that id
 	// (BindLedgerGroup; the ledger copies the live aliases, so most of its entries need none). Outside every record's
-	// REDIRECTS, so no snapshot holds them: CAssetRegistry reads the files at every start. LedgerByRecord indexes the
+	// REDIRECTS, so no snapshot holds them: CAssetRegistry reads the files at every start. An id that no ledger names may
+	// need a place in the index too (AddPassingEntries): it stands here with no Canonical id. LedgerByRecord indexes the
 	// entries by Record, LedgerByRetiredGuid the bound ones (an alias index entry) by HashGuid(Retired.Guid),
 	// LedgerByCanonicalGuid all of them by HashGuid(Canonical.Guid), and LedgerRetiredIds holds every Retired id.
 	struct SLedgerLists
@@ -3194,8 +3195,8 @@ private:
 	 * Where Id leads by the files as they are and the ledgers' lines. A GUID that a live record has ends the walk. One that no
 	 * record has is an asset's that was consolidated into another or that is gone, and the walk goes on: to the record whose meta
 	 * lists the GUID; else by the last of its lines that leads to something, else the last that leads to a record at all
-	 * (ChooseLedgerLine); else, and also in place of such a line that leads to nothing there, an entry's id goes where the asset as
-	 * a whole went and keeps its SubId. At most kMaxAliasSteps from one id to the next, and a circle leads nowhere. That an entry's asset as a whole is asked is no step. It reads the ledger and the live redirects, never
+	 * (ChooseLedgerLine); else, and also in place of such a line that leads to nothing there, an entry's id goes with its asset
+	 * (FollowWithAsset). At most kMaxAliasSteps from one id to the next, and a circle leads nowhere. That an entry's asset as a whole is asked is no step. It reads the ledger and the live redirects, never
 	 * what the index says of a ledger's line, so the order in which the groups are bound changes nothing.
 	 */
 	[[nodiscard]] FollowedId_D FollowId (const SAssetId& Id, AliasWalk_D& Walk) const
@@ -3234,12 +3235,8 @@ private:
 			(void)ChooseLedgerLine(first, end, Walk, lead);
 			if (!lead.bThere)
 			{
-				if (const FollowedId_D whole = FollowGuid(Id.Guid, Walk); whole.Record != InvalidRow)
-				{
-					lead = FollowedId_D {
-						whole.Record, Id.SubId, FindSubEntryRow(T, whole.Record, Id.SubId) != InvalidRow
-					};
-				}
+				const FollowedId_D there = FollowWithAsset(Id, Walk);
+				lead = there.Record != InvalidRow ? there : lead;
 			}
 		}
 		Walk.Via.pop_back();
@@ -3268,6 +3265,26 @@ private:
 		return lead;
 	}
 
+	/**
+	 * Where the entry Id of an asset that no record has leads by what became of the asset as a whole (§4.6, {B, *} -> {A, *}): it is
+	 * the entry of the same SubId of the asset that this one was made into. If that is gone too, the walk goes on from there, for a
+	 * line may say what became of the entry in it. Walk.Via ends with Id.
+	 */
+	[[nodiscard]] FollowedId_D FollowWithAsset (const SAssetId& Id, AliasWalk_D& Walk) const
+	{
+		const SAssetId whole { Id.Guid, 0u };
+		if (const uint32 record = FindLiveRedirect(whole); record != InvalidRow)
+		{
+			return FollowedId_D { record, Id.SubId, FindSubEntryRow(T, record, Id.SubId) != InvalidRow };
+		}
+		const auto [first, end] = FindLedgerGroup(whole);
+		FollowedId_D lead;
+		const uint32 line = ChooseLedgerLine(first, end, Walk, lead);
+		return line != InvalidRow
+			? FollowId(SAssetId { W.Ledger[line].Alias.Canonical.Guid, Id.SubId }, Walk)
+			: FollowedId_D {};
+	}
+
 	// The lines of Retired: [first, second) of W.Ledger, which is sorted by it.
 	[[nodiscard]] std::pair<uint32, uint32> FindLedgerGroup (const SAssetId& Retired) const
 	{
@@ -3284,6 +3301,10 @@ private:
 		uint32 chosen = InvalidRow;
 		for (uint32 i = First; i < End; ++i)
 		{
+			if (!W.Ledger[i].Alias.Canonical.IsValid())
+			{
+				continue;   // no line of a ledger (AddPassingEntries)
+			}
 			const FollowedId_D line = FollowId(W.Ledger[i].Alias.Canonical, Walk);
 			if (line.Record != InvalidRow && (line.bThere || !OutLead.bThere))
 			{
@@ -3298,9 +3319,10 @@ private:
 	 * The ledger entries [First, End), all those of one Retired id: each at the record that its Canonical GUID names now, and one
 	 * of them at most in the alias index, with where its Canonical id leads (FollowId: an asset that was consolidated away itself
 	 * leads on). None while a live redirect holds the id: what the project's files say now wins over
-	 * its history. Else the last one that leads to something there, the later line of a ledger's file. With none such, none when
-	 * an alias of the whole Retired GUID answers for the id: what leads nowhere decides nothing, as in the catalog
-	 * and a package. Else the last one that leads to a record: a reference by the id is a dangling one of that record's.
+	 * its history. Else the last one that leads to something there, the later line of a ledger's file. With none such, where the
+	 * entry went with its asset (FollowWithAsset): what leads nowhere decides nothing. An alias of the whole Retired GUID says that
+	 * already, unless a line made it another entry on the way. Else the last one that leads to a record: a reference by the id is a
+	 * dangling one of that record's.
 	 * It reads nothing but the tables, so the order of the commits, a compaction and an adopted image change no answer; and it
 	 * runs whenever a record that one of these ids may lead to changes (SyncLedger), so an alias pruned from a meta hands its id to
 	 * the ledger in the same commit.
@@ -3318,11 +3340,16 @@ private:
 		{
 			AliasWalk_D walk { .Via = { retired } };
 			chosen = ChooseLedgerLine(First, End, walk, lead);
-			// The ids of a live record are its own (ResolveTarget), so no alias of the whole GUID answers for them.
-			if (chosen != InvalidRow && !lead.bThere && retired.SubId != 0u
-				&& FindGuidRecord(retired.Guid) == InvalidRow && FollowGuid(retired.Guid, walk).Record != InvalidRow)
+			// The ids of a live record are its own (ResolveTarget), whatever its asset became before.
+			if (!lead.bThere && retired.SubId != 0u && FindGuidRecord(retired.Guid) == InvalidRow)
 			{
-				chosen = InvalidRow;
+				if (const FollowedId_D there = FollowWithAsset(retired, walk); there.Record != InvalidRow)
+				{
+					const bool bByWhole = there.Sub == retired.SubId   // as ResolveAlias has it
+						&& there.Record == FollowGuid(retired.Guid, walk).Record;
+					chosen = bByWhole ? InvalidRow : First;
+					lead = there;
+				}
 			}
 		}
 		for (uint32 i = First; i < End; ++i)
@@ -3497,6 +3524,55 @@ private:
 	}
 
 	/**
+	 * A line without a Canonical id for each id of an entry that no line names and that yet does not keep its SubId on the way: A was
+	 * made into B as a whole, B is gone too, and a line says what became of B's entry. Only an index entry of its own tells a lookup
+	 * (BindLedgerGroup), and the catalog and the cook, which ask ForEachRetiredId.
+	 */
+	static void AddPassingEntries (std::set<std::pair<SAssetId, SAssetId>>& Pairs)
+	{
+		std::unordered_multimap<uint64, SGuid> madeInto;   // HashGuid of an asset -> the assets that were made into it
+		for (const auto& [retired, canonical] : Pairs)
+		{
+			if (retired.SubId == 0u)
+			{
+				madeInto.emplace(HashGuid(canonical.Guid), retired.Guid);
+			}
+		}
+		if (madeInto.empty())
+		{
+			return;
+		}
+		std::set<SAssetId> passing;
+		std::vector<SGuid> next;
+		for (const auto& [retired, canonical] : Pairs)
+		{
+			if (retired.SubId == 0u)
+			{
+				continue;
+			}
+			next.push_back(retired.Guid);
+			while (!next.empty())
+			{
+				const auto [begin, end] = madeInto.equal_range(HashGuid(next.back()));
+				next.pop_back();
+				for (auto it = begin; it != end; ++it)
+				{
+					const SAssetId entry { it->second, retired.SubId };
+					const auto line = Pairs.lower_bound({ entry, SAssetId {} });
+					if ((line == Pairs.end() || line->first != entry) && passing.insert(entry).second)
+					{
+						next.push_back(entry.Guid);
+					}
+				}
+			}
+		}
+		for (const SAssetId& entry : passing)
+		{
+			Pairs.emplace(entry, SAssetId {});
+		}
+	}
+
+	/**
 	 * Finish's first step: the ledger's alias index entries and former names follow the ledger (a new set rebuilds them all),
 	 * the records of their assets' GUIDs (one upserted or removed in this commit moves its entries) and the live redirects of
 	 * their retired ids, so an id the ledger retired resolves through the alias index (§5.2), and a former name through the
@@ -3533,12 +3609,16 @@ private:
 					}
 				}
 			}
+			AddPassingEntries(pairs);
 			W.Ledger.reserve(pairs.size());
 			for (const auto& [retired, canonical] : pairs)
 			{
-				W.LedgerByCanonicalGuid.emplace(HashGuid(canonical.Guid), static_cast<uint32>(W.Ledger.size()));
+				if (canonical.IsValid())
+				{
+					W.LedgerByCanonicalGuid.emplace(HashGuid(canonical.Guid), static_cast<uint32>(W.Ledger.size()));
+					W.LedgerRetiredIds.insert(retired);
+				}
 				W.Ledger.push_back(SWriterState::SLedgerAlias { SIdLedgerAlias { retired, canonical } });
-				W.LedgerRetiredIds.insert(retired);
 			}
 			ForEachLedgerGroup([this] (uint32 First, uint32 End) { BindLedgerGroup(First, End); });
 			for (const SWriterState::SLedgerAlias& alias : W.Ledger)
