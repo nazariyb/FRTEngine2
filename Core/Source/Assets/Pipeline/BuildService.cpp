@@ -3679,7 +3679,7 @@ void CBuildService::SImpl::CommitUpstreamRuns ()
 		const FString key = !plan.bRebuild ? plan.SchedulerKey
 			: plan.Translator != nullptr ? MakeTranslateKey(plan.RecordId)
 			: MakeStoreKey(plan.Id);
-		ForgetLooseFailure(key);
+		ForgetLooseFailure(key, commit.bSucceeded);
 		// M9c decisions 29 and 30: the commit of a tool's Translate step is the translate-ready hook's (told below). A success
 		// writes the label index's record first (decision 29; whoever asked for the step: a load, a build, a cook, the
 		// resolver), so the re-analysis the hook asks for finds it; a state hit writes it again (self-healing after a GC).
@@ -4116,7 +4116,7 @@ void CBuildService::SImpl::AppendState (const SBuildStateEntry& Entry)
 	}
 	else
 	{
-		FailedSteps.erase(stepText);
+		BuildsMended += FailedSteps.erase(stepText);
 	}
 	if (bLogsOpen)   // also while Quiesce lets the running steps finish: it closes the logs after them
 	{
@@ -4154,7 +4154,7 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 		if (std::any_of(
 			Lines.begin(), Lines.end(), [&] (const FString& Line) { return Line.Contains(translateFailed.View()); }))
 		{
-			ForgetLooseFailure(key);
+			ForgetLooseFailure(key, false);
 			return;
 		}
 	}
@@ -4165,9 +4165,11 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 	++FailuresRevision;
 }
 
-void CBuildService::SImpl::ForgetLooseFailure (const FString& Key)
+void CBuildService::SImpl::ForgetLooseFailure (const FString& Key, bool bBuilt)
 {
-	FailuresRevision += LooseFailures.erase(Key);
+	const size_t forgotten = LooseFailures.erase(Key);
+	FailuresRevision += forgotten;
+	BuildsMended += bBuilt ? forgotten : 0u;
 }
 
 const SBuildStateEntry* CBuildService::SImpl::FindLastGood (const SStepPlan& Plan) const
@@ -4377,8 +4379,8 @@ void CBuildService::SImpl::CommitStore (SAssetId64 Id, const SBuildOutcome& Outc
 		state.Status = EAssetStatus::Unknown;   // the next Ensure asks again
 		return;
 	}
-	ForgetLooseFailure(MakeStoreKey(Id));
 	SStepOutcome& out = run->Outcome;
+	ForgetLooseFailure(MakeStoreKey(Id), Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded);
 	++Counters.Steps;
 	Counters.Builds += out.BuildCount;
 	Counters.Restarts += Outcome.Restarts;
@@ -4813,7 +4815,8 @@ EEnsureResult CBuildService::SImpl::Ensure (SAssetId64 Id, EBuildPriority Priori
 	std::vector<FString> upstreams;
 	if (IsEntryCurrentOnMainThread(p, 0u, upstreams))
 	{
-		ForgetLooseFailure(MakeStoreKey(Id));   // its entry says how it stands, and a crash the journal
+		// Its entry says how it stands, and a crash the journal.
+		ForgetLooseFailure(MakeStoreKey(Id), p.Previous->Status == EBuildStatus::Ok);
 		const bool bCrashedNow = p.bCrashed && (!p.CrashedKey || *p.CrashedKey == p.Previous->StaticKey);
 		if (!bCrashedNow && p.Previous->Status == EBuildStatus::Ok && !p.Previous->Locations.empty())
 		{
@@ -5083,6 +5086,7 @@ void CBuildService::Escalate (SAssetId64 Id, EBuildPriority Priority)
 
 void CBuildService::Retry (SAssetId64 Id)
 {
+	++Impl->BuildsMended;
 	SImpl::SAssetState& state = Impl->Assets[Id];
 	if (state.StepText.IsEmpty())
 	{
@@ -5134,10 +5138,16 @@ void CBuildService::Tick (EPumpScope /*Scope*/)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
 	Impl->Scheduler->Tick();
-	Impl->CommitUpstreamRuns();
-	Impl->DetachStaleUpstreams();
-	Impl->ForgetFinishedRuns();
-	Impl->InvalidateJudgements();   // the Upstream rule's judgements last one Pump
+	Impl->EndCommitRound();
+}
+
+void CBuildService::SImpl::EndCommitRound ()
+{
+	CommitUpstreamRuns();
+	DetachStaleUpstreams();
+	ForgetFinishedRuns();
+	InvalidateJudgements();   // the Upstream rule's judgements last one Pump
+	BuildFailedEditsAgain();
 }
 
 EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
@@ -5258,14 +5268,10 @@ void CBuildService::DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit)
 bool CBuildService::PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
-	// The scheduler's own wait (it pumps the pool's completions and ticks); after each round the service detaches what its
-	// commits left stale and forgets the runs they committed, as Tick does.
+	// The scheduler's own wait: it pumps the pool's completions and ticks.
 	return Impl->Scheduler->PumpUntil([this, &Done] ()
 	{
-		Impl->CommitUpstreamRuns();
-		Impl->DetachStaleUpstreams();
-		Impl->ForgetFinishedRuns();
-		Impl->InvalidateJudgements();
+		Impl->EndCommitRound();
 		return Done();
 	}, TimeoutSeconds);
 }

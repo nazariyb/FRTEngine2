@@ -3053,6 +3053,123 @@ TEST_F(BuildServiceTest, AFailedUnsavedEditIsAProblemUntilTheNextOneBuilds)
 	EXPECT_EQ(edit(FString::Format("Upstream: {}\n", missing), 6u).State, TransientState_E::Failed);
 	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), listed);
 }
+
+void RunEdit (CBuildService& Service, SAssetId64 Id, FStringView Yaml, uint64 Revision)
+{
+	reflect::CDataTree tree;
+	EXPECT_TRUE(reflect::ParseYaml(Yaml, tree));
+	Service.RunTransient(Id, DocumentSnapshot_D::FromTree(tree), Revision);
+}
+
+bool PumpUntilIdle (CBuildService& Service)
+{
+	return Service.PumpUntil([&Service] { return Service.IsIdle(); }, 30.0);
+}
+
+// Decision 27: "until the next good build". Nobody edits a document again because another file was mended, so the service
+// builds the failed edit once more itself: after a registry commit and after a Retry, of a chain too, and once for each.
+// Fails when: only the next edit builds, or a failure that is found again asks for the next build.
+TEST_F(BuildServiceTest, AFailedUnsavedEditBuildsAgainWhenWhatItFailedOnMayBeMended)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView middleGuid = "22222222222222222222222222222222";
+	constexpr FStringView flakyGuid = "33333333333333333333333333333333";
+	WriteContent("Data/Base.report", "error MESH001 Scale: must not be 0\nfail\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Middle.upstream", FString::Format("upstream {}\n", baseGuid).View());
+	WriteMeta("Data/Middle.upstream", middleGuid);
+	WriteContent("Data/F.flaky", "phi");
+	WriteMeta("Data/F.flaky", flakyGuid);
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+
+	const FString onMiddle = FString::Format("Upstream: {}\n", middleGuid);
+	RunEdit(service, d, onMiddle, 1u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Failed);
+	EXPECT_TRUE(DescribeProblems(service.GetBuildProblems()).Contains("/Project/Data/D.tdoc"));
+
+	// A commit that mends nothing: it fails again, once.
+	service.ResetCounters();
+	WriteContent("Data/Other.counting", "a registry commit");
+	Rescan("/Project/Data/Other.counting");
+	EXPECT_TRUE(PumpUntilIdle(service)) << "a failure asks for no other build";
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Failed);
+	EXPECT_EQ(service.GetCounters().Failed, 1u);
+
+	WriteContent("Data/Base.report", "warning MESH002 Scale: small\n");
+	Rescan("/Project/Data/Base.report");
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Published);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 1u);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr) << DescribeProblems(service.GetBuildProblems()).CStr();
+	const std::optional<std::vector<uint8>> unsaved = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(unsaved.has_value());
+	EXPECT_TRUE(Contains(*unsaved, onMiddle.View()));
+
+	GFlakyFails.store(true);
+	RunEdit(service, d, FString::Format("Upstream: {}\n", flakyGuid).View(), 2u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	GFlakyFails.store(false);
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Failed);
+	service.Retry(IdOf("/Project/Data/F.flaky"));
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Published);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 2u);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr) << DescribeProblems(service.GetBuildProblems()).CStr();
+}
+
+// ... and an edit that is saved as it failed is the stored build's problem from then on, though nothing loads the document.
+// Fails when: the save ends the edit's problem and nothing builds the file.
+TEST_F(BuildServiceTest, AFailedEditThatIsSavedStaysAProblem)
+{
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	constexpr FStringView broken = "Upstream: 0123456789abcdef0123456789abcdef\n";
+	RunEdit(service, d, broken, 1u);
+	ASSERT_TRUE(PumpUntilIdle(service));
+	const FString listed = DescribeProblems(service.GetBuildProblems());
+	EXPECT_FALSE(listed.IsEmpty());
+	WriteContent("Data/D.tdoc", broken);
+	Rescan("/Project/Data/D.tdoc");
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::None);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), listed);
+	WriteContent("Data/D.tdoc", "Value: 1\n");
+	Rescan("/Project/Data/D.tdoc");
+	EXPECT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
+// A save that the registry commits while an edit builds: the edit builds again over the file of now, and its status is that
+// build's.
+// Fails when: the status is judged by the file as it was when the edit was given.
+TEST_F(BuildServiceTest, TheStatusOfAnEditIsThatOfItsBuildOverTheFileOfNow)
+{
+	WriteContent("Data/D.tdoc", "Value: 0\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	service.SetReadSourceHookForTest(&HoldUntilReleased);
+	RunEdit(service, d, "Value: 2\n", 1u);
+	EXPECT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 30.0));
+	WriteContent("Data/D.tdoc", "Value: 1\n");
+	Rescan("/Project/Data/D.tdoc");
+	GReleaseHeld.store(true, std::memory_order_release);
+	EXPECT_TRUE(PumpUntilIdle(service));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetTransientStatus(d).State, TransientState_E::Published);
+	EXPECT_EQ(service.GetTransientStatus(d).Revision, 1u);
+	EXPECT_EQ(ReadChunk(LastChunks(), d, 0u), std::optional<std::vector<uint8>>(ToBytes("document:Value: 2\n")));
+}
 #endif
 
 // ---------------- Exit ----------------

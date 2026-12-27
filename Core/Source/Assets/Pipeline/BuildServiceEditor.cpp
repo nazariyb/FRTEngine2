@@ -318,6 +318,7 @@ void CBuildService::SImpl::FinishRebuild (uint64 Ticket, FStringView AssetMountP
 void CBuildService::SImpl::ReplaceOutput (const SStepPlan& Plan)
 {
 	++OutputsReplaced;
+	++BuildsMended;
 	const auto makeKey = Plan.Translator != nullptr ? &MakeTranslateKey : &MakeStoreKey;
 	std::set<FString> steps { makeKey(Plan.Translator != nullptr ? Plan.RecordId : Plan.Id) };
 	if (const auto rebuilt = Entries.find(Plan.StepText); rebuilt != Entries.end())

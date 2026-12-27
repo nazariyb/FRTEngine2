@@ -605,6 +605,18 @@ struct CBuildService::SImpl
 	static constexpr uint32 kMaxUpstreamRepairRetries = 3u;
 
 
+	// What a failed build may have failed on besides its own document: once one of these moved, it may build.
+	struct Surroundings_D
+	{
+		uint64 RegistryRevision = 0u;
+		uint64 BuilderRevision = 0u;
+		uint64 ToolGeneration = 0u;
+		uint64 BuildsMended = 0u;
+
+		[[nodiscard]] bool operator== (const Surroundings_D&) const = default;
+	};
+
+
 	struct STransientState
 	{
 		uint64 InFlightRevision = 0u;   // 0: none in flight
@@ -614,8 +626,11 @@ struct CBuildService::SImpl
 		uint64 PendingRevision = 0u;
 		FString Failure;              // the latest build's failure (DescribeFailure), until a later one publishes
 		uint64 FailedRevision = 0u;   // the revision Failure is about
-		uint64 NewestRevision = 0u;   // the newest one given to RunTransient, and the document's file then
-		FString FileMountPath;        // empty: the registry did not know the document
+		// That revision, to build again (BuildFailedEditsAgain); null once a newer one was given, or it is no edit any more.
+		std::shared_ptr<const DocumentSnapshot_D> FailedDocument;
+		Surroundings_D Surroundings;   // when the latest build was planned
+		uint64 NewestRevision = 0u;    // the newest one given to RunTransient
+		FString FileMountPath;         // the document's file, as the latest build was planned over it; empty: not known
 		SSourceFileStamp Stamp;
 	};
 
@@ -652,6 +667,9 @@ struct CBuildService::SImpl
 	CDamagedUpstreams DamagedUpstreams;   // reported by steps (GetUpstream), taken by ApplyUpstreamRepairs
 	uint64 RepairsArmed = 0u;             // decision 36's rebuilds armed so far: the last one's number (SAssetState::Repair)
 	uint64 OutputsReplaced = 0u;          // the outputs that a Rebuild gave other bytes so far (ReplaceOutput)
+	// Moves when a step that had failed builds, when a Retry asks one again and when an output is replaced - never when a step
+	// fails, so what builds again because it moved (BuildFailedEditsAgain) comes to an end.
+	uint64 BuildsMended = 0u;
 	// Upstreams (scheduler keys, "A:" and "I:") whose repair was armed while a step of theirs planned without it still
 	// answered their key: DetachStaleUpstreams.
 	std::set<FString> StaleUpstreams;
@@ -894,7 +912,7 @@ struct CBuildService::SImpl
 	// own failure says it, once for all the steps of the record.
 	void NoteLooseFailure (const SStepPlan& Plan, std::span<const FString> Lines);
 	// Key's step ended otherwise, or its failure is recorded.
-	void ForgetLooseFailure (const FString& Key);
+	void ForgetLooseFailure (const FString& Key, bool bBuilt);
 
 #if FRT_WITH_DEV_TOOLS
 	// ---- What the editor asks for (BuildServiceEditor.cpp; dev only) ----
@@ -1418,12 +1436,32 @@ struct CBuildService::SImpl
 
 	void StartTransient (SAssetId64 Id, std::shared_ptr<const DocumentSnapshot_D> Document, uint64 Revision);
 
-	// The transient build of Id at Revision failed: Failure keeps why, and says it in the log unless the build before failed
-	// the same way (an edit of a broken document builds it again at every keystroke).
-	void FailTransient (SAssetId64 Id, uint64 Revision, FStringView AssetMountPath, FString Why);
+	// The transient build of Document, Id at Revision, failed: Failure keeps why, and says it in the log unless the build
+	// before failed the same way (an edit of a broken document builds it again at every keystroke).
+	void FailTransient (
+		SAssetId64 Id,
+		std::shared_ptr<const DocumentSnapshot_D> Document,
+		uint64 Revision,
+		FStringView AssetMountPath,
+		FString Why);
 
-	// The document's file is the one that Transient's newest edit was made over.
+	/**
+	 * "Until the next good build" (GetBuildProblems) for the unsaved edits that failed, which nobody gives again because another
+	 * file was mended: each is built once more when its surroundings moved. One whose file changed is no edit any more - it was
+	 * saved, or edited elsewhere - so its problem goes, and the stored build is asked for in its place, which nothing else may
+	 * ask for. At every commit point (EndCommitRound).
+	 */
+	void BuildFailedEditsAgain ();
+	[[nodiscard]] Surroundings_D GetSurroundings () const;
+
+	// The document's file is the one that Transient's latest build was planned over.
 	[[nodiscard]] bool IsTransientFileUnchanged (const STransientState& Transient) const;
+	// Transient's file and its stamp, of now.
+	void ReadTransientFile (SAssetId64 Id, STransientState& Transient) const;
+
+	// What follows every round of the scheduler's commits (Tick, PumpUntil): the upstreams' own commits, and what they leave to
+	// drop or to build again.
+	void EndCommitRound ();
 
 	void ForgetFinishedRuns ();
 
