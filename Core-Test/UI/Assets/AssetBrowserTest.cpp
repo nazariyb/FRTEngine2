@@ -1704,4 +1704,23 @@ TEST(AssetBrowserTest, AFolderThatIsOpenedSelectsNothing)
 	world.Press(ImGuiKey_RightArrow);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" }));
 }
+
+TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.MoveTo(ImVec2(900.0f, 600.0f));
+	world.Do(BrowserAction_E::Delete);
+	EXPECT_EQ(world.Browser.GetNotice(), "Delete: nothing is selected here");
+	world.Selection.Select({ world.At(kRock2) });
+	world.Run(3u);
+	world.Do(BrowserAction_E::Rename);
+	EXPECT_EQ(world.Browser.GetNotice(), "Rename: what is selected is not shown here");
+	world.ClickOn(world.TileAt("/Project/Models/Old"));
+	world.Do(BrowserAction_E::CopyCppReference);
+	EXPECT_EQ(world.Browser.GetNotice(), "Copy C++ reference (with GUID): not for what is selected");
+	EXPECT_TRUE(world.Commands.empty());
+	EXPECT_TRUE(world.Clipboard.IsEmpty());
+}
 #endif

@@ -504,11 +504,19 @@ void AssetBrowser_T::TryFor (
 	if (verdict.CanRun())
 	{
 		DoFor(Action, For, Host);
+		return;
 	}
-	else if (verdict.bShown)
+	FString reason = verdict.Refusal;
+	if (!verdict.bShown)
 	{
-		Say(FString::Format("{}: {}", GetActionLabel(Action), verdict.Refusal), true);
+		// A menu leaves it out, but a key was pressed.
+		reason = !For.Entries.empty() ? "not for what is selected"
+			: Host.Selection.GetEntries().empty() ? "nothing is selected here"
+			: "what is selected is not shown here";
 	}
+	constexpr FStringView kDots = "...";
+	const FStringView label = GetActionLabel(Action);
+	Say(FString::Format("{}: {}", label.EndsWith(kDots) ? label.Left(label.Len() - kDots.Len()) : label, reason), true);
 }
 
 void AssetBrowser_T::DoFor (
