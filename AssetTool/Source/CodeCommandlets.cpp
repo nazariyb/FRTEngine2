@@ -9,6 +9,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/CodeUseScan.h"
+#include "Assets/Pipeline/Rules.h"
 #include "Platform/FileSystem.h"
 #include "Unicode/DisplayText.h"
 
@@ -138,8 +139,9 @@ void AddUnreadCode (const CCommandletContext& Context, const assets::CodeScan_D&
 /**
  * scan-code [--fix] [--dry-run]: every use of FRT_ASSET in the project's Source/ (with --engine, in Core/Source/), what it
  * names, and what is wrong with it (CheckCodeUse); --fix writes the right GUID and path into the uses that name an asset by
- * a path alone, a former GUID or a former path. Exit 1 when one names nothing, could not be fixed or could not be read, and
- * with --ci for one that names an asset by its path alone.
+ * a path alone, a former GUID or a former path. The severities are the rule files' (`Validation:`), as for validate. Exit 1
+ * for an error, for a use that names nothing unless the rules make that an info, for one that could not be fixed, for a file
+ * that could not be read, and with --ci for any warning.
  */
 int32 RunScanCode (CCommandletContext& Context)
 {
@@ -178,6 +180,10 @@ int32 RunScanCode (CCommandletContext& Context)
 
 	std::vector<SDiagnostic> problems;
 	AddUnreadCode(Context, scan, problems);
+	const assets::CRulesEngine& rules = run.Registry->GetRules();
+	std::vector<SDiagnostic> ofTheRules;   // validate's to report
+	const std::shared_ptr<const assets::SScanScope> scope = rules.OpenFolderScope(Context.GetMountName(), ofTheRules);
+	bool bBad = refused > 0u || !scan.Unread.empty();
 	uint32 dead = 0u;
 	uint32 byPath = 0u;
 	uint32 stale = 0u;
@@ -205,6 +211,12 @@ int32 RunScanCode (CCommandletContext& Context)
 			.AddString("code", code != 0u ? FormatDiagnosticCode(code) : FString()));
 		if (problem.has_value())
 		{
+			if (scope != nullptr)
+			{
+				rules.ApplyValidation(*scope, *problem);
+			}
+			bBad |= problem->Severity == ESeverity::Error
+				|| (problem->Severity == ESeverity::Warning && (Context.bCi || code == assets::kRef008));
 			problems.push_back(std::move(*problem));
 		}
 	}
@@ -216,7 +228,6 @@ int32 RunScanCode (CCommandletContext& Context)
 	{
 		PrintProblem(Context, problem);
 	}
-	const bool bClean = dead == 0u && refused == 0u && scan.Unread.empty() && (!Context.bCi || byPath == 0u);
 	Context.Print(FString::Format(
 		"{} use(s) of FRT_ASSET in {} file(s): {} name(s) nothing, {} by path alone, {} stale", uses.size(),
 		scan.Files.size(), dead, byPath, stale));
@@ -232,7 +243,7 @@ int32 RunScanCode (CCommandletContext& Context)
 		.AddUInt("refused", refused)
 		.AddUInt("unread", scan.Unread.size())
 		.AddBool("dryRun", bDryRun)
-		.AddBool("clean", bClean));
-	return bClean ? ExitSuccess : ExitProblems;
+		.AddBool("clean", !bBad));
+	return bBad ? ExitProblems : ExitSuccess;
 }
 }

@@ -1,6 +1,7 @@
 // What the source code names, through AssetTool (design §12.8, §13.2), on a scratch project with non-ASCII paths: scan-code
 // lists every use of FRT_ASSET with what it names and exits with 1 for one that names nothing; --fix writes the GUID and the
-// path of today, --dry-run only says so, and a read-only run writes nothing; validate and fix report the uses, and validate
+// path of today, --dry-run only says so, a read-only run writes nothing, and what cannot be written is named and keeps nothing
+// else from being written; a rule file's severities count; validate and fix report the uses, and validate
 // --staged those of the files that a commit holds; the cook verb stops on them. Release builds no AssetTool: skipped there.
 #include <gtest/gtest.h>
 
@@ -211,6 +212,31 @@ TEST_F(CodeCommandletsTest_T, AUseThatCannotGetAGuidIsNamedAndTheOthersOfItsFile
 		1u)
 		<< json.Output.CStr();
 	EXPECT_EQ(CountLines(json.Output, "\"fixed\":0,\"refused\":1,"), 1u) << json.Output.CStr();
+}
+
+TEST_F(CodeCommandletsTest_T, TheSeveritiesOfTheRuleFilesCountAsTheyDoForValidate)
+{
+	test::rules::WriteFile(SourceFile(), "auto a = FRT_ASSET(\"/Project/Дані/Пісок.bin\");\n");
+	const auto rules = [&] (FStringView Validation)
+	{
+		Tree->WriteProjectRules(FString::Format(
+			"FormatVersion: 1\nScan:\n  Raw: [ \"/Project/**/*.bin\" ]\nValidation: {{ {} }}\n", Validation));
+	};
+	rules("REF010: Info");
+	const test::SProcessResult info = Run({ "scan-code", "--ci", "--json" });
+	EXPECT_EQ(info.ExitCode, 0) << info.Output.CStr();
+	for (const test::SProcessResult& result : { info, Run({ "validate", "--json" }) })
+	{
+		EXPECT_EQ(CountLines(result.Output, "\"code\":\"REF010\",\"severity\":\"info\""), 1u) << result.Output.CStr();
+	}
+	rules("REF010: Error");
+	EXPECT_EQ(Run({ "scan-code" }).ExitCode, 1);
+
+	// One that names nothing is what the verb looks for, unless the rules say that it is none.
+	test::rules::WriteFile(SourceFile(), kDead);
+	EXPECT_EQ(Run({ "scan-code" }).ExitCode, 1);
+	rules("REF008: Info");
+	EXPECT_EQ(Run({ "scan-code", "--ci" }).ExitCode, 0);
 }
 
 TEST_F(CodeCommandletsTest_T, AProjectWithoutSourceCodeHasNoUses)
