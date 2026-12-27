@@ -741,6 +741,49 @@ TEST(MissingReferenceTest, APathByAFormerKeyOfARowIsRef006OnceTheInitialScanIsOv
 	EXPECT_EQ(ProblemsOf(store.Live()), Lines_T {});
 }
 
+// REF006 is a notice about how a path is written, whoever wrote it: an importer's own, a file without a schema too.
+TEST(MissingReferenceTest, AFormerKeyInAnyPathIsSaidWhetherItCameBeforeTheInitialScansEndOrAfter)
+{
+	const auto fill = [] (CRegistryStore& Store)
+	{
+		SRegistryDelta delta;
+		const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+		delta.FileUpserts.push_back(MakeFile(kAmmoPath));
+		SRecordUpsert table = MakeRecord(kAmmoPath, types.DataTable, "DataTable.Csv");
+		table.SubEntries.push_back(MakePart("Rifle556", types.Texture, MakeRowId("Rifle")));
+		AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
+		delta.RecordUpserts.push_back(std::move(table));
+		AddDocument(delta, { ByPath("/Project/Data/Ammo.csv#Rifle", "guess", EDepFlags {}) }, "/Project/Guess.frt");
+		AddDocument(
+			delta,
+			{
+				ByPath("/Project/Data/Ammo.csv#Rifle", "read", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared)
+			},
+			"/Project/Read.frt");
+		Store.Commit(std::move(delta));
+	};
+	CRegistryStore before;
+	before.Commit(MakeMountsDelta());
+	fill(before);
+	before.CompleteInitialScan();
+	CRegistryStore after;
+	Open(after);
+	fill(after);
+	for (const auto& [path, field] :
+		{ std::pair("/Project/Guess.frt", "guess"), std::pair("/Project/Read.frt", "read") })
+	{
+		SCOPED_TRACE(path);
+		const Lines_T expected {
+			FString::Format(
+				"REF006 I {}: reference '/Project/Data/Ammo.csv#Rifle' resolves to '/Project/Data/Ammo.csv#Rifle556' through a "
+				"renamed sub-asset or row (SubAssets.Renamed)",
+				field)
+		};
+		EXPECT_EQ(ProblemsOf(after.Live(), path), expected);
+		EXPECT_EQ(ProblemsOf(before.Live(), path), expected);
+	}
+}
+
 
 // ---------------- Through the registry ----------------
 

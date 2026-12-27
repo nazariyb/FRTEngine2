@@ -8956,8 +8956,10 @@ public:
 		for (uint32 row = 0u; row < T.Graph.Targets.Size(); ++row)
 		{
 			const STargetRow& target = T.Graph.Targets[row];
-			bool bHeld = target.State == ETargetState::Unresolved
-				|| (target.State == ETargetState::Resolved && target.Kind == ETargetKind::Path && target.bRedirected);
+			// By a former key perhaps (GetPathRedirect), which is said of every path, an importer's own too.
+			const bool bRedirectedPath =
+				target.State == ETargetState::Resolved && target.Kind == ETargetKind::Path && target.bRedirected;
+			bool bHeld = target.State == ETargetState::Unresolved || bRedirectedPath;
 			if (target.State == ETargetState::Resolved && !bHeld && target.TargetSub != 0u)
 			{
 				const uint32 entry = FindSubEntryRow(T, target.Resolved, GetResolvedSub(T, target));
@@ -8967,7 +8969,7 @@ public:
 			{
 				ForEachLiveReverseEdge(T, row, [&] (const SReverseEdge& Entry)
 				{
-					if (IsDeclaredReference(GetEdgeRow(T, Entry.Edge)))
+					if (bRedirectedPath || IsDeclaredReference(GetEdgeRow(T, Entry.Edge)))
 					{
 						MarkDirty(Entry.Source);
 					}
