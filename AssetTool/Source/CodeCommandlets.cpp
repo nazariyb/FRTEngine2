@@ -45,29 +45,32 @@ using unicode::ToDisplayText;
 }
 
 /**
- * --fix: the GUID and the path of today into each use that a path alone or a former name leads to its asset. One that names
- * a sub-asset or a row by its path stays: the macro has no such form with a GUID. How many could not be written.
+ * --fix: the GUID and the path of today into each use that a path alone or a former name leads to its asset, and into no
+ * other: one without a problem stays as it is written, an empty hint included. One that names a sub-asset or a row by its
+ * path stays too: the macro has no such form with a GUID. How many could not be written.
  */
 uint32 FixCode (
 	const CCommandletContext& Context,
-	const assets::CRegistryView& View,
+	const SRegistryRun& Run,
 	const assets::CodeScan_D& Scan,
 	std::span<const assets::CodeUse_D> Uses,
 	bool bDryRun,
 	uint32& OutFixed)
 {
+	const assets::CRegistryView& view = Run.View();
 	std::vector<assets::CodePin_D> pins;
 	for (const assets::CodeUse_D& use : Uses)
 	{
-		if (use.Resolved.IsValid() && use.Resolved.IsMainAsset())
+		if (use.Resolved.IsValid() && use.Resolved.IsMainAsset()
+			&& assets::CheckCodeUse(view, *Run.Mounts, use).has_value())
 		{
 			pins.push_back(assets::CodePin_D { use, Scan.Files.at(use.File).Hash, use.Resolved });
 		}
 	}
-	const assets::CodePinResult_D result = assets::PinCodeUses(View, pins, bDryRun);
+	const assets::CodePinResult_D result = assets::PinCodeUses(view, pins, bDryRun);
 	for (const assets::CodeUse_D& use : result.Pinned)
 	{
-		const FString path = GetTargetPath(View, use);
+		const FString path = GetTargetPath(view, use);
 		Context.Print(FString::Format(
 			"  {} {}: {} \"{}\"", bDryRun ? "would write" : "wrote", DescribePlace(Context, use),
 			use.Resolved.Guid.ToString(), ToDisplayText(path)));
@@ -146,7 +149,7 @@ int32 RunScanCode (CCommandletContext& Context)
 	uint32 refused = 0u;
 	if (bFix)
 	{
-		refused = FixCode(Context, view, scan, uses, bDryRun, fixed);
+		refused = FixCode(Context, run, scan, uses, bDryRun, fixed);
 		if (fixed > 0u && !bDryRun)
 		{
 			scan = ScanRunCode(run);

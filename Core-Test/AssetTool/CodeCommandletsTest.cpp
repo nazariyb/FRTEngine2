@@ -178,6 +178,18 @@ TEST_F(CodeCommandletsTest_T, ScanCodeListsTheUsesAndItsFixWritesTheNamesOfToday
 	EXPECT_EQ(ReadSource(), kDead);
 }
 
+// A hint may be empty: that is no problem, so there is nothing to put right.
+TEST_F(CodeCommandletsTest_T, TheFixLeavesAUseThatHasNoProblem)
+{
+	const FString source = FString::Format("auto a = FRT_ASSET(\"{}\", \"\");\n", kRock);
+	test::rules::WriteFile(SourceFile(), source);
+	EXPECT_EQ(Run({ "scan-code", "--ci" }).ExitCode, 0);
+	const test::SProcessResult fix = Run({ "scan-code", "--fix", "--json" });
+	EXPECT_EQ(fix.ExitCode, 0) << fix.Output.CStr();
+	EXPECT_EQ(CountLines(fix.Output, "\"fixed\":0,"), 1u) << fix.Output.CStr();
+	EXPECT_EQ(ReadSource(), source);
+}
+
 TEST_F(CodeCommandletsTest_T, AProjectWithoutSourceCodeHasNoUses)
 {
 	const test::SProcessResult none = Run({ "scan-code", "--ci" });
