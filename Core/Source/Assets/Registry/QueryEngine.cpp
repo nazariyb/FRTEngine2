@@ -255,6 +255,17 @@ private:
 	std::vector<SDiagnostic>& Notes;
 	SQueryError Error;
 
+
+	// An id that leads to a record without being its own.
+	struct RetiredId_D
+	{
+		uint32 Record = InvalidRow;   // SRecordId value
+		SAssetId Id;
+	};
+
+
+	std::optional<std::vector<RetiredId_D>> RetiredIds;   // by record; made when the first reference value asks
+
 	bool Fail (uint32 Column, FString Message) { return Error.Set(Column, std::move(Message)); }
 
 
@@ -516,10 +527,14 @@ private:
 			OutKey = SScopedKey { key->Name, key->Type, FindTypeTable(Tables, Type) != nullptr };
 			return true;
 		};
-		const auto resolveReference =
-			[this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
+		const auto resolveReference = [this] (
+			const STagValue& Value,
+			uint32 Column,
+			FStringView What,
+			std::vector<uint64>& OutIds,
+			SQueryError& OutError)
 		{
-			if (ResolveReference(Value, Column, What, OutId64))
+			if (ResolveReference(Value, Column, What, OutIds))
 			{
 				return true;
 			}
@@ -539,21 +554,117 @@ private:
 			Predicate, Scope, findKey, resolveReference, onTest, Out.AllowedTypes, &Describe, Error);
 	}
 
-	// A reference value's target. A literal names it like ref: does; an id from code is compared as it is stored.
-	bool ResolveReference (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64)
+	/**
+	 * A reference value's target, under every id that leads to it: a column holds a reference with the id its document wrote,
+	 * and that may be one that was consolidated into the target, or that the target had before. A literal names the target like
+	 * ref: does. An id from code that leads nowhere is compared as it is.
+	 */
+	bool ResolveReference (const STagValue& Value, uint32 Column, FStringView What, std::vector<uint64>& OutIds)
 	{
+		uint32 record = InvalidRow;
 		if (Value.Type != ETagType::None)
 		{
-			OutId64 = Value.Bits;
-			return true;
+			OutIds.push_back(Value.Bits);
+			record = FindById64(Value.Bits);
 		}
-		uint32 record = InvalidRow;
-		if (!ResolveTarget(Value.Text.View(), SAssetId {}, Column, What, record))
+		else if (!ResolveTarget(Value.Text.View(), SAssetId {}, Column, What, record))
 		{
 			return false;
 		}
-		OutId64 = GetId64(record);
+		if (record != InvalidRow)
+		{
+			AppendIdsOf(record, OutIds);
+		}
 		return true;
+	}
+
+	[[nodiscard]] const std::vector<RetiredId_D>& GetRetiredIds ()
+	{
+		if (!RetiredIds.has_value())
+		{
+			RetiredIds.emplace();
+			View.ForEachRetiredId([this] (const SAssetId& Id)
+			{
+				if (const std::optional<SRecordId> record = View.Find(Id))
+				{
+					RetiredIds->push_back({ record->Value, Id });
+				}
+			});
+			std::sort(
+				RetiredIds->begin(), RetiredIds->end(),
+				[] (const RetiredId_D& A, const RetiredId_D& B) { return A.Record < B.Record; });
+		}
+		return *RetiredIds;
+	}
+
+	// Visit(const SAssetId&) for each id that is not the record's own.
+	template <typename TVisit>
+	void ForEachRetiredIdOf (uint32 Record, TVisit&& Visit)
+	{
+		const std::vector<RetiredId_D>& retired = GetRetiredIds();
+		const auto first = std::lower_bound(
+			retired.begin(), retired.end(), Record, [] (const RetiredId_D& A, uint32 B) { return A.Record < B; });
+		for (auto it = first; it != retired.end() && it->Record == Record; ++it)
+		{
+			Visit(it->Id);
+		}
+	}
+
+	void AppendIdsOf (uint32 Record, std::vector<uint64>& OutIds)
+	{
+		const auto add = [&OutIds] (uint64 Id64)
+		{
+			if (std::find(OutIds.begin(), OutIds.end(), Id64) == OutIds.end())
+			{
+				OutIds.push_back(Id64);
+			}
+		};
+		add(GetId64(Record));
+		ForEachRetiredIdOf(Record, [&add] (const SAssetId& Id) { add(MakeAssetId64(Id).Value); });
+		if ((Record & SubEntryBit) == 0u)
+		{
+			return;
+		}
+		// A GUID that leads to the owner leads with the SubId to the sub-entry.
+		const uint32 sub = Record & ~SubEntryBit;
+		ForEachRetiredIdOf(Tables.SubEntries.Owner[sub], [&] (const SAssetId& Id)
+		{
+			const SAssetId candidate { Id.Guid, Tables.SubEntries.SubId[sub] };
+			if (const std::optional<SRecordId> found = View.Find(candidate);
+				found.has_value() && found->Value == Record)
+			{
+				add(MakeAssetId64(candidate).Value);
+			}
+		});
+	}
+
+	// The record that an id from code leads to, by an id it had too: InvalidRow for none.
+	[[nodiscard]] uint32 FindById64 (uint64 Id64)
+	{
+		if (const std::optional<SRecordId> record = View.Find(SAssetId64 { Id64 }))
+		{
+			return record->Value;
+		}
+		for (const RetiredId_D& retired : GetRetiredIds())
+		{
+			if (MakeAssetId64(retired.Id).Value == Id64)
+			{
+				return retired.Record;
+			}
+			if ((retired.Record & SubEntryBit) != 0u)
+			{
+				continue;
+			}
+			for (uint32 i = 0u; i < Tables.Assets.NumSubs[retired.Record]; ++i)
+			{
+				const uint32 sub = Tables.Assets.FirstSub[retired.Record] + i;
+				if (MakeAssetId64(SAssetId { retired.Id.Guid, Tables.SubEntries.SubId[sub] }).Value == Id64)
+				{
+					return SubEntryBit | sub;
+				}
+			}
+		}
+		return InvalidRow;
 	}
 
 	[[nodiscard]] uint64 GetId64 (uint32 RecordValue) const noexcept

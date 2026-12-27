@@ -382,13 +382,7 @@ bool ConvertValue (
 			}
 			if (KeyType == ETagType::AssetRef || KeyType == ETagType::RowRef)
 			{
-				uint64 id = 0u;
-				if (!ResolveReference(Value, Column, Key, id, OutError))
-				{
-					return false;
-				}
-				Out.Bits.push_back(id);
-				return true;
+				return ResolveReference(Value, Column, Key, Out.Bits, OutError);
 			}
 			if (!bLiteral)
 			{
@@ -716,7 +710,10 @@ bool CompileSystemValues (
 	{
 		return false;
 	}
-	const auto noReference = [] (const STagValue&, uint32, FStringView, uint64&, SQueryError&) { return false; };   // no system column is one
+	const auto noReference = [] (const STagValue&, uint32, FStringView, std::vector<uint64>&, SQueryError&)
+	{
+		return false;
+	};   // no system column is one
 	for (const STagValue& value : Predicate.Values)
 	{
 		if (kind == EValueKind::TypeId)

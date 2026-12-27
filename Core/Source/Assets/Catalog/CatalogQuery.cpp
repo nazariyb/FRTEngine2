@@ -553,11 +553,17 @@ private:
 			OutKey = SScopedKey { found->Name, found->Type, true };
 			return true;
 		};
-		const auto resolveReference =
-			[this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
+		const auto resolveReference = [this] (
+			const STagValue& Value,
+			uint32 Column,
+			FStringView What,
+			std::vector<uint64>& OutIds,
+			SQueryError& OutError)
 		{
-			if (ResolveReference(Value, Column, What, OutId64))
+			uint64 id = 0u;
+			if (ResolveReference(Value, Column, What, id))
 			{
+				OutIds.push_back(id);   // a cooked column holds the ids of now alone
 				return true;
 			}
 			OutError = Error;
