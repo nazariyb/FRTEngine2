@@ -1873,6 +1873,37 @@ TEST_F(FileSystemTest, CopyFileNewTakesItsPlaceWholeOrNotAtAll)
 	EXPECT_EQ(CountEntries(Dir), 2u);
 }
 
+// A copy waits for a program that holds the file it is to replace, and looks at that file again before each try: what was
+// saved in the meantime is not what was to be replaced.
+TEST_F(FileSystemTest, CopyFileNewReplacesNothingThatWasSavedWhileItWaited)
+{
+	const std::filesystem::path from = File("Нове.bin");
+	const std::filesystem::path to = File("Утримуване.bin");
+	const std::filesystem::path temp = File(".копія.tmp");
+	ASSERT_TRUE(platform::WriteFileBytes(from, AsBytes("new")));
+	ASSERT_TRUE(platform::WriteFileBytes(to, AsBytes("old")));
+	const std::optional<platform::SFileStat> seen = platform::Stat(to);
+	ASSERT_TRUE(seen.has_value());
+	const HANDLE holder = CreateFileW(
+		to.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	std::thread saves([holder]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		DWORD written = 0u;
+		(void)WriteFile(holder, "saved since", 11u, &written, nullptr);
+		CloseHandle(holder);
+	});
+	FString error;
+	const platform::CopyFileResult_E result =
+		platform::CopyFileNew(from, to, temp, HashOf(AsBytes("new")), &*seen, &error);
+	saves.join();
+	EXPECT_EQ(result, platform::CopyFileResult_E::TargetChanged) << error.CStr();
+	EXPECT_EQ(platform::ReadFileText(to), "saved since");
+	EXPECT_EQ(CountEntries(Dir), 2u) << "no temporary file is left";
+}
+
 TEST_F(FileSystemTest, OnlyAnEmptyFolderIsRemovedAndNeverALink)
 {
 	const std::filesystem::path folder = File("Тека") / FStringView("Всередині").ToPath();

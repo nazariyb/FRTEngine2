@@ -275,14 +275,26 @@ bool CheckAtomicTarget (const std::filesystem::path& Path, FString* OutError)
 	return true;
 }
 
+// Whether the file at Path is the one that Seen was taken of, and nobody has written it since.
+bool IsUnchanged (const std::filesystem::path& Path, const SFileStat& Seen)
+{
+	const std::optional<SFileStat> now = Stat(Path);
+	return now.has_value() && !now->bDirectory && now->Identity == Seen.Identity && now->Size == Seen.Size
+		&& now->LastWriteTime == Seen.LastWriteTime;
+}
+
 // ReplaceFileAtomic (FileSystem.h) at either durability: Fast renames without write-through and
 // flushes nothing (RenamePosix), and its fallback moves without MOVEFILE_WRITE_THROUGH; the retries
-// are the same.
+// are the same. With Replaced only over that very file: it is looked at before each try, since what
+// a holder kept from being replaced may be saved by the time that he lets go of it. bOutChanged:
+// it was another one, and stays.
 bool ReplaceAtomically (
 	const std::filesystem::path& Temp,
 	const std::filesystem::path& Target,
 	EWriteDurability Durability,
-	FString* OutError)
+	FString* OutError,
+	const SFileStat* Replaced = nullptr,
+	bool* bOutChanged = nullptr)
 {
 	// Absolute (the rename's name would be resolved against the working directory too, but an
 	// absolute one cannot surprise), and extended-length where long: WriteFileAtomic's temporary
@@ -297,6 +309,13 @@ bool ReplaceAtomically (
 	DWORD sleptMs = 0u;
 	while (true)
 	{
+		if (Replaced != nullptr && !IsUnchanged(Target, *Replaced))
+		{
+			windows::SetErrorText(
+				OutError, "Cannot replace", Target, "it is not the file any more that was to be replaced");
+			*bOutChanged = true;
+			return false;
+		}
 		DWORD error = ERROR_SUCCESS;
 		if (bPosix)
 		{
@@ -1089,16 +1108,12 @@ CopyFileResult_E CopyFileNew (
 		}
 		return fail(Stat(To).has_value() ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
 	}
-	const std::optional<SFileStat> target = Stat(To);
-	if (!target.has_value() || target->bDirectory || target->Identity != Replaced->Identity
-		|| target->Size != Replaced->Size || target->LastWriteTime != Replaced->LastWriteTime)
+	bool bChanged = false;
+	if (ReplaceAtomically(Temp, To, EWriteDurability::Durable, OutError, Replaced, &bChanged))
 	{
-		windows::SetErrorText(OutError, "Cannot replace", To, "it is not the file any more that was to be replaced");
-		return fail(CopyFileResult_E::TargetChanged);
+		return CopyFileResult_E::Copied;
 	}
-	return ReplaceAtomically(Temp, To, EWriteDurability::Durable, OutError)
-		? CopyFileResult_E::Copied
-		: fail(CopyFileResult_E::Failed);
+	return fail(bChanged ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
 }
 
 bool LinkOrCopyFile (
