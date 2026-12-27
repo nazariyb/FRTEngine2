@@ -229,6 +229,8 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 
 	ASSERT_TRUE(dialog.Pick);
 	EXPECT_EQ(dialog.Pick->Request.Target, world.GetCore().Texture) << "only an image can take the place of images";
+	EXPECT_TRUE(dialog.Pick->Request.bExact);
+	EXPECT_EQ(dialog.Pick->Request.Excluded, (std::vector<SAssetId> { world.IdOf(kBrick), world.IdOf(kTree) }));
 	dialog.Pick->bTicked = true;
 	UpdateCommandDialog(command, plan, dialog);
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Replace and delete)", "Cancel" })) << "nothing is picked";

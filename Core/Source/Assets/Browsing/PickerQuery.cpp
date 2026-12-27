@@ -76,6 +76,15 @@ bool IsPickable (const CRegistryView& View, SRecordId Record)
 		|| HasAnyFlags(data.Flags, ERecordFlags::Embedded);
 }
 
+std::function<bool(const CRegistryView& View, SRecordId Record)> MakePickerFilter (const PickerRequest_D& Request)
+{
+	if (!Request.bExact && Request.Excluded.empty())
+	{
+		return IsPickable;
+	}
+	return [Request] (const CRegistryView& View, SRecordId Record) { return CanPick(View, Request, Record); };
+}
+
 bool CanPick (const CRegistryView& View, const PickerRequest_D& Request, SRecordId Record, FString* OutRefusal)
 {
 	const auto refuse = [OutRefusal] (FString Why)
@@ -95,10 +104,15 @@ bool CanPick (const CRegistryView& View, const PickerRequest_D& Request, SRecord
 	const bool bRow = Record.IsSubEntry() && type != nullptr && type->Role == reflect::ETypeRole::TableRow;
 	const auto isOf = [&] (reflect::TypeId Type) { return View.IsOfType(Record, GetTypeName(Type)); };
 	if (bRow != Request.bRow || (Request.Target != reflect::InvalidTypeId && !isOf(Request.Target))
+		|| (Request.bExact && data.Type != Request.Target)
 		|| (!Request.AllowedTypes.empty() && std::ranges::none_of(Request.AllowedTypes, isOf)))
 	{
 		const FString what = DescribeAssetType(View, Record);
 		return refuse(FString::Format("wants {}, this is {}{}", DescribePicked(Request), bRow ? "row of " : "", what));
+	}
+	if (std::ranges::find(Request.Excluded, data.Id) != Request.Excluded.end())
+	{
+		return refuse("it is among those whose place is taken");
 	}
 	if (!IsPickable(View, Record))
 	{

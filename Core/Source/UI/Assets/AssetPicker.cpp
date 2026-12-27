@@ -74,7 +74,6 @@ constexpr float kFolderWidth = 11.0f;
 AssetPicker_T::AssetPicker_T ()
 {
 	Found.SetFixedColumns({ "$Name" });
-	Found.SetFilter(assets::IsPickable);
 }
 
 AssetPicker_T::~AssetPicker_T () = default;
@@ -87,6 +86,7 @@ void AssetPicker_T::Open (AssetPickerSetup_D NewSetup)
 	Search.SetText({});
 	TakeKeyboard();
 	Found.SetQuery({});
+	Found.SetFilter(assets::MakePickerFilter(Setup.Request));
 	// Rows stay below their table: in the order of the paths.
 	Found.SetSort(Setup.Request.bRow ? "" : "$Name", false);
 	Folded.clear();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -33,6 +34,8 @@ struct PickerRequest_D
 	std::vector<reflect::TypeId> AllowedTypes;   // of them only these and what is derived from these; empty: all
 	FString Folder;                              // a mount path: only what is in it or below; empty: everywhere
 	bool bRequired = false;                      // to pick nothing is refused
+	bool bExact = false;                         // nothing of a type derived from Target
+	std::vector<SAssetId> Excluded;              // what a replacement is picked for: none of them
 
 	[[nodiscard]] bool operator== (const PickerRequest_D&) const = default;
 };
@@ -40,9 +43,12 @@ struct PickerRequest_D
 
 /**
  * Everything that may be picked, as a query: what a user types is searched within it (CDataView::SetScope). It cannot say of an
- * `image:` entry of a model whether the image lies in the model, so its rows go through IsPickable (CDataView::SetFilter).
+ * `image:` entry of a model whether the image lies in the model, nor what is exact and excluded, so its rows go through
+ * MakePickerFilter (CDataView::SetFilter).
  */
 [[nodiscard]] FRT_CORE_API SAssetQuery MakePickerQuery (const PickerRequest_D& Request);
+[[nodiscard]] FRT_CORE_API std::function<bool(const CRegistryView& View, SRecordId Record)> MakePickerFilter (
+	const PickerRequest_D& Request);
 // False for an `image:` entry that only names an image file beside its model: the file is picked, never the entry.
 [[nodiscard]] FRT_CORE_API bool IsPickable (const CRegistryView& View, SRecordId Record);
 // Whether the request takes that record. OutRefusal says why not: "wants Texture, this is Material".

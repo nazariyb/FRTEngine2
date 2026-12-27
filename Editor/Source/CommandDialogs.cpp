@@ -269,6 +269,7 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 		const reflect::STypeInfo* const type = reflect::CTypeRegistry::Get().Get(data->Type);
 		request.Target = data->Type;
 		request.bRow = data->Record.IsSubEntry() && type != nullptr && type->Role == reflect::ETypeRole::TableRow;
+		request.Excluded.push_back(data->Id);
 	}
 	return Items.empty() ? std::nullopt : std::optional(request);
 }
@@ -423,6 +424,7 @@ void MakeDeleteDialog (
 		Dialog.Lists.push_back(ListUsers(Plan));
 		if (std::optional<assets::PickerRequest_D> request = MakeReplacementRequest(View, Command.Items))
 		{
+			request->bExact = true;   // it is found by the other's id and names then
 			Dialog.Pick = DialogPick_D { "Replace with:", true, false, false, std::move(*request), {}, {}, {} };
 		}
 	}

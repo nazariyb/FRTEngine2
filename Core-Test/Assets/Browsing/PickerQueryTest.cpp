@@ -2,6 +2,7 @@
 // - a picker lists the assets of the field's type and of those derived from it, of AllowedTypes only these, and the rows of
 //   the row type alone; an `image:` entry that only names a file beside its model never;
 // - what CanPick takes is what the list has, and its refusal names both types;
+// - for a replacement nothing of a derived type and none of those that are replaced;
 // - the recent assets and the candidates keep their order, and what is typed narrows them as it narrows the list;
 // - what "Copy reference" gives is found again, as is a path.
 #include <gtest/gtest.h>
@@ -43,7 +44,7 @@ using Names_T = std::vector<FString>;
 {
 	CDataView list;
 	list.SetFixedColumns({ "$Name" });
-	list.SetFilter(IsPickable);
+	list.SetFilter(MakePickerFilter(Request));
 	list.SetScope(MakePickerQuery(Request));
 	list.SetQuery(FString(Typed));
 	list.SetSort("$Name", false);
@@ -80,6 +81,24 @@ TEST(PickerQueryTest, AFieldGetsItsTypeWhatDerivesFromItAndNothingElse)
 	const Names_T any = ListOf(world, {});
 	EXPECT_EQ(any.size(), 10u) << "every file, and no part of one";
 	EXPECT_EQ(DescribePicked({}), "asset");
+}
+
+TEST(PickerQueryTest, AReplacementIsOfTheSameTypeAndNoneOfThoseThatGo)
+{
+	FRT_TEST_MEMORY_POOL();
+	const BrowsingWorld_T world;
+	PickerRequest_D request;
+	request.Target = CScopedTestTypes::Find<test::browsing::Item_D>();
+	request.bExact = true;
+	EXPECT_EQ(ListOf(world, request), (Names_T { "Річ" }));
+	FString refusal;
+	EXPECT_FALSE(CanPick(world.View(), request, world.Find("/Project/Data/Шабля.frt"), &refusal));
+	EXPECT_EQ(refusal, "wants Item, this is Weapon");
+	request.Target = world.GetCore().Texture;
+	request.Excluded = { world.IdOf("/Project/Images/Rock2.png"), world.IdOf("/Project/Images/Цегла.png") };
+	EXPECT_EQ(ListOf(world, request), (Names_T { "image:Inside", "Rock10", "Дерево" }));
+	EXPECT_EQ(NamesOf(world.View(), FindPickable(world.View(), request, request.Excluded)), Names_T {})
+		<< "nor a recent one";
 }
 
 TEST(PickerQueryTest, AllowedTypesNarrowTheFieldAndTheTitle)
