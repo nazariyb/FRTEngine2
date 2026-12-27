@@ -14,7 +14,8 @@
 // records its "label <name>" lines there - or fails, while ToolRecordsState().bTranslateFails is set or for a "fail" line -
 // so an EnsureTranslate followed by a re-analysis gives the record its labels. It names no builds (GetBuilds empty): the
 // cases plan, translate and analyze, and build nothing - unless bMainBuild names Core's Raw builder for the main asset (a
-// cook's member: the cook report's toolVersion case) or bPartBuilds for the parts. Its counters (Analyzes, Translates) say what ran. Dev builds only.
+// cook's member: the cook report's toolVersion case), or bPartBuilds one of what the export gave (ToolPartBuilder_T). Its
+// counters (Analyzes, Translates) say what ran. Dev builds only.
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +30,8 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/BuilderGuard.h"
+#include "Assets/Builders/TestBuilders.h"
+#include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -47,6 +50,8 @@ inline constexpr FStringLiteral ImporterName = "Test.ToolRecords";
 inline constexpr FStringLiteral TranslateBuilderName = "Translate:Test.ToolRecords";
 inline constexpr FStringLiteral ToolName = "FakeTool";
 inline constexpr FStringLiteral Extensions[] = { ".rtool" };
+inline constexpr FStringLiteral kPartBuilderName = "Test.ToolPart";
+inline constexpr FStringLiteral kLabelsValue = "Labels";   // what an export writes: a line for each label
 inline constexpr FStringLiteral PartWarning = "Test.ToolRecords: the last part warns";
 
 
@@ -72,7 +77,8 @@ struct SToolRecordsState
 	// While set, GetBuilds names Core's Raw builder for the main asset, so a cook builds and cooks it (M9c decision 41's
 	// toolVersion in CookReport.json).
 	std::atomic<bool> bMainBuild { false };
-	// While set, GetBuilds names it for each part too, so that a load of a part ends Ready with the file's bytes.
+	// While set, GetBuilds names Test.ToolPart (ToolPartBuilder_T) for each part, and for the main asset where bMainBuild asks
+	// for a build of that, so that a load of any of them ends Ready.
 	std::atomic<bool> bPartBuilds { false };
 
 	void Reset () noexcept
@@ -260,15 +266,16 @@ public:
 		const assets::SAnalyzeResult& Analysis,
 		std::vector<assets::SBuildRequest>& Out) const override
 	{
+		const bool bPartBuilds = ToolRecordsState().bPartBuilds.load(std::memory_order_acquire);
 		if (ToolRecordsState().bMainBuild.load(std::memory_order_acquire))
 		{
-			Out.push_back(assets::SBuildRequest { assets::RawBuilderName, 0u });
+			Out.push_back(assets::SBuildRequest { bPartBuilds ? kPartBuilderName : assets::RawBuilderName, 0u });
 		}
-		if (ToolRecordsState().bPartBuilds.load(std::memory_order_acquire))
+		if (bPartBuilds)
 		{
 			for (const assets::SSubEntryDecl& sub : Analysis.SubEntries)
 			{
-				Out.push_back(assets::SBuildRequest { assets::RawBuilderName, sub.SubId });
+				Out.push_back(assets::SBuildRequest { kPartBuilderName, sub.SubId });
 			}
 		}
 	}
@@ -304,7 +311,7 @@ public:
 			return assets::EBuildResult::Failed;
 		}
 		std::vector<FString> labels = ParseLabels(source);
-		std::vector<uint8>& value = Out.Add("Labels");
+		std::vector<uint8>& value = Out.Add(kLabelsValue);
 		for (const FString& label : labels)
 		{
 			const std::span<const uint8> labelBytes = label.View().AsBytes();
@@ -323,9 +330,41 @@ private:
 
 #if FRT_WITH_DEV_TOOLS
 /**
- * The importer registered as a game importer, its Translate step and its tool named by the seam, the fake tool in place,
- * the label index and the counters empty - for a case's scope: everything is withdrawn, and the tools reset
- * (CExternalTools::ResetForTest), however the case ends.
+ * What the export gave, as frt.Raw. Like the builds of every tool importer that ships, it reads its record's Translate step
+ * and never the tool's file, so a load finds its output current without a worker. (Core's Raw builder reads the file: a step
+ * of it over a tool's file goes to a worker, and needs the Translate step again, at each new revision of the registry.)
+ */
+class ToolPartBuilder_T final : public test::CTestBuilderBase
+{
+public:
+	ToolPartBuilder_T () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(kPartBuilderName, "5b0e6c1f9a2d4d37b84c7e1f3a6d9025"))
+	{}
+
+	virtual assets::EBuildResult Build (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& /*Settings*/,
+		assets::SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		assets::SBlobView labels;
+		switch (Context.GetIntermediate(kLabelsValue, labels))
+		{
+			case assets::EInputResult::Ok: break;
+			case assets::EInputResult::NotReady: return assets::EBuildResult::NeedInputs;
+			case assets::EInputResult::Missing:
+			case assets::EInputResult::Failed: return assets::EBuildResult::Failed;   // the context reported why
+		}
+		assets::WriteRawOutputs(labels.Bytes, Out);
+		return assets::EBuildResult::Ok;
+	}
+};
+
+
+/**
+ * The importer registered as a game importer with its parts' builder, its Translate step and its tool named by the seam,
+ * the fake tool in place, the label index and the counters empty - for a case's scope: everything is withdrawn, and the
+ * tools reset (CExternalTools::ResetForTest), however the case ends.
  */
 class CScopedToolRecords
 {
@@ -340,7 +379,8 @@ public:
 		{
 			byte = 0x5Du;
 		}
-		bRegistered = assets::RegisterGameImporter(Importer, context);
+		bRegistered = assets::CBuilderRegistry::Get().RegisterModule(PartBuilder, context)
+			&& assets::RegisterGameImporter(Importer, context);
 		assets::SBuilderKeyVersion version;
 		version.Version = assets::SGuid {
 			{ 0x2a, 0x93, 0x5c, 0x1e, 0x77, 0x40, 0x4d, 0xb8, 0x8e, 0x05, 0xc1, 0x6f, 0x29, 0xd3, 0x4a, 0x70 }
@@ -353,6 +393,7 @@ public:
 	{
 		assets::CExternalTools::Get().ResetForTest();
 		assets::SetTranslateRowForTest(FStringView(), FStringView(), assets::SBuilderKeyVersion {});
+		(void)assets::CBuilderRegistry::Get().Unregister(PartBuilder);
 		if (bRegistered)
 		{
 			(void)assets::UnregisterGameImporter(Importer);
@@ -367,6 +408,7 @@ public:
 	[[nodiscard]] bool IsRegistered () const noexcept { return bRegistered; }
 
 	CToolRecordsImporter Importer;
+	ToolPartBuilder_T PartBuilder;
 	CFakeExternalTool Tool { ToolName };
 	bool bRegistered = false;
 };

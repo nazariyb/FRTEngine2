@@ -154,33 +154,35 @@ protected:
 
 	virtual void TearDown () override
 	{
+		// The order in which the asset stage shuts down: the pool is drained while the manager is there, which has each decode
+		// that ended after its load let go of what it made.
 		ToolRecordsState().bHoldTranslate.store(false);
 		Labels.reset();
-		if (Manager)
-		{
-			(void)test::CStreamableTestAccess::Engine(*Manager).UnloadAll();
-			Manager.reset();
-			SetDataTypesPool(nullptr);
-		}
 		if (Service)
 		{
 			Service->Quiesce();
-			Service.reset();
 		}
 		if (Registry)
 		{
 			Registry->Quiesce();
 		}
-		Catalog.reset();
 		if (Dispatcher)
 		{
 			Dispatcher->DrainForBarrier();
-			(void)Dispatcher->DrainCompletions([] (SIoGroupResult&) {});
 		}
 		if (Pool)
 		{
 			Pool->CancelAllAndDrain();
 		}
+		if (Manager)
+		{
+			(void)test::CStreamableTestAccess::Engine(*Manager).UnloadAll();
+			(void)Dispatcher->DrainCompletions([] (SIoGroupResult&) {});
+			SetDataTypesPool(nullptr);
+			Manager.reset();
+		}
+		Service.reset();
+		Catalog.reset();
 		Dispatcher.reset();
 		Source.reset();
 		if (Table)
