@@ -44,6 +44,7 @@ project "Core-Test"
 	filter { "configurations:not Release*", "configurations:not *-Headless" }
 		files
 		{
+			rootpath("Editor/Source/CommandDialogs.cpp"),
 			rootpath("Editor/Source/CommandLine.cpp"),
 			rootpath("Editor/Source/DialogQueue.cpp"),
 			rootpath("Editor/Source/EditorClosing.cpp"),

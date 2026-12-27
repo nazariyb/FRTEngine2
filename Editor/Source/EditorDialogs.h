@@ -2,7 +2,9 @@
 
 #include "CoreTypes.h"
 #include "Assets/Meta/AssetCommandRunner.h"
+#include "UI/Assets/AssetPicker.h"
 
+#include "CommandDialogs.h"
 #include "DialogQueue.h"
 
 
@@ -30,7 +32,10 @@ public:
 	 * nothing is submitted at once.
 	 */
 	void Open (assets::SAssetCommand Command);
-	// "Open an asset": the picker over all assets. The one that is picked goes to EditorPanels_T::OpenAsset or ShowInBrowser.
+	/**
+	 * "Open an asset": the picker over all assets. The one that is picked goes to EditorPanels_T::OpenAsset or ShowInBrowser. A
+	 * scripted run answers it with Picked and the button "Open" or "Show in browser".
+	 */
 	void PickAssetToOpen ();
 	/**
 	 * A dialog that no command's plan makes, such as the one before the editor closes with unsaved work. OnAnswer gets it as
@@ -43,7 +48,9 @@ public:
 	// Whether an answer waits for a dialog. What a scripted run asks only when it is answered looks here first.
 	[[nodiscard]] bool HasAnswer () const noexcept { return Questions.HasAnswer(); }
 	// One is shown or waits: it has all keys.
-	[[nodiscard]] bool IsOpen () const noexcept { return Questions.IsOpen(); }
+	[[nodiscard]] bool IsOpen () const noexcept { return Questions.IsOpen() || AssetToOpen.IsOpen(); }
+	// Whether a command that came through Open is not submitted or given up yet, asked about or still being planned.
+	[[nodiscard]] bool IsWorking () const noexcept { return Commands.IsWorking(); }
 
 	// Every frame, after the panels.
 	void Draw (const EditorContext_H& Context);
@@ -51,6 +58,10 @@ public:
 	void ShutDown ();
 
 private:
+	void DrawAssetToOpen (const EditorContext_H& Context, const ui::AssetPickerHost_H& PickerHost, bool bUnattended);
+
 	DialogQueue_T Questions;
+	CommandDialogs_T Commands;
+	ui::AssetPicker_T AssetToOpen;
 };
 }

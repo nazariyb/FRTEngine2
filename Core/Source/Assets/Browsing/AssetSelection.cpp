@@ -1,6 +1,8 @@
 #include "Assets/Browsing/AssetSelection.h"
 
 #include <algorithm>
+#include <functional>
+#include <unordered_map>
 #include <utility>
 
 
@@ -27,15 +29,22 @@ void AssetSelection_T::Select (std::vector<SelectionEntry_D> NewEntries, uint32 
 		return;
 	}
 	const size_t focused = std::min<size_t>(NewFocused, NewEntries.size() - 1u);
+	// Ctrl+A in a large project selects a hundred thousand assets: no entry is looked for among all the others.
+	const auto hash = [] (const SelectionEntry_D& Entry)
+	{
+		return static_cast<size_t>(MakeAssetId64(Entry.Asset).Value) ^ std::hash<FString>()(Entry.Path);
+	};
+	std::unordered_map<SelectionEntry_D, uint32, decltype(hash)> places;
+	places.reserve(NewEntries.size());
+	PendingEntries.reserve(NewEntries.size());
 	for (size_t i = 0u; i < NewEntries.size(); ++i)
 	{
-		const auto kept = std::ranges::find(PendingEntries, NewEntries[i]);
-		const uint32 place = static_cast<uint32>(kept - PendingEntries.begin());
+		const auto [place, bNew] = places.try_emplace(NewEntries[i], static_cast<uint32>(PendingEntries.size()));
 		if (i == focused)
 		{
-			PendingFocused = place;
+			PendingFocused = place->second;
 		}
-		if (kept == PendingEntries.end())
+		if (bNew)
 		{
 			PendingEntries.push_back(std::move(NewEntries[i]));
 		}

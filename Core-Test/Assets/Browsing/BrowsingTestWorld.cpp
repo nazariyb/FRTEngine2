@@ -1,0 +1,16 @@
+#include "Assets/Browsing/BrowsingTestWorld.h"
+
+FRT_REFLECT_STRUCT(frt::test::browsing::Item_D, meta::DataAsset)
+	FRT_FIELD(Price)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(frt::test::browsing::Weapon_D, meta::DataAsset, meta::Base<frt::test::browsing::Item_D>())
+	FRT_FIELD(Damage)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(frt::test::browsing::WeaponRow_D, meta::TableRow)
+	FRT_FIELD(Damage)
+	FRT_FIELD(Rate)
+	FRT_FIELD(Notes, meta::NotSearchable)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(frt::test::browsing::AmmoRow_D, meta::TableRow)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
