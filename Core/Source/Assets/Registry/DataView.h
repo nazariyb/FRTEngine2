@@ -254,7 +254,7 @@ public:
 	 * sized as the first page.
 	 */
 	void RequireRows (uint32 End) noexcept;
-	// Every row of the result at once, as Ctrl+A needs them, in GetView(). It keeps the rows that are there in their places.
+	// Every row of the result at once, as Ctrl+A and a range to a far row need them, in GetView(). It keeps the rows that are there in their places.
 	void FetchAll ();
 
 	// Lets go of the rows and of the view that they are of, until the next Update: for a list that nobody sees any more.

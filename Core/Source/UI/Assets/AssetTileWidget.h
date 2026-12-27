@@ -90,7 +90,9 @@ FRT_CORE_API AssetTileClick_D DrawAssetTile (const assets::AssetTile_D& Tile, co
 class FRT_CORE_API AssetSelectionScope_T
 {
 public:
-	// The entry of the item at that place of the pane's list.
+	// The entry of the item at that place of the pane's list. An empty one, of a row that is not fetched yet, is never selected,
+	// neither by Ctrl+A nor inside a range: a list that fetches its rows as it scrolls has to have them all before
+	// (CDataView::FetchAll).
 	using Entry_T = std::function<assets::SelectionEntry_D(uint32 Index)>;
 
 	// Count: of all items, drawn or not. bGrid: several of them stand beside each other.
