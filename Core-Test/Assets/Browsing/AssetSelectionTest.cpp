@@ -4,6 +4,9 @@
 // - the revision grows when the selection changes, and only then.
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstring>
+
 #include "TestCommon.h"
 
 #include "Assets/Browsing/AssetSelection.h"
@@ -65,6 +68,26 @@ TEST(AssetSelectionTest, NoEntryStandsTwiceAndTheFocusedOneIsTheOneAskedFor)
 	selection.Select({ MakeAsset(1u), MakeAsset(2u) }, 40u);
 	ASSERT_TRUE(selection.ApplyPending());
 	EXPECT_EQ(*selection.GetFocused(), MakeAsset(2u)) << "past the end: the last";
+}
+
+TEST(AssetSelectionTest, AHundredThousandAreSelectedAtOnce)
+{
+	// Looking for each among those before it takes five thousand million comparisons: many seconds.
+	Entries_T all(100'000u);
+	for (uint32 i = 0u; i < all.size(); ++i)
+	{
+		std::memcpy(all[i].Asset.Guid.Bytes, &i, sizeof(i));
+		all[i].Asset.Guid.Bytes[15] = 1u;
+	}
+	Entries_T twice = all;
+	twice.insert(twice.end(), all.begin(), all.end());
+	AssetSelection_T selection;
+	const auto begin = std::chrono::steady_clock::now();
+	selection.Select(std::move(twice), 150'000u);
+	EXPECT_LT(std::chrono::steady_clock::now() - begin, std::chrono::seconds(2));
+	ASSERT_TRUE(selection.ApplyPending());
+	EXPECT_EQ(selection.GetEntries(), all);
+	EXPECT_EQ(*selection.GetFocused(), all[50'000u]);
 }
 
 TEST(AssetSelectionTest, TheRevisionGrowsWithEachChangeAndOnlyThen)
