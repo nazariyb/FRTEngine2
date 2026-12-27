@@ -18,30 +18,35 @@
  * start-up can finish. Paths are mount paths, so a moved checkout still replays. Meta bytes travel inline, since the
  * journal must be able to write them again; a source's content never does (a copy names its source and is redone).
  *
- * Replay is idempotent, step by step: a WriteFile whose target already has Hash is skipped, a Move whose From is gone and
- * whose To exists is skipped, a Trash whose file is gone is skipped. A WriteFile also carries its precondition, Prior: what
- * its target held when the op was planned (nothing, or bytes of PriorHash). The writer checks it right before the write,
+ * Replay is idempotent, step by step: a WriteFile or CopyFile whose target already has Hash is skipped, a Move whose From is
+ * gone and whose To exists is skipped, a Trash whose file is gone is skipped. A write also carries its precondition, Prior:
+ * what its target held when the op was planned (nothing, or bytes of PriorHash). The writer checks it right before the write,
  * on the first run and on a replay alike, so a meta that appeared or changed since the plan (a pull, a teammate's meta
- * that a sync delivered late, a hand edit) is never overwritten: the step is skipped and reported instead. For a Move, "gone" compares the on-disk spelling
- * byte-exactly, by a listing of the folder: after a case-only Move the old spelling still opens on NTFS, and running that
- * Move again would have `git mv` refuse a name the index no longer holds. That makes each step idempotent, and the op as a
- * whole only because CAssetWriter lets each path play one role per op (AssetWriter.h). PlannedGuids are what the command pre-allocated,
- * so that no identity it promised is lost to the crash.
+ * that a sync delivered late, a hand edit) is never overwritten: the step is skipped and reported instead. A Move and a Trash
+ * carry the hash of the file they act on for the same reason: a file that somebody has saved since stays where it is. For a
+ * Move, "gone" compares the on-disk spelling byte-exactly, by a listing of the folder: after a case-only Move the old spelling
+ * still opens on NTFS, and running that Move again would have `git mv` refuse a name the index no longer holds. That makes
+ * each step idempotent, and the op as a whole only because CAssetWriter lets each path play one role per op (AssetWriter.h).
+ * PlannedGuids are what the command pre-allocated, so that no identity it promised is lost to the crash.
  *
  * A step names a file inside a mount, so `Schemas/Migrations.yml`, which lies outside every mount, is not a step: `migrate`
  * writes it with WriteFileAtomic after its op completes. A crash in between leaves the project behind, and running `migrate
- * metas` again skips the metas that exist and then records itself.
+ * metas` again skips the metas that exist and then records itself. Only a copy's source may lie anywhere.
  *
  * Steps, by Kind:
- *   WriteFile   Path: the file; Bytes: what it holds afterwards (metas only); Hash: hash::HashContent(Bytes); Prior: what
- *               it must hold right before (Absent: no file in any spelling, a create; Holds: hash::HashContent of the
- *               bytes the planner read, PriorHash, a rewrite; where a Move of the same op carries the file there, the
- *               bytes it held before that Move)
- *   CopyFile    Path: the source to copy; ToPath: the new file; Hash: the source's content when the op was planned.
- *               Not run in M4: CAssetWriter refuses it until duplicate (M11) settles what a replay does when the new
- *               name is taken meanwhile, since the copy must never replace another file.
- *   Move        Path: the file as spelled on disk; ToPath: its new path (a case-only rename included)
- *   Trash       Path: the file, which goes to the provider's Delete (the Recycle Bin under None and Git)
+ *   WriteFile           Path: the file; Bytes: what it holds afterwards (metas and documents); Hash: hash::HashContent(Bytes);
+ *                       Prior: what it must hold right before (Absent: no file in any spelling, a create; Holds:
+ *                       hash::HashContent of the bytes the planner read, PriorHash, a rewrite; where a Move of the same op
+ *                       carries the file there, the bytes it held before that Move)
+ *   CopyFile            Path: the source, a mount path or, outside every mount, its absolute path; ToPath: the file it makes
+ *                       or replaces; Hash: the source's content when the op was planned; Prior: as a WriteFile's, of ToPath
+ *   Move                Path: the file as spelled on disk; ToPath: its new path (a case-only rename included); Hash: the
+ *                       file's content when the op was planned (not valid: the step does not say, and nothing is compared)
+ *   Trash               Path: the file, which goes to the provider's Delete (the Recycle Bin under None and Git); Hash: as a
+ *                       Move's
+ *   MakeFolder          Path: the folder, before the steps that put something into it
+ *   RemoveEmptyFolder   Path: the folder, after the steps that take the last file out of it; one that still holds anything
+ *                       stays, and nothing is said about it
  */
 namespace frt::assets
 {
@@ -50,12 +55,14 @@ enum class EAssetOpStep : uint8
 	WriteFile,
 	CopyFile,
 	Move,
-	Trash
+	Trash,
+	MakeFolder,
+	RemoveEmptyFolder
 };
 
 /**
- * A WriteFile's precondition. Absent is the default, so a planner that forgets to say what it read can only create, never
- * replace. Unchecked is what a step of a journal written before preconditions existed (payload format 1) reads back as: a
+ * The precondition of a WriteFile or a CopyFile. Absent is the default, so a planner that forgets to say what it read can only
+ * create, never replace. Unchecked is what a step of a journal written before preconditions existed (payload format 1) reads back as: a
  * replay writes it as that build would have, and a first run refuses it.
  */
 enum class EAssetOpPrior : uint8
@@ -71,9 +78,9 @@ struct SAssetOpStep
 	EAssetOpStep Kind = EAssetOpStep::WriteFile;
 	FString Path;
 	FString ToPath;
-	std::vector<uint8> Bytes;   // WriteFile: metas only
+	std::vector<uint8> Bytes;   // WriteFile only
 	hash::SContentHash Hash;
-	EAssetOpPrior Prior = EAssetOpPrior::Absent;   // WriteFile only
+	EAssetOpPrior Prior = EAssetOpPrior::Absent;   // WriteFile and CopyFile
 	hash::SContentHash PriorHash;                  // Prior Holds: hash::HashContent of the bytes the planner read
 };
 
@@ -115,7 +122,9 @@ struct SOpJournalContents
 };
 
 
-// What File holds. A missing file is empty. False only when it exists and cannot be read (OutError says why).
+// What File holds. A missing file is empty. False when it exists and cannot be read, or when a newer engine wrote it: a whole
+// frame in a format this build does not know, which must not be taken for the torn tail of a crash and thrown away (OutError
+// says which).
 [[nodiscard]] FRT_CORE_API bool ReadOpJournal (
 	const std::filesystem::path& File,
 	SOpJournalContents& Out,
@@ -133,7 +142,7 @@ public:
 	[[nodiscard]] const std::filesystem::path& GetPath () const noexcept { return File; }
 
 	// The Begin frame and one frame per step, durable when it returns true. Creates Local/Assets if needed. Fails, writing
-	// nothing, when a frame would be past what a reader takes. It appends: the caller empties a log that holds anything
+	// nothing, when a frame would be past what a reader takes (FitsOpJournal). It appends: the caller empties a log that holds anything
 	// first, since a reader stops at a torn tail and would never reach the frames after it (CAssetWriter::Run does).
 	bool Begin (const SOpJournalEntry& Entry, FString* OutError = nullptr);
 	// The End frame of the op Begin logged, flushed, and then the log emptied.
@@ -151,6 +160,10 @@ private:
 // tail). CAssetWriter refuses an op with a step that does not fit, and Begin fails one before writing anything.
 [[nodiscard]] FRT_CORE_API bool FitsOpJournalFrame (const SAssetOpStep& Step) noexcept;
 
+// The same of the Begin frame, which names every GUID the op planned and every file it adds: about 60,000 files with paths of
+// the usual length.
+[[nodiscard]] FRT_CORE_API bool FitsOpJournal (const SOpJournalEntry& Entry) noexcept;
+
 // The frames Begin appends, as bytes: for tests that tear or damage a log on purpose.
 [[nodiscard]] FRT_CORE_API std::vector<uint8> EncodeOpJournalBegin (const SOpJournalEntry& Entry);
 [[nodiscard]] FRT_CORE_API std::vector<uint8> EncodeOpJournalEnd (const SGuid& OpId);
@@ -162,7 +175,9 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::EAssetOpStep, WriteFile),
 	FRT_ENUM_ENTRY(frt::assets::EAssetOpStep, CopyFile),
 	FRT_ENUM_ENTRY(frt::assets::EAssetOpStep, Move),
-	FRT_ENUM_ENTRY(frt::assets::EAssetOpStep, Trash));
+	FRT_ENUM_ENTRY(frt::assets::EAssetOpStep, Trash),
+	FRT_ENUM_ENTRY(frt::assets::EAssetOpStep, MakeFolder),
+	FRT_ENUM_ENTRY(frt::assets::EAssetOpStep, RemoveEmptyFolder));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::assets::EAssetOpPrior,
