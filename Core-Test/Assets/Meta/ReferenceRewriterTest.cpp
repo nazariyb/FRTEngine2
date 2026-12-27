@@ -2,7 +2,7 @@
 // means it, says all that its new target is, in the canonical order of its keys, and everything beside it stays - the order
 // of the keys, keys that no reference has, what a `$note` holds; two assets can change places; a hint is refreshed and never
 // added; what a change may mean and cannot be told is named. Over every YAML asset of the engine and both templates: with no
-// change, and with each of its references changed and changed back, the document's bytes are the first ones.
+// change, and with each of its references changed and changed back, the writer's bytes are the file's own.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -15,6 +15,7 @@
 #include "Assets/Archive.h"
 #include "Assets/AssetId.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Containers/String.h"
 #include "EnginePaths.h"
 #include "Platform/Platform.h"
@@ -47,12 +48,20 @@ constexpr FStringLiteral kMoss = "7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061";
 	return tree;
 }
 
-// The bytes a document of no known type gets: every key as read, so that its order shows.
-[[nodiscard]] FString Emit (const reflect::CDataTree& Tree)
+// How a writer reads the document at Root (ReadDocumentForWrite); not routed: a meta, or a type of a game.
+[[nodiscard]] SDocumentRoute RouteOf (reflect::HDataNode Root)
+{
+	const reflect::HDataNode type = Root.FindChild("$type");
+	const reflect::HDataNode rowType = Root.FindChild("$rowType");
+	return RouteDocument(type ? type.GetText() : FStringView(), rowType ? rowType.GetText() : FStringView());
+}
+
+// The bytes a document gets; one of no known type has every key as read, so that its order shows.
+[[nodiscard]] FString Emit (const reflect::CDataTree& Tree, reflect::TypeId Type = reflect::InvalidTypeId)
 {
 	FString text;
 	SDiagnostic error;
-	EXPECT_TRUE(reflect::EmitDocument(Tree, reflect::InvalidTypeId, text, &error)) << error.Message.CStr();
+	EXPECT_TRUE(reflect::EmitDocument(Tree, Type, text, &error)) << error.Message.CStr();
 	return text;
 }
 
@@ -65,12 +74,15 @@ struct Rewritten_D
 };
 
 
-[[nodiscard]] Rewritten_D Rewrite (const reflect::CDataTree& Tree, std::span<const ReferenceChange_D> Changes)
+[[nodiscard]] Rewritten_D Rewrite (
+	const reflect::CDataTree& Tree,
+	std::span<const ReferenceChange_D> Changes,
+	reflect::TypeId Type = reflect::InvalidTypeId)
 {
 	reflect::CDataTreeEdit edit(Tree);
 	Rewritten_D result;
 	result.bChanged = RewriteReferences(edit, Changes, result.Left);
-	result.Text = Emit(edit.Finish());
+	result.Text = Emit(edit.Finish(), Type);
 	return result;
 }
 
@@ -97,7 +109,7 @@ TEST(ReferenceRewriter, EveryYamlAssetOfTheThreeRootsIsTheSameAfterNoChangeAndAf
 	const std::filesystem::path engine = paths::GetEngineDir();
 	uint32 files = 0u;
 	uint32 references = 0u;
-	uint32 asOnDisk = 0u;
+	uint32 ofGames = 0u;
 	for (const std::filesystem::path& root : {
 		engine / "Core" / "Content", engine / "Templates" / "Blank" / "Content",
 		engine / "Templates" / "Demo" / "Content"
@@ -116,14 +128,20 @@ TEST(ReferenceRewriter, EveryYamlAssetOfTheThreeRootsIsTheSameAfterNoChangeAndAf
 			ASSERT_TRUE(bytes.has_value()) << name.CStr();
 			const FStringView text(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()));
 			const reflect::CDataTree tree = Parse(text);
-			const FString first = Emit(tree);
+			const SDocumentRoute route = RouteOf(tree.GetRoot());
+			const reflect::TypeId type = route.IsRouted() ? route.Type : reflect::InvalidTypeId;
+			// Without its game's module nobody can lay out a document of a game's type as its file has it.
+			const bool bOfGame = extension == ".frt" && route.bUnknownName;
+			const FString first = bOfGame ? Emit(tree, type) : FString(text);
 			++files;
-			asOnDisk += first == text ? 1u : 0u;
+			ofGames += bOfGame ? 1u : 0u;
 
-			EXPECT_FALSE(Rewrite(tree, {}).bChanged) << name.CStr();
+			const Rewritten_D nothing = Rewrite(tree, {}, type);
+			EXPECT_FALSE(nothing.bChanged) << name.CStr();
+			EXPECT_EQ(nothing.Text, first) << name.CStr() << ": the file's own bytes";
 			const ReferenceChange_D elsewhere =
 				ReferenceChange_D::OfAsset(GuidOf(kRock), GuidOf(kSand), "/Project/A.png");
-			const Rewritten_D untouched = Rewrite(tree, { &elsewhere, 1u });
+			const Rewritten_D untouched = Rewrite(tree, { &elsewhere, 1u }, type);
 			EXPECT_FALSE(untouched.bChanged) << name.CStr();
 			EXPECT_EQ(untouched.Text, first) << name.CStr();
 
@@ -147,16 +165,16 @@ TEST(ReferenceRewriter, EveryYamlAssetOfTheThreeRootsIsTheSameAfterNoChangeAndAf
 						FString::Format("$asset: {}", other.Id.Guid.ToString()));
 				}
 			}
-			const Rewritten_D changed = Rewrite(tree, there);
+			const Rewritten_D changed = Rewrite(tree, there, type);
 			EXPECT_EQ(changed.bChanged, !there.empty()) << name.CStr();
 			EXPECT_EQ(changed.Text, expected) << name.CStr() << ": only the GUIDs change";
 			EXPECT_TRUE(changed.Left.empty()) << name.CStr();
-			EXPECT_EQ(Rewrite(Parse(changed.Text), back).Text, first) << name.CStr();
+			EXPECT_EQ(Rewrite(Parse(changed.Text), back, type).Text, first) << name.CStr();
 		}
 		EXPECT_FALSE(ec) << FString::FromPath(root).CStr();
 	}
-	std::printf("[ files %u, as on disk %u, references %u ]\n", files, asOnDisk, references);
-	EXPECT_GE(files, 100u) << "a walk that finds few found the wrong place";
+	std::printf("[ files %u, of a game's types %u, references %u ]\n", files, ofGames, references);
+	EXPECT_GE(files - ofGames, 100u) << "a walk that finds few found the wrong place";
 	EXPECT_GE(references, 50u);
 }
 
