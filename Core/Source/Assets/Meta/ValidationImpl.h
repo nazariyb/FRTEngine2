@@ -55,10 +55,10 @@ struct ValidationRun_T
 
 	// ---- The checks that have a file of their own ----
 
-	// What the names of the assets in scope get wrong. No rule is checked yet.
+	// NAME002: the names of the files in scope that no `Validation.Naming` pattern of their type matches.
 	void CheckNames ();
 
-	// What the source code names that the registry does not hold. No rule is checked yet.
+	// What the source code names and the registry does not hold, or holds by another GUID or path (CodeUses.h).
 	void CheckCode ();
 
 	// ---- VCS003: one StatusOf per provider over every pair in scope ----
