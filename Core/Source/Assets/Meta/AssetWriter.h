@@ -138,7 +138,7 @@ struct SAssetWriteReport
 
 struct RolledOp_D
 {
-	SOpJournalEntry Entry;   // as it was logged: what was left out, or ordered otherwise, before Begin is not as Run was given it
+	SOpJournalEntry Entry;   // as it was logged: without the steps that Begin found done, and in the order that they ran in
 	SAssetWriteReport Report;
 };
 

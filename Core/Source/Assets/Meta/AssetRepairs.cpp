@@ -2658,6 +2658,17 @@ struct CAssetRepairs::SImpl
 			}
 			if (ActiveOp->Kind != QueuedKind_E::Op)
 			{
+				FString refusal;
+				for (const MountId mount : Roots[ActiveOp->Root].Mounts)
+				{
+					refusal = refusal.IsEmpty() ? GetRewriteRefusal(mount) : std::move(refusal);
+				}
+				if (ActiveOp->Kind == QueuedKind_E::Retry && !refusal.IsEmpty())
+				{
+					ActiveOp->Outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(refusal)) };
+					EndActiveOp(AssetOpState_E::Refused);
+					continue;
+				}
 				StartQueuedRun();
 				return;
 			}

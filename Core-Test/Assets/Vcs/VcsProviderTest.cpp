@@ -4,10 +4,11 @@
 // asset and its meta together; committed facts and status round-trip non-ASCII names and survive an unborn HEAD, and a
 // submodule inside a mount answers for its own files (whatever its .gitmodules ignores) and renames them; a read-only
 // file fails CheckOut without being written, partly written or having its attribute cleared; a delete takes the whole
-// batch or nothing, a file that a program holds included; and `None` asks nothing of anybody. A `.git` that cannot be used is None and one warning, and nothing above GIT_CEILING_DIRECTORIES is a
-// repository (Core-Test sets it to the temporary folder, which may itself be in a work tree). The recording fake other
-// pieces test against is checked here too. One small repository per suite (no test writes more than a handful of
-// files). An environment variable a test sets is given back however the test ends. Skipped without git on PATH.
+// batch or nothing, a file that a program holds included; and `None` asks nothing of anybody. A `.git` that cannot be
+// used is None and one warning, and nothing above GIT_CEILING_DIRECTORIES is a repository (Core-Test sets it to the
+// temporary folder, which may itself be in a work tree). The recording fake other pieces test against is checked here
+// too. One small repository per suite (no test writes more than a handful of files). An environment variable a test
+// sets is given back however the test ends. Skipped without git on PATH.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"

@@ -2951,6 +2951,16 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 		EXPECT_EQ(lines[0].Ticket, stuck);
 		EXPECT_FALSE(lines[0].Why.IsEmpty());
 
+		Told_T refused;
+		rig.Vcs.SetBusy(true, true);
+		(void)repairs.SubmitRetry(lines[0].Mount, refused.Listen());
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(refused.Outcomes.size(), 1u);
+		EXPECT_EQ(refused.Outcomes[0].State, AssetOpState_E::Refused) << "git is writing there";
+		EXPECT_EQ(told.Outcomes.size(), 1u);
+		EXPECT_EQ(repairs.GetUnfinishedOps().size(), 1u);
+		rig.Vcs.SetBusy(false, false);
+
 		const uint64 changes = repairs.GetStats().Changes;
 		uint64 other = 0u;
 		switch (end)

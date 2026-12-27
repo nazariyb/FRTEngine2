@@ -62,8 +62,8 @@ enum class EAssetOpStep : uint8
 
 /**
  * The precondition of a WriteFile or a CopyFile. Absent is the default, so a planner that forgets to say what it read can only
- * create, never replace. Unchecked is what a step of a journal written before preconditions existed (payload format 1) reads back as: a
- * replay writes it as that build would have, and a first run refuses it.
+ * create, never replace. Unchecked is what a step of a journal written before preconditions existed (payload format 1)
+ * reads back as: a replay writes it as that build would have, and a first run refuses it.
  */
 enum class EAssetOpPrior : uint8
 {
@@ -142,8 +142,9 @@ public:
 	[[nodiscard]] const std::filesystem::path& GetPath () const noexcept { return File; }
 
 	// The Begin frame and one frame per step, durable when it returns true. Creates Local/Assets if needed. Fails, writing
-	// nothing, when a frame would be past what a reader takes (FitsOpJournal). It appends: the caller empties a log that holds anything
-	// first, since a reader stops at a torn tail and would never reach the frames after it (CAssetWriter::Run does).
+	// nothing, when a frame would be past what a reader takes (FitsOpJournal). It appends: the caller empties a log
+	// that holds anything first, since a reader stops at a torn tail and would never reach the frames after it
+	// (CAssetWriter::Run does).
 	bool Begin (const SOpJournalEntry& Entry, FString* OutError = nullptr);
 	// The End frame of the op Begin logged, flushed, and then the log emptied.
 	bool End (const SGuid& OpId, FString* OutError = nullptr);

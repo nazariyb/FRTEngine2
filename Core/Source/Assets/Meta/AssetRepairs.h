@@ -303,9 +303,10 @@ struct SAssetRepairsDesc
  * the registry is quiet. Its result is committed when it arrives if the registry is still quiet at the revision the run
  * read; otherwise it is dropped and run again, so a result never lands on a tree it did not see. The repairs of one result
  * are one proposal set: their ops run in one worker job, after IsBusy is asked once more and the expected writes are
- * registered with the watcher. While the provider of a mount it repairs IsBusy, and for VcsSettleMs after (WaitForVcs), until the providers are
- * settled, and while the watcher holds events back (a burst, an overflow), runs report without repairing; IsBusy is polled
- * every 100 ms only while that hold keeps something pending. A fix-it is a command: no hold applies to its op.
+ * registered with the watcher. While the provider of a mount it repairs IsBusy, and for VcsSettleMs after (WaitForVcs),
+ * until the providers are settled, and while the watcher holds events back (a burst, an overflow), runs report without
+ * repairing; IsBusy is polled every 100 ms only while that hold keeps something pending. A fix-it is a command: no hold
+ * applies to its op.
  *
  * What a person asks for joins one queue (SubmitOp, SubmitRetry, SubmitAbandon) and runs before the lifecycle's own runs, one
  * at a time, in the order submitted. It does not wait for a quiet registry, only for the end of the initial scan, for
@@ -369,7 +370,8 @@ public:
 	/**
 	 * Finishes, or ends where it stands, the op that the journal of Mount's owner root holds unfinished (GetUnfinishedOps),
 	 * in its turn. The outcome is that op's: Applied, Unfinished still, Abandoned with a line for each step that was not
-	 * done, or Refused when nothing is unfinished. The one who submitted the op is told first, by its own OnDone.
+	 * done, or Refused when nothing is unfinished, or when a VCS rewrites the tree while Retry is to write there. The one who
+	 * submitted the op is told first, by its own OnDone.
 	 */
 	uint64 SubmitRetry (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
 	uint64 SubmitAbandon (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
@@ -545,8 +547,9 @@ struct SAssetOwnership
 
 [[nodiscard]] FRT_CORE_API SAssetOwnership ClaimAssetOwnership (const SAssetOwnershipRequest& Request);
 
-// Root's OpJournal.log holds an operation a previous run left unfinished, or cannot be read (one file read; no lock asked). A claim with
-// SAssetOwnershipRequest::DetectProviders asks for the providers only then, once it holds the lock (CEngine, AssetTool).
+// Root's OpJournal.log holds an operation a previous run left unfinished, or cannot be read (one file read; no lock
+// asked). A claim with SAssetOwnershipRequest::DetectProviders asks for the providers only then, once it holds the lock
+// (CEngine, AssetTool).
 [[nodiscard]] FRT_CORE_API bool HasUnfinishedOperation (const std::filesystem::path& Root);
 
 // Engine-owner mode (§4.7) of a host with a project: the project's directory lies inside the engine checkout
