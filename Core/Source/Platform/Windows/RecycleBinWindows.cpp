@@ -1,9 +1,13 @@
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 
+#include <optional>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
+#include "Containers/WideString.h"
 #include "Platform/Windows/WindowsCommon.h"
 
 #include <ShObjIdl.h>
@@ -233,5 +237,76 @@ bool MoveToTrash (const std::filesystem::path& Path, FString* OutError)
 	// S_OK and S_FALSE (already initialized as an STA) both take one CoUninitialize.
 	CoUninitialize();
 	return bResult;
+}
+
+
+namespace
+{
+// A DWORD of the user's registry or, with bMachine, the machine's; nullopt when it is not there.
+std::optional<DWORD> ReadRegistryValue (bool bMachine, FStringView Key, const wchar_t* Name)
+{
+	DWORD value = 0u;
+	DWORD size = sizeof(value);
+	const LSTATUS status = RegGetValueW(
+		bMachine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, ToWide(Key).CStr(), Name, RRF_RT_REG_DWORD, nullptr, &value,
+		&size);
+	return status == ERROR_SUCCESS ? std::optional<DWORD>(value) : std::nullopt;
+}
+}
+
+
+uint32 GetTrashPathLimit () noexcept
+{
+	return MAX_PATH - 1u;
+}
+
+/**
+ * What Explorer's "Recycle Bin properties" show, where Explorer keeps it: a size in megabytes and "don't move files to the
+ * Recycle Bin" per volume, by the volume's GUID, and the policy that turns the Bin off everywhere. A volume Explorer has no
+ * entry for has the system's own size, which nothing tells. Network shares and removable media have no Bin at all.
+ */
+std::optional<uint64> GetTrashCapacity (const std::filesystem::path& Path)
+{
+	constexpr FStringView policyKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+	if (ReadRegistryValue(false, policyKey, L"NoRecycleFiles").value_or(0u) != 0u
+		|| ReadRegistryValue(true, policyKey, L"NoRecycleFiles").value_or(0u) != 0u)
+	{
+		return std::nullopt;
+	}
+
+	const std::filesystem::path win32 = windows::ToWin32Path(Path);
+	std::vector<wchar_t> root((win32.native().size() > MAX_PATH ? win32.native().size() : MAX_PATH) + 2u);
+	if (!GetVolumePathNameW(win32.c_str(), root.data(), static_cast<DWORD>(root.size())))
+	{
+		return std::nullopt;
+	}
+	const UINT driveType = GetDriveTypeW(root.data());
+	if (driveType != DRIVE_FIXED && driveType != DRIVE_RAMDISK)
+	{
+		return std::nullopt;
+	}
+
+	constexpr uint64 unknown = ~0ull;
+	wchar_t volumeName[MAX_PATH + 1] = {};   // "\\?\Volume{<guid>}\"
+	if (!GetVolumeNameForVolumeMountPointW(root.data(), volumeName, MAX_PATH + 1))
+	{
+		return unknown;
+	}
+	const FString volume = FString::FromPath(std::filesystem::path(volumeName));
+	const uint32 open = volume.Find('{');
+	const uint32 close = volume.Find('}');
+	if (open == FStringView::NotFound || close == FStringView::NotFound || close < open)
+	{
+		return unknown;
+	}
+	const FString key = FString::Format(
+		"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{}",
+		volume.View().Mid(open, close - open + 1u));
+	if (ReadRegistryValue(false, key, L"NukeOnDelete").value_or(0u) != 0u)
+	{
+		return std::nullopt;
+	}
+	const std::optional<DWORD> megabytes = ReadRegistryValue(false, key, L"MaxCapacity");
+	return megabytes.has_value() ? static_cast<uint64>(*megabytes) << 20u : unknown;
 }
 }

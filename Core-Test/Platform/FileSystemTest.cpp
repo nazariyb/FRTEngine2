@@ -172,59 +172,91 @@ constexpr PROPERTYKEY RecycledFromKey = {
 
 namespace frt::test
 {
-uint32 PurgeFromRecycleBin (FStringView NamePrefix, const std::filesystem::path& Directory)
+namespace
 {
-	using Microsoft::WRL::ComPtr;
-	const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-	uint32 purged = 0u;
-	{
-		const std::optional<platform::SFileIdentity> directory = platform::GetFileIdentity(Directory);
-		std::vector<ComPtr<IShellItem>> matches;
-		ComPtr<IShellItem> bin;
-		ComPtr<IEnumShellItems> items;
-		if (directory.has_value()
-			&& SUCCEEDED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&bin)))
-			&& SUCCEEDED(bin->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items))))
-		{
-			ComPtr<IShellItem> item;
-			while (items->Next(1u, item.ReleaseAndGetAddressOf(), nullptr) == S_OK)
-			{
-				// The display name of an item in the Bin is its original path (measured); its last part is
-				// the file's name as Explorer shows it, without the extension where it hides them: a
-				// prefix match.
-				PWSTR name = nullptr;
-				bool bMatch = SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name))
-					&& FString::FromPath(std::filesystem::path(name).filename()).StartsWith(NamePrefix);
-				CoTaskMemFree(name);
+using Microsoft::WRL::ComPtr;
 
-				ComPtr<IShellItem2> details;
-				PWSTR from = nullptr;
-				bMatch = bMatch && SUCCEEDED(item.As(&details)) && SUCCEEDED(details->GetString(RecycledFromKey, &from))
-					&& platform::GetFileIdentity(std::filesystem::path(from)) == directory;
-				CoTaskMemFree(from);
-				if (bMatch)
+
+struct RecycledItem_D
+{
+	ComPtr<IShellItem> Item;
+	std::wstring Name;   // its own, without the folder it came from
+};
+
+
+// The items of the Bin that RecycleBinTestUtils.h's functions are about. The calling thread has COM.
+std::vector<RecycledItem_D> FindRecycled (FStringView NamePrefix, const std::filesystem::path& Directory)
+{
+	std::vector<RecycledItem_D> matches;
+	const std::optional<platform::SFileIdentity> directory = platform::GetFileIdentity(Directory);
+	ComPtr<IShellItem> bin;
+	ComPtr<IEnumShellItems> items;
+	if (!directory.has_value()
+		|| FAILED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&bin)))
+		|| FAILED(bin->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items))))
+	{
+		return matches;
+	}
+	ComPtr<IShellItem> item;
+	while (items->Next(1u, item.ReleaseAndGetAddressOf(), nullptr) == S_OK)
+	{
+		// The display name of an item in the Bin is its original path (measured); its last part is
+		// the file's name as Explorer shows it, without the extension where it hides them: a
+		// prefix match.
+		PWSTR name = nullptr;
+		bool bMatch = SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name));
+		const std::filesystem::path leaf = bMatch ? std::filesystem::path(name).filename() : std::filesystem::path();
+		bMatch = bMatch && FString::FromPath(leaf).StartsWith(NamePrefix);
+		CoTaskMemFree(name);
+
+		ComPtr<IShellItem2> details;
+		PWSTR from = nullptr;
+		bMatch = bMatch && SUCCEEDED(item.As(&details)) && SUCCEEDED(details->GetString(RecycledFromKey, &from))
+			&& platform::GetFileIdentity(std::filesystem::path(from)) == directory;
+		CoTaskMemFree(from);
+		if (bMatch)
+		{
+			// The extension, which the item's own file in the Bin keeps ("$RX4Q1ZN.txt") whatever Explorer shows.
+			PWSTR file = nullptr;
+			std::wstring full = leaf.native();
+			if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &file)))
+			{
+				const std::wstring extension = std::filesystem::path(file).extension().native();
+				if (!full.ends_with(extension))
 				{
-					matches.push_back(item);
+					full += extension;
 				}
 			}
+			CoTaskMemFree(file);
+			matches.push_back({ item, std::move(full) });
 		}
+	}
+	return matches;
+}
 
-		// Deleting an item that is in the Recycle Bin deletes it for good (no FOFX_RECYCLEONDELETE).
+// Does Queue(operation, item) for each of those items in one shell operation; how many there were, 0 when it failed.
+template <typename TQueue>
+uint32 RunOnRecycled (FStringView NamePrefix, const std::filesystem::path& Directory, TQueue&& Queue)
+{
+	const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+	uint32 done = 0u;
+	{
+		const std::vector<RecycledItem_D> matches = FindRecycled(NamePrefix, Directory);
 		ComPtr<IFileOperation> operation;
 		if (!matches.empty()
 			&& SUCCEEDED(CoCreateInstance(__uuidof(FileOperation), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation)))
 			&& SUCCEEDED(operation->SetOperationFlags(FOF_NO_UI)))
 		{
 			bool bQueued = true;
-			for (const ComPtr<IShellItem>& match : matches)
+			for (const RecycledItem_D& match : matches)
 			{
-				bQueued = bQueued && SUCCEEDED(operation->DeleteItem(match.Get(), nullptr));
+				bQueued = bQueued && SUCCEEDED(Queue(*operation.Get(), match));
 			}
 			BOOL bAborted = FALSE;
 			if (bQueued && SUCCEEDED(operation->PerformOperations())
 				&& SUCCEEDED(operation->GetAnyOperationsAborted(&bAborted)) && !bAborted)
 			{
-				purged = static_cast<uint32>(matches.size());
+				done = static_cast<uint32>(matches.size());
 			}
 		}
 	}
@@ -232,7 +264,29 @@ uint32 PurgeFromRecycleBin (FStringView NamePrefix, const std::filesystem::path&
 	{
 		CoUninitialize();
 	}
-	return purged;
+	return done;
+}
+}
+
+
+uint32 PurgeFromRecycleBin (FStringView NamePrefix, const std::filesystem::path& Directory)
+{
+	// Deleting an item that is in the Recycle Bin deletes it for good (no FOFX_RECYCLEONDELETE).
+	return RunOnRecycled(NamePrefix, Directory, [] (IFileOperation& Operation, const RecycledItem_D& Match)
+	{
+		return Operation.DeleteItem(Match.Item.Get(), nullptr);
+	});
+}
+
+uint32 RestoreFromRecycleBin (FStringView NamePrefix, const std::filesystem::path& Directory)
+{
+	return RunOnRecycled(NamePrefix, Directory, [&Directory] (IFileOperation& Operation, const RecycledItem_D& Match)
+	{
+		ComPtr<IShellItem> folder;
+		const HRESULT found =
+			SHCreateItemFromParsingName(std::filesystem::absolute(Directory).c_str(), nullptr, IID_PPV_ARGS(&folder));
+		return FAILED(found) ? found : Operation.MoveItem(Match.Item.Get(), folder.Get(), Match.Name.c_str(), nullptr);
+	});
 }
 }
 
@@ -1661,9 +1715,9 @@ TEST_F(FileSystemTest, StableReadNeverCallsAMixedReadStable)
 
 // ---------------- Recycle Bin ----------------
 
-// Restoring from the Recycle Bin is not scriptable, so this checks the half that is: the file is
-// gone from its directory, MoveToTrash says it reached the Bin, and it is there. Then it deletes its
-// two files from the Bin for good, so no run leaves anything in the user's Recycle Bin.
+// The file is gone from its directory, MoveToTrash says it reached the Bin, and it is there. (What comes back out of it:
+// Core-Test/Assets/Meta/OpUndoTest.cpp.) Then it deletes its two files from the Bin for good, so no run leaves anything in
+// the user's Recycle Bin.
 TEST_F(FileSystemTest, MoveToTrashRemovesTheFile)
 {
 	// A name no other item in the Bin has: the clean-up deletes nothing but what this test put there.
@@ -1698,6 +1752,173 @@ TEST_F(FileSystemTest, MoveToTrashRemovesTheFile)
 
 	EXPECT_EQ(test::PurgeFromRecycleBin(stem, Dir), 2u) << "both files should be in the Recycle Bin";
 	EXPECT_EQ(test::PurgeFromRecycleBin(stem, Dir), 0u) << "and gone from it after the clean-up";
+}
+
+// The limit is the shell's own: a file whose path is that long goes to the Bin, one unit more and it does not. Whoever asks
+// first (assets::GetTrashProblem) never finds out by trying.
+TEST_F(FileSystemTest, TheTrashTakesAPathUpToItsLimitAndNoLonger)
+{
+	const uint32 limit = platform::GetTrashPathLimit();
+	std::random_device random;
+	const FString stem = FString::Format("FRT Core-Test ліміт {:08x}{:08x} ", random(), random());
+	const auto fileOfLength = [&] (size_t Length)
+	{
+		std::filesystem::path file = File(stem);
+		const size_t length = file.native().size();
+		file += FString::Repeat("x", static_cast<uint32>(Length - length)).ToPath();
+		return file;
+	};
+	const std::filesystem::path longest = fileOfLength(limit);
+	const std::filesystem::path tooLong = fileOfLength(limit + 1u);
+	ASSERT_EQ(longest.native().size(), limit);
+	ASSERT_TRUE(platform::WriteFileBytes(longest, AsBytes("1")));
+	ASSERT_TRUE(platform::WriteFileBytes(tooLong, AsBytes("2")));
+	FString error;
+	EXPECT_TRUE(platform::MoveToTrash(longest, &error)) << error.CStr();
+	EXPECT_FALSE(platform::Stat(longest).has_value());
+	EXPECT_FALSE(platform::MoveToTrash(tooLong, &error));
+	EXPECT_TRUE(platform::Stat(tooLong).has_value()) << "what the Bin does not take stays where it is";
+	EXPECT_EQ(test::PurgeFromRecycleBin(stem, Dir), 1u);
+	EXPECT_TRUE(platform::RemoveFile(tooLong)) << "the fixture's clean-up takes no path that long";
+}
+
+TEST_F(FileSystemTest, TheTrashHasACapacityOnAFixedDriveAndNoneWithoutAVolume)
+{
+	const std::optional<uint64> capacity = platform::GetTrashCapacity(File("Немає/ще нема.txt"));
+	ASSERT_TRUE(capacity.has_value()) << "the drive of %TEMP% has a Recycle Bin";
+	EXPECT_GT(*capacity, 1u << 20u);
+
+	const DWORD drives = GetLogicalDrives();
+	for (char letter = 'Z'; letter > 'D'; --letter)
+	{
+		if ((drives & (1u << (letter - 'A'))) == 0u)
+		{
+			EXPECT_FALSE(platform::GetTrashCapacity(FString::Format("{}:/a.txt", letter).ToPath()).has_value());
+			break;
+		}
+	}
+}
+
+
+// ---------------- CopyFileNew, folders, CanOpenForDelete ----------------
+
+
+namespace
+{
+[[nodiscard]] hash::SContentHash HashOf (std::span<const uint8> Bytes)
+{
+	return hash::HashContent(Bytes);
+}
+
+[[nodiscard]] size_t CountEntries (const std::filesystem::path& Folder)
+{
+	size_t count = 0u;
+	EXPECT_TRUE(platform::EnumerateDirectory(Folder, [&count] (const platform::SDirectoryEntry&)
+	{
+		++count;
+		return true;
+	}));
+	return count;
+}
+}
+
+
+TEST_F(FileSystemTest, CopyFileNewTakesItsPlaceWholeOrNotAtAll)
+{
+	std::vector<uint8> bytes(5u * 1024u * 1024u + 7u);   // more than the copy holds at once
+	for (size_t i = 0u; i < bytes.size(); ++i)
+	{
+		bytes[i] = static_cast<uint8>(i * 2654435761u >> 24u);
+	}
+	const std::filesystem::path from = File("Звідки 来自.bin");
+	const std::filesystem::path to = File("Куди 去往.bin");
+	const std::filesystem::path temp = File(".копія.tmp");
+	ASSERT_TRUE(platform::WriteFileBytes(from, bytes));
+	ASSERT_TRUE(platform::WriteFileBytes(temp, AsBytes("half of an earlier try")));
+	FString error;
+	EXPECT_EQ(platform::CopyFileNew(from, to, temp, HashOf(bytes), nullptr, &error), platform::CopyFileResult_E::Copied)
+		<< error.CStr();
+	EXPECT_EQ(platform::ReadFileBytes(to), bytes);
+	EXPECT_EQ(CountEntries(Dir), 2u) << "no temporary file is left";
+
+	// Nothing lands on a file that is there, and nothing of a source that is not what was asked for lands at all.
+	ASSERT_TRUE(platform::WriteFileBytes(to, AsBytes("somebody's")));
+	EXPECT_EQ(
+		platform::CopyFileNew(from, to, temp, HashOf(bytes), nullptr, &error),
+		platform::CopyFileResult_E::TargetChanged);
+	EXPECT_EQ(platform::ReadFileText(to), "somebody's");
+	const std::filesystem::path other = File("Інше.bin");
+	EXPECT_EQ(
+		platform::CopyFileNew(from, other, temp, HashOf(AsBytes("not these")), nullptr, &error),
+		platform::CopyFileResult_E::SourceChanged);
+	EXPECT_EQ(
+		platform::CopyFileNew(File("Немає.bin"), other, temp, HashOf(bytes), nullptr, &error),
+		platform::CopyFileResult_E::SourceChanged);
+	EXPECT_FALSE(error.IsEmpty());
+	EXPECT_EQ(CountEntries(Dir), 2u);
+
+	// A replace, only of the file that was looked at.
+	const std::optional<platform::SFileStat> seen = platform::Stat(to);
+	ASSERT_TRUE(seen.has_value());
+	ASSERT_TRUE(platform::WriteFileAtomic(to, FStringView("saved since"), false));
+	EXPECT_EQ(
+		platform::CopyFileNew(from, to, temp, HashOf(bytes), &*seen, &error),
+		platform::CopyFileResult_E::TargetChanged);
+	EXPECT_EQ(platform::ReadFileText(to), "saved since");
+	const std::optional<platform::SFileStat> now = platform::Stat(to);
+	ASSERT_TRUE(now.has_value());
+	EXPECT_EQ(platform::CopyFileNew(from, to, temp, HashOf(bytes), &*now, &error), platform::CopyFileResult_E::Copied)
+		<< error.CStr();
+	EXPECT_EQ(platform::ReadFileBytes(to), bytes);
+	EXPECT_EQ(CountEntries(Dir), 2u);
+}
+
+TEST_F(FileSystemTest, OnlyAnEmptyFolderIsRemovedAndNeverALink)
+{
+	const std::filesystem::path folder = File("Тека") / FStringView("Всередині").ToPath();
+	FString error;
+	ASSERT_TRUE(platform::MakeFolder(folder, &error)) << error.CStr();
+	EXPECT_TRUE(platform::MakeFolder(folder, &error)) << "it is there already";
+	EXPECT_FALSE(platform::RemoveEmptyFolder(folder.parent_path(), &error));
+	EXPECT_TRUE(error.IsEmpty()) << "a folder that holds something is no failure: " << error.CStr();
+	EXPECT_TRUE(platform::RemoveEmptyFolder(folder, &error));
+	EXPECT_FALSE(platform::Stat(folder).has_value());
+	EXPECT_TRUE(platform::RemoveEmptyFolder(folder, &error)) << "it is gone already";
+
+	const std::filesystem::path file = File("Файл");
+	ASSERT_TRUE(platform::WriteFileBytes(file, AsBytes("x")));
+	EXPECT_FALSE(platform::MakeFolder(file, &error));
+	EXPECT_FALSE(error.IsEmpty());
+
+	const std::filesystem::path link = File("Посилання");
+	ASSERT_TRUE(test::discovery::MakeJunction(link, folder.parent_path()));
+	EXPECT_FALSE(platform::RemoveEmptyFolder(link, &error)) << "the folder behind it is empty";
+	EXPECT_TRUE(platform::Stat(link).has_value());
+	EXPECT_TRUE(platform::Stat(folder.parent_path()).has_value());
+}
+
+TEST_F(FileSystemTest, CanOpenForDeleteWaitsForAHolderAndNamesOneThatStays)
+{
+	const std::filesystem::path file = File("Зайнятий.txt");
+	ASSERT_TRUE(platform::WriteFileBytes(file, AsBytes("x")));
+	FString error;
+	EXPECT_TRUE(platform::CanOpenForDelete(file, &error)) << error.CStr();
+	EXPECT_FALSE(platform::CanOpenForDelete(File("Немає.txt"), &error));
+
+	HANDLE held = CreateFileW(
+		file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0u, nullptr);
+	ASSERT_NE(held, INVALID_HANDLE_VALUE);
+	error.Clear();
+	EXPECT_FALSE(platform::CanOpenForDelete(file, &error));
+	EXPECT_FALSE(error.IsEmpty());
+	std::thread release([held]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		CloseHandle(held);
+	});
+	EXPECT_TRUE(platform::CanOpenForDelete(file, &error)) << "a scanner lets go within a second: " << error.CStr();
+	release.join();
+	EXPECT_EQ(platform::ReadFileText(file), "x") << "asking changes nothing";
 }
 
 
