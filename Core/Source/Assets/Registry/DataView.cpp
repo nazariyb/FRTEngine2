@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <mutex>
 
+#include "Assets/Browsing/NameOrder.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Pipeline/TreeCache.h"
@@ -40,6 +41,29 @@ constexpr uint32 LayoutSampleRows = CDataView::PageRows;
 {
 	const uint64 pages = (static_cast<uint64>(Rows) + CDataView::PageRows - 1u) / CDataView::PageRows;
 	return static_cast<uint32>((std::min)(pages * CDataView::PageRows, static_cast<uint64>(0xFFFFFFFFu)));
+}
+
+// Scope's list where Query has none, since nothing has to be asked twice then; false: both have one.
+template <typename TTerm>
+bool TakeList (std::vector<TTerm>& Query, std::vector<TTerm>& Scope)
+{
+	if (!Query.empty() && !Scope.empty())
+	{
+		return false;
+	}
+	if (Query.empty())
+	{
+		Query = std::move(Scope);
+	}
+	Scope.clear();
+	return true;
+}
+
+template <typename TTerm>
+void AppendList (std::vector<TTerm>& Query, std::vector<TTerm>& Scope)
+{
+	Query.insert(Query.end(), std::make_move_iterator(Scope.begin()), std::make_move_iterator(Scope.end()));
+	Scope.clear();
 }
 
 // A value of the tree as one line: scalars as their text, `~` for null, maps and sequences in flow form, cut at
@@ -206,10 +230,36 @@ struct CDataView::STypeLayout
 };
 
 
+void RestrictQuery (SAssetQuery& Query, const SAssetQuery& Scope)
+{
+	SAssetQuery rest = Scope;
+	if (Query.Records == ERecordScope::Assets)
+	{
+		Query.Records = rest.Records;
+	}
+	// The entries of one of these lists are alternatives, so two lists are not one.
+	bool bWhole = TakeList(Query.Types, rest.Types);
+	bWhole = TakeList(Query.Folders, rest.Folders) && bWhole;
+	bWhole = TakeList(Query.Guids, rest.Guids) && bWhole;
+	bWhole = TakeList(Query.Tables, rest.Tables) && bWhole;
+	// The entries of these hold all together.
+	AppendList(Query.Labels, rest.Labels);
+	AppendList(Query.Predicates, rest.Predicates);
+	AppendList(Query.AnyOfGroups, rest.AnyOfGroups);
+	AppendList(Query.TextTerms, rest.TextTerms);
+	AppendList(Query.Graph, rest.Graph);
+	AppendList(Query.SystemPredicates, rest.SystemPredicates);
+	if (!bWhole)
+	{
+		Query.AnyOf({ std::move(rest) });
+	}
+}
+
 // ---- CDataView ----
 
 CDataView::CDataView (CDerivedDataCache* Ddc, jobs::CWorkerPool* InPool, uint64 TreeCacheBytes)
-	: Pool(InPool)
+	: Shown(std::make_unique<CRegistryView>())
+	, Pool(InPool)
 	, Shared(std::make_shared<SShared>(Ddc, TreeCacheBytes))
 {
 	if (Pool != nullptr)
@@ -320,6 +370,34 @@ bool CDataView::IsColumnShown (FStringView Key) const noexcept
 {
 	return std::any_of(
 		ShownOptional.begin(), ShownOptional.end(), [&] (const FString& Shown) { return EqualKey(Shown.View(), Key); });
+}
+
+void CDataView::SetFixedColumns (std::vector<FString> Keys)
+{
+	if (FixedColumns != Keys)
+	{
+		FixedColumns = std::move(Keys);
+		bDirty = true;
+		bResetWindow = true;
+	}
+}
+
+void CDataView::SetScope (SAssetQuery NewScope)
+{
+	if (Scope && Scope->Records == NewScope.Records && Scope->Describe() == NewScope.Describe())
+	{
+		return;
+	}
+	Scope = std::move(NewScope);
+	bDirty = true;
+	bResetWindow = true;
+	Wanted = 0u;
+}
+
+void CDataView::SetFilter (RowFilter_T NewFilter)
+{
+	Filter = std::move(NewFilter);
+	bDirty = true;
 }
 
 SDataViewSettings CDataView::GetSettings () const
@@ -500,7 +578,38 @@ void CDataView::SetAnalyzeAgain (TUniqueFunction<bool(FStringView MountPath)> Re
 	AnalyzeAgain = std::move(Request);
 }
 
+void CDataView::DropRows ()
+{
+	Records = {};
+	*Shown = CRegistryView();
+	Ran.reset();
+	LastGood.reset();
+	Matched = 0u;
+	Refused = 0u;
+	UserLimit = 0u;
+	SlowCells.clear();
+	RanAt = NeverRan;
+	RanAtSeconds.reset();
+	bDirty = true;
+	bResetWindow = true;
+}
+
+const CRegistryView& CDataView::GetView () const noexcept
+{
+	return *Shown;
+}
+
 bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
+{
+	return UpdateAt(View, InMounts, std::nullopt);
+}
+
+bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts, double Seconds)
+{
+	return UpdateAt(View, InMounts, Seconds);
+}
+
+bool CDataView::UpdateAt (const CRegistryView& View, const CMountTable* InMounts, std::optional<double> Seconds)
 {
 	Mounts = InMounts;
 	PumpReads();
@@ -508,7 +617,7 @@ bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
 	const uint32 wanted = Wanted;
 	Wanted = 0u;
 	const uint64 epoch = Pool != nullptr ? Pool->GetEpoch() : 0u;
-	bool bRun = bDirty || RanAt == NeverRan || View.GetRevision() != RanAt;
+	bool bRun = bDirty || RanAt == NeverRan;
 	if (epoch != RanEpoch)
 	{
 		// §6.7: a module barrier ran, so a type may have been rebound, released or reshaped; nothing resolved from the
@@ -518,12 +627,22 @@ bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
 		++Stats.LayoutResolves;
 		bRun = true;
 	}
+	const CRegistryView* from = &View;
+	if (!bRun && View.GetRevision() != RanAt)
+	{
+		// Time that went backwards is another clock's: it holds nothing up.
+		const bool bWait =
+			Seconds && RanAtSeconds && *Seconds >= *RanAtSeconds && *Seconds - *RanAtSeconds < kSecondsBetweenRuns;
+		bRun = !bWait;
+		from = bWait ? Shown.get() : from;
+	}
 	if (bRun)
 	{
 		// A new query, filter or order starts at the first page; any other run fetches what was last shown (plus half a
 		// page), never the most it ever showed.
 		Window = bResetWindow ? PageRows : (std::max)(PageRows, RoundUpToPage(wanted + PageRows / 2u));
 		bResetWindow = false;
+		RanAtSeconds = Seconds;
 	}
 	else if (wanted > Records.size() && Records.size() < GetRowCount())
 	{
@@ -537,8 +656,129 @@ bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
 	{
 		return false;
 	}
-	Run(View);
+	Run(*from);
 	return true;
+}
+
+void CDataView::FetchAll ()
+{
+	if (Records.size() < GetRowCount())
+	{
+		Window = (std::max)(Window, RoundUpToPage(Matched + Refused));
+		Run(*Shown);
+	}
+}
+
+std::vector<SAssetId> CDataView::FindShown (std::span<const SAssetId> Assets)
+{
+	std::vector<SAssetId> shown;
+	if (!Ran || Assets.empty())
+	{
+		return shown;
+	}
+	if (UserLimit != 0u && UserLimit < Matched)
+	{
+		FetchAll();
+		const auto hash = [] (const SAssetId& Asset) { return static_cast<size_t>(MakeAssetId64(Asset).Value); };
+		const std::unordered_set<SAssetId, decltype(hash)> asked(Assets.begin(), Assets.end());
+		for (const SRecordId record : Records)
+		{
+			SAssetData data;
+			if (Shown->GetRecord(record, data) && asked.contains(data.Id))
+			{
+				shown.push_back(data.Id);
+			}
+		}
+		return shown;
+	}
+	SAssetQuery query = *Ran;
+	SAssetQuery named;
+	named.Records = query.Records;
+	named.Guids.assign(Assets.begin(), Assets.end());
+	RestrictQuery(query, named);
+	query.Order.reset();
+	query.LimitCount = 0u;
+	SCompiledQuery compiled;
+	std::vector<SRecordId> records;
+	if (Shown->Compile(query, compiled))
+	{
+		(void)Shown->Run(compiled, records);
+	}
+	for (const SRecordId record : records)
+	{
+		SAssetData data;
+		if ((!Filter || Filter(*Shown, record)) && Shown->GetRecord(record, data))
+		{
+			shown.push_back(data.Id);
+		}
+	}
+	return shown;
+}
+
+std::optional<SAssetQuery> CDataView::MakeQuery (const SDataViewSettings& Asked, SDiagnostic& OutError) const
+{
+	std::optional<SAssetQuery> query = SAssetQuery::Parse(Asked.Query, &OutError);
+	if (!query)
+	{
+		return std::nullopt;
+	}
+	// Each filter is a predicate keyed by its column (whatever its spelling), ANDed with the query's own.
+	for (const SDataColumnFilter& filter : Asked.Filters)
+	{
+		FString why;
+		if (std::optional<SQueryPredicate> predicate =
+			ParseColumnFilter(filter.Column.View(), filter.Text.View(), &why))
+		{
+			query->Predicates.push_back(std::move(*predicate));
+		}
+		else if (!why.IsEmpty())
+		{
+			OutError = SDiagnostic {};
+			OutError.Message = FString::Format("the filter of {}: {}", filter.Column, why);
+			return std::nullopt;
+		}
+	}
+	if (Scope)
+	{
+		RestrictQuery(*query, *Scope);
+	}
+	if (!Asked.SortColumn.IsEmpty())
+	{
+		query->Order = SQueryOrder { Asked.SortColumn, !Asked.bDescending, 0u };
+	}
+	return query;
+}
+
+void CDataView::Fetch (const CRegistryView& View, const SCompiledQuery& Compiled, bool bByName, bool bDescending)
+{
+	Matched = View.Run(Compiled, Records);
+	// By the size of the whole result: one whose rest is fetched later must not change its order.
+	const bool bPeopleOrder = bByName && Matched <= kMaxPeopleSorted && Records.size() == Matched;
+	Refused = 0u;
+	if (Filter)
+	{
+		Refused = static_cast<uint32>(std::erase_if(Records, [&] (SRecordId Record) { return !Filter(View, Record); }));
+		Matched -= Refused;
+	}
+	if (bPeopleOrder)
+	{
+		std::vector<std::pair<FString, SRecordId>> named;
+		named.reserve(Records.size());
+		for (const SRecordId record : Records)
+		{
+			SAssetData data;
+			named.emplace_back(View.GetRecord(record, data) ? MakeDisplayKey(data.Name) : FString(), record);
+		}
+		std::ranges::stable_sort(named, [bDescending] (const auto& A, const auto& B)
+		{
+			return bDescending ? B.first < A.first : A.first < B.first;
+		});
+		std::ranges::transform(named, Records.begin(), [] (const auto& Named) { return Named.second; });
+	}
+	if (UserLimit != 0u && Records.size() > UserLimit)
+	{
+		Records.resize(UserLimit);
+	}
 }
 
 void CDataView::Run (const CRegistryView& View)
@@ -560,6 +800,7 @@ void CDataView::Run (const CRegistryView& View)
 	Error.Clear();
 	ErrorColumn = 0u;
 	Matched = 0u;
+	Refused = 0u;
 	UserLimit = 0u;
 	SlowCells.clear();
 	NoUpgrade.clear();
@@ -568,46 +809,69 @@ void CDataView::Run (const CRegistryView& View)
 	Window = (std::max)(Window, PageRows);
 
 	SDiagnostic error;
-	std::optional<SAssetQuery> query = SAssetQuery::Parse(Query, &error);
 	SCompiledQuery compiled;
-	if (query)
+	bool bByName = false;
+	const auto compile = [&] (const SDataViewSettings& Asked, SDiagnostic& OutError)
 	{
-		// Each filter is a predicate keyed by its column (whatever its spelling), ANDed with the query's own.
-		for (const SDataColumnFilter& filter : Filters)
+		std::optional<SAssetQuery> made = MakeQuery(Asked, OutError);
+		if (!made)
 		{
-			FString why;
-			if (std::optional<SQueryPredicate> predicate =
-				ParseColumnFilter(filter.Column.View(), filter.Text.View(), &why))
-			{
-				query->Predicates.push_back(std::move(*predicate));
-			}
-			else if (!why.IsEmpty())
-			{
-				error = SDiagnostic {};
-				error.Message = FString::Format("the filter of {}: {}", filter.Column, why);
-				query.reset();
-				break;
-			}
+			return made;
 		}
-	}
-	if (query)
-	{
-		UserLimit = query->LimitCount;
-		if (!SortColumn.IsEmpty())
-		{
-			query->Order = SQueryOrder { SortColumn, !bSortDescending, 0u };
-		}
-		// The engine partial-sorts exactly the window (OrderBy with a Limit): the rows fetched so far.
-		query->LimitCount = UserLimit != 0u ? (std::min)(UserLimit, Window) : Window;
-		if (!View.Compile(*query, compiled, &error))
-		{
-			query.reset();
-		}
-	}
+		const uint32 limit = made->LimitCount;
+		bByName = !FixedColumns.empty() && made->Order && EqualKey(made->Order->Key.View(), "$Name");
+		// The engine partial-sorts exactly the window (OrderBy with a Limit): the rows fetched so far. A result that may be
+		// put in people's order has to be there as a whole.
+		const uint32 window = bByName ? (std::max)(Window, kMaxPeopleSorted) : Window;
+		// It knows neither that order nor the filter: which rows the user's limit leaves is seen behind them (Fetch).
+		const bool bCuts = limit != 0u && !bByName && !Filter;
+		made->LimitCount = bCuts ? (std::min)(limit, window) : window;
+		const bool bCompiled = View.Compile(*made, compiled, &OutError);
+		made->LimitCount = limit;
+		return bCompiled ? made : std::nullopt;
+	};
+	SDataViewSettings asked = GetSettings();
+	std::optional<SAssetQuery> query = compile(asked, error);
 	if (!query)
 	{
 		ErrorColumn = error.Column;
 		Error = error.Column > 0u ? FString::Format("column {}: {}", error.Column, error.Message) : error.Message;
+	}
+	// As few of the three parts as it takes are the ones that were right last: each bit of old is one of them. It may be that
+	// none will do, when what they named is gone too.
+	constexpr uint32 kOldText = 1u;
+	constexpr uint32 kOldFilters = 2u;
+	constexpr uint32 kOldOrder = 4u;
+	for (uint32 old = kOldText; !query && LastGood && old <= (kOldText | kOldFilters | kOldOrder); ++old)
+	{
+		asked = GetSettings();
+		if ((old & kOldText) != 0u)
+		{
+			asked.Query = LastGood->Query;
+		}
+		if ((old & kOldFilters) != 0u)
+		{
+			asked.Filters = LastGood->Filters;
+		}
+		if ((old & kOldOrder) != 0u)
+		{
+			asked.SortColumn = LastGood->SortColumn;
+			asked.bDescending = LastGood->bDescending;
+		}
+		SDiagnostic unsaid;
+		query = compile(asked, unsaid);
+	}
+	if (query)
+	{
+		LastGood = std::move(asked);
+	}
+	Ran = query;
+	if (&View != Shown.get())
+	{
+		*Shown = View;
+	}
+	if (!query)
+	{
 		// The columns stay as they were, so a filter that broke the query can be edited where it was typed.
 		if (Columns.empty())
 		{
@@ -616,11 +880,12 @@ void CDataView::Run (const CRegistryView& View)
 		Stats.QueryMilliseconds = platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1000.0;
 		return;
 	}
+	UserLimit = query->LimitCount;
 	for (const SDiagnostic& note : compiled.Notes)
 	{
 		Notes.push_back(note.Message);
 	}
-	Matched = View.Run(compiled, Records);
+	Fetch(View, compiled, bByName, bByName && !query->Order->bAscending);
 	ResolveColumns(View, &*query);
 	Stats.QueryMilliseconds = platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1000.0;
 }
@@ -629,6 +894,14 @@ void CDataView::ResolveColumns (const CRegistryView& View, const SAssetQuery* Pa
 {
 	Columns.clear();
 	OptionalColumns.clear();
+	if (!FixedColumns.empty())
+	{
+		for (const FString& key : FixedColumns)
+		{
+			Columns.push_back(SDataColumn { key, EDataColumnKind::System, {} });
+		}
+		return;
+	}
 	for (const FStringLiteral system : SystemColumns)
 	{
 		Columns.push_back(SDataColumn { FString(system), EDataColumnKind::System, {} });
@@ -1046,6 +1319,7 @@ FString CDataView::FormatCell (const CRegistryView& View, uint32 Row, uint32 Col
 		{
 			const FString text = FormatColumnValues(View, record, column.Key.View());
 			return column.Key.View().Equals("$Name") || column.Key.View().Equals("$Path")
+					|| column.Key.View().Equals("$Folder")
 				? unicode::ToDisplayText(text.View())
 				: text;
 		}
@@ -1113,6 +1387,11 @@ FString CDataView::FormatCell (const CRegistryView& View, uint32 Row, uint32 Col
 		text += FormatColumnValue(Value, format);
 	});
 	return text;
+}
+
+FString CDataView::FormatCell (uint32 Row, uint32 ColumnIndex)
+{
+	return FormatCell(*Shown, Row, ColumnIndex);
 }
 
 ERecordFlags CDataView::GetRowFlags (const CRegistryView& View, uint32 Row) const
