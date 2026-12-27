@@ -1675,4 +1675,33 @@ TEST(AssetBrowserTest, InASmallWindowARefusalTakesThePlaceOfTheCounts)
 	EXPECT_TRUE(world.Says("Open:"));
 	EXPECT_TRUE(world.Says(ui::kClearText));
 }
+
+TEST(AssetBrowserTest, AFolderThatIsOpenedSelectsNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.Selection.Select({ world.At(kRock2) });
+	world.Run(3u);
+	const auto open = [&] (bool bMouse)
+	{
+		world.GoTo("/Project");
+		if (bMouse)
+		{
+			world.DoubleClickOn(world.TileAt(kModels));
+		}
+		else
+		{
+			world.ClickOn(world.TileAt(kModels));
+			world.Do(BrowserAction_E::Open);
+		}
+		world.Run(5u);
+		EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+		EXPECT_EQ(world.SelectedNames(), (Names_T { kModels })) << bMouse;
+	};
+	open(true);
+	open(false);
+	// The keyboard is on its first tile, and the next arrow goes on from there.
+	world.Press(ImGuiKey_RightArrow);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" }));
+}
 #endif

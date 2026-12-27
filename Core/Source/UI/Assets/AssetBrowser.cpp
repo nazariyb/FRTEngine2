@@ -525,7 +525,7 @@ void AssetBrowser_T::DoFor (
 			if (bFolder)
 			{
 				GoTo(For.FocusedPath, {}, Host);
-				Pane.FocusFirst();
+				Pane.FocusFirst(false);   // what the inspector shows stays there while a folder is looked for
 			}
 			else if (Host.Open)
 			{

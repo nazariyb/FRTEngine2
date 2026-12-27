@@ -92,8 +92,13 @@ public:
 	void ScrollTo (const assets::SelectionEntry_D& Entry, bool bFocus);
 	// The same without the keyboard, and what Entry is a part of is opened, or there would be no place to scroll to.
 	void Show (const assets::SelectionEntry_D& Entry);
-	// The first item is selected and gets the keyboard.
-	void FocusFirst () noexcept { bFocusFirst = true; }
+
+	// The first item gets the keyboard, and with bSelect it is what is selected.
+	void FocusFirst (bool bSelect) noexcept
+	{
+		bFocusFirst = true;
+		bSelectFirst = bSelect;
+	}
 
 	// ---- of the last Draw ----
 	[[nodiscard]] uint32 GetFolderCount () const noexcept { return Items.GetFolderCount(); }
@@ -201,6 +206,7 @@ private:
 	bool bScrollFocus = false;
 	bool bOpenToScroll = false;
 	bool bFocusFirst = false;
+	bool bSelectFirst = false;
 	bool bNewList = false;   // something else is listed: from its top, or from what is selected in it
 	bool bToTop = false;
 	std::optional<uint32> PlaceToFocus;   // in this frame

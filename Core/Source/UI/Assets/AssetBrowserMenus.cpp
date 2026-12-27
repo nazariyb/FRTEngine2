@@ -714,7 +714,7 @@ void AssetBrowser_T::DrawTop (const AssetBrowserHost_H& Host, bool bNarrow)
 	}
 	if (input.bEnter || input.bDown)
 	{
-		Pane.FocusFirst();
+		Pane.FocusFirst(true);
 	}
 }
 

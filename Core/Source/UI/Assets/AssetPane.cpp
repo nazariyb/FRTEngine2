@@ -434,8 +434,10 @@ void AssetPane_T::TakeRequests (const AssetPaneHost_H& Host)
 	PlaceToScroll.reset();
 	if (std::exchange(bFocusFirst, false) && Items.GetCount() != 0u)
 	{
-		const assets::SelectionEntry_D first = GetEntry(GetExtra());
-		Host.Selection.Select({ first });
+		if (bSelectFirst)
+		{
+			Host.Selection.Select({ GetEntry(GetExtra()) });
+		}
 		ToScroll.reset();
 		PlaceToFocus = GetExtra();
 		PlaceToScroll = GetExtra();
