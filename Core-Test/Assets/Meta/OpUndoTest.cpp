@@ -34,6 +34,8 @@
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
+#include <Windows.h>
+
 using namespace frt;
 using namespace frt::assets;
 using frt::test::meta::CopyStep;
@@ -709,4 +711,36 @@ TEST(OpUndoTest, AnUndoLeftUnfinishedIsFinishedWhereTheProjectWasMovedTo)
 	ASSERT_TRUE(writer.RollForward(report, &error)) << error.CStr();
 	EXPECT_FALSE(report.bStale);
 	EXPECT_EQ(ReadText(project / "Content" / "a.txt"), "old");
+}
+
+// The folder of what is kept is emptied without asking, so nothing goes that is not the engine's own: not through a link that
+// somebody put there, and not a file or folder that is named by no operation.
+TEST(OpUndoTest, OnlyTheFoldersOfOperationsAreEmptied)
+{
+	CWriterTree tree("Чужа тека");
+	const std::filesystem::path undo = GetUndoFolder(tree.Tree.ProjectDir(), SGuid::NewRandom()).parent_path();
+	const std::filesystem::path theirs = tree.Tree / "Чуже";
+	const std::filesystem::path theirsById = theirs / SGuid::NewRandom().ToString().ToPath();
+	ASSERT_TRUE(platform::MakeFolder(theirsById));
+	ASSERT_TRUE(platform::WriteFileText(theirsById / "0", "theirs"));
+	ASSERT_TRUE(platform::WriteFileText(theirs / "a.txt", "theirs"));
+	ASSERT_TRUE(platform::MakeFolder(undo.parent_path()));
+	ASSERT_TRUE(test::discovery::MakeJunction(undo, theirs));
+	EmptyUndoFolders(tree.Tree.ProjectDir(), std::nullopt);
+	EXPECT_EQ(ReadText(theirsById / "0"), "theirs");
+	EXPECT_EQ(ReadText(theirs / "a.txt"), "theirs");
+
+	ASSERT_NE(RemoveDirectoryW(undo.c_str()), 0);
+	const std::filesystem::path kept = undo / SGuid::NewRandom().ToString().ToPath();
+	const std::filesystem::path link = undo / SGuid::NewRandom().ToString().ToPath();
+	ASSERT_TRUE(platform::MakeFolder(kept));
+	ASSERT_TRUE(platform::WriteFileText(kept / "0", "kept"));
+	ASSERT_TRUE(platform::MakeFolder(undo / "Нотатки"));
+	ASSERT_TRUE(platform::WriteFileText(undo / "a.txt", "mine"));
+	ASSERT_TRUE(test::discovery::MakeJunction(link, theirs));
+	EmptyUndoFolders(tree.Tree.ProjectDir(), std::nullopt);
+	EXPECT_FALSE(platform::Stat(kept).has_value());
+	EXPECT_TRUE(platform::Stat(undo / "Нотатки").has_value());
+	EXPECT_EQ(ReadText(undo / "a.txt"), "mine");
+	EXPECT_EQ(ReadText(theirs / "a.txt"), "theirs");
 }

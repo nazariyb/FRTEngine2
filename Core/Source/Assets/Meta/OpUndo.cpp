@@ -419,6 +419,16 @@ FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const 
 void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::optional<SOpJournalEntry>& Unfinished)
 {
 	const std::filesystem::path dir = GetUndoDir(OwnerRoot);
+	// Somebody may have put a link in its place: what lies behind it is not known to be the engine's.
+	bool bLink = false;
+	platform::EnumerateDirectory(dir.parent_path(), [&] (const platform::SDirectoryEntry& Entry)
+	{
+		bLink = bLink || (Entry.bNameSurrogate && SPathEqual {}(Entry.Name, FString::FromPath(dir.filename())));
+	});
+	if (bLink)
+	{
+		return;
+	}
 	std::vector<SGuid> needed;
 	if (Unfinished.has_value())
 	{
@@ -437,7 +447,8 @@ void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::option
 	platform::EnumerateDirectory(dir, [&] (const platform::SDirectoryEntry& Entry)
 	{
 		const std::optional<SGuid> id = SGuid::Parse(Entry.Name);
-		if (!id.has_value() || std::find(needed.begin(), needed.end(), *id) == needed.end())
+		if (id.has_value() && Entry.Stat.bDirectory && !Entry.bNameSurrogate
+			&& std::find(needed.begin(), needed.end(), *id) == needed.end())
 		{
 			gone.push_back(dir / Entry.Name.ToPath());
 		}

@@ -25,8 +25,8 @@
  * step finds out. A step that copies from a kept file names it by its place in the owner root (GetKeptFilePath), so an undo
  * that was left unfinished is finished also where the project folder has been moved to since.
  *
- * The folder of an op that the journal holds unfinished stays; all others go when the owner of the root
- * starts or ends (CAssetRepairs), since the history of commands ends with the process.
+ * The folder of an op that the journal holds unfinished stays; all others go when the owner of the root starts or ends
+ * (CAssetRepairs), since the history of commands ends with the process.
  */
 namespace frt::assets
 {
@@ -50,8 +50,8 @@ struct SAssetWriteReport;
 
 // Fills UndoFolder, before Op starts, with the files as they are that Op replaces or trashes. An op without one makes no
 // folder. False with the reason when one cannot be kept (a copy does not fit on the volume), or when Op deletes more files
-// than the journal takes for the undo that makes them again (FitsOpJournal): Op is not to run then, and the
-// folder is gone again. On a worker: where the file system has no second names it copies.
+// than the journal takes for the undo that makes them again (FitsOpJournal): Op is not to run then, and the folder is gone
+// again. On a worker: where the file system has no second names it copies.
 FRT_CORE_API bool KeepForUndo (
 	const SAssetOp& Op,
 	const CMountTable& Mounts,
@@ -79,8 +79,9 @@ FRT_CORE_API bool KeepForUndo (
 	const CMountTable& Mounts,
 	const CRegistryView& View);
 
-// Removes what is kept in OwnerRoot, but not what the unfinished operation of its journal needs: its own folder, and those it
-// copies from. Only for the holder of the root's writer lock, whose history of commands is not begun or is over.
+// Removes the folders of operations that are kept in OwnerRoot, but not those that the unfinished operation of its journal
+// needs: its own, and the ones it copies from. Nothing else that somebody put there, and nothing behind a link. Only for the
+// holder of the root's writer lock, whose history of commands is not begun or is over.
 FRT_CORE_API void EmptyUndoFolders (
 	const std::filesystem::path& OwnerRoot,
 	const std::optional<SOpJournalEntry>& Unfinished);
