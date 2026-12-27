@@ -1756,6 +1756,56 @@ TEST(RowIdentityTest, Ref003FollowsATargetTypeWhoseBaseAModuleReloadChangedUnder
 		<< Describe(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref003)).CStr();
 }
 
+#if FRT_WITH_DEV_TOOLS
+// The place that refers takes an item: what may have become of the asset that is gone is one whose type is an item by now.
+TEST(RowIdentityTest, Ref001NamesACandidateByTheBaseThatAModuleReloadGaveItsType)
+{
+	const SRowIdTypes types;
+	std::optional<test::CScopedTestTypes> gems;
+	gems.emplace(
+		std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<rowidtest::SGemV1>() }, "Core-Test.Gem");
+	ASSERT_TRUE(gems->IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	store.CompleteInitialScan();
+	SRegistryDelta delta;
+	AddRecord(delta, MakeAsset("/Project/New/Gem.frt", test::CScopedTestTypes::Find<rowidtest::SGemV1>()));
+	SEdgeDecl gift;
+	gift.TargetPath = FString("/Project/Gem.frt");
+	gift.ExpectedType = types.Item;
+	gift.Flags = EDepFlags::Declared;
+	gift.FieldPath = "Gift";
+	AddRecord(delta, MakeAsset("/Project/Shop.frt", types.Shop, { std::move(gift) }));
+	store.Commit(std::move(delta));
+	const auto message = [&store]
+	{
+		const std::vector<SDiagnostic> found = ProblemsAt(store.Live(), "/Project/Shop.frt", kRef001);
+		return found.size() == 1u ? found[0].Message : FString::Format("{} problems", found.size());
+	};
+	const FString missing = "reference '/Project/Gem.frt' resolves to nothing";
+	const FString found = missing + ": did it become '/Project/New/Gem.frt'?";
+	EXPECT_EQ(message(), missing);
+
+	const auto reload = [&gems] (const reflect::STypeDesc* Type)
+	{
+		gems.reset();
+		gems.emplace(std::initializer_list<const reflect::STypeDesc*> { Type }, "Core-Test.Gem");
+	};
+	reload(test::TypeDescOf<rowidtest::SGemV2>());
+	(void)store.RefreshAllTypeTables();
+	EXPECT_EQ(message(), found) << "a gem is an item now";
+	const uint64 revision = store.GetRevision();
+	(void)store.RefreshAllTypeTables();
+	EXPECT_EQ(store.GetRevision(), revision) << "nothing is left to be said";
+
+	reload(test::TypeDescOf<rowidtest::SGemV1>());
+	SRegistryDelta unrelated;
+	registry_test::AddTexture(unrelated, "/Project/Unrelated.png");
+	store.Commit(std::move(unrelated));
+	EXPECT_EQ(message(), missing) << "and by the next commit, whatever it is about";
+}
+#endif
+
 // The id a label gives is the one its sub-asset has once the file gets it, so a reference by it says the same with the sub-asset
 // and without, renamed or of another type: only its record's problems can follow. Seen failing with only targets that resolve anew
 // looked at: no REF003 when Oak came, the old label after its rename, and its REF003 left when it went; the reference in

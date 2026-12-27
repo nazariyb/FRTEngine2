@@ -353,6 +353,7 @@ struct CRegistryStore::SWriterState
 	// is has those references say it again (MarkMissingReferencesDirty). A target that leads somewhere again goes when it is met.
 	std::unordered_map<uint32, std::vector<uint64>> MissingTargets;
 	std::unordered_multimap<uint64, uint32> MissingByKey;
+	uint32 MissingTypeGeneration = 0u;   // the types that those messages were written by (CTypeRegistry::GetGeneration)
 #if FRT_WITH_DEV_TOOLS
 	ReferenceCandidateLists_T CandidateLists;   // where those assets are found, from the first such target on
 #endif
@@ -7340,7 +7341,7 @@ private:
 	 * candidates may be others: an asset
 	 * came, went, moved, took another type or other sub-assets, or gives up or takes a former path, a file has other bytes, or a
 	 * tombstone came or went. Found by the file names and the bytes those have; nothing is asked while no reference is missing.
-	 * What a reloaded module's type now derives from is not among it: such a message keeps its asset until one of these comes.
+	 * All of them once a module was loaded or unloaded, for a type may derive from another one now (AreMissingReferencesOfOldTypes).
 	 */
 	void MarkMissingReferencesDirty ()
 	{
@@ -7359,6 +7360,14 @@ private:
 			CollectTargetsOfCandidates(targets);
 		}
 #endif
+		if (AreMissingReferencesOfOldTypes())
+		{
+			for (const auto& [target, keys] : W.MissingTargets)
+			{
+				targets.push_back(target);
+			}
+		}
+		W.MissingTypeGeneration = reflect::CTypeRegistry::Get().GetGeneration();
 		std::sort(targets.begin(), targets.end());
 		targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
 		for (const uint32 target : targets)
@@ -8882,6 +8891,13 @@ private:
 	}
 
 public:
+	// Whether there are REF001s from before the last load or unload of a module (RefreshTypes makes a commit for them).
+	[[nodiscard]] bool AreMissingReferencesOfOldTypes () const
+	{
+		return Store.bInitialScanComplete && !W.MissingTargets.empty()
+			&& W.MissingTypeGeneration != reflect::CTypeRegistry::Get().GetGeneration();
+	}
+
 	// CompleteInitialScan's commit: every record with a reference that was not reported until now computes its Registry problems.
 	// False, with nothing written, when there is none.
 	[[nodiscard]] bool ReportHeldReferences ()
@@ -9428,11 +9444,12 @@ public:
 	/**
 	 * What a type commit (RefreshTypeTables) owes the derived state when BindPending moved records to their types: the
 	 * primary names that changed re-resolve their name targets and NAME001, and the records whose targets changed
-	 * recompute their Registry problems, row references and problem counts (Finish's later steps, for these records).
+	 * recompute their Registry problems, row references and problem counts (Finish's later steps, for these records); and the
+	 * references that lead to nothing are judged by the types of now (MarkMissingReferencesDirty).
 	 */
 	void FinishTypeNames ()
 	{
-		if (TouchedPrimaryKeys.empty() && DirtyRecords.empty())
+		if (TouchedPrimaryKeys.empty() && DirtyRecords.empty() && !AreMissingReferencesOfOldTypes())
 		{
 			return;
 		}
@@ -9709,6 +9726,7 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 	SStoreTypeRefresh result;
 	SRegistryTables& tables = LiveView.Tables;
 	bool bBindable = false;
+	bool bOldReferences = false;
 	std::vector<reflect::TypeId> renamed;
 	std::vector<uint32> realiased;
 	{
@@ -9717,8 +9735,9 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 		bBindable = probe.HasResolvablePending();   // pending entries whose names are still unknown change nothing
 		renamed = probe.FindRenamedTypeTables();    // every table: a rename alone changes no TagSchemaHash
 		realiased = probe.FindRealiasedRecords();   // every record: neither does another primary alias
+		bOldReferences = probe.AreMissingReferencesOfOldTypes();
 	}
-	if (result.Dropped.empty() && !bBindable && renamed.empty() && realiased.empty())
+	if (result.Dropped.empty() && !bBindable && renamed.empty() && realiased.empty() && !bOldReferences)
 	{
 		return result;
 	}
