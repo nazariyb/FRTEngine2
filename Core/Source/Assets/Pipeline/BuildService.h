@@ -197,8 +197,9 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  *   A problem stands at the asset that it is about: one that fails on an input says which, and the input says why.
  *   It runs on what the main thread knows, without a build and without I/O. A failure goes when the source, an input or an
  *   output it was built from changes, not only when the asset is built again. What the main thread cannot tell counts as
- *   unchanged, so a failure that other settings have mended is listed until the asset's next build. An asset whose importer
- *   is not available has the registry's IMP010 and no second line here.
+ *   unchanged; whether other settings have mended a failure only a build can tell, so listing one after its settings changed
+ *   asks for that build, once and behind all others. An asset whose importer is not available has the registry's IMP010 and
+ *   no second line here.
  * - ReconfigureTool gives the external tools new settings while builds wait for one of them.
  *
  * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels the

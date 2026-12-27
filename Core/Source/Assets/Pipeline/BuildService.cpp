@@ -5272,6 +5272,9 @@ void CBuildService::SImpl::EndCommitRound ()
 	ForgetFinishedRuns();
 	InvalidateJudgements();   // the Upstream rule's judgements last one Pump
 	BuildFailedEditsAgain();
+#if FRT_WITH_DEV_TOOLS
+	BuildDoubtfulFailures();
+#endif
 }
 
 EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)

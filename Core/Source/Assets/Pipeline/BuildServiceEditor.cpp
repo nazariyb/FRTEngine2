@@ -571,6 +571,15 @@ std::map<FString, CBuildService::SImpl::ProblemSource_D> CBuildService::SImpl::F
 			source.Lines = p.Previous->Diagnostics;
 		}
 		source.bStands = IsFailureCurrent(p);
+		if (source.bStands && !p.bCrashed && p.Previous && p.Previous->AnalyzeStamp != p.AnalyzeStamp)
+		{
+			const auto asked = DoubtsAskedFor.find(stepText);
+			if (asked == DoubtsAskedFor.end() || asked->second != p.AnalyzeStamp)
+			{
+				DoubtsAskedFor[stepText] = p.AnalyzeStamp;
+				DoubtfulFailures[stepText] = *id;
+			}
+		}
 		sources[p.Translator != nullptr ? MakeTranslateKey(*id) : MakeStoreKey(*id)] = std::move(source);
 	}
 
@@ -626,6 +635,18 @@ std::map<FString, CBuildService::SImpl::ProblemSource_D> CBuildService::SImpl::F
 		}
 	}
 	return sources;
+}
+
+void CBuildService::SImpl::BuildDoubtfulFailures ()
+{
+	if (bQuiesced)
+	{
+		return;
+	}
+	for (const auto& [stepText, id] : std::exchange(DoubtfulFailures, {}))
+	{
+		(void)Ensure(id, EBuildPriority::Background, EBuildCheck::None);
+	}
 }
 
 std::optional<bool> CBuildService::SImpl::FindStepVerdict (

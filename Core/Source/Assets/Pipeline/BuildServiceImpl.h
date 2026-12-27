@@ -1007,10 +1007,17 @@ struct CBuildService::SImpl
 
 	std::optional<ProblemStamp_D> ProblemsStamp;
 	std::shared_ptr<const std::vector<SDiagnostic>> Problems;
+	// The listed failures of steps whose record has another AnalyzeStamp now, by step text: other settings may have mended them,
+	// which only a build can tell. Each is asked for once at a stamp (BuildDoubtfulFailures).
+	std::map<FString, SAssetId64> DoubtfulFailures;
+	std::map<FString, uint64> DoubtsAskedFor;   // the AnalyzeStamp each was asked for at
 
 	std::shared_ptr<const std::vector<SDiagnostic>> ListBuildProblems ();
 	// The failures of the steps that BuildState or the journal has as failed, and the loose ones, by scheduler key.
 	std::map<FString, ProblemSource_D> FindProblemSources ();
+	// Asks for the builds of DoubtfulFailures, behind every other: nobody else asks for an asset that is not loaded, and its
+	// failure would be listed for good. At every commit point (EndCommitRound).
+	void BuildDoubtfulFailures ();
 	// Whether a build of Plan's step now would find the failure that its entry (Plan.Previous) or its crash records, as far as
 	// that can be told with no I/O; what cannot be told counts as unchanged.
 	bool IsFailureCurrent (SStepPlan& Plan);

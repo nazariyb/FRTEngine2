@@ -269,7 +269,7 @@ constexpr FStringLiteral UpstreamReaderExtensions[] = { ".tupl" };
  * each part by the part builder. Analyze hashes the file (as Model.Gltf's reads a .gltf whole) and declares every
  * "bin <name>" line's file a companion. Translate reads the source and, line by line: "bin <name>" reads that file beside it
  * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
- * "# ..." is a comment it skips; "fail" fails it with BUILD001; "nondeterministic" writes how many Translate calls there
+ * "# ..." is a comment it skips; "fail" fails it with BUILD001, "fail at <n>" while the ScaleFactor is that; "nondeterministic" writes how many Translate calls there
  * were (so no two runs write the same bytes); "upstream <mount path>" asks for that asset's Header (GetUpstream: NotReady
  * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; "image <name> <text>"
  * writes the value Image:<name> with <text> (an embedded image: Analyze declares its sub-asset image:<name>, which the image
@@ -388,6 +388,14 @@ public:
 				diagnostic.Message = "Test.TranslatingImporter: the source asks to fail";
 				Context.Report(diagnostic);
 				return EBuildResult::Failed;
+			}
+			if (line.RemoveFromStart("fail at "))
+			{
+				if (FString::Format("{}", FindSettingValue(Settings, "ScaleFactor")) == line)
+				{
+					return EBuildResult::Failed;
+				}
+				continue;
 			}
 			if (line.RemoveFromStart("bin "))
 			{
@@ -3290,6 +3298,39 @@ TEST_F(BuildServiceTranslateTest, AFailedTranslateStepIsOneProblemOfItsRecord)
 	EXPECT_EQ(service.GetBuildProblems(), nullptr);
 	BuildAll(service);
 	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
+// ... and it ends with the settings that mend it, though nobody loads the model: one build for each change of the settings tells
+// whether they do.
+// Fails when: the failure waits for a load to be judged, or the list asks for a build whenever it is made.
+TEST_F(BuildServiceTranslateTest, AFailureThatOtherSettingsMendedEndsWithoutALoad)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail at 2\nfail at 3\n", ShipSource).View());
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, "Settings:\n  ScaleFactor: 2\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+	ASSERT_NE(problems, nullptr);
+	EXPECT_EQ(problems->size(), 1u);
+	const auto settle = [&service]
+	{
+		(void)service.GetBuildProblems();
+		EXPECT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+		return service.GetBuildProblems();
+	};
+	EXPECT_EQ(settle(), problems);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, "Settings:\n  ScaleFactor: 3\n");
+	Rescan({ "/Project/Моделі" });
+	EXPECT_EQ(settle(), problems) << "it fails with these too";
+	EXPECT_EQ(settle(), problems);
+	EXPECT_EQ(GTranslateRuns.load(), 2u);
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, "Settings:\n  ScaleFactor: 4\n");
+	Rescan({ "/Project/Моделі" });
+	EXPECT_EQ(settle(), nullptr);
+	EXPECT_EQ(GTranslateRuns.load(), 3u);
 }
 
 // ... and what reads an asset of the record fails with it, for as long as the step does.
