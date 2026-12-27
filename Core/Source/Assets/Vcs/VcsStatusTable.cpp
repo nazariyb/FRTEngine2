@@ -71,6 +71,17 @@ const VcsStatus_D* VcsSnapshot_D::Find (MountId Mount, FStringView MountPath) co
 	return found != files.end() ? &found->second : nullptr;
 }
 
+const VcsStatus_D* VcsSnapshot_D::FindAsset (MountId Mount, FStringView SourcePath) const
+{
+	if (!IsKnown(Mount))
+	{
+		return nullptr;
+	}
+	const TStringMap<VcsStatus_D>& byMeta = Mounts[Mount]->ByMeta;
+	const auto found = byMeta.find(SourcePath);
+	return found != byMeta.end() ? &found->second : Find(Mount, SourcePath);
+}
+
 std::optional<SDiagnostic> CheckPairTracking (
 	const CMountTable& Mounts,
 	FStringView Source,
@@ -193,6 +204,25 @@ public:
 		&& (File.MetaState == EMetaState::Paired || File.MetaState == EMetaState::Broken);
 }
 
+// How much a half's state says about the asset: what somebody else does or a merge left behind before what the person did
+// himself, and that before what he lacks. A meta that is not tracked is VCS003's to say.
+[[nodiscard]] uint32 GetWeight (EVcsState State, bool bMeta) noexcept
+{
+	switch (State)
+	{
+		case EVcsState::Conflicted: return 5u;
+		case EVcsState::LockedByOther: return 4u;
+		case EVcsState::OpenedByOther: return 3u;
+		case EVcsState::Modified:
+		case EVcsState::Added:
+		case EVcsState::Deleted: return 2u;
+		case EVcsState::Untracked: return bMeta ? 0u : 2u;
+		case EVcsState::OutOfDate: return 1u;
+		case EVcsState::Clean: return 0u;
+	}
+	return 0u;
+}
+
 void Answer (VcsQuestion_T& Question)
 {
 	Question.Retired.clear();
@@ -258,32 +288,36 @@ void Answer (VcsQuestion_T& Question)
 				std::move(list.Paths[i]), VcsStatus_D { status[i].State, std::move(status[i].Owner) });
 		}
 	}
-	const auto statusOf = [&answer] (const FString& Path)
-	{
-		const auto found = answer.Files.find(Path);
-		return found != answer.Files.end() ? std::optional(SVcsStatus { found->second.State, {} }) : std::nullopt;
-	};
 	for (const auto& [source, meta] : pairs)
 	{
-		const std::optional<SVcsStatus> sourceStatus = statusOf(source);
-		const std::optional<SVcsStatus> metaStatus = statusOf(meta);
-		if (!sourceStatus.has_value() || !metaStatus.has_value())
+		const auto sourceStatus = answer.Files.find(source);
+		const auto metaStatus = answer.Files.find(meta);
+		if (sourceStatus == answer.Files.end() || metaStatus == answer.Files.end())
 		{
 			continue;
+		}
+		if (const uint32 weight = GetWeight(metaStatus->second.State, true);
+			weight > GetWeight(sourceStatus->second.State, false))
+		{
+			// A meta that was added or deleted changes the asset, which is there and was before.
+			VcsStatus_D status = metaStatus->second;
+			status.State = weight == GetWeight(EVcsState::Modified, true) ? EVcsState::Modified : status.State;
+			answer.ByMeta.insert_or_assign(source, std::move(status));
 		}
 		const auto addCommand = [&] (bool bMeta)
 		{
 			const std::optional<std::filesystem::path> file = Question.Mounts->FromMountPath(bMeta ? meta : source);
 			return file.has_value() ? Question.Provider->GetAddCommand(FString::FromPath(*file)) : FString();
 		};
-		if (std::optional<SDiagnostic> problem =
-			CheckPairTracking(*Question.Mounts, source, meta, *sourceStatus, *metaStatus, addCommand))
+		if (std::optional<SDiagnostic> problem = CheckPairTracking(
+			*Question.Mounts, source, meta, SVcsStatus { sourceStatus->second.State, {} },
+			SVcsStatus { metaStatus->second.State, {} }, addCommand))
 		{
 			answer.PairProblems.push_back(std::move(*problem));
 		}
 	}
 	const bool bSame = Question.Before != nullptr && Question.Before->Files == answer.Files
-		&& Question.Before->PairProblems == answer.PairProblems;
+		&& Question.Before->ByMeta == answer.ByMeta && Question.Before->PairProblems == answer.PairProblems;
 	Question.Answer = bSame ? Question.Before : std::make_shared<const VcsMountStatus_D>(std::move(answer));
 }
 }
@@ -588,6 +622,20 @@ std::optional<VcsStatus_D> VcsStatusTable_T::Find (FStringView MountPath) const
 			{
 				return found->second;
 			}
+		}
+	}
+	return std::nullopt;
+}
+
+std::optional<VcsStatus_D> VcsStatusTable_T::FindAsset (FStringView SourcePath) const
+{
+	Impl->CheckOwner();
+	const VcsSnapshot_D& known = *Impl->Snapshot;
+	for (size_t mount = 0u; mount < known.Mounts.size(); ++mount)
+	{
+		if (const VcsStatus_D* status = known.FindAsset(static_cast<MountId>(mount), SourcePath))
+		{
+			return *status;
 		}
 	}
 	return std::nullopt;

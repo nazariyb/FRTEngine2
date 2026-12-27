@@ -3436,10 +3436,14 @@ Git gives the first six; the last three are for a server that knows who works on
 - **`VCS003`**, one half of a pair tracked and the other not, comes from the same answer, so the Asset problems panel asks
   no provider itself. `assets validate` has no table and asks once.
 
-**In a query** `$Vcs` is the state of the record's source file, a sub-asset's or a row's too, and `vcs:modified` and
-`-vcs:modified` are other spellings of `$Vcs=modified` and `$Vcs!=modified`. A file whose state is not known matches
-neither of the two. A query lists what is there, so `vcs:deleted` does not find the files that are gone, and a
-note says so. `$Vcs in (added, modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any
+**The state of an asset** (`VcsStatusTable_T::FindAsset`) is that of its source and its meta together, since an import
+setting or a label changes the meta alone: a conflict, a lock or a file open elsewhere in either half, else the source's
+state, and `modified` while the source is clean and its meta was changed. A meta that is not tracked beside a source that
+is does not count here: that is `VCS003`. `Find` gives the state of one file.
+
+**In a query** `$Vcs` is that state, for a sub-asset or a row its file's, and `vcs:modified` and `-vcs:modified` are other
+spellings of `$Vcs=modified` and `$Vcs!=modified`. A file whose state is not known matches neither of the two. A query
+lists what is there, so `vcs:deleted` does not find the files that are gone, and a note says so. `$Vcs in (added, modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any
 system column. Where nothing is known - in `FRT.bat assets query`, which asks no version control, and in a mount without
 one - the term matches nothing, and a note says so. A runtime query and `query --cooked` refuse it with `COOK004`: a
 package has no version control. `vcs` is a reserved key, as `ref` and `label` are: a text cannot name a tag called so.

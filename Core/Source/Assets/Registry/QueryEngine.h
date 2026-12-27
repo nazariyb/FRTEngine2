@@ -66,8 +66,8 @@
  *
  * System columns (§5.2), usable in predicates, OrderBy and ForEachColumnValue: $Type, $Name, $Path, $Folder,
  * $Labels, $Size, $ImportStatus, $Problems, $Referencers (distinct referencing files), $Dependencies (live edges
- * declared), $CookRule, $Chunk, $PrimaryName, $Vcs (the version control status of the record's file, GetVcsStateName; from a
- * VcsSnapshot_D given beside the view, and without one no record has a value).
+ * declared), $CookRule, $Chunk, $PrimaryName, $Vcs (the version control status of the record's file and its meta,
+ * VcsSnapshot_D::FindAsset, by GetVcsStateName; from a snapshot given beside the view, and without one no record has a value).
  */
 namespace frt::assets
 {

@@ -1,7 +1,7 @@
 // The version control status in a query (design §5.8, §12.9): $Vcs is a column whose values come from a snapshot given beside
 // the view, and vcs: another spelling of a comparison with it. Every state is found by its name; a record has the status of its
-// file, a sub-asset too; a file of which nothing is known has no value, so it is neither equal nor unequal to one; and where
-// nothing is known at all, a note says that the term matches nothing.
+// file and its meta together, a sub-asset too; a file of which nothing is known has no value, so it is neither equal nor unequal
+// to one; and where nothing is known at all, a note says that the term matches nothing.
 #include <gtest/gtest.h>
 
 #include <memory>
@@ -140,6 +140,17 @@ TEST_F(VcsQueryTest_T, AFileOfWhichNothingIsKnownHasNoValue)
 		PathsOf(Store.Live(), records),
 		List({ kHero, "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/Old/T_Old.png" }));
 	EXPECT_EQ(NotesOf(compiled), "");
+}
+
+TEST_F(VcsQueryTest_T, AnAssetOfWhichOnlyTheMetaWasChangedIsFound)
+{
+	Set(kRock, EVcsState::Clean);
+	Set(FString(kRock) + ".meta", EVcsState::Modified);
+	Set(kSand, EVcsState::Clean);
+	Project.ByMeta.insert_or_assign(FString(kRock), VcsStatus_D { EVcsState::Modified, {} });
+	EXPECT_EQ(Run("vcs:modified"), List({ kRock }));
+	EXPECT_EQ(Run("vcs:clean"), List({ kSand }));
+	EXPECT_EQ(Run("type:Texture dir=/Project/Textures order:$Vcs"), List({ kSand, kRock }));
 }
 
 TEST_F(VcsQueryTest_T, ASubAssetHasTheStatusOfItsFileAndAColumnShowsIt)

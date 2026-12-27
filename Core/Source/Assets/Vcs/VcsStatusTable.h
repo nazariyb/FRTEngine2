@@ -55,6 +55,8 @@ struct VcsMountStatus_D
 {
 	// By mount path: every file that was asked about, and of those that are gone the ones that version control still knows.
 	TStringMap<VcsStatus_D> Files;
+	// Of each source whose meta says more about the asset than it does itself: what the meta says (VcsSnapshot_D::FindAsset).
+	TStringMap<VcsStatus_D> ByMeta;
 	// VCS003 for each pair of a source and its meta of which it tracks one half.
 	std::vector<SDiagnostic> PairProblems;
 };
@@ -71,8 +73,15 @@ struct FRT_CORE_API VcsSnapshot_D
 		return Mount < Mounts.size() && Mounts[Mount] != nullptr;
 	}
 
-	// Null for a file of which nothing is known.
+	// Of that file alone, a source or a meta. Null for a file of which nothing is known.
 	[[nodiscard]] const VcsStatus_D* Find (MountId Mount, FStringView MountPath) const;
+	/**
+	 * Of the asset with that source, which is its source and its meta together: an import setting or a label changes the meta
+	 * alone. A conflict, a lock and a file open elsewhere count in either half, before what the person changed himself. Else it
+	 * is the source's, and Modified while that is clean and the meta was changed. A meta that is not tracked beside a source
+	 * that is says nothing here: that is VCS003.
+	 */
+	[[nodiscard]] const VcsStatus_D* FindAsset (MountId Mount, FStringView SourcePath) const;
 };
 
 
@@ -130,6 +139,8 @@ public:
 	[[nodiscard]] uint64 GetRevision () const;
 	// Of that file alone, a source or a meta; nullopt: nothing is known (no answer yet, no provider, a file it was not told of).
 	[[nodiscard]] std::optional<VcsStatus_D> Find (FStringView MountPath) const;
+	// Of the asset with that source, for its tile and for whoever says of it what $Vcs says (VcsSnapshot_D::FindAsset).
+	[[nodiscard]] std::optional<VcsStatus_D> FindAsset (FStringView SourcePath) const;
 	// Every file whose status is known, by mount path, in no order.
 	void ForEach (TFunctionRef<void(FStringView MountPath, const VcsStatus_D& Status)> Visit) const;
 	// Everything known now, for a worker and for a query (CompileQuery): the same one until GetRevision moves. Never null.

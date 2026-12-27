@@ -1352,7 +1352,7 @@ void ForEachSystemValue (
 		}
 		case ESystemColumn::Vcs:
 			if (const VcsStatus_D* status = Vcs != nullptr
-				? Vcs->Find(Tables.Files.Mount[Context.File], Tables.Paths.Get(Tables.Files.Path[Context.File]))
+				? Vcs->FindAsset(Tables.Files.Mount[Context.File], Tables.Paths.Get(Tables.Files.Path[Context.File]))
 				: nullptr)
 			{
 				cell.Bits = static_cast<uint64>(status->State);

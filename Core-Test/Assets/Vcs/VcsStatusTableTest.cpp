@@ -285,6 +285,12 @@ protected:
 		return status.has_value() ? FString(GetVcsStateName(status->State)) : FString("-");
 	}
 
+	[[nodiscard]] FString AssetStateOf (FStringView SourcePath) const
+	{
+		const std::optional<VcsStatus_D> status = Table->FindAsset(SourcePath);
+		return status.has_value() ? FString(GetVcsStateName(status->State)) : FString("-");
+	}
+
 	std::unique_ptr<test::rules::CRulesTree> Tree;
 	std::unique_ptr<jobs::CWorkerPool> Pool;
 	std::unique_ptr<CFileWatcherService> Watcher;
@@ -382,6 +388,67 @@ TEST_F(VcsStatusTableTest_T, EachStateIsToldOfItsFileAlone)
 }
 
 // Seen failing without the tombstones' paths: nothing would ever be deleted, since the view has no row of what is gone.
+// An import setting or a label changes the meta alone, and that is a change of the asset.
+TEST_F(VcsStatusTableTest_T, AnAssetHasTheStateOfItsSourceAndItsMetaTogether)
+{
+	const struct
+	{
+		EVcsState Source;
+		EVcsState Meta;
+		EVcsState Asset;
+	} pairs[] = {
+		{ EVcsState::Clean, EVcsState::Clean, EVcsState::Clean },
+		{ EVcsState::Clean, EVcsState::Modified, EVcsState::Modified },
+		{ EVcsState::Clean, EVcsState::Added, EVcsState::Modified },
+		{ EVcsState::Clean, EVcsState::Conflicted, EVcsState::Conflicted },
+		{ EVcsState::Clean, EVcsState::LockedByOther, EVcsState::LockedByOther },
+		{ EVcsState::Clean, EVcsState::OutOfDate, EVcsState::OutOfDate },
+		{ EVcsState::Clean, EVcsState::Untracked, EVcsState::Clean },   // VCS003 says it
+		{ EVcsState::Modified, EVcsState::Clean, EVcsState::Modified },
+		{ EVcsState::Modified, EVcsState::Conflicted, EVcsState::Conflicted },
+		{ EVcsState::Modified, EVcsState::OpenedByOther, EVcsState::OpenedByOther },
+		{ EVcsState::Modified, EVcsState::OutOfDate, EVcsState::Modified },
+		{ EVcsState::Added, EVcsState::Modified, EVcsState::Added },
+		{ EVcsState::Untracked, EVcsState::Untracked, EVcsState::Untracked },
+		{ EVcsState::Untracked, EVcsState::Modified, EVcsState::Untracked },
+		{ EVcsState::OutOfDate, EVcsState::Modified, EVcsState::Modified },
+		{ EVcsState::Conflicted, EVcsState::LockedByOther, EVcsState::Conflicted },
+		{ EVcsState::OpenedByOther, EVcsState::LockedByOther, EVcsState::LockedByOther },
+	};
+	for (size_t i = 0u; i < std::size(pairs); ++i)
+	{
+		WriteAsset(FString::Format("Дані/{}.bin", i));
+	}
+	Start({ .Providers = { { ProjectMountId, &Project } } });
+	for (size_t i = 0u; i < std::size(pairs); ++i)
+	{
+		Set(FString::Format("/Project/Дані/{}.bin", i), pairs[i].Source, "source");
+		Set(FString::Format("/Project/Дані/{}.bin.meta", i), pairs[i].Meta, "meta");
+	}
+	EXPECT_EQ(AssetStateOf("/Project/Дані/0.bin"), "-") << "no answer yet";
+	ASSERT_TRUE(Answered());
+	for (size_t i = 0u; i < std::size(pairs); ++i)
+	{
+		const FString source = FString::Format("/Project/Дані/{}.bin", i);
+		const std::optional<VcsStatus_D> asset = Table->FindAsset(source);
+		ASSERT_TRUE(asset.has_value()) << i;
+		EXPECT_EQ(GetVcsStateName(asset->State), GetVcsStateName(pairs[i].Asset)) << i;
+		EXPECT_EQ(StateOf(source), GetVcsStateName(pairs[i].Source)) << i << ": of the file alone";
+		EXPECT_EQ(StateOf(source + ".meta"), GetVcsStateName(pairs[i].Meta)) << i;
+	}
+	EXPECT_EQ(Table->FindAsset("/Project/Дані/4.bin")->Owner, "meta") << "whose lock it is";
+	EXPECT_EQ(Table->FindAsset("/Project/Дані/15.bin")->Owner, "source");
+	EXPECT_EQ(AssetStateOf("/Project/Дані/4.bin.meta"), "locked") << "a meta is no source: its own";
+	EXPECT_EQ(AssetStateOf("/Project/Дані/99.bin"), "-");
+
+	// The meta is committed: another answer, though no source has another state.
+	Set("/Project/Дані/1.bin.meta", EVcsState::Clean);
+	NowMs += kSettleMs;
+	Table->Request();
+	ASSERT_TRUE(Answered());
+	EXPECT_EQ(AssetStateOf("/Project/Дані/1.bin"), "clean");
+}
+
 TEST_F(VcsStatusTableTest_T, ADeletedFileIsToldWhileVersionControlStillHasIt)
 {
 	WriteAsset("Дані/Камінь.bin");
