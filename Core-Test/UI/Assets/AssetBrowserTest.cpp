@@ -1566,4 +1566,30 @@ TEST(AssetBrowserTest, ANameFieldThatWasHiddenIsClosed)
 	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
 	EXPECT_TRUE(world.Commands.empty());
 }
+
+TEST(AssetBrowserTest, TheFolderThatIsShownIsRenamedWhereItsNameStands)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.bHoldCommands = true;
+	for (const bool bNarrow : { false, true })
+	{
+		world.GoTo("/Project/Models/Old");
+		if (bNarrow)
+		{
+			world.MakeNarrow(480.0f);
+		}
+		world.ClickRightOn(ImVec2(bNarrow ? 300.0f : 900.0f, 600.0f));
+		world.Choose("Rename");
+		world.Run(3u);
+		ASSERT_TRUE(world.Browser.GetNameField().IsOpen()) << bNarrow;
+		EXPECT_TRUE(world.Browser.GetNameField().IsDrawn()) << bNarrow;
+		world.Run(30u);
+		world.Type(bNarrow ? "Narrow" : "Wide");
+		world.Press(ImGuiKey_Enter);
+		ASSERT_EQ(world.Commands.size(), bNarrow ? 2u : 1u);
+		EXPECT_EQ(world.Commands.back().Items[0].From, "/Project/Models/Old");
+		EXPECT_EQ(world.Commands.back().Items[0].To, bNarrow ? "/Project/Models/Narrow" : "/Project/Models/Wide");
+	}
+}
 #endif

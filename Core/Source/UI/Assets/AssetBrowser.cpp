@@ -555,7 +555,14 @@ void AssetBrowser_T::DoFor (
 			edit.Stem = std::move(name.Stem);
 			edit.Extension = std::move(name.Extension);
 			edit.bFolder = bFolder;
-			edit.bInTree = bFolder && Tree.IsPaneFocused();
+			// The folder that is shown stands in the tree, and where that is folded away only in the way to it.
+			const bool bNotInList = bFolder && (Tree.IsPaneFocused() || !Pane.IsShown(edit.Entry));
+			edit.bInTree = bNotInList && bTreeShown;
+			edit.bInWay = bNotInList && !bTreeShown;
+			if (edit.bInTree)
+			{
+				Tree.Reveal(edit.Path);
+			}
 			NameField.Open(std::move(edit));
 			break;
 		}
@@ -650,7 +657,10 @@ void AssetBrowser_T::TakeName (const NameEdit_D& Named, const AssetBrowserHost_H
 			assets::MakeRenameCommand(*Host.View, Named.Entry, Named.GetName()))
 		{
 			Run(std::move(*command), Host);
-			Pane.ScrollTo(Named.Entry, true);
+			if (Named.IsInList())
+			{
+				Pane.ScrollTo(Named.Entry, true);
+			}
 		}
 		return;
 	}
@@ -1006,6 +1016,7 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 	const float width = ImGui::GetContentRegionAvail().x;
 	const bool bNarrow = width < 45.0f * em;
 	const bool bOnlyList = width < 25.0f * em;
+	bTreeShown = !bNarrow;
 	DrawTop(Host, bNarrow);
 	const float height = std::max(
 		ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing(), 4.0f * ImGui::GetTextLineHeight());

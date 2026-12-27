@@ -258,6 +258,7 @@ private:
 	bool bFocusWay = false;
 	FString WayRefusal;
 	std::vector<CrumbRect_D> Crumbs;   // of the last frame
+	bool bTreeShown = false;           // the window is wide enough
 	FolderDropTargets_T CrumbTargets;
 	ImVec4 PaneRect;   // of what is beside the tree
 

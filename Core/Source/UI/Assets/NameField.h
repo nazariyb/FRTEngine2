@@ -32,11 +32,13 @@ struct NameEdit_D
 	FString Extension;                // stays, and is shown behind the field
 	bool bFolder = false;
 	bool bInTree = false;   // the folder tree has the field, and not the list
+	bool bInWay = false;    // or the row with the way to the folder
 	// ---- of a new file ----
 	FString DocumentType;
 	FString RowType;
 
 	[[nodiscard]] bool IsNew () const noexcept { return Path.IsEmpty(); }
+	[[nodiscard]] bool IsInList () const noexcept { return !bInTree && !bInWay; }
 	[[nodiscard]] FString GetName () const { return Stem + Extension; }
 };
 

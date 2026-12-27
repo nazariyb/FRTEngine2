@@ -427,6 +427,14 @@ void AssetBrowser_T::DrawWay (const AssetBrowserHost_H& Host, float Width)
 	const ImGuiStyle& style = ImGui::GetStyle();
 	const float em = ImGui::GetFontSize();
 	Crumbs.clear();
+	if (const NameEdit_D* const edit = NameField.GetEdit(); edit != nullptr && edit->bInWay)
+	{
+		if (const std::optional<NameEdit_D> named = NameField.Draw(*Host.View, Width))
+		{
+			TakeName(*named, Host);
+		}
+		return;
+	}
 	if (WayText)
 	{
 		if (std::exchange(bFocusWay, false))

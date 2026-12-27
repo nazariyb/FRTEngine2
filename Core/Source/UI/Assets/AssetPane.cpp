@@ -178,7 +178,7 @@ void AssetPane_T::TakeSearch (const AssetPaneHost_H& Host)
 void AssetPane_T::Update (const AssetPaneHost_H& Host)
 {
 	const NameEdit_D* const edit = Host.NameField.GetEdit();
-	const bool bHere = edit != nullptr && !edit->bInTree;
+	const bool bHere = edit != nullptr && edit->IsInList();
 	const bool bWasNew = std::exchange(bNewName, bHere && edit->IsNew());
 	Serial += bWasNew != bNewName ? 1u : 0u;
 	if (bHere)
@@ -461,7 +461,7 @@ void AssetPane_T::TakeRequests (const AssetPaneHost_H& Host)
 		}
 	}
 	else if (const NameEdit_D* const edit = Host.NameField.GetEdit();
-		edit != nullptr && !edit->bInTree && !Host.NameField.IsDrawn())
+		edit != nullptr && edit->IsInList() && !Host.NameField.IsDrawn())
 	{
 		PlaceToScroll = FindPlace(edit->Entry);
 	}
@@ -513,7 +513,7 @@ const assets::AssetTile_D& AssetPane_T::GetTile (const AssetPaneHost_H& Host, ui
 
 bool AssetPane_T::HasNameField (const AssetPaneHost_H& Host, const assets::SelectionEntry_D& Entry) const
 {
-	return Host.NameField.IsFor(Entry) && !Host.NameField.GetEdit()->bInTree;
+	return Host.NameField.IsFor(Entry) && Host.NameField.GetEdit()->IsInList();
 }
 
 void AssetPane_T::FinishItem (const AssetPaneHost_H& Host, uint32 Place, AssetPaneInput_D& Input)
