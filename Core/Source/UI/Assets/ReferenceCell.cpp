@@ -51,9 +51,32 @@ void DrawError (FStringView Text)
 	ImGui::PopStyleColor();
 }
 
+#if FRT_WITH_DEV_TOOLS
+[[nodiscard]] assets::PickerRequest_D MakeRequest (const ReferenceCell_D& Cell)
+{
+	assets::PickerRequest_D request;
+	request.Target = Cell.Target;
+	request.bRow = Cell.bRow;
+	request.bRequired = Cell.bRequired;
+	for (const FStringLiteral& name : Cell.AllowedTypes)
+	{
+		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(name);
+			found.Type != reflect::InvalidTypeId)
+		{
+			request.AllowedTypes.push_back(found.Type);
+		}
+	}
+	return request;
+}
+
+#endif
+
+constexpr const char* kNeedsValue = "This field needs a value";
+
 // The reference that a person typed; false with the reason otherwise.
 bool ReadTyped (
 	const IReferenceTextResolver& References,
+	[[maybe_unused]] const ReferenceCellHost_H& Host,
 	const ReferenceCell_D& Cell,
 	FStringView Text,
 	assets::SArchiveRef& Out,
@@ -62,12 +85,23 @@ bool ReadTyped (
 	Out = {};
 	if (Text.IsEmpty() || Text == FStringView("None") || Text == FStringView("~"))
 	{
-		return true;
+		OutError = Cell.bRequired ? kNeedsValue : "";
+		return !Cell.bRequired;
 	}
 	if (!References.Resolve(Text, Cell.Target, Cell.bRow, Out, OutError))
 	{
 		return false;
 	}
+#if FRT_WITH_DEV_TOOLS
+	if (Host.View != nullptr)
+	{
+		const std::optional<assets::SRecordId> record = Host.View->Find(Out.Id);
+		if (record && !assets::CanPick(*Host.View, MakeRequest(Cell), *record, &OutError))
+		{
+			return false;
+		}
+	}
+#endif
 	reflect::CDataTreeBuilder builder;
 	return reflect::WriteAssetRefNode(builder, Out, &OutError);
 }
@@ -124,9 +158,9 @@ bool DrawField (
 		if (bEnter || (!name.IsEmpty() && text != field->Before))
 		{
 			field->Error.Clear();
-			bChosen = ReadTyped(References, Cell, name, Out, field->Error);
+			bChosen = ReadTyped(References, Host, Cell, name, Out, field->Error);
 		}
-		if (name.IsEmpty() || field->Error.IsEmpty())
+		if ((name.IsEmpty() && !bEnter) || field->Error.IsEmpty())
 		{
 			gTyped.erase(id);
 			return bChosen;
@@ -174,23 +208,6 @@ constexpr double kRefusalSeconds = 6.0;
 // Main thread.
 CellRefusal_D gRefusal;
 std::unique_ptr<CellPicker_D> gPicker;
-
-[[nodiscard]] assets::PickerRequest_D MakeRequest (const ReferenceCell_D& Cell)
-{
-	assets::PickerRequest_D request;
-	request.Target = Cell.Target;
-	request.bRow = Cell.bRow;
-	request.bRequired = Cell.bRequired;
-	for (const FStringLiteral& name : Cell.AllowedTypes)
-	{
-		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(name);
-			found.Type != reflect::InvalidTypeId)
-		{
-			request.AllowedTypes.push_back(found.Type);
-		}
-	}
-	return request;
-}
 
 void Refuse (ImGuiID Id, const ReferenceCellHost_H& Host, FString Why)
 {
@@ -423,7 +440,7 @@ bool DrawLine (const ReferenceCellHost_H& Host, const ReferenceCell_D& Cell, ass
 		ImGui::EndDisabled();
 		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 		{
-			ImGui::SetTooltip("%s", Cell.bRequired ? "This field needs a value" : "Clear");
+			ImGui::SetTooltip("%s", Cell.bRequired ? kNeedsValue : "Clear");
 		}
 	};
 	if (bCross)

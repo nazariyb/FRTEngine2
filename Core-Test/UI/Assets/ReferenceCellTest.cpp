@@ -1,5 +1,6 @@
 // The line of a reference (UI/Assets/ReferenceCell.h), without a device. Invariants:
 // - it takes what is dropped or pasted on it when the field does, and anything else changes nothing and is explained;
+// - a name that is typed is judged as a drop is, and no word clears a field that needs a value;
 // - what it copies can be pasted into another;
 // - a click opens the picker, and what is picked there is the new reference, once;
 // - a target that is gone stands with the path it had, unless the project is still being read;
@@ -155,6 +156,47 @@ TEST(ReferenceCellTest, AClickOpensThePickerAndCtrlClickTheField)
 	world.Press(ImGuiKey_Enter);
 	EXPECT_EQ(world.Edits, 2u);
 	EXPECT_EQ(world.Target(), "Цегла");
+}
+
+TEST(ReferenceCellTest, WhatIsTypedIsJudgedAsADropIs)
+{
+	FRT_TEST_MEMORY_POOL();
+	CellWorld_T world;
+	const ImVec2 place = world.PlaceOf("cell").GetCenter();   // the field stands where the line did
+	const auto type = [&world, place] (const char* Text)
+	{
+		world.Wait();
+		ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+		world.Click(place);
+		ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+		world.Run(3u);
+		world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
+		world.Type(Text);
+		world.Press(ImGuiKey_Enter);
+		return world.Read();
+	};
+	world.Cell.Target = test::CScopedTestTypes::Find<test::browsing::Item_D>();
+	static constexpr FStringLiteral kAllowed[] = { "BrowsingTest.Weapon" };
+	world.Cell.AllowedTypes = kAllowed;
+	FString text = type("/Project/Data/Річ.frt");
+	EXPECT_EQ(world.Edits, 0u) << "it is no weapon";
+	EXPECT_TRUE(text.View().Contains("wants Weapon, this is Item")) << text.CStr();
+	EXPECT_TRUE(text.View().Contains("/Project/Data/Річ.frt")) << "it stays in the field: " << text.CStr();
+	text = type("/Project/Data/Шабля.frt");
+	EXPECT_EQ(world.Edits, 1u) << text.CStr();
+	EXPECT_EQ(world.Target(), "Шабля");
+
+	world.Cell.bRequired = true;
+	for (const char* const nothing : { "None", "~", " " })
+	{
+		text = type(nothing);
+		EXPECT_EQ(world.Edits, 1u) << nothing;
+		EXPECT_TRUE(text.View().Contains("This field needs a value")) << nothing << ": " << text.CStr();
+	}
+	world.Cell.bRequired = false;
+	(void)type("None");
+	EXPECT_EQ(world.Edits, 2u);
+	EXPECT_EQ(world.Target(), "nothing");
 }
 
 TEST(ReferenceCellTest, ATargetThatIsGoneIsShownWithItsPathAndCanBeCleared)

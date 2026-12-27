@@ -47,7 +47,7 @@ struct ReferenceCellHost_H
  *
  * The field takes a name as References reads it (a mount path with an optional "#label", "Alias:Name" or "DataTable:T#Row";
  * "None", "~" or nothing: null). Enter takes it, and so does leaving the field, but for an empty one; Esc does not. A text that
- * names nothing stays, with what is wrong with it under the field.
+ * names nothing, or what the field does not take, stays, with what is wrong with it under the field.
  */
 [[nodiscard]] FRT_CORE_API bool DrawReferenceCell (
 	const IReferenceTextResolver& References,
