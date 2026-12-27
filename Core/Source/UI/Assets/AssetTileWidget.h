@@ -107,6 +107,8 @@ public:
 
 private:
 	void Apply (const ImGuiMultiSelectIO& Requests);
+	// ImGui remembers for Shift a place in the list: it is told where RangeStart stands now.
+	void FollowRangeStart (ImGuiMultiSelectIO& Io);
 	void SetSelected (const assets::SelectionEntry_D& Entry, bool bSelected);
 	void ReadSelection ();
 
@@ -124,8 +126,7 @@ private:
 	uint32 ItemCount = 0u;
 	int Needed = -1;
 	ImGuiID Landing = 0u;                  // the item on which ImGui itself put the keyboard, as the pane opened
-	int64 RangePlace = -1;                 // what ImGui remembers for Shift is a place in the list
-	assets::SelectionEntry_D RangeStart;   // the entry that stood there
+	assets::SelectionEntry_D RangeStart;   // from which Shift extends, as of the last frame; empty: none
 	uint64 ReadRevision = ~0ull;           // of the selection that Selected was made of
 	EntrySet_T Selected;
 	std::vector<assets::SelectionEntry_D> Chosen;   // of a frame in which something was chosen, in order

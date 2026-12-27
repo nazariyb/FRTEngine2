@@ -547,6 +547,34 @@ void AssetSelectionScope_T::ReadSelection ()
 	Selected.insert(Selection->GetEntries().begin(), Selection->GetEntries().end());
 }
 
+void AssetSelectionScope_T::FollowRangeStart (ImGuiMultiSelectIO& Io)
+{
+	// Not through Io.RangeSrcReset, which counts only while the pane has the keyboard.
+	ImGuiMultiSelectState& state = *ImGui::GetCurrentContext()->CurrentMultiSelect->Storage;
+	const auto standsAt = [this] (int64 Place)
+	{
+		return Place >= 0 && Place < static_cast<int64>(ItemCount)
+			&& GetEntry(static_cast<uint32>(Place)) == RangeStart;
+	};
+	int64 place = state.RangeSrcItem;
+	if (!RangeStart.Asset.IsValid() && RangeStart.Path.IsEmpty())
+	{
+		place = ImGuiSelectionUserData_Invalid;
+	}
+	else if (!standsAt(place))
+	{
+		place = 0;
+		while (place < static_cast<int64>(ItemCount) && !standsAt(place))
+		{
+			++place;
+		}
+		place = place < static_cast<int64>(ItemCount) ? place : ImGuiSelectionUserData_Invalid;
+	}
+	state.RangeSrcItem = place;
+	Io.RangeSrcItem = place;
+	Needed = static_cast<int>(place);
+}
+
 void AssetSelectionScope_T::Begin (assets::AssetSelection_T& InSelection, uint32 Count, Entry_T InGetEntry, bool bGrid)
 {
 	Selection = &InSelection;
@@ -568,30 +596,14 @@ void AssetSelectionScope_T::Begin (assets::AssetSelection_T& InSelection, uint32
 		| (bGrid
 			? ImGuiMultiSelectFlags_BoxSelect2d | ImGuiMultiSelectFlags_NavWrapX
 			: ImGuiMultiSelectFlags_BoxSelect1d);
+	// ImGui insists on some place when Shift moves the keyboard. The right one is told right after.
+	if (ImGuiMultiSelectState* const state = ImGui::GetMultiSelectState(ImGui::GetCurrentWindow()->IDStack.back()))
+	{
+		state->RangeSrcItem = std::max<ImGuiSelectionUserData>(state->RangeSrcItem, 0);
+	}
 	ImGuiMultiSelectIO& io =
 		*ImGui::BeginMultiSelect(flags, static_cast<int>(Selected.size()), static_cast<int>(ItemCount));
-	Needed = -1;
-	const int64 place = io.RangeSrcItem;
-	if (place >= 0 && place < static_cast<int64>(ItemCount))
-	{
-		assets::SelectionEntry_D entry = GetEntry(static_cast<uint32>(place));
-		if (place != RangePlace)
-		{
-			RangePlace = place;
-			RangeStart = std::move(entry);
-			Needed = static_cast<int>(place);
-		}
-		else if (entry == RangeStart)
-		{
-			Needed = static_cast<int>(place);
-		}
-		else
-		{
-			// The list was sorted or filtered since: another item stands there now, from which nobody chose a range.
-			io.RangeSrcReset = true;
-			RangePlace = -1;
-		}
-	}
+	FollowRangeStart(io);
 	Apply(io);
 }
 
@@ -674,7 +686,12 @@ void AssetSelectionScope_T::End ()
 	Landing = !context.NavInitRequestFromMove && context.NavInitResult.FocusScopeId == context.CurrentFocusScopeId
 		? context.NavInitResult.ID
 		: 0u;
+	const ImGuiMultiSelectState* const state = context.CurrentMultiSelect->Storage;
 	Apply(*ImGui::EndMultiSelect());
+	const int64 rangeStart = state->RangeSrcItem;
+	RangeStart = rangeStart >= 0 && rangeStart < static_cast<int64>(ItemCount)
+		? GetEntry(static_cast<uint32>(rangeStart))
+		: assets::SelectionEntry_D {};
 	bPaneFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
 	if (bChosen)
 	{

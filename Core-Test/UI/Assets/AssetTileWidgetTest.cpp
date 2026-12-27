@@ -245,6 +245,61 @@ TEST(AssetTileWidgetTest, ARangeBeginsAtTheAssetThatWasClickedAndNotAtItsPlace)
 		<< "nobody chose the one that stands first";
 }
 
+TEST(AssetTileWidgetTest, ARangeBeginsAtItsAssetWheneverTheOrderChanged)
+{
+	FRT_TEST_MEMORY_POOL();
+	const auto extend = [] (TileWorld_T& World, FStringView To)
+	{
+		ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+		World.Click(To);
+		ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+		World.Run(2u);
+	};
+	{
+		// Before the next frame after the click.
+		TileWorld_T world;
+		world.Open();
+		world.MoveTo("Rock2");
+		world.Hold(true);
+		world.Hold(false);
+		std::swap(world.Tiles[0], world.Tiles[3]);
+		world.Wait();
+		ASSERT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+		extend(world, "Rock10");
+		EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10", "Дерево", "Rock2" }));
+	}
+	{
+		// While the keyboard is in a field elsewhere.
+		TileWorld_T world;
+		world.Open();
+		world.Click("Rock2");
+		world.Click("value");
+		std::swap(world.Tiles[0], world.Tiles[3]);
+		world.Wait();
+		extend(world, "Rock10");
+		EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10", "Дерево", "Rock2" }));
+	}
+	{
+		// It is not in the list any more: a range has no beginning until another one is chosen.
+		TileWorld_T world;
+		world.Open();
+		world.Click("Rock2");
+		world.Click("value");
+		world.Tiles.erase(world.Tiles.begin());
+		world.Wait();
+		extend(world, "Цегла");
+		EXPECT_EQ(world.SelectedNames(), (Names_T { "Цегла" })) << "nobody chose one of the others";
+		world.Wait();
+		// By the keyboard too, whose item is gone with it.
+		world.Click("Rock10");
+		world.Tiles.erase(world.Tiles.begin());
+		world.Run(3u);
+		world.Press(ImGuiKey_RightArrow, ImGuiMod_Shift);
+		world.Press(ImGuiKey_RightArrow, ImGuiMod_Shift);
+		EXPECT_FALSE(world.SelectedNames().empty());
+	}
+}
+
 TEST(AssetTileWidgetTest, EveryTileHasTheSameSizeWhateverItSays)
 {
 	FRT_TEST_MEMORY_POOL();
