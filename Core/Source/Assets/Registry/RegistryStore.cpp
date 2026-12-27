@@ -3200,8 +3200,9 @@ private:
 	 * record has is an asset's that was consolidated into another or that is gone, and the walk goes on: to the record whose meta
 	 * lists the GUID; else by the last of its lines that leads to something, else the last that leads to a record at all
 	 * (ChooseLedgerLine); else, and also in place of such a line that leads to nothing there, an entry's id goes with its asset
-	 * (FollowWithAsset). At most kMaxAliasSteps from one id to the next, and a circle leads nowhere. That an entry's asset as a whole is asked is no step. It reads the ledger and the live redirects, never
-	 * what the index says of a ledger's line, so the order in which the groups are bound changes nothing.
+	 * (FollowWithAsset). At most kMaxAliasSteps from one id to the next, and a circle leads nowhere. That an entry's asset as a
+	 * whole is asked is no step. It reads the ledger and the live redirects, never what the index says of a ledger's line, so the
+	 * order in which the groups are bound changes nothing.
 	 */
 	[[nodiscard]] FollowedId_D FollowId (const SAssetId& Id, AliasWalk_D& Walk) const
 	{
@@ -7200,8 +7201,9 @@ private:
 
 	/**
 	 * REF001 (§4.4, warning): a declared reference that leads to nothing, with where it last was - its tombstone's place, and the
-	 * path it carries as a hint, which may be from before a move - and the likeliest of what it may have meant (FindReferenceCandidates, dev builds; a primary name gives
-	 * nothing to look for, but may be that of several assets). A companion has no record and is no such thing: it is there (ETargetState::Companion).
+	 * path it carries as a hint, which may be from before a move - and the likeliest of what it may have meant
+	 * (FindReferenceCandidates, dev builds; a primary name gives nothing to look for, but may be that of several assets). A
+	 * companion has no record and is no such thing: it is there (ETargetState::Companion).
 	 */
 	void AppendMissingReference (
 		uint32 Row,
@@ -7381,9 +7383,8 @@ private:
 	/**
 	 * The references with a REF001 that may say something else after this commit compute their Registry problems again. In every
 	 * build one by an id whose tombstone came, went or names another place; in dev builds, which name a candidate, also one whose
-	 * candidates may be others: an asset
-	 * came, went, moved, took another type or other sub-assets, or gives up or takes a former path, a file has other bytes, or a
-	 * tombstone came or went. Found by the file names and the bytes those have; nothing is asked while no reference is missing.
+	 * candidates may be others: an asset came, went, moved, took another type or other sub-assets, or gives up or takes a former
+	 * path, a file has other bytes, or a tombstone came or went. Found by the file names and the bytes those have.
 	 * All of them once a module was loaded or unloaded, for a type may derive from another one now (AreMissingReferencesOfOldTypes),
 	 * and the names that waited for one, these also when no record's type is missing any more.
 	 */
@@ -9587,7 +9588,8 @@ private:
 	std::unordered_set<uint64> LostReferences;   // (source row << 32) | FromSub of references whose target went or moved
 	std::unordered_set<uint32> NewTargets;
 	std::unordered_set<uint32> PresenceChanged;
-	// The records of which a sub-entry came or went, or whose labels began or ceased to be pending (true): TouchReferrersOfChangedEntries.
+	// The records of which a sub-entry came or went, or whose labels began or ceased to be pending (true):
+	// TouchReferrersOfChangedEntries.
 	std::unordered_map<uint32, bool> EntriesChanged;
 	// The text forms' reference tags (WriteReferenceTags): the records to write them for, and each source type's key
 	// by its field path without a row head (-1: none).
