@@ -1,6 +1,7 @@
 // How assets are drawn, selected and dragged (UI/Assets/AssetTileWidget.h), without a device. Invariants:
 // - a pane that opens selects nothing, and neither does a press: its release does, and from the next frame on: what is being typed elsewhere arrives first;
 // - a drag of an asset that is not selected takes it alone and changes no selection, one of a selected asset takes them all;
+// - what is selected and not shown in the pane goes along with no drag;
 // - a place that refuses gets nothing;
 // - a range by Shift begins at the asset that was clicked, never at another one that stands in its place now;
 // - every tile of a grid is as large as the others, and a text that is too long loses its middle.
@@ -64,7 +65,15 @@ struct TileWorld_T : test::WidgetTestWorld_T
 			look.bSelected = Scope.BeginItem(i);
 			(void)ui::DrawAssetTile(Tiles[i], look);
 			Note(Tiles[i].Name);
-			ui::DragAsset(Tiles[i].Entry, Tiles[i].Name, &Selection);
+			ui::AssetDrag_D drag;
+			if (bHidesRock10)
+			{
+				drag.KeepShown = [this] (std::vector<SelectionEntry_D>& Entries)
+				{
+					std::erase(Entries, Tiles[1].Entry);
+				};
+			}
+			ui::DragAsset(Tiles[i].Entry, Tiles[i].Name, &Selection, drag);
 			Scope.EndItem();
 		}
 		Scope.End();
@@ -103,6 +112,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 	ui::AssetDropOffer_D Offer { "Take them", {} };
 	Names_T Dropped;
 	bool bOwnWindow = true;
+	bool bHidesRock10 = false;   // the pane counts it as not shown
 };
 }
 
@@ -226,6 +236,21 @@ TEST(AssetTileWidgetTest, ADragTakesWhatIsSelectedOrTheOneAssetUnderIt)
 	world.Hold(false);
 	world.Run(2u);
 	EXPECT_EQ(world.Dropped, Names_T {});
+}
+
+TEST(AssetTileWidgetTest, ADragLeavesOutWhatThePaneDoesNotShow)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Open();
+	world.Selection.Select({ world.Tiles[0].Entry, world.Tiles[1].Entry, world.Tiles[2].Entry });
+	world.Run(2u);
+	world.bHidesRock10 = true;
+	world.Drag("Rock2", "target");
+	world.Hold(false);
+	world.Run(2u);
+	EXPECT_EQ(world.Dropped, (Names_T { "Rock2", "Дерево" }));
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2", "Rock10", "Дерево" })) << "it stays selected";
 }
 
 TEST(AssetTileWidgetTest, ARangeBeginsAtTheAssetThatWasClickedAndNotAtItsPlace)

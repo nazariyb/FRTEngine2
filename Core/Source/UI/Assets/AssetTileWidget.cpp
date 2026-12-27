@@ -720,7 +720,11 @@ void AssetSelectionScope_T::End ()
 
 // ---------------- Dragging ----------------
 
-void DragAsset (const assets::SelectionEntry_D& Entry, FStringView Name, const assets::AssetSelection_T* Selection)
+void DragAsset (
+	const assets::SelectionEntry_D& Entry,
+	FStringView Name,
+	const assets::AssetSelection_T* Selection,
+	const AssetDrag_D& Drag)
 {
 	if (!ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip))
 	{
@@ -728,9 +732,15 @@ void DragAsset (const assets::SelectionEntry_D& Entry, FStringView Name, const a
 	}
 	if (!IsDraggingAssets())
 	{
-		gDragged = Selection != nullptr && Selection->IsSelected(Entry)
-			? Selection->GetEntries()
-			: std::vector<assets::SelectionEntry_D> { Entry };
+		gDragged = { Entry };
+		if (Selection != nullptr && Selection->IsSelected(Entry))
+		{
+			gDragged = Selection->GetEntries();
+			if (Drag.KeepShown)
+			{
+				Drag.KeepShown(gDragged);
+			}
+		}
 		gDraggedName = FString(Name);
 		gOfferFrame = -1;
 	}

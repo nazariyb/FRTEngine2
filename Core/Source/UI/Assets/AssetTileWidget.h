@@ -142,14 +142,25 @@ private:
 // ImGui's name for the payload. Its data is nothing to read: GetDraggedAssets has the entries.
 inline constexpr const char* kAssetPayload = "FRT_ASSETS";
 
+
+// What a drag has beside its asset; nothing of it is needed.
+struct AssetDrag_D
+{
+	// Takes out of the selected entries those that the pane does not show now, behind a search (CDataView::FindShown), once at
+	// the start of a drag: no command touches what the user does not see. Null: the pane shows them all.
+	std::function<void(std::vector<assets::SelectionEntry_D>& Entries)> KeepShown;
+};
+
+
 /**
- * After an item that stands for Entry: once it is dragged, all selected entries go with it when it is one of them, and it
- * alone when it is not, which changes no selection. Name: what the drag shows.
+ * After an item that stands for Entry: once it is dragged, all selected entries that are shown go with it when it is one of
+ * them, and it alone when it is not, which changes no selection. Name: what the drag shows.
  */
 FRT_CORE_API void DragAsset (
 	const assets::SelectionEntry_D& Entry,
 	FStringView Name,
-	const assets::AssetSelection_T* Selection);
+	const assets::AssetSelection_T* Selection,
+	const AssetDrag_D& Drag = {});
 // What is dragged now, or was dropped in this frame; null: no assets.
 [[nodiscard]] FRT_CORE_API const std::vector<assets::SelectionEntry_D>* GetDraggedAssets () noexcept;
 
