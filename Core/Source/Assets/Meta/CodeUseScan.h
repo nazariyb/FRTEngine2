@@ -88,8 +88,8 @@ struct CodeFile_D
 struct CodeScan_D
 {
 	std::map<FString, CodeFile_D> Files;   // by CodeUse_D::File
-	// Files and folders that could not be read, or kept changing while they were: a file that Before had is in Files too,
-	// as it was then.
+	// Files and folders that could not be read, or kept changing while they were, and files in UTF-16 with the macro's name in
+	// them, which the scan reads no use from. A file that Before had is in Files too, as it was then.
 	std::vector<FString> Unread;
 };
 

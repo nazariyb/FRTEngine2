@@ -775,7 +775,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 	const CodeScan_D code = ScanCodeFiles(GetCodeFolders(*Desc.Registry));
 	for (const FString& file : code.Unread)
 	{
-		SDiagnostic problem = MakeProblem(0u, {}, "cannot be read, so nobody knows what its FRT_ASSET name");
+		SDiagnostic problem = MakeProblem(
+			0u, {},
+			"cannot be read, so nobody knows what its FRT_ASSET name (is it open in another program, or in UTF-16?)");
 		problem.File = file;
 		problems.Add(std::move(problem));
 	}

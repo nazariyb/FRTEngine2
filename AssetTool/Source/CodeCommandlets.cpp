@@ -132,7 +132,8 @@ void AddUnreadCode (const CCommandletContext& Context, const assets::CodeScan_D&
 		problem.Severity = ESeverity::Warning;
 		problem.Subject = Context.GetMountName();
 		problem.File = DescribeFile(Context, file);
-		problem.Message = "cannot be read, so what its FRT_ASSET name was not checked";
+		problem.Message =
+			"cannot be read, so what its FRT_ASSET name was not checked (is it open in another program, or in UTF-16?)";
 	}
 }
 

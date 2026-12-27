@@ -329,6 +329,36 @@ TEST(CodeUseScan, AFileThatIsDeletedWhileItsFolderIsReadIsNoneThatCannotBeRead)
 	EXPECT_TRUE(ScanCodeFiles(folders).Files.empty());
 }
 
+// Compilers read UTF-16 behind a byte order mark. The scan does not, so it says so of a file that names the macro.
+TEST(CodeUseScan, AFileInUtf16IsNamedWhenItHasTheMacroInIt)
+{
+	const test::rules::CRulesTree tree("Файли в UTF-16");
+	const std::filesystem::path source = tree.Tree.ProjectDir() / "Source";
+	const auto write = [&source] (FStringView Name, FStringView Text, bool bBigEndian)
+	{
+		std::vector<uint8> bytes =
+			bBigEndian ? std::vector<uint8> { 0xFEu, 0xFFu } : std::vector<uint8> { 0xFFu, 0xFEu };
+		for (const char ch : Text)
+		{
+			const uint8 low = static_cast<uint8>(ch);
+			bytes.push_back(bBigEndian ? uint8 { 0u } : low);
+			bytes.push_back(bBigEndian ? low : uint8 { 0u });
+		}
+		ASSERT_TRUE(platform::WriteFileBytes(source / Name.ToPath(), bytes));
+	};
+	write("Little.cpp", "auto a = FRT_ASSET(\"/Project/No.png\");\n", false);
+	write("Big.cpp", "auto a = FRT_ASSET(\"/Project/No.png\");\n", true);
+	write("resource.h", "#define IDI_ICON 101\n", false);
+	const std::filesystem::path folders[] = { source };
+	const CodeScan_D scan = ScanCodeFiles(folders);
+	const auto nameOf = [&source] (FStringView Name)
+	{
+		return FString::FromPath(platform::NormalizePath(source / Name.ToPath()), EPathStyle::Generic);
+	};
+	EXPECT_EQ(scan.Unread, (std::vector<FString> { nameOf("Big.cpp"), nameOf("Little.cpp") }));
+	EXPECT_EQ(scan.Files.size(), 1u) << "what names nothing is no trouble in any encoding";
+}
+
 // By hand (grep FRT_ASSET): the engine's four constants of its fonts, and those of the two templates' games. The macro's own
 // header, comments, strings and the smoke test of the editor (no scanned folder) name it too.
 TEST(CodeUseScan, TheEnginesAndTheTemplatesSourcesHaveTheUsesThatTheyHaveByHand)

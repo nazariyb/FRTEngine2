@@ -407,6 +407,24 @@ struct CodeArguments_D
 }
 
 
+// Whether Text is UTF-16, which compilers read behind its byte order mark, and has the macro's name in it.
+[[nodiscard]] bool NamesMacroInUtf16 (FStringView Text)
+{
+	const bool bLittle = Text.StartsWith("\xFF\xFE");
+	if (!bLittle && !Text.StartsWith("\xFE\xFF"))
+	{
+		return false;
+	}
+	FString name;
+	for (const char ch : kMacroName.View())
+	{
+		name += bLittle ? ch : '\0';
+		name += bLittle ? '\0' : ch;
+	}
+	return Text.Contains(name);
+}
+
+
 constexpr FStringLiteral kCodeExtensions[] = {
 	".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".c", ".cc", ".cpp", ".cxx", ".cppm", ".ixx"
 };
@@ -495,6 +513,10 @@ private:
 			});
 			if (result == platform::EStableRead::Stable)
 			{
+				if (NamesMacroInUtf16(text))
+				{
+					break;
+				}
 				CodeFile_D file { Stat.Size, Stat.LastWriteTime, hash::HashContent(text.View().AsBytes()), {} };
 				file.Uses = ScanCodeUses(text);
 				for (CodeUse_D& use : file.Uses)
