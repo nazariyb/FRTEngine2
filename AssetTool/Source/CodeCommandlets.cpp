@@ -46,8 +46,9 @@ using unicode::ToDisplayText;
 
 /**
  * --fix: the GUID and the path of today into each use that a path alone or a former name leads to its asset, and into no
- * other: one without a problem stays as it is written, an empty hint included. One that names a sub-asset or a row by its
- * path stays too: the macro has no such form with a GUID. How many could not be written.
+ * other: one without a problem stays as it is written, an empty hint included. One that names nothing, or an asset that no
+ * GUID can name (yet), is listed as left, and keeps no other of its file from being written. How many of those that name a
+ * whole asset could not be written.
  */
 uint32 FixCode (
 	const CCommandletContext& Context,
@@ -59,13 +60,31 @@ uint32 FixCode (
 {
 	const assets::CRegistryView& view = Run.View();
 	std::vector<assets::CodePin_D> pins;
+	uint32 refused = 0u;
 	for (const assets::CodeUse_D& use : Uses)
 	{
-		if (use.Resolved.IsValid() && use.Resolved.IsMainAsset()
-			&& assets::CheckCodeUse(view, *Run.Mounts, use).has_value())
+		const std::optional<SDiagnostic> problem = assets::CheckCodeUse(view, *Run.Mounts, use);
+		if (!problem.has_value())
+		{
+			continue;
+		}
+		const bool bDead = problem->Code == assets::kRef008;
+		const FString why = bDead
+			? FString("it names nothing, and what it shall name only a person can say")
+			: assets::ExplainNoPin(view, use.Resolved);
+		if (why.IsEmpty())
 		{
 			pins.push_back(assets::CodePin_D { use, Scan.Files.at(use.File).Hash, use.Resolved });
+			continue;
 		}
+		refused += !bDead && use.Resolved.IsMainAsset() ? 1u : 0u;
+		Context.Print(FString::Format("  left {}: {}", DescribePlace(Context, use), why));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "left")
+			.AddString("file", DescribeFile(Context, use.File))
+			.AddUInt("line", use.Line)
+			.AddUInt("column", use.Column)
+			.AddString("why", why));
 	}
 	const assets::CodePinResult_D result = assets::PinCodeUses(view, pins, bDryRun);
 	for (const assets::CodeUse_D& use : result.Pinned)
@@ -94,7 +113,7 @@ uint32 FixCode (
 		Context.Print(result.Notice);
 	}
 	OutFixed = static_cast<uint32>(result.Pinned.size());
-	return static_cast<uint32>(result.Refused.size());
+	return refused + static_cast<uint32>(result.Refused.size());
 }
 }
 

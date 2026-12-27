@@ -53,6 +53,12 @@ using unicode::ToDisplayText;
 	return files;
 }
 
+// What a command in a message ends with when it has to act on the engine.
+[[nodiscard]] FStringView GetEngineOption (bool bEngine)
+{
+	return bEngine ? FStringView(" --engine") : FStringView();
+}
+
 // The mount in whose repository File is: of several in one, the first (the project's own before its plugins').
 [[nodiscard]] const SMount* FindMountOfRepository (const CMountTable& Mounts, const std::filesystem::path& File)
 {
@@ -108,12 +114,13 @@ struct PlannedPin_D
 };
 
 
-// Why Asset can be the target of no pin; empty when it can, and Out then has what the macro says.
+// ExplainNoPin; when it is empty, Out has what the macro says.
 [[nodiscard]] FString PlanPin (const CRegistryView& View, const SAssetId& Asset, PlannedPin_D& Out)
 {
 	if (!Asset.IsMainAsset())
 	{
-		return "FRT_ASSET names a whole asset by its GUID, never a sub-asset or a row";
+		return "FRT_ASSET names a whole asset by its GUID, never a sub-asset or a row: name the whole asset here, or this "
+			"part of it in a document";
 	}
 	std::optional<SAssetData> data = Asset.IsValid() ? GetData(View, View.Find(Asset)) : std::nullopt;
 	if (!data.has_value())
@@ -122,7 +129,9 @@ struct PlannedPin_D
 	}
 	if (data->Id.Guid == MakeProvisionalGuid(data->MountPath))
 	{
-		return FString::Format("'{}' has no .meta yet, so it has no GUID to write", ToDisplayText(data->MountPath));
+		return FString::Format(
+			"'{}' has no .meta yet, so it has no GUID to write: `FRT.bat assets fix{}` makes one",
+			ToDisplayText(data->MountPath), GetEngineOption(data->MountPath.StartsWith("/Engine/")));
 	}
 	// A constant leads to one of them, and which one changes with their names.
 	if (const std::vector<FString> files = FindFilesWith(View, data->Id.Guid); files.size() > 1u)
@@ -271,6 +280,12 @@ std::optional<SAssetData> FindCodeTarget (
 		}
 	}
 	return target;
+}
+
+FString ExplainNoPin (const CRegistryView& View, const SAssetId& Asset)
+{
+	PlannedPin_D pin;
+	return PlanPin(View, Asset, pin);
 }
 
 std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryView& View)

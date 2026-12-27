@@ -190,6 +190,29 @@ TEST_F(CodeCommandletsTest_T, TheFixLeavesAUseThatHasNoProblem)
 	EXPECT_EQ(ReadSource(), source);
 }
 
+TEST_F(CodeCommandletsTest_T, AUseThatCannotGetAGuidIsNamedAndTheOthersOfItsFileAreFixed)
+{
+	Tree->WriteProjectContent("Дані/Новий.bin", "an asset without a .meta");
+	constexpr FStringLiteral line = "auto a = FRT_ASSET(\"/Project/Дані/Новий.bin\");\n";
+	constexpr FStringLiteral dead = "auto d = FRT_ASSET(\"/Project/Нема.bin\");\n";
+	test::rules::WriteFile(SourceFile(), FString(line) + "auto b = FRT_ASSET(\"/Project/Дані/Пісок.bin\");\n" + dead);
+	const test::SProcessResult fix = Run({ "scan-code", "--fix" });
+	EXPECT_EQ(
+		ReadSource(),
+		FString(line) + FString::Format("auto b = FRT_ASSET(\"{}\", \"/Project/Дані/Пісок.bin\");\n", kSand) + dead)
+		<< fix.Output.CStr();
+	EXPECT_EQ(fix.ExitCode, 1);
+	EXPECT_EQ(CountLines(fix.Output, "  left Source/Гра.cpp:1:10: '/Project/Дані/Новий.bin' has no .meta yet"), 1u)
+		<< fix.Output.CStr();
+	EXPECT_EQ(CountLines(fix.Output, "  left Source/Гра.cpp:3:10: it names nothing"), 1u) << fix.Output.CStr();
+	const test::SProcessResult json = Run({ "scan-code", "--fix", "--dry-run", "--json" });
+	EXPECT_EQ(
+		CountLines(json.Output, "{\"kind\":\"left\",\"file\":\"Source/Гра.cpp\",\"line\":1,\"column\":10,\"why\":\""),
+		1u)
+		<< json.Output.CStr();
+	EXPECT_EQ(CountLines(json.Output, "\"fixed\":0,\"refused\":1,"), 1u) << json.Output.CStr();
+}
+
 TEST_F(CodeCommandletsTest_T, AProjectWithoutSourceCodeHasNoUses)
 {
 	const test::SProcessResult none = Run({ "scan-code", "--ci" });

@@ -56,6 +56,9 @@ struct SFileChange;
 	bool* bOutRedirected = nullptr,
 	SDiagnostic* OutError = nullptr);
 
+// Why no use can be made to name Asset by a GUID; empty: one can.
+[[nodiscard]] FRT_CORE_API FString ExplainNoPin (const CRegistryView& View, const SAssetId& Asset);
+
 // The uses of Scan by file and place, each with the asset that it leads to (FindCodeTarget).
 [[nodiscard]] FRT_CORE_API std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryView& View);
 
