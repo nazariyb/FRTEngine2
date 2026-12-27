@@ -1141,6 +1141,46 @@ TEST(AssetWriterTest, AFileHeldOpenElsewhereRefusesTheOpBeforeItsFirstWrite)
 	EXPECT_EQ(tree.Writer->Run(ops[0]).Error, EVcsError::None);
 }
 
+// A write may be told as failed and its bytes be there all the same: a rename that could not be flushed, or, as here, a program
+// that held the file and saved the same. Then the disk has changed: the op is not given up but stays in the journal, and
+// what a replay finds there is done.
+TEST(AssetWriterTest, AWriteThatFailedButIsThereLeavesTheOpUnfinished)
+{
+	CWriterTree tree("Є, хоч і не вийшло");
+	tree.Write("/Project/a.txt", "old");
+	HANDLE holder = INVALID_HANDLE_VALUE;
+	std::thread writes;
+	tree.Vcs.SetDuringNextCheckOut([&]
+	{
+		// Shares reading and writing, not deleting: a rename over the file waits for it, and gives up.
+		holder = CreateFileW(
+			tree.Abs("/Project/a.txt").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		writes = std::thread([&holder]
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			DWORD written = 0u;
+			(void)WriteFile(holder, "new", 3u, &written, nullptr);
+		});
+	});
+	SAssetWriteReport report;
+	const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
+	ASSERT_TRUE(writes.joinable());
+	writes.join();
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	CloseHandle(holder);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_EQ(tree.Read("/Project/a.txt"), "new");
+	EXPECT_TRUE(report.bChangedDisk);
+	EXPECT_TRUE(report.bLeftUnfinished);
+	EXPECT_EQ(report.Results, std::vector<AssetStepResult_E> { AssetStepResult_E::Ran });
+	EXPECT_TRUE(tree.JournalExists());
+
+	SAssetWriteReport rolled;
+	ASSERT_TRUE(tree.MakeWriter()->RollForward(rolled));
+	EXPECT_EQ(rolled.Results, std::vector<AssetStepResult_E> { AssetStepResult_E::AlreadySo });
+}
+
 // A file that nobody could delete again is never made, and the refusal has both numbers. A meta joins the file that is there.
 TEST(AssetWriterTest, APathLongerThanTheTrashTakesRefusesTheOpBeforeItsFirstWrite)
 {

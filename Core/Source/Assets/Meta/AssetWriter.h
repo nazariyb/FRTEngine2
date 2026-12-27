@@ -243,6 +243,12 @@ private:
 		bool bReplay,
 		SAssetWriteReport& Report);
 	[[nodiscard]] static bool IsMoveDone (SPlan& Plan, size_t Index);
+	static void SetRanIfThere (
+		SPlan& Plan,
+		size_t Index,
+		bool bWritten,
+		const std::filesystem::path& Target,
+		SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);

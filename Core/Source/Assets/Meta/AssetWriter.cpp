@@ -1311,6 +1311,24 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 	return refusal;
 }
 
+// Counts the step Index as run, whose write to Target went through (bWritten) or did not and has its bytes there all the same:
+// a file may have taken its place and not be flushed, and somebody may have saved the same bytes. The disk has changed then,
+// so the op stays in the journal and is not given up.
+void CAssetWriter::SetRanIfThere (
+	SPlan& Plan,
+	size_t Index,
+	bool bWritten,
+	const std::filesystem::path& Target,
+	SAssetWriteReport& Report)
+{
+	if (bWritten || Plan.Hashes.Compare(Target, Plan.Entry.Op.Steps[Index].Hash) == FileContent_E::Same)
+	{
+		Report.Results[Plan.Steps[Index].Origin] = AssetStepResult_E::Ran;
+		Report.bChangedDisk = true;
+		++Report.StepsRun;
+	}
+}
+
 // The precondition is checked right before the write, on the first run and on a replay; a create cannot replace a file that
 // lands in between; no write makes a folder.
 SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report)
@@ -1356,14 +1374,10 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteRep
 		Skip(Report, planned.Origin, Plan.Entry.Op.Verb, step.Path, reason);
 		return {};
 	}
-	if (!bWritten)
-	{
-		return Failure(FString::Format("cannot write '{}': {}", ToDisplayText(step.Path), ToDisplayText(error)));
-	}
-	Report.Results[planned.Origin] = AssetStepResult_E::Ran;
-	Report.bChangedDisk = true;
-	++Report.StepsRun;
-	return {};
+	SetRanIfThere(Plan, Index, bWritten, planned.From, Report);
+	return bWritten
+		? SVcsResult()
+		: Failure(FString::Format("cannot write '{}': {}", ToDisplayText(step.Path), ToDisplayText(error)));
 }
 
 /**
@@ -1432,11 +1446,7 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 		switch (
 			platform::CopyFileNew(planned.From, planned.To, temp, step.Hash, bReplace ? &replaced : nullptr, &error))
 		{
-			case platform::CopyFileResult_E::Copied:
-				Report.Results[planned.Origin] = AssetStepResult_E::Ran;
-				Report.bChangedDisk = true;
-				++Report.StepsRun;
-				return {};
+			case platform::CopyFileResult_E::Copied: SetRanIfThere(Plan, Index, true, planned.To, Report); return {};
 			case platform::CopyFileResult_E::SourceChanged:
 				reason =
 					FString::Format("{}, which was to be copied, is gone or was saved since", DescribeSource(step));
@@ -1445,6 +1455,7 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 				reason = "another file arrived there while it was copied";
 				break;
 			case platform::CopyFileResult_E::Failed:
+				SetRanIfThere(Plan, Index, false, planned.To, Report);
 				return Failure(FString::Format(
 					"cannot copy {} to '{}': {}", DescribeSource(step), ToDisplayText(step.ToPath),
 					ToDisplayText(error)));
