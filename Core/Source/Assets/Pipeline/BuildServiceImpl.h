@@ -916,6 +916,7 @@ struct CBuildService::SImpl
 		uint64 BuilderRevision = 0u;
 		uint64 ToolGeneration = 0u;
 		std::vector<std::pair<FString, uint64>> Inputs;   // by scheduler key (GetRecordRevision)
+		bool bLabelsNotFound = false;                     // SPlanResult's
 	};
 
 
@@ -1058,8 +1059,16 @@ struct CBuildService::SImpl
 		// With Failure: its importer is unavailable or names no build for it, or its builder needs an RHI the service's
 		// target has none of (never built for this target).
 		bool bNoBuild = false;
+		bool bLabelsNotFound = false;   // with Failure: only an escalated plan finds it (AreLabelsNotFound)
 	};
 
+
+	// The part of IsLabelExportCurrent with no I/O: Export was made from the record's file and its settings as they are.
+	[[nodiscard]] static bool IsLabelExportOfFile (
+		const CRegistryView& View,
+		SRecordId Owner,
+		const SAssetData& OwnerData,
+		const SLabelExport& Export);
 
 	/**
 	 * Whether Export (LabelExports' entry of the asset record Owner) is still the export of the file as it is: made for the

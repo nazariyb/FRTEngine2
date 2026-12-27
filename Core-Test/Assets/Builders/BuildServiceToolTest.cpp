@@ -2493,6 +2493,36 @@ TEST_F(BuildServiceToolTest, ARebuildAndTheProblemsSayWhyAModelCannotBeExported)
 	expectOne(rebuild(service).Problems, Imp010, "");
 }
 
+// Decision 27: a model whose labels stay unknown after its export fails for good, and the list says so until its file changes.
+// Fails when: the list asks for the plan as the scheduler does not, which only finds that the labels are pending.
+TEST_F(BuildServiceToolTest, AModelWhoseExportNamedNoLabelsIsAProblemUntilItsFileChanges)
+{
+	GLabelsPending.store(true);
+	StartRegistry();
+	CBuildService& service = MakeService();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const auto expectListed = [&service]
+	{
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+		ASSERT_NE(problems, nullptr);
+		ASSERT_EQ(problems->size(), 1u);
+		EXPECT_EQ(problems->front().Code, Build001);
+		EXPECT_EQ(problems->front().Subject, FString(ModelPath));
+		EXPECT_EQ(
+			problems->front().Message,
+			FString("its export succeeded but its labels were not found by its re-analysis"));
+	};
+	expectListed();
+	TouchAnotherFile();
+	expectListed();
+	EXPECT_EQ(Tool.GetRuns(), 1u);
+
+	WriteContent(ModelRelative, FString::Format("{}again\n", ModelSource).View());
+	Rescan({ ModelPath });
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+	EXPECT_EQ(Tool.GetRuns(), 1u) << "the list exports nothing";
+}
+
 // Decision 27: a model that was analyzed without its tool has no build, so what reads it fails, until the model's record
 // changes. That the record has no build is the registry's problem and not listed here.
 // Fails when: the reader's problem ends with any registry commit, or outlives the model's next analysis.

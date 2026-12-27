@@ -453,6 +453,7 @@ CBuildService::SImpl::SPlanResult CBuildService::SImpl::MakePlan (
 		// or a Retry exports it again.
 		result.Failure = FString::Format(
 			"{}: its export succeeded but its labels were not found by its re-analysis", data.MountPath);
+		result.bLabelsNotFound = true;
 		return result;
 	}
 	if (!bPlanned)

@@ -599,7 +599,14 @@ std::map<FString, CBuildService::SImpl::ProblemSource_D> CBuildService::SImpl::F
 		source.Lines = loose.Lines;
 		source.Inputs = loose.Inputs;
 		const SPlanResult plan = translated ? MakeTranslatePlan(*id) : MakePlan(*id, EStepKind::Store);
-		if (loose.StepText.IsEmpty())
+		if (loose.bLabelsNotFound)
+		{
+			// Until another export is made, or its labels are found: a plan that asks nothing of the tool does not say it.
+			const auto exported = LabelExports.find(owner.Id64);
+			source.bStands = HasAnyFlags(owner.Flags, ERecordFlags::LabelsPending) && exported != LabelExports.end()
+				&& IsLabelExportOfFile(view, view.GetOwner(*record), owner, exported->second);
+		}
+		else if (loose.StepText.IsEmpty())
 		{
 			source.bStands = !plan.Run && !plan.bNotYet && !plan.bNoBuild && plan.Failure == loose.Lines.front();
 		}

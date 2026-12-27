@@ -3058,17 +3058,26 @@ void CBuildService::SImpl::WaitForLiveSteps ()
 	}
 }
 
+bool CBuildService::SImpl::IsLabelExportOfFile (
+	const CRegistryView& View,
+	SRecordId Owner,
+	const SAssetData& OwnerData,
+	const SLabelExport& Export)
+{
+	const std::optional<uint32> fileRow = View.FindFileExact(OwnerData.MountPath.View());
+	SFileData file;
+	return fileRow && View.GetFile(*fileRow, file) && file.Size == Export.Size && file.MTime == Export.LastWriteTime
+		&& HasAllIdentity(file.Identity, Export.Identity)
+		&& GetTables(View).Assets.AnalyzeStamp[Owner.Value] == Export.AnalyzeStamp;
+}
+
 bool CBuildService::SImpl::IsLabelExportCurrent (
 	const CRegistryView& View,
 	SRecordId Owner,
 	const SAssetData& OwnerData,
 	const SLabelExport& Export) const
 {
-	const std::optional<uint32> fileRow = View.FindFileExact(OwnerData.MountPath.View());
-	SFileData file;
-	if (!fileRow || !View.GetFile(*fileRow, file) || file.Size != Export.Size || file.MTime != Export.LastWriteTime
-		|| !HasAllIdentity(file.Identity, Export.Identity)
-		|| GetTables(View).Assets.AnalyzeStamp[Owner.Value] != Export.AnalyzeStamp)
+	if (!IsLabelExportOfFile(View, Owner, OwnerData, Export))
 	{
 		return false;
 	}
@@ -4905,7 +4914,9 @@ EEnsureResult CBuildService::SImpl::Ensure (SAssetId64 Id, EBuildPriority Priori
 	{
 		if (!plan.bNoBuild)
 		{
-			LooseFailures[MakeStoreKey(Id)] = LooseFailure_D { FString(), { plan.Failure }, {}, 0u, 0u, {} };
+			LooseFailures[MakeStoreKey(Id)] = LooseFailure_D {
+				FString(), { plan.Failure }, {}, 0u, 0u, {}, plan.bLabelsNotFound
+			};
 			++FailuresRevision;
 		}
 		state.Failure = plan.Failure;
