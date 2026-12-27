@@ -185,7 +185,9 @@ struct AssetOpOutcome_D
 	// The op as it ran last, and what its writer said. Empty where it was never made.
 	SAssetOp Op;
 	SAssetWriteReport Report;
-	std::vector<SDiagnostic> Problems;   // VCS003 beside Applied: the files are written, and not added to the VCS
+	// Beside Applied: files that are written and not added to the VCS (VCS003), and, where the op was finished after it had
+	// stopped, each file that it left as somebody had made it since.
+	std::vector<SDiagnostic> Problems;
 	/**
 	 * What takes back all that was written, in the order to run it. Not empty also where an op that is NotApplied or Refused
 	 * now had written a part of an earlier plan: a file that changed while an op ran is left as it is, and the op is planned

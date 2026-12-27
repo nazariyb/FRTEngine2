@@ -3018,6 +3018,108 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 	}
 }
 
+// What somebody changed while the op stood unfinished is left as it is when the op ends, and that is said to whoever waits for
+// it: which file, and why.
+TEST(AssetRepairs, AFileLeftAsItIsByAnOpThatEndsLaterIsNamed)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		CRepairTree tree("Залишене");
+		WritePair(tree, "a.png", GuidA);
+		WritePair(tree, "z.png", GuidB, 5u);
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		CAssetRepairs& repairs = rig.Repairs();
+		Told_T told;
+		repairs.GetWriter()->SetStopAfterStepForTest(2u);
+		(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+		{
+			SAssetOp op = MakePairMove(tree, "/Project/a.png", "/Project/b.png");
+			SAssetOpStep step = MakeFileStep(tree, EAssetOpStep::WriteFile, "/Project/z.png.meta");
+			step.Prior = EAssetOpPrior::Holds;
+			step.PriorHash = step.Hash;
+			const FString text = MetaText(GuidB, "Labels: [наша]\n");
+			step.Bytes.assign(text.AsBytes().begin(), text.AsBytes().end());
+			op.Steps.push_back(std::move(step));
+			return op;
+		}));
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(told.Outcomes.size(), 1u);
+		ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+		const FString theirs = MetaText(GuidB, "Labels: [їхня]\n");
+		tree.WriteMeta("z.png", theirs);
+		if (bRetry)
+		{
+			(void)repairs.SubmitRetry(ProjectMountId, told.Listen());
+		}
+		else
+		{
+			(void)repairs.SubmitOp(MakeRequest(
+				told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/b.png", "/Project/c.png"); }));
+		}
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(told.Outcomes.size(), 3u) << told.Describe().CStr();
+		EXPECT_EQ(tree.Read("z.png.meta"), theirs);
+		EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied);
+		for (const size_t index : { size_t(1u), size_t(2u) })
+		{
+			const std::vector<SDiagnostic>& problems = told.Outcomes[index].Problems;
+			if (index == 2u && !bRetry)
+			{
+				EXPECT_TRUE(problems.empty()) << "the op after it left nothing out: " << told.Describe().CStr();
+				continue;
+			}
+			ASSERT_EQ(problems.size(), 1u) << told.Describe().CStr();
+			EXPECT_EQ(problems[0].Severity, ESeverity::Warning);
+			EXPECT_EQ(problems[0].Subject, "/Project/z.png");
+			EXPECT_TRUE(problems[0].File.EndsWith("z.png.meta")) << problems[0].File.CStr();
+			EXPECT_TRUE(problems[0].Message.Contains("'/Project/z.png.meta'")) << problems[0].Message.CStr();
+			EXPECT_TRUE(problems[0].Message.Contains("it changed")) << problems[0].Message.CStr();
+		}
+	}
+}
+
+// A copy that is left out leaves nothing of itself, and where its meta cannot be taken away that is said too.
+TEST(AssetRepairs, AMetaThatStaysThoughItsCopyDidNotComeIsNamed)
+{
+	CRepairTree tree("Зайва мета");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const FString meta = MetaText(GuidB);
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		SAssetOpStep write;
+		write.Kind = EAssetOpStep::WriteFile;
+		write.Path = "/Project/b.png.meta";
+		write.Bytes.assign(meta.AsBytes().begin(), meta.AsBytes().end());
+		return MakeQueueOp(
+			"copy", { write, MakeFileStep(tree, EAssetOpStep::CopyFile, "/Project/a.png", "/Project/b.png") });
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	ASSERT_EQ(tree.Read("b.png.meta"), meta);
+	tree.WritePng("b.png", 7u);
+	rig.Vcs.Refuse("Delete", EVcsError::Failed, "the trash is full");
+	(void)repairs.SubmitRetry(ProjectMountId, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 3u);
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied);
+	const std::vector<SDiagnostic>& problems = told.Outcomes[1].Problems;
+	ASSERT_EQ(problems.size(), 2u) << told.Describe().CStr();
+	EXPECT_TRUE(problems[0].Message.Contains("'/Project/b.png' was left as it is")) << problems[0].Message.CStr();
+	EXPECT_TRUE(problems[1].Message.Contains("'/Project/b.png.meta'")) << problems[1].Message.CStr();
+	EXPECT_TRUE(problems[1].Message.Contains("the trash is full")) << problems[1].Message.CStr();
+	EXPECT_EQ(tree.Read("b.png.meta"), meta);
+}
+
 // The files are written and stay, so the op is done and can be undone; that nobody added them is a warning with the
 // provider's own words, for the op that ran and for the one that a retry finished.
 TEST(AssetRepairs, AnOpWhoseFilesTheVcsDidNotTakeIsAppliedAndSaysSo)

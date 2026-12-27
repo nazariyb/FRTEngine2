@@ -2850,6 +2850,36 @@ struct CAssetRepairs::SImpl
 		}
 	}
 
+	// MountPath as a diagnostic's File names it.
+	[[nodiscard]] FString GetSourceFile (FStringView MountPath) const
+	{
+		FStringView mountName;
+		FStringView relative;
+		const SMount* mount = SplitMountPath(MountPath, mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr;
+		return mount != nullptr ? mount->GetSourceFile(relative) : FString();
+	}
+
+	// What an op that wrote something left as somebody else had made it: each file with its reason, but not once more where a
+	// problem says it already.
+	void AddLeftFiles (AssetOpOutcome_D& Outcome) const
+	{
+		const SAssetWriteReport& report = Outcome.Report;
+		for (size_t index = 0u; index < report.Changed.size() && index < report.Whys.size(); ++index)
+		{
+			const FString& why = report.Whys[index];
+			if (std::any_of(
+				Outcome.Problems.begin(), Outcome.Problems.end(),
+				[&why] (const SDiagnostic& Problem) { return Problem.Message.Contains(why); }))
+			{
+				continue;
+			}
+			const FString& file = report.Changed[index];
+			SDiagnostic problem = MakeOpProblem(ESeverity::Warning, why, GetMetaSource(file).value_or(file.View()));
+			problem.File = GetSourceFile(file);
+			Outcome.Problems.push_back(std::move(problem));
+		}
+	}
+
 	// The files are right and stay, but the person has to add them: said once, and not where RunAssetOp said it.
 	void AddRefusedAdd (AssetOpOutcome_D& Outcome) const
 	{
@@ -2871,13 +2901,7 @@ struct CAssetRepairs::SImpl
 				Outcome.Report.AddRefusal),
 			source);
 		problem.Code = Vcs003;
-		FStringView mountName;
-		FStringView relative;
-		if (const SMount* mount =
-			SplitMountPath(files.front(), mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr)
-		{
-			problem.File = mount->GetSourceFile(relative);
-		}
+		problem.File = GetSourceFile(files.front());
 		Outcome.Problems.push_back(std::move(problem));
 	}
 
@@ -2886,6 +2910,10 @@ struct CAssetRepairs::SImpl
 		if (State != AssetOpState_E::Unfinished)
 		{
 			AddRefusedAdd(Op.Outcome);
+		}
+		if (State == AssetOpState_E::Applied || (State == AssetOpState_E::NotApplied && Op.Outcome.Report.bChangedDisk))
+		{
+			AddLeftFiles(Op.Outcome);
 		}
 		Op.Outcome.State = State;
 		if (Op.Request.OnDone)

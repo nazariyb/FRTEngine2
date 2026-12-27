@@ -365,6 +365,12 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 {
 	return { EVcsError::Failed, std::move(Message) };
 }
+
+// SAssetWriteReport::Whys, of a file that a step was to change.
+[[nodiscard]] FString DescribeLeft (const FString& Path, FStringView Reason)
+{
+	return FString::Format("'{}' was left as it is: {}", ToDisplayText(Path), Reason);
+}
 }
 
 
@@ -580,6 +586,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 	FStringSet written;           // write targets
 	FStringSet madeFolders;       // folded mount paths of the folders that a step makes, or that a Move brings a file into
 	std::vector<FString> stale;   // first run: what is no longer as it was planned
+	std::vector<FString> whys;    // for each of stale
 	FPathRoles roles;
 	for (const SAssetOpStep& step : Op.Steps)
 	{
@@ -594,10 +601,11 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 			"'{}' names no file in a mount of '{}'", ToDisplayText(Path),
 			ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
 	};
-	const auto addStale = [&Op, &stale] (const FString& Path, FStringView Reason)
+	const auto addStale = [&Op, &stale, &whys] (const FString& Path, FStringView Reason)
 	{
 		log::Info(log::Assets, "The operation '{}' does not run: '{}': {}.", Op.Verb, ToDisplayText(Path), Reason);
 		stale.push_back(Path);
+		whys.push_back(DescribeLeft(Path, Reason));
 	};
 	// Whether the folder that a new file goes into is there, or is by then.
 	const auto hasFolderFor = [&madeFolders] (FStringView MountPath, const std::filesystem::path& File)
@@ -846,6 +854,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		// Half an op is never run on the first try: the losers of one ReGuid set reference each other.
 		Report.bStale = true;
 		Report.Changed = std::move(stale);
+		Report.Whys = std::move(whys);
 		return Failure(FString::Format(
 			"'{}' changed since the operation '{}' was planned, so nothing was written: it is planned again from what "
 			"is there now",
@@ -1089,6 +1098,7 @@ void Skip (SAssetWriteReport& Report, uint32 Origin, FStringView Verb, const FSt
 	log::Warning(log::Assets, "The operation '{}' left '{}' as it is: {}.", Verb, ToDisplayText(Path), Reason);
 	Report.bStale = true;
 	Report.Changed.push_back(Path);
+	Report.Whys.push_back(DescribeLeft(Path, Reason));
 	Report.Results[Origin] = AssetStepResult_E::Skipped;
 	++Report.StepsSkipped;
 }
@@ -1444,11 +1454,14 @@ void CAssetWriter::TrashMetaOfSkippedCopy (SPlan& Plan, size_t Index, SAssetWrit
 	const SVcsResult result = planned.Provider->Delete({ &file, 1u });
 	if (result.Error != EVcsError::None)
 	{
-		log::Warning(
-			log::Assets, "'{}' belongs to a file that was not copied, and could not be deleted: {}",
-			ToDisplayText(metaPath), result.Message);
+		Report.Whys.push_back(FString::Format(
+			"'{}' was made for a file that was not copied, and could not be deleted: {}", ToDisplayText(metaPath),
+			result.Message));
+		log::Warning(log::Assets, "The operation '{}': {}", Plan.Entry.Op.Verb, Report.Whys.back());
 		return;
 	}
+	Report.Whys.push_back(FString::Format(
+		"'{}' was deleted again: the file that it was made for was not copied", ToDisplayText(metaPath)));
 	Report.Results[planned.Origin] = AssetStepResult_E::Skipped;
 }
 
@@ -1878,6 +1891,7 @@ void AddRolledForward (const SAssetOp& Op, const RolledOp_D& Rolled, SAssetWrite
 	InOutReport.bStale = InOutReport.bStale || replay.bStale;
 	InOutReport.StepsRun += replay.StepsRun;
 	InOutReport.Changed.insert(InOutReport.Changed.end(), replay.Changed.begin(), replay.Changed.end());
+	InOutReport.Whys.insert(InOutReport.Whys.end(), replay.Whys.begin(), replay.Whys.end());
 	InOutReport.AddRefusal = replay.AddRefusal;
 	InOutReport.NotAdded = replay.NotAdded;
 }
