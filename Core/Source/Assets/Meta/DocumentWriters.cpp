@@ -12,6 +12,7 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaVerbs.h"
+#include "Assets/Meta/ReferenceRewriter.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -41,9 +42,6 @@ using unicode::ToDisplayText;
 // At most this many bytes of rewrites in one resave op, beside MaxResaveSteps: the op's steps are held in memory and
 // journalled before the first write.
 constexpr uint64 MaxResaveOpBytes = 64ull * 1024u * 1024u;
-
-constexpr FStringLiteral AssetKey = "$asset";
-constexpr FStringLiteral PathKey = "path";
 
 [[nodiscard]] SDiagnostic MakeProblem (
 	const CMountTable* Mounts,
@@ -449,96 +447,6 @@ bool ParseDocumentBytes (
 }
 
 
-bool RemapDocumentGuids (CDataTreeEdit& Tree, std::span<const std::pair<SGuid, SGuid>> Map)
-{
-	if (Map.empty() || Tree.IsEmpty())
-	{
-		return false;
-	}
-	std::map<SGuid, SGuid> map;
-	for (const auto& [from, to] : Map)
-	{
-		map.emplace(from, to);
-	}
-	bool bChanged = false;
-	// Every live node: ids are never reused, and the walk edits scalars in place only.
-	std::vector<uint32> stack { Tree.GetRoot() };
-	while (!stack.empty())
-	{
-		const uint32 node = stack.back();
-		stack.pop_back();
-		const reflect::EDataNodeKind kind = Tree.GetKind(node);
-		if (kind != reflect::EDataNodeKind::Map && kind != reflect::EDataNodeKind::Sequence)
-		{
-			continue;
-		}
-		for (uint32 i = 0u, count = Tree.GetCount(node); i < count; ++i)
-		{
-			const uint32 value = Tree.GetValue(node, i);
-			if (kind == reflect::EDataNodeKind::Map && Tree.GetKey(node, i) == AssetKey.View()
-				&& Tree.GetKind(value) == reflect::EDataNodeKind::Scalar)
-			{
-				const std::optional<SGuid> guid = SGuid::Parse(Tree.GetText(value));
-				const auto found = guid.has_value() ? map.find(*guid) : map.end();
-				if (found != map.end())
-				{
-					(void)Tree.SetScalarText(value, found->second.ToString(), reflect::EScalarStyle::Plain);
-					bChanged = true;
-				}
-				continue;
-			}
-			stack.push_back(value);
-		}
-	}
-	return bChanged;
-}
-
-bool RefreshReferenceHints (CDataTreeEdit& Tree, const std::map<SGuid, FString>& NewPaths)
-{
-	if (NewPaths.empty() || Tree.IsEmpty())
-	{
-		return false;
-	}
-	bool bChanged = false;
-	std::vector<uint32> stack { Tree.GetRoot() };
-	while (!stack.empty())
-	{
-		const uint32 node = stack.back();
-		stack.pop_back();
-		const reflect::EDataNodeKind kind = Tree.GetKind(node);
-		if (kind != reflect::EDataNodeKind::Map && kind != reflect::EDataNodeKind::Sequence)
-		{
-			continue;
-		}
-		if (kind == reflect::EDataNodeKind::Map)
-		{
-			const uint32 asset = Tree.FindChild(node, AssetKey);
-			const uint32 hint = Tree.FindChild(node, PathKey);
-			if (asset != CDataTreeEdit::InvalidNode && hint != CDataTreeEdit::InvalidNode
-				&& Tree.GetKind(asset) == reflect::EDataNodeKind::Scalar
-				&& Tree.GetKind(hint) == reflect::EDataNodeKind::Scalar)
-			{
-				const std::optional<SGuid> guid = SGuid::Parse(Tree.GetText(asset));
-				const auto found = guid.has_value() ? NewPaths.find(*guid) : NewPaths.end();
-				if (found != NewPaths.end())
-				{
-					if (Tree.GetText(hint) != found->second.View())
-					{
-						(void)Tree.SetScalarText(hint, found->second, reflect::EScalarStyle::Plain);
-						bChanged = true;
-					}
-					continue;
-				}
-			}
-		}
-		for (uint32 i = 0u, count = Tree.GetCount(node); i < count; ++i)
-		{
-			stack.push_back(Tree.GetValue(node, i));
-		}
-	}
-	return bChanged;
-}
-
 std::vector<SAssetOpStep> PlanHintRefreshes (
 	const CMountTable& Mounts,
 	const CRegistryView& View,
@@ -570,6 +478,13 @@ std::vector<SAssetOpStep> PlanHintRefreshes (
 		referrers.begin(), referrers.end(),
 		[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 
+	std::vector<ReferenceChange_D> changes;
+	for (const auto& [guid, path] : NewPaths)
+	{
+		changes.push_back(ReferenceChange_D::OfAsset(guid, guid, path));
+	}
+	std::vector<FString> left;   // a hint that is no text, as whoever reads the document is told
+
 	std::vector<SAssetOpStep> steps;
 	for (const FString& referrer : referrers)
 	{
@@ -593,7 +508,7 @@ std::vector<SAssetOpStep> PlanHintRefreshes (
 			continue;
 		}
 		CDataTreeEdit edit(document.Tree);
-		if (!RefreshReferenceHints(edit, NewPaths))
+		if (!RewriteReferences(edit, changes, left))
 		{
 			continue;
 		}
@@ -650,8 +565,14 @@ bool PlanDocumentGuidRemap (
 				ToDisplayText(MountPath))));
 		return false;
 	}
+	std::vector<ReferenceChange_D> changes;
+	for (const auto& [from, to] : Map)
+	{
+		changes.push_back(ReferenceChange_D::OfAsset(from, to));
+	}
+	std::vector<FString> left;   // none: every new GUID is an asset's
 	CDataTreeEdit edit(document.Tree);
-	if (!RemapDocumentGuids(edit, Map))
+	if (!RewriteReferences(edit, changes, left))
 	{
 		return true;
 	}
