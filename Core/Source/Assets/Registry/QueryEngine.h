@@ -66,12 +66,14 @@
  *
  * System columns (§5.2), usable in predicates, OrderBy and ForEachColumnValue: $Type, $Name, $Path, $Folder,
  * $Labels, $Size, $ImportStatus, $Problems, $Referencers (distinct referencing files), $Dependencies (live edges
- * declared), $CookRule, $Chunk, $PrimaryName.
+ * declared), $CookRule, $Chunk, $PrimaryName, $Vcs (the version control status of the record's file and its meta,
+ * VcsSnapshot_D::FindAsset, by GetVcsStateName; from a snapshot given beside the view, and without one no record has a value).
  */
 namespace frt::assets
 {
 class CRegistryView;
 struct SQueryPlan;   // QueryEngine.cpp
+struct VcsSnapshot_D;
 
 enum class ESystemColumn : uint8
 {
@@ -88,9 +90,10 @@ enum class ESystemColumn : uint8
 	CookRule,
 	Chunk,
 	PrimaryName,
+	Vcs,
 };
 
-inline constexpr uint32 SystemColumnCount = 13u;
+inline constexpr uint32 SystemColumnCount = 14u;
 
 // "$Type", "$Name", ...
 [[nodiscard]] FRT_CORE_API FStringLiteral GetSystemColumnName (ESystemColumn Column) noexcept;
@@ -129,14 +132,36 @@ struct SQueryStats
 
 
 /**
+ * CRegistryView::Compile with the version control status that $Vcs and vcs: read (VcsStatusTable_T::GetSnapshot). The query
+ * keeps it: once the status has changed, one that UsesVcsStatus is compiled anew. Null, as in Compile, or a mount without a
+ * status: no file there has a value, which a note says.
+ */
+[[nodiscard]] FRT_CORE_API bool CompileQuery (
+	const CRegistryView& View,
+	const SAssetQuery& Query,
+	std::shared_ptr<const VcsSnapshot_D> Vcs,
+	SCompiledQuery& Out,
+	SDiagnostic* OutError = nullptr);
+// Whether a term or the order of the query reads $Vcs.
+[[nodiscard]] FRT_CORE_API bool UsesVcsStatus (const SCompiledQuery& Query) noexcept;
+
+
+/**
  * The values of one column of a record, as a result table shows them: a system column ("$Size"; $Type, $Name,
- * $Path, $Folder, $Labels, $PrimaryName, $ImportStatus and $CookRule as Name values, the counts as Int64) or a tag
- * key of the record's type (every value of a MultiValue key). Nothing for an invalid record or an unknown key.
+ * $Path, $Folder, $Labels, $PrimaryName, $ImportStatus, $CookRule and $Vcs as Name values, the counts as Int64) or a
+ * tag key of the record's type (every value of a MultiValue key). Nothing for an invalid record or an unknown key, and
+ * for $Vcs without its snapshot.
  */
 FRT_CORE_API void ForEachColumnValue (
 	const CRegistryView& View,
 	SRecordId Record,
 	FStringView Key,
+	TFunctionRef<void(const STagValue&)> Visit);
+FRT_CORE_API void ForEachColumnValue (
+	const CRegistryView& View,
+	SRecordId Record,
+	FStringView Key,
+	const VcsSnapshot_D* Vcs,
 	TFunctionRef<void(const STagValue&)> Visit);
 // One value as a result table shows it: numbers in decimal (doubles in shortest round-trip form), true/false, names
 // and strings as their text, references as 16 hex digits, "-" for none.
@@ -160,6 +185,11 @@ struct SColumnFormat
 // Every value of a record's column (ForEachColumnValue), formatted with its key's format (enum names, units) and joined
 // with ", "; empty when it has none.
 [[nodiscard]] FRT_CORE_API FString FormatColumnValues (const CRegistryView& View, SRecordId Record, FStringView Key);
+[[nodiscard]] FRT_CORE_API FString FormatColumnValues (
+	const CRegistryView& View,
+	SRecordId Record,
+	FStringView Key,
+	const VcsSnapshot_D* Vcs);
 /**
  * The tag keys a result table of these records shows (`assets query --rows`, the Data Browser's columns; §12.2): every
  * key of each record's type table that is not Hidden, in its type's column order, types in the order the records first
@@ -200,4 +230,5 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::ESystemColumn, Dependencies),
 	FRT_ENUM_ENTRY(frt::assets::ESystemColumn, CookRule),
 	FRT_ENUM_ENTRY(frt::assets::ESystemColumn, Chunk),
-	FRT_ENUM_ENTRY(frt::assets::ESystemColumn, PrimaryName));
+	FRT_ENUM_ENTRY(frt::assets::ESystemColumn, PrimaryName),
+	FRT_ENUM_ENTRY(frt::assets::ESystemColumn, Vcs));
