@@ -1645,7 +1645,8 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingNothingFailsWithBuild001AndBuildsOnc
 	EXPECT_EQ(failed->Status, EBuildStatus::Failed);
 	const std::vector<SDdcInput> absent = InputsOfKind(*failed, "Asset");
 	ASSERT_EQ(absent.size(), 1u);
-	EXPECT_EQ(absent[0].Name, FString::Format("{:016x}", IdOfGuid(LateGuid).Value));
+	EXPECT_EQ(absent[0].Name, FString::Format("{}/{:016x}", MakeGuid(LateGuid).ToString(), 0u))
+		<< "the whole id, not its 64-bit hash: the alias index is asked for it again";
 	EXPECT_FALSE(absent[0].Hash.IsValid());
 
 	ResetRuns();
