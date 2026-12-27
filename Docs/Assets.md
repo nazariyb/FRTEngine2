@@ -3375,7 +3375,8 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   lacks (`REF002`) does not wait: the table is there.
 - **What gets no `REF001`:** what an importer reads by path itself (`Build | Path`, a material's old texture path; the
   importer reports it), a companion such as a glTF's buffer, and text in a file without a schema that only looks like a
-  reference.
+  reference. A reference by a primary name waits while records are there whose type is not known, because the game's module is
+  not loaded or does not build, and no type that is known gives names of its kind: it is judged when the types are back.
 - **Where it was.** For a reference by id the message names the place that the asset's tombstone keeps, and beside it the
   path that the reference holds when that is another one: a move rewrites no reference. With no tombstone the path in the
   reference is all there is, and the message says that it comes from there.

@@ -353,7 +353,10 @@ struct CRegistryStore::SWriterState
 	// is has those references say it again (MarkMissingReferencesDirty). A target that leads somewhere again goes when it is met.
 	std::unordered_map<uint32, std::vector<uint64>> MissingTargets;
 	std::unordered_multimap<uint64, uint32> MissingByKey;
-	uint32 MissingTypeGeneration = 0u;   // the types that those messages were written by (CTypeRegistry::GetGeneration)
+	// The GRAPH targets by a primary name that lead to nothing and are not reported yet, because the module whose types give such
+	// names may be the one that is missing (AwaitsTypes). Those that lead somewhere again go with the next module that is loaded.
+	std::unordered_set<uint32> HeldNames;
+	uint32 MissingTypeGeneration = 0u;   // the types that all these were judged by (CTypeRegistry::GetGeneration)
 #if FRT_WITH_DEV_TOOLS
 	ReferenceCandidateLists_T CandidateLists;   // where those assets are found, from the first such target on
 #endif
@@ -7211,6 +7214,11 @@ private:
 		{
 			return;
 		}
+		if (AwaitsTypes(Target))
+		{
+			W.HeldNames.insert(Edge.Target);
+			return;
+		}
 		FString message = FString::Format("reference '{}' resolves to nothing", DescribeTarget(Target));
 		if (Target.Kind == ETargetKind::Name)
 		{
@@ -7267,6 +7275,41 @@ private:
 		diagnostic.FieldPath = GetEdgeFieldPath(Edge);
 		Out.push_back(std::move(diagnostic));
 	}
+
+	// Whether assets with the alias of a name target may be there whose type is not known: no type that is there gives it, and the
+	// types of some records are missing (SPendingTypeTags), because their module is not loaded or does not build. Which assets have
+	// its names cannot be told then, and a REF001 per reference would send the user after files that are all right.
+	[[nodiscard]] bool AwaitsTypes (const STargetRow& Target) const
+	{
+		FStringView alias;
+		FStringView name;
+		FStringView rowKey;
+		if (Target.Kind != ETargetKind::Name || !HasPendingTypes()
+			|| !SplitPrimaryText(T.Paths.Get(Target.Text), alias, name, rowKey))
+		{
+			return false;
+		}
+		const CAssetTypeRegistry& assetTypes = CAssetTypeRegistry::Get();
+		for (uint32 i = 0u; i < assetTypes.GetCount(); ++i)
+		{
+			if (EqualPortable(assetTypes.Get(static_cast<EAssetTypeIndex>(i)).PrimaryAlias, alias))
+			{
+				return false;
+			}
+		}
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		for (uint32 i = 0u; i < types.GetCount(); ++i)
+		{
+			const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
+			if (info != nullptr && info->bBound && EqualPortable(info->PrimaryAlias, alias))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	[[nodiscard]] bool HasPendingTypes () const { return T.Pending != nullptr && !T.Pending->IsEmpty(); }
 
 	// How many assets have the name of a target that resolves to nothing, when that is why (NAME001), or had it before (NAME003).
 	void AppendNameClaims (FStringView Text, FString& OutMessage) const
@@ -7341,7 +7384,8 @@ private:
 	 * candidates may be others: an asset
 	 * came, went, moved, took another type or other sub-assets, or gives up or takes a former path, a file has other bytes, or a
 	 * tombstone came or went. Found by the file names and the bytes those have; nothing is asked while no reference is missing.
-	 * All of them once a module was loaded or unloaded, for a type may derive from another one now (AreMissingReferencesOfOldTypes).
+	 * All of them once a module was loaded or unloaded, for a type may derive from another one now (AreMissingReferencesOfOldTypes),
+	 * and the names that waited for one, these also when no record's type is missing any more.
 	 */
 	void MarkMissingReferencesDirty ()
 	{
@@ -7360,12 +7404,18 @@ private:
 			CollectTargetsOfCandidates(targets);
 		}
 #endif
-		if (AreMissingReferencesOfOldTypes())
+		const bool bOldTypes = AreMissingReferencesOfOldTypes();
+		if (bOldTypes)
 		{
 			for (const auto& [target, keys] : W.MissingTargets)
 			{
 				targets.push_back(target);
 			}
+		}
+		if (bOldTypes || !HasPendingTypes())
+		{
+			targets.insert(targets.end(), W.HeldNames.begin(), W.HeldNames.end());
+			W.HeldNames.clear();   // one that has to wait still comes back (AppendMissingReference)
 		}
 		W.MissingTypeGeneration = reflect::CTypeRegistry::Get().GetGeneration();
 		std::sort(targets.begin(), targets.end());
@@ -8891,10 +8941,11 @@ private:
 	}
 
 public:
-	// Whether there are REF001s from before the last load or unload of a module (RefreshTypes makes a commit for them).
+	// Whether there are REF001s, or names that wait for a type, from before the last load or unload of a module (RefreshTypes makes a
+	// commit for them).
 	[[nodiscard]] bool AreMissingReferencesOfOldTypes () const
 	{
-		return Store.bInitialScanComplete && !W.MissingTargets.empty()
+		return Store.bInitialScanComplete && (!W.MissingTargets.empty() || !W.HeldNames.empty())
 			&& W.MissingTypeGeneration != reflect::CTypeRegistry::Get().GetGeneration();
 	}
 

@@ -962,6 +962,61 @@ TEST(QueryLookupTest, APrimaryNameThatAppearsWhenItsTypeBindsResolvesItsNameTarg
 	EXPECT_EQ(Query(view, "ref:Weapon:Rifle"), List({ "/Project/Data/Flamer.frt" }));
 }
 
+// The game's module is missing or does not build: which assets have its names cannot be known, and no reference by one is wrong.
+TEST(QueryLookupTest, AReferenceByANameOfAMissingModuleIsReportedOnceItsTypesAreThere)
+{
+	const uint64 schema = [&]
+	{
+		const SLookupTypes types;
+		return ComputeTagSchemaHash(types.Weapon);
+	}();
+	for (const bool bScanFirst : { true, false })
+	{
+		SCOPED_TRACE(bScanFirst);
+		CRegistryStore store;
+		store.Commit(MakeMounts());
+		if (bScanFirst)
+		{
+			store.CompleteInitialScan();
+		}
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Flamer.frt", 100u));
+		SRecordUpsert flamer = query_test::MakeRecord("/Project/Data/Flamer.frt", reflect::InvalidTypeId, "Document");
+		flamer.Pending = SPendingType { "Lookup.Weapon", schema };
+		flamer.AssetType = EAssetTypeIndex::DataAsset;
+		flamer.Edges = { NameEdge("Weapon:Rifle"), NameEdge("DataTable:Nothing"), NameEdge("Weapn:Flamer") };
+		delta.RecordUpserts.push_back(std::move(flamer));
+		store.Commit(std::move(delta));
+		if (!bScanFirst)
+		{
+			store.CompleteInitialScan();
+		}
+		const auto messages = [&store]
+		{
+			std::vector<FString> lines;
+			const CRegistryView& view = store.Live();
+			for (const SDiagnostic& problem :
+				GetDiagnostics(view, FindRecord(view, "/Project/Data/Flamer.frt"), kRef001))
+			{
+				lines.push_back(problem.Message);
+			}
+			return lines;
+		};
+		EXPECT_EQ(messages(), (std::vector<FString> { "reference 'DataTable:Nothing' resolves to nothing" }))
+			<< "the alias of a type that is there";
+
+		const SLookupTypes types;
+		ASSERT_TRUE(types.Types.IsRegistered());
+		EXPECT_EQ(store.RefreshAllTypeTables().Bound, 1u);
+		EXPECT_EQ(
+			messages(),
+			(std::vector<FString> {
+				"reference 'Weapon:Rifle' resolves to nothing", "reference 'DataTable:Nothing' resolves to nothing",
+				"reference 'Weapn:Flamer' resolves to nothing"
+			}));
+	}
+}
+
 TEST(QueryLookupTest, AValueOnlyReAnalysisOfATableReResolvesNoNameTargetAndCollectsNoRowReferences)
 {
 	// A table that name targets point into, re-analyzed with one row's value changed (the 5k-row table edit's shape):
