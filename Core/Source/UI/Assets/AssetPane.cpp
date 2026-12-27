@@ -184,9 +184,13 @@ void AssetPane_T::Update (const AssetPaneHost_H& Host)
 	if (bHere)
 	{
 		NamedEntry = edit->Entry;
-		return;   // nothing moves away from under the name that is typed
+		// Nothing moves away from under the name that is typed, once the folder where that is done is listed.
+		if (Asked == Host.Search)
+		{
+			return;
+		}
 	}
-	if (const std::optional<assets::SelectionEntry_D> named = std::exchange(NamedEntry, std::nullopt);
+	else if (const std::optional<assets::SelectionEntry_D> named = std::exchange(NamedEntry, std::nullopt);
 		named && !IsEmptyEntry(*named) && !ToScroll && bPaneFocused && !ImGui::IsAnyMouseDown())
 	{
 		ScrollTo(*named, true);   // the keyboard was in the field, which is gone

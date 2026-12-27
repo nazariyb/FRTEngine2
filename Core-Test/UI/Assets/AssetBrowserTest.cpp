@@ -1467,4 +1467,17 @@ TEST(AssetBrowserTest, ASavedSearchBringsItsOrderAndLeavesTheOneOfTheUser)
 	EXPECT_EQ(world.Browser.GetQuery(), "dir=/Project/Data");
 	EXPECT_EQ(world.State.SortColumn, "$Type");
 }
+
+TEST(AssetBrowserTest, AFolderIsShownWhileSomethingIsNamedInIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.ClickRightOn(world.RowAt(kModels));
+	world.Choose("New folder");
+	world.Run(3u);
+	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	EXPECT_EQ(world.Listed(), (Names_T { "", "/Project/Models/Old", "Crate" }));
+	EXPECT_TRUE(world.Browser.GetNameField().IsDrawn());
+}
 #endif
