@@ -8,7 +8,8 @@
 // - while a dialog is open the plan is made again when the registry, a document or what the user chose changes: until it is
 //   there only Cancel can be pressed, and what the user had changed stays; a registry that changes all the time leaves the
 //   buttons free most of it;
-// - commands are asked one after another, and one whose documents are saved first may ask again.
+// - commands are asked one after another, and one whose documents are saved first may ask again;
+// - an answer that takes more along is planned once more, and only unsaved files and what refuses it are shown then.
 #include "UI/Assets/WidgetTestWorld.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
@@ -851,7 +852,95 @@ TEST(CommandDialogsTest, UnsavedFilesAreAskedAboutFirstAndThenTheRest)
 	ASSERT_EQ(world.Submitted.size(), 1u);
 	EXPECT_TRUE(world.Submitted[0].Options.bSaveDirty);
 	EXPECT_TRUE(world.Submitted[0].Options.bMoveTogether);
-	EXPECT_EQ(world.Requested.size(), 2u);
+	EXPECT_EQ(world.Requested.size(), 3u);
+}
+
+TEST(CommandDialogsTest, AnAnswerThatTakesMoreAlongIsPlannedOnceMore)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.bUnattended = true;
+	const FStringView rifle = "/Project/Data/Weapons.frt#Rifle";
+	world.Plan = [&] (const SAssetCommand& Command)
+	{
+		AssetCommandPlan_D plan;
+		plan.Uses = { world.MakeUse("/Project/A.gltf", "images[0]", AssetUseKind_E::Path) };
+		if (Command.Options.bMoveTogether || Command.Options.bUpdateReferences || Command.Items[0].With.IsValid())
+		{
+			plan.DirtyDocuments = { "/Project/A.frt" };
+		}
+		return plan;
+	};
+	SAssetCommand move = world.Make(Move, { kBrick });
+	move.Items[0].To = "/Project/Models/Цегла.png";
+	SAssetCommand rename = world.Make(RenameRow, { rifle });
+	rename.Items[0].To = "Гвинтівка";
+	const SAssetId rock = world.IdOf("/Project/Images/Rock2.png");
+	const SAssetId axe = world.IdOf("/Project/Data/Weapons.frt#Axe");
+
+
+	struct Case_D
+	{
+		SAssetCommand Command;
+		DialogAnswer_D Answer;
+	};
+
+
+	for (const Case_D& given : {
+		Case_D { move, { "Move together" } },
+		Case_D { rename, { "Rename and update 1 reference" } },
+		Case_D { world.Make(Delete, { kBrick }), { "Replace and delete", {}, {}, rock } },
+		Case_D { world.Make(DeleteRows, { rifle }), { "Delete", {}, {}, axe } }
+	})
+	{
+		SCOPED_TRACE(given.Answer.Button.CStr());
+		world.Requested.clear();
+		world.Submitted.clear();
+		world.Queue.Answer(given.Answer);
+		world.Queue.Answer({ "Save and continue" });
+		world.Dialogs.Open(given.Command);
+		world.Step(12u);
+		EXPECT_EQ(world.Requested.size(), 3u) << "as it is, as it was answered, and with the files saved";
+		ASSERT_EQ(world.Submitted.size(), 1u);
+		EXPECT_TRUE(world.Submitted[0].Options.bSaveDirty);
+		EXPECT_EQ(world.Submitted[0], world.Requested.back());
+		EXPECT_FALSE(world.Queue.HasAnswer());
+	}
+
+	// What takes nothing more along is not planned again.
+	world.Requested.clear();
+	world.Queue.Answer({ "Move anyway" });
+	world.Plan = [&] (const SAssetCommand& Command)
+	{
+		AssetCommandPlan_D plan;
+		plan.Uses = { world.MakeUse("/Project/A.gltf", "images[0]", AssetUseKind_E::Path) };
+		if (Command.Options.bMoveTogether)
+		{
+			plan.Refusals = { MakeRefusal("/Project/A.gltf is read-only") };
+		}
+		return plan;
+	};
+	world.Dialogs.Open(move);
+	world.Step(8u);
+	EXPECT_EQ(world.Requested.size(), 1u);
+	EXPECT_EQ(world.Submitted.size(), 2u);
+
+	// And one that is refused then says so where the user looks.
+	world.Submitted.clear();
+	world.Queue.Answer({ "Move together" });
+	world.Dialogs.Open(move);
+	std::optional<EditorDialog_D> refused;
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		world.Step();
+		const EditorDialog_D* const shown = world.GetShown();
+		refused = shown != nullptr && !shown->Refusals.empty() ? std::optional(*shown) : refused;
+	}
+	ASSERT_TRUE(refused);
+	EXPECT_EQ(refused->Refusals, (Names_T { "/Project/A.gltf is read-only" }));
+	EXPECT_EQ(ButtonsOf(*refused), (Names_T { "Close" }));
+	EXPECT_TRUE(world.Submitted.empty());
+	EXPECT_FALSE(world.Dialogs.IsWorking());
 }
 
 TEST(CommandDialogsTest, AFolderIsCopiedUnderANameThatIsFree)

@@ -633,6 +633,32 @@ void MakeCsvDialog (
 	Dialog.Buttons = { { "Apply" }, { kCancel } };
 }
 
+// Whether Answered touches more than what was planned.
+[[nodiscard]] bool TakesMoreAlong (const SAssetCommand& Planned, const SAssetCommand& Answered) noexcept
+{
+	const auto hasWith = [] (const SAssetCommand& Command)
+	{
+		return std::ranges::any_of(Command.Items, [] (const AssetCommandItem_D& Item) { return Item.With.IsValid(); });
+	};
+	return Answered.Kind != Planned.Kind
+		|| (Answered.Options.bMoveTogether && !Planned.Options.bMoveTogether)
+		|| (Answered.Options.bUpdateReferences && !Planned.Options.bUpdateReferences)
+		|| (Answered.Kind == AssetCommandKind_E::DeleteRows && hasWith(Answered) && !hasWith(Planned));
+}
+
+// Of an answer that cannot be carried out: there is nothing more to decide.
+[[nodiscard]] EditorDialog_D MakeRefusedDialog (
+	const SAssetCommand& Command,
+	const AssetCommandPlan_D& Plan,
+	const CRegistryView& View)
+{
+	EditorDialog_D dialog;
+	dialog.Title = MakeTitle(Command, View);
+	AddRefusals(Plan, dialog);
+	dialog.Buttons = { { kClose } };
+	return dialog;
+}
+
 [[nodiscard]] uint64 GetDocumentStamp (const CommandDialogsHost_H& Host, const SAssetCommand& Command)
 {
 	return Host.GetDocumentStamp ? Host.GetDocumentStamp(Command) : 0u;
@@ -1026,7 +1052,10 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 	Command.Ticket = 0u;
 	Command.Plan = *plan;
 	EditorDialog_D* const shown = Command.Dialog != 0u ? Queue.Find(Command.Dialog) : nullptr;
-	if ((shown == nullptr || Command.bWaits) && !AsksSomething(Command.Command, Command.Plan, *Host.View))
+	const bool bAsks = Command.bConfirmed
+		? !Command.Plan.Refusals.empty() || AsksToSave(Command.Command, Command.Plan)
+		: AsksSomething(Command.Command, Command.Plan, *Host.View);
+	if ((shown == nullptr || Command.bWaits) && !bAsks)
 	{
 		const bool bOld = Command.Revision != Host.View->GetRevision()
 			|| Command.DocumentStamp != GetDocumentStamp(Host, Command.Command);
@@ -1043,7 +1072,9 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 	const bool bWaited = std::exchange(Command.bWaits, false);
 	const CsvPreview_D csv =
 		Command.Plan.Csv && Host.DescribeCsv ? Host.DescribeCsv(*Command.Plan.Csv) : CsvPreview_D {};
-	EditorDialog_D dialog = MakeCommandDialog(Command.Command, Command.Plan, *Host.View, csv);
+	EditorDialog_D dialog = Command.bConfirmed && !Command.Plan.Refusals.empty()
+		? MakeRefusedDialog(Command.Command, Command.Plan, *Host.View)
+		: MakeCommandDialog(Command.Command, Command.Plan, *Host.View, csv);
 	if (shown == nullptr || bWaited)
 	{
 		if (shown != nullptr)
@@ -1069,11 +1100,15 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 		{
 			std::optional<SAssetCommand> answered = std::move(command.Answered);
 			const bool bSaves = answered && answered->Options.bSaveDirty && !command.Command.Options.bSaveDirty;
+			const bool bMore = answered && TakesMoreAlong(command.Command, *answered);
+			const bool bConfirmed = command.bConfirmed || bMore;
 			Commands.pop_front();
-			if (bSaves)
+			if (bSaves || bMore)
 			{
 				// It may ask something else, now that this is said.
-				Commands.emplace_front().Command = std::move(*answered);
+				Command_D& again = Commands.emplace_front();
+				again.Command = std::move(*answered);
+				again.bConfirmed = bConfirmed;
 			}
 			else if (answered && !answered->Items.empty())
 			{
@@ -1094,7 +1129,7 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 			continue;
 		}
 		EditorDialog_D* const shown = Queue.Find(command.Dialog);
-		if (command.Ticket == 0u && shown != nullptr)
+		if (command.Ticket == 0u && shown != nullptr && !command.bConfirmed)
 		{
 			// One plan at a time: while the registry moves on, the next is asked for when the last is there.
 			const bool bMoved = command.Revision != Host.View->GetRevision() && Host.Seconds >= command.Rests;
