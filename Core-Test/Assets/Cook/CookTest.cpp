@@ -1244,4 +1244,17 @@ TEST_F(CookTest, AConstantOfTheSourceCodeThatThePackageCannotResolveFailsTheCook
 	EXPECT_EQ(stopped.Problems.size(), 1u) << DescribeProblems(stopped.Problems).CStr();
 	EXPECT_EQ(stopped.Builds.Builds, 0u);
 	EXPECT_TRUE(std::filesystem::exists(output / "Content" / "AssetRegistry.bin"));
+
+	// Nobody knows what a file names that cannot be read.
+	test::rules::WriteFile(source, good);
+	const HANDLE busy = ::CreateFileW(
+		source.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(busy, INVALID_HANDLE_VALUE);
+	const SCookResult unread = Cook(MakeService({}), output);
+	::CloseHandle(busy);
+	EXPECT_FALSE(unread.bSucceeded);
+	ASSERT_EQ(unread.Problems.size(), 1u) << DescribeProblems(unread.Problems).CStr();
+	EXPECT_EQ(unread.Problems[0].Severity, ESeverity::Error);
+	EXPECT_TRUE(unread.Problems[0].File.EndsWith("Source/Гра.cpp")) << unread.Problems[0].File.CStr();
+	EXPECT_TRUE(Cook(MakeService({}), output).bSucceeded);
 }

@@ -271,8 +271,8 @@ TEST(CodeUseScan, AFileThatSomebodyIsWritingIsReadAgainAndOneThatStaysBusyIsName
 	EXPECT_EQ(ScanCodeFiles(folders, &older).Files, before.Files);
 }
 
-// By hand (grep FRT_ASSET): the engine's four constants of its default textures, and those of the two templates' games. The
-// macro's own header, comments, a script's text and the smoke test of the editor (no scanned folder) name it too.
+// By hand (grep FRT_ASSET): the engine's four constants of its fonts, and those of the two templates' games. The macro's own
+// header, comments, strings and the smoke test of the editor (no scanned folder) name it too.
 TEST(CodeUseScan, TheEnginesAndTheTemplatesSourcesHaveTheUsesThatTheyHaveByHand)
 {
 	const std::filesystem::path engine = paths::GetEngineDir();

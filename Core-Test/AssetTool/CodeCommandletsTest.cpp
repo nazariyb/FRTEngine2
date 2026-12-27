@@ -185,6 +185,26 @@ TEST_F(CodeCommandletsTest_T, AProjectWithoutSourceCodeHasNoUses)
 	EXPECT_TRUE(none.Output.Contains("0 use(s) of FRT_ASSET in 0 file(s)")) << none.Output.CStr();
 }
 
+TEST_F(CodeCommandletsTest_T, ASourceFileThatCannotBeReadIsNamed)
+{
+	test::rules::WriteFile(SourceFile(), kDead);
+	const std::filesystem::path source = SourceFile();
+	const HANDLE busy = ::CreateFileW(
+		source.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(busy, INVALID_HANDLE_VALUE);
+	const test::SProcessResult scan = Run({ "scan-code", "--json" });
+	const test::SProcessResult validate = Run({ "validate", "--json" });
+	::CloseHandle(busy);
+	for (const test::SProcessResult* const result : { &scan, &validate })
+	{
+		EXPECT_EQ(CountLines(result->Output, "Source/Гра.cpp"), 1u) << result->Output.CStr();
+		EXPECT_EQ(CountLines(result->Output, "cannot be read"), 1u) << result->Output.CStr();
+	}
+	EXPECT_EQ(CountLines(scan.Output, "\"unread\":1"), 1u) << scan.Output.CStr();
+	EXPECT_EQ(scan.ExitCode, 1) << "nobody knows what is in it";
+	EXPECT_EQ(validate.ExitCode, 0) << "a warning";
+}
+
 TEST_F(CodeCommandletsTest_T, ValidateAndFixReportTheUsesAndTheCookStopsOnADeadOne)
 {
 	test::rules::WriteFile(SourceFile(), kSource);
