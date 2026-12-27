@@ -114,10 +114,11 @@ public:
 	/**
 	 * Once a frame, with the lifecycle's clock (GetLifecycleNowMs; a test's own): takes the answers that are there, and asks
 	 * when it is due. That is once the registry has looked at what the request was about, so that a new file is asked about
-	 * too, or SettleMs after the request while the registry stays busy. A provider that has just been found is asked at once.
+	 * too, or SettleMs after the request while the registry stays busy. A provider that has just been found is asked at once,
+	 * and none while it rewrites the tree (IVcsProvider::IsRewritingTree): half of its files are old then.
 	 *
-	 * An answer that comes after a newer request is dropped and the question put again. Only one in a row: files that change
-	 * all the time would else keep every answer out. Never waits.
+	 * An answer that comes while the tree is being rewritten is dropped and the question put again. So is one that comes after a
+	 * newer request, but only one in a row: files that change all the time would else keep every answer out. Never waits.
 	 */
 	void Pump (uint64 NowMs);
 	// Before the registry, the providers and the pool go: waits for the questions under way and asks nothing more. The

@@ -29,6 +29,11 @@ constexpr FStringLiteral kVcsStateNames[] = {
 };
 static_assert(std::size(kVcsStateNames) == kVcsStateCount);
 static_assert(static_cast<uint32>(EVcsState::OutOfDate) + 1u == kVcsStateCount);
+
+#if FRT_WITH_DEV_TOOLS
+// How often a provider is asked whether it is still rewriting the tree: it looks at files for that, on the main thread.
+constexpr uint32 kRewritingPollMs = 100u;
+#endif
 }
 
 
@@ -291,6 +296,7 @@ struct VcsStatusTable_T::Impl_T
 		bool bDropped = false;          // the last answer was
 		std::optional<uint64> WantedSinceMs;
 		std::optional<uint64> AskedAtMs;
+		std::optional<uint64> RewritingAtMs;   // when the provider was last seen rewriting the tree
 		double Milliseconds = 0.0;
 		FString Failure;   // the last one, said once
 	};
@@ -304,10 +310,25 @@ struct VcsStatusTable_T::Impl_T
 		return provider != nullptr && provider->GetName() != "None" ? provider : nullptr;
 	}
 
-	// SettleMs have passed since; a clock that was set back counts as passed.
-	[[nodiscard]] bool HasSettled (const std::optional<uint64>& SinceMs, uint64 NowMs) const noexcept
+	// WaitMs have passed since; a clock that was set back counts as passed.
+	[[nodiscard]] static bool HasPassed (const std::optional<uint64>& SinceMs, uint64 NowMs, uint64 WaitMs) noexcept
 	{
-		return !SinceMs.has_value() || NowMs < *SinceMs || NowMs - *SinceMs >= SettleMs;
+		return !SinceMs.has_value() || NowMs < *SinceMs || NowMs - *SinceMs >= WaitMs;
+	}
+
+	// A checkout or a step of a rebase is under way. Not IsBusy: an open merge is that for hours, and writes nothing.
+	[[nodiscard]] static bool IsRewritingTree (MountState_T& State, uint64 NowMs)
+	{
+		if (!HasPassed(State.RewritingAtMs, NowMs, kRewritingPollMs))
+		{
+			return true;
+		}
+		State.RewritingAtMs.reset();
+		if (State.Provider->IsRewritingTree())
+		{
+			State.RewritingAtMs = NowMs;
+		}
+		return State.RewritingAtMs.has_value();
 	}
 
 	// Another provider knows nothing yet: what the one before said goes, and so does the answer it still owes (Take).
@@ -324,6 +345,7 @@ struct VcsStatusTable_T::Impl_T
 		state.bDropped = false;
 		state.WantedSinceMs.reset();
 		state.AskedAtMs.reset();
+		state.RewritingAtMs.reset();
 		state.Failure.Clear();
 		if (Snapshot->Mounts[Mount] != nullptr)
 		{
@@ -356,7 +378,7 @@ struct VcsStatusTable_T::Impl_T
 		});
 	}
 
-	void Take (const SMount& Mount, MountState_T& State)
+	void Take (const SMount& Mount, MountState_T& State, uint64 NowMs)
 	{
 		if (State.Question == nullptr || !State.Question->bFinished.load(std::memory_order_acquire))
 		{
@@ -370,7 +392,10 @@ struct VcsStatusTable_T::Impl_T
 			return;
 		}
 		State.Milliseconds = question->Milliseconds;
-		if (question->bOvertaken && !State.bDropped)
+		// It may be of a tree half written, and nobody says so when no file here changed. None is asked until that is over.
+		const bool bRewriting = IsRewritingTree(State, NowMs);
+		State.bWanted = State.bWanted || bRewriting;
+		if (bRewriting || (question->bOvertaken && !State.bDropped))
 		{
 			State.bDropped = true;
 			Retired.push_back(std::move(question->Answer));
@@ -471,7 +496,7 @@ void VcsStatusTable_T::Pump (uint64 NowMs)
 	for (const SMount& mount : mounts)
 	{
 		s.SetProvider(mount.Id, s.FindProvider(mount.Id));
-		s.Take(mount, s.States[mount.Id]);
+		s.Take(mount, s.States[mount.Id], NowMs);
 	}
 	if (!s.Registry.IsInitialScanComplete())
 	{
@@ -489,8 +514,9 @@ void VcsStatusTable_T::Pump (uint64 NowMs)
 			state.WantedSinceMs = NowMs;
 		}
 		const bool bIdle = s.Registry.IsIdle();
-		if (s.HasSettled(state.AskedAtMs, NowMs)
-			&& (bIdle || (state.bWanted && s.HasSettled(state.WantedSinceMs, NowMs))))
+		if (s.HasPassed(state.AskedAtMs, NowMs, s.SettleMs)
+			&& (bIdle || (state.bWanted && s.HasPassed(state.WantedSinceMs, NowMs, s.SettleMs)))
+			&& !s.IsRewritingTree(state, NowMs))
 		{
 			s.Ask(mount, state, NowMs, bIdle);
 		}

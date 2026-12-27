@@ -3423,8 +3423,9 @@ Git gives the first six; the last three are for a server that knows who works on
 
 - **When it asks:** once when a mount's provider is found, then after a settled batch of the file watcher, when the
   window gets the focus, and after a command of the editor wrote. It waits until the registry has looked at what changed,
-  so a new file is asked about too, and asks at most once per `[AssetsEditor] VcsSettleMs` (1500) and mount. A commit made
-  in a terminal changes no file of the content, so its letters go when you come back to the editor.
+  so a new file is asked about too, and asks at most once per `[AssetsEditor] VcsSettleMs` (1500) and mount. While git
+  rewrites the tree (a checkout, a step of a rebase) it waits until that is over. A commit made in a terminal changes no
+  file of the content, so its letters go when the window next gets the focus after the commit has ended, or a file changes.
 - **What it asks:** one `StatusOf` per mount with all its files: sources, metas, rule files in the folders of the content,
   and the files that went away lately (those alone can be `deleted`). The mount's own `Config/Assets.yml` lies outside of
   the content and has no state here. The engine's files are asked of the engine's own repository, a submodule too.

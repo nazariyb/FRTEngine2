@@ -61,6 +61,13 @@ class SlowProvider_T final : public IVcsProvider
 public:
 	virtual bool Detect (const FString& Root) override { return Inner.Detect(Root); }
 	virtual bool IsBusy () const override { return Inner.IsBusy(); }
+
+	virtual bool IsRewritingTree () const override
+	{
+		++Looks;
+		return Inner.IsRewritingTree();
+	}
+
 	virtual SVcsResult CheckOut (std::span<const FString> Files) override { return Inner.CheckOut(Files); }
 	virtual SVcsResult Add (std::span<const FString> Files) override { return Inner.Add(Files); }
 	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override { return Inner.Move(Moves); }
@@ -120,6 +127,7 @@ public:
 	test::CRecordingVcsProvider Inner;
 	std::thread::id Main = std::this_thread::get_id();
 	std::atomic<uint32> OnMain = 0u;
+	mutable std::atomic<uint32> Looks = 0u;   // how often it was asked whether the tree is being rewritten
 	std::atomic<bool> bTimedOut = false;
 	std::atomic<bool> bShort = false;   // answers for one file less
 
@@ -251,6 +259,13 @@ protected:
 			Frame();
 			std::this_thread::sleep_for(std::chrono::milliseconds(2));
 		}
+	}
+
+	// Until the questions under way are over and the table has taken what came.
+	void WaitForAnswers () const
+	{
+		ASSERT_TRUE(FramesUntil([this] { return Pool->IsIdle(); }));
+		Idle();
 	}
 
 	[[nodiscard]] FString Disk (FStringView MountPath) const
@@ -595,6 +610,71 @@ TEST_F(VcsStatusTableTest_T, ARefusalLeavesWhatWasKnownAndIsSaidOnce)
 	Project.bShort = false;
 	ask();
 	EXPECT_EQ(StateOf(kRock), "clean");
+}
+
+// A checkout leaves one half of its files old for a while, and its end tells nobody when no file of the content changed.
+TEST_F(VcsStatusTableTest_T, NoQuestionIsPutAndNoAnswerTakenWhileTheTreeIsBeingRewritten)
+{
+	WriteAsset("Дані/Камінь.bin");
+	Start({ .Providers = { { ProjectMountId, &Project } } });
+	Set(kRock, EVcsState::Clean);
+	ASSERT_TRUE(Answered());
+	NowMs += kSettleMs;
+	Project.Inner.SetBusy(true, true);
+	Set(kRock, EVcsState::Modified);
+	Table->Request();
+	Project.Looks = 0u;
+	for (uint32 i = 0u; i < 100u; ++i)
+	{
+		NowMs += 10u;
+		Frame();
+	}
+	EXPECT_EQ(Project.GetBegun(), 1u);
+	EXPECT_GE(Project.Looks, 5u);
+	EXPECT_LE(Project.Looks, 11u) << "it looks at files for that, so not in every frame";
+	EXPECT_EQ(StateOf(kRock), "clean");
+
+	// An open merge keeps the provider busy for hours and writes nothing.
+	Project.Inner.SetBusy(true, false);
+	NowMs += 100u;
+	ASSERT_TRUE(Answered()) << "it ended: asked without another request";
+	EXPECT_EQ(StateOf(kRock), "modified");
+	EXPECT_EQ(Project.GetBegun(), 2u);
+
+	// One that begins while the provider is at the question spoils the answer.
+	Project.Hold(true);
+	Set(kRock, EVcsState::Conflicted);
+	NowMs += kSettleMs;
+	Table->Request();
+	ASSERT_TRUE(FramesUntil([this] { return Project.GetBegun() == 3u; }));
+	Project.Inner.SetBusy(true, true);
+	Project.Hold(false);
+	NowMs += kSettleMs;
+	WaitForAnswers();
+	EXPECT_EQ(StateOf(kRock), "modified");
+	Set(kRock, EVcsState::Added);
+	Project.Inner.SetBusy(false);
+	NowMs += 100u;
+	ASSERT_TRUE(Answered());
+	EXPECT_EQ(StateOf(kRock), "added");
+	EXPECT_EQ(Project.GetBegun(), 4u);
+
+	// Nor is it taken because the one before was dropped too, for a newer request.
+	Project.Hold(true);
+	NowMs += kSettleMs;
+	Table->Request();
+	ASSERT_TRUE(FramesUntil([this] { return Project.GetBegun() == 5u; }));
+	Table->Request();
+	Project.Hold(false);
+	WaitForAnswers();
+	Project.Hold(true);
+	Set(kRock, EVcsState::Conflicted);
+	NowMs += kSettleMs;
+	ASSERT_TRUE(FramesUntil([this] { return Project.GetBegun() == 6u; }));
+	Project.Inner.SetBusy(true, true);
+	Project.Hold(false);
+	WaitForAnswers();
+	EXPECT_EQ(StateOf(kRock), "added");
 }
 
 TEST_F(VcsStatusTableTest_T, QuiesceWaitsForTheQuestionUnderWayAndEndsTheAsking)
