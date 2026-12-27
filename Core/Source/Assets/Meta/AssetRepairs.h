@@ -10,6 +10,7 @@
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/Safety.h"
@@ -59,7 +60,6 @@ class CWorkerPool;
  */
 namespace frt::assets
 {
-class CAssetWriter;
 class CFileWatcherService;
 class CMountTable;
 class CRegistryView;
@@ -165,6 +165,87 @@ struct SAssetRepairsStats
 };
 
 
+// ---------------- The queue of operations ----------------
+
+// What became of an operation that was queued (CAssetRepairs::SubmitOp).
+enum class AssetOpState_E : uint8
+{
+	Applied,      // done; Report.Results say of each step whether it ran
+	Refused,      // it did not run, and Problems say why
+	NotApplied,   // a file was not as planned, each time that it was planned: nothing of the last plan is written
+	Unfinished,   // it stopped halfway and is left in the journal. Its end is told once more, when somebody finishes it
+	Abandoned     // it was ended where it stood (SubmitAbandon)
+};
+
+
+struct AssetOpOutcome_D
+{
+	uint64 Ticket = 0u;
+	AssetOpState_E State = AssetOpState_E::Refused;
+	// The op as it ran last, and what its writer said. Empty where it was never made.
+	SAssetOp Op;
+	SAssetWriteReport Report;
+	std::vector<SDiagnostic> Problems;
+	/**
+	 * What takes back all that was written, in the order to run it. Not empty also where an op that is NotApplied or Refused
+	 * now had written a part of an earlier plan: a file that changed while an op ran is left as it is, and the op is planned
+	 * again for the rest.
+	 */
+	std::vector<SAssetOp> Inverses;
+	FString WhyNoInverse;   // something was written that nothing takes back
+	uint32 Replans = 0u;    // how often it was planned again, a finished op of somebody else's before it not counted
+};
+
+
+/**
+ * An op for the queue. Make plans it on the worker, over the writer and the committed view; it lists, stats and hashes files
+ * there, and is called again when the plan went stale. Or Op is the op itself: an undo or a redo (MakeInverseOp), which is
+ * never planned again, and is refused when it would bring back a meta whose GUID another file has by now.
+ *
+ * OnStart and OnDone run on the owner thread, inside the registry's pump or WaitForOps, and may submit; they may not wait.
+ */
+struct AssetOpRequest_D
+{
+	MountId Mount = InvalidMountId;   // any mount of the owner root that the op writes
+	// False: OutProblems say why, and nothing runs. An op without a step is Applied with nothing done.
+	std::function<bool(
+		const CAssetWriter& Writer,
+		const CRegistryView& View,
+		SAssetOp& OutOp,
+		std::vector<SDiagnostic>& OutProblems)> Make;
+	SAssetOp Op;
+	// Right before the op starts: false, with the reasons, refuses it (a document that was edited while the op waited).
+	std::function<bool(const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)> OnStart;
+	// Once, and once more after Unfinished.
+	std::function<void(const AssetOpOutcome_D& Outcome)> OnDone;
+	uint32 MaxReplans = 0u;     // how often Make is asked again
+	bool bKeepForUndo = true;   // false: nothing is kept, and Inverses stay empty
+	bool bNext = false;         // before the ops that wait: the next op of the same undo, submitted by the OnDone of the last
+};
+
+
+// An op that a journal holds and that could not be finished: one line of the problems panel, with Retry and Abandon.
+struct UnfinishedOp_D
+{
+	MountId Mount = InvalidMountId;   // of its owner root, as SubmitRetry and SubmitAbandon take it
+	FString Root;                     // that root's mount path, "/Project"
+	SGuid Id;                         // invalid: the log is a newer engine's, or cannot be read
+	FString Verb;
+	FString Why;
+	uint64 Ticket = 0u;   // SubmitOp's; 0: a repair, or an earlier process's
+
+	[[nodiscard]] bool operator== (const UnfinishedOp_D&) const = default;
+};
+
+
+struct RunningOp_D
+{
+	uint64 Ticket = 0u;   // 0: none runs
+	uint32 StepsDone = 0u;
+	uint32 Steps = 0u;
+};
+
+
 /**
  * What CAssetRepairs needs of the registry that owns it (CAssetRegistry implements it in AssetRegistry.cpp). Owner thread,
  * every member.
@@ -226,6 +307,12 @@ struct SAssetRepairsDesc
  * settled, and while the watcher holds events back (a burst, an overflow), runs report without repairing; IsBusy is polled
  * every 100 ms only while that hold keeps something pending. A fix-it is a command: no hold applies to its op.
  *
+ * What a person asks for joins one queue (SubmitOp, SubmitRetry, SubmitAbandon) and runs before the lifecycle's own runs, one
+ * at a time, in the order submitted. It does not wait for a quiet registry, only for the end of the initial scan, for
+ * settled providers, for the job in flight, and for the commit of the paths that the op before it touched, which its plan
+ * would read; what else changed under it, its preconditions find. While the VCS rewrites the tree it is refused. What it
+ * replaces and trashes is kept first (OpUndo.h) and forgotten when this object starts and ends.
+ *
  * RunNow is for tool hosts only and blocks until it has applied. ApplyFix blocks the same way in a tool host. In a live host
  * it registers the expected writes, submits the op and returns a report with only Planned filled; the outcome arrives as the
  * next delta's problems (VCS002 when refused, the fixed problem gone otherwise), in the registry's counters, and for that
@@ -240,11 +327,13 @@ public:
 	CAssetRepairs& operator= (const CAssetRepairs&) = delete;
 
 	// The registry's start, before its first scan commits: an operation the writer's journal holds unfinished is rolled
-	// forward through the providers known now (TakeOwnership did it already when the host called it).
+	// forward through the providers known now (TakeOwnership did it already when the host called it). What was kept for the
+	// undos of an earlier process goes, but for what an operation needs that is unfinished still.
 	void Start ();
 	// The registry's initial scan is complete: the first run covers every row not Paired (a warm start too).
 	void OnInitialScanComplete ();
-	// Waits for the job in flight and leaves the watcher's busy query unset. Before the registry's own shut-down waits.
+	// Leaves the watcher's busy query unset, drops what is queued and forgets what is kept for undos, once the job in flight
+	// has ended. Before the registry's own shut-down waits. No OnDone is called any more.
 	void ShutDown ();
 
 	// A live host's detection finishing (SLifecycleDesc::bProvidersPending); Provider is null for None.
@@ -275,12 +364,38 @@ public:
 	// Queued fixes run one at a time, in the order they were applied.
 	[[nodiscard]] EFixResult GetFixResult (uint64 Ticket, FString* OutMessage = nullptr) const;
 
+	// Queues Request; its ticket, never 0 but while this object shuts down. Nothing is refused here: OnDone tells it.
+	uint64 SubmitOp (AssetOpRequest_D Request);
+	/**
+	 * Finishes, or ends where it stands, the op that the journal of Mount's owner root holds unfinished (GetUnfinishedOps),
+	 * in its turn. The outcome is that op's: Applied, Unfinished still, Abandoned with a line for each step that was not
+	 * done, or Refused when nothing is unfinished. The one who submitted the op is told first, by its own OnDone.
+	 */
+	uint64 SubmitRetry (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
+	uint64 SubmitAbandon (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
+	[[nodiscard]] std::vector<UnfinishedOp_D> GetUnfinishedOps () const;
+	// Why nobody may write Mount now: its VCS is changing the files. Empty: it is not. Asked again right before an op starts.
+	[[nodiscard]] FString GetRewriteRefusal (MountId Mount) const;
+	// What is queued and what runs.
+	[[nodiscard]] uint32 CountOps () const noexcept;
+	[[nodiscard]] RunningOp_D GetRunningOp () const noexcept;
+	// Drops the ops that have not begun to write, without a word to their OnDone.
+	void DropOps ();
+	// Starts what can start. Tick does it in a live host; one that does not tick calls it, or waits.
+	void PumpOps ();
+	// Pumps the registry until no op is left. False on the timeout (negative: none), or when nothing here can start them: the
+	// initial scan is not complete, or a provider is still sought.
+	bool WaitForOps (double TimeoutSeconds = -1.0);
+
 	// A run or an op is in flight on a worker.
 	[[nodiscard]] bool IsWorking () const noexcept;
 	// The writer of the owner root (null for a reader): Core-Test's crash points.
 	[[nodiscard]] CAssetWriter* GetWriter () noexcept;
 	// The writer that repairs Mount: the owner root's, the engine root's in engine-owner mode, null where nothing is written.
 	[[nodiscard]] CAssetWriter* GetWriterOf (MountId Mount) noexcept;
+	// Every mount's provider is known. From then on the writers are not made anew, and a worker may read one until this object
+	// goes; before, GetWriterOf's answer holds for the caller's own call only.
+	[[nodiscard]] bool AreProvidersSettled () const noexcept;
 	// The provider a mount uses now (null: None, or not settled yet). `status` and the Stats panel name it per mount.
 	[[nodiscard]] IVcsProvider* GetProvider (MountId Mount) const noexcept;
 	[[nodiscard]] SAssetRepairsStats GetStats () const noexcept;
@@ -334,7 +449,7 @@ FRT_CORE_API bool ApplyGuidRemap (SAssetMeta& Meta, std::span<const std::pair<SG
  * Edit [31]'s TakeOwnership, shared by CEngine and AssetTool: the owner root's Owner.lock, then the roll-forward of an
  * operation its journal holds unfinished, through Providers (the mounts of Root; absent or null: None), before a registry
  * exists and so before its first scan. A process that does not get the lock rolls nothing forward: a reader or a guest
- * reports an unfinished journal instead (bUnfinished).
+ * reports an unfinished journal instead (bUnfinished). So is one that cannot be read, a newer engine's above all.
  */
 struct SOwnership
 {
@@ -430,7 +545,7 @@ struct SAssetOwnership
 
 [[nodiscard]] FRT_CORE_API SAssetOwnership ClaimAssetOwnership (const SAssetOwnershipRequest& Request);
 
-// Root's OpJournal.log holds an operation a previous run left unfinished (one file read; no lock asked). A claim with
+// Root's OpJournal.log holds an operation a previous run left unfinished, or cannot be read (one file read; no lock asked). A claim with
 // SAssetOwnershipRequest::DetectProviders asks for the providers only then, once it holds the lock (CEngine, AssetTool).
 [[nodiscard]] FRT_CORE_API bool HasUnfinishedOperation (const std::filesystem::path& Root);
 

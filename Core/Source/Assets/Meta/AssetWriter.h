@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -186,6 +187,9 @@ public:
 	// owner root.
 	[[nodiscard]] IVcsProvider* FindProvider (FStringView MountPath) const;
 
+	// How many steps of the op that runs are through. From any thread: a long copy is told of while it goes on.
+	[[nodiscard]] uint32 GetStepsDone () const noexcept { return StepsDone.load(std::memory_order_relaxed); }
+
 	/**
 	 * Kill-mid-command tests (design §16.2 M4): the next Run or RollForward stops once Steps steps are through, with the
 	 * journal's Begin on disk and no End, as a crash there would leave it. Steps may cut a run of Moves that would be one
@@ -207,6 +211,7 @@ private:
 	std::filesystem::path NormalizedOwnerRoot;
 	std::unique_ptr<CNoneVcsProvider> NoneProvider;
 	COpJournal Journal;
+	std::atomic<uint32> StepsDone = 0u;
 	uint32 StopAfterStep = ~0u;
 	uint32 StopInCopy = ~0u;
 	TUniqueFunction<void()> OnStopForTest;

@@ -1027,6 +1027,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	size_t index = 0u;
 	while (index < count)
 	{
+		StepsDone.store(static_cast<uint32>(index), std::memory_order_relaxed);
 		if (index == StopAfterStep)
 		{
 			return StopForTest(Report);
