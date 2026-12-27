@@ -309,6 +309,10 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 	bool bRedirected = false;
 	SDiagnostic pathError;
 	const std::optional<SAssetData> target = FindCodeTarget(View, Use, &bRedirected, &pathError);
+	const std::filesystem::path file = Use.File.ToPath();
+	const SMount* const mount = FindMountOfRepository(Mounts, file);
+	const FString command = FString::Format(
+		"`FRT.bat assets scan-code --fix{}`", GetEngineOption(mount != nullptr && mount->Kind == EMountKind::Engine));
 	if (!target.has_value())
 	{
 		problem.Severity = ESeverity::Warning;
@@ -336,24 +340,28 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 	{
 		problem.Severity = ESeverity::Warning;
 		problem.Code = kRef010;
+		const FString why = ExplainNoPin(View, target->Id);
 		problem.Message = FString::Format(
-			"FRT_ASSET names '{}' by its path alone, which a move outside the editor breaks: write its GUID too",
-			ToDisplayText(target->MountPath));
-		if (target->MountPath != Use.Path)
-		{
-			problem.Message += FString::Format(" (it says '{}')", ToDisplayText(Use.Path));
-		}
+			"FRT_ASSET names '{}' by its path alone{}, which a move outside the editor breaks{}",
+			ToDisplayText(target->MountPath),
+			target->MountPath != Use.Path ? FString::Format(" (it says '{}')", ToDisplayText(Use.Path)) : FString(),
+			why.IsEmpty()
+				? FString::Format(": write its GUID too, {} ({} does)", target->Id.Guid.ToString(), command)
+				: FString::Format("; {}", why));
 	}
 	else if (bRedirected || (!Use.Path.IsEmpty() && Use.Path != target->MountPath))
 	{
 		problem.Severity = ESeverity::Info;
 		problem.Code = Ref006;
+		const FString why = ExplainNoPin(View, target->Id);
 		problem.Message = bRedirected
 			? FString::Format(
-				"FRT_ASSET names '{}' by a former GUID, {}", ToDisplayText(target->MountPath), Use.Guid.ToString())
+				"FRT_ASSET names '{}' by a former GUID, {}: it is {} now", ToDisplayText(target->MountPath),
+				Use.Guid.ToString(), target->Id.Guid.ToString())
 			: FString::Format(
 				"the path of this FRT_ASSET, '{}', is not the one of the asset any more: that is '{}'",
 				ToDisplayText(Use.Path), ToDisplayText(target->MountPath));
+		problem.Message += why.IsEmpty() ? FString::Format(" ({} writes it)", command) : FString::Format("; {}", why);
 	}
 	else
 	{
@@ -362,8 +370,7 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 	problem.File = Use.File;
 	problem.Line = Use.Line;
 	problem.Column = Use.Column;
-	const std::filesystem::path file = Use.File.ToPath();
-	if (const SMount* mount = FindMountOfRepository(Mounts, file); mount != nullptr)
+	if (mount != nullptr)
 	{
 		problem.Subject = mount->GetRootMountPath();
 		problem.File = *platform::GetRelativePath(file, mount->OwnerRoot);

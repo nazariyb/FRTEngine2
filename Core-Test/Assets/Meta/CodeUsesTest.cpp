@@ -12,7 +12,9 @@
 #include <optional>
 #include <vector>
 
+#include "Assets/Documents/DocumentTestTypes.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
 #include "TestCommon.h"
 #include "TestProcess.h"
 
@@ -229,8 +231,14 @@ TEST_F(CodeUsesTest_T, AUseLeadsToItsAssetByEveryNameItHasOrHadAndIsToldWhatIsWr
 		{ GuidForm(kRock, ""), kRock, 0u, "" },
 		{ GuidForm(kRock, kOldRockPath), kRock, Ref006, "'/Project/Старі/Камінь.bin'" },
 		{ GuidForm(kRock, "/Project/Дані/Пісок.bin"), kRock, Ref006, "is not the one of the asset any more" },
-		{ GuidForm(kOldRock, kRockPath), kRock, Ref006, "by a former GUID" },
-		{ PathForm(kRockPath), kRock, kRef010, "by its path alone" },
+		{
+			GuidForm(kOldRock, kRockPath), kRock, Ref006,
+			"by a former GUID, 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061: it is 5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f now"
+		},
+		{
+			PathForm(kRockPath), kRock, kRef010,
+			"write its GUID too, 5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f (`FRT.bat assets scan-code --fix` does)"
+		},
 		{ PathForm(kOldRockPath), kRock, kRef010, "it says '/Project/Старі/Камінь.bin'" },
 		{ PathForm("/Project/Нема.bin"), "", kRef008, "no asset is at '/Project/Нема.bin', nor was one" },
 		{
@@ -398,6 +406,37 @@ TEST_F(CodeUsesTest_T, AnAssetWithoutAMetaHasNoGuidToWrite)
 	ASSERT_EQ(result.Refused.size(), 1u);
 	EXPECT_TRUE(result.Refused[0].Message.Contains("has no .meta yet")) << result.Refused[0].Message.CStr();
 	EXPECT_EQ(ReadSource("A.cpp"), PathForm("/Project/Дані/Новий.bin"));
+
+	// Nor does the problem give one out: the .meta will have another.
+	const std::optional<SDiagnostic> problem = Check(uses[0]);
+	ASSERT_TRUE(problem.has_value());
+	EXPECT_EQ(problem->Code, kRef010);
+	EXPECT_TRUE(problem->Message.Contains("has no .meta yet")) << problem->Message.CStr();
+	EXPECT_FALSE(problem->Message.Contains(uses[0].Resolved.Guid.ToString())) << problem->Message.CStr();
+}
+
+TEST_F(CodeUsesTest_T, ARowIsToldThatTheMacroCannotNameItByAGuid)
+{
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>()
+	};
+	WriteAsset("Дані/Набої.frt", kUnknown);
+	Tree->WriteProjectContent(
+		"Дані/Набої.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle: { Damage: 10 }\n");
+	WriteSource("A.cpp", PathForm("/Project/Дані/Набої.frt#Rifle"));
+	StartRegistry();
+	const std::vector<CodeUse_D> uses = Find();
+	ASSERT_EQ(uses.size(), 1u);
+	EXPECT_EQ(uses[0].Resolved.Guid, GuidOf(kUnknown));
+	EXPECT_FALSE(uses[0].Resolved.IsMainAsset());
+	const std::optional<SDiagnostic> problem = Check(uses[0]);
+	ASSERT_TRUE(problem.has_value());
+	EXPECT_EQ(problem->Code, kRef010);
+	EXPECT_TRUE(problem->Message.Contains("names a whole asset by its GUID, never a sub-asset or a row"))
+		<< problem->Message.CStr();
+	EXPECT_FALSE(problem->Message.Contains("scan-code --fix")) << "it would not: " << problem->Message.CStr();
+	Registry->ShutDown();   // before the types go
+	Registry.reset();
 }
 
 

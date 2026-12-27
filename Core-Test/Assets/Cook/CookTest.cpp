@@ -1233,6 +1233,7 @@ TEST_F(CookTest, AConstantOfTheSourceCodeThatThePackageCannotResolveFailsTheCook
 	EXPECT_EQ(pathless.Problems[0].Severity, ESeverity::Error);
 	EXPECT_EQ(pathless.Problems[0].File, "Source/Гра.cpp");
 	EXPECT_EQ(pathless.Problems[0].Line, 3u);
+	EXPECT_TRUE(pathless.Problems[0].Message.Contains("Cook.PathLookup")) << pathless.Problems[0].Message.CStr();
 	EXPECT_TRUE(cook(good + stale, false).bSucceeded);
 
 	const SCookResult broken = cook(dead + byPath + dead, true);

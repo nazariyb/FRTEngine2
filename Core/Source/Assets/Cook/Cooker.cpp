@@ -785,6 +785,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 		if (problem.has_value() && (problem->Code == kRef008 || (problem->Code == kRef010 && !bPathLookup)))
 		{
 			problem->Severity = ESeverity::Error;
+			if (problem->Code == kRef010)
+			{
+				problem->Message +=
+					"; this package cannot resolve it at all, as it has no paths (Cook.PathLookup: false)";
+			}
 			problems.Add(std::move(*problem));
 		}
 	}

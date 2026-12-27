@@ -67,6 +67,7 @@ struct SFileChange;
  * - REF008 (a warning; a cook makes it an error): it names nothing. The message has the likeliest candidate.
  * - REF010 (a warning): it names an asset by its path alone.
  * - REF006 (info): it has a GUID, and that is a former one, or the path beside it is not the asset's.
+ * The messages of the last two say what to write and which command writes it, or why none can (ExplainNoPin).
  *
  * Subject is the root of the mount in whose repository the file is ("/Project"), as no mount holds source files; File is
  * relative to that repository, and FieldPath the whole place, "Source/Game.cpp:27:14", so that two uses stay two problems
