@@ -1507,6 +1507,17 @@ public:
 		return std::nullopt;
 	}
 
+	[[nodiscard]] SArchiveRef MakeMaterialReference (const SDocumentEntry& Document) const
+	{
+		const SModelEntry& model = Models[Document.Model];
+		return SArchiveRef::MakeSub(model.Guid, Document.Label, model.MountPath);
+	}
+
+	[[nodiscard]] static SArchiveRef MakeFileReference (const SDocumentEntry& Document)
+	{
+		return SArchiveRef::MakeAsset(Document.Guid, Document.MountPath);
+	}
+
 	/**
 	 * Document's planned tree: its own, plus `base:` naming its model's label and, when the document decides no base-colour
 	 * texture and its base has none, `albedo.texture` naming the texture the recorded defaults' override names (the first
@@ -1515,7 +1526,7 @@ public:
 	 */
 	bool PlanDocument (SDocumentEntry& Document)
 	{
-		SModelEntry& model = Models[Document.Model];
+		const SModelEntry& model = Models[Document.Model];
 		const uint64 ownMask = graphics::ComputeMaterialPresentMask(Document.Read.Tree.GetRoot());
 		if ((ownMask & graphics::GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture)) == 0u)
 		{
@@ -1564,10 +1575,8 @@ public:
 
 		CDataTreeEdit edit(Document.Read.Tree);
 		const uint32 root = edit.GetRoot();
-		CDataTree baseTree;
 		FString error;
-		if (!MakeReferenceTree(SArchiveRef::MakeSub(model.Guid, Document.Label, model.MountPath), baseTree, error)
-			|| edit.SetSubtree(root, BaseKey, baseTree.GetRoot()) == CDataTreeEdit::InvalidNode)
+		if (!ExtractMaterial(MakeMaterialReference(Document), MakeFileReference(Document), &edit, nullptr, error))
 		{
 			Refuse(
 				Document,
@@ -2014,28 +2023,13 @@ public:
 			std::sort(
 				model.NewEntries.begin(), model.NewEntries.end(),
 				[&] (uint32 A, uint32 B) { return Documents[A].Index < Documents[B].Index; });
-			CDataTreeEdit edit;
-			if (model.Meta.SubAssets.IsEmpty() || !model.Meta.SubAssets.GetRoot().IsMap())
-			{
-				(void)edit.ResetToMap();
-			}
-			else
-			{
-				edit.Reset(model.Meta.SubAssets);
-			}
-			const uint32 root = edit.GetRoot();
-			uint32 remap = edit.FindChild(root, RemapKey);
-			if (!edit.IsValid(remap) || edit.GetKind(remap) != reflect::EDataNodeKind::Map)
-			{
-				remap = edit.SetMap(root, RemapKey);
-			}
+			CDataTreeEdit edit = EditSubAssets(model.Meta);
 			FString error;
 			for (const uint32 index : model.NewEntries)
 			{
 				const SDocumentEntry& document = Documents[index];
-				CDataTree target;
-				if (!MakeReferenceTree(SArchiveRef::MakeAsset(document.Guid, document.MountPath), target, error)
-					|| edit.SetSubtree(remap, document.Label, target.GetRoot()) == CDataTreeEdit::InvalidNode)
+				if (!ExtractMaterial(
+					MakeMaterialReference(document), MakeFileReference(document), nullptr, &edit, error))
 				{
 					break;
 				}
@@ -2338,6 +2332,62 @@ public:
 };
 }
 
+
+CDataTreeEdit EditSubAssets (const SAssetMeta& Meta)
+{
+	CDataTreeEdit edit;
+	if (Meta.SubAssets.IsEmpty() || !Meta.SubAssets.GetRoot().IsMap())
+	{
+		(void)edit.ResetToMap();
+	}
+	else
+	{
+		edit.Reset(Meta.SubAssets);
+	}
+	return edit;
+}
+
+bool ExtractMaterial (
+	const SArchiveRef& Material,
+	const SArchiveRef& File,
+	CDataTreeEdit* Document,
+	CDataTreeEdit* SubAssets,
+	FString& OutError)
+{
+	if (Document != nullptr)
+	{
+		CDataTree base;
+		if (!MakeReferenceTree(Material, base, OutError))
+		{
+			return false;
+		}
+		if (Document->SetSubtree(Document->GetRoot(), BaseKey, base.GetRoot()) == CDataTreeEdit::InvalidNode)
+		{
+			OutError = "the document takes no `base:`";
+			return false;
+		}
+	}
+	if (SubAssets != nullptr)
+	{
+		const uint32 root = SubAssets->GetRoot();
+		uint32 remap = SubAssets->FindChild(root, RemapKey);
+		if (!SubAssets->IsValid(remap) || SubAssets->GetKind(remap) != reflect::EDataNodeKind::Map)
+		{
+			remap = SubAssets->SetMap(root, RemapKey);
+		}
+		CDataTree file;
+		if (!MakeReferenceTree(File, file, OutError))
+		{
+			return false;
+		}
+		if (SubAssets->SetSubtree(remap, Material.Sub, file.GetRoot()) == CDataTreeEdit::InvalidNode)
+		{
+			OutError = "the model's meta takes no line of `SubAssets.Remap`";
+			return false;
+		}
+	}
+	return true;
+}
 
 SMigrateResult MigrateModelMaterials (const SMigrateContext& Context)
 {
