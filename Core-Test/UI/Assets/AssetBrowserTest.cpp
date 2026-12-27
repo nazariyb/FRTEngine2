@@ -1,0 +1,858 @@
+// The Content Browser (UI/Assets/AssetBrowser.h) with a person's mouse and keyboard, without a device. Invariants:
+// - a folder is shown with its folders first, and a search with what matches in it and below;
+// - back and forward go through the folders and searches, never to a folder that is gone;
+// - a name is typed at its place: a refused one gives nothing, Enter gives it once and opens nothing, Esc leaves nothing, and
+//   a file or folder is made only by Enter;
+// - a drag moves, with Ctrl it copies, and it does what it said; onto what refuses it nothing happens, nor after Esc;
+// - a command never touches what is selected but not shown;
+// - what a command made is selected, and where a search hides it the browser says so; after a deletion the next one is selected;
+// - what is selected stays selected through a move, also a folder, which has no id.
+#include "UI/Assets/WidgetTestWorld.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <filesystem>
+#include <optional>
+
+#include "TestCommon.h"
+
+#include "Assets/Browsing/EditorAssetState.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/AssetCommandRunner.h"
+#include "UI/Assets/AssetBrowser.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+namespace
+{
+using Names_T = std::vector<FString>;
+
+
+// The browser over the small project, and an editor behind it that carries out the commands on the registry at once.
+struct BrowserWorld_T : test::WidgetTestWorld_T
+{
+	BrowserWorld_T ()
+	{
+		CountFramesApart();
+		State.TileSize = 6.0f;
+		DrawContent = [this] { WithHost([this] (const ui::AssetBrowserHost_H& Host) { Browser.Draw(Host); }); };
+		Run(4u);
+	}
+
+	// The tiles keep the number of the frame in which a drag ended, for Esc then clears no selection. A later test has a
+	// frame of the same number, with another Esc in it: so the frames of these tests have numbers of their own.
+	static void CountFramesApart ()
+	{
+		static int gWorlds = 0;
+		ImGuiContext& context = *ImGui::GetCurrentContext();
+		context.FrameCount = ++gWorlds * 100'000;
+		context.FrameCountEnded = context.FrameCount;
+		context.FrameCountPlatformEnded = context.FrameCount;
+		context.FrameCountRendered = context.FrameCount;
+	}
+
+	void WithHost (const std::function<void(const ui::AssetBrowserHost_H&)>& Use)
+	{
+		const std::shared_ptr<const CRegistryView> view = Store.Acquire();
+		BrowserFacts_H facts { *view };
+		facts.FindOwnerRoot = [] (MountId Mount) -> std::optional<uint32>
+		{
+			return Mount == EngineMountId ? std::nullopt : std::optional<uint32>(Mount);
+		};
+		facts.IsInspectable = [this] (SRecordId) { return bInspectable; };
+		const AssetTileSources_H sources;
+		ui::AssetBrowserHost_H host {
+			.View = view,
+			.Mounts = &Mounts,
+			.Selection = Selection,
+			.State = State,
+			.Facts = facts,
+			.Sources = sources,
+			.Saved = Saved,
+			.bScanning = bScanning,
+			.ScannedCount = 1240u,
+			.FileCount = 8150u,
+		};
+		host.GetCommandStatus = [this] { return AssetCommandStatus_D { .Ticket = Ticket, .Text = Outcome.Text }; };
+		host.GetCommandOutcome = [this] (uint64) { return Outcome; };
+		host.Run = [this] (SAssetCommand Command) { Take(std::move(Command)); };
+		host.Open = [this] (const SelectionEntry_D& Entry) { Opened.push_back(NameOf(Entry.Asset)); };
+		host.PickFiles = [this] (FStringView Folder) { PickedFor = FString(Folder); };
+		host.Save = [this] (const SDataViewSettings& Search)
+		{
+			Saved.push_back(Search);
+			return FString();
+		};
+		Use(host);
+	}
+
+	// A key of the browser's, between two frames as the editor gives it.
+	void Do (BrowserAction_E Action)
+	{
+		WithHost([&] (const ui::AssetBrowserHost_H& Host) { Browser.Do(Action, Host); });
+		Run(3u);
+	}
+
+	void GoTo (FStringView Folder, FStringView Text = {})
+	{
+		WithHost([&] (const ui::AssetBrowserHost_H& Host) { Browser.GoTo(Folder, Text, Host); });
+		Run(3u);
+	}
+
+	// ---- the editor ----
+	void Take (SAssetCommand Command)
+	{
+		Commands.push_back(Command);
+		if (bHoldCommands)
+		{
+			return;
+		}
+		SRegistryDelta delta;
+		Outcome = { .State = AssetCommandState_E::Applied, .Text = "Done." };
+		for (const AssetCommandItem_D& item : Command.Items)
+		{
+			Apply(Command, item, delta);
+		}
+		++Ticket;
+		Store.Commit(std::move(delta));
+	}
+
+	void Apply (const SAssetCommand& Command, const AssetCommandItem_D& Item, SRegistryDelta& Delta)
+	{
+		using enum AssetCommandKind_E;
+		const CRegistryView& view = View();
+		const auto move = [&] (FStringView From, FStringView To, bool bCopy)
+		{
+			SAssetData data;
+			ASSERT_TRUE(view.GetRecord(Find(From), data));
+			SRecordUpsert& record = Add(Delta, To, data.Type, "Texture");
+			record.Guid = bCopy ? SGuid::NewRandom() : data.Id.Guid;
+			Outcome.Assets.push_back({ record.Guid });
+			if (!bCopy)
+			{
+				Delta.FileRemoves.emplace_back(From);
+			}
+		};
+		if (Command.Kind == NewFolder)
+		{
+			Delta.FolderUpserts.push_back({ .MountPath = Item.To });
+			return;
+		}
+		if (Command.Kind == Create)
+		{
+			SRecordUpsert& record = Add(Delta, Item.To, GetCore().Material, "Document");
+			Outcome.Assets.push_back({ record.Guid });
+			return;
+		}
+		SAssetData data;
+		std::vector<std::pair<FString, FString>> files;   // from and to
+		if (Item.Asset.IsValid())
+		{
+			ASSERT_TRUE(view.GetRecord(*view.Find(Item.Asset), data));
+			files.push_back({ FString(data.MountPath), Item.To });
+		}
+		else
+		{
+			view.ForEachFileUnder(*view.FindFolder(Item.From), [&] (uint32 Row)
+			{
+				SFileData file;
+				ASSERT_TRUE(view.GetFile(Row, file));
+				files.push_back({ FString(file.MountPath), Item.To + file.MountPath.RightChop(Item.From.Len()) });
+			});
+			if (Command.Kind != Duplicate)
+			{
+				Delta.FolderRemoves.push_back(Item.From);
+			}
+		}
+		for (const auto& [from, to] : files)
+		{
+			if (Command.Kind == Delete)
+			{
+				Delta.FileRemoves.push_back(from);
+			}
+			else
+			{
+				move(from, to, Command.Kind == Duplicate);
+			}
+		}
+	}
+
+	// ---- where things are ----
+	[[nodiscard]] SelectionEntry_D At (FStringView Path) const
+	{
+		return View().FindFolder(Path) ? SelectionEntry_D { {}, FString(Path) } : EntryOf(Path);
+	}
+
+	[[nodiscard]] ImVec2 TileAt (FStringView Path) const
+	{
+		const std::optional<ImVec4> rect = Browser.GetPane().FindItem(At(Path));
+		EXPECT_TRUE(rect) << FString(Path).CStr();
+		return rect ? ImVec2(rect->x + 15.0f, rect->y + 15.0f) : ImVec2(kNowhere, kNowhere);
+	}
+
+	[[nodiscard]] ImVec2 RowAt (FStringView Folder) const
+	{
+		const std::optional<ImVec4> rect = Browser.GetTree().FindRow(Folder);
+		EXPECT_TRUE(rect) << FString(Folder).CStr();
+		return rect ? ImVec2(rect->z - 8.0f, (rect->y + rect->w) * 0.5f) : ImVec2(kNowhere, kNowhere);
+	}
+
+	void ClickOn (ImVec2 Point)
+	{
+		MoveTo(Point);
+		Hold(true);
+		Hold(false);
+		Run();
+		Wait();
+	}
+
+	void ClickWith (ImGuiKey Modifier, ImVec2 Point)
+	{
+		ImGui::GetIO().AddKeyEvent(Modifier, true);
+		ClickOn(Point);
+		ImGui::GetIO().AddKeyEvent(Modifier, false);
+		Run(2u);
+	}
+
+	// The button is down at the end, over To.
+	void BeginDrag (ImVec2 From, ImVec2 To)
+	{
+		MoveTo(From);
+		Hold(true);
+		MoveTo(ImVec2(From.x + 12.0f, From.y + 8.0f));
+		MoveTo(To);
+	}
+
+	void DragTo (ImVec2 From, ImVec2 To)
+	{
+		BeginDrag(From, To);
+		Hold(false);
+		Run(3u);
+	}
+
+	// What the pane lists, in order.
+	[[nodiscard]] Names_T Listed () const
+	{
+		Names_T names;
+		for (uint32 place = 0u; place < Browser.GetPane().GetCount(); ++place)
+		{
+			const SelectionEntry_D entry = Browser.GetPane().GetEntry(place);
+			names.push_back(entry.Asset.IsValid() ? NameOf(entry.Asset) : entry.Path);
+		}
+		return names;
+	}
+
+	[[nodiscard]] bool Says (const char* Text) { return Read().View().Contains(Text); }
+
+	ui::AssetBrowser_T Browser;
+	EditorAssetState_D State;
+	std::filesystem::path Root = FString(u8"C:/Проєкт").ToPath();
+	CMountTable Mounts = CMountTable::ForPackage(Root / "Engine", Root / "Content");
+	std::vector<SDataViewSettings> Saved;
+	std::vector<SAssetCommand> Commands;
+	AssetCommandOutcome_D Outcome;
+	uint64 Ticket = 0u;
+	Names_T Opened;
+	FString PickedFor;
+	bool bHoldCommands = false;
+	bool bInspectable = true;
+	bool bScanning = false;
+};
+
+
+constexpr const char* kImages = "/Project/Images";
+constexpr const char* kModels = "/Project/Models";
+constexpr const char* kRock2 = "/Project/Images/Rock2.png";
+constexpr const char* kRock10 = "/Project/Images/Rock10.png";
+}
+
+
+TEST(AssetBrowserTest, AFolderShowsItsFoldersFirstAndASearchWhatIsBelow)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project");
+	EXPECT_EQ(world.Listed(), (Names_T { "/Project/Data", kImages, kModels }));
+	EXPECT_TRUE(world.Says("3 folders"));
+	world.GoTo(kModels);
+	EXPECT_EQ(world.Listed(), (Names_T { "/Project/Models/Old", "Crate" }));
+	EXPECT_TRUE(world.Says("1 folder, 1 asset"));
+	EXPECT_EQ(world.State.Folder, kModels);
+
+	world.GoTo("/Project");
+	world.Browser.FocusSearch();
+	world.Run(3u);
+	world.Type("r");
+	world.Type("ock");
+	EXPECT_EQ(world.Listed(), (Names_T { "Rock2", "Rock10" }));
+	EXPECT_TRUE(world.Says("2 assets match"));
+	EXPECT_EQ(world.Browser.GetQuery(), "rock dir:/Project");
+	EXPECT_EQ(world.SelectedNames(), Names_T {});
+	world.Press(ImGuiKey_DownArrow);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+	world.Press(ImGuiKey_RightArrow);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10" })) << "the keyboard is with the tiles";
+
+	// All mounts, which have no assets of their own.
+	world.GoTo("");
+	EXPECT_EQ(world.Listed(), (Names_T { "/Project", "/Engine" }));
+}
+
+TEST(AssetBrowserTest, ATypedFolderBecomesThePlaceWhereItIs)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.Browser.FocusSearch();
+	world.Run(3u);
+	world.Type("dir:/Project/Images");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project") << "it may go on";
+	world.Type(" rock");
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "rock" }));
+	EXPECT_EQ(world.Listed(), (Names_T { "Rock2", "Rock10" }));
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "" }));
+	EXPECT_EQ(world.Listed().size(), 4u);
+	world.Type("dir:/Project/Models");
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "" }));
+
+	world.GoTo("/Project/Data", "rust or dir:/Project/Images");
+	EXPECT_EQ(world.Listed().size(), 5u);
+	EXPECT_TRUE(world.Says("several folders"));
+	world.Do(BrowserAction_E::NewFolder);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen()) << "there is no place for it";
+}
+
+TEST(AssetBrowserTest, TheFolderAboveTheTilesCanBeTyped)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const auto type = [&] (const char* Path)
+	{
+		world.ClickOn(ImVec2(330.0f, 18.0f));   // beside the parts of the folder
+		world.Type(Path);
+		world.MoveTo(ImVec2(500.0f, 500.0f));
+		world.Press(ImGuiKey_Enter);
+		world.Run(2u);
+	};
+	type("/Project/Models/");
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "" }));
+	type(kRock2);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "" })) << "the folder of a file";
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+
+	type("/Project/Nothing");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
+	EXPECT_TRUE(world.Says("Nothing in the project is called so")) << "with the mouse elsewhere, too";
+	world.Type("/Project/Data");
+	EXPECT_FALSE(world.Says("Nothing in the project is called so")) << "it is another one now";
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
+	EXPECT_FALSE(world.Says("/Project/Data"));
+}
+
+TEST(AssetBrowserTest, BackAndForwardNeverGoToAFolderThatIsGone)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.ClickOn(world.RowAt(kImages));
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
+	world.ClickOn(world.TileAt(kRock10));
+	world.GoTo("/Project/Models/Old");
+	world.GoTo("/Project/Data", "річ");
+	const auto go = [&] (int Button)
+	{
+		world.MoveTo(ImVec2(500.0f, 500.0f));
+		ImGui::GetIO().AddMouseButtonEvent(Button, true);
+		world.Run();
+		ImGui::GetIO().AddMouseButtonEvent(Button, false);
+		world.Run(3u);
+	};
+	go(3);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { "/Project/Models/Old", "" }));
+	go(4);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { "/Project/Data", "річ" }));
+
+	SRegistryDelta delta;
+	delta.FileRemoves.push_back("/Project/Models/Old/M_Rust.frt");
+	delta.FolderRemoves.push_back("/Project/Models/Old");
+	world.Store.Commit(std::move(delta));
+	world.Selection.Select({});
+	world.Run(3u);
+	go(3);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "" })) << "past the one that is gone";
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10" })) << "as it was left";
+	go(3);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project");
+	go(3);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project") << "nothing is before it";
+
+	// The folder that is shown goes: the one above it is shown.
+	world.GoTo("/Project/Data");
+	SRegistryDelta gone;
+	for (const char* const file : { "Річ", "Шабля", "Weapons", "Ammo" })
+	{
+		gone.FileRemoves.push_back(FString::Format("/Project/Data/{}.frt", file));
+	}
+	gone.FolderRemoves.push_back("/Project/Data");
+	world.Store.Commit(std::move(gone));
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project");
+}
+
+TEST(AssetBrowserTest, ANameIsTypedWhereItStands)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.ClickOn(world.TileAt(kRock2));
+	world.Do(BrowserAction_E::Rename);
+	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->Stem, "Rock2") << "the extension stays";
+	world.Type("Rock10");
+	EXPECT_EQ(world.Browser.GetNameField().GetRefusal(), "there is a Rock10.png already");
+	world.Press(ImGuiKey_Enter);
+	EXPECT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_TRUE(world.Commands.empty());
+
+	// Whatever happens in the project, the tile keeps its place.
+	const ImVec2 before = world.TileAt(kRock2);
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/Images/Aaa.png");
+	world.Store.Commit(std::move(delta));
+	world.Run(30u);
+	EXPECT_EQ(world.Listed().size(), 4u);
+	EXPECT_EQ(world.TileAt(kRock2).x, before.x);
+
+	world.Type("b");   // behind what was refused: Rock10b
+	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->Stem, "Rock10b");
+	world.Press(ImGuiKey_Enter);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Kind, AssetCommandKind_E::Move);
+	EXPECT_EQ(world.Commands[0].Items[0].To, "/Project/Images/Rock10b.png");
+	EXPECT_EQ(world.Opened, Names_T {});
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10b" }));
+	EXPECT_EQ(world.Listed().size(), 5u);
+
+	// Esc, and a click elsewhere.
+	world.Do(BrowserAction_E::Rename);
+	world.Type("Other");
+	world.Press(ImGuiKey_Escape);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10b" })) << "it was the field's Esc";
+	world.Press(ImGuiKey_LeftArrow);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10" })) << "the keyboard is on the tile again";
+	world.Press(ImGuiKey_RightArrow);
+	world.Do(BrowserAction_E::Rename);
+	world.Type("Other");
+	world.ClickOn(world.TileAt("/Project/Images/Aaa.png"));
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Commands.size(), 1u);
+}
+
+TEST(AssetBrowserTest, AFolderIsRenamedInTheTreeThatHasTheKeyboard)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.ClickOn(world.TileAt(kRock2));
+	world.ClickOn(world.RowAt(kModels));
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	world.Do(BrowserAction_E::Rename);
+	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->Path, kModels) << "not the selected texture";
+	world.Type("Things");
+	world.Press(ImGuiKey_Enter);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Items[0].From, kModels);
+	EXPECT_EQ(world.Commands[0].Items[0].To, "/Project/Things");
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Things") << "the browser goes with it";
+}
+
+TEST(AssetBrowserTest, WhatCannotBeOpenedSaysWhy)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	const auto open = [&] (ImVec2 Point)
+	{
+		world.MoveTo(Point);
+		for (uint32 i = 0u; i < 2u; ++i)
+		{
+			world.Hold(true);
+			world.Hold(false);
+		}
+		world.Run(3u);
+	};
+	const ImVec2 crate = world.TileAt("/Project/Models/Crate.gltf");
+	open(crate);
+	EXPECT_EQ(world.Opened, (Names_T { "Crate" }));
+	world.bInspectable = false;
+	world.Wait();
+	open(crate);
+	EXPECT_EQ(world.Opened.size(), 1u);
+	EXPECT_EQ(world.Browser.GetNotice(), "Open: its settings are in its .meta file for now");
+	open(world.TileAt("/Project/Models/Old"));
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Models/Old") << "a folder can always be opened";
+}
+
+TEST(AssetBrowserTest, NothingIsMadeBeforeItsNameIsAccepted)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.Do(BrowserAction_E::NewFolder);
+	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->Stem, "New folder");
+	EXPECT_EQ(world.Listed().size(), 3u) << "its tile stands in front";
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Listed().size(), 2u);
+	EXPECT_TRUE(world.Commands.empty());
+
+	world.Do(BrowserAction_E::NewFolder);
+	world.Type("Props");
+	world.Press(ImGuiKey_Enter);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Kind, AssetCommandKind_E::NewFolder);
+	EXPECT_EQ(world.Commands[0].Items[0].To, "/Project/Models/Props");
+	world.Run(5u);
+	EXPECT_EQ(world.Listed(), (Names_T { "/Project/Models/Old", "/Project/Models/Props", "Crate" }));
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Props" }));
+}
+
+TEST(AssetBrowserTest, WhatACommandMadeIsSelectedOrSaidToBeHidden)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	const auto create = [&] (FStringView Path)
+	{
+		SAssetCommand command = MakeCreateCommand(Path, "frt.Material");
+		world.Take(std::move(command));
+		world.Outcome.Text = "Created it.";
+		world.Run(30u);
+	};
+	create("/Project/Models/M_New.frt");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "M_New" }));
+	EXPECT_TRUE(world.Browser.GetNotice().IsEmpty());
+
+	world.GoTo(kModels, "crate");
+	create("/Project/Models/M_Other.frt");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "M_Other" }));
+	EXPECT_EQ(world.Browser.GetNotice(), "Created it. The search hides it.");
+	EXPECT_TRUE(world.Says("1 selected (1 not shown)"));
+	world.GoTo(kModels);
+	EXPECT_TRUE(world.Browser.GetNotice().IsEmpty()) << "nothing hides it any more";
+
+	world.GoTo(kImages);
+	create("/Project/Models/M_Third.frt");
+	EXPECT_EQ(world.Browser.GetNotice(), "Created it. It is in /Project/Models.");
+	// What a move takes elsewhere was not made: nothing is said of it.
+	world.Selection.Select({});
+	world.Run();
+	SAssetCommand move = *MakeRenameCommand(world.View(), world.At(kRock2), "Moved.png");
+	move.Items[0].To = "/Project/Models/Moved.png";
+	world.Take(std::move(move));
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), Names_T {});
+}
+
+TEST(AssetBrowserTest, WhatIsNotShownIsNotTouched)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.ClickOn(world.TileAt(kRock2));
+	world.ClickWith(ImGuiMod_Ctrl, world.TileAt(kRock10));
+	world.ClickWith(ImGuiMod_Ctrl, world.TileAt("/Project/Images/Цегла.png"));
+	EXPECT_EQ(world.SelectedNames().size(), 3u);
+	world.GoTo(kImages, "rock");
+	EXPECT_TRUE(world.Says("3 selected (1 not shown)"));
+	world.bHoldCommands = true;
+	world.Do(BrowserAction_E::Delete);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	ASSERT_EQ(world.Commands[0].Items.size(), 2u);
+	EXPECT_EQ(world.Commands[0].Items[0].Asset, world.IdOf(kRock2));
+	EXPECT_EQ(world.Commands[0].Items[1].Asset, world.IdOf(kRock10));
+
+	// Nor is it dragged.
+	world.GoTo("/Project", "rock or crate");
+	const ImVec2 crate = world.TileAt("/Project/Models/Crate.gltf");
+	world.BeginDrag(world.TileAt(kRock2), crate);
+	ASSERT_NE(ui::GetDraggedAssets(), nullptr);
+	EXPECT_EQ(ui::GetDraggedAssets()->size(), 2u);
+	world.Press(ImGuiKey_Escape);
+	world.Hold(false);
+	world.Run(3u);
+	EXPECT_EQ(world.Commands.size(), 1u);
+}
+
+TEST(AssetBrowserTest, AfterADeletionTheNextOneIsSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	const Names_T names = world.Listed();   // Rock2, Rock10, Дерево, Цегла
+	ASSERT_EQ(names.size(), 4u);
+	world.ClickOn(world.TileAt(kRock10));
+	world.Do(BrowserAction_E::Delete);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { names[2] }));
+	world.Do(BrowserAction_E::Delete);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { names[3] }));
+	world.Do(BrowserAction_E::Delete);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { names[0] })) << "nothing is behind the last one";
+}
+
+TEST(AssetBrowserTest, ADragMovesAndWithCtrlItCopies)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/Loose.png");
+	registry_test::AddTexture(delta, "/Engine/White.png");
+	world.Store.Commit(std::move(delta));
+	world.Run(30u);
+	const char* const loose = "/Project/Loose.png";
+	// Esc takes it back, and nothing happens at the release.
+	world.BeginDrag(world.TileAt(loose), world.TileAt(kModels));
+	EXPECT_TRUE(world.Says("Move Loose.png to /Project/Models"));
+	world.Press(ImGuiKey_Escape);
+	world.Hold(false);
+	world.Run(3u);
+	EXPECT_TRUE(world.Commands.empty());
+	// Beside the folders it stays where it is; onto a folder that nobody may write to neither.
+	world.BeginDrag(world.TileAt(loose), ImVec2(900.0f, 600.0f));
+	EXPECT_TRUE(world.Says("already here"));
+	world.Hold(false);
+	world.Run(3u);
+	world.BeginDrag(world.TileAt(loose), world.RowAt("/Engine"));
+	EXPECT_TRUE(world.Says("/Engine is read-only"));
+	world.Hold(false);
+	world.Run(3u);
+	EXPECT_TRUE(world.Commands.empty());
+
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	world.DragTo(world.TileAt(loose), world.TileAt(kModels));
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	world.Run(3u);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Kind, AssetCommandKind_E::Duplicate);
+	EXPECT_EQ(world.Commands[0].Items[0].To, "/Project/Models/Loose.png");
+
+	// Into a folder of the tree.
+	world.DragTo(world.TileAt(loose), world.RowAt(kImages));
+	ASSERT_EQ(world.Commands.size(), 2u);
+	EXPECT_EQ(world.Commands[1].Kind, AssetCommandKind_E::Move);
+	EXPECT_EQ(world.Commands[1].Items[0].To, "/Project/Images/Loose.png");
+	// And a folder out of the tree into one of the pane.
+	world.DragTo(world.RowAt("/Project/Data"), world.TileAt(kModels));
+	ASSERT_EQ(world.Commands.size(), 3u);
+	EXPECT_EQ(world.Commands[2].Items[0].From, "/Project/Data");
+	EXPECT_EQ(world.Commands[2].Items[0].To, "/Project/Models/Data");
+}
+
+TEST(AssetBrowserTest, AFolderOpensUnderADragThatRests)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.BeginDrag(world.TileAt(kRock2), world.RowAt(kModels));
+	EXPECT_FALSE(world.Browser.GetTree().FindRow("/Project/Models/Old"));
+	world.Run(60u);
+	ASSERT_TRUE(world.Browser.GetTree().FindRow("/Project/Models/Old"));
+	world.MoveTo(world.RowAt("/Project/Models/Old"));
+	world.Hold(false);
+	world.Run(3u);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Items[0].To, "/Project/Models/Old/Rock2.png");
+
+	// In the pane the browser goes into it, and what is dragged comes along.
+	world.GoTo("/Project");
+	world.BeginDrag(world.TileAt("/Project/Data"), world.TileAt(kModels));
+	world.Run(60u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	ASSERT_NE(ui::GetDraggedAssets(), nullptr);
+	world.MoveTo(world.TileAt("/Project/Models/Old"));
+	world.Hold(false);
+	world.Run(3u);
+	ASSERT_EQ(world.Commands.size(), 2u);
+	EXPECT_EQ(world.Commands[1].Items[0].To, "/Project/Models/Old/Data");
+}
+
+TEST(AssetBrowserTest, FoldersAndAssetsStaySelectedThroughAMove)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.Selection.Select({ world.At("/Project/Models/Old"), world.At("/Project/Models/Crate.gltf") });
+	world.Run(2u);
+	world.ClickOn(world.RowAt(kModels));
+	world.Do(BrowserAction_E::Rename);
+	world.Type("Things");
+	world.Press(ImGuiKey_Enter);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Things/Old", "Crate" }));
+	EXPECT_EQ(world.Listed(), (Names_T { "/Project/Things/Old", "Crate" }));
+
+	// And back again, as an undo does it.
+	SAssetCommand back;
+	back.Kind = AssetCommandKind_E::Move;
+	back.Items.push_back({ .From = "/Project/Things", .To = kModels });
+	world.Take(std::move(back));
+	world.Run(30u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Old", "Crate" }));
+}
+
+TEST(AssetBrowserTest, WhatIsInAnAssetOpensBelowIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo("/Project/Data");
+	EXPECT_EQ(world.Listed(), (Names_T { "Ammo", "Weapons", "Річ", "Шабля" }));
+	for (const float size : { 6.0f, 9.0f, 3.0f })
+	{
+		world.State.TileSize = size;
+		world.Run(5u);
+		const std::optional<ImVec4> tile = world.Browser.GetPane().FindItem(world.At("/Project/Data/Weapons.frt"));
+		ASSERT_TRUE(tile);
+		// Its ">": right of the name on a tile, in front of the name in the list.
+		const ImVec2 arrow = size < ui::kMinTileSize
+			? ImVec2(tile->x + 8.0f, (tile->y + tile->w) * 0.5f)
+			: ImVec2(tile->z - 8.0f, tile->y + size * ImGui::GetFontSize() + 6.0f);
+		world.ClickOn(arrow);
+		EXPECT_EQ(world.Listed(), (Names_T { "Ammo", "Weapons", "Rifle556", "Rifle", "Axe", "Річ", "Шабля" })) << size;
+		EXPECT_EQ(world.Opened, Names_T {});
+		world.ClickOn(arrow);
+		EXPECT_EQ(world.Listed().size(), 4u) << size;
+	}
+}
+
+TEST(AssetBrowserTest, FilesOfTheDiskAreImportedAndThoseOfTheProjectMoved)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	EXPECT_EQ(world.Browser.FindDropFolder(world.TileAt(kModels)), kModels);
+	EXPECT_EQ(world.Browser.FindDropFolder(world.RowAt(kImages)), kImages);
+	EXPECT_EQ(world.Browser.FindDropFolder(ImVec2(900.0f, 600.0f)), "/Project") << "the folder that is shown";
+	EXPECT_FALSE(world.Browser.FindDropFolder(ImVec2(2000.0f, 600.0f)));
+	const std::vector<std::filesystem::path> files = {
+		FString(u8"D:/Камінь.png").ToPath(), world.Root / "Content" / "Images" / "Rock2.png"
+	};
+	world.bHoldCommands = true;
+	const auto drop = [&] (FStringView Folder)
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.TakeFiles(files, Folder, Host); });
+	};
+	drop(kModels);
+	ASSERT_EQ(world.Commands.size(), 2u);
+	EXPECT_EQ(world.Commands[0].Kind, AssetCommandKind_E::Import);
+	EXPECT_EQ(world.Commands[0].Items[0].To, u8"/Project/Models/Камінь.png");
+	EXPECT_EQ(world.Commands[1].Kind, AssetCommandKind_E::Move);
+	EXPECT_EQ(world.Commands[1].Items[0].To, "/Project/Models/Rock2.png");
+	drop("");
+	EXPECT_EQ(world.Commands.size(), 2u);
+	EXPECT_EQ(world.Browser.GetNotice(), "Nothing was taken: choose a folder first");
+}
+
+TEST(AssetBrowserTest, TheTreeIsWalkedWithTheKeyboard)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.ClickOn(world.RowAt("/Project"));
+	world.Press(ImGuiKey_DownArrow);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Data");
+	world.Press(ImGuiKey_DownArrow);
+	world.Press(ImGuiKey_DownArrow);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	EXPECT_FALSE(world.Browser.GetTree().FindRow("/Project/Models/Old"));
+	world.Press(ImGuiKey_RightArrow);
+	EXPECT_TRUE(world.Browser.GetTree().FindRow("/Project/Models/Old"));
+	EXPECT_EQ(world.State.ExpandedFolders, (Names_T { "/Project", kModels }));
+	world.Press(ImGuiKey_RightArrow);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Models/Old");
+	world.Press(ImGuiKey_LeftArrow);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	world.Press(ImGuiKey_LeftArrow);
+	EXPECT_FALSE(world.Browser.GetTree().FindRow("/Project/Models/Old"));
+
+	// Where the browser goes by itself the tree opens.
+	world.GoTo("/Project/Models/Old");
+	EXPECT_TRUE(world.Browser.GetTree().FindRow("/Project/Models/Old"));
+}
+
+TEST(AssetBrowserTest, TheListHasTheSameOrderAndTheSameSelection)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo("/Project");
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/B.png");
+	registry_test::AddTexture(delta, "/Project/A.png");
+	world.Store.Commit(std::move(delta));
+	world.Run(30u);
+	const Names_T names = world.Listed();
+	EXPECT_EQ(names, (Names_T { "/Project/Data", kImages, kModels, "A", "B" }));
+	world.ClickOn(world.TileAt("/Project/B.png"));
+	world.State.TileSize = 3.0f;
+	world.Run(5u);
+	EXPECT_EQ(world.Listed(), names);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "B" }));
+	world.ClickOn(world.TileAt(kModels));
+	EXPECT_EQ(world.SelectedNames(), (Names_T { kModels }));
+	world.State.bSortDescending = true;
+	world.Run(5u);
+	EXPECT_EQ(world.Listed(), (Names_T { "/Project/Data", kImages, kModels, "B", "A" })) << "the folders stay in front";
+}
+
+TEST(AssetBrowserTest, AnEmptyPaneSaysWhyItIsEmpty)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages, "nothingiscalledso");
+	EXPECT_TRUE(world.Says("Nothing in /Project/Images matches."));
+	EXPECT_TRUE(world.Says("[ Search all folders ]"));
+	EXPECT_TRUE(world.Says("[ Clear the search ]"));
+	world.GoTo(kImages, "nothingiscalledso Width>=");
+	EXPECT_TRUE(world.Says("The search cannot be read."));
+	SRegistryDelta delta;
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Empty" });
+	delta.FolderUpserts.push_back({ .MountPath = "/Engine/Empty" });
+	world.Store.Commit(std::move(delta));
+	world.GoTo("/Project/Empty");
+	EXPECT_TRUE(world.Says("This folder is empty. Drop files here, or"));
+	world.GoTo("/Engine/Empty");
+	EXPECT_TRUE(world.Says("This folder is empty."));
+	EXPECT_FALSE(world.Says("Drop files here"));
+	world.bScanning = true;
+	EXPECT_TRUE(world.Says("Scanning: 1,240 of 8,150 files"));
+}
+
+TEST(AssetBrowserTest, ASavedSearchIsTheWholeQuery)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SDataViewSettings saved;
+	saved.Name = "Rocks";
+	saved.Query = "rock dir:/Project/Images";
+	saved.Filters.push_back({ "$Type", "Texture" });
+	saved.SortColumn = "$Name";
+	saved.bDescending = true;
+	world.Saved = { saved };
+	world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.GoTo("", saved.Query, Host); });
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "rock" }));
+	EXPECT_EQ(world.Browser.GetQuery(), saved.Query);
+	world.GoTo(kImages);
+	EXPECT_EQ(world.Browser.GetQuery(), "dir=/Project/Images");
+	world.GoTo("", world.Browser.GetQuery());
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "" }));
+}
+#endif

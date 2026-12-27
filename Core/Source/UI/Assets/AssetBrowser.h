@@ -1,0 +1,256 @@
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "imgui.h"
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Browsing/AssetTile.h"
+#include "Assets/Browsing/BrowserActions.h"
+#include "Assets/Browsing/BrowserList.h"
+#include "Assets/Browsing/FolderTree.h"
+#include "Assets/Browsing/NavigationHistory.h"
+#include "Assets/Meta/AssetCommands.h"
+#include "Containers/String.h"
+#include "Containers/StringView.h"
+#include "UI/Assets/AssetPane.h"
+#include "UI/Assets/FolderPane.h"
+#include "UI/Assets/NameField.h"
+#include "UI/Assets/QueryBar.h"
+
+
+/**
+ * The Content Browser: the project's folders and what is in them, a search, and everything that is done to files. Dev builds
+ * only; in Headless builds, which have no ImGui, nothing here is defined.
+ */
+#if FRT_WITH_DEV_TOOLS
+namespace frt::assets
+{
+struct AssetCommandOutcome_D;
+struct AssetCommandStatus_D;
+struct EditorAssetState_D;
+struct SDataViewSettings;
+}
+
+
+namespace frt::ui
+{
+/**
+ * What the browser works with, and what it leaves to whoever has it. The functions are called while a call of the browser runs
+ * and not after it; one that is not set is not there, and nor is what it is for.
+ */
+struct AssetBrowserHost_H
+{
+	std::shared_ptr<const assets::CRegistryView> View;   // not null
+	const assets::CMountTable* Mounts = nullptr;
+	assets::AssetSelection_T& Selection;
+	assets::EditorAssetState_D& State;     // the folder, the size of the tiles, the order, the open folders
+	const assets::BrowserFacts_H& Facts;   // of View
+	const assets::AssetTileSources_H& Sources;
+	const std::vector<assets::SDataViewSettings>& Saved;   // the saved searches
+	// ---- the first scan of the project ----
+	bool bScanning = false;
+	uint64 ScannedCount = 0u;
+	uint64 FileCount = 0u;    // 0: it is not known yet how many there are
+	FString VersionControl;   // "Git"; empty: the project has none
+	// ---- what the commands do (AssetCommands_T): what one made is selected ----
+	std::function<assets::AssetCommandStatus_D()> GetCommandStatus;
+	std::function<assets::AssetCommandOutcome_D(uint64 Ticket)> GetCommandOutcome;
+	// ---- what is done elsewhere ----
+	std::function<void(assets::SAssetCommand Command)> Run;            // it may ask something first
+	std::function<void(const assets::SelectionEntry_D& Entry)> Open;   // an asset, in the panel that shows it
+	std::function<void(FStringView Folder)> PickFiles;                 // the files to import into Folder
+	std::function<void(FStringView MountPath)> ShowInExplorer;
+	std::function<void(FStringView MountPath)> OpenFile;                  // in the program that the system has for it
+	std::function<void(const assets::SelectionEntry_D& Entry)> Explain;   // where its settings come from
+	std::function<void(const assets::SelectionEntry_D& Entry)> ShowReferences;
+	std::function<void()> ReadSaved;                                        // Saved again, whose list is about to be shown
+	std::function<FString(const assets::SDataViewSettings& Search)> Save;   // why it could not; empty: it is saved
+	// ---- what is drawn ----
+	std::function<FString(assets::BrowserAction_E Action)> DescribeKeys;   // "Ctrl+D"; empty: it has none
+	std::function<ImTextureID(const assets::SAssetId& Asset)> FindPicture;
+	std::function<bool()> HasCommandLine;   // there is something to say about the commands
+	std::function<void(float Width)> DrawCommandLine;
+};
+
+
+/**
+ * A row with the way to the folder, the search and the buttons; the tree of the folders beside what is in the one that is
+ * shown; and a line that says what is shown and what the commands do. What is selected is the editor's one selection. A menu
+ * and a key act on what is selected in the pane that has the keyboard: the folder of the tree, or those of the selected assets
+ * that are shown beside it.
+ *
+ * Main thread. It fills the rest of the current window.
+ */
+class FRT_CORE_API AssetBrowser_T
+{
+public:
+	// Ddc and Pool: as CDataView's; the folder tree is made on the pool too.
+	explicit AssetBrowser_T (assets::CDerivedDataCache* Ddc = nullptr, jobs::CWorkerPool* Pool = nullptr);
+
+	void Draw (const AssetBrowserHost_H& Host);
+
+	// ---- the keys ----
+	// To what the pane with the keyboard has selected. What cannot be done is said in the line below.
+	void Do (assets::BrowserAction_E Action, const AssetBrowserHost_H& Host);
+	void FocusSearch () { Bar.Focus(); }
+	void GoBack (const AssetBrowserHost_H& Host) { Go(false, Host); }
+	void GoForward (const AssetBrowserHost_H& Host) { Go(true, Host); }
+	void GoToParent (const AssetBrowserHost_H& Host);
+
+	// ---- from elsewhere ----
+	// The folder of Entry, or the folder itself when it is one, without a search; what is in it is selected.
+	void Show (const assets::SelectionEntry_D& Entry, const AssetBrowserHost_H& Host);
+	void GoTo (FStringView Folder, FStringView Text, const AssetBrowserHost_H& Host);
+	// Files of the disk that were dropped on Folder: those of a mount are moved, all others imported.
+	void TakeFiles (std::span<const std::filesystem::path> Files, FStringView Folder, const AssetBrowserHost_H& Host);
+	// The folder that takes what is dropped at that point of the screen: that of a tile, a row or a part of the way to the
+	// folder, else the one that is shown. nullopt: the point is not over the browser. As it was drawn last.
+	[[nodiscard]] std::optional<FString> FindDropFolder (ImVec2 Point) const;
+
+	// ---- what is shown ----
+	[[nodiscard]] const assets::BrowserSearch_D& GetSearch () const noexcept { return Search; }
+	// The whole search as a query, with its folder: "rust dir:/Project/Models".
+	[[nodiscard]] FString GetQuery () const;
+	[[nodiscard]] const AssetPane_T& GetPane () const noexcept { return Pane; }
+	[[nodiscard]] const FolderPane_T& GetTree () const noexcept { return Tree; }
+	[[nodiscard]] const NameField_T& GetNameField () const noexcept { return NameField; }
+	// What the line below says beside the commands' own; empty: nothing.
+	[[nodiscard]] const FString& GetNotice () const noexcept { return Notice.Text; }
+
+	// Before the registry and the pool go: nothing of it runs on the pool after this.
+	void ShutDown ();
+
+private:
+	struct Notice_D
+	{
+		FString Text;
+		bool bRefused = false;
+		std::optional<assets::SelectionEntry_D> ToShow;   // [Show] goes to it
+		double Since = 0.0;
+	};
+
+
+	// A folder that a command of the browser moved. What names it by its path follows, also through an undo.
+	struct FolderMove_D
+	{
+		FString From;
+		FString To;
+		bool bDone = false;
+	};
+
+
+	struct CrumbRect_D
+	{
+		FString Folder;
+		ImVec4 Rect;
+	};
+
+
+	// ---- where it is ----
+	void Start (const AssetBrowserHost_H& Host);
+	void SetSearch (assets::BrowserSearch_D NewSearch, const AssetBrowserHost_H& Host, bool bVisit);
+	void Go (bool bForward, const AssetBrowserHost_H& Host);
+	void TakeText (const AssetBrowserHost_H& Host, bool bStillTyping);
+	void FollowView (const AssetBrowserHost_H& Host);
+	void FollowMoves (const AssetBrowserHost_H& Host);
+	void NoteFocused (const AssetBrowserHost_H& Host);
+	// The folder where something is made; empty: there is none.
+	[[nodiscard]] FStringView GetHere () const noexcept;
+	[[nodiscard]] static FStringLiteral GetActionLabel (assets::BrowserAction_E Action) noexcept;
+
+	// ---- what it does ----
+	void Run (assets::SAssetCommand Command, const AssetBrowserHost_H& Host);
+	// One that cannot be done is said in the line below instead.
+	void TryFor (assets::BrowserAction_E Action, const assets::BrowserTargets_D& For, const AssetBrowserHost_H& Host);
+	void DoFor (assets::BrowserAction_E Action, const assets::BrowserTargets_D& For, const AssetBrowserHost_H& Host);
+	void OpenNew (const assets::CreateKind_D* Kind, FStringView Type, const AssetBrowserHost_H& Host);
+	void TakeName (const NameEdit_D& Named, const AssetBrowserHost_H& Host);
+	void WatchCommands (const AssetBrowserHost_H& Host);
+	void ShowMade (const AssetBrowserHost_H& Host);
+	void Say (FString Text, bool bRefused);
+	[[nodiscard]] assets::BrowserTargets_D MakeFolderTargets (FStringView Folder, const AssetBrowserHost_H& Host) const;
+	const assets::BrowserTargets_D& GetTargets (const AssetBrowserHost_H& Host);
+
+	// ---- how it looks (AssetBrowserMenus.cpp has the menus) ----
+	void DrawTop (const AssetBrowserHost_H& Host, bool bNarrow);
+	void DrawWay (const AssetBrowserHost_H& Host, float Width);
+	void DrawButtons (const AssetBrowserHost_H& Host, bool bIcons);
+	void DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList);
+	void DrawEmpty (const AssetBrowserHost_H& Host);
+	void DrawTreePane (const AssetBrowserHost_H& Host, float Height);
+	void DrawAssetPane (const AssetBrowserHost_H& Host, float Height, bool bOnlyList);
+	// The entry of a menu; one that is not for these is not there. Whether it was chosen.
+	bool DrawAction (
+		assets::BrowserAction_E Action,
+		const assets::BrowserTargets_D& For,
+		const AssetBrowserHost_H& Host);
+	void DrawAssetMenu (const AssetBrowserHost_H& Host);
+	void DrawFolderMenu (FStringView Folder, const AssetBrowserHost_H& Host);
+	void DrawCreateMenu (FStringView Folder, const AssetBrowserHost_H& Host);
+	void DrawTypeMenu (const assets::CreateKind_D& Kind, FStringView Folder, const AssetBrowserHost_H& Host);
+	void DrawSavedMenu (const AssetBrowserHost_H& Host);
+	void ApplySaved (const assets::SDataViewSettings& Saved, const AssetBrowserHost_H& Host);
+	[[nodiscard]] FolderDrops_H MakeDrops (const AssetBrowserHost_H& Host);
+
+	assets::BrowserSearch_D Search;
+	assets::NavigationHistory_T History;
+	QueryBar_T Bar;
+	assets::FolderTreeFeed_T Folders;
+	FolderPane_T Tree;
+	AssetPane_T Pane;
+	NameField_T NameField;
+	bool bStarted = false;
+	bool bTyping = false;                                    // the search field has the keyboard
+	std::shared_ptr<const assets::CRegistryView> LastView;   // of the last frame
+	uint64 NotedSelection = ~0ull;                           // the revision whose focused entry the history has
+
+	// ---- the way to the folder, typed ----
+	std::optional<FString> WayText;
+	bool bFocusWay = false;
+	FString WayRefusal;
+	std::vector<CrumbRect_D> Crumbs;   // of the last frame
+	FolderDropTargets_T CrumbTargets;
+	ImVec4 PaneRect;   // of what is beside the tree
+
+	// ---- what the commands do ----
+	std::vector<FolderMove_D> Moves;   // the newest last
+	uint64 WatchedTicket = 0u;
+	bool bWatching = false;                                    // until it has ended
+	std::shared_ptr<const assets::CRegistryView> ViewBefore;   // the command
+	std::vector<assets::SAssetId> Made;                        // that shall be selected as soon as it is in the view
+	std::optional<FString> MadeFolder;
+	FString MadeText;   // "Created M_Rust."
+	double MadeSince = 0.0;
+	std::vector<assets::SelectionEntry_D> Deleted;   // that are about to go
+	assets::SelectionEntry_D AfterDeleted;           // which is selected then
+	Notice_D Notice;
+
+	// ---- the targets of the menus and keys, as long as nothing changes ----
+	assets::BrowserTargets_D Targets;
+	std::vector<assets::SelectionEntry_D> TargetEntries;
+	uint64 TargetsRevision = ~0ull;
+	double TargetsSince = -1.0;
+	bool bTargetsOfTree = false;
+
+	// ---- the drop under the mouse ----
+	assets::BrowserDrop_D Drop;
+	FString DropFolder;
+	std::vector<assets::SelectionEntry_D> DropEntries;
+	bool bDropCopies = false;
+	double DropSince = -1.0;
+
+	// ---- the menus' own fields ----
+	FString TypeFilter;
+	FString SaveName;
+	FString SaveRefusal;
+};
+}
+#endif
