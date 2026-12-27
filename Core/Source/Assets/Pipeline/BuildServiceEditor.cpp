@@ -16,37 +16,10 @@ namespace frt::assets
 {
 namespace
 {
-// "A:<id64>" or "I:<id64>", in a text for a person.
-constexpr uint32 kStepKeyLength = 18u;
-
-// Whether such a key is at the byte At of Text, which may be inside another character.
-bool HasStepKey (FStringView Text, uint32 At)
-{
-	const char* const data = Text.GetData() + At;
-	return Text.Len() - At >= kStepKeyLength && (data[0] == 'A' || data[0] == 'I') && data[1] == ':'
-		&& std::all_of(
-			data + 2, data + kStepKeyLength,
-			[] (char Ch) { return (Ch >= '0' && Ch <= '9') || (Ch >= 'a' && Ch <= 'f'); });
-}
-
 std::optional<SAssetId64> ParseStepKey (FStringView Key)
 {
 	const std::optional<SAssetId64> asset = ParseStoreKey(Key);
 	return asset ? asset : ParseTranslateKey(Key);
-}
-
-// The keys of builds that Text names, in their order.
-std::vector<FString> FindStepKeys (FStringView Text)
-{
-	std::vector<FString> keys;
-	for (uint32 at = 0u; at < Text.Len(); ++at)
-	{
-		if (HasStepKey(Text, at))
-		{
-			keys.emplace_back(Text.Mid(at, kStepKeyLength));
-		}
-	}
-	return keys;
 }
 
 // The asset that a step's id names: "<guid>" or "<guid>#<sub-id>" (MakePlan).
@@ -257,6 +230,7 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 					return;
 				}
 			}
+			NoteFailedInputs(Outcome.Diagnostics);
 			why = DescribeFailure(out.Entry.Diagnostics, Outcome.Diagnostics);
 		}
 		else
@@ -489,7 +463,6 @@ std::map<FString, CBuildService::SImpl::ProblemSource_D> CBuildService::SImpl::F
 {
 	std::map<FString, ProblemSource_D> sources;
 	const CRegistryView& view = Desc.Registry->Live();
-	const uint64 registryRevision = Desc.Registry->GetRevision();
 
 	// What BuildState has as failed, and the crashes.
 	std::set<FString> steps = FailedSteps;
@@ -546,7 +519,7 @@ std::map<FString, CBuildService::SImpl::ProblemSource_D> CBuildService::SImpl::F
 		}
 		ProblemSource_D source { *id, FString(data.MountPath), FString(owner.MountPath) };
 		source.Lines = loose.Lines;
-		source.RegistryRevision = loose.RegistryRevision;
+		source.Inputs = loose.Inputs;
 		const SPlanResult plan = translated ? MakeTranslatePlan(*id) : MakePlan(*id, EStepKind::Store);
 		if (loose.StepText.IsEmpty())
 		{
@@ -557,13 +530,6 @@ std::map<FString, CBuildService::SImpl::ProblemSource_D> CBuildService::SImpl::F
 			source.bStands = plan.Run->Plan.StepText == loose.StepText && GetPlanStamp(plan.Run->Plan) == loose.Stamp
 				&& CBuilderRegistry::Get().GetRevision() == loose.BuilderRevision
 				&& (!RunsExternalTool(plan.Run->Plan) || CExternalTools::Get().GetGeneration() == loose.ToolGeneration);
-			for (FString& input : FindStepKeys(JoinLines(loose.Lines, {})))
-			{
-				if (input != key)
-				{
-					source.Inputs.push_back(std::move(input));
-				}
-			}
 		}
 		if (source.bStands || !sources.contains(key))
 		{
@@ -582,10 +548,10 @@ std::map<FString, CBuildService::SImpl::ProblemSource_D> CBuildService::SImpl::F
 			{
 				continue;
 			}
-			source.bStands = std::any_of(source.Inputs.begin(), source.Inputs.end(), [&] (const FString& Input)
+			source.bStands = std::any_of(source.Inputs.begin(), source.Inputs.end(), [&] (const auto& Input)
 			{
-				const std::optional<bool> builds = FindStepVerdict(sources, Input);
-				return builds ? !*builds : source.RegistryRevision == registryRevision;
+				const std::optional<bool> builds = FindStepVerdict(sources, Input.first);
+				return builds ? !*builds : GetRecordRevision(Input.first) == Input.second;
 			});
 			bChanged = bChanged || !source.bStands;
 		}
@@ -603,7 +569,23 @@ std::optional<bool> CBuildService::SImpl::FindStepVerdict (
 	}
 	const std::optional<SAssetId64> translated = ParseTranslateKey(Key);
 	const std::optional<SAssetId64> id = translated ? translated : ParseStoreKey(Key);
-	return id && JudgeUpstream(SUpstreamInputName { *id, translated.has_value(), FStringView() }, 0u) != nullptr
+	if (!id)
+	{
+		return std::nullopt;
+	}
+	if (const SPlanResult plan = translated ? SPlanResult {} : MakePlan(*id, EStepKind::Store); plan.Run)
+	{
+		// Of a step that failed on its record's Translate step, only that one is a source (NoteLooseFailure).
+		const auto translate = Sources.find(plan.Run->Plan.TranslateKey);
+		if (translate != Sources.end() && translate->second.bStands)
+		{
+			return false;
+		}
+	}
+	const auto state = translated ? Assets.end() : Assets.find(*id);
+	const bool bReady =
+		state != Assets.end() && state->second.Status == EAssetStatus::Ready && state->second.Failure.IsEmpty();
+	return bReady || JudgeUpstream(SUpstreamInputName { *id, translated.has_value(), FStringView() }, 0u) != nullptr
 		? std::optional<bool>(true)
 		: std::nullopt;
 }

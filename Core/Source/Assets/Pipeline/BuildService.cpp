@@ -119,6 +119,33 @@ std::optional<SAssetId64> ParseTranslateKey (FStringView Key)
 	return rest.RemoveFromStart("I:") ? ParseId64(rest) : std::nullopt;
 }
 
+bool HasStepKey (FStringView Text, uint32 At)
+{
+	const char* const data = Text.GetData() + At;
+	return Text.Len() - At >= kStepKeyLength && (data[0] == 'A' || data[0] == 'I') && data[1] == ':'
+		&& std::all_of(
+			data + 2, data + kStepKeyLength,
+			[] (char Ch) { return (Ch >= '0' && Ch <= '9') || (Ch >= 'a' && Ch <= 'f'); });
+}
+
+std::vector<FString> FindStepKeys (FStringView Text)
+{
+	std::vector<FString> keys;
+	for (uint32 at = 0u; at < Text.Len(); ++at)
+	{
+		if (HasStepKey(Text, at))
+		{
+			keys.emplace_back(Text.Mid(at, kStepKeyLength));
+		}
+	}
+	return keys;
+}
+
+FString DescribeFailedInput (FStringView Key)
+{
+	return FString::Format("its input '{}' failed", Key);
+}
+
 std::optional<SUpstreamInputName> ParseUpstreamInputName (FStringView Name)
 {
 	SUpstreamInputName parsed;
@@ -3581,8 +3608,9 @@ std::optional<SBuildStep> CBuildService::SImpl::Resolve (FStringView Key)
 	// Counted from here until the callable dies: a run the scheduler cancelled may still be on a worker (popped, not
 	// started, or going on until it sees IsCancelled), and the service waits for every one before it goes (its plan
 	// points at the service's journal and hook and the registry's rules). A step resolved only as an upstream hands each
-	// run that ends - not one that needs inputs, which a Translate step's never does - to UpstreamCommits from its worker,
-	// before the scheduler hears of it: so its entry is committed before any step that needs it runs again or fails on it.
+	// run that ends - of one that needs inputs, which a Translate step's never does, only their keys - to UpstreamCommits from
+	// its worker, before the scheduler hears of it: so its entry is committed before any step that needs it runs again or
+	// fails on it.
 	// A cancelled one is handed on too, marked, so that the Translate runs it made are counted (its result is not
 	// committed).
 	step.Run = [run, token = CStepToken(LiveSteps)] (CBuildStepContext& Context) -> SBuildStepResult
@@ -3595,7 +3623,14 @@ std::optional<SBuildStep> CBuildService::SImpl::Resolve (FStringView Key)
 		result.bRepairable = result.Status == EBuildStepStatus::Failed && !run->Outcome.DamagedUpstreams.empty()
 			&& !run->Outcome.bCrashRefused && !run->Outcome.bDeterminismMismatch;
 		const SStepPlan& plan = run->Plan;
-		if (plan.bCommitAsUpstream && plan.UpstreamCommits != nullptr && result.Status != EBuildStepStatus::NeedInputs)
+		if (plan.bCommitAsUpstream && plan.UpstreamCommits != nullptr && result.Status == EBuildStepStatus::NeedInputs)
+		{
+			SUpstreamCommit waits;
+			waits.Run = run;
+			waits.Needed = result.NeededSteps;
+			plan.UpstreamCommits->Add(std::move(waits));
+		}
+		else if (plan.bCommitAsUpstream && plan.UpstreamCommits != nullptr)
 		{
 			const SStepOutcome& out = run->Outcome;
 			SUpstreamCommit commit;
@@ -3634,6 +3669,12 @@ void CBuildService::SImpl::CommitUpstreamRuns ()
 	{
 		SStepRun& run = *commit.Run;
 		const SStepPlan& plan = run.Plan;
+		if (!commit.Needed.empty())
+		{
+			WaitingFor[plan.SchedulerKey] = std::move(commit.Needed);
+			continue;
+		}
+		WaitingFor.erase(plan.SchedulerKey);
 		const SBuildStateEntry* const previous = plan.Previous ? &*plan.Previous : nullptr;
 		if (plan.Translator != nullptr)
 		{
@@ -4148,9 +4189,10 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 {
 	const bool bTranslate = Plan.Translator != nullptr;
 	const FString key = bTranslate ? MakeTranslateKey(Plan.RecordId) : MakeStoreKey(Plan.Id);
+	NoteFailedInputs(Lines);
 	if (!bTranslate && !Plan.TranslateKey.IsEmpty())
 	{
-		const FString translateFailed = FString::Format("its input '{}' failed", Plan.TranslateKey);
+		const FString translateFailed = DescribeFailedInput(Plan.TranslateKey);
 		if (std::any_of(
 			Lines.begin(), Lines.end(), [&] (const FString& Line) { return Line.Contains(translateFailed.View()); }))
 		{
@@ -4158,11 +4200,65 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 			return;
 		}
 	}
-	LooseFailures[key] = LooseFailure_D {
+	LooseFailure_D failure {
 		Plan.StepText, std::vector<FString>(Lines.begin(), Lines.end()), GetPlanStamp(Plan),
-		Desc.Registry->GetRevision(), CBuilderRegistry::Get().GetRevision(), CExternalTools::Get().GetGeneration()
+		CBuilderRegistry::Get().GetRevision(), CExternalTools::Get().GetGeneration(), {}
 	};
+	for (FString& input : FindStepKeys(JoinLines(Lines, {})))
+	{
+		if (input != key)
+		{
+			const uint64 revision = GetRecordRevision(input);
+			failure.Inputs.emplace_back(std::move(input), revision);
+		}
+	}
+	LooseFailures[key] = std::move(failure);
 	++FailuresRevision;
+}
+
+void CBuildService::SImpl::NoteFailedInputs (std::span<const FString> Lines)
+{
+	const FString text = JoinLines(Lines, {});
+	for (const FString& key : FindStepKeys(text))
+	{
+		const auto run = Runs.find(key);
+		if (run == Runs.end() || !text.Contains(DescribeFailedInput(key)))
+		{
+			continue;
+		}
+		const auto waited = WaitingFor.extract(key);   // once: two steps that need each other end here
+		std::vector<FString> why;
+		for (const FString& needed : waited ? waited.mapped() : std::vector<FString> {})
+		{
+			if (HasStepFailed(needed))
+			{
+				why.push_back(DescribeFailedInput(needed));
+			}
+		}
+		if (!why.empty())
+		{
+			NoteLooseFailure(run->second->Plan, why);
+		}
+	}
+}
+
+bool CBuildService::SImpl::HasStepFailed (const FString& Key) const
+{
+	const std::optional<EBuildStepState> state = Scheduler->FindStepState(Key);
+	// The scheduler lets go of a step with the last one that needs it.
+	return state
+		? *state == EBuildStepState::Failed
+		: UpstreamFailures.contains(Key) || LooseFailures.contains(Key) || WaitingFor.contains(Key);
+}
+
+uint64 CBuildService::SImpl::GetRecordRevision (FStringView Key) const
+{
+	const std::optional<SAssetId64> asset = ParseStoreKey(Key);
+	const std::optional<SAssetId64> id = asset ? asset : ParseTranslateKey(Key);
+	const CRegistryView& view = Desc.Registry->Live();
+	const std::optional<SRecordId> record = id ? view.Find(*id) : std::nullopt;
+	SAssetData data;
+	return record && view.GetRecord(view.GetOwner(*record), data) ? data.Revision : 0u;
 }
 
 void CBuildService::SImpl::ForgetLooseFailure (const FString& Key, bool bBuilt)
@@ -4424,6 +4520,7 @@ void CBuildService::SImpl::CommitStore (SAssetId64 Id, const SBuildOutcome& Outc
 	if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded)
 	{
 		EndRepair(state, *run);
+		UpstreamFailures.erase(MakeStoreKey(Id));
 		if (out.bTransient)
 		{
 			if (bKeepUnsaved)
@@ -4711,6 +4808,7 @@ void CBuildService::SImpl::ForgetFinishedRuns ()
 	{
 		if (!Scheduler->FindStepState(it->first))
 		{
+			WaitingFor.erase(it->first);
 			it = Runs.erase(it);
 		}
 		else
@@ -4781,7 +4879,7 @@ EEnsureResult CBuildService::SImpl::Ensure (SAssetId64 Id, EBuildPriority Priori
 	{
 		if (!plan.bNoBuild)
 		{
-			LooseFailures[MakeStoreKey(Id)] = LooseFailure_D { FString(), { plan.Failure } };
+			LooseFailures[MakeStoreKey(Id)] = LooseFailure_D { FString(), { plan.Failure }, {}, 0u, 0u, {} };
 			++FailuresRevision;
 		}
 		state.Failure = plan.Failure;

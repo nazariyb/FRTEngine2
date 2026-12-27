@@ -121,6 +121,7 @@ void CBuildService::SImpl::CommitTransient (
 		else if (Outcome.Outcome == EBuildOutcome::Failed)
 		{
 			++Counters.Failed;
+			NoteFailedInputs(Outcome.Diagnostics);
 			// A build that failed only because an input failed has no line of its own (it restarted for that input), so the
 			// scheduler's line and that input's own failure say it.
 			const SStepPlan& plan = runIt->second->Plan;

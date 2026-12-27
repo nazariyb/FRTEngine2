@@ -2944,6 +2944,38 @@ TEST_F(BuildServiceTest, ABuildProblemEndsWithTheInputThatCausedIt)
 	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), read);
 }
 
+// Decision 27. An asset that fails because an input of its input does is a problem for as long as that one is, and so is the
+// input between them, which nobody loaded: a registry commit that changes none of the three changes nothing.
+// Fails when: the step that the scheduler failed in turn is not known, so nothing says that its reader fails still.
+TEST_F(BuildServiceTest, AChainOfFailedInputsIsListedUntilItsEndIsMended)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView middleGuid = "22222222222222222222222222222222";
+	WriteContent("Data/Base.report", "error MESH001 Scale.X: must not be 0\nfail\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Middle.upstream", FString::Format("upstream {}\n", baseGuid).View());
+	WriteMeta("Data/Middle.upstream", middleGuid);
+	WriteContent("Data/Top.upstream", FString::Format("upstream {}\n", middleGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 top = IdOf("/Project/Data/Top.upstream");
+	EXPECT_EQ(service.EnsureNow(top), EEnsureResult::Failed);
+	const FString expected(
+		"error MESH001 /Project/Data/Base.report [Scale.X]: must not be 0\n"
+		"error BUILD001 /Project/Data/Middle.upstream []: its input '/Project/Data/Base.report' failed\n"
+		"error BUILD001 /Project/Data/Top.upstream []: its input '/Project/Data/Middle.upstream' failed\n");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), expected);
+	WriteContent("Data/Other.counting", "a registry commit");
+	Rescan("/Project/Data/Other.counting");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), expected);
+
+	WriteContent("Data/Base.report", "info: mended\n");
+	Rescan("/Project/Data/Base.report");
+	EXPECT_EQ(service.GetBuildProblems(), nullptr) << DescribeProblems(service.GetBuildProblems()).CStr();
+	EXPECT_EQ(service.EnsureNow(top), EEnsureResult::Ready) << Failure(service, top).CStr();
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
 // Decision 27. A failure over what another asset gave stands while that output is the same, however often that asset is built,
 // and ends when a rebuild gives another one; the list says so without a registry commit or a build of the failed asset.
 // Fails when: only the failures' own changes make the list anew.

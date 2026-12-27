@@ -75,6 +75,18 @@ std::optional<SAssetId64> ParseStoreKey (FStringView Key);
 
 std::optional<SAssetId64> ParseTranslateKey (FStringView Key);
 
+// Either of the two keys, in a text for a person.
+inline constexpr uint32 kStepKeyLength = 18u;
+
+// Whether one is at the byte At of Text, which may be inside another character.
+bool HasStepKey (FStringView Text, uint32 At);
+
+// Those that Text names, in their order.
+std::vector<FString> FindStepKeys (FStringView Text);
+
+// The scheduler's line for a step that failed because the step Key did.
+FString DescribeFailedInput (FStringView Key);
+
 
 /**
  * What an "Upstream" input names: "<id64>/<value>", an asset's step's value (GetUpstream), or "I:<id64>/<value>", the value
@@ -489,6 +501,7 @@ struct SStepRun
 struct SUpstreamCommit
 {
 	std::shared_ptr<SStepRun> Run;
+	std::vector<FString> Needed;   // the run ended only to wait for these steps, and nothing below is set
 	SBuildStateEntry Entry;
 	uint32 BuildCount = 0u;
 	uint32 JournalLines = 0u;
@@ -520,7 +533,8 @@ struct SUpstreamCommit
 /**
  * The ended runs of steps resolved only as another's upstream (a Translate step, a `base:`): their workers add them as they
  * end - before the scheduler hears of it, so before any step that needs one runs again or fails on it - and the build
- * service takes them on the owner thread and commits each (CBuildService::SImpl::CommitUpstreamRuns).
+ * service takes them on the owner thread and commits each (CBuildService::SImpl::CommitUpstreamRuns). So does a run that needs
+ * inputs, to say which.
  */
 class CUpstreamCommits
 {
@@ -891,26 +905,36 @@ struct CBuildService::SImpl
 	 * A failure that nothing records, so that the next plan tries again: a step whose input failed, an in-memory step's, a DDC
 	 * write that failed, an asset no step can be planned for. BuildState keeps a builder's failure (FailedSteps), the
 	 * journal a crash (Crashed). With what tells later that it is not the failure of the build of now: the source file, the
-	 * builders, the external tools and the registry as they were.
+	 * builders and the external tools as they were, and the steps it failed on, each with the revision of its record.
 	 */
 	struct LooseFailure_D
 	{
 		FString StepText;   // empty: no step could be planned
 		std::vector<FString> Lines;
 		SSourceFileStamp Stamp;
-		uint64 RegistryRevision = 0u;
 		uint64 BuilderRevision = 0u;
 		uint64 ToolGeneration = 0u;
+		std::vector<std::pair<FString, uint64>> Inputs;   // by scheduler key (GetRecordRevision)
 	};
 
 
 	std::map<FString, LooseFailure_D> LooseFailures;   // by the scheduler key of the asset's or the Translate step
-	std::set<FString> FailedSteps;                     // the Entries that are Failed, by step text
-	uint64 FailuresRevision = 0u;                      // moves with every change of what ListBuildProblems reads of the service
+	// What the latest run of a step that nothing requested waits for, by scheduler key, until it runs to an end: when one of
+	// them fails, the scheduler fails the step without another run, and nobody is told but the step that needs it.
+	std::map<FString, std::vector<FString>> WaitingFor;
+	std::set<FString> FailedSteps;   // the Entries that are Failed, by step text
+	uint64 FailuresRevision = 0u;    // moves with every change of what ListBuildProblems reads of the service
 
 	// Notes the failure of Plan's step, which nothing records. Not one whose record's Translate step failed: that step's
 	// own failure says it, once for all the steps of the record.
 	void NoteLooseFailure (const SStepPlan& Plan, std::span<const FString> Lines);
+	// Lines are those of a failed step: the steps they say it failed on, each that failed on a step in turn (WaitingFor), are
+	// noted with that.
+	void NoteFailedInputs (std::span<const FString> Lines);
+	// The step Key, which a step that failed needs, ended in a failure.
+	[[nodiscard]] bool HasStepFailed (const FString& Key) const;
+	// The registry's revision at which the record that Key names last changed; 0 without one.
+	[[nodiscard]] uint64 GetRecordRevision (FStringView Key) const;
 	// Key's step ended otherwise, or its failure is recorded.
 	void ForgetLooseFailure (const FString& Key, bool bBuilt);
 
@@ -961,8 +985,7 @@ struct CBuildService::SImpl
 		FString AssetMountPath;
 		FString FileMountPath;
 		std::vector<FString> Lines;
-		std::vector<FString> Inputs;   // a loose failure's: the scheduler keys of the steps it says it failed on
-		uint64 RegistryRevision = 0u;
+		std::vector<std::pair<FString, uint64>> Inputs;   // a loose failure's (LooseFailure_D)
 		bool bStands = false;
 	};
 

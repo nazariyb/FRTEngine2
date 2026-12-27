@@ -104,6 +104,7 @@ std::atomic<uint32> GImageBuilds { 0u };       // the image builder's builds
 std::atomic<bool> GMainRunsTool { false };     // the record's builder asks RunTool (a Build step: refused)
 std::atomic<bool> GRequestBlender { false };   // the importer asks "Blender" instead of "FakeTool"
 std::atomic<bool> GLabelsPending { false };    // the importer's Analyze marks its records LabelsPending
+std::atomic<bool> gbToolNotFound { false };    // the importer's Analyze marks its records ImporterUnavailable
 std::atomic<uint32> GSerialNow { 0u };         // the serial builder's builds at once, and the most
 std::atomic<uint32> GSerialMost { 0u };
 // Runs after each RunTool call returns, on the worker, with the number of calls so far (1 for the first): a case changes the
@@ -133,6 +134,7 @@ void ResetCounts ()
 	GMainRunsTool.store(false);
 	GRequestBlender.store(false);
 	GLabelsPending.store(false);
+	gbToolNotFound.store(false);
 	GAfterRunTool.store(nullptr);
 	GLabelsWithInputSizes.store(false);
 	GBeforeRunTool.store(nullptr);
@@ -202,6 +204,10 @@ public:
 		if (GLabelsPending.load(std::memory_order_acquire))
 		{
 			Out.Flags |= ERecordFlags::LabelsPending;
+		}
+		if (gbToolNotFound.load(std::memory_order_acquire))
+		{
+			Out.Status = EImportStatus::ImporterUnavailable;
 		}
 		return true;
 	}
@@ -328,7 +334,8 @@ public:
 };
 
 
-// ".timg" files (a stand-in for a texture a .blend uses): an frt.Raw record whose builder copies its source.
+// ".timg" files (a stand-in for a texture a .blend uses): an frt.Raw record whose builder copies its source, and reads the
+// Header of the asset that a source "over <guid>" names.
 class CImageImporter final : public IAssetImporter
 {
 public:
@@ -370,9 +377,22 @@ public:
 		const SResolvedSettings& /*Settings*/,
 		SBuildOutputs& Out) const override
 	{
+		const std::span<const uint8> source = Context.ReadSource();
+		FStringView under(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
+		if (under.RemoveFromStart("over "))
+		{
+			SBlobView blob;
+			switch (Context.GetUpstream(SAssetId { SGuid::Parse(under).value_or(SGuid {}), 0u }, "Header", blob))
+			{
+				case EInputResult::Ok: break;
+				case EInputResult::NotReady: return EBuildResult::NeedInputs;
+				case EInputResult::Missing:
+				case EInputResult::Failed: return EBuildResult::Failed;
+			}
+		}
 		std::vector<uint8>& header = Out.Add("Header");
 		test::detail::AppendText(header, "image\n");
-		test::detail::AppendBytes(header, Context.ReadSource());
+		test::detail::AppendBytes(header, source);
 		GImageBuilds.fetch_add(1u, std::memory_order_acq_rel);
 		return EBuildResult::Ok;
 	}
@@ -2423,6 +2443,42 @@ protected:
 };
 }
 
+
+// Decision 27: a model that was analyzed without its tool has no build, so what reads it fails, until the model's record
+// changes. That the record has no build is the registry's problem and not listed here.
+// Fails when: the reader's problem ends with any registry commit, or outlives the model's next analysis.
+TEST_F(BuildServiceToolTest, AReaderOfAModelWithoutItsToolIsAProblemUntilTheModelIsAnalyzedAgain)
+{
+	gbToolNotFound.store(true);
+	Tool.SetMissing("no tool here");
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	WriteContent("Зображення/Щогла.timg", FString::Format("over {}", ModelGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 reader = IdOf("/Project/Зображення/Щогла.timg");
+	EXPECT_EQ(service.EnsureNow(reader, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const auto expectListed = [&service]
+	{
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+		ASSERT_NE(problems, nullptr);
+		ASSERT_EQ(problems->size(), 1u);
+		EXPECT_EQ(problems->front().Subject, FString("/Project/Зображення/Щогла.timg"));
+		EXPECT_EQ(
+			problems->front().Message, FString::Format("needs '{}', and there is no build step for it", ModelPath));
+	};
+	expectListed();
+	TouchAnotherFile();
+	expectListed();
+
+	gbToolNotFound.store(false);
+	Tool.SetFound();
+	service.ReconfigureTool("FakeTool", SToolSettings {});
+	WriteContent(ModelRelative, FString::Format("{}again\n", ModelSource).View());
+	Rescan({ ModelPath });
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+	EXPECT_EQ(service.EnsureNow(reader, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, reader).CStr();
+}
 
 // The export that runs ends under the tool of its key; what waited was taken back and runs with the new tool, and so does what
 // had failed with the old one, which the manager hears of.

@@ -3261,4 +3261,40 @@ TEST_F(BuildServiceTranslateTest, AFailedTranslateStepIsOneProblemOfItsRecord)
 	BuildAll(service);
 	EXPECT_EQ(service.GetBuildProblems(), nullptr);
 }
+
+// ... and what reads an asset of the record fails with it, for as long as the step does.
+// Fails when: the asset has no problem of its own, so nothing says that its reader fails still.
+TEST_F(BuildServiceTranslateTest, AReaderOfARecordWhoseTranslateStepFailedIsAProblemAsLongAsTheStepIs)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	WriteContent("Читачі/Читач.tupl", FString::Format("upstream {}\n", ShipGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 reader = IdOf("/Project/Читачі/Читач.tupl");
+	ASSERT_EQ(service.EnsureNow(reader, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const auto listed = [&service]
+	{
+		std::vector<FString> lines;
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+		for (const SDiagnostic& problem : problems ? *problems : std::vector<SDiagnostic> {})
+		{
+			lines.push_back(FString::Format("{}: {}", problem.Subject, problem.Message));
+		}
+		return lines;
+	};
+	const std::vector<FString> expected {
+		FString::Format("{}: Test.TranslatingImporter: the source asks to fail", ShipPath),
+		FString::Format("/Project/Читачі/Читач.tupl: its input '{}' failed", ShipPath)
+	};
+	EXPECT_EQ(listed(), expected);
+	WriteContent("Інше/Інше.txt", "a registry commit");
+	Rescan({ "/Project/Інше" });
+	EXPECT_EQ(listed(), expected);
+
+	WriteContent("Моделі/Корабель.tlate", ShipSource);
+	Rescan({ ShipPath });
+	EXPECT_EQ(listed(), std::vector<FString>());
+	EXPECT_EQ(service.EnsureNow(reader, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, reader).CStr();
+}
 #endif
