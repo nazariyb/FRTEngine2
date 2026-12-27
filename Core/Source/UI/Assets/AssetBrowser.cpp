@@ -915,7 +915,11 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 	DrawTop(Host, bNarrow);
 	const float height = std::max(
 		ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing(), 4.0f * ImGui::GetTextLineHeight());
-	if (!bNarrow)
+	if (bNarrow)
+	{
+		Tree.Skip();
+	}
+	else
 	{
 		DrawTreePane(Host, height);
 		ImGui::SameLine();

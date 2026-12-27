@@ -332,6 +332,12 @@ FolderPaneInput_D FolderPane_T::Draw (const FolderPaneHost_H& Host)
 	return input;
 }
 
+void FolderPane_T::Skip () noexcept
+{
+	Rows.clear();
+	bPaneFocused = false;
+}
+
 const FString* FolderPane_T::FindFolderAt (ImVec2 Point) const noexcept
 {
 	const auto found = std::ranges::find_if(Rows, [&] (const Row_D& Row) { return Contains(Row.Rect, Point); });

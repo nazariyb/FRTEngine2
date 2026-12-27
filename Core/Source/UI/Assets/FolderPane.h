@@ -54,6 +54,8 @@ class FRT_CORE_API FolderPane_T
 {
 public:
 	FolderPaneInput_D Draw (const FolderPaneHost_H& Host);
+	// Instead of Draw in a frame that has no room for the tree: it has no keyboard then, and takes no drop.
+	void Skip () noexcept;
 	// The next Draw opens what is above Folder and scrolls to it.
 	void Reveal (FStringView Folder) { ToReveal = FString(Folder); }
 	// The next Draw opens Folder and everything below it.

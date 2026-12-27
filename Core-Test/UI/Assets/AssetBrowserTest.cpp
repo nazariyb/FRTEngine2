@@ -1156,4 +1156,20 @@ TEST(AssetBrowserTest, TheRulesOfAFolderOpenAsSoonAsTheyAreMade)
 	EXPECT_EQ(world.OpenedFiles.size(), 2u) << "they are there now";
 	EXPECT_EQ(world.Commands.size(), 1u);
 }
+
+TEST(AssetBrowserTest, WithoutTheTreeTheKeysAreForTheTiles)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.ClickOn(world.RowAt(kImages));
+	EXPECT_TRUE(world.Browser.GetTree().IsPaneFocused());
+	world.MakeNarrow(480.0f);
+	world.ClickOn(world.TileAt(kRock2));
+	EXPECT_FALSE(world.Browser.GetTree().IsPaneFocused());
+	world.bHoldCommands = true;
+	world.Do(BrowserAction_E::Delete);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	ASSERT_EQ(world.Commands[0].Items.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Items[0].Asset, world.IdOf(kRock2));
+}
 #endif
