@@ -182,7 +182,8 @@ private:
 	void Go (bool bForward, const AssetBrowserHost_H& Host);
 	void TakeText (const AssetBrowserHost_H& Host, bool bStillTyping);
 	void FollowView (const AssetBrowserHost_H& Host);
-	void FollowMoves (const AssetBrowserHost_H& Host);
+	// Entries: what is selected; whether a path in it changed.
+	bool FollowMoves (const AssetBrowserHost_H& Host, std::vector<assets::SelectionEntry_D>& Entries);
 	void NoteFocused (const AssetBrowserHost_H& Host);
 	// The folder where something is made; empty: there is none.
 	[[nodiscard]] FStringView GetHere () const noexcept;
@@ -236,6 +237,7 @@ private:
 	NameField_T NameField;
 	bool bStarted = false;
 	bool bTyping = false;                                    // the search field has the keyboard
+	double GoneSince = -1.0;                                 // something selected is not in the view; -1: all is
 	std::shared_ptr<const assets::CRegistryView> LastView;   // of the last frame
 	uint64 NotedSelection = ~0ull;                           // the revision whose focused entry the history has
 

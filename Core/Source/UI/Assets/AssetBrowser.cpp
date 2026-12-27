@@ -247,8 +247,9 @@ void AssetBrowser_T::NoteFocused (const AssetBrowserHost_H& Host)
 	}
 }
 
-void AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host)
+bool AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host, std::vector<assets::SelectionEntry_D>& Entries)
 {
+	bool bMoved = false;
 	for (FolderMove_D& move : Moves)
 	{
 		const bool bAtFrom = Host.View->FindFolder(move.From).has_value();
@@ -267,35 +268,39 @@ void AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host)
 			search.Folder = *folder;
 			SetSearch(std::move(search), Host, true);
 		}
-		std::vector<assets::SelectionEntry_D> entries = Host.Selection.GetEntries();
-		const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
-		const uint32 place =
-			focused != nullptr ? static_cast<uint32>(focused - Host.Selection.GetEntries().data()) : 0u;
-		bool bMoved = false;
-		for (assets::SelectionEntry_D& entry : entries)
+		for (assets::SelectionEntry_D& entry : Entries)
 		{
-			if (const std::optional<FString> path =
-				entry.Asset.IsValid() ? std::nullopt : MovePath(entry.Path, from, to))
+			if (std::optional<FString> path = entry.Asset.IsValid() ? std::nullopt : MovePath(entry.Path, from, to))
 			{
-				entry.Path = *path;
+				entry.Path = std::move(*path);
 				bMoved = true;
 			}
 		}
-		if (bMoved)
-		{
-			Host.Selection.Select(std::move(entries), place);
-		}
 	}
+	return bMoved;
 }
 
 void AssetBrowser_T::FollowView (const AssetBrowserHost_H& Host)
 {
-	if (LastView == Host.View)
+	const double now = ImGui::GetTime();
+	if (LastView == Host.View && (GoneSince < 0.0 || now - GoneSince <= kMadePatience))
 	{
 		return;
 	}
 	const assets::CRegistryView& view = *Host.View;
-	FollowMoves(Host);
+	const auto isGone = [&] (const assets::SelectionEntry_D& Entry) { return !Exists(view, Entry); };
+	// Everything on one copy: of several selections in a frame only the last one counts.
+	std::vector<assets::SelectionEntry_D> entries = Host.Selection.GetEntries();
+	const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
+	size_t focus = focused != nullptr ? static_cast<size_t>(focused - Host.Selection.GetEntries().data()) : 0u;
+	bool bChanged = FollowMoves(Host, entries);
+	const auto dropGone = [&]
+	{
+		focus -= static_cast<size_t>(std::count_if(
+			entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(std::min(focus, entries.size())), isGone));
+		bChanged = std::erase_if(entries, isGone) != 0u || bChanged;
+		GoneSince = -1.0;
+	};
 	if (!Search.Folder.IsEmpty() && !Host.bScanning && !view.FindFolder(Search.Folder))
 	{
 		FStringView folder = Search.Folder;
@@ -305,18 +310,35 @@ void AssetBrowser_T::FollowView (const AssetBrowserHost_H& Host)
 		}
 		SetSearch({ FString(folder), Search.Text, Search.bSeveralFolders }, Host, true);
 	}
-	if (!Deleted.empty()
-		&& std::ranges::none_of(Deleted, [&] (const assets::SelectionEntry_D& Entry) { return Exists(view, Entry); }))
+	if (!Deleted.empty() && std::ranges::all_of(Deleted, isGone))
 	{
+		Deleted.clear();
+		dropGone();
 		// Whatever was selected in the meantime stays.
-		const bool bNothingElse = std::ranges::none_of(
-			Host.Selection.GetEntries(), [&] (const assets::SelectionEntry_D& Entry) { return Exists(view, Entry); });
-		if (bNothingElse && AfterDeleted != assets::SelectionEntry_D {} && Exists(view, AfterDeleted))
+		if (entries.empty() && !isGone(AfterDeleted))
 		{
-			Host.Selection.Select({ AfterDeleted });
+			entries = { AfterDeleted };
+			focus = 0u;
+			bChanged = true;
 			Pane.ScrollTo(AfterDeleted, Pane.IsPaneFocused());
 		}
-		Deleted.clear();
+	}
+	// A program that writes a file anew may take it away for a moment, and the first scan has not found everything yet.
+	if (Host.bScanning || std::ranges::none_of(entries, isGone))
+	{
+		GoneSince = -1.0;
+	}
+	else if (GoneSince < 0.0)
+	{
+		GoneSince = now;
+	}
+	else if (now - GoneSince > kMadePatience)
+	{
+		dropGone();
+	}
+	if (bChanged)
+	{
+		Host.Selection.Select(std::move(entries), static_cast<uint32>(focus));
 	}
 }
 

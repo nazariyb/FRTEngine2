@@ -1172,4 +1172,49 @@ TEST(AssetBrowserTest, WithoutTheTreeTheKeysAreForTheTiles)
 	ASSERT_EQ(world.Commands[0].Items.size(), 1u);
 	EXPECT_EQ(world.Commands[0].Items[0].Asset, world.IdOf(kRock2));
 }
+
+TEST(AssetBrowserTest, SeveralFoldersStaySelectedThroughOneMove)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.ClickOn(world.TileAt(kImages));
+	world.ClickWith(ImGuiMod_Ctrl, world.TileAt(kModels));
+	world.DragTo(world.TileAt(kModels), world.TileAt("/Project/Data"));
+	ASSERT_EQ(world.Commands.size(), 1u);
+	ASSERT_EQ(world.Commands[0].Items.size(), 2u);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Data/Images", "/Project/Data/Models" }));
+}
+
+TEST(AssetBrowserTest, WhatIsGoneIsNotSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Empty/Only" });
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Other" });
+	world.Store.Commit(std::move(delta));
+	world.GoTo("/Project/Empty");
+	world.Run(30u);
+	world.ClickOn(world.TileAt("/Project/Empty/Only"));
+	world.Do(BrowserAction_E::Delete);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), Names_T {});
+	// An asset, with nothing beside it.
+	world.GoTo("/Project/Models/Old");
+	world.ClickOn(world.TileAt("/Project/Models/Old/M_Rust.frt"));
+	world.Do(BrowserAction_E::Delete);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), Names_T {});
+	// Outside the editor.
+	world.Selection.Select({ world.At(kRock2), world.At("/Project/Other") });
+	world.Run(3u);
+	SRegistryDelta gone;
+	gone.FolderRemoves.push_back("/Project/Other");
+	world.Store.Commit(std::move(gone));
+	world.Run(3u);
+	EXPECT_EQ(world.SelectedNames().size(), 2u) << "it may come back at once";
+	world.Run(200u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+}
 #endif
