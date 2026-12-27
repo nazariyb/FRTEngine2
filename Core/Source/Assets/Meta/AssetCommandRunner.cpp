@@ -189,10 +189,10 @@ struct Ticket_T
 	std::unordered_set<FString> Written;   // by the operation that runs
 
 	std::vector<DocumentPart_D> Documents;
-	std::vector<std::shared_ptr<SaveJob_T>> Saves;   // whose operations are not submitted yet
 	std::shared_ptr<CheckOutJob_T> CheckOut;
 	std::vector<Rebuild_D> Rebuilds;
 	uint32 RebuildMilliseconds = 0u;
+	bool bRebuiltAlike = true;   // every new output had the bytes of the stored one
 	std::shared_ptr<MoveJob_T> Move;
 
 	uint32 OpsLeft = 0u;
@@ -953,8 +953,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			if (ticket.bPlan)
 			{
-				if (ticket.Stage == Stage_E::Waiting && CanPlan())
+				if (ticket.Stage == Stage_E::Waiting && CanPlan() && !WaitsForRegistry(ticket))
 				{
+					bMoved = true;
 					StartPlan(ticket);
 				}
 				continue;
@@ -1017,6 +1018,27 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	// The writers are made anew once every version control provider has settled: until then a worker must not read one.
 	[[nodiscard]] bool CanPlan () const { return Desc.Repairs == nullptr || Desc.Repairs->AreProvidersSettled(); }
+
+	/**
+	 * A plan about files says who uses them, and a file that was written a moment ago has a record before what it names is
+	 * known again. An operation waits for that in its queue; a plan that somebody asked for waits here.
+	 */
+	[[nodiscard]] bool WaitsForRegistry (const Ticket_T& Ticket) const
+	{
+		if (!Ticket.bPlan || Ticket.Stage != Stage_E::Waiting || GetWay(Ticket.Command.Kind) != Way_E::File)
+		{
+			return false;
+		}
+		switch (Desc.Registry->GetScanState())
+		{
+			case EScanState::LoadingSnapshots:
+			case EScanState::Scanning: return true;
+			case EScanState::Ready: return !Desc.Registry->IsIdle();
+			case EScanState::NotStarted:
+			case EScanState::ShutDown: break;
+		}
+		return false;
+	}
 
 	void StartPlan (Ticket_T& Ticket)
 	{
@@ -1569,6 +1591,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			ticket->Remark = FString::Format(" It cannot be undone: {}.", Outcome.WhyNoInverse);
 		}
+		if (ticket->Command.Kind == AssetCommandKind_E::Import)
+		{
+			TellWhatStayed(*ticket, Job.Plan.Choices);
+		}
 		if (!Job.Plan.Edits.empty())
 		{
 			RequestEdits(*ticket, Job.Plan.Edits);
@@ -1578,6 +1604,39 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 		}
 		EndOp(*ticket);
+	}
+
+	// An import goes on without the lines that were refused or left out: it is called by the others, and says which.
+	static void TellWhatStayed (Ticket_T& Ticket, std::span<const PlanChoice_D> Choices)
+	{
+		SAssetCommand done;
+		done.Kind = Ticket.Command.Kind;
+		uint32 refused = 0u;
+		for (const PlanChoice_D& choice : Choices)
+		{
+			if (!choice.Refusal.IsEmpty())
+			{
+				SDiagnostic problem = MakeRefusal(choice.Proposed, choice.Refusal);
+				problem.Severity = ESeverity::Warning;
+				Ticket.Outcome.Problems.push_back(std::move(problem));
+				if (refused++ == 0u)
+				{
+					Ticket.Remark += FString::Format(" Not imported: {}", choice.Refusal);
+				}
+			}
+			else if (choice.bSelected)
+			{
+				done.Items.push_back(AssetCommandItem_D { .From = choice.Subject, .To = choice.Proposed });
+			}
+		}
+		if (refused != 0u)
+		{
+			Ticket.Remark += refused > 1u ? FString::Format(" (and {} more).", refused - 1u) : FString(".");
+		}
+		if (done.Items.size() != Choices.size())
+		{
+			Ticket.Text = done.Items.empty() ? FString("Import nothing") : DescribeAssetCommand(done);
+		}
 	}
 
 	void SendRepairs (Ticket_T& Ticket)
@@ -1672,7 +1731,13 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	{
 		Ticket.bGivenUp = Ticket.bGivenUp || Outcome.State != AssetOpState_E::Refused;
 		std::vector<SDiagnostic>& problems = Ticket.Outcome.Problems;
-		problems.insert(problems.end(), Outcome.Problems.begin(), Outcome.Problems.end());
+		const bool bHasError = std::ranges::any_of(Outcome.Problems, IsError);
+		for (const SDiagnostic& problem : Outcome.Problems)
+		{
+			// A file that somebody saved meanwhile is no error to the writer, but the command has not done its work.
+			problems.push_back(problem);
+			problems.back().Severity = bHasError ? problem.Severity : ESeverity::Error;
+		}
 		if (Outcome.Problems.empty())
 		{
 			AddProblem(
@@ -2246,6 +2311,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			++Ticket.Outcome.FilesDone;
 			Ticket.RebuildMilliseconds += result.Milliseconds;
+			Ticket.bRebuiltAlike = Ticket.bRebuiltAlike && result.bIdentical;
 			for (const SDiagnostic& problem : result.Problems)
 			{
 				Ticket.Outcome.Problems.push_back(problem);
@@ -2270,7 +2336,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Ticket.Rebuilds.empty())
 		{
-			Ticket.Remark = FString::Format(": {}, {} ms", "identical", Ticket.RebuildMilliseconds);
+			Ticket.Remark = FString::Format(
+				": {}, {} ms", Ticket.bRebuiltAlike ? "identical" : "there was nothing to compare with",
+				Ticket.RebuildMilliseconds);
 			End(Ticket);
 			return true;
 		}
@@ -2517,7 +2585,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		else if ((WritesFiles(*head) || head->Stage == Stage_E::Waiting) && !CanPlan())
 		{
-			status.Text = FString::Format("Waiting for the version control: {}", head->Text);
+			status.Text = FString::Format("Waiting for Git: {}", head->Text);
 		}
 		else
 		{
@@ -2764,6 +2832,26 @@ AssetCommandOutcome_D AssetCommands_T::WaitFor (uint64 Ticket)
 			if (Impl->HasOps() && !bMoved)
 			{
 				break;   // nothing here can start them
+			}
+			continue;
+		}
+		const Ticket_T* const waiting = Impl->Find(Ticket);
+		if (waiting != nullptr && Impl->WaitsForRegistry(*waiting))
+		{
+			(void)Impl->Desc.Registry->WaitForInitialScan();
+			(void)Impl->Desc.Registry->WaitUntilSettled();
+			if (Impl->WaitsForRegistry(*waiting))
+			{
+				break;   // its commits are paused: nothing here can end that
+			}
+			continue;
+		}
+		if (waiting != nullptr && !waiting->Rebuilds.empty())
+		{
+			// What a worker built is committed where the service is pumped, as in every frame of a host.
+			if (Impl->Desc.BuildService->PumpUntil(done) || !bMoved)
+			{
+				break;
 			}
 			continue;
 		}

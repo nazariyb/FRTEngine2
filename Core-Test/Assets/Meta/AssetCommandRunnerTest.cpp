@@ -27,12 +27,14 @@
 
 #include "../Rules/RulesTestUtils.h"
 #include "Assets/Editing/OpenDocumentsTestUtils.h"
+#include "TestProcess.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "TestCommon.h"
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "BuildConfig.h"
 #include "Jobs/WorkerPool.h"
@@ -262,18 +264,11 @@ private:
 
 // The kinds that nothing plans or runs yet. A kind leaves the list with the piece of code that does.
 constexpr AssetCommandKind_E kNotBuilt[] = {
-	AssetCommandKind_E::SetMeta,
 	AssetCommandKind_E::AddRow,
 	AssetCommandKind_E::RenameRow,
 	AssetCommandKind_E::DuplicateRows,
 	AssetCommandKind_E::DeleteRows,
 	AssetCommandKind_E::ImportCsv,
-	AssetCommandKind_E::Create,
-	AssetCommandKind_E::Import,
-	AssetCommandKind_E::NewFolder,
-	AssetCommandKind_E::Move,
-	AssetCommandKind_E::Duplicate,
-	AssetCommandKind_E::Delete,
 	AssetCommandKind_E::Consolidate,
 	AssetCommandKind_E::ReplaceReferences,
 	AssetCommandKind_E::RefreshReferences,
@@ -671,5 +666,43 @@ TEST(AssetCommandRunnerTest, ASaveThatWaitsForTheWriterIsGivenUpAtTheEnd)
 	later.join();
 	EXPECT_EQ(world.Commands->GetOutcome(save).State, AssetCommandState_E::NotApplied);
 	EXPECT_EQ(world.GetDamageOnDisk(0u), "10");
+}
+
+// It writes a file that the tools of the assets do not own, so no undo of theirs takes it back, and the line says so.
+TEST(AssetCommandRunnerTest, APinnedUseInTheCodeIsWrittenAndIsNoStep)
+{
+	test::documents::OpenDocuments_T world("Код", { "Лук" });
+	const std::filesystem::path source = world.Tree.Tree.ProjectDir() / "Source" / "Гра.cpp";
+	test::rules::WriteFile(source, "FRT_ASSET(\"/Project/Зброя/Лук.frt\");\n");
+	SAssetCommand pin;
+	pin.Kind = AssetCommandKind_E::PinCodeUse;
+	pin.Items.push_back(AssetCommandItem_D {
+		.Asset = world.Ids[0], .From = FString::Format("{}:1:1", FString::FromPath(source, EPathStyle::Generic))
+	});
+	const AssetCommandOutcome_D blind = world.Commands->WaitFor(world.Commands->Submit(pin));
+	EXPECT_EQ(blind.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(blind.Text.Contains("the source code is not read here")) << blind.Text.CStr();
+
+	CodeUses_T uses(*world.Registry, world.Pool);
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		uses.Pump();
+		return uses.GetSnapshot() != nullptr;
+	}, std::chrono::seconds(60)));
+	AssetCommandsDesc_D desc;
+	desc.Registry = world.Registry.get();
+	desc.WorkerPool = &world.Pool;
+	desc.Repairs = world.Registry->GetRepairs();
+	desc.CodeUses = &uses;
+	AssetCommands_T commands(desc);
+	const AssetCommandOutcome_D outcome = commands.WaitFor(commands.Submit(pin));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Applied) << outcome.Text.CStr();
+	EXPECT_TRUE(outcome.Text.EndsWith("Гра.cpp written: undo it in your code editor.")) << outcome.Text.CStr();
+	EXPECT_EQ(
+		platform::ReadFileText(source, ETextFileEncoding::Raw).value_or(FString()),
+		FString::Format("FRT_ASSET(\"{}\", \"/Project/Зброя/Лук.frt\");\n", world.Ids[0].Guid.ToString()));
+	EXPECT_EQ(commands.DescribeUndo(), "");
 }
 #endif

@@ -1,0 +1,1092 @@
+// The commands about files (Assets/Meta/PlanFiles.cpp), through AssetCommands_T over a registry whose lifecycle repairs, and a
+// recording provider. Invariants:
+// - each command does what its plan says and leaves nothing for the repairs; undo gives the tree back byte for byte and redo
+//   what the command had made; a process killed after any step of it leaves what the next start finishes;
+// - a move takes along what the asset needs, its meta, its companions, a folder's rule files, and remembers the old path and
+//   the old primary name; it lists who names the files by path and what stays behind, and refuses the whole of a folder that
+//   it cannot list, that holds a link, or whose name is taken;
+// - a copy is an asset of its own: no reference of a copied folder leads out of it to an original;
+// - an import keeps the identity that a file brings unless somebody here has it, and one refused file keeps no other;
+// - a new document holds its header and nothing that equals a default, and is valid;
+// - what a refused command would do is not done, not even in part, and a file that somebody saved between the plan and the run
+//   is neither moved nor trashed.
+// Seen failing: see the cases. Every wait bounded.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "Assets/Meta/FileCommandsTestUtils.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/AssetCommandPlanners.h"
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/DocumentWriters.h"
+#include "Containers/String.h"
+#include "Platform/FileMove.h"
+#include "Platform/Platform.h"
+
+
+#if FRT_WITH_DEV_TOOLS
+FRT_REFLECT_STRUCT(frt::test::files::Relic_D, meta::DataAsset)
+	FRT_FIELD(Age)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::files::Loot_D, meta::TableRow)
+	FRT_FIELD(Count)
+	FRT_FIELD(Weapon)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::files::Weapon_D, meta::Primary("FileWeapon"))
+	FRT_FIELD(Damage)
+	FRT_FIELD(Twin)
+	FRT_FIELD(Icon)
+FRT_REFLECT_END()
+
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::files;
+
+
+namespace
+{
+// Files with each GUID that a meta of them has written as that meta's path: what two runs that draw random ones have in common.
+Files_D NameIdentities (const Files_D& Files)
+{
+	std::vector<std::pair<FString, FString>> names;
+	for (const auto& [path, text] : Files)
+	{
+		const SStringSplit split = text.View().SplitFirst("\nGuid: ");
+		if (path.EndsWith(".meta") && split.bFound)
+		{
+			names.emplace_back(FString(split.Right.SplitFirst('\n').Left), FString::Format("<{}>", path));
+		}
+	}
+	Files_D named = Files;
+	for (auto& [path, text] : named)
+	{
+		for (const auto& [guid, name] : names)
+		{
+			text = text.Replace(guid, name);
+		}
+	}
+	return named;
+}
+
+// "Kind path" or "Kind path -> to", for each step.
+std::vector<FString> GetSteps (const AssetCommandPlan_D& Plan)
+{
+	std::vector<FString> steps;
+	for (const SAssetOpStep& step : Plan.Op.Steps)
+	{
+		steps.push_back(
+			step.ToPath.IsEmpty()
+				? FString::Format("{} {}", enum_::ToString(step.Kind), step.Path)
+				: FString::Format("{} {} -> {}", enum_::ToString(step.Kind), step.Path, step.ToPath));
+	}
+	return steps;
+}
+
+std::vector<FString> GetUses (const AssetCommandPlan_D& Plan)
+{
+	std::vector<FString> uses;
+	for (const AssetUse_D& use : Plan.Uses)
+	{
+		static constexpr const char* kKinds[] = { "Reference", "Path", "Row", "Code" };
+		uses.push_back(
+			FString::Format("{} {} {}", FStringView(kKinds[static_cast<uint32>(use.Kind)]), use.UserPath, use.Where));
+	}
+	return uses;
+}
+
+
+// The planner of Command's kind, for a test that has to stand between it and the operation.
+bool PlanFiles (
+	const FileWorld_T& World,
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	const SAssetCommand& Command,
+	AssetCommandPlan_D& Out)
+{
+	PlanContext_H context;
+	context.View = &View;
+	context.Mounts = &World.Tree.Mounts;
+	context.Rules = &World.Registry->GetRules();
+	context.Writer = &Writer;
+	switch (Command.Kind)
+	{
+		case AssetCommandKind_E::Move: return PlanMove(context, Command, Out);
+		case AssetCommandKind_E::Delete: return PlanDelete(context, Command, Out);
+		case AssetCommandKind_E::Duplicate: return PlanDuplicate(context, Command, Out);
+		case AssetCommandKind_E::Create: return PlanCreate(context, Command, Out);
+		case AssetCommandKind_E::NewFolder: return PlanNewFolder(context, Command, Out);
+		case AssetCommandKind_E::Import: return PlanImport(context, Command, Out);
+		case AssetCommandKind_E::SetMeta: return PlanSetMeta(context, Command, Out);
+		default: return false;
+	}
+}
+
+
+// NOLINTNEXTLINE(naming): TEST_P names the suite by the fixture
+class FileCommandTest : public ::testing::TestWithParam<Case_D>
+{};
+}
+
+
+// Every command: done, undone and done again; and nothing is left for the lifecycle to repair, by any of the three.
+TEST_P(FileCommandTest, IsUndoneAndRedoneByteForByteAndLeavesNothingToRepair)
+{
+	FileWorld_T world("Туди й назад");
+	world.WriteProject();
+	const SAssetCommand command = GetParam().Make(world);
+	world.Open();
+	const Files_D before = world.Capture();
+	const std::vector<FString> problems = world.GetProblems();
+	EXPECT_EQ(problems, std::vector<FString> {});
+
+	(void)world.Do(command);
+	const Files_D after = world.Capture();
+	EXPECT_NE(DescribeDifference(before, after), "") << "it did nothing";
+	EXPECT_EQ(world.GetProblems(ESeverity::Error), std::vector<FString> {});
+
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	world.ExpectQuiet();
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+	EXPECT_EQ(world.Commands->Undo(), 0u);
+
+	world.Redo();
+	EXPECT_EQ(DescribeDifference(after, world.Capture()), "");
+	world.ExpectQuiet();
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+}
+
+// Every command stopped after each of its steps, as a process that dies there leaves it: the next start finishes it, before its
+// first scan, and what is there then is what a whole run makes.
+TEST_P(FileCommandTest, IsFinishedByTheNextStartWhereverAProcessDiesInIt)
+{
+	Files_D whole;
+	{
+		FileWorld_T world("Ціле");
+		world.WriteProject();
+		const SAssetCommand command = GetParam().Make(world);
+		world.Open();
+		(void)world.Do(command);
+		whole = NameIdentities(world.Capture());
+	}
+	uint32 stops = 0u;
+	for (bool bStopped = true; bStopped; ++stops)
+	{
+		SCOPED_TRACE(stops);
+		ASSERT_LT(stops, 64u);
+		FileWorld_T world("Вбите");
+		world.WriteProject();
+		const SAssetCommand command = GetParam().Make(world);
+		world.Open();
+		const Files_D before = world.Capture();
+		world.Registry->GetRepairs()->GetWriter()->SetStopAfterStepForTest(stops);
+		const AssetCommandOutcome_D outcome = world.Run(command);
+		bStopped = outcome.State != AssetCommandState_E::Applied;
+		if (stops == 0u)
+		{
+			EXPECT_TRUE(bStopped);
+			EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "only the journal knows of it";
+		}
+		world.Close();
+		world.Open();
+		EXPECT_EQ(DescribeDifference(whole, NameIdentities(world.Capture())), "");
+		world.ExpectQuiet();
+		EXPECT_EQ(world.GetProblems(ESeverity::Error), std::vector<FString> {});
+	}
+	EXPECT_GT(stops, 1u);
+}
+
+// A refusal of the provider before the first step: nothing is written, and the outcome names the reason in its words.
+TEST_P(FileCommandTest, WritesNothingThatTheProviderRefuses)
+{
+	for (const char* call : { "CheckOut", "Move", "Delete" })
+	{
+		FileWorld_T world("Відмова");
+		world.WriteProject();
+		const SAssetCommand command = GetParam().Make(world);
+		world.Open();
+		const Files_D before = world.Capture();
+		world.Tree.Vcs.ClearCalls();
+		world.Tree.Vcs.Refuse(call, EVcsError::LockedByOther, "locked by Олена");
+		const AssetCommandOutcome_D outcome = world.Run(command);
+		const std::vector<test::CRecordingVcsProvider::SCall> calls = world.Tree.Vcs.GetWriteCalls();
+		const bool bAsked =
+			std::ranges::any_of(calls, [call] (const auto& Call) { return Call.Name == FStringView(call); });
+		if (!bAsked || std::ranges::none_of(calls, [] (const auto& Call) { return Call.Name != "Add"; }))
+		{
+			continue;   // this command does not ask for it
+		}
+		if (calls.front().Name != FStringView(call))
+		{
+			continue;   // it was refused later, when files were written already: the writer's own tests are about that
+		}
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused) << call << world.Describe(outcome).CStr();
+		EXPECT_TRUE(world.Describe(outcome).Contains("Олена")) << world.Describe(outcome).CStr();
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << call;
+		EXPECT_EQ(world.Commands->DescribeUndo(), "");
+	}
+}
+
+// A file that somebody saved after the command was planned is what he left there: it is neither moved, trashed nor written
+// over, and nothing else of the command is done. (Fails when a step has no hash of its file.)
+TEST_P(FileCommandTest, LeavesAFileAloneThatSomebodySavedAfterThePlan)
+{
+	FileWorld_T world("Встиг зберегти");
+	world.WriteProject();
+	const SAssetCommand command = GetParam().Make(world);
+	world.Open();
+	uint32 changed = 0u;
+	Files_D saved;
+	AssetOpOutcome_D outcome;
+	bool bOver = false;
+	AssetOpRequest_D request;
+	request.Mount = ProjectMountId;
+	request.Make = [&] (
+		const CAssetWriter& Writer,
+		const CRegistryView& View,
+		SAssetOp& OutOp,
+		std::vector<SDiagnostic>& OutProblems)
+	{
+		AssetCommandPlan_D plan;
+		const bool bPlanned = PlanFiles(world, Writer, View, command, plan)
+			&& HashStepFiles(plan.Op, world.Tree.Mounts, &View, OutProblems);
+		OutOp = std::move(plan.Op);
+		for (const SAssetOpStep& step : OutOp.Steps)
+		{
+			const bool bOver = step.Prior == EAssetOpPrior::Holds;
+			const FString& file = bOver && !step.ToPath.IsEmpty() ? step.ToPath : step.Path;
+			const bool bReads = step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash || bOver;
+			if (bReads && !file.EndsWith(".meta") && world.Tree.Exists(file))
+			{
+				world.Tree.Write(file, world.Tree.Read(file) + "\n# saved a moment ago\n");
+				++changed;
+				break;
+			}
+		}
+		saved = world.Capture();
+		return bPlanned;
+	};
+	request.OnDone = [&] (const AssetOpOutcome_D& Outcome)
+	{
+		outcome = Outcome;
+		bOver = true;
+	};
+	(void)world.Registry->GetRepairs()->SubmitOp(std::move(request));
+	ASSERT_TRUE(world.Registry->GetRepairs()->WaitForOps([&bOver] { return bOver; }, 60.0));
+	if (changed == 0u)
+	{
+		return;   // it only makes new files
+	}
+	EXPECT_EQ(outcome.State, AssetOpState_E::NotApplied);
+	EXPECT_EQ(DescribeDifference(saved, world.Capture()), "");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+	PlanFiles,
+	FileCommandTest,
+	::testing::ValuesIn(MakeCases()),
+	[] (const ::testing::TestParamInfo<Case_D>& Info) { return Info.param.Name; });
+
+
+// ---------------- Move ----------------
+
+// The meta, the buffer without a record and the folder's rules go along; the model still finds its texture, so nobody is named.
+TEST(PlanFilesTest, AMovedFolderTakesEverythingAlong)
+{
+	FileWorld_T world("Уся тека");
+	world.WriteProject();
+	world.Open();
+	const SAssetCommand command =
+		MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Модель", "/Project/Речі/Ящики") });
+	const AssetCommandPlan_D plan = world.Plan(command);
+	EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+	EXPECT_EQ(GetUses(plan), std::vector<FString> {});
+	EXPECT_EQ(plan.LeftBehind, std::vector<FString> {});
+	(void)world.Do(command);
+	for (const char* file :
+		{ "Ящик.gltf", "Ящик.gltf.meta", "Ящик.bin", "Assets.yml", "читай.xyz", "Текстури/Кора.png" })
+	{
+		EXPECT_TRUE(world.Tree.Exists(FString::Format("/Project/Речі/Ящики/{}", FStringView(file)))) << file;
+	}
+	EXPECT_FALSE(platform::Stat(world.Tree.Abs("/Project/Модель")).has_value()) << "the empty folders went too";
+	EXPECT_EQ(world.GuidAt("/Project/Речі/Ящики/Текстури/Кора.png"), MakeId(6u));
+	EXPECT_EQ(
+		world.MetaOf("/Project/Речі/Ящики/Ящик.gltf").FormerPaths,
+		std::vector<FString> { "/Project/Модель/Ящик.gltf" });
+}
+
+// A model that goes alone loses sight of its texture, and a texture that goes alone is lost to its model; "Move together" takes
+// both, at their places to each other. (Fails when the plan lists by GUID edges, and when the set is not closed.)
+TEST(PlanFilesTest, AMoveNamesWhoUsesTheFilesByPathAndTakesThemTogether)
+{
+	FileWorld_T world("Разом");
+	world.WriteProject();
+	world.Open();
+	const AssetCommandPlan_D model =
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfAsset(5u, "/Project/Нове/Ящик.gltf") }));
+	EXPECT_EQ(GetUses(model), std::vector<FString> {});
+	EXPECT_EQ(model.LeftBehind, std::vector<FString> { "/Project/Модель/Текстури/Кора.png" });
+	EXPECT_EQ(
+		GetSteps(model),
+		(std::vector<FString> {
+			"MakeFolder /Project/Нове", "Move /Project/Модель/Ящик.gltf -> /Project/Нове/Ящик.gltf",
+			"Move /Project/Модель/Ящик.gltf.meta -> /Project/Нове/Ящик.gltf.meta",
+			"Move /Project/Модель/Ящик.bin -> /Project/Нове/Ящик.bin", "WriteFile /Project/Нове/Ящик.gltf.meta"
+		}));
+
+	SAssetCommand texture = MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Нове/Кора.png") });
+	const AssetCommandPlan_D alone = world.Plan(texture);
+	ASSERT_EQ(alone.Uses.size(), 1u);
+	EXPECT_EQ(alone.Uses[0].UserPath, "/Project/Модель/Ящик.gltf");
+	EXPECT_EQ(alone.Uses[0].Kind, AssetUseKind_E::Path);
+	EXPECT_EQ(alone.Uses[0].User.Guid, MakeId(5u));
+
+	texture.Options.bMoveTogether = true;
+	const AssetCommandPlan_D together = world.Plan(texture);
+	EXPECT_TRUE(together.Refusals.empty()) << world.Describe(together).CStr();
+	EXPECT_EQ(GetUses(together), std::vector<FString> {});
+	EXPECT_EQ(together.LeftBehind, std::vector<FString> {});
+	const Files_D before = world.Capture();
+	(void)world.Do(texture);
+	EXPECT_EQ(world.PathOf(MakeId(5u)), "/Project/Нове/Ящик.gltf");
+	EXPECT_EQ(world.PathOf(MakeId(6u)), "/Project/Нове/Текстури/Кора.png");
+	EXPECT_TRUE(world.Tree.Exists("/Project/Нове/Ящик.bin"));
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	// A new name cannot be followed by a URI.
+	SAssetCommand rename = MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Модель/Текстури/Дуб.png") });
+	EXPECT_EQ(world.Plan(rename).Uses.size(), 1u) << "asked at once after the undo, whose files are read again";
+	rename.Options.bMoveTogether = true;
+	EXPECT_EQ(world.Run(rename).State, AssetCommandState_E::Refused);
+}
+
+TEST(PlanFilesTest, AFolderThatHoldsALinkOrAFileThatCannotBeReadIsRefusedWhole)
+{
+	FileWorld_T world("Не вся");
+	world.WriteProject();
+	world.Open();
+	const SAssetCommand commands[] = {
+		MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Модель", "/Project/Інша") }),
+		MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Модель") }),
+		MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Модель", "/Project/Інша") })
+	};
+	const std::filesystem::path link = world.Tree.Abs("/Project/Модель/Текстури/Туди");
+	ASSERT_TRUE(test::discovery::MakeJunction(link, world.Tree.Tree / "Зовні"));
+	const Files_D before = world.Capture();
+	for (const SAssetCommand& command : commands)
+	{
+		const AssetCommandOutcome_D outcome = world.Run(command);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+		EXPECT_TRUE(world.Describe(outcome).Contains("'/Project/Модель/Текстури/Туди' is a link"))
+			<< world.Describe(outcome).CStr();
+	}
+	// Nothing goes through the link either.
+	EXPECT_EQ(
+		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Модель/Текстури/Туди/Дерево.png") }))
+			.State,
+		AssetCommandState_E::Refused);
+	test::discovery::RemoveJunction(link);
+	{
+		// Open for one program alone: nobody else can read it.
+		const HANDLE held = CreateFileW(
+			world.Tree.Abs("/Project/Модель/Ящик.bin").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
+		ASSERT_NE(held, INVALID_HANDLE_VALUE);
+		for (const SAssetCommand& command : commands)
+		{
+			const AssetCommandOutcome_D outcome = world.Run(command);
+			EXPECT_EQ(outcome.State, AssetCommandState_E::Refused) << world.Describe(outcome).CStr();
+			EXPECT_TRUE(world.Describe(outcome).Contains("/Project/Модель/Ящик.bin")) << world.Describe(outcome).CStr();
+		}
+		CloseHandle(held);
+	}
+	Files_D now = world.Capture();
+	now["/Project/Модель/Текстури/Туди/"] = FString();
+	EXPECT_EQ(DescribeDifference(before, now), "");
+}
+
+// What stands in the way of a new name, each with its code, and nothing is done.
+TEST(PlanFilesTest, ANameThatCannotBeHadIsRefusedWithItsReason)
+{
+	FileWorld_T world("Імена");
+	world.WriteProject();
+	world.Open();
+	const Files_D before = world.Capture();
+	const auto repeat = [] (uint32 Count)
+	{
+		FString name;
+		for (uint32 count = 0u; count < Count; ++count)
+		{
+			name += "ж";
+		}
+		return name;
+	};
+
+
+	struct Row_D
+	{
+		AssetCommandItem_D Item;
+		uint32 Code;
+		const char* Says;
+	};
+
+
+	const std::vector<Row_D> rows = {
+		{ OfAsset(1u, "/Project/зброя/BOW.FRT"), Path001, "'BOW.FRT' is taken in that folder, by 'Bow.frt'" },
+		{ OfAsset(3u, "/Project/Зброя/Rifle.frt"), 0u, "'/Project/Зброя/Rifle.frt' exists" },
+		{ OfAsset(1u, "/Project/CON.png"), Path002, "'CON.png' is not a portable name" },
+		{ OfAsset(1u, "/Project/Кінець./а.png"), Path002, "'Кінець.' is not a portable name" },
+		{ OfAsset(1u, FString::Format("/Project/{}.png", repeat(90u))), Path003, "184 UTF-8 bytes long in its mount" },
+		{ OfAsset(1u, "/Project/.тека.png"), 0u, "no scan of the assets lists" },
+		{ OfAsset(1u, "/Project/Модель/читай.xyz/а.png"), 0u, "'/Project/Модель/читай.xyz' is a file" },
+		{ OfAsset(1u, "/Engine/а.png"), 0u, "duplicate it there" },
+		{
+			OfPath("/Project/Модель", "/Project/модель"), 0u,
+			"rename the folder to another name first, then to this one"
+		},
+		{ OfPath("/Project/Модель", "/Project/Модель/Текстури/Модель"), 0u, "cannot go into itself" },
+		{ OfPath("/Project/Модель/Ящик.gltf.meta", "/Project/a.meta"), 0u, "it goes wherever that file goes" },
+		{ OfPath("/Project/Немає.png", "/Project/a.png"), 0u, "'/Project/Немає.png' is not there any more" },
+		{ OfAsset(3u, "/Project/Інше/Rifle.frt"), Name001, "primary name 'FileWeapon:Rifle' is also the name of" }
+	};
+	for (const Row_D& row : rows)
+	{
+		SCOPED_TRACE(row.Says);
+		const SAssetCommand command = MakeCommand(AssetCommandKind_E::Move, { row.Item });
+		const AssetCommandPlan_D plan = world.Plan(command);
+		ASSERT_FALSE(plan.Refusals.empty());
+		EXPECT_EQ(plan.Refusals[0].Code, row.Code) << world.Describe(plan).CStr();
+		EXPECT_TRUE(plan.Refusals[0].Message.Contains(FStringView(row.Says))) << world.Describe(plan).CStr();
+		EXPECT_TRUE(plan.Op.Steps.empty());
+		const AssetCommandOutcome_D outcome = world.Run(command);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+		EXPECT_TRUE(world.Describe(outcome).Contains(FStringView(row.Says))) << world.Describe(outcome).CStr();
+	}
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	// The longest that every other system takes, and away from it again.
+	const FString longest = FString::Format("/Project/{}.png", repeat(88u));
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, longest) }));
+	EXPECT_EQ(world.GuidAt(longest), MakeId(1u));
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfPath(longest, "/Project/Дерево.png") }));
+	EXPECT_EQ(world.GuidAt("/Project/Дерево.png"), MakeId(1u));
+}
+
+// One Move of the provider for the file and its meta, the identity stays, and no list remembers a name that is the same.
+TEST(PlanFilesTest, ARenameInTheCaseOnlyIsOneMoveAndRemembersNothing)
+{
+	FileWorld_T world("Регістр");
+	world.WriteProject();
+	world.Open();
+	world.Tree.Vcs.ClearCalls();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(2u, "/Project/Зброя/RIFLE.frt") }));
+	EXPECT_TRUE(world.Tree.IsSpelled("/Project/Зброя/RIFLE.frt"));
+	EXPECT_TRUE(world.Tree.IsSpelled("/Project/Зброя/RIFLE.frt.meta"));
+	const SAssetMeta meta = world.MetaOf("/Project/Зброя/RIFLE.frt");
+	EXPECT_EQ(meta.Guid, MakeId(2u));
+	EXPECT_TRUE(meta.FormerPaths.empty());
+	EXPECT_TRUE(meta.FormerNames.empty());
+	uint32 moves = 0u;
+	for (const test::CRecordingVcsProvider::SCall& call : world.Tree.Vcs.GetWriteCalls())
+	{
+		moves += call.Name == "Move" ? 1u : 0u;
+		if (call.Name == "Move")
+		{
+			EXPECT_EQ(call.Files.size(), 4u) << "both in one call";
+		}
+	}
+	EXPECT_EQ(moves, 1u);
+}
+
+// The old name finds a renamed primary asset, by a reference as text too, and a scan says so (REF006); the name that it gets
+// again is taken out of the list, and an undo leaves neither. (Fails when FormerNames is not written.)
+TEST(PlanFilesTest, ARenamedPrimaryAssetIsStillFoundByItsOldName)
+{
+	FileWorld_T world("Старе ім'я");
+	world.WriteProject();
+	world.Open();
+	const Files_D before = world.Capture();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(2u, "/Project/Зброя/Musket.frt") }));
+	SAssetMeta meta = world.MetaOf("/Project/Зброя/Musket.frt");
+	EXPECT_EQ(meta.FormerNames, std::vector<FString> { "Rifle" });
+	EXPECT_EQ(meta.FormerPaths, std::vector<FString> { "/Project/Зброя/Rifle.frt" });
+	const std::shared_ptr<const CRegistryView> view = world.Registry->Acquire();
+	for (const uint8 user : { uint8 { 3u }, uint8 { 4u } })
+	{
+		uint32 found = 0u;
+		const std::optional<SRecordId> record = view->Find(SAssetId { MakeId(user), 0u });
+		ASSERT_TRUE(record.has_value());
+		view->ForEachDependency(*record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			if (Edge.FieldPath == "Twin")
+			{
+				SAssetData data;
+				EXPECT_TRUE(view->GetRecord(Edge.To, data) && data.Id.Guid == MakeId(2u)) << user;
+				EXPECT_TRUE(Edge.bRedirected);
+				++found;
+			}
+		});
+		EXPECT_EQ(found, 1u);
+	}
+	const std::vector<FString> problems = world.GetProblems(ESeverity::Info);
+	EXPECT_EQ(std::ranges::count_if(problems, [] (const FString& Problem) { return Problem.StartsWith("REF006"); }), 2)
+		<< "Bow by the name, Лук by the path";
+
+	// Back by a rename: the name and the path of now are in no list, and those between stay.
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(2u, "/Project/Зброя/Rifle.frt") }));
+	meta = world.MetaOf("/Project/Зброя/Rifle.frt");
+	EXPECT_EQ(meta.FormerNames, std::vector<FString> { "Musket" });
+	EXPECT_EQ(meta.FormerPaths, std::vector<FString> { "/Project/Зброя/Musket.frt" });
+	world.Undo();
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "both lists are empty";
+}
+
+// Another asset that had the name too: the plan says what NAME003 will.
+TEST(PlanFilesTest, AMoveSaysWhenAnotherAssetHadTheNameToo)
+{
+	FileWorld_T world("Двоє мали");
+	world.WriteProject();
+	world.WriteAsset("/Project/Зброя/Спис.frt", "$type: FilesTest.Weapon\n", 7u, "FormerNames:\n  - Rifle\n  - Меч\n");
+	world.Open();
+	const AssetCommandPlan_D away =
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfAsset(2u, "/Project/Зброя/Musket.frt") }));
+	ASSERT_EQ(away.Notes.size(), 1u) << world.Describe(away).CStr();
+	EXPECT_EQ(
+		away.Notes[0],
+		"former name 'FileWeapon:Rifle' is also a former name of /Project/Зброя/Спис.frt: it finds none of them until one "
+		"drops it");
+	const AssetCommandPlan_D taken =
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfAsset(2u, "/Project/Зброя/Меч.frt") }));
+	ASSERT_EQ(taken.Notes.size(), 2u);
+	EXPECT_EQ(taken.Notes[0], away.Notes[0]);
+	EXPECT_EQ(
+		taken.Notes[1],
+		"'/Project/Зброя/Спис.frt': former name 'FileWeapon:Меч' is the name of /Project/Зброя/Меч.frt now: it finds that "
+		"asset, never this one");
+	EXPECT_TRUE(taken.Refusals.empty());
+}
+
+
+// ---------------- Delete ----------------
+
+// The plan names everybody who will miss it, by a name, a path, an id or a URI; both files go to the trash through the provider,
+// and what named them is a broken reference then.
+TEST(PlanFilesTest, ADeletionNamesWhoWillMissTheFilesAndPutsThemInTheTrash)
+{
+	FileWorld_T world("Кошик");
+	world.WriteProject();
+	world.Open();
+	const SAssetCommand rifle = MakeCommand(AssetCommandKind_E::Delete, { OfAsset(2u) });
+	EXPECT_EQ(
+		GetUses(world.Plan(rifle)),
+		(std::vector<FString> { "Reference /Project/Зброя/Bow.frt Twin", "Path /Project/Зброя/Лук.frt Twin" }));
+	const AssetCommandPlan_D bark = world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(6u) }));
+	ASSERT_EQ(bark.Uses.size(), 1u);
+	EXPECT_EQ(bark.Uses[0].UserPath, "/Project/Модель/Ящик.gltf");
+	EXPECT_EQ(bark.Uses[0].Kind, AssetUseKind_E::Path);
+	EXPECT_EQ(
+		GetUses(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Модель/Ящик.bin") }))),
+		std::vector<FString> { "Path /Project/Модель/Ящик.gltf " });
+	const AssetCommandPlan_D model = world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(5u) }));
+	EXPECT_EQ(
+		GetSteps(model),
+		(std::vector<FString> {
+			"Trash /Project/Модель/Ящик.gltf", "Trash /Project/Модель/Ящик.gltf.meta", "Trash /Project/Модель/Ящик.bin"
+		}))
+		<< "the buffer is nobody's then, and the texture is an asset of its own";
+	EXPECT_EQ(
+		GetUses(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Зброя") }))),
+		std::vector<FString> {})
+		<< "who goes too misses nothing";
+
+	world.Tree.Vcs.ClearCalls();
+	const AssetCommandOutcome_D outcome = world.Do(rifle);
+	EXPECT_EQ(outcome.Text, "Deleted Rifle.frt.");
+	EXPECT_FALSE(world.Tree.Exists("/Project/Зброя/Rifle.frt"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Зброя/Rifle.frt.meta"));
+	uint32 trashed = 0u;
+	for (const test::CRecordingVcsProvider::SCall& call : world.Tree.Vcs.GetWriteCalls())
+	{
+		trashed += call.Name == "Delete" ? static_cast<uint32>(call.Files.size()) : 0u;
+	}
+	EXPECT_EQ(trashed, 2u);
+	const std::shared_ptr<const CRegistryView> view = world.Registry->Acquire();
+	uint32 broken = 0u;
+	view->ForEachRecord([&] (SRecordId Record)
+	{
+		view->ForEachDependency(
+			Record, EDepFlags::Unresolved, EDepFlags {}, [&broken] (const SDependencyView&) { ++broken; });
+	});
+	EXPECT_EQ(broken, 2u) << "Bow's by the name and Лук's by the path (REF001)";
+}
+
+
+// ---------------- Duplicate ----------------
+
+TEST(PlanFilesTest, ACopyIsAnAssetOfItsOwnWithTheNextFreeName)
+{
+	FileWorld_T world("Копії");
+	world.WriteProject();
+	world.WriteAsset(
+		"/Project/Зброя/Спис.frt", "$type: FilesTest.Weapon\nDamage: 7\n", 7u,
+		FString::Format(
+			"RebuildNonce: {}\nLabels:\n  - Гостре\nFormerNames:\n  - Кіл\nAliases:\n  - {}\nFormerPaths:\n  - "
+			"/Project/Старе/Кіл.frt\n",
+			MakeId(90u).ToString(), MakeId(91u).ToString()));
+	world.Open();
+	const auto duplicate = [&world] (FStringView Path)
+	{
+		(void)world.Do(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(Path) }));
+	};
+	duplicate("/Project/Дерево.png");
+	duplicate("/Project/Дерево.png");
+	duplicate("/Project/Дерево_1.png");
+	std::set<SGuid> ids;
+	const FString picture = world.Tree.Read("/Project/Дерево.png");
+	for (const char* path :
+		{ "/Project/Дерево.png", "/Project/Дерево_1.png", "/Project/Дерево_2.png", "/Project/Дерево_3.png" })
+	{
+		EXPECT_EQ(world.Tree.Read(path), picture) << path;
+		EXPECT_TRUE(world.GuidAt(path).IsValid()) << path;
+		ids.insert(world.GuidAt(path));
+	}
+	EXPECT_EQ(ids.size(), 4u);
+
+	const AssetCommandOutcome_D outcome = world.Do(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u) }));
+	EXPECT_EQ(outcome.Text, "Duplicated Спис.frt.");
+	const SAssetMeta copy = world.MetaOf("/Project/Зброя/Спис_1.frt");
+	ASSERT_EQ(outcome.Assets.size(), 1u);
+	EXPECT_EQ(outcome.Assets[0].Guid, copy.Guid);
+	EXPECT_NE(copy.Guid, MakeId(7u));
+	EXPECT_EQ(copy.Labels, std::vector<FString> { "Гостре" });
+	EXPECT_TRUE(copy.FormerNames.empty());
+	EXPECT_TRUE(copy.FormerPaths.empty());
+	EXPECT_TRUE(copy.Aliases.empty());
+	EXPECT_FALSE(copy.RebuildNonce.has_value());
+	EXPECT_EQ(world.Tree.Read("/Project/Зброя/Спис_1.frt"), world.Tree.Read("/Project/Зброя/Спис.frt"));
+
+	// With a place of its own, and a name that somebody has.
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Інше/Списик.frt") }));
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Списик.frt").IsValid());
+	const AssetCommandPlan_D twice =
+		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Інше/Спис.frt") }));
+	ASSERT_EQ(twice.Refusals.size(), 1u);
+	EXPECT_EQ(twice.Refusals[0].Code, Name001);
+}
+
+// No edge leads from a copied folder to what was copied: not by an id, a path, a primary name, nor by a URI to a name that a file
+// had before; and what lies elsewhere is still named. (Fails when former paths below the folder are dropped, and when the texts
+// of the copies stay as they are.)
+TEST(PlanFilesTest, ACopiedFolderRefersToItself)
+{
+	FileWorld_T world("Копія теки");
+	world.WriteProject();
+	world.WriteAsset(
+		"/Project/Зброя/Скарби.frt",
+		"$type: frt.DataTable\n$rowType: FilesTest.Loot\nRows:\n  Forest:\n    Weapon: /Project/Зброя/Bow.frt\n"
+		"  North.East:\n    Weapon: FileWeapon:Лук\n",
+		8u);
+	world.Open();
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Модель/Текстури/Дуб.png") }));
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Арбалет.frt") }));
+	const Files_D before = world.Capture();
+	const std::vector<FString> problems = world.GetProblems(ESeverity::Info);
+	const SAssetCommand command =
+		MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Модель"), OfPath("/Project/Зброя") });
+	const AssetCommandPlan_D plan = world.Plan(command);
+	EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+	EXPECT_EQ(plan.Notes, std::vector<FString> {});
+	EXPECT_EQ(plan.LeftBehind, std::vector<FString> {});
+	std::vector<FString> renamed;
+	for (const PlanChoice_D& choice : plan.Choices)
+	{
+		renamed.push_back(FString::Format("{} becomes {}", choice.Subject, choice.Proposed));
+	}
+	std::ranges::sort(renamed);
+	EXPECT_EQ(
+		renamed,
+		(std::vector<FString> {
+			"Rifle becomes Rifle_1", "Арбалет becomes Арбалет_1", "Лук becomes Лук_1", "Скарби becomes Скарби_1"
+		}));
+	(void)world.Do(command);
+
+	Files_D after = world.Capture();
+	std::erase_if(after, [] (const auto& File)
+	{
+		return File.first.StartsWith("/Project/Модель_1/") || File.first.StartsWith("/Project/Зброя_1/");
+	});
+	EXPECT_EQ(DescribeDifference(before, after), "") << "the originals are as they were";
+	EXPECT_EQ(
+		world.MetaOf("/Project/Модель_1/Текстури/Дуб.png").FormerPaths,
+		std::vector<FString> { "/Project/Модель_1/Текстури/Кора.png" });
+	EXPECT_TRUE(world.Tree.Exists("/Project/Модель_1/Assets.yml"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Модель_1/читай.xyz"));
+	const FString bow = world.Tree.Read("/Project/Зброя_1/Арбалет_1.frt");
+	EXPECT_TRUE(bow.Contains("Twin: \"FileWeapon:Rifle_1\"\n")) << bow.CStr();
+	EXPECT_TRUE(bow.Contains("Icon: /Project/Дерево.png\n")) << bow.CStr();
+	EXPECT_TRUE(world.Tree.Read("/Project/Зброя_1/Лук_1.frt").Contains("Twin: /Project/Зброя_1/Rifle_1.frt\n"));
+	const FString loot = world.Tree.Read("/Project/Зброя_1/Скарби_1.frt");
+	EXPECT_TRUE(loot.Contains("Weapon: /Project/Зброя_1/Арбалет_1.frt\n")) << loot.CStr();
+	EXPECT_TRUE(loot.Contains("Weapon: \"FileWeapon:Лук_1\"\n")) << loot.CStr();
+
+	const std::shared_ptr<const CRegistryView> view = world.Registry->Acquire();
+	uint32 edges = 0u;
+	view->ForEachRecord([&] (SRecordId Record)
+	{
+		SAssetData from;
+		if (!view->GetRecord(Record, from)
+			|| !(from.MountPath.StartsWith("/Project/Модель_1/") || from.MountPath.StartsWith("/Project/Зброя_1/")))
+		{
+			return;
+		}
+		view->ForEachDependency(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			SAssetData to;
+			if (Edge.bCompanion)
+			{
+				return;   // a file beside it, by a path from its own folder
+			}
+			ASSERT_TRUE(view->IsValid(Edge.To) && view->GetRecord(Edge.To, to))
+				<< from.MountPath.CStr() << " " << FString(Edge.TargetPath).CStr();
+			EXPECT_FALSE(to.MountPath.StartsWith("/Project/Модель/") || to.MountPath.StartsWith("/Project/Зброя/"))
+				<< from.MountPath.CStr() << " -> " << to.MountPath.CStr();
+			++edges;
+		});
+	});
+	EXPECT_GE(edges, 7u);
+	EXPECT_EQ(world.GetProblems(ESeverity::Info).size(), problems.size() + 1u)
+		<< "the copied model says the old name of its texture as the original does: no command changes a glTF";
+}
+
+TEST(PlanFilesTest, ACopyThatCannotSayWhatItIsIsRefusedAndOneThatCannotBeChangedIsTold)
+{
+	FileWorld_T world("Зламані копії");
+	world.WriteProject();
+	world.Tree.Write("/Project/Зламане/а.png", MakePngText(1u));
+	world.Tree.Write("/Project/Зламане/а.png.meta", "<<<<<<< HEAD\nFormatVersion: 1\n");
+	world.Tree.Write("/Project/Новіше/б.png", MakePngText(2u));
+	world.Tree.Write(
+		"/Project/Новіше/б.png.meta", FString::Format("FormatVersion: 99\nGuid: {}\n", MakeId(20u).ToString()));
+	world.WriteAsset(
+		"/Project/Завтра/Меч.frt", "$type: FilesTest.Weapon\n$version: 9\nTwin: /Project/Завтра/Щит.frt\n", 21u);
+	world.WriteAsset("/Project/Завтра/Щит.frt", "$type: FilesTest.Weapon\n", 22u);
+	world.Open();
+	const Files_D before = world.Capture();
+	const AssetCommandOutcome_D broken =
+		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Зламане") }));
+	EXPECT_EQ(broken.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(broken.Text.Contains("'/Project/Зламане/а.png.meta' cannot be read: mend it first"))
+		<< broken.Text.CStr();
+	const AssetCommandOutcome_D newer =
+		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Новіше/б.png") }));
+	EXPECT_EQ(newer.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(newer.Text.Contains("was written by a newer engine")) << newer.Text.CStr();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	const AssetCommandPlan_D plan =
+		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Завтра") }));
+	EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+	EXPECT_EQ(
+		plan.Notes,
+		std::vector<FString> {
+			"'/Project/Завтра/Меч.frt' was written by a newer engine: its copy still refers to the originals"
+		});
+}
+
+
+// ---------------- Create ----------------
+
+// Each kind that a person makes: a header, whose version is the type's of now, and nothing that equals a default, an asset without a problem that is read as its type.
+TEST(PlanFilesTest, ANewDocumentOfEachKindIsWholeAndValid)
+{
+	FileWorld_T world("Нові");
+	world.WriteProject();
+	world.Open();
+
+
+	struct Kind_D
+	{
+		const char* Type;
+		const char* Row;
+		const char* Text;
+	};
+
+
+	const Kind_D kinds[] = {
+		{ "frt.Material", "", "$type: frt.Material\n$version: 4\n" },
+		{ "FilesTest.Relic", "", "$type: FilesTest.Relic\n" },
+		{ "frt.DataTable", "FilesTest.Loot", "$type: frt.DataTable\n$rowType: FilesTest.Loot\nRows: {}\n" },
+		{ "frt.InputAction", "", "$type: frt.InputAction\n$version: 2\n" },
+		{ "frt.InputActionMap", "", "$type: frt.InputActionMap\n$version: 2\n" }
+	};
+	for (const Kind_D& kind : kinds)
+	{
+		SCOPED_TRACE(kind.Type);
+		SAssetCommand command = MakeCommand(AssetCommandKind_E::Create, { OfPath({}, "/Project/Нове/Річ.frt") });
+		command.Options.DocumentType = kind.Type;
+		command.Options.RowType = kind.Row;
+		const Files_D before = world.Capture();
+		const AssetCommandOutcome_D outcome = world.Do(command);
+		EXPECT_EQ(outcome.Text, "Created Річ.frt.");
+		EXPECT_EQ(world.Tree.Read("/Project/Нове/Річ.frt"), kind.Text);
+		ASSERT_EQ(outcome.Assets.size(), 1u);
+		EXPECT_EQ(world.PathOf(outcome.Assets[0].Guid), "/Project/Нове/Річ.frt");
+		const std::shared_ptr<const CRegistryView> view = world.Registry->Acquire();
+		SAssetData data;
+		const std::optional<SRecordId> record = view->Find(outcome.Assets[0]);
+		ASSERT_TRUE(record.has_value() && view->GetRecord(*record, data));
+		EXPECT_EQ(data.Type, FindBoundDocumentType(kind.Type));
+		EXPECT_EQ(data.Flags & ERecordFlags::StaleTags, ERecordFlags {});
+		EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+		world.Undo();
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "the folder went too";
+	}
+}
+
+TEST(PlanFilesTest, WhatCannotBeCreatedIsRefusedWithItsReason)
+{
+	FileWorld_T world("Не нові");
+	world.WriteProject();
+	world.Open();
+	const Files_D before = world.Capture();
+	const auto refuse = [&world] (const char* Type, const char* Row, FStringView To, FStringView Says)
+	{
+		SCOPED_TRACE(FString(Says).CStr());
+		SAssetCommand command = MakeCommand(AssetCommandKind_E::Create, { OfPath({}, To) });
+		command.Options.DocumentType = Type;
+		command.Options.RowType = Row;
+		const AssetCommandOutcome_D outcome = world.Run(command);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+		EXPECT_TRUE(outcome.Text.Contains(Says)) << outcome.Text.CStr();
+	};
+	refuse("FilesTest.Nothing", "", "/Project/а.frt", "FilesTest.Nothing");
+	refuse("frt.DataTable", "", "/Project/а.frt", "$rowType");
+	refuse("frt.DataTable", "FilesTest.Weapon", "/Project/а.frt", "FilesTest.Weapon");
+	refuse("FilesTest.Loot", "", "/Project/а.frt", "FilesTest.Loot");
+	refuse("FilesTest.Relic", "", "/Project/а.png", "its name has to end in .frt");
+	refuse("FilesTest.Weapon", "", "/Project/Rifle.frt", "primary name 'FileWeapon:Rifle' is also the name of");
+	refuse("FilesTest.Relic", "", "/Project/Зброя/rifle.frt", "is taken in that folder");
+	refuse("", "", "/Project/а.frt", "needs a type");
+	refuse("", "", "/Project/Модель/Assets.yml", "'/Project/Модель/Assets.yml' exists");
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	// The rules of a folder that has none yet.
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Create, { OfPath({}, "/Project/Зброя/Assets.yml") }));
+	EXPECT_TRUE(world.Tree.Read("/Project/Зброя/Assets.yml").StartsWith("# "));
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
+
+// ---------------- Import ----------------
+
+// The three answers to a name that somebody has, and that nobody has answered yet.
+TEST(PlanFilesTest, ATakenNameWaitsForAnAnswerAndEachAnswerDoesWhatItSays)
+{
+	FileWorld_T world("Відповіді");
+	world.WriteProject();
+	const FString picture = world.WriteOutside("Дерево.png", MakePngText(77u));
+	world.Open();
+	const auto make = [&picture] (OnTaken_E Answer)
+	{
+		return MakeCommand(AssetCommandKind_E::Import, { OfPath(picture, "/Project/Дерево.png", Answer) });
+	};
+	const AssetCommandPlan_D asked = world.Plan(make(OnTaken_E::Ask));
+	EXPECT_TRUE(asked.Refusals.empty()) << world.Describe(asked).CStr();
+	ASSERT_EQ(asked.Choices.size(), 1u);
+	EXPECT_EQ(asked.Choices[0].Subject, picture);
+	EXPECT_EQ(asked.Choices[0].Proposed, "/Project/Дерево_1.png");
+	EXPECT_EQ(asked.Choices[0].Candidates, std::vector<FString> { "/Project/Дерево.png" });
+	EXPECT_TRUE(asked.Choices[0].bSelected);
+	const AssetCommandOutcome_D unanswered = world.Run(make(OnTaken_E::Ask));
+	EXPECT_EQ(unanswered.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(unanswered.Text.Contains("nobody has said yet")) << unanswered.Text.CStr();
+
+	const Files_D before = world.Capture();
+	const AssetCommandOutcome_D skipped = world.Do(make(OnTaken_E::Skip));
+	EXPECT_EQ(skipped.Text, "Imported nothing.");
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "");
+
+	const AssetCommandOutcome_D replaced = world.Do(make(OnTaken_E::ReplaceContents));
+	EXPECT_EQ(world.Tree.Read("/Project/Дерево.png"), MakePngText(77u));
+	EXPECT_EQ(world.GuidAt("/Project/Дерево.png"), MakeId(1u)) << "it is a new version of the same asset";
+	ASSERT_EQ(replaced.Assets.size(), 1u);
+	EXPECT_EQ(replaced.Assets[0].Guid, MakeId(1u));
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "changed: /Project/Дерево.png\n");
+
+	(void)world.Do(make(OnTaken_E::KeepBoth));
+	EXPECT_EQ(world.Tree.Read("/Project/Дерево_1.png"), MakePngText(77u));
+	EXPECT_TRUE(world.GuidAt("/Project/Дерево_1.png").IsValid());
+	EXPECT_EQ(world.GuidAt("/Project/Дерево.png"), MakeId(1u));
+	world.Undo();
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	EXPECT_EQ(platform::ReadFileBytes(picture.ToPath())->size(), MakePngText(77u).Len()) << "the original stays there";
+}
+
+// A glTF brings what its URIs name, escaped or not, at the same places beside it; one whose file lies elsewhere is refused by
+// itself, and the others of the command come all the same.
+TEST(PlanFilesTest, AModelBringsItsNeighboursAndOneThatLeavesItsFolderStaysAlone)
+{
+	FileWorld_T world("Сусіди");
+	world.WriteProject();
+	const FString table = world.WriteOutside("Меблі/Стіл.gltf", MakeGltfText("Стіл.bin", "Дошки/Мій%20дуб.png"));
+	(void)world.WriteOutside("Меблі/Стіл.bin", "abcd");
+	(void)world.WriteOutside("Меблі/Дошки/Мій дуб.png", MakePngText(30u));
+	const FString chair =
+		world.WriteOutside("Меблі/Стілець.gltf", MakeGltfText("../Спільне.bin", "Дошки/Мій%20дуб.png"));
+	(void)world.WriteOutside("Спільне.bin", "abcd");
+	world.Open();
+	const Files_D before = world.Capture();
+	const SAssetCommand command = MakeCommand(
+		AssetCommandKind_E::Import,
+		{ OfPath(table, "/Project/Меблі/Стіл.gltf"), OfPath(chair, "/Project/Меблі/Стілець.gltf") });
+	const AssetCommandPlan_D plan = world.Plan(command);
+	EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+	ASSERT_EQ(plan.Choices.size(), 2u);
+	EXPECT_EQ(plan.Choices[0].Uses, 2u);
+	EXPECT_TRUE(plan.Choices[0].Candidates.empty());
+	EXPECT_TRUE(plan.Choices[1].Refusal.Contains("names '../Спільне.bin', which does not lie in or below its folder"))
+		<< plan.Choices[1].Refusal.CStr();
+	EXPECT_FALSE(plan.Choices[1].bSelected);
+	const AssetCommandOutcome_D outcome = world.Do(command);
+	EXPECT_TRUE(outcome.Text.StartsWith("Imported Стіл.gltf. Not imported: '")) << outcome.Text.CStr();
+	EXPECT_EQ(
+		DescribeDifference(before, world.Capture()),
+		"new: /Project/Меблі/\nnew: /Project/Меблі/Дошки/\nnew: /Project/Меблі/Дошки/Мій дуб.png\n"
+		"new: /Project/Меблі/Дошки/Мій дуб.png.meta\nnew: /Project/Меблі/Стіл.bin\nnew: /Project/Меблі/Стіл.gltf\n"
+		"new: /Project/Меблі/Стіл.gltf.meta\n");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Import Стіл.gltf");
+	const AssetCommandOutcome_D alone =
+		world.Run(MakeCommand(AssetCommandKind_E::Import, { OfPath(chair, "/Project/Меблі/Стілець.gltf") }));
+	EXPECT_EQ(alone.State, AssetCommandState_E::Refused);
+
+	// The buffer's name is taken now, and a URI cannot follow a new one: the second model gets a folder.
+	SAssetCommand again =
+		MakeCommand(AssetCommandKind_E::Import, { OfPath(table, "/Project/Меблі/Стіл.gltf", OnTaken_E::KeepBoth) });
+	EXPECT_EQ(world.Plan(again).Choices.at(0).Proposed, "/Project/Меблі/Стіл/Стіл.gltf");
+	(void)world.Do(again);
+	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Стіл/Дошки/Мій дуб.png"));
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
+// The metas of files from another project: each keeps its GUID, unless somebody here has it; then the file is somebody new, and
+// what comes with it refers to that. (Fails when the GUID of a live asset is written a second time.)
+TEST(PlanFilesTest, AnImportedFileKeepsItsIdentityUnlessSomebodyHereHasIt)
+{
+	FileWorld_T world("Особи");
+	world.WriteProject();
+	const auto writeOutside = [&world] (FStringView Path, FStringView Text, uint8 Number, FStringView Rest = {})
+	{
+		(void)world.WriteOutside(Path, Text);
+		(void)world.WriteOutside(
+			FString(Path) + ".meta",
+			FString::Format("FormatVersion: 1\nGuid: {}\n{}", MakeId(Number).ToString(), Rest));
+	};
+	// 2 is Rifle's here, and 40 nobody's.
+	writeOutside("Набір/Меч.frt", FString::Format("$type: FilesTest.Weapon\nTwin: {}\n", FileWorld_T::RefTo(2u)), 40u);
+	writeOutside("Набір/Щит.frt", FString::Format("$type: FilesTest.Weapon\nTwin: {}\n", FileWorld_T::RefTo(40u)), 2u);
+	writeOutside("Набір/Глибше/Лук.png", MakePngText(3u), 41u, "Labels:\n  - Чуже\n");
+	(void)world.WriteOutside("Набір/Assets.yml", "FormatVersion: 1\nScan:\n  Exclude: [ \"*.tmp.png\" ]\n");
+	(void)world.WriteOutside("Набір/а.tmp.png", MakePngText(4u));
+	(void)world.WriteOutside("Набір/Зниклий.png.meta", "FormatVersion: 1\n");
+	(void)world.WriteOutside("Зламане.png", MakePngText(5u));
+	(void)world.WriteOutside("Зламане.png.meta", "Guid: [\n");
+	world.Open();
+	const Files_D before = world.Capture();
+	const AssetCommandPlan_D plan =
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(world.GetOutside("Набір"), "/Project/Набір") }));
+	EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+	ASSERT_EQ(plan.Choices.size(), 1u);
+	EXPECT_EQ(plan.Choices[0].Uses, 5u);
+	const AssetCommandOutcome_D outcome =
+		world.Do(MakeCommand(AssetCommandKind_E::Import, { OfPath(world.GetOutside("Набір"), "/Project/Набір") }));
+	EXPECT_EQ(world.GuidAt("/Project/Набір/Меч.frt"), MakeId(40u));
+	EXPECT_EQ(world.GuidAt("/Project/Набір/Глибше/Лук.png"), MakeId(41u));
+	EXPECT_EQ(world.MetaOf("/Project/Набір/Глибше/Лук.png").Labels, std::vector<FString> { "Чуже" });
+	EXPECT_EQ(world.GuidAt("/Project/Зброя/Rifle.frt"), MakeId(2u));
+	const SGuid shield = world.GuidAt("/Project/Набір/Щит.frt");
+	EXPECT_TRUE(shield.IsValid());
+	EXPECT_NE(shield, MakeId(2u));
+	EXPECT_TRUE(world.Tree.Read("/Project/Набір/Меч.frt").Contains(shield.ToString()));
+	EXPECT_TRUE(world.Tree.Read("/Project/Набір/Щит.frt").Contains(MakeId(40u).ToString()));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Набір/а.tmp.png"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Набір/а.tmp.png.meta")) << "its own rules leave it out";
+	EXPECT_FALSE(world.Tree.Exists("/Project/Набір/Зниклий.png.meta"));
+	EXPECT_EQ(outcome.Assets.size(), 3u);
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+
+	// Its GUIDs are retired after the undo and the deletion of what it made: nobody gets them again.
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	const AssetCommandOutcome_D broken = world.Run(
+		MakeCommand(AssetCommandKind_E::Import, { OfPath(world.GetOutside("Зламане.png"), "/Project/Зламане.png") }));
+	EXPECT_EQ(broken.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(broken.Text.Contains("cannot be read: mend it first")) << broken.Text.CStr();
+	const AssetCommandOutcome_D inside = world.Run(MakeCommand(
+		AssetCommandKind_E::Import,
+		{ OfPath(FString::FromPath(world.Tree.Abs("/Project/Дерево.png")), "/Project/Клен.png") }));
+	EXPECT_EQ(inside.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(inside.Text.Contains("is among the assets already")) << inside.Text.CStr();
+}
+
+
+// ---------------- SetMeta ----------------
+
+TEST(PlanFilesTest, AMetaKeepsWhateverAnEditDoesNotName)
+{
+	FileWorld_T world("Мета");
+	world.WriteProject();
+	world.Tree.Write("/Project/Зламане.png", MakePngText(1u));
+	world.Tree.Write("/Project/Зламане.png.meta", "Guid: [\n");
+	world.Open();
+	const auto make = [] (reflect::EReflectedEditOp Op, FStringView Path, uint8 Number)
+	{
+		SAssetCommand command = MakeCommand(AssetCommandKind_E::SetMeta, { OfAsset(Number) });
+		command.Edit.Op = Op;
+		command.Edit.FieldPath = Path;
+		return command;
+	};
+	const Files_D before = world.Capture();
+	(void)world.Do(make(reflect::EReflectedEditOp::AddKey, "Labels.Нова", 4u));
+	EXPECT_EQ(world.MetaOf("/Project/Зброя/Лук.frt").Labels, (std::vector<FString> { "Нова", "Стара" }));
+	(void)world.Do(make(reflect::EReflectedEditOp::RemoveKey, "Labels.Стара", 4u));
+	EXPECT_EQ(world.MetaOf("/Project/Зброя/Лук.frt").Labels, std::vector<FString> { "Нова" });
+	(void)world.Do(make(reflect::EReflectedEditOp::Set, "RebuildNonce", 4u));
+	const std::optional<SGuid> nonce = world.MetaOf("/Project/Зброя/Лук.frt").RebuildNonce;
+	ASSERT_TRUE(nonce.has_value() && nonce->IsValid());
+	(void)world.Do(make(reflect::EReflectedEditOp::Set, "RebuildNonce", 4u));
+	EXPECT_NE(world.MetaOf("/Project/Зброя/Лук.frt").RebuildNonce, nonce) << "each time another";
+	world.Undo();
+	EXPECT_EQ(world.MetaOf("/Project/Зброя/Лук.frt").RebuildNonce, nonce);
+	(void)world.Do(make(reflect::EReflectedEditOp::Reset, "RebuildNonce", 4u));
+	EXPECT_FALSE(world.MetaOf("/Project/Зброя/Лук.frt").RebuildNonce.has_value());
+	EXPECT_EQ(world.MetaOf("/Project/Зброя/Лук.frt").Guid, MakeId(4u));
+	world.Undo();
+	world.Undo();
+	world.Undo();
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	EXPECT_EQ(world.Run(make(reflect::EReflectedEditOp::Set, "Guid", 4u)).State, AssetCommandState_E::Refused);
+	SAssetCommand broken = make(reflect::EReflectedEditOp::AddKey, "Labels.Нова", 4u);
+	broken.Items = { OfPath("/Project/Зламане.png") };
+	EXPECT_EQ(world.Run(broken).State, AssetCommandState_E::Refused);
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+}
+#endif

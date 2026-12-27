@@ -3952,39 +3952,47 @@ bool HashStepFiles (
 	std::vector<SDiagnostic>& OutProblems)
 {
 	bool bOk = true;
-	for (SAssetOpStep& step : Op.Steps)
+	// What the file at Path holds; not valid, with the problem: it cannot be read.
+	const auto read = [&] (const FString& Path, std::optional<std::filesystem::path> File) -> hash::SContentHash
 	{
-		const bool bReads =
-			step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash || step.Kind == EAssetOpStep::CopyFile;
-		if (!bReads || step.Hash.IsValid())
-		{
-			continue;
-		}
-		std::optional<std::filesystem::path> file = Mounts.FromMountPath(step.Path);
-		if (!file.has_value() && step.Kind == EAssetOpStep::CopyFile)
-		{
-			file = IsKeptFile(step.Path) ? GetKeptFilePath(step, Mounts) : step.Path.ToPath();
-		}
 		const std::optional<platform::SFileStat> stat =
-			file.has_value() ? platform::Stat(*file) : std::optional<platform::SFileStat>();
-		const std::optional<uint32> row = View != nullptr ? View->FindFileExact(step.Path) : std::nullopt;
+			File.has_value() ? platform::Stat(*File) : std::optional<platform::SFileStat>();
+		const std::optional<uint32> row = View != nullptr ? View->FindFileExact(Path) : std::nullopt;
 		SFileData known;
 		if (stat.has_value() && row.has_value() && View->GetFile(*row, known) && known.ContentHash.IsValid()
 			&& known.Size == stat->Size && known.MTime == stat->LastWriteTime)
 		{
-			step.Hash = known.ContentHash;
-			continue;
+			return known.ContentHash;
 		}
 		const std::optional<hash::SContentHash> hashed =
-			stat.has_value() && !stat->bDirectory ? HashFileStable(*file) : std::nullopt;
-		if (hashed.has_value())
+			stat.has_value() && !stat->bDirectory ? HashFileStable(*File) : std::nullopt;
+		if (!hashed.has_value())
 		{
-			step.Hash = *hashed;
-			continue;
+			bOk = false;
+			OutProblems.push_back(MakeOpProblem(
+				ESeverity::Error, FString::Format("'{}' cannot be read", unicode::ToDisplayText(Path)), Path));
 		}
-		bOk = false;
-		OutProblems.push_back(MakeOpProblem(
-			ESeverity::Error, FString::Format("'{}' cannot be read", unicode::ToDisplayText(step.Path)), step.Path));
+		return hashed.value_or(hash::SContentHash {});
+	};
+	for (SAssetOpStep& step : Op.Steps)
+	{
+		const bool bCopies = step.Kind == EAssetOpStep::CopyFile;
+		const bool bReads = bCopies || step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash;
+		if (bReads && !step.Hash.IsValid())
+		{
+			std::optional<std::filesystem::path> file = Mounts.FromMountPath(step.Path);
+			if (!file.has_value() && bCopies)
+			{
+				file = IsKeptFile(step.Path) ? GetKeptFilePath(step, Mounts) : step.Path.ToPath();
+			}
+			step.Hash = read(step.Path, std::move(file));
+		}
+		const bool bWrites = bCopies || step.Kind == EAssetOpStep::WriteFile;
+		if (bWrites && step.Prior == EAssetOpPrior::Holds && !step.PriorHash.IsValid())
+		{
+			const FString& target = bCopies ? step.ToPath : step.Path;
+			step.PriorHash = read(target, Mounts.FromMountPath(target));
+		}
 	}
 	return bOk;
 }

@@ -6,8 +6,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <initializer_list>
 #include <memory>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -129,6 +131,9 @@ public:
 			Tree.Write(FString::Format("{}.meta", path), test::meta::MakeMetaText(id.Guid));
 			Ids.push_back(id);
 		}
+		std::error_code ec;
+		std::filesystem::create_directories(Tree.Tree / "Кошик", ec);
+		Tree.Vcs.SetTrashFolder(Tree.Tree / "Кошик");
 		StartRegistry();
 		for (const assets::SAssetId& id : Ids)
 		{
@@ -141,6 +146,11 @@ public:
 		desc.Repairs = Registry->GetRepairs();
 		desc.Documents = &Documents;
 		desc.Selection = &Selection;
+		desc.OpenFile = [this] (const std::filesystem::path& File)
+		{
+			OpenedFiles.push_back(FString::FromPath(File.filename()));
+			return true;
+		};
 		Commands = std::make_unique<assets::AssetCommands_T>(desc);
 		Select(0u);
 	}
@@ -242,9 +252,10 @@ public:
 	assets::AssetSelection_T Selection;
 	std::unique_ptr<assets::AssetCommands_T> Commands;
 	std::vector<assets::SAssetId> Ids;
-	BusyQueue_T bBusy;              // and a document's first edit finds no writer yet
-	bool bCheckOutOnPool = false;   // a document's first edit waits for a worker, as in the editor
-	FString ReadOnlyReason;         // empty: every file can be written
+	std::vector<FString> OpenedFiles;   // with another program, which nobody started
+	BusyQueue_T bBusy;                  // and a document's first edit finds no writer yet
+	bool bCheckOutOnPool = false;       // a document's first edit waits for a worker, as in the editor
+	FString ReadOnlyReason;             // empty: every file can be written
 
 private:
 	static jobs::SWorkerPoolDesc MakePoolDesc ()

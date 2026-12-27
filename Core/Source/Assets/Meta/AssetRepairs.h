@@ -466,9 +466,9 @@ private:
 	std::vector<SDiagnostic>& OutProblems);
 
 /**
- * Gives each step of Op that moves, trashes or copies a file the hash of that file, where it has none yet: the registry's
- * while the file still has the size and time that it was hashed at, else of the bytes, which are read. View may be null. On a
- * worker. False, with the reasons, when a file cannot be read.
+ * Gives each step of Op that moves, trashes or copies a file the hash of that file, and each that writes over one the hash of
+ * what it replaces, where they have none yet: the registry's while the file still has the size and time that it was hashed
+ * at, else of the bytes, which are read. View may be null. On a worker. False, with the reasons, when a file cannot be read.
  */
 [[nodiscard]] FRT_CORE_API bool HashStepFiles (
 	SAssetOp& Op,
