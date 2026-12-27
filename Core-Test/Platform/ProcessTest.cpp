@@ -422,6 +422,32 @@ TEST_F(ToolProcessTest, ATimeoutEndsIt)
 	EXPECT_TRUE(HasEnded(pidFile));
 }
 
+TEST_F(ToolProcessTest, ItEndsAsSoonAsItIsToldTo)
+{
+	const std::filesystem::path pidFile = Dir / "pid.txt";
+	platform::SToolProcessDesc desc;
+	desc.Executable = platform::GetExecutablePath();
+	desc.Arguments = SleepArguments(pidFile);
+	desc.TimeoutMs = 120000u;
+	desc.ShouldStop = [&pidFile] { return platform::ReadFileText(pidFile).has_value(); };   // it runs
+	const auto start = std::chrono::steady_clock::now();
+	const platform::SToolProcessResult run = platform::RunToolProcess(desc);
+
+	EXPECT_TRUE(run.bStarted);
+	EXPECT_TRUE(run.bStopped);
+	EXPECT_FALSE(run.bTimedOut);
+	EXPECT_EQ(run.ExitCode, -1);
+	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+	EXPECT_TRUE(HasEnded(pidFile));
+
+	desc.Arguments = { FString(test::ChildModeSwitch) + "tool-noisy", FString("4096") };
+	desc.ShouldStop = [] { return false; };
+	const platform::SToolProcessResult whole = platform::RunToolProcess(desc);
+	EXPECT_FALSE(whole.bStopped);
+	EXPECT_EQ(whole.ExitCode, 0);
+	EXPECT_EQ(whole.Stdout.size(), 4096u);
+}
+
 TEST_F(ToolProcessTest, WhatAToolLeavesBehindDoesNotHoldTheCallUpAndDiesWithIt)
 {
 	const std::filesystem::path pidFile = Dir / "pid.txt";

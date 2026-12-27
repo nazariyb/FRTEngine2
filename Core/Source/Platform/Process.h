@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -81,6 +82,8 @@ struct SToolProcessDesc
 	std::vector<std::pair<FString, FString>> SetEnvironment;   // a tool's own variables (PYTHONHASHSEED, ...)
 	std::filesystem::path TempDir;                             // empty: inherited; else the OS's temporary-directory variables point here
 	uint32 OutputLines = 2000u;                                // SpawnToolProcess only: each stream's ring of the last lines kept
+	// RunToolProcess only, asked every few milliseconds while the tool runs: true kills it. For a tool that only reads.
+	std::function<bool()> ShouldStop;
 };
 
 
@@ -88,6 +91,7 @@ struct SToolProcessResult
 {
 	bool bStarted = false;
 	bool bTimedOut = false;
+	bool bStopped = false;   // ShouldStop said so
 	int32 ExitCode = -1;
 	std::vector<uint8> Stdout;
 	FString Stderr;
@@ -95,9 +99,10 @@ struct SToolProcessResult
 
 
 /**
- * Runs Executable to its end, or until TimeoutMs, when it is killed. No shell and no window. Both streams are drained
- * while it runs, so a chatty tool cannot block on a full pipe (`git status` easily exceeds a pipe's buffer). It runs in
- * a job that kills it when this process goes, so a killed host does not leave a git behind holding index.lock. Worker-safe.
+ * Runs Executable to its end, or until TimeoutMs or ShouldStop, when it is killed. No shell and no window. Both streams
+ * are drained while it runs, so a chatty tool cannot block on a full pipe (`git status` easily exceeds a pipe's buffer).
+ * It runs in a job that kills it when this process goes, so a killed host does not leave a git behind holding index.lock.
+ * Worker-safe.
  */
 [[nodiscard]] FRT_CORE_API SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc);
 
