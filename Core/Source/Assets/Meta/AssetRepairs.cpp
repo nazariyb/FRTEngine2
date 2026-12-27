@@ -1682,48 +1682,6 @@ struct QueuedRun_D
 };
 
 
-[[nodiscard]] QueuedRun_D RunQueuedOp (const WriterSet_D& Set, uint8 Root, uint64 Ticket, SAssetOp&& Op, bool bKeep)
-{
-	QueuedRun_D out;
-	CAssetWriter& writer = *Set.Find(Root);
-	std::vector<FString> whys(Set.Writers.size());
-	FString why;
-	if (bKeep && !KeepForUndo(Op, *writer.GetMounts(), GetUndoFolder(writer.GetOwnerRoot(), Op.Id), why))
-	{
-		out.Problems.push_back(MakeOpProblem(ESeverity::Error, std::move(why)));
-		out.Op.Op = std::move(Op);
-		ReadUnfinished(Set, whys, out.Set);
-		return out;
-	}
-	SAssetCommandResult result = RunAssetOp(writer, std::move(Op));
-	SAssetWriteReport& report = result.Report;
-	if (report.Rolled != nullptr)
-	{
-		AddEnded(Set, Root, *report.Rolled, out.Set);
-	}
-	AddTouched(result.Op, report, out.Set.Touched);
-	out.bAgain = report.bStale && !report.RolledForward.empty();
-	if (report.bLeftUnfinished)
-	{
-		out.State = AssetOpState_E::Unfinished;
-	}
-	else if (result.Vcs.Error == EVcsError::None)
-	{
-		out.State = AssetOpState_E::Applied;
-	}
-	else
-	{
-		out.State = report.bStale ? AssetOpState_E::NotApplied : AssetOpState_E::Refused;
-	}
-	whys[Root] = result.Vcs.Error != EVcsError::None ? result.Vcs.Message : FString();
-	out.Problems = std::move(result.Problems);
-	// One that is left unfinished keeps its files for the end that it will have.
-	out.Op = EndOp(
-		writer, Ticket, std::move(result.Op), std::move(report), bKeep && out.State != AssetOpState_E::Unfinished);
-	ReadUnfinished(Set, whys, out.Set);
-	return out;
-}
-
 // Whether Unfinished is the op Id that a person asked for; if not, Out says that it is over.
 [[nodiscard]] bool IsAskedFor (const std::optional<SOpJournalEntry>& Unfinished, const SGuid& Id, QueuedRun_D& Out)
 {
@@ -1767,6 +1725,57 @@ struct QueuedRun_D
 		out.Op.Op = std::move(rolled.Entry.Op);
 		out.Op.Report = std::move(rolled.Report);
 	}
+	ReadUnfinished(Set, whys, out.Set);
+	return out;
+}
+
+[[nodiscard]] QueuedRun_D RunQueuedOp (const WriterSet_D& Set, uint8 Root, uint64 Ticket, SAssetOp&& Op, bool bKeep)
+{
+	QueuedRun_D out;
+	CAssetWriter& writer = *Set.Find(Root);
+	if (const std::optional<SOpJournalEntry> unfinished = writer.GetUnfinished();
+		unfinished.has_value() && unfinished->Op.Id == Op.Id)
+	{
+		// An undo that stopped halfway, asked for again. Begun anew it would keep the files as its first run left them, in
+		// place of those that its redo is to bring back.
+		out = RetryUnfinished(Set, Root, Op.Id);
+		out.State = out.State == AssetOpState_E::Unfinished ? AssetOpState_E::Refused : out.State;
+		return out;
+	}
+	std::vector<FString> whys(Set.Writers.size());
+	FString why;
+	if (bKeep && !KeepForUndo(Op, *writer.GetMounts(), GetUndoFolder(writer.GetOwnerRoot(), Op.Id), why))
+	{
+		out.Problems.push_back(MakeOpProblem(ESeverity::Error, std::move(why)));
+		out.Op.Op = std::move(Op);
+		ReadUnfinished(Set, whys, out.Set);
+		return out;
+	}
+	SAssetCommandResult result = RunAssetOp(writer, std::move(Op));
+	SAssetWriteReport& report = result.Report;
+	if (report.Rolled != nullptr)
+	{
+		AddEnded(Set, Root, *report.Rolled, out.Set);
+	}
+	AddTouched(result.Op, report, out.Set.Touched);
+	out.bAgain = report.bStale && !report.RolledForward.empty();
+	if (report.bLeftUnfinished)
+	{
+		out.State = AssetOpState_E::Unfinished;
+	}
+	else if (result.Vcs.Error == EVcsError::None)
+	{
+		out.State = AssetOpState_E::Applied;
+	}
+	else
+	{
+		out.State = report.bStale ? AssetOpState_E::NotApplied : AssetOpState_E::Refused;
+	}
+	whys[Root] = result.Vcs.Error != EVcsError::None ? result.Vcs.Message : FString();
+	out.Problems = std::move(result.Problems);
+	// One that is left unfinished keeps its files for the end that it will have.
+	out.Op = EndOp(
+		writer, Ticket, std::move(result.Op), std::move(report), bKeep && out.State != AssetOpState_E::Unfinished);
 	ReadUnfinished(Set, whys, out.Set);
 	return out;
 }

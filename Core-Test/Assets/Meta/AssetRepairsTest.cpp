@@ -3185,6 +3185,63 @@ TEST(AssetRepairs, ARetryAndAnAbandoningAreOfTheOperationThatTheyName)
 	EXPECT_EQ(tree.MetaGuid("y.png"), MakeGuid(GuidB));
 }
 
+// The entry of an undo that stopped halfway stays in the history, so a person asks for it again: it is finished then, not
+// begun anew, and what it kept for its redo is still what was there before it.
+TEST(AssetRepairs, AnUndoAskedForAgainWhileItIsUnfinishedKeepsItsRedo)
+{
+	CRepairTree tree("Скасувати ще раз");
+	WritePair(tree, "a.png", GuidA);
+	WritePair(tree, "z.png", GuidB, 5u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const FString laterA = MetaText(GuidA, "Labels: [пізніша]\n");
+	const FString laterZ = MetaText(GuidB, "Labels: [пізніша]\n");
+	Told_T told;
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (const auto& [path, text] : {
+			std::pair(FStringView("/Project/a.png.meta"), laterA.View()),
+			std::pair(FStringView("/Project/z.png.meta"), laterZ.View())
+		})
+		{
+			SAssetOpStep step = MakeFileStep(tree, EAssetOpStep::WriteFile, path);
+			step.Prior = EAssetOpPrior::Holds;
+			step.PriorHash = step.Hash;
+			step.Bytes.assign(text.AsBytes().begin(), text.AsBytes().end());
+			steps.push_back(std::move(step));
+		}
+		return MakeQueueOp("set-meta", std::move(steps));
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	Told_T undone;
+	const uint64 first = repairs.SubmitOp(MakeUndoRequest(undone, told.Outcomes[0]));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(undone.Outcomes.size(), 1u);
+	ASSERT_EQ(undone.Outcomes[0].State, AssetOpState_E::Unfinished) << undone.Describe().CStr();
+	(void)repairs.SubmitOp(MakeUndoRequest(undone, told.Outcomes[0]));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(tree.Read("a.png.meta"), MetaText(GuidA));
+	EXPECT_EQ(tree.Read("z.png.meta"), MetaText(GuidB));
+	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+
+	ASSERT_GE(undone.Outcomes.size(), 2u);
+	EXPECT_EQ(undone.Outcomes[1].Ticket, first) << "whose undo it is is told first: " << undone.Describe().CStr();
+	EXPECT_EQ(undone.Outcomes[1].State, AssetOpState_E::Applied) << undone.Describe().CStr();
+	ASSERT_EQ(undone.Outcomes[1].Inverses.size(), 1u) << undone.Outcomes[1].WhyNoInverse.CStr();
+	Told_T redone;
+	(void)repairs.SubmitOp(MakeUndoRequest(redone, undone.Outcomes[1]));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(redone.Outcomes[0].State, AssetOpState_E::Applied) << redone.Describe().CStr();
+	EXPECT_EQ(tree.Read("a.png.meta"), laterA);
+	EXPECT_EQ(tree.Read("z.png.meta"), laterZ);
+}
+
 // The files are written and stay, so the op is done and can be undone; that nobody added them is a warning with the
 // provider's own words, for the op that ran and for the one that a retry finished.
 TEST(AssetRepairs, AnOpWhoseFilesTheVcsDidNotTakeIsAppliedAndSaysSo)

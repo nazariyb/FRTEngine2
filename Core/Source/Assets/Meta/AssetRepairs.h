@@ -369,7 +369,9 @@ public:
 	// Queued fixes run one at a time, in the order they were applied.
 	[[nodiscard]] EFixResult GetFixResult (uint64 Ticket, FString* OutMessage = nullptr) const;
 
-	// Queues Request; its ticket, never 0 but while this object shuts down. Nothing is refused here: OnDone tells it.
+	// Queues Request; its ticket, never 0 but while this object shuts down. Nothing is refused here: OnDone tells it. An op
+	// (Op) that stands unfinished in the journal by its turn is finished, not begun anew, as SubmitRetry does it: what takes
+	// it back is told to the one who submitted it first, and Refused says that it is unfinished still.
 	uint64 SubmitOp (AssetOpRequest_D Request);
 	/**
 	 * Finishes, or ends where it stands, the op Id that the journal of Mount's owner root holds unfinished: Mount and Id as
