@@ -208,10 +208,6 @@ protected:
 	// Ends a plan: True when nothing refuses it.
 	[[nodiscard]] bool End ()
 	{
-		if (Out.Refusals.empty() && !FitsOpJournal(SOpJournalEntry { Out.Op, {} }))
-		{
-			Refuse({}, "too many files for one operation: do it in parts");
-		}
 		if (Out.Refusals.empty() && !Commented.empty())
 		{
 			// §3.7: what the engine writes holds no `#` comment.

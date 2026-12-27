@@ -925,6 +925,27 @@ TEST(ConsolidateTest, WhatTheOtherHasNoCounterpartForRefusesItAndADifferentLabel
 	EXPECT_EQ(world.EdgesOf("Зброя/A.frt"), "Ammo: /Project/Дані/Інші.frt#Alpha (old)");
 }
 
+// The gun that needs the missing row goes by the same command, so nobody is left who would not find it.
+TEST(ConsolidateTest, WhatTheAssetsThatGoSayOfEachOtherIsNoReason)
+{
+	ReferenceWorld_T world("Разом");
+	world.WriteTable("Дані/Набої.frt", kGuidB, "  Bow: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidA, "  Rifle: {}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Bow")));
+	world.WriteGun("Зброя/Меч.frt", kGuidD, {});
+	world.Open();
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+		"'/Project/Дані/Інші.frt' has nothing for 'Bow' ('/Project/Зброя/Лук.frt' refers to it)");
+	const Files_T before = world.Capture();
+	const AssetOpOutcome_D done = world.Run(MakeCommand(
+		AssetCommandKind_E::Consolidate,
+		{ MakeItem(IdOf(kGuidB), IdOf(kGuidA)), MakeItem(IdOf(kGuidC), IdOf(kGuidD)) }));
+	EXPECT_FALSE(world.Exists("Зброя/Лук.frt"));
+	(void)world.Undo(done);
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
 TEST(ConsolidateTest, ACodeUseOfARowThatTheOtherLacksRefusesIt)
 {
 	ReferenceWorld_T world("Код");
@@ -1155,6 +1176,26 @@ TEST(ReplaceReferencesTest, ARowOrAPartIsReplacedAloneAndAWholeAssetWithItsParts
 	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Ammo: /Project/Дані/Інші.frt#Bow");
 }
 
+// A model says in its meta which file its material is: that is a referrer like any other, and the model is not written.
+TEST(ReplaceReferencesTest, AModelsMetaIsRewrittenAndNotTheModel)
+{
+	ReferenceWorld_T world("Мета");
+	world.Write("Арт/Дуб.frt", "$type: frt.Material\n$version: 4\n", kGuidB);
+	world.Write("Арт/Сосна.frt", "$type: frt.Material\n$version: 4\n", kGuidA);
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidD, { "Дерево" },
+		FString::Format("SubAssets:\n  Remap:\n    \"material:Дерево\": {}\n", RefTo(kGuidB, "/Project/Арт/Дуб.frt")));
+	world.Open();
+	const Files_T before = world.Capture();
+	const AssetOpOutcome_D done = world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
+	EXPECT_EQ(world.ChangesSince(before), "changed Арт/Щит.gltf.meta");
+	EXPECT_TRUE(world.Read("Арт/Щит.gltf.meta")
+		.Contains(FString::Format("\"material:Дерево\": {}\n", RefTo(kGuidA, "/Project/Арт/Сосна.frt"))))
+		<< world.Read("Арт/Щит.gltf.meta").CStr();
+	(void)world.Undo(done);
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
 TEST(ReplaceReferencesTest, WhatWouldNotFitOrWouldNeedItselfIsNamedAtItsReferrer)
 {
 	ReferenceWorld_T world("Не те");
@@ -1322,6 +1363,25 @@ TEST(RefreshReferencesTest, AFileOfANewerEngineAndOneWithCommentsAreNamed)
 	const FString notes = Join(plan.Notes);
 	EXPECT_TRUE(notes.Contains("'/Project/Зброя/Лук.frt' stays as it is: a newer engine wrote it")) << notes.CStr();
 	EXPECT_TRUE(notes.Contains("The # comments go in '/Project/Окремо/Меч.frt'")) << notes.CStr();
+}
+
+TEST(RefreshReferencesTest, AFileThatNoOperationCanHoldIsNamedAndTheOthersArePlanned)
+{
+	ReferenceWorld_T world("Завеликий");
+	WriteStale(world);
+	FString note;
+	for (uint32 part = 0u; part < 1u << 20u; ++part)
+	{
+		note += "0123456789abcdef";
+	}
+	world.WriteGun(
+		"Зброя/Великий.frt", SGuid::NewRandom().ToString(),
+		FString::Format("$note: {}\nIcon: {}\n", note, RefTo(kOldGuid)));
+	world.Open();
+	const AssetCommandPlan_D plan = world.Plan(MakeRefresh());
+	EXPECT_EQ(plan.Op.Steps.size(), 2u);
+	EXPECT_TRUE(Join(plan.Notes).Contains("'/Project/Зброя/Великий.frt' is too large for an operation"))
+		<< Join(plan.Notes).CStr();
 }
 
 
