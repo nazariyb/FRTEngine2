@@ -1,23 +1,29 @@
 #pragma once
 
-// A project with a few weapons that are open in the editor, and the commands about them: a scratch tree with a writer, its
-// document set, a selection and AssetCommands_T, all as in the editor but for the registry, which no command about an open
-// document asks. A frame is what happens at the start of one of the editor's. Dev builds only.
+// A project with a few weapons that are open in the editor, and the commands about them: a scratch tree, its registry with a
+// lifecycle whose queue writes, a document set, a selection and AssetCommands_T, all as in the editor. A frame is what
+// happens at the start of one of the editor's, and lasts until the operations are through. Dev builds only.
 
+#include <atomic>
+#include <chrono>
 #include <initializer_list>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "Assets/Meta/AssetWriterTestUtils.h"
 #include "Reflect/ScopedTestTypes.h"
 
+#include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Editing/DataDocument.h"
 #include "Assets/Editing/DocumentSet.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
+#include "Assets/Meta/AssetRepairs.h"
 #include "Containers/Array.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Jobs/WorkerPool.h"
@@ -44,6 +50,64 @@ FRT_DECLARE_TYPE(frt::test::documents::Weapon_D, "DocumentsTest.Weapon");
 #if FRT_WITH_DEV_TOOLS
 namespace frt::test::documents
 {
+// While it is true the queue works at somebody else's operation, and what comes after it waits.
+class BusyQueue_T
+{
+public:
+	~BusyQueue_T () { Release(); }
+
+	BusyQueue_T& operator= (bool bBusy)
+	{
+		Release();
+		if (bBusy)
+		{
+			Held = std::make_shared<Held_T>();
+			assets::AssetOpRequest_D request;
+			request.Mount = assets::ProjectMountId;
+			request.Make = [held = Held] (
+				const assets::CAssetWriter&,
+				const assets::CRegistryView&,
+				assets::SAssetOp&,
+				std::vector<SDiagnostic>&)
+			{
+				held->bBegun.store(true);
+				while (!held->bReleased.load())
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				return false;
+			};
+			(void)Repairs->SubmitOp(std::move(request));
+			EXPECT_TRUE(Repairs->WaitForOps([this] { return Held->bBegun.load(); }, 60.0));
+		}
+		return *this;
+	}
+
+	[[nodiscard]] operator bool () const { return Held != nullptr; }
+
+	assets::CAssetRepairs* Repairs = nullptr;
+
+private:
+	struct Held_T
+	{
+		std::atomic<bool> bBegun = false;
+		std::atomic<bool> bReleased = false;
+	};
+
+
+	void Release ()
+	{
+		if (Held != nullptr)
+		{
+			Held->bReleased.store(true);
+			Held.reset();
+		}
+	}
+
+	std::shared_ptr<Held_T> Held;
+};
+
+
 class OpenDocuments_T final : public assets::IDataDocumentHost
 {
 public:
@@ -63,16 +127,30 @@ public:
 			id.Guid.Bytes[15] = static_cast<uint8>(Ids.size() + 1u);
 			Tree.Write(path, "$type: DocumentsTest.Weapon\nDamage: 10\n");
 			Tree.Write(FString::Format("{}.meta", path), test::meta::MakeMetaText(id.Guid));
-			SDiagnostic problem;
-			EXPECT_NE(Documents.Open(id, path, &problem), nullptr) << problem.Message.CStr();
 			Ids.push_back(id);
 		}
+		StartRegistry();
+		for (const assets::SAssetId& id : Ids)
+		{
+			SDiagnostic problem;
+			EXPECT_NE(Documents.Open(id, GetPath(id), &problem), nullptr) << problem.Message.CStr();
+		}
 		assets::AssetCommandsDesc_D desc;
+		desc.Registry = Registry.get();
 		desc.WorkerPool = &Pool;
+		desc.Repairs = Registry->GetRepairs();
 		desc.Documents = &Documents;
 		desc.Selection = &Selection;
 		Commands = std::make_unique<assets::AssetCommands_T>(desc);
 		Select(0u);
+	}
+
+	~OpenDocuments_T ()
+	{
+		bBusy = false;
+		Commands.reset();
+		Documents.ShutDown();
+		Registry->ShutDown();
 	}
 
 	virtual const assets::CMountTable* GetMounts () override { return &Tree.Mounts; }
@@ -80,7 +158,8 @@ public:
 	virtual assets::SDocumentWriteAccess GetWriteAccess (FStringView) override
 	{
 		return bBusy ? assets::SDocumentWriteAccess { nullptr, {}, true }
-			: ReadOnlyReason.IsEmpty() ? assets::SDocumentWriteAccess { Tree.Writer.get(), {} }
+			: ReadOnlyReason.IsEmpty()
+				? assets::SDocumentWriteAccess { Registry->GetRepairs()->GetWriterOf(assets::ProjectMountId), {} }
 			: assets::SDocumentWriteAccess { nullptr, ReadOnlyReason };
 	}
 
@@ -97,6 +176,10 @@ public:
 	// The commands take what became of the last frame's requests, then the documents this frame's: CEditor's order.
 	void BeginFrame ()
 	{
+		if (!bBusy)
+		{
+			EXPECT_TRUE(Registry->GetRepairs()->WaitForOps(60.0));
+		}
 		Commands->Pump();
 		(void)Documents.ApplyPending();
 	}
@@ -153,11 +236,13 @@ public:
 	test::meta::CWriterTree Tree;
 	test::CScopedTestTypes Types;
 	jobs::CWorkerPool Pool;
+	assets::SLifecycleDesc Lifecycle;
+	std::unique_ptr<assets::CAssetRegistry> Registry;
 	assets::CDocumentSet Documents;
 	assets::AssetSelection_T Selection;
 	std::unique_ptr<assets::AssetCommands_T> Commands;
 	std::vector<assets::SAssetId> Ids;
-	bool bBusy = false;             // the writer is not there yet
+	BusyQueue_T bBusy;              // and a document's first edit finds no writer yet
 	bool bCheckOutOnPool = false;   // a document's first edit waits for a worker, as in the editor
 	FString ReadOnlyReason;         // empty: every file can be written
 
@@ -165,9 +250,38 @@ private:
 	static jobs::SWorkerPoolDesc MakePoolDesc ()
 	{
 		jobs::SWorkerPoolDesc desc;
-		desc.ThreadCount = 1u;
+		desc.ThreadCount = 2u;   // one may be busy
 		desc.Name = "Open Documents Test";
 		return desc;
+	}
+
+	void StartRegistry ()
+	{
+		Tree.Writer.reset();   // the lifecycle has the one that writes
+		Lifecycle.Providers = { { assets::ProjectMountId, &Tree.Vcs } };
+		Lifecycle.ProjectSalt = "Documents";
+		Lifecycle.bRepairs = true;
+		assets::SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const assets::CMountTable>(Tree.Mounts);
+		desc.Pool = &Pool;
+		desc.bWriter = true;
+		desc.bLoadSnapshots = false;
+		desc.bSnapshotAtShutDown = false;
+		desc.Lifecycle = &Lifecycle;
+		Registry = std::make_unique<assets::CAssetRegistry>(desc);
+		Registry->Start();
+		EXPECT_TRUE(
+			Registry->WaitForInitialScan(60.0) && Registry->GetRepairs()->Settle(assets::GetLifecycleNowMs(), 60.0));
+		bBusy.Repairs = Registry->GetRepairs();
+	}
+
+	[[nodiscard]] FString GetPath (const assets::SAssetId& Asset) const
+	{
+		const std::shared_ptr<const assets::CRegistryView> view = Registry->Acquire();
+		const std::optional<assets::SRecordId> record = view->Find(Asset);
+		assets::SAssetData data;
+		EXPECT_TRUE(record.has_value() && view->GetRecord(*record, data));
+		return data.MountPath;
 	}
 
 	[[nodiscard]] FString GetText (uint32 Index) const

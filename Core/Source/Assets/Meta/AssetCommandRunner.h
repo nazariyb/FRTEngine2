@@ -201,8 +201,7 @@ public:
 	uint64 Submit (SAssetCommand Command);
 	// Of the last kMaxOutcomes tickets.
 	[[nodiscard]] AssetCommandOutcome_D GetOutcome (uint64 Ticket) const;
-	// While a command runs or waits, the status is that command's: a host that is to close waits until the outcome of this
-	// ticket is neither Queued nor Running.
+	// While a command runs or waits, the status is that of the first of them.
 	[[nodiscard]] AssetCommandStatus_D GetStatus () const;
 	// Takes the red line away, wherever it is drawn.
 	void DismissStatus ();
@@ -211,6 +210,8 @@ public:
 	 * command and no edit. Either may be left out (an invalid id, an empty path).
 	 */
 	[[nodiscard]] bool IsTouched (const SAssetId& Asset, FStringView MountPath) const;
+	// How many commands wait or run, undos and redos among them: a host that closes waits until there is none.
+	[[nodiscard]] uint32 CountCommands () const;
 	// Takes what the workers finished and starts what can start. The stage calls it once a frame, in its own Pump.
 	void Pump ();
 	// Pumps until Ticket has ended (a command) or is made (a plan). For tools and tests: the editor never waits.

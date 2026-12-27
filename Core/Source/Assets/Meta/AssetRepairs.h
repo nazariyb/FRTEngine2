@@ -195,6 +195,7 @@ struct AssetOpOutcome_D
 	 */
 	std::vector<SAssetOp> Inverses;
 	FString WhyNoInverse;   // something was written that nothing takes back
+	bool bIsOver = false;   // Refused, and so it will be each time: another file has the identity that it would bring back
 	uint32 Replans = 0u;    // how often it was planned again, a finished op of somebody else's before it not counted
 };
 
@@ -202,7 +203,8 @@ struct AssetOpOutcome_D
 /**
  * An op for the queue. Make plans it on the worker, over the writer and the committed view; it lists, stats and hashes files
  * there, and is called again when the plan went stale. Or Op is the op itself: an undo or a redo (MakeInverseOp), which is
- * never planned again, and is refused when it would bring back a meta whose GUID another file has by now.
+ * never planned again, and is refused when it would bring back a meta whose GUID another file has by now. Either is refused
+ * when a Move or a Trash of it does not say what its file holds (HashStepFiles): it would take along what somebody saved since.
  *
  * OnStart and OnDone run on the owner thread, inside the registry's pump or WaitForOps, and may submit; they may not wait.
  */
@@ -395,6 +397,14 @@ public:
 	// Pumps the registry until no op is left. False on the timeout (negative: none), or when nothing here can start them: the
 	// initial scan is not complete, or a provider is still sought.
 	bool WaitForOps (double TimeoutSeconds = -1.0);
+	// The same, but until bDone, which is asked in each round and may submit.
+	bool WaitForOps (TFunctionRef<bool()> Done, double TimeoutSeconds);
+	/**
+	 * Actions as the ops that apply them, each group one op of PlanRepairs. An action that belongs to a set (the ReGuids of one
+	 * batch, a repair refused together with others) brings the others with it, as ApplyFix does; that they were refused before
+	 * is forgotten, and the lifecycle looks again once the ops have run.
+	 */
+	[[nodiscard]] std::vector<std::vector<SLifecycleAction>> GroupRepairs (std::span<const SLifecycleAction> Actions);
 
 	// A run or an op is in flight on a worker.
 	[[nodiscard]] bool IsWorking () const noexcept;
@@ -445,6 +455,25 @@ private:
 	const CRegistryView& View,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems);
+
+// PlanRepairOp for one group of GroupRepairs, in which there may also be several row pins of one table.
+[[nodiscard]] FRT_CORE_API bool PlanRepairs (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::span<const SLifecycleAction> Actions,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems);
+
+/**
+ * Gives each step of Op that moves, trashes or copies a file the hash of that file, where it has none yet: the registry's
+ * while the file still has the size and time that it was hashed at, else of the bytes, which are read. View may be null. On a
+ * worker. False, with the reasons, when a file cannot be read.
+ */
+[[nodiscard]] FRT_CORE_API bool HashStepFiles (
+	SAssetOp& Op,
+	const CMountTable& Mounts,
+	const CRegistryView* View,
 	std::vector<SDiagnostic>& OutProblems);
 
 // Applies Map (old GUID -> new GUID) to the `$asset` of every reference under a meta's SubAssets. True when anything

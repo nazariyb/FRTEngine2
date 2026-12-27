@@ -151,8 +151,27 @@ bool CDocumentSet::Close (const SAssetId& Id, bool bDiscard)
 	LastEdits.erase(Id.Guid);
 	CheckOuts.erase(Id.Guid);   // a check-out in flight finishes on its own state; its answer is dropped
 	ReconciledHashes.erase(Id.Guid);
+	const SAssetId closed = MainOf(Id);   // Id may be the document's own
 	Documents.erase(found);
+	DropSteps(closed);
 	return true;
+}
+
+void CDocumentSet::DropSteps (const SAssetId& Document) const
+{
+	if (Commands != nullptr)
+	{
+		Commands->OnStepsDropped(Document);
+	}
+}
+
+void CDocumentSet::FollowFile (const SAssetId& Document, FStringView NewMountPath)
+{
+	if (CDataDocument* const document = Find(Document))
+	{
+		document->FollowFile(NewMountPath);
+		ReconciledHashes.erase(Document.Guid);
+	}
 }
 
 void CDocumentSet::CloseClean ()
@@ -204,12 +223,20 @@ uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringV
 	std::map<SGuid, SReconciled> reconciled;
 	for (const auto& [guid, document] : Documents)
 	{
+		const auto last = ReconciledHashes.find(guid);
+		if (document->IsSaving())
+		{
+			if (last != ReconciledHashes.end())
+			{
+				reconciled.insert(*last);
+			}
+			continue;
+		}
 		const hash::SContentHash registry = RegistryHash(document->GetMountPath());
 		if (registry == hash::SContentHash {})
 		{
 			continue;
 		}
-		const auto last = ReconciledHashes.find(guid);
 		const bool bNewHash = last == ReconciledHashes.end() || last->second.Hash != registry;
 		// A dirty document flagged for this hash that has become clean since (its edits undone) reads the file again now.
 		const bool bUndoneSinceFlagged = !bNewHash && last->second.bFlagged && !document->IsDirty();
@@ -239,13 +266,38 @@ uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringV
 void CDocumentSet::AddRequest (ERequest Kind, const SAssetId& Document, SAssetCommand Command)
 {
 	Pending.push_back(SRequest { Kind, MainOf(Document), std::move(Command), nullptr });
-	if (Kind != ERequest::Save && Kind != ERequest::Revert)
+	if (Kind != ERequest::BeginSave && Kind != ERequest::Revert)
 	{
 		LastEdits[Document.Guid] = ++EditCount;
 	}
 }
 
 void CDocumentSet::Enqueue (SAssetCommand Command)
+{
+	if (Commands != nullptr)
+	{
+		Commands->Submit(std::move(Command));
+		return;
+	}
+	RequestEdit(std::move(Command));
+}
+
+void CDocumentSet::RequestSave (const SAssetId& Document)
+{
+	if (Commands != nullptr)
+	{
+		SAssetCommand save;
+		save.Kind = AssetCommandKind_E::Save;
+		save.Items.push_back({ .Asset = MainOf(Document) });
+		Commands->Submit(std::move(save));
+	}
+	else if (CDataDocument* const document = Find(Document))
+	{
+		document->SetStatus("nobody writes files here", true);
+	}
+}
+
+void CDocumentSet::RequestEdit (SAssetCommand Command)
 {
 	const SAssetId document = Command.Target;
 	AddRequest(ERequest::Edit, document, std::move(Command));
@@ -261,9 +313,9 @@ void CDocumentSet::RequestRedo (const SAssetId& Document)
 	AddRequest(ERequest::Redo, Document);
 }
 
-void CDocumentSet::RequestSave (const SAssetId& Document)
+void CDocumentSet::RequestBeginSave (const SAssetId& Document)
 {
-	AddRequest(ERequest::Save, Document);
+	AddRequest(ERequest::BeginSave, Document);
 }
 
 void CDocumentSet::RequestRevert (const SAssetId& Document)
@@ -286,7 +338,9 @@ void CDocumentSet::EndRequest (const SRequest& Request, bool bRefused, FStringVi
 {
 	if (Request.Followed != nullptr)
 	{
-		*Request.Followed = { true, bRefused, FString(Reason) };
+		Request.Followed->bEnded = true;
+		Request.Followed->bRefused = bRefused;
+		Request.Followed->Reason = FString(Reason);
 	}
 }
 
@@ -300,7 +354,7 @@ bool CDocumentSet::HasPendingEdit (const SAssetId& Document) const noexcept
 {
 	return std::ranges::any_of(Pending, [&Document] (const SRequest& Request)
 	{
-		return Request.Document.Guid == Document.Guid && Request.Kind != ERequest::Save
+		return Request.Document.Guid == Document.Guid && Request.Kind != ERequest::BeginSave
 			&& Request.Kind != ERequest::Revert;
 	});
 }
@@ -326,7 +380,7 @@ uint32 CDocumentSet::ApplyPending ()
 	std::vector<SRequest> requests;
 	requests.swap(Pending);
 	uint32 applied = 0u;
-	std::vector<SGuid> held;   // documents whose save waits for a busy writer, or whose edit for its check-out: the rest waits too
+	std::vector<SGuid> held;   // documents whose revert waits for a save, or whose edit for its check-out: the rest waits too
 	for (SRequest& request : requests)
 	{
 		if (std::find(held.begin(), held.end(), request.Document.Guid) != held.end())
@@ -342,6 +396,7 @@ uint32 CDocumentSet::ApplyPending ()
 		}
 		FString error;
 		bool bOk = false;
+		bool bStepsDropped = false;
 		switch (request.Kind)
 		{
 			case ERequest::Edit:
@@ -378,6 +433,7 @@ uint32 CDocumentSet::ApplyPending ()
 				{
 					document->SetStatus(FString::Format("Undone ({})", what), false);
 				}
+				bStepsDropped = bOk && request.Followed == nullptr;
 				break;
 			}
 			case ERequest::Redo:
@@ -386,35 +442,49 @@ uint32 CDocumentSet::ApplyPending ()
 				{
 					document->SetStatus("Redone", false);
 				}
+				bStepsDropped = bOk && request.Followed == nullptr;
 				break;
-			case ERequest::Save:
+			case ERequest::BeginSave:
 			{
-				bool bBusy = false;
-				bOk = document->Save(&error, &bBusy);
-				if (bBusy)
+				DocumentSave_D save;
+				bOk = document->BeginSave(save, &error);
+				if (bOk && request.Followed != nullptr)
+				{
+					request.Followed->Save = std::move(save);
+				}
+				else if (bOk)
+				{
+					document->EndSave(save, false);   // nobody is there to write it
+				}
+				break;
+			}
+			case ERequest::Revert:
+				if (document->IsSaving())
 				{
 					held.push_back(request.Document.Guid);
 					Pending.push_back(std::move(request));
 					continue;
 				}
-				if (bOk)
-				{
-					document->SetStatus("Saved", false);
-				}
-				break;
-			}
-			case ERequest::Revert:
 				bOk = document->Revert(&error);
 				if (bOk)
 				{
 					document->SetStatus("Reverted to the file", false);
 				}
+				bStepsDropped = bOk;
 				break;
+		}
+		if (request.Followed != nullptr)
+		{
+			request.Followed->bForNow = !bOk && document->IsReadOnly();
 		}
 		EndRequest(request, !bOk, error);
 		if (!bOk)
 		{
 			document->SetStatus(std::move(error), true);
+		}
+		if (bStepsDropped)
+		{
+			DropSteps(request.Document);
 		}
 		++applied;
 	}
