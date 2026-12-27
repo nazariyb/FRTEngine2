@@ -367,6 +367,25 @@ inline constexpr uint32 MaxGroupDepth = 32u;
 struct SAssetQuery;
 
 
+inline constexpr uint32 kNoQueryTerm = ~0u;
+
+
+/**
+ * Where one term of a query stands in its text, in bytes: what the query bar draws as a chip and cuts out. A term is all that
+ * belongs together: a group with its parentheses, `Key in (a, b)`, `order:Name desc`, a quoted phrase with its quotes.
+ */
+struct QueryTermRange_D
+{
+	uint32 Begin = 0u;
+	uint32 End = 0u;                // behind the last byte
+	uint32 Parent = kNoQueryTerm;   // the index of the group that holds it
+	uint32 Alternative = 0u;        // how many `or` stand before it on its level
+	bool bOption = false;           // rows, order: and limit:, which are the whole query's and no alternative's
+
+	[[nodiscard]] bool operator== (const QueryTermRange_D&) const = default;
+};
+
+
 // One OR group: at least one alternative holds.
 struct SQueryAnyOf
 {
@@ -457,13 +476,14 @@ struct FRT_CORE_API SAssetQuery
 	 *   rifle  "assault rifle"  'x'   text (case-insensitive substring of name or path); quoted phrase
 	 *   type:Texture  t:Texture        type with derived types; type=frt.Texture  exact type
 	 *   dir:/Project/Data              folder, recursive; dir=/Project/Data  that folder only
-	 *   label:Boss  -label:Debug       label / without the label (only label: terms take '-')
+	 *   label:Boss  -label:Debug       label / without the label (only label: and vcs: terms take '-')
 	 *   Key:v Key=v Key!=v Key<v Key<=v Key>v Key>=v   tag comparisons; ':' is Match (prefix for text, equality
 	 *                                  otherwise, decided by compile); values may be quoted ('1' stays text)
 	 *   Key in (a, b, "c d")           set membership
 	 *   rows  table:Ammo               table rows / rows of one table (table: implies rows)
 	 *   ref:X  ref:~X  dep:X           referencers / transitive referencers / dependencies (~ also for dep:)
 	 *   is:broken-ref ...              system predicates (ESystemPredicate names)
+	 *   vcs:modified  -vcs:clean       version control status (GetVcsStateName): $Vcs=modified, $Vcs!=clean
 	 *   order:Key [asc|desc]  limit:N  ordering, limit (once each, outside parentheses; so is rows)
 	 * Words: `or`, `rows`, `in` (before '('), `asc`/`desc` (after order:) and the term names above are keywords,
 	 * ASCII case ignored; quote a word to search for it as text. A bare value runs to a space or a parenthesis.
@@ -472,7 +492,30 @@ struct FRT_CORE_API SAssetQuery
 	 * starts) and Message set. An empty or blank text is a valid query that restricts nothing.
 	 */
 	[[nodiscard]] static std::optional<SAssetQuery> Parse (FStringView Text, SDiagnostic* OutError = nullptr);
+	// The same, and where each term stands in Text: in the order they are written, a group before what it holds. Empty on an
+	// error.
+	[[nodiscard]] static std::optional<SAssetQuery> Parse (
+		FStringView Text,
+		SDiagnostic* OutError,
+		std::vector<QueryTermRange_D>& OutTerms);
 };
+
+
+/**
+ * Text without the terms at Cut (indices of Terms, which Parse gave for this Text). It parses, and holds every other term
+ * unchanged. An alternative whose filters are all gone goes with one `or`, a group that is left empty goes whole; rows, order:
+ * and limit: stay, as they are the whole query's. Blanks at a cut become one space. A word that would become a part of the term
+ * it then stands behind (`order:Name x desc` without x) gets quotes.
+ */
+[[nodiscard]] FRT_CORE_API FString CutQueryTerms (
+	FStringView Text,
+	std::span<const QueryTermRange_D> Terms,
+	std::span<const uint32> Cut);
+
+[[nodiscard]] inline FString CutQueryTerm (FStringView Text, std::span<const QueryTermRange_D> Terms, uint32 Index)
+{
+	return CutQueryTerms(Text, Terms, std::span(&Index, 1u));
+}
 
 
 namespace typed_query

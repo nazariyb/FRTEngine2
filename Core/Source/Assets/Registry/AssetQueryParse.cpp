@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <iterator>
+#include <span>
 #include <utility>
+#include <vector>
 
 #include "Diagnostics/Diagnostics.h"
 #include "Unicode/Ascii.h"
@@ -39,13 +41,15 @@ namespace
  *	query   := orExpr
  *	orExpr  := andExpr ( "or" andExpr )*
  *	andExpr := term+
- *	term    := "(" orExpr ")" | "-" labelTerm | quoted | "rows" | key op value | key "in" "(" list ")" | word
+ *	term    := "(" orExpr ")" | "-" ( labelTerm | vcsTerm ) | quoted | "rows" | key op value | key "in" "(" list ")" | word
  */
 class CQueryParser
 {
 public:
-	explicit CQueryParser (FStringView InText) noexcept
+	// With OutTerms: where each term stands, a group before what it holds.
+	explicit CQueryParser (FStringView InText, std::vector<QueryTermRange_D>* OutTerms = nullptr) noexcept
 		: Text(InText)
+		, Terms(OutTerms)
 	{}
 
 	bool Run (SAssetQuery& Out)
@@ -93,6 +97,8 @@ private:
 	FStringView Text;
 	uint32 Position = 0u;
 	SAssetQuery* Top = nullptr;
+	std::vector<QueryTermRange_D>* Terms = nullptr;
+	uint32 Group = kNoQueryTerm;   // the group whose terms are being read
 	bool bHasOrder = false;
 	bool bHasLimit = false;
 	uint32 ErrorPosition = 0u;
@@ -174,7 +180,7 @@ private:
 		std::vector<SAssetQuery> branches(1u);
 		const uint32 firstStart = Position;
 		STermCounts first;
-		if (!ParseAnd(branches.back(), Depth, first))
+		if (!ParseAnd(branches.back(), Depth, 0u, first))
 		{
 			return false;
 		}
@@ -198,7 +204,7 @@ private:
 			SkipSpace();
 			branches.emplace_back();
 			STermCounts counts;
-			if (!ParseAnd(branches.back(), Depth, counts))
+			if (!ParseAnd(branches.back(), Depth, static_cast<uint32>(branches.size()) - 1u, counts))
 			{
 				return false;
 			}
@@ -222,8 +228,8 @@ private:
 		return true;
 	}
 
-	// Terms until the end, a ')' or an `or`.
-	bool ParseAnd (SAssetQuery& Into, uint32 Depth, STermCounts& OutCounts)
+	// Terms until the end, a ')' or an `or`. Alternative: how many `or` came before them on this level.
+	bool ParseAnd (SAssetQuery& Into, uint32 Depth, uint32 Alternative, STermCounts& OutCounts)
 	{
 		for (;;)
 		{
@@ -233,9 +239,24 @@ private:
 				return true;
 			}
 			bool bOption = false;
+			const uint32 outer = Group;
+			const uint32 begin = Position;
+			uint32 term = kNoQueryTerm;
+			if (Terms != nullptr)
+			{
+				term = static_cast<uint32>(Terms->size());
+				Terms->push_back({ .Begin = begin, .Parent = outer, .Alternative = Alternative });
+				Group = term;
+			}
 			if (!ParseTerm(Into, Depth, bOption))
 			{
 				return false;
+			}
+			if (Terms != nullptr)
+			{
+				(*Terms)[term].End = Position;
+				(*Terms)[term].bOption = bOption;
+				Group = outer;
 			}
 			++(bOption ? OutCounts.Options : OutCounts.Filters);
 		}
@@ -531,12 +552,20 @@ private:
 		}
 		EOperator op = EOperator::Match;
 		uint32 opLength = 0u;
-		if (keyEnd - keyStart != 5u || !MatchesAsciiAt(keyStart, "label") || !ReadOperator(keyEnd, op, opLength)
+		const bool bLabel = keyEnd - keyStart == 5u && MatchesAsciiAt(keyStart, "label");
+		const bool bVcs = keyEnd - keyStart == 3u && MatchesAsciiAt(keyStart, "vcs");
+		if ((!bLabel && !bVcs) || !ReadOperator(keyEnd, op, opLength)
 			|| (op != EOperator::Match && op != EOperator::Eq))
 		{
-			return Fail(start, "only label: terms can be negated (-label:Name); quote a text that starts with '-'");
+			return Fail(
+				start,
+				"only label: and vcs: terms can be negated (-label:Name, -vcs:clean); quote a text that starts with '-'");
 		}
 		Position = keyEnd + opLength;
+		if (bVcs)
+		{
+			return ParseVcs(Into, ECompare::Ne, start, keyEnd, "a state after '-vcs:'");
+		}
 		FString label;
 		bool bQuoted = false;
 		if (!ParseName(label, bQuoted, keyEnd, "a label after '-label:'"))
@@ -544,6 +573,24 @@ private:
 			return false;
 		}
 		Into.Labels.push_back({ std::move(label), true, Column(start) });
+		return true;
+	}
+
+	// Another spelling of a comparison with $Vcs; which states there are, the compile knows.
+	bool ParseVcs (SAssetQuery& Into, ECompare Op, uint32 Start, uint32 OpPosition, FStringView What)
+	{
+		FString state;
+		bool bQuoted = false;
+		if (!ParseName(state, bQuoted, OpPosition, What))
+		{
+			return false;
+		}
+		SQueryPredicate predicate;
+		predicate.Key = "$Vcs";
+		predicate.Op = Op;
+		predicate.Values.push_back(STagValue::FromLiteral(state.View(), bQuoted));
+		predicate.Column = Column(Start);
+		Into.Predicates.push_back(std::move(predicate));
 		return true;
 	}
 
@@ -606,7 +653,7 @@ private:
 	[[nodiscard]] static bool IsReservedKey (FStringView Key) noexcept
 	{
 		static constexpr FStringLiteral Reserved[] = {
-			"type", "t", "dir", "label", "table", "ref", "dep", "is", "order", "limit"
+			"type", "t", "dir", "label", "table", "ref", "dep", "is", "vcs", "order", "limit"
 		};
 		for (const FStringLiteral word : Reserved)
 		{
@@ -735,6 +782,11 @@ private:
 			Into.SystemPredicates.push_back({ *predicate, Column(Start) });
 			return true;
 		}
+		if (is("vcs"))
+		{
+			return RequireOperator(Op, true, "vcs", OpPosition)
+				&& ParseVcs(Into, ECompare::Eq, Start, OpPosition, "a state after 'vcs:'");
+		}
 		if (is("order"))
 		{
 			if (Depth != 0u)
@@ -829,5 +881,259 @@ std::optional<SAssetQuery> SAssetQuery::Parse (FStringView Text, SDiagnostic* Ou
 		return std::nullopt;
 	}
 	return query;
+}
+
+std::optional<SAssetQuery> SAssetQuery::Parse (
+	FStringView Text,
+	SDiagnostic* OutError,
+	std::vector<QueryTermRange_D>& OutTerms)
+{
+	OutTerms.clear();
+	SAssetQuery query;
+	CQueryParser parser(Text, &OutTerms);
+	if (!parser.Run(query))
+	{
+		OutTerms.clear();
+		if (OutError != nullptr)
+		{
+			parser.FillError(*OutError);
+		}
+		return std::nullopt;
+	}
+	return query;
+}
+
+
+// ---------------- Cutting terms out ----------------
+
+
+namespace
+{
+struct ByteRange_D
+{
+	uint32 Begin = 0u;
+	uint32 End = 0u;
+};
+
+
+/**
+ * Takes terms out of a text that parsed, with the `or` that has nothing left on one of its sides. What stays is copied as it
+ * is written, but for the blanks at a cut, and for a word that would be read as a part of the term it now stands behind.
+ */
+class QueryCutter_T
+{
+public:
+	QueryCutter_T (FStringView InText, std::span<const QueryTermRange_D> InTerms, std::span<const uint32> InCut)
+		: Text(InText)
+		, Terms(InTerms)
+		, bCut(InTerms.size(), false)
+	{
+		for (const uint32 index : InCut)
+		{
+			frt_assert(index < Terms.size());
+			if (index < Terms.size())
+			{
+				bCut[index] = true;
+			}
+		}
+	}
+
+	[[nodiscard]] FString Run ()
+	{
+		// By level: the last entry is the text's own.
+		std::vector<std::vector<uint32>> members(Terms.size() + 1u);
+		for (uint32 i = 0u; i < Terms.size(); ++i)
+		{
+			members[Terms[i].Parent < Terms.size() ? Terms[i].Parent : Terms.size()].push_back(i);
+		}
+		// A group stands before what it holds, so from the end on the inner ones are decided first.
+		for (size_t i = Terms.size(); i-- > 0u;)
+		{
+			bCut[i] = bCut[i]
+				|| (!members[i].empty()
+					&& std::all_of(
+						members[i].begin(), members[i].end(), [this] (uint32 Member) { return bCut[Member]; }));
+		}
+		CutLevel(members, static_cast<uint32>(Terms.size()));
+		std::sort(
+			Cuts.begin(), Cuts.end(), [] (const ByteRange_D& A, const ByteRange_D& B) { return A.Begin < B.Begin; });
+
+		uint32 from = 0u;
+		for (const ByteRange_D& cut : Cuts)
+		{
+			Append(from, cut.Begin, from != 0u, true);
+			from = cut.End;
+		}
+		Append(from, Text.Len(), !Cuts.empty(), false);
+		return std::move(Out);
+	}
+
+private:
+	void CutLevel (const std::vector<std::vector<uint32>>& Members, uint32 Level)
+	{
+		const std::vector<uint32>& members = Members[Level];
+		bool bAnyBefore = false;   // an alternative that keeps a filter
+		for (size_t first = 0u; first < members.size();)
+		{
+			const uint32 alternative = Terms[members[first]].Alternative;
+			size_t end = first;
+			bool bKept = false;
+			for (; end < members.size() && Terms[members[end]].Alternative == alternative; ++end)
+			{
+				const uint32 index = members[end];
+				if (bCut[index])
+				{
+					Cuts.push_back({ Terms[index].Begin, Terms[index].End });
+					continue;
+				}
+				bKept = bKept || !Terms[index].bOption;
+				if (!Members[index].empty())
+				{
+					CutLevel(Members, index);
+				}
+			}
+			if (first != 0u && !(bAnyBefore && bKept))
+			{
+				const uint32 word = SkipSpaces(Terms[members[first - 1u]].End);
+				Cuts.push_back({ word, word + 2u });   // "or"
+			}
+			bAnyBefore = bAnyBefore || bKept;
+			first = end;
+		}
+	}
+
+	[[nodiscard]] uint32 SkipSpaces (uint32 At) const noexcept
+	{
+		while (At < Text.Len() && IsSpace(Text[At]))
+		{
+			++At;
+		}
+		return At;
+	}
+
+	[[nodiscard]] uint32 SkipSpacesBack (uint32 At) const noexcept
+	{
+		while (At > 0u && IsSpace(Text[At - 1u]))
+		{
+			--At;
+		}
+		return At;
+	}
+
+	// The bytes of the text from Begin to End, without the blanks at a side where something was cut.
+	void Append (uint32 Begin, uint32 End, bool bCutBefore, bool bCutBehind)
+	{
+		if (bCutBefore)
+		{
+			Begin = SkipSpaces(Begin);
+		}
+		if (bCutBehind)
+		{
+			End = SkipSpacesBack(End);
+		}
+		if (Begin >= End)
+		{
+			return;
+		}
+		if (Out.IsEmpty())
+		{
+			Out += Text.Mid(Begin, End - Begin);
+			LastEnd = End;
+			return;
+		}
+		if (Text[LastEnd - 1u] != '(' && Text[Begin] != ')')
+		{
+			QuoteListWordBefore(Begin);
+			const uint32 word = GetMisreadWord(Begin);
+			Out += ' ';
+			if (word != 0u)
+			{
+				Out += '"';
+				Out += Text.Mid(Begin, word);
+				Out += '"';
+				Begin += word;
+			}
+		}
+		Out += Text.Mid(Begin, End - Begin);
+		LastEnd = End;
+	}
+
+	// How many bytes at the end of Out, before Behind, belong to one bare word.
+	[[nodiscard]] uint32 GetLastWord (uint32 Behind) const noexcept
+	{
+		uint32 begin = Behind;
+		while (begin > 0u && IsKeyChar(Out[begin - 1u]))
+		{
+			--begin;
+		}
+		return Behind - begin;
+	}
+
+	// The word before Behind in Out is a key if `in (` follows it. Yes for the `desc` of an order: too, which does no harm.
+	[[nodiscard]] bool EndsWithKey (uint32 Behind) const noexcept
+	{
+		const uint32 length = GetLastWord(Behind);
+		const uint32 begin = Behind - length;
+		return length != 0u && IsKeyStart(Out[begin])
+			&& (begin == 0u || IsSpace(Out[begin - 1u]) || Out[begin - 1u] == '(' || Out[begin - 1u] == ')');
+	}
+
+	// `Width in x (1)` without x is no list: the `in` that was copied last gets quotes.
+	void QuoteListWordBefore (uint32 Next)
+	{
+		const uint32 word = GetLastWord(Out.Len());
+		uint32 before = Out.Len() - word;
+		if (Text[Next] != '(' || !Out.View().Right(word).Equals<ESearchCase::IgnoreCaseAscii>("in") || before == 0u
+			|| !IsSpace(Out[before - 1u]))
+		{
+			return;
+		}
+		while (before > 0u && IsSpace(Out[before - 1u]))
+		{
+			--before;
+		}
+		if (EndsWithKey(before))
+		{
+			const FString in(Out.View().Right(word));
+			Out.LeftChopInline(word);
+			Out += FString::Format("\"{}\"", in);
+		}
+	}
+
+	// The length of the word at Next if what was copied last would take it: `order:Name x desc` and `Width "x" in (1)` without x.
+	[[nodiscard]] uint32 GetMisreadWord (uint32 Next) const
+	{
+		uint32 end = Next;
+		while (end < Text.Len() && !IsSpace(Text[end]) && Text[end] != '(' && Text[end] != ')')
+		{
+			++end;
+		}
+		const FStringView word = Text.Mid(Next, end - Next);
+		const auto is = [&word] (FStringView Word) { return word.Equals<ESearchCase::IgnoreCaseAscii>(Word); };
+		if (is("asc") || is("desc"))
+		{
+			const auto last = std::find_if(Terms.begin(), Terms.end(), [this] (const QueryTermRange_D& Term)
+			{
+				return Term.bOption && Term.End == LastEnd && ascii::ToLower(Text[Term.Begin]) == 'o';
+			});
+			return last != Terms.end() ? word.Len() : 0u;
+		}
+		const uint32 behind = SkipSpaces(end);
+		return is("in") && behind < Text.Len() && Text[behind] == '(' && EndsWithKey(Out.Len()) ? word.Len() : 0u;
+	}
+
+	FStringView Text;
+	std::span<const QueryTermRange_D> Terms;
+	std::vector<bool> bCut;
+	std::vector<ByteRange_D> Cuts;
+	FString Out;
+	uint32 LastEnd = 0u;   // where in the text the last piece that was copied ends
+};
+}
+
+
+FString CutQueryTerms (FStringView Text, std::span<const QueryTermRange_D> Terms, std::span<const uint32> Cut)
+{
+	return QueryCutter_T(Text, Terms, Cut).Run();
 }
 }
