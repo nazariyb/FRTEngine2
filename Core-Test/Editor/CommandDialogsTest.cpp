@@ -295,6 +295,15 @@ TEST(CommandDialogsTest, AnImportAsksWhatToDoWithEachNameThatIsTaken)
 	EXPECT_EQ(answered->Items[2].From, "C:/Завантаження/Tree.gltf");
 	EXPECT_FALSE(AsksSomething(*answered, plan, world.View()) && answered->Items.size() == 4u);
 
+	plan.Choices[0].Refusal = "its meta is broken";
+	plan.Choices[1].Refusal = "it names a file outside its folder";
+	dialog = world.Show(command, plan);
+	EXPECT_EQ(dialog.Choices[0].Text, "not imported");
+	EXPECT_EQ(dialog.Choices[1].Text, "not imported");
+	EXPECT_TRUE(dialog.Choices[1].Options.empty()) << "there is nothing to choose";
+	EXPECT_EQ(MakeAnsweredCommand(command, dialog, 0u)->Items.size(), 2u);
+	plan.Choices[0].Refusal = FString();
+
 	// Nothing is taken: there is nothing to ask.
 	plan.Choices.resize(1u);
 	command.Items.resize(1u);

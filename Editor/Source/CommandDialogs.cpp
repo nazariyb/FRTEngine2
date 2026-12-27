@@ -437,7 +437,11 @@ void MakeImportDialog (const SAssetCommand& Command, const AssetCommandPlan_D& P
 		PlanChoice_D& line = Dialog.Lines[i];
 		DialogLineChoice_D& choice = Dialog.Choices.emplace_back();
 		choice.Label = FString(GetFileName(line.Subject));
-		if (line.Candidates.empty())
+		if (!line.Refusal.IsEmpty())
+		{
+			choice.Text = "not imported";
+		}
+		else if (line.Candidates.empty())
 		{
 			if (const FStringView name = GetLeaf(line.Proposed); !name.IsEmpty() && choice.Label != name)
 			{
