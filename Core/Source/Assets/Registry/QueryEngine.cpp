@@ -387,7 +387,7 @@ private:
 		}
 	}
 
-	// ", /Engine, /Project": the ones of Mounts of which no status is known, behind Out.
+	// "/Engine, /Project": appends those of Mounts of which no status is known, with a comma behind what Out has.
 	void AppendUnknownMounts (const std::vector<bool>& Mounts, FString& Out) const
 	{
 		for (size_t i = 0u; i < Mounts.size(); ++i)
