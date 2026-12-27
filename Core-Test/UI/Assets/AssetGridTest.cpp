@@ -153,6 +153,39 @@ TEST(AssetGridTest, AClickOnAHeaderAsksForAnOrderOnce)
 	EXPECT_TRUE(world.Sorted.bDescending);
 }
 
+TEST(AssetGridTest, RowsWithoutAnOrderShowNone)
+{
+	FRT_TEST_MEMORY_POOL();
+	GridWorld_T world(50u);
+	const auto click = [&world]
+	{
+		world.ClickHeader(0u);
+		world.Host.SortColumn = world.Sorted.SortColumn;
+		world.Host.bDescending = world.Sorted.bDescending;
+		world.Run(3u);
+	};
+	click();
+	ASSERT_EQ(world.Sorts, 1u);
+	EXPECT_EQ(world.Sorted.SortColumn, "$Name");
+	EXPECT_FALSE(world.Sorted.bDescending) << "the first click, and no arrow stood there before it";
+	click();
+	click();
+	ASSERT_EQ(world.Sorts, 3u);
+	EXPECT_EQ(world.Sorted.SortColumn, "$Name") << "a caller who always has an order is not asked for none";
+	world.Host.bUnsortable = true;
+	world.Host.bDescending = true;
+	world.Run(3u);
+	click();
+	ASSERT_EQ(world.Sorts, 4u);
+	EXPECT_TRUE(world.Sorted.SortColumn.IsEmpty());
+	world.Host.SortColumn = "Gone";   // of a column that is not there
+	world.Run(3u);
+	click();
+	ASSERT_EQ(world.Sorts, 5u);
+	EXPECT_EQ(world.Sorted.SortColumn, "$Name");
+	EXPECT_FALSE(world.Sorted.bDescending);
+}
+
 TEST(AssetGridTest, ASelectedRowStaysSelectedWhereverItGoes)
 {
 	FRT_TEST_MEMORY_POOL();

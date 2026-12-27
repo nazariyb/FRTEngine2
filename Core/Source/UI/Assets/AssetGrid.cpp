@@ -1,7 +1,6 @@
 #include "UI/Assets/AssetGrid.h"
 
 #include <algorithm>
-#include <vector>
 
 #if !defined(FRT_HEADLESS)
 #include "imgui_internal.h"
@@ -23,6 +22,13 @@ namespace
 	}
 	return signature;
 }
+
+// The column that the rows are sorted by; -1: none of these.
+[[nodiscard]] int FindSortColumn (const AssetGridHost_H& Host)
+{
+	const auto found = std::ranges::find(Host.Columns, Host.SortColumn, &AssetGridColumn_D::Key);
+	return found != Host.Columns.end() && found->bSortable ? static_cast<int>(found - Host.Columns.begin()) : -1;
+}
 }
 
 
@@ -37,21 +43,14 @@ void AssetGrid_T::SyncSort (const AssetGridHost_H& Host, AssetGridInput_D& Input
 	// table that was told goes the other way.
 	if (Signature != DrawnSignature || SyncedColumn != Host.SortColumn || bSyncedDescending != Host.bDescending)
 	{
-		std::vector<int> sorted;
-		for (int i = 0; i < specs->SpecsCount; ++i)
-		{
-			sorted.push_back(specs->Specs[i].ColumnIndex);
-		}
-		for (const int column : sorted)
-		{
-			ImGui::TableSetColumnSortDirection(column, ImGuiSortDirection_None, false);
-		}
-		const auto found = std::ranges::find(Host.Columns, Host.SortColumn, &AssetGridColumn_D::Key);
-		if (!Host.SortColumn.IsEmpty() && found != Host.Columns.end())
+		if (const int column = FindSortColumn(Host); column >= 0)
 		{
 			ImGui::TableSetColumnSortDirection(
-				static_cast<int>(found - Host.Columns.begin()),
-				Host.bDescending ? ImGuiSortDirection_Descending : ImGuiSortDirection_Ascending, false);
+				column, Host.bDescending ? ImGuiSortDirection_Descending : ImGuiSortDirection_Ascending, false);
+		}
+		else if (specs->SpecsCount > 0)
+		{
+			ImGui::TableSetColumnSortDirection(specs->Specs[0].ColumnIndex, ImGuiSortDirection_None, false);
 		}
 		DrawnSignature = Signature;
 		SyncedColumn = FString(Host.SortColumn);
@@ -181,10 +180,12 @@ AssetGridInput_D AssetGrid_T::Draw (const char* Id, const AssetGridHost_H& Host,
 	const uint32 signature = MakeSignature(Host.Columns);
 	ImGui::PushID(Id);
 	ImGui::PushID(static_cast<int>(signature));
+	// Without the third state a table has an order always, and shows one that the rows are not in.
+	const bool bCanHaveNone = Host.bUnsortable || FindSortColumn(Host) < 0;
 	const ImGuiTableFlags flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_Hideable | ImGuiTableFlags_Reorderable
 		| ImGuiTableFlags_Sortable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollX
 		| ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit
-		| (Host.bUnsortable ? ImGuiTableFlags_SortTristate : ImGuiTableFlags_None);
+		| (bCanHaveNone ? ImGuiTableFlags_SortTristate : ImGuiTableFlags_None);
 	if (ImGui::BeginTable("##grid", static_cast<int>(Host.Columns.size()), flags))
 	{
 		ImGui::TableSetupScrollFreeze(1, Host.DrawFilter ? 2 : 1);

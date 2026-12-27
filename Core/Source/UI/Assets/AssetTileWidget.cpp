@@ -13,6 +13,15 @@
 #endif
 
 
+#if FRT_WITH_DEV_TOOLS
+// Without the widgets too: the class is exported whole, and the copy that comes with it needs this one.
+size_t frt::ui::AssetSelectionScope_T::EntryHasher_T::operator() (const assets::SelectionEntry_D& Entry) const noexcept
+{
+	return static_cast<size_t>(assets::MakeAssetId64(Entry.Asset).Value ^ Entry.Path.GetHash());
+}
+#endif
+
+
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
 namespace frt::ui
 {
@@ -526,11 +535,6 @@ AssetTileClick_D DrawAssetTile (const assets::AssetTile_D& Tile, const AssetTile
 
 
 // ---------------- What is selected ----------------
-
-size_t AssetSelectionScope_T::EntryHasher_T::operator() (const assets::SelectionEntry_D& Entry) const noexcept
-{
-	return static_cast<size_t>(assets::MakeAssetId64(Entry.Asset).Value ^ Entry.Path.GetHash());
-}
 
 void AssetSelectionScope_T::ReadSelection ()
 {
