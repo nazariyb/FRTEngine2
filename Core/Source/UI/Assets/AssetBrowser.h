@@ -155,7 +155,8 @@ private:
 	struct AwaitedPath_D
 	{
 		FString Path;
-		double Since = 0.0;   // as long as any command is at work: now
+		bool bRules = false;   // the rules of a folder, a file that is opened; else a folder, which is selected
+		double Since = 0.0;    // as long as any command is at work: now
 	};
 
 
@@ -195,6 +196,7 @@ private:
 	void OpenNew (const assets::CreateKind_D* Kind, FStringView Type, const AssetBrowserHost_H& Host);
 	void TakeName (const NameEdit_D& Named, const AssetBrowserHost_H& Host);
 	void WatchCommands (const AssetBrowserHost_H& Host);
+	[[nodiscard]] static bool IsThere (const assets::CRegistryView& View, const AwaitedPath_D& Path);
 	void ShowMade (const AssetBrowserHost_H& Host);
 	// Whether nothing more is to be waited for.
 	[[nodiscard]] bool ShowMadeBy (const CommandWatch_D& Watch, const AssetBrowserHost_H& Host);

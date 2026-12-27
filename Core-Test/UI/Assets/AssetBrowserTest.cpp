@@ -1136,4 +1136,24 @@ TEST(AssetBrowserTest, ACopyOfAFolderIsOneThingWhereverItLies)
 	world.Run(30u);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Empty_1" }));
 }
+
+TEST(AssetBrowserTest, TheRulesOfAFolderOpenAsSoonAsTheyAreMade)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.bHoldCommands = true;
+	world.ClickOn(world.TileAt(kModels));
+	world.Do(BrowserAction_E::OpenFolderRules);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Items[0].To, "/Project/Models/Assets.yml");
+	EXPECT_EQ(world.OpenedFiles, Names_T {});
+	world.Finish();
+	world.Run(3u);
+	EXPECT_EQ(world.OpenedFiles, (Names_T { "/Project/Models/Assets.yml" }));
+	world.Run(300u);
+	EXPECT_EQ(world.OpenedFiles.size(), 1u);
+	world.Do(BrowserAction_E::OpenFolderRules);
+	EXPECT_EQ(world.OpenedFiles.size(), 2u) << "they are there now";
+	EXPECT_EQ(world.Commands.size(), 1u);
+}
 #endif

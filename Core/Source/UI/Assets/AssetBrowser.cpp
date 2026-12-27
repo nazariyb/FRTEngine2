@@ -39,6 +39,13 @@ constexpr size_t kMaxFolderMoves = 32u;
 	return Entry.Asset.IsValid() ? View.Find(Entry.Asset).has_value() : View.FindFolder(Entry.Path).has_value();
 }
 
+[[nodiscard]] bool HasRules (const assets::CRegistryView& View, FStringView Folder)
+{
+	assets::SFolderData folder;
+	const std::optional<uint32> row = View.FindFolder(Folder);
+	return row && View.GetFolder(*row, folder) && folder.RuleFile != assets::InvalidRow;
+}
+
 // Path with From at its beginning replaced by To; nullopt: it is not at or below From.
 [[nodiscard]] std::optional<FString> MovePath (FStringView Path, FStringView From, FStringView To)
 {
@@ -354,7 +361,7 @@ void AssetBrowser_T::Run (assets::SAssetCommand Command, const AssetBrowserHost_
 					? item.To
 					: assets::MakeChildMountPath(
 						folder, assets::FindFreeName(*Host.View, folder, assets::GetMountPathLeaf(item.From), {})),
-				ImGui::GetTime()
+				false, ImGui::GetTime()
 			});
 		}
 	}
@@ -469,9 +476,7 @@ void AssetBrowser_T::DoFor (
 		case OpenFolderRules:
 		{
 			const FString path = assets::MakeChildMountPath(For.FocusedPath, "Assets.yml");
-			assets::SFolderData folder;
-			const std::optional<uint32> row = view.FindFolder(For.FocusedPath);
-			if (row && view.GetFolder(*row, folder) && folder.RuleFile != assets::InvalidRow)
+			if (HasRules(view, For.FocusedPath))
 			{
 				if (Host.OpenFile)
 				{
@@ -480,6 +485,7 @@ void AssetBrowser_T::DoFor (
 			}
 			else
 			{
+				Awaited.push_back({ path, true, ImGui::GetTime() });
 				Run(assets::MakeCreateCommand(path, {}), Host);
 			}
 			break;
@@ -659,9 +665,7 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 			Watch.Made, [&] (const assets::SAssetId& Asset) { return Watch.ViewBefore->Find(Asset).has_value(); });
 		return Watch.Made.empty();
 	});
-	std::erase_if(
-		Awaited,
-		[&] (const AwaitedPath_D& Path) { return bWasHidden && Host.View->FindFolder(Path.Path).has_value(); });
+	std::erase_if(Awaited, [&] (const AwaitedPath_D& Path) { return bWasHidden && IsThere(*Host.View, Path); });
 	// A dialog may ask something before there is a command at all.
 	const bool bAsked = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
 	for (AwaitedPath_D& awaited : Awaited)
@@ -675,14 +679,27 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	}
 }
 
+bool AssetBrowser_T::IsThere (const assets::CRegistryView& View, const AwaitedPath_D& Path)
+{
+	return Path.bRules ? HasRules(View, assets::GetMountPathParent(Path.Path)) : View.FindFolder(Path.Path).has_value();
+}
+
 void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 {
 	const double now = ImGui::GetTime();
 	std::erase_if(Awaited, [&] (const AwaitedPath_D& Path)
 	{
-		if (!Host.View->FindFolder(Path.Path))
+		if (!IsThere(*Host.View, Path))
 		{
 			return now - Path.Since > kMadePatience;
+		}
+		if (Path.bRules)
+		{
+			if (Host.OpenFile)
+			{
+				Host.OpenFile(Path.Path);
+			}
+			return true;
 		}
 		SelectMade(
 			{ { {}, Path.Path } },
