@@ -321,4 +321,23 @@ TEST_F(CodeCommandletsTest_T, ACommitIsAskedOnlyForTheCodeItHoldsAndTheAssetsItM
 	ASSERT_EQ(run({ "rm", "-q", "--", "Content/Дані/Пісок.bin", "Content/Дані/Пісок.bin.meta" }), 0);
 	const test::SProcessResult moved = validate();
 	EXPECT_EQ(CountLines(moved.Output, "\"code\":\"REF008\""), 2u) << moved.Output.CStr();
+
+	// A file that nobody can read is a commit's matter only when the commit holds it.
+	ASSERT_EQ(run({ "commit", "-q", "-m", "No sand" }), 0);
+	test::rules::WriteFile(project / "Source" / "Clean.cpp", "// nothing\n");
+	ASSERT_EQ(run({ "add", "--", "Source/Clean.cpp" }), 0);
+	const auto validateBeside = [&] (const std::filesystem::path& Busy)
+	{
+		const HANDLE busy = ::CreateFileW(
+			Busy.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		EXPECT_NE(busy, INVALID_HANDLE_VALUE);
+		const test::SProcessResult result = validate();
+		::CloseHandle(busy);
+		return result;
+	};
+	const test::SProcessResult beside = validateBeside(project / "Source" / "Other.cpp");
+	EXPECT_EQ(beside.ExitCode, 0) << beside.Output.CStr();
+	const test::SProcessResult held = validateBeside(project / "Source" / "Clean.cpp");
+	EXPECT_EQ(held.ExitCode, 1) << held.Output.CStr();
+	EXPECT_EQ(CountLines(held.Output, "Source/Clean.cpp"), 1u) << held.Output.CStr();
 }

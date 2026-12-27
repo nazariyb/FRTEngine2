@@ -478,17 +478,29 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	{
 		options.Paths = paths;
 	}
-	const assets::CodeScan_D code = ScanRunCode(run);
+	assets::CodeScan_D code = ScanRunCode(run);
 	options.CodeUses =
 		std::make_shared<const std::vector<assets::CodeUse_D>>(assets::ResolveCodeUses(code, run.View()));
 	// A staged source file is limited to like an asset, by its absolute path (ValidateCode.cpp).
+	std::vector<std::filesystem::path> stagedCode;
 	for (const FString& file : stagedOutside)
 	{
 		const std::filesystem::path path = platform::NormalizePath(file.ToPath());
 		if (assets::IsCodeFileName(FString::FromPath(path.filename())))
 		{
 			options.Paths->push_back(FString::FromPath(path, EPathStyle::Generic));
+			stagedCode.push_back(path);
 		}
+	}
+	// One that cannot be read, or a folder, is the matter of the whole mount and of a commit that has something of it.
+	if (bLimited && std::find(paths.begin(), paths.end(), Context.GetMountName()) == paths.end())
+	{
+		std::erase_if(code.Unread, [&stagedCode] (const FString& Unread)
+		{
+			return std::none_of(
+				stagedCode.begin(), stagedCode.end(),
+				[&Unread] (const std::filesystem::path& Path) { return platform::IsAtOrBelow(Path, Unread.ToPath()); });
+		});
 	}
 	options.StagedRuleMounts = std::move(stagedRuleMounts);
 	options.StagedMigrationRoots = std::move(stagedMigrationRoots);
