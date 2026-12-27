@@ -3395,6 +3395,11 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   one that is there, through metas and the id ledger alike, in the editor and in a package: at most 32 steps, and a circle
   leads to nothing. A sub-asset or row keeps its own part of the id on the way. An id of an asset that is there is always
   that asset's: when it lacks the row, nothing else answers.
+- **Naming** (`NAME002`). `Validation.Naming` in a rule file lists `{ Type: <type>, Pattern: <glob> }`, matched against the
+  file's name without its extension, in any case. The deepest rule file above an asset that names its type decides, then the
+  project's or plugin's own, then the engine's; in one file an entry for the asset's own type goes before one for a base of
+  it, and several for one type are alternatives. Sub-assets and rows are not asked. Only `validate` and the Asset problems
+  panel check it.
 
 Known limits of the registry:
 
