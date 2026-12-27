@@ -181,8 +181,8 @@ TEST(MissingReferenceTest, AReferenceToNothingIsHeldBackUntilTheInitialScanIsOve
 	const FString gone = GuidOf("/Project/Gone.png").ToString();
 	const Lines_T expected {
 		FString::Format(
-			"REF001 W albedo: reference '{{{}}}' resolves to nothing; it was last at '/Project/Art/Rock.png'", rock)
-			.CStr(),
+			"REF001 W albedo: reference '{{{}}}' resolves to nothing; the reference says it was at '/Project/Art/Rock.png'",
+			rock).CStr(),
 		"REF001 W normal: reference '/Project/Art/Moss.png' resolves to nothing",
 		FString::Format("REF001 W icon: reference '{{{}}}#0000000000000007' resolves to nothing", gone).CStr()
 	};
@@ -237,6 +237,36 @@ TEST(MissingReferenceTest, ATargetThatGoesIsMissingUntilItIsBack)
 	AddTexture(back, kRockPath);
 	store.Commit(std::move(back));
 	EXPECT_EQ(ProblemsOf(store.Live()), Lines_T {});
+}
+
+// A move rewrites no reference, so the path in one may be from before it. The tombstone knows the last place.
+TEST(MissingReferenceTest, TheLastPlaceIsTheTombstonesNotTheOneInTheReference)
+{
+	CRegistryStore store;
+	Open(store);
+	const FString guid = GuidOf("rust").ToString();
+	SRegistryDelta delta;
+	AddDocument(
+		delta,
+		{
+			ById(SAssetId { GuidOf("rust"), 0u }, "/Project/Art/Old.png", "stale"),
+			ById(SAssetId { GuidOf(kRockPath), 0u }, "/project/art/ROCK.png", "same")
+		});
+	delta.Tombstones.push_back(STombstone { GuidOf("rust"), FString("/Project/Art/Rust.png"), {}, {}, 1 });
+	delta.Tombstones.push_back(STombstone { GuidOf(kRockPath), FString(kRockPath), {}, {}, 1 });
+	store.Commit(std::move(delta));
+	EXPECT_EQ(
+		ProblemsOf(store.Live()),
+		(Lines_T {
+			FString::Format(
+				"REF001 W stale: reference '{{{}}}' resolves to nothing; it was last at '/Project/Art/Rust.png' (the reference says "
+				"'/Project/Art/Old.png')",
+				guid),
+			FString::Format(
+				"REF001 W same: reference '{{{}}}' resolves to nothing; it was last at '/Project/Art/Rock.png'",
+				GuidOf(kRockPath).ToString())
+		}));
+	ExpectSameAfterAdoption(store);
 }
 
 TEST(MissingReferenceTest, OnlyADeclaredReferenceThatNoImporterFollowsIsAskedFor)
@@ -651,8 +681,8 @@ TEST(MissingReferenceTest, ARegistryReportsThemOnceItsInitialScanIsOver)
 		EXPECT_EQ(
 			problems,
 			(Lines_T {
-				"REF001 W base: reference '{0f8fad5bd9cb469fa165708f7f4c8b1a}' resolves to nothing; it was last at "
-				"'/Project/Base.frt'"
+				"REF001 W base: reference '{0f8fad5bd9cb469fa165708f7f4c8b1a}' resolves to nothing; the reference says it was "
+				"at '/Project/Base.frt'"
 			}));
 		EXPECT_EQ(ProblemsOf(*registry.Acquire(), document), problems) << "and publishes it";
 		if (bWarm)

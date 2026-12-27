@@ -3376,6 +3376,9 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
 - **What gets no `REF001`:** what an importer reads by path itself (`Build | Path`, a material's old texture path; the
   importer reports it), a companion such as a glTF's buffer, and text in a file without a schema that only looks like a
   reference.
+- **Where it was.** For a reference by id the message names the place that the asset's tombstone keeps, and beside it the
+  path that the reference holds when that is another one: a move rewrites no reference. With no tombstone the path in the
+  reference is all there is, and the message says that it comes from there.
 - **What gets no `REF005`:** a sub-asset of a file whose labels are not known, because its export has not run
   (`LabelsPending`), its importer is not available or its import failed. The reference is checked when the labels come.
 - **An image of a glTF that lives in a file of its own** has an `image:` entry in the model without a build. A reference to

@@ -7191,8 +7191,8 @@ private:
 	}
 
 	/**
-	 * REF001 (§4.4, warning): a declared reference that leads to nothing, with where it last was - the path it carries as a hint,
-	 * else its tombstone's - and the likeliest of what it may have meant (FindReferenceCandidates, dev builds; a primary name gives
+	 * REF001 (§4.4, warning): a declared reference that leads to nothing, with where it last was - its tombstone's place, and the
+	 * path it carries as a hint, which may be from before a move - and the likeliest of what it may have meant (FindReferenceCandidates, dev builds; a primary name gives
 	 * nothing to look for). A companion has no record and is no such thing: it is there (ETargetState::Companion).
 	 */
 	void AppendMissingReference (
@@ -7210,12 +7210,19 @@ private:
 		const FStringView hint =
 			Target.Kind == ETargetKind::Guid && Target.Text != InvalidRow ? T.Paths.Get(Target.Text) : FStringView();
 		const uint32 tombstone = Target.Kind == ETargetKind::Guid ? FindTombstoneRow(T, Target.Guid) : InvalidRow;
-		const FStringView last = !hint.IsEmpty() ? hint
-			: tombstone != InvalidRow ? T.Paths.Get(T.Tombstones.LastPath[tombstone])
-			: FStringView();
+		const FStringView last =
+			tombstone != InvalidRow ? T.Paths.Get(T.Tombstones.LastPath[tombstone]) : FStringView();
 		if (!last.IsEmpty())
 		{
 			message.AppendFormat("; it was last at '{}'", last);
+			if (!hint.IsEmpty() && !EqualPortable(hint, last))
+			{
+				message.AppendFormat(" (the reference says '{}')", hint);
+			}
+		}
+		else if (!hint.IsEmpty())
+		{
+			message.AppendFormat("; the reference says it was at '{}'", hint);
 		}
 #if FRT_WITH_DEV_TOOLS
 		if (Target.Kind != ETargetKind::Name)
