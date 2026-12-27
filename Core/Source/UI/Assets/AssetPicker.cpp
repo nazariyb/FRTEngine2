@@ -524,10 +524,8 @@ std::optional<PickedAsset_D> AssetPicker_T::DrawFooter ()
 	}
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextDisabled(
-		"%s",
-		Setup.bOfferShow && !Setup.Request.bRow
-			? "Enter picks, Ctrl+Enter shows in browser, Esc closes"
-			: "Enter picks, Esc closes");
+		"Enter %s, %sEsc closes", Setup.bOpens ? "opens" : "picks",
+		Setup.bOfferShow && !Setup.Request.bRow ? "Ctrl+Enter shows in browser, " : "");
 	return picked;
 }
 

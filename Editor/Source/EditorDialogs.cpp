@@ -46,7 +46,12 @@ void EditorDialogs_T::Open (assets::SAssetCommand Command)
 
 void EditorDialogs_T::PickAssetToOpen ()
 {
-	AssetToOpen.Open({ {}, {}, "Open an asset", false, true, true });
+	ui::AssetPickerSetup_D setup;
+	setup.Title = "Open an asset";
+	setup.bOfferNone = false;
+	setup.bCentered = true;
+	setup.bOpens = true;
+	AssetToOpen.Open(std::move(setup));
 }
 
 void EditorDialogs_T::Ask (EditorDialog_D Dialog, DialogQueue_T::Answer_T OnAnswer, DialogQueue_T::Change_T OnChanged)

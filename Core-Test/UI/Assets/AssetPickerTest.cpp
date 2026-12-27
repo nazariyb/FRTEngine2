@@ -267,6 +267,19 @@ TEST(AssetPickerTest, AClosedPickerHoldsNothingOfTheProject)
 	EXPECT_FALSE(world.Picker.GetMarked().IsValid());
 }
 
+TEST(AssetPickerTest, TheLastLineSaysWhatEnterDoes)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	world.OpenImages();
+	EXPECT_TRUE(world.Read().View().Contains("Enter picks, Ctrl+Enter shows in browser, Esc closes"));
+	world.Press(ImGuiKey_Escape);
+	ui::AssetPickerSetup_D setup;
+	setup.bOpens = true;
+	world.Open(std::move(setup));
+	EXPECT_TRUE(world.Read().View().Contains("Enter opens, Ctrl+Enter shows in browser, Esc closes"));
+}
+
 TEST(AssetPickerTest, TheMarkStaysOnItsAssetWhileTheProjectChanges)
 {
 	FRT_TEST_MEMORY_POOL();

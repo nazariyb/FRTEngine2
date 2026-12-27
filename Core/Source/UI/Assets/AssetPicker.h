@@ -39,6 +39,7 @@ struct AssetPickerSetup_D
 	bool bOfferNone = true;                     // a button that picks nothing, grey where the request refuses that
 	bool bOfferShow = true;                     // Ctrl+Enter: the asset is shown in the browser instead
 	bool bCentered = false;                     // in the middle of the editor; otherwise where the mouse is
+	bool bOpens = false;                        // what is picked is opened: its last line says so
 };
 
 
