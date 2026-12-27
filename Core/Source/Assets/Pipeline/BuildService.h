@@ -47,7 +47,9 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * decision 55), the declared facet's part of the target only (§7.13), the builder's WriteKeySettings, the source's
  * content hash and size, the sub-asset label, and for documents (data assets and tables) the record's id64 - an import of
  * the asset itself is cooked as one - and the cook SchemaHash, DefaultsHash and LayoutHash of the record's type (and a
- * table's row type), with the former names and RuntimeIndex fields a build reads it by and those hashes leave out.
+ * table's row type), with the former names and RuntimeIndex fields a build reads it by and those hashes leave out. Where the
+ * file's meta holds a `RebuildNonce`, every step of the file has it among its Discriminators, so a new nonce builds them once
+ * more, and without one the output of before is found again; a key of a file without one says nothing of nonces.
  *
  * Ensure, on the main thread:
  *   1. a BuildState entry whose StaticKey still matches - recomputed from the registry's file hash, or from the entry's

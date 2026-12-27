@@ -912,6 +912,19 @@ private:
 };
 
 
+// Whether View knows a meta of the file of the record RecordId at MountPath: one beside it, or the last good copy of one that
+// is broken or lost. Without either CRecordMeta finds none, unless one was added after the view.
+bool HasMeta (const CRegistryView& View, SAssetId64 RecordId, FStringView MountPath)
+{
+	if (View.FindMetaOfSource(MountPath))
+	{
+		return true;
+	}
+	const std::optional<SRecordId> record = View.Find(RecordId);
+	SAssetData data;
+	return record && View.GetRecord(*record, data) && View.FindMetaCopy(data.Id.Guid).has_value();
+}
+
 // The entries of Meta's SubAssets.Renamed (IBuildContext::GetSubAssetRenames), in the order that the registry applies them in
 // (OrderSubAssetRenames): the one reading of the section, which the builder's answer and the currency check of the input it
 // recorded share. Meta may be null.
@@ -1932,22 +1945,28 @@ public:
 		}
 
 		// 2. Settings and the key, and the AnalyzeStamp the step is built for (M8 decision 25): for an importer with settings,
-		// the stamp of the settings resolved here; otherwise the record's as planned. A tool step (M9c) also takes the
+		// and for a file with a meta, whose nonce the key holds, the stamp of what is resolved here; otherwise the record's as
+		// planned, so an entry never pairs a stamp with settings or a nonce it was not keyed with. A tool step (M9c) also takes the
 		// AnalyzeHash its record's Analyze sees (the label index's key, decision 29), and keys its tool's identity (decision
 		// 23): the one CExternalTools knows, else - a cold identity cache - the one a process started for its hello says
 		// (EnsureIdentity, decision 16; the export reuses that process); a tool that cannot say it fails the step with IMP010.
 		SResolvedSettings settings;
 		Out.Entry.AnalyzeStamp = Plan.AnalyzeStamp;
 		LabelAnalyzeHash.reset();
+		std::optional<SGuid> rebuildNonce;
 		const bool bTool = IsToolStep();
-		if (Plan.bImporterHasSettings)
+		if (Plan.bImporterHasSettings || bTool
+			|| (Plan.View && HasMeta(*Plan.View, Plan.RecordId, Plan.FileMountPath.View())))
 		{
-			settings = ResolveSettings(Out.Entry.AnalyzeStamp, bTool ? &LabelAnalyzeHash : nullptr);
-		}
-		else if (bTool)
-		{
-			uint64 stamp = 0u;
-			(void)ResolveSettings(stamp, &LabelAnalyzeHash);
+			SResolvedSettings resolved = ResolveSettings(Out.Entry.AnalyzeStamp, bTool ? &LabelAnalyzeHash : nullptr);
+			if (Plan.bImporterHasSettings)
+			{
+				settings = std::move(resolved);
+			}
+			if (const SAssetMeta* const meta = Meta->Get(); meta != nullptr)
+			{
+				rebuildNonce = meta->RebuildNonce;
+			}
 		}
 		std::optional<SToolKey> toolKey;
 		if (bTool)
@@ -1997,7 +2016,7 @@ public:
 		FString keyError;
 		const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(
 			Plan.KeyParts, Plan.Builder, settings, sourceHash, source.size(), version, &keyError, std::nullopt,
-			declared, toolKey ? &*toolKey : nullptr);
+			declared, toolKey ? &*toolKey : nullptr, rebuildNonce);
 		if (!keyBlob)
 		{
 			return Fail(FString::Format("its key cannot be written: {}", keyError));
@@ -3021,6 +3040,31 @@ std::optional<std::span<const uint8>> CBuildService::SImpl::FindRecordedSettings
 	return settings;
 }
 
+bool CBuildService::SImpl::FindRecordedNonce (SStepPlan& Plan, std::optional<SGuid>& OutNonce) const
+{
+	OutNonce.reset();
+	if (Plan.Previous && Plan.Previous->AnalyzeStamp != 0u && Plan.Previous->AnalyzeStamp == Plan.AnalyzeStamp)
+	{
+		if (!Plan.Previous->KeyBlob.empty())
+		{
+			OutNonce = FindKeyBlobNonce(Plan.Previous->KeyBlob);
+			return true;
+		}
+		Plan.bRecordKeyBlob = true;
+	}
+	return !HasMeta(Desc.Registry->Live(), Plan.RecordId, Plan.FileMountPath.View());
+}
+
+void CBuildService::SImpl::NoteLostKeyBlob (SStepPlan& Plan) const
+{
+	std::optional<SGuid> nonce;
+	(void)FindRecordedNonce(Plan, nonce);
+	if (!Plan.bRecordKeyBlob)
+	{
+		(void)FindRecordedSettings(Plan);
+	}
+}
+
 bool CBuildService::SImpl::IsResolutionCurrentOnMainThread (const SStepPlan& Plan, const SDdcInput& Input) const
 {
 	const CRegistryView& view = Desc.Registry->Live();
@@ -3202,6 +3246,11 @@ bool CBuildService::SImpl::IsEntryCurrentOnMainThread (
 			return false;
 		}
 	}
+	std::optional<SGuid> rebuildNonce;
+	if (!FindRecordedNonce(Plan, rebuildNonce))
+	{
+		return false;
+	}
 	std::optional<hash::SContentHash> sourceHash;
 	if (Plan.bKeySource)
 	{
@@ -3241,7 +3290,7 @@ bool CBuildService::SImpl::IsEntryCurrentOnMainThread (
 	SBuilderKeyVersion version;
 	const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(
 		Plan.KeyParts, Plan.Builder, SResolvedSettings {}, sourceHash ? &*sourceHash : nullptr, Plan.FileSize, version,
-		nullptr, recordedSettings, declared, toolKey ? &*toolKey : nullptr);
+		nullptr, recordedSettings, declared, toolKey ? &*toolKey : nullptr, rebuildNonce);
 	return keyBlob && MakeStaticKey(*keyBlob) == Plan.Previous->StaticKey
 		&& AreInputsCurrentOnMainThread(Plan, *Plan.Previous, Depth, OutUpstreams);
 }
@@ -3377,8 +3426,8 @@ std::optional<SBuildStep> CBuildService::SImpl::Resolve (FStringView Key)
 			}
 		}
 		run = std::move(plan.Run);
-		run->Plan.bCommitAsUpstream = true;      // nothing requested it: its run commits its entry itself (M9a decision 12)
-		(void)FindRecordedSettings(run->Plan);   // an entry whose KeyBlob is lost is recorded again (bRecordKeyBlob)
+		run->Plan.bCommitAsUpstream = true;   // nothing requested it: its run commits its entry itself (M9a decision 12)
+		NoteLostKeyBlob(run->Plan);
 	}
 	else if (const std::optional<SAssetId64> record = ParseTranslateKey(Key); record && !bQuiesced)
 	{
@@ -3397,7 +3446,7 @@ std::optional<SBuildStep> CBuildService::SImpl::Resolve (FStringView Key)
 		}
 		run = std::move(plan.Run);
 		run->Plan.bCommitAsUpstream = true;
-		(void)FindRecordedSettings(run->Plan);
+		NoteLostKeyBlob(run->Plan);
 	}
 	else if (const std::optional<SAssetId64> checked = ParseTranslateCheckKey(Key); checked && !bQuiesced)
 	{

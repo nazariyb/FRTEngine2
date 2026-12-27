@@ -183,6 +183,9 @@ std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> 
 // record has no such field or does not parse (CBuildService::GetTranslateToolVersion's "Version", M9c decision 41).
 std::optional<FString> FindKeyRecordString (std::span<const uint8> Record, FStringView Name);
 
+// The rebuild nonce that a KeyBlob holds (MakeKeyBlob's RebuildNonce); nullopt when it holds none.
+std::optional<SGuid> FindKeyBlobNonce (std::span<const uint8> Blob);
+
 /**
  * The KeyBlob of a step (BuildService.h): the builder's header (Core: its BuilderVersions.inl row and the source guard; a
  * module's: its own version and its module's CodeStamp as a local-only discriminator; a Translate step: its TranslateBuilder
@@ -232,6 +235,10 @@ std::optional<FString> FindKeyRecordString (std::span<const uint8> Record, FStri
  * the export script's hash and the bridge's constant. So the key moves with the tool's version, its script or the bridge's
  * command line, environment and protocol, and never with the executable's path, the export directory or the process count.
  * Not in the row's GUID: the tool's version changes per machine at run time (§7.3).
+ *
+ * RebuildNonce: the `RebuildNonce` of the file's meta ("Rebuild every time"), a discriminator of the keys of all the file's
+ * steps, its Translate step's too. So a new one builds each of them once more, without a change in what is built, and undoing
+ * it finds the output of before. Without one the key has the bytes it always had.
  */
 std::optional<std::vector<uint8>> MakeKeyBlob (
 	const SKeyParts& Parts,
@@ -243,7 +250,8 @@ std::optional<std::vector<uint8>> MakeKeyBlob (
 	FString* OutError,
 	std::optional<std::span<const uint8>> RecordedSettings = std::nullopt,
 	std::span<const SDeclaredValue> Declared = {},
-	const SToolKey* Tool = nullptr);
+	const SToolKey* Tool = nullptr,
+	const std::optional<SGuid>& RebuildNonce = std::nullopt);
 
 /**
  * What a build reads of Type that the cook hashes of its schema record leave out, because no cooked stream holds it: the
@@ -906,6 +914,17 @@ struct CBuildService::SImpl
 	 * entry again with its blob instead of leaving the step on the worker path on every start.
 	 */
 	static std::optional<std::span<const uint8>> FindRecordedSettings (SStepPlan& Plan);
+
+	/**
+	 * The rebuild nonce that Plan's step keys with now, for the fast path, with no I/O: what the KeyBlob of its entry holds
+	 * while the entry was built for the record's AnalyzeStamp of now, which covers the meta's nonce; else none for a file
+	 * without a meta (HasMeta). False when only a worker can tell, which reads the meta. A lost blob sets Plan.bRecordKeyBlob,
+	 * as FindRecordedSettings does.
+	 */
+	bool FindRecordedNonce (SStepPlan& Plan, std::optional<SGuid>& OutNonce) const;
+
+	// Sets Plan.bRecordKeyBlob for an entry whose KeyBlob is lost, for a step that is planned without the fast path (Resolve).
+	void NoteLostKeyBlob (SStepPlan& Plan) const;
 
 	/**
 	 * Whether a recorded input that names no file and no upstream is current on the main thread, now: a Schema input by the
