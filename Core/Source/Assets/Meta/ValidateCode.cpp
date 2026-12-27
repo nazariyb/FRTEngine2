@@ -24,13 +24,9 @@ void ValidationRun_T::CheckCode ()
 		{
 			continue;
 		}
-		SAssetData target;
-		if (const std::optional<SRecordId> record = View.Find(use.Resolved); record.has_value())
-		{
-			(void)View.GetRecord(*record, target);
-		}
+		const std::optional<SAssetData> target = FindCodeTarget(View, use);
 		if (IsInPaths(use.File) || IsInPaths(problem->Subject) || (!use.Path.IsEmpty() && IsInPaths(use.Path))
-			|| (!target.MountPath.IsEmpty() && IsInPaths(target.MountPath)))
+			|| (target.has_value() && IsInPaths(target->MountPath)))
 		{
 			Own.push_back(std::move(*problem));
 		}

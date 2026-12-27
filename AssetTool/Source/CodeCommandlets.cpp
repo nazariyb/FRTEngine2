@@ -40,9 +40,8 @@ using unicode::ToDisplayText;
 // The mount path of what Use names; empty: nothing.
 [[nodiscard]] FString GetTargetPath (const assets::CRegistryView& View, const assets::CodeUse_D& Use)
 {
-	const std::optional<assets::SRecordId> record = Use.Resolved.IsValid() ? View.Find(Use.Resolved) : std::nullopt;
-	assets::SAssetData data;
-	return record.has_value() && View.GetRecord(*record, data) ? std::move(data.MountPath) : FString();
+	std::optional<assets::SAssetData> target = assets::FindCodeTarget(View, Use);
+	return target.has_value() ? std::move(target->MountPath) : FString();
 }
 
 /**

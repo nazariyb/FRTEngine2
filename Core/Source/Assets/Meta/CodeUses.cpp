@@ -16,6 +16,7 @@
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Registry/ReferenceCandidates.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
@@ -29,18 +30,27 @@ namespace
 {
 using unicode::ToDisplayText;
 
-// The record that Use leads to; nullopt: none. bOutRedirected: by a former GUID. OutError: why its path is no answer.
-[[nodiscard]] std::optional<SAssetData> FindTarget (
-	const CRegistryView& View,
-	const CodeUse_D& Use,
-	bool* bOutRedirected = nullptr,
-	SDiagnostic* OutError = nullptr)
+[[nodiscard]] std::optional<SAssetData> GetData (const CRegistryView& View, const std::optional<SRecordId>& Record)
 {
-	const std::optional<SRecordId> record = Use.Form == CodeUseForm_E::GuidAndPath
-		? View.Find(SAssetId { Use.Guid, 0u }, bOutRedirected)
-		: View.FindByPath(Use.Path, OutError);
 	SAssetData data;
-	return record.has_value() && View.GetRecord(*record, data) ? std::optional(std::move(data)) : std::nullopt;
+	return Record.has_value() && View.GetRecord(*Record, data) ? std::optional(std::move(data)) : std::nullopt;
+}
+
+// The files that have Guid, by path. More than one: META003, as after a copy of a file together with its .meta.
+[[nodiscard]] std::vector<FString> FindFilesWith (const CRegistryView& View, const SGuid& Guid)
+{
+	const SRegistryTables& tables = GetTables(View);
+	std::vector<FString> files;
+	tables.Indices.RecordsByGuid.ForEach(HashGuid(Guid), [&] (uint32 Row)
+	{
+		if (tables.Assets.File[Row] != InvalidRow && tables.Assets.Guid[Row] == Guid)
+		{
+			files.emplace_back(tables.Paths.Get(tables.Files.Path[tables.Assets.File[Row]]));
+		}
+		return true;
+	});
+	std::sort(files.begin(), files.end());
+	return files;
 }
 
 // The mount in whose repository File is: of several in one, the first (the project's own before its plugins').
@@ -65,11 +75,9 @@ using unicode::ToDisplayText;
 {
 	if (Use.Form == CodeUseForm_E::GuidAndPath)
 	{
-		if (const std::optional<SRecordId> record = View.FindByPath(Use.Path); record.has_value())
+		if (const std::optional<SAssetData> data = GetData(View, View.FindByPath(Use.Path)); data.has_value())
 		{
-			SAssetData data;
-			(void)View.GetRecord(*record, data);
-			return FString::Format("; '{}', which its path leads to, has another GUID", ToDisplayText(data.MountPath));
+			return FString::Format("; '{}', which its path leads to, has another GUID", ToDisplayText(data->MountPath));
 		}
 	}
 	const std::vector<ReferenceCandidate_D> candidates =
@@ -107,18 +115,24 @@ struct PlannedPin_D
 	{
 		return "FRT_ASSET names a whole asset by its GUID, never a sub-asset or a row";
 	}
-	const std::optional<SRecordId> record = Asset.IsValid() ? View.Find(Asset) : std::nullopt;
-	SAssetData data;
-	if (!record.has_value() || !View.GetRecord(*record, data))
+	std::optional<SAssetData> data = Asset.IsValid() ? GetData(View, View.Find(Asset)) : std::nullopt;
+	if (!data.has_value())
 	{
 		return "the asset that it shall name is not there";
 	}
-	if (data.Id.Guid == MakeProvisionalGuid(data.MountPath))
+	if (data->Id.Guid == MakeProvisionalGuid(data->MountPath))
 	{
-		return FString::Format("'{}' has no .meta yet, so it has no GUID to write", ToDisplayText(data.MountPath));
+		return FString::Format("'{}' has no .meta yet, so it has no GUID to write", ToDisplayText(data->MountPath));
 	}
-	Out.Guid = data.Id.Guid;
-	Out.Path = std::move(data.MountPath);
+	// A constant leads to one of them, and which one changes with their names.
+	if (const std::vector<FString> files = FindFilesWith(View, data->Id.Guid); files.size() > 1u)
+	{
+		return FString::Format(
+			"'{}' and '{}' have the same GUID (META003): one of them needs another first", ToDisplayText(files[0]),
+			ToDisplayText(files[1]));
+	}
+	Out.Guid = data->Id.Guid;
+	Out.Path = std::move(data->MountPath);
 	return {};
 }
 
@@ -221,6 +235,29 @@ struct CodePlace_D
 }
 
 
+std::optional<SAssetData> FindCodeTarget (
+	const CRegistryView& View,
+	const CodeUse_D& Use,
+	bool* bOutRedirected,
+	SDiagnostic* OutError)
+{
+	if (Use.Form == CodeUseForm_E::PathOnly)
+	{
+		return GetData(View, View.FindByPath(Use.Path, OutError));
+	}
+	std::optional<SAssetData> target = GetData(View, View.Find(SAssetId { Use.Guid, 0u }, bOutRedirected));
+	if (target.has_value() && !Use.Path.IsEmpty() && target->MountPath != Use.Path)
+	{
+		// Of several files with this GUID the lookup gives the first by path.
+		if (std::optional<SAssetData> named = GetData(View, View.FindByPath(Use.Path));
+			named.has_value() && named->Id == target->Id)
+		{
+			return named;
+		}
+	}
+	return target;
+}
+
 std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryView& View)
 {
 	std::vector<CodeUse_D> uses;
@@ -228,7 +265,7 @@ std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryV
 	{
 		for (const CodeUse_D& use : file.Uses)
 		{
-			const std::optional<SAssetData> target = FindTarget(View, use);
+			const std::optional<SAssetData> target = FindCodeTarget(View, use);
 			uses.push_back(use);
 			uses.back().Resolved = target.has_value() ? target->Id : SAssetId {};
 		}
@@ -241,7 +278,7 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 	SDiagnostic problem;
 	bool bRedirected = false;
 	SDiagnostic pathError;
-	const std::optional<SAssetData> target = FindTarget(View, Use, &bRedirected, &pathError);
+	const std::optional<SAssetData> target = FindCodeTarget(View, Use, &bRedirected, &pathError);
 	if (!target.has_value())
 	{
 		problem.Severity = ESeverity::Warning;

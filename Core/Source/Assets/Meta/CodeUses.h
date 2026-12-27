@@ -33,11 +33,22 @@ class CAssetRegistry;
 class CMountTable;
 class CRegistryView;
 struct AssetCommandItem_D;
+struct SAssetData;
 struct SFileChange;
 
 
-// The uses of Scan by file and place, each with what it names in View: with a GUID the asset that has it now (also one that
-// took it over), else what is at its path or once was.
+/**
+ * What Use leads to in View; nullopt: nothing. With a GUID it is the asset that has it now, also one that took it over
+ * (bOutRedirected), and of several files that have it (META003) the one at the use's path; else what is at its path or once
+ * was. OutError: why the path is no answer.
+ */
+[[nodiscard]] FRT_CORE_API std::optional<SAssetData> FindCodeTarget (
+	const CRegistryView& View,
+	const CodeUse_D& Use,
+	bool* bOutRedirected = nullptr,
+	SDiagnostic* OutError = nullptr);
+
+// The uses of Scan by file and place, each with the asset that it leads to (FindCodeTarget).
 [[nodiscard]] FRT_CORE_API std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryView& View);
 
 /**

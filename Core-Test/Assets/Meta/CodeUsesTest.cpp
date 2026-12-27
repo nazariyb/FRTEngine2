@@ -268,6 +268,36 @@ TEST_F(CodeUsesTest_T, AUseLeadsToItsAssetByEveryNameItHasOrHadAndIsToldWhatIsWr
 	}
 }
 
+// A file copied together with its .meta: until one of the two has a GUID of its own, a lookup by the GUID finds the first of
+// them by path, which is the copy here.
+TEST_F(CodeUsesTest_T, OfTwoFilesWithOneGuidAUseMeansTheOneAtItsPathAndNoneGetsThatGuid)
+{
+	constexpr FStringLiteral copy = "/Project/Арка/Камінь.bin";
+	WriteAsset("Арка/Камінь.bin", kRock);
+	const FString text =
+		GuidForm(kRock, kRockPath) + ";\n" + GuidForm(kRock, copy) + ";\n" + PathForm(kRockPath) + ";\n";
+	WriteSource("A.cpp", text);
+	StartRegistry();
+	const std::vector<CodeUse_D> uses = Find();
+	ASSERT_EQ(uses.size(), 3u);
+	EXPECT_FALSE(Check(uses[0]).has_value()) << Check(uses[0])->Message.CStr();
+	EXPECT_FALSE(Check(uses[1]).has_value()) << Check(uses[1])->Message.CStr();
+	const std::optional<SDiagnostic> byPath = Check(uses[2]);
+	ASSERT_TRUE(byPath.has_value());
+	EXPECT_EQ(byPath->Code, kRef010);
+	EXPECT_TRUE(byPath->Message.Contains(FString::Format("names '{}'", kRockPath))) << byPath->Message.CStr();
+
+	// With the GUID in it, the third would lead to the copy.
+	const CodePin_D pin[] = { PinOf(uses[2]) };
+	const CodePinResult_D result = PinCodeUses(Registry->Live(), pin);
+	EXPECT_TRUE(result.Pinned.empty());
+	EXPECT_EQ(ReadSource("A.cpp"), text);
+	ASSERT_EQ(result.Refused.size(), 1u);
+	EXPECT_TRUE(result.Refused[0].Message.Contains(copy)) << result.Refused[0].Message.CStr();
+	EXPECT_TRUE(result.Refused[0].Message.Contains(kRockPath)) << result.Refused[0].Message.CStr();
+	EXPECT_TRUE(result.Refused[0].Message.Contains("META003")) << result.Refused[0].Message.CStr();
+}
+
 TEST_F(CodeUsesTest_T, ThePinWritesTheNamesOfTodayAndNoOtherByteOfTheFile)
 {
 	const FString text = FString::Format(
