@@ -110,8 +110,9 @@ void AssetGrid_T::DrawCellItem (const AssetGridHost_H& Host, uint32 Row, uint32 
 		&& Column <= Cells->LastColumn;
 	const ImVec2 start = ImGui::GetCursorPos();
 	const bool bWasFocused = Current && Current->Row == Row && Current->Column == Column;
+	// Not "##cell": the content stands in the same id stack, and a reference cell calls its line so.
 	const bool bPressed = ImGui::Selectable(
-		"##cell", bSelected, ImGuiSelectableFlags_AllowOverlap, ImVec2(0.0f, ImGui::GetTextLineHeight()));
+		"##select", bSelected, ImGuiSelectableFlags_AllowOverlap, ImVec2(0.0f, ImGui::GetTextLineHeight()));
 	if (bPressed || (ImGui::IsItemFocused() && !bWasFocused))
 	{
 		Current = CellPlace_D { Row, Column, Host.GetEntry(Row) };

@@ -2,6 +2,7 @@
 // - it submits the rows on the screen and no others, however many there are;
 // - a click on a header asks for an order, once, and the caller's own order is never taken for a click;
 // - a row is selected as a tile is, stays so when the rows are sorted, and is opened by a double click;
+// - what stands in a cell is an item of its own, a reference cell too;
 // - cells are selected as a rectangle, of which the cell with the keyboard is left when the rows are sorted.
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -12,6 +13,7 @@
 #include "TestCommon.h"
 
 #include "UI/Assets/AssetGrid.h"
+#include "UI/Assets/ReferenceCell.h"
 #include "UI/ImGuiString.h"
 
 using namespace frt;
@@ -203,6 +205,51 @@ TEST(AssetGridTest, ASelectedRowStaysSelectedWhereverItGoes)
 	world.Run();
 	ASSERT_TRUE(world.Opened);
 	EXPECT_EQ(world.Order[*world.Opened], 5u);
+}
+
+TEST(AssetGridTest, AReferenceInACellOpensItsPicker)
+{
+	FRT_TEST_MEMORY_POOL();
+
+
+	struct Resolver_T : ui::IReferenceTextResolver
+	{
+		virtual bool Resolve (FStringView, reflect::TypeId, bool, SArchiveRef&, FString&) const override
+		{
+			return false;
+		}
+		virtual bool DrawCell (const ui::ReferenceCell_D&, SArchiveRef&) const override { return false; }
+	};
+
+
+	GridWorld_T world(5u);
+	world.Host.bCells = true;
+	ui::ReferenceCell_D cell;
+	cell.Target = world.GetCore().Texture;
+	ui::ReferenceCellHost_H host;
+	host.View = &world.View();
+	ImGuiID itsOwn = 0u;
+	ImGuiID ofTheGrid = 0u;
+	const auto drawText = world.Host.DrawCell;
+	world.Host.DrawCell = [&] (uint32 Row, uint32 Column)
+	{
+		if (Column != 1u)
+		{
+			drawText(Row, Column);
+			return;
+		}
+		ofTheGrid = Row == 2u ? GImGui->LastItemData.ID : ofTheGrid;
+		itsOwn = Row == 2u ? ImGui::GetID("##cell") : itsOwn;
+		ImGui::SetNextItemWidth(100.0f);
+		SArchiveRef out;
+		(void)ui::DrawReferenceCell(Resolver_T(), host, cell, out);
+		world.Note(FString::Format("reference {}", Row));
+	};
+	world.Run(2u);
+	EXPECT_NE(itsOwn, ofTheGrid) << "two items of one id";
+	world.Click("reference 2");
+	world.Run(2u);
+	EXPECT_TRUE(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
 }
 
 TEST(AssetGridTest, CellsAreSelectedAsARectangle)

@@ -37,11 +37,12 @@ struct AssetGridHost_H
 	std::span<const AssetGridColumn_D> Columns;   // at least one: the first is the name, which stays when the others scroll
 	uint32 RowCount = 0u;
 	std::function<assets::SelectionEntry_D(uint32 Row)> GetEntry;
-	std::function<void(uint32 Row, uint32 Column)> DrawCell;   // at the cell's start; it is clipped to the cell
-	std::function<void(uint32 End)> RequireRows;               // null: all are there. The rows up to End are on the screen
-	std::function<bool(uint32 Row)> IsReady;                   // null: always
-	std::function<void(uint32 Row)> AfterRow;                  // null: nothing. After the item of the row: its drag, its menu
-	std::function<void(uint32 Column)> DrawFilter;             // null: no line of filters below the headers
+	// At the cell's start, under an id of the row and the column; it is clipped to the cell.
+	std::function<void(uint32 Row, uint32 Column)> DrawCell;
+	std::function<void(uint32 End)> RequireRows;     // null: all are there. The rows up to End are on the screen
+	std::function<bool(uint32 Row)> IsReady;         // null: always
+	std::function<void(uint32 Row)> AfterRow;        // null: nothing. After the item of the row: its drag, its menu
+	std::function<void(uint32 Column)> DrawFilter;   // null: no line of filters below the headers
 	// ---- the order that the rows are in: the caller sorts ----
 	FStringView SortColumn;   // a Key; empty: none
 	bool bDescending = false;
