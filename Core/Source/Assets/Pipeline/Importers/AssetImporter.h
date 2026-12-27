@@ -274,8 +274,10 @@ FRT_CORE_API void RemoveSubEntries (
  * - Renamed (new label: old label): the sub-entry of the new label keeps the old label's id (MakeSubId of it), and
  *   the edges it declares move with it; an id that another sub-entry has, and keeps, is a warning and the rename is
  *   skipped. The entries are one map over the file's labels (OrderSubAssetRenames): their order means nothing, and
- *   names that moved on (A is B now, and B is C) or changed places leave each sub-entry its own id. A table row is
- *   named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a CSV has no `$id`);
+ *   names that moved on (A is B now, and B is C) or changed places leave each sub-entry its own id. The record's own use
+ *   of one (AddOwnSubAssetEdge) whose new label has the id of another then names it by the old label, as a path leads to
+ *   the sub-entry with the id of its label. A table row is named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a
+ *   CSV has no `$id`);
  * - Remap (label: external `$asset` reference): the sub-entry gains an edge to that asset, FieldPath
  *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is). For a
  *   material the record imports - one its importer declared the record's own edge to (AddOwnSubAssetEdge: a model's

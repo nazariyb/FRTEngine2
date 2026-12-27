@@ -163,7 +163,8 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * alone does not) is not served: Ensure answers Building while a transient build of it runs or waits (the dirty-documents hook's,
  * decision 25), else the stored output replaces it. A failed unsaved build says why: its own lines, the scheduler's (an
  * input that failed) and each failed input's own failure, every line logged as its warning; GetFailure answers them for an
- * id no Ensure has asked for, until a later build of the edit publishes.
+ * id no Ensure has asked for, until a later build of the edit publishes. It is built again once the registry, a builder, a
+ * tool or another asset's build changed, which may mend it; and when its file changes, the file's own build is asked for.
  * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, an unsaved
  * build dropped for the output of its changed file or schema, and (decision 55) every Ready or failed asset whose step's
  * module builder is registered again under another CodeStamp or version since - its module was rebuilt and reloaded - which
