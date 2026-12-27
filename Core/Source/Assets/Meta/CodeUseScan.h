@@ -57,8 +57,8 @@ struct CodeUse_D
  * - no preprocessor runs: a use in an `#if 0`, or in the body of another macro, is found like any other;
  * - an argument is one string literal, raw or not, or several side by side, which C++ joins, with its escapes read (\u041A).
  *   A list the compiler refuses (a GUID that is not 32 hex digits, a path without its '/', a text that ends inside it) is no
- *   use, one with a control character in it (\n), which no path has, is none either, and neither is one with
- *   anything else in it, such as the name of an array or the parameter of a macro: those are not found;
+ *   use, one with a control character in it (\n), which no path has, is none either, and neither is one with anything else in
+ *   it, such as the name of an array or the parameter of a macro: those are not found;
  * - the null reference, a GUID of zeros with an empty path, names nothing on purpose and is no use.
  */
 [[nodiscard]] FRT_CORE_API std::vector<CodeUse_D> ScanCodeUses (FStringView Text);
@@ -66,7 +66,8 @@ struct CodeUse_D
 /**
  * Arguments (the text between the parentheses of a use) changed so that the macro names Guid, with Path as its hint. Only
  * the literals that say something else are written anew: comments, blanks, line ends and a literal that is right stay
- * byte for byte. Several side by side become one, and of what is between them only a comment stays. nullopt when Arguments is no use's, or Path cannot stand in one (a line end, a NUL).
+ * byte for byte. Several side by side become one, and of what is between them only a comment stays. nullopt when Arguments
+ * is no use's, or Path cannot stand in one (a line end, a NUL).
  */
 [[nodiscard]] FRT_CORE_API std::optional<FString> PinCodeArguments (
 	FStringView Arguments,
@@ -100,9 +101,9 @@ struct CodeScan_D
 
 /**
  * Every C++ file at or below Folders. No link is followed, to a folder or to a file, as in a mount: what is behind one is
- * scanned where it is, if it is below a folder too. A file that Before has with the same size
- * and time is not read again, and one that changes while it is read is read again, a few times. A folder that is not there
- * holds nothing, and a file that goes while its folder is read is none. On a pool's worker a cancelled task ends early, with a scan that is good for nothing.
+ * scanned where it is, if it is below a folder too. A file that Before has with the same size and time is not read again, and
+ * one that changes while it is read is read again, a few times. A folder that is not there holds nothing, and a file that
+ * goes while its folder is read is none. On a pool's worker a cancelled task ends early, with a scan that is good for nothing.
  */
 [[nodiscard]] FRT_CORE_API CodeScan_D ScanCodeFiles (
 	std::span<const std::filesystem::path> Folders,
