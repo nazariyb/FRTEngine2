@@ -1836,6 +1836,110 @@ TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNot
 	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << "it went after all";
 }
 
+// The status of thousands of files takes version control its time, so in the editor one asks for everybody: neither a list,
+// nor what its lines offer, nor a fix that was made asks again. (A save that is refused does, for its one file: who has it.)
+TEST(ProblemList, BesideTheStatusTableNobodyAsksForTheStatusOfTheFiles)
+{
+	BrokenProject_T project;
+	const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid);
+	project.WriteAsset("Materials/Іржавий.frt", MaterialText(lost));
+	const FString half = P("Textures/Камінь.png");
+	project.Vcs.Inner.SetStatus(project.Tree.Vcs("Textures/Камінь.png"), SVcsStatus { EVcsState::Clean, {} });
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.Status = std::make_unique<VcsStatusTable_T>(*world.Rig.Registry, world.Rig.Pool, 0u);
+	const auto countQuestions = [&]
+	{
+		const std::vector<CRecordingVcsProvider::SCall> calls = project.Vcs.Inner.GetCalls();
+		return std::count_if(
+			calls.begin(), calls.end(),
+			[] (const CRecordingVcsProvider::SCall& Call) { return Call.Name == "StatusOf"; });
+	};
+	world.List();
+	EXPECT_EQ(Find(world.Entries, Vcs003, half), nullptr) << "nothing is known yet";
+	EXPECT_EQ(countQuestions(), 0);
+	ASSERT_TRUE(world.AskForStatus());
+	EXPECT_EQ(countQuestions(), 1);
+
+	world.List();
+	const SProblemEntry* const untracked = Find(world.Entries, Vcs003, half);
+	ASSERT_NE(untracked, nullptr) << Describe(world.Entries).CStr();
+	EXPECT_EQ(GetProblemFixIts(*untracked, world.Context()).front().Command.Kind, AssetCommandKind_E::CheckOut);
+	for (const SProblemEntry& entry : world.Entries)
+	{
+		(void)GetProblemFixIts(entry, world.Context());
+	}
+	const SProblemEntry* const broken = Find(world.Entries, kRef001, P("Materials/Іржавий.frt"));
+	ASSERT_NE(broken, nullptr) << Describe(world.Entries).CStr();
+	world.Press(SProblemEntry(*broken), world.FindFix(*broken, "Clear"));
+	world.List();
+	EXPECT_EQ(Find(world.Entries, kRef001, P("Materials/Іржавий.frt")), nullptr) << Describe(world.Entries).CStr();
+	EXPECT_NE(Find(world.Entries, Vcs003, half), nullptr);
+	EXPECT_EQ(countQuestions(), 1);
+}
+
+// A commit made in a terminal changes no file: the status table alone says that the list is old. Without it a half that was
+// added by hand would stay in the list until something else changed.
+TEST(ProblemList, AnAnswerOfTheStatusTableAloneMakesTheListOld)
+{
+	BrokenProject_T project;
+	const FString half = P("Textures/Камінь.png");
+	project.Vcs.Inner.SetStatus(project.Tree.Vcs("Textures/Камінь.png"), SVcsStatus { EVcsState::Clean, {} });
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.Status = std::make_unique<VcsStatusTable_T>(*world.Rig.Registry, world.Rig.Pool, 0u);
+	world.List();
+	const ProblemListInputs_D before = world.GetInputs();
+	EXPECT_EQ(world.GetInputs(), before);
+	ASSERT_TRUE(world.AskForStatus());
+	ProblemListInputs_D shown = world.GetInputs();
+	EXPECT_NE(shown, before) << "the first answer";
+	world.List();
+	EXPECT_NE(Find(world.Entries, Vcs003, half), nullptr) << Describe(world.Entries).CStr();
+
+	project.Vcs.Inner.SetStatus(project.Tree.Vcs("Textures/Камінь.png.meta"), SVcsStatus { EVcsState::Clean, {} });
+	ASSERT_TRUE(world.AskForStatus());
+	const ProblemListInputs_D now = world.GetInputs();
+	EXPECT_NE(now, shown);
+	shown.VersionControl = now.VersionControl;
+	EXPECT_EQ(now, shown) << "nothing else moved";
+	world.List();
+	EXPECT_EQ(Find(world.Entries, Vcs003, half), nullptr) << Describe(world.Entries).CStr();
+}
+
+// The lifecycle says of a meta that it made that nobody added it, and keeps saying so for a while. The table knows better.
+TEST(ProblemList, OfAMetaThatWasJustMadeTheStatusTableAloneSaysWhetherItIsAdded)
+{
+	CProblemTree tree("Щойно створений");
+	tree.WritePng("Новий.png");
+	const FString path = P("Новий.png");
+	StagingProvider_T vcs;
+	vcs.Inner.SetStatus(tree.Vcs("Новий.png"), SVcsStatus { EVcsState::Clean, {} });
+	FixWorld_T world(tree, vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	const auto hasLifecycles = [&]
+	{
+		bool bFound = false;
+		world.Rig.Registry->Live().ForEachProblem([&] (FStringView, EProblemSource Source, const SDiagnostic& Problem)
+		{
+			bFound |= Source == EProblemSource::Lifecycle && Problem.Code == Vcs003;
+		});
+		return bFound;
+	};
+	ASSERT_TRUE(world.Run(hasLifecycles));
+	EXPECT_TRUE(tree.Exists("Новий.png.meta"));
+
+	world.Status = std::make_unique<VcsStatusTable_T>(*world.Rig.Registry, world.Rig.Pool, 0u);
+	ASSERT_TRUE(world.AskForStatus());
+	world.List();
+	EXPECT_NE(Find(world.Entries, Vcs003, path), nullptr) << Describe(world.Entries).CStr();
+	vcs.Inner.SetStatus(tree.Vcs("Новий.png.meta"), SVcsStatus { EVcsState::Added, {} });
+	ASSERT_TRUE(world.AskForStatus());
+	world.List();
+	EXPECT_EQ(Find(world.Entries, Vcs003, path), nullptr) << Describe(world.Entries).CStr();
+	EXPECT_TRUE(hasLifecycles()) << "the lifecycle has not asked again yet, and that shows nowhere";
+}
+
 TEST(ProblemList, OneCommandForManyProblemsIsFollowedForEachOfThem)
 {
 	BrokenProject_T project;
