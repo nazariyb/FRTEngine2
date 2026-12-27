@@ -12,8 +12,9 @@
 //   names a row of the original (a `.frt` data asset, its original) refers to the original, which refers to itself;
 // - the meta's `SubAssets.Renamed` is the table's one meta input: an edited comment builds nothing and reads nothing, an edit
 //   of another SubAssets section goes to a worker and builds nothing, a renamed row builds the table alone and keeps the
-//   older key's id, a meta that no longer parses leaves the renames of its last good text, and one another program holds
-//   leaves its settings and its renames as the registry read them;
+//   older key's id, rows whose keys moved on or changed places have the registry's ids, a meta that no longer parses leaves
+//   the renames of its last good text, and one another program holds leaves its settings and its renames as the registry
+//   read them;
 // - a CSV with CRLF line endings (VCS001) is translated and built in memory, with the bytes its LF twin is stored with, and
 //   nothing of it reaches the DDC or BuildState;
 // - a `.frt` table with no meta is a main-thread state hit at the next start.
@@ -27,6 +28,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -44,6 +46,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Types/CookedContainer.h"
 #include "BuildConfig.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
@@ -590,6 +593,45 @@ TEST_F(CsvTranslateStepTest, OnlyTheRenamedSectionOfTheMetaIsAnInputOfTheTable)
 	ExpectRuns(1u, 1u, "a broken meta beside an edited file");
 	EXPECT_NE(edited, renamed);
 	EXPECT_TRUE(HoldsRowId(edited, "Crate")) << "the last good meta's rename";
+}
+
+// Rows whose keys moved on (Tin is now what Box was) or changed places have, in the table, the ids the registry gives them:
+// both apply the renames of the meta as one map (OrderSubAssetRenames), whatever their order there. (Fails when they apply one
+// after the other: the row whose older id another still has keeps its key's own.)
+TEST_F(CsvTranslateStepTest, RowsThatMovedOnOrChangedPlacesHaveTheIdsTheRegistryGivesThem)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRow>() };
+	WriteContent(AmmoFile, "Key,Rounds,Caliber\nBox,40,9mm\nCase,7,45\nLeft,1,45\nRight,2,45\nTin,,45\n");
+	WriteMeta(
+		AmmoFile, AmmoGuid,
+		"SubAssets:\n  Renamed:\n    \"row:Tin\": \"row:Box\"\n    \"row:Left\": \"row:Right\"\n"
+		"    \"row:Box\": \"row:Crate\"\n    \"row:Right\": \"row:Left\"\n");
+	StartSession();
+	const std::vector<uint8> header = Build();
+	SCookedDataView view;
+	STablePayloadHeader payload;
+	ASSERT_TRUE(ReadCookedDataChunk(header, view));
+	ASSERT_TRUE(ReadTablePayloadHeader(view.Payload, payload));
+	ASSERT_EQ(payload.RowCount, 5u);
+	std::vector<uint64> ids(payload.RowCount);   // by row, that is in key order
+	for (uint32 i = 0u; i < payload.RowCount; ++i)
+	{
+		const uint64 at = payload.IdsOffset + static_cast<uint64>(i) * TableIdEntryBytes;
+		ids[static_cast<size_t>(ReadCookedLe(view.Payload, at + 8u, 4u))] = ReadCookedLe(view.Payload, at, 8u);
+	}
+	const std::pair<const char*, const char*> rows[] = {
+		{ "Box", "Crate" }, { "Case", "Case" }, { "Left", "Right" }, { "Right", "Left" }, { "Tin", "Box" }
+	};
+	for (size_t i = 0u; i < std::size(rows); ++i)
+	{
+		const uint64 expected = MakeSubId(FString::Format("row:{}", rows[i].second).View());
+		EXPECT_EQ(ids[i], expected) << rows[i].first << " in the table";
+		SAssetData row;
+		const std::optional<SRecordId> record =
+			Registry->Live().FindByPath(FString::Format("{}#{}", AmmoPath, rows[i].first).View());
+		ASSERT_TRUE(record && Registry->Live().GetRecord(*record, row));
+		EXPECT_EQ(row.Id.SubId, expected) << rows[i].first << " in the registry";
+	}
 }
 
 TEST_F(CsvTranslateStepTest, ACrlfCsvIsTranslatedAndBuiltInMemoryWithItsLfTwinsBytes)

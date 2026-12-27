@@ -909,12 +909,12 @@ struct CBuildService::SImpl
 
 	/**
 	 * Whether a recorded input that names no file and no upstream is current on the main thread, now: a Schema input by the
-	 * types; a Path, Remap or absent-asset input by the registry's resolution, as the build recorded it (the one resolution
-	 * ResolvePathText, FindRemapTarget and GetUpstream make); a MetaSection input by the record's AnalyzeStamp, which covers the
-	 * meta's whole SubAssets (Rules.cpp) for an importer whose settings the step resolved from that meta: the stamp the entry was
-	 * built for is the record's, so are its renames. An importer without settings has only the plain case: no meta in the
-	 * registry, no renames recorded. (Another stamp, or a meta beside such a file: the worker reads it.) False for any other
-	 * kind.
+	 * types; a Path, Remap, SubAsset or absent-asset input by the registry's resolution, as the build recorded it (the one
+	 * resolution ResolvePathText, FindRemapTarget, GetSubAssetId and GetUpstream make); a MetaSection input by the record's
+	 * AnalyzeStamp, which covers the meta's whole SubAssets (Rules.cpp) for an importer whose settings the step resolved from
+	 * that meta: the stamp the entry was built for is the record's, so are its renames. An importer without settings has only
+	 * the plain case: no meta in the registry, no renames recorded. (Another stamp, or a meta beside such a file: the worker
+	 * reads it.) False for any other kind.
 	 */
 	[[nodiscard]] bool IsResolutionCurrentOnMainThread (const SStepPlan& Plan, const SDdcInput& Input) const;
 

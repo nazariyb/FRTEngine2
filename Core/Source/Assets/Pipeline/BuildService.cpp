@@ -37,6 +37,7 @@
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Tools/ToolLabelIndex.h"
 #include "Containers/StringMap.h"
+#include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
@@ -324,9 +325,12 @@ std::optional<FString> MapToolReportedPath (
 // together (HashRemapResolution).
 constexpr FStringLiteral RemapInputKind = "Remap";
 // A discovered input "MetaSection" "SubAssets.Renamed": what GetSubAssetRenames answered - the entries of that section of the
-// record's meta, in the file's order (HashSubAssetRenames; none for a record without one) - and nothing else of the meta.
+// record's meta, in its order (HashSubAssetRenames; none for a record without one) - and nothing else of the meta.
 constexpr FStringLiteral MetaSectionInputKind = "MetaSection";
 constexpr FStringLiteral RenamedMetaSection = "SubAssets.Renamed";
+// A discovered input "SubAsset" <label>: what GetSubAssetId answered for the label (HashSubAssetId; zero for a label the
+// record does not have).
+constexpr FStringLiteral kSubAssetInputKind = "SubAsset";
 
 FString DescribeDiagnostic (const SDiagnostic& Diagnostic)
 {
@@ -394,8 +398,10 @@ hash::SContentHash HashSchemaInput (FStringView TypeName)
 }
 
 
-// A discovered input "Asset" <id64>, hash zero: GetUpstream found no record for that asset. Current while no record has it
-// (judged once the registry's initial scan is complete), so what it made fail builds again when the asset appears.
+// A discovered input "Asset" "<guid>/<sub, 16 hex digits>": GetUpstream found no record for that id. Its hash is that of the
+// 64-bit id of the asset that answers to it all the same, through the registry's alias index (a renamed sub-asset's label of
+// now, a GUID another asset absorbed), or zero when none does (judged once the registry's initial scan is complete). Current
+// while that is the answer, so what it made fail builds again when the asset appears.
 constexpr FStringLiteral AbsentAssetInputKind = "Asset";
 
 
@@ -417,6 +423,62 @@ struct SUpstreamSummary
 	FString InMemory;             // empty: stored in the DDC under Bucket and Key
 	std::vector<SValue> Values;   // in the order the step wrote them; none but for the case above
 };
+
+
+enum class StoredRead_E : uint8
+{
+	Ok,
+	NoRecord,   // no record, or the value it names is gone or damaged: a rebuild mends it
+	NoValue,    // the record holds no value of that name
+};
+
+
+/**
+ * The value Name of the stored output Upstream names, with its bytes: the record's metadata, then that value alone, so a step
+ * that reads a texture's header does not read its mips. The bytes are checked against their hash.
+ */
+StoredRead_E ReadUpstreamValue (
+	CDerivedDataCache& Ddc,
+	const SUpstreamSummary& Upstream,
+	FStringView Name,
+	SDdcValue& Out)
+{
+	// Twice: a record that another process replaces between the two reads keeps its inline values elsewhere.
+	for (uint32 attempt = 0u; attempt < 2u; ++attempt)
+	{
+		const std::optional<SDdcRecord> record = Ddc.GetRecord(Upstream.Bucket, Upstream.Key, EDdcRead::MetadataOnly);
+		if (!record)
+		{
+			return StoredRead_E::NoRecord;
+		}
+		const SDdcValue* const value = record->FindValue(Name);
+		if (value == nullptr)
+		{
+			return StoredRead_E::NoValue;
+		}
+		std::optional<std::vector<uint8>> bytes;
+		if (!value->bInline)
+		{
+			bytes = Ddc.ReadValue(value->RawHash, value->RawSize);
+		}
+		else if (const std::optional<SDdcValueLocation> location =
+			Ddc.LocateValue(SDdcRecordView { Upstream.Bucket, Upstream.Key, &*record }, Name))
+		{
+			bytes = ReadStoredValue(Ddc, *location);
+		}
+		if (bytes)
+		{
+			Out = *value;
+			Out.Bytes = std::move(*bytes);
+			return StoredRead_E::Ok;
+		}
+		if (!value->bInline)
+		{
+			break;   // content-addressed: read again, it would be the same file
+		}
+	}
+	return StoredRead_E::NoRecord;
+}
 
 
 std::vector<uint8> EncodeUpstreamSummary (
@@ -618,6 +680,83 @@ hash::SContentHash HashRemapResolution (const SRemapTarget& Remap)
 	return hash::HashContent(bytes);
 }
 
+/**
+ * The SubId of the sub-asset of the record RecordId whose label now is Label, byte for byte, through View: its label's own id,
+ * or the one it kept when it was renamed (`SubAssets.Renamed`). 0 when the record has no such label. Not a lookup by the
+ * label's path, which goes by the id the label hashes to and so finds the sub-asset that had the label once, when renames
+ * form a chain or a swap. The one answer that GetSubAssetId records and both currency checks repeat.
+ */
+uint64 FindSubAssetId (const CRegistryView& View, SAssetId64 RecordId, FStringView Label)
+{
+	const std::optional<SRecordId> record = View.Find(RecordId);
+	if (!record || record->IsSubEntry())
+	{
+		return 0u;
+	}
+	const SRegistryTables& tables = GetTables(View);
+	const uint32 first = tables.Assets.FirstSub[record->Value];
+	const uint32 count = tables.Assets.NumSubs[record->Value];
+	for (uint32 sub = first; sub < first + count; ++sub)
+	{
+		if (tables.Names.Get(tables.SubEntries.Key[sub]) == Label)
+		{
+			return tables.SubEntries.SubId[sub];
+		}
+	}
+	return 0u;
+}
+
+// A SubAsset input's hash (kSubAssetInputKind): the id, little endian.
+hash::SContentHash HashSubAssetId (uint64 SubId)
+{
+	uint8 bytes[8] = {};
+	for (uint32 i = 0u; i < 8u; ++i)
+	{
+		bytes[i] = static_cast<uint8>(SubId >> (8u * i));
+	}
+	return hash::HashContent(bytes);
+}
+
+// The name of the input that GetUpstream records of an Id no record has (AbsentAssetInputKind).
+FString MakeAbsentAssetInputName (const SAssetId& Id)
+{
+	return FString::Format("{}/{}", Id.Guid.ToString(), ToHex64(Id.SubId));
+}
+
+/**
+ * The asset or sub-asset that a reference to Id leads to: Id's own record, else the one the alias index names for it, as a
+ * load, the cook and an edge's target resolve it. The zero id when nothing answers. The one answer that GetUpstream records
+ * (AbsentAssetInputKind) and both currency checks repeat.
+ */
+SAssetId64 FindReferencedAsset (const CRegistryView& View, const SAssetId& Id)
+{
+	SAssetData data;
+	const std::optional<SRecordId> record = View.Find(Id);
+	return record && View.GetRecord(*record, data) ? data.Id64 : SAssetId64 {};
+}
+
+// An absent asset's input's hash (AbsentAssetInputKind): of the 64-bit id of the asset that answers to it, zero for none.
+hash::SContentHash HashReferencedAsset (SAssetId64 Id)
+{
+	return Id.IsValid() ? HashSubAssetId(Id.Value) : hash::SContentHash {};
+}
+
+// Whether what the absent asset's input Input recorded still holds in View.
+bool IsAbsentAssetCurrent (const CRegistryView& View, bool bScanComplete, const SDdcInput& Input)
+{
+	const FStringView name = Input.Name.View();
+	const uint32 slash = name.Find('/');
+	const std::optional<SGuid> guid =
+		slash != FStringView::NotFound ? SGuid::Parse(name.Left(slash)) : std::optional<SGuid>();
+	const std::optional<SAssetId64> sub = guid ? ParseId64(name.RightChop(slash + 1u)) : std::nullopt;
+	if (!sub)
+	{
+		return false;
+	}
+	const SAssetId64 found = FindReferencedAsset(View, SAssetId { *guid, sub->Value });
+	return (found.IsValid() || bScanComplete) && HashReferencedAsset(found) == Input.Hash;
+}
+
 // The stamp of a file read whole between the stats Before and After (SBuildFileStamp): nullopt unless both are the same, with
 // an identity, and the read's Size.
 std::optional<SBuildFileStamp> MakeFileStamp (
@@ -773,8 +912,9 @@ private:
 };
 
 
-// The entries of Meta's SubAssets.Renamed (IBuildContext::GetSubAssetRenames), in the file's order: the one reading of the
-// section, which the builder's answer and the currency check of the input it recorded share. Meta may be null.
+// The entries of Meta's SubAssets.Renamed (IBuildContext::GetSubAssetRenames), in the order that the registry applies them in
+// (OrderSubAssetRenames): the one reading of the section, which the builder's answer and the currency check of the input it
+// recorded share. Meta may be null.
 std::vector<std::pair<FString, FString>> FindSubAssetRenames (const SAssetMeta* Meta)
 {
 	std::vector<std::pair<FString, FString>> renames;
@@ -794,7 +934,7 @@ std::vector<std::pair<FString, FString>> FindSubAssetRenames (const SAssetMeta* 
 			renames.emplace_back(FString(entry.Key), FString(*older));
 		}
 	}
-	return renames;
+	return OrderSubAssetRenames(std::move(renames));
 }
 
 // A MetaSection input's hash: the entries' labels, each with its length, in order.
@@ -893,7 +1033,7 @@ public:
 	 */
 	virtual EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) override
 	{
-		const SAssetId64 id64 = MakeAssetId64(Id);
+		SAssetId64 id64 = MakeAssetId64(Id);
 		if (Plan.Translator != nullptr)
 		{
 			Out = SBlobView {};
@@ -906,18 +1046,31 @@ public:
 			Report(diagnostic);
 			return EInputResult::Missing;
 		}
+		if (Plan.View && !Plan.View->Find(id64))
+		{
+			// No record has it: another asset may answer to it, as it does for a load and the cook. Recorded either way - which
+			// one does changes with a rename or a consolidation, not with any output - so a failure that this causes ends when
+			// the asset appears.
+			const SAssetId64 found = FindReferencedAsset(*Plan.View, Id);
+			if (found.IsValid() || Plan.bScanComplete)
+			{
+				Inputs.push_back(
+					SDdcInput { AbsentAssetInputKind, MakeAbsentAssetInputName(Id), HashReferencedAsset(found), 0u });
+			}
+			if (found.IsValid())
+			{
+				id64 = found;
+			}
+			else if (Plan.bScanComplete)
+			{
+				return EInputResult::Missing;
+			}
+		}
 		const FString key = MakeStoreKey(id64);
 		const FString inputName = MakeUpstreamInputName(id64, false, Value);
 		const std::vector<uint8>* summary = StepContext.FindInput(key);
 		if (summary == nullptr)
 		{
-			if (Plan.bScanComplete && Plan.View && !Plan.View->Find(id64))
-			{
-				// No record has it: Missing now, recorded as an input that stays current only while that holds, so a
-				// failure it causes ends when the asset appears.
-				Inputs.push_back(SDdcInput { AbsentAssetInputKind, ToHex64(id64.Value), hash::SContentHash {}, 0u });
-				return EInputResult::Missing;
-			}
 			if (std::find(Needed.begin(), Needed.end(), key) == Needed.end())
 			{
 				Needed.push_back(key);
@@ -945,11 +1098,10 @@ public:
 			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
 			return EInputResult::Failed;
 		}
-		std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(upstream.Bucket, upstream.Key, EDdcRead::Values);
-		const SDdcValue* const value = record ? record->FindValue(Value) : nullptr;
-		if (value == nullptr)
+		SDdcValue value;
+		if (const StoredRead_E read = ReadUpstreamValue(*Plan.Ddc, upstream, Value, value); read != StoredRead_E::Ok)
 		{
-			if (!record)
+			if (read == StoredRead_E::NoRecord)
 			{
 				// The record went (a GC), or a power loss left it or a value unreadable behind the upstream's current
 				// BuildState entry (M8 decision 2): no fact about the inputs, so not worth recording. The commit gives the
@@ -966,10 +1118,10 @@ public:
 			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
 			return EInputResult::Missing;
 		}
-		UpstreamBytes.push_back(std::make_unique<std::vector<uint8>>(value->Bytes));
+		UpstreamBytes.push_back(std::make_unique<std::vector<uint8>>(std::move(value.Bytes)));
 		Out.Bytes = *UpstreamBytes.back();
-		Out.Hash = value->RawHash;
-		Inputs.push_back(SDdcInput { "Upstream", inputName, value->RawHash, value->RawSize });
+		Out.Hash = value.RawHash;
+		Inputs.push_back(SDdcInput { "Upstream", inputName, value.RawHash, value.RawSize });
 		return EInputResult::Ok;
 	}
 
@@ -1118,11 +1270,10 @@ public:
 			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
 			return EInputResult::Failed;
 		}
-		std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(upstream.Bucket, upstream.Key, EDdcRead::Values);
-		const SDdcValue* const value = record ? record->FindValue(Value) : nullptr;
-		if (value == nullptr)
+		SDdcValue value;
+		if (const StoredRead_E read = ReadUpstreamValue(*Plan.Ddc, upstream, Value, value); read != StoredRead_E::Ok)
 		{
-			if (!record)
+			if (read == StoredRead_E::NoRecord)
 			{
 				// Gone or damaged behind a current BuildState entry (M8 decision 2): repaired as an asset upstream is.
 				bUnreliable = true;
@@ -1137,10 +1288,10 @@ public:
 			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
 			return EInputResult::Missing;
 		}
-		UpstreamBytes.push_back(std::make_unique<std::vector<uint8>>(value->Bytes));
+		UpstreamBytes.push_back(std::make_unique<std::vector<uint8>>(std::move(value.Bytes)));
 		Out.Bytes = *UpstreamBytes.back();
-		Out.Hash = value->RawHash;
-		Inputs.push_back(SDdcInput { "Upstream", inputName, value->RawHash, value->RawSize });
+		Out.Hash = value.RawHash;
+		Inputs.push_back(SDdcInput { "Upstream", inputName, value.RawHash, value.RawSize });
 		return EInputResult::Ok;
 	}
 
@@ -1431,6 +1582,15 @@ public:
 		Inputs.push_back(SDdcInput { MetaSectionInputKind, RenamedMetaSection, HashSubAssetRenames(Out), 0u });
 	}
 
+	// The id that the record's current label Label has, renames included (FindSubAssetId, through the plan's registry view),
+	// recorded as the "SubAsset" input Label: a rename rebuilds the steps that asked for a label it moved, and no others.
+	virtual uint64 GetSubAssetId (FStringView Label) override
+	{
+		const uint64 subId = Plan.View ? FindSubAssetId(*Plan.View, Plan.RecordId, Label) : 0u;
+		Inputs.push_back(SDdcInput { kSubAssetInputKind, FString(Label), HashSubAssetId(subId), 0u });
+		return subId;
+	}
+
 	// M9c decision 11: the record has a Translate step - this step is one, or is fed by one (its plan's TranslateKey).
 	virtual bool HasTranslate () const override { return Plan.Translator != nullptr || !Plan.TranslateKey.IsEmpty(); }
 
@@ -1525,6 +1685,10 @@ bool IsInputCurrentOnWorker (
 	{
 		return Input.Name == RenamedMetaSection && HashSubAssetRenames(FindSubAssetRenames(Meta.Get())) == Input.Hash;
 	}
+	if (Input.Kind == kSubAssetInputKind)
+	{
+		return Plan.View && HashSubAssetId(FindSubAssetId(*Plan.View, Plan.RecordId, Input.Name.View())) == Input.Hash;
+	}
 	if (Input.Kind == "Schema")
 	{
 		return HashSchemaInput(Input.Name) == Input.Hash;
@@ -1552,8 +1716,7 @@ bool IsInputCurrentOnWorker (
 	}
 	if (Input.Kind == AbsentAssetInputKind)
 	{
-		const std::optional<SAssetId64> id = ParseId64(Input.Name);
-		return id && !Input.Hash.IsValid() && Plan.bScanComplete && Plan.View && !Plan.View->Find(*id);
+		return Plan.View && IsAbsentAssetCurrent(*Plan.View, Plan.bScanComplete, Input);
 	}
 	return false;
 }
@@ -2882,11 +3045,14 @@ bool CBuildService::SImpl::IsResolutionCurrentOnMainThread (const SStepPlan& Pla
 		}
 		return !view.FindMetaOfSource(Plan.FileMountPath) && Input.Hash == HashSubAssetRenames({});
 	}
+	if (Input.Kind == kSubAssetInputKind)
+	{
+		return HashSubAssetId(FindSubAssetId(view, Plan.RecordId, Input.Name.View())) == Input.Hash;
+	}
 	if (Input.Kind == AbsentAssetInputKind)
 	{
-		// It appeared (or the scan cannot tell yet): not current.
-		const std::optional<SAssetId64> id = ParseId64(Input.Name);
-		return id && !Input.Hash.IsValid() && Desc.Registry->IsInitialScanComplete() && !view.Find(*id);
+		// It appeared (or the scan cannot tell yet), or another asset answers to it now: not current.
+		return IsAbsentAssetCurrent(view, Desc.Registry->IsInitialScanComplete(), Input);
 	}
 	return false;
 }
@@ -2901,7 +3067,8 @@ bool CBuildService::SImpl::AreInputsCurrentOnMainThread (
 	for (const SDdcInput& input : Entry.Inputs)
 	{
 		if (input.Kind == "Schema" || input.Kind == "Path" || input.Kind == RemapInputKind
-			|| input.Kind == MetaSectionInputKind || input.Kind == AbsentAssetInputKind)
+			|| input.Kind == MetaSectionInputKind || input.Kind == kSubAssetInputKind
+			|| input.Kind == AbsentAssetInputKind)
 		{
 			if (!IsResolutionCurrentOnMainThread(Plan, input))
 			{
@@ -4608,6 +4775,35 @@ EEnsureResult CBuildService::SImpl::EnsureCheck (SAssetId64 Id, EBuildPriority P
 		}
 	});
 	return EEnsureResult::Building;
+}
+
+std::optional<std::vector<uint8>> ReadStoredValue (const CDerivedDataCache& Ddc, const SDdcValueLocation& Location)
+{
+	std::optional<std::vector<uint8>> file;
+	if (Ddc.IsOpen())
+	{
+		file = platform::ReadFileBytes(Ddc.GetRoot() / Location.File.ToPath());
+	}
+	if (!file || Location.Offset > file->size() || Location.StoredSize > file->size() - Location.Offset)
+	{
+		return std::nullopt;
+	}
+	const std::span<const uint8> stored =
+		std::span<const uint8>(*file).subspan(static_cast<size_t>(Location.Offset), Location.StoredSize);
+	std::optional<std::vector<uint8>> raw;
+	if (Location.Codec == EChunkCodec::Zstd)
+	{
+		raw = compression::DecompressZstd(stored, Location.RawSize);
+	}
+	else
+	{
+		raw.emplace(stored.begin(), stored.end());
+	}
+	if (raw && (raw->size() != Location.RawSize || hash::HashContent(*raw) != Location.RawHash))
+	{
+		raw.reset();
+	}
+	return raw;
 }
 
 CBuildService::CBuildService (std::unique_ptr<SImpl> InImpl)

@@ -14,14 +14,14 @@
  *
  * Inputs (decision 13): a `.frt` material document's tree (the type has no upgraders), or a model's `material:` sub-asset
  * (M9a decision 17): its record's intermediate (IBuildContext::GetIntermediate, Builders/ModelIntermediate.h), whose
- * description of the sub-asset's label becomes the frt.Material tree - its factors, and each texture slot's mount path
+ * description of the sub-asset's current label becomes the frt.Material tree - its factors, and each texture slot's mount path
  * resolved to the texture's id by the variant-first rule (M9a decision 15) as a soft import - with every present-mask bit
  * set. A Material.Legacy `.frtmat.yml` is no input: that importer names no build (decision 15; the builder converted one
  * through ConvertLegacyMaterialTree, with a Build:Path input per legacy texture path, until piece C7d deleted that input).
  * `base:` (a Build|Declared edge without Path, decision 14) through IBuildContext::GetUpstream, a model's `material:`
- * sub-asset included (never followed through SubAssets.Remap, M9a decision 16): the base's output read back with
- * reflect::ReadCookedTree, pruned to the keys its mask decides and layered as [defaults, base, own document]; output
- * mask = base mask | own present bits (ComputeMaterialPresentMask). Pure: a builder source (Tools/Lint/CheckPipeline.py).
+ * sub-asset included (never followed through SubAssets.Remap, M9a decision 16): the base's output read back as the leaves
+ * it decides (ReadMaterialBase, Builders/MaterialBase.h) and layered as [defaults, base, own document]; output mask =
+ * base mask | own present bits (ComputeMaterialPresentMask). Pure: a builder source (Tools/Lint/CheckPipeline.py).
  */
 namespace frt::assets
 {

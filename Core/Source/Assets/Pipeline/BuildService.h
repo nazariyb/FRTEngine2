@@ -85,9 +85,12 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
  * GetSubAssetRenames answers from the record's meta as Analyze reads it (one that cannot be read just now: as the registry
  * read it) and records a "MetaSection" input: the entries of `SubAssets.Renamed` alone, so no other edit of the meta
- * rebuilds the step. A Translate step of a text source with CRLF line
- * endings (VCS001: `DataTable.Csv`'s) builds in memory and hands its values on in its summary, and the steps it feeds build in
- * memory from them, so such a file still loads.
+ * rebuilds the step. GetSubAssetId answers from the registry - the id of the record's sub-asset of that label, the older
+ * label's when it was renamed - and records a "SubAsset" input: the label, and that id. GetUpstream of an id that no record
+ * has goes where the registry's alias index leads (a renamed sub-asset's label of now, a GUID another asset absorbed), as a
+ * load does, and records an "Asset" input: that id, and the asset that answered to it or none. A Translate step of a text
+ * source with CRLF line endings (VCS001: `DataTable.Csv`'s) builds in memory and hands its values on in its summary, and the
+ * steps it feeds build in memory from them, so such a file still loads.
  *
  * External tools (M9c decisions 16-18, 22-24, 29; §7.12). A Translate step whose importer names an external tool
  * (GetExternalTool: Model.Blender's Blender) runs it through IBuildContext::RunTool, on its worker: the request goes to
@@ -140,7 +143,7 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * the one the entry recorded it at (SBuildStateEntry::FileStamps), as the source is by its stamp.
  *
  * Failures (decision 54). A failed step writes nothing to the DDC; its BuildState entry records the StaticKey it failed
- * under, the inputs its builder read (an upstream no record has as an "Asset" input that holds while it is absent) and
+ * under, the inputs its builder read (an upstream no record has as an "Asset" input that holds while nothing answers) and
  * the last good Key and locations, which stay published (Ensure: Ready, GetFailure: why); with no last good output Ensure
  * answers Failed. Only a builder's failure is recorded: a step that failed because its input failed or in a cycle, a DDC
  * write or read-back failure and an in-memory step's failure are tried again at the next Ensure that plans anew. A step
@@ -459,6 +462,16 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
+/**
+ * The bytes of one stored value (CBuildService::GetLocations, CDerivedDataCache::LocateValue), read from Ddc and checked
+ * against their hash: what an editor's worker reads of an output - a base material's Header, a thumbnail's source - without
+ * the rest of its record. nullopt when its file is gone, too short or damaged. Reads a file: not on the main thread. Any
+ * thread.
+ */
+[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> ReadStoredValue (
+	const CDerivedDataCache& Ddc,
+	const SDdcValueLocation& Location);
 
 /**
  * The build service over Desc (see the class comment): its scheduler made, and - when Desc names a StateRoot - BuildState

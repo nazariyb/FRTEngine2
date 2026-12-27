@@ -38,9 +38,9 @@ struct SRegisterContext;
  * Module ABI v9 (decision 2). The vtable rule: IBuildContext, which Core implements and the game calls, grows only by
  * appending virtuals, which old modules never call (M9a appends GetIntermediate and GetSubAssetRemap, which the v10 bump
  * pins; M9c appends RunTool, §7.12, with the first external tool, and HasTranslate, within v10: M9c decision 50, and
- * GetSubAssetRenames follows them); IAssetBuilder and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game
- * implements and Core calls, are frozen at v9, and a new virtual that Core calls needs an ABI bump. Never reorder the
- * virtuals: declaration order is vtable order.
+ * GetSubAssetRenames and GetSubAssetId follow them); IAssetBuilder and IAssetImporter (Pipeline/Importers/
+ * AssetImporter.h), which the game implements and Core calls, are frozen at v9, and a new virtual that Core calls needs an
+ * ABI bump. Never reorder the virtuals: declaration order is vtable order.
  * SAssetBuilderInfo, SBuildOutputs, SBuildOutputValue, SBlobView, SBuildAssetInfo, SBuildRequest, STargetView, the enums
  * here and the virtuals' signatures are v9 layouts, pinned by Core-Test/Engine/GameModuleAbiTest.cpp (an S0 amendment
  * changes them with their pins). Game builders register through SGameTypeRegistrar::Builders (SBuilderRegistrar,
@@ -254,13 +254,24 @@ public:
 	// ---- Appended after them, within v10 too: a v10 module never calls it ----
 
 	/**
-	 * The entries of the `SubAssets.Renamed` section of the record's `.meta`, in the file's order: a label and the older
-	 * label whose id it keeps ("row:GoldPile", "row:Gold"); an entry that names no older label is left out. From the meta
+	 * The entries of the `SubAssets.Renamed` section of the record's `.meta`: a label and the older label whose id it keeps
+	 * ("row:GoldPile", "row:Gold"); an entry that names no older label is left out. In the order in which applying them one
+	 * after the other gives each label the id the registry gives it (OrderSubAssetRenames, Pipeline/Importers/
+	 * AssetImporter.h: two labels that changed places take an entry more, whose older label nothing has). From the meta
 	 * Analyze reads (a broken or lost one's are its last good copy's), so a builder renames what the registry renames. The
 	 * entries alone are recorded as a key input: an edit of anything else in the meta rebuilds no step that asked. Empty
 	 * for a record with no meta or no such section, and here for a context that has no metas (a test's).
 	 */
 	virtual void GetSubAssetRenames (std::vector<std::pair<FString, FString>>& Out) { Out.clear(); }
+	/**
+	 * The id of the record's sub-asset whose label is Label now ("material:Body"), as the registry holds it: MakeSubId of the
+	 * label, or, for one that the record's `.meta` renames (`SubAssets.Renamed`), of the older label whose id it keeps.
+	 * Zero when the record has no sub-asset of that label. So a builder names the other sub-assets of its own record by what
+	 * its source calls them, and never hashes a label: a label's hash may be the id of another sub-asset, one that kept it
+	 * through a rename. Each label asked is a key input of its own, the label and the answer, so a rename rebuilds only the
+	 * steps that asked for a label whose id it moves. A context without a registry (a test's) answers MakeSubId.
+	 */
+	virtual uint64 GetSubAssetId (FStringView Label) { return MakeSubId(Label); }
 
 protected:
 	~IBuildContext () = default;

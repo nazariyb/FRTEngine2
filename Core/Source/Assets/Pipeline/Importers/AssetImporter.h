@@ -257,11 +257,25 @@ FRT_CORE_API void RemoveSubEntries (
 	TFunctionRef<bool(reflect::TypeId)> Keep);
 
 /**
+ * The entries { label, older label } of one meta's `SubAssets.Renamed`, in an order in which applying them one after the
+ * other - the sub-asset of the label takes the older label's id, unless another has it - does what one map does: whoever has
+ * the id that an entry wants has given it up before. The registry (ApplySubAssetOverrides) and the DataTable builder
+ * (IBuildContext::GetSubAssetRenames) apply this list, so a table's rows have the ids the registry gives them. Entries that
+ * have nothing to do with one another stay as they are. Of two that name the same older label the one whose label is first in
+ * byte order comes first. In a circle (two names that changed places) one label comes twice: first with an older label that
+ * no sub-asset has, to step aside, and last, a row's by its plain key, with its own.
+ */
+[[nodiscard]] FRT_CORE_API std::vector<std::pair<FString, FString>> OrderSubAssetRenames (
+	std::vector<std::pair<FString, FString>> Renames);
+
+/**
  * The file's meta `SubAssets` (§3.2, §4.3) over Analyze's sub-entries, after RemoveSubEntries and before
  * AppendRecordUpsert:
  * - Renamed (new label: old label): the sub-entry of the new label keeps the old label's id (MakeSubId of it), and
- *   the edges it declares move with it; an id another sub-entry has is a warning and the rename is skipped. A table
- *   row is named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a CSV has no `$id`);
+ *   the edges it declares move with it; an id that another sub-entry has, and keeps, is a warning and the rename is
+ *   skipped. The entries are one map over the file's labels (OrderSubAssetRenames): their order means nothing, and
+ *   names that moved on (A is B now, and B is C) or changed places leave each sub-entry its own id. A table row is
+ *   named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a CSV has no `$id`);
  * - Remap (label: external `$asset` reference): the sub-entry gains an edge to that asset, FieldPath
  *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is). For a
  *   material the record imports - one its importer declared the record's own edge to (AddOwnSubAssetEdge: a model's
