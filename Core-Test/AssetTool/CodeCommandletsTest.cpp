@@ -136,7 +136,9 @@ TEST_F(CodeCommandletsTest_T, ScanCodeListsTheUsesAndItsFixWritesTheNamesOfToday
 	EXPECT_TRUE(
 		plain.Output.Contains("3 use(s) of FRT_ASSET in 1 file(s): 0 name(s) nothing, 1 by path alone, 1 stale"))
 		<< plain.Output.CStr();
-	EXPECT_EQ(Run({ "scan-code", "--ci" }).ExitCode, 1) << "a path alone is a warning, which --ci does not let pass";
+	const test::SProcessResult strict = Run({ "scan-code", "--ci" });
+	EXPECT_EQ(strict.ExitCode, 1) << "a path alone is a warning, which --ci does not let pass";
+	EXPECT_TRUE(strict.Output.Contains("1 stale: not clean (--ci allows no warning)")) << strict.Output.CStr();
 
 	const test::SProcessResult json = Run({ "scan-code", "--json" });
 	EXPECT_EQ(CountLines(json.Output, "{\"kind\":\"use\","), 3u) << json.Output.CStr();
@@ -206,6 +208,7 @@ TEST_F(CodeCommandletsTest_T, AUseThatCannotGetAGuidIsNamedAndTheOthersOfItsFile
 	EXPECT_EQ(CountLines(fix.Output, "  left Source/Гра.cpp:1:10: '/Project/Дані/Новий.bin' has no .meta yet"), 1u)
 		<< fix.Output.CStr();
 	EXPECT_EQ(CountLines(fix.Output, "  left Source/Гра.cpp:3:10: it names nothing"), 1u) << fix.Output.CStr();
+	EXPECT_TRUE(fix.Output.Contains("1 name(s) nothing, 1 by path alone, 0 stale, 1 not fixed")) << fix.Output.CStr();
 	const test::SProcessResult json = Run({ "scan-code", "--fix", "--dry-run", "--json" });
 	EXPECT_EQ(
 		CountLines(json.Output, "{\"kind\":\"left\",\"file\":\"Source/Гра.cpp\",\"line\":1,\"column\":10,\"why\":\""),
@@ -254,6 +257,7 @@ TEST_F(CodeCommandletsTest_T, ASourceFileThatCannotBeReadIsNamed)
 		source.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(busy, INVALID_HANDLE_VALUE);
 	const test::SProcessResult scan = Run({ "scan-code", "--json" });
+	const test::SProcessResult text = Run({ "scan-code" });
 	const test::SProcessResult validate = Run({ "validate", "--json" });
 	::CloseHandle(busy);
 	for (const test::SProcessResult* const result : { &scan, &validate })
@@ -263,6 +267,7 @@ TEST_F(CodeCommandletsTest_T, ASourceFileThatCannotBeReadIsNamed)
 	}
 	EXPECT_EQ(CountLines(scan.Output, "\"unread\":1"), 1u) << scan.Output.CStr();
 	EXPECT_EQ(scan.ExitCode, 1) << "nobody knows what is in it";
+	EXPECT_EQ(CountLines(text.Output, "0 stale, 1 not read"), 1u) << text.Output.CStr();
 	EXPECT_EQ(validate.ExitCode, 0) << "a warning";
 }
 

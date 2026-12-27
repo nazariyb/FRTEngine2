@@ -184,6 +184,7 @@ int32 RunScanCode (CCommandletContext& Context)
 	std::vector<SDiagnostic> ofTheRules;   // validate's to report
 	const std::shared_ptr<const assets::SScanScope> scope = rules.OpenFolderScope(Context.GetMountName(), ofTheRules);
 	bool bBad = refused > 0u || !scan.Unread.empty();
+	bool bWarned = false;   // what only --ci does not let pass
 	uint32 dead = 0u;
 	uint32 byPath = 0u;
 	uint32 stale = 0u;
@@ -216,7 +217,8 @@ int32 RunScanCode (CCommandletContext& Context)
 				rules.ApplyValidation(*scope, *problem);
 			}
 			bBad |= problem->Severity == ESeverity::Error
-				|| (problem->Severity == ESeverity::Warning && (Context.bCi || code == assets::kRef008));
+				|| (problem->Severity == ESeverity::Warning && code == assets::kRef008);
+			bWarned |= problem->Severity == ESeverity::Warning;
 			problems.push_back(std::move(*problem));
 		}
 	}
@@ -228,9 +230,12 @@ int32 RunScanCode (CCommandletContext& Context)
 	{
 		PrintProblem(Context, problem);
 	}
+	const bool bClean = !bBad && !(Context.bCi && bWarned);
 	Context.Print(FString::Format(
-		"{} use(s) of FRT_ASSET in {} file(s): {} name(s) nothing, {} by path alone, {} stale", uses.size(),
-		scan.Files.size(), dead, byPath, stale));
+		"{} use(s) of FRT_ASSET in {} file(s): {} name(s) nothing, {} by path alone, {} stale{}{}{}", uses.size(),
+		scan.Files.size(), dead, byPath, stale, refused > 0u ? FString::Format(", {} not fixed", refused) : FString(),
+		scan.Unread.empty() ? FString() : FString::Format(", {} not read", scan.Unread.size()),
+		!bClean && !bBad ? ": not clean (--ci allows no warning)" : ""));
 	Context.PrintJson(CJsonObject()
 		.AddString("kind", "summary")
 		.AddString("verb", "scan-code")
@@ -243,7 +248,7 @@ int32 RunScanCode (CCommandletContext& Context)
 		.AddUInt("refused", refused)
 		.AddUInt("unread", scan.Unread.size())
 		.AddBool("dryRun", bDryRun)
-		.AddBool("clean", !bBad));
-	return bBad ? ExitProblems : ExitSuccess;
+		.AddBool("clean", bClean));
+	return bClean ? ExitSuccess : ExitProblems;
 }
 }

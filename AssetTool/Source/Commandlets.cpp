@@ -255,7 +255,8 @@ constexpr SCommandlet Commandlets[] = {
 		"scan-code [--fix] [--dry-run]: every use of FRT_ASSET in the project's Source/ (with --engine, in Core/Source/) with "
 		"what it names: REF008 for one that names nothing, REF010 for one that has a path alone, REF006 for a former GUID or "
 		"path; --fix writes the right GUID and path into the last two, and no other byte of the file (undo it in your code "
-		"editor), with --dry-run only says so; exit 1 on REF008, with --ci also on REF010",
+		"editor), with --dry-run only says so; exit 1 on REF008, on a use that --fix could not write, on a file that could not "
+		"be read, with --ci on any warning (the severities are the rule files', as for validate)",
 		false, kScanCodeOptions
 	},
 
