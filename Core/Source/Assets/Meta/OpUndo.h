@@ -49,7 +49,8 @@ struct SAssetWriteReport;
 [[nodiscard]] FRT_CORE_API bool IsKeptFile (FStringView Path);
 
 // Fills UndoFolder, before Op starts, with the files as they are that Op replaces or trashes. An op without one makes no
-// folder. False with the reason when one cannot be kept (a copy does not fit on the volume): Op is not to run then, and the
+// folder. False with the reason when one cannot be kept (a copy does not fit on the volume), or when Op deletes more files
+// than the journal takes for the undo that makes them again (FitsOpJournal): Op is not to run then, and the
 // folder is gone again. On a worker: where the file system has no second names it copies.
 FRT_CORE_API bool KeepForUndo (
 	const SAssetOp& Op,

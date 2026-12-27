@@ -634,6 +634,25 @@ TEST(OpUndoTest, AMetaInAnotherCaseStaysOutOfTheUndoWithItsFile)
 	EXPECT_TRUE(why.Contains("/Project/b.png")) << why.CStr();
 }
 
+// The files that an undo brings back are its new ones, which the journal's first frame names: more of them than it holds could
+// be deleted and never undone, so the delete is refused.
+TEST(OpUndoTest, AnOpWhoseUndoTheJournalCouldNotTakeIsRefused)
+{
+	const CWriterTree tree("Забагато");
+	std::vector<SAssetOpStep> steps;
+	const FString folder = FString::Repeat("n", 200u);
+	for (uint32 index = 0u; index < 25'000u; ++index)
+	{
+		steps.push_back(FileStep(
+			EAssetOpStep::Trash, FString::Format("/Project/{}/{}/{}/{}/{}.png", folder, folder, folder, folder, index),
+			"x"));
+	}
+	const SAssetOp op = MakeOp(std::move(steps));
+	FString why;
+	EXPECT_FALSE(KeepForUndo(op, tree.Mounts, GetKeptFolder(tree, op), why));
+	EXPECT_TRUE(why.Contains("too many files for one operation")) << why.CStr();
+}
+
 TEST(OpUndoTest, OnlyWhatAnUnfinishedOperationNeedsOutlivesAStart)
 {
 	CWriterTree tree("Потрібне");

@@ -69,6 +69,37 @@ constexpr FStringLiteral kKeptPrefix = "Local/Assets/Undo/";   // GetUndoDir, fr
 	const std::optional<platform::SFileStat> stat = platform::Stat(Path);
 	return stat.has_value() && !stat->bDirectory;
 }
+
+// Whether the journal takes the undo of Op, whose new files are those that Op deletes: the first frame names them all, and
+// for a file that comes back beside a meta that stayed, or the other way round, that one too.
+[[nodiscard]] bool FitsUndo (const SAssetOp& Op, const CMountTable& Mounts)
+{
+	SOpJournalEntry back;
+	back.Op.Verb = FString::Format("{}{}", FStringView(kUndoVerb), Op.Verb);
+	FStringSetIgnoreCase trashed;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (step.Kind == EAssetOpStep::Trash && trashed.insert(step.Path).second)
+		{
+			back.AddFiles.push_back(step.Path);
+		}
+	}
+	for (size_t index = 0u, count = back.AddFiles.size(); index < count; ++index)
+	{
+		const FString& file = back.AddFiles[index];
+		FString pair = GetMetaSource(file).has_value() ? FString(*GetMetaSource(file)) : GetMetaPath(file);
+		if (trashed.contains(pair))
+		{
+			continue;
+		}
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(pair);
+		if (path.has_value() && IsFile(*path))
+		{
+			back.AddFiles.push_back(std::move(pair));
+		}
+	}
+	return FitsOpJournal(back);
+}
 }
 
 
@@ -109,6 +140,11 @@ bool KeepForUndo (
 	FString& OutWhy)
 {
 	OutWhy.Clear();
+	if (!FitsUndo(Op, Mounts))
+	{
+		OutWhy = FString::Format("'{}' could not be undone: too many files for one operation: do it in parts", Op.Verb);
+		return false;
+	}
 	FString error;
 	// What an attempt that was given up left there: the steps of this one are others.
 	bool bKept = platform::RemoveTree(UndoFolder, &error);
