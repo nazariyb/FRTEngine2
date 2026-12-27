@@ -1,6 +1,9 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 
 #include <algorithm>
+#include <map>
+#include <optional>
+#include <set>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -659,6 +662,63 @@ bool AreLabelsUnknown (const SAnalyzeResult& Result) noexcept
 			|| Result.Status == EImportStatus::ImporterUnavailable);
 }
 
+// Starts the older label of a sub-asset that steps aside (OrderSubAssetRenames): no file's label starts so.
+constexpr FStringLiteral kAsideLabelStart = "\x1F";
+
+std::vector<std::pair<FString, FString>> OrderSubAssetRenames (std::vector<std::pair<FString, FString>> Renames)
+{
+	std::map<FString, FString> olderOf;
+	std::set<FString> olders;
+	for (const auto& [label, older] : Renames)
+	{
+		olderOf.emplace(label, older);
+		olders.insert(older);
+	}
+	const bool bIndependent = olderOf.size() == Renames.size() && olders.size() == Renames.size()
+		&& std::none_of(Renames.begin(), Renames.end(), [&olderOf] (const std::pair<FString, FString>& Entry)
+	{
+		return olderOf.contains(Entry.second);
+	});
+	if (bIndependent)
+	{
+		return Renames;
+	}
+	std::vector<std::pair<FString, FString>> ordered;
+	std::set<FString> done;
+	for (const auto& start : olderOf)
+	{
+		// From a label to the one whose id it wants, which has to give that id up before, and so on to the last of them.
+		std::vector<FString> chain;
+		std::optional<FString> aside;
+		for (auto next = olderOf.find(start.first); next != olderOf.end() && !done.contains(next->first);
+			next = olderOf.find(next->second))
+		{
+			if (std::find(chain.begin(), chain.end(), next->first) != chain.end())
+			{
+				// A swap, or a longer circle: one of its sub-assets steps aside, so that the last can take its id.
+				if (next->first != next->second)
+				{
+					aside = next->first;
+					ordered.emplace_back(next->first, FString::Format("{}{}", kAsideLabelStart, next->first));
+				}
+				break;
+			}
+			chain.push_back(next->first);
+		}
+		for (auto label = chain.rbegin(); label != chain.rend(); ++label)
+		{
+			FStringView key = *label;
+			if (aside == *label)
+			{
+				(void)key.RemoveFromStart("row:");   // "row:<key>" finds only a row that has its key's own id
+			}
+			ordered.emplace_back(FString(key), olderOf.at(*label));
+			done.insert(*label);
+		}
+	}
+	return ordered;
+}
+
 void ApplySubAssetOverrides (
 	SAnalyzeResult& Result,
 	const SAnalyzeInput& In,
@@ -712,15 +772,11 @@ void ApplySubAssetOverrides (
 
 	if (const reflect::HDataNode renamed = root.FindChild("Renamed"); renamed.IsMap())
 	{
-		std::unordered_set<uint64> ids;
-		for (const SSubEntryDecl& sub : Result.SubEntries)
-		{
-			ids.insert(sub.SubId != 0u ? sub.SubId : MakeSubId(sub.Label));
-		}
+		std::vector<std::pair<FString, FString>> renames;
+		std::map<FString, reflect::SDataChild> entries;
 		for (const reflect::SDataChild& entry : renamed.GetChildren())
 		{
 			const std::optional<FStringView> oldLabel = entry.Value.AsText();
-			SSubEntryDecl* sub = findSub(entry.Key);
 			if (!oldLabel.has_value() || oldLabel->IsEmpty())
 			{
 				warn(
@@ -728,9 +784,25 @@ void ApplySubAssetOverrides (
 					FString::Format("SubAssets.Renamed: '{}' must name the label whose id it keeps", entry.Key));
 				continue;
 			}
+			renames.emplace_back(FString(entry.Key), FString(*oldLabel));
+			entries.emplace(FString(entry.Key), entry);
+		}
+		std::unordered_set<uint64> ids;
+		for (const SSubEntryDecl& sub : Result.SubEntries)
+		{
+			ids.insert(sub.SubId != 0u ? sub.SubId : MakeSubId(sub.Label));
+		}
+		std::map<FString, FString> keptFrom;   // by the label of the file: the older label whose id it has
+		for (const auto& [label, oldLabel] : OrderSubAssetRenames(std::move(renames)))
+		{
+			SSubEntryDecl* const sub = findSub(label);
+			const bool bAside = oldLabel.StartsWith(kAsideLabelStart);   // the step after it speaks for the entry
+			const auto named = entries.find(label);
+			const reflect::SDataChild& entry =
+				named != entries.end() ? named->second : entries.at(FString("row:") + label);
 			if (sub == nullptr)
 			{
-				if (!bLabelsUnknown)
+				if (!bLabelsUnknown && !bAside)
 				{
 					warn(
 						entry, "Renamed",
@@ -739,7 +811,7 @@ void ApplySubAssetOverrides (
 				continue;
 			}
 			const uint64 current = sub->SubId != 0u ? sub->SubId : MakeSubId(sub->Label);
-			const uint64 kept = MakeSubId(*oldLabel);
+			const uint64 kept = MakeSubId(oldLabel);
 			if (kept == current)
 			{
 				continue;
@@ -750,7 +822,7 @@ void ApplySubAssetOverrides (
 					entry, "Renamed",
 					FString::Format(
 						"SubAssets.Renamed: '{}' cannot keep the id of '{}', which another sub-asset has", entry.Key,
-						*oldLabel));
+						oldLabel));
 				continue;
 			}
 			ids.erase(current);
@@ -760,6 +832,28 @@ void ApplySubAssetOverrides (
 				edge.FromSub = edge.FromSub == current ? kept : edge.FromSub;
 			}
 			sub->SubId = kept;
+			keptFrom.insert_or_assign(sub->Label, oldLabel);
+		}
+		// A path leads to the sub-asset that has the id of its label. Where a label gave its id to another sub-asset (a chain
+		// of renames, a swap), the record's own use of it is spelled with the older label, whose id it has.
+		std::vector<std::pair<SEdgeDecl*, FStringView>> respelled;
+		for (const auto& [label, oldLabel] : keptFrom)
+		{
+			if (!ids.contains(MakeSubId(label)))
+			{
+				continue;
+			}
+			for (SEdgeDecl& edge : Result.Edges)
+			{
+				if (edge.FromSub == 0u && importers::NamesOwnSubAsset(edge, In.FileMountPath, label))
+				{
+					respelled.emplace_back(&edge, oldLabel);
+				}
+			}
+		}
+		for (const auto& [edge, oldLabel] : respelled)
+		{
+			edge->TargetPath = FString::Format("{}#{}", In.FileMountPath, oldLabel);
 		}
 	}
 

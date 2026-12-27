@@ -126,13 +126,13 @@ constexpr const char* TextureGuids[] = {
 constexpr FStringLiteral MaterialPath = "/Project/Materials/Rock.frt";
 // The KeyBlob part the Material builder decides (TheKeyGolden...), as hex in KeyWriter's encoding (fields sorted by name):
 // 4 fields; BuildSystem = the build system's GUID; Builder = "Material"; Settings = an empty record; Version = the Material
-// row's GUID a20c7e1a71b94cc39cde72836c3c18fc.
+// row's GUID e130069249c949bb929c91290b85bab8.
 constexpr FStringLiteral MaterialKeyGolden =
 	"04"
 	"020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235"
 	"01074275696c646572" "084d6174657269616c"
 	"030853657474696e6773" "00"
-	"020756657273696f6e" "a20c7e1a71b94cc39cde72836c3c18fc";
+	"020756657273696f6e" "e130069249c949bb929c91290b85bab8";
 constexpr FStringLiteral BasePath = "/Project/Materials/Base.frt";
 
 reflect::TypeId MaterialType ()
@@ -1645,7 +1645,8 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingNothingFailsWithBuild001AndBuildsOnc
 	EXPECT_EQ(failed->Status, EBuildStatus::Failed);
 	const std::vector<SDdcInput> absent = InputsOfKind(*failed, "Asset");
 	ASSERT_EQ(absent.size(), 1u);
-	EXPECT_EQ(absent[0].Name, FString::Format("{:016x}", IdOfGuid(LateGuid).Value));
+	EXPECT_EQ(absent[0].Name, FString::Format("{}/{:016x}", MakeGuid(LateGuid).ToString(), 0u))
+		<< "the whole id, not its 64-bit hash: the alias index is asked for it again";
 	EXPECT_FALSE(absent[0].Hash.IsValid());
 
 	ResetRuns();

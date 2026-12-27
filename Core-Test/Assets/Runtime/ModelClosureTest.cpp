@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <optional>
 #include <span>
 #include <vector>
@@ -241,6 +242,63 @@ protected:
 };
 }
 
+
+// A label that another sub-asset of the file gave its id to (a chain of renames), and two that changed places: the model's
+// closure and each use that it declares lead to the material that the source names, and are what its builder imports.
+// Fails when: a use is looked for by its label alone, whose id the other material has.
+TEST_F(ModelClosure, AModelPinsTheMaterialsWhoseLabelsHaveTakenEachOthersIds)
+{
+	// Mesh 0 draws C, mesh 1 draws B; what was A is called B now, and what was B is called C.
+	SGltfDesc desc = MakeModel("B");
+	desc.Materials[1].Name = "D";
+	WriteGltf("Модель/Model.gltf", desc);
+	const auto usesOf = [this] (SAssetId64 Model)
+	{
+		std::map<FString, SAssetId64> uses;   // by the field of the source that names the material
+		const CRegistryView& view = Registry->Live();
+		view.ForEachDependency(*view.Find(Model), EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			SAssetData to;
+			if (Edge.FieldPath.StartsWith("materials.") && view.IsValid(Edge.To) && view.GetRecord(Edge.To, to))
+			{
+				uses.emplace(FString(Edge.FieldPath), to.Id64);
+			}
+		});
+		return uses;
+	};
+	const SGuid guid = *SGuid::Parse(ModelGuid);
+	const auto idOf = [&guid] (FStringView Label) { return MakeAssetId64(SAssetId { guid, MakeSubId(Label) }); };
+
+	WriteMeta(
+		"Модель/Model.gltf", ModelGuid,
+		"SubAssets:\n  Renamed:\n    \"material:B\": \"material:A\"\n    \"material:C\": \"material:B\"\n");
+	StartRegistry();
+	const SAssetId64 model = IdOf(ModelPath);
+	const CRegistryCatalog catalog(*Registry);
+	const std::vector<SAssetId64> chain =
+		Sorted({ idOf(FlatMeshLabel), idOf("material:A"), idOf("material:B"), idOf(DefaultMaterialLabel) });
+	EXPECT_EQ(ClosureOf(catalog, model), chain);
+	EXPECT_EQ(
+		usesOf(model),
+		(std::map<FString, SAssetId64> {
+			{ FString("materials.0"), idOf("material:A") }, { FString("materials.2"), idOf("material:B") }
+		}));
+	EXPECT_EQ(Sorted(Resolve(catalog, ModelGuid, BuildImports(ModelPath))), chain) << "the closure is the import table";
+
+	WriteMeta(
+		"Модель/Model.gltf", ModelGuid,
+		"SubAssets:\n  Renamed:\n    \"material:B\": \"material:C\"\n    \"material:C\": \"material:B\"\n");
+	Rescan({ "/Project/Модель" });
+	EXPECT_EQ(
+		usesOf(model),
+		(std::map<FString, SAssetId64> {
+			{ FString("materials.0"), idOf("material:C") }, { FString("materials.2"), idOf("material:B") }
+		}));
+	const std::vector<SAssetId64> swapped =
+		Sorted({ idOf(FlatMeshLabel), idOf("material:B"), idOf("material:C"), idOf(DefaultMaterialLabel) });
+	EXPECT_EQ(ClosureOf(catalog, model), swapped);
+	EXPECT_EQ(Sorted(Resolve(catalog, ModelGuid, BuildImports(ModelPath))), swapped);
+}
 
 // The closure over the dev catalog is the import table: the remapped C's target, never C or the NoBuild B; the renamed label's
 // sub-entry by the id it keeps.

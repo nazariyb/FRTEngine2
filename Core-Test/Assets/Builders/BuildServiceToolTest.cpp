@@ -33,7 +33,9 @@
 //   -Ddc:Verify rebuilds a tool step and compares, and a difference is a verdict too;
 // - the tool's log and warnings are the step's diagnostics; a successful commit writes the label index's record (the Labels value
 //   and the Build:File stamps, never a pass-through's), a failed one none;
-// - RunTool is refused (Missing, BUILD001) outside a Translate step and for an importer that names no tool.
+// - RunTool is refused (Missing, BUILD001) outside a Translate step and for an importer that names no tool;
+// - new settings (ReconfigureTool) take the waiting requests back and let the running one end: the others, and what had failed,
+//   run with the new tool or fail with IMP010.
 // Seen failing: see each case. Dev builds only (the build service and the seams are dev tools); every wait bounded.
 #include <gtest/gtest.h>
 
@@ -54,6 +56,7 @@
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Tools/FakeBlenderChild.h"
 #include "Assets/Tools/FakeExternalTool.h"
+#include "Log/LogCapture.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
@@ -101,6 +104,7 @@ std::atomic<uint32> GImageBuilds { 0u };       // the image builder's builds
 std::atomic<bool> GMainRunsTool { false };     // the record's builder asks RunTool (a Build step: refused)
 std::atomic<bool> GRequestBlender { false };   // the importer asks "Blender" instead of "FakeTool"
 std::atomic<bool> GLabelsPending { false };    // the importer's Analyze marks its records LabelsPending
+std::atomic<bool> gbToolNotFound { false };    // the importer's Analyze marks its records ImporterUnavailable
 std::atomic<uint32> GSerialNow { 0u };         // the serial builder's builds at once, and the most
 std::atomic<uint32> GSerialMost { 0u };
 // Runs after each RunTool call returns, on the worker, with the number of calls so far (1 for the first): a case changes the
@@ -130,6 +134,7 @@ void ResetCounts ()
 	GMainRunsTool.store(false);
 	GRequestBlender.store(false);
 	GLabelsPending.store(false);
+	gbToolNotFound.store(false);
 	GAfterRunTool.store(nullptr);
 	GLabelsWithInputSizes.store(false);
 	GBeforeRunTool.store(nullptr);
@@ -199,6 +204,10 @@ public:
 		if (GLabelsPending.load(std::memory_order_acquire))
 		{
 			Out.Flags |= ERecordFlags::LabelsPending;
+		}
+		if (gbToolNotFound.load(std::memory_order_acquire))
+		{
+			Out.Status = EImportStatus::ImporterUnavailable;
 		}
 		return true;
 	}
@@ -325,7 +334,8 @@ public:
 };
 
 
-// ".timg" files (a stand-in for a texture a .blend uses): an frt.Raw record whose builder copies its source.
+// ".timg" files (a stand-in for a texture a .blend uses): an frt.Raw record whose builder copies its source, and reads the
+// Header of the asset that a source "over <guid>" names.
 class CImageImporter final : public IAssetImporter
 {
 public:
@@ -367,9 +377,22 @@ public:
 		const SResolvedSettings& /*Settings*/,
 		SBuildOutputs& Out) const override
 	{
+		const std::span<const uint8> source = Context.ReadSource();
+		FStringView under(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
+		if (under.RemoveFromStart("over "))
+		{
+			SBlobView blob;
+			switch (Context.GetUpstream(SAssetId { SGuid::Parse(under).value_or(SGuid {}), 0u }, "Header", blob))
+			{
+				case EInputResult::Ok: break;
+				case EInputResult::NotReady: return EBuildResult::NeedInputs;
+				case EInputResult::Missing:
+				case EInputResult::Failed: return EBuildResult::Failed;
+			}
+		}
 		std::vector<uint8>& header = Out.Add("Header");
 		test::detail::AppendText(header, "image\n");
-		test::detail::AppendBytes(header, Context.ReadSource());
+		test::detail::AppendBytes(header, source);
 		GImageBuilds.fetch_add(1u, std::memory_order_acq_rel);
 		return EBuildResult::Ok;
 	}
@@ -2345,3 +2368,306 @@ TEST_F(BuildServiceToolTest, RunToolOutsideATranslateStepOrForAnImporterWithoutA
 	EXPECT_EQ(Tool.GetRuns(), runs) << "a request reached the tool";
 	EXPECT_EQ(GUntouchedRefusals.load(), 2u) << "the refusal wrote the Translate's result";
 }
+
+
+// ---------------- New settings (decision 28) ----------------
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+constexpr FStringLiteral kBrigGuid = "5e7a9c1d3f5b47e1d3f5b7c9e1a3c5d7";
+constexpr FStringLiteral kSchoonerGuid = "6f8b0d2e4a6c48f2e4a6c8d0f2b4d6e8";
+constexpr FStringLiteral kTenderGuid = "7a9c1e3f5b7d49a3f5b7d9e1a3c5e7f9";
+constexpr FStringLiteral kBoatGuid = "8bad2f4a6c8e4ab4a6c8eaf2b4d6f8a0";
+
+
+// The tool with four more models: the model's export runs (held at the fake's latch), the brig, the schooner and the tender
+// wait for the tool, and the boat's export has failed.
+// NOLINTNEXTLINE(naming): TEST_F names the suite by the fixture
+class BuildServiceReconfigureTest : public BuildServiceToolTest
+{
+protected:
+	CBuildService* StartOneRunningThreeWaitingAndOneFailed ()
+	{
+		AddModel("Бриг", kBrigGuid);
+		AddModel("Шхуна", kSchoonerGuid);
+		AddModel("Тендер", kTenderGuid);
+		AddModel("Човен", kBoatGuid);
+		StartRegistry();
+		Brig = IdOf("/Project/Моделі/Бриг.toolmodel");
+		Schooner = IdOf("/Project/Моделі/Шхуна.toolmodel");
+		Tender = IdOf("/Project/Моделі/Тендер.toolmodel");
+		Boat = IdOf("/Project/Моделі/Човен.toolmodel");
+		CBuildService& service = MakeService();
+		Tool.SetOutcome(test::EFakeToolOutcome::Failed, 1u);
+		EXPECT_EQ(service.EnsureTranslate(Boat, EBuildPriority::Visible), EEnsureResult::Building);
+		EXPECT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+		EXPECT_EQ(service.EnsureTranslate(Boat, EBuildPriority::Visible), EEnsureResult::Failed);
+		EXPECT_EQ(service.EnsureNow(Boat, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+
+		Tool.HoldExports();
+		EXPECT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
+		EXPECT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the model's export runs";
+		EXPECT_EQ(service.Ensure(Brig, EBuildPriority::Visible), EEnsureResult::Building);
+		EXPECT_EQ(service.Ensure(Schooner, EBuildPriority::Background), EEnsureResult::Building);
+		EXPECT_EQ(service.EnsureTranslate(Tender, EBuildPriority::Background), EEnsureResult::Building);
+		EXPECT_TRUE(PumpUntilQueuedBehindTheTool(service, 1u));
+		EXPECT_EQ(Tool.GetRuns(), 2u) << "the premise: three exports wait";
+		service.DrainChanged([] (SAssetId64) {});
+		return &service;
+	}
+
+	// Lets the exports go and asks again, as the streamable manager and the asset stage do, until none builds any more: how
+	// the model, the brig, the schooner, the boat and the tender's export stand then.
+	std::vector<EEnsureResult> PumpUntilSettled (CBuildService& Service)
+	{
+		Tool.OpenExports();
+		std::vector<EEnsureResult> results;
+		EXPECT_TRUE(Service.PumpUntil([&]
+		{
+			results.clear();
+			for (const SAssetId64 id : { Model, Brig, Schooner, Boat })
+			{
+				results.push_back(Service.Ensure(id, EBuildPriority::Visible));
+			}
+			results.push_back(Service.EnsureTranslate(Tender, EBuildPriority::Visible));
+			return std::count(results.begin(), results.end(), EEnsureResult::Building) == 0;
+		}, 30.0));
+		return results;
+	}
+
+	SAssetId64 Brig;
+	SAssetId64 Schooner;
+	SAssetId64 Tender;
+	SAssetId64 Boat;
+};
+}
+
+
+// Decisions 19 and 27: a model that cannot be built says why to who asked for a Rebuild, one whose labels are not known yet
+// too, once its export was tried; and an export that failed is one problem, without the log of the tool's run beside it.
+// Fails when: such a Rebuild is not started, or the log of the run is listed as an information.
+TEST_F(BuildServiceToolTest, ARebuildAndTheProblemsSayWhyAModelCannotBeExported)
+{
+	const auto rebuild = [this] (CBuildService& Service)
+	{
+		const uint64 ticket = Service.Rebuild(Model);
+		EXPECT_NE(ticket, 0u);
+		EXPECT_TRUE(Service.PumpUntil([&] { return Service.GetRebuildResult(ticket).bDone; }, 30.0));
+		return Service.GetRebuildResult(ticket);
+	};
+	const auto expectOne = [] (std::span<const SDiagnostic> Problems, uint32 Code, FStringView Why)
+	{
+		ASSERT_EQ(Problems.size(), 1u) << Problems.back().Message.CStr();
+		EXPECT_EQ(Problems[0].Subject, FString(ModelPath));
+		EXPECT_EQ(Problems[0].Severity, ESeverity::Error);
+		EXPECT_EQ(Problems[0].Code, Code);
+		EXPECT_TRUE(Problems[0].Message.StartsWith(Why)) << Problems[0].Message.CStr();
+	};
+	GLabelsPending.store(true);
+	StartRegistry();
+	CBuildService& service = MakeService();
+	Tool.SetOutcome(test::EFakeToolOutcome::Failed, 2u);
+	const FString failed = FString::Format("FakeTool could not export {}: ", ModelPath);
+	expectOne(rebuild(service).Problems, 0u, failed.View());
+	EXPECT_EQ(service.EnsureTranslate(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	EXPECT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	ASSERT_NE(service.GetBuildProblems(), nullptr);
+	expectOne(*service.GetBuildProblems(), 0u, failed.View());
+
+	Tool.SetMissing("no tool at the new path");
+	service.ReconfigureTool("FakeTool", SToolSettings {});
+	expectOne(rebuild(service).Problems, Imp010, "");
+	Tool.SetFound();
+	service.ReconfigureTool("FakeTool", SToolSettings {});
+	const RebuildResult_D exported = rebuild(service);
+	EXPECT_TRUE(exported.Problems.empty()) << exported.Problems[0].Message.CStr();
+	EXPECT_FALSE(exported.bIdentical) << "there was nothing to compare with";
+
+	GLabelsPending.store(false);
+	gbToolNotFound.store(true);
+	Tool.SetMissing("no tool here either");
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	WriteContent(ModelRelative, FString::Format("{}again\n", ModelSource).View());
+	Rescan({ ModelPath });
+	expectOne(rebuild(service).Problems, Imp010, "");
+}
+
+// Decision 27: a model whose labels stay unknown after its export fails for good, and the list says so until its file changes.
+// Fails when: the list asks for the plan as the scheduler does not, which only finds that the labels are pending.
+TEST_F(BuildServiceToolTest, AModelWhoseExportNamedNoLabelsIsAProblemUntilItsFileChanges)
+{
+	GLabelsPending.store(true);
+	StartRegistry();
+	CBuildService& service = MakeService();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const auto expectListed = [&service]
+	{
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+		ASSERT_NE(problems, nullptr);
+		ASSERT_EQ(problems->size(), 1u);
+		EXPECT_EQ(problems->front().Code, Build001);
+		EXPECT_EQ(problems->front().Subject, FString(ModelPath));
+		EXPECT_EQ(
+			problems->front().Message,
+			FString("its export succeeded but its labels were not found by its re-analysis"));
+	};
+	expectListed();
+	TouchAnotherFile();
+	expectListed();
+	EXPECT_EQ(Tool.GetRuns(), 1u);
+
+	WriteContent(ModelRelative, FString::Format("{}again\n", ModelSource).View());
+	Rescan({ ModelPath });
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+	EXPECT_EQ(Tool.GetRuns(), 1u) << "the list exports nothing";
+}
+
+// Decision 27: a model that was analyzed without its tool has no build, so what reads it fails, until the model's record
+// changes. That the record has no build is the registry's problem and not listed here.
+// Fails when: the reader's problem ends with any registry commit, or outlives the model's next analysis.
+TEST_F(BuildServiceToolTest, AReaderOfAModelWithoutItsToolIsAProblemUntilTheModelIsAnalyzedAgain)
+{
+	gbToolNotFound.store(true);
+	Tool.SetMissing("no tool here");
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	WriteContent("Зображення/Щогла.timg", FString::Format("over {}", ModelGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 reader = IdOf("/Project/Зображення/Щогла.timg");
+	EXPECT_EQ(service.EnsureNow(reader, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const auto expectListed = [&service]
+	{
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+		ASSERT_NE(problems, nullptr);
+		ASSERT_EQ(problems->size(), 1u);
+		EXPECT_EQ(problems->front().Subject, FString("/Project/Зображення/Щогла.timg"));
+		EXPECT_EQ(
+			problems->front().Message, FString::Format("needs '{}', and there is no build step for it", ModelPath));
+	};
+	expectListed();
+	TouchAnotherFile();
+	expectListed();
+
+	gbToolNotFound.store(false);
+	Tool.SetFound();
+	service.ReconfigureTool("FakeTool", SToolSettings {});
+	WriteContent(ModelRelative, FString::Format("{}again\n", ModelSource).View());
+	Rescan({ ModelPath });
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+	EXPECT_EQ(service.EnsureNow(reader, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, reader).CStr();
+}
+
+// The export that runs ends under the tool of its key; what waited was taken back and runs with the new tool, and so does what
+// had failed with the old one, which the manager hears of.
+// Fails when: the waiting requests are left with the scheduler (none taken back), or the boat's failure answers for the new
+// tool too.
+TEST_F(BuildServiceReconfigureTest, WaitingAndFailedExportsRunWithTheNewToolAndTheRunningOneEnds)
+{
+	CBuildService* const service = StartOneRunningThreeWaitingAndOneFailed();
+	const FString oldVersion = Tool.GetIdentity().Version;
+	assets::SToolIdentity identity = Tool.GetIdentity();
+	identity.Version = "2.0.0 222222222222 fake_exporter 2.0.0";
+	identity.Exe = "P:/New/fake-tool.exe";
+	Tool.SetIdentity(identity);
+	test::CLogCapture capture;
+	service->ReconfigureTool("faketool", SToolSettings {});
+	const std::vector<FString> lines = capture.GetLines();
+	EXPECT_TRUE(std::any_of(lines.begin(), lines.end(), [] (const FString& Line)
+	{
+		return Line.Contains("3 waiting request(s) taken back, 1 failed export(s) asked for again");
+	}));
+	EXPECT_EQ(Tool.GetHeld(), 1u) << "the running export goes on";
+	std::vector<SAssetId64> changed;
+	service->DrainChanged([&changed] (SAssetId64 Id) { changed.push_back(Id); });
+	EXPECT_EQ(changed, std::vector<SAssetId64>({ Boat }));
+
+	constexpr EEnsureResult ready = EEnsureResult::Ready;
+	EXPECT_EQ(PumpUntilSettled(*service), std::vector<EEnsureResult>({ ready, ready, ready, ready, ready }));
+	EXPECT_EQ(Tool.GetRuns(), 6u) << "the model's once, the boat's twice";
+	const std::optional<SBuildStateEntry> model = EntryOf(ToolTranslateBuilderName);
+	ASSERT_TRUE(model.has_value());
+	EXPECT_TRUE(HasBytes(model->KeyBlob, oldVersion.View()));
+	for (const FStringLiteral guid : { kBrigGuid, kSchoonerGuid, kTenderGuid, kBoatGuid })
+	{
+		const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName, guid);
+		ASSERT_TRUE(entry.has_value()) << guid;
+		EXPECT_TRUE(HasBytes(entry->KeyBlob, identity.Version.View())) << guid;
+	}
+	EXPECT_EQ(service->GetBuildProblems(), nullptr);
+}
+
+// The export that runs may fail because of the very settings that the new ones replace: that failure is no answer, for an
+// asset that waits for the export and for the asset stage alike, and the new tool is asked.
+// Fails when: either settles on the failure of the tool of before.
+TEST_F(BuildServiceToolTest, ARunningExportThatFailsUnderTheOldSettingsRunsWithTheNewOnes)
+{
+	AddModel("Бриг", kBrigGuid);
+	StartRegistry();
+	const SAssetId64 brig = IdOf("/Project/Моделі/Бриг.toolmodel");
+	CBuildService& service = MakeService();
+	assets::SToolIdentity identity = Tool.GetIdentity();
+	const auto reconfigureWhileItRuns = [&] (FStringView Version, const std::function<EEnsureResult()>& Ask)
+	{
+		Tool.SetOutcome(test::EFakeToolOutcome::Failed, 1u);
+		Tool.HoldExports();
+		EXPECT_EQ(Ask(), EEnsureResult::Building);
+		EXPECT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0));
+		identity.Version = Version;
+		Tool.SetIdentity(identity);
+		service.ReconfigureTool("FakeTool", SToolSettings {});
+		Tool.OpenExports();
+		EEnsureResult result = EEnsureResult::Building;
+		EXPECT_TRUE(service.PumpUntil([&] { return (result = Ask()) != EEnsureResult::Building; }, 30.0));
+		return result;
+	};
+	EXPECT_EQ(
+		reconfigureWhileItRuns(
+			"2.0.0 222222222222 fake_exporter 2.0.0", [&] { return service.Ensure(Model, EBuildPriority::Visible); }),
+		EEnsureResult::Ready)
+		<< Failure(service, Model).CStr();
+	EXPECT_EQ(Tool.GetRuns(), 2u);
+	EXPECT_EQ(
+		reconfigureWhileItRuns(
+			"3.0.0 333333333333 fake_exporter 3.0.0",
+			[&] { return service.EnsureTranslate(brig, EBuildPriority::Visible); }),
+		EEnsureResult::Ready);
+	EXPECT_EQ(Tool.GetRuns(), 4u);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
+// A tool that is not there any more: what waited fails with IMP010, which the problem list has, and settings that find it
+// again end that (the boat's failure is then again the one recorded for that tool).
+// Fails when: a waiting request is sent to the old process, or the failures outlive the settings that caused them.
+TEST_F(BuildServiceReconfigureTest, WaitingExportsFailWithImp010WhenTheNewSettingsFindNoTool)
+{
+	CBuildService* const service = StartOneRunningThreeWaitingAndOneFailed();
+	Tool.SetMissing("no tool at the new path");
+	service->ReconfigureTool("FakeTool", SToolSettings {});
+	constexpr EEnsureResult ready = EEnsureResult::Ready;
+	constexpr EEnsureResult failed = EEnsureResult::Failed;
+	EXPECT_EQ(PumpUntilSettled(*service), std::vector<EEnsureResult>({ ready, failed, failed, failed, failed }));
+	EXPECT_EQ(Tool.GetRuns(), 2u) << "nothing was sent";
+	for (const SAssetId64 id : { Brig, Schooner, Boat })
+	{
+		EXPECT_TRUE(Failure(*service, id).Contains("IMP010")) << Failure(*service, id).CStr();
+	}
+	const std::shared_ptr<const std::vector<SDiagnostic>> problems = service->GetBuildProblems();
+	ASSERT_NE(problems, nullptr);
+	EXPECT_EQ(problems->size(), 4u);
+	for (const SDiagnostic& problem : *problems)
+	{
+		EXPECT_EQ(problem.Code, Imp010) << problem.Subject.CStr();
+		EXPECT_TRUE(problem.Message.Contains("no tool at the new path")) << problem.Message.CStr();
+	}
+
+	Tool.SetFound();
+	service->ReconfigureTool("FakeTool", SToolSettings {});
+	EXPECT_EQ(PumpUntilSettled(*service), std::vector<EEnsureResult>({ ready, ready, ready, failed, ready }));
+	EXPECT_TRUE(Failure(*service, Boat).Contains("the tool failed (as the test asked)"))
+		<< "the same tool: the failure recorded for it stands until a Retry";
+	ASSERT_NE(service->GetBuildProblems(), nullptr);
+	EXPECT_EQ(service->GetBuildProblems()->front().Subject, FString("/Project/Моделі/Човен.toolmodel"));
+}
+#endif
