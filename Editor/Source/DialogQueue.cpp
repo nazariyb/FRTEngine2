@@ -48,6 +48,20 @@ void DrawRefusal (FStringView Text)
 
 // ---------------- The list with ticks ----------------
 
+// What a line is called.
+[[nodiscard]] FString GetLineLabel (const assets::PlanChoice_D& Line, const DialogLineChoice_D* Choice)
+{
+	return unicode::ToDisplayText(Choice != nullptr && !Choice->Label.IsEmpty() ? Choice->Label : Line.Subject);
+}
+
+// Of one option, with its round button.
+[[nodiscard]] float GetOptionWidth (const FString& Option)
+{
+	return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
+		+ ImGui::CalcTextSize(unicode::ToDisplayText(Option).CStr()).x;
+}
+
+// Of all of them, beside each other.
 [[nodiscard]] float GetOptionsWidth (const DialogLineChoice_D& Choice)
 {
 	const ImGuiStyle& style = ImGui::GetStyle();
@@ -62,17 +76,46 @@ void DrawRefusal (FStringView Text)
 	float width = 0.0f;
 	for (const FString& option : Choice.Options)
 	{
-		width += ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + style.ItemSpacing.x
-			+ ImGui::CalcTextSize(unicode::ToDisplayText(option).CStr()).x;
+		width += GetOptionWidth(option) + style.ItemSpacing.x;
 	}
 	return width;
+}
+
+/**
+ * Whether another option of that width goes on the next line. End: where the ones before it on this line end, counted from the
+ * first one; it moves behind this one.
+ */
+[[nodiscard]] bool BreaksLine (float& End, float OptionWidth, float Width)
+{
+	const float spacing = ImGui::GetStyle().ItemSpacing.x;
+	const bool bBreaks = End > 0.0f && End + spacing + OptionWidth > Width;
+	End = End > 0.0f && !bBreaks ? End + spacing + OptionWidth : OptionWidth;
+	return bBreaks;
+}
+
+// How many lines the options take in that width.
+[[nodiscard]] uint32 CountOptionLines (const DialogLineChoice_D& Choice, float Width)
+{
+	uint32 lines = 1u;
+	float end = 0.0f;
+	for (size_t i = 0u; i < Choice.Options.size() && !Choice.bMenu; ++i)
+	{
+		lines += BreaksLine(end, GetOptionWidth(Choice.Options[i]), Width) ? 1u : 0u;
+	}
+	return lines;
+}
+
+// How far options below a line stand to the right of it.
+[[nodiscard]] float GetOptionsIndent ()
+{
+	return ImGui::GetFontSize() + ImGui::GetStyle().ItemSpacing.x;
 }
 
 // Whether the options have a line of their own, below what they are about.
 [[nodiscard]] bool NeedsSecondLine (const assets::PlanChoice_D& Line, const DialogLineChoice_D& Choice, float Width)
 {
 	const ImGuiStyle& style = ImGui::GetStyle();
-	const float before = ImGui::CalcTextSize(unicode::ToDisplayText(Line.Subject).CStr()).x + style.ItemSpacing.x
+	const float before = ImGui::CalcTextSize(GetLineLabel(Line, &Choice).CStr()).x + style.ItemSpacing.x
 		+ ImGui::CalcTextSize(Choice.Text.CStr()).x + style.ItemSpacing.x + ImGui::GetFrameHeightWithSpacing();
 	return !Choice.Options.empty() && before + GetOptionsWidth(Choice) > Width;
 }
@@ -103,19 +146,71 @@ bool DrawOptions (DialogLineChoice_D& Choice)
 		}
 		return bChanged;
 	}
+	const float start = ImGui::GetCursorPosX();
+	const float width = ImGui::GetContentRegionAvail().x;
+	const float room = width - GetOptionWidth({});
+	float end = 0.0f;
 	for (uint32 i = 0u; i < Choice.Options.size(); ++i)
 	{
-		if (i != 0u)
+		const FString option = unicode::ToDisplayText(Choice.Options[i]);
+		if (BreaksLine(end, GetOptionWidth(option), width))
+		{
+			ImGui::SetCursorPosX(start);
+		}
+		else if (i != 0u)
 		{
 			ImGui::SameLine();
 		}
-		if (ImGui::RadioButton(unicode::ToDisplayText(Choice.Options[i]).CStr(), i == Choice.Chosen))
+		const FString shown = ui::CutText(option, room, 1u).front();
+		if (ImGui::RadioButton(FString::Format("{}###{}", shown, i).CStr(), i == Choice.Chosen))
 		{
 			Choice.Chosen = i;
 			bChanged = true;
 		}
+		if (shown != option && ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("%s", option.CStr());
+		}
 	}
 	return bChanged;
+}
+
+// What a line is about, what it becomes and what is said of it, each cut in its middle where the line is too short for all.
+void DrawLineText (const assets::PlanChoice_D& Line, const DialogLineChoice_D* Choice)
+{
+	const float width = ImGui::GetContentRegionAvail().x;
+	const float spacing = ImGui::GetStyle().ItemSpacing.x;
+	const auto measure = [spacing] (const FString& Text)
+	{
+		return Text.IsEmpty() ? 0.0f : ImGui::CalcTextSize(Text.CStr()).x + spacing;
+	};
+	constexpr const char* arrow = "->";
+	const bool bLabel = Choice != nullptr && !Choice->Label.IsEmpty();
+	const bool bProposed = !bLabel && !Line.Proposed.IsEmpty() && (Choice == nullptr || Choice->Options.empty());
+	const FString proposed = bProposed ? unicode::ToDisplayText(Line.Proposed) : FString();
+	const FString text = Choice != nullptr ? unicode::ToDisplayText(Choice->Text) : FString();
+	const float behind = measure(proposed) + (bProposed ? measure(arrow) : 0.0f) + measure(text);
+
+	ui::DrawTextCut(GetLineLabel(Line, Choice), std::max(width - behind, width * 0.5f));
+	if (bLabel && ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("%s", unicode::ToDisplayText(Line.Subject).CStr());
+	}
+	if (bProposed)
+	{
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", arrow);
+		ImGui::SameLine();
+		const float rest = ImGui::GetContentRegionAvail().x;
+		ui::DrawTextCut(proposed, std::max(rest - measure(text), rest * 0.5f));
+	}
+	if (!text.IsEmpty())
+	{
+		ImGui::SameLine();
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ui::DrawTextCut(text, ImGui::GetContentRegionAvail().x);
+		ImGui::PopStyleColor();
+	}
 }
 
 // Whether the tick or the choice was changed.
@@ -131,30 +226,19 @@ bool DrawLine (assets::PlanChoice_D& Line, bool bTick, DialogLineChoice_D* Choic
 		bChanged = ImGui::Checkbox("##tick", &Line.bSelected);
 		ImGui::SameLine();
 	}
-	ui::TextUnformatted(unicode::ToDisplayText(Line.Subject));
-	if (!Line.Proposed.IsEmpty() && (Choice == nullptr || Choice->Options.empty()))
+	const float start = ImGui::GetCursorPosX();
+	DrawLineText(Line, Choice);
+	if (Choice != nullptr && !Choice->Options.empty())
 	{
-		ImGui::SameLine();
-		ImGui::TextDisabled("->");
-		ImGui::SameLine();
-		ui::TextUnformatted(unicode::ToDisplayText(Line.Proposed));
-	}
-	if (Choice != nullptr)
-	{
-		if (!Choice->Text.IsEmpty())
+		if (NeedsSecondLine(Line, *Choice, width))
+		{
+			ImGui::SetCursorPosX(start + GetOptionsIndent());
+		}
+		else
 		{
 			ImGui::SameLine();
-			ImGui::TextDisabled("%s", unicode::ToDisplayText(Choice->Text).CStr());
 		}
-		if (!Choice->Options.empty())
-		{
-			if (NeedsSecondLine(Line, *Choice, width))
-			{
-				ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0.0f));
-			}
-			ImGui::SameLine();
-			bChanged = DrawOptions(*Choice) || bChanged;
-		}
+		bChanged = DrawOptions(*Choice) || bChanged;
 	}
 	ImGui::EndGroup();
 	ImGui::EndDisabled();
@@ -184,7 +268,10 @@ bool DrawLine (assets::PlanChoice_D& Line, bool bTick, DialogLineChoice_D* Choic
 	{
 		const assets::PlanChoice_D& line = Dialog.Lines[i];
 		const DialogLineChoice_D* const choice = i < Dialog.Choices.size() ? &Dialog.Choices[i] : nullptr;
-		height += choice != nullptr && NeedsSecondLine(line, *choice, width) ? 2.0f * row : row;
+		const uint32 below = choice != nullptr && NeedsSecondLine(line, *choice, width)
+			? CountOptionLines(*choice, width - GetOptionsIndent())
+			: 0u;
+		height += row * static_cast<float>(1u + below);
 		if (!line.Refusal.IsEmpty() && (choice == nullptr || !choice->bGrey))
 		{
 			height += ImGui::CalcTextSize(line.Refusal.CStr(), nullptr, false, width).y + style.ItemSpacing.y;
@@ -357,12 +444,8 @@ void DrawTable (const DialogTable_D& Table)
 				{
 					ImGui::TextDisabled("%s ->", unicode::ToDisplayText(*value.Old).CStr());
 					ImGui::SameLine();
-					ImGui::TextColored(ui::kInfoColor, "%s", unicode::ToDisplayText(value.Value).CStr());
 				}
-				else
-				{
-					ui::TextUnformatted(unicode::ToDisplayText(value.Value));
-				}
+				ui::TextUnformatted(unicode::ToDisplayText(value.Value));
 			}
 		}
 	}
@@ -621,6 +704,12 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	if (dialog.Pick && dialog.Pick->bAbove)
 	{
 		bChanged = DrawPick(*dialog.Pick, PickerHost) || bChanged;
+		// One sentence, if there is room for it.
+		ImGui::SameLine();
+		if (ImGui::CalcTextSize(unicode::ToDisplayText(dialog.Text).CStr()).x > ImGui::GetContentRegionAvail().x)
+		{
+			ImGui::NewLine();
+		}
 	}
 	if (!dialog.Text.IsEmpty())
 	{

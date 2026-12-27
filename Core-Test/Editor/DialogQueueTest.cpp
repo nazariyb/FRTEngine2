@@ -68,17 +68,24 @@ struct DialogWorld_T
 
 using Answers_T = std::vector<FString>;
 
-// How far the list of the dialog that is shown scrolls; negative when there is none.
-[[nodiscard]] float GetListScroll ()
+// The list of the dialog that is shown; null: it has none.
+[[nodiscard]] const ImGuiWindow* FindList ()
 {
 	for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows)
 	{
 		if (window->WasActive && FStringView(window->Name).Contains("##lines"))
 		{
-			return window->ScrollMax.y;
+			return window;
 		}
 	}
-	return -1.0f;
+	return nullptr;
+}
+
+// How far it scrolls; negative when there is none.
+[[nodiscard]] float GetListScroll ()
+{
+	const ImGuiWindow* const list = FindList();
+	return list != nullptr ? list->ScrollMax.y : -1.0f;
 }
 
 // The window of the dialog that is shown.
@@ -233,6 +240,41 @@ TEST(DialogQueueTest, AListIsAsTallAsItsLinesUntilItScrolls)
 	world.Ask(dialog);
 	world.Run(4u);
 	EXPECT_GT(GetListScroll(), 0.0f);
+}
+
+TEST(DialogQueueTest, ALongLineIsCutAndItsOptionsStandBelowEachOther)
+{
+	DialogWorld_T world;
+	EditorDialog_D dialog = MakeDialog("Список");
+	const FString name = FString::Format("{}.png", FString::Repeat("Дуже_довга_назва_", 12u));
+	dialog.Lines.resize(3u);
+	dialog.Choices.resize(3u);
+	for (size_t i = 0u; i < dialog.Lines.size(); ++i)
+	{
+		dialog.Lines[i].Subject = FString::Format("/Project/{}", name);
+		dialog.Lines[i].Proposed = FString::Format("/Project/Images/{}", name);
+		dialog.Choices[i].Text = "already here:";
+	}
+	dialog.Choices[1].Label = name;
+	dialog.Choices[2].Options = { "Replace its contents", FString::Format("Keep both, as {}", name), "Skip" };
+	dialog.Choices[2].Chosen = 0u;
+	world.Ask(dialog);
+	world.Run(4u);
+	const ImGuiWindow* list = FindList();
+	ASSERT_NE(list, nullptr);
+	EXPECT_LE(list->ContentSize.x, list->InnerRect.GetWidth()) << "nothing is out of sight";
+	EXPECT_EQ(GetListScroll(), 0.0f);
+	const float height = list->ContentSize.y;
+	world.Press(ImGuiKey_Escape);
+
+	// Short ones stand beside each other.
+	dialog.Choices[2].Options[1] = "Keep both";
+	world.Ask(dialog);
+	world.Run(4u);
+	list = FindList();
+	ASSERT_NE(list, nullptr);
+	EXPECT_LT(list->ContentSize.y, height);
+	EXPECT_EQ(GetListScroll(), 0.0f);
 }
 
 TEST(DialogQueueTest, ANameIsTypedAndEnterInItPressesTheFirstButton)

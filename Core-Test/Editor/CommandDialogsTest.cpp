@@ -187,7 +187,7 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 	AssetCommandPlan_D plan;
 	EditorDialog_D dialog = world.Show(command, plan);
 	EXPECT_EQ(dialog.Title, "Delete 2 assets: Цегла.png, Дерево.png");
-	EXPECT_EQ(dialog.Text, "Nothing uses it.");
+	EXPECT_EQ(dialog.Text, "Nothing uses them.");
 	EXPECT_EQ(dialog.Notes, (Names_T { "The files go to the Recycle Bin. Ctrl+Z brings them back." }));
 	EXPECT_FALSE(dialog.Pick);
 
@@ -264,6 +264,7 @@ TEST(CommandDialogsTest, AnImportAsksWhatToDoWithEachNameThatIsTaken)
 	EditorDialog_D dialog = world.Show(command, plan);
 	EXPECT_EQ(dialog.Title, "Import 4 files into /Project/Images");
 	ASSERT_EQ(dialog.Choices.size(), 4u);
+	EXPECT_EQ(dialog.Choices[0].Label, "Brick.png") << "all come from one folder, whose path says nothing";
 	EXPECT_EQ(dialog.Choices[0].Text, "new");
 	EXPECT_EQ(dialog.Choices[1].Text, "already here:");
 	EXPECT_EQ(dialog.Choices[1].Options, (Names_T { "Replace its contents", "Keep both, as Rock_1.png", "Skip" }));
@@ -319,6 +320,7 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 	EXPECT_EQ(dialog.Text, "Move 1 asset to /Project/Models.");
 	ASSERT_EQ(dialog.Lists.size(), 2u);
 	EXPECT_EQ(dialog.Lists[0].Text, "2 files use what you move by its path:");
+	EXPECT_EQ(dialog.Lists[0].Lines[0].Subject, "Wall.gltf");
 	EXPECT_EQ(dialog.Lists[1].Text, "These files are used by it and would stay behind:");
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Move together", "Move anyway", "Cancel" }));
 	EXPECT_TRUE(MakeAnsweredCommand(command, dialog, 0u)->Options.bMoveTogether);
@@ -331,6 +333,14 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 	EXPECT_EQ(dialog.Lists[0].Text, "2 files use Цегла.png by its path:");
 	EXPECT_EQ(dialog.Notes, (Names_T { "They keep working through the old path." }));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Rename anyway", "Cancel" }));
+	// Two files of the same name: each with its folder.
+	plan.Uses[1] = world.MakeUse("/Project/Models/Wall.gltf", "images[1]", AssetUseKind_E::Path);
+	plan.Uses.push_back(world.MakeUse("/Project/Models/Crate.gltf", "images[0]", AssetUseKind_E::Path));
+	dialog = world.Show(command, plan);
+	ASSERT_EQ(dialog.Lists[0].Lines.size(), 3u);
+	EXPECT_EQ(dialog.Lists[0].Lines[0].Subject, "/Project/Models/Old/Wall.gltf");
+	EXPECT_EQ(dialog.Lists[0].Lines[1].Subject, "/Project/Models/Wall.gltf");
+	EXPECT_EQ(dialog.Lists[0].Lines[2].Subject, "Crate.gltf");
 
 	// Many at once, or a folder: by accident a whole project moves with one drag.
 	SAssetCommand many = world.Make(Move);

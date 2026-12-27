@@ -1,6 +1,7 @@
 #include "CommandDialogs.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -140,19 +141,36 @@ constexpr CsvSign_D kDecimalSigns[] = { { ".", '.' }, { ",", ',' } };
 template <typename TPredicate>
 [[nodiscard]] DialogList_D ListUses (const AssetCommandPlan_D& Plan, TPredicate Takes)
 {
+	// The name of a file is enough, but where files of several folders have the same.
+	std::unordered_map<FString, FStringView> paths;
+	std::vector<FString> shared;
+	for (const AssetUse_D& use : Plan.Uses)
+	{
+		const auto [path, bNew] = paths.try_emplace(FString(GetFileName(use.UserPath.View().SplitFirst('#').Left)));
+		const FStringView file = use.UserPath.View().SplitFirst('#').Left;
+		if (!bNew && path->second != file)
+		{
+			shared.push_back(path->first);
+		}
+		path->second = file;
+	}
 	DialogList_D list;
 	for (const AssetUse_D& use : Plan.Uses)
 	{
-		if (Takes(use))
+		if (!Takes(use))
 		{
-			const bool bCode = use.Kind == AssetUseKind_E::Code;
-			list.Lines.push_back({
-				bCode
-					? FString::Format("{}:{}", GetFileName(use.UserPath), use.Where.View().SplitFirst(':').Left)
-					: FString(GetLeaf(use.UserPath)),
-				bCode ? FString("FRT_ASSET") : use.Where
-			});
+			continue;
 		}
+		const FString file(GetFileName(use.UserPath.View().SplitFirst('#').Left));
+		const bool bShared = std::ranges::find(shared, file) != shared.end();
+		const bool bCode = use.Kind == AssetUseKind_E::Code;
+		const FStringView name = bShared ? use.UserPath.View()
+			: bCode ? GetFileName(use.UserPath)
+			: GetLeaf(use.UserPath);
+		list.Lines.push_back({
+			bCode ? FString::Format("{}:{}", name, use.Where.View().SplitFirst(':').Left) : FString(name),
+			bCode ? FString("FRT_ASSET") : use.Where
+		});
 	}
 	return list;
 }
@@ -318,7 +336,7 @@ void MakeDeleteDialog (
 {
 	if (Plan.Uses.empty())
 	{
-		Dialog.Text = "Nothing uses it.";
+		Dialog.Text = Command.Items.size() == 1u ? "Nothing uses it." : "Nothing uses them.";
 	}
 	else
 	{
@@ -338,8 +356,13 @@ void MakeImportDialog (const SAssetCommand& Command, const AssetCommandPlan_D& P
 	{
 		PlanChoice_D& line = Dialog.Lines[i];
 		DialogLineChoice_D& choice = Dialog.Choices.emplace_back();
+		choice.Label = FString(GetFileName(line.Subject));
 		if (line.Candidates.empty())
 		{
+			if (const FStringView name = GetLeaf(line.Proposed); !name.IsEmpty() && choice.Label != name)
+			{
+				choice.Label += FString::Format(" -> {}", name);
+			}
 			choice.Text = line.Uses == 0u ? FString("new")
 				: line.Uses == 1u ? FString("new, with 1 file that stands next to it")
 				: FString::Format("new, with {} files that stand next to it", line.Uses);

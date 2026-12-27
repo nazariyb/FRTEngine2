@@ -457,6 +457,7 @@ QueryBarInput_D QueryBar_T::DrawField (const QueryBarHost_H& Host, float Width)
 		{
 			ImGui::SetTooltip("Search by type, label or state");
 		}
+		ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y), ImGuiCond_Appearing);
 		if (ImGui::BeginPopup("##menus"))
 		{
 			input.bChanged = DrawMenus(Host) || input.bChanged;

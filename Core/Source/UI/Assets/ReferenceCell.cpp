@@ -253,9 +253,15 @@ bool DrawPicker (ImGuiID Id, const ReferenceCellHost_H& Host, assets::SArchiveRe
 	return record.has_value() || !picked->Asset.IsValid();
 }
 
+// What a reference that leads nowhere has to say: the path of its target, as it was.
+[[nodiscard]] FString GetPathHint (const assets::SArchiveRef& Ref)
+{
+	const FString hint = Ref.Path.IsEmpty() ? Ref.Id.Guid.ToString() : Ref.Path;
+	return Ref.IsNull() ? FString("None") : Ref.IsRow() ? FString::Format("{}#{}", hint, Ref.Row) : hint;
+}
+
 // The picture, the name and the type over the item that was drawn last.
 void DrawTarget (
-	const IReferenceTextResolver& References,
 	const ReferenceCellHost_H& Host,
 	const ReferenceCell_D& Cell,
 	const std::optional<assets::SAssetData>& Target)
@@ -270,41 +276,38 @@ void DrawTarget (
 		style.FrameRounding);
 	ImGui::SetCursorScreenPos(ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y));
 	ImGui::PushClipRect(min, max, true);
-	const float right = max.x - style.FramePadding.x;
+	const FString type =
+		Target ? assets::DescribeAssetType(*Host.View, Target->Record) : assets::DescribePicked(MakeRequest(Cell));
 	if (Target)
 	{
 		assets::AssetTile_D tile;
-		tile.Type = assets::DescribeAssetType(*Host.View, Target->Record);
+		tile.Type = type;
 		DrawAssetPicture(
 			tile, Host.FindPicture ? Host.FindPicture(Target->Id) : ImTextureID_Invalid, ImGui::GetTextLineHeight());
 		ImGui::SameLine();
-		const float type = ImGui::CalcTextSize(tile.Type.CStr()).x;
-		const float room = right - ImGui::GetCursorScreenPos().x;
-		const bool bType = room > type * 2.0f;
-		DrawTextCut(unicode::ToDisplayText(Target->Name), bType ? room - type - style.ItemSpacing.x : room);
-		if (bType)
-		{
-			ImGui::SetCursorScreenPos(ImVec2(right - type, min.y + style.FramePadding.y));
-			ImGui::TextDisabled("%s", tile.Type.CStr());
-		}
 	}
-	else
+	const bool bWrong = !Target && (Cell.Ref.IsNull() ? Cell.bRequired : !Host.bScanning);
+	const FString text = Target ? FString(Target->Name)
+		: !Cell.Ref.IsNull() && Host.bScanning ? FString("...")
+		: GetPathHint(Cell.Ref);
+	const float right = max.x - style.FramePadding.x;
+	const float room = right - ImGui::GetCursorScreenPos().x;
+	const float typeWidth = ImGui::CalcTextSize(type.CStr()).x;
+	const bool bType = room > typeWidth * 2.0f;
+	ImGui::PushStyleColor(
+		ImGuiCol_Text, bWrong ? kErrorColor : ImGui::GetStyleColorVec4(Target ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+	DrawTextCut(unicode::ToDisplayText(text), bType ? room - typeWidth - style.ItemSpacing.x : room);
+	ImGui::PopStyleColor();
+	if (bType)
 	{
-		const bool bNull = Cell.Ref.IsNull();
-		const FString text = !bNull && Host.bScanning ? FString("...") : FormatReference(Cell, &References);
-		const bool bGone = !bNull && !Host.bScanning;
-		ImGui::PushStyleColor(
-			ImGuiCol_Text,
-			bGone || (bNull && Cell.bRequired) ? kErrorColor : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-		DrawTextCut(unicode::ToDisplayText(text), right - ImGui::GetCursorScreenPos().x);
-		ImGui::PopStyleColor();
+		ImGui::SetCursorScreenPos(ImVec2(right - typeWidth, min.y + style.FramePadding.y));
+		ImGui::TextDisabled("%s", type.CStr());
 	}
 	ImGui::PopClipRect();
 	if (bHovered)
 	{
 		ImGui::SetTooltip(
-			"%s%s",
-			unicode::ToDisplayText(Target ? FString(Target->MountPath) : FormatReference(Cell, &References)).CStr(),
+			"%s%s", unicode::ToDisplayText(Target ? FString(Target->MountPath) : GetPathHint(Cell.Ref)).CStr(),
 			Cell.bReadOnly ? "" : "\nClick to pick another one, Ctrl+click to type a path");
 	}
 }
@@ -371,11 +374,7 @@ bool TakeReference (
 	return false;
 }
 
-bool DrawLine (
-	const IReferenceTextResolver& References,
-	const ReferenceCellHost_H& Host,
-	const ReferenceCell_D& Cell,
-	assets::SArchiveRef& Out)
+bool DrawLine (const ReferenceCellHost_H& Host, const ReferenceCell_D& Cell, assets::SArchiveRef& Out)
 {
 	const ImGuiID id = ImGui::GetID("##cell");
 	const float height = ImGui::GetFrameHeight();
@@ -390,13 +389,15 @@ bool DrawLine (
 		}
 	}
 	const bool bArrow = target && Host.ShowTarget;
-	const bool bCross = !Cell.bReadOnly && !Cell.Ref.IsNull();
+	// A broken one has buttons with words below it instead of the cross.
+	const bool bBroken = !Cell.bReadOnly && !Cell.Ref.IsNull() && !target && !Host.bScanning;
+	const bool bCross = !Cell.bReadOnly && !Cell.Ref.IsNull() && !bBroken;
 	const float width = ImGui::CalcItemWidth() - height * static_cast<float>((bArrow ? 1 : 0) + (bCross ? 1 : 0));
 	bool bChosen = false;
 	ImGui::BeginGroup();
 	const bool bPressed =
 		ImGui::InvisibleButton("##cell", ImVec2(std::max(width, height), height), ImGuiButtonFlags_EnableNav);
-	DrawOverItem([&] { DrawTarget(References, Host, Cell, target); });
+	DrawOverItem([&] { DrawTarget(Host, Cell, target); });
 	bChosen = TakeReference(id, Host, Cell, target, Out);
 	if (bArrow)
 	{
@@ -410,11 +411,10 @@ bool DrawLine (
 			ImGui::SetTooltip("Go to it");
 		}
 	}
-	if (bCross)
+	const auto drawClear = [&] (auto DrawButton)
 	{
-		ImGui::SameLine(0.0f, 0.0f);
 		ImGui::BeginDisabled(Cell.bRequired);
-		if (ImGui::Button(kClearText, ImVec2(height, height)))
+		if (DrawButton())
 		{
 			Out = {};
 			bChosen = true;
@@ -424,8 +424,13 @@ bool DrawLine (
 		{
 			ImGui::SetTooltip("%s", Cell.bRequired ? "This field needs a value" : "Clear");
 		}
+	};
+	if (bCross)
+	{
+		ImGui::SameLine(0.0f, 0.0f);
+		drawClear([&] { return ImGui::Button(kClearText, ImVec2(height, height)); });
 	}
-	if (bCross && !target && !Host.bScanning)
+	if (bBroken)
 	{
 		if (ImGui::SmallButton("Locate"))
 		{
@@ -438,11 +443,7 @@ bool DrawLine (
 			OpenPicker(id, Host, Cell, std::move(candidates));
 		}
 		ImGui::SameLine();
-		if (ImGui::SmallButton("Clear"))
-		{
-			Out = {};
-			bChosen = true;
-		}
+		drawClear([] { return ImGui::SmallButton("Clear"); });
 	}
 	if (gRefusal.Id == id && gRefusal.Object == Host.Object && gRefusal.Until > ImGui::GetTime())
 	{
@@ -479,7 +480,7 @@ bool DrawReferenceCell (
 	{
 		return !Cell.bReadOnly && FindTyped(ImGui::GetID("##ref"), Host.Object) != nullptr
 			? DrawField(References, Host, Cell, Out)
-			: DrawLine(References, Host, Cell, Out);
+			: DrawLine(Host, Cell, Out);
 	}
 #endif
 	ui::TextUnformatted(FormatReference(Cell, &References));

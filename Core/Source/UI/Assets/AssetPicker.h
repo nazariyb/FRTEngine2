@@ -128,8 +128,7 @@ private:
 	bool bOpen = false;
 	bool bOpening = false;   // the popup is not there yet
 	bool bLinesDirty = false;
-	bool bScroll = false;      // the marked line was moved
-	bool bWholeRows = false;   // the lines of a row picker have all rows
+	bool bScroll = false;   // the marked line was moved
 };
 }
 #endif

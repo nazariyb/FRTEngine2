@@ -161,6 +161,7 @@ TEST(ReferenceCellTest, ATargetThatIsGoneIsShownWithItsPathAndCanBeCleared)
 {
 	FRT_TEST_MEMORY_POOL();
 	CellWorld_T world;
+	world.Host.Object = "/Project/Models/Цей.frt";   // or what a cell in this place refused before still stands below it
 	world.Cell.Ref.Id.Guid = SGuid::NewRandom();
 	world.Cell.Ref.Path = "/Project/Images/Зникле.png";
 	FString text = world.Read();
@@ -171,10 +172,17 @@ TEST(ReferenceCellTest, ATargetThatIsGoneIsShownWithItsPathAndCanBeCleared)
 	EXPECT_FALSE(text.View().Contains("Locate")) << "it may be found yet: " << text.CStr();
 	world.Host.bScanning = false;
 	world.Run();
+	// "Clear", behind "Locate" below the line. The field may refuse to name nothing.
 	const ImRect cell = world.PlaceOf("cell");
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const float locate = ImGui::CalcTextSize("Locate").x + 2.0f * style.FramePadding.x + style.ItemSpacing.x;
+	const ImVec2 clear(cell.Min.x + locate + 8.0f, cell.Max.y - 8.0f);
+	world.Cell.bRequired = true;
+	world.Click(clear);
 	EXPECT_EQ(world.Edits, 0u);
-	// The cross at the end of the line.
-	world.Click(ImVec2(cell.Min.x + 400.0f - 8.0f, cell.Min.y + 8.0f));
+	world.Cell.bRequired = false;
+	world.Wait();
+	world.Click(clear);
 	EXPECT_EQ(world.Edits, 1u);
 	EXPECT_EQ(world.Target(), "nothing");
 }

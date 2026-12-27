@@ -33,6 +33,7 @@ struct DialogLineChoice_D
 	uint32 Chosen = ~0u;            // a place in Options; past its end: nothing yet
 	bool bMenu = false;
 	bool bGrey = false;   // it cannot be ticked, and the line's Refusal says why in its tooltip
+	FString Label;        // stands in place of the subject and of what is proposed; empty: both stand there
 
 	[[nodiscard]] bool operator== (const DialogLineChoice_D&) const = default;
 };
