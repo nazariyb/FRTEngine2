@@ -101,6 +101,8 @@ public:
 	// Grows whenever something else is shown.
 	[[nodiscard]] uint64 GetSerial () const noexcept { return Serial; }
 	[[nodiscard]] const assets::CDataView& GetData () const noexcept { return Data; }
+	// What is listed. Not the host's search while that cannot be read, as half a query is while it is typed.
+	[[nodiscard]] const assets::BrowserSearch_D& GetShownSearch () const noexcept { return Shown; }
 	[[nodiscard]] bool IsPaneFocused () const noexcept { return bPaneFocused; }
 	[[nodiscard]] assets::SelectionEntry_D GetEntry (uint32 Place) const;
 	[[nodiscard]] uint32 GetCount () const noexcept { return GetExtra() + Items.GetCount(); }
@@ -148,6 +150,7 @@ private:
 
 
 	void Update (const AssetPaneHost_H& Host);
+	void TakeSearch (const AssetPaneHost_H& Host);
 	void ListFolders (const AssetPaneHost_H& Host);
 	void ListParts ();
 	// 1 while the field for a new file stands in front of everything.
@@ -170,7 +173,10 @@ private:
 	assets::BrowserItems_T Items;
 	uint64 Serial = 0u;
 	uint32 AssetCount = 0u;
-	std::optional<assets::BrowserSearch_D> Asked;   // what the scope of Data was made of
+	std::optional<assets::BrowserSearch_D> Asked;   // the host's
+	assets::BrowserSearch_D Shown;                  // what is listed: the last one of this folder that could be read
+	bool bUnread = false;                           // Asked cannot be read
+	uint64 ReadRevision = ~0ull;                    // of the view with which that was tried
 	bool bNewName = false;
 	std::optional<assets::SelectionEntry_D> NamedEntry;   // whose name was typed here in the last frame
 

@@ -762,7 +762,7 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 	const uint32 selected = static_cast<uint32>(Host.Selection.GetEntries().size());
 	const uint32 hidden = selected - static_cast<uint32>(shown.size());
 	FString counts;
-	if (!Search.IsPlain())
+	if (!Pane.GetShownSearch().IsPlain())
 	{
 		counts = CountOf(Pane.GetAssetCount(), "asset matches", "assets match");
 	}

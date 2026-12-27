@@ -1326,4 +1326,38 @@ TEST(AssetBrowserTest, WhatIsScrolledOutOfItsPaneTakesNothing)
 		}
 	}
 }
+
+TEST(AssetBrowserTest, WhatIsShownStaysWhileASearchCannotBeRead)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	const Names_T models = world.Listed();
+	world.Browser.FocusSearch();
+	world.Run(3u);
+	world.Type("(");
+	EXPECT_EQ(world.Listed(), models) << "nothing can be read yet, so what is shown stays";
+	EXPECT_TRUE(world.Says("1 folder, 1 asset"));
+	world.Type("rust");
+	EXPECT_EQ(world.Listed(), models);
+	world.Type(")");
+	EXPECT_EQ(world.Listed(), (Names_T { "M_Rust" }));
+	world.Type(" (");
+	EXPECT_EQ(world.Listed(), (Names_T { "M_Rust" }));
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Listed(), models);
+
+	// Another folder has nothing of this one in it, whatever its search says.
+	world.GoTo(kImages, "(");
+	EXPECT_EQ(world.Listed(), Names_T {});
+	EXPECT_TRUE(world.Says("The search cannot be read."));
+	// Nor can a type that nobody knows.
+	world.GoTo(kModels);
+	world.Browser.FocusSearch();
+	world.Run(3u);
+	world.Type("type:Mat");
+	EXPECT_EQ(world.Listed(), models);
+	world.Type("erial");
+	EXPECT_EQ(world.Listed(), (Names_T { "M_Rust" }));
+}
 #endif

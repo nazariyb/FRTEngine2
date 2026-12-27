@@ -8,6 +8,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // the window's inner rectangle
 
+#include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
@@ -91,17 +92,17 @@ size_t AssetPane_T::IdHasher_T::operator() (const assets::SAssetId& Id) const no
 
 void AssetPane_T::ListFolders (const AssetPaneHost_H& Host)
 {
-	const bool bPlain = Host.Search.IsPlain();
-	if (bPlain ? ListedFolder == Host.Search.Folder && ListedTree == Host.Tree : !ListedFolder)
+	const bool bPlain = Shown.IsPlain();
+	if (bPlain ? ListedFolder == Shown.Folder && ListedTree == Host.Tree : !ListedFolder)
 	{
 		return;
 	}
 	Folders.clear();
 	ListedTree = Host.Tree;
-	ListedFolder = bPlain ? std::optional(Host.Search.Folder) : std::nullopt;
+	ListedFolder = bPlain ? std::optional(Shown.Folder) : std::nullopt;
 	++Serial;
-	const uint32 folder = bPlain ? Host.Tree->Find(Host.Search.Folder) : assets::kNoFolder;
-	if (!bPlain || (folder == assets::kNoFolder && !Host.Search.Folder.IsEmpty()))
+	const uint32 folder = bPlain ? Host.Tree->Find(Shown.Folder) : assets::kNoFolder;
+	if (!bPlain || (folder == assets::kNoFolder && !Shown.Folder.IsEmpty()))
 	{
 		return;
 	}
@@ -147,6 +148,33 @@ void AssetPane_T::ListParts ()
 	}
 }
 
+void AssetPane_T::TakeSearch (const AssetPaneHost_H& Host)
+{
+	// One that names a type which the first scan has not found yet may be right with the next commit.
+	if (Asked == Host.Search && (!bUnread || ReadRevision == Host.View.GetRevision()))
+	{
+		return;
+	}
+	const bool bElsewhere = !Asked || Shown.Folder != Host.Search.Folder;
+	Asked = Host.Search;
+	ReadRevision = Host.View.GetRevision();
+	const std::optional<assets::SAssetQuery> query = assets::SAssetQuery::Parse(Host.Search.Text);
+	assets::SCompiledQuery compiled;
+	bUnread = !query || !Host.View.Compile(*query, compiled);
+	if (!bUnread || bElsewhere)
+	{
+		Shown = Host.Search;
+		Data.SetScope(assets::MakeBrowserScope(Shown));
+	}
+	if (bUnread && bElsewhere)
+	{
+		Data.DropRows();   // what was listed is of another folder
+		Tiles.clear();
+		++Serial;
+	}
+	Data.SetQuery(Host.Search.Text);
+}
+
 void AssetPane_T::Update (const AssetPaneHost_H& Host)
 {
 	const NameEdit_D* const edit = Host.NameField.GetEdit();
@@ -163,16 +191,11 @@ void AssetPane_T::Update (const AssetPaneHost_H& Host)
 	{
 		ScrollTo(*named, true);   // the keyboard was in the field, which is gone
 	}
+	TakeSearch(Host);
 	ListFolders(Host);
-	if (Asked != Host.Search)
-	{
-		Asked = Host.Search;
-		Data.SetScope(assets::MakeBrowserScope(Host.Search));
-		Data.SetQuery(Host.Search.Text);
-	}
 	Data.SetSort(Host.SortColumn.IsEmpty() ? kNameColumn.View() : Host.SortColumn, Host.bSortDescending);
 	// The mounts have no assets of their own between them.
-	const bool bNoAssets = Host.Search.IsPlain() && Host.Search.Folder.IsEmpty();
+	const bool bNoAssets = Shown.IsPlain() && Shown.Folder.IsEmpty();
 	if (bNoAssets)
 	{
 		Data.DropRows();
@@ -478,7 +501,7 @@ const assets::AssetTile_D& AssetPane_T::GetTile (const AssetPaneHost_H& Host, ui
 		assets::AssetTile_D& tile = cached->second.Tile;
 		if (!bWasList)
 		{
-			tile.Folder = assets::DescribeFolderBelow(Host.Search, tile.Path);
+			tile.Folder = assets::DescribeFolderBelow(Shown, tile.Path);
 		}
 	}
 	return cached->second.Tile;
@@ -523,7 +546,7 @@ void AssetPane_T::FinishItem (const AssetPaneHost_H& Host, uint32 Place, AssetPa
 void AssetPane_T::DrawTiles (const AssetPaneHost_H& Host, AssetPaneInput_D& Input)
 {
 	const float em = ImGui::GetFontSize();
-	const bool bFolderLine = !Host.Search.IsPlain();
+	const bool bFolderLine = !Shown.IsPlain();
 	const ImVec2 size = GetAssetTileSize(Host.TileSize, bFolderLine);
 	const float gap = em * 0.4f;
 	const uint32 columns = std::max(static_cast<uint32>((ImGui::GetContentRegionAvail().x + gap) / (size.x + gap)), 1u);
