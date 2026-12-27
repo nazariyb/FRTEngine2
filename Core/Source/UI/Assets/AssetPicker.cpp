@@ -617,8 +617,14 @@ std::optional<PickedAsset_D> AssetPicker_T::Draw (const AssetPickerHost_H& Host)
 	}
 	ImGui::SetNextWindowSize(ImVec2(
 		std::min(kPickerWidth * em, room.x * kMaxDialogShare), std::min(kPickerHeight * em, room.y * kMaxDialogShare)));
-	if (!ImGui::BeginPopup(kPopup, ImGuiWindowFlags_NoSavedSettings))
+	// Solid: it may stand over the text of a dialog. So are the menu and the tips over it.
+	ImVec4 ground = ImGui::GetStyleColorVec4(ImGuiCol_PopupBg);
+	ground.w = 1.0f;
+	ImGui::PushStyleColor(ImGuiCol_PopupBg, ground);
+	const bool bDrawn = ImGui::BeginPopup(kPopup, ImGuiWindowFlags_NoSavedSettings);
+	if (!bDrawn)
 	{
+		ImGui::PopStyleColor();
 		if (!bOpening)
 		{
 			Close();   // by a click beside it
@@ -638,6 +644,7 @@ std::optional<PickedAsset_D> AssetPicker_T::Draw (const AssetPickerHost_H& Host)
 		ImGui::CloseCurrentPopup();
 	}
 	ImGui::EndPopup();
+	ImGui::PopStyleColor();
 	if (picked && picked->Asset.IsValid() && Host.State != nullptr && !Setup.Request.bRow)
 	{
 		assets::NoteRecentAsset(*Host.State, GetRecentKey(Setup.Request), picked->Asset);

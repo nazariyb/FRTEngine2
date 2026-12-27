@@ -900,7 +900,12 @@ void DialogQueue_T::Draw (bool bUnattended, const ui::AssetPickerHost_H& PickerH
 			shown.OnChanged(shown.Dialog);
 		}
 	}
+	// Solid: a menu or the picker stands over the dialog's own text.
+	ImVec4 ground = ImGui::GetStyleColorVec4(ImGuiCol_PopupBg);
+	ground.w = 1.0f;
+	ImGui::PushStyleColor(ImGuiCol_PopupBg, ground);
 	uint32 pressed = DrawDialog(shown, PickerHost);
+	ImGui::PopStyleColor();
 	if (bUnattended && shown.DrawnFrames >= kUnattendedFrames)
 	{
 		pressed = AnswerUnattended(shown, PickerHost);
