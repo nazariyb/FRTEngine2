@@ -11,12 +11,14 @@
 #include "Assets/Meta/CodeUseScan.h"
 #include "Containers/String.h"
 #include "Containers/StringView.h"
+#include "Diagnostics/Diagnostics.h"
 #include "Hash/StableHash.h"
 
 
 /**
- * What the source code names (FRT_ASSET, Assets/AssetId.h), a table beside the registry: the project's `Source/`, and the
- * engine's in a process that owns the engine. Dev builds only.
+ * What the source code names (FRT_ASSET, Assets/AssetRefConst.h) in the registry: which asset a use leads to, what is wrong
+ * with it, the edit that puts it right, and a table of the uses beside the registry: those of the project's `Source/`, and
+ * of the engine's in a process that owns the engine. Dev builds only.
  */
 #if FRT_WITH_DEV_TOOLS
 namespace frt::jobs
@@ -28,25 +30,59 @@ class CWorkerPool;
 namespace frt::assets
 {
 class CAssetRegistry;
+class CMountTable;
+class CRegistryView;
+struct AssetCommandItem_D;
 struct SFileChange;
 
 
-// One use of FRT_ASSET.
-struct CodeUse_D
-{
-	FString File;         // absolute, with '/': no mount holds source files
-	uint32 Line = 0u;     // of the macro's name, from 1
-	uint32 Column = 0u;   // the same, in bytes, from 1
-	// The bytes of the file between the macro's parentheses, [Begin, End): what a fix rewrites, and nothing beside it.
-	uint32 Begin = 0u;
-	uint32 End = 0u;
-	CodeUseForm_E Form = CodeUseForm_E::GuidAndPath;
-	SGuid Guid;          // as written; invalid with PathOnly
-	FString Path;        // as written
-	SAssetId Resolved;   // what it names in the registry now; invalid: nothing
+// The uses of Scan by file and place, each with what it names in View: with a GUID the asset that has it now (also one that
+// took it over), else what is at its path or once was.
+[[nodiscard]] FRT_CORE_API std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryView& View);
 
-	[[nodiscard]] bool operator== (const CodeUse_D&) const = default;
+/**
+ * What is wrong with Use; nullopt: nothing.
+ * - REF008 (a warning; a cook makes it an error): it names nothing. The message has the likeliest candidate.
+ * - REF010 (a warning): it names an asset by its path alone.
+ * - REF006 (info): it has a GUID, and that is a former one, or the path beside it is not the asset's.
+ *
+ * Subject is the root of the mount in whose repository the file is ("/Project"), as no mount holds source files; File is
+ * relative to that repository, and FieldPath the whole place, "Source/Game.cpp:27:14", so that two uses stay two problems
+ * where equal ones are shown once.
+ */
+[[nodiscard]] FRT_CORE_API std::optional<SDiagnostic> CheckCodeUse (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	const CodeUse_D& Use);
+
+
+// A use that shall name another asset, or the same one by its GUID and its path of today.
+struct CodePin_D
+{
+	CodeUse_D Use;
+	hash::SContentHash Hash;   // of the file that Use was read from: another content is not touched
+	SAssetId Asset;            // a whole asset: FRT_ASSET names no sub-asset and no row by a GUID
 };
+
+
+struct CodePinResult_D
+{
+	std::vector<CodeUse_D> Pinned;      // as they were before; with a dry run, what would change
+	std::vector<SDiagnostic> Refused;   // errors, with File, Line and Column
+	// For the user, if a file was written: what the editor cannot take back.
+	FString Notice;
+};
+
+
+/**
+ * Writes the GUID and the path of each pin's asset into its macro, and changes no other byte. A file is written once, whole
+ * (WriteFileAtomic), with all its pins or, if one of them cannot be, with none. It is no operation of the journal, and the
+ * version control system is not asked: a read-only file is refused. Blocks for the files; any thread.
+ */
+FRT_CORE_API CodePinResult_D PinCodeUses (
+	const CRegistryView& View,
+	std::span<const CodePin_D> Pins,
+	bool bDryRun = false);
 
 
 /**
@@ -82,9 +118,18 @@ public:
 	[[nodiscard]] std::optional<hash::SContentHash> GetScannedHash (FStringView File) const;
 
 private:
-	CAssetRegistry& Registry;
-	jobs::CWorkerPool& Pool;
-	bool bQuiesced = false;   // from then on neither of them is touched
+	struct Impl_T;
+	std::unique_ptr<Impl_T> Impl;
 };
+
+
+/**
+ * AssetCommandKind_E::PinCodeUse: each item's use, `<file>:<line>:<column>` in From (the file absolute, in any spelling),
+ * looked up in Uses and pinned to the item's Asset. A place where Uses has none is refused. Main thread.
+ */
+FRT_CORE_API CodePinResult_D PinCodeUses (
+	const CodeUses_T& Uses,
+	const CRegistryView& View,
+	std::span<const AssetCommandItem_D> Items);
 }
 #endif

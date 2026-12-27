@@ -110,6 +110,7 @@
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Pipeline/BuildService.h"
@@ -3767,6 +3768,30 @@ TEST_F(AssetStageTest, TheEditorsCommandsArePlannedByThePumpFromTheirStartToThei
 	stage.StopAssetCommands();
 	World->Frame();
 	EXPECT_TRUE(stage.StartAssetCommands({})) << "another editor over the same stage";
+	World->Exit();
+}
+
+// What the project's source code names, from the stage's start to the frame after a file of it changed on disk.
+TEST_F(AssetStageTest, TheStagesTableOfTheSourceCodeFollowsItsFiles)
+{
+	const std::filesystem::path sources = ProjectDirOf(Tree->Root) / "Source";
+	ASSERT_TRUE(platform::WriteFileText(
+		sources / "Hero.cpp", "auto Hero = FRT_ASSET(\"" FRT_STAGE_HERO_GUID "\", \"/Project/Data/Hero.frt\");\n"));
+	SStageWorld::SOptions options;
+	options.bWatcher = true;
+	Start(options);
+	ASSERT_TRUE(World->Stage->StartAssetCommands({}));
+	const CodeUses_T* const code = World->Stage->GetCodeUses();
+	ASSERT_NE(code, nullptr);
+	const SAssetId hero { HeroRef.Guid, 0u };
+	EXPECT_TRUE(World->FramesUntil([&] { return code->FindUsesOf(hero).size() == 1u; }));
+
+	ASSERT_TRUE(platform::WriteFileText(sources / "Enemy.h", "auto Enemy = FRT_ASSET(\"/Project/Data/Hero.frt\");\n"));
+	EXPECT_TRUE(World->FramesUntil([&]
+	{
+		World->Watcher->Pump();   // the engine's part of a frame
+		return code->FindUsesOf(hero).size() == 2u;
+	}));
 	World->Exit();
 }
 

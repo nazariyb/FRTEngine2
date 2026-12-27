@@ -22,6 +22,7 @@
 #include "Assets/Cook/CookMembers.h"
 #include "Assets/Cook/CookedRegistryWriter.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -769,6 +770,25 @@ SCookResult RunCook (const SCookDesc& Desc)
 	{
 		problems.Add(error.Diagnostic);
 	}
+#if FRT_WITH_DEV_TOOLS
+	// What the source code names, before any build too: a constant that the package cannot resolve.
+	const CodeScan_D code = ScanCodeFiles(Desc.Registry->GetSourceDirs());
+	for (const FString& file : code.Unread)
+	{
+		SDiagnostic problem = MakeProblem(0u, {}, "cannot be read, so nobody knows what its FRT_ASSET name");
+		problem.File = file;
+		problems.Add(std::move(problem));
+	}
+	for (const CodeUse_D& use : ResolveCodeUses(code, view))
+	{
+		std::optional<SDiagnostic> problem = CheckCodeUse(view, Desc.Registry->GetMounts(), use);
+		if (problem.has_value() && (problem->Code == kRef008 || (problem->Code == kRef010 && !bPathLookup)))
+		{
+			problem->Severity = ESeverity::Error;
+			problems.Add(std::move(*problem));
+		}
+	}
+#endif
 	if (problems.ShouldStop())
 	{
 		return finish();

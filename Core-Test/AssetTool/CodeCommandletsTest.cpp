@@ -1,0 +1,238 @@
+// What the source code names, through AssetTool (design §12.8, §13.2), on a scratch project with non-ASCII paths: scan-code
+// lists every use of FRT_ASSET with what it names and exits with 1 for one that names nothing; --fix writes the GUID and the
+// path of today, --dry-run only says so, and a read-only run writes nothing; validate and fix report the uses, and validate
+// --staged those of the files that a commit holds; the cook verb stops on them. Release builds no AssetTool: skipped there.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Vcs/GitTestUtils.h"
+#include "TestCommon.h"
+#include "TestProcess.h"
+
+#include "BuildConfig.h"
+#include "Containers/String.h"
+#include "EnginePaths.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
+
+using namespace frt;
+
+
+namespace
+{
+constexpr FStringLiteral kRock = "5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f";
+constexpr FStringLiteral kSand = "6d1f2e3a4b5c4d6e9f0a1b2c3d4e5f60";
+
+// AssetTool beside this executable, named as the build names it.
+[[nodiscard]] std::filesystem::path GetAssetToolPath ()
+{
+	const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
+	constexpr FStringLiteral prefix = "Core-Test";
+	const FStringView suffix = stem.StartsWith(prefix) ? stem.View().RightChop(prefix.Len()) : FStringView();
+	return platform::GetExecutablePath().parent_path() / FString::Format("AssetTool{}.exe", suffix).ToPath();
+}
+
+
+class CodeCommandletsTest_T : public ::testing::Test
+{
+protected:
+	virtual void SetUp () override
+	{
+#if FRT_BUILD_RELEASE
+		GTEST_SKIP() << "Release builds no AssetTool";
+#else
+		ASSERT_TRUE(std::filesystem::exists(GetAssetToolPath()));
+		Tree = std::make_unique<test::rules::CRulesTree>("Код 代码");
+		const std::filesystem::path project = Tree->Tree.ProjectDir();
+		ASSERT_TRUE(platform::WriteFileText(
+			project / "CodeCommandlets.frtproject",
+			FString::Format("[Project]\nName=CodeCommandlets\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+		test::meta::WriteCurrentMigrations(project);
+		UserData.emplace("FRT_USER_DATA_DIR", FString::FromPath(Tree->Tree.Root / "UserData"));
+		Ddc.emplace("FRT_DDC_DIR", FString::FromPath(Tree->Tree.Root / "Ddc"));
+		Tree->WriteProjectRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/**/*.bin\" ]\n");
+		WriteAsset("Дані/Камінь.bin", kRock, "FormerPaths: [ /Project/Старе.bin ]\n");
+		WriteAsset("Дані/Пісок.bin", kSand);
+#endif
+	}
+
+	virtual void TearDown () override
+	{
+		Ddc.reset();
+		UserData.reset();
+		Tree.reset();
+	}
+
+	void WriteAsset (FStringView Relative, FStringView Guid, FStringView MoreMeta = {}) const
+	{
+		Tree->WriteProjectContent(Relative, Relative);
+		Tree->WriteProjectContent(
+			FString::Format("{}.meta", Relative), FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, MoreMeta));
+	}
+
+	[[nodiscard]] std::filesystem::path SourceFile () const
+	{
+		return Tree->Tree.ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath();
+	}
+
+	[[nodiscard]] FString ReadSource () const
+	{
+		return platform::ReadFileText(SourceFile(), ETextFileEncoding::Raw).value_or(FString("(unreadable)"));
+	}
+
+	[[nodiscard]] test::SProcessResult Run (std::vector<FString> Arguments) const
+	{
+		Arguments.insert(
+			Arguments.begin(), "-Project=" + FString::FromPath(Tree->Tree.ProjectDir() / "CodeCommandlets.frtproject"));
+		return test::RunProcess(GetAssetToolPath(), Arguments, Tree->Tree.ProjectDir());
+	}
+
+	// How many of Output's lines have Text.
+	[[nodiscard]] static uint32 CountLines (FStringView Output, FStringView Text)
+	{
+		uint32 count = 0u;
+		for (const FStringView line : Output.Lines())
+		{
+			count += line.Contains(Text) ? 1u : 0u;
+		}
+		return count;
+	}
+
+	std::unique_ptr<test::rules::CRulesTree> Tree;
+	std::optional<test::CScopedEnvironment> UserData;
+	std::optional<test::CScopedEnvironment> Ddc;
+};
+
+
+constexpr FStringLiteral kSource =
+	"// FRT_ASSET(\"/Project/Нема.bin\")\r\n"
+	"auto a = FRT_ASSET(\"5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f\", \"/Project/Дані/Камінь.bin\");\r\n"
+	"auto b = FRT_ASSET(\"5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f\", \"/Project/Старе.bin\");\r\n"
+	"auto c = FRT_ASSET(\"/Project/Дані/Пісок.bin\");\r\n";
+constexpr FStringLiteral kFixed =
+	"// FRT_ASSET(\"/Project/Нема.bin\")\r\n"
+	"auto a = FRT_ASSET(\"5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f\", \"/Project/Дані/Камінь.bin\");\r\n"
+	"auto b = FRT_ASSET(\"5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f\", \"/Project/Дані/Камінь.bin\");\r\n"
+	"auto c = FRT_ASSET(\"6d1f2e3a4b5c4d6e9f0a1b2c3d4e5f60\", \"/Project/Дані/Пісок.bin\");\r\n";
+constexpr FStringLiteral kDead = "auto d = FRT_ASSET(\"/Project/Нема.bin\");\r\n";
+}
+
+
+TEST_F(CodeCommandletsTest_T, ScanCodeListsTheUsesAndItsFixWritesTheNamesOfToday)
+{
+	test::rules::WriteFile(SourceFile(), kSource);
+	const test::SProcessResult plain = Run({ "scan-code" });
+	EXPECT_EQ(plain.ExitCode, 0) << plain.Output.CStr() << plain.Errors.CStr();
+	EXPECT_TRUE(plain.Output.Contains("  Source/Гра.cpp:4:10  path  /Project/Дані/Пісок.bin")) << plain.Output.CStr();
+	EXPECT_TRUE(
+		plain.Output.Contains("3 use(s) of FRT_ASSET in 1 file(s): 0 name(s) nothing, 1 by path alone, 1 stale"))
+		<< plain.Output.CStr();
+	EXPECT_EQ(Run({ "scan-code", "--ci" }).ExitCode, 1) << "a path alone is a warning, which --ci does not let pass";
+
+	const test::SProcessResult json = Run({ "scan-code", "--json" });
+	EXPECT_EQ(CountLines(json.Output, "{\"kind\":\"use\","), 3u) << json.Output.CStr();
+	EXPECT_EQ(
+		CountLines(
+			json.Output,
+			FString::Format(
+				"{{\"kind\":\"use\",\"file\":\"Source/Гра.cpp\",\"line\":3,\"column\":10,\"form\":\"guid\",\"guid\":\"{}\","
+				"\"path\":\"/Project/Старе.bin\",\"asset\":\"/Project/Дані/Камінь.bin\",\"code\":\"REF006\"}}",
+				kRock)),
+		1u)
+		<< json.Output.CStr();
+	EXPECT_EQ(CountLines(json.Output, "\"code\":\"REF010\",\"severity\":\"warning\""), 1u) << json.Output.CStr();
+	EXPECT_EQ(
+		CountLines(
+			json.Output,
+			"{\"kind\":\"summary\",\"verb\":\"scan-code\",\"files\":1,\"uses\":3,\"dead\":0,\"pathOnly\":1,\"stale\":1,\"fixed\":0,"
+			"\"refused\":0,\"unread\":0,\"dryRun\":false,\"clean\":true}"),
+		1u)
+		<< json.Output.CStr();
+
+	const test::SProcessResult dry = Run({ "scan-code", "--fix", "--dry-run", "--ci" });
+	EXPECT_EQ(CountLines(dry.Output, "would write Source/Гра.cpp:"), 2u) << dry.Output.CStr();
+	EXPECT_EQ(Run({ "scan-code", "--fix", "--ci" }).ExitCode, 2);
+	EXPECT_EQ(Run({ "scan-code", "Source" }).ExitCode, 2);
+	EXPECT_EQ(ReadSource(), kSource);
+
+	const test::SProcessResult fix = Run({ "scan-code", "--fix" });
+	EXPECT_EQ(fix.ExitCode, 0) << fix.Output.CStr() << fix.Errors.CStr();
+	EXPECT_EQ(ReadSource(), kFixed);
+	EXPECT_TRUE(fix.Output.Contains("Гра.cpp written: undo it in your code editor")) << fix.Output.CStr();
+	EXPECT_TRUE(fix.Output.Contains("0 name(s) nothing, 0 by path alone, 0 stale")) << fix.Output.CStr();
+	EXPECT_EQ(Run({ "scan-code", "--ci" }).ExitCode, 0);
+
+	test::rules::WriteFile(SourceFile(), kDead);
+	const test::SProcessResult dead = Run({ "scan-code", "--fix" });
+	EXPECT_EQ(dead.ExitCode, 1) << dead.Output.CStr();
+	EXPECT_EQ(CountLines(dead.Output, "REF008"), 1u) << dead.Output.CStr();
+	EXPECT_TRUE(dead.Output.Contains("path  (nothing)")) << dead.Output.CStr();
+	EXPECT_EQ(ReadSource(), kDead);
+}
+
+TEST_F(CodeCommandletsTest_T, AProjectWithoutSourceCodeHasNoUses)
+{
+	const test::SProcessResult none = Run({ "scan-code", "--ci" });
+	EXPECT_EQ(none.ExitCode, 0) << none.Output.CStr() << none.Errors.CStr();
+	EXPECT_TRUE(none.Output.Contains("0 use(s) of FRT_ASSET in 0 file(s)")) << none.Output.CStr();
+}
+
+TEST_F(CodeCommandletsTest_T, ValidateAndFixReportTheUsesAndTheCookStopsOnADeadOne)
+{
+	test::rules::WriteFile(SourceFile(), kSource);
+	const test::SProcessResult validate = Run({ "validate", "--json" });
+	EXPECT_EQ(CountLines(validate.Output, "\"code\":\"REF010\""), 1u) << validate.Output.CStr();
+	EXPECT_EQ(CountLines(validate.Output, "\"code\":\"REF006\""), 1u) << validate.Output.CStr();
+	EXPECT_EQ(validate.ExitCode, 0) << validate.Output.CStr();
+	const test::SProcessResult fix = Run({ "fix", "--json" });
+	EXPECT_EQ(CountLines(fix.Output, "\"code\":\"REF010\""), 1u) << fix.Output.CStr();
+	EXPECT_EQ(ReadSource(), kSource) << "fix repairs metas, scan-code --fix the source";
+	EXPECT_EQ(Run({ "cook" }).ExitCode, 0) << "the package has the paths";
+
+	test::rules::WriteFile(SourceFile(), kDead);
+	const test::SProcessResult cook = Run({ "cook" });
+	EXPECT_EQ(cook.ExitCode, 1) << cook.Output.CStr();
+	EXPECT_EQ(CountLines(cook.Output + cook.Errors, "REF008"), 1u) << cook.Output.CStr() << cook.Errors.CStr();
+	EXPECT_EQ(CountLines(Run({ "validate", "--json" }).Output, "\"code\":\"REF008\",\"severity\":\"warning\""), 1u);
+}
+
+TEST_F(CodeCommandletsTest_T, ACommitIsAskedOnlyForTheCodeItHoldsAndTheAssetsItMoves)
+{
+	const std::filesystem::path git = platform::FindOnPath("git");
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	const std::filesystem::path project = Tree->Tree.ProjectDir();
+	test::rules::WriteFile(project / "Source" / "Other.cpp", "auto e = FRT_ASSET(\"/Project/Дані/Пісок.bin\");\n");
+	const auto run = [&] (std::vector<FString> Arguments)
+	{
+		return test::RunGit(git, project, std::move(Arguments)).ExitCode;
+	};
+	ASSERT_EQ(run({ "init", "-q" }), 0);
+	ASSERT_EQ(run({ "add", "--all" }), 0);
+	ASSERT_EQ(run({ "commit", "-q", "-m", "A project" }), 0);
+	const auto validate = [&] { return Run({ "validate", "--staged", "--ci", "--json" }); };
+	EXPECT_EQ(validate().ExitCode, 0) << "nothing is staged";
+
+	test::rules::WriteFile(SourceFile(), kSource);
+	EXPECT_EQ(CountLines(validate().Output, "\"code\":\"REF"), 0u) << "written, not staged";
+	ASSERT_EQ(run({ "add", "--all" }), 0);
+	const test::SProcessResult staged = validate();
+	EXPECT_EQ(staged.ExitCode, 1) << staged.Output.CStr();
+	EXPECT_EQ(CountLines(staged.Output, "\"code\":\"REF010\""), 1u) << "not Other.cpp's: " << staged.Output.CStr();
+
+	// The asset moves without its uses: every one of them is this commit's matter.
+	ASSERT_EQ(run({ "commit", "-q", "-m", "Code" }), 0);
+	ASSERT_EQ(run({ "rm", "-q", "--", "Content/Дані/Пісок.bin", "Content/Дані/Пісок.bin.meta" }), 0);
+	const test::SProcessResult moved = validate();
+	EXPECT_EQ(CountLines(moved.Output, "\"code\":\"REF008\""), 2u) << moved.Output.CStr();
+}

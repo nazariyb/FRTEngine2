@@ -40,6 +40,8 @@ constexpr FStringLiteral SizeOptions[] = { "target", "top", "ddc" };
 
 // ---------------- References in the source code ----------------
 
+constexpr FStringLiteral kScanCodeOptions[] = { "fix", "dry-run" };
+
 // ---------------- Rows and CSV files ----------------
 
 
@@ -248,6 +250,14 @@ constexpr SCommandlet Commandlets[] = {
 	// ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
 
 	// ---------------- References in the source code (CodeCommandlets.cpp) ----------------
+	{
+		"scan-code", &RunScanCode,
+		"scan-code [--fix] [--dry-run]: every use of FRT_ASSET in the project's Source/ (with --engine, in Core/Source/) with "
+		"what it names: REF008 for one that names nothing, REF010 for one that has a path alone, REF006 for a former GUID or "
+		"path; --fix writes the right GUID and path into the last two, and no other byte of the file (undo it in your code "
+		"editor), with --dry-run only says so; exit 1 on REF008, with --ci also on REF010",
+		false, kScanCodeOptions
+	},
 
 	// ---------------- Rows and CSV files (TableCommandlets.cpp) ----------------
 };

@@ -1,0 +1,634 @@
+#include "Assets/Meta/CodeUseScan.h"
+
+
+#if FRT_WITH_DEV_TOOLS
+#include <algorithm>
+#include <chrono>
+#include <thread>
+#include <utility>
+
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+
+
+namespace frt::assets
+{
+namespace
+{
+constexpr FStringLiteral kMacroName = "FRT_ASSET";
+
+[[nodiscard]] constexpr bool IsDigit (char Ch) noexcept
+{
+	return Ch >= '0' && Ch <= '9';
+}
+
+[[nodiscard]] constexpr bool IsIdentifierStart (char Ch) noexcept
+{
+	return (Ch >= 'a' && Ch <= 'z') || (Ch >= 'A' && Ch <= 'Z') || Ch == '_' || Ch == '$'
+		|| static_cast<uint8>(Ch) >= 0x80u;
+}
+
+[[nodiscard]] constexpr bool IsIdentifierPart (char Ch) noexcept
+{
+	return IsIdentifierStart(Ch) || IsDigit(Ch);
+}
+
+
+// The tokens of C++ as far as a use of the macro needs them. At is always at the beginning of one, or of a blank.
+class CodeLexer_T
+{
+public:
+	explicit CodeLexer_T (FStringView InText)
+		: Text(InText)
+	{}
+
+	[[nodiscard]] bool IsAtEnd () const noexcept { return At >= Text.Len(); }
+
+	// The byte Offset further on; 0 past the end.
+	[[nodiscard]] char Peek (uint32 Offset = 0u) const noexcept
+	{
+		return Offset < Text.Len() - At ? Text.GetData()[At + Offset] : '\0';
+	}
+
+	// A line end within a line of the preprocessor's or of a comment: "\" and the line end.
+	[[nodiscard]] uint32 GetSpliceLength () const noexcept
+	{
+		if (Peek() != '\\')
+		{
+			return 0u;
+		}
+		return Peek(1u) == '\n' ? 2u : Peek(1u) == '\r' && Peek(2u) == '\n' ? 3u : 0u;
+	}
+
+	// Blanks, line ends and comments. False when Text ends inside a comment.
+	bool SkipTrivia ()
+	{
+		while (!IsAtEnd())
+		{
+			const char ch = Peek();
+			if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f')
+			{
+				++At;
+			}
+			else if (const uint32 splice = GetSpliceLength(); splice > 0u)
+			{
+				At += splice;
+			}
+			else if (ch == '/' && Peek(1u) == '/')
+			{
+				SkipLineComment();
+			}
+			else if (ch == '/' && Peek(1u) == '*')
+			{
+				const uint32 end = Text.Find("*/", At + 2u);
+				At = end != FStringView::NotFound ? end + 2u : Text.Len();
+				if (end == FStringView::NotFound)
+				{
+					return false;
+				}
+			}
+			else
+			{
+				break;
+			}
+		}
+		return true;
+	}
+
+	// The identifier here; empty when there is none.
+	FStringView ReadIdentifier ()
+	{
+		const uint32 begin = At;
+		if (!IsAtEnd() && IsIdentifierStart(Peek()))
+		{
+			while (!IsAtEnd() && IsIdentifierPart(Peek()))
+			{
+				++At;
+			}
+		}
+		return Text.Mid(begin, At - begin);
+	}
+
+	// A number as the preprocessor sees it: 0x1'000, 1.5e-3f. Its ' begins no character.
+	void SkipNumber ()
+	{
+		while (!IsAtEnd())
+		{
+			const char ch = Peek();
+			if ((ch == 'e' || ch == 'E' || ch == 'p' || ch == 'P') && (Peek(1u) == '+' || Peek(1u) == '-'))
+			{
+				At += 2u;
+			}
+			else if (IsIdentifierPart(ch) || ch == '.' || (ch == '\'' && IsIdentifierPart(Peek(1u))))
+			{
+				++At;
+			}
+			else
+			{
+				return;
+			}
+		}
+	}
+
+	/**
+	 * The literal at the quote here, " or ', without a prefix. Its value goes to OutValue, if given. False when it has none
+	 * here: it ends with its line (At is there then), or has an escape beside \\, \", \' and \?.
+	 */
+	bool ReadQuoted (FString* OutValue = nullptr)
+	{
+		const char quote = Peek();
+		bool bPlain = true;
+		++At;
+		while (!IsAtEnd())
+		{
+			const char ch = Peek();
+			if (ch == quote)
+			{
+				++At;
+				return bPlain;
+			}
+			if (ch == '\n')
+			{
+				return false;
+			}
+			if (const uint32 splice = GetSpliceLength(); splice > 0u)
+			{
+				At += splice;
+				continue;
+			}
+			if (ch == '\\')
+			{
+				++At;
+				const char escaped = Peek();
+				bPlain &= escaped == '\\' || escaped == '"' || escaped == '\'' || escaped == '?';
+				if (IsAtEnd() || escaped == '\n')
+				{
+					return false;
+				}
+			}
+			if (OutValue != nullptr)
+			{
+				*OutValue += Peek();
+			}
+			++At;
+		}
+		return false;
+	}
+
+	/**
+	 * The raw string at the quote here, whose prefix is read: "delimiter(...)delimiter". False when it does not end; At is
+	 * at the end of Text then, or behind the quote if none begins here.
+	 */
+	bool ReadRaw (FString* OutValue = nullptr)
+	{
+		static constexpr uint32 kMaxDelimiter = 16u;
+		++At;
+		uint32 length = 0u;
+		while (length <= kMaxDelimiter && IsDelimiterPart(Peek(length)))
+		{
+			++length;
+		}
+		if (length > kMaxDelimiter || Peek(length) != '(')
+		{
+			return false;
+		}
+		const FString end = FString::Format("){}\"", Text.Mid(At, length));
+		const uint32 begin = At + length + 1u;
+		const uint32 found = Text.Find(end, begin);
+		if (found == FStringView::NotFound)
+		{
+			At = Text.Len();
+			return false;
+		}
+		if (OutValue != nullptr)
+		{
+			*OutValue += Text.Mid(begin, found - begin);
+		}
+		At = found + end.Len();
+		return true;
+	}
+
+	void SkipLineComment ()
+	{
+		while (!IsAtEnd() && Peek() != '\n')
+		{
+			const uint32 splice = GetSpliceLength();
+			At += splice > 0u ? splice : 1u;
+		}
+	}
+
+	FStringView Text;
+	uint32 At = 0u;
+
+private:
+	[[nodiscard]] static bool IsDelimiterPart (char Ch) noexcept
+	{
+		return Ch > ' ' && Ch != '(' && Ch != ')' && Ch != '\\' && Ch != '"';
+	}
+};
+
+
+[[nodiscard]] bool IsRawPrefix (FStringView Identifier) noexcept
+{
+	return Identifier == "R" || Identifier == "u8R" || Identifier == "uR" || Identifier == "UR" || Identifier == "LR";
+}
+
+
+// An argument: its value and the bytes of its literal, [Begin, End), from the first quote or prefix to the last quote.
+struct CodeLiteral_D
+{
+	FString Value;
+	uint32 Begin = 0u;
+	uint32 End = 0u;
+};
+
+
+// The literal at Lexer, with those that stand behind it; nullopt when there is none that can be read.
+[[nodiscard]] std::optional<CodeLiteral_D> ReadLiteral (CodeLexer_T& Lexer)
+{
+	CodeLiteral_D literal;
+	literal.Begin = Lexer.At;
+	for (;;)
+	{
+		if (Lexer.Peek() == 'R' && Lexer.Peek(1u) == '"')
+		{
+			++Lexer.At;
+			if (!Lexer.ReadRaw(&literal.Value))
+			{
+				return std::nullopt;
+			}
+		}
+		else if (Lexer.Peek() != '"' || !Lexer.ReadQuoted(&literal.Value))
+		{
+			return std::nullopt;
+		}
+		literal.End = Lexer.At;
+		if (!Lexer.SkipTrivia())
+		{
+			return std::nullopt;
+		}
+		if (Lexer.Peek() != '"' && Lexer.Peek() != 'R')
+		{
+			return literal;
+		}
+	}
+}
+
+
+struct CodeArguments_D
+{
+	std::optional<CodeLiteral_D> Guid;
+	CodeLiteral_D Path;
+	SGuid ParsedGuid;
+};
+
+
+/**
+ * The arguments at Lexer up to the parenthesis that ends them, or to the end of the text when bToEnd; Lexer is there then.
+ * nullopt for what is no use (ScanCodeUses).
+ */
+[[nodiscard]] std::optional<CodeArguments_D> ReadArguments (CodeLexer_T& Lexer, bool bToEnd)
+{
+	CodeArguments_D arguments;
+	if (!Lexer.SkipTrivia())
+	{
+		return std::nullopt;
+	}
+	std::optional<CodeLiteral_D> first = ReadLiteral(Lexer);
+	if (!first.has_value())
+	{
+		return std::nullopt;
+	}
+	if (Lexer.Peek() == ',')
+	{
+		++Lexer.At;
+		std::optional<CodeLiteral_D> second;
+		if (Lexer.SkipTrivia())
+		{
+			second = ReadLiteral(Lexer);
+		}
+		const std::optional<SGuid> guid =
+			first->Value.Len() == SGuid::TextLength ? SGuid::Parse(first->Value) : std::nullopt;
+		if (!second.has_value() || !guid.has_value())
+		{
+			return std::nullopt;
+		}
+		arguments.ParsedGuid = *guid;
+		arguments.Guid = std::move(first);
+		first = std::move(second);
+	}
+	if (bToEnd ? !Lexer.IsAtEnd() : Lexer.Peek() != ')')
+	{
+		return std::nullopt;
+	}
+	// AssetRefConst.h's rule: a path begins with '/', and only a hint may be empty.
+	if (first->Value.IsEmpty() ? !arguments.Guid.has_value() : !first->Value.StartsWith('/'))
+	{
+		return std::nullopt;
+	}
+	arguments.Path = std::move(*first);
+	return arguments;
+}
+
+// "Text", its quotes and backslashes escaped.
+[[nodiscard]] FString MakeLiteral (FStringView Text)
+{
+	FString literal = "\"";
+	for (const char ch : Text)
+	{
+		if (ch == '"' || ch == '\\')
+		{
+			literal += '\\';
+		}
+		literal += ch;
+	}
+	literal += '"';
+	return literal;
+}
+
+// What a literal can hold and say so in one line.
+[[nodiscard]] bool FitsLiteral (FStringView Text) noexcept
+{
+	return std::none_of(Text.begin(), Text.end(), [] (char Ch) { return static_cast<uint8>(Ch) < 0x20u; });
+}
+
+
+constexpr FStringLiteral kCodeExtensions[] = {
+	".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".c", ".cc", ".cpp", ".cxx", ".cppm", ".ixx"
+};
+
+constexpr uint64 kMaxFileBytes = 256ull << 20u;   // no source file, whatever its name says
+// How often a file that changes while it is read is read, and how long to wait in between.
+constexpr uint32 kMaxReads = 5u;
+constexpr std::chrono::milliseconds kReadPause { 20 };
+
+
+class CodeFolderScan_T
+{
+public:
+	explicit CodeFolderScan_T (const CodeScan_D* InBefore)
+		: Before(InBefore)
+	{}
+
+	void Visit (const std::filesystem::path& Folder)
+	{
+		struct Child_D
+		{
+			std::filesystem::path Path;
+			platform::SFileStat Stat;
+		};
+
+
+		std::vector<std::filesystem::path> folders;
+		std::vector<Child_D> files;
+		const bool bListed = platform::EnumerateDirectory(Folder, [&] (const platform::SDirectoryEntry& Entry)
+		{
+			if (Entry.Stat.bDirectory)
+			{
+				if (!Entry.bNameSurrogate)
+				{
+					folders.push_back(Folder / Entry.Name.ToPath());
+				}
+			}
+			else if (IsCodeFileName(Entry.Name))
+			{
+				files.push_back(Child_D { Folder / Entry.Name.ToPath(), Entry.Stat });
+			}
+		});
+		if (!bListed && platform::Stat(Folder).has_value())
+		{
+			Scan.Unread.push_back(FString::FromPath(Folder, EPathStyle::Generic));
+			KeepBelow(Scan.Unread.back());
+		}
+		for (const Child_D& file : files)
+		{
+			if (jobs::CWorkerPool::IsCancelled())
+			{
+				return;
+			}
+			ReadCode(file.Path, file.Stat);
+		}
+		for (const std::filesystem::path& folder : folders)
+		{
+			Visit(folder);
+		}
+	}
+
+	CodeScan_D Scan;
+
+private:
+	void ReadCode (const std::filesystem::path& Path, platform::SFileStat Stat)
+	{
+		FString name = FString::FromPath(Path, EPathStyle::Generic);
+		const CodeFile_D* const known = Find(name);
+		if (known != nullptr && known->Size == Stat.Size && known->LastWriteTime == Stat.LastWriteTime)
+		{
+			Scan.Files.emplace(std::move(name), *known);
+			return;
+		}
+		for (uint32 read = 0u; read < kMaxReads && Stat.Size <= kMaxFileBytes; ++read)
+		{
+			if (read > 0u)
+			{
+				std::this_thread::sleep_for(kReadPause);
+				const std::optional<platform::SFileStat> now = platform::Stat(Path);
+				if (!now.has_value())
+				{
+					return;   // gone since it was listed
+				}
+				Stat = *now;
+			}
+			// The time is read before the bytes: if they are of a later version, the next scan reads the file again.
+			FString text;
+			const platform::EStableRead result = platform::ReadFileChunksStable(
+				Path, [&text] (std::span<const uint8> Bytes)
+			{
+				text += FStringView(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size()));
+			});
+			if (result == platform::EStableRead::Failed)
+			{
+				break;
+			}
+			if (result == platform::EStableRead::Stable)
+			{
+				CodeFile_D file { Stat.Size, Stat.LastWriteTime, hash::HashContent(text.View().AsBytes()), {} };
+				file.Uses = ScanCodeUses(text);
+				for (CodeUse_D& use : file.Uses)
+				{
+					use.File = name;
+				}
+				Scan.Files.emplace(std::move(name), std::move(file));
+				return;
+			}
+		}
+		if (known != nullptr)
+		{
+			Scan.Files.emplace(name, *known);
+		}
+		Scan.Unread.push_back(std::move(name));
+	}
+
+	[[nodiscard]] const CodeFile_D* Find (const FString& Name) const
+	{
+		if (Before == nullptr)
+		{
+			return nullptr;
+		}
+		const auto found = Before->Files.find(Name);
+		return found != Before->Files.end() ? &found->second : nullptr;
+	}
+
+	// What Before has of a folder that cannot be listed now.
+	void KeepBelow (const FString& Folder)
+	{
+		if (Before == nullptr)
+		{
+			return;
+		}
+		const FString head = Folder + "/";
+		for (auto file = Before->Files.lower_bound(head);
+			file != Before->Files.end() && file->first.StartsWith(head.View()); ++file)
+		{
+			Scan.Files.insert(*file);
+		}
+	}
+
+	const CodeScan_D* Before;
+};
+}
+
+
+std::vector<CodeUse_D> ScanCodeUses (FStringView Text)
+{
+	std::vector<CodeUse_D> uses;
+	if (Text.Find(kMacroName) == FStringView::NotFound)
+	{
+		return uses;
+	}
+	CodeLexer_T lexer(Text);
+	// The line that At was in when a use was last found.
+	uint32 line = 1u;
+	uint32 lineBegin = 0u;
+	uint32 counted = 0u;
+	while (lexer.SkipTrivia() && !lexer.IsAtEnd())
+	{
+		const char ch = lexer.Peek();
+		if (ch == '"' || ch == '\'')
+		{
+			(void)lexer.ReadQuoted();
+			continue;
+		}
+		if (IsDigit(ch) || (ch == '.' && IsDigit(lexer.Peek(1u))))
+		{
+			lexer.SkipNumber();
+			continue;
+		}
+		if (ch == '#')
+		{
+			// What a #define defines is no use of it.
+			++lexer.At;
+			if (lexer.SkipTrivia() && lexer.ReadIdentifier() == "define" && lexer.SkipTrivia())
+			{
+				(void)lexer.ReadIdentifier();
+			}
+			continue;
+		}
+		const uint32 begin = lexer.At;
+		const FStringView identifier = lexer.ReadIdentifier();
+		if (identifier.IsEmpty())
+		{
+			++lexer.At;
+			continue;
+		}
+		if (lexer.Peek() == '"' && IsRawPrefix(identifier))
+		{
+			(void)lexer.ReadRaw();
+			continue;
+		}
+		if (identifier != kMacroName.View())
+		{
+			continue;
+		}
+		CodeLexer_T inside = lexer;
+		if (!inside.SkipTrivia() || inside.Peek() != '(')
+		{
+			continue;
+		}
+		CodeUse_D use;
+		use.Begin = ++inside.At;
+		std::optional<CodeArguments_D> arguments = ReadArguments(inside, false);
+		if (!arguments.has_value())
+		{
+			continue;
+		}
+		use.End = inside.At;
+		for (; counted < begin; ++counted)
+		{
+			if (Text.GetData()[counted] == '\n')
+			{
+				++line;
+				lineBegin = counted + 1u;
+			}
+		}
+		use.Line = line;
+		use.Column = begin - lineBegin + 1u;
+		use.Form = arguments->Guid.has_value() ? CodeUseForm_E::GuidAndPath : CodeUseForm_E::PathOnly;
+		use.Guid = arguments->ParsedGuid;
+		use.Path = std::move(arguments->Path.Value);
+		uses.push_back(std::move(use));
+		lexer = inside;
+	}
+	return uses;
+}
+
+std::optional<FString> PinCodeArguments (FStringView Arguments, const SGuid& Guid, FStringView Path)
+{
+	CodeLexer_T lexer(Arguments);
+	const std::optional<CodeArguments_D> old = ReadArguments(lexer, true);
+	if (!old.has_value() || !Guid.IsValid() || !Path.StartsWith('/') || !FitsLiteral(Path))
+	{
+		return std::nullopt;
+	}
+	FString pinned;
+	uint32 copied = 0u;
+	if (!old->Guid.has_value())
+	{
+		pinned = Arguments.Left(old->Path.Begin);
+		pinned += MakeLiteral(Guid.ToString());
+		pinned += ", ";
+		copied = old->Path.Begin;
+	}
+	else if (old->ParsedGuid != Guid)
+	{
+		pinned = Arguments.Left(old->Guid->Begin);
+		pinned += MakeLiteral(Guid.ToString());
+		copied = old->Guid->End;
+	}
+	if (old->Path.Value != Path)
+	{
+		pinned += Arguments.Mid(copied, old->Path.Begin - copied);
+		pinned += MakeLiteral(Path);
+		copied = old->Path.End;
+	}
+	pinned += Arguments.Mid(copied);
+	return pinned;
+}
+
+bool IsCodeFileName (FStringView Name) noexcept
+{
+	return std::any_of(
+		std::begin(kCodeExtensions), std::end(kCodeExtensions),
+		[Name] (const FStringLiteral& Extension) { return Name.EndsWith<ESearchCase::IgnoreCase>(Extension); });
+}
+
+CodeScan_D ScanCodeFiles (std::span<const std::filesystem::path> Folders, const CodeScan_D* Before)
+{
+	CodeFolderScan_T scan(Before);
+	for (const std::filesystem::path& folder : Folders)
+	{
+		scan.Visit(platform::NormalizePath(folder));
+	}
+	return std::move(scan.Scan);
+}
+}
+#endif
