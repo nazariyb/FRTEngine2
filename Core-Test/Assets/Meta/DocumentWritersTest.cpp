@@ -739,6 +739,8 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	tree.WriteDocument(
 		"Chest.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot),
 		GuidChest);
+	tree.WriteDocument(
+		"Друга.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot), GuidB);
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 	EXPECT_TRUE(ProblemsAt(rig.View(), P("Chest.frt"), Ref002).empty());
@@ -767,6 +769,15 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	EXPECT_EQ(action.Pin, MakeRowId("Rifle"));
 	EXPECT_TRUE(fixIts[0].Disabled.IsEmpty()) << fixIts[0].Disabled.CStr();
 	EXPECT_TRUE(fixIts[0].Label.Contains("Rifle556")) << fixIts[0].Label.CStr();
+
+	// Two assets name the lost row, and it takes its pin once.
+	std::vector<SProblemEntry> entries(2u);
+	entries[0].Problem = dangling[0];
+	const std::vector<SDiagnostic> other = ProblemsAt(rig.View(), P("Друга.frt"), Ref002);
+	ASSERT_EQ(other.size(), 1u);
+	entries[1].Problem = other[0];
+	EXPECT_EQ(GetSafeFixes({ &entries[1], 1u }, context).size(), 1u);
+	EXPECT_EQ(GetSafeFixes(entries, context), std::vector<SLifecycleAction> { action });
 
 	const SRepairReport applied = rig.Repairs().ApplyFix(action);
 	EXPECT_EQ(applied.Applied, 1u) << Describe(applied.Problems).CStr();
