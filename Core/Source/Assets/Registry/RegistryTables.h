@@ -1627,6 +1627,11 @@ struct SPrimaryNameMatch
 	return sub != InvalidRow ? Tables.SubEntries.SubId[sub] : 0u;
 }
 
+// The GRAPH target of the file that a model's image entry stands for (SubRow: a SUBENTRY row): the image lives in a file of its
+// own, which the entry's Build | Path edge names, so the entry has no build and nothing refers to it (REF005, §4.4).
+// InvalidRow for every other sub-entry, an image embedded in the model among them.
+[[nodiscard]] FRT_CORE_API uint32 FindImageFileTarget (const SRegistryTables& Tables, uint32 SubRow) noexcept;
+
 // True when the edge Edge (OverflowEdgeBit | index, or a base index) is still one of Source's live edges.
 [[nodiscard]] FRT_CORE_API bool IsEdgeLive (const SRegistryTables& Tables, uint32 Source, uint32 Edge) noexcept;
 [[nodiscard]] FRT_CORE_API const SEdgeRow& GetEdgeRow (const SRegistryTables& Tables, uint32 Edge) noexcept;

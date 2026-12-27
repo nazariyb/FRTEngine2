@@ -125,8 +125,9 @@ bool RemoveEmptyFolder (const T&, FString* = nullptr) = delete;
 template <NarrowText T>
 bool CanOpenForDelete (const T&, FString* = nullptr) = delete;
 
-// The longest absolute path MoveToTrash takes, counted as std::filesystem::path counts (Windows: 259 UTF-16 units, which is
-// all the shell knows; the file layer itself writes longer ones).
+// The longest absolute path MoveToTrash takes on every drive, counted as std::filesystem::path counts (Windows: 259 UTF-16
+// units, which is all the shell knows; the file layer itself writes longer ones). A drive that keeps short names beside the
+// long ones may take a longer path by its short form: do not count on it, a copy of the project on another drive has none.
 [[nodiscard]] FRT_CORE_API uint32 GetTrashPathLimit () noexcept;
 
 // The largest file, in bytes, that the trash of the volume holding Path takes; ~0 when nothing says. nullopt: that volume has

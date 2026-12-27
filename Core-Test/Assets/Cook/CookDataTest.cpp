@@ -1379,6 +1379,53 @@ TEST_F(
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
 }
 
+// A row of a table that was consolidated away goes, by the ledger, to a row of a table that does not ship, though the table that
+// absorbed it as a whole does. What refers to it cannot be answered with another row: the cook refuses, and without such a
+// reference the package has no answer for the id. The row beside it, which the ledger does not name, is the shipped table's.
+TEST_F(CookDataTest, ARowOfAConsolidatedTableWhoseReplacementDoesNotShipIsCook001)
+{
+	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
+	SAssetMeta meta;
+	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
+	WriteDocument(
+		"Data/Набої.frt", AmmoGuid,
+		"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Heavy: { Damage: 10 }\n  Door: { Damage: 30 }\n",
+		std::move(meta));
+	WriteDocument(
+		"Data/Набої ніколи.frt", NeverAmmoGuid,
+		"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Heavy: { Damage: 40 }\n");
+	WriteLedger({ { LedgerId(RetiredGuid, "Heavy"), LedgerId(NeverAmmoGuid, "Heavy") } });
+	const auto writeUser = [this] (FStringView Row)
+	{
+		WriteDocument(
+			"Data/Гвинтівка.frt", RifleGuid,
+			FString::Format(
+				"$type: CookDataTest.Item\nDisplayName: Гвинтівка\nAmmo: {{ $asset: {}, row: {} }}\n", RetiredGuid, Row)
+				.View());
+	};
+	writeUser("Heavy");
+	StartRegistry();
+	MakeService();
+	const SCookResult refused = Cook(true);
+	EXPECT_FALSE(refused.bSucceeded);
+	ASSERT_EQ(refused.Problems.size(), 1u) << DescribeProblems(refused.Problems).CStr();
+	EXPECT_EQ(refused.Problems[0].Code, Cook001);
+	EXPECT_EQ(
+		refused.Problems[0].Message,
+		FString::Format("AllIncluded → {}.Ammo → {}#Heavy: {}", RiflePath, NeverAmmoPath, NeverAmmoRule));
+
+	writeUser("Door");
+	Rescan({ RiflePath });
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	EXPECT_EQ(dev.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Heavy"))), IdOfGuid(NeverAmmoGuid, MakeRowId("Heavy")));
+	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Heavy"))).IsValid());
+	EXPECT_EQ(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Door"))), IdOfGuid(AmmoGuid, MakeRowId("Door")));
+}
+
 TEST_F(
 	CookDataTest, ALiveRedirectWinsOverTheLedgersEntryForItsIdAndTheLastOfTheLedgersTwoWinsAsInDevSoNoHistoryStopsACook)
 {

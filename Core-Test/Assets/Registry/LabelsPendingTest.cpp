@@ -21,6 +21,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Registry/ToolRecordTestSupport.h"
 #include "Assets/Rules/RulesTestUtils.h"
 
@@ -307,6 +308,71 @@ TEST_F(LabelsPendingTest, APendingResultKeepsTheRecordsOwnEdgesToItsKeptParts)
 			FString::Format("Parts -> {}#part:hull hard", ShipPath),
 			FString::Format("Parts -> {}#part:sail hard", ShipPath)
 		}));
+}
+
+// A chain of renames: Hull is Keel now, and Mast is Hull. Each keeps the id of its older label, so the model spells its use of
+// the second one Mast: the path with Hull is the first one's. Kept with the parts all the same, where the model is and after a
+// move.
+TEST(LabelsPendingStoreTest, APendingResultKeepsAUseSpelledWithTheOlderLabelWhoseIdThePartKeeps)
+{
+	using namespace registry_test;
+	for (const bool bMoved : { false, true })
+	{
+		SCOPED_TRACE(bMoved ? "moved" : "in place");
+		const FString path = "/Project/Ship.blend";
+		const FString pathAfter = bMoved ? FString("/Project/Fleet/Ship.blend") : path;
+		const auto makeShip = [] (const FString& Path)
+		{
+			SRecordUpsert ship = MakeRecord(Path, reflect::core_types::Get().Model, "Model.Blender");
+			ship.Guid = MakeDerivedGuid(SGuid {}, "labels-pending", "Ship");
+			return ship;
+		};
+		CRegistryStore store;
+		store.Commit(MakeMountsDelta());
+		SRegistryDelta first;
+		first.FileUpserts.push_back(MakeFile(path));
+		SRecordUpsert ship = makeShip(path);
+		const reflect::TypeId material = reflect::core_types::Get().Material;
+		ship.SubEntries.push_back(
+			SSubEntryDecl { "material:Keel", MakeSubId("material:Hull"), material, ERecordFlags::None, {} });
+		ship.SubEntries.push_back(
+			SSubEntryDecl { "material:Hull", MakeSubId("material:Mast"), material, ERecordFlags::None, {} });
+		for (const FStringView label : { "material:Keel", "material:Mast" })
+		{
+			ship.Edges.push_back(MakePathEdge(
+				FString::Format("{}#{}", path, label), EDepFlags::Hard | EDepFlags::Declared, "Materials"));
+		}
+		first.RecordUpserts.push_back(std::move(ship));
+		store.Commit(std::move(first));
+		const auto check = [&] (const FString& Path)
+		{
+			const CRegistryView& view = store.Live();
+			std::vector<FString> used;   // by the labels of now: a path with Hull would find Keel, whose id it is
+			for (const SDependencyView& use : GetDependencies(view, FindRecord(view, Path)))
+			{
+				SAssetData data;
+				used.push_back(view.GetRecord(use.To, data) ? data.MountPath : FString("-"));
+			}
+			std::sort(used.begin(), used.end());
+			EXPECT_EQ(
+				used,
+				(std::vector<FString> {
+					FString::Format("{}#material:Hull", Path), FString::Format("{}#material:Keel", Path)
+				}));
+		};
+		check(path);
+
+		SRegistryDelta again;
+		again.FileUpserts.push_back(MakeFile(pathAfter, 200u));
+		if (bMoved)
+		{
+			again.FileRemoves.push_back(path);
+		}
+		again.RecordUpserts.push_back(makeShip(pathAfter));
+		again.RecordUpserts.back().Flags |= ERecordFlags::LabelsPending;
+		store.Commit(std::move(again));
+		check(pathAfter);
+	}
 }
 
 // Another asset placed at the path in one pass (the file and its meta replaced by ones with another GUID) is a first import:

@@ -114,6 +114,10 @@ public:
 	[[nodiscard]] virtual const SCatalogView* GetView () const override;
 	// What the project's rule file says (Cook.PathLookup).
 	[[nodiscard]] virtual bool HasPathLookup () const override;
+	[[nodiscard]] virtual UnlabelledAsset_D FindUnlabelledAsset (SAssetId64 Id, FStringView MountPath) const override;
+	virtual void ForEachPendingHardDependency (
+		SAssetId64 Id,
+		TFunctionRef<void(SAssetId64 Asset)> Visit) const override;
 	virtual void ForEachOmittedBundleMember (
 		SAssetId64 Id,
 		FStringView Bundle,

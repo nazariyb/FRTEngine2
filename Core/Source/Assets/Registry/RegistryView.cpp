@@ -1136,6 +1136,27 @@ uint32 GetRowReferrerCount (const SRegistryTables& Tables, uint32 TableRow, uint
 	return count;
 }
 
+uint32 FindImageFileTarget (const SRegistryTables& Tables, uint32 SubRow) noexcept
+{
+	const uint32 owner = Tables.SubEntries.Owner[SubRow];
+	if (owner == InvalidRow || Tables.Assets.AssetType[owner] != EAssetTypeIndex::Model
+		|| !Tables.Names.Get(Tables.SubEntries.Key[SubRow]).StartsWith("image:"))
+	{
+		return InvalidRow;
+	}
+	uint32 target = InvalidRow;
+	ForEachLiveEdge(Tables, owner, [&] (uint32 Edge)
+	{
+		const SEdgeRow& edge = GetEdgeRow(Tables, Edge);
+		if (target == InvalidRow && GetEdgeSourceSub(Tables, owner, edge) == SubRow
+			&& HasAllFlags(edge.Flags, EDepFlags::Build | EDepFlags::Path))
+		{
+			target = edge.Target;
+		}
+	});
+	return target;
+}
+
 bool IsEdgeLive (const SRegistryTables& Tables, uint32 Source, uint32 Edge) noexcept
 {
 	const SAssetsTable& assets = Tables.Assets;
@@ -1361,10 +1382,16 @@ std::optional<SRecordId> CRegistryView::Find (const SAssetId& Id, bool* bOutRedi
 	{
 		return canonical;
 	}
-	// The alias index (§5.2): a consolidated GUID, a renamed sub-asset's new label.
+	// The alias index (§5.2): a consolidated GUID, a renamed sub-asset's new label. The entries of an asset that is there are its
+	// own (FindReferencedValue): an alias that leads to another one's answers for none it lacks.
 	uint32 row = InvalidRow;
 	uint64 sub = 0u;
 	if (!ResolveAlias(Tables, Id, row, sub))
+	{
+		return std::nullopt;
+	}
+	if (const std::optional<SRecordId> holder = FindCanonical(SAssetId { Id.Guid, 0u });
+		holder.has_value() && holder->Value != row)
 	{
 		return std::nullopt;
 	}

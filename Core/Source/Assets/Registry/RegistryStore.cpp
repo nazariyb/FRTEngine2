@@ -11,11 +11,13 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "Assets/Archive.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/LegacyInputReader.h"
+#include "Assets/Registry/ReferenceCandidates.h"
 #include "Assets/Registry/RegistryParallel.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Containers/StringMap.h"
@@ -112,6 +114,7 @@ struct CRegistryStore::SRingEntry
 	SGuid Guid;
 	uint32 Path = InvalidRow;
 	ERecordChange Kind = ERecordChange::Modified;
+	bool bProblemsAlone = false;   // Modified: nothing but its problem count
 };
 
 
@@ -286,11 +289,13 @@ struct CRegistryStore::SWriterState
 	// Retired -> Canonical pair once, sorted by the two ids as a ledger's file is. One Retired id may have several Canonical
 	// ids, which then lie side by side (a §4.6 chain, a row key that two rows had one after the other). Each entry with the
 	// record its Canonical GUID names now (InvalidRow while no live record has that GUID) and the AliasEntries row it holds in
-	// the alias index there: one entry of a Retired id at most, and none while a live record's own REDIRECTS hold that id
+	// the alias index - there, or where an asset that was consolidated away itself leads on to (FollowId): one entry of a Retired
+	// id at most, and none while a live record's own REDIRECTS hold that id
 	// (BindLedgerGroup; the ledger copies the live aliases, so most of its entries need none). Outside every record's
-	// REDIRECTS, so no snapshot holds them: CAssetRegistry reads the files at every start. LedgerByRecord indexes the
-	// entries by Record, LedgerByRetiredGuid the bound ones (an alias index entry) by HashGuid(Retired.Guid), and
-	// LedgerRetiredIds holds every Retired id.
+	// REDIRECTS, so no snapshot holds them: CAssetRegistry reads the files at every start. An id that no ledger names may
+	// need a place in the index too (AddPassingEntries): it stands here with no Canonical id. LedgerByRecord indexes the
+	// entries by Record, LedgerByRetiredGuid the bound ones (an alias index entry) by HashGuid(Retired.Guid),
+	// LedgerByCanonicalGuid all of them by HashGuid(Canonical.Guid), and LedgerRetiredIds holds every Retired id.
 	struct SLedgerLists
 	{
 		std::vector<SIdLedgerAlias> Aliases;
@@ -313,6 +318,7 @@ struct CRegistryStore::SWriterState
 	std::vector<SLedgerAlias> Ledger;
 	std::unordered_multimap<uint32, uint32> LedgerByRecord;
 	std::unordered_multimap<uint64, uint32> LedgerByRetiredGuid;
+	std::unordered_multimap<uint64, uint32> LedgerByCanonicalGuid;
 	std::set<SAssetId> LedgerRetiredIds;
 
 
@@ -329,7 +335,8 @@ struct CRegistryStore::SWriterState
 	std::unordered_multimap<uint32, uint32> LedgerNamesByRecord;
 
 
-	// The rows a referenced table record lost (M5, REF002's "did `Rifle` become `Rifle556`?"): (ASSETS row, RowId) -> the
+	// The rows a referenced table record lost (M5, REF002's "did `Rifle` become `Rifle556`?"), and the sub-assets that any other
+	// one lost (REF005 names them): (ASSETS row, SubId) -> the
 	// key that row had and the keys that appeared in the same change (one list per change, shared by every row it lost).
 	// Dropped when the id comes back or the record goes; in memory only, so after a restart a dangling reference names no
 	// candidate.
@@ -341,6 +348,18 @@ struct CRegistryStore::SWriterState
 
 
 	std::map<std::pair<uint32, uint64>, SVanishedRow> VanishedRows;
+	// The GRAPH targets whose references report REF001, each with the keys of the assets that it may have meant (MakeFileNameKey,
+	// MakeContentKey), and by each key its targets: the message names the likeliest asset, so a commit that changes which one that
+	// is has those references say it again (MarkMissingReferencesDirty). A target that leads somewhere again goes when it is met.
+	std::unordered_map<uint32, std::vector<uint64>> MissingTargets;
+	std::unordered_multimap<uint64, uint32> MissingByKey;
+	// The GRAPH targets by a primary name that lead to nothing and are not reported yet, because the module whose types give such
+	// names may be the one that is missing (AwaitsTypes). Those that lead somewhere again go with the next module that is loaded.
+	std::unordered_set<uint32> HeldNames;
+	uint32 MissingTypeGeneration = 0u;   // the types that all these were judged by (CTypeRegistry::GetGeneration)
+#if FRT_WITH_DEV_TOOLS
+	ReferenceCandidateLists_T CandidateLists;   // where those assets are found, from the first such target on
+#endif
 	// REF004 (M5): each record in a hard reference cycle, with its cycle's records (sorted). REF009: the records that report a
 	// hard reference in a row type or a hard row reference in a primary type, with what their diagnostic says (the edge's
 	// kind and field, the hard closure counted at the last change), whose closure is counted again when hard edges change.
@@ -400,6 +419,20 @@ SDiagnostic MakeRegistryDiagnostic (ESeverity Severity, uint32 Code, FStringView
 	diagnostic.Subject = FString(Subject);
 	diagnostic.Message = std::move(Message);
 	return diagnostic;
+}
+
+// What a missing reference may have meant is looked for by file name and by bytes (FindReferenceCandidates): the keys of a file
+// under both, of which two files' may be the same by chance (a reference more is looked at then).
+uint64 MakeFileNameKey (FStringView MountPath) noexcept
+{
+	return MixRegistryKey(HashPortable(GetMountPathLeaf(MountPath)));
+}
+
+uint64 MakeContentKey (const hash::SContentHash& Content) noexcept
+{
+	uint64 bits = 0u;
+	std::memcpy(&bits, Content.Bytes, sizeof(bits));
+	return MixRegistryKey(~bits);
 }
 
 bool HasRelativePart (FStringView MountPath) noexcept
@@ -683,6 +716,7 @@ public:
 			else if (touch.bExistedBefore && bLive)
 			{
 				change.Kind = ERecordChange::Modified;
+				change.bProblemsAlone = touch.bProblemsAlone;
 			}
 			else if (!touch.bExistedBefore && bLive)
 			{
@@ -789,9 +823,14 @@ private:
 				const bool bByPath = !edge.Target.IsValid() && edge.TargetName.IsEmpty();
 				const std::optional<FStringView> ownLabel =
 					edge.FromSub == 0u && bByPath ? subLabelOf(edge.TargetPath.View()) : std::nullopt;
-				const bool bOwnUse = ownLabel.has_value()
-					&& std::any_of(upsert.SubEntries.begin(), upsert.SubEntries.end(),
-						[&ownLabel] (const SSubEntryDecl& Sub) { return Sub.Label.View() == *ownLabel; });
+				// By the label of now, or by the older one whose id the sub-asset keeps: a use is spelled with that where the
+				// label of now is another sub-asset's id (a chain of renames).
+				const auto isOwn = [&ownLabel] (const SSubEntryDecl& Sub)
+				{
+					return Sub.Label.View() == *ownLabel || Sub.SubId == MakeSubId(*ownLabel);
+				};
+				const bool bOwnUse =
+					ownLabel.has_value() && std::any_of(upsert.SubEntries.begin(), upsert.SubEntries.end(), isOwn);
 				if (edge.FromSub == 0u && !bOwnUse)
 				{
 					continue;   // the record's other edges are the new result's
@@ -840,6 +879,7 @@ private:
 	struct STouch
 	{
 		bool bExistedBefore = false;
+		bool bProblemsAlone = false;       // nothing but its problem count changed
 		SGuid GuidBefore;                  // the row's GUID before this commit (bExistedBefore)
 		uint32 RemovedPath = InvalidRow;   // PATHS
 	};
@@ -1521,9 +1561,17 @@ private:
 		files.Size.SetIfChanged(row, Upsert.Size, Epoch);
 		files.MTime.SetIfChanged(row, Upsert.MTime, Epoch);
 		files.Identity.SetIfChanged(row, Upsert.Identity, Epoch);
-		if (Upsert.ContentHash.has_value())
+		if (Upsert.ContentHash.has_value() && !(files.ContentHash[row] == *Upsert.ContentHash))
 		{
-			files.ContentHash.SetIfChanged(row, *Upsert.ContentHash, Epoch);
+			NoteCandidateContent(files.ContentHash[row]);
+			NoteCandidateContent(*Upsert.ContentHash);
+			files.ContentHash.Set(row, *Upsert.ContentHash, Epoch);
+#if FRT_WITH_DEV_TOOLS
+			if (files.Record[row] != InvalidRow)
+			{
+				W.CandidateLists.NoteRecord(T, files.Record[row]);
+			}
+#endif
 		}
 		if (Upsert.Meta.has_value())
 		{
@@ -2142,9 +2190,10 @@ private:
 
 	// ---------------- Records ----------------
 
-	void Touch (uint32 AssetRow, bool bExistedBefore)
+	void Touch (uint32 AssetRow, bool bExistedBefore, bool bProblemsAlone = false)
 	{
 		const auto [it, bInserted] = Touched.try_emplace(AssetRow);
+		it->second.bProblemsAlone = bProblemsAlone && (bInserted || it->second.bProblemsAlone);
 		if (bInserted)
 		{
 			it->second.bExistedBefore = bExistedBefore;
@@ -2257,6 +2306,7 @@ private:
 		const FStringView path = T.Paths.Get(T.Files.Path[file]);
 		STouch& touch = Touched[Row];
 		touch.RemovedPath = T.Files.Path[file];
+		NoteCandidateContent(T.Files.ContentHash[file]);
 		ReleaseRecordContents(Row, false, false);
 		DropEdges(Row);
 		DropRedirects(Row);
@@ -2353,6 +2403,9 @@ private:
 		assets.AssetId64.SetIfChanged(row, id64, Epoch);
 		assets.File.SetIfChanged(row, file, Epoch);
 		T.Files.Record.SetIfChanged(file, row, Epoch);
+#if FRT_WITH_DEV_TOOLS
+		W.CandidateLists.NoteRecord(T, row);
+#endif
 		T.Indices.RecordsByGuid.Insert(HashGuid(guid), row, Epoch);
 		T.Indices.RecordsById64.Insert(MixRegistryKey(id64), row, Epoch);
 		TouchedGuids.insert(HashGuid(guid));
@@ -2379,6 +2432,8 @@ private:
 			: bSubPending ? ERecordFlags::StaleTags
 			: ERecordFlags {};
 		const ERecordFlags addedFlags = pendingFlags & ~producerFlags;
+		const bool bKnewLabels = bExisted && KnowsLabels(row);
+		const bool bLabelsWerePending = bExisted && HasAnyFlags(assets.Flags[row], ERecordFlags::LabelsPending);
 		assets.Flags.SetIfChanged(
 			row, producerFlags | addedFlags | (assets.Flags[row] & ERecordFlags::HasProblems), Epoch);
 		assets.CookRule.SetIfChanged(row, Upsert.CookRule, Epoch);
@@ -2386,6 +2441,14 @@ private:
 		assets.PrimaryName.SetIfChanged(
 			row, Upsert.PrimaryName.IsEmpty() ? InvalidRow : T.Names.Intern(Upsert.PrimaryName, Epoch), Epoch);
 		assets.ImportStatus.SetIfChanged(row, Upsert.ImportStatus, Epoch);
+		if (bExisted && KnowsLabels(row) != bKnewLabels)
+		{
+			MarkReferrersDirty(row);   // REF005 is silent while the file's labels are not known
+		}
+		if (bExisted && HasAnyFlags(producerFlags, ERecordFlags::LabelsPending) != bLabelsWerePending)
+		{
+			EntriesChanged[row] = true;
+		}
 		assets.AnalyzeStamp.SetIfChanged(row, Upsert.AnalyzeStamp, Epoch);
 		assets.Name.SetIfChanged(row, T.Names.Intern(GetAssetStem(GetMountPathLeaf(path)), Epoch), Epoch);
 		assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
@@ -2644,7 +2707,7 @@ private:
 	 *   once it is there);
 	 * - when one came or went, validators look again too (MarkStaleValidations).
 	 * Before: the sub-entries before their list was rewritten; null when it was not, or when nothing asks (TracksSubEntryChanges).
-	 * Each row id lost is remembered with its key and the keys that appeared in the same change (REF002's candidates, §4.3
+	 * Each id lost is remembered with its label, a row's with the keys that appeared in the same change (REF002's candidates, §4.3
 	 * "a vanished id and a new key in the same change"), and each that came back is forgotten.
 	 */
 	void NoteSubEntryChanges (uint32 Row, const std::vector<std::pair<uint64, FString>>* Before)
@@ -2689,10 +2752,11 @@ private:
 				{
 					vanished.insert(labelId);   // else another entry has it as its own, there or gone as that one is
 				}
-				if (!label.View().Contains(':'))
-				{
-					W.VanishedRows[{ Row, id }] = SWriterState::SVanishedRow { label, appeared };
-				}
+				W.VanishedRows[{ Row, id }] = SWriterState::SVanishedRow { label, appeared };
+			}
+			if (bCameOrWent)
+			{
+				EntriesChanged.try_emplace(Row, false);
 			}
 		}
 		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32 Target)
@@ -3068,8 +3132,8 @@ private:
 		alias.Entry = InvalidRow;
 	}
 
-	// Puts ledger entry Index at Record (InvalidRow: at none), out of the alias index when it was at another. The table it was at
-	// recomputes its REF002: it stays when another file of its GUID answers for the GUID now.
+	// Puts ledger entry Index at Record (InvalidRow: at none); what it holds in the alias index is BindLedgerGroup's. The table it was
+	// at recomputes its REF002: it stays when another file of its GUID answers for the GUID now.
 	void SetLedgerRecord (uint32 Index, uint32 Record)
 	{
 		SWriterState::SLedgerAlias& alias = W.Ledger[Index];
@@ -3077,7 +3141,6 @@ private:
 		{
 			return;
 		}
-		DropLedgerEntry(Index);
 		MarkLedgerTable(alias);
 		if (alias.Record != InvalidRow)
 		{
@@ -3090,10 +3153,11 @@ private:
 		}
 	}
 
-	// Whether a live record's own REDIRECTS (its meta's Aliases, its pinned and renamed rows and sub-assets) hold Id.
-	[[nodiscard]] bool HasLiveRedirect (const SAssetId& Id) const
+	// The live record whose own REDIRECTS (its meta's Aliases, its pinned and renamed rows and sub-assets) hold Id, the preferred one
+	// of several; InvalidRow for none.
+	[[nodiscard]] uint32 FindLiveRedirect (const SAssetId& Id) const
 	{
-		bool bLive = false;
+		uint32 found = InvalidRow;
 		T.Indices.Aliases.ForEach(HashAliasKey(Id), [&] (uint32 Index)
 		{
 			const SAliasEntry& entry = T.AliasEntries[Index];
@@ -3102,53 +3166,208 @@ private:
 			if (redirect != InvalidRow)
 			{
 				const SPoolRange range = T.Redirects.Aliases[redirect];   // a ledger's entry lies outside it
-				bLive = Index >= range.Begin && Index < range.Begin + range.Count;
+				const bool bLive = Index >= range.Begin && Index < range.Begin + range.Count;
+				found = bLive && IsPreferredGuidRow(T, entry.Record, found) ? entry.Record : found;
 			}
-			return !bLive;
+			return true;
 		});
-		return bLive;
+		return found;
+	}
+
+
+	// Where an id leads (FollowId): a record, and the SubId there. bThere: the record has that entry, or the id is the record's.
+	struct FollowedId_D
+	{
+		uint32 Record = InvalidRow;
+		uint64 Sub = 0u;
+		bool bThere = false;
+	};
+
+
+	static constexpr uint32 kMaxAliasSteps = 32u;      // §5.2
+	static constexpr uint32 kMaxAliasVisits = 4096u;   // of one walk: lines that lead in many circles at once end there
+
+
+	// One walk along the ledger's lines (FollowId).
+	struct AliasWalk_D
+	{
+		std::vector<SAssetId> Via;   // the ids from the first to the one that is followed now
+		// Where an id leads that was followed before, that many steps from the first: two lines may come to one asset. Not kept of an
+		// id whose answer a circle through Via had a part in.
+		std::map<std::pair<SAssetId, size_t>, FollowedId_D> Known;
+		uint32 Visits = 0u;
+		bool bCircle = false;
+	};
+
+
+	/**
+	 * Where Id leads by the files as they are and the ledgers' lines. A GUID that a live record has ends the walk. One that no
+	 * record has is an asset's that was consolidated into another or that is gone, and the walk goes on: to the record whose meta
+	 * lists the GUID; else by the last of its lines that leads to something, else the last that leads to a record at all
+	 * (ChooseLedgerLine); else, and also in place of such a line that leads to nothing there, an entry's id goes with its asset
+	 * (FollowWithAsset). At most kMaxAliasSteps from one id to the next, and a circle leads nowhere. That an entry's asset as a
+	 * whole is asked is no step. It reads the ledger and the live redirects, never what the index says of a ledger's line, so the
+	 * order in which the groups are bound changes nothing.
+	 */
+	[[nodiscard]] FollowedId_D FollowId (const SAssetId& Id, AliasWalk_D& Walk) const
+	{
+		if (const uint32 holder = FindGuidRecord(Id.Guid); holder != InvalidRow)
+		{
+			return FollowedId_D {
+				holder, Id.SubId, Id.SubId == 0u || FindSubEntryRow(T, holder, Id.SubId) != InvalidRow
+			};
+		}
+		if (std::find(Walk.Via.begin(), Walk.Via.end(), Id) != Walk.Via.end())
+		{
+			Walk.bCircle = true;
+			return {};
+		}
+		const std::pair step(Id, Walk.Via.size());
+		if (const auto known = Walk.Known.find(step); known != Walk.Known.end())
+		{
+			return known->second;
+		}
+		if (Walk.Via.size() >= kMaxAliasSteps || Walk.Visits >= kMaxAliasVisits)
+		{
+			return {};
+		}
+		++Walk.Visits;
+		const bool bCircleBefore = std::exchange(Walk.bCircle, false);
+		Walk.Via.push_back(Id);
+		FollowedId_D lead;
+		if (Id.SubId == 0u)
+		{
+			lead = FollowGuid(Id.Guid, Walk);
+		}
+		else
+		{
+			const auto [first, end] = FindLedgerGroup(Id);
+			(void)ChooseLedgerLine(first, end, Walk, lead);
+			if (!lead.bThere)
+			{
+				const FollowedId_D there = FollowWithAsset(Id, Walk);
+				lead = there.Record != InvalidRow ? there : lead;
+			}
+		}
+		Walk.Via.pop_back();
+		if (!Walk.bCircle)
+		{
+			Walk.Known.emplace(step, lead);
+		}
+		Walk.bCircle = Walk.bCircle || bCircleBefore;
+		return lead;
+	}
+
+	// Where the asset Guid, which no record has, leads as a whole. Walk.Via ends with its id, or with that of an entry of it.
+	[[nodiscard]] FollowedId_D FollowGuid (const SGuid& Guid, AliasWalk_D& Walk) const
+	{
+		const SAssetId id { Guid, 0u };
+		FollowedId_D lead;
+		if (const uint32 record = FindLiveRedirect(id); record != InvalidRow)
+		{
+			lead = FollowedId_D { record, 0u, true };
+		}
+		else
+		{
+			const auto [first, end] = FindLedgerGroup(id);
+			(void)ChooseLedgerLine(first, end, Walk, lead);
+		}
+		return lead;
+	}
+
+	/**
+	 * Where the entry Id of an asset that no record has leads by what became of the asset as a whole (§4.6, {B, *} -> {A, *}): it is
+	 * the entry of the same SubId of the asset that this one was made into. If that is gone too, the walk goes on from there, for a
+	 * line may say what became of the entry in it. Walk.Via ends with Id.
+	 */
+	[[nodiscard]] FollowedId_D FollowWithAsset (const SAssetId& Id, AliasWalk_D& Walk) const
+	{
+		const SAssetId whole { Id.Guid, 0u };
+		if (const uint32 record = FindLiveRedirect(whole); record != InvalidRow)
+		{
+			return FollowedId_D { record, Id.SubId, FindSubEntryRow(T, record, Id.SubId) != InvalidRow };
+		}
+		const auto [first, end] = FindLedgerGroup(whole);
+		FollowedId_D lead;
+		const uint32 line = ChooseLedgerLine(first, end, Walk, lead);
+		return line != InvalidRow
+			? FollowId(SAssetId { W.Ledger[line].Alias.Canonical.Guid, Id.SubId }, Walk)
+			: FollowedId_D {};
+	}
+
+	// The lines of Retired: [first, second) of W.Ledger, which is sorted by it.
+	[[nodiscard]] std::pair<uint32, uint32> FindLedgerGroup (const SAssetId& Retired) const
+	{
+		const auto group = std::ranges::equal_range(
+			W.Ledger, Retired, {}, [] (const SWriterState::SLedgerAlias& Alias) { return Alias.Alias.Retired; });
+		const uint32 first = static_cast<uint32>(group.begin() - W.Ledger.begin());
+		return { first, first + static_cast<uint32>(group.size()) };
+	}
+
+	// The line of [First, End), all of one Retired id, that answers for it, and where it leads; InvalidRow when none leads to a
+	// record. The last one that leads to something there, the later line of a ledger's file, else the last one with a record.
+	[[nodiscard]] uint32 ChooseLedgerLine (uint32 First, uint32 End, AliasWalk_D& Walk, FollowedId_D& OutLead) const
+	{
+		uint32 chosen = InvalidRow;
+		for (uint32 i = First; i < End; ++i)
+		{
+			if (!W.Ledger[i].Alias.Canonical.IsValid())
+			{
+				continue;   // no line of a ledger (AddPassingEntries)
+			}
+			const FollowedId_D line = FollowId(W.Ledger[i].Alias.Canonical, Walk);
+			if (line.Record != InvalidRow && (line.bThere || !OutLead.bThere))
+			{
+				OutLead = line;
+				chosen = i;
+			}
+		}
+		return chosen;
 	}
 
 	/**
 	 * The ledger entries [First, End), all those of one Retired id: each at the record that its Canonical GUID names now, and one
-	 * of them at most in the alias index. None while a live redirect holds the id: what the project's files say now wins over
-	 * its history. Else the last one whose Canonical id is there, the later line of a ledger's file. With none such, none when
-	 * an alias of the whole Retired GUID answers for the id (HasWholeAlias): what leads nowhere decides nothing, as in the catalog
-	 * and a package. Else the last one whose record is there: a reference by the id is a dangling one of that record's.
+	 * of them at most in the alias index, with where its Canonical id leads (FollowId: an asset that was consolidated away itself
+	 * leads on). None while a live redirect holds the id: what the project's files say now wins over
+	 * its history. Else the last one that leads to something there, the later line of a ledger's file. With none such, where the
+	 * entry went with its asset (FollowWithAsset): what leads nowhere decides nothing. An alias of the whole Retired GUID says that
+	 * already, unless a line made it another entry on the way. Else the last one that leads to a record: a reference by the id is a
+	 * dangling one of that record's.
 	 * It reads nothing but the tables, so the order of the commits, a compaction and an adopted image change no answer; and it
-	 * runs whenever a record of one of these GUIDs changes (SyncLedger), so an alias pruned from a meta hands its id to the
-	 * ledger in the same commit. The entries of a whole GUID come before those of its sub-entries (W.Ledger's order), and one
-	 * that came or went touches the GUID, so the groups of the ids it answers for follow it.
+	 * runs whenever a record that one of these ids may lead to changes (SyncLedger), so an alias pruned from a meta hands its id to
+	 * the ledger in the same commit.
 	 */
 	void BindLedgerGroup (uint32 First, uint32 End)
 	{
 		const SAssetId retired = W.Ledger[First].Alias.Retired;
-		const bool bLive = HasLiveRedirect(retired);
+		for (uint32 i = First; i < End; ++i)
+		{
+			SetLedgerRecord(i, FindGuidRecord(W.Ledger[i].Alias.Canonical.Guid));
+		}
 		uint32 chosen = InvalidRow;
-		bool bChosenIsThere = false;
-		for (uint32 i = First; i < End; ++i)
+		FollowedId_D lead;
+		if (FindLiveRedirect(retired) == InvalidRow)
 		{
-			const SAssetId& canonical = W.Ledger[i].Alias.Canonical;
-			const uint32 record = FindGuidRecord(canonical.Guid);
-			SetLedgerRecord(i, record);
-			if (bLive || record == InvalidRow)
+			AliasWalk_D walk { .Via = { retired } };
+			chosen = ChooseLedgerLine(First, End, walk, lead);
+			// The ids of a live record are its own (ResolveTarget), whatever its asset became before.
+			if (!lead.bThere && retired.SubId != 0u && FindGuidRecord(retired.Guid) == InvalidRow)
 			{
-				continue;
+				if (const FollowedId_D there = FollowWithAsset(retired, walk); there.Record != InvalidRow)
+				{
+					const bool bByWhole = there.Sub == retired.SubId   // as ResolveAlias has it
+						&& there.Record == FollowGuid(retired.Guid, walk).Record;
+					chosen = bByWhole ? InvalidRow : First;
+					lead = there;
+				}
 			}
-			const bool bThere = canonical.SubId == 0u || FindSubEntryRow(T, record, canonical.SubId) != InvalidRow;
-			if (bThere || !bChosenIsThere)
-			{
-				chosen = i;
-				bChosenIsThere = bThere;
-			}
-		}
-		if (chosen != InvalidRow && !bChosenIsThere && retired.SubId != 0u && HasWholeAlias(retired.Guid))
-		{
-			chosen = InvalidRow;
 		}
 		for (uint32 i = First; i < End; ++i)
 		{
-			if (i != chosen)
+			const uint32 bound = W.Ledger[i].Entry;
+			if (i != chosen
+				|| (bound != InvalidRow
+					&& (T.AliasEntries[bound].Record != lead.Record || T.AliasEntries[bound].TargetSub != lead.Sub)))
 			{
 				DropLedgerEntry(i);
 			}
@@ -3157,20 +3376,10 @@ private:
 		{
 			return;
 		}
-		SWriterState::SLedgerAlias& alias = W.Ledger[chosen];
 		TouchAlias(retired);
-		alias.Entry = T.AliasEntries.Append(SAliasEntry { retired, alias.Record, alias.Alias.Canonical.SubId }, Epoch);
-		T.Indices.Aliases.Insert(HashAliasKey(retired), alias.Entry, Epoch);
+		W.Ledger[chosen].Entry = T.AliasEntries.Append(SAliasEntry { retired, lead.Record, lead.Sub }, Epoch);
+		T.Indices.Aliases.Insert(HashAliasKey(retired), W.Ledger[chosen].Entry, Epoch);
 		W.LedgerByRetiredGuid.emplace(HashGuid(retired.Guid), chosen);
-	}
-
-	// Whether an alias of the whole GUID answers for its sub-entries' ids: one is in the index, and no live record has the GUID
-	// (its own ids are that record's: ResolveTarget).
-	[[nodiscard]] bool HasWholeAlias (const SGuid& Guid) const
-	{
-		uint32 row = InvalidRow;
-		uint64 sub = 0u;
-		return FindGuidRecord(Guid) == InvalidRow && ResolveAlias(T, SAssetId { Guid, 0u }, row, sub);
 	}
 
 	// Visits the entries of each Retired id: [First, End) of W.Ledger, which is sorted by it.
@@ -3274,18 +3483,103 @@ private:
 		}
 	}
 
-	// The ids the ledger answers for in the alias index, each with its record and the Canonical id.
-	[[nodiscard]] std::map<SAssetId, std::pair<uint32, SAssetId>> GetLedgerAnswers () const
+	// The ids the ledger answers for in the alias index, each with the record and the SubId it leads to.
+	[[nodiscard]] std::map<SAssetId, std::pair<uint32, uint64>> GetLedgerAnswers () const
 	{
-		std::map<SAssetId, std::pair<uint32, SAssetId>> answers;
+		std::map<SAssetId, std::pair<uint32, uint64>> answers;
 		for (const SWriterState::SLedgerAlias& alias : W.Ledger)
 		{
 			if (alias.Entry != InvalidRow)
 			{
-				answers.emplace(alias.Alias.Retired, std::pair(alias.Record, alias.Alias.Canonical));
+				const SAliasEntry& entry = T.AliasEntries[alias.Entry];
+				answers.emplace(alias.Alias.Retired, std::pair(entry.Record, entry.TargetSub));
 			}
 		}
 		return answers;
+	}
+
+	/**
+	 * HashGuid of every GUID under which an id of the ledger may lead elsewhere after this commit: those this commit touched, those
+	 * that the meta of a touched record lists (which entries the record has decides what an id under such a GUID leads to), and,
+	 * step by step, those of the lines that lead to one of them.
+	 */
+	[[nodiscard]] std::unordered_set<uint64> CollectReachedLedgerGuids () const
+	{
+		std::vector<uint64> next(TouchedGuids.begin(), TouchedGuids.end());
+		for (const auto& [row, touch] : Touched)
+		{
+			const uint32 redirect = T.Assets.File[row] != InvalidRow ? T.Assets.Redirect[row] : InvalidRow;
+			const SPoolRange aliases = redirect != InvalidRow ? T.Redirects.Aliases[redirect] : SPoolRange {};
+			for (uint32 i = aliases.Begin; i < aliases.Begin + aliases.Count; ++i)
+			{
+				next.push_back(HashGuid(T.AliasEntries[i].Id.Guid));
+			}
+		}
+		std::unordered_set<uint64> reached;
+		while (!next.empty())
+		{
+			const uint64 guid = next.back();
+			next.pop_back();
+			if (!reached.insert(guid).second)
+			{
+				continue;
+			}
+			const auto [begin, end] = W.LedgerByCanonicalGuid.equal_range(guid);
+			for (auto it = begin; it != end; ++it)
+			{
+				next.push_back(HashGuid(W.Ledger[it->second].Alias.Retired.Guid));
+			}
+		}
+		return reached;
+	}
+
+	/**
+	 * A line without a Canonical id for each id of an entry that no line names and that yet does not keep its SubId on the way: A was
+	 * made into B as a whole, B is gone too, and a line says what became of B's entry. Only an index entry of its own tells a lookup
+	 * (BindLedgerGroup), and the catalog and the cook, which ask ForEachRetiredId.
+	 */
+	static void AddPassingEntries (std::set<std::pair<SAssetId, SAssetId>>& Pairs)
+	{
+		std::unordered_multimap<uint64, SGuid> madeInto;   // HashGuid of an asset -> the assets that were made into it
+		for (const auto& [retired, canonical] : Pairs)
+		{
+			if (retired.SubId == 0u)
+			{
+				madeInto.emplace(HashGuid(canonical.Guid), retired.Guid);
+			}
+		}
+		if (madeInto.empty())
+		{
+			return;
+		}
+		std::set<SAssetId> passing;
+		std::vector<SGuid> next;
+		for (const auto& [retired, canonical] : Pairs)
+		{
+			if (retired.SubId == 0u)
+			{
+				continue;
+			}
+			next.push_back(retired.Guid);
+			while (!next.empty())
+			{
+				const auto [begin, end] = madeInto.equal_range(HashGuid(next.back()));
+				next.pop_back();
+				for (auto it = begin; it != end; ++it)
+				{
+					const SAssetId entry { it->second, retired.SubId };
+					const auto line = Pairs.lower_bound({ entry, SAssetId {} });
+					if ((line == Pairs.end() || line->first != entry) && passing.insert(entry).second)
+					{
+						next.push_back(entry.Guid);
+					}
+				}
+			}
+		}
+		for (const SAssetId& entry : passing)
+		{
+			Pairs.emplace(entry, SAssetId {});
+		}
 	}
 
 	/**
@@ -3302,15 +3596,16 @@ private:
 			bLedgerChanged = false;
 			// The rebuild takes every entry out and puts it back: only the ids that lead elsewhere after it count as touched.
 			std::unordered_set<uint64> touched = TouchedAliasGuids;
-			const std::map<SAssetId, std::pair<uint32, SAssetId>> before = GetLedgerAnswers();
+			const std::map<SAssetId, std::pair<uint32, uint64>> before = GetLedgerAnswers();
 			for (uint32 i = 0u; i < W.Ledger.size(); ++i)
 			{
 				MarkLedgerTable(W.Ledger[i]);
-				SetLedgerRecord(i, InvalidRow);
+				DropLedgerEntry(i);
 			}
 			W.Ledger.clear();
 			W.LedgerByRecord.clear();
 			W.LedgerByRetiredGuid.clear();
+			W.LedgerByCanonicalGuid.clear();
 			W.LedgerRetiredIds.clear();
 			// Every pair once: B -> A and B -> C both stay (A consolidated into C after B into A), and one resolves (BindLedgerGroup).
 			std::set<std::pair<SAssetId, SAssetId>> pairs;
@@ -3324,18 +3619,23 @@ private:
 					}
 				}
 			}
+			AddPassingEntries(pairs);
 			W.Ledger.reserve(pairs.size());
 			for (const auto& [retired, canonical] : pairs)
 			{
+				if (canonical.IsValid())
+				{
+					W.LedgerByCanonicalGuid.emplace(HashGuid(canonical.Guid), static_cast<uint32>(W.Ledger.size()));
+					W.LedgerRetiredIds.insert(retired);
+				}
 				W.Ledger.push_back(SWriterState::SLedgerAlias { SIdLedgerAlias { retired, canonical } });
-				W.LedgerRetiredIds.insert(retired);
 			}
 			ForEachLedgerGroup([this] (uint32 First, uint32 End) { BindLedgerGroup(First, End); });
 			for (const SWriterState::SLedgerAlias& alias : W.Ledger)
 			{
 				MarkLedgerTable(alias);
 			}
-			const std::map<SAssetId, std::pair<uint32, SAssetId>> after = GetLedgerAnswers();
+			const std::map<SAssetId, std::pair<uint32, uint64>> after = GetLedgerAnswers();
 			for (const auto& [these, others] : { std::pair(&before, &after), std::pair(&after, &before) })
 			{
 				for (const auto& [retired, answer] : *these)
@@ -3354,16 +3654,19 @@ private:
 		{
 			return;
 		}
-		ForEachLedgerGroup([this] (uint32 First, uint32 End)
+		// A live redirect that came or went touches its alias's GUID, a record its own.
+		const std::unordered_set<uint64> reached = CollectReachedLedgerGuids();
+		ForEachLedgerGroup([this, &reached] (uint32 First, uint32 End)
 		{
-			// A live redirect that came or went touches its alias's GUID, a record its own.
-			const bool bRetired = TouchedGuids.contains(HashGuid(W.Ledger[First].Alias.Retired.Guid));
+			bool bReached = reached.contains(HashGuid(W.Ledger[First].Alias.Retired.Guid));
 			bool bCanonical = false;
 			for (uint32 i = First; i < End && !bCanonical; ++i)
 			{
-				bCanonical = TouchedGuids.contains(HashGuid(W.Ledger[i].Alias.Canonical.Guid));
+				const uint64 canonical = HashGuid(W.Ledger[i].Alias.Canonical.Guid);
+				bReached = bReached || reached.contains(canonical);
+				bCanonical = TouchedGuids.contains(canonical);
 			}
-			if (bRetired || bCanonical)
+			if (bReached)
 			{
 				BindLedgerGroup(First, End);
 			}
@@ -3403,6 +3706,11 @@ private:
 		STombstonesTable& tombstones = T.Tombstones;
 		const uint32 path = T.Paths.Add(Tombstone.LastPath, Epoch);
 		uint32 row = FindTombstoneRow(T, Tombstone.Guid);
+		NoteCandidateTombstone(Tombstone.Guid, Tombstone.LastPath);
+		if (row != InvalidRow && tombstones.LastPath[row] != path)
+		{
+			NoteCandidateTombstone(Tombstone.Guid, T.Paths.Get(tombstones.LastPath[row]));
+		}
 		if (row == InvalidRow)
 		{
 			row = tombstones.Guid.Append(Tombstone.Guid, Epoch);
@@ -3412,12 +3720,17 @@ private:
 			tombstones.RemovedFileTime.Append(Tombstone.RemovedFileTime, Epoch);
 			T.Indices.TombstonesByGuid.Insert(HashGuid(Tombstone.Guid), row, Epoch);
 			++T.LiveTombstones;
-			return;
 		}
-		tombstones.LastPath.Set(row, path, Epoch);
-		tombstones.Hash.Set(row, Tombstone.Hash, Epoch);
-		tombstones.Identity.Set(row, Tombstone.Identity, Epoch);
-		tombstones.RemovedFileTime.Set(row, Tombstone.RemovedFileTime, Epoch);
+		else
+		{
+			tombstones.LastPath.Set(row, path, Epoch);
+			tombstones.Hash.Set(row, Tombstone.Hash, Epoch);
+			tombstones.Identity.Set(row, Tombstone.Identity, Epoch);
+			tombstones.RemovedFileTime.Set(row, Tombstone.RemovedFileTime, Epoch);
+		}
+#if FRT_WITH_DEV_TOOLS
+		W.CandidateLists.NoteTombstone(T, row);
+#endif
 	}
 
 	// A live record holds Guid (its own; an alias does not count).
@@ -3441,6 +3754,7 @@ private:
 		const uint32 row = FindTombstoneRow(T, Guid);
 		if (row != InvalidRow)
 		{
+			NoteCandidateTombstone(Guid, T.Paths.Get(T.Tombstones.LastPath[row]));
 			T.Indices.TombstonesByGuid.Erase(HashGuid(Guid), row, Epoch);
 			T.Tombstones.Guid.Set(row, SGuid {}, Epoch);
 			--T.LiveTombstones;
@@ -5008,11 +5322,12 @@ private:
 			result.State = ETargetState::Resolved;
 			result.Resolved = first;
 			bool bLabelRespelled = false;
+			bool bFormerKey = false;
 			result.TargetSub =
-				Split < text.Len() ? FindLabelSub(first, text.RightChop(Split + 1u), bLabelRespelled) : 0u;
+				Split < text.Len() ? FindLabelSub(first, text.RightChop(Split + 1u), bLabelRespelled, bFormerKey) : 0u;
 			result.bSpellingDiffers =
 				!bFormer && (bLabelRespelled || T.Paths.Get(T.Files.Path[T.Assets.File[first]]) != filePart);
-			result.bRedirected = bFormer;
+			result.bRedirected = bFormer || bFormerKey;
 			return false;
 		};
 		// Every spelling of a current path first, then the former paths (a file now at an old path takes it over).
@@ -5042,17 +5357,19 @@ private:
 
 	/**
 	 * The SubId of the sub-entry a path edge's label names (§4.4, one rule with FindRow and "DataTable:T#Row"): a row's key
-	 * (no ':') through FindTableRow, byte for byte, pinned and renamed rows included (two probes), else its derived id; an
+	 * (no ':') through FindTableRowRedirected, byte for byte, pinned and renamed rows included, else the row that had the key
+	 * before (bOutFormerKey), whose id is the key's; an
 	 * imported sub-asset's label through FindSubAssetRow, as FindByPath resolves it (bOutRespelled: in another spelling than
 	 * the file's, IsLabelRespelled). MakeLabelSubId of the label when no sub-entry is meant by it: the id a file that gets
 	 * one of that label gives it.
 	 */
-	uint64 FindLabelSub (uint32 Row, FStringView Label, bool& bOutRespelled) const
+	uint64 FindLabelSub (uint32 Row, FStringView Label, bool& bOutRespelled, bool& bOutFormerKey) const
 	{
 		bOutRespelled = false;
+		bOutFormerKey = false;
 		if (!Label.Contains(':'))
 		{
-			const uint32 row = FindTableRow(T, Row, Label);
+			const uint32 row = FindTableRowRedirected(T, Row, Label, bOutFormerKey);
 			return row != InvalidRow ? T.SubEntries.SubId[row] : MakeRowId(Label);
 		}
 		const uint32 sub = FindSubAssetRow(T, Row, Label);
@@ -6493,7 +6810,8 @@ private:
 			}
 		}
 		// M5's checks (Registry problems are never stored in an image): the records whose edges they read - typed and row
-		// references (REF002, REF003, DATA005), REF009's hard references - compute their Registry problems; every record with
+		// references (REF002, REF003, DATA005), REF009's hard references, and once the initial scan is over the declared ones that
+		// lead nowhere (REF001, REF005) - compute their Registry problems; every record with
 		// a resolved hard edge seeds the cycle search (REF004), whose members alone compute theirs again.
 		const uint32 assetRows = T.Assets.File.Size();
 		const std::vector<SChunkRange> recordChunks =
@@ -6543,7 +6861,8 @@ private:
 					const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
 					const STargetRow& target = T.Graph.Targets[edge.Target];
 					bCheck = bCheck || edge.ExpectedType != reflect::InvalidTypeId
-						|| HasAnyFlags(edge.Flags, EDepFlags::Row) || target.Kind == ETargetKind::Name;
+						|| HasAnyFlags(edge.Flags, EDepFlags::Row) || target.Kind == ETargetKind::Name
+						|| MayBeMissing(edge, target);
 					if (HasAnyFlags(edge.Flags, EDepFlags::Hard) && !HasAnyFlags(edge.Flags, EDepFlags::Build))
 					{
 						bHard = bHard || (target.State == ETargetState::Resolved && target.Resolved != row);
@@ -6624,15 +6943,49 @@ private:
 			: FString(OnDisk);
 	}
 
+	// The label of a resolved path target; empty when it names the file alone.
+	[[nodiscard]] FStringView GetTargetLabel (const STargetRow& Target) const
+	{
+		const FStringView text = T.Paths.Get(Target.Text);
+		return Target.FilePartLength < text.Len() ? text.RightChop(Target.FilePartLength + 1u) : FStringView();
+	}
+
+
+	// How a redirected path target got where it leads: by a former path of the file, by a former key of the row, or by both. The key
+	// is told once the initial scan is over (CompleteInitialScan).
+	struct PathRedirect_D
+	{
+		bool bPath = false;
+		bool bKey = false;
+	};
+
+
+	[[nodiscard]] PathRedirect_D GetPathRedirect (const STargetRow& Target) const
+	{
+		PathRedirect_D redirect;
+		redirect.bPath =
+			!EqualPortable(T.Paths.Get(Target.Text).Left(Target.FilePartLength), GetRecordPath(Target.Resolved));
+		if (Store.bInitialScanComplete)
+		{
+			(void)FindTableRowRedirected(T, Target.Resolved, GetTargetLabel(Target), redirect.bKey);
+		}
+		return redirect;
+	}
+
 	// What a redirected target resolved through (REF006): a former path; a former primary name; an entry of the id ledger, of this
-	// very id or of a former GUID as a whole; a consolidated GUID; and for a name, or an id of the record's own GUID, a row's `$id`
-	// pin (a name target's old key, or the id of a pinned row's current key) or a renamed sub-asset or CSV row (SubAssets.Renamed).
+	// very id or of a former GUID as a whole; a consolidated GUID; and for a name, a path's label, or an id of the record's own GUID,
+	// a row's `$id`
+	// pin (a name or path target's old key, or the id of a pinned row's current key) or a renamed sub-asset or CSV row
+	// (SubAssets.Renamed).
 	// A pin of the row that a ledger's entry or a former GUID leads to is not what led there.
 	FString DescribeRedirect (const STargetRow& Target) const
 	{
 		if (Target.Kind == ETargetKind::Path)
 		{
-			return "its former path (FormerPaths)";
+			if (const PathRedirect_D through = GetPathRedirect(Target); through.bPath)
+			{
+				return FString("its former path (FormerPaths)") + (through.bKey ? " and a former key of the row" : "");
+			}
 		}
 		if (Target.Kind == ETargetKind::Name)
 		{
@@ -6683,7 +7036,7 @@ private:
 	}
 
 	// A record's Registry list: the contract problems of its last upsert (fresh ones when it was upserted in
-	// this commit, else the stored ones) plus REF006 / PATH001 of its edges.
+	// this commit, else the stored ones) plus those of its edges: REF006 and PATH001, and CheckReference's.
 	void RecomputeRegistryProblems (uint32 Row)
 	{
 		if (T.Assets.File[Row] == InvalidRow)
@@ -6740,13 +7093,20 @@ private:
 				}
 			}
 			if (edge.ExpectedType != reflect::InvalidTypeId || HasAnyFlags(edge.Flags, EDepFlags::Row)
-				|| target.Kind == ETargetKind::Name)
+				|| target.Kind == ETargetKind::Name || MayBeMissing(edge, target))
 			{
 				CheckReference(Row, path, edge, target, diagnostics);
 			}
 			// Only a target that reports anything needs the set (a table's thousands of plain edges skip it).
+			PathRedirect_D through;
+			if (target.State == ETargetState::Resolved && target.bRedirected && target.Kind == ETargetKind::Path)
+			{
+				through = GetPathRedirect(target);
+			}
+			const bool bRedirected =
+				target.bRedirected && (target.Kind != ETargetKind::Path || through.bPath || through.bKey);
 			const bool bReports = target.State == ETargetState::Ambiguous
-				|| (target.State == ETargetState::Resolved && (target.bSpellingDiffers || target.bRedirected));
+				|| (target.State == ETargetState::Resolved && (target.bSpellingDiffers || bRedirected));
 			if (!bReports || !reported.insert(edge.Target).second)
 			{
 				return;
@@ -6772,14 +7132,12 @@ private:
 				diagnostic.FieldPath = edge.FieldPath != InvalidRow ? FString(T.Names.Get(edge.FieldPath)) : FString();
 				diagnostics.push_back(std::move(diagnostic));
 			}
-			else if (target.State == ETargetState::Resolved && target.bRedirected)
+			else if (target.State == ETargetState::Resolved && bRedirected)
 			{
 				const FStringView onDisk = T.Paths.Get(T.Files.Path[T.Assets.File[target.Resolved]]);
-				const FString named = target.Kind == ETargetKind::Path ? FString(text.Left(target.FilePartLength))
-					: target.Kind == ETargetKind::Name ? FString(text)
-					: FString::Format(
-						"{{{}}}{}", target.Guid.ToString(),
-						target.TargetSub != 0u ? FString::Format("#{:016x}", target.TargetSub) : FString());
+				const FString named = target.Kind == ETargetKind::Path && !through.bKey
+					? FString(text.Left(target.FilePartLength))
+					: DescribeTarget(target);
 				SDiagnostic diagnostic = MakeRegistryDiagnostic(
 					ESeverity::Info, Ref006, path,
 					FString::Format(
@@ -6811,14 +7169,410 @@ private:
 		SetProblems(path, EProblemSource::Registry, std::move(diagnostics));
 	}
 
-	// ---------------- Reference checks at commit (M5: REF002, REF003, REF004, REF009, DATA005) ----------------
+	// ---------------- Reference checks at commit (REF001 to REF005, REF009, DATA005) ----------------
+
+	// What the reference wrote: the path or name, or the id.
+	[[nodiscard]] FString DescribeTarget (const STargetRow& Target) const
+	{
+		return Target.Kind != ETargetKind::Guid
+			? FString(T.Paths.Get(Target.Text))
+			: FString::Format(
+				"{{{}}}{}", Target.Guid.ToString(),
+				Target.TargetSub != 0u ? FString::Format("#{:016x}", Target.TargetSub) : FString());
+	}
+
+	// Whether REF001 and REF005 are asked of a reference at all: one that a field, a script or a tool declares. What an importer
+	// reads by path (Build | Path) it reports itself, and what a schema-free file seems to name is a guess.
+	[[nodiscard]] static bool IsDeclaredReference (const SEdgeRow& Edge) noexcept
+	{
+		return HasAnyFlags(Edge.Flags, EDepFlags::Declared)
+			&& !HasAllFlags(Edge.Flags, EDepFlags::Build | EDepFlags::Path);
+	}
+
+	// Whether REF001 or REF005 may be due (CheckReference decides), by the two rows alone: a table's thousands of edges are asked.
+	[[nodiscard]] bool MayBeMissing (const SEdgeRow& Edge, const STargetRow& Target) const noexcept
+	{
+		return Store.bInitialScanComplete && IsDeclaredReference(Edge)
+			&& (Target.State == ETargetState::Unresolved
+				|| (Target.State == ETargetState::Resolved && Target.TargetSub != 0u));
+	}
+
+	// Whether the labels of a record's file are known: it was analyzed, by an importer that is there and that read them.
+	[[nodiscard]] bool KnowsLabels (uint32 Row) const
+	{
+		return T.Assets.ImportStatus[Row] == EImportStatus::Analyzed
+			&& !HasAnyFlags(T.Assets.Flags[Row], ERecordFlags::LabelsPending);
+	}
+
+	/**
+	 * REF001 (§4.4, warning): a declared reference that leads to nothing, with where it last was - its tombstone's place, and the
+	 * path it carries as a hint, which may be from before a move - and the likeliest of what it may have meant
+	 * (FindReferenceCandidates, dev builds; a primary name gives nothing to look for, but may be that of several assets). A
+	 * companion has no record and is no such thing: it is there (ETargetState::Companion).
+	 */
+	void AppendMissingReference (
+		uint32 Row,
+		FStringView Path,
+		const SEdgeRow& Edge,
+		const STargetRow& Target,
+		std::vector<SDiagnostic>& Out)
+	{
+		if (!MayBeMissing(Edge, Target))
+		{
+			return;
+		}
+		if (AwaitsTypes(Target))
+		{
+			W.HeldNames.insert(Edge.Target);
+			return;
+		}
+		FString message = FString::Format("reference '{}' resolves to nothing", DescribeTarget(Target));
+		if (Target.Kind == ETargetKind::Name)
+		{
+			AppendNameClaims(T.Paths.Get(Target.Text), message);
+		}
+		const FStringView hint =
+			Target.Kind == ETargetKind::Guid && Target.Text != InvalidRow ? T.Paths.Get(Target.Text) : FStringView();
+		const uint32 tombstone = Target.Kind == ETargetKind::Guid ? FindTombstoneRow(T, Target.Guid) : InvalidRow;
+		const FStringView last =
+			tombstone != InvalidRow ? T.Paths.Get(T.Tombstones.LastPath[tombstone]) : FStringView();
+		if (!last.IsEmpty())
+		{
+			message.AppendFormat("; it was last at '{}'", last);
+			if (!hint.IsEmpty() && !EqualPortable(hint, last))
+			{
+				message.AppendFormat(" (the reference says '{}')", hint);
+			}
+		}
+		else if (!hint.IsEmpty())
+		{
+			message.AppendFormat("; the reference says it was at '{}'", hint);
+		}
+		const FStringView place = !last.IsEmpty() ? last : hint;
+#if FRT_WITH_DEV_TOOLS
+		if (Target.Kind != ETargetKind::Name)
+		{
+			SArchiveRef reference;
+			reference.Id = SAssetId { Target.Guid, Target.TargetSub };
+			reference.Path = FString(Target.Kind == ETargetKind::Path ? T.Paths.Get(Target.Text) : hint);
+			std::vector<ReferenceCandidateFinder_T::Trace_D> traces;
+			const std::vector<ReferenceCandidate_D> candidates =
+				ReferenceCandidateFinder_T(Store.LiveView, W.CandidateLists)
+					.Find(reference, Edge.ExpectedType, &traces);
+			// Not the asset that refers: it may well have the file name of what it derives from.
+			const auto candidate = std::find_if(
+				candidates.begin(), candidates.end(),
+				[&] (const ReferenceCandidate_D& Candidate) { return Candidate.Asset.Guid != T.Assets.Guid[Row]; });
+			if (candidate != candidates.end())
+			{
+				// Another asset where the one that is missing was is seldom what became of it: the file has another id than it had.
+				const bool bAtPath = candidate->Reason == ReferenceCandidateReason_E::AtPath;
+				message += !bAtPath ? FString::Format(": did it become '{}'?", candidate->Path)
+					: EqualPortable(candidate->Path, place)
+						? FString(": another asset is there now (was its .meta lost or made anew?)")
+					: FString::Format(
+						": another asset is at '{}' now (was its .meta lost or made anew?)", candidate->Path);
+			}
+			RememberMissingTarget(Edge.Target, traces);
+		}
+#else
+		(void)Row;
+#endif
+		SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Warning, kRef001, Path, std::move(message));
+		diagnostic.FieldPath = GetEdgeFieldPath(Edge);
+		Out.push_back(std::move(diagnostic));
+	}
+
+	// Whether assets with the alias of a name target may be there whose type is not known: no type that is there gives it, and the
+	// types of some records are missing (SPendingTypeTags), because their module is not loaded or does not build. Which assets have
+	// its names cannot be told then, and a REF001 per reference would send the user after files that are all right.
+	[[nodiscard]] bool AwaitsTypes (const STargetRow& Target) const
+	{
+		FStringView alias;
+		FStringView name;
+		FStringView rowKey;
+		if (Target.Kind != ETargetKind::Name || !HasPendingTypes()
+			|| !SplitPrimaryText(T.Paths.Get(Target.Text), alias, name, rowKey))
+		{
+			return false;
+		}
+		const CAssetTypeRegistry& assetTypes = CAssetTypeRegistry::Get();
+		for (uint32 i = 0u; i < assetTypes.GetCount(); ++i)
+		{
+			if (EqualPortable(assetTypes.Get(static_cast<EAssetTypeIndex>(i)).PrimaryAlias, alias))
+			{
+				return false;
+			}
+		}
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		for (uint32 i = 0u; i < types.GetCount(); ++i)
+		{
+			const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
+			if (info != nullptr && info->bBound && EqualPortable(info->PrimaryAlias, alias))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	[[nodiscard]] bool HasPendingTypes () const { return T.Pending != nullptr && !T.Pending->IsEmpty(); }
+
+	// How many assets have the name of a target that resolves to nothing, when that is why (NAME001), or had it before (NAME003).
+	void AppendNameClaims (FStringView Text, FString& OutMessage) const
+	{
+		FStringView alias;
+		FStringView name;
+		FStringView rowKey;
+		if (!SplitPrimaryText(Text, alias, name, rowKey))
+		{
+			return;
+		}
+		const SPrimaryNameMatch match = ResolvePrimaryName(T, alias, name);
+		if (match.LiveCount > 1u)
+		{
+			OutMessage.AppendFormat(": {} assets are named '{}:{}' (NAME001)", match.LiveCount, alias, name);
+		}
+		else if (match.LiveCount == 0u && match.FormerCount > 1u)
+		{
+			OutMessage.AppendFormat(
+				": {} assets had the name '{}:{}' before (NAME003)", match.FormerCount, alias, name);
+		}
+	}
+
+#if FRT_WITH_DEV_TOOLS
+	// Under which keys a candidate for the target's REF001 would come (MarkMissingReferencesDirty).
+	void RememberMissingTarget (uint32 Target, const std::vector<ReferenceCandidateFinder_T::Trace_D>& Traces)
+	{
+		std::vector<uint64> keys;
+		for (const ReferenceCandidateFinder_T::Trace_D& trace : Traces)
+		{
+			keys.push_back(MakeFileNameKey(trace.Path));
+			if (trace.Content.IsValid())
+			{
+				keys.push_back(MakeContentKey(trace.Content));
+			}
+		}
+		std::sort(keys.begin(), keys.end());
+		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+		if (const auto known = W.MissingTargets.find(Target); known != W.MissingTargets.end())
+		{
+			if (known->second == keys)
+			{
+				return;
+			}
+			ForgetMissingTarget(Target);
+		}
+		for (const uint64 key : keys)
+		{
+			W.MissingByKey.emplace(key, Target);
+		}
+		W.MissingTargets.emplace(Target, std::move(keys));
+	}
+
+	void ForgetMissingTarget (uint32 Target)
+	{
+		const auto known = W.MissingTargets.find(Target);
+		if (known == W.MissingTargets.end())
+		{
+			return;
+		}
+		for (const uint64 key : known->second)
+		{
+			EraseIndexed(W.MissingByKey, key, Target);
+		}
+		W.MissingTargets.erase(known);
+	}
+#endif
+
+	/**
+	 * The references with a REF001 that may say something else after this commit compute their Registry problems again. In every
+	 * build one by an id whose tombstone came, went or names another place; in dev builds, which name a candidate, also one whose
+	 * candidates may be others: an asset came, went, moved, took another type or other sub-assets, or gives up or takes a former
+	 * path, a file has other bytes, or a tombstone came or went. Found by the file names and the bytes those have.
+	 * All of them once a module was loaded or unloaded, for a type may derive from another one now (AreMissingReferencesOfOldTypes),
+	 * and the names that waited for one, these also when no record's type is missing any more.
+	 */
+	void MarkMissingReferencesDirty ()
+	{
+		std::vector<uint32> targets;
+		for (const uint64 guid : CandidateGuids)
+		{
+			W.GuidTargets.ForEach(guid, [&] (uint32 Target)
+			{
+				targets.push_back(Target);
+				return true;
+			});
+		}
+#if FRT_WITH_DEV_TOOLS
+		if (!W.MissingTargets.empty())
+		{
+			CollectTargetsOfCandidates(targets);
+		}
+#endif
+		const bool bOldTypes = AreMissingReferencesOfOldTypes();
+		if (bOldTypes)
+		{
+			for (const auto& [target, keys] : W.MissingTargets)
+			{
+				targets.push_back(target);
+			}
+		}
+		if (bOldTypes || !HasPendingTypes())
+		{
+			targets.insert(targets.end(), W.HeldNames.begin(), W.HeldNames.end());
+			W.HeldNames.clear();   // one that has to wait still comes back (AppendMissingReference)
+		}
+		W.MissingTypeGeneration = reflect::CTypeRegistry::Get().GetGeneration();
+		std::sort(targets.begin(), targets.end());
+		targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+		for (const uint32 target : targets)
+		{
+			bool bMissing = false;
+			if (T.Graph.Targets[target].State == ETargetState::Unresolved)
+			{
+				ForEachLiveReverseEdge(T, target, [&] (const SReverseEdge& Entry)
+				{
+					bMissing = true;
+					MarkDirty(Entry.Source);
+				});
+			}
+#if FRT_WITH_DEV_TOOLS
+			if (!bMissing)
+			{
+				ForgetMissingTarget(target);
+			}
+#endif
+		}
+	}
+
+#if FRT_WITH_DEV_TOOLS
+	// MarkMissingReferencesDirty's targets whose candidates may be others now.
+	void CollectTargetsOfCandidates (std::vector<uint32>& OutTargets)
+	{
+		for (const FString& path : TouchedRecordPaths)
+		{
+			CandidateKeys.insert(MakeFileNameKey(path));
+		}
+		for (const auto& [row, touch] : Touched)
+		{
+			const uint32 file = T.Assets.File[row];
+			if (file == InvalidRow)
+			{
+				continue;
+			}
+			CandidateKeys.insert(MakeFileNameKey(T.Paths.Get(T.Files.Path[file])));
+			NoteCandidateContent(T.Files.ContentHash[file]);
+			const uint32 redirect = T.Assets.Redirect[row];
+			const SPoolRange former = redirect != InvalidRow ? T.Redirects.FormerPaths[redirect] : SPoolRange {};
+			for (uint32 i = former.Begin; i < former.Begin + former.Count; ++i)
+			{
+				CandidateKeys.insert(MakeFileNameKey(T.Paths.Get(T.FormerPaths[i])));
+			}
+		}
+		for (const uint64 key : CandidateKeys)
+		{
+			const auto [begin, end] = W.MissingByKey.equal_range(key);
+			for (auto it = begin; it != end; ++it)
+			{
+				OutTargets.push_back(it->second);
+			}
+		}
+	}
+#endif
+
+	void NoteCandidateContent (const hash::SContentHash& Content)
+	{
+		if (!W.MissingTargets.empty() && Content.IsValid())
+		{
+			CandidateKeys.insert(MakeContentKey(Content));
+		}
+	}
+
+	void NoteCandidateTombstone (const SGuid& Guid, FStringView LastPath)
+	{
+		CandidateGuids.insert(HashGuid(Guid));
+		if (!W.MissingTargets.empty())
+		{
+			CandidateKeys.insert(MakeFileNameKey(LastPath));   // a reference by that path finds its bytes through it
+		}
+	}
+
+	/**
+	 * REF005 (§4.4, error): the asset is there, and the sub-asset that a declared reference names is not among those of its file -
+	 * or it is an image of a glTF that lives in a file of its own: the entry has no build, and that file is what to refer to.
+	 * Silent while the file's labels are not known (KnowsLabels), and for a model's references to its own images, which its
+	 * importer makes. Entry: the SUBENTRY row, or InvalidRow. Whether it reported anything.
+	 */
+	[[nodiscard]] bool AppendLostSubAsset (
+		uint32 Row,
+		FStringView Path,
+		const SEdgeRow& Edge,
+		const STargetRow& Target,
+		uint32 Entry,
+		std::vector<SDiagnostic>& Out) const
+	{
+		if (!MayBeMissing(Edge, Target) || !KnowsLabels(Target.Resolved))
+		{
+			return false;
+		}
+		const FStringView targetPath = GetRecordPath(Target.Resolved);
+		FString message;
+		if (Entry == InvalidRow)
+		{
+			// The label as the reference spells it, else the one that the sub-asset had, if this process saw it go (VanishedRows). An
+			// edge by id holds no label, though its document says one beside the id.
+			const uint64 sub = GetResolvedSub(T, Target);
+			const auto vanished = W.VanishedRows.find({ Target.Resolved, sub });
+			const FStringView label = Target.Kind == ETargetKind::Path ? GetTargetLabel(Target)
+				: vanished != W.VanishedRows.end() ? vanished->second.Key.View()
+				: FStringView();
+			message = !label.IsEmpty()
+				? FString::Format(
+					"'{}' has no sub-asset '{}' (its label was renamed or removed in the source, or it never had one)",
+					targetPath, label)
+				: FString::Format(
+					"'{}' has no sub-asset of the label that the reference gives (its `sub`; id ${:016x}): it was renamed or removed "
+					"in the source, or it never had one",
+					targetPath, sub);
+		}
+		else
+		{
+			const uint32 file = Target.Resolved != Row ? FindImageFileTarget(T, Entry) : InvalidRow;
+			if (file == InvalidRow)
+			{
+				return false;
+			}
+			const STargetRow& image = T.Graph.Targets[file];
+			message = FString::Format(
+				"'{}#{}' refers to an image of the model that lives in its own file", targetPath,
+				T.Names.Get(T.SubEntries.Key[Entry]));
+			if (image.State == ETargetState::Resolved)
+			{
+				message.AppendFormat(": use '{}'", GetRecordPath(image.Resolved));
+			}
+			else
+			{
+				message.AppendFormat(
+					", '{}', which {}", T.Paths.Get(image.Text),
+					image.State == ETargetState::Companion ? FStringView("no importer takes")
+						: image.State == ETargetState::Ambiguous ? FStringView("several files answer to")
+						: FStringView("is missing"));
+			}
+		}
+		SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Error, kRef005, Path, std::move(message));
+		diagnostic.FieldPath = GetEdgeFieldPath(Edge);
+		Out.push_back(std::move(diagnostic));
+		return true;
+	}
 
 	// The codes RecomputeRegistryProblems derives from the edges and the ledger, so a stored list drops them and they are
 	// computed again; every other code in a Registry list is a contract problem of the record's last upsert.
 	[[nodiscard]] static bool IsRecomputedRegistryCode (uint32 Code) noexcept
 	{
-		return Code == Path001 || Code == Ref006 || Code == Name001 || Code == Name003 || Code == Ref002
-			|| Code == Ref003 || Code == Ref004 || Code == Ref009 || Code == Data005;
+		return Code == Path001 || Code == Ref006 || Code == Name001 || Code == Name003 || Code == kRef001
+			|| Code == Ref002 || Code == Ref003 || Code == Ref004 || Code == kRef005 || Code == Ref009
+			|| Code == Data005;
 	}
 
 	[[nodiscard]] FString GetEdgeFieldPath (const SEdgeRow& Edge) const
@@ -6982,8 +7736,10 @@ private:
 	}
 
 	/**
-	 * The checks of one typed or row reference: REF002 for a row its table lacks (a name target "DataTable:T#Row" whose
-	 * table resolves, or an id whose table is there without that row); REF003 (error) for a target whose reflected type is
+	 * The checks of one reference: REF001 for one that leads to nothing (AppendMissingReference); REF002 for a row its table lacks
+	 * (a name target "DataTable:T#Row" whose
+	 * table resolves, or an id whose table is there without that row); REF005 for a sub-asset its file lacks
+	 * (AppendLostSubAsset); REF003 (error) for a target whose reflected type is
 	 * neither the field's expected type nor derived from it (a row's row type for a row reference; a record of an unknown
 	 * type, schema-free, is not judged); DATA005 (error, editor data) for a target the field's meta::AllowedTypes does
 	 * not name.
@@ -7000,17 +7756,19 @@ private:
 			FStringView alias;
 			FStringView name;
 			FStringView rowKey;
-			if (!SplitPrimaryText(T.Paths.Get(Target.Text), alias, name, rowKey) || rowKey.IsEmpty())
+			const uint32 table = SplitPrimaryText(T.Paths.Get(Target.Text), alias, name, rowKey) && !rowKey.IsEmpty()
+				? ResolvePrimaryName(T, alias, name).Row
+				: InvalidRow;
+			if (table != InvalidRow)
 			{
+				Out.push_back(
+					MakeDanglingRowProblem(Path, table, MakeRowId(rowKey), rowKey, GetEdgeFieldPath(Edge), false));
 				return;
 			}
-			const uint32 table = ResolvePrimaryName(T, alias, name).Row;
-			if (table == InvalidRow)
-			{
-				return;
-			}
-			Out.push_back(
-				MakeDanglingRowProblem(Path, table, MakeRowId(rowKey), rowKey, GetEdgeFieldPath(Edge), false));
+		}
+		if (Target.State == ETargetState::Unresolved)
+		{
+			AppendMissingReference(Row, Path, Edge, Target, Out);
 			return;
 		}
 		if (Target.State != ETargetState::Resolved || T.Assets.File[Target.Resolved] == InvalidRow)
@@ -7029,7 +7787,15 @@ private:
 					Out.push_back(MakeDanglingRowProblem(
 						Path, Target.Resolved, sub, FStringView(), GetEdgeFieldPath(Edge), false));
 				}
+				else
+				{
+					(void)AppendLostSubAsset(Row, Path, Edge, Target, entry, Out);
+				}
 				return;
+			}
+			if (AppendLostSubAsset(Row, Path, Edge, Target, entry, Out))
+			{
+				return;   // what kind of asset the entry would be is no question any more
 			}
 		}
 		if (Edge.ExpectedType == reflect::InvalidTypeId)
@@ -7669,7 +8435,7 @@ private:
 			// also when the delta only set or cleared a problem list.
 			assets.Problems.Set(Row, problems, Epoch);
 			assets.Flags.Set(Row, updated, Epoch);
-			Touch(Row, true);
+			Touch(Row, true, true);
 		}
 	}
 
@@ -7726,8 +8492,9 @@ private:
 				list->begin(), list->end(), [] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Data007; });
 	}
 
-	// HashGuid of every record the change ring lists after Since (the commits before this one); false when the ring has
-	// dropped some of them.
+	// HashGuid of every record the change ring lists after Since (the commits before this one), but for those of which only the
+	// problems changed: no validator sees them, and a store that replays the journal before its initial scan is over does not have
+	// all of them. False when the ring has dropped some records.
 	bool CollectChangesSince (uint64 Since, std::unordered_set<uint64>& Out) const
 	{
 		if (Since < W.DroppedUpTo)
@@ -7742,7 +8509,10 @@ private:
 			{
 				break;
 			}
-			Out.insert(HashGuid(entry.Guid));
+			if (!entry.bProblemsAlone)
+			{
+				Out.insert(HashGuid(entry.Guid));
+			}
 		}
 		return true;
 	}
@@ -7829,6 +8599,41 @@ private:
 			bElsewhere = (bFailed || !before.File.IsEmpty()) && !(FindLead(Store.LiveView, target, text) == before);
 		});
 		return bElsewhere;
+	}
+
+	/**
+	 * Lists, among the records that this commit changes, those with a reference to a sub-asset or row that came or went. What it
+	 * leads to is part of what its record says, and a loader walks the closure of a listed record alone, while the target may say
+	 * the same (the id a label gives is the one its sub-asset has once it is there) and no problem of the record change. A
+	 * reference to one that is not there counts too when its file began or ceased to wait for its labels: who loads the record
+	 * waits for them, or no longer does.
+	 */
+	void TouchReferrersOfChangedEntries ()
+	{
+		if (EntriesChanged.empty())
+		{
+			return;
+		}
+		const std::shared_ptr<const CRegistryView> before = Store.Acquire();
+		for (const auto& [row, bWaitChanged] : EntriesChanged)
+		{
+			T.Graph.TargetsByResolved.ForEach(MixRegistryKey(row), [&] (uint32 Target)
+			{
+				const STargetRow& target = T.Graph.Targets[Target];
+				if (target.Resolved != row || target.TargetSub == 0u)
+				{
+					return true;
+				}
+				const FStringView text = target.Text != InvalidRow ? T.Paths.Get(target.Text) : FStringView();
+				const SLead now = FindLead(Store.LiveView, target, text);
+				if (now == FindLead(*before, target, text) && !(bWaitChanged && now.Sub == 0u))
+				{
+					return true;
+				}
+				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry) { Touch(Entry.Source, true); });
+				return true;
+			});
+		}
 	}
 
 	/**
@@ -8056,7 +8861,24 @@ private:
 			W.TargetAskedAt[target] = Revision;
 		}
 		TargetsToResolve.clear();
+		TouchReferrersOfChangedEntries();
 		WriteReferenceTagsOfChanged();
+		if (Store.bInitialScanComplete)
+		{
+			MarkMissingReferencesDirty();
+			std::vector<uint32> models;
+			for (const uint32 row : EdgesChanged)
+			{
+				if (T.Assets.File[row] != InvalidRow && T.Assets.AssetType[row] == EAssetTypeIndex::Model)
+				{
+					models.push_back(row);
+				}
+			}
+			for (const uint32 row : models)
+			{
+				MarkReferrersDirty(row);   // REF005 names the file of an image that lives outside the model
+			}
+		}
 
 		// Registry problems of every record whose edges or targets changed.
 		std::vector<uint32> dirty(DirtyRecords.begin(), DirtyRecords.end());
@@ -8124,9 +8946,51 @@ private:
 		}
 	}
 
-	// ---------------- Types after a module load (M5, §5.2, §6.7) ----------------
-
 public:
+	// Whether there are REF001s, or names that wait for a type, from before the last load or unload of a module (RefreshTypes makes a
+	// commit for them).
+	[[nodiscard]] bool AreMissingReferencesOfOldTypes () const
+	{
+		return Store.bInitialScanComplete && (!W.MissingTargets.empty() || !W.HeldNames.empty())
+			&& W.MissingTypeGeneration != reflect::CTypeRegistry::Get().GetGeneration();
+	}
+
+	// CompleteInitialScan's commit: every record with a reference that was not reported until now computes its Registry problems.
+	// False, with nothing written, when there is none.
+	[[nodiscard]] bool ReportHeldReferences ()
+	{
+		for (uint32 row = 0u; row < T.Graph.Targets.Size(); ++row)
+		{
+			const STargetRow& target = T.Graph.Targets[row];
+			// By a former key perhaps (GetPathRedirect), which is said of every path, an importer's own too.
+			const bool bRedirectedPath =
+				target.State == ETargetState::Resolved && target.Kind == ETargetKind::Path && target.bRedirected;
+			bool bHeld = target.State == ETargetState::Unresolved || bRedirectedPath;
+			if (target.State == ETargetState::Resolved && !bHeld && target.TargetSub != 0u)
+			{
+				const uint32 entry = FindSubEntryRow(T, target.Resolved, GetResolvedSub(T, target));
+				bHeld = entry == InvalidRow || FindImageFileTarget(T, entry) != InvalidRow;
+			}
+			if (bHeld)
+			{
+				ForEachLiveReverseEdge(T, row, [&] (const SReverseEdge& Entry)
+				{
+					if (bRedirectedPath || IsDeclaredReference(GetEdgeRow(T, Entry.Edge)))
+					{
+						MarkDirty(Entry.Source);
+					}
+				});
+			}
+		}
+		if (DirtyRecords.empty())
+		{
+			return false;
+		}
+		FinishDerivedState(false);
+		return true;
+	}
+
+	// ---------------- Types after a module load (M5, §5.2, §6.7) ----------------
 	// The types with a table whose bound type now has another name, of which the name the table was made under is one of
 	// its FormerTypeNames: a module reload in this process renamed it and rebound its TypeId.
 	[[nodiscard]] std::vector<reflect::TypeId> FindRenamedTypeTables () const
@@ -8639,11 +9503,12 @@ public:
 	/**
 	 * What a type commit (RefreshTypeTables) owes the derived state when BindPending moved records to their types: the
 	 * primary names that changed re-resolve their name targets and NAME001, and the records whose targets changed
-	 * recompute their Registry problems, row references and problem counts (Finish's later steps, for these records).
+	 * recompute their Registry problems, row references and problem counts (Finish's later steps, for these records); and the
+	 * references that lead to nothing are judged by the types of now (MarkMissingReferencesDirty).
 	 */
 	void FinishTypeNames ()
 	{
-		if (TouchedPrimaryKeys.empty() && DirtyRecords.empty())
+		if (TouchedPrimaryKeys.empty() && DirtyRecords.empty() && !AreMissingReferencesOfOldTypes())
 		{
 			return;
 		}
@@ -8728,6 +9593,9 @@ private:
 	std::unordered_set<uint64> LostReferences;   // (source row << 32) | FromSub of references whose target went or moved
 	std::unordered_set<uint32> NewTargets;
 	std::unordered_set<uint32> PresenceChanged;
+	// The records of which a sub-entry came or went, or whose labels began or ceased to be pending (true):
+	// TouchReferrersOfChangedEntries.
+	std::unordered_map<uint32, bool> EntriesChanged;
 	// The text forms' reference tags (WriteReferenceTags): the records to write them for, and each source type's key
 	// by its field path without a row head (-1: none).
 	std::unordered_set<uint32> ReferenceTagRecords;
@@ -8743,6 +9611,9 @@ private:
 	std::unordered_map<reflect::TypeId, std::vector<uint8>> ComputedKeyMasks;   // GetComputedKeys
 	std::vector<uint64> MultiItemScratch;                                       // WriteTags' MultiValue items
 	FStringSetIgnoreCase TouchedRecordPaths;
+	// REF001's candidates (MarkMissingReferencesDirty): the keys of the files and HashGuid of the tombstones that this commit changed.
+	std::unordered_set<uint64> CandidateKeys;
+	std::unordered_set<uint64> CandidateGuids;
 	TStringMap<std::vector<SDiagnostic>> PendingViolations;
 	std::vector<uint8> DirtyIntervals;
 
@@ -8843,6 +9714,9 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 	LastStats.RowReferenceRecords = writer.RowReferenceRecords;
 	LastStats.RecordsChecked = writer.RecordsChecked;
 	LastStats.ReferencesCompared = writer.ReferencesCompared;
+#if FRT_WITH_DEV_TOOLS
+	LastStats.CandidateWalks = Writer->CandidateLists.TakeWalks();
+#endif
 	LastStats.RevalidateFiles = std::move(writer.RevalidateFiles);
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
@@ -8912,6 +9786,7 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 	SStoreTypeRefresh result;
 	SRegistryTables& tables = LiveView.Tables;
 	bool bBindable = false;
+	bool bOldReferences = false;
 	std::vector<reflect::TypeId> renamed;
 	std::vector<uint32> realiased;
 	{
@@ -8920,8 +9795,9 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 		bBindable = probe.HasResolvablePending();   // pending entries whose names are still unknown change nothing
 		renamed = probe.FindRenamedTypeTables();    // every table: a rename alone changes no TagSchemaHash
 		realiased = probe.FindRealiasedRecords();   // every record: neither does another primary alias
+		bOldReferences = probe.AreMissingReferencesOfOldTypes();
 	}
-	if (result.Dropped.empty() && !bBindable && renamed.empty() && realiased.empty())
+	if (result.Dropped.empty() && !bBindable && renamed.empty() && realiased.empty() && !bOldReferences)
 	{
 		return result;
 	}
@@ -8952,6 +9828,23 @@ std::vector<FString> CRegistryStore::MarkTypesStale (std::span<const reflect::Ty
 	return files;
 }
 
+void CRegistryStore::CompleteInitialScan ()
+{
+	CheckOwnerThread();
+	if (bInitialScanComplete)
+	{
+		return;
+	}
+	bInitialScanComplete = true;
+	SRegistryTables& tables = LiveView.Tables;
+	CWriter writer(*this, tables.Revision + 1u);
+	if (writer.ReportHeldReferences())
+	{
+		tables.Revision += 1u;
+		FinishTypeCommit(writer);
+	}
+}
+
 void CRegistryStore::SetTypeTablesBound (std::span<const reflect::TypeId> Types, bool bBound)
 {
 	CheckOwnerThread();
@@ -8977,7 +9870,8 @@ uint32 CRegistryStore::GetPendingCount () const noexcept
 	return tables.Pending != nullptr ? static_cast<uint32>(tables.Pending->Entries.size()) : 0u;
 }
 
-// A type operation's commit: its record changes into the change ring, then one publish (as Commit does).
+// The commit of a type operation, or of CompleteInitialScan: its record changes into the change ring, then one publish (as Commit
+// does).
 void CRegistryStore::FinishTypeCommit (CWriter& TypeWriter)
 {
 	LastStats = SRegistryCommitStats {};
@@ -8986,6 +9880,9 @@ void CRegistryStore::FinishTypeCommit (CWriter& TypeWriter)
 	LastStats.TargetsResolved = TypeWriter.TargetsResolved;
 	LastStats.RowReferenceRecords = TypeWriter.RowReferenceRecords;
 	LastStats.RecordsChecked = TypeWriter.RecordsChecked;
+#if FRT_WITH_DEV_TOOLS
+	LastStats.CandidateWalks = Writer->CandidateLists.TakeWalks();
+#endif
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
 	{
@@ -9574,6 +10471,9 @@ void CRegistryStore::CompactRecordTables ()
 	tables.MetaRawBytes = metaRepack.RawBytes;
 	tables.Indices.MetaCopiesByGuid = std::move(metaCopiesByGuid);
 	tables.Tombstones = std::move(tombstones);
+#if FRT_WITH_DEV_TOOLS
+	Writer->CandidateLists.Clear();
+#endif
 	tables.Indices.TombstonesByGuid = std::move(tombstonesByGuid);
 	tables.GarbagePoolItems = 0u;
 	tables.GarbageMetaBytes = metaRepack.GarbageBytes;
