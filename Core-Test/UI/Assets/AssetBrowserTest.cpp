@@ -1250,4 +1250,25 @@ TEST(AssetBrowserTest, APartIsShownBelowItsAsset)
 	// One that was opened by hand stays open, and a folder's part is a folder.
 	EXPECT_EQ(world.Listed(), (Names_T { "Ammo", "Weapons", "Rifle556", "Rifle", "Axe", "Річ", "Шабля" }));
 }
+
+TEST(AssetBrowserTest, AFolderThatIsLetGoOverItselfStays)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const ImVec2 tile = world.TileAt(kModels);
+	for (const bool bCtrl : { false, true })
+	{
+		ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, bCtrl);
+		world.DragTo(tile, ImVec2(tile.x + 25.0f, tile.y + 20.0f));
+		world.Wait();   // or the next press would be the second one of a double click
+		EXPECT_TRUE(world.Commands.empty()) << bCtrl;
+	}
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	world.Run(3u);
+	// The place beside the tiles still takes a copy.
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	world.DragTo(tile, ImVec2(900.0f, 600.0f));
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	EXPECT_EQ(world.Commands.size(), 1u);
+}
 #endif

@@ -770,8 +770,9 @@ void AssetPane_T::DrawList (const AssetPaneHost_H& Host, AssetPaneInput_D& Input
 
 void AssetPane_T::DrawBackground (const AssetPaneHost_H& Host)
 {
-	// The whole pane takes what is dropped beside the folders; one of them that refuses it takes it to nowhere else.
-	if (GetDraggedAssets() != nullptr && !Targets.IsOver())
+	// The whole pane takes what is dropped beside the folders; one of them that refuses it takes it to nowhere else, nor does
+	// the one that is dragged and is over itself, which ImGui does not even ask.
+	if (GetDraggedAssets() != nullptr && !Targets.IsOver() && FindFolderAt(ImGui::GetMousePos()) == nullptr)
 	{
 		// Only an item, of no size: a pane that is full to its edges would get a scroll bar.
 		(void)ImGui::ItemAdd(ImGui::GetCurrentWindow()->InnerRect, 0u);
