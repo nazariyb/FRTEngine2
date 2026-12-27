@@ -110,13 +110,20 @@ void AssetBrowser_T::Start (const AssetBrowserHost_H& Host)
 	SetSearch({ Host.State.Folder.IsEmpty() ? project : Host.State.Folder, {}, false }, Host, true);
 }
 
-void AssetBrowser_T::SetSearch (assets::BrowserSearch_D NewSearch, const AssetBrowserHost_H& Host, bool bVisit)
+void AssetBrowser_T::SetSearch (
+	assets::BrowserSearch_D NewSearch,
+	const AssetBrowserHost_H& Host,
+	bool bVisit,
+	bool bKeepName)
 {
 	if (NewSearch.Folder != Search.Folder || !bVisit)
 	{
 		Tree.Reveal(NewSearch.Folder);
 	}
-	NameField.Close();
+	if (!bKeepName)
+	{
+		NameField.Close();
+	}
 	WayText.reset();
 	Search = std::move(NewSearch);
 	Host.State.Folder = Search.Folder;
@@ -293,7 +300,14 @@ bool AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host, std::vector<as
 		{
 			assets::BrowserSearch_D search = Search;
 			search.Folder = *folder;
-			SetSearch(std::move(search), Host, true);
+			SetSearch(std::move(search), Host, true, true);
+		}
+		if (const NameEdit_D* const edit = NameField.GetEdit(); edit != nullptr && !edit->Entry.Asset.IsValid())
+		{
+			if (const std::optional<FString> path = MovePath(edit->IsNew() ? edit->Folder : edit->Path, from, to))
+			{
+				NameField.MoveTo(*path);
+			}
 		}
 		for (assets::SelectionEntry_D& entry : Entries)
 		{
@@ -305,6 +319,28 @@ bool AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host, std::vector<as
 		}
 	}
 	return bMoved;
+}
+
+void AssetBrowser_T::FollowName (const AssetBrowserHost_H& Host)
+{
+	const NameEdit_D* const edit = NameField.GetEdit();
+	if (edit == nullptr || Host.bScanning)
+	{
+		return;
+	}
+	if (edit->IsNew() ? Host.View->FindFolder(edit->Folder).has_value() : Exists(*Host.View, edit->Entry))
+	{
+		if (const FString path = GetPathOf(*Host.View, edit->Entry); path != edit->Path)
+		{
+			NameField.MoveTo(path);
+		}
+		return;
+	}
+	Say(edit->IsNew()
+		? FString::Format("Nothing was created: {} is gone", unicode::ToDisplayText(edit->Folder))
+		: FString::Format("Not renamed: {} is gone", unicode::ToDisplayText(assets::GetMountPathLeaf(edit->Path))),
+		true);
+	NameField.Close();
 }
 
 void AssetBrowser_T::FollowView (const AssetBrowserHost_H& Host)
@@ -321,6 +357,7 @@ void AssetBrowser_T::FollowView (const AssetBrowserHost_H& Host)
 	const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
 	size_t focus = focused != nullptr ? static_cast<size_t>(focused - Host.Selection.GetEntries().data()) : 0u;
 	bool bChanged = FollowMoves(Host, entries);
+	FollowName(Host);
 	const auto dropGone = [&]
 	{
 		focus -= static_cast<size_t>(std::count_if(

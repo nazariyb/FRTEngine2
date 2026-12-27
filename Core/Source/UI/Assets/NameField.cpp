@@ -56,6 +56,23 @@ void NameField_T::Close () noexcept
 	bActive = false;
 }
 
+void NameField_T::MoveTo (FStringView Path)
+{
+	if (!Edit)
+	{
+		return;
+	}
+	if (Edit->IsNew())
+	{
+		Edit->Folder = FString(Path);
+		return;
+	}
+	Edit->Entry.Path = Edit->Entry.Asset.IsValid() ? FString() : FString(Path);
+	Edit->Path = FString(Path);
+	Edit->Folder = FString(assets::GetMountPathParent(Path));
+	Edit->Extension = assets::SplitBrowserName(Path, Edit->bFolder).Extension;
+}
+
 bool NameField_T::IsFor (const assets::SelectionEntry_D& Entry) const noexcept
 {
 	return Edit && !Edit->IsNew() && Edit->Entry == Entry;

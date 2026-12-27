@@ -1480,4 +1480,73 @@ TEST(AssetBrowserTest, AFolderIsShownWhileSomethingIsNamedInIt)
 	EXPECT_EQ(world.Listed(), (Names_T { "", "/Project/Models/Old", "Crate" }));
 	EXPECT_TRUE(world.Browser.GetNameField().IsDrawn());
 }
+
+TEST(AssetBrowserTest, ANameFieldGoesWhereItsFileGoes)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.ClickOn(world.TileAt(kRock2));
+	world.Do(BrowserAction_E::Rename);
+	world.Type("Mine");
+	// It gets another name meanwhile.
+	world.Rename(kRock2, "/Project/Images/Stone.png");
+	world.Run(3u);
+	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->Stem, "Mine") << "what was typed stays";
+	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->Path, "/Project/Images/Stone.png");
+	// It moves elsewhere: its new name is one in the folder where it is now.
+	world.Rename("/Project/Images/Stone.png", "/Project/Models/Stone.png");
+	world.Run(3u);
+	world.Press(ImGuiKey_Enter);
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Items[0].To, "/Project/Models/Mine.png");
+
+	// It is deleted.
+	world.ClickOn(world.TileAt(kRock10));
+	world.Do(BrowserAction_E::Rename);
+	world.Type("Mine");
+	SRegistryDelta delta;
+	delta.FileRemoves.push_back(kRock10);
+	world.Store.Commit(std::move(delta));
+	world.Run(3u);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetNotice(), "Not renamed: Rock10.png is gone");
+	EXPECT_EQ(world.Listed().size(), 2u);
+
+	// So is the folder in which something new is named.
+	world.GoTo("/Project/Models/Old");
+	world.Do(BrowserAction_E::NewFolder);
+	SRegistryDelta gone;
+	gone.FileRemoves.push_back("/Project/Models/Old/M_Rust.frt");
+	gone.FolderRemoves.push_back("/Project/Models/Old");
+	world.Store.Commit(std::move(gone));
+	world.Run(3u);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	EXPECT_EQ(world.Browser.GetNotice(), "Nothing was created: /Project/Models/Old is gone");
+}
+
+TEST(AssetBrowserTest, WhatIsNamedInAFolderGoesWithTheFolder)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.DragTo(world.TileAt("/Project/Models/Old"), world.RowAt("/Project/Data"));
+	world.Run(3u);
+	world.GoTo("/Project/Data/Old");
+	world.Do(BrowserAction_E::NewFolder);
+	world.Type("Later");
+	// What an undo does.
+	SAssetCommand back;
+	back.Kind = AssetCommandKind_E::Move;
+	back.Items.push_back({ .From = "/Project/Data/Old", .To = "/Project/Models/Old" });
+	world.Take(std::move(back));
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Models/Old");
+	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Commands.back().Kind, AssetCommandKind_E::NewFolder);
+	EXPECT_EQ(world.Commands.back().Items[0].To, "/Project/Models/Old/Later");
+}
 #endif

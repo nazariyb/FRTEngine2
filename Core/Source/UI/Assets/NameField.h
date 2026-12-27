@@ -55,6 +55,8 @@ class FRT_CORE_API NameField_T
 public:
 	void Open (NameEdit_D NewEdit);
 	void Close () noexcept;
+	// What it is for is at Path now; of a new file or folder: the folder where it will be. What was typed stays.
+	void MoveTo (FStringView Path);
 	[[nodiscard]] bool IsOpen () const noexcept { return Edit.has_value(); }
 	// Null: it is not open.
 	[[nodiscard]] const NameEdit_D* GetEdit () const noexcept { return Edit ? &*Edit : nullptr; }

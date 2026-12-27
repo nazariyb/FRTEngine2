@@ -179,7 +179,12 @@ private:
 
 	// ---- where it is ----
 	void Start (const AssetBrowserHost_H& Host);
-	void SetSearch (assets::BrowserSearch_D NewSearch, const AssetBrowserHost_H& Host, bool bVisit);
+	// bKeepName: a name that is typed there goes on; else it is taken back.
+	void SetSearch (
+		assets::BrowserSearch_D NewSearch,
+		const AssetBrowserHost_H& Host,
+		bool bVisit,
+		bool bKeepName = false);
 	void Go (bool bForward, const AssetBrowserHost_H& Host);
 	void TakeText (const AssetBrowserHost_H& Host, bool bStillTyping);
 	// The `order:` that stands in the search; null: none does.
@@ -188,6 +193,7 @@ private:
 	void FollowView (const AssetBrowserHost_H& Host);
 	// Entries: what is selected; whether a path in it changed.
 	bool FollowMoves (const AssetBrowserHost_H& Host, std::vector<assets::SelectionEntry_D>& Entries);
+	void FollowName (const AssetBrowserHost_H& Host);
 	void NoteFocused (const AssetBrowserHost_H& Host);
 	// The folder where something is made; empty: there is none.
 	[[nodiscard]] FStringView GetHere () const noexcept;
