@@ -784,6 +784,38 @@ TEST(CommandDialogsTest, ThePlanIsMadeAgainWhenTheProjectChangesAndTheChoicesSta
 	EXPECT_EQ(world.Requested.size(), 3u);
 }
 
+TEST(CommandDialogsTest, WhatWasPickedAndIsGoneTakesNoPlace)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.Plan = [&] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		plan.Uses = { world.MakeUse("/Project/M_Floor.frt", "BaseColor") };
+		return plan;
+	};
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	DialogPick_D& pick = *world.GetShown()->Pick;
+	pick.bTicked = true;
+	pick.Picked = world.IdOf("/Project/Images/Rock2.png");
+	pick.PickedText = "Rock2";
+	world.Rename("/Project/Images/Rock2.png", "/Project/Images/Камінь.png");
+	world.Step(3u);
+	EXPECT_EQ(world.GetShown()->Pick->PickedText, "Камінь");
+	EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "Replace and delete", "Cancel" }));
+
+	world.Step(20u);
+	SRegistryDelta delta;
+	delta.FileRemoves.emplace_back("/Project/Images/Камінь.png");
+	world.Store.Commit(std::move(delta));
+	world.Step(3u);
+	EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "(Replace and delete)", "Cancel" }));
+	EXPECT_EQ(world.GetShown()->Buttons[0].Refusal, "Камінь: it is not there any more");
+	EXPECT_TRUE(world.GetShown()->Pick->bTicked) << "the user picks another one, or unticks it";
+}
+
 TEST(CommandDialogsTest, TheButtonsAreFreeWhileTheRegistryChangesInEveryFrame)
 {
 	FRT_TEST_MEMORY_POOL();

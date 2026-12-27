@@ -61,8 +61,9 @@ void UpdateCommandDialog (
  * asset's place, how a CSV file is read. True when that is something else than before: it has to be planned again.
  */
 bool ReadPlannedInput (const EditorDialog_D& Dialog, assets::SAssetCommand& Command);
-// What the user made of Old, into the same dialog over a newer plan: by the names of the lines, the buttons not at all.
-void KeepChanges (const EditorDialog_D& Old, EditorDialog_D& Dialog);
+// What the user made of Old, into the same dialog over a newer plan: by the names of the lines, the buttons not at all. What
+// was picked is looked up again in View.
+void KeepChanges (const EditorDialog_D& Old, const assets::CRegistryView& View, EditorDialog_D& Dialog);
 // The command that the button submits, with the ticks, names and choices in its items and options; nullopt: Cancel.
 [[nodiscard]] std::optional<assets::SAssetCommand> MakeAnsweredCommand (
 	const assets::SAssetCommand& Command,

@@ -79,6 +79,7 @@ struct DialogPick_D
 	assets::PickerRequest_D Request;
 	assets::SAssetId Picked;
 	FString PickedText;   // its name
+	FString Refusal;      // why Picked cannot be it any more; empty: it can
 
 	[[nodiscard]] bool operator== (const DialogPick_D&) const = default;
 };

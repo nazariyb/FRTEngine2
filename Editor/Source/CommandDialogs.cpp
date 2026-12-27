@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Assets/AssetTypes.h"
+#include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Reflect/TypeRegistry.h"
 #include "Unicode/DisplayText.h"
@@ -760,6 +761,7 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 	const FString pickRefusal = !Dialog.Pick || (Dialog.Pick->bTick && !bTicked) ? FString()
 		: !Dialog.Pick->Picked.IsValid() ? FString("Pick what takes its place first")
 		: bPickedItself ? FString("It cannot take its own place")
+		: !Dialog.Pick->Refusal.IsEmpty() ? FString::Format("{}: {}", Dialog.Pick->PickedText, Dialog.Pick->Refusal)
 		: FString();
 	switch (Command.Kind)
 	{
@@ -851,7 +853,7 @@ bool ReadPlannedInput (const EditorDialog_D& Dialog, SAssetCommand& Command)
 	return Command != before;
 }
 
-void KeepChanges (const EditorDialog_D& Old, EditorDialog_D& Dialog)
+void KeepChanges (const EditorDialog_D& Old, const CRegistryView& View, EditorDialog_D& Dialog)
 {
 	for (size_t i = 0u; i < Dialog.Lines.size(); ++i)
 	{
@@ -890,6 +892,15 @@ void KeepChanges (const EditorDialog_D& Old, EditorDialog_D& Dialog)
 		Dialog.Pick->bTicked = Old.Pick->bTicked;
 		Dialog.Pick->Picked = Old.Pick->Picked;
 		Dialog.Pick->PickedText = Old.Pick->PickedText;
+		if (const std::optional<assets::SAssetData> data = FindRecord(View, Old.Pick->Picked))
+		{
+			Dialog.Pick->PickedText = FString(data->Name);
+			(void)assets::CanPick(View, Dialog.Pick->Request, data->Record, &Dialog.Pick->Refusal);
+		}
+		else if (Old.Pick->Picked.IsValid())
+		{
+			Dialog.Pick->Refusal = "it is not there any more";
+		}
 	}
 	for (DialogMenu_D& menu : Dialog.Menus)
 	{
@@ -1085,7 +1096,7 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 		Ask(Queue, Command, std::move(dialog));
 		return false;
 	}
-	KeepChanges(*shown, dialog);
+	KeepChanges(*shown, *Host.View, dialog);
 	UpdateCommandDialog(Command.Command, Command.Plan, dialog);
 	*shown = std::move(dialog);
 	return false;

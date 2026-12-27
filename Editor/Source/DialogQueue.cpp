@@ -658,6 +658,7 @@ bool DialogQueue_T::DrawPick (DialogPick_D& Pick, const ui::AssetPickerHost_H& P
 		{
 			Pick.Picked = data.Id;
 			Pick.PickedText = FString(data.Name);
+			Pick.Refusal = FString();
 			Pick.bTicked = true;
 			bChanged = true;
 		}
@@ -827,6 +828,7 @@ void DialogQueue_T::MakeChanges (
 		{
 			dialog.Pick->Picked = data.Id;
 			dialog.Pick->PickedText = FString(data.Name);
+			dialog.Pick->Refusal = FString();
 			dialog.Pick->bTicked = true;
 			bChanged = true;
 		}
