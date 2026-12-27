@@ -1643,17 +1643,17 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		SOpJournalContents contents;
 		if (!ReadOpJournal(Journal.GetPath(), contents, &error))
 		{
-			return Failure(FString::Format(
-				"cannot read the operation journal '{}', so '{}' does not start: {}",
-				ToDisplayText(FString::FromPath(Journal.GetPath())), Op.Verb, ToDisplayText(error)));
+			return Failure(ToDisplayText(error));   // it names the journal, and says what to do
 		}
 		if (contents.Unfinished.has_value())
 		{
 			SAssetWriteReport rolled;
 			if (!RollForward(rolled, &error))
 			{
+				OutReport.WhyUnfinished = error;
 				return Failure(FString::Format(
-					"an earlier operation could not be finished, so '{}' does not start: {}", Op.Verb, error));
+					"the earlier operation '{}' has to be finished or abandoned first, and it cannot be finished now: {}",
+					contents.Unfinished->Op.Verb, error));
 			}
 			const bool bChanged = rolled.bChangedDisk;
 			OutReport.Rolled =
@@ -1729,6 +1729,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		else
 		{
 			OutReport.bLeftUnfinished = true;
+			OutReport.WhyUnfinished = result.Message;
 		}
 		return result;
 	}
@@ -1790,9 +1791,10 @@ bool CAssetWriter::RollForward (SAssetWriteReport& OutReport, FString* OutError)
 	if (result.Error != EVcsError::None)
 	{
 		OutReport.bLeftUnfinished = true;
+		OutReport.WhyUnfinished = result.Message;
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("the operation '{}' could not be finished: {}", entry.Op.Verb, result.Message);
+			*OutError = result.Message;
 		}
 		return false;
 	}
@@ -1948,6 +1950,7 @@ void AddRolledForward (const SAssetOp& Op, const RolledOp_D& Rolled, SAssetWrite
 		}
 	}
 	InOutReport.bLeftUnfinished = false;
+	InOutReport.WhyUnfinished.Clear();
 	InOutReport.bRefusedByVcs = false;
 	InOutReport.bChangedDisk = InOutReport.bChangedDisk || replay.bChangedDisk;
 	InOutReport.bStale = InOutReport.bStale || replay.bStale;

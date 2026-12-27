@@ -3504,6 +3504,44 @@ TEST(AssetRepairs, AGuestAndAReadOnlyProcessForgetNothingThatIsKept)
 	}
 }
 
+// The line of an unfinished operation says why that one cannot be finished, also after another one was refused for it, and
+// says it once.
+TEST(AssetRepairs, AnUnfinishedOperationKeepsItsOwnReason)
+{
+	CRepairTree tree("Причина");
+	WritePair(tree, "a.png", GuidA);
+	WritePair(tree, "z.png", GuidB, 5u);
+	const SGuid unfinished = LeaveUnfinishedTrash(tree, "/Project/a.png");
+	CRig rig(tree);
+	rig.Vcs.Refuse("Delete", EVcsError::LockedByOther, "locked by Оля");
+	rig.Open();
+	CAssetRepairs& repairs = rig.Repairs();
+	const auto checkLine = [&]
+	{
+		const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+		ASSERT_EQ(lines.size(), 1u);
+		EXPECT_EQ(lines[0].Id, unfinished);
+		EXPECT_EQ(lines[0].Verb, "delete");
+		EXPECT_EQ(lines[0].Why, "locked by Оля");
+	};
+	checkLine();
+	Told_T told;
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/z.png", "/Project/y.png"); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
+	const FString refused = GetLastProblem(told.Outcomes[0]);
+	EXPECT_TRUE(refused.Contains("'move'") && refused.Contains("'delete'") && refused.Contains("locked by Оля"))
+		<< refused.CStr();
+	checkLine();
+	(void)repairs.SubmitRetry(ProjectMountId, unfinished, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Unfinished);
+	EXPECT_EQ(GetLastProblem(told.Outcomes.back()), "'delete' could not be finished: locked by Оля");
+	checkLine();
+}
+
 // A newer engine left an operation unfinished in a journal that this one cannot read: it says so at the start, and touches
 // neither the log nor what that operation may need.
 TEST(AssetRepairs, ANewerEnginesJournalIsAnUnfinishedOperationThatThisEngineLeavesAlone)
@@ -3533,6 +3571,7 @@ TEST(AssetRepairs, ANewerEnginesJournalIsAnUnfinishedOperationThatThisEngineLeav
 	ASSERT_EQ(lines.size(), 1u);
 	EXPECT_FALSE(lines[0].Id.IsValid());
 	EXPECT_TRUE(lines[0].Why.Contains("newer engine")) << lines[0].Why.CStr();
+	EXPECT_TRUE(lines[0].Why.Contains("OpJournal.log")) << "a person has to find it: " << lines[0].Why.CStr();
 	Told_T told;
 	(void)rig.Repairs().SubmitAbandon(lines[0].Mount, lines[0].Id, told.Listen());
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));

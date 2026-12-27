@@ -1418,7 +1418,7 @@ void AddEnded (const WriterSet_D& Set, uint8 Root, const RolledOp_D& Rolled, Wri
 		EndOp(*Set.Writers[Root], left->Ticket, SAssetOp(left->Op), std::move(report), left->bKeepForUndo));
 }
 
-// Whys, by root: what the job's last op there failed with.
+// Whys, by root: why the op that its journal holds is not finished, where the job has tried it.
 void ReadUnfinished (const WriterSet_D& Set, std::span<const FString> Whys, WriterSetResult_D& Out)
 {
 	Out.Unfinished.resize(Set.Writers.size());
@@ -1502,9 +1502,9 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 		}
 		CAssetWriter& writer = *Set.Find(planned.Root);
 		result.Result = RunAssetOp(writer, std::move(planned.Op));
-		if (result.Result.Vcs.Error != EVcsError::None)
+		if (!result.Result.Report.WhyUnfinished.IsEmpty())
 		{
-			whys[planned.Root] = result.Result.Vcs.Message;
+			whys[planned.Root] = result.Result.Report.WhyUnfinished;
 		}
 		if (result.Result.Report.Rolled != nullptr)
 		{
@@ -1771,7 +1771,7 @@ struct QueuedRun_D
 	{
 		out.State = report.bStale ? AssetOpState_E::NotApplied : AssetOpState_E::Refused;
 	}
-	whys[Root] = result.Vcs.Error != EVcsError::None ? result.Vcs.Message : FString();
+	whys[Root] = report.WhyUnfinished;
 	out.Problems = std::move(result.Problems);
 	// One that is left unfinished keeps its files for the end that it will have.
 	out.Op = EndOp(

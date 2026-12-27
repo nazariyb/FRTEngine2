@@ -135,6 +135,9 @@ struct SAssetWriteReport
 	std::shared_ptr<const RolledOp_D> Rolled;   // Run: that op and what its roll-forward did, whether or not it changed a file
 	// One for each step of the op, in its order: of Run the op it was given, of RollForward and Abandon the one in the log.
 	std::vector<AssetStepResult_E> Results;
+	// Why the op that the log holds is not finished: this one (bLeftUnfinished), or, where Run was given another, the earlier
+	// one that it was to finish first. In its own words, without the name of either.
+	FString WhyUnfinished;
 	FString AddRefusal;              // the op is done, but a provider did not add these files to its VCS, and why (VCS003)
 	std::vector<FString> NotAdded;   // their mount paths
 };
@@ -162,11 +165,11 @@ public:
 	[[nodiscard]] SVcsResult Run (const SAssetOp& Op);
 	[[nodiscard]] SVcsResult Run (const SAssetOp& Op, SAssetWriteReport& OutReport);
 	// Finishes an op the log holds unfinished, through the provider as well, and empties a log that holds nothing unfinished.
-	// False when one could not be finished (it stays in the log), or without the writer lock: a read-only process or a guest
-	// reports an unfinished journal and never rolls it forward. A step whose file is gone by now (deleted meanwhile) is
-	// skipped with a warning: no replay can bring it back, and the lifecycle reconciles what is on disk. So is a WriteFile
-	// whose target no longer holds its Prior, or a created meta's whose source is gone (bStale): a meta a pull or a
-	// teammate put there after the crash is theirs. The op is finished all the same.
+	// False when one could not be finished (it stays in the log, and OutError says why, as WhyUnfinished does), or without the
+	// writer lock: a read-only process or a guest reports an unfinished journal and never rolls it forward. A step whose file
+	// is gone by now (deleted meanwhile) is skipped with a warning: no replay can bring it back, and the lifecycle reconciles
+	// what is on disk. So is a WriteFile whose target no longer holds its Prior, or a created meta's whose source is gone
+	// (bStale): a meta a pull or a teammate put there after the crash is theirs. The op is finished all the same.
 	bool RollForward (FString* OutError = nullptr);
 	bool RollForward (SAssetWriteReport& OutReport, FString* OutError = nullptr);
 

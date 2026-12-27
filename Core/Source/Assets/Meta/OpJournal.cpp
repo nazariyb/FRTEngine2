@@ -341,9 +341,9 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 			if (OutError != nullptr)
 			{
 				*OutError = FString::Format(
-					"a newer engine wrote it (its format is {}, this engine reads up to {}): "
+					"a newer engine wrote '{}' (its format is {}, this engine reads up to {}): "
 					"finish the operation there, with the engine that began it",
-					format, uint32(PayloadFormat));
+					unicode::ToDisplayText(FString::FromPath(File)), format, uint32(PayloadFormat));
 			}
 			return false;
 		}
