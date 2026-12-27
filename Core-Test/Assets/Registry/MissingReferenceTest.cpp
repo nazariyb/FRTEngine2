@@ -437,6 +437,30 @@ TEST(MissingReferenceTest, AnotherAssetAtTheVeryPathIsNoAssetThatItBecame)
 		}));
 }
 
+// A reference by path finds the bytes of what was there through the tombstone: when that says another place, so does the message.
+TEST(MissingReferenceTest, ATombstoneThatNamesAnotherPlaceTakesItsBytesFromTheReferencesToTheOldOne)
+{
+	const hash::SContentHash bytes = hash::HashContent(FStringView("камінь").AsBytes());
+	CRegistryStore store;
+	Open(store);
+	SRegistryDelta delta;
+	AddDocument(delta, { ByPath(kRockPath, "albedo") });
+	delta.Tombstones.push_back(STombstone { GuidOf(kRockPath), FString(kRockPath), bytes, {}, 1 });
+	AddTexture(delta, "/Project/Renamed.png");
+	delta.FileUpserts.back().ContentHash = bytes;
+	store.Commit(std::move(delta));
+	const FString missing = "REF001 W albedo: reference '/Project/Art/Rock.png' resolves to nothing";
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing + ": did it become '/Project/Renamed.png'?" }));
+
+	SRegistryDelta other;
+	other.Tombstones.push_back(STombstone {
+		GuidOf(kRockPath), FString("/Project/Art/Moss.png"), hash::HashContent(FStringView("мох").AsBytes()), {}, 2
+	});
+	store.Commit(std::move(other));
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+	ExpectSameAfterAdoption(store);
+}
+
 TEST(MissingReferenceTest, AFileWithTheBytesOfTheOneThatIsGoneIsNamedBeforeOneWithItsName)
 {
 	const hash::SContentHash bytes = hash::HashContent(FStringView("камінь").AsBytes());

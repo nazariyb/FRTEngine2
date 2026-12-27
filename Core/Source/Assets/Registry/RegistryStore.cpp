@@ -3697,6 +3697,10 @@ private:
 		const uint32 path = T.Paths.Add(Tombstone.LastPath, Epoch);
 		uint32 row = FindTombstoneRow(T, Tombstone.Guid);
 		NoteCandidateTombstone(Tombstone.Guid, Tombstone.LastPath);
+		if (row != InvalidRow && tombstones.LastPath[row] != path)
+		{
+			NoteCandidateTombstone(Tombstone.Guid, T.Paths.Get(tombstones.LastPath[row]));
+		}
 		if (row == InvalidRow)
 		{
 			row = tombstones.Guid.Append(Tombstone.Guid, Epoch);
