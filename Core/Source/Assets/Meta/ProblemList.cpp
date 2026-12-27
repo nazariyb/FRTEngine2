@@ -976,10 +976,35 @@ private:
 	}
 }
 
-[[nodiscard]] bool IsSameProblem (const ProblemFix_D& Fix, const SDiagnostic& Problem) noexcept
+#if FRT_WITH_DEV_TOOLS
+// What tells one problem from another, from one list to the next.
+using ProblemKey_T = std::tuple<uint32, FStringView, FStringView>;
+
+template <typename TProblem>   // SDiagnostic, ProblemFix_D
+[[nodiscard]] ProblemKey_T MakeProblemKey (const TProblem& Problem) noexcept
 {
-	return Fix.Code == Problem.Code && Fix.Subject == Problem.Subject && Fix.FieldPath == Problem.FieldPath;
+	return { Problem.Code, Problem.Subject, Problem.FieldPath };
 }
+
+// Why the command did not do what Fix asked for: what it says of that very file, else the first thing that went wrong.
+[[nodiscard]] FString FindFixRefusal (const AssetCommandOutcome_D& Outcome, const ProblemFix_D& Fix)
+{
+	const SDiagnostic* first = nullptr;
+	for (const SDiagnostic& problem : Outcome.Problems)
+	{
+		if (problem.Severity != ESeverity::Error)
+		{
+			continue;
+		}
+		if (problem.Subject == Fix.Subject || GetMetaSource(problem.Subject) == Fix.Subject)
+		{
+			return problem.Message;
+		}
+		first = first != nullptr ? first : &problem;
+	}
+	return first != nullptr ? first->Message : Outcome.Text;
+}
+#endif
 }
 
 
@@ -1480,42 +1505,56 @@ void ProblemFixes_T::Start (
 	{
 		started.Ticket = Commands.Submit(Fix.Command);
 	}
+	std::set<ProblemKey_T> keys;   // "Fix all safe" may be thousands
 	for (const SProblemEntry* const entry : Entries)
 	{
-		std::erase_if(Fixes, [&] (const ProblemFix_D& Old) { return IsSameProblem(Old, entry->Problem); });
+		keys.insert(MakeProblemKey(entry->Problem));
+	}
+	std::erase_if(Fixes, [&] (const ProblemFix_D& Old) { return keys.contains(MakeProblemKey(Old)); });
+	for (const SProblemEntry* const entry : Entries)
+	{
+		if (keys.erase(MakeProblemKey(entry->Problem)) == 0u)
+		{
+			continue;
+		}
 		ProblemFix_D& fix = Fixes.emplace_back(started);
 		fix.Code = entry->Problem.Code;
 		fix.Subject = entry->Problem.Subject;
 		fix.FieldPath = entry->Problem.FieldPath;
 		fix.Origin = entry->Origin;
 	}
+	std::sort(
+		Fixes.begin(), Fixes.end(),
+		[] (const ProblemFix_D& A, const ProblemFix_D& B) { return MakeProblemKey(A) < MakeProblemKey(B); });
 }
 
 void ProblemFixes_T::Update (AssetCommands_T& Commands, std::span<const SProblemEntry> More, uint64 NowMs)
 {
+	std::map<uint64, AssetCommandOutcome_D> outcomes;   // one command may be of thousands
 	for (ProblemFix_D& fix : Fixes)
 	{
 		if (fix.State != ProblemFixState_E::Fixing || fix.DoneMs != 0u)
 		{
 			continue;
 		}
-		const AssetCommandOutcome_D outcome = Commands.GetOutcome(fix.SaveTicket != 0u ? fix.SaveTicket : fix.Ticket);
+		const uint64 ticket = fix.SaveTicket != 0u ? fix.SaveTicket : fix.Ticket;
+		const auto [asked, bNew] = outcomes.try_emplace(ticket);
+		if (bNew)
+		{
+			asked->second = Commands.GetOutcome(ticket);
+		}
+		const AssetCommandOutcome_D& outcome = asked->second;
 		switch (outcome.State)
 		{
 			case AssetCommandState_E::Queued:
 			case AssetCommandState_E::Running: continue;   // however long
 			case AssetCommandState_E::Refused:
 			case AssetCommandState_E::NotApplied:
-			{
-				const auto why = std::find_if(
-					outcome.Problems.begin(), outcome.Problems.end(),
-					[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; });
 				fix.State = outcome.State == AssetCommandState_E::Refused
 					? ProblemFixState_E::Refused
 					: ProblemFixState_E::NotApplied;
-				fix.Text = why != outcome.Problems.end() ? why->Message : outcome.Text;
+				fix.Text = FindFixRefusal(outcome, fix);
 				continue;
-			}
 			case AssetCommandState_E::Forgotten:
 				fix.State = ProblemFixState_E::NoChange;
 				fix.Text = "what became of it is no longer known";
@@ -1556,10 +1595,10 @@ void ProblemFixes_T::CheckLines (std::span<const SProblemEntry> Lines, uint64 Li
 	{
 		return;
 	}
-	std::set<std::tuple<uint32, FStringView, FStringView>> there;   // "Fix all safe" may be thousands
+	std::set<ProblemKey_T> there;
 	for (const SProblemEntry& line : Lines)
 	{
-		there.emplace(line.Problem.Code, line.Problem.Subject, line.Problem.FieldPath);
+		there.insert(MakeProblemKey(line.Problem));
 	}
 	std::erase_if(Fixes, [&] (ProblemFix_D& Fix)
 	{
@@ -1570,7 +1609,7 @@ void ProblemFixes_T::CheckLines (std::span<const SProblemEntry> Lines, uint64 Li
 		{
 			return false;
 		}
-		if (!there.contains({ Fix.Code, Fix.Subject, Fix.FieldPath }))
+		if (!there.contains(MakeProblemKey(Fix)))
 		{
 			return true;
 		}
@@ -1585,9 +1624,11 @@ void ProblemFixes_T::CheckLines (std::span<const SProblemEntry> Lines, uint64 Li
 
 const ProblemFix_D* ProblemFixes_T::Find (const SDiagnostic& Problem) const noexcept
 {
-	const auto found =
-		std::find_if(Fixes.begin(), Fixes.end(), [&] (const ProblemFix_D& Fix) { return IsSameProblem(Fix, Problem); });
-	return found != Fixes.end() ? &*found : nullptr;
+	const ProblemKey_T key = MakeProblemKey(Problem);
+	const auto found = std::lower_bound(
+		Fixes.begin(), Fixes.end(), key,
+		[] (const ProblemFix_D& Fix, const ProblemKey_T& Key) { return MakeProblemKey(Fix) < Key; });
+	return found != Fixes.end() && MakeProblemKey(*found) == key ? &*found : nullptr;
 }
 
 bool ProblemFixes_T::IsAwaitingList () const noexcept

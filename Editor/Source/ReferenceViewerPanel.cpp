@@ -107,10 +107,11 @@ void ReferenceViewerPanel_T::Follow (const EditorContext_H& Context)
 	}
 	const bool bChanged = revision != SelectionRevision;
 	SelectionRevision = revision;
-	// What is selected in the columns is a look at it, and the asset in the middle stays.
+	// What is selected in the columns is a look at it, and the asset in the middle stays. The focus may have left them since
+	// they were drawn.
 	const assets::SelectionEntry_D* const focused = Context.Selection.GetFocused();
 	if (focused != nullptr && focused->Asset.IsValid()
-		&& (!Middle.IsValid() || (bChanged && !bPinned && !bColumnFocused)))
+		&& (!Middle.IsValid() || (bChanged && !bPinned && !(bFocused && bColumnFocused))))
 	{
 		SetMiddle(focused->Asset);
 	}

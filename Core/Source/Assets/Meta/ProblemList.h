@@ -375,7 +375,7 @@ private:
 	// What lines that were made at LinesMs say about the fixes of what they list.
 	void CheckLines (std::span<const SProblemEntry> Lines, uint64 LinesMs, bool bList);
 
-	std::vector<ProblemFix_D> Fixes;
+	std::vector<ProblemFix_D> Fixes;   // by code, subject and field: a list of thousands looks each line up
 };
 #endif
 }

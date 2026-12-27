@@ -1809,6 +1809,50 @@ TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNot
 	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << "it went after all";
 }
 
+TEST(ProblemList, OneCommandForManyProblemsIsFollowedForEachOfThem)
+{
+	BrokenProject_T project;
+	for (uint32 i = 0u; i < 9u; ++i)
+	{
+		project.WriteAsset(
+			FString::Format("Materials/М{}.frt", i),
+			MaterialText(FString::Format("{{ $asset: {}, path: /Project/Textures/Нема.png }}", kUnknownGuid)));
+	}
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	std::vector<const SProblemEntry*> pressed;
+	for (const SProblemEntry& entry : world.Entries)
+	{
+		pressed.push_back(&entry);
+	}
+	std::reverse(pressed.begin(), pressed.end());
+	ASSERT_GE(pressed.size(), 9u);
+	SProblemFixIt all;
+	all.Label = "Fix all safe";
+	all.Command.Kind = AssetCommandKind_E::Repair;   // of nothing: refused
+	const auto countAt = [&] (ProblemFixState_E State)
+	{
+		return std::count_if(pressed.begin(), pressed.end(), [&] (const SProblemEntry* Entry)
+		{
+			const ProblemFix_D* const fix = world.Fixes.Find(Entry->Problem);
+			return fix != nullptr && fix->State == State && fix->Subject == Entry->Problem.Subject
+				&& fix->FieldPath == Entry->Problem.FieldPath;
+		});
+	};
+	world.Fixes.Start(all, pressed, *world.Commands, &world.Documents);
+	EXPECT_EQ(countAt(ProblemFixState_E::Fixing), std::ssize(pressed));
+	const size_t count = world.Fixes.GetAll().size();
+	const uint64 ticket = world.Fixes.GetAll().front().Ticket;
+	ASSERT_TRUE(world.Run([&] { return countAt(ProblemFixState_E::Refused) == std::ssize(pressed); }));
+
+	// Pressed again it is the new command's, and the old one's reason is gone.
+	world.Fixes.Start(all, pressed, *world.Commands, &world.Documents);
+	EXPECT_EQ(world.Fixes.GetAll().size(), count);
+	EXPECT_EQ(countAt(ProblemFixState_E::Fixing), std::ssize(pressed));
+	EXPECT_NE(world.Fixes.GetAll().front().Ticket, ticket);
+}
+
 // "Fix all safe" is `validate --fix`, action for action.
 TEST(ProblemList, FixAllSafeIsWhatValidateFixWouldDo)
 {
