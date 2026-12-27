@@ -1245,6 +1245,20 @@ TEST(AssetWriterTest, AnAbandonedOpLeavesTheFilesAsTheyAreAndTellsWhatWasLeft)
 	EXPECT_EQ(tree.Writer->Run(MakeOp({ WriteStep("/Project/c.txt", "c") })).Error, EVcsError::None);
 }
 
+
+namespace
+{
+// A function and no lambda: MSVC 14.38 gave a const integer that a lambda with this body initialized the value 0.
+[[nodiscard]] uint64 GetCommittedBytes ()
+{
+	PROCESS_MEMORY_COUNTERS counters {};
+	counters.cb = sizeof(counters);
+	EXPECT_TRUE(K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)));
+	return counters.PagefileUsage;
+}
+}
+
+
 TEST(AssetWriterTest, ALargeCopyHoldsOnlyALittleOfItInMemory)
 {
 	CWriterTree tree("Велика копія");
@@ -1260,21 +1274,15 @@ TEST(AssetWriterTest, ALargeCopyHoldsOnlyALittleOfItInMemory)
 		hash = hash::HashContent(bytes);
 		ASSERT_TRUE(platform::WriteFileBytes(source, bytes));
 	}
-	const auto committed = []
-	{
-		PROCESS_MEMORY_COUNTERS counters {};
-		counters.cb = sizeof(counters);
-		EXPECT_TRUE(K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)));
-		return static_cast<uint64>(counters.PagefileUsage);
-	};
-	const uint64 before = committed();
+	const uint64 before = GetCommittedBytes();
+	ASSERT_GT(before, 0u);
 	std::atomic<bool> bDone = false;
 	std::atomic<uint64> most = 0u;
 	std::thread watcher([&]
 	{
 		while (!bDone)
 		{
-			most = std::max(most.load(), committed());
+			most = std::max(most.load(), GetCommittedBytes());
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 	});

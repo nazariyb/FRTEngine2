@@ -2985,7 +2985,8 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 		EXPECT_EQ(told.Outcomes[2].Ticket, other);
 		EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
 		EXPECT_GT(repairs.GetStats().Changes, changes) << "the problems panel lists again";
-		EXPECT_EQ(rig.GuidAt("/Project/b.png").IsValid(), true) << "the registry has read its files";
+		EXPECT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+		EXPECT_TRUE(rig.GuidAt("/Project/b.png").IsValid()) << "the registry has read its files again, unasked";
 		if (end == End_E::Abandon)
 		{
 			EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Abandoned);
