@@ -6,10 +6,12 @@
 
 #include "imgui.h"
 
+#include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Editing/DocumentSet.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Engine/Engine.h"
 #include "Platform/Process.h"
 
 #include "EditorContext.h"
@@ -122,6 +124,8 @@ void EditorDialogs_T::Draw (const EditorContext_H& Context)
 	{
 		return panels.Thumbnails.Find(Asset);
 	};
+	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
+	pickerHost.bScanning = registry != nullptr && !registry->IsInitialScanComplete();
 	Questions.Draw(bUnattended, pickerHost);
 	DrawAssetToOpen(Context, pickerHost, bUnattended);
 }

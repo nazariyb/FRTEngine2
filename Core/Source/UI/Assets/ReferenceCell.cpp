@@ -233,7 +233,8 @@ bool DrawPicker (ImGuiID Id, const ReferenceCellHost_H& Host, assets::SArchiveRe
 		return false;
 	}
 	gPicker->DrawnFrame = frame;
-	const std::optional<PickedAsset_D> picked = gPicker->Picker.Draw({ Host.View, Host.State, Host.FindPicture });
+	const std::optional<PickedAsset_D> picked =
+		gPicker->Picker.Draw({ Host.View, Host.State, Host.FindPicture, Host.bScanning });
 	if (!gPicker->Picker.IsOpen())
 	{
 		gPicker.reset();

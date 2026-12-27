@@ -5,6 +5,7 @@
 // - a text that is wrong picks nothing that the last right one did not find, and a part that is taken out of it changes the
 //   lines at once;
 // - whatever is clicked, the keyboard is in the search field again; Esc closes the menu of the folders before the picker;
+// - a project that is still being read is not called empty;
 // - a picker of rows shows them below their tables; one of a field that needs a value offers no "None".
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -27,9 +28,10 @@ struct PickerWorld_T : test::WidgetTestWorld_T
 {
 	PickerWorld_T ()
 	{
+		Host = { &View(), &State, {} };
 		DrawContent = [this]
 		{
-			if (const std::optional<PickedAsset_D> picked = Picker.Draw({ &View(), &State, {} }))
+			if (const std::optional<PickedAsset_D> picked = Picker.Draw(Host))
 			{
 				Picked = picked;
 				++Picks;
@@ -86,6 +88,7 @@ struct PickerWorld_T : test::WidgetTestWorld_T
 	[[nodiscard]] FString Marked () const { return NameOf(Picker.GetMarked()); }
 
 	ui::AssetPicker_T Picker;
+	ui::AssetPickerHost_H Host;
 	EditorAssetState_D State;
 	std::optional<PickedAsset_D> Picked;
 	uint32 Picks = 0u;
@@ -219,6 +222,25 @@ TEST(AssetPickerTest, EscClosesTheMenuOfTheFoldersFirst)
 	world.Press(ImGuiKey_Escape);
 	EXPECT_FALSE(world.Picker.IsOpen());
 	EXPECT_FALSE(world.Picked);
+}
+
+TEST(AssetPickerTest, AProjectThatIsBeingReadIsNotCalledEmpty)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	const CRegistryStore nothing;
+	world.Host.View = &nothing.Live();
+	world.Host.bScanning = true;
+	world.OpenImages();
+	EXPECT_FALSE(world.Read().View().Contains("No Texture")) << world.Read().CStr();
+	EXPECT_TRUE(world.Read().View().Contains("...")) << world.Read().CStr();
+	world.Type("rock");
+	EXPECT_FALSE(world.Read().View().Contains("Nothing matches")) << world.Read().CStr();
+	world.Host.bScanning = false;
+	EXPECT_TRUE(world.Read().View().Contains("Nothing matches."));
+	world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
+	world.Press(ImGuiKey_Delete);
+	EXPECT_TRUE(world.Read().View().Contains("No Texture in this project.")) << world.Read().CStr();
 }
 
 TEST(AssetPickerTest, TheMarkStaysOnItsAssetWhileTheProjectChanges)

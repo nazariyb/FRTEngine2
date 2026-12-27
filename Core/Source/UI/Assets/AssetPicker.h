@@ -47,6 +47,8 @@ struct AssetPickerHost_H
 	const assets::CRegistryView* View = nullptr;                             // null: nothing can be picked
 	assets::EditorAssetState_D* State = nullptr;                             // whose recent assets are offered; null: none
 	std::function<ImTextureID(const assets::SAssetId& Asset)> FindPicture;   // ImTextureID_Invalid: not there yet
+	// The view does not know every asset yet: a list without a line is not called empty.
+	bool bScanning = false;
 };
 
 

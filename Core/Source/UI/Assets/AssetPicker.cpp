@@ -407,8 +407,9 @@ uint32 AssetPicker_T::DrawLines (const AssetPickerHost_H& Host)
 	{
 		ImGui::TextDisabled(
 			"%s",
-			Search.GetText().IsEmpty() && Setup.Request.Folder.IsEmpty()
-				? FString::Format("No {} in this project.", assets::DescribePicked(Setup.Request)).CStr()
+			Host.bScanning ? "..."
+				: Search.GetText().IsEmpty() && Setup.Request.Folder.IsEmpty()
+					? FString::Format("No {} in this project.", assets::DescribePicked(Setup.Request)).CStr()
 				: "Nothing matches.");
 	}
 	if (bScroll)
