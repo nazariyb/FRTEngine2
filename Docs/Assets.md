@@ -3380,7 +3380,9 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   path that the reference holds when that is another one: a move rewrites no reference. With no tombstone the path in the
   reference is all there is, and the message says that it comes from there.
 - **What gets no `REF005`:** a sub-asset of a file whose labels are not known, because its export has not run
-  (`LabelsPending`), its importer is not available or its import failed. The reference is checked when the labels come.
+  (`LabelsPending`), its importer is not available or its import failed. The reference is checked when the labels come. The
+  registry keeps an id as the hash alone, so for a reference by id the message has the label only while the editor that saw
+  the sub-asset go runs; else it points to the label that the document holds beside the id (`sub`).
 - **An image of a glTF that lives in a file of its own** has an `image:` entry in the model without a build. A reference to
   that entry is `REF005`, and the message names the image file: refer to the file. An image embedded in the model is an
   asset of the model's like any other.

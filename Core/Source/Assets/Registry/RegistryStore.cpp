@@ -7417,15 +7417,21 @@ private:
 		FString message;
 		if (Entry == InvalidRow)
 		{
-			// The label as the reference spells it, else the one the sub-asset had (VanishedRows), else its id.
+			// The label as the reference spells it, else the one that the sub-asset had, if this process saw it go (VanishedRows). An
+			// edge by id holds no label, though its document says one beside the id.
 			const uint64 sub = GetResolvedSub(T, Target);
 			const auto vanished = W.VanishedRows.find({ Target.Resolved, sub });
-			const FString label = Target.Kind == ETargetKind::Path ? FString(GetTargetLabel(Target))
-				: vanished != W.VanishedRows.end() ? vanished->second.Key
-				: FString::Format("${:016x}", sub);
-			message = FString::Format(
-				"'{}' has no sub-asset '{}' (its label was renamed or removed in the source, or it never had one)",
-				targetPath, label);
+			const FStringView label = Target.Kind == ETargetKind::Path ? GetTargetLabel(Target)
+				: vanished != W.VanishedRows.end() ? vanished->second.Key.View()
+				: FStringView();
+			message = !label.IsEmpty()
+				? FString::Format(
+					"'{}' has no sub-asset '{}' (its label was renamed or removed in the source, or it never had one)",
+					targetPath, label)
+				: FString::Format(
+					"'{}' has no sub-asset of the label that the reference gives (its `sub`; id ${:016x}): it was renamed or removed "
+					"in the source, or it never had one",
+					targetPath, sub);
 		}
 		else
 		{

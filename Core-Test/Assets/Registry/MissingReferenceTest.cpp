@@ -495,6 +495,21 @@ TEST(MissingReferenceTest, ASubAssetWhoseLabelIsGoneIsRef005UntilTheLabelIsBack)
 		ProblemsOf(store.Live()),
 		(Lines_T { line("byId", "material:Hull"), line("byPath", "material:Hull"), line("never", "material:Ghost") }))
 		<< "the id's label is remembered from the commit that lost it";
+	{
+		// Another start, or a validate, has never seen the label, and an id says nothing to anybody.
+		CRegistryStore adopted;
+		adopted.AdoptImage(store.Live().ExportImage({}), 9u);
+		adopted.CompleteInitialScan();
+		EXPECT_EQ(
+			ProblemsOf(adopted.Live()),
+			(Lines_T {
+				FString::Format(
+					"REF005 E byId: '/Project/Art/Ship.gltf' has no sub-asset of the label that the reference gives (its `sub`; id "
+					"${:016x}): it was renamed or removed in the source, or it never had one",
+					hull.SubId),
+				line("byPath", "material:Hull"), line("never", "material:Ghost")
+			}));
+	}
 
 	SRegistryDelta back;
 	AddShip(back, MakeShip({ "material:Hull", "material:Mast" }));
