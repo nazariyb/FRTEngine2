@@ -483,7 +483,7 @@ std::vector<SAssetOpStep> PlanHintRefreshes (
 	{
 		changes.push_back(ReferenceChange_D::OfAsset(guid, guid, path));
 	}
-	std::vector<FString> left;   // none: every new path is an asset's
+	std::vector<FString> left;   // a hint that is no text, as whoever reads the document is told
 
 	std::vector<SAssetOpStep> steps;
 	for (const FString& referrer : referrers)

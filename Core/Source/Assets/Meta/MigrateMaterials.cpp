@@ -944,7 +944,7 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		renamed.emplace(material->Guid, material->NewPath);
 		newHints.push_back(ReferenceChange_D::OfAsset(material->Guid, material->Guid, material->NewPath));
 	}
-	std::vector<FString> left;   // none: every new path is an asset's
+	std::vector<FString> left;   // a hint that is no text, as whoever reads the document is told
 	if (!planned.empty())
 	{
 		migration.PrintScope();

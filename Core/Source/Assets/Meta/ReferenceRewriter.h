@@ -63,7 +63,8 @@ struct ReferenceChange_D
  * OutLeft gets the field path ("Layers.0.Texture"; empty: the tree's root) of each reference that a change of one
  * reference may mean and that is left as it is, in the document's order: a map that is no well-formed reference, so
  * that nothing says which sub-asset or row it means. Also there, whatever the form of the change: a To that no reference
- * can say (the null reference, a row with a sub-asset's label).
+ * can say (the null reference, a row with a sub-asset's label); and a hint to refresh that is no text, where everything
+ * else of the reference changes.
  */
 FRT_CORE_API bool RewriteReferences (
 	reflect::CDataTreeEdit& Tree,

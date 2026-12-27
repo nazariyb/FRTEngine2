@@ -183,10 +183,16 @@ private:
 			}
 		}
 		const reflect::HDataNode hint = target.GetRoot().FindChild(kPathKey);
-		if (const uint32 old = Tree.FindChild(Node, kPathKey);
-			hint && old != CDataTreeEdit::InvalidNode && Tree.GetKind(old) == EDataNodeKind::Scalar)
+		if (const uint32 old = Tree.FindChild(Node, kPathKey); hint && old != CDataTreeEdit::InvalidNode)
 		{
-			SetText(old, hint);
+			if (Tree.GetKind(old) == EDataNodeKind::Scalar)
+			{
+				SetText(old, hint);
+			}
+			else if (Tree.GetKind(old) != EDataNodeKind::Null)   // null says that there is none
+			{
+				Leave();
+			}
 		}
 	}
 

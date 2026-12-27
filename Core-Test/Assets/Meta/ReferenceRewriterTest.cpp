@@ -260,6 +260,22 @@ TEST(ReferenceRewriter, AHintIsRefreshedWhereThereIsOneAndNeverAdded)
 	// With another GUID and no path the hint stays: it names the file that the reference meant.
 	const ReferenceChange_D guidOnly = ReferenceChange_D::OfAsset(GuidOf(kRock), GuidOf(kSand));
 	EXPECT_EQ(Rewrite(tree, { &guidOnly, 1u }).Text, Emit(tree).Replace(kRock, kSand));
+
+	// A hint that is no text cannot be refreshed: the GUID changes, and the reference is named.
+	const reflect::CDataTree list = Parse(FString::Format(
+		"$type: X\nA: {{ $asset: {0}, path: [ /Project/Old.png ] }}\nB: {{ $asset: {0}, path: /Project/Old.png }}\n"
+		"C: {{ $asset: {0}, path: null }}\n",
+		kRock));
+	const ReferenceChange_D both = ReferenceChange_D::OfAsset(GuidOf(kRock), GuidOf(kSand), "/Project/New.png");
+	const Rewritten_D named = Rewrite(list, { &both, 1u });
+	EXPECT_EQ(named.Left, std::vector<FString> { FString("A") });
+	EXPECT_EQ(
+		named.Text,
+		Emit(Parse(FString::Format(
+			"$type: X\nA: {{ $asset: {0}, path: [ /Project/Old.png ] }}\nB: {{ $asset: {0}, path: /Project/New.png }}\n"
+			"C: {{ $asset: {0}, path: null }}\n",
+			kSand))));
+	EXPECT_TRUE(Rewrite(list, { &guidOnly, 1u }).Left.empty()) << "no new hint was asked for";
 }
 
 TEST(ReferenceRewriter, AReferenceThatAChangeMayMeanAndThatCannotBeReadIsLeftAndNamed)
