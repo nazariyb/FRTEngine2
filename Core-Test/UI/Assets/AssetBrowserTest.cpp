@@ -1217,4 +1217,19 @@ TEST(AssetBrowserTest, WhatIsGoneIsNotSelected)
 	world.Run(200u);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
 }
+
+TEST(AssetBrowserTest, TwoFilesOfOneIdKeepTheirOwnNames)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/Images/Copied.png");
+	delta.RecordUpserts.back().Guid = world.IdOf(kRock2).Guid;
+	world.Store.Commit(std::move(delta));
+	world.State.TileSize = 3.0f;
+	world.GoTo(kImages);
+	world.Run(30u);
+	EXPECT_TRUE(world.Says("Copied"));
+	EXPECT_TRUE(world.Says("Rock2"));
+}
 #endif

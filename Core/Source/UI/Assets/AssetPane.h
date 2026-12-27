@@ -182,7 +182,8 @@ private:
 	uint32 ListedRows = 0u;       // among which the open ones were looked for
 	bool bListParts = false;
 
-	std::unordered_map<assets::SAssetId, CachedTile_D, IdHasher_T> Tiles;
+	// By the record in the view of Data (SRecordId::Value): two files may claim one id.
+	std::unordered_map<uint32, CachedTile_D> Tiles;
 	uint32 RemadeTiles = 0u;   // in this frame
 
 	// ---- requests ----

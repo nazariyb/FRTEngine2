@@ -437,17 +437,17 @@ const assets::AssetTile_D& AssetPane_T::GetTile (const AssetPaneHost_H& Host, ui
 	{
 		return Folders[item.Index];
 	}
-	const assets::SAssetId id = GetEntry(Place).Asset;
-	if (Tiles.size() > kMaxTiles && !Tiles.contains(id))
+	const assets::SRecordId record = GetRecord(item);
+	if (Tiles.size() > kMaxTiles && !Tiles.contains(record.Value))
 	{
 		Tiles.clear();
 	}
-	const auto [cached, bNew] = Tiles.try_emplace(id);
+	const auto [cached, bNew] = Tiles.try_emplace(record.Value);
 	const bool bOld = !bNew && Host.Seconds - cached->second.Seconds > kTileSeconds && RemadeTiles < kTilesPerFrame;
 	if (bNew || bOld)
 	{
 		RemadeTiles += bOld ? 1u : 0u;
-		cached->second = { assets::MakeAssetTile(Data.GetView(), GetRecord(item), Host.Sources), Host.Seconds };
+		cached->second = { assets::MakeAssetTile(Data.GetView(), record, Host.Sources), Host.Seconds };
 		assets::AssetTile_D& tile = cached->second.Tile;
 		if (!bWasList)
 		{
