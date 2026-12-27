@@ -886,7 +886,9 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 		case AssetCommandKind_E::DeleteRows: refusal = pickRefusal; break;
 		case AssetCommandKind_E::RenameRow: second = GetRewriteRefusal(Plan); break;
 		case AssetCommandKind_E::ReplaceReferences:
-			missing = pickRefusal;
+			missing = !Plan.Refusals.empty() || !Dialog.Lines.empty() ? pickRefusal
+				: Plan.Choices.empty() ? FString("Nothing refers to it")
+				: FString("None of them can be changed");
 			refusal = bAnyTick ? "" : "No file is ticked";
 			break;
 		case AssetCommandKind_E::ExtractMaterials: refusal = bAnyTick ? "" : "No material is ticked"; break;

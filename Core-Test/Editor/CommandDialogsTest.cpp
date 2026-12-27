@@ -408,6 +408,10 @@ TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
 	dialog.Lines[0].bSelected = false;
 	UpdateCommandDialog(command, plan, dialog);
 	EXPECT_EQ(dialog.Buttons[0].Refusal, "No file is ticked");
+
+	plan.Choices.erase(plan.Choices.begin(), plan.Choices.begin() + 2);
+	EXPECT_EQ(world.Show(command, plan).Buttons[0].Refusal, "None of them can be changed");
+	EXPECT_EQ(world.Show(command, {}).Buttons[0].Refusal, "Nothing refers to it") << "whatever is picked";
 }
 
 TEST(CommandDialogsTest, TheDialogsOfAModelWriteTheirLinesIntoTheItems)
