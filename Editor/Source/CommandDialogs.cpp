@@ -26,6 +26,8 @@ using assets::SAssetCommand;
 
 // How long a plan may take before the dialog says that it is being made.
 constexpr double kPatienceSeconds = 0.3;
+// How long one that was made again for a change of the registry is left alone.
+constexpr double kRestSeconds = 0.25;
 // So many things are named in a title, and the rest counted.
 constexpr size_t kNamedInTitle = 3u;
 
@@ -1095,10 +1097,10 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 		if (command.Ticket == 0u && shown != nullptr)
 		{
 			// One plan at a time: while the registry moves on, the next is asked for when the last is there.
-			const bool bMoved = command.Revision != Host.View->GetRevision()
-				|| command.DocumentStamp != GetDocumentStamp(Host, command.Command);
-			if (command.bStale || bMoved)
+			const bool bMoved = command.Revision != Host.View->GetRevision() && Host.Seconds >= command.Rests;
+			if (command.bStale || bMoved || command.DocumentStamp != GetDocumentStamp(Host, command.Command))
 			{
+				command.Rests = bMoved ? Host.Seconds + kRestSeconds : command.Rests;
 				RequestPlan(Host, command);
 			}
 			shown->bBusy = command.Ticket != 0u;

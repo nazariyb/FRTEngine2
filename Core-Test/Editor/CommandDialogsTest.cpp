@@ -6,7 +6,8 @@
 // - what refuses the plan is said in the dialog, whose last button alone can be pressed then;
 // - a deletion offers to put another asset in the place of what is deleted, and Enter alone never deletes;
 // - while a dialog is open the plan is made again when the registry, a document or what the user chose changes: until it is
-//   there only Cancel can be pressed, and what the user had changed stays;
+//   there only Cancel can be pressed, and what the user had changed stays; a registry that changes all the time leaves the
+//   buttons free most of it;
 // - commands are asked one after another, and one whose documents are saved first may ask again.
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -780,6 +781,49 @@ TEST(CommandDialogsTest, ThePlanIsMadeAgainWhenTheProjectChangesAndTheChoicesSta
 	world.DocumentStamp = 5u;   // somebody typed into a document that the command names
 	world.Step(3u);
 	EXPECT_EQ(world.Requested.size(), 3u);
+}
+
+TEST(CommandDialogsTest, TheButtonsAreFreeWhileTheRegistryChangesInEveryFrame)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	// A plan takes a frame.
+	uint64 asked = 0u;
+	const auto getPlan = world.Host.GetPlan;
+	world.Host.GetPlan = [&] (uint64 Ticket)
+	{
+		return std::exchange(asked, Ticket) == Ticket ? getPlan(Ticket) : nullptr;
+	};
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(5u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	uint32 images = 0u;
+	const auto commitAndStep = [&]
+	{
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, FString::Format("/Project/Images/Новий{}.png", ++images));
+		world.Store.Commit(std::move(delta));
+		world.Step();
+	};
+	uint32 busy = 0u;
+	for (uint32 frame = 0u; frame < 120u; ++frame)
+	{
+		commitAndStep();
+		busy += world.GetShown()->bBusy ? 1u : 0u;
+	}
+	EXPECT_GE(world.Requested.size(), 7u) << "what the dialog says keeps up";
+	EXPECT_LE(world.Requested.size(), 10u);
+	EXPECT_LE(busy, 20u);
+	// What the user changes is planned at once all the same, and no frame passes with the button free.
+	world.PressKey(ImGuiKey_LeftArrow);
+	const ImGuiID button = ImGui::FindWindowByName("###EditorDialog")->GetID("Delete");
+	for (uint32 tries = 0u; tries < 3u && world.Submitted.empty(); ++tries)
+	{
+		ImGui::ActivateItemByID(button);
+		commitAndStep();
+		commitAndStep();
+	}
+	EXPECT_EQ(world.Submitted.size(), 1u);
 }
 
 TEST(CommandDialogsTest, UnsavedFilesAreAskedAboutFirstAndThenTheRest)
