@@ -1360,4 +1360,36 @@ TEST(AssetBrowserTest, WhatIsShownStaysWhileASearchCannotBeRead)
 	world.Type("erial");
 	EXPECT_EQ(world.Listed(), (Names_T { "M_Rust" }));
 }
+
+TEST(AssetBrowserTest, AFolderIsTakenOutOfASearchOnceItIsWhole)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	// Two folders: the first one waits in the field for what may come behind it.
+	world.GoTo("/Project");
+	world.Browser.FocusSearch();
+	world.Run(3u);
+	for (const char* const part : { "dir:/Project/Models", " ", "o", "r", " " })
+	{
+		world.Type(part);
+		EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project") << part;
+	}
+	world.Type("dir:/Project/Data");
+	EXPECT_EQ(world.Browser.GetSearch().Text, "dir:/Project/Models or dir:/Project/Data");
+	EXPECT_TRUE(world.Browser.GetSearch().bSeveralFolders);
+	EXPECT_EQ(world.Listed().size(), 6u);
+
+	// The folder that is shown, typed once more, leaves the field too.
+	world.GoTo(kModels);
+	world.Browser.FocusSearch();
+	world.Run(3u);
+	world.Type("dir:/Project/Models rust");
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "rust" }));
+	EXPECT_FALSE(world.Says("dir:/Project/Models"));
+	world.Press(ImGuiKey_Escape);
+	world.Type("dir:/Project/Models");
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "" }));
+	EXPECT_FALSE(world.Says("dir:/Project/Models"));
+}
 #endif

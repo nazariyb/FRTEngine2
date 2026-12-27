@@ -84,7 +84,11 @@ TEST(BrowserListTest, AFolderThatIsTypedMovesIntoTheBreadcrumb)
 	EXPECT_EQ(show("\"a (b\" dir:/Project/Models"), "/Project/Models|\"a (b\"");
 	// While it is typed, only once it is whole: "/Project/Models" begins with "/Project".
 	EXPECT_EQ(show("dir:/Project/Models", true), "/Project|dir:/Project/Models|several");
-	EXPECT_EQ(show("dir:/Project/Models ", true), "/Project/Models|");
+	EXPECT_EQ(show("dir:/Project/Models ", true), "/Project|dir:/Project/Models |several");
+	EXPECT_EQ(show("dir:/Project/Models O", true), "/Project|dir:/Project/Models O|several");
+	EXPECT_EQ(show("dir:/Project/Models or", true), "/Project|dir:/Project/Models or");
+	EXPECT_EQ(show("dir:/Project/Models ore", true), "/Project/Models|ore");
+	EXPECT_EQ(show("dir:/Project/Models o"), "/Project/Models|o");
 	EXPECT_EQ(show("dir:/Project/Models rust", true), "/Project/Models|rust");
 }
 

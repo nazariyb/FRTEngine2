@@ -93,12 +93,14 @@ constexpr bool IsSpace (char Ch) noexcept
 	{
 		end = OpensQuote(text, begin, end) ? SkipQuoted(text, end) : end + 1u;
 	}
-	if (bTyping && end == text.Len())
+	const FStringView before = text.Left(begin).TrimEnd();
+	const FStringView behind = text.RightChop(end).TrimStart();
+	// It may still get longer, or become the first of several folders.
+	constexpr FStringView kOr = "or";
+	if (bTyping && behind.Len() <= kOr.Len() && kOr.StartsWith<ESearchCase::IgnoreCase>(behind))
 	{
 		return false;
 	}
-	const FStringView before = text.Left(begin).TrimEnd();
-	const FStringView behind = text.RightChop(end).TrimStart();
 	// `dir=` is the folder without those below it, which only an empty field asks for.
 	if (!term.bRecursive && !(before.IsEmpty() && behind.IsEmpty()))
 	{

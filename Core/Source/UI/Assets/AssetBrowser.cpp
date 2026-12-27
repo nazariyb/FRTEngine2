@@ -216,6 +216,8 @@ void AssetBrowser_T::Show (const assets::SelectionEntry_D& Entry, const AssetBro
 void AssetBrowser_T::TakeText (const AssetBrowserHost_H& Host, bool bStillTyping)
 {
 	assets::BrowserSearch_D next = assets::MakeBrowserSearch(*Host.View, Search.Folder, Bar.GetText(), bStillTyping);
+	// A folder that left the text leaves the field too, also when it is the one that is shown already.
+	Bar.SetText(next.Text);
 	if (next == Search)
 	{
 		return;
