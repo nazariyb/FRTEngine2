@@ -58,6 +58,7 @@
 #include "Assets/Meta/MaterialMigrationCompare.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/ReferenceRewriter.h"
 #include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Pipeline/Importers/LegacyTextReader.h"
@@ -937,10 +938,13 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 
 	// Each renamed material's GUID and new path: the hints of the references to it name the new path.
 	std::map<SGuid, FString> renamed;
+	std::vector<ReferenceChange_D> newHints;
 	for (const SLegacyMaterial* material : planned)
 	{
 		renamed.emplace(material->Guid, material->NewPath);
+		newHints.push_back(ReferenceChange_D::OfAsset(material->Guid, material->Guid, material->NewPath));
 	}
+	std::vector<FString> left;   // none: every new path is an asset's
 	if (!planned.empty())
 	{
 		migration.PrintScope();
@@ -948,7 +952,7 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 	for (SLegacyMaterial* material : planned)
 	{
 		CDataTreeEdit edit(material->Read.Tree);
-		(void)RefreshReferenceHints(edit, renamed);
+		(void)RewriteReferences(edit, newHints, left);
 		CDataTree tree;
 		SDiagnostic editError;
 		FString error;
