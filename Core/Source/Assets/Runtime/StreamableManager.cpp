@@ -600,6 +600,20 @@ bool CStreamableManager::SImpl::AwaitsLabels (SAssetId64 Asset, ELoadPriority Pr
 	return false;
 }
 
+bool CStreamableManager::SImpl::AwaitsLabels (const UnlabelledAsset_D& Asset, ELoadPriority Priority, FString& OutWhy)
+{
+	const bool bAwaits = AwaitsLabels(Asset.Id, Priority, &OutWhy);
+	if (bAwaits && Asset.bPending)
+	{
+		return true;
+	}
+	if (OutWhy.IsEmpty())
+	{
+		OutWhy = "nothing here can import it";
+	}
+	return false;
+}
+
 bool CStreamableManager::SImpl::AwaitsDependencyLabels (HAsset Slot, const SSlotLoad& Load)
 {
 	bool bAwaits = false;

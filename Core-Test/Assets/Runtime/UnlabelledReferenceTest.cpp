@@ -456,6 +456,113 @@ TEST_F(UnlabelledReference_T, AnUnavailableImporterFailsTheReferenceWithIMP010)
 	EXPECT_EQ(ToolRecordsState().Translates.load(), 0u);
 }
 
+// A bundle lists the assets that are there and says of each other member why it is not among them: Crew's UI names the hull.
+TEST_F(UnlabelledReference_T, ABundleSaysOfAPartWithoutItsImporterWhatIsMissing)
+{
+	Records.Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	Start();
+	CAssetManager assets(SAssetManagerDesc { .Catalog = Catalog.get(), .Streamable = Manager.get() });
+	test::CLogCapture capture;
+	const CStreamableHandle crew = assets.LoadPrimary(IdAt("/Project/Weapons/Crew.frt"), { "UI" });
+	ASSERT_TRUE(RunUntil([&] { return crew.IsComplete(); }));
+	EXPECT_FALSE(crew.HasFailures());
+	EXPECT_EQ(CountLines(capture, "leaves out"), 1u);
+	EXPECT_EQ(CountLines(capture, "is a sub-asset of a file whose labels are not known: "), 1u);
+	EXPECT_EQ(CountLines(capture, "IMP010"), 1u);
+	EXPECT_EQ(CountLines(capture, "names no asset"), 0u);
+	EXPECT_EQ(CountLines(capture, "waits for"), 0u);
+}
+
+TEST_F(UnlabelledReference_T, ABundleSaysOfAPartWhoseExportFailedWhy)
+{
+	ToolRecordsState().bTranslateFails.store(true);
+	Start();
+	CAssetManager assets(SAssetManagerDesc { .Catalog = Catalog.get(), .Streamable = Manager.get() });
+	const HAsset hull = test::LoadNowWithin(*Manager, PartId("hull"), 30.0);
+	ASSERT_TRUE(assets::detail::HasFailed(hull));
+	test::CLogCapture capture;
+	const CStreamableHandle crew = assets.LoadPrimary(IdAt("/Project/Weapons/Crew.frt"), { "UI" });
+	ASSERT_TRUE(RunUntil([&] { return crew.IsComplete(); }));
+	EXPECT_EQ(CountLines(capture, "leaves out"), 1u);
+	EXPECT_EQ(CountLines(capture, "is a sub-asset of a file whose labels are not known: "), 1u);
+	EXPECT_EQ(CountLines(capture, "its labels waited for its Translate step, which failed"), 1u);
+	EXPECT_EQ(CountLines(capture, "waits for"), 0u);
+}
+
+// Each thing about a member is said once: that it waits, and, when the labels came without it, that it is no asset.
+TEST_F(UnlabelledReference_T, ABundleSaysThatAPartWaitsAndThenThatTheShipHasNone)
+{
+	Tree->WriteProjectContent(
+		"Weapons/Ghost.frt", FString::Format("$type: ManagerTest.Weapon\nIcon: {}\n", PartRef("ghost")).View());
+	StartWithExportHeld();
+	CAssetManager assets(SAssetManagerDesc { .Catalog = Catalog.get(), .Streamable = Manager.get() });
+	test::CLogCapture capture;
+	const CStreamableHandle ghost = assets.LoadPrimary(IdAt("/Project/Weapons/Ghost.frt"), { "UI" });
+	const CStreamableHandle crew = assets.LoadPrimary(IdAt("/Project/Weapons/Crew.frt"), { "UI" });
+	ASSERT_TRUE(RunUntil([&] { return ghost.IsComplete() && crew.IsComplete(); }));
+	EXPECT_EQ(CountLines(capture, "waits for its file's labels"), 2u);
+	EXPECT_EQ(CountLines(capture, "names no asset"), 0u);
+
+	const CStreamableHandle hull = Request(PartId("hull"));
+	ToolRecordsState().bHoldTranslate.store(false);
+	ASSERT_TRUE(RunUntil([&] { return hull.IsComplete() && !IsShipPending() && Manager->IsIdle(); }));
+	EXPECT_EQ(crew.GetNum(), 2u) << "the hull joined";
+	EXPECT_EQ(ghost.GetNum(), 1u);
+	EXPECT_EQ(CountLines(capture, "waits for its file's labels"), 2u);
+	EXPECT_EQ(CountLines(capture, "names no asset"), 1u);
+}
+
+// The ship got a new part while it keeps the labels of its earlier export: the wait asks for the ship as a whole, whose build
+// needs the new export.
+TEST_F(UnlabelledReference_T, ANewPartOfAShipThatKeepsItsEarlierLabelsIsWaitedFor)
+{
+	Tree->WriteProjectContent(
+		"Weapons/Diver.frt", FString::Format("$type: ManagerTest.Weapon\nIcon: {}\n", PartRef("keel")).View());
+	Start();
+	const HAsset hull = test::LoadNowWithin(*Manager, PartId("hull"), 30.0);
+	ASSERT_TRUE(assets::detail::IsReady(hull));
+	WriteShip("label hull\nlabel mast\nlabel keel\n");
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString(kShipPath) }, 60.0));
+	ASSERT_TRUE(RunUntil([&] { return Registry->IsIdle(); }));
+	ASSERT_TRUE(IsShipPending());
+	ASSERT_TRUE(Catalog->FindUnlabelledAsset(PartId("keel"), {}).bPending);
+	test::CLogCapture capture;
+	const HAsset keel = test::LoadNowWithin(*Manager, PartId("keel"), 30.0);
+	EXPECT_TRUE(assets::detail::IsReady(keel));
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+}
+
+// The wait for a new part asks for the ship's own build. Where the importer names none, nothing says that labels are coming, so
+// the part fails at once. The export brings it all the same, for who asks after that.
+TEST_F(UnlabelledReference_T, ANewPartOfAShipWithoutABuildFailsUntilItsLabelsAreThere)
+{
+	ToolRecordsState().bMainBuild.store(false);
+	Tree->WriteProjectContent(
+		"Weapons/Diver.frt", FString::Format("$type: ManagerTest.Weapon\nIcon: {}\n", PartRef("keel")).View());
+	Start();
+	ASSERT_TRUE(assets::detail::IsReady(test::LoadNowWithin(*Manager, PartId("hull"), 30.0)));
+	WriteShip("label hull\nlabel mast\nlabel keel\n");
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString(kShipPath) }, 60.0));
+	ASSERT_TRUE(RunUntil([&] { return Registry->IsIdle(); }));
+	ASSERT_TRUE(IsShipPending());
+	test::CLogCapture capture;
+	{
+		const CStreamableHandle keel = Request(PartId("keel"));
+		ASSERT_TRUE(RunUntil([&] { return keel.IsComplete(); }));
+		EXPECT_TRUE(keel.HasFailures());
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+		EXPECT_EQ(CountLines(capture, "names a sub-asset of a file whose labels are not known: "), 1u);
+	}
+	ASSERT_TRUE(RunUntil([&]
+	{
+		Labels->Tick();
+		return !IsShipPending() && Manager->IsIdle();
+	}));
+	EXPECT_TRUE(assets::detail::IsReady(test::LoadNowWithin(*Manager, PartId("keel"), 30.0)));
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
 // A hard reference to a part: its document waits before it is built, then walks its closure again and has the part in it, so
 // that whoever waited for the document finds both.
 TEST_P(UnlabelledReferenceWait_T, ADocumentWithAHardReferenceToAPendingPartIsReadyAfterThePart)

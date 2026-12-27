@@ -245,7 +245,7 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 			FString noLabels;
 			if (const UnlabelledAsset_D asset = Catalog.FindUnlabelledAsset(entry.Id, entry.Path); asset.Id.IsValid())
 			{
-				if (AwaitsLabels(asset.Id, Request.Priority, &noLabels) && asset.bPending)
+				if (AwaitsLabels(asset, Request.Priority, noLabels))
 				{
 					++unresolved;   // its file's labels are pending: not known yet either
 					Request.bAwaitsLabels = true;
@@ -1079,19 +1079,34 @@ void CStreamableManager::SImpl::ExpandPart (
 		known[step.Bundle] = known[step.Bundle] || (bHas && i < rootSteps);
 		const auto sayLeftOut = [&] (SAssetId64 Member)
 		{
-			sayOnce(FString::Format("member {:016x}", Member.Value), [&] (const FString& Where)
+			if (Request == nullptr)
 			{
-				// Not shipped is the author's choice, a sub-asset whose file's labels are pending joins the request once they are
-				// there, and an id without a record is a mistake.
-				const bool bRecord = Catalog.Find(Member).has_value();
-				const bool bAwaited = !bRecord && Catalog.FindUnlabelledAsset(Member, FStringView()).bPending;
+				return;
+			}
+			// Not shipped is the author's choice, and a sub-asset whose file's labels are pending joins the request once they are
+			// there. That they cannot be had is a fault, which has its reason, and an id that no file explains is a mistake.
+			FString which = "names no asset";
+			bool bExpected = false;
+			if (Catalog.Find(Member).has_value())
+			{
+				which = "the cook does not ship";
+				bExpected = true;
+			}
+			else if (const UnlabelledAsset_D asset = Catalog.FindUnlabelledAsset(Member, FStringView());
+				asset.Id.IsValid())
+			{
+				FString why;
+				bExpected = AwaitsLabels(asset, Request->Priority, why);
+				which = bExpected
+					? FString("waits for its file's labels")
+					: FString::Format("is a sub-asset of a file whose labels are not known: {}", why);
+			}
+			sayOnce(FString::Format("member {:016x} {}", Member.Value, which), [&] (const FString& Where)
+			{
 				const FString line = FString::Format(
 					"the request for primary assets from {}: bundle {} of {} leaves out {}, which {}", Where, bundle,
-					DebugNameOf(step.Asset), DebugNameOf(Member),
-					bRecord ? FStringView("the cook does not ship")
-						: bAwaited ? FStringView("waits for its file's labels")
-						: FStringView("names no asset"));
-				if (bRecord || bAwaited)
+					DebugNameOf(step.Asset), DebugNameOf(Member), which);
+				if (bExpected)
 				{
 					log::Info(log::Assets, "{}", line);
 				}

@@ -3399,7 +3399,9 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
 - **An id of a sub-asset that the registry does not know waits.** A reference by id carries a hash, so the engine finds the
   file through the documents that name the id. While that file's labels are pending, a request for the sub-asset stays
   Loading and asks for the export, and so does an asset with a hard reference to it; a blocking load waits for all of it.
-  When the importer is unavailable (`IMP010`) or the export fails, the load fails with that text. An id that no document in
+  When the importer is unavailable (`IMP010`) or the export fails, the load fails with that text. A bundle never fails for
+  one of its members: a request for primary assets leaves such a sub-asset out, says why in the log, asks for the export and
+  takes the sub-asset in when it comes. An id that no document in
   the project names (a constant in the code, a console command) is an unknown id at once, as before.
 - **An asset that was consolidated twice.** An id that leads to an asset which was itself consolidated away leads on to the
   one that is there, through metas and the id ledger alike, in the editor and in a package: at most 32 steps, and a circle

@@ -809,10 +809,14 @@ struct CStreamableManager::SImpl
 		FStringView NoLabels = {});
 	/**
 	 * Whether the labels of Asset's file are still to come, for something that names a sub-asset the catalog does not know:
-	 * asks the build provider for the asset at Priority, which escalates the export that gives them. False: they will not
-	 * come (the importer is unavailable, the export failed), and OutWhy, when given, takes the provider's text.
+	 * asks the build provider for the asset at Priority, which escalates the export that gives them. Asset is the file's main
+	 * one: every importer with an export names a build for it, also while the file keeps the labels of an earlier export.
+	 * False: they will not come (the importer is unavailable, the export failed), and OutWhy, when given, takes the provider's
+	 * text.
 	 */
 	[[nodiscard]] bool AwaitsLabels (SAssetId64 Asset, ELoadPriority Priority, FString* OutWhy = nullptr);
+	// The same of an asset that the catalog found without labels (ICatalog::FindUnlabelledAsset). When false, OutWhy says why.
+	[[nodiscard]] bool AwaitsLabels (const UnlabelledAsset_D& Asset, ELoadPriority Priority, FString& OutWhy);
 	/**
 	 * Whether Slot's load waits because its asset has a hard reference into a file whose labels are pending: the closure it
 	 * walked lacks that sub-asset. Once the labels are there the catalog lists the asset as changed, and the load starts
