@@ -43,7 +43,8 @@
  *	           `.frtinputmap` or `.frtinputaction` source (metas are the lifecycle's). Not with bQuick, except for Paths;
  *	  VCS003   a pair the VCS tracks differently, one StatusOf per provider over every pair in scope ("commit it"), its
  *	           File the half the VCS does not track (what the problems panel's add command names); in a host that keeps a
- *	           status table (SValidateOptions::PairProblems), what the table found, and nothing is asked;
+ *	           status table (SValidateOptions::PairProblems), what the table found and that alone, and nothing is
+ *	           asked;
  *	  MIG001   a repository root of the scope whose Schemas/Migrations.yml lacks a step this engine requires, or an available
  *	           part of one (GetMissingMigrations: documents.material from M7) (with Paths, a root that one of them lies in,
  *	           or whose Schemas/Migrations.yml is staged: StagedMigrationRoots).
