@@ -1659,4 +1659,20 @@ TEST(AssetBrowserTest, WhatWasRenamedIsInViewWhereItStandsNow)
 	rename("/Project/Folders", "/Project/Folders/F_002", "/Project/Folders/Z_Last");
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Folders/Z_Last" }));
 }
+
+TEST(AssetBrowserTest, InASmallWindowARefusalTakesThePlaceOfTheCounts)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.MakeNarrow(200.0f);
+	world.ClickOn(world.TileAt(kRock2));
+	EXPECT_TRUE(world.Says("4 assets, 1 selected"));
+	world.bInspectable = false;
+	world.Do(BrowserAction_E::Open);
+	ASSERT_FALSE(world.Browser.GetNotice().IsEmpty());
+	EXPECT_FALSE(world.Says("4 assets"));
+	EXPECT_TRUE(world.Says("Open:"));
+	EXPECT_TRUE(world.Says(ui::kClearText));
+}
 #endif

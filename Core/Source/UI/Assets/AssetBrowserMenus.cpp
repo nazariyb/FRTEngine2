@@ -26,6 +26,7 @@ constexpr const char* kCreateMenu = "##create";
 constexpr const char* kSavedMenu = "##saved";
 constexpr double kNoticeSeconds = 8.0;   // as long as the line about a command that went well
 constexpr uint32 kTypeLines = 12u;
+constexpr const char* kSelectShown = "Select shown only";
 
 
 // The label of a small button for a window that is narrow, with the word for it in its tooltip.
@@ -811,26 +812,9 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 	{
 		counts.Append(FString::Format(" ({} not shown)", DescribeNumber(hidden)));
 	}
-	TextUnformatted(counts);
-	if (hidden != 0u && !shown.empty())
-	{
-		ImGui::SameLine();
-		if (ImGui::SmallButton("Select shown only"))
-		{
-			Host.Selection.Select(shown, static_cast<uint32>(shown.size()) - 1u);
-		}
-	}
+	const bool bSelectShown = hidden != 0u && !shown.empty();
 
-	// ---- at the right end the size of the tiles ----
-	const float sliderWidth = 8.0f * em;
-	const float sizeWidth = bOnlyList
-		? 0.0f
-		: GetButtonWidth("List") + sliderWidth + GetButtonWidth("Tiles") + 2.0f * style.ItemInnerSpacing.x;
-	ImGui::SameLine(0.0f, 1.5f * em);
-	const float width = ImGui::GetContentRegionAvail().x - sizeWidth - style.ItemSpacing.x;
-	const float end = ImGui::GetCursorPosX() + width + style.ItemSpacing.x;
-
-	// ---- between them what the commands do, else what has the focus ----
+	// ---- what the commands do ----
 	const double now = ImGui::GetTime();
 	// Found without its button. To look costs a query, so once for each list.
 	const bool bShown = Notice.ToShow && std::exchange(Notice.LookedAt, Pane.GetSerial()) != Pane.GetSerial()
@@ -839,7 +823,36 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 	{
 		Notice = {};
 	}
-	if (width > 4.0f * em)
+	const bool bCommands = !Notice.Text.IsEmpty() || (Host.HasCommandLine && Host.HasCommandLine());
+
+	// ---- the counts, which give their place to it where both have none, and at the right end the size of the tiles ----
+	const float sliderWidth = 8.0f * em;
+	const float sizeWidth = bOnlyList
+		? 0.0f
+		: GetButtonWidth("List") + sliderWidth + GetButtonWidth("Tiles") + 2.0f * style.ItemInnerSpacing.x;
+	const float gap = 1.5f * em;
+	const float least = 4.0f * em;
+	const float countsWidth = ImGui::CalcTextSize(counts.CStr()).x + gap
+		+ (bSelectShown ? GetButtonWidth(kSelectShown) + style.ItemSpacing.x : 0.0f);
+	const auto getWidth = [&] { return ImGui::GetContentRegionAvail().x - sizeWidth - style.ItemSpacing.x; };
+	if (!bCommands || getWidth() - countsWidth > 2.0f * least)
+	{
+		TextUnformatted(counts);
+		if (bSelectShown)
+		{
+			ImGui::SameLine();
+			if (ImGui::SmallButton(kSelectShown))
+			{
+				Host.Selection.Select(shown, static_cast<uint32>(shown.size()) - 1u);
+			}
+		}
+		ImGui::SameLine(0.0f, gap);
+	}
+	const float width = getWidth();
+	const float end = ImGui::GetCursorPosX() + width + style.ItemSpacing.x;
+
+	// ---- between them the commands, else what has the focus ----
+	if (width > least)
 	{
 		if (!Notice.Text.IsEmpty())
 		{
