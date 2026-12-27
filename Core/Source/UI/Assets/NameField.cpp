@@ -155,6 +155,15 @@ std::optional<NameEdit_D> NameField_T::Draw (const assets::CRegistryView& View, 
 	return std::nullopt;
 }
 
+void NameField_T::BeginFrame ()
+{
+	// ImGui took the keyboard from it, and it would have it back, with all of the name selected.
+	if (Edit && bActive && DrawnFrame != ImGui::GetFrameCount() - 1)
+	{
+		Close();
+	}
+}
+
 void NameField_T::EndFrame ()
 {
 	if (!Edit)

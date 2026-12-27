@@ -984,6 +984,7 @@ void AssetBrowser_T::DrawAssetPane (const AssetBrowserHost_H& Host, float Height
 
 void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 {
+	NameField.BeginFrame();
 	Start(Host);
 	FollowView(Host);
 	WatchCommands(Host);

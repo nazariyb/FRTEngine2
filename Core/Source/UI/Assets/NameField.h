@@ -64,7 +64,9 @@ public:
 	[[nodiscard]] bool IsFor (const assets::SelectionEntry_D& Entry) const noexcept;
 	// At the cursor, Width pixels wide. What was accepted with Enter, once; the field is closed then, as after Esc.
 	std::optional<NameEdit_D> Draw (const assets::CRegistryView& View, float Width);
-	// Behind everything that may draw it: a field that nobody draws any more is closed.
+	// Before and behind everything that may draw it: a field that nobody draws any more is closed, also when the whole browser
+	// was behind another tab for a while.
+	void BeginFrame ();
 	void EndFrame ();
 	// Whether it was drawn in the last frame.
 	[[nodiscard]] bool IsDrawn () const noexcept { return UndrawnFrames == 0u && DrawnFrame >= 0; }

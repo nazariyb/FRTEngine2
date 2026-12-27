@@ -1549,4 +1549,21 @@ TEST(AssetBrowserTest, WhatIsNamedInAFolderGoesWithTheFolder)
 	EXPECT_EQ(world.Commands.back().Kind, AssetCommandKind_E::NewFolder);
 	EXPECT_EQ(world.Commands.back().Items[0].To, "/Project/Models/Old/Later");
 }
+
+TEST(AssetBrowserTest, ANameFieldThatWasHiddenIsClosed)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.ClickOn(world.TileAt(kRock2));
+	world.Do(BrowserAction_E::Rename);
+	world.Type("Mine");
+	// Another tab stands in front, with Ctrl+Tab.
+	const std::function<void()> content = std::exchange(world.DrawContent, [] {});
+	world.Run(5u);
+	world.DrawContent = content;
+	world.Run(3u);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
+	EXPECT_TRUE(world.Commands.empty());
+}
 #endif
