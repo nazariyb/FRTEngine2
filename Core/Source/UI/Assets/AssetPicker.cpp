@@ -312,16 +312,21 @@ void AssetPicker_T::DrawFolders (const assets::CRegistryView& View)
 	}
 	if (Folders.empty())
 	{
-		Folders.emplace_back();   // any
+		std::vector<std::pair<FString, FString>> keyed;
 		View.ForEachFolder([&] (uint32 Row)
 		{
 			assets::SFolderData data;
 			if (View.GetFolder(Row, data))
 			{
-				Folders.emplace_back(data.MountPath);
+				keyed.emplace_back(assets::MakeDisplayKey(data.MountPath), data.MountPath);
 			}
 		});
-		std::ranges::sort(Folders, {}, [] (const FString& Path) { return assets::MakeDisplayKey(Path); });
+		std::ranges::sort(keyed);
+		Folders.emplace_back();   // any
+		for (std::pair<FString, FString>& found : keyed)
+		{
+			Folders.push_back(std::move(found.second));
+		}
 	}
 	std::optional<FString> chosen;
 	ImGuiListClipper clipper;
