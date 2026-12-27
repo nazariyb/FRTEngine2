@@ -343,7 +343,7 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult json = Run({ "help", "--json" });
 	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(json.Output);
-	ASSERT_EQ(lines.size(), 25u) << json.Output.CStr();
+	ASSERT_EQ(lines.size(), 30u) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"verb\":\"help\",\"usage\":\"help [verb]: ")) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].EndsWith("\",\"writes\":false}")) << json.Output.CStr();
 	EXPECT_TRUE(lines[1].StartsWith("{\"verb\":\"newguid\",\"usage\":\"newguid [n]: ")) << json.Output.CStr();
@@ -376,9 +376,19 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	}
 
 	// The source scanner writes source files, which are no mount's: no writer lock either.
-	EXPECT_TRUE(lines[24].StartsWith("{\"verb\":\"scan-code\",\"usage\":\"scan-code [--fix] [--dry-run]: "))
+	EXPECT_TRUE(lines[29].StartsWith("{\"verb\":\"scan-code\",\"usage\":\"scan-code [--fix] [--dry-run]: "))
 		<< json.Output.CStr();
-	EXPECT_TRUE(lines[24].EndsWith("\"writes\":false}")) << json.Output.CStr();
+	EXPECT_TRUE(lines[29].EndsWith("\"writes\":false}")) << json.Output.CStr();
+	// The verbs that change what refers to what take the writer lock.
+	constexpr FStringLiteral referenceVerbs[] = {
+		"replace", "consolidate", "fix-hints", "fix-references", "prune-aliases"
+	};
+	for (uint32 i = 0u; i < std::size(referenceVerbs); ++i)
+	{
+		EXPECT_TRUE(lines[24u + i].StartsWith("{\"verb\":\"" + FString(referenceVerbs[i]) + "\","))
+			<< json.Output.CStr();
+		EXPECT_TRUE(lines[24u + i].EndsWith("\"writes\":true}")) << json.Output.CStr();
+	}
 
 	const test::SProcessResult one = Run({ "help", "NewGuid" });
 	ASSERT_EQ(one.ExitCode, 0) << one.Errors.CStr();
@@ -481,6 +491,13 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 		// size --ddc (M8) takes no --target or --top: the DDC half is the BuildState's, whatever target built it.
 		{ ProjectArgument(), "size", "--ddc", "--top=2" },
 		{ ProjectArgument(), "size", "--ddc", "--target=Win64-D3D12" },
+		// The verbs that change references: how many assets, whose options, and none in a run that writes nothing.
+		{ ProjectArgument(), "replace", "/Project/A.png" },
+		{ ProjectArgument(), "consolidate", "/Project/A.png", "/Project/B.png", "/Project/C.png" },
+		{ ProjectArgument(), "consolidate", "/Project/A.png", "/Project/B.png", "--skip-unwritable" },
+		{ ProjectArgument(), "fix-references", "/Project/Немає.frt" },
+		{ ProjectArgument(), "prune-aliases", "/Project/Немає.frt" },
+		{ ProjectArgument(), "-Assets:ReadOnly=1", "fix-hints", "--dry-run" },
 	};
 	for (const std::vector<FString>& arguments : badArguments)
 	{

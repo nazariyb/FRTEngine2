@@ -38,6 +38,9 @@ constexpr FStringLiteral SizeOptions[] = { "target", "top", "ddc" };
 
 // ---------------- Changing references ----------------
 
+constexpr FStringLiteral kReplaceOptions[] = { "skip-unwritable", "dry-run" };
+constexpr FStringLiteral kReferenceOptions[] = { "dry-run" };
+
 // ---------------- References in the source code ----------------
 
 constexpr FStringLiteral kScanCodeOptions[] = { "fix", "dry-run" };
@@ -248,6 +251,38 @@ constexpr SCommandlet Commandlets[] = {
 	// ---------------- Moving, copying and deleting assets (AssetCommandlets.cpp) ----------------
 
 	// ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
+	{
+		"replace", &RunReplace,
+		"replace <asset> <with> [--skip-unwritable] [--dry-run]: every reference to the first asset (a mount path, #label for a "
+		"sub-asset or a row, or a GUID, also one that nothing has any more) becomes one to the second; refused, naming them, "
+		"where a referrer cannot be rewritten (a CSV cell, a glTF, code), unless --skip-unwritable leaves those as they are",
+		true, kReplaceOptions, false, false
+	},
+	{
+		"consolidate", &RunConsolidate,
+		"consolidate <asset> <into> [--dry-run]: the first asset goes to the trash, and the second takes over its GUID, path and "
+		"name, so whatever referred to the first finds the second and no other file is written; refused for assets of two types, "
+		"and where somebody refers to a part of the first that the second does not have",
+		true, kReferenceOptions, false, false
+	},
+	{
+		"fix-hints", &RunFixHints,
+		"fix-hints [paths] [--dry-run]: writes today's path beside each GUID, in the files and folders named (default: all of "
+		"the run's mounts) and in whatever refers to them",
+		true, kReferenceOptions, false, false
+	},
+	{
+		"fix-references", &RunFixReferences,
+		"fix-references [paths] [--dry-run]: as fix-hints, and whoever refers to an asset by a former GUID, or to a row by a "
+		"former key, refers to it by today's (REF006)",
+		true, kReferenceOptions, false, false
+	},
+	{
+		"prune-aliases", &RunPruneAliases,
+		"prune-aliases [assets] [--dry-run]: takes the GUIDs that an asset took over out of its meta (default: every asset of the "
+		"run's mounts), but none that a file or the source code still says; with Safety.IdLedger on, the id ledger gets them first",
+		true, kReferenceOptions, false, false
+	},
 
 	// ---------------- References in the source code (CodeCommandlets.cpp) ----------------
 	{

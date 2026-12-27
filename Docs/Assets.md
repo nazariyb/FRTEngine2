@@ -3489,6 +3489,19 @@ reference to the asset, a new target that no reference can say, or a hint that i
 <!-- M11, C1: end -->
 
 <!-- M11, C2: consolidate, replace, refresh, prune, extract, confirm a rename. The rows of its verbs go after `resave`'s in both tables -->
+| Verb | What it does |
+|---|---|
+| `replace <asset> <with> [--skip-unwritable] [--dry-run]` | every reference to the first asset becomes one to the second, which has to have what is referred to, of the type that the referrer wants; the first asset stays as it is. An asset is a mount path (with `#label` for a sub-asset or a row), a path on disk or a GUID, also one that nothing has any more (`REF001`). Refused before the first write, with a line for each, where a referrer cannot be rewritten: a cell of a CSV table, a glTF's URI, the source code, a bare path or name; `--skip-unwritable` leaves those as they are and changes the rest |
+| `consolidate <asset> <into> [--dry-run]` | the first asset goes to the trash, and the second takes over all by which it was found: its GUID and `Aliases`, its path and `FormerPaths`, its primary name and `FormerNames`. No referrer is written. Refused for two types, for a meta that is broken or a newer engine's, and where somebody refers to a sub-asset or row that the second does not have (the first five are named) |
+| `fix-hints [paths] [--dry-run]` | the `path` beside each GUID becomes the asset's of today, in the files and folders named (default: every mount of the run) and in what refers to them; a second run changes nothing |
+| `fix-references [paths] [--dry-run]` | `fix-hints`, and whoever refers by a GUID that another asset took over, or by a row's former key, refers by today's (`REF006`). A bare path or name that is a former one is listed: only a person can say what it shall be |
+| `prune-aliases [assets] [--dry-run]` | takes out of a meta's `Aliases` what no file of the mounts and no `FRT_ASSET` says any more (default: of every asset that has some), and says of each that stays who still has it. With `Safety.IdLedger` on the id ledger gets what it lacks first, and nothing is pruned when that fails |
+
+All five take the writer lock, and with `--dry-run` print the plan and write nothing. Exit 1 when the command was refused.
+
+| Verb | `--json` lines and fields |
+|---|---|
+| `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases` | one `{"kind":"step"}` per file that changes (`step`: `WriteFile`, `Trash`; `path`), for `replace` one `{"kind":"referrer"}` per referrer (`path`, `uses`, `refusal`: why it stays), one `{"kind":"left"}` per file that the one which goes was read with (`path`), one `{"kind":"note"}` per remark (`text`), one `{"kind":"problem"}` per reason of a refusal, `{"kind":"summary"}` (`verb`, `files`, `dryRun`, `done`, `text`) |
 <!-- M11, C2: end -->
 
 <!-- M11, U: the Content Browser -->
