@@ -92,6 +92,9 @@ struct SRegistryCommitStats
 	// of the records it brought: for that re-upsert the table alone, and none.
 	uint32 RecordsChecked = 0u;
 	uint32 ReferencesCompared = 0u;
+	// How often it walked every record for the assets that a REF001 may name (dev builds): when the first such reference needs
+	// them, and not again as files change.
+	uint32 CandidateWalks = 0u;
 	// The files whose records the last Commit flagged StaleTags because a validator's DATA007 may be stale (M5): what
 	// the record's references name came, went or changed after the view its validators looked in. Their folders are
 	// scanned again (CAssetRegistry), which analyzes them.

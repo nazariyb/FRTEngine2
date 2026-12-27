@@ -304,6 +304,76 @@ TEST(MissingReferenceTest, TheMessageNamesTheLikeliestAssetAndSaysItAgainWhenTha
 	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
 }
 
+// Finding what a reference may have meant takes a walk over the whole registry once, not at every commit that asks.
+TEST(MissingReferenceTest, TheRegistryIsWalkedForCandidatesOnceAndOnlyWhenOneIsLookedFor)
+{
+	CRegistryStore store;
+	Open(store);
+	const auto walksOf = [&store] (SRegistryDelta Delta)
+	{
+		store.Commit(std::move(Delta));
+		return store.GetLastCommitStats().CandidateWalks;
+	};
+	SRegistryDelta unknown;
+	AddDocument(unknown, { ById(SAssetId { GuidOf("nobody"), 0u }, {}, "a") });
+	EXPECT_EQ(walksOf(std::move(unknown)), 0u) << "an id that nothing knows says nothing to look for";
+	EXPECT_EQ(ProblemsOf(store.Live()).size(), 1u);
+
+	const FString missing = "REF001 W a: reference '/Project/Art/Rock.png' resolves to nothing";
+	SRegistryDelta delta;
+	AddDocument(delta, { ByPath(kRockPath, "a") });
+	EXPECT_EQ(walksOf(std::move(delta)), 1u);
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+
+	const auto becameOf = [&missing] (const char* Path)
+	{
+		return Lines_T { missing + ": did it become '" + Path + "'?" };
+	};
+	const hash::SContentHash bytes = hash::HashContent(FStringView("камінь").AsBytes());
+	SRegistryDelta named;
+	AddTexture(named, "/Project/New/rock.png");
+	EXPECT_EQ(walksOf(std::move(named)), 0u);
+	EXPECT_EQ(ProblemsOf(store.Live()), becameOf("/Project/New/rock.png")) << "a record that came since";
+	SRegistryDelta tombstone;
+	tombstone.Tombstones.push_back(STombstone { GuidOf(kRockPath), FString(kRockPath), bytes, {}, 1 });
+	AddTexture(tombstone, "/Project/Stone.png");
+	EXPECT_EQ(walksOf(std::move(tombstone)), 0u);
+	EXPECT_EQ(ProblemsOf(store.Live()), becameOf("/Project/New/rock.png"));
+	SRegistryDelta written;
+	written.FileUpserts.push_back(MakeFile("/Project/Stone.png"));
+	written.FileUpserts.back().ContentHash = bytes;
+	EXPECT_EQ(walksOf(std::move(written)), 0u);
+	EXPECT_EQ(ProblemsOf(store.Live()), becameOf("/Project/Stone.png")) << "a tombstone, and bytes, that came since";
+	SRegistryDelta gone;
+	gone.FileRemoves = { FString("/Project/Stone.png"), FString("/Project/New/rock.png") };
+	EXPECT_EQ(walksOf(std::move(gone)), 0u);
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+
+	// What went leaves the lists in the end: they are made anew once most of what they hold is no more.
+	uint32 walks = 0u;
+	for (uint32 i = 0u; i < 2100u; ++i)
+	{
+		SRegistryDelta edit;
+		edit.FileUpserts.push_back(MakeFile("/Project/Edited.png"));
+		edit.FileUpserts.back().ContentHash = hash::HashContent(FString::Format("{}", i).View().AsBytes());
+		if (i == 0u)
+		{
+			edit.RecordUpserts.push_back(
+				MakeRecord("/Project/Edited.png", reflect::core_types::Get().Texture, "Texture.Image"));
+		}
+		AddTexture(edit, "/Project/Other/Rock.png");
+		walks += walksOf(std::move(edit));
+	}
+	EXPECT_GE(walks, 1u);
+	EXPECT_LE(walks, 3u);
+	EXPECT_EQ(ProblemsOf(store.Live()), becameOf("/Project/Other/Rock.png"));
+	store.CompactTables();
+	SRegistryDelta last;
+	last.FileRemoves = { FString("/Project/Other/Rock.png") };
+	EXPECT_EQ(walksOf(std::move(last)), 1u) << "a compaction gives the tombstones other rows";
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+}
+
 TEST(MissingReferenceTest, AFileWithTheBytesOfTheOneThatIsGoneIsNamedBeforeOneWithItsName)
 {
 	const hash::SContentHash bytes = hash::HashContent(FStringView("камінь").AsBytes());

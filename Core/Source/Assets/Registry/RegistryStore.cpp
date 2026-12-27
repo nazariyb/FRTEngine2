@@ -352,6 +352,9 @@ struct CRegistryStore::SWriterState
 	// is has those references say it again (MarkMissingReferencesDirty). A target that leads somewhere again goes when it is met.
 	std::unordered_map<uint32, std::vector<uint64>> MissingTargets;
 	std::unordered_multimap<uint64, uint32> MissingByKey;
+#if FRT_WITH_DEV_TOOLS
+	ReferenceCandidateLists_T CandidateLists;   // where those assets are found, from the first such target on
+#endif
 	// REF004 (M5): each record in a hard reference cycle, with its cycle's records (sorted). REF009: the records that report a
 	// hard reference in a row type or a hard row reference in a primary type, with what their diagnostic says (the edge's
 	// kind and field, the hard closure counted at the last change), whose closure is counted again when hard edges change.
@@ -1553,6 +1556,12 @@ private:
 			NoteCandidateContent(files.ContentHash[row]);
 			NoteCandidateContent(*Upsert.ContentHash);
 			files.ContentHash.Set(row, *Upsert.ContentHash, Epoch);
+#if FRT_WITH_DEV_TOOLS
+			if (files.Record[row] != InvalidRow)
+			{
+				W.CandidateLists.NoteRecord(T, files.Record[row]);
+			}
+#endif
 		}
 		if (Upsert.Meta.has_value())
 		{
@@ -2384,6 +2393,9 @@ private:
 		assets.AssetId64.SetIfChanged(row, id64, Epoch);
 		assets.File.SetIfChanged(row, file, Epoch);
 		T.Files.Record.SetIfChanged(file, row, Epoch);
+#if FRT_WITH_DEV_TOOLS
+		W.CandidateLists.NoteRecord(T, row);
+#endif
 		T.Indices.RecordsByGuid.Insert(HashGuid(guid), row, Epoch);
 		T.Indices.RecordsById64.Insert(MixRegistryKey(id64), row, Epoch);
 		TouchedGuids.insert(HashGuid(guid));
@@ -3567,12 +3579,17 @@ private:
 			tombstones.RemovedFileTime.Append(Tombstone.RemovedFileTime, Epoch);
 			T.Indices.TombstonesByGuid.Insert(HashGuid(Tombstone.Guid), row, Epoch);
 			++T.LiveTombstones;
-			return;
 		}
-		tombstones.LastPath.Set(row, path, Epoch);
-		tombstones.Hash.Set(row, Tombstone.Hash, Epoch);
-		tombstones.Identity.Set(row, Tombstone.Identity, Epoch);
-		tombstones.RemovedFileTime.Set(row, Tombstone.RemovedFileTime, Epoch);
+		else
+		{
+			tombstones.LastPath.Set(row, path, Epoch);
+			tombstones.Hash.Set(row, Tombstone.Hash, Epoch);
+			tombstones.Identity.Set(row, Tombstone.Identity, Epoch);
+			tombstones.RemovedFileTime.Set(row, Tombstone.RemovedFileTime, Epoch);
+		}
+#if FRT_WITH_DEV_TOOLS
+		W.CandidateLists.NoteTombstone(T, row);
+#endif
 	}
 
 	// A live record holds Guid (its own; an alias does not count).
@@ -7076,16 +7093,13 @@ private:
 #if FRT_WITH_DEV_TOOLS
 		if (Target.Kind != ETargetKind::Name)
 		{
-			if (Candidates == nullptr)
-			{
-				Candidates = std::make_unique<ReferenceCandidateFinder_T>(Store.LiveView);
-			}
 			SArchiveRef reference;
 			reference.Id = SAssetId { Target.Guid, Target.TargetSub };
 			reference.Path = FString(Target.Kind == ETargetKind::Path ? T.Paths.Get(Target.Text) : hint);
 			std::vector<ReferenceCandidateFinder_T::Trace_D> traces;
 			const std::vector<ReferenceCandidate_D> candidates =
-				Candidates->Find(reference, Edge.ExpectedType, &traces);
+				ReferenceCandidateFinder_T(Store.LiveView, W.CandidateLists)
+					.Find(reference, Edge.ExpectedType, &traces);
 			// Not the asset that refers: it may well have the file name of what it derives from.
 			const auto candidate = std::find_if(
 				candidates.begin(), candidates.end(),
@@ -9327,9 +9341,6 @@ private:
 	// REF001's candidates (MarkMissingReferencesDirty): the keys of the files and HashGuid of the tombstones that this commit changed.
 	std::unordered_set<uint64> CandidateKeys;
 	std::unordered_set<uint64> CandidateGuids;
-#if FRT_WITH_DEV_TOOLS
-	std::unique_ptr<ReferenceCandidateFinder_T> Candidates;   // over the tables as this commit leaves them, from the first REF001 on
-#endif
 	TStringMap<std::vector<SDiagnostic>> PendingViolations;
 	std::vector<uint8> DirtyIntervals;
 
@@ -9430,6 +9441,9 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 	LastStats.RowReferenceRecords = writer.RowReferenceRecords;
 	LastStats.RecordsChecked = writer.RecordsChecked;
 	LastStats.ReferencesCompared = writer.ReferencesCompared;
+#if FRT_WITH_DEV_TOOLS
+	LastStats.CandidateWalks = Writer->CandidateLists.TakeWalks();
+#endif
 	LastStats.RevalidateFiles = std::move(writer.RevalidateFiles);
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
@@ -9591,6 +9605,9 @@ void CRegistryStore::FinishTypeCommit (CWriter& TypeWriter)
 	LastStats.TargetsResolved = TypeWriter.TargetsResolved;
 	LastStats.RowReferenceRecords = TypeWriter.RowReferenceRecords;
 	LastStats.RecordsChecked = TypeWriter.RecordsChecked;
+#if FRT_WITH_DEV_TOOLS
+	LastStats.CandidateWalks = Writer->CandidateLists.TakeWalks();
+#endif
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
 	{
@@ -10179,6 +10196,9 @@ void CRegistryStore::CompactRecordTables ()
 	tables.MetaRawBytes = metaRepack.RawBytes;
 	tables.Indices.MetaCopiesByGuid = std::move(metaCopiesByGuid);
 	tables.Tombstones = std::move(tombstones);
+#if FRT_WITH_DEV_TOOLS
+	Writer->CandidateLists.Clear();
+#endif
 	tables.Indices.TombstonesByGuid = std::move(tombstonesByGuid);
 	tables.GarbagePoolItems = 0u;
 	tables.GarbageMetaBytes = metaRepack.GarbageBytes;

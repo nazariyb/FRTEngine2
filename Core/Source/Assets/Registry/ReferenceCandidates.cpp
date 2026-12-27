@@ -86,39 +86,94 @@ void ForEachReading (FStringView Path, TVisit&& Visit)
 }
 
 
-ReferenceCandidateFinder_T::ReferenceCandidateFinder_T (const CRegistryView& InView) noexcept
-	: View(InView)
-	, Tables(GetTables(InView))
-{}
-
-void ReferenceCandidateFinder_T::MakeLists ()
+void ReferenceCandidateLists_T::Make (const SRegistryTables& Tables)
 {
-	if (bListed)
+	if (bMade)
 	{
 		return;
 	}
-	bListed = true;
+	++Walks;
 	for (uint32 row = 0u; row < Tables.Assets.File.Size(); ++row)
 	{
-		const uint32 file = Tables.Assets.File[row];
-		if (file == InvalidRow)
+		if (Tables.Assets.File[row] != InvalidRow)
 		{
-			continue;
-		}
-		ByFileName.emplace(HashPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file]))), row);
-		if (const hash::SContentHash& content = Tables.Files.ContentHash[file]; content.IsValid())
-		{
-			ByContent.emplace(MakeContentKey(content), row);
+			AddRecord(Tables, row);
 		}
 	}
 	for (uint32 row = 0u; row < Tables.Tombstones.Guid.Size(); ++row)
 	{
 		if (FindTombstoneRow(Tables, Tables.Tombstones.Guid[row]) == row)
 		{
-			TombstonesByPath.emplace(HashPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[row])), row);
+			AddTombstone(Tables, row);
 		}
 	}
+	MaxEntries = 2u * GetSize() + 1024u;
+	bMade = true;
 }
+
+void ReferenceCandidateLists_T::NoteRecord (const SRegistryTables& Tables, uint32 Row)
+{
+	if (bMade)
+	{
+		AddRecord(Tables, Row);
+	}
+}
+
+void ReferenceCandidateLists_T::NoteTombstone (const SRegistryTables& Tables, uint32 Row)
+{
+	if (bMade)
+	{
+		AddTombstone(Tables, Row);
+	}
+}
+
+void ReferenceCandidateLists_T::Clear () noexcept
+{
+	bMade = false;
+	ByFileName.clear();
+	ByContent.clear();
+	TombstonesByPath.clear();
+}
+
+void ReferenceCandidateLists_T::AddRecord (const SRegistryTables& Tables, uint32 Row)
+{
+	const uint32 file = Tables.Assets.File[Row];
+	Add(ByFileName, HashPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file]))), Row);
+	if (const hash::SContentHash& content = Tables.Files.ContentHash[file]; content.IsValid())
+	{
+		Add(ByContent, MakeContentKey(content), Row);
+	}
+}
+
+void ReferenceCandidateLists_T::AddTombstone (const SRegistryTables& Tables, uint32 Row)
+{
+	Add(TombstonesByPath, HashPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[Row])), Row);
+}
+
+void ReferenceCandidateLists_T::Add (List_T& List, uint64 Key, uint32 Row)
+{
+	if (bMade)   // while they are made, each row comes once
+	{
+		const auto [begin, end] = List.equal_range(Key);
+		if (std::any_of(begin, end, [Row] (const auto& Entry) { return Entry.second == Row; }))
+		{
+			return;
+		}
+	}
+	List.emplace(Key, Row);
+	if (bMade && GetSize() > MaxEntries)
+	{
+		Clear();
+	}
+}
+
+ReferenceCandidateFinder_T::ReferenceCandidateFinder_T (
+	const CRegistryView& InView,
+	ReferenceCandidateLists_T& InLists) noexcept
+	: View(InView)
+	, Tables(GetTables(InView))
+	, Lists(InLists)
+{}
 
 std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 	const SArchiveRef& Reference,
@@ -186,7 +241,12 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		}
 	}
 
-	MakeLists();
+	const uint32 own = bById ? FindTombstoneRow(Tables, Reference.Id.Guid) : InvalidRow;
+	if (own == InvalidRow && Reference.Path.IsEmpty())
+	{
+		return found;   // an id alone says nothing to look for
+	}
+	Lists.Make(Tables);
 	const auto findFile = [&] (FStringView Path, const hash::SContentHash& Content, const WantedEntry_D& Wanted)
 	{
 		if (OutTraces != nullptr)
@@ -218,28 +278,28 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		});
 		if (Content.IsValid())
 		{
-			const auto [begin, end] = ByContent.equal_range(MakeContentKey(Content));
+			const auto [begin, end] = Lists.ByContent.equal_range(MakeContentKey(Content));
 			for (auto it = begin; it != end; ++it)
 			{
-				if (Tables.Files.ContentHash[Tables.Assets.File[it->second]] == Content)
+				const uint32 file = Tables.Assets.File[it->second];
+				if (file != InvalidRow && Tables.Files.ContentHash[file] == Content)
 				{
 					add(it->second, Wanted, ReferenceCandidateReason_E::Content);
 				}
 			}
 		}
 		const FStringView name = GetMountPathLeaf(Path);
-		const auto [begin, end] = ByFileName.equal_range(HashPortable(name));
+		const auto [begin, end] = Lists.ByFileName.equal_range(HashPortable(name));
 		for (auto it = begin; it != end; ++it)
 		{
-			if (EqualPortable(
-				GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[it->second]])), name))
+			const uint32 file = Tables.Assets.File[it->second];
+			if (file != InvalidRow && EqualPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file])), name))
 			{
 				add(it->second, Wanted, ReferenceCandidateReason_E::FileName);
 			}
 		}
 	};
 
-	const uint32 own = bById ? FindTombstoneRow(Tables, Reference.Id.Guid) : InvalidRow;
 	if (own != InvalidRow)
 	{
 		findFile(
@@ -253,10 +313,11 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 			const WantedEntry_D wanted { Reference.Id.SubId, !ownLabel.IsEmpty() ? ownLabel : Label };
 			// The files that are gone from there, whichever ids they had; with none, the path alone says what to look for.
 			std::vector<uint32> gone;
-			const auto [begin, end] = TombstonesByPath.equal_range(HashPortable(File));
+			const auto [begin, end] = Lists.TombstonesByPath.equal_range(HashPortable(File));
 			for (auto it = begin; it != end; ++it)
 			{
-				if (it->second != own && EqualPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[it->second]), File))
+				if (it->second != own && FindTombstoneRow(Tables, Tables.Tombstones.Guid[it->second]) == it->second
+					&& EqualPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[it->second]), File))
 				{
 					gone.push_back(it->second);
 				}
@@ -296,7 +357,8 @@ std::vector<ReferenceCandidate_D> FindReferenceCandidates (
 	const SArchiveRef& Reference,
 	reflect::TypeId Type)
 {
-	return ReferenceCandidateFinder_T(View).Find(Reference, Type);
+	ReferenceCandidateLists_T lists;
+	return ReferenceCandidateFinder_T(View, lists).Find(Reference, Type);
 }
 }
 #endif

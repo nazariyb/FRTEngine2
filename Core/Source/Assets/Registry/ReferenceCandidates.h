@@ -1,6 +1,7 @@
 #pragma once
 
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Core.h"
@@ -63,9 +64,47 @@ struct ReferenceCandidate_D
 
 
 /**
- * FindReferenceCandidates for many references over one view: the lists it searches are made at the first one that needs them. The
- * view stays as it is for the life of this object. One thread.
+ * What candidates are looked for by: the records by their files' names and by their files' bytes, and the tombstones by the paths
+ * that the files had. The first search makes them, over every record and tombstone; from then on whoever writes the tables notes
+ * what comes. What goes stays in them, for a search asks the tables about all that it finds here. One thread.
  */
+class ReferenceCandidateLists_T
+{
+public:
+	void Make (const SRegistryTables& Tables);
+	// How often Make walked the tables since the last call.
+	[[nodiscard]] uint32 TakeWalks () noexcept { return std::exchange(Walks, 0u); }
+
+	// A record that came, or another content of its file; a tombstone that came or names another path. Nothing while the lists are
+	// not made; a list grown to twice what it had when it was made, by things long gone, is made anew by the next search.
+	void NoteRecord (const SRegistryTables& Tables, uint32 Row);
+	void NoteTombstone (const SRegistryTables& Tables, uint32 Row);
+	// The TOMBSTONES rows are others now.
+	void Clear () noexcept;
+
+private:
+	friend class ReferenceCandidateFinder_T;
+	using List_T = std::unordered_multimap<uint64, uint32>;
+
+	void AddRecord (const SRegistryTables& Tables, uint32 Row);
+	void AddTombstone (const SRegistryTables& Tables, uint32 Row);
+	void Add (List_T& List, uint64 Key, uint32 Row);
+
+	[[nodiscard]] size_t GetSize () const noexcept
+	{
+		return ByFileName.size() + ByContent.size() + TombstonesByPath.size();
+	}
+
+	List_T ByFileName;         // HashPortable of a record's file name -> ASSETS row
+	List_T ByContent;          // the first 8 bytes of a record's file's hash -> ASSETS row
+	List_T TombstonesByPath;   // HashPortable of LastPath -> TOMBSTONES row
+	size_t MaxEntries = 0u;
+	uint32 Walks = 0u;
+	bool bMade = false;
+};
+
+
+// FindReferenceCandidates for many references over one view, which stays as it is for the life of this object, as do the lists.
 class ReferenceCandidateFinder_T
 {
 public:
@@ -77,7 +116,7 @@ public:
 	};
 
 
-	explicit ReferenceCandidateFinder_T (const CRegistryView& InView) noexcept;
+	ReferenceCandidateFinder_T (const CRegistryView& InView, ReferenceCandidateLists_T& InLists) noexcept;
 
 	// OutTraces, unless it is null, gets every file that was looked for: a candidate that comes later has the name or the bytes of
 	// one of them, or had its path.
@@ -87,14 +126,9 @@ public:
 		std::vector<Trace_D>* OutTraces = nullptr);
 
 private:
-	void MakeLists ();
-
 	const CRegistryView& View;
 	const SRegistryTables& Tables;
-	bool bListed = false;
-	std::unordered_multimap<uint64, uint32> ByFileName;         // HashPortable of a record's file name -> ASSETS row
-	std::unordered_multimap<uint64, uint32> ByContent;          // the first 8 bytes of a record's file's hash -> ASSETS row
-	std::unordered_multimap<uint64, uint32> TombstonesByPath;   // HashPortable of LastPath -> TOMBSTONES row
+	ReferenceCandidateLists_T& Lists;
 };
 }
 #endif
