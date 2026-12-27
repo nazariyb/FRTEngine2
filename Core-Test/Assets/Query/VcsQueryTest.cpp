@@ -198,6 +198,22 @@ TEST_F(VcsQueryTest_T, ANoteSaysWhereNothingIsKnown)
 		NotesOf(Compile("vcs:modified", std::make_shared<const VcsSnapshot_D>())),
 		"1: $Vcs matches nothing in /Engine, /Project: no status in version control is known there");
 	EXPECT_EQ(NotesOf(Compile("rock", nullptr)), "");
+	// Reached is what a term's own alternative and every group around it leave.
+	EXPECT_EQ(NotesOf(Compile("dir:/Project vcs:modified or dir:/Project vcs:added", snapshot)), "");
+	EXPECT_EQ(NotesOf(Compile("(dir:/Project or dir:/Project/Textures) (rock or vcs:added)", snapshot)), "");
+	EXPECT_EQ(NotesOf(Compile("dir:/Project vcs:modified or dir:/Engine", snapshot)), "")
+		<< "/Engine asks for no status";
+	EXPECT_EQ(
+		NotesOf(Compile("dir:/Project vcs:modified or dir:/Engine vcs:added", snapshot)),
+		"42: $Vcs matches nothing in /Engine: no status in version control is known there")
+		<< "at the term that finds nothing";
+	EXPECT_EQ(
+		NotesOf(Compile("(dir:/Project or dir:/Engine) vcs:added", snapshot)),
+		"31: $Vcs matches nothing in /Engine: no status in version control is known there");
+	EXPECT_EQ(NotesOf(Compile("(dir:/Project or dir:/Project/Textures) order:$Vcs", snapshot)), "");
+	EXPECT_EQ(
+		NotesOf(Compile("dir:/Project vcs:added or dir:/Engine order:$Vcs", snapshot)),
+		"39: order:$Vcs orders nothing in /Engine: no status in version control is known there");
 
 	// What is compiled again when the status changes.
 	EXPECT_TRUE(UsesVcsStatus(Compile("a or (b vcs:clean)", snapshot)));

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <utility>
 
@@ -68,7 +69,8 @@ struct SColumnTest : SCompiledTest
 struct SSystemTest : SCompiledTest
 {
 	ESystemColumn Column = ESystemColumn::Type;
-	bool bCheap = false;   // one value read straight from a column: tested in the scan loop (IsCheapColumn)
+	uint32 TextColumn = 0u;   // where its term stands in the text of the query
+	bool bCheap = false;      // one value read straight from a column: tested in the scan loop (IsCheapColumn)
 };
 
 
@@ -230,7 +232,7 @@ public:
 		{
 			return false;
 		}
-		NoteUnknownVcs();
+		NoteVcs();
 		Plan.Limit = Query.LimitCount;
 		Plan.Offset = Query.OffsetCount;
 		if (Plan.Limit != 0u || Plan.Offset != 0u)
@@ -259,8 +261,7 @@ private:
 	SQueryPlan& Plan;
 	std::vector<SDiagnostic>& Notes;
 	SQueryError Error;
-	std::optional<uint32> VcsTerm;    // the column of the first term that needs a status in version control
-	std::optional<uint32> VcsOrder;   // and of an order: by it
+	std::optional<uint32> VcsOrder;   // where an order: by the status in version control stands
 
 
 	// An id that leads to a record without being its own.
@@ -331,37 +332,120 @@ private:
 		Notes.push_back(std::move(note));
 	}
 
-	// A status that is asked for and not known matches nothing, and says so: there is no version control, or no answer yet.
-	void NoteUnknownVcs ()
+
+	// A term that needs a status in version control.
+	struct VcsTerm_D
 	{
-		if (!VcsTerm.has_value() && !VcsOrder.has_value())
+		uint32 TextColumn = 0u;
+		std::vector<bool> Reachable;   // by index in Tables.Mounts: where a record can come to it
+	};
+
+
+	// The mounts of Within in which a record can pass Node: those of its folders, and of one alternative of each group.
+	[[nodiscard]] std::vector<bool> FindReachable (const SQueryNode& Node, std::vector<bool> Within) const
+	{
+		for (size_t i = 0u; i < Within.size() && !Node.Folders.empty(); ++i)
 		{
-			return;
+			Within[i] = Within[i]
+				&& std::any_of(
+					Node.Folders.begin(), Node.Folders.end(),
+					[id = (*Tables.Mounts)[i].Id] (const SFolderRange& Folder) { return Folder.Mount == id; });
 		}
-		const uint32 column = VcsTerm.has_value() ? *VcsTerm : *VcsOrder;
-		const FStringView what =
-			VcsTerm.has_value() ? FStringView("$Vcs matches nothing") : FStringView("order:$Vcs orders nothing");
-		if (Plan.Vcs == nullptr)
+		for (const std::vector<SQueryNode>& group : Node.AnyOf)
 		{
-			Note(column, FString::Format("{}: only the editor asks for the status in version control", what));
-			return;
-		}
-		FString mounts;
-		for (const SMountRow& mount : *Tables.Mounts)
-		{
-			const std::vector<SFolderRange>& folders = Plan.Root.Folders;
-			const bool bInReach = folders.empty()
-				|| std::any_of(folders.begin(), folders.end(),
-					[&mount] (const SFolderRange& Folder) { return Folder.Mount == mount.Id; });
-			if (bInReach && !Plan.Vcs->IsKnown(mount.Id))
+			std::vector<bool> any(Within.size(), false);
+			for (const SQueryNode& alternative : group)
 			{
-				mounts += mounts.IsEmpty() ? "/" : ", /";
-				mounts += mount.Name;
+				const std::vector<bool> one = FindReachable(alternative, Within);
+				std::transform(any.begin(), any.end(), one.begin(), any.begin(), std::logical_or<bool>());
+			}
+			Within = std::move(any);
+		}
+		return Within;
+	}
+
+	void CollectVcsTerms (const SQueryNode& Node, const std::vector<bool>& Within, std::vector<VcsTerm_D>& Out) const
+	{
+		const std::vector<bool> reachable = FindReachable(Node, Within);
+		for (const SSystemTest& test : Node.SystemTests)
+		{
+			if (test.Column == ESystemColumn::Vcs && test.Op != EOp::Missing)
+			{
+				Out.push_back({ test.TextColumn, reachable });
 			}
 		}
+		for (const std::vector<SQueryNode>& group : Node.AnyOf)
+		{
+			for (const SQueryNode& alternative : group)
+			{
+				CollectVcsTerms(alternative, reachable, Out);
+			}
+		}
+	}
+
+	// ", /Engine, /Project": the ones of Mounts of which no status is known, behind Out.
+	void AppendUnknownMounts (const std::vector<bool>& Mounts, FString& Out) const
+	{
+		for (size_t i = 0u; i < Mounts.size(); ++i)
+		{
+			const SMountRow& mount = (*Tables.Mounts)[i];
+			if (Mounts[i] && !Plan.Vcs->IsKnown(mount.Id))
+			{
+				Out.AppendFormat("{}/{}", Out.IsEmpty() ? "" : ", ", mount.Name);
+			}
+		}
+	}
+
+	// A status that is asked for and not known matches nothing, and says so: there is no version control, or no answer yet.
+	void NoteVcs ()
+	{
+		if (!Plan.bUsesVcs)
+		{
+			return;
+		}
+		const std::vector<bool> all(Tables.Mounts->size(), true);
+		std::vector<VcsTerm_D> terms;
+		CollectVcsTerms(Plan.Root, all, terms);
+		std::sort(
+			terms.begin(), terms.end(),
+			[] (const VcsTerm_D& A, const VcsTerm_D& B) { return A.TextColumn < B.TextColumn; });
+		if (Plan.Vcs == nullptr)
+		{
+			if (!terms.empty() || VcsOrder.has_value())
+			{
+				Note(
+					terms.empty() ? *VcsOrder : terms.front().TextColumn,
+					FString::Format(
+						"{}: only the editor asks for the status in version control",
+						terms.empty() ? "order:$Vcs orders nothing" : "$Vcs matches nothing"));
+			}
+			return;
+		}
+
+		// One note, however many terms there are, at the first that it is about.
+		std::vector<bool> asked(all.size(), false);
+		std::optional<uint32> first;
+		for (const VcsTerm_D& term : terms)
+		{
+			FString mounts;
+			AppendUnknownMounts(term.Reachable, mounts);
+			if (!mounts.IsEmpty())
+			{
+				first = first.value_or(term.TextColumn);
+				std::transform(
+					asked.begin(), asked.end(), term.Reachable.begin(), asked.begin(), std::logical_or<bool>());
+			}
+		}
+		const bool bOrder = !first.has_value() && VcsOrder.has_value();
+		FString mounts;
+		AppendUnknownMounts(bOrder ? FindReachable(Plan.Root, all) : asked, mounts);
 		if (!mounts.IsEmpty())
 		{
-			Note(column, FString::Format("{} in {}: no status in version control is known there", what, mounts));
+			Note(
+				bOrder ? *VcsOrder : *first,
+				FString::Format(
+					"{} in {}: no status in version control is known there",
+					bOrder ? "order:$Vcs orders nothing" : "$Vcs matches nothing", mounts));
 		}
 	}
 
@@ -542,6 +626,7 @@ private:
 			}
 			SSystemTest test;
 			test.Column = *column;
+			test.TextColumn = Predicate.Column;
 			if (!CompileSystemValues(
 				Predicate, *column, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, test, Error))
 			{
@@ -551,14 +636,7 @@ private:
 			Describe.AppendFormat("where:{} {}", GetSystemColumnName(*column), GetOpName(test.Op));
 			AppendValues(Describe, test.Kind, test.Values);
 			test.bCheap = IsCheapColumn(*column);
-			if (*column == ESystemColumn::Vcs)
-			{
-				Plan.bUsesVcs = true;
-				if (test.Op != EOp::Missing)
-				{
-					VcsTerm = (std::min)(VcsTerm.value_or(Predicate.Column), Predicate.Column);
-				}
-			}
+			Plan.bUsesVcs = Plan.bUsesVcs || *column == ESystemColumn::Vcs;
 			Out.SystemTests.push_back(std::move(test));
 			return true;
 		}
