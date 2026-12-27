@@ -294,9 +294,14 @@ public:
 const CFlakyTestBuilder GFlakyTestBuilder;
 
 
+// Defined below, with the other holds.
+void HoldUntilReleased (const SBuildStepId& Step);
+
+
 // "Test.Report" (this suite's own) does what the lines of its source say: "<severity>[ <code> <field>]: <message>" reports a
-// diagnostic, "read <mount path>" reads a file (a recorded File input), "fail" makes the build fail. Header = "report:" + the
-// source + what it read.
+// diagnostic, "read <mount path>" reads a file (a recorded File input), "upstream <guid>" reads that asset's Header, "hold"
+// waits for GReleaseHeld, "fail" makes the build fail, and "# ..." is a comment. Header = "report:" + the source without its
+// comments + what it read, an upstream as its hash.
 class ReportTestBuilder_T final : public test::CTestBuilderBase
 {
 public:
@@ -312,15 +317,38 @@ public:
 		CountBuild();
 		const std::span<const uint8> source = Context.ReadSource();
 		FStringView rest(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
+		std::vector<uint8> kept;
 		std::vector<uint8> sides;
 		bool bFail = false;
 		while (!rest.IsEmpty())
 		{
 			FStringView line = rest.ConsumeToken('\n');
+			if (line.StartsWith('#'))
+			{
+				continue;
+			}
+			test::detail::AppendText(kept, line);
+			kept.push_back('\n');
 			std::vector<uint8> bytes;
 			if (line == "fail")
 			{
 				bFail = true;
+			}
+			else if (line == "hold")
+			{
+				HoldUntilReleased(SBuildStepId {});
+			}
+			else if (line.RemoveFromStart("upstream "))
+			{
+				SBlobView blob;
+				const SGuid guid = SGuid::Parse(line).value_or(SGuid {});
+				const EInputResult read = Context.GetUpstream(SAssetId { guid, 0u }, "Header", blob);
+				if (read == EInputResult::NotReady)
+				{
+					return EBuildResult::NeedInputs;
+				}
+				bFail = bFail || read != EInputResult::Ok;
+				sides.insert(sides.end(), std::begin(blob.Hash.Bytes), std::end(blob.Hash.Bytes));
 			}
 			else if (line.RemoveFromStart("read "))
 			{
@@ -332,7 +360,9 @@ public:
 				FStringView where = line.ConsumeToken(':');
 				const FStringView severity = where.ConsumeToken(' ');
 				SDiagnostic diagnostic;
-				diagnostic.Severity = severity == "warning" ? ESeverity::Warning : ESeverity::Error;
+				diagnostic.Severity = severity == "warning" ? ESeverity::Warning
+					: severity == "info" ? ESeverity::Info
+					: ESeverity::Error;
 				diagnostic.Code = EncodeDiagnosticCode(where.ConsumeToken(' ')).value_or(0u);
 				diagnostic.FieldPath = where;
 				diagnostic.Message = line.TrimStart();
@@ -341,7 +371,7 @@ public:
 		}
 		std::vector<uint8>& header = Out.Add("Header");
 		test::detail::AppendText(header, "report:");
-		test::detail::AppendBytes(header, source);
+		test::detail::AppendBytes(header, kept);
 		test::detail::AppendBytes(header, sides);
 		return bFail ? EBuildResult::Failed : EBuildResult::Ok;
 	}
@@ -587,6 +617,12 @@ protected:
 	}
 
 	void WriteContent (FStringView Relative, FStringView Text) const { WriteContent(Relative, ToBytes(Text)); }
+
+	void WriteMeta (FStringView Relative, FStringView Guid) const
+	{
+		WriteContent(
+			FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
+	}
 
 	CAssetRegistry& StartRegistry ()
 	{
@@ -2837,6 +2873,43 @@ TEST_F(BuildServiceTest, ABuildProblemEndsWithTheInputThatCausedIt)
 	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/X.upstream")), EEnsureResult::Ready);
 	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/R.report")), EEnsureResult::Failed) << "it fails whatever it reads";
 	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), read);
+}
+
+// Decision 27. A failure over what another asset gave stands while that output is the same, however often that asset is built,
+// and ends when a rebuild gives another one; the list says so without a registry commit or a build of the failed asset.
+// Fails when: only the failures' own changes make the list anew.
+TEST_F(BuildServiceTest, TheProblemOfAReaderFollowsTheOutputThatItRead)
+{
+	constexpr FStringView baseGuid = "11111111111111111111111111111111";
+	constexpr FStringView noiseGuid = "22222222222222222222222222222222";
+	WriteContent("Data/Base.report", "# one\ninfo: the output\n");
+	WriteMeta("Data/Base.report", baseGuid);
+	WriteContent("Data/Noise.nondet", "noise");
+	WriteMeta("Data/Noise.nondet", noiseGuid);
+	WriteContent("Data/A.report", FString::Format("upstream {}\nerror: the base is bad\nfail\n", baseGuid).View());
+	WriteContent("Data/B.report", FString::Format("upstream {}\nerror: the noise is bad\nfail\n", noiseGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 base = IdOf("/Project/Data/Base.report");
+	const SAssetId64 noise = IdOf("/Project/Data/Noise.nondet");
+	const SAssetId64 b = IdOf("/Project/Data/B.report");
+	EXPECT_EQ(service.EnsureNow(IdOf("/Project/Data/A.report")), EEnsureResult::Failed);
+	EXPECT_EQ(service.EnsureNow(b), EEnsureResult::Failed);
+	ASSERT_EQ(service.EnsureNow(noise), EEnsureResult::Ready) << Failure(service, noise).CStr();
+	const FString ofA = "error  /Project/Data/A.report []: the base is bad\n";
+	const FString ofB = "error  /Project/Data/B.report []: the noise is bad\n";
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA + ofB);
+
+	WriteContent("Data/Base.report", "# two\ninfo: the output\n");
+	Rescan("/Project/Data/Base.report");
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofB) << "the base may give another output now";
+	ASSERT_EQ(service.EnsureNow(base), EEnsureResult::Ready) << Failure(service, base).CStr();
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA + ofB) << "it gives the same";
+
+	EXPECT_FALSE(RebuildNow(service, noise).bIdentical);
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA);
+	EXPECT_EQ(service.EnsureNow(b), EEnsureResult::Failed) << "it fails whatever it reads";
+	EXPECT_EQ(DescribeProblems(service.GetBuildProblems()), ofA + ofB);
 }
 
 // Decision 27. An unsaved edit that does not build is a problem beside the good stored output, which goes on serving: its

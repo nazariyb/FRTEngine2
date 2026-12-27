@@ -4109,14 +4109,14 @@ void CBuildService::SImpl::AppendState (const SBuildStateEntry& Entry)
 	InvalidateJudgements();   // they may point at the entry this replaces
 	const FString stepText = Entry.Step.ToString();
 	Entries[stepText] = Entry;
+	++FailuresRevision;   // the failures of its readers are judged by it too
 	if (Entry.Status == EBuildStatus::Failed)
 	{
 		FailedSteps.insert(stepText);
-		++FailuresRevision;
 	}
-	else if (FailedSteps.erase(stepText) > 0u)
+	else
 	{
-		++FailuresRevision;
+		FailedSteps.erase(stepText);
 	}
 	if (bLogsOpen)   // also while Quiesce lets the running steps finish: it closes the logs after them
 	{
