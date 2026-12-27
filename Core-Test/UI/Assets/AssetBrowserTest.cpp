@@ -295,13 +295,15 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 		Run(3u);
 	}
 
-	// What the keyboard does to an entry of the menu that was opened last.
-	void Choose (const char* Label)
+	// What the keyboard does to an entry of the menu that was opened last. Under: what it is a part of (ImGui::PushID).
+	void Choose (const char* Label, const char* Under = nullptr)
 	{
 		const ImVector<ImGuiPopupData>& menus = ImGui::GetCurrentContext()->OpenPopupStack;
 		ASSERT_FALSE(menus.empty()) << Label;
 		ASSERT_NE(menus.back().Window, nullptr) << Label;
-		ImGui::ActivateItemByID(ImHashStr("", 0u, menus.back().Window->GetID(Label)));
+		ImGuiWindow& menu = *menus.back().Window;
+		const ImGuiID id = Under != nullptr ? ImHashStr(Label, 0u, menu.GetID(Under)) : menu.GetID(Label);
+		ImGui::ActivateItemByID(ImHashStr("", 0u, id));
 		Run(3u);
 	}
 
@@ -1418,5 +1420,51 @@ TEST(AssetBrowserTest, ASearchKeepsTheOrderThatItNames)
 	clickName();
 	EXPECT_EQ(world.Listed().front(), "Цегла");
 	EXPECT_TRUE(world.State.bSortDescending);
+}
+
+TEST(AssetBrowserTest, ASavedSearchBringsItsOrderAndLeavesTheOneOfTheUser)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.State.TileSize = 3.0f;
+	world.State.SortColumn = "$Type";
+	SDataViewSettings saved;
+	saved.Name = "Rocks";
+	saved.Query = "rock dir:/Project/Images";
+	saved.Filters.push_back({ "$Type", "Texture" });
+	saved.SortColumn = "$Name";
+	saved.bDescending = true;
+	SDataViewSettings other;
+	other.Name = "Weapons";
+	other.Query = "dir:/Project/Images";
+	other.SortColumn = "Width";   // a column of the Data Browser
+	SDataViewSettings strange;
+	strange.Name = "Strange";
+	strange.Query = "rock order:$Path desc";
+	strange.SortColumn = "NoSuchColumn";
+	world.Saved = { saved, other, strange };
+	const auto choose = [&] (const char* Name)
+	{
+		world.PressButton("Saved");
+		world.Choose(Name, Name);
+	};
+	choose("Rocks");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
+	EXPECT_EQ(world.Listed(), (Names_T { "Rock10", "Rock2" })) << "with its filter and its order";
+	EXPECT_EQ(world.State.SortColumn, "$Type");
+	EXPECT_FALSE(world.State.bSortDescending);
+	choose("Weapons");
+	EXPECT_EQ(world.Listed().size(), 4u);
+	EXPECT_EQ(world.State.SortColumn, "$Type");
+	// What it is called by is the query with its order, whoever reads it.
+	choose("Rocks");
+	EXPECT_TRUE(world.Browser.GetQuery().View().Contains("order:$Name desc")) << world.Browser.GetQuery().CStr();
+	EXPECT_FALSE(world.Browser.GetQuery().View().Contains("order:$Type"));
+	choose("Strange");
+	EXPECT_EQ(world.Listed(), (Names_T { "Rock2", "Rock10" })) << "its own order is all that is left";
+	world.GoTo("/Project/Data");
+	EXPECT_EQ(world.Listed().size(), 4u);
+	EXPECT_EQ(world.Browser.GetQuery(), "dir=/Project/Data");
+	EXPECT_EQ(world.State.SortColumn, "$Type");
 }
 #endif

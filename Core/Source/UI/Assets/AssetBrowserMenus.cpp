@@ -11,6 +11,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Browsing/EditorAssetState.h"
 #include "Assets/Registry/DataView.h"
+#include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
@@ -333,8 +334,21 @@ void AssetBrowser_T::ApplySaved (const assets::SDataViewSettings& Saved, const A
 			text = AddQueryTerm(text, *term);
 		}
 	}
-	Host.State.SortColumn = Saved.SortColumn;
-	Host.State.bSortDescending = Saved.bDescending;
+	// Its order is a part of the search and not of the list, whose own comes back with the next one. A folder alone is listed
+	// as every other folder, and an order that nothing here has would leave nothing to see.
+	if (!Saved.SortColumn.IsEmpty() && !assets::MakeBrowserSearch(*Host.View, {}, text).IsPlain())
+	{
+		const FString ordered = AddQueryTerm(
+			RemoveOrder(text),
+			FString::Format(
+				"order:{}{}", assets::CDataView::QuoteQueryValue(Saved.SortColumn), Saved.bDescending ? " desc" : ""));
+		const std::optional<assets::SAssetQuery> query = assets::SAssetQuery::Parse(ordered);
+		assets::SCompiledQuery compiled;
+		if (query && Host.View->Compile(*query, compiled))
+		{
+			text = ordered;
+		}
+	}
 	GoTo({}, text, Host);
 }
 
@@ -391,8 +405,11 @@ void AssetBrowser_T::DrawSavedMenu (const AssetBrowserHost_H& Host)
 		assets::SDataViewSettings search;
 		search.Name = name;
 		search.Query = query;
-		search.SortColumn = Host.State.SortColumn;
-		search.bDescending = Host.State.bSortDescending;
+		if (GetOwnOrder() == nullptr)
+		{
+			search.SortColumn = Host.State.SortColumn;
+			search.bDescending = Host.State.bSortDescending;
+		}
 		SaveRefusal = Host.Save(search);
 		if (SaveRefusal.IsEmpty())
 		{
