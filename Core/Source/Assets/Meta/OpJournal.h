@@ -15,7 +15,7 @@
 
 /**
  * A multi-file command as data (design §4.6, §4.8): planned before any byte moves, so a crash halfway leaves a log that
- * start-up can finish. Paths are mount paths, so a moved checkout still replays. Meta bytes travel inline, since the
+ * start-up can finish. Paths are mount paths, and a file kept for an undo is named from the owner root, so a moved checkout still replays. Meta bytes travel inline, since the
  * journal must be able to write them again; a source's content never does (a copy names its source and is redone).
  *
  * Replay is idempotent, step by step: a WriteFile or CopyFile whose target already has Hash is skipped, a Move whose From is
@@ -38,7 +38,8 @@
  *                       Prior: what it must hold right before (Absent: no file in any spelling, a create; Holds:
  *                       hash::HashContent of the bytes the planner read, PriorHash, a rewrite; where a Move of the same op
  *                       carries the file there, the bytes it held before that Move)
- *   CopyFile            Path: the source, a mount path or, outside every mount, its absolute path; ToPath: the file it makes
+ *   CopyFile            Path: the source, a mount path, a file kept for an undo as OpUndo.h's GetKeptFilePath reads it, or
+ *                       else, outside every mount, its absolute path; ToPath: the file it makes
  *                       or replaces; Hash: the source's content when the op was planned; Prior: as a WriteFile's, of ToPath
  *   Move                Path: the file as spelled on disk; ToPath: its new path (a case-only rename included); Hash: the
  *                       file's content when the op was planned (not valid: the step does not say, and nothing is compared)

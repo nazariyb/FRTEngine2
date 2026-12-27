@@ -645,3 +645,33 @@ TEST(OpUndoTest, OnlyWhatAnUnfinishedOperationNeedsOutlivesAStart)
 	EXPECT_FALSE(isKept(ran.Op));
 	EXPECT_FALSE(isKept(undone.Op));
 }
+
+// What an undo copies from is named by its place in the owner root, not in the file system: a project folder that was moved
+// or renamed before the next start finishes the undo where it is now.
+TEST(OpUndoTest, AnUndoLeftUnfinishedIsFinishedWhereTheProjectWasMovedTo)
+{
+	CWriterTree tree("Переїзд");
+	tree.Write("/Project/a.txt", "old");
+	const Ran_D ran = RunKept(tree, MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }));
+	ASSERT_TRUE(ran.Inverse.has_value()) << ran.Why.CStr();
+	tree.Writer->SetStopAfterStepForTest(0u);
+	ASSERT_TRUE(RunKept(tree, *ran.Inverse).Report.bLeftUnfinished);
+	tree.Writer.reset();   // the process ends, and lets go of the journal
+
+	const std::filesystem::path project = tree.Tree / "Проєкт, нове місце";
+	FString error;
+	ASSERT_TRUE(platform::MoveFolderNoReplace(tree.Tree.ProjectDir(), project, &error)) << error.CStr();
+	const CMountTable mounts =
+		test::meta::ResolveMounts(tree.Tree.EngineDir(), tree.Tree.EngineContent(), tree.Tree.EngineConfig(), project);
+	SAssetWriterDesc desc;
+	desc.Mounts = &mounts;
+	desc.OwnerRoot = project;
+	desc.bHoldsLock = true;
+	CAssetWriter writer(std::move(desc));
+	EmptyUndoFolders(project, writer.GetUnfinished());
+	EXPECT_TRUE(platform::Stat(GetUndoFolder(project, ran.Op.Id)).has_value()) << "the undo copies from it";
+	SAssetWriteReport report;
+	ASSERT_TRUE(writer.RollForward(report, &error)) << error.CStr();
+	EXPECT_FALSE(report.bStale);
+	EXPECT_EQ(ReadText(project / "Content" / "a.txt"), "old");
+}

@@ -22,7 +22,10 @@
  * named by the step's number. A kept file is a second name of the old one where the file system has that
  * (platform::LinkOrCopyFile): it costs no space, and the engine never writes into a file but puts another in its place, so
  * the old bytes stay under the second name. A program that does write in place changes them, which the hash in the undo's
- * step finds out. The folder of an op that the journal holds unfinished stays; all others go when the owner of the root
+ * step finds out. A step that copies from a kept file names it by its place in the owner root (GetKeptFilePath), so an undo
+ * that was left unfinished is finished also where the project folder has been moved to since.
+ *
+ * The folder of an op that the journal holds unfinished stays; all others go when the owner of the root
  * starts or ends (CAssetRepairs), since the history of commands ends with the process.
  */
 namespace frt::assets
@@ -35,6 +38,15 @@ struct SAssetWriteReport;
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetUndoFolder (
 	const std::filesystem::path& OwnerRoot,
 	const SGuid& Id);
+
+// The kept file that the CopyFile Copy reads, which it names "Local/Assets/Undo/<op id>/<step>": in the owner root of the
+// mount that it copies to. nullopt for a copy of any other file, and where ToPath is in no mount.
+[[nodiscard]] FRT_CORE_API std::optional<std::filesystem::path> GetKeptFilePath (
+	const SAssetOpStep& Copy,
+	const CMountTable& Mounts);
+
+// Whether Path, a CopyFile's, names a kept file so.
+[[nodiscard]] FRT_CORE_API bool IsKeptFile (FStringView Path);
 
 // Fills UndoFolder, before Op starts, with the files as they are that Op replaces or trashes. An op without one makes no
 // folder. False with the reason when one cannot be kept (a copy does not fit on the volume): Op is not to run then, and the

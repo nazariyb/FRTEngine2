@@ -226,8 +226,12 @@ private:
 		FStringView MountPath,
 		std::filesystem::path& OutAbsolute,
 		IVcsProvider*& OutProvider) const;
-	// The file a copy reads: in any mount, or anywhere else by its absolute path. OutKey is its name for the one-role rule.
-	[[nodiscard]] bool ResolveCopySource (FStringView Path, std::filesystem::path& OutAbsolute, FString& OutKey) const;
+	// The file a copy reads: in any mount, one that is kept for an undo (OpUndo.h), or any other by its absolute path. OutKey
+	// is its name for the one-role rule.
+	[[nodiscard]] bool ResolveCopySource (
+		const SAssetOpStep& Copy,
+		std::filesystem::path& OutAbsolute,
+		FString& OutKey) const;
 	[[nodiscard]] SVcsResult Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, SAssetWriteReport& Report) const;
 	[[nodiscard]] SVcsResult CheckNothingStops (const SPlan& Plan, FStringView Verb) const;
 	[[nodiscard]] SVcsResult CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& Report);
@@ -254,8 +258,8 @@ private:
 
 
 // The files of Op whose new content is known beforehand, to register with CFileWatcherService::ExpectWrite: what is written,
-// and what is copied where the source's size can be told (Mounts finds a source inside a mount; without them only an absolute
-// one is looked at). A Move has none: whoever watches its target sees a new file.
+// and what is copied where the source's size can be told (Mounts finds a source inside a mount and one kept for an undo;
+// without them only an absolute one is looked at). A Move has none: whoever watches its target sees a new file.
 FRT_CORE_API void ForEachExpectedWrite (
 	const SAssetOp& Op,
 	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit,

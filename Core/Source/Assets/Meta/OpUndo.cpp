@@ -23,6 +23,7 @@ namespace frt::assets
 namespace
 {
 constexpr FStringLiteral kUndoVerb = "undo ";
+constexpr FStringLiteral kKeptPrefix = "Local/Assets/Undo/";   // GetUndoDir, from the owner root
 
 [[nodiscard]] std::filesystem::path GetUndoDir (const std::filesystem::path& OwnerRoot)
 {
@@ -32,6 +33,13 @@ constexpr FStringLiteral kUndoVerb = "undo ";
 [[nodiscard]] std::filesystem::path GetKeptFile (const std::filesystem::path& UndoFolder, size_t Step)
 {
 	return UndoFolder / FString::Format("{}", Step).ToPath();
+}
+
+// The operation whose folder holds what Path, a copy's source, names, if it is in one: also by an absolute path, as an
+// earlier engine named it.
+[[nodiscard]] std::optional<SGuid> GetKeeper (FStringView Path)
+{
+	return SGuid::Parse(FString::FromPath(Path.ToPath().parent_path().filename()));
 }
 
 [[nodiscard]] bool IsWrite (const SAssetOpStep& Step) noexcept
@@ -67,6 +75,31 @@ constexpr FStringLiteral kUndoVerb = "undo ";
 std::filesystem::path GetUndoFolder (const std::filesystem::path& OwnerRoot, const SGuid& Id)
 {
 	return GetUndoDir(OwnerRoot) / Id.ToString().ToPath();
+}
+
+bool IsKeptFile (FStringView Path)
+{
+	if (!Path.StartsWith(kKeptPrefix))
+	{
+		return false;
+	}
+	// Exactly an op's id and a step's number: the journal is a file like any other, and leads nowhere else.
+	const FStringView place = Path.RightChop(FStringView(kKeptPrefix).Len());
+	const uint32 slash = place.Find('/');
+	const std::span<const uint8> step =
+		slash != FStringView::NotFound ? place.RightChop(slash + 1u).AsBytes() : std::span<const uint8>();
+	return !step.empty() && SGuid::Parse(place.Left(slash)).has_value()
+		&& std::all_of(step.begin(), step.end(), [] (uint8 Digit) { return Digit >= '0' && Digit <= '9'; });
+}
+
+std::optional<std::filesystem::path> GetKeptFilePath (const SAssetOpStep& Copy, const CMountTable& Mounts)
+{
+	FStringView mountName;
+	FStringView relative;
+	const SMount* mount = SplitMountPath(Copy.ToPath, mountName, relative) ? Mounts.Find(mountName) : nullptr;
+	return mount != nullptr && IsKeptFile(Copy.Path)
+		? std::optional<std::filesystem::path>(mount->OwnerRoot / Copy.Path.ToPath())
+		: std::nullopt;
 }
 
 bool KeepForUndo (
@@ -196,7 +229,7 @@ std::optional<SAssetOp> MakeInverseOp (
 		{
 			const std::filesystem::path kept = GetKeptFile(UndoFolder, index);
 			back.Kind = EAssetOpStep::CopyFile;
-			back.Path = FString::FromPath(kept);
+			back.Path = FString::Format("{}{}/{}", FStringView(kKeptPrefix), Finished.Id.ToString(), index);
 			back.Hash = step.Kind == EAssetOpStep::Trash ? step.Hash : step.PriorHash;
 			if (!back.Hash.IsValid())
 			{
@@ -314,7 +347,9 @@ FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const 
 		}
 		else
 		{
-			const std::filesystem::path path = Mounts.FromMountPath(step.Path).value_or(step.Path.ToPath());
+			const std::optional<std::filesystem::path> kept = GetKeptFilePath(step, Mounts);
+			const std::filesystem::path path =
+				kept.has_value() ? *kept : Mounts.FromMountPath(step.Path).value_or(step.Path.ToPath());
 			const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(path);
 			if (!bytes.has_value())
 			{
@@ -347,26 +382,27 @@ FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const 
 void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::optional<SOpJournalEntry>& Unfinished)
 {
 	const std::filesystem::path dir = GetUndoDir(OwnerRoot);
-	std::vector<std::filesystem::path> kept;
+	std::vector<SGuid> needed;
 	if (Unfinished.has_value())
 	{
-		kept.push_back(platform::NormalizePath(GetUndoFolder(OwnerRoot, Unfinished->Op.Id)));
+		needed.push_back(Unfinished->Op.Id);
 		for (const SAssetOpStep& step : Unfinished->Op.Steps)
 		{
-			const std::filesystem::path source = step.Path.ToPath();
-			if (step.Kind == EAssetOpStep::CopyFile && source.is_absolute())
+			if (const std::optional<SGuid> keeper =
+				step.Kind == EAssetOpStep::CopyFile ? GetKeeper(step.Path) : std::nullopt;
+				keeper.has_value())
 			{
-				kept.push_back(platform::NormalizePath(source.parent_path()));
+				needed.push_back(*keeper);
 			}
 		}
 	}
 	std::vector<std::filesystem::path> gone;
 	platform::EnumerateDirectory(dir, [&] (const platform::SDirectoryEntry& Entry)
 	{
-		std::filesystem::path folder = dir / Entry.Name.ToPath();
-		if (std::find(kept.begin(), kept.end(), platform::NormalizePath(folder)) == kept.end())
+		const std::optional<SGuid> id = SGuid::Parse(Entry.Name);
+		if (!id.has_value() || std::find(needed.begin(), needed.end(), *id) == needed.end())
 		{
-			gone.push_back(std::move(folder));
+			gone.push_back(dir / Entry.Name.ToPath());
 		}
 		return true;
 	});

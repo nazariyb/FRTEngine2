@@ -659,7 +659,8 @@ private:
 				const std::filesystem::path kept = folder / Entry.Name.ToPath();
 				if (identity.has_value() && platform::GetFileIdentity(kept) == identity)
 				{
-					Spoiled.insert(FString::FromPath(kept));
+					// As a step names it.
+					Spoiled.insert(FString::Format("Local/Assets/Undo/{}/{}", Folder.Name, Entry.Name));
 				}
 				return true;
 			});

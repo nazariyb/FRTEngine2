@@ -1768,7 +1768,11 @@ struct QueuedRun_D
 		case EAssetOpStep::WriteFile: message = FString::Format("'{}' was not written", path); break;
 		case EAssetOpStep::Move: message = FString::Format("'{}' was not moved to '{}'", path, to); break;
 		case EAssetOpStep::Trash: message = FString::Format("'{}' was not deleted", path); break;
-		case EAssetOpStep::CopyFile: message = FString::Format("'{}' was not copied to '{}'", path, to); break;
+		case EAssetOpStep::CopyFile:
+			message = IsKeptFile(Step.Path)
+				? FString::Format("'{}' did not get its earlier contents back", to)
+				: FString::Format("'{}' was not copied to '{}'", path, to);
+			break;
 		case EAssetOpStep::MakeFolder: message = FString::Format("the folder '{}' was not made", path); break;
 		case EAssetOpStep::RemoveEmptyFolder: message = FString::Format("the folder '{}' was not removed", path); break;
 	}

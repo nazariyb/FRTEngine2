@@ -12,6 +12,7 @@
 #include "Assets/FileHash.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Assets/Vcs/VcsFileOps.h"
@@ -371,6 +372,14 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 {
 	return FString::Format("'{}' was left as it is: {}", ToDisplayText(Path), Reason);
 }
+
+// A copy's source as a person knows it: a file kept for an undo by the one that it is of.
+[[nodiscard]] FString DescribeSource (const SAssetOpStep& Copy)
+{
+	return IsKeptFile(Copy.Path)
+		? FString::Format("what was kept of '{}'", ToDisplayText(Copy.ToPath))
+		: FString::Format("'{}'", ToDisplayText(Copy.Path));
+}
 }
 
 
@@ -458,24 +467,36 @@ IVcsProvider* CAssetWriter::FindProvider (FStringView MountPath) const
 	return Resolve(MountPath, absolute, provider) ? provider : nullptr;
 }
 
-bool CAssetWriter::ResolveCopySource (FStringView Path, std::filesystem::path& OutAbsolute, FString& OutKey) const
+bool CAssetWriter::ResolveCopySource (
+	const SAssetOpStep& Copy,
+	std::filesystem::path& OutAbsolute,
+	FString& OutKey) const
 {
+	const FString& path = Copy.Path;
+	if (std::optional<std::filesystem::path> kept =
+		Desc.Mounts != nullptr ? GetKeptFilePath(Copy, *Desc.Mounts) : std::nullopt;
+		kept.has_value())
+	{
+		OutAbsolute = std::move(*kept);
+		OutKey = path;
+		return true;
+	}
 	FStringView mountName;
 	FStringView relative;
 	const bool bMountPath =
-		Desc.Mounts != nullptr && SplitMountPath(Path, mountName, relative) && Desc.Mounts->Find(mountName) != nullptr;
+		Desc.Mounts != nullptr && SplitMountPath(path, mountName, relative) && Desc.Mounts->Find(mountName) != nullptr;
 	if (bMountPath)
 	{
-		const std::optional<std::filesystem::path> absolute = Desc.Mounts->FromMountPath(Path);
+		const std::optional<std::filesystem::path> absolute = Desc.Mounts->FromMountPath(path);
 		if (!absolute.has_value() || relative.IsEmpty())
 		{
 			return false;
 		}
 		OutAbsolute = *absolute;
-		OutKey = FString(Path);
+		OutKey = path;
 		return true;
 	}
-	OutAbsolute = Path.ToPath();
+	OutAbsolute = path.ToPath();
 	if (!OutAbsolute.is_absolute())
 	{
 		return false;
@@ -621,7 +642,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		FString source;
 		if (step.Kind == EAssetOpStep::CopyFile)
 		{
-			if (!ResolveCopySource(step.Path, planned.From, source))
+			if (!ResolveCopySource(step, planned.From, source))
 			{
 				return Failure(FString::Format("'{}' names no file to copy", ToDisplayText(step.Path)));
 			}
@@ -717,12 +738,18 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 				if (held == FileContent_E::Unreadable)
 				{
 					return Failure(FString::Format(
-						"cannot copy '{}': it cannot be read, or another program is writing it",
-						ToDisplayText(step.Path)));
+						"cannot copy {}: it cannot be read, or another program is writing it", DescribeSource(step)));
 				}
 				if (held != FileContent_E::Same)
 				{
-					addStale(step.Path, "it was to be copied, and is gone or was saved since");
+					if (IsKeptFile(step.Path))
+					{
+						addStale(targetPath, "what was kept of it is gone, or another program has written into it");
+					}
+					else
+					{
+						addStale(step.Path, "it was to be copied, and is gone or was saved since");
+					}
 					continue;
 				}
 				if (step.Prior == EAssetOpPrior::Absent)
@@ -1411,15 +1438,15 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 				++Report.StepsRun;
 				return {};
 			case platform::CopyFileResult_E::SourceChanged:
-				reason = FString::Format(
-					"'{}', which was to be copied, is gone or was saved since", ToDisplayText(step.Path));
+				reason =
+					FString::Format("{}, which was to be copied, is gone or was saved since", DescribeSource(step));
 				break;
 			case platform::CopyFileResult_E::TargetChanged:
 				reason = "another file arrived there while it was copied";
 				break;
 			case platform::CopyFileResult_E::Failed:
 				return Failure(FString::Format(
-					"cannot copy '{}' to '{}': {}", ToDisplayText(step.Path), ToDisplayText(step.ToPath),
+					"cannot copy {} to '{}': {}", DescribeSource(step), ToDisplayText(step.ToPath),
 					ToDisplayText(error)));
 		}
 	}
@@ -1838,7 +1865,8 @@ void ForEachExpectedWrite (
 			std::optional<std::filesystem::path> source;
 			if (Mounts != nullptr)
 			{
-				source = Mounts->FromMountPath(step.Path);
+				source = GetKeptFilePath(step, *Mounts);
+				source = source.has_value() ? std::move(source) : Mounts->FromMountPath(step.Path);
 			}
 			if (!source.has_value() && step.Path.ToPath().is_absolute())
 			{
