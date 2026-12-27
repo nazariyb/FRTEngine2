@@ -66,6 +66,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 			(void)ui::DrawAssetTile(Tiles[i], look);
 			Note(Tiles[i].Name);
 			ui::AssetDrag_D drag;
+			drag.Tile = &Tiles[i];
 			if (bHidesRock10)
 			{
 				drag.KeepShown = [this] (std::vector<SelectionEntry_D>& Entries)
@@ -201,6 +202,14 @@ TEST(AssetTileWidgetTest, ADragTakesWhatIsSelectedOrTheOneAssetUnderIt)
 	world.Drag("Цегла", "target");
 	ASSERT_NE(ui::GetDraggedAssets(), nullptr);
 	EXPECT_EQ(*ui::GetDraggedAssets(), (std::vector<SelectionEntry_D> { world.Tiles[3].Entry }));
+	const ImGuiWindow* tip = nullptr;
+	for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows)
+	{
+		tip = window->WasActive && (window->Flags & ImGuiWindowFlags_Tooltip) != 0 ? window : tip;
+	}
+	ASSERT_NE(tip, nullptr);
+	EXPECT_GT(tip->ContentSize.x, ImGui::CalcTextSize("Take them").x + 2.0f * ImGui::GetTextLineHeight())
+		<< "beside the two lines there is a picture";
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
 	world.Hold(false);
 	world.Run(2u);

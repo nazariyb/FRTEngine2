@@ -146,6 +146,8 @@ inline constexpr const char* kAssetPayload = "FRT_ASSETS";
 // What a drag has beside its asset; nothing of it is needed.
 struct AssetDrag_D
 {
+	const assets::AssetTile_D* Tile = nullptr;   // whose picture, or the icon of its type, stands beside the name
+	ImTextureID Picture = ImTextureID_Invalid;   // ThumbnailCache_T::Find, in this frame
 	// Takes out of the selected entries those that the pane does not show now, behind a search (CDataView::FindShown), once at
 	// the start of a drag: no command touches what the user does not see. Null: the pane shows them all.
 	std::function<void(std::vector<assets::SelectionEntry_D>& Entries)> KeepShown;

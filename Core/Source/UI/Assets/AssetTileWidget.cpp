@@ -240,6 +240,10 @@ void ShowTooltip (FStringView Text)
 // ---- dragging: one drag at a time, main thread ----
 std::vector<assets::SelectionEntry_D> gDragged;
 FString gDraggedName;
+assets::AssetTile_D gDraggedTile;                    // what its icon goes by
+bool gbDraggedTile = false;                          // it has one
+ImTextureID gDraggedPicture = ImTextureID_Invalid;   // of the frame gDraggedPictureFrame, and dead after it
+int gDraggedPictureFrame = -1;
 AssetDropOffer_D gOffer;   // of the place under the mouse
 int gOfferFrame = -1;      // in which frame it was made
 int gTooltipFrame = -1;    // in which frame the drag was last shown
@@ -273,6 +277,13 @@ void DrawDrag ()
 	{
 		return;
 	}
+	if (gbDraggedTile)
+	{
+		const ImTextureID picture = gDraggedPictureFrame == frame ? gDraggedPicture : ImTextureID_Invalid;
+		DrawAssetPicture(gDraggedTile, picture, 2.0f * ImGui::GetTextLineHeightWithSpacing());
+		ImGui::SameLine();
+	}
+	ImGui::BeginGroup();
 	TextUnformatted(
 		gDragged.size() > 1u ? FString::Format("{} and {} more", gDraggedName, gDragged.size() - 1u) : gDraggedName);
 	if (bOffered && !gOffer.Refusal.IsEmpty())
@@ -286,6 +297,7 @@ void DrawDrag ()
 	{
 		TextUnformatted(gOffer.Text);
 	}
+	ImGui::EndGroup();
 	ImGui::EndTooltip();
 }
 }
@@ -742,8 +754,12 @@ void DragAsset (
 			}
 		}
 		gDraggedName = FString(Name);
+		gbDraggedTile = Drag.Tile != nullptr;
+		gDraggedTile = gbDraggedTile ? *Drag.Tile : assets::AssetTile_D {};
 		gOfferFrame = -1;
 	}
+	gDraggedPicture = Drag.Picture;
+	gDraggedPictureFrame = ImGui::GetFrameCount();
 	ImGui::SetDragDropPayload(kAssetPayload, nullptr, 0u);
 	ImGui::EndDragDropSource();
 	DrawDrag();
