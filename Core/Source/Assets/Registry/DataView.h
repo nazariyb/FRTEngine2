@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -62,6 +63,16 @@ class CWorkerPool;
  * When the worker pool's epoch moved - a module barrier ran, so types may have been rebound or released - it also drops
  * every column layout, default tree, slow cell and read still in flight, and resolves them again from the registry.
  *
+ * The Content Browser and the pickers show their results with this too: with fixed columns (SetFixedColumns), all of them
+ * system columns, of no type. A list that is sorted by name is then in the order that a person expects
+ * (Browsing/NameOrder.h), as long as the whole result has at most kMaxPeopleSorted rows; one that has more is in the query
+ * engine's order from its first row to its last, since a page could not be put in order alone.
+ *
+ * Commits: an editor gives Update the time, and a run that only a commit asks for then waits until a quarter of a second has
+ * passed since the last one, since a scan commits many times a second. The old rows stay until then, with the view that they
+ * are of (GetView). A text, a column's filter or an order that does not parse or compile changes no row either: the last one
+ * that was right stands in for it, within the scope and beside the others as they are now, and GetError says what is wrong.
+ *
  * Threads: the owner thread (the main thread) calls everything; the view passed to Update must be the one the rows
  * are read from afterwards (CAssetRegistry::Live, valid until the next commit). File reads for slow columns run on the
  * pool's workers and touch only their own shared state (the LRU, the tree cache, the counters); without a pool they
@@ -72,6 +83,10 @@ namespace frt::assets
 class CDerivedDataCache;
 class CMountTable;
 class CRegistryView;
+
+// How many rows of a result are put in the order of the names as people read them (CDataView, SetFixedColumns).
+inline constexpr uint32 kMaxPeopleSorted = 4096u;
+
 
 enum class EDataColumnKind : uint8
 {
@@ -129,9 +144,18 @@ struct SDataViewStats
 };
 
 
+/**
+ * Makes Query match what both match. Scope says which records are looked at (SAssetQuery::Records) unless Query names others,
+ * and Query has the order and the limit.
+ */
+FRT_CORE_API void RestrictQuery (SAssetQuery& Query, const SAssetQuery& Scope);
+
+
 class FRT_CORE_API CDataView
 {
 public:
+	using RowFilter_T = std::function<bool(const CRegistryView& View, SRecordId Record)>;
+
 	// The rows a run fetches at least, and the step the window grows by.
 	static constexpr uint32 PageRows = 1024u;
 	// The system columns every view starts with.
@@ -179,6 +203,18 @@ public:
 	void ShowColumn (FStringView Key, bool bShow);
 	[[nodiscard]] bool IsColumnShown (FStringView Key) const noexcept;
 
+	// These system columns ("$Name", "$Folder", "$Size") and no others, whatever the rows are. Empty: the columns of the class
+	// comment.
+	void SetFixedColumns (std::vector<FString> Keys);
+	/**
+	 * What every row has to match beside the query and the filters, such as the type that a picker is for: no text of a user's
+	 * takes it away (RestrictQuery). A query without a term gives them all. The one that is set already changes nothing.
+	 */
+	void SetScope (SAssetQuery NewScope);
+	// The last word on each row that was found; null: none. It is for the few rows that a query cannot tell apart: the count of
+	// a long result is right only when all of it was fetched. A limit counts what the filter leaves.
+	void SetFilter (RowFilter_T NewFilter);
+
 	[[nodiscard]] SDataViewSettings GetSettings () const;
 	void ApplySettings (const SDataViewSettings& Settings);
 
@@ -208,18 +244,31 @@ public:
 	 * document's mount path into its file for slow reads (null: slow cells read only binary trees from the DDC).
 	 */
 	bool Update (const CRegistryView& View, const CMountTable* Mounts = nullptr);
+	// The same, at the time Seconds (since anything, such as ImGui::GetTime()): a run that only a commit asks for waits until
+	// kSecondsBetweenRuns have passed since the last one.
+	bool Update (const CRegistryView& View, const CMountTable* Mounts, double Seconds);
+	static constexpr double kSecondsBetweenRuns = 0.25;
 	/**
 	 * The rows up to End are shown (the panel's visible end, every frame it draws): the next Update fetches a larger window
 	 * if it has fewer, and sizes a run the revision forces by it. Update consumes it, so a frame that asks for nothing is
 	 * sized as the first page.
 	 */
 	void RequireRows (uint32 End) noexcept;
+	// Every row of the result at once, as Ctrl+A and a range to a far row need them, in GetView(). It keeps the rows that are there in their places.
+	void FetchAll ();
+
+	// Lets go of the rows and of the view that they are of, until the next Update: for a list that nobody sees any more.
+	void DropRows ();
 
 	// ---- Results (of the last run, against the view it ran on) ----
 	[[nodiscard]] uint64 GetShownRevision () const noexcept { return RanAt; }
+	// The view that the rows are of: an older one than Update was given while a run waits. An empty one before the first run.
+	[[nodiscard]] const CRegistryView& GetView () const noexcept;
 	static constexpr uint64 NeverRan = ~0ull;
 	[[nodiscard]] const FString& GetError () const noexcept { return Error; }   // "" when the query ran
 	[[nodiscard]] uint32 GetErrorColumn () const noexcept { return ErrorColumn; }
+	// The text that the rows are of: GetQuery, or the last one that was right.
+	[[nodiscard]] const FString& GetShownQuery () const noexcept { return LastGood ? LastGood->Query : Query; }
 	[[nodiscard]] const std::vector<FString>& GetNotes () const noexcept { return Notes; }
 	// How many records matched (before the window and any limit:N), and how many rows the panel may show.
 	[[nodiscard]] uint32 GetMatched () const noexcept { return Matched; }
@@ -227,6 +276,9 @@ public:
 	// The rows fetched so far (a prefix of GetRowCount, in result order).
 	[[nodiscard]] uint32 GetFetchedCount () const noexcept { return static_cast<uint32>(Records.size()); }
 	[[nodiscard]] SRecordId GetRecord (uint32 Row) const noexcept;
+	// Those of Assets that are among the rows, fetched or not, in no order: which of the selected ones a list shows. Of a result
+	// that a limit cuts it fetches every row, since only their order tells which ones are left.
+	[[nodiscard]] std::vector<SAssetId> FindShown (std::span<const SAssetId> Assets);
 	[[nodiscard]] const std::vector<SDataColumn>& GetColumns () const noexcept { return Columns; }
 	[[nodiscard]] const std::vector<SDataColumn>& GetOptionalColumns () const noexcept { return OptionalColumns; }
 	[[nodiscard]] std::optional<uint32> FindColumn (FStringView Key) const noexcept;
@@ -236,6 +288,8 @@ public:
 	 * file is read (queued now). Empty for a row out of the fetched window or a column the record's type lacks.
 	 */
 	[[nodiscard]] FString FormatCell (const CRegistryView& View, uint32 Row, uint32 Column);
+	// The same, in GetView().
+	[[nodiscard]] FString FormatCell (uint32 Row, uint32 Column);
 	// The flags of a row's record (TagsPending, StaleTags, Schemaless: the panel marks such rows).
 	[[nodiscard]] ERecordFlags GetRowFlags (const CRegistryView& View, uint32 Row) const;
 
@@ -264,7 +318,12 @@ private:
 	// Formatted slow cells kept per run; past this many the memo starts again (the trees are in the LRU).
 	static constexpr uint32 MaxSlowCells = 1u << 14u;
 
+	bool UpdateAt (const CRegistryView& View, const CMountTable* InMounts, std::optional<double> Seconds);
 	void Run (const CRegistryView& View);
+	// What is asked, within the scope; nullopt: OutError says why.
+	[[nodiscard]] std::optional<SAssetQuery> MakeQuery (const SDataViewSettings& Asked, SDiagnostic& OutError) const;
+	// The rows of a compiled query, into Records.
+	void Fetch (const CRegistryView& View, const struct SCompiledQuery& Compiled, bool bByName, bool bDescending);
 	void ResolveColumns (const CRegistryView& View, const struct SAssetQuery* Parsed);
 	void DropLayouts ();
 	const STypeLayout* GetLayout (reflect::TypeId Type);
@@ -283,16 +342,24 @@ private:
 	FString SortColumn;
 	bool bSortDescending = false;
 	std::vector<FString> ShownOptional;   // in the order asked
+	std::vector<FString> FixedColumns;
+	std::optional<SAssetQuery> Scope;
+	RowFilter_T Filter;
 
 	bool bDirty = true;             // query, filters, sort or shown columns changed
 	bool bResetWindow = true;       // query, filters or sort changed: the next run fetches the first page
 	bool bSlowCountsDirty = true;   // the query changed: the slow counts start again
 	uint64 RanAt = NeverRan;
 	uint64 RanEpoch = ~0ull;
-	uint32 Window = PageRows;   // rows asked of the engine
-	uint32 Wanted = 0u;         // RequireRows since the last Update
-	uint32 UserLimit = 0u;      // the query's own limit:N (0: none)
+	std::optional<double> RanAtSeconds;          // of the last run, where it was said
+	std::unique_ptr<CRegistryView> Shown;        // what Records are of
+	std::optional<SAssetQuery> Ran;              // the query that Records are of, with its own limit
+	std::optional<SDataViewSettings> LastGood;   // the text, the filters and the order that were right last
+	uint32 Window = PageRows;                    // rows asked of the engine
+	uint32 Wanted = 0u;                          // RequireRows since the last Update
+	uint32 UserLimit = 0u;                       // the query's own limit:N (0: none)
 	uint32 Matched = 0u;
+	uint32 Refused = 0u;   // of the fetched ones, by the filter
 	std::vector<SRecordId> Records;
 	std::vector<SDataColumn> Columns;
 	std::vector<SDataColumn> OptionalColumns;

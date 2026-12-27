@@ -210,6 +210,12 @@ CRegistryReferenceResolver::CRegistryReferenceResolver (const EditorContext_H& C
 		return panels.Thumbnails.Find(Asset);
 	};
 	Host.ShowTarget = [&panels = Context.Panels] (const assets::SAssetId& Asset) { panels.OpenAsset({ Asset, {} }); };
+	Host.ShowInBrowser = [&panels = Context.Panels] (const assets::SAssetId& Asset)
+	{
+		panels.ShowInBrowser({ Asset, {} });
+	};
+	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
+	Host.bScanning = registry != nullptr && !registry->IsInitialScanComplete();
 }
 
 bool CRegistryReferenceResolver::DrawCell (const ui::ReferenceCell_D& Cell, assets::SArchiveRef& Out) const

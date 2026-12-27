@@ -14,7 +14,13 @@
 //   hash to the registry's content hash is not cached under it;
 // - the column set and the type layouts are resolved again after a module barrier (the pool epoch moved): Core-TestGame
 //   base -> field adds TestGame.Weapon's Weight column, and a rebound type's new C++ default reaches its slow cells;
-// - saved views round-trip through their canonical YAML, and a save keeps the views of a file it cannot read.
+// - saved views round-trip through their canonical YAML, and a save keeps the views of a file it cannot read;
+// - a list with fixed columns that is sorted by name is in the order people expect from its first row to its last, and one of
+//   more than kMaxPeopleSorted rows in the engine's, whichever pages were fetched when;
+// - commits that stream in run the query at most four times a second, and the last of them is never missed;
+// - a query that is wrong changes no row, and no query takes away what the list is limited to (SetScope, SetFilter);
+// - what is wrong in one part of what is asked holds back no other part: the rows of a new scope are never those of the old;
+// - a limit counts the rows that are shown, and what it leaves out is not shown.
 // Core-TestGame exists in Debug and Development only: its tests skip in Release (monolithic), saying why; the slow-column
 // tests use types registered through CScopedTestTypes and run in every configuration.
 #include <gtest/gtest.h>
@@ -25,6 +31,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Browsing/BrowsingTestWorld.h"
 #include "Assets/Documents/DocumentTestTypes.h"
 #include "Assets/Query/QueryBenchmarkGenerator.h"
 #include "Assets/Registry/RegistryTestFixture.h"
@@ -35,9 +42,11 @@
 
 #include "Assets/AssetId.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Browsing/AssetSelection.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/DataView.h"
+#include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Engine/Engine.h"
@@ -461,6 +470,369 @@ TEST(DataViewTest, TheWindowFollowsTheRowsShown)
 	EXPECT_EQ(view.GetMatched(), Textures + 1u);
 	EXPECT_EQ(view.GetFetchedCount(), CDataView::PageRows);
 }
+
+
+namespace
+{
+// Count images "Їжак 0", "Їжак 1", ... in one folder. The order of the paths is another one than that of the numbers.
+void AddHedgehogs (CRegistryStore& Store, uint32 Count)
+{
+	SRegistryDelta delta = MakeMountsDelta();
+	for (uint32 i = 0u; i < Count; ++i)
+	{
+		AddTexture(delta, FString::Format("/Project/Їжаки/Їжак {}.png", i));
+	}
+	Store.Commit(std::move(delta));
+}
+
+// The names of the rows that are there, from First on.
+std::vector<FString> NamesFrom (const CDataView& List, uint32 First)
+{
+	std::vector<FString> names;
+	for (uint32 row = First; row < List.GetFetchedCount(); ++row)
+	{
+		SAssetData data;
+		EXPECT_TRUE(List.GetView().GetRecord(List.GetRecord(row), data)) << row;
+		names.emplace_back(data.Name);
+	}
+	return names;
+}
+
+// All rows of a list, fetched page by page as somebody scrolls down, each name read when its row was first there.
+std::vector<FString> ScrollThrough (CDataView& List, const CRegistryView& View)
+{
+	std::vector<FString> names;
+	(void)List.Update(View);
+	do
+	{
+		const std::vector<FString> page = NamesFrom(List, static_cast<uint32>(names.size()));
+		names.insert(names.end(), page.begin(), page.end());
+		List.RequireRows(static_cast<uint32>(names.size()) + 1u);
+	}
+	while (List.Update(View) && List.GetFetchedCount() > names.size());
+	return names;
+}
+}
+
+
+TEST(DataViewTest, AListOfNamesIsInPeoplesOrderFromItsFirstRowToItsLast)
+{
+	FRT_TEST_MEMORY_POOL();
+	constexpr uint32 kCount = 4000u;
+	static_assert(kCount <= kMaxPeopleSorted && kCount > 3u * CDataView::PageRows);
+	CRegistryStore store;
+	AddHedgehogs(store, kCount);
+	CDataView list;
+	list.SetFixedColumns({ "$Name", "$Folder" });
+	list.SetSort("$Name", false);
+	const std::vector<FString> names = ScrollThrough(list, store.Live());
+	ASSERT_EQ(names.size(), kCount);
+	for (uint32 i = 0u; i < kCount; ++i)
+	{
+		ASSERT_EQ(names[i], FString::Format("Їжак {}", i)) << i;
+	}
+	list.SetSort("$Name", true);
+	(void)list.Update(store.Live());
+	EXPECT_EQ(NamesFrom(list, 0u).front(), "Їжак 3999");
+	EXPECT_EQ(list.FormatCell(0u, 1u), "/Project/Їжаки");
+}
+
+TEST(DataViewTest, AListOfTooManyNamesIsInTheEnginesOrderAcrossEveryPage)
+{
+	FRT_TEST_MEMORY_POOL();
+	constexpr uint32 kCount = 5000u;
+	static_assert(kCount > kMaxPeopleSorted);
+	CRegistryStore store;
+	AddHedgehogs(store, kCount);
+	std::optional<SAssetQuery> query = SAssetQuery::Parse("order:$Name");
+	ASSERT_TRUE(query);
+	SCompiledQuery compiled;
+	ASSERT_TRUE(store.Live().Compile(*query, compiled));
+	std::vector<SRecordId> records;
+	ASSERT_EQ(store.Live().Run(compiled, records), kCount);
+	std::vector<FString> expected;
+	for (const SRecordId record : records)
+	{
+		SAssetData data;
+		ASSERT_TRUE(store.Live().GetRecord(record, data));
+		expected.emplace_back(data.Name);
+	}
+
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetSort("$Name", false);
+	EXPECT_EQ(ScrollThrough(list, store.Live()), expected);
+
+	// And so is one that is fetched at once.
+	list.SetSort("$Name", true);
+	(void)list.Update(store.Live());
+	ASSERT_LT(list.GetFetchedCount(), kCount);
+	const std::vector<FString> top = NamesFrom(list, 0u);
+	list.FetchAll();
+	std::ranges::reverse(expected);
+	const std::vector<FString> all = NamesFrom(list, 0u);
+	EXPECT_EQ(all, expected);
+	EXPECT_TRUE(std::equal(top.begin(), top.end(), all.begin())) << "the rows that were there kept their places";
+}
+
+TEST(DataViewTest, ANameIsFoundInEitherCase)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	for (const char* const typed : { "дерево", "ДЕРЕВО", "Дер" })
+	{
+		list.SetQuery(typed);
+		(void)list.Update(world.View());
+		EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> { "Дерево" }) << typed;
+	}
+}
+
+TEST(DataViewTest, CommitsThatStreamInRunTheQueryAFewTimesASecond)
+{
+	FRT_TEST_MEMORY_POOL();
+	CRegistryStore store;
+	AddHedgehogs(store, 3u);
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetSort("$Name", false);
+	double seconds = 100.0;
+	ASSERT_TRUE(list.Update(store.Live(), nullptr, seconds));
+	const uint32 before = list.GetStats().Runs;
+	constexpr uint32 kCommits = 30u;
+	for (uint32 i = 0u; i < kCommits; ++i)
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, FString::Format("/Project/Їжаки/Новий {}.png", i));
+		// The first one goes: its row must not turn into another asset's while the list waits.
+		if (i == 0u)
+		{
+			delta.FileRemoves.emplace_back("/Project/Їжаки/Їжак 0.png");
+		}
+		store.Commit(std::move(delta));
+		seconds += 1.0 / kCommits;
+		if (!list.Update(store.Live(), nullptr, seconds) && list.GetFetchedCount() == 3u)
+		{
+			EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Їжак 0", "Їжак 1", "Їжак 2" }));
+		}
+	}
+	EXPECT_LE(list.GetStats().Runs - before, 4u);
+	EXPECT_GE(list.GetStats().Runs - before, 3u) << "somebody watches the list grow";
+	// Nothing is committed any more, and the last one is there soon.
+	(void)list.Update(store.Live(), nullptr, seconds + CDataView::kSecondsBetweenRuns);
+	EXPECT_EQ(list.GetFetchedCount(), 2u + kCommits);
+	EXPECT_EQ(NamesFrom(list, 0u).back(), "Новий 29");
+	EXPECT_EQ(list.GetShownRevision(), store.Live().GetRevision());
+	// What the user does is not held up.
+	SRegistryDelta delta;
+	AddTexture(delta, "/Project/Їжаки/Останній.png");
+	store.Commit(std::move(delta));
+	list.SetQuery("Останній");
+	EXPECT_TRUE(list.Update(store.Live(), nullptr, seconds + CDataView::kSecondsBetweenRuns));
+	EXPECT_EQ(list.GetFetchedCount(), 1u);
+}
+
+TEST(DataViewTest, AWrongQueryKeepsTheRowsAndNoQueryLeavesTheScope)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetSort("$Name", false);
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+	(void)list.Update(world.View());
+	const std::vector<FString> all = { "Rock2", "Rock10", "Дерево", "Цегла" };
+	EXPECT_EQ(NamesFrom(list, 0u), all);
+	for (const char* const wrong : { "Width>", "(", "type:НемаТакого" })
+	{
+		list.SetQuery(wrong);
+		(void)list.Update(world.View());
+		EXPECT_FALSE(list.GetError().IsEmpty()) << wrong;
+		EXPECT_EQ(NamesFrom(list, 0u), all) << wrong;
+	}
+	for (const char* const wide : { "", "Rock or type:Material", "dir:/Project/Data or Цегла", "Rock or -label:old" })
+	{
+		list.SetQuery(wide);
+		(void)list.Update(world.View());
+		EXPECT_TRUE(list.GetError().IsEmpty()) << wide << ": " << list.GetError().CStr();
+		for (uint32 row = 0u; row < list.GetFetchedCount(); ++row)
+		{
+			SAssetData data;
+			ASSERT_TRUE(world.View().GetRecord(list.GetRecord(row), data));
+			EXPECT_TRUE(data.MountPath.StartsWith("/Project/Images/"))
+				<< wide << ": " << FString(data.MountPath).CStr();
+		}
+	}
+	EXPECT_EQ(NamesFrom(list, 0u), all) << "none of them has a label";
+
+	// A filter has the last word on a row, and the count knows it.
+	list.SetQuery("");
+	list.SetFilter([] (const CRegistryView& View, SRecordId Record)
+	{
+		SAssetData data;
+		return View.GetRecord(Record, data) && !data.Name.StartsWith("Rock");
+	});
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Дерево", "Цегла" }));
+	EXPECT_EQ(list.GetRowCount(), 2u);
+	const SAssetId asked[] = {
+		world.IdOf("/Project/Images/Цегла.png"), world.IdOf("/Project/Images/Rock2.png"),
+		world.IdOf("/Project/Data/Ammo.frt")
+	};
+	EXPECT_EQ(list.FindShown(asked), std::vector<SAssetId> { asked[0] });
+}
+
+TEST(DataViewTest, WhatIsWrongInOnePartHoldsBackNoOther)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetSort("$Name", false);
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+	list.SetQuery("Rock");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock2", "Rock10" }));
+	list.SetQuery("Rock (");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock2", "Rock10" }));
+	EXPECT_EQ(list.GetShownQuery(), "Rock");
+
+	// Another folder is opened while the text is wrong.
+	list.SetScope(SAssetQuery().InFolder("/Project/Data", true));
+	(void)list.Update(world.View());
+	EXPECT_FALSE(list.GetError().IsEmpty());
+	EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> {}) << "no rock is there";
+	const SAssetId rock = world.IdOf("/Project/Images/Rock2.png");
+	EXPECT_TRUE(list.FindShown({ &rock, 1u }).empty());
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+
+	// A click on a header and the filter of a column count too, and a wrong filter does not take the text with it.
+	list.SetSort("$Name", true);
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock10", "Rock2" }));
+	list.SetColumnFilter("$Name", "Rock2");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> { "Rock2" });
+	EXPECT_FALSE(list.GetError().IsEmpty()) << "the text is still wrong";
+	list.SetQuery("Rock10 or Rock2");
+	list.SetColumnFilter("$Name", "in (a, b) c");
+	(void)list.Update(world.View());
+	EXPECT_FALSE(list.GetError().IsEmpty());
+	EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> { "Rock2" }) << "with the filter that was right";
+	EXPECT_EQ(list.GetShownQuery(), "Rock10 or Rock2");
+	list.SetQuery("");
+	list.SetColumnFilter("$Name", "");
+	list.SetScope(SAssetQuery().InFolder("/Project/Data", true));
+	(void)list.Update(world.View());
+	EXPECT_TRUE(list.GetError().IsEmpty()) << list.GetError().CStr();
+	EXPECT_EQ(list.GetRowCount(), 4u);
+}
+
+TEST(DataViewTest, ALimitCountsTheRowsThatAreShown)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetSort("$Name", false);
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+	list.SetQuery("limit:2");
+	(void)list.Update(world.View());
+	EXPECT_EQ(NamesFrom(list, 0u), (std::vector<FString> { "Rock2", "Rock10" })) << "the first of the list without it";
+	const SAssetId asked[] = { world.IdOf("/Project/Images/Цегла.png"), world.IdOf("/Project/Images/Rock10.png") };
+	EXPECT_EQ(list.FindShown(asked), std::vector<SAssetId> { asked[1] });
+
+	// The first row is refused by the filter.
+	list.SetFilter([] (const CRegistryView& View, SRecordId Record)
+	{
+		SAssetData data;
+		return View.GetRecord(Record, data) && data.Name != FStringView("Rock2");
+	});
+	for (const char* const column : { "$Name", "" })
+	{
+		list.SetSort(column, false);
+		for (const uint32 limit : { 1u, 2u, 3u, 4u })
+		{
+			list.SetQuery(FString::Format("limit:{}", limit));
+			(void)list.Update(world.View());
+			EXPECT_EQ(list.GetFetchedCount(), std::min(limit, 3u)) << limit;
+			EXPECT_EQ(list.GetRowCount(), std::min(limit, 3u)) << limit;
+			const uint32 runs = list.GetStats().Runs;
+			for (uint32 frame = 0u; frame < 5u; ++frame)
+			{
+				list.RequireRows(list.GetRowCount());
+				(void)list.Update(world.View());
+			}
+			EXPECT_EQ(list.GetStats().Runs, runs) << "every row is there";
+		}
+	}
+}
+
+TEST(DataViewTest, AListWhoseRowsWereDroppedHoldsNoViewUntilItIsUpdated)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetQuery("Rock");
+	ASSERT_TRUE(list.Update(world.View()));
+	ASSERT_EQ(list.GetRowCount(), 2u);
+	list.DropRows();
+	EXPECT_EQ(list.GetRowCount(), 0u);
+	EXPECT_EQ(list.GetFetchedCount(), 0u);
+	EXPECT_EQ(list.GetView().GetRevision(), CRegistryView().GetRevision());
+	EXPECT_FALSE(list.GetView().Find(world.IdOf("/Project/Images/Rock2.png")));
+	EXPECT_TRUE(list.Update(world.View())) << "nothing changed but this";
+	EXPECT_EQ(list.GetRowCount(), 2u);
+}
+
+#if FRT_WITH_DEV_TOOLS
+TEST(DataViewTest, WhatIsSelectedStaysThroughASortAQueryAndARename)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::browsing::BrowsingWorld_T world;
+	CDataView list;
+	list.SetFixedColumns({ "$Name" });
+	list.SetScope(SAssetQuery().InFolder("/Project/Images", true));
+	list.SetSort("$Name", false);
+	(void)list.Update(world.View());
+	const auto entryOf = [&] (uint32 Row)
+	{
+		SAssetData data;
+		(void)list.GetView().GetRecord(list.GetRecord(Row), data);
+		return SelectionEntry_D { data.Id, {} };
+	};
+	AssetSelection_T selection;
+	selection.Select({ entryOf(1u), entryOf(3u) }, 1u);   // Rock10, Цегла
+	ASSERT_TRUE(selection.ApplyPending());
+	const auto namesOfSelected = [&]
+	{
+		std::vector<FString> names;
+		for (uint32 row = 0u; row < list.GetFetchedCount(); ++row)
+		{
+			if (selection.IsSelected(entryOf(row)))
+			{
+				names.push_back(NamesFrom(list, row).front());
+			}
+		}
+		return names;
+	};
+	EXPECT_EQ(namesOfSelected(), (std::vector<FString> { "Rock10", "Цегла" }));
+	list.SetSort("$Name", true);
+	(void)list.Update(world.View());
+	EXPECT_EQ(namesOfSelected(), (std::vector<FString> { "Цегла", "Rock10" }));
+	list.SetQuery("Rock");
+	(void)list.Update(world.View());
+	EXPECT_EQ(namesOfSelected(), (std::vector<FString> { "Rock10" }));
+	world.Rename("/Project/Images/Rock10.png", "/Project/Images/Валун.png");
+	list.SetQuery("");
+	(void)list.Update(world.View());
+	EXPECT_EQ(namesOfSelected(), (std::vector<FString> { "Цегла", "Валун" }));
+	EXPECT_EQ(selection.GetEntries().size(), 2u);
+}
+#endif
 
 TEST(DataViewTest, AComputedColumnOfATagsPendingRecordSaysPending)
 {
