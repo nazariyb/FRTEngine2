@@ -3242,6 +3242,43 @@ TEST(AssetRepairs, AnUndoAskedForAgainWhileItIsUnfinishedKeepsItsRedo)
 	EXPECT_EQ(tree.Read("z.png.meta"), laterZ);
 }
 
+// A crash came before a copied asset's meta, and somebody put one there: that one is kept, and the copy joins it. The two get
+// an identity that the operation did not plan, which is said.
+TEST(AssetRepairs, ACopyThatJoinsSomebodyElsesMetaIsNamed)
+{
+	CRepairTree tree("Чужа ідентичність");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(0u);
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		const FString meta = MetaText("7a2f9c4e7b1d4e0f9a8b6c5d4e3f2a77");
+		SAssetOpStep write;
+		write.Kind = EAssetOpStep::WriteFile;
+		write.Path = "/Project/b.png.meta";
+		write.Bytes.assign(meta.AsBytes().begin(), meta.AsBytes().end());
+		return MakeQueueOp(
+			"copy", { write, MakeFileStep(tree, EAssetOpStep::CopyFile, "/Project/a.png", "/Project/b.png") });
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	tree.WriteMeta("b.png", MetaText(GuidB));
+	(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[0].Op.Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(tree.MetaGuid("b.png"), MakeGuid(GuidB));
+	EXPECT_EQ(tree.Read("b.png"), tree.Read("a.png"));
+	ASSERT_EQ(told.Outcomes.size(), 3u);
+	ASSERT_EQ(told.Outcomes[1].Problems.size(), 1u) << told.Describe().CStr();
+	const FString& message = told.Outcomes[1].Problems[0].Message;
+	EXPECT_TRUE(message.Contains("'/Project/b.png.meta'")) << message.CStr();
+	EXPECT_TRUE(message.Contains("'/Project/b.png' takes its identity")) << message.CStr();
+}
+
 // The files are written and stay, so the op is done and can be undone; that nobody added them is a warning with the
 // provider's own words, for the op that ran and for the one that a retry finished.
 TEST(AssetRepairs, AnOpWhoseFilesTheVcsDidNotTakeIsAppliedAndSaysSo)

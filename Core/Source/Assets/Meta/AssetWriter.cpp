@@ -1381,6 +1381,14 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteRep
 	}
 	if (!reason.IsEmpty())
 	{
+		// The file that the op makes comes all the same: its bytes may be nowhere else. But it is the asset now that this meta
+		// names, and not the one that was planned.
+		if (const std::optional<FStringView> own = GetMetaSource(step.Path);
+			step.Prior == EAssetOpPrior::Absent && own.has_value() && Plan.Written.contains(*own)
+			&& Exists(planned.From))
+		{
+			reason += FString::Format(", and '{}' takes its identity", ToDisplayText(*own));
+		}
 		Skip(Report, planned.Origin, Plan.Entry.Op.Verb, step.Path, reason);
 		return {};
 	}
