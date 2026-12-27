@@ -22,7 +22,7 @@
 #if FRT_WITH_DEV_TOOLS
 namespace frt::assets
 {
-// The two forms of the macro.
+// What a use names its asset by, as the run time takes it: a GUID of zeros is none, so such a use has its path alone.
 enum class CodeUseForm_E : uint8
 {
 	GuidAndPath,
@@ -56,7 +56,8 @@ struct CodeUse_D
  * - no preprocessor runs: a use in an `#if 0`, or in the body of another macro, is found like any other;
  * - an argument is one string literal, raw or not, or several side by side, which C++ joins. A list the compiler refuses (a
  *   GUID that is not 32 hex digits, a path without its '/', a text that ends inside it) is no use, and neither is one with
- *   anything else in it, such as the name of an array or the parameter of a macro: those are not found.
+ *   anything else in it, such as the name of an array or the parameter of a macro: those are not found;
+ * - the null reference, a GUID of zeros with an empty path, names nothing on purpose and is no use.
  */
 [[nodiscard]] FRT_CORE_API std::vector<CodeUse_D> ScanCodeUses (FStringView Text);
 

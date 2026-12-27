@@ -322,7 +322,7 @@ struct CodeArguments_D
 		return std::nullopt;
 	}
 	// AssetRefConst.h's rule: a path begins with '/', and only a hint may be empty.
-	if (first->Value.IsEmpty() ? !arguments.Guid.has_value() : !first->Value.StartsWith('/'))
+	if (first->Value.IsEmpty() ? !arguments.ParsedGuid.IsValid() : !first->Value.StartsWith('/'))
 	{
 		return std::nullopt;
 	}
@@ -569,7 +569,7 @@ std::vector<CodeUse_D> ScanCodeUses (FStringView Text)
 		}
 		use.Line = line;
 		use.Column = begin - lineBegin + 1u;
-		use.Form = arguments->Guid.has_value() ? CodeUseForm_E::GuidAndPath : CodeUseForm_E::PathOnly;
+		use.Form = arguments->ParsedGuid.IsValid() ? CodeUseForm_E::GuidAndPath : CodeUseForm_E::PathOnly;
 		use.Guid = arguments->ParsedGuid;
 		use.Path = std::move(arguments->Path.Value);
 		uses.push_back(std::move(use));

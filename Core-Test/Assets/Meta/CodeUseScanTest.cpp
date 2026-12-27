@@ -160,6 +160,20 @@ TEST(CodeUseScan, TakesOnlyWhatTheMacroTakes)
 	EXPECT_EQ(PathsIn("FRT_ASSET(Get(FRT_ASSET(\"/Project/In.png\")))"), Paths_D { FString("/Project/In.png") });
 }
 
+TEST(CodeUseScan, AGuidOfZerosIsNoneAsItIsAtRunTime)
+{
+	const FString zeros = "\"00000000000000000000000000000000\"";
+	const std::vector<CodeUse_D> uses =
+		ScanCodeUses("FRT_ASSET(" + zeros + ", \"/Project/A.png\"); FRT_ASSET(" + zeros + ", \"\");");
+	ASSERT_EQ(uses.size(), 1u)
+		<< "with neither a GUID nor a path it is the null reference, which names nothing on purpose";
+	EXPECT_EQ(uses[0].Form, CodeUseForm_E::PathOnly);
+	EXPECT_EQ(uses[0].Path, "/Project/A.png");
+	EXPECT_EQ(
+		PinCodeArguments(zeros + ", \"/Project/A.png\"", GuidOf(kRock), "/Project/A.png"),
+		FString::Format("\"{}\", \"/Project/A.png\"", kRock));
+}
+
 TEST(CodeUseScan, ATextCutAnywhereIsReadToItsEnd)
 {
 	const FString text = FString::Format(

@@ -1,6 +1,7 @@
 // What the source code names, against a registry (Assets/Meta/CodeUses.h; design §12.8), over a scratch project with
-// non-ASCII paths: which asset a use leads to (its GUID, a GUID it took over, a path now and a former one) and what is wrong
-// with it (REF008, REF010, REF006); the edit that writes the right GUID and path, which changes no other byte, writes a file
+// non-ASCII paths: which asset a use leads to (its GUID, a GUID it took over, a path now and a former one; of two files with
+// one GUID the one it names) and what is wrong with it (REF008, REF010, REF006), with the GUID that would put it right; the
+// edit that writes the right GUID and path, which changes no other byte, writes a file
 // whole or not at all, and only while it is the file that was scanned; the table of a live host, which follows the files'
 // batches and the registry, reads a busy file later, and answers a command by its file, line and column; and validation,
 // which reports the uses of the whole project or of what a commit holds. Dev builds only.
@@ -45,6 +46,7 @@ constexpr FStringLiteral kRock = "5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f";
 constexpr FStringLiteral kSand = "6d1f2e3a4b5c4d6e9f0a1b2c3d4e5f60";
 constexpr FStringLiteral kOldRock = "7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061";   // an asset that Rock took over
 constexpr FStringLiteral kUnknown = "8f3b4a5c6d7e4f809b1c2d3e4f506172";
+constexpr FStringLiteral kNoGuid = "00000000000000000000000000000000";
 
 [[nodiscard]] SGuid GuidOf (FStringView Text)
 {
@@ -253,6 +255,7 @@ TEST_F(CodeUsesTest_T, AUseLeadsToItsAssetByEveryNameItHasOrHadAndIsToldWhatIsWr
 			PathForm(FString(kRockPath) + "#Частина"), "", kRef008,
 			"'/Project/Дані/Камінь.bin' has no sub-asset or row 'Частина'"
 		},
+		{ GuidForm(kNoGuid, kRockPath), kRock, kRef010, "by its path alone" },
 	};
 	FString text = "// Гра\n";
 	for (const Case_D& one : cases)
