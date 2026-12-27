@@ -15,7 +15,8 @@
 //   accessor as in ReadEffective, and an edit inside such a value keeps what it wrote (FindLeftOutDefault);
 // - the set's queue changes nothing until ApplyPending, and a revert waits while a save is under way; a document that was
 //   changed since its save's bytes were taken stays dirty after it, one that has moved keeps its edits and steps, and a
-//   save's end tells nothing to a document that has read its file again since; with a host pool the first check-out runs on a worker while the edit waits in the queue, and an edit that does not apply asks nothing;
+//   save's end tells nothing to a document that has read its file again since; with a host pool the first check-out runs on
+//   a worker while the edit waits in the queue, and an edit that does not apply asks nothing;
 // - a clean open document whose file changed on disk is read again and a dirty one says so, once per registry hash, and
 //   a registry that has not seen a save yet changes nothing;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;

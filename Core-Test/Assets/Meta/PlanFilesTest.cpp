@@ -334,6 +334,10 @@ TEST(PlanFilesTest, AMoveNamesWhoUsesTheFilesByPathAndTakesThemTogether)
 {
 	FileWorld_T world("Разом");
 	world.WriteProject();
+	// Whoever names a file by its GUID misses nothing, and has no reason to come along.
+	world.WriteAsset(
+		"/Project/Зброя/Плакат.frt", FString::Format("$type: FilesTest.Weapon\nIcon: {}\n", FileWorld_T::RefTo(6u)),
+		40u);
 	world.Open();
 	const AssetCommandPlan_D model =
 		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfAsset(5u, "/Project/Нове/Ящик.gltf") }));
@@ -363,6 +367,7 @@ TEST(PlanFilesTest, AMoveNamesWhoUsesTheFilesByPathAndTakesThemTogether)
 	(void)world.Do(texture);
 	EXPECT_EQ(world.PathOf(MakeId(5u)), "/Project/Нове/Ящик.gltf");
 	EXPECT_EQ(world.PathOf(MakeId(6u)), "/Project/Нове/Текстури/Кора.png");
+	EXPECT_EQ(world.PathOf(MakeId(40u)), "/Project/Зброя/Плакат.frt");
 	EXPECT_TRUE(world.Tree.Exists("/Project/Нове/Ящик.bin"));
 	world.Undo();
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
@@ -372,6 +377,27 @@ TEST(PlanFilesTest, AMoveNamesWhoUsesTheFilesByPathAndTakesThemTogether)
 	EXPECT_EQ(world.Plan(rename).Uses.size(), 1u) << "asked at once after the undo, whose files are read again";
 	rename.Options.bMoveTogether = true;
 	EXPECT_EQ(world.Run(rename).State, AssetCommandState_E::Refused);
+}
+
+// From a texture over its model and that one's buffer to the other model of the buffer and its texture: all of it goes, however
+// far a link leads. (Fails when only what names the item joins it.)
+TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
+{
+	FileWorld_T world("Ланцюг");
+	world.WriteProject();
+	world.WriteAsset("/Project/Модель/Бочка.gltf", MakeGltfText("Ящик.bin", "Обруч.png"), 7u);
+	world.WriteAsset("/Project/Модель/Обруч.png", MakePngText(21u), 8u);
+	world.Open();
+	SAssetCommand hoop = MakeCommand(AssetCommandKind_E::Move, { OfAsset(8u, "/Project/Нове/Обруч.png") });
+	EXPECT_EQ(world.Plan(hoop).Uses.size(), 1u);
+	hoop.Options.bMoveTogether = true;
+	(void)world.Do(hoop);
+	for (const char* file : { "Обруч.png", "Бочка.gltf", "Ящик.bin", "Ящик.gltf", "Текстури/Кора.png" })
+	{
+		EXPECT_TRUE(world.Tree.Exists(FString::Format("/Project/Нове/{}", FStringView(file)))) << file;
+	}
+	EXPECT_TRUE(world.Tree.Exists("/Project/Модель/читай.xyz")) << "nothing leads to it";
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
 TEST(PlanFilesTest, AFolderThatHoldsALinkOrAFileThatCannotBeReadIsRefusedWhole)
@@ -795,7 +821,7 @@ TEST(PlanFilesTest, ACopyThatCannotSayWhatItIsIsRefusedAndOneThatCannotBeChanged
 	const AssetCommandOutcome_D newer =
 		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Новіше/б.png") }));
 	EXPECT_EQ(newer.State, AssetCommandState_E::Refused);
-	EXPECT_TRUE(newer.Text.Contains("was written by a newer engine")) << newer.Text.CStr();
+	EXPECT_TRUE(newer.Text.Contains("was written by a newer engine: this one does not write it")) << newer.Text.CStr();
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 
 	const AssetCommandPlan_D plan =
@@ -811,7 +837,8 @@ TEST(PlanFilesTest, ACopyThatCannotSayWhatItIsIsRefusedAndOneThatCannotBeChanged
 
 // ---------------- Create ----------------
 
-// Each kind that a person makes: a header, whose version is the type's of now, and nothing that equals a default, an asset without a problem that is read as its type.
+// Each kind that a person makes: a header, whose version is the type's of now, and nothing that equals a default; an asset without
+// a problem that is read as its type.
 TEST(PlanFilesTest, ANewDocumentOfEachKindIsWholeAndValid)
 {
 	FileWorld_T world("Нові");

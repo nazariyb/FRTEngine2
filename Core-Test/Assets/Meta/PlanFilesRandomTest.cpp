@@ -6,8 +6,8 @@
 //   one identity, a move loses none, and the lifecycle finds nothing to repair;
 // - what somebody saved by hand meanwhile is in the project or in the trash, never gone.
 // AssetOpRandomTest plays operations against a model of the rules; here the planners make them. Every run of the tests plays the
-// same seeds; FRT_RANDOM_COMMANDS=<count> or <first seed>:<count>[:<rounds>] plays others. Seen failing: a planner without its
-// meta steps, a former name that is not taken back, a step without a hash.
+// same seeds; FRT_RANDOM_COMMANDS=<count> or <first seed>:<count>[:<rounds>] plays others. Seen failing: a deletion that leaves
+// the metas, a new folder that is no step, a start that finishes nothing.
 #include <gtest/gtest.h>
 
 #include <algorithm>

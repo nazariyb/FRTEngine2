@@ -516,13 +516,16 @@ TEST(AssetCommandRunnerTest, UndoAndRedoGoOverOneHistoryWhateverIsSelected)
 
 TEST(AssetCommandRunnerTest, UndoTakesTheEditThatStillWaitsFirst)
 {
-	test::documents::OpenDocuments_T world("Черга правок", { "Лук" });
+	test::documents::OpenDocuments_T world("Черга правок", { "Лук", "Меч" });
 	world.SetDamage(0u, "24");
-	(void)world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "30"));
+	(void)world.Commands->Submit(world.MakeEdit(world.Ids[1], "Damage", "30"));
 	const uint64 undo = world.Commands->Undo();
 	ASSERT_NE(undo, 0u);
 	EXPECT_EQ(world.Commands->WaitFor(undo).State, AssetCommandState_E::Applied);
-	EXPECT_EQ(world.GetDamage(0u), "24") << "30 is undone, not 24";
+	EXPECT_EQ(world.GetDamage(0u), "24") << "the edit before it stays";
+	EXPECT_EQ(world.GetDamage(1u), "10");
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Redo()).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(1u), "30") << "it was made before it was undone";
 }
 
 TEST(AssetCommandRunnerTest, WhatADocumentRefusesIsRefusedAsAWholeAndNamed)

@@ -156,8 +156,8 @@ public:
 
 	/**
 	 * 1 a picture in the root, and 2 to 4 three weapons: Rifle names the picture and Bow by their ids, Bow names Rifle by its
-	 * name and by its path. 5 a model, with a buffer that has no record beside it, and 6 its texture in a folder below, which had another
-	 * name before; the model's folder has rules, and a file that is no asset, which the root's rules know.
+	 * name and Лук by its path. 5 a model, with a buffer that has no record beside it, and 6 its texture in a folder below; the
+	 * model's folder has rules, and a file that is no asset, which the root's rules know.
 	 */
 	void WriteProject () const
 	{
