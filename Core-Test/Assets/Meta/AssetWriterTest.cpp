@@ -732,6 +732,40 @@ TEST(AssetWriterTest, OnACaseSensitiveMountTheFoldPairsAMetaAndAFolderIsNoFile)
 	EXPECT_FALSE(tree.IsSpelled("/Project/b.png.meta"));
 }
 
+// A log of an earlier engine does not say what a write found. Where the file that it was to write over did not come, because
+// somebody else's is there, the write is not made over that one.
+TEST(AssetWriterTest, AnUncheckedWriteFollowsTheMoveOfItsFile)
+{
+	for (const bool bTheirs : { true, false })
+	{
+		SCOPED_TRACE(bTheirs);
+		CWriterTree tree("Старий журнал");
+		tree.Write("/Project/a.png.meta", "old");
+		if (bTheirs)
+		{
+			tree.Write("/Project/b.png.meta", "theirs");
+		}
+		SOpJournalEntry entry;
+		entry.Op = MakeOp({
+			PathStep(EAssetOpStep::Move, "/Project/a.png.meta", "/Project/b.png.meta"),
+			WriteStep("/Project/b.png.meta", "new")
+		});
+		entry.Op.Steps[1].Prior = EAssetOpPrior::Unchecked;
+		{
+			COpJournal journal(tree.Writer->GetJournalPath());
+			FString error;
+			ASSERT_TRUE(journal.Begin(entry, &error)) << error.CStr();
+		}
+		SAssetWriteReport report;
+		ASSERT_TRUE(tree.Writer->RollForward(report));
+		EXPECT_EQ(tree.Read("/Project/b.png.meta"), bTheirs ? "theirs" : "new");
+		EXPECT_EQ(tree.Exists("/Project/a.png.meta"), bTheirs);
+		EXPECT_EQ(
+			report.Results,
+			std::vector<AssetStepResult_E>(2u, bTheirs ? AssetStepResult_E::Skipped : AssetStepResult_E::Ran));
+	}
+}
+
 TEST(AssetWriterTest, AnOpWithoutAPreconditionIsRefusedOnItsFirstRun)
 {
 	CWriterTree tree("Без умови");

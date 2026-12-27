@@ -413,16 +413,16 @@ struct CAssetWriter::SPlan
 	std::vector<SStep> Steps;        // beside Entry.Op.Steps
 	std::vector<FString> CheckOut;   // mount paths
 	// By the fold, as an asset and its meta pair ("Rock.PNG.meta" is Rock.png's) and as the one-role rule compares.
-	TStringMapIgnoreCase<size_t> Written;      // by the mount path of a write's or a copy's target: its step
-	TStringMapIgnoreCase<FString> MovedFrom;   // by a Move's ToPath: its Path
+	TStringMapIgnoreCase<size_t> Written;   // by the mount path of a write's or a copy's target: its step
+	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	FileHashes_T Hashes;
 	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
 
 	// Path as it is named before the op. One lookup: no file is moved twice, and none is written before it is moved.
 	[[nodiscard]] const FString& GetNameBefore (const FString& Path) const
 	{
-		const auto found = MovedFrom.find(Path);
-		return found != MovedFrom.end() ? found->second : Path;
+		const auto found = MovedBy.find(Path);
+		return found != MovedBy.end() ? Entry.Op.Steps[found->second].Path : Path;
 	}
 };
 
@@ -877,7 +877,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 			case EAssetOpStep::WriteFile:
 			case EAssetOpStep::CopyFile: Out.Written.emplace(GetWriteTarget(step), index); break;
 			case EAssetOpStep::Move:
-				Out.MovedFrom.emplace(step.ToPath, step.Path);
+				Out.MovedBy.emplace(step.ToPath, index);
 				madeFolders.insert(FString(GetFolderOf(step.ToPath)).FoldCase());
 				break;
 			case EAssetOpStep::MakeFolder: madeFolders.insert(step.Path.FoldCase()); break;
@@ -1012,7 +1012,7 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 		const std::optional<FStringView> source = GetMetaSource(target);
 		std::filesystem::path sourceAbsolute;
 		IVcsProvider* provider = nullptr;
-		if (source.has_value() && !Plan.Written.contains(*source) && !Plan.MovedFrom.contains(*source)
+		if (source.has_value() && !Plan.Written.contains(*source) && !Plan.MovedBy.contains(*source)
 			&& Resolve(*source, sourceAbsolute, provider) && Exists(sourceAbsolute))
 		{
 			continue;
@@ -1351,7 +1351,18 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteRep
 			source = std::move(absolute);
 		}
 	}
-	FString reason = GetStaleReason(step, planned.From, source);
+	FString reason;
+	if (const auto moved = Plan.MovedBy.find(step.Path);
+		step.Prior == EAssetOpPrior::Unchecked && moved != Plan.MovedBy.end() && Exists(planned.From)
+		&& Report.Results[Plan.Steps[moved->second].Origin] == AssetStepResult_E::Skipped)
+	{
+		// The log does not say what was to be written over, but the op does: the file that this Move did not bring.
+		reason = "another file is there now";
+	}
+	else
+	{
+		reason = GetStaleReason(step, planned.From, source);
+	}
 	if (reason.IsEmpty() && !HasFolder(planned.From.parent_path()))
 	{
 		reason = "its folder is gone";
