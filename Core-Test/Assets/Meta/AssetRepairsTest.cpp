@@ -3018,6 +3018,51 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 	}
 }
 
+// The files are written and stay, so the op is done and can be undone; that nobody added them is a warning with the
+// provider's own words, for the op that ran and for the one that a retry finished.
+TEST(AssetRepairs, AnOpWhoseFilesTheVcsDidNotTakeIsAppliedAndSaysSo)
+{
+	CRepairTree tree("Не додано");
+	CRig rig(tree);
+	rig.Vcs.Refuse("Add", EVcsError::Failed, "the server is away");
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const auto create = [] (FStringView Path)
+	{
+		return [path = FString(Path)] (const CRegistryView&)
+		{
+			SAssetOpStep step;
+			step.Kind = EAssetOpStep::WriteFile;
+			step.Path = path;
+			step.Bytes = { uint8('t') };
+			return MakeQueueOp("create", { step });
+		};
+	};
+	Told_T told;
+	(void)repairs.SubmitOp(MakeRequest(told, create("/Project/a.txt")));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	(void)repairs.SubmitOp(MakeRequest(told, create("/Project/b.txt")));
+	(void)repairs.SubmitRetry(ProjectMountId, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 4u) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Unfinished);
+	EXPECT_EQ(told.Outcomes[2].Ticket, told.Outcomes[1].Ticket);
+	for (const size_t index : { size_t(0u), size_t(2u) })
+	{
+		const AssetOpOutcome_D& outcome = told.Outcomes[index];
+		EXPECT_EQ(outcome.State, AssetOpState_E::Applied);
+		EXPECT_EQ(outcome.Inverses.size(), 1u) << outcome.WhyNoInverse.CStr();
+		ASSERT_EQ(outcome.Problems.size(), 1u);
+		EXPECT_EQ(outcome.Problems[0].Code, Vcs003);
+		EXPECT_EQ(outcome.Problems[0].Severity, ESeverity::Warning);
+		EXPECT_EQ(outcome.Problems[0].Subject, index == 0u ? "/Project/a.txt" : "/Project/b.txt");
+		EXPECT_TRUE(outcome.Problems[0].Message.Contains("the server is away")) << outcome.Problems[0].Message.CStr();
+	}
+	EXPECT_TRUE(tree.Exists("a.txt") && tree.Exists("b.txt"));
+}
+
 // Somebody brought the deleted asset back himself, under another name: an undo of the delete would make two of one identity.
 TEST(AssetRepairs, AnUndoThatWouldBringBackAnIdentityThatLivesElsewhereIsRefused)
 {

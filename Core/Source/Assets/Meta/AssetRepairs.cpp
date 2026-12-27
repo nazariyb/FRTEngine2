@@ -2850,8 +2850,43 @@ struct CAssetRepairs::SImpl
 		}
 	}
 
-	static void Tell (QueuedOp_T& Op, AssetOpState_E State)
+	// The files are right and stay, but the person has to add them: said once, and not where RunAssetOp said it.
+	void AddRefusedAdd (AssetOpOutcome_D& Outcome) const
 	{
+		const std::vector<FString>& files = Outcome.Report.NotAdded;
+		if (files.empty()
+			|| std::any_of(
+				Outcome.Problems.begin(), Outcome.Problems.end(),
+				[] (const SDiagnostic& Problem) { return Problem.Code == Vcs003; }))
+		{
+			return;
+		}
+		const FStringView source = GetMetaSource(files.front()).value_or(files.front().View());
+		SDiagnostic problem = MakeOpProblem(
+			ESeverity::Warning,
+			FString::Format(
+				"'{}' is done, but the version control system did not take '{}'{}: {}", Outcome.Op.Verb,
+				unicode::ToDisplayText(files.front()),
+				files.size() > 1u ? FString::Format(" and {} more", files.size() - 1u) : FString(),
+				Outcome.Report.AddRefusal),
+			source);
+		problem.Code = Vcs003;
+		FStringView mountName;
+		FStringView relative;
+		if (const SMount* mount =
+			SplitMountPath(files.front(), mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr)
+		{
+			problem.File = mount->GetSourceFile(relative);
+		}
+		Outcome.Problems.push_back(std::move(problem));
+	}
+
+	void Tell (QueuedOp_T& Op, AssetOpState_E State) const
+	{
+		if (State != AssetOpState_E::Unfinished)
+		{
+			AddRefusedAdd(Op.Outcome);
+		}
 		Op.Outcome.State = State;
 		if (Op.Request.OnDone)
 		{
