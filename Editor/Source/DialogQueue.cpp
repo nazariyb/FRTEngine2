@@ -1,6 +1,8 @@
 #include "DialogQueue.h"
 
 #include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <cstdio>
 #include <utility>
 
@@ -25,6 +27,8 @@ constexpr const char* kPopupId = "###EditorDialog";
 constexpr uint32 kUnattendedFrames = 2u;
 // Of a list's line, where it says something in a second column.
 constexpr float kSubjectShare = 0.55f;
+// A list keeps so many lines in a window that is too small for the dialog.
+constexpr float kMinListLines = 3.0f;
 constexpr float kFieldWidth = 14.0f;   // of a name or a menu, in units of the font's size
 
 [[nodiscard]] float GetMaxListHeight ()
@@ -280,10 +284,11 @@ bool DrawLine (assets::PlanChoice_D& Line, bool bTick, DialogLineChoice_D* Choic
 	return std::min(height, longest) + 2.0f * style.WindowPadding.y;
 }
 
-bool DrawLines (EditorDialog_D& Dialog)
+bool DrawLines (EditorDialog_D& Dialog, float MaxHeight)
 {
 	bool bChanged = false;
-	if (ImGui::BeginChild("##lines", ImVec2(0.0f, GetLinesHeight(Dialog)), ImGuiChildFlags_Borders))
+	if (ImGui::BeginChild(
+		"##lines", ImVec2(0.0f, std::min(GetLinesHeight(Dialog), MaxHeight)), ImGuiChildFlags_Borders))
 	{
 		for (size_t i = 0u; i < Dialog.Lines.size(); ++i)
 		{
@@ -345,7 +350,14 @@ bool DrawLines (EditorDialog_D& Dialog)
 	return text;
 }
 
-void DrawList (const DialogList_D& List)
+[[nodiscard]] float GetListHeight (const DialogList_D& List)
+{
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const float shown = static_cast<float>(std::min<size_t>(List.Lines.size(), ui::kMaxDialogLines));
+	return ImGui::GetTextLineHeightWithSpacing() * shown + 2.0f * style.WindowPadding.y - style.ItemSpacing.y;
+}
+
+void DrawList (const DialogList_D& List, float MaxHeight)
 {
 	const ImGuiStyle& style = ImGui::GetStyle();
 	constexpr const char* copy = "Copy list";
@@ -360,10 +372,7 @@ void DrawList (const DialogList_D& List)
 		ImGui::SetClipboardText(ListAsText(List).CStr());
 	}
 	const float row = ImGui::GetTextLineHeightWithSpacing();
-	const float shown = static_cast<float>(std::min<size_t>(List.Lines.size(), ui::kMaxDialogLines));
-	if (ImGui::BeginChild(
-		"##list", ImVec2(0.0f, row * shown + 2.0f * style.WindowPadding.y - style.ItemSpacing.y),
-		ImGuiChildFlags_Borders))
+	if (ImGui::BeginChild("##list", ImVec2(0.0f, std::min(GetListHeight(List), MaxHeight)), ImGuiChildFlags_Borders))
 	{
 		const float start = ImGui::GetCursorPosX();
 		const float width = ImGui::GetContentRegionAvail().x;
@@ -403,16 +412,20 @@ void DrawList (const DialogList_D& List)
 	return "";
 }
 
-void DrawTable (const DialogTable_D& Table)
+[[nodiscard]] float GetTableHeight (const DialogTable_D& Table)
 {
-	const float row = ImGui::GetTextLineHeight() + 2.0f * ImGui::GetStyle().CellPadding.y;
+	const ImGuiStyle& style = ImGui::GetStyle();
 	const float shown = static_cast<float>(std::min<size_t>(Table.Rows.size(), ui::kMaxDialogLines) + 1u);
+	return (ImGui::GetTextLineHeight() + 2.0f * style.CellPadding.y) * shown + style.ScrollbarSize + 2.0f;
+}
+
+void DrawTable (const DialogTable_D& Table, float MaxHeight)
+{
 	const ImGuiTableFlags flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders
 		| ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit
 		| ImGuiTableFlags_NoSavedSettings;
 	const int columns = static_cast<int>(std::min<size_t>(Table.Columns.size() + 2u, IMGUI_TABLE_MAX_COLUMNS - 1u));
-	if (!ImGui::BeginTable(
-		"##table", columns, flags, ImVec2(0.0f, row * shown + ImGui::GetStyle().ScrollbarSize + 2.0f)))
+	if (!ImGui::BeginTable("##table", columns, flags, ImVec2(0.0f, std::min(GetTableHeight(Table), MaxHeight))))
 	{
 		return;
 	}
@@ -450,6 +463,23 @@ void DrawTable (const DialogTable_D& Table)
 		}
 	}
 	ImGui::EndTable();
+}
+
+
+// Above which height what scrolls is cut, so that all of it together takes no more than Room: the longest gives way first.
+[[nodiscard]] float ShareHeight (std::vector<float> Heights, float Room)
+{
+	std::ranges::sort(Heights);
+	for (size_t i = 0u; i < Heights.size(); ++i)
+	{
+		const float share = Room / static_cast<float>(Heights.size() - i);
+		if (Heights[i] > share)
+		{
+			return std::max(std::floor(share), kMinListLines * ImGui::GetTextLineHeightWithSpacing());
+		}
+		Room -= Heights[i];
+	}
+	return FLT_MAX;
 }
 
 
@@ -697,7 +727,8 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	const ImGuiViewport& viewport = *ImGui::GetMainViewport();
 	const float width = std::min(ui::kDialogWidth * ImGui::GetFontSize(), ui::kMaxDialogShare * viewport.WorkSize.x);
 	ImGui::SetNextWindowPos(viewport.GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, ui::kMaxDialogShare * viewport.WorkSize.y));
+	const float maxHeight = ui::kMaxDialogShare * viewport.WorkSize.y;
+	ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, maxHeight));
 	const FString title = unicode::ToDisplayText(dialog.Title);
 	const FString shownTitle = ui::CutText(title, width - 2.0f * ImGui::GetStyle().FramePadding.x, 1u).front();
 	const FString name = shownTitle + kPopupId;
@@ -714,6 +745,20 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	// Esc is the field's first that is being edited, and the one's that is open over the dialog.
 	const bool bEscapes =
 		!Question.bCovered && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+	std::vector<float> heights;
+	if (!dialog.Lines.empty())
+	{
+		heights.push_back(GetLinesHeight(dialog));
+	}
+	for (const DialogList_D& list : dialog.Lists)
+	{
+		heights.push_back(GetListHeight(list));
+	}
+	if (dialog.Table)
+	{
+		heights.push_back(GetTableHeight(*dialog.Table));
+	}
+	const float longest = ShareHeight(heights, maxHeight - Question.FixedHeight);
 	bool bChanged = false;
 	uint32 named = 0u;
 	if (dialog.Name)
@@ -737,16 +782,16 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 		DrawWrapped(dialog.Text);
 	}
 	bChanged = DrawMenus(dialog.Menus) || bChanged;
-	bChanged = (!dialog.Lines.empty() && DrawLines(dialog)) || bChanged;
+	bChanged = (!dialog.Lines.empty() && DrawLines(dialog, longest)) || bChanged;
 	for (size_t i = 0u; i < dialog.Lists.size(); ++i)
 	{
 		ImGui::PushID(static_cast<int>(i));
-		DrawList(dialog.Lists[i]);
+		DrawList(dialog.Lists[i], longest);
 		ImGui::PopID();
 	}
 	if (dialog.Table)
 	{
-		DrawTable(*dialog.Table);
+		DrawTable(*dialog.Table, longest);
 	}
 	if (dialog.Pick && !dialog.Pick->bAbove)
 	{
@@ -773,6 +818,11 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	if (pressed == none && (named & 2u) != 0u && !bChanged && GetFirstButton(dialog) + 1u < none)
 	{
 		pressed = GetFirstButton(dialog);
+	}
+	Question.FixedHeight = ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y;
+	for (const float height : heights)
+	{
+		Question.FixedHeight -= std::min(height, longest);
 	}
 	const ImGuiContext& context = *ImGui::GetCurrentContext();
 	Question.bCovered = context.OpenPopupStack.Size > context.BeginPopupStack.Size;

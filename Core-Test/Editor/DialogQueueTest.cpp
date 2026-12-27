@@ -243,6 +243,45 @@ TEST(DialogQueueTest, AListIsAsTallAsItsLinesUntilItScrolls)
 	EXPECT_GT(GetListScroll(), 0.0f);
 }
 
+TEST(DialogQueueTest, LongListsLeaveTheButtonsInsideTheWindow)
+{
+	DialogWorld_T world;
+	EditorDialog_D dialog = MakeDialog("Перенести");
+	dialog.Notes = { "Перше.", "Друге." };
+	dialog.Lists.resize(3u);
+	for (editor::DialogList_D& list : dialog.Lists)
+	{
+		list.Text = "Ці файли:";
+		list.Lines.resize(30u, { "Лук.frt", "Icon" });
+	}
+	dialog.Lists[1].Lines.resize(2u);
+	const auto show = [&] (float Height)
+	{
+		ImGui::GetIO().DisplaySize = ImVec2(1280.0f, Height);
+		world.Ask(dialog);
+		world.Run(5u);
+		const ImGuiWindow& window = GetDialogWindow();
+		EXPECT_EQ(window.ScrollMax.y, 0.0f) << "the buttons are seen without scrolling, at " << Height;
+		std::vector<float> heights;
+		for (const ImGuiWindow* child : ImGui::GetCurrentContext()->Windows)
+		{
+			if (child->WasActive && child->ParentWindow == &window)
+			{
+				heights.push_back(child->Size.y);
+			}
+		}
+		world.Press(ImGuiKey_Escape);
+		return heights;
+	};
+	const std::vector<float> tall = show(900.0f);
+	const std::vector<float> low = show(400.0f);
+	ASSERT_EQ(tall.size(), 3u);
+	ASSERT_EQ(low.size(), 3u);
+	EXPECT_LT(low[0], tall[0]);
+	EXPECT_EQ(low[0], low[2]);
+	EXPECT_EQ(low[1], tall[1]) << "a short one stays whole";
+}
+
 TEST(DialogQueueTest, ALongLineIsCutAndItsOptionsStandBelowEachOther)
 {
 	DialogWorld_T world;

@@ -227,6 +227,7 @@ private:
 		Change_T OnChanged;
 		uint32 DrawnFrames = 0u;
 		bool bCovered = false;                 // of the last frame: a menu or the picker was open over it, and Esc is that one's
+		float FixedHeight = 0.0f;              // of the last frame: of the window without what scrolls in it
 		std::optional<DialogAnswer_D> Taken;   // the scripted answer, whose changes were made
 	};
 
