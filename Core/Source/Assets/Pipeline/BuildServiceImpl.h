@@ -61,9 +61,9 @@ FString ToHex64 (uint64 Value);
 
 // The scheduler's step keys: "A:<id64>" builds and stores an asset's step (an upstream need names the same key), "D:<id64>"
 // is its determinism check, "R:<ticket>:<key>" a Rebuild of the step <key>, "T:<id64>:<revision>" a transient build,
-// "I:<id64>" the Translate step of the record Id64 names
-// (M9a decision 12; needed by the record's steps through GetIntermediate, never requested on its own), and "D:I:<id64>"
-// that Translate step's determinism check (needed by the determinism checks of the record's steps).
+// "I:<id64>" the Translate step of the record Id64 names (M9a decision 12; needed by the record's steps through
+// GetIntermediate, never requested on its own), and "D:I:<id64>" that Translate step's determinism check (needed by the
+// determinism checks of the record's steps).
 FString MakeStoreKey (SAssetId64 Id);
 
 FString MakeTranslateKey (SAssetId64 RecordId);
@@ -888,7 +888,7 @@ struct CBuildService::SImpl
 	std::set<FString> FailedSteps;                     // the Entries that are Failed, by step text
 	uint64 FailuresRevision = 0u;                      // moves with every change of what ListBuildProblems reads of the service
 
-	// Notes the failure of Run, which nothing records. Not one of a step whose record's Translate step failed: that step's
+	// Notes the failure of Plan's step, which nothing records. Not one whose record's Translate step failed: that step's
 	// own failure says it, once for all the steps of the record.
 	void NoteLooseFailure (const SStepPlan& Plan, std::span<const FString> Lines);
 	// Key's step ended otherwise, or its failure is recorded.
