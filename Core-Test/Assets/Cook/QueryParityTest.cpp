@@ -7,7 +7,8 @@
 // - every cooked key of every asset has the same value (what CAssetManager::GetTag reads);
 // - every bundle has the same members, every primary asset the same name, found by it, by any case of it and by the names it
 //   had before, and every row the same id, by its key, by the key it had before and by one no row has;
-// - a row by an id it had under the GUID of a table that was consolidated away is the one that ICatalog::ResolveAlias says.
+// - a row by an id it had under the GUID of a table that was consolidated away is the one that ICatalog::ResolveAlias says, also
+//   where the ledger gives the id to a row that is gone, and where that table had itself taken over another.
 // The project has what may set the two apart: rules that leave assets out for each target or for one, bundle members that do not
 // ship (textures without an RHI, references the cook does not follow), references by a GUID that was consolidated away, an asset's
 // and a table's, the GUID of an asset that does not ship among another's former ones, names two assets had, names another asset has
@@ -221,6 +222,8 @@ constexpr uint32 HeirPart = 6u;
 // their keys.
 constexpr uint32 MergedRow = 9u;
 constexpr uint32 MergedIntoRow = 10u;
+// And this one's by a row that is gone, so that the table's own row of that id answers, as for every other.
+constexpr uint32 kDeadRow = 12u;
 
 // The row that has this one's old key: rows 4 and 6 of a table swapped theirs.
 [[nodiscard]] uint32 SwappedRow (uint32 Row)
@@ -255,6 +258,13 @@ constexpr FStringLiteral ProjectRules =
 	"  - { Match: \"/Project/Boss/**\", Labels: [ Boss, Süß ] }\n"
 	"Cook:\n"
 	"  CookedTags: { ManagerTest.Weapon: [ $Labels ], ManagerTest.Character: [ $Labels ], ManagerTest.AmmoRow: [ $Labels ], frt.Texture: [ Width, $Labels ] }\n";
+
+
+// The GUID of an asset that was consolidated into the one that this one absorbed: by the ledger alone.
+[[nodiscard]] SGuid OlderGuidOf (FStringView MountPath)
+{
+	return MakeDerivedGuid(SGuid {}, "query-parity-older", MountPath);
+}
 
 
 // The arena a weapon's arrays take their memory from, which its computed tag reads: older than the types.
@@ -451,6 +461,12 @@ protected:
 				SIdLedgerEntry& entry = ledger.emplace_back();
 				entry.Retired = SAssetId { FormerGuidOf(TablePath(t)), MakeRowId(RowKey(MergedRow)) };
 				entry.Canonical = SAssetId { GuidOf(TablePath(t)), MakeRowId(RowKey(MergedIntoRow)) };
+				SIdLedgerEntry& dead = ledger.emplace_back();
+				dead.Retired = SAssetId { FormerGuidOf(TablePath(t)), MakeRowId(RowKey(kDeadRow)) };
+				dead.Canonical = SAssetId { GuidOf(TablePath(t)), MakeRowId("Nobody") };
+				SIdLedgerEntry& older = ledger.emplace_back();
+				older.Retired = SAssetId { OlderGuidOf(TablePath(t)), 0u };
+				older.Canonical = SAssetId { FormerGuidOf(TablePath(t)), 0u };
 			}
 			FString text = FString::Format(
 				"$type: frt.DataTable\n$rowType: ManagerTest.{}\nRows:{}\n", HasTaggedRows(t) ? "AmmoRow" : "LootRow",
@@ -1087,6 +1103,8 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 	// Rows by their keys, their former keys and keys no row has; and the parts and the tables by the GUIDs of what was consolidated
 	// into them.
 	uint32 formerRows = 0u;
+	uint32 olderRows = 0u;
+	uint32 deadRows = 0u;
 	for (uint32 t = 0u; t < TableCount; ++t)
 	{
 		const SAssetId64 table = IdOf(TablePath(t));
@@ -1126,6 +1144,18 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 			{
 				const SAssetId64 former = MakeAssetId64(SAssetId { FormerGuidOf(TablePath(t)), sub });
 				const SAssetId64 expected = shipped.contains(table.Value) ? dev.ResolveAlias(former) : SAssetId64 {};
+				// The asset before that one: the same table, but for the row that the ledger names by the later GUID alone.
+				const SAssetId64 older = MakeAssetId64(SAssetId { OlderGuidOf(TablePath(t)), sub });
+				const SAssetId64 expectedOlder =
+					shipped.contains(table.Value) ? dev.ResolveAlias(older) : SAssetId64 {};
+				olderRows += expectedOlder.IsValid() ? 1u : 0u;
+				EXPECT_EQ(package.ResolveAlias(older), expectedOlder)
+					<< "row " << r << " (" << sub << ") of what became the table that became " << TablePath(t).CStr();
+				if (r == kDeadRow && sub == MakeRowId(RowKey(kDeadRow)) && expected.IsValid())
+				{
+					++deadRows;
+					EXPECT_EQ(expected, MakeAssetId64(SAssetId { GuidOf(TablePath(t)), sub })) << TablePath(t).CStr();
+				}
 				formerRows += expected.IsValid() && sub != 0u ? 1u : 0u;
 				EXPECT_EQ(package.ResolveAlias(former), expected)
 					<< "row " << r << " (" << sub << ") of the table that became " << TablePath(t).CStr();
@@ -1153,6 +1183,8 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 		}
 	}
 	EXPECT_GT(formerRows, 100u);
+	EXPECT_GT(olderRows, 100u);
+	EXPECT_GT(deadRows, 5u);
 	// A row by its table's path is the row by its table's name: the same answer, and the same words where there is none.
 	uint32 namedRows = 0u;
 	for (const uint32 t : { RowTables[0], RowTables[1], 3u, 9u, 12u, 22u })
