@@ -527,8 +527,8 @@ std::optional<PickedAsset_D> AssetPicker_T::DrawContent (const AssetPickerHost_H
 		ImGui::SameLine();
 		DrawFolders(*Host.View);
 	}
-	(void)Search.DrawChips(bar);
-	if (input.bChanged)
+	const bool bTakenOut = Search.DrawChips(bar);
+	if (input.bChanged || bTakenOut)
 	{
 		MarkedAsset = {};   // the first line is marked again
 		bLinesDirty = true;

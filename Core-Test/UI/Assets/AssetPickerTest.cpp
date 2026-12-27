@@ -2,7 +2,8 @@
 // - what is typed narrows the list, Up and Down move over the lines that can be picked, Enter picks, Esc picks nothing;
 // - the first line that can be picked is marked, and the mark stays on its asset while the list changes under it;
 // - candidates stand first, then the recent ones, then all, and what was picked is the first recent one the next time;
-// - a text that is wrong picks nothing that the last right one did not find;
+// - a text that is wrong picks nothing that the last right one did not find, and a part that is taken out of it changes the
+//   lines at once;
 // - a picker of rows shows them below their tables; one of a field that needs a value offers no "None".
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -48,6 +49,26 @@ struct PickerWorld_T : test::WidgetTestWorld_T
 		ui::AssetPickerSetup_D setup;
 		setup.Request.Target = GetCore().Texture;
 		Open(std::move(setup));
+	}
+
+	// The window of the picker.
+	[[nodiscard]] static ImRect GetWindow ()
+	{
+		const ImGuiContext& context = *ImGui::GetCurrentContext();
+		const bool bOpen = !context.OpenPopupStack.empty() && context.OpenPopupStack[0].Window != nullptr;
+		EXPECT_TRUE(bOpen);
+		return bOpen ? context.OpenPopupStack[0].Window->Rect() : ImRect();
+	}
+
+	// The cross of the first part of the text, which stands below the field.
+	void ClickFirstCross (const char* Part)
+	{
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const ImRect window = GetWindow();
+		Click(ImVec2(
+			window.Min.x + style.WindowPadding.x + style.FramePadding.x * 3.0f + ImGui::CalcTextSize(Part).x + 2.0f,
+			window.Min.y + style.WindowPadding.y + ImGui::GetTextLineHeightWithSpacing()
+				+ ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeight() * 0.5f));
 	}
 
 	[[nodiscard]] FString Marked () const { return NameOf(Picker.GetMarked()); }
@@ -131,6 +152,19 @@ TEST(AssetPickerTest, AWrongTextPicksNothingThatItDidNotFind)
 	}
 	world.Press(ImGuiKey_Enter);
 	EXPECT_EQ(world.Picked, (PickedAsset_D { world.IdOf("/Project/Images/Rock10.png"), false }));
+}
+
+TEST(AssetPickerTest, ThePartThatIsTakenOutCountsAtOnce)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	NoteRecentAsset(world.State, GetTypeName(world.GetCore().Texture), world.IdOf("/Project/Images/Цегла.png"));
+	world.OpenImages();
+	world.Type("rock");
+	ASSERT_EQ(world.Marked(), "Rock2");
+	world.ClickFirstCross("rock");
+	EXPECT_EQ(world.Marked(), "Цегла") << "the lines are those without it";
+	EXPECT_TRUE(world.Read().View().Contains("All 5")) << world.Read().CStr();
 }
 
 TEST(AssetPickerTest, TheMarkStaysOnItsAssetWhileTheProjectChanges)
