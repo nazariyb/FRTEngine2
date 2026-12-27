@@ -50,78 +50,19 @@
 using namespace frt;
 using namespace frt::assets;
 using frt::test::CRecordingVcsProvider;
+using frt::test::meta::CopyStep;
 using frt::test::meta::CWriterTree;
+using frt::test::meta::FileStep;
+using frt::test::meta::HashOf;
 using frt::test::meta::MakeMetaText;
+using frt::test::meta::MakeOp;
+using frt::test::meta::PathStep;
+using frt::test::meta::RewriteStep;
+using frt::test::meta::WriteStep;
 
 
 namespace
 {
-// A create (Prior Absent).
-SAssetOpStep WriteStep (FStringView Path, FStringView Text)
-{
-	SAssetOpStep step;
-	step.Kind = EAssetOpStep::WriteFile;
-	step.Path = FString(Path);
-	step.Bytes.assign(Text.AsBytes().begin(), Text.AsBytes().end());
-	return step;
-}
-
-// A rewrite of a file the planner read as Read.
-SAssetOpStep RewriteStep (FStringView Path, FStringView Text, FStringView Read)
-{
-	SAssetOpStep step = WriteStep(Path, Text);
-	step.Prior = EAssetOpPrior::Holds;
-	step.PriorHash = hash::HashContent(Read.AsBytes());
-	return step;
-}
-
-SAssetOpStep PathStep (EAssetOpStep Kind, FStringView Path, FStringView ToPath = FStringView())
-{
-	SAssetOpStep step;
-	step.Kind = Kind;
-	step.Path = FString(Path);
-	step.ToPath = FString(ToPath);
-	return step;
-}
-
-hash::SContentHash HashOf (FStringView Text)
-{
-	return hash::HashContent(Text.AsBytes());
-}
-
-// A Move or a Trash of a file that holds Text.
-SAssetOpStep FileStep (EAssetOpStep Kind, FStringView Path, FStringView Text, FStringView ToPath = FStringView())
-{
-	SAssetOpStep step = PathStep(Kind, Path, ToPath);
-	step.Hash = HashOf(Text);
-	return step;
-}
-
-// A copy of a file that holds Text to where none is, or over one that holds *Read.
-SAssetOpStep CopyStep (
-	FStringView From,
-	FStringView To,
-	FStringView Text,
-	std::optional<FStringView> Read = std::nullopt)
-{
-	SAssetOpStep step = FileStep(EAssetOpStep::CopyFile, From, Text, To);
-	if (Read.has_value())
-	{
-		step.Prior = EAssetOpPrior::Holds;
-		step.PriorHash = HashOf(*Read);
-	}
-	return step;
-}
-
-SAssetOp MakeOp (std::vector<SAssetOpStep> Steps)
-{
-	SAssetOp op;
-	op.Id = SGuid::NewRandom();
-	op.Verb = "test";
-	op.Steps = std::move(Steps);
-	return op;
-}
-
 std::vector<FString> Sorted (std::vector<FString> Files)
 {
 	std::sort(Files.begin(), Files.end(), [] (const FString& A, const FString& B)
