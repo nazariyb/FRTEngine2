@@ -33,6 +33,10 @@ static_assert(static_cast<uint32>(EVcsState::OutOfDate) + 1u == kVcsStateCount);
 #if FRT_WITH_DEV_TOOLS
 // How often a provider is asked whether it is still rewriting the tree: it looks at files for that, on the main thread.
 constexpr uint32 kRewritingPollMs = 100u;
+// A question that a provider refused is put again by itself after two settle times, then four, up to 2^kMaxRetryDoublings: 96 s
+// with the usual 1500 ms. The shortest settle time that counts for that keeps a setting of 0 from asking in every frame.
+constexpr uint32 kMaxRetryDoublings = 6u;
+constexpr uint32 kMinRetryMs = 500u;
 #endif
 }
 
@@ -297,6 +301,8 @@ struct VcsStatusTable_T::Impl_T
 		std::optional<uint64> WantedSinceMs;
 		std::optional<uint64> AskedAtMs;
 		std::optional<uint64> RewritingAtMs;   // when the provider was last seen rewriting the tree
+		std::optional<uint64> RefusedAtMs;     // when it last refused, until a request
+		uint32 Refusals = 0u;                  // in a row
 		double Milliseconds = 0.0;
 		FString Failure;   // the last one, said once
 	};
@@ -314,6 +320,12 @@ struct VcsStatusTable_T::Impl_T
 	[[nodiscard]] static bool HasPassed (const std::optional<uint64>& SinceMs, uint64 NowMs, uint64 WaitMs) noexcept
 	{
 		return !SinceMs.has_value() || NowMs < *SinceMs || NowMs - *SinceMs >= WaitMs;
+	}
+
+	// How long a refused question waits when nobody requests it.
+	[[nodiscard]] uint64 GetRetryMs (const MountState_T& State) const noexcept
+	{
+		return uint64 { (std::max)(SettleMs, kMinRetryMs) } << (std::min)(State.Refusals, kMaxRetryDoublings);
 	}
 
 	// A checkout or a step of a rebase is under way. Not IsBusy: an open merge is that for hours, and writes nothing.
@@ -346,6 +358,8 @@ struct VcsStatusTable_T::Impl_T
 		state.WantedSinceMs.reset();
 		state.AskedAtMs.reset();
 		state.RewritingAtMs.reset();
+		state.RefusedAtMs.reset();
+		state.Refusals = 0u;
 		state.Failure.Clear();
 		if (Snapshot->Mounts[Mount] != nullptr)
 		{
@@ -368,6 +382,7 @@ struct VcsStatusTable_T::Impl_T
 		State.bWantedOnceIdle = !bIdle;
 		State.WantedSinceMs.reset();
 		State.AskedAtMs = NowMs;
+		State.RefusedAtMs.reset();
 		Pool.Submit(jobs::EWorkPriority::Normal, CancelGroup, [guard = VcsQuestionGuard_T(State.Question)] ()
 		{
 			VcsQuestion_T& question = *guard.Question;
@@ -411,8 +426,13 @@ struct VcsStatusTable_T::Impl_T
 					Mount.GetRootMountPath(), question->Failure);
 				State.Failure = question->Failure;
 			}
-			return;   // what was known is still the best there is
+			// What was known is still the best there is. It may be a passing one, and nobody requests anything when it is over.
+			++State.Refusals;
+			State.RefusedAtMs = NowMs;
+			State.bWanted = true;
+			return;
 		}
+		State.Refusals = 0u;
 		State.Failure.Clear();
 		if (question->Answer != Snapshot->Mounts[Mount.Id])
 		{
@@ -477,6 +497,7 @@ void VcsStatusTable_T::Request ()
 	for (Impl_T::MountState_T& state : Impl->States)
 	{
 		state.bWanted = state.Provider != nullptr;
+		state.RefusedAtMs.reset();
 		if (state.Question != nullptr)
 		{
 			state.Question->bOvertaken = true;
@@ -515,6 +536,7 @@ void VcsStatusTable_T::Pump (uint64 NowMs)
 		}
 		const bool bIdle = s.Registry.IsIdle();
 		if (s.HasPassed(state.AskedAtMs, NowMs, s.SettleMs)
+			&& s.HasPassed(state.RefusedAtMs, NowMs, s.GetRetryMs(state))
 			&& (bIdle || (state.bWanted && s.HasPassed(state.WantedSinceMs, NowMs, s.SettleMs)))
 			&& !s.IsRewritingTree(state, NowMs))
 		{

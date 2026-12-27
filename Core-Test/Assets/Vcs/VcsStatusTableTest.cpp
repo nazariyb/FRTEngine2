@@ -612,6 +612,52 @@ TEST_F(VcsStatusTableTest_T, ARefusalLeavesWhatWasKnownAndIsSaidOnce)
 	EXPECT_EQ(StateOf(kRock), "clean");
 }
 
+TEST_F(VcsStatusTableTest_T, ARefusedQuestionIsPutAgainByItselfAfterLongerAndLongerWaits)
+{
+	WriteAsset("Дані/Камінь.bin");
+	Start({ .Providers = { { ProjectMountId, &Project } } });
+	Set(kRock, EVcsState::Modified);
+	Project.Inner.Refuse("StatusOf", EVcsError::Offline, "the server does not answer");
+	ASSERT_TRUE(FramesUntil([this] { return Project.GetBegun() == 1u; }));
+	WaitForAnswers();
+	uint32 begun = 1u;
+	for (const uint32 wait : { 2u, 4u, 8u, 16u, 32u, 64u, 64u })
+	{
+		NowMs += wait * kSettleMs - 1u;
+		Idle();
+		ASSERT_EQ(Project.GetBegun(), begun) << "before " << wait << " settle times";
+		NowMs += 1u;
+		++begun;
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			Frame();
+			return Project.GetBegun() == begun;
+		}, std::chrono::seconds(10))) << "after " << wait << " settle times";
+		WaitForAnswers();
+	}
+
+	// A request says that something changed: it is asked at once, and an answer ends the waiting.
+	Project.Inner.Refuse("StatusOf", EVcsError::None);
+	NowMs += kSettleMs;
+	Idle();
+	EXPECT_EQ(Project.GetBegun(), begun);
+	Table->Request();
+	ASSERT_TRUE(Answered());
+	EXPECT_EQ(StateOf(kRock), "modified");
+	NowMs += 100u * kSettleMs;
+	Idle();
+	EXPECT_EQ(Project.GetBegun(), begun + 1u);
+	Project.Inner.Refuse("StatusOf", EVcsError::Offline, "the server does not answer");
+	Table->Request();
+	ASSERT_TRUE(FramesUntil([&] { return Project.GetBegun() == begun + 2u; }));
+	WaitForAnswers();
+	Project.Inner.Refuse("StatusOf", EVcsError::None);
+	Set(kRock, EVcsState::Clean);
+	NowMs += 2u * kSettleMs;
+	ASSERT_TRUE(Answered()) << "the waits begin anew";
+	EXPECT_EQ(StateOf(kRock), "clean");
+}
+
 // A checkout leaves one half of its files old for a while, and its end tells nobody when no file of the content changed.
 TEST_F(VcsStatusTableTest_T, NoQuestionIsPutAndNoAnswerTakenWhileTheTreeIsBeingRewritten)
 {

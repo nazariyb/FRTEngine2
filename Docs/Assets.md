@@ -3431,7 +3431,8 @@ Git gives the first six; the last three are for a server that knows who works on
   the content and has no state here. The engine's files are asked of the engine's own repository, a submodule too.
 - **It never waits.** The question runs on a worker, and until the first answer nothing is known and nothing shown. An
   answer that a newer request has overtaken is dropped and the question put again, but never two in a row. When the
-  provider refuses, one warning in the log says why, and what was known stays.
+  provider refuses, one warning in the log says why, what was known stays, and the question is put again by itself: after
+  twice `VcsSettleMs`, then four times, up to 64 times.
 - **`VCS003`**, one half of a pair tracked and the other not, comes from the same answer, so the Asset problems panel asks
   no provider itself. `assets validate` has no table and asks once.
 

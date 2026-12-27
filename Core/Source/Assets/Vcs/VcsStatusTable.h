@@ -118,7 +118,8 @@ public:
 	 * and none while it rewrites the tree (IVcsProvider::IsRewritingTree): half of its files are old then.
 	 *
 	 * An answer that comes while the tree is being rewritten is dropped and the question put again. So is one that comes after a
-	 * newer request, but only one in a row: files that change all the time would else keep every answer out. Never waits.
+	 * newer request, but only one in a row: files that change all the time would else keep every answer out. A question that the
+	 * provider refused is put again after a while, each time a longer one, or at the next request. Never waits.
 	 */
 	void Pump (uint64 NowMs);
 	// Before the registry, the providers and the pool go: waits for the questions under way and asks nothing more. The
