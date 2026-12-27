@@ -43,6 +43,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ProblemList.h"
+#include "Assets/Meta/ReferenceRewriter.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
@@ -695,6 +696,7 @@ TEST(DocumentWriters, ADedupeRewritesItsDocumentLosersWithTheBatchsMapAndLeavesT
 	EXPECT_EQ(Find(problems, Meta003, P("Weapons2/A.frt.meta")), nullptr) << Describe(problems).CStr();
 }
 
+// The changes that the dedupe asks of RewriteReferences: each GUID of its map to the new one, the hints left alone.
 TEST(DocumentWriters, TheDocumentRemapChangesOnlyAssetGuidsOfTheMapAtAnyDepth)
 {
 	reflect::CDataTree tree;
@@ -708,8 +710,10 @@ TEST(DocumentWriters, TheDocumentRemapChangesOnlyAssetGuidsOfTheMapAtAnyDepth)
 	const SGuid a = *SGuid::Parse(GuidA);
 	const SGuid b = *SGuid::Parse(GuidB);
 	const SGuid c = *SGuid::Parse(GuidChest);
-	const std::pair<SGuid, SGuid> map[] = { { a, c }, { b, a } };
-	ASSERT_TRUE(RemapDocumentGuids(edit, map));
+	const ReferenceChange_D changes[] = { ReferenceChange_D::OfAsset(a, c), ReferenceChange_D::OfAsset(b, a) };
+	std::vector<FString> left;
+	ASSERT_TRUE(RewriteReferences(edit, changes, left));
+	EXPECT_TRUE(left.empty());
 	const reflect::CDataTree out = edit.Finish();
 	EXPECT_EQ(out.GetRoot().Find("A.$asset").GetText(), GuidChest);
 	EXPECT_EQ(out.GetRoot().Find("A.hint").GetText(), "h");
