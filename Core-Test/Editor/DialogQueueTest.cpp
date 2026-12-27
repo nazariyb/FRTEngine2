@@ -4,7 +4,9 @@
 //   presses it, Esc always the last;
 // - whoever asked hears of every tick, and of the list as it was before the first one;
 // - in a scripted run the dialog is drawn once and takes the answer that was given for it, as data: the ticks, then the
-//   button; without an answer, or with one that it does not know, its last button.
+//   button; without an answer, or with one that it does not know, its last button;
+// - a name, a menu and a tick are heard of as the ticks of the list are; Esc closes what is open over the dialog first;
+// - a dialog that is taken away answers nothing, and the next one begins as any other.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
@@ -77,6 +79,14 @@ using Answers_T = std::vector<FString>;
 		}
 	}
 	return -1.0f;
+}
+
+// The window of the dialog that is shown.
+[[nodiscard]] ImGuiWindow& GetDialogWindow ()
+{
+	ImGuiWindow* const window = ImGui::FindWindowByName("###EditorDialog");
+	frt_assert(window != nullptr);
+	return *window;
 }
 }
 
@@ -223,5 +233,138 @@ TEST(DialogQueueTest, AListIsAsTallAsItsLinesUntilItScrolls)
 	world.Ask(dialog);
 	world.Run(4u);
 	EXPECT_GT(GetListScroll(), 0.0f);
+}
+
+TEST(DialogQueueTest, ANameIsTypedAndEnterInItPressesTheFirstButton)
+{
+	DialogWorld_T world;
+	EditorDialog_D dialog = MakeDialog("Дублювати");
+	dialog.Name = editor::DialogName_D { "Дублювати як", "Лук_1", {} };
+	std::vector<FString> heard;
+	world.Ask(dialog, [&heard] (EditorDialog_D& Changed)
+	{
+		heard.push_back(Changed.Name->Value);
+		Changed.Buttons[0].Refusal =
+			Changed.Name->Value == FStringView("Лук") ? FString("the name is taken") : FString();
+	});
+	world.Run(3u);
+	const auto draw = [&world] { world.Queue.Draw(false); };
+	world.Frames.Activate(GetDialogWindow().GetID("##name"), draw);
+	world.Frames.Type("Меч", draw);
+	EXPECT_EQ(heard, (Answers_T { "Лук_1", "Меч" })) << "typing takes the place of the name that was offered";
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers, (Answers_T { "Дублювати: Так" }));
+	EXPECT_EQ(world.Last.Name->Value, "Меч");
+
+	// Of a name that is refused Enter only leaves the field.
+	dialog.Name->Value = "Лук";
+	dialog.Buttons = { { "Так", "the name is taken" }, { "Скасувати" } };
+	world.Ask(dialog);
+	world.Run(3u);
+	world.Frames.Activate(GetDialogWindow().GetID("##name"), draw);
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers.size(), 1u);
+	EXPECT_TRUE(world.Queue.IsOpen());
+}
+
+TEST(DialogQueueTest, EscClosesAnOpenMenuBeforeTheDialog)
+{
+	DialogWorld_T world;
+	EditorDialog_D dialog = MakeDialog("Таблиця");
+	dialog.Menus = { { "Delimiter", { ",", ";", "Tab" }, 1u } };
+	dialog.Check = editor::DialogCheck_D { "Видалити решту", false };
+	std::vector<FString> heard;
+	world.Ask(dialog, [&heard] (EditorDialog_D& Changed)
+	{
+		heard.push_back(FString::Format("{} {}", Changed.Menus[0].Chosen, Changed.Check->bSet ? "x" : "-"));
+	});
+	world.Run(3u);
+	const auto draw = [&world] { world.Queue.Draw(false); };
+	const ImGuiID menu = ImHashStr("##menu", 0u, GetDialogWindow().GetID("Delimiter"));
+	world.Frames.Activate(menu, draw);
+	EXPECT_EQ(ImGui::GetCurrentContext()->OpenPopupStack.Size, 2) << "the menu is open over the dialog";
+	world.Press(ImGuiKey_Escape);
+	EXPECT_TRUE(world.Answers.empty());
+	EXPECT_EQ(ImGui::GetCurrentContext()->OpenPopupStack.Size, 1);
+	world.Frames.Activate(menu, draw);
+	world.Press(ImGuiKey_DownArrow);
+	world.Press(ImGuiKey_Enter);
+	world.Frames.Activate(GetDialogWindow().GetID("Видалити решту"), draw);
+	EXPECT_EQ(heard, (Answers_T { "1 -", "2 -", "2 x" }));
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Answers, (Answers_T { "Таблиця: Скасувати" }));
+}
+
+TEST(DialogQueueTest, ADialogThatIsTakenAwayAnswersNothing)
+{
+	DialogWorld_T world;
+	const uint64 first = world.Queue.Ask(MakeDialog("Перший"), [] (const EditorDialog_D&, uint32) { FAIL(); });
+	world.Run(3u);
+	world.Press(ImGuiKey_RightArrow);
+	ASSERT_NE(world.Queue.Find(first), nullptr);
+	world.Queue.Drop(first);
+	EXPECT_EQ(world.Queue.Find(first), nullptr);
+	world.Ask(MakeDialog("Другий"));
+	world.Run(3u);
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers, (Answers_T { "Другий: Так" })) << "the focus is not where the other dialog had it";
+
+	const uint64 last = world.Queue.Ask(MakeDialog("Третій"), [] (const EditorDialog_D&, uint32) { FAIL(); });
+	world.Run(3u);
+	world.Queue.Drop(last);
+	world.Run(3u);
+	EXPECT_FALSE(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+		<< "nothing is left to swallow the clicks";
+}
+
+TEST(DialogQueueTest, NothingIsPressedWhileTheDialogIsBusy)
+{
+	DialogWorld_T world;
+	world.Ask(MakeDialog("Перенести"));
+	world.Run(3u);
+	world.Queue.Find(1u)->bBusy = true;
+	world.Press(ImGuiKey_Enter);
+	EXPECT_TRUE(world.Answers.empty());
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Answers, (Answers_T { "Перенести: Скасувати" })) << "it can be given up at any time";
+
+	// A scripted answer waits for it too.
+	world.bUnattended = true;
+	world.Queue.Answer({ "Так" });
+	world.Ask(MakeDialog("Перенести"));
+	world.Queue.Find(2u)->bBusy = true;
+	world.Run(5u);
+	EXPECT_EQ(world.Answers.size(), 1u);
+	world.Queue.Find(2u)->bBusy = false;
+	world.Run();
+	EXPECT_EQ(world.Answers.back(), "Перенести: Так");
+}
+
+TEST(DialogQueueTest, AScriptedAnswerFillsInTheFields)
+{
+	DialogWorld_T world;
+	world.bUnattended = true;
+	EditorDialog_D dialog = MakeDialog("Таблиця");
+	dialog.Name = editor::DialogName_D { "Дублювати як", "Лук_1", {} };
+	dialog.Menus = { { "Delimiter", { ",", ";" }, 0u }, { "Decimal sign", { ".", "," }, 0u } };
+	dialog.Check = editor::DialogCheck_D { "Видалити решту", false };
+	dialog.Lines.resize(1u);
+	dialog.Lines[0].Subject = "material:Шкіра";
+	dialog.Choices = { { "is now", { "material:A", "material:B" }, ~0u, true } };
+	DialogAnswer_D answer;
+	answer.Button = "Так";
+	answer.Name = "Меч";
+	answer.Menus = { { "Decimal sign", {}, 1u } };
+	answer.Check = true;
+	answer.Lines = { { .Subject = "material:Шкіра", .Proposed = "material:B" } };
+	world.Queue.Answer(answer);
+	world.Ask(dialog);
+	world.Run(2u);
+	ASSERT_EQ(world.Answers, (Answers_T { "Таблиця: Так" }));
+	EXPECT_EQ(world.Last.Name->Value, "Меч");
+	EXPECT_EQ(world.Last.Menus[0].Chosen, 0u);
+	EXPECT_EQ(world.Last.Menus[1].Chosen, 1u);
+	EXPECT_TRUE(world.Last.Check->bSet);
+	EXPECT_EQ(world.Last.Choices[0].Chosen, 1u);
 }
 #endif

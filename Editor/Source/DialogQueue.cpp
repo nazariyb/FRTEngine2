@@ -94,6 +94,10 @@ bool DrawOptions (DialogLineChoice_D& Choice)
 					Choice.Chosen = i;
 					bChanged = true;
 				}
+				if (i == Choice.Chosen)
+				{
+					ImGui::SetItemDefaultFocus();
+				}
 			}
 			ImGui::EndCombo();
 		}
@@ -408,6 +412,10 @@ bool DrawMenus (std::vector<DialogMenu_D>& Menus)
 					menu.Chosen = i;
 					bChanged = true;
 				}
+				if (i == menu.Chosen)
+				{
+					ImGui::SetItemDefaultFocus();
+				}
 			}
 			ImGui::EndCombo();
 		}
@@ -584,7 +592,8 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 {
 	EditorDialog_D& dialog = Question.Dialog;
 	const uint32 none = static_cast<uint32>(dialog.Buttons.size());
-	if (!ImGui::IsPopupOpen(kPopupId))
+	// Also in the place of a dialog that was taken away: the focus begins anew.
+	if (Question.DrawnFrames == 1u || !ImGui::IsPopupOpen(kPopupId))
 	{
 		ImGui::OpenPopup(kPopupId);
 	}

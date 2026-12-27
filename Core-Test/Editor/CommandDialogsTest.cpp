@@ -1,0 +1,736 @@
+// What the commands ask before they run (Editor/Source/CommandDialogs.h), over plans that nobody made. Invariants:
+// - a plan that has nothing to ask is submitted at once, and so is one that is refused, whose refusal the line about the
+//   commands shows;
+// - each dialog says what the plan found, and what the user makes of it is in the command that is submitted, by the items
+//   and options that its kind has;
+// - a deletion offers to put another asset in the place of what is deleted, and Enter alone never deletes;
+// - while a dialog is open the plan is made again when the registry, a document or what the user chose changes: until it is
+//   there only Cancel can be pressed, and what the user had changed stays;
+// - commands are asked one after another, and one whose documents are saved first may ask again.
+#include "UI/Assets/WidgetTestWorld.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <algorithm>
+#include <map>
+#include <optional>
+
+#include "TestCommon.h"
+
+#include "Assets/Meta/AssetCommandRunner.h"
+#include "Assets/Meta/AssetCommands.h"
+
+#include "CommandDialogs.h"
+#include "DialogQueue.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::editor;
+
+
+namespace
+{
+using Names_T = std::vector<FString>;
+using enum AssetCommandKind_E;
+
+constexpr FStringLiteral kBrick = "/Project/Images/Цегла.png";
+constexpr FStringLiteral kTree = "/Project/Images/Дерево.png";
+
+[[nodiscard]] Names_T ButtonsOf (const EditorDialog_D& Dialog)
+{
+	Names_T buttons;
+	for (const DialogButton_D& button : Dialog.Buttons)
+	{
+		buttons.push_back(button.Refusal.IsEmpty() ? button.Label : FString::Format("({})", button.Label));
+	}
+	return buttons;
+}
+
+[[nodiscard]] Names_T LinesOf (const DialogList_D& List)
+{
+	Names_T lines;
+	for (const DialogListLine_D& line : List.Lines)
+	{
+		lines.push_back(line.Where.IsEmpty() ? line.Subject : FString::Format("{} | {}", line.Subject, line.Where));
+	}
+	return lines;
+}
+
+[[nodiscard]] PlanChoice_D MakeChoice (FStringView Subject, FStringView Proposed, std::vector<FString> Candidates = {})
+{
+	PlanChoice_D choice;
+	choice.Subject = FString(Subject);
+	choice.Proposed = FString(Proposed);
+	choice.Candidates = std::move(Candidates);
+	return choice;
+}
+
+[[nodiscard]] SDiagnostic MakeRefusal (FStringView Message)
+{
+	SDiagnostic refusal;
+	refusal.Severity = ESeverity::Error;
+	refusal.Message = FString(Message);
+	return refusal;
+}
+
+
+// The dialogs over a project, and in place of the editor's commands something that makes any plan and runs nothing.
+struct CommandWorld_T : test::WidgetTestWorld_T
+{
+	CommandWorld_T ()
+	{
+		Host.RequestPlan = [this] (SAssetCommand Command)
+		{
+			Requested.push_back(std::move(Command));
+			return static_cast<uint64>(Requested.size());
+		};
+		Host.GetPlan = [this] (uint64 Ticket) -> const AssetCommandPlan_D*
+		{
+			if (bHoldPlans)
+			{
+				return nullptr;
+			}
+			Made = Plan(Requested[Ticket - 1u]);
+			return &*Made;
+		};
+		Host.GetState = [] (uint64) { return AssetCommandState_E::Running; };
+		Host.Submit = [this] (SAssetCommand Command) { Submitted.push_back(std::move(Command)); };
+		Host.GetDocumentStamp = [this] (const SAssetCommand&) { return DocumentStamp; };
+		Host.View = &View();
+	}
+
+	// ---- commands ----
+	[[nodiscard]] SAssetCommand Make (AssetCommandKind_E Kind, std::initializer_list<FStringView> Paths = {}) const
+	{
+		SAssetCommand command;
+		command.Kind = Kind;
+		for (const FStringView path : Paths)
+		{
+			command.Items.push_back({ IdOf(path), {}, {} });
+		}
+		return command;
+	}
+
+	[[nodiscard]] AssetUse_D MakeUse (
+		FStringView User,
+		FStringView Where,
+		AssetUseKind_E Kind = AssetUseKind_E::Reference)
+	{
+		AssetUse_D use;
+		use.UserPath = FString(User);
+		use.Where = FString(Where);
+		use.Kind = Kind;
+		return use;
+	}
+
+	// The dialog of Command over Given, as it is shown.
+	[[nodiscard]] EditorDialog_D Show (const SAssetCommand& Command, const AssetCommandPlan_D& Given) const
+	{
+		EditorDialog_D dialog = MakeCommandDialog(Command, Given, View());
+		UpdateCommandDialog(Command, Given, dialog);
+		return dialog;
+	}
+
+	// ---- frames of the editor ----
+	void Step (uint32 Count = 1u)
+	{
+		for (uint32 i = 0u; i < Count; ++i)
+		{
+			Host.Seconds += 1.0 / 60.0;
+			Dialogs.Update(Host, Queue);
+			Frames.Run([this] { Queue.Draw(bUnattended, { &View(), nullptr, {} }); });
+		}
+	}
+
+	void PressKey (ImGuiKey Key)
+	{
+		ImGui::GetIO().AddKeyEvent(Key, true);
+		Step(2u);
+		ImGui::GetIO().AddKeyEvent(Key, false);
+		Step(2u);
+	}
+
+	// The dialog that is open, which only a scripted answer or a key ends.
+	[[nodiscard]] EditorDialog_D* GetShown ()
+	{
+		for (uint64 number = 1u; number < 40u; ++number)
+		{
+			if (EditorDialog_D* const dialog = Queue.Find(number))
+			{
+				return dialog;
+			}
+		}
+		return nullptr;
+	}
+
+	CommandDialogsHost_H Host;
+	CommandDialogs_T Dialogs;
+	DialogQueue_T Queue;
+	std::function<AssetCommandPlan_D(const SAssetCommand&)> Plan = [] (const SAssetCommand&)
+	{
+		return AssetCommandPlan_D {};
+	};
+	std::optional<AssetCommandPlan_D> Made;
+	std::vector<SAssetCommand> Requested;
+	std::vector<SAssetCommand> Submitted;
+	uint64 DocumentStamp = 0u;
+	bool bHoldPlans = false;
+	bool bUnattended = false;
+};
+}
+
+
+TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	const SAssetCommand command = world.Make(Delete, { kBrick, kTree });
+	AssetCommandPlan_D plan;
+	EditorDialog_D dialog = world.Show(command, plan);
+	EXPECT_EQ(dialog.Title, "Delete 2 assets: Цегла.png, Дерево.png");
+	EXPECT_EQ(dialog.Text, "Nothing uses it.");
+	EXPECT_EQ(dialog.Notes, (Names_T { "The files go to the Recycle Bin. Ctrl+Z brings them back." }));
+	EXPECT_FALSE(dialog.Pick);
+
+	plan.Uses = {
+		world.MakeUse("/Project/M_Floor.frt", "BaseColor"), world.MakeUse("/Project/M_Wall.frt", "Normal"),
+		world.MakeUse("/Project/Data/Weapons.frt#Rifle", "Icon"),
+		world.MakeUse("Source/Game.cpp", "41:7", AssetUseKind_E::Code)
+	};
+	dialog = world.Show(command, plan);
+	ASSERT_EQ(dialog.Lists.size(), 1u);
+	EXPECT_EQ(dialog.Lists[0].Text, "Used by 3 assets and 1 line of code:");
+	EXPECT_EQ(
+		LinesOf(dialog.Lists[0]),
+		(Names_T {
+			"M_Floor.frt | BaseColor", "M_Wall.frt | Normal", "Weapons.frt#Rifle | Icon", "Game.cpp:41 | FRT_ASSET"
+		}));
+	EXPECT_EQ(
+		dialog.Notes,
+		(Names_T {
+			"Paths written as plain text in code are not found.",
+			"4 references will be reported as REF001.",
+			"The files go to the Recycle Bin. Ctrl+Z brings them back."
+		}));
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Delete", "Cancel" }));
+	EXPECT_TRUE(dialog.Buttons[0].bDiscards);
+	const std::optional<SAssetCommand> deletion = MakeAnsweredCommand(command, dialog, 0u);
+	EXPECT_EQ(deletion, command);
+	EXPECT_EQ(MakeAnsweredCommand(command, dialog, 1u), std::nullopt);
+
+	ASSERT_TRUE(dialog.Pick);
+	EXPECT_EQ(dialog.Pick->Request.Target, world.GetCore().Texture) << "only an image can take the place of images";
+	dialog.Pick->bTicked = true;
+	UpdateCommandDialog(command, plan, dialog);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Replace and delete)", "Cancel" })) << "nothing is picked";
+	EXPECT_EQ(dialog.Notes.size(), 2u) << "no reference will be broken";
+	dialog.Pick->Picked = world.IdOf(kTree);
+	UpdateCommandDialog(command, plan, dialog);
+	EXPECT_EQ(dialog.Buttons[0].Refusal, "It cannot take its own place");
+	dialog.Pick->Picked = world.IdOf("/Project/Images/Rock2.png");
+	UpdateCommandDialog(command, plan, dialog);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Replace and delete", "Cancel" }));
+	const std::optional<SAssetCommand> replaced = MakeAnsweredCommand(command, dialog, 0u);
+	ASSERT_TRUE(replaced);
+	EXPECT_EQ(replaced->Kind, Consolidate);
+	ASSERT_EQ(replaced->Items.size(), 2u);
+	EXPECT_EQ(replaced->Items[0].Asset, command.Items[0].Asset);
+	EXPECT_EQ(replaced->Items[1].With, world.IdOf("/Project/Images/Rock2.png"));
+
+	EXPECT_FALSE(world.Show(world.Make(Delete, { kBrick, "/Project/Models/Crate.gltf" }), plan).Pick)
+		<< "nothing can take the place of an image and a model";
+}
+
+TEST(CommandDialogsTest, AnImportAsksWhatToDoWithEachNameThatIsTaken)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand command = world.Make(Import);
+	for (const char* const file : { "Brick.png", "Rock.png", "Tree.gltf", "Old.png" })
+	{
+		command.Items.push_back(
+			{ {}, FString::Format("C:/Завантаження/{}", file), FString::Format("/Project/Images/{}", file) });
+	}
+	AssetCommandPlan_D plan;
+	plan.Choices = {
+		MakeChoice("C:/Завантаження/Brick.png", "/Project/Images/Brick.png"),
+		MakeChoice("C:/Завантаження/Rock.png", "/Project/Images/Rock_1.png", { "/Project/Images/Rock.png" }),
+		MakeChoice("C:/Завантаження/Tree.gltf", "/Project/Images/Tree.gltf"),
+		MakeChoice("C:/Завантаження/Old.png", "/Project/Images/Old_1.png", { "/Project/Images/Old.png" }),
+	};
+	plan.Choices[2].Uses = 4u;
+	ASSERT_TRUE(AsksSomething(command, plan, world.View()));
+	EditorDialog_D dialog = world.Show(command, plan);
+	EXPECT_EQ(dialog.Title, "Import 4 files into /Project/Images");
+	ASSERT_EQ(dialog.Choices.size(), 4u);
+	EXPECT_EQ(dialog.Choices[0].Text, "new");
+	EXPECT_EQ(dialog.Choices[1].Text, "already here:");
+	EXPECT_EQ(dialog.Choices[1].Options, (Names_T { "Replace its contents", "Keep both, as Rock_1.png", "Skip" }));
+	EXPECT_EQ(dialog.Choices[1].Chosen, 1u) << "what loses nothing";
+	EXPECT_EQ(dialog.Choices[2].Text, "new, with 4 files that stand next to it");
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Import", "Cancel" }));
+
+	std::optional<SAssetCommand> answered = MakeAnsweredCommand(command, dialog, 0u);
+	ASSERT_TRUE(answered);
+	ASSERT_EQ(answered->Items.size(), 4u);
+	EXPECT_EQ(answered->Items[1].OnTaken, OnTaken_E::KeepBoth);
+	EXPECT_EQ(answered->Items[1].To, "/Project/Images/Rock_1.png");
+	dialog.Choices[1].Chosen = 0u;
+	dialog.Choices[3].Chosen = 2u;
+	answered = MakeAnsweredCommand(command, dialog, 0u);
+	ASSERT_TRUE(answered);
+	ASSERT_EQ(answered->Items.size(), 3u) << "one is skipped";
+	EXPECT_EQ(answered->Items[1].OnTaken, OnTaken_E::ReplaceContents);
+	EXPECT_EQ(answered->Items[1].To, "/Project/Images/Rock.png");
+	EXPECT_EQ(answered->Items[2].From, "C:/Завантаження/Tree.gltf");
+	EXPECT_FALSE(AsksSomething(*answered, plan, world.View()) && answered->Items.size() == 4u);
+
+	// Nothing is taken: there is nothing to ask.
+	plan.Choices.resize(1u);
+	command.Items.resize(1u);
+	EXPECT_FALSE(AsksSomething(command, plan, world.View()));
+	// Only one, and it is skipped.
+	plan.Choices[0].Candidates = { "/Project/Images/Brick.png" };
+	dialog = world.Show(command, plan);
+	dialog.Choices[0].Chosen = 2u;
+	UpdateCommandDialog(command, plan, dialog);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Import)", "Cancel" }));
+}
+
+TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand command = world.Make(Move, { kBrick });
+	command.Items[0].To = "/Project/Models/Цегла.png";
+	AssetCommandPlan_D plan;
+	EXPECT_FALSE(AsksSomething(command, plan, world.View()));
+	plan.Uses = { world.MakeUse("/Project/M_Floor.frt", "BaseColor") };
+	EXPECT_FALSE(AsksSomething(command, plan, world.View())) << "a reference by its id does not notice";
+	plan.Uses = {
+		world.MakeUse("/Project/Models/Old/Wall.gltf", "images[0]", AssetUseKind_E::Path),
+		world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path)
+	};
+	plan.LeftBehind = { "/Project/Images/Цегла.bin" };
+	ASSERT_TRUE(AsksSomething(command, plan, world.View()));
+	EditorDialog_D dialog = world.Show(command, plan);
+	EXPECT_EQ(dialog.Title, "Move 1 asset");
+	EXPECT_EQ(dialog.Text, "Move 1 asset to /Project/Models.");
+	ASSERT_EQ(dialog.Lists.size(), 2u);
+	EXPECT_EQ(dialog.Lists[0].Text, "2 files use what you move by its path:");
+	EXPECT_EQ(dialog.Lists[1].Text, "These files are used by it and would stay behind:");
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Move together", "Move anyway", "Cancel" }));
+	EXPECT_TRUE(MakeAnsweredCommand(command, dialog, 0u)->Options.bMoveTogether);
+	EXPECT_FALSE(MakeAnsweredCommand(command, dialog, 1u)->Options.bMoveTogether);
+
+	// A new name in the same folder.
+	command.Items[0].To = "/Project/Images/Стіна.png";
+	dialog = world.Show(command, plan);
+	EXPECT_EQ(dialog.Title, "Rename Цегла.png to Стіна.png");
+	EXPECT_EQ(dialog.Lists[0].Text, "2 files use Цегла.png by its path:");
+	EXPECT_EQ(dialog.Notes, (Names_T { "They keep working through the old path." }));
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Rename anyway", "Cancel" }));
+
+	// Many at once, or a folder: by accident a whole project moves with one drag.
+	SAssetCommand many = world.Make(Move);
+	for (uint32 i = 0u; i <= kLargeEditAssets; ++i)
+	{
+		many.Items.push_back({ world.IdOf(kBrick), {}, FString::Format("/Project/Models/{}.png", i) });
+	}
+	EXPECT_TRUE(AsksSomething(many, {}, world.View()));
+	many.Items.pop_back();
+	EXPECT_FALSE(AsksSomething(many, {}, world.View())) << "twenty are not many";
+	SAssetCommand folder = world.Make(Move);
+	folder.Items.push_back({ {}, "/Project/Images", "/Project/Models/Images" });
+	ASSERT_TRUE(AsksSomething(folder, {}, world.View()));
+	dialog = world.Show(folder, {});
+	EXPECT_EQ(dialog.Text, "Move 1 folder to /Project/Models.");
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Move", "Cancel" }));
+	folder.Items[0].To = "/Project/Pictures";
+	EXPECT_FALSE(AsksSomething(folder, {}, world.View())) << "a folder gets another name as a file does";
+}
+
+TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand command = world.Make(ReplaceReferences, { kBrick });
+	AssetCommandPlan_D plan;
+	plan.Choices = {
+		MakeChoice("/Project/M_Floor.frt", {}), MakeChoice("/Project/M_Wall.frt", {}),
+		MakeChoice("/Project/Data/Prices.csv:14", {}), MakeChoice("Source/Game.cpp:41", {})
+	};
+	plan.Choices[2].Refusal = "a CSV table";
+	plan.Choices[3].Refusal = "code";
+	EditorDialog_D dialog = world.Show(command, plan);
+	ASSERT_TRUE(dialog.Pick);
+	EXPECT_EQ(dialog.Pick->Before, "Replace Цегла.png with");
+	EXPECT_TRUE(dialog.Pick->bAbove);
+	EXPECT_EQ(dialog.Text, "in 2 files:");
+	EXPECT_EQ(dialog.Notes, (Names_T { "Cannot be changed: Prices.csv:14, Game.cpp:41." }));
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Replace the rest)", "Cancel" })) << "nothing is picked";
+	dialog.Pick->Picked = world.IdOf(kTree);
+	dialog.Lines[1].bSelected = false;
+	UpdateCommandDialog(command, plan, dialog);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Replace the rest", "Cancel" }));
+	const std::optional<SAssetCommand> answered = MakeAnsweredCommand(command, dialog, 0u);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ(
+		answered->Items,
+		(std::vector<AssetCommandItem_D> {
+			{ world.IdOf(kBrick), "/Project/M_Floor.frt", {}, world.IdOf(kTree) }
+		}));
+	EXPECT_TRUE(answered->Options.bSkipUnwritable);
+	dialog.Lines[0].bSelected = false;
+	UpdateCommandDialog(command, plan, dialog);
+	EXPECT_EQ(dialog.Buttons[0].Refusal, "No file is ticked");
+}
+
+TEST(CommandDialogsTest, TheDialogsOfAModelWriteTheirLinesIntoTheItems)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	const FStringView skin = "/Project/Models/Crate.gltf#material:Skin";
+	SAssetCommand extract = world.Make(ExtractMaterials, { skin, "/Project/Models/Crate.gltf#mesh:Body" });
+	AssetCommandPlan_D plan;
+	plan.Choices = {
+		MakeChoice("material:Skin", "/Project/Models/M_Skin.frt"),
+		MakeChoice("material:Glass", "/Project/Models/M_Glass.frt")
+	};
+	plan.Choices[1].Refusal = "it is a file already";
+	EditorDialog_D dialog = world.Show(extract, plan);
+	EXPECT_EQ(dialog.Title, "Extract materials of Crate.gltf");
+	EXPECT_TRUE(dialog.Choices[1].bGrey);
+	EXPECT_FALSE(dialog.Lines[1].bSelected);
+	EXPECT_EQ(dialog.Notes, (Names_T { "The model looks the same until you change a file." }));
+	std::optional<SAssetCommand> answered = MakeAnsweredCommand(extract, dialog, 0u);
+	ASSERT_TRUE(answered);
+	ASSERT_EQ(answered->Items.size(), 1u);
+	EXPECT_EQ(answered->Items[0].Asset, world.IdOf(skin));
+	EXPECT_EQ(answered->Items[0].To, "/Project/Models/M_Skin.frt");
+	dialog.Lines[0].bSelected = false;
+	UpdateCommandDialog(extract, plan, dialog);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Extract)", "Cancel" }));
+
+	const SAssetCommand confirm = world.Make(ConfirmRename, { "/Project/Models/Crate.gltf" });
+	plan.Choices = {
+		MakeChoice("material:Шкіра", "material:Skin", { "material:Glass", "material:Skin" }),
+		MakeChoice("mesh:Old", {}, { "mesh:A", "mesh:B" })
+	};
+	plan.Choices[0].Uses = 4u;
+	dialog = world.Show(confirm, plan);
+	EXPECT_EQ(dialog.Title, "Confirm renames in Crate.gltf");
+	EXPECT_EQ(dialog.Text, "These names are gone from Crate.gltf, and something uses them:");
+	EXPECT_EQ(dialog.Choices[0].Text, "used by 4, is now");
+	EXPECT_EQ(dialog.Choices[0].Chosen, 1u);
+	EXPECT_GE(dialog.Choices[1].Chosen, 2u) << "two may be meant: the user says which";
+	answered = MakeAnsweredCommand(confirm, dialog, 0u);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ(
+		answered->Items,
+		(std::vector<AssetCommandItem_D> {
+			{ world.IdOf("/Project/Models/Crate.gltf"), "material:Шкіра", "material:Skin" }
+		}));
+}
+
+TEST(CommandDialogsTest, TheDialogsOfATablesRows)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	const FStringView rifle = "/Project/Data/Weapons.frt#Rifle";
+	SAssetCommand rename = world.Make(RenameRow, { rifle });
+	rename.Items[0].To = "Гвинтівка";
+	AssetCommandPlan_D plan;
+	EXPECT_FALSE(AsksSomething(rename, plan, world.View()));
+	plan.Uses = { world.MakeUse("/Project/A.frt", "Weapon"), world.MakeUse("/Project/A.frt", "Spare") };
+	ASSERT_TRUE(AsksSomething(rename, plan, world.View()));
+	EditorDialog_D dialog = world.Show(rename, plan);
+	EXPECT_EQ(dialog.Title, "Rename Rifle to Гвинтівка");
+	EXPECT_EQ(dialog.Lists[0].Text, "Used by 1 asset:");
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Rename", "Rename and update 2 references", "Cancel" }));
+	EXPECT_FALSE(MakeAnsweredCommand(rename, dialog, 0u)->Options.bUpdateReferences);
+	EXPECT_TRUE(MakeAnsweredCommand(rename, dialog, 1u)->Options.bUpdateReferences);
+
+	const SAssetCommand rows = world.Make(DeleteRows, { rifle, "/Project/Data/Weapons.frt#Axe" });
+	EXPECT_FALSE(AsksSomething(rows, {}, world.View()));
+	dialog = world.Show(rows, plan);
+	EXPECT_EQ(dialog.Title, "Delete 2 rows: Rifle, Axe");
+	ASSERT_TRUE(dialog.Pick);
+	EXPECT_EQ(dialog.Pick->Before, "Use this row instead:");
+	EXPECT_TRUE(dialog.Pick->Request.bRow);
+	dialog.Pick->bTicked = true;
+	dialog.Pick->Picked = world.IdOf("/Project/Data/Weapons.frt#Rifle556");
+	UpdateCommandDialog(rows, plan, dialog);
+	const std::optional<SAssetCommand> answered = MakeAnsweredCommand(rows, dialog, 0u);
+	ASSERT_TRUE(answered);
+	EXPECT_EQ(answered->Kind, DeleteRows);
+	EXPECT_EQ(answered->Items[1].With, world.IdOf("/Project/Data/Weapons.frt#Rifle556"));
+}
+
+TEST(CommandDialogsTest, ACsvFileIsReadAsTheMenusSay)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand command = world.Make(ImportCsv, { "/Project/Data/Weapons.frt" });
+	command.Items[0].From = "C:\\Експорт\\Зброя.csv";
+	command.Options.CsvDelimiter = ';';
+	command.Options.CsvDecimalSign = ',';
+	CsvPreview_D csv { 3u, 7u, 2u, {} };
+	csv.Table.Columns = { "Damage" };
+	csv.Table.Rows = { { "Rifle", DialogRowState_E::Changed, { { "30", FString("24") } } } };
+	EditorDialog_D dialog = MakeCommandDialog(command, {}, world.View(), csv);
+	EXPECT_EQ(dialog.Text, "Зброя.csv into Weapons.frt: 3 new, 7 changed, 2 not in the file.");
+	ASSERT_EQ(dialog.Menus.size(), 2u);
+	EXPECT_EQ(dialog.Menus[0].Options[dialog.Menus[0].Chosen], ";");
+	EXPECT_EQ(dialog.Menus[1].Options[dialog.Menus[1].Chosen], ",");
+	EXPECT_EQ(dialog.Table, csv.Table);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Apply", "Cancel" }));
+	SAssetCommand read = command;
+	EXPECT_FALSE(ReadPlannedInput(dialog, read)) << "nobody changed anything";
+	dialog.Menus[0].Chosen = 2u;
+	dialog.Check->bSet = true;
+	EXPECT_TRUE(ReadPlannedInput(dialog, read));
+	EXPECT_EQ(read.Options.CsvDelimiter, '\t');
+	EXPECT_TRUE(read.Options.bDeleteMissingRows);
+	EXPECT_EQ(MakeAnsweredCommand(command, dialog, 0u), read);
+
+	AssetCommandPlan_D refused;
+	refused.Refusals = { MakeRefusal("\"трохи\" is no number") };
+	refused.Refusals[0].Line = 4u;
+	refused.Refusals[0].Column = 9u;
+	ASSERT_TRUE(AsksSomething(command, refused, world.View())) << "another delimiter may mend it";
+	dialog = MakeCommandDialog(command, refused, world.View(), {});
+	EXPECT_EQ(dialog.Notes, (Names_T { "Line 4, column 9: \"трохи\" is no number" }));
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Close" }));
+	EXPECT_EQ(MakeAnsweredCommand(command, dialog, 0u), std::nullopt);
+}
+
+TEST(CommandDialogsTest, WhatAsksNothingIsSubmittedAtOnce)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand move = world.Make(Move, { kBrick });
+	move.Items[0].To = "/Project/Models/Цегла.png";
+	world.Dialogs.Open(move);
+	world.Step();
+	EXPECT_EQ(world.Submitted, (std::vector<SAssetCommand> { move }));
+	EXPECT_FALSE(world.Queue.IsOpen());
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+
+	// A refused one too: the line about the commands shows the reason, and no dialog is in the way.
+	world.Plan = [] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		plan.Refusals = { MakeRefusal("/Engine is read-only") };
+		return plan;
+	};
+	const SAssetCommand deletion = world.Make(Delete, { kBrick });
+	world.Dialogs.Open(deletion);
+	world.Step();
+	ASSERT_EQ(world.Submitted.size(), 2u);
+	EXPECT_EQ(world.Submitted.back(), deletion);
+	EXPECT_FALSE(world.Queue.IsOpen());
+}
+
+TEST(CommandDialogsTest, EnterDeletesNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(5u);
+	ASSERT_TRUE(world.Queue.IsOpen());
+	world.PressKey(ImGuiKey_Enter);
+	EXPECT_FALSE(world.Queue.IsOpen());
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+	EXPECT_TRUE(world.Submitted.empty());
+	// Delete itself takes one more key.
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(5u);
+	world.PressKey(ImGuiKey_LeftArrow);
+	world.PressKey(ImGuiKey_Enter);
+	EXPECT_EQ(world.Submitted.size(), 1u);
+}
+
+TEST(CommandDialogsTest, TheReplacementIsPickedInAPickerOverTheDialog)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.Plan = [&] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		plan.Uses = { world.MakeUse("/Project/M_Floor.frt", "BaseColor") };
+		return plan;
+	};
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(5u);
+	ImGuiWindow* const window = ImGui::FindWindowByName("###EditorDialog");
+	ASSERT_NE(window, nullptr);
+	const ImGuiID tick = ImHashStr("Replace with:", 0u, window->GetID("##pick"));
+	ImGui::ActivateItemByID(tick);
+	world.Step(5u);
+	EXPECT_EQ(ImGui::GetCurrentContext()->OpenPopupStack.Size, 2) << "the picker is open over the dialog";
+	EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "(Replace and delete)", "Cancel" }));
+	world.PressKey(ImGuiKey_Escape);
+	world.Step(2u);
+	ASSERT_NE(world.GetShown(), nullptr) << "the first Esc closes the picker alone";
+	EXPECT_FALSE(world.GetShown()->Pick->bTicked) << "nothing was picked";
+	EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "Delete", "Cancel" }));
+
+	ImGui::ActivateItemByID(tick);
+	world.Step(5u);
+	ImGui::GetIO().AddInputCharactersUTF8("rock10");
+	world.Step(5u);
+	world.PressKey(ImGuiKey_Enter);
+	world.Step(2u);
+	ASSERT_NE(world.GetShown(), nullptr) << "Enter picked, and pressed no button";
+	EXPECT_EQ(world.GetShown()->Pick->Picked, world.IdOf("/Project/Images/Rock10.png"));
+	EXPECT_EQ(world.GetShown()->Pick->PickedText, "Rock10");
+	EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "Replace and delete", "Cancel" }));
+}
+
+TEST(CommandDialogsTest, ThePlanIsMadeAgainWhenTheProjectChangesAndTheChoicesStay)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	uint32 uses = 1u;
+	world.Plan = [&] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		for (uint32 i = 0u; i < uses; ++i)
+		{
+			plan.Uses.push_back(world.MakeUse(FString::Format("/Project/{}.frt", i), "Icon"));
+		}
+		return plan;
+	};
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(5u);
+	EXPECT_EQ(world.Requested.size(), 1u) << "nothing has changed since";
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Lists[0].Text, "Used by 1 asset:");
+
+	world.PressKey(ImGuiKey_LeftArrow);   // to "Delete"
+	world.bHoldPlans = true;
+	uses = 2u;
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/Images/Новий.png");
+	world.Store.Commit(std::move(delta));
+	world.Step(3u);
+	EXPECT_EQ(world.Requested.size(), 2u);
+	EXPECT_TRUE(world.GetShown()->bBusy) << "what it says may be wrong by now";
+	world.PressKey(ImGuiKey_Enter);
+	EXPECT_TRUE(world.Submitted.empty());
+	ASSERT_NE(world.GetShown(), nullptr) << "the button is grey";
+
+	// The user's own change waits for the new plan.
+	DialogPick_D& pick = *world.GetShown()->Pick;
+	pick.bTicked = true;
+	pick.Picked = world.IdOf(kTree);
+	world.bHoldPlans = false;
+	world.Step(3u);
+	EXPECT_FALSE(world.GetShown()->bBusy);
+	EXPECT_EQ(world.GetShown()->Lists[0].Text, "Used by 2 assets:");
+	EXPECT_TRUE(world.GetShown()->Pick->bTicked);
+	EXPECT_EQ(world.GetShown()->Pick->Picked, world.IdOf(kTree));
+	EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "Replace and delete", "Cancel" }));
+
+	world.DocumentStamp = 5u;   // somebody typed into a document that the command names
+	world.Step(3u);
+	EXPECT_EQ(world.Requested.size(), 3u);
+}
+
+TEST(CommandDialogsTest, UnsavedFilesAreAskedAboutFirstAndThenTheRest)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.bUnattended = true;
+	world.Plan = [&] (const SAssetCommand& Command)
+	{
+		AssetCommandPlan_D plan;
+		plan.DirtyDocuments = { "/Project/Models/Old/M_Rust.frt" };
+		plan.Uses = { world.MakeUse("/Project/A.gltf", "images[0]", AssetUseKind_E::Path) };
+		EXPECT_EQ(Command.Options.bSaveDirty, world.Requested.size() > 1u);
+		return plan;
+	};
+	SAssetCommand move = world.Make(Move, { "/Project/Models/Old/M_Rust.frt" });
+	move.Items[0].To = "/Project/Models/M_Rust.frt";
+	const EditorDialog_D dialog = world.Show(move, world.Plan(move));
+	EXPECT_EQ(dialog.Text, "M_Rust.frt has unsaved changes.");
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Save and continue", "Cancel" }));
+	world.Queue.Answer({ "Save and continue" });
+	world.Queue.Answer({ "Move together" });
+	world.Dialogs.Open(move);
+	world.Step(8u);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_TRUE(world.Submitted[0].Options.bSaveDirty);
+	EXPECT_TRUE(world.Submitted[0].Options.bMoveTogether);
+	EXPECT_EQ(world.Requested.size(), 2u);
+}
+
+TEST(CommandDialogsTest, AFolderIsCopiedUnderANameThatIsFree)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.Plan = [] (const SAssetCommand& Command)
+	{
+		AssetCommandPlan_D plan;
+		if (Command.Items[0].To == FStringView("/Project/Models"))
+		{
+			plan.Refusals = { MakeRefusal("/Project/Models is there already") };
+		}
+		plan.Choices = { MakeChoice("Rifle", "Rifle_1") };
+		return plan;
+	};
+	SAssetCommand copy = world.Make(Duplicate);
+	copy.Items.push_back({ {}, "/Project/Images", {} });
+	world.Dialogs.Open(copy);
+	world.Step(3u);
+	const EditorDialog_D* const shown = world.GetShown();
+	ASSERT_NE(shown, nullptr);
+	ASSERT_TRUE(shown->Name);
+	EXPECT_EQ(shown->Name->Before, "Duplicate /Project/Images as");
+	EXPECT_EQ(shown->Name->Value, "Images_1");
+	EXPECT_EQ(shown->Text, "4 files. References between them will point at the copies.");
+	EXPECT_EQ(LinesOf(shown->Lists[0]), (Names_T { "Rifle becomes Rifle_1" }));
+
+	world.Queue.Answer({ "Duplicate", {}, FString("Models") });
+	world.bUnattended = true;
+	world.Step(6u);
+	EXPECT_TRUE(world.Submitted.empty()) << "the name is taken, and a button that is refused cannot be pressed";
+	world.Queue.Answer({ "Duplicate", {}, FString("Картинки") });
+	world.Dialogs.Open(copy);
+	world.Step(6u);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_EQ(world.Submitted[0].Items[0].To, "/Project/Картинки");
+	EXPECT_EQ(world.Requested.back(), world.Submitted[0]) << "it was planned under that name";
+}
+
+TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.bHoldPlans = true;
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(5u);
+	EXPECT_FALSE(world.Queue.IsOpen()) << "nothing flashes up for a moment";
+	EXPECT_TRUE(world.Dialogs.IsWorking());
+	world.Step(20u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Text, "...");
+	world.PressKey(ImGuiKey_Escape);
+	world.Step(2u);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+	world.bHoldPlans = false;
+	world.Step(5u);
+	EXPECT_TRUE(world.Submitted.empty());
+	EXPECT_FALSE(world.Queue.IsOpen());
+
+	// And one that comes in time takes the place of the waiting dialog.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(world.Make(Delete, { kTree }));
+	world.Step(25u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	world.bHoldPlans = false;
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Text, "Nothing uses it.");
+}
+#endif
