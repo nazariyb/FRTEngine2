@@ -2,6 +2,7 @@
 // - what is typed narrows the list, Up and Down move over the lines that can be picked, Enter picks, Esc picks nothing;
 // - the first line that can be picked is marked, and the mark stays on its asset while the list changes under it;
 // - candidates stand first, then the recent ones, then all, and what was picked is the first recent one the next time;
+// - a text that is wrong picks nothing that the last right one did not find;
 // - a picker of rows shows them below their tables; one of a field that needs a value offers no "None".
 #include "UI/Assets/WidgetTestWorld.h"
 
@@ -108,6 +109,28 @@ TEST(AssetPickerTest, EnterOnNothingPicksNothingAndCtrlEnterShows)
 	EXPECT_EQ(world.Marked(), "Дерево") << "the field still has the keyboard";
 	world.Press(ImGuiKey_Enter, ImGuiMod_Ctrl);
 	EXPECT_EQ(world.Picked, (PickedAsset_D { world.IdOf("/Project/Images/Дерево.png"), true }));
+}
+
+TEST(AssetPickerTest, AWrongTextPicksNothingThatItDidNotFind)
+{
+	FRT_TEST_MEMORY_POOL();
+	PickerWorld_T world;
+	NoteRecentAsset(world.State, GetTypeName(world.GetCore().Texture), world.IdOf("/Project/Images/Цегла.png"));
+	NoteRecentAsset(world.State, GetTypeName(world.GetCore().Texture), world.IdOf("/Project/Images/Rock10.png"));
+	world.OpenImages();
+	world.Type("rock");
+	EXPECT_EQ(world.Marked(), "Rock10") << "a recent one";
+	for (const char* const wrong : { "rock (", "rock type:НемаТакого" })
+	{
+		world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
+		world.Type(wrong);
+		const FString text = world.Read();
+		EXPECT_FALSE(text.View().Contains("Цегла")) << wrong << ": " << text.CStr();
+		EXPECT_TRUE(text.View().Contains("Recent")) << wrong << ": " << text.CStr();
+		EXPECT_EQ(world.Marked(), "Rock10") << wrong;
+	}
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Picked, (PickedAsset_D { world.IdOf("/Project/Images/Rock10.png"), false }));
 }
 
 TEST(AssetPickerTest, TheMarkStaysOnItsAssetWhileTheProjectChanges)

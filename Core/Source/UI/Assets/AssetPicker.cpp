@@ -229,7 +229,8 @@ void AssetPicker_T::MakeLines (const AssetPickerHost_H& Host)
 		return;
 	}
 	const assets::CRegistryView& view = Found.GetView();
-	const std::optional<assets::SAssetQuery> typed = assets::SAssetQuery::Parse(Search.GetText());
+	// Not the one in the field, which may be wrong: the list keeps the rows of the last one that was right.
+	const std::optional<assets::SAssetQuery> typed = assets::SAssetQuery::Parse(Found.GetShownQuery());
 	const auto addSection = [&] (const char* Header, std::span<const assets::SAssetId> Assets)
 	{
 		const std::vector<assets::SRecordId> records =
