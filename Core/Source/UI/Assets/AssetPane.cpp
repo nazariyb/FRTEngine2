@@ -324,50 +324,50 @@ bool AssetPane_T::IsShown (const assets::SelectionEntry_D& Entry)
 
 assets::SelectionEntry_D AssetPane_T::FindNeighbour (std::span<const assets::SelectionEntry_D> Gone)
 {
-	std::vector<uint32> places;
+	// Thousands may go at once: each place is looked at once, and none of Gone is looked for in the list.
+	std::unordered_set<assets::SAssetId, IdHasher_T> assets;
+	std::unordered_set<FString> folders;
 	for (const assets::SelectionEntry_D& entry : Gone)
 	{
-		if (const std::optional<uint32> place = FindPlace(entry))
-		{
-			places.push_back(*place);
-		}
+		entry.Asset.IsValid() ? (void)assets.insert(entry.Asset) : (void)folders.insert(entry.Path);
 	}
-	if (places.empty())
-	{
-		return {};
-	}
-	std::ranges::sort(places);
-	// A part goes with its asset, so what stands behind the last one is looked at too.
 	const auto isGone = [&] (uint32 Place)
 	{
-		if (std::ranges::binary_search(places, Place))
+		const assets::SelectionEntry_D entry = GetEntry(Place);
+		if (!entry.Asset.IsValid())
 		{
-			return true;
+			return folders.contains(entry.Path);
 		}
-		assets::BrowserItem_D item = Items.Get(Place - GetExtra());
-		if (item.Kind != assets::BrowserItem_D::Kind_E::Part)
+		const assets::BrowserItem_D item = Items.Get(Place - GetExtra());
+		if (assets.contains(entry.Asset) || item.Kind != assets::BrowserItem_D::Kind_E::Part)
 		{
-			return false;
+			return assets.contains(entry.Asset);
 		}
-		item = { assets::BrowserItem_D::Kind_E::Asset, item.Index };
-		return std::ranges::binary_search(places, GetExtra() + Items.GetPlace(item));
+		// A part goes with its asset.
+		assets::SAssetData owner;
+		return Data.GetView().GetRecord(Data.GetRecord(item.Index), owner) && assets.contains(owner.Id);
 	};
 	Data.FetchAll();
-	for (uint32 place = places.back() + 1u; place < GetCount(); ++place)
+	std::optional<uint32> stays;    // the last one so far
+	std::optional<uint32> before;   // the last of those that go
+	std::optional<uint32> behind;
+	bool bAny = false;
+	for (uint32 place = GetExtra(); place < GetCount(); ++place)
 	{
-		if (!isGone(place))
+		if (isGone(place))
 		{
-			return GetEntry(place);
+			before = stays;
+			behind.reset();
+			bAny = true;
+		}
+		else
+		{
+			stays = place;
+			behind = bAny && !behind ? stays : behind;
 		}
 	}
-	for (uint32 place = places.back(); place-- > GetExtra();)
-	{
-		if (!isGone(place))
-		{
-			return GetEntry(place);
-		}
-	}
-	return {};
+	const std::optional<uint32> next = behind ? behind : before;
+	return next ? GetEntry(*next) : assets::SelectionEntry_D {};
 }
 
 void AssetPane_T::ScrollTo (const assets::SelectionEntry_D& Entry, bool bFocus)
