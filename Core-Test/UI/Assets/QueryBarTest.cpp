@@ -2,6 +2,7 @@
 // - the parts of a text that parses are found where they stand, and one that does not has none;
 // - what is taken out or added leaves a text that parses, and a term that is added narrows every alternative;
 // - no word is looked for inside a letter;
+// - what applies to the whole query (rows, order:, limit:) belongs to no alternative, and none takes it along;
 // - Esc clears the text first and leaves the field second; in a picker it is not the field's, and Up and Down go to the lines
 //   while the text keeps the keyboard;
 // - a text that is set from outside replaces the one that is being typed.
@@ -112,6 +113,43 @@ TEST(QueryBarTest, AWordInAnyLettersIsATerm)
 	EXPECT_EQ(PartsOf("x aд"), (Names_T { "x", "aд" }));
 	EXPECT_EQ(PartsOf("aдерево OR Їжак"), (Names_T { "aдерево", "Їжак" }));
 	EXPECT_EQ(ui::RemoveQueryChip("x aд", ui::FindQueryChips("x aд")[0]), "aд");
+}
+
+TEST(QueryBarTest, WhatAppliesToTheWholeQueryBelongsToNoAlternative)
+{
+	EXPECT_EQ(PartsOf("rock or stone limit:5"), (Names_T { "rock", "stone", "limit:5" }));
+	EXPECT_EQ(
+		PartsOf("rows rock or stone order:Width desc"), (Names_T { "rows", "rock", "stone", "order:Width desc" }));
+	for (const char* const text : {
+		"rock or stone limit:5", "rock limit:5 or stone", "rock or limit:5 stone Width>=5",
+		"rows rock or stone limit:5",
+		"rock or stone order:Width desc limit:5", "limit:5 rock order:Width or stone"
+	})
+	{
+		const std::optional<SAssetQuery> before = SAssetQuery::Parse(text);
+		ASSERT_TRUE(before) << text;
+		const auto check = [&] (const FString& After)
+		{
+			const std::optional<SAssetQuery> after = SAssetQuery::Parse(After);
+			ASSERT_TRUE(after) << text << " -> " << After.CStr();
+			EXPECT_EQ(after->LimitCount, before->LimitCount) << After.CStr();
+			EXPECT_EQ(after->Order.has_value(), before->Order.has_value()) << After.CStr();
+			EXPECT_EQ(after->Records, before->Records) << After.CStr();
+		};
+		const FString narrowed = ui::AddQueryTerm(text, "type:Model");
+		check(narrowed);
+		const std::optional<SAssetQuery> query = SAssetQuery::Parse(narrowed);
+		EXPECT_TRUE(query && query->Types.size() == 1u) << "it narrows both: " << narrowed.CStr();
+		for (const ui::QueryChip_D& chip : ui::FindQueryChips(text))
+		{
+			const FStringView part = FStringView(text).Mid(chip.Begin, chip.End - chip.Begin);
+			if (part.StartsWith("rock") || part.StartsWith("stone"))
+			{
+				check(ui::RemoveQueryChip(text, chip));
+			}
+		}
+	}
+	EXPECT_EQ(ui::RemoveQueryChip("a limit:5 or b", ui::FindQueryChips("a limit:5 or b")[0]), "b limit:5");
 }
 
 TEST(QueryBarTest, EscClearsTheTextAndThenLeavesTheField)

@@ -1,6 +1,7 @@
 #include "UI/Assets/QueryBar.h"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include "Assets/AssetTypes.h"
@@ -142,6 +143,62 @@ constexpr bool IsSpace (char Ch) noexcept
 	return At;
 }
 
+
+struct QueryTerm_D
+{
+	QueryChip_D Place;
+	uint32 Alternative = 0u;   // how many "or" stand before it
+	bool bWhole = false;       // rows, order: or limit:, which apply to the whole query wherever they stand
+};
+
+
+[[nodiscard]] std::vector<QueryTerm_D> FindTerms (FStringView Text)
+{
+	std::vector<QueryTerm_D> terms;
+	uint32 alternative = 0u;
+	for (uint32 at = SkipSpace(Text, 0u); at < Text.Len(); at = SkipSpace(Text, at))
+	{
+		if (IsWordAt(Text, at, "or"))
+		{
+			++alternative;
+			at += 2u;
+			continue;
+		}
+		const uint32 end = std::max(SkipTerm(Text, at), at + 1u);
+		const bool bWhole = IsWordAt(Text, at, "rows") || StandsAt(Text, at, "order:") || StandsAt(Text, at, "limit:");
+		terms.push_back({ { at, end }, alternative, bWhole });
+		at = end;
+	}
+	return terms;
+}
+
+[[nodiscard]] bool HasAlternatives (const std::vector<QueryTerm_D>& Terms) noexcept
+{
+	return !Terms.empty() && Terms.front().Alternative != Terms.back().Alternative;
+}
+
+// The terms as they were typed. OutWhole gets those that apply to the whole query when "or" stands between the others: such
+// a term may stand on neither side alone, nor in brackets.
+[[nodiscard]] FString JoinTerms (FStringView Text, const std::vector<QueryTerm_D>& Terms, FString& OutWhole)
+{
+	const bool bAlternatives = HasAlternatives(Terms);
+	FString joined;
+	uint32 alternative = 0u;
+	for (const QueryTerm_D& term : Terms)
+	{
+		const FStringView text = Text.Mid(term.Place.Begin, term.Place.End - term.Place.Begin);
+		if (bAlternatives && term.bWhole)
+		{
+			OutWhole.Append(" ").Append(text);
+			continue;
+		}
+		const char* const between = joined.IsEmpty() ? "" : term.Alternative != alternative ? " or " : " ";
+		joined.Append(between).Append(text);
+		alternative = term.Alternative;
+	}
+	return joined;
+}
+
 [[nodiscard]] bool Parses (FStringView Text, FString* OutError = nullptr)
 {
 	SDiagnostic error;
@@ -198,52 +255,43 @@ int OnFieldEvent (ImGuiInputTextCallbackData* Data)
 
 std::vector<QueryChip_D> FindQueryChips (FStringView Text)
 {
-	std::vector<QueryChip_D> terms;
+	std::vector<QueryChip_D> chips;
 	if (!Parses(Text))
 	{
-		return terms;
+		return chips;
 	}
-	std::vector<QueryChip_D> alternatives;
-	QueryChip_D alternative { ~0u, 0u };
-	for (uint32 at = SkipSpace(Text, 0u); at < Text.Len(); at = SkipSpace(Text, at))
+	const std::vector<QueryTerm_D> terms = FindTerms(Text);
+	const bool bAlternatives = HasAlternatives(terms);
+	std::optional<uint32> alternative;   // the one that chips[part] is of
+	size_t part = 0u;
+	for (const QueryTerm_D& term : terms)
 	{
-		if (!terms.empty() && IsWordAt(Text, at, "or"))
+		if (bAlternatives && !term.bWhole && alternative == term.Alternative)
 		{
-			alternatives.push_back(alternative);
-			alternative = { ~0u, 0u };
-			at += 2u;
+			chips[part].End = term.Place.End;
 			continue;
 		}
-		const uint32 end = std::max(SkipTerm(Text, at), at + 1u);
-		terms.push_back({ at, end });
-		alternative = { std::min(alternative.Begin, at), end };
-		at = end;
+		if (!term.bWhole)
+		{
+			alternative = term.Alternative;
+			part = chips.size();
+		}
+		chips.push_back(term.Place);
 	}
-	if (alternatives.empty())
-	{
-		return terms;
-	}
-	alternatives.push_back(alternative);
-	return alternatives;
+	return chips;
 }
 
 FString RemoveQueryChip (FStringView Text, const QueryChip_D& Chip)
 {
-	FString before(Text.Left(Chip.Begin).TrimEnd());
-	FStringView after = Text.RightChop(Chip.End).TrimStart();
-	if (IsWordAt(after, 0u, "or"))
+	std::vector<QueryTerm_D> terms = FindTerms(Text);
+	// What applies to the whole query stays, also where it stands inside the alternative that goes.
+	std::erase_if(terms, [&Chip] (const QueryTerm_D& Term)
 	{
-		after = after.RightChop(2u).TrimStart();
-	}
-	else if (before.View().EndsWith<ESearchCase::IgnoreCaseAscii>(" or") && after.IsEmpty())
-	{
-		before = FString(before.View().Left(before.Len() - 3u).TrimEnd());
-	}
-	if (!before.IsEmpty() && !after.IsEmpty())
-	{
-		before.Append(" ");
-	}
-	return before.Append(after);
+		return Term.Place == Chip || (!Term.bWhole && Term.Place.Begin >= Chip.Begin && Term.Place.End <= Chip.End);
+	});
+	FString whole;
+	FString left = JoinTerms(Text, terms, whole);
+	return left.Append(whole);
 }
 
 FString AddQueryTerm (FStringView Text, FStringView Term)
@@ -253,13 +301,15 @@ FString AddQueryTerm (FStringView Text, FStringView Term)
 	{
 		return FString(Term);
 	}
-	// A term binds closer than "or": it would narrow only the last alternative.
-	uint32 at = 0u;
-	while (at < text.Len() && !IsWordAt(text, at, "or"))
+	const std::vector<QueryTerm_D> terms = FindTerms(text);
+	if (!HasAlternatives(terms) || !Parses(text))
 	{
-		at = SkipSpace(text, std::max(SkipTerm(text, at), at + 1u));
+		return FString::Format("{} {}", text, Term);
 	}
-	return FString::Format("{}{}{} {}", at < text.Len() ? "(" : "", text, at < text.Len() ? ")" : "", Term);
+	// A term binds closer than "or": it would narrow only the last alternative.
+	FString whole;
+	const FString joined = JoinTerms(text, terms, whole);
+	return FString::Format("({}) {}{}", joined, Term, whole);
 }
 
 

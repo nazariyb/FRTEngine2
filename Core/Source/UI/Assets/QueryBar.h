@@ -21,7 +21,8 @@ class CRegistryView;
 
 namespace frt::ui
 {
-// Where a part of a query stands in its text, in bytes: a term, or with "or" between the terms one of the alternatives.
+// Where a part of a query stands in its text, in bytes: a term, or with "or" between the terms one of the alternatives, and
+// beside those what applies to the whole query (rows, order:, limit:).
 struct QueryChip_D
 {
 	uint32 Begin = 0u;
@@ -33,7 +34,7 @@ struct QueryChip_D
 
 // The parts of a text that parses, in order; none of one that does not.
 [[nodiscard]] FRT_CORE_API std::vector<QueryChip_D> FindQueryChips (FStringView Text);
-// Text without that part, and without the "or" that joined it.
+// Text without that part, and without the "or" that joined it. What applies to the whole query goes only by itself.
 [[nodiscard]] FRT_CORE_API FString RemoveQueryChip (FStringView Text, const QueryChip_D& Chip);
 // Text that matches what matched it and Term too.
 [[nodiscard]] FRT_CORE_API FString AddQueryTerm (FStringView Text, FStringView Term);
