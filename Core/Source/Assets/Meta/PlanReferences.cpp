@@ -1103,8 +1103,7 @@ private:
 		}
 		if (!Replacement.WithId.IsValid())
 		{
-			NoteCandidates(Replacement);
-			return;
+			return;   // the lines are shown before anything is chosen
 		}
 		Replacement.With = FindAsset(Replacement.WithId);
 		if (!Replacement.With.has_value())
@@ -1128,16 +1127,21 @@ private:
 		}
 	}
 
-	// What a reference that leads to nothing may have meant, for who has to choose.
-	void NoteCandidates (const Replacement_D& Replacement)
+	// What a reference that leads to nothing may have meant, for who has to choose: by the path beside it, too.
+	void NoteCandidates (const Replacement_D& Replacement, std::span<const Use_D> Uses)
 	{
-		if (Replacement.Asset.has_value())
-		{
-			return;
-		}
 		SArchiveRef reference;
 		reference.Id = Replacement.Id;
-		for (const ReferenceCandidate_D& candidate : FindReferenceCandidates(View(), reference, reflect::InvalidTypeId))
+		reflect::TypeId wanted = reflect::InvalidTypeId;
+		for (const Use_D& use : Uses)
+		{
+			if (reference.Path.IsEmpty() && !use.Edge.TargetPath.IsEmpty())
+			{
+				reference.Path = FString(use.Edge.TargetPath);
+				wanted = use.Edge.ExpectedType;
+			}
+		}
+		for (const ReferenceCandidate_D& candidate : FindReferenceCandidates(View(), reference, wanted))
 		{
 			Note(FString::Format(
 				"It may be '{}': {}.", ToDisplayText(candidate.Path),
@@ -1164,6 +1168,10 @@ private:
 			return Edge.bGuidTarget && Edge.TargetId.Guid == id.Guid && !Edge.bCompanion
 				&& (id.SubId == 0u || Edge.TargetId.SubId == id.SubId);
 		});
+		if (!Replacement.Asset.has_value() && !Replacement.WithId.IsValid())
+		{
+			NoteCandidates(Replacement, uses);
+		}
 		for (const Use_D& use : uses)
 		{
 			if (!isWanted(use.File))

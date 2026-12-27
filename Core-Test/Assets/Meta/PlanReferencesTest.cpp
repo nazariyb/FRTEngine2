@@ -862,6 +862,30 @@ TEST(ConsolidateTest, AModelThatNamesAnOldFileOfTheOneThatWentStillBuilds)
 	EXPECT_EQ(world.Build("/Project/Арт/Щит.gltf#material:Дерево"), "");
 }
 
+TEST(ConsolidateTest, SeveralAssetsGoIntoOneAtOnceAndWhatTheyAreReadWithStays)
+{
+	ReferenceWorld_T world("Кілька");
+	world.WriteModel("Арт/Один.gltf", kGuidB, { "Дуб" });
+	world.WriteModel("Арт/Другий.gltf", kGuidC, { "Дуб" });
+	world.WriteModel("Арт/Новий.gltf", kGuidA, { "Дуб" });
+	world.WriteGun(
+		"Зброя/Лук.frt", kGuidD, FString::Format("Look: {}\n", RefTo(kGuidB, {}, ", sub: \"material:Дуб\"")));
+	world.WriteGun(
+		"Зброя/Меч.frt", kGuidE, FString::Format("Look: {}\n", RefTo(kGuidC, {}, ", sub: \"material:Дуб\"")));
+	world.Open();
+	const Files_T before = world.Capture();
+	const SAssetCommand command = MakeCommand(
+		AssetCommandKind_E::Consolidate,
+		{ MakeItem(IdOf(kGuidB), IdOf(kGuidA)), MakeItem(IdOf(kGuidC), IdOf(kGuidA)) });
+	EXPECT_EQ(Join(world.Plan(command).LeftBehind), "/Project/Арт/Др.bin | /Project/Арт/Од.bin");
+	const AssetOpOutcome_D done = world.Run(command);
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Новий.gltf#material:Дуб (old)");
+	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Look: /Project/Арт/Новий.gltf#material:Дуб (old)");
+	EXPECT_TRUE(world.Exists("Арт/Од.bin"));
+	(void)world.Undo(done);
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
 TEST(ConsolidateTest, WhatTheOtherHasNoCounterpartForRefusesItAndADifferentLabelDoesNot)
 {
 	ReferenceWorld_T world("Рядки");
@@ -950,6 +974,19 @@ TEST(ConsolidateTest, OnlyAnAssetOfTheSameTypeThatDoesNotNeedTheOtherCanTakeItsP
 	EXPECT_EQ(
 		RefusalOf(world, MakeCommand(AssetCommandKind_E::Consolidate, { MakeItem(IdOf(kGuidB)) })),
 		"choose what takes the place of '/Project/Арт/Стара.png'");
+	const auto refusalOfTwo = [&world] (FStringView Gone, FStringView Taker, FStringView OtherGone, FStringView Other)
+	{
+		return RefusalOf(
+			world,
+			MakeCommand(
+				AssetCommandKind_E::Consolidate,
+				{ MakeItem(IdOf(Gone), IdOf(Taker)), MakeItem(IdOf(OtherGone), IdOf(Other)) }));
+	};
+	EXPECT_EQ(
+		refusalOfTwo(kGuidC, kGuidD, kGuidC, kGuidE), "two assets cannot take the place of '/Project/Зброя/Лук.frt'");
+	EXPECT_EQ(
+		refusalOfTwo(kGuidC, kGuidD, kGuidD, kGuidE),
+		"'/Project/Зброя/Спис.frt' is to go itself: it cannot take the place of '/Project/Зброя/Лук.frt'");
 }
 
 TEST(ConsolidateTest, AFileThatSomebodySavesAfterThePlanIsNotTrashed)
@@ -1070,6 +1107,7 @@ TEST(ReplaceReferencesTest, AReferenceToNothingCanBeGivenSomethingAndIsToldWhatI
 	ASSERT_EQ(world.CodesOf("Зброя/Лук.frt"), "REF001");
 	const AssetCommandPlan_D open = world.Plan(MakeReplace(IdOf(kGuidB), {}), false);
 	EXPECT_EQ(DescribeChoices(open), "/Project/Зброя/Лук.frt");
+	EXPECT_EQ(Join(open.Notes), "It may be '/Project/Арт/Нова.png': its file has the same name.");
 
 	const AssetOpOutcome_D done = world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Icon: /Project/Арт/Нова.png");
@@ -1609,6 +1647,26 @@ TEST(ConfirmRenameTest, ASecondRenameKeepsTheFirstIdAndWhoeverSaysTheNameBetween
 	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Ammo: /Project/Дані/Ціни.csv#Arbalest");
 	(void)world.Undo(done);
 	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
+
+TEST(ConfirmRenameTest, ASecondRenameOfAMaterialDoesTheSame)
+{
+	ReferenceWorld_T world("Двічі модель");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Сосна" }, "SubAssets:\n  Renamed:\n    \"material:Дуб\": \"material:Дерево\"\n");
+	world.WriteGun(
+		"Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Дерево\"")));
+	world.WriteGun(
+		"Зброя/Меч.frt", kGuidD, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Дуб\"")));
+	world.Open();
+	EXPECT_EQ(
+		DescribeChoices(world.Plan(MakeConfirm(kGuidA), false)), "material:Дуб -> material:Сосна [material:Сосна]");
+	(void)world.Run(MakeConfirm(kGuidA, "material:Дуб", "material:Сосна"));
+	EXPECT_TRUE(world.Read("Арт/Щит.gltf.meta").Contains("\"material:Сосна\": \"material:Дерево\""));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Сосна");
+	EXPECT_TRUE(world.EdgesOf("Зброя/Меч.frt").StartsWith("Look: /Project/Арт/Щит.gltf#material:Сосна"))
+		<< world.EdgesOf("Зброя/Меч.frt").CStr();
 }
 
 
