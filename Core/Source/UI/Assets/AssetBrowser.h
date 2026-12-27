@@ -135,6 +135,7 @@ private:
 		bool bRefused = false;
 		std::optional<assets::SelectionEntry_D> ToShow;   // [Show] goes to it
 		double Since = 0.0;
+		uint64 LookedAt = ~0ull;   // the serial of the list in which ToShow was looked for last
 	};
 
 

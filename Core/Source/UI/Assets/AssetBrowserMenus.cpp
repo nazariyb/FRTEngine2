@@ -807,7 +807,9 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 
 	// ---- between them what the commands do, else what has the focus ----
 	const double now = ImGui::GetTime();
-	const bool bShown = Notice.ToShow && Pane.IsShown(*Notice.ToShow);   // found without its button
+	// Found without its button. To look costs a query, so once for each list.
+	const bool bShown = Notice.ToShow && std::exchange(Notice.LookedAt, Pane.GetSerial()) != Pane.GetSerial()
+		&& Pane.IsShown(*Notice.ToShow);
 	if (bShown || (!Notice.Text.IsEmpty() && !Notice.bRefused && now - Notice.Since > kNoticeSeconds))
 	{
 		Notice = {};
