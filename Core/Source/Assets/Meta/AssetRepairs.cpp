@@ -1724,13 +1724,32 @@ struct QueuedRun_D
 	return out;
 }
 
-[[nodiscard]] QueuedRun_D RetryUnfinished (const WriterSet_D& Set, uint8 Root)
+// Whether Unfinished is the op Id that a person asked for; if not, Out says that it is over.
+[[nodiscard]] bool IsAskedFor (const std::optional<SOpJournalEntry>& Unfinished, const SGuid& Id, QueuedRun_D& Out)
+{
+	if (Unfinished.has_value() && Unfinished->Op.Id == Id)
+	{
+		return true;
+	}
+	Out.Problems.push_back(MakeOpProblem(
+		ESeverity::Error,
+		Unfinished.has_value()
+			? FString::Format("that operation is over: by now '{}' is unfinished here", Unfinished->Op.Verb)
+			: FString("no operation is unfinished here")));
+	return false;
+}
+
+[[nodiscard]] QueuedRun_D RetryUnfinished (const WriterSet_D& Set, uint8 Root, const SGuid& Id)
 {
 	QueuedRun_D out;
 	CAssetWriter& writer = *Set.Find(Root);
 	std::vector<FString> whys(Set.Writers.size());
 	std::optional<SOpJournalEntry> entry = writer.GetUnfinished(&whys[Root]);
-	if (entry.has_value())
+	if (!whys[Root].IsEmpty())
+	{
+		out.Problems.push_back(MakeOpProblem(ESeverity::Error, whys[Root]));
+	}
+	else if (IsAskedFor(entry, Id, out))
 	{
 		RolledOp_D rolled { std::move(*entry), {} };
 		if (writer.RollForward(rolled.Report, &whys[Root]))
@@ -1747,11 +1766,6 @@ struct QueuedRun_D
 		AddTouched(rolled.Entry.Op, rolled.Report, out.Set.Touched);
 		out.Op.Op = std::move(rolled.Entry.Op);
 		out.Op.Report = std::move(rolled.Report);
-	}
-	else
-	{
-		out.Problems.push_back(MakeOpProblem(
-			ESeverity::Error, whys[Root].IsEmpty() ? FString("no operation is unfinished here") : whys[Root]));
 	}
 	ReadUnfinished(Set, whys, out.Set);
 	return out;
@@ -1780,13 +1794,19 @@ struct QueuedRun_D
 		ESeverity::Warning, std::move(message), Step.Kind == EAssetOpStep::CopyFile ? Step.ToPath : Step.Path);
 }
 
-[[nodiscard]] QueuedRun_D AbandonUnfinished (const WriterSet_D& Set, uint8 Root)
+[[nodiscard]] QueuedRun_D AbandonUnfinished (const WriterSet_D& Set, uint8 Root, const SGuid& Id)
 {
 	QueuedRun_D out;
 	CAssetWriter& writer = *Set.Find(Root);
 	std::vector<FString> whys(Set.Writers.size());
 	SOpJournalEntry left;
-	if (writer.Abandon(left, out.Op.Report, &whys[Root]))
+	const std::optional<SOpJournalEntry> entry = writer.GetUnfinished(&whys[Root]);
+	if (whys[Root].IsEmpty() && !IsAskedFor(entry, Id, out))
+	{
+		ReadUnfinished(Set, whys, out.Set);
+		return out;
+	}
+	if (whys[Root].IsEmpty() && writer.Abandon(left, out.Op.Report, &whys[Root]))
 	{
 		out.State = AssetOpState_E::Abandoned;
 		out.Op.Op = std::move(left.Op);
@@ -2615,6 +2635,7 @@ struct CAssetRepairs::SImpl
 	{
 		QueuedKind_E Kind = QueuedKind_E::Op;
 		AssetOpRequest_D Request;
+		SGuid Unfinished;           // Retry and Abandon: the op that is meant
 		AssetOpOutcome_D Outcome;   // grows with each run
 		uint8 Root = NoRoot;
 		bool bDropped = false;                   // DropOps while its op was being made
@@ -2622,7 +2643,7 @@ struct CAssetRepairs::SImpl
 	};
 
 
-	[[nodiscard]] uint64 Queue (QueuedKind_E Kind, AssetOpRequest_D&& Request)
+	[[nodiscard]] uint64 Queue (QueuedKind_E Kind, AssetOpRequest_D&& Request, const SGuid& Unfinished = {})
 	{
 		if (bStopping)
 		{
@@ -2631,6 +2652,7 @@ struct CAssetRepairs::SImpl
 		auto op = std::make_shared<QueuedOp_T>();
 		op->Kind = Kind;
 		op->Request = std::move(Request);
+		op->Unfinished = Unfinished;
 		op->Outcome.Ticket = ++LastOpTicket;
 		op->Root = op->Request.Mount < RootOf.size() ? RootOf[op->Request.Mount] : NoRoot;
 		const auto place = op->Request.bNext ? Queued.begin() : Queued.end();
@@ -2779,8 +2801,8 @@ struct CAssetRepairs::SImpl
 					*run = RunQueuedOp(
 						writers, op->Root, op->Outcome.Ticket, SAssetOp(op->Outcome.Op), op->Request.bKeepForUndo);
 					break;
-				case QueuedKind_E::Retry: *run = RetryUnfinished(writers, op->Root); break;
-				case QueuedKind_E::Abandon: *run = AbandonUnfinished(writers, op->Root); break;
+				case QueuedKind_E::Retry: *run = RetryUnfinished(writers, op->Root, op->Unfinished); break;
+				case QueuedKind_E::Abandon: *run = AbandonUnfinished(writers, op->Root, op->Unfinished); break;
 			}
 		}, [this, run, expected = std::move(Expected)] ()
 		{
@@ -3673,20 +3695,26 @@ uint64 CAssetRepairs::SubmitOp (AssetOpRequest_D Request)
 	return Impl->Queue(SImpl::QueuedKind_E::Op, std::move(Request));
 }
 
-uint64 CAssetRepairs::SubmitRetry (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone)
+uint64 CAssetRepairs::SubmitRetry (
+	MountId Mount,
+	const SGuid& Id,
+	std::function<void(const AssetOpOutcome_D& Outcome)> OnDone)
 {
 	AssetOpRequest_D request;
 	request.Mount = Mount;
 	request.OnDone = std::move(OnDone);
-	return Impl->Queue(SImpl::QueuedKind_E::Retry, std::move(request));
+	return Impl->Queue(SImpl::QueuedKind_E::Retry, std::move(request), Id);
 }
 
-uint64 CAssetRepairs::SubmitAbandon (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone)
+uint64 CAssetRepairs::SubmitAbandon (
+	MountId Mount,
+	const SGuid& Id,
+	std::function<void(const AssetOpOutcome_D& Outcome)> OnDone)
 {
 	AssetOpRequest_D request;
 	request.Mount = Mount;
 	request.OnDone = std::move(OnDone);
-	return Impl->Queue(SImpl::QueuedKind_E::Abandon, std::move(request));
+	return Impl->Queue(SImpl::QueuedKind_E::Abandon, std::move(request), Id);
 }
 
 std::vector<UnfinishedOp_D> CAssetRepairs::GetUnfinishedOps () const

@@ -229,9 +229,9 @@ struct AssetOpRequest_D
 // An op that a journal holds and that could not be finished: one line of the problems panel, with Retry and Abandon.
 struct UnfinishedOp_D
 {
-	MountId Mount = InvalidMountId;   // of its owner root, as SubmitRetry and SubmitAbandon take it
+	MountId Mount = InvalidMountId;   // of its owner root
 	FString Root;                     // that root's mount path, "/Project"
-	SGuid Id;                         // invalid: the log is a newer engine's, or cannot be read
+	SGuid Id;                         // SubmitRetry's and SubmitAbandon's. Invalid: the log is a newer engine's, or cannot be read
 	FString Verb;
 	FString Why;
 	uint64 Ticket = 0u;   // SubmitOp's; 0: a repair, or an earlier process's
@@ -370,13 +370,14 @@ public:
 	// Queues Request; its ticket, never 0 but while this object shuts down. Nothing is refused here: OnDone tells it.
 	uint64 SubmitOp (AssetOpRequest_D Request);
 	/**
-	 * Finishes, or ends where it stands, the op that the journal of Mount's owner root holds unfinished (GetUnfinishedOps),
-	 * in its turn. The outcome is that op's: Applied, Unfinished still, Abandoned with a line for each step that was not
-	 * done, or Refused when nothing is unfinished, or when a VCS rewrites the tree while Retry is to write there. The one who
-	 * submitted the op is told first, by its own OnDone.
+	 * Finishes, or ends where it stands, the op Id that the journal of Mount's owner root holds unfinished: Mount and Id as
+	 * GetUnfinishedOps gives them. In its turn, and by then the ops before it may have finished that one and left another
+	 * there, which the person who asked has not seen. The outcome is that op's: Applied, Unfinished still, Abandoned with a
+	 * line for each step that was not done, or Refused when the journal does not hold it any more, or when a VCS rewrites the
+	 * tree while Retry is to write there. The one who submitted the op is told first, by its own OnDone.
 	 */
-	uint64 SubmitRetry (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
-	uint64 SubmitAbandon (MountId Mount, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
+	uint64 SubmitRetry (MountId Mount, const SGuid& Id, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
+	uint64 SubmitAbandon (MountId Mount, const SGuid& Id, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
 	[[nodiscard]] std::vector<UnfinishedOp_D> GetUnfinishedOps () const;
 	// Why nobody may write Mount now: its VCS is changing the files. Empty: it is not. Asked again right before an op starts.
 	[[nodiscard]] FString GetRewriteRefusal (MountId Mount) const;

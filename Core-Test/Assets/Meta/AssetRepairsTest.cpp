@@ -2969,7 +2969,7 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 
 		Told_T refused;
 		rig.Vcs.SetBusy(true, true);
-		(void)repairs.SubmitRetry(lines[0].Mount, refused.Listen());
+		(void)repairs.SubmitRetry(lines[0].Mount, lines[0].Id, refused.Listen());
 		ASSERT_TRUE(repairs.WaitForOps(30.0));
 		ASSERT_EQ(refused.Outcomes.size(), 1u);
 		EXPECT_EQ(refused.Outcomes[0].State, AssetOpState_E::Refused) << "git is writing there";
@@ -2981,8 +2981,8 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 		uint64 other = 0u;
 		switch (end)
 		{
-			case End_E::Retry: other = repairs.SubmitRetry(lines[0].Mount, told.Listen()); break;
-			case End_E::Abandon: other = repairs.SubmitAbandon(lines[0].Mount, told.Listen()); break;
+			case End_E::Retry: other = repairs.SubmitRetry(lines[0].Mount, lines[0].Id, told.Listen()); break;
+			case End_E::Abandon: other = repairs.SubmitAbandon(lines[0].Mount, lines[0].Id, told.Listen()); break;
 			case End_E::NextOp:
 				other = repairs.SubmitOp(MakeRequest(
 					told,
@@ -3006,7 +3006,7 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 				told.Outcomes[2].Problems[0].Message, "'/Project/a.png.meta' was not moved to '/Project/b.png.meta'");
 			EXPECT_TRUE(tree.Exists("a.png.meta"));
 			EXPECT_FALSE(tree.Exists("b.png.meta"));
-			(void)repairs.SubmitRetry(ProjectMountId, told.Listen());
+			(void)repairs.SubmitRetry(ProjectMountId, lines[0].Id, told.Listen());
 			ASSERT_TRUE(repairs.WaitForOps(30.0));
 			EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Refused) << "nothing is unfinished any more";
 			continue;
@@ -3062,7 +3062,7 @@ TEST(AssetRepairs, AFileLeftAsItIsByAnOpThatEndsLaterIsNamed)
 		tree.WriteMeta("z.png", theirs);
 		if (bRetry)
 		{
-			(void)repairs.SubmitRetry(ProjectMountId, told.Listen());
+			(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[0].Op.Id, told.Listen());
 		}
 		else
 		{
@@ -3118,7 +3118,7 @@ TEST(AssetRepairs, AMetaThatStaysThoughItsCopyDidNotComeIsNamed)
 	ASSERT_EQ(tree.Read("b.png.meta"), meta);
 	tree.WritePng("b.png", 7u);
 	rig.Vcs.Refuse("Delete", EVcsError::Failed, "the trash is full");
-	(void)repairs.SubmitRetry(ProjectMountId, told.Listen());
+	(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[0].Op.Id, told.Listen());
 	ASSERT_TRUE(repairs.WaitForOps(30.0));
 	ASSERT_EQ(told.Outcomes.size(), 3u);
 	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied);
@@ -3128,6 +3128,61 @@ TEST(AssetRepairs, AMetaThatStaysThoughItsCopyDidNotComeIsNamed)
 	EXPECT_TRUE(problems[1].Message.Contains("'/Project/b.png.meta'")) << problems[1].Message.CStr();
 	EXPECT_TRUE(problems[1].Message.Contains("the trash is full")) << problems[1].Message.CStr();
 	EXPECT_EQ(tree.Read("b.png.meta"), meta);
+}
+
+// A person gives up the operation that he saw. By the time it is his turn that one may be finished and another one stand there,
+// of which he knows nothing.
+TEST(AssetRepairs, ARetryAndAnAbandoningAreOfTheOperationThatTheyName)
+{
+	CRepairTree tree("Не та дія");
+	WritePair(tree, "a.png", GuidA);
+	WritePair(tree, "z.png", GuidB, 5u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/a.png", "/Project/b.png"); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(repairs.GetUnfinishedOps().size(), 1u);
+	const UnfinishedOp_D seen = repairs.GetUnfinishedOps().front();
+
+	// The next one finishes it, and then stops halfway itself.
+	AssetOpRequest_D next = MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/z.png", "/Project/y.png"); });
+	uint32 starts = 0u;
+	next.OnStart = [&] (const SAssetOp&, std::vector<SDiagnostic>&)
+	{
+		if (++starts == 2u)
+		{
+			repairs.GetWriter()->SetStopAfterStepForTest(1u);
+		}
+		return true;
+	};
+	(void)repairs.SubmitOp(std::move(next));
+	(void)repairs.SubmitAbandon(seen.Mount, seen.Id, told.Listen());
+	(void)repairs.SubmitRetry(seen.Mount, seen.Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 5u) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	for (const size_t index : { size_t(3u), size_t(4u) })
+	{
+		EXPECT_EQ(told.Outcomes[index].State, AssetOpState_E::Refused) << told.Describe().CStr();
+		EXPECT_TRUE(GetLastProblem(told.Outcomes[index]).Contains("that operation is over")) << told.Describe().CStr();
+	}
+	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_EQ(lines[0].Id, told.Outcomes[2].Op.Id);
+	EXPECT_NE(lines[0].Id, seen.Id);
+	EXPECT_TRUE(tree.Exists("z.png.meta")) << "nothing is done to it";
+
+	(void)repairs.SubmitRetry(lines[0].Mount, lines[0].Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_EQ(tree.MetaGuid("y.png"), MakeGuid(GuidB));
 }
 
 // The files are written and stay, so the op is done and can be undone; that nobody added them is a warning with the
@@ -3156,7 +3211,9 @@ TEST(AssetRepairs, AnOpWhoseFilesTheVcsDidNotTakeIsAppliedAndSaysSo)
 	ASSERT_TRUE(repairs.WaitForOps(30.0));
 	repairs.GetWriter()->SetStopAfterStepForTest(1u);
 	(void)repairs.SubmitOp(MakeRequest(told, create("/Project/b.txt")));
-	(void)repairs.SubmitRetry(ProjectMountId, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 2u) << told.Describe().CStr();
+	(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[1].Op.Id, told.Listen());
 	ASSERT_TRUE(repairs.WaitForOps(30.0));
 	ASSERT_EQ(told.Outcomes.size(), 4u) << told.Describe().CStr();
 	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Unfinished);
@@ -3383,7 +3440,7 @@ TEST(AssetRepairs, ANewerEnginesJournalIsAnUnfinishedOperationThatThisEngineLeav
 	EXPECT_FALSE(lines[0].Id.IsValid());
 	EXPECT_TRUE(lines[0].Why.Contains("newer engine")) << lines[0].Why.CStr();
 	Told_T told;
-	(void)rig.Repairs().SubmitAbandon(lines[0].Mount, told.Listen());
+	(void)rig.Repairs().SubmitAbandon(lines[0].Mount, lines[0].Id, told.Listen());
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
 	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
 	rig.Registry->ShutDown();
