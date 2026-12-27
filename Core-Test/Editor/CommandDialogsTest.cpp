@@ -295,7 +295,13 @@ TEST(CommandDialogsTest, AnImportAsksWhatToDoWithEachNameThatIsTaken)
 	EXPECT_EQ(answered->Items[1].OnTaken, OnTaken_E::ReplaceContents);
 	EXPECT_EQ(answered->Items[1].To, "/Project/Images/Rock.png");
 	EXPECT_EQ(answered->Items[2].From, "C:/Завантаження/Tree.gltf");
-	EXPECT_FALSE(AsksSomething(*answered, plan, world.View()) && answered->Items.size() == 4u);
+	{
+		// Planned as it was answered: the lines of what is left.
+		AssetCommandPlan_D rest = plan;
+		rest.Choices.pop_back();
+		EXPECT_FALSE(AsksSomething(*answered, rest, world.View())) << "everything is decided";
+		EXPECT_TRUE(AsksSomething(command, rest, world.View()));
+	}
 
 	plan.Choices[0].Refusal = "its meta is broken";
 	plan.Choices[1].Refusal = "it names a file outside its folder";
