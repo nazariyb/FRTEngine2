@@ -7224,6 +7224,7 @@ private:
 		{
 			message.AppendFormat("; the reference says it was at '{}'", hint);
 		}
+		const FStringView place = !last.IsEmpty() ? last : hint;
 #if FRT_WITH_DEV_TOOLS
 		if (Target.Kind != ETargetKind::Name)
 		{
@@ -7240,7 +7241,13 @@ private:
 				[&] (const ReferenceCandidate_D& Candidate) { return Candidate.Asset.Guid != T.Assets.Guid[Row]; });
 			if (candidate != candidates.end())
 			{
-				message.AppendFormat(": did it become '{}'?", candidate->Path);
+				// Another asset where the one that is missing was is seldom what became of it: the file has another id than it had.
+				const bool bAtPath = candidate->Reason == ReferenceCandidateReason_E::AtPath;
+				message += !bAtPath ? FString::Format(": did it become '{}'?", candidate->Path)
+					: EqualPortable(candidate->Path, place)
+						? FString(": another asset is there now (was its .meta lost or made anew?)")
+					: FString::Format(
+						": another asset is at '{}' now (was its .meta lost or made anew?)", candidate->Path);
 			}
 			RememberMissingTarget(Edge.Target, traces);
 		}

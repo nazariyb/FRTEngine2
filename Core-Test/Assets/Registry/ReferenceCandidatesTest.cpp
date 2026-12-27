@@ -77,6 +77,7 @@ const char* NameOf (ReferenceCandidateReason_E Reason)
 	switch (Reason)
 	{
 		case ReferenceCandidateReason_E::OwnFile: return "own file";
+		case ReferenceCandidateReason_E::AtPath: return "at";
 		case ReferenceCandidateReason_E::FormerPath: return "path";
 		case ReferenceCandidateReason_E::Content: return "bytes";
 		case ReferenceCandidateReason_E::FileName: return "name";
@@ -139,7 +140,7 @@ TEST(ReferenceCandidatesTest, TheOneThatWasAtThePathThenItsBytesThenItsNameEachO
 		<< "the bytes of what was at the path, by its tombstone";
 	EXPECT_EQ(
 		Find(store, ById(SAssetId { GuidOf("/Project/nobody"), 0u }, "/Project/a/ROCK.png")),
-		(Lines_T { "path: /Project/A/Rock.png", "name: /Project/B/rock.PNG" }))
+		(Lines_T { "at: /Project/A/Rock.png", "name: /Project/B/rock.PNG" }))
 		<< "the file at the path has another id than the one that was there";
 	EXPECT_EQ(Find(store, ByPath("/Project/Nothing/like it.png")), Lines_T {});
 	EXPECT_EQ(Find(store, SArchiveRef {}), Lines_T {});

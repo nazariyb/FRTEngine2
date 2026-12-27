@@ -259,7 +259,7 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 			if (Tables.Assets.File[Row] != InvalidRow
 				&& EqualPortable(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[Row]]), Path))
 			{
-				add(Row, Wanted, ReferenceCandidateReason_E::FormerPath);
+				add(Row, Wanted, ReferenceCandidateReason_E::AtPath);
 			}
 			return true;
 		});

@@ -404,6 +404,39 @@ TEST(MissingReferenceTest, TheRegistryIsWalkedForCandidatesOnceAndOnlyWhenOneIsL
 	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
 }
 
+// The .meta of a file was not committed, or was lost: the file has another id where somebody else opens the project.
+TEST(MissingReferenceTest, AnotherAssetAtTheVeryPathIsNoAssetThatItBecame)
+{
+	CRegistryStore store;
+	Open(store);
+	SRegistryDelta delta;
+	AddDocument(delta, { ById(SAssetId { GuidOf("lost meta"), 0u }, kRockPath, "albedo") });
+	AddTexture(delta, kRockPath);
+	store.Commit(std::move(delta));
+	const FString start =
+		FString::Format("REF001 W albedo: reference '{{{}}}' resolves to nothing; ", GuidOf("lost meta").ToString());
+	EXPECT_EQ(
+		ProblemsOf(store.Live()),
+		(Lines_T {
+			start
+			+ "the reference says it was at '/Project/Art/Rock.png': another asset is there now (was its .meta lost or made "
+				"anew?)"
+		}));
+	ExpectSameAfterAdoption(store);
+
+	// The reference's path is older than the last one, and the other asset is there.
+	SRegistryDelta moved;
+	moved.Tombstones.push_back(STombstone { GuidOf("lost meta"), FString("/Project/Art/Stone.png"), {}, {}, 1 });
+	store.Commit(std::move(moved));
+	EXPECT_EQ(
+		ProblemsOf(store.Live()),
+		(Lines_T {
+			start
+			+ "it was last at '/Project/Art/Stone.png' (the reference says '/Project/Art/Rock.png'): another asset is at "
+				"'/Project/Art/Rock.png' now (was its .meta lost or made anew?)"
+		}));
+}
+
 TEST(MissingReferenceTest, AFileWithTheBytesOfTheOneThatIsGoneIsNamedBeforeOneWithItsName)
 {
 	const hash::SContentHash bytes = hash::HashContent(FStringView("камінь").AsBytes());

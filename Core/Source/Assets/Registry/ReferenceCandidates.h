@@ -28,7 +28,8 @@ struct SRegistryTables;
 enum class ReferenceCandidateReason_E : uint8
 {
 	OwnFile,      // the file that the named image entry of a model stands for
-	FormerPath,   // it is at the path that the reference names, or was once
+	AtPath,       // another asset at the path that the reference names: perhaps the same file, whose .meta was lost or made anew
+	FormerPath,   // it was at that path once
 	Content,      // it holds the bytes of the file that is gone
 	FileName      // it has the same file name in another folder
 };
