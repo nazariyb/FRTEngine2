@@ -189,6 +189,31 @@ TEST_F(ConsolidatedIdQueryTest_T, AnIdFromCodeStandsForWhatItLeadsTo)
 	EXPECT_EQ(byRow(RowOf("nobody", "Rifle")), "");
 }
 
+// The consolidated table's Buck became this one's Rifle, which the ledger says in an entry of its own, while this table has a
+// row with Buck's id too. That entry decides, not the GUID's: a document that names the retired Buck uses Rifle.
+TEST_F(ConsolidatedIdQueryTest_T, ARetiredRowWithAnEntryOfItsOwnStandsForTheRowThatTookItOver)
+{
+	SRegistryDelta delta;
+	SIdLedgerSet& ledger = delta.IdLedgers.emplace_back();
+	ledger.Root = "Project";
+	ledger.Aliases = {
+		SIdLedgerAlias { SAssetId { Guid("ledger"), 0u }, SAssetId { Guid("carbine"), 0u } },
+		SIdLedgerAlias { RowOf("shells", "Buck"), RowOf("ammo", "Rifle") }
+	};
+	Store.Commit(std::move(delta));
+	const auto byRow = [this] (const SAssetId& Id)
+	{
+		return Run(SAssetQuery().Where("Ammo", ECompare::Eq, Reference(ETagType::RowRef, Id)));
+	};
+	EXPECT_EQ(byRow(RowOf("shells", "Buck")), "ABD");
+	EXPECT_EQ(byRow(RowOf("ammo", "Rifle")), "ABD");
+	EXPECT_EQ(byRow(RowOf("shells", "Rifle")), "ABD");
+	EXPECT_EQ(byRow(RowOf("ammo", "Buck")), "CE");
+	EXPECT_EQ(Run("Ammo=/Project/D/Ammo.frt#Rifle"), "ABD");
+	EXPECT_EQ(Run("Ammo=/Project/D/Ammo.frt#Slug"), "CE");
+	EXPECT_EQ(Run("ref:/Project/D/Ammo.frt#Rifle"), "ABD") << "as the edges say";
+}
+
 TEST_F(ConsolidatedIdQueryTest_T, RefAndDepFollowEveryIdThatLeadsThere)
 {
 	EXPECT_EQ(Run("ref:/Project/W/Carbine.frt"), "ABCE");

@@ -706,10 +706,14 @@ private:
 			}
 			for (uint32 i = 0u; i < Tables.Assets.NumSubs[retired.Record]; ++i)
 			{
-				const uint32 sub = Tables.Assets.FirstSub[retired.Record] + i;
-				if (MakeAssetId64(SAssetId { retired.Id.Guid, Tables.SubEntries.SubId[sub] }).Value == Id64)
+				const SAssetId candidate {
+					retired.Id.Guid, Tables.SubEntries.SubId[Tables.Assets.FirstSub[retired.Record] + i]
+				};
+				if (MakeAssetId64(candidate).Value == Id64)
 				{
-					return SubEntryBit | sub;
+					// Not always to the sub-entry with that SubId: an entry of the id's own decides before the GUID's.
+					const std::optional<SRecordId> record = View.Find(candidate);
+					return record.has_value() ? record->Value : InvalidRow;
 				}
 			}
 		}
