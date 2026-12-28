@@ -1922,4 +1922,30 @@ TEST(AssetBrowserTest, AFolderWithoutAnAssetIsFollowedWhoeverMovesIt)
 	world.Run(3u);
 	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Images/Empty");
 }
+
+TEST(AssetBrowserTest, AboveTheMountsAWrongSearchSaysSoAndIsForgotten)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const auto isWrong = [&] { return !world.Browser.GetPane().GetError().IsEmpty(); };
+	world.GoTo("");
+	EXPECT_FALSE(isWrong());
+	world.Browser.FocusSearch();
+	world.Run(3u);
+	world.Type("type:Mat");
+	EXPECT_TRUE(isWrong()) << "nobody knows such a type";
+	EXPECT_EQ(world.Listed(), (Names_T { "/Project", "/Engine" })) << "what is shown stays";
+	world.Type("erial");
+	EXPECT_FALSE(isWrong());
+	EXPECT_EQ(world.Listed(), (Names_T { "M_Rust" }));
+	world.Type("s");
+	EXPECT_TRUE(isWrong());
+	world.Press(ImGuiKey_Escape);
+	EXPECT_TRUE(world.Browser.GetSearch().IsPlain());
+	EXPECT_FALSE(isWrong()) << "nothing is searched any more";
+	world.GoTo(kImages, "type:Nothing");
+	EXPECT_TRUE(isWrong());
+	world.GoTo("");
+	EXPECT_FALSE(isWrong());
+}
 #endif

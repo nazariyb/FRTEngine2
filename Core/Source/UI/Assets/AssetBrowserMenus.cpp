@@ -748,7 +748,7 @@ void AssetBrowser_T::DrawTop (const AssetBrowserHost_H& Host, bool bNarrow)
 	QueryBarHost_H bar;
 	bar.View = Host.View.get();
 	bar.Hint = "search or query";
-	bar.Error = Pane.GetData().GetError();
+	bar.Error = Pane.GetError();
 	// Its menu writes terms of the query, which has to know them.
 	static const bool kbCanAsk = assets::SAssetQuery::Parse("vcs:modified").has_value();
 	bar.bVersionControl = kbCanAsk && !Host.VersionControl.IsEmpty();
@@ -790,7 +790,7 @@ void AssetBrowser_T::DrawEmpty (const AssetBrowserHost_H& Host)
 		const FString where = Search.bSeveralFolders || Search.Folder.IsEmpty()
 			? FString("the project")
 			: unicode::ToDisplayText(Search.Folder);
-		const bool bWrong = !Bar.GetParseError().IsEmpty() || !Pane.GetData().GetError().IsEmpty();
+		const bool bWrong = !Bar.GetParseError().IsEmpty() || !Pane.GetError().IsEmpty();
 		TextUnformatted(
 			bWrong ? FString("The search cannot be read.") : FString::Format("Nothing in {} matches.", where));
 		if (!bWrong && !Search.bSeveralFolders && !Search.Folder.IsEmpty())

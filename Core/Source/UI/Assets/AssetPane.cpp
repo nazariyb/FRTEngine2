@@ -160,9 +160,13 @@ void AssetPane_T::TakeSearch (const AssetPaneHost_H& Host)
 	const bool bElsewhere = !Asked || Shown.Folder != Host.Search.Folder;
 	Asked = Host.Search;
 	ReadRevision = Host.View.GetRevision();
-	const std::optional<assets::SAssetQuery> query = assets::SAssetQuery::Parse(Host.Search.Text);
+	SDiagnostic error;
+	const std::optional<assets::SAssetQuery> query = assets::SAssetQuery::Parse(Host.Search.Text, &error);
 	assets::SCompiledQuery compiled;
-	bUnread = !query || !Host.View.Compile(*query, compiled);
+	bUnread = !query || !Host.View.Compile(*query, compiled, &error);
+	ReadError = !bUnread ? FString()
+		: error.Column > 0u ? FString::Format("column {}: {}", error.Column, error.Message)
+		: error.Message;
 	if (!bUnread || bElsewhere)
 	{
 		bNewList |= Shown != Host.Search;
@@ -213,8 +217,7 @@ void AssetPane_T::Update (const AssetPaneHost_H& Host)
 	ListFolders(Host);
 	Data.SetSort(Host.SortColumn.IsEmpty() ? kNameColumn.View() : Host.SortColumn, Host.bSortDescending);
 	Data.SetVcsStatus(Host.Sources.VcsStatus != nullptr ? Host.Sources.VcsStatus->GetSnapshot() : nullptr);
-	// The mounts have no assets of their own between them.
-	const bool bNoAssets = Shown.IsPlain() && Shown.Folder.IsEmpty();
+	bNoAssets = Shown.IsPlain() && Shown.Folder.IsEmpty();
 	const bool bUrgent = UrgentFrames != 0u;
 	UrgentFrames -= bUrgent ? 1u : 0u;
 	if (bNoAssets)

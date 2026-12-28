@@ -111,6 +111,13 @@ public:
 	[[nodiscard]] const assets::CDataView& GetData () const noexcept { return Data; }
 	// What is listed. Not the host's search while that cannot be read, as half a query is while it is typed.
 	[[nodiscard]] const assets::BrowserSearch_D& GetShownSearch () const noexcept { return Shown; }
+
+	// Why the search cannot be read; empty: it can. The mounts are listed without a query, whose last error says nothing there.
+	[[nodiscard]] FStringView GetError () const noexcept
+	{
+		return bUnread || bNoAssets ? ReadError.View() : Data.GetError().View();
+	}
+
 	[[nodiscard]] bool IsPaneFocused () const noexcept { return bPaneFocused; }
 	[[nodiscard]] assets::SelectionEntry_D GetEntry (uint32 Place) const;
 	[[nodiscard]] uint32 GetCount () const noexcept { return GetExtra() + Items.GetCount(); }
@@ -184,6 +191,8 @@ private:
 	std::optional<assets::BrowserSearch_D> Asked;   // the host's
 	assets::BrowserSearch_D Shown;                  // what is listed: the last one of this folder that could be read
 	bool bUnread = false;                           // Asked cannot be read
+	FString ReadError;                              // why
+	bool bNoAssets = false;                         // the mounts are listed, which have none of their own between them
 	uint64 ReadRevision = ~0ull;                    // of the view with which that was tried
 	bool bNewName = false;
 	std::optional<assets::SelectionEntry_D> NamedEntry;   // whose name was typed here in the last frame
