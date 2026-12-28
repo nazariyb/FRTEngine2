@@ -1132,7 +1132,9 @@ private:
 			}
 			if (next->Due > std::chrono::steady_clock::now())
 			{
-				Changed.wait_until(lock, next->Due);
+				// A copy: wait_until reads its time again after the wait, when Pending may have moved or lost the group.
+				const std::chrono::steady_clock::time_point due = next->Due;
+				Changed.wait_until(lock, due);
 				continue;
 			}
 			CompleteAndReport(lock, next->Sequence);
