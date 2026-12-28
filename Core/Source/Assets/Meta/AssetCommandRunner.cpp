@@ -112,7 +112,8 @@ struct FileJob_T
 	CodeReading_D Code;
 	AssetCommandPlan_D Plan;
 	std::vector<SAssetId> Made;   // what it makes or moves
-	bool bNothing = false;        // everything was as it is to be: no file is written
+	std::vector<FString> MadeFolders;
+	bool bNothing = false;   // everything was as it is to be: no file is written
 };
 
 
@@ -537,6 +538,26 @@ bool MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 	return made;
 }
 
+[[nodiscard]] bool IsInAnyOf (std::span<const FString> Folders, FStringView Path)
+{
+	return std::ranges::any_of(
+		Folders, [Path] (const FString& Folder) { return IsMountPathAtOrBelow(Path, Folder, false); });
+}
+
+// The folders that Op makes, without those in them.
+[[nodiscard]] std::vector<FString> FindMadeFolders (const SAssetOp& Op)
+{
+	std::vector<FString> made;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (step.Kind == EAssetOpStep::MakeFolder && !IsInAnyOf(made, step.Path))
+		{
+			made.push_back(step.Path);
+		}
+	}
+	return made;
+}
+
 /**
  * What takes ids or names away asks the source files as they are now, and not the table: a file that was saved a moment ago may
  * name what would go. One that cannot be read may, too, and then nothing goes. On a worker, with the view in Context.
@@ -609,6 +630,7 @@ bool MakeFileOp (
 	OutOp = std::move(Job.Plan.Op);
 	Job.bNothing = OutOp.Steps.empty();
 	Job.Made = FindMade(OutOp, View, Job.Command.Kind == AssetCommandKind_E::Import);
+	Job.MadeFolders = FindMadeFolders(OutOp);
 	return HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
 }
 
@@ -1084,12 +1106,21 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			End(ticket);
 			return ticket.Number;
 		}
+		// One of a file's path is among them too, which nobody has as a folder.
+		for (const AssetCommandItem_D& item : ticket.Command.Items)
+		{
+			if (kind == AssetCommandKind_E::Move && !item.Asset.IsValid())
+			{
+				ticket.Outcome.Moved.push_back({ item.From, item.To });
+			}
+		}
 		if (HasUndo(kind))
 		{
 			HistoryEntry_D entry;
 			entry.Ticket = ticket.Number;
 			entry.Text = ticket.Text;
 			entry.bPending = true;
+			entry.Moved = ticket.Outcome.Moved;
 			entry.SelectionBefore = TakeSelection();
 			ticket.bHasEntry = true;
 			History.Add(std::move(entry));
@@ -1956,6 +1987,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		AddWarnings(*ticket, Outcome);
 		ticket->Outcome.Assets = Job.Made;
+		ticket->Outcome.Folders = Job.MadeFolders;
 		if (!Outcome.WhyNoInverse.IsEmpty())
 		{
 			ticket->Remark = FString::Format(" It cannot be undone: {}.", Outcome.WhyNoInverse);
@@ -2379,6 +2411,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket_T& ticket = AddTicket(false, {});
 		ticket.Text = entry->Text;
 		ticket.Move = std::move(move);
+		ticket.Outcome.Moved = entry->Moved;
+		if (!bRedo)
+		{
+			std::ranges::reverse(ticket.Outcome.Moved);
+			for (FolderStep_D& step : ticket.Outcome.Moved)
+			{
+				std::swap(step.From, step.To);
+			}
+		}
 		for (const SAssetOp& op : entry->Ops)
 		{
 			for (const SAssetOpStep& step : op.Steps)
@@ -2647,6 +2688,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					{
 						Ticket.Outcome.Assets.push_back(selected.Asset);
 					}
+					else
+					{
+						Ticket.Outcome.Folders.push_back(selected.Path);
+					}
 				}
 				if (Desc.Selection != nullptr)
 				{
@@ -2909,6 +2954,35 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	// ---- The end of a ticket ----
 
+	// What Ticket moved or made, for its redo. A folder is one thing, whatever is in it.
+	[[nodiscard]] static std::vector<SelectionEntry_D> FindSelectionAfter (const Ticket_T& Ticket)
+	{
+		const std::vector<AssetCommandItem_D>& items = Ticket.Command.Items;
+		std::vector<SelectionEntry_D> after;
+		if (Ticket.Command.Kind == AssetCommandKind_E::Move)
+		{
+			for (const AssetCommandItem_D& item : items)
+			{
+				after.push_back(
+					item.Asset.IsValid() ? SelectionEntry_D { item.Asset, {} } : SelectionEntry_D { {}, item.To });
+			}
+			return after;
+		}
+		for (const FString& folder : Ticket.Outcome.Folders)
+		{
+			after.push_back({ {}, folder });
+		}
+		if (Ticket.Command.Kind != AssetCommandKind_E::Duplicate
+			|| std::ranges::any_of(items, [] (const AssetCommandItem_D& Item) { return Item.Asset.IsValid(); }))
+		{
+			for (const SAssetId& asset : Ticket.Outcome.Assets)
+			{
+				after.push_back({ asset, {} });
+			}
+		}
+		return after;
+	}
+
 	// Every operation and every document of Ticket is through: the documents have their say, and the history gets its entry.
 	void Finish (Ticket_T& Ticket)
 	{
@@ -2936,18 +3010,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			entry.Ticket = Ticket.Number;
 			entry.Text = Ticket.Text;
 			entry.Ops = std::move(Ticket.Inverses);
+			entry.Moved = Ticket.Outcome.Moved;
 			entry.Command =
 				TakesIdsAway(Ticket.Command.Kind) ? std::make_shared<const SAssetCommand>(Ticket.Command) : nullptr;
 			entry.SelectionBefore = pending->SelectionBefore;
 			entry.SelectionAfter = pending->SelectionBefore;
-			if (!Ticket.Outcome.Assets.empty())
+			if (!Ticket.Outcome.Assets.empty() || !Ticket.Outcome.Folders.empty())
 			{
-				std::vector<SelectionEntry_D> made;
-				for (const SAssetId& asset : Ticket.Outcome.Assets)
-				{
-					made.push_back({ asset, {} });
-				}
-				entry.SelectionAfter = std::make_shared<const std::vector<SelectionEntry_D>>(std::move(made));
+				entry.SelectionAfter =
+					std::make_shared<const std::vector<SelectionEntry_D>>(FindSelectionAfter(Ticket));
 			}
 			const bool bUnfinished = IsUnfinished(Ticket);
 			if (!entry.Documents.empty() || !entry.Ops.empty() || bUnfinished)

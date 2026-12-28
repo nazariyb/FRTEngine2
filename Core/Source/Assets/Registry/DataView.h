@@ -83,6 +83,7 @@ namespace frt::assets
 class CDerivedDataCache;
 class CMountTable;
 class CRegistryView;
+struct VcsSnapshot_D;
 
 // How many rows of a result are put in the order of the names as people read them (CDataView, SetFixedColumns).
 inline constexpr uint32 kMaxPeopleSorted = 4096u;
@@ -214,6 +215,11 @@ public:
 	// The last word on each row that was found; null: none. It is for the few rows that a query cannot tell apart: the count of
 	// a long result is right only when all of it was fetched. A limit counts what the filter leaves.
 	void SetFilter (RowFilter_T NewFilter);
+	/**
+	 * The status in version control that $Vcs and vcs: read (VcsStatusTable_T::GetSnapshot), handed in before every Update.
+	 * Null: nothing is known. Another one runs the query again when that asks for it, and changes the $Vcs cells at once.
+	 */
+	void SetVcsStatus (std::shared_ptr<const VcsSnapshot_D> Snapshot);
 
 	[[nodiscard]] SDataViewSettings GetSettings () const;
 	void ApplySettings (const SDataViewSettings& Settings);
@@ -345,7 +351,9 @@ private:
 	std::vector<FString> FixedColumns;
 	std::optional<SAssetQuery> Scope;
 	RowFilter_T Filter;
+	std::shared_ptr<const VcsSnapshot_D> Vcs;
 
+	bool bUsesVcs = false;          // the last run did
 	bool bDirty = true;             // query, filters, sort or shown columns changed
 	bool bResetWindow = true;       // query, filters or sort changed: the next run fetches the first page
 	bool bSlowCountsDirty = true;   // the query changed: the slow counts start again

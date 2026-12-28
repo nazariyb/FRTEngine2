@@ -314,7 +314,7 @@ EditorAssetStateText_D ParseEditorAssetState (FStringView Text)
 	reader.CheckKeys(browser, "Browser", kBrowserKeys);
 	reader.ReadText(browser, "Folder", [&state] (FStringView Folder)
 	{
-		if (!Folder.IsEmpty() && !IsWellFormedMountPath(Folder))
+		if (!Folder.IsEmpty() && Folder != kAllFolders && !IsWellFormedMountPath(Folder))
 		{
 			return false;
 		}

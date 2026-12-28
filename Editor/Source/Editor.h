@@ -131,8 +131,8 @@ public:
 	void FocusViewport (EViewportTarget Viewport);
 	const CGameModule& GetGameModule () const { return Module; }
 	CDebugTools& GetTools () { return Tools; }
-	// The Assets panel: the registry's search and result list (read-only in M3).
-	CAssetsPanel& GetAssetsPanel () { return Panels.AssetsPanel; }
+	// The Content Browser: the project's folders and files, and what is done to them.
+	ContentBrowserPanel_T& GetContentBrowser () { return Panels.ContentBrowser; }
 	// The Asset problems panel: what `validate` lists, grouped by asset, with its fix-its (M4).
 	CAssetProblemsPanel& GetProblemsPanel () { return Panels.ProblemsPanel; }
 	// The Data Browser: the registry as a read-only spreadsheet (M5, §12.2).

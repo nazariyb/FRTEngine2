@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -23,6 +24,7 @@
 namespace frt::assets
 {
 class CRegistryView;
+struct VcsSnapshot_D;
 
 
 // What is picked for. The user cannot change any of it, but for the folder.
@@ -59,13 +61,15 @@ struct PickerRequest_D
 	FString* OutRefusal = nullptr);
 /**
  * Those of Assets that are there, that the request takes and that Typed, what the user searches for, matches; in the order of
- * Assets, each once: what stands above the list, the recent ones or the candidates for a broken reference.
+ * Assets, each once: what stands above the list, the recent ones or the candidates for a broken reference. Vcs: what vcs:
+ * asks for.
  */
 [[nodiscard]] FRT_CORE_API std::vector<SRecordId> FindPickable (
 	const CRegistryView& View,
 	const PickerRequest_D& Request,
 	std::span<const SAssetId> Assets,
-	const SAssetQuery& Typed = {});
+	const SAssetQuery& Typed = {},
+	std::shared_ptr<const VcsSnapshot_D> Vcs = nullptr);
 
 // The reference to a record, as a field holds it; null for one that is gone. A sub-asset is named by its label, and by its id
 // where the label leads to another one, as that of "B" does which was "A" when "C" was "B" (`SubAssets.Renamed`).

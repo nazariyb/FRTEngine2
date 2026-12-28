@@ -424,4 +424,32 @@ TEST_F(PlanFilesBuildTest_T, ARebuildThatFailsSaysOnlyWhy)
 	EXPECT_FALSE(service.GetBuildProblems() == nullptr || service.GetBuildProblems()->empty()) << "it is listed still";
 	Commands.reset();
 }
+
+// Nobody has the asset loaded who would ask for the build again. (Fails when the command only allows another try.)
+TEST_F(PlanFilesBuildTest_T, ABuildThatIsTriedAgainIsTriedAtOnce)
+{
+	WriteContent(
+		"Дірка.gltf",
+		"{ \"asset\": { \"version\": \"2.0\" }, \"buffers\": [ { \"byteLength\": 4, "
+		"\"uri\": \"немає.bin\" } ] }");
+	WriteMeta("Дірка.gltf", "6b000000000040008000000000000001");
+	StartCommands();
+	CBuildService& service = MakeService();
+	EXPECT_NE(Build(service, IdOf("/Project/Дірка.gltf")), EEnsureResult::Ready);
+	const uint64 before = service.GetCounters().Translated;
+	AssetCommandsDesc_D desc;
+	desc.Registry = Registry.get();
+	desc.WorkerPool = Pool.get();
+	desc.Repairs = Registry->GetRepairs();
+	desc.BuildService = &service;
+	Commands = std::make_unique<AssetCommands_T>(desc);
+	SAssetCommand retry;
+	retry.Kind = AssetCommandKind_E::RetryBuild;
+	retry.Items.push_back(AssetCommandItem_D { .Asset = FullIdOf("/Project/Дірка.gltf") });
+	const AssetCommandOutcome_D again = Commands->WaitFor(Commands->Submit(retry));
+	EXPECT_EQ(service.GetCounters().Translated, before + 1u) << "nobody else asks for it";
+	EXPECT_NE(again.State, AssetCommandState_E::Applied) << "it ends with the build, which fails as before";
+	EXPECT_FALSE(again.Problems.empty());
+	Commands.reset();
+}
 #endif

@@ -49,8 +49,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      type:frt.Material) are its COOK_MATERIALS, every one a .frt document, and its frt.Texture records its COOK_TEXTURES
      (M8), the count printed;
   5. the editor's smoke test (-Editor:SmokeTest=1) over Templates/Demo and Templates/Blank, in place, in
-     Debug and Development, which also checks the asset registry's initial scan and the editor's Assets panel
-     (its "[smoke] ok registry:" line; in Demo the panel lists textures) and that its Asset problems panel lists
+     Debug and Development, which also checks the asset registry's initial scan and the editor's Content Browser
+     (its "[smoke] ok registry:" line; in Demo the browser finds textures) and that its Asset problems panel lists
      what validate does over every mount, with the lifecycle's providers ("[smoke] ok the Asset problems panel lists"),
      and that its Data Browser lists what the registry answers for type:frt.Texture with a Width column
      (SMOKE_DATA_BROWSER_LINE; in Demo some textures), and what each run shows of the asset runtime
@@ -630,7 +630,7 @@ GOLDENS = (
 # under the GpuRun.py lock its caller holds (Verify.py takes no lock of its own).
 GPU_TESTS_FILTER = '*GpuTest*'
 GPU_TESTS_CONFIG = 'Development'
-# Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
+# Templates whose in-place smoke test must find textures in the editor's Content Browser (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
 # the registry benchmarks measure real rows (the generator's Bench.Row tables); the D7 YAML gate's 5k-row cases, the
@@ -2968,7 +2968,7 @@ class Gate:
         return f'geometry at the first idle: {drawn} meshes, {buffers} buffers, {blas} BLASes'
 
     SMOKE_REGISTRY_LINE = re.compile(r'^\[smoke\]\s+ok\s+registry: (\d+) records, initial scan (\d+) ms', re.MULTILINE)
-    SMOKE_PANEL_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Assets panel shows (\d+) of (\d+) record\(s\) of type:Texture', re.MULTILINE)
+    SMOKE_BROWSER_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Content Browser finds (\d+) asset\(s\) with type:Texture', re.MULTILINE)
     SMOKE_PROBLEMS_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Asset problems panel lists (\d+) problem\(s\) in (\d+) asset\(s\), '
                                      r'as RunValidation does with its options', re.MULTILINE)
     # The Data Browser's view model lists what the registry answers for type:frt.Texture, with the type's columns (M5, 12.2).
@@ -2980,7 +2980,7 @@ class Gate:
 
     def check_smoke_registry(self, name, config, text, log):
         """The smoke test's registry check: the initial scan completed (its "[smoke] ok registry:" line), the
-        editor's Assets panel shows what the registry holds (in SMOKE_TEXTURES templates it lists textures), and its
+        editor's Content Browser finds what the registry holds (in SMOKE_TEXTURES templates it finds textures), and its
         Asset problems panel lists what validate does over the same mounts (design 12.8, edit [18]), and the Data
         Browser's view model lists what the registry answers for type:frt.Texture with a Width column (12.2). Records
         the host's "[assets] initial scan:" line, which must come before its first BuildWorld, for the summary. Returns
@@ -2989,11 +2989,11 @@ class Gate:
         registry = self.SMOKE_REGISTRY_LINE.search(text)
         if not registry:
             raise StepFailed('no "[smoke] ok registry:" line: the asset registry check did not pass')
-        panel = self.SMOKE_PANEL_LINE.search(text)
-        if not panel:
-            raise StepFailed('no "[smoke] ok the Assets panel shows" line: the Assets panel check did not pass')
-        if name in SMOKE_TEXTURES and int(panel.group(1)) == 0:
-            raise StepFailed(f'the Assets panel of {name} lists no texture (type:Texture)')
+        found = self.SMOKE_BROWSER_LINE.search(text)
+        if not found:
+            raise StepFailed('no "[smoke] ok the Content Browser finds" line: the Content Browser check did not pass')
+        if name in SMOKE_TEXTURES and int(found.group(1)) == 0:
+            raise StepFailed(f'the Content Browser of {name} finds no texture (type:Texture)')
         problems = self.SMOKE_PROBLEMS_LINE.search(text)
         if not problems:
             raise StepFailed('no "[smoke] ok the Asset problems panel lists" line: the problems panel did not list what '
@@ -3006,7 +3006,7 @@ class Gate:
         if not self.SMOKE_READER_LIFECYCLE_LINE.search(text):
             raise StepFailed('no "[smoke] ok the read-only registry runs the meta lifecycle, reporting only" line: the '
                              'read-only editor runs no meta lifecycle')
-        return (f'registry: {registry.group(1)} records, {panel.group(2)} textures, {problems.group(1)} problems, '
+        return (f'registry: {registry.group(1)} records, {found.group(1)} textures, {problems.group(1)} problems, '
                 f'initial scan {registry.group(2)} ms')
 
     # Lines of the smoke test's file edits that must have passed: without them the step tested nothing. The material's reload

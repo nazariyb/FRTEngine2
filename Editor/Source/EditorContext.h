@@ -25,6 +25,7 @@ struct SAssetId;
 
 namespace frt::editor
 {
+class CEditorInput;
 class CommandLine_T;
 class EditorDialogs_T;
 class EditorPanels_T;
@@ -41,6 +42,7 @@ class EditorPanels_T;
 struct EditorContext_H
 {
 	CEngine& Engine;
+	const CEditorInput& Input;             // the keys of the commands, for menus and tooltips
 	EditorPanels_T& Panels;                // OpenAsset and ShowInBrowser, the one way from a panel to another
 	EditorDialogs_T& Dialogs;              // every command that may ask something goes through its Open
 	assets::AssetSelection_T& Selection;   // what is selected, the same in all panels

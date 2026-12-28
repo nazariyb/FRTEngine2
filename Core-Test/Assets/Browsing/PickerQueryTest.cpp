@@ -15,6 +15,7 @@
 
 #include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Registry/DataView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 
 #if FRT_WITH_DEV_TOOLS
 using namespace frt;
@@ -168,6 +169,20 @@ TEST(PickerQueryTest, RecentOnesKeepTheirOrderAndTheirPlaceInASearch)
 	const std::optional<SAssetQuery> typed = SAssetQuery::Parse("rock2");
 	ASSERT_TRUE(typed);
 	EXPECT_EQ(NamesOf(world.View(), FindPickable(world.View(), request, assets, *typed)), (Names_T { "Rock2" }));
+
+	// What version control says is no part of the view.
+	const std::optional<SAssetQuery> modified = SAssetQuery::Parse("vcs:modified");
+	ASSERT_TRUE(modified);
+	EXPECT_EQ(NamesOf(world.View(), FindPickable(world.View(), request, assets, *modified)), Names_T {});
+	VcsMountStatus_D project;
+	project.Files.insert_or_assign(FString("/Project/Images/Rock10.png"), VcsStatus_D { EVcsState::Modified, {} });
+	project.Files.insert_or_assign(FString("/Project/Images/Rock2.png"), VcsStatus_D { EVcsState::Clean, {} });
+	VcsSnapshot_D known;
+	known.Mounts.resize(ProjectMountId + 1u);
+	known.Mounts[ProjectMountId] = std::make_shared<const VcsMountStatus_D>(std::move(project));
+	const auto status = std::make_shared<const VcsSnapshot_D>(std::move(known));
+	EXPECT_EQ(
+		NamesOf(world.View(), FindPickable(world.View(), request, assets, *modified, status)), (Names_T { "Rock10" }));
 }
 
 TEST(PickerQueryTest, ACopiedReferenceIsFoundAgain)

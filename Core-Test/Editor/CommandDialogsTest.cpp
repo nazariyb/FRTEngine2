@@ -339,6 +339,7 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 		world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path)
 	};
 	plan.LeftBehind = { "/Project/Images/Цегла.bin" };
+	plan.GoAlong = { "/Project/Images/Цегла.bin", "/Project/Models/Crate.gltf", "/Project/Models/Old/Wall.gltf" };
 	ASSERT_TRUE(AsksSomething(command, plan, world.View()));
 	EditorDialog_D dialog = world.Show(command, plan);
 	EXPECT_EQ(dialog.Title, "Move 1 asset");
@@ -347,7 +348,11 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 	EXPECT_EQ(dialog.Lists[0].Text, "2 files use what you move by its path:");
 	EXPECT_EQ(dialog.Lists[0].Lines[0].Subject, "Wall.gltf");
 	EXPECT_EQ(dialog.Lists[1].Text, "These files are used by it and would stay behind:");
-	EXPECT_EQ(dialog.Notes, (Names_T { "Paths written as plain text in code are not found." }));
+	EXPECT_EQ(
+		dialog.Notes,
+		(Names_T {
+			"Paths written as plain text in code are not found.", "\"Move together\" takes 3 more files along."
+		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Move together", "Move anyway", "Cancel" }));
 	EXPECT_TRUE(MakeAnsweredCommand(command, dialog, 0u)->Options.bMoveTogether);
 	EXPECT_FALSE(MakeAnsweredCommand(command, dialog, 1u)->Options.bMoveTogether);
@@ -1141,6 +1146,35 @@ TEST(CommandDialogsTest, SeveralFoldersAreCopiedAfterAQuestionToo)
 	EXPECT_FALSE(dialog.Name);
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Duplicate", "Cancel" }));
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 0u), copy);
+}
+
+TEST(CommandDialogsTest, AFolderThatWasDroppedElsewhereIsCopiedThere)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand copy = world.Make(Duplicate);
+	copy.Items.push_back({ {}, "/Project/Images", "/Project/Models/Images" });
+	copy.Items[0].OnTaken = assets::OnTaken_E::KeepBoth;
+	world.Dialogs.Open(copy);
+	world.Step(3u);
+	const EditorDialog_D* const shown = world.GetShown();
+	ASSERT_NE(shown, nullptr);
+	ASSERT_TRUE(shown->Name);
+	EXPECT_EQ(shown->Name->Before, "Duplicate /Project/Images to /Project/Models as");
+	EXPECT_EQ(shown->Name->Value, "Images");
+	world.bUnattended = true;
+	world.Queue.Answer({ "Duplicate", {}, FString("Картинки") });
+	world.Step(6u);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_EQ(world.Submitted[0].Items[0].To, "/Project/Models/Картинки");
+
+	// Where the name is taken it is the next one, also beside the folder itself.
+	world.bUnattended = false;
+	copy.Items[0].To = "/Project/Images";
+	world.Dialogs.Open(copy);
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Name->Value, "Images_1");
 }
 
 TEST(CommandDialogsTest, TheCopyOfAFolderStandsBesideItWhateverWasTyped)

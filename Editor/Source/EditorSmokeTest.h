@@ -68,12 +68,12 @@ class CEditor;
  * its meta lifecycle runs either way, "[smoke] ok the read-only registry runs the meta lifecycle,
  * reporting only" in place): its initial scan was complete before the first world was built
  * ("[smoke] ok registry: <n> records, initial scan <ms> ms"),
- * the editor's Assets panel shows what the registry answers for type:Texture, and the Asset problems
+ * the Content Browser shows what the registry answers for type:Texture, and the Asset problems
  * panel lists exactly what RunValidation returns over every mount with the panel's options ("[smoke] ok
  * the Asset problems panel lists <n> problem(s) ..."; validate's but for the providers, the lifecycle's),
  * offers the `assets fix --engine` command for a META001 on /Engine and no fix-it it could apply in a
- * read-only process, draws its rows, filters by code, and its "Go to" lists an entry's asset in the
- * Assets panel.
+ * read-only process, draws its rows, filters by code, and its "Go to" shows an entry's asset in the
+ * Content Browser.
  *
  * And the GPU scene's material table against the material payloads (asset-manager M7 decision 24): at the end of the first
  * rendered Update that followed the world's build, each module reload and the material reload, before any Pump can write
@@ -164,8 +164,8 @@ class CEditor;
 class CEditorSmokeTest
 {
 public:
-	// What the smoke test asks the Assets panel ("[smoke] ok the Assets panel shows <n> of <m> record(s) of ...").
-	static constexpr FStringLiteral AssetsPanelQuery = "type:Texture";
+	// What the smoke test searches for in the Content Browser ("[smoke] ok the Content Browser finds <n> asset(s) with ...").
+	static constexpr FStringLiteral kBrowserQuery = "type:Texture";
 
 	explicit CEditorSmokeTest (const config::CConfig& Config);
 	// Drops the engine memory the steps' file-scope state still holds (a run closed in the middle of a step: the texture budget's
@@ -194,13 +194,13 @@ public:
 	void FlushWatcher (CEngine& Engine, const std::filesystem::path& Directory, FStringView What);
 
 private:
-	// The registry's initial scan is complete (CEditor::StartUp waited for it); the Assets panel is given a query.
+	// The registry's initial scan is complete (CEditor::StartUp waited for it); the Content Browser is given a search.
 	void CheckAssetRegistry (CEditor& Editor, CEngine& Engine);
-	// The panel shows what the registry answers for that query.
-	void CheckAssetsPanel (CEditor& Editor, CEngine& Engine);
+	// It shows what the registry answers for that search.
+	void CheckContentBrowser (CEditor& Editor, CEngine& Engine);
 	// The Asset problems panel lists what RunValidation does with the same options; "Go to" on one entry.
 	void CheckProblemsPanel (CEditor& Editor, CEngine& Engine);
-	// "Go to" on the entry CheckProblemsPanel picked; then the Assets panel ran its query and lists something.
+	// "Go to" on the entry CheckProblemsPanel picked; then the Content Browser shows it, selected.
 	void GoToProblem (CEditor& Editor);
 	// The panel drew rows in the frame before the capture.
 	void CheckProblemsDrawn (CEditor& Editor);
@@ -259,10 +259,8 @@ private:
 	float ReleaseSpeed = 0.0f;
 	uint32 GameReloads = 0u;
 	uint32 EditEntities = 0u;
-	FString GoToQuery;                  // the Asset problems panel's "Go to", for CheckProblemsGoTo
-	assets::SProblemEntry GoToEntry;    // its entry
-	bool bGoToListsSomething = false;   // its entry has a record, or is a folder
-	std::vector<int32> NamedEntities;   // edit world indices, for SelectNamedEntity
+	std::optional<assets::SProblemEntry> GoToEntry;   // the Asset problems panel's "Go to", for CheckProblemsGoTo
+	std::vector<int32> NamedEntities;                 // edit world indices, for SelectNamedEntity
 	bool bCanReload = false;
 	bool bFinished = false;
 	// ---- asset-manager M8's run modes ----

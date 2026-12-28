@@ -49,6 +49,15 @@ public:
 	 * end: the last). None: nothing is selected. Of several calls in a frame the last one counts.
 	 */
 	void Select (std::vector<SelectionEntry_D> NewEntries, uint32 NewFocused = 0u);
+
+	// What is selected from the next ApplyPending on, as it is known so far: for whoever changes a part of it.
+	[[nodiscard]] const std::vector<SelectionEntry_D>& GetNextEntries () const noexcept
+	{
+		return bPending ? PendingEntries : Entries;
+	}
+
+	// Into GetNextEntries; 0 when there are none.
+	[[nodiscard]] uint32 GetNextFocused () const noexcept { return bPending ? PendingFocused : Focused; }
 	// The start of a frame, before its commands: takes what Select was given. Whether the selection changed.
 	bool ApplyPending ();
 

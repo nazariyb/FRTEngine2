@@ -244,7 +244,7 @@ void CEditor::StartAssetCommands ()
 EditorContext_H CEditor::MakeContext ()
 {
 	EditorContext_H context {
-		Engine, Panels, Dialogs, Selection, Documents, FocusedDocument, AssetState, CommandLine
+		Engine, Input, Panels, Dialogs, Selection, Documents, FocusedDocument, AssetState, CommandLine
 	};
 	if (const assets::CAssetRegistry* registry = Engine.GetAssetRegistry())
 	{
