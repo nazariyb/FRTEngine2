@@ -205,8 +205,8 @@ public:
 
 	/**
 	 * Whether Id may have changed in a way that DrainChanged does not visit yet, since only a part of what belongs together is
-	 * committed. Until it does, or this is false again, a load of Id that has read nothing waits: its hard references may be
-	 * others now. Default: never.
+	 * committed; also for an Id that has no record now. As long as it is so, a load of Id that has read nothing waits; then it
+	 * starts again with the references that Id has at the end, visited or not. Default: never.
 	 */
 	[[nodiscard]] virtual bool HoldsChangeOf (SAssetId64 Id) const
 	{

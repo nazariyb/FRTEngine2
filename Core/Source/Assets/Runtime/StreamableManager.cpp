@@ -1162,6 +1162,7 @@ void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 	load.TypeEpoch = Pool.GetEpoch();
 	load.bReserved = false;
 	load.bRestart = false;
+	load.bHeldBack = false;
 	load.TlsfDelta = 0;
 	load.HeapBytes = 0u;
 	load.Misses = 0u;
@@ -1588,7 +1589,7 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 		return 0u;   // a module barrier's gate: nothing new is issued until its resume (§6.7)
 	}
 	std::optional<CIoBatch> batches[LoadPriorityCount];
-	uint32 progressed = 0u;
+	uint32 progressed = Only.empty() ? RestartHeldLoads() : 0u;
 	const auto advance = [&] (HAsset Slot)
 	{
 		SSlotLoad* load = LoadOf(Slot);
@@ -1618,6 +1619,17 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			++progressed;
 			return;
 		}
+		if (Catalog.HoldsChangeOf(Table.GetId64(Slot)))
+		{
+			// What it is made from, and the references it has, may be there only in part.
+			load->bHeldBack = true;
+			if (state != EAssetState::Building)
+			{
+				Table.SetState(Slot, EAssetState::Building);
+				++progressed;
+			}
+			return;
+		}
 		if (state == EAssetState::Queued && !MatchesCatalog(Slot, *load))
 		{
 			// Before anything is built or read for this load: the slot's type columns are fixed, so an asset that went or now
@@ -1632,8 +1644,7 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			return;
 		}
 		const SAssetId64 id = Table.GetId64(Slot);
-		// With a change that the catalog still holds back, it could be made with the hard dependencies it had before.
-		if (AwaitsDependencyLabels(Slot, *load) || Catalog.HoldsChangeOf(id))
+		if (AwaitsDependencyLabels(Slot, *load))
 		{
 			if (state != EAssetState::Building)
 			{
@@ -2643,6 +2654,39 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	}
 }
 
+uint32 CStreamableManager::SImpl::RestartHeldLoads ()
+{
+	std::vector<HAsset> held;
+	for (const uint32 index : ActiveLoads)
+	{
+		const HAsset slot = Table.GetHandle(index);
+		if (Loads[index].bHeldBack && !Catalog.HoldsChangeOf(Table.GetId64(slot)))
+		{
+			held.push_back(slot);
+		}
+	}
+	for (const HAsset slot : held)
+	{
+		SSlotLoad* const load = LoadOf(slot);
+		if (load == nullptr || !std::exchange(load->bHeldBack, false) || Table.GetState(slot) != EAssetState::Building)
+		{
+			continue;   // started again with one before it
+		}
+		if (const HAsset owner = load->ShadowOf; owner.IsValid())
+		{
+			FreeShadow(slot);
+			if (SSlotLoad* const reloaded = LoadOf(owner))
+			{
+				reloaded->bChanged = true;
+				QueueReload(owner);
+			}
+			continue;
+		}
+		RestartInItsIssueOrder(*this, slot);
+	}
+	return static_cast<uint32>(held.size());
+}
+
 void CStreamableManager::SImpl::ApplyWaitChanges ()
 {
 	std::vector<SDeferredChange> changes;
@@ -2745,7 +2789,11 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 		switch (Table.GetState(slot))
 		{
 			case EAssetState::Ready:
-				if (bHeld)
+				if (bHeld && Catalog.HoldsChangeOf(Table.GetId64(slot)))
+				{
+					QueueReload(slot);   // its record may be gone just now, and the slot would keep the old payload for good
+				}
+				else if (bHeld)
 				{
 					StartShadow(slot);   // unheld, its zero-ref drain frees it as stale
 				}
@@ -3208,7 +3256,7 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 		// Waiting for the scan to commit an id (decision 52) or for a file's labels, or held by admission while its pools have
 		// room to admit it in a wait round (a wait never evicts, §8.11, so a request held by an over-budget pool cannot
 		// progress here; M8 decision 49: the pools of its entries).
-		if (request->bAdmissionHeld ? FindOverBudgetPool(*request) == nullptr : bScanRunning || request->bAwaitsLabels)
+		if (request->bAdmissionHeld ? FindOverBudgetPool(*request) == nullptr : bScanRunning || request->bAwaitsCatalog)
 		{
 			return true;
 		}

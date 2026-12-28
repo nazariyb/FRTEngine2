@@ -355,6 +355,7 @@ protected:
 		Reloads.clear();
 		test::CLogCapture capture;
 		RenameFolder("Модель", To);
+		const SAssetId64 nowhere { 0x1234u };
 		const FString modelAfter = FString::Format("/Project/{}/Model.gltf", To);
 		for (const FString& scan : Scans)
 		{
@@ -363,10 +364,12 @@ protected:
 				ASSERT_TRUE(ScanUntilHeldWith(scan, modelAfter));
 				EXPECT_EQ(Service->GetCounters().Translated, translated) << "nothing before all is there";
 				EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+				EXPECT_TRUE(Catalog->HoldsChangeOf(nowhere)) << "an id without a record may get one before the end";
 				test::tool_records::ToolRecordsState().bHoldAnalyze.store(false);
 			}
 			ASSERT_TRUE(ScanInFrames(scan));
 		}
+		EXPECT_FALSE(Catalog->HoldsChangeOf(nowhere));
 		FString name;
 		Catalog->GetDebugName(Model, name);
 		EXPECT_TRUE(name.Contains(modelAfter.View())) << name.CStr();
@@ -754,6 +757,12 @@ TEST_F(CompanionReload, AFolderRenamedUnderAHeldModelFailsNothing)
 TEST_F(CompanionReload, AFolderRenamedUnderAHeldModelFailsNothingInTwoScans)
 {
 	RenameUnderTheHeldModel("Камінь", std::vector<FString> { "/Project/Камінь", "/Project/Модель" });
+}
+
+// Only the case of the name changes: what the folder holds may be at no place for a while.
+TEST_F(CompanionReload, AFolderWhoseNameGetsAnotherCaseUnderAHeldModelFailsNothing)
+{
+	RenameUnderTheHeldModel("модель", std::vector<FString> { "/Project" });
 }
 
 /**

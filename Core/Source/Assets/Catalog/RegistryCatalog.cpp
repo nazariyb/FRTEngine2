@@ -1221,7 +1221,9 @@ void CRegistryCatalog::ForEachPendingHardDependency (SAssetId64 Id, TFunctionRef
 
 bool CRegistryCatalog::HoldsChangeOf (SAssetId64 Id) const
 {
-	return Impl->Registry.IsMovingAssets() && (Impl->bFullCheck || Impl->ChangedSet.contains(Id.Value));
+	// An asset may be gone from its old place and not be at the new one yet; of what a file holds only the asset is noted then.
+	return Impl->Registry.IsMovingAssets()
+		&& (Impl->bFullCheck || Impl->ChangedSet.contains(Id.Value) || !Impl->View().Find(Id));
 }
 
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept

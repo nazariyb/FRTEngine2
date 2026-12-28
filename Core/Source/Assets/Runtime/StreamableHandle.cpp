@@ -205,7 +205,7 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 	const bool bScanComplete = Catalog.IsInitialScanComplete();
 	std::vector<HAsset> started;
 	uint32 unresolved = 0u;
-	Request.bAwaitsLabels = false;
+	Request.bAwaitsCatalog = false;
 	for (uint32 i = 0u; i < Request.Entries.size(); ++i)
 	{
 		SRequestEntry& entry = Request.Entries[i];
@@ -235,9 +235,10 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 			entry.Id = canonical;
 			slot = WalkClosure(Request, i, canonical, started);
 		}
-		else if (!bScanComplete)
+		else if (!bScanComplete || Catalog.HoldsChangeOf(entry.Id))
 		{
 			++unresolved;   // "not known yet" (decision 52): stays Queued, no slot, no LOAD001
+			Request.bAwaitsCatalog = true;
 			continue;
 		}
 		else
@@ -248,7 +249,7 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 				if (AwaitsLabels(asset, Request.Priority, noLabels))
 				{
 					++unresolved;   // its file's labels are pending: not known yet either
-					Request.bAwaitsLabels = true;
+					Request.bAwaitsCatalog = true;
 					continue;
 				}
 			}

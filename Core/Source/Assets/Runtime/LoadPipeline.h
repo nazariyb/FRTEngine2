@@ -319,7 +319,8 @@ struct SRequest
 	std::vector<HAsset> Pins;   // the hard closure, one InFlight count each while bPinsHeld
 	bool bPinsHeld = false;
 	uint32 Unresolved = 0u;
-	bool bAwaitsLabels = false;   // an unresolved entry names a sub-asset of a file whose labels are pending
+	// An unresolved entry names a sub-asset of a file whose labels are pending, or an asset whose change the catalog holds back.
+	bool bAwaitsCatalog = false;
 	std::vector<TUniqueFunction<void(CStreamableHandle&)>> Callbacks;
 	FString DebugName;       // "MyGame.cpp:142" (empty in Release)
 	FString RequesterFile;   // the requester's file, copied (never a pointer into its module)
@@ -452,6 +453,7 @@ struct SSlotLoad
 	uint64 ShadowBytes = 0u;            // the swapped-in payload's charge
 	std::vector<HAsset> ShadowPins;     // a shadow's closure pins (InFlight), until its swap or failure
 	bool bReloadQueued = false;         // listed in SImpl::ReloadQueue
+	bool bHeldBack = false;             // waits in Building, as the catalog held a change of its asset back (RestartHeldLoads)
 	bool bReloadAfterBarrier = false;   // a reload the barrier dropped: queued again at the resume
 };
 
@@ -919,6 +921,13 @@ struct CStreamableManager::SImpl
 	// kept only for slots that existed (DeferWaitChanges), applied by the next full Pump (ApplyWaitChanges, step 2).
 	void DeferWaitChanges ();
 	void ApplyWaitChanges ();
+	/**
+	 * Starts each load again that waited for a change the catalog held back (ICatalog::HoldsChangeOf) and does no longer, and
+	 * returns how many. The catalog lists a change only if there still is one at the end; but the load may have taken its
+	 * dependencies in between, when a part of them was missing. A reload's shadow is dropped, and the next full Pump reloads
+	 * its slot.
+	 */
+	uint32 RestartHeldLoads ();
 
 	uint32 WaitRound (EPumpScope Scope);
 	// Decision 53: whether another round could change a wait's predicate. A Frame-scope wait's rounds are full Pumps, so for
