@@ -921,6 +921,7 @@ TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReportedByAScanThatReadsAMetaA
 	frt::test::discovery::RemoveJunction(link);
 }
 
+#if FRT_WITH_DEV_TOOLS
 /**
  * A scan reads a folder again, as a meta in it could not be read, once it has the result of each file that it analyzes. Until
  * then its time says nothing, however long ago it was: whoever sleeps until the next one would not sleep at all.
@@ -974,6 +975,7 @@ TEST(RegistryMeta, AFolderThatIsReadAgainAfterAnAnalysisKeepsNobodyAwakeUntilThe
 	EXPECT_EQ(PathOf(registry.Live(), GuidB), "/Project/Новий.png");
 	registry.ShutDown();
 }
+#endif
 
 /**
  * Files that went from many folders to others, with a change in the first of the old ones: whatever order the watcher tells it in,
