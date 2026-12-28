@@ -71,6 +71,8 @@ public:
 	// has no panel of its own, such as a texture or a folder, the browser shows. A file that is no asset, such as source code,
 	// opens with the program the system has for it.
 	void GoTo (const EditorContext_H& Context, const assets::SProblemEntry& Entry);
+	// Whether what Entry is about has a panel of its own, in which "Go to" opens it.
+	[[nodiscard]] static bool HasPanel (const assets::CRegistryView& View, const assets::SProblemEntry& Entry);
 	// What "Set location..." does with the program that was chosen (SetBlenderLocation); false: it was refused, and the panel
 	// says why.
 	bool SetToolLocation (const EditorContext_H& Context, const std::filesystem::path& Exe);

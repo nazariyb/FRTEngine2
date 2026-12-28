@@ -349,6 +349,11 @@ void CAssetProblemsPanel::GoTo (const EditorContext_H& Context, const assets::SP
 	}
 }
 
+bool CAssetProblemsPanel::HasPanel (const assets::CRegistryView& View, const assets::SProblemEntry& Entry)
+{
+	return FindOpened(View, Entry).Asset.IsValid();
+}
+
 void CAssetProblemsPanel::ShowInBrowser (const EditorContext_H& Context, const assets::SProblemEntry& Entry)
 {
 	if (Context.View != nullptr)
