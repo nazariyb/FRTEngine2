@@ -203,7 +203,7 @@ bool FolderTreeFeed_T::Update (const std::shared_ptr<const CRegistryView>& View)
 
 	Job = std::make_shared<Job_T>();
 	Pool->Submit(
-		jobs::EWorkPriority::Normal, CancelGroup,
+		jobs::EWorkPriority::High, CancelGroup,   // a few milliseconds, and the tree is wrong until then
 		[finish = Finish_T(Job), view = View] { finish.Job->Tree = std::make_shared<const FolderTree_T>(*view); });
 	return bChanged;
 }

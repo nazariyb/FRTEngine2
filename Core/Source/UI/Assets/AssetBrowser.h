@@ -187,6 +187,8 @@ private:
 
 	// ---- where it is ----
 	void Start (const AssetBrowserHost_H& Host);
+	// Folder, or of one that is gone the nearest above it that is there. Until everything was found none is gone.
+	[[nodiscard]] static FStringView FindNearestFolder (FStringView Folder, const AssetBrowserHost_H& Host);
 	// bKeepName: a name that is typed there goes on; else it is taken back.
 	void SetSearch (
 		assets::BrowserSearch_D NewSearch,
@@ -266,6 +268,7 @@ private:
 	std::optional<assets::SQueryOrder> Order;   // in OrderText, or in the last one before it that could be read
 	FString OrderText;
 	bool bStarted = false;
+	bool bWasScanning = true;
 	bool bTyping = false;                                    // the search field has the keyboard
 	bool bWalking = false;                                   // the arrow keys go through the tree
 	double GoneSince = -1.0;                                 // something selected is not in the view; -1: all is

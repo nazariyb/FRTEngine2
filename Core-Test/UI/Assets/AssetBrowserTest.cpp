@@ -1836,4 +1836,41 @@ TEST(AssetBrowserTest, AnOpenMenuKeepsWhatItWasOpenedFor)
 	world.Run(3u);
 	EXPECT_TRUE(ImGui::GetCurrentContext()->OpenPopupStack.empty());
 }
+
+TEST(AssetBrowserTest, WhatIsRememberedIsOfTheFoldersThatAreThere)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.bScanning = true;
+	world.State.ExpandedFolders = { "/Project", "/Project/Gone", kModels };
+	world.GoTo("/Project/Models/Gone/Deeper");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Models/Gone/Deeper") << "it may still be found";
+	world.bScanning = false;   // and no commit comes with that
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+
+	// A new start.
+	ui::AssetBrowser_T browser(nullptr, nullptr);
+	EditorAssetState_D& state = world.State;
+	state.ExpandedFolders = { "/Project", "/Project/Gone", kModels };
+	world.DrawContent = [&] { world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { browser.Draw(Host); }); };
+	world.bScanning = true;
+	world.Run(3u);
+	EXPECT_EQ(state.ExpandedFolders.size(), 3u);
+	world.bScanning = false;
+	world.Run(3u);
+	EXPECT_EQ(state.ExpandedFolders, (Names_T { "/Project", kModels }));
+}
+
+TEST(AssetBrowserTest, TheWayToAFolderThatIsGoneEndsAtTheNearestOne)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.GoTo("/Project/Models/Gone/Deeper");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.GoBack(Host); });
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages) << "no place was made of the one that is gone";
+}
 #endif

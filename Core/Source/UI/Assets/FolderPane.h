@@ -61,6 +61,8 @@ public:
 	void Reveal (FStringView Folder) { ToReveal = FString(Folder); }
 	// The next Draw opens Folder and everything below it.
 	void ExpandAll (FStringView Folder) { ToExpand = FString(Folder); }
+	// What is open and not in View is forgotten, in Expanded too: once, when View has everything that is there.
+	void DropGone (const assets::CRegistryView& View, std::vector<FString>& Expanded);
 	// The folder at From is at To now: what was open there is open, in Expanded too, which is the host's.
 	void Follow (FStringView From, FStringView To, std::vector<FString>& Expanded);
 	// Of the last frame: whether the tree had the keyboard.
@@ -78,6 +80,7 @@ private:
 	};
 
 
+	void ReadExpanded (const std::vector<FString>& Expanded);
 	void SetExpanded (const FolderPaneHost_H& Host, FStringView Folder, bool bExpand);
 	void WriteExpanded (std::vector<FString>& Expanded);
 	void ApplyRequests (const FolderPaneHost_H& Host);

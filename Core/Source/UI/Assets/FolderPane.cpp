@@ -48,8 +48,26 @@ void FolderPane_T::WriteExpanded (std::vector<FString>& Expanded)
 	bListed = false;
 }
 
+void FolderPane_T::ReadExpanded (const std::vector<FString>& Expanded)
+{
+	if (!std::exchange(bRead, true))
+	{
+		Open.insert(Expanded.begin(), Expanded.end());
+	}
+}
+
+void FolderPane_T::DropGone (const assets::CRegistryView& View, std::vector<FString>& Expanded)
+{
+	ReadExpanded(Expanded);
+	if (std::erase_if(Open, [&] (const FString& Folder) { return !View.FindFolder(Folder); }) != 0u)
+	{
+		WriteExpanded(Expanded);
+	}
+}
+
 void FolderPane_T::Follow (FStringView From, FStringView To, std::vector<FString>& Expanded)
 {
+	ReadExpanded(Expanded);
 	std::vector<FString> moved;
 	std::erase_if(Open, [&] (const FString& Folder)
 	{
@@ -292,11 +310,7 @@ void FolderPane_T::DrawRow (const FolderPaneHost_H& Host, uint32 Place, FolderPa
 FolderPaneInput_D FolderPane_T::Draw (const FolderPaneHost_H& Host)
 {
 	FolderPaneInput_D input;
-	if (!bRead)
-	{
-		bRead = true;
-		Open.insert(Host.Expanded.begin(), Host.Expanded.end());
-	}
+	ReadExpanded(Host.Expanded);
 	ApplyRequests(Host);
 	ListRows(Host);
 	Rows.clear();

@@ -135,10 +135,20 @@ void AssetBrowser_T::SetSearch (
 	}
 }
 
+FStringView AssetBrowser_T::FindNearestFolder (FStringView Folder, const AssetBrowserHost_H& Host)
+{
+	while (!Host.bScanning && !Folder.IsEmpty() && !Host.View->FindFolder(Folder))
+	{
+		Folder = assets::GetMountPathParent(Folder);
+	}
+	return Folder;
+}
+
 void AssetBrowser_T::GoTo (FStringView Folder, FStringView Text, const AssetBrowserHost_H& Host)
 {
 	bStarted = true;
-	SetSearch(assets::MakeBrowserSearch(*Host.View, Folder, Text), Host, true);
+	// The tree is made on a worker, so its row may be of a folder that is gone.
+	SetSearch(assets::MakeBrowserSearch(*Host.View, FindNearestFolder(Folder, Host), Text), Host, true);
 }
 
 void AssetBrowser_T::GoToParent (const AssetBrowserHost_H& Host)
@@ -347,11 +357,17 @@ void AssetBrowser_T::FollowName (const AssetBrowserHost_H& Host)
 void AssetBrowser_T::FollowView (const AssetBrowserHost_H& Host)
 {
 	const double now = ImGui::GetTime();
-	if (LastView == Host.View && (GoneSince < 0.0 || now - GoneSince <= kMadePatience))
+	// The end of a scan is no commit, and it is what tells that something is gone from what is not found yet.
+	const bool bAllFound = std::exchange(bWasScanning, Host.bScanning) && !Host.bScanning;
+	if (LastView == Host.View && !bAllFound && (GoneSince < 0.0 || now - GoneSince <= kMadePatience))
 	{
 		return;
 	}
 	const assets::CRegistryView& view = *Host.View;
+	if (bAllFound)
+	{
+		Tree.DropGone(view, Host.State.ExpandedFolders);
+	}
 	const auto isGone = [&] (const assets::SelectionEntry_D& Entry) { return !Exists(view, Entry); };
 	// Everything on one copy: of several selections in a frame only the last one counts.
 	std::vector<assets::SelectionEntry_D> entries = Host.Selection.GetEntries();
@@ -366,13 +382,8 @@ void AssetBrowser_T::FollowView (const AssetBrowserHost_H& Host)
 		bChanged = std::erase_if(entries, isGone) != 0u || bChanged;
 		GoneSince = -1.0;
 	};
-	if (!Search.Folder.IsEmpty() && !Host.bScanning && !view.FindFolder(Search.Folder))
+	if (const FStringView folder = FindNearestFolder(Search.Folder, Host); folder != Search.Folder)
 	{
-		FStringView folder = Search.Folder;
-		while (!folder.IsEmpty() && !view.FindFolder(folder))
-		{
-			folder = assets::GetMountPathParent(folder);
-		}
 		SetSearch({ FString(folder), Search.Text, Search.bSeveralFolders }, Host, true);
 	}
 	if (!Deleted.empty() && std::ranges::all_of(Deleted, isGone))
