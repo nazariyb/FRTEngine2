@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
+#include "Unicode/DisplayText.h"
 
 
 namespace frt::assets
@@ -111,6 +113,16 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 	result.Vcs = Writer.Run(result.Op, result.Report);
 	if (result.Vcs.Error == EVcsError::None)
 	{
+		if (!result.Report.NotAdded.empty())
+		{
+			// Done all the same: the files are right and stay, and the person adds them.
+			const FString& file = result.Report.NotAdded.front();
+			result.Problems.push_back(MakeProblem(
+				Writer, ESeverity::Warning, Vcs003, GetSubjectAsset(file),
+				FString::Format(
+					"'{}' is done, but the version control system did not take '{}': {}", result.Op.Verb,
+					ToDisplayText(file), result.Report.AddRefusal)));
+		}
 		return result;
 	}
 	const FStringView subject = result.Op.Steps.empty() ? FStringView() : GetSubjectAsset(result.Op.Steps.front().Path);
@@ -205,19 +217,117 @@ SAssetCommandResult DeleteAssets (CAssetWriter& Writer, std::span<const SAssetDe
 
 namespace frt::assets
 {
-FString DescribeAssetCommand (const SAssetCommand& Command)
+namespace
 {
-	const reflect::SReflectedEdit& edit = Command.Edit;
-	const FStringView path = edit.FieldPath.IsEmpty() ? FStringView("the whole value") : edit.FieldPath.View();
-	switch (edit.Op)
+[[nodiscard]] FString DescribeEdit (const reflect::SReflectedEdit& Edit)
+{
+	const FStringView path = Edit.FieldPath.IsEmpty() ? FStringView("the whole value") : Edit.FieldPath.View();
+	switch (Edit.Op)
 	{
 		case reflect::EReflectedEditOp::Set: return FString::Format("Set {}", path);
 		case reflect::EReflectedEditOp::Reset: return FString::Format("Reset {}", path);
 		case reflect::EReflectedEditOp::AddKey: return FString::Format("Add {}", path);
 		case reflect::EReflectedEditOp::RemoveKey: return FString::Format("Remove {}", path);
-		case reflect::EReflectedEditOp::MoveItem: return FString::Format("Move {} to {}", path, edit.ToIndex);
+		case reflect::EReflectedEditOp::MoveItem: return FString::Format("Move {} to {}", path, Edit.ToIndex);
 	}
 	return FString(path);
+}
+
+// The name of the one thing among Count, "3 assets" of several. No name is known where a caller gave none.
+[[nodiscard]] FString DescribeThings (size_t Count, FStringView Path, FStringView One, FStringView Many)
+{
+	if (Count > 1u)
+	{
+		return FString::Format("{} {}", Count, Many);
+	}
+	return Path.IsEmpty() ? FString(One) : unicode::ToDisplayText(GetMountPathLeaf(Path));
+}
+}
+
+
+FString DescribeAssetCommand (const SAssetCommand& Command)
+{
+	const std::vector<AssetCommandItem_D>& items = Command.Items;
+	const size_t count = items.size();
+	const FStringView from = items.empty() ? FStringView() : items.front().From.View();
+	const FStringView to = items.empty() ? FStringView() : items.front().To.View();
+	const bool bAssetsOnly =
+		std::ranges::all_of(items, [] (const AssetCommandItem_D& Item) { return Item.Asset.IsValid(); });
+	const FString things =
+		DescribeThings(count, from, bAssetsOnly ? "an asset" : "an item", bAssetsOnly ? "assets" : "items");
+	const FString made = DescribeThings(count, to, "a file", "files");
+	switch (Command.Kind)
+	{
+		case AssetCommandKind_E::Edit: return DescribeEdit(Command.Edit);
+		case AssetCommandKind_E::SetMeta: return FString::Format("{} of {}", DescribeEdit(Command.Edit), things);
+		case AssetCommandKind_E::AddRow: return FString::Format("Add {}", DescribeThings(count, to, "a row", "rows"));
+		case AssetCommandKind_E::RenameRow:
+			return FString::Format(
+				"Rename {} to {}", DescribeThings(count, from, "a row", "rows"), unicode::ToDisplayText(to));
+		case AssetCommandKind_E::DuplicateRows:
+			return FString::Format("Duplicate {}", DescribeThings(count, from, "a row", "rows"));
+		case AssetCommandKind_E::DeleteRows:
+			return FString::Format("Delete {}", DescribeThings(count, from, "a row", "rows"));
+		case AssetCommandKind_E::ImportCsv:
+		case AssetCommandKind_E::Import:
+		{
+			// A file on disk, with whatever separators its path has.
+			const FString name = FString::FromPath(from.ToPath().filename());
+			return FString::Format("Import {}", DescribeThings(count, name, "a file", "files"));
+		}
+		case AssetCommandKind_E::Save:
+			return FString::Format("Save {}", DescribeThings(count, from, "the changes", "files"));
+		case AssetCommandKind_E::Create: return FString::Format("Create {}", made);
+		case AssetCommandKind_E::NewFolder:
+			return FString::Format("Create {}", DescribeThings(count, to, "a folder", "folders"));
+		case AssetCommandKind_E::Move:
+		{
+			if (count != 1u || from.IsEmpty())
+			{
+				return FString::Format("Move {}", things);
+			}
+			const bool bRename = GetMountPathParent(from) == GetMountPathParent(to);
+			const FStringView target = bRename ? to : GetMountPathParent(to);
+			return FString::Format(
+				"{} {} to {}", bRename ? "Rename" : "Move", things, unicode::ToDisplayText(GetMountPathLeaf(target)));
+		}
+		case AssetCommandKind_E::Duplicate: return FString::Format("Duplicate {}", things);
+		case AssetCommandKind_E::Delete: return FString::Format("Delete {}", things);
+		case AssetCommandKind_E::Consolidate: return FString::Format("Consolidate {}", things);
+		case AssetCommandKind_E::ReplaceReferences:
+			return from.IsEmpty()
+				? FString("Replace the references")
+				: FString::Format("Replace the references in {}", DescribeThings(count, from, "a file", "files"));
+		case AssetCommandKind_E::RefreshReferences: return FString::Format("Refresh the references of {}", things);
+		case AssetCommandKind_E::PruneAliases:
+			return from.IsEmpty() ? FString("Remove the aliases")
+				: count == 1u ? FString("Remove an alias")
+				: FString::Format("Remove {} aliases", count);
+		case AssetCommandKind_E::ExtractMaterials:
+			return FString::Format("Extract {}", DescribeThings(count, from, "a material", "materials"));
+		case AssetCommandKind_E::ConfirmRename:
+			return count > 1u
+				? FString::Format("Confirm {} renames", count)
+				: FString::Format(
+					"Confirm the rename of {} to {}", unicode::ToDisplayText(from), unicode::ToDisplayText(to));
+		case AssetCommandKind_E::ConvertTable: return FString::Format("Convert {}", things);
+		case AssetCommandKind_E::Repair:
+			return FString::Format(
+				"Repair {}",
+				DescribeThings(
+					Command.Repairs.size(),
+					Command.Repairs.empty() ? FStringView() : Command.Repairs.front().Path.View(), "an asset",
+					"assets"));
+		case AssetCommandKind_E::RetryOperation: return FString::Format("Finish the operation in {}", from);
+		case AssetCommandKind_E::AbandonOperation: return FString::Format("End the operation in {}", from);
+		case AssetCommandKind_E::PinCodeUse:
+			return count > 1u ? FString::Format("Pin {} uses in the code", count) : FString("Pin a use in the code");
+		case AssetCommandKind_E::Rebuild: return FString::Format("Rebuild {}", things);
+		case AssetCommandKind_E::RetryBuild: return FString::Format("Build {} again", things);
+		case AssetCommandKind_E::EditSource: return FString::Format("Open {}", things);
+		case AssetCommandKind_E::CheckOut: return FString::Format("Check out {}", things);
+	}
+	return FString(enum_::ToString(Command.Kind));
 }
 
 

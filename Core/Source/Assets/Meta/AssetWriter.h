@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -40,34 +41,47 @@
  * 1. Refuses it without the writer lock, with a path outside this owner root's mounts, or with a Move across providers.
  *    A Move whose file is missing or whose target is taken by another file is refused here too, before anything moves.
  *    So is an op that touches a path in two roles (each path is moved away or trashed, or moved to and then written at
- *    most once, or written; folded): each step is idempotent, but a swap or chain, or a write of a file that a later
- *    step moves, would replay wrongly. A meta swap is therefore two WriteFiles, whose bytes are in hand, never Moves.
- *    A WriteFile whose frame is past the journal's limit (FitsOpJournalFrame) is refused, and so is any CopyFile until
- *    duplicate (M11) settles its replay. A WriteFile whose target no longer holds what its planner read (its Prior,
- *    OpJournal.h, looked at under the name the file has before the op), or a create's of a meta whose source is gone,
- *    makes the whole op stale: nothing is asked or logged, and its caller plans again from what is there now. Half an
- *    op is never run on the first try: the losers of one ReGuid set reference each other.
+ *    most once, or written, or copied from, by any number of copies, or a folder made or removed; folded): each step is
+ *    idempotent, but a swap or chain, or a write of a file that a later step moves, would replay wrongly. A meta swap is
+ *    therefore two WriteFiles, whose bytes are in hand, never Moves. A WriteFile whose frame is past the journal's limit
+ *    (FitsOpJournalFrame) is refused, and so is an op with more files than its Begin frame takes (FitsOpJournal).
+ *    Stale is the whole op, so that nothing is asked or logged and its caller plans again from what is there now, when a
+ *    write's or a copy's target no longer holds what its planner read (its Prior, OpJournal.h, looked at under the name
+ *    the file has before the op), when a moved or trashed file or a copy's source no longer has the step's hash, when a
+ *    created meta's source is gone, or the folder that a file goes into and no step makes. Half an op is never run on the
+ *    first try: the losers of one ReGuid set reference each other.
+ *    Then everything that could stop the op halfway is asked: a file that somebody holds so that it cannot be moved,
+ *    replaced or trashed now, a file the trash would not take (GetTrashProblem), a new path so long that the trash could
+ *    never take the file again (platform::GetTrashPathLimit; a meta may still join a source that is there already, a file
+ *    whose path is as long already may move, and an undo moves a file back wherever it was). One of them refuses the op,
+ *    names the file, and leaves everything as it is.
  *    Within each run of consecutive writes, metas go before sources (a crash between them then leaves an orphan meta,
- *    which pairs, rather than a metaless source, which the lifecycle would give a new identity). A WriteFile whose target
+ *    which pairs, rather than a metaless source, which the lifecycle would give a new identity). A write whose target
  *    already holds its bytes, and which no earlier step moves, is dropped: a file is rewritten only when its canonical
- *    bytes change. Nothing left: done, with nothing logged and no provider asked.
+ *    bytes change. So is a Trash of a file that is gone, a folder to make that is there and one to remove that is not.
+ *    Nothing left: done, with nothing logged and no provider asked.
  * 2. CheckOut, one call per provider, of every file it writes as it is named before the op (so a meta that a Move
  *    carries and the op then rewrites is checked out at its old path) and of that file's pair (asset or meta) where the
  *    pair exists or is written too. A refusal fails the op with nothing written.
  * 3. The journal's Begin, flushed.
  * 4. The steps in order. Consecutive Moves go to the provider as one call per provider, asset and meta in one span, and
  *    consecutive Trashes as one Delete. Every step is idempotent, as OpJournal.h says, and so is the op by step 1's
- *    one-role rule, so a replay is the same code. Right before each WriteFile its Prior is checked again (the first run
- *    and a replay alike): a target that changed meanwhile, a created meta whose source is gone, is skipped with a
- *    warning and reported (bStale), never written over. A create goes in with WriteFileNew, so a meta that lands
- *    between the check and the write is kept too. No write creates a folder: one renamed or deleted since the plan is
- *    not brought back. A first run that skipped a step so fails stale when it is done, like one stale before step 2:
- *    the rest of it is written and finished, and its caller plans again from what is there now, so nothing counts it
- *    as applied.
- * 5. Add, one call per provider, of the files the op created and their pairs, leaving out what step 4 skipped.
+ *    one-role rule, so a replay is the same code but for what a file means that already holds a copy's bytes: done on a
+ *    replay, somebody else's on a first run. Right before each step its precondition is checked again: a target that
+ *    changed meanwhile, a created meta whose source is gone, a moved or trashed file or a copy's source with other bytes
+ *    is left as it is with a warning and reported (bStale), never written over, moved or trashed. An asset and its meta
+ *    that both still wait in one run of Moves or Trashes are left together. A create goes in with WriteFileNew and a copy
+ *    with CopyFileNew, so a file that lands between the check and the write is kept too. No write creates a folder: one
+ *    renamed or deleted since the plan is not brought back. Where a copy is left out, the meta that the op made for it
+ *    goes to the trash if it still holds the op's bytes. RemoveEmptyFolder leaves a folder that holds anything without a
+ *    word. A first run that left out a step so fails stale: at once, with nothing written, when anything but a WriteFile
+ *    comes to it before a file has changed; else the rest of it is written and finished, and its caller plans
+ *    again from what is there now, so nothing counts it as applied.
+ * 5. Add, one call per provider, of the files the op created and their pairs, leaving out what step 4 skipped. A refusal is
+ *    no failure: the files are right and stay, and the report says who refused what (VCS003).
  * 6. The journal's End, which empties it.
- * A step that fails before anything changed gives the op up (the log is emptied); one that fails after leaves the op in
- * the log, and RollForward finishes it, through the provider as well.
+ * A step that fails before anything changed gives the op up (the log is emptied, a folder it made is removed again); one that
+ * fails after leaves the op in the log, and RollForward finishes it, through the provider as well, or Abandon ends it.
  *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its
@@ -88,7 +102,23 @@ struct SAssetWriterDesc
 };
 
 
-// What one Run or RollForward did, beside its result: what a caller turns into VCS002 and its counters.
+// What became of one step.
+enum class AssetStepResult_E : uint8
+{
+	NotRun,   // the op ended before it
+	Ran,
+	AlreadySo,   // nothing to do: its bytes were there, the file was moved, copied or gone already
+	// Left as it was, with a warning (SAssetWriteReport::Changed). Not in Changed: a folder that still holds something, and a
+	// file that a replay was to move and somebody has deleted since.
+	Skipped
+};
+
+
+struct RolledOp_D;
+
+
+// What one Run, RollForward or Abandon did, beside its result: what a caller turns into VCS002, VCS003 and its counters, and
+// what MakeInverseOp (OpUndo.h) turns into the op's undo.
 struct SAssetWriteReport
 {
 	bool bRefusedByVcs = false;     // a provider refused a call (VCS002); with bChangedDisk false nothing was written
@@ -98,9 +128,25 @@ struct SAssetWriteReport
 	// written; a step skipped while running (a race, a replay) left its file as it was.
 	bool bStale = false;
 	uint32 StepsRun = 0u;
-	uint32 StepsSkipped = 0u;             // already done (a replay), bytes unchanged, or stale
-	std::vector<FString> Changed;         // the mount paths that made it stale (a WriteFile's target, not as planned)
-	std::vector<FString> RolledForward;   // Run: the mount paths of the earlier op it finished first, for a rescan
+	uint32 StepsSkipped = 0u;                   // already done (a replay), bytes unchanged, or stale
+	std::vector<FString> Changed;               // the mount paths that made it stale: not as planned, so left as they were
+	std::vector<FString> Whys;                  // for each of Changed a sentence that names it and says why
+	std::vector<FString> RolledForward;         // Run: the mount paths of the earlier op that it finished first
+	std::shared_ptr<const RolledOp_D> Rolled;   // Run: that op and what its roll-forward did, whether or not it changed a file
+	// One for each step of the op, in its order: of Run the op it was given, of RollForward and Abandon the one in the log.
+	std::vector<AssetStepResult_E> Results;
+	// Why the op that the log holds is not finished: this one (bLeftUnfinished), or, where Run was given another, the earlier
+	// one that it was to finish first. In its own words, without the name of either.
+	FString WhyUnfinished;
+	FString AddRefusal;              // the op is done, but a provider did not add these files to its VCS, and why (VCS003)
+	std::vector<FString> NotAdded;   // their mount paths
+};
+
+
+struct RolledOp_D
+{
+	SOpJournalEntry Entry;   // as it was logged: without the steps that Begin found done, and in the order that they ran in
+	SAssetWriteReport Report;
 };
 
 
@@ -119,16 +165,27 @@ public:
 	[[nodiscard]] SVcsResult Run (const SAssetOp& Op);
 	[[nodiscard]] SVcsResult Run (const SAssetOp& Op, SAssetWriteReport& OutReport);
 	// Finishes an op the log holds unfinished, through the provider as well, and empties a log that holds nothing unfinished.
-	// False when one could not be finished (it stays in the log), or without the writer lock: a read-only process or a guest
-	// reports an unfinished journal and never rolls it forward. A step whose file is gone by now (deleted meanwhile) is
-	// skipped with a warning: no replay can bring it back, and the lifecycle reconciles what is on disk. So is a WriteFile
-	// whose target no longer holds its Prior, or a created meta's whose source is gone (bStale): a meta a pull or a
-	// teammate put there after the crash is theirs. The op is finished all the same.
+	// False when one could not be finished (it stays in the log, and OutError says why, as WhyUnfinished does), or without the
+	// writer lock: a read-only process or a guest reports an unfinished journal and never rolls it forward. A step whose file
+	// is gone by now (deleted meanwhile) is skipped with a warning: no replay can bring it back, and the lifecycle reconciles
+	// what is on disk. So is a WriteFile whose target no longer holds its Prior, or a created meta's whose source is gone
+	// (bStale): a meta a pull or a teammate put there after the crash is theirs. The op is finished all the same.
 	bool RollForward (FString* OutError = nullptr);
 	bool RollForward (SAssetWriteReport& OutReport, FString* OutError = nullptr);
 
-	// The op the log holds unfinished, if any.
-	[[nodiscard]] std::optional<SOpJournalEntry> GetUnfinished () const;
+	/**
+	 * Ends the op that the log holds unfinished where it stands: the log is emptied, no file is written, moved or trashed, and
+	 * only the temporary file of a copy that was not finished goes. For an op that nothing can finish (a refused provider, a
+	 * file that somebody keeps open), when a person says so. OutLeft is that op, and OutReport.Results say of each step
+	 * whether the disk is as it leaves it (AlreadySo) or not (NotRun). A log that is damaged in the middle (SOpJournalContents)
+	 * is emptied too: OutLeft has no Id then, and nobody can say what was left. False without the writer lock, when the log
+	 * cannot be read or emptied, and when it holds nothing unfinished.
+	 */
+	bool Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutReport, FString* OutError = nullptr);
+
+	// The op the log holds unfinished, if any. With OutError, also why there is none to be told: a log that cannot be read, a
+	// newer engine's, or one that is damaged.
+	[[nodiscard]] std::optional<SOpJournalEntry> GetUnfinished (FString* OutError = nullptr) const;
 
 	[[nodiscard]] const CMountTable* GetMounts () const noexcept { return Desc.Mounts; }
 	[[nodiscard]] const std::filesystem::path& GetOwnerRoot () const noexcept { return Desc.OwnerRoot; }
@@ -138,6 +195,9 @@ public:
 	// owner root.
 	[[nodiscard]] IVcsProvider* FindProvider (FStringView MountPath) const;
 
+	// How many steps of the op that runs are through. From any thread: a long copy is told of while it goes on.
+	[[nodiscard]] uint32 GetStepsDone () const noexcept { return StepsDone.load(std::memory_order_relaxed); }
+
 	/**
 	 * Kill-mid-command tests (design §16.2 M4): the next Run or RollForward stops once Steps steps are through, with the
 	 * journal's Begin on disk and no End, as a crash there would leave it. Steps may cut a run of Moves that would be one
@@ -146,6 +206,8 @@ public:
 	 * Run returns Failed. ~0u turns it off.
 	 */
 	void SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void()> OnStop = {});
+	// The same in the middle of the copy that is step Step of the logged op: half of its bytes are in its temporary file.
+	void SetStopInCopyForTest (uint32 Step, TUniqueFunction<void()> OnStop = {});
 	// The next Run calls OnRun once, after it settled the journal and before it looks at the op: what a sync does to the
 	// disk between an op's plan and its run.
 	void SetBeforeRunForTest (TUniqueFunction<void(const SAssetOp&)> OnRun);
@@ -157,7 +219,9 @@ private:
 	std::filesystem::path NormalizedOwnerRoot;
 	std::unique_ptr<CNoneVcsProvider> NoneProvider;
 	COpJournal Journal;
+	std::atomic<uint32> StepsDone = 0u;
 	uint32 StopAfterStep = ~0u;
+	uint32 StopInCopy = ~0u;
 	TUniqueFunction<void()> OnStopForTest;
 	TUniqueFunction<void(const SAssetOp&)> OnRunForTest;
 
@@ -166,10 +230,36 @@ private:
 		FStringView MountPath,
 		std::filesystem::path& OutAbsolute,
 		IVcsProvider*& OutProvider) const;
+	// The file a copy reads: in any mount, one that is kept for an undo (OpUndo.h), or any other by its absolute path. OutKey
+	// is its name for the one-role rule.
+	[[nodiscard]] bool ResolveCopySource (
+		const SAssetOpStep& Copy,
+		std::filesystem::path& OutAbsolute,
+		FString& OutKey) const;
 	[[nodiscard]] SVcsResult Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, SAssetWriteReport& Report) const;
+	[[nodiscard]] SVcsResult CheckNothingStops (const SPlan& Plan, FStringView Verb) const;
 	[[nodiscard]] SVcsResult CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& Report);
-	[[nodiscard]] SVcsResult Execute (const SPlan& Plan, SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
+		SPlan& Plan,
+		size_t Begin,
+		size_t End,
+		bool bReplay,
+		SAssetWriteReport& Report);
+	[[nodiscard]] static bool IsMoveDone (SPlan& Plan, size_t Index);
+	static void SetRanIfThere (
+		SPlan& Plan,
+		size_t Index,
+		bool bWritten,
+		const std::filesystem::path& Target,
+		SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
+	void AddCreated (const SPlan& Plan, SAssetWriteReport& Report);
+	void TrashMetaOfSkippedCopy (SPlan& Plan, size_t Index, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult StopForTest (SAssetWriteReport& Report);
+	[[nodiscard]] bool IsCaseSensitive (FStringView MountPath) const;
 	[[nodiscard]] FString GetStaleReason (
 		const SAssetOpStep& Step,
 		const std::filesystem::path& Target,
@@ -177,9 +267,22 @@ private:
 };
 
 
-// The files of Op whose bytes are in hand, to register with CFileWatcherService::ExpectWrite. A Move has none: nothing is
-// hashed just to rename it.
+// The files of Op whose new content is known beforehand, to register with CFileWatcherService::ExpectWrite: what is written,
+// and what is copied where the source's size can be told (Mounts finds a source inside a mount and one kept for an undo;
+// without them only an absolute one is looked at). A Move has none: whoever watches its target sees a new file.
 FRT_CORE_API void ForEachExpectedWrite (
 	const SAssetOp& Op,
-	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit);
+	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit,
+	const CMountTable* Mounts = nullptr);
+
+// Makes Report, of the Run that left Op unfinished, the report of the whole op, once a roll-forward has finished it. A step
+// that the replay found done, and that the first run did not get to tell of, is the op's own work.
+FRT_CORE_API void AddRolledForward (const SAssetOp& Op, const RolledOp_D& Rolled, SAssetWriteReport& InOutReport);
+
+// The file into which step Step of the logged op Id copies before it takes Target's place: beside it, with a name that no
+// scan takes for a source.
+[[nodiscard]] FRT_CORE_API std::filesystem::path GetCopyTempPath (
+	const std::filesystem::path& Target,
+	const SGuid& Id,
+	size_t Step);
 }

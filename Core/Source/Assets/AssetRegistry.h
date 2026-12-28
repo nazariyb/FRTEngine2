@@ -234,9 +234,10 @@ struct SAssetChange
  * (asset records; a sub-entry's change is its record's); a record whose id changed in place (its file's meta appeared,
  * a GUID edited) is a Removed of the old id and an Added of the new one. Moved: an id that left a path it held before
  * the window and holds, at the end of it, a path it did not hold (from M4 the meta's GUID, so a file renamed or moved
- * with its meta), listed once with its new path and in neither Added nor Removed (AddRecordChanges); a record added and
- * removed within one window, a path that went and came back, and a file without a meta (its id is path-derived) stay
- * Added and Removed. The store does not tell tag and edge edits apart from other edits, so TagsChanged and
+ * with its meta), listed once with its new path and in neither Added nor Removed (AddRecordChanges). From one folder to
+ * another that is scanned apart, it is Added in one set and Removed in a later one, when its id finds it at the new path.
+ * A record added and removed within one window, a path that went and came back, and a file without a meta (its id is
+ * path-derived) stay Added and Removed. The store does not tell tag and edge edits apart from other edits, so TagsChanged and
  * DependenciesChanged stay empty and every edit is Modified. bRefreshAll: the ring cannot list the changes (a snapshot
  * adopted, tables compacted, the ring overflowed): re-run every query. bScanCompleted: the initial scan completed in
  * this Pump.
@@ -355,7 +356,8 @@ public:
 	 * CRegistryCatalog::Tick(EPumpScope::Wait)): Pump without the frame budget - every queued delta committed whole and
 	 * one main-thread slice of the deferred computed tags - as the registry's own waits pump. The caller pumps the
 	 * worker pool's completions itself. GetSecondsToNextPump tells it when to call again although no worker task ends: 0
-	 * while a main-thread slice could run now, the time to the next settle-window retry, negative when neither.
+	 * while a main-thread slice could run now, or a delta that Pump's budget left could be committed, the time to the next
+	 * settle-window retry, negative when none of them.
 	 */
 	void PumpUnbounded ();
 	[[nodiscard]] double GetSecondsToNextPump () const noexcept;
@@ -433,6 +435,9 @@ public:
 	bool Flush (double TimeoutSeconds = 30.0);
 	// Nothing queued, scanning, analyzing, retrying or buffered: everything reported has been committed.
 	[[nodiscard]] bool IsIdle () const noexcept;
+	// Whether a scan that found assets at new places is not over: some are committed there and others not yet, so what one reads
+	// of another (a model's images and buffers) may be at neither place. What only compares before and after waits for the end.
+	[[nodiscard]] bool IsMovingAssets () const noexcept;
 	// Writes the snapshot now and waits for it (a writer; false for a reader or a failed write). Tests and AssetTool.
 	bool WriteSnapshotNow ();
 

@@ -958,6 +958,10 @@ TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
 			{ "$Referencers=0", { "COOK004: `$Referencers` is an editor scope: a package has no reference graph" } },
 			{ "$Dependencies=0", { "COOK004: `$Dependencies` is an editor scope: a package has no reference graph" } },
 			{ "$CookRule=Auto", { "COOK004: `$CookRule` is an editor scope: a package has no rule files" } },
+			{ "$Vcs=modified", { "COOK004: `$Vcs` is an editor scope: a package has no version control" } },
+			{ "vcs:modified", { "COOK004: `$Vcs` is an editor scope: a package has no version control" } },
+			{ "type:Relic -vcs:clean", { "COOK004: `$Vcs` is an editor scope: a package has no version control" } },
+			{ "type:Relic order:$Vcs", { "COOK004: `$Vcs` is an editor scope: a package has no version control" } },
 			{ "type:Relic order:$Path", { "COOK004: `$Path` is an editor scope: a package has no paths to compare" } },
 			// In an alternative too.
 			{
@@ -1001,7 +1005,7 @@ TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
 				"$Nope=1",
 				{
 					"unknown column $Nope (known: $Type, $Name, $Path, $Folder, $Labels, $Size, $ImportStatus, $Problems, $Referencers, "
-					"$Dependencies, $CookRule, $Chunk, $PrimaryName)"
+					"$Dependencies, $CookRule, $Chunk, $PrimaryName, $Vcs)"
 				}
 			},
 			{ "type:Relic bCursed>true", { "CatalogTest.Relic.bCursed has no order: it takes =, !=, ':' or in" } },

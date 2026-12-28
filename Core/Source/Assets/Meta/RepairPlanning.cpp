@@ -1,11 +1,13 @@
 #include "Assets/Meta/AssetRepairs.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
 #include <utility>
 
+#include "Assets/FileHash.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
@@ -397,7 +399,14 @@ bool PlanMove (
 				"cannot move '{}' to '{}' here", ToDisplayText(Action.Path), ToDisplayText(Action.ToPath))));
 		return false;
 	}
-	OutOp.Steps.push_back(MakeStep(EAssetOpStep::Move, Action.Path, Action.ToPath));
+	SAssetOpStep& move = OutOp.Steps.emplace_back(MakeStep(EAssetOpStep::Move, Action.Path, Action.ToPath));
+	// A meta that is gone by now has no hash: the writer finds that out, as of any file that changed since.
+	const CMountTable* const mounts = Writer.GetMounts();
+	if (const std::optional<std::filesystem::path> file =
+		mounts != nullptr ? mounts->FromMountPath(Action.Path) : std::nullopt)
+	{
+		move.Hash = HashFileStable(*file).value_or(hash::SContentHash());
+	}
 	if (Action.Guid.IsValid())
 	{
 		OutOp.PlannedGuids.push_back(Action.Guid);

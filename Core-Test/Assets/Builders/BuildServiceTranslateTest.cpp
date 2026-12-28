@@ -80,6 +80,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -268,7 +269,7 @@ constexpr FStringLiteral UpstreamReaderExtensions[] = { ".tupl" };
  * each part by the part builder. Analyze hashes the file (as Model.Gltf's reads a .gltf whole) and declares every
  * "bin <name>" line's file a companion. Translate reads the source and, line by line: "bin <name>" reads that file beside it
  * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
- * "# ..." is a comment it skips; "fail" fails it with BUILD001; "nondeterministic" writes how many Translate calls there
+ * "# ..." is a comment it skips; "fail" fails it with BUILD001, "fail at <n>" while the ScaleFactor is that; "nondeterministic" writes how many Translate calls there
  * were (so no two runs write the same bytes); "upstream <mount path>" asks for that asset's Header (GetUpstream: NotReady
  * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; "image <name> <text>"
  * writes the value Image:<name> with <text> (an embedded image: Analyze declares its sub-asset image:<name>, which the image
@@ -387,6 +388,14 @@ public:
 				diagnostic.Message = "Test.TranslatingImporter: the source asks to fail";
 				Context.Report(diagnostic);
 				return EBuildResult::Failed;
+			}
+			if (line.RemoveFromStart("fail at "))
+			{
+				if (FString::Format("{}", FindSettingValue(Settings, "ScaleFactor")) == line)
+				{
+					return EBuildResult::Failed;
+				}
+				continue;
 			}
 			if (line.RemoveFromStart("bin "))
 			{
@@ -3171,3 +3180,192 @@ TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordPlannedAsANeedDefersItsEns
 	EXPECT_EQ(told.Events[0].second, EEnsureResult::Ready);
 #endif
 }
+
+#if FRT_WITH_DEV_TOOLS
+
+// ---------------- Rebuilds and the problem list ----------------
+
+// Decision 19 for a step fed by its record's Translate step: a rebuild of the record's main asset runs the Translate step and
+// the main step once each, nothing of its parts, and the time is that of both.
+// Fails when: the asset's step alone is built again (no translation), or the stored intermediate feeds a comparison of itself.
+TEST_F(BuildServiceTranslateTest, ARebuildRunsTheTranslateStepAndTheAssetsOwnOnce)
+{
+	StartRegistry();
+	BuildCold();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	ASSERT_EQ(GTranslateRuns.load(), 0u);
+	constexpr uint32 delayMs = 150u;
+	GTranslateDelayMs.store(delayMs);
+	const uint64 ticket = service.Rebuild(Ship);
+	ASSERT_NE(ticket, 0u);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(ticket).bDone; }, 30.0));
+	const RebuildResult_D result = service.GetRebuildResult(ticket);
+	EXPECT_TRUE(result.bIdentical);
+	EXPECT_TRUE(result.Problems.empty());
+	EXPECT_GE(result.Milliseconds, delayMs - 20u);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainBuilds.load(), 1u);
+	EXPECT_EQ(GPartRuns.load(), 0u);
+	EXPECT_EQ(service.GetCounters().StateAppends, 0u);
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+	service.DrainChanged([] (SAssetId64) { ADD_FAILURE() << "nothing changed for the manager"; });
+}
+
+// ... and a Translate step that gives other bytes is BUILD002, once; what it wrote takes the old intermediate's place for the
+// main step of the rebuild and for every part at its next Ensure.
+// Fails when: the parts keep serving what the old intermediate gave, or the main step compares over another intermediate.
+TEST_F(BuildServiceTranslateTest, ARebuildThatTranslatesOtherwiseFeedsEveryStepOfTheRecord)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}nondeterministic\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	std::vector<std::vector<uint8>> stored;
+	for (const SAssetId64 id : Steps())
+	{
+		stored.push_back(HeaderOf(id));
+	}
+	const uint64 ticket = service.Rebuild(Ship);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(ticket).bDone; }, 30.0));
+	const RebuildResult_D result = service.GetRebuildResult(ticket);
+	EXPECT_FALSE(result.bIdentical);
+	ASSERT_EQ(result.Problems.size(), 1u);
+	EXPECT_EQ(result.Problems[0].Code, kBuild002);
+	EXPECT_EQ(
+		result.Problems[0].Message,
+		FString("a second build of the same inputs gave other bytes, which are stored now: the "
+			"Test.TranslatingImporter importer is not deterministic"));
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ Ship, Parts[0], Parts[1] }));
+	BuildAll(service);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the first build's and the rebuild's";
+	for (size_t i = 0u; i < stored.size(); ++i)
+	{
+		EXPECT_NE(HeaderOf(Steps()[i]), stored[i]) << i;
+	}
+}
+
+// Decision 19: a Rebuild that Quiesce finds between its two steps ends as cancelled, and starts no other step.
+// Fails when: the asset's own step is requested after Quiesce, which waits for it or loses it.
+TEST_F(BuildServiceTranslateTest, ARebuildThatQuiesceFindsInItsTranslateStepIsCancelled)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	const uint32 mainRuns = GMainRuns.load();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	const uint64 ticket = service.Rebuild(Ship);
+	EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0));
+	std::thread release([]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		GTranslateRelease.store(true, std::memory_order_release);
+	});
+	service.Quiesce();
+	release.join();
+	const RebuildResult_D result = service.GetRebuildResult(ticket);
+	EXPECT_TRUE(result.bDone);
+	EXPECT_FALSE(result.bIdentical);
+	ASSERT_EQ(result.Problems.size(), 1u);
+	EXPECT_EQ(result.Problems[0].Message, FString("cancelled"));
+	EXPECT_EQ(GMainRuns.load(), mainRuns);
+}
+
+// Decision 27: the failure of a record's Translate step is one problem of the record, not one more for each asset that the step
+// would have fed, and an edit of the source ends it.
+// Fails when: each asset's own failure ("its input failed") is listed beside it.
+TEST_F(BuildServiceTranslateTest, AFailedTranslateStepIsOneProblemOfItsRecord)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		ASSERT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	}
+	const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+	ASSERT_NE(problems, nullptr);
+	ASSERT_EQ(problems->size(), 1u) << problems->at(1).Message.CStr();
+	EXPECT_EQ(problems->front().Subject, FString(ShipPath));
+	EXPECT_EQ(problems->front().Code, Build001);
+	EXPECT_EQ(problems->front().Message, FString("Test.TranslatingImporter: the source asks to fail"));
+
+	WriteContent("Моделі/Корабель.tlate", ShipSource);
+	Rescan({ ShipPath });
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+	BuildAll(service);
+	EXPECT_EQ(service.GetBuildProblems(), nullptr);
+}
+
+// ... and it ends with the settings that mend it, though nobody loads the model: one build for each change of the settings tells
+// whether they do.
+// Fails when: the failure waits for a load to be judged, or the list asks for a build whenever it is made.
+TEST_F(BuildServiceTranslateTest, AFailureThatOtherSettingsMendedEndsWithoutALoad)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail at 2\nfail at 3\n", ShipSource).View());
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, "Settings:\n  ScaleFactor: 2\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+	ASSERT_NE(problems, nullptr);
+	EXPECT_EQ(problems->size(), 1u);
+	const auto settle = [&service]
+	{
+		(void)service.GetBuildProblems();
+		EXPECT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+		return service.GetBuildProblems();
+	};
+	EXPECT_EQ(settle(), problems);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, "Settings:\n  ScaleFactor: 3\n");
+	Rescan({ "/Project/Моделі" });
+	EXPECT_EQ(settle(), problems) << "it fails with these too";
+	EXPECT_EQ(settle(), problems);
+	EXPECT_EQ(GTranslateRuns.load(), 2u);
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, "Settings:\n  ScaleFactor: 4\n");
+	Rescan({ "/Project/Моделі" });
+	EXPECT_EQ(settle(), nullptr);
+	EXPECT_EQ(GTranslateRuns.load(), 3u);
+}
+
+// ... and what reads an asset of the record fails with it, for as long as the step does.
+// Fails when: the asset has no problem of its own, so nothing says that its reader fails still.
+TEST_F(BuildServiceTranslateTest, AReaderOfARecordWhoseTranslateStepFailedIsAProblemAsLongAsTheStepIs)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	WriteContent("Читачі/Читач.tupl", FString::Format("upstream {}\n", ShipGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 reader = IdOf("/Project/Читачі/Читач.tupl");
+	ASSERT_EQ(service.EnsureNow(reader, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const auto listed = [&service]
+	{
+		std::vector<FString> lines;
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = service.GetBuildProblems();
+		for (const SDiagnostic& problem : problems ? *problems : std::vector<SDiagnostic> {})
+		{
+			lines.push_back(FString::Format("{}: {}", problem.Subject, problem.Message));
+		}
+		return lines;
+	};
+	const std::vector<FString> expected {
+		FString::Format("{}: Test.TranslatingImporter: the source asks to fail", ShipPath),
+		FString::Format("/Project/Читачі/Читач.tupl: its input '{}' failed", ShipPath)
+	};
+	EXPECT_EQ(listed(), expected);
+	WriteContent("Інше/Інше.txt", "a registry commit");
+	Rescan({ "/Project/Інше" });
+	EXPECT_EQ(listed(), expected);
+
+	WriteContent("Моделі/Корабель.tlate", ShipSource);
+	Rescan({ ShipPath });
+	EXPECT_EQ(listed(), std::vector<FString>());
+	EXPECT_EQ(service.EnsureNow(reader, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, reader).CStr();
+}
+#endif

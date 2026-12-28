@@ -22,7 +22,10 @@
 //   takes the same fast path: warm, a main-thread state hit with no source read; a meta edit of ScaleFactor or Tangents
 //   gives the record another stamp and a worker rebuild with the new value, and the next start hits on the main thread;
 // - an importer whose settings are not all Analyze-relevant (a test's own settings type: no Core importer's settings are
-//   since M9a made Model.Gltf's all relevant) keeps the worker path.
+//   since M9a made Model.Gltf's all relevant) keeps the worker path;
+// - a key holds the RebuildNonce of the file's meta, and without one it has exactly the fields it always had: a new nonce
+//   builds the file's step once more, taking it out finds the output of before, and the start after either hits on the main
+//   thread. For a file whose importer has no settings the same holds, whatever the registry knew of its meta.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -43,9 +46,11 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildState.h"
+#include "Assets/BuildSystem.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/KeyWriter.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
@@ -161,6 +166,7 @@ std::vector<uint8> MakePng (uint8 Seed)
 constexpr FStringLiteral TextureLikeExtensions[] = { ".tl.png" };
 constexpr FStringLiteral ModelLikeExtensions[] = { ".ml.bin" };
 constexpr FStringLiteral PartlyRelevantExtensions[] = { ".pr.bin" };
+constexpr FStringLiteral kNoSettingsExtensions[] = { ".ns.bin" };
 constexpr FStringLiteral TextureLikeBuilderName = "Test.TextureLike";
 
 
@@ -234,6 +240,14 @@ const CSettingsTestImporter GPartlyRelevantImporter(
 	"8e4f2a5b6c7d4e8fb09102a3b4c5d6e7",
 	EAssetTypeIndex::Raw,
 	"SettingsTest.PartlyRelevantSettings",
+	false);
+// Registered by the one test that needs it: an importer without settings.
+const CSettingsTestImporter kNoSettingsImporter(
+	"Test.NoSettingsImporter",
+	kNoSettingsExtensions,
+	"9f503b6c7d8e4f90a1b2c3d4e5f60718",
+	EAssetTypeIndex::Raw,
+	"",
 	false);
 
 
@@ -556,7 +570,7 @@ protected:
 			{
 				found = Entry;
 			}
-		});
+		}, nullptr, EBuildStateRead::WithKeyBlob);
 		return found;
 	}
 
@@ -622,6 +636,49 @@ protected:
 
 constexpr FStringLiteral RockPath = "/Project/Текстури/Rock.tl.png";
 constexpr FStringLiteral MossPath = "/Project/Текстури/Moss.tl.png";
+constexpr FStringLiteral kNonceA = "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b";
+constexpr FStringLiteral kNonceB = "2d8f1bac44e350ff0b7c1d2e3f405b6c";
+
+/**
+ * The key of the texture-like step of a source with the bytes Source, with default settings, written here field by field:
+ * the builder, its version and the build system, its module's code stamp, the target, the settings and the source. Nonce,
+ * when not empty, beside the code stamp.
+ */
+std::vector<uint8> MakeExpectedKey (std::span<const uint8> Source, FStringView Nonce)
+{
+	const reflect::SRegisterContext context = MakeRegisterContext();
+	hash::SContentHash stamp;
+	std::copy(std::begin(context.CodeStamp.Bytes), std::end(context.CodeStamp.Bytes), std::begin(stamp.Bytes));
+	CKeyWriter key;
+	key.WriteStr("Builder", TextureLikeBuilderName);
+	key.WriteGuid("Version", GTextureLikeBuilder.GetInfo().Version);
+	key.WriteGuid("BuildSystem", BuildSystemVersion);
+	key.BeginRecord("Discriminators");
+	key.WriteHash160("ModuleCodeStamp", stamp);
+	if (!Nonce.IsEmpty())
+	{
+		key.WriteGuid("RebuildNonce", SGuid::Parse(Nonce).value_or(SGuid {}));
+	}
+	key.EndRecord();
+	key.BeginRecord("Target");
+	key.WriteStr("Rhi", "D3D12");
+	key.EndRecord();
+	key.BeginRecord("Settings");
+	key.WriteStr("ColorSpace", "Srgb");
+	key.WriteStr("Mips", "Box");
+	key.WriteStr("Compression", "None");
+	key.WriteStr("MaxSize", "0");
+	key.WriteStr("Variants", "");
+	key.EndRecord();
+	key.BeginRecord("Source");
+	key.WriteHash160("Hash", hash::HashContent(Source));
+	key.WriteU64("Size", Source.size());
+	key.EndRecord();
+	FString error;
+	std::optional<std::vector<uint8>> blob = key.Finish(&error);
+	EXPECT_TRUE(blob.has_value()) << error.CStr();
+	return blob.value_or(std::vector<uint8>());
+}
 }
 
 
@@ -794,6 +851,141 @@ TEST_F(BuildServiceSettingsTest, ARuleEditAndAMetaEditOfColorSpaceEachMakeItAWor
 		EXPECT_TRUE(Contains(HeaderOf(rock), FString::Format("texture-like ColorSpace={} ", edit.ColorSpace).View()));
 		EndServices();
 	}
+}
+
+TEST_F(BuildServiceSettingsTest, ANonceBuildsTheStepOnceMoreAndTakingItOutFindsTheOutputOfBefore)
+{
+	StartRegistry();
+	const SAssetId64 rock = IdOf(RockPath);
+	const SAssetId64 moss = IdOf(MossPath);
+	const uint64 stamp = StampOf(RockPath);
+	const std::vector<uint8> source = MakePng(10u);
+	std::vector<uint8> header;
+	{
+		CBuildService& cold = MakeService();
+		ASSERT_EQ(cold.EnsureNow(rock), EEnsureResult::Ready) << Failure(cold, rock).CStr();
+		ASSERT_EQ(cold.EnsureNow(moss), EEnsureResult::Ready) << Failure(cold, moss).CStr();
+		EXPECT_EQ(EntryOf(cold, rock).value_or(SBuildStateEntry()).KeyBlob, MakeExpectedKey(source, ""))
+			<< "without a nonce the key is what it was before there was one";
+		header = HeaderOf(rock);
+		EndServices();
+	}
+
+	for (const FStringView nonce : { kNonceA.View(), kNonceB.View() })
+	{
+		SCOPED_TRACE(FString(nonce).CStr());
+		const uint64 before = StampOf(RockPath);
+		WriteMeta("Текстури/Rock.tl.png", RockGuid, FString::Format("RebuildNonce: {}\n", nonce).View());
+		EXPECT_EQ(RescanTextures(), 1u) << "Rock alone is analyzed again";
+		EXPECT_NE(StampOf(RockPath), before);
+		{
+			CBuildService& service = MakeService();
+			EXPECT_EQ(service.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building);
+			EXPECT_EQ(service.Ensure(moss, EBuildPriority::Visible), EEnsureResult::Ready) << "no other file is built";
+			ASSERT_EQ(service.EnsureNow(rock), EEnsureResult::Ready) << Failure(service, rock).CStr();
+			EXPECT_EQ(service.GetCounters().Builds, 1u);
+			const SBuildStateEntry entry = EntryOf(service, rock).value_or(SBuildStateEntry());
+			EXPECT_EQ(entry.KeyBlob, MakeExpectedKey(source, nonce));
+			EXPECT_EQ(entry.AnalyzeStamp, StampOf(RockPath));
+			EXPECT_EQ(HeaderOf(rock), header) << "the nonce is in the key alone, never in what is built";
+			EndServices();
+		}
+		CBuildService& next = MakeService();
+		EXPECT_EQ(next.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Ready)
+			<< "the main thread's fast path, keyed with the nonce of the recorded key";
+		EXPECT_EQ(next.GetCounters().Steps, 0u);
+		EndServices();
+	}
+
+	WriteMeta("Текстури/Rock.tl.png", RockGuid);
+	EXPECT_EQ(RescanTextures(), 1u);
+	EXPECT_EQ(StampOf(RockPath), stamp) << "the stamp of before";
+	CBuildService& undone = MakeService();
+	ASSERT_EQ(undone.EnsureNow(rock), EEnsureResult::Ready) << Failure(undone, rock).CStr();
+	EXPECT_EQ(undone.GetCounters().Builds, 0u) << "the DDC holds the output of before";
+	EXPECT_EQ(undone.GetCounters().DdcHits, 1u);
+	EXPECT_EQ(EntryOf(undone, rock).value_or(SBuildStateEntry()).KeyBlob, MakeExpectedKey(source, ""));
+}
+
+// An importer without settings has no settings whose stamp could answer for the nonce, and most of its files have no meta. One
+// that has none hits on the main thread as ever; one with a nonce is built with it, whether or not the registry has read the
+// meta, hits on the main thread afterwards, and goes to a worker once when the log lost its key.
+TEST_F(BuildServiceSettingsTest, AFileWhoseImporterHasNoSettingsIsKeyedWithItsNonceToo)
+{
+	// Withdrawn on every exit, an ASSERT's early return included, once the services and the registry that name it are gone.
+	struct WithdrawOnExit_H
+	{
+		std::vector<std::unique_ptr<CBuildService>>& Services;
+		std::unique_ptr<CAssetRegistry>& Registry;
+
+		~WithdrawOnExit_H ()
+		{
+			Services.clear();
+			if (Registry)
+			{
+				Registry->ShutDown();
+				Registry.reset();
+			}
+			(void)UnregisterGameImporter(kNoSettingsImporter);
+		}
+	} const withdrawOnExit { Services, Registry };
+	static const reflect::SRegisterContext context = MakeRegisterContext();
+	ASSERT_TRUE(RegisterGameImporter(kNoSettingsImporter, context));
+	constexpr FStringLiteral kShipPath = "/Project/Моделі/Ship.ns.bin";
+	constexpr FStringLiteral kShipGuid = "d4e5f6a7b8c94ad1b2c3d4e5f6a7b8c9";
+	WriteContent("Моделі/Ship.ns.bin", std::vector<uint8> { 's', 'h', 'i', 'p' });
+	WriteMeta("Моделі/Ship.ns.bin", kShipGuid);
+	StartRegistry();
+	const SAssetId64 ship = IdOf(kShipPath);
+	ASSERT_EQ(FindImporter("Test.NoSettingsImporter")->GetSettings(), nullptr);
+	const uint64 stamp = StampOf(kShipPath);
+	const auto start = [&] (const char* What, uint32 Builds, uint32 MainThreadHits)
+	{
+		SCOPED_TRACE(What);
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(ship), EEnsureResult::Ready) << Failure(service, ship).CStr();
+		EXPECT_EQ(service.GetCounters().Builds, Builds);
+		EXPECT_EQ(service.GetCounters().StateHits, MainThreadHits);
+	};
+	start("first", 1u, 0u);
+	const std::vector<uint8> plainKey = EntryOf(*Services.back(), ship).value_or(SBuildStateEntry()).KeyBlob;
+	EndServices();
+	start("without a nonce", 0u, 1u);
+	EndServices();
+
+	// The nonce written and the registry not told yet: a step that runs now keys with it, and its entry has the stamp that it
+	// gives, not the record's of before.
+	WriteMeta("Моделі/Ship.ns.bin", kShipGuid, FString::Format("RebuildNonce: {}\n", kNonceA).View());
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(ProjectDir()), ec))
+		<< FString::FromUtf8Lossy(ec.message()).CStr();
+	start("the registry does not know the nonce", 1u, 0u);
+	{
+		const SBuildStateEntry entry = EntryOf(*Services.back(), ship).value_or(SBuildStateEntry());
+		EXPECT_NE(entry.KeyBlob, plainKey);
+		EXPECT_EQ(StampOf(kShipPath), stamp);
+		EXPECT_NE(entry.AnalyzeStamp, stamp) << "else this entry would answer once the nonce is taken out again";
+		EndServices();
+	}
+	const FString paths[] = { FString("/Project/Моделі") };
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
+	ASSERT_TRUE(Settle());
+	EXPECT_NE(StampOf(kShipPath), stamp);
+	start("the registry has read the nonce", 0u, 1u);
+	EndServices();
+	ASSERT_GT(ZeroKeyBlobRecords(GetBuildStatePath(ProjectDir())), 0u);
+	start("its key is lost", 0u, 0u);
+	EXPECT_EQ(Services.back()->GetCounters().StateAppends, 1u) << "recorded again with its key";
+	EndServices();
+	start("its key is there again", 0u, 1u);
+	EndServices();
+
+	WriteMeta("Моделі/Ship.ns.bin", kShipGuid);
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
+	ASSERT_TRUE(Settle());
+	EXPECT_EQ(StampOf(kShipPath), stamp);
+	start("the nonce taken out", 0u, 0u);
+	EXPECT_EQ(EntryOf(*Services.back(), ship).value_or(SBuildStateEntry()).KeyBlob, plainKey);
 }
 
 TEST_F(BuildServiceSettingsTest, AnEntryWithoutAStampGoesToAWorkerOnceAndThenHits)

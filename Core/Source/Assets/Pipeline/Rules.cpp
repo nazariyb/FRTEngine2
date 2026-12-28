@@ -4036,6 +4036,14 @@ void ResolveRules (
 		AppendTreeContent(Facts.Meta->SubAssets.GetRoot(), subAssets);
 		Out.Settings.AnalyzeHash = hash::Xxh3_64(subAssets.View());
 	}
+	if (Facts.Meta != nullptr && Facts.Meta->RebuildNonce)
+	{
+		// The nonce is a part of the keys of the file's steps (BuildService.h), and the record's stamp, which holds this hash,
+		// says which one a step was keyed with. Only a meta that has one changes a hash.
+		FString nonce("RebuildNonce\x1F");
+		nonce.AppendFormat("{:016x} {}", Out.Settings.AnalyzeHash, Facts.Meta->RebuildNonce->ToString());
+		Out.Settings.AnalyzeHash = hash::Xxh3_64(nonce.View());
+	}
 
 	if (bProvenance)
 	{
@@ -4275,6 +4283,10 @@ bool CRulesEngine::IsPathLookupCooked () const
 
 void CRulesEngine::ApplyValidation (const SScanScope& Scope, SDiagnostic& Diagnostic) const
 {
+	if (Diagnostic.Code == Imp012)
+	{
+		return;   // no project may accept it
+	}
 	for (const std::shared_ptr<const CRuleFile>& file : AsScope(Scope).Chain)
 	{
 		for (const SValidationDef& validation : file->GetData().Validation)

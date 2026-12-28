@@ -343,7 +343,7 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult json = Run({ "help", "--json" });
 	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(json.Output);
-	ASSERT_EQ(lines.size(), 25u) << json.Output.CStr();
+	ASSERT_EQ(lines.size(), 28u) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"verb\":\"help\",\"usage\":\"help [verb]: ")) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].EndsWith("\",\"writes\":false}")) << json.Output.CStr();
 	EXPECT_TRUE(lines[1].StartsWith("{\"verb\":\"newguid\",\"usage\":\"newguid [n]: ")) << json.Output.CStr();
@@ -375,10 +375,18 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 		EXPECT_TRUE(lines[17u + i].EndsWith("\"writes\":false}")) << json.Output.CStr();
 	}
 
+	// The verbs about files take the writer lock.
+	constexpr FStringLiteral fileVerbs[] = { "move", "duplicate", "delete" };
+	for (uint32 i = 0u; i < std::size(fileVerbs); ++i)
+	{
+		EXPECT_TRUE(lines[24u + i].StartsWith("{\"verb\":\"" + FString(fileVerbs[i]) + "\",")) << json.Output.CStr();
+		EXPECT_TRUE(lines[24u + i].EndsWith("\"writes\":true}")) << json.Output.CStr();
+	}
+
 	// The source scanner writes source files, which are no mount's: no writer lock either.
-	EXPECT_TRUE(lines[24].StartsWith("{\"verb\":\"scan-code\",\"usage\":\"scan-code [--fix] [--dry-run]: "))
+	EXPECT_TRUE(lines[27].StartsWith("{\"verb\":\"scan-code\",\"usage\":\"scan-code [--fix] [--dry-run]: "))
 		<< json.Output.CStr();
-	EXPECT_TRUE(lines[24].EndsWith("\"writes\":false}")) << json.Output.CStr();
+	EXPECT_TRUE(lines[27].EndsWith("\"writes\":false}")) << json.Output.CStr();
 
 	const test::SProcessResult one = Run({ "help", "NewGuid" });
 	ASSERT_EQ(one.ExitCode, 0) << one.Errors.CStr();
@@ -1285,6 +1293,26 @@ TEST_F(AssetToolRegistryTest, QueryPrintsTheMatchingRecordsAndPositionsItsErrors
 	const test::SProcessResult typo = RunOnProject({ "query", "type:Texture", "--limt=1" });
 	EXPECT_EQ(typo.ExitCode, 2);
 	EXPECT_TRUE(typo.Errors.Contains("query: no option '--limt=1'")) << typo.Errors.CStr();
+
+	// Only the editor knows version control: a query for a state matches nothing and says why, as a column of it does.
+	const FStringView note = "note: $Vcs matches nothing: only the editor asks for the status in version control";
+	for (const FStringView vcs :
+		{ FStringView("vcs:modified"), FStringView("-vcs:modified"), FStringView("$Vcs=clean") })
+	{
+		const test::SProcessResult result =
+			RunOnProject({ "query", FString(vcs), "type:Texture", "--columns=$Path,$Vcs" });
+		EXPECT_EQ(result.ExitCode, 0) << result.Errors.CStr();
+		EXPECT_TRUE(result.Errors.Contains(note)) << result.Errors.CStr();
+		EXPECT_FALSE(result.Errors.Contains("note: $Vcs is empty")) << "said twice: " << result.Errors.CStr();
+		EXPECT_TRUE(result.Output.Contains("0 of 0 record(s)")) << result.Output.CStr();
+	}
+	const test::SProcessResult column = RunOnProject({ "query", "type:Texture", "--columns=$Path,$Vcs" });
+	EXPECT_EQ(column.ExitCode, 0) << column.Errors.CStr();
+	EXPECT_TRUE(column.Errors.Contains("note: $Vcs is empty: only the editor asks")) << column.Errors.CStr();
+	EXPECT_TRUE(column.Output.Contains("2 of 2 record(s)")) << column.Output.CStr();
+	const test::SProcessResult state = RunOnProject({ "query", "vcs:change" });
+	EXPECT_EQ(state.ExitCode, 2) << state.Errors.CStr();
+	EXPECT_TRUE(state.Errors.Contains("query: column 1: $Vcs takes clean, modified")) << state.Errors.CStr();
 
 	// --rows matches rows (a texture is none), with the rows' default columns.
 	const test::SProcessResult rows = RunOnProject({ "query", "type:Texture", "--rows" });

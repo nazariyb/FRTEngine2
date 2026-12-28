@@ -111,18 +111,23 @@ void CBuildService::SImpl::CommitTransient (
 			};
 			CommitTransientBlocks(Id, out, &unsaved);
 			transient.PublishedRevision = Revision;
-			transient.Failure.Clear();
+			transient.FailedDocument.reset();
+			if (!transient.Failure.empty())
+			{
+				transient.Failure.clear();
+				++FailuresRevision;
+			}
 		}
 		else if (Outcome.Outcome == EBuildOutcome::Failed)
 		{
 			++Counters.Failed;
-			// Why, every line logged and kept for GetFailure: a build that failed only because an input failed has no line
-			// of its own (it restarted for that input), so the scheduler's line and that input's own failure say it.
-			transient.Failure = DescribeFailure(out.Entry.Diagnostics, Outcome.Diagnostics);
-			for (const FStringView line : transient.Failure.View().Lines())
-			{
-				log::Warning(log::Assets, "transient build of {}: {}", runIt->second->Plan.AssetMountPath, line);
-			}
+			NoteFailedInputs(Outcome.Diagnostics);
+			// A build that failed only because an input failed has no line of its own (it restarted for that input), so the
+			// scheduler's line and that input's own failure say it.
+			const SStepPlan& plan = runIt->second->Plan;
+			FailTransient(
+				Id, plan.TransientDocument, Revision, plan.AssetMountPath,
+				DescribeFailure(out.Entry.Diagnostics, Outcome.Diagnostics));
 			// An upstream it found unreadable is rebuilt for the next edit's build (M8 decision 2); this one is not run again.
 			ApplyUpstreamRepairs();
 		}
@@ -141,6 +146,80 @@ void CBuildService::SImpl::CommitTransient (
 	}
 }
 
+void CBuildService::SImpl::FailTransient (
+	SAssetId64 Id,
+	std::shared_ptr<const DocumentSnapshot_D> Document,
+	uint64 Revision,
+	FStringView AssetMountPath,
+	std::vector<FailurePart_D> Why)
+{
+	STransientState& transient = Transients[Id];
+	transient.FailedDocument = std::move(Document);
+	transient.FailedRevision = Revision;
+	if (transient.Failure == Why)
+	{
+		return;
+	}
+	transient.Failure = std::move(Why);
+	++FailuresRevision;
+	const FString text = JoinFailure(transient.Failure);
+	for (const FStringView line : text.View().Lines())
+	{
+		log::Warning(log::Assets, "transient build of {}: {}", AssetMountPath, line);
+	}
+}
+
+void CBuildService::SImpl::BuildFailedEditsAgain ()
+{
+	if (bQuiesced)
+	{
+		return;
+	}
+	const Surroundings_D now = GetSurroundings();
+	for (auto& [id, transient] : Transients)
+	{
+		if (transient.FailedDocument == nullptr || transient.Surroundings == now || HasTransientUnderway(id))
+		{
+			continue;
+		}
+		if (IsTransientFileUnchanged(transient))
+		{
+			StartTransient(id, transient.FailedDocument, transient.FailedRevision);
+			continue;
+		}
+		transient.FailedDocument.reset();
+		transient.Failure.clear();
+		++FailuresRevision;
+		if (Desc.Registry->Live().Find(id))
+		{
+			(void)Ensure(id, EBuildPriority::Background, EBuildCheck::None);
+		}
+	}
+}
+
+CBuildService::SImpl::Surroundings_D CBuildService::SImpl::GetSurroundings () const
+{
+	return Surroundings_D {
+		Desc.Registry->GetRevision(), CBuilderRegistry::Get().GetRevision(), CExternalTools::Get().GetGeneration(),
+		BuildsMended
+	};
+}
+
+bool CBuildService::SImpl::IsTransientFileUnchanged (const STransientState& Transient) const
+{
+	return Transient.FileMountPath.IsEmpty() || ReadFileStamp(Transient.FileMountPath) == Transient.Stamp;
+}
+
+void CBuildService::SImpl::ReadTransientFile (SAssetId64 Id, STransientState& Transient) const
+{
+	const CRegistryView& view = Desc.Registry->Live();
+	SAssetData data;
+	const std::optional<SRecordId> record = view.Find(Id);
+	Transient.FileMountPath =
+		record && view.GetRecord(view.GetOwner(*record), data) ? FString(data.MountPath) : FString();
+	Transient.Stamp = ReadFileStamp(Transient.FileMountPath);
+}
+
 void CBuildService::SImpl::StartTransient (
 	SAssetId64 Id,
 	std::shared_ptr<const DocumentSnapshot_D> Document,
@@ -154,19 +233,25 @@ void CBuildService::SImpl::StartTransient (
 			ToHex64(Id.Value), Revision);
 		return;
 	}
+	STransientState& transient = Transients[Id];
+	transient.Surroundings = GetSurroundings();
+	ReadTransientFile(Id, transient);
 	SPlanResult plan = MakePlan(Id, EStepKind::Transient);
 	if (!plan.Run)
 	{
-		log::Warning(
-			log::Assets, "transient build of asset {}: {}", ToHex64(Id.Value),
-			plan.bNotYet ? FStringView("the registry does not know it yet") : plan.Failure.View());
+		FailTransient(
+			Id, std::move(Document), Revision, FString::Format("asset {}", ToHex64(Id.Value)),
+			{
+				FailurePart_D {
+					FString(), { plan.bNotYet ? FString("the registry does not know it yet") : plan.Failure }
+				}
+			});
 		return;
 	}
 	plan.Run->Plan.TransientDocument = std::move(Document);
 	plan.Run->Plan.Revision = Revision;
 	plan.Run->Plan.SchedulerKey = MakeTransientKey(Id, Revision);
 	plan.Run->Plan.bCrashed = false;   // an unsaved edit is no retry of a crash: it builds
-	STransientState& transient = Transients[Id];
 	transient.InFlightRevision = Revision;
 	const FString key = plan.Run->Plan.SchedulerKey;
 	transient.InFlightRequest = RequestStep(
@@ -183,6 +268,12 @@ void CBuildService::RunTransient (SAssetId64 Id, std::shared_ptr<const DocumentS
 	{
 		return;   // not newer than what is published, building or waiting
 	}
+	if (!Impl->IsTransientFileUnchanged(transient))
+	{
+		transient.Failure.clear();   // of an edit of the file as it was: said again if this one fails so too
+	}
+	transient.FailedDocument.reset();
+	transient.NewestRevision = Revision;
 	if (transient.InFlightRevision != 0u)
 	{
 		transient.PendingDocument = std::move(Document);   // the latest only: one in flight, one pending
@@ -193,11 +284,31 @@ void CBuildService::RunTransient (SAssetId64 Id, std::shared_ptr<const DocumentS
 }
 
 #if FRT_WITH_DEV_TOOLS
-// The service does not keep yet how an unsaved document's newest build went, but for GetFailure's text.
 TransientStatus_D CBuildService::GetTransientStatus (SAssetId64 Id) const
 {
-	(void)Id;
-	return {};
+	TransientStatus_D status;
+	const auto found = Impl->Transients.find(Id);
+	const bool bUnderway = Impl->HasTransientUnderway(Id);
+	if (found == Impl->Transients.end() || (!bUnderway && !Impl->IsTransientFileUnchanged(found->second)))
+	{
+		return status;
+	}
+	const SImpl::STransientState& transient = found->second;
+	status.Revision = transient.NewestRevision;
+	if (bUnderway)
+	{
+		status.State = TransientState_E::Building;
+	}
+	else if (transient.PublishedRevision == transient.NewestRevision)
+	{
+		status.State = TransientState_E::Published;
+	}
+	else if (transient.FailedRevision == transient.NewestRevision)
+	{
+		status.State = TransientState_E::Failed;
+		status.Problems = Impl->ParseFailure(transient.Failure, Impl->NameAsset(Id));
+	}
+	return status;
 }
 #endif
 }

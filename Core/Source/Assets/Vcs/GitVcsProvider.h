@@ -88,10 +88,14 @@ private:
 	// The mount root, or while it does not exist the nearest folder above it that did at Detect (git cannot start in a folder
 	// that is not there). RunGit runs there; RunGitIn where it is told.
 	[[nodiscard]] std::filesystem::path GetWorkingDir () const;
-	[[nodiscard]] platform::SToolProcessResult RunGit (std::vector<FString> Arguments) const;
+	// bStopsWithTask: git ends when the pool cancels the task that asks (a module barrier waits for it). For reading alone.
+	[[nodiscard]] platform::SToolProcessResult RunGit (
+		std::vector<FString> Arguments,
+		bool bStopsWithTask = false) const;
 	[[nodiscard]] platform::SToolProcessResult RunGitIn (
 		const std::filesystem::path& WorkingDir,
-		std::vector<FString> Arguments) const;
+		std::vector<FString> Arguments,
+		bool bStopsWithTask = false) const;
 	// A case-only rename of a file below a gitlink is the submodule's to make: git here does not know the file.
 	[[nodiscard]] SVcsResult MoveOne (const SVcsMove& Move);
 	// The gitlinks (mode 160000) the index holds below the working directory, as git names ("/"-ended). Whatever the

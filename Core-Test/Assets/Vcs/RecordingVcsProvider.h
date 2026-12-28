@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "Assets/Vcs/VcsProvider.h"
@@ -24,7 +25,8 @@ namespace frt::test
  * the disk, since a writer goes on to rely on it; the others touch nothing. CheckOut refuses a read-only file with ReadOnly
  * naming it, as both real providers do (VcsFileOps.h's CheckOutFiles), so a test sees the refusal a host would; a test of
  * something else can turn that off (SetRefuseReadOnly). A test can make a file land while a CheckOut waits, as a sync
- * does during a p4 edit (SetDuringNextCheckOut). Safe from a worker.
+ * does during a p4 edit (SetDuringNextCheckOut), or change one right behind a Move (SetAfterNextMove). Delete deletes, or, given a folder (SetTrashFolder), moves the file there
+ * as a Recycle Bin would, so that a test can say that nothing was lost and never fills the user's own. Safe from a worker.
  */
 class CRecordingVcsProvider final : public assets::IVcsProvider
 {
@@ -108,6 +110,16 @@ public:
 				return { assets::EVcsError::Failed, error };
 			}
 		}
+		std::function<void()> after;
+		{
+			const std::lock_guard lock(Mutex);
+			after = std::move(AfterNextMove);
+			AfterNextMove = nullptr;
+		}
+		if (after)
+		{
+			after();
+		}
 		return {};
 	}
 
@@ -116,8 +128,19 @@ public:
 		assets::SVcsResult result = Record("Delete", Files);
 		if (result.Error == assets::EVcsError::None)
 		{
+			const std::lock_guard lock(Mutex);
 			for (const FString& file : Files)
 			{
+				if (!TrashFolder.empty() && platform::Stat(file.ToPath()).has_value())
+				{
+					const std::filesystem::path trashed = TrashFolder / FString::Format("{}", TrashedCount++).ToPath();
+					FString error;
+					if (!platform::MoveFileNoReplace(file.ToPath(), trashed, &error))
+					{
+						return { assets::EVcsError::Failed, error };
+					}
+					continue;
+				}
 				std::error_code ec;
 				std::filesystem::remove(file.ToPath(), ec);
 			}
@@ -182,11 +205,25 @@ public:
 		bRefuseReadOnly = bRefuse;
 	}
 
+	// Where Delete moves each file from now on, by the count of those before it: a folder that is there, on the same volume.
+	void SetTrashFolder (std::filesystem::path Folder)
+	{
+		const std::lock_guard lock(Mutex);
+		TrashFolder = std::move(Folder);
+	}
+
 	// Runs once, inside the next CheckOut, outside the provider's lock.
 	void SetDuringNextCheckOut (std::function<void()> During)
 	{
 		const std::lock_guard lock(Mutex);
 		DuringNextCheckOut = std::move(During);
+	}
+
+	// Runs once, when the next Move has done its work, outside the provider's lock.
+	void SetAfterNextMove (std::function<void()> After)
+	{
+		const std::lock_guard lock(Mutex);
+		AfterNextMove = std::move(After);
 	}
 
 	void SetCommitted (std::span<const FString> Files)
@@ -250,6 +287,9 @@ private:
 	TStringMap<assets::SVcsStatus> Statuses;
 	std::vector<FString> Staged;
 	std::function<void()> DuringNextCheckOut;
+	std::function<void()> AfterNextMove;
+	std::filesystem::path TrashFolder;
+	uint32 TrashedCount = 0u;
 	bool bBusy = false;
 	bool bRewriting = false;
 	bool bRefuseReadOnly = true;

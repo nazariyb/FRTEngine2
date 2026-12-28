@@ -661,6 +661,69 @@ TEST(QueryLookupTest, TwoAssetsWithOneAliasAndNameAreBothNAME001AndNeitherResolv
 	EXPECT_TRUE(Query(view, "is:problem type:Lookup.Weapon").empty());
 }
 
+TEST(QueryLookupTest, AReferenceByANameThatSeveralAssetsHaveSaysHowManyAndWhichProblemTellsMore)
+{
+	const SLookupTypes types;
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	store.CompleteInitialScan();
+	const auto messages = [&store]
+	{
+		std::vector<FString> lines;
+		const CRegistryView& view = store.Live();
+		for (const SDiagnostic& problem : GetDiagnostics(view, FindRecord(view, "/Project/Data/Flamer.frt"), kRef001))
+		{
+			lines.push_back(problem.Message);
+		}
+		return lines;
+	};
+	SRegistryDelta delta;
+	AddWeapon(delta, types, "/Project/Data/A/Rifle.frt", 20.0, 30, EDamage::Fire);
+	AddTable(delta, types, "/Project/Data/A/Ammo.frt", { "Rifle" });
+	AddWeapon(delta, types, "/Project/Data/Flamer.frt", 30.0, 100, EDamage::Fire);
+	delta.RecordUpserts.back().Edges = {
+		NameEdge("Weapon:rifle"), NameEdge("DataTable:Ammo#Rifle"), NameEdge("Weapon:Musket")
+	};
+	store.Commit(std::move(delta));
+	EXPECT_EQ(messages(), (std::vector<FString> { "reference 'Weapon:Musket' resolves to nothing" }));
+
+	SRegistryDelta twins;
+	AddWeapon(twins, types, "/Project/Data/B/Rifle.frt", 25.0, 10, EDamage::Shock);
+	twins.RecordUpserts.back().FormerNames = { FString("Musket") };
+	AddTable(twins, types, "/Project/Data/B/Ammo.frt", { "Rifle" });
+	AddWeapon(twins, types, "/Project/Data/Carbine.frt", 25.0, 10, EDamage::Shock);
+	twins.RecordUpserts.back().FormerNames = { FString("Musket") };
+	store.Commit(std::move(twins));
+	EXPECT_EQ(
+		messages(),
+		(std::vector<FString> {
+			"reference 'Weapon:rifle' resolves to nothing: 2 assets are named 'Weapon:rifle' (NAME001)",
+			"reference 'DataTable:Ammo#Rifle' resolves to nothing: 2 assets are named 'DataTable:Ammo' (NAME001)",
+			"reference 'Weapon:Musket' resolves to nothing: 2 assets had the name 'Weapon:Musket' before (NAME003)"
+		}));
+
+	SRegistryDelta third;
+	AddWeapon(third, types, "/Project/Data/C/Rifle.frt", 25.0, 10, EDamage::Shock);
+	third.FileRemoves = { FString("/Project/Data/B/Ammo.frt"), FString("/Project/Data/Carbine.frt") };
+	store.Commit(std::move(third));
+	EXPECT_EQ(
+		messages(),
+		(std::vector<FString> {
+			"reference 'Weapon:rifle' resolves to nothing: 3 assets are named 'Weapon:rifle' (NAME001)"
+		}));
+
+	SRegistryDelta none;
+	none.FileRemoves = {
+		FString("/Project/Data/A/Rifle.frt"), FString("/Project/Data/B/Rifle.frt"), FString("/Project/Data/C/Rifle.frt")
+	};
+	store.Commit(std::move(none));
+	EXPECT_EQ(
+		messages(),
+		(std::vector<FString> {
+			"reference 'Weapon:rifle' resolves to nothing", "reference 'Weapon:Musket' resolves to nothing"
+		}));
+}
+
 
 // ---------------- Name targets and referrer counts ----------------
 
@@ -897,6 +960,61 @@ TEST(QueryLookupTest, APrimaryNameThatAppearsWhenItsTypeBindsResolvesItsNameTarg
 	EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/A/Pistol.frt"), Name001).size(), 1u);
 	EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/B/Pistol.frt"), Name001).size(), 1u);
 	EXPECT_EQ(Query(view, "ref:Weapon:Rifle"), List({ "/Project/Data/Flamer.frt" }));
+}
+
+// The game's module is missing or does not build: which assets have its names cannot be known, and no reference by one is wrong.
+TEST(QueryLookupTest, AReferenceByANameOfAMissingModuleIsReportedOnceItsTypesAreThere)
+{
+	const uint64 schema = [&]
+	{
+		const SLookupTypes types;
+		return ComputeTagSchemaHash(types.Weapon);
+	}();
+	for (const bool bScanFirst : { true, false })
+	{
+		SCOPED_TRACE(bScanFirst);
+		CRegistryStore store;
+		store.Commit(MakeMounts());
+		if (bScanFirst)
+		{
+			store.CompleteInitialScan();
+		}
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Flamer.frt", 100u));
+		SRecordUpsert flamer = query_test::MakeRecord("/Project/Data/Flamer.frt", reflect::InvalidTypeId, "Document");
+		flamer.Pending = SPendingType { "Lookup.Weapon", schema };
+		flamer.AssetType = EAssetTypeIndex::DataAsset;
+		flamer.Edges = { NameEdge("Weapon:Rifle"), NameEdge("DataTable:Nothing"), NameEdge("Weapn:Flamer") };
+		delta.RecordUpserts.push_back(std::move(flamer));
+		store.Commit(std::move(delta));
+		if (!bScanFirst)
+		{
+			store.CompleteInitialScan();
+		}
+		const auto messages = [&store]
+		{
+			std::vector<FString> lines;
+			const CRegistryView& view = store.Live();
+			for (const SDiagnostic& problem :
+				GetDiagnostics(view, FindRecord(view, "/Project/Data/Flamer.frt"), kRef001))
+			{
+				lines.push_back(problem.Message);
+			}
+			return lines;
+		};
+		EXPECT_EQ(messages(), (std::vector<FString> { "reference 'DataTable:Nothing' resolves to nothing" }))
+			<< "the alias of a type that is there";
+
+		const SLookupTypes types;
+		ASSERT_TRUE(types.Types.IsRegistered());
+		EXPECT_EQ(store.RefreshAllTypeTables().Bound, 1u);
+		EXPECT_EQ(
+			messages(),
+			(std::vector<FString> {
+				"reference 'Weapon:Rifle' resolves to nothing", "reference 'DataTable:Nothing' resolves to nothing",
+				"reference 'Weapn:Flamer' resolves to nothing"
+			}));
+	}
 }
 
 TEST(QueryLookupTest, AValueOnlyReAnalysisOfATableReResolvesNoNameTargetAndCollectsNoRowReferences)

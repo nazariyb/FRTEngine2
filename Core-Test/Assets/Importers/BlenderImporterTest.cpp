@@ -247,6 +247,7 @@ protected:
 		desc.Pool = Pool.get();
 		desc.Ddc = &Ddc;
 		desc.bWriter = bWriter;
+		desc.AnalyzeBatchFiles = AnalyzeBatchFiles;
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
@@ -1138,6 +1139,43 @@ TEST_F(BlenderImporterTest, ALibrarysRemovalInALiveHostMakesTheShipThatReadItPen
 	EndAll();
 }
 
+// A library with a meta that is renamed: its record goes on under its id, but the ship's file names the old place, where nothing
+// is now. The ship is asked as when the library is removed, and again when it is back.
+TEST_F(BlenderImporterTest, ALibrarysMoveInALiveHostMakesTheShipThatReadItPendingAndSoDoesItsReturn)
+{
+	WriteShip();
+	WriteMeta(LibRelative, "3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b");
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	const uint32 exports = ShipExports();
+
+	const std::filesystem::path folder = ContentPath(LibRelative).parent_path();
+	const std::filesystem::path other = ContentPath("Бібліотеки інші");
+	for (const bool bAway : { true, false })
+	{
+		std::error_code ec;
+		std::filesystem::rename(bAway ? folder : other, bAway ? other : folder, ec);
+		ASSERT_FALSE(ec) << ec.message();
+		const uint64 asked = Resolver->GetCounters().InputsChanged;
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 60.0));
+		ASSERT_TRUE(Settle());
+		ASSERT_EQ(Read(LibPath).bFound, !bAway) << "the premise: the library's record moved";
+		EXPECT_GT(Resolver->GetCounters().InputsChanged, asked) << "the ship that read it asked";
+		ASSERT_TRUE(Resolve());
+		if (bAway)
+		{
+			EXPECT_GT(ShipExports(), exports)
+				<< "without the library; the first export's labels serve again when it is back";
+		}
+		EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending))
+			<< Read(ShipPath).Describe().CStr();
+	}
+	EndAll();
+}
+
 // The XF3 review's Codex 6, a companion in a live host: a cache the ship's export read that no importer claims is a companion of
 // its record, and its edit commits the cache's file row alone - no record changes, so no referencer is there to ask. The
 // registry's companion ring names it, and the resolver asks the ship, whose last commit named it: its re-analysis misses (the
@@ -1961,6 +1999,46 @@ TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportBlendModelEndsReady)
 		EXPECT_EQ(payload.Mesh.Handle, mesh) << "its Finalize found its own mesh:#flat";
 		EXPECT_EQ(payload.Materials.size(), 3u) << "Hull, Sail and the default";
 	}
+	EXPECT_EQ(ShipExports(), 1u);
+}
+
+
+namespace
+{
+constexpr FStringView kPastedPath = "/Project/Кораблі/Дошка.png";
+
+// Longer than the ship takes from its labels to its end.
+void HoldThePastedFilesAnalyze (FStringView MountPath)
+{
+	if (MountPath == kPastedPath)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(800));
+	}
+}
+}
+
+
+// The scan that brings the ship's labels finds a file pasted beside it with its meta too: as long as that one is analyzed, what
+// changed is held back, and the ship must not go on with the parts it had before, none.
+TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportEndsReadyInTheMiddleOfAScanThatMovesAssets)
+{
+	constexpr FStringView guid = "7d1b5c2e9f034a68b1c2d3e4f5061728";
+	WriteShip();
+	SetShipExport(false);
+	WriteBytes("Дошка.png", MakeColourPng(90u, 60u, 30u));
+	WriteMeta("Дошка.png", guid);
+	AnalyzeBatchFiles = 1u;
+	StartRegistryWithDdc();
+	ASSERT_TRUE(StartRuntime());
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "a first import";
+	WriteBytes("Кораблі/Дошка.png", MakeColourPng(90u, 60u, 30u));
+	WriteMeta("Кораблі/Дошка.png", guid);
+	const SAnalyzeHookScope hook { Registry.get() };
+	Registry->SetAnalyzeHookForTest(&HoldThePastedFilesAnalyze);
+	const HAsset slot = test::LoadNowWithin(*Manager, IdOf(ShipPath), 60.0);
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
+	EXPECT_TRUE(Registry->Live().FindByPath(kPastedPath).has_value());
 	EXPECT_EQ(ShipExports(), 1u);
 }
 

@@ -62,9 +62,11 @@ uint32 FixCode (
 	const assets::CRegistryView& view = Run.View();
 	std::vector<assets::CodePin_D> pins;
 	uint32 refused = 0u;
-	for (const assets::CodeUse_D& use : Uses)
+	const std::vector<std::optional<SDiagnostic>> found = assets::CheckCodeUses(view, *Run.Mounts, Uses);
+	for (size_t i = 0u; i < Uses.size(); ++i)
 	{
-		const std::optional<SDiagnostic> problem = assets::CheckCodeUse(view, *Run.Mounts, use);
+		const assets::CodeUse_D& use = Uses[i];
+		const std::optional<SDiagnostic>& problem = found[i];
 		if (!problem.has_value())
 		{
 			continue;
@@ -189,9 +191,11 @@ int32 RunScanCode (CCommandletContext& Context)
 	uint32 dead = 0u;
 	uint32 byPath = 0u;
 	uint32 stale = 0u;
-	for (const assets::CodeUse_D& use : uses)
+	std::vector<std::optional<SDiagnostic>> found = assets::CheckCodeUses(view, *run.Mounts, uses);
+	for (size_t i = 0u; i < uses.size(); ++i)
 	{
-		std::optional<SDiagnostic> problem = assets::CheckCodeUse(view, *run.Mounts, use);
+		const assets::CodeUse_D& use = uses[i];
+		std::optional<SDiagnostic>& problem = found[i];
 		const uint32 code = problem.has_value() ? problem->Code : 0u;
 		dead += code == assets::kRef008 ? 1u : 0u;
 		byPath += code == assets::kRef010 ? 1u : 0u;

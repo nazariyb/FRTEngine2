@@ -45,7 +45,7 @@
  *   (SetView). A record added by its SAssetId hands that id out (FindAssetId, so the manager's slot carries it, M9a's S0
  *   amendment O20); one added by its id64 alone has none to hand out, and FindAssetId answers nullopt for it, as M6's
  *   catalogs did for every record. Every primary asset and bundle member counts as shipped, but the members a test gives
- *   SetOmittedBundleMembers.
+ *   SetOmittedBundleMembers. Every label is known, but for the sub-assets that a test gives SetUnlabelled.
  * - CFakeBuildProvider: an IBuildProvider whose answer per id the test scripts - Ready (the default for an id it was never
  *   told about), Building for a number of ticks (or until Finish), Failed - with the calls it received recorded; a build
  *   that finishes, a rebuild after ReportReadFailure and a Retry run the test's OnBuilt first (to publish the chunks).
@@ -347,6 +347,25 @@ public:
 
 	[[nodiscard]] virtual const assets::SCatalogView* GetView () const override { return &View; }
 
+	// Asset's file is the one that may have the sub-asset Id, which no record here names; an Asset with an invalid Id: none is.
+	void SetUnlabelled (SAssetId64 Id, const assets::UnlabelledAsset_D& Asset) { Unlabelled[Id.Value] = Asset; }
+
+	[[nodiscard]] virtual assets::UnlabelledAsset_D FindUnlabelledAsset (
+		SAssetId64 Id,
+		FStringView MountPath) const override
+	{
+		const auto it = MountPath.IsEmpty() ? Unlabelled.find(Id.Value) : Unlabelled.end();
+		return it != Unlabelled.end() ? it->second : assets::UnlabelledAsset_D {};
+	}
+
+	// A change of Id is known and not listed yet, or no more.
+	void SetHeldBack (SAssetId64 Id, bool bHeld)
+	{
+		bHeld ? (void)HeldBack.insert(Id.Value) : (void)HeldBack.erase(Id.Value);
+	}
+
+	[[nodiscard]] virtual bool HoldsChangeOf (SAssetId64 Id) const override { return HeldBack.contains(Id.Value); }
+
 	void SetPathLookup (bool bPaths) noexcept { bPathLookup = bPaths; }
 	[[nodiscard]] virtual bool HasPathLookup () const override { return bPathLookup; }
 
@@ -378,7 +397,9 @@ private:
 	std::map<std::pair<uint64, FString>, std::set<uint64>> Bundles;
 	std::map<std::pair<uint64, FString>, std::set<uint64>> OmittedMembers;
 	assets::SCatalogView View;
+	std::map<uint64, assets::UnlabelledAsset_D> Unlabelled;
 	std::vector<SAssetId64> Changed;
+	std::set<uint64> HeldBack;
 	bool bScanComplete = true;
 	bool bPathLookup = true;
 };

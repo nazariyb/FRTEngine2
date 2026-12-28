@@ -1,0 +1,466 @@
+#include "Assets/Meta/OpUndo.h"
+
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/FileHash.h"
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/MountPaths.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Containers/StringMap.h"
+#include "Log/Log.h"
+#include "Platform/FileMove.h"
+#include "Platform/FileSystem.h"
+#include "Unicode/DisplayText.h"
+
+
+namespace frt::assets
+{
+namespace
+{
+constexpr FStringLiteral kUndoVerb = "undo ";
+constexpr FStringLiteral kKeptPrefix = "Local/Assets/Undo/";   // GetUndoDir, from the owner root
+
+[[nodiscard]] std::filesystem::path GetUndoDir (const std::filesystem::path& OwnerRoot)
+{
+	return GetMountAssetsLocalDir(OwnerRoot) / "Undo";
+}
+
+[[nodiscard]] std::filesystem::path GetKeptFile (const std::filesystem::path& UndoFolder, size_t Step)
+{
+	return UndoFolder / FString::Format("{}", Step).ToPath();
+}
+
+// The operation whose folder holds what Path, a copy's source, names, if it is in one: also by an absolute path, as an
+// earlier engine named it.
+[[nodiscard]] std::optional<SGuid> GetKeeper (FStringView Path)
+{
+	return SGuid::Parse(FString::FromPath(Path.ToPath().parent_path().filename()));
+}
+
+[[nodiscard]] bool IsWrite (const SAssetOpStep& Step) noexcept
+{
+	return Step.Kind == EAssetOpStep::WriteFile || Step.Kind == EAssetOpStep::CopyFile;
+}
+
+[[nodiscard]] const FString& GetTarget (const SAssetOpStep& Step) noexcept
+{
+	return Step.Kind == EAssetOpStep::CopyFile ? Step.ToPath : Step.Path;
+}
+
+// Whether the step takes bytes away that an undo brings back.
+[[nodiscard]] bool TakesBytesAway (const SAssetOpStep& Step) noexcept
+{
+	return Step.Kind == EAssetOpStep::Trash || (IsWrite(Step) && Step.Prior == EAssetOpPrior::Holds);
+}
+
+// The asset whose file Path is: of a meta, its source's path.
+[[nodiscard]] FString GetAsset (FStringView Path)
+{
+	return FString(GetMetaSource(Path).value_or(Path));
+}
+
+[[nodiscard]] bool IsFile (const std::filesystem::path& Path)
+{
+	const std::optional<platform::SFileStat> stat = platform::Stat(Path);
+	return stat.has_value() && !stat->bDirectory;
+}
+
+// Whether the journal takes the undo of Op, whose new files are those that Op deletes: the first frame names them all, and
+// for a file that comes back beside a meta that stayed, or the other way round, that one too.
+[[nodiscard]] bool FitsUndo (const SAssetOp& Op, const CMountTable& Mounts)
+{
+	SOpJournalEntry back;
+	back.Op.Verb = FString::Format("{}{}", FStringView(kUndoVerb), Op.Verb);
+	FStringSetIgnoreCase trashed;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (step.Kind == EAssetOpStep::Trash && trashed.insert(step.Path).second)
+		{
+			back.AddFiles.push_back(step.Path);
+		}
+	}
+	for (size_t index = 0u, count = back.AddFiles.size(); index < count; ++index)
+	{
+		const FString& file = back.AddFiles[index];
+		FString pair = GetMetaSource(file).has_value() ? FString(*GetMetaSource(file)) : GetMetaPath(file);
+		if (trashed.contains(pair))
+		{
+			continue;
+		}
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(pair);
+		if (path.has_value() && IsFile(*path))
+		{
+			back.AddFiles.push_back(std::move(pair));
+		}
+	}
+	return FitsOpJournal(back);
+}
+}
+
+
+std::filesystem::path GetUndoFolder (const std::filesystem::path& OwnerRoot, const SGuid& Id)
+{
+	return GetUndoDir(OwnerRoot) / Id.ToString().ToPath();
+}
+
+bool IsKeptFile (FStringView Path)
+{
+	if (!Path.StartsWith(kKeptPrefix))
+	{
+		return false;
+	}
+	// Exactly an op's id and a step's number: the journal is a file like any other, and leads nowhere else.
+	const FStringView place = Path.RightChop(FStringView(kKeptPrefix).Len());
+	const uint32 slash = place.Find('/');
+	const std::span<const uint8> step =
+		slash != FStringView::NotFound ? place.RightChop(slash + 1u).AsBytes() : std::span<const uint8>();
+	return !step.empty() && SGuid::Parse(place.Left(slash)).has_value()
+		&& std::all_of(step.begin(), step.end(), [] (uint8 Digit) { return Digit >= '0' && Digit <= '9'; });
+}
+
+std::optional<std::filesystem::path> GetKeptFilePath (const SAssetOpStep& Copy, const CMountTable& Mounts)
+{
+	FStringView mountName;
+	FStringView relative;
+	const SMount* mount = SplitMountPath(Copy.ToPath, mountName, relative) ? Mounts.Find(mountName) : nullptr;
+	return mount != nullptr && IsKeptFile(Copy.Path)
+		? std::optional<std::filesystem::path>(mount->OwnerRoot / Copy.Path.ToPath())
+		: std::nullopt;
+}
+
+bool KeepForUndo (
+	const SAssetOp& Op,
+	const CMountTable& Mounts,
+	const std::filesystem::path& UndoFolder,
+	FString& OutWhy)
+{
+	OutWhy.Clear();
+	if (!FitsUndo(Op, Mounts))
+	{
+		OutWhy = FString::Format("'{}' could not be undone: too many files for one operation: do it in parts", Op.Verb);
+		return false;
+	}
+	FString error;
+	// What an attempt that was given up left there: the steps of this one are others.
+	bool bKept = platform::RemoveTree(UndoFolder, &error);
+	TStringMapIgnoreCase<FString> movedFrom;
+	bool bFolder = false;
+	const FString* file = nullptr;
+	for (size_t index = 0u; bKept && index < Op.Steps.size(); ++index)
+	{
+		const SAssetOpStep& step = Op.Steps[index];
+		if (step.Kind == EAssetOpStep::Move)
+		{
+			movedFrom.emplace(step.ToPath, step.Path);
+			continue;
+		}
+		if (!TakesBytesAway(step))
+		{
+			continue;
+		}
+		// Under the name that the file has before the op.
+		file = &GetTarget(step);
+		if (const auto moved = movedFrom.find(*file); moved != movedFrom.end())
+		{
+			file = &moved->second;
+		}
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(*file);
+		if (!path.has_value() || !IsFile(*path))
+		{
+			continue;   // not as it was planned: the writer says so
+		}
+		if (!bFolder)
+		{
+			bFolder = true;
+			bKept = platform::MakeFolder(UndoFolder, &error);
+		}
+		bKept = bKept && platform::LinkOrCopyFile(*path, GetKeptFile(UndoFolder, index), &error);
+	}
+	if (!bKept)
+	{
+		OutWhy = FString::Format(
+			"'{}' cannot be kept for an undo, so nothing was done: {}",
+			file != nullptr ? unicode::ToDisplayText(*file) : FString(Op.Verb), unicode::ToDisplayText(error));
+		platform::RemoveTree(UndoFolder);
+	}
+	return bKept;
+}
+
+std::optional<SAssetOp> MakeInverseOp (
+	const SAssetOp& Finished,
+	const SAssetWriteReport& Report,
+	const std::filesystem::path& UndoFolder,
+	FString& OutWhy)
+{
+	OutWhy.Clear();
+	if (Report.bLeftUnfinished || Report.Results.size() != Finished.Steps.size())
+	{
+		OutWhy = FString::Format("the operation '{}' is not finished", Finished.Verb);
+		return std::nullopt;
+	}
+
+	// An asset and its meta go back together: where the op left one of the two as somebody else had made it, neither does.
+	// By the fold, as the registry pairs them.
+	FStringSetIgnoreCase left;
+	const FString* leftFile = nullptr;
+	for (size_t index = 0u; index < Finished.Steps.size(); ++index)
+	{
+		const SAssetOpStep& step = Finished.Steps[index];
+		if (Report.Results[index] == AssetStepResult_E::Skipped && step.Kind != EAssetOpStep::MakeFolder
+			&& step.Kind != EAssetOpStep::RemoveEmptyFolder)
+		{
+			leftFile = &GetTarget(step);
+			left.insert(GetAsset(*leftFile));
+			if (step.Kind == EAssetOpStep::Move)
+			{
+				left.insert(GetAsset(step.ToPath));
+			}
+		}
+	}
+	const auto ran = [&] (size_t Index)
+	{
+		const SAssetOpStep& step = Finished.Steps[Index];
+		return Report.Results[Index] == AssetStepResult_E::Ran && !left.contains(GetAsset(GetTarget(step)))
+			&& (step.Kind != EAssetOpStep::Move || !left.contains(GetAsset(step.ToPath)));
+	};
+	TStringMapIgnoreCase<FString> movedFrom;                // by the path it was moved to
+	TStringMapIgnoreCase<hash::SContentHash> writtenHash;   // what a write left at its target
+	for (size_t index = 0u; index < Finished.Steps.size(); ++index)
+	{
+		const SAssetOpStep& step = Finished.Steps[index];
+		if (!ran(index))
+		{
+			continue;
+		}
+		if (step.Kind == EAssetOpStep::Move)
+		{
+			movedFrom.emplace(step.ToPath, step.Path);
+		}
+		else if (IsWrite(step))
+		{
+			writtenHash.emplace(
+				GetTarget(step), step.Kind == EAssetOpStep::WriteFile ? hash::HashContent(step.Bytes) : step.Hash);
+		}
+	}
+
+	std::vector<SAssetOpStep> folders;
+	std::vector<SAssetOpStep> movesBack;
+	std::vector<SAssetOpStep> earlierBytes;
+	std::vector<SAssetOpStep> copiesBack;
+	std::vector<SAssetOpStep> trash;
+	std::vector<SAssetOpStep> emptied;
+	for (size_t index = 0u; index < Finished.Steps.size(); ++index)
+	{
+		const SAssetOpStep& step = Finished.Steps[index];
+		if (!ran(index))
+		{
+			continue;
+		}
+		SAssetOpStep back;
+		if (TakesBytesAway(step))
+		{
+			const std::filesystem::path kept = GetKeptFile(UndoFolder, index);
+			back.Kind = EAssetOpStep::CopyFile;
+			back.Path = FString::Format("{}{}/{}", FStringView(kKeptPrefix), Finished.Id.ToString(), index);
+			back.Hash = step.Kind == EAssetOpStep::Trash ? step.Hash : step.PriorHash;
+			if (!back.Hash.IsValid())
+			{
+				back.Hash = HashFileStable(kept).value_or(hash::SContentHash());
+			}
+			if (!back.Hash.IsValid() || !IsFile(kept))
+			{
+				OutWhy = FString::Format("what '{}' held before was not kept", unicode::ToDisplayText(GetTarget(step)));
+				return std::nullopt;
+			}
+		}
+		switch (step.Kind)
+		{
+			case EAssetOpStep::WriteFile:
+			case EAssetOpStep::CopyFile:
+			{
+				const FString& target = GetTarget(step);
+				const hash::SContentHash& left = writtenHash.find(target)->second;
+				if (step.Prior == EAssetOpPrior::Holds)
+				{
+					const auto moved = movedFrom.find(target);
+					back.ToPath = moved != movedFrom.end() ? moved->second : target;
+					back.Prior = EAssetOpPrior::Holds;
+					back.PriorHash = left;
+					earlierBytes.push_back(std::move(back));
+				}
+				else
+				{
+					back.Kind = EAssetOpStep::Trash;
+					back.Path = target;
+					back.Hash = left;
+					trash.push_back(std::move(back));
+				}
+				break;
+			}
+			case EAssetOpStep::Move:
+			{
+				const auto written = writtenHash.find(step.ToPath);
+				back.Kind = EAssetOpStep::Move;
+				back.Path = step.ToPath;
+				back.ToPath = step.Path;
+				back.Hash = written != writtenHash.end() ? written->second : step.Hash;
+				movesBack.push_back(std::move(back));
+				break;
+			}
+			case EAssetOpStep::Trash:
+				back.ToPath = step.Path;
+				copiesBack.push_back(std::move(back));
+				break;
+			case EAssetOpStep::MakeFolder:
+				back.Kind = EAssetOpStep::RemoveEmptyFolder;
+				back.Path = step.Path;
+				emptied.push_back(std::move(back));
+				break;
+			case EAssetOpStep::RemoveEmptyFolder:
+				back.Kind = EAssetOpStep::MakeFolder;
+				back.Path = step.Path;
+				folders.push_back(std::move(back));
+				break;
+		}
+	}
+	// The op made a folder before those in it, and removed it after them.
+	std::reverse(folders.begin(), folders.end());
+	std::reverse(emptied.begin(), emptied.end());
+	// A source goes before its meta: a crash between them leaves a meta without its file, which nobody takes for a new asset.
+	std::stable_partition(
+		trash.begin(), trash.end(), [] (const SAssetOpStep& Step) { return !GetMetaSource(Step.Path).has_value(); });
+
+	SAssetOp inverse;
+	inverse.Id = SGuid::NewRandom();
+	inverse.bInverse = true;
+	const FStringView verb = Finished.Verb.View();
+	inverse.Verb = verb.StartsWith(kUndoVerb)
+		? FString(verb.RightChop(FStringView(kUndoVerb).Len()))
+		: FString::Format("{}{}", FStringView(kUndoVerb), verb);
+	for (std::vector<SAssetOpStep>* steps : { &folders, &movesBack, &earlierBytes, &copiesBack, &trash, &emptied })
+	{
+		inverse.Steps.insert(
+			inverse.Steps.end(), std::make_move_iterator(steps->begin()), std::make_move_iterator(steps->end()));
+	}
+	if (inverse.Steps.empty())
+	{
+		OutWhy = leftFile == nullptr
+			? FString::Format("the operation '{}' changed nothing", Finished.Verb)
+			: FString::Format(
+				"'{}' was changed by somebody else while the operation '{}' ran",
+				unicode::ToDisplayText(*leftFile), Finished.Verb);
+		return std::nullopt;
+	}
+	return inverse;
+}
+
+FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const CRegistryView& View)
+{
+	FStringSetIgnoreCase leaving;   // files that the op itself takes away
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash)
+		{
+			leaving.insert(step.Path);
+		}
+	}
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		const FString& target = GetTarget(step);
+		const std::optional<FStringView> source = IsWrite(step) ? GetMetaSource(target) : std::nullopt;
+		if (!source.has_value() || step.Prior != EAssetOpPrior::Absent)
+		{
+			continue;
+		}
+		FString text;
+		if (step.Kind == EAssetOpStep::WriteFile)
+		{
+			text = FString(FStringView(reinterpret_cast<const char*>(step.Bytes.data()), step.Bytes.size()));
+		}
+		else
+		{
+			const std::optional<std::filesystem::path> kept = GetKeptFilePath(step, Mounts);
+			const std::filesystem::path path =
+				kept.has_value() ? *kept : Mounts.FromMountPath(step.Path).value_or(step.Path.ToPath());
+			const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(path);
+			if (!bytes.has_value())
+			{
+				continue;   // the writer says that it is gone
+			}
+			text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+		}
+		SMetaParseResult parsed;
+		ParseMeta(text, parsed);
+		if (parsed.State != EMetaParseState::Ok)
+		{
+			continue;
+		}
+		bool bRedirected = false;
+		const std::optional<SRecordId> record = View.Find(SAssetId { parsed.Meta.Guid }, &bRedirected);
+		SAssetData data;
+		if (!record.has_value() || bRedirected || !View.GetRecord(*record, data))
+		{
+			continue;
+		}
+		const FString& holder = data.MountPath;
+		if (!SStringEqualIgnoreCase {}(holder, *source) && !leaving.contains(holder))
+		{
+			return holder;
+		}
+	}
+	return {};
+}
+
+void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::optional<SOpJournalEntry>& Unfinished)
+{
+	const std::filesystem::path dir = GetUndoDir(OwnerRoot);
+	// Somebody may have put a link in its place: what lies behind it is not known to be the engine's.
+	bool bLink = false;
+	platform::EnumerateDirectory(dir.parent_path(), [&] (const platform::SDirectoryEntry& Entry)
+	{
+		bLink = bLink || (Entry.bNameSurrogate && SPathEqual {}(Entry.Name, FString::FromPath(dir.filename())));
+	});
+	if (bLink)
+	{
+		return;
+	}
+	std::vector<SGuid> needed;
+	if (Unfinished.has_value())
+	{
+		needed.push_back(Unfinished->Op.Id);
+		for (const SAssetOpStep& step : Unfinished->Op.Steps)
+		{
+			if (const std::optional<SGuid> keeper =
+				step.Kind == EAssetOpStep::CopyFile ? GetKeeper(step.Path) : std::nullopt;
+				keeper.has_value())
+			{
+				needed.push_back(*keeper);
+			}
+		}
+	}
+	std::vector<std::filesystem::path> gone;
+	platform::EnumerateDirectory(dir, [&] (const platform::SDirectoryEntry& Entry)
+	{
+		const std::optional<SGuid> id = SGuid::Parse(Entry.Name);
+		if (id.has_value() && Entry.Stat.bDirectory && !Entry.bNameSurrogate
+			&& std::find(needed.begin(), needed.end(), *id) == needed.end())
+		{
+			gone.push_back(dir / Entry.Name.ToPath());
+		}
+		return true;
+	});
+	for (const std::filesystem::path& folder : gone)
+	{
+		FString error;
+		if (!platform::RemoveTree(folder, &error))
+		{
+			log::Info(log::Assets, "Kept for an undo that cannot come any more, and not removed: {}", error);
+		}
+	}
+}
+}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <span>
 
 #include "Assets/Vcs/VcsProvider.h"
@@ -18,7 +19,12 @@ namespace frt::assets
 // VCS's way of saying "not opened" or a person's of saying "leave it". A file that does not exist yet is fine.
 [[nodiscard]] SVcsResult CheckOutFiles (std::span<const FString> Files);
 
-// To the Recycle Bin, so a delete stays recoverable. A file already gone is done; the first that fails ends the batch.
+// Why the Recycle Bin would not take File, an absolute path: its volume has none (a network share, a memory stick, switched
+// off), or the path or the file is larger than it takes. One sentence with both numbers; empty: nothing speaks against it.
+[[nodiscard]] FString GetTrashProblem (const std::filesystem::path& File);
+
+// To the Recycle Bin, so a delete stays recoverable. A file already gone is done. Every file is asked about first: one that
+// somebody holds or the Bin would not take refuses the batch and leaves all of them. One that fails after all ends it.
 [[nodiscard]] SVcsResult TrashFiles (std::span<const FString> Files);
 
 // From and To name one file under the portable fold, in different spellings (§4.6).

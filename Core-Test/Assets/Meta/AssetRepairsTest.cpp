@@ -31,16 +31,26 @@
 // watcher's hold asks the providers' IsRewritingTree only while the repairs exist (ShutDown or destruction clears it).
 // F2: a rebase conflict between two Guid: lines keeps the record's GUID and its copy, so "keep B, alias A" restores the
 // settings. F19: a new file's Broken meta that salvaged no GUID, once deleted, leaves a new file that gets its derived
-// meta, never META008 or a fix-it carrying the file's provisional id.
+// meta, never META008 or a fix-it carrying the file's provisional id. The queue of operations: ops run in the order
+// submitted, each planned over a view that holds what the one before it did, and none waits for a quiet registry; one that
+// went stale is planned again as often as it asked for, an undo never; the VCS rewriting the tree, a document's owner or a
+// missing writer refuses one before anything is written; one left unfinished is told of again when a retry, the next op or
+// an abandoning ends it, with an undo that covers both runs; an undo that would bring back an identity which lives elsewhere
+// is refused. What was kept for undos goes at the start and at the end, but not what an unfinished operation needs, never
+// by a guest or a read-only process, and not under a newer engine's journal.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -60,7 +70,10 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
+#include "Assets/RecordFrames.h"
 #include "Assets/OwnerLock.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
@@ -2536,4 +2549,1229 @@ TEST(AssetRepairs, ALiveRegistryCreatesAMetaForAFileTheWatcherReportsWithItsOwnC
 	EXPECT_EQ(rig.GuidAt(P("Textures/a.png")), DerivedGuid(P("Textures/a.png")));
 	rig.Registry->ShutDown();
 	rig.Registry.reset();
+}
+
+// ---------------- The queue of operations ----------------
+
+
+namespace
+{
+hash::SContentHash HashOfFile (const CRepairTree& Tree, FStringView MountPath)
+{
+	return hash::HashContent(Tree.Read(MountPath.RightChop(FStringView("/Project/").Len())).AsBytes());
+}
+
+SAssetOpStep MakeFileStep (const CRepairTree& Tree, EAssetOpStep Kind, FStringView From, FStringView To = FStringView())
+{
+	SAssetOpStep step;
+	step.Kind = Kind;
+	step.Path = FString(From);
+	step.ToPath = FString(To);
+	step.Hash = HashOfFile(Tree, From);
+	return step;
+}
+
+SAssetOp MakeQueueOp (FStringView Verb, std::vector<SAssetOpStep> Steps)
+{
+	SAssetOp op;
+	op.Id = SGuid::NewRandom();
+	op.Verb = FString(Verb);
+	op.Steps = std::move(Steps);
+	return op;
+}
+
+// A file and its meta, moved together.
+SAssetOp MakePairMove (const CRepairTree& Tree, FStringView From, FStringView To)
+{
+	return MakeQueueOp(
+		"move",
+		{
+			MakeFileStep(Tree, EAssetOpStep::Move, From, To),
+			MakeFileStep(Tree, EAssetOpStep::Move, GetMetaPath(From), GetMetaPath(To))
+		});
+}
+
+SAssetOp MakePairTrash (const CRepairTree& Tree, FStringView Path)
+{
+	return MakeQueueOp(
+		"delete",
+		{ MakeFileStep(Tree, EAssetOpStep::Trash, Path), MakeFileStep(Tree, EAssetOpStep::Trash, GetMetaPath(Path)) });
+}
+
+void WritePair (const CRepairTree& Tree, FStringView Relative, FStringView Guid, uint32 Size = 4u)
+{
+	Tree.WritePng(Relative, Size);
+	Tree.WriteMeta(Relative, MetaText(Guid));
+}
+
+
+// What OnDone told, in the order of the telling.
+struct Told_T
+{
+	std::vector<AssetOpOutcome_D> Outcomes;
+
+	[[nodiscard]] std::function<void(const AssetOpOutcome_D&)> Listen ()
+	{
+		return [this] (const AssetOpOutcome_D& Outcome) { Outcomes.push_back(Outcome); };
+	}
+
+	[[nodiscard]] FString Describe () const
+	{
+		FString text;
+		for (const AssetOpOutcome_D& outcome : Outcomes)
+		{
+			text += FString::Format("{}: state {}", outcome.Ticket, static_cast<uint32>(outcome.State));
+			for (const SDiagnostic& problem : outcome.Problems)
+			{
+				text += FString::Format("; {}", problem.Message);
+			}
+			text += "\n";
+		}
+		return text;
+	}
+};
+
+
+using OpMaker_T = std::function<SAssetOp(const CRegistryView&)>;
+
+AssetOpRequest_D MakeRequest (Told_T& Told, OpMaker_T Make, uint32 MaxReplans = 0u)
+{
+	AssetOpRequest_D request;
+	request.Mount = ProjectMountId;
+	request.Make = [make = std::move(Make)] (
+		const CAssetWriter&,
+		const CRegistryView& View,
+		SAssetOp& OutOp,
+		std::vector<SDiagnostic>&)
+	{
+		OutOp = make(View);
+		return true;
+	};
+	request.OnDone = Told.Listen();
+	request.MaxReplans = MaxReplans;
+	return request;
+}
+
+AssetOpRequest_D MakeUndoRequest (Told_T& Told, const AssetOpOutcome_D& Undone)
+{
+	EXPECT_EQ(Undone.Inverses.size(), 1u) << Undone.WhyNoInverse.CStr();
+	AssetOpRequest_D request;
+	request.Mount = ProjectMountId;
+	request.Op = !Undone.Inverses.empty() ? Undone.Inverses.front() : SAssetOp();
+	request.OnDone = Told.Listen();
+	return request;
+}
+
+[[nodiscard]] FString GetLastProblem (const AssetOpOutcome_D& Outcome)
+{
+	return Outcome.Problems.empty() ? FString("no problem") : Outcome.Problems.back().Message;
+}
+
+[[nodiscard]] bool IsFolder (const std::filesystem::path& Path)
+{
+	const std::optional<platform::SFileStat> stat = platform::Stat(Path);
+	return stat.has_value() && stat->bDirectory;
+}
+}
+
+
+TEST(AssetRepairs, QueuedOpsRunInTheOrderSubmittedEachPlannedOverWhatTheLastOneLeft)
+{
+	CRepairTree tree("Черга");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	const FString png = tree.Read("a.png");
+	Told_T told;
+	std::vector<bool> seen;   // the plan's view holds what the op before it left
+	const auto guidAt = [] (const CRegistryView& View, FStringView Path)
+	{
+		const std::optional<SStoredFile> stored = FindStoredFile(View, Path);
+		return stored.has_value() ? stored->Guid : SGuid {};
+	};
+	CAssetRepairs& repairs = rig.Repairs();
+	EXPECT_TRUE(repairs.AreProvidersSettled());
+	const uint64 first = repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView& View)
+	{
+		seen.push_back(guidAt(View, "/Project/a.png") == MakeGuid(GuidA));
+		return MakePairMove(tree, "/Project/a.png", "/Project/b.png");
+	}));
+	const uint64 second = repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView& View)
+	{
+		seen.push_back(
+			guidAt(View, "/Project/b.png") == MakeGuid(GuidA) && !FindStoredFile(View, "/Project/a.png").has_value());
+		return MakePairMove(tree, "/Project/b.png", "/Project/c.png");
+	}));
+	const uint64 third = repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView& View)
+	{
+		seen.push_back(guidAt(View, "/Project/c.png") == MakeGuid(GuidA));
+		return MakePairTrash(tree, "/Project/c.png");
+	}));
+	EXPECT_LT(first, second);
+	EXPECT_LT(second, third);
+	EXPECT_EQ(repairs.CountOps(), 3u);
+	EXPECT_TRUE(told.Outcomes.empty()) << "nothing is told inside SubmitOp";
+	ASSERT_TRUE(repairs.WaitForOps(30.0)) << told.Describe().CStr();
+	EXPECT_EQ(repairs.CountOps(), 0u);
+	EXPECT_EQ(seen, (std::vector<bool> { true, true, true }));
+	ASSERT_EQ(told.Outcomes.size(), 3u);
+	for (const AssetOpOutcome_D& outcome : told.Outcomes)
+	{
+		EXPECT_EQ(outcome.State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_EQ(outcome.Replans, 0u);
+		EXPECT_EQ(outcome.Inverses.size(), 1u) << outcome.WhyNoInverse.CStr();
+	}
+	EXPECT_EQ(told.Outcomes[0].Ticket, first);
+	EXPECT_EQ(told.Outcomes[2].Ticket, third);
+	EXPECT_FALSE(tree.Exists("c.png"));
+
+	// Undone, the last first, and then done again: an undo's inverse is the redo.
+	Told_T undone;
+	for (size_t index = 3u; index-- > 0u;)
+	{
+		(void)repairs.SubmitOp(MakeUndoRequest(undone, told.Outcomes[index]));
+	}
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(undone.Outcomes.size(), 3u);
+	EXPECT_EQ(undone.Outcomes[2].State, AssetOpState_E::Applied) << undone.Describe().CStr();
+	EXPECT_EQ(tree.Read("a.png"), png);
+	EXPECT_EQ(tree.MetaGuid("a.png"), MakeGuid(GuidA));
+	Told_T redone;
+	for (size_t index = 3u; index-- > 0u;)
+	{
+		(void)repairs.SubmitOp(MakeUndoRequest(redone, undone.Outcomes[index]));
+	}
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(redone.Outcomes.back().State, AssetOpState_E::Applied) << redone.Describe().CStr();
+	EXPECT_FALSE(tree.Exists("a.png"));
+	EXPECT_FALSE(tree.Exists("c.png"));
+}
+
+// A person's command does not wait until the registry has read everything: 500 new files are on their way, and one more
+// cannot be read at all, because another program holds it.
+TEST(AssetRepairs, ACommandDoesNotWaitForAnIdleRegistry)
+{
+	CRepairTree tree("Не чекає");
+	WritePair(tree, "Тека/a.png", GuidA);
+	CRig rig(tree, [] (SLifecycleDesc&, SAssetRegistryDesc& Desc)
+	{
+		Desc.RetryDelayMs = 60000u;   // the held file is asked for again long after this test
+	});
+	rig.Open();
+	rig.Settle();
+	for (uint32 index = 0u; index < 500u; ++index)
+	{
+		tree.WritePng(FString::Format("Нові/{}.png", index), 4u + index);
+	}
+	tree.WritePng("Нові/held.png");
+	const HANDLE holder = CreateFileW(
+		tree.Abs("Нові/held.png").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const FString paths[] = { FString("/Project/Нові") };
+	EXPECT_FALSE(rig.Registry->ScanPathsSynchronous(paths, 0.0)) << "asked for, and not waited for";
+
+	Told_T told;
+	bool bIdleWhenDone = true;
+	AssetOpRequest_D request = MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/Тека/a.png", "/Project/Тека/b.png"); });
+	request.OnDone = [&, tell = told.Listen()] (const AssetOpOutcome_D& Outcome)
+	{
+		bIdleWhenDone = rig.Registry->IsIdle();
+		tell(Outcome);
+	};
+	(void)rig.Repairs().SubmitOp(std::move(request));
+	EXPECT_TRUE(rig.Repairs().WaitForOps(20.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_FALSE(bIdleWhenDone);
+	EXPECT_EQ(tree.MetaGuid("Тека/b.png"), MakeGuid(GuidA));
+
+	// The next one waits for what this one touched, but not for ever: that scan stands behind the one of the held file.
+	(void)rig.Repairs().SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/Тека/b.png", "/Project/Тека/c.png"); }));
+	EXPECT_TRUE(rig.Repairs().WaitForOps(20.0));
+	ASSERT_EQ(told.Outcomes.size(), 2u);
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_FALSE(rig.Registry->IsIdle());
+	EXPECT_EQ(tree.MetaGuid("Тека/c.png"), MakeGuid(GuidA));
+	CloseHandle(holder);
+}
+
+TEST(AssetRepairs, AStaleOpIsPlannedAgainAsOftenAsItAskedForAndAnUndoNever)
+{
+	CRepairTree tree("Знову план");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	uint32 plans = 0u;
+	const auto rewrite = [&] (const CRegistryView&)
+	{
+		++plans;
+		SAssetOpStep step;
+		step.Kind = EAssetOpStep::WriteFile;
+		step.Path = "/Project/a.png.meta";
+		const FString text = tree.Read("a.png.meta") + "Labels: [наша]\n";
+		step.Bytes.assign(text.AsBytes().begin(), text.AsBytes().end());
+		step.Prior = EAssetOpPrior::Holds;
+		step.PriorHash = HashOfFile(tree, "/Project/a.png.meta");
+		return MakeQueueOp("set-meta", { step });
+	};
+	uint32 changes = 0u;
+	std::function<void(const SAssetOp&)> change = [&] (const SAssetOp&)
+	{
+		tree.WriteMeta("a.png", MetaText(GuidA, FString::Format("# {}\n", ++changes)));
+	};
+	Told_T told;
+	rig.Repairs().GetWriter()->SetBeforeRunForTest(change);
+	(void)rig.Repairs().SubmitOp(MakeRequest(told, rewrite, 2u));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[0].Replans, 1u);
+	EXPECT_EQ(plans, 2u);
+	EXPECT_TRUE(tree.Read("a.png.meta").Contains("# 1\nLabels: [наша]")) << tree.Read("a.png.meta").CStr();
+
+	// Somebody writes the file before each run: three plans, and then it is given up.
+	plans = 0u;
+	std::function<SAssetOp(const CRegistryView&)> chased = [&] (const CRegistryView& View)
+	{
+		SAssetOp op = rewrite(View);
+		change(op);
+		return op;
+	};
+	(void)rig.Repairs().SubmitOp(MakeRequest(told, chased, 2u));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 2u);
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::NotApplied) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[1].Replans, 2u);
+	EXPECT_TRUE(told.Outcomes[1].Inverses.empty());
+	EXPECT_EQ(plans, 3u);
+	EXPECT_FALSE(tree.Read("a.png.meta").Contains("наша"));
+
+	// The undo of the first write finds the file saved since: once, and nothing is written.
+	const FString saved = tree.Read("a.png.meta");
+	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0]));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 3u);
+	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::NotApplied);
+	EXPECT_EQ(told.Outcomes[2].Report.Changed, std::vector<FString> { "/Project/a.png.meta" });
+	EXPECT_EQ(tree.Read("a.png.meta"), saved);
+	// Both are over, so neither is told as if somebody would try again; both say which file it was, and what became of it.
+	for (const size_t index : { size_t(1u), size_t(2u) })
+	{
+		ASSERT_EQ(told.Outcomes[index].Problems.size(), 1u) << told.Describe().CStr();
+		const FString& message = told.Outcomes[index].Problems[0].Message;
+		EXPECT_FALSE(message.Contains("planned again")) << message.CStr();
+		EXPECT_TRUE(message.Contains("'/Project/a.png.meta'")) << message.CStr();
+		EXPECT_TRUE(message.Contains("it changed, or is gone")) << message.CStr();
+		EXPECT_TRUE(message.EndsWith("nothing was written")) << message.CStr();
+	}
+}
+
+// Each of the refusals comes before anything is written or asked of the VCS.
+TEST(AssetRepairs, AnOpIsRefusedWhileTheVcsRewritesTheTreeByItsOwnerAndWhereNothingIsWritten)
+{
+	CRepairTree tree("Відмови");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	Told_T told;
+	const OpMaker_T move = [&] (const CRegistryView&)
+	{
+		return MakePairMove(tree, "/Project/a.png", "/Project/b.png");
+	};
+	rig.Vcs.SetBusy(true, true);
+	const FString sentence = "Recording is changing the files right now: try again when it is done";
+	EXPECT_EQ(rig.Repairs().GetRewriteRefusal(ProjectMountId), sentence);
+	(void)rig.Repairs().SubmitOp(MakeRequest(told, move));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
+	EXPECT_EQ(told.Outcomes[0].Problems.size(), 1u);
+	EXPECT_EQ(GetLastProblem(told.Outcomes[0]), sentence);
+
+	AssetOpRequest_D edited = MakeRequest(told, move);
+	edited.OnStart = [] (const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)
+	{
+		EXPECT_EQ(Op.Steps.size(), 2u);
+		SDiagnostic problem;
+		problem.Message = "the document was edited since";
+		OutProblems.push_back(std::move(problem));
+		return false;
+	};
+	rig.Vcs.SetBusy(true, false);   // a merge that is not committed: its tree holds still
+	EXPECT_TRUE(rig.Repairs().GetRewriteRefusal(ProjectMountId).IsEmpty());
+	(void)rig.Repairs().SubmitOp(std::move(edited));
+	AssetOpRequest_D engine = MakeRequest(told, move);
+	engine.Mount = EngineMountId;
+	(void)rig.Repairs().SubmitOp(std::move(engine));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 3u);
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused);
+	EXPECT_EQ(GetLastProblem(told.Outcomes[1]), "the document was edited since");
+	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Refused);
+	EXPECT_EQ(GetLastProblem(told.Outcomes[2]), "this process does not write /Engine");
+	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+	EXPECT_TRUE(tree.Exists("a.png"));
+
+	(void)rig.Repairs().SubmitOp(MakeRequest(told, move));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+
+	// Dropped before it starts: nobody is told, and nothing is done.
+	(void)rig.Repairs().SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/b.png", "/Project/a.png"); }));
+	rig.Repairs().PumpOps();
+	rig.Repairs().DropOps();
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes.size(), 4u);
+	EXPECT_TRUE(tree.Exists("b.png"));
+}
+
+// An op that stopped halfway is told of at once, and once more when it has ended, whoever ended it: a retry, the next op
+// that finds it in the journal, or a person who gives it up.
+TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
+{
+	enum class End_E : uint8
+	{
+		Retry,
+		NextOp,
+		Abandon
+	};
+
+
+	for (const End_E end : { End_E::Retry, End_E::NextOp, End_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<uint32>(end));
+		CRepairTree tree("Недороблене");
+		WritePair(tree, "a.png", GuidA);
+		WritePair(tree, "z.png", GuidB, 5u);
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		CAssetRepairs& repairs = rig.Repairs();
+		const FString before = tree.Read("a.png");
+		Told_T told;
+		repairs.GetWriter()->SetStopAfterStepForTest(1u);
+		const uint64 stuck = repairs.SubmitOp(MakeRequest(
+			told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/a.png", "/Project/b.png"); }));
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(told.Outcomes.size(), 1u);
+		EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+		EXPECT_TRUE(told.Outcomes[0].Inverses.empty());
+		std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+		ASSERT_EQ(lines.size(), 1u);
+		EXPECT_EQ(lines[0].Root, "/Project");
+		EXPECT_EQ(lines[0].Verb, "move");
+		EXPECT_EQ(lines[0].Id, told.Outcomes[0].Op.Id);
+		EXPECT_EQ(lines[0].Ticket, stuck);
+		EXPECT_FALSE(lines[0].Why.IsEmpty());
+
+		Told_T refused;
+		rig.Vcs.SetBusy(true, true);
+		(void)repairs.SubmitRetry(lines[0].Mount, lines[0].Id, refused.Listen());
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(refused.Outcomes.size(), 1u);
+		EXPECT_EQ(refused.Outcomes[0].State, AssetOpState_E::Refused) << "git is writing there";
+		EXPECT_EQ(told.Outcomes.size(), 1u);
+		EXPECT_EQ(repairs.GetUnfinishedOps().size(), 1u);
+		rig.Vcs.SetBusy(false, false);
+
+		const uint64 changes = repairs.GetStats().Changes;
+		uint64 other = 0u;
+		switch (end)
+		{
+			case End_E::Retry: other = repairs.SubmitRetry(lines[0].Mount, lines[0].Id, told.Listen()); break;
+			case End_E::Abandon: other = repairs.SubmitAbandon(lines[0].Mount, lines[0].Id, told.Listen()); break;
+			case End_E::NextOp:
+				other = repairs.SubmitOp(MakeRequest(
+					told,
+					[&] (const CRegistryView&) { return MakePairMove(tree, "/Project/z.png", "/Project/y.png"); }));
+				break;
+		}
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(told.Outcomes.size(), 3u) << told.Describe().CStr();
+		EXPECT_EQ(told.Outcomes[1].Ticket, stuck) << "the op's own end is told first";
+		EXPECT_EQ(told.Outcomes[2].Ticket, other);
+		EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+		EXPECT_GT(repairs.GetStats().Changes, changes) << "the problems panel lists again";
+		EXPECT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+		EXPECT_TRUE(rig.GuidAt("/Project/b.png").IsValid()) << "the registry has read its files again, unasked";
+		if (end == End_E::Abandon)
+		{
+			EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Abandoned);
+			EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Abandoned);
+			ASSERT_EQ(told.Outcomes[2].Problems.size(), 1u) << told.Describe().CStr();
+			EXPECT_EQ(
+				told.Outcomes[2].Problems[0].Message, "'/Project/a.png.meta' was not moved to '/Project/b.png.meta'");
+			EXPECT_TRUE(tree.Exists("a.png.meta"));
+			EXPECT_FALSE(tree.Exists("b.png.meta"));
+			(void)repairs.SubmitRetry(ProjectMountId, lines[0].Id, told.Listen());
+			ASSERT_TRUE(repairs.WaitForOps(30.0));
+			EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Refused) << "nothing is unfinished any more";
+			continue;
+		}
+		EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_EQ(told.Outcomes[2].Replans, 0u) << "it was not looked at while the other was finished";
+		EXPECT_EQ(tree.MetaGuid("b.png"), MakeGuid(GuidA));
+		EXPECT_EQ(tree.Exists("y.png"), end == End_E::NextOp);
+
+		// One undo for what both runs did.
+		ASSERT_EQ(told.Outcomes[1].Inverses.size(), 1u) << told.Outcomes[1].WhyNoInverse.CStr();
+		(void)repairs.SubmitOp(MakeUndoRequest(told, told.Outcomes[1]));
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_EQ(tree.Read("a.png"), before);
+		EXPECT_EQ(tree.MetaGuid("a.png"), MakeGuid(GuidA));
+		EXPECT_FALSE(tree.Exists("b.png.meta"));
+	}
+}
+
+// What somebody changed while the op stood unfinished is left as it is when the op ends, and that is said to whoever waits for
+// it: which file, and why.
+TEST(AssetRepairs, AFileLeftAsItIsByAnOpThatEndsLaterIsNamed)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		CRepairTree tree("Залишене");
+		WritePair(tree, "a.png", GuidA);
+		WritePair(tree, "z.png", GuidB, 5u);
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		CAssetRepairs& repairs = rig.Repairs();
+		Told_T told;
+		repairs.GetWriter()->SetStopAfterStepForTest(2u);
+		(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+		{
+			SAssetOp op = MakePairMove(tree, "/Project/a.png", "/Project/b.png");
+			SAssetOpStep step = MakeFileStep(tree, EAssetOpStep::WriteFile, "/Project/z.png.meta");
+			step.Prior = EAssetOpPrior::Holds;
+			step.PriorHash = step.Hash;
+			const FString text = MetaText(GuidB, "Labels: [наша]\n");
+			step.Bytes.assign(text.AsBytes().begin(), text.AsBytes().end());
+			op.Steps.push_back(std::move(step));
+			return op;
+		}));
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(told.Outcomes.size(), 1u);
+		ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+		const FString theirs = MetaText(GuidB, "Labels: [їхня]\n");
+		tree.WriteMeta("z.png", theirs);
+		if (bRetry)
+		{
+			(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[0].Op.Id, told.Listen());
+		}
+		else
+		{
+			(void)repairs.SubmitOp(MakeRequest(
+				told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/b.png", "/Project/c.png"); }));
+		}
+		ASSERT_TRUE(repairs.WaitForOps(30.0));
+		ASSERT_EQ(told.Outcomes.size(), 3u) << told.Describe().CStr();
+		EXPECT_EQ(tree.Read("z.png.meta"), theirs);
+		EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied);
+		for (const size_t index : { size_t(1u), size_t(2u) })
+		{
+			const std::vector<SDiagnostic>& problems = told.Outcomes[index].Problems;
+			if (index == 2u && !bRetry)
+			{
+				EXPECT_TRUE(problems.empty()) << "the op after it left nothing out: " << told.Describe().CStr();
+				continue;
+			}
+			ASSERT_EQ(problems.size(), 1u) << told.Describe().CStr();
+			EXPECT_EQ(problems[0].Severity, ESeverity::Warning);
+			EXPECT_EQ(problems[0].Subject, "/Project/z.png");
+			EXPECT_TRUE(problems[0].File.EndsWith("z.png.meta")) << problems[0].File.CStr();
+			EXPECT_TRUE(problems[0].Message.Contains("'/Project/z.png.meta'")) << problems[0].Message.CStr();
+			EXPECT_TRUE(problems[0].Message.Contains("it changed")) << problems[0].Message.CStr();
+		}
+	}
+}
+
+// A copy that is left out leaves nothing of itself, and where its meta cannot be taken away that is said too.
+TEST(AssetRepairs, AMetaThatStaysThoughItsCopyDidNotComeIsNamed)
+{
+	CRepairTree tree("Зайва мета");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const FString meta = MetaText(GuidB);
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		SAssetOpStep write;
+		write.Kind = EAssetOpStep::WriteFile;
+		write.Path = "/Project/b.png.meta";
+		write.Bytes.assign(meta.AsBytes().begin(), meta.AsBytes().end());
+		return MakeQueueOp(
+			"copy", { write, MakeFileStep(tree, EAssetOpStep::CopyFile, "/Project/a.png", "/Project/b.png") });
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	ASSERT_EQ(tree.Read("b.png.meta"), meta);
+	tree.WritePng("b.png", 7u);
+	rig.Vcs.Refuse("Delete", EVcsError::Failed, "the trash is full");
+	(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[0].Op.Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 3u);
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied);
+	const std::vector<SDiagnostic>& problems = told.Outcomes[1].Problems;
+	ASSERT_EQ(problems.size(), 2u) << told.Describe().CStr();
+	EXPECT_TRUE(problems[0].Message.Contains("'/Project/b.png' was left as it is")) << problems[0].Message.CStr();
+	EXPECT_TRUE(problems[1].Message.Contains("'/Project/b.png.meta'")) << problems[1].Message.CStr();
+	EXPECT_TRUE(problems[1].Message.Contains("the trash is full")) << problems[1].Message.CStr();
+	EXPECT_EQ(tree.Read("b.png.meta"), meta);
+}
+
+// A person gives up the operation that he saw. By the time it is his turn that one may be finished and another one stand there,
+// of which he knows nothing.
+TEST(AssetRepairs, ARetryAndAnAbandoningAreOfTheOperationThatTheyName)
+{
+	CRepairTree tree("Не та дія");
+	WritePair(tree, "a.png", GuidA);
+	WritePair(tree, "z.png", GuidB, 5u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/a.png", "/Project/b.png"); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(repairs.GetUnfinishedOps().size(), 1u);
+	const UnfinishedOp_D seen = repairs.GetUnfinishedOps().front();
+
+	// The next one finishes it, and then stops halfway itself.
+	AssetOpRequest_D next = MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/z.png", "/Project/y.png"); });
+	uint32 starts = 0u;
+	next.OnStart = [&] (const SAssetOp&, std::vector<SDiagnostic>&)
+	{
+		if (++starts == 2u)
+		{
+			repairs.GetWriter()->SetStopAfterStepForTest(1u);
+		}
+		return true;
+	};
+	(void)repairs.SubmitOp(std::move(next));
+	(void)repairs.SubmitAbandon(seen.Mount, seen.Id, told.Listen());
+	(void)repairs.SubmitRetry(seen.Mount, seen.Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 5u) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	for (const size_t index : { size_t(3u), size_t(4u) })
+	{
+		EXPECT_EQ(told.Outcomes[index].State, AssetOpState_E::Refused) << told.Describe().CStr();
+		EXPECT_TRUE(GetLastProblem(told.Outcomes[index]).Contains("that operation is over")) << told.Describe().CStr();
+	}
+	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_EQ(lines[0].Id, told.Outcomes[2].Op.Id);
+	EXPECT_NE(lines[0].Id, seen.Id);
+	EXPECT_TRUE(tree.Exists("z.png.meta")) << "nothing is done to it";
+
+	(void)repairs.SubmitRetry(lines[0].Mount, lines[0].Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_EQ(tree.MetaGuid("y.png"), MakeGuid(GuidB));
+}
+
+// The entry of an undo that stopped halfway stays in the history, so a person asks for it again: it is finished then, not
+// begun anew, and what it kept for its redo is still what was there before it.
+TEST(AssetRepairs, AnUndoAskedForAgainWhileItIsUnfinishedKeepsItsRedo)
+{
+	CRepairTree tree("Скасувати ще раз");
+	WritePair(tree, "a.png", GuidA);
+	WritePair(tree, "z.png", GuidB, 5u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const FString laterA = MetaText(GuidA, "Labels: [пізніша]\n");
+	const FString laterZ = MetaText(GuidB, "Labels: [пізніша]\n");
+	Told_T told;
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (const auto& [path, text] : {
+			std::pair(FStringView("/Project/a.png.meta"), laterA.View()),
+			std::pair(FStringView("/Project/z.png.meta"), laterZ.View())
+		})
+		{
+			SAssetOpStep step = MakeFileStep(tree, EAssetOpStep::WriteFile, path);
+			step.Prior = EAssetOpPrior::Holds;
+			step.PriorHash = step.Hash;
+			step.Bytes.assign(text.AsBytes().begin(), text.AsBytes().end());
+			steps.push_back(std::move(step));
+		}
+		return MakeQueueOp("set-meta", std::move(steps));
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	Told_T undone;
+	const uint64 first = repairs.SubmitOp(MakeUndoRequest(undone, told.Outcomes[0]));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(undone.Outcomes.size(), 1u);
+	ASSERT_EQ(undone.Outcomes[0].State, AssetOpState_E::Unfinished) << undone.Describe().CStr();
+	(void)repairs.SubmitOp(MakeUndoRequest(undone, told.Outcomes[0]));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(tree.Read("a.png.meta"), MetaText(GuidA));
+	EXPECT_EQ(tree.Read("z.png.meta"), MetaText(GuidB));
+	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+
+	ASSERT_GE(undone.Outcomes.size(), 2u);
+	EXPECT_EQ(undone.Outcomes[1].Ticket, first) << "whose undo it is is told first: " << undone.Describe().CStr();
+	EXPECT_EQ(undone.Outcomes[1].State, AssetOpState_E::Applied) << undone.Describe().CStr();
+	ASSERT_EQ(undone.Outcomes[1].Inverses.size(), 1u) << undone.Outcomes[1].WhyNoInverse.CStr();
+	Told_T redone;
+	(void)repairs.SubmitOp(MakeUndoRequest(redone, undone.Outcomes[1]));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(redone.Outcomes[0].State, AssetOpState_E::Applied) << redone.Describe().CStr();
+	EXPECT_EQ(tree.Read("a.png.meta"), laterA);
+	EXPECT_EQ(tree.Read("z.png.meta"), laterZ);
+}
+
+// A crash came before a copied asset's meta, and somebody put one there: that one is kept, and the copy joins it. The two get
+// an identity that the operation did not plan, which is said.
+TEST(AssetRepairs, ACopyThatJoinsSomebodyElsesMetaIsNamed)
+{
+	CRepairTree tree("Чужа ідентичність");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(0u);
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		const FString meta = MetaText("7a2f9c4e7b1d4e0f9a8b6c5d4e3f2a77");
+		SAssetOpStep write;
+		write.Kind = EAssetOpStep::WriteFile;
+		write.Path = "/Project/b.png.meta";
+		write.Bytes.assign(meta.AsBytes().begin(), meta.AsBytes().end());
+		return MakeQueueOp(
+			"copy", { write, MakeFileStep(tree, EAssetOpStep::CopyFile, "/Project/a.png", "/Project/b.png") });
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	tree.WriteMeta("b.png", MetaText(GuidB));
+	(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[0].Op.Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(tree.MetaGuid("b.png"), MakeGuid(GuidB));
+	EXPECT_EQ(tree.Read("b.png"), tree.Read("a.png"));
+	ASSERT_EQ(told.Outcomes.size(), 3u);
+	ASSERT_EQ(told.Outcomes[1].Problems.size(), 1u) << told.Describe().CStr();
+	const FString& message = told.Outcomes[1].Problems[0].Message;
+	EXPECT_TRUE(message.Contains("'/Project/b.png.meta'")) << message.CStr();
+	EXPECT_TRUE(message.Contains("'/Project/b.png' takes its identity")) << message.CStr();
+}
+
+// The files are written and stay, so the op is done and can be undone; that nobody added them is a warning with the
+// provider's own words, for the op that ran and for the one that a retry finished.
+TEST(AssetRepairs, AnOpWhoseFilesTheVcsDidNotTakeIsAppliedAndSaysSo)
+{
+	CRepairTree tree("Не додано");
+	CRig rig(tree);
+	rig.Vcs.Refuse("Add", EVcsError::Failed, "the server is away");
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const auto create = [] (FStringView Path)
+	{
+		return [path = FString(Path)] (const CRegistryView&)
+		{
+			SAssetOpStep step;
+			step.Kind = EAssetOpStep::WriteFile;
+			step.Path = path;
+			step.Bytes = { uint8('t') };
+			return MakeQueueOp("create", { step });
+		};
+	};
+	Told_T told;
+	(void)repairs.SubmitOp(MakeRequest(told, create("/Project/a.txt")));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	(void)repairs.SubmitOp(MakeRequest(told, create("/Project/b.txt")));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 2u) << told.Describe().CStr();
+	(void)repairs.SubmitRetry(ProjectMountId, told.Outcomes[1].Op.Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 4u) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Unfinished);
+	EXPECT_EQ(told.Outcomes[2].Ticket, told.Outcomes[1].Ticket);
+	for (const size_t index : { size_t(0u), size_t(2u) })
+	{
+		const AssetOpOutcome_D& outcome = told.Outcomes[index];
+		EXPECT_EQ(outcome.State, AssetOpState_E::Applied);
+		EXPECT_EQ(outcome.Inverses.size(), 1u) << outcome.WhyNoInverse.CStr();
+		ASSERT_EQ(outcome.Problems.size(), 1u);
+		EXPECT_EQ(outcome.Problems[0].Code, Vcs003);
+		EXPECT_EQ(outcome.Problems[0].Severity, ESeverity::Warning);
+		EXPECT_EQ(outcome.Problems[0].Subject, index == 0u ? "/Project/a.txt" : "/Project/b.txt");
+		EXPECT_TRUE(outcome.Problems[0].Message.Contains("the server is away")) << outcome.Problems[0].Message.CStr();
+	}
+	EXPECT_TRUE(tree.Exists("a.txt") && tree.Exists("b.txt"));
+}
+
+// Somebody brought the deleted asset back himself, under another name: an undo of the delete would make two of one identity.
+TEST(AssetRepairs, AnUndoThatWouldBringBackAnIdentityThatLivesElsewhereIsRefused)
+{
+	CRepairTree tree("Повернення");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	Told_T told;
+	(void)rig.Repairs().SubmitOp(
+		MakeRequest(told, [&] (const CRegistryView&) { return MakePairTrash(tree, "/Project/a.png"); }));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.back().Inverses.size(), 1u);
+	WritePair(tree, "врятоване.png", GuidA);
+	rig.Scan();
+	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0]));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused);
+	ASSERT_FALSE(told.Outcomes[1].Problems.empty());
+	EXPECT_TRUE(told.Outcomes[1].Problems[0].Message.Contains("/Project/врятоване.png"))
+		<< told.Outcomes[1].Problems[0].Message.CStr();
+	EXPECT_FALSE(tree.Exists("a.png"));
+
+	// It is gone again, and the undo is free to run.
+	tree.Remove("врятоване.png");
+	tree.Remove("врятоване.png.meta");
+	rig.Scan();
+	(void)rig.Repairs().SubmitOp(MakeUndoRequest(told, told.Outcomes[0]));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_EQ(tree.MetaGuid("a.png"), MakeGuid(GuidA));
+}
+
+TEST(AssetRepairs, AnOpThatRunsSaysHowFarItIsAndOneThatWaitsForTheScanDoesNot)
+{
+	CRepairTree tree("Поступ");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Registry = std::make_unique<CAssetRegistry>(rig.Desc);
+	rig.Registry->Start();
+	Told_T told;
+	const uint64 ticket = rig.Repairs().SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/a.png", "/Project/b.png"); }));
+	rig.Repairs().PumpOps();
+	EXPECT_FALSE(rig.Repairs().IsWorking()) << "the initial scan is not complete";
+	EXPECT_EQ(rig.Repairs().GetRunningOp().Ticket, 0u);
+	std::atomic<bool> bGo = false;
+	rig.Repairs().GetWriter()->SetBeforeRunForTest([&bGo] (const SAssetOp&)
+	{
+		while (!bGo)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	EXPECT_FALSE(rig.Repairs().WaitForOps(0.5)) << "it runs, and is held";
+	const RunningOp_D running = rig.Repairs().GetRunningOp();
+	EXPECT_EQ(running.Ticket, ticket);
+	EXPECT_EQ(running.Steps, 2u);
+	EXPECT_EQ(running.StepsDone, 0u);
+	rig.Repairs().DropOps();   // not one that writes
+	bGo = true;
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+}
+
+
+// ---------------- What is kept for undos ----------------
+
+
+namespace
+{
+std::filesystem::path MakeKept (const CRepairTree& Tree, const SGuid& Id)
+{
+	const std::filesystem::path folder = GetUndoFolder(Tree.Tree.ProjectDir(), Id);
+	EXPECT_TRUE(platform::MakeFolder(folder));
+	EXPECT_TRUE(platform::WriteFileText(folder / "0", "kept"));
+	return folder;
+}
+
+// The journal of an op that nothing can finish: its provider refuses, and nothing of it was written.
+SGuid LeaveUnfinishedTrash (const CRepairTree& Tree, FStringView MountPath)
+{
+	SOpJournalEntry entry;
+	entry.Op = MakePairTrash(Tree, MountPath);
+	COpJournal journal(GetOpJournalPath(Tree.Tree.ProjectDir()));
+	FString error;
+	EXPECT_TRUE(journal.Begin(entry, &error)) << error.CStr();
+	return entry.Op.Id;
+}
+}
+
+
+TEST(AssetRepairs, AStartAndAnEndForgetWhatIsKeptForUndosButNotWhatAnUnfinishedOperationNeeds)
+{
+	CRepairTree tree("Збережене");
+	WritePair(tree, "a.png", GuidA);
+	const std::filesystem::path old = MakeKept(tree, SGuid::NewRandom());
+	const SGuid unfinished = LeaveUnfinishedTrash(tree, "/Project/a.png");
+	const std::filesystem::path needed = MakeKept(tree, unfinished);
+	std::filesystem::path kept;
+	{
+		CRig rig(tree);
+		rig.Vcs.Refuse("Delete", EVcsError::LockedByOther, "locked by Оля");
+		rig.Open();
+		EXPECT_FALSE(IsFolder(old));
+		EXPECT_TRUE(IsFolder(needed)) << "the start could not finish the operation";
+		const std::vector<UnfinishedOp_D> lines = rig.Repairs().GetUnfinishedOps();
+		ASSERT_EQ(lines.size(), 1u);
+		EXPECT_EQ(lines[0].Id, unfinished);
+		EXPECT_EQ(lines[0].Ticket, 0u);
+		EXPECT_TRUE(lines[0].Why.Contains("locked by Оля")) << lines[0].Why.CStr();
+		rig.Registry->ShutDown();
+		rig.Registry.reset();
+		EXPECT_TRUE(IsFolder(needed)) << "nor does the end take it";
+	}
+	{
+		CRig rig(tree);
+		rig.Open();
+		EXPECT_FALSE(tree.Exists("a.png")) << "finished by this start";
+		EXPECT_TRUE(rig.Repairs().GetUnfinishedOps().empty());
+		EXPECT_FALSE(IsFolder(needed));
+
+		WritePair(tree, "b.png", GuidB);
+		rig.Scan();
+		Told_T told;
+		(void)rig.Repairs().SubmitOp(
+			MakeRequest(told, [&] (const CRegistryView&) { return MakePairTrash(tree, "/Project/b.png"); }));
+		ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+		kept = GetUndoFolder(tree.Tree.ProjectDir(), told.Outcomes[0].Op.Id);
+		EXPECT_TRUE(IsFolder(kept));
+		AssetOpRequest_D save = MakeRequest(told, [&] (const CRegistryView&)
+		{
+			SAssetOpStep step;
+			step.Kind = EAssetOpStep::WriteFile;
+			step.Path = "/Project/c.txt";
+			step.Bytes = { uint8('c') };
+			step.Prior = EAssetOpPrior::Absent;
+			return MakeQueueOp("save", { step });
+		});
+		save.bKeepForUndo = false;
+		(void)rig.Repairs().SubmitOp(std::move(save));
+		ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+		EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_TRUE(told.Outcomes[1].Inverses.empty());
+		rig.Registry->ShutDown();
+		rig.Registry.reset();
+		EXPECT_FALSE(IsFolder(kept)) << "the history ends with the process";
+	}
+}
+
+TEST(AssetRepairs, AGuestAndAReadOnlyProcessForgetNothingThatIsKept)
+{
+	CRepairTree tree("Чуже збережене");
+	const std::filesystem::path kept = MakeKept(tree, SGuid::NewRandom());
+	for (const bool bGuest : { true, false })
+	{
+		CRig rig(tree, [bGuest] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc& Desc)
+		{
+			Lifecycle.bRepairs = false;
+			Lifecycle.Owner = bGuest ? FString("Оля") : FString();
+			Desc.bWriter = false;
+		});
+		rig.Open();
+		Told_T told;
+		(void)rig.Repairs().SubmitOp(MakeRequest(told, [] (const CRegistryView&) { return SAssetOp(); }));
+		ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+		ASSERT_EQ(told.Outcomes.size(), 1u);
+		EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
+		EXPECT_EQ(
+			GetLastProblem(told.Outcomes[0]),
+			bGuest ? "Оля owns /Project: this process does not write there" : "this process does not write /Project");
+		rig.Registry->ShutDown();
+		rig.Registry.reset();
+		EXPECT_TRUE(IsFolder(kept));
+	}
+}
+
+// The line of an unfinished operation says why that one cannot be finished, also after another one was refused for it, and
+// says it once.
+TEST(AssetRepairs, AnUnfinishedOperationKeepsItsOwnReason)
+{
+	CRepairTree tree("Причина");
+	WritePair(tree, "a.png", GuidA);
+	WritePair(tree, "z.png", GuidB, 5u);
+	const SGuid unfinished = LeaveUnfinishedTrash(tree, "/Project/a.png");
+	CRig rig(tree);
+	rig.Vcs.Refuse("Delete", EVcsError::LockedByOther, "locked by Оля");
+	rig.Open();
+	CAssetRepairs& repairs = rig.Repairs();
+	const auto checkLine = [&]
+	{
+		const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+		ASSERT_EQ(lines.size(), 1u);
+		EXPECT_EQ(lines[0].Id, unfinished);
+		EXPECT_EQ(lines[0].Verb, "delete");
+		EXPECT_EQ(lines[0].Why, "locked by Оля");
+	};
+	checkLine();
+	Told_T told;
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/z.png", "/Project/y.png"); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
+	const FString refused = GetLastProblem(told.Outcomes[0]);
+	EXPECT_TRUE(refused.Contains("'move'") && refused.Contains("'delete'") && refused.Contains("locked by Оля"))
+		<< refused.CStr();
+	checkLine();
+	(void)repairs.SubmitRetry(ProjectMountId, unfinished, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Unfinished);
+	EXPECT_EQ(GetLastProblem(told.Outcomes.back()), "'delete' could not be finished: locked by Оля");
+	checkLine();
+}
+
+// A newer engine left an operation unfinished in a journal that this one cannot read: it says so at the start, and touches
+// neither the log nor what that operation may need.
+TEST(AssetRepairs, ANewerEnginesJournalIsAnUnfinishedOperationThatThisEngineLeavesAlone)
+{
+	CRepairTree tree("Новіший рушій");
+	const std::filesystem::path kept = MakeKept(tree, SGuid::NewRandom());
+	const std::filesystem::path journal = GetOpJournalPath(tree.Tree.ProjectDir());
+	std::vector<uint8> payload(40u, uint8(1u));
+	payload.front() = 200u;
+	std::vector<uint8> bytes;
+	record_frames::AppendFrame(bytes, 'B', payload);
+	ASSERT_TRUE(platform::WriteFileBytes(journal, bytes));
+
+	EXPECT_TRUE(HasUnfinishedOperation(tree.Tree.ProjectDir()));
+	const CMountTable mounts = tree.Resolve();
+	{
+		const SOwnership ownership =
+			TakeOwnership(tree.Tree.ProjectDir(), mounts, std::span<const std::pair<MountId, IVcsProvider*>>());
+		EXPECT_TRUE(ownership.Lock.has_value());
+		EXPECT_TRUE(ownership.bUnfinished);
+		EXPECT_FALSE(ownership.bRolledForward);
+		EXPECT_TRUE(ownership.Error.Contains("newer engine")) << ownership.Error.CStr();
+	}
+	CRig rig(tree);
+	rig.Open();
+	const std::vector<UnfinishedOp_D> lines = rig.Repairs().GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_FALSE(lines[0].Id.IsValid());
+	EXPECT_TRUE(lines[0].Why.Contains("newer engine")) << lines[0].Why.CStr();
+	EXPECT_TRUE(lines[0].Why.Contains("OpJournal.log")) << "a person has to find it: " << lines[0].Why.CStr();
+	Told_T told;
+	(void)rig.Repairs().SubmitAbandon(lines[0].Mount, lines[0].Id, told.Listen());
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
+	rig.Registry->ShutDown();
+	rig.Registry.reset();
+	EXPECT_TRUE(IsFolder(kept));
+	EXPECT_EQ(platform::ReadFileBytes(journal), bytes);
+}
+
+// Nobody can finish an operation of which a part cannot be read, and nobody may take it for finished: it is told, it keeps
+// others from starting, and what it kept stays, until a person gives it up.
+TEST(AssetRepairs, ADamagedJournalWaitsUntilSomebodyGivesTheOperationUp)
+{
+	CRepairTree tree("Пошкоджений журнал");
+	WritePair(tree, "a.png", GuidA);
+	const std::filesystem::path kept = MakeKept(tree, SGuid::NewRandom());
+	SOpJournalEntry entry;
+	entry.Op = MakePairTrash(tree, "/Project/a.png");
+	std::vector<uint8> bytes = EncodeOpJournalBegin(entry);
+	const std::optional<record_frames::SFrame> begin = record_frames::ReadFrame(bytes, 0u);
+	ASSERT_TRUE(begin.has_value());
+	bytes[begin->Size + record_frames::FrameHeaderBytes + 3u] ^= 0x20u;   // the first step; the second is whole
+	const std::filesystem::path journal = GetOpJournalPath(tree.Tree.ProjectDir());
+	ASSERT_TRUE(platform::MakeFolder(journal.parent_path()));
+	ASSERT_TRUE(platform::WriteFileBytes(journal, bytes));
+
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_TRUE(lines[0].Why.Contains("damaged")) << lines[0].Why.CStr();
+	EXPECT_TRUE(lines[0].Why.Contains("OpJournal.log")) << lines[0].Why.CStr();
+	Told_T told;
+	const OpMaker_T move = [&] (const CRegistryView&)
+	{
+		return MakePairMove(tree, "/Project/a.png", "/Project/b.png");
+	};
+	(void)repairs.SubmitOp(MakeRequest(told, move));
+	(void)repairs.SubmitRetry(ProjectMountId, lines[0].Id, told.Listen());
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 2u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused) << told.Describe().CStr();
+	EXPECT_TRUE(IsFolder(kept)) << "nobody knows whose files the operation needs";
+	EXPECT_EQ(platform::ReadFileBytes(journal), bytes);
+
+	(void)repairs.SubmitAbandon(ProjectMountId, lines[0].Id, told.Listen());
+	(void)repairs.SubmitOp(MakeRequest(told, move));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 4u);
+	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Abandoned) << told.Describe().CStr();
+	ASSERT_EQ(told.Outcomes[2].Problems.size(), 1u) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[2].Problems[0].Severity, ESeverity::Warning);
+	EXPECT_TRUE(told.Outcomes[2].Problems[0].Message.Contains("damaged")) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[3].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+	EXPECT_TRUE(tree.Exists("b.png"));
+}
+
+// Since Before each asset of Guids went from one path to another, and its id led to it at every revision: it was found at the
+// new one before it was gone from the old one, or in the same commit.
+void ExpectNoGap (const CAssetRegistry& Registry, uint64 Before, std::span<const FString> Guids)
+{
+	std::map<SGuid, std::set<uint64>> removed;
+	std::map<SGuid, std::set<uint64>> added;
+	ASSERT_TRUE(Registry.ForEachChangeSince(Before, [&] (const SRecordChange& Change)
+	{
+		if (Change.Kind == ERecordChange::Removed || Change.Kind == ERecordChange::Added)
+		{
+			(Change.Kind == ERecordChange::Removed ? removed : added)[Change.Id.Guid].insert(Change.Revision);
+		}
+	}));
+	for (const FString& text : Guids)
+	{
+		const SGuid guid = MakeGuid(text);
+		ASSERT_EQ(added[guid].size(), 1u) << text.CStr();
+		ASSERT_EQ(removed[guid].size(), 1u) << text.CStr();
+		EXPECT_LE(*added[guid].begin(), *removed[guid].begin())
+			<< text.CStr() << ": gone in one commit and back in a later one";
+	}
+}
+
+std::atomic<bool> gbHoldAnalyze { false };
+std::atomic<bool> gbAnalyzeHeld { false };
+
+void HoldAnalyze (FStringView MountPath)
+{
+	if (MountPath.Contains(FStringView("Повільний")))
+	{
+		gbAnalyzeHeld.store(true);
+		for (uint32 i = 0u; gbHoldAnalyze.load() && i < 30'000u; ++i)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+}
+
+/**
+ * An operation that moves many files asks for the folders they went to first: no asset is gone from the registry meanwhile. Also
+ * where a scan of one of the old folders waits already, as a file was saved there.
+ */
+TEST(AssetRepairs, AnOpThatMovesManyFilesLeavesNoRevisionWithoutThem)
+{
+	constexpr uint32 kFolders = 20u;
+	for (const bool bWaiting : { false, true })
+	{
+		SCOPED_TRACE(bWaiting);
+		CRepairTree tree("Багато файлів");
+		const auto pathOf = [] (const char* Root, uint32 I) { return FString::Format("{}/Набір {}/a.png", Root, I); };
+		std::vector<FString> guids;
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			guids.push_back(FString::Format("5d1e7a3b9c0f42d68e1a2b3c4d5e{}", 1000u + i));
+			WritePair(tree, pathOf("А", i), guids[i]);
+		}
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		const uint64 before = rig.Registry->GetRevision();
+		if (bWaiting)
+		{
+			WritePair(tree, "В/Повільний.png", GuidA);
+			gbHoldAnalyze.store(true);
+			gbAnalyzeHeld.store(false);
+			rig.Registry->SetAnalyzeHookForTest(&HoldAnalyze);
+			const FString folders[] = { "/Project/В", "/Project/А/Набір 0" };
+			(void)rig.Registry->ScanPathsSynchronous(folders, 0.0);
+			for (uint32 i = 0u; !gbAnalyzeHeld.load() && i < 3000u; ++i)
+			{
+				(void)rig.Registry->WaitUntilSettled(0.01);
+			}
+			ASSERT_TRUE(gbAnalyzeHeld.load());
+		}
+		Told_T told;
+		(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+		{
+			std::vector<SAssetOpStep> steps;
+			for (uint32 i = 0u; i < kFolders; ++i)
+			{
+				SAssetOp pair = MakePairMove(tree, "/Project/" + pathOf("А", i), "/Project/" + pathOf("Б", i));
+				std::move(pair.Steps.begin(), pair.Steps.end(), std::back_inserter(steps));
+			}
+			return MakeQueueOp("move", std::move(steps));
+		}));
+		EXPECT_TRUE(rig.Repairs().WaitForOps(30.0));
+		gbHoldAnalyze.store(false);
+		ASSERT_EQ(told.Outcomes.size(), 1u);
+		ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+		rig.Settle();
+		rig.Registry->SetAnalyzeHookForTest(nullptr);
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			EXPECT_EQ(rig.GuidAt("/Project/" + pathOf("Б", i)), MakeGuid(guids[i])) << i;
+		}
+		ExpectNoGap(*rig.Registry, before, guids);
+	}
+}
+
+// The same of an operation that stopped halfway, when the next one finishes it first.
+TEST(AssetRepairs, AnOpThatFinishesAnotherLeavesNoRevisionWithoutItsFiles)
+{
+	constexpr FStringLiteral kGuidC = "9a0b1c2d3e4f40518293a4b5c6d7e8f9";
+	CRepairTree tree("Доробка");
+	WritePair(tree, "А/a.png", GuidA);
+	WritePair(tree, "А/b.png", GuidB, 5u);
+	WritePair(tree, "В/c.png", kGuidC, 6u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const uint64 before = rig.Registry->GetRevision();
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(2u);
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		SAssetOp first = MakePairMove(tree, "/Project/А/a.png", "/Project/Б/a.png");
+		SAssetOp second = MakePairMove(tree, "/Project/А/b.png", "/Project/Б/b.png");
+		std::move(second.Steps.begin(), second.Steps.end(), std::back_inserter(first.Steps));
+		return MakeQueueOp("move", std::move(first.Steps));
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	ASSERT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+	EXPECT_EQ(rig.GuidAt("/Project/Б/a.png"), MakeGuid(GuidA));
+	ASSERT_EQ(rig.GuidAt("/Project/А/b.png"), MakeGuid(GuidB)) << "the premise: it did not go yet";
+
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/В/c.png", "/Project/В/d.png"); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+	EXPECT_EQ(rig.GuidAt("/Project/Б/b.png"), MakeGuid(GuidB));
+	EXPECT_EQ(rig.GuidAt("/Project/В/d.png"), MakeGuid(kGuidC));
+	const std::vector<FString> guids = { GuidA, GuidB };
+	ExpectNoGap(*rig.Registry, before, guids);
 }

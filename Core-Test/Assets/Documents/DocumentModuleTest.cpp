@@ -28,6 +28,7 @@
 #include "Reflect/ScopedTestTypes.h"
 #include "TestGame/TestGame.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Engine/Engine.h"
@@ -390,7 +391,9 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 	registry.Start();
 
 	// Every commit of the rifle's record, with its Damage (the per-epoch commit record: an old-epoch commit would show 10).
+	// The commit that ends the initial scan is one more: it says that the rifle's icon is not there (REF001).
 	std::vector<int64> rifleCommits;
+	std::vector<int64> commitsThatMissTheIcon;
 	uint64 rifleRevision = 0u;
 	const auto pump = [&]
 	{
@@ -401,7 +404,13 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 		if (record.IsValid() && registry.Live().GetRecord(record, data) && data.Revision != rifleRevision)
 		{
 			rifleRevision = data.Revision;
-			rifleCommits.push_back(GetIntTag(registry.Live(), RiflePath, "Damage").value_or(-1));
+			bool bMissesTheIcon = false;
+			registry.Live().ForEachDiagnosticAt(RiflePath, [&] (EProblemSource, const SDiagnostic& Problem)
+			{
+				bMissesTheIcon = bMissesTheIcon || Problem.Code == kRef001;
+			});
+			(bMissesTheIcon ? commitsThatMissTheIcon : rifleCommits)
+				.push_back(GetIntTag(registry.Live(), RiflePath, "Damage").value_or(-1));
 		}
 	};
 	// The rifle's Analyze is blocked in the module, and the gear table's main-thread step has begun, not finished.
@@ -431,8 +440,13 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 	GGate = nullptr;
 
 	EXPECT_EQ(GetIntTag(registry.Live(), RiflePath, "Damage"), 11) << "the new default";
-	ASSERT_EQ(rifleCommits.size(), 1u) << "the blocked job's old-epoch result was never committed";
-	EXPECT_EQ(rifleCommits[0], 11);
+	EXPECT_EQ(commitsThatMissTheIcon, std::vector<int64> { 11 }) << "said once, when the scan is over";
+	// Its analysis is a commit of its own unless it was the last of the scan: then the same Pump ended the scan.
+	EXPECT_LE(rifleCommits.size(), 1u) << "the blocked job's old-epoch result was never committed";
+	for (const int64 damage : rifleCommits)
+	{
+		EXPECT_EQ(damage, 11);
+	}
 	EXPECT_EQ(GRifleAnalyses.load(), 2u) << "the blocked job's file analyzed again, exactly once";
 	EXPECT_EQ(probe.GearComputes.load() - gearAtBarrier, GearRows) << "the dropped step ran once under the new epoch";
 	EXPECT_GE(registry.GetCounters().DeferredGathers, 1u);

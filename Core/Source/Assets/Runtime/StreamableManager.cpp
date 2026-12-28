@@ -15,6 +15,7 @@
 #include "Assets/Runtime/Transients.h"
 #include "BuildConfig.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/Thread.h"
@@ -39,6 +40,12 @@ std::atomic<CStreamableManager*> GCurrentManager { nullptr };
 [[nodiscard]] bool IsSettledState (EAssetState State) noexcept
 {
 	return State == EAssetState::Ready || State == EAssetState::Cached || State == EAssetState::Failed;
+}
+
+// Of the ids in their order (SSlotLoad::ListedDeps).
+[[nodiscard]] uint64 HashDepIds (std::span<const SAssetId64> Ids) noexcept
+{
+	return hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(Ids.data()), Ids.size_bytes()));
 }
 
 [[nodiscard]] FStringLiteral StateName (EAssetState State) noexcept
@@ -170,7 +177,16 @@ SAssetId64 ResolveAuthoredId (const CStreamableManager::SImpl& impl, HAsset Self
 			}
 		}
 	}
-	return impl.Catalog.ResolveAlias(MakeAssetId64(Authored));   // decision 22: canonical ids into payloads
+	const SAssetId64 id = MakeAssetId64(Authored);
+	const SAssetId64 canonical = impl.Catalog.ResolveAlias(id);   // decision 22: canonical ids into payloads
+	if (!canonical.IsValid() && Authored.SubId != 0u && impl.Catalog.FindUnlabelledAsset(id, FStringView()).bPending)
+	{
+		// A sub-asset of a file whose labels are pending: it is no missing one yet, so the payload holds its id as authored,
+		// and a request for that id waits (ResolveEntries). When the labels come without it, the catalog lists this asset as
+		// changed, and its reload finds nothing here.
+		return id;
+	}
+	return canonical;
 }
 
 SAssetId64 ResolveFinalizeId (void* Manager, const SAssetId& Authored)
@@ -480,7 +496,8 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (
 	FStringView Path,
 	SRequest& Request,
 	SIssueOrder Key,
-	std::vector<HAsset>& Started)
+	std::vector<HAsset>& Started,
+	FStringView NoLabels)
 {
 	HAsset slot = Id.IsValid() ? Table.Find(Id) : HAsset {};
 	const bool bByPath = !Id.IsValid() && !Path.IsEmpty();
@@ -495,10 +512,12 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (
 	const auto why = [&]
 	{
 		// A path-only constant's mount path, or a bundle request's primary name.
-		return !Path.IsEmpty()
-			? FString::Format(
-				"the {} {} names no asset the catalog holds", Path.StartsWith('/') ? "path" : "name", Path)
-			: FString::Format("the id {:016x} names no asset the catalog holds", Id.Value);
+		const FString what = !Path.IsEmpty()
+			? FString::Format("the {} {}", Path.StartsWith('/') ? "path" : "name", Path)
+			: FString::Format("the id {:016x}", Id.Value);
+		return NoLabels.IsEmpty()
+			? FString::Format("{} names no asset the catalog holds", what)
+			: FString::Format("{} names a sub-asset of a file whose labels are not known: {}", what, NoLabels);
 	};
 	if (Table.IsLive(slot))
 	{
@@ -566,6 +585,50 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (
 	PendFailure(slot, load, Provider != nullptr ? Load001 : Load003, why(), EFailCause::Unknown);
 	Started.push_back(slot);
 	return slot;
+}
+
+bool CStreamableManager::SImpl::AwaitsLabels (SAssetId64 Asset, ELoadPriority Priority, FString* OutWhy)
+{
+	if (Provider == nullptr)
+	{
+		return false;
+	}
+	const EEnsureResult result = Provider->Ensure(Asset, Priority);
+	FString why;
+	// Ready with a failure: an earlier output stays in service while the export that has the new labels failed.
+	if (result == EEnsureResult::Building || (!Provider->GetFailure(Asset, why) && result == EEnsureResult::Ready))
+	{
+		return true;   // Ready: the export ran, and the file's re-analysis is on its way
+	}
+	if (OutWhy != nullptr)
+	{
+		*OutWhy = why.IsEmpty() ? FString("its build failed") : std::move(why);
+	}
+	return false;
+}
+
+bool CStreamableManager::SImpl::AwaitsLabels (const UnlabelledAsset_D& Asset, ELoadPriority Priority, FString& OutWhy)
+{
+	const bool bAwaits = AwaitsLabels(Asset.Id, Priority, &OutWhy);
+	if (bAwaits && Asset.bPending)
+	{
+		return true;
+	}
+	if (OutWhy.IsEmpty())
+	{
+		OutWhy = "nothing here can import it";
+	}
+	return false;
+}
+
+bool CStreamableManager::SImpl::AwaitsDependencyLabels (HAsset Slot, const SSlotLoad& Load)
+{
+	bool bAwaits = false;
+	Catalog.ForEachPendingHardDependency(Table.GetId64(Slot), [&] (SAssetId64 Asset)
+	{
+		bAwaits = AwaitsLabels(Asset, Load.Priority) || bAwaits;   // every one asked for, so their exports run side by side
+	});
+	return bAwaits;
 }
 
 void CStreamableManager::SImpl::ForgetUnknownPath (const FString& Path)
@@ -969,6 +1032,7 @@ HAsset CStreamableManager::SImpl::WalkClosure (
 			{
 				load->DepIds.push_back(Table.GetId64(dep));
 			}
+			load->ListedDeps = HashDepIds(Node.Deps);
 			load->bDepsKnown = true;
 			TakeDepRefs(*load);
 			load->OrderKey = key;
@@ -1106,6 +1170,7 @@ void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 	load.TypeEpoch = Pool.GetEpoch();
 	load.bReserved = false;
 	load.bRestart = false;
+	load.bHeldBack = false;
 	load.TlsfDelta = 0;
 	load.HeapBytes = 0u;
 	load.Misses = 0u;
@@ -1532,7 +1597,7 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 		return 0u;   // a module barrier's gate: nothing new is issued until its resume (§6.7)
 	}
 	std::optional<CIoBatch> batches[LoadPriorityCount];
-	uint32 progressed = 0u;
+	uint32 progressed = Only.empty() ? ReleaseHeldLoads() : 0u;
 	const auto advance = [&] (HAsset Slot)
 	{
 		SSlotLoad* load = LoadOf(Slot);
@@ -1562,6 +1627,17 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			++progressed;
 			return;
 		}
+		if (Catalog.HoldsChangeOf(Table.GetId64(Slot)))
+		{
+			// What it is made from, and the references it has, may be there only in part.
+			load->bHeldBack = true;
+			if (state != EAssetState::Building)
+			{
+				Table.SetState(Slot, EAssetState::Building);
+				++progressed;
+			}
+			return;
+		}
 		if (state == EAssetState::Queued && !MatchesCatalog(Slot, *load))
 		{
 			// Before anything is built or read for this load: the slot's type columns are fixed, so an asset that went or now
@@ -1576,6 +1652,15 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			return;
 		}
 		const SAssetId64 id = Table.GetId64(Slot);
+		if (AwaitsDependencyLabels(Slot, *load))
+		{
+			if (state != EAssetState::Building)
+			{
+				Table.SetState(Slot, EAssetState::Building);
+				++progressed;
+			}
+			return;
+		}
 		if (Provider != nullptr)
 		{
 			// §8.5 step 2: a current BuildState entry or DDC hit publishes its locations at once; a miss builds.
@@ -2577,6 +2662,59 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	}
 }
 
+bool CStreamableManager::SImpl::IsAsCataloged (HAsset Slot, const SSlotLoad& Load) const
+{
+	if (!MatchesCatalog(Slot, Load))
+	{
+		return false;
+	}
+	for (const HAsset dep : Load.Deps)
+	{
+		if (Table.IsLive(dep) && Table.GetState(dep) == EAssetState::Failed)
+		{
+			return false;
+		}
+	}
+	std::vector<SAssetId64> listed;
+	Catalog.ForEachHardDependency(
+		Table.GetId64(Slot), [&] (SAssetId64 Target, bool /*bRow*/) { listed.push_back(Target); });
+	return HashDepIds(listed) == Load.ListedDeps;
+}
+
+uint32 CStreamableManager::SImpl::ReleaseHeldLoads ()
+{
+	std::vector<HAsset> held;
+	for (const uint32 index : ActiveLoads)
+	{
+		const HAsset slot = Table.GetHandle(index);
+		if (Loads[index].bHeldBack && !Catalog.HoldsChangeOf(Table.GetId64(slot)))
+		{
+			held.push_back(slot);
+		}
+	}
+	for (const HAsset slot : held)
+	{
+		SSlotLoad* const load = LoadOf(slot);
+		if (load == nullptr || !std::exchange(load->bHeldBack, false) || Table.GetState(slot) != EAssetState::Building
+			|| IsAsCataloged(slot, *load))
+		{
+			continue;   // started again with one before it, or as it should be
+		}
+		if (const HAsset owner = load->ShadowOf; owner.IsValid())
+		{
+			FreeShadow(slot);
+			if (SSlotLoad* const reloaded = LoadOf(owner))
+			{
+				reloaded->bChanged = true;
+				QueueReload(owner);
+			}
+			continue;
+		}
+		RestartInItsIssueOrder(*this, slot);
+	}
+	return static_cast<uint32>(held.size());
+}
+
 void CStreamableManager::SImpl::ApplyWaitChanges ()
 {
 	std::vector<SDeferredChange> changes;
@@ -2658,10 +2796,11 @@ void CStreamableManager::SImpl::QueueReload (HAsset Slot)
 	ReloadQueue.push_back(Slot);
 }
 
-void CStreamableManager::SImpl::StartQueuedReloads ()
+uint32 CStreamableManager::SImpl::StartQueuedReloads ()
 {
 	std::vector<HAsset> queue;
 	queue.swap(ReloadQueue);
+	uint32 held = 0u;
 	for (const HAsset slot : queue)
 	{
 		SSlotLoad* load = LoadOf(slot);
@@ -2679,7 +2818,18 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 		switch (Table.GetState(slot))
 		{
 			case EAssetState::Ready:
-				if (bHeld)
+				if (bHeld && Catalog.HoldsChangeOf(Table.GetId64(slot)))
+				{
+					// Its record may be gone just now, and the slot would keep the old payload for good. An older reload that
+					// runs goes, as with every newer change: at its swap the slot would count as current.
+					if (load->Shadow.IsValid())
+					{
+						FreeShadow(load->Shadow);
+					}
+					QueueReload(slot);
+					++held;
+				}
+				else if (bHeld)
 				{
 					StartShadow(slot);   // unheld, its zero-ref drain frees it as stale
 				}
@@ -2711,6 +2861,7 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 			default: break;   // Cached (reloaded once revived), Registered, Unbound: their next load reads the new data
 		}
 	}
+	return static_cast<uint32>(queue.size()) - held;
 }
 
 void CStreamableManager::SImpl::StartShadow (HAsset Slot)
@@ -2793,6 +2944,7 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 	SSlotLoad& load = Loads[shadow.Index];
 	load.Deps = std::move(deps);
 	load.DepIds = std::move(keptIds);
+	load.ListedDeps = HashDepIds(depIds);
 	load.bDepsKnown = true;
 	TakeDepRefs(load);
 	load.ShadowPins = std::move(walk.Pins);
@@ -3139,10 +3291,10 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 		{
 			continue;
 		}
-		// Waiting for the scan to commit an id (decision 52), or held by admission while its pools have room to admit it in a
-		// wait round (a wait never evicts, §8.11, so a request held by an over-budget pool cannot progress here; M8 decision
-		// 49: the pools of its entries).
-		if (request->bAdmissionHeld ? FindOverBudgetPool(*request) == nullptr : bScanRunning)
+		// Waiting for the scan to commit an id (decision 52) or for a file's labels, or held by admission while its pools have
+		// room to admit it in a wait round (a wait never evicts, §8.11, so a request held by an over-budget pool cannot
+		// progress here; M8 decision 49: the pools of its entries).
+		if (request->bAdmissionHeld ? FindOverBudgetPool(*request) == nullptr : bScanRunning || request->bAwaitsLabels)
 		{
 			return true;
 		}
@@ -3391,8 +3543,7 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	DrainChangedFeeds();
 	progressed += FollowCatalogChanges();   // the bundle requests whose primary assets changed
 	progressed += ResolvePendingRequests();
-	progressed += static_cast<uint32>(ReloadQueue.size());
-	StartQueuedReloads();
+	progressed += StartQueuedReloads();
 
 	// 3. New work: builds ensured again, reads issued (one batch per priority).
 	progressed += AdvanceLoads();

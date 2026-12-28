@@ -1,18 +1,22 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <span>
 
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Containers/String.h"
+#include "Hash/StableHash.h"
+#include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
 
 /**
- * A rename that never destroys what it lands on (design §4.6, §12.9), apart from Platform/FileSystem.h only so that adding
- * it does not rebuild everything that includes that header. ReplaceFileAtomic and std::filesystem::rename both overwrite
- * their target on Windows, and an orphan-pairing or Explorer-race move must not silently destroy another asset's meta.
+ * Moves, copies and folders that never destroy what they land on (design §4.6, §12.9), and what has to be known before a file
+ * is moved away, replaced or trashed. Apart from Platform/FileSystem.h only so that adding to it does not rebuild everything
+ * that includes that header. ReplaceFileAtomic and std::filesystem::rename both overwrite their target on Windows, and an
+ * orphan-pairing or Explorer-race move must not silently destroy another asset's meta.
  */
 namespace frt::platform
 {
@@ -55,4 +59,81 @@ FRT_CORE_API bool WriteFileNew (
 
 template <NarrowText T>
 bool WriteFileNew (const T&, std::span<const uint8>, FString* = nullptr, bool* = nullptr) = delete;
+
+
+// ---- copies ----
+
+enum class CopyFileResult_E : uint8
+{
+	Copied,
+	SourceChanged,   // From is gone, or does not hold the bytes of the hash any more
+	TargetChanged,   // something is at To (a new file), or To is not the file any more that was to be replaced
+	Failed           // anything else, a From that somebody keeps writing or holds locked too: a later try may do
+};
+
+/**
+ * From's bytes at To, durable, or To as it was. They are streamed into Temp, a file beside To, a megabyte at a time and hashed
+ * on the way, so what takes its place is what Hash names, whatever happened to From meanwhile. Then Temp is flushed and moved
+ * to To: with MoveFileNoReplace, or, where Replaced is given, over the file at To, if that still has Replaced's identity, size
+ * and write time right before each try: whoever holds it is waited for, and may have saved it. Temp is the caller's name for
+ * it, so that a later process finds what a killed one left there: a file with that name is written over, and none is left
+ * after a failure. Never creates folders. The copy has the bytes only, no times, attributes or streams.
+ */
+FRT_CORE_API CopyFileResult_E CopyFileNew (
+	const std::filesystem::path& From,
+	const std::filesystem::path& To,
+	const std::filesystem::path& Temp,
+	const hash::SContentHash& Hash,
+	const SFileStat* Replaced = nullptr,
+	FString* OutError = nullptr);
+
+// A second name for From's file at To, which nothing may be at, or, where the file system has none to give (FAT, another
+// volume, a file with too many names already), a copy of it. A second name costs no space and keeps the bytes for as long as
+// nobody writes into the file itself: a replace, a rename, a delete and the trash all leave it as it is. A copy that does not
+// fit on the volume fails, and leaves nothing.
+FRT_CORE_API bool LinkOrCopyFile (
+	const std::filesystem::path& From,
+	const std::filesystem::path& To,
+	FString* OutError = nullptr,
+	bool* bOutLinked = nullptr);
+
+template <NarrowText T, NarrowText U>
+bool LinkOrCopyFile (const T&, const U&, FString* = nullptr, bool* = nullptr) = delete;
+
+
+// ---- folders ----
+
+// The folder and every missing one above it. True when it is there afterwards, also when it was before.
+FRT_CORE_API bool MakeFolder (const std::filesystem::path& Path, FString* OutError = nullptr);
+
+// True when no folder is at Path afterwards. False with an empty OutError for one that holds anything, hidden files too, and
+// for a link or a junction, which is never taken for the folder it leads to.
+FRT_CORE_API bool RemoveEmptyFolder (const std::filesystem::path& Path, FString* OutError = nullptr);
+
+template <NarrowText T>
+bool MakeFolder (const T&, FString* = nullptr) = delete;
+template <NarrowText T>
+bool RemoveEmptyFolder (const T&, FString* = nullptr) = delete;
+
+
+// ---- what a move, a replace and the trash need ----
+
+// Whether the file at Path could be moved away, replaced or deleted now: nobody holds it without sharing that, and this
+// process may. A holder is waited for as the renames wait for one, about a second (a scanner lets go within that).
+[[nodiscard]] FRT_CORE_API bool CanOpenForDelete (const std::filesystem::path& Path, FString* OutError = nullptr);
+
+template <NarrowText T>
+bool CanOpenForDelete (const T&, FString* = nullptr) = delete;
+
+// The longest absolute path MoveToTrash takes on every drive, counted as std::filesystem::path counts (Windows: 259 UTF-16
+// units, which is all the shell knows; the file layer itself writes longer ones). A drive that keeps short names beside the
+// long ones may take a longer path by its short form: do not count on it, a copy of the project on another drive has none.
+[[nodiscard]] FRT_CORE_API uint32 GetTrashPathLimit () noexcept;
+
+// The largest file, in bytes, that the trash of the volume holding Path takes; ~0 when nothing says. nullopt: that volume has
+// no trash (a network share, a memory stick), or it is switched off there. Path need not exist.
+[[nodiscard]] FRT_CORE_API std::optional<uint64> GetTrashCapacity (const std::filesystem::path& Path);
+
+template <NarrowText T>
+std::optional<uint64> GetTrashCapacity (const T&) = delete;
 }

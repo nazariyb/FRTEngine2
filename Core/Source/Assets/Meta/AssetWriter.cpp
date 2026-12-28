@@ -1,15 +1,22 @@
 #include "Assets/Meta/AssetWriter.h"
 
 #include <algorithm>
+#include <chrono>
+#include <numeric>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileHash.h"
+#include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
+#include "Assets/Vcs/VcsFileOps.h"
+#include "Containers/StringMap.h"
 #include "Log/Log.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
@@ -73,51 +80,78 @@ namespace
 
 /**
  * Each path plays one role per op, in this order: moved away or trashed; or moved to, and then written at most once; or
- * written. Replay redoes every step the disk does not show done, which is idempotent per step but not per op when a path
- * comes back: a finished swap X->T, Y->X, T->Y would replay its first Move on the new X, and a WriteFile P followed by a
- * Move P->Q would rewrite P and then find Q taken. Keys are folded, because NTFS takes X and x for one file. A case-only
- * Move's two ends are one file, which its rewrite may follow. OutPath names the step's path that takes a second role.
+ * written; or copied from, by any number of copies; or a folder. Replay redoes every step the disk does not show done, which
+ * is idempotent per step but not per op when a path comes back: a finished swap X->T, Y->X, T->Y would replay its first Move
+ * on the new X, and a WriteFile P followed by a Move P->Q would rewrite P and then find Q taken. Keys are folded, because
+ * NTFS takes X and x for one file. A case-only Move's two ends are one file, which its rewrite may follow. OutPath names the
+ * step's path that takes a second role.
  */
-using FPathRoles = std::unordered_map<FString, bool>;   // folded path -> a Move's target that no step has written yet
-
-[[nodiscard]] bool ClaimRoles (FPathRoles& Roles, const SAssetOpStep& Step, FString& OutPath)
+enum class PathRole_E : uint8
 {
-	const FString from = Step.Path.FoldCase();
-	if (Step.Kind == EAssetOpStep::WriteFile)
+	Taken,     // it takes no other
+	MovedTo,   // a Move's target that no step has written yet
+	CopiedFrom
+};
+
+using FPathRoles = std::unordered_map<FString, PathRole_E>;   // by folded path
+
+// The role of the file that a step makes or replaces: a path of its own, or a Move's target, once.
+[[nodiscard]] bool ClaimWriteRole (FPathRoles& Roles, FStringView Target)
+{
+	const auto [found, bNew] = Roles.try_emplace(FString(Target).FoldCase(), PathRole_E::Taken);
+	if (bNew)
 	{
-		const auto found = Roles.find(from);
-		if (found == Roles.end())
-		{
-			Roles.emplace(from, false);
-			return true;
-		}
-		if (!found->second)
-		{
-			OutPath = Step.Path;
-			return false;
-		}
-		found->second = false;
 		return true;
 	}
-	if (Roles.contains(from))
+	if (found->second != PathRole_E::MovedTo)
 	{
-		OutPath = Step.Path;
 		return false;
 	}
-	if (Step.Kind == EAssetOpStep::Move)
-	{
-		const FString to = Step.ToPath.FoldCase();
-		if (to != from && Roles.contains(to))
-		{
-			OutPath = Step.ToPath;
-			return false;
-		}
-		Roles.emplace(from, false);
-		Roles[to] = true;
-		return true;
-	}
-	Roles.emplace(from, false);
+	found->second = PathRole_E::Taken;
 	return true;
+}
+
+// Source: a CopyFile's source by the name that every path of that file has (CAssetWriter::ResolveCopySource).
+[[nodiscard]] bool ClaimRoles (FPathRoles& Roles, const SAssetOpStep& Step, FStringView Source, FString& OutPath)
+{
+	switch (Step.Kind)
+	{
+		case EAssetOpStep::WriteFile: OutPath = Step.Path; return ClaimWriteRole(Roles, Step.Path);
+		case EAssetOpStep::CopyFile:
+		{
+			OutPath = Step.Path;
+			const auto [found, bNew] = Roles.try_emplace(FString(Source).FoldCase(), PathRole_E::CopiedFrom);
+			if (!bNew && found->second != PathRole_E::CopiedFrom)
+			{
+				return false;
+			}
+			OutPath = Step.ToPath;
+			return ClaimWriteRole(Roles, Step.ToPath);
+		}
+		case EAssetOpStep::Move:
+		{
+			const FString from = Step.Path.FoldCase();
+			const FString to = Step.ToPath.FoldCase();
+			OutPath = Step.Path;
+			if (!Roles.try_emplace(from, PathRole_E::Taken).second)
+			{
+				return false;
+			}
+			OutPath = Step.ToPath;
+			if (to != from && Roles.contains(to))
+			{
+				return false;
+			}
+			Roles[to] = PathRole_E::MovedTo;
+			return true;
+		}
+		case EAssetOpStep::Trash:
+		case EAssetOpStep::MakeFolder:
+		case EAssetOpStep::RemoveEmptyFolder:
+			OutPath = Step.Path;
+			return Roles.try_emplace(Step.Path.FoldCase(), PathRole_E::Taken).second;
+	}
+	return false;
 }
 
 [[nodiscard]] bool HoldsBytes (const std::filesystem::path& Path, std::span<const uint8> Bytes)
@@ -177,12 +211,131 @@ using FPathRoles = std::unordered_map<FString, bool>;   // folded path -> a Move
 	return false;
 }
 
-void AppendUnique (std::vector<FString>& Out, FStringView Path)
+
+// Paths in the order they came, each once.
+class PathList_T
 {
-	if (std::find(Out.begin(), Out.end(), Path) == Out.end())
+public:
+	void Append (FStringView Path)
 	{
-		Out.emplace_back(Path);
+		if (Known.emplace(Path).second)
+		{
+			Items.emplace_back(Path);
+		}
 	}
+
+	std::vector<FString> Items;
+
+private:
+	FStringSet Known;
+};
+
+
+enum class FileContent_E : uint8
+{
+	Same,
+	Other,
+	Missing,     // also a folder in its place
+	Unreadable   // held, or written all the while
+};
+
+
+/**
+ * Compares files with hashes, and reads one again only if it may have changed since: a stat equal to the one it had when it
+ * was read says that it has not, but for a write within the clock's own coarseness (platform::SFileStat), so a file written a
+ * moment ago is read each time.
+ */
+class FileHashes_T
+{
+public:
+	[[nodiscard]] FileContent_E Compare (
+		const std::filesystem::path& Path,
+		const hash::SContentHash& Hash,
+		platform::SFileStat* OutStat = nullptr)
+	{
+		// For as long as a rename waits for a holder.
+		constexpr std::chrono::milliseconds kLongestSleep(160);
+		for (std::chrono::milliseconds sleep(10);; sleep *= 2)
+		{
+			const std::optional<platform::SFileStat> stat = platform::Stat(Path);
+			if (!stat.has_value() || stat->bDirectory)
+			{
+				return FileContent_E::Missing;
+			}
+			if (OutStat != nullptr)
+			{
+				*OutStat = *stat;
+			}
+			FString key = FString::FromPath(Path);
+			const auto found = Known.find(key);
+			if (found != Known.end() && IsSame(found->second.Stat, *stat))
+			{
+				return found->second.Hash == Hash ? FileContent_E::Same : FileContent_E::Other;
+			}
+			if (const std::optional<hash::SContentHash> held = HashFileStable(Path); held.has_value())
+			{
+				if (IsSettled(*stat))
+				{
+					Known.insert_or_assign(std::move(key), Known_D { *stat, *held });
+				}
+				return *held == Hash ? FileContent_E::Same : FileContent_E::Other;
+			}
+			if (sleep > kLongestSleep)
+			{
+				return FileContent_E::Unreadable;
+			}
+			std::this_thread::sleep_for(sleep);
+		}
+	}
+
+private:
+	struct Known_D
+	{
+		platform::SFileStat Stat;
+		hash::SContentHash Hash;
+	};
+
+
+	[[nodiscard]] static bool IsSame (const platform::SFileStat& One, const platform::SFileStat& Other) noexcept
+	{
+		return One.Identity == Other.Identity && One.Size == Other.Size && One.LastWriteTime == Other.LastWriteTime;
+	}
+
+	[[nodiscard]] static bool IsSettled (const platform::SFileStat& Stat)
+	{
+		const auto now =
+			std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
+		return GetElapsedMs(static_cast<uint64>(now.count()), FileTimeToLifecycleMs(Stat.LastWriteTime)) > 2000u;
+	}
+
+	TStringMap<Known_D> Known;
+};
+
+
+[[nodiscard]] bool HasFolder (const std::filesystem::path& Path)
+{
+	const std::optional<platform::SFileStat> stat = platform::Stat(Path);
+	return stat.has_value() && stat->bDirectory;
+}
+
+// Whether a file has the name of one of the folders that Path lies in, so that no folder can be made for it.
+[[nodiscard]] bool IsBelowAFile (const std::filesystem::path& Path)
+{
+	for (std::filesystem::path folder = Path.parent_path(); folder != folder.parent_path();
+		folder = folder.parent_path())
+	{
+		if (const std::optional<platform::SFileStat> stat = platform::Stat(folder); stat.has_value())
+		{
+			return !stat->bDirectory;
+		}
+	}
+	return false;
+}
+
+// "/Project/A/b.png" -> "/Project/A"; a mount's own root for what lies right in it.
+[[nodiscard]] FStringView GetFolderOf (FStringView MountPath)
+{
+	return MountPath.Left(MountPath.FindLast('/'));
 }
 
 
@@ -213,6 +366,30 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 {
 	return { EVcsError::Failed, std::move(Message) };
 }
+
+// SAssetWriteReport::Whys, of a file that a step was to change.
+[[nodiscard]] FString DescribeLeft (const FString& Path, FStringView Reason)
+{
+	return FString::Format("'{}' was left as it is: {}", ToDisplayText(Path), Reason);
+}
+
+// The result of an op that was not run as it was planned: the first file that it left and why, how many more there are, and
+// what became of the rest of it. Whether it is planned again is its caller's to know.
+[[nodiscard]] SVcsResult FailStale (const SAssetWriteReport& Report)
+{
+	const size_t more = Report.Whys.size() - 1u;
+	return Failure(FString::Format(
+		"{}{}; {}", Report.Whys.front(), more > 0u ? FString::Format(" (and {} more)", more) : FString(),
+		Report.bChangedDisk ? "the rest of the operation is done" : "nothing was written"));
+}
+
+// A copy's source as a person knows it: a file kept for an undo by the one that it is of.
+[[nodiscard]] FString DescribeSource (const SAssetOpStep& Copy)
+{
+	return IsKeptFile(Copy.Path)
+		? FString::Format("what was kept of '{}'", ToDisplayText(Copy.ToPath))
+		: FString::Format("'{}'", ToDisplayText(Copy.Path));
+}
 }
 
 
@@ -226,39 +403,28 @@ struct CAssetWriter::SPlan
 	{
 		std::filesystem::path From;   // Path, absolute
 		std::filesystem::path To;     // ToPath, absolute (CopyFile, Move)
+		// Whose file the step makes, moves or trashes; a copy's is its target's, and it has none for a folder.
 		IVcsProvider* Provider = nullptr;
+		uint32 Origin = 0u;   // its place among the steps as they were given: where SAssetWriteReport::Results has it
 	};
 
 
 	SOpJournalEntry Entry;
 	std::vector<SStep> Steps;        // beside Entry.Op.Steps
 	std::vector<FString> CheckOut;   // mount paths
-};
+	// By the fold, as an asset and its meta pair ("Rock.PNG.meta" is Rock.png's) and as the one-role rule compares.
+	TStringMapIgnoreCase<size_t> Written;   // by the mount path of a write's or a copy's target: its step
+	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
+	FileHashes_T Hashes;
+	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
 
-
-namespace
-{
-// Path as it is named before the step at Index of Steps runs: walked back through the Moves before it.
-[[nodiscard]] FString GetNameBefore (std::span<const SAssetOpStep> Steps, size_t Index, FStringView Path)
-{
-	FString name(Path);
-	for (size_t back = Index; back-- > 0u;)
+	// Path as it is named before the op. One lookup: no file is moved twice, and none is written before it is moved.
+	[[nodiscard]] const FString& GetNameBefore (const FString& Path) const
 	{
-		if (Steps[back].Kind == EAssetOpStep::Move && Steps[back].ToPath == name)
-		{
-			name = Steps[back].Path;
-		}
+		const auto found = MovedBy.find(Path);
+		return found != MovedBy.end() ? Entry.Op.Steps[found->second].Path : Path;
 	}
-	return name;
-}
-
-[[nodiscard]] bool IsWrittenBy (std::span<const SAssetOpStep> Steps, FStringView Path)
-{
-	return std::any_of(
-		Steps.begin(), Steps.end(),
-		[&Path] (const SAssetOpStep& Step) { return IsWrite(Step.Kind) && GetWriteTarget(Step) == Path; });
-}
-}
+};
 
 
 CAssetWriter::CAssetWriter (SAssetWriterDesc InDesc)
@@ -312,10 +478,61 @@ IVcsProvider* CAssetWriter::FindProvider (FStringView MountPath) const
 	return Resolve(MountPath, absolute, provider) ? provider : nullptr;
 }
 
-std::optional<SOpJournalEntry> CAssetWriter::GetUnfinished () const
+bool CAssetWriter::ResolveCopySource (
+	const SAssetOpStep& Copy,
+	std::filesystem::path& OutAbsolute,
+	FString& OutKey) const
+{
+	const FString& path = Copy.Path;
+	if (std::optional<std::filesystem::path> kept =
+		Desc.Mounts != nullptr ? GetKeptFilePath(Copy, *Desc.Mounts) : std::nullopt;
+		kept.has_value())
+	{
+		OutAbsolute = std::move(*kept);
+		OutKey = path;
+		return true;
+	}
+	FStringView mountName;
+	FStringView relative;
+	const bool bMountPath =
+		Desc.Mounts != nullptr && SplitMountPath(path, mountName, relative) && Desc.Mounts->Find(mountName) != nullptr;
+	if (bMountPath)
+	{
+		const std::optional<std::filesystem::path> absolute = Desc.Mounts->FromMountPath(path);
+		if (!absolute.has_value() || relative.IsEmpty())
+		{
+			return false;
+		}
+		OutAbsolute = *absolute;
+		OutKey = path;
+		return true;
+	}
+	OutAbsolute = path.ToPath();
+	if (!OutAbsolute.is_absolute())
+	{
+		return false;
+	}
+	const std::optional<FString> inMount =
+		Desc.Mounts != nullptr ? Desc.Mounts->ToMountPath(OutAbsolute) : std::nullopt;
+	OutKey =
+		inMount.has_value() ? *inMount : FString::FromPath(platform::NormalizePath(OutAbsolute), EPathStyle::Generic);
+	return true;
+}
+
+bool CAssetWriter::IsCaseSensitive (FStringView MountPath) const
+{
+	FStringView mountName;
+	FStringView relative;
+	const SMount* mount = Desc.Mounts != nullptr && SplitMountPath(MountPath, mountName, relative)
+		? Desc.Mounts->Find(mountName)
+		: nullptr;
+	return mount != nullptr && mount->Volume.bCaseSensitive;
+}
+
+std::optional<SOpJournalEntry> CAssetWriter::GetUnfinished (FString* OutError) const
 {
 	SOpJournalContents contents;
-	if (!ReadOpJournal(Journal.GetPath(), contents))
+	if (!ReadOpJournal(Journal.GetPath(), contents, OutError))
 	{
 		return std::nullopt;
 	}
@@ -325,6 +542,12 @@ std::optional<SOpJournalEntry> CAssetWriter::GetUnfinished () const
 void CAssetWriter::SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void()> OnStop)
 {
 	StopAfterStep = Steps;
+	OnStopForTest = std::move(OnStop);
+}
+
+void CAssetWriter::SetStopInCopyForTest (uint32 Step, TUniqueFunction<void()> OnStop)
+{
+	StopInCopy = Step;
 	OnStopForTest = std::move(OnStop);
 }
 
@@ -346,12 +569,7 @@ FString CAssetWriter::GetStaleReason (
 	const std::filesystem::path& Target,
 	const std::optional<std::filesystem::path>& Source) const
 {
-	FStringView mountName;
-	FStringView relative;
-	const SMount* mount = Desc.Mounts != nullptr && SplitMountPath(Step.Path, mountName, relative)
-		? Desc.Mounts->Find(mountName)
-		: nullptr;
-	if (!HoldsPrior(Target, Step, mount != nullptr && mount->Volume.bCaseSensitive))
+	if (!HoldsPrior(Target, Step, IsCaseSensitive(Step.Path)))
 	{
 		return Step.Prior == EAssetOpPrior::Absent
 			? FString("another file is there now")
@@ -375,50 +593,98 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 	Out.Entry.Op.Id = Op.Id;
 	Out.Entry.Op.Verb = Op.Verb;
 	Out.Entry.Op.PlannedGuids = Op.PlannedGuids;
+	Out.Entry.Op.bInverse = Op.bInverse;
+	Report.Results.assign(Op.Steps.size(), AssetStepResult_E::NotRun);
 
-	std::vector<SAssetOpStep> steps = Op.Steps;
+	std::vector<uint32> order(Op.Steps.size());
+	std::iota(order.begin(), order.end(), 0u);
 	if (!bReplay)
 	{
 		// Metas before sources, within each run of consecutive writes.
-		for (size_t begin = 0u; begin < steps.size();)
+		for (size_t begin = 0u; begin < order.size();)
 		{
 			size_t end = begin;
-			while (end < steps.size() && IsWrite(steps[end].Kind))
+			while (end < order.size() && IsWrite(Op.Steps[end].Kind))
 			{
 				++end;
 			}
 			std::stable_partition(
-				steps.begin() + static_cast<ptrdiff_t>(begin), steps.begin() + static_cast<ptrdiff_t>(end),
-				[] (const SAssetOpStep& Step) { return GetMetaSource(GetWriteTarget(Step)).has_value(); });
+				order.begin() + static_cast<ptrdiff_t>(begin), order.begin() + static_cast<ptrdiff_t>(end),
+				[&Op] (uint32 Step) { return GetMetaSource(GetWriteTarget(Op.Steps[Step])).has_value(); });
 			begin = end == begin ? begin + 1u : end;
 		}
 	}
 
-	std::vector<FString> touched;   // mount paths an earlier step of this op writes, moves away, moves to or trashes
-	std::vector<FString> written;   // write targets
-	std::vector<FString> stale;     // first run: WriteFiles whose target is no longer what was planned
+	FStringSetIgnoreCase written;   // write targets
+	FStringSet madeFolders;         // folded mount paths of the folders that a step makes, or that a Move brings a file into
+	std::vector<FString> stale;     // first run: what is no longer as it was planned
+	std::vector<FString> whys;      // for each of stale
 	FPathRoles roles;
-	for (const SAssetOpStep& step : steps)
+	for (const SAssetOpStep& step : Op.Steps)
 	{
 		if (IsWrite(step.Kind))
 		{
-			AppendUnique(written, GetWriteTarget(step));
+			written.insert(GetWriteTarget(step));
 		}
 	}
-
-	for (SAssetOpStep& step : steps)
+	const auto notInRoot = [this] (FStringView Path)
 	{
+		return Failure(FString::Format(
+			"'{}' names no file in a mount of '{}'", ToDisplayText(Path),
+			ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
+	};
+	const auto addStale = [&Op, &stale, &whys] (const FString& Path, FStringView Reason)
+	{
+		log::Info(log::Assets, "The operation '{}' does not run: '{}': {}.", Op.Verb, ToDisplayText(Path), Reason);
+		stale.push_back(Path);
+		whys.push_back(DescribeLeft(Path, Reason));
+	};
+	// Whether the folder that a new file goes into is there, or is by then.
+	const auto hasFolderFor = [&madeFolders] (FStringView MountPath, const std::filesystem::path& File)
+	{
+		return madeFolders.contains(FString(GetFolderOf(MountPath)).FoldCase()) || HasFolder(File.parent_path());
+	};
+
+	for (const uint32 origin : order)
+	{
+		SAssetOpStep step = Op.Steps[origin];
+		SPlan::SStep planned;
+		planned.Origin = origin;
+		FString source;
 		if (step.Kind == EAssetOpStep::CopyFile)
 		{
-			return Failure(FString::Format(
-				"cannot copy '{}': copies are not run before duplicate (M11) settles what a replay does when "
-				"'{}' is taken meanwhile",
-				ToDisplayText(step.Path), ToDisplayText(step.ToPath)));
+			if (!ResolveCopySource(step, planned.From, source))
+			{
+				return Failure(FString::Format("'{}' names no file to copy", ToDisplayText(step.Path)));
+			}
+			if (!Resolve(step.ToPath, planned.To, planned.Provider))
+			{
+				return notInRoot(step.ToPath);
+			}
+		}
+		else if (!Resolve(step.Path, planned.From, planned.Provider))
+		{
+			return notInRoot(step.Path);
+		}
+		if (step.Kind == EAssetOpStep::Move)
+		{
+			IVcsProvider* toProvider = nullptr;
+			if (!Resolve(step.ToPath, planned.To, toProvider))
+			{
+				return notInRoot(step.ToPath);
+			}
+			if (toProvider != planned.Provider)
+			{
+				Report.bRefusedByVcs = true;
+				return Failure(FString::Format(
+					"cannot move '{}' to '{}': they are under different version control", ToDisplayText(step.Path),
+					ToDisplayText(step.ToPath)));
+			}
 		}
 		if (!bReplay)
 		{
 			FString again;
-			if (!ClaimRoles(roles, step, again))
+			if (!ClaimRoles(roles, step, source, again))
 			{
 				return Failure(FString::Format(
 					"'{}' is touched twice by the operation '{}', which a replay could not redo safely",
@@ -432,112 +698,191 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 			}
 		}
 
-		SPlan::SStep planned;
-		if (!Resolve(step.Path, planned.From, planned.Provider))
+		if (!bReplay
+			&& ((step.Kind == EAssetOpStep::Trash && !Exists(planned.From))
+				|| (step.Kind == EAssetOpStep::MakeFolder && HasFolder(planned.From))
+				|| (step.Kind == EAssetOpStep::RemoveEmptyFolder && !HasFolder(planned.From))))
 		{
-			return Failure(FString::Format(
-				"'{}' names no file in a mount of '{}'", ToDisplayText(step.Path),
-				ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
+			// So already: not logged, so that what a replay finds done is the op's own work.
+			++Report.StepsSkipped;
+			Report.Results[origin] = AssetStepResult_E::AlreadySo;
+			continue;
 		}
-		if (step.Kind == EAssetOpStep::Move)
+
+		if (IsWrite(step.Kind) && !bReplay)
 		{
-			IVcsProvider* toProvider = nullptr;
-			if (!Resolve(step.ToPath, planned.To, toProvider))
+			// The precondition, under the names the target and a meta's source have before this op's Moves, checked before
+			// anything is asked or logged.
+			const bool bCopy = step.Kind == EAssetOpStep::CopyFile;
+			const FString& targetPath = GetWriteTarget(step);
+			const FString& nameBefore = Out.GetNameBefore(targetPath);
+			const bool bMoved = &nameBefore != &targetPath;
+			if (!bCopy)
 			{
-				return Failure(FString::Format(
-					"'{}' names no file in a mount of '{}'", ToDisplayText(step.ToPath),
-					ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
+				step.Hash = hash::HashContent(step.Bytes);
+				if (!bMoved && HoldsBytes(planned.From, step.Bytes))
+				{
+					++Report.StepsSkipped;   // the bytes are there already: no write, no check-out
+					Report.Results[origin] = AssetStepResult_E::AlreadySo;
+					continue;
+				}
 			}
-			if (toProvider != planned.Provider)
+			if (step.Prior == EAssetOpPrior::Unchecked)
 			{
-				Report.bRefusedByVcs = true;
 				return Failure(FString::Format(
-					"cannot move '{}' to '{}': they are under different version control", ToDisplayText(step.Path),
-					ToDisplayText(step.ToPath)));
+					"cannot write '{}': the operation '{}' does not say what the file held when it was planned",
+					ToDisplayText(targetPath), Op.Verb));
+			}
+			std::filesystem::path target;
+			IVcsProvider* provider = nullptr;
+			const bool bResolved = Resolve(nameBefore, target, provider);
+			// A folder where the file goes is no file that arrived since the plan: the next plan would read the same and plan
+			// the same, so it is refused, as a write over it was before preconditions.
+			if (bResolved && HasFolder(target))
+			{
+				return Failure(FString::Format("cannot write '{}': a folder is there", ToDisplayText(targetPath)));
+			}
+			FString reason = bResolved ? FString() : FString("it names no file");
+			if (reason.IsEmpty() && bCopy)
+			{
+				const FileContent_E held = Out.Hashes.Compare(planned.From, step.Hash);
+				if (held == FileContent_E::Unreadable)
+				{
+					return Failure(FString::Format(
+						"cannot copy {}: it cannot be read, or another program is writing it", DescribeSource(step)));
+				}
+				if (held != FileContent_E::Same)
+				{
+					if (IsKeptFile(step.Path))
+					{
+						addStale(targetPath, "what was kept of it is gone, or another program has written into it");
+					}
+					else
+					{
+						addStale(step.Path, "it was to be copied, and is gone or was saved since");
+					}
+					continue;
+				}
+				if (step.Prior == EAssetOpPrior::Absent)
+				{
+					reason = ExistsInAnySpelling(target, IsCaseSensitive(targetPath))
+						? FString("another file is there now")
+						: FString();
+				}
+				else
+				{
+					const FileContent_E prior = Out.Hashes.Compare(target, step.PriorHash);
+					if (prior == FileContent_E::Unreadable)
+					{
+						return Failure(FString::Format(
+							"cannot replace '{}': it cannot be read, or another program is writing it",
+							ToDisplayText(targetPath)));
+					}
+					if (prior == FileContent_E::Same && !bMoved && step.PriorHash == step.Hash)
+					{
+						++Report.StepsSkipped;
+						Report.Results[origin] = AssetStepResult_E::AlreadySo;
+						continue;
+					}
+					reason = prior == FileContent_E::Same
+						? FString()
+						: FString("it changed, or is gone, since it was planned");
+				}
+			}
+			else if (reason.IsEmpty())
+			{
+				// A source the op writes itself is not looked for.
+				std::optional<std::filesystem::path> metaSource;
+				if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path);
+					sourcePath.has_value() && !written.contains(*sourcePath))
+				{
+					std::filesystem::path absolute;
+					if (Resolve(Out.GetNameBefore(FString(*sourcePath)), absolute, provider))
+					{
+						metaSource = std::move(absolute);
+					}
+				}
+				reason = GetStaleReason(step, target, metaSource);
+			}
+			if (reason.IsEmpty() && step.Prior == EAssetOpPrior::Absent && !bMoved && !hasFolderFor(targetPath, target))
+			{
+				reason = "its folder is gone";
+			}
+			if (!reason.IsEmpty())
+			{
+				addStale(targetPath, reason);
+				continue;
+			}
+		}
+		else if (step.Kind == EAssetOpStep::WriteFile)
+		{
+			step.Hash = hash::HashContent(step.Bytes);
+		}
+		else if (step.Kind == EAssetOpStep::Move && !bReplay && step.Path != step.ToPath)
+		{
+			// An op that says what the file held was planned against a disk that has changed since. One that does not is
+			// refused as it is.
+			const std::optional<platform::SFileStat> from = platform::Stat(planned.From);
+			if (!from.has_value() || from->bDirectory)
+			{
+				if (step.Hash.IsValid())
+				{
+					addStale(step.Path, "it is gone");
+					continue;
+				}
+				return Failure(FString::Format("cannot move '{}': it does not exist", ToDisplayText(step.Path)));
+			}
+			// The same file in another spelling is a case-only rename, not an occupied target.
+			const std::optional<platform::SFileStat> to = platform::Stat(planned.To);
+			if (to.has_value() && !(to->Identity == from->Identity))
+			{
+				if (step.Hash.IsValid())
+				{
+					addStale(step.ToPath, "another file is there now");
+					continue;
+				}
+				return Failure(FString::Format(
+					"cannot move '{}': '{}' exists", ToDisplayText(step.Path), ToDisplayText(step.ToPath)));
+			}
+		}
+		else if (step.Kind == EAssetOpStep::MakeFolder && !bReplay)
+		{
+			const bool bFile = Exists(planned.From);
+			if (bFile || !hasFolderFor(step.Path, planned.From))
+			{
+				addStale(step.Path, bFile ? "a file has the folder's name now" : "the folder above it is gone");
+				continue;
+			}
+		}
+		if ((step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash) && !bReplay && step.Hash.IsValid()
+			&& Exists(planned.From))
+		{
+			const FileContent_E held = Out.Hashes.Compare(planned.From, step.Hash);
+			if (held == FileContent_E::Unreadable)
+			{
+				return Failure(FString::Format(
+					"cannot {} '{}': it cannot be read, or another program is writing it",
+					step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(step.Path)));
+			}
+			if (held != FileContent_E::Same)
+			{
+				addStale(step.Path, "it was saved since the operation was planned");
+				continue;
 			}
 		}
 
-		const bool bTouched = std::find(touched.begin(), touched.end(), step.Path) != touched.end();
+		const size_t index = Out.Steps.size();
 		switch (step.Kind)
 		{
 			case EAssetOpStep::WriteFile:
-				step.Hash = hash::HashContent(step.Bytes);
-				if (!bReplay && !bTouched && HoldsBytes(planned.From, step.Bytes))
-				{
-					++Report.StepsSkipped;   // the bytes are there already: no write, no check-out
-					continue;
-				}
-				if (!bReplay)
-				{
-					// The precondition, under the names the target and a meta's source have before this op's Moves, checked
-					// before anything is asked or logged. A source the op writes itself is not looked for.
-					if (step.Prior == EAssetOpPrior::Unchecked)
-					{
-						return Failure(FString::Format(
-							"cannot write '{}': the operation '{}' does not say what the file held when it was planned",
-							ToDisplayText(step.Path), Op.Verb));
-					}
-					const std::span<const SAssetOpStep> earlier(Out.Entry.Op.Steps);
-					IVcsProvider* provider = nullptr;
-					std::optional<std::filesystem::path> source;
-					if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path);
-						sourcePath.has_value()
-						&& std::find(written.begin(), written.end(), *sourcePath) == written.end())
-					{
-						std::filesystem::path absolute;
-						if (Resolve(GetNameBefore(earlier, earlier.size(), *sourcePath), absolute, provider))
-						{
-							source = std::move(absolute);
-						}
-					}
-					std::filesystem::path target;
-					const bool bResolved = Resolve(GetNameBefore(earlier, earlier.size(), step.Path), target, provider);
-					// A folder where the file goes is no file that arrived since the plan: the next plan would read the
-					// same and plan the same, so it is refused, as a write over it was before preconditions.
-					if (const std::optional<platform::SFileStat> held =
-						bResolved ? platform::Stat(target) : std::nullopt;
-						held.has_value() && held->bDirectory)
-					{
-						return Failure(
-							FString::Format("cannot write '{}': a folder is there", ToDisplayText(step.Path)));
-					}
-					const FString reason =
-						bResolved ? GetStaleReason(step, target, source) : FString("it names no file");
-					if (!reason.IsEmpty())
-					{
-						log::Info(
-							log::Assets, "The operation '{}' does not write '{}': {}.", Op.Verb,
-							ToDisplayText(step.Path), reason);
-						stale.push_back(step.Path);
-					}
-				}
-				break;
+			case EAssetOpStep::CopyFile: Out.Written.emplace(GetWriteTarget(step), index); break;
 			case EAssetOpStep::Move:
-				if (!bReplay && step.Path != step.ToPath)
-				{
-					const std::optional<platform::SFileStat> from = platform::Stat(planned.From);
-					if (!from.has_value() || from->bDirectory)
-					{
-						return Failure(
-							FString::Format("cannot move '{}': it does not exist", ToDisplayText(step.Path)));
-					}
-					// The same file in another spelling is a case-only rename, not an occupied target.
-					const std::optional<platform::SFileStat> to = platform::Stat(planned.To);
-					if (to.has_value() && !(to->Identity == from->Identity))
-					{
-						return Failure(FString::Format(
-							"cannot move '{}': '{}' exists", ToDisplayText(step.Path), ToDisplayText(step.ToPath)));
-					}
-				}
+				Out.MovedBy.emplace(step.ToPath, index);
+				madeFolders.insert(FString(GetFolderOf(step.ToPath)).FoldCase());
 				break;
-			case EAssetOpStep::CopyFile:
-			case EAssetOpStep::Trash: break;
-		}
-
-		AppendUnique(touched, step.Path);
-		if (!step.ToPath.IsEmpty())
-		{
-			AppendUnique(touched, step.ToPath);
+			case EAssetOpStep::MakeFolder: madeFolders.insert(step.Path.FoldCase()); break;
+			case EAssetOpStep::Trash:
+			case EAssetOpStep::RemoveEmptyFolder: break;
 		}
 		Out.Entry.Op.Steps.push_back(std::move(step));
 		Out.Steps.push_back(std::move(planned));
@@ -547,78 +892,140 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		// Half an op is never run on the first try: the losers of one ReGuid set reference each other.
 		Report.bStale = true;
 		Report.Changed = std::move(stale);
-		return Failure(FString::Format(
-			"'{}' changed since the operation '{}' was planned, so nothing was written: it is planned again from what "
-			"is there now",
-			ToDisplayText(Report.Changed.front()), Op.Verb));
+		Report.Whys = std::move(whys);
+		return FailStale(Report);
 	}
 
-	// CheckOut: each written file as it is named before the op (walking back through the Moves before it), and its pair.
+	// CheckOut: each written file as it is named before the op, and its pair. Add: the files the op creates, which exist
+	// neither before it nor as an earlier Move's target, and their pairs.
+	const auto hasPair = [this, &written] (FStringView Pair)
+	{
+		std::filesystem::path absolute;
+		IVcsProvider* provider = nullptr;
+		return written.contains(Pair) || (Resolve(Pair, absolute, provider) && Exists(absolute));
+	};
 	const std::vector<SAssetOpStep>& kept = Out.Entry.Op.Steps;
+	PathList_T checkOut;
+	PathList_T add;
 	for (size_t index = 0u; index < kept.size(); ++index)
 	{
 		if (!IsWrite(kept[index].Kind))
 		{
 			continue;
 		}
-		FString before = GetWriteTarget(kept[index]);
-		for (size_t back = index; back-- > 0u;)
-		{
-			if (kept[back].Kind == EAssetOpStep::Move && kept[back].ToPath == before)
-			{
-				before = kept[back].Path;
-			}
-		}
+		const FString& target = GetWriteTarget(kept[index]);
+		const FString& before = Out.GetNameBefore(target);
+		const bool bMoved = &before != &target;
 		std::vector<FString> names { before };
-		if (bReplay && before != GetWriteTarget(kept[index]))
+		if (bReplay && bMoved)
 		{
-			names.push_back(GetWriteTarget(kept[index]));   // the Move may be done already
+			names.push_back(target);   // the Move may be done already
 		}
 		for (const FString& name : names)
 		{
-			AppendUnique(Out.CheckOut, name);
+			checkOut.Append(name);
 			const FString pair = GetPairPath(name);
-			std::filesystem::path pairAbsolute;
-			IVcsProvider* pairProvider = nullptr;
-			if (std::find(written.begin(), written.end(), pair) != written.end()
-				|| (Resolve(pair, pairAbsolute, pairProvider) && Exists(pairAbsolute)))
+			if (hasPair(pair))
 			{
-				AppendUnique(Out.CheckOut, pair);
+				checkOut.Append(pair);
 			}
+		}
+		const std::filesystem::path& absolute =
+			kept[index].Kind == EAssetOpStep::CopyFile ? Out.Steps[index].To : Out.Steps[index].From;
+		if (bReplay || bMoved || Exists(absolute))
+		{
+			continue;
+		}
+		add.Append(target);
+		const FString pair = GetPairPath(target);
+		if (hasPair(pair))
+		{
+			add.Append(pair);
 		}
 	}
+	Out.CheckOut = std::move(checkOut.Items);
+	Out.Entry.AddFiles = std::move(add.Items);
+	return bReplay ? SVcsResult() : CheckNothingStops(Out, Op.Verb);
+}
 
-	// Add: the files the op creates, which exist neither before it nor as an earlier Move's target, and their pairs.
-	if (!bReplay)
+/**
+ * Asks everything that would stop the op after its first write: who holds a file that it moves, replaces or trashes, what the
+ * trash does not take, and what the journal does not.
+ */
+SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb) const
+{
+	const std::vector<SAssetOpStep>& steps = Plan.Entry.Op.Steps;
+	const size_t pathLimit = platform::GetTrashPathLimit();
+	for (size_t index = 0u; index < steps.size(); ++index)
 	{
-		for (size_t index = 0u; index < kept.size(); ++index)
+		const SAssetOpStep& step = steps[index];
+		const SPlan::SStep& planned = Plan.Steps[index];
+		const bool bMove = step.Kind == EAssetOpStep::Move;
+		const bool bTrash = step.Kind == EAssetOpStep::Trash;
+		std::filesystem::path held;   // the file that goes, or is replaced
+		if (bMove || bTrash)
 		{
-			if (!IsWrite(kept[index].Kind))
+			held = planned.From;
+		}
+		else if (IsWrite(step.Kind) && step.Prior == EAssetOpPrior::Holds)
+		{
+			IVcsProvider* provider = nullptr;
+			const FString& target = GetWriteTarget(step);
+			const FString& before = Plan.GetNameBefore(target);
+			if (&before == &target && !Resolve(before, held, provider))
 			{
-				continue;
-			}
-			const FString& target = GetWriteTarget(kept[index]);
-			const std::filesystem::path& absolute =
-				kept[index].Kind == EAssetOpStep::CopyFile ? Out.Steps[index].To : Out.Steps[index].From;
-			bool bMovedHere = false;
-			for (size_t back = 0u; back < index; ++back)
-			{
-				bMovedHere = bMovedHere || (kept[back].Kind == EAssetOpStep::Move && kept[back].ToPath == target);
-			}
-			if (bMovedHere || Exists(absolute))
-			{
-				continue;
-			}
-			AppendUnique(Out.Entry.AddFiles, target);
-			const FString pair = GetPairPath(target);
-			std::filesystem::path pairAbsolute;
-			IVcsProvider* pairProvider = nullptr;
-			if (std::find(written.begin(), written.end(), pair) != written.end()
-				|| (Resolve(pair, pairAbsolute, pairProvider) && Exists(pairAbsolute)))
-			{
-				AppendUnique(Out.Entry.AddFiles, pair);
+				held.clear();
 			}
 		}
+		FString error;
+		if (!held.empty() && Exists(held) && !platform::CanOpenForDelete(held, &error))
+		{
+			return Failure(FString::Format(
+				"cannot {} '{}': another program holds it, or it may not be changed ({})",
+				bMove ? "move" : bTrash ? "delete" : "write",
+				ToDisplayText(bMove || bTrash ? step.Path : GetWriteTarget(step)), ToDisplayText(error)));
+		}
+		if (bTrash && Exists(held))
+		{
+			if (const FString problem = GetTrashProblem(held); !problem.IsEmpty())
+			{
+				return Failure(FString::Format("cannot delete '{}': {}", ToDisplayText(step.Path), problem));
+			}
+		}
+
+		// A file that is past the trash's limit already can be moved: it is no worse off where it goes. And one that was there
+		// before goes back.
+		const bool bNew = bMove
+			? !Plan.Entry.Op.bInverse && planned.From.native().size() <= pathLimit
+			: IsWrite(step.Kind) && step.Prior == EAssetOpPrior::Absent;
+		if (!bNew)
+		{
+			continue;
+		}
+		const FString& target = step.Kind == EAssetOpStep::WriteFile ? step.Path : step.ToPath;
+		const std::filesystem::path& absolute = step.Kind == EAssetOpStep::WriteFile ? planned.From : planned.To;
+		if (absolute.native().size() <= pathLimit)
+		{
+			continue;
+		}
+		// A meta joins its source wherever that is: without one the asset has no identity that lasts.
+		const std::optional<FStringView> source = GetMetaSource(target);
+		std::filesystem::path sourceAbsolute;
+		IVcsProvider* provider = nullptr;
+		if (source.has_value() && !Plan.Written.contains(*source) && !Plan.MovedBy.contains(*source)
+			&& Resolve(*source, sourceAbsolute, provider) && Exists(sourceAbsolute))
+		{
+			continue;
+		}
+		return Failure(FString::Format(
+			"cannot {}'{}': its full path would have {} characters, and one that can be deleted to the Recycle Bin has {} "
+			"at most",
+			bMove ? FString::Format("move '{}' to ", ToDisplayText(step.Path)) : FString("write "),
+			ToDisplayText(target), absolute.native().size(), pathLimit));
+	}
+	if (!FitsOpJournal(Plan.Entry))
+	{
+		return Failure(FString::Format("cannot run '{}': too many files for one operation: do it in parts", Verb));
 	}
 	return {};
 }
@@ -650,6 +1057,7 @@ SVcsResult CAssetWriter::CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& 
 SVcsResult CAssetWriter::StopForTest (SAssetWriteReport& Report)
 {
 	StopAfterStep = ~0u;
+	StopInCopy = ~0u;
 	Report.bLeftUnfinished = true;
 	TUniqueFunction<void()> onStop = std::move(OnStopForTest);
 	if (onStop)
@@ -662,185 +1070,48 @@ SVcsResult CAssetWriter::StopForTest (SAssetWriteReport& Report)
 /**
  * The steps, then Add, then End. Every step checks what is on disk first, so this is both the first run and the replay.
  */
-SVcsResult CAssetWriter::Execute (const SPlan& Plan, SAssetWriteReport& Report)
+SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report)
 {
 	const std::vector<SAssetOpStep>& steps = Plan.Entry.Op.Steps;
 	const size_t count = steps.size();
 	size_t index = 0u;
 	while (index < count)
 	{
+		StepsDone.store(static_cast<uint32>(index), std::memory_order_relaxed);
 		if (index == StopAfterStep)
 		{
 			return StopForTest(Report);
 		}
-		const SAssetOpStep& step = steps[index];
-		const SPlan::SStep& planned = Plan.Steps[index];
-
-		if (step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash)
+		size_t end = index + 1u;
+		SVcsResult result;
+		switch (const EAssetOpStep kind = steps[index].Kind)
 		{
-			// The run of steps of this kind, cut where a test stops.
-			size_t end = index + 1u;
-			while (end < count && steps[end].Kind == step.Kind && end != StopAfterStep)
-			{
-				++end;
-			}
-			std::vector<SProviderBatch<SVcsMove>> moves;
-			std::vector<SProviderBatch<FString>> trashes;
-			std::vector<size_t> pending;
-			for (size_t at = index; at < end; ++at)
-			{
-				const SPlan::SStep& one = Plan.Steps[at];
-				if (step.Kind == EAssetOpStep::Move)
+			case EAssetOpStep::Move:
+			case EAssetOpStep::Trash:
+				// The run of steps of this kind, cut where a test stops.
+				while (end < count && steps[end].Kind == kind && end != StopAfterStep)
 				{
-					// Stat says it, except for a case-only rename, whose old spelling still opens: a listing for such a Move
-					// only, so that a folder move of N assets does not list its folder N times.
-					const bool bCaseOnly = IsCaseOnly(steps[at].Path, steps[at].ToPath);
-					const bool bFromThere = bCaseOnly ? IsSpelledOnDisk(one.From) : Exists(one.From);
-					if (!bFromThere && (bCaseOnly ? IsSpelledOnDisk(one.To) : Exists(one.To)))
-					{
-						++Report.StepsSkipped;   // moved already
-						continue;
-					}
-					if (!bFromThere && !Exists(one.From))
-					{
-						log::Warning(
-							log::Assets, "The operation '{}' cannot move '{}' to '{}': the file is gone.",
-							Plan.Entry.Op.Verb, ToDisplayText(steps[at].Path), ToDisplayText(steps[at].ToPath));
-						++Report.StepsSkipped;
-						continue;
-					}
-					AddToBatch(
-						moves, one.Provider, SVcsMove { FString::FromPath(one.From), FString::FromPath(one.To) });
+					++end;
 				}
-				else
-				{
-					if (!Exists(one.From))
-					{
-						++Report.StepsSkipped;   // gone already
-						continue;
-					}
-					AddToBatch(trashes, one.Provider, FString::FromPath(one.From));
-				}
-				pending.push_back(at);
-			}
-			for (const SProviderBatch<SVcsMove>& batch : moves)
-			{
-				SVcsResult result = batch.Provider->Move(batch.Items);
-				if (result.Error != EVcsError::None)
-				{
-					Report.bRefusedByVcs = true;
-					for (const SVcsMove& move : batch.Items)
-					{
-						Report.bChangedDisk = Report.bChangedDisk || !IsSpelledOnDisk(move.From.ToPath());
-					}
-					return result;
-				}
-				Report.bChangedDisk = true;
-			}
-			for (const SProviderBatch<FString>& batch : trashes)
-			{
-				SVcsResult result = batch.Provider->Delete(batch.Items);
-				if (result.Error != EVcsError::None)
-				{
-					Report.bRefusedByVcs = true;
-					for (const FString& file : batch.Items)
-					{
-						Report.bChangedDisk = Report.bChangedDisk || !Exists(file.ToPath());
-					}
-					return result;
-				}
-				Report.bChangedDisk = true;
-			}
-			Report.StepsRun += static_cast<uint32>(pending.size());
-			index = end;
-			continue;
+				result = ExecuteMovesOrTrashes(Plan, index, end, bReplay, Report);
+				break;
+			case EAssetOpStep::WriteFile: result = ExecuteWrite(Plan, index, Report); break;
+			case EAssetOpStep::CopyFile: result = ExecuteCopy(Plan, index, bReplay, Report); break;
+			case EAssetOpStep::MakeFolder:
+			case EAssetOpStep::RemoveEmptyFolder: result = ExecuteFolder(Plan, index, bReplay, Report); break;
 		}
-
-		// A WriteFile (Prepare refuses CopyFile). Its precondition is checked right before the write, on the first run and on a
-		// replay; a create cannot replace a file that lands in between; no write makes a folder.
-		if (HoldsBytes(planned.From, step.Bytes))
+		if (result.Error != EVcsError::None)
 		{
-			++Report.StepsSkipped;
-			++index;
-			continue;
+			return result;
 		}
-		std::optional<std::filesystem::path> source;
-		if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path);
-			sourcePath.has_value() && !IsWrittenBy(steps, *sourcePath))
-		{
-			std::filesystem::path absolute;
-			IVcsProvider* provider = nullptr;
-			if (Resolve(*sourcePath, absolute, provider))
-			{
-				source = std::move(absolute);
-			}
-		}
-		FString reason = GetStaleReason(step, planned.From, source);
-		FString error;
-		bool bWritten = false;
-		if (reason.IsEmpty() && step.Prior == EAssetOpPrior::Absent)
-		{
-			bool bExists = false;
-			bWritten = platform::WriteFileNew(planned.From, step.Bytes, &error, &bExists);
-			reason = bExists ? FString("another file arrived there while it was written") : FString();
-		}
-		else if (reason.IsEmpty())
-		{
-			bWritten = platform::WriteFileAtomic(planned.From, step.Bytes, false, &error);
-		}
-		if (!reason.IsEmpty())
-		{
-			log::Warning(
-				log::Assets, "The operation '{}' left '{}' as it is: {}.", Plan.Entry.Op.Verb, ToDisplayText(step.Path),
-				reason);
-			Report.bStale = true;
-			Report.Changed.push_back(step.Path);
-			++Report.StepsSkipped;
-			++index;
-			continue;
-		}
-		if (!bWritten)
-		{
-			return Failure(FString::Format("cannot write '{}': {}", ToDisplayText(step.Path), ToDisplayText(error)));
-		}
-		Report.bChangedDisk = true;
-		++Report.StepsRun;
-		++index;
+		index = end;
 	}
 	if (count == StopAfterStep)
 	{
 		return StopForTest(Report);
 	}
-
-	// A step left as it was created nothing: neither its file nor the pair added along with it goes to Add (a foreign meta,
-	// and an untracked source beside it, are not this op's to add).
-	const auto skipped = [&Report] (FStringView Path)
-	{
-		return std::find(Report.Changed.begin(), Report.Changed.end(), Path) != Report.Changed.end();
-	};
-	std::vector<SProviderBatch<FString>> adds;
-	for (const FString& path : Plan.Entry.AddFiles)
-	{
-		if (skipped(path) || (skipped(GetPairPath(path)) && !IsWrittenBy(steps, path)))
-		{
-			continue;
-		}
-		std::filesystem::path absolute;
-		IVcsProvider* provider = nullptr;
-		if (Resolve(path, absolute, provider) && Exists(absolute))
-		{
-			AddToBatch(adds, provider, FString::FromPath(absolute));
-		}
-	}
-	for (const SProviderBatch<FString>& batch : adds)
-	{
-		SVcsResult result = batch.Provider->Add(batch.Items);
-		if (result.Error != EVcsError::None)
-		{
-			Report.bRefusedByVcs = true;
-			return result;
-		}
-	}
+	Report.bChangedDisk = Report.bChangedDisk || !Plan.MadeFolders.empty();
+	AddCreated(Plan, Report);
 
 	FString error;
 	if (!Journal.End(Plan.Entry.Op.Id, &error))
@@ -851,6 +1122,500 @@ SVcsResult CAssetWriter::Execute (const SPlan& Plan, SAssetWriteReport& Report)
 			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error));
 	}
 	return {};
+}
+
+
+namespace
+{
+// A step left as it is: said, reported, and never added to a VCS.
+void Skip (SAssetWriteReport& Report, uint32 Origin, FStringView Verb, const FString& Path, FStringView Reason)
+{
+	log::Warning(log::Assets, "The operation '{}' left '{}' as it is: {}.", Verb, ToDisplayText(Path), Reason);
+	Report.bStale = true;
+	Report.Changed.push_back(Path);
+	Report.Whys.push_back(DescribeLeft(Path, Reason));
+	Report.Results[Origin] = AssetStepResult_E::Skipped;
+	++Report.StepsSkipped;
+}
+}
+
+
+// On a replay that finds a file at both ends of the Move Index: whether the one at its target is the op's, moved and perhaps
+// written by a later step already, and the other one is not.
+bool CAssetWriter::IsMoveDone (SPlan& Plan, size_t Index)
+{
+	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
+	const std::filesystem::path& to = Plan.Steps[Index].To;
+	if (Plan.Hashes.Compare(Plan.Steps[Index].From, step.Hash) != FileContent_E::Other)
+	{
+		return false;
+	}
+	const auto written = Plan.Written.find(step.ToPath);
+	return Plan.Hashes.Compare(to, step.Hash) == FileContent_E::Same
+		|| (written != Plan.Written.end()
+			&& Plan.Hashes.Compare(to, Plan.Entry.Op.Steps[written->second].Hash) == FileContent_E::Same);
+}
+
+// Steps [Begin, End) are all Moves or all Trashes.
+SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
+	SPlan& Plan,
+	size_t Begin,
+	size_t End,
+	bool bReplay,
+	SAssetWriteReport& Report)
+{
+	const std::vector<SAssetOpStep>& steps = Plan.Entry.Op.Steps;
+	const FString& verb = Plan.Entry.Op.Verb;
+	const bool bMoves = steps[Begin].Kind == EAssetOpStep::Move;
+
+	std::vector<FString> reasons(End - Begin);   // not empty: the step's file stays where it is
+	std::vector<size_t> waiting;
+	TStringMapIgnoreCase<size_t> byPath;   // of those that wait or stay
+	for (size_t at = Begin; at < End; ++at)
+	{
+		const SAssetOpStep& step = steps[at];
+		const SPlan::SStep& planned = Plan.Steps[at];
+		AssetStepResult_E& result = Report.Results[planned.Origin];
+		if (bMoves)
+		{
+			// Stat says it, except for a case-only rename, whose old spelling still opens: a listing for such a Move only, so
+			// that a folder move of N assets does not list its folder N times.
+			const bool bCaseOnly = IsCaseOnly(step.Path, step.ToPath);
+			const bool bFromThere = bCaseOnly ? IsSpelledOnDisk(planned.From) : Exists(planned.From);
+			// On a replay the file at the target is the one that moved before the crash. On a first run it was at its old place
+			// a moment ago, so somebody took it away since and made or moved another one there.
+			if (!bFromThere && (bReplay || bCaseOnly) && (bCaseOnly ? IsSpelledOnDisk(planned.To) : Exists(planned.To)))
+			{
+				result = AssetStepResult_E::AlreadySo;
+				++Report.StepsSkipped;
+				continue;
+			}
+			if (!bFromThere && !Exists(planned.From))
+			{
+				if (bReplay)
+				{
+					log::Warning(
+						log::Assets, "The operation '{}' cannot move '{}' to '{}': the file is gone.", verb,
+						ToDisplayText(step.Path), ToDisplayText(step.ToPath));
+					result = AssetStepResult_E::Skipped;
+					++Report.StepsSkipped;
+					continue;
+				}
+				reasons[at - Begin] = "it is gone";
+			}
+			else
+			{
+				const std::optional<platform::SFileStat> from = platform::Stat(planned.From);
+				const std::optional<platform::SFileStat> to = platform::Stat(planned.To);
+				const bool bTaken =
+					step.Path != step.ToPath && from.has_value() && to.has_value() && !(from->Identity == to->Identity);
+				if (bTaken && bReplay && step.Hash.IsValid() && IsMoveDone(Plan, at))
+				{
+					// The file went before the crash, and somebody has made a new one under its old name since.
+					result = AssetStepResult_E::AlreadySo;
+					++Report.StepsSkipped;
+					continue;
+				}
+				if (bTaken)
+				{
+					reasons[at - Begin] = FString::Format("another file is at '{}' now", ToDisplayText(step.ToPath));
+				}
+				else if (!to.has_value() && IsBelowAFile(planned.To))
+				{
+					reasons[at - Begin] =
+						FString::Format("a file has the name of the folder of '{}' now", ToDisplayText(step.ToPath));
+				}
+			}
+		}
+		else if (!Exists(planned.From))
+		{
+			result = AssetStepResult_E::AlreadySo;
+			++Report.StepsSkipped;
+			continue;
+		}
+		if (reasons[at - Begin].IsEmpty() && step.Hash.IsValid())
+		{
+			const FileContent_E held = Plan.Hashes.Compare(planned.From, step.Hash);
+			if (held == FileContent_E::Unreadable)
+			{
+				return Failure(FString::Format(
+					"cannot {} '{}': it cannot be read, or another program is writing it", bMoves ? "move" : "delete",
+					ToDisplayText(step.Path)));
+			}
+			reasons[at - Begin] =
+				held == FileContent_E::Same ? FString() : FString("it was saved since the operation was planned");
+		}
+		waiting.push_back(at);
+		byPath.emplace(step.Path, at);
+	}
+
+	// An asset and its meta stay together: half a pair, moved or trashed, would leave the other half without its asset.
+	for (const size_t at : waiting)
+	{
+		const auto pair = byPath.find(GetPairPath(steps[at].Path));
+		if (reasons[at - Begin].IsEmpty() && pair != byPath.end() && !reasons[pair->second - Begin].IsEmpty())
+		{
+			reasons[at - Begin] = FString::Format("it stays with '{}'", ToDisplayText(pair->first));
+		}
+	}
+
+	std::vector<SProviderBatch<SVcsMove>> moves;
+	std::vector<SProviderBatch<FString>> trashes;
+	std::vector<size_t> pending;
+	for (const size_t at : waiting)
+	{
+		const SPlan::SStep& planned = Plan.Steps[at];
+		if (const FString& reason = reasons[at - Begin]; !reason.IsEmpty())
+		{
+			Skip(Report, planned.Origin, verb, steps[at].Path, reason);
+			if (!bReplay && !Report.bChangedDisk)
+			{
+				return FailStale(Report);   // before the first change: the whole op is given back
+			}
+			continue;
+		}
+		if (bMoves)
+		{
+			AddToBatch(
+				moves, planned.Provider, SVcsMove { FString::FromPath(planned.From), FString::FromPath(planned.To) });
+		}
+		else
+		{
+			AddToBatch(trashes, planned.Provider, FString::FromPath(planned.From));
+		}
+		pending.push_back(at);
+	}
+
+	SVcsResult refusal;
+	for (const SProviderBatch<SVcsMove>& batch : moves)
+	{
+		refusal = refusal.Error == EVcsError::None ? batch.Provider->Move(batch.Items) : refusal;
+	}
+	for (const SProviderBatch<FString>& batch : trashes)
+	{
+		refusal = refusal.Error == EVcsError::None ? batch.Provider->Delete(batch.Items) : refusal;
+	}
+	for (const size_t at : pending)
+	{
+		// After a refusal the disk says which of them went all the same.
+		const std::filesystem::path& from = Plan.Steps[at].From;
+		if (refusal.Error == EVcsError::None || !(bMoves ? IsSpelledOnDisk(from) : Exists(from)))
+		{
+			Report.Results[Plan.Steps[at].Origin] = AssetStepResult_E::Ran;
+			Report.bChangedDisk = true;
+			++Report.StepsRun;
+		}
+	}
+	Report.bRefusedByVcs = Report.bRefusedByVcs || refusal.Error != EVcsError::None;
+	return refusal;
+}
+
+// Counts the step Index as run, whose write to Target went through (bWritten) or did not and has its bytes there all the same:
+// a file may have taken its place and not be flushed, and somebody may have saved the same bytes. The disk has changed then,
+// so the op stays in the journal and is not given up.
+void CAssetWriter::SetRanIfThere (
+	SPlan& Plan,
+	size_t Index,
+	bool bWritten,
+	const std::filesystem::path& Target,
+	SAssetWriteReport& Report)
+{
+	if (bWritten || Plan.Hashes.Compare(Target, Plan.Entry.Op.Steps[Index].Hash) == FileContent_E::Same)
+	{
+		Report.Results[Plan.Steps[Index].Origin] = AssetStepResult_E::Ran;
+		Report.bChangedDisk = true;
+		++Report.StepsRun;
+	}
+}
+
+// The precondition is checked right before the write, on the first run and on a replay; a create cannot replace a file that
+// lands in between; no write makes a folder.
+SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report)
+{
+	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
+	const SPlan::SStep& planned = Plan.Steps[Index];
+	if (HoldsBytes(planned.From, step.Bytes))
+	{
+		Report.Results[planned.Origin] = AssetStepResult_E::AlreadySo;
+		++Report.StepsSkipped;
+		return {};
+	}
+	std::optional<std::filesystem::path> source;
+	if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path);
+		sourcePath.has_value() && !Plan.Written.contains(*sourcePath))
+	{
+		std::filesystem::path absolute;
+		IVcsProvider* provider = nullptr;
+		if (Resolve(*sourcePath, absolute, provider))
+		{
+			source = std::move(absolute);
+		}
+	}
+	FString reason;
+	if (const auto moved = Plan.MovedBy.find(step.Path);
+		step.Prior == EAssetOpPrior::Unchecked && moved != Plan.MovedBy.end() && Exists(planned.From)
+		&& Report.Results[Plan.Steps[moved->second].Origin] == AssetStepResult_E::Skipped)
+	{
+		// The log does not say what was to be written over, but the op does: the file that this Move did not bring.
+		reason = "another file is there now";
+	}
+	else
+	{
+		reason = GetStaleReason(step, planned.From, source);
+	}
+	if (reason.IsEmpty() && !HasFolder(planned.From.parent_path()))
+	{
+		reason = "its folder is gone";
+	}
+	FString error;
+	bool bWritten = false;
+	if (reason.IsEmpty() && step.Prior == EAssetOpPrior::Absent)
+	{
+		bool bExists = false;
+		bWritten = platform::WriteFileNew(planned.From, step.Bytes, &error, &bExists);
+		reason = bExists ? FString("another file arrived there while it was written") : FString();
+	}
+	else if (reason.IsEmpty())
+	{
+		bWritten = platform::WriteFileAtomic(planned.From, step.Bytes, false, &error);
+	}
+	if (!reason.IsEmpty())
+	{
+		// The file that the op makes comes all the same: its bytes may be nowhere else. But it is the asset now that this meta
+		// names, and not the one that was planned.
+		if (const std::optional<FStringView> own = GetMetaSource(step.Path);
+			step.Prior == EAssetOpPrior::Absent && own.has_value() && Plan.Written.contains(*own)
+			&& Exists(planned.From))
+		{
+			reason += FString::Format(", and '{}' takes its identity", ToDisplayText(*own));
+		}
+		Skip(Report, planned.Origin, Plan.Entry.Op.Verb, step.Path, reason);
+		return {};
+	}
+	SetRanIfThere(Plan, Index, bWritten, planned.From, Report);
+	return bWritten
+		? SVcsResult()
+		: Failure(FString::Format("cannot write '{}': {}", ToDisplayText(step.Path), ToDisplayText(error)));
+}
+
+/**
+ * A copy goes to a temporary file first, and only the whole of it, with the bytes the op was planned with, takes the target's
+ * place. A target that has them already is done on a replay, and may be added; on the first run it is somebody else's file.
+ */
+SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report)
+{
+	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
+	const SPlan::SStep& planned = Plan.Steps[Index];
+	const std::filesystem::path temp = GetCopyTempPath(planned.To, Plan.Entry.Op.Id, Index);
+	const auto unreadable = [&step]
+	{
+		return Failure(FString::Format(
+			"cannot copy to '{}': what is there cannot be read, or another program is writing it",
+			ToDisplayText(step.ToPath)));
+	};
+
+	if (bReplay)
+	{
+		const FileContent_E held = Plan.Hashes.Compare(planned.To, step.Hash);
+		if (held == FileContent_E::Unreadable)
+		{
+			return unreadable();
+		}
+		if (held == FileContent_E::Same)
+		{
+			platform::RemoveFile(temp);
+			Report.Results[planned.Origin] = AssetStepResult_E::AlreadySo;
+			++Report.StepsSkipped;
+			return {};
+		}
+	}
+
+	FString reason;
+	platform::SFileStat replaced;
+	const bool bReplace = step.Prior == EAssetOpPrior::Holds;
+	if (bReplace)
+	{
+		const FileContent_E prior = Plan.Hashes.Compare(planned.To, step.PriorHash, &replaced);
+		if (prior == FileContent_E::Unreadable)
+		{
+			return unreadable();
+		}
+		reason = prior == FileContent_E::Same ? FString() : FString("it changed, or is gone, since it was planned");
+	}
+	else if (ExistsInAnySpelling(planned.To, IsCaseSensitive(step.ToPath)))
+	{
+		reason = "another file is there now";
+	}
+	else if (!HasFolder(planned.To.parent_path()))
+	{
+		reason = "its folder is gone";
+	}
+
+	if (reason.IsEmpty())
+	{
+		if (Index == StopInCopy)
+		{
+			std::vector<uint8> bytes = platform::ReadFileBytes(planned.From).value_or(std::vector<uint8>());
+			bytes.resize(bytes.size() / 2u);
+			platform::WriteFileBytes(temp, bytes);
+			return StopForTest(Report);
+		}
+		FString error;
+		switch (
+			platform::CopyFileNew(planned.From, planned.To, temp, step.Hash, bReplace ? &replaced : nullptr, &error))
+		{
+			case platform::CopyFileResult_E::Copied: SetRanIfThere(Plan, Index, true, planned.To, Report); return {};
+			case platform::CopyFileResult_E::SourceChanged:
+				reason =
+					FString::Format("{}, which was to be copied, is gone or was saved since", DescribeSource(step));
+				break;
+			case platform::CopyFileResult_E::TargetChanged:
+				reason = "another file arrived there while it was copied";
+				break;
+			case platform::CopyFileResult_E::Failed:
+				SetRanIfThere(Plan, Index, false, planned.To, Report);
+				return Failure(FString::Format(
+					"cannot copy {} to '{}': {}", DescribeSource(step), ToDisplayText(step.ToPath),
+					ToDisplayText(error)));
+		}
+	}
+	platform::RemoveFile(temp);
+	Skip(Report, planned.Origin, Plan.Entry.Op.Verb, step.ToPath, reason);
+	if (!bReplay && !Report.bChangedDisk)
+	{
+		return FailStale(Report);
+	}
+	TrashMetaOfSkippedCopy(Plan, Index, Report);
+	return {};
+}
+
+// The meta that the op made for a file which did not come would pair with whatever is there instead, or with nothing.
+void CAssetWriter::TrashMetaOfSkippedCopy (SPlan& Plan, size_t Index, SAssetWriteReport& Report)
+{
+	const auto found = Plan.Written.find(GetMetaPath(Plan.Entry.Op.Steps[Index].ToPath));
+	if (found == Plan.Written.end())
+	{
+		return;
+	}
+	const SAssetOpStep& meta = Plan.Entry.Op.Steps[found->second];
+	const SPlan::SStep& planned = Plan.Steps[found->second];
+	const FString& metaPath = GetWriteTarget(meta);
+	const std::filesystem::path& absolute = meta.Kind == EAssetOpStep::CopyFile ? planned.To : planned.From;
+	if (meta.Prior != EAssetOpPrior::Absent || Plan.Hashes.Compare(absolute, meta.Hash) != FileContent_E::Same)
+	{
+		return;
+	}
+	Report.Changed.push_back(metaPath);
+	const FString file = FString::FromPath(absolute);
+	const SVcsResult result = planned.Provider->Delete({ &file, 1u });
+	if (result.Error != EVcsError::None)
+	{
+		Report.Whys.push_back(FString::Format(
+			"'{}' was made for a file that was not copied, and could not be deleted: {}", ToDisplayText(metaPath),
+			result.Message));
+		log::Warning(log::Assets, "The operation '{}': {}", Plan.Entry.Op.Verb, Report.Whys.back());
+		return;
+	}
+	Report.Whys.push_back(FString::Format(
+		"'{}' was deleted again: the file that it was made for was not copied", ToDisplayText(metaPath)));
+	Report.Results[planned.Origin] = AssetStepResult_E::Skipped;
+}
+
+SVcsResult CAssetWriter::ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report)
+{
+	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
+	const SPlan::SStep& planned = Plan.Steps[Index];
+	AssetStepResult_E& result = Report.Results[planned.Origin];
+	FString error;
+	if (step.Kind == EAssetOpStep::MakeFolder)
+	{
+		if (HasFolder(planned.From))
+		{
+			result = AssetStepResult_E::AlreadySo;
+			++Report.StepsSkipped;
+			return {};
+		}
+		const bool bFile = Exists(planned.From);
+		if (bFile || !HasFolder(planned.From.parent_path()))
+		{
+			Skip(
+				Report, planned.Origin, Plan.Entry.Op.Verb, step.Path,
+				bFile ? "a file has the folder's name now" : "the folder above it is gone");
+			return !bReplay && !Report.bChangedDisk ? FailStale(Report) : SVcsResult();
+		}
+		if (!platform::MakeFolder(planned.From, &error))
+		{
+			return Failure(
+				FString::Format("cannot make the folder '{}': {}", ToDisplayText(step.Path), ToDisplayText(error)));
+		}
+		Plan.MadeFolders.push_back(planned.From);
+		result = AssetStepResult_E::Ran;
+		++Report.StepsRun;
+		return {};
+	}
+	if (!HasFolder(planned.From))
+	{
+		result = AssetStepResult_E::AlreadySo;
+		++Report.StepsSkipped;
+		return {};
+	}
+	if (platform::RemoveEmptyFolder(planned.From, &error))
+	{
+		result = AssetStepResult_E::Ran;
+		Report.bChangedDisk = true;
+		++Report.StepsRun;
+		return {};
+	}
+	if (!error.IsEmpty())
+	{
+		// An empty folder that somebody has open does no harm, and is nothing to stop for.
+		log::Warning(
+			log::Assets, "The operation '{}' left the empty folder '{}': {}", Plan.Entry.Op.Verb,
+			ToDisplayText(step.Path), ToDisplayText(error));
+	}
+	result = AssetStepResult_E::Skipped;
+	++Report.StepsSkipped;
+	return {};
+}
+
+/**
+ * Tells the providers of the files that the op made. A step left as it was created nothing: neither its file nor the pair
+ * added along with it goes to Add (a foreign meta, and an untracked source beside it, are not this op's to add).
+ */
+void CAssetWriter::AddCreated (const SPlan& Plan, SAssetWriteReport& Report)
+{
+	const FStringSetIgnoreCase skipped(Report.Changed.begin(), Report.Changed.end());
+	std::vector<SProviderBatch<FString>> adds;
+	std::vector<SProviderBatch<FString>> mountPaths;
+	for (const FString& path : Plan.Entry.AddFiles)
+	{
+		if (skipped.contains(path) || (skipped.contains(GetPairPath(path)) && !Plan.Written.contains(path)))
+		{
+			continue;
+		}
+		std::filesystem::path absolute;
+		IVcsProvider* provider = nullptr;
+		if (Resolve(path, absolute, provider) && Exists(absolute))
+		{
+			AddToBatch(adds, provider, FString::FromPath(absolute));
+			AddToBatch(mountPaths, provider, path);
+		}
+	}
+	for (size_t batch = 0u; batch < adds.size(); ++batch)
+	{
+		const SVcsResult result = adds[batch].Provider->Add(adds[batch].Items);
+		if (result.Error == EVcsError::None)
+		{
+			continue;
+		}
+		const std::vector<FString>& files = mountPaths[batch].Items;
+		log::Warning(
+			log::Assets, "The operation '{}' is done, but {} did not add '{}'{}: {}", Plan.Entry.Op.Verb,
+			adds[batch].Provider->GetName(), ToDisplayText(files.front()),
+			files.size() > 1u ? FString::Format(" and {} more", files.size() - 1u) : FString(), result.Message);
+		Report.AddRefusal = Report.AddRefusal.IsEmpty() ? result.Message : Report.AddRefusal;
+		Report.NotAdded.insert(Report.NotAdded.end(), files.begin(), files.end());
+	}
 }
 
 
@@ -878,33 +1643,39 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		SOpJournalContents contents;
 		if (!ReadOpJournal(Journal.GetPath(), contents, &error))
 		{
-			return Failure(FString::Format(
-				"cannot read the operation journal '{}', so '{}' does not start: {}",
-				ToDisplayText(FString::FromPath(Journal.GetPath())), Op.Verb, ToDisplayText(error)));
+			return Failure(ToDisplayText(error));   // it names the journal, and says what to do
 		}
 		if (contents.Unfinished.has_value())
 		{
 			SAssetWriteReport rolled;
 			if (!RollForward(rolled, &error))
 			{
+				OutReport.WhyUnfinished = error;
 				return Failure(FString::Format(
-					"an earlier operation could not be finished, so '{}' does not start: {}", Op.Verb, error));
+					"the earlier operation '{}' has to be finished or abandoned first, and it cannot be finished now: {}",
+					contents.Unfinished->Op.Verb, error));
 			}
-			if (rolled.bChangedDisk)
+			const bool bChanged = rolled.bChangedDisk;
+			OutReport.Rolled =
+				std::make_shared<const RolledOp_D>(RolledOp_D { *contents.Unfinished, std::move(rolled) });
+			if (bChanged)
 			{
 				// Op was planned against the disk the roll-forward has just rewritten (an op of the same ReGuid set, planned
 				// narrower from its half-done state, would replace the full remap): its caller plans it again.
 				OutReport.bStale = true;
 				for (const SAssetOpStep& step : contents.Unfinished->Op.Steps)
 				{
-					OutReport.RolledForward.push_back(step.Path);
+					if (step.Kind != EAssetOpStep::CopyFile)
+					{
+						OutReport.RolledForward.push_back(step.Path);
+					}
 					if (!step.ToPath.IsEmpty())
 					{
 						OutReport.RolledForward.push_back(step.ToPath);
 					}
 				}
 				return Failure(FString::Format(
-					"the earlier operation '{}' was finished first and changed files '{}' was planned against: it is "
+					"the earlier operation '{}' was finished first and changed files '{}' was planned against: it has to be "
 					"planned again",
 					contents.Unfinished->Op.Verb, Op.Verb));
 			}
@@ -941,16 +1712,24 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 			"cannot write the operation journal '{}', so nothing was written: {}",
 			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error)));
 	}
-	result = Execute(plan, OutReport);
+	result = Execute(plan, false, OutReport);
 	if (result.Error != EVcsError::None)
 	{
 		if (!OutReport.bLeftUnfinished && !OutReport.bChangedDisk)
 		{
-			Journal.Clear();   // nothing changed: the op is given up, not left for a replay
+			// Nothing changed but for a new folder: the op is given up, not left for a replay.
+			for (size_t made = plan.MadeFolders.size(); made-- > 0u;)
+			{
+				platform::RemoveEmptyFolder(plan.MadeFolders[made]);
+			}
+			std::replace(
+				OutReport.Results.begin(), OutReport.Results.end(), AssetStepResult_E::Ran, AssetStepResult_E::NotRun);
+			Journal.Clear();
 		}
 		else
 		{
 			OutReport.bLeftUnfinished = true;
+			OutReport.WhyUnfinished = result.Message;
 		}
 		return result;
 	}
@@ -959,11 +1738,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		// A file landed or changed after Prepare's check (during CheckOut, a p4 edit, or Begin) and was left as it is.
 		// The op is finished, the rest of it written, but it was not run as planned: its caller plans again from what
 		// is there now, never counts it as applied, and never takes the file it left for one this op created.
-		const FString changed = OutReport.Changed.empty() ? FString() : OutReport.Changed.front();
-		return Failure(FString::Format(
-			"'{}' changed while the operation '{}' ran, so it was left as it is: it is "
-			"planned again from what is there now",
-			ToDisplayText(changed), Op.Verb));
+		return FailStale(OutReport);
 	}
 	return result;
 }
@@ -1011,14 +1786,15 @@ bool CAssetWriter::RollForward (SAssetWriteReport& OutReport, FString* OutError)
 	}
 	if (result.Error == EVcsError::None)
 	{
-		result = Execute(plan, OutReport);
+		result = Execute(plan, true, OutReport);
 	}
 	if (result.Error != EVcsError::None)
 	{
 		OutReport.bLeftUnfinished = true;
+		OutReport.WhyUnfinished = result.Message;
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("the operation '{}' could not be finished: {}", entry.Op.Verb, result.Message);
+			*OutError = result.Message;
 		}
 		return false;
 	}
@@ -1031,9 +1807,88 @@ bool CAssetWriter::RollForward (SAssetWriteReport& OutReport, FString* OutError)
 }
 
 
+bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutReport, FString* OutError)
+{
+	OutReport = SAssetWriteReport();
+	const auto fail = [OutError] (FString Reason)
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = std::move(Reason);
+		}
+		return false;
+	};
+	FString error;
+	SOpJournalContents contents;
+	if (!ReadOpJournal(Journal.GetPath(), contents, &error) && !contents.bDamaged)
+	{
+		return fail(std::move(error));
+	}
+	if (!contents.bDamaged && !contents.Unfinished.has_value())
+	{
+		return fail("no operation is unfinished");
+	}
+	const FString journal = ToDisplayText(FString::FromPath(Journal.GetPath()));
+	if (!Desc.bHoldsLock)
+	{
+		return fail(FString::Format(
+			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
+	}
+	if (!Journal.Clear(&error))
+	{
+		return fail(std::move(error));
+	}
+	if (contents.bDamaged)
+	{
+		OutLeft = SOpJournalEntry();
+		log::Warning(
+			log::Assets, "The damaged operation journal '{}' was emptied: what it held is not known.", journal);
+		return true;
+	}
+
+	OutLeft = std::move(*contents.Unfinished);
+	FileHashes_T hashes;
+	for (size_t index = 0u; index < OutLeft.Op.Steps.size(); ++index)
+	{
+		const SAssetOpStep& step = OutLeft.Op.Steps[index];
+		std::filesystem::path path;
+		std::filesystem::path to;
+		IVcsProvider* provider = nullptr;
+		bool bDone = false;
+		switch (step.Kind)
+		{
+			case EAssetOpStep::WriteFile:
+				bDone = Resolve(step.Path, path, provider) && HoldsBytes(path, step.Bytes);
+				break;
+			case EAssetOpStep::CopyFile:
+				if (Resolve(step.ToPath, to, provider))
+				{
+					platform::RemoveFile(GetCopyTempPath(to, OutLeft.Op.Id, index));
+					bDone = hashes.Compare(to, step.Hash) == FileContent_E::Same;
+				}
+				break;
+			case EAssetOpStep::Move:
+				bDone = Resolve(step.Path, path, provider) && Resolve(step.ToPath, to, provider)
+					&& (IsCaseOnly(step.Path, step.ToPath) ? IsSpelledOnDisk(to) : !Exists(path) && Exists(to));
+				break;
+			case EAssetOpStep::Trash: bDone = Resolve(step.Path, path, provider) && !Exists(path); break;
+			case EAssetOpStep::MakeFolder: bDone = Resolve(step.Path, path, provider) && HasFolder(path); break;
+			case EAssetOpStep::RemoveEmptyFolder: bDone = Resolve(step.Path, path, provider) && !HasFolder(path); break;
+		}
+		OutReport.Results.push_back(bDone ? AssetStepResult_E::AlreadySo : AssetStepResult_E::NotRun);
+	}
+	log::Info(
+		log::Assets, "The operation '{}' was ended unfinished: {} of its {} steps are done.", OutLeft.Op.Verb,
+		std::count(OutReport.Results.begin(), OutReport.Results.end(), AssetStepResult_E::AlreadySo),
+		OutReport.Results.size());
+	return true;
+}
+
+
 void ForEachExpectedWrite (
 	const SAssetOp& Op,
-	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit)
+	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit,
+	const CMountTable* Mounts)
 {
 	for (const SAssetOpStep& step : Op.Steps)
 	{
@@ -1041,6 +1896,73 @@ void ForEachExpectedWrite (
 		{
 			Visit(step.Path, hash::HashContent(step.Bytes), step.Bytes.size());
 		}
+		else if (step.Kind == EAssetOpStep::CopyFile)
+		{
+			std::optional<std::filesystem::path> source;
+			if (Mounts != nullptr)
+			{
+				source = GetKeptFilePath(step, *Mounts);
+				source = source.has_value() ? std::move(source) : Mounts->FromMountPath(step.Path);
+			}
+			if (!source.has_value() && step.Path.ToPath().is_absolute())
+			{
+				source = step.Path.ToPath();
+			}
+			const std::optional<platform::SFileStat> stat = source.has_value() ? platform::Stat(*source) : std::nullopt;
+			if (stat.has_value() && !stat->bDirectory)
+			{
+				Visit(step.ToPath, step.Hash, stat->Size);
+			}
+		}
 	}
+}
+
+void AddRolledForward (const SAssetOp& Op, const RolledOp_D& Rolled, SAssetWriteReport& InOutReport)
+{
+	const std::vector<SAssetOpStep>& logged = Rolled.Entry.Op.Steps;
+	const SAssetWriteReport& replay = Rolled.Report;
+	const auto getKey = [] (const SAssetOpStep& Step)
+	{
+		// No name of a file has a line break in it.
+		return FString::Format("{}\n{}\n{}", static_cast<uint32>(Step.Kind), Step.Path, Step.ToPath);
+	};
+	TStringMap<AssetStepResult_E> results;
+	for (size_t index = 0u; index < std::min(logged.size(), replay.Results.size()); ++index)
+	{
+		results.emplace(getKey(logged[index]), replay.Results[index]);
+	}
+	InOutReport.Results.resize(Op.Steps.size(), AssetStepResult_E::NotRun);
+	for (size_t index = 0u; index < Op.Steps.size(); ++index)
+	{
+		const auto found = results.find(getKey(Op.Steps[index]));
+		if (found == results.end())
+		{
+			continue;   // left out before Begin: there was nothing to do
+		}
+		AssetStepResult_E& first = InOutReport.Results[index];
+		if (found->second != AssetStepResult_E::AlreadySo)
+		{
+			first = found->second;
+		}
+		else if (first == AssetStepResult_E::NotRun)
+		{
+			first = AssetStepResult_E::Ran;
+		}
+	}
+	InOutReport.bLeftUnfinished = false;
+	InOutReport.WhyUnfinished.Clear();
+	InOutReport.bRefusedByVcs = false;
+	InOutReport.bChangedDisk = InOutReport.bChangedDisk || replay.bChangedDisk;
+	InOutReport.bStale = InOutReport.bStale || replay.bStale;
+	InOutReport.StepsRun += replay.StepsRun;
+	InOutReport.Changed.insert(InOutReport.Changed.end(), replay.Changed.begin(), replay.Changed.end());
+	InOutReport.Whys.insert(InOutReport.Whys.end(), replay.Whys.begin(), replay.Whys.end());
+	InOutReport.AddRefusal = replay.AddRefusal;
+	InOutReport.NotAdded = replay.NotAdded;
+}
+
+std::filesystem::path GetCopyTempPath (const std::filesystem::path& Target, const SGuid& Id, size_t Step)
+{
+	return Target.parent_path() / FString::Format(".{}-{}.tmp", Id.ToString(), Step).ToPath();
 }
 }

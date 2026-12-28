@@ -275,14 +275,26 @@ bool CheckAtomicTarget (const std::filesystem::path& Path, FString* OutError)
 	return true;
 }
 
+// Whether the file at Path is the one that Seen was taken of, and nobody has written it since.
+bool IsUnchanged (const std::filesystem::path& Path, const SFileStat& Seen)
+{
+	const std::optional<SFileStat> now = Stat(Path);
+	return now.has_value() && !now->bDirectory && now->Identity == Seen.Identity && now->Size == Seen.Size
+		&& now->LastWriteTime == Seen.LastWriteTime;
+}
+
 // ReplaceFileAtomic (FileSystem.h) at either durability: Fast renames without write-through and
 // flushes nothing (RenamePosix), and its fallback moves without MOVEFILE_WRITE_THROUGH; the retries
-// are the same.
+// are the same. With Replaced only over that very file: it is looked at before each try, since what
+// a holder kept from being replaced may be saved by the time that he lets go of it. bOutChanged:
+// it was another one, and stays.
 bool ReplaceAtomically (
 	const std::filesystem::path& Temp,
 	const std::filesystem::path& Target,
 	EWriteDurability Durability,
-	FString* OutError)
+	FString* OutError,
+	const SFileStat* Replaced = nullptr,
+	bool* bOutChanged = nullptr)
 {
 	// Absolute (the rename's name would be resolved against the working directory too, but an
 	// absolute one cannot surprise), and extended-length where long: WriteFileAtomic's temporary
@@ -297,6 +309,13 @@ bool ReplaceAtomically (
 	DWORD sleptMs = 0u;
 	while (true)
 	{
+		if (Replaced != nullptr && !IsUnchanged(Target, *Replaced))
+		{
+			windows::SetErrorText(
+				OutError, "Cannot replace", Target, "it is not the file any more that was to be replaced");
+			*bOutChanged = true;
+			return false;
+		}
 		DWORD error = ERROR_SUCCESS;
 		if (bPosix)
 		{
@@ -973,6 +992,194 @@ bool WriteFileNew (const std::filesystem::path& Path, std::span<const uint8> Byt
 	return false;
 }
 
+
+namespace
+{
+// Everything of From into the open and empty file To, flushed. Hash, when given, takes the bytes on the way. The read's own
+// outcome in OutRead; false: To cannot be written.
+bool StreamInto (
+	const std::filesystem::path& From,
+	HANDLE To,
+	const std::filesystem::path& ToPath,
+	hash::CContentHasher* Hash,
+	EStableRead& OutRead,
+	FString* OutError)
+{
+	bool bWritten = true;
+	OutRead = ReadFileChunksStable(From, [&] (std::span<const uint8> Bytes)
+	{
+		if (!bWritten)
+		{
+			return;
+		}
+		if (Hash != nullptr)
+		{
+			Hash->Update(Bytes);
+		}
+		bWritten = WriteAll(To, Bytes, ToPath, OutError);
+	});
+	if (bWritten && OutRead == EStableRead::Stable && !FlushFileBuffers(To))
+	{
+		windows::SetError(OutError, "Cannot flush", ToPath, GetLastError());
+		bWritten = false;
+	}
+	return bWritten;
+}
+}
+
+
+CopyFileResult_E CopyFileNew (
+	const std::filesystem::path& From,
+	const std::filesystem::path& To,
+	const std::filesystem::path& Temp,
+	const hash::SContentHash& Hash,
+	const SFileStat* Replaced,
+	FString* OutError)
+{
+	if (!CheckAtomicTarget(To, OutError))
+	{
+		return CopyFileResult_E::Failed;
+	}
+	const std::filesystem::path temp = windows::ToWin32Path(Temp);
+	const auto fail = [&temp] (CopyFileResult_E Result)
+	{
+		DeleteFileW(temp.c_str());
+		return Result;
+	};
+
+	EStableRead read = EStableRead::Changed;
+	hash::CContentHasher hasher;
+	// Once more from the start while somebody writes From or holds it locked, for as long as a rename waits for a holder.
+	DWORD sleepMs = 1u;
+	for (DWORD sleptMs = 0u; read == EStableRead::Changed;)
+	{
+		CScopedHandle file(
+			CreateFileW(temp.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+		if (!file.IsValid())
+		{
+			windows::SetError(OutError, "Cannot create a temporary file for", To, GetLastError());
+			return CopyFileResult_E::Failed;
+		}
+		hasher.Reset();
+		bool bWritten = StreamInto(From, file.Get(), Temp, &hasher, read, OutError);
+		if (!file.Reset() && bWritten)
+		{
+			windows::SetError(OutError, "Cannot close", Temp, GetLastError());
+			bWritten = false;
+		}
+		if (!bWritten)
+		{
+			return fail(CopyFileResult_E::Failed);
+		}
+		if (read == EStableRead::Changed)
+		{
+			if (sleptMs >= ReplaceRetryBudgetMs || !Stat(From).has_value())
+			{
+				break;
+			}
+			Sleep(sleepMs);
+			sleptMs += sleepMs;
+			sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
+		}
+	}
+	if (read != EStableRead::Stable)
+	{
+		const std::optional<SFileStat> source = Stat(From);
+		if (!source.has_value() || source->bDirectory)
+		{
+			windows::SetErrorText(OutError, "Cannot copy", From, "the file is gone");
+			return fail(CopyFileResult_E::SourceChanged);
+		}
+		windows::SetErrorText(OutError, "Cannot copy", From, "it cannot be read, or another program is writing it");
+		return fail(CopyFileResult_E::Failed);
+	}
+	if (hasher.Finalize() != Hash)
+	{
+		windows::SetErrorText(
+			OutError, "Cannot copy", From, "it does not hold the bytes any more that were to be copied");
+		return fail(CopyFileResult_E::SourceChanged);
+	}
+
+	if (Replaced == nullptr)
+	{
+		if (MoveFileNoReplace(Temp, To, OutError))
+		{
+			return CopyFileResult_E::Copied;
+		}
+		return fail(Stat(To).has_value() ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
+	}
+	bool bChanged = false;
+	if (ReplaceAtomically(Temp, To, EWriteDurability::Durable, OutError, Replaced, &bChanged))
+	{
+		return CopyFileResult_E::Copied;
+	}
+	return fail(bChanged ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
+}
+
+bool LinkOrCopyFile (
+	const std::filesystem::path& From,
+	const std::filesystem::path& To,
+	FString* OutError,
+	bool* bOutLinked)
+{
+	const std::filesystem::path to = windows::ToWin32Path(To);
+	const bool bLinked = CreateHardLinkW(to.c_str(), windows::ToWin32Path(From).c_str(), nullptr) != 0;
+	if (bOutLinked != nullptr)
+	{
+		*bOutLinked = bLinked;
+	}
+	if (bLinked)
+	{
+		return true;
+	}
+	CScopedHandle file(CreateFileW(to.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+	if (!file.IsValid())
+	{
+		windows::SetError(OutError, "Cannot create", To, GetLastError());
+		return false;
+	}
+	EStableRead read = EStableRead::Failed;
+	bool bWritten = StreamInto(From, file.Get(), To, nullptr, read, OutError);
+	if (!file.Reset() && bWritten)
+	{
+		windows::SetError(OutError, "Cannot close", To, GetLastError());
+		bWritten = false;
+	}
+	if (bWritten && read != EStableRead::Stable)
+	{
+		windows::SetErrorText(OutError, "Cannot copy", From, "it cannot be read, or another program is writing it");
+		bWritten = false;
+	}
+	if (!bWritten)
+	{
+		DeleteFileW(to.c_str());
+	}
+	return bWritten;
+}
+
+bool MakeFolder (const std::filesystem::path& Path, FString* OutError)
+{
+	CreateDirectories(Path);
+	const DWORD attributes = GetFileAttributesW(windows::ToWin32Path(Path).c_str());
+	if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+	{
+		return true;
+	}
+	if (attributes != INVALID_FILE_ATTRIBUTES)
+	{
+		windows::SetErrorText(OutError, "Cannot make the folder", Path, "a file has that name");
+		return false;
+	}
+	// Once more for the reason why.
+	const std::filesystem::path win32 = windows::ToWin32Path(Path, windows::MaxDirectoryPathUnits);
+	if (CreateDirectoryW(win32.c_str(), nullptr))
+	{
+		return true;
+	}
+	windows::SetError(OutError, "Cannot make the folder", Path, GetLastError());
+	return false;
+}
+
 bool WriteFileAtomic (
 	const std::filesystem::path& Path,
 	std::span<const uint8> Bytes,
@@ -1248,6 +1455,28 @@ bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& I
 	return true;
 }
 
+bool CanOpenForDelete (const std::filesystem::path& Path, FString* OutError)
+{
+	DWORD sleepMs = 1u;
+	for (DWORD sleptMs = 0u;;)
+	{
+		const CScopedHandle file(OpenForDelete(Path, 0u));
+		if (file.IsValid())
+		{
+			return true;
+		}
+		const DWORD error = GetLastError();
+		if ((error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) || sleptMs >= ReplaceRetryBudgetMs)
+		{
+			windows::SetError(OutError, "Cannot move or delete", Path, error);
+			return false;
+		}
+		Sleep(sleepMs);
+		sleptMs += sleepMs;
+		sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
+	}
+}
+
 EFileFailure ProbeOpenSharingReadOnly (const std::filesystem::path& Path)
 {
 	const std::filesystem::path win32 = windows::ToWin32Path(Path);
@@ -1310,6 +1539,39 @@ DWORD DeleteEntry (const std::filesystem::path& Path, bool bDirectory)
 }
 }
 
+
+bool RemoveEmptyFolder (const std::filesystem::path& Path, FString* OutError)
+{
+	if (OutError != nullptr)
+	{
+		OutError->Clear();
+	}
+	const DWORD attributes = GetFileAttributesW(windows::ToWin32Path(Path).c_str());
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+	{
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+		{
+			return true;
+		}
+		windows::SetError(OutError, "Cannot remove the folder", Path, error);
+		return false;
+	}
+	if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0u)
+	{
+		return true;   // a file has the name: no folder is here
+	}
+	if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+	{
+		return false;
+	}
+	const DWORD error = DeleteEntry(Path, true);
+	if (error != ERROR_SUCCESS && error != ERROR_DIR_NOT_EMPTY)
+	{
+		windows::SetError(OutError, "Cannot remove the folder", Path, error);
+	}
+	return error == ERROR_SUCCESS;
+}
 
 bool RemoveTree (const std::filesystem::path& Path, FString* OutError)
 {

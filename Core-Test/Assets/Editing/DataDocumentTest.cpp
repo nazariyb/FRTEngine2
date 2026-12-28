@@ -5,16 +5,18 @@
 //   in a command names its field;
 // - Reset deletes the own key, so the effective value comes from a table's `Defaults:`; removing an inherited entry writes
 //   a tombstone; a row edit changes only that row's bytes;
-// - the first edit that applies checks the file out, and one that does not apply asks the VCS nothing; Save checks the file
-//   out before it writes, never writes the meta, and writes canonical bytes; a file changed since it was read is never
-//   overwritten (stale), and Revert reads it again;
+// - the first edit that applies checks the file out, and one that does not apply asks the VCS nothing; a save's operation
+//   checks the file out before it writes, never writes the meta, and writes canonical bytes; a file changed since it was
+//   read is never overwritten (stale), and Revert reads it again;
 // - a refused check-out leaves the document read-only with the owner the VCS names; a read-only run edits and writes
 //   nothing; a newer build's document (TYPE005) opens read-only;
 // - unknown keys, `$note` and a nested `$version` ([G7]) survive an edit and a save, inside a whole value too;
 // - a field a keyed entry, a map entry or an optional's value leaves out reads as its element type's default, in the
 //   accessor as in ReadEffective, and an edit inside such a value keeps what it wrote (FindLeftOutDefault);
-// - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy; with a host pool the
-//   first check-out runs on a worker while the edit waits in the queue, and an edit that does not apply asks nothing;
+// - the set's queue changes nothing until ApplyPending, and a revert waits while a save is under way; a document that was
+//   changed since its save's bytes were taken stays dirty after it, one that has moved keeps its edits and steps, and a
+//   save's end tells nothing to a document that has read its file again since; with a host pool the first check-out runs on
+//   a worker while the edit waits in the queue, and an edit that does not apply asks nothing;
 // - a clean open document whose file changed on disk is read again and a dirty one says so, once per registry hash, and
 //   a registry that has not seen a save yet changes nothing;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;
@@ -33,9 +35,12 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -327,13 +332,11 @@ public:
 		return { Tree.Writer.get(), {} };
 	}
 
-	virtual void AfterWrite (const SAssetOp&) override { ++Writes; }
 	virtual jobs::CWorkerPool* GetWorkerPool () override { return Pool; }
 
 	test::meta::CWriterTree& Tree;
 	FString ReadOnlyReason;
 	bool bBusy = false;
-	uint32 Writes = 0u;
 	jobs::CWorkerPool* Pool = nullptr;   // null: the first check-out runs at once, on the test's thread
 };
 
@@ -369,8 +372,26 @@ struct SFixture
 		return document;
 	}
 
+	// Saves Document as the runner of the commands does: its bytes as one operation of the writer, and what became of it.
+	bool Save (CDataDocument& Document, FString& OutError)
+	{
+		DocumentSave_D save;
+		if (!Document.BeginSave(save, &OutError))
+		{
+			return false;
+		}
+		const SAssetCommandResult result =
+			RunAssetOp(*Tree.Writer, MakeSaveOp(Document.GetMountPath(), save, Document.GetDiskHash()));
+		const bool bWritten = result.IsOk() && !result.Report.bStale;
+		Writes += bWritten ? 1u : 0u;
+		Document.EndSave(save, bWritten);
+		OutError = bWritten ? FString() : result.Report.bStale ? FString("stale") : result.Vcs.Message;
+		return bWritten;
+	}
+
 	test::meta::CWriterTree Tree;
 	CTestHost Host;
+	uint32 Writes = 0u;
 };
 
 
@@ -688,7 +709,7 @@ TEST(DataDocumentTest, SaveChecksOutBeforeItWritesNeverWritesTheMetaAndWritesCan
 
 	FString fileDuringCheckOut;
 	fixture.Tree.Vcs.SetDuringNextCheckOut([&] { fileDuringCheckOut = fixture.Tree.Read(ItemPath); });
-	ASSERT_TRUE(document->Save(&error)) << error.CStr();
+	ASSERT_TRUE(fixture.Save(*document, error)) << error.CStr();
 	EXPECT_EQ(fileDuringCheckOut, FString(ItemText)) << "the save's check-out comes before its write";
 	const FString saved = fixture.Tree.Read(ItemPath);
 	EXPECT_EQ(saved, Emitted(*document));
@@ -699,13 +720,82 @@ TEST(DataDocumentTest, SaveChecksOutBeforeItWritesNeverWritesTheMetaAndWritesCan
 		EXPECT_EQ(call.Name, FString("CheckOut")) << "a save adds, moves and deletes nothing";
 	}
 	EXPECT_FALSE(document->IsDirty());
-	EXPECT_EQ(fixture.Host.Writes, 1u);
+	EXPECT_EQ(fixture.Writes, 1u);
 
 	// Canonical: the saved bytes parsed and emitted again are the same bytes.
 	reflect::CDataTree reread = Yaml(saved);
 	FString again;
 	ASSERT_TRUE(reflect::EmitDocument(reread, document->GetType(), again));
 	EXPECT_EQ(again, saved);
+}
+
+TEST(DataDocumentTest, WhatASaveWritesIsWhatTheDocumentWasWhenItWasTaken)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - два збереження");
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	const auto set = [&document] (FStringView Count)
+	{
+		EXPECT_TRUE(document->Execute(
+			SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", Count) }));
+	};
+	const hash::SContentHash read = document->GetDiskHash();
+	DocumentSave_D first;
+	DocumentSave_D second;
+	set("11");
+	ASSERT_TRUE(document->BeginSave(first));
+	set("12");
+	ASSERT_TRUE(document->BeginSave(second));
+	set("13");
+	EXPECT_NE(first.Text, second.Text);
+	EXPECT_EQ(document->GetDiskHash(), read) << "nothing is written yet";
+
+	document->EndSave(first, true);
+	EXPECT_TRUE(document->IsSaving());
+	EXPECT_TRUE(document->IsDirty());
+	EXPECT_EQ(document->GetDiskHash(), hash::HashContent(first.Text.View().AsBytes()));
+	document->EndSave(second, false);
+	EXPECT_FALSE(document->IsSaving());
+	EXPECT_EQ(document->GetDiskHash(), hash::HashContent(first.Text.View().AsBytes())) << "the second wrote nothing";
+	document->EndSave(second, true);   // it was finished later
+	EXPECT_EQ(document->GetDiskHash(), hash::HashContent(second.Text.View().AsBytes()));
+	EXPECT_TRUE(document->IsDirty());
+	EXPECT_TRUE(document->Undo());
+	EXPECT_FALSE(document->IsDirty()) << "12 is what the file has";
+
+	// Read again since: an answer that comes late says nothing about the bytes that it has now.
+	ASSERT_TRUE(document->BeginSave(first));
+	ASSERT_TRUE(document->Revert());
+	document->EndSave(first, true);
+	EXPECT_EQ(document->GetDiskHash(), read);
+	EXPECT_FALSE(document->IsDirty());
+}
+
+TEST(DataDocumentTest, ADocumentThatFollowsItsFileKeepsItsEditsAndItsSteps)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - переїзд");
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	FString error;
+	ASSERT_TRUE(document->Execute(
+		SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "11") }, &error));
+	constexpr FStringLiteral moved = "/Project/Переїхало.frt";
+	std::error_code ec;
+	std::filesystem::rename(fixture.Tree.Abs(ItemPath), fixture.Tree.Abs(moved), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	document->FollowFile(moved);
+	EXPECT_EQ(document->GetMountPath(), moved);
+	EXPECT_TRUE(document->IsDirty());
+	EXPECT_TRUE(document->CanUndo());
+	ASSERT_TRUE(fixture.Save(*document, error)) << error.CStr();
+	EXPECT_NE(fixture.Tree.Read(moved).View().Find("Count: 11"), FStringView::NotFound);
+	EXPECT_FALSE(fixture.Tree.Exists(ItemPath));
 }
 
 TEST(DataDocumentTest, AFileChangedSinceItWasReadIsNeverOverwrittenAndRevertReadsItAgain)
@@ -721,8 +811,8 @@ TEST(DataDocumentTest, AFileChangedSinceItWasReadIsNeverOverwrittenAndRevertRead
 	constexpr FStringLiteral theirs = "$type: EditTest.Item\nCount: 40\n";
 	fixture.Tree.Write(ItemPath, theirs);
 	FString error;
-	EXPECT_FALSE(document->Save(&error));
-	EXPECT_NE(error.View().Find("changed on disk"), FStringView::NotFound) << error.CStr();
+	EXPECT_FALSE(fixture.Save(*document, error));
+	EXPECT_EQ(error, "stale");
 	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(theirs)) << "never overwritten";
 	EXPECT_TRUE(document->IsDirty());
 	ASSERT_TRUE(document->Revert(&error)) << error.CStr();
@@ -752,7 +842,7 @@ TEST(DataDocumentTest, ARefusedCheckOutLeavesTheDocumentReadOnlyNamingTheOwner)
 	EXPECT_NE(document->GetReadOnlyReason().View().Find("Олеся"), FStringView::NotFound)
 		<< document->GetReadOnlyReason().CStr();
 	EXPECT_EQ(Emitted(*document), before);
-	EXPECT_FALSE(document->Save(&error));
+	EXPECT_FALSE(fixture.Save(*document, error));
 	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(ItemText));
 
 	// The lock released: Revert reads the file again and asks again, so the next edit checks it out.
@@ -779,10 +869,10 @@ TEST(DataDocumentTest, AReadOnlyRunCannotEditOrWriteAndANewerBuildsDocumentOpens
 	FString error;
 	EXPECT_FALSE(document->Execute(
 		SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "11") }, &error));
-	EXPECT_FALSE(document->Save(&error));
+	EXPECT_FALSE(fixture.Save(*document, error));
 	EXPECT_TRUE(fixture.Tree.Vcs.GetCalls().empty()) << "a read-only run asks the VCS nothing";
 	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(ItemText));
-	EXPECT_EQ(fixture.Host.Writes, 0u);
+	EXPECT_EQ(fixture.Writes, 0u);
 
 	// TYPE005: written by a newer build.
 	fixture.Host.ReadOnlyReason.Clear();
@@ -818,7 +908,7 @@ TEST(DataDocumentTest, UnknownKeysNotesAndANestedVersionSurviveAnEditAndASave)
 	{
 		ASSERT_TRUE(document->Execute(SAssetCommand { item, edit }, &error)) << error.CStr();
 	}
-	ASSERT_TRUE(document->Save(&error)) << error.CStr();
+	ASSERT_TRUE(fixture.Save(*document, error)) << error.CStr();
 	const FString saved = fixture.Tree.Read(ItemPath);
 	for (const FStringView kept : {
 		FStringView("Legacy: kept as written"), FStringView("$note: a crate of ammunition"),
@@ -834,7 +924,7 @@ TEST(DataDocumentTest, UnknownKeysNotesAndANestedVersionSurviveAnEditAndASave)
 	EXPECT_EQ(reread.GetRoot().Find("Spare.Speed").GetText(), FStringView("6"));
 }
 
-TEST(DataDocumentTest, TheSetsQueueChangesNothingUntilApplyPendingAndASaveWaitsForABusyWriter)
+TEST(DataDocumentTest, TheSetsQueueChangesNothingUntilApplyPendingAndARevertWaitsForASave)
 {
 	FRT_TEST_MEMORY_POOL();
 	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
@@ -867,20 +957,27 @@ TEST(DataDocumentTest, TheSetsQueueChangesNothingUntilApplyPendingAndASaveWaitsF
 	EXPECT_EQ(set.GetDirtyDocuments().front(), document);
 	EXPECT_FALSE(set.Close(item)) << "a dirty document stays open";
 
-	fixture.Host.bBusy = true;
 	set.RequestSave(item);
+	EXPECT_FALSE(set.HasPending()) << "nobody writes files for a set without commands";
+	EXPECT_TRUE(document->IsStatusError());
+
+	// What a save writes is taken in its turn; an undo behind it goes on, a revert waits until the file is written.
+	set.RequestBeginSave(item);
+	const std::shared_ptr<const DocumentRequest_D> taken = set.FollowLastRequest();
 	set.RequestUndo(item);
-	EXPECT_EQ(set.ApplyPending(), 0u);
-	EXPECT_TRUE(set.HasPending()) << "the save, and what follows it, wait for the writer";
-	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(ItemText));
-	fixture.Host.bBusy = false;
-	EXPECT_EQ(set.ApplyPending(), 2u);
-	EXPECT_FALSE(set.HasPending());
-	EXPECT_NE(fixture.Tree.Read(ItemPath).View().Find("Count: 5"), FStringView::NotFound);
-	EXPECT_EQ(access.Read("Count").GetText(), FStringView("3")) << "the undo after the save";
-	EXPECT_TRUE(document->IsDirty());
 	set.RequestRevert(item);
+	EXPECT_EQ(set.ApplyPending(), 2u);
+	ASSERT_TRUE(taken->bEnded && !taken->bRefused && taken->Save.has_value());
+	EXPECT_NE(taken->Save->Text.View().Find("Count: 5"), FStringView::NotFound);
+	EXPECT_TRUE(document->IsSaving());
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("3")) << "the undo after it";
+	EXPECT_EQ(set.ApplyPending(), 0u);
+	EXPECT_TRUE(set.HasPending());
+	fixture.Tree.Write(ItemPath, taken->Save->Text);
+	document->EndSave(*taken->Save, true);
+	EXPECT_TRUE(document->IsDirty()) << "it was changed since";
 	EXPECT_EQ(set.ApplyPending(), 1u);
+	EXPECT_FALSE(document->IsDirty());
 	EXPECT_EQ(access.Read("Count").GetText(), FStringView("5")) << "revert reads the saved file";
 	EXPECT_TRUE(set.Close(item));
 	EXPECT_EQ(access.GetDocument(), nullptr);
@@ -1100,7 +1197,7 @@ TEST(DataDocumentTest, AnOpenDocumentWhoseFileChangedOnDiskIsReadAgainWhenCleanA
 	ASSERT_TRUE(
 		itemDocument->Execute(SAssetCommand { item, Edit(reflect::EReflectedEditOp::Set, "Count", "41") }, &error))
 		<< error.CStr();
-	ASSERT_TRUE(itemDocument->Save(&error)) << error.CStr();
+	ASSERT_TRUE(fixture.Save(*itemDocument, error)) << error.CStr();
 	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u);
 	EXPECT_FALSE(set.HasPending());
 	registry[FString(ItemPath)] = itemDocument->GetDiskHash();
@@ -1251,12 +1348,12 @@ TEST(DataDocumentTest, ALegacyMaterialOpensReadOnlyWithItsReasonAndNeitherAnEdit
 	EXPECT_FALSE(document->Execute(
 		SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "roughness", "0.25") }, &error));
 	EXPECT_FALSE(document->IsDirty());
-	EXPECT_FALSE(document->Save(&error));
+	EXPECT_FALSE(fixture.Save(*document, error));
 	EXPECT_NE(error.View().Find("migrate material-refs`, then"), FStringView::NotFound) << error.CStr();
 	EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), FString(LegacyMaterialText))
 		<< "a .frt-shaped text never lands in a .frtmat.yml";
 	EXPECT_TRUE(fixture.Tree.Vcs.GetCalls().empty()) << "nothing asked the VCS";
-	EXPECT_EQ(fixture.Host.Writes, 0u);
+	EXPECT_EQ(fixture.Writes, 0u);
 	ASSERT_TRUE(document->Revert(&error)) << error.CStr();
 	EXPECT_TRUE(document->IsReadOnly()) << "read again, still the legacy file";
 	EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), FString(LegacyMaterialText));
@@ -1293,10 +1390,10 @@ TEST(DataDocumentTest, ALegacyMaterialStoredWithAByteOrderMarkOrAsUtf16OpensRead
 		ASSERT_TRUE(color.IsSequence());
 		EXPECT_EQ(color.GetValue(1u).GetText(), FStringView("0.45"));
 		FString error;
-		EXPECT_FALSE(document->Save(&error));
+		EXPECT_FALSE(fixture.Save(*document, error));
 		EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), stored) << "its stored bytes, mark and encoding included";
 	}
-	EXPECT_EQ(fixture.Host.Writes, 0u);
+	EXPECT_EQ(fixture.Writes, 0u);
 }
 
 TEST(DataDocumentTest, AMaterialDocumentEditsAndSavesItsCanonicalBytesAndNeverItsMeta)
@@ -1322,7 +1419,7 @@ TEST(DataDocumentTest, AMaterialDocumentEditsAndSavesItsCanonicalBytesAndNeverIt
 		<< error.CStr();
 	EXPECT_TRUE(document->IsDirty());
 	EXPECT_EQ(EffectiveText(*document, document->GetId(), "roughness"), FString("0.25"));
-	ASSERT_TRUE(document->Save(&error)) << error.CStr();
+	ASSERT_TRUE(fixture.Save(*document, error)) << error.CStr();
 	const FString saved = fixture.Tree.Read(MaterialPath);
 	EXPECT_EQ(saved, Emitted(*document));
 	EXPECT_NE(saved.View().Find("roughness: 0.25"), FStringView::NotFound) << saved.CStr();
@@ -1330,7 +1427,7 @@ TEST(DataDocumentTest, AMaterialDocumentEditsAndSavesItsCanonicalBytesAndNeverIt
 	EXPECT_TRUE(saved.StartsWith("$type: frt.Material\n$version: 4\n")) << saved.CStr();
 	EXPECT_EQ(fixture.Tree.Read(metaPath), meta) << "the meta is never written";
 	EXPECT_FALSE(document->IsDirty());
-	EXPECT_EQ(fixture.Host.Writes, 1u);
+	EXPECT_EQ(fixture.Writes, 1u);
 	reflect::CDataTree reread = Yaml(saved);
 	FString again;
 	ASSERT_TRUE(reflect::EmitDocument(reread, document->GetType(), again));

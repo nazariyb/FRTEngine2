@@ -319,6 +319,7 @@ struct SRequest
 	std::vector<HAsset> Pins;   // the hard closure, one InFlight count each while bPinsHeld
 	bool bPinsHeld = false;
 	uint32 Unresolved = 0u;
+	bool bAwaitsLabels = false;   // an unresolved entry names a sub-asset of a file whose labels are pending
 	std::vector<TUniqueFunction<void(CStreamableHandle&)>> Callbacks;
 	FString DebugName;       // "MyGame.cpp:142" (empty in Release)
 	FString RequesterFile;   // the requester's file, copied (never a pointer into its module)
@@ -388,6 +389,7 @@ struct SSlotLoad
 	uint64 TypeEpoch = 0u;            // the worker pool's epoch when the load started
 	std::vector<HAsset> Deps;         // direct hard dependencies (the closure walk's)
 	std::vector<SAssetId64> DepIds;   // their ids, entry for entry: a later walk finds or makes each again by id
+	uint64 ListedDeps = 0u;           // HashDepIds of what the catalog listed then: Deps lacks the edge back of a cycle
 	bool bDepsKnown = false;
 	bool bPrivateRefsHeld = false;   // one private ref on each live entry of Deps (loading, Ready)
 	bool bRevive = false;            // a Cached owner revived while a dependency it lost loads again: WaitingDeps,
@@ -451,6 +453,7 @@ struct SSlotLoad
 	uint64 ShadowBytes = 0u;            // the swapped-in payload's charge
 	std::vector<HAsset> ShadowPins;     // a shadow's closure pins (InFlight), until its swap or failure
 	bool bReloadQueued = false;         // listed in SImpl::ReloadQueue
+	bool bHeldBack = false;             // waits in Building, as the catalog held a change of its asset back (ReleaseHeldLoads)
 	bool bReloadAfterBarrier = false;   // a reload the barrier dropped: queued again at the resume
 };
 
@@ -798,13 +801,30 @@ struct CStreamableManager::SImpl
 	void RefreshCodeTypeClosure (HAsset Slot, const SSlotLoad& Load);
 	// The Failed slot of an id the catalog does not hold once its scan is complete (the one already made, or a new one
 	// whose failure is published in issue order, at Key; one that still loads moves to Key when that is earlier), pinned for
-	// Request.
+	// Request. NoLabels: why the labels of the file it is of will not come (AwaitsLabels); empty when no such file is known.
 	HAsset CreateUnknownSlot (
 		SAssetId64 Id,
 		FStringView Path,
 		SRequest& Request,
 		SIssueOrder Key,
-		std::vector<HAsset>& Started);
+		std::vector<HAsset>& Started,
+		FStringView NoLabels = {});
+	/**
+	 * Whether the labels of Asset's file are still to come, for something that names a sub-asset the catalog does not know:
+	 * asks the build provider for the asset at Priority, which escalates the export that gives them. Asset is the file's main
+	 * one: every importer with an export names a build for it, also while the file keeps the labels of an earlier export.
+	 * False: they will not come (the importer is unavailable, the export failed), and OutWhy, when given, takes the provider's
+	 * text.
+	 */
+	[[nodiscard]] bool AwaitsLabels (SAssetId64 Asset, ELoadPriority Priority, FString* OutWhy = nullptr);
+	// The same of an asset that the catalog found without labels (ICatalog::FindUnlabelledAsset). When false, OutWhy says why.
+	[[nodiscard]] bool AwaitsLabels (const UnlabelledAsset_D& Asset, ELoadPriority Priority, FString& OutWhy);
+	/**
+	 * Whether Slot's load waits because its asset has a hard reference into a file whose labels are pending: the closure it
+	 * walked lacks that sub-asset. Once the labels are there the catalog lists the asset as changed, and the load starts
+	 * again with the closure that has it.
+	 */
+	[[nodiscard]] bool AwaitsDependencyLabels (HAsset Slot, const SSlotLoad& Load);
 	// The path resolves now: its unknown slot is forgotten, and freed when nothing holds it (else at its zero refs).
 	void ForgetUnknownPath (const FString& Path);
 	void StartLoad (HAsset Slot, ELoadPriority Priority);
@@ -901,6 +921,16 @@ struct CStreamableManager::SImpl
 	// kept only for slots that existed (DeferWaitChanges), applied by the next full Pump (ApplyWaitChanges, step 2).
 	void DeferWaitChanges ();
 	void ApplyWaitChanges ();
+	/**
+	 * Lets each load go on that waited for a change the catalog held back (ICatalog::HoldsChangeOf) and does no longer, and
+	 * returns how many. The catalog lists a change only if there still is one at the end; but the load may have taken its
+	 * dependencies in between, when a part of them was missing. One whose dependencies are others now starts again; a
+	 * reload's shadow is dropped then, and the next full Pump reloads its slot.
+	 */
+	uint32 ReleaseHeldLoads ();
+	// Whether Slot can hold what the catalog says its asset is, the catalog lists the hard dependencies that Load was started
+	// with, and none of them failed: a file that was away for a moment may be there now, and only a new walk asks for it again.
+	[[nodiscard]] bool IsAsCataloged (HAsset Slot, const SSlotLoad& Load) const;
 
 	uint32 WaitRound (EPumpScope Scope);
 	// Decision 53: whether another round could change a wait's predicate. A Frame-scope wait's rounds are full Pumps, so for
@@ -978,7 +1008,8 @@ struct CStreamableManager::SImpl
 
 	// ---- Reload (StreamableManager.cpp) ----
 	void QueueReload (HAsset Slot);
-	void StartQueuedReloads ();
+	// How many of them it dealt with: one whose change the catalog holds back stays queued.
+	uint32 StartQueuedReloads ();
 	void StartShadow (HAsset Slot);
 	// A shadow's Publish and FailSlot.
 	void FinishShadow (HAsset Shadow, SSlotLoad& Load);

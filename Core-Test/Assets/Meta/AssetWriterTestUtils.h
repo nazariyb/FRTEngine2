@@ -1,7 +1,8 @@
 #pragma once
 
 // Helpers of the asset writer and command tests: a scratch engine and project (non-ASCII, a handful of files) with their
-// mount table, a recording provider per mount, a writer that holds the lock, and file helpers by mount path.
+// mount table, a recording provider per mount, a writer that holds the lock, and file helpers by mount path; the steps of a
+// planned operation, over files whose text the test knows.
 
 #include <gtest/gtest.h>
 
@@ -21,6 +22,7 @@
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Containers/String.h"
+#include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
@@ -53,6 +55,76 @@ inline FString MakeMetaText (const assets::SGuid& Guid, std::vector<FString> For
 	FString text;
 	EXPECT_TRUE(assets::EmitMeta(meta, text));
 	return text;
+}
+
+// A create (Prior Absent).
+inline assets::SAssetOpStep WriteStep (FStringView Path, FStringView Text)
+{
+	assets::SAssetOpStep step;
+	step.Kind = assets::EAssetOpStep::WriteFile;
+	step.Path = FString(Path);
+	step.Bytes.assign(Text.AsBytes().begin(), Text.AsBytes().end());
+	return step;
+}
+
+// A rewrite of a file the planner read as Read.
+inline assets::SAssetOpStep RewriteStep (FStringView Path, FStringView Text, FStringView Read)
+{
+	assets::SAssetOpStep step = WriteStep(Path, Text);
+	step.Prior = assets::EAssetOpPrior::Holds;
+	step.PriorHash = hash::HashContent(Read.AsBytes());
+	return step;
+}
+
+inline assets::SAssetOpStep PathStep (assets::EAssetOpStep Kind, FStringView Path, FStringView ToPath = FStringView())
+{
+	assets::SAssetOpStep step;
+	step.Kind = Kind;
+	step.Path = FString(Path);
+	step.ToPath = FString(ToPath);
+	return step;
+}
+
+inline hash::SContentHash HashOf (FStringView Text)
+{
+	return hash::HashContent(Text.AsBytes());
+}
+
+// A Move or a Trash of a file that holds Text.
+inline assets::SAssetOpStep FileStep (
+	assets::EAssetOpStep Kind,
+	FStringView Path,
+	FStringView Text,
+	FStringView ToPath = FStringView())
+{
+	assets::SAssetOpStep step = PathStep(Kind, Path, ToPath);
+	step.Hash = HashOf(Text);
+	return step;
+}
+
+// A copy of a file that holds Text to where none is, or over one that holds *Read.
+inline assets::SAssetOpStep CopyStep (
+	FStringView From,
+	FStringView To,
+	FStringView Text,
+	std::optional<FStringView> Read = std::nullopt)
+{
+	assets::SAssetOpStep step = FileStep(assets::EAssetOpStep::CopyFile, From, Text, To);
+	if (Read.has_value())
+	{
+		step.Prior = assets::EAssetOpPrior::Holds;
+		step.PriorHash = HashOf(*Read);
+	}
+	return step;
+}
+
+inline assets::SAssetOp MakeOp (std::vector<assets::SAssetOpStep> Steps)
+{
+	assets::SAssetOp op;
+	op.Id = assets::SGuid::NewRandom();
+	op.Verb = "test";
+	op.Steps = std::move(Steps);
+	return op;
 }
 
 

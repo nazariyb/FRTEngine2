@@ -169,11 +169,12 @@ bool CheckGroupDepth (const SAssetQuery& Query, uint32 Depth, SQueryError& OutEr
 // ---------------- Values ----------------
 
 /**
- * A reference value's target: the 64-bit id its key's column holds for it. Value is a literal (Type None) or an id from code;
- * What: the key, for the message. False: Error is set, since each store says in its own words why it finds nothing.
+ * A reference value's target, appended to OutIds: every 64-bit id that its key's column may hold for it. Value is a literal
+ * (Type None) or an id from code; What: the key, for the message. False: Error is set, since each store says in its own words
+ * why it finds nothing.
  */
-using FResolveReference =
-	TFunctionRef<bool(const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)>;
+using FResolveReference = TFunctionRef<
+	bool(const STagValue& Value, uint32 Column, FStringView What, std::vector<uint64>& OutIds, SQueryError& OutError)>;
 
 /**
  * A predicate on one tag key of type KeyType. Key: "Type.Key", for messages. EnumType: the key's enum (FindEnumOfKey), or
