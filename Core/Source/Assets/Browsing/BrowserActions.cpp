@@ -680,12 +680,9 @@ BrowserDrop_D JudgeBrowserDrop (
 		}
 		else if (!bHere)
 		{
-			const BrowserName_D name = SplitBrowserName(from, bFolder);
+			// Which names are free only the plan knows: that of a data asset may be taken in another folder.
 			item.To = MakeChildMountPath(Folder, leaf);
-			for (uint32 i = 1u; !IsFree(view, item.To) || !taken.insert(item.To).second; ++i)
-			{
-				item.To = MakeChildMountPath(Folder, FString::Format("{}_{}{}", name.Stem, i, name.Extension));
-			}
+			item.OnTaken = OnTaken_E::KeepBoth;
 		}
 		only = FString(leaf);
 		folders += bFolder ? 1u : 0u;

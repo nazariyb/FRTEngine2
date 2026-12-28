@@ -463,13 +463,15 @@ TEST(BrowserActionsTest, ADragBetweenOwnersIsACopyAndEqualNamesDoNotMeet)
 	world.Store.Commit(std::move(delta));
 	EXPECT_EQ(world.Drop({ kTexture }, "/Project/Models"), "no: there is a Rock2.png in /Project/Models already");
 	EXPECT_EQ(world.Drop({ kTexture }, "/Project/Models", true), "Duplicate Rock2.png to /Project/Models");
-	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Models/Rock2_1.png");
+	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Models/Rock2.png");
+	EXPECT_EQ(world.Dropped->Items[0].OnTaken, OnTaken_E::KeepBoth) << "the plan finds a free name";
 	EXPECT_EQ(
 		world.Drop({ kTexture, "/Project/Models/Rock2.png" }, "/Project"), "no: two of them are called Rock2.png");
 	EXPECT_EQ(
 		world.Drop({ kTexture, "/Project/Models/Rock2.png" }, "/Project", true), "Duplicate 2 assets to /Project");
 	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Rock2.png");
-	EXPECT_EQ(world.Dropped->Items[1].To, "/Project/Rock2_1.png");
+	EXPECT_EQ(world.Dropped->Items[1].To, "/Project/Rock2.png");
+	EXPECT_EQ(world.Dropped->Items[1].OnTaken, OnTaken_E::KeepBoth);
 }
 
 TEST(BrowserActionsTest, FilesOfTheDiskAreToldApartByWhereTheyLie)

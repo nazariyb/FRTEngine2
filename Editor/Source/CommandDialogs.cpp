@@ -519,21 +519,26 @@ void MakeMoveDialog (
 	}
 }
 
-// The copy of a folder gets the first name that is free beside it, "Props_1", until the user types another one.
+// The copy of a folder gets the first name that is free where it goes, "Props_1", until the user types another one.
 void NameFolderCopy (const CRegistryView& View, SAssetCommand& Command)
 {
 	if (Command.Kind != AssetCommandKind_E::Duplicate || Command.Items.size() != 1u
-		|| !Command.Items.front().To.IsEmpty() || !IsFolder(View, Command.Items.front()))
+		|| !IsFolder(View, Command.Items.front()))
 	{
 		return;
 	}
 	AssetCommandItem_D& item = Command.Items.front();
-	uint32 number = 0u;
-	do
+	if (!item.To.IsEmpty() && item.OnTaken != assets::OnTaken_E::KeepBoth)
 	{
-		item.To = FString::Format("{}_{}", item.From, ++number);
+		return;
 	}
-	while (View.FindFolder(item.To).has_value());
+	const FString wanted = item.To.IsEmpty() ? item.From : item.To;
+	item.To = wanted;
+	for (uint32 number = 1u; View.FindFolder(item.To).has_value(); ++number)
+	{
+		item.To = FString::Format("{}_{}", wanted, number);
+	}
+	item.OnTaken = assets::OnTaken_E::Ask;   // from here on it is the name in the field, which may be refused
 }
 
 [[nodiscard]] uint32 CountFilesUnder (const CRegistryView& View, FStringView Folder)
@@ -566,7 +571,13 @@ void MakeDuplicateDialog (
 	if (Command.Items.size() == 1u)
 	{
 		const AssetCommandItem_D& item = Command.Items.front();
-		Dialog.Name = DialogName_D { FString::Format("Duplicate {} as", item.From), FString(GetLeaf(item.To)), {} };
+		const FStringView folder = assets::GetMountPathParent(item.To);
+		Dialog.Name = DialogName_D {
+			folder == assets::GetMountPathParent(item.From)
+				? FString::Format("Duplicate {} as", item.From)
+				: FString::Format("Duplicate {} to {} as", item.From, folder),
+			FString(GetLeaf(item.To)), {}
+		};
 	}
 	else
 	{
@@ -966,7 +977,8 @@ bool ReadPlannedInput (const EditorDialog_D& Dialog, SAssetCommand& Command)
 	AssetCommandItem_D& item = Command.Items.front();
 	if (Command.Kind == AssetCommandKind_E::Duplicate && Dialog.Name && GetNameRefusal(Dialog.Name->Value).IsEmpty())
 	{
-		item.To = FString::Format("{}/{}", assets::GetMountPathParent(item.From), Dialog.Name->Value);
+		const FStringView folder = assets::GetMountPathParent(item.To.IsEmpty() ? item.From : item.To);
+		item.To = FString::Format("{}/{}", folder, Dialog.Name->Value);
 	}
 	if (Command.Kind == AssetCommandKind_E::ReplaceReferences && Dialog.Pick)
 	{

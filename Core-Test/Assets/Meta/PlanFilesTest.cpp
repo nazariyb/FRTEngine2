@@ -891,6 +891,45 @@ TEST(PlanFilesTest, ACopyIsAnAssetOfItsOwnWithTheNextFreeName)
 	EXPECT_EQ(twice.Refusals[0].Code, Name001);
 }
 
+// What is dropped into a folder comes under its own name, or under the next free one after it. (Fails when the place is taken as
+// it was asked for: the type has the name of a data asset already, and two files cannot have one name.)
+TEST(PlanFilesTest, ACopyThatKeepsBothTakesTheNextNameWhereItGoes)
+{
+	FileWorld_T world("Обидві");
+	world.WriteProject();
+	world.WriteAsset("/Project/Інше/Дерево.png", MakePngText(41u), 41u);
+	world.WriteAsset("/Project/Інше/Кора_3.png", MakePngText(42u), 42u);
+	world.Open();
+	const auto copyTo = [&world] (std::vector<std::pair<const char*, const char*>> Places)
+	{
+		SAssetCommand command = MakeCommand(AssetCommandKind_E::Duplicate, {});
+		for (const auto& [from, to] : Places)
+		{
+			command.Items.push_back(OfPath(from, to));
+			command.Items.back().OnTaken = OnTaken_E::KeepBoth;
+		}
+		const AssetCommandPlan_D plan = world.Plan(command);
+		EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+		(void)world.Do(command);
+	};
+	copyTo({ { "/Project/Модель/Текстури/Кора.png", "/Project/Інше/Кора.png" } });
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Кора.png").IsValid()) << "the name is free";
+	copyTo({ { "/Project/Інше/Кора_3.png", "/Project/Зброя/Кора_3.png" } });
+	EXPECT_TRUE(world.GuidAt("/Project/Зброя/Кора_3.png").IsValid()) << "a number that is free stays";
+	copyTo({
+		{ "/Project/Дерево.png", "/Project/Інше/Дерево.png" },
+		{ "/Project/Інше/Дерево.png", "/Project/Інше/Дерево.png" }
+	});
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Дерево_1.png").IsValid());
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Дерево_2.png").IsValid());
+	copyTo({ { "/Project/Зброя/Rifle.frt", "/Project/Інше/Rifle.frt" } });
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Rifle_1.frt").IsValid()) << "its type has that name in another folder";
+	copyTo({ { "/Project/Модель", "/Project/Інше/Модель" } });
+	copyTo({ { "/Project/Модель", "/Project/Інше/Модель" } });
+	EXPECT_TRUE(world.Tree.Exists("/Project/Інше/Модель/Ящик.gltf"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Інше/Модель_1/Ящик.gltf"));
+}
+
 // No edge leads from a copied folder to what was copied: not by an id, a path, a primary name, nor by a URI to a name that a file
 // had before; and what lies elsewhere is still named. (Fails when former paths below the folder are dropped, and when the texts
 // of the copies stay as they are.)

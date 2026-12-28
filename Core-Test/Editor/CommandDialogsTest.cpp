@@ -1143,6 +1143,35 @@ TEST(CommandDialogsTest, SeveralFoldersAreCopiedAfterAQuestionToo)
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 0u), copy);
 }
 
+TEST(CommandDialogsTest, AFolderThatWasDroppedElsewhereIsCopiedThere)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand copy = world.Make(Duplicate);
+	copy.Items.push_back({ {}, "/Project/Images", "/Project/Models/Images" });
+	copy.Items[0].OnTaken = assets::OnTaken_E::KeepBoth;
+	world.Dialogs.Open(copy);
+	world.Step(3u);
+	const EditorDialog_D* const shown = world.GetShown();
+	ASSERT_NE(shown, nullptr);
+	ASSERT_TRUE(shown->Name);
+	EXPECT_EQ(shown->Name->Before, "Duplicate /Project/Images to /Project/Models as");
+	EXPECT_EQ(shown->Name->Value, "Images");
+	world.bUnattended = true;
+	world.Queue.Answer({ "Duplicate", {}, FString("Картинки") });
+	world.Step(6u);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_EQ(world.Submitted[0].Items[0].To, "/Project/Models/Картинки");
+
+	// Where the name is taken it is the next one, also beside the folder itself.
+	world.bUnattended = false;
+	copy.Items[0].To = "/Project/Images";
+	world.Dialogs.Open(copy);
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Name->Value, "Images_1");
+}
+
 TEST(CommandDialogsTest, TheCopyOfAFolderStandsBesideItWhateverWasTyped)
 {
 	FRT_TEST_MEMORY_POOL();

@@ -161,7 +161,7 @@ enum class AssetCommandKind_E : uint8
 };
 
 
-// Import: what to do where the file's name is taken.
+// Import, and with KeepBoth Duplicate: what to do where the name is taken.
 enum class OnTaken_E : uint8
 {
 	Ask,               // the plan says that it is, and Submit refuses the command until something is chosen
@@ -223,7 +223,8 @@ struct AssetCommandOptions_D
  *   Create, NewFolder                        To, the new mount path
  *   Import                                   From, the file on disk; To, the new mount path; OnTaken
  *   Move, Duplicate                          Asset, or From for a folder and for a file without a record (no rule claims it);
- *                                            To, the new mount path (of a duplicate empty: the next free name)
+ *                                            To, the new mount path (of a duplicate empty: the next free name; one with
+ *                                            KeepBoth: that path, or the next free name after it)
  *   Delete, RefreshReferences                Asset, or From as above
  *   Consolidate                              Asset goes, With takes its place
  *   ReplaceReferences                        Asset is replaced by With; From, the mount path of one referrer to rewrite (one
