@@ -343,6 +343,13 @@ protected:
 		return {};
 	}
 
+	// Whether New has an entry of just this id: one that it finds by an id which the entry had before does not count.
+	[[nodiscard]] bool HasEntry (const SAssetData& New, uint64 SubId) const
+	{
+		const std::optional<SAssetData> entry = FindAsset(SAssetId { New.Id.Guid, SubId });
+		return entry.has_value() && entry->Id == SAssetId { New.Id.Guid, SubId };
+	}
+
 	/**
 	 * What Edge, which leads to an asset or into it, leads to when New stands in that asset's place: New itself, or the
 	 * sub-asset or row of it that has the id, the label or the key; nullopt: New has none.
@@ -809,6 +816,18 @@ private:
 		CheckCounterparts(gone, taker);
 	}
 
+	/**
+	 * Whether the reference that Edge is, which leads to Part of the asset that goes, finds the same in Taker. A GUID that was
+	 * taken over leads on with the id of the part as it is said, so an entry has to have that id itself; and the one that Part
+	 * has, where the id ledger is what makes the two one.
+	 */
+	[[nodiscard]] bool FindsItIn (const SAssetData& Taker, const SDependencyView& Edge, const SAssetData& Part) const
+	{
+		return Edge.bGuidTarget
+			? HasEntry(Taker, Edge.TargetId.SubId) && HasEntry(Taker, Part.Id.SubId)
+			: FindCounterpart(Edge, Taker).has_value();
+	}
+
 	// Whoever refers to a sub-asset or row of the one that goes has to find it in the other. What leads to nothing already is
 	// no reason.
 	void CheckCounterparts (const SAssetData& Gone, const SAssetData& Taker)
@@ -816,12 +835,12 @@ private:
 		std::map<FString, FString> missing;   // the label, and somebody who refers to it
 		for (const Use_D& use : FindUses(Gone.Record))
 		{
-			if (GoneRecords.contains(use.Owner.Value) || use.Edge.TargetSub == 0u || !use.Edge.To.IsSubEntry()
-				|| FindCounterpart(use.Edge, Taker).has_value())
+			if (GoneRecords.contains(use.Owner.Value) || use.Edge.TargetSub == 0u || !use.Edge.To.IsSubEntry())
 			{
 				continue;
 			}
-			if (const std::optional<SAssetData> part = GetData(use.Edge.To))
+			if (const std::optional<SAssetData> part = GetData(use.Edge.To);
+				part.has_value() && !FindsItIn(Taker, use.Edge, *part))
 			{
 				FString& user = missing[part->Name];
 				user = user.IsEmpty() || use.File < user ? use.File : user;
@@ -859,8 +878,11 @@ private:
 		{
 			if (named++ < kMaxNamed)
 			{
+				const bool bOther = View().FindByPath(FString::Format("{}#{}", Taker.MountPath, label)).has_value();
 				list += list.IsEmpty() ? "" : ", ";
-				list += FString::Format("'{}' ('{}' refers to it)", ToDisplayText(label), ToDisplayText(user));
+				list += FString::Format(
+					"'{}'{} ('{}' refers to it)", ToDisplayText(label), bOther ? ", which has another id there" : "",
+					ToDisplayText(user));
 			}
 		}
 		if (missing.size() > kMaxNamed)

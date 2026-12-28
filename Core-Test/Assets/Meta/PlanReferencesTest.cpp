@@ -1018,6 +1018,24 @@ TEST(ConsolidateTest, OnlyAnAssetOfTheSameTypeThatDoesNotNeedTheOtherCanTakeItsP
 		"'/Project/Зброя/Спис.frt' is to go itself: it cannot take the place of '/Project/Зброя/Лук.frt'");
 }
 
+// The GUID is handed on, and the id of the row stays what the referrer says: another row of that name is not what it finds.
+TEST(ConsolidateTest, ARowOfThatNameWithAnotherIdIsNoCounterpart)
+{
+	ReferenceWorld_T world("Той самий ключ");
+	world.WriteTable("Дані/Набої.frt", kGuidB, "  Bow: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidA, FString::Format("  Bow: {{ $id: ${:016x} }}\n", 77u));
+	world.WriteTable("Дані/Треті.frt", kGuidE, "  Bow: {}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Bow")));
+	world.WriteGun("Зброя/Меч.frt", kGuidD, "Ammo: \"DataTable:Набої#Bow\"\n");
+	world.Open();
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+		"'/Project/Дані/Інші.frt' has nothing for 'Bow', which has another id there ('/Project/Зброя/Лук.frt' refers to it)");
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidE));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Треті.frt#Bow (old)");
+	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Ammo: /Project/Дані/Треті.frt#Bow (old)");
+}
+
 TEST(ConsolidateTest, AFileThatSomebodySavesAfterThePlanIsNotTrashed)
 {
 	ReferenceWorld_T world("Збережено");
