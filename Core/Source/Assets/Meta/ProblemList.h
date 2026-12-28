@@ -69,6 +69,8 @@ class CConfig;
 
 namespace frt::assets
 {
+struct AssetCommandOutcome_D;
+
 class AssetCommands_T;
 class CAssetRegistry;
 class CAssetRepairs;
@@ -386,7 +388,7 @@ inline constexpr uint64 kFixOutcomeTimeoutMs = 30000u;
 enum class ProblemFixState_E : uint8
 {
 	Fixing,       // the command waits or runs, or no list was made since it ended
-	Unsaved,      // the document has the change, and other unsaved ones: the problem goes when all are saved
+	Unsaved,      // the open document has the change, and it is not saved: the problem goes when it is
 	Refused,      // nothing was written
 	NotApplied,   // given up
 	NoChange      // it was applied, and a list made long after it still has the problem
@@ -403,9 +405,10 @@ struct ProblemFix_D
 	ProblemOrigin_E Origin = ProblemOrigin_E::Validation;
 	FString Label;   // of the fix-it
 	ProblemFixState_E State = ProblemFixState_E::Fixing;
-	FString Text;                                   // the reason, with every state but Fixing
+	FString Text;                                   // the reason, with every state but Fixing (and while UndoTicket's runs)
 	uint64 Ticket = 0u;                             // AssetCommands_T::Submit's
 	uint64 SaveTicket = 0u;                         // of the save that follows an edit; 0: none
+	uint64 UndoTicket = 0u;                         // of what takes the edit back after a save that was refused; 0: none
 	SAssetId Document;                              // that an edit is of
 	FString DocumentPath;                           // its mount path
 	uint64 EditNumber = 0u;                         // the edit's: CDocumentSet::GetLastEdit
@@ -431,7 +434,8 @@ public:
 	 * Submits Fix's command (EProblemFixKind::Apply) for the entries that it was offered for. An edit opens the document if it is
 	 * not open, and is saved at once unless the document has unsaved changes besides: those are the user's to save. It waits
 	 * until nothing else is asked of the document and the fix before it is saved, so that each knows which changes are its own.
-	 * It is refused where its field has another value by now than the list has: a person may have chosen that one.
+	 * It is refused where its field has another value by now than the list has: a person may have chosen that one. An edit that
+	 * could not be saved is taken back, so that nothing of it goes with a later save, unless somebody edits the document too.
 	 */
 	void Start (
 		const SProblemFixIt& Fix,
@@ -458,6 +462,12 @@ public:
 private:
 	// Submits the edits whose turn it is.
 	void SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Documents);
+	// The save of Fix's edit was refused, or taking the edit back was: Outcome says why.
+	static void EndUnsaved (
+		ProblemFix_D& Fix,
+		const AssetCommandOutcome_D& Outcome,
+		AssetCommands_T& Commands,
+		const CDocumentSet* Documents);
 	// What lines that were made at LinesMs say about the fixes of what they list.
 	void CheckLines (std::span<const SProblemEntry> Lines, uint64 LinesMs, bool bList);
 

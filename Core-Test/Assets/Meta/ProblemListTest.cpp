@@ -31,6 +31,7 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -1796,32 +1797,33 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		};
 		const FString last = world.Commands->DescribeUndo();
 		const bool bCode = wanted.Kind == AssetCommandKind_E::PinCodeUse;   // no version control is asked about it
-		if (wanted.Kind != AssetCommandKind_E::Edit)
+		if (bCode)
 		{
-			if (bCode)
-			{
-				std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::remove);
-			}
-			for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
-			{
-				project.Vcs.Inner.Refuse(call, EVcsError::LockedByOther, "Оля має його");
-			}
-			world.Press(entry, fix);
-			for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
-			{
-				project.Vcs.Inner.Refuse(call, EVcsError::None);
-			}
-			if (bCode)
-			{
-				std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::add);
-			}
-			world.List();
-			EXPECT_TRUE(isListed()) << "nothing was written";
-			const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
-			ASSERT_NE(refused, nullptr);
-			EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
-			EXPECT_TRUE(refused->Text.Contains(bCode ? "read-only" : "Оля має його")) << refused->Text.CStr();
-			EXPECT_EQ(world.Commands->DescribeUndo(), last);
+			std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::remove);
+		}
+		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+		{
+			project.Vcs.Inner.Refuse(call, EVcsError::LockedByOther, "Оля має його");
+		}
+		world.Press(entry, fix);
+		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+		{
+			project.Vcs.Inner.Refuse(call, EVcsError::None);
+		}
+		if (bCode)
+		{
+			std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::add);
+		}
+		world.List();
+		EXPECT_TRUE(isListed()) << "nothing was written";
+		const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+		ASSERT_NE(refused, nullptr);
+		EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
+		EXPECT_TRUE(refused->Text.Contains(bCode ? "read-only" : "Оля має його")) << refused->Text.CStr();
+		EXPECT_EQ(world.Commands->DescribeUndo(), last);
+		if (wanted.Kind == AssetCommandKind_E::Edit)
+		{
+			EXPECT_TRUE(world.Documents.Close(fix.Command.Target)) << "it is read-only until it is read again";
 		}
 
 		world.Press(entry, fix);
@@ -2340,6 +2342,119 @@ TEST(ProblemList, AFixOfAFieldThatHasAnotherValueByNowIsRefused)
 				EXPECT_TRUE(left->Text.Contains("another value")) << left->Text.CStr();
 			}
 		}
+	}
+}
+
+// A program may hold the file. What the fix did to the open document goes again then: it is as it was, and the button works once
+// the file is free.
+TEST(ProblemList, AFixWhoseSaveIsRefusedLeavesNothingBehindAndCanBePressedAgain)
+{
+	BrokenProject_T project;
+	CProblemTree& tree = project.Tree;
+	project.WriteAsset(
+		"Materials/Іржавий.frt",
+		MaterialText(FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid)));
+	FixWorld_T world(tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry entry = TakeProblem(world.Entries, kRef001, P("Materials/Іржавий.frt"), "albedo.texture");
+	ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+	const SProblemFixIt use = world.FindFix(entry, "Use Іржа.png");
+	const FString before = tree.Read("Materials/Іржавий.frt");
+	const FString last = world.Commands->DescribeUndo();
+	{
+		const std::ifstream held(tree.Abs("Materials/Іржавий.frt"), std::ios::binary);
+		ASSERT_TRUE(held.is_open());
+		world.Press(entry, use);
+	}
+	const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+	ASSERT_NE(refused, nullptr);
+	EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
+	EXPECT_FALSE(refused->Text.IsEmpty());
+	EXPECT_EQ(tree.Read("Materials/Іржавий.frt"), before);
+	ASSERT_NE(world.Documents.Find(entry.Id), nullptr);
+	EXPECT_FALSE(world.Documents.Find(entry.Id)->IsDirty())
+		<< "a change that nobody sees, and the next save would write it";
+	EXPECT_EQ(world.Commands->DescribeUndo(), last);
+
+	world.Press(entry, use);
+	EXPECT_TRUE(tree.Read("Materials/Іржавий.frt").Contains(GuidB)) << tree.Read("Materials/Іржавий.frt").CStr();
+	world.List();
+	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << world.Fixes.GetAll().front().Text.CStr();
+}
+
+// A person who edits the document in that very moment keeps both changes, and the line says what the document waits for. What it
+// has already it does not need again.
+TEST(ProblemList, AFixWhoseSaveIsRefusedStaysInADocumentThatIsBeingEdited)
+{
+	BrokenProject_T project;
+	CProblemTree& tree = project.Tree;
+	project.WriteAsset(
+		"Materials/Іржавий.frt",
+		MaterialText(FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid)));
+	project.WriteAsset("Data/Скриня.frt", "$type: ProblemTest.Chest\nСтаре: 3\n");
+	FixWorld_T world(tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+
+
+	struct Case_D
+	{
+		uint32 Code;
+		FString Asset;
+		FString Field;
+		FStringView Label;
+		FStringView Edited;   // the field that the person edits
+	};
+
+
+	for (const Case_D& wanted : {
+		Case_D { kRef001, "Materials/Іржавий.frt", "albedo.texture", "Use Іржа.png", "roughness" },
+		Case_D { Type003, "Data/Скриня.frt", "Старе", "Drop the field", "Size" }
+	})
+	{
+		SCOPED_TRACE(wanted.Asset.CStr());
+		const SProblemEntry entry = TakeProblem(world.Entries, wanted.Code, P(wanted.Asset), wanted.Field);
+		ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+		const SProblemFixIt fix = world.FindFix(entry, wanted.Label);
+		ASSERT_EQ(fix.Label, wanted.Label);
+		const FString before = tree.Read(wanted.Asset);
+		const FString leaf(wanted.Asset.View().SplitLast('/').Right);
+		{
+			const std::ifstream held(tree.Abs(wanted.Asset), std::ios::binary);
+			ASSERT_TRUE(held.is_open());
+			world.Begin(entry, fix);
+			ASSERT_TRUE(world.Run([&]
+			{
+				const ProblemFix_D* const begun = world.Fixes.Find(entry.Problem);
+				return begun == nullptr || begun->SaveTicket != 0u || begun->State != ProblemFixState_E::Fixing;
+			}));
+			(void)world.Edit(entry.Id, wanted.Edited, "0");
+			ASSERT_TRUE(world.Settle());
+		}
+		EXPECT_EQ(tree.Read(wanted.Asset), before);
+		for (const bool bAgain : { false, true })
+		{
+			SCOPED_TRACE(bAgain ? "pressed again" : "the save was refused");
+			if (bAgain)
+			{
+				world.Press(entry, fix);
+			}
+			const ProblemFix_D* const left = world.Fixes.Find(entry.Problem);
+			ASSERT_NE(left, nullptr);
+			EXPECT_EQ(left->State, ProblemFixState_E::Unsaved) << left->Text.CStr();
+			EXPECT_TRUE(left->Text.Contains(leaf)) << left->Text.CStr();
+			EXPECT_TRUE(left->Text.Contains("saved")) << left->Text.CStr();
+			EXPECT_TRUE(world.Documents.Find(entry.Id)->IsDirty());
+			EXPECT_EQ(tree.Read(wanted.Asset), before);
+		}
+		SAssetCommand save;
+		save.Kind = AssetCommandKind_E::Save;
+		save.Items.push_back({ entry.Id });
+		ASSERT_EQ(world.Commands->WaitFor(world.Commands->Submit(std::move(save))).State, AssetCommandState_E::Applied);
+		world.List();
+		EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << "the problem went with the save";
+		EXPECT_EQ(Find(world.Entries, wanted.Code, P(wanted.Asset)), nullptr) << Describe(world.Entries).CStr();
 	}
 }
 

@@ -1192,6 +1192,22 @@ template <typename TProblem>   // SDiagnostic, ProblemFix_D
 	return Fix.HeldText.IsEmpty() || (value.IsScalar() && value.GetText() == Fix.HeldText);
 }
 
+// Whether the document says already what Fix wants it to: a save of it may have been refused before.
+[[nodiscard]] bool HasAlready (const CDataDocument& Document, const SProblemFixIt& Fix)
+{
+	const reflect::SReflectedEdit& edit = Fix.Command.Edit;
+	const reflect::HDataNode own = Document.GetOwnNode(Fix.Command.Target);
+	const reflect::HDataNode value = own.IsValid() ? own.Find(edit.FieldPath) : reflect::HDataNode();
+	if (!own.IsValid() || edit.Op == reflect::EReflectedEditOp::Reset)
+	{
+		return own.IsValid() && !value.IsValid();
+	}
+	SArchiveRef wanted;
+	SArchiveRef there;
+	return value.IsValid() && reflect::ReadAssetRefNode(edit.Value.GetRoot(), wanted)
+		&& reflect::ReadAssetRefNode(value, there) && there.Id == wanted.Id;
+}
+
 // Why the command did not do what Fix asked for: what it says of that very file, else the first thing that went wrong.
 [[nodiscard]] FString FindFixRefusal (const AssetCommandOutcome_D& Outcome, const ProblemFix_D& Fix)
 {
@@ -1849,6 +1865,13 @@ void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Docum
 			fix.Text = problem.Message;
 			continue;
 		}
+		if (open->IsDirty() && HasAlready(*open, *edit))
+		{
+			fix.State = ProblemFixState_E::Unsaved;
+			fix.Text = FString::Format(
+				"the open {} has it already, and it goes when that is saved", DisplayLeaf(fix.DocumentPath));
+			continue;
+		}
 		if (!HoldsStill(*open, *edit))
 		{
 			fix.State = ProblemFixState_E::Refused;
@@ -1875,7 +1898,9 @@ void ProblemFixes_T::Update (
 		{
 			continue;
 		}
-		const uint64 ticket = fix.SaveTicket != 0u ? fix.SaveTicket : fix.Ticket;
+		const uint64 ticket = fix.UndoTicket != 0u ? fix.UndoTicket
+			: fix.SaveTicket != 0u ? fix.SaveTicket
+			: fix.Ticket;
 		const auto [asked, bNew] = outcomes.try_emplace(ticket);
 		if (bNew)
 		{
@@ -1888,6 +1913,11 @@ void ProblemFixes_T::Update (
 			case AssetCommandState_E::Running: continue;   // however long
 			case AssetCommandState_E::Refused:
 			case AssetCommandState_E::NotApplied:
+				if (fix.SaveTicket != 0u)
+				{
+					EndUnsaved(fix, outcome, Commands, Documents);
+					continue;
+				}
 				fix.State = outcome.State == AssetCommandState_E::Refused
 					? ProblemFixState_E::Refused
 					: ProblemFixState_E::NotApplied;
@@ -1898,6 +1928,11 @@ void ProblemFixes_T::Update (
 				fix.Text = "what became of it is no longer known";
 				continue;
 			case AssetCommandState_E::Applied: break;
+		}
+		if (fix.UndoTicket != 0u)
+		{
+			fix.State = ProblemFixState_E::Refused;   // Text says why it was not saved
+			continue;
 		}
 		if (fix.Document.IsValid() && fix.SaveTicket == 0u && Documents != nullptr)
 		{
@@ -1925,6 +1960,30 @@ void ProblemFixes_T::Update (
 		SubmitEdits(Commands, *Documents);
 	}
 	CheckLines(More, MoreMs, false);
+}
+
+void ProblemFixes_T::EndUnsaved (
+	ProblemFix_D& Fix,
+	const AssetCommandOutcome_D& Outcome,
+	AssetCommands_T& Commands,
+	const CDocumentSet* Documents)
+{
+	if (Fix.UndoTicket == 0u)
+	{
+		Fix.Text = FindFixRefusal(Outcome, Fix);
+		if (Documents != nullptr && !Documents->HasPending(Fix.Document)
+			&& Documents->GetLastEdit(Fix.Document) == Fix.EditNumber)
+		{
+			Fix.UndoTicket = Commands.UndoIfLast(Fix.Ticket);
+		}
+		if (Fix.UndoTicket != 0u)
+		{
+			return;
+		}
+	}
+	// Somebody edits the document as well, and an undo would take that back.
+	Fix.State = ProblemFixState_E::Unsaved;
+	Fix.Text = FString::Format("the open {} has it, but was not saved: {}", DisplayLeaf(Fix.DocumentPath), Fix.Text);
 }
 
 void ProblemFixes_T::TakeList (std::span<const SProblemEntry> Entries, uint64 ListMs)
