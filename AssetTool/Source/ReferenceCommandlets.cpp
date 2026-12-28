@@ -9,6 +9,7 @@
 
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
+#include "Assets/Meta/CodeUseScan.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Registry/RegistryView.h"
@@ -140,6 +141,30 @@ void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t F
 		.AddString("text", Text));
 }
 
+/**
+ * What names an asset in a source file that could not be read nobody knows. So a verb that takes a name or a GUID away does
+ * not run before each has been read; the others only leave such a file as it is. False: reported.
+ */
+[[nodiscard]] bool CheckCodeIsRead (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryRun& Run,
+	assets::AssetCommandKind_E Kind)
+{
+	if (Kind != assets::AssetCommandKind_E::Consolidate && Kind != assets::AssetCommandKind_E::PruneAliases)
+	{
+		return true;
+	}
+	const std::vector<FString> unread = assets::ScanCodeFiles(assets::GetCodeFolders(*Run.Registry)).Unread;
+	for (const FString& file : unread)
+	{
+		(void)Context.Fail(
+			ExitProblems,
+			FString::Format("{}: '{}' cannot be read, and may name what would go", Verb, ToDisplayText(file)));
+	}
+	return unread.empty();
+}
+
 // Plans Command and prints the plan, then, unless this is a dry run, runs it.
 int32 RunCommand (
 	CCommandletContext& Context,
@@ -148,6 +173,11 @@ int32 RunCommand (
 	const assets::SAssetCommand& Command)
 {
 	const bool bDryRun = Context.HasOption("dry-run");
+	if (!CheckCodeIsRead(Context, Verb, Run, Command.Kind))
+	{
+		PrintSummary(Context, Verb, 0u, false, {});
+		return ExitProblems;
+	}
 	jobs::CWorkerPool& pool = Context.GetWorkerPool();
 	assets::CodeUses_T codeUses(*Run.Registry, pool);
 	codeUses.Pump();   // asks for them: a wait on a pool that has nothing to do ends before its condition could ask

@@ -7,8 +7,8 @@
 //   and sub-assets too, and also when that one is consolidated in its turn; no referrer is written;
 // - a replaced reference leads to the new asset in every file that could be written, and those that cannot be are named;
 // - a refresh changes no file that says nothing old, none of this repository's own, and a second one changes nothing;
-// - an alias goes only while nothing says it; with Safety.IdLedger on, the ledger has it before the meta loses it, META010 stays
-//   silent, and no undo takes a line out of the ledger;
+// - an alias goes only while nothing says it, and nothing that cannot be read may say it; with Safety.IdLedger on, the ledger has
+//   it before the meta loses it, META010 stays silent, and no undo takes a line out of the ledger;
 // - an extracted material is what the model's own was, bit for bit, and a second extraction changes nothing;
 // - a confirmed rename heals REF005 and a key of a CSV table (REF006), and what the meta says of the part goes along;
 // - every one of them ends whole after a stop at any of its steps, a file that somebody saved after the plan is not trashed, and
@@ -21,6 +21,7 @@
 #if FRT_WITH_DEV_TOOLS
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
@@ -29,6 +30,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <share.h>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -1610,6 +1612,38 @@ TEST(PruneAliasesTest, OnlyWhatNothingSaysAnyMoreGoes)
 	world.CodeUses = nullptr;
 	EXPECT_EQ(
 		RefusalOf(world, MakePrune(kGuidA)), "the source code has not been read yet: it may still name what would go");
+}
+
+
+// Another program holds a file that the registry could not read either: it may say the GUID, so the GUID stays.
+TEST(PruneAliasesTest, AFileThatNobodyCanReadNowMaySayTheOldGuid)
+{
+	ReferenceWorld_T world("Зайнятий");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.Write("Зброя/Зламаний.frt", "$type: RefPlan.Gun\nIcon: [\n", kGuidE);
+	world.Open();
+	const SAssetCommand all = MakePrune(kGuidA);
+	EXPECT_EQ(world.Plan(all).Op.Steps.size(), 1u) << "it does not say it";
+	const Files_T before = world.Capture();
+	{
+		const std::unique_ptr<std::FILE, decltype(&std::fclose)> held(
+			_wfsopen(world.Abs("Зброя/Зламаний.frt").c_str(), L"rb", _SH_DENYRW), &std::fclose);
+		ASSERT_NE(held, nullptr);
+		AssetCommandPlan_D plan;
+		const PlanContext_H context = world.MakeContext(world.View(), *world.Repairs().GetWriterOf(ProjectMountId));
+		EXPECT_TRUE(ReferenceWorld_T::RunPlanner(context, all, plan));
+		EXPECT_TRUE(plan.Op.Steps.empty());
+		EXPECT_EQ(
+			Join(plan.Notes),
+			"0a000000000040008000000000000007 stays in '/Project/Арт/Нова.png.meta': '/Project/Зброя/Зламаний.frt' cannot be "
+			"read, and may have it.");
+		AssetCommandPlan_D one;
+		EXPECT_FALSE(ReferenceWorld_T::RunPlanner(context, MakePrune(kGuidA, kOldGuid), one));
+		EXPECT_EQ(
+			DescribeRefusals(one),
+			"0a000000000040008000000000000007 may still be needed: '/Project/Зброя/Зламаний.frt' cannot be read");
+	}
+	EXPECT_EQ(world.ChangesSince(before), "");
 }
 
 

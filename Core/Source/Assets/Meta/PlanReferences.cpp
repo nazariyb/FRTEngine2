@@ -1,6 +1,7 @@
 #include "Assets/Meta/AssetCommandPlanners.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1645,18 +1646,19 @@ public:
 				{
 					std::erase(asset.Meta.Meta.Aliases, alias);
 				}
-				else if (asset.bAll)
+				else if (const FString who = ToDisplayText(speaker->second.Name); asset.bAll)
 				{
 					Note(FString::Format(
-						"{} stays in '{}': '{}' still has it.", alias.ToString(), ToDisplayText(asset.Meta.Path),
-						ToDisplayText(speaker->second)));
+						"{} stays in '{}': '{}' {}.", alias.ToString(), ToDisplayText(asset.Meta.Path), who,
+						speaker->second.bRead ? "still has it" : "cannot be read, and may have it"));
 				}
 				else
 				{
 					Refuse(
 						asset.Path,
-						FString::Format(
-							"{} is still needed: '{}' has it", alias.ToString(), ToDisplayText(speaker->second)));
+						speaker->second.bRead
+							? FString::Format("{} is still needed: '{}' has it", alias.ToString(), who)
+							: FString::Format("{} may still be needed: '{}' cannot be read", alias.ToString(), who));
 				}
 			}
 			if (asset.Meta.Meta.Aliases.size() == before)
@@ -1695,6 +1697,14 @@ private:
 		Meta_D Meta;
 		std::vector<SGuid> Aliases;   // the ones that the command names
 		bool bAll = false;
+	};
+
+
+	// Somebody who says a GUID, or who may: nobody could read the file.
+	struct Speaker_D
+	{
+		FString Name;
+		bool bRead = true;
 	};
 
 
@@ -1758,10 +1768,16 @@ private:
 		{
 			return;
 		}
-		const auto add = [&] (const SGuid& Guid, const FString& Speaker)
+		const auto add = [&] (const SGuid& Guid, FString Name, bool bRead = true)
 		{
-			const auto [found, bNew] = Speakers.try_emplace(Guid, Speaker);
-			found->second = std::min(found->second, Speaker);
+			Speaker_D speaker { std::move(Name), bRead };
+			const auto [found, bNew] = Speakers.try_emplace(Guid, speaker);
+			// The one that is named: whoever certainly says it, and the first of those.
+			if (std::tuple(!speaker.bRead, speaker.Name.View())
+				< std::tuple(!found->second.bRead, found->second.Name.View()))
+			{
+				found->second = std::move(speaker);
+			}
 		};
 		for (const Use_D& use : FindEdges([&wanted] (const SDependencyView& Edge)
 			{
@@ -1785,16 +1801,27 @@ private:
 				return;
 			}
 			const FString path(file.MountPath);
+			const std::optional<FString> bytes = ReadBytes(path);
+			if (!bytes.has_value() && !IsThere(path))
+			{
+				return;
+			}
 			// A GUID can be written with capitals and with dashes.
-			const FString text = ReadBytes(path).value_or(FString()).Replace("-", "");
+			const FString text = bytes.has_value() ? bytes->Replace("-", "") : FString();
 			for (const SGuid& guid : wanted)
 			{
-				if (text.Contains<ESearchCase::IgnoreCaseAscii>(guid.ToString()))
+				if (!bytes.has_value() || text.Contains<ESearchCase::IgnoreCaseAscii>(guid.ToString()))
 				{
-					add(guid, path);
+					add(guid, path, bytes.has_value());
 				}
 			}
 		});
+	}
+
+	[[nodiscard]] bool IsThere (FStringView MountPath) const
+	{
+		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(MountPath);
+		return path.has_value() && platform::Stat(*path).has_value();
 	}
 
 	// A text file whose references the registry does not have: a broken meta, or a document that could not be read.
@@ -1812,7 +1839,7 @@ private:
 	}
 
 	std::map<uint32, Asset_D> Assets;   // by record
-	std::map<SGuid, FString> Speakers;
+	std::map<SGuid, Speaker_D> Speakers;
 };
 
 

@@ -30,11 +30,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <set>
+#include <share.h>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -1443,6 +1446,31 @@ TEST_F(AssetToolRegistryTest, RefsAndReferencersListEdgesWithTheirFieldPaths)
 	EXPECT_TRUE(ambiguous.Errors.Contains("names 2 records")) << ambiguous.Errors.CStr();
 	EXPECT_EQ(RunOnProject({ "refs", "/Project/Nothing.png" }).ExitCode, 2);
 	EXPECT_EQ(RunOnProject({ "refs" }).ExitCode, 2);
+}
+
+// What a source file that another program holds names nobody knows: the verbs that take a GUID, a path or a name away wait for it.
+TEST_F(AssetToolRegistryTest, NothingThatTheCodeMayNameGoesWhileASourceFileCannotBeRead)
+{
+	const std::filesystem::path source = ProjectDir / "Source" / FStringView("Гра.cpp").ToPath();
+	WriteText(source, "int a = 1;\n");
+	const std::vector<FString> consolidate = {
+		"consolidate", "/Project/Textures/Камінь.png", "/Project/Textures/Трава.png", "--dry-run"
+	};
+	{
+		const std::unique_ptr<std::FILE, decltype(&std::fclose)> held(
+			_wfsopen(source.c_str(), L"rb", _SH_DENYRW), &std::fclose);
+		ASSERT_NE(held, nullptr);
+		for (const std::vector<FString>& arguments :
+			{ consolidate, { "prune-aliases", "/Project/Textures/Трава.png" } })
+		{
+			const test::SProcessResult result = RunOnProject(arguments);
+			EXPECT_EQ(result.ExitCode, 1) << result.Output.CStr() << result.Errors.CStr();
+			EXPECT_TRUE(result.Errors.Contains("Source/Гра.cpp' cannot be read, and may name what would go"))
+				<< result.Errors.CStr();
+		}
+		EXPECT_FALSE(RunOnProject({ "fix-hints", "--dry-run" }).Errors.Contains("may name what would go"));
+	}
+	EXPECT_FALSE(RunOnProject(consolidate).Errors.Contains("may name what would go"));
 }
 
 // explain: every effective value with the rule file and line that set it, for a mount path or a disk path.
