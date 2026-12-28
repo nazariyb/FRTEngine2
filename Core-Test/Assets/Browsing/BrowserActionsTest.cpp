@@ -416,7 +416,12 @@ TEST(BrowserActionsTest, ANameIsRefusedWithItsReason)
 	EXPECT_EQ(refuseTable("Weapons.frt", {}, "InputMap"), "") << "of another kind";
 	EXPECT_EQ(refuseTable("Weapons.frt", "/Project/Data/Weapons.frt", alias), "") << "it is the one that has it";
 	EXPECT_EQ(FindFreeName(world.View(), "/Project/Models", "Weapons", ".frt", alias), "Weapons_1.frt");
-	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At("/Project/Data/Ammo.frt"), "Weapons.frt"));
+	SRegistryDelta delta;
+	world.AddTable(
+		delta, "/Project/Models/Shells.frt", test::CScopedTestTypes::Find<test::browsing::AmmoRow_D>(), { "Slug" });
+	world.Store.Commit(std::move(delta));
+	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At("/Project/Models/Shells.frt"), "Weapons.frt"));
+	EXPECT_TRUE(MakeRenameCommand(world.View(), world.At("/Project/Models/Shells.frt"), "Slugs.frt"));
 
 	const std::optional<SAssetCommand> rename = MakeRenameCommand(world.View(), world.At(kTexture), "Stone.png");
 	ASSERT_TRUE(rename);

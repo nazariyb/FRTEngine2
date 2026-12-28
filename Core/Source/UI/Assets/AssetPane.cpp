@@ -185,6 +185,17 @@ void AssetPane_T::Update (const AssetPaneHost_H& Host)
 	Serial += bWasNew != bNewName ? 1u : 0u;
 	if (bHere)
 	{
+		// A folder that gets another path meanwhile takes its tile along.
+		if (NamedEntry && std::ranges::find(Folders, edit->Entry, &assets::AssetTile_D::Entry) == Folders.end())
+		{
+			const auto tile = std::ranges::find(Folders, *NamedEntry, &assets::AssetTile_D::Entry);
+			if (tile != Folders.end() && edit->bFolder && !edit->IsNew())
+			{
+				tile->Entry = edit->Entry;
+				tile->Path = edit->Path;
+				++Serial;
+			}
+		}
 		NamedEntry = edit->Entry;
 		// Nothing moves away from under the name that is typed, once the folder where that is done is listed.
 		if (Asked == Host.Search)

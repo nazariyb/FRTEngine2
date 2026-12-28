@@ -15,6 +15,7 @@
 #include "Assets/Browsing/AssetTile.h"
 #include "Assets/Browsing/BrowserActions.h"
 #include "Assets/Browsing/BrowserList.h"
+#include "Assets/Browsing/FolderTrails.h"
 #include "Assets/Browsing/FolderTree.h"
 #include "Assets/Browsing/NavigationHistory.h"
 #include "Assets/Meta/AssetCommands.h"
@@ -203,6 +204,13 @@ private:
 	void FollowView (const AssetBrowserHost_H& Host);
 	// Entries: what is selected; whether a path in it changed.
 	bool FollowMoves (const AssetBrowserHost_H& Host, std::vector<assets::SelectionEntry_D>& Entries);
+	bool FollowMove (
+		FStringView From,
+		FStringView To,
+		const AssetBrowserHost_H& Host,
+		std::vector<assets::SelectionEntry_D>& Entries);
+	// Every folder that is named by its path here, at the end of a frame.
+	void RememberFolders (const AssetBrowserHost_H& Host);
 	void FollowName (const AssetBrowserHost_H& Host);
 	void NoteFocused (const AssetBrowserHost_H& Host);
 	// The folder where something is made; empty: there is none.
@@ -286,6 +294,9 @@ private:
 
 	// ---- what the commands do ----
 	std::vector<FolderMove_D> Moves;   // the newest last
+	assets::FolderTrails_T Trails;     // what others do to the folders
+	std::vector<FString> Trailed;
+	uint64 TrailedSelection = ~0ull;
 	std::vector<CommandWatch_D> Watched;
 	std::vector<AwaitedPath_D> Awaited;
 	uint64 LastTicket = 0u;                          // that was seen

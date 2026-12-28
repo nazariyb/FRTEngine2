@@ -91,7 +91,8 @@ std::optional<NameEdit_D> NameField_T::Draw (const assets::CRegistryView& View, 
 	};
 	Refusal = refuse();   // also what another one has written in the meantime
 
-	ImGui::PushID("##NameField");
+	// The same one wherever in the window it is drawn: a row of the tree is another one once its folder has another path.
+	ImGui::PushOverrideID(ImHashStr("##NameField", 0u, ImGui::GetCurrentWindow()->ID));
 	const bool bRefused = !Refusal.IsEmpty();
 	if (bRefused && bActive)
 	{

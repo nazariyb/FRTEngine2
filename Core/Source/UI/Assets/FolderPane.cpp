@@ -223,7 +223,7 @@ void FolderPane_T::DrawRow (const FolderPaneHost_H& Host, uint32 Place, FolderPa
 		{
 			ImGui::SetScrollHereY(0.5f);
 		}
-		if (bPaneFocused)
+		if (bPaneFocused && !Host.NameField.IsOpen())
 		{
 			ImGui::FocusItem();
 		}

@@ -305,32 +305,75 @@ bool AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host, std::vector<as
 			continue;
 		}
 		move.bDone = bAtTo;
-		const FString& from = move.bDone ? move.From : move.To;   // an undo goes the other way
-		const FString& to = move.bDone ? move.To : move.From;
-		Tree.Follow(from, to, Host.State.ExpandedFolders);
-		if (const std::optional<FString> folder = MovePath(Search.Folder, from, to))
+		// An undo goes the other way.
+		bMoved =
+			FollowMove(move.bDone ? move.From : move.To, move.bDone ? move.To : move.From, Host, Entries) || bMoved;
+	}
+	for (const assets::FolderStep_D& step : Trails.Follow(*Host.View, ImGui::GetTime()))
+	{
+		bMoved = FollowMove(step.From, step.To, Host, Entries) || bMoved;
+	}
+	return bMoved;
+}
+
+bool AssetBrowser_T::FollowMove (
+	FStringView From,
+	FStringView To,
+	const AssetBrowserHost_H& Host,
+	std::vector<assets::SelectionEntry_D>& Entries)
+{
+	Tree.Follow(From, To, Host.State.ExpandedFolders);
+	if (const std::optional<FString> folder = MovePath(Search.Folder, From, To))
+	{
+		assets::BrowserSearch_D search = Search;
+		search.Folder = *folder;
+		SetSearch(std::move(search), Host, true, true);
+	}
+	if (const NameEdit_D* const edit = NameField.GetEdit(); edit != nullptr && !edit->Entry.Asset.IsValid())
+	{
+		if (const std::optional<FString> path = MovePath(edit->IsNew() ? edit->Folder : edit->Path, From, To))
 		{
-			assets::BrowserSearch_D search = Search;
-			search.Folder = *folder;
-			SetSearch(std::move(search), Host, true, true);
+			NameField.MoveTo(*path);
 		}
-		if (const NameEdit_D* const edit = NameField.GetEdit(); edit != nullptr && !edit->Entry.Asset.IsValid())
+	}
+	bool bMoved = false;
+	for (assets::SelectionEntry_D& entry : Entries)
+	{
+		if (std::optional<FString> path = entry.Asset.IsValid() ? std::nullopt : MovePath(entry.Path, From, To))
 		{
-			if (const std::optional<FString> path = MovePath(edit->IsNew() ? edit->Folder : edit->Path, from, to))
-			{
-				NameField.MoveTo(*path);
-			}
-		}
-		for (assets::SelectionEntry_D& entry : Entries)
-		{
-			if (std::optional<FString> path = entry.Asset.IsValid() ? std::nullopt : MovePath(entry.Path, from, to))
-			{
-				entry.Path = std::move(*path);
-				bMoved = true;
-			}
+			entry.Path = std::move(*path);
+			bMoved = true;
 		}
 	}
 	return bMoved;
+}
+
+void AssetBrowser_T::RememberFolders (const AssetBrowserHost_H& Host)
+{
+	const NameEdit_D* const edit = NameField.GetEdit();
+	const FStringView named = edit == nullptr || edit->Entry.Asset.IsValid() ? FStringView()
+		: edit->IsNew() ? edit->Folder.View()
+		: edit->Path.View();
+	const std::vector<FString>& open = Host.State.ExpandedFolders;
+	const size_t count = open.size() + 2u;
+	const bool bSame = LastView == Host.View && TrailedSelection == Host.Selection.GetRevision()
+		&& Trailed.size() >= count && Trailed[0] == Search.Folder && Trailed[1] == named
+		&& std::equal(open.begin(), open.end(), Trailed.begin() + 2);
+	if (bSame)
+	{
+		return;
+	}
+	TrailedSelection = Host.Selection.GetRevision();
+	Trailed.assign({ Search.Folder, FString(named) });
+	Trailed.insert(Trailed.end(), open.begin(), open.end());
+	for (const assets::SelectionEntry_D& entry : Host.Selection.GetEntries())
+	{
+		if (!entry.Asset.IsValid() && Trailed.size() < count + kFewTargets)
+		{
+			Trailed.push_back(entry.Path);
+		}
+	}
+	Trails.Remember(*Host.View, Trailed);
 }
 
 void AssetBrowser_T::FollowName (const AssetBrowserHost_H& Host)
@@ -636,6 +679,9 @@ void AssetBrowser_T::DoFor (
 				if (Action == Delete)
 				{
 					Deleted = For.Entries;
+					// What left a folder before does not lead away from it when it goes.
+					Trails = {};
+					TrailedSelection = ~0ull;
 					AfterDeleted = Pane.FindNeighbour(Deleted);
 				}
 				Run(std::move(*command), Host);
@@ -1094,6 +1140,7 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 	DrawStatus(Host, bOnlyList);
 	NameField.EndFrame();
 	NoteFocused(Host);
+	RememberFolders(Host);
 	LastView = Host.View;
 }
 
