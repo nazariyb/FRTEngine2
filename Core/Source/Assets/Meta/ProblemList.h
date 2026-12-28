@@ -263,6 +263,7 @@ struct SProblemFixContext
 	const CRegistryView* View = nullptr;    // the live view: what the commands name; null: only the lifecycle's own
 	const CodeUses_T* CodeUses = nullptr;   // null: nothing for a problem in code
 	const CRulesEngine* Rules = nullptr;    // GetSafeFixes: the folders' Safety switches
+	FString WhyReader;                      // why this process writes nothing at all; empty: it writes, or nobody says
 };
 
 

@@ -346,7 +346,17 @@ assets::ProblemListInputs_D CAssetProblemsPanel::GetInputs (const EditorContext_
 assets::SProblemFixContext CAssetProblemsPanel::MakeFixContext (const EditorContext_H& Context) const
 {
 	assets::CAssetRegistry& registry = *Context.Engine.GetAssetRegistry();
-	return { &registry.GetMounts(), registry.GetRepairs(), &registry.Live(), Context.CodeUses, &registry.GetRules() };
+	FString whyReader;
+	if (!registry.IsWriter())
+	{
+		whyReader = Context.Engine.GetConfig().Get("Assets", "ReadOnly", false)
+			? "this editor was started to read only"
+			: "another editor or tool has this project open: close that one, then start this one again";
+	}
+	return {
+		&registry.GetMounts(), registry.GetRepairs(), &registry.Live(), Context.CodeUses, &registry.GetRules(),
+		std::move(whyReader)
+	};
 }
 
 const assets::SProblemEntry& CAssetProblemsPanel::GetLine (uint32 Index) const

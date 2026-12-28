@@ -636,7 +636,11 @@ TEST(ProblemList, FixItsAreTheLifecyclesActionsDisabledWhereThisProcessWritesNot
 	const std::vector<SProblemFixIt> engineFixes = GetProblemFixIts(engine->Problem, rig.Context());
 	ASSERT_EQ(engineFixes.size(), 2u);
 	EXPECT_EQ(engineFixes[0].Kind, EProblemFixKind::Apply);
-	EXPECT_FALSE(engineFixes[0].Disabled.IsEmpty());
+	EXPECT_TRUE(engineFixes[0].Disabled.Contains("Edit engine content")) << engineFixes[0].Disabled.CStr();
+	SProblemFixContext reader = rig.Context();
+	reader.WhyReader = "another editor has this project open";
+	EXPECT_EQ(GetProblemFixIts(engine->Problem, reader)[0].Disabled, reader.WhyReader)
+		<< "what holds for all comes first";
 	EXPECT_EQ(engineFixes[1].Kind, EProblemFixKind::Copy);
 	EXPECT_EQ(engineFixes[1].Text, engineCommand);
 	// With no lifecycle at all, only the command.

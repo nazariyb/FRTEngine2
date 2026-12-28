@@ -245,11 +245,23 @@ void DescribeAction (
 // Why this process does not write Mount; empty: it does.
 [[nodiscard]] FString ExplainNotWritten (const SProblemFixContext& Context, const SMount* Mount)
 {
-	return Mount != nullptr && Context.Repairs->GetWriterOf(Mount->Id) != nullptr
-		? FString()
-		: FString::Format(
-			"this process does not write /{}: it is read-only here, a guest, or another process owns it",
-			Mount != nullptr ? Mount->Name.View() : FStringView("?"));
+	if (Mount == nullptr)
+	{
+		return "it is in no folder that this project takes its content from";
+	}
+	if (Context.Repairs->GetWriterOf(Mount->Id) != nullptr)
+	{
+		return {};
+	}
+	if (!Context.WhyReader.IsEmpty())
+	{
+		return Context.WhyReader;
+	}
+	return Mount->Kind == EMountKind::Engine
+		? FString(
+			"the engine's own content is read-only for a project: \"File > Edit engine content\" lets it change that, "
+			"unless another editor or tool does")
+		: FString::Format("nothing is written to /{} from here", Mount->Name);
 }
 
 [[nodiscard]] SProblemEntry MakeEntry (const CRegistryView& View, SDiagnostic Problem)
