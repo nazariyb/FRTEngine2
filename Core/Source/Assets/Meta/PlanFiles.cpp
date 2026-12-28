@@ -31,6 +31,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
@@ -2730,6 +2731,10 @@ private:
 		for (const Copy_D& copy : Copies)
 		{
 			MakeFolders(GetMountPathParent(copy.To));
+			if (copy.Record.has_value())
+			{
+				CopyOf.emplace(GetGuid(*copy.Record), &copy);
+			}
 		}
 		for (Copy_D& copy : Copies)
 		{
@@ -2765,17 +2770,15 @@ private:
 			return std::nullopt;
 		}
 		std::vector<ReferenceChange_D> changes = Changes;
-		std::vector<std::pair<FString, FString>> texts;
 		bool bNamesCopies = false;
-		bool bInWords = false;
+		std::set<const Copy_D*> inWords;
 		Context.View->ForEachDependency(*Copy.Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 		{
 			if (!Context.View->IsValid(Edge.To))
 			{
 				return;
 			}
-			const SRecordId owner = Context.View->GetOwner(Edge.To);
-			const Copy_D* const target = FindCopy(owner);
+			const Copy_D* const target = FindCopy(Context.View->GetOwner(Edge.To));
 			if (target == nullptr || !target->NewMeta.has_value()
 				|| (target == &Copy && !IsDocumentPath(Copy.From)))   // what a file says of its own parts
 			{
@@ -2789,17 +2792,14 @@ private:
 			}
 			else if (!HasAnyFlags(Edge.Flags, EDepFlags::Build))
 			{
-				bInWords = true;
-				if (std::optional<FString> text = RewriteText(Edge, owner, *target))
-				{
-					texts.emplace_back(FString(Edge.FieldPath), std::move(*text));
-				}
+				inWords.insert(target);
 			}
 		});
-		if (!bNamesCopies && !bInWords)
+		if (!bNamesCopies && inWords.empty())
 		{
 			return std::nullopt;
 		}
+		static constexpr FStringLiteral kWordsStay = "names them in words that no command changes";
 		FString problem;
 		if (IsDocumentPath(Copy.From))
 		{
@@ -2807,9 +2807,15 @@ private:
 			SDiagnostic error;
 			if (ReadDocumentForWrite(*Context.Mounts, Copy.From, document, &error))
 			{
+				const std::vector<std::pair<FString, FString>> texts = RewriteWords(Copy, document, inWords);
 				std::optional<FString> text = RewriteDocument(document.Tree, document.Route, changes, texts, problem);
+				if (problem.IsEmpty() && !inWords.empty())
+				{
+					problem = kWordsStay;
+				}
 				if (text.has_value() || problem.IsEmpty())
 				{
+					NoteOriginals(Copy, problem);
 					return text;
 				}
 			}
@@ -2818,47 +2824,94 @@ private:
 				problem = "cannot be read";
 			}
 		}
-		else if (bInWords)
+		else if (!inWords.empty())
 		{
-			problem = "names them in words that no command changes";
+			problem = kWordsStay;
 		}
-		if (!problem.IsEmpty())
-		{
-			Note(FString::Format(
-				"'{}' {}: its copy still refers to the originals", unicode::ToDisplayText(Copy.From), problem));
-		}
+		NoteOriginals(Copy, problem);
 		return std::nullopt;
 	}
 
-	// What a field that names the original in words, by a path or by its primary name, says of the copy.
-	[[nodiscard]] std::optional<FString> RewriteText (
-		const SDependencyView& Edge,
-		SRecordId Original,
-		const Copy_D& Target) const
+	void NoteOriginals (const Copy_D& Copy, const FString& Problem)
 	{
-		const FStringView text = Edge.TargetPath;
-		if (Edge.bNameTarget)
+		if (!Problem.IsEmpty())
 		{
-			FStringView alias;
-			FStringView name;
-			FStringView row;
-			if (!SplitPrimaryText(text, alias, name, row))
-			{
-				return std::nullopt;
-			}
-			const FStringView now = GetAssetStem(GetMountPathLeaf(Target.To));
-			return row.IsEmpty() ? FString::Format("{}:{}", alias, now) : FString::Format("{}:{}#{}", alias, now, row);
+			Note(FString::Format(
+				"'{}' {}: its copy still refers to the originals", unicode::ToDisplayText(Copy.From), Problem));
 		}
-		std::vector<FString> paths { Target.From.FoldCase() };
-		Context.View->ForEachFormerPath(
-			Original, [&paths] (FStringView Path) { paths.push_back(FString(Path).FoldCase()); });
-		for (uint32 end = text.Len(); end != 0u; --end)
+	}
+
+	/**
+	 * The fields of a copied document that name other copies in words, by a path or by a primary name, and what they say
+	 * from now on. The fields come from the document: the registry keeps one of all that name the same asset. Named: whom
+	 * the registry knows to be named so; what is found here leaves it.
+	 */
+	[[nodiscard]] std::vector<std::pair<FString, FString>> RewriteWords (
+		const Copy_D& Copy,
+		const SDocumentRead& Document,
+		std::set<const Copy_D*>& Named) const
+	{
+		std::vector<std::pair<FString, FString>> texts;
+		if (Named.empty() || !Document.Route.IsRouted())
+		{
+			return texts;
+		}
+		SAnalyzeInput input;
+		input.FileMountPath = Copy.From;
+		SAnalyzeResult found;
+		GatherFromTree(Document.Route.Type, Document.Route.RowType, Document.Tree, input, found);
+		for (SEdgeDecl& edge : found.Edges)
+		{
+			if (edge.Target.IsValid())
+			{
+				continue;
+			}
+			const Copy_D* target = nullptr;
+			std::optional<FString> text =
+				edge.TargetName.IsEmpty() ? RewritePath(edge.TargetPath, target) : RewriteName(edge.TargetName, target);
+			if (text.has_value())
+			{
+				Named.erase(target);
+				texts.emplace_back(std::move(edge.FieldPath), std::move(*text));
+			}
+		}
+		return texts;
+	}
+
+	// "Weapon:Rifle#Row" with the name of the copy; nullopt: nothing that is copied has this name.
+	[[nodiscard]] std::optional<FString> RewriteName (FStringView Text, const Copy_D*& OutTarget) const
+	{
+		FStringView alias;
+		FStringView name;
+		FStringView row;
+		const std::optional<SRecordId> record =
+			SplitPrimaryText(Text, alias, name, row) ? Context.View->FindPrimary(alias, name) : std::nullopt;
+		OutTarget = record.has_value() ? FindCopy(*record) : nullptr;
+		if (OutTarget == nullptr)
+		{
+			return std::nullopt;
+		}
+		const FStringView now = GetAssetStem(GetMountPathLeaf(OutTarget->To));
+		return row.IsEmpty() ? FString::Format("{}:{}", alias, now) : FString::Format("{}:{}#{}", alias, now, row);
+	}
+
+	// "/Project/Rifle.gltf#label" with the path of the copy; nullopt: nothing that is copied is or was there.
+	[[nodiscard]] std::optional<FString> RewritePath (FStringView Text, const Copy_D*& OutTarget) const
+	{
+		for (uint32 end = Text.Len(); end != 0u; --end)
 		{
 			// A '#' may be of the file's name or stand before a label: the longest part that names the file is its path.
-			if ((end == text.Len() || text[end] == '#')
-				&& std::ranges::find(paths, FString(text.Left(end)).FoldCase()) != paths.end())
+			if (end != Text.Len() && Text[end] != '#')
 			{
-				return Target.To + text.RightChop(end);
+				continue;
+			}
+			const std::optional<SRecordId> record = Context.View->FindByPath(Text.Left(end));
+			if (record.has_value() && Context.View->GetOwner(*record) == *record)
+			{
+				OutTarget = FindCopy(*record);
+				return OutTarget != nullptr
+					? std::optional<FString>(OutTarget->To + Text.RightChop(end))
+					: std::nullopt;
 			}
 		}
 		return std::nullopt;
@@ -2866,9 +2919,8 @@ private:
 
 	[[nodiscard]] const Copy_D* FindCopy (SRecordId Original) const
 	{
-		const auto found = std::ranges::find_if(
-			Copies, [&] (const Copy_D& Copy) { return Copy.Record.has_value() && *Copy.Record == Original; });
-		return found != Copies.end() ? &*found : nullptr;
+		const auto found = CopyOf.find(GetGuid(Original));
+		return found != CopyOf.end() ? found->second : nullptr;
 	}
 
 	// What a copy finds by a path from its own folder and does not find any more.
@@ -2899,6 +2951,7 @@ private:
 	std::vector<Copy_D> Copies;
 	std::vector<FString> NewFolders;
 	std::vector<ReferenceChange_D> Changes;   // from each original to its copy
+	std::map<SGuid, const Copy_D*> CopyOf;    // by the original's GUID
 };
 
 

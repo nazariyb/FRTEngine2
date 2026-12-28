@@ -39,6 +39,7 @@ struct Weapon_D
 {
 	int32 Damage = 1;
 	assets::TSoftAssetRef<Weapon_D> Twin;
+	assets::TSoftAssetRef<Weapon_D> Spare;
 	assets::TSoftAssetRef<graphics::STexture> Icon;
 };
 

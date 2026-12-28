@@ -46,6 +46,7 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::test::files::Weapon_D, meta::Primary("FileWeapon"))
 	FRT_FIELD(Damage)
 	FRT_FIELD(Twin)
+	FRT_FIELD(Spare)
 	FRT_FIELD(Icon)
 FRT_REFLECT_END()
 
@@ -797,6 +798,29 @@ TEST(PlanFilesTest, ACopiedFolderRefersToItself)
 	EXPECT_GE(edges, 7u);
 	EXPECT_EQ(world.GetProblems(ESeverity::Info).size(), problems.size() + 1u)
 		<< "the copied model says the old name of its texture as the original does: no command changes a glTF";
+}
+
+// The registry keeps one edge for the fields of a document that name the same asset, and every one of them is rewritten.
+// (Fails when only the field that the edge names is.)
+TEST(PlanFilesTest, EveryFieldOfACopyThatNamesACopyIsRewritten)
+{
+	FileWorld_T world("Кожне поле");
+	world.WriteProject();
+	world.WriteAsset(
+		"/Project/Пара/Меч.frt", "$type: FilesTest.Weapon\nTwin: /Project/Пара/Щит.frt\nSpare: /Project/Пара/Щит.frt\n",
+		20u);
+	world.WriteAsset("/Project/Пара/Щит.frt", "$type: FilesTest.Weapon\n", 21u);
+	world.WriteAsset(
+		"/Project/Пара/Лати.frt", "$type: FilesTest.Weapon\nTwin: FileWeapon:Щит\nSpare: FileWeapon:Щит\n", 22u);
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Пара") }));
+	const FString byPath = world.Tree.Read("/Project/Пара_1/Меч_1.frt");
+	EXPECT_TRUE(byPath.Contains("Twin: /Project/Пара_1/Щит_1.frt\n")) << byPath.CStr();
+	EXPECT_TRUE(byPath.Contains("Spare: /Project/Пара_1/Щит_1.frt\n")) << byPath.CStr();
+	const FString byName = world.Tree.Read("/Project/Пара_1/Лати_1.frt");
+	EXPECT_TRUE(byName.Contains("Twin: \"FileWeapon:Щит_1\"\n")) << byName.CStr();
+	EXPECT_TRUE(byName.Contains("Spare: \"FileWeapon:Щит_1\"\n")) << byName.CStr();
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
 TEST(PlanFilesTest, ACopyThatCannotSayWhatItIsIsRefusedAndOneThatCannotBeChangedIsTold)
