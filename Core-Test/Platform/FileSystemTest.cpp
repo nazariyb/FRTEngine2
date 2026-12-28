@@ -1911,6 +1911,73 @@ TEST_F(FileSystemTest, CopyFileNewReplacesNothingThatWasSavedWhileItWaited)
 	EXPECT_EQ(CountEntries(Dir), 2u) << "no temporary file is left";
 }
 
+// While a reader keeps the file from being replaced, another program can save it, in one of the pauses between the tries.
+TEST_F(FileSystemTest, CopyFileNewLetsOthersSaveWhileItWaits)
+{
+	const std::filesystem::path from = File("Нове.bin");
+	const std::filesystem::path to = File("Читане.bin");
+	ASSERT_TRUE(platform::WriteFileBytes(from, AsBytes("new")));
+	ASSERT_TRUE(platform::WriteFileBytes(to, AsBytes("old")));
+	const std::optional<platform::SFileStat> seen = platform::Stat(to);
+	ASSERT_TRUE(seen.has_value());
+	const HANDLE reader = CreateFileW(
+		to.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	ASSERT_NE(reader, INVALID_HANDLE_VALUE);
+	bool bSaved = false;
+	std::thread saves([&]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		for (uint32 attempt = 0u; attempt < 40u && !bSaved; ++attempt)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			const HANDLE writer = CreateFileW(
+				to.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (writer != INVALID_HANDLE_VALUE)
+			{
+				DWORD written = 0u;
+				bSaved = WriteFile(writer, "saved since", 11u, &written, nullptr) != FALSE;
+				CloseHandle(writer);
+			}
+		}
+		CloseHandle(reader);
+	});
+	FString error;
+	const platform::CopyFileResult_E result =
+		platform::CopyFileNew(from, to, File(".копія.tmp"), HashOf(AsBytes("new")), &*seen, &error);
+	saves.join();
+	EXPECT_TRUE(bSaved);
+	EXPECT_EQ(result, platform::CopyFileResult_E::TargetChanged) << error.CStr();
+	EXPECT_EQ(platform::ReadFileText(to), "saved since");
+}
+
+// A virus scanner may hold what an earlier try has just written.
+TEST_F(FileSystemTest, CopyFileNewWaitsForAHolderOfItsTemporaryFile)
+{
+	const std::filesystem::path from = File("Нове.bin");
+	const std::filesystem::path to = File("Копія.bin");
+	const std::filesystem::path temp = File(".копія.tmp");
+	ASSERT_TRUE(platform::WriteFileBytes(from, AsBytes("new")));
+	ASSERT_TRUE(platform::WriteFileBytes(temp, AsBytes("half of an earlier try")));
+	const HANDLE scanner = CreateFileW(
+		temp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(scanner, INVALID_HANDLE_VALUE);
+	std::thread release([scanner]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		CloseHandle(scanner);
+	});
+	FString error;
+	EXPECT_EQ(
+		platform::CopyFileNew(from, to, temp, HashOf(AsBytes("new")), nullptr, &error),
+		platform::CopyFileResult_E::Copied)
+		<< error.CStr();
+	release.join();
+	EXPECT_EQ(platform::ReadFileText(to), "new");
+	EXPECT_EQ(CountEntries(Dir), 2u);
+}
+
 TEST_F(FileSystemTest, OnlyAnEmptyFolderIsRemovedAndNeverALink)
 {
 	const std::filesystem::path folder = File("Тека") / FStringView("Всередині").ToPath();
