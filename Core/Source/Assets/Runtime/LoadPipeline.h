@@ -389,6 +389,7 @@ struct SSlotLoad
 	uint64 TypeEpoch = 0u;            // the worker pool's epoch when the load started
 	std::vector<HAsset> Deps;         // direct hard dependencies (the closure walk's)
 	std::vector<SAssetId64> DepIds;   // their ids, entry for entry: a later walk finds or makes each again by id
+	uint64 ListedDeps = 0u;           // HashDepIds of what the catalog listed then: Deps lacks the edge back of a cycle
 	bool bDepsKnown = false;
 	bool bPrivateRefsHeld = false;   // one private ref on each live entry of Deps (loading, Ready)
 	bool bRevive = false;            // a Cached owner revived while a dependency it lost loads again: WaitingDeps,
@@ -927,7 +928,8 @@ struct CStreamableManager::SImpl
 	 * reload's shadow is dropped then, and the next full Pump reloads its slot.
 	 */
 	uint32 ReleaseHeldLoads ();
-	// Whether Slot can hold what the catalog says its asset is, and Load has the hard dependencies that it lists.
+	// Whether Slot can hold what the catalog says its asset is, the catalog lists the hard dependencies that Load was started
+	// with, and none of them failed: a file that was away for a moment may be there now, and only a new walk asks for it again.
 	[[nodiscard]] bool IsAsCataloged (HAsset Slot, const SSlotLoad& Load) const;
 
 	uint32 WaitRound (EPumpScope Scope);

@@ -3094,6 +3094,65 @@ TEST(StreamableHeldChange, ALoadThatWaitedDoesNotStartAgainWithoutReason)
 	EXPECT_EQ(world.Table.GetLoadEpoch(load.GetSlot()), epoch);
 }
 
+// Two assets that need each other: the walk ignores the edge back, so the second one has fewer dependencies than are listed.
+// That is no change of it. Started again it would wait for the first one, which waits for it.
+TEST(StreamableHeldChange, TwoThatNeedEachOtherDoNotWaitForEachOther)
+{
+	for (const bool bInWait : { false, true })
+	{
+		SCOPED_TRACE(bInWait);
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+		const SAssetId64 a = TestId(1u);
+		const SAssetId64 b = TestId(2u);
+		world.AddAsset(a, test::STestAssetTypes::ModelIndex, { "model a" });
+		world.AddAsset(b, test::STestAssetTypes::ModelIndex, { "model b" });
+		world.Catalog.AddHardDependency(a, b);
+		world.Catalog.AddHardDependency(b, a);
+		world.Catalog.SetHeldBack(a, true);
+		world.Catalog.SetHeldBack(b, true);
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+		for (uint32 i = 0u; i < 5u; ++i)
+		{
+			world.Pump();
+		}
+		const HAsset slotOfB = world.Table.Find(b);
+		ASSERT_TRUE(world.Table.IsLive(slotOfB));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Building);
+		EXPECT_EQ(world.StateOf(slotOfB), EAssetState::Building);
+		world.Catalog.SetHeldBack(a, false);
+		world.Catalog.SetHeldBack(b, false);
+		ASSERT_TRUE(CompletesWithin10Seconds(world, load, bInWait));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
+		EXPECT_EQ(world.StateOf(slotOfB), EAssetState::Ready);
+	}
+}
+
+// A dependency's file is away when its build is asked for, and there again at the end: it is asked for again.
+TEST(StreamableHeldChange, ADependencyThatFailedMeanwhileIsAskedForAgain)
+{
+	for (const bool bInWait : { false, true })
+	{
+		SCOPED_TRACE(bInWait);
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+		const SAssetId64 owner = TestId(1u);
+		const SAssetId64 dep = TestId(2u);
+		world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { "model" });
+		world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+		world.Catalog.AddHardDependency(owner, dep);
+		world.Catalog.SetHeldBack(owner, true);
+		world.Provider.SetFailed(dep, "its file is not there");
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		const HAsset depSlot = world.Table.Find(dep);
+		ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(depSlot) == EAssetState::Failed; }));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Building);
+		world.Provider.SetReady(dep);
+		world.Catalog.SetHeldBack(owner, false);
+		ASSERT_TRUE(CompletesWithin10Seconds(world, load, bInWait));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
+		EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+	}
+}
+
 // A resident asset is there at once, wherever its file is just now.
 TEST(StreamableHeldChange, ARequestForAResidentAssetDoesNotWait)
 {

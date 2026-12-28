@@ -15,6 +15,7 @@
 #include "Assets/Runtime/Transients.h"
 #include "BuildConfig.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/Thread.h"
@@ -39,6 +40,12 @@ std::atomic<CStreamableManager*> GCurrentManager { nullptr };
 [[nodiscard]] bool IsSettledState (EAssetState State) noexcept
 {
 	return State == EAssetState::Ready || State == EAssetState::Cached || State == EAssetState::Failed;
+}
+
+// Of the ids in their order (SSlotLoad::ListedDeps).
+[[nodiscard]] uint64 HashDepIds (std::span<const SAssetId64> Ids) noexcept
+{
+	return hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(Ids.data()), Ids.size_bytes()));
 }
 
 [[nodiscard]] FStringLiteral StateName (EAssetState State) noexcept
@@ -1025,6 +1032,7 @@ HAsset CStreamableManager::SImpl::WalkClosure (
 			{
 				load->DepIds.push_back(Table.GetId64(dep));
 			}
+			load->ListedDeps = HashDepIds(Node.Deps);
 			load->bDepsKnown = true;
 			TakeDepRefs(*load);
 			load->OrderKey = key;
@@ -2660,14 +2668,17 @@ bool CStreamableManager::SImpl::IsAsCataloged (HAsset Slot, const SSlotLoad& Loa
 	{
 		return false;
 	}
-	size_t count = 0u;
-	bool bSame = true;
-	Catalog.ForEachHardDependency(Table.GetId64(Slot), [&] (SAssetId64 Target, bool /*bRow*/)
+	for (const HAsset dep : Load.Deps)
 	{
-		bSame = bSame && count < Load.DepIds.size() && Load.DepIds[count] == Target;
-		++count;
-	});
-	return bSame && count == Load.DepIds.size();
+		if (Table.IsLive(dep) && Table.GetState(dep) == EAssetState::Failed)
+		{
+			return false;
+		}
+	}
+	std::vector<SAssetId64> listed;
+	Catalog.ForEachHardDependency(
+		Table.GetId64(Slot), [&] (SAssetId64 Target, bool /*bRow*/) { listed.push_back(Target); });
+	return HashDepIds(listed) == Load.ListedDeps;
 }
 
 uint32 CStreamableManager::SImpl::ReleaseHeldLoads ()
@@ -2933,6 +2944,7 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 	SSlotLoad& load = Loads[shadow.Index];
 	load.Deps = std::move(deps);
 	load.DepIds = std::move(keptIds);
+	load.ListedDeps = HashDepIds(depIds);
 	load.bDepsKnown = true;
 	TakeDepRefs(load);
 	load.ShadowPins = std::move(walk.Pins);
