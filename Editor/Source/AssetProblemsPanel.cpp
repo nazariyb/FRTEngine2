@@ -1248,6 +1248,7 @@ bool CAssetProblemsPanel::SetToolLocation (const EditorContext_H& Context, const
 	assets::CBuildService* const service = stage != nullptr ? stage->GetBuildService() : nullptr;
 	if (service == nullptr)
 	{
+		Post("Blender stays as it was: nothing is built in this editor", true);
 		return false;
 	}
 	const FString refusal = assets::SetBlenderLocation(
