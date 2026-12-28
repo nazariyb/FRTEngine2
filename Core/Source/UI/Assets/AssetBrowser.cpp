@@ -444,26 +444,6 @@ void AssetBrowser_T::Run (assets::SAssetCommand Command, const AssetBrowserHost_
 			Moves.erase(Moves.begin(), Moves.end() - static_cast<std::ptrdiff_t>(kMaxFolderMoves));
 		}
 	}
-	// A folder has no id that the outcome could name.
-	if (Command.Kind == assets::AssetCommandKind_E::NewFolder || Command.Kind == assets::AssetCommandKind_E::Duplicate)
-	{
-		for (const assets::AssetCommandItem_D& item : Command.Items)
-		{
-			if (item.Asset.IsValid())
-			{
-				continue;
-			}
-			// A copy that is told no place stands beside what it is of.
-			const FStringView folder = assets::GetMountPathParent(item.From);
-			Awaited.push_back({
-				!item.To.IsEmpty()
-					? item.To
-					: assets::MakeChildMountPath(
-						folder, assets::FindFreeName(*Host.View, folder, assets::GetMountPathLeaf(item.From), {})),
-				AwaitedPath_D::Kind_E::Folder, ImGui::GetTime()
-			});
-		}
-	}
 	Notice = {};
 	Host.Run(std::move(Command));
 }
@@ -796,10 +776,21 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 		Watch.bEnded = true;
 		Watch.Since = now;
 		Watch.Text = std::move(outcome.Text);
+		const bool bAssets = !outcome.Assets.empty();
 		Watch.Made = std::move(outcome.Assets);
 		std::erase_if(
 			Watch.Made, [&] (const assets::SAssetId& Asset) { return Watch.ViewBefore->Find(Asset).has_value(); });
-		return Watch.Made.empty();
+		// What was moved into a new folder is not new, and what is selected follows it by itself.
+		const bool bMoved = bAssets && Watch.Made.empty();
+		std::erase_if(outcome.Folders, [&] (const FString& Folder)
+		{
+			return bMoved || Watch.ViewBefore->FindFolder(Folder)
+				|| std::ranges::any_of(
+					Moves,
+					[&Folder] (const FolderMove_D& Move) { return Move.From == Folder || Move.To == Folder; });
+		});
+		Watch.Folders = std::move(outcome.Folders);
+		return Watch.Made.empty() && Watch.Folders.empty();
 	});
 	std::erase_if(Awaited, [&] (const AwaitedPath_D& Path) { return bWasHidden && IsThere(*Host.View, Path); });
 	// A dialog may ask something before there is a command at all.
@@ -842,21 +833,14 @@ void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 			}
 			return true;
 		}
-		if (bRenamed)
+		const assets::SelectionEntry_D entry =
+			Path.From.Asset.IsValid() ? Path.From : assets::SelectionEntry_D { {}, Path.Path };
+		// Unless something else is worked on by now.
+		if (const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
+			focused != nullptr && (*focused == entry || *focused == Path.From))
 		{
-			const assets::SelectionEntry_D entry =
-				Path.From.Asset.IsValid() ? Path.From : assets::SelectionEntry_D { {}, Path.Path };
-			// Unless something else is worked on by now.
-			if (const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
-				focused != nullptr && (*focused == entry || *focused == Path.From))
-			{
-				Pane.ScrollTo(entry, Pane.IsPaneFocused());
-			}
-			return true;
+			Pane.ScrollTo(entry, Pane.IsPaneFocused());
 		}
-		SelectMade(
-			{ { {}, Path.Path } },
-			FString::Format("Created {}.", unicode::ToDisplayText(assets::GetMountPathLeaf(Path.Path))), Host);
 		return true;
 	});
 	std::erase_if(Watched, [&] (const CommandWatch_D& Watch) { return Watch.bEnded && ShowMadeBy(Watch, Host); });
@@ -867,22 +851,28 @@ bool AssetBrowser_T::ShowMadeBy (const CommandWatch_D& Watch, const AssetBrowser
 	const assets::CRegistryView& view = *Host.View;
 	std::vector<assets::SelectionEntry_D> entries;
 	uint32 missing = 0u;
+	for (const FString& folder : Watch.Folders)
+	{
+		if (view.FindFolder(folder))
+		{
+			entries.push_back({ {}, folder });
+		}
+		else
+		{
+			++missing;
+		}
+	}
 	for (const assets::SAssetId& id : Watch.Made)
 	{
 		assets::SelectionEntry_D entry { id, {} };
 		if (!Exists(view, entry))
 		{
 			++missing;
-			continue;
 		}
 		// What came as a whole folder is one thing: the folder.
-		const FString path = GetPathOf(view, entry);
-		for (FStringView folder = assets::GetMountPathParent(path);
-			!folder.IsEmpty() && !Watch.ViewBefore->FindFolder(folder); folder = assets::GetMountPathParent(folder))
-		{
-			entry = { {}, FString(folder) };
-		}
-		if (entry.Asset.IsValid() || std::ranges::find(entries, entry) == entries.end())
+		else if (const FString path = GetPathOf(view, entry); std::ranges::none_of(
+			Watch.Folders,
+			[&path] (const FString& Folder) { return assets::IsMountPathAtOrBelow(path, Folder, false); }))
 		{
 			entries.push_back(std::move(entry));
 		}

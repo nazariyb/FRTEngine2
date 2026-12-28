@@ -159,6 +159,7 @@ struct BrowserWorld_T : test::BrowserHands_A
 		if (Command.Kind == NewFolder)
 		{
 			Delta.FolderUpserts.push_back({ .MountPath = Item.To });
+			Outcome.Folders.push_back(Item.To);
 			return;
 		}
 		if (Command.Kind == Create && Item.To.View().EndsWith("/Assets.yml"))
@@ -204,6 +205,10 @@ struct BrowserWorld_T : test::BrowserHands_A
 			if (Command.Kind != Duplicate)
 			{
 				Delta.FolderRemoves.push_back(Item.From);
+			}
+			else
+			{
+				Outcome.Folders.push_back(place);
 			}
 		}
 		for (const auto& [from, to] : files)
@@ -977,7 +982,7 @@ TEST(AssetBrowserTest, ACopyOfAFolderIsOneThingWhereverItLies)
 	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
 	world.Run(30u);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Empty" }));
-	EXPECT_EQ(world.Browser.GetNotice(), "Created Empty. It is in /Project/Models.");
+	EXPECT_EQ(world.Browser.GetNotice(), "Done. It is in /Project/Models.");
 	world.ClickOn(world.TileAt("/Project/Empty"));
 	world.Do(BrowserAction_E::Duplicate);
 	world.Run(30u);

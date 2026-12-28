@@ -147,6 +147,7 @@ struct AssetCommandOutcome_D
 	uint32 FilesTotal = 0u;
 	std::vector<SDiagnostic> Problems;
 	std::vector<SAssetId> Assets;   // what was made or moved: selected afterwards
+	std::vector<FString> Folders;   // that were made, without those in them; one is selected with all that is in it
 };
 
 

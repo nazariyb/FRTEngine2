@@ -149,21 +149,21 @@ private:
 		double Since = 0.0;
 		FString Text;                         // "Created M_Rust."
 		std::vector<assets::SAssetId> Made;   // what was not there before
+		std::vector<FString> Folders;         // new ones
 	};
 
 
-	// What a command of the browser's own brings to a path, and no outcome names.
+	// What a command of the browser's own brings to a path, for what comes after it.
 	struct AwaitedPath_D
 	{
 		enum class Kind_E : uint8
 		{
-			Folder,    // a new one, which is selected
 			Rules,     // of a folder: the file is opened
 			Renamed,   // From has that name now
 		};
 
 		FString Path;
-		Kind_E Kind = Kind_E::Folder;
+		Kind_E Kind = Kind_E::Rules;
 		double Since = 0.0;   // as long as any command is at work: now
 		assets::SelectionEntry_D From;
 	};
