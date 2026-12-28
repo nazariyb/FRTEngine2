@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "Assets/Builders/ModelBuildTestSupport.h"
+#include "Assets/Registry/ToolRecordTestSupport.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/TestAssetTypes.h"
 #include "Log/LogCapture.h"
@@ -325,6 +326,22 @@ protected:
 		return Table.Find(IdOf(FString::Format("{}#{}", ModelPath, Label)));
 	}
 
+	// From (a folder of the project's content) renamed to To on disk; nothing is told of it.
+	void RenameFolder (FStringView From, FStringView To) const
+	{
+		std::error_code ec;
+		std::filesystem::rename(ContentPath(From), ContentPath(To), ec);
+		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	}
+
+	// A scan of the project in the frames of a host, as after what a watcher tells: each commit is seen by the manager.
+	bool ScanInFrames ()
+	{
+		// No time to wait: the scan is asked for and begun, and the rest of it is the frames'.
+		(void)Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 0.0);
+		return FramesUntil([&] { return Registry->IsIdle(); }) && PumpUntilIdle();
+	}
+
 	[[nodiscard]] uint32 ReloadsOf (HAsset Slot) const
 	{
 		const auto it = Reloads.find(Slot.Index);
@@ -371,6 +388,7 @@ protected:
 	uint64 FrameNumber = 0u;
 	std::optional<std::filesystem::file_time_type> FirstWrite;
 	std::optional<std::filesystem::file_time_type> FirstJsonWrite;
+	std::unique_ptr<test::tool_records::CScopedToolRecords> ToolRecords;   // a case's, until the registry is gone
 };
 }
 
@@ -621,5 +639,146 @@ TEST_F(CompanionReload, AMaterialFactorEditReloadsThatMaterialAloneAndTheMeshOnl
 	EXPECT_EQ(VersionsOf(OtherSlots), otherVersions) << "nothing of the other model";
 	EXPECT_EQ(Failures, 0u);
 	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+}
+
+/**
+ * The folder of a held model renamed, with the buffer beside it that no importer claims. The registry takes in the new names over
+ * several frames, here many, as it waits for the file after the model. Until then the model's record names a place where no file
+ * is, and nothing is loaded from there: no failure, no line, and nothing of the other model.
+ */
+TEST_F(CompanionReload, AFolderRenamedUnderAHeldModelFailsNothing)
+{
+	ToolRecords = std::make_unique<test::tool_records::CScopedToolRecords>();
+	ASSERT_TRUE(ToolRecords->IsRegistered());
+	WriteContent("Модель/Model.rtool", "label a\n");
+	WriteMeta("Модель/Model.rtool", "8b4d2f6a1e9c4a7b8d3e5f60718293a4");
+	ASSERT_TRUE(Start());
+	const std::vector<uint32> otherVersions = VersionsOf(OtherSlots);
+	Reloads.clear();
+	test::CLogCapture capture;
+	RenameFolder("Модель", "Моделі");
+	test::tool_records::SToolRecordsState& held = test::tool_records::ToolRecordsState();
+	held.bHoldAnalyze.store(true);
+	(void)Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 0.0);
+	ASSERT_TRUE(FramesUntil([&] { return held.AnalyzesHeld.load() != 0u; }));
+	const uint64 frame = FrameNumber;
+	ASSERT_TRUE(FramesUntil([&] { return FrameNumber == frame + 100u; }));
+	EXPECT_TRUE(Registry->Live().FindByPath(ModelPath).has_value())
+		<< "the premise: the registry waits for the new file";
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	held.bHoldAnalyze.store(false);
+	ASSERT_TRUE(ScanInFrames());
+
+	FString name;
+	Catalog->GetDebugName(Model, name);
+	EXPECT_TRUE(name.Contains("/Project/Моделі/Model.gltf")) << name.CStr();
+	for (const HAsset slot : ModelSlots)
+	{
+		EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
+		EXPECT_LE(ReloadsOf(slot), 1u);
+	}
+	EXPECT_EQ(VersionsOf(OtherSlots), otherVersions);
+	EXPECT_EQ(Failures, 0u);
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+
+	// It follows its files at the new place.
+	const uint32 meshVersion = assets::detail::GetContentVersion(MeshSlot);
+	const FString meshBefore = TextOf(MeshSlot);
+	std::vector<uint8> buffer =
+		platform::ReadFileBytes(ContentPath("Моделі/buffer.bin")).value_or(std::vector<uint8>());
+	ASSERT_GE(buffer.size(), 4u);
+	const float x = 0.5f;
+	std::memcpy(buffer.data(), &x, 4u);
+	WriteBytes("Моделі/buffer.bin", buffer);
+	std::error_code ec;
+	const std::filesystem::path file = ContentPath("Моделі/buffer.bin");
+	std::filesystem::last_write_time(file, std::filesystem::last_write_time(file, ec) + std::chrono::seconds(5), ec);
+	ASSERT_TRUE(ScanInFrames());
+	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u);
+	EXPECT_NE(TextOf(MeshSlot), meshBefore);
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+}
+
+/**
+ * A build that starts after its folder got a new name, before a scan found that: it can't read its file and fails, and nothing
+ * but the file's place changes when the scan comes. It is built then: what never loaded is Ready, and what failed to reload shows
+ * what the file holds. An image, which is a file by itself, and a model, whose steps fail on the one that reads its files.
+ */
+TEST_F(CompanionReload, ABuildThatFailedForAFileThatMovedIsMadeAtItsNewPlace)
+{
+	ASSERT_TRUE(Start());
+	WriteGltf("Нова/New.gltf", MakeModel("new.bin"));
+	WriteMeta("Нова/New.gltf", "3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b");
+	CopyDemo("Models/Cube/Cube_MetallicRoughness.png", "Нова/Колір.png");
+	WriteMeta("Нова/Колір.png", "8b4d2f6a1e9c4a7b8d3e5f60718293a4");
+	Rescan({ "/Project" });
+	ASSERT_TRUE(PumpUntilIdle());
+	const SAssetId64 model = IdOf("/Project/Нова/New.gltf");
+	const SAssetId64 image = IdOf("/Project/Нова/Колір.png");
+	const auto stateOf = [&] (SAssetId64 Id) { return assets::detail::GetState(Table.Find(Id)); };
+	{
+		RenameFolder("Нова", "Новіша");
+		test::CLogCapture capture;
+		for (const SAssetId64 id : { model, image })
+		{
+			Held.push_back(Manager->Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High));
+		}
+		ASSERT_TRUE(FramesUntil([&]
+		{
+			return stateOf(model) == EAssetState::Failed && stateOf(image) == EAssetState::Failed;
+		}));
+		ASSERT_TRUE(PumpUntilIdle());
+		EXPECT_TRUE(Failure(*Service, image).Contains("cannot be read")) << Failure(*Service, image).CStr();
+	}
+	{
+		test::CLogCapture capture;
+		ASSERT_TRUE(ScanInFrames());
+		EXPECT_EQ(stateOf(image), EAssetState::Ready) << Failure(*Service, image).CStr();
+		EXPECT_EQ(stateOf(model), EAssetState::Ready) << Failure(*Service, model).CStr();
+		std::vector<HAsset> slots;
+		ClosureOf(model, slots);
+		EXPECT_EQ(slots.size(), 5u);
+		EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	}
+
+	const HAsset imageSlot = Table.Find(image);
+	const HAsset meshSlot = Table.Find(IdOf(FString::Format("/Project/Новіша/New.gltf#{}", FlatMeshLabel)));
+	const uint32 imageVersion = assets::detail::GetContentVersion(imageSlot);
+	const uint32 meshVersion = assets::detail::GetContentVersion(meshSlot);
+	const FString meshBefore = TextOf(meshSlot);
+	{
+		std::vector<uint8> buffer =
+			platform::ReadFileBytes(ContentPath("Новіша/new.bin")).value_or(std::vector<uint8>());
+		ASSERT_GE(buffer.size(), 4u);
+		const float x = 0.5f;
+		std::memcpy(buffer.data(), &x, 4u);
+		WriteBytes("Новіша/new.bin", buffer);
+		CopyDemo("Models/Sponza/white.png", "Новіша/Колір.png");
+		for (const char* name : { "Новіша/new.bin", "Новіша/Колір.png" })
+		{
+			std::error_code ec;
+			const std::filesystem::path file = ContentPath(name);
+			std::filesystem::last_write_time(
+				file, std::filesystem::last_write_time(file, ec) + std::chrono::seconds(5), ec);
+			ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+		}
+		Rescan({ "/Project/Новіша" });
+		RenameFolder("Новіша", "Найновіша");
+		test::CLogCapture capture;
+		ASSERT_TRUE(FramesUntil([&] { return CountLines(capture, "LOAD001") >= 2u; })) << "their reloads failed";
+		ASSERT_TRUE(PumpUntilIdle());
+		EXPECT_EQ(assets::detail::GetContentVersion(imageSlot), imageVersion) << "the premise: each serves what it had";
+		EXPECT_EQ(TextOf(meshSlot), meshBefore);
+	}
+	test::CLogCapture capture;
+	ASSERT_TRUE(ScanInFrames());
+	EXPECT_EQ(assets::detail::GetContentVersion(imageSlot), imageVersion + 1u) << Failure(*Service, image).CStr();
+	EXPECT_EQ(assets::detail::GetContentVersion(meshSlot), meshVersion + 1u) << Failure(*Service, model).CStr();
+	EXPECT_NE(TextOf(meshSlot), meshBefore);
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	for (const SAssetId64 id : { model, image })
+	{
+		EXPECT_EQ(stateOf(id), EAssetState::Ready);
+	}
 }
 #endif

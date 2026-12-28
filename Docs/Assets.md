@@ -969,7 +969,9 @@ in "Primary assets and bundles at run time (M10)" and "Runtime queries (M10)".
   every wait escalates its requests to High; failures publish in issue order; an owner holds a private ref on each direct
   hard dependency from the start of its load; and a revived owner whose dependency went while it was Cached waits in
   `WaitingDeps` while that dependency loads again. One Failed slot serves each unknown path; a released transient, or an
-  asset that changed while it was held, is freed rather than Cached; an asset removed or retyped while its slot loads
+  asset that changed while it was held, is freed rather than Cached; while a scan moves assets no change is taken in, as a
+  model and what it reads are committed one after the other, and a build that failed for want of a file that has another
+  path now is made again; an asset removed or retyped while its slot loads
   fails once (`LOAD001`), and the next request after release loads it anew. In dev an id or path the initial scan has
   not reached yet keeps its request `Queued` (no `LOAD001`) until the scan commits it; `CRegistryCatalog` reports the scan
   complete once the registry is quiesced. A record committed inside a wait does not mark what that wait loads from it

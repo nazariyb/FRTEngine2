@@ -988,6 +988,7 @@ struct SConversion
 	// Of RemovedFolders, those with files that go only with the records of their new files (Analyze's FileRemoves): they are in no
 	// delta, and go when every Analyze of the pass is committed (CheckPassDone).
 	std::vector<FString> MovedFolders;
+	bool bMovesAssets = false;   // an Analyze delta removes the file at which its asset was
 	// The files left out because their meta changed while it was read, by path: read again after the settle window,
 	// in the same pass (SImpl::OnConverted), so a host without a watcher still reads them in this run.
 	std::vector<FString> MetaChanged;
@@ -1624,6 +1625,7 @@ SConversion ConvertBatch (SConvertInput& In)
 				movedTo.try_emplace(request.Guid, i);
 			}
 		}
+		const size_t newGuids = movedTo.size();
 		const auto goesWithItsNewFile = [&] (const FString& Removed)
 		{
 			const std::optional<SStoredFile> stored = FindStoredFile(view, Removed);
@@ -1693,6 +1695,7 @@ SConversion ConvertBatch (SConvertInput& In)
 			}
 			folderRemoves = std::move(staying);
 		}
+		out.bMovesAssets = movedTo.size() != newGuids;
 	}
 
 	// The deltas, in commit order. Removals first, as within one delta: a folder or file the batch spells otherwise
@@ -1934,6 +1937,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		uint32 RescanHolds = 0u;          // of OutstandingAnalyze, the re-conversions' (SRetry::RescanRoot) holds
 		std::vector<SUnclaimedFolder> Folders;
 		std::vector<FString> MovedFolders;   // SConversion::MovedFolders
+		bool bMovesAssets = false;           // SConversion::bMovesAssets, of any of its conversions
 		SRegistryDelta RuleFiles;            // SConversion::RuleFiles
 		SRegistryDelta Unclaimed;            // RULE002's lists that changed
 		std::vector<FString> Dirty;          // the paths its deltas touched (the lifecycle's events), with a lifecycle only
@@ -3050,6 +3054,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			take(pass.RuleFiles.RuleFileRemoves, pass.RuleFiles.RuleFileUpserts, Conversion.RuleFiles.RuleFileRemoves);
 		}
 		AppendMoved(pass.MovedFolders, Conversion.MovedFolders);
+		pass.bMovesAssets = pass.bMovesAssets || Conversion.bMovesAssets;
 		// The files whose metas changed while read go again after the settle window, in this pass, each at most
 		// SourceChangedRetries times (then ConvertBatch reports it); every other file of the batch's subtree was read,
 		// reported, or went, so its count starts again.
@@ -5247,6 +5252,14 @@ bool CAssetRegistry::Flush (double TimeoutSeconds)
 bool CAssetRegistry::IsIdle () const noexcept
 {
 	return Impl->IsIdle();
+}
+
+bool CAssetRegistry::IsMovingAssets () const noexcept
+{
+	// After Quiesce no scan ends.
+	return !Impl->bQuiesced
+		&& std::any_of(
+			Impl->Passes.begin(), Impl->Passes.end(), [] (const auto& Pass) { return Pass.second.bMovesAssets; });
 }
 
 bool CAssetRegistry::WriteSnapshotNow ()

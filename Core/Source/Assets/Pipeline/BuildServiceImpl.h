@@ -921,6 +921,7 @@ struct CBuildService::SImpl
 		uint64 ToolGeneration = 0u;
 		std::vector<std::pair<FString, uint64>> Inputs;   // by scheduler key (GetRecordRevision)
 		bool bLabelsNotFound = false;                     // SPlanResult's
+		FString FileMountPath;                            // where the record's file was
 	};
 
 
@@ -930,6 +931,15 @@ struct CBuildService::SImpl
 	std::map<FString, std::vector<FString>> WaitingFor;
 	std::set<FString> FailedSteps;   // the Entries that are Failed, by step text
 	uint64 FailuresRevision = 0u;    // moves with every change of what ListBuildProblems reads of the service
+
+	uint64 MovesCheckedRevision = 0u;   // the registry's revision PlanMovedFailuresAnew looked at last; 0: a failure came since
+
+	/**
+	 * A step that nothing records as failed and whose file is at another place now: it may have failed only because the file was
+	 * gone from the old one, and a move alone is no change that the catalog lists. The asset, and each that failed on that step,
+	 * is planned anew at its next Ensure and listed for the manager (DrainChanged), also one that still serves its last output.
+	 */
+	void PlanMovedFailuresAnew ();
 
 	// Notes the failure of Plan's step, which nothing records. Not one whose record's Translate step failed: that step's
 	// own failure says it, once for all the steps of the record.

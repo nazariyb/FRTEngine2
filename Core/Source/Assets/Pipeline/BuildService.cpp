@@ -4224,6 +4224,8 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 		Plan.StepText, std::vector<FString>(Lines.begin(), Lines.end()), GetPlanStamp(Plan),
 		CBuilderRegistry::Get().GetRevision(), CExternalTools::Get().GetGeneration(), {}
 	};
+	failure.FileMountPath = Plan.FileMountPath;
+	MovesCheckedRevision = 0u;   // the file may have moved while the step ran
 	for (FString& input : FindStepKeys(JoinLines(Lines, {})))
 	{
 		if (input != key)
@@ -4234,6 +4236,50 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 	}
 	LooseFailures[key] = std::move(failure);
 	++FailuresRevision;
+}
+
+void CBuildService::SImpl::PlanMovedFailuresAnew ()
+{
+	const uint64 revision = Desc.Registry->GetRevision();
+	if (std::exchange(MovesCheckedRevision, revision) == revision)
+	{
+		return;
+	}
+	const CRegistryView& view = Desc.Registry->Live();
+	std::vector<FString> moved;
+	for (auto& [key, failure] : LooseFailures)
+	{
+		const std::optional<SAssetId64> translated = ParseTranslateKey(key);
+		const std::optional<SAssetId64> id = translated ? translated : ParseStoreKey(key);
+		const std::optional<SRecordId> record = id ? view.Find(*id) : std::nullopt;
+		SAssetData owner;
+		if (record && !failure.FileMountPath.IsEmpty() && view.GetRecord(view.GetOwner(*record), owner)
+			&& owner.MountPath != failure.FileMountPath)
+		{
+			failure.FileMountPath = owner.MountPath;   // once for each move
+			moved.push_back(key);
+		}
+	}
+	std::set<SAssetId64> asked;
+	for (size_t i = 0u; i < moved.size(); ++i)   // grows: what failed on a step that is asked again
+	{
+		const FString key = moved[i];
+		const FString failedInput = DescribeFailedInput(key);
+		for (auto& [id, state] : Assets)
+		{
+			if (state.Failure.IsEmpty() || state.Status == EAssetStatus::Building)
+			{
+				continue;
+			}
+			FString own = MakeStoreKey(id);
+			if ((own == key || state.Failure.Contains(failedInput)) && asked.insert(id).second)
+			{
+				state.Status = EAssetStatus::Unknown;
+				Changed.insert(id);
+				moved.push_back(std::move(own));
+			}
+		}
+	}
 }
 
 void CBuildService::SImpl::NoteFailedInputs (std::span<const FString> Lines)
@@ -5407,6 +5453,7 @@ bool CBuildService::IsIdle () const
 void CBuildService::DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit)
 {
 	Impl->NoteModuleRebuilds();
+	Impl->PlanMovedFailuresAnew();
 	std::set<SAssetId64> changed;
 	changed.swap(Impl->Changed);
 	for (const SAssetId64 id : changed)

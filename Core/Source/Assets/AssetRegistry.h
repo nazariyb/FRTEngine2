@@ -434,6 +434,9 @@ public:
 	bool Flush (double TimeoutSeconds = 30.0);
 	// Nothing queued, scanning, analyzing, retrying or buffered: everything reported has been committed.
 	[[nodiscard]] bool IsIdle () const noexcept;
+	// Whether a scan that found assets at new places is not over: some are committed there and others not yet, so what one reads
+	// of another (a model's images and buffers) may be at neither place. What only compares before and after waits for the end.
+	[[nodiscard]] bool IsMovingAssets () const noexcept;
 	// Writes the snapshot now and waits for it (a writer; false for a reader or a failed write). Tests and AssetTool.
 	bool WriteSnapshotNow ();
 
