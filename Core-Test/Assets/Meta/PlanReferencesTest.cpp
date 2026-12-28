@@ -1887,6 +1887,29 @@ TEST(ConfirmRenameTest, ALineThatTheNewNameHasAlreadyStays)
 	EXPECT_TRUE(world.EdgesOf("Арт/Щит.gltf").Contains("SubAssets.Remap.material:Дуб: /Project/Арт/Другий.frt"));
 }
 
+// Oak became beech, which was confirmed, and is oak again: it has its own id, and nothing is left to say.
+TEST(ConfirmRenameTest, ARenameThatIsTakenBackLeavesNoLine)
+{
+	ReferenceWorld_T world("Назад");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Дуб", "Клен" }, "SubAssets:\n  Renamed:\n    \"material:Бук\": \"material:Дуб\"\n");
+	world.WriteGun(
+		"Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Дуб\"")));
+	world.WriteGun(
+		"Зброя/Меч.frt", kGuidD, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Бук\"")));
+	world.Open();
+	EXPECT_EQ(DescribeChoices(world.Plan(MakeConfirm(kGuidA), false)), "material:Бук -> material:Дуб [material:Дуб]")
+		<< "its first name is in use, and by that it is known";
+	EXPECT_EQ(
+		RefusalOf(world, MakeConfirm(kGuidA, "material:Бук", "material:Клен")),
+		"'material:Дуб' is what 'material:Бук' was first, and is in the file again: it can only be that")
+		<< "two parts cannot have one id";
+	(void)world.Run(MakeConfirm(kGuidA, "material:Бук", "material:Дуб"));
+	EXPECT_FALSE(world.Read("Арт/Щит.gltf.meta").Contains("Renamed")) << world.Read("Арт/Щит.gltf.meta").CStr();
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Дуб");
+	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Look: /Project/Арт/Щит.gltf#material:Дуб");
+}
+
 TEST(ConfirmRenameTest, WhereTwoMayBeMeantAPersonSaysWhich)
 {
 	ReferenceWorld_T world("Два");

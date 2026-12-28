@@ -2345,6 +2345,21 @@ private:
 		return entry != File.Renamed.end() ? entry->first : Label;
 	}
 
+	// The label whose id the part has: a label that got its id from an older one hands that id on.
+	[[nodiscard]] static FString GetFirstLabel (const File_D& File, const FString& Last)
+	{
+		const auto entry =
+			std::ranges::find_if(File.Renamed, [&Last] (const auto& Entry) { return Entry.first == Last; });
+		return entry != File.Renamed.end() ? entry->second : Last;
+	}
+
+	// Whether the source has a part again that has the first label of Last, and so its id: Last can only be that one.
+	[[nodiscard]] static bool IsTakenBack (const File_D& File, const FString& Last)
+	{
+		const FString first = GetFirstLabel(File, Last);
+		return first != Last && IsLive(File, first) && CanBeNewLabel(File, first);
+	}
+
 	// An edge by id has no label: the meta may know it, else the file that refers says it beside the id.
 	[[nodiscard]] FString FindLabelText (const File_D& File, const Use_D& Use)
 	{
@@ -2405,9 +2420,14 @@ private:
 			choice.Subject = Label;
 			choice.Uses = Lost != nullptr ? static_cast<uint32>(Lost->Uses.size()) + Lost->CodeUses : 0u;
 			const bool bMade = IsMadeByEngine(Label);
+			const bool bTakenBack = IsTakenBack(File, Label);
+			if (bTakenBack)
+			{
+				choice.Candidates.push_back(GetFirstLabel(File, Label));
+			}
 			for (const FString& candidate : File.Candidates)
 			{
-				if (!bMade && GetKind(candidate) == GetKind(Label))
+				if (!bMade && !bTakenBack && GetKind(candidate) == GetKind(Label))
 				{
 					choice.Candidates.push_back(candidate);
 				}
@@ -2486,10 +2506,7 @@ private:
 			{
 				continue;
 			}
-			// A label that got its id from an older one hands that id on.
-			const auto entry =
-				std::ranges::find_if(File.Renamed, [&last] (const auto& Entry) { return Entry.first == last; });
-			const FString older = entry != File.Renamed.end() ? entry->second : last;
+			const FString older = GetFirstLabel(File, last);
 			uint32 map = edit.FindChild(edit.GetRoot(), kRenamedKey);
 			if (!edit.IsValid(map) || edit.GetKind(map) != reflect::EDataNodeKind::Map)
 			{
@@ -2500,7 +2517,14 @@ private:
 			{
 				(void)edit.Remove(map, last.View().RightChop(kRowKind.Len()));
 			}
-			(void)edit.SetScalar(map, label, older);
+			if (label != older)
+			{
+				(void)edit.SetScalar(map, label, older);
+			}
+			else if (edit.GetCount(map) == 0u)
+			{
+				(void)edit.Remove(edit.GetRoot(), kRenamedKey);   // the part has its first name again, and by that its id
+			}
 			MoveLines(File, edit, last, label);
 			if (older != last && !IsLive(File, older))
 			{
@@ -2596,6 +2620,12 @@ private:
 		else if (GetKind(Old) != GetKind(New) || IsMadeByEngine(Old) || IsMadeByEngine(New))
 		{
 			why = FString::Format("'{}' cannot have become '{}'", ToDisplayText(Old), ToDisplayText(New));
+		}
+		else if (IsTakenBack(File, Old) && New != GetFirstLabel(File, Old))
+		{
+			why = FString::Format(
+				"'{}' is what '{}' was first, and is in the file again: it can only be that",
+				ToDisplayText(GetFirstLabel(File, Old)), ToDisplayText(Old));
 		}
 		else if (!CanBeNewLabel(File, New))
 		{
