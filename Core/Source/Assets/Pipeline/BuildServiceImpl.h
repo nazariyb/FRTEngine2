@@ -934,6 +934,7 @@ struct CBuildService::SImpl
 	uint64 FailuresRevision = 0u;    // moves with every change of what ListBuildProblems reads of the service
 
 	uint64 MovesCheckedRevision = 0u;   // the registry's revision PlanMovedFailuresAnew looked at last; 0: a failure came since
+	std::set<FString> MovedFailures;    // the LooseFailures, gone since or not, that PlanMovedFailuresAnew has yet to look at
 
 	/**
 	 * A step that nothing records as failed and whose file is at another place now: it may have failed only because the file was
@@ -941,6 +942,11 @@ struct CBuildService::SImpl
 	 * is planned anew at its next Ensure and listed for the manager (DrainChanged), also one that still serves its last output.
 	 */
 	void PlanMovedFailuresAnew ();
+	/**
+	 * Adds the failure of Key's step to MovedFailures if its file is at another place now, once for each move. To be called before
+	 * the failure goes: in the middle of a scan that moves assets one of those that failed on the step may have it made again.
+	 */
+	void NoteIfMoved (const FString& Key);
 
 	// Notes the failure of Plan's step, which nothing records. Not one whose record's Translate step failed: that step's
 	// own failure says it, once for all the steps of the record.

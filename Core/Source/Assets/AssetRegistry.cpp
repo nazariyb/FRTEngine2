@@ -227,19 +227,30 @@ void AddProblemSets (SRegistryDelta& Delta, EProblemSource Source, std::vector<S
 
 /**
  * Replaces Source's lists at or below Root (SProblemsClear's reach) with Diagnostics - nothing at all when the view
- * holds exactly those lists already, so a warm start commits no problem it had.
+ * holds exactly those lists already, so a warm start commits no problem it had. What the view has at or below GoneFolders
+ * does not count: these are removed in an earlier delta, and with a folder go the problems of its path.
  */
 void ReplaceSubtreeProblems (
 	SRegistryDelta& Delta,
 	const CRegistryView& View,
 	FStringView Root,
+	std::span<const FString> GoneFolders,
 	EProblemSource Source,
 	std::vector<SDiagnostic>&& Diagnostics)
 {
+	const FStringSet gone(GoneFolders.begin(), GoneFolders.end());
+	const auto isGone = [&gone] (FStringView Subject)
+	{
+		while (!gone.empty() && !Subject.IsEmpty() && !gone.contains(Subject))
+		{
+			Subject = GetMountPathParent(Subject);
+		}
+		return !gone.empty() && !Subject.IsEmpty();
+	};
 	FProblemsBySubject stored;
 	View.ForEachProblem([&] (FStringView Subject, EProblemSource ProblemSource, const SDiagnostic& Diagnostic)
 	{
-		if (ProblemSource == Source && IsMountPathAtOrBelow(Subject, Root, true))
+		if (ProblemSource == Source && IsMountPathAtOrBelow(Subject, Root, true) && !isGone(Subject))
 		{
 			stored[FString(Subject)].push_back(Diagnostic);
 		}
@@ -1778,8 +1789,10 @@ SConversion ConvertBatch (SConvertInput& In)
 		}
 	}
 	SRegistryDelta problems;
-	ReplaceSubtreeProblems(problems, view, root, EProblemSource::Scan, std::move(batch.Diagnostics));
-	ReplaceSubtreeProblems(problems, view, root, EProblemSource::Rules, std::move(batch.RuleDiagnostics));
+	const std::vector<FString> goneFolders =
+		out.Deltas.empty() ? std::vector<FString>() : out.Deltas.front().FolderRemoves;
+	ReplaceSubtreeProblems(problems, view, root, goneFolders, EProblemSource::Scan, std::move(batch.Diagnostics));
+	ReplaceSubtreeProblems(problems, view, root, goneFolders, EProblemSource::Rules, std::move(batch.RuleDiagnostics));
 	if (!problems.IsEmpty())
 	{
 		if (out.Deltas.empty())
@@ -4994,9 +5007,9 @@ void CAssetRegistry::PumpUnbounded ()
 
 double CAssetRegistry::GetSecondsToNextPump () const noexcept
 {
-	if (Impl->CanRunDeferred())
+	if (Impl->CanRunDeferred() || (!Impl->Queue.empty() && !Impl->bCommitsPaused && !Impl->bQuiesced))
 	{
-		return 0.0;   // a main-thread slice waits for the next round, as the registry's own waits go on at once
+		return 0.0;   // a main-thread slice or a commit waits for the next round, as the registry's own waits go on at once
 	}
 	return Impl->bQuiesced ? -1.0 : Impl->SecondsToNextRetry();
 }

@@ -247,6 +247,7 @@ protected:
 		desc.Pool = Pool.get();
 		desc.Ddc = &Ddc;
 		desc.bWriter = bWriter;
+		desc.AnalyzeBatchFiles = AnalyzeBatchFiles;
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
@@ -1998,6 +1999,46 @@ TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportBlendModelEndsReady)
 		EXPECT_EQ(payload.Mesh.Handle, mesh) << "its Finalize found its own mesh:#flat";
 		EXPECT_EQ(payload.Materials.size(), 3u) << "Hull, Sail and the default";
 	}
+	EXPECT_EQ(ShipExports(), 1u);
+}
+
+
+namespace
+{
+constexpr FStringView kPastedPath = "/Project/Кораблі/Дошка.png";
+
+// Longer than the ship takes from its labels to its end.
+void HoldThePastedFilesAnalyze (FStringView MountPath)
+{
+	if (MountPath == kPastedPath)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(800));
+	}
+}
+}
+
+
+// The scan that brings the ship's labels finds a file pasted beside it with its meta too: as long as that one is analyzed, what
+// changed is held back, and the ship must not go on with the parts it had before, none.
+TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportEndsReadyInTheMiddleOfAScanThatMovesAssets)
+{
+	constexpr FStringView guid = "7d1b5c2e9f034a68b1c2d3e4f5061728";
+	WriteShip();
+	SetShipExport(false);
+	WriteBytes("Дошка.png", MakeColourPng(90u, 60u, 30u));
+	WriteMeta("Дошка.png", guid);
+	AnalyzeBatchFiles = 1u;
+	StartRegistryWithDdc();
+	ASSERT_TRUE(StartRuntime());
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "a first import";
+	WriteBytes("Кораблі/Дошка.png", MakeColourPng(90u, 60u, 30u));
+	WriteMeta("Кораблі/Дошка.png", guid);
+	const SAnalyzeHookScope hook { Registry.get() };
+	Registry->SetAnalyzeHookForTest(&HoldThePastedFilesAnalyze);
+	const HAsset slot = test::LoadNowWithin(*Manager, IdOf(ShipPath), 60.0);
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
+	EXPECT_TRUE(Registry->Live().FindByPath(kPastedPath).has_value());
 	EXPECT_EQ(ShipExports(), 1u);
 }
 

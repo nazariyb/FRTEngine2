@@ -202,5 +202,16 @@ public:
 		(void)Id;
 		(void)Visit;
 	}
+
+	/**
+	 * Whether Id may have changed in a way that DrainChanged does not visit yet, since only a part of what belongs together is
+	 * committed. Until it does, or this is false again, a load of Id that has read nothing waits: its hard references may be
+	 * others now. Default: never.
+	 */
+	[[nodiscard]] virtual bool HoldsChangeOf (SAssetId64 Id) const
+	{
+		(void)Id;
+		return false;
+	}
 };
 }

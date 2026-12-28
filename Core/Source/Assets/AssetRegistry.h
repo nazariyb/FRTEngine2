@@ -356,7 +356,8 @@ public:
 	 * CRegistryCatalog::Tick(EPumpScope::Wait)): Pump without the frame budget - every queued delta committed whole and
 	 * one main-thread slice of the deferred computed tags - as the registry's own waits pump. The caller pumps the
 	 * worker pool's completions itself. GetSecondsToNextPump tells it when to call again although no worker task ends: 0
-	 * while a main-thread slice could run now, the time to the next settle-window retry, negative when neither.
+	 * while a main-thread slice could run now, or a delta that Pump's budget left could be committed, the time to the next
+	 * settle-window retry, negative when none of them.
 	 */
 	void PumpUnbounded ();
 	[[nodiscard]] double GetSecondsToNextPump () const noexcept;
