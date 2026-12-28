@@ -322,7 +322,8 @@ void CAssetProblemsPanel::Execute (EEditorCommand Command, const EditorContext_H
 	switch (Command)
 	{
 		case EEditorCommand::Open:
-			if (bCurrent)
+			// Of a button in the line Enter is a press.
+			if (bCurrent && bLineFocused)
 			{
 				GoTo(Context, GetLine(static_cast<uint32>(Current)));
 			}
@@ -629,6 +630,7 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 {
 	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	bFocused = false;
+	bLineFocused = false;
 	(void)TakeJob();
 	UpdateLines(Context);
 	UpdateFixes(Context);
@@ -952,6 +954,7 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 	if (ImGui::IsItemFocused())
 	{
 		Current = static_cast<int32>(Index);
+		bLineFocused = true;
 	}
 	Tooltip(FString::Format("{}\n{}", DescribeWhere(problem), unicode::ToDisplayText(assets::GetProblemText(entry))));
 	if (ImGui::BeginPopupContextItem("##menu"))
