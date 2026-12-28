@@ -21,16 +21,18 @@
 #if FRT_WITH_DEV_TOOLS
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
+#include <fcntl.h>
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
+#include <io.h>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
 #include <set>
 #include <share.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -1675,9 +1677,9 @@ TEST(PruneAliasesTest, AFileThatNobodyCanReadNowMaySayTheOldGuid)
 	EXPECT_EQ(world.Plan(all).Op.Steps.size(), 1u) << "it does not say it";
 	const Files_T before = world.Capture();
 	{
-		const std::unique_ptr<std::FILE, decltype(&std::fclose)> held(
-			_wfsopen(world.Abs("Зброя/Зламаний.frt").c_str(), L"rb", _SH_DENYRW), &std::fclose);
-		ASSERT_NE(held, nullptr);
+		int held = -1;
+		ASSERT_EQ(
+			_wsopen_s(&held, world.Abs("Зброя/Зламаний.frt").c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, _S_IREAD), 0);
 		AssetCommandPlan_D plan;
 		const PlanContext_H context = world.MakeContext(world.View(), *world.Repairs().GetWriterOf(ProjectMountId));
 		EXPECT_TRUE(ReferenceWorld_T::RunPlanner(context, all, plan));
@@ -1691,6 +1693,7 @@ TEST(PruneAliasesTest, AFileThatNobodyCanReadNowMaySayTheOldGuid)
 		EXPECT_EQ(
 			DescribeRefusals(one),
 			"0a000000000040008000000000000007 may still be needed: '/Project/Зброя/Зламаний.frt' cannot be read");
+		_close(held);
 	}
 	EXPECT_EQ(world.ChangesSince(before), "");
 }

@@ -30,14 +30,15 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
+#include <fcntl.h>
 #include <filesystem>
 #include <initializer_list>
+#include <io.h>
 #include <iterator>
-#include <memory>
 #include <optional>
 #include <set>
 #include <share.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -1457,9 +1458,8 @@ TEST_F(AssetToolRegistryTest, NothingThatTheCodeMayNameGoesWhileASourceFileCanno
 		"consolidate", "/Project/Textures/Камінь.png", "/Project/Textures/Трава.png", "--dry-run"
 	};
 	{
-		const std::unique_ptr<std::FILE, decltype(&std::fclose)> held(
-			_wfsopen(source.c_str(), L"rb", _SH_DENYRW), &std::fclose);
-		ASSERT_NE(held, nullptr);
+		int held = -1;
+		ASSERT_EQ(_wsopen_s(&held, source.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, _S_IREAD), 0);
 		for (const std::vector<FString>& arguments :
 			{ consolidate, { "prune-aliases", "/Project/Textures/Трава.png" } })
 		{
@@ -1469,6 +1469,7 @@ TEST_F(AssetToolRegistryTest, NothingThatTheCodeMayNameGoesWhileASourceFileCanno
 				<< result.Errors.CStr();
 		}
 		EXPECT_FALSE(RunOnProject({ "fix-hints", "--dry-run" }).Errors.Contains("may name what would go"));
+		_close(held);
 	}
 	EXPECT_FALSE(RunOnProject(consolidate).Errors.Contains("may name what would go"));
 }
