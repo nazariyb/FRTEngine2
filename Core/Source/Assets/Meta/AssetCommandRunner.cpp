@@ -2636,6 +2636,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			for (const AssetCommandItem_D& item : Ticket.Command.Items)
 			{
 				Desc.BuildService->Retry(MakeAssetId64(item.Asset));
+				// Whoever has it loaded would ask for it, but often nobody has.
+				(void)Desc.BuildService->Ensure(MakeAssetId64(item.Asset), EBuildPriority::Visible);
 			}
 			End(Ticket);
 			return;

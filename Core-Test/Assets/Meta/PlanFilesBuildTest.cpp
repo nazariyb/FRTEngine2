@@ -417,4 +417,31 @@ TEST_F(PlanFilesBuildTest_T, ARebuildThatFailsSaysOnlyWhy)
 	EXPECT_FALSE(outcome.Text.Contains("compare")) << outcome.Text.CStr();
 	Commands.reset();
 }
+
+// Nobody has the asset loaded who would ask for the build again. (Fails when the command only allows another try.)
+TEST_F(PlanFilesBuildTest_T, ABuildThatIsTriedAgainIsTriedAtOnce)
+{
+	WriteContent(
+		"Дірка.gltf",
+		"{ \"asset\": { \"version\": \"2.0\" }, \"buffers\": [ { \"byteLength\": 4, "
+		"\"uri\": \"немає.bin\" } ] }");
+	WriteMeta("Дірка.gltf", "6b000000000040008000000000000001");
+	StartCommands();
+	CBuildService& service = MakeService();
+	EXPECT_NE(Build(service, IdOf("/Project/Дірка.gltf")), EEnsureResult::Ready);
+	const uint64 before = service.GetCounters().Failed;
+	AssetCommandsDesc_D desc;
+	desc.Registry = Registry.get();
+	desc.WorkerPool = Pool.get();
+	desc.Repairs = Registry->GetRepairs();
+	desc.BuildService = &service;
+	Commands = std::make_unique<AssetCommands_T>(desc);
+	SAssetCommand retry;
+	retry.Kind = AssetCommandKind_E::RetryBuild;
+	retry.Items.push_back(AssetCommandItem_D { .Asset = FullIdOf("/Project/Дірка.gltf") });
+	EXPECT_EQ(Commands->WaitFor(Commands->Submit(retry)).State, AssetCommandState_E::Applied);
+	(void)service.PumpUntil([&] { return service.GetCounters().Failed > before; }, 30.0);
+	EXPECT_EQ(service.GetCounters().Failed, before + 1u);
+	Commands.reset();
+}
 #endif
