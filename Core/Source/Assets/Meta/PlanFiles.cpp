@@ -836,6 +836,17 @@ public:
 				Refuse({}, FString::Format("the asset {} is not here any more", Item.Asset.Guid.ToString()));
 				return std::nullopt;
 			}
+			if (data.Record != *record)
+			{
+				SAssetData part;
+				(void)Context.View->GetRecord(*record, part);
+				Refuse(
+					data.MountPath,
+					FString::Format(
+						"'{}' is part of '{}', and goes only where all of that file goes",
+						unicode::ToDisplayText(part.Name), unicode::ToDisplayText(GetMountPathLeaf(data.MountPath))));
+				return std::nullopt;
+			}
 			found.Path = std::move(data.MountPath);
 			found.Record = data.Record;
 		}

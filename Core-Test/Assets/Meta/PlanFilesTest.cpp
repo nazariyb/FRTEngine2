@@ -402,6 +402,34 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
+// A material of a model, or a row, is no file: nothing is done to all of the file in its name.
+TEST(PlanFilesTest, APartOfAFileIsNotTakenForTheFile)
+{
+	FileWorld_T world("Частина");
+	world.WriteProject();
+	world.Open();
+	const std::shared_ptr<const CRegistryView> view = world.Registry->Acquire();
+	std::optional<SAssetId> part;
+	view->ForEachSubEntry(*view->FindByPath("/Project/Модель/Ящик.gltf"), [&] (SRecordId Part)
+	{
+		SAssetData data;
+		if (view->GetRecord(Part, data))
+		{
+			part = data.Id;
+		}
+	});
+	ASSERT_TRUE(part.has_value() && part->SubId != 0u);
+	for (const AssetCommandKind_E kind :
+		{ AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate, AssetCommandKind_E::Delete })
+	{
+		SAssetCommand command = MakeCommand(kind);
+		command.Items.push_back({ .Asset = *part, .To = "/Project/Нове/Ящик.gltf" });
+		const AssetCommandPlan_D plan = world.Plan(command);
+		ASSERT_FALSE(plan.Refusals.empty()) << enum_::ToString(kind).Len();
+		EXPECT_TRUE(plan.Refusals[0].Message.Contains("is part of 'Ящик.gltf'")) << world.Describe(plan).CStr();
+	}
+}
+
 TEST(PlanFilesTest, AFolderThatHoldsALinkOrAFileThatCannotBeReadIsRefusedWhole)
 {
 	FileWorld_T world("Не вся");
