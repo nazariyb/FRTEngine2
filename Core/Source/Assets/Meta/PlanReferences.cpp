@@ -1033,23 +1033,31 @@ private:
 			if (!Name.IsEmpty() && !EqualPortable(Name, GetPrimaryName(View(), taker.Asset.Record)))
 			{
 				AddNameOnce(meta.FormerNames, Name);
-				NoteOtherOwners(alias, Name, taker.Asset);
+				NoteOtherOwners(alias, Name, Pair.Gone, taker.Asset);
 			}
 		};
 		addName(GetPrimaryName(View(), Pair.Gone.Record));
 		std::ranges::for_each(Pair.Meta->Meta.FormerNames, addName);
-		// Those that only the id ledger keeps: its lines about a name are about one asset, and do not lead on to another.
-		View().ForEachFormerName(
-			Pair.Gone.Record, [&addName] (FStringView Name, EFormerNameSource, bool) { addName(Name); });
+		// Those that only the id ledger keeps: its lines about a name are about one asset, and do not lead on to another. Where the
+		// name finds another asset by now, it goes on finding that one.
+		View().ForEachFormerName(Pair.Gone.Record, [&addName] (FStringView Name, EFormerNameSource, bool bResolves)
+		{
+			if (bResolves)
+			{
+				addName(Name);
+			}
+		});
 	}
 
-	// A former name that another asset has too finds that one, or nobody: NAME003, said before it is one.
-	void NoteOtherOwners (FStringView Alias, FStringView Name, const SAssetData& Taker)
+	// A former name that another asset has too finds that one, or nobody: NAME003, said before it is one. What the id ledger
+	// keeps of others counts for nothing: the meta of the one that stays will have the name.
+	void NoteOtherOwners (FStringView Alias, FStringView Name, const SAssetData& Gone, const SAssetData& Taker)
 	{
 		const SPrimaryNameMatch match = ResolvePrimaryName(GetTables(View()), Alias, Name);
-		if (match.LiveCount + match.FormerCount < 2u)
+		const uint32 owners = match.LiveCount + (match.Source == EFormerNameSource::Meta ? match.FormerCount : 0u);
+		if (owners == 0u || (owners == 1u && match.Row == Gone.Record.Value))
 		{
-			return;   // the one that goes
+			return;
 		}
 		std::vector<FString> live;
 		std::vector<FString> former;
@@ -1065,9 +1073,9 @@ private:
 			{
 				live.push_back(data->MountPath);
 			}
-			View().ForEachFormerName(Record, [&] (FStringView Former, EFormerNameSource, bool)
+			View().ForEachFormerName(Record, [&] (FStringView Former, EFormerNameSource Source, bool)
 			{
-				if (EqualPortable(Former, Name))
+				if (Source == EFormerNameSource::Meta && EqualPortable(Former, Name))
 				{
 					former.push_back(data->MountPath);
 				}

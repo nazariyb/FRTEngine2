@@ -4803,8 +4803,8 @@ private:
 
 	/**
 	 * NAME003 (§10.2) for each former name in a record's meta that finds nothing or finds another asset: one that a live
-	 * asset has as its name now, or that another asset claims too. A name only the id ledger keeps reports nothing at its
-	 * own record: nobody can edit it away there, and the other claimant's report names the record.
+	 * asset has as its name now, or that another asset's meta claims too. A name only the id ledger keeps reports nothing: no
+	 * meta that claims it is kept from it, and nobody can edit it away.
 	 */
 	void AppendFormerNameProblems (uint32 Row, FStringView Path, std::vector<SDiagnostic>& Out) const
 	{
@@ -4833,12 +4833,13 @@ private:
 				continue;
 			}
 			std::vector<FStringView> others;
-			const auto collect = [&] (const CPagedHashIndex& Index, const auto& Table)
+			const auto collect = [&] (const CPagedHashIndex& Index, const auto& Table, auto&& Counts)
 			{
 				Index.ForEach(HashPrimaryKey(alias, name), [&] (uint32 Other)
 				{
 					const uint32 record = Table.Record[Other];
-					if (record != InvalidRow && record != Row && EqualPortable(T.Names.Get(Table.Name[Other]), name)
+					if (record != InvalidRow && record != Row && Counts(Other)
+						&& EqualPortable(T.Names.Get(Table.Name[Other]), name)
 						&& EqualPortable(T.Names.Get(Table.Alias[Other]), alias))
 					{
 						others.push_back(GetRecordPath(record));
@@ -4848,11 +4849,13 @@ private:
 			};
 			if (match.LiveCount != 0u)
 			{
-				collect(T.Indices.PrimaryByName, T.Primaries);
+				collect(T.Indices.PrimaryByName, T.Primaries, [] (uint32) { return true; });
 			}
 			else
 			{
-				collect(T.Indices.FormerNamesByName, former);
+				collect(
+					T.Indices.FormerNamesByName, former,
+					[&former] (uint32 Other) { return former.Source[Other] == EFormerNameSource::Meta; });
 			}
 			const FString list = ListPaths(others);
 			SDiagnostic diagnostic = MakeRegistryDiagnostic(

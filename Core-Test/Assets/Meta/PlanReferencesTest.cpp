@@ -1129,6 +1129,36 @@ TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
 	EXPECT_EQ(named("Лук"), "/Project/Зброя/Арбалет.frt");
 }
 
+// A name that the metas give to one asset and the ledger to another is that of the first, before and afterwards.
+TEST(IdLedgerCommandsTest, ANameGoesOnFindingTheAssetWhoseMetaHasIt)
+{
+	ReferenceWorld_T world("Книга4");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, {}, "FormerNames:\n  - Праща\n  - Спис\n");
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
+	world.WriteGun("Зброя/Меч.frt", kGuidC, {}, "FormerNames:\n  - Дуга\n");
+	world.WriteGun("Зброя/Ніж.frt", kGuidD, {}, "FormerNames:\n  - Спис\n");
+	test::rules::WriteFile(
+		world.GetLedger(),
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n"
+			"  - {{ Retired: \"PlanGun:Дуга\", Canonical: {}, Kind: FormerName }}\n"
+			"  - {{ Retired: \"PlanGun:Праща\", Canonical: {}, Kind: FormerName }}\n"
+			"  - {{ Retired: \"PlanGun:Спис\", Canonical: {}, Kind: FormerName }}\n",
+			kGuidB, kGuidC, kGuidC));
+	world.Open(true);
+	const auto named = [&world] (FStringView Name) { return world.Where(world.View().FindPrimary("PlanGun", Name)); };
+	ASSERT_EQ(named("Дуга"), "/Project/Зброя/Меч.frt");
+	ASSERT_EQ(named("Праща"), "/Project/Зброя/Лук.frt");
+	EXPECT_EQ(
+		Join(world.Plan(MakeConsolidate(kGuidB, kGuidA)).Notes),
+		"The name 'PlanGun:Спис' is also a former name of '/Project/Зброя/Ніж.frt': it finds none of them until one drops it "
+		"(NAME003).");
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	EXPECT_EQ(named("Дуга"), "/Project/Зброя/Меч.frt");
+	EXPECT_EQ(named("Праща"), "/Project/Зброя/Арбалет.frt");
+	EXPECT_EQ(world.CountProblems(Name003), 2u) << "of the two metas that say it";
+}
+
 // The ledger says that the row Pistol of a table that is gone is the row Rifle here, where there is a Pistol as well: whoever
 // writes the reference anew writes Rifle.
 TEST(IdLedgerCommandsTest, ARowThatTheLedgerLeadsToAnotherOneIsWrittenAsThatOne)

@@ -1022,9 +1022,19 @@ SPrimaryNameMatch ResolvePrimaryName (const SRegistryTables& Tables, FStringView
 			if (record != InvalidRow && EqualPortable(Tables.Names.Get(former.Name[Entry]), Name)
 				&& EqualPortable(Tables.Names.Get(former.Alias[Entry]), Alias))
 			{
+				// What a meta says now wins over the ledger, which is history, as it does for the ids (BindLedgerGroup).
+				const EFormerNameSource source = former.Source[Entry];
+				if (match.FormerCount != 0u && source != match.Source)
+				{
+					if (source == EFormerNameSource::Ledger)
+					{
+						return true;
+					}
+					match.FormerCount = 0u;
+				}
 				++match.FormerCount;
 				claimant = record;
-				match.Source = former.Source[Entry];
+				match.Source = source;
 			}
 			return true;
 		});

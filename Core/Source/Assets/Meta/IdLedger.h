@@ -47,7 +47,7 @@
  * the owner when its append failed); `validate` reports it too.
  * The registry reads the file at start-up and whenever it changes (CAssetRegistry, through the watcher) and puts its
  * entries in the alias index and the former names (SRegistryDelta::IdLedgers): an id the ledger retired resolves to its
- * canonical id, a primary name it retired to the asset that had it (by the rule of the metas' FormerNames,
+ * canonical id, a primary name it retired to the asset that had it (where no meta's FormerNames has the name,
  * ResolvePrimaryName), and a vanished row id the ledger holds is REF002 even with no referrer (RegistryStore.cpp).
  *
  * Plain data, std containers and FString only: safe on a worker.
