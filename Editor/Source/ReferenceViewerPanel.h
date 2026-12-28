@@ -74,6 +74,7 @@ private:
 	void OpenCode (const assets::ReferenceRow_D& Row);
 
 	assets::ReferenceView_D Shown;
+	const assets::ReferenceRow_D* FocusedRow = nullptr;   // into Shown: the line that had the keyboard when it was last drawn
 	assets::ReferenceFilter_D Filter;
 	Column_T UsedBy;
 	Column_T Uses;

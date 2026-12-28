@@ -69,9 +69,14 @@ void ReferenceViewerPanel_T::Execute (EEditorCommand Command, const EditorContex
 		case EEditorCommand::HistoryForward: GoTo(History.GoForward(exists)); break;
 		case EEditorCommand::Find: bFocusFilter = true; break;
 		case EEditorCommand::Open:
-			if (const assets::SelectionEntry_D* const focused = Context.Selection.GetFocused())
+			// Of a button Enter is a press, and no line has the keyboard then.
+			if (FocusedRow != nullptr && FocusedRow->Entry.Asset.IsValid())
 			{
-				Context.Panels.OpenAsset(*focused);
+				Context.Panels.OpenAsset(FocusedRow->Entry);
+			}
+			else if (FocusedRow != nullptr && !FocusedRow->CodeFile.IsEmpty() && FocusedRow->Children.empty())
+			{
+				OpenCode(*FocusedRow);
 			}
 			break;
 		case EEditorCommand::Copy:
@@ -170,6 +175,7 @@ void ReferenceViewerPanel_T::UpdateView (const EditorContext_H& Context)
 void ReferenceViewerPanel_T::Draw (const EditorContext_H& Context)
 {
 	bFocused = false;
+	FocusedRow = nullptr;
 	if (!bOpen)
 	{
 		return;
@@ -355,6 +361,7 @@ void ReferenceViewerPanel_T::DrawLine (
 	ImGui::PushID(static_cast<int>(Line.Depth));
 	ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * (bTouched ? 0.5f : 1.0f));
 	ImGui::Selectable("##line", bSelected, ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick);
+	FocusedRow = ImGui::IsItemFocused() ? &row : FocusedRow;
 	if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
 	{
 		if (row.Entry.Asset.IsValid())
