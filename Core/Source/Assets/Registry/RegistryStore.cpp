@@ -775,10 +775,10 @@ private:
 	 * has none.
 	 * - **Which record.** The one at the file's path when it is this asset - its GUID (the upsert's, else the path's
 	 *   provisional one) and its importer - so another asset placed at the path (a file replaced by one with another meta)
-	 *   inherits nothing. Else, for a move inside one pass (the file and its meta moved, the file saved too: the new file's
-	 *   delta removes the old path, AssetRegistry's pairing), the record of the upsert's GUID at the path this delta removes -
-	 *   never a copy that shares the GUID and stays; then the kept edges that name a sub-asset of the old path by path, and the
-	 *   kept problems' subjects, are spelled at the new path.
+	 *   inherits nothing. Else, for a move inside one pass (the file and its meta moved, also to where another asset was, and
+	 *   the file saved too: the new file's delta removes the old path, AssetRegistry's pairing), the record of the upsert's GUID
+	 *   at the path this delta removes - never a copy that shares the GUID and stays; then the kept edges that name a sub-asset
+	 *   of the old path by path, and the kept problems' subjects, are spelled at the new path.
 	 * Run before anything of the delta applies, against the state the delta changes (a replayed journal gets the same answer:
 	 * its deltas apply in order over the same state).
 	 */
@@ -792,7 +792,7 @@ private:
 			}
 			const uint32 file = FindFileRowExact(T, upsert.FileMountPath);
 			uint32 row = file != InvalidRow ? T.Files.Record[file] : InvalidRow;
-			const bool bByGuid = row == InvalidRow && upsert.Guid.IsValid();
+			const bool bByGuid = upsert.Guid.IsValid() && (row == InvalidRow || T.Assets.Guid[row] != upsert.Guid);
 			if (bByGuid)
 			{
 				const std::optional<SRecordId> moved = Store.LiveView.Find(MakeAssetId64(SAssetId { upsert.Guid, 0u }));

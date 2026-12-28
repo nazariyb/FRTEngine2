@@ -988,7 +988,7 @@ struct SConversion
 	// Of RemovedFolders, those with files that go only with the records of their new files (Analyze's FileRemoves): they are in no
 	// delta, and go when every Analyze of the pass is committed (CheckPassDone).
 	std::vector<FString> MovedFolders;
-	bool bMovesAssets = false;   // an Analyze delta removes the file at which its asset was
+	bool bMovesAssets = false;   // the view has an asset elsewhere that the batch found at a new place
 	// The files left out because their meta changed while it was read, by path: read again after the settle window,
 	// in the same pass (SImpl::OnConverted), so a host without a watcher still reads them in this run.
 	std::vector<FString> MetaChanged;
@@ -1127,6 +1127,7 @@ SConversion ConvertBatch (SConvertInput& In)
 		uint32 FirstPart = 0u;               // Parts[i] is the batch's delta FirstPart + i
 		std::vector<SRegistryDelta> Parts;   // file rows, record removals and upserts
 		std::vector<SAnalyzeRequest> Analyze;
+		std::vector<std::pair<SGuid, uint32>> NewGuids;     // of file indices whose record gets another GUID in Parts
 		std::vector<std::pair<uint32, uint32>> Unclaimed;   // (index in out.Folders, file index)
 		uint32 ReEvaluated = 0u;
 		uint32 MetasRead = 0u;
@@ -1355,6 +1356,7 @@ SConversion ConvertBatch (SConvertInput& In)
 					}
 					AppendLostIdentity(MakeTombstone(view, *stored, path, now), part);
 					part.RecordUpserts.push_back(std::move(upsert));
+					chunkOut.NewGuids.emplace_back(guid, index);
 				}
 				continue;
 			}
@@ -1489,6 +1491,7 @@ SConversion ConvertBatch (SConvertInput& In)
 					if (stored->Guid != guid)
 					{
 						AppendLostIdentity(MakeTombstone(view, *stored, path, now), part);
+						chunkOut.NewGuids.emplace_back(guid, index);
 					}
 					part.RecordUpserts.push_back(std::move(upsert));
 				}
@@ -1496,6 +1499,7 @@ SConversion ConvertBatch (SConvertInput& In)
 		}
 	});
 	uint32 knownFiles = 0u;
+	std::vector<std::pair<SGuid, uint32>> newGuids;
 	std::vector<SRegistryDelta> fileDeltas((batch.Files.size() + ConversionDeltaFiles - 1u) / ConversionDeltaFiles);
 	for (SChunkOut& chunkOut : chunkOuts)
 	{
@@ -1504,6 +1508,7 @@ SConversion ConvertBatch (SConvertInput& In)
 			MergeDelta(fileDeltas[chunkOut.FirstPart + i], std::move(chunkOut.Parts[i]));
 		}
 		AppendMoved(out.Analyze, chunkOut.Analyze);
+		AppendMoved(newGuids, chunkOut.NewGuids);
 		for (const auto& [folder, file] : chunkOut.Unclaimed)
 		{
 			out.Folders[folder].Candidates.emplace_back(paths[file], batch.Files[file].Verdict.bQuiet);
@@ -1605,27 +1610,40 @@ SConversion ConvertBatch (SConvertInput& In)
 	}
 
 	/**
-	 * Moves inside the pass (a rename, or a move below its root, with the meta): a removed file whose record's GUID a new
-	 * file of the batch takes from its meta is removed in that file's Analyze delta instead, so one commit removes and
-	 * adds the asset, which listeners get as one move (SAssetChangeSet::Moved) and never as two records with one id, nor as an
-	 * asset that is gone until its new file is analyzed. A folder that is gone waits for such files of it, and with it its files
-	 * without a record: what a model reads (its companions) is there as long as the model. Its other assets go now.
+	 * Moves inside the pass (a rename, or a move below its root, with the meta): a removed file whose record's GUID another
+	 * file of the batch takes from its meta is removed in the delta with that file's record instead (its Analyze's, or the file
+	 * delta of one that took the place of a file with the same stat). So one commit removes and adds the asset, which listeners
+	 * get as one move (SAssetChangeSet::Moved) and never as two records with one id, nor as an asset that is gone until its new
+	 * file is analyzed. A folder that is gone waits for such files of it, and with it its files without a record: what a model
+	 * reads (its companions) is there as long as the model. Its other assets go now.
 	 * A case-only rename and a move between two passes (the watcher's Moved scans both ends) stay a removal and an addition.
 	 */
 	std::vector<FString> fileRemoves = out.RemovedFiles;
 	std::vector<FString> folderRemoves = out.RemovedFolders;
-	if (!(fileRemoves.empty() && folderRemoves.empty()) && !out.Analyze.empty())
+	struct NewPlace_D
 	{
-		std::map<SGuid, size_t> movedTo;
-		for (size_t i = 0u; i < out.Analyze.size(); ++i)
+		FStringView Path;
+		std::vector<FString>* FileRemoves = nullptr;   // of the delta with its record
+	};
+	std::map<SGuid, NewPlace_D> movedTo;
+	for (SAnalyzeRequest& request : out.Analyze)
+	{
+		if (request.bNewGuid && request.Meta != nullptr && request.Guid.IsValid())
 		{
-			const SAnalyzeRequest& request = out.Analyze[i];
-			if (request.bNewGuid && request.Meta != nullptr && request.Guid.IsValid())
-			{
-				movedTo.try_emplace(request.Guid, i);
-			}
+			movedTo.try_emplace(request.Guid, NewPlace_D { request.Path.View(), &request.FileRemoves });
 		}
-		const size_t newGuids = movedTo.size();
+	}
+	for (const auto& [guid, file] : newGuids)
+	{
+		movedTo.try_emplace(
+			guid, NewPlace_D { paths[file].View(), &fileDeltas[file / ConversionDeltaFiles].FileRemoves });
+	}
+	// Also where only the new places were scanned, and the old ones are still to come.
+	out.bMovesAssets = std::any_of(
+		movedTo.begin(), movedTo.end(),
+		[&view] (const auto& Place) { return view.Find(MakeAssetId64(SAssetId { Place.first, 0u })).has_value(); });
+	if (!(fileRemoves.empty() && folderRemoves.empty()) && !movedTo.empty())
+	{
 		const auto goesWithItsNewFile = [&] (const FString& Removed)
 		{
 			const std::optional<SStoredFile> stored = FindStoredFile(view, Removed);
@@ -1635,29 +1653,26 @@ SConversion ConvertBatch (SConvertInput& In)
 			}
 			const auto it = movedTo.find(stored->Guid);
 			// A case-only rename keeps its removal first (the two spellings never share a commit, ConvertBatch's order).
-			if (it == movedTo.end() || Removed.Equals<ESearchCase::IgnoreCase>(out.Analyze[it->second].Path))
+			if (it == movedTo.end() || Removed.Equals<ESearchCase::IgnoreCase>(it->second.Path))
 			{
 				return false;
 			}
-			out.Analyze[it->second].FileRemoves.push_back(Removed);
+			it->second.FileRemoves->push_back(Removed);
 			movedTo.erase(it);
 			return true;
 		};
 		std::erase_if(fileRemoves, goesWithItsNewFile);
 		if (!folderRemoves.empty() && !movedTo.empty())
 		{
-			// A folder spelled otherwise now, or with a file or a link in its place, goes before what the batch says of that path.
+			// A folder spelled otherwise now, or with a file in its place, goes before what the batch has there.
 			std::unordered_set<uint64> batchPaths;
 			for (const SScanFolder& folder : batch.Folders)
 			{
 				batchPaths.insert(HashPortable(folder.MountPath));
 			}
-			for (const std::vector<FString>* list : { &paths, &batch.SkippedLinks })
+			for (const FString& path : paths)
 			{
-				for (const FString& path : *list)
-				{
-					batchPaths.insert(HashPortable(path));
-				}
+				batchPaths.insert(HashPortable(path));
 			}
 			const std::vector<std::vector<uint32>> filesBelow = FindFilesBelow(view, folderRemoves);
 			std::vector<FString> staying;
@@ -1695,7 +1710,6 @@ SConversion ConvertBatch (SConvertInput& In)
 			}
 			folderRemoves = std::move(staying);
 		}
-		out.bMovesAssets = movedTo.size() != newGuids;
 	}
 
 	// The deltas, in commit order. Removals first, as within one delta: a folder or file the batch spells otherwise
@@ -3310,6 +3324,20 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			std::set<SGuid> tombstoned;
 			AppendTombstonesBelow(Store->Live(), pass.MovedFolders, GetFileTimeNow(), tombstoned, delta);
 			delta.FolderRemoves = std::exchange(pass.MovedFolders, {});
+			// With a folder go all problems of its path. What the scan says of the link that is there now stays.
+			const FStringSet folders(delta.FolderRemoves.begin(), delta.FolderRemoves.end());
+			std::map<FString, std::vector<SDiagnostic>> notes;
+			Store->Live().ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Problem)
+			{
+				if (Source == EProblemSource::Scan && folders.contains(Subject))
+				{
+					notes[FString(Subject)].push_back(Problem);
+				}
+			});
+			for (auto& [subject, list] : notes)
+			{
+				delta.Problems.push_back(SProblemsSet { subject, EProblemSource::Scan, std::move(list) });
+			}
 			pass.bFilesChanged = true;
 			Queue.push_back(SQueuedDelta { std::move(delta), PassId, Pool.GetEpoch() });
 			++pass.PendingDeltas;

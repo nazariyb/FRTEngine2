@@ -739,26 +739,42 @@ TEST(RegistryMeta, AFolderMovesWithItsSubfoldersBesideOnesOfLongerNames)
 	registry->ShutDown();
 }
 
-// A folder renamed to the name of another one, which got a new name at the same time: the path had an asset, with another id.
+/**
+ * A folder renamed to the name of another one, which got a new name at the same time: the path had an asset, with another id. Also
+ * where the file there has the size and the time of the one before, as a copy has: it is not analyzed again.
+ */
 TEST(RegistryMeta, AnAssetThatTakesThePathOfAnotherIsMoved)
 {
-	CMetaTree tree("Заміна");
-	tree.WritePng("Каміння/Колір.png");
-	tree.WriteMeta("Каміння/Колір.png", MetaText(GuidA));
-	tree.WritePng("Каміння нове/Колір.png");
-	tree.WriteMeta("Каміння нове/Колір.png", MetaText(GuidB));
-	jobs::CWorkerPool pool(MakePoolDesc());
-	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
-	tree.Rename("Каміння", "Каміння старе");
-	tree.Rename("Каміння нове", "Каміння");
-	const std::vector<FString> guids = { GuidB };
-	const std::vector<FString> root = { "/Project" };
-	(void)ExpectOnlyMoves(*registry, guids, [&] { EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0)); });
-	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Каміння старе/Колір.png");
-	EXPECT_EQ(PathOf(registry->Live(), GuidB), "/Project/Каміння/Колір.png");
-	EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
-	ExpectAsNew(*registry, tree);
-	registry->ShutDown();
+	for (const bool bSameStat : { false, true })
+	{
+		SCOPED_TRACE(bSameStat);
+		CMetaTree tree("Заміна");
+		tree.WritePng("Каміння/Колір.png");
+		tree.WriteMeta("Каміння/Колір.png", MetaText(GuidA));
+		tree.WritePng("Каміння нове/Колір.png");
+		tree.WriteMeta("Каміння нове/Колір.png", MetaText(GuidB));
+		const std::filesystem::path content = tree.Tree.ProjectContent();
+		std::error_code ec;
+		const auto time = std::filesystem::last_write_time(content / FStringView("Каміння/Колір.png").ToPath(), ec);
+		std::filesystem::last_write_time(
+			content / FStringView("Каміння нове/Колір.png").ToPath(), time + std::chrono::seconds(bSameStat ? 0 : 5),
+			ec);
+		ASSERT_FALSE(ec) << ec.message();
+		jobs::CWorkerPool pool(MakePoolDesc());
+		std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+		const uint64 analyzed = registry->GetCounters().Analyzed;
+		tree.Rename("Каміння", "Каміння старе");
+		tree.Rename("Каміння нове", "Каміння");
+		const std::vector<FString> guids = { GuidB };
+		const std::vector<FString> root = { "/Project" };
+		(void)ExpectOnlyMoves(*registry, guids, [&] { EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0)); });
+		EXPECT_EQ(registry->GetCounters().Analyzed, analyzed + (bSameStat ? 1u : 2u)) << "the premise";
+		EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Каміння старе/Колір.png");
+		EXPECT_EQ(PathOf(registry->Live(), GuidB), "/Project/Каміння/Колір.png");
+		EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
+		ExpectAsNew(*registry, tree);
+		registry->ShutDown();
+	}
 }
 
 // The folder goes when its last asset has: what the scan says of the link that is there now stays.
@@ -772,8 +788,9 @@ TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReported)
 	tree.Rename("Каміння", "Скелі");
 	const std::filesystem::path link = tree.Tree.ProjectContent() / FStringView("Каміння").ToPath();
 	ASSERT_TRUE(frt::test::discovery::MakeJunction(link, tree.Tree.ProjectContent() / FStringView("Скелі").ToPath()));
+	const std::vector<FString> guids = { GuidA };
 	const std::vector<FString> root = { "/Project" };
-	EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
+	EXPECT_EQ(ExpectOnlyMoves(*registry, guids, [&] { EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0)); }), 1u);
 	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Скелі/Колір.png");
 	bool bTold = false;
 	registry->Live().ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic&)
