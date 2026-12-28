@@ -1296,6 +1296,40 @@ TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
 	}
 }
 
+// The registry has not read yet that the meta has the alias, so the ledger could not be given it either.
+TEST(IdLedgerCommandsTest, AnAliasThatTheRegistryHasNotReadYetIsNotPruned)
+{
+	ReferenceWorld_T world("Щойно");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u);
+	world.Open(true);
+	world.WriteMeta("Арт/Нова.png", kGuidA, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	EXPECT_EQ(
+		RefusalOf(world, MakePrune(kGuidA)),
+		"'/Project/Арт/Нова.png.meta' has changed and is not read again yet: try again");
+	world.Scan();
+	(void)world.Run(MakePrune(kGuidA));
+	EXPECT_TRUE(HasLine(world, IdOf(kOldGuid), IdOf(kGuidA)));
+}
+
+// Likewise the ids that the rows of a table had before, when the table goes.
+TEST(IdLedgerCommandsTest, ATableThatTheRegistryHasNotReadAgainYetIsNotReplaced)
+{
+	ReferenceWorld_T world("Щойно2");
+	world.WriteTable("Дані/Набої.frt", kGuidA, "  Pistol: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidB, "  Pistol: {}\n");
+	world.Open(true);
+	world.Write(
+		"Дані/Набої.frt",
+		world.Read("Дані/Набої.frt")
+			.Replace("Pistol: {}", FString::Format("Rifle: {{ $id: ${:016x} }}", MakeRowId("Pistol"))));
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidA, kGuidB)),
+		"'/Project/Дані/Набої.frt' has changed and is not read again yet: try again");
+	world.Scan();
+	(void)world.Run(MakeConsolidate(kGuidA, kGuidB));
+	EXPECT_TRUE(HasLine(world, IdOf(kGuidA, "row:Rifle"), IdOf(kGuidA, "row:Pistol")));
+}
+
 // A name that the metas give to one asset and the ledger to another is that of the first, before and afterwards.
 TEST(IdLedgerCommandsTest, ANameGoesOnFindingTheAssetWhoseMetaHasIt)
 {

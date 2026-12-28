@@ -515,6 +515,34 @@ protected:
 		return Edge.bNameTarget && Edge.TargetPath.Contains('#');
 	}
 
+	// Whether the file is still the one that the registry read; true as well when it is gone.
+	[[nodiscard]] bool IsAsRead (const SFileData& File) const
+	{
+		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(File.MountPath);
+		const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
+		return !stat.has_value() || (stat->Size == File.Size && stat->LastWriteTime == File.MTime);
+	}
+
+	// Whether old ids of the asset at MountPath are kept in an id ledger.
+	[[nodiscard]] bool HasLedger (FStringView MountPath) const
+	{
+		return Context.Rules != nullptr && Context.Rules->GetSafety(GetMountNameOf(MountPath)).bIdLedger;
+	}
+
+	// The id ledger gets from the registry what is about to go with the file Row (KeepRetiredIds): what the registry has not read
+	// from it yet would be lost. Refuses then.
+	void CheckKnownToLedger (FStringView MountPath, std::optional<uint32> Row)
+	{
+		SFileData file;
+		if (HasLedger(MountPath) && Row.has_value() && View().GetFile(*Row, file) && !IsAsRead(file))
+		{
+			Refuse(
+				MountPath,
+				FString::Format(
+					"'{}' has changed and is not read again yet: try again", ToDisplayText(file.MountPath)));
+		}
+	}
+
 	// ---- What is written ----
 
 	// The meta of the file at Source, to be changed; nullopt, with the reason: there is none that this engine may write.
@@ -938,6 +966,8 @@ private:
 				FString::Format("'{}' needs '{}' itself: it would refer to itself in its place", takerName, goneName));
 			return;
 		}
+		CheckKnownToLedger(gone.MountPath, View().FindFile(gone.MountPath));
+		CheckKnownToLedger(gone.MountPath, View().FindMetaOfSource(gone.MountPath));
 		CheckCounterparts(gone, taker);
 	}
 
@@ -958,8 +988,7 @@ private:
 		}
 		return HasEntry(Taker, Part.Id.SubId)
 			&& (Edge.TargetId.SubId == Part.Id.SubId
-				|| (Edge.TargetId.Guid == Gone.Id.Guid && Context.Rules != nullptr
-					&& Context.Rules->GetSafety(GetMountNameOf(Gone.MountPath)).bIdLedger));
+				|| (Edge.TargetId.Guid == Gone.Id.Guid && HasLedger(Gone.MountPath)));
 	}
 
 	// Whoever refers to a sub-asset or row of the one that goes has to find it in the other. What leads to nothing already is
@@ -1847,6 +1876,7 @@ public:
 				continue;
 			}
 			FString why;
+			CheckKnownToLedger(asset.Path, View().FindMetaOfSource(asset.Path));
 			if (!AddMeta(asset.Meta, Out.Op.Steps, why))
 			{
 				Refuse(asset.Path, std::move(why));
@@ -1857,8 +1887,7 @@ public:
 			}
 			const SMount* const mount = Context.Mounts->Find(GetMountNameOf(asset.Path));
 			bEngine = bEngine || (mount != nullptr && mount->Kind == EMountKind::Engine);
-			bLedger =
-				bLedger || (Context.Rules != nullptr && Context.Rules->GetSafety(GetMountNameOf(asset.Path)).bIdLedger);
+			bLedger = bLedger || HasLedger(asset.Path);
 		}
 		if (!Out.Op.Steps.empty())
 		{
@@ -2078,10 +2107,9 @@ private:
 		{
 			return false;
 		}
-		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(File.MountPath);
-		const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
-		return stat.has_value() && (stat->Size != File.Size || stat->LastWriteTime != File.MTime);
+		return !IsAsRead(File);
 	}
+
 
 	[[nodiscard]] bool IsThere (FStringView MountPath) const
 	{
