@@ -481,13 +481,15 @@ private:
 	std::vector<SDiagnostic>& OutProblems,
 	std::vector<FString>* OutLeftOut = nullptr);
 
-// PlanRepairOp for one group of GroupRepairs, in which there may also be several row pins of one table.
+// PlanRepairOp for one group of GroupRepairs, in which there may also be several row pins of one table. OutPlanned, when
+// given: those of Actions that the op holds; why another one is left out is in OutProblems.
 [[nodiscard]] FRT_CORE_API bool PlanRepairs (
 	const CAssetWriter& Writer,
 	const CRegistryView& View,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
-	std::vector<SDiagnostic>& OutProblems);
+	std::vector<SDiagnostic>& OutProblems,
+	std::vector<SLifecycleAction>* OutPlanned = nullptr);
 
 /**
  * Gives each step of Op that moves, trashes or copies a file the hash of that file, and each that writes over one the hash of

@@ -23,7 +23,7 @@
  * writes is derived and journalled exactly as an automatic repair's would be. They are commands a person runs: no delays,
  * no VCS hold, AutoRepairMetas and OrphanPairing ignored; DerivedAutoGuids still picks the GUID kind (edit [33]).
  *
- *   fix / validate --fix   RunNow with SafeFixKinds (Validation.h): no function of its own here
+ *   fix / validate --fix   RunNow with SafeFixKinds (Validation.h), then ApplyRepairs with the row pins
  *   new-meta <file...>     NewMetas: a meta now for each file a person names, an existing meta being an error
  *   migrate <step>|--all   PlanMigrations / RunMigrations (beside the step table, Migrations.cpp): the steps of the table
  *                          (Migrations.h), each a function; `metas` is MigrateMetas through RunMigrateMetasStep
@@ -119,6 +119,17 @@ struct SMigratePlan
 	const std::filesystem::path& Base,
 	std::vector<std::filesystem::path>& Out,
 	FString& Error);
+
+
+/**
+ * Applies fix-its (CAssetRepairs::GetFixIts, CollectRowPinFixIts) as the problems panel's Repair command does, each group of
+ * GroupRepairs as one op of the registry's queue, and waits for them: for a tool host. The report's Planned are Actions with
+ * those that belong to the same sets. One that is neither applied nor refused could not be planned, or a file changed under it.
+ * Problems: why, and after that what the lifecycle finds once the files are as they are now.
+ */
+[[nodiscard]] FRT_CORE_API SRepairReport ApplyRepairs (
+	CAssetRegistry& Registry,
+	std::span<const SLifecycleAction> Actions);
 
 
 /**

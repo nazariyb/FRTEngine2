@@ -4015,18 +4015,45 @@ bool PlanRepairs (
 	const CRegistryView& View,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
-	std::vector<SDiagnostic>& OutProblems)
+	std::vector<SDiagnostic>& OutProblems,
+	std::vector<SLifecycleAction>* OutPlanned)
 {
-	if (Actions.empty() || Actions.front().Kind != ELifecycleAction::PinRow)
+	if (OutPlanned != nullptr)
 	{
-		return PlanRepairOp(Writer, View, Actions, OutOp, OutProblems);
+		OutPlanned->clear();
 	}
-	std::vector<SRowPin> rows;
-	for (const SLifecycleAction& action : Actions)
+	if (Actions.empty())
 	{
-		rows.push_back(SRowPin { action.Row, action.Pin });
+		return false;
 	}
-	return PlanRowPins(Writer, Actions.front().Path, rows, OutOp, OutProblems);
+	std::vector<bool> planned(Actions.size(), true);
+	bool bPlanned = false;
+	if (Actions.front().Kind == ELifecycleAction::PinRow)
+	{
+		std::vector<SRowPin> rows;
+		for (const SLifecycleAction& action : Actions)
+		{
+			rows.push_back(SRowPin { action.Row, action.Pin });
+		}
+		bPlanned = PlanRowPins(Writer, Actions.front().Path, rows, OutOp, OutProblems, &planned);
+	}
+	else
+	{
+		bPlanned = PlanRepairOp(Writer, View, Actions, OutOp, OutProblems);
+		// Only of the ReGuids of one set may some be left out: each that is not rewrites its meta.
+		for (size_t i = 0u; i < Actions.size() && Actions.size() > 1u; ++i)
+		{
+			planned[i] = std::ranges::find(OutOp.Steps, Actions[i].Path, &SAssetOpStep::Path) != OutOp.Steps.end();
+		}
+	}
+	for (size_t i = 0u; i < Actions.size() && bPlanned && OutPlanned != nullptr; ++i)
+	{
+		if (planned[i])
+		{
+			OutPlanned->push_back(Actions[i]);
+		}
+	}
+	return bPlanned;
 }
 
 bool HashStepFiles (
