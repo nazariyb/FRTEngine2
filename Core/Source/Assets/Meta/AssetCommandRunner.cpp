@@ -539,7 +539,12 @@ bool MakeFileOp (
 	Job.Context.Mounts = Writer.GetMounts();
 	Job.Context.Writer = &Writer;
 	Job.Plan = {};
-	const bool bPlanned = MakePlan(Job.Context, Job.Command, Job.Plan);
+	bool bPlanned = MakePlan(Job.Context, Job.Command, Job.Plan);
+	// An id that leaves a meta has to be in the id ledger first: a ledger that cannot be written stops the command.
+	if (bPlanned && !Job.Plan.Op.Steps.empty() && Job.Command.Kind == AssetCommandKind_E::PruneAliases)
+	{
+		bPlanned = KeepRetiredIds(Job.Context, Job.Command, Job.Plan.Refusals);
+	}
 	Job.Context.View = nullptr;
 	Job.Context.Writer = nullptr;
 	if (!bPlanned)
@@ -556,18 +561,20 @@ bool MakeFileOp (
 				return Item.From == Choice.Subject && Item.OnTaken == OnTaken_E::Ask;
 			})));
 		};
-		for (const PlanChoice_D& choice : Job.Plan.Choices)
+		// A line that cannot be done stands in the way more than one that only waits for its answer.
+		const std::vector<PlanChoice_D>& choices = Job.Plan.Choices;
+		auto line = std::ranges::find_if(
+			choices, [&waits] (const PlanChoice_D& Choice) { return waits(Choice) && !Choice.Refusal.IsEmpty(); });
+		line = line == choices.end() ? std::ranges::find_if(choices, waits) : line;
+		if (OutProblems.empty() && line != choices.end())
 		{
-			if (OutProblems.empty() && waits(choice))
-			{
-				OutProblems.push_back(MakeRefusal(
-					{},
-					!choice.Refusal.IsEmpty()
-						? choice.Refusal
-						: FString::Format(
-							"nobody has said yet what is to become of '{}'",
-							unicode::ToDisplayText(choice.Subject))));
-			}
+			const FString subject = unicode::ToDisplayText(line->Subject);
+			// The refusal of an import names its file.
+			OutProblems.push_back(MakeRefusal(
+				{},
+				line->Refusal.IsEmpty() ? FString::Format("nobody has said yet what is to become of '{}'", subject)
+					: Job.Command.Kind == AssetCommandKind_E::Import ? line->Refusal
+					: FString::Format("'{}': {}", subject, line->Refusal)));
 		}
 		if (OutProblems.empty())
 		{
@@ -701,6 +708,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		const std::shared_ptr<const CRegistryView> view = Desc.Registry->Acquire();
 		SAssetCommand named = Ticket.Command;
 		const bool bFromDisk = named.Kind == AssetCommandKind_E::Import || named.Kind == AssetCommandKind_E::ImportCsv;
+		// Here From is no name of the asset: it is a file that refers to it, or the alias that goes.
+		const bool bOtherFrom =
+			named.Kind == AssetCommandKind_E::ReplaceReferences || named.Kind == AssetCommandKind_E::PruneAliases;
+		// They write the asset's meta, whatever they name of it.
+		const bool bWritesMeta = named.Kind == AssetCommandKind_E::PruneAliases
+			|| named.Kind == AssetCommandKind_E::ExtractMaterials || named.Kind == AssetCommandKind_E::ConfirmRename;
 		for (AssetCommandItem_D& item : named.Items)
 		{
 			SAssetData data;
@@ -711,9 +724,13 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			{
 				Ticket.Guids.push_back(owner.Id.Guid);
 				Ticket.Paths.push_back(owner.MountPath);
-				if (item.From.IsEmpty())
+				if (item.From.IsEmpty() && !bOtherFrom)
 				{
 					item.From = item.Asset.SubId != 0u ? data.Name : owner.MountPath;
+				}
+				if (bWritesMeta)
+				{
+					Ticket.Targets.push_back(owner.MountPath);
 				}
 			}
 			else if (item.Asset.IsValid())
@@ -744,8 +761,53 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			Ticket.Paths.push_back(action.Path);
 			Ticket.Targets.push_back(action.Path);
 		}
+		if (named.Kind == AssetCommandKind_E::ReplaceReferences && view != nullptr)
+		{
+			Ticket.Targets = FindReferrer(*view, Ticket.Command);
+		}
 		Ticket.Text = DescribeAssetCommand(named);
 		Ticket.Mount = FindMount(Ticket.Targets.empty() ? FStringView("/Project") : Ticket.Targets.front().View());
+	}
+
+	// What a replacement writes is what refers to the asset, which may lie in another root than the asset: the first file that
+	// the command names, else the first that the registry has. The plan names those that lie elsewhere.
+	[[nodiscard]] std::vector<FString> FindReferrer (const CRegistryView& View, const SAssetCommand& Command) const
+	{
+		std::vector<FString> files;
+		for (const AssetCommandItem_D& item : Command.Items)
+		{
+			if (FindMountOf(item.From) != nullptr)
+			{
+				return { item.From };   // of a table one line, too
+			}
+			const auto add = [&] (const SDependencyView& Edge)
+			{
+				SAssetData data;
+				if (View.GetRecord(View.GetOwner(Edge.From), data))
+				{
+					files.push_back(data.MountPath);
+				}
+			};
+			if (const std::optional<SRecordId> record = View.Find(item.Asset))
+			{
+				View.ForEachReferencer(*record, {}, {}, add);
+			}
+			else
+			{
+				View.ForEachRecord([&] (SRecordId Record)
+				{
+					View.ForEachDependency(Record, {}, {}, [&] (const SDependencyView& Edge)
+					{
+						if (Edge.bGuidTarget && Edge.TargetId.Guid == item.Asset.Guid)
+						{
+							add(Edge);
+						}
+					});
+				});
+			}
+		}
+		const auto first = std::ranges::min_element(files);
+		return first != files.end() ? std::vector<FString> { *first } : std::vector<FString>();
 	}
 
 	[[nodiscard]] const SMount* FindMountOf (FStringView MountPath) const
@@ -1214,7 +1276,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		PlanContext_H context;
 		context.Mounts = &Desc.Registry->GetMounts();
 		context.Rules = &Desc.Registry->GetRules();
-		if (Desc.CodeUses != nullptr)
+		// What takes an asset or an old id away waits until every source file could be read: one that could not may name it.
+		const bool bTakesAway =
+			Command.Kind == AssetCommandKind_E::Consolidate || Command.Kind == AssetCommandKind_E::PruneAliases;
+		if (Desc.CodeUses != nullptr && (!bTakesAway || Desc.CodeUses->GetUnread().empty()))
 		{
 			context.CodeUses = Desc.CodeUses->GetSnapshot();
 		}
@@ -1660,9 +1725,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Desc.Documents != nullptr)
 		{
+			// Any of them may say an id that goes with an alias, and the plan has read the files only.
+			const bool bAll =
+				!Op.Steps.empty() && ticket != nullptr && ticket->Command.Kind == AssetCommandKind_E::PruneAliases;
 			for (const CDataDocument* document : Desc.Documents->GetDocuments())
 			{
-				if (IsUnsaved(*document) && written.contains(document->GetMountPath()))
+				if (IsUnsaved(*document) && (bAll || written.contains(document->GetMountPath())))
 				{
 					OutProblems.push_back(MakeRefusal(document->GetMountPath(), FString(kUnsaved)));
 				}
@@ -1805,6 +1873,11 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			TellWhatStayed(*ticket, Job.Plan.Choices);
 		}
+		else if (ticket->Command.Kind == AssetCommandKind_E::RefreshReferences && Outcome.Inverses.empty()
+			&& Outcome.WhyNoInverse.IsEmpty())
+		{
+			ticket->Text = "Refresh nothing";
+		}
 		TellNotes(*ticket, Job.Plan);
 		EndOp(*ticket);
 	}
@@ -1813,21 +1886,27 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	static void TellNotes (Ticket_T& Ticket, const AssetCommandPlan_D& Plan)
 	{
 		std::vector<FString> notes = Plan.Notes;
-		if (Ticket.Command.Kind == AssetCommandKind_E::Duplicate)
+		const AssetCommandKind_E kind = Ticket.Command.Kind;
+		const FStringView stays = kind == AssetCommandKind_E::Duplicate
+				? "is not copied along, and the copy looks for it beside itself"
+			: kind == AssetCommandKind_E::Consolidate ? "stays where it is"
+			: "";
+		if (!stays.IsEmpty())
 		{
 			for (const FString& path : Plan.LeftBehind)
 			{
-				notes.push_back(FString::Format(
-					"'{}' is not copied along, and the copy looks for it beside itself", unicode::ToDisplayText(path)));
+				notes.push_back(FString::Format("'{}' {}", unicode::ToDisplayText(path), stays));
 			}
 		}
 		if (notes.empty())
 		{
 			return;
 		}
+		FStringView first = notes.front();
+		first = first.EndsWith(".") ? first.LeftChop(1u) : first;   // a note may be a whole sentence
 		Ticket.Remark += notes.size() > 1u
-			? FString::Format(" Note: {} (and {} more).", notes.front(), notes.size() - 1u)
-			: FString::Format(" Note: {}.", notes.front());
+			? FString::Format(" Note: {} (and {} more).", first, notes.size() - 1u)
+			: FString::Format(" Note: {}.", first);
 		for (FString& note : notes)
 		{
 			SDiagnostic problem = MakeRefusal({}, std::move(note));
