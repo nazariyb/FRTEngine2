@@ -49,7 +49,8 @@
  *             problem names one (FindRowPinFix), else clear the field; for a CSV table, whose rows take no pin, confirm the
  *             rename
  *   REF005    confirm the rename; for a model's image that lives in a file of its own, use the file
- *   REF006    write the reference anew, with the id and the path of today; in code, FRT_ASSET with its GUID, as for REF010
+ *   REF006    write the reference anew, with the id and the path of today, also one that had only a path; in code, FRT_ASSET
+ *             with its GUID, as for REF010. One by a name is for the person who picks it
  *   TYPE003   drop the field, or copy the line that lets the code read it (meta::FormerNames)
  *   NAME003   drop a former name that nothing uses
  *   PATH001, PATH002   a name that every platform takes and that is free
@@ -93,7 +94,8 @@ enum class ProblemOrigin_E : uint8
 
 
 #if FRT_WITH_DEV_TOOLS
-// A reference that leads nowhere (REF001, REF002, REF005): what it names, and what it may have meant.
+// A reference that leads nowhere (REF001, REF002, REF005), or not straight to its target (REF006): what it names, and what
+// it may have meant.
 struct BrokenReference_D
 {
 	SAssetId Missing;         // the id that it names; invalid: it names a path or a name
@@ -102,7 +104,8 @@ struct BrokenReference_D
 	FString File;             // REF002, REF005: the mount path of the file that is there, without what is looked for in it
 	bool bRequired = false;   // its field takes no null
 	bool bFileGone = false;   // REF005: the label is there, and what is gone is the image file beside the model that it stands for
-	// REF001, and REF005 for a model's image in a file of its own: the likeliest first, never the asset that refers.
+	// REF001, and REF005 for a model's image in a file of its own: the likeliest first, never the asset that refers. REF006 of
+	// a path: what it leads to.
 	std::vector<ReferenceCandidate_D> Candidates;
 
 	[[nodiscard]] bool operator== (const BrokenReference_D&) const = default;

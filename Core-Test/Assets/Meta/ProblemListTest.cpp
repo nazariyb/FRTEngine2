@@ -29,18 +29,21 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <share.h>
 #include <system_error>
 #include <thread>
 #include <vector>
 
 #include "../Discovery/DiscoveryTestUtils.h"
 #include "../Rules/RulesTestUtils.h"
+#include "Assets/Builders/ModelBuildTestSupport.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "TestCommon.h"
 
@@ -55,6 +58,7 @@
 #include "Assets/Discovery/MountScanner.h"
 #include "Assets/Editing/DataDocument.h"
 #include "Assets/Editing/DocumentSet.h"
+#include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/AssetWriter.h"
@@ -1316,6 +1320,7 @@ TEST(ProblemList, AModelMaterialDocumentAtAModelsFormerPathIsNoMig002)
 namespace
 {
 constexpr FStringLiteral kUnknownGuid = "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a";
+constexpr FStringLiteral kGoneMaterial = "66d1a2b3c4d5e6f708192a3b4c5d6e7f";
 
 
 // Git has a command to add a file; a provider without one takes files from here.
@@ -1325,7 +1330,20 @@ public:
 	virtual bool Detect (const FString& Root) override { return Inner.Detect(Root); }
 	virtual bool IsBusy () const override { return Inner.IsBusy(); }
 	virtual SVcsResult CheckOut (std::span<const FString> Files) override { return Inner.CheckOut(Files); }
-	virtual SVcsResult Add (std::span<const FString> Files) override { return Inner.Add(Files); }
+
+	virtual SVcsResult Add (std::span<const FString> Files) override
+	{
+		const SVcsResult result = Inner.Add(Files);
+		for (const FString& file : Files)
+		{
+			if (bTakesFiles && result.Error == EVcsError::None)
+			{
+				Inner.SetStatus(file, SVcsStatus { EVcsState::Added, {} });
+			}
+		}
+		return result;
+	}
+
 	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override { return Inner.Move(Moves); }
 	virtual SVcsResult Delete (std::span<const FString> Files) override { return Inner.Delete(Files); }
 
@@ -1345,6 +1363,7 @@ public:
 	[[nodiscard]] virtual FString GetAddCommand (const FString&) const override { return {}; }
 
 	CRecordingVcsProvider Inner;
+	bool bTakesFiles = false;   // what is added is tracked from then on
 };
 
 
@@ -1489,6 +1508,37 @@ public:
 		}));
 	}
 
+	// What a person says in the dialog that Fix opens: of a rename, the first of the new names that are free.
+	[[nodiscard]] bool Answer (SProblemFixIt& Fix)
+	{
+		if (Fix.Command.Kind != AssetCommandKind_E::ConfirmRename)
+		{
+			return true;
+		}
+		const uint64 ticket = Commands->RequestPlan(Fix.Command);
+		const AssetCommandPlan_D* plan = nullptr;
+		if (!Run([&] { return (plan = Commands->GetPlan(ticket)) != nullptr; }) || plan->Choices.empty()
+			|| plan->Choices.front().Candidates.empty())
+		{
+			return false;
+		}
+		Fix.Command.Items.front().From = plan->Choices.front().Subject;
+		Fix.Command.Items.front().To = plan->Choices.front().Candidates.front();
+		return true;
+	}
+
+	// The history's last entry, back or forth, to its end.
+	[[nodiscard]] AssetCommandOutcome_D RunUndo (bool bRedo = false)
+	{
+		const uint64 ticket = bRedo ? Commands->Redo() : Commands->Undo();
+		(void)Run([&]
+		{
+			const AssetCommandState_E state = Commands->GetOutcome(ticket).State;
+			return state != AssetCommandState_E::Queued && state != AssetCommandState_E::Running;
+		});
+		return Commands->GetOutcome(ticket);
+	}
+
 	// Presses it, and nothing more: what it began has yet to run.
 	void Begin (const SProblemEntry& Entry, const SProblemFixIt& Fix)
 	{
@@ -1563,27 +1613,6 @@ FString DescribeFixes (std::span<const SProblemFixIt> FixIts)
 }
 
 
-// What this build runs. A kind leaves the list with the piece of code that does it, and its case below then asks for more.
-constexpr AssetCommandKind_E kNotBuilt[] = {
-	AssetCommandKind_E::Move,
-	AssetCommandKind_E::ReplaceReferences,
-	AssetCommandKind_E::RefreshReferences,
-	AssetCommandKind_E::PruneAliases,
-	AssetCommandKind_E::ConfirmRename,
-	AssetCommandKind_E::Repair,
-	AssetCommandKind_E::RetryOperation,
-	AssetCommandKind_E::AbandonOperation,
-	AssetCommandKind_E::PinCodeUse,
-	AssetCommandKind_E::RetryBuild,
-	AssetCommandKind_E::CheckOut
-};
-
-[[nodiscard]] bool IsBuilt (AssetCommandKind_E Kind)
-{
-	return std::find(std::begin(kNotBuilt), std::end(kNotBuilt), Kind) == std::end(kNotBuilt);
-}
-
-
 // A project in which much is wrong, each thing once.
 class BrokenProject_T
 {
@@ -1626,8 +1655,8 @@ private:
 }
 
 
-// Every fix-it is a command of the runner. Submitted, it takes its problem out of the next list, or it is refused, writes
-// nothing, and the reason stands beside the problem.
+// Every fix-it is a command of the runner. Refused, it writes nothing, its problem stays, and the reason stands beside it.
+// Else its problem is gone from the next list. What the history has of it brings the problem back, and takes it away again.
 TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheReason)
 {
 	BrokenProject_T project;
@@ -1640,6 +1669,10 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		MaterialText(
 			FString::Format("{{ $asset: {}, sub: \"variant:Старий\", path: /Project/Textures/Камінь.png }}", GuidA)));
 	project.WriteAsset("Materials/Переїзд.frt", MaterialText("/project/TEXTURES/камінь.png"));
+	tree.WriteMeta("Textures/Нове/Іржа.png", MetaText(GuidB) + "Aliases:\n  - 77d1a2b3c4d5e6f708192a3b4c5d6e7f\n");
+	project.WriteAsset(
+		"Materials/Давній.frt",
+		MaterialText("{ $asset: 77d1a2b3c4d5e6f708192a3b4c5d6e7f, path: /Project/Textures/Нове/Іржа.png }"));
 	project.WriteAsset(
 		"Data/Скриня.frt",
 		FString::Format(
@@ -1653,6 +1686,26 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		"\"textures\":[{\"source\":0}],"
 		"\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}]}");
 	tree.WriteMeta("Models/Корабель.gltf", MetaText("33d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	// Its material has another name in the file by now, and what stands in its place is in another folder.
+	test::models::SGltfDesc boat;
+	boat.BufferUri = "boat.bin";
+	for (const FStringView material : { FStringView("Дуб"), FStringView("Сталь") })
+	{
+		boat.Materials.emplace_back().Name = material;
+		boat.Meshes.push_back({ test::models::MakeQuad(0.0f, 1.0f, static_cast<int32>(boat.Materials.size()) - 1) });
+	}
+	std::vector<uint8> buffer;
+	tree.WriteProjectContent("Models/Човен.gltf", test::models::WriteGltfJson(boat, buffer));
+	ASSERT_TRUE(platform::WriteFileBytes(tree.Abs("Models/boat.bin"), buffer));
+	tree.WriteMeta(
+		"Models/Човен.gltf",
+		FString::Format(
+			"{}SubAssets:\n  Remap:\n    \"material:Сталь\": {{ $asset: {}, path: /Project/Materials/Старе/Корпус.frt }}\n",
+			MetaText("55d1a2b3c4d5e6f708192a3b4c5d6e7f"), kGoneMaterial));
+	project.WriteAsset(
+		"Materials/Весло.frt",
+		"$type: frt.Material\n$version: 4\nbase: { $asset: 55d1a2b3c4d5e6f708192a3b4c5d6e7f, sub: \"material:Дерево\", "
+		"path: /Project/Models/Човен.gltf }\n");
 	tree.WritePng("Models/hull.png", 9u);
 	tree.WriteMeta("Models/hull.png", MetaText("44d1a2b3c4d5e6f708192a3b4c5d6e7f"));
 	project.WriteAsset(
@@ -1668,10 +1721,11 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 	tree.WriteMeta("Textures/k-схід.png", MetaText("22d1a2b3c4d5e6f708192a3b4c5d6e7f"));
 	ASSERT_NE(tree.Read(kelvin), tree.Read("Textures/k-схід.png")) << "this drive takes the two names for one";
 	ASSERT_TRUE(test::discovery::WriteVerbatimFile(tree.Abs("Textures/aux.png")));
-	test::rules::WriteFile(
-		tree.Tree.ProjectDir() / "Source" / "Game.cpp", "auto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
+	const std::filesystem::path code = tree.Tree.ProjectDir() / "Source" / "Game.cpp";
+	test::rules::WriteFile(code, "auto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
 	project.Vcs.Inner.SetStatus(tree.Vcs("Materials/Варіант.frt"), SVcsStatus { EVcsState::Clean, {} });   // its meta is not tracked
 
+	project.Vcs.bTakesFiles = true;
 	FixWorld_T world(tree, project.Vcs);
 	ASSERT_TRUE(world.Rig.bOpened);
 	ASSERT_TRUE(world.Run([&]
@@ -1696,11 +1750,16 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		{ kRef005, P("Materials/Корпус.frt"), "Use the file", AssetCommandKind_E::Edit },
 		{ Type003, P("Data/Скриня.frt"), "Drop the field", AssetCommandKind_E::Edit },
 		{
-			kRef005, P("Materials/Варіант.frt"), "Confirm rename...", AssetCommandKind_E::ConfirmRename,
+			kRef005, P("Materials/Весло.frt"), "Confirm rename...", AssetCommandKind_E::ConfirmRename,
+			EProblemFixKind::Ask
+		},
+		{
+			kRef001, P("Models/Човен.gltf"), "Use Корпус.frt", AssetCommandKind_E::ReplaceReferences,
 			EProblemFixKind::Ask
 		},
 		{ Ref002, P("Data/Скриня.frt"), "Confirm rename...", AssetCommandKind_E::ConfirmRename, EProblemFixKind::Ask },
-		{ Ref006, P("Materials/Переїзд.frt"), "Refresh its references", AssetCommandKind_E::RefreshReferences },
+		{ Ref006, P("Materials/Переїзд.frt"), "Write its id and path", AssetCommandKind_E::Edit },
+		{ Ref006, P("Materials/Давній.frt"), "Refresh its references", AssetCommandKind_E::RefreshReferences },
 		{ Name003, P("Data/Скриня.frt"), "Drop Скринька", AssetCommandKind_E::PruneAliases },
 		{ Path001, P(kelvin), "Rename to \u212A-схід_2.png", AssetCommandKind_E::Move, EProblemFixKind::Ask },
 		{ Path002, P("Textures/aux.png"), "Rename to aux_.png", AssetCommandKind_E::Move, EProblemFixKind::Ask },
@@ -1708,6 +1767,8 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		{ Vcs003, P("Materials/Варіант.frt"), "Check out", AssetCommandKind_E::CheckOut },
 		{ Meta001, P("Textures/Без.png"), "Create its meta", AssetCommandKind_E::Repair },
 	};
+	constexpr auto kWrites = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+		| std::filesystem::perms::others_write;
 	for (const Case_D& wanted : cases)
 	{
 		SCOPED_TRACE(FString::Format("{} {} {}", FormatDiagnosticCode(wanted.Code), wanted.Asset, wanted.Label).CStr());
@@ -1718,29 +1779,157 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 			return Find(world.Entries, wanted.Code, wanted.Asset) != nullptr;
 		})) << Describe(world.Entries).CStr();
 		const SProblemEntry entry = *Find(world.Entries, wanted.Code, wanted.Asset);
-		const SProblemFixIt fix = world.FindFix(entry, wanted.Label);
+		SProblemFixIt fix = world.FindFix(entry, wanted.Label);
 		ASSERT_EQ(fix.Label, wanted.Label) << DescribeFixes(GetProblemFixIts(entry, world.Context())).CStr();
 		EXPECT_EQ(fix.Kind, wanted.Fix);
 		EXPECT_EQ(fix.Disabled, "");
 		ASSERT_EQ(fix.Command.Kind, wanted.Kind);
-		world.Press(entry, fix);
-		world.List();
-		const ProblemFix_D* const left = world.Fixes.Find(entry.Problem);
-		if (IsBuilt(wanted.Kind))
+		ASSERT_TRUE(world.Answer(fix)) << "nothing to choose";
+		const auto isListed = [&] { return Find(world.Entries, wanted.Code, wanted.Asset) != nullptr; };
+		const auto listUntil = [&] (bool bListed)
 		{
-			EXPECT_EQ(Find(world.Entries, wanted.Code, wanted.Asset), nullptr) << Describe(world.Entries).CStr();
-			EXPECT_EQ(left, nullptr) << left->Text.CStr();
+			return world.Run([&]
+			{
+				world.List();
+				return isListed() == bListed && (bListed || world.Fixes.Find(entry.Problem) == nullptr);
+			});
+		};
+		const FString last = world.Commands->DescribeUndo();
+		const bool bCode = wanted.Kind == AssetCommandKind_E::PinCodeUse;   // no version control is asked about it
+		if (wanted.Kind != AssetCommandKind_E::Edit)
+		{
+			if (bCode)
+			{
+				std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::remove);
+			}
+			for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+			{
+				project.Vcs.Inner.Refuse(call, EVcsError::LockedByOther, "Оля має його");
+			}
+			world.Press(entry, fix);
+			for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+			{
+				project.Vcs.Inner.Refuse(call, EVcsError::None);
+			}
+			if (bCode)
+			{
+				std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::add);
+			}
+			world.List();
+			EXPECT_TRUE(isListed()) << "nothing was written";
+			const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+			ASSERT_NE(refused, nullptr);
+			EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
+			EXPECT_TRUE(refused->Text.Contains(bCode ? "read-only" : "Оля має його")) << refused->Text.CStr();
+			EXPECT_EQ(world.Commands->DescribeUndo(), last);
+		}
+
+		world.Press(entry, fix);
+		if (bCode)
+		{
+			SFileChange change;   // what the editor's file watcher says; here is none
+			change.Kind = EFileChange::Rescan;
+			world.Uses->OnSourcesChanged({ &change, 1u });
+		}
+		EXPECT_TRUE(listUntil(false)) << Describe(world.Entries).CStr();
+		if (wanted.Kind == AssetCommandKind_E::Repair || wanted.Kind == AssetCommandKind_E::CheckOut || bCode)
+		{
+			EXPECT_EQ(world.Commands->DescribeUndo(), last) << "nothing of it is in the history";
 			continue;
 		}
-		EXPECT_NE(Find(world.Entries, wanted.Code, wanted.Asset), nullptr) << "it was not repaired";
-		ASSERT_NE(left, nullptr);
-		EXPECT_EQ(left->State, ProblemFixState_E::Refused);
-		EXPECT_TRUE(left->Text.Contains("not built yet")) << left->Text.CStr();
+		EXPECT_NE(world.Commands->DescribeUndo(), last);
+		for (const bool bBack : { true, false })
+		{
+			const AssetCommandOutcome_D outcome = world.RunUndo(!bBack);
+			ASSERT_EQ(outcome.State, AssetCommandState_E::Applied) << outcome.Text.CStr();
+			if (wanted.Kind == AssetCommandKind_E::Edit)
+			{
+				SAssetCommand save;
+				save.Kind = AssetCommandKind_E::Save;
+				save.Items.push_back({ fix.Command.Target });
+				ASSERT_EQ(
+					world.Commands->WaitFor(world.Commands->Submit(std::move(save))).State,
+					AssetCommandState_E::Applied);
+			}
+			EXPECT_TRUE(listUntil(bBack)) << (bBack ? "undone" : "done again") << '\n'
+				<< Describe(world.Entries).CStr();
+		}
 	}
+	const SProblemEntry variant = TakeProblem(world.Entries, kRef005, P("Materials/Варіант.frt"), "albedo.texture");
+	EXPECT_EQ(world.FindFix(variant, "Confirm rename...").Disabled, "the file's settings make it, not its source");
 	EXPECT_TRUE(tree.Read("Materials/Іржавий.frt").Contains(GuidB)) << tree.Read("Materials/Іржавий.frt").CStr();
 	EXPECT_FALSE(tree.Read("Materials/Порожній.frt").Contains("$asset")) << tree.Read("Materials/Порожній.frt").CStr();
 	EXPECT_TRUE(tree.Read("Materials/Корпус.frt").Contains("44d1a2b3c4d5e6f708192a3b4c5d6e7f"))
 		<< tree.Read("Materials/Корпус.frt").CStr();
+}
+
+// A copied folder gets its new GUIDs as one. While a program holds one of the originals it has to wait: the list says so of
+// each file, a press says it once more, and all of it goes by itself when the program has let go.
+TEST(ProblemList, ACopiedFolderThatHasToWaitIsListedWithWhatItWaitsFor)
+{
+	CProblemTree tree("Копія чекає");
+	tree.WritePng("Набір/Камінь.png");
+	tree.WriteMeta("Набір/Камінь.png", MetaText(GuidA));
+	tree.WriteProjectContent(
+		"Набір/Глина.frt", MaterialText(FString::Format("{{ $asset: {}, path: /Project/Набір/Камінь.png }}", GuidA)));
+	tree.WriteMeta("Набір/Глина.frt", MetaText(GuidB));
+	StagingProvider_T vcs;
+	FixWorld_T world(tree, vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	ASSERT_TRUE(world.Run([&] { return !world.Rig.Registry->GetRepairs()->IsWorking(); }));
+
+	std::FILE* const held = _wfsopen(tree.Abs("Набір/Камінь.png.meta").c_str(), L"rb", _SH_DENYRW);
+	ASSERT_NE(held, nullptr);
+	std::error_code ec;
+	std::filesystem::copy(tree.Abs("Набір"), tree.Abs("Набір2"), ec);   // not the one that is held
+	for (const FStringView name :
+		{ FStringView("Камінь.png"), FStringView("Глина.frt"), FStringView("Глина.frt.meta") })
+	{
+		std::filesystem::copy_file(
+			tree.Abs("Набір") / name.ToPath(), tree.Abs("Набір2") / name.ToPath(),
+			std::filesystem::copy_options::overwrite_existing, ec);
+	}
+	tree.WriteMeta("Набір2/Камінь.png", MetaText(GuidA));
+	const FString stone = P("Набір2/Камінь.png");
+	const FString clay = P("Набір2/Глина.frt");
+	const auto isWaiting = [&] (FStringView Asset)
+	{
+		const SProblemEntry* const entry = Find(world.Entries, Meta003, Asset);
+		return entry != nullptr && entry->Problem.Message.Contains("once this is over");
+	};
+	EXPECT_TRUE(world.Run([&]
+	{
+		world.List();
+		return isWaiting(stone) && isWaiting(clay);
+	})) << Describe(world.Entries).CStr();
+	const SProblemEntry* const listed = Find(world.Entries, Meta003, stone);
+	ASSERT_NE(listed, nullptr);
+	const SProblemEntry entry = *listed;
+	EXPECT_EQ(entry.Problem.Severity, ESeverity::Error);
+	const SProblemFixIt fix = world.FindFix(entry, "Give the copy a new GUID");
+	ASSERT_EQ(fix.Command.Kind, AssetCommandKind_E::Repair);
+	EXPECT_EQ(fix.Disabled, "");
+	world.Press(entry, fix);
+	world.List();
+	const ProblemFix_D* const pressed = world.Fixes.Find(entry.Problem);
+	ASSERT_NE(pressed, nullptr);
+	EXPECT_EQ(pressed->State, ProblemFixState_E::Refused);
+	EXPECT_TRUE(pressed->Text.Contains("Набір/Камінь.png")) << pressed->Text.CStr();
+	EXPECT_TRUE(tree.Read("Набір2/Глина.frt.meta").Contains(GuidB)) << "nothing of the folder without the rest";
+
+	std::fclose(held);
+	EXPECT_TRUE(world.Run([&]
+	{
+		world.List();
+		return Find(world.Entries, Meta003, stone) == nullptr && Find(world.Entries, Meta003, clay) == nullptr
+			&& !tree.Read("Набір2/Глина.frt").Contains(GuidA);
+	})) << Describe(world.Entries).CStr();
+	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr);
+	EXPECT_FALSE(tree.Read("Набір2/Камінь.png.meta").Contains(GuidA));
+	const FString stoneMeta = tree.Read("Набір2/Камінь.png.meta");
+	const FString guid(stoneMeta.View().RightChop(stoneMeta.View().Find("Guid: ") + 6u).Left(32u));
+	EXPECT_TRUE(tree.Read("Набір2/Глина.frt").Contains(guid)) << "it uses the stone of its own folder now";
+	EXPECT_TRUE(tree.Read("Набір/Глина.frt").Contains(GuidA));
 }
 
 // An operation that did not end stands in the list until it is run on or given up: no other one of its root runs before.
@@ -1800,17 +1989,8 @@ TEST(ProblemList, AnOperationThatDidNotEndIsOneEntryWithRetryAndAbandon)
 		ASSERT_EQ(fix.Command.Items.size(), 1u);
 		EXPECT_EQ(fix.Command.Items[0].From, "/Project");
 		world.Press(lines[0], fix);
-		if (IsBuilt(fix.Command.Kind))
-		{
-			ASSERT_TRUE(world.Run([&] { return world.Fixes.Find(lines[0].Problem) == nullptr; }));
-			EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
-			continue;
-		}
-		EXPECT_EQ(repairs.GetUnfinishedOps().size(), 1u);
-		const ProblemFix_D* const left = world.Fixes.Find(lines[0].Problem);
-		ASSERT_NE(left, nullptr);
-		EXPECT_EQ(left->State, ProblemFixState_E::Refused);
-		EXPECT_TRUE(left->Text.Contains("not built yet")) << left->Text.CStr();
+		ASSERT_TRUE(world.Run([&] { return world.Fixes.Find(lines[0].Problem) == nullptr; }));
+		EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
 	}
 }
 

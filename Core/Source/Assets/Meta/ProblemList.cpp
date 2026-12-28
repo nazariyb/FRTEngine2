@@ -396,7 +396,7 @@ public:
 	void Describe (SProblemEntry& Entry)
 	{
 		const uint32 code = Entry.Problem.Code;
-		if ((code != kRef001 && code != Ref002 && code != kRef005) || !Entry.Id.IsValid())
+		if ((code != kRef001 && code != Ref002 && code != kRef005 && code != Ref006) || !Entry.Id.IsValid())
 		{
 			return;
 		}
@@ -427,6 +427,14 @@ public:
 		if (code == kRef001)
 		{
 			FindCandidates(Entry, *edge);
+			return;
+		}
+		if (code == Ref006)
+		{
+			if (SAssetData meant; !edge->bGuidTarget && !edge->bNameTarget && View.GetRecord(edge->To, meant))
+			{
+				reference.Candidates = { { meant.Id, meant.MountPath, ReferenceCandidateReason_E::AtPath } };
+			}
 			return;
 		}
 		SAssetData file;
@@ -474,6 +482,7 @@ private:
 		{
 			const SDependencyView& edge = named->second;
 			const bool bBroken = Code == kRef001 ? HasAnyFlags(edge.Flags, EDepFlags::Unresolved)
+				: Code == Ref006 ? edge.To.IsValid()
 				: Code == kRef005 ? edge.To.IsValid() && edge.TargetSub != 0u
 				: !edge.To.IsSubEntry() && (edge.TargetSub != 0u || edge.bNameTarget);
 			if (bBroken && found != nullptr && !(found->From == edge.From))
@@ -798,6 +807,10 @@ private:
 				{
 					AddCodePin();
 				}
+				else if (!Entry.Reference.Text.IsEmpty())
+				{
+					AddIdOfPath();   // a refresh leaves what is no reference by an id to whoever wrote it
+				}
 				else if (Entry.Id.IsValid() && (IsDocumentPath(Entry.Asset) || IsInMeta()))
 				{
 					Add(EProblemFixKind::Apply, "Refresh its references",
@@ -925,6 +938,25 @@ private:
 		}
 	}
 
+	void AddIdOfPath ()
+	{
+		for (const ReferenceCandidate_D& target : Entry.Reference.Candidates)
+		{
+			const std::optional<SRecordId> record = Context.View->Find(target.Asset);
+			std::optional<SAssetCommand> edit =
+				record.has_value() ? MakeFieldEdit(MakeReference(*Context.View, *record)) : std::nullopt;
+			if (edit.has_value())
+			{
+				SetHeld(
+					Add(EProblemFixKind::Apply, "Write its id and path",
+						FString::Format(
+							"{} names {} by its id then, which outlives a move",
+							unicode::ToDisplayText(Problem.FieldPath), unicode::ToDisplayText(target.Path)),
+						std::move(*edit)));
+			}
+		}
+	}
+
 	void AddClear ()
 	{
 		std::optional<SAssetCommand> edit = MakeFieldEdit({});
@@ -947,9 +979,13 @@ private:
 		SAssetData file;
 		if (!Entry.Reference.File.IsEmpty() && record.has_value() && Context.View->GetRecord(*record, file))
 		{
-			Add(EProblemFixKind::Ask, "Confirm rename...",
+			SProblemFixIt& fix = Add(EProblemFixKind::Ask, "Confirm rename...",
 				FString::Format("says which name of {} the one that is gone has now", DisplayLeaf(file.MountPath)),
 				MakeCommand(AssetCommandKind_E::ConfirmRename, { file.Id }), file.MountPath);
+			if (fix.Disabled.IsEmpty() && Entry.Reference.Label.StartsWith("variant:"))
+			{
+				fix.Disabled = "the file's settings make it, not its source";
+			}
 		}
 	}
 
