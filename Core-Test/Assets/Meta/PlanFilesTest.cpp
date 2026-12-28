@@ -8,8 +8,8 @@
 // - a copy is an asset of its own: no reference of a copied folder leads out of it to an original;
 // - an import keeps the identity that a file brings unless somebody here has it, and one refused file keeps no other;
 // - a new document holds its header and nothing that equals a default, and is valid;
-// - what a refused command would do is not done, not even in part, and a file that somebody saved between the plan and the run
-//   is neither moved nor trashed.
+// - what a refused command would do is not done, not even in part, and a plan is made for the files as they were read: one that
+//   somebody saved since is neither moved nor trashed by it, but by the plan that is made again.
 // Seen failing: see the cases. Every wait bounded.
 #include <gtest/gtest.h>
 
@@ -254,8 +254,9 @@ TEST_P(FileCommandTest, WritesNothingThatTheProviderRefuses)
 	EXPECT_TRUE(name != "DeleteFolder" || refused.contains("Delete"));
 }
 
-// A file that somebody saved after the command was planned is what he left there: it is neither moved, trashed nor written
-// over, and nothing else of the command is done. (Fails when a step has no hash of its file.)
+// A plan is for the files as it read them. By a plan that is not made again (MaxReplans 0) a file that somebody saved since is
+// neither moved, trashed nor written over, and nothing else is done; a command plans again, for the file as it is then. (Fails
+// when a step has no hash of its file.)
 TEST_P(FileCommandTest, LeavesAFileAloneThatSomebodySavedAfterThePlan)
 {
 	FileWorld_T world("Встиг зберегти");
