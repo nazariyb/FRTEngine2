@@ -2345,6 +2345,60 @@ TEST(ProblemList, AFixOfAFieldThatHasAnotherValueByNowIsRefused)
 	}
 }
 
+// A path may name a part of a file that is not there (any more). The reference by the id still says which, or nobody could ever
+// confirm what the part is called now.
+TEST(ProblemList, APathThatGetsItsIdKeepsTheNameOfThePartThatIsNotThere)
+{
+	BrokenProject_T project;
+	project.Tree.WriteProjectContent(
+		"Models/Корабель.gltf",
+		"{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"hull.png\",\"name\":\"hull\"}],"
+		"\"textures\":[{\"source\":0}],"
+		"\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}]}");
+	project.Tree.WriteMeta("Models/Корабель.gltf", MetaText("33d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	project.WriteAsset("Materials/Щогла.frt", MaterialText("\"/project/MODELS/корабель.gltf#image:mast\""));
+	// A '#' may be of the name of a file, which then names no part.
+	project.Tree.WritePng("Textures/Дошка #2.png", 5u);
+	project.Tree.WriteMeta("Textures/Дошка #2.png", MetaText("08d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	project.WriteAsset("Materials/Дошка.frt", MaterialText("\"/project/TEXTURES/дошка #2.png\""));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+
+
+	struct Case_D
+	{
+		FString Asset;
+		FString Field;
+		FStringView Written;
+		uint32 Left;   // the problem that it has then; 0: none
+	};
+
+
+	for (const Case_D& wanted : {
+		Case_D { "Materials/Щогла.frt", "albedo.texture", "sub: \"image:mast\"", kRef005 },
+		Case_D { "Materials/Дошка.frt", "albedo.texture", "08d1a2b3c4d5e6f708192a3b4c5d6e7f", 0u }
+	})
+	{
+		SCOPED_TRACE(wanted.Asset.CStr());
+		const SProblemEntry entry = TakeProblem(world.Entries, Ref006, P(wanted.Asset), wanted.Field);
+		ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+		const SProblemFixIt fix = world.FindFix(entry, "Write its id and path");
+		ASSERT_EQ(fix.Label, "Write its id and path");
+		world.Press(entry, fix);
+		const FString text = project.Tree.Read(wanted.Asset);
+		EXPECT_TRUE(text.Contains("$asset: ")) << text.CStr();
+		EXPECT_TRUE(text.Contains(wanted.Written)) << text.CStr();
+		EXPECT_EQ(text.Contains("sub:"), wanted.Left == kRef005) << text.CStr();
+		world.List();
+		EXPECT_EQ(Find(world.Entries, Ref006, P(wanted.Asset)), nullptr) << Describe(world.Entries).CStr();
+		EXPECT_EQ(Find(world.Entries, kRef005, P(wanted.Asset)) != nullptr, wanted.Left == kRef005)
+			<< Describe(world.Entries).CStr();
+	}
+	const SProblemEntry mast = TakeProblem(world.Entries, kRef005, P("Materials/Щогла.frt"), "albedo.texture");
+	EXPECT_EQ(world.FindFix(mast, "Confirm rename...").Label, "Confirm rename...");
+}
+
 // A program may hold the file. What the fix did to the open document goes again then: it is as it was, and the button works once
 // the file is free.
 TEST(ProblemList, AFixWhoseSaveIsRefusedLeavesNothingBehindAndCanBePressedAgain)

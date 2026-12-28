@@ -434,6 +434,7 @@ public:
 			if (SAssetData meant; !edge->bGuidTarget && !edge->bNameTarget && View.GetRecord(edge->To, meant))
 			{
 				reference.Candidates = { { meant.Id, meant.MountPath, ReferenceCandidateReason_E::AtPath } };
+				reference.Label = FindPartName(*edge);
 			}
 			return;
 		}
@@ -493,6 +494,21 @@ private:
 			found = bBroken && found == nullptr ? &edge : found;
 		}
 		return found;
+	}
+
+	// The label that Edge's path names a part of its file by; empty: it names the file, whose own name may have a '#' as well. (No
+	// path names a row.)
+	[[nodiscard]] static FString FindPartName (const SDependencyView& Edge)
+	{
+		const FStringView path = Edge.TargetPath;
+		for (uint32 i = path.Find('#'); Edge.TargetSub != 0u && i < path.Len(); ++i)
+		{
+			if (path[i] == '#' && MakeLabelSubId(path.RightChop(i + 1u)) == Edge.TargetSub)
+			{
+				return FString(path.RightChop(i + 1u));
+			}
+		}
+		return {};
 	}
 
 	// What the field of the code says of the reference.
@@ -943,9 +959,18 @@ private:
 		for (const ReferenceCandidate_D& target : Entry.Reference.Candidates)
 		{
 			const std::optional<SRecordId> record = Context.View->Find(target.Asset);
-			std::optional<SAssetCommand> edit =
-				record.has_value() ? MakeFieldEdit(MakeReference(*Context.View, *record)) : std::nullopt;
-			if (edit.has_value())
+			if (!record.has_value())
+			{
+				continue;
+			}
+			SArchiveRef reference = MakeReference(*Context.View, *record);
+			if (const FString& part = Entry.Reference.Label; !part.IsEmpty() && !record->IsSubEntry())
+			{
+				// The file has no such part, or its parts are not known yet. Its name stays, and is a problem of its own then, in which
+				// somebody can say what the part is called now.
+				reference = SArchiveRef::MakeSub(target.Asset.Guid, part, target.Path);
+			}
+			if (std::optional<SAssetCommand> edit = MakeFieldEdit(reference); edit.has_value())
 			{
 				SetHeld(
 					Add(EProblemFixKind::Apply, "Write its id and path",
