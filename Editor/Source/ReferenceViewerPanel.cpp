@@ -124,6 +124,16 @@ void ReferenceViewerPanel_T::Follow (const EditorContext_H& Context, bool bFromC
 	}
 }
 
+void ReferenceViewerPanel_T::Show (const assets::SAssetId& Asset)
+{
+	bOpen = true;
+	bFront = true;
+	if (Asset.IsValid())
+	{
+		SetMiddle(Asset);
+	}
+}
+
 void ReferenceViewerPanel_T::SetMiddle (const assets::SAssetId& Asset)
 {
 	assets::NavigationPlace_D place;
@@ -182,6 +192,10 @@ void ReferenceViewerPanel_T::Draw (const EditorContext_H& Context)
 	if (!bOpen)
 	{
 		return;
+	}
+	if (std::exchange(bFront, false))
+	{
+		ImGui::SetNextWindowFocus();
 	}
 	const bool bVisible = ImGui::Begin(kName, &bOpen);
 	bFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);

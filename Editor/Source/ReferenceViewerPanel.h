@@ -37,6 +37,8 @@ public:
 	void Draw (const EditorContext_H& Context);
 	// A command given while the panel has the focus (EditorPanels_T::Execute); one that is not the panel's does nothing.
 	void Execute (EEditorCommand Command, const EditorContext_H& Context);
+	// Opens the panel, or brings it to the front, with Asset in the middle, whether it is pinned or not.
+	void Show (const assets::SAssetId& Asset);
 	// Whether it had the keyboard's focus when it was last drawn.
 	[[nodiscard]] bool HasFocus () const noexcept { return bFocused; }
 	// Before the registry, the build service and the pool go (CEditor::ShutDown): nothing of the panel runs on the pool after it.
@@ -95,6 +97,7 @@ private:
 	bool bLinesDirty = true;
 	bool bColumnFocused = false;   // one of the columns had the keyboard when it was last drawn
 	bool bFocusFilter = false;
+	bool bFront = false;   // at the next draw
 #endif
 	bool bFocused = false;
 };
