@@ -797,6 +797,49 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	EXPECT_FALSE(PlanRowPin(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), "Ghost", 7u, op, refused));
 }
 
+// The offer may be older than the table: an id that a row of it has goes to no other one.
+TEST(DocumentWriters, ARowPinWhoseIdARowOfTheTableHasIsRefused)
+{
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>()
+	};
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Зайнятий рядок");
+	const auto table = [] (FStringView Rows)
+	{
+		return FString::Format("$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n{}", Rows);
+	};
+	tree.WriteDocument("Data/Loot.frt", table("  Coins: { Gold: 3 }\n"), GuidLoot);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	const uint64 rifle = MakeRowId("Rifle");
+	const std::pair<FString, FStringView> tables[] = {
+		{ table("  Coins: { Gold: 3 }\n  Rifle: { Gold: 9 }\n  Rifle556: { Gold: 9 }\n"), "'Rifle'" },
+		{ table(FString::Format("  Bow: {{ Gold: 1, $id: ${:016x} }}\n  Rifle556: {{ Gold: 9 }}\n", rifle)), "'Bow'" }
+	};
+	for (const auto& [text, holder] : tables)
+	{
+		SCOPED_TRACE(text.CStr());
+		tree.WriteProjectContent("Data/Loot.frt", text);
+		SAssetOp op;
+		std::vector<SDiagnostic> refused;
+		EXPECT_FALSE(
+			PlanRowPin(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), "Rifle556", rifle, op, refused));
+		ASSERT_EQ(refused.size(), 1u);
+		EXPECT_TRUE(refused[0].Message.Contains(holder)) << refused[0].Message.CStr();
+	}
+
+	// One id to two rows: the first one has it. A row that gets a pin has the id of its key no longer.
+	tree.WriteProjectContent("Data/Loot.frt", table("  A: { Gold: 3 }\n  B: { Gold: 9 }\n  C: { Gold: 1 }\n"));
+	const SRowPin pins[] = { { "A", rifle }, { "B", rifle }, { "C", MakeRowId("A") } };
+	SAssetOp op;
+	std::vector<SDiagnostic> refused;
+	std::vector<bool> pinned;
+	EXPECT_TRUE(
+		PlanRowPins(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), pins, op, refused, &pinned));
+	EXPECT_EQ(pinned, (std::vector<bool> { true, false, true })) << Describe(refused).CStr();
+}
+
 // The id ledger may miss several rows of one table, which `validate` tells as one problem. "Fix all safe" pins them all.
 TEST(DocumentWriters, FixAllSafePinsEveryRowThatTheLedgerMissesAsTheVerbDoes)
 {

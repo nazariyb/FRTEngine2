@@ -13,6 +13,7 @@
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -289,6 +290,21 @@ bool ParseDocumentBytes (
 [[nodiscard]] FString FormatPin (uint64 Pin)
 {
 	return FString::Format("${:016x}", Pin);
+}
+
+// The key of the row of Rows whose id is Id: its `$id`, else that of its key. Empty: there is none.
+[[nodiscard]] FString FindRowOfId (const CDataTreeEdit& Edit, uint32 Rows, uint64 Id)
+{
+	for (uint32 i = 0u; i < Edit.GetCount(Rows); ++i)
+	{
+		const FStringView key = Edit.GetKey(Rows, i);
+		const uint32 pin = Edit.FindChild(Edit.GetValue(Rows, i), "$id");
+		if (importers::ParseRowIdPin(Edit.GetText(pin)).value_or(MakeRowId(key)) == Id)
+		{
+			return FString(key);
+		}
+	}
+	return {};
 }
 
 // The documents of the records `is:redirected` lists, in assets and in rows (a row's is its table's file).
@@ -660,6 +676,15 @@ bool PlanRowPins (
 			(void)refuse(
 				0u, ESeverity::Error,
 				FString::Format("{} has no row '{}' any more: nothing pinned", ToDisplayText(Table), key));
+			continue;
+		}
+		if (const FString holder = FindRowOfId(edit, rows, Pins[i].Pin); !holder.IsEmpty() && holder != key)
+		{
+			(void)refuse(
+				0u, ESeverity::Error,
+				FString::Format(
+					"{}: row '{}' has the id that '{}' was to keep: nothing pinned", ToDisplayText(Table), holder,
+					key));
 			continue;
 		}
 		uint32 target = row;
