@@ -500,6 +500,10 @@ bool MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 	{
 		ForEachWritten(step, [&written] (const FString& MountPath) { written.insert(MountPath); });
 	}
+	if (!Out.Op.Steps.empty())
+	{
+		written.insert(Context.DirtySpeakers.begin(), Context.DirtySpeakers.end());
+	}
 	for (const FString& document : Context.DirtyDocuments)
 	{
 		if (written.contains(document) && std::ranges::find(Out.DirtyDocuments, document) == Out.DirtyDocuments.end())
@@ -1408,11 +1412,16 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			return context;
 		}
+		const std::shared_ptr<const CRegistryView> view = Desc.Registry->Acquire();
 		for (const CDataDocument* document : Desc.Documents->GetDocuments())
 		{
 			if (IsUnsaved(*document))
 			{
 				context.DirtyDocuments.push_back(document->GetMountPath());
+				if (MaySayWhatGoes(*view, Command, document->GetTree()))
+				{
+					context.DirtySpeakers.push_back(document->GetMountPath());
+				}
 			}
 		}
 		if (!Command.Items.empty())
@@ -1835,7 +1844,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 	}
 
-	// Right before Op starts: nobody's edits may be lost with the files that it writes.
+	// The command that Move does again and that asks for it whether it may, as long as no part of it is done: a plan would be
+	// about the rest. Else null.
+	[[nodiscard]] const SAssetCommand* FindDoneAgain (const MoveJob_T& Move) const
+	{
+		const HistoryEntry_D* const entry = History.Find(Move.Entry);
+		return Move.bRedo && Move.Back.empty() && entry != nullptr ? entry->Command.get() : nullptr;
+	}
+
+	// Right before Op starts: nobody's edits may be lost with the files that it writes, and what it takes away may be in them.
 	bool OnCommandStart (uint64 Number, const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)
 	{
 		Ticket_T* const ticket = FindOpen(Number);
@@ -1852,12 +1869,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Desc.Documents != nullptr)
 		{
-			// Any of them may say an id that goes with an alias, and the plan has read the files only.
-			const bool bAll =
-				!Op.Steps.empty() && ticket != nullptr && ticket->Command.Kind == AssetCommandKind_E::PruneAliases;
+			const SAssetCommand* const command = Op.Steps.empty() || ticket == nullptr ? nullptr
+				: ticket->Move != nullptr ? FindDoneAgain(*ticket->Move)
+				: &ticket->Command;
+			const std::shared_ptr<const CRegistryView> view = Desc.Registry->Acquire();
 			for (const CDataDocument* document : Desc.Documents->GetDocuments())
 			{
-				if (IsUnsaved(*document) && (bAll || written.contains(document->GetMountPath())))
+				if (IsUnsaved(*document)
+					&& (written.contains(document->GetMountPath())
+						|| (command != nullptr && MaySayWhatGoes(*view, *command, document->GetTree()))))
 				{
 					OutProblems.push_back(MakeRefusal(document->GetMountPath(), FString(kUnsaved)));
 				}
@@ -1888,6 +1908,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		job.Command = Command;
 		job.Context = MakeContext(Command);
 		job.Context.DirtyDocuments.clear();   // when it starts, they are asked
+		job.Context.DirtySpeakers.clear();
 		job.Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
 		return job;
 	}
@@ -2567,11 +2588,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const SAssetOpStep& step = op.Steps.front();
 			request.Mount = FindMount(step.ToPath.IsEmpty() ? step.Path : step.ToPath);
 			request.Op = op;
-			// Of one that stopped on its way a part is done already, and a plan would be about the rest.
-			if (const HistoryEntry_D* const entry = History.Find(move->Entry);
-				move->bRedo && move->Back.empty() && entry != nullptr && entry->Command != nullptr)
+			if (const SAssetCommand* const command = FindDoneAgain(*move))
 			{
-				auto job = std::make_shared<FileJob_T>(MakeFileJob(*entry->Command));
+				auto job = std::make_shared<FileJob_T>(MakeFileJob(*command));
 				request.Check = [job,
 					op] (const CAssetWriter& Writer, const CRegistryView& View, std::vector<SDiagnostic>& OutProblems)
 				{

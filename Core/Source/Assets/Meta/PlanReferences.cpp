@@ -150,6 +150,33 @@ void ForEachReference (reflect::HDataNode Node, TFunctionRef<void(const SArchive
 	}
 }
 
+// Whether anything in the tree at Node refers to Asset, a record without a part or a row: a reference by a GUID that it has or
+// had, or a text that is its path or its name.
+[[nodiscard]] bool RefersTo (const CRegistryView& View, reflect::HDataNode Node, SRecordId Asset)
+{
+	if (Node.IsScalar())
+	{
+		return FindByReferenceText(View, Node.GetText()) == Asset;
+	}
+	SArchiveRef reference;
+	if (Node.IsMap() && Node.FindChild(kAssetKey) && reflect::ReadAssetRefNode(Node, reference) && !reference.IsNull()
+		&& View.Find(SAssetId { reference.Id.Guid, 0u }) == Asset)
+	{
+		return true;
+	}
+	if (Node.IsMap() || Node.IsSequence())
+	{
+		for (const reflect::SDataChild& child : Node.GetChildren())
+		{
+			if (child.Key != kNoteKey.View() && RefersTo(View, child.Value, Asset))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 
 /**
  * What the planners of this file share: the assets that a command names, who refers to them, and the files that are written.
@@ -3188,6 +3215,24 @@ private:
 };
 }
 
+
+bool MaySayWhatGoes (const CRegistryView& View, const SAssetCommand& Command, const CDataTree& Document)
+{
+	if (Command.Kind != AssetCommandKind_E::Consolidate)
+	{
+		return Command.Kind == AssetCommandKind_E::PruneAliases;
+	}
+	return std::ranges::any_of(Command.Items, [&View, &Document] (const AssetCommandItem_D& Item)
+	{
+		const std::optional<SRecordId> gone = View.Find(Item.Asset);
+		bool bHasParts = false;
+		if (gone.has_value())
+		{
+			View.ForEachSubEntry(*gone, [&bHasParts] (SRecordId) { bHasParts = true; });
+		}
+		return gone.has_value() && (bHasParts || RefersTo(View, Document.GetRoot(), *gone));
+	});
+}
 
 bool PlanConsolidate (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
 {

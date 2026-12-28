@@ -17,6 +17,12 @@
 #include "Diagnostics/Diagnostics.h"
 
 
+namespace frt::reflect
+{
+class CDataTree;
+}
+
+
 /**
  * The planners of the asset commands, one per kind (AssetCommandKind_E), and what they share. The runner calls them
  * (AssetCommandRunner.h), and a test may; whoever wants a plan asks the runner. PlanFiles.cpp has those of whole files and of
@@ -72,6 +78,7 @@ struct PlanContext_H
 	const CAssetWriter* Writer = nullptr;                     // of the command's owner root; null: read-only here
 	std::shared_ptr<const std::vector<CodeUse_D>> CodeUses;   // null: the source code is not known (yet)
 	std::vector<FString> DirtyDocuments;                      // mount paths
+	std::vector<FString> DirtySpeakers;                       // of those, the ones that may say what goes (MaySayWhatGoes)
 	std::shared_ptr<const DocumentSnapshot_D> Document;       // a row command's table, as it is open now; null: not open
 };
 
@@ -110,6 +117,17 @@ FRT_CORE_API bool PlanRepair (const PlanContext_H& Context, const SAssetCommand&
 	FStringView From = FStringView());
 
 // ---- PlanReferences.cpp ----
+
+/**
+ * Whether Document, which is open and not saved, may say what Command takes out of the project. A plan reads the files, so that
+ * nobody would say of its edits that the id is still needed, or that the asset taking over lacks a part. An alias may be in any
+ * document, and so may a part or a row of an asset that goes; an asset with neither is only in those that refer to it. Always
+ * false of a command that takes nothing out.
+ */
+[[nodiscard]] bool MaySayWhatGoes (
+	const CRegistryView& View,
+	const SAssetCommand& Command,
+	const reflect::CDataTree& Document);
 
 FRT_CORE_API bool PlanConsolidate (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out);
 FRT_CORE_API bool PlanReplaceReferences (

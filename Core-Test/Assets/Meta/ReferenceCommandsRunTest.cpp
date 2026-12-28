@@ -374,6 +374,62 @@ TEST(ReferenceCommandsTest, AnAliasStaysWhileAnUnsavedDocumentMaySayIt)
 	EXPECT_TRUE(world.ReadMeta("Арт/Нова.png").Aliases.empty()) << "nobody says it any more";
 }
 
+// The other asset has to have each part that is referred to, and the edit is in no file yet. A part can be named in many ways,
+// so every unsaved document is asked, whatever it says.
+TEST(ReferenceCommandsTest, AnAssetWithPartsStaysWhileAnUnsavedDocumentMaySayOne)
+{
+	ReferenceWorld_T world("Не збережено частину");
+	world.WriteModel("Арт/Один.gltf", kGuidB, { "Дуб", "Кришка" });
+	world.WriteModel("Арт/Новий.gltf", kGuidA, { "Дуб" });
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.WriteGun("Зброя/Спис.frt", kGuidE, {});
+	world.Open();
+	const Files_T before = world.Capture();
+	SAssetCommand command = MakeConsolidate(kGuidB, kGuidA);
+	world.Edit("Зброя/Спис.frt", "Next", RefTo(kGuidD));
+	EXPECT_EQ(Join(ShowPlan(world, command).DirtyDocuments), "/Project/Зброя/Спис.frt");
+	(void)world.End(world.Commands->Undo());
+	world.Edit("Зброя/Лук.frt", "Look", RefTo(kGuidB, {}, ", sub: \"material:Кришка\""));
+	EXPECT_EQ(Join(ShowPlan(world, command).DirtyDocuments), "/Project/Зброя/Лук.frt") << "a dialog offers to save it";
+	const AssetCommandOutcome_D refused = world.Run(command, AssetCommandState_E::Refused);
+	EXPECT_EQ(DescribeProblems(refused.Problems), "it has unsaved changes: save them first, or revert them");
+	EXPECT_EQ(world.ChangesSince(before), "");
+
+	command.Options.bSaveDirty = true;
+	const AssetCommandOutcome_D saved = world.Run(command, AssetCommandState_E::Refused);
+	EXPECT_EQ(
+		DescribeProblems(saved.Problems),
+		"'/Project/Арт/Новий.gltf' has nothing for 'material:Кришка' ('/Project/Зброя/Лук.frt' refers to it)");
+	EXPECT_EQ(world.ChangesSince(before), "changed Зброя/Лук.frt");
+}
+
+// A picture has no parts: only who refers to it is asked, by its GUID, by one that it took over, or by its path.
+TEST(ReferenceCommandsTest, AnAssetWithoutPartsAsksOnlyTheUnsavedDocumentsThatReferToIt)
+{
+	for (const auto& [value, bAsks] : {
+		std::pair(RefTo(kGuidB), true), std::pair(RefTo(kOldGuid), true), std::pair(RefTo(kGuidA), false),
+		std::pair(FString("/Project/Арт/Стара.png"), true), std::pair(FString("/Project/Арт/Давня.png"), true),
+		std::pair(FString("/Project/Арт/Нова.png"), false)
+	})
+	{
+		SCOPED_TRACE(value.CStr());
+		ReferenceWorld_T world("Не збережено картинку");
+		world.WritePng(
+			"Арт/Стара.png", kGuidB, 10u,
+			FString::Format("Aliases:\n  - {}\nFormerPaths:\n  - /Project/Арт/Давня.png\n", kOldGuid));
+		world.WritePng("Арт/Нова.png", kGuidA, 90u);
+		world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+		world.Open();
+		world.Edit("Зброя/Лук.frt", "Icon", value);
+		const SAssetCommand command = MakeConsolidate(kGuidB, kGuidA);
+		EXPECT_EQ(Join(ShowPlan(world, command).DirtyDocuments), bAsks ? "/Project/Зброя/Лук.frt" : "");
+		const AssetCommandOutcome_D outcome =
+			world.Run(command, bAsks ? AssetCommandState_E::Refused : AssetCommandState_E::Applied);
+		EXPECT_EQ(
+			DescribeProblems(outcome.Problems), bAsks ? "it has unsaved changes: save them first, or revert them" : "");
+	}
+}
+
 TEST(ReferenceCommandsTest, AnUnsavedReferrerIsSavedAndThenRewritten)
 {
 	ReferenceWorld_T world("Правка");
@@ -556,6 +612,38 @@ TEST(ReferenceCommandsTest, WhatTakesAnIdAwayIsAskedAgainWhenItIsDoneAgain)
 	world.Scan();
 	(void)world.End(world.Commands->Redo());
 	EXPECT_EQ(world.ChangesSince(pruned), "");
+}
+
+// The same of somebody who has not saved it yet: only a file says what the check of the plan reads.
+TEST(ReferenceCommandsTest, WhatTakesAnIdAwayIsNotDoneAgainWhileAnUnsavedDocumentMaySayIt)
+{
+	ReferenceWorld_T world("Ще раз не збережено");
+	world.WritePng("Арт/Стара.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WritePng("Арт/Нова.png", kGuidA, 90u);
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	for (const SAssetCommand& command : { MakePrune(kGuidB), MakeConsolidate(kGuidB, kGuidA) })
+	{
+		SCOPED_TRACE(FString::Format("command {}", static_cast<uint32>(command.Kind)).CStr());
+		world.Close();
+		world.Open();
+		(void)world.Run(command);
+		(void)world.End(world.Commands->Undo());
+		// By way of the document, so that the history has nothing new and can still go on.
+		SDiagnostic problem;
+		CDataDocument* const document = world.Documents->Open(IdOf(kGuidD), P("Зброя/Лук.frt"), &problem);
+		ASSERT_NE(document, nullptr) << problem.Message.CStr();
+		SAssetCommand edit;
+		edit.Target = IdOf(kGuidD);
+		edit.Edit.FieldPath = "Icon";
+		FString error;
+		ASSERT_TRUE(reflect::ParseYaml(RefTo(kOldGuid), edit.Edit.Value));
+		ASSERT_TRUE(document->Execute(edit, &error)) << error.CStr();
+		ASSERT_TRUE(document->IsDirty());
+		const Files_T before = world.Capture();
+		const AssetCommandOutcome_D refused = world.End(world.Commands->Redo(), AssetCommandState_E::Refused);
+		EXPECT_EQ(DescribeProblems(refused.Problems), "it has unsaved changes: save them first, or revert them");
+		EXPECT_EQ(world.ChangesSince(before), "");
+	}
 }
 
 // The same of a whole asset: somebody refers by now to a row of it that the other one does not have.
