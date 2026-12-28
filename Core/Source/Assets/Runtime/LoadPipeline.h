@@ -319,8 +319,7 @@ struct SRequest
 	std::vector<HAsset> Pins;   // the hard closure, one InFlight count each while bPinsHeld
 	bool bPinsHeld = false;
 	uint32 Unresolved = 0u;
-	// An unresolved entry names a sub-asset of a file whose labels are pending, or an asset whose change the catalog holds back.
-	bool bAwaitsCatalog = false;
+	bool bAwaitsLabels = false;   // an unresolved entry names a sub-asset of a file whose labels are pending
 	std::vector<TUniqueFunction<void(CStreamableHandle&)>> Callbacks;
 	FString DebugName;       // "MyGame.cpp:142" (empty in Release)
 	FString RequesterFile;   // the requester's file, copied (never a pointer into its module)
@@ -453,7 +452,7 @@ struct SSlotLoad
 	uint64 ShadowBytes = 0u;            // the swapped-in payload's charge
 	std::vector<HAsset> ShadowPins;     // a shadow's closure pins (InFlight), until its swap or failure
 	bool bReloadQueued = false;         // listed in SImpl::ReloadQueue
-	bool bHeldBack = false;             // waits in Building, as the catalog held a change of its asset back (RestartHeldLoads)
+	bool bHeldBack = false;             // waits in Building, as the catalog held a change of its asset back (ReleaseHeldLoads)
 	bool bReloadAfterBarrier = false;   // a reload the barrier dropped: queued again at the resume
 };
 
@@ -922,12 +921,14 @@ struct CStreamableManager::SImpl
 	void DeferWaitChanges ();
 	void ApplyWaitChanges ();
 	/**
-	 * Starts each load again that waited for a change the catalog held back (ICatalog::HoldsChangeOf) and does no longer, and
+	 * Lets each load go on that waited for a change the catalog held back (ICatalog::HoldsChangeOf) and does no longer, and
 	 * returns how many. The catalog lists a change only if there still is one at the end; but the load may have taken its
-	 * dependencies in between, when a part of them was missing. A reload's shadow is dropped, and the next full Pump reloads
-	 * its slot.
+	 * dependencies in between, when a part of them was missing. One whose dependencies are others now starts again; a
+	 * reload's shadow is dropped then, and the next full Pump reloads its slot.
 	 */
-	uint32 RestartHeldLoads ();
+	uint32 ReleaseHeldLoads ();
+	// Whether Slot can hold what the catalog says its asset is, and Load has the hard dependencies that it lists.
+	[[nodiscard]] bool IsAsCataloged (HAsset Slot, const SSlotLoad& Load) const;
 
 	uint32 WaitRound (EPumpScope Scope);
 	// Decision 53: whether another round could change a wait's predicate. A Frame-scope wait's rounds are full Pumps, so for
@@ -1005,7 +1006,8 @@ struct CStreamableManager::SImpl
 
 	// ---- Reload (StreamableManager.cpp) ----
 	void QueueReload (HAsset Slot);
-	void StartQueuedReloads ();
+	// How many of them it dealt with: one whose change the catalog holds back stays queued.
+	uint32 StartQueuedReloads ();
 	void StartShadow (HAsset Slot);
 	// A shadow's Publish and FailSlot.
 	void FinishShadow (HAsset Shadow, SSlotLoad& Load);
