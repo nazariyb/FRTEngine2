@@ -10,6 +10,7 @@
 #include "CoreTypes.h"
 #include "Enum.h"
 #include "Assets/AssetId.h"
+#include "Assets/Browsing/FolderSteps.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Containers/String.h"
@@ -149,6 +150,9 @@ struct AssetCommandOutcome_D
 	std::vector<SDiagnostic> Problems;
 	std::vector<SAssetId> Assets;   // what was made or moved: selected afterwards
 	std::vector<FString> Folders;   // that were made, without those in them; one is selected with all that is in it
+	// The folders that it moves, an undo and a redo too: known before it begins, and true once it is Applied. Whoever names a
+	// folder by its path follows them.
+	std::vector<FolderStep_D> Moved;
 };
 
 

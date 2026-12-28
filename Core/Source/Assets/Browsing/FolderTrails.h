@@ -7,6 +7,7 @@
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
+#include "Assets/Browsing/FolderSteps.h"
 #include "Containers/String.h"
 #include "Containers/StringView.h"
 
@@ -15,15 +16,6 @@
 namespace frt::assets
 {
 class CRegistryView;
-
-
-struct FolderStep_D
-{
-	FString From;
-	FString To;
-
-	[[nodiscard]] bool operator== (const FolderStep_D&) const = default;
-};
 
 
 /**

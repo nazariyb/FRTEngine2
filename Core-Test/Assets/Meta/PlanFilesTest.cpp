@@ -343,6 +343,38 @@ TEST(PlanFilesTest, AMovedFolderTakesEverythingAlong)
 		std::vector<FString> { "/Project/Модель/Ящик.gltf" });
 }
 
+// Whoever names a folder by its path hears where it goes before it is there, and an undo takes it back. (Fails when the moves are
+// told at the end only, when an undo tells those of its command, and when they come in the command's order there.)
+TEST(PlanFilesTest, AMoveSaysWhereItsFoldersGoAndAnUndoWhereTheyComeBackTo)
+{
+	FileWorld_T world("Куди теки");
+	world.WriteProject();
+	world.Open();
+	using Steps_T = std::vector<FolderStep_D>;
+	const Steps_T there = { { "/Project/Модель", "/Project/Речі/Ящики" }, { "/Project/Зброя", "/Project/Луки" } };
+	const Steps_T back = { { "/Project/Луки", "/Project/Зброя" }, { "/Project/Речі/Ящики", "/Project/Модель" } };
+	const auto expectMoved = [&world] (uint64 Ticket, const Steps_T& Steps)
+	{
+		const AssetCommandOutcome_D before = world.Commands->GetOutcome(Ticket);
+		EXPECT_NE(before.State, AssetCommandState_E::Applied);
+		EXPECT_EQ(before.Moved, Steps);
+		const AssetCommandOutcome_D after = world.Commands->WaitFor(Ticket);
+		EXPECT_EQ(after.State, AssetCommandState_E::Applied) << world.Describe(after).CStr();
+		EXPECT_EQ(after.Moved, Steps);
+	};
+	expectMoved(
+		world.Commands->Submit(MakeCommand(
+			AssetCommandKind_E::Move,
+			{
+				OfPath(there[0].From, there[0].To), OfAsset(1u, "/Project/Речі/Дерево.png"),
+				OfPath(there[1].From, there[1].To)
+			})),
+		there);
+	expectMoved(world.Commands->Undo(), back);
+	expectMoved(world.Commands->Redo(), there);
+	EXPECT_EQ(world.Do(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Луки") })).Moved, Steps_T {});
+}
+
 // A model that goes alone loses sight of its texture, and a texture that goes alone is lost to its model; "Move together" takes
 // both, at their places to each other. (Fails when the plan lists by GUID edges, and when the set is not closed.)
 TEST(PlanFilesTest, AMoveNamesWhoUsesTheFilesByPathAndTakesThemTogether)

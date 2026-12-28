@@ -959,12 +959,21 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			End(ticket);
 			return ticket.Number;
 		}
+		// One of a file's path is among them too, which nobody has as a folder.
+		for (const AssetCommandItem_D& item : ticket.Command.Items)
+		{
+			if (kind == AssetCommandKind_E::Move && !item.Asset.IsValid())
+			{
+				ticket.Outcome.Moved.push_back({ item.From, item.To });
+			}
+		}
 		if (HasUndo(kind))
 		{
 			HistoryEntry_D entry;
 			entry.Ticket = ticket.Number;
 			entry.Text = ticket.Text;
 			entry.bPending = true;
+			entry.Moved = ticket.Outcome.Moved;
 			entry.SelectionBefore = TakeSelection();
 			ticket.bHasEntry = true;
 			History.Add(std::move(entry));
@@ -2227,6 +2236,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket_T& ticket = AddTicket(false, {});
 		ticket.Text = entry->Text;
 		ticket.Move = std::move(move);
+		ticket.Outcome.Moved = entry->Moved;
+		if (!bRedo)
+		{
+			std::ranges::reverse(ticket.Outcome.Moved);
+			for (FolderStep_D& step : ticket.Outcome.Moved)
+			{
+				std::swap(step.From, step.To);
+			}
+		}
 		for (const SAssetOp& op : entry->Ops)
 		{
 			for (const SAssetOpStep& step : op.Steps)
@@ -2810,6 +2828,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			entry.Ticket = Ticket.Number;
 			entry.Text = Ticket.Text;
 			entry.Ops = std::move(Ticket.Inverses);
+			entry.Moved = Ticket.Outcome.Moved;
 			entry.SelectionBefore = pending->SelectionBefore;
 			entry.SelectionAfter = pending->SelectionBefore;
 			if (!Ticket.Outcome.Assets.empty() || !Ticket.Outcome.Folders.empty())
