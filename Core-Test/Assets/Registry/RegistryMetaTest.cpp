@@ -103,14 +103,24 @@ public:
 		: CRulesTree(Name)
 	{}
 
-	void WritePng (FStringView Relative) const
+	void WritePng (FStringView Relative, uint32 Size = 4u) const
 	{
 		const std::filesystem::path path = Tree.ProjectContent() / Relative.ToPath();
 		frt::test::rules::MakeDirectories(path.parent_path());
-		ASSERT_TRUE(platform::WriteFileBytes(path, MakePng(4u)));
+		ASSERT_TRUE(platform::WriteFileBytes(path, MakePng(Size)));
 	}
 
 	void WriteMeta (FStringView Relative, FStringView Text) const { WriteProjectContent(GetMetaPath(Relative), Text); }
+
+	// Second gets the time of First, as a checkout gives it to many files.
+	void SetOneTime (FStringView First, FStringView Second) const
+	{
+		std::error_code ec;
+		const std::filesystem::path content = Tree.ProjectContent();
+		const auto time = std::filesystem::last_write_time(content / First.ToPath(), ec);
+		std::filesystem::last_write_time(content / Second.ToPath(), time, ec);
+		ASSERT_FALSE(ec) << ec.message();
+	}
 
 	void Remove (FStringView Relative) const
 	{
@@ -802,7 +812,7 @@ TEST(RegistryMeta, AFolderMovesWithItsSubfoldersBesideOnesOfLongerNames)
 
 /**
  * A folder renamed to the name of another one, which got a new name at the same time: the path had an asset, with another id. Also
- * where the file there has the size and the time of the one before, as a copy has: it is not analyzed again.
+ * where the file there has the size and the time of the one before, as two files of one checkout may have; the metas have both.
  */
 TEST(RegistryMeta, AnAssetThatTakesThePathOfAnotherIsMoved)
 {
@@ -821,6 +831,7 @@ TEST(RegistryMeta, AnAssetThatTakesThePathOfAnotherIsMoved)
 			content / FStringView("Каміння нове/Колір.png").ToPath(), time + std::chrono::seconds(bSameStat ? 0 : 5),
 			ec);
 		ASSERT_FALSE(ec) << ec.message();
+		tree.SetOneTime("Каміння/Колір.png.meta", "Каміння нове/Колір.png.meta");
 		jobs::CWorkerPool pool(MakePoolDesc());
 		std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
 		const uint64 analyzed = registry->GetCounters().Analyzed;
@@ -829,10 +840,70 @@ TEST(RegistryMeta, AnAssetThatTakesThePathOfAnotherIsMoved)
 		const std::vector<FString> guids = { GuidB };
 		const std::vector<FString> root = { "/Project" };
 		(void)ExpectOnlyMoves(*registry, guids, [&] { EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0)); });
-		EXPECT_EQ(registry->GetCounters().Analyzed, analyzed + (bSameStat ? 1u : 2u)) << "the premise";
+		EXPECT_EQ(registry->GetCounters().Analyzed, analyzed + 2u);
 		EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Каміння старе/Колір.png");
 		EXPECT_EQ(PathOf(registry->Live(), GuidB), "/Project/Каміння/Колір.png");
 		EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
+		ExpectAsNew(*registry, tree);
+		registry->ShutDown();
+	}
+}
+
+/**
+ * Two assets that swap their names while nobody looks, with files of one size and one time each: every id goes with its file, and
+ * what is known of the content too. The scan after it is one of a running registry, or the first of the next run.
+ */
+TEST(RegistryMeta, TwoThatSwapTheirNamesKeepTheirIdsAndContent)
+{
+	for (const bool bNextRun : { false, true })
+	{
+		SCOPED_TRACE(bNextRun);
+		CMetaTree tree("Обмін");
+		tree.WritePng("Перша.png", 4u);
+		tree.WriteMeta("Перша.png", MetaText(GuidA));
+		tree.WritePng("Друга.png", 8u);
+		tree.WriteMeta("Друга.png", MetaText(GuidB));
+		tree.SetOneTime("Перша.png", "Друга.png");
+		tree.SetOneTime("Перша.png.meta", "Друга.png.meta");
+		jobs::CWorkerPool pool(MakePoolDesc());
+		std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts(), bNextRun);
+		const auto tagsOf = [&] (FStringView Guid)
+		{
+			std::vector<FString> tags;
+			if (const auto record = registry->Live().Find(SAssetId { MakeGuid(Guid), 0u }))
+			{
+				registry->Live().ForEachTag(*record, [&] (FStringView Key, const STagValue& Value)
+				{
+					tags.push_back(FString::Format("{} {} {}", Key, Value.Bits, Value.Text));
+				});
+			}
+			return tags;
+		};
+		const std::vector<FString> four = tagsOf(GuidA);
+		const std::vector<FString> eight = tagsOf(GuidB);
+		ASSERT_NE(four, eight) << "the premise";
+		if (bNextRun)
+		{
+			registry->ShutDown();
+		}
+		for (const char* suffix : { "", ".meta" })
+		{
+			tree.Rename(FString::Format("Перша.png{}", suffix), FString::Format("Тимчасова{}", suffix));
+			tree.Rename(FString::Format("Друга.png{}", suffix), FString::Format("Перша.png{}", suffix));
+			tree.Rename(FString::Format("Тимчасова{}", suffix), FString::Format("Друга.png{}", suffix));
+		}
+		if (bNextRun)
+		{
+			registry = Open(pool, tree.Mounts(), true);
+		}
+		else
+		{
+			ASSERT_TRUE(registry->ScanPathsSynchronous(std::vector<FString> { "/Project" }, 60.0));
+		}
+		EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Друга.png");
+		EXPECT_EQ(PathOf(registry->Live(), GuidB), "/Project/Перша.png");
+		EXPECT_EQ(tagsOf(GuidA), four);
+		EXPECT_EQ(tagsOf(GuidB), eight);
 		ExpectAsNew(*registry, tree);
 		registry->ShutDown();
 	}

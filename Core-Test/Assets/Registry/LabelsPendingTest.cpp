@@ -480,14 +480,19 @@ TEST_F(LabelsPendingTest, AMoveToThePathOfAnotherAssetKeepsTheParts)
 	WriteMeta(ShipRelative, "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b");
 	Tree->WriteProjectContent(otherRelative, other);
 	WriteMeta(otherRelative, "5d1e7a3b9c0f42d68e1a2b3c4d5e6f70");
+	std::error_code ec;
+	const std::filesystem::path content = Tree->Tree.ProjectContent();
+	// The metas have one size, and one time too, as when a checkout writes both.
+	std::filesystem::last_write_time(
+		content / FString::Format("{}.meta", otherRelative).ToPath(),
+		std::filesystem::last_write_time(content / FString::Format("{}.meta", ShipRelative).ToPath(), ec), ec);
+	ASSERT_FALSE(ec) << ec.message();
 	ToolLabels().Set(ShipPath, BytesOf(ShipV1), { FString("hull"), FString("mast") });
 	ToolLabels().Set(otherPath, BytesOf(other), { FString("oar"), FString("sail"), FString("rudder") });
 	StartRegistry();
 	ASSERT_EQ(Labels().size(), 2u);
 	const SGuid guid = Ship().Id.Guid;
 
-	std::error_code ec;
-	const std::filesystem::path content = Tree->Tree.ProjectContent();
 	for (const char* suffix : { "", ".meta" })
 	{
 		std::filesystem::rename(
