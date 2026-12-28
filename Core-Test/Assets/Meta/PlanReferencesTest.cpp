@@ -513,6 +513,70 @@ TEST(ConsolidateTest, WhatWasMeantForAPartOfTheAssetThatWentIsNotDoneToTheOther)
 		"the asset c0000000000040008000000000000003 is not here any more: it was made into '/Project/Дані/Нові.csv'");
 }
 
+// Crossbow was Bow once and kept that id. Here somebody says each: the key of today, whose own id is that of another row in the
+// table that stays, and the id. Only the table that goes knows that the two are one, or the id ledger.
+TEST(ConsolidateTest, AnIdThatARowHadNeverFindsAnotherRowInTheOneThatTakesItsPlace)
+{
+	for (const bool bIdLedger : { false, true })
+	{
+		SCOPED_TRACE(bIdLedger ? "with the id ledger" : "without the id ledger");
+		ReferenceWorld_T world("Інший рядок");
+		world.WriteTable(
+			"Дані/Набої.frt", kGuidB, FString::Format("  Crossbow: {{ $id: ${:016x} }}\n", MakeRowId("Bow")));
+		world.WriteTable("Дані/Інші.frt", kGuidA, "  Bow: {}\n  Crossbow: {}\n");
+		world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Crossbow")));
+		world.WriteGun(
+			"Зброя/Меч.frt", kGuidD,
+			FString::Format(
+				"Ammo: {}\n", RefTo(kGuidB, {}, FString::Format(", row: Crossbow, id: ${:016x}", MakeRowId("Bow")))));
+		world.Open(bIdLedger);
+		if (bIdLedger)
+		{
+			world.Settle(60000u);
+			test::rules::WriteFile(world.GetLedger(), "FormatVersion: 99\n");
+			const AssetCommandOutcome_D refused =
+				world.Run(MakeConsolidate(kGuidB, kGuidA), AssetCommandState_E::Refused);
+			EXPECT_TRUE(DescribeProblems(refused.Problems).Contains("the id ledger was not written"))
+				<< DescribeProblems(refused.Problems).CStr();
+			std::filesystem::remove(world.GetLedger());
+		}
+		else
+		{
+			EXPECT_EQ(
+				RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+				"'/Project/Зброя/Лук.frt' says an id that 'Crossbow' had before, which does not lead to it in "
+				"'/Project/Дані/Інші.frt': replace the references first");
+			(void)world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
+		}
+		(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+		EXPECT_EQ(HasLine(world, IdOf(kGuidB, "row:Crossbow"), IdOf(kGuidB, "row:Bow")), bIdLedger);
+		world.Close();
+		world.Open(bIdLedger);
+		const FString bow = FString::Format("Ammo: /Project/Дані/Інші.frt#Bow{}", bIdLedger ? " (old)" : "");
+		EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), bow);
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), bow);
+	}
+}
+
+// The other table renamed its row too, and leads from the new key to the old id; but not whoever comes with the GUID that it took
+// over.
+TEST(ConsolidateTest, ARowThatBothTablesRenamedIsNotFoundByItsNewKeyEither)
+{
+	ReferenceWorld_T world("Обидві");
+	const FString row = FString::Format("  Crossbow: {{ $id: ${:016x} }}\n", MakeRowId("Bow"));
+	world.WriteTable("Дані/Набої.frt", kGuidB, row);
+	world.WriteTable("Дані/Інші.frt", kGuidA, row);
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Crossbow")));
+	world.Open();
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+		"'/Project/Зброя/Лук.frt' says an id that 'Crossbow' had before, which does not lead to it in "
+		"'/Project/Дані/Інші.frt': replace the references first");
+	(void)world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Інші.frt#Crossbow");
+}
+
 
 // ---------------- Replace references ----------------
 

@@ -942,15 +942,24 @@ private:
 	}
 
 	/**
-	 * Whether the reference that Edge is, which leads to Part of the asset that goes, finds the same in Taker. A GUID that was
-	 * taken over leads on with the id of the part as it is said, so an entry has to have that id itself; and the one that Part
-	 * has, where the id ledger is what makes the two one.
+	 * Whether the reference that Edge is, which leads to Part of Gone, finds the same in Taker. A GUID that was taken over leads
+	 * on with the id of the part as it is said, and to an entry of just that id: Taker has to have one with the id of Part, and
+	 * the reference has to say that. Where it says one that Part had before, only the id ledger still leads from it to Part's.
 	 */
-	[[nodiscard]] bool FindsItIn (const SAssetData& Taker, const SDependencyView& Edge, const SAssetData& Part) const
+	[[nodiscard]] bool FindsItIn (
+		const SAssetData& Taker,
+		const SDependencyView& Edge,
+		const SAssetData& Gone,
+		const SAssetData& Part) const
 	{
-		return Edge.bGuidTarget
-			? HasEntry(Taker, Edge.TargetId.SubId) && HasEntry(Taker, Part.Id.SubId)
-			: FindCounterpart(Edge, Taker).has_value();
+		if (!Edge.bGuidTarget)
+		{
+			return FindCounterpart(Edge, Taker).has_value();
+		}
+		return HasEntry(Taker, Part.Id.SubId)
+			&& (Edge.TargetId.SubId == Part.Id.SubId
+				|| (Edge.TargetId.Guid == Gone.Id.Guid && Context.Rules != nullptr
+					&& Context.Rules->GetSafety(GetMountNameOf(Gone.MountPath)).bIdLedger));
 	}
 
 	// Whoever refers to a sub-asset or row of the one that goes has to find it in the other. What leads to nothing already is
@@ -958,6 +967,7 @@ private:
 	void CheckCounterparts (const SAssetData& Gone, const SAssetData& Taker)
 	{
 		std::map<FString, FString> missing;   // the label, and somebody who refers to it
+		std::map<FString, FString> before;    // the same of a part that is there, where the reference says an id that it had
 		for (const Use_D& use : FindUses(Gone.Record))
 		{
 			if (GoneRecords.contains(use.Owner.Value) || use.Edge.TargetSub == 0u || !use.Edge.To.IsSubEntry())
@@ -965,9 +975,10 @@ private:
 				continue;
 			}
 			if (const std::optional<SAssetData> part = GetData(use.Edge.To);
-				part.has_value() && !FindsItIn(Taker, use.Edge, *part))
+				part.has_value() && !FindsItIn(Taker, use.Edge, Gone, *part))
 			{
-				FString& user = missing[part->Name];
+				const bool bThere = use.Edge.bGuidTarget && HasEntry(Taker, part->Id.SubId);
+				FString& user = (bThere ? before : missing)[part->Name];
 				user = user.IsEmpty() || use.File < user ? use.File : user;
 			}
 		}
@@ -980,6 +991,15 @@ private:
 			{
 				missing.try_emplace(FString(label), FString::Format("{}:{}", use.File, use.Line));
 			}
+		}
+		if (!before.empty())
+		{
+			const auto& [label, user] = *before.begin();
+			Refuse(
+				Gone.MountPath,
+				FString::Format(
+					"'{}' says an id that '{}' had before, which does not lead to it in '{}': replace the references first",
+					ToDisplayText(user), ToDisplayText(label), ToDisplayText(Taker.MountPath)));
 		}
 		if (missing.empty())
 		{

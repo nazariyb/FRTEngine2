@@ -123,6 +123,13 @@ struct SaveJob_T
 };
 
 
+// Whether a command of the kind takes ids or names out of the project, which somebody may still say who was not looked at.
+[[nodiscard]] constexpr bool TakesIdsAway (AssetCommandKind_E Kind)
+{
+	return Kind == AssetCommandKind_E::Consolidate || Kind == AssetCommandKind_E::PruneAliases;
+}
+
+
 // A file and its meta, for the version control system.
 struct FilePair_D
 {
@@ -540,8 +547,9 @@ bool MakeFileOp (
 	Job.Context.Writer = &Writer;
 	Job.Plan = {};
 	bool bPlanned = MakePlan(Job.Context, Job.Command, Job.Plan);
-	// An id that leaves a meta has to be in the id ledger first: a ledger that cannot be written stops the command.
-	if (bPlanned && !Job.Plan.Op.Steps.empty() && Job.Command.Kind == AssetCommandKind_E::PruneAliases)
+	// An id that leaves a meta, or goes with it, has to be in the id ledger first: a ledger that cannot be written stops the
+	// command.
+	if (bPlanned && !Job.Plan.Op.Steps.empty() && TakesIdsAway(Job.Command.Kind))
 	{
 		bPlanned = KeepRetiredIds(Job.Context, Job.Command, Job.Plan.Refusals);
 	}
@@ -1277,9 +1285,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		context.Mounts = &Desc.Registry->GetMounts();
 		context.Rules = &Desc.Registry->GetRules();
 		// What takes an asset or an old id away waits until every source file could be read: one that could not may name it.
-		const bool bTakesAway =
-			Command.Kind == AssetCommandKind_E::Consolidate || Command.Kind == AssetCommandKind_E::PruneAliases;
-		if (Desc.CodeUses != nullptr && (!bTakesAway || Desc.CodeUses->GetUnread().empty()))
+		if (Desc.CodeUses != nullptr && (!TakesIdsAway(Command.Kind) || Desc.CodeUses->GetUnread().empty()))
 		{
 			context.CodeUses = Desc.CodeUses->GetSnapshot();
 		}
