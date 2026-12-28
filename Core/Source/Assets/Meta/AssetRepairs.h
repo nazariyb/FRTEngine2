@@ -419,6 +419,8 @@ public:
 	[[nodiscard]] CAssetWriter* GetWriter () noexcept;
 	// The writer that repairs Mount: the owner root's, the engine root's in engine-owner mode, null where nothing is written.
 	[[nodiscard]] CAssetWriter* GetWriterOf (MountId Mount) noexcept;
+	// Why GetWriterOf(Mount) is null, as the outcome of an op there says it.
+	[[nodiscard]] FString GetNoWriterReason (MountId Mount) const;
 	// Every mount's provider is known. From then on the writers are not made anew, and a worker may read one until this object
 	// goes; before, GetWriterOf's answer holds for the caller's own call only.
 	[[nodiscard]] bool AreProvidersSettled () const noexcept;

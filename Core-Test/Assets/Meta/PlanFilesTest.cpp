@@ -402,6 +402,32 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
+// (Fails when the plan says only that no files are written there, and Submit alone has the reason.)
+TEST(PlanFilesTest, APlanWhereNothingIsWrittenSaysWhyAndWhatToDo)
+{
+	FileWorld_T world("Чуже");
+	world.WriteProject();
+	world.Tree.Write("/Engine/Шрифт.png", MakePngText(9u));
+	world.Open();
+	const AssetCommandPlan_D move =
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfPath("/Engine/Шрифт.png", "/Project/Шрифт.png") }));
+	ASSERT_FALSE(move.Refusals.empty());
+	EXPECT_TRUE(move.Refusals[0].Message.Contains("cannot be moved from /Engine to /Project: duplicate it there"))
+		<< world.Describe(move).CStr();
+	const AssetCommandPlan_D gone =
+		world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Engine/Шрифт.png") }));
+	ASSERT_FALSE(gone.Refusals.empty());
+	EXPECT_TRUE(gone.Refusals[0].Message.Contains("this process does not write /Engine"))
+		<< world.Describe(gone).CStr();
+	const AssetCommandPlan_D beside =
+		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Engine/Шрифт.png") }));
+	ASSERT_FALSE(beside.Refusals.empty());
+	EXPECT_TRUE(beside.Refusals[0].Message.Contains("a copy can go to /Project")) << world.Describe(beside).CStr();
+	EXPECT_TRUE(
+		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Engine/Шрифт.png", "/Project/Шрифт.png") }))
+			.Refusals.empty());
+}
+
 // A material of a model, or a row, is no file: nothing is done to all of the file in its name.
 TEST(PlanFilesTest, APartOfAFileIsNotTakenForTheFile)
 {

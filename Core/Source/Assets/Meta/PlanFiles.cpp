@@ -1020,7 +1020,7 @@ public:
 			Refuse(
 				Subject,
 				FString::Format(
-					"an asset cannot be moved from {} to {}: duplicate it there", GetMountNameOf(From),
+					"an asset cannot be moved from /{} to /{}: duplicate it there", GetMountNameOf(From),
 					GetMountNameOf(To)));
 			return std::nullopt;
 		}

@@ -3905,6 +3905,11 @@ CAssetWriter* CAssetRepairs::GetWriter () noexcept
 	return Impl->Roots.front().Writer.get();
 }
 
+FString CAssetRepairs::GetNoWriterReason (MountId Mount) const
+{
+	return Impl->GetNoWriterReason(Mount);
+}
+
 CAssetWriter* CAssetRepairs::GetWriterOf (MountId Mount) noexcept
 {
 	const SImpl& impl = *Impl;

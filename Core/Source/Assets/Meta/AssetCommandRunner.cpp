@@ -91,6 +91,7 @@ struct PlanJob_T : Job_T
 	SAssetCommand Command;
 	std::shared_ptr<const CRegistryView> View;   // keeps what Context points at
 	PlanContext_H Context;
+	FString NoWriter;   // why nothing is planned: nobody here writes what the command is about
 	AssetCommandPlan_D Plan;
 };
 
@@ -773,9 +774,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			AddProblem(
 				Ticket, {},
 				bLeaves
-					? FString::Format(
-						"an asset cannot be moved from {} to {}: duplicate it there",
-						GetMountNameOf(Ticket.Targets.front()), GetMountNameOf(path))
+					? DescribeForeignMove(first->GetRootMountPath(), mount->GetRootMountPath())
 					: FString("These files are in engine and project: do it in two steps"));
 			return;
 		}
@@ -1085,20 +1084,63 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		job->Context = MakeContext(Ticket.Command);
 		job->Context.View = job->View.get();
 		job->Context.Writer = Desc.Repairs != nullptr ? Desc.Repairs->GetWriterOf(Ticket.Mount) : nullptr;
+		if (job->Context.Writer == nullptr && GetWay(Ticket.Command.Kind) == Way_E::File)
+		{
+			job->NoWriter = DescribeNoWriter(Ticket);
+		}
 		Ticket.Planned = job;
 		Desc.WorkerPool->Submit(
 			jobs::EWorkPriority::High, CancelGroup, [guard = FinishGuard_T(job), planned = job.get()] ()
 		{
-			if (planned->View != nullptr)
-			{
-				(void)MakePlan(planned->Context, planned->Command, planned->Plan);
-			}
-			else
+			if (planned->View == nullptr)
 			{
 				planned->Plan.Refusals.push_back(MakeRefusal({}, "the assets are still being read"));
 			}
+			else if (!planned->NoWriter.IsEmpty())
+			{
+				planned->Plan.Refusals.push_back(MakeRefusal({}, planned->NoWriter));
+			}
+			else
+			{
+				(void)MakePlan(planned->Context, planned->Command, planned->Plan);
+			}
 			planned->bRan.store(true, std::memory_order_release);
 		});
+	}
+
+	// Why no plan is made where nothing is written, and what can be done with the files there all the same.
+	[[nodiscard]] FString DescribeNoWriter (const Ticket_T& Ticket) const
+	{
+		if (Desc.Repairs == nullptr)
+		{
+			return "this process writes no files";
+		}
+		const SMount* const mount = Desc.Registry->GetMounts().Find(Ticket.Mount);
+		const SMount* const project = Desc.Registry->GetMounts().Find("Project");
+		const bool bProjectIsWritten =
+			project != nullptr && project != mount && Desc.Repairs->GetWriterOf(project->Id) != nullptr;
+		if (Ticket.Command.Kind == AssetCommandKind_E::Move && mount != nullptr)
+		{
+			for (const AssetCommandItem_D& item : Ticket.Command.Items)
+			{
+				const SMount* const to = FindMountOf(item.To);
+				if (to != nullptr && to->OwnerRoot != mount->OwnerRoot)
+				{
+					return DescribeForeignMove(mount->GetRootMountPath(), to->GetRootMountPath());
+				}
+			}
+		}
+		FString reason = Desc.Repairs->GetNoWriterReason(Ticket.Mount);
+		if (Ticket.Command.Kind == AssetCommandKind_E::Duplicate && bProjectIsWritten)
+		{
+			reason += ": a copy can go to /Project";
+		}
+		return reason;
+	}
+
+	[[nodiscard]] static FString DescribeForeignMove (FStringView From, FStringView To)
+	{
+		return FString::Format("an asset cannot be moved from {} to {}: duplicate it there", From, To);
 	}
 
 	// All of a planner's context but the view and the writer, which the queue gives as they are at an operation's turn.
