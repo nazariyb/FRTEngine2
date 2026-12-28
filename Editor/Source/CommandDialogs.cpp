@@ -114,6 +114,11 @@ constexpr CsvSign_D kDecimalSigns[] = { { ".", '.' }, { ",", ',' } };
 [[nodiscard]] FString GetItemName (const CRegistryView& View, const AssetCommandItem_D& Item)
 {
 	const std::optional<assets::SAssetData> data = FindRecord(View, Item.Asset);
+	if (!data && Item.Asset.IsValid())
+	{
+		// From is no name of it: in a replacement it is the file that refers to it.
+		return FString::Format("the missing asset {}", Item.Asset.Guid.ToString());
+	}
 	return data && data->Record.IsSubEntry() ? FString(data->Name) : FString(GetLeaf(GetItemPath(View, Item)));
 }
 
