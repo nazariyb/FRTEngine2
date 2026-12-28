@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <optional>
+#include <span>
 #include <utility>
+#include <vector>
 
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Registry/RegistryView.h"
@@ -14,53 +16,6 @@ namespace frt::assets
 {
 namespace
 {
-constexpr bool IsSpace (char Ch) noexcept
-{
-	return Ch == ' ' || Ch == '\t' || Ch == '\r' || Ch == '\n';
-}
-
-// Whether a quote at At opens a value: at a term's start, or behind its operator.
-[[nodiscard]] bool OpensQuote (FStringView Text, uint32 Start, uint32 At) noexcept
-{
-	if (Text[At] != '"' && Text[At] != '\'')
-	{
-		return false;
-	}
-	const char before = At == Start ? '=' : Text[At - 1u];
-	return before == ':' || before == '=' || before == '<' || before == '>' || before == '~';
-}
-
-// Behind the quote that closes the one at At.
-[[nodiscard]] uint32 SkipQuoted (FStringView Text, uint32 At) noexcept
-{
-	const char quote = Text[At++];
-	while (At < Text.Len() && Text[At] != quote)
-	{
-		At += Text[At] == '\\' ? 2u : 1u;
-	}
-	return std::min(At + 1u, Text.Len());
-}
-
-// Whether the term at Term stands in brackets.
-[[nodiscard]] bool IsInBrackets (FStringView Text, uint32 Term) noexcept
-{
-	uint32 depth = 0u;
-	uint32 start = 0u;
-	for (uint32 at = 0u; at < Term;)
-	{
-		if (OpensQuote(Text, start, at))
-		{
-			at = SkipQuoted(Text, at);
-			continue;
-		}
-		const char ch = Text[at++];
-		start = ch == '(' || ch == ')' || ch == ',' || IsSpace(ch) ? at : start;
-		depth += ch == '(' ? 1u : 0u;
-		depth -= ch == ')' && depth > 0u ? 1u : 0u;
-	}
-	return depth > 0u;
-}
-
 [[nodiscard]] bool NamesFolder (const SAssetQuery& Query) noexcept
 {
 	return !Query.Folders.empty()
@@ -69,10 +24,11 @@ constexpr bool IsSpace (char Ch) noexcept
 			[] (const SQueryAnyOf& Group) { return std::ranges::any_of(Group.Alternatives, NamesFolder); });
 }
 
-// Takes the one `dir:` term out of Text, which Query was read from. False: it stays, and nothing was changed.
+// Takes the one `dir:` term out of Text, which Query and Terms were read from. False: it stays, and nothing was changed.
 [[nodiscard]] bool TakeFolder (
 	const CRegistryView& View,
 	const SAssetQuery& Query,
+	std::span<const QueryTermRange_D> Terms,
 	FString& Text,
 	FString& Folder,
 	bool bTyping)
@@ -81,20 +37,14 @@ constexpr bool IsSpace (char Ch) noexcept
 	{
 		return false;
 	}
-	const SQueryFolder& term = Query.Folders.front();
-	const FStringView text = Text;
-	const uint32 begin = term.Column - 1u;
-	if (IsInBrackets(text, begin))
+	const SQueryFolder& asked = Query.Folders.front();
+	const auto term = std::ranges::find(Terms, asked.Column - 1u, &QueryTermRange_D::Begin);
+	if (term == Terms.end() || term->Parent != kNoQueryTerm)
 	{
 		return false;
 	}
-	uint32 end = begin;
-	while (end < text.Len() && !IsSpace(text[end]) && text[end] != '(' && text[end] != ')')
-	{
-		end = OpensQuote(text, begin, end) ? SkipQuoted(text, end) : end + 1u;
-	}
-	const FStringView before = text.Left(begin).TrimEnd();
-	const FStringView behind = text.RightChop(end).TrimStart();
+	const FStringView before = Text.View().Left(term->Begin).TrimEnd();
+	const FStringView behind = Text.View().RightChop(term->End).TrimStart();
 	// It may still get longer, or become the first of several folders.
 	constexpr FStringView kOr = "or";
 	if (bTyping && behind.Len() <= kOr.Len() && kOr.StartsWith<ESearchCase::IgnoreCase>(behind))
@@ -102,27 +52,17 @@ constexpr bool IsSpace (char Ch) noexcept
 		return false;
 	}
 	// `dir=` is the folder without those below it, which only an empty field asks for.
-	if (!term.bRecursive && !(before.IsEmpty() && behind.IsEmpty()))
+	if (!asked.bRecursive && !(before.IsEmpty() && behind.IsEmpty()))
 	{
 		return false;
 	}
 	SFolderData folder;
-	const std::optional<uint32> row = View.FindFolder(term.MountPath);
+	const std::optional<uint32> row = View.FindFolder(asked.MountPath);
 	if (!row || !View.GetFolder(*row, folder))
 	{
 		return false;
 	}
-	FString left(before);
-	left.Append(before.IsEmpty() || behind.IsEmpty() ? "" : " ").Append(behind);
-	// The rest has to say what it said: in `order:Size dir:/Project desc` the last word would become a part of the order.
-	SAssetQuery rest = Query;
-	rest.Folders.clear();
-	const std::optional<SAssetQuery> read = SAssetQuery::Parse(left);
-	if (!read || read->Describe() != rest.Describe())
-	{
-		return false;
-	}
-	Text = std::move(left);
+	Text = CutQueryTerm(Text, Terms, static_cast<uint32>(term - Terms.begin()));
 	Folder = FString(folder.MountPath);
 	return true;
 }
@@ -137,8 +77,9 @@ bool BrowserSearch_D::IsPlain () const noexcept
 BrowserSearch_D MakeBrowserSearch (const CRegistryView& View, FStringView Folder, FStringView Text, bool bTyping)
 {
 	BrowserSearch_D search { FString(Folder), FString(Text) };
-	const std::optional<SAssetQuery> query = SAssetQuery::Parse(Text);
-	if (query && !TakeFolder(View, *query, search.Text, search.Folder, bTyping))
+	std::vector<QueryTermRange_D> terms;
+	const std::optional<SAssetQuery> query = SAssetQuery::Parse(Text, nullptr, terms);
+	if (query && !TakeFolder(View, *query, terms, search.Text, search.Folder, bTyping))
 	{
 		search.bSeveralFolders = NamesFolder(*query);
 	}

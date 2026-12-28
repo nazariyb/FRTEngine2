@@ -90,6 +90,10 @@ TEST(BrowserListTest, AFolderThatIsTypedMovesIntoTheBreadcrumb)
 	EXPECT_EQ(show("dir:/Project/Models ore", true), "/Project/Models|ore");
 	EXPECT_EQ(show("dir:/Project/Models o"), "/Project/Models|o");
 	EXPECT_EQ(show("dir:/Project/Models rust", true), "/Project/Models|rust");
+	// What is left says what it said, also where a word would become a part of the term that it stands behind now.
+	EXPECT_EQ(show("order:$Name dir:/Project/Models desc"), "/Project/Models|order:$Name \"desc\"");
+	EXPECT_EQ(
+		show("dir:/Project/Models Name in (\"a) dir:/Engine\", b)"), "/Project/Models|Name in (\"a) dir:/Engine\", b)");
 }
 
 TEST(BrowserListTest, FoldersThatCannotStandInTheBreadcrumbStayInTheField)
@@ -117,10 +121,6 @@ TEST(BrowserListTest, FoldersThatCannotStandInTheBreadcrumbStayInTheField)
 			world.View(),
 			MakeBrowserSearch(world.View(), "/Project/Images", "dir=/Project/Models or dir:/Project/Data")),
 		"Ammo Crate Weapons \xD0\xA0\xD1\x96\xD1\x87 \xD0\xA8\xD0\xB0\xD0\xB1\xD0\xBB\xD1\x8F");
-	// What is left would say something else without it.
-	EXPECT_EQ(
-		Show(MakeBrowserSearch(world.View(), "", "order:$Name dir:/Project/Models desc")),
-		"|order:$Name dir:/Project/Models desc|several");
 	// Text that does not parse stays as it is, in the folder where it is typed.
 	EXPECT_EQ(Show(MakeBrowserSearch(world.View(), "/Project", "(rust")), "/Project|(rust");
 }
