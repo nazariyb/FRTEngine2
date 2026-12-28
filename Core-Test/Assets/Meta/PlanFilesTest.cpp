@@ -1012,6 +1012,39 @@ TEST(PlanFilesTest, AModelBringsItsNeighboursAndOneThatLeavesItsFolderStaysAlone
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
+// A folder of the project that is a junction leads somewhere else: what an import replaces does not lie there, nor what a meta
+// there had lost. (Fails when only the places of new files are asked for the folders above them.)
+TEST(PlanFilesTest, AnImportReplacesNothingBehindALink)
+{
+	FileWorld_T world("За ланкою");
+	world.WriteProject();
+	const FString table = world.WriteOutside("Стіл.gltf", MakeGltfText("Стіл.bin", "Дошки/Дуб.png"));
+	(void)world.WriteOutside("Стіл.bin", "abcd");
+	(void)world.WriteOutside("Дошки/Дуб.png", MakePngText(30u));
+	world.Open();
+	const std::filesystem::path elsewhere = world.Tree.Tree / "Деінде";
+	std::error_code ec;
+	std::filesystem::create_directories(elsewhere, ec);
+	const std::filesystem::path link = world.Tree.Abs("/Project/Модель/Дошки");
+	ASSERT_TRUE(test::discovery::MakeJunction(link, elsewhere));
+	for (const char* there : { "Дуб.png", "Дуб.png.meta" })
+	{
+		SCOPED_TRACE(there);
+		const std::filesystem::path file = elsewhere / FStringView(there).ToPath();
+		ASSERT_TRUE(platform::WriteFileText(file, "somebody's\n"));
+		const Files_D before = FileWorld_T::CaptureAt(elsewhere, "Деінде");
+		const AssetCommandOutcome_D outcome = world.Run(MakeCommand(
+			AssetCommandKind_E::Import, { OfPath(table, "/Project/Модель/Стіл.gltf", OnTaken_E::ReplaceContents) }));
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused) << world.Describe(outcome).CStr();
+		EXPECT_TRUE(world.Describe(outcome).Contains("'/Project/Модель/Дошки' is a link"))
+			<< world.Describe(outcome).CStr();
+		EXPECT_EQ(DescribeDifference(before, FileWorld_T::CaptureAt(elsewhere, "Деінде")), "");
+		EXPECT_FALSE(world.Tree.Exists("/Project/Модель/Стіл.gltf"));
+		std::filesystem::remove(file, ec);
+	}
+	test::discovery::RemoveJunction(link);
+}
+
 // The metas of files from another project: each keeps its GUID, unless somebody here has it; then the file is somebody new, and
 // what comes with it refers to that. (Fails when the GUID of a live asset is written a second time.)
 TEST(PlanFilesTest, AnImportedFileKeepsItsIdentityUnlessSomebodyHereHasIt)

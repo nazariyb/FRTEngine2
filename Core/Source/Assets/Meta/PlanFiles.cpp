@@ -1067,6 +1067,31 @@ public:
 		return spelled;
 	}
 
+	// Each folder above MountPath is a folder, or not there: a link would lead the operation out of the mount.
+	[[nodiscard]] bool CheckFolders (FStringView MountPath, FStringView Subject)
+	{
+		for (const FString& folder : GetFoldersAbove(MountPath))
+		{
+			const CFolderListings::SEntry* const entry = FindEntry(folder);
+			if (entry == nullptr)
+			{
+				return true;
+			}
+			if (entry->bLink || !entry->bDirectory)
+			{
+				Refuse(
+					Subject,
+					FString::Format(
+						"'{}' is {}", unicode::ToDisplayText(folder),
+						entry->bLink
+							? "a link to another place: no command goes through one"
+							: "a file: nothing can lie in it"));
+				return false;
+			}
+		}
+		return true;
+	}
+
 	// Two things of one command cannot get the same path.
 	[[nodiscard]] bool Claim (FStringView To, FStringView Subject)
 	{
@@ -1518,31 +1543,6 @@ private:
 				OutTree.Files.push_back(std::move(path));
 			}
 		}
-	}
-
-	// Each folder above MountPath is a folder, or not there: a link would lead the operation out of the mount.
-	[[nodiscard]] bool CheckFolders (FStringView MountPath, FStringView Subject)
-	{
-		for (const FString& folder : GetFoldersAbove(MountPath))
-		{
-			const CFolderListings::SEntry* const entry = FindEntry(folder);
-			if (entry == nullptr)
-			{
-				return true;
-			}
-			if (entry->bLink || !entry->bDirectory)
-			{
-				Refuse(
-					Subject,
-					FString::Format(
-						"'{}' is {}", unicode::ToDisplayText(folder),
-						entry->bLink
-							? "a link to another place: no command goes through one"
-							: "a file: nothing can lie in it"));
-				return false;
-			}
-		}
-		return true;
 	}
 
 	// The names in MountPath that this command makes can be had on every platform.
@@ -3364,6 +3364,10 @@ private:
 			}
 			const CFolderListings::SEntry* const entry = bReplaces ? FindEntry(place) : nullptr;
 			const std::optional<FString> meta = bReplaces ? FindMeta(place) : std::nullopt;
+			if (bReplaces && !CheckFolders(place, Item.To))
+			{
+				return;   // what lies behind a link is not the project's to replace
+			}
 			std::optional<FString> target;
 			if (entry != nullptr && !entry->bDirectory && !entry->bLink)
 			{
@@ -3418,17 +3422,15 @@ private:
 			Refuse(To, FString::Format("'{}' is no folder: give the new one another name", unicode::ToDisplayText(To)));
 			return false;
 		}
-		// A folder that is there keeps the name that the disk has for it.
+		// A folder that is there keeps the name that the disk has for it, and is one of the project's own.
 		const auto add = [&] (const FString& Folder)
 		{
-			Line.Folders.emplace_back(GetMountPathParent(SpellFolders(JoinChild(Folder, "x"))));
+			const FString inside = SpellFolders(JoinChild(Folder, "x"));
+			Line.Folders.emplace_back(GetMountPathParent(inside));
+			return CheckFolders(inside, To);
 		};
-		add(To);
-		for (const FString& folder : Folders)
-		{
-			add(JoinChild(To, folder));
-		}
-		return true;
+		return add(To)
+			&& std::ranges::all_of(Folders, [&] (const FString& Folder) { return add(JoinChild(To, Folder)); });
 	}
 
 	// ---- Identities ----
