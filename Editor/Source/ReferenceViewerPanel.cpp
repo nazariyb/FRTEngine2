@@ -349,6 +349,10 @@ void ReferenceViewerPanel_T::DrawLine (
 	const float available = ImGui::GetContentRegionAvail().x;
 	const bool bTouched = Context.Commands != nullptr && row.Entry.Asset.IsValid()
 		&& Context.Commands->IsTouched(row.Entry.Asset, row.Path);
+	// Many lines have nothing that can be selected, by which the scope would tell them apart: their own names do, the head of a
+	// group and an entry of it included.
+	ImGui::PushID(row.Path.CStr());
+	ImGui::PushID(static_cast<int>(Line.Depth));
 	ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * (bTouched ? 0.5f : 1.0f));
 	ImGui::Selectable("##line", bSelected, ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick);
 	if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
@@ -442,6 +446,8 @@ void ReferenceViewerPanel_T::DrawLine (
 		}
 	});
 	ImGui::PopStyleVar();
+	ImGui::PopID();
+	ImGui::PopID();
 }
 
 void ReferenceViewerPanel_T::DrawLineMenu (const EditorContext_H& Context, const assets::ReferenceRow_D& Row)

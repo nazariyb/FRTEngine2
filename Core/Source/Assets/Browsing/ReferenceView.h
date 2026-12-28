@@ -43,7 +43,9 @@ enum class ReferenceEdge_E : uint8
  */
 struct ReferenceRow_D
 {
-	SelectionEntry_D Entry;   // what a click selects; empty: nothing that can be, as a file of code or what is missing
+	// What a click selects; empty: nothing that can be, as a file of code or what is missing. A single row or sub-asset that is
+	// missing has its file, which is there.
+	SelectionEntry_D Entry;
 	// As they are shown.
 	FString Name;   // "M_Floor", "Weapons#Rifle", in a group "Rifle", "Game.cpp:41"
 	FString Path;   // the mount path with the label or key, the place in a file of code, or what a missing one was named by

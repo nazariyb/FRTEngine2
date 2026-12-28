@@ -275,12 +275,18 @@ TEST(ReferenceViewTest, WhatNothingHasIsMissing)
 			{ FString(kWeapons), Row | Declared, "Second", {}, { weapons, 0xabcdu } },
 			{ FString(kWeapons), Row | Declared, "Third", {}, { weapons, MakeRowId("Axe") } }
 		});
+	const ReferenceView_D gone = world.MakeView("/Project/Data/Шабля.frt");
 	EXPECT_EQ(
-		Describe(world.MakeView("/Project/Data/Шабля.frt").Uses),
+		Describe(gone.Uses),
 		"v Weapons row 3 rows\n"
 		"  $000000000000abcd! row Second\n"
 		"  $0000000000001234! row First\n"
 		"  Axe row Third\n");
+	const ReferenceRow_D& table = gone.Uses.front();
+	EXPECT_EQ(table.Entry, world.EntryOf(kWeapons));
+	EXPECT_EQ(table.Children[0].Entry, SelectionEntry_D {}) << "a click on it would select the table's line too";
+	EXPECT_EQ(table.Children[1].Entry, SelectionEntry_D {});
+	EXPECT_EQ(table.Children[2].Entry, world.EntryOf("/Project/Data/Weapons.frt#Axe"));
 }
 
 TEST(ReferenceViewTest, AFilterShowsWhatItsTicksAndItsTextSay)

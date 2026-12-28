@@ -176,6 +176,11 @@ private:
 			group.Name = unicode::ToDisplayText(data.Name);
 			group.Type = DescribeAssetType(View, owner);
 		}
+		for (ReferenceRow_D& child : group.Children)
+		{
+			// The file is there, and has the head of the group; what it does not have any more cannot be selected.
+			child.Entry = child.bMissing ? SelectionEntry_D {} : child.Entry;
+		}
 		SortByName(group.Children);
 		// What stands in the place of the field: the entries have theirs.
 		group.FieldPath =
