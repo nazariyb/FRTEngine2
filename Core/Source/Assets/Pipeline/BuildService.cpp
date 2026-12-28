@@ -5003,8 +5003,11 @@ EEnsureResult CBuildService::SImpl::Ensure (SAssetId64 Id, EBuildPriority Priori
 	{
 		if (!plan.bNoBuild)
 		{
-			LooseFailures[MakeStoreKey(Id)] = LooseFailure_D {
-				FString(), { plan.Failure }, {}, 0u, 0u, {}, plan.bLabelsNotFound
+			const FString key = MakeStoreKey(Id);
+			NoteIfMoved(key);
+			LooseFailure_D& failure = LooseFailures[key];
+			failure = LooseFailure_D {
+				FString(), { plan.Failure }, {}, 0u, 0u, {}, plan.bLabelsNotFound, std::move(failure.FileMountPath)
 			};
 			++FailuresRevision;
 		}
