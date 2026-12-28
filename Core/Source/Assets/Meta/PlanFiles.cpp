@@ -3987,10 +3987,6 @@ private:
 }
 
 
-/**
- * Items name assets; Command.Edit is the change of their metas. Two keys can be changed: `RebuildNonce` (Set with a GUID, or
- * with nothing for a new random one; Reset) and `Labels` (Set with a list, AddKey and RemoveKey of `Labels.<label>`, Reset).
- */
 std::optional<SDiagnostic> FindLengthProblem (const CMountTable& Mounts, FStringView To, bool bFolder, FStringView From)
 {
 	const auto getRelativeLength = [] (FStringView Path)
@@ -4028,6 +4024,10 @@ std::optional<SDiagnostic> FindLengthProblem (const CMountTable& Mounts, FString
 	return std::nullopt;
 }
 
+/**
+ * Items name assets; Command.Edit is the change of their metas. Two keys can be changed: `RebuildNonce` (Set with a GUID, or
+ * with nothing for a new random one; Reset) and `Labels` (Set with a list, AddKey and RemoveKey of `Labels.<label>`, Reset).
+ */
 bool PlanSetMeta (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
 {
 	Out.Op = MakeOp("set-meta");
