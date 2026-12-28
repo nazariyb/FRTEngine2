@@ -481,6 +481,27 @@ TEST(CommandHistoryTest, ACommandThatStoppedHalfwayIsFinishedOrEndedByACommandTo
 	}
 }
 
+// While an undo waits or runs, the files that it takes back are held, in whatever case somebody writes their paths, and no
+// others; so is what lies in a folder that it takes away. (Fails when the files of an undo are left out of what it holds.)
+TEST(CommandHistoryTest, AnUndoHoldsTheFilesThatItTakesBackAndNoOthers)
+{
+	OpenDocuments_T world("Тримає", { "Лук", "Меч" });
+	Do(world, MakeFileCommand(AssetCommandKind_E::Move, kBow, "/Project/Нове/Лук.frt"));
+	const uint64 undo = world.Commands->Undo();
+	ASSERT_NE(undo, 0u);
+	const auto isHeld = [&world] (FStringView MountPath) { return world.Commands->IsTouched({}, MountPath); };
+	EXPECT_TRUE(isHeld("/Project/Нове/Лук.frt"));
+	EXPECT_TRUE(isHeld("/project/нове/ЛУК.frt"));
+	EXPECT_TRUE(isHeld("/Project/Нове/Лук.frt.meta"));
+	EXPECT_TRUE(isHeld(kBow));
+	EXPECT_TRUE(isHeld("/Project/Нове")) << "it goes with the last file in it";
+	EXPECT_TRUE(isHeld("/Project/Нове/Інше.frt"));
+	EXPECT_FALSE(isHeld(kSword));
+	EXPECT_FALSE(isHeld("/Project/Зброя"));
+	EXPECT_EQ(world.Commands->WaitFor(undo).State, AssetCommandState_E::Applied);
+	EXPECT_FALSE(isHeld(kBow));
+}
+
 // What was edited after an operation had stopped halfway belongs to whoever typed it, and stays when the operation is finished:
 // by hand, which asks for a save where a file is still to be written, or by the next command, which finishes it on its way.
 // (Fails when the documents follow a second time what they had followed, and when they are read again in spite of edits.)

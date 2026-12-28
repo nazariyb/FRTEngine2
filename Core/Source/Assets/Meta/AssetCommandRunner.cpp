@@ -201,7 +201,8 @@ struct Ticket_T
 
 	// What it is about on disk, as the registry spells it: a folder stands for all below it.
 	std::vector<FString> Paths;
-	std::vector<FString> Targets;   // those that it may write, for the root and the mount
+	std::unordered_set<FString> Files;   // folded: single files, of an undo that may have thousands
+	std::vector<FString> Targets;        // those that it may write, for the root and the mount
 	std::vector<SGuid> Guids;
 	MountId Mount = InvalidMountId;
 	std::unordered_set<FString> Written;   // by the operation that runs
@@ -865,6 +866,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		return !MountPath.IsEmpty()
 			&& (Ticket.Written.contains(FString(MountPath))
+				|| (!Ticket.Files.empty() && Ticket.Files.contains(FString(MountPath).FoldCase()))
 				|| std::ranges::any_of(
 					Ticket.Paths,
 					[MountPath] (const FString& Path) { return IsMountPathAtOrBelow(MountPath, Path, true); }));
@@ -2201,7 +2203,19 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			for (const SAssetOpStep& step : op.Steps)
 			{
-				ForEachWritten(step, [&ticket] (const FString& MountPath) { ticket.Paths.push_back(MountPath); });
+				const bool bFolder =
+					step.Kind == EAssetOpStep::MakeFolder || step.Kind == EAssetOpStep::RemoveEmptyFolder;
+				ForEachWritten(step, [&ticket, bFolder] (const FString& MountPath)
+				{
+					if (bFolder)
+					{
+						ticket.Paths.push_back(MountPath);
+					}
+					else
+					{
+						ticket.Files.insert(MountPath.FoldCase());
+					}
+				});
 			}
 		}
 		StartWaiting();
