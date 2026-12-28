@@ -3243,20 +3243,22 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		CheckPassDone(PassId);
 	}
 
+	// A re-conversion compares its subtree against what its pass committed so far, so it waits for the pass's queued deltas
+	// and for every Analyze the pass asked for: a file's new row commits with its result, and a move's old path goes with its
+	// new path's, so one still in flight would look changed again, be analyzed twice, or (the old path) be tombstoned on its
+	// own, splitting the move into a removal and an add.
+	[[nodiscard]] bool WaitsForItsPass (const SRetry& Retry) const
+	{
+		const SPass& pass = Passes.at(Retry.Pass);
+		return !Retry.RescanRoot.IsEmpty() && (pass.PendingDeltas != 0u || pass.OutstandingAnalyze != pass.RescanHolds);
+	}
+
 	void SubmitDueRetries ()
 	{
 		const uint64 now = platform::ReadTimestamp();
 		for (size_t i = 0u; i < Retries.size();)
 		{
-			// A re-conversion compares its subtree against what its pass committed so far, so it waits for the pass's
-			// queued deltas and for every Analyze the pass asked for: a file's new row commits with its result, and a
-			// move's old path goes with its new path's, so one still in flight would look changed again, be analyzed
-			// twice, or (the old path) be tombstoned on its own, splitting the move into a removal and an add.
-			const SRetry& due = Retries[i];
-			const SPass& duePass = Passes.at(due.Pass);
-			const bool bWaitsForPass = !due.RescanRoot.IsEmpty()
-				&& (duePass.PendingDeltas != 0u || duePass.OutstandingAnalyze != duePass.RescanHolds);
-			if (!bStopping && (due.Deadline > now || bWaitsForPass))
+			if (!bStopping && (Retries[i].Deadline > now || WaitsForItsPass(Retries[i])))
 			{
 				++i;
 				continue;
@@ -3310,16 +3312,17 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		SubmitConversion(PassId, std::move(Batch), true, std::move(Retried));
 	}
 
+	// Negative: none, or each waits for its pass, and the end of an Analyze wakes whoever waits.
 	[[nodiscard]] double SecondsToNextRetry () const
 	{
-		if (Retries.empty())
-		{
-			return -1.0;
-		}
 		uint64 next = ~0ull;
 		for (const SRetry& retry : Retries)
 		{
-			next = std::min(next, retry.Deadline);
+			next = WaitsForItsPass(retry) ? next : std::min(next, retry.Deadline);
+		}
+		if (next == ~0ull)
+		{
+			return -1.0;
 		}
 		const uint64 now = platform::ReadTimestamp();
 		return next <= now ? 0.0 : platform::TimestampToSeconds(next - now);

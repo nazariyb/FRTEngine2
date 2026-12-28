@@ -31,6 +31,7 @@
 #include "../Rules/RulesTestUtils.h"
 #include "Reflect/TypeRegistry.h"
 #include "RegistryTestFixture.h"
+#include "ToolRecordTestSupport.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
@@ -918,6 +919,60 @@ TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReportedByAScanThatReadsAMetaA
 	ExpectAsNew(registry, tree);
 	registry.ShutDown();
 	frt::test::discovery::RemoveJunction(link);
+}
+
+/**
+ * A scan reads a folder again, as a meta in it could not be read, once it has the result of each file that it analyzes. Until
+ * then its time says nothing, however long ago it was: whoever sleeps until the next one would not sleep at all.
+ */
+TEST(RegistryMeta, AFolderThatIsReadAgainAfterAnAnalysisKeepsNobodyAwakeUntilThen)
+{
+	CMetaTree tree("Сон");
+	const frt::test::tool_records::CScopedToolRecords toolRecords;
+	ASSERT_TRUE(toolRecords.IsRegistered());
+	frt::test::tool_records::SToolRecordsState& state = frt::test::tool_records::ToolRecordsState();
+	jobs::CWorkerPool pool(MakePoolDesc());
+	SAssetRegistryDesc desc;
+	desc.Mounts = tree.Mounts();
+	desc.Pool = &pool;
+	desc.RetryDelayMs = 10u;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+
+	tree.WriteProjectContent("Довгий.rtool", "label a\n");
+	tree.WriteMeta("Довгий.rtool", MetaText(GuidA));
+	tree.WritePng("Новий.png");
+	tree.WriteMeta("Новий.png", MetaText(GuidB));
+	const HANDLE held = CreateFileW(
+		(tree.Tree.ProjectContent() / FStringView("Новий.png.meta").ToPath()).c_str(), GENERIC_READ, 0u, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(held, INVALID_HANDLE_VALUE);
+	state.bHoldAnalyze.store(true);
+	(void)registry.ScanPathsSynchronous(std::vector<FString> { "/Project" }, 0.0);
+	const uint64 deadline = platform::MakeDeadline(30.0);
+	const auto frame = [&]
+	{
+		(void)pool.PumpCompletions();
+		registry.Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	};
+	while (state.AnalyzesHeld.load() == 0u && platform::ReadTimestamp() < deadline)
+	{
+		frame();
+	}
+	for (uint32 i = 0u; i < 100u; ++i)
+	{
+		frame();
+	}
+	EXPECT_NE(state.AnalyzesHeld.load(), 0u);
+	EXPECT_LT(registry.GetSecondsToNextPump(), 0.0);
+	CloseHandle(held);
+	state.bHoldAnalyze.store(false);
+	EXPECT_TRUE(registry.ScanPathsSynchronous(std::vector<FString> { "/Project" }, 30.0));
+	EXPECT_EQ(PathOf(registry.Live(), GuidA), "/Project/Довгий.rtool");
+	EXPECT_EQ(PathOf(registry.Live(), GuidB), "/Project/Новий.png");
+	registry.ShutDown();
 }
 
 /**
