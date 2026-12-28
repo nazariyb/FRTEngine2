@@ -297,8 +297,8 @@ struct SCycleOutput
 	std::vector<std::pair<FString, bool>> CrLfChecked;
 	uint64 WakeAtMs = ~0ull;
 	bool bHeld = false;
-	bool bPending = false;     // held with something to decide: run again when the hold ends
-	bool bPlanAgain = false;   // a re-GUID was left out, which no event may follow
+	bool bPending = false;         // held with something to decide: run again when the hold ends
+	std::set<FString> PlanAgain;   // the metas whose re-GUID was left out, which no event may follow
 	uint32 Runs = 0u;
 	uint32 LedgerAppended = 0u;         // entries this run appended to the owner root's id ledger
 	std::filesystem::path LedgerPath;   // that ledger's file
@@ -1233,7 +1233,7 @@ private:
 			!Action.Remap.empty() ? Action.Remap.front().first.ToString() : FString(), Reason);
 		LeftOut.push_back(std::move(problem));
 		Out.FixIts.push_back(Action);
-		Out.bPlanAgain = true;
+		Out.PlanAgain.insert(Action.Path);
 	}
 };
 
@@ -2292,15 +2292,22 @@ struct CAssetRepairs::SImpl
 		}
 		Places.reset();
 		WakeAtMs = Output.WakeAtMs;
-		if (Output.bPlanAgain)
-		{
-			WakeAtMs = std::min(WakeAtMs, LastNowMs + PlanAgainIntervalMs);
-			PlanAgainIntervalMs = std::min(PlanAgainIntervalMs * 2u, kPlanAgainMaxMs);
-		}
-		else
+		PlanAgainAtMs = ~0ull;
+		if (Output.PlanAgain.empty())
 		{
 			PlanAgainIntervalMs = kPlanAgainMs;
 		}
+		else
+		{
+			if (bPlansAgain && Output.PlanAgain == PlannedAgain)
+			{
+				PlanAgainIntervalMs = std::min(PlanAgainIntervalMs * 2u, kPlanAgainMaxMs);
+			}
+			PlanAgainAtMs = LastNowMs + PlanAgainIntervalMs;
+			WakeAtMs = std::min(WakeAtMs, PlanAgainAtMs);
+		}
+		PlannedAgain = std::move(Output.PlanAgain);
+		bPlansAgain = false;
 		bLastHeldPending = Output.bHeld && Output.bPending;
 		for (const SDiagnostic& problem : Output.PlanProblems)
 		{
@@ -3255,7 +3262,12 @@ struct CAssetRepairs::SImpl
 	TStringMap<SDiagnostic> Refusals;    // VCS002 (or a failure's code 0) by subject, one per action of a refused op
 	std::function<void()> OnWritten;     // SetStatusTable's; empty: no table says VCS003, so Untracked does
 	TStringMap<SDiagnostic> Untracked;   // VCS003 by subject
+	// What the last run left out is planned again after the interval, which grows only when that wait was in vain: a run that
+	// an event started says nothing about it, and there may be many of those.
 	uint64 PlanAgainIntervalMs = kPlanAgainMs;
+	uint64 PlanAgainAtMs = ~0ull;
+	std::set<FString> PlannedAgain;
+	bool bPlansAgain = false;   // the run under way was started by that wait alone
 	FStringSet CrLfMetas;
 
 	std::deque<std::shared_ptr<QueuedOp_T>> Queued;
@@ -3401,6 +3413,7 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.PruneEvents(NowMs);
+	impl.bPlansAgain = !impl.bDirty && NowMs >= impl.PlanAgainAtMs;
 	std::shared_ptr<SCycleInput> input = impl.MakeInput(NowMs, false, bHold, true);
 	impl.SetLedgerAppend(*input);
 	impl.StartCycle(std::move(input));
@@ -3464,6 +3477,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 	impl.LastNowMs = now;
 	impl.StampEvents(now);
 	impl.MaybeRebuildWriter();
+	impl.bPlansAgain = false;
 	impl.bInCommand = true;
 	// Every mount the run owns, or the mounts of the paths asked for; a reader's run covers every mount.
 	std::vector<MountId> mounts;
