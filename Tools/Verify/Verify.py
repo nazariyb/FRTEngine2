@@ -206,7 +206,7 @@ textures alone and, M9a, its meshes alone (their counts printed), and HEADLESS_T
 Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders, no texture chunk) running and answering
 queries as step 7's packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
 DESIGN_TARGET_TESTS): the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
-resident ratio), and the 10k cooked-registry mount, in Development's Core-Test, printed against their design targets
+resident ratio), the 10k cooked-registry mount and the Content Browser at 100k records, in Development's Core-Test, printed against their design targets
 and failing only when a test fails, is skipped or is no longer listed (the figures that count are taken alone,
 pinned). Then it builds Release
 (the frozen templates' monolithic executables with it) and runs its
@@ -775,7 +775,12 @@ SMOKE_TEXTURES = ('Demo',)
 # step (CsvTranslateStepTest), a table's row type in its record (RowTypeTest), the one list of asset types
 # (AssetTypeKindsTest), models and materials loaded in a game (ModelLoadTest, MaterialLoadTest, above), the reader of the
 # material-use recordings (MaterialUseReader) and README's note for the game module ABI (MigrationNoteV11Test). Its two
-# benchmarks report and judge nothing (CatalogQueryBenchmarkTest, AssetManagerTransientBenchmark).
+# benchmarks report and judge nothing (CatalogQueryBenchmarkTest, AssetManagerTransientBenchmark). The editor's browser adds the
+# suites of its widgets and dialogs: what it lists, shows and gives as commands (AssetBrowserTest with its folder tree, list,
+# actions, trails and settings; AssetGridTest, AssetTileTest, AssetTileWidgetTest, QueryBarTest, NameOrderTest, NavigationHistoryTest),
+# the pickers and the reference cells (AssetPickerTest, PickerQueryTest, ReferenceCellTest) and the dialogs with their queue and the
+# command line (CommandDialogsTest, DialogQueueTest, FileDialogsTest, CommandLineTest, BrowserCommandsTest); and what the browser
+# costs the main thread over 10,000 records, judged by its guards (AssetBrowserBenchmark.TheBrowserAt10kRecords).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -911,6 +916,10 @@ REGISTRY_GATE_TESTS = (
     'AssetManagerQueriesTest.*', 'CookedQueryGameTest.*', 'CookedQueryVerbTest.*', 'CatalogQueryBenchmarkTest.*',
     'InputBindingTextTest.*', 'InputMapEvaluatorTest.*', 'InputDocumentsTest.*', 'MigrateInputTest.*', 'CookInputTest.*',
     'CsvTranslateStepTest.*', 'RowTypeTest.*', 'AssetTypeKindsTest.*',
+    'AssetBrowserTest.*', 'AssetBrowserBenchmark.TheBrowserAt10kRecords', 'FolderTreeTest.*', 'FolderTrailsTest.*', 'FolderStepsTest.*',
+    'BrowserListTest.*', 'BrowserActionsTest.*', 'SettingsReportTest_T.*', 'AssetGridTest.*', 'AssetTileTest.*', 'AssetTileWidgetTest.*',
+    'QueryBarTest.*', 'NameOrderTest.*', 'NavigationHistoryTest.*', 'AssetPickerTest.*', 'PickerQueryTest.*', 'ReferenceCellTest.*',
+    'CommandDialogsTest.*', 'DialogQueueTest.*', 'FileDialogsTest.*', 'CommandLineTest.*', 'BrowserCommandsTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
@@ -954,7 +963,8 @@ REGISTRY_GATE_TESTS = (
 # beside a PNG's) is a dev host's path that Release skips, taken by name in an orchestrator window. M10 adds the runtime
 # queries' benchmark (CatalogQueryBenchmarkTest: the executor beside the editor's engine case by case, and what a commit
 # costs the dev view) and the transients' (AssetManagerTransientBenchmark: one registration of a material and of a 1 KB data
-# asset), both reported and never judged.
+# asset), both reported and never judged. The browser's benchmark is no pattern here: Release's Core-Test has no editor, so its
+# DISABLED_ cases at 100,000 records run in Development, with the design-target step (DESIGN_TARGET_TESTS).
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -972,7 +982,8 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
 ))
 # --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
-# mount of a 10k-record cooked registry, in Development's Core-Test (Release's has no dev tools and skips both loads).
+# mount of a 10k-record cooked registry, in Development's Core-Test (Release's has no dev tools and skips both loads); and the
+# Content Browser and a picker over 100,000 records (a frame, the ones after a commit, a picker's first lines).
 # Their figures (LoadMs, PeakCpuMB against ResidentCpuMB, the mount's milliseconds) are printed against their design
 # targets and judged by nothing here: a loaded nightly is no place for them, so the step fails only when a test fails,
 # is skipped (it measured nothing) or is no longer listed, and the figures that count come from runs alone on CCD0.
@@ -980,6 +991,8 @@ DESIGN_TARGET_TESTS = (
     'StreamableBenchmarkTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
     'DirectStorageIoBackendTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
     'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
+    'AssetBrowserBenchmark.DISABLED_TheBrowserAt100kRecords',
+    'AssetBrowserBenchmark.DISABLED_ThePickerAt100kRecords',
 )
 # Design 8.7's design target: the peak CPU memory during a load is at most this many times what stays resident (a
 # test's PeakCpuMB against its ResidentCpuMB; the figures carry no spec of their own, so the step pairs them).
