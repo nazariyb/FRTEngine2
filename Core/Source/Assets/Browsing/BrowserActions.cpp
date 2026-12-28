@@ -14,6 +14,7 @@
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/CodeUseScan.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -34,6 +35,13 @@ constexpr FStringLiteral kIsMount = "a mount";
 constexpr FStringLiteral kIsTouched = "a command is at work on it";
 constexpr FStringLiteral kMaterialLabel = "material:";
 constexpr FStringLiteral kMetaExtension = ".meta";
+
+// A material that a model's source has, by its name or, without one, by its number ("material:#3"). The one that the engine
+// puts in the place of a missing one is in no source, and becomes no file.
+[[nodiscard]] bool IsMaterialOfSource (FStringView Label)
+{
+	return Label.StartsWith(kMaterialLabel) && Label != DefaultMaterialLabel.View();
+}
 
 // "3 assets", "1 folder and 2 assets", and one thing by its name.
 [[nodiscard]] FString CountThings (uint32 Folders, uint32 Assets, FStringView Only)
@@ -229,9 +237,8 @@ BrowserTargets_D MakeBrowserTargets (
 					view.ForEachSubEntry(*record, [&] (SRecordId Part)
 					{
 						SAssetData part;
-						const bool bMaterial =
-							view.GetRecord(Part, part) && part.Name.View().StartsWith(kMaterialLabel);
-						targets.MaterialPartCount += bMaterial && !part.Name.View().StartsWith("material:#") ? 1u : 0u;
+						const bool bMaterial = view.GetRecord(Part, part) && IsMaterialOfSource(part.Name);
+						targets.MaterialPartCount += bMaterial ? 1u : 0u;
 					});
 				}
 			}
@@ -243,7 +250,7 @@ BrowserTargets_D MakeBrowserTargets (
 			else
 			{
 				++targets.PartCount;
-				targets.MaterialPartCount += data.Name.View().StartsWith(kMaterialLabel) ? 1u : 0u;
+				targets.MaterialPartCount += IsMaterialOfSource(data.Name) ? 1u : 0u;
 				note(
 					targets.Fixed,
 					[&] { return FString::Format("part of {}", unicode::ToDisplayText(GetMountPathLeaf(path))); });
@@ -438,8 +445,7 @@ std::optional<SAssetCommand> MakeBrowserCommand (
 				const auto add = [&] (SRecordId Record)
 				{
 					SAssetData part;
-					if (Facts.View.GetRecord(Record, part) && part.Name.View().StartsWith(kMaterialLabel)
-						&& !part.Name.View().StartsWith("material:#"))
+					if (Facts.View.GetRecord(Record, part) && IsMaterialOfSource(part.Name))
 					{
 						command.Items.emplace_back().Asset = part.Id;
 					}
