@@ -393,10 +393,9 @@ void AssetBrowser_T::FollowView (const AssetBrowserHost_H& Host)
 		Tree.DropGone(view, Host.State.ExpandedFolders);
 	}
 	const auto isGone = [&] (const assets::SelectionEntry_D& Entry) { return !Exists(view, Entry); };
-	// Everything on one copy: of several selections in a frame only the last one counts.
-	std::vector<assets::SelectionEntry_D> entries = Host.Selection.GetEntries();
-	const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
-	size_t focus = focused != nullptr ? static_cast<size_t>(focused - Host.Selection.GetEntries().data()) : 0u;
+	// Everything on one copy: of several selections in a frame only the last one counts, and another panel may have made one.
+	std::vector<assets::SelectionEntry_D> entries = Host.Selection.GetNextEntries();
+	size_t focus = Host.Selection.GetNextFocused();
 	bool bChanged = FollowMoves(Host, entries);
 	FollowName(Host);
 	const auto dropGone = [&]

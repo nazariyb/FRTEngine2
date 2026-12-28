@@ -1948,4 +1948,28 @@ TEST(AssetBrowserTest, AboveTheMountsAWrongSearchSaysSoAndIsForgotten)
 	world.GoTo("");
 	EXPECT_FALSE(isWrong());
 }
+
+TEST(AssetBrowserTest, WhatIsSelectedWhileAFolderMovesStaysSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.ClickOn(world.TileAt("/Project/Models/Old"));
+	const std::function<void()> content = world.DrawContent;
+	// Another panel shows its asset in the frame in which the browser hears of the move.
+	world.DrawContent = [&]
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show(world.EntryOf(kRock2), Host); });
+		content();
+	};
+	SAssetCommand move;
+	move.Kind = AssetCommandKind_E::Move;
+	move.Items.push_back({ .From = "/Project/Models/Old", .To = "/Project/Data/Old" });
+	world.Take(std::move(move));
+	world.Run();
+	world.DrawContent = content;
+	world.Run(30u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+}
 #endif
