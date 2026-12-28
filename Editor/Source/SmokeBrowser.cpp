@@ -339,6 +339,8 @@ private:
 	void Report (FStringLiteral Part, std::function<FString()> Facts);
 
 	// ---- in every frame of a step ----
+	// Drawn is what the editor writes in the frame that begins, its dialogs included.
+	void ReadFrame ();
 	// The registry reads the run's folder again when a command that is over deleted files there.
 	void TellOfDeleted ();
 	// A step that takes long says once what it waits for.
@@ -381,6 +383,7 @@ private:
 	FString From;
 	FString To;
 	FString Written;   // into a file, by somebody else
+	FString Drawn;
 	uint64 PlanTicket = 0u;
 	uint32 Slot = ~0u;
 	uint64 Translated = 0u;
@@ -1070,8 +1073,15 @@ void BrowserSmoke_T::AddRename ()
 		return command;
 	}, [this, model] { return IsModelDrawn(model); }, {}, kBuildSeconds);
 	Shoot("BrowserRenamed.png");
-	Do("browser rename: what the build says", [this]
+	Do("browser rename: what the build says", [this, model, texture]
 	{
+		uint32 found = 0u;
+		View().ForEachDependency(*View().Find(model), {}, {}, [&] (const assets::SDependencyView& Edge)
+		{
+			SAssetData target;
+			found += Edge.To.IsValid() && View().GetRecord(Edge.To, target) && target.Id == texture ? 1u : 0u;
+		});
+		Want(found != 0u, FString::Format("the model does not find {} any more", assets::GetMountPathLeaf(From)));
 		const uint64 translated = GetBuilds().GetCounters().Translated;
 		Want(translated > Translated, "the model was not read again");
 		Translated = translated - Translated;
@@ -1506,6 +1516,28 @@ void BrowserSmoke_T::OpenAndEdit (FStringLiteral Part, std::function<SAssetId()>
 	}, [this, find] { return find() != nullptr && find()->IsDirty() && IsQuiet(); });
 }
 
+void BrowserSmoke_T::ReadFrame ()
+{
+	// ImGui copies the words of a whole frame, but only to the clipboard, which is the user's: for this once they go to Drawn.
+	struct Clipboard_D
+	{
+		FString* Text = nullptr;
+		void (*SetText)(ImGuiContext*, const char*) = nullptr;
+		void* UserData = nullptr;
+	};
+	static Clipboard_D gClipboard;
+	ImGuiPlatformIO& io = ImGui::GetPlatformIO();
+	gClipboard = { &Drawn, io.Platform_SetClipboardTextFn, io.Platform_ClipboardUserData };
+	Drawn.Clear();
+	io.Platform_SetClipboardTextFn = [] (ImGuiContext*, const char* Text)
+	{
+		*gClipboard.Text = FString(Text);
+		ImGui::GetPlatformIO().Platform_SetClipboardTextFn = gClipboard.SetText;
+		ImGui::GetPlatformIO().Platform_ClipboardUserData = gClipboard.UserData;
+	};
+	ImGui::LogToClipboard(0);
+}
+
 void BrowserSmoke_T::AddClosingRefused ()
 {
 	OpenAndEdit("browser closing", [this] { return Other; });
@@ -1531,6 +1563,7 @@ void BrowserSmoke_T::AddClosingRefused ()
 			&& Context.Dialogs.IsOpen() && ++Stage == 2u)
 		{
 			Test.Capture(Engine, "BrowserClosing.png");
+			ReadFrame();
 		}
 		return Stage == 2u && IsQuiet() && !Engine.GetRenderer()->HasPendingCaptures();
 	});
@@ -1544,6 +1577,12 @@ void BrowserSmoke_T::AddClosingRefused ()
 			ticket != TicketBefore && outcome.State != AssetCommandState_E::Applied
 				&& Facts.front().Contains("changed on disk"),
 			FString::Format("the save was not refused for the file's new bytes: {}", Facts.front()));
+		// The dialog's words are the last of the frame. The line about the commands, which says the reason too, comes before.
+		const uint32 title = Drawn.Find("Save changes before closing?");
+		const FStringView dialog = title != FStringView::NotFound ? Drawn.View().Mid(title) : FStringView();
+		Want(
+			dialog.Contains(PathOf(Other)) && dialog.Contains(Facts.front()),
+			FString::Format("the dialog that came again does not name the file with the reason: {}", dialog));
 		Want(document != nullptr && document->IsDirty(), "the edit is lost");
 		Want(
 			platform::ReadFileText(FileOf(PathOf(Other)), ETextFileEncoding::Raw) == Written,
