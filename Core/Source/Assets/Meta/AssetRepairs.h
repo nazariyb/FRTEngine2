@@ -56,7 +56,8 @@ class CWorkerPool;
  * bLfsPointer from the first bytes of a file under 1024 bytes, read only when it is hashed; Committed from the provider,
  * asked only when a run sets bNeedCommitted. Besides the lifecycle's own problems a run reports VCS001 for a meta whose
  * bytes hold CRLF, VCS002 for a repair the VCS refused and VCS003 for a meta created here that StatusOf calls untracked
- * beside a tracked source, all under EProblemSource::Lifecycle with the rule files' Validation: overrides applied.
+ * beside a tracked source (without a status table, SetStatusTable), all under EProblemSource::Lifecycle with the rule files'
+ * Validation: overrides applied.
  */
 namespace frt::assets
 {
@@ -148,6 +149,7 @@ struct SAssetRepairsStats
 	// Moves whenever what GetFixIts or GetProvider answer may have changed, which the registry's revision does not show: a
 	// run's fix-its replaced, an op's outcome, a fix asked for, a provider settled. The problems panel lists again then.
 	uint64 Changes = 0u;
+	uint64 ActionsRead = 0u;   // by GetFixIts, those included that it read to find the others by their asset
 };
 
 

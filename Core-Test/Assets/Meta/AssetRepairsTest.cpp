@@ -809,6 +809,42 @@ TEST(AssetRepairs, AutoRepairMetasOffStopsANewFileAtMeta001WithAFixItThatCreates
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
 
+// The problems panel asks for each of its lines, and the lifecycle may offer as many repairs as there are lines: thousands
+// after a pull. Counted, for a time would say nothing here: each repair is read once for all the answers and once for its own.
+TEST(AssetRepairs, TheFixItsOfManyProblemsAreFoundWithoutReadingAllOfThemForEach)
+{
+	CRepairTree tree("Багато");
+	WriteSafety(tree, "AutoRepairMetas");
+	constexpr uint32 kFiles = 40u;
+	for (uint32 i = 0u; i < kFiles; ++i)
+	{
+		tree.WritePng(FString::Format("Ґанок {}.png", i), 10u + i);
+	}
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	rig.Settle(1600u);
+	const std::vector<SDiagnostic> problems = rig.Problems(Meta001);
+	ASSERT_EQ(problems.size(), kFiles) << rig.DescribeProblems().CStr();
+	for (const SDiagnostic& problem : problems)
+	{
+		const std::vector<SLifecycleAction> fixIts = rig.Repairs().GetFixIts(problem);
+		ASSERT_EQ(fixIts.size(), 1u);
+		EXPECT_EQ(fixIts[0].Path, problem.Subject);
+		SDiagnostic other = problem;
+		other.Subject = GetMetaPath(problem.Subject).FoldCase();
+		EXPECT_EQ(rig.Repairs().GetFixIts(other).size(), 1u) << "its meta, in another spelling";
+	}
+	EXPECT_LE(rig.Repairs().GetStats().ActionsRead, 3u * kFiles);
+
+	// The next run offers others, and each is found among them.
+	tree.Remove(problems[0].Subject.View().RightChop(FStringView("/Project/").Len()));
+	rig.Scan();
+	rig.Settle(1600u);
+	EXPECT_TRUE(rig.Repairs().GetFixIts(problems[0]).empty());
+	EXPECT_EQ(rig.Repairs().GetFixIts(problems[1]).size(), 1u);
+}
+
 TEST(AssetRepairs, DerivedAutoGuidsOffMintsRandomGuidsAndStillRemapsACopiedFolderToItsCopies)
 {
 	CRepairTree tree("Випадкові");

@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -2095,6 +2096,7 @@ struct CAssetRepairs::SImpl
 			}
 		}
 		std::erase_if(RefusedActions, [&] (const SRefusedAction& Refused) { return Groups.contains(Refused.Group); });
+		Places.reset();
 	}
 
 	// The GUID of a settled pair at Path (its source or its meta: a Paired source whose meta is spelled exactly), else
@@ -2283,6 +2285,7 @@ struct CAssetRepairs::SImpl
 		{
 			FixIts.push_back(std::move(fixIt));
 		}
+		Places.reset();
 		WakeAtMs = Output.WakeAtMs;
 		if (Output.bPlanAgain)
 		{
@@ -2361,6 +2364,7 @@ struct CAssetRepairs::SImpl
 			{
 				RefusedActions.push_back(SRefusedAction { std::move(action), group });
 			}
+			Places.reset();
 			for (SDiagnostic& problem : result.Result.Problems)
 			{
 				if (!problem.Subject.IsEmpty())
@@ -3134,11 +3138,59 @@ struct CAssetRepairs::SImpl
 			std::erase_if(
 				RefusedActions,
 				[&] (const SRefusedAction& Refused) { return MakeActionKey(Refused.Action) == MakeActionKey(action); });
+			Places.reset();
 			Refusals.erase(FString(GetAssetOf(action.Path)));
 			Refusals.erase(action.Path);
 		}
 		Changes += actions.empty() ? 0u : 1u;
 		return actions;
+	}
+
+
+	// The places in FixIts and in RefusedActions of the actions about one asset or its meta, in their order.
+	struct ActionPlaces_D
+	{
+		std::vector<uint32> FixIts;
+		std::vector<uint32> Refused;
+	};
+
+
+	// Those of the asset that Subject is, or whose meta it is, in any spelling. A problem list asks for each of its lines, and
+	// both lists may be as long as it is.
+	[[nodiscard]] const ActionPlaces_D& FindActions (FStringView Subject) const
+	{
+		if (!Places.has_value())
+		{
+			Places.emplace();
+			const auto add =
+				[this] (const SLifecycleAction& Action, std::vector<uint32> ActionPlaces_D::* List, size_t Place)
+			{
+				++ActionsRead;
+				for (const FStringView path : { Action.Path.View(), Action.ToPath.View() })
+				{
+					if (path.IsEmpty())
+					{
+						continue;
+					}
+					std::vector<uint32>& places = (*Places)[FString(GetAssetOf(path))].*List;
+					if (places.empty() || places.back() != Place)
+					{
+						places.push_back(static_cast<uint32>(Place));
+					}
+				}
+			};
+			for (size_t i = 0u; i < FixIts.size(); ++i)
+			{
+				add(FixIts[i], &ActionPlaces_D::FixIts, i);
+			}
+			for (size_t i = 0u; i < RefusedActions.size(); ++i)
+			{
+				add(RefusedActions[i].Action, &ActionPlaces_D::Refused, i);
+			}
+		}
+		static const ActionPlaces_D kNone;
+		const auto found = Places->find(GetAssetOf(Subject));
+		return found != Places->end() ? found->second : kNone;
 	}
 
 	[[nodiscard]] std::optional<MountId> FindMount (FStringView MountPath) const
@@ -3204,6 +3256,10 @@ struct CAssetRepairs::SImpl
 
 	std::vector<SRefusedAction> RefusedActions;
 	uint64 LastRefusedGroup = 0u;
+	// FindActions' answers by asset; none: one of the two lists has changed since.
+	mutable std::optional<std::unordered_map<FString, ActionPlaces_D, SStringHashIgnoreCase, SStringEqualIgnoreCase>>
+		Places;
+	mutable uint64 ActionsRead = 0u;
 	TStringMap<SDiagnostic> Refusals;    // VCS002 (or a failure's code 0) by subject, one per action of a refused op
 	std::function<void()> OnWritten;     // SetStatusTable's; empty: no table says VCS003, so Untracked does
 	TStringMap<SDiagnostic> Untracked;   // VCS003 by subject
@@ -3471,25 +3527,26 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 {
 	const SImpl& impl = *Impl;
 	std::vector<SLifecycleAction> found;
-	const auto take = [&] (std::span<const SLifecycleAction> Actions, std::initializer_list<ELifecycleAction> Kinds)
+	const auto take = [&] (std::initializer_list<ELifecycleAction> Kinds)
 	{
-		for (const SLifecycleAction& action : Actions)
+		for (const uint32 place : impl.FindActions(Problem.Subject).FixIts)
 		{
-			if (std::find(Kinds.begin(), Kinds.end(), action.Kind) != Kinds.end() && Concerns(action, Problem.Subject))
+			++impl.ActionsRead;
+			if (std::find(Kinds.begin(), Kinds.end(), impl.FixIts[place].Kind) != Kinds.end())
 			{
-				found.push_back(action);
+				found.push_back(impl.FixIts[place]);
 			}
 		}
 	};
 	using enum ELifecycleAction;
 	switch (Problem.Code)
 	{
-		case Meta001: take(impl.FixIts, { CreateMeta }); break;
-		case Meta003: take(impl.FixIts, { ReGuid }); break;
-		case Meta004: take(impl.FixIts, { KeepAliasB }); break;
-		case Meta006: take(impl.FixIts, { FixMetaCase }); break;
-		case Meta008: take(impl.FixIts, { RestoreMeta, CreateMeta, MoveMeta }); break;
-		case Meta009: take(impl.FixIts, { MoveMeta }); break;
+		case Meta001: take({ CreateMeta }); break;
+		case Meta003: take({ ReGuid }); break;
+		case Meta004: take({ KeepAliasB }); break;
+		case Meta006: take({ FixMetaCase }); break;
+		case Meta008: take({ RestoreMeta, CreateMeta, MoveMeta }); break;
+		case Meta009: take({ MoveMeta }); break;
 		case Ref002:
 		{
 			// The registry's problem carries its pin as data (FindRowPinFix checks it against the live view); a CSV table's
@@ -3507,15 +3564,12 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 			break;
 		}
 		case Vcs002:
-		{
-			std::vector<SLifecycleAction> refused;
-			for (const SImpl::SRefusedAction& entry : impl.RefusedActions)
+			for (const uint32 place : impl.FindActions(Problem.Subject).Refused)
 			{
-				refused.push_back(entry.Action);
+				++impl.ActionsRead;
+				found.push_back(impl.RefusedActions[place].Action);
 			}
-			take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow });
 			break;
-		}
 		default: break;
 	}
 	return found;
@@ -3720,6 +3774,7 @@ SAssetRepairsStats CAssetRepairs::GetStats () const noexcept
 	SAssetRepairsStats stats;
 	stats.Runs = Impl->Runs;
 	stats.Changes = Impl->Changes;
+	stats.ActionsRead = Impl->ActionsRead;
 	stats.TrackedEvents = static_cast<uint32>(Impl->Events.size() + Impl->PendingEvents.size());
 	return stats;
 }
