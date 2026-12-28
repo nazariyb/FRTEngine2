@@ -7,7 +7,7 @@
 // - a command never touches what is selected but not shown;
 // - what a command made is selected, and where a search hides it the browser says so; after a deletion the next one is selected;
 // - what is selected stays selected through a move, also a folder, which has no id.
-#include "UI/Assets/WidgetTestWorld.h"
+#include "UI/Assets/BrowserTestWorld.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
 #include <deque>
@@ -27,11 +27,11 @@ using namespace frt::assets;
 
 namespace
 {
-using Names_T = std::vector<FString>;
+using test::Names_T;
 
 
 // The browser over the small project, and an editor behind it that carries out the commands on the registry at once.
-struct BrowserWorld_T : test::WidgetTestWorld_T
+struct BrowserWorld_T : test::BrowserHands_A
 {
 	BrowserWorld_T ()
 	{
@@ -40,7 +40,7 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 		Run(4u);
 	}
 
-	void WithHost (const std::function<void(const ui::AssetBrowserHost_H&)>& Use)
+	virtual void WithHost (const std::function<void(const ui::AssetBrowserHost_H&)>& Use) override
 	{
 		const std::shared_ptr<const CRegistryView> view = Store.Acquire();
 		BrowserFacts_H facts { *view };
@@ -75,19 +75,6 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 			return FString();
 		};
 		Use(host);
-	}
-
-	// A key of the browser's, between two frames as the editor gives it.
-	void Do (BrowserAction_E Action)
-	{
-		WithHost([&] (const ui::AssetBrowserHost_H& Host) { Browser.Do(Action, Host); });
-		Run(3u);
-	}
-
-	void GoTo (FStringView Folder, FStringView Text = {})
-	{
-		WithHost([&] (const ui::AssetBrowserHost_H& Host) { Browser.GoTo(Folder, Text, Host); });
-		Run(3u);
 	}
 
 	// ---- the editor ----
@@ -232,137 +219,6 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 		}
 	}
 
-	// ---- where things are ----
-	[[nodiscard]] SelectionEntry_D At (FStringView Path) const
-	{
-		return View().FindFolder(Path) ? SelectionEntry_D { {}, FString(Path) } : EntryOf(Path);
-	}
-
-	[[nodiscard]] ImVec2 TileAt (FStringView Path) const
-	{
-		const std::optional<ImVec4> rect = Browser.GetPane().FindItem(At(Path));
-		EXPECT_TRUE(rect) << FString(Path).CStr();
-		return rect ? ImVec2(rect->x + 15.0f, rect->y + 15.0f) : ImVec2(kNowhere, kNowhere);
-	}
-
-	[[nodiscard]] ImVec2 RowAt (FStringView Folder) const
-	{
-		const std::optional<ImVec4> rect = Browser.GetTree().FindRow(Folder);
-		EXPECT_TRUE(rect) << FString(Folder).CStr();
-		return rect ? ImVec2(rect->z - 8.0f, (rect->y + rect->w) * 0.5f) : ImVec2(kNowhere, kNowhere);
-	}
-
-	void ClickOn (ImVec2 Point)
-	{
-		MoveTo(Point);
-		Hold(true);
-		Hold(false);
-		Run();
-		Wait();
-	}
-
-	void ClickRightOn (ImVec2 Point)
-	{
-		MoveTo(Point);
-		for (const bool bDown : { true, false })
-		{
-			ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Right, bDown);
-			Run();
-		}
-		Run(2u);
-	}
-
-	void DoubleClickOn (ImVec2 Point)
-	{
-		MoveTo(Point);
-		for (uint32 i = 0u; i < 2u; ++i)
-		{
-			Hold(true);
-			Hold(false);
-		}
-		Run(3u);
-	}
-
-	// What the keyboard does to an entry of the menu that was opened last. Under: what it is a part of (ImGui::PushID).
-	void Choose (const char* Label, const char* Under = nullptr)
-	{
-		const ImVector<ImGuiPopupData>& menus = ImGui::GetCurrentContext()->OpenPopupStack;
-		ASSERT_FALSE(menus.empty()) << Label;
-		ASSERT_NE(menus.back().Window, nullptr) << Label;
-		ImGuiWindow& menu = *menus.back().Window;
-		const ImGuiID id = Under != nullptr ? ImHashStr(Label, 0u, menu.GetID(Under)) : menu.GetID(Label);
-		ImGui::ActivateItemByID(ImHashStr("", 0u, id));
-		Run(3u);
-	}
-
-	// Child: a part of the name of the child window that has the button; null: the browser's own.
-	void PressButton (const char* Label, const char* Child = nullptr)
-	{
-		for (ImGuiWindow* const window : ImGui::GetCurrentContext()->Windows)
-		{
-			const FStringView name = window->Name;
-			if (window->Active && (Child != nullptr ? name.Contains(Child) : name == "Панель"))
-			{
-				ImGui::ActivateItemByID(window->GetID(Label));
-			}
-		}
-		Run(3u);
-	}
-
-	// In a window so wide.
-	void MakeNarrow (float Width)
-	{
-		DrawContent = [this, Width]
-		{
-			if (ImGui::BeginChild("narrow", ImVec2(Width, 0.0f)))
-			{
-				WithHost([this] (const ui::AssetBrowserHost_H& Host) { Browser.Draw(Host); });
-			}
-			ImGui::EndChild();
-		};
-		Run(4u);
-	}
-
-	void ClickWith (ImGuiKey Modifier, ImVec2 Point)
-	{
-		ImGui::GetIO().AddKeyEvent(Modifier, true);
-		ClickOn(Point);
-		ImGui::GetIO().AddKeyEvent(Modifier, false);
-		Run(2u);
-	}
-
-	// The button is down at the end, over To.
-	void BeginDrag (ImVec2 From, ImVec2 To)
-	{
-		MoveTo(From);
-		Hold(true);
-		MoveTo(ImVec2(From.x + 12.0f, From.y + 8.0f));
-		MoveTo(To);
-	}
-
-	void DragTo (ImVec2 From, ImVec2 To)
-	{
-		BeginDrag(From, To);
-		Hold(false);
-		Run(3u);
-	}
-
-	// What the pane lists, in order.
-	[[nodiscard]] Names_T Listed () const
-	{
-		Names_T names;
-		for (uint32 place = 0u; place < Browser.GetPane().GetCount(); ++place)
-		{
-			const SelectionEntry_D entry = Browser.GetPane().GetEntry(place);
-			names.push_back(entry.Asset.IsValid() ? NameOf(entry.Asset) : entry.Path);
-		}
-		return names;
-	}
-
-	[[nodiscard]] bool Says (const char* Text) { return Read().View().Contains(Text); }
-
-	ui::AssetBrowser_T Browser { nullptr, nullptr };
-	EditorAssetState_D State;
 	std::filesystem::path Root = FString(u8"C:/Проєкт").ToPath();
 	CMountTable Mounts = CMountTable::ForPackage(Root / "Engine", Root / "Content");
 	std::vector<SDataViewSettings> Saved;
