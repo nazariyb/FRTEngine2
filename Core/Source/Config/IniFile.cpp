@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
 
@@ -137,9 +138,10 @@ bool CIniFile::SaveToFile (const std::filesystem::path& Path) const
 		}
 	}
 
-	// Creates the parent directories as needed: a directory that genuinely could not be
-	// created surfaces as the write failing, which is the error worth returning.
-	return platform::WriteFileText(Path, text);
+	// In one step: a crash or a loss of power in the middle of it leaves the old file, not an empty one. Creates the parent
+	// directories as needed: a directory that genuinely could not be created surfaces as the write failing, which is the
+	// error worth returning.
+	return platform::WriteFileAtomic(Path, text.View());
 }
 
 
