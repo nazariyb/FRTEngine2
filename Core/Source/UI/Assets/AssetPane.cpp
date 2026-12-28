@@ -12,6 +12,7 @@
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsStatusTable.h"
+#include "Reflect/TypeRegistry.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
@@ -152,14 +153,17 @@ void AssetPane_T::ListParts ()
 
 void AssetPane_T::TakeSearch (const AssetPaneHost_H& Host)
 {
-	// One that names a type which the first scan has not found yet may be right with the next commit.
-	if (Asked == Host.Search && (!bUnread || ReadRevision == Host.View.GetRevision()))
+	// One that names a type which the first scan has not found yet may be right with the next commit, and one with a type of a
+	// game module once that is loaded: without an asset of it no commit tells.
+	const uint32 types = reflect::CTypeRegistry::Get().GetGeneration();
+	if (Asked == Host.Search && (!bUnread || (ReadRevision == Host.View.GetRevision() && ReadTypes == types)))
 	{
 		return;
 	}
 	const bool bElsewhere = !Asked || Shown.Folder != Host.Search.Folder;
 	Asked = Host.Search;
 	ReadRevision = Host.View.GetRevision();
+	ReadTypes = types;
 	SDiagnostic error;
 	const std::optional<assets::SAssetQuery> query = assets::SAssetQuery::Parse(Host.Search.Text, &error);
 	assets::SCompiledQuery compiled;

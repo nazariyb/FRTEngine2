@@ -194,6 +194,7 @@ private:
 	FString ReadError;                              // why
 	bool bNoAssets = false;                         // the mounts are listed, which have none of their own between them
 	uint64 ReadRevision = ~0ull;                    // of the view with which that was tried
+	uint32 ReadTypes = 0u;                          // and the generation of the types
 	bool bNewName = false;
 	std::optional<assets::SelectionEntry_D> NamedEntry;   // whose name was typed here in the last frame
 

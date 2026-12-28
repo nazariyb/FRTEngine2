@@ -28,6 +28,21 @@ using namespace frt;
 using namespace frt::assets;
 
 
+namespace frt::test::browser
+{
+struct Shield_D
+{
+	int32 Weight = 1;
+};
+}
+
+
+FRT_DECLARE_TYPE(frt::test::browser::Shield_D, "BrowserTest.Shield");
+FRT_REFLECT_STRUCT(frt::test::browser::Shield_D, meta::DataAsset)
+	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+
 namespace
 {
 using test::Names_T;
@@ -2113,5 +2128,21 @@ TEST(AssetBrowserTest, FilesThatArePickedGoWhereTheirFolderIsByThen)
 	const size_t count = world.Commands.size();
 	answer();
 	EXPECT_EQ(world.Commands.size(), count);
+}
+
+TEST(AssetBrowserTest, ASearchForATypeCountsOnceItsModuleIsLoaded)
+{
+	FRT_TEST_MEMORY_POOL();
+	jobs::CWorkerPool pool({ .ThreadCount = 1u });
+	BrowserWorld_T world(&pool);
+	world.GoTo("/Project/Data", "type:BrowserTest.Shield");
+	EXPECT_FALSE(world.Browser.GetPane().GetError().IsEmpty());
+	EXPECT_EQ(world.Listed(), Names_T {});
+	// Nothing in the project has the type yet, so the registry has nothing to say about it.
+	const test::CScopedTestTypes types({ test::TypeDescOf<test::browser::Shield_D>() }, "Core-Test.Shields");
+	ASSERT_TRUE(types.IsRegistered());
+	(void)pool.BumpEpoch();   // as the barrier does, behind which the module was replaced
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetPane().GetError(), "");
 }
 #endif
