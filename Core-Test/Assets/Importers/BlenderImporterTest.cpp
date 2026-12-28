@@ -1138,6 +1138,43 @@ TEST_F(BlenderImporterTest, ALibrarysRemovalInALiveHostMakesTheShipThatReadItPen
 	EndAll();
 }
 
+// A library with a meta that is renamed: its record goes on under its id, but the ship's file names the old place, where nothing
+// is now. The ship is asked as when the library is removed, and again when it is back.
+TEST_F(BlenderImporterTest, ALibrarysMoveInALiveHostMakesTheShipThatReadItPendingAndSoDoesItsReturn)
+{
+	WriteShip();
+	WriteMeta(LibRelative, "3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b");
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	const uint32 exports = ShipExports();
+
+	const std::filesystem::path folder = ContentPath(LibRelative).parent_path();
+	const std::filesystem::path other = ContentPath("Бібліотеки інші");
+	for (const bool bAway : { true, false })
+	{
+		std::error_code ec;
+		std::filesystem::rename(bAway ? folder : other, bAway ? other : folder, ec);
+		ASSERT_FALSE(ec) << ec.message();
+		const uint64 asked = Resolver->GetCounters().InputsChanged;
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 60.0));
+		ASSERT_TRUE(Settle());
+		ASSERT_EQ(Read(LibPath).bFound, !bAway) << "the premise: the library's record moved";
+		EXPECT_GT(Resolver->GetCounters().InputsChanged, asked) << "the ship that read it asked";
+		ASSERT_TRUE(Resolve());
+		if (bAway)
+		{
+			EXPECT_GT(ShipExports(), exports)
+				<< "without the library; the first export's labels serve again when it is back";
+		}
+		EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending))
+			<< Read(ShipPath).Describe().CStr();
+	}
+	EndAll();
+}
+
 // The XF3 review's Codex 6, a companion in a live host: a cache the ship's export read that no importer claims is a companion of
 // its record, and its edit commits the cache's file row alone - no record changes, so no referencer is there to ask. The
 // registry's companion ring names it, and the resolver asks the ship, whose last commit named it: its re-analysis misses (the

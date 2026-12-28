@@ -806,6 +806,7 @@ struct CBuildService::SImpl
 		int64 LastWriteTime = 0;
 		platform::SFileIdentity Identity;
 		uint64 AnalyzeStamp = 0u;
+		FString FileMountPath;   // the label index's key names it
 		uint64 Revision = 0u;
 		bool bTold = false;
 		std::vector<SBuildFileStamp> Inputs;

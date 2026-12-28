@@ -521,4 +521,74 @@ TEST_F(PendingLabelsTest, ResolveNowWaitsForAnExportItAsksAgainAfterACancellatio
 	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u);
 	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
 }
+
+/**
+ * A tool file with a meta, so the same asset at its new place, renamed while its export is under way: before the export reads it
+ * (the export fails), while the export runs, and after the export's end, before it is analyzed again. The labels are kept under
+ * the file's place, so each is exported once more and gets its sub-entries there.
+ */
+TEST_F(PendingLabelsTest, AFileThatMovedDuringItsExportIsExportedAgainAtItsNewPlace)
+{
+	Tree->WriteProjectContent(
+		FString::Format("{}.meta", ShipRelative), "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n");
+	Start();
+	const SAssetId64 id = RecordAt(ShipPath).Id64;
+	const std::filesystem::path content = Tree->Tree.ProjectContent();
+	const auto move = [&] (FStringView From, FStringView To)
+	{
+		std::error_code ec;
+		std::filesystem::rename(content / From.ToPath(), content / To.ToPath(), ec);
+		ASSERT_FALSE(ec) << ec.message();
+	};
+	const auto expectLabelsAt = [&] (FStringView Path)
+	{
+		EXPECT_TRUE(TicksUntil([&]
+		{
+			return SubEntriesAt(Path) == 2u && !HasAnyFlags(RecordAt(Path).Flags, ERecordFlags::LabelsPending);
+		})) << FString(Path).CStr() << ": " << SubEntriesAt(Path) << " sub-entries after "
+			<< ToolRecordsState().Translates.load() << " exports";
+		EXPECT_EQ(RecordAt(Path).Id64, id) << "the premise: the same asset";
+		EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+	};
+
+	move("Флот", "Гавань");   // the export reads nothing: the registry still says Флот
+	Labels->Tick();
+	ASSERT_TRUE(Service->PumpUntil([&] { return Labels->GetCounters().Failed == 1u; }, 30.0));
+	Rescan("/Project");
+	expectLabelsAt("/Project/Гавань/Корабель.rtool");
+
+	ToolRecordsState().bHoldTranslate.store(true);
+	Tree->WriteProjectContent("Гавань/Корабель.rtool", "label hull\nlabel mast\n\n");
+	Rescan("/Project/Гавань/Корабель.rtool");
+	uint32 read = ToolRecordsState().SourcesRead.load();
+	Labels->Tick();
+	ASSERT_TRUE(WaitForExportInFlight(read + 1u));
+	move("Гавань", "Верф");
+	Rescan("/Project");
+	ToolRecordsState().bHoldTranslate.store(false);
+	expectLabelsAt("/Project/Верф/Корабель.rtool");
+
+	Tree->WriteProjectContent("Верф/Корабель.rtool", "label hull\nlabel mast\n\n\n");
+	Rescan("/Project/Верф/Корабель.rtool");
+	const uint64 ready = Labels->GetCounters().Ready;
+	ToolRecordsState().bHoldTranslate.store(true);
+	read = ToolRecordsState().SourcesRead.load();
+	Labels->Tick();
+	ASSERT_TRUE(WaitForExportInFlight(read + 1u));
+	move("Верф", "Море");
+	ToolRecordsState().bHoldTranslate.store(false);
+	ASSERT_TRUE(Service->PumpUntil([&] { return Labels->GetCounters().Ready == ready + 1u; }, 30.0));
+	Rescan("/Project");
+	expectLabelsAt("/Project/Море/Корабель.rtool");
+
+	// The new place scanned first: the asset is added there, and removed here in a later change set.
+	Tree->WriteProjectContent("Море/Корабель.rtool", "label hull\nlabel mast\n\n\n\n");
+	Rescan("/Project/Море/Корабель.rtool");
+	move("Море", "Озеро");
+	Rescan("/Project/Озеро");
+	Rescan("/Project/Море");
+	EXPECT_EQ(Labels->GetWaitingCount(), 1u);
+	expectLabelsAt("/Project/Озеро/Корабель.rtool");
+	EXPECT_EQ(Labels->GetCounters().LabelsNotFound, 0u);
+}
 #endif

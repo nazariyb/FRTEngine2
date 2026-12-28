@@ -3068,7 +3068,8 @@ bool CBuildService::SImpl::IsLabelExportOfFile (
 	SFileData file;
 	return fileRow && View.GetFile(*fileRow, file) && file.Size == Export.Size && file.MTime == Export.LastWriteTime
 		&& HasAllIdentity(file.Identity, Export.Identity)
-		&& GetTables(View).Assets.AnalyzeStamp[Owner.Value] == Export.AnalyzeStamp;
+		&& GetTables(View).Assets.AnalyzeStamp[Owner.Value] == Export.AnalyzeStamp
+		&& OwnerData.MountPath.Equals<ESearchCase::IgnoreCase>(Export.FileMountPath);
 }
 
 bool CBuildService::SImpl::IsLabelExportCurrent (
@@ -3761,7 +3762,8 @@ void CBuildService::SImpl::CommitUpstreamRuns ()
 			{
 				SLabelExport exported {
 					commit.LabelSource->Size, commit.LabelSource->LastWriteTime, commit.LabelSource->Identity,
-					commit.Entry.AnalyzeStamp, Desc.Registry->GetRevision(), false, commit.Labels->second.Inputs, {}
+					commit.Entry.AnalyzeStamp, plan.FileMountPath, Desc.Registry->GetRevision(), false,
+					commit.Labels->second.Inputs, {}
 				};
 				for (const SDdcInput& input : commit.Entry.Inputs)
 				{

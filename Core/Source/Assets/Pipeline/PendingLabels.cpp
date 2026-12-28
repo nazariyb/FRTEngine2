@@ -233,7 +233,7 @@ struct CPendingLabels::SImpl
 	}
 
 	/**
-	 * The XF3 review's Codex 6, a removed input: the removed record has no referencers left to find its readers by, so each
+	 * The XF3 review's Codex 6, a removed input, or one that moved: no reference to its place leads to it now, so each
 	 * tool record whose last commit here read it (ReadersOf) is asked again - its label index entry's stamp check then misses,
 	 * and the export without the input gives its labels.
 	 */
@@ -431,9 +431,12 @@ struct CPendingLabels::SImpl
 		const SAskedStat stat = StatOf(*stored);
 		const auto [it, bNew] = Entries.try_emplace(id);
 		SEntry& entry = it->second;
+		// The labels of an export are kept under the place where the file was, and an export of a file that is gone from there
+		// fails: a file that moved is asked for again, like one that changed.
+		const bool bMoved = !bNew && !entry.MountPath.Equals<ESearchCase::IgnoreCase>(MountPath);
 		entry.MountPath = FString(MountPath);
 		entry.Tool = FString(tool);
-		if (bNew || !(entry.Stat == stat))
+		if (bNew || bMoved || !(entry.Stat == stat))
 		{
 			entry.Stat = stat;
 			if (!bNew && entry.State == EPendingState::Asked)
@@ -559,12 +562,23 @@ struct CPendingLabels::SImpl
 			return;
 		}
 		NoteCompanionChanges(seen);
-		for (const SAssetChange& removed : Changes.Removed)
-		{
-			Forget(MakeAssetId64(removed.Id).Value);
-			NoteInputRemoved(MakeAssetId64(removed.Id).Value);
-		}
 		const CRegistryView& view = Registry.Live();
+		for (const std::vector<SAssetChange>* list : { &Changes.Removed, &Changes.Moved })
+		{
+			for (const SAssetChange& gone : *list)
+			{
+				const uint64 id = MakeAssetId64(gone.Id).Value;
+				// Moved, or removed here after a scan had found it at its new place: the asset is still there, and what it waits
+				// for too.
+				if (!view.Find(gone.Id).has_value())
+				{
+					Forget(id);
+				}
+				// An input that is gone from where its readers look for it. Back there later, it is a new one to them.
+				NoteInputRemoved(id);
+				InputStats.erase(id);
+			}
+		}
 		for (const std::vector<SAssetChange>* list : { &Changes.Added, &Changes.Moved, &Changes.Modified })
 		{
 			for (const SAssetChange& change : *list)
