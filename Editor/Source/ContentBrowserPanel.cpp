@@ -179,6 +179,12 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 	facts.FindBuild = [this, &Context] (const assets::SAssetId& Asset) { return FindBuild(Context, Asset); };
 	facts.IsInspectable = [&view] (assets::SRecordId Record) { return MakeInspectorTarget(view, Record).has_value(); };
 	facts.bReferenceViewer = ReferenceViewerPanel_T::kbShown;
+	if (!engine.GetAssetStage()->IsEngineOwnerMode())
+	{
+		facts.EngineHint = engine.GetConfig().Get("Assets", "EngineWritable", false)
+			? "It can be changed after a restart"
+			: "File > Edit engine content allows it";
+	}
 
 	assets::AssetTileSources_H sources;
 	sources.VcsStatus = Context.VcsStatus;

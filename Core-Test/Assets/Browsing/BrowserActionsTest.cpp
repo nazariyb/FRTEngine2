@@ -209,6 +209,9 @@ TEST(BrowserActionsTest, WhatIsRefusedSaysWhy)
 	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Project/Gone"), "choose a folder first");
 	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Engine"), "/Engine is read-only");
 	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Project/Models"), "");
+	BrowserFacts_H facts = world.Facts();
+	facts.EngineHint = "Ask it to";
+	EXPECT_EQ(RefuseBrowserFolder(facts, "/Engine"), "/Engine is read-only. Ask it to");
 	world.bOwnsEngine = true;
 	EXPECT_EQ(world.Judge({ kEngineTexture }, Delete), "");
 	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Engine"), "");

@@ -79,6 +79,7 @@ struct BrowserFacts_H
 	std::function<AssetBuild_D(const SAssetId& Asset)> FindBuild;
 	// Whether the inspector can show it.
 	std::function<bool(SRecordId Record)> IsInspectable;
+	FStringView EngineHint;          // what lets /Engine be changed here, said behind its refusal; empty: nothing does
 	bool bReferenceViewer = false;   // there is one
 };
 

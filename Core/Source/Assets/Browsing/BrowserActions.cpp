@@ -43,9 +43,12 @@ constexpr FStringLiteral kMetaExtension = ".meta";
 	return Folders == 0u ? assets : Assets == 0u ? folders : FString::Format("{} and {}", folders, assets);
 }
 
-[[nodiscard]] FString DescribeReadOnly (FStringView MountPath)
+[[nodiscard]] FString DescribeReadOnly (const BrowserFacts_H& Facts, FStringView MountPath)
 {
-	return FString::Format("/{} is read-only", unicode::ToDisplayText(GetMountNameOf(MountPath)));
+	const FStringView name = GetMountNameOf(MountPath);
+	const bool bHint = name == "Engine" && !Facts.EngineHint.IsEmpty();
+	return FString::Format(
+		"/{} is read-only{}{}", unicode::ToDisplayText(name), bHint ? ". " : "", bHint ? Facts.EngineHint : "");
 }
 
 [[nodiscard]] MountId FindMountOf (const CRegistryView& View, FStringView MountPath)
@@ -107,7 +110,7 @@ BrowserTargets_D MakeBrowserTargets (
 		}
 		if (!known->second)
 		{
-			note(targets.ReadOnly, [&] { return DescribeReadOnly(MountPath); });
+			note(targets.ReadOnly, [&] { return DescribeReadOnly(Facts, MountPath); });
 		}
 	};
 
@@ -309,7 +312,7 @@ FString RefuseBrowserFolder (const BrowserFacts_H& Facts, FStringView Folder)
 	}
 	if (!FindOwnerRoot(Facts, Folder))
 	{
-		return DescribeReadOnly(Folder);
+		return DescribeReadOnly(Facts, Folder);
 	}
 	return Facts.IsTouched && Facts.IsTouched({}, Folder) ? FString(kIsTouched) : FString();
 }

@@ -62,6 +62,7 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 			return Mount == EngineMountId ? std::nullopt : std::optional<uint32>(Mount);
 		};
 		facts.IsInspectable = [this] (SRecordId) { return bInspectable; };
+		facts.EngineHint = EngineHint;
 		const AssetTileSources_H sources;
 		ui::AssetBrowserHost_H host {
 			.View = view,
@@ -391,6 +392,7 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 	bool bHoldFiles = false;      // what a command wrote, until ReadFiles
 	bool bInspectable = true;
 	bool bScanning = false;
+	FString EngineHint;
 };
 
 
@@ -1722,5 +1724,21 @@ TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)
 	EXPECT_EQ(world.Browser.GetNotice(), "Copy C++ reference (with GUID): not for what is selected");
 	EXPECT_TRUE(world.Commands.empty());
 	EXPECT_TRUE(world.Clipboard.IsEmpty());
+}
+
+TEST(AssetBrowserTest, WhereNothingCanBeWrittenItSaysWhatHelps)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Engine/White.png");
+	world.Store.Commit(std::move(delta));
+	world.GoTo("/Engine");
+	world.ClickOn(world.TileAt("/Engine/White.png"));
+	world.Do(BrowserAction_E::Delete);
+	EXPECT_EQ(world.Browser.GetNotice(), "Delete: /Engine is read-only");
+	world.EngineHint = "File > Edit engine content allows it";
+	world.Do(BrowserAction_E::Delete);
+	EXPECT_EQ(world.Browser.GetNotice(), "Delete: /Engine is read-only. File > Edit engine content allows it");
 }
 #endif
