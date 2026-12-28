@@ -8,6 +8,7 @@
 #include <set>
 #include <system_error>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -510,6 +511,41 @@ void AppendLostIdentity (std::optional<STombstone>&& Tombstone, SRegistryDelta& 
 	}
 }
 
+/**
+ * The tombstones of the records at or below Folder, which goes with this delta: one per GUID (two copies of one asset that go
+ * together leave the first's); a GUID that is registered again, or that another live record holds, loses it in the store.
+ */
+void AppendTombstonesBelow (
+	const CRegistryView& View,
+	FStringView Folder,
+	int64 Now,
+	std::set<SGuid>& Tombstoned,
+	SRegistryDelta& Delta)
+{
+	const std::optional<uint32> folderRow = View.FindFolder(Folder);
+	SFolderData folderData;
+	if (!folderRow.has_value() || !View.GetFolder(*folderRow, folderData) || folderData.MountPath != Folder)
+	{
+		return;
+	}
+	View.ForEachFileUnder(*folderRow, [&] (uint32 Row)
+	{
+		SFileData data;
+		if (!View.GetFile(Row, data) || !data.Record.IsValid() || data.MetaState == EMetaState::PendingMeta)
+		{
+			return;
+		}
+		if (const std::optional<SStoredFile> stored = FindStoredFile(View, data.MountPath); stored.has_value())
+		{
+			std::optional<STombstone> tombstone = MakeTombstone(View, *stored, data.MountPath, Now);
+			if (tombstone.has_value() && Tombstoned.insert(tombstone->Guid).second)
+			{
+				AppendLostIdentity(std::move(tombstone), Delta);
+			}
+		}
+	});
+}
+
 // A record of a file whose meta is gone keeps what its meta gave it (§4.6: a lost meta never changes identity), until
 // the lifecycle restores the meta: with no last good copy to take its values from (ReadLastGoodMeta), at least the
 // stored consolidated aliases, former paths and former names.
@@ -899,6 +935,9 @@ struct SConversion
 	std::vector<SUnclaimedFolder> Folders;
 	std::vector<FString> RemovedFolders;
 	std::vector<FString> RemovedFiles;
+	// Of RemovedFolders, those with files that go only with the records of their new files (Analyze's FileRemoves): they are in no
+	// delta, and go when every Analyze of the pass is committed (CheckPassDone).
+	std::vector<FString> MovedFolders;
 	// The files left out because their meta changed while it was read, by path: read again after the settle window,
 	// in the same pass (SImpl::OnConverted), so a host without a watcher still reads them in this run.
 	std::vector<FString> MetaChanged;
@@ -1515,12 +1554,13 @@ SConversion ConvertBatch (SConvertInput& In)
 	/**
 	 * Moves inside the pass (a rename, or a move below its root, with the meta): a removed file whose record's GUID a new
 	 * file of the batch takes from its meta is removed in that file's Analyze delta instead, so one commit removes and
-	 * adds the asset, which listeners get as one move (SAssetChangeSet::Moved) and never as two records with one id. A
-	 * removed folder's files, a case-only rename and a move between two passes (the watcher's Moved scans both ends)
-	 * stay a removal and an addition.
+	 * adds the asset, which listeners get as one move (SAssetChangeSet::Moved) and never as two records with one id, nor as an
+	 * asset that is gone until its new file is analyzed. A folder that is gone waits for such files of it, and its others go now.
+	 * A case-only rename and a move between two passes (the watcher's Moved scans both ends) stay a removal and an addition.
 	 */
 	std::vector<FString> fileRemoves = out.RemovedFiles;
-	if (!fileRemoves.empty() && !out.Analyze.empty())
+	std::vector<FString> folderRemoves = out.RemovedFolders;
+	if (!(fileRemoves.empty() && folderRemoves.empty()) && !out.Analyze.empty())
 	{
 		std::map<SGuid, size_t> movedTo;
 		for (size_t i = 0u; i < out.Analyze.size(); ++i)
@@ -1531,7 +1571,7 @@ SConversion ConvertBatch (SConvertInput& In)
 				movedTo.try_emplace(request.Guid, i);
 			}
 		}
-		std::erase_if(fileRemoves, [&] (const FString& Removed)
+		const auto goesWithItsNewFile = [&] (const FString& Removed)
 		{
 			const std::optional<SStoredFile> stored = FindStoredFile(view, Removed);
 			if (!stored.has_value() || !HasMetaGivenGuid(*stored, Removed))
@@ -1547,13 +1587,60 @@ SConversion ConvertBatch (SConvertInput& In)
 			out.Analyze[it->second].FileRemoves.push_back(Removed);
 			movedTo.erase(it);
 			return true;
-		});
+		};
+		std::erase_if(fileRemoves, goesWithItsNewFile);
+		if (!folderRemoves.empty() && !movedTo.empty())
+		{
+			// A folder spelled otherwise now, or with a file in its place, goes before what the batch has there.
+			std::unordered_set<uint64> batchPaths;
+			for (const SScanFolder& folder : batch.Folders)
+			{
+				batchPaths.insert(HashPortable(folder.MountPath));
+			}
+			for (const FString& path : paths)
+			{
+				batchPaths.insert(HashPortable(path));
+			}
+			std::erase_if(folderRemoves, [&] (const FString& Folder)
+			{
+				const std::optional<uint32> row = view.FindFolder(Folder);
+				if (!row.has_value() || batchPaths.contains(HashPortable(Folder)))
+				{
+					return false;
+				}
+				std::vector<FString> staying;
+				uint32 moved = 0u;
+				view.ForEachFileUnder(*row, [&] (uint32 Row)
+				{
+					SFileData data;
+					if (view.GetFile(Row, data))
+					{
+						FString path(data.MountPath);
+						if (goesWithItsNewFile(path))
+						{
+							++moved;
+						}
+						else
+						{
+							staying.push_back(std::move(path));
+						}
+					}
+				});
+				if (moved == 0u)
+				{
+					return false;
+				}
+				AppendMoved(fileRemoves, staying);
+				out.MovedFolders.push_back(Folder);
+				return true;
+			});
+		}
 	}
 
 	// The deltas, in commit order. Removals first, as within one delta: a folder or file the batch spells otherwise
 	// (a case-only rename) is removed before its new spelling is added. Then the new folders (parents first), then
 	// the files.
-	if (!out.RemovedFolders.empty() || !fileRemoves.empty())
+	if (!folderRemoves.empty() || !fileRemoves.empty())
 	{
 		SRegistryDelta& removals = out.Deltas.emplace_back();
 		// Every record that goes with a meta-given GUID leaves a tombstone (§4.6, §4.7: the lifecycle's grace, its
@@ -1574,29 +1661,11 @@ SConversion ConvertBatch (SConvertInput& In)
 				appendLost(MakeTombstone(view, *stored, removed, now));
 			}
 		}
-		for (const FString& folder : out.RemovedFolders)
+		for (const FString& folder : folderRemoves)
 		{
-			const std::optional<uint32> folderRow = view.FindFolder(folder);
-			SFolderData folderData;
-			if (!folderRow.has_value() || !view.GetFolder(*folderRow, folderData)
-				|| folderData.MountPath != folder.View())
-			{
-				continue;
-			}
-			view.ForEachFileUnder(*folderRow, [&] (uint32 Row)
-			{
-				SFileData data;
-				if (view.GetFile(Row, data) && data.Record.IsValid() && data.MetaState != EMetaState::PendingMeta)
-				{
-					if (const std::optional<SStoredFile> stored = FindStoredFile(view, data.MountPath);
-						stored.has_value())
-					{
-						appendLost(MakeTombstone(view, *stored, data.MountPath, now));
-					}
-				}
-			});
+			AppendTombstonesBelow(view, folder, now, tombstoned, removals);
 		}
-		removals.FolderRemoves = out.RemovedFolders;
+		removals.FolderRemoves = std::move(folderRemoves);
 		removals.FileRemoves = std::move(fileRemoves);
 	}
 	for (size_t i = 0u; i < folderUpserts.size(); i += ConversionDeltaFiles)
@@ -1792,9 +1861,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		uint32 OutstandingAnalyze = 0u;   // tasks in the pool or waiting to be retried
 		uint32 RescanHolds = 0u;          // of OutstandingAnalyze, the re-conversions' (SRetry::RescanRoot) holds
 		std::vector<SUnclaimedFolder> Folders;
-		SRegistryDelta RuleFiles;     // SConversion::RuleFiles
-		SRegistryDelta Unclaimed;     // RULE002's lists that changed
-		std::vector<FString> Dirty;   // the paths its deltas touched (the lifecycle's events), with a lifecycle only
+		std::vector<FString> MovedFolders;   // SConversion::MovedFolders
+		SRegistryDelta RuleFiles;            // SConversion::RuleFiles
+		SRegistryDelta Unclaimed;            // RULE002's lists that changed
+		std::vector<FString> Dirty;          // the paths its deltas touched (the lifecycle's events), with a lifecycle only
 	};
 
 
@@ -2784,6 +2854,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				pass.Folders,
 				[&] (const SUnclaimedFolder& Folder) { return IsMountPathAtOrBelow(Folder.Path.View(), root); });
 			AppendMoved(pass.Folders, Conversion.Folders);
+			// What is gone in the subtree it has found anew: a folder that came back meanwhile stays.
+			std::erase_if(
+				pass.MovedFolders, [&] (const FString& Folder) { return IsMountPathAtOrBelow(Folder.View(), root); });
 			using FRows = std::vector<SRuleFileUpsert>;
 			const auto take = [] (FRows& To, FRows& Other, FRows& From)
 			{
@@ -2801,6 +2874,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			take(pass.RuleFiles.RuleFileUpserts, pass.RuleFiles.RuleFileRemoves, Conversion.RuleFiles.RuleFileUpserts);
 			take(pass.RuleFiles.RuleFileRemoves, pass.RuleFiles.RuleFileUpserts, Conversion.RuleFiles.RuleFileRemoves);
 		}
+		AppendMoved(pass.MovedFolders, Conversion.MovedFolders);
 		// The files whose metas changed while read go again after the settle window, in this pass, each at most
 		// SourceChangedRetries times (then ConvertBatch reports it); every other file of the batch's subtree was read,
 		// reported, or went, so its count starts again.
@@ -3047,6 +3121,21 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		SPass& pass = Passes.at(PassId);
 		if (!pass.bConverted || pass.PendingDeltas != 0u || pass.OutstandingAnalyze != 0u || pass.bUnclaimedRunning)
 		{
+			return;
+		}
+		if (!pass.MovedFolders.empty() && !pass.bLost)
+		{
+			// Their files went with the records of the new ones. A pass cut short leaves them to the next scan.
+			SRegistryDelta delta;
+			std::set<SGuid> tombstoned;
+			for (const FString& folder : pass.MovedFolders)
+			{
+				AppendTombstonesBelow(Store->Live(), folder, GetFileTimeNow(), tombstoned, delta);
+			}
+			delta.FolderRemoves = std::exchange(pass.MovedFolders, {});
+			pass.bFilesChanged = true;
+			Queue.push_back(SQueuedDelta { std::move(delta), PassId, Pool.GetEpoch() });
+			++pass.PendingDeltas;
 			return;
 		}
 		// RULE002 can only differ when files or records changed, or the rules did (a Validation: severity, Scan.Quiet),

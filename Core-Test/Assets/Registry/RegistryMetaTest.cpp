@@ -17,8 +17,10 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <vector>
 
@@ -572,6 +574,111 @@ TEST(RegistryMeta, TwoRecordsWithOneGuidAnswerForTheSmallestPathAndAMoveWithItsM
 	}
 	EXPECT_EQ(removedWith, 1u);
 	EXPECT_EQ(removedBefore, 1u);
+	registry->ShutDown();
+}
+
+/**
+ * A folder that is gone with files whose assets are elsewhere now: each asset goes from the old path in the commit that brings it to
+ * the new one, so an id leads to its asset at every revision, and listeners hear of moves alone. What went with the folder and is
+ * nowhere else is removed, and the folder too, once its last file is; the tables end as a new scan makes them.
+ */
+TEST(RegistryMeta, AMovedFolderIsNeverWithoutItsAssets)
+{
+	constexpr uint32 kFolders = 24u;
+	const auto guidOf = [] (uint32 I) { return FString::Format("5d1e7a3b9c0f42d68e1a2b3c4d5e{}", 1000u + I); };
+	CMetaTree tree("Перенесення");
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		const FString file = FString::Format("Набори/Набір {}/Колір.png", i);
+		tree.WritePng(file);
+		tree.WriteMeta(file, MetaText(guidOf(i)));
+	}
+	tree.WritePng("Набори/Без мети.png");
+	tree.WritePng("Набори/Зайвий.png");
+	tree.WriteMeta("Набори/Зайвий.png", MetaText(GuidA));
+	jobs::CWorkerPool pool(MakePoolDesc());
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	std::vector<SAssetChangeSet> changes;
+	const SDelegateHandle handle =
+		registry->OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { changes.push_back(Changes); });
+
+	// Scans, and says which of the assets went in one commit and came back in another, and how many moves were told.
+	const std::vector<FString> root = { "/Project" };
+	const auto scan = [&]
+	{
+		changes.clear();
+		const uint64 before = registry->GetRevision();
+		EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
+		std::map<SGuid, std::set<uint64>> removed;
+		std::map<SGuid, std::set<uint64>> added;
+		EXPECT_TRUE(registry->ForEachChangeSince(before, [&] (const SRecordChange& Change)
+		{
+			if (Change.Kind == ERecordChange::Removed || Change.Kind == ERecordChange::Added)
+			{
+				(Change.Kind == ERecordChange::Removed ? removed : added)[Change.Id.Guid].insert(Change.Revision);
+			}
+		}));
+		uint32 moves = 0u;
+		for (const SAssetChangeSet& set : changes)
+		{
+			moves += static_cast<uint32>(set.Moved.size());
+		}
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			EXPECT_EQ(removed[MakeGuid(guidOf(i))], added[MakeGuid(guidOf(i))]) << i;
+			for (const SAssetChangeSet& set : changes)
+			{
+				for (const SAssetChange& change : set.Removed)
+				{
+					EXPECT_NE(change.Id.Guid, MakeGuid(guidOf(i))) << change.MountPath.CStr();
+				}
+			}
+		}
+		return moves;
+	};
+	const auto expectAt = [&] (const char* Folder)
+	{
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			EXPECT_EQ(
+				PathOf(registry->Live(), guidOf(i)), FString::Format("/Project/{}/Набір {}/Колір.png", Folder, i));
+		}
+	};
+	const auto expectAsNew = [&]
+	{
+		jobs::CWorkerPool other(MakePoolDesc());
+		std::unique_ptr<CAssetRegistry> fresh = Open(other, tree.Mounts());
+		EXPECT_EQ(DumpOf(registry->Live()), DumpOf(fresh->Live()));
+		fresh->ShutDown();
+	};
+
+	tree.Rename("Набори", "Інші");
+	EXPECT_EQ(scan(), kFolders + 1u) << "and the one that goes later";
+	expectAt("Інші");
+	EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
+	EXPECT_FALSE(registry->Live().FindFolder("/Project/Набори").has_value());
+	expectAsNew();
+
+	// Into folders below another one, and one asset is deleted: it alone is removed, with a tombstone.
+	tree.Remove("Інші/Зайвий.png");
+	tree.Remove("Інші/Зайвий.png.meta");
+	tree.Rename("Інші", "Архів/Глибше/Набори");
+	EXPECT_EQ(scan(), kFolders);
+	expectAt("Архів/Глибше/Набори");
+	EXPECT_EQ(registry->Live().GetTombstoneCount(), 1u);
+	ASSERT_TRUE(registry->Live().FindTombstone(MakeGuid(GuidA)).has_value());
+	EXPECT_EQ(registry->Live().FindTombstone(MakeGuid(GuidA))->LastPath, "/Project/Інші/Зайвий.png");
+	EXPECT_FALSE(registry->Live().FindFolder("/Project/Інші").has_value());
+	registry->OnAssetsChanged().Remove(handle);
+
+	// Another spelling of the folder, and one asset out of it: the two spellings are never there together.
+	tree.Rename("Архів", "АРХІВ");
+	tree.Rename("АРХІВ/Глибше/Набори/Набір 0/Колір.png", "Осторонь.png");
+	tree.Rename("АРХІВ/Глибше/Набори/Набір 0/Колір.png.meta", "Осторонь.png.meta");
+	ASSERT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
+	EXPECT_EQ(PathOf(registry->Live(), guidOf(0u)), "/Project/Осторонь.png");
+	EXPECT_EQ(PathOf(registry->Live(), guidOf(1u)), "/Project/АРХІВ/Глибше/Набори/Набір 1/Колір.png");
+	expectAsNew();
 	registry->ShutDown();
 }
 
