@@ -331,8 +331,13 @@ TEST(AssetBrowserTest, ATypedFolderBecomesThePlaceWhereItIs)
 	world.Type("dir:/Project/Images");
 	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project") << "it may go on";
 	world.Type(" rock");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project") << "an \"or\" may come";
+	EXPECT_EQ(world.Listed(), (Names_T { "Rock2", "Rock10" })) << "and it is searched all the same";
+	world.Press(ImGuiKey_Enter);
 	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "rock" }));
 	EXPECT_EQ(world.Listed(), (Names_T { "Rock2", "Rock10" }));
+	world.Browser.FocusSearch();
+	world.Run(3u);
 	world.Press(ImGuiKey_Escape);
 	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kImages, "" }));
 	EXPECT_EQ(world.Listed().size(), 4u);
@@ -1290,29 +1295,37 @@ TEST(AssetBrowserTest, AFolderIsTakenOutOfASearchOnceItIsWhole)
 	world.GoTo("/Project");
 	world.Browser.FocusSearch();
 	world.Run(3u);
-	for (const char* const part : { "dir:/Project/Models", " ", "o", "r", " " })
+	for (const char* const part : { "dir:/Project/Models", " rust", " ", "o", "r", " " })
 	{
 		world.Type(part);
 		EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project") << part;
 	}
 	world.Type("dir:/Project/Data");
-	EXPECT_EQ(world.Browser.GetSearch().Text, "dir:/Project/Models or dir:/Project/Data");
+	EXPECT_EQ(world.Browser.GetSearch().Text, "dir:/Project/Models rust or dir:/Project/Data");
 	EXPECT_TRUE(world.Browser.GetSearch().bSeveralFolders);
-	EXPECT_EQ(world.Listed().size(), 6u);
+	EXPECT_EQ(world.Listed().size(), 5u);
+	world.Press(ImGuiKey_Enter);
+	EXPECT_TRUE(world.Browser.GetSearch().bSeveralFolders) << "each belongs to its side of the \"or\"";
 
 	// The folder that is shown, typed once more, leaves the field too.
 	world.GoTo(kModels);
 	world.Browser.FocusSearch();
 	world.Run(3u);
 	world.Type("dir:/Project/Models rust");
+	world.Press(ImGuiKey_Enter);
 	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "rust" }));
 	EXPECT_FALSE(world.Says("dir:/Project/Models"));
 	// So it does when nothing else changes by it: the same search, put over the whole field.
+	world.Browser.FocusSearch();
+	world.Run(3u);
 	world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
 	world.Type("dir:/Project/Models rust");
+	world.Press(ImGuiKey_Enter);
 	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "rust" }));
 	EXPECT_FALSE(world.Says("dir:/Project/Models"));
 	EXPECT_TRUE(world.Says("rust"));
+	world.Browser.FocusSearch();
+	world.Run(3u);
 	world.Press(ImGuiKey_Escape);
 	world.Type("dir:/Project/Models");
 	world.Press(ImGuiKey_Enter);

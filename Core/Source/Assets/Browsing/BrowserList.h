@@ -41,9 +41,9 @@ struct BrowserSearch_D
 
 /**
  * The search that Text means in Folder. A `dir:` term of Text that stands by itself is where the browser goes: it leaves the
- * field and becomes the folder. bTyping: only once something stands behind it that is not the beginning of an "or", or
- * "/Project" would be taken out of "/Project/Models" and out of "/Project or dir:/Engine" while that is being typed. A folder
- * that is not in View stays where it is, for the query to say so.
+ * field and becomes the folder. bTyping: not yet, whatever stands behind it: "/Project" may become "/Project/Models", and
+ * "/Project rust" the beginning of "/Project rust or dir:/Engine". A folder that is not in View stays where it is, for the
+ * query to say so.
  */
 [[nodiscard]] FRT_CORE_API BrowserSearch_D MakeBrowserSearch (
 	const CRegistryView& View,

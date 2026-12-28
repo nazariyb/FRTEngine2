@@ -30,8 +30,7 @@ namespace
 	const SAssetQuery& Query,
 	std::span<const QueryTermRange_D> Terms,
 	FString& Text,
-	FString& Folder,
-	bool bTyping)
+	FString& Folder)
 {
 	if (Query.Folders.size() != 1u)
 	{
@@ -45,12 +44,6 @@ namespace
 	}
 	const FStringView before = Text.View().Left(term->Begin).TrimEnd();
 	const FStringView behind = Text.View().RightChop(term->End).TrimStart();
-	// It may still get longer, or become the first of several folders.
-	constexpr FStringView kOr = "or";
-	if (bTyping && behind.Len() <= kOr.Len() && kOr.StartsWith<ESearchCase::IgnoreCase>(behind))
-	{
-		return false;
-	}
 	// `dir=` is the folder without those below it, which only an empty field asks for.
 	if (!asked.bRecursive && !(before.IsEmpty() && behind.IsEmpty()))
 	{
@@ -79,7 +72,7 @@ BrowserSearch_D MakeBrowserSearch (const CRegistryView& View, FStringView Folder
 	BrowserSearch_D search { FString(Folder), FString(Text) };
 	std::vector<QueryTermRange_D> terms;
 	const std::optional<SAssetQuery> query = SAssetQuery::Parse(Text, nullptr, terms);
-	if (query && !TakeFolder(View, *query, terms, search.Text, search.Folder, bTyping))
+	if (query && (bTyping || !TakeFolder(View, *query, terms, search.Text, search.Folder)))
 	{
 		search.bSeveralFolders = NamesFolder(*query);
 	}
