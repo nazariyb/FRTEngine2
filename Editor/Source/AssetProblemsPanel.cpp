@@ -67,8 +67,7 @@ constexpr const char* kBlender = "Blender";
 	assets::SelectionEntry_D opened;
 	assets::SAssetData data;
 	if (record.has_value() && View.GetRecord(*record, data) && View.Find(data.Id) == record
-		&& (MakeInspectorTarget(View, *record).has_value()
-			|| (!record->IsSubEntry() && data.AssetType == assets::EAssetTypeIndex::DataTable)))
+		&& EditorPanels_T::HasPanel(View, *record))
 	{
 		opened.Asset = data.Id;
 		opened.Path = bField ? Entry.Field : FString();
