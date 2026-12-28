@@ -35,9 +35,9 @@
 #include "../../../Templates/Blank/Source/BlankData.h"
 #include "ReferenceCommandsTestUtils.h"
 
-#include "Assets/Browsing/PickerQuery.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
