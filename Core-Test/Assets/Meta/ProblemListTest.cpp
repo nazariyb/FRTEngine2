@@ -2218,6 +2218,32 @@ TEST(ProblemList, TheNameThatIsOfferedInPlaceOfADevicesIsNoDevicesEither)
 	}
 }
 
+// A row that was deleted, and that no other one took the place of, has no pin and no new name.
+TEST(ProblemList, AReferenceToARowThatIsGoneForGoodCanBeCleared)
+{
+	BrokenProject_T project;
+	const FString table = "07d1a2b3c4d5e6f708192a3b4c5d6e7f";
+	project.Tree.WriteProjectContent(
+		"Data/Скриньки.frt", "$type: frt.DataTable\n$rowType: ProblemTest.Loot\nRows:\n  Лук: { Gold: 9 }\n");
+	project.Tree.WriteMeta("Data/Скриньки.frt", MetaText(table));
+	project.WriteAsset(
+		"Data/Скриня.frt",
+		FString::Format(
+			"$type: ProblemTest.Chest\nLoot: {{ $asset: {}, row: Меч, path: /Project/Data/Скриньки.frt }}\nSize: 3\n",
+			table));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry entry = TakeProblem(world.Entries, Ref002, P("Data/Скриня.frt"), "Loot");
+	ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+	const SProblemFixIt clear = world.FindFix(entry, "Clear");
+	ASSERT_EQ(clear.Label, "Clear") << DescribeFixes(GetProblemFixIts(entry, world.Context())).CStr();
+	world.Press(entry, clear);
+	const FString text = project.Tree.Read("Data/Скриня.frt");
+	EXPECT_FALSE(text.Contains("Меч")) << text.CStr();
+	EXPECT_TRUE(text.Contains("Size: 3")) << text.CStr();
+}
+
 // What the pickers would not let a person choose is not offered either.
 TEST(ProblemList, OnlyWhatTheFieldTakesIsOfferedInPlaceOfWhatIsGone)
 {

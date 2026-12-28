@@ -46,7 +46,8 @@
  *   VCS004    a message only: `git lfs pull` fetches the content
  *   REF001    use one of the assets that the reference may have meant, or clear the field
  *   REF002    pin the row that took the lost id's place (`$id` written into that row of the `.frt` table), when the registry's
- *             problem names one (FindRowPinFix); for a CSV table, whose rows take no pin, confirm the rename
+ *             problem names one (FindRowPinFix), else clear the field; for a CSV table, whose rows take no pin, confirm the
+ *             rename
  *   REF005    confirm the rename; for a model's image that lives in a file of its own, use the file
  *   REF006    write the reference anew, with the id and the path of today; in code, FRT_ASSET with its GUID, as for REF010
  *   TYPE003   drop the field, or copy the line that lets the code read it (meta::FormerNames)

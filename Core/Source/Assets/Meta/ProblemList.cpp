@@ -782,10 +782,14 @@ private:
 				}
 				break;
 			case Ref002:
-				// A row of a `.frt` table keeps its id by a pin, which the lifecycle writes.
+				// A row of a `.frt` table keeps its id by a pin, which the lifecycle writes where a row took the place of the lost one.
 				if (!IsDocumentPath(Entry.Reference.File))
 				{
 					AddConfirmRename();
+				}
+				else if (FixIts.empty() && Entry.Reference.Missing.IsValid())
+				{
+					AddClear();
 				}
 				break;
 			case Ref006:
