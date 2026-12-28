@@ -35,6 +35,7 @@
 #include "../../../Templates/Blank/Source/BlankData.h"
 #include "ReferenceCommandsTestUtils.h"
 
+#include "Assets/Browsing/PickerQuery.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
@@ -838,6 +839,38 @@ TEST(ReplaceReferencesTest, WhatWouldNotFitOrWouldNeedItselfIsNamedAtItsReferrer
 }
 
 
+// "Б" was "А" and "В" was "Б", so that the id which belongs to the label "Б" is the other's: only the first label, or the
+// id itself, says which is meant.
+TEST(ReplaceReferencesTest, APartWhoseLabelMeansAnotherOneIsSaidByItsId)
+{
+	ReferenceWorld_T world("Чужа назва");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Б", "В" },
+		"SubAssets:\n  Renamed:\n    \"material:Б\": \"material:А\"\n    \"material:В\": \"material:Б\"\n");
+	world.WriteModel("Арт/Старий.gltf", kGuidB, { "Дуб" });
+	world.WriteGun(
+		"Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidB, {}, ", sub: \"material:Дуб\"")));
+	world.Open();
+	ASSERT_EQ(world.Where(IdOf(kGuidA, "material:А")), "/Project/Арт/Щит.gltf#material:Б");
+	ASSERT_EQ(world.Where(IdOf(kGuidA, "material:Б")), "/Project/Арт/Щит.gltf#material:В");
+	(void)world.Run(MakeReplace(IdOf(kGuidB, "material:Дуб"), IdOf(kGuidA, "material:А")));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Б")
+		<< world.Read("Зброя/Лук.frt").CStr();
+	world.Undo();
+	(void)world.Run(MakeReplace(IdOf(kGuidB, "material:Дуб"), IdOf(kGuidA, "material:Б")));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:В (old)")
+		<< world.Read("Зброя/Лук.frt").CStr();
+
+	for (const FStringView label : { "material:А", "material:Б" })
+	{
+		const std::optional<SRecordId> part = world.View().Find(IdOf(kGuidA, label));
+		ASSERT_TRUE(part.has_value());
+		const FString copied = MakeReferenceText(world.View(), *part);
+		EXPECT_EQ(FindByReferenceText(world.View(), copied), part) << copied.CStr();
+	}
+}
+
+
 // ---------------- Refresh references ----------------
 
 
@@ -1525,6 +1558,27 @@ TEST(ExtractMaterialsTest, ARemapThatIsNoMapIsLeftToAPerson)
 }
 
 
+TEST(ExtractMaterialsTest, AMaterialWhoseLabelMeansAnotherOneIsBasedOnItself)
+{
+	ReferenceWorld_T world("Своя основа");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Б", "В" },
+		"SubAssets:\n  Renamed:\n    \"material:Б\": \"material:А\"\n    \"material:В\": \"material:Б\"\n");
+	world.Open();
+	const Files_T before = world.Capture();
+	(void)world.Run(MakeExtract({ "material:А", "material:Б" }));
+	EXPECT_EQ(world.EdgesOf("Арт/Щит_Б.frt"), "base: /Project/Арт/Щит.gltf#material:Б")
+		<< world.Read("Арт/Щит_Б.frt").CStr();
+	EXPECT_EQ(world.EdgesOf("Арт/Щит_В.frt"), "base: /Project/Арт/Щит.gltf#material:В (old)")
+		<< world.Read("Арт/Щит_В.frt").CStr();
+	EXPECT_TRUE(world.Read("Арт/Щит.gltf.meta").Contains("\"material:Б\": { $asset"))
+		<< world.Read("Арт/Щит.gltf.meta").CStr();
+	EXPECT_EQ(world.Build("/Project/Арт/Щит_Б.frt"), "");
+	world.Undo();
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
+
 // ---------------- Confirm rename ----------------
 
 TEST(ConfirmRenameTest, ARenamedMaterialOfAModelIsFoundAgain)
@@ -1826,4 +1880,17 @@ TEST(ConfirmRenameTest, ASecondRenameOfAMaterialDoesTheSame)
 		<< world.EdgesOf("Зброя/Меч.frt").CStr();
 }
 
+// "М" was "Н" once, so the id that belongs to the label "Н" is that of "М", and "Н" has the id that "Л" had.
+TEST(ConfirmRenameTest, ANewNameThatMeansAnotherPartIsSaidByItsId)
+{
+	ReferenceWorld_T world("Двічі чужа");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Н", "М" },
+		"SubAssets:\n  Renamed:\n    \"material:Л\": \"material:О\"\n    \"material:М\": \"material:Н\"\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Л\"")));
+	world.Open();
+	(void)world.Run(MakeConfirm(kGuidA, "material:Л", "material:Н"));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Н")
+		<< world.Read("Зброя/Лук.frt").CStr();
+}
 #endif

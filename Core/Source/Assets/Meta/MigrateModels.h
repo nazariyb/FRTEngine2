@@ -79,12 +79,13 @@ struct SAssetMeta;
 /**
  * Gives a material of a model a file of its own: Document gets `base: { $asset: <model>, sub: "material:<label>" }`, so that it
  * looks like the model's material but for what it says itself, and SubAssets, what the model's meta has under that key
- * (EditSubAssets), gets the line of `Remap` by which the model uses the file. Either may be null: that half stands already,
+ * (EditSubAssets), gets the line of `Remap` for Label, the material's, by which the model uses the file. Either may be null: that half stands already,
  * or its turn comes later. The migration does it with the documents that a project has, and the command "Extract materials"
  * (PlanExtractMaterials) with new ones. False, with the reason: one of the two references cannot be written.
  */
 [[nodiscard]] bool ExtractMaterial (
 	const SArchiveRef& Material,
+	FStringView Label,
 	const SArchiveRef& File,
 	reflect::CDataTreeEdit* Document,
 	reflect::CDataTreeEdit* SubAssets,

@@ -719,6 +719,34 @@ protected:
 	}
 
 	/**
+	 * The reference to Record that a file gets. A sub-asset whose label leads to another one is named by the label that it had
+	 * first, whose id it has: the native id, which MakeReference writes of such a one, does not say of what kind it is, and the
+	 * `base:` of a material takes none.
+	 */
+	[[nodiscard]] SArchiveRef MakeReferenceTo (SRecordId Record) const
+	{
+		SArchiveRef reference = MakeReference(View(), Record);
+		const std::optional<SAssetData> owner = GetOwnerData(Record);
+		if (reference.Id.SubId == 0u || !reference.Sub.IsEmpty() || reference.IsRow() || !owner.has_value())
+		{
+			return reference;
+		}
+		FString why;
+		const std::optional<Meta_D> meta = ReadMeta(owner->MountPath, why);
+		const reflect::HDataNode renamed =
+			meta.has_value() ? meta->Meta.SubAssets.GetRoot().FindChild(kRenamedKey) : reflect::HDataNode();
+		for (const reflect::SDataChild& entry : renamed.GetChildren())
+		{
+			const std::optional<FStringView> old = entry.Value.AsText();
+			if (old.has_value() && MakeSubId(*old) == reference.Id.SubId)
+			{
+				return SArchiveRef::MakeSub(owner->Id.Guid, *old, owner->MountPath);
+			}
+		}
+		return reference;
+	}
+
+	/**
 	 * The reason why the file that Edge stands in cannot get another reference in its place; empty: it can. Only a reference
 	 * by GUID can be written, and only where a document or a meta holds it.
 	 */
@@ -1527,7 +1555,7 @@ private:
 		}
 		else
 		{
-			Line.Changes.push_back(ReferenceChange_D::OfReference(edge.TargetId, MakeReference(View(), *target)));
+			Line.Changes.push_back(ReferenceChange_D::OfReference(edge.TargetId, MakeReferenceTo(*target)));
 		}
 		return {};
 	}
@@ -1784,7 +1812,7 @@ private:
 			&& (part->Id.SubId != Edge.TargetId.SubId
 				|| (IsRowType(part->Type) && part->Id.SubId != MakeRowId(part->Name))))
 		{
-			Changes.push_back(ReferenceChange_D::OfReference(Edge.TargetId, MakeReference(View(), Edge.To)));
+			Changes.push_back(ReferenceChange_D::OfReference(Edge.TargetId, MakeReferenceTo(Edge.To)));
 		}
 		Changes.push_back(ReferenceChange_D::OfAsset(Edge.TargetId.Guid, Owner.Id.Guid, Owner.MountPath));
 	}
@@ -2513,14 +2541,14 @@ private:
 		(void)document.SetScalar(root, "$type", GetTypeName(type));
 		(void)document.SetScalar(root, "$version", version);
 
-		const SArchiveRef base = SArchiveRef::MakeSub(Model.Asset.Id.Guid, Material.Name, Model.Asset.MountPath);
+		const SArchiveRef base = MakeReferenceTo(Material.Record);
 		FString text;
 		FString why;
 		CDataTree tree;
 		SDiagnostic error;
 		std::vector<SAssetOpStep> steps;
-		const bool bPlanned =
-			ExtractMaterial(base, SArchiveRef::MakeAsset(meta.Guid, Path), &document, &Model.SubAssets, why)
+		const bool bPlanned = ExtractMaterial(
+			base, Material.Name, SArchiveRef::MakeAsset(meta.Guid, Path), &document, &Model.SubAssets, why)
 			&& AddMeta(Meta_D { GetMetaPath(Path), meta, {}, false }, steps, why) && document.Finish(tree, &error)
 			&& reflect::EmitDocument(tree, type, text, &error) && AddWrite(Path, text, {}, steps, why);
 		if (!bPlanned)
@@ -3138,6 +3166,9 @@ private:
 			return;
 		}
 		const uint64 lastId = MakeSubId(Last);
+		// The id of a label that another part had is that part's still: then the older one says which is meant.
+		const bool bOfAnother = Label != Older
+			&& std::ranges::any_of(File.Renamed, [&Label] (const auto& Entry) { return Entry.second == Label; });
 		for (const Use_D& use : lost->second.Uses)
 		{
 			const FString said = use.Edge.bGuidTarget
@@ -3157,7 +3188,7 @@ private:
 				use.Edge.TargetId,
 				File.bTable
 					? SArchiveRef::MakeRow(File.Asset.Id.Guid, key, File.Asset.MountPath, MakeSubId(Older))
-					: SArchiveRef::MakeSub(File.Asset.Id.Guid, key, File.Asset.MountPath)));
+					: SArchiveRef::MakeSub(File.Asset.Id.Guid, bOfAnother ? Older.View() : key, File.Asset.MountPath)));
 			OutFiles[use.File].push_back(&use);
 		}
 	}
