@@ -607,6 +607,18 @@ TEST_F(CodeUsesTest_T, ACommandForOneAssetLeavesAUseThatNamesAnotherByNow)
 	const CodePinResult_D dead = PinCodeUses(*Uses, Registry->Live(), { &item, 1u });
 	EXPECT_TRUE(dead.Refused.empty()) << DescribeDiagnostics(dead.Refused).CStr();
 	EXPECT_EQ(ReadSource("A.cpp"), GuidForm(kRock, kRockPath));
+
+	// Unless the choice was made for one that says something else.
+	ASSERT_TRUE(say("/Project/Нема такого.bin"));
+	item.To = "/Project/Дані/Камінь.bin";
+	const CodePinResult_D changed = PinCodeUses(*Uses, Registry->Live(), { &item, 1u });
+	ASSERT_EQ(changed.Refused.size(), 1u);
+	EXPECT_TRUE(changed.Refused[0].Message.Contains("names '/Project/Нема такого.bin'"))
+		<< changed.Refused[0].Message.CStr();
+	EXPECT_EQ(ReadSource("A.cpp"), PathForm("/Project/Нема такого.bin"));
+	item.To = "/Project/Нема такого.bin";
+	EXPECT_TRUE(PinCodeUses(*Uses, Registry->Live(), { &item, 1u }).Refused.empty());
+	EXPECT_EQ(ReadSource("A.cpp"), GuidForm(kRock, kRockPath));
 }
 
 

@@ -110,6 +110,11 @@ public:
 			{
 				return;
 			}
+			// What the lifecycle found when it made a meta is old once somebody added that, and the status table knows it.
+			if (Source == EProblemSource::Lifecycle && Diagnostic.Code == Vcs003 && Options.PairProblems != nullptr)
+			{
+				return;
+			}
 			if (Source == EProblemSource::Analyze && Diagnostic.Code == Type001 && !Options.MissingGameModule.IsEmpty()
 				&& IsWaitingForTypes(subject))
 			{

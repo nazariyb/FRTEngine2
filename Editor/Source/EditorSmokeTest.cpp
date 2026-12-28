@@ -6949,17 +6949,20 @@ void CEditorSmokeTest::CheckProblemsPanel (CEditor& Editor, CEngine& Engine)
 			filter.Code.IsEmpty() ? "(none)" : filter.Code, ofCode));
 	panel.SetFilter(assets::SProblemFilter {});
 
-	// "Go to" an entry with a record if there is one, else the first.
-	uint32 target = 0u;
-	for (uint32 i = 0u; i < entries.size(); ++i)
+	// "Go to" an entry that the browser shows, having no panel of its own: one with a record if there is one, else the first.
+	GoToEntry.reset();
+	for (const assets::SProblemEntry& entry : entries)
 	{
-		if (!entries[i].Type.IsEmpty())
+		if (!CAssetProblemsPanel::HasPanel(registry->Live(), entry)
+			&& (!GoToEntry.has_value() || (GoToEntry->Type.IsEmpty() && !entry.Type.IsEmpty())))
 		{
-			target = i;
-			break;
+			GoToEntry = entry;   // the entry itself: a later list may hold it at another index
 		}
 	}
-	GoToEntry = entries[target];   // the entry itself: a later list may hold it at another index
+	if (!GoToEntry.has_value())
+	{
+		Log("  skip  every asset problem is of something with a panel of its own");
+	}
 }
 
 void CEditorSmokeTest::GoToProblem (CEditor& Editor)

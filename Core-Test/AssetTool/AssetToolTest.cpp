@@ -2481,7 +2481,8 @@ TEST_F(AssetToolTypesTest, TypesShowsATypesFlagsInTextAndInMarkdown)
 // fix over a whole project with its game module loaded and Safety.IdLedger on: the ledger holds a row pin the table lost
 // (its row renamed back by hand), so REF002 offers the pin even in a fresh process, and fix writes `$id` into the row (a
 // PinRow repair line), then appends the ledger (a ledger line); validate's part checks the project's schema lock, which a
-// whole-project run does: the module registers types and has no lock, TYPE002, exit 1. One launch.
+// whole-project run does: the module registers types and has no lock, TYPE002, exit 1. While the table is read-only its pin
+// is refused, and what remains says so once (VCS002), although the registry holds no such problem. Two launches.
 TEST_F(AssetToolTypesTest, FixPinsALedgersRowAppendsTheLedgerAndAWholeRunChecksTheProjectLock)
 {
 	constexpr FStringLiteral tableGuid = "9a3b4a5c6d7e4f809a1b2c3d4e5f6072";
@@ -2508,6 +2509,28 @@ TEST_F(AssetToolTypesTest, FixPinsALedgersRowAppendsTheLedgerAndAWholeRunChecksT
 			"  - {{ Retired: \"{}#{:016x}\", Canonical: \"{}#{:016x}\", Kind: Pin }}\n",
 			tableGuid, assets::MakeRowId("Rifle556"), tableGuid, pin)));
 	ASSERT_FALSE(platform::Stat(LockFile()).has_value());
+
+	const std::filesystem::path tableFile = ProjectDir / "Content" / "Data" / "Ammo.frt";
+	std::filesystem::permissions(
+		tableFile,
+		std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+			| std::filesystem::perms::others_write,
+		std::filesystem::perm_options::remove);
+	const test::SProcessResult kept = RunOnProject({ "fix", "--json" });
+	std::filesystem::permissions(tableFile, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+	EXPECT_EQ(kept.ExitCode, 1) << kept.Output.CStr() << kept.Errors.CStr();
+	const std::vector<reflect::CDataTree> keptLines = ParseJsonLines(kept.Output);
+	if (const reflect::CDataTree* repair = FindJsonLine(keptLines, "action", "PinRow"))
+	{
+		EXPECT_EQ(JsonText(*repair, "outcome"), "refused");
+		EXPECT_TRUE(JsonText(*repair, "reason").Contains("VCS002")) << JsonText(*repair, "reason").CStr();
+	}
+	EXPECT_EQ(
+		std::count_if(
+			keptLines.begin(), keptLines.end(),
+			[] (const reflect::CDataTree& Line) { return JsonText(Line, "code") == "VCS002"; }),
+		1)
+		<< kept.Output.CStr();
 
 	const test::SProcessResult fixed = RunOnProject({ "fix", "--json" });
 	EXPECT_EQ(fixed.ExitCode, 1) << fixed.Output.CStr() << fixed.Errors.CStr();

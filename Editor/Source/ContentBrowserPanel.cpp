@@ -253,9 +253,8 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 	host.Explain = [this, &Context] (const assets::SelectionEntry_D& Entry) { Explain(Context, Entry); };
 	host.ShowReferences = [&Context] (const assets::SelectionEntry_D& Entry)
 	{
-		Context.Selection.Select({ Entry });   // which the viewer follows
-		Context.Panels.ReferenceViewer.bOpen = true;
-		ImGui::SetWindowFocus(ReferenceViewerPanel_T::kName);
+		Context.Selection.Select({ Entry });
+		Context.Panels.ReferenceViewer.Show(Entry.Asset);
 	};
 	host.ReadSaved = [this] { ReadSaved(); };
 	host.Save = [this, &Context] (const assets::SDataViewSettings& Search) { return Save(Context, Search); };

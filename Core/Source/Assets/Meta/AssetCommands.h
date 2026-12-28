@@ -240,7 +240,8 @@ struct AssetCommandOptions_D
  *   RenameRow, DuplicateRows                 Asset, the row; To, the new key (of a duplicate empty: the next free one)
  *   DeleteRows                               Asset, the row; With, the row used instead (invalid: none)
  *   RetryOperation, AbandonOperation         From, the owner root's mount path, `/Project` or `/Engine`
- *   PinCodeUse                               From, `<file>:<line>:<column>`; Asset, what the macro shall name
+ *   PinCodeUse                               From, `<file>:<line>:<column>`; Asset, what the macro shall name; To, the
+ *                                            path that stands in it (empty: any)
  *
  * Repair has no items but Repairs, the lifecycle's own actions. Dev builds only use a command (FRT_WITH_DEV_TOOLS); the
  * record compiles everywhere.

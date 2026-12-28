@@ -10,7 +10,7 @@
  * the registry's, META010 and the row-prefix check are RunValidation's, and the project's schema lock (TYPE002) is
  * checked here against the game module's live types. A project run whose game module is not loaded reports one TYPE001
  * info instead of the documents it could not check, and skips the lock check (--ci fails only on errors). `fix` also
- * applies each REF002's row pin (PinRow, through CAssetRepairs::ApplyFix as the problems panel does) and appends the id
+ * applies each REF002's row pin (PinRow, through ApplyRepairs, as the problems panel's Repair does) and appends the id
  * ledger of each root whose mounts have Safety.IdLedger on. `resave` writes `.frt` documents too: --type=<T> or
  * --redirected, with --drop-unknown=Type.Field (decision 15), each as its own commit.
  *
@@ -256,10 +256,10 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 
 /**
  * fix's row pins: every REF002 in scope (Paths; nullopt: the whole run) whose fix-it is a pin (CollectRowPinFixIts:
- * FindRowPinFix against the live view, the row that took the lost id's place), applied together through ApplyFixes as the
- * problems panel's Apply applies one: one planning cycle (the pins of one table in one op) and one cycle after. Each pin is
- * printed as a repair, applied, refused or not run - with the reason the planner or the writer gave. Returns how many were
- * applied.
+ * FindRowPinFix against the live view, the row that took the lost id's place), applied together through ApplyRepairs as the
+ * problems panel's Repair applies one: the pins of one table in one op, and one look of the lifecycle after them all. Each
+ * pin is printed as a repair, applied, refused or not run - with the reason the planner or the writer gave. Returns how many
+ * were applied.
  */
 uint32 ApplyRowPins (
 	CCommandletContext& Context,
@@ -273,7 +273,7 @@ uint32 ApplyRowPins (
 	{
 		return 0u;
 	}
-	const assets::SRepairReport report = repairs.ApplyFixes(pins);
+	const assets::SRepairReport report = assets::ApplyRepairs(*Run.Registry, pins);
 	uint32 applied = 0u;
 	for (const assets::SLifecycleAction& pin : pins)
 	{
@@ -316,7 +316,7 @@ uint32 ApplyRowPins (
 		const bool bAboutAPin = std::any_of(
 			pins.begin(), pins.end(),
 			[&] (const assets::SLifecycleAction& Pin) { return Pin.Path == problem.Subject; });
-		if (problem.Code == 0u && bAboutAPin
+		if ((problem.Code == 0u || problem.Code == assets::Vcs002) && bAboutAPin
 			&& std::find(Report.Problems.begin(), Report.Problems.end(), problem) == Report.Problems.end())
 		{
 			Report.Problems.push_back(problem);
@@ -516,12 +516,15 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	assets::RunValidation(run.View(), options, problems);
 	CheckProjectLock(Context, bLimited, bStaged, stagedOutside, problems);
 	AddUnreadCode(Context, code, problems);
-	// A refusal of this run's plan (a file it does not write) is no registry problem: shown once, with the rest.
+	// A refusal of this run's plan (a file it does not write) is no registry problem, and neither is one of a row pin: shown
+	// once, with the rest.
 	for (const SDiagnostic& plan : report.Problems)
 	{
-		if (plan.Code == 0u
-			&& std::none_of(
-				problems.begin(), problems.end(), [&] (const SDiagnostic& Problem) { return Problem == plan; }))
+		if ((plan.Code == 0u || plan.Code == assets::Vcs002)
+			&& std::none_of(problems.begin(), problems.end(), [&] (const SDiagnostic& Problem)
+			{
+				return Problem == plan || (plan.Code != 0u && Problem.Code == plan.Code && Problem.Subject == plan.Subject);
+			}))
 		{
 			problems.push_back(plan);
 		}
@@ -621,7 +624,10 @@ int32 RunNewMeta (CCommandletContext& Context)
 		.AddString("verb", "new-meta")
 		.AddUInt("created", result.Created.size())
 		.AddBool("refused", result.bRefused));
-	return result.Problems.empty() ? ExitSuccess : ExitProblems;
+	const bool bFailed = std::any_of(
+		result.Problems.begin(), result.Problems.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; });
+	return bFailed ? ExitProblems : ExitSuccess;
 }
 
 

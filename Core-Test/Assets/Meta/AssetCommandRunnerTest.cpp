@@ -508,6 +508,26 @@ TEST(AssetCommandRunnerTest, UndoAndRedoGoOverOneHistoryWhateverIsSelected)
 	EXPECT_EQ(world.Commands->Redo(), 0u) << "a new command ends what could be done again";
 }
 
+// What takes its own change back takes nothing of anybody else's.
+TEST(AssetCommandRunnerTest, UndoIfLastTakesNoCommandThatCameAfterIt)
+{
+	test::documents::OpenDocuments_T world("Лише останнє", { "Лук", "Меч" });
+	const uint64 first = world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "24"));
+	ASSERT_EQ(world.Commands->WaitFor(first).State, AssetCommandState_E::Applied);
+	const uint64 second = world.Commands->Submit(world.MakeEdit(world.Ids[1], "Damage", "25"));
+	ASSERT_EQ(world.Commands->WaitFor(second).State, AssetCommandState_E::Applied);
+
+	EXPECT_EQ(world.Commands->UndoIfLast(first), 0u);
+	EXPECT_FALSE(world.Documents.HasPending());
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->UndoIfLast(second)).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "24");
+	EXPECT_EQ(world.GetDamage(1u), "10");
+	EXPECT_EQ(world.Commands->UndoIfLast(second), 0u) << "it is taken back already";
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->UndoIfLast(first)).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "10");
+	EXPECT_EQ(world.Commands->UndoIfLast(first), 0u) << "nothing is left";
+}
+
 TEST(AssetCommandRunnerTest, UndoTakesTheEditThatStillWaitsFirst)
 {
 	test::documents::OpenDocuments_T world("Черга правок", { "Лук", "Меч" });

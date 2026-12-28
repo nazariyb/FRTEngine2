@@ -231,6 +231,8 @@ public:
 	// Undoes the history's last entry. One whose command still waits or runs is undone when that has ended, never the entry
 	// before it. The ticket; 0: there is nothing to undo.
 	uint64 Undo ();
+	// The same, but only when that entry is the command of Ticket; 0: another one came after it, or it is not there.
+	uint64 UndoIfLast (uint64 Ticket);
 	uint64 Redo ();
 	/**
 	 * Before the registry, the worker pool and the providers go: drops the commands that wait (NotApplied), waits for the

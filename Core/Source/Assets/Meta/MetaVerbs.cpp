@@ -1,7 +1,9 @@
 #include "Assets/Meta/MetaVerbs.h"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
+#include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
@@ -23,6 +25,7 @@ namespace frt::assets
 namespace
 {
 constexpr FStringLiteral MetasStep = "metas";
+constexpr uint32 kRepairReplans = 2u;   // how often a repair whose files changed since its plan is planned again
 
 [[nodiscard]] SDiagnostic MakeProblem (const CMountTable& Mounts, FStringView Subject, FString Message)
 {
@@ -84,6 +87,89 @@ constexpr FStringLiteral MetasStep = "metas";
 	});
 	return read == platform::EStableRead::Stable ? std::optional<FString>(std::move(bytes)) : std::nullopt;
 }
+
+
+// One op of ApplyRepairs. A worker writes Planned and Problems while it plans, and OnDone reads them after that.
+struct RepairGroup_T
+{
+	std::vector<SLifecycleAction> Actions;
+	std::vector<SLifecycleAction> Planned;   // those of Actions that the op holds
+	std::vector<SDiagnostic> Problems;       // why another one is not in it
+};
+
+
+void AddOutcome (const RepairGroup_T& Group, const AssetOpOutcome_D& Outcome, SRepairReport& Report)
+{
+	const uint32 count = static_cast<uint32>(Group.Planned.size());
+	if (Outcome.State == AssetOpState_E::Applied)
+	{
+		Report.Applied += count;
+		Report.AppliedActions.insert(Report.AppliedActions.end(), Group.Planned.begin(), Group.Planned.end());
+	}
+	else if (Outcome.State == AssetOpState_E::Refused)
+	{
+		Report.Refused += count;
+		Report.RefusedActions.insert(Report.RefusedActions.end(), Group.Planned.begin(), Group.Planned.end());
+	}
+	Report.Problems.insert(Report.Problems.end(), Group.Problems.begin(), Group.Problems.end());
+	std::copy_if(
+		Outcome.Problems.begin(), Outcome.Problems.end(), std::back_inserter(Report.Problems),
+		[&Group] (const SDiagnostic& Problem)
+	{
+		return std::ranges::find(Group.Problems, Problem) == Group.Problems.end();
+	});
+}
+}
+
+
+// ---------------- fix-its ----------------
+
+SRepairReport ApplyRepairs (CAssetRegistry& Registry, std::span<const SLifecycleAction> Actions)
+{
+	CAssetRepairs* const repairs = Registry.GetRepairs();
+	if (repairs == nullptr || Actions.empty())
+	{
+		return {};
+	}
+	// Shared with the ops: one that stops halfway is told of again when somebody finishes it, which may be after this call.
+	const auto report = std::make_shared<SRepairReport>();
+	for (std::vector<SLifecycleAction>& actions : repairs->GroupRepairs(Actions))
+	{
+		report->Planned.insert(report->Planned.end(), actions.begin(), actions.end());
+		const SMount* const mount = Registry.GetMounts().Find(GetMountNameOf(actions.front().Path));
+		const auto group = std::make_shared<RepairGroup_T>();
+		group->Actions = std::move(actions);
+		AssetOpRequest_D request;
+		request.Mount = mount != nullptr ? mount->Id : InvalidMountId;
+		request.MaxReplans = kRepairReplans;
+		request.bKeepForUndo = false;
+		request.Make = [group] (
+			const CAssetWriter& Writer,
+			const CRegistryView& View,
+			SAssetOp& OutOp,
+			std::vector<SDiagnostic>& OutProblems)
+		{
+			const bool bPlanned = PlanRepairs(Writer, View, group->Actions, OutOp, OutProblems, &group->Planned)
+				&& HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
+			group->Problems = OutProblems;
+			return bPlanned;
+		};
+		request.OnDone = [group, report, repairs] (const AssetOpOutcome_D& Outcome)
+		{
+			AddOutcome(*group, Outcome, *report);
+			repairs->CountRepairs(Outcome, static_cast<uint32>(group->Planned.size()));
+		};
+		(void)repairs->SubmitOp(std::move(request));
+	}
+	if (!repairs->WaitForOps())
+	{
+		repairs->DropOps();
+	}
+	SRepairOptions look;
+	look.bDryRun = true;
+	const SRepairReport after = repairs->RunNow(look);
+	report->Problems.insert(report->Problems.end(), after.Problems.begin(), after.Problems.end());
+	return *report;
 }
 
 
@@ -174,7 +260,7 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 				[] (const SLifecycleAction& Action) { return Action.Kind == ELifecycleAction::CreateMeta; });
 			if (create != fixIts.end())
 			{
-				SRepairReport fixed = repairs->ApplyFix(*create);
+				const SRepairReport fixed = ApplyRepairs(Registry, { &*create, 1u });
 				report.Problems.insert(report.Problems.end(), fixed.Problems.begin(), fixed.Problems.end());
 				break;
 			}
@@ -187,6 +273,16 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 		if (HasMeta(view, source))
 		{
 			out.Created.push_back(source);
+			// It is there, and has to be added by hand.
+			const auto refused = std::find_if(
+				report.Problems.begin(), report.Problems.end(), [&] (const SDiagnostic& Problem)
+			{
+				return Problem.Code == Vcs003 && IsFoldEqual(Problem.Subject, source);
+			});
+			if (refused != report.Problems.end())
+			{
+				out.Problems.push_back(*refused);
+			}
 			continue;
 		}
 		bool bExplained = false;

@@ -415,6 +415,13 @@ TEST_F(PlanFilesBuildTest_T, ARebuildThatFailsSaysOnlyWhy)
 	EXPECT_NE(outcome.State, AssetCommandState_E::Applied) << outcome.Text.CStr();
 	EXPECT_FALSE(outcome.Problems.empty());
 	EXPECT_FALSE(outcome.Text.Contains("compare")) << outcome.Text.CStr();
+
+	// Trying again is a build too: it says why it failed, and is done only when there is an output.
+	rebuild.Kind = AssetCommandKind_E::RetryBuild;
+	const AssetCommandOutcome_D again = Commands->WaitFor(Commands->Submit(rebuild));
+	EXPECT_NE(again.State, AssetCommandState_E::Applied) << again.Text.CStr();
+	EXPECT_FALSE(again.Problems.empty());
+	EXPECT_FALSE(service.GetBuildProblems() == nullptr || service.GetBuildProblems()->empty()) << "it is listed still";
 	Commands.reset();
 }
 
@@ -429,7 +436,7 @@ TEST_F(PlanFilesBuildTest_T, ABuildThatIsTriedAgainIsTriedAtOnce)
 	StartCommands();
 	CBuildService& service = MakeService();
 	EXPECT_NE(Build(service, IdOf("/Project/Дірка.gltf")), EEnsureResult::Ready);
-	const uint64 before = service.GetCounters().Failed;
+	const uint64 before = service.GetCounters().Translated;
 	AssetCommandsDesc_D desc;
 	desc.Registry = Registry.get();
 	desc.WorkerPool = Pool.get();
@@ -439,9 +446,10 @@ TEST_F(PlanFilesBuildTest_T, ABuildThatIsTriedAgainIsTriedAtOnce)
 	SAssetCommand retry;
 	retry.Kind = AssetCommandKind_E::RetryBuild;
 	retry.Items.push_back(AssetCommandItem_D { .Asset = FullIdOf("/Project/Дірка.gltf") });
-	EXPECT_EQ(Commands->WaitFor(Commands->Submit(retry)).State, AssetCommandState_E::Applied);
-	(void)service.PumpUntil([&] { return service.GetCounters().Failed > before; }, 30.0);
-	EXPECT_EQ(service.GetCounters().Failed, before + 1u);
+	const AssetCommandOutcome_D again = Commands->WaitFor(Commands->Submit(retry));
+	EXPECT_EQ(service.GetCounters().Translated, before + 1u) << "nobody else asks for it";
+	EXPECT_NE(again.State, AssetCommandState_E::Applied) << "it ends with the build, which fails as before";
+	EXPECT_FALSE(again.Problems.empty());
 	Commands.reset();
 }
 #endif

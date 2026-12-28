@@ -1,9 +1,11 @@
 #pragma once
 
 #include <atomic>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
-#include <set>
+#include <span>
 #include <vector>
 
 #include "CoreTypes.h"
@@ -30,20 +32,18 @@ struct EditorContext_H;
 
 
 /**
- * The Asset problems panel (design §12.8, M4's H4; edits [14], [18], [33]): every problem `validate` would list, over every
- * mount of the editor's registry, filterable by severity, code, type and folder and grouped by asset. Each entry has "Go to"
- * (the browser shows its asset, and the inspector opens it when it is a data asset or a table row, M6), "Open" (the file it names, and its line and
- * column to copy) and the fix-its M4 has (Assets/Meta/ProblemList.h): the lifecycle's actions, applied through
- * CAssetRepairs::ApplyFix and disabled where this process writes nothing, and the commands a person runs elsewhere, shown
- * and copied, never run.
+ * The Asset problems panel (design §12.8): every problem that `validate` lists, over every mount of the editor's registry, and
+ * beside them what fails to build now, what the last cook left out and the operations that did not end. Filtered by plain
+ * text, severity, type and the browser's folder, and grouped by asset, or by the cause where one fix helps many files. Each
+ * line has "Go to" and its fix-its (Assets/Meta/ProblemList.h), each a command (SAssetCommand): one that asks nothing is
+ * submitted at once, and its line says "fixing..." until the problem goes or the refusal stands under it (ProblemFixes_T).
  *
  * The list is RunValidation's, the very function the verb prints (ListAssetProblems), run on a worker over a view the
- * registry handed out, with the panel's options (MakeProblemListOptions: the lifecycle's providers, so no VCS is asked where
- * no lifecycle runs): when the panel first draws, again when the revision or the lifecycle's fix-its and providers
- * (SAssetRepairsStats::Changes) moved while it shows (at most once a second), and whenever something asks (RequestRefresh,
- * or an applied fix waiting for a list without its problem, shown or not). A fix applied in the live editor only queues
- * (AssetRepairs.h): the lifecycle says when it ran and whether it was refused (GetFixResult), and the lists that follow
- * whether its problem went. It polls the revision as the Assets panel does: no subscription.
+ * registry handed out, with the panel's options (MakeProblemListOptions): when the panel first draws, again when something
+ * that it was made from moved while it shows (at most once a second), and whenever something asks (RequestRefresh, or a fix
+ * that waits for a list without its problem, shown or not). It polls the revisions: no subscription. The same worker reads the
+ * last cook's report and finds the external tools; no file is asked for while a line is drawn. What fails to build is asked
+ * for a few times a second while the panel shows (BuildProblems_T).
  */
 class CAssetProblemsPanel
 {
@@ -67,14 +67,22 @@ public:
 	// A new list now, on a worker as always, waited for, and made again until it is of the registry's current revision (the
 	// smoke test: the pump may commit while it waits).
 	void RefreshNow (const EditorContext_H& Context);
-	// "Go to": the browser shows Entry's asset or folder and comes to the front (EditorPanels_T::ShowInBrowser); the inspector
-	// opens the problem's subject at its next draw when it is a data asset or a table row (InspectPath).
+	// "Go to": the data asset, the row or the table that Entry is about opens at its field (EditorPanels_T::OpenAsset). What
+	// has no panel of its own, such as a texture or a folder, the browser shows. A file that is no asset, such as source code,
+	// opens with the program the system has for it.
 	void GoTo (const EditorContext_H& Context, const assets::SProblemEntry& Entry);
+	// Whether what Entry is about has a panel of its own, in which "Go to" opens it.
+	[[nodiscard]] static bool HasPanel (const assets::CRegistryView& View, const assets::SProblemEntry& Entry);
+	// What "Set location..." does with the program that was chosen (SetBlenderLocation); false: it was refused, and the panel
+	// says why.
+	bool SetToolLocation (const EditorContext_H& Context, const std::filesystem::path& Exe);
 	// Before the registry shuts down: cancels a job not started yet and waits for a running one, which reads the registry's
 	// mounts, rules and providers.
 	void ShutDown ();
 
+	// What `validate` lists.
 	[[nodiscard]] const std::vector<assets::SProblemEntry>& GetEntries () const { return Entries; }
+	// Those that the filter leaves of the list and of the lines beside it.
 	[[nodiscard]] const std::vector<assets::SProblemGroup>& GetGroups () const { return Groups; }
 	// The revision of the view the list was made from (NeverRan before the first).
 	[[nodiscard]] uint64 GetShownRevision () const { return RanAt; }
@@ -89,13 +97,13 @@ public:
 private:
 	struct SJob
 	{
-		std::atomic<bool> bRan = false;        // the work ran to its end: Entries are complete
+		std::atomic<bool> bRan = false;        // the work ran to its end: what it made is complete
 		std::atomic<bool> bFinished = false;   // its callable is gone (run, or dropped by a drain)
 		std::vector<assets::SProblemEntry> Entries;
-		uint64 Revision = 0u;
-		uint64 Changes = 0u;   // SAssetRepairsStats::Changes when its view was taken
-		uint64 MadeMs = 0u;    // GetLifecycleNowMs then
-		double Milliseconds = 0.0;
+		assets::LastCook_D Cook;
+		std::vector<assets::ToolLine_D> Tools;
+		assets::ProblemListInputs_D Inputs;
+		uint64 MadeMs = 0u;   // GetLifecycleNowMs when its view was taken
 	};
 
 
@@ -124,45 +132,104 @@ private:
 	struct SRow
 	{
 		uint32 Group = 0u;
-		int32 Entry = -1;   // -1: the group's header
+		int32 Entry = -1;        // -1: the group's header
+		bool bOutcome = false;   // the line under Entry's: what became of its fix
 	};
 
 
+	// The file dialog's answer, which may come after the panel is gone.
+	struct FileAnswer_T
+	{
+		std::filesystem::path Picked;   // empty: none
+		std::atomic<bool> bDone = false;
+	};
+
+
+	[[nodiscard]] assets::ProblemListInputs_D GetInputs (const EditorContext_H& Context) const;
+	[[nodiscard]] assets::SProblemFixContext MakeFixContext (const EditorContext_H& Context) const;
+	[[nodiscard]] const assets::SProblemEntry& GetLine (uint32 Index) const;
+	// The line with the focus of the keys keeps it when the lists change: what it was, and where that is now.
+	[[nodiscard]] std::optional<assets::SProblemEntry> GetCurrent () const;
+	void FindCurrent (const std::optional<assets::SProblemEntry>& Was);
 	void StartRefresh (const EditorContext_H& Context, bool bUrgent);
 	// Starts a list when one is due (see the class comment).
 	void MaybeRefresh (const EditorContext_H& Context, bool bVisible);
+	// Has a worker look at the time of the last cook now and then: one in a terminal moves nothing else that the panel sees.
+	void WatchCooks ();
 	// Takes a finished job's list; false while it runs.
 	bool TakeJob ();
+	// The lines beside the list, where what they say is known on the main thread.
+	void UpdateLines (const EditorContext_H& Context);
+	void UpdateFixes (const EditorContext_H& Context);
 	void Rebuild ();
-	void ResolvePendingFixes (CEngine& Engine);
-	void DrawFilters ();
+	[[nodiscard]] bool IsOpen (const assets::SProblemGroup& Group) const;
+	void RebuildRows ();
+	void DrawFilters (const EditorContext_H& Context);
+	void DrawButtons (const EditorContext_H& Context);
+	void DrawTools (const EditorContext_H& Context);
+	void DrawRows (const EditorContext_H& Context);
+	void DrawHeader (const EditorContext_H& Context, const assets::SProblemGroup& Group);
 	void DrawEntry (const EditorContext_H& Context, uint32 Index);
-	void ApplyFix (CEngine& Engine, uint32 Index, const assets::SProblemFixIt& Fix);
+	void DrawOutcome (const assets::ProblemFix_D& Fix);
+	void DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix);
+	[[nodiscard]] bool IsEnabled (const EditorContext_H& Context, const assets::SProblemFixIt& Fix) const;
+	void PressFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix);
+	[[nodiscard]] const std::vector<assets::SProblemFixIt>& GetFixIts (const EditorContext_H& Context, uint32 Index);
+	void FixAllSafe (const EditorContext_H& Context);
+	void ChooseTool (const EditorContext_H& Context, FStringView Tool);
+	void TakeChosenTool (const EditorContext_H& Context);
+	void OpenFile (const EditorContext_H& Context, const SDiagnostic& Problem);
+	static void ShowInBrowser (const EditorContext_H& Context, const assets::SProblemEntry& Entry);
+	void Copy (FStringView Text);
+	void CopyLine (const assets::SProblemEntry& Entry);
 	void Post (FString Text, bool bError);
+	void DrawStatus ();
 
 	std::vector<assets::SProblemEntry> Entries;
-	std::vector<std::optional<std::vector<assets::SProblemFixIt>>> FixIts;   // per entry, asked when first drawn
+	std::vector<assets::SProblemEntry> Lines;                                // beside the list; their indices follow on
+	std::vector<assets::SProblemEntry> CookLines;                            // those of Lines that the worker made
+	std::vector<std::optional<std::vector<assets::SProblemFixIt>>> FixIts;   // per entry and line, asked when first drawn
 	std::vector<assets::SProblemGroup> Groups;
 	std::vector<SRow> Rows;
 	std::vector<FString> Types;
-	std::set<FString> Collapsed;   // assets whose group is folded
+	std::vector<assets::ToolLine_D> Tools;
+	std::map<FString, bool> Opened;   // whether the user opened or closed a group, by asset or cause; any other is as at first
 	assets::SProblemFilter Filter;
 	assets::SValidationCounts Counts;
+	assets::ProblemFixes_T Fixes;
+	std::vector<assets::ProblemFix_D> ShownFixes;   // as Rows has them
+	assets::BuildProblems_T BuildProblems;
+	std::vector<assets::SProblemEntry> Operations;
 	std::shared_ptr<SJob> Job;
-	jobs::CWorkerPool* Pool = nullptr;   // the job's, for ShutDown
-	uint64 CancelGroup = 0u;             // the panel's jobs, cancelled by ShutDown
+	std::shared_ptr<FileAnswer_T> ToolAnswer;   // null: no dialog is open
+	jobs::CWorkerPool* Pool = nullptr;          // the job's, for ShutDown
+	uint64 CancelGroup = 0u;                    // the panel's jobs, cancelled by ShutDown
+	assets::ProblemListInputs_D Inputs;         // the list's
 	uint64 RanAt = NeverRan;
-	uint64 ListChanges = 0u;        // the list's SAssetRepairsStats::Changes
-	uint64 ListMs = 0u;             // when the list's view was taken (GetLifecycleNowMs)
-	uint64 FixItsChanges = ~0ull;   // the Changes FixIts were asked at
+	uint64 FixItsChanges = NeverRan;   // SAssetRepairsStats::Changes that FixIts and SafeCount were asked at
+	uint32 SafeCount = 0u;             // what "Fix all safe" would do
+	bool bSafeCounted = false;
 	uint32 RowsDrawn = 0u;
-	double RefreshedAt = -1.0e9;   // ImGui time of the last start
-	double Milliseconds = 0.0;
-	bool bRefreshRequested = false;
-	bool bRowsDirty = true;
-	std::vector<assets::SPendingFix> Pending;
-	FString Status;
+	int32 Current = -1;            // the entry or line that has the focus of the keys
+	int32 CurrentRow = -1;         // Current's place in Rows; -1: it is in none
+	int32 RowsMoved = 0;           // by how many rows CurrentRow moved when Rows were made anew, until they are drawn
+	ImVec2 RowsSeen;               // where the part of Rows that showed last began and ended, in pixels
+	double RefreshedAt = -1.0e9;   // when the last job started, in seconds
+	// FindLastCookTime's answer, which a worker puts here, and when it was last asked for, in seconds.
+	std::shared_ptr<std::atomic<int64>> CookSeen = std::make_shared<std::atomic<int64>>(0);
+	double CooksWatchedAt = -1.0e9;
+	int64 LastCookTime = 0;   // the list's; 0: none
+	FString LastCookTarget;
+	FString Status;             // what the panel itself did last
+	double StatusSince = 0.0;   // in seconds
 	bool bStatusIsError = false;
+	bool bInFolder = false;   // only what is in the browser's folder
+	bool bRefreshRequested = false;
+	bool bLinesDirty = false;
+	bool bRowsDirty = true;
+	bool bFocusFilter = false;
 	bool bFocused = false;
+	bool bLineFocused = false;   // Current had the keyboard when it was last drawn, and none of its buttons
+	bool bVisible = false;       // it showed in the last frame
 };
 }

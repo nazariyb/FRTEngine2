@@ -321,6 +321,37 @@ struct SStep
 	return Node;
 }
 
+// Whether Path names a key that Node's value has of its own and that no field reads: one that the type does not know (Canonical
+// empty), or a former name beside the name that the field has now.
+[[nodiscard]] bool IsUnknownKey (
+	const CDataTreeEdit& Tree,
+	uint32 Node,
+	std::span<const FStringView> Path,
+	FStringView Canonical) noexcept
+{
+	if (Path.empty() || Path.back().StartsWith('$'))
+	{
+		return false;
+	}
+	const uint32 owner = FindPath(Tree, Node, Path.first(Path.size() - 1u));
+	if (owner == InvalidNode || Tree.GetKind(owner) != EDataNodeKind::Map
+		|| Tree.FindChild(owner, Path.back()) == InvalidNode)
+	{
+		return false;
+	}
+	const uint32 dot = Canonical.FindLast('.');
+	const FStringView name = dot != FStringView::NotFound ? Canonical.RightChop(dot + 1u) : Canonical;
+	return Canonical.IsEmpty() || (name != Path.back() && Tree.FindChild(owner, name) != InvalidNode);
+}
+
+// Whether Value can stand for a whole document in place of Document: it says the same type.
+[[nodiscard]] bool HasTypeOf (HDataNode Value, HDataNode Document) noexcept
+{
+	const HDataNode type = Value.IsMap() ? Value.FindChild("$type") : HDataNode();
+	const HDataNode wanted = Document.IsMap() ? Document.FindChild("$type") : HDataNode();
+	return type.IsScalar() && wanted.IsScalar() && type.GetText() == wanted.GetText();
+}
+
 // The maps at Segments below Node, made where absent or not a map; the last one's id.
 uint32 EnsureMaps (CDataTreeEdit& Tree, uint32 Node, std::span<const FStringView> Segments)
 {
@@ -973,7 +1004,25 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 		raw.pop_back();
 	}
 	FString canonical;
-	if (!raw.empty() && !reflect::CanonicalReflectedPath(Types(), objectType, JoinPath(raw), canonical))
+	const bool bNamesField =
+		raw.empty() || reflect::CanonicalReflectedPath(Types(), objectType, JoinPath(raw), canonical);
+	if (edit.Op == EReflectedEditOp::Reset && !bNote && IsUnknownKey(Tree, object, raw, canonical))
+	{
+		// It can only go: no edit sets what no field is. The undo brings back the whole value that it was in.
+		SAssetCommand inverse;
+		inverse.Target = Command.Target;
+		inverse.Edit.Op = EReflectedEditOp::Set;
+		(void)Tree.FinishSubtree(object, inverse.Edit.Value);
+		const uint32 owner = FindPath(Tree, object, std::span<const FStringView>(raw).first(raw.size() - 1u));
+		if (!Tree.Remove(owner, raw.back()))
+		{
+			Tree.Reset(Finished);
+			(void)Fail(OutError, FString::Format("'{}' cannot be taken out", edit.FieldPath));
+			return std::nullopt;
+		}
+		return inverse;
+	}
+	if (!bNamesField)
 	{
 		(void)Fail(
 			OutError, FString::Format("'{}' names no field of {}", edit.FieldPath, Types().Get(objectType)->Name));
@@ -988,6 +1037,16 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 		return std::nullopt;
 	}
 	const bool bWholeRow = segments.empty() && !bNote;
+	if (bWholeRow && !IsTable() && edit.Op == EReflectedEditOp::Set
+		&& HasTypeOf(edit.Value.GetRoot(), Finished.GetRoot()))
+	{
+		SAssetCommand inverse;
+		inverse.Target = Command.Target;
+		inverse.Edit.Op = EReflectedEditOp::Set;
+		(void)Tree.FinishSubtree(object, inverse.Edit.Value);
+		Tree.Reset(edit.Value);
+		return inverse;
+	}
 	if (bWholeRow && (!IsTable() || edit.Op != EReflectedEditOp::Set))
 	{
 		(void)Fail(OutError, "an edit names a field");

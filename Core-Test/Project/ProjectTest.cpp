@@ -1,10 +1,12 @@
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Containers/String.h"
+#include "Log/LogCapture.h"
 #include "Platform/Platform.h"
 #include "Project/Project.h"
 #include "Project/UserRegistry.h"
@@ -321,6 +323,33 @@ TEST_F(ProjectTest, RecentProjectsAreOneEntryPerProjectNewestFirst)
 	project::RemoveRecentProject(b);
 	ASSERT_EQ(project::GetRecentProjects().size(), 1u);
 	EXPECT_TRUE(IsSame(project::GetRecentProjects()[0].File, a));
+}
+
+// Nobody waits for the answer of a save that starts and closes an engine or an editor: the log has to say that the list, or a
+// setting, is not kept.
+TEST_F(ProjectTest, AListOfRecentProjectsThatCannotBeWrittenIsSaidInTheLog)
+{
+	const std::filesystem::path a = MakeProject("A", "A", "");
+	project::AddRecentProject(a);
+	const std::filesystem::path list = project::GetUserDataDir() / "Projects.ini";
+	frt::test::CLogCapture log;
+	{
+		const std::ifstream held(list, std::ios::binary);
+		ASSERT_TRUE(held.is_open());
+		project::AddRecentProject(MakeProject("B", "B", ""));
+		project::RemoveRecentProject(a);
+	}
+	EXPECT_EQ(project::GetRecentProjects().size(), 1u);
+	ASSERT_EQ(log.GetEntries().size(), 2u);
+	for (const frt::test::CLogCapture::SEntry& entry : log.GetEntries())
+	{
+		EXPECT_EQ(entry.Level, frt::log::ELevel::Warning);
+		EXPECT_TRUE(entry.Text.Contains(FString::FromPath(list))) << entry.Text.CStr();
+	}
+	log.Clear();
+	project::AddRecentProject(MakeProject("B", "B", ""));
+	EXPECT_EQ(project::GetRecentProjects().size(), 2u);
+	EXPECT_TRUE(log.GetEntries().empty()) << log.GetEntries().front().Text.CStr();
 }
 
 TEST_F(ProjectTest, NonAsciiDirectoriesAndEngineNames)

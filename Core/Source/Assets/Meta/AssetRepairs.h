@@ -56,7 +56,8 @@ class CWorkerPool;
  * bLfsPointer from the first bytes of a file under 1024 bytes, read only when it is hashed; Committed from the provider,
  * asked only when a run sets bNeedCommitted. Besides the lifecycle's own problems a run reports VCS001 for a meta whose
  * bytes hold CRLF, VCS002 for a repair the VCS refused and VCS003 for a meta created here that StatusOf calls untracked
- * beside a tracked source, all under EProblemSource::Lifecycle with the rule files' Validation: overrides applied.
+ * beside a tracked source (without a status table, SetStatusTable), all under EProblemSource::Lifecycle with the rule files'
+ * Validation: overrides applied.
  */
 namespace frt::assets
 {
@@ -79,7 +80,7 @@ struct SRegistryDelta;
  * (bVcsHold) until the last call.
  *
  * bLive: the registry ticks the repairs from its Pump with the wall clock (GetLifecycleNowMs), as the editor does. Off
- * (tool hosts, and tests that pass their own clock to Tick or Settle), only RunNow, ApplyFix and explicit ticks act.
+ * (tool hosts, and tests that pass their own clock to Tick or Settle), only RunNow, WaitForOps and explicit ticks act.
  */
 struct SLifecycleDesc
 {
@@ -123,15 +124,13 @@ struct SRepairReport
 	std::vector<SLifecycleAction> AppliedActions;
 	std::vector<SLifecycleAction> RefusedActions;
 	std::vector<SDiagnostic> Problems;
-	// A live host's ApplyFix: the queued fix, whose outcome GetFixResult tells (0: nothing was queued).
-	uint64 Ticket = 0u;
 };
 
 
 // What became of one of a report's Planned actions, so that a verb prints a repair only as what it was.
 enum class ERepairOutcome : uint8
 {
-	NotRun,    // no op ran it: a dry run, a held run, a reader's, an op planned for a writer since rebuilt, a queued fix
+	NotRun,    // no op ran it: a dry run, a held run, a reader's, an op planned for a writer since rebuilt
 	Applied,   // its op ran
 	Refused,   // its op was refused (VCS002): nothing written, and it stays a proposal
 };
@@ -141,18 +140,6 @@ enum class ERepairOutcome : uint8
 	const SRepairReport& Report,
 	const SLifecycleAction& Action);
 
-// What became of a fix a live host queued (CAssetRepairs::GetFixResult).
-enum class EFixResult : uint8
-{
-	Queued,       // not run yet: it waits for a quiet registry, a writer and settled providers
-	Applied,      // its ops ran; the problem goes with the delta that follows
-	Refused,      // the VCS or the writer refused an op: a VCS002 says so
-	NotApplied,   // nothing could be planned (the tree moved on), or nothing writes here
-	Forgotten,    // too old: only the last FixResultsKept outcomes are kept
-};
-
-inline constexpr uint32 FixResultsKept = 64u;
-
 
 // What the runtime holds now (Core-Test; the Stats panel may show it).
 struct SAssetRepairsStats
@@ -160,8 +147,9 @@ struct SAssetRepairsStats
 	uint64 Runs = 0u;            // lifecycle runs whose result was committed
 	uint32 TrackedEvents = 0u;   // paths whose event time is kept (the delays' clocks)
 	// Moves whenever what GetFixIts or GetProvider answer may have changed, which the registry's revision does not show: a
-	// run's fix-its replaced, an op's outcome, a fix applied, a provider settled. The problems panel lists again then.
+	// run's fix-its replaced, an op's outcome, a fix asked for, a provider settled. The problems panel lists again then.
 	uint64 Changes = 0u;
+	uint64 ActionsRead = 0u;   // by GetFixIts, those included that it read to find the others by their asset
 };
 
 
@@ -331,8 +319,7 @@ struct SAssetRepairsDesc
  * are one proposal set: their ops run in one worker job, after IsBusy is asked once more and the expected writes are
  * registered with the watcher. While the provider of a mount it repairs IsBusy, and for VcsSettleMs after (WaitForVcs),
  * until the providers are settled, and while the watcher holds events back (a burst, an overflow), runs report without
- * repairing; IsBusy is polled every 100 ms only while that hold keeps something pending. A fix-it is a command: no hold
- * applies to its op.
+ * repairing; IsBusy is polled every 100 ms only while that hold keeps something pending.
  *
  * What a person asks for joins one queue (SubmitOp, SubmitRetry, SubmitAbandon) and runs before the lifecycle's own runs, one
  * at a time, in the order submitted. It does not wait for a quiet registry, only for the end of the initial scan, for
@@ -340,10 +327,7 @@ struct SAssetRepairsDesc
  * would read; what else changed under it, its preconditions find. While the VCS rewrites the tree it is refused. What it
  * replaces and trashes is kept first (OpUndo.h) and forgotten when this object starts and ends.
  *
- * RunNow is for tool hosts only and blocks until it has applied. ApplyFix blocks the same way in a tool host. In a live host
- * it registers the expected writes, submits the op and returns a report with only Planned filled; the outcome arrives as the
- * next delta's problems (VCS002 when refused, the fixed problem gone otherwise), in the registry's counters, and for that
- * one fix in GetFixResult(report.Ticket).
+ * RunNow is for tool hosts only and blocks until it has applied.
  */
 class FRT_CORE_API CAssetRepairs
 {
@@ -379,17 +363,14 @@ public:
 	bool Settle (uint64 NowMs, double TimeoutSeconds = 30.0);
 	// AssetTool verbs: synchronous, with no delays.
 	[[nodiscard]] SRepairReport RunNow (const SRepairOptions& Options);
-	// Fix-its are not stored on a diagnostic: the panel and `validate --fix` ask here, and apply with ApplyFix. Besides the
-	// lifecycle's own, a REF002 offers its row pin (PinRow) when FindRowPinFix reads one from it against the live view and
-	// the table is a `.frt` document (a CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes).
+	// Whoever runs repairs as an op of the queue says how many it was to make, once it has ended: they are counted with those of
+	// the lifecycle's own runs (SAssetRegistryCounters::RepairsApplied, RepairsRefused).
+	void CountRepairs (const AssetOpOutcome_D& Outcome, uint32 Repairs);
+	// Fix-its are not stored on a diagnostic: the panel and `validate --fix` ask here. What applies one is an op of the queue
+	// (GroupRepairs, SubmitOp): the Repair command, or ApplyRepairs (MetaVerbs.h) in a tool host. Besides the lifecycle's own,
+	// a REF002 offers its row pin (PinRow) when FindRowPinFix reads one from it against the live view and the table is a `.frt`
+	// document (a CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes).
 	[[nodiscard]] std::vector<SLifecycleAction> GetFixIts (const SDiagnostic& Problem) const;
-	[[nodiscard]] SRepairReport ApplyFix (const SLifecycleAction& FixIt);
-	// Several fix-its as one fix (`assets fix`'s row pins): planned in one cycle - the pins of one table in one op - and one
-	// cycle after, rather than two per fix-it. Live: one queued fix, one ticket.
-	[[nodiscard]] SRepairReport ApplyFixes (std::span<const SLifecycleAction> FixIts);
-	// The outcome of the fix ApplyFix queued as Ticket (SRepairReport::Ticket); OutMessage: why it was refused or not applied.
-	// Queued fixes run one at a time, in the order they were applied.
-	[[nodiscard]] EFixResult GetFixResult (uint64 Ticket, FString* OutMessage = nullptr) const;
 
 	// Queues Request; its ticket, never 0 but while this object shuts down. Nothing is refused here: OnDone tells it. An op
 	// (Op) that stands unfinished in the journal by its turn is finished, not begun anew, as SubmitRetry does it: what takes
@@ -423,8 +404,8 @@ public:
 	bool WaitForOps (TFunctionRef<bool()> Done, double TimeoutSeconds);
 	/**
 	 * Actions as the ops that apply them, each group one op of PlanRepairs. An action that belongs to a set (the ReGuids of one
-	 * batch, a repair refused together with others) brings the others with it, as ApplyFix does; that they were refused before
-	 * is forgotten, and the lifecycle looks again once the ops have run.
+	 * batch, a repair refused together with others) brings the others with it; that they were refused before is forgotten, and
+	 * the lifecycle looks again once the ops have run.
 	 */
 	[[nodiscard]] std::vector<std::vector<SLifecycleAction>> GroupRepairs (std::span<const SLifecycleAction> Actions);
 
@@ -441,6 +422,12 @@ public:
 	[[nodiscard]] bool AreProvidersSettled () const noexcept;
 	// The provider a mount uses now (null: None, or not settled yet). `status` and the Stats panel name it per mount.
 	[[nodiscard]] IVcsProvider* GetProvider (MountId Mount) const noexcept;
+	/**
+	 * A table beside the registry knows the status of every file (VcsStatusTable_T) from here on; empty: no longer. While it
+	 * does, nobody here asks a provider for the status of what the lifecycle made, and VCS003 is the table's alone to say:
+	 * OnWritten is called when repairs wrote files, which the watcher does not tell of, since they were expected.
+	 */
+	void SetStatusTable (std::function<void()> OnWritten);
 	[[nodiscard]] SAssetRepairsStats GetStats () const noexcept;
 
 	struct SImpl;
@@ -471,8 +458,7 @@ private:
  *                 whose winner cannot be read or does not hold the GUID, and what was copied together with either
  *   KeepAliasB    WriteFile of the broken meta as the METAS copy of the kept GUID (or a minimal meta without one), with
  *                 the other GUIDs in its Aliases
- *   PinRow        WriteFile of the `.frt` table with `$id` in the row (PlanRowPin, DocumentWriters.h): REF002's fix-it; a
- *                 cycle plans every pin of one table as one op (PlanRowPins)
+ *   PinRow        WriteFile of the `.frt` table with `$id` in the row (PlanRowPin, DocumentWriters.h): REF002's fix-it
  *
  * OutLeftOut: of ReGuids, why each was left out (empty: the op holds it); those reasons are then not in OutProblems.
  */
@@ -484,13 +470,15 @@ private:
 	std::vector<SDiagnostic>& OutProblems,
 	std::vector<FString>* OutLeftOut = nullptr);
 
-// PlanRepairOp for one group of GroupRepairs, in which there may also be several row pins of one table.
+// PlanRepairOp for one group of GroupRepairs, in which there may also be several row pins of one table. OutPlanned, when
+// given: those of Actions that the op holds; why another one is left out is in OutProblems.
 [[nodiscard]] FRT_CORE_API bool PlanRepairs (
 	const CAssetWriter& Writer,
 	const CRegistryView& View,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
-	std::vector<SDiagnostic>& OutProblems);
+	std::vector<SDiagnostic>& OutProblems,
+	std::vector<SLifecycleAction>* OutPlanned = nullptr);
 
 /**
  * Gives each step of Op that moves, trashes or copies a file the hash of that file, and each that writes over one the hash of

@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -290,6 +291,33 @@ TEST(ConfigTest, LoadingTheUserLayerRecordsTheSaveTarget)
 	config.Set("Display", "MonitorIndex", 1);
 	EXPECT_TRUE(config.Save());
 	EXPECT_TRUE(std::filesystem::exists(userPath));
+
+	std::filesystem::remove_all(userPath.parent_path());
+}
+
+
+// Written in place, a crash in the middle of a save would leave no settings at all. A program that holds the old file open and
+// does not let it go stands for the crash here: the save fails, and nothing of the old file is touched.
+TEST(ConfigTest, ASaveThatFailsLeavesTheOldFileWhole)
+{
+	const std::filesystem::path userPath = WriteLayerFile("whole.ini", "[Display]\nMonitorIndex=3\n");
+	CConfig config;
+	ASSERT_TRUE(config.LoadLayer(EConfigLayer::User, userPath));
+	config.Set("Display", "MonitorIndex", 1);
+	{
+		const std::ifstream held(userPath, std::ios::binary);
+		ASSERT_TRUE(held.is_open());
+		EXPECT_FALSE(config.Save());
+	}
+	EXPECT_EQ(ReadFile(userPath), "[Display]\nMonitorIndex=3\n");
+	uint32 files = 0u;
+	for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(userPath.parent_path()))
+	{
+		++files;
+	}
+	EXPECT_EQ(files, 1u) << "nothing of the save that failed is left";
+	EXPECT_TRUE(config.Save());
+	EXPECT_EQ(ReadFile(userPath), "[Display]\nMonitorIndex=1\n");
 
 	std::filesystem::remove_all(userPath.parent_path());
 }

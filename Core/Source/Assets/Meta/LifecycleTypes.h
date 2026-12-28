@@ -156,7 +156,7 @@ struct SLifecycleFacts
  * MoveMeta and FixMetaCase are apart because `fix` applies a case fix and never a relink.
  *
  * PinRow is no lifecycle proposal: it is REF002's fix-it (§4.3, M5), which CAssetRepairs::GetFixIts offers from the
- * registry's problem (FindRowPinFix) so that the problems panel and `fix` apply it through ApplyFix like any other.
+ * registry's problem (FindRowPinFix) so that the problems panel and `fix` apply it like any other.
  */
 enum class ELifecycleAction : uint8
 {

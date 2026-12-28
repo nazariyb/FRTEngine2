@@ -8,7 +8,7 @@
 // a rewrite past the op journal's step limit is refused alone and never takes the rest of its op (or the dedupe's metas)
 // down with it; once an op is left unfinished in the journal, the writer's later ops are not run; the dedupe rewrites a
 // `.frt` loser's `$asset` with its batch's map, in the op that re-GUIDs its meta, and leaves the winner as it is;
-// REF002's pin is a fix-it of the problems panel and ApplyFix writes `$id` into the row so the references resolve again,
+// REF002's pin is a fix-it of the problems panel and ApplyRepairs writes `$id` into the row so the references resolve again,
 // several pins of one table go in as one op (a row that cannot take its pin refused alone), and a limited run that names
 // nothing collects none; validate reports one TYPE001 info instead of the documents it cannot check without the game
 // module, META010 for a ledger behind its redirects, a table meta's SubAssets.Renamed written without `row:`, and the
@@ -739,6 +739,8 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	tree.WriteDocument(
 		"Chest.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot),
 		GuidChest);
+	tree.WriteDocument(
+		"Друга.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot), GuidB);
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 	EXPECT_TRUE(ProblemsAt(rig.View(), P("Chest.frt"), Ref002).empty());
@@ -759,14 +761,25 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(dangling[0], context);
 	ASSERT_EQ(fixIts.size(), 1u) << dangling[0].Message.CStr();
 	EXPECT_EQ(fixIts[0].Kind, EProblemFixKind::Apply);
-	EXPECT_EQ(fixIts[0].Action.Kind, ELifecycleAction::PinRow);
-	EXPECT_EQ(fixIts[0].Action.Path, P("Data/Loot.frt"));
-	EXPECT_EQ(fixIts[0].Action.Row, "Rifle556");
-	EXPECT_EQ(fixIts[0].Action.Pin, MakeRowId("Rifle"));
+	ASSERT_EQ(fixIts[0].Command.Repairs.size(), 1u);
+	const SLifecycleAction& action = fixIts[0].Command.Repairs[0];
+	EXPECT_EQ(action.Kind, ELifecycleAction::PinRow);
+	EXPECT_EQ(action.Path, P("Data/Loot.frt"));
+	EXPECT_EQ(action.Row, "Rifle556");
+	EXPECT_EQ(action.Pin, MakeRowId("Rifle"));
 	EXPECT_TRUE(fixIts[0].Disabled.IsEmpty()) << fixIts[0].Disabled.CStr();
 	EXPECT_TRUE(fixIts[0].Label.Contains("Rifle556")) << fixIts[0].Label.CStr();
 
-	const SRepairReport applied = rig.Repairs().ApplyFix(fixIts[0].Action);
+	// Two assets name the lost row, and it takes its pin once.
+	std::vector<SProblemEntry> entries(2u);
+	entries[0].Problem = dangling[0];
+	const std::vector<SDiagnostic> other = ProblemsAt(rig.View(), P("Друга.frt"), Ref002);
+	ASSERT_EQ(other.size(), 1u);
+	entries[1].Problem = other[0];
+	EXPECT_EQ(GetSafeFixes({ &entries[1], 1u }, context).size(), 1u);
+	EXPECT_EQ(GetSafeFixes(entries, context), std::vector<SLifecycleAction> { action });
+
+	const SRepairReport applied = ApplyRepairs(*rig.Registry, { &action, 1u });
 	EXPECT_EQ(applied.Applied, 1u) << Describe(applied.Problems).CStr();
 	const FString pinned = tree.Read("Data/Loot.frt");
 	EXPECT_TRUE(pinned.Contains(FString::Format("$id: ${:016x}", MakeRowId("Rifle")))) << pinned.CStr();
@@ -782,6 +795,92 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	EXPECT_TRUE(refused[0].Message.Contains("has a $id already")) << refused[0].Message.CStr();
 	refused.clear();
 	EXPECT_FALSE(PlanRowPin(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), "Ghost", 7u, op, refused));
+}
+
+// The offer may be older than the table: an id that a row of it has goes to no other one.
+TEST(DocumentWriters, ARowPinWhoseIdARowOfTheTableHasIsRefused)
+{
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>()
+	};
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Зайнятий рядок");
+	const auto table = [] (FStringView Rows)
+	{
+		return FString::Format("$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n{}", Rows);
+	};
+	tree.WriteDocument("Data/Loot.frt", table("  Coins: { Gold: 3 }\n"), GuidLoot);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	const uint64 rifle = MakeRowId("Rifle");
+	const std::pair<FString, FStringView> tables[] = {
+		{ table("  Coins: { Gold: 3 }\n  Rifle: { Gold: 9 }\n  Rifle556: { Gold: 9 }\n"), "'Rifle'" },
+		{ table(FString::Format("  Bow: {{ Gold: 1, $id: ${:016x} }}\n  Rifle556: {{ Gold: 9 }}\n", rifle)), "'Bow'" }
+	};
+	for (const auto& [text, holder] : tables)
+	{
+		SCOPED_TRACE(text.CStr());
+		tree.WriteProjectContent("Data/Loot.frt", text);
+		SAssetOp op;
+		std::vector<SDiagnostic> refused;
+		EXPECT_FALSE(
+			PlanRowPin(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), "Rifle556", rifle, op, refused));
+		ASSERT_EQ(refused.size(), 1u);
+		EXPECT_TRUE(refused[0].Message.Contains(holder)) << refused[0].Message.CStr();
+	}
+
+	// One id to two rows: the first one has it. A row that gets a pin has the id of its key no longer.
+	tree.WriteProjectContent("Data/Loot.frt", table("  A: { Gold: 3 }\n  B: { Gold: 9 }\n  C: { Gold: 1 }\n"));
+	const SRowPin pins[] = { { "A", rifle }, { "B", rifle }, { "C", MakeRowId("A") } };
+	SAssetOp op;
+	std::vector<SDiagnostic> refused;
+	std::vector<bool> pinned;
+	EXPECT_TRUE(
+		PlanRowPins(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), pins, op, refused, &pinned));
+	EXPECT_EQ(pinned, (std::vector<bool> { true, false, true })) << Describe(refused).CStr();
+}
+
+// The id ledger may miss several rows of one table, which `validate` tells as one problem. "Fix all safe" pins them all.
+TEST(DocumentWriters, FixAllSafePinsEveryRowThatTheLedgerMissesAsTheVerbDoes)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Кілька втрачених рядків", "FormatVersion: 1\nSafety:\n  IdLedger: true\n");
+	const auto table = [] (FStringView Rows)
+	{
+		return FString::Format("$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n{}", Rows);
+	};
+	const FString bow = FString::Format("  Bow2: {{ Gold: 3, $id: ${:016x} }}\n", MakeRowId("Bow"));
+	const FString rifle = FString::Format("  Rifle556: {{ Gold: 9, $id: ${:016x} }}\n", MakeRowId("Rifle"));
+	tree.WriteDocument("Data/Loot.frt", table(bow + rifle), GuidLoot);
+	{
+		CWriterRig rig(tree);
+		ASSERT_TRUE(rig.bOpened);
+		const SIdLedgerUpdate update = UpdateIdLedger(tree.Tree.ProjectDir(), rig.View(), ProjectMounts, &rig.Vcs);
+		ASSERT_TRUE(update.Error.IsEmpty()) << update.Error.CStr();
+	}
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	// The pins go by hand, one after the other.
+	const FString paths[] = { P("Data/Loot.frt") };
+	for (const FString& rows :
+		{ bow + "  Rifle556: { Gold: 9 }\n", FString("  Bow2: { Gold: 3 }\n  Rifle556: { Gold: 9 }\n") })
+	{
+		tree.WriteProjectContent("Data/Loot.frt", table(rows));
+		ASSERT_TRUE(rig.Registry->ScanPathsSynchronous(paths, 60.0));
+	}
+	SProblemFixContext context;
+	context.Mounts = rig.Desc.Mounts.get();
+	context.Repairs = &rig.Repairs();
+	context.View = &rig.View();
+	std::vector<SProblemEntry> entries;
+	for (SDiagnostic& problem : rig.Validate())
+	{
+		entries.emplace_back().Problem = std::move(problem);
+	}
+	const std::vector<SLifecycleAction> wanted = CollectRowPinFixIts(rig.View(), rig.Repairs(), std::nullopt);
+	EXPECT_EQ(wanted.size(), 2u);
+	EXPECT_EQ(GetSafeFixes(entries, context), wanted);
 }
 
 // A newer build's table is never rewritten by the pin, nor its document by the dedupe: each skips it with TYPE005.
@@ -816,7 +915,7 @@ TEST(DocumentWriters, ANewerBuildsDocumentIsSkippedWithType005ByThePinAndTheDedu
 }
 
 
-// Several pins of one table applied together (fix's ApplyFixes) are planned as one rewrite in one op, so the second is
+// Several pins of one table applied together (fix's ApplyRepairs) are planned as one rewrite in one op, so the second is
 // not planned against the bytes the first replaces; a row that cannot take its pin is refused alone, with its reason, and
 // is not run. CollectRowPinFixIts takes REF002's pins in scope only: a limited run that names nothing has none.
 TEST(DocumentWriters, PinsOfOneTableGoInAsOneOpAndALimitedRunThatNamesNothingCollectsNone)
@@ -862,7 +961,7 @@ TEST(DocumentWriters, PinsOfOneTableGoInAsOneOpAndALimitedRunThatNamesNothingCol
 	const SLifecycleAction pins[] = {
 		pin("Rifle556", MakeRowId("Rifle")), pin("Coins", 0x00000000000000c0ull), pin("Ghost", 7u)
 	};
-	const SRepairReport report = rig.Repairs().ApplyFixes(pins);
+	const SRepairReport report = ApplyRepairs(*rig.Registry, pins);
 	EXPECT_EQ(report.Applied, 2u) << Describe(report.Problems).CStr();
 	EXPECT_EQ(GetRepairOutcome(report, pins[0]), ERepairOutcome::Applied);
 	EXPECT_EQ(GetRepairOutcome(report, pins[1]), ERepairOutcome::Applied)

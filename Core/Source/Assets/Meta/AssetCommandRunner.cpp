@@ -2079,29 +2079,35 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			request.Mount = FindMount(group.front().Path);
 			request.MaxReplans = kMaxReplans;
 			request.bKeepForUndo = false;
-			request.Make = [actions = std::move(group)] (
+			const auto planned = std::make_shared<std::vector<SLifecycleAction>>();
+			request.Make = [actions = std::move(group), planned] (
 				const CAssetWriter& Writer,
 				const CRegistryView& View,
 				SAssetOp& OutOp,
 				std::vector<SDiagnostic>& OutProblems)
 			{
-				return PlanRepairs(Writer, View, actions, OutOp, OutProblems)
+				return PlanRepairs(Writer, View, actions, OutOp, OutProblems, planned.get())
 					&& HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
 			};
 			request.OnPart = MakeOnPart(Ticket);
 			request.OnDone =
-				[this, alive = std::weak_ptr(Alive), number = Ticket.Number] (const AssetOpOutcome_D& Outcome)
+				[this, alive = std::weak_ptr(Alive), number = Ticket.Number, planned] (const AssetOpOutcome_D& Outcome)
 			{
 				if (alive.expired())
 				{
 					return;
 				}
 				FollowOp(Outcome);
+				Desc.Repairs->CountRepairs(Outcome, static_cast<uint32>(planned->size()));
 				if (Ticket_T* const ticket = FindOpen(number))
 				{
 					if (Outcome.State != AssetOpState_E::Applied)
 					{
 						AddProblems(*ticket, Outcome);
+					}
+					else
+					{
+						AddWarnings(*ticket, Outcome);
 					}
 					EndOp(*ticket);
 				}
@@ -2829,19 +2835,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			End(Ticket);
 			return;
 		}
-		if (Ticket.Command.Kind == AssetCommandKind_E::RetryBuild)
-		{
-			for (const AssetCommandItem_D& item : Ticket.Command.Items)
-			{
-				Desc.BuildService->Retry(MakeAssetId64(item.Asset));
-				// Whoever has it loaded would ask for it, but often nobody has.
-				(void)Desc.BuildService->Ensure(MakeAssetId64(item.Asset), EBuildPriority::Visible);
-			}
-			End(Ticket);
-			return;
-		}
+		const bool bRetry = Ticket.Command.Kind == AssetCommandKind_E::RetryBuild;
 		for (const AssetCommandItem_D& item : Ticket.Command.Items)
 		{
+			if (bRetry)
+			{
+				// It only allows a build that crashed or failed again, and nobody may ask for that asset: it is built here.
+				Desc.BuildService->Retry(MakeAssetId64(item.Asset));
+			}
 			Ticket.Rebuilds.push_back({ item.Asset, 0u });
 		}
 		Ticket.Stage = Stage_E::UnderWay;
@@ -2900,7 +2901,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Ticket.Rebuilds.empty())
 		{
-			Ticket.Remark = DescribeRebuilds(Ticket);
+			// What failed had no output to compare the new one with.
+			Ticket.Remark = Ticket.Command.Kind == AssetCommandKind_E::Rebuild ? DescribeRebuilds(Ticket) : FString();
 			End(Ticket);
 			return true;
 		}
@@ -3504,6 +3506,13 @@ uint64 AssetCommands_T::Undo ()
 {
 	Impl->CheckOwnerThread();
 	return Impl->MoveInHistory(false);
+}
+
+uint64 AssetCommands_T::UndoIfLast (uint64 Ticket)
+{
+	Impl->CheckOwnerThread();
+	const HistoryEntry_D* const last = Impl->FindNext(false);
+	return last != nullptr && last->Ticket == Ticket ? Impl->MoveInHistory(false) : 0u;
 }
 
 uint64 AssetCommands_T::Redo ()

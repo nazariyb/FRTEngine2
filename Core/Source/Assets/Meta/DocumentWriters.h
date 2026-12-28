@@ -169,8 +169,9 @@ struct SDocumentRead
  * Table (a row written as null becomes a map holding only the pin), emitted through EmitDocument as one rewrite, so that
  * every pin of one table goes in together. False, with the reason in OutProblems, when nothing is pinned: the table is not
  * a `.frt` document this writer writes, cannot be read, is a newer build's (TYPE005), or would be too large for one
- * journalled step - or no row of Pins can take its pin. A row that cannot (no such row, no map, a `$id` already) is
- * refused alone, with its reason, and the others are pinned. OutPinned (when given): for each of Pins, whether it is.
+ * journalled step - or no row of Pins can take its pin. A row that cannot (no such row, no map, a `$id` already, an id
+ * that a row of the table has by now) is refused alone, with its reason, and the others are pinned. OutPinned (when
+ * given): for each of Pins, whether it is.
  */
 struct SRowPin
 {

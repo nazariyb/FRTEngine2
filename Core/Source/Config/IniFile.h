@@ -71,7 +71,8 @@ public:
 	// Regenerates the file from the in-memory model, creating parent directories as
 	// needed. Comments and blank lines in the original are NOT preserved: only the
 	// machine-generated user layer is ever saved, and the hand-authored layers are
-	// read-only by design. Always writes UTF-8 without a BOM, with LF endings.
+	// read-only by design. Always writes UTF-8 without a BOM, with LF endings. The file is
+	// replaced in one step: false leaves the old one whole, and the log says so.
 	bool SaveToFile (const std::filesystem::path& Path) const;
 
 	// nullptr when absent. The pointer is invalidated by the next Set/Parse/Load/Clear.

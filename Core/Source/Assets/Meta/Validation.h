@@ -21,7 +21,7 @@
  * What it returns, for the mounts and paths asked for:
  *	- every problem the registry holds, whatever its source: Scan (PATH001-003), Rules (RULE001), Unclaimed (RULE002),
  *	  Analyze (REF007, an importer's failure; from M5 the documents' and CSV tables' TYPE001/003/004/005, DATA001-004,
- *	  DATA006-009 and ROW001), Registry (REF001, REF006; from M5 REF002, REF003, REF004, REF009, DATA005 and NAME001,
+ *	  DATA006-009 and ROW001), Registry (REF001, REF005, REF006; from M5 REF002, REF003, REF004, REF009, DATA005 and NAME001,
  *	  derived again after a snapshot load, never stored in one) and Lifecycle (META001-004, 006, 008, 009, META010 of a
  *	  live owner's ledger, VCS001-004 as the lifecycle's run committed them: a caller wanting those runs
  *	  CAssetRepairs::RunNow first);
@@ -34,6 +34,8 @@
  *	  `Importer:` pin this build does not know (ResolveFile ignores them, so the rules' value stands): warnings, no code;
  *	  RULE003  a primary asset outside every directory that PrimaryAssetTypes gives its type (only with
  *	           SValidateOptions::Rules), a warning;
+ *	  NAME002  a file whose name matches no `Validation.Naming` pattern of its asset's type: the deepest rule file that names
+ *	           the type decides, then the mount's own, then the engine's (only with SValidateOptions::Rules), a warning;
  *	  NAME003  as information: a former name of a meta that resolves and that no reference in the data uses, so the meta may
  *	           drop it once no code and no save uses it either (one that resolves to nothing is the registry's warning). Not
  *	           with bQuick;
@@ -41,7 +43,8 @@
  *	           `.frtinputmap` or `.frtinputaction` source (metas are the lifecycle's). Not with bQuick, except for Paths;
  *	  VCS003   a pair the VCS tracks differently, one StatusOf per provider over every pair in scope ("commit it"), its
  *	           File the half the VCS does not track (what the problems panel's add command names); in a host that keeps a
- *	           status table (SValidateOptions::PairProblems), what the table found, and nothing is asked;
+ *	           status table (SValidateOptions::PairProblems), what the table found and that alone, and nothing is
+ *	           asked;
  *	  MIG001   a repository root of the scope whose Schemas/Migrations.yml lacks a step this engine requires, or an available
  *	           part of one (GetMissingMigrations: documents.material from M7) (with Paths, a root that one of them lies in,
  *	           or whose Schemas/Migrations.yml is staged: StagedMigrationRoots).
@@ -118,7 +121,8 @@ struct SValidateOptions
 	std::vector<MountId> Scope;            // the mounts validated; empty: every mount
 	// Only these mount paths (--staged, or the paths a person named): a problem is in when its subject is at or below one,
 	// or is the meta or the source of one. MIG001 is the root's: reported for a root when one of the paths lies in its mounts
-	// (an empty list, a commit of code alone, has none). nullopt: everything.
+	// (an empty list, a commit of code alone, has none). A source file stands here by its absolute path with '/', which is
+	// CodeUse_D::File: its uses of FRT_ASSET are in then (and also those of an asset at or below a path). nullopt: everything.
 	std::optional<std::vector<FString>> Paths;
 	// With Paths (--staged), what a commit stages outside every mount's content: the root mount paths whose own rule file
 	// (RulesFile: Config/Assets.yml, the engine's Core/Config/Assets.yml) is staged, which brings in that file's problems
@@ -132,7 +136,9 @@ struct SValidateOptions
 	// VCS003 as a status table found it (VcsStatusTable_T::GetPairProblems): taken as it is for what is in scope, and no
 	// provider is asked. Null: Providers are.
 	std::shared_ptr<const std::vector<SDiagnostic>> PairProblems;
-	// What the source code names (CodeUses_T::GetSnapshot; dev builds only). Null: code is not checked.
+	// What the source code names (CodeUses_T::GetSnapshot, or ResolveCodeUses over a scan; dev builds only): REF008, REF010
+	// and REF006, whose Subject is the root of the mount of that repository and whose FieldPath is "<file>:<line>:<column>".
+	// Null: code is not checked.
 	std::shared_ptr<const std::vector<CodeUse_D>> CodeUses;
 	// A project run without its game module's types: why, as the info line says it ("the game module Demo is not built").
 	// Empty: the module's types are registered, or the run has none to miss (--engine).
