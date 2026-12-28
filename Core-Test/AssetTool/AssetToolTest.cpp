@@ -1459,7 +1459,10 @@ TEST_F(AssetToolRegistryTest, NothingThatTheCodeMayNameGoesWhileASourceFileCanno
 	};
 	{
 		int held = -1;
-		ASSERT_EQ(_wsopen_s(&held, source.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, _S_IREAD), 0);
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			return _wsopen_s(&held, source.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, _S_IREAD) == 0;
+		})) << "somebody else has it open";
 		for (const std::vector<FString>& arguments :
 			{ consolidate, { "prune-aliases", "/Project/Textures/Трава.png" } })
 		{

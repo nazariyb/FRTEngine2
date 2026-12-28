@@ -17,6 +17,7 @@
 
 #include "BuildConfig.h"
 #include "TestCommon.h"
+#include "TestProcess.h"
 
 #if FRT_WITH_DEV_TOOLS
 #include <algorithm>
@@ -1678,8 +1679,11 @@ TEST(PruneAliasesTest, AFileThatNobodyCanReadNowMaySayTheOldGuid)
 	const Files_T before = world.Capture();
 	{
 		int held = -1;
-		ASSERT_EQ(
-			_wsopen_s(&held, world.Abs("Зброя/Зламаний.frt").c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, _S_IREAD), 0);
+		const std::filesystem::path broken = world.Abs("Зброя/Зламаний.frt");
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			return _wsopen_s(&held, broken.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, _S_IREAD) == 0;
+		})) << "somebody else has it open";
 		AssetCommandPlan_D plan;
 		const PlanContext_H context = world.MakeContext(world.View(), *world.Repairs().GetWriterOf(ProjectMountId));
 		EXPECT_TRUE(ReferenceWorld_T::RunPlanner(context, all, plan));
