@@ -53,6 +53,9 @@
 // - M8 decision 19: Finalize's and Unload's contexts carry the owner - a reload's shadow finalizes for the live slot it
 //   swaps into, a superseded shadow unloads for it unswapped - and the swap unloads the old payload bSwapped
 //   (StreamableReloadContexts).
+// - A change that the catalog holds back (ICatalog::HoldsChangeOf; StreamableHeldChange): a load that has read nothing and a
+//   reload wait for its end, in frames and in a wait, and then have what the asset depends on by then, whether the change is
+//   listed or not; a load that has it already just goes on. What is resident is there all the time.
 // Every wait is bounded (M7 decisions 39, 40): a load and its wait is test::LoadNowWithin (BoundedWaits.h) with the
 // tests' 10 s; LoadNow itself is called only where it is the subject: its sync-load counts, on an asset already resident
 // or failed, so it never waits, and its assert inside Finalize, on an asset not loaded, in a child process the parent
@@ -70,6 +73,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -2967,4 +2971,305 @@ TEST(StreamableReloadContexts, ASupersededShadowUnloadsForItsOwnerUnswapped)
 	EXPECT_EQ(seen.Unloads[1].Owner, slot);
 	EXPECT_TRUE(seen.Unloads[1].bSwapped);
 	world.Handles.push_back(std::move(held));
+}
+
+
+// ---------------- A change that the catalog holds back ----------------
+
+
+namespace
+{
+// Load completes within 10 s, in frames or in one wait, which a thread wakes as a worker of the registry does.
+bool CompletesWithin10Seconds (CStreamableTestWorld& World, CStreamableHandle& Load, bool bInWait)
+{
+	const std::jthread registry([&World] (std::stop_token Stop)
+	{
+		while (!Stop.stop_requested())
+		{
+			World.Pool.NotifyExternal();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	if (bInWait)
+	{
+		return Load.WaitUntilComplete(10.0);
+	}
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!Load.IsComplete() && std::chrono::steady_clock::now() < end)
+	{
+		World.Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return Load.IsComplete();
+}
+}
+
+
+// While a scan moves assets, a reference may lead nowhere, and at its end the asset may be what it was when it was listed last:
+// nothing tells the load to look again.
+TEST(StreamableHeldChange, ALoadThatWaitedHasTheDependenciesOfTheEnd)
+{
+	for (const bool bInWait : { false, true })
+	{
+		for (const bool bDeterministic : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("in a wait: {}, deterministic: {}", bInWait, bDeterministic).CStr());
+			CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+			world.Engine().SetDeterministic(bDeterministic, bDeterministic ? 2u : 0u);
+			const SAssetId64 owner = TestId(1u);
+			const SAssetId64 dep = TestId(2u);
+			world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { "model of ids" });
+			world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+			world.Catalog.SetHeldBack(owner, true);
+			uint32 ticks = 0u;
+			world.Catalog.OnTick = [&] (EPumpScope)
+			{
+				if (++ticks == 5u)
+				{
+					world.Catalog.AddHardDependency(owner, dep);
+					world.Catalog.SetHeldBack(owner, false);
+				}
+			};
+			CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&owner, 1u), ELoadPriority::High);
+			ASSERT_TRUE(CompletesWithin10Seconds(world, load, bInWait));
+			EXPECT_GE(ticks, 5u);
+			EXPECT_FALSE(load.HasFailures());
+			EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
+			const HAsset depSlot = world.Table.Find(dep);
+			ASSERT_TRUE(world.Table.IsLive(depSlot));
+			EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+			EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u);
+		}
+	}
+}
+
+TEST(StreamableHeldChange, ALoadWhoseAssetIsAtNoPlaceForAWhileDoesNotFail)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.Provider.SetBuilding(a, test::CFakeBuildProvider::Held);
+	test::CLogCapture capture;
+	CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	world.Pump();
+	ASSERT_EQ(world.StateOf(load.GetSlot()), EAssetState::Building);
+
+	world.Catalog.MarkChanged(a);
+	world.Catalog.Remove(a);
+	world.Catalog.SetHeldBack(a, true);
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		world.Pump();
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Building);
+	}
+	world.Provider.SetReady(a);
+	world.Catalog.Add(a, test::STestAssetTypes::BlobIndex);
+	world.Catalog.SetHeldBack(a, false);
+	ASSERT_TRUE(load.WaitUntilComplete(10.0));
+	EXPECT_FALSE(load.HasFailures());
+	EXPECT_EQ(world.TextOf(load.GetSlot()), "a");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+}
+
+// One whose dependencies are the ones that it has goes on: after a move that is nearly each.
+TEST(StreamableHeldChange, ALoadThatWaitedDoesNotStartAgainWithoutReason)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { "model of ids" });
+	world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+	world.Catalog.AddHardDependency(owner, dep);
+	world.Catalog.SetHeldBack(owner, true);
+	CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		world.Pump();
+	}
+	EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Building);
+	const uint32 epoch = world.Table.GetLoadEpoch(load.GetSlot());
+	world.Catalog.SetHeldBack(owner, false);
+	ASSERT_TRUE(load.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
+	EXPECT_EQ(world.Table.GetLoadEpoch(load.GetSlot()), epoch);
+}
+
+// Two assets that need each other: the walk ignores the edge back, so the second one has fewer dependencies than are listed.
+// That is no change of it. Started again it would wait for the first one, which waits for it.
+TEST(StreamableHeldChange, TwoThatNeedEachOtherDoNotWaitForEachOther)
+{
+	for (const bool bInWait : { false, true })
+	{
+		SCOPED_TRACE(bInWait);
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+		const SAssetId64 a = TestId(1u);
+		const SAssetId64 b = TestId(2u);
+		world.AddAsset(a, test::STestAssetTypes::ModelIndex, { "model a" });
+		world.AddAsset(b, test::STestAssetTypes::ModelIndex, { "model b" });
+		world.Catalog.AddHardDependency(a, b);
+		world.Catalog.AddHardDependency(b, a);
+		world.Catalog.SetHeldBack(a, true);
+		world.Catalog.SetHeldBack(b, true);
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+		for (uint32 i = 0u; i < 5u; ++i)
+		{
+			world.Pump();
+		}
+		const HAsset slotOfB = world.Table.Find(b);
+		ASSERT_TRUE(world.Table.IsLive(slotOfB));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Building);
+		EXPECT_EQ(world.StateOf(slotOfB), EAssetState::Building);
+		world.Catalog.SetHeldBack(a, false);
+		world.Catalog.SetHeldBack(b, false);
+		ASSERT_TRUE(CompletesWithin10Seconds(world, load, bInWait));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
+		EXPECT_EQ(world.StateOf(slotOfB), EAssetState::Ready);
+	}
+}
+
+// A dependency's file is away when its build is asked for, and there again at the end: it is asked for again.
+TEST(StreamableHeldChange, ADependencyThatFailedMeanwhileIsAskedForAgain)
+{
+	for (const bool bInWait : { false, true })
+	{
+		SCOPED_TRACE(bInWait);
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+		const SAssetId64 owner = TestId(1u);
+		const SAssetId64 dep = TestId(2u);
+		world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { "model" });
+		world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+		world.Catalog.AddHardDependency(owner, dep);
+		world.Catalog.SetHeldBack(owner, true);
+		world.Provider.SetFailed(dep, "its file is not there");
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		const HAsset depSlot = world.Table.Find(dep);
+		ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(depSlot) == EAssetState::Failed; }));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Building);
+		world.Provider.SetReady(dep);
+		world.Catalog.SetHeldBack(owner, false);
+		ASSERT_TRUE(CompletesWithin10Seconds(world, load, bInWait));
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
+		EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+	}
+}
+
+// A resident asset is there at once, wherever its file is just now.
+TEST(StreamableHeldChange, ARequestForAResidentAssetDoesNotWait)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	world.Catalog.Remove(a);
+	world.Catalog.SetHeldBack(a, true);
+	const CStreamableHandle second = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	EXPECT_TRUE(second.IsComplete());
+	EXPECT_FALSE(second.HasFailures());
+	EXPECT_EQ(second.GetSlot(), first.GetSlot());
+}
+
+// The change that is held back comes while the reload for the one before it reads: that reload is not the last word.
+TEST(StreamableHeldChange, AHeldChangeIsNotForgottenForTheReloadBeforeIt)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "v1" });
+	CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(load.WaitUntilComplete(10.0));
+	const auto change = [&] (FStringView Text)
+	{
+		world.SetChunks(a, { FString(Text) });
+		world.Republish(a);
+		world.Catalog.MarkChanged(a);
+	};
+	change("v2");
+	world.Pump();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+
+	change("v3");
+	world.Catalog.SetHeldBack(a, true);
+	world.Pump();
+	world.Fake.CompleteAll();
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		world.Pump();
+		EXPECT_EQ(world.TextOf(load.GetSlot()), "v1");
+	}
+
+	world.Catalog.SetHeldBack(a, false);
+	world.Pump();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	EXPECT_TRUE(world.Get().PumpUntil([&] { return world.TextOf(load.GetSlot()) == "v3"; }, 10.0, EPumpScope::Frame));
+}
+
+// A reload is asked for, or runs already, and then its asset is at no place for a while. The old payload serves until the end,
+// and a wait in frames sleeps meanwhile.
+TEST(StreamableHeldChange, AReloadThatWaitedHasTheDependenciesOfTheEnd)
+{
+	for (const bool bRuns : { false, true })
+	{
+		SCOPED_TRACE(FString::Format("runs already: {}", bRuns).CStr());
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+		const SAssetId64 owner = TestId(1u);
+		const SAssetId64 dep = TestId(2u);
+		world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { "model v1" });
+		world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+		test::CLogCapture capture;
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		ASSERT_TRUE(load.WaitUntilComplete(10.0));
+		const HAsset slot = load.GetSlot();
+		const uint32 version = world.Table.GetContentVersion(slot);
+		const auto goAway = [&]
+		{
+			world.Catalog.Remove(owner);
+			world.Catalog.SetHeldBack(owner, true);
+		};
+
+		world.SetChunks(owner, { "model v2" });
+		world.Provider.SetBuilding(owner, test::CFakeBuildProvider::Held);
+		world.Catalog.MarkChanged(owner);
+		if (!bRuns)
+		{
+			goAway();
+		}
+		world.Pump();
+		if (bRuns)
+		{
+			goAway();
+		}
+		world.Provider.Finish(owner);
+		for (uint32 i = 0u; i < 5u; ++i)
+		{
+			world.Pump();
+			EXPECT_EQ(world.TextOf(slot), "model v1");
+		}
+		uint32 rounds = 0u;
+		world.Catalog.OnTick = [&] (EPumpScope) { ++rounds; };
+		EXPECT_FALSE(world.Get().PumpUntil([] { return false; }, 0.3, EPumpScope::Frame));
+		EXPECT_LT(rounds, 100u);
+		world.Catalog.Add(owner, test::STestAssetTypes::ModelIndex);
+		world.Catalog.AddHardDependency(owner, dep);
+		world.Catalog.SetHeldBack(owner, false);
+		const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (world.TextOf(slot) != "model v2" && std::chrono::steady_clock::now() < end)
+		{
+			world.Pump();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		EXPECT_EQ(world.TextOf(slot), "model v2");
+		const HAsset depSlot = world.Table.Find(dep);
+		ASSERT_TRUE(world.Table.IsLive(depSlot));
+		EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+		EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u);
+		for (uint32 i = 0u; i < 5u; ++i)
+		{
+			world.Pump();
+		}
+		EXPECT_EQ(world.Table.GetContentVersion(slot), version + 1u) << "once";
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+	}
 }

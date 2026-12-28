@@ -964,6 +964,78 @@ TEST(AssetRegistry, ATornSnapshotSectionOrJournalTailCostsARescanNeverAWrongRegi
 	EXPECT_EQ(stale.Counters.Analyzed, report->StaleRecords) << "exactly the records that lost their edges";
 }
 
+// A selection of many folders that was moved, or a checkout: a pass for each would take minutes. Those nearest to each other are
+// scanned together, and what is beside them is not read.
+TEST(AssetRegistry, ManyFoldersThatWaitForAScanGetFewAndTheTablesOfAFreshOne)
+{
+	const CServiceTree tree("Many Folders");
+	constexpr uint32 kFolders = 200u;
+	const auto fileOf = [] (const char* Root, uint32 I) { return FString::Format("{}/Набір {}/Колір.png", Root, I); };
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		tree.WriteProjectPng(fileOf("Скани", i));
+	}
+	jobs::CWorkerPool pool(MakePoolDesc(4u));
+	SOpen reader;
+	reader.bLoadSnapshots = false;
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), reader);
+
+	std::vector<FString> paths;
+	std::error_code ec;
+	std::filesystem::create_directories(tree.ProjectContent("Архів"), ec);
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		std::filesystem::rename(
+			tree.ProjectContent(FString::Format("Скани/Набір {}", i)),
+			tree.ProjectContent(FString::Format("Архів/Набір {}", i)), ec);
+		ASSERT_FALSE(ec) << i;
+		paths.push_back("/Project/" + fileOf("Скани", i));
+		paths.push_back("/Project/" + fileOf("Архів", i));
+	}
+	const SAssetRegistryCounters before = registry->GetCounters();
+	ASSERT_TRUE(registry->ScanPathsSynchronous(paths, 60.0));
+	EXPECT_EQ(registry->GetCounters().Passes - before.Passes, 2u) << "one of each parent";
+	EXPECT_EQ(registry->GetCounters().Scanned - before.Scanned, uint64(kFolders)) << "nothing of the other folders";
+	for (const FString& path : paths)
+	{
+		EXPECT_EQ(registry->Live().FindByPath(path).has_value(), path.StartsWith("/Project/Архів/")) << path.CStr();
+	}
+	const FString dump = Close(registry).Dump;
+	jobs::CWorkerPool freshPool(MakePoolDesc(2u));
+	EXPECT_EQ(dump, FreshDump(freshPool, tree.Project()));
+}
+
+// Mounts are found by their names in every case, and paths compare exactly.
+TEST(AssetRegistry, FoldersOfAMountNamedInAnotherCaseAreScannedAsTheMountsOwn)
+{
+	const CServiceTree tree("Mount Case");
+	jobs::CWorkerPool pool(MakePoolDesc(4u));
+	SOpen reader;
+	reader.bLoadSnapshots = false;
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), reader);
+	std::vector<FString> paths;
+	for (uint32 i = 0u; i < 20u; ++i)
+	{
+		const FString folder = FString::Format("Нові {}", i);
+		tree.WriteProjectPng(folder + "/Колір.png");
+		paths.push_back((i % 2u == 0u ? "/project/" : "/Project/") + folder);
+	}
+	ASSERT_TRUE(registry->ScanPathsSynchronous(paths, 60.0));
+	for (uint32 i = 0u; i < 20u; ++i)
+	{
+		EXPECT_TRUE(registry->Live().FindByPath(FString::Format("/Project/Нові {}/Колір.png", i)).has_value()) << i;
+	}
+	// A file that is gone, too: its folder is scanned, which the registry finds by the file's record.
+	std::error_code ec;
+	std::filesystem::remove(tree.ProjectContent("Нові 0/Колір.png"), ec);
+	const std::vector<FString> gone = { "/project/Нові 0/Колір.png" };
+	ASSERT_TRUE(registry->ScanPathsSynchronous(gone, 60.0));
+	EXPECT_FALSE(registry->Live().FindByPath("/Project/Нові 0/Колір.png").has_value());
+	const FString dump = Close(registry).Dump;
+	jobs::CWorkerPool freshPool(MakePoolDesc(2u));
+	EXPECT_EQ(dump, FreshDump(freshPool, tree.Project()));
+}
+
 TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 {
 	const CServiceTree tree("Watcher Sequence");

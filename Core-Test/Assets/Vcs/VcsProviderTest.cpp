@@ -19,18 +19,21 @@
 #include "Platform/RecycleBinTestUtils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <set>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "Assets/Vcs/GitVcsProvider.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/String.h"
+#include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -808,6 +811,35 @@ TEST_F(VcsProviderTest, StatusTellsEveryStateApart)
 	for (size_t i = 0u; i < files.size(); ++i)
 	{
 		EXPECT_EQ(status[i].State, cases[i].State) << files[i].CStr() << " is " << static_cast<int32>(status[i].State);
+	}
+}
+
+// A module barrier cancels what runs in the pool and waits for it: a question about the status ends at once, as a failure.
+TEST_F(VcsProviderTest, AStatusOfACancelledTaskIsNoAnswer)
+{
+	const std::vector<FString> files = { FString::FromPath(gMount / "Base.png") };
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	for (const bool bCancelled : { false, true })
+	{
+		std::atomic<bool> bRuns = false;
+		SVcsResult result;
+		std::vector<SVcsStatus> status;
+		pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&]
+		{
+			bRuns = true;
+			while (bCancelled && !jobs::CWorkerPool::IsCancelled())
+			{
+				std::this_thread::yield();
+			}
+			result = Git.StatusOf(files, status);
+		});
+		ASSERT_TRUE(test::WaitUntil([&] { return bRuns.load(); }, std::chrono::seconds(30)));
+		if (bCancelled)
+		{
+			pool.CancelAllAndDrain();
+		}
+		ASSERT_TRUE(test::WaitUntil([&] { return pool.IsIdle(); }, std::chrono::seconds(60)));
+		EXPECT_EQ(result.Error != EVcsError::None, bCancelled) << result.Message.CStr();
 	}
 }
 

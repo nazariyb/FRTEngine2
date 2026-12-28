@@ -203,7 +203,9 @@ template <typename TPredicate>
 }
 
 constexpr auto kAnyUse = [] (const AssetUse_D&) { return true; };
-constexpr auto kPathUse = [] (const AssetUse_D& Use) { return Use.Kind == AssetUseKind_E::Path; };
+constexpr auto kFileUse = [] (const AssetUse_D& Use) { return Use.Kind == AssetUseKind_E::Path; };
+// Those that a move changes: a file, or a line of code, that has the path in it.
+constexpr auto kPathUse = [] (const AssetUse_D& Use) { return kFileUse(Use) || Use.Kind == AssetUseKind_E::Code; };
 
 // "Used by 3 assets and 1 line of code:"
 [[nodiscard]] DialogList_D ListUsers (const AssetCommandPlan_D& Plan)
@@ -507,6 +509,10 @@ void MakeMoveDialog (
 	{
 		Dialog.Buttons = { { kMove }, { kCancel } };
 	}
+	else if (Plan.LeftBehind.empty() && std::ranges::none_of(Plan.Uses, kFileUse))
+	{
+		Dialog.Buttons = { { "Move anyway" }, { kCancel } };   // code does not come along
+	}
 	else
 	{
 		Dialog.Buttons = { { kMoveTogether }, { "Move anyway" }, { kCancel } };
@@ -745,11 +751,19 @@ void MakeCsvDialog (
 // Whether Answered touches more than what was planned.
 [[nodiscard]] bool TakesMoreAlong (const SAssetCommand& Planned, const SAssetCommand& Answered) noexcept
 {
+	// The file that is replaced may be open with unsaved changes, which nobody has asked about yet.
+	const auto replaces = [] (const SAssetCommand& Command)
+	{
+		return std::ranges::any_of(
+			Command.Items,
+			[] (const AssetCommandItem_D& Item) { return Item.OnTaken == assets::OnTaken_E::ReplaceContents; });
+	};
 	const auto hasWith = [] (const SAssetCommand& Command)
 	{
 		return std::ranges::any_of(Command.Items, [] (const AssetCommandItem_D& Item) { return Item.With.IsValid(); });
 	};
 	return Answered.Kind != Planned.Kind
+		|| (Answered.Kind == AssetCommandKind_E::Import && replaces(Answered) && !replaces(Planned))
 		|| (Answered.Options.bMoveTogether && !Planned.Options.bMoveTogether)
 		|| (Answered.Options.bUpdateReferences && !Planned.Options.bUpdateReferences)
 		|| (Answered.Kind == AssetCommandKind_E::DeleteRows && hasWith(Answered) && !hasWith(Planned));

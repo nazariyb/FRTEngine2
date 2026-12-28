@@ -31,8 +31,10 @@
  *   never moves again (requests waiting on it then resolve, or fail as unknown, instead of waiting for good).
  * - Commits: Tick(Frame) is the registry's Pump, Tick(Wait) its PumpUnbounded (whole deltas, no budget), and
  *   GetNextDeadline the registry's next settle-window retry or a runnable main-thread slice.
- * - DrainChanged (decision 37): every asset record (and its sub-entries) an OnAssetsChanged set added, modified, moved or
- *   removed since the last drain, each once - but an id the loader asked about (Find) only when what it loads from
+ * - DrainChanged (decision 37): nothing while a scan moves assets (CAssetRegistry::IsMovingAssets), as a model and what it
+ *   reads change places one after the other: what waited (HoldsChangeOf) is listed at its end.
+ *   Every asset record (and its sub-entries) an OnAssetsChanged set added, modified, moved or removed since the last drain,
+ *   each once - but an id the loader asked about (Find) only when what it loads from
  *   changed: its types, a sub-entry's label, its edges as they resolve, a primary asset's bundles, its file's importer,
  *   AnalyzeStamp (the importer's settings) and import status, the file's stat and meta hash, and the presence, stat and
  *   content hash of each companion the file's record declares (§7.6: Analyze's Companions, a Build input of the record -
@@ -118,6 +120,7 @@ public:
 	virtual void ForEachPendingHardDependency (
 		SAssetId64 Id,
 		TFunctionRef<void(SAssetId64 Asset)> Visit) const override;
+	[[nodiscard]] virtual bool HoldsChangeOf (SAssetId64 Id) const override;
 	virtual void ForEachOmittedBundleMember (
 		SAssetId64 Id,
 		FStringView Bundle,

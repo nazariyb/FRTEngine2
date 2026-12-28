@@ -105,7 +105,11 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   meta clears the error. A meta edit is re-evaluated in memory and re-analyzes only when the `AnalyzeStamp` changes.
   Two records with one GUID (a copy, until the lifecycle re-GUIDs it) are kept, and every lookup by id answers the one
   whose path sorts first under the portable fold. A rename or a move inside one scan pass, with its meta, reaches
-  `OnAssetsChanged` as `Moved` (in one commit);
+  `OnAssetsChanged` as `Moved` (in one commit), also when the whole folder went: the old folder goes after the last of its
+  files that moved. The scans of a mount run one after another; when more than 16 folders wait, those nearest to each other
+  are scanned together. Folders that files came to are scanned before those that files left, so an asset that goes from one
+  to the other is an addition first, then a removal, and its id leads to it all the time. Folders that files both left
+  and came to are scanned together, from the folder that has them all, which can be the whole mount;
   within one broadcast, an id that left a path and holds another at its end is a `Moved`, while a record added and
   removed again or a path that went and came back stays a removal and an addition. A file without a meta has a
   path-derived id, so its move is a removal and an addition, and a record whose id changes in place (its meta appears, a
@@ -966,7 +970,9 @@ in "Primary assets and bundles at run time (M10)" and "Runtime queries (M10)".
   every wait escalates its requests to High; failures publish in issue order; an owner holds a private ref on each direct
   hard dependency from the start of its load; and a revived owner whose dependency went while it was Cached waits in
   `WaitingDeps` while that dependency loads again. One Failed slot serves each unknown path; a released transient, or an
-  asset that changed while it was held, is freed rather than Cached; an asset removed or retyped while its slot loads
+  asset that changed while it was held, is freed rather than Cached; while a scan moves assets no change is taken in, as a
+  model and what it reads are committed one after the other, and a build that failed for want of a file that has another
+  path now is made again; an asset removed or retyped while its slot loads
   fails once (`LOAD001`), and the next request after release loads it anew. In dev an id or path the initial scan has
   not reached yet keeps its request `Queued` (no `LOAD001`) until the scan commits it; `CRegistryCatalog` reports the scan
   complete once the registry is quiesced. A record committed inside a wait does not mark what that wait loads from it
@@ -3390,12 +3396,14 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   that entry is `REF005`, and the message names the image file: refer to the file, or, when it is missing or no importer
   takes it, there is nothing to refer to yet, which the message says. An image embedded in the model is an
   asset of the model's like any other.
-- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference may
-  have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes of the
-  file that is gone (its tombstone keeps their hash), then one with its file name; only assets of the type the field takes,
-  and for a sub-asset or a row the one of that id, label or key. The message of `REF001` names the first of them, and is made
-  again when an edit changes which one that is. For another asset at the very path it asks after the `.meta`: the file has
-  another id than the reference holds, as after a `.meta` that was not committed.
+- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference
+  may have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes
+  of the file that is gone (its tombstone keeps their hash), then one with its file name; only assets of the type the
+  field takes, and for a sub-asset or a row the one of that id, label or key. A name or bytes that more than eight such
+  assets have (an `albedo.png` in every folder), or more than a hundred files of any type, give no candidate. The
+  message of `REF001` names the first of them, and is made again when an edit changes which one that is. For another
+  asset at the very path it asks after the `.meta`: the file has another id than the reference holds, as after a `.meta`
+  that was not committed.
 - **An id of a sub-asset that the registry does not know waits.** A reference by id carries a hash, so the engine finds the
   file through the documents that name the id. While that file's labels are pending, a request for the sub-asset stays
   Loading and asks for the export, and so does an asset with a hard reference to it; a blocking load waits for all of it.
@@ -3480,12 +3488,74 @@ reference to the asset, a new target that no reference can say, or a hint that i
 <!-- M11, N: end -->
 
 <!-- M11, Y: the status table, `$Vcs` and `vcs:` -->
+### Version control status (`Assets/Vcs/VcsStatusTable.h`)
+
+The editor knows the state in version control of every file of every mount whose provider is not None: `clean`,
+`modified`, `added`, `deleted`, `untracked`, `conflicted`, `openedbyother`, `locked` (by somebody else) and `outofdate`.
+Git gives the first six; the last three are for a server that knows who works on what. `VcsStatusTable_T` keeps them
+(`CAssetStage::GetVcsStatusTable`), a state for the source and one for its meta.
+
+- **When it asks:** once when a mount's provider is found, then after a settled batch of the file watcher, when the
+  window gets the focus, and after a command of the editor wrote. It waits until the registry has looked at what changed,
+  so a new file is asked about too, and asks at most once per `[AssetsEditor] VcsSettleMs` (1500) and mount. While git
+  rewrites the tree (a checkout, a step of a rebase) it waits until that is over. A commit made in a terminal changes no
+  file of the content, so its letters go when the window next gets the focus after the commit has ended, or a file changes.
+- **What it asks:** one `StatusOf` per mount with all its files: sources, metas, rule files in the folders of the content,
+  and the files that went away lately (those alone can be `deleted`). The mount's own `Config/Assets.yml` lies outside of
+  the content and has no state here. The engine's files are asked of the engine's own repository, a submodule too.
+- **It never waits.** The question runs on a worker, and until the first answer nothing is known and nothing shown. An
+  answer that a newer request has overtaken is dropped and the question put again, but never two in a row; one that comes
+  while git rewrites the tree always is. When the provider refuses, one warning in the log says why, what was known stays,
+  and the question is put again by itself: after 2 times `VcsSettleMs`, then 4, 8 and so on up to 64.
+- **`VCS003`**, one half of a pair tracked and the other not, comes from the same answer, so the Asset problems panel asks
+  no provider itself. `assets validate` has no table and asks once.
+
+**The state of an asset** (`VcsStatusTable_T::FindAsset`) is that of its source and its meta together, since an import
+setting or a label changes the meta alone: a conflict, a lock or a file open elsewhere in either half, else the source's
+state, and `modified` while the source is clean and its meta was changed. A meta that is not tracked beside a source that
+is does not count here: that is `VCS003`. `Find` gives the state of one file.
+
+**In a query** `$Vcs` is that state, for a sub-asset or a row its file's, and `vcs:modified` and `-vcs:modified` are other
+spellings of `$Vcs=modified` and `$Vcs!=modified`. A file whose state is not known matches neither of the two. A query
+lists what is there, so `vcs:deleted` does not find the files that are gone, and a note says so. `$Vcs in (added,
+modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any system column. Where nothing is
+known - in `FRT.bat assets query`, which asks no version control, and in a mount without one - the term matches nothing,
+and a note says so. A runtime query and `query --cooked` refuse it with `COOK004`: a package has no version control.
+`vcs` is a reserved key, as `ref` and `label` are: a text cannot name a tag called so.
+
+Code gives the states beside the view: `CompileQuery(view, query, table->GetSnapshot(), compiled)`. The compiled query
+keeps the snapshot, so whoever shows its result compiles again when `UsesVcsStatus(compiled)` and
+`VcsStatusTable_T::GetRevision` moved.
+
+**The terms of a query text**, for whoever draws them (`Assets/Registry/AssetQuery.h`): `SAssetQuery::Parse` with a list
+fills it with one `QueryTermRange_D` per term, option and group, in the text's order: its bytes, the group it lies in and
+which `or` alternative of it. `CutQueryTerms` gives the text without some of them, together with an `or` or a group that
+has nothing left, and the others as they were written.
 <!-- M11, Y: end -->
 
 <!-- M11, W: the tile, the query bar, the asset picker, the reference cell, the dialogs -->
 <!-- M11, W: end -->
 
 <!-- M11, C1: the runner, the history, create, import, move, duplicate, delete, save. The rows of `move`, `delete` and `duplicate` go after `new-meta`'s in both tables -->
+The verbs about whole files make the command that the browser's menus make. An asset or folder is named by its mount path, its
+path on disk or, an asset, its GUID. Where something goes is a folder when it is one, ends in `/`, is a mount or is there for
+several things, and what comes keeps its name in it; else it is the new path. An asset goes nowhere where it would be none,
+as under a name without its extension, which a folder that is not there yet has when the `/` is forgotten. Each verb plans the
+command and names what a dialog would show: who uses a file that goes, what stays behind although one that moves names it by
+its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists the steps too and writes nothing,
+is for whoever wants to see it first. It takes the writer lock like the verb itself, so neither runs beside an open editor or
+with `--ci`. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0 done, 1 refused or not
+applied, with the reasons, 2 for arguments that name no such command, 4 while another process owns the mount.
+
+| Verb | What it does |
+|---|---|
+| `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). What names a file by its path alone, as a glTF does its images, loses it when only one of the two moves: `--together` takes both |
+| `duplicate <asset\|folder>... [--to=<path>] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. The original may lie in a mount that the run only reads, as `/Engine` for a project's |
+| `delete <asset\|folder>... [--dry-run]` | to the system's trash, through the version control system, with the metas. Whoever refers to them is named and then has a reference to nothing (`REF001`): `consolidate` puts another asset in the place of one that is still used |
+
+| Verb | `--json` lines and fields |
+|---|---|
+| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`) |
 <!-- M11, C1: end -->
 
 <!-- M11, C2: consolidate, replace, refresh, prune, extract, confirm a rename. The rows of its verbs go after `resave`'s in both tables -->

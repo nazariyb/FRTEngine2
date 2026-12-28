@@ -571,6 +571,21 @@ void CDataDocument::SetStatus (FString Text, bool bError)
 	bStatusIsError = bError;
 }
 
+SAssetOp MakeSaveOp (FStringView MountPath, const DocumentSave_D& Save, const hash::SContentHash& Prior)
+{
+	SAssetOp op;
+	op.Id = SGuid::NewRandom();
+	op.Verb = "save-document";
+	SAssetOpStep& step = op.Steps.emplace_back();
+	step.Kind = EAssetOpStep::WriteFile;
+	step.Path = FString(MountPath);
+	step.Bytes.assign(Save.Text.View().AsBytes().begin(), Save.Text.View().AsBytes().end());
+	step.Prior = EAssetOpPrior::Holds;
+	step.PriorHash = Prior;
+	return op;
+}
+
+
 CDataDocument::~CDataDocument () = default;
 
 std::unique_ptr<CDataDocument> CDataDocument::Open (
@@ -687,6 +702,7 @@ bool CDataDocument::Load (SDiagnostic* OutProblem)
 		}
 	}
 	Revision = NextRevision();
+	ReadRevision = Revision;
 	return true;
 }
 
@@ -1287,93 +1303,47 @@ bool CDataDocument::Redo (FString* OutError)
 	return true;
 }
 
-bool CDataDocument::Save (FString* OutError, bool* bOutBusy, SAssetCommandResult* OutResult)
+bool CDataDocument::BeginSave (DocumentSave_D& Out, FString* OutError)
 {
-	if (bOutBusy != nullptr)
-	{
-		*bOutBusy = false;
-	}
 	if (bReadOnly)
 	{
 		return Fail(OutError, FString::Format("read-only: {}", ReadOnlyReason));
 	}
-	FString text;
+	DocumentSave_D save;
+	save.Revision = Revision;
 	SDiagnostic error;
-	if (!Emit(text, &error))
+	if (!Emit(save.Text, &error))
 	{
 		return Fail(OutError, FString::Format("it cannot be written: {}", error.Message));
 	}
-	const SDocumentWriteAccess access = Host != nullptr ? Host->GetWriteAccess(MountPath) : SDocumentWriteAccess {};
-	if (access.Writer == nullptr)
+	if (!FitsOpJournalFrame(MakeSaveOp(MountPath, save, DiskHash).Steps.front()))
 	{
-		if (access.bBusy && bOutBusy != nullptr)
-		{
-			*bOutBusy = true;
-		}
-		return Fail(
-			OutError,
-			access.bBusy ? FString("the asset writer is busy: the save waits")
-				: access.Reason.IsEmpty() ? FString("this process writes nothing there")
-				: access.Reason);
+		return Fail(OutError, "it is too large to be written in one journalled step");
 	}
-	SAssetOp op;
-	op.Id = SGuid::NewRandom();
-	op.Verb = "save-document";
-	SAssetOpStep& step = op.Steps.emplace_back();
-	step.Kind = EAssetOpStep::WriteFile;
-	step.Path = MountPath;
-	step.Bytes.assign(text.View().AsBytes().begin(), text.View().AsBytes().end());
-	step.Prior = EAssetOpPrior::Holds;
-	step.PriorHash = DiskHash;
-	if (!FitsOpJournalFrame(step))
-	{
-		return Fail(
-			OutError,
-			FString::Format("{} is too large to write in one journalled step", unicode::ToDisplayText(MountPath)));
-	}
-	if (Host != nullptr)
-	{
-		Host->BeforeWrite(op);
-	}
-	SAssetCommandResult result = RunAssetOp(*access.Writer, op);
-	if (result.Report.bChangedDisk && Host != nullptr)
-	{
-		Host->AfterWrite(op);
-	}
-	const bool bSaved = result.IsOk() && !result.Report.bStale;
-	FString why;
-	if (!bSaved)
-	{
-		if (result.Report.bStale)
-		{
-			why = FString::Format(
-				"{} changed on disk since it was read: Revert takes that version (your edits go)",
-				unicode::ToDisplayText(MountPath));
-		}
-		else if (result.Vcs.Error != EVcsError::None)
-		{
-			why = FString::Format("the version control refused the write: {}", result.Vcs.Message);
-		}
-		else
-		{
-			const auto problem = std::find_if(
-				result.Problems.begin(), result.Problems.end(),
-				[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; });
-			why = problem != result.Problems.end() ? problem->Message : FString("the write failed");
-		}
-	}
-	if (OutResult != nullptr)
-	{
-		*OutResult = std::move(result);
-	}
-	if (!bSaved)
-	{
-		return Fail(OutError, std::move(why));
-	}
-	DiskHash = hash::HashContent(text.View().AsBytes());
-	SavedText = std::move(text);
-	bDirty = false;
+	SavesUnderWay.push_back(save.Revision);
+	Out = std::move(save);
 	return true;
+}
+
+void CDataDocument::EndSave (const DocumentSave_D& Save, bool bWritten)
+{
+	if (const auto begun = std::ranges::find(SavesUnderWay, Save.Revision); begun != SavesUnderWay.end())
+	{
+		SavesUnderWay.erase(begun);
+	}
+	if (!bWritten || Save.Revision < ReadRevision)
+	{
+		return;
+	}
+	DiskHash = hash::HashContent(Save.Text.View().AsBytes());
+	SavedText = Save.Text;
+	FString text;
+	bDirty = Revision != Save.Revision && (!Emit(text) || text != SavedText);
+}
+
+void CDataDocument::FollowFile (FStringView NewMountPath)
+{
+	MountPath = FString(NewMountPath);
 }
 
 bool CDataDocument::Revert (FString* OutError)

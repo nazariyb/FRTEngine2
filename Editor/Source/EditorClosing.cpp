@@ -214,8 +214,7 @@ ClosingKind_E EditorClosing_T::Update (assets::AssetCommands_T* Commands)
 		}
 		Step = Step_E::Finishing;
 	}
-	if (Step != Step_E::Finishing
-		|| (!bCloseNow && Commands != nullptr && !HasEnded(Commands->GetOutcome(Commands->GetStatus().Ticket).State)))
+	if (Step != Step_E::Finishing || (!bCloseNow && Commands != nullptr && Commands->CountCommands() != 0u))
 	{
 		return ClosingKind_E::None;
 	}

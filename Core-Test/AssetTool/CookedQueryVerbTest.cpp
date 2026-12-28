@@ -253,6 +253,10 @@ TEST_F(CookedQueryVerbTest, ACookedQueryRefusesWhatAPackageLacks)
 	EXPECT_TRUE(folder.Errors.Contains("COOK004 `dir:/Project/Art` is an editor scope: a package has no folders"))
 		<< folder.Errors.CStr();
 	EXPECT_EQ(Run({ "query", "dir:/Project/Art" }).ExitCode, 0) << "the same query of the project";
+	const test::SProcessResult vcs = Run({ "query", "type:Texture vcs:modified", "--cooked" });
+	EXPECT_EQ(vcs.ExitCode, 2);
+	EXPECT_TRUE(vcs.Errors.Contains("COOK004 `$Vcs` is an editor scope: a package has no version control"))
+		<< vcs.Errors.CStr();
 	const test::SProcessResult target = Run({ "query", "type:Texture", "--cooked=Win32" });
 	EXPECT_EQ(target.ExitCode, 2);
 	EXPECT_TRUE(target.Errors.Contains("--cooked=Win32 names no target")) << target.Errors.CStr();

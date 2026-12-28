@@ -172,7 +172,7 @@ enum class AssetOpState_E : uint8
 {
 	Applied,      // done; Report.Results say of each step whether it ran
 	Refused,      // it did not run, and Problems say why
-	NotApplied,   // a file was not as planned, each time that it was planned: nothing of the last plan is written
+	NotApplied,   // a file was not as planned, each time that it was planned: some of it is written where Inverses say so
 	Unfinished,   // it stopped halfway and is left in the journal. Its end is told once more, when somebody finishes it
 	Abandoned     // it was ended where it stood (SubmitAbandon)
 };
@@ -190,11 +190,12 @@ struct AssetOpOutcome_D
 	std::vector<SDiagnostic> Problems;
 	/**
 	 * What takes back all that was written, in the order to run it. Not empty also where an op that is NotApplied or Refused
-	 * now had written a part of an earlier plan: a file that changed while an op ran is left as it is, and the op is planned
-	 * again for the rest.
+	 * had written a part: a file that changed while an op ran is left as it is, and the op is planned again for the rest, or
+	 * ends there (AssetOpRequest_D::OnPart).
 	 */
 	std::vector<SAssetOp> Inverses;
 	FString WhyNoInverse;   // something was written that nothing takes back
+	bool bIsOver = false;   // Refused, and so it will be each time: another file has the identity that it would bring back
 	uint32 Replans = 0u;    // how often it was planned again, a finished op of somebody else's before it not counted
 };
 
@@ -202,7 +203,8 @@ struct AssetOpOutcome_D
 /**
  * An op for the queue. Make plans it on the worker, over the writer and the committed view; it lists, stats and hashes files
  * there, and is called again when the plan went stale. Or Op is the op itself: an undo or a redo (MakeInverseOp), which is
- * never planned again, and is refused when it would bring back a meta whose GUID another file has by now.
+ * never planned again, and is refused when it would bring back a meta whose GUID another file has by now. Either is refused
+ * when a Move or a Trash of it does not say what its file holds (HashStepFiles): it would take along what somebody saved since.
  *
  * OnStart and OnDone run on the owner thread, inside the registry's pump or WaitForOps, and may submit; they may not wait.
  */
@@ -218,6 +220,13 @@ struct AssetOpRequest_D
 	SAssetOp Op;
 	// Right before the op starts: false, with the reasons, refuses it (a document that was edited while the op waited).
 	std::function<bool(const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)> OnStart;
+	/**
+	 * A run wrote a part of the op and left a file that was not as planned; Part has its steps and its report, which no later
+	 * outcome has. True: Make is asked again, and plans the rest. False: that was all, and the op ends NotApplied, for a
+	 * command whose plan over the files as they are now would do something else. Null: planned again. Not asked when it
+	 * ends in any case.
+	 */
+	std::function<bool(const AssetOpOutcome_D& Part)> OnPart;
 	// Once, and once more after Unfinished.
 	std::function<void(const AssetOpOutcome_D& Outcome)> OnDone;
 	uint32 MaxReplans = 0u;     // how often Make is asked again
@@ -250,6 +259,16 @@ struct RunningOp_D
 };
 
 
+// Mount paths of files and folders that operations wrote, for the registry to read them again.
+struct TouchedFiles_D
+{
+	std::vector<FString> Came;   // there, or there before too: scanned first
+	std::vector<FString> Left;   // gone from there, to another folder or altogether
+
+	[[nodiscard]] bool IsEmpty () const noexcept { return Came.empty() && Left.empty(); }
+};
+
+
 /**
  * What CAssetRepairs needs of the registry that owns it (CAssetRegistry implements it in AssetRegistry.cpp). Owner thread,
  * every member.
@@ -265,10 +284,10 @@ public:
 	[[nodiscard]] virtual bool IsQuiet () const = 0;
 	// Commits Delta at once (only while quiet: nothing queued can be older than it).
 	virtual void CommitNow (SRegistryDelta&& Delta) = 0;
-	// Queues a scan of the folder of each path (a file's folder; a folder itself), as watcher events do.
-	virtual void RequestRescan (std::span<const FString> MountPaths) = 0;
+	// Queues a scan of the folder that each path is in, as watcher events do.
+	virtual void RequestRescan (const TouchedFiles_D& Files) = 0;
 	// Scans them and waits until they are committed (CAssetRegistry::ScanPathsSynchronous).
-	virtual bool ScanNow (std::span<const FString> MountPaths) = 0;
+	virtual bool ScanNow (const TouchedFiles_D& Files) = 0;
 	// The registry's own pump loop (completions, commits, retries) until Done; false on the timeout (negative: none).
 	virtual bool WaitUntil (TFunctionRef<bool()> Done, double TimeoutSeconds) = 0;
 	// SAssetRegistryCounters::RepairsApplied / RepairsRefused.
@@ -385,6 +404,8 @@ public:
 	[[nodiscard]] std::vector<UnfinishedOp_D> GetUnfinishedOps () const;
 	// Why nobody may write Mount now: its VCS is changing the files. Empty: it is not. Asked again right before an op starts.
 	[[nodiscard]] FString GetRewriteRefusal (MountId Mount) const;
+	// The registry has what the last op wrote, or has taken too long to say so: what is planned now is planned over it.
+	[[nodiscard]] bool HasRegistryCaughtUp () const;
 	// What is queued and what runs.
 	[[nodiscard]] uint32 CountOps () const noexcept;
 	[[nodiscard]] RunningOp_D GetRunningOp () const noexcept;
@@ -395,6 +416,14 @@ public:
 	// Pumps the registry until no op is left. False on the timeout (negative: none), or when nothing here can start them: the
 	// initial scan is not complete, or a provider is still sought.
 	bool WaitForOps (double TimeoutSeconds = -1.0);
+	// The same, but until bDone, which is asked in each round and may submit.
+	bool WaitForOps (TFunctionRef<bool()> Done, double TimeoutSeconds);
+	/**
+	 * Actions as the ops that apply them, each group one op of PlanRepairs. An action that belongs to a set (the ReGuids of one
+	 * batch, a repair refused together with others) brings the others with it, as ApplyFix does; that they were refused before
+	 * is forgotten, and the lifecycle looks again once the ops have run.
+	 */
+	[[nodiscard]] std::vector<std::vector<SLifecycleAction>> GroupRepairs (std::span<const SLifecycleAction> Actions);
 
 	// A run or an op is in flight on a worker.
 	[[nodiscard]] bool IsWorking () const noexcept;
@@ -402,6 +431,8 @@ public:
 	[[nodiscard]] CAssetWriter* GetWriter () noexcept;
 	// The writer that repairs Mount: the owner root's, the engine root's in engine-owner mode, null where nothing is written.
 	[[nodiscard]] CAssetWriter* GetWriterOf (MountId Mount) noexcept;
+	// Why GetWriterOf(Mount) is null, as the outcome of an op there says it.
+	[[nodiscard]] FString GetNoWriterReason (MountId Mount) const;
 	// Every mount's provider is known. From then on the writers are not made anew, and a worker may read one until this object
 	// goes; before, GetWriterOf's answer holds for the caller's own call only.
 	[[nodiscard]] bool AreProvidersSettled () const noexcept;
@@ -445,6 +476,25 @@ private:
 	const CRegistryView& View,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems);
+
+// PlanRepairOp for one group of GroupRepairs, in which there may also be several row pins of one table.
+[[nodiscard]] FRT_CORE_API bool PlanRepairs (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::span<const SLifecycleAction> Actions,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems);
+
+/**
+ * Gives each step of Op that moves, trashes or copies a file the hash of that file, and each that writes over one the hash of
+ * what it replaces, where they have none yet: the registry's while the file still has the size and time that it was hashed
+ * at, else of the bytes, which are read. View may be null. On a worker. False, with the reasons, when a file cannot be read.
+ */
+[[nodiscard]] FRT_CORE_API bool HashStepFiles (
+	SAssetOp& Op,
+	const CMountTable& Mounts,
+	const CRegistryView* View,
 	std::vector<SDiagnostic>& OutProblems);
 
 // Applies Map (old GUID -> new GUID) to the `$asset` of every reference under a meta's SubAssets. True when anything

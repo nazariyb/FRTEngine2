@@ -1,0 +1,257 @@
+// The verbs about whole files, through AssetTool (design §12.6, §13.2), on a scratch project with non-ASCII paths: move takes
+// each file's meta along and says where the asset is now, duplicate gives a copy a GUID of its own, and delete names who uses
+// what goes; --dry-run prints the steps and writes nothing, a command that cannot be done writes nothing and ends with 1 and
+// its reasons, and arguments that say no command end with 2. What the commands do to a project is PlanFilesTest's. No test here
+// lets delete write: it would fill the trash of whoever runs it. Release builds no AssetTool: skipped there.
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Vcs/GitTestUtils.h"
+#include "TestCommon.h"
+#include "TestProcess.h"
+
+#include "BuildConfig.h"
+#include "Containers/String.h"
+#include "EnginePaths.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+
+using namespace frt;
+
+
+namespace
+{
+constexpr FStringLiteral kStone = "5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f";
+constexpr FStringLiteral kSand = "6d1f2e3a4b5c4d6e9f0a1b2c3d4e5f60";
+
+
+class AssetCommandletsTest_T : public ::testing::Test
+{
+protected:
+	virtual void SetUp () override
+	{
+#if FRT_BUILD_RELEASE
+		GTEST_SKIP() << "Release builds no AssetTool";
+#else
+		ASSERT_TRUE(std::filesystem::exists(GetAssetTool()));
+		Tree = std::make_unique<test::rules::CRulesTree>("Файли 文件");
+		const std::filesystem::path project = Tree->Tree.ProjectDir();
+		ASSERT_TRUE(platform::WriteFileText(
+			project / "AssetCommandlets.frtproject",
+			FString::Format(
+				"[Project]\nName=AssetCommandlets\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+		test::meta::WriteCurrentMigrations(project);
+		UserData.emplace("FRT_USER_DATA_DIR", FString::FromPath(Tree->Tree.Root / "UserData"));
+		Ddc.emplace("FRT_DDC_DIR", FString::FromPath(Tree->Tree.Root / "Ddc"));
+		Tree->WriteProjectRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/**/*.bin\" ]\n");
+		WriteAsset("Дані/Камінь.bin", kStone);
+		WriteAsset("Дані/Пісок.bin", kSand);
+#endif
+	}
+
+	virtual void TearDown () override
+	{
+		Ddc.reset();
+		UserData.reset();
+		Tree.reset();
+	}
+
+	// AssetTool beside this executable, named as the build names it.
+	[[nodiscard]] static std::filesystem::path GetAssetTool ()
+	{
+		const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
+		constexpr FStringLiteral prefix = "Core-Test";
+		const FStringView suffix = stem.StartsWith(prefix) ? stem.View().RightChop(prefix.Len()) : FStringView();
+		return platform::GetExecutablePath().parent_path() / FString::Format("AssetTool{}.exe", suffix).ToPath();
+	}
+
+	void WriteAsset (FStringView Relative, FStringView Guid) const
+	{
+		Tree->WriteProjectContent(Relative, Relative);
+		Tree->WriteProjectContent(
+			FString::Format("{}.meta", Relative), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid));
+	}
+
+	[[nodiscard]] std::filesystem::path GetContent () const { return Tree->Tree.ProjectDir() / "Content"; }
+
+	// Every file below Content/ by its path in it, with its text.
+	[[nodiscard]] std::map<FString, FString> ReadContent () const
+	{
+		std::map<FString, FString> files;
+		for (const std::filesystem::directory_entry& entry :
+			std::filesystem::recursive_directory_iterator(GetContent()))
+		{
+			if (entry.is_regular_file())
+			{
+				const FString path = FString::FromPath(std::filesystem::relative(entry.path(), GetContent()));
+				files[path.Replace("\\", "/")] =
+					platform::ReadFileText(entry.path(), ETextFileEncoding::Raw).value_or(FString("(unreadable)"));
+			}
+		}
+		return files;
+	}
+
+	[[nodiscard]] test::SProcessResult Run (std::vector<FString> Arguments) const
+	{
+		Arguments.insert(
+			Arguments.begin(),
+			"-Project=" + FString::FromPath(Tree->Tree.ProjectDir() / "AssetCommandlets.frtproject"));
+		return test::RunProcess(GetAssetTool(), Arguments, Tree->Tree.ProjectDir());
+	}
+
+	std::unique_ptr<test::rules::CRulesTree> Tree;
+	std::optional<test::CScopedEnvironment> UserData;
+	std::optional<test::CScopedEnvironment> Ddc;
+};
+}
+
+
+TEST_F(AssetCommandletsTest_T, MoveRenamesAFileWithItsMetaAndADryRunOnlySaysSo)
+{
+	const std::map<FString, FString> before = ReadContent();
+	const std::vector<FString> arguments = { "move", "/Project/Дані/Камінь.bin", "/Project/Дані/Скеля.bin" };
+	std::vector<FString> dry = arguments;
+	dry.push_back("--dry-run");
+	const test::SProcessResult plan = Run(dry);
+	EXPECT_EQ(plan.ExitCode, 0) << plan.Output.CStr() << plan.Errors.CStr();
+	EXPECT_TRUE(plan.Output.Contains("/Project/Дані/Камінь.bin  ->  /Project/Дані/Скеля.bin")) << plan.Output.CStr();
+	EXPECT_TRUE(plan.Output.Contains("nothing written (a dry run)")) << plan.Output.CStr();
+	EXPECT_EQ(ReadContent(), before);
+
+	const test::SProcessResult moved = Run(arguments);
+	EXPECT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+	EXPECT_TRUE(moved.Output.Contains(FString::Format("  /Project/Дані/Скеля.bin  {{{}}}", kStone)))
+		<< moved.Output.CStr();
+	const std::map<FString, FString> after = ReadContent();
+	EXPECT_EQ(after.size(), before.size());
+	ASSERT_TRUE(after.contains("Дані/Скеля.bin") && after.contains("Дані/Скеля.bin.meta")) << moved.Output.CStr();
+	EXPECT_EQ(after.at("Дані/Скеля.bin"), "Дані/Камінь.bin") << "the bytes of before";
+	const FString& meta = after.at("Дані/Скеля.bin.meta");
+	EXPECT_TRUE(meta.Contains(kStone) && meta.Contains("/Project/Дані/Камінь.bin")) << meta.CStr();
+}
+
+// Into a folder that is not there yet, one by its GUID and one by its path on disk: "/" at the end says that it is a folder.
+TEST_F(AssetCommandletsTest_T, MoveBringsSeveralThingsIntoANewFolder)
+{
+	const test::SProcessResult moved = Run({ "move", kStone, "Content/Дані/Пісок.bin", "/Project/Нове/" });
+	EXPECT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+	const std::map<FString, FString> after = ReadContent();
+	EXPECT_TRUE(after.contains("Нове/Камінь.bin") && after.contains("Нове/Камінь.bin.meta")) << moved.Output.CStr();
+	EXPECT_TRUE(after.contains("Нове/Пісок.bin") && after.contains("Нове/Пісок.bin.meta")) << moved.Output.CStr();
+	EXPECT_EQ(after.size(), 4u);
+	// Back into a folder that is there, named without the "/".
+	const test::SProcessResult back = Run({ "move", "/Project/Нове/Камінь.bin", "/Project/Дані" });
+	EXPECT_EQ(back.ExitCode, 0) << back.Output.CStr() << back.Errors.CStr();
+	EXPECT_TRUE(ReadContent().contains("Дані/Камінь.bin")) << back.Output.CStr();
+}
+
+TEST_F(AssetCommandletsTest_T, DuplicateMakesACopyWithAGuidOfItsOwn)
+{
+	const std::map<FString, FString> before = ReadContent();
+	const test::SProcessResult beside = Run({ "duplicate", "/Project/Дані/Камінь.bin" });
+	EXPECT_EQ(beside.ExitCode, 0) << beside.Output.CStr() << beside.Errors.CStr();
+	EXPECT_TRUE(beside.Output.Contains("  /Project/Дані/Камінь_1.bin  {")) << beside.Output.CStr();
+	const test::SProcessResult named = Run({ "duplicate", "/Project/Дані", "--to=/Project/Копія" });
+	EXPECT_EQ(named.ExitCode, 0) << named.Output.CStr() << named.Errors.CStr();
+	const std::map<FString, FString> after = ReadContent();
+	for (const auto& [path, text] : before)
+	{
+		ASSERT_TRUE(after.contains(path)) << path.CStr();
+		EXPECT_EQ(after.at(path), text) << path.CStr() << ": the original stays as it is";
+	}
+	for (const char* const path : { "Дані/Камінь_1.bin", "Копія/Камінь.bin", "Копія/Камінь_1.bin", "Копія/Пісок.bin" })
+	{
+		const FString meta = FString::Format("{}.meta", FStringView(path));
+		ASSERT_TRUE(after.contains(path) && after.contains(meta)) << path;
+		EXPECT_FALSE(after.at(meta).Contains(kStone) || after.at(meta).Contains(kSand)) << after.at(meta).CStr();
+	}
+	EXPECT_EQ(after.size(), 12u);
+}
+
+TEST_F(AssetCommandletsTest_T, DeleteNamesWhoUsesWhatWouldGo)
+{
+	test::rules::WriteFile(
+		Tree->Tree.ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath(),
+		FString::Format("auto a = FRT_ASSET(\"{}\", \"/Project/Дані/Камінь.bin\");\n", kStone));
+	const std::map<FString, FString> before = ReadContent();
+	const test::SProcessResult text = Run({ "delete", "/Project/Дані", "--dry-run" });
+	EXPECT_EQ(text.ExitCode, 0) << text.Output.CStr() << text.Errors.CStr();
+	EXPECT_TRUE(text.Output.Contains("  used by            Source/Гра.cpp  (code, 1:10)")) << text.Output.CStr();
+	const test::SProcessResult json = Run({ "delete", "/Project/Дані", "--dry-run", "--json" });
+	EXPECT_EQ(json.ExitCode, 0) << json.Output.CStr() << json.Errors.CStr();
+	EXPECT_TRUE(json.Output.Contains(R"("kind":"step")")) << json.Output.CStr();
+	EXPECT_TRUE(json.Output.Contains(R"("path":"/Project/Дані/Пісок.bin.meta")")) << json.Output.CStr();
+	EXPECT_TRUE(json.Output.Contains(R"("kind":"use","use":"code","path":"Source/Гра.cpp","where":"1:10")"))
+		<< json.Output.CStr();
+	EXPECT_TRUE(json.Output.Contains(R"("kind":"summary","verb":"delete")")) << json.Output.CStr();
+	EXPECT_TRUE(json.Output.Contains(R"("dryRun":true,"done":true)")) << json.Output.CStr();
+	EXPECT_EQ(ReadContent(), before);
+}
+
+TEST_F(AssetCommandletsTest_T, WhatCannotBeDoneWritesNothingAndEndsWithItsReason)
+{
+	const std::map<FString, FString> before = ReadContent();
+	for (const bool bDry : { true, false })
+	{
+		std::vector<FString> arguments = { "move", "/Project/Дані/Камінь.bin", "/Project/Дані/Пісок.bin" };
+		if (bDry)
+		{
+			arguments.push_back("--dry-run");
+		}
+		const test::SProcessResult taken = Run(arguments);
+		EXPECT_EQ(taken.ExitCode, 1) << taken.Output.CStr() << taken.Errors.CStr();
+		EXPECT_TRUE(taken.Output.Contains("Пісок.bin")) << taken.Output.CStr();
+		EXPECT_TRUE(taken.Output.Contains("move: refused, and nothing written")) << taken.Output.CStr();
+	}
+	const std::vector<std::vector<FString>> unsaid = {
+		{ "move", "/Project/Дані/Камінь.bin" },
+		{ "move", "/Project/Дані/Камінь.bin", "/Project/Дані/Пісок.bin", "/Project/Нова.bin" },
+		{ "move", "/Project/Дані/Камінь.bin", "/Engine/Камінь.bin" },
+		{ "move", "/Project/Дані/Камінь.bin", "/Project/Скеля.bin", "--ci" },
+		{ "move", "/Project/Дані/Камінь.bin", "/Project/Скеля.bin", "--to=/Project/Скеля.bin" },
+		{ "move", "00000000000040008000000000000001", "/Project/Скеля.bin" },
+		{ "duplicate" },
+		{ "duplicate", "/Project/Дані/Камінь.bin", "--to=" },
+		{ "delete" },
+		{ "delete", "/Project" },
+		{ "delete", "/Project/Дані/Камінь.bin", "--ci" }
+	};
+	for (const std::vector<FString>& arguments : unsaid)
+	{
+		const test::SProcessResult usage = Run(arguments);
+		EXPECT_EQ(usage.ExitCode, 2) << arguments[0].CStr() << " with " << arguments.size() - 1u
+			<< " argument(s): " << usage.Output.CStr() << usage.Errors.CStr();
+	}
+	EXPECT_EQ(ReadContent(), before);
+}
+
+// A folder that is not there yet, without the "/": the file would get its name and be no asset. (Fails when it is renamed so.)
+TEST_F(AssetCommandletsTest_T, AFileDoesNotGetTheNameThatWasMeantForAFolder)
+{
+	const std::map<FString, FString> before = ReadContent();
+	for (const char* const verb : { "move", "duplicate" })
+	{
+		for (const bool bDry : { true, false })
+		{
+			std::vector<FString> arguments = { verb, "/Project/Дані/Камінь.bin" };
+			arguments.push_back(FStringView(verb) == "move" ? "/Project/НоваТека" : "--to=/Project/НоваТека");
+			if (bDry)
+			{
+				arguments.push_back("--dry-run");
+			}
+			const test::SProcessResult result = Run(arguments);
+			EXPECT_EQ(result.ExitCode, 1) << verb << result.Output.CStr() << result.Errors.CStr();
+			EXPECT_TRUE((result.Output + result.Errors).Contains("it would be no asset")) << result.Output.CStr();
+			EXPECT_TRUE((result.Output + result.Errors).Contains("end it with '/' for a new folder"))
+				<< result.Output.CStr() << result.Errors.CStr();
+		}
+	}
+	EXPECT_EQ(ReadContent(), before);
+}

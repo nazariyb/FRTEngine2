@@ -77,6 +77,11 @@ struct SFileChange;
 	const CRegistryView& View,
 	const CMountTable& Mounts,
 	const CodeUse_D& Use);
+// The same for each of Uses, in their order. Candidates are looked for in one walk over the registry, not in one for each use.
+[[nodiscard]] FRT_CORE_API std::vector<std::optional<SDiagnostic>> CheckCodeUses (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	std::span<const CodeUse_D> Uses);
 
 
 // A use that shall name another asset, or the same one by its GUID and its path of today.

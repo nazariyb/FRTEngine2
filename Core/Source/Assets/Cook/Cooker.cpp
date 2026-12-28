@@ -781,9 +781,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 		problem.File = file;
 		problems.Add(std::move(problem));
 	}
-	for (const CodeUse_D& use : ResolveCodeUses(code, view))
+	const std::vector<CodeUse_D> uses = ResolveCodeUses(code, view);
+	for (std::optional<SDiagnostic>& problem : CheckCodeUses(view, Desc.Registry->GetMounts(), uses))
 	{
-		std::optional<SDiagnostic> problem = CheckCodeUse(view, Desc.Registry->GetMounts(), use);
 		if (problem.has_value() && (problem->Code == kRef008 || (problem->Code == kRef010 && !bPathLookup)))
 		{
 			problem->Severity = ESeverity::Error;

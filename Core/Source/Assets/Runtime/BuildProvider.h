@@ -83,9 +83,10 @@ public:
 	 * Visits, once each, every id whose published locations changed since the last call without a catalog change - a
 	 * transient build published (RunTransient, decision 25) or a transient dropped for the stored output - or whose
 	 * published output a module reload made stale (decision 55: the game builder it was built by is registered again under
-	 * another CodeStamp), and forgets them. The manager drains it in its full Pump after Tick and swaps each resident slot
-	 * through a shadow load, as for a catalog change (decision 37); a source edit reaches the manager through
-	 * ICatalog::DrainChanged instead. Main thread.
+	 * another CodeStamp), or whose build failed where its file no longer is (a move alone is no change that the catalog
+	 * lists), and forgets them. The manager drains it in its full Pump after Tick and swaps each resident slot through a
+	 * shadow load, as for a catalog change (decision 37); a source edit reaches the manager through ICatalog::DrainChanged
+	 * instead. Main thread.
 	 */
 	virtual void DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit) = 0;
 };

@@ -103,7 +103,8 @@ struct SAssetDelete
 	std::vector<SDiagnostic>& OutProblems);
 
 // Runs a planned op. A refusal by the VCS is VCS002 on the op's first asset; nothing was written then, unless Report says
-// otherwise (a refused Add, after the files were written, leaves the op for RollForward). An op the writer found stale
+// otherwise. A refused Add, after the files were written, is no refusal: the op is done, and the files not added are a
+// VCS003 warning. An op the writer found stale
 // (Report.bStale: a file it would write is no longer what the plan read, or an earlier op it finished first changed the
 // disk) is a code-0 warning on the changed file, not a refusal: its caller plans again.
 [[nodiscard]] FRT_CORE_API SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op);

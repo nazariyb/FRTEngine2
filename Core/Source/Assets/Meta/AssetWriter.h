@@ -131,7 +131,7 @@ struct SAssetWriteReport
 	uint32 StepsSkipped = 0u;                   // already done (a replay), bytes unchanged, or stale
 	std::vector<FString> Changed;               // the mount paths that made it stale: not as planned, so left as they were
 	std::vector<FString> Whys;                  // for each of Changed a sentence that names it and says why
-	std::vector<FString> RolledForward;         // Run: the mount paths of the earlier op it finished first, for a rescan
+	std::vector<FString> RolledForward;         // Run: the mount paths of the earlier op that it finished first
 	std::shared_ptr<const RolledOp_D> Rolled;   // Run: that op and what its roll-forward did, whether or not it changed a file
 	// One for each step of the op, in its order: of Run the op it was given, of RollForward and Abandon the one in the log.
 	std::vector<AssetStepResult_E> Results;

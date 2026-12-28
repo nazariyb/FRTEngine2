@@ -372,6 +372,17 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 	EXPECT_EQ(dialog.Lists[0].Lines[1].Subject, "/Project/Models/Wall.gltf");
 	EXPECT_EQ(dialog.Lists[0].Lines[2].Subject, "Crate.gltf");
 
+	// Only code names it: nobody comes along, and a rename asks all the same.
+	plan.Uses = { world.MakeUse("Source/Game.cpp", "12", AssetUseKind_E::Code) };
+	plan.LeftBehind.clear();
+	ASSERT_TRUE(AsksSomething(command, plan, world.View()));
+	dialog = world.Show(command, plan);
+	ASSERT_EQ(dialog.Lists.size(), 1u);
+	EXPECT_EQ(LinesOf(dialog.Lists[0]), (Names_T { "Game.cpp:12 | FRT_ASSET" }));
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Rename anyway", "Cancel" }));
+	command.Items[0].To = "/Project/Models/Цегла.png";
+	EXPECT_EQ(ButtonsOf(world.Show(command, plan)), (Names_T { "Move anyway", "Cancel" }));
+
 	// Many at once, or a folder: by accident a whole project moves with one drag.
 	SAssetCommand many = world.Make(Move);
 	for (uint32 i = 0u; i <= kLargeEditAssets; ++i)
@@ -985,7 +996,15 @@ TEST(CommandDialogsTest, AnAnswerThatTakesMoreAlongIsPlannedOnceMore)
 	{
 		AssetCommandPlan_D plan;
 		plan.Uses = { world.MakeUse("/Project/A.gltf", "images[0]", AssetUseKind_E::Path) };
-		if (Command.Options.bMoveTogether || Command.Options.bUpdateReferences || Command.Items[0].With.IsValid())
+		if (Command.Kind == Import)
+		{
+			plan.Uses.clear();
+			plan.Choices = {
+				MakeChoice("C:/Завантаження/Rock.png", "/Project/Images/Rock_1.png", { "/Project/Images/Rock.png" })
+			};
+		}
+		if (Command.Options.bMoveTogether || Command.Options.bUpdateReferences || Command.Items[0].With.IsValid()
+			|| Command.Items[0].OnTaken == OnTaken_E::ReplaceContents)
 		{
 			plan.DirtyDocuments = { "/Project/A.frt" };
 		}
@@ -995,6 +1014,8 @@ TEST(CommandDialogsTest, AnAnswerThatTakesMoreAlongIsPlannedOnceMore)
 	move.Items[0].To = "/Project/Models/Цегла.png";
 	SAssetCommand rename = world.Make(RenameRow, { rifle });
 	rename.Items[0].To = "Гвинтівка";
+	SAssetCommand import = world.Make(Import);
+	import.Items.push_back({ {}, "C:/Завантаження/Rock.png", "/Project/Images/Rock.png" });
 	const SAssetId rock = world.IdOf("/Project/Images/Rock2.png");
 	const SAssetId axe = world.IdOf("/Project/Data/Weapons.frt#Axe");
 
@@ -1010,7 +1031,8 @@ TEST(CommandDialogsTest, AnAnswerThatTakesMoreAlongIsPlannedOnceMore)
 		Case_D { move, { "Move together" } },
 		Case_D { rename, { "Rename and update 1 reference" } },
 		Case_D { world.Make(Delete, { kBrick }), { "Replace and delete", {}, {}, rock } },
-		Case_D { world.Make(DeleteRows, { rifle }), { "Delete", {}, {}, axe } }
+		Case_D { world.Make(DeleteRows, { rifle }), { "Delete", {}, {}, axe } },
+		Case_D { import, { "Import", { MakeChoice("C:/Завантаження/Rock.png", "Replace its contents") } } }
 	})
 	{
 		SCOPED_TRACE(given.Answer.Button.CStr());

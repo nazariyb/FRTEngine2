@@ -10,6 +10,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/BuilderGuard.h"
+#include "Assets/FileHash.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommands.h"
@@ -1352,29 +1353,39 @@ struct WriterSetResult_D
 {
 	std::vector<EndedOp_D> Ended;
 	std::vector<std::optional<Unfinished_D>> Unfinished;   // by root
-	std::vector<FString> Touched;                          // mount paths whose folders a rescan must read again
+	TouchedFiles_D Touched;
 };
 
 
-void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, std::vector<FString>& Out)
+// The files of Op, and of the earlier op that its run finished first.
+void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, TouchedFiles_D& Out)
 {
-	if (Report.bChangedDisk || Report.bStale)
+	if (Report.Rolled != nullptr)
 	{
-		// A stale op's own files too: the change that made it stale may not be in the registry yet, and the next plan must be
-		// made from it, not from what was there before.
-		for (const SAssetOpStep& step : Op.Steps)
+		AddTouched(Report.Rolled->Entry.Op, Report.Rolled->Report, Out);
+	}
+	if (!Report.bChangedDisk && !Report.bStale)
+	{
+		return;
+	}
+	// A stale op's own files too: the change that made it stale may not be in the registry yet, and the next plan must be
+	// made from it, not from what was there before.
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (!step.ToPath.IsEmpty())
 		{
-			// Not a copy's source, which stays as it is, nor the old spelling of a rename in the case only.
-			if (step.Kind != EAssetOpStep::CopyFile && !FoldEqual(step.Path, step.ToPath))
-			{
-				Out.push_back(step.Path);
-			}
-			if (!step.ToPath.IsEmpty())
-			{
-				Out.push_back(step.ToPath);
-			}
+			Out.Came.push_back(step.ToPath);
 		}
-		Out.insert(Out.end(), Report.RolledForward.begin(), Report.RolledForward.end());
+		// Not a copy's source, which stays as it is, nor the old spelling of a rename in the case only.
+		if (step.Kind == EAssetOpStep::CopyFile || FoldEqual(step.Path, step.ToPath))
+		{
+			continue;
+		}
+		const bool bGoes = step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash
+			|| step.Kind == EAssetOpStep::RemoveEmptyFolder;
+		// A rename inside a folder is one scan's, whatever the order.
+		const bool bLeft = bGoes && GetMountPathParent(step.Path) != GetMountPathParent(step.ToPath);
+		(bLeft ? Out.Left : Out.Came).push_back(step.Path);
 	}
 }
 
@@ -1618,6 +1629,7 @@ struct MadeOp_D
 {
 	bool bCommitted = true;   // false: nothing was made, the registry does not hold yet what the last op touched
 	bool bMade = false;
+	bool bIsOver = false;   // AssetOpOutcome_D's
 	SAssetOp Op;
 	std::vector<ExpectedWrite_D> Expected;
 	std::vector<SDiagnostic> Problems;
@@ -1647,6 +1659,7 @@ struct MadeOp_D
 		out.Op = Request.Op;
 		const FString taken = FindTakenIdentity(out.Op, mounts, View);
 		out.bMade = taken.IsEmpty();
+		out.bIsOver = !out.bMade;
 		if (!out.bMade)
 		{
 			out.Problems.push_back(MakeOpProblem(
@@ -1655,6 +1668,19 @@ struct MadeOp_D
 					"'{}' cannot be done: '{}' has the identity by now that would come back", out.Op.Verb,
 					unicode::ToDisplayText(taken)),
 				taken));
+		}
+	}
+	for (const SAssetOpStep& step : out.Op.Steps)
+	{
+		if (out.bMade && (step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash) && !step.Hash.IsValid())
+		{
+			out.bMade = false;
+			out.Problems.push_back(MakeOpProblem(
+				ESeverity::Error,
+				FString::Format(
+					"'{}' does not say what '{}' holds, so it could take away what was saved since", out.Op.Verb,
+					unicode::ToDisplayText(step.Path)),
+				step.Path));
 		}
 	}
 	if (out.bMade)
@@ -2720,9 +2746,9 @@ struct CAssetRepairs::SImpl
 				StartQueuedRun();
 				return;
 			}
-			if (Awaited.empty() || Desc.Host->IsQuiet() || platform::ReadTimestamp() >= AwaitedDeadline)
+			if (HasRegistryCaughtUp())
 			{
-				Awaited.clear();   // the registry has them, or it is too busy to say so: the op's preconditions decide then
+				Awaited.clear();   // if it was only too busy to say so, the op's preconditions decide
 			}
 			else if (platform::ReadTimestamp() < NextCommitPoll)
 			{
@@ -2731,6 +2757,11 @@ struct CAssetRepairs::SImpl
 			StartMake();
 			return;
 		}
+	}
+
+	[[nodiscard]] bool HasRegistryCaughtUp () const
+	{
+		return Awaited.empty() || Desc.Host->IsQuiet() || platform::ReadTimestamp() >= AwaitedDeadline;
 	}
 
 	[[nodiscard]] FString GetNoWriterReason (MountId Mount) const
@@ -2781,6 +2812,7 @@ struct CAssetRepairs::SImpl
 		outcome.Problems = std::move(Made.Problems);
 		if (!Made.bMade)
 		{
+			outcome.bIsOver = Made.bIsOver;
 			EndActiveOp(AssetOpState_E::Refused);
 			return;
 		}
@@ -2868,8 +2900,15 @@ struct CAssetRepairs::SImpl
 			if (Run.State == AssetOpState_E::NotApplied && ActiveOp->Request.Make
 				&& outcome.Replans < ActiveOp->Request.MaxReplans)
 			{
-				++outcome.Replans;
-				return;
+				outcome.State = Run.State;
+				const std::shared_ptr<QueuedOp_T> op = ActiveOp;   // whoever is asked may drop it
+				const bool bWrote = outcome.Report.bChangedDisk;
+				const bool bAgain = !bWrote || !op->Request.OnPart || op->Request.OnPart(outcome);
+				if (bAgain || ActiveOp != op)
+				{
+					++outcome.Replans;
+					return;
+				}
 			}
 			if (Run.State == AssetOpState_E::Unfinished)
 			{
@@ -3007,10 +3046,13 @@ struct CAssetRepairs::SImpl
 		{
 			return;
 		}
-		if (bRescan && !Result.Touched.empty())
+		if (bRescan && !Result.Touched.IsEmpty())
 		{
 			Desc.Host->RequestRescan(Result.Touched);
-			Awaited.insert(Awaited.end(), Result.Touched.begin(), Result.Touched.end());
+			for (const std::vector<FString>* list : { &Result.Touched.Came, &Result.Touched.Left })
+			{
+				Awaited.insert(Awaited.end(), list->begin(), list->end());
+			}
 			std::sort(
 				Awaited.begin(), Awaited.end(),
 				[] (const FString& A, const FString& B) { return A.View() < B.View(); });
@@ -3196,6 +3238,43 @@ struct CAssetRepairs::SImpl
 			}
 		}
 		return actions;
+	}
+
+	// What FixIts apply together, none twice. That they were refused before is forgotten.
+	[[nodiscard]] std::vector<SLifecycleAction> TakeFixes (std::span<const SLifecycleAction> Fixes)
+	{
+		std::vector<SLifecycleAction> actions;
+		for (const SLifecycleAction& fixIt : Fixes)
+		{
+			for (SLifecycleAction& action : ExpandFix(fixIt))
+			{
+				const FString key = MakeActionKey(action);
+				if (std::none_of(
+					actions.begin(), actions.end(),
+					[&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
+				{
+					actions.push_back(std::move(action));
+				}
+			}
+		}
+		for (const SLifecycleAction& action : actions)
+		{
+			std::erase_if(
+				RefusedActions,
+				[&] (const SRefusedAction& Refused) { return MakeActionKey(Refused.Action) == MakeActionKey(action); });
+			Refusals.erase(FString(GetAssetOf(action.Path)));
+			Refusals.erase(action.Path);
+		}
+		Changes += actions.empty() ? 0u : 1u;
+		return actions;
+	}
+
+	[[nodiscard]] std::optional<MountId> FindMount (FStringView MountPath) const
+	{
+		FStringView mountName;
+		FStringView relative;
+		const SMount* mount = SplitMountPath(MountPath, mountName, relative) ? Desc.Mounts->Find(mountName) : nullptr;
+		return mount != nullptr ? std::optional(mount->Id) : std::nullopt;
 	}
 
 	SAssetRepairsDesc Desc;
@@ -3540,7 +3619,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 		impl.ApplyOps(ops, applied, refused);
 		report.Applied += applied;
 		report.Refused += refused;
-		if (!ops.Set.Touched.empty())
+		if (!ops.Set.Touched.IsEmpty())
 		{
 			(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
 		}
@@ -3613,35 +3692,12 @@ SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIt
 {
 	SImpl& impl = *Impl;
 	SRepairReport report;
-	std::vector<SLifecycleAction> actions;
-	for (const SLifecycleAction& fixIt : FixIts)
-	{
-		for (SLifecycleAction& action : impl.ExpandFix(fixIt))
-		{
-			const FString key = MakeActionKey(action);
-			if (std::none_of(
-				actions.begin(), actions.end(),
-				[&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
-			{
-				actions.push_back(std::move(action));
-			}
-		}
-	}
+	std::vector<SLifecycleAction> actions = impl.TakeFixes(FixIts);
 	if (actions.empty())
 	{
 		return report;
 	}
-	for (const SLifecycleAction& action : actions)
-	{
-		std::erase_if(impl.RefusedActions, [&] (const SImpl::SRefusedAction& Refused)
-		{
-			return MakeActionKey(Refused.Action) == MakeActionKey(action);
-		});
-		impl.Refusals.erase(FString(GetAssetOf(action.Path)));
-		impl.Refusals.erase(action.Path);
-	}
 	report.Planned = actions;
-	++impl.Changes;   // the refusals it retries are gone
 	if (!impl.HasWriterObject() || impl.bStopping)
 	{
 		return report;
@@ -3674,7 +3730,7 @@ SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIt
 	std::vector<SDiagnostic> stale;
 	impl.ApplyOps(ops, report.Applied, report.Refused, nullptr, &stale);
 	report.Problems.insert(report.Problems.end(), stale.begin(), stale.end());
-	if (!ops.Set.Touched.empty())
+	if (!ops.Set.Touched.IsEmpty())
 	{
 		(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
 	}
@@ -3787,6 +3843,11 @@ void CAssetRepairs::PumpOps ()
 
 bool CAssetRepairs::WaitForOps (double TimeoutSeconds)
 {
+	return WaitForOps([this] { return CountOps() == 0u; }, TimeoutSeconds);
+}
+
+bool CAssetRepairs::WaitForOps (TFunctionRef<bool()> Done, double TimeoutSeconds)
+{
 	SImpl& impl = *Impl;
 	const uint64 deadline = TimeoutSeconds >= 0.0 ? platform::MakeDeadline(TimeoutSeconds) : ~0ull;
 	const auto canStart = [&impl] { return impl.bInitialComplete && !impl.bProvidersPending; };
@@ -3801,14 +3862,16 @@ bool CAssetRepairs::WaitForOps (double TimeoutSeconds)
 			// waits for its commit is due (a file that somebody holds is tried again only now and then).
 			wait = wait < 0.0 ? kCommitPollSeconds : std::min(wait, kCommitPollSeconds);
 		}
+		bool bDone = false;
 		const bool bChanged = impl.Desc.Host->WaitUntil([&]
 		{
 			impl.PumpOps();
-			return CountOps() == 0u || canStart() != bCouldStart;
+			bDone = Done();
+			return bDone || CountOps() == 0u || canStart() != bCouldStart;
 		}, wait);
-		if (CountOps() == 0u)
+		if (bDone || CountOps() == 0u)
 		{
-			return true;
+			return bDone;
 		}
 		if (now >= deadline || impl.bStopping || (!bChanged && !bCouldStart))
 		{
@@ -3821,6 +3884,35 @@ bool CAssetRepairs::WaitForOps (double TimeoutSeconds)
 	}
 }
 
+std::vector<std::vector<SLifecycleAction>> CAssetRepairs::GroupRepairs (std::span<const SLifecycleAction> Actions)
+{
+	const std::vector<SLifecycleAction> actions = Impl->TakeFixes(Actions);
+	std::vector<std::vector<SLifecycleAction>> groups;
+	std::map<uint8, size_t> reGuids;   // by root: the losers of one batch lie in one
+	std::map<FString, size_t> pins;    // by table: a second pin would be planned over the first's bytes
+	for (const SLifecycleAction& action : actions)
+	{
+		const std::optional<MountId> mount = Impl->FindMount(action.Path);
+		const uint8 root = mount.has_value() && *mount < Impl->RootOf.size() ? Impl->RootOf[*mount] : NoRoot;
+		size_t group = groups.size();
+		if (action.Kind == ELifecycleAction::ReGuid)
+		{
+			group = reGuids.try_emplace(root, group).first->second;
+		}
+		else if (action.Kind == ELifecycleAction::PinRow)
+		{
+			group = pins.try_emplace(action.Path, group).first->second;
+		}
+		if (group == groups.size())
+		{
+			groups.emplace_back();
+		}
+		groups[group].push_back(action);
+	}
+	Impl->bDirty = true;
+	return groups;
+}
+
 bool CAssetRepairs::IsWorking () const noexcept
 {
 	return Impl->bWorking;
@@ -3829,6 +3921,16 @@ bool CAssetRepairs::IsWorking () const noexcept
 CAssetWriter* CAssetRepairs::GetWriter () noexcept
 {
 	return Impl->Roots.front().Writer.get();
+}
+
+bool CAssetRepairs::HasRegistryCaughtUp () const
+{
+	return Impl->HasRegistryCaughtUp();
+}
+
+FString CAssetRepairs::GetNoWriterReason (MountId Mount) const
+{
+	return Impl->GetNoWriterReason(Mount);
 }
 
 CAssetWriter* CAssetRepairs::GetWriterOf (MountId Mount) noexcept
@@ -3856,6 +3958,78 @@ SAssetRepairsStats CAssetRepairs::GetStats () const noexcept
 	stats.Changes = Impl->Changes;
 	stats.TrackedEvents = static_cast<uint32>(Impl->Events.size() + Impl->PendingEvents.size());
 	return stats;
+}
+
+
+bool PlanRepairs (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::span<const SLifecycleAction> Actions,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems)
+{
+	if (Actions.empty() || Actions.front().Kind != ELifecycleAction::PinRow)
+	{
+		return PlanRepairOp(Writer, View, Actions, OutOp, OutProblems);
+	}
+	std::vector<SRowPin> rows;
+	for (const SLifecycleAction& action : Actions)
+	{
+		rows.push_back(SRowPin { action.Row, action.Pin });
+	}
+	return PlanRowPins(Writer, Actions.front().Path, rows, OutOp, OutProblems);
+}
+
+bool HashStepFiles (
+	SAssetOp& Op,
+	const CMountTable& Mounts,
+	const CRegistryView* View,
+	std::vector<SDiagnostic>& OutProblems)
+{
+	bool bOk = true;
+	// What the file at Path holds; not valid, with the problem: it cannot be read.
+	const auto read = [&] (const FString& Path, std::optional<std::filesystem::path> File) -> hash::SContentHash
+	{
+		const std::optional<platform::SFileStat> stat =
+			File.has_value() ? platform::Stat(*File) : std::optional<platform::SFileStat>();
+		const std::optional<uint32> row = View != nullptr ? View->FindFileExact(Path) : std::nullopt;
+		SFileData known;
+		if (stat.has_value() && row.has_value() && View->GetFile(*row, known) && known.ContentHash.IsValid()
+			&& known.Size == stat->Size && known.MTime == stat->LastWriteTime)
+		{
+			return known.ContentHash;
+		}
+		const std::optional<hash::SContentHash> hashed =
+			stat.has_value() && !stat->bDirectory ? HashFileStable(*File) : std::nullopt;
+		if (!hashed.has_value())
+		{
+			bOk = false;
+			OutProblems.push_back(MakeOpProblem(
+				ESeverity::Error, FString::Format("'{}' cannot be read", unicode::ToDisplayText(Path)), Path));
+		}
+		return hashed.value_or(hash::SContentHash {});
+	};
+	for (SAssetOpStep& step : Op.Steps)
+	{
+		const bool bCopies = step.Kind == EAssetOpStep::CopyFile;
+		const bool bReads = bCopies || step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash;
+		if (bReads && !step.Hash.IsValid())
+		{
+			std::optional<std::filesystem::path> file = Mounts.FromMountPath(step.Path);
+			if (!file.has_value() && bCopies)
+			{
+				file = IsKeptFile(step.Path) ? GetKeptFilePath(step, Mounts) : step.Path.ToPath();
+			}
+			step.Hash = read(step.Path, std::move(file));
+		}
+		const bool bWrites = bCopies || step.Kind == EAssetOpStep::WriteFile;
+		if (bWrites && step.Prior == EAssetOpPrior::Holds && !step.PriorHash.IsValid())
+		{
+			const FString& target = bCopies ? step.ToPath : step.Path;
+			step.PriorHash = read(target, Mounts.FromMountPath(target));
+		}
+	}
+	return bOk;
 }
 
 

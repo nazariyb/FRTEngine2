@@ -153,6 +153,7 @@ CStreamableHandle CStreamableManager::SImpl::MakeRequest (
 	request.Pins.clear();
 	request.bPinsHeld = false;
 	request.Unresolved = 0u;
+	request.bAwaitsLabels = false;   // the record's last request may have ended while it waited
 	request.Callbacks.clear();
 	request.DebugName = MakeDebugName(File, Line);
 	request.RequesterFile = File;

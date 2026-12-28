@@ -112,6 +112,9 @@ constexpr DWORD ToolPipeBufferBytes = 64u * 1024u;
 // that process does. The job's handle closing on the way out is the last word on the tool.
 constexpr DWORD ToolDrainGraceMs = 1000u;
 
+// How often RunToolProcess asks SToolProcessDesc::ShouldStop.
+constexpr DWORD kToolStopPollMs = 20u;
+
 // How long IToolProcess::Kill waits for a terminated tool to be gone: the job's termination is asynchronous, but a process
 // that takes longer than this to end is stuck in the kernel, and waiting longer would hold the caller up for nothing.
 constexpr DWORD ToolKillWaitMs = 30000u;
@@ -1241,16 +1244,18 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 	{
 		// Running: until the timeout. Ended or killed: the grace. Both are looked at on every turn, however busy the streams
 		// are.
-		const bool bDraining = !bRunning || result.bTimedOut;
+		const bool bDraining = !bRunning || result.bTimedOut || result.bStopped;
 		const uint64 waited = GetTickCount64() - (bDraining ? drainStart : startTick);
 		const uint64 limit = bDraining ? ToolDrainGraceMs : Desc.TimeoutMs;
-		if (waited >= limit)
+		const bool bPolled = !bDraining && Desc.ShouldStop != nullptr;
+		const bool bStop = bPolled && Desc.ShouldStop();
+		if (waited >= limit || bStop)
 		{
 			if (bDraining)
 			{
 				break;
 			}
-			result.bTimedOut = true;
+			(bStop ? result.bStopped : result.bTimedOut) = true;
 			drainStart = GetTickCount64();
 			kill();
 			continue;
@@ -1269,7 +1274,8 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 				waits[waitCount++] = pipe->GetEvent();
 			}
 		}
-		if (WaitForMultipleObjects(waitCount, waits, FALSE, static_cast<DWORD>(limit - waited)) == WAIT_FAILED)
+		const uint64 patience = bPolled ? (std::min)(limit - waited, uint64 { kToolStopPollMs }) : limit - waited;
+		if (WaitForMultipleObjects(waitCount, waits, FALSE, static_cast<DWORD>(patience)) == WAIT_FAILED)
 		{
 			// Not something waiting longer mends.
 			kill();
@@ -1292,7 +1298,7 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 	errors.Abandon();
 
 	DWORD exitCode = 0u;
-	if (!result.bTimedOut && GetExitCodeProcess(tool.Process, &exitCode))
+	if (!result.bTimedOut && !result.bStopped && GetExitCodeProcess(tool.Process, &exitCode))
 	{
 		result.ExitCode = static_cast<int32>(exitCode);
 	}
