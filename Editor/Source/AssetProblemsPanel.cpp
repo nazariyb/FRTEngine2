@@ -132,6 +132,21 @@ constexpr const char* kBlender = "Blender";
 		&& !assets::GetMetaSource(Entry.Problem.File).has_value();
 }
 
+// What the ids of a line's items are made from: its problem, not the place that it has in the list, so that neither the keys
+// nor a press that has begun pass to the line that takes the place in the next list.
+[[nodiscard]] FString MakeLineId (const assets::SProblemEntry& Entry)
+{
+	const SDiagnostic& problem = Entry.Problem;
+	return FString::Format(
+		"{}|{}|{}|{}|{}", static_cast<uint32>(Entry.Origin), problem.Code, problem.Subject, problem.FieldPath,
+		problem.Message);
+}
+
+void PushId (FStringView Text)
+{
+	ImGui::PushID(Text.GetData(), Text.GetData() + Text.Len());
+}
+
 // The entry's line under its group's header.
 [[nodiscard]] FString MakeLineText (const assets::SProblemEntry& Entry)
 {
@@ -364,6 +379,33 @@ const assets::SProblemEntry& CAssetProblemsPanel::GetLine (uint32 Index) const
 	return Index < Entries.size() ? Entries[Index] : Lines[Index - Entries.size()];
 }
 
+std::optional<assets::SProblemEntry> CAssetProblemsPanel::GetCurrent () const
+{
+	return Current >= 0 && static_cast<size_t>(Current) < Entries.size() + Lines.size()
+		? std::optional(GetLine(static_cast<uint32>(Current)))
+		: std::nullopt;
+}
+
+void CAssetProblemsPanel::FindCurrent (const std::optional<assets::SProblemEntry>& Was)
+{
+	Current = -1;
+	for (uint32 i = 0u; Was.has_value() && i < Entries.size() + Lines.size(); ++i)
+	{
+		const assets::SProblemEntry& line = GetLine(i);
+		if (line.Origin != Was->Origin || line.Problem.Code != Was->Problem.Code
+			|| line.Problem.Subject != Was->Problem.Subject || line.Problem.FieldPath != Was->Problem.FieldPath)
+		{
+			continue;
+		}
+		if (line.Problem.Message == Was->Problem.Message)
+		{
+			Current = static_cast<int32>(i);
+			return;
+		}
+		Current = Current < 0 ? static_cast<int32>(i) : Current;   // it says something else of the same field
+	}
+}
+
 bool CAssetProblemsPanel::TakeJob ()
 {
 	if (Job == nullptr || !Job->bFinished.load(std::memory_order_acquire))
@@ -376,23 +418,9 @@ bool CAssetProblemsPanel::TakeJob ()
 		bRefreshRequested = true;   // dropped by a drain before it ran: once more
 		return false;
 	}
-	// The line with the focus of the keys keeps it.
-	std::optional<SDiagnostic> current;
-	if (Current >= 0 && static_cast<size_t>(Current) < Entries.size())
-	{
-		current = std::move(Entries[static_cast<size_t>(Current)].Problem);
-	}
-	Current = -1;
+	const std::optional<assets::SProblemEntry> current = GetCurrent();
 	Entries = std::move(job->Entries);
-	if (current.has_value())
-	{
-		const auto again = std::find_if(Entries.begin(), Entries.end(), [&] (const assets::SProblemEntry& Entry)
-		{
-			return Entry.Problem.Code == current->Code && Entry.Problem.Subject == current->Subject
-				&& Entry.Problem.FieldPath == current->FieldPath;
-		});
-		Current = again != Entries.end() ? static_cast<int32>(again - Entries.begin()) : -1;
-	}
+	FindCurrent(current);
 	Inputs = job->Inputs;
 	RanAt = job->Inputs.Registry;
 	Fixes.TakeList(Entries, job->MadeMs);
@@ -437,6 +465,7 @@ void CAssetProblemsPanel::UpdateLines (const EditorContext_H& Context)
 		return;
 	}
 	bLinesDirty = false;
+	const std::optional<assets::SProblemEntry> current = GetCurrent();
 	Operations = std::move(operations);
 	Lines = Operations;
 	if (BuildProblems.Get() != nullptr)
@@ -448,10 +477,7 @@ void CAssetProblemsPanel::UpdateLines (const EditorContext_H& Context)
 	Lines.insert(Lines.end(), CookLines.begin(), CookLines.end());
 	FixIts.resize(Entries.size());   // those of the lines anew
 	FixIts.resize(Entries.size() + Lines.size());
-	if (static_cast<size_t>(std::max(Current, 0)) >= Entries.size())
-	{
-		Current = -1;
-	}
+	FindCurrent(current);
 	Types = assets::GetProblemTypes(Entries, Lines);
 	Rebuild();
 }
@@ -838,7 +864,7 @@ void CAssetProblemsPanel::DrawHeader (const EditorContext_H& Context, const asse
 {
 	const FString& name = GetGroupName(Group);
 	const bool bShown = IsOpenAtFirst(Group) != Toggled.contains(name);
-	ImGui::PushID(name.GetData(), name.GetData() + name.Len());
+	PushId(name);
 	const ImVec2 start = ImGui::GetCursorScreenPos();
 	ImGui::SetNextItemOpen(bShown, ImGuiCond_Always);
 	const bool bNowOpen = ImGui::TreeNodeEx(
@@ -909,7 +935,7 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 	const SDiagnostic& problem = entry.Problem;
 	const ImGuiStyle& style = ImGui::GetStyle();
 	const float em = ImGui::GetFontSize();
-	ImGui::PushID(static_cast<int>(Index));
+	PushId(MakeLineId(entry));
 
 	const ImVec2 start = ImGui::GetCursorScreenPos();
 	const float available = ImGui::GetContentRegionAvail().x;
@@ -1001,13 +1027,13 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		}
 		else
 		{
-			for (uint32 k = 0u; k < fixIts.size(); ++k)
+			for (const assets::SProblemFixIt& offered : fixIts)
 			{
-				if (isShown(fixIts[k]))
+				if (isShown(offered))
 				{
-					ImGui::PushID(static_cast<int>(k));
+					PushId(offered.Text);   // two files of one name have one label
 					ImGui::SameLine();
-					DrawFixIt(Context, Index, fixIts[k]);
+					DrawFixIt(Context, Index, offered);
 					ImGui::PopID();
 				}
 			}

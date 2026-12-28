@@ -145,6 +145,9 @@ private:
 	[[nodiscard]] assets::ProblemListInputs_D GetInputs (const EditorContext_H& Context) const;
 	[[nodiscard]] assets::SProblemFixContext MakeFixContext (const EditorContext_H& Context) const;
 	[[nodiscard]] const assets::SProblemEntry& GetLine (uint32 Index) const;
+	// The line with the focus of the keys keeps it when the lists change: what it was, and where that is now.
+	[[nodiscard]] std::optional<assets::SProblemEntry> GetCurrent () const;
+	void FindCurrent (const std::optional<assets::SProblemEntry>& Was);
 	void StartRefresh (const EditorContext_H& Context, bool bUrgent);
 	// Starts a list when one is due (see the class comment).
 	void MaybeRefresh (const EditorContext_H& Context, bool bVisible);

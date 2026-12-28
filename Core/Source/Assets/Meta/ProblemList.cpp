@@ -1513,6 +1513,7 @@ std::vector<SProblemEntry> ListBuildProblems (
 		{
 			entries.push_back(MakeEntry(View, problem));
 			entries.back().Origin = ProblemOrigin_E::Build;
+			listed.emplace(problem.Subject, &problem);   // two builds of one thing may say the same
 		}
 	}
 	return entries;

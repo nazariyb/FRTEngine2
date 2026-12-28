@@ -2645,6 +2645,8 @@ TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
 	EXPECT_EQ(fixIts[0].Command.Kind, AssetCommandKind_E::RetryBuild);
 	EXPECT_EQ(fixIts[0].Command.Items.front().Asset, build[0].Id);
 	EXPECT_TRUE(ListBuildProblems(view, {}, entries).empty());
+	EXPECT_EQ(ListBuildProblems(view, std::vector<SDiagnostic>(2u, failed.back()), entries).size(), 1u)
+		<< "one line for one text";
 
 	const std::filesystem::path local = tree.Tree.ProjectDir() / "Local";
 	EXPECT_EQ(ReadLastCook(view, local).Time, 0) << "nothing was cooked here";
