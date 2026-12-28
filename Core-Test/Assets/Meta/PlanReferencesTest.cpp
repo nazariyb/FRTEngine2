@@ -1097,6 +1097,25 @@ TEST(ConsolidateTest, TwoThatWouldNeedEachOtherAfterwardsAreRefused)
 		"'/Project/Зброя/Шабля.frt' needs '/Project/Зброя/Меч.frt' itself: it would refer to itself in its place");
 }
 
+// Somebody gave the file another GUID, and the registry has not seen it: the one that referrers say would be handed to nobody.
+TEST(ConsolidateTest, AMetaWithAnotherGuidThanTheRegistryKnowsRefusesIt)
+{
+	for (const FStringView which : { "Арт/Стара.png", "Арт/Нова.png" })
+	{
+		SCOPED_TRACE(FString(which).CStr());
+		ReferenceWorld_T world("Чужий GUID");
+		WritePictures(world);
+		world.Open();
+		world.WriteMeta(which, kGuidF);
+		EXPECT_EQ(
+			RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+			FString::Format(
+				"'/Project/{0}' cannot be replaced: '/Project/{0}.meta' has another GUID than the asset: it was changed, or "
+				"two files have one GUID",
+				which));
+	}
+}
+
 TEST(ConsolidateTest, BeforeTheCodeHasBeenReadNothingGoes)
 {
 	ReferenceWorld_T world("Код не читано");

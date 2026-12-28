@@ -519,6 +519,16 @@ protected:
 					why != parsed.Diagnostics.end() ? why->Message : FString("it cannot be read"));
 			return std::nullopt;
 		}
+		const std::optional<SRecordId> record = View().FindByPath(Source);
+		if (const std::optional<SAssetData> asset = record.has_value() ? GetData(*record) : std::nullopt;
+			asset.has_value() && asset->Id.Guid != parsed.Meta.Guid)
+		{
+			// Whatever is planned from the one that the registry knows would be said of the other.
+			OutWhy = FString::Format(
+				"'{}' has another GUID than the asset: it was changed, or two files have one GUID",
+				ToDisplayText(meta.Path));
+			return std::nullopt;
+		}
 		meta.Meta = std::move(parsed.Meta);
 		meta.Hash = hash::HashContent(bytes->View().AsBytes());
 		meta.bCommented = HasLegacyMaterialComments(*bytes);
