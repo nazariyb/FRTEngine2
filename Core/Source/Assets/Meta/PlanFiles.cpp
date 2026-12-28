@@ -843,8 +843,11 @@ public:
 				Refuse(
 					data.MountPath,
 					FString::Format(
-						"'{}' is part of '{}', and goes only where all of that file goes",
-						unicode::ToDisplayText(part.Name), unicode::ToDisplayText(GetMountPathLeaf(data.MountPath))));
+						"'{}' is part of '{}', and {}", unicode::ToDisplayText(part.Name),
+						unicode::ToDisplayText(GetMountPathLeaf(data.MountPath)),
+						Command.Kind == AssetCommandKind_E::SetMeta
+							? "there is one meta for all of that file"
+							: "goes only where all of that file goes"));
 				return std::nullopt;
 			}
 			found.Path = std::move(data.MountPath);

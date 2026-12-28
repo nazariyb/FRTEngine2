@@ -522,14 +522,17 @@ TEST(PlanFilesTest, APartOfAFileIsNotTakenForTheFile)
 		}
 	});
 	ASSERT_TRUE(part.has_value() && part->SubId != 0u);
-	for (const AssetCommandKind_E kind :
-		{ AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate, AssetCommandKind_E::Delete })
+	for (const AssetCommandKind_E kind : {
+		AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate, AssetCommandKind_E::Delete, AssetCommandKind_E::SetMeta
+	})
 	{
 		SAssetCommand command = MakeCommand(kind);
 		command.Items.push_back({ .Asset = *part, .To = "/Project/Нове/Ящик.gltf" });
+		command.Edit.FieldPath = "RebuildNonce";
 		const AssetCommandPlan_D plan = world.Plan(command);
 		ASSERT_FALSE(plan.Refusals.empty()) << enum_::ToString(kind).Len();
 		EXPECT_TRUE(plan.Refusals[0].Message.Contains("is part of 'Ящик.gltf'")) << world.Describe(plan).CStr();
+		EXPECT_EQ(plan.Refusals[0].Message.Contains("one meta"), kind == AssetCommandKind_E::SetMeta);
 	}
 }
 
