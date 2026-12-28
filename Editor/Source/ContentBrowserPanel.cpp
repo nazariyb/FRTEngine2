@@ -31,6 +31,7 @@
 #include "EditorCommands.h"
 #include "EditorContext.h"
 #include "EditorDialogs.h"
+#include "EditorInput.h"
 #include "EditorPanels.h"
 #include "ViewportPanel.h"
 
@@ -261,6 +262,20 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 	host.FindPicture = [&Context] (const assets::SAssetId& Asset) { return Context.Panels.Thumbnails.Find(Asset); };
 	host.HasCommandLine = [&Context] { return !Context.Line.GetText().IsEmpty(); };
 	host.DrawCommandLine = [&Context] (float Width) { Context.Line.Draw(Context.Commands, Width); };
+	host.DescribeKeys = [&Context] (assets::BrowserAction_E Action)
+	{
+		using enum assets::BrowserAction_E;
+		switch (Action)
+		{
+			case Open: return Context.Input.GetShortcutText(EEditorCommand::Open);
+			case Rename: return Context.Input.GetShortcutText(EEditorCommand::Rename);
+			case Duplicate: return Context.Input.GetShortcutText(EEditorCommand::Duplicate);
+			case Delete: return Context.Input.GetShortcutText(EEditorCommand::Delete);
+			case CopyReference: return Context.Input.GetShortcutText(EEditorCommand::Copy);
+			case CopyCppReference: return Context.Input.GetShortcutText(EEditorCommand::CopyCppReference);
+			default: return FString();
+		}
+	};
 	Use(std::as_const(host));
 }
 
