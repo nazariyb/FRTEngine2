@@ -17,13 +17,16 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <system_error>
 #include <vector>
 
+#include "../Discovery/DiscoveryTestUtils.h"
 #include "../Rules/RulesTestUtils.h"
 #include "Reflect/TypeRegistry.h"
 #include "RegistryTestFixture.h"
@@ -31,6 +34,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/FileWatcherService.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Registry/RegistryRecords.h"
@@ -166,6 +170,66 @@ FString PathOf (const CRegistryView& View, FStringView Guid)
 {
 	const std::optional<SAssetData> data = FindById(View, SAssetId { MakeGuid(Guid), 0u });
 	return data.has_value() ? data->MountPath : FString();
+}
+
+// The tables of Registry are those that a scan from nothing makes.
+void ExpectAsNew (const CAssetRegistry& Registry, const CMetaTree& Tree)
+{
+	jobs::CWorkerPool pool(MakePoolDesc());
+	std::unique_ptr<CAssetRegistry> fresh = Open(pool, Tree.Mounts());
+	EXPECT_EQ(DumpOf(Registry.Live()), DumpOf(fresh->Live()));
+	fresh->ShutDown();
+}
+
+using RevisionsByGuid_T = std::map<SGuid, std::set<uint64>>;
+
+// The revisions since Before that removed a record of each GUID, and those that added one.
+void ListRevisions (
+	const CAssetRegistry& Registry,
+	uint64 Before,
+	RevisionsByGuid_T& OutRemoved,
+	RevisionsByGuid_T& OutAdded)
+{
+	EXPECT_TRUE(Registry.ForEachChangeSince(Before, [&] (const SRecordChange& Change)
+	{
+		if (Change.Kind == ERecordChange::Removed || Change.Kind == ERecordChange::Added)
+		{
+			(Change.Kind == ERecordChange::Removed ? OutRemoved : OutAdded)[Change.Id.Guid].insert(Change.Revision);
+		}
+	}));
+}
+
+/**
+ * Runs Scan. Each asset of Guids must go from its old path in the commit that brings it to the new one, so that its id leads to
+ * it at every revision, and listeners must hear of no removal. The number of moves that they hear of, other assets' included.
+ */
+uint32 ExpectOnlyMoves (CAssetRegistry& Registry, std::span<const FString> Guids, const std::function<void()>& Scan)
+{
+	std::vector<SAssetChangeSet> changes;
+	const SDelegateHandle handle =
+		Registry.OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { changes.push_back(Changes); });
+	const uint64 before = Registry.GetRevision();
+	Scan();
+	Registry.OnAssetsChanged().Remove(handle);
+	RevisionsByGuid_T removed;
+	RevisionsByGuid_T added;
+	ListRevisions(Registry, before, removed, added);
+	std::set<SGuid> watched;
+	for (const FString& guid : Guids)
+	{
+		watched.insert(MakeGuid(guid));
+		EXPECT_EQ(removed[MakeGuid(guid)], added[MakeGuid(guid)]) << guid.CStr();
+	}
+	uint32 moves = 0u;
+	for (const SAssetChangeSet& set : changes)
+	{
+		moves += static_cast<uint32>(set.Moved.size());
+		for (const SAssetChange& change : set.Removed)
+		{
+			EXPECT_FALSE(watched.contains(change.Id.Guid)) << change.MountPath.CStr();
+		}
+	}
+	return moves;
 }
 
 SGuid GuidAt (const CRegistryView& View, FStringView MountPath)
@@ -598,43 +662,15 @@ TEST(RegistryMeta, AMovedFolderIsNeverWithoutItsAssets)
 	tree.WriteMeta("Набори/Зайвий.png", MetaText(GuidA));
 	jobs::CWorkerPool pool(MakePoolDesc());
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
-	std::vector<SAssetChangeSet> changes;
-	const SDelegateHandle handle =
-		registry->OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { changes.push_back(Changes); });
-
-	// Scans, and says which of the assets went in one commit and came back in another, and how many moves were told.
+	std::vector<FString> guids;
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		guids.push_back(guidOf(i));
+	}
 	const std::vector<FString> root = { "/Project" };
 	const auto scan = [&]
 	{
-		changes.clear();
-		const uint64 before = registry->GetRevision();
-		EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
-		std::map<SGuid, std::set<uint64>> removed;
-		std::map<SGuid, std::set<uint64>> added;
-		EXPECT_TRUE(registry->ForEachChangeSince(before, [&] (const SRecordChange& Change)
-		{
-			if (Change.Kind == ERecordChange::Removed || Change.Kind == ERecordChange::Added)
-			{
-				(Change.Kind == ERecordChange::Removed ? removed : added)[Change.Id.Guid].insert(Change.Revision);
-			}
-		}));
-		uint32 moves = 0u;
-		for (const SAssetChangeSet& set : changes)
-		{
-			moves += static_cast<uint32>(set.Moved.size());
-		}
-		for (uint32 i = 0u; i < kFolders; ++i)
-		{
-			EXPECT_EQ(removed[MakeGuid(guidOf(i))], added[MakeGuid(guidOf(i))]) << i;
-			for (const SAssetChangeSet& set : changes)
-			{
-				for (const SAssetChange& change : set.Removed)
-				{
-					EXPECT_NE(change.Id.Guid, MakeGuid(guidOf(i))) << change.MountPath.CStr();
-				}
-			}
-		}
-		return moves;
+		return ExpectOnlyMoves(*registry, guids, [&] { EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0)); });
 	};
 	const auto expectAt = [&] (const char* Folder)
 	{
@@ -644,20 +680,12 @@ TEST(RegistryMeta, AMovedFolderIsNeverWithoutItsAssets)
 				PathOf(registry->Live(), guidOf(i)), FString::Format("/Project/{}/Набір {}/Колір.png", Folder, i));
 		}
 	};
-	const auto expectAsNew = [&]
-	{
-		jobs::CWorkerPool other(MakePoolDesc());
-		std::unique_ptr<CAssetRegistry> fresh = Open(other, tree.Mounts());
-		EXPECT_EQ(DumpOf(registry->Live()), DumpOf(fresh->Live()));
-		fresh->ShutDown();
-	};
-
 	tree.Rename("Набори", "Інші");
 	EXPECT_EQ(scan(), kFolders + 1u) << "and the one that goes later";
 	expectAt("Інші");
 	EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
 	EXPECT_FALSE(registry->Live().FindFolder("/Project/Набори").has_value());
-	expectAsNew();
+	ExpectAsNew(*registry, tree);
 
 	// Into folders below another one, and one asset is deleted: it alone is removed, with a tombstone.
 	tree.Remove("Інші/Зайвий.png");
@@ -669,7 +697,6 @@ TEST(RegistryMeta, AMovedFolderIsNeverWithoutItsAssets)
 	ASSERT_TRUE(registry->Live().FindTombstone(MakeGuid(GuidA)).has_value());
 	EXPECT_EQ(registry->Live().FindTombstone(MakeGuid(GuidA))->LastPath, "/Project/Інші/Зайвий.png");
 	EXPECT_FALSE(registry->Live().FindFolder("/Project/Інші").has_value());
-	registry->OnAssetsChanged().Remove(handle);
 
 	// Another spelling of the folder, and one asset out of it: the two spellings are never there together.
 	tree.Rename("Архів", "АРХІВ");
@@ -678,8 +705,144 @@ TEST(RegistryMeta, AMovedFolderIsNeverWithoutItsAssets)
 	ASSERT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
 	EXPECT_EQ(PathOf(registry->Live(), guidOf(0u)), "/Project/Осторонь.png");
 	EXPECT_EQ(PathOf(registry->Live(), guidOf(1u)), "/Project/АРХІВ/Глибше/Набори/Набір 1/Колір.png");
-	expectAsNew();
+	ExpectAsNew(*registry, tree);
 	registry->ShutDown();
+}
+
+// "Каміння 2" and "Каміння-старе" sort between "Каміння" and "Каміння/Глибше": what is below a folder goes by its path.
+TEST(RegistryMeta, AFolderMovesWithItsSubfoldersBesideOnesOfLongerNames)
+{
+	CMetaTree tree("Довші імена");
+	const std::vector<FString> guids = { GuidA, GuidB, GuidC, GuidD };
+	const std::vector<FString> files = {
+		"Каміння/А.png", "Каміння/Глибше/Б.png", "Каміння 2/В.png", "Каміння-старе/Глибше/Г.png"
+	};
+	for (size_t i = 0u; i < files.size(); ++i)
+	{
+		tree.WritePng(files[i]);
+		tree.WriteMeta(files[i], MetaText(guids[i]));
+	}
+	jobs::CWorkerPool pool(MakePoolDesc());
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	for (const char* folder : { "Каміння", "Каміння 2", "Каміння-старе" })
+	{
+		tree.Rename(folder, FString::Format("Світ/{}", folder));
+	}
+	const std::vector<FString> root = { "/Project" };
+	EXPECT_EQ(ExpectOnlyMoves(*registry, guids, [&] { EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0)); }), 4u);
+	for (size_t i = 0u; i < files.size(); ++i)
+	{
+		EXPECT_EQ(PathOf(registry->Live(), guids[i]), "/Project/Світ/" + files[i]);
+	}
+	EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
+	ExpectAsNew(*registry, tree);
+	registry->ShutDown();
+}
+
+// A folder renamed to the name of another one, which got a new name at the same time: the path had an asset, with another id.
+TEST(RegistryMeta, AnAssetThatTakesThePathOfAnotherIsMoved)
+{
+	CMetaTree tree("Заміна");
+	tree.WritePng("Каміння/Колір.png");
+	tree.WriteMeta("Каміння/Колір.png", MetaText(GuidA));
+	tree.WritePng("Каміння нове/Колір.png");
+	tree.WriteMeta("Каміння нове/Колір.png", MetaText(GuidB));
+	jobs::CWorkerPool pool(MakePoolDesc());
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	tree.Rename("Каміння", "Каміння старе");
+	tree.Rename("Каміння нове", "Каміння");
+	const std::vector<FString> guids = { GuidB };
+	const std::vector<FString> root = { "/Project" };
+	(void)ExpectOnlyMoves(*registry, guids, [&] { EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0)); });
+	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Каміння старе/Колір.png");
+	EXPECT_EQ(PathOf(registry->Live(), GuidB), "/Project/Каміння/Колір.png");
+	EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
+	ExpectAsNew(*registry, tree);
+	registry->ShutDown();
+}
+
+// The folder goes when its last asset has: what the scan says of the link that is there now stays.
+TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReported)
+{
+	CMetaTree tree("Посилання");
+	tree.WritePng("Каміння/Колір.png");
+	tree.WriteMeta("Каміння/Колір.png", MetaText(GuidA));
+	jobs::CWorkerPool pool(MakePoolDesc());
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	tree.Rename("Каміння", "Скелі");
+	const std::filesystem::path link = tree.Tree.ProjectContent() / FStringView("Каміння").ToPath();
+	ASSERT_TRUE(frt::test::discovery::MakeJunction(link, tree.Tree.ProjectContent() / FStringView("Скелі").ToPath()));
+	const std::vector<FString> root = { "/Project" };
+	EXPECT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
+	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Скелі/Колір.png");
+	bool bTold = false;
+	registry->Live().ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic&)
+	{
+		bTold = bTold || Subject == FStringView("/Project/Каміння");
+	});
+	EXPECT_TRUE(bTold);
+	ExpectAsNew(*registry, tree);
+	registry->ShutDown();
+	frt::test::discovery::RemoveJunction(link);
+}
+
+/**
+ * Files that went from many folders to others, with a change in the first of the old ones: whatever order the watcher tells it in,
+ * the new places are scanned first, so that each file is found there before it is gone from the old one.
+ */
+TEST(RegistryMeta, FoldersThatFilesCameToAreScannedBeforeThoseTheyLeft)
+{
+	constexpr uint32 kFolders = 20u;
+	CMetaTree tree("Порядок");
+	std::vector<FString> guids;
+	const auto fileOf = [] (const char* Root, uint32 I) { return FString::Format("{}/Набір {}/Колір.png", Root, I); };
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		guids.push_back(FString::Format("5d1e7a3b9c0f42d68e1a2b3c4d5e{}", 1000u + i));
+		tree.WritePng(fileOf("А", i));
+		tree.WriteMeta(fileOf("А", i), MetaText(guids[i]));
+	}
+	SFileWatcherSettings settings;
+	settings.SettleMs = 50u;
+	settings.RemoveGraceMs = 100u;
+	CFileWatcherService watcher(settings);
+	const std::shared_ptr<const CMountTable> mounts = tree.Mounts();
+	for (const SMount& mount : mounts->GetMounts())
+	{
+		watcher.AddMount(mount.ContentDir);
+		watcher.AddMount(mount.RulesFile.parent_path());
+	}
+	jobs::CWorkerPool pool(MakePoolDesc());
+	SAssetRegistryDesc desc;
+	desc.Mounts = mounts;
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.Watcher = &watcher;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+
+	tree.WritePng("А/Набір 0/Новий.png");
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		tree.Rename(fileOf("А", i), fileOf("Б", i));
+		tree.Rename(fileOf("А", i) + ".meta", fileOf("Б", i) + ".meta");
+	}
+	const uint64 before = registry.GetRevision();
+	ASSERT_TRUE(registry.Flush(30.0));
+	RevisionsByGuid_T removed;
+	RevisionsByGuid_T added;
+	ListRevisions(registry, before, removed, added);
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		const SGuid guid = MakeGuid(guids[i]);
+		EXPECT_EQ(PathOf(registry.Live(), guids[i]), "/Project/" + fileOf("Б", i));
+		ASSERT_EQ(added[guid].size(), 1u) << i;
+		ASSERT_EQ(removed[guid].size(), 1u) << i;
+		EXPECT_LE(*added[guid].begin(), *removed[guid].begin()) << i << ": gone in one commit and back in a later one";
+	}
+	ExpectAsNew(registry, tree);
+	registry.ShutDown();
 }
 
 /**

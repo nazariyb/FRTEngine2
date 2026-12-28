@@ -514,38 +514,85 @@ void AppendLostIdentity (std::optional<STombstone>&& Tombstone, SRegistryDelta& 
 }
 
 /**
- * The tombstones of the records at or below Folder, which goes with this delta: one per GUID (two copies of one asset that go
+ * The rows of the files at or below each of Folders, by its index: one walk over all files, however many folders there are. None
+ * of them may be in another; one that the view does not have, or spells otherwise, has none.
+ */
+std::vector<std::vector<uint32>> FindFilesBelow (const CRegistryView& View, std::span<const FString> Folders)
+{
+	struct Interval_D
+	{
+		MountId Mount = InvalidMountId;
+		uint32 Begin = 0u;
+		uint32 End = 0u;
+		size_t Folder = 0u;
+	};
+	std::vector<Interval_D> intervals;
+	for (size_t i = 0u; i < Folders.size(); ++i)
+	{
+		const std::optional<uint32> row = View.FindFolder(Folders[i]);
+		SFolderData data;
+		if (row.has_value() && View.GetFolder(*row, data) && data.MountPath == Folders[i].View())
+		{
+			intervals.push_back(Interval_D { data.Mount, data.PreorderBegin, data.PreorderEnd, i });
+		}
+	}
+	std::vector<std::vector<uint32>> files(Folders.size());
+	if (intervals.empty())
+	{
+		return files;
+	}
+	std::sort(intervals.begin(), intervals.end(), [] (const Interval_D& A, const Interval_D& B)
+	{
+		return A.Mount != B.Mount ? A.Mount < B.Mount : A.Begin < B.Begin;
+	});
+	const SRegistryTables& tables = GetTables(View);
+	View.ForEachFile([&] (uint32 Row)
+	{
+		const MountId mount = tables.Files.Mount[Row];
+		const uint32 at = tables.Folders.PreorderBegin[tables.Files.Folder[Row]];
+		const auto next = std::upper_bound(
+			intervals.begin(), intervals.end(), at, [mount] (uint32 At, const Interval_D& Interval)
+		{
+			return mount != Interval.Mount ? mount < Interval.Mount : At < Interval.Begin;
+		});
+		if (next != intervals.begin() && std::prev(next)->Mount == mount && at < std::prev(next)->End)
+		{
+			files[std::prev(next)->Folder].push_back(Row);
+		}
+	});
+	return files;
+}
+
+/**
+ * The tombstones of the records at or below Folders, which go with this delta: one per GUID (two copies of one asset that go
  * together leave the first's); a GUID that is registered again, or that another live record holds, loses it in the store.
  */
 void AppendTombstonesBelow (
 	const CRegistryView& View,
-	FStringView Folder,
+	std::span<const FString> Folders,
 	int64 Now,
 	std::set<SGuid>& Tombstoned,
 	SRegistryDelta& Delta)
 {
-	const std::optional<uint32> folderRow = View.FindFolder(Folder);
-	SFolderData folderData;
-	if (!folderRow.has_value() || !View.GetFolder(*folderRow, folderData) || folderData.MountPath != Folder)
+	for (const std::vector<uint32>& rows : FindFilesBelow(View, Folders))
 	{
-		return;
-	}
-	View.ForEachFileUnder(*folderRow, [&] (uint32 Row)
-	{
-		SFileData data;
-		if (!View.GetFile(Row, data) || !data.Record.IsValid() || data.MetaState == EMetaState::PendingMeta)
+		for (const uint32 row : rows)
 		{
-			return;
-		}
-		if (const std::optional<SStoredFile> stored = FindStoredFile(View, data.MountPath); stored.has_value())
-		{
-			std::optional<STombstone> tombstone = MakeTombstone(View, *stored, data.MountPath, Now);
-			if (tombstone.has_value() && Tombstoned.insert(tombstone->Guid).second)
+			SFileData data;
+			if (!View.GetFile(row, data) || !data.Record.IsValid() || data.MetaState == EMetaState::PendingMeta)
 			{
-				AppendLostIdentity(std::move(tombstone), Delta);
+				continue;
+			}
+			if (const std::optional<SStoredFile> stored = FindStoredFile(View, data.MountPath); stored.has_value())
+			{
+				std::optional<STombstone> tombstone = MakeTombstone(View, *stored, data.MountPath, Now);
+				if (tombstone.has_value() && Tombstoned.insert(tombstone->Guid).second)
+				{
+					AppendLostIdentity(std::move(tombstone), Delta);
+				}
 			}
 		}
-	});
+	}
 }
 
 // A record of a file whose meta is gone keeps what its meta gave it (§4.6: a lost meta never changes identity), until
@@ -630,6 +677,7 @@ struct SAnalyzeRequest
 	std::optional<SFileMetaState> MetaColumns;   // the file row's meta columns to write; nullopt: keep the stored ones
 	std::optional<SFileUpsert> MetaRow;          // the meta's own row, committed with the record its values went into
 	bool bHadRecord = false;                     // the view held a record of the file
+	bool bNewGuid = false;                       // it held none, or one with another GUID
 	std::vector<FString> FileRemoves;            // files of the pass this record moved from (ConvertBatch's move pairing)
 	std::optional<STombstone> LostIdentity;      // the stored GUID, when the meta gave the record another one
 	std::optional<SMetaCopy> MetaCopy;           // METAS: the Ok meta read from the file, when the view's copy differs
@@ -1381,6 +1429,7 @@ SConversion ConvertBatch (SConvertInput& In)
 				request.Identity = file.Identity;
 				request.bContentChanged = !stored.has_value() || bContentChanged;
 				request.bHadRecord = bHasRecord;
+				request.bNewGuid = !bHasRecord || stored->Guid != guid;
 				request.Guid = guid;
 				if (bHasRecord && stored->Guid != guid)
 				{
@@ -1526,13 +1575,14 @@ SConversion ConvertBatch (SConvertInput& In)
 					goneFolders.emplace_back(data.MountPath);
 				}
 			}
+			// Those whose parent is not gone too: with the parent goes what is in it.
 			std::sort(
 				goneFolders.begin(), goneFolders.end(),
 				[] (const FString& A, const FString& B) { return A.View() < B.View(); });
+			const FStringSet gone(goneFolders.begin(), goneFolders.end());
 			for (FString& folder : goneFolders)
 			{
-				if (out.RemovedFolders.empty()
-					|| !IsMountPathAtOrBelow(folder.View(), out.RemovedFolders.back().View()))
+				if (!gone.contains(GetMountPathParent(folder.View())))
 				{
 					out.RemovedFolders.push_back(std::move(folder));
 				}
@@ -1557,7 +1607,8 @@ SConversion ConvertBatch (SConvertInput& In)
 	 * Moves inside the pass (a rename, or a move below its root, with the meta): a removed file whose record's GUID a new
 	 * file of the batch takes from its meta is removed in that file's Analyze delta instead, so one commit removes and
 	 * adds the asset, which listeners get as one move (SAssetChangeSet::Moved) and never as two records with one id, nor as an
-	 * asset that is gone until its new file is analyzed. A folder that is gone waits for such files of it, and its others go now.
+	 * asset that is gone until its new file is analyzed. A folder that is gone waits for such files of it, and with it its files
+	 * without a record: what a model reads (its companions) is there as long as the model. Its other assets go now.
 	 * A case-only rename and a move between two passes (the watcher's Moved scans both ends) stay a removal and an addition.
 	 */
 	std::vector<FString> fileRemoves = out.RemovedFiles;
@@ -1568,7 +1619,7 @@ SConversion ConvertBatch (SConvertInput& In)
 		for (size_t i = 0u; i < out.Analyze.size(); ++i)
 		{
 			const SAnalyzeRequest& request = out.Analyze[i];
-			if (!request.bHadRecord && request.Meta != nullptr && request.Guid.IsValid())
+			if (request.bNewGuid && request.Meta != nullptr && request.Guid.IsValid())
 			{
 				movedTo.try_emplace(request.Guid, i);
 			}
@@ -1593,49 +1644,54 @@ SConversion ConvertBatch (SConvertInput& In)
 		std::erase_if(fileRemoves, goesWithItsNewFile);
 		if (!folderRemoves.empty() && !movedTo.empty())
 		{
-			// A folder spelled otherwise now, or with a file in its place, goes before what the batch has there.
+			// A folder spelled otherwise now, or with a file or a link in its place, goes before what the batch says of that path.
 			std::unordered_set<uint64> batchPaths;
 			for (const SScanFolder& folder : batch.Folders)
 			{
 				batchPaths.insert(HashPortable(folder.MountPath));
 			}
-			for (const FString& path : paths)
+			for (const std::vector<FString>* list : { &paths, &batch.SkippedLinks })
 			{
-				batchPaths.insert(HashPortable(path));
-			}
-			std::erase_if(folderRemoves, [&] (const FString& Folder)
-			{
-				const std::optional<uint32> row = view.FindFolder(Folder);
-				if (!row.has_value() || batchPaths.contains(HashPortable(Folder)))
+				for (const FString& path : *list)
 				{
-					return false;
+					batchPaths.insert(HashPortable(path));
 				}
-				std::vector<FString> staying;
-				uint32 moved = 0u;
-				view.ForEachFileUnder(*row, [&] (uint32 Row)
+			}
+			const std::vector<std::vector<uint32>> filesBelow = FindFilesBelow(view, folderRemoves);
+			std::vector<FString> staying;
+			for (size_t i = 0u; i < folderRemoves.size(); ++i)
+			{
+				if (batchPaths.contains(HashPortable(folderRemoves[i])))
+				{
+					staying.push_back(std::move(folderRemoves[i]));
+					continue;
+				}
+				std::vector<FString> assets;
+				bool bMoved = false;
+				for (const uint32 row : filesBelow[i])
 				{
 					SFileData data;
-					if (view.GetFile(Row, data))
+					if (!view.GetFile(row, data) || !data.Record.IsValid())
 					{
-						FString path(data.MountPath);
-						if (goesWithItsNewFile(path))
-						{
-							++moved;
-						}
-						else
-						{
-							staying.push_back(std::move(path));
-						}
+						continue;
 					}
-				});
-				if (moved == 0u)
-				{
-					return false;
+					FString path(data.MountPath);
+					if (goesWithItsNewFile(path))
+					{
+						bMoved = true;
+					}
+					else
+					{
+						assets.push_back(std::move(path));
+					}
 				}
-				AppendMoved(fileRemoves, staying);
-				out.MovedFolders.push_back(Folder);
-				return true;
-			});
+				if (bMoved)
+				{
+					AppendMoved(fileRemoves, assets);
+				}
+				(bMoved ? out.MovedFolders : staying).push_back(std::move(folderRemoves[i]));
+			}
+			folderRemoves = std::move(staying);
 		}
 	}
 
@@ -1663,10 +1719,7 @@ SConversion ConvertBatch (SConvertInput& In)
 				appendLost(MakeTombstone(view, *stored, removed, now));
 			}
 		}
-		for (const FString& folder : folderRemoves)
-		{
-			AppendTombstonesBelow(view, folder, now, tombstoned, removals);
-		}
+		AppendTombstonesBelow(view, folderRemoves, now, tombstoned, removals);
 		removals.FolderRemoves = std::move(folderRemoves);
 		removals.FileRemoves = std::move(fileRemoves);
 	}
@@ -3250,10 +3303,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			// Their files went with the records of the new ones. A pass cut short leaves them to the next scan.
 			SRegistryDelta delta;
 			std::set<SGuid> tombstoned;
-			for (const FString& folder : pass.MovedFolders)
-			{
-				AppendTombstonesBelow(Store->Live(), folder, GetFileTimeNow(), tombstoned, delta);
-			}
+			AppendTombstonesBelow(Store->Live(), pass.MovedFolders, GetFileTimeNow(), tombstoned, delta);
 			delta.FolderRemoves = std::exchange(pass.MovedFolders, {});
 			pass.bFilesChanged = true;
 			Queue.push_back(SQueuedDelta { std::move(delta), PassId, Pool.GetEpoch() });
