@@ -2542,7 +2542,18 @@ TEST(ProblemList, FixAllSafeIsWhatValidateFixWouldDo)
 	SProblemFixContext context = rig.Context();
 	context.Rules = &rig.Registry->GetRules();
 	const std::vector<SProblemEntry> entries = rig.List();
-	std::vector<SLifecycleAction> safe = GetSafeFixes(entries, context);
+	std::vector<const SProblemEntry*> repaired;
+	std::vector<SLifecycleAction> safe = GetSafeFixes(entries, context, &repaired);
+	std::vector<const SProblemEntry*> alone;
+	for (const SProblemEntry& entry : entries)
+	{
+		if (!GetSafeFixes({ &entry, 1u }, context).empty())
+		{
+			alone.push_back(&entry);
+		}
+	}
+	EXPECT_EQ(repaired, alone) << "each entry that one of them is for, and no other";
+	EXPECT_EQ(repaired.size(), 2u);
 	SRepairOptions options;
 	options.Kinds.assign(std::begin(SafeFixKinds), std::end(SafeFixKinds));
 	options.bDryRun = true;

@@ -1442,7 +1442,10 @@ std::vector<SProblemFixIt> GetProblemFixIts (const SDiagnostic& Problem, const S
 	return GetProblemFixIts(entry, Context);
 }
 
-std::vector<SLifecycleAction> GetSafeFixes (std::span<const SProblemEntry> Entries, const SProblemFixContext& Context)
+std::vector<SLifecycleAction> GetSafeFixes (
+	std::span<const SProblemEntry> Entries,
+	const SProblemFixContext& Context,
+	std::vector<const SProblemEntry*>* OutRepaired)
 {
 	std::vector<SLifecycleAction> actions;
 	std::multimap<FString, size_t> byPath;   // there may be thousands
@@ -1456,6 +1459,7 @@ std::vector<SLifecycleAction> GetSafeFixes (std::span<const SProblemEntry> Entri
 		{
 			continue;
 		}
+		bool bRepaired = false;
 		for (SLifecycleAction& action : Context.Repairs->GetFixIts(entry.Problem))
 		{
 			if (!IsSafeFix(action, Context)
@@ -1463,6 +1467,7 @@ std::vector<SLifecycleAction> GetSafeFixes (std::span<const SProblemEntry> Entri
 			{
 				continue;
 			}
+			bRepaired = true;
 			// One lost row that several assets name is one pin.
 			const auto [first, last] = byPath.equal_range(action.Path);
 			if (std::none_of(first, last, [&] (const auto& Known) { return actions[Known.second] == action; }))
@@ -1470,6 +1475,10 @@ std::vector<SLifecycleAction> GetSafeFixes (std::span<const SProblemEntry> Entri
 				byPath.emplace(action.Path, actions.size());
 				actions.push_back(std::move(action));
 			}
+		}
+		if (bRepaired && OutRepaired != nullptr)
+		{
+			OutRepaired->push_back(&entry);
 		}
 	}
 	return actions;

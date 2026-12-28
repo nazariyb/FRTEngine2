@@ -278,10 +278,12 @@ struct SProblemFixContext
 	const SProblemFixContext& Context);
 
 // "Fix all safe": what `validate --fix` would apply to Entries' problems (SafeFixKinds), each once, in the list's order. An
-// AssetCommandKind_E::Repair with all of them is one command. Owner thread.
+// AssetCommandKind_E::Repair with all of them is one command. OutRepaired: those entries that one of them is for. Owner
+// thread.
 [[nodiscard]] FRT_CORE_API std::vector<SLifecycleAction> GetSafeFixes (
 	std::span<const SProblemEntry> Entries,
-	const SProblemFixContext& Context);
+	const SProblemFixContext& Context,
+	std::vector<const SProblemEntry*>* OutRepaired = nullptr);
 
 
 #if FRT_WITH_DEV_TOOLS

@@ -1075,18 +1075,11 @@ void CAssetProblemsPanel::FixAllSafe (const EditorContext_H& Context)
 	all.Kind = assets::EProblemFixKind::Apply;
 	all.Label = "Fix all safe";
 	all.Command.Kind = assets::AssetCommandKind_E::Repair;
-	all.Command.Repairs = assets::GetSafeFixes(Entries, fixContext);
+	std::vector<const assets::SProblemEntry*> fixed;
+	all.Command.Repairs = assets::GetSafeFixes(Entries, fixContext, &fixed);
 	if (all.Command.Repairs.empty())
 	{
 		return;
-	}
-	std::vector<const assets::SProblemEntry*> fixed;
-	for (const assets::SProblemEntry& entry : Entries)
-	{
-		if (!assets::GetSafeFixes({ &entry, 1u }, fixContext).empty())
-		{
-			fixed.push_back(&entry);
-		}
 	}
 	Status.Clear();
 	Fixes.Start(all, fixed, *Context.Commands, &Context.Documents);
