@@ -105,7 +105,8 @@ struct FRT_CORE_API VcsSnapshot_D
  * (CAssetRepairs::GetProvider): about every file that the view has under the mount, metas and rule files included, and what was
  * deleted lately. The mount's own Config/Assets.yml lies outside of its content and has no mount path, so it has no status. The
  * questions spawn processes, so they run on a worker; nobody ever waits for an answer, and until the first one nothing is
- * known. In a live host this is the only one that asks for a status.
+ * known. While there is one, nobody else asks for the status of many files: the lifecycle leaves it the metas that it makes
+ * (CAssetRepairs::SetStatusTable). Only who checks out one file, or may not save it, asks about that one.
  *
  * Main thread only, every function. The registry, its providers and the pool must outlive it, or its Quiesce.
  */
@@ -118,7 +119,8 @@ public:
 	VcsStatusTable_T (const VcsStatusTable_T&) = delete;
 	VcsStatusTable_T& operator= (const VcsStatusTable_T&) = delete;
 
-	// Something may have changed: a settled batch of the file watcher, the window got the focus, a command wrote. A Pump asks.
+	// Something may have changed: a settled batch of the file watcher, the window got the focus, a command or a repair wrote. A
+	// Pump asks.
 	void Request ();
 	/**
 	 * Once a frame, with the lifecycle's clock (GetLifecycleNowMs; a test's own): takes the answers that are there, and asks

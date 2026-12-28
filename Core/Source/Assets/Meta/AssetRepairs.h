@@ -438,6 +438,12 @@ public:
 	[[nodiscard]] bool AreProvidersSettled () const noexcept;
 	// The provider a mount uses now (null: None, or not settled yet). `status` and the Stats panel name it per mount.
 	[[nodiscard]] IVcsProvider* GetProvider (MountId Mount) const noexcept;
+	/**
+	 * A table beside the registry knows the status of every file (VcsStatusTable_T) from here on; empty: no longer. While it
+	 * does, nobody here asks a provider for the status of what the lifecycle made, and VCS003 is the table's alone to say:
+	 * OnWritten is called when repairs wrote files, which the watcher does not tell of, since they were expected.
+	 */
+	void SetStatusTable (std::function<void()> OnWritten);
 	[[nodiscard]] SAssetRepairsStats GetStats () const noexcept;
 
 	struct SImpl;

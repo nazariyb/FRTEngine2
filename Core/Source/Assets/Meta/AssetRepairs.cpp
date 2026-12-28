@@ -1518,9 +1518,10 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 	}
 }
 
-// The ops of one proposal set, in order, on a worker; then what StatusOf says of the metas they created (VCS003), in one
-// call per provider: Git's StatusOf reads the status of the whole mount, so a call per meta would be one per file.
-[[nodiscard]] SOpsOutput RunOps (const WriterSet_D& Set, std::vector<SPlannedOp>&& Ops)
+// The ops of one proposal set, in order, on a worker; then, with bAskForStatus, what StatusOf says of the metas they created
+// (VCS003), in one call per provider: Git's StatusOf reads the status of the whole mount, so a call per meta would be one per
+// file.
+[[nodiscard]] SOpsOutput RunOps (const WriterSet_D& Set, std::vector<SPlannedOp>&& Ops, bool bAskForStatus)
 {
 	SOpsOutput out;
 	std::vector<FString> whys(Set.Writers.size());
@@ -1572,7 +1573,7 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 		AddTouched(result.Result.Op, report, out.Set.Touched);
 		const bool bCreated =
 			result.Result.Op.Verb == FStringView("create-meta") || result.Result.Op.Verb == FStringView("restore-meta");
-		if (result.Result.Vcs.Error == EVcsError::None && bCreated && writer.GetMounts() != nullptr)
+		if (bAskForStatus && result.Result.Vcs.Error == EVcsError::None && bCreated && writer.GetMounts() != nullptr)
 		{
 			for (const SAssetOpStep& step : result.Result.Op.Steps)
 			{
@@ -2504,7 +2505,14 @@ struct CAssetRepairs::SImpl
 		}
 		for (SDiagnostic& problem : Output.Untracked)
 		{
-			Untracked.insert_or_assign(problem.Subject, std::move(problem));
+			if (!OnWritten)   // the table came while the job ran
+			{
+				Untracked.insert_or_assign(problem.Subject, std::move(problem));
+			}
+		}
+		if (OnWritten && !Output.Set.Touched.IsEmpty())
+		{
+			OnWritten();
 		}
 		if (!Output.Untracked.empty())
 		{
@@ -2648,9 +2656,11 @@ struct CAssetRepairs::SImpl
 		bWorking = true;
 		auto output = std::make_shared<SOpsOutput>();
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
-		Desc.Pool->Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [ops, output, writers = GetWriters()] ()
+		Desc.Pool->Submit(
+			jobs::EWorkPriority::Normal, jobs::NoCancelGroup,
+			[ops, output, writers = GetWriters(), bAsk = !OnWritten] ()
 		{
-			*output = RunOps(writers, std::move(*ops));
+			*output = RunOps(writers, std::move(*ops), bAsk);
 		}, [this, output, FixTicket, expected = std::move(expected)] ()
 		{
 			bWorking = false;
@@ -2697,9 +2707,10 @@ struct CAssetRepairs::SImpl
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
 		bool bDone = false;
 		bWorking = true;
-		Desc.Pool->Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [ops, output, writers = GetWriters()] ()
+		Desc.Pool->Submit(
+			jobs::EWorkPriority::High, jobs::NoCancelGroup, [ops, output, writers = GetWriters(), bAsk = !OnWritten] ()
 		{
-			*output = RunOps(writers, std::move(*ops));
+			*output = RunOps(writers, std::move(*ops), bAsk);
 		}, [&bDone] () { bDone = true; });
 		(void)Desc.Host->WaitUntil([&bDone] { return bDone; }, -1.0);
 		bWorking = false;
@@ -3381,6 +3392,7 @@ struct CAssetRepairs::SImpl
 	std::vector<SRefusedAction> RefusedActions;
 	uint64 LastRefusedGroup = 0u;
 	TStringMap<SDiagnostic> Refusals;    // VCS002 (or a failure's code 0) by subject, one per action of a refused op
+	std::function<void()> OnWritten;     // SetStatusTable's; empty: no table says VCS003, so Untracked does
 	TStringMap<SDiagnostic> Untracked;   // VCS003 by subject
 	uint64 UntrackedCheckAtMs = 0u;      // when StatusOf is asked about them again
 	uint64 UntrackedRecheckIntervalMs = UntrackedRecheckMs;
@@ -3998,6 +4010,17 @@ bool CAssetRepairs::AreProvidersSettled () const noexcept
 IVcsProvider* CAssetRepairs::GetProvider (MountId Mount) const noexcept
 {
 	return Mount < Impl->Providers.size() && Impl->Settled[Mount] != 0u ? Impl->Providers[Mount] : nullptr;
+}
+
+void CAssetRepairs::SetStatusTable (std::function<void()> OnWritten)
+{
+	SImpl& impl = *Impl;
+	impl.OnWritten = std::move(OnWritten);
+	if (impl.OnWritten && !impl.Untracked.empty())
+	{
+		impl.Untracked.clear();
+		impl.bDirty = true;   // the registry still holds what was said before
+	}
 }
 
 SAssetRepairsStats CAssetRepairs::GetStats () const noexcept

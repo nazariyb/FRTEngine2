@@ -520,6 +520,10 @@ VcsStatusTable_T::VcsStatusTable_T (CAssetRegistry& InRegistry, jobs::CWorkerPoo
 	VcsSnapshot_D nothing;
 	nothing.Mounts.resize(mounts);
 	Impl->Snapshot = std::make_shared<const VcsSnapshot_D>(std::move(nothing));
+	if (CAssetRepairs* const repairs = InRegistry.GetRepairs())
+	{
+		repairs->SetStatusTable([this] { Request(); });
+	}
 }
 
 VcsStatusTable_T::~VcsStatusTable_T ()
@@ -590,6 +594,10 @@ void VcsStatusTable_T::Quiesce ()
 	}
 	s.CheckOwner();
 	s.bQuiesced = true;
+	if (CAssetRepairs* const repairs = s.Registry.GetRepairs())
+	{
+		repairs->SetStatusTable({});
+	}
 	(void)s.Pool.Cancel(s.CancelGroup);
 	// What no worker has begun is dropped already (its guard says finished); a question that a provider is at is waited for.
 	(void)s.Pool.PumpUntil([&s]

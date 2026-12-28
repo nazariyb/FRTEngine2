@@ -2464,7 +2464,7 @@ TEST(ProblemList, AnAnswerOfTheStatusTableAloneMakesTheListOld)
 	EXPECT_EQ(Find(world.Entries, Vcs003, half), nullptr) << Describe(world.Entries).CStr();
 }
 
-// The lifecycle says of a meta that it made that nobody added it, and keeps saying so for a while. The table knows better.
+// Without a table the lifecycle says of a meta that it made that nobody added it. A table that comes later knows better.
 TEST(ProblemList, OfAMetaThatWasJustMadeTheStatusTableAloneSaysWhetherItIsAdded)
 {
 	CProblemTree tree("Щойно створений");
@@ -2494,7 +2494,46 @@ TEST(ProblemList, OfAMetaThatWasJustMadeTheStatusTableAloneSaysWhetherItIsAdded)
 	ASSERT_TRUE(world.AskForStatus());
 	world.List();
 	EXPECT_EQ(Find(world.Entries, Vcs003, path), nullptr) << Describe(world.Entries).CStr();
-	EXPECT_TRUE(hasLifecycles()) << "the lifecycle has not asked again yet, and that shows nowhere";
+	EXPECT_TRUE(world.Run([&] { return !hasLifecycles(); })) << "the lifecycle leaves it to the table now";
+}
+
+// The usual way round: the editor's table is there when somebody's new file comes. It gets its meta a moment later, and the
+// watcher says nothing of that write, which was expected. The lifecycle does, and asks for no status itself.
+TEST(ProblemList, OfAMetaMadeBesideTheStatusTableOnlyTheTableAsks)
+{
+	CProblemTree tree("Поруч із таблицею");
+	tree.WritePng("Старий.png");
+	tree.WriteMeta("Старий.png", MetaText(GuidA));
+	StagingProvider_T vcs;
+	FixWorld_T world(tree, vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.Status = std::make_unique<VcsStatusTable_T>(*world.Rig.Registry, world.Rig.Pool, 0u);
+	ASSERT_TRUE(world.AskForStatus());
+
+	const FString path = P("Новий.png");
+	vcs.Inner.SetStatus(tree.Vcs("Новий.png"), SVcsStatus { EVcsState::Clean, {} });
+	tree.WritePng("Новий.png");
+	world.Rig.Scan();
+	ASSERT_TRUE(world.Run([&]
+	{
+		const std::shared_ptr<const std::vector<SDiagnostic>> problems = world.Status->GetPairProblems();
+		return std::any_of(
+			problems->begin(), problems->end(), [&] (const SDiagnostic& Problem) { return Problem.Subject == path; });
+	})) << "the table was not told of the new meta";
+	EXPECT_TRUE(tree.Exists("Новий.png.meta"));
+	world.List();
+	EXPECT_NE(Find(world.Entries, Vcs003, path), nullptr) << Describe(world.Entries).CStr();
+	world.Rig.Registry->Live().ForEachProblem([&] (FStringView, EProblemSource Source, const SDiagnostic& Problem)
+	{
+		EXPECT_FALSE(Source == EProblemSource::Lifecycle && Problem.Code == Vcs003) << Problem.Message.CStr();
+	});
+	for (const CRecordingVcsProvider::SCall& call : vcs.Inner.GetCalls())
+	{
+		// The table asks about every file, and whoever asks about the new pair alone is somebody else.
+		EXPECT_TRUE(
+			call.Name != "StatusOf" || std::ranges::find(call.Files, tree.Vcs("Старий.png")) != call.Files.end())
+			<< "asked about " << call.Files.size() << " files";
+	}
 }
 
 TEST(ProblemList, OneCommandForManyProblemsIsFollowedForEachOfThem)
