@@ -1318,7 +1318,9 @@ public:
 		}
 		Commands->Pump();
 		(void)Documents.ApplyPending();
-		Fixes.Update(*Commands, ListUnfinishedOperations(*Rig.Registry->GetRepairs()), GetLifecycleNowMs());
+		const uint64 nowMs = GetLifecycleNowMs();
+		Fixes.Update(
+			*Commands, ListUnfinishedOperations(*Rig.Registry->GetRepairs()), LinesMs != 0u ? LinesMs : nowMs, nowMs);
 	}
 
 	// Frames until bDone says so; false: it never did.
@@ -1407,6 +1409,7 @@ public:
 	std::unique_ptr<AssetCommands_T> Commands;
 	ProblemFixes_T Fixes;
 	std::vector<SProblemEntry> Entries;
+	uint64 LinesMs = 0u;   // when the lines beside the list were made; 0: in each frame
 };
 
 
@@ -1834,6 +1837,76 @@ TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNot
 	EXPECT_FALSE(world.Fixes.IsAwaitingList());
 	world.Fixes.TakeList({}, done + kFixOutcomeTimeoutMs + 1u);
 	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << "it went after all";
+}
+
+// While files come in there is a commit in every frame, and after each one the build service judges every failed build anew.
+TEST(ProblemList, WhatFailsToBuildIsAskedForAFewTimesASecondAndOnlyWhileItShows)
+{
+	uint32 asked = 0u;
+	const auto ask = [&]   // with a commit since the last question: always another list
+	{
+		++asked;
+		return std::make_shared<const std::vector<SDiagnostic>>(1u);
+	};
+	BuildProblems_T problems;
+	uint64 nowMs = 1000u;
+	const auto draw = [&] (uint32 Frames, bool bNeeded)
+	{
+		asked = 0u;
+		uint32 changes = 0u;
+		for (uint32 i = 0u; i < Frames; ++i, nowMs += 10u)
+		{
+			changes += problems.Update(bNeeded, nowMs, ask) ? 1u : 0u;
+		}
+		return changes;
+	};
+	EXPECT_EQ(draw(100u, false), 0u);
+	EXPECT_EQ(asked, 0u) << "nobody looks";
+	EXPECT_EQ(problems.Get(), nullptr);
+	EXPECT_EQ(draw(1u, true), 1u) << "who looks is answered at once";
+	EXPECT_NE(problems.Get(), nullptr);
+	EXPECT_EQ(draw(100u, true), 4u) << "in a second";
+	EXPECT_EQ(asked, 4u);
+	const BuildProblems_T::List_T last = problems.Get();
+	const uint64 lastMs = problems.GetAskedMs();
+	EXPECT_EQ(draw(100u, false), 0u);
+	EXPECT_EQ(asked, 0u);
+	EXPECT_EQ(problems.Get(), last) << "it is only older";
+	EXPECT_EQ(problems.GetAskedMs(), lastMs);
+
+	EXPECT_FALSE(problems.Update(true, nowMs, [&] { return last; })) << "the same list";
+	EXPECT_EQ(problems.GetAskedMs(), nowMs) << "but it is known to be of now";
+	nowMs -= 500000u;
+	EXPECT_EQ(draw(1u, true), 1u) << "somebody set the clock back";
+}
+
+// Lines that are up to a quarter of a second old say nothing about a command that ended since.
+TEST(ProblemList, AFixOfABuildIsAtWorkUntilTheLinesWereAskedForAfterItsCommand)
+{
+	BrokenProject_T project;
+	const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid);
+	project.WriteAsset("Materials/Іржавий.frt", MaterialText(lost));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry* const found = Find(world.Entries, kRef001, P("Materials/Іржавий.frt"));
+	ASSERT_NE(found, nullptr) << Describe(world.Entries).CStr();
+	const SProblemFixIt fix = world.FindFix(*found, "Clear");
+	SProblemEntry entry = *found;
+	entry.Origin = ProblemOrigin_E::Build;   // a builder says it, not validate
+	const SProblemEntry* const pressed = &entry;
+	world.LinesMs = GetLifecycleNowMs() - 1u;
+	world.Fixes.Start(fix, { &pressed, 1u }, *world.Commands, &world.Documents);
+	EXPECT_FALSE(world.Fixes.IsAwaitingLines()) << "its command did not even begin";
+	ASSERT_TRUE(world.Run([&] { return world.Fixes.IsAwaitingLines(); }));
+	EXPECT_FALSE(world.Fixes.IsAwaitingList()) << "validate does not list it";
+	world.Frame();
+	ASSERT_NE(world.Fixes.Find(entry.Problem), nullptr) << "the lines without it are older than its command";
+	EXPECT_EQ(world.Fixes.Find(entry.Problem)->State, ProblemFixState_E::Fixing);
+	world.LinesMs = world.Fixes.Find(entry.Problem)->DoneMs;
+	world.Frame();
+	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr);
+	EXPECT_FALSE(world.Fixes.IsAwaitingLines());
 }
 
 // The status of thousands of files takes version control its time, so in the editor one asks for everybody: neither a list,

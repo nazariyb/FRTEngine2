@@ -42,7 +42,8 @@ struct EditorContext_H;
  * registry handed out, with the panel's options (MakeProblemListOptions): when the panel first draws, again when something
  * that it was made from moved while it shows (at most once a second), and whenever something asks (RequestRefresh, or a fix
  * that waits for a list without its problem, shown or not). It polls the revisions: no subscription. The same worker reads the
- * last cook's report and finds the external tools; no file is asked for while a line is drawn.
+ * last cook's report and finds the external tools; no file is asked for while a line is drawn. What fails to build is asked
+ * for a few times a second while the panel shows (BuildProblems_T).
  */
 class CAssetProblemsPanel
 {
@@ -184,7 +185,7 @@ private:
 	assets::SValidationCounts Counts;
 	assets::ProblemFixes_T Fixes;
 	std::vector<assets::ProblemFix_D> ShownFixes;   // as Rows has them
-	std::shared_ptr<const std::vector<SDiagnostic>> BuildProblems;
+	assets::BuildProblems_T BuildProblems;
 	std::vector<assets::SProblemEntry> Operations;
 	std::shared_ptr<SJob> Job;
 	std::shared_ptr<FileAnswer_T> ToolAnswer;   // null: no dialog is open
@@ -208,5 +209,6 @@ private:
 	bool bRowsDirty = true;
 	bool bFocusFilter = false;
 	bool bFocused = false;
+	bool bVisible = false;   // it showed in the last frame
 };
 }

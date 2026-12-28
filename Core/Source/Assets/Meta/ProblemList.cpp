@@ -1347,6 +1347,29 @@ std::vector<SProblemEntry> ListBuildProblems (
 	return entries;
 }
 
+bool BuildProblems_T::Update (bool bNeeded, uint64 NowMs, TFunctionRef<List_T()> Ask)
+{
+	// The clock is the system's, which may be set back.
+	if (!bNeeded || (AskedMs != 0u && NowMs >= AskedMs && NowMs < AskedMs + kBuildProblemsIntervalMs))
+	{
+		return false;
+	}
+	AskedMs = std::max<uint64>(NowMs, 1u);
+	List_T list = Ask();
+	if (list == List)
+	{
+		return false;
+	}
+	List = std::move(list);
+	return true;
+}
+
+void BuildProblems_T::Reset () noexcept
+{
+	List.reset();
+	AskedMs = 0u;
+}
+
 LastCook_D ReadLastCook (const CRegistryView& View, const std::filesystem::path& LocalFolder)
 {
 	const std::filesystem::path folder = LocalFolder / "Cooked";
@@ -1556,7 +1579,11 @@ void ProblemFixes_T::Start (
 		[] (const ProblemFix_D& A, const ProblemFix_D& B) { return MakeProblemKey(A) < MakeProblemKey(B); });
 }
 
-void ProblemFixes_T::Update (AssetCommands_T& Commands, std::span<const SProblemEntry> More, uint64 NowMs)
+void ProblemFixes_T::Update (
+	AssetCommands_T& Commands,
+	std::span<const SProblemEntry> More,
+	uint64 MoreMs,
+	uint64 NowMs)
 {
 	std::map<uint64, AssetCommandOutcome_D> outcomes;   // one command may be of thousands
 	for (ProblemFix_D& fix : Fixes)
@@ -1605,7 +1632,7 @@ void ProblemFixes_T::Update (AssetCommands_T& Commands, std::span<const SProblem
 		}
 		fix.DoneMs = std::max<uint64>(NowMs, 1u);
 	}
-	CheckLines(More, NowMs, false);
+	CheckLines(More, MoreMs, false);
 }
 
 void ProblemFixes_T::TakeList (std::span<const SProblemEntry> Entries, uint64 ListMs)
@@ -1664,6 +1691,14 @@ bool ProblemFixes_T::IsAwaitingList () const noexcept
 	return std::any_of(Fixes.begin(), Fixes.end(), [] (const ProblemFix_D& Fix)
 	{
 		return Fix.State == ProblemFixState_E::Fixing && Fix.DoneMs != 0u && Fix.Origin == ProblemOrigin_E::Validation;
+	});
+}
+
+bool ProblemFixes_T::IsAwaitingLines () const noexcept
+{
+	return std::any_of(Fixes.begin(), Fixes.end(), [] (const ProblemFix_D& Fix)
+	{
+		return Fix.State == ProblemFixState_E::Fixing && Fix.DoneMs != 0u && Fix.Origin != ProblemOrigin_E::Validation;
 	});
 }
 #endif

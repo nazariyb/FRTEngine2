@@ -331,7 +331,7 @@ void CAssetProblemsPanel::ShutDown ()
 		(void)Pool->PumpUntil([this] { return Job->bFinished.load(std::memory_order_acquire); });
 	}
 	Job.reset();
-	BuildProblems.reset();
+	BuildProblems.Reset();
 }
 
 assets::ProblemListInputs_D CAssetProblemsPanel::GetInputs (const EditorContext_H& Context)
@@ -403,8 +403,9 @@ void CAssetProblemsPanel::UpdateLines (const EditorContext_H& Context)
 	}
 	const CAssetStage* const stage = Context.Engine.GetAssetStage();
 	const assets::CBuildService* const service = stage != nullptr ? stage->GetBuildService() : nullptr;
-	std::shared_ptr<const std::vector<SDiagnostic>> problems =
-		service != nullptr ? service->GetBuildProblems() : nullptr;
+	const bool bNewProblems = BuildProblems.Update(
+		bVisible || Fixes.IsAwaitingLines(), assets::GetLifecycleNowMs(),
+		[service] { return service != nullptr ? service->GetBuildProblems() : nullptr; });
 	std::vector<assets::SProblemEntry> operations;
 	if (const assets::CAssetRepairs* const repairs = registry->GetRepairs())
 	{
@@ -416,17 +417,17 @@ void CAssetProblemsPanel::UpdateLines (const EditorContext_H& Context)
 	{
 		return A.Problem.Subject == B.Problem.Subject && A.Problem.Message == B.Problem.Message;
 	});
-	if (!bLinesDirty && bSameOperations && problems == BuildProblems)
+	if (!bLinesDirty && bSameOperations && !bNewProblems)
 	{
 		return;
 	}
 	bLinesDirty = false;
-	BuildProblems = std::move(problems);
 	Operations = std::move(operations);
 	Lines = Operations;
-	if (BuildProblems != nullptr)
+	if (BuildProblems.Get() != nullptr)
 	{
-		std::vector<assets::SProblemEntry> failed = assets::ListBuildProblems(*Context.View, *BuildProblems, Entries);
+		std::vector<assets::SProblemEntry> failed =
+			assets::ListBuildProblems(*Context.View, *BuildProblems.Get(), Entries);
 		std::move(failed.begin(), failed.end(), std::back_inserter(Lines));
 	}
 	Lines.insert(Lines.end(), CookLines.begin(), CookLines.end());
@@ -444,7 +445,7 @@ void CAssetProblemsPanel::UpdateFixes (const EditorContext_H& Context)
 {
 	if (Context.Commands != nullptr && !Fixes.GetAll().empty())
 	{
-		Fixes.Update(*Context.Commands, Lines, assets::GetLifecycleNowMs());
+		Fixes.Update(*Context.Commands, Lines, BuildProblems.GetAskedMs(), assets::GetLifecycleNowMs());
 	}
 	if (Fixes.GetAll() != ShownFixes)
 	{
@@ -574,10 +575,11 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 	TakeChosenTool(Context);
 	if (!bOpen)
 	{
+		bVisible = false;
 		MaybeRefresh(Context, false);   // a fix applied before it was closed still gets its lists
 		return;
 	}
-	const bool bVisible = ImGui::Begin(Name, &bOpen);
+	bVisible = ImGui::Begin(Name, &bOpen);
 	bFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 	MaybeRefresh(Context, bVisible);
 	if (bVisible)

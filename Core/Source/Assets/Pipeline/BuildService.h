@@ -453,7 +453,8 @@ public:
 	/**
 	 * What every failed build says, stored and unsaved ones, for as long as it fails (EProblemSource::Build): each with its
 	 * asset as the subject and the severity that the folder's `Validation:` gives its code. For a worker to read; null: none. A
-	 * new list only when something in it changed, and the same answer at once while nothing it reads has: for every frame.
+	 * new list only when something in it changed, and the same answer at once while nothing it reads has. After a build or a
+	 * commit it judges every failed build anew: to be asked a few times a second, not in every frame (BuildProblems_T).
 	 */
 	[[nodiscard]] std::shared_ptr<const std::vector<SDiagnostic>> GetBuildProblems () const;
 	/**

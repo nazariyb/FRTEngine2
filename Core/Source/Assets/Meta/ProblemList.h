@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -281,6 +282,31 @@ struct SProblemFixContext
 	std::span<const SDiagnostic> Problems,
 	std::span<const SProblemEntry> Listed);
 
+inline constexpr uint64 kBuildProblemsIntervalMs = 250u;
+
+
+/**
+ * What fails to build, as the editor last heard it. CBuildService::GetBuildProblems judges every failed build anew after each
+ * build and each commit, so a panel that asked in every frame would do that work in every frame of a bulk import: it is asked
+ * once per kBuildProblemsIntervalMs, and only while somebody needs the answer. Main thread only.
+ */
+class FRT_CORE_API BuildProblems_T
+{
+public:
+	using List_T = std::shared_ptr<const std::vector<SDiagnostic>>;   // null: nothing fails
+
+	// Once a frame. bNeeded: the lines show, or a fix waits for them (ProblemFixes_T::IsAwaitingLines). True: another list.
+	bool Update (bool bNeeded, uint64 NowMs, TFunctionRef<List_T()> Ask);
+	[[nodiscard]] const List_T& Get () const noexcept { return List; }
+	// When it was asked last (GetLifecycleNowMs); 0: never.
+	[[nodiscard]] uint64 GetAskedMs () const noexcept { return AskedMs; }
+	void Reset () noexcept;
+
+private:
+	List_T List;
+	uint64 AskedMs = 0u;
+};
+
 
 struct LastCook_D
 {
@@ -385,14 +411,16 @@ public:
 		std::span<const SProblemEntry* const> Entries,
 		AssetCommands_T& Commands,
 		CDocumentSet* Documents);
-	// Once a frame. More: the lines beside the list, as they are at NowMs (GetLifecycleNowMs).
-	void Update (AssetCommands_T& Commands, std::span<const SProblemEntry> More, uint64 NowMs);
+	// Once a frame. More: the lines beside the list, as they were at MoreMs (GetLifecycleNowMs, as NowMs).
+	void Update (AssetCommands_T& Commands, std::span<const SProblemEntry> More, uint64 MoreMs, uint64 NowMs);
 	// Once for each new list, made from a view that was acquired at ListMs.
 	void TakeList (std::span<const SProblemEntry> Entries, uint64 ListMs);
 	// Null: no fix-it of it was pressed, or it is over.
 	[[nodiscard]] const ProblemFix_D* Find (const SDiagnostic& Problem) const noexcept;
 	// A command has ended, and only a new list says what it did.
 	[[nodiscard]] bool IsAwaitingList () const noexcept;
+	// The same for a problem of the lines beside the list.
+	[[nodiscard]] bool IsAwaitingLines () const noexcept;
 	[[nodiscard]] const std::vector<ProblemFix_D>& GetAll () const noexcept { return Fixes; }
 
 private:
