@@ -284,6 +284,23 @@ enum class Way_E : uint8
 	return way == Way_E::Edit || way == Way_E::Rows || way == Way_E::File;
 }
 
+// Whether a second plan of it, made when a part of the first one is written, is about the rest of the same. A move would find
+// its asset at the new place, and an import its files there as somebody else's.
+[[nodiscard]] bool CanGoOn (AssetCommandKind_E Kind) noexcept
+{
+	switch (Kind)
+	{
+		case AssetCommandKind_E::SetMeta:
+		case AssetCommandKind_E::Repair:
+		case AssetCommandKind_E::Consolidate:
+		case AssetCommandKind_E::ReplaceReferences:
+		case AssetCommandKind_E::RefreshReferences:
+		case AssetCommandKind_E::PruneAliases:
+		case AssetCommandKind_E::ConfirmRename: return true;
+		default: return false;
+	}
+}
+
 // Whether the operations of its queue are what the ticket waits for.
 [[nodiscard]] bool WritesFiles (const Ticket_T& Ticket)
 {
@@ -1576,6 +1593,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			return MakeFileOp(*job, Writer, View, OutOp, OutProblems);
 		};
+		request.OnPart = MakeOnPart(Ticket);
 		request.OnDone =
 			[this, alive = std::weak_ptr(Alive), number = Ticket.Number, job] (const AssetOpOutcome_D& Outcome)
 		{
@@ -1585,6 +1603,68 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 		};
 		SubmitOp(Ticket, std::move(request));
+	}
+
+	// The documents follow each part of an operation as it is written, and the rest is planned if there is one. The last part,
+	// and all of one that ends there, is OnDone's.
+	[[nodiscard]] std::function<bool(const AssetOpOutcome_D& Part)> MakeOnPart (const Ticket_T& Ticket)
+	{
+		return
+			[this, alive = std::weak_ptr(Alive), bGoesOn = CanGoOn(Ticket.Command.Kind)] (const AssetOpOutcome_D& Part)
+		{
+			if (bGoesOn && !alive.expired())
+			{
+				FollowOp(Part);
+			}
+			return bGoesOn;
+		};
+	}
+
+	// Whether Outcome wrote files, moved them or took them away, and its inverses only have to do with folders: somebody else
+	// had changed each of those files, and an asset that is not as the operation left it stays where it is.
+	[[nodiscard]] static bool IsPastUndo (const AssetOpOutcome_D& Outcome)
+	{
+		const auto isAboutFiles = [] (const SAssetOpStep& Step)
+		{
+			return Step.Kind != EAssetOpStep::MakeFolder && Step.Kind != EAssetOpStep::RemoveEmptyFolder;
+		};
+		bool bRan = false;
+		for (size_t i = 0u; i < std::min(Outcome.Op.Steps.size(), Outcome.Report.Results.size()); ++i)
+		{
+			bRan = bRan || (Outcome.Report.Results[i] == AssetStepResult_E::Ran && isAboutFiles(Outcome.Op.Steps[i]));
+		}
+		return bRan
+			&& std::ranges::none_of(
+				Outcome.Inverses,
+				[&isAboutFiles] (const SAssetOp& Op) { return std::ranges::any_of(Op.Steps, isAboutFiles); });
+	}
+
+	// What an operation did that was not done to its end: undo takes it back, if anything does.
+	void TellPart (Ticket_T& Ticket, const FileJob_T& Job, const AssetOpOutcome_D& Outcome) const
+	{
+		if (Outcome.State == AssetOpState_E::Unfinished || (Outcome.Inverses.empty() && Outcome.WhyNoInverse.IsEmpty()))
+		{
+			return;
+		}
+		Ticket.bGivenUp = true;
+		if (Ticket.Command.Kind == AssetCommandKind_E::Move)
+		{
+			Ticket.Outcome.Assets = Job.Made;
+		}
+		if (IsPastUndo(Outcome))
+		{
+			Ticket.Inverses.clear();
+		}
+		Ticket.Remark = !Ticket.Inverses.empty()
+			? FString(
+				Desc.Documents != nullptr
+					? ". A part of it is done: undo takes back what nobody else has changed"
+					: ". A part of it is done")
+			: FString::Format(
+				". A part of it is done, and cannot be undone: {}",
+				!Outcome.WhyNoInverse.IsEmpty()
+					? Outcome.WhyNoInverse.View()
+					: FStringView("somebody has changed its files"));
 	}
 
 	void OnFileOp (uint64 Number, FileJob_T& Job, const AssetOpOutcome_D& Outcome)
@@ -1600,6 +1680,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		if (Outcome.State != AssetOpState_E::Applied)
 		{
 			AddProblems(*ticket, Outcome);
+			TellPart(*ticket, Job, Outcome);
 			EndOp(*ticket);
 			return;
 		}
@@ -1675,6 +1756,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				return PlanRepairs(Writer, View, actions, OutOp, OutProblems)
 					&& HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
 			};
+			request.OnPart = MakeOnPart(Ticket);
 			request.OnDone =
 				[this, alive = std::weak_ptr(Alive), number = Ticket.Number] (const AssetOpOutcome_D& Outcome)
 			{

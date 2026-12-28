@@ -2885,8 +2885,15 @@ struct CAssetRepairs::SImpl
 			if (Run.State == AssetOpState_E::NotApplied && ActiveOp->Request.Make
 				&& outcome.Replans < ActiveOp->Request.MaxReplans)
 			{
-				++outcome.Replans;
-				return;
+				outcome.State = Run.State;
+				const std::shared_ptr<QueuedOp_T> op = ActiveOp;   // whoever is asked may drop it
+				const bool bWrote = outcome.Report.bChangedDisk;
+				const bool bAgain = !bWrote || !op->Request.OnPart || op->Request.OnPart(outcome);
+				if (bAgain || ActiveOp != op)
+				{
+					++outcome.Replans;
+					return;
+				}
 			}
 			if (Run.State == AssetOpState_E::Unfinished)
 			{

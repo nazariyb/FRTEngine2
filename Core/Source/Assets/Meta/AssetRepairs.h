@@ -172,7 +172,7 @@ enum class AssetOpState_E : uint8
 {
 	Applied,      // done; Report.Results say of each step whether it ran
 	Refused,      // it did not run, and Problems say why
-	NotApplied,   // a file was not as planned, each time that it was planned: nothing of the last plan is written
+	NotApplied,   // a file was not as planned, each time that it was planned: some of it is written where Inverses say so
 	Unfinished,   // it stopped halfway and is left in the journal. Its end is told once more, when somebody finishes it
 	Abandoned     // it was ended where it stood (SubmitAbandon)
 };
@@ -190,8 +190,8 @@ struct AssetOpOutcome_D
 	std::vector<SDiagnostic> Problems;
 	/**
 	 * What takes back all that was written, in the order to run it. Not empty also where an op that is NotApplied or Refused
-	 * now had written a part of an earlier plan: a file that changed while an op ran is left as it is, and the op is planned
-	 * again for the rest.
+	 * had written a part: a file that changed while an op ran is left as it is, and the op is planned again for the rest, or
+	 * ends there (AssetOpRequest_D::OnPart).
 	 */
 	std::vector<SAssetOp> Inverses;
 	FString WhyNoInverse;   // something was written that nothing takes back
@@ -220,6 +220,13 @@ struct AssetOpRequest_D
 	SAssetOp Op;
 	// Right before the op starts: false, with the reasons, refuses it (a document that was edited while the op waited).
 	std::function<bool(const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)> OnStart;
+	/**
+	 * A run wrote a part of the op and left a file that was not as planned; Part has its steps and its report, which no later
+	 * outcome has. True: Make is asked again, and plans the rest. False: that was all, and the op ends NotApplied, for a
+	 * command whose plan over the files as they are now would do something else. Null: planned again. Not asked when it
+	 * ends in any case.
+	 */
+	std::function<bool(const AssetOpOutcome_D& Part)> OnPart;
 	// Once, and once more after Unfinished.
 	std::function<void(const AssetOpOutcome_D& Outcome)> OnDone;
 	uint32 MaxReplans = 0u;     // how often Make is asked again

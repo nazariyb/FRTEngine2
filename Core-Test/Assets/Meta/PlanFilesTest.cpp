@@ -966,6 +966,36 @@ TEST(PlanFilesTest, ATakenNameWaitsForAnAnswerAndEachAnswerDoesWhatItSays)
 	EXPECT_EQ(platform::ReadFileBytes(picture.ToPath())->size(), MakePngText(77u).Len()) << "the original stays there";
 }
 
+// One of the files is changed while the import runs, when another is there already: the import ends there. (Fails when it is
+// planned again: the first file would come a second time, under the next free name.)
+TEST(PlanFilesTest, AnImportThatIsInterruptedBringsNoFileTwice)
+{
+	FileWorld_T world("Не двічі");
+	world.WriteProject();
+	const FString fresh = world.WriteOutside("Клен.png", MakePngText(70u));
+	const FString bark = world.WriteOutside("Кора.png", MakePngText(71u));
+	world.Tree.Write("/Project/Клен.png", MakePngText(1u));
+	world.Open();
+	world.Tree.Vcs.SetDuringNextCheckOut([&world]
+	{
+		world.Tree.Write("/Project/Модель/Текстури/Кора.png", MakePngText(99u));
+	});
+	const AssetCommandOutcome_D outcome = world.Run(MakeCommand(
+		AssetCommandKind_E::Import,
+		{
+			OfPath(fresh, "/Project/Клен.png", OnTaken_E::KeepBoth),
+			OfPath(bark, "/Project/Модель/Текстури/Кора.png", OnTaken_E::ReplaceContents)
+		}));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::NotApplied) << world.Describe(outcome).CStr();
+	EXPECT_TRUE(outcome.Text.Contains("A part of it is done")) << outcome.Text.CStr();
+	EXPECT_TRUE(world.Tree.Exists("/Project/Клен_1.png"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Клен_2.png"));
+	EXPECT_EQ(world.Tree.Read("/Project/Модель/Текстури/Кора.png"), MakePngText(99u)) << "what somebody wrote stays";
+	world.Undo();
+	EXPECT_FALSE(world.Tree.Exists("/Project/Клен_1.png"));
+	EXPECT_EQ(world.Tree.Read("/Project/Модель/Текстури/Кора.png"), MakePngText(99u));
+}
+
 // A glTF brings what its URIs name, escaped or not, at the same places beside it; one whose file lies elsewhere is refused by
 // itself, and the others of the command come all the same.
 TEST(PlanFilesTest, AModelBringsItsNeighboursAndOneThatLeavesItsFolderStaysAlone)

@@ -175,6 +175,50 @@ TEST(CommandHistoryTest, AStaleEntryLeavesWithItsReasonAndALockedOneStays)
 	EXPECT_EQ(world.Commands->DescribeRedo(), "");
 }
 
+// Somebody writes a file of a command while it runs, after others of its files were changed: what is done of it is told, the
+// documents and the history know it, and nothing of it is done twice. What somebody has written stays as he left it, and what
+// lies beside it with it: undo takes the rest back, and where there is no rest nothing is offered. (Fails when the operation is
+// planned again: the second plan finds the asset at its new place, and the first one's report is gone.)
+TEST(CommandHistoryTest, ACommandOfWhichAPartIsDoneSaysSoAndIsUndone)
+{
+	for (const bool bTwo : { true, false })
+	{
+		SCOPED_TRACE(bTwo);
+		OpenDocuments_T world("Наполовину", { "Лук", "Меч" });
+		const FString bow = "/Project/Нове/Лук.frt";
+		const FString sword = "/Project/Нове/Меч.frt";
+		world.Tree.Vcs.SetAfterNextMove([&]
+		{
+			world.Tree.Write(GetMetaPath(bow), world.Tree.Read(GetMetaPath(bow)) + "# saved a moment ago\n");
+		});
+		SAssetCommand move = MakeFileCommand(AssetCommandKind_E::Move, kBow, bow);
+		if (bTwo)
+		{
+			move.Items.push_back(AssetCommandItem_D { .From = FString(kSword), .To = sword });
+		}
+		const AssetCommandOutcome_D outcome = world.Commands->WaitFor(world.Commands->Submit(move));
+		EXPECT_EQ(outcome.State, AssetCommandState_E::NotApplied) << outcome.Text.CStr();
+		EXPECT_TRUE(outcome.Text.Contains("A part of it is done")) << outcome.Text.CStr();
+		EXPECT_EQ(outcome.Text.Contains("cannot be undone"), !bTwo) << outcome.Text.CStr();
+		EXPECT_EQ(outcome.Assets.size(), bTwo ? 2u : 1u);
+		EXPECT_TRUE(world.Tree.Exists(bow));
+		EXPECT_EQ(world.Get(0u).GetMountPath(), bow) << "its document follows the file";
+		EXPECT_EQ(world.Commands->DescribeUndo().IsEmpty(), !bTwo);
+		if (!bTwo)
+		{
+			continue;
+		}
+		EXPECT_EQ(world.Get(1u).GetMountPath(), sword);
+		const AssetCommandOutcome_D undone = world.Commands->WaitFor(world.Commands->Undo());
+		EXPECT_EQ(undone.State, AssetCommandState_E::Applied) << undone.Text.CStr();
+		EXPECT_TRUE(world.Tree.Exists(kSword));
+		EXPECT_EQ(world.Get(1u).GetMountPath(), kSword);
+		EXPECT_TRUE(world.Tree.Exists(bow));
+		EXPECT_TRUE(world.Tree.Read(GetMetaPath(bow)).Contains("saved a moment ago"));
+		EXPECT_EQ(world.Get(0u).GetMountPath(), bow);
+	}
+}
+
 TEST(CommandHistoryTest, ADocumentWithChangesBlocksACommandAboutItsFileAndFollowsItOnceItIsSaved)
 {
 	OpenDocuments_T world("Незбережене", { "Лук", "Меч" });
