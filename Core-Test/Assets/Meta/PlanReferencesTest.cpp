@@ -1767,6 +1767,28 @@ TEST(ExtractMaterialsTest, ANewFileTakesNoNameThatIsTakenAndNoPlaceBehindALink)
 }
 
 
+// A file that no scan takes would be made and never be there, and the model would lose its material.
+TEST(ExtractMaterialsTest, AFileThatTheRulesLeaveOutIsNotMade)
+{
+	ReferenceWorld_T world("Правила");
+	world.WriteModel("Арт/Щит.gltf", kGuidA, { "Дерево" });
+	world.Tree.WriteProjectContent("Арт/Assets.yml", "FormatVersion: 1\nScan:\n  Exclude: [ \"*.frt\" ]\n");
+	world.Tree.WriteProjectContent("Без/Assets.yml", "FormatVersion: 1\nTypes:\n  Exclude: [ frt.Material ]\n");
+	world.Tree.WriteProjectContent("Тихо/Assets.yml", "FormatVersion: 1\nScan:\n  Quiet: [ \"*.frt\" ]\n");
+	test::rules::MakeDirectories(world.Abs("Добре"));
+	world.Open();
+	const FString own = RefusalOf(world, MakeExtract({ "material:Дерево" }));
+	EXPECT_TRUE(own.StartsWith("'/Project/Арт/Щит_Дерево.frt' cannot be the material's file: the rules leave it out: "))
+		<< own.CStr();
+	EXPECT_TRUE(own.Contains("Арт/Assets.yml")) << own.CStr();
+	EXPECT_EQ(
+		RefusalOf(world, MakeExtract({ "material:Дерево" }, "/Project/Без/Новий.frt")),
+		"'/Project/Без/Новий.frt' cannot be the material's file: the rules leave out every Material there");
+	(void)world.Run(MakeExtract({ "material:Дерево" }, "/Project/Добре/Новий.frt"));
+	EXPECT_EQ(world.Build("/Project/Добре/Новий.frt"), "");
+}
+
+
 // ---------------- Confirm rename ----------------
 
 TEST(ConfirmRenameTest, ARenamedMaterialOfAModelIsFoundAgain)

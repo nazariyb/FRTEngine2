@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -16,6 +17,7 @@
 #include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Discovery/MountScanner.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Discovery/ScanTypes.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
@@ -1883,7 +1885,11 @@ private:
 		}
 		std::optional<FString> path =
 			Item.To.IsEmpty() ? FindFreeName(*model, material->Name) : TakeName(Item.To, material->MountPath);
-		if (path.has_value())
+		if (const FString why = path.has_value() ? ExplainLeftOut(*path) : FString(); !why.IsEmpty())
+		{
+			RefuseName(material->MountPath, *path, why);
+		}
+		else if (path.has_value())
 		{
 			choice.Proposed = *path;
 			Extract(*model, *material, *path);
@@ -1995,11 +2001,37 @@ private:
 		}
 		if (!why.IsEmpty())
 		{
-			Refuse(Material, FString::Format("'{}' cannot be the material's file: {}", ToDisplayText(To), why));
+			RefuseName(Material, To, why);
 			return std::nullopt;
 		}
 		Taken.insert(To.FoldCase());
 		return To;
+	}
+
+	void RefuseName (const FString& Material, const FString& Path, const FString& Why)
+	{
+		Refuse(Material, FString::Format("'{}' cannot be the material's file: {}", ToDisplayText(Path), Why));
+	}
+
+	// Why the rules of its folder make no material of a file at Path, so that nobody would find it; empty: they do.
+	[[nodiscard]] FString ExplainLeftOut (const FString& Path) const
+	{
+		std::vector<SDiagnostic> problems;
+		const std::shared_ptr<const SScanScope> scope =
+			Context.Rules != nullptr ? Context.Rules->OpenFolderScope(GetMountPathParent(Path), problems) : nullptr;
+		if (scope == nullptr)
+		{
+			return {};
+		}
+		const std::optional<SFileVerdict> verdict = Context.Rules->Classify(*scope, Path);
+		if (!verdict.has_value())
+		{
+			return FString::Format("the rules leave it out: {}", Context.Rules->Explain(*scope, Path).ExcludedBy);
+		}
+		return verdict->Class != EFileClass::Asset ? FString("the rules make no asset of it")
+			: !Context.Rules->IsTypeIncluded(*scope, reflect::core_types::Get().Material)
+				? FString("the rules leave out every Material there")
+			: FString();
 	}
 
 	// The folder of a new file has to be there, and no folder above it may be a link: nothing behind one is ever scanned.
