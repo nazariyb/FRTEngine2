@@ -298,6 +298,25 @@ TEST(ReferenceCommandsTest, ASaveThatStoppedHalfwayBlocksTheUndoOnlyUntilItsEnd)
 	}
 }
 
+// The first of two saves stops halfway, the second one's operation finishes it, and the first is told of twice.
+TEST(ReferenceCommandsTest, ACommandThatWasGivenUpForASaveIsNotDoneAfterwards)
+{
+	ReferenceWorld_T world("Двоє збережень");
+	WritePictures(world);
+	world.Open();
+	world.Edit("Зброя/Лук.frt", "Next", RefTo(kGuidE));
+	world.Edit("Зброя/Спис.frt", "Next", RefTo(kGuidE));
+	WriterOf(world).SetStopAfterStepForTest(1u);   // once
+	SAssetCommand command = MakeMove({ kGuidC, kGuidD }, "Інше");
+	command.Options.bSaveDirty = true;
+	(void)world.Run(command, AssetCommandState_E::NotApplied);
+	EXPECT_TRUE(world.Repairs().GetUnfinishedOps().empty());
+	EXPECT_TRUE(world.Exists("Зброя/Лук.frt") && world.Exists("Зброя/Спис.frt")) << "nothing was moved";
+	EXPECT_FALSE(world.Exists("Інше/c.frt") || world.Exists("Інше/d.frt"));
+	EXPECT_TRUE(world.Read("Зброя/Лук.frt").Contains(RefTo(kGuidE)));
+	EXPECT_TRUE(world.Read("Зброя/Спис.frt").Contains(RefTo(kGuidE)));
+}
+
 
 // ---------------- What the code says ----------------
 

@@ -233,6 +233,7 @@ struct Ticket_T
 
 	uint32 OpsLeft = 0u;
 	std::vector<uint64> OpTickets;
+	std::set<uint64> EndedOps;     // those of them that were told of
 	std::vector<bool> FileSteps;   // of the operation that runs: which of its steps are a file that a person counts
 	uint32 FilesBefore = 0u;       // of the operations before it
 	bool bGivenUp = false;         // an operation of it was planned over changing files, or stopped halfway
@@ -1778,7 +1779,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			AddWarnings(*ticket, Outcome);
 			ticket->Outcome.FilesDone += ticket->Command.Kind == AssetCommandKind_E::Save ? 1u : 0u;
 		}
-		EndOp(*ticket);
+		EndOp(*ticket, Outcome);
 	}
 
 	// ---- Operations ----
@@ -1789,9 +1790,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket.OpTickets.push_back(Desc.Repairs->SubmitOp(std::move(Request)));
 	}
 
-	// One of Ticket's operations has ended. The last ends it.
-	void EndOp (Ticket_T& Ticket)
+	// One of Ticket's operations has ended. The last ends it. One that stopped halfway is told of twice, the second time by a
+	// later one of the ticket that finishes it first and is not through itself.
+	void EndOp (Ticket_T& Ticket, const AssetOpOutcome_D& Outcome)
 	{
+		if (!Ticket.EndedOps.insert(Outcome.Ticket).second)
+		{
+			return;
+		}
 		Ticket.FilesBefore += static_cast<uint32>(std::ranges::count(Ticket.FileSteps, true));
 		Ticket.FileSteps.clear();
 		Ticket.Written.clear();
@@ -1983,7 +1989,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			AddProblems(*ticket, Outcome);
 			TellPart(*ticket, Job, Outcome);
-			EndOp(*ticket);
+			EndOp(*ticket, Outcome);
 			return;
 		}
 		AddWarnings(*ticket, Outcome);
@@ -2002,7 +2008,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			ticket->Text = FString::Format("{} nothing", words->Do);   // "Refresh nothing"
 		}
 		TellNotes(*ticket, Job.Plan);
-		EndOp(*ticket);
+		EndOp(*ticket, Outcome);
 	}
 
 	// What the plan had to say beside the name of the command: whoever was asked nothing hears it now.
@@ -2110,7 +2116,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					{
 						AddWarnings(*ticket, Outcome);
 					}
-					EndOp(*ticket);
+					EndOp(*ticket, Outcome);
 				}
 			};
 			SubmitOp(Ticket, std::move(request));
@@ -2165,7 +2171,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					AddWarnings(*ticket, Outcome);
 				}
 				AskForStatus();
-				EndOp(*ticket);
+				EndOp(*ticket, Outcome);
 			};
 			++Ticket.OpsLeft;
 			Ticket.OpTickets.push_back(
