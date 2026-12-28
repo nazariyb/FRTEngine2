@@ -702,6 +702,142 @@ TEST(AssetWriterTest, AMetaThatLandsBeforeTheFirstWriteGivesTheWholeOpBack)
 }
 
 
+namespace
+{
+// "Стара.png" and its meta go, and the meta of "Нова.png" takes over its identity, which is written first: a consolidation.
+struct Takeover_T
+{
+	explicit Takeover_T (FStringView Name)
+		: Tree(Name)
+	{
+		Tree.Write("/Project/Стара.png", "стара");
+		Tree.Write("/Project/Стара.png.meta", OldMeta);
+		Tree.Write("/Project/Нова.png", "нова");
+		Tree.Write("/Project/Нова.png.meta", MakeTaker({}, {}));
+	}
+
+	// The taker's meta with these other GUIDs and labels.
+	[[nodiscard]] FString MakeTaker (std::vector<SGuid> Aliases, std::vector<FString> Labels) const
+	{
+		SAssetMeta meta;
+		meta.Guid = New;
+		meta.Aliases = std::move(Aliases);
+		meta.Labels = std::move(Labels);
+		FString text;
+		EXPECT_TRUE(EmitMeta(meta, text));
+		return text;
+	}
+
+	[[nodiscard]] std::vector<SAssetOpStep> MakeSteps () const
+	{
+		return {
+			RewriteStep("/Project/Нова.png.meta", MakeTaker({ Old }, {}), MakeTaker({}, {})),
+			FileStep(EAssetOpStep::Trash, "/Project/Стара.png", "стара"),
+			FileStep(EAssetOpStep::Trash, "/Project/Стара.png.meta", OldMeta)
+		};
+	}
+
+	[[nodiscard]] bool IsOldThere () const
+	{
+		return Tree.Read("/Project/Стара.png") == "стара" && Tree.Read("/Project/Стара.png.meta") == OldMeta;
+	}
+
+	CWriterTree Tree;
+	SGuid Old = SGuid::NewRandom();
+	SGuid New = SGuid::NewRandom();
+	FString OldMeta = MakeMetaText(Old);
+};
+}
+
+
+// Somebody saves the taker's meta while the check-out waits: nothing has the GUID of the one that was to go, so it stays.
+TEST(AssetWriterTest, AnAssetStaysWhenItsTakersMetaChangedBeforeTheFirstWrite)
+{
+	Takeover_T world("Ніхто не перейняв");
+	const FString saved = world.MakeTaker({}, { "збережено" });
+	world.Tree.Vcs.SetDuringNextCheckOut([&] { world.Tree.Write("/Project/Нова.png.meta", saved); });
+	SAssetWriteReport report;
+	const SVcsResult result = world.Tree.Writer->Run(MakeOp(world.MakeSteps()), report);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_TRUE(world.IsOldThere());
+	EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), saved);
+	EXPECT_TRUE(report.bStale);
+	EXPECT_FALSE(report.bChangedDisk) << "all of it is given back";
+	EXPECT_FALSE(world.Tree.JournalExists());
+}
+
+// The same once a part of the op is done: what depends on the write that was left out is left as well, with its reason, and
+// everything else goes on.
+TEST(AssetWriterTest, AnAssetWhoseIdentityNobodyTookOverIsNotTrashed)
+{
+	Takeover_T world("Не перейняв посередині");
+	const SGuid third = SGuid::NewRandom();
+	const FString thirdMeta = MakeMetaText(third);
+	SAssetMeta other;
+	other.Guid = SGuid::NewRandom();
+	const FString otherMeta = MakeMetaText(other.Guid);
+	world.Tree.Write("/Project/Інша.png", "інша");
+	world.Tree.Write("/Project/Інша.png.meta", otherMeta);
+	world.Tree.Write("/Project/Третя.png", "третя");
+	world.Tree.Write("/Project/Третя.png.meta", thirdMeta);
+	// The other pair of the same command, whose taker nobody touches.
+	other.Aliases = { third };
+	FString otherTaken;
+	ASSERT_TRUE(EmitMeta(other, otherTaken));
+	std::vector<SAssetOpStep> steps = world.MakeSteps();
+	steps.insert(steps.begin(), RewriteStep("/Project/Інша.png.meta", otherTaken, otherMeta));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png", "третя"));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png.meta", thirdMeta));
+
+	const FString saved = world.MakeTaker({}, { "збережено" });
+	world.Tree.Vcs.SetDuringNextCheckOut([&] { world.Tree.Write("/Project/Нова.png.meta", saved); });
+	SAssetWriteReport report;
+	const SVcsResult result = world.Tree.Writer->Run(MakeOp(steps), report);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_TRUE(world.IsOldThere());
+	EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), saved);
+	EXPECT_EQ(world.Tree.Read("/Project/Інша.png.meta"), otherTaken);
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png.meta"));
+	EXPECT_TRUE(report.bStale);
+	EXPECT_TRUE(report.bChangedDisk);
+	EXPECT_FALSE(world.Tree.JournalExists());
+	using enum AssetStepResult_E;
+	EXPECT_EQ(report.Results, (std::vector<AssetStepResult_E> { Ran, Skipped, Skipped, Skipped, Ran, Ran }));
+	ASSERT_EQ(report.Whys.size(), 3u);
+	const FString whys = FString::Format("{}\n{}", report.Whys[1], report.Whys[2]);
+	EXPECT_TRUE(whys.Contains(
+		"'/Project/Стара.png.meta' was left as it is: '/Project/Нова.png.meta' did not take its identity over"))
+		<< whys.CStr();
+	EXPECT_TRUE(whys.Contains("'/Project/Стара.png' was left as it is: it stays with '/Project/Стара.png.meta'"))
+		<< whys.CStr();
+}
+
+// After a crash too, where a pull has changed the taker's meta since. One that says the GUID now, from whomever, is enough.
+TEST(AssetWriterTest, ARollForwardTrashesNothingWhoseIdentityNobodyTookOver)
+{
+	for (const bool bHasIt : { false, true })
+	{
+		SCOPED_TRACE(bHasIt ? "the pulled meta has the GUID" : "nobody has the GUID");
+		Takeover_T world("Після збою");
+		world.Tree.Writer->SetStopAfterStepForTest(0u);
+		SAssetWriteReport report;
+		(void)world.Tree.Writer->Run(MakeOp(world.MakeSteps()), report);
+		ASSERT_TRUE(world.Tree.JournalExists());
+		const FString pulled =
+			world.MakeTaker(bHasIt ? std::vector<SGuid> { world.Old } : std::vector<SGuid>(), { "отримано" });
+		world.Tree.Write("/Project/Нова.png.meta", pulled);
+		SAssetWriteReport rolled;
+		FString error;
+		EXPECT_TRUE(world.Tree.MakeWriter()->RollForward(rolled, &error)) << error.CStr();
+		EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), pulled);
+		EXPECT_EQ(world.IsOldThere(), !bHasIt);
+		EXPECT_EQ(world.Tree.Exists("/Project/Стара.png.meta"), !bHasIt);
+		EXPECT_EQ(rolled.Whys.size(), bHasIt ? 1u : 3u);
+		EXPECT_FALSE(world.Tree.JournalExists());
+	}
+}
+
 // A rewrite matched its prior bytes, which prove the meta is there: its source is never looked for. An orphan meta's
 // rewrite (resave --metas, a broken orphan's KeepAlias) is written, where only a create of one would pair with nothing.
 TEST(AssetWriterTest, ARewriteOfAnOrphanMetaIsWrittenThoughItHasNoSource)

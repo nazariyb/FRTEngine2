@@ -11,6 +11,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileHash.h"
 #include "Assets/Meta/LifecycleTypes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
@@ -1156,6 +1157,53 @@ bool CAssetWriter::IsMoveDone (SPlan& Plan, size_t Index)
 			&& Plan.Hashes.Compare(to, Plan.Entry.Op.Steps[written->second].Hash) == FileContent_E::Same);
 }
 
+/**
+ * Why the meta that the Trash Index takes away has to stay, though it is as it was: another one was to take its identity over,
+ * and that write was left out, so that nobody would have the GUID any more. Empty: it may go. The op alone says who takes over,
+ * and the file whether it has done so by now.
+ */
+FString CAssetWriter::GetUntakenReason (const SPlan& Plan, size_t Index, const SAssetWriteReport& Report)
+{
+	const std::vector<SAssetOpStep>& steps = Plan.Entry.Op.Steps;
+	if (!GetMetaSource(steps[Index].Path).has_value())
+	{
+		return {};
+	}
+	SGuid guid;
+	const auto takes = [&guid] (FStringView Text)
+	{
+		SMetaParseResult parsed;
+		ParseMeta(Text, parsed);
+		return parsed.Meta.Guid == guid || std::ranges::find(parsed.Meta.Aliases, guid) != parsed.Meta.Aliases.end();
+	};
+	for (size_t at = 0u; at < steps.size(); ++at)
+	{
+		const SAssetOpStep& write = steps[at];
+		if (write.Kind != EAssetOpStep::WriteFile || !GetMetaSource(write.Path).has_value()
+			|| Report.Results[Plan.Steps[at].Origin] != AssetStepResult_E::Skipped)
+		{
+			continue;
+		}
+		if (!guid.IsValid())
+		{
+			SMetaParseResult going;
+			ParseMeta(platform::ReadFileText(Plan.Steps[Index].From).value_or(FString()), going);
+			guid = going.Meta.Guid;
+			if (!guid.IsValid())
+			{
+				return {};
+			}
+		}
+		if (takes(
+				FStringView(reinterpret_cast<const char*>(write.Bytes.data()), static_cast<uint32>(write.Bytes.size())))
+			&& !takes(platform::ReadFileText(Plan.Steps[at].From).value_or(FString())))
+		{
+			return FString::Format("'{}' did not take its identity over", ToDisplayText(write.Path));
+		}
+	}
+	return {};
+}
+
 // Steps [Begin, End) are all Moves or all Trashes.
 SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 	SPlan& Plan,
@@ -1244,6 +1292,10 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			}
 			reasons[at - Begin] =
 				held == FileContent_E::Same ? FString() : FString("it was saved since the operation was planned");
+		}
+		if (reasons[at - Begin].IsEmpty() && !bMoves)
+		{
+			reasons[at - Begin] = GetUntakenReason(Plan, at, Report);
 		}
 		waiting.push_back(at);
 		byPath.emplace(step.Path, at);

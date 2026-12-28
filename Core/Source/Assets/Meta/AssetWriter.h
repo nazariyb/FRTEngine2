@@ -69,8 +69,9 @@
  *    one-role rule, so a replay is the same code but for what a file means that already holds a copy's bytes: done on a
  *    replay, somebody else's on a first run. Right before each step its precondition is checked again: a target that
  *    changed meanwhile, a created meta whose source is gone, a moved or trashed file or a copy's source with other bytes
- *    is left as it is with a warning and reported (bStale), never written over, moved or trashed. An asset and its meta
- *    that both still wait in one run of Moves or Trashes are left together. A create goes in with WriteFileNew and a copy
+ *    is left as it is with a warning and reported (bStale), never written over, moved or trashed. So is a meta that goes
+ *    because another one takes its identity over (a consolidation), when that one's write was left out. An asset and its
+ *    meta that both still wait in one run of Moves or Trashes are left together. A create goes in with WriteFileNew and a copy
  *    with CopyFileNew, so a file that lands between the check and the write is kept too. No write creates a folder: one
  *    renamed or deleted since the plan is not brought back. Where a copy is left out, the meta that the op made for it
  *    goes to the trash if it still holds the op's bytes. RemoveEmptyFolder leaves a folder that holds anything without a
@@ -247,6 +248,7 @@ private:
 		bool bReplay,
 		SAssetWriteReport& Report);
 	[[nodiscard]] static bool IsMoveDone (SPlan& Plan, size_t Index);
+	[[nodiscard]] static FString GetUntakenReason (const SPlan& Plan, size_t Index, const SAssetWriteReport& Report);
 	static void SetRanIfThere (
 		SPlan& Plan,
 		size_t Index,
