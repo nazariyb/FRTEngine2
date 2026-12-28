@@ -9,6 +9,7 @@
 #include <tuple>
 #include <unordered_set>
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Discovery/Mounts.h"
@@ -207,7 +208,9 @@ struct Ticket_T
 	std::shared_ptr<CheckOutJob_T> CheckOut;
 	std::vector<Rebuild_D> Rebuilds;
 	uint32 RebuildMilliseconds = 0u;
-	bool bRebuiltAlike = true;   // every new output had the bytes of the stored one
+	uint32 RebuiltAlike = 0u;   // with the bytes of the stored output
+	uint32 RebuiltOther = 0u;   // with other bytes
+	uint32 RebuiltFresh = 0u;   // where there was no output to compare with
 	std::shared_ptr<MoveJob_T> Move;
 
 	uint32 OpsLeft = 0u;
@@ -2575,10 +2578,21 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			++Ticket.Outcome.FilesDone;
 			Ticket.RebuildMilliseconds += result.Milliseconds;
-			Ticket.bRebuiltAlike = Ticket.bRebuiltAlike && result.bIdentical;
-			for (const SDiagnostic& problem : result.Problems)
+			bool bFailed = false;
+			bool bOther = false;
+			for (SDiagnostic problem : result.Problems)
 			{
-				Ticket.Outcome.Problems.push_back(problem);
+				if (problem.Code == kBuild002)
+				{
+					bOther = true;
+					problem.Severity = ESeverity::Warning;   // of the builder: the asset has its new output
+				}
+				bFailed = bFailed || IsError(problem);
+				Ticket.Outcome.Problems.push_back(std::move(problem));
+			}
+			if (!bFailed)
+			{
+				++(bOther ? Ticket.RebuiltOther : result.bIdentical ? Ticket.RebuiltAlike : Ticket.RebuiltFresh);
 			}
 			return true;
 		});
@@ -2600,13 +2614,36 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Ticket.Rebuilds.empty())
 		{
-			Ticket.Remark = FString::Format(
-				": {}, {} ms", Ticket.bRebuiltAlike ? "identical" : "there was nothing to compare with",
-				Ticket.RebuildMilliseconds);
+			Ticket.Remark = DescribeRebuilds(Ticket);
 			End(Ticket);
 			return true;
 		}
 		return bMoved;
+	}
+
+	// What the new outputs are beside the stored ones. A build that failed has none, and is told of by its problem.
+	[[nodiscard]] static FString DescribeRebuilds (const Ticket_T& Ticket)
+	{
+		const uint32 built = Ticket.RebuiltAlike + Ticket.RebuiltOther + Ticket.RebuiltFresh;
+		if (built != Ticket.Outcome.FilesTotal)
+		{
+			return built != 0u
+				? FString::Format(". {} of {} are rebuilt", built, Ticket.Outcome.FilesTotal)
+				: FString();
+		}
+		FString text;
+		const auto add = [&] (uint32 Count, FStringView One, FStringView Several)
+		{
+			if (Count != 0u)
+			{
+				text += text.IsEmpty() ? ": " : ", ";
+				text += built == 1u ? FString(One) : FString::Format("{} {}", Count, Several);
+			}
+		};
+		add(Ticket.RebuiltAlike, "identical", "identical");
+		add(Ticket.RebuiltOther, "not the same bytes as before, stored", "not the same bytes as before, stored");
+		add(Ticket.RebuiltFresh, "there was nothing to compare with", "with nothing to compare with");
+		return FString::Format("{}, {} ms", text, Ticket.RebuildMilliseconds);
 	}
 
 	void PinCode (Ticket_T& Ticket)

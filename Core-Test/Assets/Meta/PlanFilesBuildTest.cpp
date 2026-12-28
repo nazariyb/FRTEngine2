@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "Assets/Builders/ModelBuildTestSupport.h"
+#include "Assets/Builders/TestBuilders.h"
 #include "Assets/DccFixtures.h"
 #include "Assets/Meta/FileCommandsTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
@@ -27,6 +28,9 @@
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/BuilderRegistry.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Containers/String.h"
 
@@ -39,6 +43,67 @@ using namespace frt::test::models;
 namespace
 {
 using Values_D = std::vector<std::vector<uint8>>;
+
+constexpr FStringLiteral kNondeterministicExtensions[] = { ".nondet" };
+
+
+// Files whose build gives other bytes every time (TestBuilders.h's "Test.Nondeterministic").
+class NondeterministicImporter_T final : public IAssetImporter
+{
+public:
+	NondeterministicImporter_T ()
+	{
+		Desc.Name = "Test.PlanFilesNondeterministic";
+		Desc.Extensions = kNondeterministicExtensions;
+		Desc.AnalyzeVersion = SGuid::Parse("3c5d7e9f1a2b4c6d8e0f1a2b3c4d5e6f").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.bAvailable = true;
+	}
+
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override
+	{
+		return true;
+	}
+
+	virtual void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { "Test.Nondeterministic", 0u });
+	}
+
+private:
+	SImporterDesc Desc;
+};
+
+
+// That importer and its builder, registered while this is there.
+class TestPipeline_T
+{
+public:
+	TestPipeline_T ()
+	{
+		Context.ModuleName = "Core-Test";
+		std::ranges::fill(Context.CodeStamp.Bytes, uint8(0x5Au));
+		const bool bImporter = RegisterGameImporter(Importer, Context);
+		bRegistered = CBuilderRegistry::Get().RegisterModule(test::GNondeterministicTestBuilder, Context) && bImporter;
+	}
+
+	~TestPipeline_T ()
+	{
+		(void)UnregisterGameImporter(Importer);
+		(void)CBuilderRegistry::Get().Unregister(test::GNondeterministicTestBuilder);
+	}
+
+	TestPipeline_T (const TestPipeline_T&) = delete;
+	TestPipeline_T& operator= (const TestPipeline_T&) = delete;
+
+	bool bRegistered = false;
+
+private:
+	reflect::SRegisterContext Context;
+	NondeterministicImporter_T Importer;
+};
 
 
 // CModelProjectTest with a lifecycle that writes, and the commands over it.
@@ -278,6 +343,78 @@ TEST_F(PlanFilesBuildTest_T, ARebuildThroughTheQueueSaysThatTheBytesAreTheSameAn
 	rebuild.Kind = AssetCommandKind_E::RetryBuild;
 	EXPECT_EQ(Commands->WaitFor(Commands->Submit(rebuild)).State, AssetCommandState_E::Applied);
 	EXPECT_EQ(Commands->DescribeUndo(), "");
+	Commands.reset();
+}
+
+// Other bytes than before are a finding about the builder, and are stored: the text says both. Of several assets it says how many
+// were what. (Fails when a rebuild with a problem is told as one that did not happen, or as one without a former output.)
+TEST_F(PlanFilesBuildTest_T, ARebuildThatGivesOtherBytesSaysSoAndThatTheyAreStored)
+{
+	const TestPipeline_T pipeline;
+	ASSERT_TRUE(pipeline.bRegistered);
+	WriteContent("Лічба.nondet", "one");
+	WriteMeta("Лічба.nondet", "6b000000000040008000000000000001");
+	WriteContent("Друга.nondet", "two");
+	WriteMeta("Друга.nondet", "6b000000000040008000000000000002");
+	SGltfDesc model;
+	model.Meshes = { { MakeQuad(0.0f, 1.0f, 0) } };
+	model.Materials = { SGltfMaterialDesc { .Name = "Дошка" } };
+	WriteGltf("Стіл.gltf", model);
+	WriteMeta("Стіл.gltf", "6b000000000040008000000000000003");
+	StartCommands();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(Build(service, IdOf("/Project/Лічба.nondet")), EEnsureResult::Ready);
+	ASSERT_EQ(Build(service, IdOf("/Project/Стіл.gltf")), EEnsureResult::Ready);
+	AssetCommandsDesc_D desc;
+	desc.Registry = Registry.get();
+	desc.WorkerPool = Pool.get();
+	desc.Repairs = Registry->GetRepairs();
+	desc.BuildService = &service;
+	Commands = std::make_unique<AssetCommands_T>(desc);
+	SAssetCommand rebuild;
+	rebuild.Kind = AssetCommandKind_E::Rebuild;
+	rebuild.Items.push_back(AssetCommandItem_D { .Asset = FullIdOf("/Project/Лічба.nondet") });
+	const AssetCommandOutcome_D other = Commands->WaitFor(Commands->Submit(rebuild));
+	EXPECT_EQ(other.State, AssetCommandState_E::Applied) << other.Text.CStr();
+	EXPECT_TRUE(other.Text.StartsWith("Rebuilt Лічба.nondet: not the same bytes as before, stored, "))
+		<< other.Text.CStr();
+	ASSERT_EQ(other.Problems.size(), 1u);
+	EXPECT_EQ(FormatDiagnosticCode(other.Problems[0].Code), "BUILD002");
+
+	rebuild.Items = {
+		AssetCommandItem_D { .Asset = FullIdOf("/Project/Стіл.gltf") },
+		AssetCommandItem_D { .Asset = FullIdOf("/Project/Друга.nondet") }
+	};
+	const AssetCommandOutcome_D several = Commands->WaitFor(Commands->Submit(rebuild));
+	EXPECT_EQ(several.State, AssetCommandState_E::Applied) << several.Text.CStr();
+	EXPECT_TRUE(several.Text.Contains(": 1 identical, 1 with nothing to compare with, ")) << several.Text.CStr();
+	Commands.reset();
+}
+
+// (Fails when the text goes on about the output that there was nothing to compare with.)
+TEST_F(PlanFilesBuildTest_T, ARebuildThatFailsSaysOnlyWhy)
+{
+	WriteContent(
+		"Дірка.gltf",
+		"{ \"asset\": { \"version\": \"2.0\" }, \"buffers\": [ { \"byteLength\": 4, "
+		"\"uri\": \"немає.bin\" } ] }");
+	WriteMeta("Дірка.gltf", "6b000000000040008000000000000001");
+	StartCommands();
+	CBuildService& service = MakeService();
+	EXPECT_NE(Build(service, IdOf("/Project/Дірка.gltf")), EEnsureResult::Ready);
+	AssetCommandsDesc_D desc;
+	desc.Registry = Registry.get();
+	desc.WorkerPool = Pool.get();
+	desc.Repairs = Registry->GetRepairs();
+	desc.BuildService = &service;
+	Commands = std::make_unique<AssetCommands_T>(desc);
+	SAssetCommand rebuild;
+	rebuild.Kind = AssetCommandKind_E::Rebuild;
+	rebuild.Items.push_back(AssetCommandItem_D { .Asset = FullIdOf("/Project/Дірка.gltf") });
+	const AssetCommandOutcome_D outcome = Commands->WaitFor(Commands->Submit(rebuild));
+	EXPECT_NE(outcome.State, AssetCommandState_E::Applied) << outcome.Text.CStr();
+	EXPECT_FALSE(outcome.Problems.empty());
+	EXPECT_FALSE(outcome.Text.Contains("compare")) << outcome.Text.CStr();
 	Commands.reset();
 }
 #endif
