@@ -1757,4 +1757,22 @@ TEST(AssetBrowserTest, AnEmptyFolderOffersWhatAFullOneDoes)
 	EXPECT_TRUE(world.Browser.GetNameField().IsOpen());
 	EXPECT_TRUE(world.Browser.GetNameField().GetEdit()->bFolder);
 }
+
+TEST(AssetBrowserTest, ATypeIsChosenWithEnter)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo("/Project/Data");
+	world.PressButton("+ Create");
+	world.Choose("Data asset...");
+	world.Run(3u);
+	world.Type("nothing is called so");
+	world.Press(ImGuiKey_Enter);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
+	world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
+	world.Type("ingtest.weap");
+	world.Press(ImGuiKey_Enter);
+	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->DocumentType, "BrowsingTest.Weapon");
+}
 #endif

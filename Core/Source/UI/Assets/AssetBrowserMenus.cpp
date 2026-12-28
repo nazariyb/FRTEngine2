@@ -247,19 +247,32 @@ void AssetBrowser_T::DrawTypeMenu (const assets::CreateKind_D& Kind, FStringView
 			ImGui::SetKeyboardFocusHere();
 		}
 		ImGui::SetNextItemWidth(18.0f * ImGui::GetFontSize());
-		(void)InputTextWithHint("##filter", Kind.bPicksRow ? "the type of its rows" : "its type", TypeFilter);
+		const bool bEnter = InputTextWithHint(
+			"##filter", Kind.bPicksRow ? "the type of its rows" : "its type", TypeFilter,
+			ImGuiInputTextFlags_EnterReturnsTrue);
 		const FString filter = FString(TypeFilter.View().TrimStartAndEnd()).FoldCase();
+		std::vector<const FString*> matches;
+		for (const FString& type : types)
+		{
+			if (filter.IsEmpty() || type.FoldCase().View().Contains(filter))
+			{
+				matches.push_back(&type);
+			}
+		}
+		// Enter takes the first one, as in every field above a list, but not of a list that nobody has narrowed.
+		const bool bTakesFirst = bEnter && !matches.empty() && (!filter.IsEmpty() || matches.size() == 1u);
+		if (bEnter && !bTakesFirst)
+		{
+			ImGui::SetKeyboardFocusHere(-1);
+		}
 		const float height = static_cast<float>(std::min(static_cast<uint32>(types.size()), kTypeLines))
 			* ImGui::GetTextLineHeightWithSpacing();
 		if (ImGui::BeginChild("##types", ImVec2(18.0f * ImGui::GetFontSize(), height)))
 		{
-			for (const FString& type : types)
+			for (const FString* const match : matches)
 			{
-				if (!filter.IsEmpty() && !type.FoldCase().View().Contains(filter))
-				{
-					continue;
-				}
-				if (ImGui::Selectable(type.CStr()))
+				const FString& type = *match;
+				if (ImGui::Selectable(type.CStr()) || (bTakesFirst && match == matches.front()))
 				{
 					if (Search.Folder != Folder || Search.bSeveralFolders)
 					{
