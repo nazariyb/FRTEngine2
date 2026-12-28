@@ -27,6 +27,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Platform/Timestamp.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -56,6 +57,8 @@ constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or re
 constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
 // Of the newest 64 results that the build service keeps.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
+// How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
+constexpr double kMaxPlanWaitSeconds = 1.0;
 
 
 // What a worker does for a ticket. bFinished is set when its work is gone, run or dropped (a module barrier's drain), by the
@@ -198,6 +201,7 @@ struct Ticket_T
 
 	std::shared_ptr<PlanJob_T> Planned;
 	std::shared_ptr<const AssetCommandPlan_D> Plan;   // a plan's, once it is made
+	uint64 PlanDeadline = 0u;                         // a plan's: it is made then, whatever the registry still reads
 
 	// What it is about on disk, as the registry spells it: a folder stands for all below it.
 	std::vector<FString> Paths;
@@ -1116,7 +1120,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	/**
 	 * A plan about files says who uses them, and a file that was written a moment ago has a record before what it names is
-	 * known again. An operation waits for that in its queue; a plan that somebody asked for waits here.
+	 * known again. An operation waits for that in its queue; a plan that somebody asked for waits here, for a while: during a
+	 * big import the registry reads for long what has nothing to do with it, and who shows a plan asks again when it moves on.
 	 */
 	[[nodiscard]] bool WaitsForRegistry (const Ticket_T& Ticket) const
 	{
@@ -1128,7 +1133,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			case EScanState::LoadingSnapshots:
 			case EScanState::Scanning: return true;
-			case EScanState::Ready: return !Desc.Registry->IsIdle();
+			case EScanState::Ready: return !Desc.Registry->IsIdle() && platform::ReadTimestamp() < Ticket.PlanDeadline;
 			case EScanState::NotStarted:
 			case EScanState::ShutDown: break;
 		}
@@ -3086,6 +3091,7 @@ uint64 AssetCommands_T::RequestPlan (SAssetCommand Command)
 	if (ticket.Stage != Stage_E::Ended)
 	{
 		Impl->Describe(ticket);
+		ticket.PlanDeadline = platform::MakeDeadline(kMaxPlanWaitSeconds);
 		(void)Impl->StartWaiting();
 	}
 	return ticket.Number;

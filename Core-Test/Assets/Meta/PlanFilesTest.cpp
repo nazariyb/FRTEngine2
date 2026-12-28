@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "Assets/Meta/FileCommandsTestUtils.h"
+#include "TestProcess.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
@@ -432,6 +433,28 @@ TEST(PlanFilesTest, APlanWhereNothingIsWrittenSaysWhyAndWhatToDo)
 	EXPECT_TRUE(
 		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Engine/Шрифт.png", "/Project/Шрифт.png") }))
 			.Refusals.empty());
+}
+
+// A plan waits a moment for the files that the registry still reads, and no longer: during a big import it reads for long what
+// the plan has nothing to do with. (Fails when a plan waits until nothing is left to read.)
+TEST(PlanFilesTest, APlanDoesNotWaitForAllThatTheRegistryReads)
+{
+	FileWorld_T world("Читає");
+	world.WriteProject();
+	world.Open();
+	ASSERT_TRUE(world.Registry->RequestAnalyze("/Project/Зброя/Rifle.frt"));   // and nobody pumps it: it goes on
+	ASSERT_FALSE(world.Registry->IsIdle());
+	const uint64 ticket = world.Commands->RequestPlan(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(2u) }));
+	const auto isPlanned = [&]
+	{
+		world.Commands->Pump();
+		world.Pool.PumpCompletions();
+		return world.Commands->GetPlan(ticket) != nullptr;
+	};
+	EXPECT_FALSE(isPlanned()) << "it may be over at once";
+	ASSERT_TRUE(test::WaitUntil(isPlanned, std::chrono::seconds(30)));
+	EXPECT_FALSE(world.Registry->IsIdle());
+	EXPECT_EQ(GetUses(*world.Commands->GetPlan(ticket)).size(), 2u);
 }
 
 // A check-out waits, as every command does, until it is known who keeps the files; and nothing is checked out, opened or
