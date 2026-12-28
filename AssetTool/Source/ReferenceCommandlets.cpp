@@ -1,22 +1,20 @@
 #include "Commandlet.h"
 
 #include <algorithm>
-#include <memory>
 #include <optional>
-#include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
-#include "Assets/Meta/CodeUseScan.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Registry/RegistryView.h"
-#include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Unicode/DisplayText.h"
 
+#include "CommandRun.h"
 #include "RegistryRun.h"
 
 
@@ -130,17 +128,6 @@ void PrintPlan (const CCommandletContext& Context, const assets::AssetCommandPla
 	}
 }
 
-void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t Files, bool bDone, FStringView Text)
-{
-	Context.PrintJson(CJsonObject()
-		.AddString("kind", "summary")
-		.AddString("verb", Verb)
-		.AddUInt("files", Files)
-		.AddBool("dryRun", Context.HasOption("dry-run"))
-		.AddBool("done", bDone)
-		.AddString("text", Text));
-}
-
 /**
  * What names an asset in a source file that could not be read nobody knows. So a verb that takes a name or a GUID away does
  * not run before each has been read; the others only leave such a file as it is. False: reported.
@@ -148,14 +135,14 @@ void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t F
 [[nodiscard]] bool CheckCodeIsRead (
 	const CCommandletContext& Context,
 	FStringView Verb,
-	const SRegistryRun& Run,
+	const CommandRun_T& Commands,
 	assets::AssetCommandKind_E Kind)
 {
 	if (Kind != assets::AssetCommandKind_E::Consolidate && Kind != assets::AssetCommandKind_E::PruneAliases)
 	{
 		return true;
 	}
-	const std::vector<FString> unread = assets::ScanCodeFiles(assets::GetCodeFolders(*Run.Registry)).Unread;
+	const std::span<const FString> unread = Commands.CodeUses->GetUnread();
 	for (const FString& file : unread)
 	{
 		(void)Context.Fail(
@@ -173,34 +160,20 @@ int32 RunCommand (
 	const assets::SAssetCommand& Command)
 {
 	const bool bDryRun = Context.HasOption("dry-run");
-	if (!CheckCodeIsRead(Context, Verb, Run, Command.Kind))
+	CommandRun_T commands;
+	if (const int32 result = OpenCommands(Context, Verb, Run, commands); result != ExitSuccess)
+	{
+		return result;
+	}
+	if (!CheckCodeIsRead(Context, Verb, commands, Command.Kind))
 	{
 		PrintSummary(Context, Verb, 0u, false, {});
 		return ExitProblems;
 	}
-	jobs::CWorkerPool& pool = Context.GetWorkerPool();
-	assets::CodeUses_T codeUses(*Run.Registry, pool);
-	codeUses.Pump();   // asks for them: a wait on a pool that has nothing to do ends before its condition could ask
-	if (!pool.PumpUntil([&codeUses]
-		{
-			codeUses.Pump();
-			return codeUses.GetSnapshot() != nullptr;
-		}))
-	{
-		return Context.Fail(ExitInternalError, FString::Format("{}: the source code could not be read", Verb));
-	}
-	assets::AssetCommandsDesc_D desc;
-	desc.Registry = Run.Registry.get();
-	desc.WorkerPool = &pool;
-	desc.Repairs = Run.Registry->GetRepairs();
-	desc.CodeUses = &codeUses;
-	assets::AssetCommands_T commands(desc);
-
-	const uint64 planned = commands.RequestPlan(Command);
-	assets::AssetCommandOutcome_D outcome = commands.WaitFor(planned);
+	assets::AssetCommandOutcome_D outcome;
 	size_t files = 0u;
 	bool bReferred = true;
-	if (const assets::AssetCommandPlan_D* const plan = commands.GetPlan(planned))
+	if (const assets::AssetCommandPlan_D* const plan = MakePlan(commands, Command, outcome))
 	{
 		PrintPlan(Context, *plan);
 		files = plan->Op.Steps.size();
@@ -218,13 +191,10 @@ int32 RunCommand (
 	bool bDone = outcome.State == assets::AssetCommandState_E::Applied && outcome.Problems.empty();
 	if (bDone && files > 0u && !bDryRun)
 	{
-		outcome = commands.WaitFor(commands.Submit(Command));
+		outcome = commands.Commands->WaitFor(commands.Commands->Submit(Command));
 		bDone = outcome.State == assets::AssetCommandState_E::Applied;
 	}
-	for (const SDiagnostic& problem : outcome.Problems)
-	{
-		PrintProblem(Context, problem);
-	}
+	PrintProblems(Context, commands, outcome);
 	Context.Print(
 		!bDone && !outcome.Text.IsEmpty() ? outcome.Text
 			: !bDone ? FString::Format("{}: refused, nothing was written", Verb)
@@ -234,20 +204,6 @@ int32 RunCommand (
 			: FString::Format("{}: {} file(s) changed", Verb, files));
 	PrintSummary(Context, Verb, files, bDone, outcome.Text);
 	return bDone ? ExitSuccess : ExitProblems;
-}
-
-// The registry of a verb of this file; anything but ExitSuccess: reported.
-int32 Open (CCommandletContext& Context, FStringView Verb, SRegistryRun& Out)
-{
-	if (Context.bReadOnly)
-	{
-		return Context.Fail(
-			ExitUsage,
-			FString::Format("{} writes assets: a read-only run (--ci, -Assets:ReadOnly=1) cannot run it", Verb));
-	}
-	return OpenRegistry(
-		Context, Verb,
-		{ .bWriter = true, .bProviders = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, Out);
 }
 
 // The two assets of replace and consolidate.
@@ -260,7 +216,7 @@ int32 RunWithTwo (CCommandletContext& Context, FStringView Verb, assets::SAssetC
 			FString::Format("{}: takes two assets, the one that goes and the one that takes its place", Verb));
 	}
 	SRegistryRun run;
-	int32 result = Open(Context, Verb, run);
+	int32 result = OpenRegistryToWrite(Context, Verb, run);
 	if (result != ExitSuccess)
 	{
 		return result;
@@ -281,7 +237,7 @@ int32 RunWithTwo (CCommandletContext& Context, FStringView Verb, assets::SAssetC
 int32 RunRefresh (CCommandletContext& Context, FStringView Verb, bool bHintsOnly)
 {
 	SRegistryRun run;
-	int32 result = Open(Context, Verb, run);
+	int32 result = OpenRegistryToWrite(Context, Verb, run);
 	if (result != ExitSuccess)
 	{
 		return result;
@@ -338,7 +294,7 @@ int32 RunPruneAliases (CCommandletContext& Context)
 {
 	constexpr FStringLiteral kVerb = "prune-aliases";
 	SRegistryRun run;
-	int32 result = Open(Context, kVerb, run);
+	int32 result = OpenRegistryToWrite(Context, kVerb, run);
 	if (result != ExitSuccess)
 	{
 		return result;
