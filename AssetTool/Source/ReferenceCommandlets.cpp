@@ -150,6 +150,7 @@ int32 RunCommand (
 	const bool bDryRun = Context.HasOption("dry-run");
 	jobs::CWorkerPool& pool = Context.GetWorkerPool();
 	assets::CodeUses_T codeUses(*Run.Registry, pool);
+	codeUses.Pump();   // asks for them: a wait on a pool that has nothing to do ends before its condition could ask
 	if (!pool.PumpUntil([&codeUses]
 		{
 			codeUses.Pump();
