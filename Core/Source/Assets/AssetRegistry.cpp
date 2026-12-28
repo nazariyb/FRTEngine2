@@ -3240,6 +3240,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		if (Job == nullptr)
 		{
 			pass.bLost = true;
+			pass.bLostInRelease = pass.bLostInRelease || bReleasing;
 		}
 		else
 		{
@@ -3268,14 +3269,16 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			// A module barrier dropped its work (§6.7): the subtree is scanned again, which analyzes what the dropped work
 			// would have (its files' rows went with their results, so they look changed) - once the barrier is over. An
-			// initial pass stays one: the initial scan is complete only when its files are.
+			// initial pass stays one: the initial scan is complete only when its files are. What it committed will not look
+			// changed again, so RULE002 is asked for whatever the scan finds.
+			const bool bUnclaimed = pass.bUnclaimed || pass.bFilesChanged || pass.bRuleFilesChanged;
 			if (bReleasing)
 			{
-				LostInRelease.push_back(SLostPass { pass.Mount, pass.Root, pass.bReEvaluateAll, bInitial });
+				LostInRelease.push_back(SLostPass { pass.Mount, pass.Root, pass.bReEvaluateAll, bInitial, bUnclaimed });
 			}
 			else
 			{
-				RequestScan(pass.Mount, pass.Root.View(), pass.bReEvaluateAll, false, bInitial);
+				RequestScan(pass.Mount, pass.Root.View(), pass.bReEvaluateAll, bUnclaimed, bInitial);
 			}
 			bInitial = false;
 		}
@@ -3601,7 +3604,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		for (const SLostPass& lost : LostInRelease)
 		{
-			RequestScan(lost.Mount, lost.Root.View(), lost.bReEvaluateAll, false, lost.bInitial);
+			RequestScan(lost.Mount, lost.Root.View(), lost.bReEvaluateAll, lost.bUnclaimed, lost.bInitial);
 		}
 		LostInRelease.clear();
 		StartPasses();
@@ -4710,6 +4713,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		FString Root;
 		bool bReEvaluateAll = false;
 		bool bInitial = false;
+		bool bUnclaimed = false;
 	};
 
 

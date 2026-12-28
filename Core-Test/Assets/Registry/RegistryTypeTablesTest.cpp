@@ -2737,6 +2737,65 @@ TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItC
 	GAnalyzeGate = nullptr;
 	registry.ShutDown();
 }
+
+// A pass whose files were committed, and whose search for unclaimed ones a reload dropped: nothing looks changed to the scan that
+// follows, which has to search all the same.
+TEST(RegistryTypeTablesTest, AReloadThatDropsTheSearchForUnclaimedFilesHasItDoneAgain)
+{
+	ASSERT_TRUE(IsTestGameBuilt());
+	test::rules::CRulesTree tree("Нічиє");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Input/IA_Дія.frtinputaction", "version: 1\naction: IA_0\ntype: Button\n");
+	SModuleHarness harness("base");
+	ASSERT_TRUE(harness.Load("base"));
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &harness.Pool;
+	desc.bLoadSnapshots = false;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	const auto pump = [&]
+	{
+		harness.Pool.PumpCompletions();
+		registry.Pump();
+	};
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
+	const auto countUnclaimed = [&]
+	{
+		uint32 count = 0u;
+		registry.Live().ForEachProblem([&] (FStringView, EProblemSource, const SDiagnostic& Diagnostic)
+		{
+			count += Diagnostic.Code == Rule002 ? 1u : 0u;
+		});
+		return count;
+	};
+	EXPECT_EQ(countUnclaimed(), 0u);
+
+	tree.WriteProjectContent("Input/нічиє.bin", "?");
+	const FString paths[] = { "/Project/Input" };
+	const uint64 committed = registry.GetCounters().Committed;
+	(void)registry.ScanPathsSynchronous(paths, 0.0);
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pump();
+		return registry.GetCounters().Committed > committed;
+	}, std::chrono::seconds(20)));
+	EXPECT_EQ(countUnclaimed(), 0u) << "the file is in, and what is said of it is not";
+	ASSERT_TRUE(harness.Load("base"));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
+	EXPECT_EQ(countUnclaimed(), 1u);
+	registry.ShutDown();
+}
 #else
 // Release is monolithic: no game DLL loads, so the tests of Core-TestGame skip, saying why (the store-level tests above run).
 TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAndItsCoreStructsStayCores)
@@ -2750,6 +2809,11 @@ TEST(RegistryTypeTablesTest, AReloadReGathersExactlyTheTypesWhoseTagSchemaChange
 }
 
 TEST(RegistryTypeTablesTest, ASnapshotWrittenUnderOneTypeNumberingLoadsByNameUnderAnother)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
+}
+
+TEST(RegistryTypeTablesTest, AReloadThatDropsTheSearchForUnclaimedFilesHasItDoneAgain)
 {
 	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
 }
