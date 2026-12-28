@@ -85,6 +85,12 @@ FStringLiteral GetAspectName (EViewportAspect Aspect)
 	}
 }
 
+bool IsViewportWindow (FStringView Name)
+{
+	return Name == "Scene" || Name == "Game";
+}
+
+
 CViewportPanel::CViewportPanel (EViewportKind InKind, FStringLiteral InName)
 	: Kind(InKind)
 	, Name(InName)
@@ -341,7 +347,7 @@ void CViewportPanel::DrawSurface (graphics::CRenderer& Renderer, const SViewport
 	const ImGuiID surface = ImGui::GetItemID();
 	(void)ui::AcceptAssets([] (const std::vector<assets::SelectionEntry_D>&)
 	{
-		return ui::AssetDropOffer_D { {}, "Assets cannot be placed here yet." };
+		return ui::AssetDropOffer_D { {}, kNoAssetsInViewports };
 	});
 	bSurfaceDrawn = true;
 	Frame.bVisible = true;

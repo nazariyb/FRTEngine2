@@ -32,6 +32,7 @@
 #include "EditorContext.h"
 #include "EditorDialogs.h"
 #include "EditorPanels.h"
+#include "ViewportPanel.h"
 
 
 namespace frt::editor
@@ -384,7 +385,12 @@ void ContentBrowserPanel_T::TakeDroppedFiles (
 		Browser->TakeFiles(Context.DroppedFiles->Files, *folder, Host);
 		return;
 	}
-	Notice = Context.Dialogs.IsOpen() ? "Answer the dialog first." : "Drop files on a folder in the Content Browser.";
+	const bool bViewport = under != nullptr && IsViewportWindow(under->RootWindow->Name);
+	Notice = Context.Dialogs.IsOpen()
+		? FString("Answer the dialog first.")
+		: FString::Format(
+			"{}{}Drop files on a folder in the Content Browser.",
+			bViewport ? kNoAssetsInViewports.View() : "", bViewport ? " " : "");
 	NoticeX = point.x;
 	NoticeY = point.y;
 	NoticeSince = ImGui::GetTime();

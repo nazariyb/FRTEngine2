@@ -146,4 +146,8 @@ private:
 
 
 FStringLiteral GetAspectName (EViewportAspect Aspect);
+// What a viewport says to assets, and to files, that are held or dropped over it.
+inline constexpr FStringLiteral kNoAssetsInViewports = "Assets cannot be placed here yet.";
+// Whether the ImGui window of that name is a viewport's.
+bool IsViewportWindow (FStringView Name);
 }
