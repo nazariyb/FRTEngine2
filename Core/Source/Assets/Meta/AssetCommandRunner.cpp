@@ -793,10 +793,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	}
 
 	// What a replacement writes is what refers to the asset, which may lie in another root than the asset: the first file that
-	// the command names, else the first that the registry has. The plan names those that lie elsewhere.
+	// the command names. Else the first that the registry has, of those that this process can write before the others, and of
+	// those the project's before the engine's. The plan names those that lie elsewhere.
 	[[nodiscard]] std::vector<FString> FindReferrer (const CRegistryView& View, const SAssetCommand& Command) const
 	{
 		std::vector<FString> files;
+		const auto rank = [this] (const FString& File)
+		{
+			const SMount* const mount = FindMountOf(File);
+			const bool bWritten =
+				mount != nullptr && Desc.Repairs != nullptr && Desc.Repairs->GetWriterOf(mount->Id) != nullptr;
+			const SMount* const project = Desc.Registry->GetMounts().Find("Project");
+			const bool bProject = mount != nullptr && project != nullptr && mount->OwnerRoot == project->OwnerRoot;
+			return std::tuple(!bWritten, !bProject, File.View());
+		};
 		for (const AssetCommandItem_D& item : Command.Items)
 		{
 			if (FindMountOf(item.From) != nullptr)
@@ -806,7 +816,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const auto add = [&] (const SDependencyView& Edge)
 			{
 				SAssetData data;
-				if (View.GetRecord(View.GetOwner(Edge.From), data))
+				// What the asset's own file says of it as a whole is not replaced.
+				if (View.GetRecord(View.GetOwner(Edge.From), data)
+					&& (!item.Asset.IsMainAsset() || data.Id.Guid != item.Asset.Guid))
 				{
 					files.push_back(data.MountPath);
 				}
@@ -829,7 +841,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				});
 			}
 		}
-		const auto first = std::ranges::min_element(files);
+		const auto first = std::ranges::min_element(files, {}, rank);
 		return first != files.end() ? std::vector<FString> { *first } : std::vector<FString>();
 	}
 

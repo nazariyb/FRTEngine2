@@ -484,6 +484,52 @@ TEST(ReferenceCommandsTest, ACommandIsRunWhereTheFilesAreThatItWrites)
 }
 
 
+// Which root a replacement is run in is decided by who refers to the asset, not by the asset: by files that this process writes
+// before others, and by the project's before the engine's.
+TEST(ReferenceCommandsTest, AReplacementIsRunWhereTheReferrersCanBeWritten)
+{
+	for (const bool bOwnsEngine : { false, true })
+	{
+		SCOPED_TRACE(bOwnsEngine ? "this process writes the engine's files" : "it does not");
+		ReferenceWorld_T world("Рушій2");
+		world.WriteModel("Арт/Свій.gltf", kGuidA, { "Дуб" });
+		world.WritePng("Арт/Своя.png", kGuidB, 90u);
+		for (const FStringView file : { "Свій.gltf", "Св.bin" })
+		{
+			std::error_code ec;
+			std::filesystem::copy_file(
+				world.Abs(FString::Format("Арт/{}", file)), world.Tree.Tree.EngineContent() / file.ToPath(), ec);
+			ASSERT_FALSE(ec) << ec.message();
+		}
+		world.Tree.WriteEngineContent("Свій.gltf.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kGuidC));
+		world.Tree.WriteEngineContent("Рушій.png", world.Read("Арт/Своя.png"));
+		world.Tree.WriteEngineContent("Рушій.png.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kGuidD));
+		world.Tree.WriteEngineContent("Приклад.frt", FString::Format("$type: RefPlan.Gun\nIcon: {}\n", RefTo(kGuidD)));
+		world.Tree.WriteEngineContent("Приклад.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kGuidE));
+		world.WriteGun(
+			"Зброя/Лук.frt", kGuidF,
+			FString::Format("Icon: {}\nLook: {}\n", RefTo(kGuidD), RefTo(kGuidC, {}, ", sub: \"material:Дуб\"")));
+		world.bOwnsEngine = bOwnsEngine;
+		world.Open();
+		const Files_T before = world.Capture();
+		(void)world.Run(MakeReplace(IdOf(kGuidC), IdOf(kGuidA)));
+		EXPECT_TRUE(world.EdgesOf("Зброя/Лук.frt").Contains("Look: /Project/Арт/Свій.gltf#material:Дуб"))
+			<< world.EdgesOf("Зброя/Лук.frt").CStr();
+		world.Undo();
+
+		const AssetCommandOutcome_D refused =
+			world.Run(MakeReplace(IdOf(kGuidD), IdOf(kGuidB)), AssetCommandState_E::Refused);
+		EXPECT_EQ(
+			DescribeProblems(refused.Problems), "'/Engine/Приклад.frt': it is in Engine, which is not written here");
+		(void)world.Run(MakeReplace(IdOf(kGuidD), IdOf(kGuidB), true));
+		EXPECT_TRUE(world.EdgesOf("Зброя/Лук.frt").Contains("Icon: /Project/Арт/Своя.png"))
+			<< world.EdgesOf("Зброя/Лук.frt").CStr();
+		world.Undo();
+		EXPECT_EQ(world.ChangesSince(before), "");
+	}
+}
+
+
 // ---------------- Any row of commands ----------------
 
 
