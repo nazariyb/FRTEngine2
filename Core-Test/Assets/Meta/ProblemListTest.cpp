@@ -29,14 +29,12 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
-#include <share.h>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -80,6 +78,8 @@
 #include "Platform/FileSystem.h"
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/TypeDesc.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -1878,8 +1878,10 @@ TEST(ProblemList, ACopiedFolderThatHasToWaitIsListedWithWhatItWaitsFor)
 	ASSERT_TRUE(world.Rig.bOpened);
 	ASSERT_TRUE(world.Run([&] { return !world.Rig.Registry->GetRepairs()->IsWorking(); }));
 
-	std::FILE* const held = _wfsopen(tree.Abs("Набір/Камінь.png.meta").c_str(), L"rb", _SH_DENYRW);
-	ASSERT_NE(held, nullptr);
+	const HANDLE held = CreateFileW(
+		tree.Abs("Набір/Камінь.png.meta").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	ASSERT_NE(held, INVALID_HANDLE_VALUE);
 	std::error_code ec;
 	std::filesystem::copy(tree.Abs("Набір"), tree.Abs("Набір2"), ec);   // not the one that is held
 	for (const FStringView name :
@@ -1917,7 +1919,7 @@ TEST(ProblemList, ACopiedFolderThatHasToWaitIsListedWithWhatItWaitsFor)
 	EXPECT_TRUE(pressed->Text.Contains("Набір/Камінь.png")) << pressed->Text.CStr();
 	EXPECT_TRUE(tree.Read("Набір2/Глина.frt.meta").Contains(GuidB)) << "nothing of the folder without the rest";
 
-	std::fclose(held);
+	CloseHandle(held);
 	EXPECT_TRUE(world.Run([&]
 	{
 		world.List();
