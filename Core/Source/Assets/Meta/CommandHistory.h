@@ -9,6 +9,7 @@
 #include "Assets/AssetId.h"
 #include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Browsing/FolderSteps.h"
+#include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Containers/String.h"
 
@@ -42,6 +43,8 @@ struct HistoryEntry_D
 	std::vector<SAssetOp> Ops;
 	// The folders that the command moved, in the order of its items. An undo moves them back.
 	std::vector<FolderStep_D> Moved;
+	// The command, where Ops alone do not say whether it may be done again: what it takes away may be needed by then. Else null.
+	std::shared_ptr<const SAssetCommand> Command;
 	// What was selected, the one with the focus last; null: not known. Shared, since a hundred edits in a row are made with one
 	// selection, and it may be a whole project.
 	std::shared_ptr<const std::vector<SelectionEntry_D>> SelectionBefore;

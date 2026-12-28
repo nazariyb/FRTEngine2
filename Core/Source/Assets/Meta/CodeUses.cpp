@@ -330,6 +330,18 @@ std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryV
 	return uses;
 }
 
+std::shared_ptr<const std::vector<CodeUse_D>> ReadCodeUses (const CodeReading_D& Reading, const CRegistryView& View)
+{
+	if (Reading.Before == nullptr)
+	{
+		return nullptr;
+	}
+	const CodeScan_D scan = ScanCodeFiles(Reading.Folders, Reading.Before.get());
+	return scan.Unread.empty() && !jobs::CWorkerPool::IsCancelled()
+		? std::make_shared<const std::vector<CodeUse_D>>(ResolveCodeUses(scan, View))
+		: nullptr;
+}
+
 
 namespace
 {
@@ -689,9 +701,19 @@ std::shared_ptr<const std::vector<CodeUse_D>> CodeUses_T::GetSnapshot () const
 	return Impl->Snapshot;
 }
 
+CodeReading_D CodeUses_T::GetReading () const
+{
+	return Impl->bQuiesced ? CodeReading_D {} : CodeReading_D { Impl->Registry.GetSourceDirs(), Impl->Scan };
+}
+
 uint64 CodeUses_T::GetRevision () const
 {
 	return Impl->Revision;
+}
+
+std::span<const FString> CodeUses_T::GetUnread () const
+{
+	return Impl->Scan != nullptr ? std::span<const FString>(Impl->Scan->Unread) : std::span<const FString>();
 }
 
 std::optional<hash::SContentHash> CodeUses_T::GetScannedHash (FStringView File) const

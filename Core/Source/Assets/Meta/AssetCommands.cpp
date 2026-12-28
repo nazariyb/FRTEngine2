@@ -11,6 +11,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
@@ -86,6 +87,21 @@ SAssetOpStep MakeStep (EAssetOpStep Kind, FStringView Path, FStringView ToPath)
 	step.Path = FString(Path);
 	step.ToPath = FString(ToPath);
 	return step;
+}
+
+FString ExplainGoneAsset (const CRegistryView& View, const SGuid& Guid)
+{
+	const std::optional<SRecordId> record = Guid.IsValid() ? View.Find(SAssetId { Guid, 0u }) : std::nullopt;
+	SAssetData data;
+	if (!record.has_value() || !View.GetRecord(*record, data))
+	{
+		return FString::Format("the asset {} is not here any more", Guid.ToString());
+	}
+	return data.Id.Guid != Guid
+		? FString::Format(
+			"the asset {} is not here any more: it was made into '{}'", Guid.ToString(),
+			unicode::ToDisplayText(data.MountPath))
+		: FString();
 }
 
 

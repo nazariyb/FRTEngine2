@@ -12,8 +12,9 @@
 // The project has what may set the two apart: rules that leave assets out for each target or for one, bundle members that do not
 // ship (textures without an RHI, references the cook does not follow), references by a GUID that was consolidated away, an asset's
 // and a table's, the GUID of an asset that does not ship among another's former ones, names two assets had, names another asset has
-// now, renamed rows, rows that swapped their keys, rows of a table that was consolidated away which the id ledger gives to a row
-// other than the one of their id, empty tables and tables whose rows ship as ids alone.
+// now, names that the id ledger keeps of an asset, and of one while the meta of another has them, renamed rows, rows that swapped
+// their keys, rows of a table that was consolidated away which the id ledger gives to a row other than the one of their id, empty
+// tables and tables whose rows ship as ids alone.
 // Two cooks of it, each from its own empty DDC and its own scan, write the same bytes.
 //
 // A query's seed is its index plus BaseSeed, so a failure is repeated by its number.
@@ -454,6 +455,17 @@ protected:
 			WriteFile(TexturePath(i), FStringView(bytes.data(), static_cast<uint32>(bytes.size())));
 		}
 		std::vector<SIdLedgerEntry> ledger;
+		for (uint32 i = 0u; i < WeaponCount; i += 8u)
+		{
+			// A name that no meta has, and one that the meta of another weapon has.
+			for (FString name : { FString::Format("Кремінь_{:03}", i), FString::Format("Мушкет_{:03}", i) })
+			{
+				SIdLedgerEntry& entry = ledger.emplace_back();
+				entry.Kind = EIdLedgerKind::FormerName;
+				entry.RetiredName = FString::Format("TestWeapon:{}", name);
+				entry.Canonical = SAssetId { GuidOf(WeaponPath(i + 1u)), 0u };
+			}
+		}
 		for (uint32 t = 0u; t < TableCount; ++t)
 		{
 			if (HasFormerGuid(t) && !IsEmptyTable(t))
@@ -1077,6 +1089,8 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 		{ "Nope", "Table_01" }
 	};
 	uint32 formerNames = 0u;
+	uint32 ledgerNames = 0u;
+	uint32 beatenNames = 0u;
 	for (const SAssetId64 id : primaries)
 	{
 		SPrimaryAssetId name;
@@ -1084,13 +1098,17 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 		const FString alias(GetPrimaryAliasName(name.AliasId));
 		asked.emplace(alias, name.Name);
 		asked.emplace(alias.FoldCase(), name.Name.FoldCase());
-		records.ForEachFormerName(*records.Find(id), [&] (FStringView Name, EFormerNameSource, bool)
+		records.ForEachFormerName(*records.Find(id), [&] (FStringView Name, EFormerNameSource Source, bool bResolves)
 		{
 			asked.emplace(alias, FString(Name));
 			++formerNames;
+			ledgerNames += Source == EFormerNameSource::Ledger && bResolves ? 1u : 0u;
+			beatenNames += Source == EFormerNameSource::Ledger && !bResolves ? 1u : 0u;
 		});
 	}
 	EXPECT_GT(formerNames, 80u);
+	EXPECT_GT(ledgerNames, 5u);
+	EXPECT_GT(beatenNames, 5u) << "another weapon's meta has the name";
 	uint32 foundNames = 0u;
 	for (const auto& [alias, name] : asked)
 	{

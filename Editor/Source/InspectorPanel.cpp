@@ -7,6 +7,7 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommandRunner.h"
@@ -279,22 +280,7 @@ bool CRegistryReferenceResolver::Resolve (
 			"{} is a {}, not a {}", Text, found != nullptr ? found->Name : FStringView("?"), target->Name);
 		return false;
 	}
-	if (record->IsSubEntry())
-	{
-		assets::SAssetData owner;
-		(void)view.GetRecord(view.GetOwner(*record), owner);
-		if (bRow)
-		{
-			const uint64 pin = data.Id.SubId != assets::MakeRowId(data.Name) ? data.Id.SubId : 0u;
-			Out = assets::SArchiveRef::MakeRow(data.Id.Guid, data.Name, owner.MountPath, pin);
-		}
-		else
-		{
-			Out = assets::SArchiveRef::MakeSub(data.Id.Guid, data.Name, owner.MountPath);
-		}
-		return true;
-	}
-	Out = assets::SArchiveRef::MakeAsset(data.Id.Guid, data.MountPath);
+	Out = assets::MakeReference(view, *record);
 	return true;
 }
 

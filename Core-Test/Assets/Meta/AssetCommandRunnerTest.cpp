@@ -269,12 +269,6 @@ constexpr AssetCommandKind_E kNotBuilt[] = {
 	AssetCommandKind_E::DuplicateRows,
 	AssetCommandKind_E::DeleteRows,
 	AssetCommandKind_E::ImportCsv,
-	AssetCommandKind_E::Consolidate,
-	AssetCommandKind_E::ReplaceReferences,
-	AssetCommandKind_E::RefreshReferences,
-	AssetCommandKind_E::PruneAliases,
-	AssetCommandKind_E::ExtractMaterials,
-	AssetCommandKind_E::ConfirmRename,
 	AssetCommandKind_E::ConvertTable
 };
 }

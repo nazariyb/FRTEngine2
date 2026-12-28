@@ -71,7 +71,8 @@ struct PickerRequest_D
 	const SAssetQuery& Typed = {},
 	std::shared_ptr<const VcsSnapshot_D> Vcs = nullptr);
 
-// The reference to a record, as a field holds it; null for one that is gone.
+// The reference to a record, as a field holds it; null for one that is gone. A sub-asset is named by its label, and by its id
+// where the label leads to another one, as that of "B" does which was "A" when "C" was "B" (`SubAssets.Renamed`).
 [[nodiscard]] FRT_CORE_API SArchiveRef MakeReference (const CRegistryView& View, SRecordId Record);
 // What "Copy reference" copies: the reference as a text file holds it, `{ $asset: <guid>, path: /Project/T_Rust.png }`.
 [[nodiscard]] FRT_CORE_API FString MakeReferenceText (const CRegistryView& View, SRecordId Record);

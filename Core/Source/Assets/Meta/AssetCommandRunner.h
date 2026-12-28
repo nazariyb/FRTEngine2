@@ -105,7 +105,8 @@ struct PlanChoice_D
  *                      broken meta
  *   Duplicate          of a folder, one line per primary asset whose name would exist twice. Subject: that name. Proposed: the
  *                      next free one
- *   ReplaceReferences  Subject: a referrer's mount path. Refusal: a CSV table, a glTF, code
+ *   ReplaceReferences  Subject: a referrer's mount path, of a cell and of code with the line (`/Project/Data/Prices.csv:14`).
+ *                      Refusal: a CSV table, a glTF, code
  *   ExtractMaterials   Subject: the label. Proposed: the mount path of its new file; of one that is remapped already its
  *                      target, with a Refusal that says so
  *   ConfirmRename      Subject: the label that is gone. Candidates: the new labels of its kind that nothing refers to.

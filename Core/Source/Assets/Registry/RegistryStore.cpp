@@ -322,8 +322,8 @@ struct CRegistryStore::SWriterState
 	std::set<SAssetId> LedgerRetiredIds;
 
 
-	// The former primary names the ledgers keep (SIdLedgerName), each once, in root order, with the record its asset is now
-	// (InvalidRow for none), and the entries by that record: UpdateFormerNames puts them beside the record's own.
+	// The former primary names the ledgers keep (SIdLedgerName), each once, in root order, with the record its asset is now, or
+	// was made into (InvalidRow for none), and the entries by that record: UpdateFormerNames puts them beside the record's own.
 	struct SLedgerName
 	{
 		SIdLedgerName Name;
@@ -3454,12 +3454,18 @@ private:
 		}
 	}
 
-	// Puts ledger name Index at the record its asset is now, and both records' former names after it.
+	// Puts ledger name Index at the record that its asset is now, else at the one that this was made into (FollowGuid), as a
+	// reference by the asset's id goes there too; and both records' former names after it.
 	void BindLedgerName (uint32 Index)
 	{
 		SWriterState::SLedgerName& name = W.LedgerNames[Index];
 		const uint32 before = name.Record;
-		const uint32 now = FindGuidRecord(name.Name.Asset);
+		uint32 now = FindGuidRecord(name.Name.Asset);
+		if (now == InvalidRow)
+		{
+			AliasWalk_D walk { .Via = { SAssetId { name.Name.Asset, 0u } } };
+			now = FollowGuid(name.Name.Asset, walk).Record;
+		}
 		if (before == now)
 		{
 			return;
@@ -3482,55 +3488,44 @@ private:
 		}
 	}
 
-	// The ledger's former names as SyncLedger rebuilds or follows them (every (alias, name, asset) once).
-	void SyncLedgerNames (bool bRebuild)
+	// The ledger's former names anew (every (alias, name, asset) once), after its lines: they say what an asset was made into.
+	void RebuildLedgerNames ()
 	{
-		if (bRebuild)
+		std::vector<uint32> bound;
+		for (const SWriterState::SLedgerName& name : W.LedgerNames)
 		{
-			std::vector<uint32> bound;
-			for (const SWriterState::SLedgerName& name : W.LedgerNames)
+			if (name.Record != InvalidRow)
 			{
-				if (name.Record != InvalidRow)
+				bound.push_back(name.Record);
+			}
+		}
+		W.LedgerNames.clear();
+		W.LedgerNamesByRecord.clear();
+		TStringMap<std::vector<uint32>> byName;   // the entries kept so far: a ledger may hold every name a project ever had
+		for (const auto& [root, lists] : W.LedgerByRoot)
+		{
+			for (const SIdLedgerName& name : lists.Names)
+			{
+				if (!name.Asset.IsValid() || name.Alias.IsEmpty() || name.Name.IsEmpty())
 				{
-					bound.push_back(name.Record);
+					continue;
+				}
+				std::vector<uint32>& same = byName[name.Name];
+				if (std::none_of(
+					same.begin(), same.end(), [&] (uint32 Other) { return W.LedgerNames[Other].Name == name; }))
+				{
+					same.push_back(static_cast<uint32>(W.LedgerNames.size()));
+					W.LedgerNames.push_back(SWriterState::SLedgerName { name });
 				}
 			}
-			W.LedgerNames.clear();
-			W.LedgerNamesByRecord.clear();
-			TStringMap<std::vector<uint32>> byName;   // the entries kept so far: a ledger may hold every name a project ever had
-			for (const auto& [root, lists] : W.LedgerByRoot)
-			{
-				for (const SIdLedgerName& name : lists.Names)
-				{
-					if (!name.Asset.IsValid() || name.Alias.IsEmpty() || name.Name.IsEmpty())
-					{
-						continue;
-					}
-					std::vector<uint32>& same = byName[name.Name];
-					if (std::none_of(
-						same.begin(), same.end(), [&] (uint32 Other) { return W.LedgerNames[Other].Name == name; }))
-					{
-						same.push_back(static_cast<uint32>(W.LedgerNames.size()));
-						W.LedgerNames.push_back(SWriterState::SLedgerName { name });
-					}
-				}
-			}
-			for (uint32 i = 0u; i < W.LedgerNames.size(); ++i)
-			{
-				BindLedgerName(i);
-			}
-			for (const uint32 record : bound)
-			{
-				UpdateFormerNames(record, false);   // a record whose last ledger name went
-			}
-			return;
 		}
 		for (uint32 i = 0u; i < W.LedgerNames.size(); ++i)
 		{
-			if (TouchedGuids.contains(HashGuid(W.LedgerNames[i].Name.Asset)))
-			{
-				BindLedgerName(i);
-			}
+			BindLedgerName(i);
+		}
+		for (const uint32 record : bound)
+		{
+			UpdateFormerNames(record, false);   // a record whose last ledger name went
 		}
 	}
 
@@ -3636,12 +3631,11 @@ private:
 	/**
 	 * Finish's first step: the ledger's alias index entries and former names follow the ledger (a new set rebuilds them all),
 	 * the records of their assets' GUIDs (one upserted or removed in this commit moves its entries) and the live redirects of
-	 * their retired ids, so an id the ledger retired resolves through the alias index (§5.2), and a former name through the
-	 * former-name table (§10.2), in either commit order.
+	 * their retired ids and of the names' assets, so an id the ledger retired resolves through the alias index (§5.2), and a
+	 * former name through the former-name table (§10.2), in either commit order.
 	 */
 	void SyncLedger ()
 	{
-		SyncLedgerNames(bLedgerChanged);
 		if (bLedgerChanged)
 		{
 			bLedgerChanged = false;
@@ -3699,9 +3693,10 @@ private:
 				}
 			}
 			TouchedAliasGuids = std::move(touched);
+			RebuildLedgerNames();
 			return;
 		}
-		if (W.Ledger.empty() || TouchedGuids.empty())
+		if ((W.Ledger.empty() && W.LedgerNames.empty()) || TouchedGuids.empty())
 		{
 			return;
 		}
@@ -3726,6 +3721,13 @@ private:
 				MarkLedgerTable(W.Ledger[i]);
 			}
 		});
+		for (uint32 i = 0u; i < W.LedgerNames.size(); ++i)
+		{
+			if (reached.contains(HashGuid(W.LedgerNames[i].Name.Asset)))
+			{
+				BindLedgerName(i);
+			}
+		}
 	}
 
 public:
@@ -4803,8 +4805,8 @@ private:
 
 	/**
 	 * NAME003 (§10.2) for each former name in a record's meta that finds nothing or finds another asset: one that a live
-	 * asset has as its name now, or that another asset claims too. A name only the id ledger keeps reports nothing at its
-	 * own record: nobody can edit it away there, and the other claimant's report names the record.
+	 * asset has as its name now, or that another asset's meta claims too. A name only the id ledger keeps reports nothing: no
+	 * meta that claims it is kept from it, and nobody can edit it away.
 	 */
 	void AppendFormerNameProblems (uint32 Row, FStringView Path, std::vector<SDiagnostic>& Out) const
 	{
@@ -4833,12 +4835,13 @@ private:
 				continue;
 			}
 			std::vector<FStringView> others;
-			const auto collect = [&] (const CPagedHashIndex& Index, const auto& Table)
+			const auto collect = [&] (const CPagedHashIndex& Index, const auto& Table, auto&& Counts)
 			{
 				Index.ForEach(HashPrimaryKey(alias, name), [&] (uint32 Other)
 				{
 					const uint32 record = Table.Record[Other];
-					if (record != InvalidRow && record != Row && EqualPortable(T.Names.Get(Table.Name[Other]), name)
+					if (record != InvalidRow && record != Row && Counts(Other)
+						&& EqualPortable(T.Names.Get(Table.Name[Other]), name)
 						&& EqualPortable(T.Names.Get(Table.Alias[Other]), alias))
 					{
 						others.push_back(GetRecordPath(record));
@@ -4848,11 +4851,13 @@ private:
 			};
 			if (match.LiveCount != 0u)
 			{
-				collect(T.Indices.PrimaryByName, T.Primaries);
+				collect(T.Indices.PrimaryByName, T.Primaries, [] (uint32) { return true; });
 			}
 			else
 			{
-				collect(T.Indices.FormerNamesByName, former);
+				collect(
+					T.Indices.FormerNamesByName, former,
+					[&former] (uint32 Other) { return former.Source[Other] == EFormerNameSource::Meta; });
 			}
 			const FString list = ListPaths(others);
 			SDiagnostic diagnostic = MakeRegistryDiagnostic(

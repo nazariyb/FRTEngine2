@@ -181,7 +181,10 @@ SArchiveRef MakeReference (const CRegistryView& View, SRecordId Record)
 		const uint64 pin = data.Id.SubId != MakeRowId(data.Name) ? data.Id.SubId : 0u;
 		return SArchiveRef::MakeRow(data.Id.Guid, data.Name, owner.MountPath, pin);
 	}
-	return SArchiveRef::MakeSub(data.Id.Guid, data.Name, owner.MountPath);
+	const bool bByLabel = View.Find(SAssetId { data.Id.Guid, MakeSubId(data.Name) }) == Record;
+	return bByLabel
+		? SArchiveRef::MakeSub(data.Id.Guid, data.Name, owner.MountPath)
+		: SArchiveRef::MakeNative(data.Id, owner.MountPath);
 }
 
 FString MakeReferenceText (const CRegistryView& View, SRecordId Record)

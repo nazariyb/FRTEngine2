@@ -213,7 +213,7 @@ public:
 	 * The primary directory (§10.1-§10.2, decision 18; M5): the asset record named Alias:Name - its alias the asset
 	 * type's PrimaryAlias (`DataTable`, `InputMap`) or its reflected type's (`meta::Primary("Weapon")`), its name the
 	 * producer's PrimaryName or else the file's stem (GetPrimaryName) - with both compared under the portable fold. When no
-	 * record has the name, the one record that had it before (its FormerNames, the id ledger): ResolvePrimaryName's rule.
+	 * record has the name, the one record that had it before (its FormerNames, else the id ledger): ResolvePrimaryName's rule.
 	 * nullopt for none, for a duplicate name (NAME001: neither resolves by name until one is renamed) and for a former name
 	 * that several records claim (NAME003).
 	 */

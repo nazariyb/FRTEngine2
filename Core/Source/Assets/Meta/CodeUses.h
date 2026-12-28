@@ -113,6 +113,24 @@ FRT_CORE_API CodePinResult_D PinCodeUses (
 	bool bDryRun = false);
 
 
+// What a worker needs to read the source code as it is now.
+struct CodeReading_D
+{
+	std::vector<std::filesystem::path> Folders;
+	std::shared_ptr<const CodeScan_D> Before;   // null: it was never read whole
+};
+
+
+/**
+ * The uses that stand in the source files now, each with what it leads to in View: for who is about to take away what one of
+ * them may name, since the table hears of a saved file only after a while. Reads the files that have changed since Before. Null
+ * when not every file can be read, or Before is null. Any thread; on a pool's worker null too when the task is cancelled.
+ */
+[[nodiscard]] FRT_CORE_API std::shared_ptr<const std::vector<CodeUse_D>> ReadCodeUses (
+	const CodeReading_D& Reading,
+	const CRegistryView& View);
+
+
 /**
  * The table, kept current in a live host: the files are read on a worker, one again only when its size or time changed, and
  * nothing is cached on disk. Until the first scan has ended it answers "nothing known", which is no answer about a use.
@@ -140,8 +158,13 @@ public:
 	[[nodiscard]] std::vector<CodeUse_D> FindUsesOf (const SAssetId& Asset) const;
 	// Every use, by file and place, for a worker to read; null until the first scan has ended.
 	[[nodiscard]] std::shared_ptr<const std::vector<CodeUse_D>> GetSnapshot () const;
+	// For ReadCodeUses.
+	[[nodiscard]] CodeReading_D GetReading () const;
 	// Grows with every change of the snapshot; 0 while there is none.
 	[[nodiscard]] uint64 GetRevision () const;
+	// The files and folders that the last scan could not read (CodeScan_D::Unread): what they name nobody knows. They are read
+	// again by themselves.
+	[[nodiscard]] std::span<const FString> GetUnread () const;
 	// The content of File (CodeUse_D::File) that its uses were read from: a fix writes only while the file still has it.
 	[[nodiscard]] std::optional<hash::SContentHash> GetScannedHash (FStringView File) const;
 
