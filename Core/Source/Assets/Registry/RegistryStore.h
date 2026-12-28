@@ -92,6 +92,9 @@ struct SRegistryCommitStats
 	// of the records it brought: for that re-upsert the table alone, and none.
 	uint32 RecordsChecked = 0u;
 	uint32 ReferencesCompared = 0u;
+	// How often it walked every record for the assets that a REF001 may name (dev builds): when the first such reference needs
+	// them, and not again as files change.
+	uint32 CandidateWalks = 0u;
 	// The files whose records the last Commit flagged StaleTags because a validator's DATA007 may be stale (M5): what
 	// the record's references name came, went or changed after the view its validators looked in. Their folders are
 	// scanned again (CAssetRegistry), which analyzes them.
@@ -128,6 +131,17 @@ public:
 	[[nodiscard]] std::shared_ptr<const CRegistryView> Acquire () const noexcept;
 
 	[[nodiscard]] uint64 GetRevision () const noexcept;
+
+	/**
+	 * The initial scan of this process is over (CAssetRegistry): what no record names now is missing, and not only not read
+	 * yet. Before, the store reports no reference that leads nowhere (REF001), none whose sub-asset its file does not declare
+	 * any more or that names an image of a model which lives in its own file (REF005), and no path that uses a row's former key
+	 * (REF006), so a start shows none that the next second takes back; a dangling row of a table that is there (REF002) is told
+	 * at once. The call finds them all, with one revision when there are any and none otherwise; from then on every commit and
+	 * every adopted image has them. It stays so for the life of the store, and no image keeps it. Owner thread.
+	 */
+	void CompleteInitialScan ();
+	[[nodiscard]] bool IsInitialScanComplete () const noexcept { return bInitialScanComplete; }
 
 	/**
 	 * Hands the writer side to another thread: the next Commit, AdoptImage or compaction pins the thread that
@@ -266,6 +280,7 @@ private:
 	std::atomic<std::shared_ptr<const CRegistryView>> Published;
 	uint64 Epoch = 1u;
 	uint64 OwnerThread = 0u;
+	bool bInitialScanComplete = false;
 	SRegistryCommitStats LastStats;
 };
 }

@@ -1353,29 +1353,39 @@ struct WriterSetResult_D
 {
 	std::vector<EndedOp_D> Ended;
 	std::vector<std::optional<Unfinished_D>> Unfinished;   // by root
-	std::vector<FString> Touched;                          // mount paths whose folders a rescan must read again
+	TouchedFiles_D Touched;
 };
 
 
-void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, std::vector<FString>& Out)
+// The files of Op, and of the earlier op that its run finished first.
+void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, TouchedFiles_D& Out)
 {
-	if (Report.bChangedDisk || Report.bStale)
+	if (Report.Rolled != nullptr)
 	{
-		// A stale op's own files too: the change that made it stale may not be in the registry yet, and the next plan must be
-		// made from it, not from what was there before.
-		for (const SAssetOpStep& step : Op.Steps)
+		AddTouched(Report.Rolled->Entry.Op, Report.Rolled->Report, Out);
+	}
+	if (!Report.bChangedDisk && !Report.bStale)
+	{
+		return;
+	}
+	// A stale op's own files too: the change that made it stale may not be in the registry yet, and the next plan must be
+	// made from it, not from what was there before.
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (!step.ToPath.IsEmpty())
 		{
-			// Not a copy's source, which stays as it is, nor the old spelling of a rename in the case only.
-			if (step.Kind != EAssetOpStep::CopyFile && !FoldEqual(step.Path, step.ToPath))
-			{
-				Out.push_back(step.Path);
-			}
-			if (!step.ToPath.IsEmpty())
-			{
-				Out.push_back(step.ToPath);
-			}
+			Out.Came.push_back(step.ToPath);
 		}
-		Out.insert(Out.end(), Report.RolledForward.begin(), Report.RolledForward.end());
+		// Not a copy's source, which stays as it is, nor the old spelling of a rename in the case only.
+		if (step.Kind == EAssetOpStep::CopyFile || FoldEqual(step.Path, step.ToPath))
+		{
+			continue;
+		}
+		const bool bGoes = step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash
+			|| step.Kind == EAssetOpStep::RemoveEmptyFolder;
+		// A rename inside a folder is one scan's, whatever the order.
+		const bool bLeft = bGoes && GetMountPathParent(step.Path) != GetMountPathParent(step.ToPath);
+		(bLeft ? Out.Left : Out.Came).push_back(step.Path);
 	}
 }
 
@@ -3036,10 +3046,13 @@ struct CAssetRepairs::SImpl
 		{
 			return;
 		}
-		if (bRescan && !Result.Touched.empty())
+		if (bRescan && !Result.Touched.IsEmpty())
 		{
 			Desc.Host->RequestRescan(Result.Touched);
-			Awaited.insert(Awaited.end(), Result.Touched.begin(), Result.Touched.end());
+			for (const std::vector<FString>* list : { &Result.Touched.Came, &Result.Touched.Left })
+			{
+				Awaited.insert(Awaited.end(), list->begin(), list->end());
+			}
 			std::sort(
 				Awaited.begin(), Awaited.end(),
 				[] (const FString& A, const FString& B) { return A.View() < B.View(); });
@@ -3606,7 +3619,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 		impl.ApplyOps(ops, applied, refused);
 		report.Applied += applied;
 		report.Refused += refused;
-		if (!ops.Set.Touched.empty())
+		if (!ops.Set.Touched.IsEmpty())
 		{
 			(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
 		}
@@ -3717,7 +3730,7 @@ SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIt
 	std::vector<SDiagnostic> stale;
 	impl.ApplyOps(ops, report.Applied, report.Refused, nullptr, &stale);
 	report.Problems.insert(report.Problems.end(), stale.begin(), stale.end());
-	if (!ops.Set.Touched.empty())
+	if (!ops.Set.Touched.IsEmpty())
 	{
 		(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
 	}

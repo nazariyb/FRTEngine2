@@ -77,7 +77,10 @@ using unicode::ToDisplayText;
 }
 
 // What a use that names nothing may have meant, as the end of a message.
-[[nodiscard]] FString DescribeCandidate (const CRegistryView& View, const CodeUse_D& Use)
+[[nodiscard]] FString DescribeCandidate (
+	const CRegistryView& View,
+	const CodeUse_D& Use,
+	ReferenceCandidateFinder_T& Finder)
 {
 	if (Use.Form == CodeUseForm_E::GuidAndPath)
 	{
@@ -92,7 +95,7 @@ using unicode::ToDisplayText;
 		}
 	}
 	const std::vector<ReferenceCandidate_D> candidates =
-		FindReferenceCandidates(View, SArchiveRef::MakeAsset(Use.Guid, Use.Path), reflect::InvalidTypeId);
+		Finder.Find(SArchiveRef::MakeAsset(Use.Guid, Use.Path), reflect::InvalidTypeId);
 	return candidates.empty()
 		? FString()
 		: FString::Format("; '{}' may be meant", ToDisplayText(candidates.front().Path));
@@ -327,7 +330,15 @@ std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryV
 	return uses;
 }
 
-std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMountTable& Mounts, const CodeUse_D& Use)
+
+namespace
+{
+// CheckCodeUse, with the finder of all the uses that are checked together.
+std::optional<SDiagnostic> CheckUse (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	const CodeUse_D& Use,
+	ReferenceCandidateFinder_T& Finder)
 {
 	SDiagnostic problem;
 	bool bRedirected = false;
@@ -361,7 +372,7 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 				? FString::Format("no asset is at '{}', nor was one", ToDisplayText(Use.Path))
 				: missing;
 		}
-		problem.Message += DescribeCandidate(View, Use);
+		problem.Message += DescribeCandidate(View, Use, Finder);
 	}
 	else if (Use.Form == CodeUseForm_E::PathOnly)
 	{
@@ -404,6 +415,29 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 	}
 	problem.FieldPath = FString::Format("{}:{}:{}", problem.File, Use.Line, Use.Column);
 	return problem;
+}
+}
+
+
+std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMountTable& Mounts, const CodeUse_D& Use)
+{
+	return std::move(CheckCodeUses(View, Mounts, std::span<const CodeUse_D>(&Use, 1u)).front());
+}
+
+std::vector<std::optional<SDiagnostic>> CheckCodeUses (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	std::span<const CodeUse_D> Uses)
+{
+	ReferenceCandidateLists_T lists;
+	ReferenceCandidateFinder_T finder(View, lists);
+	std::vector<std::optional<SDiagnostic>> problems;
+	problems.reserve(Uses.size());
+	for (const CodeUse_D& use : Uses)
+	{
+		problems.push_back(CheckUse(View, Mounts, use, finder));
+	}
+	return problems;
 }
 
 CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_D> Pins, bool bDryRun)

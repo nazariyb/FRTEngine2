@@ -105,7 +105,11 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   meta clears the error. A meta edit is re-evaluated in memory and re-analyzes only when the `AnalyzeStamp` changes.
   Two records with one GUID (a copy, until the lifecycle re-GUIDs it) are kept, and every lookup by id answers the one
   whose path sorts first under the portable fold. A rename or a move inside one scan pass, with its meta, reaches
-  `OnAssetsChanged` as `Moved` (in one commit);
+  `OnAssetsChanged` as `Moved` (in one commit), also when the whole folder went: the old folder goes after the last of its
+  files that moved. The scans of a mount run one after another; when more than 16 folders wait, those nearest to each other
+  are scanned together. Folders that files came to are scanned before those that files left, so an asset that goes from one
+  to the other is an addition first, then a removal, and its id leads to it all the time. Folders that files both left
+  and came to are scanned together, from the folder that has them all, which can be the whole mount;
   within one broadcast, an id that left a path and holds another at its end is a `Moved`, while a record added and
   removed again or a path that went and came back stays a removal and an addition. A file without a meta has a
   path-derived id, so its move is a removal and an addition, and a record whose id changes in place (its meta appears, a
@@ -966,7 +970,9 @@ in "Primary assets and bundles at run time (M10)" and "Runtime queries (M10)".
   every wait escalates its requests to High; failures publish in issue order; an owner holds a private ref on each direct
   hard dependency from the start of its load; and a revived owner whose dependency went while it was Cached waits in
   `WaitingDeps` while that dependency loads again. One Failed slot serves each unknown path; a released transient, or an
-  asset that changed while it was held, is freed rather than Cached; an asset removed or retyped while its slot loads
+  asset that changed while it was held, is freed rather than Cached; while a scan moves assets no change is taken in, as a
+  model and what it reads are committed one after the other, and a build that failed for want of a file that has another
+  path now is made again; an asset removed or retyped while its slot loads
   fails once (`LOAD001`), and the next request after release loads it anew. In dev an id or path the initial scan has
   not reached yet keeps its request `Queued` (no `LOAD001`) until the scan commits it; `CRegistryCatalog` reports the scan
   complete once the registry is quiesced. A record committed inside a wait does not mark what that wait loads from it
@@ -3362,6 +3368,74 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
 <!-- M11, J: end -->
 
 <!-- M11, R: `REF001`, `REF005` and `REF006` for former row keys: when each is found and when it waits; candidates; the limits of the registry that stay -->
+
+### References that lead nowhere
+
+- **The three codes.** `REF001` is a declared reference that resolves to nothing. `REF005` is one whose asset is there
+  without the sub-asset it names. `REF006` says, besides what it said before, that a path names a row by a key the row had
+  once. All three are the registry's, made at the commit that breaks the reference and taken back by the one that repairs
+  it. They stand on the record that refers, at the field that does.
+- **Not before the initial scan is over.** Until then a missing file may only be unread, so the registry holds the three
+  back and computes them once, at the scan's end (`CRegistryStore::CompleteInitialScan`): one revision when there are any,
+  none otherwise. A start from a snapshot does the same, since no snapshot stores a registry problem. A row that its table
+  lacks (`REF002`) does not wait: the table is there.
+- **What gets no `REF001`:** what an importer reads by path itself (`Build | Path`, a material's old texture path; the
+  importer reports it), a companion such as a glTF's buffer, and text in a file without a schema that only looks like a
+  reference. A reference by a primary name waits while records are there whose type is not known, because the game's module is
+  not loaded or does not build, and no type that is known gives names of its kind: it is judged when the types are back.
+- **Where it was.** For a reference by id the message names the place that the asset's tombstone keeps, and beside it the
+  path that the reference holds when that is another one: a move rewrites no reference. With no tombstone the path in the
+  reference is all there is, and the message says that it comes from there.
+- **By a primary name** the message says when several assets have the name (`NAME001`) or had it before (`NAME003`): then it
+  leads to none of them.
+- **What gets no `REF005`:** a sub-asset of a file whose labels are not known, because its export has not run
+  (`LabelsPending`), its importer is not available or its import failed. The reference is checked when the labels come. The
+  registry keeps an id as the hash alone, so for a reference by id the message has the label only while the editor that saw
+  the sub-asset go runs; else it points to the label that the document holds beside the id (`sub`).
+- **An image of a glTF that lives in a file of its own** has an `image:` entry in the model without a build. A reference to
+  that entry is `REF005`, and the message names the image file: refer to the file, or, when it is missing or no importer
+  takes it, there is nothing to refer to yet, which the message says. An image embedded in the model is an
+  asset of the model's like any other.
+- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference
+  may have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes
+  of the file that is gone (its tombstone keeps their hash), then one with its file name; only assets of the type the
+  field takes, and for a sub-asset or a row the one of that id, label or key. A name or bytes that more than eight such
+  assets have (an `albedo.png` in every folder), or more than a hundred files of any type, give no candidate. The
+  message of `REF001` names the first of them, and is made again when an edit changes which one that is. For another
+  asset at the very path it asks after the `.meta`: the file has another id than the reference holds, as after a `.meta`
+  that was not committed.
+- **An id of a sub-asset that the registry does not know waits.** A reference by id carries a hash, so the engine finds the
+  file through the documents that name the id. While that file's labels are pending, a request for the sub-asset stays
+  Loading and asks for the export, and so does an asset with a hard reference to it; a blocking load waits for all of it.
+  When the importer is unavailable (`IMP010`) or the export fails, the load fails with that text. A bundle never fails for
+  one of its members: a request for primary assets leaves such a sub-asset out, says why in the log, asks for the export and
+  takes the sub-asset in when it comes. An id that no document in
+  the project names (a constant in the code, a console command) is an unknown id at once, as before.
+- **An asset that was consolidated twice.** An id that leads to an asset which was itself consolidated away leads on to the
+  one that is there, through metas and the id ledger alike, in the editor and in a package: at most 32 steps, and a circle
+  leads to nothing. A sub-asset or row goes with its asset, from one to the next: it is the one with the same part of the id
+  in the asset that its own was made into, unless a line of the ledger says what became of it there, and then that one. An id
+  of an asset that is there is always that asset's: when it lacks the row, nothing else answers.
+- **Naming** (`NAME002`). `Validation.Naming` in a rule file lists `{ Type: <type>, Pattern: <glob> }`, matched against the
+  file's name without its extension, in any case. The deepest rule file above an asset that names its type decides, then the
+  project's or plugin's own, then the engine's; in one file an entry for the asset's own type goes before one for a base of
+  it, and several for one type are alternatives. Sub-assets and rows are not asked. Only `validate` and the Asset problems
+  panel check it.
+
+Known limits of the registry:
+
+1. For each target the graph keeps one path hint, and which of several depends on the order of the edits.
+2. A record that passed its checks without the thing it names is not looked at again when that thing appears.
+3. A record that failed on an id which the id ledger leads to a missing row is analyzed at every start. A reference to a row
+   that its table never had, and an entry of the ledger beside an alias in a meta, each cost one needless analysis.
+4. No journal holds the id ledger, and the engine's and the project's journals are replayed one after the other. After a
+   crash a record may therefore keep a pass that no longer holds until it is analyzed again.
+5. A record that passed in the snapshot itself is not analyzed again when the plugin of what it names is missing at the next
+   start.
+6. Of two files with one GUID (`META003`) a lookup finds only what the first one has.
+7. A validator's lookup by primary name returns 64 bits of an id, and one that finds nothing reads every alias.
+8. Two files whose paths differ only in case (`PATH001`) may resolve differently after another order of the same edits.
+
 <!-- M11, R: end -->
 
 <!-- M11, B: Rebuild, the nonce, Retry, a tool set anew, build problems, a renamed `material:` sub-asset -->
@@ -3414,6 +3488,49 @@ reference to the asset, a new target that no reference can say, or a hint that i
 <!-- M11, N: end -->
 
 <!-- M11, Y: the status table, `$Vcs` and `vcs:` -->
+### Version control status (`Assets/Vcs/VcsStatusTable.h`)
+
+The editor knows the state in version control of every file of every mount whose provider is not None: `clean`,
+`modified`, `added`, `deleted`, `untracked`, `conflicted`, `openedbyother`, `locked` (by somebody else) and `outofdate`.
+Git gives the first six; the last three are for a server that knows who works on what. `VcsStatusTable_T` keeps them
+(`CAssetStage::GetVcsStatusTable`), a state for the source and one for its meta.
+
+- **When it asks:** once when a mount's provider is found, then after a settled batch of the file watcher, when the
+  window gets the focus, and after a command of the editor wrote. It waits until the registry has looked at what changed,
+  so a new file is asked about too, and asks at most once per `[AssetsEditor] VcsSettleMs` (1500) and mount. While git
+  rewrites the tree (a checkout, a step of a rebase) it waits until that is over. A commit made in a terminal changes no
+  file of the content, so its letters go when the window next gets the focus after the commit has ended, or a file changes.
+- **What it asks:** one `StatusOf` per mount with all its files: sources, metas, rule files in the folders of the content,
+  and the files that went away lately (those alone can be `deleted`). The mount's own `Config/Assets.yml` lies outside of
+  the content and has no state here. The engine's files are asked of the engine's own repository, a submodule too.
+- **It never waits.** The question runs on a worker, and until the first answer nothing is known and nothing shown. An
+  answer that a newer request has overtaken is dropped and the question put again, but never two in a row; one that comes
+  while git rewrites the tree always is. When the provider refuses, one warning in the log says why, what was known stays,
+  and the question is put again by itself: after 2 times `VcsSettleMs`, then 4, 8 and so on up to 64.
+- **`VCS003`**, one half of a pair tracked and the other not, comes from the same answer, so the Asset problems panel asks
+  no provider itself. `assets validate` has no table and asks once.
+
+**The state of an asset** (`VcsStatusTable_T::FindAsset`) is that of its source and its meta together, since an import
+setting or a label changes the meta alone: a conflict, a lock or a file open elsewhere in either half, else the source's
+state, and `modified` while the source is clean and its meta was changed. A meta that is not tracked beside a source that
+is does not count here: that is `VCS003`. `Find` gives the state of one file.
+
+**In a query** `$Vcs` is that state, for a sub-asset or a row its file's, and `vcs:modified` and `-vcs:modified` are other
+spellings of `$Vcs=modified` and `$Vcs!=modified`. A file whose state is not known matches neither of the two. A query
+lists what is there, so `vcs:deleted` does not find the files that are gone, and a note says so. `$Vcs in (added,
+modified)`, `order:$Vcs` (by the state's name) and the column `$Vcs` work as with any system column. Where nothing is
+known - in `FRT.bat assets query`, which asks no version control, and in a mount without one - the term matches nothing,
+and a note says so. A runtime query and `query --cooked` refuse it with `COOK004`: a package has no version control.
+`vcs` is a reserved key, as `ref` and `label` are: a text cannot name a tag called so.
+
+Code gives the states beside the view: `CompileQuery(view, query, table->GetSnapshot(), compiled)`. The compiled query
+keeps the snapshot, so whoever shows its result compiles again when `UsesVcsStatus(compiled)` and
+`VcsStatusTable_T::GetRevision` moved.
+
+**The terms of a query text**, for whoever draws them (`Assets/Registry/AssetQuery.h`): `SAssetQuery::Parse` with a list
+fills it with one `QueryTermRange_D` per term, option and group, in the text's order: its bytes, the group it lies in and
+which `or` alternative of it. `CutQueryTerms` gives the text without some of them, together with an `or` or a group that
+has nothing left, and the others as they were written.
 <!-- M11, Y: end -->
 
 <!-- M11, W: the tile, the query bar, the asset picker, the reference cell, the dialogs -->

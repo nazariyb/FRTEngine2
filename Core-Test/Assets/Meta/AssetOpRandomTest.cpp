@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -33,6 +34,7 @@
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Containers/String.h"
+#include "Functional/FunctionRef.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
@@ -68,6 +70,22 @@ struct Tree_D
 [[nodiscard]] hash::SContentHash HashOf (FStringView Text)
 {
 	return hash::HashContent(Text.AsBytes());
+}
+
+// What somebody else does to a file, which Windows may refuse for some seconds on end while a scanner has the file open. The
+// writer under test has patience of its own, and what it cannot do is a finding; this only plays the other one.
+[[nodiscard]] bool Insist (TFunctionRef<bool()> Do)
+{
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+	while (!Do())
+	{
+		if (std::chrono::steady_clock::now() > end)
+		{
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return true;
 }
 
 [[nodiscard]] FString GetFolder (FStringView Path)
@@ -649,12 +667,15 @@ private:
 		{
 			SpoilKept(file);
 		}
-		std::error_code ec;
-		bool bWritten = platform::WriteFileText(bInPlace ? file : beside, text);
-		if (!bInPlace)
+		bool bWritten = Insist([&] { return platform::WriteFileText(bInPlace ? file : beside, text); });
+		if (bWritten && !bInPlace)
 		{
-			std::filesystem::rename(beside, file, ec);
-			bWritten = bWritten && !ec;
+			bWritten = Insist([&]
+			{
+				std::error_code ec;
+				std::filesystem::rename(beside, file, ec);
+				return !ec;
+			});
 		}
 		if (!bWritten)
 		{
@@ -694,7 +715,7 @@ private:
 		{
 			return;
 		}
-		if (!platform::RemoveFile(Tree.Abs(Path)))
+		if (!Insist([&] { return platform::RemoveFile(Tree.Abs(Path)); }))
 		{
 			Fail(FString::Format("the test cannot delete '{}'", Path));
 		}
@@ -720,7 +741,7 @@ private:
 			OutsideDelete(path);
 		}
 		std::erase_if(Model.Folders, [&] (const FString& Path) { return Path == Folder || Path.StartsWith(below); });
-		if (!platform::RemoveTree(Tree.Abs(Folder)))
+		if (!Insist([&] { return platform::RemoveTree(Tree.Abs(Folder)); }))
 		{
 			Fail(FString::Format("the test cannot delete the folder '{}'", Folder));
 		}
@@ -874,7 +895,7 @@ private:
 	{
 		const FString text = MakeText("imported");
 		const std::filesystem::path file = Import / FString::Format("{}.png", LastText).ToPath();
-		if (!platform::WriteFileText(file, text))
+		if (!Insist([&] { return platform::WriteFileText(file, text); }))
 		{
 			Fail("the test cannot write a file to import");
 		}

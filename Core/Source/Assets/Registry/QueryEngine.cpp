@@ -3,13 +3,16 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <functional>
 #include <iterator>
+#include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/QueryValues.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -23,7 +26,7 @@ namespace
 {
 constexpr FStringLiteral SystemColumnNames[] = {
 	"$Type", "$Name", "$Path", "$Folder", "$Labels", "$Size", "$ImportStatus", "$Problems", "$Referencers",
-	"$Dependencies", "$CookRule", "$Chunk", "$PrimaryName",
+	"$Dependencies", "$CookRule", "$Chunk", "$PrimaryName", "$Vcs",
 };
 static_assert(std::size(SystemColumnNames) == SystemColumnCount);
 }
@@ -66,7 +69,8 @@ struct SColumnTest : SCompiledTest
 struct SSystemTest : SCompiledTest
 {
 	ESystemColumn Column = ESystemColumn::Type;
-	bool bCheap = false;   // one value read straight from a column: tested in the scan loop (IsCheapColumn)
+	uint32 TextColumn = 0u;   // where its term stands in the text of the query
+	bool bCheap = false;      // one value read straight from a column: tested in the scan loop (IsCheapColumn)
 };
 
 
@@ -171,6 +175,8 @@ struct SQueryPlan
 	std::vector<SGraphSpec> Graph;
 	std::vector<FString> FoldedTypeNames;   // per TypeId, for $Type prefix / contains
 	SOrderSpec Order;
+	std::shared_ptr<const VcsSnapshot_D> Vcs;   // null: none was given
+	bool bUsesVcs = false;
 	uint32 Limit = 0u;
 	uint32 Offset = 0u;
 	FString Description;
@@ -226,6 +232,7 @@ public:
 		{
 			return false;
 		}
+		NoteVcs();
 		Plan.Limit = Query.LimitCount;
 		Plan.Offset = Query.OffsetCount;
 		if (Plan.Limit != 0u || Plan.Offset != 0u)
@@ -254,6 +261,18 @@ private:
 	SQueryPlan& Plan;
 	std::vector<SDiagnostic>& Notes;
 	SQueryError Error;
+	std::optional<uint32> VcsOrder;   // where an order: by the status in version control stands
+
+
+	// An id that leads to a record without being its own.
+	struct RetiredId_D
+	{
+		uint32 Record = InvalidRow;   // SRecordId value
+		SAssetId Id;
+	};
+
+
+	std::optional<std::vector<RetiredId_D>> RetiredIds;   // by record; made when the first reference value asks
 
 	bool Fail (uint32 Column, FString Message) { return Error.Set(Column, std::move(Message)); }
 
@@ -311,6 +330,136 @@ private:
 		note.Column = Column;
 		note.Message = std::move(Message);
 		Notes.push_back(std::move(note));
+	}
+
+
+	// A term that needs a status in version control.
+	struct VcsTerm_D
+	{
+		uint32 TextColumn = 0u;
+		bool bDeleted = false;         // it asks for deleted files
+		std::vector<bool> Reachable;   // by index in Tables.Mounts: where a record can come to it
+	};
+
+
+	// The mounts of Within in which a record can pass Node: those of its folders, and of one alternative of each group.
+	[[nodiscard]] std::vector<bool> FindReachable (const SQueryNode& Node, std::vector<bool> Within) const
+	{
+		for (size_t i = 0u; i < Within.size() && !Node.Folders.empty(); ++i)
+		{
+			Within[i] = Within[i]
+				&& std::any_of(
+					Node.Folders.begin(), Node.Folders.end(),
+					[id = (*Tables.Mounts)[i].Id] (const SFolderRange& Folder) { return Folder.Mount == id; });
+		}
+		for (const std::vector<SQueryNode>& group : Node.AnyOf)
+		{
+			std::vector<bool> any(Within.size(), false);
+			for (const SQueryNode& alternative : group)
+			{
+				const std::vector<bool> one = FindReachable(alternative, Within);
+				std::transform(any.begin(), any.end(), one.begin(), any.begin(), std::logical_or<bool>());
+			}
+			Within = std::move(any);
+		}
+		return Within;
+	}
+
+	void CollectVcsTerms (const SQueryNode& Node, const std::vector<bool>& Within, std::vector<VcsTerm_D>& Out) const
+	{
+		const std::vector<bool> reachable = FindReachable(Node, Within);
+		for (const SSystemTest& test : Node.SystemTests)
+		{
+			if (test.Column == ESystemColumn::Vcs && test.Op != EOp::Missing)
+			{
+				const std::vector<uint64>& states = test.Values.Bits;
+				const bool bDeleted = (test.Op == EOp::Eq || test.Op == EOp::In)
+					&& std::find(states.begin(), states.end(), static_cast<uint64>(EVcsState::Deleted)) != states.end();
+				Out.push_back({ test.TextColumn, bDeleted, reachable });
+			}
+		}
+		for (const std::vector<SQueryNode>& group : Node.AnyOf)
+		{
+			for (const SQueryNode& alternative : group)
+			{
+				CollectVcsTerms(alternative, reachable, Out);
+			}
+		}
+	}
+
+	// "/Engine, /Project": appends those of Mounts of which no status is known, with a comma behind what Out has.
+	void AppendUnknownMounts (const std::vector<bool>& Mounts, FString& Out) const
+	{
+		for (size_t i = 0u; i < Mounts.size(); ++i)
+		{
+			const SMountRow& mount = (*Tables.Mounts)[i];
+			if (Mounts[i] && !Plan.Vcs->IsKnown(mount.Id))
+			{
+				Out.AppendFormat("{}/{}", Out.IsEmpty() ? "" : ", ", mount.Name);
+			}
+		}
+	}
+
+	/**
+	 * What a person who asks for a status should know. One that is not known matches nothing: there is no version control, or no
+	 * answer yet. And a deleted file is not found, since it has no record any more.
+	 */
+	void NoteVcs ()
+	{
+		if (!Plan.bUsesVcs)
+		{
+			return;
+		}
+		const std::vector<bool> all(Tables.Mounts->size(), true);
+		std::vector<VcsTerm_D> terms;
+		CollectVcsTerms(Plan.Root, all, terms);
+		std::sort(
+			terms.begin(), terms.end(),
+			[] (const VcsTerm_D& A, const VcsTerm_D& B) { return A.TextColumn < B.TextColumn; });
+		if (Plan.Vcs == nullptr)
+		{
+			if (!terms.empty() || VcsOrder.has_value())
+			{
+				Note(
+					terms.empty() ? *VcsOrder : terms.front().TextColumn,
+					FString::Format(
+						"{}: only the editor asks for the status in version control",
+						terms.empty() ? "order:$Vcs orders nothing" : "$Vcs matches nothing"));
+			}
+			return;
+		}
+
+		// One note, however many terms there are, at the first that it is about.
+		std::vector<bool> asked(all.size(), false);
+		std::optional<uint32> first;
+		for (const VcsTerm_D& term : terms)
+		{
+			FString mounts;
+			AppendUnknownMounts(term.Reachable, mounts);
+			if (!mounts.IsEmpty())
+			{
+				first = first.value_or(term.TextColumn);
+				std::transform(
+					asked.begin(), asked.end(), term.Reachable.begin(), asked.begin(), std::logical_or<bool>());
+			}
+		}
+		const bool bOrder = !first.has_value() && VcsOrder.has_value();
+		FString mounts;
+		AppendUnknownMounts(bOrder ? FindReachable(Plan.Root, all) : asked, mounts);
+		if (!mounts.IsEmpty())
+		{
+			Note(
+				bOrder ? *VcsOrder : *first,
+				FString::Format(
+					"{} in {}: no status in version control is known there",
+					bOrder ? "order:$Vcs orders nothing" : "$Vcs matches nothing", mounts));
+		}
+		const auto deleted =
+			std::find_if(terms.begin(), terms.end(), [] (const VcsTerm_D& Term) { return Term.bDeleted; });
+		if (deleted != terms.end())
+		{
+			Note(deleted->TextColumn, "a deleted file is not found: a query lists what is there");
+		}
 	}
 
 	// Depth: how many groups Query lies in.
@@ -490,6 +639,7 @@ private:
 			}
 			SSystemTest test;
 			test.Column = *column;
+			test.TextColumn = Predicate.Column;
 			if (!CompileSystemValues(
 				Predicate, *column, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, test, Error))
 			{
@@ -499,6 +649,7 @@ private:
 			Describe.AppendFormat("where:{} {}", GetSystemColumnName(*column), GetOpName(test.Op));
 			AppendValues(Describe, test.Kind, test.Values);
 			test.bCheap = IsCheapColumn(*column);
+			Plan.bUsesVcs = Plan.bUsesVcs || *column == ESystemColumn::Vcs;
 			Out.SystemTests.push_back(std::move(test));
 			return true;
 		}
@@ -516,10 +667,14 @@ private:
 			OutKey = SScopedKey { key->Name, key->Type, FindTypeTable(Tables, Type) != nullptr };
 			return true;
 		};
-		const auto resolveReference =
-			[this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
+		const auto resolveReference = [this] (
+			const STagValue& Value,
+			uint32 Column,
+			FStringView What,
+			std::vector<uint64>& OutIds,
+			SQueryError& OutError)
 		{
-			if (ResolveReference(Value, Column, What, OutId64))
+			if (ResolveReference(Value, Column, What, OutIds))
 			{
 				return true;
 			}
@@ -539,21 +694,121 @@ private:
 			Predicate, Scope, findKey, resolveReference, onTest, Out.AllowedTypes, &Describe, Error);
 	}
 
-	// A reference value's target. A literal names it like ref: does; an id from code is compared as it is stored.
-	bool ResolveReference (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64)
+	/**
+	 * A reference value's target, under every id that leads to it: a column holds a reference with the id its document wrote,
+	 * and that may be one that was consolidated into the target, or that the target had before. A literal names the target like
+	 * ref: does. An id from code that leads nowhere is compared as it is.
+	 */
+	bool ResolveReference (const STagValue& Value, uint32 Column, FStringView What, std::vector<uint64>& OutIds)
 	{
+		uint32 record = InvalidRow;
 		if (Value.Type != ETagType::None)
 		{
-			OutId64 = Value.Bits;
-			return true;
+			OutIds.push_back(Value.Bits);
+			record = FindById64(Value.Bits);
 		}
-		uint32 record = InvalidRow;
-		if (!ResolveTarget(Value.Text.View(), SAssetId {}, Column, What, record))
+		else if (!ResolveTarget(Value.Text.View(), SAssetId {}, Column, What, record))
 		{
 			return false;
 		}
-		OutId64 = GetId64(record);
+		if (record != InvalidRow)
+		{
+			AppendIdsOf(record, OutIds);
+		}
 		return true;
+	}
+
+	[[nodiscard]] const std::vector<RetiredId_D>& GetRetiredIds ()
+	{
+		if (!RetiredIds.has_value())
+		{
+			RetiredIds.emplace();
+			View.ForEachRetiredId([this] (const SAssetId& Id)
+			{
+				if (const std::optional<SRecordId> record = View.Find(Id))
+				{
+					RetiredIds->push_back({ record->Value, Id });
+				}
+			});
+			std::sort(
+				RetiredIds->begin(), RetiredIds->end(),
+				[] (const RetiredId_D& A, const RetiredId_D& B) { return A.Record < B.Record; });
+		}
+		return *RetiredIds;
+	}
+
+	// Visit(const SAssetId&) for each id that is not the record's own.
+	template <typename TVisit>
+	void ForEachRetiredIdOf (uint32 Record, TVisit&& Visit)
+	{
+		const std::vector<RetiredId_D>& retired = GetRetiredIds();
+		const auto first = std::lower_bound(
+			retired.begin(), retired.end(), Record, [] (const RetiredId_D& A, uint32 B) { return A.Record < B; });
+		for (auto it = first; it != retired.end() && it->Record == Record; ++it)
+		{
+			Visit(it->Id);
+		}
+	}
+
+	void AppendIdsOf (uint32 Record, std::vector<uint64>& OutIds)
+	{
+		const auto add = [&OutIds] (uint64 Id64)
+		{
+			if (std::find(OutIds.begin(), OutIds.end(), Id64) == OutIds.end())
+			{
+				OutIds.push_back(Id64);
+			}
+		};
+		add(GetId64(Record));
+		ForEachRetiredIdOf(Record, [&add] (const SAssetId& Id) { add(MakeAssetId64(Id).Value); });
+		if ((Record & SubEntryBit) == 0u)
+		{
+			return;
+		}
+		// A GUID that leads to the owner leads with the SubId to the sub-entry.
+		const uint32 sub = Record & ~SubEntryBit;
+		ForEachRetiredIdOf(Tables.SubEntries.Owner[sub], [&] (const SAssetId& Id)
+		{
+			const SAssetId candidate { Id.Guid, Tables.SubEntries.SubId[sub] };
+			if (const std::optional<SRecordId> found = View.Find(candidate);
+				found.has_value() && found->Value == Record)
+			{
+				add(MakeAssetId64(candidate).Value);
+			}
+		});
+	}
+
+	// The record that an id from code leads to, by an id it had too: InvalidRow for none.
+	[[nodiscard]] uint32 FindById64 (uint64 Id64)
+	{
+		if (const std::optional<SRecordId> record = View.Find(SAssetId64 { Id64 }))
+		{
+			return record->Value;
+		}
+		for (const RetiredId_D& retired : GetRetiredIds())
+		{
+			if (MakeAssetId64(retired.Id).Value == Id64)
+			{
+				return retired.Record;
+			}
+			if ((retired.Record & SubEntryBit) != 0u)
+			{
+				continue;
+			}
+			for (uint32 i = 0u; i < Tables.Assets.NumSubs[retired.Record]; ++i)
+			{
+				const SAssetId candidate {
+					retired.Id.Guid, Tables.SubEntries.SubId[Tables.Assets.FirstSub[retired.Record] + i]
+				};
+				if (MakeAssetId64(candidate).Value == Id64)
+				{
+					// Not always to the sub-entry with that SubId: an entry of the id's own decides before the GUID's.
+					const std::optional<SRecordId> record = View.Find(candidate);
+					return record.has_value() ? record->Value : InvalidRow;
+				}
+			}
+		}
+		return InvalidRow;
 	}
 
 	[[nodiscard]] uint64 GetId64 (uint32 RecordValue) const noexcept
@@ -793,6 +1048,11 @@ private:
 			}
 			spec.Kind = EOrderKind::System;
 			spec.Column = *column;
+			if (*column == ESystemColumn::Vcs)
+			{
+				Plan.bUsesVcs = true;
+				VcsOrder = Order.Column;
+			}
 			Plan.Description.AppendFormat(
 				" order:{} {}", GetSystemColumnName(*column), Order.bAscending ? "asc" : "desc");
 			return true;
@@ -987,12 +1247,13 @@ struct SCell
 
 /**
  * Visit(const SCell&) for each value of a system column of a record (none when absent: $PrimaryName of an asset that is
- * not primary, $Labels without labels). Scratch holds composed text ($Path of a sub-entry).
+ * not primary, $Labels without labels, $Vcs where no status is known). Scratch holds composed text ($Path of a sub-entry).
  */
 template <typename TVisit>
 void ForEachSystemValue (
 	const SRegistryTables& Tables,
 	const SQueryPlan* Plan,
+	const VcsSnapshot_D* Vcs,
 	const SRowContext& Context,
 	ESystemColumn Column,
 	bool bFolded,
@@ -1089,6 +1350,16 @@ void ForEachSystemValue (
 			}
 			return;
 		}
+		case ESystemColumn::Vcs:
+			if (const VcsStatus_D* status = Vcs != nullptr
+				? Vcs->FindAsset(Tables.Files.Mount[Context.File], Tables.Paths.Get(Tables.Files.Path[Context.File]))
+				: nullptr)
+			{
+				cell.Bits = static_cast<uint64>(status->State);
+				cell.Text = GetVcsStateName(status->State);
+				Visit(cell);
+			}
+			return;
 	}
 }
 
@@ -1135,7 +1406,7 @@ void ForEachSystemValue (
 	bool bPresent = false;
 	bool bAny = false;
 	const EOp op = GetPositiveOp(Test.Op);
-	ForEachSystemValue(Tables, &Plan, Context, Test.Column, true, Scratch, [&] (const SCell& Cell)
+	ForEachSystemValue(Tables, &Plan, Plan.Vcs.get(), Context, Test.Column, true, Scratch, [&] (const SCell& Cell)
 	{
 		bPresent = true;
 		if (!bAny && Test.Op != EOp::Exists && Test.Op != EOp::Missing)
@@ -2220,7 +2491,7 @@ private:
 			return;
 		}
 		bool bFirst = true;
-		ForEachSystemValue(Tables, &Plan, Context, column, true, Scratch, [&] (const SCell& Cell)
+		ForEachSystemValue(Tables, &Plan, Plan.Vcs.get(), Context, column, true, Scratch, [&] (const SCell& Cell)
 		{
 			if (!bFirst)
 			{
@@ -2232,6 +2503,7 @@ private:
 				case ESystemColumn::Type:
 				case ESystemColumn::ImportStatus:
 				case ESystemColumn::CookRule:
+				case ESystemColumn::Vcs:
 					// By name, so the order reads alphabetically in a result table.
 					Result.Class = OrderText;
 					Result.Text = column == ESystemColumn::Type ? Plan.FoldedTypeNames[Context.Type].View() : Cell.Text;
@@ -2265,7 +2537,7 @@ private:
 				FStringView raw;
 				FString scratch;
 				ForEachSystemValue(
-					Tables, &Plan, MakeContext(Tables, Result.Value), Plan.Order.Column, false, scratch,
+					Tables, &Plan, nullptr, MakeContext(Tables, Result.Value), Plan.Order.Column, false, scratch,
 					[&] (const SCell& Cell)
 				{
 					if (raw.IsEmpty())
@@ -2426,9 +2698,19 @@ private:
 
 bool CRegistryView::Compile (const SAssetQuery& Query, SCompiledQuery& Out, SDiagnostic* OutError) const
 {
-	const CRegistryView& View = *this;
+	return CompileQuery(*this, Query, nullptr, Out, OutError);
+}
+
+bool CompileQuery (
+	const CRegistryView& View,
+	const SAssetQuery& Query,
+	std::shared_ptr<const VcsSnapshot_D> Vcs,
+	SCompiledQuery& Out,
+	SDiagnostic* OutError)
+{
 	Out = SCompiledQuery {};
 	std::shared_ptr<SQueryPlan> plan = std::make_shared<SQueryPlan>();
+	plan->Vcs = std::move(Vcs);
 	std::vector<SDiagnostic> notes;
 	CQueryCompiler compiler(View, *plan, notes);
 	if (!compiler.Compile(Query))
@@ -2444,6 +2726,11 @@ bool CRegistryView::Compile (const SAssetQuery& Query, SCompiledQuery& Out, SDia
 	Out.Plan = std::move(plan);
 	Out.Notes = std::move(notes);
 	return true;
+}
+
+bool UsesVcsStatus (const SCompiledQuery& Query) noexcept
+{
+	return Query.Plan != nullptr && Query.Plan->bUsesVcs;
 }
 
 uint32 CRegistryView::Run (const SCompiledQuery& Query, std::vector<SRecordId>& Out, SQueryStats* OutStats) const
@@ -2533,6 +2820,16 @@ void ForEachColumnValue (
 	FStringView Key,
 	TFunctionRef<void(const STagValue&)> Visit)
 {
+	ForEachColumnValue(View, Record, Key, nullptr, Visit);
+}
+
+void ForEachColumnValue (
+	const CRegistryView& View,
+	SRecordId Record,
+	FStringView Key,
+	const VcsSnapshot_D* Vcs,
+	TFunctionRef<void(const STagValue&)> Visit)
+{
 	if (!View.IsValid(Record))
 	{
 		return;
@@ -2550,7 +2847,7 @@ void ForEachColumnValue (
 	const SRegistryTables& tables = GetTables(View);
 	const SRowContext context = MakeContext(tables, Record.Value);
 	FString scratch;
-	ForEachSystemValue(tables, nullptr, context, *column, false, scratch, [&] (const SCell& Cell)
+	ForEachSystemValue(tables, nullptr, Vcs, context, *column, false, scratch, [&] (const SCell& Cell)
 	{
 		switch (*column)
 		{
@@ -2561,7 +2858,8 @@ void ForEachColumnValue (
 			case ESystemColumn::Labels:
 			case ESystemColumn::PrimaryName:
 			case ESystemColumn::ImportStatus:
-			case ESystemColumn::CookRule: Visit(STagValue::FromName(Cell.Text)); return;
+			case ESystemColumn::CookRule:
+			case ESystemColumn::Vcs: Visit(STagValue::FromName(Cell.Text)); return;
 			default: Visit(STagValue::FromInt64(static_cast<int64>(Cell.Bits))); return;
 		}
 	});
@@ -2647,10 +2945,15 @@ FString FormatColumnValue (const STagValue& Value, const SColumnFormat& Format)
 
 FString FormatColumnValues (const CRegistryView& View, SRecordId Record, FStringView Key)
 {
+	return FormatColumnValues(View, Record, Key, nullptr);
+}
+
+FString FormatColumnValues (const CRegistryView& View, SRecordId Record, FStringView Key, const VcsSnapshot_D* Vcs)
+{
 	FString text;
 	bool bFirst = true;
 	const SColumnFormat format = GetColumnFormat(View, Record, Key);
-	ForEachColumnValue(View, Record, Key, [&] (const STagValue& Value)
+	ForEachColumnValue(View, Record, Key, Vcs, [&] (const STagValue& Value)
 	{
 		if (!bFirst)
 		{

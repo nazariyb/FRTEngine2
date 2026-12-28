@@ -107,6 +107,12 @@ struct CRegistryCatalog::SImpl
 	mutable std::unordered_map<uint64, uint64> Aliases;
 	mutable uint64 AliasRevision = ~0ull;
 
+	// The records whose files' labels are not known, as of LabelRevision, and the ids that references declare into those files
+	// and no record answers to, each with its file's asset (FindUnlabelledAsset). Both empty in a project without such files.
+	mutable std::vector<SRecordId> Unlabelled;
+	mutable std::unordered_map<uint64, UnlabelledAsset_D> UnlabelledIds;
+	mutable uint64 LabelRevision = ~0ull;
+
 	// DrainChanged's candidates, each once, in the order the change sets named them.
 	std::vector<uint64> Changed;
 	std::unordered_set<uint64> ChangedSet;
@@ -541,9 +547,13 @@ struct CRegistryCatalog::SImpl
 					: Edge.To.IsSubEntry() ? tables.SubEntries.AssetId64[Edge.To.Value & ~SubEntryBit]
 					: tables.Assets.AssetId64[Edge.To.Value]);
 			edge.Add(Edge.FromSub);
+			// A sub-asset its file does not have is another answer once the file's labels are known: Finalize took it for one
+			// that is still to come (ResolveId).
+			const bool bAwaited = IsLostSubAsset(Edge) && GetUnlabelled(Edge.To).bPending;
 			edge.Add(
 				static_cast<uint64>(Edge.Flags) | (Edge.bRedirected ? 1ull << 32u : 0u)
-				| (Edge.bAmbiguous ? 1ull << 33u : 0u) | (Edge.bCompanion ? 1ull << 34u : 0u));
+				| (Edge.bAmbiguous ? 1ull << 33u : 0u) | (Edge.bCompanion ? 1ull << 34u : 0u)
+				| (bAwaited ? 1ull << 35u : 0u));
 			edgeSum += edge.Hash();
 			++edgeCount;
 			if (IsUpstreamEdge(Edge.Flags) && Edge.To.IsValid())
@@ -658,6 +668,57 @@ struct CRegistryCatalog::SImpl
 				if (view.GetRecord(Sub, sub))
 				{
 					Aliases.emplace(MakeAssetId64(SAssetId { guid, sub.Id.SubId }).Value, sub.Id64.Value);
+				}
+			});
+		}
+	}
+
+	// Record's asset when its file's labels are not known.
+	[[nodiscard]] UnlabelledAsset_D GetUnlabelled (SRecordId Record) const
+	{
+		const SRegistryTables& tables = GetTables(View());
+		const bool bPending = HasAnyFlags(tables.Assets.Flags[Record.Value], ERecordFlags::LabelsPending);
+		return bPending || tables.Assets.ImportStatus[Record.Value] == EImportStatus::ImporterUnavailable
+			? UnlabelledAsset_D { SAssetId64 { tables.Assets.AssetId64[Record.Value] }, bPending }
+			: UnlabelledAsset_D {};
+	}
+
+	// Whether an edge names a sub-asset that its file does not have (as far as the registry knows): it leads to the file's
+	// asset then.
+	[[nodiscard]] static bool IsLostSubAsset (const SDependencyView& Edge) noexcept
+	{
+		return Edge.To.IsValid() && !Edge.To.IsSubEntry() && Edge.TargetSub != 0u;
+	}
+
+	// Unlabelled as of the view.
+	void FindUnlabelled () const
+	{
+		const CRegistryView& view = View();
+		if (LabelRevision == view.GetRevision())
+		{
+			return;
+		}
+		LabelRevision = view.GetRevision();
+		Unlabelled.clear();
+		UnlabelledIds.clear();
+		view.ForEachRecord([&] (SRecordId Record)
+		{
+			if (GetUnlabelled(Record).Id.IsValid())
+			{
+				Unlabelled.push_back(Record);
+			}
+		});
+		for (const SRecordId record : Unlabelled)
+		{
+			const UnlabelledAsset_D asset = GetUnlabelled(record);
+			const SGuid& guid = GetTables(view).Assets.Guid[record.Value];
+			view.ForEachReferencer(record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+			{
+				if (IsLostSubAsset(Edge))
+				{
+					// As declared (a former GUID of the asset, a former label's id) and as it leads there now.
+					UnlabelledIds.emplace(MakeAssetId64(Edge.TargetId).Value, asset);
+					UnlabelledIds.emplace(MakeAssetId64(SAssetId { guid, Edge.TargetSub }).Value, asset);
 				}
 			});
 		}
@@ -934,6 +995,13 @@ double CRegistryCatalog::GetNextDeadline () const
 void CRegistryCatalog::DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit)
 {
 	SImpl& impl = *Impl;
+	if (impl.Registry.IsMovingAssets())
+	{
+		// What a model reads is committed apart from it, before or after it: listed now, the model would be loaded from a file
+		// that is gone, or without what it reads. At the end of the scan each is listed once, and only if what it loads from
+		// is not what it was.
+		return;
+	}
 	// The owners whose companion lists this drain read, the full check's included (WatchClosure): each once, in one view.
 	std::unordered_set<uint64> watched;
 	if (std::exchange(impl.bFullCheck, false))
@@ -1094,6 +1162,61 @@ void CRegistryCatalog::ForEachOmittedBundleMember (
 bool CRegistryCatalog::HasPathLookup () const
 {
 	return Impl->DevView.HasPathLookup();
+}
+
+UnlabelledAsset_D CRegistryCatalog::FindUnlabelledAsset (SAssetId64 Id, FStringView MountPath) const
+{
+	Impl->FindUnlabelled();
+	if (Impl->Unlabelled.empty())
+	{
+		return {};
+	}
+	if (MountPath.IsEmpty())
+	{
+		const auto it = Impl->UnlabelledIds.find(Id.Value);
+		return it != Impl->UnlabelledIds.end() ? it->second : UnlabelledAsset_D {};
+	}
+	// The file before a '#', the last one first, as FindByPath splits a path.
+	const CRegistryView& view = Impl->View();
+	for (uint32 split = MountPath.Len(); split > 1u; --split)
+	{
+		if (MountPath[split - 1u] != '#')
+		{
+			continue;
+		}
+		if (const std::optional<SRecordId> record = view.FindByPath(MountPath.Left(split - 1u)))
+		{
+			return record->IsSubEntry() ? UnlabelledAsset_D {} : Impl->GetUnlabelled(*record);
+		}
+	}
+	return {};
+}
+
+void CRegistryCatalog::ForEachPendingHardDependency (SAssetId64 Id, TFunctionRef<void(SAssetId64 Asset)> Visit) const
+{
+	Impl->FindUnlabelled();
+	const CRegistryView& view = Impl->View();
+	const std::optional<SRecordId> record = !Impl->Unlabelled.empty() ? view.Find(Id) : std::nullopt;
+	if (!record)
+	{
+		return;
+	}
+	const SRecordId owner = view.GetOwner(*record);
+	std::vector<uint64> visited;
+	view.ForEachDependency(
+		*record, EDepFlags::Hard, EDepFlags::EditorOnly | EDepFlags::Build, [&] (const SDependencyView& Edge)
+	{
+		if (!SImpl::IsLostSubAsset(Edge) || Edge.To == owner)
+		{
+			return;
+		}
+		const UnlabelledAsset_D asset = Impl->GetUnlabelled(Edge.To);
+		if (asset.bPending && std::find(visited.begin(), visited.end(), asset.Id.Value) == visited.end())
+		{
+			visited.push_back(asset.Id.Value);
+			Visit(asset.Id);
+		}
+	});
 }
 
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept

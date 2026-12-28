@@ -46,8 +46,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -3632,4 +3635,143 @@ TEST(AssetRepairs, ADamagedJournalWaitsUntilSomebodyGivesTheOperationUp)
 	EXPECT_EQ(told.Outcomes[3].State, AssetOpState_E::Applied) << told.Describe().CStr();
 	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
 	EXPECT_TRUE(tree.Exists("b.png"));
+}
+
+// Since Before each asset of Guids went from one path to another, and its id led to it at every revision: it was found at the
+// new one before it was gone from the old one, or in the same commit.
+void ExpectNoGap (const CAssetRegistry& Registry, uint64 Before, std::span<const FString> Guids)
+{
+	std::map<SGuid, std::set<uint64>> removed;
+	std::map<SGuid, std::set<uint64>> added;
+	ASSERT_TRUE(Registry.ForEachChangeSince(Before, [&] (const SRecordChange& Change)
+	{
+		if (Change.Kind == ERecordChange::Removed || Change.Kind == ERecordChange::Added)
+		{
+			(Change.Kind == ERecordChange::Removed ? removed : added)[Change.Id.Guid].insert(Change.Revision);
+		}
+	}));
+	for (const FString& text : Guids)
+	{
+		const SGuid guid = MakeGuid(text);
+		ASSERT_EQ(added[guid].size(), 1u) << text.CStr();
+		ASSERT_EQ(removed[guid].size(), 1u) << text.CStr();
+		EXPECT_LE(*added[guid].begin(), *removed[guid].begin())
+			<< text.CStr() << ": gone in one commit and back in a later one";
+	}
+}
+
+std::atomic<bool> gbHoldAnalyze { false };
+std::atomic<bool> gbAnalyzeHeld { false };
+
+void HoldAnalyze (FStringView MountPath)
+{
+	if (MountPath.Contains(FStringView("Повільний")))
+	{
+		gbAnalyzeHeld.store(true);
+		for (uint32 i = 0u; gbHoldAnalyze.load() && i < 30'000u; ++i)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+}
+
+/**
+ * An operation that moves many files asks for the folders they went to first: no asset is gone from the registry meanwhile. Also
+ * where a scan of one of the old folders waits already, as a file was saved there.
+ */
+TEST(AssetRepairs, AnOpThatMovesManyFilesLeavesNoRevisionWithoutThem)
+{
+	constexpr uint32 kFolders = 20u;
+	for (const bool bWaiting : { false, true })
+	{
+		SCOPED_TRACE(bWaiting);
+		CRepairTree tree("Багато файлів");
+		const auto pathOf = [] (const char* Root, uint32 I) { return FString::Format("{}/Набір {}/a.png", Root, I); };
+		std::vector<FString> guids;
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			guids.push_back(FString::Format("5d1e7a3b9c0f42d68e1a2b3c4d5e{}", 1000u + i));
+			WritePair(tree, pathOf("А", i), guids[i]);
+		}
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		const uint64 before = rig.Registry->GetRevision();
+		if (bWaiting)
+		{
+			WritePair(tree, "В/Повільний.png", GuidA);
+			gbHoldAnalyze.store(true);
+			gbAnalyzeHeld.store(false);
+			rig.Registry->SetAnalyzeHookForTest(&HoldAnalyze);
+			const FString folders[] = { "/Project/В", "/Project/А/Набір 0" };
+			(void)rig.Registry->ScanPathsSynchronous(folders, 0.0);
+			for (uint32 i = 0u; !gbAnalyzeHeld.load() && i < 3000u; ++i)
+			{
+				(void)rig.Registry->WaitUntilSettled(0.01);
+			}
+			ASSERT_TRUE(gbAnalyzeHeld.load());
+		}
+		Told_T told;
+		(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+		{
+			std::vector<SAssetOpStep> steps;
+			for (uint32 i = 0u; i < kFolders; ++i)
+			{
+				SAssetOp pair = MakePairMove(tree, "/Project/" + pathOf("А", i), "/Project/" + pathOf("Б", i));
+				std::move(pair.Steps.begin(), pair.Steps.end(), std::back_inserter(steps));
+			}
+			return MakeQueueOp("move", std::move(steps));
+		}));
+		EXPECT_TRUE(rig.Repairs().WaitForOps(30.0));
+		gbHoldAnalyze.store(false);
+		ASSERT_EQ(told.Outcomes.size(), 1u);
+		ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+		rig.Settle();
+		rig.Registry->SetAnalyzeHookForTest(nullptr);
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			EXPECT_EQ(rig.GuidAt("/Project/" + pathOf("Б", i)), MakeGuid(guids[i])) << i;
+		}
+		ExpectNoGap(*rig.Registry, before, guids);
+	}
+}
+
+// The same of an operation that stopped halfway, when the next one finishes it first.
+TEST(AssetRepairs, AnOpThatFinishesAnotherLeavesNoRevisionWithoutItsFiles)
+{
+	constexpr FStringLiteral kGuidC = "9a0b1c2d3e4f40518293a4b5c6d7e8f9";
+	CRepairTree tree("Доробка");
+	WritePair(tree, "А/a.png", GuidA);
+	WritePair(tree, "А/b.png", GuidB, 5u);
+	WritePair(tree, "В/c.png", kGuidC, 6u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const uint64 before = rig.Registry->GetRevision();
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(2u);
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		SAssetOp first = MakePairMove(tree, "/Project/А/a.png", "/Project/Б/a.png");
+		SAssetOp second = MakePairMove(tree, "/Project/А/b.png", "/Project/Б/b.png");
+		std::move(second.Steps.begin(), second.Steps.end(), std::back_inserter(first.Steps));
+		return MakeQueueOp("move", std::move(first.Steps));
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	ASSERT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+	EXPECT_EQ(rig.GuidAt("/Project/Б/a.png"), MakeGuid(GuidA));
+	ASSERT_EQ(rig.GuidAt("/Project/А/b.png"), MakeGuid(GuidB)) << "the premise: it did not go yet";
+
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/В/c.png", "/Project/В/d.png"); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+	EXPECT_EQ(rig.GuidAt("/Project/Б/b.png"), MakeGuid(GuidB));
+	EXPECT_EQ(rig.GuidAt("/Project/В/d.png"), MakeGuid(kGuidC));
+	const std::vector<FString> guids = { GuidA, GuidB };
+	ExpectNoGap(*rig.Registry, before, guids);
 }

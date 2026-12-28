@@ -126,6 +126,33 @@ TEST(AssetQueryParseTest, SystemPredicatesParseAndThreeWaitForTheirMilestone)
 	EXPECT_FALSE(FindSystemPredicate("broken").has_value());
 }
 
+// vcs: is another spelling of a comparison with the column $Vcs (design §12.9): which states there are, the compile says.
+TEST(AssetQueryParseTest, VersionControlStatesAreComparisonsWithTheirColumn)
+{
+	EXPECT_EQ(Lower("vcs:modified"), "where:$Vcs Eq modified");
+	EXPECT_EQ(Lower("VCS=Modified"), "where:$Vcs Eq Modified");
+	EXPECT_EQ(Lower("vcs:modified"), Lower("$Vcs=modified"));
+	EXPECT_EQ(Lower("-vcs:modified"), "where:$Vcs Ne modified");
+	EXPECT_EQ(Lower("-vcs:modified"), Lower("$Vcs!=modified"));
+	EXPECT_EQ(Lower("a (vcs:added or -vcs:\"clean\")"), Lower("a ($Vcs=added or $Vcs!=\"clean\")"));
+	EXPECT_EQ(Lower("$Vcs in (added, modified)"), "where:$Vcs In (added,modified)");
+	const std::optional<SAssetQuery> query = SAssetQuery::Parse("rifle -vcs:clean");
+	ASSERT_TRUE(query.has_value());
+	ASSERT_EQ(query->Predicates.size(), 1u);
+	EXPECT_EQ(query->Predicates[0].Column, 7u) << "the term begins at its '-'";
+	// A quoted one is a text to look for.
+	EXPECT_EQ(Lower("\"vcs:clean\""), "text:\"vcs:clean\"");
+
+	EXPECT_EQ(ErrorOf("a vcs>added").Column, 6u);
+	EXPECT_EQ(ErrorOf("vcs:").Column, 4u);
+	EXPECT_EQ(ErrorOf("a -vcs:").Column, 7u);
+	EXPECT_EQ(ErrorOf("a vcs in (added)").Column, 3u);
+	EXPECT_EQ(ErrorOf("-vcs!=added").Column, 1u);
+	const SDiagnostic negated = ErrorOf("a -type:Texture");
+	EXPECT_EQ(negated.Column, 3u);
+	EXPECT_TRUE(negated.Message.Contains("only label: and vcs: terms")) << negated.Message.CStr();
+}
+
 TEST(AssetQueryParseTest, OrderAndLimitApplyToTheWholeQuery)
 {
 	EXPECT_EQ(Lower("type:Texture order:Width desc limit:50"), "type:Texture order:Width desc limit:50");
@@ -364,6 +391,7 @@ TEST(AssetQueryParseTest, RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition)
 {
 	static constexpr const char* tokens[] = {
 		"type:", "t:", "type=", "dir:", "dir=", "/Project", "/Project/Data", "label:", "-label:", "-", "table:", "rows",
+		"vcs:", "-vcs:", "modified",
 		"ref:", "ref:~", "dep:", "is:", "broken-ref", "pending-meta", "order:", "limit:", "50", "0", "desc", "asc",
 		"or", "OR", "in", "(", ")", ",", "\"", "'", "\\", "~", "Damage", ">=", "<", "!=", "=", ":", "Texture", "rifle",
 		"камінь", "😀", "$Size", "1.5", "-5", "\xFF", "\xC3", "#", "mesh:Body", "\t", "\n",
