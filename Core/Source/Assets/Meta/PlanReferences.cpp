@@ -1730,7 +1730,7 @@ private:
 // ---------------- Prune aliases ----------------
 
 
-// Takes GUIDs that an asset took over out of its meta, but none that somebody still says.
+// Takes GUIDs that an asset took over, and names that it had before, out of its meta, but none that somebody still finds it by.
 class PrunePlanner_T : public ReferencePlanner_T
 {
 public:
@@ -1758,7 +1758,21 @@ public:
 		bool bEngine = false;
 		for (auto& [record, asset] : Assets)
 		{
-			const size_t before = asset.Meta.Meta.Aliases.size();
+			const size_t before = asset.Meta.Meta.Aliases.size() + asset.Meta.Meta.FormerNames.size();
+			for (const FString& name : asset.Names)
+			{
+				if (const FString user = FindUserOfName(asset, name); !user.IsEmpty())
+				{
+					Refuse(
+						asset.Path,
+						FString::Format(
+							"'{}' is still needed: '{}' finds '{}' by it", ToDisplayText(name), ToDisplayText(user),
+							ToDisplayText(asset.Path)));
+					continue;
+				}
+				std::erase_if(
+					asset.Meta.Meta.FormerNames, [&name] (const FString& Other) { return EqualPortable(Other, name); });
+			}
 			for (const SGuid& alias : asset.Aliases)
 			{
 				if (const auto speaker = Speakers.find(alias); speaker == Speakers.end())
@@ -1780,7 +1794,7 @@ public:
 							: FString::Format("{} may still be needed: '{}' cannot be read", alias.ToString(), who));
 				}
 			}
-			if (asset.Meta.Meta.Aliases.size() == before)
+			if (asset.Meta.Meta.Aliases.size() + asset.Meta.Meta.FormerNames.size() == before)
 			{
 				continue;
 			}
@@ -1818,7 +1832,9 @@ private:
 	{
 		FString Path;
 		Meta_D Meta;
+		SRecordId Record;
 		std::vector<SGuid> Aliases;   // the ones that the command names
+		std::vector<FString> Names;   // the former names that it names
 		bool bAll = false;
 	};
 
@@ -1857,6 +1873,7 @@ private:
 					continue;
 				}
 				asset.Path = data->MountPath;
+				asset.Record = data->Record;
 				asset.Meta = std::move(*meta);
 			}
 			const std::vector<SGuid>& all = asset.Meta.Meta.Aliases;
@@ -1867,16 +1884,44 @@ private:
 				continue;
 			}
 			const std::optional<SGuid> alias = SGuid::Parse(item.From);
-			if (!alias.has_value() || std::ranges::find(all, *alias) == all.end())
+			if (alias.has_value() && std::ranges::find(all, *alias) != all.end())
+			{
+				AddOnce(asset.Aliases, *alias);
+			}
+			else if (std::ranges::any_of(
+				asset.Meta.Meta.FormerNames,
+				[&item] (const FString& Name) { return EqualPortable(Name, item.From); }))
+			{
+				AddNameOnce(asset.Names, item.From);
+			}
+			else
 			{
 				Refuse(
 					data->MountPath,
 					FString::Format(
-						"'{}' is no alias of '{}'", ToDisplayText(item.From), ToDisplayText(data->MountPath)));
-				continue;
+						"'{}' is no alias and no former name of '{}'", ToDisplayText(item.From),
+						ToDisplayText(data->MountPath)));
 			}
-			AddOnce(asset.Aliases, *alias);
 		}
+	}
+
+	// A file that says the name and finds the asset by it; empty: none does. Where several assets had the name, nobody does.
+	[[nodiscard]] FString FindUserOfName (const Asset_D& Asset, const FString& Name) const
+	{
+		FString user;
+		View().ForEachReferencer(Asset.Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			FStringView alias;
+			FStringView said;
+			FStringView row;
+			if (!Edge.bNameTarget || !SplitPrimaryText(Edge.TargetPath, alias, said, row) || !EqualPortable(said, Name))
+			{
+				return;
+			}
+			const std::optional<SAssetData> owner = GetOwnerData(Edge.From);
+			user = owner.has_value() && (user.IsEmpty() || owner->MountPath < user) ? owner->MountPath : user;
+		});
+		return user;
 	}
 
 	// Who says one of the GUIDs: a file of the registry, the source code, or a file that nobody could read as what it is, or that

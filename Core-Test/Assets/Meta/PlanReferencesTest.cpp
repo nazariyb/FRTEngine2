@@ -1694,6 +1694,31 @@ TEST(PruneAliasesTest, AFileThatNobodyCanReadNowMaySayTheOldGuid)
 	EXPECT_EQ(world.ChangesSince(before), "");
 }
 
+// NAME003: several assets had the name, or another one has it now. The fix takes it out of the meta of one of them.
+TEST(PruneAliasesTest, AFormerNameGoesUnlessSomebodyFindsTheAssetByIt)
+{
+	ReferenceWorld_T world("Колишня назва");
+	world.WriteGun("Зброя/Лук.frt", kGuidA, "{}\n", "FormerNames:\n  - Дуга\n  - Меч\n  - Самостріл\n");
+	world.WriteGun("Зброя/Спис.frt", kGuidB, "{}\n", "FormerNames:\n  - Дуга\n");
+	world.WriteGun("Зброя/Меч.frt", kGuidC, "Next: \"PlanGun:Дуга\"\n");
+	world.WriteGun("Зброя/Сокира.frt", kGuidD, "Next: \"PlanGun:Самостріл\"\nNeeds: \"PlanGun:Меч\"\n");
+	world.Open();
+	ASSERT_EQ(world.Where(world.View().FindPrimary("PlanGun", "Дуга")), "nothing");
+	const Files_T before = world.Capture();
+	const AssetOpOutcome_D first = world.Run(MakePrune(kGuidA, "Дуга"));
+	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: /Project/Зброя/Спис.frt (old)") << "one is left, and it is found";
+	const AssetOpOutcome_D second = world.Run(MakePrune(kGuidA, "Меч"));
+	EXPECT_EQ(Join(world.ReadMeta("Зброя/Лук.frt").FormerNames), "Самостріл");
+	EXPECT_EQ(
+		RefusalOf(world, MakePrune(kGuidA, "Самостріл")),
+		"'Самостріл' is still needed: '/Project/Зброя/Сокира.frt' finds '/Project/Зброя/Лук.frt' by it");
+	EXPECT_EQ(
+		RefusalOf(world, MakePrune(kGuidA, "Лук")), "'Лук' is no alias and no former name of '/Project/Зброя/Лук.frt'");
+	(void)world.Undo(second);
+	(void)world.Undo(first);
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
 // An edit that is not saved may say the old GUID, and only its file is looked at.
 TEST(PruneAliasesTest, WhatIsNotSavedIsToBeSavedFirst)
 {
