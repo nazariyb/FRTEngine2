@@ -286,6 +286,20 @@ TEST(CommandHistoryTest, ADocumentWithChangesBlocksACommandAboutItsFileAndFollow
 	EXPECT_TRUE(world.Get(1u).IsDirty());
 }
 
+// A command that saves documents first is planned over what the command before it makes, as every other is. (Fails when it is
+// planned while that one still runs: its file is not there yet.)
+TEST(CommandHistoryTest, ACommandThatSavesFirstIsPlannedAfterTheOneBeforeIt)
+{
+	OpenDocuments_T world("Одна за одною", { "Лук" });
+	const uint64 one = world.Commands->Submit(MakeFileCommand(AssetCommandKind_E::Move, kBow, "/Project/Нове/Лук.frt"));
+	SAssetCommand further = MakeFileCommand(AssetCommandKind_E::Move, "/Project/Нове/Лук.frt", "/Project/Далі/Лук.frt");
+	further.Options.bSaveDirty = true;
+	const AssetCommandOutcome_D outcome = world.Commands->WaitFor(world.Commands->Submit(further));
+	EXPECT_EQ(world.Commands->GetOutcome(one).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Applied) << outcome.Text.CStr();
+	EXPECT_EQ(world.Get(0u).GetMountPath(), "/Project/Далі/Лук.frt");
+}
+
 TEST(CommandHistoryTest, AnEditTypedWhileItsFileWaitsInTheQueueIsRefusedAndNotLost)
 {
 	OpenDocuments_T world("Набране", { "Лук", "Меч" });

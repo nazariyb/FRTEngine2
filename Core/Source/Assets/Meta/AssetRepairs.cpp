@@ -2736,9 +2736,9 @@ struct CAssetRepairs::SImpl
 				StartQueuedRun();
 				return;
 			}
-			if (Awaited.empty() || Desc.Host->IsQuiet() || platform::ReadTimestamp() >= AwaitedDeadline)
+			if (HasRegistryCaughtUp())
 			{
-				Awaited.clear();   // the registry has them, or it is too busy to say so: the op's preconditions decide then
+				Awaited.clear();   // if it was only too busy to say so, the op's preconditions decide
 			}
 			else if (platform::ReadTimestamp() < NextCommitPoll)
 			{
@@ -2747,6 +2747,11 @@ struct CAssetRepairs::SImpl
 			StartMake();
 			return;
 		}
+	}
+
+	[[nodiscard]] bool HasRegistryCaughtUp () const
+	{
+		return Awaited.empty() || Desc.Host->IsQuiet() || platform::ReadTimestamp() >= AwaitedDeadline;
 	}
 
 	[[nodiscard]] FString GetNoWriterReason (MountId Mount) const
@@ -3903,6 +3908,11 @@ bool CAssetRepairs::IsWorking () const noexcept
 CAssetWriter* CAssetRepairs::GetWriter () noexcept
 {
 	return Impl->Roots.front().Writer.get();
+}
+
+bool CAssetRepairs::HasRegistryCaughtUp () const
+{
+	return Impl->HasRegistryCaughtUp();
 }
 
 FString CAssetRepairs::GetNoWriterReason (MountId Mount) const

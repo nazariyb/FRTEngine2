@@ -965,14 +965,24 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			case Way_E::Repair:
 			case Way_E::Journal:
 			{
+				// The queue makes a plan when its turn has come. The one that says what to save first is made here, over what the
+				// operations before it leave.
 				const bool bNeedsPlan = Ticket.Command.Options.bSaveDirty;
-				return !Before.bUnsent && !Before.bCheckOut && (!bNeedsPlan || CanPlan());
+				return !Before.bUnsent && !Before.bCheckOut
+					&& (!bNeedsPlan || (!Before.bFiles && CanPlan() && !WaitsForCommit(Ticket)));
 			}
 			case Way_E::CheckOut:
 			case Way_E::Build:
 			case Way_E::Code: return !Before.bFiles && !Before.bCheckOut && !Before.bRows;
 		}
 		return true;
+	}
+
+	// The plan that says what Ticket saves first would not know yet what the operations before it wrote.
+	[[nodiscard]] bool WaitsForCommit (const Ticket_T& Ticket) const
+	{
+		return Ticket.Stage == Stage_E::Waiting && GetWay(Ticket.Command.Kind) == Way_E::File
+			&& Ticket.Command.Options.bSaveDirty && Desc.Repairs != nullptr && !Desc.Repairs->HasRegistryCaughtUp();
 	}
 
 	// Starts what can start, in order. True: something did.
@@ -3068,6 +3078,11 @@ AssetCommandOutcome_D AssetCommands_T::WaitFor (uint64 Ticket)
 			{
 				break;   // its commits are paused: nothing here can end that
 			}
+			continue;
+		}
+		if (waiting != nullptr && Impl->WaitsForCommit(*waiting))
+		{
+			(void)Impl->Desc.Registry->WaitUntilSettled();
 			continue;
 		}
 		if (waiting != nullptr && !waiting->Rebuilds.empty())

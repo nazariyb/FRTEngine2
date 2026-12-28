@@ -394,6 +394,8 @@ public:
 	[[nodiscard]] std::vector<UnfinishedOp_D> GetUnfinishedOps () const;
 	// Why nobody may write Mount now: its VCS is changing the files. Empty: it is not. Asked again right before an op starts.
 	[[nodiscard]] FString GetRewriteRefusal (MountId Mount) const;
+	// The registry has what the last op wrote, or has taken too long to say so: what is planned now is planned over it.
+	[[nodiscard]] bool HasRegistryCaughtUp () const;
 	// What is queued and what runs.
 	[[nodiscard]] uint32 CountOps () const noexcept;
 	[[nodiscard]] RunningOp_D GetRunningOp () const noexcept;
