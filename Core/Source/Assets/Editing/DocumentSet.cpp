@@ -123,6 +123,8 @@ CDataDocument* CDocumentSet::Open (const SAssetId& Id, FStringView MountPath, SD
 	}
 	CDataDocument* raw = document.get();
 	Documents.emplace(Id.Guid, std::move(document));
+	// The registry may still say so when the document has been saved.
+	ReconciledHashes[Id.Guid] = SReconciled { raw->GetDiskHash(), false };
 	return raw;
 }
 
@@ -169,8 +171,7 @@ void CDocumentSet::FollowFile (const SAssetId& Document, FStringView NewMountPat
 {
 	if (CDataDocument* const document = Find(Document))
 	{
-		document->FollowFile(NewMountPath);
-		ReconciledHashes.erase(Document.Guid);
+		document->FollowFile(NewMountPath);   // with the same bytes: what the registry said of them is no news there
 	}
 }
 
@@ -224,17 +225,15 @@ uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringV
 	for (const auto& [guid, document] : Documents)
 	{
 		const auto last = ReconciledHashes.find(guid);
-		if (document->IsSaving())
+		const hash::SContentHash registry =
+			document->IsSaving() ? hash::SContentHash {} : RegistryHash(document->GetMountPath());
+		if (registry == hash::SContentHash {})
 		{
+			// Not known now, as after a move: the last word on it still holds.
 			if (last != ReconciledHashes.end())
 			{
 				reconciled.insert(*last);
 			}
-			continue;
-		}
-		const hash::SContentHash registry = RegistryHash(document->GetMountPath());
-		if (registry == hash::SContentHash {})
-		{
 			continue;
 		}
 		const bool bNewHash = last == ReconciledHashes.end() || last->second.Hash != registry;

@@ -128,6 +128,41 @@ TEST(CommandHistoryTest, EditsOfTwoDocumentsAndAMoveAreUndoneInTheOrderTheyWereM
 	EXPECT_EQ(world.GetDamage(1u), "25");
 }
 
+// The registry knows a moved file by its old bytes for a while after the document at its new place was edited and saved: it is
+// no version that somebody else wrote. (The hash that the documents had been compared with goes with the move.)
+TEST(CommandHistoryTest, ASaveRightAfterAMoveIsNotTakenForAnotherVersion)
+{
+	OpenDocuments_T world("Наздогнати", { "Лук" });
+	const hash::SContentHash old = world.Get(0u).GetDiskHash();
+	const auto asBefore = [&old] (FStringView) { return old; };
+	EXPECT_EQ(world.Documents.ReconcileWithDisk(asBefore), 0u);
+	Do(world, MakeFileCommand(AssetCommandKind_E::Move, kBow, "/Project/Нове/Лук.frt"));
+	EXPECT_EQ(world.Documents.ReconcileWithDisk([] (FStringView) { return hash::SContentHash {}; }), 0u)
+		<< "nor that there is a file";
+	world.SetDamage(0u, "24");
+	EXPECT_EQ(world.Commands->WaitFor(world.Save({ 0u })).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.Documents.ReconcileWithDisk(asBefore), 0u) << "the registry has not seen the save yet";
+	world.BeginFrame();
+	EXPECT_EQ(world.GetDamage(0u), "24");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Лук.frt");
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Undo()).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "10");
+}
+
+// Nor is a save right after the document was opened, before anything had been compared. (Fails when an opened document does not
+// say which bytes it has read.)
+TEST(CommandHistoryTest, ASaveRightAfterOpeningIsNotTakenForAnotherVersion)
+{
+	OpenDocuments_T world("Щойно", { "Лук" });
+	const hash::SContentHash old = world.Get(0u).GetDiskHash();
+	world.SetDamage(0u, "24");
+	EXPECT_EQ(world.Commands->WaitFor(world.Save({ 0u })).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.Documents.ReconcileWithDisk([&old] (FStringView) { return old; }), 0u);
+	world.BeginFrame();
+	EXPECT_EQ(world.GetDamage(0u), "24");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Лук.frt");
+}
+
 TEST(CommandHistoryTest, UndoDuringAnImportUndoesTheImportAndNothingBeforeIt)
 {
 	OpenDocuments_T world("Під час", { "Лук" });
