@@ -432,6 +432,27 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
+// A glTF writes "Моя діжка.bin" as "%D0%9C...%20...bin", and the registry keeps both names, in case a file with the other one
+// comes.
+TEST(PlanFilesTest, OnlyWhatIsThereStaysBehind)
+{
+	FileWorld_T world("Дві назви");
+	world.WriteProject();
+	world.WriteAsset(
+		"/Project/Модель/Діжка.gltf",
+		MakeGltfText("%D0%9C%D0%BE%D1%8F%20%D0%B4%D1%96%D0%B6%D0%BA%D0%B0.bin", "Нема.png"), 7u);
+	world.Tree.Write("/Project/Модель/Моя діжка.bin", "1234");
+	world.Open();
+	const AssetCommandPlan_D move =
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfAsset(7u, "/Project/Нове/Діжка.gltf") }));
+	EXPECT_EQ(move.LeftBehind, std::vector<FString> {});
+	EXPECT_TRUE(
+		std::ranges::contains(GetSteps(move), "Move /Project/Модель/Моя діжка.bin -> /Project/Нове/Моя діжка.bin"));
+	const AssetCommandPlan_D copy =
+		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Нове/Діжка.gltf") }));
+	EXPECT_FALSE(std::ranges::any_of(copy.LeftBehind, [] (const FString& Path) { return Path.Contains("%"); }));
+}
+
 // (Fails when the plan says only that no files are written there, and Submit alone has the reason.)
 TEST(PlanFilesTest, APlanWhereNothingIsWrittenSaysWhyAndWhatToDo)
 {

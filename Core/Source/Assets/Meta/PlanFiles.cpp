@@ -2047,7 +2047,7 @@ private:
 				{
 					AddUse(User, FieldPath, AssetUseKind_E::Path);
 				}
-				else if (!bUser && !Moves.contains(Other) && !IsStillFound(moved.From, Other))
+				else if (!bUser && !Moves.contains(Other) && !IsStillFound(moved.From, Other) && FindFile(Other))
 				{
 					Out.LeftBehind.push_back(Other);
 				}
@@ -3175,7 +3175,7 @@ private:
 			ForEachLink(copy.From, [&] (const FString& Other, bool bUser, FStringView, SRecordId)
 			{
 				const bool bComes = moves.contains(Other);
-				if (!bUser && !bComes
+				if (!bUser && !bComes && FindFile(Other)
 					&& GetRelativeName(GetMountPathParent(copy.From), Other)
 						!= GetRelativeName(GetMountPathParent(copy.To), Other))
 				{
