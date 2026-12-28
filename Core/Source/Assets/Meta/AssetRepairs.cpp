@@ -3527,6 +3527,13 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 	return report;
 }
 
+void CAssetRepairs::CountRepairs (const AssetOpOutcome_D& Outcome, uint32 Repairs)
+{
+	Impl->Desc.Host->CountRepairs(
+		Outcome.State == AssetOpState_E::Applied ? Repairs : 0u,
+		Outcome.State == AssetOpState_E::Refused ? Repairs : 0u);
+}
+
 std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Problem) const
 {
 	const SImpl& impl = *Impl;

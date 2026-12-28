@@ -2047,24 +2047,26 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			request.Mount = FindMount(group.front().Path);
 			request.MaxReplans = kMaxReplans;
 			request.bKeepForUndo = false;
-			request.Make = [actions = std::move(group)] (
+			const auto planned = std::make_shared<std::vector<SLifecycleAction>>();
+			request.Make = [actions = std::move(group), planned] (
 				const CAssetWriter& Writer,
 				const CRegistryView& View,
 				SAssetOp& OutOp,
 				std::vector<SDiagnostic>& OutProblems)
 			{
-				return PlanRepairs(Writer, View, actions, OutOp, OutProblems)
+				return PlanRepairs(Writer, View, actions, OutOp, OutProblems, planned.get())
 					&& HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
 			};
 			request.OnPart = MakeOnPart(Ticket);
 			request.OnDone =
-				[this, alive = std::weak_ptr(Alive), number = Ticket.Number] (const AssetOpOutcome_D& Outcome)
+				[this, alive = std::weak_ptr(Alive), number = Ticket.Number, planned] (const AssetOpOutcome_D& Outcome)
 			{
 				if (alive.expired())
 				{
 					return;
 				}
 				FollowOp(Outcome);
+				Desc.Repairs->CountRepairs(Outcome, static_cast<uint32>(planned->size()));
 				if (Ticket_T* const ticket = FindOpen(number))
 				{
 					if (Outcome.State != AssetOpState_E::Applied)

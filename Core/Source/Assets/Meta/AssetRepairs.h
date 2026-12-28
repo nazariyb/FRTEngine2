@@ -363,6 +363,9 @@ public:
 	bool Settle (uint64 NowMs, double TimeoutSeconds = 30.0);
 	// AssetTool verbs: synchronous, with no delays.
 	[[nodiscard]] SRepairReport RunNow (const SRepairOptions& Options);
+	// Whoever runs repairs as an op of the queue says how many it was to make, once it has ended: they are counted with those of
+	// the lifecycle's own runs (SAssetRegistryCounters::RepairsApplied, RepairsRefused).
+	void CountRepairs (const AssetOpOutcome_D& Outcome, uint32 Repairs);
 	// Fix-its are not stored on a diagnostic: the panel and `validate --fix` ask here. What applies one is an op of the queue
 	// (GroupRepairs, SubmitOp): the Repair command, or ApplyRepairs (MetaVerbs.h) in a tool host. Besides the lifecycle's own,
 	// a REF002 offers its row pin (PinRow) when FindRowPinFix reads one from it against the live view and the table is a `.frt`

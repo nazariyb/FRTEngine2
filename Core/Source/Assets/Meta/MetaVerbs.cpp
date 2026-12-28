@@ -154,7 +154,11 @@ SRepairReport ApplyRepairs (CAssetRegistry& Registry, std::span<const SLifecycle
 			group->Problems = OutProblems;
 			return bPlanned;
 		};
-		request.OnDone = [group, report] (const AssetOpOutcome_D& Outcome) { AddOutcome(*group, Outcome, *report); };
+		request.OnDone = [group, report, repairs] (const AssetOpOutcome_D& Outcome)
+		{
+			AddOutcome(*group, Outcome, *report);
+			repairs->CountRepairs(Outcome, static_cast<uint32>(group->Planned.size()));
+		};
 		(void)repairs->SubmitOp(std::move(request));
 	}
 	if (!repairs->WaitForOps())

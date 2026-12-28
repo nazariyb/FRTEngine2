@@ -2616,7 +2616,7 @@ TEST(ProblemList, AFieldThatTheCodeKnowsByNowIsNotDropped)
 
 // What the version control system does not take is written all the same, and has to be added by hand: whoever pressed the button
 // hears it. The debug window counts what was repaired, whoever asked for it.
-TEST(ProblemList, ARepairSaysWhichFileVersionControlDidNotTake)
+TEST(ProblemList, ARepairSaysWhichFileVersionControlDidNotTakeAndIsCounted)
 {
 	BrokenProject_T project;
 	project.Tree.WritePng("Textures/Без.png", 6u);
@@ -2636,11 +2636,15 @@ TEST(ProblemList, ARepairSaysWhichFileVersionControlDidNotTake)
 		const SProblemFixIt create = world.FindFix(entry, "Create its meta");
 		ASSERT_EQ(create.Label, "Create its meta");
 		const FStringView call = bWritten ? "Add" : "CheckOut";
+		const SAssetRegistryCounters before = world.Rig.Registry->GetCounters();
 		project.Vcs.Inner.Refuse(call, EVcsError::Offline, "сервера нема");
 		const AssetCommandOutcome_D outcome = world.Commands->WaitFor(world.Commands->Submit(create.Command));
 		project.Vcs.Inner.Refuse(call, EVcsError::None);
 		EXPECT_EQ(outcome.State, bWritten ? AssetCommandState_E::Applied : AssetCommandState_E::Refused)
 			<< outcome.Text.CStr();
+		const SAssetRegistryCounters after = world.Rig.Registry->GetCounters();
+		EXPECT_EQ(after.RepairsApplied - before.RepairsApplied, bWritten ? 1u : 0u);
+		EXPECT_EQ(after.RepairsRefused - before.RepairsRefused, bWritten ? 0u : 1u);
 		if (bWritten)
 		{
 			ASSERT_EQ(outcome.Problems.size(), 1u);

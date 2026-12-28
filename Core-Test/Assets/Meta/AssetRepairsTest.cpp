@@ -1195,8 +1195,10 @@ TEST(AssetRepairs, ARefusedDedupeShowsVcs002OnEveryLoserAndItsFixItRetriesTheWho
 		[] (const SDiagnostic& Problem) { return Problem.Subject == P("Pack2/Skin.png"); });
 	const std::vector<SLifecycleAction> fixIts = rig.Repairs().GetFixIts(*skinProblem);
 	ASSERT_EQ(fixIts.size(), 1u);
+	const uint64 applied = rig.Registry->GetCounters().RepairsApplied;
 	const SRepairReport fixed = ApplyRepairs(*rig.Registry, fixIts);
 	EXPECT_EQ(fixed.Applied, 2u) << "both losers, as one op";
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, applied + 2u);
 	ExpectPackRemappedToItsCopies(tree, "fixed");
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
