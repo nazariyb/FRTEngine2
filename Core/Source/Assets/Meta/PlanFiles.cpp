@@ -3037,7 +3037,7 @@ private:
 					"'{}' is a meta: import the file that it belongs to", unicode::ToDisplayText(Item.From)));
 			return;
 		}
-		if (!IsWellFormedMountPath(Item.To) || IsMountRoot(Item.To))
+		if (!IsWellFormedMountPath(Item.To) || IsMountRoot(Item.To) || (!stat->bDirectory && IsMetaPath(Item.To)))
 		{
 			Refuse(Item.To, FString::Format("'{}' is no place for a file", unicode::ToDisplayText(Item.To)));
 			return;
@@ -3221,6 +3221,44 @@ private:
 			: JoinChild(GetMountPathParent(To), All[Index].Relative);
 	}
 
+	// What is in the way of a line that nobody has decided about, beside a file at its own place, To: that place alone says
+	// nothing of the files that come with it.
+	void NoteTaken (const FString& To, bool bFolder, std::span<const FString> Taken)
+	{
+		uint32 inside = 0u;
+		for (const FString& path : Taken)
+		{
+			if (path.FoldCase() == To.FoldCase())
+			{
+				continue;
+			}
+			const std::optional<FStringView> source = GetMetaSource(path);
+			if (bFolder)
+			{
+				++inside;
+			}
+			else if (source.has_value() && FString(*source).FoldCase() == To.FoldCase())
+			{
+				Note(FString::Format(
+					"'{}' is there without its file: a file that takes its place becomes that asset",
+					unicode::ToDisplayText(path)));
+			}
+			else
+			{
+				Note(FString::Format(
+					"'{}' is there already, and '{}' brings a file of that name", unicode::ToDisplayText(path),
+					unicode::ToDisplayText(GetMountPathLeaf(To))));
+			}
+		}
+		if (inside != 0u)
+		{
+			Note(FString::Format(
+				"{} of the files in '{}' are there already, '{}' the first", inside, unicode::ToDisplayText(To),
+				unicode::ToDisplayText(*std::ranges::find_if(
+					Taken, [&To] (const FString& Path) { return Path.FoldCase() != To.FoldCase(); }))));
+		}
+	}
+
 	// What has the name of one of the files already when they go to To: a file, a meta without one, a file of another line.
 	[[nodiscard]] std::vector<FString> FindTaken (const FString& To, bool bFolder, const std::vector<Outside_D>& All)
 	{
@@ -3286,8 +3324,15 @@ private:
 			return;
 		}
 		FString to = Item.To;
-		OutChoice.Candidates = FindTaken(to, bFolder, All);
-		const bool bTaken = !OutChoice.Candidates.empty();
+		const std::vector<FString> taken = FindTaken(to, bFolder, All);
+		const bool bTaken = !taken.empty();
+		if (bTaken)
+		{
+			// Whoever answers "Replace its contents" sends this back as the place of the item's own file.
+			const FString own = SpellFolders(to);
+			const CFolderListings::SEntry* const there = FindEntry(own);
+			OutChoice.Candidates = { there != nullptr ? JoinChild(GetMountPathParent(own), there->Name) : own };
+		}
 		const bool bReplaces = bTaken && Item.OnTaken == OnTaken_E::ReplaceContents;
 		if (bTaken && !bReplaces)
 		{
@@ -3300,6 +3345,7 @@ private:
 			}
 			if (Item.OnTaken == OnTaken_E::Ask)
 			{
+				NoteTaken(Item.To, bFolder, taken);
 				Line.bDecided = false;
 				return;
 			}

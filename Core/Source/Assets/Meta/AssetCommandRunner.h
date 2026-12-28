@@ -97,9 +97,11 @@ struct PlanChoice_D
  * The steps stand in Op (files) or in Edits (open documents), never in both. Choices, by kind, in the order of the command's
  * items where it names them:
  *
- *   Import             Subject: the file on disk. Proposed: the mount path it gets, a free one. Candidates: the mount path of
- *                      the file that has its name already; empty: the name is free. Uses: how many files come with it. Refusal: a
- *                      URI that leaves the folder, a broken meta
+ *   Import             Subject: the file on disk. Proposed: the mount path it gets, a free one. Candidates: empty when every
+ *                      name is free; else its own place, where it goes when it replaces what is there, also when only a file
+ *                      that comes with it finds its name taken, or a meta lies there without its file: the Notes name those
+ *                      while nobody has decided. Uses: how many files come with it. Refusal: a URI that leaves the folder, a
+ *                      broken meta
  *   Duplicate          of a folder, one line per primary asset whose name would exist twice. Subject: that name. Proposed: the
  *                      next free one
  *   ReplaceReferences  Subject: a referrer's mount path. Refusal: a CSV table, a glTF, code
