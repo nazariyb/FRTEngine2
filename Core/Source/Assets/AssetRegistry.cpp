@@ -156,8 +156,10 @@ private:
 }
 
 
-// More folders of one mount than this that wait for a scan get one together (MergeWaitingScans).
+// More folders of one mount than this that wait for a scan when one starts are joined (JoinWaitingScans); while a scan runs, more
+// than kMaxQueuedScans, so that a new one is never compared with thousands.
 constexpr size_t kMaxWaitingScans = 16u;
+constexpr size_t kMaxQueuedScans = 256u;
 
 // The folder a scan of a changed path covers: its parent, or the mount root for the root itself.
 FString ScanRootOf (FStringView MountPath)
@@ -2620,6 +2622,17 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			return;   // never scanned: no pass starts after Quiesce
 		}
+		// The mount's own spelling of its name, whatever the caller's (CMountTable::Find takes every case): paths compare exactly.
+		const FString mountRoot = Mounts->GetMounts()[MountIndex].GetRootMountPath();
+		FString respelled;
+		if (!IsMountPathAtOrBelow(Root, mountRoot.View()))
+		{
+			FStringView mountName;
+			FStringView relative;
+			(void)SplitMountPath(Root, mountName, relative);
+			respelled = relative.IsEmpty() ? mountRoot : MakeChildMountPath(mountRoot, relative);
+			Root = respelled.View();
+		}
 		std::deque<SScanRequest>& requests = MountQueues[MountIndex].Requests;
 		for (SScanRequest& request : requests)
 		{
@@ -2649,40 +2662,69 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return true;
 		});
 		requests.push_back(SScanRequest { FString(Root), bMerged, bInitial, bMergedUnclaimed });
-		MergeWaitingScans(requests);
+		if (requests.size() > kMaxQueuedScans)
+		{
+			JoinWaitingScans(requests);
+		}
 	}
 
 	/**
-	 * The scans of a mount run one after another, each a pass of several frames: a selection that was moved, or a checkout,
-	 * would have thousands wait. One of the folder that has all of theirs finds the same files and looks at the sizes and times
-	 * of the others there. Not those that evaluate every file again, nor the initial ones: the others there would be too.
+	 * The scans of a mount run one after another, each a pass of several frames: after the move of a large selection, or a
+	 * checkout, thousands would wait. So those nearest to each other are joined, into one of the folder that has them all, until
+	 * at most kMaxWaitingScans are left: it finds the same files, and looks only at the sizes and times of the others there. It
+	 * takes the place of the first of them, as where files went is scanned before where they came from (ProcessWatchEvents). Not
+	 * those that evaluate every file again, nor the initial ones: the others there would be too.
 	 */
-	static void MergeWaitingScans (std::deque<SScanRequest>& Requests)
+	static void JoinWaitingScans (std::deque<SScanRequest>& Requests)
 	{
 		const auto isPlain = [] (const SScanRequest& Request) { return !Request.bReEvaluateAll && !Request.bInitial; };
-		if (static_cast<size_t>(std::count_if(Requests.begin(), Requests.end(), isPlain)) <= kMaxWaitingScans)
+		const auto getDepth = [] (FStringView Path)
 		{
-			return;
-		}
-		SScanRequest all;
+			uint32 depth = 0u;
+			for (; !Path.IsEmpty(); Path = GetMountPathParent(Path))
+			{
+				++depth;
+			}
+			return depth;
+		};
+		size_t waiting = 0u;
+		uint32 depth = 0u;
 		for (const SScanRequest& request : Requests)
 		{
-			if (!isPlain(request))
-			{
-				continue;
-			}
-			if (all.Root.IsEmpty())
-			{
-				all.Root = request.Root;
-			}
-			while (!IsMountPathAtOrBelow(request.Root.View(), all.Root.View()))
-			{
-				all.Root = ScanRootOf(all.Root.View());   // the mount's root at the last, which has them all
-			}
-			all.bUnclaimed = all.bUnclaimed || request.bUnclaimed;
+			waiting += isPlain(request) ? 1u : 0u;
+			depth = std::max(depth, isPlain(request) ? getDepth(request.Root.View()) : 0u);
 		}
-		std::erase_if(Requests, isPlain);
-		Requests.push_back(std::move(all));
+		// From the deepest folders up: those with the same folder above them at one depth are joined there. The mount has them all.
+		while (waiting > kMaxWaitingScans && depth > 1u)
+		{
+			--depth;
+			TStringMap<SScanRequest*> firstBelow;
+			std::vector<bool> joined;
+			joined.reserve(Requests.size());
+			for (SScanRequest& request : Requests)
+			{
+				bool bJoined = false;
+				if (isPlain(request))
+				{
+					FStringView above = request.Root.View();
+					for (uint32 i = getDepth(above); i > depth; --i)
+					{
+						above = GetMountPathParent(above);
+					}
+					const auto [it, bFirst] = firstBelow.try_emplace(FString(above), &request);
+					if (!bFirst)
+					{
+						it->second->Root = it->first;
+						it->second->bUnclaimed = it->second->bUnclaimed || request.bUnclaimed;
+						bJoined = true;
+						--waiting;
+					}
+				}
+				joined.push_back(bJoined);
+			}
+			size_t index = 0u;
+			std::erase_if(Requests, [&] (const SScanRequest&) { return joined[index++]; });
+		}
 	}
 
 	// ---- passes ----
@@ -2700,6 +2742,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			{
 				continue;
 			}
+			JoinWaitingScans(queue.Requests);
 			SScanRequest request = std::move(queue.Requests.front());
 			queue.Requests.pop_front();
 			const uint64 id = NextPassId++;
@@ -2808,10 +2851,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		job->first.MetaReadAttempts = Desc.SourceChangedRetries + 1u;
 		pass.View.reset();
 		++ConversionsInFlight;
-		Pool.Submit(
-			jobs::EWorkPriority::High, CancelGroup, [job] () { job->second = ConvertBatch(job->first); },
-			[this, PassId, job, bRetry, epoch = Pool.GetEpoch(),
-				guard = CLostGuard([this, PassId, bRetry] { OnConversionLost(PassId, bRetry); })] () mutable
+		Pool.Submit(jobs::EWorkPriority::High, CancelGroup, [job] ()
+		{
+			job->second = ConvertBatch(job->first);
+			job->first.Batch = SScanBatch {};   // here, not on the owner's thread: a mount has many paths
+		}, [this, PassId, job, bRetry, epoch = Pool.GetEpoch(),
+			guard = CLostGuard([this, PassId, bRetry] { OnConversionLost(PassId, bRetry); })] () mutable
 		{
 			guard.Dismiss();
 			OnConverted(PassId, std::move(job->second), bRetry, epoch);

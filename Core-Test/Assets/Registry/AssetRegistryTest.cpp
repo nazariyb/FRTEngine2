@@ -964,8 +964,9 @@ TEST(AssetRegistry, ATornSnapshotSectionOrJournalTailCostsARescanNeverAWrongRegi
 	EXPECT_EQ(stale.Counters.Analyzed, report->StaleRecords) << "exactly the records that lost their edges";
 }
 
-// A selection of many folders that was moved, or a checkout: a pass for each would take minutes.
-TEST(AssetRegistry, ManyFoldersThatWaitForAScanGetOneTogetherWhichFindsTheSame)
+// A selection of many folders that was moved, or a checkout: a pass for each would take minutes. Those nearest to each other are
+// scanned together, and what is beside them is not read.
+TEST(AssetRegistry, ManyFoldersThatWaitForAScanGetFewAndTheTablesOfAFreshOne)
 {
 	const CServiceTree tree("Many Folders");
 	constexpr uint32 kFolders = 200u;
@@ -991,12 +992,38 @@ TEST(AssetRegistry, ManyFoldersThatWaitForAScanGetOneTogetherWhichFindsTheSame)
 		paths.push_back("/Project/" + fileOf("Скани", i));
 		paths.push_back("/Project/" + fileOf("Архів", i));
 	}
-	const uint64 before = registry->GetCounters().Passes;
+	const SAssetRegistryCounters before = registry->GetCounters();
 	ASSERT_TRUE(registry->ScanPathsSynchronous(paths, 60.0));
-	EXPECT_LE(registry->GetCounters().Passes - before, 20u);
+	EXPECT_EQ(registry->GetCounters().Passes - before.Passes, 2u) << "one of each parent";
+	EXPECT_EQ(registry->GetCounters().Scanned - before.Scanned, uint64(kFolders)) << "nothing of the other folders";
 	for (const FString& path : paths)
 	{
 		EXPECT_EQ(registry->Live().FindByPath(path).has_value(), path.StartsWith("/Project/Архів/")) << path.CStr();
+	}
+	const FString dump = Close(registry).Dump;
+	jobs::CWorkerPool freshPool(MakePoolDesc(2u));
+	EXPECT_EQ(dump, FreshDump(freshPool, tree.Project()));
+}
+
+// Mounts are found by their names in every case, and paths compare exactly.
+TEST(AssetRegistry, FoldersOfAMountNamedInAnotherCaseAreScannedAsTheMountsOwn)
+{
+	const CServiceTree tree("Mount Case");
+	jobs::CWorkerPool pool(MakePoolDesc(4u));
+	SOpen reader;
+	reader.bLoadSnapshots = false;
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), reader);
+	std::vector<FString> paths;
+	for (uint32 i = 0u; i < 20u; ++i)
+	{
+		const FString folder = FString::Format("Нові {}", i);
+		tree.WriteProjectPng(folder + "/Колір.png");
+		paths.push_back((i % 2u == 0u ? "/project/" : "/Project/") + folder);
+	}
+	ASSERT_TRUE(registry->ScanPathsSynchronous(paths, 60.0));
+	for (uint32 i = 0u; i < 20u; ++i)
+	{
+		EXPECT_TRUE(registry->Live().FindByPath(FString::Format("/Project/Нові {}/Колір.png", i)).has_value()) << i;
 	}
 	const FString dump = Close(registry).Dump;
 	jobs::CWorkerPool freshPool(MakePoolDesc(2u));
