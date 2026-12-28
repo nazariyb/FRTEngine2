@@ -768,6 +768,12 @@ TEST(PlanFilesTest, ADeletionNamesWhoWillMissTheFilesAndPutsThemInTheTrash)
 		}))
 		<< "the buffer is nobody's then, and the texture is an asset of its own";
 	EXPECT_EQ(
+		model.Notes, std::vector<FString> { "'/Project/Модель/Ящик.bin' is deleted too: only 'Ящик.gltf' uses it" });
+	const AssetCommandPlan_D folder =
+		world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Модель") }));
+	EXPECT_EQ(folder.Notes, std::vector<FString> { "3 files that are no assets are deleted too" })
+		<< "the buffer, the rules and a file that nothing reads";
+	EXPECT_EQ(
 		GetUses(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Зброя") }))),
 		std::vector<FString> {})
 		<< "who goes too misses nothing";

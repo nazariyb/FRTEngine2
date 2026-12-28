@@ -2176,6 +2176,7 @@ public:
 		}
 		const std::vector<Item_D> items = ResolveItems();
 		std::vector<FString> folders;
+		uint32 others = 0u;   // files in the folders that no list of assets shows
 		for (const Item_D& item : items)
 		{
 			if (!item.bFolder)
@@ -2188,8 +2189,16 @@ public:
 			folders.insert(folders.end(), tree.Folders.begin(), tree.Folders.end());
 			for (const FString& file : tree.Files)
 			{
+				const bool bPaired = IsMetaPath(file) && FindSource(file).has_value();
+				others += !bPaired && !FindRecord(file).has_value() ? 1u : 0u;
 				AddFile(file);
 			}
+		}
+		if (others != 0u)
+		{
+			Note(FString::Format(
+				"{} {} deleted too", others,
+				others == 1u ? "file that is no asset is" : "files that are no assets are"));
 		}
 		if (items.empty() && Out.Refusals.empty())
 		{
@@ -2251,9 +2260,12 @@ private:
 				&& !FindRecord(*companion).has_value()
 				&& std::ranges::all_of(
 					FindCompanionUsers(*companion), [this] (SRecordId User) { return Gone.contains(GetPath(User)); });
-			if (bGoes)
+			if (bGoes && !Gone.contains(*companion))
 			{
 				AddFile(*companion);
+				Note(FString::Format(
+					"'{}' is deleted too: only '{}' uses it", unicode::ToDisplayText(*companion),
+					unicode::ToDisplayText(GetMountPathLeaf(Item.Path))));
 			}
 		});
 	}
