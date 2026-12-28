@@ -91,6 +91,7 @@ FString AssetBrowser_T::GetQuery () const
 void AssetBrowser_T::Say (FString Text, bool bRefused)
 {
 	Notice = { std::move(Text), bRefused, std::nullopt, ImGui::GetTime() };
+	Notice.After = LastTicket;
 }
 
 
@@ -794,7 +795,7 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 
 	// Several may end between two frames, and the status names one of them: each ticket is asked for by itself.
 	const uint64 told = Host.GetCommandStatus().Ticket;
-	bool bNews = std::exchange(ToldTicket, told) != told;
+	bool bNews = std::exchange(ToldTicket, told) != told && told > Notice.After;
 	LastTicket = std::max(LastTicket, told - std::min<uint64>(told, assets::kMaxOutcomes));
 	// The rest of a longer row comes with the next frame, and a host that forgets no ticket holds up none.
 	for (uint32 i = 0u;
@@ -817,12 +818,15 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 			bAtWork = true;
 			return false;
 		}
-		bNews = bNews || !outcome.Text.IsEmpty();   // a plan that was made says nothing
+		// A plan that was made says nothing. Of a command that was at work when the browser refused something, only what
+		// went wrong is worth more than the reason of that.
+		bNews = bNews || (!outcome.Text.IsEmpty() && (Watch.Ticket > Notice.After || outcome.State != Applied));
 		// What ended while nobody saw the browser is no news: something else may be selected and worked on by now.
 		if (outcome.State != Applied || bWasHidden)
 		{
 			return true;
 		}
+		Pane.ShowNewest();
 		Watch.bEnded = true;
 		Watch.Since = now;
 		Watch.Text = std::move(outcome.Text);

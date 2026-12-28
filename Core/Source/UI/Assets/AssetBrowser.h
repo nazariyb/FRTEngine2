@@ -137,6 +137,7 @@ private:
 		std::optional<assets::SelectionEntry_D> ToShow;   // [Show] goes to it
 		double Since = 0.0;
 		uint64 LookedAt = ~0ull;   // the serial of the list in which ToShow was looked for last
+		uint64 After = 0u;         // the last ticket that was given before it
 	};
 
 

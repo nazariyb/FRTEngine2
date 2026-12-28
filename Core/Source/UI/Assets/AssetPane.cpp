@@ -214,11 +214,13 @@ void AssetPane_T::Update (const AssetPaneHost_H& Host)
 	Data.SetVcsStatus(Host.Sources.VcsStatus != nullptr ? Host.Sources.VcsStatus->GetSnapshot() : nullptr);
 	// The mounts have no assets of their own between them.
 	const bool bNoAssets = Shown.IsPlain() && Shown.Folder.IsEmpty();
+	const bool bUrgent = UrgentFrames != 0u;
+	UrgentFrames -= bUrgent ? 1u : 0u;
 	if (bNoAssets)
 	{
 		Data.DropRows();
 	}
-	else if (Data.Update(Host.View, Host.Mounts, Host.Seconds))
+	else if (bUrgent ? Data.Update(Host.View, Host.Mounts) : Data.Update(Host.View, Host.Mounts, Host.Seconds))
 	{
 		++Serial;
 		Tiles.clear();

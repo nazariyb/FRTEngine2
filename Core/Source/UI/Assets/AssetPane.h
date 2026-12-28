@@ -93,6 +93,9 @@ public:
 	// The same without the keyboard, and what Entry is a part of is opened, or there would be no place to scroll to.
 	void Show (const assets::SelectionEntry_D& Entry);
 
+	// A command has ended, and somebody goes on with what it made: for a moment every change is listed at once.
+	void ShowNewest () noexcept { UrgentFrames = 30u; }
+
 	// The first item gets the keyboard, and with bSelect it is what is selected.
 	void FocusFirst (bool bSelect) noexcept
 	{
@@ -199,6 +202,7 @@ private:
 	// By the record in the view of Data (SRecordId::Value): two files may claim one id.
 	std::unordered_map<uint32, CachedTile_D> Tiles;
 	uint32 RemadeTiles = 0u;   // in this frame
+	uint32 UrgentFrames = 0u;
 
 	// ---- requests ----
 	std::optional<assets::SelectionEntry_D> ToScroll;

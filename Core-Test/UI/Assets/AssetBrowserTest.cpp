@@ -956,6 +956,19 @@ TEST(AssetBrowserTest, ARefusalOfTheBrowserGoesWithTheNextCommand)
 	world.Finish(true);
 	world.Run(3u);
 	EXPECT_TRUE(world.Browser.GetNotice().IsEmpty()) << "the line belongs to what that one says";
+
+	// One that was at work before, and that went well, leaves it there: nobody has read it yet.
+	SAssetCommand gone;
+	gone.Kind = AssetCommandKind_E::Delete;
+	gone.Items.push_back({ .From = kModels });
+	world.Take(std::move(gone));
+	world.Run(3u);
+	refuse();
+	const FString reason = world.Browser.GetNotice();
+	world.Finish(false);
+	world.Run(3u);
+	EXPECT_FALSE(world.View().FindFolder(kModels));
+	EXPECT_EQ(world.Browser.GetNotice(), reason);
 }
 
 TEST(AssetBrowserTest, ACopyOfAFolderIsOneThingWhereverItLies)

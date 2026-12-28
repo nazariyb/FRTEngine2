@@ -380,6 +380,17 @@ TEST(BrowserCommandsTest, ACopyIsSelectedWhateverItIsCalled)
 	world.Answer({ .Button = "Cancel" });
 	EXPECT_EQ(world.SelectedPaths(), (Names_T { "/Project/Запас_1" }));
 
+	// The next key right after it is for the copy.
+	world.GoTo(kProject);
+	world.ClickOn(world.TileAt(kTree));
+	world.Do(BrowserAction_E::Duplicate);
+	(void)world.Until([&] { return world.SelectedPaths() == Names_T { "/Project/Дерево_1.png" }; });
+	world.Run(2u);
+	world.Do(BrowserAction_E::Delete);
+	EXPECT_EQ(world.Browser.GetNotice(), "");
+	world.Answer({ .Button = "Delete" });
+	EXPECT_FALSE(world.View().FindFile("/Project/Дерево_1.png"));
+
 	// Several things at once, and the copy that comes back: a folder is one thing, whatever is in it.
 	world.Select({ kModel, "/Project/Порожня", kTree });
 	world.Do(BrowserAction_E::Duplicate);
