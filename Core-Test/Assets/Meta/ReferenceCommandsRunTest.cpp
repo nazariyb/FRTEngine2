@@ -350,6 +350,49 @@ TEST(ReferenceCommandsTest, WhatWasSavedInTheCodeIsReadBeforeAnIdGoes)
 	}
 }
 
+// What was taken back was right when it was done. By now somebody says the id again, and to do it once more would lose that.
+TEST(ReferenceCommandsTest, WhatTakesAnIdAwayIsAskedAgainWhenItIsDoneAgain)
+{
+	ReferenceWorld_T world("Ще раз");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n  - {}\n", kOldGuid, kOlderGuid));
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.Open();
+	(void)world.Run(MakePrune(kGuidA));
+	const Files_T pruned = world.Capture();
+	(void)world.End(world.Commands->Undo());
+	world.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Icon: {}\n", RefTo(kOldGuid)));
+	world.Scan();
+	const Files_T before = world.Capture();
+	const AssetCommandOutcome_D refused = world.End(world.Commands->Redo(), AssetCommandState_E::Refused);
+	EXPECT_EQ(DescribeProblems(refused.Problems), "it would do something else by now: run the command again instead");
+	EXPECT_EQ(world.ChangesSince(before), "");
+	EXPECT_EQ(world.Commands->DescribeRedo(), "Remove the aliases") << "when nobody says it any more, it can be done";
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.Scan();
+	(void)world.End(world.Commands->Redo());
+	EXPECT_EQ(world.ChangesSince(pruned), "");
+}
+
+// The same of a whole asset: somebody refers by now to a row of it that the other one does not have.
+TEST(ReferenceCommandsTest, AnAssetGoesAgainOnlyWhenTheOtherStillHasAllThatIsAskedOfIt)
+{
+	ReferenceWorld_T world("Ще раз2");
+	world.WriteTable("Дані/Набої.frt", kGuidA, "  Pistol: {}\n  Rifle: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidB, "  Pistol: {}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.Open();
+	(void)world.Run(MakeConsolidate(kGuidA, kGuidB));
+	(void)world.End(world.Commands->Undo());
+	world.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Rifle")));
+	world.Scan();
+	const Files_T before = world.Capture();
+	const AssetCommandOutcome_D refused = world.End(world.Commands->Redo(), AssetCommandState_E::Refused);
+	EXPECT_EQ(
+		DescribeProblems(refused.Problems),
+		"'/Project/Дані/Інші.frt' has nothing for 'Rifle' ('/Project/Зброя/Лук.frt' refers to it)");
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
 
 // ---------------- What is said ----------------
 

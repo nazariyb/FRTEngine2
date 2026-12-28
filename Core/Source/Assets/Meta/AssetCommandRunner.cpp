@@ -612,6 +612,54 @@ bool MakeFileOp (
 	return HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
 }
 
+// What an operation leaves of the files that it writes: what each holds, or, not valid, that it is gone.
+[[nodiscard]] std::map<FString, hash::SContentHash> FindResults (const SAssetOp& Op)
+{
+	std::map<FString, hash::SContentHash> results;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		switch (step.Kind)
+		{
+			case EAssetOpStep::WriteFile:
+				results[step.Path] = hash::HashContent(std::span<const uint8>(step.Bytes));
+				break;
+			case EAssetOpStep::CopyFile: results[step.ToPath] = step.Hash; break;
+			case EAssetOpStep::Move:
+				results[step.Path] = {};
+				results[step.ToPath] = step.Hash;
+				break;
+			case EAssetOpStep::Trash: results[step.Path] = {}; break;
+			case EAssetOpStep::MakeFolder:
+			case EAssetOpStep::RemoveEmptyFolder: break;
+		}
+	}
+	return results;
+}
+
+/**
+ * The Check of a redo that takes ids away: Again, which is what the command did the first time, has to be what it would do
+ * now. By now somebody may say an id that nobody said then.
+ */
+bool CheckRedo (
+	FileJob_T& Job,
+	const SAssetOp& Again,
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::vector<SDiagnostic>& OutProblems)
+{
+	SAssetOp now;
+	if (!MakeFileOp(Job, Writer, View, now, OutProblems))
+	{
+		return false;
+	}
+	if (FindResults(now) != FindResults(Again))
+	{
+		OutProblems.push_back(MakeRefusal({}, "it would do something else by now: run the command again instead"));
+		return false;
+	}
+	return true;
+}
+
 // Checks out Files, and adds the half of a pair that the version control system does not have. On a worker.
 void CheckOutFiles (CheckOutJob_T& Job)
 {
@@ -1791,14 +1839,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		return request;
 	}
 
+	[[nodiscard]] FileJob_T MakeFileJob (const SAssetCommand& Command) const
+	{
+		FileJob_T job;
+		job.Command = Command;
+		job.Context = MakeContext(Command);
+		job.Context.DirtyDocuments.clear();   // when it starts, they are asked
+		job.Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
+		return job;
+	}
+
 	void SendFileOp (Ticket_T& Ticket)
 	{
 		Ticket.Stage = Stage_E::UnderWay;
-		auto job = std::make_shared<FileJob_T>();
-		job->Command = Ticket.Command;
-		job->Context = MakeContext(Ticket.Command);
-		job->Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
-		job->Context.DirtyDocuments.clear();   // when it starts, they are asked
+		auto job = std::make_shared<FileJob_T>(MakeFileJob(Ticket.Command));
 		AssetOpRequest_D request = MakeRequest(Ticket);
 		request.MaxReplans = kMaxReplans;
 		request.Make = [job] (
@@ -2430,6 +2484,17 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const SAssetOpStep& step = op.Steps.front();
 			request.Mount = FindMount(step.ToPath.IsEmpty() ? step.Path : step.ToPath);
 			request.Op = op;
+			// Of one that stopped on its way a part is done already, and a plan would be about the rest.
+			if (const HistoryEntry_D* const entry = History.Find(move->Entry);
+				move->bRedo && move->Back.empty() && entry != nullptr && entry->Command != nullptr)
+			{
+				auto job = std::make_shared<FileJob_T>(MakeFileJob(*entry->Command));
+				request.Check = [job,
+					op] (const CAssetWriter& Writer, const CRegistryView& View, std::vector<SDiagnostic>& OutProblems)
+				{
+					return CheckRedo(*job, op, Writer, View, OutProblems);
+				};
+			}
 			request.OnDone =
 				[this, alive = std::weak_ptr(Alive), number = Ticket.Number, move] (const AssetOpOutcome_D& Outcome)
 			{
@@ -2867,6 +2932,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			entry.Ticket = Ticket.Number;
 			entry.Text = Ticket.Text;
 			entry.Ops = std::move(Ticket.Inverses);
+			entry.Command =
+				TakesIdsAway(Ticket.Command.Kind) ? std::make_shared<const SAssetCommand>(Ticket.Command) : nullptr;
 			entry.SelectionBefore = pending->SelectionBefore;
 			entry.SelectionAfter = pending->SelectionBefore;
 			if (!Ticket.Outcome.Assets.empty())
