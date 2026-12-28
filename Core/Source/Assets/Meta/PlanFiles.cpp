@@ -1097,11 +1097,23 @@ public:
 	{
 		if (Claimed.insert(FString(To).FoldCase()).second)
 		{
+			Claims.push_back(FString(To).FoldCase());
 			return true;
 		}
 		Refuse(
 			Subject, FString::Format("two files of this command would get the name '{}'", unicode::ToDisplayText(To)));
 		return false;
+	}
+
+	// The paths that were given so far; and all given since then are free again, for a part of the command that is refused alone.
+	[[nodiscard]] size_t CountClaims () const { return Claims.size(); }
+
+	void ForgetClaims (size_t Since)
+	{
+		for (; Claims.size() > Since; Claims.pop_back())
+		{
+			Claimed.erase(Claims.back());
+		}
 	}
 
 	/**
@@ -1571,6 +1583,7 @@ private:
 	}
 
 	std::unordered_set<FString> Claimed;                 // folded: the paths that this command gives
+	std::vector<FString> Claims;                         // the same, in the order in which they were given
 	std::unordered_set<FString> MadeFolders;             // folded
 	std::unordered_map<FString, FString> ClaimedNames;   // folded "alias:name" -> the file that gets it
 	std::unordered_map<FString, NameOwners_D> Names;
@@ -2918,9 +2931,13 @@ public:
 			PlanChoice_D& choice = Out.Choices.emplace_back();
 			choice.Subject = item.From;
 			choice.Proposed = item.To;
+			const size_t claims = CountClaims();
 			PlanLine(item, line, choice);
 			if (!Out.Refusals.empty())
 			{
+				// A file that this line and another one name is that one's to bring.
+				ForgetClaims(claims);
+				std::ranges::for_each(line.Places, [this] (const FString& Place) { Sources.erase(Place); });
 				choice.Refusal = Out.Refusals.front().Message;
 				choice.bSelected = false;
 				std::ranges::move(Out.Refusals, std::back_inserter(refused));
@@ -2971,6 +2988,7 @@ private:
 		std::filesystem::path Subject;
 		std::vector<File_D> Files;
 		std::vector<FString> Folders;
+		std::vector<FString> Places;   // its keys in Sources
 		bool bDecided = true;
 	};
 
@@ -3407,6 +3425,7 @@ private:
 			}
 			NoteDuplicateName(file);
 			Sources.emplace(place.FoldCase(), key);
+			Line.Places.push_back(place.FoldCase());
 			Line.Files.push_back(std::move(file));
 		}
 	}

@@ -1012,6 +1012,30 @@ TEST(PlanFilesTest, AModelBringsItsNeighboursAndOneThatLeavesItsFolderStaysAlone
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
+// A neighbour that two models share comes with the one that is imported, when the other is refused. (Fails when a refused line
+// keeps the places that it had taken before the refusal.)
+TEST(PlanFilesTest, ARefusedModelTakesNoSharedNeighbourAway)
+{
+	FileWorld_T world("Спільне");
+	world.WriteProject();
+	const FString broken = world.WriteOutside("Стіл.gltf", MakeGltfText("Спільне.bin", "Ялина.png"));
+	const FString whole = world.WriteOutside("Стілець.gltf", MakeGltfText("Спільне.bin", "Клен.png"));
+	(void)world.WriteOutside("Спільне.bin", "abcd");
+	(void)world.WriteOutside("Клен.png", MakePngText(30u));
+	(void)world.WriteOutside("Ялина.png", MakePngText(31u));
+	(void)world.WriteOutside("Ялина.png.meta", "Guid: [\n");
+	world.Open();
+	const AssetCommandOutcome_D outcome = world.Do(MakeCommand(
+		AssetCommandKind_E::Import,
+		{ OfPath(broken, "/Project/Меблі/Стіл.gltf"), OfPath(whole, "/Project/Меблі/Стілець.gltf") }));
+	EXPECT_TRUE(outcome.Text.Contains("cannot be read: mend it first")) << outcome.Text.CStr();
+	EXPECT_FALSE(world.Tree.Exists("/Project/Меблі/Стіл.gltf"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Стілець.gltf"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Клен.png"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Спільне.bin"));
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
 // A folder of the project that is a junction leads somewhere else: what an import replaces does not lie there, nor what a meta
 // there had lost. (Fails when only the places of new files are asked for the folders above them.)
 TEST(PlanFilesTest, AnImportReplacesNothingBehindALink)
