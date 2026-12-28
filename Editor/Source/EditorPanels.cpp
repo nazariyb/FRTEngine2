@@ -9,8 +9,6 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Browsing/EditorAssetState.h"
-#include "Assets/Meta/ProblemList.h"
-#include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Engine/Engine.h"
 
@@ -30,7 +28,6 @@ void EditorPanels_T::ForEachShown (TVisitor&& Visit)
 			Visit(TPanel::kName, Panel.bOpen);
 		}
 	};
-	Visit(CAssetsPanel::Name, AssetsPanel.bOpen);
 	visitShown(ContentBrowser);
 	Visit(CAssetProblemsPanel::Name, ProblemsPanel.bOpen);
 	Visit(CDataBrowserPanel::Name, DataBrowser.bOpen);
@@ -47,7 +44,6 @@ EditorPanels_T::EditorPanels_T (CEngine& InEngine)
 
 void EditorPanels_T::Draw (const EditorContext_H& Context)
 {
-	AssetsPanel.Draw(Context.Engine.GetAssetRegistry());
 	ContentBrowser.Draw(Context);
 	ProblemsPanel.Draw(Context);
 	DataBrowser.Draw(Context);
@@ -176,44 +172,7 @@ void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)
 
 void EditorPanels_T::ShowInBrowser (const assets::SelectionEntry_D& Entry)
 {
-	if constexpr (ContentBrowserPanel_T::kbShown)
-	{
-		ContentBrowser.Show(Entry);
-		return;
-	}
-	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	if (registry == nullptr)
-	{
-		return;
-	}
-	const assets::CRegistryView& view = registry->Live();
-	// The Assets panel lists it with the query that finds one entry, one folder, or what stands beside a file that is gone.
-	assets::SProblemEntry shown;
-	shown.Asset = Entry.Path;
-	std::optional<assets::SRecordId> record;
-	if (Entry.Asset.IsValid())
-	{
-		assets::SAssetData data;
-		record = view.Find(Entry.Asset);
-		if (!record.has_value() || !view.GetRecord(view.GetOwner(*record), data))
-		{
-			return;
-		}
-		record = view.GetOwner(*record);
-		shown.Asset = data.MountPath;
-	}
-	else
-	{
-		shown.bFolder = view.FindFolder(Entry.Path).has_value();
-		record = shown.bFolder ? std::nullopt : view.FindByPath(Entry.Path);
-	}
-	if (record.has_value())
-	{
-		shown.Type = assets::FormatColumnValues(view, *record, "$Type");
-	}
-	AssetsPanel.bOpen = true;
-	AssetsPanel.SetQuery(assets::MakeGoToQuery(shown));
-	ImGui::SetWindowFocus(CAssetsPanel::Name);
+	ContentBrowser.Show(Entry);
 }
 
 void EditorPanels_T::ShutDown ()

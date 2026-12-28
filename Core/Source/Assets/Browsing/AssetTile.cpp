@@ -228,7 +228,7 @@ AssetTile_D MakeAssetTile (const CRegistryView& View, SRecordId Record, const As
 
 	if (Sources.VcsStatus != nullptr)
 	{
-		if (const std::optional<VcsStatus_D> vcs = Sources.VcsStatus->Find(file.MountPath))
+		if (const std::optional<VcsStatus_D> vcs = Sources.VcsStatus->FindAsset(file.MountPath))
 		{
 			tile.Vcs = vcs->State;
 			tile.VcsOwner = vcs->Owner;

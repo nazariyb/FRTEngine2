@@ -3,7 +3,6 @@
 #include "Input/KeyScopes.h"
 
 #include "AssetProblemsPanel.h"
-#include "AssetsPanel.h"
 #include "ContentBrowserPanel.h"
 #include "DataBrowserPanel.h"
 #include "InspectorPanel.h"
@@ -68,7 +67,6 @@ public:
 	// Before the registry, the providers and the documents go (CEditor::ShutDown).
 	void ShutDown ();
 
-	CAssetsPanel AssetsPanel;
 	ContentBrowserPanel_T ContentBrowser;
 	CAssetProblemsPanel ProblemsPanel;
 	CDataBrowserPanel DataBrowser;

@@ -1508,6 +1508,37 @@ class MeshContents(unittest.TestCase):
                 self.assertIsInstance(self.check(name, broken), verify.StepFailed)
 
 
+class SmokeRegistryLines(unittest.TestCase):
+    """check_smoke_registry over smoke output this test writes: every panel's line has to be there, and in a template of
+    SMOKE_TEXTURES the Content Browser and the Data Browser have to find textures."""
+    LINES = ('[smoke]   ok    registry: 40 records, initial scan 12 ms\n',
+             '[smoke]   ok    the Content Browser finds 9 asset(s) with type:Texture\n',
+             '[smoke]   ok    the Asset problems panel lists 2 problem(s) in 1 asset(s), as RunValidation does with its options\n',
+             '[smoke]   ok    the Data Browser shows 9 of 9 record(s) of type:frt.Texture with a Width column\n',
+             '[smoke]   ok    the read-only registry runs the meta lifecycle, reporting only\n')
+
+    def check(self, name, text):
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        with mock.patch.object(gate, 'read_initial_scan'):
+            return gate.check_smoke_registry(name, 'Development', text, 'log')
+
+    def test_a_run_with_every_line_passes_and_names_what_was_found(self):
+        for name in verify.TEMPLATES:
+            with self.subTest(name=name):
+                self.assertEqual('registry: 40 records, 9 textures, 2 problems, initial scan 12 ms', self.check(name, ''.join(self.LINES)))
+
+    def test_a_run_without_one_of_the_lines_fails(self):
+        for left_out in self.LINES:
+            with self.subTest(left_out=left_out), self.assertRaises(verify.StepFailed):
+                self.check('Demo', ''.join(line for line in self.LINES if line != left_out))
+
+    def test_a_browser_that_finds_no_texture_fails_where_the_template_has_some(self):
+        text = ''.join(self.LINES).replace('finds 9', 'finds 0')
+        self.assertIn('0 textures', self.check('Blank', text))
+        with self.assertRaisesRegex(verify.StepFailed, 'the Content Browser of Demo finds no texture'):
+            self.check('Demo', text)
+
+
 class GeometryLines(unittest.TestCase):
     """The GpuGeometry pool's counts in place (M9a decisions 25, 44; M9b decisions 15, 22): check_geometry_line - a run that
     edits nothing has used = published = the world's cooked meshes once plus its drawn transient meshes once per build, replaced

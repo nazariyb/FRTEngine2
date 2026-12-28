@@ -149,7 +149,7 @@ TEST(QueryBarTest, WhatAppliesToTheWholeQueryBelongsToNoAlternative)
 			}
 		}
 	}
-	EXPECT_EQ(ui::RemoveQueryChip("a limit:5 or b", ui::FindQueryChips("a limit:5 or b")[0]), "b limit:5");
+	EXPECT_EQ(ui::RemoveQueryChip("a limit:5 or b", ui::FindQueryChips("a limit:5 or b")[0]), "limit:5 b");
 }
 
 TEST(QueryBarTest, EscClearsTheTextAndThenLeavesTheField)

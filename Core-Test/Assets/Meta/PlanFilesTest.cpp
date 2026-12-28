@@ -343,6 +343,38 @@ TEST(PlanFilesTest, AMovedFolderTakesEverythingAlong)
 		std::vector<FString> { "/Project/Модель/Ящик.gltf" });
 }
 
+// Whoever names a folder by its path hears where it goes before it is there, and an undo takes it back. (Fails when the moves are
+// told at the end only, when an undo tells those of its command, and when they come in the command's order there.)
+TEST(PlanFilesTest, AMoveSaysWhereItsFoldersGoAndAnUndoWhereTheyComeBackTo)
+{
+	FileWorld_T world("Куди теки");
+	world.WriteProject();
+	world.Open();
+	using Steps_T = std::vector<FolderStep_D>;
+	const Steps_T there = { { "/Project/Модель", "/Project/Речі/Ящики" }, { "/Project/Зброя", "/Project/Луки" } };
+	const Steps_T back = { { "/Project/Луки", "/Project/Зброя" }, { "/Project/Речі/Ящики", "/Project/Модель" } };
+	const auto expectMoved = [&world] (uint64 Ticket, const Steps_T& Steps)
+	{
+		const AssetCommandOutcome_D before = world.Commands->GetOutcome(Ticket);
+		EXPECT_NE(before.State, AssetCommandState_E::Applied);
+		EXPECT_EQ(before.Moved, Steps);
+		const AssetCommandOutcome_D after = world.Commands->WaitFor(Ticket);
+		EXPECT_EQ(after.State, AssetCommandState_E::Applied) << world.Describe(after).CStr();
+		EXPECT_EQ(after.Moved, Steps);
+	};
+	expectMoved(
+		world.Commands->Submit(MakeCommand(
+			AssetCommandKind_E::Move,
+			{
+				OfPath(there[0].From, there[0].To), OfAsset(1u, "/Project/Речі/Дерево.png"),
+				OfPath(there[1].From, there[1].To)
+			})),
+		there);
+	expectMoved(world.Commands->Undo(), back);
+	expectMoved(world.Commands->Redo(), there);
+	EXPECT_EQ(world.Do(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Луки") })).Moved, Steps_T {});
+}
+
 // A model that goes alone loses sight of its texture, and a texture that goes alone is lost to its model; "Move together" takes
 // both, at their places to each other. (Fails when the plan lists by GUID edges, and when the set is not closed.)
 TEST(PlanFilesTest, AMoveNamesWhoUsesTheFilesByPathAndTakesThemTogether)
@@ -404,9 +436,20 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	world.WriteAsset("/Project/Модель/Обруч.png", MakePngText(21u), 8u);
 	world.Open();
 	SAssetCommand hoop = MakeCommand(AssetCommandKind_E::Move, { OfAsset(8u, "/Project/Нове/Обруч.png") });
-	EXPECT_EQ(world.Plan(hoop).Uses.size(), 1u);
+	const AssetCommandPlan_D alone = world.Plan(hoop);
+	EXPECT_EQ(alone.Uses.size(), 1u);
+	std::vector<FString> along = alone.GoAlong;
+	std::ranges::sort(along);
+	EXPECT_EQ(
+		along,
+		(std::vector<FString> {
+			"/Project/Модель/Бочка.gltf", "/Project/Модель/Текстури/Кора.png", "/Project/Модель/Ящик.bin",
+			"/Project/Модель/Ящик.gltf"
+		}))
+		<< "known before anybody answers";
 	hoop.Options.bMoveTogether = true;
 	const AssetCommandPlan_D together = world.Plan(hoop);
+	EXPECT_TRUE(together.GoAlong.empty()) << "they are among what moves";
 	EXPECT_TRUE(std::ranges::any_of(together.Notes, [] (const FString& Note)
 	{
 		return Note.Contains("4 more files go from '/Project/Модель' to '/Project/Нове'");
@@ -419,6 +462,27 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	}
 	EXPECT_TRUE(world.Tree.Exists("/Project/Модель/читай.xyz")) << "nothing leads to it";
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
+// A glTF writes "Моя діжка.bin" as "%D0%9C...%20...bin", and the registry keeps both names, in case a file with the other one
+// comes.
+TEST(PlanFilesTest, OnlyWhatIsThereStaysBehind)
+{
+	FileWorld_T world("Дві назви");
+	world.WriteProject();
+	world.WriteAsset(
+		"/Project/Модель/Діжка.gltf",
+		MakeGltfText("%D0%9C%D0%BE%D1%8F%20%D0%B4%D1%96%D0%B6%D0%BA%D0%B0.bin", "Нема.png"), 7u);
+	world.Tree.Write("/Project/Модель/Моя діжка.bin", "1234");
+	world.Open();
+	const AssetCommandPlan_D move =
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfAsset(7u, "/Project/Нове/Діжка.gltf") }));
+	EXPECT_EQ(move.LeftBehind, std::vector<FString> {});
+	EXPECT_TRUE(
+		std::ranges::contains(GetSteps(move), "Move /Project/Модель/Моя діжка.bin -> /Project/Нове/Моя діжка.bin"));
+	const AssetCommandPlan_D copy =
+		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Нове/Діжка.gltf") }));
+	EXPECT_FALSE(std::ranges::any_of(copy.LeftBehind, [] (const FString& Path) { return Path.Contains("%"); }));
 }
 
 // (Fails when the plan says only that no files are written there, and Submit alone has the reason.)
@@ -889,6 +953,45 @@ TEST(PlanFilesTest, ACopyIsAnAssetOfItsOwnWithTheNextFreeName)
 		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Інше/Спис.frt") }));
 	ASSERT_EQ(twice.Refusals.size(), 1u);
 	EXPECT_EQ(twice.Refusals[0].Code, Name001);
+}
+
+// What is dropped into a folder comes under its own name, or under the next free one after it. (Fails when the place is taken as
+// it was asked for: the type has the name of a data asset already, and two files cannot have one name.)
+TEST(PlanFilesTest, ACopyThatKeepsBothTakesTheNextNameWhereItGoes)
+{
+	FileWorld_T world("Обидві");
+	world.WriteProject();
+	world.WriteAsset("/Project/Інше/Дерево.png", MakePngText(41u), 41u);
+	world.WriteAsset("/Project/Інше/Кора_3.png", MakePngText(42u), 42u);
+	world.Open();
+	const auto copyTo = [&world] (std::vector<std::pair<const char*, const char*>> Places)
+	{
+		SAssetCommand command = MakeCommand(AssetCommandKind_E::Duplicate, {});
+		for (const auto& [from, to] : Places)
+		{
+			command.Items.push_back(OfPath(from, to));
+			command.Items.back().OnTaken = OnTaken_E::KeepBoth;
+		}
+		const AssetCommandPlan_D plan = world.Plan(command);
+		EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+		(void)world.Do(command);
+	};
+	copyTo({ { "/Project/Модель/Текстури/Кора.png", "/Project/Інше/Кора.png" } });
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Кора.png").IsValid()) << "the name is free";
+	copyTo({ { "/Project/Інше/Кора_3.png", "/Project/Зброя/Кора_3.png" } });
+	EXPECT_TRUE(world.GuidAt("/Project/Зброя/Кора_3.png").IsValid()) << "a number that is free stays";
+	copyTo({
+		{ "/Project/Дерево.png", "/Project/Інше/Дерево.png" },
+		{ "/Project/Інше/Дерево.png", "/Project/Інше/Дерево.png" }
+	});
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Дерево_1.png").IsValid());
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Дерево_2.png").IsValid());
+	copyTo({ { "/Project/Зброя/Rifle.frt", "/Project/Інше/Rifle.frt" } });
+	EXPECT_TRUE(world.GuidAt("/Project/Інше/Rifle_1.frt").IsValid()) << "its type has that name in another folder";
+	copyTo({ { "/Project/Модель", "/Project/Інше/Модель" } });
+	copyTo({ { "/Project/Модель", "/Project/Інше/Модель" } });
+	EXPECT_TRUE(world.Tree.Exists("/Project/Інше/Модель/Ящик.gltf"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Інше/Модель_1/Ящик.gltf"));
 }
 
 // No edge leads from a copied folder to what was copied: not by an id, a path, a primary name, nor by a URI to a name that a file

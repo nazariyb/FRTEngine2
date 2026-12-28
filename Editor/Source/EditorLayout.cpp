@@ -1,10 +1,15 @@
 #include "EditorLayout.h"
 
+#include <algorithm>
+
 #include "imgui_internal.h"
 
 #include "AssetProblemsPanel.h"
-#include "AssetsPanel.h"
+#include "ContentBrowserPanel.h"
+#include "DataBrowserPanel.h"
 #include "InspectorPanel.h"
+#include "ReferenceViewerPanel.h"
+#include "TableEditorPanel.h"
 
 
 namespace frt::editor
@@ -15,14 +20,26 @@ namespace
 const char* const DockSpaceName = "FRT.Editor.DockSpace";
 
 // Panels the default layout places, by window name: the viewports (CViewportPanel), the
-// debug tools' panels (CDebugTools), the Assets panel (CAssetsPanel::Name), the Asset problems panel
-// (CAssetProblemsPanel::Name) and the inspector (CInspectorPanel::Name).
+// debug tools' panels (CDebugTools), the inspector (CInspectorPanel::Name), the Asset problems panel
+// (CAssetProblemsPanel::Name) and what is a tab beside that one.
 const char* const ScenePanel = "Scene";
 const char* const GamePanel = "Game";
 const char* const RendererPanel = "Renderer";
 const char* const SkyPanel = "Sky / Sun";
 const char* const EditorPanel = "Editor";
 const char* const StatsPanel = "Stats";
+
+const char* const kBesideProblems[] = {
+	ContentBrowserPanel_T::kName, CDataBrowserPanel::Name, TableEditorPanel_T::kName, ReferenceViewerPanel_T::kName
+};
+
+// What a layout from before the Asset problems panel has at the bottom, the likeliest first: "Assets" was a panel then.
+const char* const kOlderAtBottom[] = { CDataBrowserPanel::Name, "Assets", StatsPanel };
+
+[[nodiscard]] bool IsKnownToLayout (const char* Name)
+{
+	return ImGui::FindWindowSettingsByID(ImHashStr(Name)) != nullptr || ImGui::FindWindowByName(Name) != nullptr;
+}
 }
 
 
@@ -39,9 +56,41 @@ bool CEditorLayout::Draw ()
 		bResetRequested = false;
 		bBuilt = true;
 	}
+	else if (!bPanelsAdded)
+	{
+		AddNewPanels();
+	}
+	bPanelsAdded = true;
 
 	ImGui::DockSpaceOverViewport(dockSpace, viewport, ImGuiDockNodeFlags_None);
 	return bBuilt;
+}
+
+void CEditorLayout::AddNewPanels ()
+{
+	ImGuiID node = 0u;
+	const auto findNode = [&node] (const char* Name)
+	{
+		const ImGuiWindowSettings* const settings = ImGui::FindWindowSettingsByID(ImHashStr(Name));
+		node = settings != nullptr ? settings->DockId : 0u;
+		return node != 0u;
+	};
+	const bool bOlder = !IsKnownToLayout(CAssetProblemsPanel::Name);
+	if (bOlder ? std::ranges::none_of(kOlderAtBottom, findNode) : !findNode(CAssetProblemsPanel::Name))
+	{
+		return;   // it floats, which somebody wanted: so do they
+	}
+	if (bOlder)
+	{
+		ImGui::DockBuilderDockWindow(CAssetProblemsPanel::Name, node);
+	}
+	for (const char* const name : kBesideProblems)
+	{
+		if (!IsKnownToLayout(name))
+		{
+			ImGui::DockBuilderDockWindow(name, node);
+		}
+	}
 }
 
 void CEditorLayout::BuildDefault (ImGuiID DockSpace)
@@ -66,9 +115,12 @@ void CEditorLayout::BuildDefault (ImGuiID DockSpace)
 	ImGui::DockBuilderDockWindow(CInspectorPanel::Name, right);
 	ImGui::DockBuilderDockWindow(SkyPanel, rightBottom);
 	ImGui::DockBuilderDockWindow(EditorPanel, rightBottom);
-	// The Assets and Asset problems panels share the bottom with Stats, so the viewports keep their size.
-	ImGui::DockBuilderDockWindow(CAssetsPanel::Name, bottom);
+	// The panels about assets share the bottom with Stats, so the viewports keep their size.
 	ImGui::DockBuilderDockWindow(CAssetProblemsPanel::Name, bottom);
+	for (const char* const name : kBesideProblems)
+	{
+		ImGui::DockBuilderDockWindow(name, bottom);
+	}
 	ImGui::DockBuilderDockWindow(StatsPanel, bottom);
 	ImGui::DockBuilderFinish(DockSpace);
 }

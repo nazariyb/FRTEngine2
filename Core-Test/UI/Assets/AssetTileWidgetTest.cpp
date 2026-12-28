@@ -225,6 +225,42 @@ TEST(AssetTileWidgetTest, ARightClickOnAnotherTileLosesNothingThatIsBeingTyped)
 	}
 }
 
+TEST(AssetTileWidgetTest, ASignSaysNothingThroughWhatIsOverIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Tiles[0].Badges.push_back({ AssetBadge_E::Failed, true, "Failed: no picture" });
+	bool bMenu = false;
+	world.DrawContent = [&]
+	{
+		world.DrawAll();
+		if (bMenu && !ImGui::IsPopupOpen("menu"))
+		{
+			ImGui::OpenPopup("menu");
+		}
+		if (ImGui::BeginPopup("menu"))
+		{
+			ImGui::MenuItem("Rename");
+			ImGui::EndPopup();
+		}
+	};
+	world.Open();
+	const auto isSaid = []
+	{
+		return std::ranges::any_of(ImGui::GetCurrentContext()->Windows, [] (const ImGuiWindow* Window)
+		{
+			return Window->Active && !Window->Hidden && (Window->Flags & ImGuiWindowFlags_Tooltip) != 0;
+		});
+	};
+	const ImVec2 corner = world.PlaceOf("Rock2").Min;
+	world.MoveTo(ImVec2(corner.x + 9.0f, corner.y + 9.0f));
+	world.Run(3u);
+	EXPECT_TRUE(isSaid());
+	bMenu = true;
+	world.Run(5u);
+	EXPECT_FALSE(isSaid());
+}
+
 TEST(AssetTileWidgetTest, ADragTakesWhatIsSelectedOrTheOneAssetUnderIt)
 {
 	FRT_TEST_MEMORY_POOL();

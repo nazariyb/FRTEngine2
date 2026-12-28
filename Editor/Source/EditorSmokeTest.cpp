@@ -5726,10 +5726,10 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	};
 	static const SStep steps[] = {
 		{ 2u, "camera controller", [] (CEditorSmokeTest& T, CEditor&, CEngine&) { T.CheckCameraController(); } },
-		// The asset registry's initial scan was complete before the first BuildWorld; the Assets panel lists what a
+		// The asset registry's initial scan was complete before the first BuildWorld; the Content Browser finds what a
 		// query of it matches (read-only, nothing here writes).
 		{ 3u, "asset registry", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckAssetRegistry(E, G); } },
-		{ 6u, "Assets panel", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckAssetsPanel(E, G); } },
+		{ 6u, "Content Browser", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckContentBrowser(E, G); } },
 		// The Data Browser's view model lists what the registry answers for type:frt.Texture, with the type's columns (open or
 		// not: its state, not ImGui's, is checked).
 		{
@@ -5790,8 +5790,8 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 				browser.bOpen = false;
 			}
 		},
-		// The Asset problems panel lists what `validate` does (and comes to the front for a capture); its "Go to" queries
-		// the Assets panel, checked two frames later.
+		// The Asset problems panel lists what `validate` does (and comes to the front for a capture); its "Go to" shows
+		// the asset in the Content Browser, checked two frames later.
 		{
 			8u, "Asset problems panel",
 			[] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckProblemsPanel(E, G); }
@@ -6788,30 +6788,30 @@ void CEditorSmokeTest::CheckAssetRegistry (CEditor& Editor, CEngine& Engine)
 	{
 		Log("  skip  registry tree cache: the engine has no DDC");
 	}
-	Editor.GetAssetsPanel().SetQuery(AssetsPanelQuery);
+	Editor.GetContentBrowser().GoTo({}, kBrowserQuery);
 }
 
-void CEditorSmokeTest::CheckAssetsPanel (CEditor& Editor, CEngine& Engine)
+void CEditorSmokeTest::CheckContentBrowser (CEditor& Editor, CEngine& Engine)
 {
 	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 	if (registry == nullptr)
 	{
 		return;
 	}
-	// What the registry itself answers, against what the panel shows (its tab may be behind Stats: its state, not
-	// ImGui's, is checked).
+	// What the registry itself answers, against what the browser shows below every folder.
 	std::vector<assets::SRecordId> records;
-	const std::optional<uint32> matched = registry->Live().RunText(AssetsPanelQuery, records);
-	const CAssetsPanel& panel = Editor.GetAssetsPanel();
+	const std::optional<uint32> matched = registry->Live().RunText(kBrowserQuery, records);
+	const ui::AssetBrowser_T* const browser = Editor.GetContentBrowser().GetBrowser();
+	const assets::CDataView* const shown = browser != nullptr ? &browser->GetPane().GetData() : nullptr;
 	Check(
-		panel.GetError().IsEmpty() && panel.GetShownRevision() == registry->GetRevision(),
-		"the Assets panel ran its query on the current revision");
+		shown != nullptr && shown->GetError().IsEmpty() && shown->GetShownRevision() == registry->GetRevision(),
+		"the Content Browser searched the current revision");
 	Check(
-		matched.has_value() && panel.GetResultCount() == *matched
-			&& panel.GetShownCount() == std::min(*matched, CAssetsPanel::DefaultLimit),
+		browser != nullptr && matched.has_value() && browser->GetQuery() == kBrowserQuery
+			&& browser->GetPane().GetAssetCount() == *matched,
 		FString::Format(
-			"the Assets panel shows {} of {} record(s) of {}", panel.GetShownCount(), panel.GetResultCount(),
-			AssetsPanelQuery));
+			"the Content Browser finds {} asset(s) with {}",
+			browser != nullptr ? browser->GetPane().GetAssetCount() : 0u, kBrowserQuery));
 }
 
 void CEditorSmokeTest::CheckProblemsPanel (CEditor& Editor, CEngine& Engine)
@@ -6960,15 +6960,13 @@ void CEditorSmokeTest::CheckProblemsPanel (CEditor& Editor, CEngine& Engine)
 		}
 	}
 	GoToEntry = entries[target];   // the entry itself: a later list may hold it at another index
-	GoToQuery = assets::MakeGoToQuery(entries[target]);
-	bGoToListsSomething = !entries[target].Type.IsEmpty() || entries[target].bFolder;   // an orphan meta's folder may hold none
 }
 
 void CEditorSmokeTest::GoToProblem (CEditor& Editor)
 {
-	if (!GoToQuery.IsEmpty())
+	if (GoToEntry.has_value())
 	{
-		Editor.GetProblemsPanel().GoTo(Editor.MakeContext(), GoToEntry);
+		Editor.GetProblemsPanel().GoTo(Editor.MakeContext(), *GoToEntry);
 	}
 }
 
@@ -6989,19 +6987,29 @@ void CEditorSmokeTest::CheckProblemsDrawn (CEditor& Editor)
 void CEditorSmokeTest::CheckProblemsGoTo (CEditor& Editor, CEngine& Engine)
 {
 	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	if (registry == nullptr || GoToQuery.IsEmpty())
+	const ui::AssetBrowser_T* const browser = Editor.GetContentBrowser().GetBrowser();
+	if (registry == nullptr || browser == nullptr || !GoToEntry.has_value())
 	{
 		return;
 	}
-	const CAssetsPanel& assets = Editor.GetAssetsPanel();
+	// An asset is selected in its folder; a folder is gone into; of a file that is gone, its folder is shown.
+	const FStringView folder = browser->GetSearch().Folder;
+	assets::SAssetData selected;
+	const EditorContext_H context = Editor.MakeContext();
+	const assets::SelectionEntry_D* const focused = context.Selection.GetFocused();
+	const std::optional<assets::SRecordId> record =
+		focused != nullptr ? context.View->Find(focused->Asset) : std::nullopt;
+	const bool bSelected =
+		record && context.View->GetRecord(*record, selected) && selected.MountPath == GoToEntry->Asset;
+	const FStringView parent = assets::GetMountPathParent(GoToEntry->Asset);
 	Check(
-		assets.GetQuery() == GoToQuery && assets.GetError().IsEmpty()
-			&& (assets.GetResultCount() > 0u || !bGoToListsSomething),
+		browser->GetSearch().Text.IsEmpty()
+			&& (GoToEntry->bFolder
+				? folder == GoToEntry->Asset
+				: folder == parent && (bSelected || GoToEntry->Type.IsEmpty())),
 		FString::Format(
-			"the Asset problems panel's Go to lists {} record(s) in the Assets panel ({})", assets.GetResultCount(),
-			GoToQuery));
-	// Back to what the Assets panel showed.
-	Editor.GetAssetsPanel().SetQuery(AssetsPanelQuery);
+			"the Asset problems panel's Go to shows {} in the Content Browser ({})", GoToEntry->Asset,
+			folder.IsEmpty() ? FStringView("All") : folder));
 }
 
 void CEditorSmokeTest::SelectNamedEntity (CEditor& Editor, uint32 Which)

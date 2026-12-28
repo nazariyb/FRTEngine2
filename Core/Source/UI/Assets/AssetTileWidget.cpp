@@ -480,6 +480,10 @@ AssetTileClick_D DrawAssetTile (const assets::AssetTile_D& Tile, const AssetTile
 			min, max, ImGui::GetColorU32(border), ImGui::GetStyle().FrameRounding, 0, std::max(em * 0.1f, 1.0f));
 	}
 	FString tooltip = DrawSigns(Tile, min, picture);
+	if (!bHovered)
+	{
+		tooltip.Clear();   // a menu or another window is over the sign
+	}
 
 	// ---- the texts ----
 	const float pad = em * 0.2f;

@@ -1925,22 +1925,10 @@ private:
 		{
 			visit(root.Item);
 		}
-		const auto take = [&] (const FString& Path)
+		for (FString& path : FindLinked(std::move(waiting)))
 		{
-			const bool bThere = std::ranges::any_of(
-				Roots, [&Path] (const Root_D& Root) { return IsMountPathAtOrBelow(Path, Root.Item.Path, false); });
-			if (bThere || FindFile(Path) != Path || !ResolveIn(*Context.Writer, Path).has_value())
-			{
-				return;   // what is missing, or lies in the engine, cannot come along: it is in the lists
-			}
-			Roots.push_back(Root_D { Item_D { Path, FindRecord(Path), false }, {} });
-			waiting.push_back(Path);
-		};
-		while (!waiting.empty())
-		{
-			const FString path = std::move(waiting.back());
-			waiting.pop_back();
-			ForEachLink(path, [&] (const FString& Other, bool, FStringView, SRecordId) { take(Other); });
+			const std::optional<SRecordId> record = FindRecord(path);
+			Roots.push_back(Root_D { Item_D { std::move(path), record, false }, {} });
 		}
 		if (!Out.Refusals.empty())
 		{
@@ -1979,6 +1967,32 @@ private:
 		return true;
 	}
 
+	// What one link by path after another leads to from the files that wait, without what the roots hold.
+	[[nodiscard]] std::vector<FString> FindLinked (std::vector<FString> Waiting)
+	{
+		std::vector<FString> linked;
+		std::unordered_set<FString> seen;
+		while (!Waiting.empty())
+		{
+			const FString path = std::move(Waiting.back());
+			Waiting.pop_back();
+			ForEachLink(path, [&] (const FString& Other, bool, FStringView, SRecordId)
+			{
+				const bool bThere = std::ranges::any_of(
+					Roots,
+					[&Other] (const Root_D& Root) { return IsMountPathAtOrBelow(Other, Root.Item.Path, false); });
+				if (bThere || !seen.insert(Other).second || FindFile(Other) != Other
+					|| !ResolveIn(*Context.Writer, Other).has_value())
+				{
+					return;   // what is missing, or lies in the engine, cannot come along: it is in the lists
+				}
+				linked.push_back(Other);
+				Waiting.push_back(Other);
+			});
+		}
+		return linked;
+	}
+
 	// ---- What breaks ----
 
 	[[nodiscard]] const FString& GetNewPath (const FString& Path) const
@@ -2004,7 +2018,7 @@ private:
 				{
 					AddUse(User, FieldPath, AssetUseKind_E::Path);
 				}
-				else if (!bUser && !Moves.contains(Other) && !IsStillFound(moved.From, Other))
+				else if (!bUser && !Moves.contains(Other) && !IsStillFound(moved.From, Other) && FindFile(Other))
 				{
 					Out.LeftBehind.push_back(Other);
 				}
@@ -2015,6 +2029,16 @@ private:
 			return !Use.Path.IsEmpty() && MovedRecords.contains(Use.Resolved.Guid);
 		});
 		SortUses();
+		const auto isFileUse = [] (const AssetUse_D& Use) { return Use.Kind == AssetUseKind_E::Path; };
+		if (!Command.Options.bMoveTogether && (!Out.LeftBehind.empty() || std::ranges::any_of(Out.Uses, isFileUse)))
+		{
+			std::vector<FString> files;
+			for (const Moved_D& moved : Files)
+			{
+				files.push_back(moved.From);
+			}
+			Out.GoAlong = FindLinked(std::move(files));
+		}
 	}
 
 	// ---- The steps ----
@@ -2659,15 +2683,15 @@ public:
 		{
 			return false;
 		}
-		for (const auto& [item, to] : Roots)
+		for (const auto& [item, asked] : Roots)
 		{
 			if (item.bFolder)
 			{
-				PlaceFolder(item.Path, to);
+				PlaceFolder(item.Path, asked);
 			}
 			else
 			{
-				PlaceFile(item, to);
+				PlaceFile(item, asked);
 			}
 		}
 		if (Out.Refusals.empty())
@@ -2720,7 +2744,7 @@ private:
 				continue;
 			}
 			items.push_back(*found);
-			Roots.emplace_back(std::move(*found), item.To);
+			Roots.emplace_back(std::move(*found), item);
 		}
 		RefuseNested(items, "duplicated");
 		if (Roots.empty() && Out.Refusals.empty())
@@ -2730,12 +2754,27 @@ private:
 		return Out.Refusals.empty();
 	}
 
-	void PlaceFile (const Item_D& Item, const FString& To)
+	// Where the copy of From goes: where it was asked for, or to the next free name.
+	[[nodiscard]] FString FindTarget (
+		const FString& From,
+		const AssetCommandItem_D& Asked,
+		bool bFolder,
+		FStringView Alias)
+	{
+		if (Asked.To.IsEmpty())
+		{
+			return FindNextName(From, bFolder, Alias);
+		}
+		return Asked.OnTaken != OnTaken_E::KeepBoth || FindFreeName(Asked.To, bFolder, Alias) == Asked.To
+			? Asked.To
+			: FindNextName(Asked.To, bFolder, Alias);
+	}
+
+	void PlaceFile (const Item_D& Item, const AssetCommandItem_D& Asked)
 	{
 		const std::optional<PrimaryName_D> name = Item.Record.has_value() ? GetNameOfFile(*Item.Record) : std::nullopt;
 		const FStringView alias = name.has_value() ? name->Alias.View() : FStringView();
-		const FString wanted = To.IsEmpty() ? FindNextName(Item.Path, false, alias) : To;
-		const std::optional<FString> to = TakeTarget(wanted, false, Item.Path);
+		const std::optional<FString> to = TakeTarget(FindTarget(Item.Path, Asked, false, alias), false, Item.Path);
 		if (!to.has_value()
 			|| (name.has_value()
 				&& !TakeName(alias, GetAssetStem(GetMountPathLeaf(*to)), *to, [] (SRecordId) { return false; })))
@@ -2745,14 +2784,14 @@ private:
 		Copies.push_back(Copy_D { Item.Path, *to, Item.Record, FindMeta(Item.Path), {}, {}, {} });
 	}
 
-	void PlaceFolder (const FString& From, const FString& To)
+	void PlaceFolder (const FString& From, const AssetCommandItem_D& Asked)
 	{
-		if (!To.IsEmpty() && IsMountPathAtOrBelow(To.FoldCase(), From.FoldCase(), false) && To.Len() > From.Len())
+		if (IsMountPathAtOrBelow(Asked.To.FoldCase(), From.FoldCase(), false) && Asked.To.Len() > From.Len())
 		{
 			Refuse(From, FString::Format("'{}' cannot go into itself", unicode::ToDisplayText(From)));
 			return;
 		}
-		const std::optional<FString> to = TakeTarget(To.IsEmpty() ? FindNextName(From, true, {}) : To, true, From);
+		const std::optional<FString> to = TakeTarget(FindTarget(From, Asked, true, {}), true, From);
 		Tree_D tree;
 		if (!to.has_value() || !ListTree(From, tree))
 		{
@@ -3107,7 +3146,7 @@ private:
 			ForEachLink(copy.From, [&] (const FString& Other, bool bUser, FStringView, SRecordId)
 			{
 				const bool bComes = moves.contains(Other);
-				if (!bUser && !bComes
+				if (!bUser && !bComes && FindFile(Other)
 					&& GetRelativeName(GetMountPathParent(copy.From), Other)
 						!= GetRelativeName(GetMountPathParent(copy.To), Other))
 				{
@@ -3118,7 +3157,7 @@ private:
 		SortUses();
 	}
 
-	std::vector<std::pair<Item_D, FString>> Roots;
+	std::vector<std::pair<Item_D, AssetCommandItem_D>> Roots;
 	std::vector<Copy_D> Copies;
 	std::vector<FString> NewFolders;
 	std::vector<ReferenceChange_D> Changes;   // from each original to its copy

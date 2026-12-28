@@ -212,6 +212,7 @@ public:
 		assets::SAssetRegistryDesc desc;
 		desc.Mounts = std::make_shared<const assets::CMountTable>(Tree.Mounts);
 		desc.Pool = &Pool;
+		desc.Watcher = Watcher;
 		desc.bWriter = true;
 		desc.bLoadSnapshots = false;
 		desc.bSnapshotAtShutDown = false;
@@ -386,6 +387,9 @@ public:
 	CScopedTestTypes Types;
 	jobs::CWorkerPool Pool;
 	assets::SLifecycleDesc Lifecycle;
+	// Of the project's folders, for the next Open: what somebody does to the files is seen by itself then. It outlives the
+	// registry. Null: only a scan sees it.
+	assets::CFileWatcherService* Watcher = nullptr;
 	std::unique_ptr<assets::CAssetRegistry> Registry;
 	std::unique_ptr<assets::AssetCommands_T> Commands;
 	uint64 Now = 0u;

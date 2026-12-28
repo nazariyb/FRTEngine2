@@ -12,6 +12,7 @@
 namespace frt::assets
 {
 class CRegistryView;
+class VcsStatusTable_T;
 struct EditorAssetState_D;
 struct SAssetId;
 }
@@ -30,7 +31,8 @@ struct ReferenceCellHost_H
 	// Whose fields these are, where the ids do not say it: a text that names nothing stays in its field, and another object
 	// drawn in the same place does not show it.
 	FString Object;
-	bool bScanning = false;   // the view does not know every asset yet: what is missing in it is not called gone
+	bool bScanning = false;                                // the view does not know every asset yet: what is missing in it is not called gone
+	const assets::VcsStatusTable_T* VcsStatus = nullptr;   // for the picker
 };
 
 

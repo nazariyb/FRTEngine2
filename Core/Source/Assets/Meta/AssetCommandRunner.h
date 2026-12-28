@@ -10,6 +10,7 @@
 #include "CoreTypes.h"
 #include "Enum.h"
 #include "Assets/AssetId.h"
+#include "Assets/Browsing/FolderSteps.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Containers/String.h"
@@ -119,6 +120,7 @@ struct AssetCommandPlan_D
 	std::vector<SDiagnostic> Refusals;     // not empty: it cannot be done, and Submit refuses with them
 	std::vector<AssetUse_D> Uses;          // who uses what the command touches
 	std::vector<FString> LeftBehind;       // mount paths: used by path by what moves, and not moving along
+	std::vector<FString> GoAlong;          // Move, where something breaks: what bMoveTogether would take along
 	std::vector<FString> DirtyDocuments;   // mount paths: open with unsaved changes, and to be saved first
 	std::vector<FString> Notes;            // sentences: what the command does beside what its name says
 	std::vector<PlanChoice_D> Choices;
@@ -148,6 +150,10 @@ struct AssetCommandOutcome_D
 	uint32 FilesTotal = 0u;
 	std::vector<SDiagnostic> Problems;
 	std::vector<SAssetId> Assets;   // what was made or moved: selected afterwards
+	std::vector<FString> Folders;   // that were made, without those in them; one is selected with all that is in it
+	// The folders that it moves, an undo and a redo too: known before it begins, and true once it is Applied. Whoever names a
+	// folder by its path follows them.
+	std::vector<FolderStep_D> Moved;
 };
 
 

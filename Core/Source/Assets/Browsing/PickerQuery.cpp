@@ -125,7 +125,8 @@ std::vector<SRecordId> FindPickable (
 	const CRegistryView& View,
 	const PickerRequest_D& Request,
 	std::span<const SAssetId> Assets,
-	const SAssetQuery& Typed)
+	const SAssetQuery& Typed,
+	std::shared_ptr<const VcsSnapshot_D> Vcs)
 {
 	std::vector<SRecordId> found;
 	SAssetQuery query = Typed;
@@ -152,7 +153,7 @@ std::vector<SRecordId> FindPickable (
 	query.OffsetCount = 0u;
 	SCompiledQuery compiled;
 	std::vector<SRecordId> matched;
-	if (!View.Compile(query, compiled))
+	if (!CompileQuery(View, query, std::move(Vcs), compiled))
 	{
 		return {};
 	}

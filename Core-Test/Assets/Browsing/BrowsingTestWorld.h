@@ -92,6 +92,10 @@ struct BrowsingWorld_T
 		Store.Commit(std::move(delta));
 	}
 
+	virtual ~BrowsingWorld_T () = default;
+	BrowsingWorld_T (const BrowsingWorld_T&) = delete;
+	BrowsingWorld_T& operator= (const BrowsingWorld_T&) = delete;
+
 	[[nodiscard]] static const reflect::SCoreTypeIds& GetCore () { return reflect::core_types::Get(); }
 
 	static assets::SRecordUpsert& Add (
@@ -119,7 +123,8 @@ struct BrowsingWorld_T
 		}
 	}
 
-	[[nodiscard]] const assets::CRegistryView& View () const { return Store.Live(); }
+	// Of the project that a test looks at: another one, where it has files of its own.
+	[[nodiscard]] virtual const assets::CRegistryView& View () const { return Store.Live(); }
 
 	[[nodiscard]] assets::SRecordId Find (FStringView Path) const
 	{

@@ -12,7 +12,6 @@
 #include "Reflect/TypeRegistry.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
-#include "Unicode/Ascii.h"
 
 #if !defined(FRT_HEADLESS)
 #include "imgui_internal.h"
@@ -24,126 +23,6 @@ namespace frt::ui
 {
 namespace
 {
-// ---- where the terms of a text that parses begin and end ----
-
-constexpr bool IsSpace (char Ch) noexcept
-{
-	return Ch == ' ' || Ch == '\t' || Ch == '\r' || Ch == '\n';
-}
-
-[[nodiscard]] uint32 SkipSpace (FStringView Text, uint32 At) noexcept
-{
-	while (At < Text.Len() && IsSpace(Text[At]))
-	{
-		++At;
-	}
-	return At;
-}
-
-// Whether Word, which is ASCII, stands at At in either case. By its bytes and through no view of a part: At plus the word's
-// length may be inside a letter.
-[[nodiscard]] bool StandsAt (FStringView Text, uint32 At, FStringView Word) noexcept
-{
-	return At <= Text.Len() && Word.Len() <= Text.Len() - At
-		&& std::equal(
-			Word.begin(), Word.end(), Text.begin() + At,
-			[] (char A, char B) { return ascii::ToLower(A) == ascii::ToLower(B); });
-}
-
-// A word that stands alone: "or", "in", "desc".
-[[nodiscard]] bool IsWordAt (FStringView Text, uint32 At, FStringView Word) noexcept
-{
-	const uint32 end = At + Word.Len();
-	return StandsAt(Text, At, Word)
-		&& (end == Text.Len() || IsSpace(Text[end]) || Text[end] == '(' || Text[end] == ')');
-}
-
-// Behind the quote that closes the one at At.
-[[nodiscard]] uint32 SkipQuoted (FStringView Text, uint32 At) noexcept
-{
-	const char quote = Text[At++];
-	while (At < Text.Len() && Text[At] != quote)
-	{
-		At += Text[At] == '\\' && At + 1u < Text.Len() ? 2u : 1u;
-	}
-	return std::min(At + 1u, Text.Len());
-}
-
-// Whether a quote at At opens a value; elsewhere it is a character like any other: Olena's.
-[[nodiscard]] bool OpensQuote (FStringView Text, uint32 Start, uint32 At) noexcept
-{
-	if (Text[At] != '"' && Text[At] != '\'')
-	{
-		return false;
-	}
-	if (At == Start)
-	{
-		return true;
-	}
-	const char before = Text[At - 1u];
-	return before == ':' || before == '=' || before == '<' || before == '>'
-		|| (before == '~' && At - Start >= 2u && Text[At - 2u] == ':');
-}
-
-// Behind the parenthesis that closes the one at At.
-[[nodiscard]] uint32 SkipGroup (FStringView Text, uint32 At) noexcept
-{
-	uint32 depth = 0u;
-	uint32 start = At;   // of the word that At is in
-	while (At < Text.Len())
-	{
-		const char ch = Text[At];
-		if (OpensQuote(Text, start, At))
-		{
-			At = SkipQuoted(Text, At);
-			continue;
-		}
-		++At;
-		if (ch == '(' || ch == ')' || ch == ',' || IsSpace(ch))
-		{
-			start = At;
-		}
-		if (ch == '(')
-		{
-			++depth;
-		}
-		else if (ch == ')' && --depth == 0u)
-		{
-			break;
-		}
-	}
-	return At;
-}
-
-// Behind the term at At: a group, a word, "Key in (a, b)", "order:Key desc".
-[[nodiscard]] uint32 SkipTerm (FStringView Text, uint32 At) noexcept
-{
-	if (Text[At] == '(')
-	{
-		return SkipGroup(Text, At);
-	}
-	const uint32 start = At;
-	while (At < Text.Len() && !IsSpace(Text[At]) && Text[At] != '(' && Text[At] != ')')
-	{
-		At = OpensQuote(Text, start, At) ? SkipQuoted(Text, At) : At + 1u;
-	}
-	const uint32 next = SkipSpace(Text, At);
-	if (IsWordAt(Text, next, "in"))
-	{
-		const uint32 list = SkipSpace(Text, next + 2u);
-		if (list < Text.Len() && Text[list] == '(')
-		{
-			return SkipGroup(Text, list);
-		}
-	}
-	if (StandsAt(Text, start, "order:"))
-	{
-		return IsWordAt(Text, next, "asc") ? next + 3u : IsWordAt(Text, next, "desc") ? next + 4u : At;
-	}
-	return At;
-}
-
-
 struct QueryTerm_D
 {
 	QueryChip_D Place;
@@ -152,22 +31,18 @@ struct QueryTerm_D
 };
 
 
+// Those of the outermost level, with a group as one; none of a text that does not parse.
 [[nodiscard]] std::vector<QueryTerm_D> FindTerms (FStringView Text)
 {
+	std::vector<assets::QueryTermRange_D> ranges;
+	(void)assets::SAssetQuery::Parse(Text, nullptr, ranges);
 	std::vector<QueryTerm_D> terms;
-	uint32 alternative = 0u;
-	for (uint32 at = SkipSpace(Text, 0u); at < Text.Len(); at = SkipSpace(Text, at))
+	for (const assets::QueryTermRange_D& range : ranges)
 	{
-		if (IsWordAt(Text, at, "or"))
+		if (range.Parent == assets::kNoQueryTerm)
 		{
-			++alternative;
-			at += 2u;
-			continue;
+			terms.push_back({ { range.Begin, range.End }, range.Alternative, range.bOption });
 		}
-		const uint32 end = std::max(SkipTerm(Text, at), at + 1u);
-		const bool bWhole = IsWordAt(Text, at, "rows") || StandsAt(Text, at, "order:") || StandsAt(Text, at, "limit:");
-		terms.push_back({ { at, end }, alternative, bWhole });
-		at = end;
 	}
 	return terms;
 }
@@ -283,15 +158,19 @@ std::vector<QueryChip_D> FindQueryChips (FStringView Text)
 
 FString RemoveQueryChip (FStringView Text, const QueryChip_D& Chip)
 {
-	std::vector<QueryTerm_D> terms = FindTerms(Text);
-	// What applies to the whole query stays, also where it stands inside the alternative that goes.
-	std::erase_if(terms, [&Chip] (const QueryTerm_D& Term)
+	std::vector<assets::QueryTermRange_D> terms;
+	(void)assets::SAssetQuery::Parse(Text, nullptr, terms);
+	std::vector<uint32> cut;
+	for (uint32 i = 0u; i < terms.size(); ++i)
 	{
-		return Term.Place == Chip || (!Term.bWhole && Term.Place.Begin >= Chip.Begin && Term.Place.End <= Chip.End);
-	});
-	FString whole;
-	FString left = JoinTerms(Text, terms, whole);
-	return left.Append(whole);
+		// What applies to the whole query stays, also where it stands inside the alternative that goes.
+		const QueryChip_D place { terms[i].Begin, terms[i].End };
+		if (place == Chip || (!terms[i].bOption && place.Begin >= Chip.Begin && place.End <= Chip.End))
+		{
+			cut.push_back(i);
+		}
+	}
+	return assets::CutQueryTerms(Text, terms, cut);
 }
 
 FString AddQueryTerm (FStringView Text, FStringView Term)
@@ -434,7 +313,6 @@ bool QueryBar_T::DrawMenus (const QueryBarHost_H& Host)
 			static const std::vector<MenuTerm_D> kStates = {
 				{ "Modified", "vcs:modified" },
 				{ "Added", "vcs:added" },
-				{ "Deleted", "vcs:deleted" },
 				{ "Not in version control", "vcs:untracked" },
 				{ "In conflict", "vcs:conflicted" },
 				{ "Open by somebody else", "vcs:openedbyother" },
