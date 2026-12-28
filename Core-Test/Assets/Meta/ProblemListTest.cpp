@@ -52,6 +52,7 @@
 #include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
+#include "Assets/Discovery/MountScanner.h"
 #include "Assets/Editing/DataDocument.h"
 #include "Assets/Editing/DocumentSet.h"
 #include "Assets/Meta/AssetCommandRunner.h"
@@ -2133,6 +2134,30 @@ TEST(ProblemList, ARenameIsOfferedOnlyWhereTheNameIsGone)
 	ASSERT_TRUE(hull.Problem.Message.Contains("is missing")) << hull.Problem.Message.CStr();
 	EXPECT_EQ(world.FindFix(hull, "Confirm rename...").Label, "");
 	EXPECT_EQ(world.FindFix(mast, "Confirm rename...").Label, "Confirm rename...");
+}
+
+// The names of devices are taken up to the first dot, whatever stands behind it.
+TEST(ProblemList, TheNameThatIsOfferedInPlaceOfADevicesIsNoDevicesEither)
+{
+	CProblemTree tree("Пристрої");
+	tree.WritePng("Textures/а.png");
+	ASSERT_TRUE(test::discovery::WriteVerbatimFile(tree.Abs("Textures/aux.tar.png")));
+	ASSERT_TRUE(test::discovery::WriteVerbatimFile(tree.Abs("Textures/con.png")));
+	StagingProvider_T vcs;
+	FixWorld_T world(tree, vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	for (const auto& [path, name] :
+		{ std::pair("Textures/aux.tar.png", "aux_.tar.png"), std::pair("Textures/con.png", "con_.png") })
+	{
+		SCOPED_TRACE(path);
+		const SProblemEntry entry = TakeProblem(world.Entries, Path002, P(path), "");
+		ASSERT_FALSE(entry.Asset.IsEmpty()) << Describe(world.Entries).CStr();
+		const SProblemFixIt rename = world.FindFix(entry, FString::Format("Rename to {}", name));
+		ASSERT_EQ(rename.Command.Items.size(), 1u) << DescribeFixes(GetProblemFixIts(entry, world.Context())).CStr();
+		EXPECT_EQ(rename.Command.Items[0].To, P(FString::Format("Textures/{}", name)));
+		EXPECT_EQ(GetNonPortableNameReason(name), "");
+	}
 }
 
 // Only a list that was made after the command ended says what it did.

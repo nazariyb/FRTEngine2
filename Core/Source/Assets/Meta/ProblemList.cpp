@@ -971,7 +971,10 @@ private:
 		const FString extension(dot != FStringView::NotFound ? legal.View().RightChop(dot) : FStringView());
 		if (stem.IsEmpty() || !GetNonPortableNameReason(stem + extension).IsEmpty())
 		{
-			stem += '_';   // a device's name, or nothing left
+			// Nothing is left, or it is a device's name: that ends at the first dot, whatever comes behind it.
+			const uint32 first = stem.View().Find('.');
+			const FStringView device = first != FStringView::NotFound ? stem.View().Left(first) : stem.View();
+			stem = FString::Format("{}_{}", device, stem.View().RightChop(device.Len()));
 		}
 		const auto isTaken = [&] (const FString& Path)
 		{
