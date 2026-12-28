@@ -446,6 +446,21 @@ bool PlanKeepAlias (
 	return true;
 }
 
+// Whether the meta that Action takes to another file is still of none, and has the GUID that the file is to get. One that
+// cannot be read is the writer's to find.
+[[nodiscard]] bool IsStillOrphan (const CAssetWriter& Writer, const SLifecycleAction& Action)
+{
+	const FStringView source = GetAssetOf(Action.Path);
+	const std::optional<std::filesystem::path> file = Writer.GetMounts()->FromMountPath(source);
+	if (!source.Equals<ESearchCase::IgnoreCase>(GetAssetOf(Action.ToPath)) && file.has_value()
+		&& platform::Stat(*file).has_value())
+	{
+		return false;
+	}
+	const std::optional<SMetaParseResult> meta = ReadMeta(Writer, Action.Path);
+	return !meta.has_value() || !Action.Guid.IsValid() || HoldsGuid(*meta, Action.Guid);
+}
+
 bool PlanMove (
 	const CAssetWriter& Writer,
 	const SLifecycleAction& Action,
@@ -461,6 +476,15 @@ bool PlanMove (
 			Writer, GetAssetOf(Action.ToPath.IsEmpty() ? Action.Path.View() : Action.ToPath.View()),
 			FString::Format(
 				"cannot move '{}' to '{}' here", ToDisplayText(Action.Path), ToDisplayText(Action.ToPath))));
+		return false;
+	}
+	if (Action.Kind == ELifecycleAction::MoveMeta && !IsStillOrphan(Writer, Action))
+	{
+		OutProblems.push_back(MakeProblem(
+			Writer, GetAssetOf(Action.ToPath),
+			FString::Format(
+				"'{}' is no longer the orphan meta that the relink was offered for: left as it is",
+				ToDisplayText(Action.Path))));
 		return false;
 	}
 	SAssetOpStep& move = OutOp.Steps.emplace_back(MakeStep(EAssetOpStep::Move, Action.Path, Action.ToPath));

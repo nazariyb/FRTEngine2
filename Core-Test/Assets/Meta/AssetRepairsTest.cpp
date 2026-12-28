@@ -936,6 +936,50 @@ TEST(AssetRepairs, OrphanPairingOffKeepsAMovedFileInMissingMetaWithARelinkFixItA
 	EXPECT_TRUE(rig.Problems(Meta008).empty()) << rig.DescribeProblems().CStr();
 }
 
+// What a person presses may have been offered a while ago: the file that the meta was of may be back, or the meta another one's.
+TEST(AssetRepairs, AnOfferedRelinkIsRefusedOnceTheMetaIsNoOrphanOrAnotherOne)
+{
+	for (const bool bBack : { true, false })
+	{
+		SCOPED_TRACE(bBack ? "its file is back" : "it has another GUID");
+		CRepairTree tree("Запізнілий зв'язок");
+		WriteSafety(tree, "OrphanPairing");
+		tree.WritePng("Textures/a.png");
+		tree.WriteMeta("Textures/a.png", MetaText(GuidA));
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		tree.Rename("Textures/a.png", "Moved/a.png");
+		rig.Scan();
+		rig.Settle();
+		rig.Settle(1600u);
+		rig.Settle(10000u);
+		const std::vector<SDiagnostic> meta008 = rig.Problems(Meta008);
+		ASSERT_EQ(meta008.size(), 1u) << rig.DescribeProblems().CStr();
+		const std::vector<SLifecycleAction> fixIts = rig.Repairs().GetFixIts(meta008[0]);
+		ASSERT_FALSE(fixIts.empty());
+		ASSERT_EQ(fixIts[0].Kind, ELifecycleAction::MoveMeta);
+		if (bBack)
+		{
+			tree.WritePng("Textures/a.png");
+		}
+		else
+		{
+			tree.WriteMeta("Textures/a.png", MetaText(GuidB));
+		}
+
+		const FString meta = tree.Read("Textures/a.png.meta");
+		const SRepairReport report = ApplyRepairs(*rig.Registry, { &fixIts[0], 1u });
+		EXPECT_EQ(report.Applied, 0u);
+		EXPECT_TRUE(std::any_of(report.Problems.begin(), report.Problems.end(), [] (const SDiagnostic& Problem)
+		{
+			return Problem.Message.Contains("left as it is");
+		})) << test::rules::DescribeDiagnostics(report.Problems).CStr();
+		EXPECT_FALSE(tree.Exists("Moved/a.png.meta"));
+		EXPECT_EQ(tree.Read("Textures/a.png.meta"), meta);
+	}
+}
+
 TEST(AssetRepairs, AMetaBesideAnExcludedCopyIsNoDuplicateAndTheAssetKeepsItsGuid)
 {
 	CRepairTree tree("Виключена копія");
