@@ -122,6 +122,25 @@ bool SAssetCommandResult::IsOk () const noexcept
 }
 
 
+SDiagnostic MakeNotAddedProblem (const CMountTable& Mounts, FStringView Verb, const SAssetWriteReport& Report)
+{
+	const std::vector<FString>& files = Report.NotAdded;
+	const FString& file = files.front();
+	SDiagnostic problem;
+	problem.Severity = ESeverity::Warning;
+	problem.Code = Vcs003;
+	problem.Subject = FString(GetSubjectAsset(file));
+	FStringView mountName;
+	FStringView relative;
+	const SMount* const mount = SplitMountPath(file, mountName, relative) ? Mounts.Find(mountName) : nullptr;
+	problem.File = mount != nullptr ? mount->GetSourceFile(relative) : FString();
+	problem.Message = FString::Format(
+		"'{}' is done, but the version control system did not take '{}'{}: {}", Verb, ToDisplayText(file),
+		files.size() > 1u ? FString::Format(" and {} more", files.size() - 1u) : FString(), Report.AddRefusal);
+	return problem;
+}
+
+
 SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 {
 	SAssetCommandResult result;
@@ -132,12 +151,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 		if (!result.Report.NotAdded.empty())
 		{
 			// Done all the same: the files are right and stay, and the person adds them.
-			const FString& file = result.Report.NotAdded.front();
-			result.Problems.push_back(MakeProblem(
-				Writer, ESeverity::Warning, Vcs003, GetSubjectAsset(file),
-				FString::Format(
-					"'{}' is done, but the version control system did not take '{}': {}", result.Op.Verb,
-					ToDisplayText(file), result.Report.AddRefusal)));
+			result.Problems.push_back(MakeNotAddedProblem(*Writer.GetMounts(), result.Op.Verb, result.Report));
 		}
 		return result;
 	}

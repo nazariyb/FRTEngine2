@@ -2851,26 +2851,13 @@ struct CAssetRepairs::SImpl
 	// The files are right and stay, but the person has to add them: said once, and not where RunAssetOp said it.
 	void AddRefusedAdd (AssetOpOutcome_D& Outcome) const
 	{
-		const std::vector<FString>& files = Outcome.Report.NotAdded;
-		if (files.empty()
-			|| std::any_of(
+		if (!Outcome.Report.NotAdded.empty()
+			&& std::none_of(
 				Outcome.Problems.begin(), Outcome.Problems.end(),
 				[] (const SDiagnostic& Problem) { return Problem.Code == Vcs003; }))
 		{
-			return;
+			Outcome.Problems.push_back(MakeNotAddedProblem(*Desc.Mounts, Outcome.Op.Verb, Outcome.Report));
 		}
-		const FStringView source = GetMetaSource(files.front()).value_or(files.front().View());
-		SDiagnostic problem = MakeOpProblem(
-			ESeverity::Warning,
-			FString::Format(
-				"'{}' is done, but the version control system did not take '{}'{}: {}", Outcome.Op.Verb,
-				unicode::ToDisplayText(files.front()),
-				files.size() > 1u ? FString::Format(" and {} more", files.size() - 1u) : FString(),
-				Outcome.Report.AddRefusal),
-			source);
-		problem.Code = Vcs003;
-		problem.File = GetSourceFile(files.front());
-		Outcome.Problems.push_back(std::move(problem));
 	}
 
 	void Tell (QueuedOp_T& Op, AssetOpState_E State) const
