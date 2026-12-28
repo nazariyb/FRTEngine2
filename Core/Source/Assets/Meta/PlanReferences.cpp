@@ -1429,6 +1429,14 @@ private:
 					continue;
 				}
 				++writable;
+				for (const SAssetOpStep& step : line.Steps)
+				{
+					// Said here, since the plan may still wait for a word about the others.
+					if (std::ranges::find(Context.DirtyDocuments, step.Path) != Context.DirtyDocuments.end())
+					{
+						AddOnce(Out.DirtyDocuments, step.Path);
+					}
+				}
 				std::ranges::move(line.Steps, std::back_inserter(Out.Op.Steps));
 			}
 		}
@@ -1700,6 +1708,10 @@ public:
 			bLedger =
 				bLedger || (Context.Rules != nullptr && Context.Rules->GetSafety(GetMountNameOf(asset.Path)).bIdLedger);
 		}
+		if (!Out.Op.Steps.empty())
+		{
+			Out.DirtyDocuments = Context.DirtyDocuments;   // what is not saved yet may say an old id, and only the files are read
+		}
 		if (bLedger)
 		{
 			Note("The id ledger gets what it lacks first, so that the old ids still lead to these assets.");
@@ -1777,7 +1789,8 @@ private:
 		}
 	}
 
-	// Who says one of the GUIDs: a file of the registry, the source code, or a file that nobody could read as what it is.
+	// Who says one of the GUIDs: a file of the registry, the source code, or a file that nobody could read as what it is, or that
+	// has changed since it was read.
 	void FindSpeakers ()
 	{
 		std::set<SGuid> wanted;
@@ -1817,7 +1830,7 @@ private:
 		View().ForEachFile([&] (uint32 Row)
 		{
 			SFileData file;
-			if (!View().GetFile(Row, file) || !IsUnread(file))
+			if (!View().GetFile(Row, file) || !(IsUnread(file) || HasChanged(file)))
 			{
 				return;
 			}
@@ -1837,6 +1850,24 @@ private:
 				}
 			}
 		});
+	}
+
+	/**
+	 * Whether the registry has not read yet what is in a text file now, as right after a save. The metas that are to lose the
+	 * GUIDs do not count: they were read again, and have them of course.
+	 */
+	[[nodiscard]] bool HasChanged (const SFileData& File) const
+	{
+		if ((File.Class != EFileClass::Meta && !IsDocumentPath(File.MountPath)
+				&& !File.MountPath.EndsWith<ESearchCase::IgnoreCase>(".csv"))
+			|| std::ranges::any_of(
+				Assets, [&File] (const auto& Entry) { return Entry.second.Meta.Path == File.MountPath; }))
+		{
+			return false;
+		}
+		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(File.MountPath);
+		const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
+		return stat.has_value() && (stat->Size != File.Size || stat->LastWriteTime != File.MTime);
 	}
 
 	[[nodiscard]] bool IsThere (FStringView MountPath) const

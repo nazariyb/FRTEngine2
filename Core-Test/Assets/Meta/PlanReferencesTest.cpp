@@ -520,6 +520,7 @@ public:
 		context.Rules = &Registry->GetRules();
 		context.Writer = &Writer;
 		context.CodeUses = CodeUses;
+		context.DirtyDocuments = DirtyDocuments;
 		return context;
 	}
 
@@ -692,6 +693,7 @@ public:
 	std::unique_ptr<CDdcChunkSource> Chunks;
 	std::unique_ptr<CBuildService> Service;
 	std::shared_ptr<const std::vector<CodeUse_D>> CodeUses;
+	std::vector<FString> DirtyDocuments;                   // open in an editor and not saved
 	std::shared_ptr<std::vector<AssetOpOutcome_D>> Told;   // of the last request
 	uint64 Now = 0u;
 	mutable std::atomic<uint32> Hashed = 0u;   // files that no plan had the hash of
@@ -1243,6 +1245,18 @@ TEST(ReplaceReferencesTest, BeforeAnythingIsChosenTheLinesAreThereAndOnlyTheTick
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Icon: /Project/Арт/Стара.png");
 }
 
+// What is open and not saved would be lost under the write, also when some lines can only be left out.
+TEST(ReplaceReferencesTest, AnUnsavedReferrerIsToBeSavedFirst)
+{
+	ReferenceWorld_T world("Не збережено");
+	WritePictures(world);
+	world.Open();
+	world.DirtyDocuments = { "/Project/Зброя/Спис.frt", "/Project/Зброя/Меч.frt" };
+	const AssetCommandPlan_D plan = world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)), false);
+	EXPECT_EQ(Join(plan.DirtyDocuments), "/Project/Зброя/Спис.frt") << "the sword is not written";
+	EXPECT_TRUE(world.Plan(MakeReplace(IdOf(kGuidB), {}), false).DirtyDocuments.empty()) << "nothing is chosen yet";
+}
+
 TEST(ReplaceReferencesTest, OneMaterialOfAModelTakesThePlaceOfAnother)
 {
 	ReferenceWorld_T world("Заміна в моделі");
@@ -1649,6 +1663,35 @@ TEST(PruneAliasesTest, AFileThatNobodyCanReadNowMaySayTheOldGuid)
 			"0a000000000040008000000000000007 may still be needed: '/Project/Зброя/Зламаний.frt' cannot be read");
 	}
 	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
+// An edit that is not saved may say the old GUID, and only its file is looked at.
+TEST(PruneAliasesTest, WhatIsNotSavedIsToBeSavedFirst)
+{
+	ReferenceWorld_T world("Правка");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WriteGun("Зброя/Лук.frt", kGuidD, "{}\n");
+	world.Open();
+	world.DirtyDocuments = { "/Project/Зброя/Лук.frt" };
+	EXPECT_EQ(Join(world.Plan(MakePrune(kGuidA)).DirtyDocuments), "/Project/Зброя/Лук.frt");
+	world.WriteMeta("Арт/Нова.png", kGuidA);
+	EXPECT_TRUE(world.Plan(MakePrune(kGuidA)).DirtyDocuments.empty()) << "nothing goes";
+}
+
+// The operation is planned right after the save, and the registry may not have read the file yet.
+TEST(PruneAliasesTest, WhatWasSavedAMomentAgoIsReadAgain)
+{
+	ReferenceWorld_T world("Збережене");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WriteGun("Зброя/Лук.frt", kGuidD, "{}\n");
+	world.Open();
+	EXPECT_EQ(world.Plan(MakePrune(kGuidA)).Op.Steps.size(), 1u) << "nobody says it";
+	world.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Icon: {}\n", RefTo(kOldGuid)));
+	const AssetCommandPlan_D plan = world.Plan(MakePrune(kGuidA));
+	EXPECT_TRUE(plan.Op.Steps.empty());
+	EXPECT_EQ(
+		Join(plan.Notes),
+		"0a000000000040008000000000000007 stays in '/Project/Арт/Нова.png.meta': '/Project/Зброя/Лук.frt' still has it.");
 }
 
 
