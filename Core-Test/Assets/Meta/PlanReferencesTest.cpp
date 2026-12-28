@@ -1158,6 +1158,45 @@ TEST(PruneAliasesTest, WhatWasSavedAMomentAgoIsReadAgain)
 }
 
 
+// A file that says the name, and that the registry could not read or has not read yet, may find the asset by it.
+TEST(PruneAliasesTest, AFileThatIsNotReadMaySayTheFormerNameOrTheGuid)
+{
+	const FString name = "Next: \"plangun:САМОСТРІЛ\"\n";
+	struct Text_D
+	{
+		const char* File;
+		FString Before;   // empty: the file is as it is from the first
+		FString Text;
+	};
+	const Text_D texts[] = {
+		{ "Зброя/Зламаний.frt", {}, FString::Format("$type: RefPlan.Gun\n{}  : [\n", name) },
+		{ "Дані/Зламана.csv", {}, FString::Format("Name,Damage\n\"PlanGun:Самостріл {},3\n", kOldGuid) },
+		{ "Зброя/Щойно.frt", "$type: RefPlan.Gun\n", FString::Format("$type: RefPlan.Gun\n{}", name) }
+	};
+	for (const Text_D& text : texts)
+	{
+		SCOPED_TRACE(text.File);
+		ReferenceWorld_T world("Назва у файлі");
+		world.WriteGun(
+			"Зброя/Лук.frt", kGuidA, {}, FString::Format("Aliases:\n  - {}\nFormerNames:\n  - Самостріл\n", kOldGuid));
+		const bool bTable = FStringView(text.File).EndsWith(".csv");
+		const FStringView rest = bTable ? "Settings:\n  RowType: RefPlan.AmmoRow\n" : "";
+		world.Write(text.File, text.Before.IsEmpty() ? text.Text : text.Before, kGuidE, rest);
+		world.Open();
+		world.Write(text.File, text.Text);
+		EXPECT_EQ(
+			RefusalOf(world, MakePrune(kGuidA, "Самостріл")),
+			FString::Format("'Самостріл' may still be needed: '/Project/{}' has it", text.File));
+		if (bTable)
+		{
+			EXPECT_EQ(
+				RefusalOf(world, MakePrune(kGuidA, kOldGuid)),
+				FString::Format("{} is still needed: '/Project/{}' has it", kOldGuid, text.File));
+		}
+	}
+}
+
+
 // ---------------- With the id ledger ----------------
 
 

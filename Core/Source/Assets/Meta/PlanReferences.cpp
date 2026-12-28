@@ -1809,6 +1809,15 @@ public:
 							ToDisplayText(asset.Path)));
 					continue;
 				}
+				if (const auto speaker = NameSpeakers.find(GetNameText(asset, name)); speaker != NameSpeakers.end())
+				{
+					Refuse(
+						asset.Path,
+						FString::Format(
+							"'{}' may still be needed: '{}' {}", ToDisplayText(name),
+							ToDisplayText(speaker->second.Name), speaker->second.bRead ? "has it" : "cannot be read"));
+					continue;
+				}
 				std::erase_if(
 					asset.Meta.Meta.FormerNames, [&name] (const FString& Other) { return EqualPortable(Other, name); });
 			}
@@ -1963,29 +1972,46 @@ private:
 		return user;
 	}
 
-	// Who says one of the GUIDs: a file of the registry, the source code, or a file that nobody could read as what it is, or that
-	// has changed since it was read.
+	// "Alias:Name", as a reference by name has it, in one case.
+	[[nodiscard]] FString GetNameText (const Asset_D& Asset, const FString& Name) const
+	{
+		const std::optional<SAssetData> data = GetData(Asset.Record);
+		const FStringView alias = data.has_value() ? GetPrimaryAlias(data->AssetType, data->Type) : FStringView();
+		return FString::Format("{}:{}", alias, Name).FoldCase();
+	}
+
+	// Who says one of the GUIDs or of the names: a file of the registry, the source code, or a file that nobody could read as
+	// what it is, or that has changed since it was read. Who is known to find an asset by a name FindUserOfName says.
 	void FindSpeakers ()
 	{
 		std::set<SGuid> wanted;
+		std::set<FString> names;
 		for (const auto& [record, asset] : Assets)
 		{
 			wanted.insert(asset.Aliases.begin(), asset.Aliases.end());
+			for (const FString& name : asset.Names)
+			{
+				names.insert(GetNameText(asset, name));
+			}
 		}
-		if (wanted.empty())
+		if (wanted.empty() && names.empty())
 		{
 			return;
 		}
-		const auto add = [&] (const SGuid& Guid, FString Name, bool bRead = true)
+		const auto addTo = [] (auto& To, const auto& Key, FString Name, bool bRead)
 		{
 			Speaker_D speaker { std::move(Name), bRead };
-			const auto [found, bNew] = Speakers.try_emplace(Guid, speaker);
+			const auto [found, bNew] = To.try_emplace(Key, speaker);
 			// The one that is named: whoever certainly says it, and the first of those.
 			if (std::tuple(!speaker.bRead, speaker.Name.View())
 				< std::tuple(!found->second.bRead, found->second.Name.View()))
 			{
 				found->second = std::move(speaker);
 			}
+		};
+		const auto add = [&] (const SGuid& Guid, FString Name, bool bRead = true)
+		{
+			addTo(Speakers, Guid, std::move(Name), bRead);
 		};
 		for (const Use_D& use : FindEdges([&wanted] (const SDependencyView& Edge)
 			{
@@ -2023,7 +2049,21 @@ private:
 					add(guid, path, bytes.has_value());
 				}
 			}
+			const FString folded = bytes.has_value() && !names.empty() ? bytes->FoldCase() : FString();
+			for (const FString& name : names)
+			{
+				if (!bytes.has_value() || folded.Contains(name))
+				{
+					addTo(NameSpeakers, name, path, bytes.has_value());
+				}
+			}
 		});
+	}
+
+	// The files beside the metas that a reference can stand in.
+	[[nodiscard]] static bool IsTextPath (FStringView MountPath)
+	{
+		return IsDocumentPath(MountPath) || MountPath.EndsWith<ESearchCase::IgnoreCase>(".csv");
 	}
 
 	/**
@@ -2032,8 +2072,7 @@ private:
 	 */
 	[[nodiscard]] bool HasChanged (const SFileData& File) const
 	{
-		if ((File.Class != EFileClass::Meta && !IsDocumentPath(File.MountPath)
-				&& !File.MountPath.EndsWith<ESearchCase::IgnoreCase>(".csv"))
+		if ((File.Class != EFileClass::Meta && !IsTextPath(File.MountPath))
 			|| std::ranges::any_of(
 				Assets, [&File] (const auto& Entry) { return Entry.second.Meta.Path == File.MountPath; }))
 		{
@@ -2050,7 +2089,7 @@ private:
 		return path.has_value() && platform::Stat(*path).has_value();
 	}
 
-	// A text file whose references the registry does not have: a broken meta, or a document that could not be read.
+	// A text file whose references the registry does not have: a broken meta, or a document or table that could not be read.
 	[[nodiscard]] bool IsUnread (const SFileData& File) const
 	{
 		if (File.Class == EFileClass::Meta)
@@ -2060,12 +2099,13 @@ private:
 			return source.has_value() && View().GetFile(*source, data) && data.MetaState == EMetaState::Broken;
 		}
 		const std::optional<SStoredFile> stored =
-			IsDocumentPath(File.MountPath) ? FindStoredFile(View(), File.MountPath) : std::nullopt;
+			IsTextPath(File.MountPath) ? FindStoredFile(View(), File.MountPath) : std::nullopt;
 		return stored.has_value() && stored->ImportStatus != EImportStatus::Analyzed;
 	}
 
 	std::map<uint32, Asset_D> Assets;   // by record
 	std::map<SGuid, Speaker_D> Speakers;
+	std::map<FString, Speaker_D> NameSpeakers;   // by GetNameText
 };
 
 
