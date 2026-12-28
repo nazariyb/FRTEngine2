@@ -89,6 +89,7 @@ private:
 	assets::SAssetId Middle;    // not valid: nothing was selected yet
 	assets::NavigationHistory_T History;
 	uint64 SelectionRevision = 0u;
+	bool bShown = false;        // the middle was asked for: what was selected before that does not take its place
 	uint64 ViewRevision = 0u;   // what Shown and Tile were made at
 	uint64 CodeRevision = 0u;
 	FString Problem;   // why a file of code did not open

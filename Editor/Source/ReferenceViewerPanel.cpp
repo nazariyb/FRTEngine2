@@ -108,6 +108,10 @@ void ReferenceViewerPanel_T::ShutDown () {}
 void ReferenceViewerPanel_T::Follow (const EditorContext_H& Context, bool bFromColumns)
 {
 	const uint64 revision = Context.Selection.GetRevision();
+	if (std::exchange(bShown, false))
+	{
+		SelectionRevision = revision;
+	}
 	if (revision == SelectionRevision && Middle.IsValid())
 	{
 		return;
@@ -131,6 +135,7 @@ void ReferenceViewerPanel_T::Show (const assets::SAssetId& Asset)
 	if (Asset.IsValid())
 	{
 		SetMiddle(Asset);
+		bShown = true;
 	}
 }
 
