@@ -410,7 +410,8 @@ struct SIdLedgerAlias
 
 
 // A former primary name the ledger keeps ("Alias:Name", its asset): a claim like one of the asset's own FormerNames, once
-// the meta lists it no more. It counts only while the asset still has that alias.
+// the meta lists it no more; of an asset that was made into another one, a claim of that one. It counts only while the asset
+// has that alias.
 struct SIdLedgerName
 {
 	FString Alias;

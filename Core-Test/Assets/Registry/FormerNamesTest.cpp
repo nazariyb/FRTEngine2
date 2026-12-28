@@ -423,15 +423,21 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 		uint32 Name = 0u;
 		std::vector<FString> Former;
 		std::vector<FString> References;
+		std::vector<uint32> TookOver;   // slots whose asset this one's meta says it was
 	};
 	std::vector<SSlot> slots(14u);
 	std::vector<SIdLedgerName> ledger;
+	std::vector<SIdLedgerAlias> ledgerAliases;
 	std::mt19937 random(20261223u);
 	const auto below = [&] (uint32 Count) { return static_cast<uint32>(random() % Count); };
 	const auto pathOf = [&] (uint32 Slot)
 	{
 		return FString::Format(
 			"/Project/S{}/{}.frt", Slot, slots[Slot].bStored ? FString("Stored") : pool[slots[Slot].Name]);
+	};
+	const auto idOf = [] (uint32 Slot)
+	{
+		return SAssetId { MakeTestGuid(FString::Format("slot {}", Slot).View()), 0u };
 	};
 	const auto makeRecord = [&] (uint32 Slot)
 	{
@@ -440,6 +446,10 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 			pathOf(Slot), slot.bWeapon ? types.Weapon : types.Character, slot.Former,
 			FString::Format("slot {}", Slot).View());
 		record.PrimaryName = slot.bStored ? pool[slot.Name] : FString();
+		for (const uint32 other : slot.TookOver)
+		{
+			record.Aliases.push_back(idOf(other));
+		}
 		for (const FString& reference : slot.References)
 		{
 			record.Edges.push_back(MakeNameEdge(reference, FString::Format("Refs[{}]", record.Edges.size())));
@@ -465,6 +475,11 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 			for (uint32 i = below(3u); i != 0u; --i)
 			{
 				slot.Former.push_back(pool[below(static_cast<uint32>(pool.size()))]);
+			}
+			slot.TookOver.clear();
+			if (const uint32 other = below(static_cast<uint32>(slots.size())); other != index && below(3u) == 0u)
+			{
+				slot.TookOver.push_back(other);
 			}
 			slot.References.clear();
 			if (below(3u) == 0u)
@@ -498,7 +513,14 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 					MakeTestGuid(FString::Format("slot {}", below(static_cast<uint32>(slots.size()))).View())
 				});
 			}
-			delta.IdLedgers.push_back(SIdLedgerSet { "Project", {}, ledger });
+			ledgerAliases.clear();
+			for (uint32 i = below(6u); i != 0u; --i)
+			{
+				ledgerAliases.push_back(SIdLedgerAlias {
+					idOf(below(static_cast<uint32>(slots.size()))), idOf(below(static_cast<uint32>(slots.size())))
+				});
+			}
+			delta.IdLedgers.push_back(SIdLedgerSet { "Project", ledgerAliases, ledger });
 		}
 		store.Commit(std::move(delta));
 		if (below(40u) == 0u)
@@ -524,7 +546,7 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 		{
 			Add(whole, makeRecord(index));
 		}
-		whole.IdLedgers.push_back(SIdLedgerSet { "Project", {}, ledger });
+		whole.IdLedgers.push_back(SIdLedgerSet { "Project", ledgerAliases, ledger });
 		CRegistryStore fresh;
 		fresh.Commit(std::move(whole));
 		ASSERT_EQ(WithoutHistory(DescribeNames(store.Live(), pool)), WithoutHistory(DescribeNames(fresh.Live(), pool)));
@@ -533,7 +555,7 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 		CRegistryStore adopted;
 		adopted.AdoptImage(store.Live().ExportImage({}), 1u);
 		SRegistryDelta again;
-		again.IdLedgers.push_back(SIdLedgerSet { "Project", {}, ledger });
+		again.IdLedgers.push_back(SIdLedgerSet { "Project", ledgerAliases, ledger });
 		adopted.Commit(std::move(again));
 		ASSERT_EQ(DescribeNames(adopted.Live(), pool), DescribeNames(store.Live(), pool));
 	}
@@ -819,6 +841,70 @@ TEST(FormerNamesTest, TheMetasAreAskedForANameBeforeTheLedgerAsTheirClaimsComeAn
 	expect("/Project/W/Pistol.frt former", {});
 	put(pistol, {});
 	expect("/Project/W/Carbine.frt former", {});
+}
+
+// The ledger's name of an asset that went into another is that one's, however the ledger or the metas say what became of it, and
+// it comes home with the asset.
+TEST(FormerNamesTest, ALedgersNameFollowsItsAssetIntoTheOneThatTookItsPlace)
+{
+	FRT_TEST_MEMORY_POOL();
+	const SGuid carbine = MakeTestGuid("/Project/W/Carbine.frt");
+	const SGuid sniper = MakeTestGuid("/Project/W/Sniper.frt");
+	for (const bool bByMeta : { false, true })
+	{
+		SCOPED_TRACE(bByMeta ? "the meta says it" : "the ledger says it");
+		SNamesFixture names;
+		ASSERT_TRUE(names.Types.IsRegistered());
+		const auto commit = [&] (std::vector<SIdLedgerAlias> Aliases)
+		{
+			SRegistryDelta delta;
+			delta.IdLedgers.push_back(SIdLedgerSet {
+				"Project", std::move(Aliases), { SIdLedgerName { "TestWeapon", "Musket", carbine } }
+			});
+			names.Store.Commit(std::move(delta));
+		};
+		const auto putSniper = [&] (bool bTookOver)
+		{
+			SRegistryDelta delta;
+			SRecordUpsert record = MakeNamed("/Project/W/Sniper.frt", names.Types.Weapon);
+			if (bTookOver)
+			{
+				record.Aliases = { SAssetId { carbine, 0u } };
+			}
+			Add(delta, std::move(record));
+			names.Store.Commit(std::move(delta));
+		};
+		commit({});
+		names.Put("/Project/W/Carbine.frt");
+		putSniper(false);
+		EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Carbine.frt former");
+		names.Remove("/Project/W/Carbine.frt");
+		EXPECT_EQ(Named(names.View(), "Musket"), "nothing");
+		if (bByMeta)
+		{
+			putSniper(true);
+		}
+		else
+		{
+			commit({ SIdLedgerAlias { SAssetId { carbine, 0u }, SAssetId { sniper, 0u } } });
+		}
+		EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Sniper.frt former");
+		names.Store.CompactTables();
+		EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Sniper.frt former");
+		names.Put("/Project/W/Carbine.frt");
+		EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Carbine.frt former");
+		names.Remove("/Project/W/Carbine.frt");
+		EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Sniper.frt former");
+		if (bByMeta)
+		{
+			putSniper(false);
+		}
+		else
+		{
+			commit({});
+		}
+		EXPECT_EQ(Named(names.View(), "Musket"), "nothing");
+	}
 }
 
 // ---------------- The metas, the catalog and validate ----------------

@@ -1076,15 +1076,6 @@ private:
 		};
 		addName(GetPrimaryName(View(), Pair.Gone.Record));
 		std::ranges::for_each(Pair.Meta->Meta.FormerNames, addName);
-		// Those that only the id ledger keeps: its lines about a name are about one asset, and do not lead on to another. Where the
-		// name finds another asset by now, it goes on finding that one.
-		View().ForEachFormerName(Pair.Gone.Record, [&addName] (FStringView Name, EFormerNameSource, bool bResolves)
-		{
-			if (bResolves)
-			{
-				addName(Name);
-			}
-		});
 	}
 
 	// A former name that another asset has too finds that one, or nobody: NAME003, said before it is one. What the id ledger

@@ -1228,7 +1228,8 @@ TEST(IdLedgerCommandsTest, APrunedAliasIsInTheLedgerFirstAndWithoutItNothingIsPr
 }
 
 
-// A name that the ledger alone keeps is the asset's as well, and the ledger's line does not follow it to another asset.
+// A name that the ledger alone keeps is the asset's as well: it goes with it into another one, and home again with an undo, for
+// the ledger is only ever added to and says nothing of the undo.
 TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
 {
 	ReferenceWorld_T world("Книга3");
@@ -1243,8 +1244,17 @@ TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
 	const auto named = [&world] (FStringView Name) { return world.Where(world.View().FindPrimary("PlanGun", Name)); };
 	ASSERT_EQ(named("Дуга"), "/Project/Зброя/Лук.frt");
 	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	world.Settle(60000u);
 	EXPECT_EQ(named("Дуга"), "/Project/Зброя/Арбалет.frt");
 	EXPECT_EQ(named("Лук"), "/Project/Зброя/Арбалет.frt");
+	world.Undo();
+	world.Settle(60000u);
+	for (uint32 start = 0u; start < 2u; ++start)
+	{
+		EXPECT_EQ(named("Дуга"), "/Project/Зброя/Лук.frt") << "home again: " << start;
+		world.Close();
+		world.Open(true);
+	}
 }
 
 // A name that the metas give to one asset and the ledger to another is that of the first, before and afterwards.
