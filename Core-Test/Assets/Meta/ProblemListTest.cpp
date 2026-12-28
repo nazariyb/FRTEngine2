@@ -2458,6 +2458,43 @@ TEST(ProblemList, AFixWhoseSaveIsRefusedStaysInADocumentThatIsBeingEdited)
 	}
 }
 
+// Two files with one id are one document to the editor: a fix of the one never goes into the other, which is open.
+TEST(ProblemList, AFixOfAFileIsRefusedWhileAnotherOneWithItsIdIsOpen)
+{
+	BrokenProject_T project;
+	CProblemTree& tree = project.Tree;
+	tree.WriteProjectRules("FormatVersion: 1\nSafety:\n  AutoRepairMetas: false\n  AutoResolveDuplicates: false\n");
+	const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Нема.png }}", kUnknownGuid);
+	const FString other = "{ $asset: 05d1a2b3c4d5e6f708192a3b4c5d6e7f, path: /Project/Textures/Немає теж.png }";
+	for (const auto& [path, reference] : { std::pair("Materials/А.frt", lost), std::pair("Materials/Б.frt", other) })
+	{
+		tree.WriteProjectContent(path, MaterialText(reference));
+		tree.WriteMeta(path, MetaText("0ad1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	}
+	FixWorld_T world(tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const auto isOfB = [] (const SProblemEntry& Entry)
+	{
+		return Entry.Problem.Code == kRef001 && Entry.Asset == P("Materials/Б.frt");
+	};
+	const auto found = std::find_if(world.Entries.begin(), world.Entries.end(), isOfB);
+	ASSERT_NE(found, world.Entries.end()) << Describe(world.Entries).CStr();
+	const SProblemEntry entry = *found;
+	const SProblemFixIt clear = world.FindFix(entry, "Clear");
+	ASSERT_EQ(clear.Label, "Clear") << DescribeFixes(GetProblemFixIts(entry, world.Context())).CStr();
+	SDiagnostic problem;
+	ASSERT_NE(world.Documents.Open(entry.Id, P("Materials/А.frt"), &problem), nullptr) << problem.Message.CStr();
+	world.Press(entry, clear);
+	EXPECT_EQ(tree.Read("Materials/А.frt"), MaterialText(lost)) << "it has a problem of its own, and nobody pressed it";
+	EXPECT_EQ(tree.Read("Materials/Б.frt"), MaterialText(other));
+	EXPECT_FALSE(world.Documents.Find(entry.Id)->IsDirty());
+	const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+	ASSERT_NE(refused, nullptr);
+	EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
+	EXPECT_TRUE(refused->Text.Contains("А.frt")) << refused->Text.CStr();
+}
+
 // The list may be a second old, and the files other ones by now: what was missing is back, or what was offered in its place is gone.
 TEST(ProblemList, AFixIsRefusedWhenWhatWasGoneIsBackOrWhatWasOfferedIsGone)
 {

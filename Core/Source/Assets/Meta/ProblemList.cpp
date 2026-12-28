@@ -1888,6 +1888,15 @@ void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Docum
 			fix.Text = problem.Message;
 			continue;
 		}
+		// The set knows a document by its id alone.
+		if (!FoldEqual(open->GetMountPath(), fix.DocumentPath) && View.FindFile(fix.DocumentPath).has_value())
+		{
+			fix.State = ProblemFixState_E::Refused;
+			fix.Text = FString::Format(
+				"nothing was changed: {}, which has the same id, is open. Give one of the two a new id first",
+				unicode::ToDisplayText(open->GetMountPath()));
+			continue;
+		}
 		if (open->IsDirty() && HasAlready(*open, *edit))
 		{
 			fix.State = ProblemFixState_E::Unsaved;
