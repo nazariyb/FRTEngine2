@@ -199,6 +199,7 @@ int32 RunCommand (
 	const uint64 planned = commands.RequestPlan(Command);
 	assets::AssetCommandOutcome_D outcome = commands.WaitFor(planned);
 	size_t files = 0u;
+	bool bReferred = true;
 	if (const assets::AssetCommandPlan_D* const plan = commands.GetPlan(planned))
 	{
 		PrintPlan(Context, *plan);
@@ -207,8 +208,12 @@ int32 RunCommand (
 		if (outcome.Problems.empty() && files == 0u && !plan->Choices.empty())
 		{
 			outcome.State = assets::AssetCommandState_E::Refused;
-			outcome.Text = "Some of what refers to it cannot be changed: --skip-unwritable changes the rest.";
+			outcome.Text = std::ranges::any_of(
+				plan->Choices, [] (const assets::PlanChoice_D& Choice) { return Choice.Refusal.IsEmpty(); })
+				? "Some of what refers to it cannot be changed: --skip-unwritable changes the rest."
+				: "Nothing of what refers to it can be changed here: change it where it stands.";
 		}
+		bReferred = Command.Kind != assets::AssetCommandKind_E::ReplaceReferences || !plan->Choices.empty();
 	}
 	bool bDone = outcome.State == assets::AssetCommandState_E::Applied && outcome.Problems.empty();
 	if (bDone && files > 0u && !bDryRun)
@@ -223,6 +228,7 @@ int32 RunCommand (
 	Context.Print(
 		!bDone && !outcome.Text.IsEmpty() ? outcome.Text
 			: !bDone ? FString::Format("{}: refused, nothing was written", Verb)
+			: !bReferred ? FString::Format("{}: nothing refers to it", Verb)
 			: files == 0u ? FString::Format("{}: nothing to change", Verb)
 			: bDryRun ? FString::Format("{}: {} file(s) would change (a dry run: nothing written)", Verb, files)
 			: FString::Format("{}: {} file(s) changed", Verb, files));

@@ -1184,7 +1184,8 @@ TEST(ReplaceReferencesTest, EveryReferrerGetsTheNewOneAndTheOldOneStaysAsItIs)
 	EXPECT_FALSE(world.Read("Дані/Набої.frt").Contains(kGuidB));
 	EXPECT_EQ(world.Read("Арт/Стара.png.meta"), before.at("Арт/Стара.png.meta"));
 	EXPECT_TRUE(world.Exists("Арт/Стара.png"));
-	EXPECT_EQ(Join(world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA))).Notes), "Nothing refers to it.");
+	const AssetCommandPlan_D again = world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
+	EXPECT_TRUE(again.Choices.empty() && again.Notes.empty()) << "who shows the plan says that there is nobody";
 	(void)world.Undo(done);
 	EXPECT_EQ(world.ChangesSince(before), "");
 }

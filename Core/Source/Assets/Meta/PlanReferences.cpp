@@ -1531,8 +1531,7 @@ private:
 		}
 		if (Out.Choices.empty())
 		{
-			Note("Nothing refers to it.");
-			return bChosen;
+			return bChosen;   // whoever shows the plan says that nothing refers to it
 		}
 		if (!bChosen || (!unwritable.empty() && !Command.Options.bSkipUnwritable))
 		{
