@@ -428,6 +428,42 @@ TEST(PlanFilesTest, APlanWhereNothingIsWrittenSaysWhyAndWhatToDo)
 			.Refusals.empty());
 }
 
+// A check-out waits, as every command does, until it is known who keeps the files; and nothing is checked out, opened or
+// written while the version control system rewrites them. (Fails when a check-out is told that nobody writes there before the
+// providers have settled; and when it asks the provider in the middle of a rebase.)
+TEST(PlanFilesTest, ACheckOutWaitsForItsProviderAndNothingRunsWhileThatRewritesTheTree)
+{
+	FileWorld_T world("Виписати");
+	world.WriteProject();
+	world.Open(true);
+	CAssetRepairs& repairs = *world.Registry->GetRepairs();
+	const uint64 early = world.Commands->Submit(MakeCommand(AssetCommandKind_E::CheckOut, { OfAsset(1u) }));
+	for (uint32 frame = 0u; frame < 5u; ++frame)
+	{
+		world.Pool.PumpCompletions();
+		world.Commands->Pump();
+	}
+	EXPECT_EQ(world.Commands->GetOutcome(early).State, AssetCommandState_E::Queued)
+		<< world.Commands->GetOutcome(early).Text.CStr();
+	repairs.SetProvider(EngineMountId, nullptr);
+	repairs.SetProvider(ProjectMountId, &world.Tree.Vcs);
+	const AssetCommandOutcome_D checkedOut = world.Commands->WaitFor(early);
+	EXPECT_EQ(checkedOut.State, AssetCommandState_E::Applied) << world.Describe(checkedOut).CStr();
+	EXPECT_EQ(world.Tree.Vcs.GetWriteCalls().size(), 1u);
+
+	world.Tree.Vcs.ClearCalls();
+	world.Tree.Vcs.SetBusy(true, true);
+	for (const AssetCommandKind_E kind :
+		{ AssetCommandKind_E::CheckOut, AssetCommandKind_E::EditSource, AssetCommandKind_E::PinCodeUse })
+	{
+		const AssetCommandOutcome_D refused = world.Run(MakeCommand(kind, { OfAsset(1u) }));
+		EXPECT_EQ(refused.State, AssetCommandState_E::Refused) << world.Describe(refused).CStr();
+		EXPECT_TRUE(refused.Text.Contains("is changing the files right now")) << world.Describe(refused).CStr();
+	}
+	EXPECT_TRUE(world.Tree.Vcs.GetWriteCalls().empty());
+	world.Tree.Vcs.SetBusy(false, false);
+}
+
 // A material of a model, or a row, is no file: nothing is done to all of the file in its name.
 TEST(PlanFilesTest, APartOfAFileIsNotTakenForTheFile)
 {

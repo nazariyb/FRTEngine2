@@ -780,6 +780,31 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 	}
 
+	/**
+	 * Why nothing is checked out, opened or written in the source code now: a version control system is changing the files, and
+	 * would find them in its way. Asked when the command comes and again when it starts, as the queue does for an operation.
+	 */
+	void CheckRewrites (Ticket_T& Ticket) const
+	{
+		const Way_E way = GetWay(Ticket.Command.Kind);
+		if (Desc.Repairs == nullptr || (way != Way_E::CheckOut && way != Way_E::Code))
+		{
+			return;
+		}
+		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
+		{
+			// The places in the code come from a scan of all of it.
+			const bool bConcerned = way == Way_E::Code
+				|| std::ranges::any_of(Ticket.Paths, [&] (const FString& Path) { return FindMountOf(Path) == &mount; });
+			FString refusal = bConcerned ? Desc.Repairs->GetRewriteRefusal(mount.Id) : FString();
+			if (!refusal.IsEmpty())
+			{
+				AddProblem(Ticket, {}, refusal);
+				return;
+			}
+		}
+	}
+
 	// The unsaved documents among the files that a command takes along or replaces. The operation asks again when it starts.
 	void CheckUnsaved (Ticket_T& Ticket) const
 	{
@@ -883,6 +908,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				CheckFiles(ticket);
 				CheckUnsaved(ticket);
 			}
+			CheckRewrites(ticket);
 		}
 		if (!ticket.Outcome.Problems.empty())
 		{
@@ -956,7 +982,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			case Way_E::Rows:
 			{
 				// The plan is made over the table as it is once the edits before it are in it.
-				return !Before.bRows && !std::ranges::any_of(Ticket.Guids, [this] (const SGuid& Guid)
+				return !Before.bRows && CanPlan() && !std::ranges::any_of(Ticket.Guids, [this] (const SGuid& Guid)
 				{
 					return Desc.Documents != nullptr && Desc.Documents->HasPending(SAssetId { Guid, 0u });
 				});
@@ -972,8 +998,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					&& (!bNeedsPlan || (!Before.bFiles && CanPlan() && !WaitsForCommit(Ticket)));
 			}
 			case Way_E::CheckOut:
-			case Way_E::Build:
-			case Way_E::Code: return !Before.bFiles && !Before.bCheckOut && !Before.bRows;
+			case Way_E::Code: return !Before.bFiles && !Before.bCheckOut && !Before.bRows && CanPlan();
+			case Way_E::Build: return !Before.bFiles && !Before.bCheckOut && !Before.bRows;
 		}
 		return true;
 	}
@@ -1027,6 +1053,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		if (Ticket.Move != nullptr)
 		{
 			BeginMove(Ticket);
+			return;
+		}
+		CheckRewrites(Ticket);
+		if (!Ticket.Outcome.Problems.empty())
+		{
+			End(Ticket);
 			return;
 		}
 		switch (GetWay(Ticket.Command.Kind))
@@ -2424,8 +2456,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		for (const FString& path : Ticket.Paths)
 		{
 			const std::optional<std::filesystem::path> file = Desc.Registry->GetMounts().FromMountPath(path);
-			CAssetWriter* const writer =
-				Desc.Repairs != nullptr && CanPlan() ? Desc.Repairs->GetWriterOf(FindMount(path)) : nullptr;
+			CAssetWriter* const writer = Desc.Repairs != nullptr ? Desc.Repairs->GetWriterOf(FindMount(path)) : nullptr;
 			if (!file.has_value() || !platform::Stat(*file).has_value())
 			{
 				AddProblem(Ticket, path, "its file is not there");

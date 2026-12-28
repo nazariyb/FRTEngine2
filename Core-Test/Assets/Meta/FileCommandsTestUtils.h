@@ -198,9 +198,15 @@ public:
 
 	// ---- The host ----
 
-	void Open ()
+	// bProvidersPending: nobody has said yet who keeps the files, and nothing is repaired before.
+	void Open (bool bProvidersPending = false)
 	{
-		Lifecycle.Providers = { { assets::ProjectMountId, &Tree.Vcs } };
+		Lifecycle.Providers.clear();
+		if (!bProvidersPending)
+		{
+			Lifecycle.Providers = { { assets::ProjectMountId, &Tree.Vcs } };
+		}
+		Lifecycle.bProvidersPending = bProvidersPending;
 		Lifecycle.ProjectSalt = "Files";
 		Lifecycle.bRepairs = true;
 		assets::SAssetRegistryDesc desc;
@@ -214,7 +220,10 @@ public:
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
 		Now = assets::GetLifecycleNowMs();
-		Settle(0u);
+		if (!bProvidersPending)
+		{
+			Settle(0u);
+		}
 		assets::AssetCommandsDesc_D commands;
 		commands.Registry = Registry.get();
 		commands.WorkerPool = &Pool;
