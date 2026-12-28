@@ -50,8 +50,11 @@ struct ActionsWorld_T : BrowsingWorld_T
 		{
 			return (Asset.IsValid() && Asset == Touched) || (!TouchedPath.IsEmpty() && MountPath == TouchedPath);
 		};
-		facts.HasBuild = [] (const SAssetId&) { return true; };
-		facts.FindBuild = [this] (const SAssetId&) { return AssetBuild_D { Build }; };
+		facts.HasBuild = [this] (const SAssetId& Asset) { return Asset != WithoutBuild; };
+		facts.FindBuild = [this] (const SAssetId& Asset)
+		{
+			return AssetBuild_D { !BuildOf.IsValid() || Asset == BuildOf ? Build : EBuildStatus::Ok };
+		};
 		facts.IsInspectable = [this] (SRecordId Record)
 		{
 			SAssetData data;
@@ -107,6 +110,8 @@ struct ActionsWorld_T : BrowsingWorld_T
 	SAssetId Touched;
 	FString TouchedPath;
 	EBuildStatus Build = EBuildStatus::Ok;
+	SAssetId BuildOf;   // of which alone Build is; not valid: of all
+	SAssetId WithoutBuild;
 	std::optional<SAssetCommand> Dropped;
 };
 
@@ -167,7 +172,10 @@ TEST(BrowserActionsTest, WhatIsNotForASelectionIsNotShown)
 	EXPECT_EQ(
 		shown({ kRow }),
 		"Open Rename Duplicate Delete EditSource ShowInExplorer CopyReference FindReferences ReplaceReferences");
-	EXPECT_EQ(shown({ kTexture, kFolder }), "Open Rename Duplicate Delete EditSource ShowInExplorer RefreshReferences");
+	EXPECT_EQ(shown({ kTexture, kFolder }), "Open Rename Duplicate Delete ShowInExplorer RefreshReferences");
+	EXPECT_EQ(
+		shown({ kModel, kSkin }),
+		"Open Rename Duplicate Delete EditSource ShowInExplorer CopyReference Rebuild RetryBuild ExtractMaterials");
 	EXPECT_EQ(shown({}), "");
 	world.Build = EBuildStatus::Ok;
 	EXPECT_EQ(world.Judge({ kTexture }, RetryBuild), "-");
@@ -248,6 +256,65 @@ TEST(BrowserActionsTest, WithoutTheFocusedOneTheFirstTakesItsPlace)
 	const BrowserTargets_D targets = MakeBrowserTargets(world.Facts(), { &table, 1u }, &hidden);
 	EXPECT_TRUE(JudgeBrowserAction(world.Facts(), targets, Open).CanRun());
 	EXPECT_EQ(MakeBrowserCommand(world.Facts(), targets, EditSource)->Items[0].Asset, world.IdOf(kTable));
+}
+
+TEST(BrowserActionsTest, ForSeveralItDoesNotMatterWhichOneHasTheFocus)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/M_Pinned.png");
+	delta.RecordUpserts.back().Guid = SGuid::NewRandom();   // as its .meta has it
+	const SAssetId pinned { delta.RecordUpserts.back().Guid };
+	world.Store.Commit(std::move(delta));
+	world.Build = EBuildStatus::Failed;
+	world.BuildOf = world.IdOf(kTexture);
+	world.WithoutBuild = world.IdOf(kMaterial);
+	using enum BrowserAction_E;
+	const auto judge = [&] (std::initializer_list<const char*> Paths, BrowserAction_E Action)
+	{
+		std::vector<SelectionEntry_D> entries;
+		for (const char* const path : Paths)
+		{
+			entries.push_back(world.At(path));
+		}
+		std::optional<BrowserVerdict_D> first;
+		std::vector<SAssetId> firstItems;
+		for (const SelectionEntry_D& focused : entries)
+		{
+			const BrowserTargets_D targets = MakeBrowserTargets(world.Facts(), entries, &focused);
+			const BrowserVerdict_D verdict = JudgeBrowserAction(world.Facts(), targets, Action);
+			std::vector<SAssetId> items;
+			if (const std::optional<SAssetCommand> command = MakeBrowserCommand(world.Facts(), targets, Action))
+			{
+				for (const AssetCommandItem_D& item : command->Items)
+				{
+					items.push_back(item.Asset);
+				}
+			}
+			EXPECT_EQ(first.value_or(verdict), verdict) << enum_::ToString(Action).GetData();
+			EXPECT_TRUE(!first || firstItems == items) << enum_::ToString(Action).GetData();
+			first = verdict;
+			firstItems = items;
+		}
+		return std::pair(first->bShown ? first->Refusal : FString("-"), firstItems);
+	};
+	using Items_T = std::vector<SAssetId>;
+	const SAssetId failed = world.IdOf(kTexture);
+	EXPECT_EQ(judge({ kModel, kTexture, kMaterial }, RetryBuild), std::pair(FString(), Items_T { failed }));
+	EXPECT_EQ(
+		judge({ kMaterial, kModel, kTexture }, Rebuild), std::pair(FString(), Items_T { world.IdOf(kModel), failed }));
+	EXPECT_EQ(judge({ kTexture, kMaterial }, RebuildEveryTime), std::pair(FString(), Items_T { failed }));
+	EXPECT_EQ(judge({ kModel, kMaterial }, RetryBuild).first, "-");
+	EXPECT_EQ(judge({ kModel, kFolder }, Rebuild).first, "-");
+	EXPECT_EQ(judge({ kModel, kTexture }, ExtractMaterials).first, "-");
+	EXPECT_EQ(judge({ kModel, kTexture }, EditSource).first, "one at a time");
+	EXPECT_EQ(judge({ kModel, kFolder }, EditSource).first, "-");
+	EXPECT_EQ(judge({ kModel, kFolder }, ShowInExplorer).first, "one at a time");
+	// One that no constant can name would be left out of the text.
+	EXPECT_EQ(world.Judge({ "/Project/M_Pinned.png" }, CopyCppReference), "");
+	EXPECT_NE(judge({ "/Project/M_Pinned.png", kTexture }, CopyCppReference).first, "");
+	EXPECT_EQ(world.IdOf("/Project/M_Pinned.png"), pinned);
 }
 
 TEST(BrowserActionsTest, EachActionMakesItsCommand)

@@ -1,6 +1,7 @@
 #include "Assets/Browsing/BrowserActions.h"
 
 #include <algorithm>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -50,6 +51,49 @@ constexpr FStringLiteral kMetaExtension = ".meta";
 	return FString::Format(
 		"/{} is read-only{}{}", unicode::ToDisplayText(name), bHint ? ". " : "", bHint ? Facts.EngineHint : "");
 }
+
+[[nodiscard]] bool HasFailed (const BrowserFacts_H& Facts, const SAssetId& Asset)
+{
+	return Facts.FindBuild && Facts.FindBuild(Asset).Status != EBuildStatus::Ok;
+}
+
+
+// Which of many assets have a build. One answer costs a whole plan of the build, and is the same for all of a kind.
+class KnownBuilds_T
+{
+public:
+	explicit KnownBuilds_T (const BrowserFacts_H& InFacts)
+		: Facts(InFacts)
+	{}
+
+	// Path: of the file that Asset is or is in.
+	[[nodiscard]] bool Has (const SAssetId& Asset, reflect::TypeId Type, FStringView Path)
+	{
+		const FStringView name = GetMountPathLeaf(Path);
+		const uint32 dot = name.FindLast('.');
+		const FString extension(dot != FStringView::NotFound ? name.RightChop(dot) : FStringView());
+		const auto [known, bNew] = Kinds.try_emplace({ Type, extension }, false);
+		if (bNew && Facts.HasBuild)
+		{
+			known->second = Facts.HasBuild(Asset);
+		}
+		return known->second;
+	}
+
+	[[nodiscard]] bool Has (const SAssetId& Asset)
+	{
+		const std::optional<SRecordId> record = Facts.View.Find(Asset);
+		SAssetData data;
+		SAssetData file;
+		return record && Facts.View.GetRecord(*record, data) && Facts.View.GetRecord(Facts.View.GetOwner(*record), file)
+			&& Has(Asset, data.Type, file.MountPath);
+	}
+
+private:
+	const BrowserFacts_H& Facts;
+	std::map<std::pair<reflect::TypeId, FString>, bool> Kinds;
+};
+
 
 [[nodiscard]] MountId FindMountOf (const CRegistryView& View, FStringView MountPath)
 {
@@ -113,6 +157,7 @@ BrowserTargets_D MakeBrowserTargets (
 			note(targets.ReadOnly, [&] { return DescribeReadOnly(Facts, MountPath); });
 		}
 	};
+	KnownBuilds_T builds(Facts);
 
 	for (const SelectionEntry_D& entry : Entries)
 	{
@@ -157,10 +202,15 @@ BrowserTargets_D MakeBrowserTargets (
 			}
 			path = file.MountPath;
 			noteMount(path, FindMountOf(view, path));
+			const bool bHasBuild = (!targets.bBuilds || !targets.bFailed) && builds.Has(entry.Asset, data.Type, path);
+			targets.bBuilds |= bHasBuild;
+			targets.bFailed = targets.bFailed || (bHasBuild && HasFailed(Facts, entry.Asset));
 			const reflect::SCoreTypeIds& core = reflect::core_types::Get();
+			targets.ModelCount += file.Type == core.Model ? 1u : 0u;
 			if (!record->IsSubEntry())
 			{
 				++targets.FileCount;
+				note(targets.NoPin, [&] { return ExplainNoPin(view, entry.Asset); });
 				if (data.Type == core.Model)
 				{
 					view.ForEachSubEntry(*record, [&] (SRecordId Part)
@@ -234,11 +284,8 @@ BrowserVerdict_D JudgeBrowserAction (
 		}
 		return verdict;
 	};
-	// The file that the focused one is or is in.
-	const auto hasBuild = [&]
-	{
-		return bAssets && Targets.RowCount == 0u && Facts.HasBuild && Facts.HasBuild(Targets.Focused.Asset);
-	};
+	const FStringView single = bSingle ? "" : "one at a time";
+	const bool bBuilds = bAssets && Targets.RowCount == 0u && Targets.bBuilds;
 	switch (Action)
 	{
 		case BrowserAction_E::Open:
@@ -254,14 +301,13 @@ BrowserVerdict_D JudgeBrowserAction (
 			return shownIf(
 				true,
 				{
-					bSingle ? "" : "one at a time", kbRowCommands ? "" : Targets.Row.View(), Targets.Fixed,
-					Targets.ReadOnly, Targets.Touched
+					single, kbRowCommands ? "" : Targets.Row.View(), Targets.Fixed, Targets.ReadOnly, Targets.Touched
 				});
 		case BrowserAction_E::Duplicate:
 		case BrowserAction_E::Delete:
 			return shownIf(
 				true, { kbRowCommands ? "" : Targets.Row.View(), Targets.Fixed, Targets.ReadOnly, Targets.Touched });
-		case BrowserAction_E::EditSource: return shownIf(!bFolder, { Targets.ReadOnly, Targets.Touched });
+		case BrowserAction_E::EditSource: return shownIf(bAssets, { single, Targets.ReadOnly, Targets.Touched });
 		case BrowserAction_E::OpenFolderRules:
 		{
 			// One that is there can be read where nothing can be written.
@@ -271,30 +317,24 @@ BrowserVerdict_D JudgeBrowserAction (
 			return shownIf(
 				bFolders && bSingle, { bThere ? "" : Targets.ReadOnly.View(), bThere ? "" : Targets.Touched.View() });
 		}
-		case BrowserAction_E::ShowInExplorer: return shownIf(true);
+		case BrowserAction_E::ShowInExplorer: return shownIf(true, { single });
 		case BrowserAction_E::ExpandAll: return shownIf(bFolders && bSingle);
 		case BrowserAction_E::CopyReference: return shownIf(bAssets);
-		case BrowserAction_E::CopyCppReference:
-			return shownIf(bFiles, { bFiles ? ExplainNoPin(Facts.View, Targets.Focused.Asset).View() : FStringView() });
+		case BrowserAction_E::CopyCppReference: return shownIf(bFiles, { Targets.NoPin });
 		case BrowserAction_E::CopyCppPath: return shownIf(bFiles);
 		case BrowserAction_E::FindReferences: return shownIf(!bFolder && bSingle);
 		case BrowserAction_E::ShowInReferenceViewer: return shownIf(!bFolder && bSingle && Facts.bReferenceViewer);
 		case BrowserAction_E::ReplaceReferences: return shownIf(!bFolder && bSingle, { Targets.Touched });
 		case BrowserAction_E::RefreshReferences:
 			return shownIf(Targets.PartCount == 0u && Targets.RowCount == 0u, { Targets.ReadOnly, Targets.Touched });
-		case BrowserAction_E::Rebuild: return shownIf(hasBuild(), { Targets.Touched });
-		case BrowserAction_E::RetryBuild:
-		{
-			const bool bFailed =
-				hasBuild() && Facts.FindBuild && Facts.FindBuild(Targets.Focused.Asset).Status != EBuildStatus::Ok;
-			return shownIf(bFailed, { Targets.Touched });
-		}
+		case BrowserAction_E::Rebuild: return shownIf(bBuilds, { Targets.Touched });
+		case BrowserAction_E::RetryBuild: return shownIf(bBuilds && Targets.bFailed, { Targets.Touched });
 		case BrowserAction_E::RebuildEveryTime:
-			return shownIf(hasBuild() && bFiles, { Targets.ReadOnly, Targets.Touched });
+			return shownIf(bBuilds && bFiles, { Targets.ReadOnly, Targets.Touched });
 		case BrowserAction_E::ExplainSettings: return shownIf(!bFolder && bSingle && Targets.RowCount == 0u);
 		case BrowserAction_E::ExtractMaterials:
 			return shownIf(
-				Targets.bModel && bAssets,
+				Targets.ModelCount == Targets.Entries.size(),
 				{ Targets.MaterialPartCount > 0u ? "" : "it has no materials", Targets.ReadOnly, Targets.Touched });
 		case BrowserAction_E::EditInSpreadsheet:
 			return shownIf(Targets.bCsv && Targets.bTable && bSingle, { Targets.ReadOnly, Targets.Touched });
@@ -337,6 +377,19 @@ std::optional<SAssetCommand> MakeBrowserCommand (
 			command.Items.push_back(MakeItem(entry));
 		}
 	};
+	// Of several, those that it is about.
+	const auto forBuilds = [&] (AssetCommandKind_E Kind, bool bOnlyFailed)
+	{
+		KnownBuilds_T builds(Facts);
+		command.Kind = Kind;
+		for (const SelectionEntry_D& entry : Targets.Entries)
+		{
+			if ((!bOnlyFailed || HasFailed(Facts, entry.Asset)) && builds.Has(entry.Asset))
+			{
+				command.Items.push_back(MakeItem(entry));
+			}
+		}
+	};
 	const auto forFocused = [&] (AssetCommandKind_E Kind, const SAssetId& Asset)
 	{
 		command.Kind = Kind;
@@ -347,8 +400,8 @@ std::optional<SAssetCommand> MakeBrowserCommand (
 		case BrowserAction_E::Duplicate: forAll(AssetCommandKind_E::Duplicate); break;
 		case BrowserAction_E::Delete: forAll(AssetCommandKind_E::Delete); break;
 		case BrowserAction_E::RefreshReferences: forAll(AssetCommandKind_E::RefreshReferences); break;
-		case BrowserAction_E::Rebuild: forAll(AssetCommandKind_E::Rebuild); break;
-		case BrowserAction_E::RetryBuild: forAll(AssetCommandKind_E::RetryBuild); break;
+		case BrowserAction_E::Rebuild: forBuilds(AssetCommandKind_E::Rebuild, false); break;
+		case BrowserAction_E::RetryBuild: forBuilds(AssetCommandKind_E::RetryBuild, true); break;
 		case BrowserAction_E::EditSource:
 		case BrowserAction_E::EditInSpreadsheet: forFocused(AssetCommandKind_E::EditSource, Targets.FocusedFile); break;
 		case BrowserAction_E::ReplaceReferences:
@@ -360,7 +413,7 @@ std::optional<SAssetCommand> MakeBrowserCommand (
 			// One that no build had yet: whatever is cached is of another key.
 			reflect::CDataTreeBuilder builder;
 			(void)builder.Scalar(SGuid::NewRandom().ToString(), reflect::EScalarStyle::Plain, 1u, 1u);
-			forAll(AssetCommandKind_E::SetMeta);
+			forBuilds(AssetCommandKind_E::SetMeta, false);
 			command.Edit.FieldPath = "RebuildNonce";
 			(void)builder.Finish(command.Edit.Value);
 			break;

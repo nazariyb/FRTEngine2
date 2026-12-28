@@ -96,6 +96,9 @@ struct BrowserTargets_D
 	uint32 FileCount = 0u;
 	uint32 PartCount = 0u;   // `mesh:`, `material:` and `image:` entries of a source file
 	uint32 RowCount = 0u;
+	uint32 ModelCount = 0u;   // models, and parts of one
+	bool bBuilds = false;     // one of them has a build
+	bool bFailed = false;     // and one of these has failed
 	// ---- of the focused one ----
 	FString FocusedPath;   // its file's mount path, or the folder's
 	SAssetId FocusedFile;
@@ -109,6 +112,7 @@ struct BrowserTargets_D
 	FString Row;        // "rows are edited in the file for now"
 	FString ReadOnly;   // "/Engine is read-only"
 	FString Touched;    // a command is at work on it
+	FString NoPin;      // of files: why code cannot name one of them by its GUID
 };
 
 
