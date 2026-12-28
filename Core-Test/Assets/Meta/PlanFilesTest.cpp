@@ -28,6 +28,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/DocumentWriters.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Containers/String.h"
 #include "Platform/FileMove.h"
 #include "Platform/Platform.h"
@@ -1182,6 +1183,33 @@ TEST(PlanFilesTest, AnImportedFileKeepsItsIdentityUnlessSomebodyHereHasIt)
 		{ OfPath(FString::FromPath(world.Tree.Abs("/Project/Дерево.png")), "/Project/Клен.png") }));
 	EXPECT_EQ(inside.State, AssetCommandState_E::Refused);
 	EXPECT_TRUE(inside.Text.Contains("is among the assets already")) << inside.Text.CStr();
+}
+
+// A GUID that the ledger retired is given to nobody, also when the asset that absorbed its own is gone: whoever saved it outside
+// the project would find the imported file in its place. (Fails when only the ids that still lead somewhere are asked for.)
+TEST(PlanFilesTest, AnImportedFileGetsNoIdentityThatTheLedgerRetired)
+{
+	FileWorld_T world("Відставка");
+	world.WriteProject();
+	const std::filesystem::path rules = world.Tree.Tree.ProjectDir() / "Config" / "Assets.yml";
+	std::error_code ec;
+	std::filesystem::create_directories(rules.parent_path(), ec);
+	ASSERT_TRUE(platform::WriteFileText(rules, "FormatVersion: 1\nSafety: { IdLedger: true }\n"));
+	SIdLedgerEntry entry;
+	entry.Retired = SAssetId { MakeId(40u), 0u };
+	entry.Canonical = SAssetId { MakeId(41u), 0u };   // which is not here any more either
+	entry.Kind = EIdLedgerKind::Consolidation;
+	FString ledger;
+	ASSERT_TRUE(EmitIdLedger(std::span<const SIdLedgerEntry>(&entry, 1u), ledger));
+	const std::filesystem::path file = GetIdLedgerPath(world.Tree.Tree.ProjectDir());
+	std::filesystem::create_directories(file.parent_path(), ec);
+	ASSERT_TRUE(platform::WriteFileText(file, ledger));
+	const FString picture = world.WriteOutside("Клен.png", MakePngText(50u));
+	(void)world.WriteOutside("Клен.png.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", MakeId(40u).ToString()));
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Import, { OfPath(picture, "/Project/Клен.png") }));
+	EXPECT_TRUE(world.GuidAt("/Project/Клен.png").IsValid());
+	EXPECT_NE(world.GuidAt("/Project/Клен.png"), MakeId(40u));
 }
 
 // A file that takes the place of one that is here is a new version of that asset, whatever identity it had where it comes from:

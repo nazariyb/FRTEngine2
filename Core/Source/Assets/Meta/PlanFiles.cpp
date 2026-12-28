@@ -27,6 +27,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/CodeUseScan.h"
 #include "Assets/Meta/DocumentWriters.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
@@ -3536,6 +3537,7 @@ private:
 	{
 		std::unordered_set<FString> known;   // each GUID that finds an asset here, or did
 		Context.View->ForEachRetiredId([&known] (const SAssetId& Id) { known.insert(Id.Guid.ToString()); });
+		AddLedgers(known);
 		const auto isKnown = [&] (const SGuid& Guid)
 		{
 			return known.contains(Guid.ToString()) || Context.View->Find(SAssetId { Guid, 0u }).has_value();
@@ -3603,6 +3605,28 @@ private:
 				Note(FString::Format(
 					"'{}' is another asset here than the one whose GUID it brings: it gets a new one",
 					unicode::ToDisplayText(file.To)));
+			}
+		}
+	}
+
+	// The view knows only the retired GUIDs that still lead to an asset. A ledger has the others too.
+	void AddLedgers (std::unordered_set<FString>& Known) const
+	{
+		std::set<std::filesystem::path> read;
+		for (const SMount& mount : Context.Mounts->GetMounts())
+		{
+			SIdLedger ledger;
+			if (Context.Rules == nullptr || !Context.Rules->GetSafety(mount.Name).bIdLedger
+				|| !read.insert(mount.OwnerRoot).second || !ReadIdLedger(mount.OwnerRoot, ledger))
+			{
+				continue;   // META010 tells of one that cannot be read
+			}
+			for (const SIdLedgerEntry& entry : ledger.Entries)
+			{
+				if (entry.Kind == EIdLedgerKind::Consolidation)
+				{
+					Known.insert(entry.Retired.Guid.ToString());
+				}
 			}
 		}
 	}
