@@ -839,6 +839,27 @@ TEST(ReplaceReferencesTest, WhatWouldNotFitOrWouldNeedItselfIsNamedAtItsReferrer
 }
 
 
+// The gun got another reference after the registry read it, and nobody has looked yet whether that one finds its part in the
+// one that takes the place.
+TEST(ReplaceReferencesTest, AReferenceThatIsNewInTheFileIsLookedAtToo)
+{
+	ReferenceWorld_T world("Нове посилання");
+	world.WriteTable("Дані/Набої.frt", kGuidB, "  Bow: {}\n  Rifle: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidA, "  Bow: {}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Bow")));
+	world.Open();
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Rifle")));
+	const Files_T before = world.Capture();
+	EXPECT_EQ(
+		DescribeChoices(world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)), false)),
+		"/Project/Зброя/Лук.frt (it has changed since it was read: try again)");
+	EXPECT_EQ(world.ChangesSince(before), "");
+	world.Scan();
+	EXPECT_EQ(
+		DescribeChoices(world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)), false)),
+		"/Project/Зброя/Лук.frt ('/Project/Дані/Інші.frt' has no 'Rifle')");
+}
+
 // "Б" was "А" and "В" was "Б", so that the id which belongs to the label "Б" is the other's: only the first label, or the
 // id itself, says which is meant.
 TEST(ReplaceReferencesTest, APartWhoseLabelMeansAnotherOneIsSaidByItsId)
@@ -991,6 +1012,7 @@ TEST(RefreshReferencesTest, AFileOfANewerEngineAndOneWithCommentsAreNamed)
 		"Окремо/Меч.frt", FString::Format("$type: RefPlan.Gun\n# чому\nIcon: {}\n", RefTo(kOldGuid)));
 	world.Tree.WriteProjectContent(
 		"Зброя/Лук.frt", FString::Format("$type: RefPlan.Gun\n$version: 9\nIcon: {}\n", RefTo(kOldGuid)));
+	world.Scan();
 	const AssetCommandPlan_D plan = world.Plan(MakeRefresh());
 	ASSERT_EQ(plan.Op.Steps.size(), 1u);
 	const FString notes = Join(plan.Notes);
@@ -1062,6 +1084,23 @@ TEST(RefreshReferencesTest, NothingInThisRepositorySaysAnOldNamePathOrGuid)
 		}
 		registry.ShutDown();
 	}
+}
+
+
+// Refreshing gives every reference of a GUID the one of today, so a file that has changed waits as well.
+TEST(RefreshReferencesTest, AFileThatHasChangedSinceItWasReadStaysAsItIs)
+{
+	ReferenceWorld_T world("Свіже");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	const FString icon = FString::Format("Icon: {}\n", RefTo(kOldGuid));
+	world.WriteGun("Зброя/Лук.frt", kGuidC, icon);
+	world.Open();
+	EXPECT_EQ(world.Plan(MakeRefresh()).Op.Steps.size(), 1u);
+	world.WriteGun("Зброя/Лук.frt", kGuidC, icon + "# later\n");
+	const AssetCommandPlan_D plan = world.Plan(MakeRefresh());
+	EXPECT_TRUE(plan.Op.Steps.empty());
+	EXPECT_EQ(
+		Join(plan.Notes), "'/Project/Зброя/Лук.frt' stays as it is: it has changed since it was read: try again.");
 }
 
 

@@ -72,6 +72,7 @@ constexpr FStringLiteral kTwoRoots = "These files are in engine and project: do 
 constexpr FStringLiteral kCodeUnread = "the source code has not been read yet: it may still name what would go";
 constexpr FStringLiteral kCodeNotListed = "The source code has not been read yet: what it names is not listed.";
 constexpr FStringLiteral kNewerEngine = "a newer engine wrote it: this one does not write it";
+constexpr FStringLiteral kChanged = "it has changed since it was read: try again";
 // How many names a sentence has before "and 12 more".
 constexpr size_t kMaxNamed = 5u;
 // What leads to a file that is made from another one, or not ready before it.
@@ -515,6 +516,12 @@ protected:
 		return Edge.bNameTarget && Edge.TargetPath.Contains('#');
 	}
 
+	[[nodiscard]] bool IsAsRead (std::optional<uint32> Row) const
+	{
+		SFileData file;
+		return !Row.has_value() || !View().GetFile(*Row, file) || IsAsRead(file);
+	}
+
 	// Whether the file is still the one that the registry read; true as well when it is gone.
 	[[nodiscard]] bool IsAsRead (const SFileData& File) const
 	{
@@ -670,8 +677,8 @@ protected:
 
 	/**
 	 * Changes the references in the file at Path, in its meta where bInMeta says that some stand there, and in the file itself
-	 * where bInFile does. All or nothing: false, with the reason, when one of the two cannot be written or holds something that
-	 * no change can be made to.
+	 * where bInFile does. All or nothing: false, with the reason, when one of the two cannot be written, holds something that no
+	 * change can be made to, or may hold a reference that nobody has looked at: a change of a whole asset would change it too.
 	 */
 	[[nodiscard]] bool Rewrite (
 		const FString& Path,
@@ -684,6 +691,12 @@ protected:
 		std::vector<SAssetOpStep> steps;
 		std::vector<FString> commented;
 		std::vector<FString> left;
+		if (std::ranges::any_of(Changes, &ReferenceChange_D::bWholeAsset)
+			&& ((bInFile && !IsAsRead(View().FindFile(Path))) || (bInMeta && !IsAsRead(View().FindMetaOfSource(Path)))))
+		{
+			OutWhy = FString(kChanged);
+			return false;
+		}
 		if (bInMeta)
 		{
 			std::optional<Meta_D> meta = ReadMeta(Path, OutWhy);
@@ -1603,7 +1616,7 @@ private:
 					&& Rewrite(place.File, line.Changes, line.bInMeta, line.bInFile, line.Steps, line.Refusal)
 					&& line.Steps.empty())
 				{
-					line.Refusal = "it has changed since it was read: try again";
+					line.Refusal = FString(kChanged);
 				}
 				PlanChoice_D& choice = Out.Choices.emplace_back();
 				choice.Subject = subject;
