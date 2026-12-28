@@ -269,6 +269,16 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 		if (HasMeta(view, source))
 		{
 			out.Created.push_back(source);
+			// It is there, and has to be added by hand.
+			const auto refused = std::find_if(
+				report.Problems.begin(), report.Problems.end(), [&] (const SDiagnostic& Problem)
+			{
+				return Problem.Code == Vcs003 && IsFoldEqual(Problem.Subject, source);
+			});
+			if (refused != report.Problems.end())
+			{
+				out.Problems.push_back(*refused);
+			}
 			continue;
 		}
 		bool bExplained = false;

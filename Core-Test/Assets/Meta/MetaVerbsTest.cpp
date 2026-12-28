@@ -719,6 +719,26 @@ TEST(MetaVerbs, NewMetaCreatesTheDerivedMetaAndRefusesAFileWithOneOrNoneWritingN
 	EXPECT_EQ(tree.MetaGuid("Rock.png"), DerivedGuid(P("Rock.png"), 4u)) << "Safety.AutoRepairMetas gates no command";
 }
 
+// The meta is there and stays, but whoever asked for it has to add it by hand, and hears so.
+TEST(MetaVerbs, NewMetaSaysWhichMetaVersionControlDidNotTake)
+{
+	CVerbTree tree("Не додано");
+	tree.WritePng("Rock.png", 4u);
+	tree.WritePng("Moss.png", 5u);
+	CVerbRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Vcs.SetStatus(tree.Vcs("Rock.png"), SVcsStatus { EVcsState::Clean, {} });
+	rig.Vcs.Refuse("Add", EVcsError::Offline, "the server is away");
+	const FString named[] = { P("Rock.png") };
+	const SNewMetasResult created = NewMetas(*rig.Registry, named);
+	EXPECT_FALSE(created.bRefused);
+	EXPECT_EQ(created.Created, std::vector<FString> { P("Rock.png") });
+	ASSERT_EQ(created.Problems.size(), 1u) << Describe(created.Problems).CStr();
+	EXPECT_EQ(created.Problems[0].Code, Vcs003);
+	EXPECT_EQ(created.Problems[0].Severity, ESeverity::Warning);
+	EXPECT_EQ(created.Problems[0].Subject, P("Rock.png"));
+}
+
 // The read-only attribute (F23): migrate's preview and its run agree that such a file stays without a meta, and new-meta
 // ends in VCS002 with nothing written and the attribute kept, as with the real providers.
 TEST(MetaVerbs, AReadOnlySourceIsRemainingInMigrateAndItsDryRunAlikeAndNewMetaEndsInVcs002)

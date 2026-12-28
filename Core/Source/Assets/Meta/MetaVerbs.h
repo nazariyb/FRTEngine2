@@ -142,7 +142,7 @@ struct SMigratePlan
 struct SNewMetasResult
 {
 	std::vector<FString> Created;        // mount paths of the sources, in the order given
-	std::vector<SDiagnostic> Problems;   // refusals (nothing written), and what RunNow reported
+	std::vector<SDiagnostic> Problems;   // refusals (nothing written), and what RunNow reported: warnings of what is Created
 	bool bRefused = false;               // a path was refused: nothing was written
 };
 

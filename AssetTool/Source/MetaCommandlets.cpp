@@ -624,7 +624,10 @@ int32 RunNewMeta (CCommandletContext& Context)
 		.AddString("verb", "new-meta")
 		.AddUInt("created", result.Created.size())
 		.AddBool("refused", result.bRefused));
-	return result.Problems.empty() ? ExitSuccess : ExitProblems;
+	const bool bFailed = std::any_of(
+		result.Problems.begin(), result.Problems.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; });
+	return bFailed ? ExitProblems : ExitSuccess;
 }
 
 
