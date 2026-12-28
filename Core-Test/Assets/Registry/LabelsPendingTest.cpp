@@ -470,6 +470,56 @@ TEST_F(LabelsPendingTest, AMoveWithItsMetaAndASaveInOnePassKeepsThePartsAtTheNew
 	EXPECT_EQ(problems, std::vector<FString> { FString::Format("{}#part:mast: {}", movedPath, PartWarning) });
 }
 
+// The same move to the path of another asset, which is gone: its parts come along, and nothing of what was there.
+TEST_F(LabelsPendingTest, AMoveToThePathOfAnotherAssetKeepsTheParts)
+{
+	constexpr FStringView otherRelative = "Флот/Корабель.rtool";
+	constexpr FStringView otherPath = "/Project/Флот/Корабель.rtool";
+	constexpr FStringView other = "label oar\nlabel sail\nlabel rudder\n";
+	Write(ShipV1);
+	WriteMeta(ShipRelative, "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b");
+	Tree->WriteProjectContent(otherRelative, other);
+	WriteMeta(otherRelative, "5d1e7a3b9c0f42d68e1a2b3c4d5e6f70");
+	std::error_code ec;
+	const std::filesystem::path content = Tree->Tree.ProjectContent();
+	// The metas have one size, and one time too, as when a checkout writes both.
+	std::filesystem::last_write_time(
+		content / FString::Format("{}.meta", otherRelative).ToPath(),
+		std::filesystem::last_write_time(content / FString::Format("{}.meta", ShipRelative).ToPath(), ec), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	ToolLabels().Set(ShipPath, BytesOf(ShipV1), { FString("hull"), FString("mast") });
+	ToolLabels().Set(otherPath, BytesOf(other), { FString("oar"), FString("sail"), FString("rudder") });
+	StartRegistry();
+	ASSERT_EQ(Labels().size(), 2u);
+	const SGuid guid = Ship().Id.Guid;
+
+	for (const char* suffix : { "", ".meta" })
+	{
+		std::filesystem::rename(
+			content / FString::Format("{}{}", ShipRelative, suffix).ToPath(),
+			content / FString::Format("{}{}", otherRelative, suffix).ToPath(), ec);
+		ASSERT_FALSE(ec) << ec.message();
+	}
+	Tree->WriteProjectContent(otherRelative, ShipV2);
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 60.0));
+	ASSERT_TRUE(Settle());
+
+	const CRegistryView& view = Registry->Live();
+	const std::optional<SRecordId> record = view.FindByPath(otherPath);
+	ASSERT_TRUE(record.has_value());
+	SAssetData moved;
+	ASSERT_TRUE(view.GetRecord(*record, moved));
+	EXPECT_EQ(moved.Id.Guid, guid);
+	EXPECT_TRUE(HasAnyFlags(moved.Flags, ERecordFlags::LabelsPending));
+	std::vector<FString> labels;
+	view.ForEachSubEntry(*record, [&] (SRecordId Sub)
+	{
+		SAssetData data;
+		labels.push_back(view.GetRecord(Sub, data) ? data.Name : FString());
+	});
+	EXPECT_EQ(labels, (std::vector<FString> { FString("part:hull"), FString("part:mast") }));
+}
+
 // A copy of the file and its meta (one GUID, two files) saved in the same pass is no move: the original stays where it is, and
 // the copy's pending result inherits none of its parts. Seen failing with the lookup by GUID taking any record of the GUID
 // (before this rule asked that the delta removes its path): the copy got the original's two parts.

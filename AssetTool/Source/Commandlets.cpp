@@ -36,7 +36,14 @@ constexpr FStringLiteral SizeOptions[] = { "target", "top", "ddc" };
 
 // ---------------- Moving, copying and deleting assets ----------------
 
+constexpr FStringLiteral kMoveOptions[] = { "together", "dry-run" };
+constexpr FStringLiteral kDuplicateOptions[] = { "to", "dry-run" };
+constexpr FStringLiteral kDeleteOptions[] = { "dry-run" };
+
 // ---------------- Changing references ----------------
+
+constexpr FStringLiteral kReplaceOptions[] = { "skip-unwritable", "dry-run" };
+constexpr FStringLiteral kReferenceOptions[] = { "dry-run" };
 
 // ---------------- References in the source code ----------------
 
@@ -246,8 +253,60 @@ constexpr SCommandlet Commandlets[] = {
 	// (AssetCommandRunner.h); with --dry-run they print its plan and write nothing.
 
 	// ---------------- Moving, copying and deleting assets (AssetCommandlets.cpp) ----------------
+	{
+		"move", &RunMove,
+		"move <asset|folder>... <to> [--together] [--dry-run]: moves or renames files and folders (a mount path, a path on disk or "
+		"an asset's GUID) with their metas, companions and rule files: into <to> where that is a folder or ends in '/', else to it "
+		"as the new path; whoever names them by GUID goes on finding them; --together takes along what names one of them by "
+		"its path, as a glTF does its images, and what they so name",
+		true, kMoveOptions, false, false
+	},
+	{
+		"duplicate", &RunDuplicate,
+		"duplicate <asset|folder>... [--to=<path>] [--dry-run]: copies with GUIDs of their own, beside each original under the next "
+		"free name or to <path>, read as move's <to>; what a copied folder's files say of one another they say of the copies",
+		true, kDuplicateOptions, false, false
+	},
+	{
+		"delete", &RunDelete,
+		"delete <asset|folder>... [--dry-run]: moves files and folders to the system's trash, through the version control system, "
+		"with their metas, and names whoever refers to them, which keeps nothing from being deleted",
+		true, kDeleteOptions, false, false
+	},
 
 	// ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
+	{
+		"replace", &RunReplace,
+		"replace <asset> <with> [--skip-unwritable] [--dry-run]: every reference to the first asset (a mount path, #label for a "
+		"sub-asset or a row, or a GUID, also one that nothing has any more) becomes one to the second; refused, naming them, "
+		"where a referrer cannot be rewritten (a CSV cell, a glTF, code), unless --skip-unwritable leaves those as they are",
+		true, kReplaceOptions, false, false
+	},
+	{
+		"consolidate", &RunConsolidate,
+		"consolidate <asset> <into> [--dry-run]: the first asset goes to the trash, and the second takes over its GUID, path and "
+		"name, so whatever referred to the first finds the second and no other file is written; refused for assets of two types, "
+		"and where somebody refers to a part of the first that the second does not have",
+		true, kReferenceOptions, false, false
+	},
+	{
+		"fix-hints", &RunFixHints,
+		"fix-hints [paths] [--dry-run]: writes today's path beside each GUID, in the files and folders named (default: all of "
+		"the run's mounts) and in whatever refers to them",
+		true, kReferenceOptions, false, false
+	},
+	{
+		"fix-references", &RunFixReferences,
+		"fix-references [paths] [--dry-run]: as fix-hints, and whoever refers to an asset by a former GUID, or to a row by a "
+		"former key, refers to it by today's (REF006)",
+		true, kReferenceOptions, false, false
+	},
+	{
+		"prune-aliases", &RunPruneAliases,
+		"prune-aliases [assets] [--dry-run]: takes the GUIDs that an asset took over out of its meta (default: every asset of the "
+		"run's mounts), but none that a file or the source code still says; with Safety.IdLedger on, the id ledger gets them first",
+		true, kReferenceOptions, false, false
+	},
 
 	// ---------------- References in the source code (CodeCommandlets.cpp) ----------------
 	{

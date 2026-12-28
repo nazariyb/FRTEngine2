@@ -1560,16 +1560,18 @@ FRT_CORE_API uint32 FindPrimaryRows (
  *
  * - A record whose current name it is, when exactly one has it. Two or more are NAME001 duplicates: nothing.
  * - Else the one record that had the name before (SFormerNameTable), whatever its cook rule: bFormer, a redirect (REF006).
- *   Two or more records claiming it: nothing (NAME003). One step, no chain: the former name's record is the answer, and
- *   its own current name is never looked up again as anybody's former one.
+ *   The claims of the metas are asked first, those of the id ledger only where no meta has one: the ledger keeps every asset
+ *   that ever had the name, and the metas say which has it now. Two or more records claiming it so: nothing (NAME003). One
+ *   step, no chain: the former name's record is the answer, and its own current name is never looked up again as anybody's
+ *   former one.
  */
 struct SPrimaryNameMatch
 {
 	uint32 Row = InvalidRow;                              // the ASSETS row it names; InvalidRow: none
 	uint32 LiveCount = 0u;                                // records whose current name it is
-	uint32 FormerCount = 0u;                              // records that had it before
+	uint32 FormerCount = 0u;                              // records that had it before: by the metas, or else by the ledger
 	bool bFormer = false;                                 // Row holds it as a former name
-	EFormerNameSource Source = EFormerNameSource::Meta;   // bFormer: where that claim comes from
+	EFormerNameSource Source = EFormerNameSource::Meta;   // where those that FormerCount counts have it from
 };
 
 

@@ -15,6 +15,7 @@
 #include "Assets/Runtime/Transients.h"
 #include "BuildConfig.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/Thread.h"
@@ -39,6 +40,12 @@ std::atomic<CStreamableManager*> GCurrentManager { nullptr };
 [[nodiscard]] bool IsSettledState (EAssetState State) noexcept
 {
 	return State == EAssetState::Ready || State == EAssetState::Cached || State == EAssetState::Failed;
+}
+
+// Of the ids in their order (SSlotLoad::ListedDeps).
+[[nodiscard]] uint64 HashDepIds (std::span<const SAssetId64> Ids) noexcept
+{
+	return hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(Ids.data()), Ids.size_bytes()));
 }
 
 [[nodiscard]] FStringLiteral StateName (EAssetState State) noexcept
@@ -1025,6 +1032,7 @@ HAsset CStreamableManager::SImpl::WalkClosure (
 			{
 				load->DepIds.push_back(Table.GetId64(dep));
 			}
+			load->ListedDeps = HashDepIds(Node.Deps);
 			load->bDepsKnown = true;
 			TakeDepRefs(*load);
 			load->OrderKey = key;
@@ -1162,6 +1170,7 @@ void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 	load.TypeEpoch = Pool.GetEpoch();
 	load.bReserved = false;
 	load.bRestart = false;
+	load.bHeldBack = false;
 	load.TlsfDelta = 0;
 	load.HeapBytes = 0u;
 	load.Misses = 0u;
@@ -1588,7 +1597,7 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 		return 0u;   // a module barrier's gate: nothing new is issued until its resume (§6.7)
 	}
 	std::optional<CIoBatch> batches[LoadPriorityCount];
-	uint32 progressed = 0u;
+	uint32 progressed = Only.empty() ? ReleaseHeldLoads() : 0u;
 	const auto advance = [&] (HAsset Slot)
 	{
 		SSlotLoad* load = LoadOf(Slot);
@@ -1616,6 +1625,17 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			// catalog or the chunk source - decoded again from them.
 			SubmitDecode(Slot, *load, load->TransientChunks);
 			++progressed;
+			return;
+		}
+		if (Catalog.HoldsChangeOf(Table.GetId64(Slot)))
+		{
+			// What it is made from, and the references it has, may be there only in part.
+			load->bHeldBack = true;
+			if (state != EAssetState::Building)
+			{
+				Table.SetState(Slot, EAssetState::Building);
+				++progressed;
+			}
 			return;
 		}
 		if (state == EAssetState::Queued && !MatchesCatalog(Slot, *load))
@@ -2642,6 +2662,59 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	}
 }
 
+bool CStreamableManager::SImpl::IsAsCataloged (HAsset Slot, const SSlotLoad& Load) const
+{
+	if (!MatchesCatalog(Slot, Load))
+	{
+		return false;
+	}
+	for (const HAsset dep : Load.Deps)
+	{
+		if (Table.IsLive(dep) && Table.GetState(dep) == EAssetState::Failed)
+		{
+			return false;
+		}
+	}
+	std::vector<SAssetId64> listed;
+	Catalog.ForEachHardDependency(
+		Table.GetId64(Slot), [&] (SAssetId64 Target, bool /*bRow*/) { listed.push_back(Target); });
+	return HashDepIds(listed) == Load.ListedDeps;
+}
+
+uint32 CStreamableManager::SImpl::ReleaseHeldLoads ()
+{
+	std::vector<HAsset> held;
+	for (const uint32 index : ActiveLoads)
+	{
+		const HAsset slot = Table.GetHandle(index);
+		if (Loads[index].bHeldBack && !Catalog.HoldsChangeOf(Table.GetId64(slot)))
+		{
+			held.push_back(slot);
+		}
+	}
+	for (const HAsset slot : held)
+	{
+		SSlotLoad* const load = LoadOf(slot);
+		if (load == nullptr || !std::exchange(load->bHeldBack, false) || Table.GetState(slot) != EAssetState::Building
+			|| IsAsCataloged(slot, *load))
+		{
+			continue;   // started again with one before it, or as it should be
+		}
+		if (const HAsset owner = load->ShadowOf; owner.IsValid())
+		{
+			FreeShadow(slot);
+			if (SSlotLoad* const reloaded = LoadOf(owner))
+			{
+				reloaded->bChanged = true;
+				QueueReload(owner);
+			}
+			continue;
+		}
+		RestartInItsIssueOrder(*this, slot);
+	}
+	return static_cast<uint32>(held.size());
+}
+
 void CStreamableManager::SImpl::ApplyWaitChanges ()
 {
 	std::vector<SDeferredChange> changes;
@@ -2723,10 +2796,11 @@ void CStreamableManager::SImpl::QueueReload (HAsset Slot)
 	ReloadQueue.push_back(Slot);
 }
 
-void CStreamableManager::SImpl::StartQueuedReloads ()
+uint32 CStreamableManager::SImpl::StartQueuedReloads ()
 {
 	std::vector<HAsset> queue;
 	queue.swap(ReloadQueue);
+	uint32 held = 0u;
 	for (const HAsset slot : queue)
 	{
 		SSlotLoad* load = LoadOf(slot);
@@ -2744,7 +2818,18 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 		switch (Table.GetState(slot))
 		{
 			case EAssetState::Ready:
-				if (bHeld)
+				if (bHeld && Catalog.HoldsChangeOf(Table.GetId64(slot)))
+				{
+					// Its record may be gone just now, and the slot would keep the old payload for good. An older reload that
+					// runs goes, as with every newer change: at its swap the slot would count as current.
+					if (load->Shadow.IsValid())
+					{
+						FreeShadow(load->Shadow);
+					}
+					QueueReload(slot);
+					++held;
+				}
+				else if (bHeld)
 				{
 					StartShadow(slot);   // unheld, its zero-ref drain frees it as stale
 				}
@@ -2776,6 +2861,7 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 			default: break;   // Cached (reloaded once revived), Registered, Unbound: their next load reads the new data
 		}
 	}
+	return static_cast<uint32>(queue.size()) - held;
 }
 
 void CStreamableManager::SImpl::StartShadow (HAsset Slot)
@@ -2858,6 +2944,7 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 	SSlotLoad& load = Loads[shadow.Index];
 	load.Deps = std::move(deps);
 	load.DepIds = std::move(keptIds);
+	load.ListedDeps = HashDepIds(depIds);
 	load.bDepsKnown = true;
 	TakeDepRefs(load);
 	load.ShadowPins = std::move(walk.Pins);
@@ -3456,8 +3543,7 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	DrainChangedFeeds();
 	progressed += FollowCatalogChanges();   // the bundle requests whose primary assets changed
 	progressed += ResolvePendingRequests();
-	progressed += static_cast<uint32>(ReloadQueue.size());
-	StartQueuedReloads();
+	progressed += StartQueuedReloads();
 
 	// 3. New work: builds ensured again, reads issued (one batch per priority).
 	progressed += AdvanceLoads();

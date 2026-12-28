@@ -3,6 +3,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "Core.h"
@@ -26,6 +27,9 @@
  *   SAssetCommand) and its Save, Revert, Undo and Redo requests wait here until ApplyPending, which the editor calls at
  *   the start of a frame (CEditor::ApplyCommands), so nothing changes a tree while a panel draws from it. Each outcome is
  *   the document's status line (CDataDocument::GetStatus).
+ * - With a runner of the asset commands (SetCommands) an edit and a save that a panel asks for here are commands like any
+ *   other: they go to it, get their place in the history of all commands, and come back as requests of the queue. A set
+ *   without one applies the edits itself and saves nothing, since nobody writes a file there.
  * - The dirty list (GetDirtyDocuments): what K6's transient builds and the module barrier re-run (decision 25).
  *
  * Threads: the main thread; only a first check-out's VCS calls run on the host's pool (ApplyPending, ShutDown). Documents
@@ -38,7 +42,20 @@ struct DocumentRequest_D
 {
 	bool bEnded = false;   // the document took it or refused it, or was closed before its turn came
 	bool bRefused = false;
-	FString Reason;   // of the refusal
+	FString Reason;                       // of the refusal
+	std::optional<DocumentSave_D> Save;   // RequestBeginSave's, when it was not refused
+};
+
+
+// Who runs what is asked of the open documents (AssetCommands_T). Main thread, inside the set's own calls: it may ask the set
+// for more, and may not close a document.
+class DocumentCommands_I
+{
+public:
+	virtual ~DocumentCommands_I () = default;
+	virtual void Submit (SAssetCommand Command) = 0;
+	// The steps on the document's own stacks are not the history's any more: it was reverted or closed.
+	virtual void OnStepsDropped (const SAssetId& Document) = 0;
 };
 
 
@@ -52,6 +69,8 @@ public:
 
 	void SetHost (IDataDocumentHost* InHost) noexcept { Host = InHost; }
 	[[nodiscard]] IDataDocumentHost* GetHost () const noexcept { return Host; }
+	// Null: nobody runs commands here (any more). It outlives the set, or is taken away before it goes.
+	void SetCommands (DocumentCommands_I* InCommands) noexcept { Commands = InCommands; }
 
 	// The open document of Id's main asset, opened from MountPath first when it is not; null, with OutProblem, when it
 	// cannot be opened (CDataDocument::Open).
@@ -66,6 +85,8 @@ public:
 	[[nodiscard]] std::vector<CDataDocument*> GetDocuments () const;
 	// The documents with unsaved edits, by id.
 	[[nodiscard]] std::vector<CDataDocument*> GetDirtyDocuments () const;
+	// A command moved the document's file to NewMountPath: it stays open, with its edits and its steps.
+	void FollowFile (const SAssetId& Document, FStringView NewMountPath);
 
 	/**
 	 * The open documents against what the registry hashes their files as now (RegistryHash: the content hash of the file at
@@ -75,16 +96,26 @@ public:
 	 * as stale; Revert takes the new bytes) and reads it again once its edits are undone. Each registry hash is acted on
 	 * once per document, so a registry that has not yet seen a save of ours (the hash it had before, seen already) changes
 	 * nothing. Does nothing while requests wait
-	 * (a queued Revert or Save is about to change what a document last read). Returns how many documents it found changed.
+	 * (a queued Revert is about to change what a document last read), and leaves out a document that is being saved: the
+	 * registry may see its new bytes before it knows that they are its own. Returns how many documents it found changed.
 	 * The editor calls it at each registry revision.
 	 */
 	uint32 ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringView MountPath)> RegistryHash);
 
-	// ---- The command queue (applied by ApplyPending, at frame start) ----
+	// What a panel asks for, a command where commands are run (SetCommands): an edit; without them it joins the queue below. And
+	// a save; without them it is refused.
 	void Enqueue (SAssetCommand Command);
+	void RequestSave (const SAssetId& Document);
+
+	// ---- The command queue (applied by ApplyPending, at frame start) ----
+	void RequestEdit (SAssetCommand Command);
+	// A step of the document's own stack. The runner follows it (FollowLastRequest) and keeps its history; one that nobody
+	// follows takes the document's steps out of the history.
 	void RequestUndo (const SAssetId& Document);
 	void RequestRedo (const SAssetId& Document);
-	void RequestSave (const SAssetId& Document);
+	// What a save is to write, taken when the edits before it are in the document (CDataDocument::BeginSave).
+	void RequestBeginSave (const SAssetId& Document);
+	// Waits until no save of the document is under way.
 	void RequestRevert (const SAssetId& Document);
 	/**
 	 * The request that was made last, which says what becomes of it. A document's status line cannot: it says what became of
@@ -102,8 +133,8 @@ public:
 	// Whether its first check-out is on a worker, or its answer waits for the next ApplyPending: that call goes on with the edit.
 	[[nodiscard]] bool IsCheckingOut (const SAssetId& Document) const noexcept;
 	/**
-	 * Applies the queue in order: each edit through CDataDocument::Execute, each request through Undo, Redo, Save or Revert,
-	 * its outcome the document's status line. A save the writer cannot run yet (busy) stays queued for the next call, and
+	 * Applies the queue in order: each edit through CDataDocument::Execute, each request through Undo, Redo, BeginSave or
+	 * Revert, its outcome the document's status line. A revert while a save is under way stays queued for the next call, and
 	 * so does everything after it for that document. With a host pool (IDataDocumentHost::GetWorkerPool), a document's
 	 * first edit that applies starts its check-out on a worker (the VCS's calls spawn processes) and waits in the queue,
 	 * with everything after it for that document, until a later call finds the answer; an edit that does not apply asks
@@ -126,7 +157,7 @@ private:
 		Edit,
 		Undo,
 		Redo,
-		Save,
+		BeginSave,
 		Revert
 	};
 
@@ -168,6 +199,7 @@ private:
 
 	void AddRequest (ERequest Kind, const SAssetId& Document, SAssetCommand Command = {});
 	static void EndRequest (const SRequest& Request, bool bRefused, FStringView Reason);
+	void DropSteps (const SAssetId& Document) const;
 
 	// The check-out an edit of Document waits for: Ready (checked out now), Hold (asked, or the writer busy: keep the
 	// request), Refused (the edit does not apply, or the document is read-only now: OutError says why).
@@ -178,6 +210,7 @@ private:
 		FString& OutError);
 
 	IDataDocumentHost* Host = nullptr;
+	DocumentCommands_I* Commands = nullptr;
 	std::map<SGuid, std::unique_ptr<CDataDocument>> Documents;
 	std::vector<SRequest> Pending;
 	std::map<SGuid, uint64> LastEdits;   // by document

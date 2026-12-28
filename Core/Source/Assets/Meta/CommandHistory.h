@@ -1,6 +1,7 @@
 #pragma once
 
 #include <deque>
+#include <memory>
 #include <vector>
 
 #include "Core.h"
@@ -25,21 +26,30 @@ inline constexpr uint32 kMaxHistoryEntries = 1000u;
 // What one command did, as undo and redo need it.
 struct HistoryEntry_D
 {
-	uint64 Ticket = 0u;   // the command's (AssetCommands_T::Submit), which names the entry
+	uint64 Ticket = 0u;   // the command's (AssetCommands_T::Submit), which names the entry; a later command has a higher one
 	FString Text;         // "Move 3 assets": what stands after "Undo" and "Redo"
 	// The command has not ended. Its entry has its place from Submit on, so that an undo never takes the one before it.
 	bool bPending = false;
-	// The open documents it edited, by their main asset, each with one step on its own stack (CDataDocument), where the
-	// edits themselves are kept.
+	// An operation of it, its own or one of an undo, stopped halfway and stands in the journal. Nothing can be undone before a
+	// person has it finished or abandons it.
+	bool bUnfinished = false;
+	// The open documents it edited, by their main asset, one for each step on a document's own stack (CDataDocument), where
+	// the edits themselves are kept. In the order the steps were made.
 	std::vector<SAssetId> Documents;
 	// The file operations that take the entry back, in the order to run them (the command's own last one first). In an
 	// undone entry, those that make it again.
 	std::vector<SAssetOp> Ops;
-	std::vector<SelectionEntry_D> SelectionBefore;
-	std::vector<SelectionEntry_D> SelectionAfter;
+	// What was selected, the one with the focus last; null: not known. Shared, since a hundred edits in a row are made with one
+	// selection, and it may be a whole project.
+	std::shared_ptr<const std::vector<SelectionEntry_D>> SelectionBefore;
+	std::shared_ptr<const std::vector<SelectionEntry_D>> SelectionAfter;
 };
 
 
+/**
+ * Both sides are in the order in which the commands were submitted, which is that of their tickets: an entry that is done
+ * again goes back to its place, before those of commands that were submitted while it waited.
+ */
 class FRT_CORE_API CommandHistory_T
 {
 public:
@@ -59,12 +69,20 @@ public:
 	[[nodiscard]] const HistoryEntry_D* FindRedo () const;
 	// The entry of Ticket, done or undone; null: gone.
 	[[nodiscard]] const HistoryEntry_D* Find (uint64 Ticket) const;
-	// The last entry was undone (or the last undone one done again): it goes over to the other side with the operations that
-	// turn it round once more.
-	void MarkUndone (std::vector<SAssetOp> RedoOps);
-	void MarkRedone (std::vector<SAssetOp> UndoOps);
+	[[nodiscard]] bool IsDone (uint64 Ticket) const;
+	// Their tickets, the oldest command's first.
+	[[nodiscard]] std::vector<uint64> GetDone () const;
+	// The next to do again last.
+	[[nodiscard]] std::vector<uint64> GetUndone () const;
+	void SetUnfinished (uint64 Ticket, bool bUnfinished);
+	// The entry was undone, or done again: it goes over to the other side with the operations that turn it round once more.
+	// Nothing when it is not on this side.
+	void MarkUndone (uint64 Ticket, std::vector<SAssetOp> RedoOps);
+	void MarkRedone (uint64 Ticket, std::vector<SAssetOp> UndoOps);
 
 private:
+	[[nodiscard]] HistoryEntry_D* FindEntry (uint64 Ticket);
+
 	std::deque<HistoryEntry_D> Done;      // the newest last
 	std::vector<HistoryEntry_D> Undone;   // the next to do again last
 };

@@ -120,8 +120,9 @@ enum class EScanFileState : uint8
 /**
  * The Unchanged test (§5.4 step 4), the one implementation of it: a listed file against what is known of it (nullopt:
  * nothing, New). Changed when its size or mtime differs - inequality, never "newer than": tunnelling and CopyFile
- * restore older times; IdentityChanged when only its identity does (refreshed without a hash). The scanner applies it
- * through IKnownFiles, the registry against its view.
+ * restore older times; IdentityChanged when only its identity does: another file, which the registry reads again like a
+ * changed one, for files of one checkout often share size and time. The scanner applies it through IKnownFiles, the
+ * registry against its view.
  */
 [[nodiscard]] inline EScanFileState ClassifyKnown (
 	const std::optional<SKnownFile>& Known,

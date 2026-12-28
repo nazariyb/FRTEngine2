@@ -105,7 +105,11 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   meta clears the error. A meta edit is re-evaluated in memory and re-analyzes only when the `AnalyzeStamp` changes.
   Two records with one GUID (a copy, until the lifecycle re-GUIDs it) are kept, and every lookup by id answers the one
   whose path sorts first under the portable fold. A rename or a move inside one scan pass, with its meta, reaches
-  `OnAssetsChanged` as `Moved` (in one commit);
+  `OnAssetsChanged` as `Moved` (in one commit), also when the whole folder went: the old folder goes after the last of its
+  files that moved. The scans of a mount run one after another; when more than 16 folders wait, those nearest to each other
+  are scanned together. Folders that files came to are scanned before those that files left, so an asset that goes from one
+  to the other is an addition first, then a removal, and its id leads to it all the time. Folders that files both left
+  and came to are scanned together, from the folder that has them all, which can be the whole mount;
   within one broadcast, an id that left a path and holds another at its end is a `Moved`, while a record added and
   removed again or a path that went and came back stays a removal and an addition. A file without a meta has a
   path-derived id, so its move is a removal and an addition, and a record whose id changes in place (its meta appears, a
@@ -966,7 +970,9 @@ in "Primary assets and bundles at run time (M10)" and "Runtime queries (M10)".
   every wait escalates its requests to High; failures publish in issue order; an owner holds a private ref on each direct
   hard dependency from the start of its load; and a revived owner whose dependency went while it was Cached waits in
   `WaitingDeps` while that dependency loads again. One Failed slot serves each unknown path; a released transient, or an
-  asset that changed while it was held, is freed rather than Cached; an asset removed or retyped while its slot loads
+  asset that changed while it was held, is freed rather than Cached; while a scan moves assets no change is taken in, as a
+  model and what it reads are committed one after the other, and a build that failed for want of a file that has another
+  path now is made again; an asset removed or retyped while its slot loads
   fails once (`LOAD001`), and the next request after release loads it anew. In dev an id or path the initial scan has
   not reached yet keeps its request `Queued` (no `LOAD001`) until the scan commits it; `CRegistryCatalog` reports the scan
   complete once the registry is quiesced. A record committed inside a wait does not mark what that wait loads from it
@@ -3390,12 +3396,14 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   that entry is `REF005`, and the message names the image file: refer to the file, or, when it is missing or no importer
   takes it, there is nothing to refer to yet, which the message says. An image embedded in the model is an
   asset of the model's like any other.
-- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference may
-  have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes of the
-  file that is gone (its tombstone keeps their hash), then one with its file name; only assets of the type the field takes,
-  and for a sub-asset or a row the one of that id, label or key. The message of `REF001` names the first of them, and is made
-  again when an edit changes which one that is. For another asset at the very path it asks after the `.meta`: the file has
-  another id than the reference holds, as after a `.meta` that was not committed.
+- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference
+  may have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes
+  of the file that is gone (its tombstone keeps their hash), then one with its file name; only assets of the type the
+  field takes, and for a sub-asset or a row the one of that id, label or key. A name or bytes that more than eight such
+  assets have (an `albedo.png` in every folder), or more than a hundred files of any type, give no candidate. The
+  message of `REF001` names the first of them, and is made again when an edit changes which one that is. For another
+  asset at the very path it asks after the `.meta`: the file has another id than the reference holds, as after a `.meta`
+  that was not committed.
 - **An id of a sub-asset that the registry does not know waits.** A reference by id carries a hash, so the engine finds the
   file through the documents that name the id. While that file's labels are pending, a request for the sub-asset stays
   Loading and asks for the export, and so does an asset with a hard reference to it; a blocking load waits for all of it.
@@ -3529,9 +3537,41 @@ has nothing left, and the others as they were written.
 <!-- M11, W: end -->
 
 <!-- M11, C1: the runner, the history, create, import, move, duplicate, delete, save. The rows of `move`, `delete` and `duplicate` go after `new-meta`'s in both tables -->
+The verbs about whole files make the command that the browser's menus make. An asset or folder is named by its mount path, its
+path on disk or, an asset, its GUID. Where something goes is a folder when it is one, ends in `/`, is a mount or is there for
+several things, and what comes keeps its name in it; else it is the new path. An asset goes nowhere where it would be none,
+as under a name without its extension, which a folder that is not there yet has when the `/` is forgotten. Each verb plans the
+command and names what a dialog would show: who uses a file that goes, what stays behind although one that moves names it by
+its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists the steps too and writes nothing,
+is for whoever wants to see it first. It takes the writer lock like the verb itself, so neither runs beside an open editor or
+with `--ci`. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0 done, 1 refused or not
+applied, with the reasons, 2 for arguments that name no such command, 4 while another process owns the mount.
+
+| Verb | What it does |
+|---|---|
+| `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). What names a file by its path alone, as a glTF does its images, loses it when only one of the two moves: `--together` takes both |
+| `duplicate <asset\|folder>... [--to=<path>] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. The original may lie in a mount that the run only reads, as `/Engine` for a project's |
+| `delete <asset\|folder>... [--dry-run]` | to the system's trash, through the version control system, with the metas. Whoever refers to them is named and then has a reference to nothing (`REF001`): `consolidate` puts another asset in the place of one that is still used |
+
+| Verb | `--json` lines and fields |
+|---|---|
+| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`) |
 <!-- M11, C1: end -->
 
 <!-- M11, C2: consolidate, replace, refresh, prune, extract, confirm a rename. The rows of its verbs go after `resave`'s in both tables -->
+| Verb | What it does |
+|---|---|
+| `replace <asset> <with> [--skip-unwritable] [--dry-run]` | every reference to the first asset becomes one to the second, which has to have what is referred to, of the type that the referrer wants; the first asset stays as it is. An asset is a mount path (with `#label` for a sub-asset or a row), a path on disk or a GUID, also one that nothing has any more (`REF001`). Refused before the first write, with a line for each, where a referrer cannot be rewritten: a cell of a CSV table and the source code (each with its line), a glTF's URI, a bare path or name; `--skip-unwritable` leaves those as they are and changes the rest |
+| `consolidate <asset> <into> [--dry-run]` | the first asset goes to the trash, and the second takes over all by which it was found: its GUID and `Aliases`, its path and `FormerPaths`, its primary name and `FormerNames`. No referrer is written. Refused for two types, for a meta that is broken or a newer engine's, and where somebody refers to a sub-asset or row that the second does not have, or has under another id (the first five are named). Does not run while a source file cannot be read: it may name what goes |
+| `fix-hints [paths] [--dry-run]` | the `path` beside each GUID becomes the asset's of today, in the files and folders named (default: every mount of the run) and in what refers to them; a second run changes nothing |
+| `fix-references [paths] [--dry-run]` | `fix-hints`, and whoever refers by a GUID that another asset took over, or by a row's former key, refers by today's (`REF006`). A bare path or name that is a former one is listed: only a person can say what it shall be |
+| `prune-aliases [assets] [--dry-run]` | takes out of a meta's `Aliases` what no file of the mounts and no `FRT_ASSET` says any more (default: of every asset that has some), and says of each that stays who still has it, or cannot be read and may. Does not run while a source file cannot be read. With `Safety.IdLedger` on the id ledger gets what it lacks first, and nothing is pruned when that fails |
+
+All five take the writer lock, and with `--dry-run` print the plan and write nothing. Exit 1 when the command was refused.
+
+| Verb | `--json` lines and fields |
+|---|---|
+| `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases` | one `{"kind":"step"}` per file that changes (`step`: `WriteFile`, `Trash`; `path`), for `replace` one `{"kind":"referrer"}` per referrer (`path`, `uses`, `refusal`: why it stays), one `{"kind":"left"}` per file that the one which goes was read with (`path`), one `{"kind":"note"}` per remark (`text`), one `{"kind":"problem"}` per reason of a refusal, `{"kind":"summary"}` (`verb`, `files`, `dryRun`, `done`, `text`) |
 <!-- M11, C2: end -->
 
 <!-- M11, U: the Content Browser -->

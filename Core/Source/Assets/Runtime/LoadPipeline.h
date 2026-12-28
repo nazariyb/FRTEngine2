@@ -389,6 +389,7 @@ struct SSlotLoad
 	uint64 TypeEpoch = 0u;            // the worker pool's epoch when the load started
 	std::vector<HAsset> Deps;         // direct hard dependencies (the closure walk's)
 	std::vector<SAssetId64> DepIds;   // their ids, entry for entry: a later walk finds or makes each again by id
+	uint64 ListedDeps = 0u;           // HashDepIds of what the catalog listed then: Deps lacks the edge back of a cycle
 	bool bDepsKnown = false;
 	bool bPrivateRefsHeld = false;   // one private ref on each live entry of Deps (loading, Ready)
 	bool bRevive = false;            // a Cached owner revived while a dependency it lost loads again: WaitingDeps,
@@ -452,6 +453,7 @@ struct SSlotLoad
 	uint64 ShadowBytes = 0u;            // the swapped-in payload's charge
 	std::vector<HAsset> ShadowPins;     // a shadow's closure pins (InFlight), until its swap or failure
 	bool bReloadQueued = false;         // listed in SImpl::ReloadQueue
+	bool bHeldBack = false;             // waits in Building, as the catalog held a change of its asset back (ReleaseHeldLoads)
 	bool bReloadAfterBarrier = false;   // a reload the barrier dropped: queued again at the resume
 };
 
@@ -919,6 +921,16 @@ struct CStreamableManager::SImpl
 	// kept only for slots that existed (DeferWaitChanges), applied by the next full Pump (ApplyWaitChanges, step 2).
 	void DeferWaitChanges ();
 	void ApplyWaitChanges ();
+	/**
+	 * Lets each load go on that waited for a change the catalog held back (ICatalog::HoldsChangeOf) and does no longer, and
+	 * returns how many. The catalog lists a change only if there still is one at the end; but the load may have taken its
+	 * dependencies in between, when a part of them was missing. One whose dependencies are others now starts again; a
+	 * reload's shadow is dropped then, and the next full Pump reloads its slot.
+	 */
+	uint32 ReleaseHeldLoads ();
+	// Whether Slot can hold what the catalog says its asset is, the catalog lists the hard dependencies that Load was started
+	// with, and none of them failed: a file that was away for a moment may be there now, and only a new walk asks for it again.
+	[[nodiscard]] bool IsAsCataloged (HAsset Slot, const SSlotLoad& Load) const;
 
 	uint32 WaitRound (EPumpScope Scope);
 	// Decision 53: whether another round could change a wait's predicate. A Frame-scope wait's rounds are full Pumps, so for
@@ -996,7 +1008,8 @@ struct CStreamableManager::SImpl
 
 	// ---- Reload (StreamableManager.cpp) ----
 	void QueueReload (HAsset Slot);
-	void StartQueuedReloads ();
+	// How many of them it dealt with: one whose change the catalog holds back stays queued.
+	uint32 StartQueuedReloads ();
 	void StartShadow (HAsset Slot);
 	// A shadow's Publish and FailSlot.
 	void FinishShadow (HAsset Shadow, SSlotLoad& Load);

@@ -358,6 +358,14 @@ public:
 		return it != Unlabelled.end() ? it->second : assets::UnlabelledAsset_D {};
 	}
 
+	// A change of Id is known and not listed yet, or no more.
+	void SetHeldBack (SAssetId64 Id, bool bHeld)
+	{
+		bHeld ? (void)HeldBack.insert(Id.Value) : (void)HeldBack.erase(Id.Value);
+	}
+
+	[[nodiscard]] virtual bool HoldsChangeOf (SAssetId64 Id) const override { return HeldBack.contains(Id.Value); }
+
 	void SetPathLookup (bool bPaths) noexcept { bPathLookup = bPaths; }
 	[[nodiscard]] virtual bool HasPathLookup () const override { return bPathLookup; }
 
@@ -391,6 +399,7 @@ private:
 	assets::SCatalogView View;
 	std::map<uint64, assets::UnlabelledAsset_D> Unlabelled;
 	std::vector<SAssetId64> Changed;
+	std::set<uint64> HeldBack;
 	bool bScanComplete = true;
 	bool bPathLookup = true;
 };

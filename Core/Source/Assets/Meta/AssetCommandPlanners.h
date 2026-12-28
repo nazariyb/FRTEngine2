@@ -118,6 +118,17 @@ FRT_CORE_API bool PlanConfirmRename (
 	const SAssetCommand& Command,
 	AssetCommandPlan_D& Out);
 
+/**
+ * The id ledger of each owner root that Command takes a redirect away in, with every redirect of today in it, so that an id
+ * which leaves a meta still leads to its asset (design §4.6). Only where `Safety.IdLedger` is on. False, with the reason: a
+ * ledger was not written, and the command must not run. Not part of a plan, since it writes: the making of the operation of a
+ * PruneAliases, or of a RenameRow with bUpdateReferences, calls it first, on a worker, with Context.View and Context.Writer.
+ */
+FRT_CORE_API bool KeepRetiredIds (
+	const PlanContext_H& Context,
+	const SAssetCommand& Command,
+	std::vector<SDiagnostic>& OutProblems);
+
 // ---- PlanRows.cpp ----
 
 FRT_CORE_API bool PlanAddRow (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out);

@@ -97,12 +97,15 @@ struct PlanChoice_D
  * The steps stand in Op (files) or in Edits (open documents), never in both. Choices, by kind, in the order of the command's
  * items where it names them:
  *
- *   Import             Subject: the file on disk. Proposed: the mount path it gets, a free one. Candidates: the mount path of
- *                      the file that has its name already; empty: the name is free. Uses: how many files come with it. Refusal: a
- *                      URI that leaves the folder, a broken meta
+ *   Import             Subject: the file on disk. Proposed: the mount path it gets, a free one. Candidates: empty when every
+ *                      name is free; else its own place, where it goes when it replaces what is there, also when only a file
+ *                      that comes with it finds its name taken, or a meta lies there without its file: the Notes name those
+ *                      while nobody has decided. Uses: how many files come with it. Refusal: a URI that leaves the folder, a
+ *                      broken meta
  *   Duplicate          of a folder, one line per primary asset whose name would exist twice. Subject: that name. Proposed: the
  *                      next free one
- *   ReplaceReferences  Subject: a referrer's mount path. Refusal: a CSV table, a glTF, code
+ *   ReplaceReferences  Subject: a referrer's mount path, of a cell and of code with the line (`/Project/Data/Prices.csv:14`).
+ *                      Refusal: a CSV table, a glTF, code
  *   ExtractMaterials   Subject: the label. Proposed: the mount path of its new file; of one that is remapped already its
  *                      target, with a Refusal that says so
  *   ConfirmRename      Subject: the label that is gone. Candidates: the new labels of its kind that nothing refers to.
@@ -201,8 +204,7 @@ public:
 	uint64 Submit (SAssetCommand Command);
 	// Of the last kMaxOutcomes tickets.
 	[[nodiscard]] AssetCommandOutcome_D GetOutcome (uint64 Ticket) const;
-	// While a command runs or waits, the status is that command's: a host that is to close waits until the outcome of this
-	// ticket is neither Queued nor Running.
+	// While a command runs or waits, the status is that of the first of them.
 	[[nodiscard]] AssetCommandStatus_D GetStatus () const;
 	// Takes the red line away, wherever it is drawn.
 	void DismissStatus ();
@@ -211,6 +213,8 @@ public:
 	 * command and no edit. Either may be left out (an invalid id, an empty path).
 	 */
 	[[nodiscard]] bool IsTouched (const SAssetId& Asset, FStringView MountPath) const;
+	// How many commands wait or run, undos and redos among them: a host that closes waits until there is none.
+	[[nodiscard]] uint32 CountCommands () const;
 	// Takes what the workers finished and starts what can start. The stage calls it once a frame, in its own Pump.
 	void Pump ();
 	// Pumps until Ticket has ended (a command) or is made (a plan). For tools and tests: the editor never waits.

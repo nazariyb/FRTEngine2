@@ -3068,7 +3068,8 @@ bool CBuildService::SImpl::IsLabelExportOfFile (
 	SFileData file;
 	return fileRow && View.GetFile(*fileRow, file) && file.Size == Export.Size && file.MTime == Export.LastWriteTime
 		&& HasAllIdentity(file.Identity, Export.Identity)
-		&& GetTables(View).Assets.AnalyzeStamp[Owner.Value] == Export.AnalyzeStamp;
+		&& GetTables(View).Assets.AnalyzeStamp[Owner.Value] == Export.AnalyzeStamp
+		&& OwnerData.MountPath.Equals<ESearchCase::IgnoreCase>(Export.FileMountPath);
 }
 
 bool CBuildService::SImpl::IsLabelExportCurrent (
@@ -3761,7 +3762,8 @@ void CBuildService::SImpl::CommitUpstreamRuns ()
 			{
 				SLabelExport exported {
 					commit.LabelSource->Size, commit.LabelSource->LastWriteTime, commit.LabelSource->Identity,
-					commit.Entry.AnalyzeStamp, Desc.Registry->GetRevision(), false, commit.Labels->second.Inputs, {}
+					commit.Entry.AnalyzeStamp, plan.FileMountPath, Desc.Registry->GetRevision(), false,
+					commit.Labels->second.Inputs, {}
 				};
 				for (const SDdcInput& input : commit.Entry.Inputs)
 				{
@@ -4224,6 +4226,8 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 		Plan.StepText, std::vector<FString>(Lines.begin(), Lines.end()), GetPlanStamp(Plan),
 		CBuilderRegistry::Get().GetRevision(), CExternalTools::Get().GetGeneration(), {}
 	};
+	failure.FileMountPath = Plan.FileMountPath;
+	MovesCheckedRevision = 0u;   // the file may have moved while the step ran
 	for (FString& input : FindStepKeys(JoinLines(Lines, {})))
 	{
 		if (input != key)
@@ -4232,8 +4236,80 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 			failure.Inputs.emplace_back(std::move(input), revision);
 		}
 	}
+	NoteIfMoved(key);
 	LooseFailures[key] = std::move(failure);
 	++FailuresRevision;
+}
+
+void CBuildService::SImpl::NoteIfMoved (const FString& Key)
+{
+	const auto it = LooseFailures.find(Key);
+	if (it == LooseFailures.end() || it->second.FileMountPath.IsEmpty())
+	{
+		return;
+	}
+	const std::optional<SAssetId64> translated = ParseTranslateKey(Key);
+	const std::optional<SAssetId64> id = translated ? translated : ParseStoreKey(Key);
+	const CRegistryView& view = Desc.Registry->Live();
+	const std::optional<SRecordId> record = id ? view.Find(*id) : std::nullopt;
+	SAssetData owner;
+	if (record && view.GetRecord(view.GetOwner(*record), owner) && owner.MountPath != it->second.FileMountPath)
+	{
+		it->second.FileMountPath = owner.MountPath;
+		MovedFailures.insert(Key);
+	}
+}
+
+void CBuildService::SImpl::PlanMovedFailuresAnew ()
+{
+	const uint64 revision = Desc.Registry->GetRevision();
+	if (Desc.Registry->IsMovingAssets())
+	{
+		return;   // what it reads may not be at its new place yet; asked again at the scan's end
+	}
+	if (std::exchange(MovesCheckedRevision, revision) != revision)
+	{
+		for (const auto& [key, failure] : LooseFailures)
+		{
+			NoteIfMoved(key);
+		}
+	}
+	if (MovedFailures.empty())
+	{
+		return;
+	}
+	std::vector<FString> moved(MovedFailures.begin(), MovedFailures.end());
+	MovedFailures.clear();
+	std::map<FString, std::vector<SAssetId64>> failedOn;   // by step: its own asset, and those that failed as it did
+	for (const auto& [id, state] : Assets)
+	{
+		if (state.Failure.IsEmpty() || state.Status == EAssetStatus::Building)
+		{
+			continue;
+		}
+		failedOn[MakeStoreKey(id)].push_back(id);
+		for (FString& key : FindStepKeys(state.Failure))
+		{
+			if (state.Failure.Contains(DescribeFailedInput(key)))
+			{
+				failedOn[std::move(key)].push_back(id);
+			}
+		}
+	}
+	std::set<SAssetId64> asked;
+	for (size_t i = 0u; i < moved.size(); ++i)   // grows: what failed on a step that is asked again
+	{
+		const auto failed = failedOn.extract(moved[i]);   // once
+		for (const SAssetId64 id : failed ? failed.mapped() : std::vector<SAssetId64> {})
+		{
+			if (asked.insert(id).second)
+			{
+				Assets.at(id).Status = EAssetStatus::Unknown;
+				Changed.insert(id);
+				moved.push_back(MakeStoreKey(id));
+			}
+		}
+	}
 }
 
 void CBuildService::SImpl::NoteFailedInputs (std::span<const FString> Lines)
@@ -4283,6 +4359,7 @@ uint64 CBuildService::SImpl::GetRecordRevision (FStringView Key) const
 
 void CBuildService::SImpl::ForgetLooseFailure (const FString& Key, bool bBuilt)
 {
+	NoteIfMoved(Key);
 	const size_t forgotten = LooseFailures.erase(Key);
 	FailuresRevision += forgotten;
 	BuildsMended += bBuilt ? forgotten : 0u;
@@ -4926,8 +5003,11 @@ EEnsureResult CBuildService::SImpl::Ensure (SAssetId64 Id, EBuildPriority Priori
 	{
 		if (!plan.bNoBuild)
 		{
-			LooseFailures[MakeStoreKey(Id)] = LooseFailure_D {
-				FString(), { plan.Failure }, {}, 0u, 0u, {}, plan.bLabelsNotFound
+			const FString key = MakeStoreKey(Id);
+			NoteIfMoved(key);
+			LooseFailure_D& failure = LooseFailures[key];
+			failure = LooseFailure_D {
+				FString(), { plan.Failure }, {}, 0u, 0u, {}, plan.bLabelsNotFound, std::move(failure.FileMountPath)
 			};
 			++FailuresRevision;
 		}
@@ -5407,6 +5487,7 @@ bool CBuildService::IsIdle () const
 void CBuildService::DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit)
 {
 	Impl->NoteModuleRebuilds();
+	Impl->PlanMovedFailuresAnew();
 	std::set<SAssetId64> changed;
 	changed.swap(Impl->Changed);
 	for (const SAssetId64 id : changed)

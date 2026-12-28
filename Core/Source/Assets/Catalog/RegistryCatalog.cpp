@@ -995,6 +995,13 @@ double CRegistryCatalog::GetNextDeadline () const
 void CRegistryCatalog::DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit)
 {
 	SImpl& impl = *Impl;
+	if (impl.Registry.IsMovingAssets())
+	{
+		// What a model reads is committed apart from it, before or after it: listed now, the model would be loaded from a file
+		// that is gone, or without what it reads. At the end of the scan each is listed once, and only if what it loads from
+		// is not what it was.
+		return;
+	}
 	// The owners whose companion lists this drain read, the full check's included (WatchClosure): each once, in one view.
 	std::unordered_set<uint64> watched;
 	if (std::exchange(impl.bFullCheck, false))
@@ -1210,6 +1217,13 @@ void CRegistryCatalog::ForEachPendingHardDependency (SAssetId64 Id, TFunctionRef
 			Visit(asset.Id);
 		}
 	});
+}
+
+bool CRegistryCatalog::HoldsChangeOf (SAssetId64 Id) const
+{
+	// An asset may be gone from its old place and not be at the new one yet; of what a file holds only the asset is noted then.
+	return Impl->Registry.IsMovingAssets()
+		&& (Impl->bFullCheck || Impl->ChangedSet.contains(Id.Value) || !Impl->View().Find(Id));
 }
 
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept

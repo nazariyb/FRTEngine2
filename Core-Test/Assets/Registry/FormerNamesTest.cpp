@@ -1,16 +1,18 @@
 // The former names of primary assets (Assets/Registry/RegistryTables.h SFormerNameTable and ResolvePrimaryName, §10.2):
 // Alias:Name still finds an asset by a name it had, from its meta's FormerNames or from the id ledger. Invariants:
-// - a live name beats every former one; else the one asset that had it; a name two assets claim finds nothing; one step, no
-//   chain; names compare under the portable fold, and one equal to the asset's current name claims nothing;
+// - a live name beats every former one; else the one asset whose meta says that it had it; a name two metas claim finds nothing;
+//   one step, no chain; names compare under the portable fold, and one equal to the asset's current name claims nothing;
 // - who wins is decided over the whole registry, whatever the cook rule of the claimants;
 // - a use through a former name is a redirect (REF006), in FindPrimary, in a text reference and in a row reference; a former
 //   name that finds nothing or another asset is NAME003 at each asset that lists it;
 // - any sequence of commits ends where one commit of the result ends, and so do a snapshot, a journal and an image;
-// - the ledger's names count like the metas' while the asset has that alias, and Safety.IdLedger's gap check asks for them;
+// - the ledger's names count where no meta has the name, while the asset has that alias, and Safety.IdLedger's gap check asks for
+//   them;
 // - validate says, as information, which former name no reference in the data uses.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <random>
 #include <vector>
@@ -635,7 +637,7 @@ TEST_F(SnapshotTest, FormerNamesSurviveASnapshotAJournalAndAnImage)
 
 // ---------------- The id ledger ----------------
 
-TEST(FormerNamesTest, ALedgersNameCountsLikeAMetasWhileItsAssetHasTheAliasAndIsAskedForByTheGapCheck)
+TEST(FormerNamesTest, ALedgersNameCountsWhereNoMetaHasItWhileItsAssetHasTheAliasAndIsAskedForByTheGapCheck)
 {
 	FRT_TEST_MEMORY_POOL();
 	SNamesFixture names;
@@ -657,10 +659,10 @@ TEST(FormerNamesTest, ALedgersNameCountsLikeAMetasWhileItsAssetHasTheAliasAndIsA
 	EXPECT_EQ(Named(names.View(), "Rifle"), "/Project/W/Carbine.frt former") << "in both: one claim";
 	EXPECT_EQ(Named(names.View(), "Hero", "TestCharacter"), "nothing") << "the asset has another alias now";
 
-	// Another asset's meta claims the name the ledger keeps for the carbine: nothing, reported where it can be edited.
+	// Another asset's meta claims the name the ledger keeps for the carbine: what a meta says now wins over the history.
 	names.Put("/Project/W/Sniper.frt", { "Musket" });
-	EXPECT_EQ(Named(names.View(), "Musket"), "nothing");
-	EXPECT_EQ(Name003At(names.View(), "/Project/W/Sniper.frt").size(), 1u);
+	EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Sniper.frt former");
+	EXPECT_TRUE(Name003At(names.View(), "/Project/W/Sniper.frt").empty());
 	EXPECT_TRUE(Name003At(names.View(), "/Project/W/Carbine.frt").empty());
 	setLedger({});
 	EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Sniper.frt former") << "Safety.IdLedger off: the metas alone";
@@ -707,6 +709,116 @@ TEST(FormerNamesTest, ALedgersNameCountsLikeAMetasWhileItsAssetHasTheAliasAndIsA
 	EXPECT_EQ(Named(names.View(), "Rifle"), "/Project/W/Carbine.frt former");
 	// The same asset by the same name, which only the ledger holds now. Seen failing with only targets that resolve anew looked at.
 	expectNotice("the id ledger");
+}
+
+// Each state is reached by one commit, and compared with a store that takes all of it at once.
+TEST(FormerNamesTest, TheMetasAreAskedForANameBeforeTheLedgerAsTheirClaimsComeAndGo)
+{
+	FRT_TEST_MEMORY_POOL();
+	SNamesFixture names;
+	ASSERT_TRUE(names.Types.IsRegistered());
+	std::map<FString, std::vector<FString>> metas;
+	const auto addLedger = [] (SRegistryDelta& Delta)
+	{
+		Delta.IdLedgers.push_back(SIdLedgerSet {
+			"Project", {},
+			{
+				SIdLedgerName { "TestWeapon", "Musket", MakeTestGuid("/Project/W/Carbine.frt") },
+				SIdLedgerName { "TestWeapon", "Flintlock", MakeTestGuid("/Project/W/Carbine.frt") },
+				SIdLedgerName { "TestWeapon", "Flintlock", MakeTestGuid("/Project/W/Sniper.frt") }
+			}
+		});
+	};
+	const auto addShop = [&] (SRegistryDelta& Delta)
+	{
+		SRecordUpsert shop = MakeNamed("/Project/Shop.frt", names.Types.Character);
+		shop.Edges = { MakeNameEdge("TestWeapon:Musket", "Sidearm") };
+		Add(Delta, std::move(shop));
+	};
+	const auto add = [&] (SRegistryDelta& Delta, const FString& Path)
+	{
+		Add(Delta, MakeNamed(Path, names.Types.Weapon, metas[Path], Path));
+	};
+	const auto expect = [&] (FStringView Musket, std::vector<FString> Refused)
+	{
+		EXPECT_EQ(Named(names.View(), "Musket"), Musket);
+		const std::vector<SDependencyView> edges =
+			GetDependencies(names.View(), FindRecord(names.View(), "/Project/Shop.frt"));
+		ASSERT_EQ(edges.size(), 1u);
+		const std::optional<SRecordId> target =
+			edges[0].To.IsValid() ? std::optional<SRecordId>(edges[0].To) : std::nullopt;
+		EXPECT_EQ(PathOf(names.View(), target), FString(Musket).Replace(" former", ""))
+			<< "and a reference by the name";
+		std::vector<FString> refused;
+		for (const auto& [path, formerNames] : metas)
+		{
+			for (const FString& message : Name003At(names.View(), path))
+			{
+				refused.push_back(FString::Format("{}: {}", path, message));
+			}
+		}
+		EXPECT_EQ(refused, Refused);
+
+		CRegistryStore whole;
+		SRegistryDelta all = MakeMountsDelta();
+		addLedger(all);
+		addShop(all);
+		for (const auto& [path, formerNames] : metas)
+		{
+			add(all, path);
+		}
+		whole.Commit(std::move(all));
+		const FString asked[] = { "Musket", "Flintlock", "Carbine" };
+		EXPECT_EQ(
+			WithoutHistory(DescribeNames(names.View(), asked)), WithoutHistory(DescribeNames(whole.Live(), asked)));
+	};
+	const auto put = [&] (const FString& Path, std::vector<FString> FormerNames)
+	{
+		metas[Path] = std::move(FormerNames);
+		SRegistryDelta delta;
+		add(delta, Path);
+		names.Store.Commit(std::move(delta));
+	};
+	SRegistryDelta first;
+	addLedger(first);
+	addShop(first);
+	names.Store.Commit(std::move(first));
+	const FString carbine = "/Project/W/Carbine.frt";
+	const FString pistol = "/Project/W/Pistol.frt";
+	const FString sniper = "/Project/W/Sniper.frt";
+	put(carbine, {});
+	put(pistol, {});
+	put(sniper, {});
+	expect("/Project/W/Carbine.frt former", {});
+	EXPECT_EQ(Named(names.View(), "Flintlock"), "nothing") << "the ledger has it of two, and no meta of any";
+
+	put(sniper, { "Musket" });
+	expect("/Project/W/Sniper.frt former", {});
+	put(pistol, { "Musket" });
+	expect(
+		"nothing",
+		{
+			"/Project/W/Pistol.frt: former name 'TestWeapon:Musket' is also a former name of /Project/W/Sniper.frt: it finds none "
+			"of them until one drops it",
+			"/Project/W/Sniper.frt: former name 'TestWeapon:Musket' is also a former name of /Project/W/Pistol.frt: it finds none "
+			"of them until one drops it"
+		});
+	put(sniper, {});
+	expect("/Project/W/Pistol.frt former", {});
+	// The same claim, only that now a meta makes it, and then the ledger alone again.
+	put(carbine, { "Musket" });
+	expect(
+		"nothing",
+		{
+			"/Project/W/Carbine.frt: former name 'TestWeapon:Musket' is also a former name of /Project/W/Pistol.frt: it finds none "
+			"of them until one drops it",
+			"/Project/W/Pistol.frt: former name 'TestWeapon:Musket' is also a former name of /Project/W/Carbine.frt: it finds none "
+			"of them until one drops it"
+		});
+	put(carbine, {});
+	expect("/Project/W/Pistol.frt former", {});
+	put(pistol, {});
+	expect("/Project/W/Carbine.frt former", {});
 }
 
 // ---------------- The metas, the catalog and validate ----------------

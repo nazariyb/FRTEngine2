@@ -46,8 +46,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -2344,6 +2347,89 @@ const bool bDedupeKillRegistered = test::RegisterChildMode("repair-dedupe-kill",
 }
 
 
+// A duplicate gets a new GUID only while the meta that is to keep the old one holds it. While that one cannot be read, its
+// record's GUID may be an old one: of two assets that swapped their names, the other would lose the last copy of its GUID.
+// What was copied together waits together, or a reference between the copies would name the original for good.
+TEST(AssetRepairs, ADuplicateKeepsItsGuidUntilTheOneThatKeepsItIsSeenToHaveIt)
+{
+	CRepairTree tree("Переможець");
+	WritePack(tree);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CopyPack(tree);
+	rig.Scan("/Project/Pack2");
+	const std::vector<SLifecycleAction> actions = PlanPackCopy(rig);
+	ASSERT_EQ(actions.size(), 2u);
+	const auto countSteps = [&] (std::vector<SDiagnostic>& OutProblems)
+	{
+		SAssetOp op;
+		OutProblems.clear();
+		(void)PlanRepairOp(*rig.Repairs().GetWriter(), rig.View(), actions, op, OutProblems);
+		return op.Steps.size();
+	};
+	std::vector<SDiagnostic> problems;
+	EXPECT_EQ(countSteps(problems), 2u);
+	EXPECT_TRUE(problems.empty());
+
+	for (const SLifecycleAction& action : actions)
+	{
+		ASSERT_TRUE(action.Winner.StartsWith(FStringView("/Project/Pack/"))) << action.Winner.CStr();
+		const FString winner = action.Winner.RightChop(FStringView("/Project/").Len());
+		const FString text = tree.Read(winner);
+		const FString guid = action.Remap.front().first.ToString();
+		const FString other = text.Replace(guid.View(), FStringView("0f1e2d3c4b5a69788796a5b4c3d2e1f0"));
+		ASSERT_NE(other, text);
+		tree.WriteProjectContent(winner, other);
+		EXPECT_EQ(countSteps(problems), 0u) << "it has another GUID";
+		EXPECT_EQ(problems.size(), 2u);
+		tree.WriteProjectContent(winner, other + "Guid: 1f1e2d3c4b5a69788796a5b4c3d2e1f0\n");
+		EXPECT_EQ(countSteps(problems), 0u) << "it is broken and names others";
+		tree.WriteProjectContent(winner, text + "Guid: 1f1e2d3c4b5a69788796a5b4c3d2e1f0\n");
+		EXPECT_EQ(countSteps(problems), 2u) << "it is broken and names this one";
+		std::error_code ec;
+		std::filesystem::remove(tree.Abs(winner), ec);
+		EXPECT_EQ(countSteps(problems), 0u) << "it cannot be read";
+		EXPECT_EQ(problems.size(), 2u);
+		tree.WriteProjectContent(winner, text);
+	}
+}
+
+// No event tells that a file is free again, so the lifecycle asks by itself; meanwhile both copies show their problem.
+TEST(AssetRepairs, ACopiedPackWaitsWhileAnOriginalMetaIsHeldAndIsThenDedupedAsOne)
+{
+	CRepairTree tree("Зайнята мета");
+	WritePack(tree);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CopyPack(tree);
+	rig.Scan("/Project/Pack2");
+	const HANDLE holder = CreateFileW(
+		tree.Abs("Pack/Skin.png.meta").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	rig.Settle();
+	rig.Settle(1600u);
+	const std::vector<SDiagnostic> held = rig.Problems(Meta003);
+	EXPECT_EQ(held.size(), 2u) << rig.DescribeProblems().CStr();
+	for (const SDiagnostic& problem : held)
+	{
+		EXPECT_EQ(rig.Repairs().GetFixIts(problem).size(), 1u) << problem.Subject.CStr();
+	}
+	EXPECT_EQ(tree.MetaGuid("Pack2/Rock.png"), MakeGuid(GuidA));
+	EXPECT_EQ(tree.MetaGuid("Pack2/Skin.png"), MakeGuid(GuidB));
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 0u);
+
+	CloseHandle(holder);
+	rig.Settle(100u);
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 0u) << "it asks again after a while";
+	rig.Settle(2000u);
+	ExpectPackDeduped(tree, "free again");
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 2u);
+	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
+}
+
 TEST(AssetRepairs, EveryCrashPointOfTheDedupeOpRollsForwardToBothLosersAndOneRealKillDoesToo)
 {
 	CRepairTree tree("Збій дедуплікації");
@@ -3632,4 +3718,143 @@ TEST(AssetRepairs, ADamagedJournalWaitsUntilSomebodyGivesTheOperationUp)
 	EXPECT_EQ(told.Outcomes[3].State, AssetOpState_E::Applied) << told.Describe().CStr();
 	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
 	EXPECT_TRUE(tree.Exists("b.png"));
+}
+
+// Since Before each asset of Guids went from one path to another, and its id led to it at every revision: it was found at the
+// new one before it was gone from the old one, or in the same commit.
+void ExpectNoGap (const CAssetRegistry& Registry, uint64 Before, std::span<const FString> Guids)
+{
+	std::map<SGuid, std::set<uint64>> removed;
+	std::map<SGuid, std::set<uint64>> added;
+	ASSERT_TRUE(Registry.ForEachChangeSince(Before, [&] (const SRecordChange& Change)
+	{
+		if (Change.Kind == ERecordChange::Removed || Change.Kind == ERecordChange::Added)
+		{
+			(Change.Kind == ERecordChange::Removed ? removed : added)[Change.Id.Guid].insert(Change.Revision);
+		}
+	}));
+	for (const FString& text : Guids)
+	{
+		const SGuid guid = MakeGuid(text);
+		ASSERT_EQ(added[guid].size(), 1u) << text.CStr();
+		ASSERT_EQ(removed[guid].size(), 1u) << text.CStr();
+		EXPECT_LE(*added[guid].begin(), *removed[guid].begin())
+			<< text.CStr() << ": gone in one commit and back in a later one";
+	}
+}
+
+std::atomic<bool> gbHoldAnalyze { false };
+std::atomic<bool> gbAnalyzeHeld { false };
+
+void HoldAnalyze (FStringView MountPath)
+{
+	if (MountPath.Contains(FStringView("Повільний")))
+	{
+		gbAnalyzeHeld.store(true);
+		for (uint32 i = 0u; gbHoldAnalyze.load() && i < 30'000u; ++i)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+}
+
+/**
+ * An operation that moves many files asks for the folders they went to first: no asset is gone from the registry meanwhile. Also
+ * where a scan of one of the old folders waits already, as a file was saved there.
+ */
+TEST(AssetRepairs, AnOpThatMovesManyFilesLeavesNoRevisionWithoutThem)
+{
+	constexpr uint32 kFolders = 20u;
+	for (const bool bWaiting : { false, true })
+	{
+		SCOPED_TRACE(bWaiting);
+		CRepairTree tree("Багато файлів");
+		const auto pathOf = [] (const char* Root, uint32 I) { return FString::Format("{}/Набір {}/a.png", Root, I); };
+		std::vector<FString> guids;
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			guids.push_back(FString::Format("5d1e7a3b9c0f42d68e1a2b3c4d5e{}", 1000u + i));
+			WritePair(tree, pathOf("А", i), guids[i]);
+		}
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		const uint64 before = rig.Registry->GetRevision();
+		if (bWaiting)
+		{
+			WritePair(tree, "В/Повільний.png", GuidA);
+			gbHoldAnalyze.store(true);
+			gbAnalyzeHeld.store(false);
+			rig.Registry->SetAnalyzeHookForTest(&HoldAnalyze);
+			const FString folders[] = { "/Project/В", "/Project/А/Набір 0" };
+			(void)rig.Registry->ScanPathsSynchronous(folders, 0.0);
+			for (uint32 i = 0u; !gbAnalyzeHeld.load() && i < 3000u; ++i)
+			{
+				(void)rig.Registry->WaitUntilSettled(0.01);
+			}
+			ASSERT_TRUE(gbAnalyzeHeld.load());
+		}
+		Told_T told;
+		(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+		{
+			std::vector<SAssetOpStep> steps;
+			for (uint32 i = 0u; i < kFolders; ++i)
+			{
+				SAssetOp pair = MakePairMove(tree, "/Project/" + pathOf("А", i), "/Project/" + pathOf("Б", i));
+				std::move(pair.Steps.begin(), pair.Steps.end(), std::back_inserter(steps));
+			}
+			return MakeQueueOp("move", std::move(steps));
+		}));
+		EXPECT_TRUE(rig.Repairs().WaitForOps(30.0));
+		gbHoldAnalyze.store(false);
+		ASSERT_EQ(told.Outcomes.size(), 1u);
+		ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+		rig.Settle();
+		rig.Registry->SetAnalyzeHookForTest(nullptr);
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			EXPECT_EQ(rig.GuidAt("/Project/" + pathOf("Б", i)), MakeGuid(guids[i])) << i;
+		}
+		ExpectNoGap(*rig.Registry, before, guids);
+	}
+}
+
+// The same of an operation that stopped halfway, when the next one finishes it first.
+TEST(AssetRepairs, AnOpThatFinishesAnotherLeavesNoRevisionWithoutItsFiles)
+{
+	constexpr FStringLiteral kGuidC = "9a0b1c2d3e4f40518293a4b5c6d7e8f9";
+	CRepairTree tree("Доробка");
+	WritePair(tree, "А/a.png", GuidA);
+	WritePair(tree, "А/b.png", GuidB, 5u);
+	WritePair(tree, "В/c.png", kGuidC, 6u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const uint64 before = rig.Registry->GetRevision();
+	Told_T told;
+	repairs.GetWriter()->SetStopAfterStepForTest(2u);
+	(void)repairs.SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		SAssetOp first = MakePairMove(tree, "/Project/А/a.png", "/Project/Б/a.png");
+		SAssetOp second = MakePairMove(tree, "/Project/А/b.png", "/Project/Б/b.png");
+		std::move(second.Steps.begin(), second.Steps.end(), std::back_inserter(first.Steps));
+		return MakeQueueOp("move", std::move(first.Steps));
+	}));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+	ASSERT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+	EXPECT_EQ(rig.GuidAt("/Project/Б/a.png"), MakeGuid(GuidA));
+	ASSERT_EQ(rig.GuidAt("/Project/А/b.png"), MakeGuid(GuidB)) << "the premise: it did not go yet";
+
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/В/c.png", "/Project/В/d.png"); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_TRUE(rig.Registry->WaitUntilSettled(30.0));
+	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+	EXPECT_EQ(rig.GuidAt("/Project/Б/b.png"), MakeGuid(GuidB));
+	EXPECT_EQ(rig.GuidAt("/Project/В/d.png"), MakeGuid(kGuidC));
+	const std::vector<FString> guids = { GuidA, GuidB };
+	ExpectNoGap(*rig.Registry, before, guids);
 }

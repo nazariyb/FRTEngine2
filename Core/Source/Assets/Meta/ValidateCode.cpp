@@ -17,9 +17,11 @@ void ValidationRun_T::CheckCode ()
 	{
 		return;
 	}
-	for (const CodeUse_D& use : *Options.CodeUses)
+	std::vector<std::optional<SDiagnostic>> problems = CheckCodeUses(View, Mounts, *Options.CodeUses);
+	for (size_t i = 0u; i < problems.size(); ++i)
 	{
-		std::optional<SDiagnostic> problem = CheckCodeUse(View, Mounts, use);
+		const CodeUse_D& use = (*Options.CodeUses)[i];
+		std::optional<SDiagnostic>& problem = problems[i];
 		if (!problem.has_value() || !IsInMountScope(problem->Subject))
 		{
 			continue;
