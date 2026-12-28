@@ -3,6 +3,7 @@
 //   is left for the lifecycle to repair;
 // - a file that somebody saves between the plan and the run is taken as it is then, and never written over or trashed as it was;
 // - each ends whole after a stop at any of its steps, by "Retry" or by the next start;
+// - one that ended with a part of it done says why and what is done, and can be given again once that is taken back;
 // - what is open and not saved is saved first, or stops the command, where the command would write its file or take away an id
 //   that it may say;
 // - while a source file cannot be read, nothing that it may name goes;
@@ -87,6 +88,14 @@ AssetCommandPlan_D ShowPlan (ReferenceWorld_T& World, const SAssetCommand& Comma
 	const AssetCommandPlan_D* const plan = World.Commands->GetPlan(ticket);
 	EXPECT_NE(plan, nullptr);
 	return plan != nullptr ? *plan : AssetCommandPlan_D {};
+}
+
+// Somebody saves the file with one line more, which means nothing to a command.
+void SaveMore (const ReferenceWorld_T& World, FStringView Relative)
+{
+	EXPECT_TRUE(platform::WriteFileText(
+		World.Abs(Relative),
+		World.Read(Relative) + (Relative.EndsWith(".meta") ? "Labels:\n  - Збережено\n" : "$note: Збережено\n")));
 }
 
 // Files with each GUID that a meta of them has written as that meta's path: a new file's is another one in each run.
@@ -235,6 +244,106 @@ TEST(ReferenceCommandsTest, AStopAtAnyStepEndsWholeAndIsUndoneWhole)
 	}
 }
 
+// Of two files that a command writes, somebody saves the second one while the first is written.
+TEST(ReferenceCommandsTest, ACommandThatDidAPartSaysWhyAndCanBeGivenAgainOnceItIsTakenBack)
+{
+	struct Part_D
+	{
+		const char* Verb;
+		const char* Done;   // the first file and how many more
+		const char* Kept;   // how many files more were left as they are
+		std::function<void(const ReferenceWorld_T&)> Write;
+		SAssetCommand Command;
+	};
+	std::vector<Part_D> parts;
+	parts.push_back({
+		"consolidate", "'Нова.png.meta' and 2 more files", " (and 2 more)",
+		[] (const ReferenceWorld_T& World)
+		{
+			WritePictures(World);
+			World.WritePng("Арт/Шоста.png", kGuidF, 60u);
+			World.WritePng("Арт/Сьома.png", kOlderGuid, 70u);
+		},
+		MakeCommand(
+			AssetCommandKind_E::Consolidate,
+			{ MakeItem(IdOf(kGuidB), IdOf(kGuidA)), MakeItem(IdOf(kGuidF), IdOf(kOlderGuid)) })
+	});
+	parts.push_back({
+		"prune-aliases", "'Нова.png.meta'", "",
+		[] (const ReferenceWorld_T& World)
+		{
+			World.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+			World.WritePng("Арт/Стара.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kOlderGuid));
+		},
+		MakeCommand(
+			AssetCommandKind_E::PruneAliases,
+			{ MakeItem(IdOf(kGuidA), {}, kOldGuid), MakeItem(IdOf(kGuidB), {}, kOlderGuid) })
+	});
+	parts.push_back({
+		"confirm-rename", "'Ціни.csv.meta'", "",
+		[] (const ReferenceWorld_T& World)
+		{
+			World.WriteCsv(
+				"Дані/Ціни.csv", kGuidA, "Name,Damage\nArbalest,3\n",
+				"SubAssets:\n  Renamed:\n    \"row:Crossbow\": \"row:Bow\"\n");
+			World.WriteGun("Зброя/Меч.frt", kGuidD, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Crossbow")));
+		},
+		MakeConfirm(kGuidA, "row:Crossbow", "row:Arbalest")
+	});
+	for (const Part_D& part : parts)
+	{
+		SCOPED_TRACE(part.Verb);
+		ReferenceWorld_T world(FString::Format("Частина {}", part.Verb));
+		part.Write(world);
+		world.Open();
+		FString later;
+		for (const SAssetOpStep& step : world.Plan(part.Command).Op.Steps)
+		{
+			later = step.Kind == EAssetOpStep::WriteFile ? step.Path : later;
+		}
+		ASSERT_FALSE(later.IsEmpty());
+		const FString relative(later.View().RightChop(FStringView("/Project/").Len()));
+		const Files_T before = world.Capture();
+		world.Vcs.SetDuringNextCheckOut([&] { SaveMore(world, relative); });
+		const AssetCommandOutcome_D outcome = world.Run(part.Command, AssetCommandState_E::NotApplied);
+		ASSERT_FALSE(outcome.Problems.empty());
+		EXPECT_EQ(
+			outcome.Problems.front().Message,
+			FString::Format(
+				"'{}' was not run as planned: '{}' was left as it is: it changed, or is gone, since it was planned{}; the "
+				"rest of the operation is done",
+				part.Verb, later, part.Kept));
+		EXPECT_TRUE(outcome.Text.EndsWith(FString::Format(
+			". A part of it is done ({}): undo takes it back, and then the command can be given again", part.Done)))
+			<< outcome.Text.CStr();
+		EXPECT_NE(world.ChangesSince(before), FString::Format("changed {}", relative)) << "a part of it is done";
+
+		(void)world.End(world.Commands->Undo());
+		EXPECT_EQ(world.ChangesSince(before), FString::Format("changed {}", relative));
+		(void)world.Run(part.Command);
+		world.ExpectQuiet();
+	}
+}
+
+// A verb of the command line has no undo that it could speak of.
+TEST(ReferenceCommandsTest, AVerbThatDidAPartSaysOnlyWhatIsDone)
+{
+	ReferenceWorld_T world("Частина дієслова");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WritePng("Арт/Стара.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kOlderGuid));
+	world.Open();
+	world.Commands.reset();
+	world.Documents->ShutDown();
+	world.Documents.reset();
+	world.StartCommands();
+	world.Vcs.SetDuringNextCheckOut([&] { SaveMore(world, "Арт/Стара.png.meta"); });
+	const AssetCommandOutcome_D outcome = world.Run(
+		MakeCommand(
+			AssetCommandKind_E::PruneAliases,
+			{ MakeItem(IdOf(kGuidA), {}, kOldGuid), MakeItem(IdOf(kGuidB), {}, kOlderGuid) }),
+		AssetCommandState_E::NotApplied);
+	EXPECT_TRUE(outcome.Text.EndsWith(". A part of it is done ('Нова.png.meta')")) << outcome.Text.CStr();
+}
 
 // ---------------- What is open and not saved ----------------
 

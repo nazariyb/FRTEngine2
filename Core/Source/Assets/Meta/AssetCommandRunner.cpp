@@ -316,13 +316,18 @@ enum class Way_E : uint8
 	{
 		case AssetCommandKind_E::SetMeta:
 		case AssetCommandKind_E::Repair:
-		case AssetCommandKind_E::Consolidate:
 		case AssetCommandKind_E::ReplaceReferences:
-		case AssetCommandKind_E::RefreshReferences:
-		case AssetCommandKind_E::PruneAliases:
-		case AssetCommandKind_E::ConfirmRename: return true;
+		case AssetCommandKind_E::RefreshReferences: return true;
 		default: return false;
 	}
+}
+
+// Whether a second plan of it refuses what the first one did: the asset is in the trash, the alias gone, the new name taken. A
+// person takes that part back and gives the command again.
+[[nodiscard]] bool RefusesItsPart (AssetCommandKind_E Kind) noexcept
+{
+	return Kind == AssetCommandKind_E::Consolidate || Kind == AssetCommandKind_E::PruneAliases
+		|| Kind == AssetCommandKind_E::ConfirmRename;
 }
 
 // Whether the operations of its queue are what the ticket waits for.
@@ -1928,23 +1933,46 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		};
 	}
 
+	[[nodiscard]] static bool IsAboutFiles (const SAssetOpStep& Step)
+	{
+		return Step.Kind != EAssetOpStep::MakeFolder && Step.Kind != EAssetOpStep::RemoveEmptyFolder;
+	}
+
+	// The files that Outcome wrote, moved or took away, by their first paths.
+	[[nodiscard]] static std::vector<FString> FindDoneFiles (const AssetOpOutcome_D& Outcome)
+	{
+		std::vector<FString> done;
+		for (size_t i = 0u; i < std::min(Outcome.Op.Steps.size(), Outcome.Report.Results.size()); ++i)
+		{
+			if (Outcome.Report.Results[i] == AssetStepResult_E::Ran && IsAboutFiles(Outcome.Op.Steps[i]))
+			{
+				done.push_back(Outcome.Op.Steps[i].Path);
+			}
+		}
+		return done;
+	}
+
 	// Whether Outcome wrote files, moved them or took them away, and its inverses only have to do with folders: somebody else
 	// had changed each of those files, and an asset that is not as the operation left it stays where it is.
 	[[nodiscard]] static bool IsPastUndo (const AssetOpOutcome_D& Outcome)
 	{
-		const auto isAboutFiles = [] (const SAssetOpStep& Step)
-		{
-			return Step.Kind != EAssetOpStep::MakeFolder && Step.Kind != EAssetOpStep::RemoveEmptyFolder;
-		};
-		bool bRan = false;
-		for (size_t i = 0u; i < std::min(Outcome.Op.Steps.size(), Outcome.Report.Results.size()); ++i)
-		{
-			bRan = bRan || (Outcome.Report.Results[i] == AssetStepResult_E::Ran && isAboutFiles(Outcome.Op.Steps[i]));
-		}
-		return bRan
+		return !FindDoneFiles(Outcome).empty()
 			&& std::ranges::none_of(
-				Outcome.Inverses,
-				[&isAboutFiles] (const SAssetOp& Op) { return std::ranges::any_of(Op.Steps, isAboutFiles); });
+				Outcome.Inverses, [] (const SAssetOp& Op) { return std::ranges::any_of(Op.Steps, IsAboutFiles); });
+	}
+
+	// Of a command that does not go on where it stopped: "('A.png.meta' and 2 more files): undo takes it back".
+	[[nodiscard]] FString DescribePart (const AssetOpOutcome_D& Outcome) const
+	{
+		const std::vector<FString> done = FindDoneFiles(Outcome);
+		const FString files = done.empty() ? FString()
+			: done.size() == 1u ? FString::Format(" ('{}')", GetFileName(done.front()))
+			: FString::Format(
+				" ('{}' and {} more file{})", GetFileName(done.front()), done.size() - 1u,
+				done.size() == 2u ? "" : "s");
+		return FString::Format(
+			". A part of it is done{}{}", files,
+			Desc.Documents != nullptr ? ": undo takes it back, and then the command can be given again" : "");
 	}
 
 	// What an operation did that was not done to its end: undo takes it back, if anything does.
@@ -1963,11 +1991,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			Ticket.Inverses.clear();
 		}
-		Ticket.Remark = !Ticket.Inverses.empty()
-			? FString(
-				Desc.Documents != nullptr
-					? ". A part of it is done: undo takes back what nobody else has changed"
-					: ". A part of it is done")
+		Ticket.Remark = !Ticket.Inverses.empty() && RefusesItsPart(Ticket.Command.Kind) ? DescribePart(Outcome)
+			: !Ticket.Inverses.empty()
+				? FString(
+					Desc.Documents != nullptr
+						? ". A part of it is done: undo takes back what nobody else has changed"
+						: ". A part of it is done")
 			: FString::Format(
 				". A part of it is done, and cannot be undone: {}",
 				!Outcome.WhyNoInverse.IsEmpty()
