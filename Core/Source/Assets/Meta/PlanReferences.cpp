@@ -297,6 +297,23 @@ protected:
 		return uses;
 	}
 
+	// The uses of a sub-asset or row in its own file that somebody wrote there: a row names another, a model's meta has it use one
+	// of its materials for another. That a model uses its own by itself is none.
+	[[nodiscard]] std::vector<Use_D> FindOwnUses (SRecordId Part) const
+	{
+		std::vector<Use_D> uses;
+		const SRecordId owner = View().GetOwner(Part);
+		const bool bTable = View().GetRowType(owner) != reflect::InvalidTypeId;
+		View().ForEachReferencer(Part, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			if (View().GetOwner(Edge.From) == owner && (bTable || Edge.bGuidTarget))
+			{
+				AddEdge(uses, Edge, SRecordId {});
+			}
+		});
+		return uses;
+	}
+
 	// Every edge of the registry that Concerns says yes to: for what leads to nothing, which nobody lists.
 	[[nodiscard]] std::vector<Use_D> FindEdges (TFunctionRef<bool(const SDependencyView&)> Concerns) const
 	{
@@ -1223,7 +1240,7 @@ private:
 			return Replacement.bFromAll || Replacement.From.contains(Subject);
 		};
 		// A reference to a part that is gone leads to its file, so what leads to nothing is found by its id.
-		const std::vector<Use_D> uses = Replacement.Asset.has_value()
+		std::vector<Use_D> uses = Replacement.Asset.has_value()
 			? FindUses(Replacement.Asset->Record)
 			: FindEdges([&Replacement] (const SDependencyView& Edge)
 		{
@@ -1231,6 +1248,10 @@ private:
 			return Edge.bGuidTarget && Edge.TargetId.Guid == id.Guid && !Edge.bCompanion
 				&& (id.SubId == 0u || Edge.TargetId.SubId == id.SubId);
 		});
+		if (Replacement.Asset.has_value() && Replacement.Asset->Record.IsSubEntry())
+		{
+			std::ranges::move(FindOwnUses(Replacement.Asset->Record), std::back_inserter(uses));
+		}
 		if (!Replacement.Asset.has_value() && !Replacement.WithId.IsValid())
 		{
 			NoteCandidates(Replacement, uses);
@@ -1268,12 +1289,13 @@ private:
 		const SAssetData& with = *Replacement.With;
 		const SDependencyView& edge = Use.Edge;
 		const FString withName = ToDisplayText(with.MountPath);
-		if (Use.Owner == View().GetOwner(with.Record))
+		const bool bOwnFile = Use.Owner == View().GetOwner(with.Record);
+		if (bOwnFile && (!with.Record.IsSubEntry() || edge.From == with.Record))
 		{
 			return "it is what takes the place, and cannot refer to itself";
 		}
 		if (const auto needed = Replacement.NeededByWith.find(Use.Owner.Value);
-			needed != Replacement.NeededByWith.end() && IsNeededBy(edge, needed->second))
+			!bOwnFile && needed != Replacement.NeededByWith.end() && IsNeededBy(edge, needed->second))
 		{
 			return FString::Format("'{}' needs it: the two would need each other", withName);
 		}

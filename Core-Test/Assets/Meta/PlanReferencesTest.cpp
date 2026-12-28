@@ -74,6 +74,7 @@ struct AmmoRow_D
 {
 	int32 Damage = 5;
 	assets::TSoftAssetRef<graphics::STexture> Icon;
+	assets::TSoftRowRef<AmmoRow_D> Next;
 };
 
 
@@ -95,6 +96,7 @@ FRT_DECLARE_TYPE(frt::test::plan_references::Gun_D, "RefPlan.Gun");
 FRT_REFLECT_STRUCT(frt::test::plan_references::AmmoRow_D, meta::TableRow)
 	FRT_FIELD(Damage)
 	FRT_FIELD(Icon)
+	FRT_FIELD(Next)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::test::plan_references::Gun_D, meta::Primary("PlanGun"))
@@ -1265,6 +1267,26 @@ TEST(ReplaceReferencesTest, ARowOrAPartIsReplacedAloneAndAWholeAssetWithItsParts
 		"Ammo: /Project/Дані/Інші.frt#Gun | Look: /Project/Арт/Щит.gltf#material:Залізо");
 	(void)world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
 	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Ammo: /Project/Дані/Інші.frt#Bow");
+}
+
+// The rows of its own table say it too, and lose it otherwise when it goes.
+TEST(ReplaceReferencesTest, ARowThatItsOwnTableNamesIsReplacedThereToo)
+{
+	ReferenceWorld_T world("Своя таблиця");
+	const FString toOld = RefTo(kGuidB, {}, ", row: Bow");
+	world.WriteTable(
+		"Дані/Набої.frt", kGuidB,
+		FString::Format("  Bow: {{}}\n  Rifle: {{ Next: {} }}\n  Gun: {{}}\n  Sling: {{ Next: {} }}\n", toOld, toOld));
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", toOld));
+	world.Open();
+	(void)world.Run(MakeReplace(IdOf(kGuidB, "row:Bow"), IdOf(kGuidB, "row:Gun")));
+	EXPECT_EQ(
+		world.EdgesOf("Дані/Набої.frt"),
+		"Rows.Rifle.Next: /Project/Дані/Набої.frt#Gun | Rows.Sling.Next: /Project/Дані/Набої.frt#Gun");
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Набої.frt#Gun");
+	EXPECT_EQ(
+		DescribeChoices(world.Plan(MakeReplace(IdOf(kGuidB, "row:Gun"), IdOf(kGuidB, "row:Rifle")), false)),
+		"/Project/Дані/Набої.frt (it is what takes the place, and cannot refer to itself) | /Project/Зброя/Лук.frt");
 }
 
 // A model says in its meta which file its material is: that is a referrer like any other, and the model is not written.
