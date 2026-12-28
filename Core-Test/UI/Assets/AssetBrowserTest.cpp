@@ -1853,6 +1853,17 @@ TEST(AssetBrowserTest, WhatIsRememberedIsOfTheFoldersThatAreThere)
 	world.bScanning = false;
 	world.Run(3u);
 	EXPECT_EQ(state.ExpandedFolders, (Names_T { "/Project", kModels }));
+
+	// Above all mounts is a place too.
+	world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { browser.GoTo({}, {}, Host); });
+	world.Run(3u);
+	const EditorAssetStateText_D read = ParseEditorAssetState(EmitEditorAssetState(state));
+	EXPECT_TRUE(read.Problem.IsEmpty()) << read.Problem.CStr();
+	state = read.State;
+	ui::AssetBrowser_T next(nullptr, nullptr);
+	world.DrawContent = [&] { world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { next.Draw(Host); }); };
+	world.Run(3u);
+	EXPECT_EQ(next.GetSearch().Folder, "");
 }
 
 TEST(AssetBrowserTest, AFrameAsksForNoMoreCommandsThanAreRemembered)

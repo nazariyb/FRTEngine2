@@ -48,10 +48,14 @@ struct RememberedPanel_D
 };
 
 
+// EditorAssetState_D::Folder above all mounts, which has no mount path.
+inline constexpr FStringLiteral kAllFolders = "/";
+
+
 struct EditorAssetState_D
 {
 	// ---- the browser ----
-	FString Folder;          // the mount path of the one that is shown; empty: none yet
+	FString Folder;          // the mount path of the one that is shown, or kAllFolders; empty: none yet
 	float TileSize = 7.0f;   // in units of the font's size (UI/Assets/AssetStyle.h); under kMinTileSize: the list
 	FString SortColumn;      // a key of CDataView's columns; empty: by name
 	bool bSortDescending = false;

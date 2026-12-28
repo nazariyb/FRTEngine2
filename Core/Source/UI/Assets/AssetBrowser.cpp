@@ -107,7 +107,8 @@ void AssetBrowser_T::Start (const AssetBrowserHost_H& Host)
 	{
 		Host.State.ExpandedFolders.push_back(project);
 	}
-	SetSearch({ Host.State.Folder.IsEmpty() ? project : Host.State.Folder, {}, false }, Host, true);
+	const FString folder = Host.State.Folder != assets::kAllFolders ? Host.State.Folder : FString();
+	SetSearch({ Host.State.Folder.IsEmpty() ? project : folder, {}, false }, Host, true);
 }
 
 void AssetBrowser_T::SetSearch (
@@ -127,7 +128,7 @@ void AssetBrowser_T::SetSearch (
 	WayText.reset();
 	bWalking = false;
 	Search = std::move(NewSearch);
-	Host.State.Folder = Search.Folder;
+	Host.State.Folder = Search.Folder.IsEmpty() ? FString(assets::kAllFolders) : Search.Folder;
 	Bar.SetText(Search.Text);
 	if (bVisit)
 	{
