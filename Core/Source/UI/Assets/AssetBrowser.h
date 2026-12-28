@@ -68,7 +68,8 @@ struct AssetBrowserHost_H
 	// ---- what is done elsewhere ----
 	std::function<void(assets::SAssetCommand Command)> Run;            // it may ask something first
 	std::function<void(const assets::SelectionEntry_D& Entry)> Open;   // an asset, in the panel that shows it
-	std::function<void(FStringView Folder)> PickFiles;                 // the files to import into Folder
+	// Asks for the files to import into Folder, which TakePickedFiles gets later. Whether it asks.
+	std::function<bool(FStringView Folder)> PickFiles;
 	std::function<void(FStringView MountPath)> ShowInExplorer;
 	std::function<void(FStringView MountPath)> OpenFile;                  // in the program that the system has for it
 	std::function<void(const assets::SelectionEntry_D& Entry)> Explain;   // where its settings come from
@@ -113,6 +114,8 @@ public:
 	void GoTo (FStringView Folder, FStringView Text, const AssetBrowserHost_H& Host);
 	// Files of the disk that were dropped on Folder: those of a mount are moved, all others imported.
 	void TakeFiles (std::span<const std::filesystem::path> Files, FStringView Folder, const AssetBrowserHost_H& Host);
+	// The answer to PickFiles, for the folder that it was asked for, wherever that is by now.
+	void TakePickedFiles (std::span<const std::filesystem::path> Files, const AssetBrowserHost_H& Host);
 	// The folder that takes what is dropped at that point of the screen: that of a tile, a row or a part of the way to the
 	// folder, else the one that is shown. nullopt: the point is not over the browser. As it was drawn last.
 	[[nodiscard]] std::optional<FString> FindDropFolder (ImVec2 Point) const;
@@ -222,6 +225,7 @@ private:
 
 	// ---- what it does ----
 	void Run (assets::SAssetCommand Command, const AssetBrowserHost_H& Host);
+	void PickFiles (FStringView Folder, const AssetBrowserHost_H& Host);
 	// One that cannot be done is said in the line below instead.
 	void TryFor (assets::BrowserAction_E Action, const assets::BrowserTargets_D& For, const AssetBrowserHost_H& Host);
 	void DoFor (assets::BrowserAction_E Action, const assets::BrowserTargets_D& For, const AssetBrowserHost_H& Host);
@@ -294,6 +298,8 @@ private:
 	bool bTreeShown = false;           // the window is wide enough
 	FolderDropTargets_T CrumbTargets;
 	ImVec4 PaneRect;   // of what is beside the tree
+
+	FString PickedFor;   // the folder of the last PickFiles; empty: nothing is asked
 
 	// ---- what the commands do ----
 	std::vector<FolderMove_D> Moves;   // that nothing has followed yet, the newest last

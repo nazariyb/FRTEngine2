@@ -325,6 +325,10 @@ bool AssetBrowser_T::FollowMove (
 			NameField.MoveTo(*path);
 		}
 	}
+	if (std::optional<FString> folder = assets::FollowStep(PickedFor, Step))
+	{
+		PickedFor = std::move(*folder);
+	}
 	return assets::FollowStep(Entries, Step);
 }
 
@@ -335,16 +339,16 @@ void AssetBrowser_T::RememberFolders (const AssetBrowserHost_H& Host)
 		: edit->IsNew() ? edit->Folder.View()
 		: edit->Path.View();
 	const std::vector<FString>& open = Host.State.ExpandedFolders;
-	const size_t count = open.size() + 2u;
+	const size_t count = open.size() + 3u;
 	const bool bSame = LastView == Host.View && TrailedSelection == Host.Selection.GetRevision()
-		&& Trailed.size() >= count && Trailed[0] == Search.Folder && Trailed[1] == named
-		&& std::equal(open.begin(), open.end(), Trailed.begin() + 2);
+		&& Trailed.size() >= count && Trailed[0] == Search.Folder && Trailed[1] == named && Trailed[2] == PickedFor
+		&& std::equal(open.begin(), open.end(), Trailed.begin() + 3);
 	if (bSame)
 	{
 		return;
 	}
 	TrailedSelection = Host.Selection.GetRevision();
-	Trailed.assign({ Search.Folder, FString(named) });
+	Trailed.assign({ Search.Folder, FString(named), PickedFor });
 	Trailed.insert(Trailed.end(), open.begin(), open.end());
 	for (const assets::SelectionEntry_D& entry : Host.Selection.GetEntries())
 	{
@@ -548,12 +552,7 @@ void AssetBrowser_T::DoFor (
 				Host.Open(For.Focused);
 			}
 			break;
-		case Import:
-			if (Host.PickFiles)
-			{
-				Host.PickFiles(For.FocusedPath);
-			}
-			break;
+		case Import: PickFiles(For.FocusedPath, Host); break;
 		case NewFolder:
 			if (Search.Folder != For.FocusedPath || Search.bSeveralFolders)
 			{
@@ -741,6 +740,23 @@ void AssetBrowser_T::TakeFiles (
 				"{} in the project already, and no {}", dropped.UnknownCount == 1u ? "The file is" : "The files are",
 				dropped.UnknownCount == 1u ? "asset" : "assets"),
 			true);
+	}
+}
+
+void AssetBrowser_T::PickFiles (FStringView Folder, const AssetBrowserHost_H& Host)
+{
+	if (Host.PickFiles && Host.PickFiles(Folder))
+	{
+		PickedFor = FString(Folder);
+	}
+}
+
+void AssetBrowser_T::TakePickedFiles (std::span<const std::filesystem::path> Files, const AssetBrowserHost_H& Host)
+{
+	const FString folder = std::exchange(PickedFor, {});
+	if (!Files.empty())
+	{
+		TakeFiles(Files, folder, Host);
 	}
 }
 

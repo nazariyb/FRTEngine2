@@ -75,7 +75,7 @@ private:
 	void TakePickedFiles (const ui::AssetBrowserHost_H& Host);
 	void DrawNotice ();
 
-	void PickFiles (const EditorContext_H& Context, FStringView Folder);
+	[[nodiscard]] bool PickFiles (const EditorContext_H& Context, FStringView Folder);
 	void ShowInExplorer (const EditorContext_H& Context, FStringView MountPath);
 	void OpenFile (const EditorContext_H& Context, FStringView MountPath);
 	void Explain (const EditorContext_H& Context, const assets::SelectionEntry_D& Entry);
@@ -91,7 +91,6 @@ private:
 	std::vector<assets::SDataViewSettings> Saved;
 
 	std::shared_ptr<Picked_T> Picked;
-	FString PickedFor;
 
 	// What the build service says is wrong, asked for a few times a second.
 	std::vector<assets::SBuildStepProblem> BuildProblems;   // ordered by OrderOf

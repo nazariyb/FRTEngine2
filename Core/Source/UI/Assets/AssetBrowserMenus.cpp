@@ -694,9 +694,9 @@ void AssetBrowser_T::DrawButtons (const AssetBrowserHost_H& Host, bool bIcons)
 	}
 	DrawCreatePopup(Host);
 	ImGui::SameLine();
-	if (DrawButton(kImportButton, bIcons, refusal) && Host.PickFiles)
+	if (DrawButton(kImportButton, bIcons, refusal))
 	{
-		Host.PickFiles(GetHere());
+		PickFiles(GetHere(), Host);
 	}
 	ImGui::SameLine();
 	if (DrawButton(kSavedButton, bIcons, {}))
@@ -824,9 +824,9 @@ void AssetBrowser_T::DrawEmpty (const AssetBrowserHost_H& Host)
 		ImGui::SameLine();
 		TextUnformatted("or");
 		SameLineFor("Import...");
-		if (ImGui::SmallButton("Import...") && Host.PickFiles)
+		if (ImGui::SmallButton("Import..."))
 		{
-			Host.PickFiles(GetHere());
+			PickFiles(GetHere(), Host);
 		}
 		ImGui::SameLine(0.0f, 0.0f);
 		TextUnformatted(".");

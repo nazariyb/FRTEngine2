@@ -71,7 +71,11 @@ struct BrowserWorld_T : test::BrowserHands_A
 		host.GetCommandOutcome = [this] (uint64 Ticket) { return GetOutcome(Ticket); };
 		host.Run = [this] (SAssetCommand Command) { Take(std::move(Command)); };
 		host.Open = [this] (const SelectionEntry_D& Entry) { Opened.push_back(NameOf(Entry.Asset)); };
-		host.PickFiles = [this] (FStringView Folder) { PickedFor = FString(Folder); };
+		host.PickFiles = [this] (FStringView Folder)
+		{
+			PickedFor = FString(Folder);
+			return true;
+		};
 		host.OpenFile = [this] (FStringView MountPath) { OpenedFiles.emplace_back(MountPath); };
 		host.Save = [this] (const SDataViewSettings& Search)
 		{
@@ -2065,5 +2069,49 @@ TEST(AssetBrowserTest, ANameFieldStaysWhereItIsUntilTheTreeKnowsTheNewPath)
 		EXPECT_EQ(world.Commands[1].Items[0].To, place == Place_E::Row ? "/Project/Mine" : "/Project/Things/Mine");
 		world.Browser.ShutDown();
 	}
+}
+
+TEST(AssetBrowserTest, FilesThatArePickedGoWhereTheirFolderIsByThen)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const std::vector<std::filesystem::path> files = { "D:/Bark.png" };
+	const auto answer = [&]
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.TakePickedFiles(files, Host); });
+	};
+	// Somebody goes elsewhere while the dialog is open, and the folder gets another name: by a command, and outside.
+	for (const bool bCommand : { true, false })
+	{
+		const FString from = bCommand ? "/Project/Models/Old" : "/Project/Models/Kept";
+		const FString to = bCommand ? "/Project/Models/Kept" : "/Project/Models/Rusty";
+		world.GoTo(from);
+		world.Do(BrowserAction_E::Import);
+		EXPECT_EQ(world.PickedFor, from);
+		world.GoTo(kImages);
+		if (bCommand)
+		{
+			SAssetCommand command;
+			command.Kind = AssetCommandKind_E::Move;
+			command.Items.push_back({ .From = from, .To = to });
+			world.Take(std::move(command));
+		}
+		else
+		{
+			world.Rename(from + "/M_Rust.frt", to + "/M_Rust.frt");
+			SRegistryDelta delta;
+			delta.FolderRemoves.push_back(from);
+			world.Store.Commit(std::move(delta));
+		}
+		world.Run(3u);
+		answer();
+		ASSERT_FALSE(world.Commands.empty());
+		EXPECT_EQ(world.Commands.back().Kind, AssetCommandKind_E::Import) << world.Browser.GetNotice().CStr();
+		EXPECT_EQ(world.Commands.back().Items[0].To, to + "/Bark.png");
+	}
+	// The answer is taken once.
+	const size_t count = world.Commands.size();
+	answer();
+	EXPECT_EQ(world.Commands.size(), count);
 }
 #endif

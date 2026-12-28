@@ -247,7 +247,7 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 	}
 	host.Run = [&Context] (assets::SAssetCommand Command) { Context.Dialogs.Open(std::move(Command)); };
 	host.Open = [&Context] (const assets::SelectionEntry_D& Entry) { Context.Panels.OpenAsset(Entry); };
-	host.PickFiles = [this, &Context] (FStringView Folder) { PickFiles(Context, Folder); };
+	host.PickFiles = [this, &Context] (FStringView Folder) { return PickFiles(Context, Folder); };
 	host.ShowInExplorer = [this, &Context] (FStringView MountPath) { ShowInExplorer(Context, MountPath); };
 	host.OpenFile = [this, &Context] (FStringView MountPath) { OpenFile(Context, MountPath); };
 	host.Explain = [this, &Context] (const assets::SelectionEntry_D& Entry) { Explain(Context, Entry); };
@@ -433,7 +433,7 @@ void ContentBrowserPanel_T::DrawNotice ()
 	ImGui::End();
 }
 
-void ContentBrowserPanel_T::PickFiles (const EditorContext_H& Context, FStringView Folder)
+bool ContentBrowserPanel_T::PickFiles (const EditorContext_H& Context, FStringView Folder)
 {
 	const std::shared_ptr<Picked_T> picked = std::make_shared<Picked_T>();
 	platform::FileDialogDesc_D desc;
@@ -446,15 +446,13 @@ void ContentBrowserPanel_T::PickFiles (const EditorContext_H& Context, FStringVi
 		picked->Files = std::move(Files);
 		picked->bAnswered = true;
 	};
-	if (platform::ShowOpenFileDialog(std::move(desc)))
-	{
-		Picked = picked;
-		PickedFor = FString(Folder);
-	}
-	else
+	if (!platform::ShowOpenFileDialog(std::move(desc)))
 	{
 		log::Info("editor", "no dialog for the files to import into {}: nobody is there to answer it", Folder);
+		return false;
 	}
+	Picked = picked;
+	return true;
 }
 
 void ContentBrowserPanel_T::TakePickedFiles (const ui::AssetBrowserHost_H& Host)
@@ -473,10 +471,7 @@ void ContentBrowserPanel_T::TakePickedFiles (const ui::AssetBrowserHost_H& Host)
 		files = std::move(Picked->Files);
 	}
 	Picked.reset();
-	if (!files.empty())
-	{
-		Browser->TakeFiles(files, PickedFor, Host);
-	}
+	Browser->TakePickedFiles(files, Host);
 }
 
 
