@@ -472,10 +472,6 @@ uint32 CDocumentSet::ApplyPending ()
 				bStepsDropped = bOk;
 				break;
 		}
-		if (request.Followed != nullptr)
-		{
-			request.Followed->bForNow = !bOk && document->IsReadOnly();
-		}
 		EndRequest(request, !bOk, error);
 		if (!bOk)
 		{

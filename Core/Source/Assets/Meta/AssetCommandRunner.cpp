@@ -1799,14 +1799,6 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			TellWhatStayed(*ticket, Job.Plan.Choices);
 		}
 		TellNotes(*ticket, Job.Plan);
-		if (!Job.Plan.Edits.empty())
-		{
-			RequestEdits(*ticket, Job.Plan.Edits);
-			if (ticket->Stage == Stage_E::Ended)
-			{
-				return;
-			}
-		}
 		EndOp(*ticket);
 	}
 

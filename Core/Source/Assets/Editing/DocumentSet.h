@@ -42,7 +42,6 @@ struct DocumentRequest_D
 {
 	bool bEnded = false;   // the document took it or refused it, or was closed before its turn came
 	bool bRefused = false;
-	bool bForNow = false;                 // refused, but not for good: the document is read-only as it is
 	FString Reason;                       // of the refusal
 	std::optional<DocumentSave_D> Save;   // RequestBeginSave's, when it was not refused
 };
