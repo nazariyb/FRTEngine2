@@ -1,5 +1,6 @@
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/ValidationImpl.h"
+#include "Assets/Registry/ReferenceCandidates.h"
 #include "Assets/Registry/RegistryView.h"
 
 
@@ -17,9 +18,11 @@ void ValidationRun_T::CheckCode ()
 	{
 		return;
 	}
+	ReferenceCandidateLists_T lists;
+	ReferenceCandidateFinder_T finder(View, lists);
 	for (const CodeUse_D& use : *Options.CodeUses)
 	{
-		std::optional<SDiagnostic> problem = CheckCodeUse(View, Mounts, use);
+		std::optional<SDiagnostic> problem = CheckCodeUse(View, Mounts, use, finder);
 		if (!problem.has_value() || !IsInMountScope(problem->Subject))
 		{
 			continue;

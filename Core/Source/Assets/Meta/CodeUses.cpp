@@ -77,7 +77,10 @@ using unicode::ToDisplayText;
 }
 
 // What a use that names nothing may have meant, as the end of a message.
-[[nodiscard]] FString DescribeCandidate (const CRegistryView& View, const CodeUse_D& Use)
+[[nodiscard]] FString DescribeCandidate (
+	const CRegistryView& View,
+	const CodeUse_D& Use,
+	ReferenceCandidateFinder_T& Finder)
 {
 	if (Use.Form == CodeUseForm_E::GuidAndPath)
 	{
@@ -92,7 +95,7 @@ using unicode::ToDisplayText;
 		}
 	}
 	const std::vector<ReferenceCandidate_D> candidates =
-		FindReferenceCandidates(View, SArchiveRef::MakeAsset(Use.Guid, Use.Path), reflect::InvalidTypeId);
+		Finder.Find(SArchiveRef::MakeAsset(Use.Guid, Use.Path), reflect::InvalidTypeId);
 	return candidates.empty()
 		? FString()
 		: FString::Format("; '{}' may be meant", ToDisplayText(candidates.front().Path));
@@ -329,6 +332,17 @@ std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryV
 
 std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMountTable& Mounts, const CodeUse_D& Use)
 {
+	ReferenceCandidateLists_T lists;
+	ReferenceCandidateFinder_T finder(View, lists);
+	return CheckCodeUse(View, Mounts, Use, finder);
+}
+
+std::optional<SDiagnostic> CheckCodeUse (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	const CodeUse_D& Use,
+	ReferenceCandidateFinder_T& Finder)
+{
 	SDiagnostic problem;
 	bool bRedirected = false;
 	SDiagnostic pathError;
@@ -361,7 +375,7 @@ std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMount
 				? FString::Format("no asset is at '{}', nor was one", ToDisplayText(Use.Path))
 				: missing;
 		}
-		problem.Message += DescribeCandidate(View, Use);
+		problem.Message += DescribeCandidate(View, Use, Finder);
 	}
 	else if (Use.Form == CodeUseForm_E::PathOnly)
 	{

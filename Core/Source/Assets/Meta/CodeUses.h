@@ -33,6 +33,7 @@ namespace frt::assets
 class CAssetRegistry;
 class CMountTable;
 class CRegistryView;
+class ReferenceCandidateFinder_T;
 struct AssetCommandItem_D;
 struct SAssetData;
 struct SFileChange;
@@ -77,6 +78,12 @@ struct SFileChange;
 	const CRegistryView& View,
 	const CMountTable& Mounts,
 	const CodeUse_D& Use);
+// The same for many uses: Finder, over View, looks for the candidates, so the registry is walked for them once.
+[[nodiscard]] std::optional<SDiagnostic> CheckCodeUse (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	const CodeUse_D& Use,
+	ReferenceCandidateFinder_T& Finder);
 
 
 // A use that shall name another asset, or the same one by its GUID and its path of today.
