@@ -1106,6 +1106,37 @@ TEST(PlanFilesTest, AnImportedFileKeepsItsIdentityUnlessSomebodyHereHasIt)
 	EXPECT_TRUE(inside.Text.Contains("is among the assets already")) << inside.Text.CStr();
 }
 
+// A file that takes the place of one that is here is a new version of that asset, whatever identity it had where it comes from:
+// what comes with it refers to the asset that is here. (Fails when the meta of a file that replaces another is not read.)
+TEST(PlanFilesTest, WhatComesWithAReplacementRefersToTheAssetThatIsHere)
+{
+	FileWorld_T world("Нова версія");
+	world.WriteProject();
+	const auto writeOutside = [&world] (FStringView Path, FStringView Text, uint8 Number)
+	{
+		(void)world.WriteOutside(
+			FString(Path) + ".meta", FString::Format("FormatVersion: 1\nGuid: {}\n", MakeId(Number).ToString()));
+		return world.WriteOutside(Path, Text);
+	};
+	const FString picture = writeOutside("Дерево.png", MakePngText(50u), 40u);
+	const FString sword =
+		writeOutside("Меч.frt", FString::Format("$type: FilesTest.Weapon\nIcon: {}\n", FileWorld_T::RefTo(40u)), 41u);
+	world.Open();
+	const AssetCommandOutcome_D outcome = world.Do(MakeCommand(
+		AssetCommandKind_E::Import,
+		{
+			OfPath(sword, "/Project/Зброя/Меч.frt"),
+			OfPath(picture, "/Project/Дерево.png", OnTaken_E::ReplaceContents)
+		}));
+	EXPECT_EQ(world.Tree.Read("/Project/Дерево.png"), MakePngText(50u)) << world.Describe(outcome).CStr();
+	EXPECT_EQ(world.GuidAt("/Project/Дерево.png"), MakeId(1u));
+	EXPECT_EQ(world.GuidAt("/Project/Зброя/Меч.frt"), MakeId(41u));
+	const FString text = world.Tree.Read("/Project/Зброя/Меч.frt");
+	EXPECT_TRUE(text.Contains(MakeId(1u).ToString())) << text.CStr();
+	EXPECT_FALSE(text.Contains(MakeId(40u).ToString())) << text.CStr();
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
 
 // ---------------- SetMeta ----------------
 

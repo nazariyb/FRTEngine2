@@ -3396,9 +3396,14 @@ private:
 				return;
 			}
 			File_D file { All[index].Path, *target, entry != nullptr, {}, false };
-			if (!meta.has_value() && !ReadOwnMeta(file))
+			const size_t refusals = Out.Refusals.size();
+			if (!ReadOwnMeta(file))
 			{
-				return;
+				if (!meta.has_value())
+				{
+					return;
+				}
+				Out.Refusals.resize(refusals);   // the asset that is there needs nothing of it
 			}
 			NoteDuplicateName(file);
 			Sources.emplace(place.FoldCase(), key);
@@ -3463,6 +3468,19 @@ private:
 		{
 			return known.contains(Guid.ToString()) || Context.View->Find(SAssetId { Guid, 0u }).has_value();
 		};
+		// What comes with File calls it by the identity that it had outside: here it is Own.
+		const auto lead = [&] (const File_D& File, const SGuid& Own)
+		{
+			std::vector<SGuid> brought = File.Meta->Aliases;
+			brought.insert(brought.begin(), File.Meta->Guid);
+			for (const SGuid& guid : brought)
+			{
+				if (guid != Own && Kept.insert(guid).second)
+				{
+					Changes.push_back(ReferenceChange_D::OfAsset(guid, Own, File.To));
+				}
+			}
+		};
 		for (File_D& file : Files)
 		{
 			const std::optional<EFileClass> made = ClassifyNew(file.To);
@@ -3477,9 +3495,16 @@ private:
 				file.Meta.reset();
 				continue;
 			}
-			if (file.bReplaces || FindMeta(file.To).has_value())
+			if (const std::optional<FString> there = FindMeta(file.To); file.bReplaces || there.has_value())
 			{
-				file.Meta.reset();   // the asset that is there stays who it is
+				// The asset that is there stays who it is.
+				const std::optional<SAssetMeta> own =
+					there.has_value() && file.Meta.has_value() ? ReadMeta(*there) : std::nullopt;
+				if (own.has_value())
+				{
+					lead(file, own->Guid);
+				}
+				file.Meta.reset();
 				continue;
 			}
 			if (!file.Meta.has_value())
