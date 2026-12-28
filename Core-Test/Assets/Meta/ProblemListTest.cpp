@@ -1418,6 +1418,20 @@ FString MaterialText (FStringView Reference)
 	return FString::Format("$type: frt.Material\n$version: 4\nalbedo:\n  texture: {}\n", Reference);
 }
 
+// The problem of that asset in that field; one of code 0: there is none.
+SProblemEntry TakeProblem (
+	std::span<const SProblemEntry> Entries,
+	uint32 Code,
+	FStringView Asset,
+	FStringView FieldPath)
+{
+	const auto found = std::find_if(Entries.begin(), Entries.end(), [&] (const SProblemEntry& Entry)
+	{
+		return Entry.Problem.Code == Code && Entry.Asset == Asset && Entry.Problem.FieldPath == FieldPath;
+	});
+	return found != Entries.end() ? *found : SProblemEntry {};
+}
+
 FString DescribeFixes (std::span<const SProblemFixIt> FixIts)
 {
 	FString text;
@@ -1798,6 +1812,32 @@ TEST(ProblemList, AFixInADocumentWithUnsavedChangesWaitsForItsSave)
 	ASSERT_TRUE(world.Run([&] { return world.Commands->GetOutcome(saved).State == AssetCommandState_E::Applied; }));
 	world.List();
 	EXPECT_EQ(world.Fixes.Find(entry.Problem), nullptr) << "the problem went with the save";
+}
+
+// No path names a key that has a dot in it: the path of "albedo.texture" is that of the field texture of albedo.
+TEST(ProblemList, AKeyWithADotInItIsNotDroppedInPlaceOfTheFieldThatItsPathNames)
+{
+	BrokenProject_T project;
+	project.WriteAsset(
+		"Materials/Крапка.frt",
+		FString::Format(
+			"{}albedo.texture: 5\n",
+			MaterialText(FString::Format("{{ $asset: {}, path: /Project/Textures/Камінь.png }}", GuidA))));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry entry = TakeProblem(world.Entries, Type003, P("Materials/Крапка.frt"), "albedo.texture");
+	ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+	for (const SProblemFixIt& fix : GetProblemFixIts(entry, world.Context()))
+	{
+		EXPECT_NE(fix.Kind, EProblemFixKind::Apply) << fix.Label.CStr();
+		if (fix.Kind == EProblemFixKind::Apply)
+		{
+			world.Press(entry, fix);
+		}
+	}
+	const FString text = project.Tree.Read("Materials/Крапка.frt");
+	EXPECT_TRUE(text.Contains(GuidA)) << "the texture was never the problem: " << text.CStr();
 }
 
 // Only a list that was made after the command ended says what it did.

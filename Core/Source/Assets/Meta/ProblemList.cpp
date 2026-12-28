@@ -846,9 +846,13 @@ private:
 
 	void AddUnknownField ()
 	{
-		const FStringView field = Entry.Field;
-		// A former name whose field stands beside it: an edit takes the former name for the field, and would drop the wrong value.
-		if (!Entry.Source.IsValid() || field.IsEmpty() || Problem.Message.Contains("is a former name of"))
+		const uint32 dot = Entry.Field.View().FindLast('.');
+		const FStringView key =
+			dot != FStringView::NotFound ? Entry.Field.View().RightChop(dot + 1u) : Entry.Field.View();
+		// An edit would drop another field's value for a key with a dot in it, whose path is that other field's, and for a former
+		// name whose field stands beside it.
+		if (!Entry.Source.IsValid() || key.IsEmpty()
+			|| !Problem.Message.StartsWith(FString::Format("'{}' is no ", key)))
 		{
 			return;
 		}
@@ -861,11 +865,7 @@ private:
 			FString::Format("takes {} and its value out of the file", unicode::ToDisplayText(Problem.FieldPath)),
 			std::move(command));
 		// The field that has the new name in code reads the old one with this among its attributes.
-		const uint32 dot = field.FindLast('.');
-		AddCopy(
-			"Copy the line for the code",
-			FString::Format(
-				"meta::FormerNames(\"{}\")", dot != FStringView::NotFound ? field.RightChop(dot + 1u) : field));
+		AddCopy("Copy the line for the code", FString::Format("meta::FormerNames(\"{}\")", key));
 	}
 
 	void AddPrune ()
