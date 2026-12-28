@@ -100,6 +100,7 @@ struct BrokenReference_D
 	FString Label;            // the sub-asset's label or the row's key, as the document has it; empty: it has none
 	FString File;             // REF002, REF005: the mount path of the file that is there, without what is looked for in it
 	bool bRequired = false;   // its field takes no null
+	bool bFileGone = false;   // REF005: the label is there, and what is gone is the image file beside the model that it stands for
 	// REF001, and REF005 for a model's image in a file of its own: the likeliest first, never the asset that refers.
 	std::vector<ReferenceCandidate_D> Candidates;
 

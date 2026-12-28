@@ -382,7 +382,8 @@ public:
 		}
 		if (code == kRef005 && edge->To.IsSubEntry())
 		{
-			FindCandidates(Entry, *edge);   // the entry is there, and stands for an image file
+			reference.bFileGone = true;
+			FindCandidates(Entry, *edge);
 		}
 	}
 
@@ -700,13 +701,13 @@ private:
 				AddClear();
 				break;
 			case kRef005:
-				if (Entry.Reference.Candidates.empty())
+				if (Entry.Reference.bFileGone)
 				{
-					AddConfirmRename();
+					AddCandidates();
 				}
 				else
 				{
-					AddCandidates();
+					AddConfirmRename();
 				}
 				break;
 			case Ref002:

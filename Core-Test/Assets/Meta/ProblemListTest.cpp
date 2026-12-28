@@ -2106,6 +2106,35 @@ TEST(ProblemList, AFieldThatARowHasFromTheDefaultsIsClearedInTheRow)
 	EXPECT_TRUE(project.Tree.Read("Data/Скарби.frt").Contains(lost)) << "the defaults are other rows' too";
 }
 
+// A label that is there still was not renamed: what is missing is the image file that it stands for.
+TEST(ProblemList, ARenameIsOfferedOnlyWhereTheNameIsGone)
+{
+	BrokenProject_T project;
+	project.Tree.WriteProjectContent(
+		"Models/Корабель.gltf",
+		"{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"hull.png\",\"name\":\"hull\"}],"
+		"\"textures\":[{\"source\":0}],"
+		"\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}]}");
+	project.Tree.WriteMeta("Models/Корабель.gltf", MetaText("33d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+	project.WriteAsset(
+		"Materials/Корпус.frt",
+		MaterialText(
+			"{ $asset: 33d1a2b3c4d5e6f708192a3b4c5d6e7f, sub: \"image:hull\", path: /Project/Models/Корабель.gltf }"));
+	project.WriteAsset(
+		"Materials/Щогла.frt",
+		MaterialText(
+			"{ $asset: 33d1a2b3c4d5e6f708192a3b4c5d6e7f, sub: \"image:mast\", path: /Project/Models/Корабель.gltf }"));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry hull = TakeProblem(world.Entries, kRef005, P("Materials/Корпус.frt"), "albedo.texture");
+	const SProblemEntry mast = TakeProblem(world.Entries, kRef005, P("Materials/Щогла.frt"), "albedo.texture");
+	ASSERT_TRUE(hull.Id.IsValid() && mast.Id.IsValid()) << Describe(world.Entries).CStr();
+	ASSERT_TRUE(hull.Problem.Message.Contains("is missing")) << hull.Problem.Message.CStr();
+	EXPECT_EQ(world.FindFix(hull, "Confirm rename...").Label, "");
+	EXPECT_EQ(world.FindFix(mast, "Confirm rename...").Label, "Confirm rename...");
+}
+
 // Only a list that was made after the command ended says what it did.
 TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNothing)
 {
