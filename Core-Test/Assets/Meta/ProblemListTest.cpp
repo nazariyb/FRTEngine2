@@ -110,6 +110,31 @@ struct Hoard_D
 	assets::TSoftAssetRef<Chest_D> Icon;
 	Look_D Stats;
 };
+
+
+struct Item_D
+{
+	int32 Price = 1;
+};
+
+
+struct Sword_D : Item_D
+{
+	int32 Edge = 1;
+};
+
+
+struct Axe_D : Item_D
+{
+	int32 Heft = 1;
+};
+
+
+struct Belt_D
+{
+	assets::TSoftAssetRef<Item_D> Any;
+	assets::TSoftAssetRef<Item_D> Blade;   // a sword alone
+};
 }
 
 
@@ -117,6 +142,10 @@ FRT_DECLARE_TYPE(problemtest::Loot_D, "ProblemTest.Loot");
 FRT_DECLARE_TYPE(problemtest::Chest_D, "ProblemTest.Chest");
 FRT_DECLARE_TYPE(problemtest::Look_D, "ProblemTest.Look");
 FRT_DECLARE_TYPE(problemtest::Hoard_D, "ProblemTest.Hoard");
+FRT_DECLARE_TYPE(problemtest::Item_D, "ProblemTest.Item");
+FRT_DECLARE_TYPE(problemtest::Sword_D, "ProblemTest.Sword");
+FRT_DECLARE_TYPE(problemtest::Axe_D, "ProblemTest.Axe");
+FRT_DECLARE_TYPE(problemtest::Belt_D, "ProblemTest.Belt");
 
 FRT_REFLECT_STRUCT(problemtest::Loot_D, meta::TableRow)
 	FRT_FIELD(Gold)
@@ -133,6 +162,19 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(problemtest::Hoard_D, meta::TableRow)
 	FRT_FIELD(Icon)
 	FRT_FIELD(Stats)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(problemtest::Item_D, meta::DataAsset)
+	FRT_FIELD(Price)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(problemtest::Sword_D, meta::DataAsset, meta::Base<problemtest::Item_D>())
+	FRT_FIELD(Edge)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(problemtest::Axe_D, meta::DataAsset, meta::Base<problemtest::Item_D>())
+	FRT_FIELD(Heft)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(problemtest::Belt_D, meta::DataAsset)
+	FRT_FIELD(Any)
+	FRT_FIELD(Blade, meta::AllowedTypes("ProblemTest.Sword"))
 FRT_REFLECT_END()
 
 
@@ -1528,7 +1570,9 @@ public:
 		: Tree("Зламане")
 		, Types({
 			test::TypeDescOf<problemtest::Loot_D>(), test::TypeDescOf<problemtest::Chest_D>(),
-			test::TypeDescOf<problemtest::Look_D>(), test::TypeDescOf<problemtest::Hoard_D>()
+			test::TypeDescOf<problemtest::Look_D>(), test::TypeDescOf<problemtest::Hoard_D>(),
+			test::TypeDescOf<problemtest::Item_D>(), test::TypeDescOf<problemtest::Sword_D>(),
+			test::TypeDescOf<problemtest::Axe_D>(), test::TypeDescOf<problemtest::Belt_D>()
 		})
 	{
 		Tree.WriteProjectRules(
@@ -2158,6 +2202,30 @@ TEST(ProblemList, TheNameThatIsOfferedInPlaceOfADevicesIsNoDevicesEither)
 		EXPECT_EQ(rename.Command.Items[0].To, P(FString::Format("Textures/{}", name)));
 		EXPECT_EQ(GetNonPortableNameReason(name), "");
 	}
+}
+
+// What the pickers would not let a person choose is not offered either.
+TEST(ProblemList, OnlyWhatTheFieldTakesIsOfferedInPlaceOfWhatIsGone)
+{
+	BrokenProject_T project;
+	project.WriteAsset("Items/Нове/Меч.frt", "$type: ProblemTest.Axe\nHeft: 7\n");   // by its name a sword
+	project.WriteAsset(
+		"Data/Пояс.frt",
+		FString::Format(
+			"$type: ProblemTest.Belt\nAny: {{ $asset: {}, path: /Project/Items/Меч.frt }}\n"
+			"Blade: {{ $asset: 05d1a2b3c4d5e6f708192a3b4c5d6e7f, path: /Project/Items/Меч.frt }}\n",
+			kUnknownGuid));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const FString path = P("Data/Пояс.frt");
+	const SProblemEntry any = TakeProblem(world.Entries, kRef001, path, "Any");
+	const SProblemEntry blade = TakeProblem(world.Entries, kRef001, path, "Blade");
+	ASSERT_TRUE(any.Id.IsValid() && blade.Id.IsValid()) << Describe(world.Entries).CStr();
+	EXPECT_EQ(world.FindFix(any, "Use Меч.frt").Label, "Use Меч.frt");
+	EXPECT_EQ(world.FindFix(blade, "Use Меч.frt").Label, "")
+		<< DescribeFixes(GetProblemFixIts(blade, world.Context())).CStr();
+	EXPECT_EQ(world.FindFix(blade, "Clear").Label, "Clear");
 }
 
 // Only a list that was made after the command ended says what it did.

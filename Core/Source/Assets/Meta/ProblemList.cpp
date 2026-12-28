@@ -322,6 +322,54 @@ void FindSource (const CRegistryView& View, SProblemEntry& Entry)
 }
 
 #if FRT_WITH_DEV_TOOLS
+// The types that meta::AllowedTypes gives a field that Type's references list; empty: it has none.
+[[nodiscard]] std::vector<reflect::TypeId> FindAllowedTypes (
+	const reflect::STypeInfo& Type,
+	const reflect::SReferenceInfo& Reference)
+{
+	std::vector<reflect::TypeId> allowed;
+#if FRT_WITH_EDITOR_DATA
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const reflect::STypeInfo* owner = &Type;
+	const reflect::SFieldMeta* meta = nullptr;   // of the last step, the field itself
+	for (const uint16 step : Reference.FieldPath)
+	{
+		if (owner == nullptr)
+		{
+			return allowed;
+		}
+		if (step == reflect::FieldPathBaseStep)
+		{
+			owner = types.Get(owner->Base);
+			continue;
+		}
+		if (step >= owner->Fields.size())
+		{
+			return allowed;
+		}
+		const bool bDescribed = owner->bBound && owner->Desc != nullptr && step < owner->Desc->Fields.size();
+		meta = bDescribed ? owner->Desc->Fields[step].Meta : nullptr;
+		owner = types.Get(owner->Fields[step].Type);
+		while (owner != nullptr && reflect::detail::IsContainerKind(owner->Kind))
+		{
+			owner = types.Get(owner->Element);
+		}
+	}
+	for (const FStringLiteral& name : meta != nullptr ? meta->AllowedTypes : std::span<const FStringLiteral>())
+	{
+		if (const reflect::STypeLookup found = types.Find(name); found.Type != reflect::InvalidTypeId)
+		{
+			allowed.push_back(found.Type);
+		}
+	}
+#else
+	(void)Type;
+	(void)Reference;
+#endif
+	return allowed;
+}
+
+
 // Finds what the broken references of a list are about (SProblemEntry::Reference). For the problems of one asset after another:
 // it keeps what it read of the last one. On a worker, for it may read documents.
 class BrokenReferences_T
@@ -363,7 +411,7 @@ public:
 		reference.Missing = edge->bGuidTarget ? edge->TargetId : SAssetId {};
 		reference.Text = edge->bGuidTarget ? FString() : FString(edge->TargetPath);
 		reference.Label = FString(wanted.Right);
-		reference.bRequired = IsRequired(Entry, *edge);
+		ReadField(Entry, *edge);
 		if (code == kRef001)
 		{
 			FindCandidates(Entry, *edge);
@@ -426,12 +474,14 @@ private:
 		return found;
 	}
 
-	[[nodiscard]] bool IsRequired (const SProblemEntry& Entry, const SDependencyView& Edge) const
+	// What the field of the code says of the reference.
+	void ReadField (SProblemEntry& Entry, const SDependencyView& Edge)
 	{
+		Allowed.clear();
 		SAssetData source;
 		if (!View.GetRecord(Edge.From, source))
 		{
-			return false;
+			return;
 		}
 		const reflect::TypeId rowType = View.GetRowType(View.GetOwner(Edge.From));
 		const bool bRow = rowType != reflect::InvalidTypeId;
@@ -439,7 +489,12 @@ private:
 		const reflect::SReferenceInfo* const field = type != nullptr
 			? FindReferenceField(*type, bRow ? StripRowFieldHead(Edge.FieldPath, true, source.Name) : Edge.FieldPath)
 			: nullptr;
-		return Entry.Source.IsValid() && field != nullptr && HasAnyFlags(field->Flags, reflect::EFieldFlags::Required);
+		if (field != nullptr)
+		{
+			Entry.Reference.bRequired =
+				Entry.Source.IsValid() && HasAnyFlags(field->Flags, reflect::EFieldFlags::Required);
+			Allowed = FindAllowedTypes(*type, *field);
+		}
 	}
 
 	void FindCandidates (SProblemEntry& Entry, const SDependencyView& Edge)
@@ -454,9 +509,12 @@ private:
 		Entry.Reference.Candidates = Candidates.Find(reference, Edge.ExpectedType);
 		std::erase_if(Entry.Reference.Candidates, [&] (const ReferenceCandidate_D& Candidate)
 		{
+			const std::optional<SRecordId> record = View.Find(Candidate.Asset);
+			const auto isOf = [&] (reflect::TypeId Type) { return View.IsOfType(*record, GetTypeName(Type)); };
 			// Not the asset that refers: it may well have the file name of what it derives from.
-			return Candidate.Asset.Guid == Entry.Id.Guid
-				|| (Entry.Problem.Code == kRef005 && Candidate.Reason != ReferenceCandidateReason_E::OwnFile);
+			return !record.has_value() || Candidate.Asset.Guid == Entry.Id.Guid
+				|| (Entry.Problem.Code == kRef005 && Candidate.Reason != ReferenceCandidateReason_E::OwnFile)
+				|| (!Allowed.empty() && std::none_of(Allowed.begin(), Allowed.end(), isOf));
 		});
 	}
 
@@ -489,7 +547,8 @@ private:
 	const CMountTable* Mounts;
 	ReferenceCandidateLists_T Lists;
 	ReferenceCandidateFinder_T Candidates;
-	SAssetId Asset;   // what Edges and Document are of
+	std::vector<reflect::TypeId> Allowed;   // the types that the field takes; empty: all of the reference's own
+	SAssetId Asset;                         // what Edges and Document are of
 	std::multimap<FString, SDependencyView> Edges;
 	std::optional<reflect::CDataTree> Document;
 };
