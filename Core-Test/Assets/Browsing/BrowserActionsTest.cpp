@@ -420,11 +420,13 @@ TEST(BrowserActionsTest, ANameIsRefusedWithItsReason)
 	EXPECT_EQ(refuseTable("Weapons.v2.frt", {}, alias), "/Project/Data/Weapons.frt has that name already");
 	EXPECT_EQ(refuseTable("Old.Weapons.frt", {}, alias), "");
 	EXPECT_EQ(FindFreeName(world.View(), "/Project/Models", "Weapons.v2", ".frt", alias), "Weapons_1.v2.frt");
-	EXPECT_EQ(FindFreeName(world.View(), "/Project", "Models.old", ""), "Models.old");
 	SRegistryDelta delta;
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Models.old" });
 	world.AddTable(
 		delta, "/Project/Models/Shells.frt", test::CScopedTestTypes::Find<test::browsing::AmmoRow_D>(), { "Slug" });
 	world.Store.Commit(std::move(delta));
+	EXPECT_EQ(FindFreeName(world.View(), "/Project", "Models.old", ""), "Models.old_1")
+		<< "a folder's name is all of it";
 	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At("/Project/Models/Shells.frt"), "Weapons.frt"));
 	EXPECT_TRUE(MakeRenameCommand(world.View(), world.At("/Project/Models/Shells.frt"), "Slugs.frt"));
 
