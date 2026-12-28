@@ -54,6 +54,7 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Platform/FileSystem.h"
 #include "Platform/IoBackend.h"
+#include "Reflect/DataTreeArchive.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -761,6 +762,39 @@ TEST_F(CompanionReload, AFolderRenamedUnderAHeldModelFailsNothingInTwoScans)
  * what the file holds. An image, which is a file by itself, and a model, whose steps fail on the one that reads its files. Not
  * before the scan is over, as what the model reads may not be there.
  */
+// In the middle of the scan somebody has the mesh made: then the step that both failed on is no failure any more. The model
+// reads no other file, so nothing that it is made of tells of the move.
+TEST_F(CompanionReload, AModelWhoseMeshIsMadeInTheMiddleOfTheMoveIsMadeAtItsEnd)
+{
+	HoldAnalyzeOf("Нова", "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b");
+	ASSERT_TRUE(Start());
+	SGltfDesc self = MakeModel("data:application/octet-stream;base64,");
+	std::vector<uint8> buffer;
+	(void)WriteGltfJson(self, buffer);
+	reflect::AppendBase64(self.BufferUri, buffer);
+	WriteContent("Нова/New.gltf", WriteGltfJson(self, buffer));
+	WriteMeta("Нова/New.gltf", "3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b");
+	Rescan({ "/Project" });
+	ASSERT_TRUE(PumpUntilIdle());
+	const SAssetId64 model = IdOf("/Project/Нова/New.gltf");
+	const SAssetId64 mesh = IdOf(FString::Format("/Project/Нова/New.gltf#{}", FlatMeshLabel));
+	const auto stateOf = [&] (SAssetId64 Id) { return assets::detail::GetState(Table.Find(Id)); };
+	RenameFolder("Нова", "Новіша");
+	test::CLogCapture capture;
+	Held.push_back(Manager->Request(std::span<const SAssetId64>(&model, 1u), ELoadPriority::High));
+	ASSERT_TRUE(FramesUntil([&] { return stateOf(model) == EAssetState::Failed; }));
+	ASSERT_TRUE(PumpUntilIdle());
+
+	ASSERT_TRUE(ScanUntilHeldWith(FString("/Project"), "/Project/Новіша/New.gltf"));
+	FString failure;
+	EXPECT_EQ(Build(*Service, mesh, &failure), EEnsureResult::Ready) << failure.CStr();
+	Frame();
+	EXPECT_EQ(stateOf(model), EAssetState::Failed);
+	test::tool_records::ToolRecordsState().bHoldAnalyze.store(false);
+	ASSERT_TRUE(ScanInFrames());
+	EXPECT_EQ(stateOf(model), EAssetState::Ready) << Failure(*Service, model).CStr();
+}
+
 TEST_F(CompanionReload, ABuildThatFailedForAFileThatMovedIsMadeAtItsNewPlace)
 {
 	HoldAnalyzeOf("Нова", "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b");

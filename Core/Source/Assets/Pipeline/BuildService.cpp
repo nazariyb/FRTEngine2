@@ -4236,8 +4236,28 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 			failure.Inputs.emplace_back(std::move(input), revision);
 		}
 	}
+	NoteIfMoved(key);
 	LooseFailures[key] = std::move(failure);
 	++FailuresRevision;
+}
+
+void CBuildService::SImpl::NoteIfMoved (const FString& Key)
+{
+	const auto it = LooseFailures.find(Key);
+	if (it == LooseFailures.end() || it->second.FileMountPath.IsEmpty())
+	{
+		return;
+	}
+	const std::optional<SAssetId64> translated = ParseTranslateKey(Key);
+	const std::optional<SAssetId64> id = translated ? translated : ParseStoreKey(Key);
+	const CRegistryView& view = Desc.Registry->Live();
+	const std::optional<SRecordId> record = id ? view.Find(*id) : std::nullopt;
+	SAssetData owner;
+	if (record && view.GetRecord(view.GetOwner(*record), owner) && owner.MountPath != it->second.FileMountPath)
+	{
+		it->second.FileMountPath = owner.MountPath;
+		MovedFailures.insert(Key);
+	}
 }
 
 void CBuildService::SImpl::PlanMovedFailuresAnew ()
@@ -4247,29 +4267,19 @@ void CBuildService::SImpl::PlanMovedFailuresAnew ()
 	{
 		return;   // what it reads may not be at its new place yet; asked again at the scan's end
 	}
-	if (std::exchange(MovesCheckedRevision, revision) == revision)
+	if (std::exchange(MovesCheckedRevision, revision) != revision)
 	{
-		return;
-	}
-	const CRegistryView& view = Desc.Registry->Live();
-	std::vector<FString> moved;
-	for (auto& [key, failure] : LooseFailures)
-	{
-		const std::optional<SAssetId64> translated = ParseTranslateKey(key);
-		const std::optional<SAssetId64> id = translated ? translated : ParseStoreKey(key);
-		const std::optional<SRecordId> record = id ? view.Find(*id) : std::nullopt;
-		SAssetData owner;
-		if (record && !failure.FileMountPath.IsEmpty() && view.GetRecord(view.GetOwner(*record), owner)
-			&& owner.MountPath != failure.FileMountPath)
+		for (const auto& [key, failure] : LooseFailures)
 		{
-			failure.FileMountPath = owner.MountPath;   // once for each move
-			moved.push_back(key);
+			NoteIfMoved(key);
 		}
 	}
-	if (moved.empty())
+	if (MovedFailures.empty())
 	{
 		return;
 	}
+	std::vector<FString> moved(MovedFailures.begin(), MovedFailures.end());
+	MovedFailures.clear();
 	std::map<FString, std::vector<SAssetId64>> failedOn;   // by step: its own asset, and those that failed as it did
 	for (const auto& [id, state] : Assets)
 	{
@@ -4349,6 +4359,7 @@ uint64 CBuildService::SImpl::GetRecordRevision (FStringView Key) const
 
 void CBuildService::SImpl::ForgetLooseFailure (const FString& Key, bool bBuilt)
 {
+	NoteIfMoved(Key);
 	const size_t forgotten = LooseFailures.erase(Key);
 	FailuresRevision += forgotten;
 	BuildsMended += bBuilt ? forgotten : 0u;
