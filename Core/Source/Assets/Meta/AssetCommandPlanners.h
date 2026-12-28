@@ -94,6 +94,17 @@ FRT_CORE_API bool PlanDuplicate (const PlanContext_H& Context, const SAssetComma
 FRT_CORE_API bool PlanDelete (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out);
 FRT_CORE_API bool PlanRepair (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out);
 
+/**
+ * Why a file or folder at To would be too long, with Code and Message alone: as a path in its mount, for every platform, or in
+ * full with its meta's, for the trash, which would not take it back otherwise. nullopt: it is short enough. From: what gets
+ * the name; one that was too long already may be as long elsewhere.
+ */
+[[nodiscard]] std::optional<SDiagnostic> FindLengthProblem (
+	const CMountTable& Mounts,
+	FStringView To,
+	bool bFolder,
+	FStringView From = FStringView());
+
 // ---- PlanReferences.cpp ----
 
 FRT_CORE_API bool PlanConsolidate (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out);

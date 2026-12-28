@@ -1578,6 +1578,22 @@ TEST(ExtractMaterialsTest, AMaterialWhoseLabelMeansAnotherOneIsBasedOnItself)
 	EXPECT_EQ(world.ChangesSince(before), "");
 }
 
+// The new file would be found by no other platform, or could not be deleted: said before anything is written.
+TEST(ExtractMaterialsTest, ANameThatMakesThePathTooLongIsRefused)
+{
+	ReferenceWorld_T world("Довга назва");
+	const FString name = FString::Repeat("Щ", 90u);
+	world.WriteModel("Арт/Щит.gltf", kGuidA, { name, "Дуб" });
+	world.Open();
+	const FString label = FString::Format("material:{}", name);
+	const FString refusal = RefusalOf(world, MakeExtract({ label }));
+	EXPECT_TRUE(refusal.Contains("UTF-8 bytes long in its mount, over the portable limit of 180")) << refusal.CStr();
+	const FString chosen =
+		RefusalOf(world, MakeExtract({ "material:Дуб" }, FString::Format("/Project/Арт/{}.frt", name)));
+	EXPECT_TRUE(chosen.Contains("UTF-8 bytes long in its mount, over the portable limit of 180")) << chosen.CStr();
+	(void)world.Run(MakeExtract({ label }, "/Project/Арт/Коротка.frt"));
+}
+
 
 // ---------------- Confirm rename ----------------
 

@@ -2335,6 +2335,14 @@ private:
 		{
 			RefuseName(material->MountPath, *path, why);
 		}
+		else if (std::optional<SDiagnostic> length =
+			path.has_value() ? FindLengthProblem(*Context.Mounts, *path, false) : std::nullopt;
+			length.has_value())
+		{
+			Refuse(
+				material->MountPath,
+				FString::Format("{}: choose a shorter name for the material's file", length->Message), length->Code);
+		}
 		else if (path.has_value())
 		{
 			choice.Proposed = *path;
