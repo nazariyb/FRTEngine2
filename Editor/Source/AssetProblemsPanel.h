@@ -2,9 +2,9 @@
 
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <span>
 #include <vector>
 
@@ -160,6 +160,7 @@ private:
 	void UpdateLines (const EditorContext_H& Context);
 	void UpdateFixes (const EditorContext_H& Context);
 	void Rebuild ();
+	[[nodiscard]] bool IsOpen (const assets::SProblemGroup& Group) const;
 	void RebuildRows ();
 	void DrawFilters (const EditorContext_H& Context);
 	void DrawButtons (const EditorContext_H& Context);
@@ -187,7 +188,7 @@ private:
 	std::vector<SRow> Rows;
 	std::vector<FString> Types;
 	std::vector<assets::ToolLine_D> Tools;
-	std::set<FString> Toggled;   // groups, by asset or cause, that are not folded, or not open, as they are at first
+	std::map<FString, bool> Opened;   // whether the user opened or closed a group, by asset or cause; any other is as at first
 	assets::SProblemFilter Filter;
 	assets::SValidationCounts Counts;
 	assets::ProblemFixes_T Fixes;

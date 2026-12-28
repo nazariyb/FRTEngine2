@@ -540,6 +540,12 @@ void CAssetProblemsPanel::Rebuild ()
 	bRowsDirty = true;
 }
 
+bool CAssetProblemsPanel::IsOpen (const assets::SProblemGroup& Group) const
+{
+	const auto told = Opened.find(GetGroupName(Group));
+	return told != Opened.end() ? told->second : IsOpenAtFirst(Group);
+}
+
 void CAssetProblemsPanel::RebuildRows ()
 {
 	bRowsDirty = false;
@@ -548,7 +554,7 @@ void CAssetProblemsPanel::RebuildRows ()
 	{
 		const assets::SProblemGroup& group = Groups[g];
 		Rows.push_back({ g, -1 });
-		if (IsOpenAtFirst(group) == Toggled.contains(GetGroupName(group)))
+		if (!IsOpen(group))
 		{
 			continue;
 		}
@@ -890,7 +896,7 @@ void CAssetProblemsPanel::DrawRows (const EditorContext_H& Context)
 void CAssetProblemsPanel::DrawHeader (const EditorContext_H& Context, const assets::SProblemGroup& Group)
 {
 	const FString& name = GetGroupName(Group);
-	const bool bShown = IsOpenAtFirst(Group) != Toggled.contains(name);
+	const bool bShown = IsOpen(Group);
 	PushId(name);
 	const ImVec2 start = ImGui::GetCursorScreenPos();
 	ImGui::SetNextItemOpen(bShown, ImGuiCond_Always);
@@ -899,10 +905,7 @@ void CAssetProblemsPanel::DrawHeader (const EditorContext_H& Context, const asse
 		ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_AllowOverlap);
 	if (bNowOpen != bShown)
 	{
-		if (Toggled.erase(name) == 0u)
-		{
-			Toggled.insert(name);
-		}
+		Opened.insert_or_assign(name, bNowOpen);
 		bRowsDirty = true;
 	}
 	const bool bOfAsset = Group.Cause.IsEmpty();
