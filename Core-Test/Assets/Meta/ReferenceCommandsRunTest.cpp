@@ -59,6 +59,16 @@ SAssetCommand MakeRetry ()
 	return MakeCommand(AssetCommandKind_E::RetryOperation, { MakeItem({}, {}, "/Project") });
 }
 
+SAssetCommand MakeMove (std::initializer_list<FStringView> Guids, FStringView Folder)
+{
+	SAssetCommand command = MakeCommand(AssetCommandKind_E::Move, {});
+	for (const FStringView guid : Guids)
+	{
+		command.Items.push_back(MakeItem(IdOf(guid), {}, {}, P(FString::Format("{}/{}.frt", Folder, guid.Left(1u)))));
+	}
+	return command;
+}
+
 // Files with each GUID that a meta of them has written as that meta's path: a new file's is another one in each run.
 Files_T NameIdentities (const Files_T& Files)
 {
@@ -259,6 +269,33 @@ TEST(ReferenceCommandsTest, AnUnsavedReferrerIsSavedAndThenRewritten)
 	world.Undo();
 	EXPECT_TRUE(world.Read("Зброя/Лук.frt").Contains(RefTo(kGuidB, "/Project/Арт/Стара.png")));
 	EXPECT_TRUE(world.Read("Зброя/Лук.frt").Contains(RefTo(kGuidE))) << "the edit was saved, and is not what is undone";
+}
+
+// The save before a command stops halfway, so that the command is not done. Once that save is finished or given up nothing
+// stands between "Undo" and the step before.
+TEST(ReferenceCommandsTest, ASaveThatStoppedHalfwayBlocksTheUndoOnlyUntilItsEnd)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry ? "retried" : "abandoned");
+		ReferenceWorld_T world(FString::Format("Збереження {}", bRetry ? 1u : 2u));
+		WritePictures(world);
+		world.Open();
+		world.Edit("Зброя/Лук.frt", "Next", RefTo(kGuidE));
+		const FString edit = world.Commands->DescribeUndo();
+		SAssetCommand command = MakeMove({ kGuidC }, "Інше");
+		command.Options.bSaveDirty = true;
+		WriterOf(world).SetStopAfterStepForTest(1u);
+		(void)world.Run(command, AssetCommandState_E::NotApplied);
+		ASSERT_EQ(world.Repairs().GetUnfinishedOps().size(), 1u);
+		(void)world.Run(
+			bRetry ? MakeRetry() : MakeCommand(AssetCommandKind_E::AbandonOperation, { MakeItem({}, {}, "/Project") }));
+		ASSERT_TRUE(world.Repairs().GetUnfinishedOps().empty());
+		EXPECT_EQ(world.Commands->DescribeUndo(), edit);
+		(void)world.End(world.Commands->Undo());
+		EXPECT_EQ(world.Commands->DescribeRedo(), edit);
+		EXPECT_TRUE(world.Exists("Зброя/Лук.frt"));
+	}
 }
 
 

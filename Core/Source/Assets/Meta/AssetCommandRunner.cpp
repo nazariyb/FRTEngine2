@@ -1765,6 +1765,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket_T* const ticket = FindOpen(Number);
 		if (ticket == nullptr)
 		{
+			OnLateEnd(Number, Outcome);   // a save before a command, which stopped halfway and ended the command
 			return;
 		}
 		if (!bWritten)
