@@ -1196,8 +1196,9 @@ SConversion ConvertBatch (SConvertInput& In)
 				stored.has_value() ? std::optional<SKnownFile>(stored->Stat) : std::nullopt, file.Size, file.MTime,
 				file.Identity);
 			const bool bHasRecord = stored.has_value() && stored->Record.IsValid();
-			bool bContentChanged = state == EScanFileState::New || state == EScanFileState::Changed;
-			const bool bStatChanged = state != EScanFileState::Unchanged;
+			// Another file in the known one's place is a change whatever its size and time (a checkout writes many files within
+			// one tick of the clock): the tags, the parts and the hash of the file before are not its own.
+			const bool bContentChanged = state != EScanFileState::Unchanged;
 			// A record that waits for its type (pending) is StaleTags by the store's mark: it binds when the type registers
 			// (OnModuleLoaded), and an Analyze without the type would lose the tags it keeps. A change of its file or
 			// stamp still analyzes it.
@@ -1212,9 +1213,7 @@ SConversion ConvertBatch (SConvertInput& In)
 				stored.has_value() && !bHasRecord && file.Verdict.Class != EFileClass::Unclaimed;
 
 			// Its meta: a FILES row of its own, compared like the file; its bytes are read only when it changed or when
-			// the file is worked on and needs its values (§5.4: an unchanged meta of an unchanged file is never opened). Another
-			// file in its place is a change whatever its size and time: nearly all metas have one size, a checkout writes many
-			// within one tick of the clock, and an asset would keep the GUID of the one that had its name before.
+			// the file is worked on and needs its values (§5.4: an unchanged meta of an unchanged file is never opened).
 			const uint32 metaIndex = metaOfFile[index];
 			const SScanMeta* meta = metaIndex != ~0u ? &batch.Metas[metaIndex] : nullptr;
 			std::optional<SStoredFile> storedMeta;
@@ -1233,7 +1232,7 @@ SConversion ConvertBatch (SConvertInput& In)
 			// an external tool, analyzed with the tool's other availability (or ImporterUnavailable while the tool is still
 			// missing: unavailable-2), takes the slow path, where its stamp's tool term analyzes it again: a scan re-analyzes
 			// such a file when its tool appears or goes, or is missing for another reason, and no other file.
-			if (!bStatChanged && stored.has_value() && !bDirty && !bStale && !bVerdictDiffers && !bMissingRecord
+			if (!bContentChanged && stored.has_value() && !bDirty && !bStale && !bVerdictDiffers && !bMissingRecord
 				&& !bMetaBytesChanged && !toolTerms.Differs(*stored))
 			{
 				continue;   // unchanged file, unchanged meta, unchanged rule chain: nothing to do (the warm start's path)
@@ -1292,10 +1291,6 @@ SConversion ConvertBatch (SConvertInput& In)
 			const std::optional<SFileMetaState> metaColumns =
 				read != nullptr ? std::optional<SFileMetaState>(read->GetColumns()) : std::nullopt;
 			const SGuid guid = ChooseRecordGuid(read.get(), stored, path);
-			// Another file, and by its meta another asset, as after two swapped their names: nothing that is known of the content
-			// that was here is true of it.
-			bContentChanged =
-				bContentChanged || (state == EScanFileState::IdentityChanged && bHasRecord && stored->Guid != guid);
 			// A Broken meta's values, and a lost one's, are its last good meta's while the record keeps the identity
 			// that meta gave it (§4.6): its Importer pin, Settings, Targets, Cook, Chunk, Labels and SubAssets, never the
 			// rules' alone. The read's columns stay Broken with the broken bytes' hash, and the copy is never replaced.
@@ -1386,7 +1381,7 @@ SConversion ConvertBatch (SConvertInput& In)
 			const bool bMetaColumnsDiffer = metaColumns.has_value()
 				&& (!stored.has_value() || stored->MetaState != metaColumns->State
 					|| stored->MetaHash != metaColumns->Hash);
-			const bool bRowChanged = !stored.has_value() || bStatChanged || bClassDiffers || bMetaColumnsDiffer;
+			const bool bRowChanged = !stored.has_value() || bContentChanged || bClassDiffers || bMetaColumnsDiffer;
 			const auto addRow = [&]
 			{
 				SFileUpsert& row = part.FileUpserts.emplace_back();

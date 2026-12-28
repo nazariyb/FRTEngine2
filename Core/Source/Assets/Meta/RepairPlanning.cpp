@@ -113,6 +113,14 @@ namespace
 	return parsed;
 }
 
+// Of a broken meta, what its `Guid:` lines say.
+[[nodiscard]] bool HoldsGuid (const SMetaParseResult& Parsed, const SGuid& Guid)
+{
+	return Parsed.State == EMetaParseState::Ok
+		? Parsed.Meta.Guid == Guid
+		: std::find(Parsed.SalvagedGuids.begin(), Parsed.SalvagedGuids.end(), Guid) != Parsed.SalvagedGuids.end();
+}
+
 [[nodiscard]] bool IsInWriter (const CAssetWriter& Writer, FStringView MountPath)
 {
 	return Writer.FindProvider(MountPath) != nullptr;
@@ -140,7 +148,8 @@ bool PlanReGuids (
 	const CAssetWriter& Writer,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
-	std::vector<SDiagnostic>& OutProblems)
+	std::vector<SDiagnostic>& OutProblems,
+	std::vector<FString>* OutLeftOut)
 {
 	OutOp = MakeOp("dedupe");
 	// DerivedAutoGuids off: each action's Guid is invalid and its Remap's new GUIDs are stand-ins (the derived values),
@@ -168,33 +177,76 @@ bool PlanReGuids (
 		bool bOk = false;
 	};
 	std::vector<SLoser> losers(Actions.size());
+	std::vector<FString> leftOut(Actions.size());   // why a loser stays as it is
 	for (size_t i = 0u; i < Actions.size(); ++i)
 	{
 		const SLifecycleAction& action = Actions[i];
 		if (action.Kind != ELifecycleAction::ReGuid || action.Remap.empty() || !IsInWriter(Writer, action.Path))
 		{
-			OutProblems.push_back(MakeProblem(
-				Writer, GetAssetOf(action.Path),
-				FString::Format(
-					"cannot give '{}' a new GUID: not a duplicate "
-					"this process writes",
-					ToDisplayText(action.Path))));
+			leftOut[i] = FString::Format(
+				"cannot give '{}' a new GUID: not a duplicate this process writes", ToDisplayText(action.Path));
 			continue;
 		}
 		std::optional<SMetaParseResult> parsed = ReadMeta(Writer, action.Path, &losers[i].Read);
 		const SGuid oldGuid = action.Remap.front().first;
 		if (!parsed.has_value() || parsed->State != EMetaParseState::Ok || parsed->Meta.Guid != oldGuid)
 		{
-			OutProblems.push_back(MakeProblem(
-				Writer, GetAssetOf(action.Path),
-				FString::Format(
-					"'{}' no longer holds the duplicate GUID {}: "
-					"left as it is",
-					ToDisplayText(action.Path), oldGuid.ToString())));
+			leftOut[i] = FString::Format(
+				"'{}' no longer holds the duplicate GUID {}: left as it is", ToDisplayText(action.Path),
+				oldGuid.ToString());
 			continue;
+		}
+		// The winner's GUID is the record's, which is an old one while its meta cannot be read: two assets that swapped their
+		// names look like duplicates then, and this one may be the only file left with the GUID.
+		if (!action.Winner.IsEmpty())
+		{
+			const std::optional<SMetaParseResult> winner = ReadMeta(Writer, action.Winner);
+			if (!winner.has_value() || !HoldsGuid(*winner, oldGuid))
+			{
+				leftOut[i] = FString::Format(
+					"'{}' keeps the GUID {}: '{}' {}", ToDisplayText(action.Path), oldGuid.ToString(),
+					ToDisplayText(action.Winner),
+					winner.has_value() ? FStringView("does not hold it") : FStringView("cannot be read"));
+				continue;
+			}
 		}
 		losers[i].Meta = std::move(parsed->Meta);
 		losers[i].bOk = true;
+	}
+
+	// A loser whose map names one that stays as it is stays too: rewritten alone, its reference would name the original for
+	// good, for the next run no longer sees it as a duplicate (LifecycleTypes.h).
+	std::map<SGuid, size_t> unused;
+	for (size_t i = 0u; i < losers.size(); ++i)
+	{
+		if (!losers[i].bOk && !Actions[i].Remap.empty())
+		{
+			unused.emplace(Actions[i].Remap.front().second, i);
+		}
+	}
+	for (bool bAgain = !unused.empty(); bAgain;)
+	{
+		bAgain = false;
+		for (size_t i = 0u; i < losers.size(); ++i)
+		{
+			if (!losers[i].bOk)
+			{
+				continue;
+			}
+			const std::vector<std::pair<SGuid, SGuid>>& remap = Actions[i].Remap;
+			const auto other = std::find_if(
+				remap.begin() + 1, remap.end(), [&unused] (const auto& Pair) { return unused.contains(Pair.second); });
+			if (other == remap.end())
+			{
+				continue;
+			}
+			leftOut[i] = FString::Format(
+				"'{}' waits for '{}', which was copied with it", ToDisplayText(Actions[i].Path),
+				ToDisplayText(Actions[unused.at(other->second)].Path));
+			losers[i].bOk = false;
+			unused.emplace(remap.front().second, i);
+			bAgain = true;
+		}
 	}
 
 	// Each loser's aliases, by the loser that carries them; one two losers carry is nobody's.
@@ -251,9 +303,7 @@ bool PlanReGuids (
 		SDiagnostic error;
 		if (!EmitMeta(meta, text, &error))
 		{
-			OutProblems.push_back(MakeProblem(
-				Writer, GetAssetOf(action.Path),
-				FString::Format("cannot rewrite '{}': {}", ToDisplayText(action.Path), error.Message)));
+			leftOut[i] = FString::Format("cannot rewrite '{}': {}", ToDisplayText(action.Path), error.Message);
 			continue;
 		}
 		OutOp.Steps.push_back(MakeRewrite(action.Path, text, losers[i].Read));
@@ -275,6 +325,20 @@ bool PlanReGuids (
 				OutOp.Steps.push_back(std::move(*document));
 			}
 		}
+	}
+	if (OutLeftOut == nullptr)
+	{
+		for (size_t i = 0u; i < leftOut.size(); ++i)
+		{
+			if (!leftOut[i].IsEmpty())
+			{
+				OutProblems.push_back(MakeProblem(Writer, GetAssetOf(Actions[i].Path), leftOut[i]));
+			}
+		}
+	}
+	else
+	{
+		*OutLeftOut = std::move(leftOut);
 	}
 	OutProblems.insert(
 		OutProblems.end(), std::make_move_iterator(warnings.begin()), std::make_move_iterator(warnings.end()));
@@ -443,7 +507,8 @@ bool PlanRepairOp (
 	const CRegistryView& View,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
-	std::vector<SDiagnostic>& OutProblems)
+	std::vector<SDiagnostic>& OutProblems,
+	std::vector<FString>* OutLeftOut)
 {
 	OutOp = SAssetOp {};
 	if (Actions.empty())
@@ -452,7 +517,7 @@ bool PlanRepairOp (
 	}
 	if (Actions.size() > 1u || Actions.front().Kind == ELifecycleAction::ReGuid)
 	{
-		return PlanReGuids(Writer, Actions, OutOp, OutProblems) && !OutOp.Steps.empty();
+		return PlanReGuids(Writer, Actions, OutOp, OutProblems, OutLeftOut) && !OutOp.Steps.empty();
 	}
 	const SLifecycleAction& action = Actions.front();
 	switch (action.Kind)

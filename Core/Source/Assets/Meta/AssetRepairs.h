@@ -463,20 +463,23 @@ private:
  *   FixMetaCase   Move of the meta to its source's spelling (a case-only rename: `git mv` for a tracked meta)
  *   ReGuid        WriteFile of each loser's meta with its new GUID and without Aliases, FormerPaths or FormerNames (the
  *                 winner keeps the redirects), the map applied to every `$asset` under SubAssets (Remap), emitted
- *                 canonically; another loser's alias maps to that loser's new GUID; a loser whose meta no longer parses
- *                 is left out; a loser that is a `.frt` document is
- *                 rewritten with the same map (PlanDocumentGuidRemap)
+ *                 canonically; another loser's alias maps to that loser's new GUID; a loser that is a `.frt` document is
+ *                 rewritten with the same map (PlanDocumentGuidRemap). Left out: a loser whose meta no longer parses, one
+ *                 whose winner cannot be read or does not hold the GUID, and what was copied together with either
  *   KeepAliasB    WriteFile of the broken meta as the METAS copy of the kept GUID (or a minimal meta without one), with
  *                 the other GUIDs in its Aliases
  *   PinRow        WriteFile of the `.frt` table with `$id` in the row (PlanRowPin, DocumentWriters.h): REF002's fix-it; a
  *                 cycle plans every pin of one table as one op (PlanRowPins)
+ *
+ * OutLeftOut: of ReGuids, why each was left out (empty: the op holds it); those reasons are then not in OutProblems.
  */
 [[nodiscard]] FRT_CORE_API bool PlanRepairOp (
 	const CAssetWriter& Writer,
 	const CRegistryView& View,
 	std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp,
-	std::vector<SDiagnostic>& OutProblems);
+	std::vector<SDiagnostic>& OutProblems,
+	std::vector<FString>* OutLeftOut = nullptr);
 
 // PlanRepairOp for one group of GroupRepairs, in which there may also be several row pins of one table.
 [[nodiscard]] FRT_CORE_API bool PlanRepairs (

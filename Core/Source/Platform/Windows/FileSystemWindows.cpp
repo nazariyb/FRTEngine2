@@ -309,6 +309,19 @@ bool ReplaceAtomically (
 	DWORD sleptMs = 0u;
 	while (true)
 	{
+		// Open for reading while it is looked at and replaced, sharing no writing: otherwise a save that falls between the two
+		// is lost. Whoever has it open for writing is waited for like any other holder. A file that this process may not read
+		// is replaced without. MoveFileExW replaces no open file, so there the gap stays. Let go before each pause, or nobody
+		// could save meanwhile.
+		const bool bHold = Replaced != nullptr && bPosix;
+		const HANDLE rawTarget = bHold
+			? CreateFileW(
+				target.c_str(), FILE_READ_DATA, FILE_SHARE_READ | FILE_SHARE_DELETE,
+				nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
+			: INVALID_HANDLE_VALUE;
+		const bool bBeingWritten =
+			bHold && rawTarget == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+		CScopedHandle heldTarget(rawTarget);
 		if (Replaced != nullptr && !IsUnchanged(Target, *Replaced))
 		{
 			windows::SetErrorText(
@@ -317,7 +330,11 @@ bool ReplaceAtomically (
 			return false;
 		}
 		DWORD error = ERROR_SUCCESS;
-		if (bPosix)
+		if (bBeingWritten)
+		{
+			error = ERROR_SHARING_VIOLATION;
+		}
+		else if (bPosix)
 		{
 			const SRenameResult rename = RenamePosix(temp, target, Durability);
 			if (rename.bRenamed)
@@ -370,6 +387,7 @@ bool ReplaceAtomically (
 			}
 			return false;
 		}
+		heldTarget.Reset();
 		Sleep(sleepMs);
 		sleptMs += sleepMs;
 		sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
@@ -1049,15 +1067,29 @@ CopyFileResult_E CopyFileNew (
 
 	EStableRead read = EStableRead::Changed;
 	hash::CContentHasher hasher;
-	// Once more from the start while somebody writes From or holds it locked, for as long as a rename waits for a holder.
+	// Once more from the start while somebody writes From or holds it locked, or holds what the last try left in Temp, for as
+	// long as a rename waits for a holder.
 	DWORD sleepMs = 1u;
-	for (DWORD sleptMs = 0u; read == EStableRead::Changed;)
+	DWORD sleptMs = 0u;
+	const auto pause = [&]
+	{
+		Sleep(sleepMs);
+		sleptMs += sleepMs;
+		sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
+	};
+	while (read == EStableRead::Changed)
 	{
 		CScopedHandle file(
 			CreateFileW(temp.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
 		if (!file.IsValid())
 		{
-			windows::SetError(OutError, "Cannot create a temporary file for", To, GetLastError());
+			const DWORD error = GetLastError();
+			if (error == ERROR_SHARING_VIOLATION && sleptMs < ReplaceRetryBudgetMs)
+			{
+				pause();
+				continue;
+			}
+			windows::SetError(OutError, "Cannot create a temporary file for", To, error);
 			return CopyFileResult_E::Failed;
 		}
 		hasher.Reset();
@@ -1077,9 +1109,7 @@ CopyFileResult_E CopyFileNew (
 			{
 				break;
 			}
-			Sleep(sleepMs);
-			sleptMs += sleepMs;
-			sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
+			pause();
 		}
 	}
 	if (read != EStableRead::Stable)

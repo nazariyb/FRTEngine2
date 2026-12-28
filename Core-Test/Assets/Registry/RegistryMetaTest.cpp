@@ -132,8 +132,17 @@ public:
 	{
 		std::error_code ec;
 		std::filesystem::create_directories((Tree.ProjectContent() / To.ToPath()).parent_path(), ec);
-		std::filesystem::rename(Tree.ProjectContent() / From.ToPath(), Tree.ProjectContent() / To.ToPath(), ec);
-		ASSERT_FALSE(ec) << ec.message();
+		// A virus scanner holds a file that was just written, and Windows moves no folder with an open file.
+		for (uint32 attempt = 0u; attempt < 250u; ++attempt)
+		{
+			std::filesystem::rename(Tree.ProjectContent() / From.ToPath(), Tree.ProjectContent() / To.ToPath(), ec);
+			if (!ec)
+			{
+				return;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		FAIL() << ec.message();
 	}
 
 	[[nodiscard]] std::shared_ptr<const CMountTable> Mounts () const
@@ -862,6 +871,8 @@ TEST(RegistryMeta, TwoThatSwapTheirNamesKeepTheirIdsAndContent)
 		tree.WritePng("Перша.png", 4u);
 		tree.WriteMeta("Перша.png", MetaText(GuidA));
 		tree.WritePng("Друга.png", 8u);
+		tree.WritePng("Третя.png", 4u);
+		tree.WriteMeta("Третя.png", MetaText(GuidC));
 		tree.WriteMeta("Друга.png", MetaText(GuidB));
 		tree.SetOneTime("Перша.png", "Друга.png");
 		tree.SetOneTime("Перша.png.meta", "Друга.png.meta");
@@ -892,6 +903,7 @@ TEST(RegistryMeta, TwoThatSwapTheirNamesKeepTheirIdsAndContent)
 			tree.Rename(FString::Format("Друга.png{}", suffix), FString::Format("Перша.png{}", suffix));
 			tree.Rename(FString::Format("Тимчасова{}", suffix), FString::Format("Друга.png{}", suffix));
 		}
+		const uint64 analyzed = bNextRun ? 0u : registry->GetCounters().Analyzed;
 		if (bNextRun)
 		{
 			registry = Open(pool, tree.Mounts(), true);
@@ -900,6 +912,7 @@ TEST(RegistryMeta, TwoThatSwapTheirNamesKeepTheirIdsAndContent)
 		{
 			ASSERT_TRUE(registry->ScanPathsSynchronous(std::vector<FString> { "/Project" }, 60.0));
 		}
+		EXPECT_EQ(registry->GetCounters().Analyzed, analyzed + 2u) << "the third one is known from before";
 		EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Друга.png");
 		EXPECT_EQ(PathOf(registry->Live(), GuidB), "/Project/Перша.png");
 		EXPECT_EQ(tagsOf(GuidA), four);
@@ -907,6 +920,47 @@ TEST(RegistryMeta, TwoThatSwapTheirNamesKeepTheirIdsAndContent)
 		ExpectAsNew(*registry, tree);
 		registry->ShutDown();
 	}
+}
+
+/**
+ * The same swap in two steps with a scan in between, first the files and then their metas: at the end every id has the tags of its
+ * file. Also for assets without metas, whose ids stay with their names.
+ */
+TEST(RegistryMeta, AFileInTheOthersPlaceIsReadAgainWithTheSizeAndTimeOfTheOther)
+{
+	CMetaTree tree("Два кроки");
+	tree.WritePng("Перша.png", 4u);
+	tree.WriteMeta("Перша.png", MetaText(GuidA));
+	tree.WritePng("Друга.png", 8u);
+	tree.WriteMeta("Друга.png", MetaText(GuidB));
+	tree.WritePng("Третя.png", 4u);
+	tree.WritePng("Четверта.png", 8u);
+	for (const char* other : { "Друга.png", "Третя.png", "Четверта.png" })
+	{
+		tree.SetOneTime("Перша.png", other);
+	}
+	tree.SetOneTime("Перша.png.meta", "Друга.png.meta");
+	jobs::CWorkerPool pool(MakePoolDesc());
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	const std::vector<FString> root = { "/Project" };
+	const auto swap = [&tree] (FStringView First, FStringView Second)
+	{
+		tree.Rename(First, "Тимчасова");
+		tree.Rename(Second, First);
+		tree.Rename("Тимчасова", Second);
+	};
+	swap("Перша.png", "Друга.png");
+	swap("Третя.png", "Четверта.png");
+	ASSERT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
+	ExpectAsNew(*registry, tree);
+	swap("Перша.png.meta", "Друга.png.meta");
+	ASSERT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
+	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Друга.png");
+	ExpectAsNew(*registry, tree);
+	const uint64 analyzed = registry->GetCounters().Analyzed;
+	ASSERT_TRUE(registry->ScanPathsSynchronous(root, 60.0));
+	EXPECT_EQ(registry->GetCounters().Analyzed, analyzed) << "once is enough";
+	registry->ShutDown();
 }
 
 // The folder goes when its last asset has: what the scan says of the link that is there now stays.
