@@ -40,6 +40,18 @@ namespace
 {
 constexpr double kNoticeSeconds = 5.0;
 constexpr double kBuildProblemsSeconds = 0.5;
+constexpr double kOldBuildProblemsSeconds = 10.0;   // while no step has ended: a retry changes them without one
+
+[[nodiscard]] auto OrderOf (const assets::SBuildStepId& Step)
+{
+	return std::tie(Step.Asset, Step.Builder, Step.Label, Step.Target);
+}
+
+[[nodiscard]] uint64 CountEndedSteps (const assets::SBuildServiceCounters& Counters)
+{
+	return Counters.Steps + Counters.StateHits + Counters.Failed + Counters.CrashedRefusals + Counters.Misses;
+}
+
 constexpr size_t kMaxRepairs = 3u;   // named in the tooltip of a badge
 
 [[nodiscard]] std::filesystem::path GetSavedPath ()
@@ -99,20 +111,33 @@ assets::AssetBuild_D ContentBrowserPanel_T::FindBuild (const EditorContext_H& Co
 	{
 		return build;
 	}
+	// The service goes through all of its steps for them.
 	const double now = ImGui::GetTime();
 	if (BuildProblemsSince < 0.0 || now - BuildProblemsSince > kBuildProblemsSeconds)
 	{
-		BuildProblems = service->GetProblems();
-		BuildProblemsSince = now;
+		const uint64 at = CountEndedSteps(service->GetCounters());
+		if (BuildProblemsSince < 0.0 || BuildProblemsAt != at || now - BuildProblemsSince > kOldBuildProblemsSeconds)
+		{
+			BuildProblems = service->GetProblems();
+			std::ranges::sort(
+				BuildProblems, {}, [] (const assets::SBuildStepProblem& Problem) { return OrderOf(Problem.Step); });
+			BuildProblemsSince = now;
+			BuildProblemsAt = at;
+		}
 	}
 	if (BuildProblems.empty())
 	{
 		return build;
 	}
 	const std::optional<assets::SBuildStepId> step = service->FindStep(assets::MakeAssetId64(Asset));
-	const auto problem =
-		step ? std::ranges::find(BuildProblems, *step, &assets::SBuildStepProblem::Step) : BuildProblems.end();
-	if (problem != BuildProblems.end())
+	if (!step)
+	{
+		return build;
+	}
+	const auto problem = std::ranges::lower_bound(
+		BuildProblems, OrderOf(*step), {},
+		[] (const assets::SBuildStepProblem& Problem) { return OrderOf(Problem.Step); });
+	if (problem != BuildProblems.end() && problem->Step == *step)
 	{
 		build.Status = problem->Status;
 		build.Message = problem->Diagnostics.empty() ? FString() : problem->Diagnostics.front();

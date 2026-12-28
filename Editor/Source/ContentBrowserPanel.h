@@ -94,8 +94,9 @@ private:
 	FString PickedFor;
 
 	// What the build service says is wrong, asked for a few times a second.
-	std::vector<assets::SBuildStepProblem> BuildProblems;
+	std::vector<assets::SBuildStepProblem> BuildProblems;   // ordered by OrderOf
 	double BuildProblemsSince = -1.0;
+	uint64 BuildProblemsAt = 0u;   // how far the build service was then
 
 	// Said where files were dropped that nothing takes.
 	FString Notice;
