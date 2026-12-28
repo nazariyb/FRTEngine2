@@ -13,6 +13,7 @@
 #include "Assets/Registry/DataView.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
@@ -948,16 +949,20 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 		else if (const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
 			focused != nullptr && focused->Asset.IsValid())
 		{
-			if (const std::optional<assets::SRecordId> record = Host.View->Find(focused->Asset))
+			const std::optional<assets::SRecordId> record = Host.View->Find(focused->Asset);
+			assets::SAssetData asset;
+			assets::SAssetData file;   // whose state it is: a part has none of its own
+			if (record && Host.View->GetRecord(*record, asset)
+				&& Host.View->GetRecord(Host.View->GetOwner(*record), file))
 			{
-				assets::AssetTileSources_H sources;
-				sources.VcsStatus = Host.Sources.VcsStatus;
-				const assets::AssetTile_D tile = assets::MakeAssetTile(*Host.View, *record, sources);
-				FString text(assets::GetMountPathLeaf(tile.Path));
-				if (const FString state = assets::DescribeVcs(tile.Vcs, tile.VcsOwner);
-					!state.IsEmpty() && !Host.VersionControl.IsEmpty())
+				FString text(assets::GetMountPathLeaf(asset.MountPath));
+				const std::optional<assets::VcsStatus_D> state = Host.Sources.VcsStatus != nullptr
+					? Host.Sources.VcsStatus->FindAsset(file.MountPath)
+					: std::nullopt;
+				if (const FString told = state ? assets::DescribeVcs(state->State, state->Owner) : FString();
+					!told.IsEmpty() && !Host.VersionControl.IsEmpty())
 				{
-					text.Append(FString::Format("   {}: {}", Host.VersionControl, state));
+					text.Append(FString::Format("   {}: {}", Host.VersionControl, told));
 				}
 				DrawTextCut(unicode::ToDisplayText(text), width);
 			}

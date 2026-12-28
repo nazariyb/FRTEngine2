@@ -743,5 +743,11 @@ TEST(BrowserCommandsTest, TheLettersAndASearchFollowVersionControl)
 	ask();
 	world.Rest();
 	EXPECT_EQ(world.Listed(), (Names_T { "Rifle" })) << "nothing else changed";
+	// The line below says it of what has the focus.
+	world.Select({ kRifle });
+	EXPECT_TRUE(world.Says("Rifle.frt   Recording: Modified"));
+	world.Select({ kBow });
+	EXPECT_TRUE(world.Says("Bow.frt"));
+	EXPECT_FALSE(world.Says("Recording:"));
 }
 #endif
