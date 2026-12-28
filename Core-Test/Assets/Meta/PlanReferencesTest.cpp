@@ -1738,6 +1738,25 @@ TEST(IdLedgerCommandsTest, APrunedAliasIsInTheLedgerFirstAndWithoutItNothingIsPr
 }
 
 
+// A name that the ledger alone keeps is the asset's as well, and the ledger's line does not follow it to another asset.
+TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
+{
+	ReferenceWorld_T world("Книга3");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, "{}\n");
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, "{}\n");
+	test::rules::WriteFile(
+		world.GetLedger(),
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n  - {{ Retired: \"PlanGun:Дуга\", Canonical: {}, Kind: FormerName }}\n",
+			kGuidB));
+	world.Open(true);
+	const auto named = [&world] (FStringView Name) { return world.Where(world.View().FindPrimary("PlanGun", Name)); };
+	ASSERT_EQ(named("Дуга"), "/Project/Зброя/Лук.frt");
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	EXPECT_EQ(named("Дуга"), "/Project/Зброя/Арбалет.frt");
+	EXPECT_EQ(named("Лук"), "/Project/Зброя/Арбалет.frt");
+}
+
 // The ledger says that the row Pistol of a table that is gone is the row Rifle here, where there is a Pistol as well: whoever
 // writes the reference anew writes Rifle.
 TEST(IdLedgerCommandsTest, ARowThatTheLedgerLeadsToAnotherOneIsWrittenAsThatOne)
