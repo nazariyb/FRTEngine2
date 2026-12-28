@@ -142,12 +142,14 @@ private:
 	};
 
 
-	[[nodiscard]] static assets::ProblemListInputs_D GetInputs (const EditorContext_H& Context);
+	[[nodiscard]] assets::ProblemListInputs_D GetInputs (const EditorContext_H& Context) const;
 	[[nodiscard]] assets::SProblemFixContext MakeFixContext (const EditorContext_H& Context) const;
 	[[nodiscard]] const assets::SProblemEntry& GetLine (uint32 Index) const;
 	void StartRefresh (const EditorContext_H& Context, bool bUrgent);
 	// Starts a list when one is due (see the class comment).
 	void MaybeRefresh (const EditorContext_H& Context, bool bVisible);
+	// Has a worker look at the time of the last cook now and then: one in a terminal moves nothing else that the panel sees.
+	void WatchCooks ();
 	// Takes a finished job's list; false while it runs.
 	bool TakeJob ();
 	// The lines beside the list, where what they say is known on the main thread.
@@ -199,7 +201,10 @@ private:
 	uint32 RowsDrawn = 0u;
 	int32 Current = -1;            // the entry or line that has the focus of the keys
 	double RefreshedAt = -1.0e9;   // when the last job started, in seconds
-	FString LastCookText;
+	// FindLastCookTime's answer, which a worker puts here, and when it was last asked for, in seconds.
+	std::shared_ptr<std::atomic<int64>> CookSeen = std::make_shared<std::atomic<int64>>(0);
+	double CooksWatchedAt = -1.0e9;
+	int64 LastCookTime = 0;   // the list's; 0: none
 	FString LastCookTarget;
 	FString Status;
 	bool bStatusIsError = false;

@@ -157,12 +157,14 @@ struct ProblemListInputs_D
 	uint64 Code = 0u;             // CodeUses_T's revision
 	uint64 VersionControl = 0u;   // VcsStatusTable_T's
 	uint64 Tools = 0u;            // CExternalTools::GetGeneration
+	int64 LastCook = 0;           // FindLastCookTime
 
 	[[nodiscard]] bool operator== (const ProblemListInputs_D&) const = default;
 };
 
 
-// As they are now, of what MakeProblemListOptions gets. Owner thread.
+// As they are now, of what MakeProblemListOptions gets; LastCook is for the caller to look at, for it reads folders. Owner
+// thread.
 [[nodiscard]] FRT_CORE_API ProblemListInputs_D GetProblemListInputs (
 	CAssetRegistry& Registry,
 	const CodeUses_T* CodeUses,
@@ -317,13 +319,16 @@ private:
 
 struct LastCook_D
 {
-	int64 Time = 0;                       // when its report was written, in seconds since 1970 (UTC); 0: there is none
+	int64 Time = 0;                       // FindLastCookTime; 0: there is none that can be read
 	FString Target;                       // "Win64-D3D12"
 	std::vector<SProblemEntry> Entries;   // infos: what it left out, by the reason
 };
 
 
-// The newest report under LocalFolder/Cooked (CookReport.json, of any target). Reads files: on a worker.
+// When the newest report under LocalFolder/Cooked (CookReport.json, of any target) was written, in seconds since 1970 (UTC);
+// 0: there is none. Reads folders: on a worker.
+[[nodiscard]] FRT_CORE_API int64 FindLastCookTime (const std::filesystem::path& LocalFolder);
+// What that report says. Reads files: on a worker.
 [[nodiscard]] FRT_CORE_API LastCook_D ReadLastCook (
 	const CRegistryView& View,
 	const std::filesystem::path& LocalFolder);

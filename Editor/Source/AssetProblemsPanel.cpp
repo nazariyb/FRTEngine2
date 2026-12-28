@@ -43,6 +43,7 @@ namespace
 {
 // A cause that more files have starts folded.
 constexpr size_t kMaxOpenCauseFiles = 20u;
+constexpr double kWatchCooksSeconds = 2.0;
 // The one tool whose program can be chosen here.
 constexpr const char* kBlender = "Blender";
 
@@ -334,9 +335,12 @@ void CAssetProblemsPanel::ShutDown ()
 	BuildProblems.Reset();
 }
 
-assets::ProblemListInputs_D CAssetProblemsPanel::GetInputs (const EditorContext_H& Context)
+assets::ProblemListInputs_D CAssetProblemsPanel::GetInputs (const EditorContext_H& Context) const
 {
-	return assets::GetProblemListInputs(*Context.Engine.GetAssetRegistry(), Context.CodeUses, Context.VcsStatus);
+	assets::ProblemListInputs_D inputs =
+		assets::GetProblemListInputs(*Context.Engine.GetAssetRegistry(), Context.CodeUses, Context.VcsStatus);
+	inputs.LastCook = CookSeen->load(std::memory_order_relaxed);
+	return inputs;
 }
 
 assets::SProblemFixContext CAssetProblemsPanel::MakeFixContext (const EditorContext_H& Context) const
@@ -384,7 +388,8 @@ bool CAssetProblemsPanel::TakeJob ()
 	Fixes.TakeList(Entries, job->MadeMs);
 	Tools = std::move(job->Tools);
 	CookLines = std::move(job->Cook.Entries);
-	LastCookText = job->Cook.Time != 0 ? FormatTime(job->Cook.Time) : FString();
+	LastCookTime = job->Cook.Time;
+	CookSeen->store(Inputs.LastCook, std::memory_order_relaxed);
 	LastCookTarget = std::move(job->Cook.Target);
 	FixIts.assign(Entries.size() + Lines.size(), std::nullopt);
 	bSafeCounted = false;
@@ -525,6 +530,7 @@ void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUr
 			options = assets::MakeProblemListOptions(registry, Context.CodeUses, Context.VcsStatus)] ()
 	{
 		guard.Job->Entries = assets::ListAssetProblems(*view, options);
+		guard.Job->Inputs.LastCook = assets::FindLastCookTime(local);
 		guard.Job->Cook = assets::ReadLastCook(*view, local);
 		guard.Job->Tools = assets::ListUsedTools(*view);
 		guard.Job->bRan.store(true, std::memory_order_release);
@@ -538,12 +544,29 @@ void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bVi
 	{
 		return;
 	}
+	if (bVisible)
+	{
+		WatchCooks();
+	}
 	const bool bDue = GetSeconds() - RefreshedAt >= MinRefreshSeconds;
 	// A fix that was applied waits for a list made after it, shown or not, moved or not (its problem may simply stay).
 	if (bRefreshRequested || RanAt == NeverRan
 		|| (bDue && ((bVisible && GetInputs(Context) != Inputs) || Fixes.IsAwaitingList())))
 	{
 		StartRefresh(Context, false);
+	}
+}
+
+void CAssetProblemsPanel::WatchCooks ()
+{
+	// Before the first list there is nothing to compare with; one look at a time.
+	if (Pool != nullptr && CookSeen.use_count() == 1 && GetSeconds() - CooksWatchedAt >= kWatchCooksSeconds)
+	{
+		CooksWatchedAt = GetSeconds();
+		Pool->Submit(jobs::EWorkPriority::Low, CancelGroup, [seen = CookSeen, local = paths::GetLocalDir()] ()
+		{
+			seen->store(assets::FindLastCookTime(local), std::memory_order_relaxed);
+		});
 	}
 }
 
@@ -710,9 +733,9 @@ void CAssetProblemsPanel::DrawButtons (const EditorContext_H& Context)
 			: SafeCount == 0u ? "Nothing here can be repaired without a decision"
 			: "Everything that needs no decision, as `FRT.bat assets validate --fix` does");
 
-	if (!LastCookText.IsEmpty())
+	if (LastCookTime != 0)
 	{
-		const FString cook = "last cook " + LastCookText;
+		const FString cook = "last cook " + FormatTime(LastCookTime);
 		ContinueLine(GetTextWidth(cook));
 		ImGui::AlignTextToFramePadding();
 		DrawColored(cook, ui::kInfoColor);

@@ -1516,10 +1516,20 @@ void BuildProblems_T::Reset () noexcept
 	AskedMs = 0u;
 }
 
-LastCook_D ReadLastCook (const CRegistryView& View, const std::filesystem::path& LocalFolder)
+
+namespace
+{
+struct CookReportFile_D
+{
+	std::filesystem::path Path;   // empty: there is none
+	int64 Time = 0;               // in seconds since 1970 (UTC)
+};
+
+
+[[nodiscard]] CookReportFile_D FindNewestCookReport (const std::filesystem::path& LocalFolder)
 {
 	const std::filesystem::path folder = LocalFolder / "Cooked";
-	std::filesystem::path newest;
+	CookReportFile_D newest;
 	int64 newestTime = 0;
 	(void)platform::EnumerateDirectory(folder, [&] (const platform::SDirectoryEntry& Target)
 	{
@@ -1531,21 +1541,35 @@ LastCook_D ReadLastCook (const CRegistryView& View, const std::filesystem::path&
 				stat.has_value() && stat->LastWriteTime > newestTime)
 			{
 				newestTime = stat->LastWriteTime;
-				newest = file;
+				newest.Path = file;
 			}
 		}
 		return true;
 	});
+	constexpr int64 kTicksPerSecond = 10'000'000;         // a file time's, of 100 ns
+	constexpr int64 kSecondsUntil1970 = 11'644'473'600;   // from 1601, where file times begin
+	newest.Time = newest.Path.empty() ? 0 : newestTime / kTicksPerSecond - kSecondsUntil1970;
+	return newest;
+}
+}
+
+
+int64 FindLastCookTime (const std::filesystem::path& LocalFolder)
+{
+	return FindNewestCookReport(LocalFolder).Time;
+}
+
+LastCook_D ReadLastCook (const CRegistryView& View, const std::filesystem::path& LocalFolder)
+{
+	const CookReportFile_D newest = FindNewestCookReport(LocalFolder);
 	LastCook_D cook;
 	SCookReport report;
-	const std::optional<FString> text = newest.empty() ? std::nullopt : platform::ReadFileText(newest);
+	const std::optional<FString> text = newest.Path.empty() ? std::nullopt : platform::ReadFileText(newest.Path);
 	if (!text.has_value() || !ReadCookReport(*text, report))
 	{
 		return cook;
 	}
-	constexpr int64 kTicksPerSecond = 10'000'000;         // a file time's, of 100 ns
-	constexpr int64 kSecondsUntil1970 = 11'644'473'600;   // from 1601, where file times begin
-	cook.Time = newestTime / kTicksPerSecond - kSecondsUntil1970;
+	cook.Time = newest.Time;
 	cook.Target = report.Target;
 	for (const SCookReportExcluded& excluded : report.Excluded)
 	{

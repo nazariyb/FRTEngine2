@@ -2607,6 +2607,7 @@ TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
 
 	const std::filesystem::path local = tree.Tree.ProjectDir() / "Local";
 	EXPECT_EQ(ReadLastCook(view, local).Time, 0) << "nothing was cooked here";
+	EXPECT_EQ(FindLastCookTime(local), 0);
 	SCookReport report;
 	report.Target = "Win64-D3D12";
 	report.CookId = "0123456789abcdef0123456789abcdef01234567";
@@ -2614,9 +2615,10 @@ TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
 		{ P("Textures/а.png"), "frt.Texture", "Cook: Never (Config/Assets.yml:7)" },
 		{ P("Textures/Давно нема.png"), "frt.Texture", "Cook: Never (Config/Assets.yml:7)" }
 	};
-	test::rules::WriteFile(
-		local / "Cooked" / "Win64-D3D12" / "Metadata" / CookReportFileName.View().ToPath(), WriteCookReport(report));
+	const std::filesystem::path reports = local / "Cooked" / "Win64-D3D12" / "Metadata";
+	test::rules::WriteFile(reports / CookReportFileName.View().ToPath(), WriteCookReport(report));
 	const LastCook_D cook = ReadLastCook(view, local);
+	EXPECT_EQ(FindLastCookTime(local), cook.Time) << "by which the list knows of a cook that nobody told it of";
 	EXPECT_EQ(cook.Target, "Win64-D3D12");
 	const int64 now = static_cast<int64>(std::time(nullptr));
 	EXPECT_TRUE(cook.Time > now - 600 && cook.Time <= now + 5) << cook.Time << " at " << now;
@@ -2625,6 +2627,15 @@ TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
 	EXPECT_EQ(cook.Entries[0].Problem.Severity, ESeverity::Info);
 	EXPECT_TRUE(cook.Entries[0].Cause.Contains("Cook: Never")) << cook.Entries[0].Cause.CStr();
 	EXPECT_TRUE(GetProblemFixIts(cook.Entries[0], rig.Context()).empty());
+
+	const std::filesystem::path later =
+		local / "Cooked" / "Win64-Vulkan" / "Metadata" / CookReportFileName.View().ToPath();
+	test::rules::WriteFile(later, "{");
+	std::error_code ec;
+	std::filesystem::last_write_time(later, std::filesystem::file_time_type::clock::now() + std::chrono::hours(1), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	EXPECT_GT(FindLastCookTime(local), cook.Time + 3000);
+	EXPECT_EQ(ReadLastCook(view, local).Time, 0) << "a report that nobody can read says nothing";
 
 	// The groups count on from the list into the lines.
 	std::vector<SProblemEntry> lines = build;
