@@ -62,7 +62,7 @@ struct AssetBrowserHost_H
 	FString VersionControl;   // "Git"; empty: the project has none
 	// ---- what the commands do (AssetCommands_T): what one made is selected ----
 	std::function<assets::AssetCommandStatus_D()> GetCommandStatus;
-	std::function<assets::AssetCommandOutcome_D(uint64 Ticket)> GetCommandOutcome;
+	std::function<assets::AssetCommandOutcome_D(uint64 Ticket)> GetCommandOutcome;   // Forgotten: never given, too
 	// ---- what is done elsewhere ----
 	std::function<void(assets::SAssetCommand Command)> Run;            // it may ask something first
 	std::function<void(const assets::SelectionEntry_D& Entry)> Open;   // an asset, in the panel that shows it

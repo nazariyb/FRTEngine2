@@ -765,7 +765,10 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	const uint64 told = Host.GetCommandStatus().Ticket;
 	bool bNews = std::exchange(ToldTicket, told) != told;
 	LastTicket = std::max(LastTicket, told - std::min<uint64>(told, assets::kMaxOutcomes));
-	while (LastTicket < told || Host.GetCommandOutcome(LastTicket + 1u).State != Forgotten)
+	// The rest of a longer row comes with the next frame, and a host that forgets no ticket holds up none.
+	for (uint32 i = 0u;
+		i < assets::kMaxOutcomes && (LastTicket < told || Host.GetCommandOutcome(LastTicket + 1u).State != Forgotten);
+		++i)
 	{
 		Watched.push_back({ ++LastTicket, bWasHidden || LastView == nullptr ? Host.View : LastView });
 	}

@@ -1862,6 +1862,31 @@ TEST(AssetBrowserTest, WhatIsRememberedIsOfTheFoldersThatAreThere)
 	EXPECT_EQ(state.ExpandedFolders, (Names_T { "/Project", kModels }));
 }
 
+TEST(AssetBrowserTest, AFrameAsksForNoMoreCommandsThanAreRemembered)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.Run(3u);
+	uint32 asked = 0u;
+	world.DrawContent = [&]
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host)
+		{
+			ui::AssetBrowserHost_H host = Host;
+			host.GetCommandOutcome = [&] (uint64)   // knows every ticket, and has an end only for this test
+			{
+				return AssetCommandOutcome_D {
+					.State = ++asked > 100'000u ? AssetCommandState_E::Forgotten : AssetCommandState_E::Applied
+				};
+			};
+			world.Browser.Draw(host);
+		});
+	};
+	world.Run(1u);
+	EXPECT_GT(asked, 0u);
+	EXPECT_LE(asked, 2u * kMaxOutcomes);
+}
+
 TEST(AssetBrowserTest, TheWayToAFolderThatIsGoneEndsAtTheNearestOne)
 {
 	FRT_TEST_MEMORY_POOL();
