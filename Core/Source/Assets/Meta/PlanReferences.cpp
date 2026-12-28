@@ -63,6 +63,8 @@ constexpr FStringLiteral kMaterialKind = "material:";
 constexpr FStringLiteral kRowKind = "row:";
 constexpr FStringLiteral kVariantKind = "variant:";
 constexpr FStringLiteral kTwoRoots = "These files are in engine and project: do it in two steps";
+constexpr FStringLiteral kCodeUnread = "the source code has not been read yet: it may still name what would go";
+constexpr FStringLiteral kCodeNotListed = "The source code has not been read yet: what it names is not listed.";
 constexpr FStringLiteral kNewerEngine = "a newer engine wrote it: this one does not write it";
 // How many names a sentence has before "and 12 more".
 constexpr size_t kMaxNamed = 5u;
@@ -735,6 +737,11 @@ public:
 		{
 			return false;
 		}
+		if (Context.CodeUses == nullptr)
+		{
+			Refuse({}, FString(kCodeUnread));
+			return false;
+		}
 		ReadPairs();
 		for (const Pair_D& pair : Pairs)
 		{
@@ -913,18 +920,14 @@ private:
 				user = user.IsEmpty() || use.File < user ? use.File : user;
 			}
 		}
-		if (Context.CodeUses != nullptr)
+		for (const CodeUse_D& use : *Context.CodeUses)
 		{
-			for (const CodeUse_D& use : *Context.CodeUses)
+			const FStringView label = use.Resolved.Guid == Gone.Id.Guid && use.Resolved.SubId != 0u
+				? GetLabelOfPath(use.Path)
+				: FStringView();
+			if (!label.IsEmpty() && !View().FindByPath(FString::Format("{}#{}", Taker.MountPath, label)).has_value())
 			{
-				const FStringView label = use.Resolved.Guid == Gone.Id.Guid && use.Resolved.SubId != 0u
-					? GetLabelOfPath(use.Path)
-					: FStringView();
-				if (!label.IsEmpty()
-					&& !View().FindByPath(FString::Format("{}#{}", Taker.MountPath, label)).has_value())
-				{
-					missing.try_emplace(FString(label), FString::Format("{}:{}", use.File, use.Line));
-				}
+				missing.try_emplace(FString(label), FString::Format("{}:{}", use.File, use.Line));
 			}
 		}
 		if (missing.empty())
@@ -1054,14 +1057,11 @@ private:
 		{
 			AddUse(use);
 		}
-		if (Context.CodeUses != nullptr)
+		for (const CodeUse_D& use : *Context.CodeUses)
 		{
-			for (const CodeUse_D& use : *Context.CodeUses)
+			if (use.Resolved.Guid == Gone.Id.Guid)
 			{
-				if (use.Resolved.Guid == Gone.Id.Guid)
-				{
-					AddUse(use);
-				}
+				AddUse(use);
 			}
 		}
 		// What it is read together with stays: its buffer, its images.
@@ -1336,7 +1336,7 @@ private:
 	{
 		if (Context.CodeUses == nullptr)
 		{
-			Note("The source code has not been read yet: what it names is not listed.");
+			Note(FString(kCodeNotListed));
 			return;
 		}
 		for (const CodeUse_D& use : *Context.CodeUses)
@@ -1601,7 +1601,7 @@ public:
 		}
 		if (Context.CodeUses == nullptr)
 		{
-			Refuse({}, "the source code has not been read yet: it may still name what would go");
+			Refuse({}, FString(kCodeUnread));
 			return false;
 		}
 		ReadAssets();
@@ -2114,6 +2114,10 @@ public:
 					file->Answers.emplace_back(ReadLabel(*file, item.From), ReadLabel(*file, item.To));
 				}
 			}
+		}
+		if (Context.CodeUses == nullptr && Out.Refusals.empty())
+		{
+			Note(FString(kCodeNotListed));
 		}
 		bool bWaits = false;
 		for (auto& [record, file] : Files)

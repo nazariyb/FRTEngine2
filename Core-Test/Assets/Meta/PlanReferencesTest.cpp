@@ -2,6 +2,7 @@
 // references, refresh references, prune aliases, extract materials, confirm a rename; each planned over a real registry's view and
 // run through the queue of CAssetRepairs, as the runner does it. Invariants:
 // - a plan writes nothing, and a refusal comes before the first write and names what is in the way;
+// - nothing goes before the source code has been read, since it may name what would go;
 // - after a consolidation whatever found the asset that went finds the other one, by every GUID, path and name it had, its rows
 //   and sub-assets too, and also when that one is consolidated in its turn; no referrer is written;
 // - a replaced reference leads to the new asset in every file that could be written, and those that cannot be are named;
@@ -1096,6 +1097,17 @@ TEST(ConsolidateTest, TwoThatWouldNeedEachOtherAfterwardsAreRefused)
 		"'/Project/Зброя/Шабля.frt' needs '/Project/Зброя/Меч.frt' itself: it would refer to itself in its place");
 }
 
+TEST(ConsolidateTest, BeforeTheCodeHasBeenReadNothingGoes)
+{
+	ReferenceWorld_T world("Код не читано");
+	WritePictures(world);
+	world.Open();
+	world.CodeUses = nullptr;
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+		"the source code has not been read yet: it may still name what would go");
+}
+
 TEST(ConsolidateTest, AFileThatSomebodySavesAfterThePlanIsNotTrashed)
 {
 	ReferenceWorld_T world("Збережено");
@@ -1977,6 +1989,18 @@ TEST(ConfirmRenameTest, AKeyThatWasRenamedInACsvTableResolvesWithRef006)
 	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Ammo: /Project/Дані/Ціни.csv#Crossbow (old)");
 	EXPECT_EQ(world.CodesOf("Зброя/Меч.frt"), "REF006");
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Ціни.csv#Crossbow");
+}
+
+TEST(ConfirmRenameTest, BeforeTheCodeHasBeenReadItIsSaid)
+{
+	ReferenceWorld_T world("Код не читано2");
+	world.WriteCsv("Дані/Ціни.csv", kGuidA, "Name,Damage\nCrossbow,3\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Bow")));
+	world.Open();
+	world.CodeUses = nullptr;
+	const AssetCommandPlan_D plan = world.Plan(MakeConfirm(kGuidA), false);
+	EXPECT_EQ(DescribeChoices(plan), "row:Bow -> row:Crossbow [row:Crossbow]");
+	EXPECT_EQ(Join(plan.Notes), "The source code has not been read yet: what it names is not listed.");
 }
 
 // Bow became Crossbow, which was confirmed, and now Crossbow is Arbalest. Whoever says either is to find it.
