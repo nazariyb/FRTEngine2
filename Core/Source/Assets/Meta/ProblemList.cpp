@@ -524,9 +524,17 @@ public:
 		}
 		if (Entry.Origin == ProblemOrigin_E::Build && Entry.Id.IsValid())
 		{
+			// The very part of a model that failed, where it is there still.
+			AssetCommandItem_D item { Entry.Id };
+			const std::optional<SRecordId> record =
+				Context.View != nullptr ? Context.View->FindByPath(Problem.Subject) : std::nullopt;
+			if (SAssetData data; record.has_value() && Context.View->GetRecord(*record, data))
+			{
+				item.Asset = data.Id;
+			}
 			// It writes nothing of the project's, so it runs in a read-only editor too.
 			Add(EProblemFixKind::Apply, "Try again", "builds it again, also where the build ended the process before",
-				MakeCommand(AssetCommandKind_E::RetryBuild, { Entry.Id }));
+				MakeCommand(AssetCommandKind_E::RetryBuild, std::move(item)));
 		}
 #endif
 		if (!Entry.Tool.IsEmpty())

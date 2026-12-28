@@ -2399,6 +2399,46 @@ TEST(ProblemList, FixAllSafeIsWhatValidateFixWouldDo)
 	EXPECT_EQ(safe.size(), 2u);
 }
 
+// One part of a model fails, and is built again: not the model, which has nothing to build.
+TEST(ProblemList, TryingAgainBuildsTheVeryPartThatFailed)
+{
+	CProblemTree tree("Частина");
+	WriteModelMaterialSource(tree, "Models/Качка/Качка.gltf");
+	tree.WriteMeta("Models/Качка/Качка.gltf", MetaText(GuidA));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const CRegistryView& view = rig.Registry->Live();
+	const FString part = P("Models/Качка/Качка.gltf#material:Тіло");
+	SAssetData data;
+	ASSERT_TRUE(view.GetRecord(view.FindByPath(part).value_or(SRecordId {}), data));
+	ASSERT_NE(data.Id.SubId, 0u);
+	std::vector<SDiagnostic> failed(3u);
+	failed[0].Subject = part;
+	failed[1].Subject = P("Models/Качка/Качка.gltf");
+	failed[2].Subject = P("Models/Качка/Качка.gltf#material:Нема");
+	for (SDiagnostic& problem : failed)
+	{
+		problem.Severity = ESeverity::Error;
+		problem.Code = Build001;
+		problem.Message = "не збирається";
+	}
+	const std::vector<SProblemEntry> lines = ListBuildProblems(view, failed, {});
+	ASSERT_EQ(lines.size(), 3u);
+	const auto takesAgain = [&] (const SProblemEntry& Line)
+	{
+		const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(Line, rig.Context());
+		return fixIts.size() == 1u && fixIts[0].Command.Kind == AssetCommandKind_E::RetryBuild
+			? fixIts[0].Command.Items.front().Asset
+			: SAssetId {};
+	};
+	EXPECT_EQ(takesAgain(lines[0]), data.Id);
+	EXPECT_EQ(takesAgain(lines[1]), (SAssetId { MakeGuid(GuidA), 0u }));
+	EXPECT_EQ(takesAgain(lines[2]), (SAssetId { MakeGuid(GuidA), 0u }))
+		<< "the part is gone: the model says what it has";
+}
+
 // What the build, the last cook and the journal say stands beside validate's list, never in it.
 TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
 {
