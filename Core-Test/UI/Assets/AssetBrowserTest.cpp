@@ -203,9 +203,11 @@ struct BrowserWorld_T : test::BrowserHands_A
 			Delta.RuleFileUpserts.push_back({ "Project", FString(GetMountPathParent(Item.To)) });
 			return;
 		}
-		if (Command.Kind == Create)
+		if (Command.Kind == Create || Command.Kind == Import)
 		{
-			SRecordUpsert& record = Add(Delta, Item.To, GetCore().Material, "Document");
+			SRecordUpsert& record = Command.Kind == Import
+				? Add(Delta, Item.To, GetCore().Texture, "Texture")
+				: Add(Delta, Item.To, GetCore().Material, "Document");
 			Outcome.Assets.push_back({ record.Guid });
 			return;
 		}
@@ -2123,6 +2125,7 @@ TEST(AssetBrowserTest, FilesThatArePickedGoWhereTheirFolderIsByThen)
 		ASSERT_FALSE(world.Commands.empty());
 		EXPECT_EQ(world.Commands.back().Kind, AssetCommandKind_E::Import) << world.Browser.GetNotice().CStr();
 		EXPECT_EQ(world.Commands.back().Items[0].To, to + "/Bark.png");
+		EXPECT_TRUE(world.View().FindByPath(to + "/Bark.png"));
 	}
 	// The answer is taken once.
 	const size_t count = world.Commands.size();
