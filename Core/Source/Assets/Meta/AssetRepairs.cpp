@@ -954,9 +954,10 @@ private:
 	 * The id ledgers (decision 16, §4.6, §13.4 META010), in a run over the whole of its mounts: for each owner root (the
 	 * project directory, the engine checkout) with run mounts whose Safety.IdLedger is on, the live redirects of those
 	 * mounts that its Schemas/Ids.lock.yml lacks. A live owner's run appends them (LedgerAppendRoot: UpdateIdLedger's one
-	 * provider operation, CheckOut then WriteFileAtomic, on this worker; the registry reads the file again through the
-	 * watcher). Whatever is still missing, in any process - a guest, `--ci`, a read-only run, the owner after a failed
-	 * append - is META010 under the root's mount path, which the next run of the whole tree clears once the ledger holds it.
+	 * provider operation, CheckOut and then the write over what is there by then, on this worker; the registry reads the
+	 * file again through the watcher). Whatever is still missing, in any process - a guest, `--ci`, a read-only run, the
+	 * owner after a failed append - is META010 under the root's mount path, which the next run of the whole tree clears once
+	 * the ledger holds it.
 	 */
 	void RunIdLedgers (std::vector<SDiagnostic>& Problems)
 	{
@@ -996,7 +997,7 @@ private:
 			FString failure;
 			if (!In.LedgerAppendRoot.empty() && root.Path == In.LedgerAppendRoot && !In.bHold)
 			{
-				const SIdLedgerUpdate update = AppendIdLedger(root.Path, ledger, missing, In.LedgerProvider);
+				const SIdLedgerUpdate update = AppendIdLedger(root.Path, missing, In.LedgerProvider);
 				if (update.Error.IsEmpty())
 				{
 					Out.LedgerAppended += update.Added;

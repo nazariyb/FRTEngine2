@@ -7,6 +7,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsFileOps.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Platform/FileSystem.h"
 #include "Reflect/CanonicalEmitter.h"
@@ -511,12 +512,11 @@ SIdLedgerUpdate UpdateIdLedger (
 		update.Error = error.Message;
 		return update;
 	}
-	return AppendIdLedger(Root, ledger, FindMissingLedgerEntries(CollectLiveRedirects(View, Mounts), ledger), Provider);
+	return AppendIdLedger(Root, FindMissingLedgerEntries(CollectLiveRedirects(View, Mounts), ledger), Provider);
 }
 
 SIdLedgerUpdate AppendIdLedger (
 	const std::filesystem::path& Root,
-	const SIdLedger& Ledger,
 	std::span<const SIdLedgerEntry> Missing,
 	IVcsProvider* Provider)
 {
@@ -525,34 +525,32 @@ SIdLedgerUpdate AppendIdLedger (
 	{
 		return update;
 	}
-	SDiagnostic error;
-	const std::vector<SIdLedgerEntry> merged = MergeIdLedgers(Ledger.Entries, Missing);
-	FString text;
-	if (!EmitIdLedger(merged, text, &error))
+	uint32 added = 0u;
+	const auto make = [&Root, &Missing, &added] (FString& OutError) -> std::optional<FString>
 	{
-		update.Error = error.Message;
-		return update;
-	}
-	const std::filesystem::path path = GetIdLedgerPath(Root);
-	if (Ledger.bExists && Provider != nullptr)
-	{
-		const FString files[] = { FString::FromPath(path) };
-		const SVcsResult checkedOut = Provider->CheckOut(files);
-		if (checkedOut.Error != EVcsError::None)
+		SIdLedger ledger;
+		SDiagnostic error;
+		FString text;
+		if (!ReadIdLedger(Root, ledger, &error))
 		{
-			update.Error = checkedOut.Message;
-			return update;
+			OutError = error.Message;
+			return std::nullopt;
 		}
-	}
-	FString writeError;
-	if (!platform::WriteFileAtomic(path, text.View(), true, &writeError))
-	{
-		update.Error =
-			FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(path)), writeError);
-		return update;
-	}
-	update.Added = static_cast<uint32>(merged.size() - Ledger.Entries.size());
-	update.bWritten = true;
+		const std::vector<SIdLedgerEntry> missing = FindMissingLedgerEntries(Missing, ledger);
+		added = static_cast<uint32>(missing.size());
+		if (missing.empty())
+		{
+			return std::nullopt;   // somebody else has added them all
+		}
+		if (!EmitIdLedger(MergeIdLedgers(ledger.Entries, missing), text, &error))
+		{
+			OutError = error.Message;
+			return std::nullopt;
+		}
+		return text;
+	};
+	update.bWritten = AddToSharedFile(GetIdLedgerPath(Root), Provider, make, update.Error) && added != 0u;
+	update.Added = update.bWritten ? added : 0u;
 	return update;
 }
 
