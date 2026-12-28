@@ -339,6 +339,7 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 		world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path)
 	};
 	plan.LeftBehind = { "/Project/Images/Цегла.bin" };
+	plan.GoAlong = { "/Project/Images/Цегла.bin", "/Project/Models/Crate.gltf", "/Project/Models/Old/Wall.gltf" };
 	ASSERT_TRUE(AsksSomething(command, plan, world.View()));
 	EditorDialog_D dialog = world.Show(command, plan);
 	EXPECT_EQ(dialog.Title, "Move 1 asset");
@@ -347,7 +348,11 @@ TEST(CommandDialogsTest, AMoveAsksWhenItIsLargeOrSomethingUsesThePaths)
 	EXPECT_EQ(dialog.Lists[0].Text, "2 files use what you move by its path:");
 	EXPECT_EQ(dialog.Lists[0].Lines[0].Subject, "Wall.gltf");
 	EXPECT_EQ(dialog.Lists[1].Text, "These files are used by it and would stay behind:");
-	EXPECT_EQ(dialog.Notes, (Names_T { "Paths written as plain text in code are not found." }));
+	EXPECT_EQ(
+		dialog.Notes,
+		(Names_T {
+			"Paths written as plain text in code are not found.", "\"Move together\" takes 3 more files along."
+		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Move together", "Move anyway", "Cancel" }));
 	EXPECT_TRUE(MakeAnsweredCommand(command, dialog, 0u)->Options.bMoveTogether);
 	EXPECT_FALSE(MakeAnsweredCommand(command, dialog, 1u)->Options.bMoveTogether);

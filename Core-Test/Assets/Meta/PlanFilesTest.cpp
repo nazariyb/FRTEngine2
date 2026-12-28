@@ -404,9 +404,20 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	world.WriteAsset("/Project/Модель/Обруч.png", MakePngText(21u), 8u);
 	world.Open();
 	SAssetCommand hoop = MakeCommand(AssetCommandKind_E::Move, { OfAsset(8u, "/Project/Нове/Обруч.png") });
-	EXPECT_EQ(world.Plan(hoop).Uses.size(), 1u);
+	const AssetCommandPlan_D alone = world.Plan(hoop);
+	EXPECT_EQ(alone.Uses.size(), 1u);
+	std::vector<FString> along = alone.GoAlong;
+	std::ranges::sort(along);
+	EXPECT_EQ(
+		along,
+		(std::vector<FString> {
+			"/Project/Модель/Бочка.gltf", "/Project/Модель/Текстури/Кора.png", "/Project/Модель/Ящик.bin",
+			"/Project/Модель/Ящик.gltf"
+		}))
+		<< "known before anybody answers";
 	hoop.Options.bMoveTogether = true;
 	const AssetCommandPlan_D together = world.Plan(hoop);
+	EXPECT_TRUE(together.GoAlong.empty()) << "they are among what moves";
 	EXPECT_TRUE(std::ranges::any_of(together.Notes, [] (const FString& Note)
 	{
 		return Note.Contains("4 more files go from '/Project/Модель' to '/Project/Нове'");

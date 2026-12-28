@@ -515,6 +515,11 @@ void MakeMoveDialog (
 	}
 	else
 	{
+		if (const size_t along = Plan.GoAlong.size(); along != 0u)
+		{
+			Dialog.Notes.push_back(
+				FString::Format("\"{}\" takes {} more file{} along.", kMoveTogether, along, along == 1u ? "" : "s"));
+		}
 		Dialog.Buttons = { { kMoveTogether }, { "Move anyway" }, { kCancel } };
 	}
 }

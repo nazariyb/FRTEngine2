@@ -1954,22 +1954,10 @@ private:
 		{
 			visit(root.Item);
 		}
-		const auto take = [&] (const FString& Path)
+		for (FString& path : FindLinked(std::move(waiting)))
 		{
-			const bool bThere = std::ranges::any_of(
-				Roots, [&Path] (const Root_D& Root) { return IsMountPathAtOrBelow(Path, Root.Item.Path, false); });
-			if (bThere || FindFile(Path) != Path || !ResolveIn(*Context.Writer, Path).has_value())
-			{
-				return;   // what is missing, or lies in the engine, cannot come along: it is in the lists
-			}
-			Roots.push_back(Root_D { Item_D { Path, FindRecord(Path), false }, {} });
-			waiting.push_back(Path);
-		};
-		while (!waiting.empty())
-		{
-			const FString path = std::move(waiting.back());
-			waiting.pop_back();
-			ForEachLink(path, [&] (const FString& Other, bool, FStringView, SRecordId) { take(Other); });
+			const std::optional<SRecordId> record = FindRecord(path);
+			Roots.push_back(Root_D { Item_D { std::move(path), record, false }, {} });
 		}
 		if (!Out.Refusals.empty())
 		{
@@ -2008,6 +1996,32 @@ private:
 		return true;
 	}
 
+	// What one link by path after another leads to from the files that wait, without what the roots hold.
+	[[nodiscard]] std::vector<FString> FindLinked (std::vector<FString> Waiting)
+	{
+		std::vector<FString> linked;
+		std::unordered_set<FString> seen;
+		while (!Waiting.empty())
+		{
+			const FString path = std::move(Waiting.back());
+			Waiting.pop_back();
+			ForEachLink(path, [&] (const FString& Other, bool, FStringView, SRecordId)
+			{
+				const bool bThere = std::ranges::any_of(
+					Roots,
+					[&Other] (const Root_D& Root) { return IsMountPathAtOrBelow(Other, Root.Item.Path, false); });
+				if (bThere || !seen.insert(Other).second || FindFile(Other) != Other
+					|| !ResolveIn(*Context.Writer, Other).has_value())
+				{
+					return;   // what is missing, or lies in the engine, cannot come along: it is in the lists
+				}
+				linked.push_back(Other);
+				Waiting.push_back(Other);
+			});
+		}
+		return linked;
+	}
+
 	// ---- What breaks ----
 
 	[[nodiscard]] const FString& GetNewPath (const FString& Path) const
@@ -2044,6 +2058,16 @@ private:
 			return !Use.Path.IsEmpty() && MovedRecords.contains(Use.Resolved.Guid);
 		});
 		SortUses();
+		const auto isFileUse = [] (const AssetUse_D& Use) { return Use.Kind == AssetUseKind_E::Path; };
+		if (!Command.Options.bMoveTogether && (!Out.LeftBehind.empty() || std::ranges::any_of(Out.Uses, isFileUse)))
+		{
+			std::vector<FString> files;
+			for (const Moved_D& moved : Files)
+			{
+				files.push_back(moved.From);
+			}
+			Out.GoAlong = FindLinked(std::move(files));
+		}
 	}
 
 	// ---- The steps ----
