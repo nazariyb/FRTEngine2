@@ -2371,9 +2371,14 @@ bool ExtractMaterial (
 	{
 		const uint32 root = SubAssets->GetRoot();
 		uint32 remap = SubAssets->FindChild(root, RemapKey);
-		if (!SubAssets->IsValid(remap) || SubAssets->GetKind(remap) != reflect::EDataNodeKind::Map)
+		if (!SubAssets->IsValid(remap) || SubAssets->IsNull(remap))
 		{
 			remap = SubAssets->SetMap(root, RemapKey);
+		}
+		else if (SubAssets->GetKind(remap) != reflect::EDataNodeKind::Map)
+		{
+			OutError = "the model's meta has something else than a map in `SubAssets.Remap`";
+			return false;
 		}
 		CDataTree file;
 		if (!MakeReferenceTree(File, file, OutError))

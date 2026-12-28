@@ -536,6 +536,18 @@ protected:
 		return meta;
 	}
 
+	/**
+	 * The reason why Key of the meta's `SubAssets` takes no line: something else than a map stands there, and what was meant by
+	 * it only a person knows. Empty: it takes one.
+	 */
+	[[nodiscard]] static FString ExplainNoMap (const SAssetMeta& Meta, FStringView Key)
+	{
+		const reflect::HDataNode node = Meta.SubAssets.GetRoot().FindChild(Key);
+		return !node.IsValid() || node.IsMap() || node.IsNull()
+			? FString()
+			: FString::Format("'SubAssets.{}' in its meta is no map: mend it by hand", Key);
+	}
+
 	[[nodiscard]] std::optional<FString> ReadBytes (FStringView MountPath) const
 	{
 		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(MountPath);
@@ -1967,7 +1979,11 @@ private:
 			why = "what is in it is not known yet: wait until it is imported";
 		}
 		std::optional<Meta_D> meta = why.IsEmpty() ? ReadMeta(Asset.MountPath, why) : std::nullopt;
-		if (!meta.has_value())
+		if (meta.has_value())
+		{
+			why = ExplainNoMap(meta->Meta, kRemapKey);
+		}
+		if (!why.IsEmpty())
 		{
 			Refuse(
 				Asset.MountPath,
@@ -2271,7 +2287,11 @@ private:
 			why = "what is in it is not known yet: wait until it is imported";
 		}
 		std::optional<Meta_D> meta = why.IsEmpty() ? ReadMeta(asset->MountPath, why) : std::nullopt;
-		if (!meta.has_value())
+		if (meta.has_value())
+		{
+			why = ExplainNoMap(meta->Meta, kRenamedKey);
+		}
+		if (!why.IsEmpty())
 		{
 			Refuse(
 				asset->MountPath,

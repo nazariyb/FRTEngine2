@@ -1890,6 +1890,17 @@ TEST(ExtractMaterialsTest, AFileThatTheRulesLeaveOutIsNotMade)
 	EXPECT_EQ(world.Build("/Project/Добре/Новий.frt"), "");
 }
 
+// Somebody wrote `Remap` as a list: what they meant by it is not for the command to throw away.
+TEST(ExtractMaterialsTest, ARemapThatIsNoMapIsLeftToAPerson)
+{
+	ReferenceWorld_T world("Не мапа");
+	world.WriteModel("Арт/Щит.gltf", kGuidA, { "Дерево" }, "SubAssets:\n  Remap:\n    - \"material:Дерево\"\n");
+	world.Open();
+	EXPECT_EQ(
+		RefusalOf(world, MakeExtract({ "material:Дерево" })),
+		"no material of '/Project/Арт/Щит.gltf' can be extracted: 'SubAssets.Remap' in its meta is no map: mend it by hand");
+}
+
 
 // ---------------- Confirm rename ----------------
 
@@ -2044,6 +2055,18 @@ TEST(ConfirmRenameTest, ARenameThatIsTakenBackLeavesNoLine)
 	EXPECT_FALSE(world.Read("Арт/Щит.gltf.meta").Contains("Renamed")) << world.Read("Арт/Щит.gltf.meta").CStr();
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Дуб");
 	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Look: /Project/Арт/Щит.gltf#material:Дуб");
+}
+
+TEST(ConfirmRenameTest, ARenamedThatIsNoMapIsLeftToAPerson)
+{
+	ReferenceWorld_T world("Не мапа2");
+	world.WriteModel("Арт/Щит.gltf", kGuidA, { "Дуб" }, "SubAssets:\n  Renamed: \"material:Дуб was Дерево\"\n");
+	world.WriteGun(
+		"Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Дерево\"")));
+	world.Open();
+	EXPECT_EQ(
+		RefusalOf(world, MakeConfirm(kGuidA, "material:Дерево", "material:Дуб")),
+		"no rename in '/Project/Арт/Щит.gltf' can be confirmed: 'SubAssets.Renamed' in its meta is no map: mend it by hand");
 }
 
 TEST(ConfirmRenameTest, WhereTwoMayBeMeantAPersonSaysWhich)
