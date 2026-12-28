@@ -752,7 +752,7 @@ CodePinResult_D PinCodeUses (
 				ToDisplayText(item.From));
 			continue;
 		}
-		if (use->Resolved.IsValid() && use->Resolved != item.Asset)
+		if (use->Resolved.IsValid() ? use->Resolved != item.Asset : !item.To.IsEmpty() && use->Path != item.To)
 		{
 			const std::optional<SAssetData> named = FindCodeTarget(View, *use);
 			refused.Refused.push_back(RefusePin(

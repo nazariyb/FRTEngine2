@@ -1034,6 +1034,7 @@ private:
 		AssetCommandItem_D item;
 		item.Asset = use->Resolved;
 		item.From = FString::Format("{}:{}:{}", use->File, use->Line, use->Column);
+		item.To = use->Path;
 		SProblemFixIt& fix = Add(EProblemFixKind::Apply, "Write its GUID",
 			FString::Format("writes the asset's GUID and path into {}: undo it in your code editor", Problem.File),
 			MakeCommand(AssetCommandKind_E::PinCodeUse, std::move(item)));
