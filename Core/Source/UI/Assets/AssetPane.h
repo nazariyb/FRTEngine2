@@ -119,6 +119,8 @@ public:
 	}
 
 	[[nodiscard]] bool IsPaneFocused () const noexcept { return bPaneFocused; }
+	// Whether a tile or a row has the keyboard, and not an arrow beside it or the head of a column.
+	[[nodiscard]] bool IsItemFocused () const noexcept { return bItemFocused; }
 	[[nodiscard]] assets::SelectionEntry_D GetEntry (uint32 Place) const;
 	[[nodiscard]] uint32 GetCount () const noexcept { return GetExtra() + Items.GetCount(); }
 	// Those of the selected ones that are shown, drawn or not, in their order.
@@ -232,6 +234,7 @@ private:
 	std::vector<DrawnItem_D> Drawn;   // of the last frame
 	bool bOpenMenu = false;
 	bool bPaneFocused = false;
+	bool bItemFocused = false;
 	bool bWasList = false;
 
 	// ---- GetShownSelection ----

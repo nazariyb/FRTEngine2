@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // what has the keyboard
 
 #include "Assets/AssetTypes.h"
 #include "Assets/Browsing/EditorAssetState.h"
@@ -497,12 +498,13 @@ const assets::BrowserTargets_D& AssetBrowser_T::GetTargetsOf (
 
 void AssetBrowser_T::Do (assets::BrowserAction_E Action, const AssetBrowserHost_H& Host)
 {
+	using enum assets::BrowserAction_E;
 	Start(Host);
-	if (NameField.IsOpen())
+	// The key that opens is also the one that presses a button: one press does one thing.
+	if (NameField.IsOpen() || (Action == Open && bButtonFocused))
 	{
 		return;
 	}
-	using enum assets::BrowserAction_E;
 	// What makes something makes it in the folder that is shown, whatever is selected in it.
 	const bool bMakes = Action == Create || Action == Import || Action == NewFolder;
 	TryFor(Action, bMakes ? MakeFolderTargets(GetHere(), Host) : GetTargets(Host), Host);
@@ -1129,6 +1131,9 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 	}
 	DrawAssetPane(Host, height, bOnlyList);
 	DrawStatus(Host, bOnlyList);
+	const ImGuiContext& keyboard = *ImGui::GetCurrentContext();
+	bButtonFocused = keyboard.NavId != 0u && keyboard.NavIdIsAlive && keyboard.NavCursorVisible
+		&& ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !Tree.IsPaneFocused() && !Pane.IsItemFocused();
 	NameField.EndFrame();
 	NoteFocused(Host);
 	RememberFolders(Host);

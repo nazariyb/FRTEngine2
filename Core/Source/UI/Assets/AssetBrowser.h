@@ -286,6 +286,7 @@ private:
 	bool bWasScanning = true;
 	bool bTyping = false;                                    // the search field has the keyboard
 	bool bWalking = false;                                   // the arrow keys go through the tree
+	bool bButtonFocused = false;                             // what has the keyboard is pressed by Enter
 	double GoneSince = -1.0;                                 // something selected is not in the view; -1: all is
 	std::shared_ptr<const assets::CRegistryView> LastView;   // of the last frame
 	uint64 NotedSelection = ~0ull;                           // the revision whose focused entry the history has

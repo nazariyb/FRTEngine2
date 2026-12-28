@@ -555,6 +555,7 @@ bool AssetPane_T::HasNameField (const AssetPaneHost_H& Host, const assets::Selec
 
 void AssetPane_T::FinishItem (const AssetPaneHost_H& Host, uint32 Place, AssetPaneInput_D& Input)
 {
+	bItemFocused |= ImGui::IsItemFocused();
 	const assets::AssetTile_D& tile = GetTile(Host, Place);
 	const ImVec2 min = ImGui::GetItemRectMin();
 	const ImVec2 max = ImGui::GetItemRectMax();
@@ -886,6 +887,7 @@ void AssetPane_T::DrawBackground (const AssetPaneHost_H& Host)
 AssetPaneInput_D AssetPane_T::Draw (const AssetPaneHost_H& Host)
 {
 	AssetPaneInput_D input;
+	bItemFocused = false;
 	RemadeTiles = 0u;
 	Update(Host);
 	Drawn.clear();

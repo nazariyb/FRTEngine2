@@ -1664,6 +1664,75 @@ TEST(AssetBrowserTest, AFolderThatIsOpenedSelectsNothing)
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" }));
 }
 
+// Enter presses the button that has the keyboard, as Space does: what is selected is not opened by the same press.
+TEST(AssetBrowserTest, EnterOnAButtonDoesNotOpenWhatIsSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	ImGuiContext& context = *ImGui::GetCurrentContext();
+	// The keyboard comes to what stands there, as the arrow keys bring it.
+	const auto focus = [&] (ImVec2 Point)
+	{
+		world.MoveTo(Point);
+		const ImGuiID item = context.HoveredId;
+		ASSERT_NE(item, 0u);
+		ImGui::FocusWindow(context.HoveredWindow);
+		ImGui::SetNavID(item, ImGuiNavLayer_Main, 0u, ImRect());
+		ImGui::SetNavCursorVisible(true);
+		world.MoveTo(ImVec2(world.kNowhere, world.kNowhere));
+		ASSERT_EQ(context.NavId, item);
+	};
+	const auto open = [&]
+	{
+		world.Opened.clear();
+		world.Do(BrowserAction_E::Open);
+		return world.Opened;
+	};
+	const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+	const ImVec2 saved(1000.0f - pad.x - 10.0f, pad.y + 10.0f);
+
+	world.ClickOn(world.TileAt("/Project/Models/Old"));
+	focus(saved);
+	(void)open();
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(context.OpenPopupStack.Size, 1) << "it is the button's key";
+	world.Press(ImGuiKey_Escape);
+
+	constexpr const char* crate = "/Project/Models/Crate.gltf";
+	world.ClickOn(world.TileAt(crate));
+	focus(saved);
+	EXPECT_EQ(open(), Names_T {});
+	EXPECT_EQ(world.Browser.GetNotice(), "") << "nor is it refused";
+	const std::optional<ImVec4> tile = world.Browser.GetPane().FindItem(world.At(crate));
+	ASSERT_TRUE(tile);
+	const float em = ImGui::GetFontSize();
+	const uint32 count = world.Browser.GetPane().GetCount();
+	focus(ImVec2(tile->z - 0.5f * em, tile->y + (world.State.TileSize + 0.5f) * em));
+	EXPECT_EQ(open(), Names_T {});
+	world.Press(ImGuiKey_Enter);
+	EXPECT_GT(world.Browser.GetPane().GetCount(), count) << "the arrow shows what is in it";
+	focus(world.TileAt(crate));
+	EXPECT_EQ(open(), (Names_T { "Crate" }));
+
+	world.State.TileSize = 0.0f;
+	world.Run(3u);
+	const ImVec2 row = world.TileAt(crate);
+	const std::optional<ImVec4> first = world.Browser.GetPane().FindItem(world.At("/Project/Models/Old"));
+	ASSERT_TRUE(first);
+	focus(ImVec2(row.x, first->y - 0.7f * em));   // the head of the column
+	EXPECT_EQ(open(), Names_T {});
+	focus(row);
+	EXPECT_EQ(open(), (Names_T { "Crate" }));
+
+	// A click leaves the keyboard where it is seen: on nothing. So Enter presses nothing, and opens.
+	focus(saved);
+	ImGui::SetNavCursorVisible(false);
+	world.Run();
+	EXPECT_EQ(open(), (Names_T { "Crate" }));
+}
+
 TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)
 {
 	FRT_TEST_MEMORY_POOL();
