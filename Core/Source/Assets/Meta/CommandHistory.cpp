@@ -27,7 +27,8 @@ void CommandHistory_T::Complete (HistoryEntry_D Entry)
 	*found = std::move(Entry);
 	found->bPending = false;
 	found->bUnfinished = false;
-	Undone.clear();
+	// What was undone after it was submitted can be done again.
+	std::erase_if(Undone, [found] (const HistoryEntry_D& Other) { return Other.Ticket < found->Ticket; });
 }
 
 void CommandHistory_T::Remove (uint64 Ticket)

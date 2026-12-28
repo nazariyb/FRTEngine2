@@ -151,6 +151,29 @@ TEST(CommandHistoryTest, UndoDuringAnImportUndoesTheImportAndNothingBeforeIt)
 	EXPECT_EQ(world.Commands->DescribeRedo(), "Import Ззовні.frt");
 }
 
+// What was undone while an older command still ran can be done again when that one has ended. (Fails when each command that
+// ends forgets all that was undone.)
+TEST(CommandHistoryTest, TheEndOfAnOlderCommandLeavesWhatWasUndoneMeanwhile)
+{
+	OpenDocuments_T world("Старіша", { "Лук", "Меч" });
+	world.SetDamage(1u, "20");   // its first edit, for which it needs the writer
+	const std::filesystem::path outside = world.Tree.Tree / "Ззовні.frt";
+	ASSERT_TRUE(platform::WriteFileText(outside, "$type: DocumentsTest.Weapon\nDamage: 7\n"));
+	world.bBusy = true;
+	const uint64 import = world.Commands->Submit(
+		MakeFileCommand(AssetCommandKind_E::Import, FString::FromPath(outside), "/Project/Зброя/Спис.frt"));
+	WaitUntilItIsQueued(world, import);
+	world.SetDamage(1u, "25");
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Undo()).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(1u), "20");
+	world.bBusy = false;
+	EXPECT_EQ(world.Commands->WaitFor(import).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.Commands->DescribeRedo(), "Set Damage in Меч.frt");
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Redo()).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(1u), "25");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Меч.frt");
+}
+
 TEST(CommandHistoryTest, AStaleEntryLeavesWithItsReasonAndALockedOneStays)
 {
 	OpenDocuments_T world("Застаріле", { "Лук", "Меч" });

@@ -2029,7 +2029,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			{
 				if (ticket.bHasEntry)
 				{
-					sides.Undone.clear();
+					std::erase_if(sides.Undone, [&ticket] (uint64 Entry) { return Entry < ticket.Number; });
 				}
 				continue;
 			}
