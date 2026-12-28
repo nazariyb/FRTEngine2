@@ -17,6 +17,7 @@
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Engine/Engine.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 #include "UI/Assets/AssetStyle.h"
@@ -209,11 +210,16 @@ void ReferenceViewerPanel_T::Draw (const EditorContext_H& Context)
 					// The heads in a row of their own, so that they stand at one height.
 					ImGui::TableNextRow();
 					ImGui::TableNextColumn();
-					DrawTitle("used by", Shown.UsedBy, UsedBy);
+					DrawTitle(Context, "used by", Shown.UsedBy, UsedBy);
+					if (Filter.bCode && Context.CodeUses != nullptr && Context.CodeUses->GetSnapshot() == nullptr)
+					{
+						DrawInfo("source code: ...");
+						ImGui::SetItemTooltip("The source code is still being read: it may use this too");
+					}
 					ImGui::TableNextColumn();
 					ui::DrawTextCut(Tile.Name, ImGui::GetContentRegionAvail().x);
 					ImGui::TableNextColumn();
-					DrawTitle("uses", Shown.Uses, Uses);
+					DrawTitle(Context, "uses", Shown.Uses, Uses);
 					ImGui::TableNextRow();
 					ImGui::TableNextColumn();
 					DrawColumn(Context, "##used by", UsedBy);
@@ -306,10 +312,17 @@ void ReferenceViewerPanel_T::DrawMiddle (const EditorContext_H& Context)
 }
 
 void ReferenceViewerPanel_T::DrawTitle (
+	const EditorContext_H& Context,
 	const char* Title,
 	const std::vector<assets::ReferenceRow_D>& Rows,
 	const Column_T& Column)
 {
+	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
+	if (registry == nullptr || !registry->IsInitialScanComplete())
+	{
+		ui::TextUnformatted(FString::Format("{} (...)", Title));   // what the registry has by now is not all
+		return;
+	}
 	ui::TextUnformatted(
 		Column.Shown == Rows.size()
 			? FString::Format("{} ({})", Title, Rows.size())

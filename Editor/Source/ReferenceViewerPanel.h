@@ -64,7 +64,11 @@ private:
 	void UpdateView (const EditorContext_H& Context);
 	void DrawFilter (const EditorContext_H& Context);
 	void DrawMiddle (const EditorContext_H& Context);
-	static void DrawTitle (const char* Title, const std::vector<assets::ReferenceRow_D>& Rows, const Column_T& Column);
+	static void DrawTitle (
+		const EditorContext_H& Context,
+		const char* Title,
+		const std::vector<assets::ReferenceRow_D>& Rows,
+		const Column_T& Column);
 	void DrawColumn (const EditorContext_H& Context, const char* Id, Column_T& Column);
 	void DrawLine (
 		const EditorContext_H& Context,
