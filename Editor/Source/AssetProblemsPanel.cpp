@@ -960,7 +960,8 @@ void CAssetProblemsPanel::DrawHeader (const EditorContext_H& Context, const asse
 			!bOfAsset ? Group.Cause.View() : leaf.IsEmpty() ? Group.Asset : leaf));
 		ImGui::SameLine(0.0f, ImGui::GetFontSize());
 		DrawColored(
-			bOfAsset ? FString::Format("{}", Group.Entries.size()) : FString::Format("{} files", Group.Entries.size()),
+			FString::Format(
+				"{}{}", Group.Entries.size(), bOfAsset ? "" : Group.Entries.size() == 1u ? " file" : " files"),
 			GetSeverityGlyph(Group.Worst).Color);
 		// One press repairs them all.
 		const std::vector<assets::SProblemFixIt>& fixIts = GetFixIts(Context, Group.Entries.front());
