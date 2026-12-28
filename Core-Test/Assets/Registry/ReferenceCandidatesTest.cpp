@@ -1,6 +1,6 @@
 // What a reference that leads to nothing may have meant (Assets/Registry/ReferenceCandidates.h), over a store of a few files:
 // - the asset that is at the path or was once, one with the bytes of the file that is gone, one with its file name, in that
-//   order, by path within a reason, each asset once and with its best reason;
+//   order, by path within a reason, each asset once and with its best reason; no name that many files have;
 // - by an id, by a path, and for an id without a hint through the tombstone;
 // - for a sub-asset or a row the one of that id, label or former key, and nothing in a file that has none;
 // - only of the type that the place takes, a derived one included, and never what the reference leads to as it is;
@@ -157,6 +157,37 @@ TEST(ReferenceCandidatesTest, OnlyWhatThePlaceTakes)
 	EXPECT_EQ(Find(store, ByPath(kRockPath)), (Lines_T { "name: /Project/A/Rock.png", "name: /Project/B/Rock.png" }));
 	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Material), (Lines_T { "name: /Project/B/Rock.png" }));
 	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Model), Lines_T {});
+}
+
+// albedo.png lies in every material's folder.
+TEST(ReferenceCandidatesTest, ANameThatManyFilesHaveNamesNone)
+{
+	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	Remember(delta, kRockPath, "камінь");
+	Add(delta, "/Project/Copy of it.png", types.Texture, "камінь");
+	Lines_T all { "bytes: /Project/Copy of it.png" };
+	for (uint32 i = 0u; i < kMaxFileNameCandidates; ++i)
+	{
+		const FString path = FString::Format("/Project/M{}/Rock.png", i);
+		Add(delta, path, types.Texture);
+		all.push_back(FString::Format("name: {}", path));
+	}
+	Add(delta, "/Project/Other/Rock.png", types.Material);
+	store.Commit(std::move(delta));
+	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Texture), all) << "one of another type does not count";
+	EXPECT_EQ(Find(store, ByPath(kRockPath)), (Lines_T { all[0] })) << "where any type fits it does";
+
+	SRegistryDelta more;
+	Add(more, "/Project/Z/Rock.png", types.Texture);
+	store.Commit(std::move(more));
+	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Texture), (Lines_T { all[0] }));
+
+	SRegistryDelta fewer;
+	fewer.FileRemoves = { FString("/Project/Z/Rock.png") };
+	store.Commit(std::move(fewer));
+	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Texture), all);
 }
 
 TEST(ReferenceCandidatesTest, ForASubAssetTheOneOfItsLabelOrId)

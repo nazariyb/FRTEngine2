@@ -23,6 +23,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Registry/ReferenceCandidates.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
@@ -344,6 +345,33 @@ TEST(MissingReferenceTest, TheMessageNamesTheLikeliestAssetAndSaysItAgainWhenTha
 	gone.FileRemoves = { FString("/Project/New/Boulder.png"), FString("/Project/Old/rock.PNG") };
 	store.Commit(std::move(gone));
 	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+}
+
+TEST(MissingReferenceTest, OneOfManyAssetsWithTheNameIsNoHint)
+{
+	CRegistryStore store;
+	Open(store);
+	const FString missing = "REF001 W albedo: reference '/Project/Art/Rock.png' resolves to nothing";
+	SRegistryDelta delta;
+	AddDocument(delta, { ByPath(kRockPath, "albedo") });
+	for (uint32 i = 0u; i < kMaxFileNameCandidates; ++i)
+	{
+		AddTexture(delta, FString::Format("/Project/M{}/Rock.png", i));
+	}
+	store.Commit(std::move(delta));
+	const Lines_T named { missing + ": did it become '/Project/M0/Rock.png'?" };
+	EXPECT_EQ(ProblemsOf(store.Live()), named);
+
+	SRegistryDelta more;
+	AddTexture(more, "/Project/Z/Rock.png");
+	store.Commit(std::move(more));
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+	ExpectSameAfterAdoption(store);
+
+	SRegistryDelta fewer;
+	fewer.FileRemoves = { FString("/Project/Z/Rock.png") };
+	store.Commit(std::move(fewer));
+	EXPECT_EQ(ProblemsOf(store.Live()), named) << "the message follows when one of them goes";
 }
 
 // Finding what a reference may have meant takes a walk over the whole registry once, not at every commit that asks.

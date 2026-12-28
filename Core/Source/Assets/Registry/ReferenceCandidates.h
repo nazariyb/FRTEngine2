@@ -35,6 +35,10 @@ enum class ReferenceCandidateReason_E : uint8
 };
 
 
+// One of more files with the same name is no hint, and to look at them all for each of many references takes long.
+inline constexpr uint32 kMaxFileNameCandidates = 8u;
+
+
 struct ReferenceCandidate_D
 {
 	SAssetId Asset;
@@ -52,8 +56,9 @@ struct ReferenceCandidate_D
  *
  * - An image entry of a model whose image lives in its own file: that file alone.
  * - Else the assets that are at the path the reference names or were once, that hold the bytes the file had (its tombstone keeps
- *   their hash, found by the reference's GUID or by the path), or that have its file name; by path within one reason. For a
- *   sub-asset or a row, the file must have one of that id or label, and that one is the candidate.
+ *   their hash, found by the reference's GUID or by the path), or that have its file name; by path within one reason. A name that
+ *   more than kMaxFileNameCandidates of them have (albedo.png in every folder) names none. For a sub-asset or a row, the file
+ *   must have one of that id or label, and that one is the candidate.
  * - Never the asset that the reference leads to as it is.
  *
  * Reference may have no GUID (a reference by path): Path then holds the label too, as the source wrote it, or Sub or Row does.

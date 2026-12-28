@@ -290,12 +290,19 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		}
 		const FStringView name = GetMountPathLeaf(Path);
 		const auto [begin, end] = Lists.ByFileName.equal_range(HashPortable(name));
+		const size_t before = found.size();
 		for (auto it = begin; it != end; ++it)
 		{
 			const uint32 file = Tables.Assets.File[it->second];
-			if (file != InvalidRow && EqualPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file])), name))
+			if (file == InvalidRow || !EqualPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file])), name))
 			{
-				add(it->second, Wanted, ReferenceCandidateReason_E::FileName);
+				continue;
+			}
+			add(it->second, Wanted, ReferenceCandidateReason_E::FileName);
+			if (found.size() - before > kMaxFileNameCandidates)
+			{
+				found.resize(before);
+				break;
 			}
 		}
 	};
@@ -330,6 +337,16 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		});
 	}
 
+	// Each asset once, with its best reason.
+	std::sort(found.begin(), found.end(), [] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
+	{
+		return A.Asset != B.Asset ? A.Asset < B.Asset : A.Reason < B.Reason;
+	});
+	const auto isSameAsset = [] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
+	{
+		return A.Asset == B.Asset;
+	};
+	found.erase(std::unique(found.begin(), found.end(), isSameAsset), found.end());
 	std::sort(found.begin(), found.end(), [] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
 	{
 		if (A.Reason != B.Reason)
@@ -339,17 +356,7 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		const int32 folded = A.Path.FoldCase().View().Compare(B.Path.FoldCase().View());
 		return folded != 0 ? folded < 0 : A.Path.View().Compare(B.Path.View()) < 0;
 	});
-	std::vector<ReferenceCandidate_D> candidates;
-	for (ReferenceCandidate_D& candidate : found)
-	{
-		if (std::none_of(
-			candidates.begin(), candidates.end(),
-			[&candidate] (const ReferenceCandidate_D& Other) { return Other.Asset == candidate.Asset; }))
-		{
-			candidates.push_back(std::move(candidate));
-		}
-	}
-	return candidates;
+	return found;
 }
 
 std::vector<ReferenceCandidate_D> FindReferenceCandidates (
