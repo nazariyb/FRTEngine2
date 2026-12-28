@@ -57,21 +57,6 @@ namespace
 	return SplitMountPath(MountPath, mountName, relative) ? Mounts.Find(mountName) : nullptr;
 }
 
-// A query value in double quotes, as AssetQuery reads it back: \" and \\ escaped.
-void AppendQuoted (FString& Out, FStringView Text)
-{
-	Out += '"';
-	for (const char ch : Text)
-	{
-		if (ch == '"' || ch == '\\')
-		{
-			Out += '\\';
-		}
-		Out += ch;
-	}
-	Out += '"';
-}
-
 // The asset of Subject in View: a meta's source; a sub-entry's file ("<file>#<label>", when the whole is no file of View and
 // the part before its last '#' is); else Subject.
 [[nodiscard]] FStringView FindAsset (const CRegistryView& View, FStringView Subject)
@@ -1524,28 +1509,6 @@ std::vector<FString> GetProblemTypes (std::span<const SProblemEntry> Entries, st
 	std::sort(
 		types.begin(), types.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 	return types;
-}
-
-FString MakeGoToQuery (const SProblemEntry& Entry)
-{
-	FString query;
-	if (Entry.bFolder)
-	{
-		query = "dir:";
-		AppendQuoted(query, Entry.Asset);
-	}
-	else if (!Entry.Type.IsEmpty())
-	{
-		query = "$Path=";
-		AppendQuoted(query, Entry.Asset);
-	}
-	else
-	{
-		const FStringView parent = GetMountPathParent(Entry.Asset);
-		query = "dir=";
-		AppendQuoted(query, parent.IsEmpty() ? Entry.Asset.View() : parent);
-	}
-	return query;
 }
 
 std::optional<std::filesystem::path> GetProblemFilePath (const SDiagnostic& Problem, const CMountTable& Mounts)

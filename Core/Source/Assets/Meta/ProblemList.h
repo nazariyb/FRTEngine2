@@ -230,10 +230,6 @@ struct SProblemGroup
 	std::span<const SProblemEntry> Entries,
 	std::span<const SProblemEntry> More = {});
 
-// Entry's asset in the browser: the query that lists it alone (`$Path="<asset>"`), or for a folder or a mount root what
-// lies in it (`dir:"<folder>"`), or for a file without a record (an orphan meta) its folder (`dir="<folder>"`).
-[[nodiscard]] FRT_CORE_API FString MakeGoToQuery (const SProblemEntry& Entry);
-
 // "Open file at line": the file Problem names (File, relative to the owner root of its subject's mount), else its asset on
 // disk; nullopt when neither is a path of a mount.
 [[nodiscard]] FRT_CORE_API std::optional<std::filesystem::path> GetProblemFilePath (

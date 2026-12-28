@@ -67,7 +67,6 @@
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/GltfParse.h"
-#include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ExternalTools.h"
@@ -526,11 +525,10 @@ TEST(ProblemList, TheListIsValidatesWithEachProblemsAssetAndTypeGroupedByAssetAn
 	EXPECT_EQ(GetProblemTypes(entries), std::vector<FString> { a->Type });
 }
 
-TEST(ProblemList, GoToListsTheAssetItsFolderOrAnOrphansFolderAndOpenNamesTheProblemsFile)
+TEST(ProblemList, OpenNamesTheProblemsFile)
 {
 	CProblemTree tree("Перейти");
 	tree.WritePng("Textures/a.png");
-	tree.WritePng("Textures/b.png", 5u);
 	CRecordingVcsProvider vcs;
 	CRig rig(tree, vcs, [] (SLifecycleDesc&, SAssetRegistryDesc& Desc)
 	{
@@ -538,33 +536,6 @@ TEST(ProblemList, GoToListsTheAssetItsFolderOrAnOrphansFolderAndOpenNamesTheProb
 		Desc.bWriter = false;
 	});
 	ASSERT_TRUE(rig.bOpened);
-	const CRegistryView& view = rig.Registry->Live();
-
-	SProblemEntry record;
-	record.Asset = P("Textures/a.png");
-	record.Type = "Texture";
-	EXPECT_EQ(MakeGoToQuery(record), "$Path=\"/Project/Textures/a.png\"");
-	std::vector<SRecordId> found;
-	EXPECT_EQ(view.RunText(MakeGoToQuery(record), found), std::optional<uint32>(1u));
-
-	SProblemEntry folder;
-	folder.Asset = P("Textures");
-	folder.bFolder = true;
-	EXPECT_EQ(MakeGoToQuery(folder), "dir:\"/Project/Textures\"");
-	EXPECT_EQ(view.RunText(MakeGoToQuery(folder), found), std::optional<uint32>(2u));
-
-	SProblemEntry orphan;
-	orphan.Asset = P("Textures/Gone.png");
-	EXPECT_EQ(MakeGoToQuery(orphan), "dir=\"/Project/Textures\"") << "no record: its folder";
-	EXPECT_EQ(view.RunText(MakeGoToQuery(orphan), found), std::optional<uint32>(2u));
-
-	// Quotes and backslashes are escaped as the query reads them back.
-	SProblemEntry odd;
-	odd.Asset = "/Project/a\"b\\c.png";
-	odd.Type = "Texture";
-	EXPECT_EQ(MakeGoToQuery(odd), "$Path=\"/Project/a\\\"b\\\\c.png\"");
-	SDiagnostic error;
-	EXPECT_TRUE(SAssetQuery::Parse(MakeGoToQuery(odd), &error).has_value()) << error.Message.CStr();
 
 	// "Open": the file the problem names, relative to its mount's owner root, else the asset.
 	const CMountTable& mounts = rig.Registry->GetMounts();
