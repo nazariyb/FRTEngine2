@@ -1775,4 +1775,22 @@ TEST(AssetBrowserTest, ATypeIsChosenWithEnter)
 	ASSERT_TRUE(world.Browser.GetNameField().IsOpen());
 	EXPECT_EQ(world.Browser.GetNameField().GetEdit()->DocumentType, "BrowsingTest.Weapon");
 }
+
+TEST(AssetBrowserTest, TheWayMayBeTypedWithoutItsFirstSlash)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const auto type = [&] (const char* Path)
+	{
+		world.ClickOn(ImVec2(330.0f, 18.0f));
+		world.Type(Path);
+		world.Press(ImGuiKey_Enter);
+		world.Run(3u);
+	};
+	type("Project/Models");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	type("project/images/rock2.png");
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+}
 #endif

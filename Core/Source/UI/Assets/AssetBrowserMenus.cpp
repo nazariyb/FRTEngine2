@@ -494,8 +494,14 @@ void AssetBrowser_T::DrawWay (const AssetBrowserHost_H& Host, float Width)
 			{
 				path = FString(path.View().Left(path.Len() - 1u));
 			}
+			if (!path.IsEmpty() && path[0] != '/')
+			{
+				path = FString::Format("/{}", path);
+			}
 			assets::SFolderData folder;
+			assets::SAssetData asset;
 			const std::optional<uint32> row = Host.View->FindFolder(path);
+			const std::optional<assets::SRecordId> record = Host.View->FindByPath(path);
 			if (path.IsEmpty() || path == "/")
 			{
 				GoTo({}, {}, Host);
@@ -504,10 +510,11 @@ void AssetBrowser_T::DrawWay (const AssetBrowserHost_H& Host, float Width)
 			{
 				GoTo(folder.MountPath, {}, Host);
 			}
-			else if (Host.View->FindByPath(path))
+			else if (record && Host.View->GetRecord(*record, asset))
 			{
+				// By its id: the case of the letters may be another one.
 				WayText.reset();
-				Show({ {}, path }, Host);
+				Show({ asset.Id, {} }, Host);
 			}
 			else
 			{
