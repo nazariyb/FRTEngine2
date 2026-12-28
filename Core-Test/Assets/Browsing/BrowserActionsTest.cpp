@@ -217,6 +217,39 @@ TEST(BrowserActionsTest, WhatIsRefusedSaysWhy)
 	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Engine"), "");
 }
 
+TEST(BrowserActionsTest, WithoutTheFocusedOneTheFirstTakesItsPlace)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	using enum BrowserAction_E;
+	const auto expectFocus = [&] (std::vector<SelectionEntry_D> Entries, const char* Focused, const char* Expected)
+	{
+		const SelectionEntry_D focused =
+			Focused != nullptr ? world.At(Focused) : SelectionEntry_D { {}, "/Project/Gone" };
+		const BrowserTargets_D targets = MakeBrowserTargets(world.Facts(), Entries, &focused);
+		const BrowserTargets_D alone = world.Select({ Expected });
+		EXPECT_EQ(targets.Focused, alone.Focused);
+		EXPECT_EQ(targets.FocusedPath, alone.FocusedPath);
+		EXPECT_EQ(targets.FocusedFile, alone.FocusedFile);
+		EXPECT_EQ(targets.FocusedRecord, alone.FocusedRecord);
+		EXPECT_EQ(targets.bModel, alone.bModel);
+		EXPECT_EQ(targets.bTable, alone.bTable);
+		EXPECT_EQ(targets.bCsv, alone.bCsv);
+	};
+	expectFocus({ world.At(kCsv), world.At(kTexture) }, kTexture, kTexture);
+	expectFocus({ world.At(kCsv), world.At(kFolder) }, kFolder, kFolder);
+	// It is not shown, for a search leaves it out.
+	expectFocus({ world.At(kCsv), world.At(kTexture) }, kMaterial, kCsv);
+	expectFocus({ world.At(kModel) }, kMaterial, kModel);
+	// It is gone, and so is the first one.
+	expectFocus({ { {}, "/Project/Gone" }, world.At(kTable) }, nullptr, kTable);
+	const SelectionEntry_D hidden = world.At(kTexture);
+	const SelectionEntry_D table = world.At(kTable);
+	const BrowserTargets_D targets = MakeBrowserTargets(world.Facts(), { &table, 1u }, &hidden);
+	EXPECT_TRUE(JudgeBrowserAction(world.Facts(), targets, Open).CanRun());
+	EXPECT_EQ(MakeBrowserCommand(world.Facts(), targets, EditSource)->Items[0].Asset, world.IdOf(kTable));
+}
+
 TEST(BrowserActionsTest, EachActionMakesItsCommand)
 {
 	FRT_TEST_MEMORY_POOL();

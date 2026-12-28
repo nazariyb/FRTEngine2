@@ -116,7 +116,8 @@ BrowserTargets_D MakeBrowserTargets (
 
 	for (const SelectionEntry_D& entry : Entries)
 	{
-		const bool bFocus = Focused != nullptr ? entry == *Focused : targets.Entries.empty();
+		// The first one stands in until the focused one comes, which may be none of them.
+		const bool bFocus = targets.Entries.empty() || (Focused != nullptr && entry == *Focused);
 		FString path;
 		if (!entry.Asset.IsValid())
 		{
@@ -137,6 +138,7 @@ BrowserTargets_D MakeBrowserTargets (
 			{
 				targets.FocusedRecord = {};
 				targets.FocusedFile = {};
+				targets.bModel = targets.bTable = targets.bCsv = false;
 			}
 		}
 		else
@@ -196,7 +198,7 @@ BrowserTargets_D MakeBrowserTargets (
 		{
 			targets.Touched = FString(kIsTouched);
 		}
-		if (bFocus || targets.Entries.empty())
+		if (bFocus)
 		{
 			targets.Focused = entry;
 			targets.FocusedPath = path;
