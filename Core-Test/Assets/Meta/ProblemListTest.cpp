@@ -2581,6 +2581,37 @@ TEST(ProblemList, FilesThatWaitForOneToolAreOneGroupWithOneButton)
 	EXPECT_EQ(locate->Tool, "Blender");
 }
 
+// What a stronger or a weaker layer says of the program is not the user's own choice, and a save that failed makes it none.
+TEST(ProblemList, ABlenderThatCouldNotBeSavedLeavesTheUsersSettingsAsTheyWere)
+{
+	CProblemTree tree("Не збережено");
+	const std::filesystem::path good = tree.Tree.ProjectDir() / "Програми" / "Новий" / "blender.exe";
+	constexpr platform::SFileVersion kNew { 5, 2, 0, 0 };
+	test::rules::WriteFile(good, "MZ");
+	test::rules::WriteFile(GetBlenderExporterFile(good, kNew), "bl_info = {}\n");
+	const std::filesystem::path local = tree.Tree.ProjectDir() / "Local";
+	const std::filesystem::path ini = local / "UserSettings.ini";
+	test::rules::WriteFile(local, "no folder");   // so nothing can be written there
+	config::CConfig config;
+	(void)config.LoadLayer(config::EConfigLayer::User, ini);
+	config.SetOverride("Tools", "BlenderExe", "D:/Of the command line/blender.exe");
+	const auto set = [&]
+	{
+		return SetBlenderLocation(
+			good, SToolSettings {}, config, [] (const SToolSettings&) {},
+			[&] (const std::filesystem::path&) -> std::optional<platform::SFileVersion> { return kNew; });
+	};
+	EXPECT_FALSE(set().IsEmpty());
+	std::error_code ec;
+	std::filesystem::remove(local, ec);
+	std::filesystem::create_directories(local, ec);
+	config.Set("Window", "Width", 640);
+	ASSERT_TRUE(config.Save());
+	const FString saved = platform::ReadFileText(ini).value_or(FString());
+	EXPECT_TRUE(saved.Contains("Width")) << saved.CStr();
+	EXPECT_FALSE(saved.Contains("BlenderExe")) << saved.CStr();
+}
+
 // The program is judged before anything is written: one that is too old or no Blender changes nothing.
 TEST(ProblemList, ABlenderThatIsTooOldOrNoneIsRefusedAndTheOldSettingStays)
 {

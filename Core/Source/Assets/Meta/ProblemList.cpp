@@ -1593,11 +1593,12 @@ FString SetBlenderLocation (
 	{
 		return FString::Format("{} is no Blender: {} with its glTF exporter beside it is", path, layout.ExeName);
 	}
-	const FString before = Config.Get("Tools", blender->ExeSetting, FStringView());
+	const config::CConfig before = Config;
 	Config.Set("Tools", blender->ExeSetting, path.View());
 	if (!Config.Save())
 	{
-		Config.Set("Tools", blender->ExeSetting, before.View());
+		// Not the value alone, which another layer may have said: the next save of any setting would make it the user's own.
+		Config = before;
 		return FString::Format("{} could not be written", FString::FromPath(Config.GetUserLayerPath()));
 	}
 	SToolSettings settings = Settings;
