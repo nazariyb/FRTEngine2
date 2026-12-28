@@ -30,6 +30,7 @@ struct NameEdit_D
 	FString Folder;                   // where it is, or will be
 	FString Stem;                     // what is typed
 	FString Extension;                // stays, and is shown behind the field
+	FString Alias;                    // of what is found by its name (assets::FindNameAlias)
 	bool bFolder = false;
 	bool bInTree = false;   // the folder tree has the field, and not the list
 	bool bInWay = false;    // or the row with the way to the folder

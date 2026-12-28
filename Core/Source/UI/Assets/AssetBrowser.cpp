@@ -565,6 +565,10 @@ void AssetBrowser_T::DoFor (
 			edit.Stem = std::move(name.Stem);
 			edit.Extension = std::move(name.Extension);
 			edit.bFolder = bFolder;
+			if (const std::optional<assets::SRecordId> record = view.Find(edit.Entry.Asset))
+			{
+				edit.Alias = assets::FindNameAlias(view, *record);
+			}
 			// The folder that is shown stands in the tree, and where that is folded away only in the way to it.
 			const bool bNotInList = bFolder && (Tree.IsPaneFocused() || !Pane.IsShown(edit.Entry));
 			edit.bInTree = bNotInList && bTreeShown;
@@ -652,10 +656,10 @@ void AssetBrowser_T::OpenNew (const assets::CreateKind_D* Kind, FStringView Type
 		edit.DocumentType = Kind->bPicksDataAsset ? FString(Type) : FString(Kind->DocumentType);
 		edit.RowType = Kind->bPicksRow ? FString(Type) : FString();
 		stem = FString(Kind->Stem) + (Kind->bPicksDataAsset ? assets::GetShortTypeName(Type) : FStringView());
+		edit.Alias = assets::FindNameAlias(edit.DocumentType, edit.RowType);
 	}
-	edit.Stem =
-		assets::SplitBrowserName(assets::FindFreeName(*Host.View, edit.Folder, stem, edit.Extension), edit.bFolder)
-			.Stem;
+	const FString free = assets::FindFreeName(*Host.View, edit.Folder, stem, edit.Extension, edit.Alias);
+	edit.Stem = assets::SplitBrowserName(free, edit.bFolder).Stem;
 	NameField.Open(std::move(edit));
 }
 

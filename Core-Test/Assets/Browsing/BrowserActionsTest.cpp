@@ -402,6 +402,21 @@ TEST(BrowserActionsTest, ANameIsRefusedWithItsReason)
 	EXPECT_EQ(FindFreeName(world.View(), "/Project/Images", "Rock2", ".png"), "Rock2_1.png");
 	EXPECT_EQ(FindFreeName(world.View(), "/Project/Images", "M_New", ".frt"), "M_New.frt");
 	EXPECT_EQ(FindFreeName(world.View(), "/Project", "Models", ""), "Models_1");
+	// A table is found by its name, so another folder does not help.
+	const FString alias = FindNameAlias(world.View(), world.Find("/Project/Data/Weapons.frt"));
+	EXPECT_EQ(alias, "DataTable");
+	EXPECT_EQ(FindNameAlias("frt.DataTable", "BrowsingTest.WeaponRow"), "DataTable");
+	EXPECT_EQ(FindNameAlias("frt.Material", {}), "");
+	EXPECT_EQ(FindNameAlias(world.View(), world.Find(kTexture)), "");
+	const auto refuseTable = [&] (const char* Name, FStringView From, FStringView Alias)
+	{
+		return RefuseBrowserName(world.View(), "/Project/Models", Name, From, false, Alias);
+	};
+	EXPECT_EQ(refuseTable("weapons.frt", {}, alias), "/Project/Data/Weapons.frt has that name already");
+	EXPECT_EQ(refuseTable("Weapons.frt", {}, "InputMap"), "") << "of another kind";
+	EXPECT_EQ(refuseTable("Weapons.frt", "/Project/Data/Weapons.frt", alias), "") << "it is the one that has it";
+	EXPECT_EQ(FindFreeName(world.View(), "/Project/Models", "Weapons", ".frt", alias), "Weapons_1.frt");
+	EXPECT_FALSE(MakeRenameCommand(world.View(), world.At("/Project/Data/Ammo.frt"), "Weapons.frt"));
 
 	const std::optional<SAssetCommand> rename = MakeRenameCommand(world.View(), world.At(kTexture), "Stone.png");
 	ASSERT_TRUE(rename);

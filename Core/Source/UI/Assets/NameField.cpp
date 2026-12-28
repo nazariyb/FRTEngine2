@@ -87,7 +87,7 @@ std::optional<NameEdit_D> NameField_T::Draw (const assets::CRegistryView& View, 
 	DrawnFrame = ImGui::GetFrameCount();
 	const auto refuse = [&]
 	{
-		return assets::RefuseBrowserName(View, Edit->Folder, Edit->GetName(), Edit->Path, Edit->bFolder);
+		return assets::RefuseBrowserName(View, Edit->Folder, Edit->GetName(), Edit->Path, Edit->bFolder, Edit->Alias);
 	};
 	Refusal = refuse();   // also what another one has written in the meantime
 

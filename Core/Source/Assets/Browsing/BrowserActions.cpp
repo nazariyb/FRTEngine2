@@ -13,6 +13,9 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/CodeUseScan.h"
+#include "Assets/Pipeline/Importers/DocumentImporter.h"
+#include "Assets/Registry/RegistryRecords.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Containers/StringMap.h"
 #include "Reflect/DataTree.h"
@@ -50,6 +53,16 @@ constexpr FStringLiteral kMetaExtension = ".meta";
 	const bool bHint = name == "Engine" && !Facts.EngineHint.IsEmpty();
 	return FString::Format(
 		"/{} is read-only{}{}", unicode::ToDisplayText(name), bHint ? ". " : "", bHint ? Facts.EngineHint : "");
+}
+
+// The file of an asset that is found as Alias:Name; empty: there is none, or Alias is.
+[[nodiscard]] FString FindNamesake (const CRegistryView& View, FStringView Alias, FStringView Name)
+{
+	const SRegistryTables& tables = GetTables(View);
+	uint32 row = InvalidRow;
+	return !Alias.IsEmpty() && FindPrimaryRows(tables, Alias, Name, row) != 0u
+		? FString(tables.Paths.Get(tables.Files.Path[tables.Assets.File[row]]))
+		: FString();
 }
 
 [[nodiscard]] bool HasFailed (const BrowserFacts_H& Facts, const SAssetId& Asset)
@@ -459,12 +472,28 @@ BrowserName_D SplitBrowserName (FStringView MountPath, bool bFolder)
 		: BrowserName_D { FString(leaf.Left(dot - 1u)), FString(leaf.RightChop(dot - 1u)) };
 }
 
+FString FindNameAlias (const CRegistryView& View, SRecordId Record)
+{
+	SAssetData data;
+	return !Record.IsSubEntry() && View.GetRecord(Record, data)
+			&& GetPrimaryName(View, Record) == GetAssetStem(GetMountPathLeaf(data.MountPath))
+		? FString(GetPrimaryAlias(data.AssetType, data.Type))
+		: FString();
+}
+
+FString FindNameAlias (FStringView DocumentType, FStringView RowType)
+{
+	const SDocumentRoute route = RouteDocument(DocumentType, RowType);
+	return FString(GetPrimaryAlias(route.AssetType, route.Type));
+}
+
 FString RefuseBrowserName (
 	const CRegistryView& View,
 	FStringView Folder,
 	FStringView Name,
 	FStringView From,
-	bool bFolder)
+	bool bFolder,
+	FStringView Alias)
 {
 	const FString name = unicode::ToDisplayText(Name);
 	const BrowserName_D parts = SplitBrowserName(Name, bFolder);
@@ -507,13 +536,27 @@ FString RefuseBrowserName (
 	{
 		return bFolder ? "rename the folder to another name first, then to this one" : "";
 	}
-	return IsFree(View, path) ? FString() : FString::Format("there is a {} already", name);
+	if (!IsFree(View, path))
+	{
+		return FString::Format("there is a {} already", name);
+	}
+	const FString other = FindNamesake(View, Alias, parts.Stem);
+	return other.IsEmpty() || other == From
+		? FString()
+		: FString::Format("{} has that name already", unicode::ToDisplayText(other));
 }
 
-FString FindFreeName (const CRegistryView& View, FStringView Folder, FStringView Stem, FStringView Extension)
+FString FindFreeName (
+	const CRegistryView& View,
+	FStringView Folder,
+	FStringView Stem,
+	FStringView Extension,
+	FStringView Alias)
 {
 	FString name = FString::Format("{}{}", Stem, Extension);
-	for (uint32 i = 1u; !IsFree(View, MakeChildMountPath(Folder, name)); ++i)
+	for (uint32 i = 1u; !IsFree(View, MakeChildMountPath(Folder, name))
+		|| !FindNamesake(View, Alias, SplitBrowserName(name, false).Stem).IsEmpty();
+		++i)
 	{
 		name = FString::Format("{}_{}{}", Stem, i, Extension);
 	}
@@ -527,6 +570,7 @@ std::optional<SAssetCommand> MakeRenameCommand (
 {
 	const bool bFolder = !Entry.Asset.IsValid();
 	FString from = Entry.Path;
+	FString alias;
 	if (!bFolder)
 	{
 		const std::optional<SRecordId> record = View.Find(Entry.Asset);
@@ -536,10 +580,11 @@ std::optional<SAssetCommand> MakeRenameCommand (
 			return std::nullopt;
 		}
 		from = data.MountPath;
+		alias = FindNameAlias(View, *record);
 	}
 	const FString folder(GetMountPathParent(from));
 	FString to = MakeChildMountPath(folder, Name);
-	if (folder.IsEmpty() || to == from || !RefuseBrowserName(View, folder, Name, from, bFolder).IsEmpty())
+	if (folder.IsEmpty() || to == from || !RefuseBrowserName(View, folder, Name, from, bFolder, alias).IsEmpty())
 	{
 		return std::nullopt;
 	}

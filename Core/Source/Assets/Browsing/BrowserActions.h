@@ -162,21 +162,30 @@ struct BrowserName_D
 
 [[nodiscard]] FRT_CORE_API BrowserName_D SplitBrowserName (FStringView MountPath, bool bFolder);
 /**
+ * The alias of an asset that is found by the name of its file, wherever that lies: "Weapon" of `Weapon:Rifle`. No two of one
+ * alias can have one name. Empty: it is found by its path alone.
+ */
+[[nodiscard]] FRT_CORE_API FString FindNameAlias (const CRegistryView& View, SRecordId Record);
+// Of a document that is not there yet.
+[[nodiscard]] FRT_CORE_API FString FindNameAlias (FStringView DocumentType, FStringView RowType);
+/**
  * Why the file or folder at From cannot be called Name (with its extension) in Folder; empty: it can, or it has that name
- * already. From empty: it is a new one.
+ * already. From empty: it is a new one. Alias: FindNameAlias of it.
  */
 [[nodiscard]] FRT_CORE_API FString RefuseBrowserName (
 	const CRegistryView& View,
 	FStringView Folder,
 	FStringView Name,
 	FStringView From = {},
-	bool bFolder = false);
-// "M_New.frt", "M_New_1.frt": the first of these that nothing in Folder is called.
+	bool bFolder = false,
+	FStringView Alias = {});
+// "M_New.frt", "M_New_1.frt": the first of these that nothing in Folder is called, and nothing of Alias anywhere.
 [[nodiscard]] FRT_CORE_API FString FindFreeName (
 	const CRegistryView& View,
 	FStringView Folder,
 	FStringView Stem,
-	FStringView Extension);
+	FStringView Extension,
+	FStringView Alias = {});
 // A rename is a move within the folder; nullopt: the name is refused, or it is the one it has.
 [[nodiscard]] FRT_CORE_API std::optional<SAssetCommand> MakeRenameCommand (
 	const CRegistryView& View,
