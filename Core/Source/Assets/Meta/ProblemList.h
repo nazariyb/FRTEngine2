@@ -183,7 +183,8 @@ struct SProblemFilter
 	FString Code;     // a code or the start of one ("META", "meta00", "VCS003"), in any case; empty: any code, none included
 	FString Type;     // a $Type ("Texture"), under the portable fold; empty: any
 	FString Folder;   // a folder's mount path: the problems of assets at or below it, under the portable fold; empty: all
-	FString Text;     // plain text in what the line says, the code, or the asset's path, in any case; empty: any
+	// Plain text, in any case, in what the line says, its field, the code, the asset's path or the file that it names; empty: any.
+	FString Text;
 
 	[[nodiscard]] FRT_CORE_API bool Matches (const SProblemEntry& Entry) const;
 };

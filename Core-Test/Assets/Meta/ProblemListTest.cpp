@@ -502,6 +502,16 @@ TEST(ProblemList, TheListIsValidatesWithEachProblemsAssetAndTypeGroupedByAssetAn
 	EXPECT_EQ(GroupProblems(entries, filter).size(), 3u) << "a type under the fold; the roots have none";
 	filter.Type = "NoSuchType";
 	EXPECT_TRUE(GroupProblems(entries, filter).empty());
+	SProblemEntry field = *a;
+	field.Problem.FieldPath = "Albedo.Texture";
+	field.Problem.File = "Source/BlankGame.cpp";
+	for (const FStringView text : { FStringView("albedo"), FStringView("blankgame.CPP"), FStringView("  meta001 ") })
+	{
+		filter = {};
+		filter.Text = FString(text);
+		EXPECT_TRUE(filter.Matches(field)) << "the line shows it: " << filter.Text.CStr();
+	}
+	EXPECT_FALSE(filter.Matches(*root));
 	filter = {};
 	filter.Folder = "/project/textures/";
 	EXPECT_EQ(

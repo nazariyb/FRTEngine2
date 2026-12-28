@@ -622,7 +622,7 @@ void CAssetProblemsPanel::DrawFilters (const EditorContext_H& Context)
 		bFocusFilter = false;
 	}
 	bChanged |= ui::InputTextWithHint("##filter", "filter", Filter.Text);
-	Tooltip("What a line says, its code, or the name or path of its asset");
+	Tooltip("What a line says, its field or code, or the name or path of its asset or file");
 
 	const auto drawSeverity =
 		[&] (const ui::AssetGlyph_D& Glyph, uint32 Count, const char* Id, const char* What, bool& bShown)

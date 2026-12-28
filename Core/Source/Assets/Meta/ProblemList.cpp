@@ -1267,11 +1267,10 @@ bool SProblemFilter::Matches (const SProblemEntry& Entry) const
 	{
 		return false;
 	}
-	if (const FStringView text = Text.View().TrimStartAndEnd();
-		!text.IsEmpty()
-		&& !Entry.Asset.View().Contains<ESearchCase::IgnoreCase>(text)
-		&& !FormatDiagnosticCode(Entry.Problem.Code).View().Contains<ESearchCase::IgnoreCase>(text)
-		&& !GetProblemText(Entry).View().Contains<ESearchCase::IgnoreCase>(text))
+	const FStringView text = Text.View().TrimStartAndEnd();
+	const auto has = [text] (FStringView Said) { return Said.Contains<ESearchCase::IgnoreCase>(text); };
+	if (!text.IsEmpty() && !has(Entry.Asset) && !has(FormatDiagnosticCode(Entry.Problem.Code))
+		&& !has(GetProblemText(Entry)) && !has(Entry.Problem.FieldPath) && !has(Entry.Problem.File))
 	{
 		return false;
 	}
