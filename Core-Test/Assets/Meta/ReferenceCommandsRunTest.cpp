@@ -31,6 +31,7 @@
 
 #include "ReferenceCommandsTestUtils.h"
 
+#include "Assets/FileWatcherService.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
@@ -296,6 +297,56 @@ TEST(ReferenceCommandsTest, WhileASourceFileCannotBeReadNothingIsTakenAway)
 		return world.Code->GetUnread().empty();
 	}));
 	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+}
+
+
+// A source file was saved a moment ago. What it says now is read before an id goes, also one of a command that waits already.
+TEST(ReferenceCommandsTest, WhatWasSavedInTheCodeIsReadBeforeAnIdGoes)
+{
+	const auto save = [] (ReferenceWorld_T& World)
+	{
+		World.WriteCode("Гра.cpp", FString::Format("FRT_ASSET(\"{}\", \"/Project/Арт/Нова.png\")", kOldGuid));
+		SFileChange change;
+		change.Kind = EFileChange::Modified;
+		change.Path = World.Tree.Tree.ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath();
+		World.Code->OnSourcesChanged(std::span(&change, 1u));
+	};
+	const auto open = [] (ReferenceWorld_T& World)
+	{
+		World.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+		World.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Icon: {}\n", RefTo(kGuidA, "/Project/Арт/Давня.png")));
+		World.WriteCode("Гра.cpp", "1");
+		World.Open();
+	};
+	{
+		ReferenceWorld_T world("Щойно код");
+		open(world);
+		save(world);
+		const AssetCommandOutcome_D outcome = world.Run(MakePrune(kGuidA, kOldGuid), AssetCommandState_E::Refused);
+		EXPECT_EQ(
+			world.Shorten(DescribeProblems(outcome.Problems)),
+			FString::Format("{} is still needed: 'Source/Гра.cpp:3' has it", kOldGuid));
+	}
+	{
+		ReferenceWorld_T world("Щойно код 2");
+		open(world);
+		save(world);
+		const uint64 plan = world.Commands->RequestPlan(MakePrune(kGuidA));
+		(void)world.Commands->WaitFor(plan);
+		ASSERT_NE(world.Commands->GetPlan(plan), nullptr);
+		EXPECT_TRUE(Join(world.Commands->GetPlan(plan)->Notes).Contains("still has it"))
+			<< DescribePlan(*world.Commands->GetPlan(plan)).CStr();
+	}
+	{
+		ReferenceWorld_T world("Щойно код 3");
+		open(world);
+		const uint64 first = world.Commands->Submit(MakeRefresh());
+		const uint64 second = world.Commands->Submit(MakePrune(kGuidA, kOldGuid));
+		save(world);
+		(void)world.End(first);
+		(void)world.End(second, AssetCommandState_E::Refused);
+		EXPECT_EQ(world.ReadMeta("Арт/Нова.png").Aliases.size(), 1u);
+	}
 }
 
 

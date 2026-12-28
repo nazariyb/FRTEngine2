@@ -97,6 +97,7 @@ struct PlanJob_T : Job_T
 	SAssetCommand Command;
 	std::shared_ptr<const CRegistryView> View;   // keeps what Context points at
 	PlanContext_H Context;
+	CodeReading_D Code;
 	FString NoWriter;   // why nothing is planned: nobody here writes what the command is about
 	AssetCommandPlan_D Plan;
 };
@@ -108,6 +109,7 @@ struct FileJob_T
 {
 	SAssetCommand Command;
 	PlanContext_H Context;   // the view and the writer are the queue's
+	CodeReading_D Code;
 	AssetCommandPlan_D Plan;
 	std::vector<SAssetId> Made;   // what it makes or moves
 };
@@ -534,6 +536,18 @@ bool MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 	return made;
 }
 
+/**
+ * What takes ids or names away asks the source files as they are now, and not the table: a file that was saved a moment ago may
+ * name what would go. One that cannot be read may, too, and then nothing goes. On a worker, with the view in Context.
+ */
+void ReadCodeNow (const SAssetCommand& Command, const CodeReading_D& Code, PlanContext_H& Context)
+{
+	if (TakesIdsAway(Command.Kind))
+	{
+		Context.CodeUses = ReadCodeUses(Code, *Context.View);
+	}
+}
+
 // The Make of a command's operation.
 bool MakeFileOp (
 	FileJob_T& Job,
@@ -546,6 +560,7 @@ bool MakeFileOp (
 	Job.Context.Mounts = Writer.GetMounts();
 	Job.Context.Writer = &Writer;
 	Job.Plan = {};
+	ReadCodeNow(Job.Command, Job.Code, Job.Context);
 	bool bPlanned = MakePlan(Job.Context, Job.Command, Job.Plan);
 	// An id that leaves a meta, or goes with it, has to be in the id ledger first: a ledger that cannot be written stops the
 	// command.
@@ -1217,6 +1232,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		job->Command = Ticket.Command;
 		job->View = Desc.Registry->Acquire();
 		job->Context = MakeContext(Ticket.Command);
+		job->Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
 		job->Context.View = job->View.get();
 		job->Context.Writer = Desc.Repairs != nullptr ? Desc.Repairs->GetWriterOf(Ticket.Mount) : nullptr;
 		if (job->Context.Writer == nullptr && GetWay(Ticket.Command.Kind) == Way_E::File)
@@ -1237,6 +1253,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			else
 			{
+				ReadCodeNow(planned->Command, planned->Code, planned->Context);
 				(void)MakePlan(planned->Context, planned->Command, planned->Plan);
 			}
 			planned->bRan.store(true, std::memory_order_release);
@@ -1284,8 +1301,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		PlanContext_H context;
 		context.Mounts = &Desc.Registry->GetMounts();
 		context.Rules = &Desc.Registry->GetRules();
-		// What takes an asset or an old id away waits until every source file could be read: one that could not may name it.
-		if (Desc.CodeUses != nullptr && (!TakesIdsAway(Command.Kind) || Desc.CodeUses->GetUnread().empty()))
+		if (Desc.CodeUses != nullptr && !TakesIdsAway(Command.Kind))   // else ReadCodeNow has them
 		{
 			context.CodeUses = Desc.CodeUses->GetSnapshot();
 		}
@@ -1767,6 +1783,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		auto job = std::make_shared<FileJob_T>();
 		job->Command = Ticket.Command;
 		job->Context = MakeContext(Ticket.Command);
+		job->Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
 		job->Context.DirtyDocuments.clear();   // when it starts, they are asked
 		AssetOpRequest_D request = MakeRequest(Ticket);
 		request.MaxReplans = kMaxReplans;
