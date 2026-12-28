@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "Log/Log.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
@@ -141,7 +142,13 @@ bool CIniFile::SaveToFile (const std::filesystem::path& Path) const
 	// In one step: a crash or a loss of power in the middle of it leaves the old file, not an empty one. Creates the parent
 	// directories as needed: a directory that genuinely could not be created surfaces as the write failing, which is the
 	// error worth returning.
-	return platform::WriteFileAtomic(Path, text.View());
+	if (platform::WriteFileAtomic(Path, text.View()))
+	{
+		return true;
+	}
+	// Said here, for many a caller has nobody to tell: the list of projects, an engine that closes.
+	log::Warning("Config", "{} could not be written: what changed in it is not kept", FString::FromPath(Path));
+	return false;
 }
 
 
