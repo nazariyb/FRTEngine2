@@ -1223,6 +1223,37 @@ TEST(PlanFilesTest, AModelBringsItsNeighboursAndOneThatLeavesItsFolderStaysAlone
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
+// What a plan had to say beside the command's name is said when it is done, for whoever was asked nothing before. (Fails when
+// the notes of a plan and what a copy does not find stay in the plan.)
+TEST(PlanFilesTest, WhatThePlanHadToSayIsSaidWhenItIsDone)
+{
+	FileWorld_T world("Сказано");
+	world.WriteProject();
+	world.WriteAsset("/Project/Інше/Шабля.frt", "$type: FilesTest.Weapon\n", 7u, "FormerNames:\n  - Musket\n");
+	const FString table = world.WriteOutside("Стіл.gltf", MakeGltfText("Стіл.bin", "Немає.png"));
+	(void)world.WriteOutside("Стіл.bin", "abcd");
+	world.Open();
+	const auto expect = [&world] (const AssetCommandOutcome_D& Outcome, FStringView Says)
+	{
+		EXPECT_EQ(Outcome.State, AssetCommandState_E::Applied) << world.Describe(Outcome).CStr();
+		EXPECT_TRUE(Outcome.Text.Contains(Says)) << Outcome.Text.CStr();
+		EXPECT_TRUE(std::ranges::any_of(Outcome.Problems, [Says] (const SDiagnostic& Problem)
+		{
+			return Problem.Severity == ESeverity::Warning && Problem.Message.Contains(Says);
+		})) << world.Describe(Outcome).CStr();
+	};
+	expect(
+		world.Run(MakeCommand(AssetCommandKind_E::Import, { OfPath(table, "/Project/Меблі/Стіл.gltf") })),
+		"names 'Немає.png', which is not there");
+	expect(
+		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(2u, "/Project/Зброя/Musket.frt") })),
+		"former name 'FileWeapon:Musket'");
+	const AssetCommandOutcome_D copy =
+		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u, "/Project/Інше/Ящик.gltf") }));
+	expect(copy, "'/Project/Модель/Текстури/Кора.png' is not copied along");
+	EXPECT_EQ(copy.Problems.size(), 2u) << "its buffer neither";
+}
+
 // A neighbour that two models share comes with the one that is imported, when the other is refused. (Fails when a refused line
 // keeps the places that it had taken before the refusal.)
 TEST(PlanFilesTest, ARefusedModelTakesNoSharedNeighbourAway)

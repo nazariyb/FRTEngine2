@@ -1793,6 +1793,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			TellWhatStayed(*ticket, Job.Plan.Choices);
 		}
+		TellNotes(*ticket, Job.Plan);
 		if (!Job.Plan.Edits.empty())
 		{
 			RequestEdits(*ticket, Job.Plan.Edits);
@@ -1802,6 +1803,33 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 		}
 		EndOp(*ticket);
+	}
+
+	// What the plan had to say beside the name of the command: whoever was asked nothing hears it now.
+	static void TellNotes (Ticket_T& Ticket, const AssetCommandPlan_D& Plan)
+	{
+		std::vector<FString> notes = Plan.Notes;
+		if (Ticket.Command.Kind == AssetCommandKind_E::Duplicate)
+		{
+			for (const FString& path : Plan.LeftBehind)
+			{
+				notes.push_back(FString::Format(
+					"'{}' is not copied along, and the copy looks for it beside itself", unicode::ToDisplayText(path)));
+			}
+		}
+		if (notes.empty())
+		{
+			return;
+		}
+		Ticket.Remark += notes.size() > 1u
+			? FString::Format(" Note: {} (and {} more).", notes.front(), notes.size() - 1u)
+			: FString::Format(" Note: {}.", notes.front());
+		for (FString& note : notes)
+		{
+			SDiagnostic problem = MakeRefusal({}, std::move(note));
+			problem.Severity = ESeverity::Warning;
+			Ticket.Outcome.Problems.push_back(std::move(problem));
+		}
 	}
 
 	// An import goes on without the lines that were refused or left out: it is called by the others, and says which.

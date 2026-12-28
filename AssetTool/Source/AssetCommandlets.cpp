@@ -287,10 +287,13 @@ int32 RunFileCommand (
 	const uint64 planned = commands.RequestPlan(Command);
 	assets::AssetCommandOutcome_D outcome = commands.WaitFor(planned);
 	size_t steps = 0u;
+	std::vector<FString> told;   // by the plan: the outcome says it again
 	if (const assets::AssetCommandPlan_D* const plan = commands.GetPlan(planned))
 	{
 		PrintPlan(Context, *plan, bDryRun);
 		steps = plan->Op.Steps.size();
+		told = plan->Notes;
+		told.insert(told.end(), plan->LeftBehind.begin(), plan->LeftBehind.end());
 	}
 	const bool bPlanned = outcome.State == assets::AssetCommandState_E::Applied;
 	bool bDone = bPlanned;
@@ -302,7 +305,12 @@ int32 RunFileCommand (
 	}
 	for (const SDiagnostic& problem : outcome.Problems)
 	{
-		PrintProblem(Context, problem);
+		const bool bTold = problem.Severity == ESeverity::Warning
+			&& std::ranges::any_of(told, [&] (const FString& Told) { return problem.Message.Contains(Told); });
+		if (!bTold)
+		{
+			PrintProblem(Context, problem);
+		}
 	}
 	if (!bPlanned && MayMeanFolder(Command))
 	{
