@@ -2619,6 +2619,7 @@ private:
 		{
 			NewFolders.push_back(Rebase(folder, From, *to));
 		}
+		std::vector<std::pair<Copy_D, std::optional<PrimaryName_D>>> made;
 		for (const FString& file : tree.Files)
 		{
 			if (IsMetaPath(file))
@@ -2631,14 +2632,24 @@ private:
 				continue;
 			}
 			const std::optional<SRecordId> record = FindRecord(file);
-			const std::optional<PrimaryName_D> name = record.has_value() ? GetNameOfFile(*record) : std::nullopt;
-			FString target = Rebase(file, From, *to);
+			made.emplace_back(
+				Copy_D { file, Rebase(file, From, *to), record, FindMeta(file), {}, From, *to },
+				record.has_value() ? GetNameOfFile(*record) : std::nullopt);
+		}
+		// The names that stay are given first: a primary asset gets one that none of them has.
+		for (const auto& [copy, name] : made)
+		{
+			(void)(name.has_value() || (Claim(copy.To, copy.From) && CheckLength(copy.To, false, copy.From)));
+		}
+		for (auto& [copy, name] : made)
+		{
 			if (name.has_value())
 			{
 				// The original keeps the name, so the copy gets the next free one.
-				target = FindNextName(target, false, name->Alias);
-				const FString now(GetAssetStem(GetMountPathLeaf(target)));
-				if (!TakeName(name->Alias, now, target, [] (SRecordId) { return false; }))
+				copy.To = FindNextName(copy.To, false, name->Alias);
+				const FString now(GetAssetStem(GetMountPathLeaf(copy.To)));
+				if (!TakeName(name->Alias, now, copy.To, [] (SRecordId) { return false; }) || !Claim(copy.To, copy.From)
+					|| !CheckLength(copy.To, false, copy.From))
 				{
 					continue;
 				}
@@ -2646,10 +2657,7 @@ private:
 				choice.Subject = name->Name;
 				choice.Proposed = now;
 			}
-			if (Claim(target, file) && CheckLength(target, false, file))
-			{
-				Copies.push_back(Copy_D { file, std::move(target), record, FindMeta(file), {}, From, *to });
-			}
+			Copies.push_back(std::move(copy));
 		}
 	}
 

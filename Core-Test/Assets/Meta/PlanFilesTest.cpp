@@ -801,6 +801,21 @@ TEST(PlanFilesTest, ACopiedFolderRefersToItself)
 		<< "the copied model says the old name of its texture as the original does: no command changes a glTF";
 }
 
+// A primary asset of a copied folder gets the next name that is free in it: also of what is copied with it and keeps its name.
+// (Fails when the new names are chosen before the ones that stay are known: two files would get the one.)
+TEST(PlanFilesTest, ANameThatACopyKeepsIsNotGivenToAnother)
+{
+	FileWorld_T world("Залишені імена");
+	world.WriteProject();
+	world.WriteAsset("/Project/Скарб/Кинджал.frt", "$type: FilesTest.Weapon\n", 20u);
+	world.WriteAsset("/Project/Скарб/Кинджал_1.frt", "$type: FilesTest.Relic\n", 21u);
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Скарб") }));
+	EXPECT_TRUE(world.Tree.Read("/Project/Скарб_1/Кинджал_2.frt").Contains("FilesTest.Weapon"));
+	EXPECT_TRUE(world.Tree.Read("/Project/Скарб_1/Кинджал_1.frt").Contains("FilesTest.Relic"));
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
 // The registry keeps one edge for the fields of a document that name the same asset, and every one of them is rewritten.
 // (Fails when only the field that the edge names is.)
 TEST(PlanFilesTest, EveryFieldOfACopyThatNamesACopyIsRewritten)
