@@ -1849,7 +1849,7 @@ TEST(ProblemList, WhatFailsToBuildIsAskedForAFewTimesASecondAndOnlyWhileItShows)
 		return std::make_shared<const std::vector<SDiagnostic>>(1u);
 	};
 	BuildProblems_T problems;
-	uint64 nowMs = 1000u;
+	uint64 nowMs = 1000000u;
 	const auto draw = [&] (uint32 Frames, bool bNeeded)
 	{
 		asked = 0u;
