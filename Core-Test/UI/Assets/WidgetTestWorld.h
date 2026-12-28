@@ -25,6 +25,7 @@ struct WidgetTestWorld_T : browsing::BrowsingWorld_T
 {
 	WidgetTestWorld_T ()
 	{
+		CountFramesApart();
 		ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
 		platform.Platform_ClipboardUserData = this;
 		platform.Platform_SetClipboardTextFn = [] (ImGuiContext* Context, const char* Text)
@@ -36,6 +37,18 @@ struct WidgetTestWorld_T : browsing::BrowsingWorld_T
 			return static_cast<WidgetTestWorld_T*>(Context->PlatformIO.Platform_ClipboardUserData)->Clipboard.CStr();
 		};
 		ImGui::GetIO().AddMousePosEvent(kNowhere, kNowhere);
+	}
+
+	// The tiles keep the number of the frame in which a drag ended, for Esc then clears no selection. A later test has a
+	// frame of the same number, with another Esc in it: so the frames of these tests have numbers of their own.
+	static void CountFramesApart ()
+	{
+		static int gWorlds = 0;
+		ImGuiContext& context = *ImGui::GetCurrentContext();
+		context.FrameCount = ++gWorlds * 100'000;
+		context.FrameCountEnded = context.FrameCount;
+		context.FrameCountPlatformEnded = context.FrameCount;
+		context.FrameCountRendered = context.FrameCount;
 	}
 
 	// Frames as the editor has them: first what was selected, then what is drawn.

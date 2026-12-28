@@ -35,22 +35,9 @@ struct BrowserWorld_T : test::WidgetTestWorld_T
 {
 	BrowserWorld_T ()
 	{
-		CountFramesApart();
 		State.TileSize = 6.0f;
 		DrawContent = [this] { WithHost([this] (const ui::AssetBrowserHost_H& Host) { Browser.Draw(Host); }); };
 		Run(4u);
-	}
-
-	// The tiles keep the number of the frame in which a drag ended, for Esc then clears no selection. A later test has a
-	// frame of the same number, with another Esc in it: so the frames of these tests have numbers of their own.
-	static void CountFramesApart ()
-	{
-		static int gWorlds = 0;
-		ImGuiContext& context = *ImGui::GetCurrentContext();
-		context.FrameCount = ++gWorlds * 100'000;
-		context.FrameCountEnded = context.FrameCount;
-		context.FrameCountPlatformEnded = context.FrameCount;
-		context.FrameCountRendered = context.FrameCount;
 	}
 
 	void WithHost (const std::function<void(const ui::AssetBrowserHost_H&)>& Use)
