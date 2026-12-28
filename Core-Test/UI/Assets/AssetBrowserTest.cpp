@@ -2002,4 +2002,68 @@ TEST(AssetBrowserTest, WhatWasWaitedForWhenTheBrowserWasHiddenIsNotSelected)
 	world.Run(30u);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" })) << "someone works with it by now";
 }
+
+TEST(AssetBrowserTest, ANameFieldStaysWhereItIsUntilTheTreeKnowsTheNewPath)
+{
+	FRT_TEST_MEMORY_POOL();
+	enum class Place_E : uint8
+	{
+		Row,        // of the folder that moves
+		RowBelow,   // of one in it
+		Tile,       // of one in it
+	};
+	for (const Place_E place : { Place_E::Row, Place_E::RowBelow, Place_E::Tile })
+	{
+		const int number = static_cast<int>(place);
+		HeldPool_T held;
+		BrowserWorld_T world(&held.Pool);
+		const auto waitForRow = [&] (const char* Folder)
+		{
+			return held.Pool.PumpUntil([&]
+			{
+				world.Run();
+				return world.Browser.GetTree().FindRow(Folder).has_value();
+			}, 10.0);
+		};
+		ASSERT_TRUE(waitForRow(kModels));
+		world.GoTo(place == Place_E::RowBelow ? "/Project/Models/Old" : kModels);
+		if (place == Place_E::Tile)
+		{
+			world.Run(30u);
+			world.ClickOn(world.TileAt("/Project/Models/Old"));
+		}
+		else
+		{
+			world.ClickOn(world.RowAt(place == Place_E::Row ? kModels : "/Project/Models/Old"));
+		}
+		world.Do(BrowserAction_E::Rename);
+		ASSERT_TRUE(world.Browser.GetNameField().IsOpen()) << number;
+		EXPECT_EQ(world.Browser.GetNameField().GetEdit()->bInTree, place != Place_E::Tile);
+		world.Type("Mi");
+
+		// All of the move comes in one commit, and the tree is made while more is typed.
+		held.Hold();
+		SAssetCommand move;
+		move.Kind = AssetCommandKind_E::Move;
+		move.Items.push_back({ .From = kModels, .To = "/Project/Things" });
+		world.Take(std::move(move));
+		world.Run(3u);
+		world.Type("ne");
+		world.Run(3u);
+		ASSERT_TRUE(world.Browser.GetNameField().IsOpen()) << number;
+		EXPECT_TRUE(world.Browser.GetNameField().IsDrawn()) << number;
+		EXPECT_EQ(world.Browser.GetNameField().GetEdit()->Stem, "Mine") << number;
+		held.Release();
+		ASSERT_TRUE(waitForRow("/Project/Things"));
+		world.Run(5u);
+		ASSERT_TRUE(world.Browser.GetNameField().IsOpen()) << number;
+		EXPECT_TRUE(world.Browser.GetNameField().IsDrawn()) << number;
+		EXPECT_FALSE(world.Browser.GetTree().FindRow(kModels));
+		world.Press(ImGuiKey_Enter);
+		ASSERT_EQ(world.Commands.size(), 2u) << number;
+		EXPECT_EQ(world.Commands[1].Items[0].From, place == Place_E::Row ? "/Project/Things" : "/Project/Things/Old");
+		EXPECT_EQ(world.Commands[1].Items[0].To, place == Place_E::Row ? "/Project/Mine" : "/Project/Things/Mine");
+		world.Browser.ShutDown();
+	}
+}
 #endif

@@ -202,8 +202,12 @@ void AssetPane_T::Update (const AssetPaneHost_H& Host)
 			}
 		}
 		NamedEntry = edit->Entry;
-		// Nothing moves away from under the name that is typed, once the folder where that is done is listed.
-		if (Asked == Host.Search)
+		// Nothing moves away from under the name that is typed, once the folder where that is done is listed. One that moved
+		// meanwhile is listed when the tree has it at its new place.
+		const bool bUnknown = Host.Search.IsPlain() && !Host.Search.Folder.IsEmpty()
+			&& Host.Tree->GetRevision() < Host.View.GetRevision()
+			&& Host.Tree->Find(Host.Search.Folder) == assets::kNoFolder;
+		if (Asked == Host.Search || bUnknown)
 		{
 			return;
 		}

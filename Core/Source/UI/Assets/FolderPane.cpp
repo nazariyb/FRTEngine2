@@ -35,8 +35,9 @@ constexpr float kBusyAlpha = 0.45f;     // of a folder that waits for a command
 
 void FolderPane_T::SetExpanded (const FolderPaneHost_H& Host, FStringView Folder, bool bExpand)
 {
+	const bool bWasBefore = !bExpand && OpenBefore.erase(FString(Folder)) != 0u;
 	const bool bChanged = bExpand ? Open.insert(FString(Folder)).second : Open.erase(FString(Folder)) != 0u;
-	if (bChanged)
+	if (bChanged || bWasBefore)
 	{
 		WriteExpanded(Host.Expanded);
 	}
@@ -76,6 +77,7 @@ void FolderPane_T::Follow (const assets::FolderStep_D& Step, std::vector<FString
 		if (path)
 		{
 			moved.push_back(std::move(*path));
+			OpenBefore.insert(Folder);
 		}
 		return path.has_value();
 	});
@@ -128,6 +130,11 @@ void FolderPane_T::ApplyRequests (const FolderPaneHost_H& Host)
 
 void FolderPane_T::ListRows (const FolderPaneHost_H& Host)
 {
+	if (!OpenBefore.empty() && Host.Tree->GetRevision() >= Host.View.GetRevision())
+	{
+		OpenBefore.clear();
+		bListed = false;
+	}
 	if (bListed && ListedTree == Host.Tree)
 	{
 		return;
@@ -139,7 +146,7 @@ void FolderPane_T::ListRows (const FolderPaneHost_H& Host)
 	for (uint32 node = 0u; node < nodes.size();)
 	{
 		Visible.push_back(node);
-		node = Open.contains(nodes[node].Path) ? node + 1u : nodes[node].End;
+		node = IsOpen(nodes[node].Path) ? node + 1u : nodes[node].End;
 	}
 }
 
@@ -148,7 +155,7 @@ void FolderPane_T::TakeArrows (const FolderPaneHost_H& Host, uint32 Place, Folde
 	const std::span<const assets::FolderNode_D> nodes = Host.Tree->GetNodes();
 	const uint32 node = Visible[Place];
 	const assets::FolderNode_D& folder = nodes[node];
-	const bool bOpen = !IsLeaf(*Host.Tree, node) && Open.contains(folder.Path);
+	const bool bOpen = !IsLeaf(*Host.Tree, node) && IsOpen(folder.Path);
 	if (ImGui::IsKeyPressed(ImGuiKey_RightArrow))
 	{
 		if (bOpen)
@@ -183,7 +190,7 @@ void FolderPane_T::DrawRow (const FolderPaneHost_H& Host, uint32 Place, FolderPa
 	const assets::FolderNode_D& folder = Host.Tree->GetNodes()[node];
 	const assets::SelectionEntry_D entry { {}, folder.Path };
 	const bool bLeaf = IsLeaf(*Host.Tree, node);
-	const bool bOpen = !bLeaf && Open.contains(folder.Path);
+	const bool bOpen = !bLeaf && IsOpen(folder.Path);
 	const float em = ImGui::GetFontSize();
 	const float line = ImGui::GetTextLineHeight();
 
@@ -266,7 +273,7 @@ void FolderPane_T::DrawRow (const FolderPaneHost_H& Host, uint32 Place, FolderPa
 		ImGui::SetCursorScreenPos(ImVec2(left + em, min.y));
 		DrawAssetPicture(icon, ImTextureID_Invalid, line);
 		ImGui::SetCursorScreenPos(ImVec2(left + em + line + em * 0.25f, min.y));
-		if (Host.NameField.IsFor(entry) && Host.NameField.GetEdit()->bInTree)
+		if (NamedFolder && *NamedFolder == folder.Path && Host.NameField.IsOpen())
 		{
 			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(em * 0.2f, 0.0f));
 			Input.Named = Host.NameField.Draw(Host.View, max.x - ImGui::GetCursorScreenPos().x);
@@ -334,8 +341,12 @@ FolderPaneInput_D FolderPane_T::Draw (const FolderPaneHost_H& Host)
 	}
 	if (const NameEdit_D* const edit = Host.NameField.GetEdit(); edit != nullptr && edit->bInTree)
 	{
-		(void)include(edit->Path);
-		NamedFolder = edit->Path;
+		// One that moved meanwhile keeps its row until the tree has it at its new place.
+		if (!NamedFolder || Host.Tree->Find(edit->Path) != assets::kNoFolder)
+		{
+			NamedFolder = edit->Path;
+		}
+		(void)include(*NamedFolder);
 	}
 	else if (const std::optional<FString> named = std::exchange(NamedFolder, std::nullopt);
 		named && !ToScroll && bPaneFocused && !ImGui::IsAnyMouseDown() && include(*named))

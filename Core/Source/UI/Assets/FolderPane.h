@@ -86,6 +86,11 @@ private:
 	};
 
 
+	[[nodiscard]] bool IsOpen (const FString& Folder) const
+	{
+		return Open.contains(Folder) || OpenBefore.contains(Folder);
+	}
+
 	void ReadExpanded (const std::vector<FString>& Expanded);
 	void SetExpanded (const FolderPaneHost_H& Host, FStringView Folder, bool bExpand);
 	void WriteExpanded (std::vector<FString>& Expanded);
@@ -95,6 +100,7 @@ private:
 	void TakeArrows (const FolderPaneHost_H& Host, uint32 Place, FolderPaneInput_D& Input);
 
 	FStringSet Open;
+	FStringSet OpenBefore;                                    // under their old paths, until the tree has the new ones
 	std::vector<uint32> Visible;                              // into the tree's nodes
 	std::shared_ptr<const assets::FolderTree_T> ListedTree;   // that Visible is of
 	bool bRead = false;                                       // Open was read from the host
@@ -102,7 +108,7 @@ private:
 	std::optional<FString> ToReveal;
 	std::optional<FString> ToExpand;
 	std::optional<FString> ToScroll;
-	std::optional<FString> NamedFolder;   // whose name was typed here in the last frame
+	std::optional<FString> NamedFolder;   // whose name is typed here, or was in the last frame: as the tree calls it
 	std::vector<Row_D> Rows;              // of the last frame
 	FolderDropTargets_T Targets;
 	bool bPaneFocused = false;
