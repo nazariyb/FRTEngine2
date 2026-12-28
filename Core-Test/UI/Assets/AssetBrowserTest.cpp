@@ -1390,6 +1390,12 @@ TEST(AssetBrowserTest, AFolderIsTakenOutOfASearchOnceItIsWhole)
 	world.Type("dir:/Project/Models rust");
 	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "rust" }));
 	EXPECT_FALSE(world.Says("dir:/Project/Models"));
+	// So it does when nothing else changes by it: the same search, put over the whole field.
+	world.Press(ImGuiKey_A, ImGuiMod_Ctrl);
+	world.Type("dir:/Project/Models rust");
+	EXPECT_EQ(world.Browser.GetSearch(), (BrowserSearch_D { kModels, "rust" }));
+	EXPECT_FALSE(world.Says("dir:/Project/Models"));
+	EXPECT_TRUE(world.Says("rust"));
 	world.Press(ImGuiKey_Escape);
 	world.Type("dir:/Project/Models");
 	world.Press(ImGuiKey_Enter);
