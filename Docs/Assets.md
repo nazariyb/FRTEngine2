@@ -3537,6 +3537,25 @@ has nothing left, and the others as they were written.
 <!-- M11, W: end -->
 
 <!-- M11, C1: the runner, the history, create, import, move, duplicate, delete, save. The rows of `move`, `delete` and `duplicate` go after `new-meta`'s in both tables -->
+The verbs about whole files make the command that the browser's menus make. An asset or folder is named by its mount path, its
+path on disk or, an asset, its GUID. Where something goes is a folder when it is one, ends in `/`, is a mount or is there for
+several things, and what comes keeps its name in it; else it is the new path. An asset goes nowhere where it would be none,
+as under a name without its extension, which a folder that is not there yet has when the `/` is forgotten. Each verb plans the
+command and names what a dialog would show: who uses a file that goes, what stays behind although one that moves names it by
+its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists the steps too and writes nothing,
+is for whoever wants to see it first. It takes the writer lock like the verb itself, so neither runs beside an open editor or
+with `--ci`. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0 done, 1 refused or not
+applied, with the reasons, 2 for arguments that name no such command, 4 while another process owns the mount.
+
+| Verb | What it does |
+|---|---|
+| `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). What names a file by its path alone, as a glTF does its images, loses it when only one of the two moves: `--together` takes both |
+| `duplicate <asset\|folder>... [--to=<path>] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. The original may lie in a mount that the run only reads, as `/Engine` for a project's |
+| `delete <asset\|folder>... [--dry-run]` | to the system's trash, through the version control system, with the metas. Whoever refers to them is named and then has a reference to nothing (`REF001`): `consolidate` puts another asset in the place of one that is still used |
+
+| Verb | `--json` lines and fields |
+|---|---|
+| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`) |
 <!-- M11, C1: end -->
 
 <!-- M11, C2: consolidate, replace, refresh, prune, extract, confirm a rename. The rows of its verbs go after `resave`'s in both tables -->

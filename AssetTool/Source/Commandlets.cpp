@@ -36,6 +36,10 @@ constexpr FStringLiteral SizeOptions[] = { "target", "top", "ddc" };
 
 // ---------------- Moving, copying and deleting assets ----------------
 
+constexpr FStringLiteral kMoveOptions[] = { "together", "dry-run" };
+constexpr FStringLiteral kDuplicateOptions[] = { "to", "dry-run" };
+constexpr FStringLiteral kDeleteOptions[] = { "dry-run" };
+
 // ---------------- Changing references ----------------
 
 // ---------------- References in the source code ----------------
@@ -246,6 +250,26 @@ constexpr SCommandlet Commandlets[] = {
 	// (AssetCommandRunner.h); with --dry-run they print its plan and write nothing.
 
 	// ---------------- Moving, copying and deleting assets (AssetCommandlets.cpp) ----------------
+	{
+		"move", &RunMove,
+		"move <asset|folder>... <to> [--together] [--dry-run]: moves or renames files and folders (a mount path, a path on disk or "
+		"an asset's GUID) with their metas, companions and rule files: into <to> where that is a folder or ends in '/', else to it "
+		"as the new path; whoever names them by GUID goes on finding them; --together takes along what names one of them by "
+		"its path, as a glTF does its images, and what they so name",
+		true, kMoveOptions, false, false
+	},
+	{
+		"duplicate", &RunDuplicate,
+		"duplicate <asset|folder>... [--to=<path>] [--dry-run]: copies with GUIDs of their own, beside each original under the next "
+		"free name or to <path>, read as move's <to>; what a copied folder's files say of one another they say of the copies",
+		true, kDuplicateOptions, false, false
+	},
+	{
+		"delete", &RunDelete,
+		"delete <asset|folder>... [--dry-run]: moves files and folders to the system's trash, through the version control system, "
+		"with their metas, and names whoever refers to them, which keeps nothing from being deleted",
+		true, kDeleteOptions, false, false
+	},
 
 	// ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
 

@@ -36,10 +36,12 @@
  *   refusal makes the document read-only, naming the owner the provider reports (StatusOf). Busy refuses that edit only.
  *   The VCS's calls spawn processes, so the editor's CDocumentSet runs them on a worker (PrepareCheckOut, RunCheckOut,
  *   FinishCheckOut) while the edit waits in its queue; Apply runs them at once only where no pool is given.
- * - Save writes EmitDocument's canonical bytes as one journalled op of the owner root's CAssetWriter ("save-document": the
- *   writer's check-out, WriteFileAtomic, the operation journal), with the bytes last read as the step's precondition, so a
- *   file changed meanwhile is never overwritten (the save fails stale: Revert takes the new version). The meta is never
- *   written. Revert reads the file again and drops both stacks.
+ * - A document does not write its file. BeginSave gives the canonical bytes (EmitDocument), MakeSaveOp the operation that
+ *   writes them, with the bytes last read as its step's precondition, so a file changed meanwhile is never overwritten (the
+ *   save fails stale: Revert takes the new version), and EndSave takes what became of it. The runner of the asset commands
+ *   (Meta/AssetCommandRunner.h) puts the operation into the one queue of all that write; meanwhile the document can be
+ *   edited, and one that was stays dirty. The meta is never written. Revert reads the file again and drops both stacks.
+ * - A document follows its file when a command moves it (FollowFile), and keeps its edits and both stacks.
  *
  * The granularity. An edit's FieldPath is canonicalised (CanonicalReflectedPath: a former name, e.g. in an undo record kept
  * across a rename, names its field). Its unit root is the first prefix whose value merges whole (GetMergeUnit: a nested
@@ -57,10 +59,7 @@
  * object's own map or a nested own map; other `$`-keys are never touched, at any depth ([G5], [G7]: a nested `$version`
  * stays as written), and unknown keys stay where they are.
  *
- * Threads: the main thread (the editor applies commands at frame start), except RunCheckOut (any thread). Save runs the
- * writer's op on the main thread: the owner root's writer is CAssetRepairs', which runs its own ops on a worker one job at a
- * time, and nothing lets another op join that queue yet, so the save waits while the lifecycle works (GetWriteAccess's
- * bBusy) rather than share the writer with a job. Not copyable.
+ * Threads: the main thread (the editor applies commands at frame start), except RunCheckOut (any thread). Not copyable.
  */
 namespace frt::jobs
 {
@@ -73,7 +72,6 @@ namespace frt::assets
 class CAssetWriter;
 class CMountTable;
 class DocumentSnapshot_D;
-struct SAssetCommandResult;
 
 
 // Who writes a document's file in this process (IDataDocumentHost::GetWriteAccess).
@@ -99,10 +97,25 @@ public:
 	// Where CDocumentSet runs a document's first check-out (the VCS calls spawn processes, which never run on the owner
 	// thread: VcsProvider.h). Null: at once, on the calling thread (a tool host, a test).
 	[[nodiscard]] virtual jobs::CWorkerPool* GetWorkerPool () { return nullptr; }
-	// Before Save runs its op (the editor registers the expected writes with the file watcher), and after it changed the disk.
+	// Not asked any more: the queue that runs a save tells the file watcher and the registry itself (CAssetRepairs).
 	virtual void BeforeWrite (const SAssetOp& /*Op*/) {}
 	virtual void AfterWrite (const SAssetOp& /*Op*/) {}
 };
+
+
+// What a save writes: a document as it was at one moment (CDataDocument::BeginSave).
+struct DocumentSave_D
+{
+	FString Text;           // the canonical bytes
+	uint64 Revision = 0u;   // the document's then
+};
+
+
+// The operation that writes Save to the file at MountPath, which must hold the bytes of Prior until then.
+[[nodiscard]] FRT_CORE_API SAssetOp MakeSaveOp (
+	FStringView MountPath,
+	const DocumentSave_D& Save,
+	const hash::SContentHash& Prior);
 
 
 /**
@@ -236,22 +249,27 @@ public:
 	// VCS was busy (that edit only).
 	bool FinishCheckOut (const SCheckOutOutcome& Outcome, FString* OutError);
 
-	// The canonical bytes Save would write (EmitDocument of GetTree with the document's type).
+	// The canonical bytes a save would write (EmitDocument of GetTree with the document's type).
 	[[nodiscard]] bool Emit (FString& Out, SDiagnostic* OutError = nullptr) const;
 	/**
-	 * Writes the document through the host's writer (see the class comment). True when the file holds the canonical bytes
-	 * afterwards (also when they were there already); false with OutError otherwise: read-only, no writer, a busy writer
-	 * (bOutBusy: try again later), the VCS refused (VCS002), the file changed since it was read (stale), too large for one
-	 * journalled step. OutResult: the writer's result when it ran.
+	 * Takes what a save is to write, as the document is now (see the class comment). False with OutError: read-only, not to be
+	 * written canonically, or too large for one journalled step. True: a save is under way until EndSave, which every
+	 * BeginSave that gave true is to be followed by, in the same order. Several may be under way at once.
 	 */
-	bool Save (FString* OutError = nullptr, bool* bOutBusy = nullptr, SAssetCommandResult* OutResult = nullptr);
+	[[nodiscard]] bool BeginSave (DocumentSave_D& Out, FString* OutError = nullptr);
+	// bWritten: the file holds Save's bytes now, and the document is dirty only if it was edited since they were taken. It may
+	// come after an EndSave that said no: an op that stopped halfway was finished. Nothing when the file was read again since.
+	void EndSave (const DocumentSave_D& Save, bool bWritten);
+	[[nodiscard]] bool IsSaving () const noexcept { return !SavesUnderWay.empty(); }
+	// Its file has moved to NewMountPath, with the bytes that it had.
+	void FollowFile (FStringView NewMountPath);
 	// Reads the file again (a document whose file changed, or edits to drop); both stacks are emptied. It also asks again
 	// whether the document may be written: read-only from a refused check-out ends (the next edit asks the VCS again), while
 	// what the file (TYPE005, a failed upgrade) or the process (GetWriteAccess) says stays. False, with OutError and the
 	// document as it was, when the file cannot be read or parsed.
 	bool Revert (FString* OutError = nullptr);
 
-	// The last thing Save, Revert or a queued command said about this document (the inspector's status line).
+	// The last thing a save, a revert or a queued command said about this document (the inspector's status line).
 	[[nodiscard]] const FString& GetStatus () const noexcept { return Status; }
 	[[nodiscard]] bool IsStatusError () const noexcept { return bStatusIsError; }
 	void SetStatus (FString Text, bool bError);
@@ -280,9 +298,11 @@ private:
 	FString SavedText;             // EmitDocument's bytes when last read or saved: IsDirty compares with them
 	hash::SContentHash DiskHash;   // hash::HashContent of the file's bytes when last read or saved
 	uint64 Revision = 0u;
+	uint64 ReadRevision = 0u;   // when the file was read last (Open, Revert)
 	bool bDirty = false;
 	bool bReadOnly = false;
 	bool bCheckedOut = false;
+	std::vector<uint64> SavesUnderWay;   // the revision that each writes
 	FString ReadOnlyReason;
 	std::vector<SDiagnostic> OpenProblems;
 	std::vector<SDiagnostic> Problems;
