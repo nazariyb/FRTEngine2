@@ -24,6 +24,7 @@
 #include <set>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "../Discovery/DiscoveryTestUtils.h"
@@ -40,7 +41,10 @@
 #include "Assets/Registry/RegistryRecords.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Timestamp.h"
 #include "Reflect/DataTreeJson.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -856,6 +860,63 @@ TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReported)
 	EXPECT_TRUE(bTold);
 	ExpectAsNew(*registry, tree);
 	registry->ShutDown();
+	frt::test::discovery::RemoveJunction(link);
+}
+
+// The meta of another file is written while the scan reads it, so the scan converts its folders a second time.
+TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReportedByAScanThatReadsAMetaAgain)
+{
+	CMetaTree tree("Двічі");
+	tree.WritePng("Каміння/Колір.png");
+	tree.WriteMeta("Каміння/Колір.png", MetaText(GuidA));
+	jobs::CWorkerPool pool(MakePoolDesc());
+	SAssetRegistryDesc desc;
+	desc.Mounts = tree.Mounts();
+	desc.Pool = &pool;
+	desc.RetryDelayMs = 300u;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+
+	tree.Rename("Каміння", "Скелі");
+	const std::filesystem::path link = tree.Tree.ProjectContent() / FStringView("Каміння").ToPath();
+	ASSERT_TRUE(frt::test::discovery::MakeJunction(link, tree.Tree.ProjectContent() / FStringView("Скелі").ToPath()));
+	tree.WritePng("Новий.png");
+	tree.WriteMeta("Новий.png", MetaText(GuidB));
+	const HANDLE held = CreateFileW(
+		(tree.Tree.ProjectContent() / FStringView("Новий.png.meta").ToPath()).c_str(), GENERIC_READ, 0u, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(held, INVALID_HANDLE_VALUE);
+	const uint64 read = registry.GetCounters().MetasRead;
+	(void)registry.ScanPathsSynchronous(std::vector<FString> { "/Project" }, 0.0);
+	const uint64 deadline = platform::MakeDeadline(30.0);
+	const auto frame = [&]
+	{
+		(void)pool.PumpCompletions();
+		registry.Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	};
+	while (registry.GetCounters().MetasRead < read + 2u && platform::ReadTimestamp() < deadline)
+	{
+		frame();
+	}
+	EXPECT_EQ(registry.GetCounters().MetasRead, read + 2u) << "the moved file's, and the held one";
+	CloseHandle(held);
+	while (!registry.IsIdle() && platform::ReadTimestamp() < deadline)
+	{
+		frame();
+	}
+	EXPECT_EQ(registry.GetCounters().MetasRead, read + 3u);
+	EXPECT_EQ(PathOf(registry.Live(), GuidA), "/Project/Скелі/Колір.png");
+	EXPECT_EQ(PathOf(registry.Live(), GuidB), "/Project/Новий.png");
+	bool bTold = false;
+	registry.Live().ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic&)
+	{
+		bTold = bTold || Subject == FStringView("/Project/Каміння");
+	});
+	EXPECT_TRUE(bTold);
+	ExpectAsNew(registry, tree);
+	registry.ShutDown();
 	frt::test::discovery::RemoveJunction(link);
 }
 
