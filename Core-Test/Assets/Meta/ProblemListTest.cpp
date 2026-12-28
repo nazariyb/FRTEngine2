@@ -1342,7 +1342,8 @@ public:
 		(void)Documents.ApplyPending();
 		const uint64 nowMs = GetLifecycleNowMs();
 		Fixes.Update(
-			*Commands, ListUnfinishedOperations(*Rig.Registry->GetRepairs()), LinesMs != 0u ? LinesMs : nowMs, nowMs);
+			*Commands, &Documents, ListUnfinishedOperations(*Rig.Registry->GetRepairs()),
+			LinesMs != 0u ? LinesMs : nowMs, nowMs);
 	}
 
 	// Frames until bDone says so; false: it never did.
@@ -1421,6 +1422,36 @@ public:
 				return Started.State == ProblemFixState_E::Fixing && Started.DoneMs == 0u;
 			});
 		}));
+	}
+
+	// Presses it, and nothing more: what it began has yet to run.
+	void Begin (const SProblemEntry& Entry, const SProblemFixIt& Fix)
+	{
+		const SProblemEntry* const entry = &Entry;
+		Fixes.Start(Fix, { &entry, 1u }, *Commands, &Documents);
+	}
+
+	// What the inspector sends for a field that was typed into.
+	uint64 Edit (const SAssetId& Target, FStringView Field, FStringView Value)
+	{
+		SAssetCommand edit;
+		edit.Kind = AssetCommandKind_E::Edit;
+		edit.Target = Target;
+		edit.Edit.FieldPath = FString(Field);
+		EXPECT_TRUE(reflect::ParseYaml(Value, edit.Edit.Value));
+		return Commands->Submit(std::move(edit));
+	}
+
+	// The commands that were asked for have ended.
+	[[nodiscard]] bool Settle ()
+	{
+		return Run([this]
+		{
+			return std::none_of(Fixes.GetAll().begin(), Fixes.GetAll().end(), [] (const ProblemFix_D& Started)
+			{
+				return Started.State == ProblemFixState_E::Fixing && Started.DoneMs == 0u;
+			});
+		}) && Run([this] { return !Documents.HasPending(); });
 	}
 
 	CRig Rig;
@@ -1920,6 +1951,84 @@ TEST(ProblemList, ARowsFieldIsThatOfTheRowThatRefersWhateverTheKeysOfOthers)
 		{
 			EXPECT_NE(fix.Kind, EProblemFixKind::Apply) << fix.Label.CStr();
 		}
+	}
+}
+
+// Two buttons pressed one right after the other: the second one finds the document as the first one is about to leave it.
+TEST(ProblemList, FixesOfOneDocumentAreEachSavedThoughTheyArePressedAtOnce)
+{
+	// The second one is pressed as soon as the first one is, or that many frames later: the first one's change stands in the
+	// document by then and is not saved yet.
+	for (const uint32 later : { 0u, 1u, 2u, 3u })
+	{
+		SCOPED_TRACE(later);
+		BrokenProject_T project;
+		const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Нема.png }}", kUnknownGuid);
+		const FString other = "{ $asset: 05d1a2b3c4d5e6f708192a3b4c5d6e7f, path: /Project/Textures/Немає теж.png }";
+		project.WriteAsset(
+			"Materials/Двічі.frt",
+			FString::Format("{}normal:\n  texture: {}\nroughness: 0.5\n", MaterialText(lost), other));
+		FixWorld_T world(project.Tree, project.Vcs);
+		ASSERT_TRUE(world.Rig.bOpened);
+		world.List();
+		const FString path = P("Materials/Двічі.frt");
+		const SProblemEntry albedo = TakeProblem(world.Entries, kRef001, path, "albedo.texture");
+		const SProblemEntry normal = TakeProblem(world.Entries, kRef001, path, "normal.texture");
+		ASSERT_TRUE(albedo.Id.IsValid() && normal.Id.IsValid()) << Describe(world.Entries).CStr();
+		world.Begin(albedo, world.FindFix(albedo, "Clear"));
+		for (uint32 frame = 0u; frame < later; ++frame)
+		{
+			world.Frame();
+		}
+		world.Begin(normal, world.FindFix(normal, "Clear"));
+		ASSERT_TRUE(world.Settle());
+		const FString text = project.Tree.Read("Materials/Двічі.frt");
+		EXPECT_FALSE(text.Contains("$asset")) << text.CStr();
+		EXPECT_TRUE(text.Contains("roughness: 0.5")) << text.CStr();
+		EXPECT_FALSE(world.Documents.Find(albedo.Id)->IsDirty());
+		world.List();
+		EXPECT_TRUE(world.Fixes.GetAll().empty()) << world.Fixes.GetAll().front().Text.CStr();
+	}
+}
+
+// A document may have no unsaved changes and still be about to: an edit waits for the next frame, or until its file is checked
+// out. And one may come right after the fix, before that is saved. Neither goes into the file with the fix.
+TEST(ProblemList, AnEditThatIsAskedForAroundAFixIsNotSavedWithIt)
+{
+	for (const bool bBefore : { true, false })
+	{
+		SCOPED_TRACE(bBefore ? "before the fix" : "after it");
+		BrokenProject_T project;
+		const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Нема.png }}", kUnknownGuid);
+		project.WriteAsset("Materials/Іржавий.frt", MaterialText(lost));
+		FixWorld_T world(project.Tree, project.Vcs);
+		ASSERT_TRUE(world.Rig.bOpened);
+		world.List();
+		const SProblemEntry entry = TakeProblem(world.Entries, kRef001, P("Materials/Іржавий.frt"), "albedo.texture");
+		ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+		SDiagnostic problem;
+		ASSERT_NE(world.Documents.Open(entry.Id, entry.Asset, &problem), nullptr) << problem.Message.CStr();
+		const SProblemFixIt clear = world.FindFix(entry, "Clear");
+		if (bBefore)
+		{
+			(void)world.Edit(entry.Id, "roughness", "0.25");
+			world.Begin(entry, clear);
+		}
+		else
+		{
+			world.Begin(entry, clear);
+			(void)world.Edit(entry.Id, "roughness", "0.25");
+		}
+		ASSERT_TRUE(world.Settle());
+		const FString text = project.Tree.Read("Materials/Іржавий.frt");
+		EXPECT_FALSE(text.Contains("roughness")) << "nobody asked to save it: " << text.CStr();
+		const CDataDocument& document = *world.Documents.Find(entry.Id);
+		EXPECT_TRUE(document.IsDirty());
+		EXPECT_FALSE(document.GetTree().GetRoot().Find("albedo.texture.$asset").IsValid()) << "the fix is in it";
+		const ProblemFix_D* const fix = world.Fixes.Find(entry.Problem);
+		ASSERT_NE(fix, nullptr);
+		EXPECT_EQ(fix->State, ProblemFixState_E::Unsaved);
+		EXPECT_TRUE(fix->Text.Contains("saved")) << fix->Text.CStr();
 	}
 }
 

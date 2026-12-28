@@ -364,7 +364,7 @@ inline constexpr uint64 kFixOutcomeTimeoutMs = 30000u;
 enum class ProblemFixState_E : uint8
 {
 	Fixing,       // the command waits or runs, or no list was made since it ended
-	Unsaved,      // the document has the change, and other unsaved ones: the problem goes when it is saved
+	Unsaved,      // the document has the change, and other unsaved ones: the problem goes when all are saved
 	Refused,      // nothing was written
 	NotApplied,   // given up
 	NoChange      // it was applied, and a list made long after it still has the problem
@@ -381,12 +381,15 @@ struct ProblemFix_D
 	ProblemOrigin_E Origin = ProblemOrigin_E::Validation;
 	FString Label;   // of the fix-it
 	ProblemFixState_E State = ProblemFixState_E::Fixing;
-	FString Text;                // the reason, with every state but Fixing
-	uint64 Ticket = 0u;          // AssetCommands_T::Submit's
-	uint64 SaveTicket = 0u;      // of the save that follows an edit; 0: none
-	SAssetId Document;           // that an edit is of
-	bool bLeftUnsaved = false;   // the document had unsaved changes before
-	uint64 DoneMs = 0u;          // when the command was first seen to have been applied; 0: not yet
+	FString Text;                                   // the reason, with every state but Fixing
+	uint64 Ticket = 0u;                             // AssetCommands_T::Submit's
+	uint64 SaveTicket = 0u;                         // of the save that follows an edit; 0: none
+	SAssetId Document;                              // that an edit is of
+	FString DocumentPath;                           // its mount path
+	uint64 EditNumber = 0u;                         // the edit's: CDocumentSet::GetLastEdit
+	bool bLeftUnsaved = false;                      // the document has unsaved changes besides
+	std::shared_ptr<const SProblemFixIt> Waiting;   // the edit, until it is its turn; null: its command was submitted
+	uint64 DoneMs = 0u;                             // when the command was first seen to have been applied; 0: not yet
 
 	[[nodiscard]] bool operator== (const ProblemFix_D&) const = default;
 };
@@ -404,7 +407,8 @@ class FRT_CORE_API ProblemFixes_T
 public:
 	/**
 	 * Submits Fix's command (EProblemFixKind::Apply) for the entries that it was offered for. An edit opens the document if it is
-	 * not open, and is saved at once unless the document had unsaved changes before: those are the user's to save.
+	 * not open, and is saved at once unless the document has unsaved changes besides: those are the user's to save. It waits
+	 * until nothing else is asked of the document and the fix before it is saved, so that each knows which changes are its own.
 	 */
 	void Start (
 		const SProblemFixIt& Fix,
@@ -412,7 +416,12 @@ public:
 		AssetCommands_T& Commands,
 		CDocumentSet* Documents);
 	// Once a frame. More: the lines beside the list, as they were at MoreMs (GetLifecycleNowMs, as NowMs).
-	void Update (AssetCommands_T& Commands, std::span<const SProblemEntry> More, uint64 MoreMs, uint64 NowMs);
+	void Update (
+		AssetCommands_T& Commands,
+		CDocumentSet* Documents,
+		std::span<const SProblemEntry> More,
+		uint64 MoreMs,
+		uint64 NowMs);
 	// Once for each new list, made from a view that was acquired at ListMs.
 	void TakeList (std::span<const SProblemEntry> Entries, uint64 ListMs);
 	// Null: no fix-it of it was pressed, or it is over.
@@ -424,6 +433,8 @@ public:
 	[[nodiscard]] const std::vector<ProblemFix_D>& GetAll () const noexcept { return Fixes; }
 
 private:
+	// Submits the edits whose turn it is.
+	void SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Documents);
 	// What lines that were made at LinesMs say about the fixes of what they list.
 	void CheckLines (std::span<const SProblemEntry> Lines, uint64 LinesMs, bool bList);
 

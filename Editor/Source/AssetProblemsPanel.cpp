@@ -445,7 +445,8 @@ void CAssetProblemsPanel::UpdateFixes (const EditorContext_H& Context)
 {
 	if (Context.Commands != nullptr && !Fixes.GetAll().empty())
 	{
-		Fixes.Update(*Context.Commands, Lines, BuildProblems.GetAskedMs(), assets::GetLifecycleNowMs());
+		Fixes.Update(
+			*Context.Commands, &Context.Documents, Lines, BuildProblems.GetAskedMs(), assets::GetLifecycleNowMs());
 	}
 	if (Fixes.GetAll() != ShownFixes)
 	{

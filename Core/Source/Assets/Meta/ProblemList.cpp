@@ -1576,27 +1576,14 @@ void ProblemFixes_T::Start (
 {
 	ProblemFix_D started;
 	started.Label = Fix.Label;
-	if (Fix.Command.Kind == AssetCommandKind_E::Edit && Documents != nullptr && !Entries.empty())
+	const bool bEdit = Fix.Command.Kind == AssetCommandKind_E::Edit && Documents != nullptr && !Entries.empty();
+	if (bEdit)
 	{
-		const SAssetId document { Fix.Command.Target.Guid, 0u };
-		SDiagnostic problem;
-		CDataDocument* open = Documents->Find(document);
-		if (open == nullptr)
-		{
-			open = Documents->Open(document, Entries.front()->Asset, &problem);
-		}
-		if (open == nullptr)
-		{
-			started.State = ProblemFixState_E::Refused;
-			started.Text = problem.Message;
-		}
-		else
-		{
-			started.bLeftUnsaved = open->IsDirty();
-			started.Document = document;
-		}
+		started.Document = SAssetId { Fix.Command.Target.Guid, 0u };
+		started.DocumentPath = Entries.front()->Asset;
+		started.Waiting = std::make_shared<const SProblemFixIt>(Fix);
 	}
-	if (started.State == ProblemFixState_E::Fixing)
+	else
 	{
 		started.Ticket = Commands.Submit(Fix.Command);
 	}
@@ -1622,10 +1609,48 @@ void ProblemFixes_T::Start (
 	std::sort(
 		Fixes.begin(), Fixes.end(),
 		[] (const ProblemFix_D& A, const ProblemFix_D& B) { return MakeProblemKey(A) < MakeProblemKey(B); });
+	if (bEdit)
+	{
+		SubmitEdits(Commands, *Documents);
+	}
+}
+
+void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Documents)
+{
+	for (ProblemFix_D& fix : Fixes)
+	{
+		if (fix.Waiting == nullptr || Documents.HasPending(fix.Document)
+			|| std::any_of(Fixes.begin(), Fixes.end(), [&fix] (const ProblemFix_D& Other)
+			{
+				return Other.State == ProblemFixState_E::Fixing && Other.DoneMs == 0u && Other.Waiting == nullptr
+					&& Other.Document == fix.Document;
+			}))
+		{
+			continue;
+		}
+		const std::shared_ptr<const SProblemFixIt> edit = std::move(fix.Waiting);
+		fix.Waiting = nullptr;
+		SDiagnostic problem;
+		const CDataDocument* open = Documents.Find(fix.Document);
+		if (open == nullptr)
+		{
+			open = Documents.Open(fix.Document, fix.DocumentPath, &problem);
+		}
+		if (open == nullptr)
+		{
+			fix.State = ProblemFixState_E::Refused;
+			fix.Text = problem.Message;
+			continue;
+		}
+		fix.bLeftUnsaved = open->IsDirty();
+		fix.Ticket = Commands.Submit(edit->Command);
+		fix.EditNumber = Documents.GetLastEdit(fix.Document);
+	}
 }
 
 void ProblemFixes_T::Update (
 	AssetCommands_T& Commands,
+	CDocumentSet* Documents,
 	std::span<const SProblemEntry> More,
 	uint64 MoreMs,
 	uint64 NowMs)
@@ -1633,7 +1658,7 @@ void ProblemFixes_T::Update (
 	std::map<uint64, AssetCommandOutcome_D> outcomes;   // one command may be of thousands
 	for (ProblemFix_D& fix : Fixes)
 	{
-		if (fix.State != ProblemFixState_E::Fixing || fix.DoneMs != 0u)
+		if (fix.State != ProblemFixState_E::Fixing || fix.DoneMs != 0u || fix.Waiting != nullptr)
 		{
 			continue;
 		}
@@ -1661,6 +1686,11 @@ void ProblemFixes_T::Update (
 				continue;
 			case AssetCommandState_E::Applied: break;
 		}
+		if (fix.Document.IsValid() && fix.SaveTicket == 0u && Documents != nullptr)
+		{
+			// Somebody edited it meanwhile, or asked to.
+			fix.bLeftUnsaved = fix.bLeftUnsaved || Documents->GetLastEdit(fix.Document) != fix.EditNumber;
+		}
 		if (fix.Document.IsValid() && fix.SaveTicket == 0u && !fix.bLeftUnsaved)
 		{
 			SAssetCommand save;
@@ -1673,9 +1703,13 @@ void ProblemFixes_T::Update (
 		{
 			fix.State = ProblemFixState_E::Unsaved;
 			fix.Text = FString::Format(
-				"done, and it goes when {} is saved: that had unsaved changes before", DisplayLeaf(fix.Subject));
+				"done, and it goes when {} is saved: that has other unsaved changes", DisplayLeaf(fix.DocumentPath));
 		}
 		fix.DoneMs = std::max<uint64>(NowMs, 1u);
+	}
+	if (Documents != nullptr)
+	{
+		SubmitEdits(Commands, *Documents);
 	}
 	CheckLines(More, MoreMs, false);
 }
