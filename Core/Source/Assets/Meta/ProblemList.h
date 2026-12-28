@@ -201,6 +201,7 @@ struct SProblemGroup
 	FString Cause;   // empty: of an asset
 	ESeverity Worst = ESeverity::Info;
 	std::vector<uint32> Entries;   // indices into the list, and on into the lines beside it
+	uint32 Files = 0u;             // that the entries are of
 };
 
 

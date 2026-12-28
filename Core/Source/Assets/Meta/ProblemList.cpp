@@ -1333,10 +1333,18 @@ std::vector<SProblemGroup> GroupProblems (
 	}
 	std::vector<SProblemGroup> out;
 	out.reserve(byAsset.size() + byCause.size());
+	std::set<FStringView> files;
 	for (auto* const groups : { &byAsset, &byCause })
 	{
 		for (auto& [key, group] : *groups)
 		{
+			// The check of the files and the build of one may both say that its tool is missing.
+			files.clear();
+			for (const uint32 i : group.Entries)
+			{
+				files.insert(i < Entries.size() ? Entries[i].Asset : More[i - Entries.size()].Asset);
+			}
+			group.Files = static_cast<uint32>(files.size());
 			out.push_back(std::move(group));
 		}
 	}

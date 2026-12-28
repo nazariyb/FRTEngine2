@@ -2723,12 +2723,15 @@ TEST(ProblemList, FilesThatWaitForOneToolAreOneGroupWithOneButton)
 		problem.Subject = P(FString::Format("Models/m{:03}.blend", i));
 		problem.Message = "Blender not found";
 	}
+	problems.push_back(problems.back());
+	problems.back().Message = "Blender does not start";   // the same file once more
 	const std::vector<SProblemEntry> lines = ListBuildProblems(rig.Registry->Live(), problems, {});
-	ASSERT_EQ(lines.size(), 137u);
+	ASSERT_EQ(lines.size(), 138u);
 	const std::vector<SProblemGroup> groups = GroupProblems({}, {}, lines);
 	ASSERT_EQ(groups.size(), 1u);
+	EXPECT_EQ(groups[0].Files, 137u);
 	EXPECT_EQ(groups[0].Cause, "Model.Blender is not available");
-	EXPECT_EQ(groups[0].Entries.size(), 137u);
+	EXPECT_EQ(groups[0].Entries.size(), 138u);
 	EXPECT_TRUE(groups[0].Asset.IsEmpty());
 	const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(lines[0], rig.Context());
 	const auto locate = std::find_if(
