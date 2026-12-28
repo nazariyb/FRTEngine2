@@ -2683,17 +2683,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			End(Ticket);
 			return;
 		}
-		if (Ticket.Command.Kind == AssetCommandKind_E::RetryBuild)
-		{
-			for (const AssetCommandItem_D& item : Ticket.Command.Items)
-			{
-				Desc.BuildService->Retry(MakeAssetId64(item.Asset));
-			}
-			End(Ticket);
-			return;
-		}
+		const bool bRetry = Ticket.Command.Kind == AssetCommandKind_E::RetryBuild;
 		for (const AssetCommandItem_D& item : Ticket.Command.Items)
 		{
+			if (bRetry)
+			{
+				// It only allows a build that crashed or failed again, and nobody may ask for that asset: it is built here.
+				Desc.BuildService->Retry(MakeAssetId64(item.Asset));
+			}
 			Ticket.Rebuilds.push_back({ item.Asset, 0u });
 		}
 		Ticket.Stage = Stage_E::UnderWay;
@@ -2752,7 +2749,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Ticket.Rebuilds.empty())
 		{
-			Ticket.Remark = DescribeRebuilds(Ticket);
+			// What failed had no output to compare the new one with.
+			Ticket.Remark = Ticket.Command.Kind == AssetCommandKind_E::Rebuild ? DescribeRebuilds(Ticket) : FString();
 			End(Ticket);
 			return true;
 		}

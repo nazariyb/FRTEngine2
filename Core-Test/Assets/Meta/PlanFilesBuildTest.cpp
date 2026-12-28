@@ -415,6 +415,13 @@ TEST_F(PlanFilesBuildTest_T, ARebuildThatFailsSaysOnlyWhy)
 	EXPECT_NE(outcome.State, AssetCommandState_E::Applied) << outcome.Text.CStr();
 	EXPECT_FALSE(outcome.Problems.empty());
 	EXPECT_FALSE(outcome.Text.Contains("compare")) << outcome.Text.CStr();
+
+	// Trying again is a build too: it says why it failed, and is done only when there is an output.
+	rebuild.Kind = AssetCommandKind_E::RetryBuild;
+	const AssetCommandOutcome_D again = Commands->WaitFor(Commands->Submit(rebuild));
+	EXPECT_NE(again.State, AssetCommandState_E::Applied) << again.Text.CStr();
+	EXPECT_FALSE(again.Problems.empty());
+	EXPECT_FALSE(service.GetBuildProblems() == nullptr || service.GetBuildProblems()->empty()) << "it is listed still";
 	Commands.reset();
 }
 #endif
