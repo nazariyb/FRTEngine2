@@ -97,6 +97,7 @@ struct PlanJob_T : Job_T
 	SAssetCommand Command;
 	std::shared_ptr<const CRegistryView> View;   // keeps what Context points at
 	PlanContext_H Context;
+	CodeReading_D Code;
 	FString NoWriter;   // why nothing is planned: nobody here writes what the command is about
 	AssetCommandPlan_D Plan;
 };
@@ -108,8 +109,10 @@ struct FileJob_T
 {
 	SAssetCommand Command;
 	PlanContext_H Context;   // the view and the writer are the queue's
+	CodeReading_D Code;
 	AssetCommandPlan_D Plan;
 	std::vector<SAssetId> Made;   // what it makes or moves
+	bool bNothing = false;        // everything was as it is to be: no file is written
 };
 
 
@@ -121,6 +124,13 @@ struct SaveJob_T
 	DocumentSave_D Save;
 	hash::SContentHash Prior;   // what the file holds when the operations before it are done
 };
+
+
+// Whether a command of the kind takes ids or names out of the project, which somebody may still say who was not looked at.
+[[nodiscard]] constexpr bool TakesIdsAway (AssetCommandKind_E Kind)
+{
+	return Kind == AssetCommandKind_E::Consolidate || Kind == AssetCommandKind_E::PruneAliases;
+}
 
 
 // A file and its meta, for the version control system.
@@ -527,6 +537,18 @@ bool MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 	return made;
 }
 
+/**
+ * What takes ids or names away asks the source files as they are now, and not the table: a file that was saved a moment ago may
+ * name what would go. One that cannot be read may, too, and then nothing goes. On a worker, with the view in Context.
+ */
+void ReadCodeNow (const SAssetCommand& Command, const CodeReading_D& Code, PlanContext_H& Context)
+{
+	if (TakesIdsAway(Command.Kind))
+	{
+		Context.CodeUses = ReadCodeUses(Code, *Context.View);
+	}
+}
+
 // The Make of a command's operation.
 bool MakeFileOp (
 	FileJob_T& Job,
@@ -539,9 +561,11 @@ bool MakeFileOp (
 	Job.Context.Mounts = Writer.GetMounts();
 	Job.Context.Writer = &Writer;
 	Job.Plan = {};
+	ReadCodeNow(Job.Command, Job.Code, Job.Context);
 	bool bPlanned = MakePlan(Job.Context, Job.Command, Job.Plan);
-	// An id that leaves a meta has to be in the id ledger first: a ledger that cannot be written stops the command.
-	if (bPlanned && !Job.Plan.Op.Steps.empty() && Job.Command.Kind == AssetCommandKind_E::PruneAliases)
+	// An id that leaves a meta, or goes with it, has to be in the id ledger first: a ledger that cannot be written stops the
+	// command.
+	if (bPlanned && !Job.Plan.Op.Steps.empty() && TakesIdsAway(Job.Command.Kind))
 	{
 		bPlanned = KeepRetiredIds(Job.Context, Job.Command, Job.Plan.Refusals);
 	}
@@ -583,8 +607,57 @@ bool MakeFileOp (
 		return false;
 	}
 	OutOp = std::move(Job.Plan.Op);
+	Job.bNothing = OutOp.Steps.empty();
 	Job.Made = FindMade(OutOp, View, Job.Command.Kind == AssetCommandKind_E::Import);
 	return HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
+}
+
+// What an operation leaves of the files that it writes: what each holds, or, not valid, that it is gone.
+[[nodiscard]] std::map<FString, hash::SContentHash> FindResults (const SAssetOp& Op)
+{
+	std::map<FString, hash::SContentHash> results;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		switch (step.Kind)
+		{
+			case EAssetOpStep::WriteFile:
+				results[step.Path] = hash::HashContent(std::span<const uint8>(step.Bytes));
+				break;
+			case EAssetOpStep::CopyFile: results[step.ToPath] = step.Hash; break;
+			case EAssetOpStep::Move:
+				results[step.Path] = {};
+				results[step.ToPath] = step.Hash;
+				break;
+			case EAssetOpStep::Trash: results[step.Path] = {}; break;
+			case EAssetOpStep::MakeFolder:
+			case EAssetOpStep::RemoveEmptyFolder: break;
+		}
+	}
+	return results;
+}
+
+/**
+ * The Check of a redo that takes ids away: Again, which is what the command did the first time, has to be what it would do
+ * now. By now somebody may say an id that nobody said then.
+ */
+bool CheckRedo (
+	FileJob_T& Job,
+	const SAssetOp& Again,
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::vector<SDiagnostic>& OutProblems)
+{
+	SAssetOp now;
+	if (!MakeFileOp(Job, Writer, View, now, OutProblems))
+	{
+		return false;
+	}
+	if (FindResults(now) != FindResults(Again))
+	{
+		OutProblems.push_back(MakeRefusal({}, "it would do something else by now: run the command again instead"));
+		return false;
+	}
+	return true;
 }
 
 // Checks out Files, and adds the half of a pair that the version control system does not have. On a worker.
@@ -770,10 +843,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	}
 
 	// What a replacement writes is what refers to the asset, which may lie in another root than the asset: the first file that
-	// the command names, else the first that the registry has. The plan names those that lie elsewhere.
+	// the command names. Else the first that the registry has, of those that this process can write before the others, and of
+	// those the project's before the engine's. The plan names those that lie elsewhere.
 	[[nodiscard]] std::vector<FString> FindReferrer (const CRegistryView& View, const SAssetCommand& Command) const
 	{
 		std::vector<FString> files;
+		const auto rank = [this] (const FString& File)
+		{
+			const SMount* const mount = FindMountOf(File);
+			const bool bWritten =
+				mount != nullptr && Desc.Repairs != nullptr && Desc.Repairs->GetWriterOf(mount->Id) != nullptr;
+			const SMount* const project = Desc.Registry->GetMounts().Find("Project");
+			const bool bProject = mount != nullptr && project != nullptr && mount->OwnerRoot == project->OwnerRoot;
+			return std::tuple(!bWritten, !bProject, File.View());
+		};
 		for (const AssetCommandItem_D& item : Command.Items)
 		{
 			if (FindMountOf(item.From) != nullptr)
@@ -783,7 +866,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const auto add = [&] (const SDependencyView& Edge)
 			{
 				SAssetData data;
-				if (View.GetRecord(View.GetOwner(Edge.From), data))
+				// What the asset's own file says of it as a whole is not replaced.
+				if (View.GetRecord(View.GetOwner(Edge.From), data)
+					&& (!item.Asset.IsMainAsset() || data.Id.Guid != item.Asset.Guid))
 				{
 					files.push_back(data.MountPath);
 				}
@@ -806,7 +891,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				});
 			}
 		}
-		const auto first = std::ranges::min_element(files);
+		const auto first = std::ranges::min_element(files, {}, rank);
 		return first != files.end() ? std::vector<FString> { *first } : std::vector<FString>();
 	}
 
@@ -1209,6 +1294,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		job->Command = Ticket.Command;
 		job->View = Desc.Registry->Acquire();
 		job->Context = MakeContext(Ticket.Command);
+		job->Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
 		job->Context.View = job->View.get();
 		job->Context.Writer = Desc.Repairs != nullptr ? Desc.Repairs->GetWriterOf(Ticket.Mount) : nullptr;
 		if (job->Context.Writer == nullptr && GetWay(Ticket.Command.Kind) == Way_E::File)
@@ -1229,6 +1315,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			else
 			{
+				ReadCodeNow(planned->Command, planned->Code, planned->Context);
 				(void)MakePlan(planned->Context, planned->Command, planned->Plan);
 			}
 			planned->bRan.store(true, std::memory_order_release);
@@ -1276,10 +1363,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		PlanContext_H context;
 		context.Mounts = &Desc.Registry->GetMounts();
 		context.Rules = &Desc.Registry->GetRules();
-		// What takes an asset or an old id away waits until every source file could be read: one that could not may name it.
-		const bool bTakesAway =
-			Command.Kind == AssetCommandKind_E::Consolidate || Command.Kind == AssetCommandKind_E::PruneAliases;
-		if (Desc.CodeUses != nullptr && (!bTakesAway || Desc.CodeUses->GetUnread().empty()))
+		if (Desc.CodeUses != nullptr && !TakesIdsAway(Command.Kind))   // else ReadCodeNow has them
 		{
 			context.CodeUses = Desc.CodeUses->GetSnapshot();
 		}
@@ -1755,13 +1839,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		return request;
 	}
 
+	[[nodiscard]] FileJob_T MakeFileJob (const SAssetCommand& Command) const
+	{
+		FileJob_T job;
+		job.Command = Command;
+		job.Context = MakeContext(Command);
+		job.Context.DirtyDocuments.clear();   // when it starts, they are asked
+		job.Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
+		return job;
+	}
+
 	void SendFileOp (Ticket_T& Ticket)
 	{
 		Ticket.Stage = Stage_E::UnderWay;
-		auto job = std::make_shared<FileJob_T>();
-		job->Command = Ticket.Command;
-		job->Context = MakeContext(Ticket.Command);
-		job->Context.DirtyDocuments.clear();   // when it starts, they are asked
+		auto job = std::make_shared<FileJob_T>(MakeFileJob(Ticket.Command));
 		AssetOpRequest_D request = MakeRequest(Ticket);
 		request.MaxReplans = kMaxReplans;
 		request.Make = [job] (
@@ -1873,10 +1964,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			TellWhatStayed(*ticket, Job.Plan.Choices);
 		}
-		else if (ticket->Command.Kind == AssetCommandKind_E::RefreshReferences && Outcome.Inverses.empty()
-			&& Outcome.WhyNoInverse.IsEmpty())
+		else if (const Words_D* const words = FindWords(ticket->Text); Job.bNothing && words != nullptr)
 		{
-			ticket->Text = "Refresh nothing";
+			ticket->Text = FString::Format("{} nothing", words->Do);   // "Refresh nothing"
 		}
 		TellNotes(*ticket, Job.Plan);
 		EndOp(*ticket);
@@ -2394,6 +2484,17 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const SAssetOpStep& step = op.Steps.front();
 			request.Mount = FindMount(step.ToPath.IsEmpty() ? step.Path : step.ToPath);
 			request.Op = op;
+			// Of one that stopped on its way a part is done already, and a plan would be about the rest.
+			if (const HistoryEntry_D* const entry = History.Find(move->Entry);
+				move->bRedo && move->Back.empty() && entry != nullptr && entry->Command != nullptr)
+			{
+				auto job = std::make_shared<FileJob_T>(MakeFileJob(*entry->Command));
+				request.Check = [job,
+					op] (const CAssetWriter& Writer, const CRegistryView& View, std::vector<SDiagnostic>& OutProblems)
+				{
+					return CheckRedo(*job, op, Writer, View, OutProblems);
+				};
+			}
 			request.OnDone =
 				[this, alive = std::weak_ptr(Alive), number = Ticket.Number, move] (const AssetOpOutcome_D& Outcome)
 			{
@@ -2829,6 +2930,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			entry.Ticket = Ticket.Number;
 			entry.Text = Ticket.Text;
 			entry.Ops = std::move(Ticket.Inverses);
+			entry.Command =
+				TakesIdsAway(Ticket.Command.Kind) ? std::make_shared<const SAssetCommand>(Ticket.Command) : nullptr;
 			entry.SelectionBefore = pending->SelectionBefore;
 			entry.SelectionAfter = pending->SelectionBefore;
 			if (!Ticket.Outcome.Assets.empty())

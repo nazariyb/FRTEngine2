@@ -32,12 +32,24 @@ namespace
 {
 using unicode::ToDisplayText;
 
-// A GUID, a mount path (with "#label" for a sub-asset or a row) or a path on disk. A GUID may be one that nothing has.
+// Whether Text is the asset's path of today, in any spelling that the engine takes for it, alone or with a "#label".
+[[nodiscard]] bool IsPathOf (FStringView Text, FStringView MountPath)
+{
+	const FString text = FString(Text).FoldCase();
+	const FString path = FString(MountPath).FoldCase();
+	return text.StartsWith(path) && (text.Len() == path.Len() || text[path.Len()] == '#');
+}
+
+/**
+ * A GUID, a mount path (with "#label" for a sub-asset or a row) or a path on disk. A GUID may be one that nothing has. A path that
+ * the asset has no more finds it only where bByFormerPath: else what is meant may be the asset that this one took the place of.
+ */
 [[nodiscard]] std::optional<assets::SAssetId> FindAssetArgument (
 	const CCommandletContext& Context,
 	FStringView Verb,
 	const SRegistryRun& Run,
 	FStringView Text,
+	bool bByFormerPath,
 	int32& OutExit)
 {
 	const assets::CRegistryView& view = Run.View();
@@ -45,20 +57,32 @@ using unicode::ToDisplayText;
 	{
 		return assets::SAssetId { *guid, 0u };
 	}
-	std::optional<assets::SRecordId> record = view.FindByPath(Text);
+	FString said(Text);
+	std::optional<assets::SRecordId> record = view.FindByPath(said);
 	if (!record.has_value())
 	{
-		const std::optional<FString> path = ResolveFileArgument(Context, Verb, *Run.Mounts, Text, OutExit);
+		std::optional<FString> path = ResolveFileArgument(Context, Verb, *Run.Mounts, Text, OutExit);
 		if (!path.has_value())
 		{
 			return std::nullopt;
 		}
-		record = view.FindByPath(*path);
+		said = std::move(*path);
+		record = view.FindByPath(said);
 	}
 	assets::SAssetData data;
 	if (!record.has_value() || !view.GetRecord(*record, data))
 	{
 		OutExit = Context.Fail(ExitUsage, FString::Format("{}: no asset is at {}", Verb, ToDisplayText(Text)));
+		return std::nullopt;
+	}
+	if (assets::SAssetData owner;
+		!bByFormerPath && view.GetRecord(view.GetOwner(*record), owner) && !IsPathOf(said, owner.MountPath))
+	{
+		OutExit = Context.Fail(
+			ExitUsage,
+			FString::Format(
+				"{}: no asset is at {} any more: what was there is {} now", Verb, ToDisplayText(Text),
+				ToDisplayText(owner.MountPath)));
 		return std::nullopt;
 	}
 	return data.Id;
@@ -221,9 +245,10 @@ int32 RunWithTwo (CCommandletContext& Context, FStringView Verb, assets::SAssetC
 	{
 		return result;
 	}
-	const std::optional<assets::SAssetId> asset = FindAssetArgument(Context, Verb, run, Context.Arguments[0u], result);
+	const std::optional<assets::SAssetId> asset =
+		FindAssetArgument(Context, Verb, run, Context.Arguments[0u], false, result);
 	const std::optional<assets::SAssetId> with =
-		asset.has_value() ? FindAssetArgument(Context, Verb, run, Context.Arguments[1u], result) : std::nullopt;
+		asset.has_value() ? FindAssetArgument(Context, Verb, run, Context.Arguments[1u], true, result) : std::nullopt;
 	if (!with.has_value())
 	{
 		return result;
@@ -304,7 +329,7 @@ int32 RunPruneAliases (CCommandletContext& Context)
 	command.Kind = assets::AssetCommandKind_E::PruneAliases;
 	for (const FString& argument : Context.Arguments)
 	{
-		const std::optional<assets::SAssetId> asset = FindAssetArgument(Context, kVerb, run, argument, result);
+		const std::optional<assets::SAssetId> asset = FindAssetArgument(Context, kVerb, run, argument, false, result);
 		if (!asset.has_value())
 		{
 			return result;

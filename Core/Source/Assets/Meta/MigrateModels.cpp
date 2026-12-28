@@ -1576,7 +1576,8 @@ public:
 		CDataTreeEdit edit(Document.Read.Tree);
 		const uint32 root = edit.GetRoot();
 		FString error;
-		if (!ExtractMaterial(MakeMaterialReference(Document), MakeFileReference(Document), &edit, nullptr, error))
+		if (!ExtractMaterial(
+			MakeMaterialReference(Document), Document.Label, MakeFileReference(Document), &edit, nullptr, error))
 		{
 			Refuse(
 				Document,
@@ -2029,7 +2030,8 @@ public:
 			{
 				const SDocumentEntry& document = Documents[index];
 				if (!ExtractMaterial(
-					MakeMaterialReference(document), MakeFileReference(document), nullptr, &edit, error))
+					MakeMaterialReference(document), document.Label, MakeFileReference(document), nullptr, &edit,
+					error))
 				{
 					break;
 				}
@@ -2349,6 +2351,7 @@ CDataTreeEdit EditSubAssets (const SAssetMeta& Meta)
 
 bool ExtractMaterial (
 	const SArchiveRef& Material,
+	FStringView Label,
 	const SArchiveRef& File,
 	CDataTreeEdit* Document,
 	CDataTreeEdit* SubAssets,
@@ -2385,7 +2388,7 @@ bool ExtractMaterial (
 		{
 			return false;
 		}
-		if (SubAssets->SetSubtree(remap, Material.Sub, file.GetRoot()) == CDataTreeEdit::InvalidNode)
+		if (SubAssets->SetSubtree(remap, Label, file.GetRoot()) == CDataTreeEdit::InvalidNode)
 		{
 			OutError = "the model's meta takes no line of `SubAssets.Remap`";
 			return false;

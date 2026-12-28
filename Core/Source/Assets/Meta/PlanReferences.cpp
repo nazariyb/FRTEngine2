@@ -72,6 +72,7 @@ constexpr FStringLiteral kTwoRoots = "These files are in engine and project: do 
 constexpr FStringLiteral kCodeUnread = "the source code has not been read yet: it may still name what would go";
 constexpr FStringLiteral kCodeNotListed = "The source code has not been read yet: what it names is not listed.";
 constexpr FStringLiteral kNewerEngine = "a newer engine wrote it: this one does not write it";
+constexpr FStringLiteral kChanged = "it has changed since it was read: try again";
 // How many names a sentence has before "and 12 more".
 constexpr size_t kMaxNamed = 5u;
 // What leads to a file that is made from another one, or not ready before it.
@@ -263,8 +264,26 @@ protected:
 		return GetData(View().GetOwner(Record));
 	}
 
+	// Whether Id's asset is there, and not only another one that took its place; else refused.
+	[[nodiscard]] bool CheckThere (const SAssetId& Id)
+	{
+		FString gone = ExplainGoneAsset(View(), Id.Guid);
+		const bool bThere = gone.IsEmpty();
+		if (!bThere)
+		{
+			Refuse({}, std::move(gone));
+		}
+		return bThere;
+	}
+
 	// An item's asset, which has to be a whole one; nullopt: refused.
 	[[nodiscard]] std::optional<SAssetData> FindWholeAsset (const SAssetId& Id)
+	{
+		return CheckThere(Id) ? FindWholeAssetNow(Id) : std::nullopt;
+	}
+
+	// The same of what is to take a place: the one that Id finds now, by an alias too.
+	[[nodiscard]] std::optional<SAssetData> FindWholeAssetNow (const SAssetId& Id)
 	{
 		std::optional<SAssetData> asset = FindAsset(Id);
 		if (!asset.has_value())
@@ -497,6 +516,40 @@ protected:
 		return Edge.bNameTarget && Edge.TargetPath.Contains('#');
 	}
 
+	[[nodiscard]] bool IsAsRead (std::optional<uint32> Row) const
+	{
+		SFileData file;
+		return !Row.has_value() || !View().GetFile(*Row, file) || IsAsRead(file);
+	}
+
+	// Whether the file is still the one that the registry read; true as well when it is gone.
+	[[nodiscard]] bool IsAsRead (const SFileData& File) const
+	{
+		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(File.MountPath);
+		const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
+		return !stat.has_value() || (stat->Size == File.Size && stat->LastWriteTime == File.MTime);
+	}
+
+	// Whether old ids of the asset at MountPath are kept in an id ledger.
+	[[nodiscard]] bool HasLedger (FStringView MountPath) const
+	{
+		return Context.Rules != nullptr && Context.Rules->GetSafety(GetMountNameOf(MountPath)).bIdLedger;
+	}
+
+	// The id ledger gets from the registry what is about to go with the file Row (KeepRetiredIds): what the registry has not read
+	// from it yet would be lost. Refuses then.
+	void CheckKnownToLedger (FStringView MountPath, std::optional<uint32> Row)
+	{
+		SFileData file;
+		if (HasLedger(MountPath) && Row.has_value() && View().GetFile(*Row, file) && !IsAsRead(file))
+		{
+			Refuse(
+				MountPath,
+				FString::Format(
+					"'{}' has changed and is not read again yet: try again", ToDisplayText(file.MountPath)));
+		}
+	}
+
 	// ---- What is written ----
 
 	// The meta of the file at Source, to be changed; nullopt, with the reason: there is none that this engine may write.
@@ -624,8 +677,8 @@ protected:
 
 	/**
 	 * Changes the references in the file at Path, in its meta where bInMeta says that some stand there, and in the file itself
-	 * where bInFile does. All or nothing: false, with the reason, when one of the two cannot be written or holds something that
-	 * no change can be made to.
+	 * where bInFile does. All or nothing: false, with the reason, when one of the two cannot be written, holds something that no
+	 * change can be made to, or may hold a reference that nobody has looked at: a change of a whole asset would change it too.
 	 */
 	[[nodiscard]] bool Rewrite (
 		const FString& Path,
@@ -638,6 +691,12 @@ protected:
 		std::vector<SAssetOpStep> steps;
 		std::vector<FString> commented;
 		std::vector<FString> left;
+		if (std::ranges::any_of(Changes, &ReferenceChange_D::bWholeAsset)
+			&& ((bInFile && !IsAsRead(View().FindFile(Path))) || (bInMeta && !IsAsRead(View().FindMetaOfSource(Path)))))
+		{
+			OutWhy = FString(kChanged);
+			return false;
+		}
 		if (bInMeta)
 		{
 			std::optional<Meta_D> meta = ReadMeta(Path, OutWhy);
@@ -670,6 +729,34 @@ protected:
 		std::ranges::move(steps, std::back_inserter(OutSteps));
 		std::ranges::move(commented, std::back_inserter(Commented));
 		return true;
+	}
+
+	/**
+	 * The reference to Record that a file gets. A sub-asset whose label leads to another one is named by the label that it had
+	 * first, whose id it has: the native id, which MakeReference writes of such a one, does not say of what kind it is, and the
+	 * `base:` of a material takes none.
+	 */
+	[[nodiscard]] SArchiveRef MakeReferenceTo (SRecordId Record) const
+	{
+		SArchiveRef reference = MakeReference(View(), Record);
+		const std::optional<SAssetData> owner = GetOwnerData(Record);
+		if (reference.Id.SubId == 0u || !reference.Sub.IsEmpty() || reference.IsRow() || !owner.has_value())
+		{
+			return reference;
+		}
+		FString why;
+		const std::optional<Meta_D> meta = ReadMeta(owner->MountPath, why);
+		const reflect::HDataNode renamed =
+			meta.has_value() ? meta->Meta.SubAssets.GetRoot().FindChild(kRenamedKey) : reflect::HDataNode();
+		for (const reflect::SDataChild& entry : renamed.GetChildren())
+		{
+			const std::optional<FStringView> old = entry.Value.AsText();
+			if (old.has_value() && MakeSubId(*old) == reference.Id.SubId)
+			{
+				return SArchiveRef::MakeSub(owner->Id.Guid, *old, owner->MountPath);
+			}
+		}
+		return reference;
 	}
 
 	/**
@@ -840,7 +927,7 @@ private:
 					FString::Format("choose what takes the place of '{}'", ToDisplayText(gone->MountPath)));
 				continue;
 			}
-			std::optional<SAssetData> taker = gone.has_value() ? FindWholeAsset(item.With) : std::nullopt;
+			std::optional<SAssetData> taker = gone.has_value() ? FindWholeAssetNow(item.With) : std::nullopt;
 			if (!taker.has_value())
 			{
 				continue;
@@ -920,19 +1007,29 @@ private:
 				FString::Format("'{}' needs '{}' itself: it would refer to itself in its place", takerName, goneName));
 			return;
 		}
+		CheckKnownToLedger(gone.MountPath, View().FindFile(gone.MountPath));
+		CheckKnownToLedger(gone.MountPath, View().FindMetaOfSource(gone.MountPath));
 		CheckCounterparts(gone, taker);
 	}
 
 	/**
-	 * Whether the reference that Edge is, which leads to Part of the asset that goes, finds the same in Taker. A GUID that was
-	 * taken over leads on with the id of the part as it is said, so an entry has to have that id itself; and the one that Part
-	 * has, where the id ledger is what makes the two one.
+	 * Whether the reference that Edge is, which leads to Part of Gone, finds the same in Taker. A GUID that was taken over leads
+	 * on with the id of the part as it is said, and to an entry of just that id: Taker has to have one with the id of Part, and
+	 * the reference has to say that. Where it says one that Part had before, only the id ledger still leads from it to Part's.
 	 */
-	[[nodiscard]] bool FindsItIn (const SAssetData& Taker, const SDependencyView& Edge, const SAssetData& Part) const
+	[[nodiscard]] bool FindsItIn (
+		const SAssetData& Taker,
+		const SDependencyView& Edge,
+		const SAssetData& Gone,
+		const SAssetData& Part) const
 	{
-		return Edge.bGuidTarget
-			? HasEntry(Taker, Edge.TargetId.SubId) && HasEntry(Taker, Part.Id.SubId)
-			: FindCounterpart(Edge, Taker).has_value();
+		if (!Edge.bGuidTarget)
+		{
+			return FindCounterpart(Edge, Taker).has_value();
+		}
+		return HasEntry(Taker, Part.Id.SubId)
+			&& (Edge.TargetId.SubId == Part.Id.SubId
+				|| (Edge.TargetId.Guid == Gone.Id.Guid && HasLedger(Gone.MountPath)));
 	}
 
 	// Whoever refers to a sub-asset or row of the one that goes has to find it in the other. What leads to nothing already is
@@ -940,6 +1037,7 @@ private:
 	void CheckCounterparts (const SAssetData& Gone, const SAssetData& Taker)
 	{
 		std::map<FString, FString> missing;   // the label, and somebody who refers to it
+		std::map<FString, FString> before;    // the same of a part that is there, where the reference says an id that it had
 		for (const Use_D& use : FindUses(Gone.Record))
 		{
 			if (GoneRecords.contains(use.Owner.Value) || use.Edge.TargetSub == 0u || !use.Edge.To.IsSubEntry())
@@ -947,9 +1045,10 @@ private:
 				continue;
 			}
 			if (const std::optional<SAssetData> part = GetData(use.Edge.To);
-				part.has_value() && !FindsItIn(Taker, use.Edge, *part))
+				part.has_value() && !FindsItIn(Taker, use.Edge, Gone, *part))
 			{
-				FString& user = missing[part->Name];
+				const bool bThere = use.Edge.bGuidTarget && HasEntry(Taker, part->Id.SubId);
+				FString& user = (bThere ? before : missing)[part->Name];
 				user = user.IsEmpty() || use.File < user ? use.File : user;
 			}
 		}
@@ -962,6 +1061,15 @@ private:
 			{
 				missing.try_emplace(FString(label), FString::Format("{}:{}", use.File, use.Line));
 			}
+		}
+		if (!before.empty())
+		{
+			const auto& [label, user] = *before.begin();
+			Refuse(
+				Gone.MountPath,
+				FString::Format(
+					"'{}' says an id that '{}' had before, which does not lead to it in '{}': replace the references first",
+					ToDisplayText(user), ToDisplayText(label), ToDisplayText(Taker.MountPath)));
 		}
 		if (missing.empty())
 		{
@@ -1038,15 +1146,6 @@ private:
 		};
 		addName(GetPrimaryName(View(), Pair.Gone.Record));
 		std::ranges::for_each(Pair.Meta->Meta.FormerNames, addName);
-		// Those that only the id ledger keeps: its lines about a name are about one asset, and do not lead on to another. Where the
-		// name finds another asset by now, it goes on finding that one.
-		View().ForEachFormerName(Pair.Gone.Record, [&addName] (FStringView Name, EFormerNameSource, bool bResolves)
-		{
-			if (bResolves)
-			{
-				addName(Name);
-			}
-		});
 	}
 
 	// A former name that another asset has too finds that one, or nobody: NAME003, said before it is one. What the id ledger
@@ -1229,7 +1328,10 @@ private:
 				replacement.Id = item.Asset;
 				replacement.WithId = item.With;
 				replacement.Asset = FindAsset(item.Asset);
-				ReadWith(replacement);
+				if (!replacement.Asset.has_value() || CheckThere(item.Asset))
+				{
+					ReadWith(replacement);
+				}
 			}
 			else if (replacement.WithId != item.With)
 			{
@@ -1466,7 +1568,7 @@ private:
 		}
 		else
 		{
-			Line.Changes.push_back(ReferenceChange_D::OfReference(edge.TargetId, MakeReference(View(), *target)));
+			Line.Changes.push_back(ReferenceChange_D::OfReference(edge.TargetId, MakeReferenceTo(*target)));
 		}
 		return {};
 	}
@@ -1514,7 +1616,7 @@ private:
 					&& Rewrite(place.File, line.Changes, line.bInMeta, line.bInFile, line.Steps, line.Refusal)
 					&& line.Steps.empty())
 				{
-					line.Refusal = "it has changed since it was read: try again";
+					line.Refusal = FString(kChanged);
 				}
 				PlanChoice_D& choice = Out.Choices.emplace_back();
 				choice.Subject = subject;
@@ -1723,7 +1825,7 @@ private:
 			&& (part->Id.SubId != Edge.TargetId.SubId
 				|| (IsRowType(part->Type) && part->Id.SubId != MakeRowId(part->Name))))
 		{
-			Changes.push_back(ReferenceChange_D::OfReference(Edge.TargetId, MakeReference(View(), Edge.To)));
+			Changes.push_back(ReferenceChange_D::OfReference(Edge.TargetId, MakeReferenceTo(Edge.To)));
 		}
 		Changes.push_back(ReferenceChange_D::OfAsset(Edge.TargetId.Guid, Owner.Id.Guid, Owner.MountPath));
 	}
@@ -1777,6 +1879,15 @@ public:
 							ToDisplayText(asset.Path)));
 					continue;
 				}
+				if (const auto speaker = NameSpeakers.find(GetNameText(asset, name)); speaker != NameSpeakers.end())
+				{
+					Refuse(
+						asset.Path,
+						FString::Format(
+							"'{}' may still be needed: '{}' {}", ToDisplayText(name),
+							ToDisplayText(speaker->second.Name), speaker->second.bRead ? "has it" : "cannot be read"));
+					continue;
+				}
 				std::erase_if(
 					asset.Meta.Meta.FormerNames, [&name] (const FString& Other) { return EqualPortable(Other, name); });
 			}
@@ -1784,7 +1895,22 @@ public:
 			{
 				if (const auto speaker = Speakers.find(alias); speaker == Speakers.end())
 				{
-					std::erase(asset.Meta.Meta.Aliases, alias);
+					const FString other = FindOtherOfLedger(asset, alias);
+					if (other.IsEmpty())
+					{
+						std::erase(asset.Meta.Meta.Aliases, alias);
+						continue;
+					}
+					const FString why = FString::Format("without it the id ledger leads to '{}'", ToDisplayText(other));
+					if (asset.bAll)
+					{
+						Note(FString::Format(
+							"{} stays in '{}': {}.", alias.ToString(), ToDisplayText(asset.Meta.Path), why));
+					}
+					else
+					{
+						Refuse(asset.Path, FString::Format("{} is still needed: {}", alias.ToString(), why));
+					}
 				}
 				else if (const FString who = ToDisplayText(speaker->second.Name); asset.bAll)
 				{
@@ -1806,6 +1932,7 @@ public:
 				continue;
 			}
 			FString why;
+			CheckKnownToLedger(asset.Path, View().FindMetaOfSource(asset.Path));
 			if (!AddMeta(asset.Meta, Out.Op.Steps, why))
 			{
 				Refuse(asset.Path, std::move(why));
@@ -1816,8 +1943,7 @@ public:
 			}
 			const SMount* const mount = Context.Mounts->Find(GetMountNameOf(asset.Path));
 			bEngine = bEngine || (mount != nullptr && mount->Kind == EMountKind::Engine);
-			bLedger =
-				bLedger || (Context.Rules != nullptr && Context.Rules->GetSafety(GetMountNameOf(asset.Path)).bIdLedger);
+			bLedger = bLedger || HasLedger(asset.Path);
 		}
 		if (!Out.Op.Steps.empty())
 		{
@@ -1912,6 +2038,62 @@ private:
 		}
 	}
 
+	/**
+	 * The asset that the id ledger would lead to from Alias once the meta does not have it: the ledger may say of one GUID that it
+	 * became this asset and another one, as after two consolidations of which one was undone, and only the meta says which it is
+	 * now. Of several lines the last one counts that leads to something, as in the registry (BindLedgerGroup). Empty: this asset,
+	 * whose own line is there by then (KeepRetiredIds).
+	 */
+	[[nodiscard]] FString FindOtherOfLedger (const Asset_D& Asset, const SGuid& Alias)
+	{
+		if (!HasLedger(Asset.Path))
+		{
+			return {};
+		}
+		if (!LedgerLines.has_value())
+		{
+			ReadLedgers();
+		}
+		const std::optional<SAssetData> own = GetData(Asset.Record);
+		SAssetId last = own.has_value() ? own->Id : SAssetId {};
+		FString other;
+		const auto [begin, end] = LedgerLines->equal_range(Alias);
+		for (auto line = begin; line != end; ++line)
+		{
+			const std::optional<SRecordId> record = View().Find(line->second);
+			const std::optional<SAssetData> owner = record.has_value() ? GetOwnerData(*record) : std::nullopt;
+			if (owner.has_value() && last < line->second)
+			{
+				last = line->second;
+				other = owner->Record == Asset.Record ? FString() : owner->MountPath;
+			}
+		}
+		return other;
+	}
+
+	// The lines about whole assets of every id ledger that the registry reads.
+	void ReadLedgers ()
+	{
+		LedgerLines.emplace();
+		std::set<std::filesystem::path> done;
+		for (const SMount& mount : Context.Mounts->GetMounts())
+		{
+			SIdLedger ledger;
+			if (!Context.Rules->GetSafety(mount.Name).bIdLedger || !done.insert(mount.OwnerRoot).second
+				|| !ReadIdLedger(mount.OwnerRoot, ledger))   // one that cannot be read stops the command (KeepRetiredIds)
+			{
+				continue;
+			}
+			for (const SIdLedgerEntry& entry : ledger.Entries)
+			{
+				if (entry.Kind != EIdLedgerKind::FormerName && entry.Retired.IsMainAsset())
+				{
+					LedgerLines->emplace(entry.Retired.Guid, entry.Canonical);
+				}
+			}
+		}
+	}
+
 	// A file that says the name and finds the asset by it; empty: none does. Where several assets had the name, nobody does.
 	[[nodiscard]] FString FindUserOfName (const Asset_D& Asset, const FString& Name) const
 	{
@@ -1931,29 +2113,46 @@ private:
 		return user;
 	}
 
-	// Who says one of the GUIDs: a file of the registry, the source code, or a file that nobody could read as what it is, or that
-	// has changed since it was read.
+	// "Alias:Name", as a reference by name has it, in one case.
+	[[nodiscard]] FString GetNameText (const Asset_D& Asset, const FString& Name) const
+	{
+		const std::optional<SAssetData> data = GetData(Asset.Record);
+		const FStringView alias = data.has_value() ? GetPrimaryAlias(data->AssetType, data->Type) : FStringView();
+		return FString::Format("{}:{}", alias, Name).FoldCase();
+	}
+
+	// Who says one of the GUIDs or of the names: a file of the registry, the source code, or a file that nobody could read as
+	// what it is, or that has changed since it was read. Who is known to find an asset by a name FindUserOfName says.
 	void FindSpeakers ()
 	{
 		std::set<SGuid> wanted;
+		std::set<FString> names;
 		for (const auto& [record, asset] : Assets)
 		{
 			wanted.insert(asset.Aliases.begin(), asset.Aliases.end());
+			for (const FString& name : asset.Names)
+			{
+				names.insert(GetNameText(asset, name));
+			}
 		}
-		if (wanted.empty())
+		if (wanted.empty() && names.empty())
 		{
 			return;
 		}
-		const auto add = [&] (const SGuid& Guid, FString Name, bool bRead = true)
+		const auto addTo = [] (auto& To, const auto& Key, FString Name, bool bRead)
 		{
 			Speaker_D speaker { std::move(Name), bRead };
-			const auto [found, bNew] = Speakers.try_emplace(Guid, speaker);
+			const auto [found, bNew] = To.try_emplace(Key, speaker);
 			// The one that is named: whoever certainly says it, and the first of those.
 			if (std::tuple(!speaker.bRead, speaker.Name.View())
 				< std::tuple(!found->second.bRead, found->second.Name.View()))
 			{
 				found->second = std::move(speaker);
 			}
+		};
+		const auto add = [&] (const SGuid& Guid, FString Name, bool bRead = true)
+		{
+			addTo(Speakers, Guid, std::move(Name), bRead);
 		};
 		for (const Use_D& use : FindEdges([&wanted] (const SDependencyView& Edge)
 			{
@@ -1991,7 +2190,21 @@ private:
 					add(guid, path, bytes.has_value());
 				}
 			}
+			const FString folded = bytes.has_value() && !names.empty() ? bytes->FoldCase() : FString();
+			for (const FString& name : names)
+			{
+				if (!bytes.has_value() || folded.Contains(name))
+				{
+					addTo(NameSpeakers, name, path, bytes.has_value());
+				}
+			}
 		});
+	}
+
+	// The files beside the metas that a reference can stand in.
+	[[nodiscard]] static bool IsTextPath (FStringView MountPath)
+	{
+		return IsDocumentPath(MountPath) || MountPath.EndsWith<ESearchCase::IgnoreCase>(".csv");
 	}
 
 	/**
@@ -2000,16 +2213,13 @@ private:
 	 */
 	[[nodiscard]] bool HasChanged (const SFileData& File) const
 	{
-		if ((File.Class != EFileClass::Meta && !IsDocumentPath(File.MountPath)
-				&& !File.MountPath.EndsWith<ESearchCase::IgnoreCase>(".csv"))
+		if ((File.Class != EFileClass::Meta && !IsTextPath(File.MountPath))
 			|| std::ranges::any_of(
 				Assets, [&File] (const auto& Entry) { return Entry.second.Meta.Path == File.MountPath; }))
 		{
 			return false;
 		}
-		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(File.MountPath);
-		const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
-		return stat.has_value() && (stat->Size != File.Size || stat->LastWriteTime != File.MTime);
+		return !IsAsRead(File);
 	}
 
 	[[nodiscard]] bool IsThere (FStringView MountPath) const
@@ -2018,7 +2228,7 @@ private:
 		return path.has_value() && platform::Stat(*path).has_value();
 	}
 
-	// A text file whose references the registry does not have: a broken meta, or a document that could not be read.
+	// A text file whose references the registry does not have: a broken meta, or a document or table that could not be read.
 	[[nodiscard]] bool IsUnread (const SFileData& File) const
 	{
 		if (File.Class == EFileClass::Meta)
@@ -2028,12 +2238,14 @@ private:
 			return source.has_value() && View().GetFile(*source, data) && data.MetaState == EMetaState::Broken;
 		}
 		const std::optional<SStoredFile> stored =
-			IsDocumentPath(File.MountPath) ? FindStoredFile(View(), File.MountPath) : std::nullopt;
+			IsTextPath(File.MountPath) ? FindStoredFile(View(), File.MountPath) : std::nullopt;
 		return stored.has_value() && stored->ImportStatus != EImportStatus::Analyzed;
 	}
 
 	std::map<uint32, Asset_D> Assets;   // by record
 	std::map<SGuid, Speaker_D> Speakers;
+	std::map<FString, Speaker_D> NameSpeakers;   // by GetNameText
+	std::optional<std::multimap<SGuid, SAssetId>> LedgerLines;
 };
 
 
@@ -2093,6 +2305,10 @@ private:
 
 	void AddItem (const AssetCommandItem_D& Item)
 	{
+		if (!CheckThere(Item.Asset))
+		{
+			return;
+		}
 		const std::optional<SAssetData> material = FindAsset(Item.Asset);
 		if (!material.has_value())
 		{
@@ -2131,6 +2347,14 @@ private:
 		if (const FString why = path.has_value() ? ExplainLeftOut(*path) : FString(); !why.IsEmpty())
 		{
 			RefuseName(material->MountPath, *path, why);
+		}
+		else if (std::optional<SDiagnostic> length =
+			path.has_value() ? FindLengthProblem(*Context.Mounts, *path, false) : std::nullopt;
+			length.has_value())
+		{
+			Refuse(
+				material->MountPath,
+				FString::Format("{}: choose a shorter name for the material's file", length->Message), length->Code);
 		}
 		else if (path.has_value())
 		{
@@ -2338,14 +2562,14 @@ private:
 		(void)document.SetScalar(root, "$type", GetTypeName(type));
 		(void)document.SetScalar(root, "$version", version);
 
-		const SArchiveRef base = SArchiveRef::MakeSub(Model.Asset.Id.Guid, Material.Name, Model.Asset.MountPath);
+		const SArchiveRef base = MakeReferenceTo(Material.Record);
 		FString text;
 		FString why;
 		CDataTree tree;
 		SDiagnostic error;
 		std::vector<SAssetOpStep> steps;
-		const bool bPlanned =
-			ExtractMaterial(base, SArchiveRef::MakeAsset(meta.Guid, Path), &document, &Model.SubAssets, why)
+		const bool bPlanned = ExtractMaterial(
+			base, Material.Name, SArchiveRef::MakeAsset(meta.Guid, Path), &document, &Model.SubAssets, why)
 			&& AddMeta(Meta_D { GetMetaPath(Path), meta, {}, false }, steps, why) && document.Finish(tree, &error)
 			&& reflect::EmitDocument(tree, type, text, &error) && AddWrite(Path, text, {}, steps, why);
 		if (!bPlanned)
@@ -2963,6 +3187,9 @@ private:
 			return;
 		}
 		const uint64 lastId = MakeSubId(Last);
+		// The id of a label that another part had is that part's still: then the older one says which is meant.
+		const bool bOfAnother = Label != Older
+			&& std::ranges::any_of(File.Renamed, [&Label] (const auto& Entry) { return Entry.second == Label; });
 		for (const Use_D& use : lost->second.Uses)
 		{
 			const FString said = use.Edge.bGuidTarget
@@ -2982,7 +3209,7 @@ private:
 				use.Edge.TargetId,
 				File.bTable
 					? SArchiveRef::MakeRow(File.Asset.Id.Guid, key, File.Asset.MountPath, MakeSubId(Older))
-					: SArchiveRef::MakeSub(File.Asset.Id.Guid, key, File.Asset.MountPath)));
+					: SArchiveRef::MakeSub(File.Asset.Id.Guid, bOfAnother ? Older.View() : key, File.Asset.MountPath)));
 			OutFiles[use.File].push_back(&use);
 		}
 	}

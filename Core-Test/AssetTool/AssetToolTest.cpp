@@ -1515,7 +1515,9 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsPrintTheirPlansAndADryRunWritesNo
 	const std::filesystem::path content = ProjectDir / "Content";
 	WriteText(
 		content / FStringView("Textures/Трава.png.meta").ToPath(),
-		FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\n", Metas[1].Guid, kFormer));
+		FString::Format(
+			"FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\nFormerPaths:\n  - /Project/Textures/Мох.png\n",
+			Metas[1].Guid, kFormer));
 	WriteText(
 		content / FStringView("Materials/Стіна.frt").ToPath(),
 		FString::Format(
@@ -1587,6 +1589,30 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsPrintTheirPlansAndADryRunWritesNo
 		}));
 	const FString refused = run({ "consolidate", "/Project/Textures/Камінь.png", "/Project/Materials/Стіна.frt" }, 1);
 	EXPECT_TRUE(refused.Contains("only an asset of the same type can take its place")) << refused.CStr();
+
+	// By what the texture took over it is found where it is to take a place, but nothing is done to it: that was meant for
+	// another one.
+	(void)run({ "consolidate", "/Project/Textures/Камінь.png", "/Project/Textures/Мох.png" }, 0);
+	(void)run({ "consolidate", "/Project/Textures/Камінь.png", FString(kFormer) }, 0);
+	const auto refuse = [&] (std::vector<FString> Arguments, int32 ExitCode, FStringView Why)
+	{
+		Arguments.emplace_back("--dry-run");
+		const test::SProcessResult result = RunOnProject(Arguments);
+		EXPECT_EQ(result.ExitCode, ExitCode) << Arguments[0].CStr();
+		EXPECT_TRUE((result.Output + result.Errors).Contains(Why)) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_TRUE(capture() == before) << Arguments.front().CStr();
+	};
+	const FString rock = "/Project/Textures/Камінь.png";
+	const FString goneId = "is not here any more: it was made into '/Project/Textures/Трава.png'";
+	refuse({ "consolidate", FString(kFormer), rock }, 1, goneId);
+	refuse({ "replace", FString(kFormer), rock }, 1, goneId);
+	refuse({ "prune-aliases", FString(kFormer) }, 1, goneId);
+	refuse({ "delete", FString(kFormer) }, 2, goneId);
+	refuse({ "move", FString(kFormer), "/Project/Інше/" }, 2, goneId);
+	constexpr FStringLiteral kGonePath = "any more: what was there is /Project/Textures/Трава.png now";
+	refuse({ "consolidate", "/Project/Textures/Мох.png", rock }, 2, kGonePath);
+	refuse({ "replace", "/Project/Textures/Мох.png", rock }, 2, kGonePath);
+	refuse({ "prune-aliases", "/Project/Textures/Мох.png" }, 2, kGonePath);
 }
 
 // The same verbs for good, all but the one that sends a file to the system's trash.

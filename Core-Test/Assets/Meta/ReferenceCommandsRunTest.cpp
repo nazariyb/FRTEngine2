@@ -31,6 +31,7 @@
 
 #include "ReferenceCommandsTestUtils.h"
 
+#include "Assets/FileWatcherService.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
@@ -224,6 +225,7 @@ TEST(ReferenceCommandsTest, AnAliasStaysWhileAnUnsavedDocumentMaySayIt)
 	command.Options.bSaveDirty = true;
 	const AssetCommandOutcome_D saved = world.Run(command);
 	EXPECT_EQ(world.ChangesSince(before), "changed Зброя/Лук.frt") << "the alias is still there";
+	EXPECT_TRUE(saved.Text.StartsWith("Removed nothing. Note: ")) << saved.Text.CStr();
 	EXPECT_EQ(
 		DescribeProblems(saved.Problems),
 		"0a000000000040008000000000000007 stays in '/Project/Арт/Нова.png.meta': '/Project/Зброя/Лук.frt' still has it.");
@@ -299,6 +301,99 @@ TEST(ReferenceCommandsTest, WhileASourceFileCannotBeReadNothingIsTakenAway)
 }
 
 
+// A source file was saved a moment ago. What it says now is read before an id goes, also one of a command that waits already.
+TEST(ReferenceCommandsTest, WhatWasSavedInTheCodeIsReadBeforeAnIdGoes)
+{
+	const auto save = [] (ReferenceWorld_T& World)
+	{
+		World.WriteCode("Гра.cpp", FString::Format("FRT_ASSET(\"{}\", \"/Project/Арт/Нова.png\")", kOldGuid));
+		SFileChange change;
+		change.Kind = EFileChange::Modified;
+		change.Path = World.Tree.Tree.ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath();
+		World.Code->OnSourcesChanged(std::span(&change, 1u));
+	};
+	const auto open = [] (ReferenceWorld_T& World)
+	{
+		World.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+		World.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Icon: {}\n", RefTo(kGuidA, "/Project/Арт/Давня.png")));
+		World.WriteCode("Гра.cpp", "1");
+		World.Open();
+	};
+	{
+		ReferenceWorld_T world("Щойно код");
+		open(world);
+		save(world);
+		const AssetCommandOutcome_D outcome = world.Run(MakePrune(kGuidA, kOldGuid), AssetCommandState_E::Refused);
+		EXPECT_EQ(
+			world.Shorten(DescribeProblems(outcome.Problems)),
+			FString::Format("{} is still needed: 'Source/Гра.cpp:3' has it", kOldGuid));
+	}
+	{
+		ReferenceWorld_T world("Щойно код 2");
+		open(world);
+		save(world);
+		const uint64 plan = world.Commands->RequestPlan(MakePrune(kGuidA));
+		(void)world.Commands->WaitFor(plan);
+		ASSERT_NE(world.Commands->GetPlan(plan), nullptr);
+		EXPECT_TRUE(Join(world.Commands->GetPlan(plan)->Notes).Contains("still has it"))
+			<< DescribePlan(*world.Commands->GetPlan(plan)).CStr();
+	}
+	{
+		ReferenceWorld_T world("Щойно код 3");
+		open(world);
+		const uint64 first = world.Commands->Submit(MakeRefresh());
+		const uint64 second = world.Commands->Submit(MakePrune(kGuidA, kOldGuid));
+		save(world);
+		(void)world.End(first);
+		(void)world.End(second, AssetCommandState_E::Refused);
+		EXPECT_EQ(world.ReadMeta("Арт/Нова.png").Aliases.size(), 1u);
+	}
+}
+
+// What was taken back was right when it was done. By now somebody says the id again, and to do it once more would lose that.
+TEST(ReferenceCommandsTest, WhatTakesAnIdAwayIsAskedAgainWhenItIsDoneAgain)
+{
+	ReferenceWorld_T world("Ще раз");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n  - {}\n", kOldGuid, kOlderGuid));
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.Open();
+	(void)world.Run(MakePrune(kGuidA));
+	const Files_T pruned = world.Capture();
+	(void)world.End(world.Commands->Undo());
+	world.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Icon: {}\n", RefTo(kOldGuid)));
+	world.Scan();
+	const Files_T before = world.Capture();
+	const AssetCommandOutcome_D refused = world.End(world.Commands->Redo(), AssetCommandState_E::Refused);
+	EXPECT_EQ(DescribeProblems(refused.Problems), "it would do something else by now: run the command again instead");
+	EXPECT_EQ(world.ChangesSince(before), "");
+	EXPECT_EQ(world.Commands->DescribeRedo(), "Remove the aliases") << "when nobody says it any more, it can be done";
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.Scan();
+	(void)world.End(world.Commands->Redo());
+	EXPECT_EQ(world.ChangesSince(pruned), "");
+}
+
+// The same of a whole asset: somebody refers by now to a row of it that the other one does not have.
+TEST(ReferenceCommandsTest, AnAssetGoesAgainOnlyWhenTheOtherStillHasAllThatIsAskedOfIt)
+{
+	ReferenceWorld_T world("Ще раз2");
+	world.WriteTable("Дані/Набої.frt", kGuidA, "  Pistol: {}\n  Rifle: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidB, "  Pistol: {}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.Open();
+	(void)world.Run(MakeConsolidate(kGuidA, kGuidB));
+	(void)world.End(world.Commands->Undo());
+	world.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Rifle")));
+	world.Scan();
+	const Files_T before = world.Capture();
+	const AssetCommandOutcome_D refused = world.End(world.Commands->Redo(), AssetCommandState_E::Refused);
+	EXPECT_EQ(
+		DescribeProblems(refused.Problems),
+		"'/Project/Дані/Інші.frt' has nothing for 'Rifle' ('/Project/Зброя/Лук.frt' refers to it)");
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
+
 // ---------------- What is said ----------------
 
 TEST(ReferenceCommandsTest, TheOutcomeNamesWhatWasLeftOnceAndNothingWhereNothingWasDone)
@@ -316,6 +411,23 @@ TEST(ReferenceCommandsTest, TheOutcomeNamesWhatWasLeftOnceAndNothingWhereNothing
 	const AssetCommandOutcome_D done = world.Run(MakeConsolidate(kGuidB, kGuidA));
 	EXPECT_EQ(done.Text, "Consolidated Один.gltf. Note: '/Project/Арт/Од.bin' stays where it is.");
 	EXPECT_EQ(DescribeProblems(done.Problems), "'/Project/Арт/Од.bin' stays where it is");
+}
+
+// The registry knows the material as one of the model, and the meta has the model use a file for it already.
+TEST(ReferenceCommandsTest, ACommandThatHadNothingToDoSaysSo)
+{
+	ReferenceWorld_T world("Нічого");
+	WriteExtracted(world);
+	world.WritePng("Арт/Нова.png", kGuidF, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WriteGun("Зброя/Лук.frt", kOlderGuid, FString::Format("Icon: {}\n", RefTo(kOldGuid)));
+	world.Open();
+	const Files_T before = world.Capture();
+	const SAssetCommand extract =
+		MakeCommand(AssetCommandKind_E::ExtractMaterials, { MakeItem(IdOf(kGuidD, "material:Дерево")) });
+	EXPECT_EQ(world.Run(extract).Text, "Extracted nothing.");
+	EXPECT_TRUE(world.Run(MakePrune(kGuidF)).Text.StartsWith("Removed nothing. Note: "));
+	EXPECT_EQ(world.ChangesSince(before), "");
+	EXPECT_EQ(world.Commands->Undo(), 0u);
 }
 
 // Those that can be done wait for a word too, and stand before it.
@@ -430,6 +542,52 @@ TEST(ReferenceCommandsTest, ACommandIsRunWhereTheFilesAreThatItWrites)
 	world.Undo();
 	EXPECT_EQ(world.ChangesSince(before), "");
 	EXPECT_EQ(readEngine("Рушій.png.meta"), picture);
+}
+
+
+// Which root a replacement is run in is decided by who refers to the asset, not by the asset: by files that this process writes
+// before others, and by the project's before the engine's.
+TEST(ReferenceCommandsTest, AReplacementIsRunWhereTheReferrersCanBeWritten)
+{
+	for (const bool bOwnsEngine : { false, true })
+	{
+		SCOPED_TRACE(bOwnsEngine ? "this process writes the engine's files" : "it does not");
+		ReferenceWorld_T world("Рушій2");
+		world.WriteModel("Арт/Свій.gltf", kGuidA, { "Дуб" });
+		world.WritePng("Арт/Своя.png", kGuidB, 90u);
+		for (const FStringView file : { "Свій.gltf", "Св.bin" })
+		{
+			std::error_code ec;
+			std::filesystem::copy_file(
+				world.Abs(FString::Format("Арт/{}", file)), world.Tree.Tree.EngineContent() / file.ToPath(), ec);
+			ASSERT_FALSE(ec) << ec.message();
+		}
+		world.Tree.WriteEngineContent("Свій.gltf.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kGuidC));
+		world.Tree.WriteEngineContent("Рушій.png", world.Read("Арт/Своя.png"));
+		world.Tree.WriteEngineContent("Рушій.png.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kGuidD));
+		world.Tree.WriteEngineContent("Приклад.frt", FString::Format("$type: RefPlan.Gun\nIcon: {}\n", RefTo(kGuidD)));
+		world.Tree.WriteEngineContent("Приклад.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kGuidE));
+		world.WriteGun(
+			"Зброя/Лук.frt", kGuidF,
+			FString::Format("Icon: {}\nLook: {}\n", RefTo(kGuidD), RefTo(kGuidC, {}, ", sub: \"material:Дуб\"")));
+		world.bOwnsEngine = bOwnsEngine;
+		world.Open();
+		const Files_T before = world.Capture();
+		(void)world.Run(MakeReplace(IdOf(kGuidC), IdOf(kGuidA)));
+		EXPECT_TRUE(world.EdgesOf("Зброя/Лук.frt").Contains("Look: /Project/Арт/Свій.gltf#material:Дуб"))
+			<< world.EdgesOf("Зброя/Лук.frt").CStr();
+		world.Undo();
+
+		const AssetCommandOutcome_D refused =
+			world.Run(MakeReplace(IdOf(kGuidD), IdOf(kGuidB)), AssetCommandState_E::Refused);
+		EXPECT_EQ(
+			DescribeProblems(refused.Problems), "'/Engine/Приклад.frt': it is in Engine, which is not written here");
+		(void)world.Run(MakeReplace(IdOf(kGuidD), IdOf(kGuidB), true));
+		EXPECT_TRUE(world.EdgesOf("Зброя/Лук.frt").Contains("Icon: /Project/Арт/Своя.png"))
+			<< world.EdgesOf("Зброя/Лук.frt").CStr();
+		world.Undo();
+		EXPECT_EQ(world.ChangesSince(before), "");
+	}
 }
 
 

@@ -37,6 +37,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
@@ -460,6 +461,124 @@ TEST(ConsolidateTest, AFileThatSomebodySavesAfterThePlanIsNotTrashed)
 }
 
 
+// The GUID of an asset that went finds the other one, and what was meant for the first is still not meant for that: here a
+// command that waited behind the consolidation, or that somebody makes from an old list.
+TEST(ConsolidateTest, WhatWasMeantForTheAssetThatWentIsNotDoneToTheOneThatTookItsPlace)
+{
+	ReferenceWorld_T world("Пішла");
+	WritePictures(world);
+	world.WritePng("Арт/Третя.png", kGuidF, 50u);
+	world.Open();
+	const uint64 first = world.Commands->Submit(MakeConsolidate(kGuidB, kGuidA));
+	const uint64 second = world.Commands->Submit(MakeConsolidate(kGuidB, kGuidF));
+	(void)world.End(first);
+	const FString why =
+		"the asset b0000000000040008000000000000002 is not here any more: it was made into '/Project/Арт/Нова.png'";
+	EXPECT_EQ(DescribeProblems(world.End(second, AssetCommandState_E::Refused).Problems), why);
+	const Files_T before = world.Capture();
+	for (const SAssetCommand& command :
+		{ MakeConsolidate(kGuidB, kGuidF), MakePrune(kGuidB), MakeReplace(IdOf(kGuidB), IdOf(kGuidF), true) })
+	{
+		EXPECT_EQ(RefusalOf(world, command), why);
+	}
+	for (const AssetCommandKind_E kind :
+		{ AssetCommandKind_E::Delete, AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate })
+	{
+		const FStringView to = kind == AssetCommandKind_E::Delete ? "" : "/Project/Арт/Інша.png";
+		const SAssetCommand command = MakeCommand(kind, { MakeItem(IdOf(kGuidB), {}, {}, to) });
+		EXPECT_EQ(DescribeProblems(world.Run(command, AssetCommandState_E::Refused).Problems), why)
+			<< static_cast<uint32>(kind);
+	}
+	EXPECT_EQ(world.ChangesSince(before), "");
+
+	(void)world.Run(MakeConsolidate(kGuidF, kGuidB));
+	EXPECT_EQ(world.Where(IdOf(kGuidF)), "/Project/Арт/Нова.png")
+		<< "to take a place, whoever is found by the GUID will do";
+}
+
+TEST(ConsolidateTest, WhatWasMeantForAPartOfTheAssetThatWentIsNotDoneToTheOther)
+{
+	ReferenceWorld_T world("Частина");
+	world.WriteModel("Арт/Один.gltf", kGuidB, { "Дуб" });
+	world.WriteModel("Арт/Новий.gltf", kGuidA, { "Дуб" });
+	world.WriteCsv("Дані/Ціни.csv", kGuidC, "Name,Damage\nBow,3\n");
+	world.WriteCsv("Дані/Нові.csv", kGuidD, "Name,Damage\nBow,3\nRifle,4\n");
+	world.Open();
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	(void)world.Run(MakeConsolidate(kGuidC, kGuidD));
+	EXPECT_EQ(
+		RefusalOf(world, MakeCommand(AssetCommandKind_E::ExtractMaterials, { MakeItem(IdOf(kGuidB, "material:Дуб")) })),
+		"the asset b0000000000040008000000000000002 is not here any more: it was made into '/Project/Арт/Новий.gltf'");
+	EXPECT_EQ(
+		RefusalOf(world, MakeConfirm(kGuidC, "row:Crossbow", "row:Rifle")),
+		"the asset c0000000000040008000000000000003 is not here any more: it was made into '/Project/Дані/Нові.csv'");
+}
+
+// Crossbow was Bow once and kept that id. Here somebody says each: the key of today, whose own id is that of another row in the
+// table that stays, and the id. Only the table that goes knows that the two are one, or the id ledger.
+TEST(ConsolidateTest, AnIdThatARowHadNeverFindsAnotherRowInTheOneThatTakesItsPlace)
+{
+	for (const bool bIdLedger : { false, true })
+	{
+		SCOPED_TRACE(bIdLedger ? "with the id ledger" : "without the id ledger");
+		ReferenceWorld_T world("Інший рядок");
+		world.WriteTable(
+			"Дані/Набої.frt", kGuidB, FString::Format("  Crossbow: {{ $id: ${:016x} }}\n", MakeRowId("Bow")));
+		world.WriteTable("Дані/Інші.frt", kGuidA, "  Bow: {}\n  Crossbow: {}\n");
+		world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Crossbow")));
+		world.WriteGun(
+			"Зброя/Меч.frt", kGuidD,
+			FString::Format(
+				"Ammo: {}\n", RefTo(kGuidB, {}, FString::Format(", row: Crossbow, id: ${:016x}", MakeRowId("Bow")))));
+		world.Open(bIdLedger);
+		if (bIdLedger)
+		{
+			world.Settle(60000u);
+			test::rules::WriteFile(world.GetLedger(), "FormatVersion: 99\n");
+			const AssetCommandOutcome_D refused =
+				world.Run(MakeConsolidate(kGuidB, kGuidA), AssetCommandState_E::Refused);
+			EXPECT_TRUE(DescribeProblems(refused.Problems).Contains("the id ledger was not written"))
+				<< DescribeProblems(refused.Problems).CStr();
+			std::filesystem::remove(world.GetLedger());
+		}
+		else
+		{
+			EXPECT_EQ(
+				RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+				"'/Project/Зброя/Лук.frt' says an id that 'Crossbow' had before, which does not lead to it in "
+				"'/Project/Дані/Інші.frt': replace the references first");
+			(void)world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
+		}
+		(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+		EXPECT_EQ(HasLine(world, IdOf(kGuidB, "row:Crossbow"), IdOf(kGuidB, "row:Bow")), bIdLedger);
+		world.Close();
+		world.Open(bIdLedger);
+		const FString bow = FString::Format("Ammo: /Project/Дані/Інші.frt#Bow{}", bIdLedger ? " (old)" : "");
+		EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), bow);
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), bow);
+	}
+}
+
+// The other table renamed its row too, and leads from the new key to the old id; but not whoever comes with the GUID that it took
+// over.
+TEST(ConsolidateTest, ARowThatBothTablesRenamedIsNotFoundByItsNewKeyEither)
+{
+	ReferenceWorld_T world("Обидві");
+	const FString row = FString::Format("  Crossbow: {{ $id: ${:016x} }}\n", MakeRowId("Bow"));
+	world.WriteTable("Дані/Набої.frt", kGuidB, row);
+	world.WriteTable("Дані/Інші.frt", kGuidA, row);
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Crossbow")));
+	world.Open();
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidB, kGuidA)),
+		"'/Project/Зброя/Лук.frt' says an id that 'Crossbow' had before, which does not lead to it in "
+		"'/Project/Дані/Інші.frt': replace the references first");
+	(void)world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)));
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Інші.frt#Crossbow");
+}
+
+
 // ---------------- Replace references ----------------
 
 TEST(ReplaceReferencesTest, EveryReferrerGetsTheNewOneAndTheOldOneStaysAsItIs)
@@ -720,6 +839,59 @@ TEST(ReplaceReferencesTest, WhatWouldNotFitOrWouldNeedItselfIsNamedAtItsReferrer
 }
 
 
+// The gun got another reference after the registry read it, and nobody has looked yet whether that one finds its part in the
+// one that takes the place.
+TEST(ReplaceReferencesTest, AReferenceThatIsNewInTheFileIsLookedAtToo)
+{
+	ReferenceWorld_T world("Нове посилання");
+	world.WriteTable("Дані/Набої.frt", kGuidB, "  Bow: {}\n  Rifle: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidA, "  Bow: {}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Bow")));
+	world.Open();
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidB, {}, ", row: Rifle")));
+	const Files_T before = world.Capture();
+	EXPECT_EQ(
+		DescribeChoices(world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)), false)),
+		"/Project/Зброя/Лук.frt (it has changed since it was read: try again)");
+	EXPECT_EQ(world.ChangesSince(before), "");
+	world.Scan();
+	EXPECT_EQ(
+		DescribeChoices(world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)), false)),
+		"/Project/Зброя/Лук.frt ('/Project/Дані/Інші.frt' has no 'Rifle')");
+}
+
+// "Б" was "А" and "В" was "Б", so that the id which belongs to the label "Б" is the other's: only the first label, or the
+// id itself, says which is meant.
+TEST(ReplaceReferencesTest, APartWhoseLabelMeansAnotherOneIsSaidByItsId)
+{
+	ReferenceWorld_T world("Чужа назва");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Б", "В" },
+		"SubAssets:\n  Renamed:\n    \"material:Б\": \"material:А\"\n    \"material:В\": \"material:Б\"\n");
+	world.WriteModel("Арт/Старий.gltf", kGuidB, { "Дуб" });
+	world.WriteGun(
+		"Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidB, {}, ", sub: \"material:Дуб\"")));
+	world.Open();
+	ASSERT_EQ(world.Where(IdOf(kGuidA, "material:А")), "/Project/Арт/Щит.gltf#material:Б");
+	ASSERT_EQ(world.Where(IdOf(kGuidA, "material:Б")), "/Project/Арт/Щит.gltf#material:В");
+	(void)world.Run(MakeReplace(IdOf(kGuidB, "material:Дуб"), IdOf(kGuidA, "material:А")));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Б")
+		<< world.Read("Зброя/Лук.frt").CStr();
+	world.Undo();
+	(void)world.Run(MakeReplace(IdOf(kGuidB, "material:Дуб"), IdOf(kGuidA, "material:Б")));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:В (old)")
+		<< world.Read("Зброя/Лук.frt").CStr();
+
+	for (const FStringView label : { "material:А", "material:Б" })
+	{
+		const std::optional<SRecordId> part = world.View().Find(IdOf(kGuidA, label));
+		ASSERT_TRUE(part.has_value());
+		const FString copied = MakeReferenceText(world.View(), *part);
+		EXPECT_EQ(FindByReferenceText(world.View(), copied), part) << copied.CStr();
+	}
+}
+
+
 // ---------------- Refresh references ----------------
 
 
@@ -840,6 +1012,7 @@ TEST(RefreshReferencesTest, AFileOfANewerEngineAndOneWithCommentsAreNamed)
 		"Окремо/Меч.frt", FString::Format("$type: RefPlan.Gun\n# чому\nIcon: {}\n", RefTo(kOldGuid)));
 	world.Tree.WriteProjectContent(
 		"Зброя/Лук.frt", FString::Format("$type: RefPlan.Gun\n$version: 9\nIcon: {}\n", RefTo(kOldGuid)));
+	world.Scan();
 	const AssetCommandPlan_D plan = world.Plan(MakeRefresh());
 	ASSERT_EQ(plan.Op.Steps.size(), 1u);
 	const FString notes = Join(plan.Notes);
@@ -911,6 +1084,23 @@ TEST(RefreshReferencesTest, NothingInThisRepositorySaysAnOldNamePathOrGuid)
 		}
 		registry.ShutDown();
 	}
+}
+
+
+// Refreshing gives every reference of a GUID the one of today, so a file that has changed waits as well.
+TEST(RefreshReferencesTest, AFileThatHasChangedSinceItWasReadStaysAsItIs)
+{
+	ReferenceWorld_T world("Свіже");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	const FString icon = FString::Format("Icon: {}\n", RefTo(kOldGuid));
+	world.WriteGun("Зброя/Лук.frt", kGuidC, icon);
+	world.Open();
+	EXPECT_EQ(world.Plan(MakeRefresh()).Op.Steps.size(), 1u);
+	world.WriteGun("Зброя/Лук.frt", kGuidC, icon + "# later\n");
+	const AssetCommandPlan_D plan = world.Plan(MakeRefresh());
+	EXPECT_TRUE(plan.Op.Steps.empty());
+	EXPECT_EQ(
+		Join(plan.Notes), "'/Project/Зброя/Лук.frt' stays as it is: it has changed since it was read: try again.");
 }
 
 
@@ -1040,6 +1230,45 @@ TEST(PruneAliasesTest, WhatWasSavedAMomentAgoIsReadAgain)
 }
 
 
+// A file that says the name, and that the registry could not read or has not read yet, may find the asset by it.
+TEST(PruneAliasesTest, AFileThatIsNotReadMaySayTheFormerNameOrTheGuid)
+{
+	const FString name = "Next: \"plangun:САМОСТРІЛ\"\n";
+	struct Text_D
+	{
+		const char* File;
+		FString Before;   // empty: the file is as it is from the first
+		FString Text;
+	};
+	const Text_D texts[] = {
+		{ "Зброя/Зламаний.frt", {}, FString::Format("$type: RefPlan.Gun\n{}  : [\n", name) },
+		{ "Дані/Зламана.csv", {}, FString::Format("Name,Damage\n\"PlanGun:Самостріл {},3\n", kOldGuid) },
+		{ "Зброя/Щойно.frt", "$type: RefPlan.Gun\n", FString::Format("$type: RefPlan.Gun\n{}", name) }
+	};
+	for (const Text_D& text : texts)
+	{
+		SCOPED_TRACE(text.File);
+		ReferenceWorld_T world("Назва у файлі");
+		world.WriteGun(
+			"Зброя/Лук.frt", kGuidA, {}, FString::Format("Aliases:\n  - {}\nFormerNames:\n  - Самостріл\n", kOldGuid));
+		const bool bTable = FStringView(text.File).EndsWith(".csv");
+		const FStringView rest = bTable ? "Settings:\n  RowType: RefPlan.AmmoRow\n" : "";
+		world.Write(text.File, text.Before.IsEmpty() ? text.Text : text.Before, kGuidE, rest);
+		world.Open();
+		world.Write(text.File, text.Text);
+		EXPECT_EQ(
+			RefusalOf(world, MakePrune(kGuidA, "Самостріл")),
+			FString::Format("'Самостріл' may still be needed: '/Project/{}' has it", text.File));
+		if (bTable)
+		{
+			EXPECT_EQ(
+				RefusalOf(world, MakePrune(kGuidA, kOldGuid)),
+				FString::Format("{} is still needed: '/Project/{}' has it", kOldGuid, text.File));
+		}
+	}
+}
+
+
 // ---------------- With the id ledger ----------------
 
 
@@ -1110,7 +1339,8 @@ TEST(IdLedgerCommandsTest, APrunedAliasIsInTheLedgerFirstAndWithoutItNothingIsPr
 }
 
 
-// A name that the ledger alone keeps is the asset's as well, and the ledger's line does not follow it to another asset.
+// A name that the ledger alone keeps is the asset's as well: it goes with it into another one, and home again with an undo, for
+// the ledger is only ever added to and says nothing of the undo.
 TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
 {
 	ReferenceWorld_T world("Книга3");
@@ -1125,8 +1355,85 @@ TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
 	const auto named = [&world] (FStringView Name) { return world.Where(world.View().FindPrimary("PlanGun", Name)); };
 	ASSERT_EQ(named("Дуга"), "/Project/Зброя/Лук.frt");
 	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	world.Settle(60000u);
 	EXPECT_EQ(named("Дуга"), "/Project/Зброя/Арбалет.frt");
 	EXPECT_EQ(named("Лук"), "/Project/Зброя/Арбалет.frt");
+	world.Undo();
+	world.Settle(60000u);
+	for (uint32 start = 0u; start < 2u; ++start)
+	{
+		EXPECT_EQ(named("Дуга"), "/Project/Зброя/Лук.frt") << "home again: " << start;
+		world.Close();
+		world.Open(true);
+	}
+}
+
+// The registry has not read yet that the meta has the alias, so the ledger could not be given it either.
+TEST(IdLedgerCommandsTest, AnAliasThatTheRegistryHasNotReadYetIsNotPruned)
+{
+	ReferenceWorld_T world("Щойно");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u);
+	world.Open(true);
+	world.WriteMeta("Арт/Нова.png", kGuidA, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	EXPECT_EQ(
+		RefusalOf(world, MakePrune(kGuidA)),
+		"'/Project/Арт/Нова.png.meta' has changed and is not read again yet: try again");
+	world.Scan();
+	(void)world.Run(MakePrune(kGuidA));
+	EXPECT_TRUE(HasLine(world, IdOf(kOldGuid), IdOf(kGuidA)));
+}
+
+// Likewise the ids that the rows of a table had before, when the table goes.
+TEST(IdLedgerCommandsTest, ATableThatTheRegistryHasNotReadAgainYetIsNotReplaced)
+{
+	ReferenceWorld_T world("Щойно2");
+	world.WriteTable("Дані/Набої.frt", kGuidA, "  Pistol: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidB, "  Pistol: {}\n");
+	world.Open(true);
+	world.Write(
+		"Дані/Набої.frt",
+		world.Read("Дані/Набої.frt")
+			.Replace("Pistol: {}", FString::Format("Rifle: {{ $id: ${:016x} }}", MakeRowId("Pistol"))));
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidA, kGuidB)),
+		"'/Project/Дані/Набої.frt' has changed and is not read again yet: try again");
+	world.Scan();
+	(void)world.Run(MakeConsolidate(kGuidA, kGuidB));
+	EXPECT_TRUE(HasLine(world, IdOf(kGuidA, "row:Rifle"), IdOf(kGuidA, "row:Pistol")));
+}
+
+// The ledger has two answers for the old GUID, as after two consolidations of which one was undone. While a meta has the GUID
+// its asset is found; without it the ledger would lead to the other one, and so would what leads to the GUID.
+TEST(IdLedgerCommandsTest, AnAliasStaysWhereTheLedgerWouldLeadToAnotherAsset)
+{
+	ReferenceWorld_T world("Книга5");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WritePng("Арт/Інша.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kGuidE));
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Icon: {}\n", RefTo(kOlderGuid)));
+	test::rules::WriteFile(
+		world.GetLedger(),
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n"
+			"  - {{ Retired: {0}, Canonical: {2}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {0}, Canonical: {3}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {1}, Canonical: {0}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {4}, Canonical: {2}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {4}, Canonical: {3}, Kind: Consolidation }}\n",
+			kOldGuid, kOlderGuid, kGuidA, kGuidB, kGuidE));
+	world.Open(true);
+	ASSERT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Icon: /Project/Арт/Нова.png (old)");
+	const AssetCommandPlan_D plan = world.Plan(MakePrune(kGuidA));
+	EXPECT_TRUE(plan.Op.Steps.empty());
+	EXPECT_EQ(
+		Join(plan.Notes),
+		"0a000000000040008000000000000007 stays in '/Project/Арт/Нова.png.meta': without it the id ledger leads to "
+		"'/Project/Арт/Інша.png'.");
+	EXPECT_EQ(
+		RefusalOf(world, MakePrune(kGuidA, kOldGuid)),
+		"0a000000000040008000000000000007 is still needed: without it the id ledger leads to '/Project/Арт/Інша.png'");
+	(void)world.Run(MakePrune(kGuidB, kGuidE));
+	world.Settle(60000u);
+	EXPECT_EQ(world.Where(IdOf(kGuidE)), "/Project/Арт/Інша.png") << "the ledger's last answer is that one";
 }
 
 // A name that the metas give to one asset and the ledger to another is that of the first, before and afterwards.
@@ -1287,6 +1594,43 @@ TEST(ExtractMaterialsTest, ARemapThatIsNoMapIsLeftToAPerson)
 	EXPECT_EQ(
 		RefusalOf(world, MakeExtract({ "material:Дерево" })),
 		"no material of '/Project/Арт/Щит.gltf' can be extracted: 'SubAssets.Remap' in its meta is no map: mend it by hand");
+}
+
+
+TEST(ExtractMaterialsTest, AMaterialWhoseLabelMeansAnotherOneIsBasedOnItself)
+{
+	ReferenceWorld_T world("Своя основа");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Б", "В" },
+		"SubAssets:\n  Renamed:\n    \"material:Б\": \"material:А\"\n    \"material:В\": \"material:Б\"\n");
+	world.Open();
+	const Files_T before = world.Capture();
+	(void)world.Run(MakeExtract({ "material:А", "material:Б" }));
+	EXPECT_EQ(world.EdgesOf("Арт/Щит_Б.frt"), "base: /Project/Арт/Щит.gltf#material:Б")
+		<< world.Read("Арт/Щит_Б.frt").CStr();
+	EXPECT_EQ(world.EdgesOf("Арт/Щит_В.frt"), "base: /Project/Арт/Щит.gltf#material:В (old)")
+		<< world.Read("Арт/Щит_В.frt").CStr();
+	EXPECT_TRUE(world.Read("Арт/Щит.gltf.meta").Contains("\"material:Б\": { $asset"))
+		<< world.Read("Арт/Щит.gltf.meta").CStr();
+	EXPECT_EQ(world.Build("/Project/Арт/Щит_Б.frt"), "");
+	world.Undo();
+	EXPECT_EQ(world.ChangesSince(before), "");
+}
+
+// The new file would be found by no other platform, or could not be deleted: said before anything is written.
+TEST(ExtractMaterialsTest, ANameThatMakesThePathTooLongIsRefused)
+{
+	ReferenceWorld_T world("Довга назва");
+	const FString name = FString::Repeat("Щ", 90u);
+	world.WriteModel("Арт/Щит.gltf", kGuidA, { name, "Дуб" });
+	world.Open();
+	const FString label = FString::Format("material:{}", name);
+	const FString refusal = RefusalOf(world, MakeExtract({ label }));
+	EXPECT_TRUE(refusal.Contains("UTF-8 bytes long in its mount, over the portable limit of 180")) << refusal.CStr();
+	const FString chosen =
+		RefusalOf(world, MakeExtract({ "material:Дуб" }, FString::Format("/Project/Арт/{}.frt", name)));
+	EXPECT_TRUE(chosen.Contains("UTF-8 bytes long in its mount, over the portable limit of 180")) << chosen.CStr();
+	(void)world.Run(MakeExtract({ label }, "/Project/Арт/Коротка.frt"));
 }
 
 
@@ -1589,5 +1933,19 @@ TEST(ConfirmRenameTest, ASecondRenameOfAMaterialDoesTheSame)
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Сосна");
 	EXPECT_TRUE(world.EdgesOf("Зброя/Меч.frt").StartsWith("Look: /Project/Арт/Щит.gltf#material:Сосна"))
 		<< world.EdgesOf("Зброя/Меч.frt").CStr();
+}
+
+// "М" was "Н" once, so the id that belongs to the label "Н" is that of "М", and "Н" has the id that "Л" had.
+TEST(ConfirmRenameTest, ANewNameThatMeansAnotherPartIsSaidByItsId)
+{
+	ReferenceWorld_T world("Двічі чужа");
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Н", "М" },
+		"SubAssets:\n  Renamed:\n    \"material:Л\": \"material:О\"\n    \"material:М\": \"material:Н\"\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Л\"")));
+	world.Open();
+	(void)world.Run(MakeConfirm(kGuidA, "material:Л", "material:Н"));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Look: /Project/Арт/Щит.gltf#material:Н")
+		<< world.Read("Зброя/Лук.frt").CStr();
 }
 #endif
