@@ -26,6 +26,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/ReferenceCandidates.h"
@@ -2138,10 +2139,12 @@ private:
 		return colon == FStringView::NotFound ? FStringView() : Label.Left(colon);
 	}
 
-	// A label that no source gives has no source to rename it in: a texture's variant, the flat mesh of a model.
+	// A label that no source gives has no source to rename it in: a texture's variant, the flat mesh of a model. "material:#0"
+	// is none of them: a material of the source without a name.
 	[[nodiscard]] static bool IsMadeByEngine (FStringView Label)
 	{
-		return Label.StartsWith(kVariantKind.View()) || Label.Contains(":#");
+		return Label.StartsWith(kVariantKind.View()) || Label == FlatMeshLabel.View()
+			|| Label == DefaultMaterialLabel.View();
 	}
 
 	[[nodiscard]] static bool CanBeNewLabel (const File_D& File, const FString& Label)
@@ -2311,9 +2314,10 @@ private:
 			PlanChoice_D& choice = Out.Choices.emplace_back();
 			choice.Subject = Label;
 			choice.Uses = Lost != nullptr ? static_cast<uint32>(Lost->Uses.size()) + Lost->CodeUses : 0u;
+			const bool bMade = IsMadeByEngine(Label);
 			for (const FString& candidate : File.Candidates)
 			{
-				if (GetKind(candidate) == GetKind(Label))
+				if (!bMade && GetKind(candidate) == GetKind(Label))
 				{
 					choice.Candidates.push_back(candidate);
 				}
@@ -2321,7 +2325,7 @@ private:
 			choice.Proposed = !Answer.IsEmpty() ? Answer
 				: choice.Candidates.size() == 1u ? choice.Candidates.front()
 				: FString();
-			if (Answer.IsEmpty() && IsMadeByEngine(Label))
+			if (Answer.IsEmpty() && bMade)
 			{
 				choice.Refusal = "the file's settings make it, not its source";
 			}

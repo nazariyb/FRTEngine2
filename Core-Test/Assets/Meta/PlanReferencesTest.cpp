@@ -1670,6 +1670,39 @@ TEST(ConfirmRenameTest, ARenamedMaterialOfAModelIsFoundAgain)
 	EXPECT_EQ(world.CodesOf("Зброя/Лук.frt"), "REF005");
 }
 
+// "material:#0" is a material that has no name in the source, and may get one, or lose it. What the settings make does not.
+TEST(ConfirmRenameTest, APartWithoutANameIsLikeAnyOther)
+{
+	const auto write = [] (const ReferenceWorld_T& World, FStringView Old, FStringView New)
+	{
+		World.WriteModel("Арт/Щит.gltf", kGuidA, { New });
+		World.WritePng("Арт/Стара.png", kGuidB, 10u);
+		World.WriteGun(
+			"Зброя/Лук.frt", kGuidC,
+			FString::Format(
+				"Look: {}\nIcon: {}\n", RefTo(kGuidA, {}, FString::Format(", sub: \"{}\"", Old)),
+				RefTo(kGuidB, {}, ", sub: \"variant:Мала\"")));
+	};
+	{
+		ReferenceWorld_T world("Отримав назву");
+		write(world, "material:#0", "Дуб");
+		world.Open();
+		EXPECT_EQ(
+			DescribeChoices(world.Plan(MakeConfirm(kGuidA), false)), "material:#0 -> material:Дуб [material:Дуб]");
+		(void)world.Run(MakeConfirm(kGuidA, "material:#0", "material:Дуб"));
+		EXPECT_TRUE(world.EdgesOf("Зброя/Лук.frt").Contains("Look: /Project/Арт/Щит.gltf#material:Дуб"));
+		EXPECT_EQ(
+			DescribeChoices(world.Plan(MakeConfirm(kGuidB), false)),
+			"variant:Мала (the file's settings make it, not its source)");
+	}
+	ReferenceWorld_T world("Втратив назву");
+	write(world, "material:Дуб", "");
+	world.Open();
+	EXPECT_EQ(DescribeChoices(world.Plan(MakeConfirm(kGuidA), false)), "material:Дуб -> material:#0 [material:#0]");
+	(void)world.Run(MakeConfirm(kGuidA, "material:Дуб", "material:#0"));
+	EXPECT_TRUE(world.EdgesOf("Зброя/Лук.frt").Contains("Look: /Project/Арт/Щит.gltf#material:#0"));
+}
+
 TEST(ConfirmRenameTest, WhereTwoMayBeMeantAPersonSaysWhich)
 {
 	ReferenceWorld_T world("Два");
