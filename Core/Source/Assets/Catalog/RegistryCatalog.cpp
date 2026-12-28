@@ -1219,6 +1219,11 @@ void CRegistryCatalog::ForEachPendingHardDependency (SAssetId64 Id, TFunctionRef
 	});
 }
 
+bool CRegistryCatalog::HoldsChangeOf (SAssetId64 Id) const
+{
+	return Impl->Registry.IsMovingAssets() && (Impl->bFullCheck || Impl->ChangedSet.contains(Id.Value));
+}
+
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept
 {
 	return Impl->Registry;

@@ -5007,9 +5007,9 @@ void CAssetRegistry::PumpUnbounded ()
 
 double CAssetRegistry::GetSecondsToNextPump () const noexcept
 {
-	if (Impl->CanRunDeferred())
+	if (Impl->CanRunDeferred() || (!Impl->Queue.empty() && !Impl->bCommitsPaused && !Impl->bQuiesced))
 	{
-		return 0.0;   // a main-thread slice waits for the next round, as the registry's own waits go on at once
+		return 0.0;   // a main-thread slice or a commit waits for the next round, as the registry's own waits go on at once
 	}
 	return Impl->bQuiesced ? -1.0 : Impl->SecondsToNextRetry();
 }

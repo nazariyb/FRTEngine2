@@ -1632,7 +1632,8 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			return;
 		}
 		const SAssetId64 id = Table.GetId64(Slot);
-		if (AwaitsDependencyLabels(Slot, *load))
+		// With a change that the catalog still holds back, it could be made with the hard dependencies it had before.
+		if (AwaitsDependencyLabels(Slot, *load) || Catalog.HoldsChangeOf(id))
 		{
 			if (state != EAssetState::Building)
 			{
