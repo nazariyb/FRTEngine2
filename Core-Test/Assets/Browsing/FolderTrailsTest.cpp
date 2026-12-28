@@ -2,7 +2,9 @@
 // - a folder that is gone is where its last asset is, however many commits brought its files there and whichever folder above it
 //   has another name now;
 // - a file that was moved out of a folder leads nowhere while the folder is there, and nor does a folder that was emptied long
-//   before it went.
+//   before it went;
+// - a folder that was there long before is not where another one went;
+// - the folder tree may be behind the registry.
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -11,6 +13,7 @@
 #include "Assets/Browsing/BrowsingTestWorld.h"
 
 #include "Assets/Browsing/FolderTrails.h"
+#include "Assets/Browsing/FolderTree.h"
 
 
 #if FRT_WITH_DEV_TOOLS
@@ -32,8 +35,12 @@ struct TrailsWorld_T : test::browsing::BrowsingWorld_T
 	// After a change: where they went that were asked for the last time. Folders are asked for the next one.
 	Steps_T Follow (std::vector<FString> Folders)
 	{
-		Steps_T steps = Trails.Follow(View(), Seconds);
-		Trails.Remember(View(), Folders);
+		Steps_T steps = Trails.Follow(View(), *Trees.GetTree(), Seconds);
+		if (!bTreeLate)
+		{
+			(void)Trees.Update(Store.Acquire(), Seconds);
+		}
+		Trails.Remember(View(), *Trees.GetTree(), Folders, Seconds);
 		return steps;
 	}
 
@@ -45,6 +52,8 @@ struct TrailsWorld_T : test::browsing::BrowsingWorld_T
 	}
 
 	FolderTrails_T Trails;
+	FolderTreeFeed_T Trees;
+	bool bTreeLate = false;   // its worker has not come to it yet
 	double Seconds = 100.0;
 };
 }
@@ -107,5 +116,69 @@ TEST(FolderTrailsTest, WhatWasTakenOutOfAFolderLeadsNowhere)
 	world.Seconds += 60.0;
 	world.Remove(kImages);
 	EXPECT_EQ(world.Follow({ kImages }), Steps_T {}) << "it was emptied, and goes a minute later";
+}
+
+TEST(FolderTrailsTest, ATreeThatComesLateLosesNoFolder)
+{
+	FRT_TEST_MEMORY_POOL();
+	TrailsWorld_T world;
+	EXPECT_EQ(world.Follow({ kOld, kImages }), Steps_T {});
+	world.bTreeLate = true;
+	world.Seconds += 3600.0;
+	for (const char* const image : { "Цегла", "Дерево", "Rock2", "Rock10" })
+	{
+		world.Rename(FString::Format("/Project/Images/{}.png", image), FString::Format("/Project/Art/{}.png", image));
+		EXPECT_EQ(world.Follow({ kOld, kImages }), Steps_T {});
+	}
+	world.Remove(kImages);
+	EXPECT_EQ(world.Follow({ kOld, "/Project/Art" }), (Steps_T { { kImages, "/Project/Art" } }));
+	// The tree does not have the new one yet, and it goes on already.
+	EXPECT_EQ(world.Follow({ kOld, "/Project/Art" }), Steps_T {});
+	world.bTreeLate = false;
+	EXPECT_EQ(world.Follow({ kOld, "/Project/Art" }), Steps_T {});
+	world.Rename("/Project/Models/Old/M_Rust.frt", "/Project/Models/Kept/M_Rust.frt");
+	world.Remove(kOld);
+	EXPECT_EQ(world.Follow({}), (Steps_T { { kOld, "/Project/Models/Kept" } }));
+}
+
+TEST(FolderTrailsTest, AFolderThatWasThereBeforeIsNoNewName)
+{
+	FRT_TEST_MEMORY_POOL();
+	TrailsWorld_T world;
+	EXPECT_EQ(world.Follow({ kOld }), Steps_T {});
+	world.Seconds += 3600.0;
+	// All that was in it goes to another folder, and it goes at once.
+	world.Rename("/Project/Models/Old/M_Rust.frt", "/Project/Data/M_Rust.frt");
+	EXPECT_EQ(world.Follow({ kOld }), Steps_T {});
+	world.Remove(kOld);
+	EXPECT_EQ(world.Follow({ kOld }), Steps_T {}) << "/Project/Data has its own name";
+}
+
+TEST(FolderTrailsTest, TheOtherFileOfAnIdLeadsNowhere)
+{
+	FRT_TEST_MEMORY_POOL();
+	TrailsWorld_T world;
+	// A folder that somebody copied with its metas.
+	SRegistryDelta copy;
+	registry_test::AddMaterial(copy, "/Project/Copy/M_Rust.frt", {});
+	copy.RecordUpserts.back().Guid = world.IdOf("/Project/Models/Old/M_Rust.frt").Guid;
+	world.Store.Commit(std::move(copy));
+	for (const char* const folder : { "/Project/Copy", kOld })
+	{
+		EXPECT_EQ(world.Follow({ "/Project/Copy", kOld }), Steps_T {});
+		world.Seconds += 3600.0;
+		SRegistryDelta gone;
+		gone.FileRemoves.push_back(FString(folder) + "/M_Rust.frt");
+		gone.FolderRemoves.push_back(folder);
+		world.Store.Commit(std::move(gone));
+		EXPECT_EQ(world.Follow({}), Steps_T {}) << folder;
+		if (world.View().FindFolder(kOld))
+		{
+			SRegistryDelta again;
+			registry_test::AddMaterial(again, "/Project/Copy/M_Rust.frt", {});
+			again.RecordUpserts.back().Guid = world.IdOf("/Project/Models/Old/M_Rust.frt").Guid;
+			world.Store.Commit(std::move(again));
+		}
+	}
 }
 #endif

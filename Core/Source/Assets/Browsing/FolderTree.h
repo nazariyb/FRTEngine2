@@ -1,11 +1,13 @@
 #pragma once
 
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Assets/AssetId.h"
 #include "Containers/String.h"
 #include "Containers/StringMap.h"
 #include "Containers/StringView.h"
@@ -41,6 +43,11 @@ struct FolderNode_D
 	uint32 OwnAssetCount = 0u;   // in it
 	uint32 AssetCount = 0u;      // in it and below it
 	bool bRules = false;         // it has an Assets.yml
+	// One of the assets in it, or else below it, by which it is found again elsewhere; invalid: there is none.
+	SAssetId Asset;
+	FString AssetPath;
+	// When a tree had it for the first time, on the clock of whoever has the trees made; the first tree does not know.
+	double Since = -std::numeric_limits<double>::infinity();
 };
 
 
@@ -52,7 +59,8 @@ class FRT_CORE_API FolderTree_T
 {
 public:
 	FolderTree_T () = default;
-	explicit FolderTree_T (const CRegistryView& View);
+	// Previous: the tree before this one, null: there was none. Seconds: now, for the folders that it did not have.
+	explicit FolderTree_T (const CRegistryView& View, const FolderTree_T* Previous = nullptr, double Seconds = 0.0);
 
 	// Of the view that it was made of; 0 before.
 	[[nodiscard]] uint64 GetRevision () const noexcept { return Revision; }
@@ -82,8 +90,8 @@ public:
 	FolderTreeFeed_T (const FolderTreeFeed_T&) = delete;
 	FolderTreeFeed_T& operator= (const FolderTreeFeed_T&) = delete;
 
-	// Every frame. Whether the tree is another one now.
-	bool Update (const std::shared_ptr<const CRegistryView>& View);
+	// Every frame. Seconds: now, on a clock of the caller's. Whether the tree is another one now.
+	bool Update (const std::shared_ptr<const CRegistryView>& View, double Seconds);
 	// Never null; without a node before the first one is ready.
 	[[nodiscard]] const std::shared_ptr<const FolderTree_T>& GetTree () const noexcept { return Tree; }
 	// Nothing of it runs on the pool after this.

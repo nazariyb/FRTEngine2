@@ -1,6 +1,7 @@
 // The folders of a registry as a tree (Assets/Browsing/FolderTree.h). Invariants:
 // - every folder has the number of assets in it and below it, whatever was committed: files that are no asset do not count;
 // - folders stand in the order of their names as people read them, each before those below it, the engine's mount last;
+// - every folder with an asset in it or below it names one that the registry finds there, and says since when it is there;
 // - a worker makes the tree of the newest revision, and the last one that is ready stays until then.
 #include <gtest/gtest.h>
 
@@ -161,6 +162,49 @@ TEST(FolderTreeTest, TheCountsAreRightAtEveryCommitOfARandomRun)
 	EXPECT_GT(checked, 1000u);
 }
 
+TEST(FolderTreeTest, AFolderNamesAnAssetOfItsOwnAndSaysSinceWhenItIsThere)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::browsing::BrowsingWorld_T world;
+	FolderTreeFeed_T feed;
+	const auto nodeOf = [&feed] (const char* Path) { return feed.GetTree()->GetNodes()[feed.GetTree()->Find(Path)]; };
+	SRegistryDelta delta;
+	registry_test::AddTexture(delta, "/Project/New/Deep/A.png");
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Empty" });
+	world.Store.Commit(std::move(delta));
+	ASSERT_TRUE(feed.Update(world.Store.Acquire(), 100.0));
+	for (const FolderNode_D& node : feed.GetTree()->GetNodes())
+	{
+		EXPECT_LT(node.Since, -1.0e9) << node.Path.CStr();   // nobody knows
+		EXPECT_EQ(node.Asset.IsValid(), node.AssetCount != 0u) << node.Path.CStr();
+		if (node.OwnAssetCount != 0u)
+		{
+			EXPECT_EQ(GetMountPathParent(node.AssetPath), node.Path);
+		}
+		if (node.Asset.IsValid())
+		{
+			EXPECT_TRUE(node.AssetPath.View().StartsWith(node.Path + "/"));
+			EXPECT_EQ(world.IdOf(node.AssetPath), node.Asset);
+		}
+	}
+	EXPECT_EQ(nodeOf("/Project/New").AssetPath, "/Project/New/Deep/A.png");
+	SRegistryDelta more;
+	registry_test::AddTexture(more, "/Project/New/Later/B.png");
+	// The file of another asset's id: the registry finds one of the two.
+	registry_test::AddTexture(more, "/Project/Copy/A.png");
+	more.RecordUpserts.back().Guid = world.IdOf("/Project/New/Deep/A.png").Guid;
+	world.Store.Commit(std::move(more));
+	ASSERT_TRUE(feed.Update(world.Store.Acquire(), 200.0));
+	SRegistryDelta last;
+	registry_test::AddTexture(last, "/Project/New/Last/C.png");
+	world.Store.Commit(std::move(last));
+	ASSERT_TRUE(feed.Update(world.Store.Acquire(), 300.0));
+	EXPECT_LT(nodeOf("/Project/New").Since, -1.0e9);
+	EXPECT_EQ(nodeOf("/Project/New/Later").Since, 200.0) << "it stays";
+	EXPECT_EQ(nodeOf("/Project/New/Last").Since, 300.0);
+	EXPECT_NE(nodeOf("/Project/New/Deep").Asset.IsValid(), nodeOf("/Project/Copy").Asset.IsValid());
+}
+
 TEST(FolderTreeTest, AWorkerMakesTheTreeOfTheNewestRevision)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -168,7 +212,7 @@ TEST(FolderTreeTest, AWorkerMakesTheTreeOfTheNewestRevision)
 	jobs::CWorkerPool pool({ .ThreadCount = 2u });
 	FolderTreeFeed_T feed(&pool);
 	EXPECT_TRUE(feed.GetTree()->GetNodes().empty());
-	const auto update = [&] { return feed.Update(world.Store.Acquire()); };
+	const auto update = [&] { return feed.Update(world.Store.Acquire(), 0.0); };
 	EXPECT_FALSE(update());
 	const auto wait = [&] { return pool.PumpUntil([&] { return update(); }); };
 	ASSERT_TRUE(wait());

@@ -305,6 +305,7 @@ private:
 	std::vector<FolderMove_D> Moves;   // that nothing has followed yet, the newest last
 	assets::FolderTrails_T Trails;     // what others do to the folders
 	std::vector<FString> Trailed;
+	std::shared_ptr<const assets::FolderTree_T> TrailedTree;
 	uint64 TrailedSelection = ~0ull;
 	std::vector<CommandWatch_D> Watched;
 	std::vector<AwaitedPath_D> Awaited;

@@ -24,12 +24,14 @@ struct Folder_D
 	FString Name;
 	FString Key;
 	uint32 OwnAssetCount = 0u;
+	SAssetId Asset;   // one of them
+	FString AssetPath;
 	std::vector<uint32> Children;   // rows of the view
 };
 }
 
 
-FolderTree_T::FolderTree_T (const CRegistryView& View)
+FolderTree_T::FolderTree_T (const CRegistryView& View, const FolderTree_T* Previous, double Seconds)
 	: Revision(View.GetRevision())
 {
 	std::unordered_map<uint32, Folder_D> folders;   // by the view's row
@@ -56,9 +58,18 @@ FolderTree_T::FolderTree_T (const CRegistryView& View)
 		{
 			return;
 		}
-		if (const auto folder = folders.find(file.Folder); folder != folders.end())
+		const auto folder = folders.find(file.Folder);
+		if (folder == folders.end())
 		{
-			++folder->second.OwnAssetCount;
+			return;
+		}
+		++folder->second.OwnAssetCount;
+		// Of two files with one id the registry finds one: the other says nothing about its folder.
+		SAssetData asset;
+		if (!folder->second.Asset.IsValid() && View.GetRecord(file.Record, asset) && View.Find(asset.Id) == file.Record)
+		{
+			folder->second.Asset = asset.Id;
+			folder->second.AssetPath = FString(file.MountPath);
 		}
 	});
 
@@ -92,6 +103,7 @@ FolderTree_T::FolderTree_T (const CRegistryView& View)
 			stack.push_back({ Rows[i], Parent });
 		}
 	};
+	const bool bFirst = Previous == nullptr || Previous->GetRevision() == 0u;
 	push(mounts, kNoFolder);
 	Nodes.reserve(folders.size());
 	while (!stack.empty())
@@ -109,6 +121,13 @@ FolderTree_T::FolderTree_T (const CRegistryView& View)
 		node.OwnAssetCount = folder.OwnAssetCount;
 		node.AssetCount = folder.OwnAssetCount;
 		node.bRules = folder.Data.RuleFile != InvalidRow;
+		node.Asset = folder.Asset;
+		node.AssetPath = std::move(folder.AssetPath);
+		if (!bFirst)
+		{
+			const uint32 before = Previous->Find(node.Path);
+			node.Since = before != kNoFolder ? Previous->GetNodes()[before].Since : Seconds;
+		}
 		Places.emplace(node.Path, place);
 		sortFolders(folder.Children);
 		push(folder.Children, place);
@@ -120,6 +139,11 @@ FolderTree_T::FolderTree_T (const CRegistryView& View)
 		{
 			Nodes[parent].AssetCount += Nodes[i].AssetCount;
 			Nodes[parent].End = std::max(Nodes[parent].End, Nodes[i].End);
+			if (!Nodes[parent].Asset.IsValid())
+			{
+				Nodes[parent].Asset = Nodes[i].Asset;
+				Nodes[parent].AssetPath = Nodes[i].AssetPath;
+			}
 		}
 	}
 }
@@ -159,7 +183,7 @@ FolderTreeFeed_T::~FolderTreeFeed_T ()
 	ShutDown();
 }
 
-bool FolderTreeFeed_T::Update (const std::shared_ptr<const CRegistryView>& View)
+bool FolderTreeFeed_T::Update (const std::shared_ptr<const CRegistryView>& View, double Seconds)
 {
 	bool bChanged = false;
 	if (Job != nullptr && Job->bFinished.load(std::memory_order_acquire))
@@ -174,7 +198,7 @@ bool FolderTreeFeed_T::Update (const std::shared_ptr<const CRegistryView>& View)
 	}
 	if (Pool == nullptr)
 	{
-		Tree = std::make_shared<const FolderTree_T>(*View);
+		Tree = std::make_shared<const FolderTree_T>(*View, Tree.get(), Seconds);
 		return true;
 	}
 
@@ -204,7 +228,10 @@ bool FolderTreeFeed_T::Update (const std::shared_ptr<const CRegistryView>& View)
 	Job = std::make_shared<Job_T>();
 	Pool->Submit(
 		jobs::EWorkPriority::High, CancelGroup,   // a few milliseconds, and the tree is wrong until then
-		[finish = Finish_T(Job), view = View] { finish.Job->Tree = std::make_shared<const FolderTree_T>(*view); });
+		[finish = Finish_T(Job), view = View, previous = Tree, Seconds]
+	{
+		finish.Job->Tree = std::make_shared<const FolderTree_T>(*view, previous.get(), Seconds);
+	});
 	return bChanged;
 }
 

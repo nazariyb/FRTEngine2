@@ -299,7 +299,7 @@ bool AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host, std::vector<as
 		bMoved = (bThere && FollowMove(Move.Step, Host, Entries)) || bMoved;
 		return bThere;
 	});
-	for (const assets::FolderStep_D& step : Trails.Follow(*Host.View, now))
+	for (const assets::FolderStep_D& step : Trails.Follow(*Host.View, *Folders.GetTree(), now))
 	{
 		bMoved = FollowMove(step, Host, Entries) || bMoved;
 	}
@@ -340,13 +340,14 @@ void AssetBrowser_T::RememberFolders (const AssetBrowserHost_H& Host)
 		: edit->Path.View();
 	const std::vector<FString>& open = Host.State.ExpandedFolders;
 	const size_t count = open.size() + 3u;
-	const bool bSame = LastView == Host.View && TrailedSelection == Host.Selection.GetRevision()
-		&& Trailed.size() >= count && Trailed[0] == Search.Folder && Trailed[1] == named && Trailed[2] == PickedFor
-		&& std::equal(open.begin(), open.end(), Trailed.begin() + 3);
+	const bool bSame = LastView == Host.View && TrailedTree == Folders.GetTree()
+		&& TrailedSelection == Host.Selection.GetRevision() && Trailed.size() >= count && Trailed[0] == Search.Folder
+		&& Trailed[1] == named && Trailed[2] == PickedFor && std::equal(open.begin(), open.end(), Trailed.begin() + 3);
 	if (bSame)
 	{
 		return;
 	}
+	TrailedTree = Folders.GetTree();
 	TrailedSelection = Host.Selection.GetRevision();
 	Trailed.assign({ Search.Folder, FString(named), PickedFor });
 	Trailed.insert(Trailed.end(), open.begin(), open.end());
@@ -357,7 +358,7 @@ void AssetBrowser_T::RememberFolders (const AssetBrowserHost_H& Host)
 			Trailed.push_back(entry.Path);
 		}
 	}
-	Trails.Remember(*Host.View, Trailed);
+	Trails.Remember(*Host.View, *TrailedTree, Trailed, ImGui::GetTime());
 }
 
 void AssetBrowser_T::FollowName (const AssetBrowserHost_H& Host)
@@ -1096,7 +1097,7 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 	WatchCommands(Host);   // what moves is known before the registry has it elsewhere
 	FollowView(Host);
 	ShowMade(Host);
-	(void)Folders.Update(Host.View);
+	(void)Folders.Update(Host.View, ImGui::GetTime());
 	if (GetDraggedAssets() == nullptr && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))
 	{
 		if (ImGui::IsMouseClicked(3))
