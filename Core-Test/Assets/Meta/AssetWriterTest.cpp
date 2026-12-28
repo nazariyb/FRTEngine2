@@ -1370,6 +1370,60 @@ TEST(AssetWriterTest, AFileHeldOpenElsewhereRefusesTheOpBeforeItsFirstWrite)
 	EXPECT_EQ(tree.Writer->Run(ops[0]).Error, EVcsError::None);
 }
 
+// An op that ended with nothing done never runs later. Whoever reads its journal just then, without sharing its deletion, is
+// waited for; if that takes too long, the op is unfinished, and says so, for somebody to end it.
+TEST(AssetWriterTest, ARefusedOpNeverRunsLaterThoughSomebodyHoldsItsJournal)
+{
+	for (const bool bLetsGo : { true, false })
+	{
+		SCOPED_TRACE(bLetsGo ? "for a moment" : "for long");
+		CWriterTree tree("Хтось читає журнал");
+		tree.Write("/Project/a.png", "a");
+		HANDLE holder = INVALID_HANDLE_VALUE;
+		std::thread reads;
+		tree.Vcs.SetDuringNextDelete([&]
+		{
+			holder = CreateFileW(
+				tree.Writer->GetJournalPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+				OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (bLetsGo)
+			{
+				reads = std::thread([&holder]
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(200));
+					CloseHandle(holder);
+				});
+			}
+		});
+		tree.Vcs.Refuse("Delete", EVcsError::LockedByOther);
+		SAssetWriteReport report;
+		const SVcsResult result =
+			tree.Writer->Run(MakeOp({ FileStep(EAssetOpStep::Trash, "/Project/a.png", "a") }), report);
+		if (reads.joinable())
+		{
+			reads.join();
+		}
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		EXPECT_EQ(result.Error, EVcsError::LockedByOther);
+		EXPECT_FALSE(report.bChangedDisk);
+		EXPECT_EQ(report.bLeftUnfinished, !bLetsGo);
+		EXPECT_EQ(report.WhyUnfinished.Contains("cannot empty the operation journal"), !bLetsGo)
+			<< report.WhyUnfinished.CStr();
+		EXPECT_EQ(tree.JournalExists(), !bLetsGo);
+		if (!bLetsGo)
+		{
+			CloseHandle(holder);
+			SOpJournalEntry left;
+			SAssetWriteReport ended;
+			FString error;
+			EXPECT_TRUE(tree.Writer->Abandon(left, ended, &error)) << error.CStr();
+		}
+		tree.Vcs.Refuse("Delete", EVcsError::None);
+		EXPECT_EQ(tree.Writer->Run(MakeOp({ WriteStep("/Project/b.txt", "b") })).Error, EVcsError::None);
+		EXPECT_TRUE(tree.Exists("/Project/a.png")) << "nobody asked for it a second time";
+	}
+}
+
 // A write may be told as failed and its bytes be there all the same: a rename that could not be flushed, or, as here, a program
 // that held the file and saved the same. Then the disk has changed: the op is not given up but stays in the journal, and
 // what a replay finds there is done.

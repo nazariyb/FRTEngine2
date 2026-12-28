@@ -1756,10 +1756,24 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 	{
 		return result;
 	}
+	// Nothing changed, and the caller is told that the op did not run. A log that keeps it all the same would have the next
+	// start run it: then it is one that stopped, for a person to finish or to abandon.
+	const auto giveUp = [this, &OutReport]
+	{
+		FString why;
+		SOpJournalContents left;
+		if (!Journal.Clear(&why) && (!ReadOpJournal(Journal.GetPath(), left) || left.Unfinished.has_value()))
+		{
+			OutReport.bLeftUnfinished = true;
+			OutReport.WhyUnfinished = FString::Format(
+				"nothing was changed, but this process cannot empty the operation journal '{}': {}",
+				ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(why));
+		}
+	};
 	FString error;
 	if (!Journal.Begin(plan.Entry, &error))
 	{
-		Journal.Clear();
+		giveUp();
 		return Failure(FString::Format(
 			"cannot write the operation journal '{}', so nothing was written: {}",
 			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error)));
@@ -1776,7 +1790,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 			}
 			std::replace(
 				OutReport.Results.begin(), OutReport.Results.end(), AssetStepResult_E::Ran, AssetStepResult_E::NotRun);
-			Journal.Clear();
+			giveUp();
 		}
 		else
 		{

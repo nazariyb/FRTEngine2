@@ -156,7 +156,8 @@ public:
 	bool Begin (const SOpJournalEntry& Entry, FString* OutError = nullptr);
 	// The End frame of the op Begin logged, flushed, and then the log emptied.
 	bool End (const SGuid& OpId, FString* OutError = nullptr);
-	// Empties the log: an op that changed nothing and is given up, or a log with nothing unfinished in it.
+	// Empties the log: an op that changed nothing and is given up, or a log with nothing unfinished in it. Whoever holds the
+	// file is waited for, about a second. False: it is as it was, and an op without an End in it runs with the next start.
 	bool Clear (FString* OutError = nullptr);
 
 private:

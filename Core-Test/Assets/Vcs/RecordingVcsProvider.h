@@ -25,7 +25,8 @@ namespace frt::test
  * the disk, since a writer goes on to rely on it; the others touch nothing. CheckOut refuses a read-only file with ReadOnly
  * naming it, as both real providers do (VcsFileOps.h's CheckOutFiles), so a test sees the refusal a host would; a test of
  * something else can turn that off (SetRefuseReadOnly). A test can make a file land while a CheckOut waits, as a sync
- * does during a p4 edit (SetDuringNextCheckOut), or change one right behind a Move (SetAfterNextMove). Delete deletes, or, given a folder (SetTrashFolder), moves the file there
+ * does during a p4 edit (SetDuringNextCheckOut), or change one right behind a Move (SetAfterNextMove) or while a Delete runs,
+ * a refused one too (SetDuringNextDelete). Delete deletes, or, given a folder (SetTrashFolder), moves the file there
  * as a Recycle Bin would, so that a test can say that nothing was lost and never fills the user's own. Safe from a worker.
  */
 class CRecordingVcsProvider final : public assets::IVcsProvider
@@ -125,6 +126,16 @@ public:
 
 	virtual assets::SVcsResult Delete (std::span<const FString> Files) override
 	{
+		std::function<void()> during;
+		{
+			const std::lock_guard lock(Mutex);
+			during = std::move(DuringNextDelete);
+			DuringNextDelete = nullptr;
+		}
+		if (during)
+		{
+			during();
+		}
 		assets::SVcsResult result = Record("Delete", Files);
 		if (result.Error == assets::EVcsError::None)
 		{
@@ -226,6 +237,13 @@ public:
 		AfterNextMove = std::move(After);
 	}
 
+	// Runs once, inside the next Delete, before it does or refuses anything, outside the provider's lock.
+	void SetDuringNextDelete (std::function<void()> During)
+	{
+		const std::lock_guard lock(Mutex);
+		DuringNextDelete = std::move(During);
+	}
+
 	void SetCommitted (std::span<const FString> Files)
 	{
 		const std::lock_guard lock(Mutex);
@@ -288,6 +306,7 @@ private:
 	std::vector<FString> Staged;
 	std::function<void()> DuringNextCheckOut;
 	std::function<void()> AfterNextMove;
+	std::function<void()> DuringNextDelete;
 	std::filesystem::path TrashFolder;
 	uint32 TrashedCount = 0u;
 	bool bBusy = false;
