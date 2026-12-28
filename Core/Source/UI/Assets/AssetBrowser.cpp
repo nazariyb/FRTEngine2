@@ -772,7 +772,7 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	{
 		if (Watch.bEnded)
 		{
-			return false;
+			return bWasHidden;
 		}
 		assets::AssetCommandOutcome_D outcome = Host.GetCommandOutcome(Watch.Ticket);
 		if (!std::exchange(Watch.bMovesTaken, true))

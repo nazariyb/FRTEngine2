@@ -1972,4 +1972,21 @@ TEST(AssetBrowserTest, WhatIsSelectedWhileAFolderMovesStaysSelected)
 	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
 }
+
+TEST(AssetBrowserTest, WhatWasWaitedForWhenTheBrowserWasHiddenIsNotSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.bHoldFiles = true;
+	world.Take(MakeCreateCommand("/Project/Models/M_New.frt", "frt.Material"));
+	world.Run(2u);   // it has ended, and its file is not in the registry yet
+	const std::function<void()> content = std::exchange(world.DrawContent, [] {});
+	world.ReadFiles();
+	world.Selection.Select({ world.At("/Project/Models/Crate.gltf") });
+	world.Run(5u);
+	world.DrawContent = content;
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" })) << "someone works with it by now";
+}
 #endif
