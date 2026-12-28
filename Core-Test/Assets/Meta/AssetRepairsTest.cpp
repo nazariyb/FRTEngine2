@@ -2349,6 +2349,7 @@ const bool bDedupeKillRegistered = test::RegisterChildMode("repair-dedupe-kill",
 
 // A duplicate gets a new GUID only while the meta that is to keep the old one holds it. While that one cannot be read, its
 // record's GUID may be an old one: of two assets that swapped their names, the other would lose the last copy of its GUID.
+// What was copied together waits together, or a reference between the copies would name the original for good.
 TEST(AssetRepairs, ADuplicateKeepsItsGuidUntilTheOneThatKeepsItIsSeenToHaveIt)
 {
 	CRepairTree tree("Переможець");
@@ -2363,14 +2364,8 @@ TEST(AssetRepairs, ADuplicateKeepsItsGuidUntilTheOneThatKeepsItIsSeenToHaveIt)
 	const auto countSteps = [&] (std::vector<SDiagnostic>& OutProblems)
 	{
 		SAssetOp op;
+		OutProblems.clear();
 		(void)PlanRepairOp(*rig.Repairs().GetWriter(), rig.View(), actions, op, OutProblems);
-		if (op.Steps.size() == 1u && op.Steps.front().Path.Contains(FStringView("Rock")))
-		{
-			const std::vector<uint8>& bytes = op.Steps.front().Bytes;
-			EXPECT_TRUE(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size()))
-				.Contains(GuidB))
-				<< "it names the one that keeps its GUID, not one that no meta gets";
-		}
 		return op.Steps.size();
 	};
 	std::vector<SDiagnostic> problems;
@@ -2382,20 +2377,57 @@ TEST(AssetRepairs, ADuplicateKeepsItsGuidUntilTheOneThatKeepsItIsSeenToHaveIt)
 		ASSERT_TRUE(action.Winner.StartsWith(FStringView("/Project/Pack/"))) << action.Winner.CStr();
 		const FString winner = action.Winner.RightChop(FStringView("/Project/").Len());
 		const FString text = tree.Read(winner);
-		const FString other =
-			text.Replace(action.Remap.front().first.ToString().View(), FStringView("0f1e2d3c4b5a69788796a5b4c3d2e1f0"));
+		const FString guid = action.Remap.front().first.ToString();
+		const FString other = text.Replace(guid.View(), FStringView("0f1e2d3c4b5a69788796a5b4c3d2e1f0"));
 		ASSERT_NE(other, text);
 		tree.WriteProjectContent(winner, other);
-		problems.clear();
-		EXPECT_EQ(countSteps(problems), 1u) << "it has another GUID";
-		EXPECT_EQ(problems.size(), 1u);
+		EXPECT_EQ(countSteps(problems), 0u) << "it has another GUID";
+		EXPECT_EQ(problems.size(), 2u);
+		tree.WriteProjectContent(winner, other + "Guid: 1f1e2d3c4b5a69788796a5b4c3d2e1f0\n");
+		EXPECT_EQ(countSteps(problems), 0u) << "it is broken and names others";
+		tree.WriteProjectContent(winner, text + "Guid: 1f1e2d3c4b5a69788796a5b4c3d2e1f0\n");
+		EXPECT_EQ(countSteps(problems), 2u) << "it is broken and names this one";
 		std::error_code ec;
 		std::filesystem::remove(tree.Abs(winner), ec);
-		problems.clear();
-		EXPECT_EQ(countSteps(problems), 1u) << "it cannot be read";
-		EXPECT_EQ(problems.size(), 1u);
+		EXPECT_EQ(countSteps(problems), 0u) << "it cannot be read";
+		EXPECT_EQ(problems.size(), 2u);
 		tree.WriteProjectContent(winner, text);
 	}
+}
+
+// No event tells that a file is free again, so the lifecycle asks by itself; meanwhile both copies show their problem.
+TEST(AssetRepairs, ACopiedPackWaitsWhileAnOriginalMetaIsHeldAndIsThenDedupedAsOne)
+{
+	CRepairTree tree("Зайнята мета");
+	WritePack(tree);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CopyPack(tree);
+	rig.Scan("/Project/Pack2");
+	const HANDLE holder = CreateFileW(
+		tree.Abs("Pack/Skin.png.meta").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	rig.Settle();
+	rig.Settle(1600u);
+	const std::vector<SDiagnostic> held = rig.Problems(Meta003);
+	EXPECT_EQ(held.size(), 2u) << rig.DescribeProblems().CStr();
+	for (const SDiagnostic& problem : held)
+	{
+		EXPECT_EQ(rig.Repairs().GetFixIts(problem).size(), 1u) << problem.Subject.CStr();
+	}
+	EXPECT_EQ(tree.MetaGuid("Pack2/Rock.png"), MakeGuid(GuidA));
+	EXPECT_EQ(tree.MetaGuid("Pack2/Skin.png"), MakeGuid(GuidB));
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 0u);
+
+	CloseHandle(holder);
+	rig.Settle(100u);
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 0u) << "it asks again after a while";
+	rig.Settle(2000u);
+	ExpectPackDeduped(tree, "free again");
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 2u);
+	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
 
 TEST(AssetRepairs, EveryCrashPointOfTheDedupeOpRollsForwardToBothLosersAndOneRealKillDoesToo)

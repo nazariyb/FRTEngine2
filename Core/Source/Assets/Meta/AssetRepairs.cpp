@@ -48,6 +48,7 @@ constexpr uint32 MaxCommandRounds = 6u;         // RunNow: repair, rescan, again
 constexpr uint32 MaxKindRuns = 3u;              // a mount run again for the repairs a run's Kinds leave out
 constexpr uint64 UntrackedRecheckMs = 30000u;   // VCS003: StatusOf asked again after this, then twice as long each time
 constexpr uint64 UntrackedRecheckMaxMs = 960000u;
+constexpr uint64 kPlanAgainMs = 1000u;             // a re-GUID left out (its winner's meta held open): planned again, then as VCS003
 constexpr uint64 LfsPointerMaxBytes = 1024u;       // §13.3: a Git LFS pointer is a small text file
 constexpr double kWriteDeadlineSeconds = 3600.0;   // an op that runs: its longest copy is over by then
 constexpr double kWrittenDeadlineSeconds = 10.0;   // one that ended: until the watcher has told of its files
@@ -300,7 +301,8 @@ struct SCycleOutput
 	bool bUntrackedChecked = false;
 	uint64 WakeAtMs = ~0ull;
 	bool bHeld = false;
-	bool bPending = false;   // held with something to decide: run again when the hold ends
+	bool bPending = false;     // held with something to decide: run again when the hold ends
+	bool bPlanAgain = false;   // a re-GUID was left out, which no event may follow
 	uint32 Runs = 0u;
 	uint32 LedgerAppended = 0u;         // entries this run appended to the owner root's id ledger
 	std::filesystem::path LedgerPath;   // that ledger's file
@@ -337,15 +339,17 @@ public:
 		{
 			RunMount(mount, problems);
 		}
+		if (HasWriters() && !In.bHold)
+		{
+			Plan(Out.Repairs);
+			problems.insert(
+				problems.end(), std::make_move_iterator(LeftOut.begin()), std::make_move_iterator(LeftOut.end()));
+		}
 		RecheckUntracked();
 		AddMemoryProblems(problems);
 		RunIdLedgers(problems);
 		FinishProblems(problems);
 		AddStates();
-		if (HasWriters() && !In.bHold)
-		{
-			Plan(Out.Repairs);
-		}
 		return std::move(Out);
 	}
 
@@ -376,7 +380,8 @@ private:
 	std::vector<std::pair<FString, SDiagnostic>> CrLf;   // meta path, VCS001
 	TStringMap<SHashed> NewHashes;                       // hashed in this run (committed into FILES)
 	std::vector<SLifecycleState> States;
-	std::vector<uint8> CopyBytes;   // scratch: a METAS copy read for its CRLF check
+	std::vector<SDiagnostic> LeftOut;   // META003 of the ReGuids that could not be planned now
+	std::vector<uint8> CopyBytes;       // scratch: a METAS copy read for its CRLF check
 
 	[[nodiscard]] const SMount* FindMount (MountId Id) const noexcept { return In.Mounts->Find(Id); }
 
@@ -1290,11 +1295,45 @@ private:
 	{
 		SPlannedOp planned;
 		planned.Root = Root;
-		if (PlanRepairOp(*In.Writers[Root], View, Actions, planned.Op, Out.PlanProblems) && !planned.Op.Steps.empty())
+		std::vector<FString> leftOut;
+		const bool bPlanned = PlanRepairOp(*In.Writers[Root], View, Actions, planned.Op, Out.PlanProblems, &leftOut)
+			&& !planned.Op.Steps.empty();
+		for (size_t i = 0u; i < Actions.size(); ++i)
 		{
-			planned.Actions.assign(Actions.begin(), Actions.end());
+			if (i >= leftOut.size() || leftOut[i].IsEmpty())
+			{
+				planned.Actions.push_back(Actions[i]);
+			}
+			else
+			{
+				AddLeftOut(Actions[i], leftOut[i]);
+			}
+		}
+		if (bPlanned)
+		{
 			Out.Ops.push_back(std::move(planned));
 		}
+	}
+
+	// A person's fix is told why; an automatic repair is shown as the duplicate it still is, with its fix-it, and tried again.
+	void AddLeftOut (const SLifecycleAction& Action, const FString& Reason)
+	{
+		SDiagnostic problem;
+		problem.Severity = ESeverity::Error;
+		problem.Subject = FString(GetAssetOf(Action.Path));
+		if (!In.FixActions.empty())
+		{
+			problem.Message = Reason;
+			Out.PlanProblems.push_back(std::move(problem));
+			return;
+		}
+		problem.Code = Meta003;
+		problem.Message = FString::Format(
+			"duplicate GUID {}: it gets a new one once this is over: {}",
+			!Action.Remap.empty() ? Action.Remap.front().first.ToString() : FString(), Reason);
+		LeftOut.push_back(std::move(problem));
+		Out.FixIts.push_back(Action);
+		Out.bPlanAgain = true;
 	}
 };
 
@@ -2363,6 +2402,15 @@ struct CAssetRepairs::SImpl
 		{
 			WakeAtMs = std::min(WakeAtMs, UntrackedCheckAtMs);   // VCS003 is looked at again then, without an event
 		}
+		if (Output.bPlanAgain)
+		{
+			WakeAtMs = std::min(WakeAtMs, LastNowMs + PlanAgainIntervalMs);
+			PlanAgainIntervalMs = std::min(PlanAgainIntervalMs * 2u, UntrackedRecheckMaxMs);
+		}
+		else
+		{
+			PlanAgainIntervalMs = kPlanAgainMs;
+		}
 		bLastHeldPending = Output.bHeld && Output.bPending;
 		for (const SDiagnostic& problem : Output.PlanProblems)
 		{
@@ -3336,6 +3384,7 @@ struct CAssetRepairs::SImpl
 	TStringMap<SDiagnostic> Untracked;   // VCS003 by subject
 	uint64 UntrackedCheckAtMs = 0u;      // when StatusOf is asked about them again
 	uint64 UntrackedRecheckIntervalMs = UntrackedRecheckMs;
+	uint64 PlanAgainIntervalMs = kPlanAgainMs;
 	FStringSet CrLfMetas;
 
 
