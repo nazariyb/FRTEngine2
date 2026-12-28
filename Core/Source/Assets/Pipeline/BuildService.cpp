@@ -4243,6 +4243,10 @@ void CBuildService::SImpl::NoteLooseFailure (const SStepPlan& Plan, std::span<co
 void CBuildService::SImpl::PlanMovedFailuresAnew ()
 {
 	const uint64 revision = Desc.Registry->GetRevision();
+	if (Desc.Registry->IsMovingAssets())
+	{
+		return;   // what it reads may not be at its new place yet; asked again at the scan's end
+	}
 	if (std::exchange(MovesCheckedRevision, revision) == revision)
 	{
 		return;
@@ -4262,23 +4266,37 @@ void CBuildService::SImpl::PlanMovedFailuresAnew ()
 			moved.push_back(key);
 		}
 	}
+	if (moved.empty())
+	{
+		return;
+	}
+	std::map<FString, std::vector<SAssetId64>> failedOn;   // by step: its own asset, and those that failed as it did
+	for (const auto& [id, state] : Assets)
+	{
+		if (state.Failure.IsEmpty() || state.Status == EAssetStatus::Building)
+		{
+			continue;
+		}
+		failedOn[MakeStoreKey(id)].push_back(id);
+		for (FString& key : FindStepKeys(state.Failure))
+		{
+			if (state.Failure.Contains(DescribeFailedInput(key)))
+			{
+				failedOn[std::move(key)].push_back(id);
+			}
+		}
+	}
 	std::set<SAssetId64> asked;
 	for (size_t i = 0u; i < moved.size(); ++i)   // grows: what failed on a step that is asked again
 	{
-		const FString key = moved[i];
-		const FString failedInput = DescribeFailedInput(key);
-		for (auto& [id, state] : Assets)
+		const auto failed = failedOn.extract(moved[i]);   // once
+		for (const SAssetId64 id : failed ? failed.mapped() : std::vector<SAssetId64> {})
 		{
-			if (state.Failure.IsEmpty() || state.Status == EAssetStatus::Building)
+			if (asked.insert(id).second)
 			{
-				continue;
-			}
-			FString own = MakeStoreKey(id);
-			if ((own == key || state.Failure.Contains(failedInput)) && asked.insert(id).second)
-			{
-				state.Status = EAssetStatus::Unknown;
+				Assets.at(id).Status = EAssetStatus::Unknown;
 				Changed.insert(id);
-				moved.push_back(std::move(own));
+				moved.push_back(MakeStoreKey(id));
 			}
 		}
 	}

@@ -334,12 +334,109 @@ protected:
 		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	// A scan of the project in the frames of a host, as after what a watcher tells: each commit is seen by the manager.
-	bool ScanInFrames ()
+	// A scan of MountPath in the frames of a host, as after what a watcher tells: each commit is seen by the manager.
+	bool ScanInFrames (FStringView MountPath = "/Project")
 	{
 		// No time to wait: the scan is asked for and begun, and the rest of it is the frames'.
-		(void)Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 0.0);
-		return FramesUntil([&] { return Registry->IsIdle(); }) && PumpUntilIdle();
+		(void)Registry->ScanPathsSynchronous(std::vector<FString> { FString(MountPath) }, 0.0);
+		const bool bScanned = FramesUntil([&] { return Registry->IsIdle(); });
+		Frame();   // the scan may have ended after its frame asked what changed
+		return bScanned && PumpUntilIdle();
+	}
+
+	// The held model's folder gets the name To. Scans tell the registry, one after another, and the first is held after the model.
+	void RenameUnderTheHeldModel (FStringView To, std::span<const FString> Scans)
+	{
+		HoldAnalyzeOf("Модель", "8b4d2f6a1e9c4a7b8d3e5f60718293a4");
+		ASSERT_TRUE(Start());
+		const std::vector<uint32> otherVersions = VersionsOf(OtherSlots);
+		const uint64 translated = Service->GetCounters().Translated;
+		Reloads.clear();
+		test::CLogCapture capture;
+		RenameFolder("Модель", To);
+		const FString modelAfter = FString::Format("/Project/{}/Model.gltf", To);
+		for (const FString& scan : Scans)
+		{
+			if (&scan == &Scans.front())
+			{
+				ASSERT_TRUE(ScanUntilHeldWith(scan, modelAfter));
+				EXPECT_EQ(Service->GetCounters().Translated, translated) << "nothing before all is there";
+				EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+				test::tool_records::ToolRecordsState().bHoldAnalyze.store(false);
+			}
+			ASSERT_TRUE(ScanInFrames(scan));
+		}
+		FString name;
+		Catalog->GetDebugName(Model, name);
+		EXPECT_TRUE(name.Contains(modelAfter.View())) << name.CStr();
+		EXPECT_EQ(Service->GetCounters().Translated, translated + 1u);
+		for (const HAsset slot : ModelSlots)
+		{
+			EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
+			EXPECT_LE(ReloadsOf(slot), 1u);
+		}
+		EXPECT_EQ(VersionsOf(OtherSlots), otherVersions);
+		EXPECT_EQ(Failures, 0u);
+		EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+
+		// It follows its files at the new place.
+		const FString file = FString::Format("{}/buffer.bin", To);
+		const uint32 meshVersion = assets::detail::GetContentVersion(MeshSlot);
+		const FString meshBefore = TextOf(MeshSlot);
+		MoveFirstVertex(file);
+		ASSERT_TRUE(ScanInFrames());
+		EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u);
+		EXPECT_NE(TextOf(MeshSlot), meshBefore);
+		EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	}
+
+	// Each file is committed by itself, and Folder gets one whose analysis can be held.
+	void HoldAnalyzeOf (FStringView Folder, FStringView Guid)
+	{
+		AnalyzeBatchFiles = 1u;
+		ToolRecords = std::make_unique<test::tool_records::CScopedToolRecords>();
+		ASSERT_TRUE(ToolRecords->IsRegistered());
+		const FString held = FString::Format("{}/Held.rtool", Folder);
+		WriteContent(held, "label a\n");
+		WriteMeta(held, Guid);
+	}
+
+	// Frames of a scan of MountPath whose held file is not there yet, after the record at Path is: 100 more.
+	bool ScanUntilHeldWith (const FString& MountPath, FStringView Path)
+	{
+		test::tool_records::SToolRecordsState& held = test::tool_records::ToolRecordsState();
+		held.bHoldAnalyze.store(true);
+		(void)Registry->ScanPathsSynchronous(std::vector<FString> { MountPath }, 0.0);
+		const bool bHeld = FramesUntil([&]
+		{
+			return held.AnalyzesHeld.load() != 0u && Registry->Live().FindByPath(Path).has_value();
+		});
+		for (uint32 i = 0u; i < 100u; ++i)
+		{
+			Frame();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return bHeld && held.AnalyzesHeld.load() != 0u;
+	}
+
+	// The first vertex of the glTF buffer File moves; its time is 5 s on.
+	void MoveFirstVertex (FStringView File)
+	{
+		std::vector<uint8> buffer = platform::ReadFileBytes(ContentPath(File)).value_or(std::vector<uint8>());
+		ASSERT_GE(buffer.size(), 4u);
+		const float x = 0.5f;
+		std::memcpy(buffer.data(), &x, 4u);
+		WriteBytes(File, buffer);
+		AddFiveSeconds(File);
+	}
+
+	void AddFiveSeconds (FStringView File) const
+	{
+		std::error_code ec;
+		const std::filesystem::path file = ContentPath(File);
+		std::filesystem::last_write_time(
+			file, std::filesystem::last_write_time(file, ec) + std::chrono::seconds(5), ec);
+		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
 	[[nodiscard]] uint32 ReloadsOf (HAsset Slot) const
@@ -643,69 +740,30 @@ TEST_F(CompanionReload, AMaterialFactorEditReloadsThatMaterialAloneAndTheMeshOnl
 
 /**
  * The folder of a held model renamed, with the buffer beside it that no importer claims. The registry takes in the new names over
- * several frames, here many, as it waits for the file after the model. Until then the model's record names a place where no file
- * is, and nothing is loaded from there: no failure, no line, and nothing of the other model.
+ * several frames, here many, as it waits for the file after the model, which has its new place already. Nothing is loaded before
+ * all is there: no failure, no line, one export, and nothing of the other model.
  */
 TEST_F(CompanionReload, AFolderRenamedUnderAHeldModelFailsNothing)
 {
-	ToolRecords = std::make_unique<test::tool_records::CScopedToolRecords>();
-	ASSERT_TRUE(ToolRecords->IsRegistered());
-	WriteContent("Модель/Model.rtool", "label a\n");
-	WriteMeta("Модель/Model.rtool", "8b4d2f6a1e9c4a7b8d3e5f60718293a4");
-	ASSERT_TRUE(Start());
-	const std::vector<uint32> otherVersions = VersionsOf(OtherSlots);
-	Reloads.clear();
-	test::CLogCapture capture;
-	RenameFolder("Модель", "Моделі");
-	test::tool_records::SToolRecordsState& held = test::tool_records::ToolRecordsState();
-	held.bHoldAnalyze.store(true);
-	(void)Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 0.0);
-	ASSERT_TRUE(FramesUntil([&] { return held.AnalyzesHeld.load() != 0u; }));
-	const uint64 frame = FrameNumber;
-	ASSERT_TRUE(FramesUntil([&] { return FrameNumber == frame + 100u; }));
-	EXPECT_TRUE(Registry->Live().FindByPath(ModelPath).has_value())
-		<< "the premise: the registry waits for the new file";
-	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
-	held.bHoldAnalyze.store(false);
-	ASSERT_TRUE(ScanInFrames());
+	RenameUnderTheHeldModel("Моделі", std::vector<FString> { "/Project" });
+}
 
-	FString name;
-	Catalog->GetDebugName(Model, name);
-	EXPECT_TRUE(name.Contains("/Project/Моделі/Model.gltf")) << name.CStr();
-	for (const HAsset slot : ModelSlots)
-	{
-		EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
-		EXPECT_LE(ReloadsOf(slot), 1u);
-	}
-	EXPECT_EQ(VersionsOf(OtherSlots), otherVersions);
-	EXPECT_EQ(Failures, 0u);
-	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
-
-	// It follows its files at the new place.
-	const uint32 meshVersion = assets::detail::GetContentVersion(MeshSlot);
-	const FString meshBefore = TextOf(MeshSlot);
-	std::vector<uint8> buffer =
-		platform::ReadFileBytes(ContentPath("Моделі/buffer.bin")).value_or(std::vector<uint8>());
-	ASSERT_GE(buffer.size(), 4u);
-	const float x = 0.5f;
-	std::memcpy(buffer.data(), &x, 4u);
-	WriteBytes("Моделі/buffer.bin", buffer);
-	std::error_code ec;
-	const std::filesystem::path file = ContentPath("Моделі/buffer.bin");
-	std::filesystem::last_write_time(file, std::filesystem::last_write_time(file, ec) + std::chrono::seconds(5), ec);
-	ASSERT_TRUE(ScanInFrames());
-	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u);
-	EXPECT_NE(TextOf(MeshSlot), meshBefore);
-	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+// The same where the new folder is scanned by itself first, as after what a watcher tells. Its name sorts first, so the model's id
+// leads there at once.
+TEST_F(CompanionReload, AFolderRenamedUnderAHeldModelFailsNothingInTwoScans)
+{
+	RenameUnderTheHeldModel("Камінь", std::vector<FString> { "/Project/Камінь", "/Project/Модель" });
 }
 
 /**
  * A build that starts after its folder got a new name, before a scan found that: it can't read its file and fails, and nothing
  * but the file's place changes when the scan comes. It is built then: what never loaded is Ready, and what failed to reload shows
- * what the file holds. An image, which is a file by itself, and a model, whose steps fail on the one that reads its files.
+ * what the file holds. An image, which is a file by itself, and a model, whose steps fail on the one that reads its files. Not
+ * before the scan is over, as what the model reads may not be there.
  */
 TEST_F(CompanionReload, ABuildThatFailedForAFileThatMovedIsMadeAtItsNewPlace)
 {
+	HoldAnalyzeOf("Нова", "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b");
 	ASSERT_TRUE(Start());
 	WriteGltf("Нова/New.gltf", MakeModel("new.bin"));
 	WriteMeta("Нова/New.gltf", "3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b");
@@ -732,7 +790,13 @@ TEST_F(CompanionReload, ABuildThatFailedForAFileThatMovedIsMadeAtItsNewPlace)
 	}
 	{
 		test::CLogCapture capture;
+		const uint64 translated = Service->GetCounters().Translated;
+		ASSERT_TRUE(ScanUntilHeldWith(FString("/Project"), "/Project/Новіша/New.gltf"));
+		EXPECT_EQ(Service->GetCounters().Translated, translated);
+		EXPECT_EQ(stateOf(model), EAssetState::Failed);
+		test::tool_records::ToolRecordsState().bHoldAnalyze.store(false);
 		ASSERT_TRUE(ScanInFrames());
+		EXPECT_EQ(Service->GetCounters().Translated, translated + 1u);
 		EXPECT_EQ(stateOf(image), EAssetState::Ready) << Failure(*Service, image).CStr();
 		EXPECT_EQ(stateOf(model), EAssetState::Ready) << Failure(*Service, model).CStr();
 		std::vector<HAsset> slots;
@@ -747,21 +811,9 @@ TEST_F(CompanionReload, ABuildThatFailedForAFileThatMovedIsMadeAtItsNewPlace)
 	const uint32 meshVersion = assets::detail::GetContentVersion(meshSlot);
 	const FString meshBefore = TextOf(meshSlot);
 	{
-		std::vector<uint8> buffer =
-			platform::ReadFileBytes(ContentPath("Новіша/new.bin")).value_or(std::vector<uint8>());
-		ASSERT_GE(buffer.size(), 4u);
-		const float x = 0.5f;
-		std::memcpy(buffer.data(), &x, 4u);
-		WriteBytes("Новіша/new.bin", buffer);
+		MoveFirstVertex("Новіша/new.bin");
 		CopyDemo("Models/Sponza/white.png", "Новіша/Колір.png");
-		for (const char* name : { "Новіша/new.bin", "Новіша/Колір.png" })
-		{
-			std::error_code ec;
-			const std::filesystem::path file = ContentPath(name);
-			std::filesystem::last_write_time(
-				file, std::filesystem::last_write_time(file, ec) + std::chrono::seconds(5), ec);
-			ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-		}
+		AddFiveSeconds("Новіша/Колір.png");
 		Rescan({ "/Project/Новіша" });
 		RenameFolder("Новіша", "Найновіша");
 		test::CLogCapture capture;

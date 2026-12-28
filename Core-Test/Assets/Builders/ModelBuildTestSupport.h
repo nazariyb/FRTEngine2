@@ -615,11 +615,14 @@ protected:
 			FString::Format("{}{}", folder, BufferFile.IsEmpty() ? Desc.BufferUri.View() : BufferFile).View(), buffer);
 	}
 
+	uint32 AnalyzeBatchFiles = assets::SAssetRegistryDesc {}.AnalyzeBatchFiles;   // 1: each file in a commit of its own
+
 	void StartRegistry ()
 	{
 		assets::SAssetRegistryDesc desc;
 		desc.Mounts = std::make_shared<const assets::CMountTable>(Tree->Resolve());
 		desc.Pool = Pool.get();
+		desc.AnalyzeBatchFiles = AnalyzeBatchFiles;
 		Registry = std::make_unique<assets::CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
