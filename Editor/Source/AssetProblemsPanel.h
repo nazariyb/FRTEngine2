@@ -181,6 +181,7 @@ private:
 	void Copy (FStringView Text);
 	void CopyLine (const assets::SProblemEntry& Entry);
 	void Post (FString Text, bool bError);
+	void DrawStatus ();
 
 	std::vector<assets::SProblemEntry> Entries;
 	std::vector<assets::SProblemEntry> Lines;                                // beside the list; their indices follow on
@@ -214,7 +215,8 @@ private:
 	double CooksWatchedAt = -1.0e9;
 	int64 LastCookTime = 0;   // the list's; 0: none
 	FString LastCookTarget;
-	FString Status;
+	FString Status;             // what the panel itself did last
+	double StatusSince = 0.0;   // in seconds
 	bool bStatusIsError = false;
 	bool bInFolder = false;   // only what is in the browser's folder
 	bool bRefreshRequested = false;

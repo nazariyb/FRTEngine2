@@ -5,6 +5,7 @@
 
 #include "imgui.h"
 
+#include "CommandLine.h"
 #include "EditorCommands.h"
 #include "EditorContext.h"
 #include "EditorDialogs.h"
@@ -657,6 +658,33 @@ void CAssetProblemsPanel::Post (FString Text, bool bError)
 {
 	Status = std::move(Text);
 	bStatusIsError = bError;
+	StatusSince = GetSeconds();
+}
+
+void CAssetProblemsPanel::DrawStatus ()
+{
+	// As the line of the last command: what went well stays a while, a refusal until somebody has read it.
+	if (!bStatusIsError && GetSeconds() - StatusSince >= CommandLine_T::kSeconds)
+	{
+		Status.Clear();
+	}
+	if (Status.IsEmpty())
+	{
+		return;
+	}
+	const float button = bStatusIsError ? GetButtonWidth(ui::kClearText) : 0.0f;
+	const float width = ImGui::GetContentRegionAvail().x - button;
+	ImGui::PushStyleColor(ImGuiCol_Text, bStatusIsError ? ui::kErrorColor : ui::kInfoColor);
+	ui::DrawTextCut(Status, std::max(std::min(GetTextWidth(Status), width), ImGui::GetFontSize() * 8.0f));
+	ImGui::PopStyleColor();
+	if (bStatusIsError)
+	{
+		ImGui::SameLine();
+		if (ImGui::SmallButton(ui::kClearText))
+		{
+			Status.Clear();
+		}
+	}
 }
 
 void CAssetProblemsPanel::Copy (FStringView Text)
@@ -706,12 +734,7 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 			DrawFilters(Context);
 			DrawButtons(Context);
 			DrawTools(Context);
-			if (!Status.IsEmpty())
-			{
-				ImGui::PushStyleColor(ImGuiCol_Text, bStatusIsError ? ui::kErrorColor : ui::kInfoColor);
-				ui::DrawTextCut(Status, ImGui::GetContentRegionAvail().x);
-				ImGui::PopStyleColor();
-			}
+			DrawStatus();
 			DrawRows(Context);
 		}
 	}
