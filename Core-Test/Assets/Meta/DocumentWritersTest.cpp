@@ -8,7 +8,7 @@
 // a rewrite past the op journal's step limit is refused alone and never takes the rest of its op (or the dedupe's metas)
 // down with it; once an op is left unfinished in the journal, the writer's later ops are not run; the dedupe rewrites a
 // `.frt` loser's `$asset` with its batch's map, in the op that re-GUIDs its meta, and leaves the winner as it is;
-// REF002's pin is a fix-it of the problems panel and ApplyFix writes `$id` into the row so the references resolve again,
+// REF002's pin is a fix-it of the problems panel and ApplyRepairs writes `$id` into the row so the references resolve again,
 // several pins of one table go in as one op (a row that cannot take its pin refused alone), and a limited run that names
 // nothing collects none; validate reports one TYPE001 info instead of the documents it cannot check without the game
 // module, META010 for a ledger behind its redirects, a table meta's SubAssets.Renamed written without `row:`, and the
@@ -779,7 +779,7 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	EXPECT_EQ(GetSafeFixes({ &entries[1], 1u }, context).size(), 1u);
 	EXPECT_EQ(GetSafeFixes(entries, context), std::vector<SLifecycleAction> { action });
 
-	const SRepairReport applied = rig.Repairs().ApplyFix(action);
+	const SRepairReport applied = ApplyRepairs(*rig.Registry, { &action, 1u });
 	EXPECT_EQ(applied.Applied, 1u) << Describe(applied.Problems).CStr();
 	const FString pinned = tree.Read("Data/Loot.frt");
 	EXPECT_TRUE(pinned.Contains(FString::Format("$id: ${:016x}", MakeRowId("Rifle")))) << pinned.CStr();
@@ -829,7 +829,7 @@ TEST(DocumentWriters, ANewerBuildsDocumentIsSkippedWithType005ByThePinAndTheDedu
 }
 
 
-// Several pins of one table applied together (fix's ApplyFixes) are planned as one rewrite in one op, so the second is
+// Several pins of one table applied together (fix's ApplyRepairs) are planned as one rewrite in one op, so the second is
 // not planned against the bytes the first replaces; a row that cannot take its pin is refused alone, with its reason, and
 // is not run. CollectRowPinFixIts takes REF002's pins in scope only: a limited run that names nothing has none.
 TEST(DocumentWriters, PinsOfOneTableGoInAsOneOpAndALimitedRunThatNamesNothingCollectsNone)
@@ -875,7 +875,7 @@ TEST(DocumentWriters, PinsOfOneTableGoInAsOneOpAndALimitedRunThatNamesNothingCol
 	const SLifecycleAction pins[] = {
 		pin("Rifle556", MakeRowId("Rifle")), pin("Coins", 0x00000000000000c0ull), pin("Ghost", 7u)
 	};
-	const SRepairReport report = rig.Repairs().ApplyFixes(pins);
+	const SRepairReport report = ApplyRepairs(*rig.Registry, pins);
 	EXPECT_EQ(report.Applied, 2u) << Describe(report.Problems).CStr();
 	EXPECT_EQ(GetRepairOutcome(report, pins[0]), ERepairOutcome::Applied);
 	EXPECT_EQ(GetRepairOutcome(report, pins[1]), ERepairOutcome::Applied)

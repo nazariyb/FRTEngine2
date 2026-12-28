@@ -8,7 +8,7 @@
 // duplicate; nothing is written while the watcher holds a burst, and a live fix-it is applied while the provider is busy;
 // a Safety switch turned back on repairs what it stopped; a refused CheckOut stays a proposal with VCS002 until an event
 // on the path or its folder; a cold start tracks only the arrivals that decide something; a meta created beside a
-// tracked source is VCS003 (asked in one StatusOf per round, and again later, until the VCS tracks it); a read-only
+// tracked source is VCS003 (asked in one StatusOf per round) until the source goes; a read-only
 // process, a mount it does not own and a pending provider detection write nothing, and a provider detected while a run
 // is in flight is the one the repairs then use; RunNow has no delays, honours its Kinds (reporting what they leave out)
 // and dry run, says whether each planned repair was applied, refused or not run, and keeps the other mounts' fix-its;
@@ -70,6 +70,7 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
@@ -802,7 +803,7 @@ TEST(AssetRepairs, AutoRepairMetasOffStopsANewFileAtMeta001WithAFixItThatCreates
 	ASSERT_EQ(fixIts.size(), 1u);
 	EXPECT_EQ(fixIts[0].Kind, ELifecycleAction::CreateMeta);
 
-	const SRepairReport report = rig.Repairs().ApplyFix(fixIts[0]);
+	const SRepairReport report = ApplyRepairs(*rig.Registry, { &fixIts[0], 1u });
 	EXPECT_EQ(report.Applied, 1u);
 	EXPECT_EQ(tree.MetaGuid("Textures/a.png"), DerivedGuid(P("Textures/a.png")));
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
@@ -860,7 +861,7 @@ TEST(AssetRepairs, AutoResolveDuplicatesOffReportsMeta003WithReGuidFixItsApplied
 	ASSERT_EQ(fixIts.size(), 1u);
 	EXPECT_EQ(fixIts[0].Kind, ELifecycleAction::ReGuid);
 
-	const SRepairReport report = rig.Repairs().ApplyFix(fixIts[0]);
+	const SRepairReport report = ApplyRepairs(*rig.Registry, { &fixIts[0], 1u });
 	EXPECT_EQ(report.Applied, 2u) << "both losers, so the copy's reference follows";
 	const std::optional<SAssetMeta> rock = tree.ReadMeta("Pack2/Rock.png");
 	ASSERT_TRUE(rock.has_value());
@@ -893,7 +894,7 @@ TEST(AssetRepairs, OrphanPairingOffKeepsAMovedFileInMissingMetaWithARelinkFixItA
 	EXPECT_EQ(fixIts[0].Kind, ELifecycleAction::MoveMeta);
 	EXPECT_EQ(fixIts[0].Path, P("Textures/a.png.meta"));
 
-	EXPECT_EQ(rig.Repairs().ApplyFix(fixIts[0]).Applied, 1u);
+	EXPECT_EQ(ApplyRepairs(*rig.Registry, { &fixIts[0], 1u }).Applied, 1u);
 	EXPECT_EQ(tree.MetaGuid("Moved/a.png"), MakeGuid(GuidA));
 	EXPECT_EQ(rig.GuidAt(P("Moved/a.png")), MakeGuid(GuidA));
 	EXPECT_TRUE(rig.Problems(Meta008).empty()) << rig.DescribeProblems().CStr();
@@ -983,11 +984,8 @@ TEST(AssetRepairs, AFixItAppliedInALiveHostWhileTheProviderIsBusyIsStillApplied)
 
 	// A person's fix is a command: the hold of automatic repairs does not apply to it.
 	rig.Vcs.SetBusy(true);
-	const SRepairReport report = rig.Repairs().ApplyFix(fixIts[0]);
-	EXPECT_EQ(report.Planned.size(), 1u);
-	rig.Settle();
+	EXPECT_EQ(ApplyRepairs(*rig.Registry, { &fixIts[0], 1u }).Applied, 1u);
 	EXPECT_EQ(tree.MetaGuid("a.png"), DerivedGuid(P("a.png")));
-	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 1u);
 	rig.Vcs.SetBusy(false);
 }
 
@@ -1117,7 +1115,7 @@ TEST(AssetRepairs, ARefusedDedupeShowsVcs002OnEveryLoserAndItsFixItRetriesTheWho
 		[] (const SDiagnostic& Problem) { return Problem.Subject == P("Pack2/Skin.png"); });
 	const std::vector<SLifecycleAction> fixIts = rig.Repairs().GetFixIts(*skinProblem);
 	ASSERT_EQ(fixIts.size(), 1u);
-	const SRepairReport fixed = rig.Repairs().ApplyFix(fixIts.front());
+	const SRepairReport fixed = ApplyRepairs(*rig.Registry, fixIts);
 	EXPECT_EQ(fixed.Applied, 2u) << "both losers, as one op";
 	ExpectPackRemappedToItsCopies(tree, "fixed");
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
@@ -1174,7 +1172,7 @@ TEST(AssetRepairs, AReadOnlySourceGetsMeta001AndNoMetaAndItsFixItEndsInVcs002Kee
 
 	const std::vector<SLifecycleAction> fixIts = rig.Repairs().GetFixIts(meta001[0]);
 	ASSERT_EQ(fixIts.size(), 1u);
-	const SRepairReport report = rig.Repairs().ApplyFix(fixIts.front());
+	const SRepairReport report = ApplyRepairs(*rig.Registry, fixIts);
 	EXPECT_EQ(report.Refused, 1u);
 	EXPECT_TRUE(std::any_of(
 		report.Problems.begin(), report.Problems.end(),
@@ -1342,9 +1340,10 @@ TEST(AssetRepairs, AMetaCreatedBesideATrackedSourceThatTheVcsDoesNotTrackIsVcs00
 	rig.Settle(5000u);
 	EXPECT_EQ(rig.Problems(Vcs003).size(), 1u) << "kept while the pair stands";
 
-	// The person adds the meta (only .git/index changes, so no file event): the warning goes at the next look.
-	rig.Vcs.SetStatus(tree.Vcs("a.png.meta"), SVcsStatus { EVcsState::Added, {} });
-	rig.Settle(31000u);
+	tree.Remove("a.png");
+	tree.Remove("a.png.meta");
+	rig.Scan();
+	rig.Settle();
 	EXPECT_TRUE(rig.Problems(Vcs003).empty()) << rig.DescribeProblems().CStr();
 }
 
@@ -1630,7 +1629,7 @@ TEST(AssetRepairs, ABrokenMetaWithTwoGuidsOffersKeepAAliasBAndTheFixRewritesItCa
 	ASSERT_EQ(fixIts.size(), 2u);
 	EXPECT_EQ(fixIts[0].Guid, MakeGuid(GuidA)) << "the record's GUID first";
 
-	EXPECT_EQ(rig.Repairs().ApplyFix(fixIts[0]).Applied, 1u);
+	EXPECT_EQ(ApplyRepairs(*rig.Registry, { &fixIts[0], 1u }).Applied, 1u);
 	const std::optional<SAssetMeta> meta = tree.ReadMeta("a.png");
 	ASSERT_TRUE(meta.has_value());
 	EXPECT_EQ(meta->Guid, MakeGuid(GuidA));
@@ -1666,7 +1665,7 @@ TEST(AssetRepairs, ARebaseConflictKeepsTheRecordsGuidFirstAndItsFixRestoresTheSe
 	ASSERT_EQ(fixIts.size(), 2u);
 	EXPECT_EQ(fixIts[0].Guid, MakeGuid(GuidB)) << "the record's GUID first";
 
-	EXPECT_EQ(rig.Repairs().ApplyFix(fixIts[0]).Applied, 1u);
+	EXPECT_EQ(ApplyRepairs(*rig.Registry, { &fixIts[0], 1u }).Applied, 1u);
 	const std::optional<SAssetMeta> meta = tree.ReadMeta("a.png");
 	ASSERT_TRUE(meta.has_value());
 	EXPECT_EQ(meta->Guid, MakeGuid(GuidB));
@@ -1730,7 +1729,7 @@ TEST(AssetRepairs, KeepAliasBNeverOverwritesAMetaResolvedByHandAfterTheFixItWasO
 	// The person resolves the conflict by hand before the fix runs (no scan in between).
 	const FString resolved = MetaText(GuidA, "Labels:\n  - Вручну\n");
 	tree.WriteMeta("a.png", resolved);
-	const SRepairReport report = rig.Repairs().ApplyFix(fixIts[0]);
+	const SRepairReport report = ApplyRepairs(*rig.Registry, { &fixIts[0], 1u });
 	EXPECT_EQ(report.Applied, 0u);
 	EXPECT_EQ(tree.Read("a.png.meta"), resolved) << "only the broken meta the fix-it was offered for is rewritten";
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());

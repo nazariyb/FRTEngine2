@@ -42,13 +42,12 @@ namespace frt::assets
 {
 namespace
 {
-constexpr uint64 BusyPollMs = 100u;             // §4.7: IsBusy polled every 100 ms while something is pending
-constexpr uint32 MaxLifecycleCalls = 4u;        // a run, then again with the hashes, then with the committed facts
-constexpr uint32 MaxCommandRounds = 6u;         // RunNow: repair, rescan, again, until nothing is planned
-constexpr uint32 MaxKindRuns = 3u;              // a mount run again for the repairs a run's Kinds leave out
-constexpr uint64 UntrackedRecheckMs = 30000u;   // VCS003: StatusOf asked again after this, then twice as long each time
-constexpr uint64 UntrackedRecheckMaxMs = 960000u;
-constexpr uint64 kPlanAgainMs = 1000u;             // a re-GUID left out (its winner's meta held open): planned again, then as VCS003
+constexpr uint64 BusyPollMs = 100u;        // §4.7: IsBusy polled every 100 ms while something is pending
+constexpr uint32 MaxLifecycleCalls = 4u;   // a run, then again with the hashes, then with the committed facts
+constexpr uint32 MaxCommandRounds = 6u;    // RunNow: repair, rescan, again, until nothing is planned
+constexpr uint32 MaxKindRuns = 3u;         // a mount run again for the repairs a run's Kinds leave out
+constexpr uint64 kPlanAgainMs = 1000u;     // a re-GUID left out (its winner's meta held open): planned again, then twice as long
+constexpr uint64 kPlanAgainMaxMs = 960000u;
 constexpr uint64 LfsPointerMaxBytes = 1024u;       // §13.3: a Git LFS pointer is a small text file
 constexpr double kWriteDeadlineSeconds = 3600.0;   // an op that runs: its longest copy is over by then
 constexpr double kWrittenDeadlineSeconds = 10.0;   // one that ended: until the watcher has told of its files
@@ -252,14 +251,12 @@ struct SCycleInput
 	std::vector<FString> Paths;                 // RunNow's scope; empty: the whole of each run mount
 	TStringMap<uint64> Events;                  // mount path -> the time of the first tick after a pass touched it
 	std::vector<SDiagnostic> MemoryProblems;    // VCS002 and VCS003 this process keeps (Subject set)
-	std::vector<FString> RecheckUntracked;      // the sources of the VCS003 kept, when StatusOf is asked again
 	FStringSet CrLfMetas;                       // metas known to hold CRLF (VCS001)
 	FStringSet Refused;                         // MakeActionKey of the repairs the VCS refused
 	std::vector<ELifecycleAction> Kinds;        // empty: all
 	std::vector<const CAssetWriter*> Writers;   // by root (0: the owner root, 1: the engine root); plans when any is set
 	std::vector<uint8> RootOf;                  // by MountId: the root whose writer repairs it, NoRoot for none
 	std::vector<uint8> OwnerMounts;             // by MountId: the owner root's mounts (a guest's META001 names the owner)
-	std::vector<SLifecycleAction> FixActions;   // a fix: plans these and gathers nothing
 	uint64 NowMs = 0u;
 	bool bCommand = false;
 	bool bHold = false;
@@ -297,8 +294,6 @@ struct SCycleOutput
 	std::vector<SDiagnostic> Problems;       // the Lifecycle problems in scope after this run, as committed
 	std::vector<SDiagnostic> PlanProblems;   // repairs that could not be planned
 	std::vector<std::pair<FString, bool>> CrLfChecked;
-	std::vector<FString> NowTracked;   // of RecheckUntracked: the pairs the VCS now tracks alike (VCS003 gone)
-	bool bUntrackedChecked = false;
 	uint64 WakeAtMs = ~0ull;
 	bool bHeld = false;
 	bool bPending = false;     // held with something to decide: run again when the hold ends
@@ -328,11 +323,6 @@ public:
 		Out.Revision = View.GetRevision();
 		Out.RunMounts = In.RunMounts;
 		Out.bHeld = In.bHold;
-		if (!In.FixActions.empty())
-		{
-			Plan(In.FixActions);
-			return std::move(Out);
-		}
 		Walk();
 		std::vector<SDiagnostic> problems;
 		for (const MountId mount : In.RunMounts)
@@ -345,7 +335,6 @@ public:
 			problems.insert(
 				problems.end(), std::make_move_iterator(LeftOut.begin()), std::make_move_iterator(LeftOut.end()));
 		}
-		RecheckUntracked();
 		AddMemoryProblems(problems);
 		RunIdLedgers(problems);
 		FinishProblems(problems);
@@ -953,57 +942,9 @@ private:
 		}
 		for (const SDiagnostic& problem : In.MemoryProblems)
 		{
-			const bool bTracked = problem.Code == Vcs003
-				&& std::find(Out.NowTracked.begin(), Out.NowTracked.end(), problem.Subject) != Out.NowTracked.end();
-			if (inRun(problem.Subject) && !bTracked)
+			if (inRun(problem.Subject))
 			{
 				Problems.push_back(problem);
-			}
-		}
-	}
-
-	// VCS003 ends when the person adds or commits the meta, which changes only the VCS's own files (no event here): the
-	// kept pairs are asked again, in one StatusOf per provider.
-	void RecheckUntracked ()
-	{
-		if (In.RecheckUntracked.empty())
-		{
-			return;
-		}
-		Out.bUntrackedChecked = true;
-		std::map<IVcsProvider*, std::pair<std::vector<FString>, std::vector<FString>>> byProvider;   // subjects, files
-		for (const FString& subject : In.RecheckUntracked)
-		{
-			FStringView mountName;
-			FStringView relative;
-			const SMount* mount = SplitMountPath(subject, mountName, relative) ? In.Mounts->Find(mountName) : nullptr;
-			IVcsProvider* provider =
-				mount != nullptr && mount->Id < In.Providers.size() ? In.Providers[mount->Id] : nullptr;
-			const std::optional<std::filesystem::path> source = ToAbsolute(subject);
-			const std::optional<std::filesystem::path> meta = ToAbsolute(GetMetaPath(subject));
-			if (provider == nullptr || !source.has_value() || !meta.has_value())
-			{
-				continue;
-			}
-			auto& [subjects, files] = byProvider[provider];
-			subjects.push_back(subject);
-			files.push_back(FString::FromPath(*source));
-			files.push_back(FString::FromPath(*meta));
-		}
-		for (const auto& [provider, batch] : byProvider)
-		{
-			const auto& [subjects, files] = batch;
-			std::vector<SVcsStatus> status;
-			if (provider->StatusOf(files, status).Error != EVcsError::None || status.size() != files.size())
-			{
-				continue;
-			}
-			for (size_t i = 0u; i < subjects.size(); ++i)
-			{
-				if (!IsUntrackedBesideTracked(status[2u * i], status[2u * i + 1u]))
-				{
-					Out.NowTracked.push_back(subjects[i]);
-				}
 			}
 		}
 	}
@@ -1229,8 +1170,6 @@ private:
 			return;
 		}
 		std::map<uint8, std::vector<SLifecycleAction>> reGuids;
-		// The pins of one table: one rewrite, so that a second pin is not planned against the bytes the first replaces.
-		std::map<std::pair<uint8, FString>, std::vector<SLifecycleAction>> pins;
 		for (const SLifecycleAction& action : Actions)
 		{
 			const uint8 root = GetRootOf(action.Path);
@@ -1248,46 +1187,11 @@ private:
 				reGuids[root].push_back(action);
 				continue;
 			}
-			if (action.Kind == ELifecycleAction::PinRow)
-			{
-				pins[{ root, action.Path }].push_back(action);
-				continue;
-			}
 			PlanOne(root, std::span<const SLifecycleAction>(&action, 1u));
-		}
-		for (const auto& [table, actions] : pins)
-		{
-			PlanPins(table.first, table.second, actions);
 		}
 		for (const auto& [root, actions] : reGuids)
 		{
 			PlanOne(root, actions);
-		}
-	}
-
-	// PinRow actions of one table as one op, which carries the actions of the rows it pins (a row refused alone is no
-	// action of it: not run, its reason among the plan's problems).
-	void PlanPins (uint8 Root, FStringView Table, std::span<const SLifecycleAction> Actions)
-	{
-		std::vector<SRowPin> rows;
-		for (const SLifecycleAction& action : Actions)
-		{
-			rows.push_back(SRowPin { action.Row, action.Pin });
-		}
-		SPlannedOp planned;
-		planned.Root = Root;
-		std::vector<bool> pinned;
-		if (PlanRowPins(*In.Writers[Root], Table, rows, planned.Op, Out.PlanProblems, &pinned)
-			&& !planned.Op.Steps.empty())
-		{
-			for (size_t i = 0u; i < Actions.size(); ++i)
-			{
-				if (pinned[i])
-				{
-					planned.Actions.push_back(Actions[i]);
-				}
-			}
-			Out.Ops.push_back(std::move(planned));
 		}
 	}
 
@@ -1315,18 +1219,12 @@ private:
 		}
 	}
 
-	// A person's fix is told why; an automatic repair is shown as the duplicate it still is, with its fix-it, and tried again.
+	// Shown as the duplicate it still is, with its fix-it, and tried again.
 	void AddLeftOut (const SLifecycleAction& Action, const FString& Reason)
 	{
 		SDiagnostic problem;
 		problem.Severity = ESeverity::Error;
 		problem.Subject = FString(GetAssetOf(Action.Path));
-		if (!In.FixActions.empty())
-		{
-			problem.Message = Reason;
-			Out.PlanProblems.push_back(std::move(problem));
-			return;
-		}
 		problem.Code = Meta003;
 		problem.Message = FString::Format(
 			"duplicate GUID {}: it gets a new one once this is over: {}",
@@ -2320,13 +2218,12 @@ struct CAssetRepairs::SImpl
 		{
 			input->MemoryProblems.push_back(problem);
 		}
+		// Of a file that is gone it goes with it: nothing else takes it back.
+		const CRegistryView& live = Desc.Host->GetLiveView();
+		std::erase_if(Untracked, [&] (const auto& Entry) { return !live.FindFileExact(Entry.first).has_value(); });
 		for (const auto& [subject, problem] : Untracked)
 		{
 			input->MemoryProblems.push_back(problem);
-			if (!bHold && NowMs >= UntrackedCheckAtMs)
-			{
-				input->RecheckUntracked.push_back(subject);
-			}
 		}
 		input->CrLfMetas = CrLfMetas;
 		for (const SRefusedAction& refused : RefusedActions)
@@ -2366,20 +2263,8 @@ struct CAssetRepairs::SImpl
 				CrLfMetas.erase(path);
 			}
 		}
-		// Kept problems of files that are gone go with them.
 		const CRegistryView& live = Desc.Host->GetLiveView();
-		std::erase_if(Untracked, [&] (const auto& Entry) { return !live.FindFileExact(Entry.first).has_value(); });
 		std::erase_if(CrLfMetas, [&] (const FString& Path) { return !live.FindFileExact(Path).has_value(); });
-
-		if (Output.bUntrackedChecked)
-		{
-			for (const FString& subject : Output.NowTracked)
-			{
-				Untracked.erase(subject);
-			}
-			UntrackedRecheckIntervalMs = std::min(UntrackedRecheckIntervalMs * 2u, UntrackedRecheckMaxMs);
-			UntrackedCheckAtMs = LastNowMs + UntrackedRecheckIntervalMs;
-		}
 
 		if (!Output.Delta.IsEmpty())
 		{
@@ -2399,14 +2284,10 @@ struct CAssetRepairs::SImpl
 			FixIts.push_back(std::move(fixIt));
 		}
 		WakeAtMs = Output.WakeAtMs;
-		if (!Untracked.empty())
-		{
-			WakeAtMs = std::min(WakeAtMs, UntrackedCheckAtMs);   // VCS003 is looked at again then, without an event
-		}
 		if (Output.bPlanAgain)
 		{
 			WakeAtMs = std::min(WakeAtMs, LastNowMs + PlanAgainIntervalMs);
-			PlanAgainIntervalMs = std::min(PlanAgainIntervalMs * 2u, UntrackedRecheckMaxMs);
+			PlanAgainIntervalMs = std::min(PlanAgainIntervalMs * 2u, kPlanAgainMaxMs);
 		}
 		else
 		{
@@ -2423,14 +2304,8 @@ struct CAssetRepairs::SImpl
 
 	// Each op's outcome: counted, a refusal kept as a proposal (with its VCS002), VCS003 kept for its source. A stale op
 	// (the disk moved on since its plan) is neither: nothing is remembered of it, and the run that follows (bDirty, after
-	// the rescan of its files) plans from what is there now. OutRefusal: the first refusal's message; OutStale: the first
-	// stale op's problems.
-	void ApplyOps (
-		SOpsOutput& Output,
-		uint32& OutApplied,
-		uint32& OutRefused,
-		FString* OutRefusal = nullptr,
-		std::vector<SDiagnostic>* OutStale = nullptr)
+	// the rescan of its files) plans from what is there now.
+	void ApplyOps (SOpsOutput& Output, uint32& OutApplied, uint32& OutRefused)
 	{
 		OutApplied = 0u;
 		OutRefused = 0u;
@@ -2445,18 +2320,9 @@ struct CAssetRepairs::SImpl
 			if (result.Result.Report.bStale)
 			{
 				log::Info(log::Assets, "repair planned again: {}", result.Result.Vcs.Message);
-				if (OutStale != nullptr)
-				{
-					OutStale->insert(OutStale->end(), result.Result.Problems.begin(), result.Result.Problems.end());
-				}
 				continue;
 			}
 			OutRefused += count;
-			if (OutRefusal != nullptr && OutRefusal->IsEmpty())
-			{
-				*OutRefusal =
-					!result.Result.Problems.empty() ? result.Result.Problems.front().Message : FString("refused");
-			}
 			// Every action of the op is refused, so each one's asset shows the refusal (and GetFixIts finds each): the op's
 			// problem names its first asset only.
 			const SDiagnostic* first = nullptr;
@@ -2514,28 +2380,8 @@ struct CAssetRepairs::SImpl
 		{
 			OnWritten();
 		}
-		if (!Output.Untracked.empty())
-		{
-			UntrackedRecheckIntervalMs = UntrackedRecheckMs;
-			UntrackedCheckAtMs = LastNowMs + UntrackedRecheckMs;
-		}
 		Desc.Host->CountRepairs(OutApplied, OutRefused);
 		bDirty = true;
-		++Changes;
-	}
-
-	// A queued fix's outcome, for GetFixResult; the oldest are forgotten.
-	void RecordFix (uint64 Ticket, EFixResult Result, FString Message)
-	{
-		if (Ticket == 0u)
-		{
-			return;
-		}
-		FixResults.push_back({ Ticket, Result, std::move(Message) });
-		while (FixResults.size() > FixResultsKept)
-		{
-			FixResults.pop_front();
-		}
 		++Changes;
 	}
 
@@ -2573,15 +2419,14 @@ struct CAssetRepairs::SImpl
 	// ---- Jobs ----
 
 	// Live: a run on a worker; its result is applied when it arrives, if the tree is still the one it read.
-	// FixTicket: the queued fix whose actions Input carries (0: a run of the lifecycle).
-	void StartCycle (std::shared_ptr<SCycleInput> Input, uint64 FixTicket = 0u)
+	void StartCycle (std::shared_ptr<SCycleInput> Input)
 	{
 		bDirty = false;
 		bWorking = true;
 		auto output = std::make_shared<SCycleOutput>();
 		Desc.Pool->Submit(
 			jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [Input, output] () { *output = CCycle(*Input).Run(); },
-			[this, output, bFix = !Input->FixActions.empty(), FixTicket] ()
+			[this, output] ()
 		{
 			bWorking = false;
 			if (output->LedgerAppended != 0u)
@@ -2596,25 +2441,6 @@ struct CAssetRepairs::SImpl
 				ForgetKeptAtExit();
 				return;
 			}
-			if (bFix)
-			{
-				// A person's fix: what could not be planned is said, since no run reports it.
-				for (const SDiagnostic& problem : output->PlanProblems)
-				{
-					log::Warning(log::Assets, "fix not applied: {}: {}", problem.Subject, problem.Message);
-				}
-				if (output->Ops.empty())
-				{
-					RecordFix(
-						FixTicket, EFixResult::NotApplied,
-						!output->PlanProblems.empty()
-							? output->PlanProblems.front().Message
-							: FString("nothing to do: the tree no longer needs it"));
-					return;
-				}
-				StartOps(std::move(output->Ops), true, FixTicket);
-				return;
-			}
 			if (!Desc.Host->IsQuiet() || Desc.Host->GetLiveView().GetRevision() != output->Revision)
 			{
 				bDirty = true;   // the tree moved while it ran: run again on the final one
@@ -2623,14 +2449,12 @@ struct CAssetRepairs::SImpl
 			ApplyCycle(*output, output->RunMounts, {});
 			if (!output->Ops.empty() && !output->bHeld)
 			{
-				StartOps(std::move(output->Ops), false);
+				StartOps(std::move(output->Ops));
 			}
 		});
 	}
 
-	// bCommand: a person's fix, which the hold of automatic writes does not cover (§4.7), as RunNow's ops.
-	// FixTicket: the queued fix these ops carry out (0: automatic repairs).
-	void StartOps (std::vector<SPlannedOp>&& Ops, bool bCommand, uint64 FixTicket = 0u)
+	void StartOps (std::vector<SPlannedOp>&& Ops)
 	{
 		if (Ops.empty() || bStopping)
 		{
@@ -2639,12 +2463,11 @@ struct CAssetRepairs::SImpl
 		MaybeRebuildWriter();   // ops are plain data: they run through the providers known now
 		if (!HasWriterObject())
 		{
-			RecordFix(FixTicket, EFixResult::NotApplied, "this process holds no writer");
 			return;
 		}
 		// Asked once more right before the writes start (edit [30]): the proposals wait, and are made again once it ends.
-		const bool bBusy = !bCommand && Lifecycle.Settings.bWaitForVcs && IsAnyBusy();
-		if (bBusy || (!bCommand && IsWatcherHolding()))
+		const bool bBusy = Lifecycle.Settings.bWaitForVcs && IsAnyBusy();
+		if (bBusy || IsWatcherHolding())
 		{
 			LastBusyMs = bBusy ? LastNowMs : LastBusyMs;
 			bLastHeldPending = true;
@@ -2661,30 +2484,20 @@ struct CAssetRepairs::SImpl
 			[ops, output, writers = GetWriters(), bAsk = !OnWritten] ()
 		{
 			*output = RunOps(writers, std::move(*ops), bAsk);
-		}, [this, output, FixTicket, expected = std::move(expected)] ()
+		}, [this, output, expected = std::move(expected)] ()
 		{
 			bWorking = false;
 			ExpectWrites(expected, kWrittenDeadlineSeconds);
 			ForgetKeptAtExit();
 			uint32 applied = 0u;
 			uint32 refused = 0u;
-			FString refusal;
-			std::vector<SDiagnostic> stale;
-			ApplyOps(*output, applied, refused, &refusal, &stale);
-			if (refused == 0u && applied == 0u && !stale.empty())
-			{
-				RecordFix(FixTicket, EFixResult::NotApplied, stale.front().Message);   // the tree moved on since the fix was offered
-			}
-			else
-			{
-				RecordFix(FixTicket, refused > 0u ? EFixResult::Refused : EFixResult::Applied, std::move(refusal));
-			}
+			ApplyOps(*output, applied, refused);
 			TakeWriterSetResult(output->Set);
 			MaybeRebuildWriter();
 		});
 	}
 
-	// Blocking forms, for RunNow and a tool host's ApplyFix: the same jobs, waited for through the registry's pump loop.
+	// Blocking forms, for RunNow: the same jobs, waited for through the registry's pump loop.
 	[[nodiscard]] SCycleOutput RunCycleNow (std::shared_ptr<SCycleInput> Input)
 	{
 		auto output = std::make_shared<SCycleOutput>();
@@ -3228,7 +3041,7 @@ struct CAssetRepairs::SImpl
 		{
 			return true;
 		}
-		if (bDirty || !PendingEvents.empty() || !PendingFixes.empty() || (WakeAtMs != ~0ull && NowMs >= WakeAtMs))
+		if (bDirty || !PendingEvents.empty() || (WakeAtMs != ~0ull && NowMs >= WakeAtMs))
 		{
 			return true;
 		}
@@ -3364,7 +3177,7 @@ struct CAssetRepairs::SImpl
 	bool bInitialComplete = false;
 	bool bStopping = false;
 	bool bWorking = false;
-	bool bInCommand = false;   // RunNow or a blocking ApplyFix: the registry's pump inside it must not start a live run
+	bool bInCommand = false;   // RunNow: the registry's pump inside it must not start a live run
 
 	bool bDirty = false;
 	bool bLastHeldPending = false;
@@ -3394,32 +3207,8 @@ struct CAssetRepairs::SImpl
 	TStringMap<SDiagnostic> Refusals;    // VCS002 (or a failure's code 0) by subject, one per action of a refused op
 	std::function<void()> OnWritten;     // SetStatusTable's; empty: no table says VCS003, so Untracked does
 	TStringMap<SDiagnostic> Untracked;   // VCS003 by subject
-	uint64 UntrackedCheckAtMs = 0u;      // when StatusOf is asked about them again
-	uint64 UntrackedRecheckIntervalMs = UntrackedRecheckMs;
 	uint64 PlanAgainIntervalMs = kPlanAgainMs;
 	FStringSet CrLfMetas;
-
-
-	struct SQueuedFix
-	{
-		uint64 Ticket = 0u;
-		std::vector<SLifecycleAction> Actions;
-	};
-
-
-	std::vector<SQueuedFix> PendingFixes;   // a live host's, run one at a time in this order
-	uint64 LastFixTicket = 0u;
-
-
-	struct SFixRecord
-	{
-		uint64 Ticket = 0u;
-		EFixResult Result = EFixResult::Queued;
-		FString Message;
-	};
-
-
-	std::deque<SFixRecord> FixResults;   // the last FixResultsKept outcomes, in ticket order
 
 	std::deque<std::shared_ptr<QueuedOp_T>> Queued;
 	std::shared_ptr<QueuedOp_T> ActiveOp;   // the first of the queue, from its first plan to its end
@@ -3548,18 +3337,6 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.MaybeRebuildWriter();   // a provider settled while a job ran: what is planned now goes through it
-	if (!impl.PendingFixes.empty())
-	{
-		if (impl.Desc.Host->IsQuiet() && impl.HasWriterObject() && !impl.bProvidersPending)
-		{
-			std::shared_ptr<SCycleInput> input = impl.MakeInput(NowMs, true, false, true);
-			const uint64 ticket = impl.PendingFixes.front().Ticket;
-			input->FixActions = std::move(impl.PendingFixes.front().Actions);
-			impl.PendingFixes.erase(impl.PendingFixes.begin());
-			impl.StartCycle(std::move(input), ticket);
-		}
-		return;
-	}
 	const bool bWake = impl.WakeAtMs != ~0ull && NowMs >= impl.WakeAtMs;
 	if (!impl.bDirty && !bWake && !impl.bLastHeldPending)
 	{
@@ -3742,91 +3519,6 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 		default: break;
 	}
 	return found;
-}
-
-SRepairReport CAssetRepairs::ApplyFix (const SLifecycleAction& FixIt)
-{
-	return ApplyFixes(std::span<const SLifecycleAction>(&FixIt, 1u));
-}
-
-SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIts)
-{
-	SImpl& impl = *Impl;
-	SRepairReport report;
-	std::vector<SLifecycleAction> actions = impl.TakeFixes(FixIts);
-	if (actions.empty())
-	{
-		return report;
-	}
-	report.Planned = actions;
-	if (!impl.HasWriterObject() || impl.bStopping)
-	{
-		return report;
-	}
-	if (impl.Lifecycle.bLive)
-	{
-		report.Ticket = ++impl.LastFixTicket;
-		impl.PendingFixes.push_back({ report.Ticket, std::move(actions) });
-		return report;
-	}
-	if (!impl.Desc.Host->WaitUntil([&impl] { return !impl.bWorking && impl.Desc.Host->IsQuiet(); }, -1.0))
-	{
-		return report;
-	}
-	const uint64 now = GetLifecycleNowMs();
-	impl.LastNowMs = now;
-	impl.MaybeRebuildWriter();
-	impl.bInCommand = true;
-	std::shared_ptr<SCycleInput> input = impl.MakeInput(now, true, false, true);
-	input->FixActions = std::move(actions);
-	SCycleOutput planned = impl.RunCycleNow(input);
-	report.Problems = planned.PlanProblems;
-	if (planned.Ops.empty())
-	{
-		impl.bInCommand = false;
-		return report;
-	}
-	SOpsOutput ops = impl.RunOpsNow(std::move(planned.Ops));
-	RecordOutcomes(ops, report);
-	std::vector<SDiagnostic> stale;
-	impl.ApplyOps(ops, report.Applied, report.Refused, nullptr, &stale);
-	report.Problems.insert(report.Problems.end(), stale.begin(), stale.end());
-	if (!ops.Set.Touched.IsEmpty())
-	{
-		(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
-	}
-	// The registry's problems as they stand after the fix, through a run that repairs nothing.
-	std::shared_ptr<SCycleInput> after = impl.MakeInput(now, true, false, false);
-	SCycleOutput output = impl.RunCycleNow(after);
-	impl.ApplyCycle(output, output.RunMounts, {});
-	impl.bDirty = false;
-	impl.bInCommand = false;
-	for (SDiagnostic& problem : output.Problems)
-	{
-		report.Problems.push_back(std::move(problem));
-	}
-	return report;
-}
-
-EFixResult CAssetRepairs::GetFixResult (uint64 Ticket, FString* OutMessage) const
-{
-	const SImpl& impl = *Impl;
-	for (const SImpl::SFixRecord& record : impl.FixResults)
-	{
-		if (record.Ticket == Ticket)
-		{
-			if (OutMessage != nullptr)
-			{
-				*OutMessage = record.Message;
-			}
-			return record.Result;
-		}
-	}
-	// Outcomes arrive in ticket order: one newer than the last is still queued or in flight.
-	const uint64 lastDone = impl.FixResults.empty() ? 0u : impl.FixResults.back().Ticket;
-	return Ticket != 0u && Ticket <= impl.LastFixTicket && Ticket > lastDone
-		? EFixResult::Queued
-		: EFixResult::Forgotten;
 }
 
 uint64 CAssetRepairs::SubmitOp (AssetOpRequest_D Request)

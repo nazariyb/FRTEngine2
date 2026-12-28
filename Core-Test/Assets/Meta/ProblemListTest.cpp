@@ -60,6 +60,7 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/GltfParse.h"
@@ -651,8 +652,7 @@ TEST(ProblemList, FixItsAreTheLifecyclesActionsDisabledWhereThisProcessWritesNot
 	EXPECT_TRUE(GetProblemFixIts(project->Problem, none).empty());
 
 	// Applied here, in a tool host (not live): at once, and the next list no longer has it.
-	const SRepairReport report = rig.Registry->GetRepairs()->ApplyFix(ActionOf(projectFixes[0]));
-	EXPECT_EQ(report.Applied, 1u);
+	EXPECT_EQ(ApplyRepairs(*rig.Registry, projectFixes[0].Command.Repairs).Applied, 1u);
 	EXPECT_TRUE(tree.Exists("a.png.meta"));
 	EXPECT_EQ(Find(rig.List(), Meta001, P("a.png")), nullptr);
 }
@@ -707,7 +707,7 @@ TEST(ProblemList, TheProvidersCommandsAreShownForALostMetaAndAnUntrackedHalfAndA
 	EXPECT_TRUE(note[0].Text.Contains("git lfs pull"));
 
 	// The restore, applied, writes the copy back: the problem and its commands go.
-	EXPECT_EQ(rig.Registry->GetRepairs()->ApplyFix(ActionOf(restore[0])).Applied, 1u);
+	EXPECT_EQ(ApplyRepairs(*rig.Registry, restore[0].Command.Repairs).Applied, 1u);
 	EXPECT_EQ(tree.Exists("a.png.meta"), true);
 	EXPECT_EQ(Find(rig.List(), Meta008, P("a.png")), nullptr);
 }
