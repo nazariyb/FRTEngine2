@@ -234,9 +234,10 @@ struct SAssetChange
  * (asset records; a sub-entry's change is its record's); a record whose id changed in place (its file's meta appeared,
  * a GUID edited) is a Removed of the old id and an Added of the new one. Moved: an id that left a path it held before
  * the window and holds, at the end of it, a path it did not hold (from M4 the meta's GUID, so a file renamed or moved
- * with its meta), listed once with its new path and in neither Added nor Removed (AddRecordChanges); a record added and
- * removed within one window, a path that went and came back, and a file without a meta (its id is path-derived) stay
- * Added and Removed. The store does not tell tag and edge edits apart from other edits, so TagsChanged and
+ * with its meta), listed once with its new path and in neither Added nor Removed (AddRecordChanges). From one folder to
+ * another that is scanned apart, it is Added in one set and Removed in a later one, when its id finds it at the new path.
+ * A record added and removed within one window, a path that went and came back, and a file without a meta (its id is
+ * path-derived) stay Added and Removed. The store does not tell tag and edge edits apart from other edits, so TagsChanged and
  * DependenciesChanged stay empty and every edit is Modified. bRefreshAll: the ring cannot list the changes (a snapshot
  * adopted, tables compacted, the ring overflowed): re-run every query. bScanCompleted: the initial scan completed in
  * this Pump.

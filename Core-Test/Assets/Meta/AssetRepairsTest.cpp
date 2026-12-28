@@ -46,8 +46,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -3632,4 +3635,54 @@ TEST(AssetRepairs, ADamagedJournalWaitsUntilSomebodyGivesTheOperationUp)
 	EXPECT_EQ(told.Outcomes[3].State, AssetOpState_E::Applied) << told.Describe().CStr();
 	EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
 	EXPECT_TRUE(tree.Exists("b.png"));
+}
+
+// An operation that moves many files asks for the folders they went to first: no asset is gone from the registry meanwhile.
+TEST(AssetRepairs, AnOpThatMovesManyFilesLeavesNoRevisionWithoutThem)
+{
+	constexpr uint32 kFolders = 20u;
+	CRepairTree tree("Багато файлів");
+	const auto pathOf = [] (const char* Root, uint32 I) { return FString::Format("{}/Набір {}/a.png", Root, I); };
+	std::vector<FString> guids;
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		guids.push_back(FString::Format("5d1e7a3b9c0f42d68e1a2b3c4d5e{}", 1000u + i));
+		WritePair(tree, pathOf("А", i), guids[i]);
+	}
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	const uint64 before = rig.Registry->GetRevision();
+	Told_T told;
+	(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 i = 0u; i < kFolders; ++i)
+		{
+			SAssetOp pair = MakePairMove(tree, "/Project/" + pathOf("А", i), "/Project/" + pathOf("Б", i));
+			std::move(pair.Steps.begin(), pair.Steps.end(), std::back_inserter(steps));
+		}
+		return MakeQueueOp("move", std::move(steps));
+	}));
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	rig.Settle();
+	std::map<SGuid, std::set<uint64>> removed;
+	std::map<SGuid, std::set<uint64>> added;
+	ASSERT_TRUE(rig.Registry->ForEachChangeSince(before, [&] (const SRecordChange& Change)
+	{
+		if (Change.Kind == ERecordChange::Removed || Change.Kind == ERecordChange::Added)
+		{
+			(Change.Kind == ERecordChange::Removed ? removed : added)[Change.Id.Guid].insert(Change.Revision);
+		}
+	}));
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		const SGuid guid = MakeGuid(guids[i]);
+		EXPECT_EQ(rig.GuidAt("/Project/" + pathOf("Б", i)), guid) << i;
+		ASSERT_EQ(added[guid].size(), 1u) << i;
+		ASSERT_EQ(removed[guid].size(), 1u) << i;
+		EXPECT_LE(*added[guid].begin(), *removed[guid].begin()) << i << ": gone in one commit and back in a later one";
+	}
 }

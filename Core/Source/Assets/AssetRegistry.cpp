@@ -1831,6 +1831,23 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		bool bReEvaluateAll = false;
 		bool bInitial = false;
 		bool bUnclaimed = false;   // RULE002 recomputed whatever the pass finds (RequestCompanionFolderScans)
+		// Files left it (a removal, or the old end of a move), or something else was heard of it: of both, when requests merge.
+		bool bFilesLeft = false;
+		bool bFilesCame = true;
+		uint32 Overtaken = 0u;   // the scans of the mount that began while it waited
+
+		// One that waits with others may be joined and put behind them: it only looks for what changed.
+		[[nodiscard]] bool IsPlain () const noexcept { return !bReEvaluateAll && !bInitial; }
+
+		void Merge (const SScanRequest& Other) noexcept
+		{
+			bReEvaluateAll = bReEvaluateAll || Other.bReEvaluateAll;
+			bInitial = bInitial || Other.bInitial;
+			bUnclaimed = bUnclaimed || Other.bUnclaimed;
+			bFilesLeft = bFilesLeft || Other.bFilesLeft;
+			bFilesCame = bFilesCame || Other.bFilesCame;
+			Overtaken = std::max(Overtaken, Other.Overtaken);
+		}
 	};
 
 
@@ -2549,27 +2566,34 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		std::vector<SWatchEvent> events = std::move(WatchEvents);
 		WatchEvents.clear();
+		const auto requestLeft = [this] (uint32 Mount, FString&& Root)
+		{
+			SScanRequest request;
+			request.Root = std::move(Root);
+			request.bFilesLeft = true;
+			request.bFilesCame = false;
+			RequestScan(Mount, std::move(request));
+		};
 		for (const SWatchEvent& event : events)
 		{
-			if (event.bDirectory && event.Kind == EFileChange::Rescan)
+			const bool bWhole = event.bDirectory && event.Kind == EFileChange::Rescan;
+			FString root = bWhole ? event.Path : ScanRootOf(event.Path);
+			if (event.Kind == EFileChange::Removed)
 			{
-				RequestScan(event.Mount, event.Path, false);
+				requestLeft(event.Mount, std::move(root));
+				continue;
 			}
-			else
+			RequestScan(event.Mount, root, false);
+			FStringView mountName;
+			FStringView relative;
+			const SMount* const oldMount =
+				event.OldPath.has_value() && SplitMountPath(*event.OldPath, mountName, relative)
+					? Mounts->Find(mountName)
+					: nullptr;
+			// A rename inside a folder is one scan's, whatever the order.
+			if (oldMount != nullptr && ScanRootOf(*event.OldPath) != root)
 			{
-				RequestScan(event.Mount, ScanRootOf(event.Path), false);
-			}
-			if (event.OldPath.has_value())
-			{
-				FStringView mountName;
-				FStringView relative;
-				if (SplitMountPath(*event.OldPath, mountName, relative))
-				{
-					if (const SMount* oldMount = Mounts->Find(mountName); oldMount != nullptr)
-					{
-						RequestScan(oldMount->Id, ScanRootOf(*event.OldPath), false);
-					}
-				}
+				requestLeft(oldMount->Id, ScanRootOf(*event.OldPath));
 			}
 		}
 	}
@@ -2609,6 +2633,21 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		ReloadIdLedgers();
 	}
 
+	// The mount's own spelling of its name in Path, whatever the caller's (CMountTable::Find takes every case): paths compare
+	// exactly.
+	static FString SpellByMount (const SMount& Mount, FStringView Path)
+	{
+		FString root = Mount.GetRootMountPath();
+		if (IsMountPathAtOrBelow(Path, root.View()))
+		{
+			return FString(Path);
+		}
+		FStringView mountName;
+		FStringView relative;
+		(void)SplitMountPath(Path, mountName, relative);
+		return relative.IsEmpty() ? std::move(root) : MakeChildMountPath(root, relative);
+	}
+
 	// Queues a scan of Root in its mount, merged with a queued one that covers it (or that it covers). bUnclaimed: its
 	// RULE002 is recomputed even when none of its own files changed (RequestCompanionFolderScans).
 	void RequestScan (
@@ -2618,50 +2657,40 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		bool bUnclaimed = false,
 		bool bInitialPass = false)
 	{
+		SScanRequest request;
+		request.Root = FString(Root);
+		request.bReEvaluateAll = bReEvaluateAll;
+		request.bInitial = bInitialPass;
+		request.bUnclaimed = bUnclaimed;
+		RequestScan(MountIndex, std::move(request));
+	}
+
+	void RequestScan (uint32 MountIndex, SScanRequest&& Request)
+	{
 		if (bQuiesced)
 		{
 			return;   // never scanned: no pass starts after Quiesce
 		}
-		// The mount's own spelling of its name, whatever the caller's (CMountTable::Find takes every case): paths compare exactly.
-		const FString mountRoot = Mounts->GetMounts()[MountIndex].GetRootMountPath();
-		FString respelled;
-		if (!IsMountPathAtOrBelow(Root, mountRoot.View()))
-		{
-			FStringView mountName;
-			FStringView relative;
-			(void)SplitMountPath(Root, mountName, relative);
-			respelled = relative.IsEmpty() ? mountRoot : MakeChildMountPath(mountRoot, relative);
-			Root = respelled.View();
-		}
+		Request.Root = SpellByMount(Mounts->GetMounts()[MountIndex], Request.Root.View());
 		std::deque<SScanRequest>& requests = MountQueues[MountIndex].Requests;
-		for (SScanRequest& request : requests)
+		for (SScanRequest& waiting : requests)
 		{
-			if (IsMountPathAtOrBelow(Root, request.Root.View()))
+			if (IsMountPathAtOrBelow(Request.Root.View(), waiting.Root.View()))
 			{
-				request.bReEvaluateAll = request.bReEvaluateAll || bReEvaluateAll;
-				request.bUnclaimed = request.bUnclaimed || bUnclaimed;
-				if (bInitialPass && !request.bInitial)
-				{
-					request.bInitial = true;
-				}
+				waiting.Merge(Request);
 				return;
 			}
 		}
-		bool bMerged = bReEvaluateAll;
-		bool bInitial = bInitialPass;
-		bool bMergedUnclaimed = bUnclaimed;
-		std::erase_if(requests, [&] (const SScanRequest& Request)
+		std::erase_if(requests, [&Request] (const SScanRequest& Waiting)
 		{
-			if (!IsMountPathAtOrBelow(Request.Root.View(), Root))
+			if (!IsMountPathAtOrBelow(Waiting.Root.View(), Request.Root.View()))
 			{
 				return false;
 			}
-			bMerged = bMerged || Request.bReEvaluateAll;
-			bInitial = bInitial || Request.bInitial;
-			bMergedUnclaimed = bMergedUnclaimed || Request.bUnclaimed;
+			Request.Merge(Waiting);
 			return true;
 		});
-		requests.push_back(SScanRequest { FString(Root), bMerged, bInitial, bMergedUnclaimed });
+		requests.push_back(std::move(Request));
 		if (requests.size() > kMaxQueuedScans)
 		{
 			JoinWaitingScans(requests);
@@ -2671,13 +2700,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * The scans of a mount run one after another, each a pass of several frames: after the move of a large selection, or a
 	 * checkout, thousands would wait. So those nearest to each other are joined, into one of the folder that has them all, until
-	 * at most kMaxWaitingScans are left: it finds the same files, and looks only at the sizes and times of the others there. It
-	 * takes the place of the first of them, as where files went is scanned before where they came from (ProcessWatchEvents). Not
+	 * at most kMaxWaitingScans are left: it finds the same files, and looks only at the sizes and times of the others there. Not
 	 * those that evaluate every file again, nor the initial ones: the others there would be too.
 	 */
 	static void JoinWaitingScans (std::deque<SScanRequest>& Requests)
 	{
-		const auto isPlain = [] (const SScanRequest& Request) { return !Request.bReEvaluateAll && !Request.bInitial; };
 		const auto getDepth = [] (FStringView Path)
 		{
 			uint32 depth = 0u;
@@ -2691,8 +2718,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		uint32 depth = 0u;
 		for (const SScanRequest& request : Requests)
 		{
-			waiting += isPlain(request) ? 1u : 0u;
-			depth = std::max(depth, isPlain(request) ? getDepth(request.Root.View()) : 0u);
+			waiting += request.IsPlain() ? 1u : 0u;
+			depth = std::max(depth, request.IsPlain() ? getDepth(request.Root.View()) : 0u);
 		}
 		// From the deepest folders up: those with the same folder above them at one depth are joined there. The mount has them all.
 		while (waiting > kMaxWaitingScans && depth > 1u)
@@ -2704,7 +2731,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			for (SScanRequest& request : Requests)
 			{
 				bool bJoined = false;
-				if (isPlain(request))
+				if (request.IsPlain())
 				{
 					FStringView above = request.Root.View();
 					for (uint32 i = getDepth(above); i > depth; --i)
@@ -2715,7 +2742,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 					if (!bFirst)
 					{
 						it->second->Root = it->first;
-						it->second->bUnclaimed = it->second->bUnclaimed || request.bUnclaimed;
+						it->second->Merge(request);
 						bJoined = true;
 						--waiting;
 					}
@@ -2725,6 +2752,51 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			size_t index = 0u;
 			std::erase_if(Requests, [&] (const SScanRequest&) { return joined[index++]; });
 		}
+	}
+
+	/**
+	 * Where files went is scanned before where they left, so that an asset that moved from one folder to another is found there
+	 * before it is gone here, and its id always leads to it: folders that files only left go last. Of folders that files both
+	 * left and came to, no order is right for every file, so they are scanned together. None waits for ever while files come: what
+	 * was overtaken often goes by its turn.
+	 */
+	static void OrderWaitingScans (std::deque<SScanRequest>& Requests)
+	{
+		const auto getRank = [] (const SScanRequest& Request)
+		{
+			const bool bByTurn = !Request.IsPlain() || !Request.bFilesLeft || Request.Overtaken >= kMaxWaitingScans;
+			return bByTurn ? 0u : Request.bFilesCame ? 1u : 2u;
+		};
+		SScanRequest both;
+		uint32 bothCount = 0u;
+		for (const SScanRequest& request : Requests)
+		{
+			if (getRank(request) != 1u)
+			{
+				continue;
+			}
+			both.Root = ++bothCount == 1u ? request.Root : both.Root;
+			while (!IsMountPathAtOrBelow(request.Root.View(), both.Root.View()))
+			{
+				both.Root = FString(GetMountPathParent(both.Root.View()));   // the mount's root at the last, which has them all
+			}
+		}
+		if (bothCount > 1u)
+		{
+			std::erase_if(Requests, [&both] (const SScanRequest& Request)
+			{
+				if (!Request.IsPlain() || !IsMountPathAtOrBelow(Request.Root.View(), both.Root.View()))
+				{
+					return false;
+				}
+				both.Merge(Request);
+				return true;
+			});
+			Requests.push_back(std::move(both));
+		}
+		std::stable_sort(
+			Requests.begin(), Requests.end(),
+			[&getRank] (const SScanRequest& A, const SScanRequest& B) { return getRank(A) < getRank(B); });
 	}
 
 	// ---- passes ----
@@ -2743,8 +2815,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				continue;
 			}
 			JoinWaitingScans(queue.Requests);
+			OrderWaitingScans(queue.Requests);
 			SScanRequest request = std::move(queue.Requests.front());
 			queue.Requests.pop_front();
+			for (SScanRequest& waiting : queue.Requests)
+			{
+				++waiting.Overtaken;
+			}
 			const uint64 id = NextPassId++;
 			SPass& pass = Passes[id];
 			pass.Mount = index;
@@ -5001,16 +5078,17 @@ bool CAssetRegistry::ScanPathsSynchronous (std::span<const FString> MountPaths, 
 		return false;
 	}
 	bool bAllInMounts = true;
-	for (const FString& path : MountPaths)
+	for (const FString& asked : MountPaths)
 	{
 		FStringView mountName;
 		FStringView relative;
-		const SMount* mount = SplitMountPath(path, mountName, relative) ? impl.Mounts->Find(mountName) : nullptr;
-		if (mount == nullptr || !IsWellFormedMountPath(path))
+		const SMount* mount = SplitMountPath(asked, mountName, relative) ? impl.Mounts->Find(mountName) : nullptr;
+		if (mount == nullptr || !IsWellFormedMountPath(asked))
 		{
 			bAllInMounts = false;
 			continue;
 		}
+		const FString path = SImpl::SpellByMount(*mount, asked);
 		// A file scans its folder (its spelling then comes from the listing).
 		bool bFile = impl.Store->Live().FindFileExact(path).has_value();
 		if (!bFile)

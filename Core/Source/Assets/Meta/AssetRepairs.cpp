@@ -1362,16 +1362,20 @@ void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, std::vecto
 	{
 		// A stale op's own files too: the change that made it stale may not be in the registry yet, and the next plan must be
 		// made from it, not from what was there before.
+		// Where files went first, so that what moved is found there before it is gone from the old place.
+		for (const SAssetOpStep& step : Op.Steps)
+		{
+			if (!step.ToPath.IsEmpty())
+			{
+				Out.push_back(step.ToPath);
+			}
+		}
 		for (const SAssetOpStep& step : Op.Steps)
 		{
 			// Not a copy's source, which stays as it is, nor the old spelling of a rename in the case only.
 			if (step.Kind != EAssetOpStep::CopyFile && !FoldEqual(step.Path, step.ToPath))
 			{
 				Out.push_back(step.Path);
-			}
-			if (!step.ToPath.IsEmpty())
-			{
-				Out.push_back(step.ToPath);
 			}
 		}
 		Out.insert(Out.end(), Report.RolledForward.begin(), Report.RolledForward.end());

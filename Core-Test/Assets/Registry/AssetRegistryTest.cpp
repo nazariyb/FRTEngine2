@@ -1025,6 +1025,12 @@ TEST(AssetRegistry, FoldersOfAMountNamedInAnotherCaseAreScannedAsTheMountsOwn)
 	{
 		EXPECT_TRUE(registry->Live().FindByPath(FString::Format("/Project/Нові {}/Колір.png", i)).has_value()) << i;
 	}
+	// A file that is gone, too: its folder is scanned, which the registry finds by the file's record.
+	std::error_code ec;
+	std::filesystem::remove(tree.ProjectContent("Нові 0/Колір.png"), ec);
+	const std::vector<FString> gone = { "/project/Нові 0/Колір.png" };
+	ASSERT_TRUE(registry->ScanPathsSynchronous(gone, 60.0));
+	EXPECT_FALSE(registry->Live().FindByPath("/Project/Нові 0/Колір.png").has_value());
 	const FString dump = Close(registry).Dump;
 	jobs::CWorkerPool freshPool(MakePoolDesc(2u));
 	EXPECT_EQ(dump, FreshDump(freshPool, tree.Project()));
