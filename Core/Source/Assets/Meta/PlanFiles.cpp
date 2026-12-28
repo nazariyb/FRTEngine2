@@ -1934,6 +1934,7 @@ private:
 				return false;
 			}
 		}
+		const size_t named = Roots.size();
 		std::vector<FString> waiting;
 		const auto visit = [&] (const Item_D& Item)
 		{
@@ -1993,6 +1994,13 @@ private:
 		for (Root_D& root : Roots)
 		{
 			root.To = Rebase(root.Item.Path, common, destination);
+		}
+		if (const size_t along = Roots.size() - named; along != 0u)
+		{
+			Note(FString::Format(
+				"{} more {} from '{}' to '{}', '{}' the first", along, along == 1u ? "file goes" : "files go",
+				unicode::ToDisplayText(common), unicode::ToDisplayText(destination),
+				unicode::ToDisplayText(GetMountPathLeaf(Roots[named].Item.Path))));
 		}
 		return true;
 	}

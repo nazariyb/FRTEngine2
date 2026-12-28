@@ -393,7 +393,13 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	SAssetCommand hoop = MakeCommand(AssetCommandKind_E::Move, { OfAsset(8u, "/Project/Нове/Обруч.png") });
 	EXPECT_EQ(world.Plan(hoop).Uses.size(), 1u);
 	hoop.Options.bMoveTogether = true;
-	(void)world.Do(hoop);
+	const AssetCommandPlan_D together = world.Plan(hoop);
+	EXPECT_TRUE(std::ranges::any_of(together.Notes, [] (const FString& Note)
+	{
+		return Note.Contains("4 more files go from '/Project/Модель' to '/Project/Нове'");
+	})) << world.Describe(together).CStr();
+	const AssetCommandOutcome_D outcome = world.Do(hoop);
+	EXPECT_TRUE(outcome.Text.Contains("4 more files go from")) << outcome.Text.CStr();
 	for (const char* file : { "Обруч.png", "Бочка.gltf", "Ящик.bin", "Ящик.gltf", "Текстури/Кора.png" })
 	{
 		EXPECT_TRUE(world.Tree.Exists(FString::Format("/Project/Нове/{}", FStringView(file)))) << file;
