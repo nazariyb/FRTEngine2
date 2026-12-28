@@ -115,16 +115,6 @@ FRT_REFLECT_STRUCT(frt::test::plan_references::Gun_D, meta::Primary("PlanGun"))
 FRT_REFLECT_END()
 
 
-namespace frt::assets
-{
-// The making of an operation that takes a redirect away calls it (PlanReferences.cpp).
-FRT_CORE_API bool KeepRetiredIds (
-	const PlanContext_H& Context,
-	const SAssetCommand& Command,
-	std::vector<SDiagnostic>& OutProblems);
-}
-
-
 namespace
 {
 constexpr FStringLiteral kGuidA = "a0000000000040008000000000000001";

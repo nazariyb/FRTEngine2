@@ -3015,15 +3015,7 @@ bool PlanConfirmRename (const PlanContext_H& Context, const SAssetCommand& Comma
 	return ConfirmPlanner_T(Context, Command, Out).Plan();
 }
 
-/**
- * The id ledger of each owner root that Command takes a redirect away in, with every redirect of today in it, so that an id
- * which leaves a meta still leads to its asset (§4.6). Only where `Safety.IdLedger` is on. False, with the reason: a ledger was
- * not written, and the command must not run. It writes: for the making of the operation, on a worker, never for a plan.
- */
-FRT_CORE_API bool KeepRetiredIds (
-	const PlanContext_H& Context,
-	const SAssetCommand& Command,
-	std::vector<SDiagnostic>& OutProblems)
+bool KeepRetiredIds (const PlanContext_H& Context, const SAssetCommand& Command, std::vector<SDiagnostic>& OutProblems)
 {
 	std::vector<const SMount*> done;
 	bool bKept = true;
