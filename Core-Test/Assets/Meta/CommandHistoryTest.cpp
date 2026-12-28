@@ -347,6 +347,84 @@ TEST(CommandHistoryTest, ACommandThatStoppedHalfwayIsFinishedOrEndedByACommandTo
 	}
 }
 
+// What was edited after an operation had stopped halfway belongs to whoever typed it, and stays when the operation is finished:
+// by hand, which asks for a save where a file is still to be written, or by the next command, which finishes it on its way.
+// (Fails when the documents follow a second time what they had followed, and when they are read again in spite of edits.)
+TEST(CommandHistoryTest, EditsMadeSinceAnOperationStoppedStayWhoeverFinishesIt)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		OpenDocuments_T world("Відтоді", { "Лук", "Меч" });
+		SAssetCommand import;
+		import.Kind = AssetCommandKind_E::Import;
+		for (const FStringView path : { kBow, kSword })
+		{
+			const std::filesystem::path outside = world.Tree.Tree.Root / FString(GetMountPathLeaf(path)).ToPath();
+			ASSERT_TRUE(platform::WriteFileText(outside, "$type: DocumentsTest.Weapon\nDamage: 7\n"));
+			import.Items.push_back(AssetCommandItem_D {
+				.From = FString::FromPath(outside), .To = FString(path), .OnTaken = OnTaken_E::ReplaceContents
+			});
+		}
+		CAssetRepairs& repairs = *world.Registry->GetRepairs();
+		repairs.GetWriter()->SetStopAfterStepForTest(1u);
+		const AssetCommandOutcome_D stopped = world.Commands->WaitFor(world.Commands->Submit(import));
+		repairs.GetWriter()->SetStopAfterStepForTest(~0u);
+		EXPECT_EQ(stopped.State, AssetCommandState_E::NotApplied) << stopped.Text.CStr();
+		const std::vector<UnfinishedOp_D> unfinished = repairs.GetUnfinishedOps();
+		ASSERT_EQ(unfinished.size(), 1u);
+		world.BeginFrame();
+		ASSERT_EQ(world.GetDamage(0u), "7") << "the first file is written, and its document read again";
+		ASSERT_EQ(world.GetDamageOnDisk(1u), "10");
+
+		world.SetDamage(0u, "30");
+		world.SetDamage(1u, "31");
+		if (bRetry)
+		{
+			const SAssetCommand retry = MakeFileCommand(AssetCommandKind_E::RetryOperation, unfinished.front().Root);
+			const AssetCommandOutcome_D refused = world.Commands->WaitFor(world.Commands->Submit(retry));
+			EXPECT_EQ(refused.State, AssetCommandState_E::Refused);
+			EXPECT_TRUE(refused.Text.Contains("unsaved changes")) << refused.Text.CStr();
+			EXPECT_EQ(world.GetDamageOnDisk(1u), "10");
+			EXPECT_EQ(world.Commands->WaitFor(world.Commands->Undo()).State, AssetCommandState_E::Applied);
+			Do(world, retry);
+		}
+		else
+		{
+			Do(world, MakeFileCommand(AssetCommandKind_E::NewFolder, {}, "/Project/Нове"));
+		}
+		world.BeginFrame();
+		EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+		EXPECT_EQ(world.GetDamageOnDisk(1u), "7");
+		EXPECT_EQ(world.GetDamage(1u), bRetry ? "7" : "31");
+		EXPECT_EQ(world.Get(1u).IsDirty(), !bRetry);
+		EXPECT_EQ(world.GetDamage(0u), "30") << "its file was done with before the edit";
+		EXPECT_TRUE(world.Get(0u).IsDirty());
+	}
+}
+
+TEST(CommandHistoryTest, ADocumentWithEditsStaysOpenWhenItsFileIsDeletedAfterAll)
+{
+	OpenDocuments_T world("Усе ж", { "Лук", "Меч" });
+	SAssetCommand remove = MakeFileCommand(AssetCommandKind_E::Delete, kBow);
+	remove.Items.push_back(AssetCommandItem_D { .From = FString(kSword) });
+	CAssetRepairs& repairs = *world.Registry->GetRepairs();
+	repairs.GetWriter()->SetStopAfterStepForTest(2u);
+	const AssetCommandOutcome_D stopped = world.Commands->WaitFor(world.Commands->Submit(remove));
+	repairs.GetWriter()->SetStopAfterStepForTest(~0u);
+	EXPECT_EQ(stopped.State, AssetCommandState_E::NotApplied) << stopped.Text.CStr();
+	ASSERT_EQ(repairs.GetUnfinishedOps().size(), 1u);
+	EXPECT_EQ(world.Documents.Find(world.Ids[0]), nullptr) << "its file is gone";
+	ASSERT_NE(world.Documents.Find(world.Ids[1]), nullptr);
+	world.SetDamage(1u, "31");
+	Do(world, MakeFileCommand(AssetCommandKind_E::NewFolder, {}, "/Project/Нове"));
+	world.BeginFrame();
+	EXPECT_FALSE(world.Tree.Exists(kSword));
+	ASSERT_NE(world.Documents.Find(world.Ids[1]), nullptr) << "what was typed is nowhere else";
+	EXPECT_EQ(world.GetDamage(1u), "31");
+	EXPECT_TRUE(world.Get(1u).IsDirty());
+}
+
 TEST(CommandHistoryTest, ARepairIsACommandWithoutAnEntry)
 {
 	OpenDocuments_T world("Полагодити", { "Лук" });

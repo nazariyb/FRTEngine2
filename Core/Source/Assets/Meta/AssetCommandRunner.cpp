@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <span>
+#include <tuple>
 #include <unordered_set>
 
 #include "Assets/AssetRegistry.h"
@@ -149,6 +150,18 @@ struct DocumentPart_D
 	SAssetId Id;
 	FString Path;   // to name it when it is closed
 	std::vector<std::shared_ptr<const DocumentRequest_D>> Requests;
+};
+
+
+// What a step of an operation is told by when the operation is told of a second time, with other steps before it.
+using StepKey_D = std::tuple<EAssetOpStep, FString, FString>;
+
+
+// An operation that stopped halfway, until somebody finishes it or ends it.
+struct StoppedOp_D
+{
+	std::set<StepKey_D> Followed;   // done, and the open documents know it
+	std::vector<StepKey_D> Left;
 };
 
 
@@ -378,6 +391,11 @@ void ForEachWritten (const SAssetOpStep& Step, TFunctionRef<void(const FString& 
 	{
 		Visit(Step.ToPath);
 	}
+}
+
+[[nodiscard]] StepKey_D MakeKey (const SAssetOpStep& Step)
+{
+	return { Step.Kind, Step.Path, Step.ToPath };
 }
 
 [[nodiscard]] bool RunPlanner (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
@@ -1696,9 +1714,23 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				AddProblem(Ticket, {}, FString::Format("no operation is unfinished in {}", item.From));
 				continue;
 			}
-			auto done = [this, alive = std::weak_ptr(Alive), number = Ticket.Number] (const AssetOpOutcome_D& Outcome)
+			if (bRetry && !CheckRest(Ticket, op->Id))
 			{
-				Ticket_T* const ticket = !alive.expired() ? FindOpen(number) : nullptr;
+				continue;
+			}
+			// The one who submitted it is told of its end first, and his documents follow then. Nobody knows an earlier process's.
+			auto done = [this, alive = std::weak_ptr(Alive), number = Ticket.Number,
+				bFollows = op->Ticket == 0u] (const AssetOpOutcome_D& Outcome)
+			{
+				if (alive.expired())
+				{
+					return;
+				}
+				if (bFollows)
+				{
+					FollowOp(Outcome);
+				}
+				Ticket_T* const ticket = FindOpen(number);
 				if (ticket == nullptr)
 				{
 					return;
@@ -1724,6 +1756,34 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			End(Ticket);
 		}
+	}
+
+	// What is left of the operation Op, which stopped halfway, takes away nobody's edits. False: Ticket has the documents.
+	bool CheckRest (Ticket_T& Ticket, const SGuid& Op) const
+	{
+		const auto stopped = Stopped.find(Op);
+		if (stopped == Stopped.end() || Desc.Documents == nullptr)
+		{
+			return true;
+		}
+		bool bFree = true;
+		for (const CDataDocument* document : Desc.Documents->GetDocuments())
+		{
+			const FString& path = document->GetMountPath();
+			const bool bWritten = std::ranges::any_of(stopped->second.Left, [&path] (const StepKey_D& Step)
+			{
+				const auto& [kind, from, to] = Step;
+				return kind == EAssetOpStep::CopyFile
+					? to == path
+					: (kind == EAssetOpStep::WriteFile || kind == EAssetOpStep::Trash) && from == path;
+			});
+			if (bWritten && IsUnsaved(*document))
+			{
+				AddProblem(Ticket, path, kUnsaved);
+				bFree = false;
+			}
+		}
+		return bFree;
 	}
 
 	// Why an operation of Ticket did not run, or not to its end.
@@ -1778,13 +1838,23 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		History.Complete(std::move(entry));
 	}
 
-	// The open documents of the files that an operation moved, wrote or took away.
+	/**
+	 * The open documents of the files that an operation moved, wrote or took away. One that stopped halfway is told of again at
+	 * its end, and what the documents followed then is not followed twice: since then they may have been edited. Edits that are
+	 * not saved stay in any case, in a document that is not read again, or stays open without its file.
+	 */
 	void FollowOp (const AssetOpOutcome_D& Outcome)
 	{
 		AskForStatus();
 		if (Desc.Documents == nullptr || Outcome.Report.Results.empty())
 		{
 			return;
+		}
+		StoppedOp_D known;
+		if (auto stopped = Stopped.extract(Outcome.Op.Id); !stopped.empty())
+		{
+			known = std::move(stopped.mapped());
+			known.Left.clear();
 		}
 		std::map<FString, SAssetId> open;
 		for (const CDataDocument* document : Desc.Documents->GetDocuments())
@@ -1798,9 +1868,18 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const AssetStepResult_E result = Outcome.Report.Results[i];
 			const bool bRan = result == AssetStepResult_E::Ran;
 			const bool bSo = bRan || result == AssetStepResult_E::AlreadySo;
+			if (!bSo)
+			{
+				known.Left.push_back(MakeKey(step));
+				continue;
+			}
+			if (!known.Followed.insert(MakeKey(step)).second)
+			{
+				continue;
+			}
 			const bool bCopy = step.Kind == EAssetOpStep::CopyFile;
 			const auto found = open.find(bCopy ? step.ToPath : step.Path);
-			if (step.Kind == EAssetOpStep::Move && bSo)
+			if (step.Kind == EAssetOpStep::Move)
 			{
 				for (const std::shared_ptr<SaveJob_T>& save : SavesUnderWay)
 				{
@@ -1812,21 +1891,26 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				continue;
 			}
 			const SAssetId id = found->second;
-			if (step.Kind == EAssetOpStep::Move && bSo)
+			const bool bUnsaved = IsUnsaved(*Desc.Documents->Find(id));
+			if (step.Kind == EAssetOpStep::Move)
 			{
 				Desc.Documents->FollowFile(id, step.ToPath);
 				open.erase(found);
 				open.emplace(step.ToPath, id);
 			}
-			else if (step.Kind == EAssetOpStep::Trash && bSo)
+			else if (step.Kind == EAssetOpStep::Trash && !bUnsaved)
 			{
 				open.erase(found);
 				(void)Desc.Documents->Close(id, true);
 			}
-			else if ((step.Kind == EAssetOpStep::WriteFile || bCopy) && bRan)
+			else if ((step.Kind == EAssetOpStep::WriteFile || bCopy) && bRan && !bUnsaved)
 			{
 				Desc.Documents->RequestRevert(id);
 			}
+		}
+		if (Outcome.State == AssetOpState_E::Unfinished)
+		{
+			Stopped.emplace(Outcome.Op.Id, std::move(known));
 		}
 	}
 
@@ -2701,7 +2785,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	std::list<Ticket_T> Tickets;   // by number, the newest last; one that is open stays where it is
 	uint64 LastTicket = 0u;
 	CommandHistory_T History;
-	std::map<uint64, std::shared_ptr<MoveJob_T>> Halfway;    // by entry: undone, or done again, only in part
+	std::map<uint64, std::shared_ptr<MoveJob_T>> Halfway;   // by entry: undone, or done again, only in part
+	std::map<SGuid, StoppedOp_D> Stopped;
 	std::vector<std::shared_ptr<SaveJob_T>> SavesUnderWay;   // in the order of the queue
 	std::shared_ptr<const std::vector<SelectionEntry_D>> Selected;
 	uint64 SelectedRevision = 0u;
