@@ -116,7 +116,7 @@ struct SProblemEntry
 	ProblemOrigin_E Origin = ProblemOrigin_E::Validation;
 	SAssetId Id;   // of Asset's record
 	// The value of a `.frt` document that Problem.FieldPath is in: the asset's or a row's, and the path from it (a table's own
-	// `Defaults.<field>` from the document's root). Not valid: it is in none.
+	// `Defaults.<field>` from the document's root). Not valid: it is in none, or in one of two rows and nobody says in which.
 	SAssetId Source;
 	FString Field;
 	// One cause of the problems of many files, "Model.Blender is not available": they make one group. Empty: its asset's.

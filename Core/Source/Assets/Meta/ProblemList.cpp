@@ -40,6 +40,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/ReflectedAccess.h"
 #include "Reflect/TypeRegistry.h"
 #include "Unicode/DisplayText.h"
 
@@ -274,8 +275,8 @@ void DescribeAction (
 }
 
 /**
- * Finds the value of a document that Entry's field is in (SProblemEntry::Source, Field). A row's key may hold dots: of two rows
- * that a path may name, "Cal" and "Cal.50" for "Rows.Cal.50.Icon", it is the one with the longer key.
+ * Finds the value of a document that Entry's field is in (SProblemEntry::Source, Field). A row's key may hold dots: a path that
+ * may be of two rows, "Rows.A.Stats.Icon" of "A" and of "A.Stats", is of none.
  */
 void FindSource (const CRegistryView& View, SProblemEntry& Entry)
 {
@@ -286,7 +287,8 @@ void FindSource (const CRegistryView& View, SProblemEntry& Entry)
 	}
 	const std::optional<SRecordId> record = View.Find(Entry.Id);
 	const FStringView rest = path.StartsWith("Rows.") ? path.RightChop(5u) : FStringView();
-	if (!record.has_value() || rest.IsEmpty() || View.GetRowType(*record) == reflect::InvalidTypeId)
+	const reflect::TypeId rowType = record.has_value() ? View.GetRowType(*record) : reflect::InvalidTypeId;
+	if (rest.IsEmpty() || rowType == reflect::InvalidTypeId)
 	{
 		Entry.Source = Entry.Id;
 		Entry.Field = FString(path);
@@ -294,14 +296,28 @@ void FindSource (const CRegistryView& View, SProblemEntry& Entry)
 	}
 	for (uint32 dot = rest.FindLast('.'); dot != FStringView::NotFound && dot > 0u; dot = rest.Left(dot).FindLast('.'))
 	{
+		const FStringView field = rest.RightChop(dot + 1u);
+		const uint32 last = field.FindLast('.');
+		// "50.Icon" of a row "Cal" beside the row "Cal.50" is no field of its type.
+		if (last != FStringView::NotFound
+			&& !reflect::ResolveReflectedPath(reflect::CTypeRegistry::Get(), rowType, field.Left(last)).bValid)
+		{
+			continue;
+		}
 		SAssetData row;
 		if (const std::optional<SRecordId> found = View.FindRow(*record, rest.Left(dot));
-			found.has_value() && View.GetRecord(*found, row))
+			!found.has_value() || !View.GetRecord(*found, row))
 		{
-			Entry.Source = row.Id;
-			Entry.Field = FString(rest.RightChop(dot + 1u));
+			continue;
+		}
+		if (Entry.Source.IsValid())
+		{
+			Entry.Source = {};
+			Entry.Field.Clear();
 			return;
 		}
+		Entry.Source = row.Id;
+		Entry.Field = FString(field);
 	}
 }
 
@@ -326,12 +342,22 @@ public:
 		}
 		Read(Entry);
 		BrokenReference_D& reference = Entry.Reference;
-		const SDependencyView* const edge = FindEdge(code, Entry.Problem.FieldPath);
+		bool bSeveral = false;
+		const SDependencyView* const edge = FindEdge(code, Entry.Problem.FieldPath, bSeveral);
+		if (bSeveral)
+		{
+			return;
+		}
 		if (edge == nullptr)
 		{
 			// The id ledger's: the row is the asset's own.
 			reference.File = code == Ref002 ? Entry.Asset : FString();
 			return;
+		}
+		if (SAssetData row; edge->From.IsSubEntry() && IsDocumentPath(Entry.Asset) && View.GetRecord(edge->From, row))
+		{
+			Entry.Source = row.Id;
+			Entry.Field = FString(StripRowFieldHead(edge->FieldPath, true, row.Name));
 		}
 		const auto wanted = edge->TargetPath.SplitFirst('#');
 		reference.Missing = edge->bGuidTarget ? edge->TargetId : SAssetId {};
@@ -377,17 +403,25 @@ private:
 		}
 	}
 
-	[[nodiscard]] const SDependencyView* FindEdge (uint32 Code, const FString& FieldPath) const
+	// bOutSeveral: two rows have such a reference under the same path (FindSource), and nothing says which one is meant.
+	[[nodiscard]] const SDependencyView* FindEdge (uint32 Code, const FString& FieldPath, bool& bOutSeveral) const
 	{
+		const SDependencyView* found = nullptr;
 		const auto [begin, end] = Edges.equal_range(FieldPath);
-		const auto found = std::find_if(begin, end, [Code] (const auto& Named)
+		for (auto named = begin; named != end; ++named)
 		{
-			const SDependencyView& edge = Named.second;
-			return Code == kRef001 ? HasAnyFlags(edge.Flags, EDepFlags::Unresolved)
+			const SDependencyView& edge = named->second;
+			const bool bBroken = Code == kRef001 ? HasAnyFlags(edge.Flags, EDepFlags::Unresolved)
 				: Code == kRef005 ? edge.To.IsValid() && edge.TargetSub != 0u
 				: !edge.To.IsSubEntry() && (edge.TargetSub != 0u || edge.bNameTarget);
-		});
-		return found != end ? &found->second : nullptr;
+			if (bBroken && found != nullptr && !(found->From == edge.From))
+			{
+				bOutSeveral = true;
+				return nullptr;
+			}
+			found = bBroken && found == nullptr ? &edge : found;
+		}
+		return found;
 	}
 
 	[[nodiscard]] bool IsRequired (const SProblemEntry& Entry, const SDependencyView& Edge) const
@@ -679,7 +713,7 @@ private:
 				{
 					AddCodePin();
 				}
-				else if (Entry.Id.IsValid() && (Entry.Source.IsValid() || IsInMeta()))
+				else if (Entry.Id.IsValid() && (IsDocumentPath(Entry.Asset) || IsInMeta()))
 				{
 					Add(EProblemFixKind::Apply, "Refresh its references",
 						FString::Format(
@@ -720,9 +754,21 @@ private:
 	// The field is of the asset's meta, SubAssets.Remap: such a reference is replaced, not edited.
 	[[nodiscard]] bool IsInMeta () const { return Problem.FieldPath.StartsWith("SubAssets."); }
 
+	// Whether an edit can name the field: one of a table names a row, never its `Defaults`.
+	[[nodiscard]] bool IsEditable () const
+	{
+		const std::optional<SRecordId> record = Context.View->Find(Entry.Source);
+		return record.has_value()
+			&& (record->IsSubEntry() || Context.View->GetRowType(*record) == reflect::InvalidTypeId);
+	}
+
 	// Reference: null for none.
 	[[nodiscard]] std::optional<SAssetCommand> MakeFieldEdit (const SArchiveRef& Reference) const
 	{
+		if (!IsEditable())
+		{
+			return std::nullopt;
+		}
 		SAssetCommand command;
 		command.Kind = AssetCommandKind_E::Edit;
 		command.Target = Entry.Source;
@@ -789,7 +835,7 @@ private:
 
 	void AddClear ()
 	{
-		std::optional<SAssetCommand> edit = Entry.Source.IsValid() ? MakeFieldEdit({}) : std::nullopt;
+		std::optional<SAssetCommand> edit = MakeFieldEdit({});
 		if (!edit.has_value())
 		{
 			return;
@@ -851,8 +897,7 @@ private:
 			dot != FStringView::NotFound ? Entry.Field.View().RightChop(dot + 1u) : Entry.Field.View();
 		// An edit would drop another field's value for a key with a dot in it, whose path is that other field's, and for a former
 		// name whose field stands beside it.
-		if (!Entry.Source.IsValid() || key.IsEmpty()
-			|| !Problem.Message.StartsWith(FString::Format("'{}' is no ", key)))
+		if (!IsEditable() || key.IsEmpty() || !Problem.Message.StartsWith(FString::Format("'{}' is no ", key)))
 		{
 			return;
 		}

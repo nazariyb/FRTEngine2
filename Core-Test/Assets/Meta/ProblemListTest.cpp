@@ -96,11 +96,26 @@ struct Chest_D
 	assets::TSoftAssetRef<Chest_D> Pair;   // it has to name one
 	int32 Size = 1;
 };
+
+
+struct Look_D
+{
+	assets::TSoftAssetRef<Chest_D> Icon;
+};
+
+
+struct Hoard_D
+{
+	assets::TSoftAssetRef<Chest_D> Icon;
+	Look_D Stats;
+};
 }
 
 
 FRT_DECLARE_TYPE(problemtest::Loot_D, "ProblemTest.Loot");
 FRT_DECLARE_TYPE(problemtest::Chest_D, "ProblemTest.Chest");
+FRT_DECLARE_TYPE(problemtest::Look_D, "ProblemTest.Look");
+FRT_DECLARE_TYPE(problemtest::Hoard_D, "ProblemTest.Hoard");
 
 FRT_REFLECT_STRUCT(problemtest::Loot_D, meta::TableRow)
 	FRT_FIELD(Gold)
@@ -110,6 +125,13 @@ FRT_REFLECT_STRUCT(problemtest::Chest_D, meta::Primary("ProblemTestChest"))
 	FRT_FIELD(Next)
 	FRT_FIELD(Pair, meta::Required)
 	FRT_FIELD(Size, meta::FormerNames("OldSize"))
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(problemtest::Look_D)
+	FRT_FIELD(Icon)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(problemtest::Hoard_D, meta::TableRow)
+	FRT_FIELD(Icon)
+	FRT_FIELD(Stats)
 FRT_REFLECT_END()
 
 
@@ -1472,7 +1494,10 @@ class BrokenProject_T
 public:
 	BrokenProject_T ()
 		: Tree("Зламане")
-		, Types({ test::TypeDescOf<problemtest::Loot_D>(), test::TypeDescOf<problemtest::Chest_D>() })
+		, Types({
+			test::TypeDescOf<problemtest::Loot_D>(), test::TypeDescOf<problemtest::Chest_D>(),
+			test::TypeDescOf<problemtest::Look_D>(), test::TypeDescOf<problemtest::Hoard_D>()
+		})
 	{
 		Tree.WriteProjectRules(
 			"FormatVersion: 1\nSafety:\n  AutoRepairMetas: false\nRules:\n"
@@ -1838,6 +1863,64 @@ TEST(ProblemList, AKeyWithADotInItIsNotDroppedInPlaceOfTheFieldThatItsPathNames)
 	}
 	const FString text = project.Tree.Read("Materials/Крапка.frt");
 	EXPECT_TRUE(text.Contains(GuidA)) << "the texture was never the problem: " << text.CStr();
+}
+
+// Between "A" with the field Stats.Icon and "A.Stats" with the field Icon the path of a field alone cannot tell.
+TEST(ProblemList, ARowsFieldIsThatOfTheRowThatRefersWhateverTheKeysOfOthers)
+{
+	BrokenProject_T project;
+	project.WriteAsset("Data/Добра.frt", "$type: ProblemTest.Chest\n");
+	const FString lost = FString::Format("{{ $asset: {}, path: /Project/Data/Нема.frt }}", kUnknownGuid);
+	const FString kept = "04d1a2b3c4d5e6f708192a3b4c5d6e7f";
+	project.Tree.WriteProjectContent("Data/Ціла.frt", "$type: ProblemTest.Chest\n");
+	project.Tree.WriteMeta("Data/Ціла.frt", MetaText(kept));
+	project.WriteAsset(
+		"Data/Скарби.frt",
+		FString::Format(
+			"$type: frt.DataTable\n$rowType: ProblemTest.Hoard\n"
+			"Defaults:\n  Давнє: 3\nRows:\n"
+			"  A:\n    Stats:\n      Icon: {0}\n      Давнє: 3\n"
+			"  A.Stats:\n    Icon: {{ $asset: {1}, path: /Project/Data/Ціла.frt }}\n"
+			"  B:\n    Stats:\n      Icon: {0}\n"
+			"  B.Stats:\n    Icon: {{ $asset: 05d1a2b3c4d5e6f708192a3b4c5d6e7f, path: /Project/Data/Немає теж.frt }}\n",
+			lost, kept));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const FString path = P("Data/Скарби.frt");
+	const CRegistryView& view = world.Rig.Registry->Live();
+	const std::optional<SRecordId> table = view.FindByPath(path);
+	ASSERT_TRUE(table.has_value());
+	SAssetData row;
+	ASSERT_TRUE(view.GetRecord(view.FindRow(*table, "A").value_or(SRecordId {}), row));
+
+	const SProblemEntry entry = TakeProblem(world.Entries, kRef001, path, "Rows.A.Stats.Icon");
+	ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+	EXPECT_EQ(entry.Source, row.Id);
+	EXPECT_EQ(entry.Field, "Stats.Icon");
+	world.Press(entry, world.FindFix(entry, "Clear"));
+	const FString text = project.Tree.Read("Data/Скарби.frt");
+	EXPECT_TRUE(text.Contains(kept)) << "that row's icon was never the problem: " << text.CStr();
+	if (const ProblemFix_D* const fix = world.Fixes.Find(entry.Problem); fix != nullptr)
+	{
+		EXPECT_EQ(fix->State, ProblemFixState_E::Fixing) << fix->Text.CStr();
+	}
+
+	// Which row an unknown field is in nobody says, of two broken references under one path neither can be named, and an edit
+	// of a table names a row.
+	for (const auto& [code, field] : {
+		std::pair(Type003, "Rows.A.Stats.Давнє"), std::pair(kRef001, "Rows.B.Stats.Icon"),
+		std::pair(Type003, "Defaults.Давнє")
+	})
+	{
+		SCOPED_TRACE(field);
+		const SProblemEntry unclear = TakeProblem(world.Entries, code, path, field);
+		ASSERT_TRUE(unclear.Id.IsValid()) << Describe(world.Entries).CStr();
+		for (const SProblemFixIt& fix : GetProblemFixIts(unclear, world.Context()))
+		{
+			EXPECT_NE(fix.Kind, EProblemFixKind::Apply) << fix.Label.CStr();
+		}
+	}
 }
 
 // Only a list that was made after the command ended says what it did.
