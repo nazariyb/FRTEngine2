@@ -2614,6 +2614,43 @@ TEST(ProblemList, AFieldThatTheCodeKnowsByNowIsNotDropped)
 	EXPECT_TRUE(refused->Text.Contains("'Heft'")) << refused->Text.CStr();
 }
 
+// What the version control system does not take is written all the same, and has to be added by hand: whoever pressed the button
+// hears it. The debug window counts what was repaired, whoever asked for it.
+TEST(ProblemList, ARepairSaysWhichFileVersionControlDidNotTake)
+{
+	BrokenProject_T project;
+	project.Tree.WritePng("Textures/Без.png", 6u);
+	project.Tree.WritePng("Textures/Без теж.png", 7u);
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	for (const bool bWritten : { true, false })
+	{
+		SCOPED_TRACE(bWritten ? "written, not added" : "refused");
+		const FString path = P(bWritten ? "Textures/Без.png" : "Textures/Без теж.png");
+		ASSERT_TRUE(world.Run([&]
+		{
+			world.List();
+			return Find(world.Entries, Meta001, path) != nullptr;
+		})) << Describe(world.Entries).CStr();
+		const SProblemEntry entry = *Find(world.Entries, Meta001, path);
+		const SProblemFixIt create = world.FindFix(entry, "Create its meta");
+		ASSERT_EQ(create.Label, "Create its meta");
+		const FStringView call = bWritten ? "Add" : "CheckOut";
+		project.Vcs.Inner.Refuse(call, EVcsError::Offline, "сервера нема");
+		const AssetCommandOutcome_D outcome = world.Commands->WaitFor(world.Commands->Submit(create.Command));
+		project.Vcs.Inner.Refuse(call, EVcsError::None);
+		EXPECT_EQ(outcome.State, bWritten ? AssetCommandState_E::Applied : AssetCommandState_E::Refused)
+			<< outcome.Text.CStr();
+		if (bWritten)
+		{
+			ASSERT_EQ(outcome.Problems.size(), 1u);
+			EXPECT_EQ(outcome.Problems[0].Code, Vcs003);
+			EXPECT_EQ(outcome.Problems[0].Severity, ESeverity::Warning);
+			EXPECT_TRUE(outcome.Problems[0].Message.Contains("сервера нема")) << outcome.Problems[0].Message.CStr();
+		}
+	}
+}
+
 // What a row does not say itself it has from its table's defaults: such a field is changed in the row.
 TEST(ProblemList, AFieldThatARowHasFromTheDefaultsIsClearedInTheRow)
 {

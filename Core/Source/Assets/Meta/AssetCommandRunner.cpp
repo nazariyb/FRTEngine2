@@ -2071,6 +2071,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					{
 						AddProblems(*ticket, Outcome);
 					}
+					else
+					{
+						AddWarnings(*ticket, Outcome);
+					}
 					EndOp(*ticket);
 				}
 			};
