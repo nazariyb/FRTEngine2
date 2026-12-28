@@ -9,6 +9,7 @@
 #include "EditorCommands.h"
 #include "EditorContext.h"
 #include "EditorDialogs.h"
+#include "EditorInput.h"
 #include "EditorPanels.h"
 #include "InspectorPanel.h"
 #include "Assets/AssetRegistry.h"
@@ -1062,7 +1063,7 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 	if (ImGui::BeginPopupContextItem("##menu"))
 	{
 		Current = static_cast<int32>(Index);
-		if (ImGui::MenuItem("Go to", "Enter"))
+		if (ImGui::MenuItem("Go to", Context.Input.GetShortcutText(EEditorCommand::Open).CStr()))
 		{
 			GoTo(Context, entry);
 		}
@@ -1070,7 +1071,7 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		{
 			ShowInBrowser(Context, entry);
 		}
-		if (ImGui::MenuItem("Copy", "Ctrl+C"))
+		if (ImGui::MenuItem("Copy", Context.Input.GetShortcutText(EEditorCommand::Copy).CStr()))
 		{
 			CopyLine(entry);
 		}

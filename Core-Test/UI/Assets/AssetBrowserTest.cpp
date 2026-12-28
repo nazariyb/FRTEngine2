@@ -92,6 +92,10 @@ struct BrowserWorld_T : test::BrowserHands_A
 			return true;
 		};
 		host.OpenFile = [this] (FStringView MountPath) { OpenedFiles.emplace_back(MountPath); };
+		host.DescribeArrowKeys = [this] (ImGuiDir Arrow)
+		{
+			return Arrow == ImGuiDir_Left ? BackKeys : Arrow == ImGuiDir_Up ? UpKeys : FString();
+		};
 		host.Save = [this] (const SDataViewSettings& Search)
 		{
 			Saved.push_back(Search);
@@ -280,6 +284,8 @@ struct BrowserWorld_T : test::BrowserHands_A
 	bool bInspectable = true;
 	bool bScanning = false;
 	FString EngineHint;
+	FString BackKeys;   // what is bound to two of the arrows
+	FString UpKeys;
 };
 
 
@@ -1731,6 +1737,32 @@ TEST(AssetBrowserTest, EnterOnAButtonDoesNotOpenWhatIsSelected)
 	ImGui::SetNavCursorVisible(false);
 	world.Run();
 	EXPECT_EQ(open(), (Names_T { "Crate" }));
+}
+
+TEST(AssetBrowserTest, AnArrowNamesTheKeyThatIsBoundToIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const float size = ImGui::GetFrameHeight();
+	const auto expectTip = [&] (uint32 Arrow, const char* Text)
+	{
+		const float x = style.WindowPadding.x + static_cast<float>(Arrow) * (size + style.ItemInnerSpacing.x);
+		world.MoveTo(ImVec2(x + 0.5f * size, style.WindowPadding.y + 0.5f * size));
+		world.Run(30u);
+		const FString text = world.Read();
+		EXPECT_TRUE(text.View().Contains(Text)) << text.CStr();
+		EXPECT_FALSE(text.View().Contains(FString::Format("{} (", Text))) << text.CStr();
+	};
+	expectTip(0u, "Back");
+	expectTip(1u, "Forward");
+	expectTip(2u, "To the folder above");
+	world.BackKeys = "Ctrl+Left";
+	world.UpKeys = "Home";
+	expectTip(0u, "Back (Ctrl+Left)");
+	expectTip(1u, "Forward");
+	expectTip(2u, "To the folder above (Home)");
 }
 
 TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)

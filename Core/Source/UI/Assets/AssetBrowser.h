@@ -78,6 +78,7 @@ struct AssetBrowserHost_H
 	std::function<FString(const assets::SDataViewSettings& Search)> Save;   // why it could not; empty: it is saved
 	// ---- what is drawn ----
 	std::function<FString(assets::BrowserAction_E Action)> DescribeKeys;   // "Ctrl+D"; empty: it has none
+	std::function<FString(ImGuiDir Arrow)> DescribeArrowKeys;              // the same for the arrows: back, forward, up
 	std::function<ImTextureID(const assets::SAssetId& Asset)> FindPicture;
 	std::function<bool()> HasCommandLine;   // there is something to say about the commands
 	std::function<void(float Width)> DrawCommandLine;

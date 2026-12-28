@@ -275,6 +275,13 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 			default: return FString();
 		}
 	};
+	host.DescribeArrowKeys = [&Context] (ImGuiDir Arrow)
+	{
+		return Context.Input.GetShortcutText(
+			Arrow == ImGuiDir_Left ? EEditorCommand::HistoryBack
+				: Arrow == ImGuiDir_Right ? EEditorCommand::HistoryForward
+				: EEditorCommand::ParentFolder);
+	};
 	Use(std::as_const(host));
 }
 
