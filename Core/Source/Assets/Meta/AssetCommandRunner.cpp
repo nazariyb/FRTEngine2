@@ -3431,6 +3431,13 @@ uint64 AssetCommands_T::Undo ()
 	return Impl->MoveInHistory(false);
 }
 
+uint64 AssetCommands_T::UndoIfLast (uint64 Ticket)
+{
+	Impl->CheckOwnerThread();
+	const HistoryEntry_D* const last = Impl->FindNext(false);
+	return last != nullptr && last->Ticket == Ticket ? Impl->MoveInHistory(false) : 0u;
+}
+
 uint64 AssetCommands_T::Redo ()
 {
 	Impl->CheckOwnerThread();
