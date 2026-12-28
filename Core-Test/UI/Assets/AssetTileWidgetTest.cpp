@@ -3,6 +3,7 @@
 // - a drag of an asset that is not selected takes it alone and changes no selection, one of a selected asset takes them all;
 // - what is selected and not shown in the pane goes along with no drag;
 // - a place that refuses gets nothing;
+// - a line of the pane's menu can be chosen by the mouse where it lies over the pane, and the selection stays;
 // - a range by Shift begins at the asset that was clicked, never at another one that stands in its place now;
 // - every tile of a grid is as large as the others, and a text that is too long loses its middle.
 #include "UI/Assets/WidgetTestWorld.h"
@@ -82,6 +83,10 @@ struct TileWorld_T : test::WidgetTestWorld_T
 			Scope.EndItem();
 		}
 		Scope.End();
+		if (DrawInside)
+		{
+			DrawInside();
+		}
 		if (bOwnWindow)
 		{
 			ImGui::EndChild();
@@ -122,6 +127,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 
 	std::vector<AssetTile_D> Tiles;
 	ui::AssetSelectionScope_T Scope;
+	std::function<void()> DrawInside;   // in the window of the tiles, after them
 	std::unordered_map<FString, FString, NameHasher_T> Values;
 	ui::AssetDropOffer_D Offer { "Take them", {} };
 	Names_T Dropped;
@@ -259,6 +265,46 @@ TEST(AssetTileWidgetTest, ASignSaysNothingThroughWhatIsOverIt)
 	bMenu = true;
 	world.Run(5u);
 	EXPECT_FALSE(isSaid());
+}
+
+TEST(AssetTileWidgetTest, TheMouseChoosesFromAMenuThatLiesOverTheTiles)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	uint32 chosen = 0u;
+	bool bOpens = false;
+	world.DrawInside = [&]
+	{
+		if (std::exchange(bOpens, false))
+		{
+			ImGui::OpenPopup("menu");
+		}
+		if (ImGui::BeginPopup("menu"))
+		{
+			chosen += ImGui::MenuItem("Rename") ? 1u : 0u;
+			world.Note("Rename");
+			ImGui::EndPopup();
+		}
+	};
+	world.Open();
+	world.Click("Rock2");
+	world.Wait();
+	// Beside the tiles, where a press clears the selection if no menu is there, and over one of them.
+	const ImRect last = world.PlaceOf("Models");
+	for (const ImVec2 place : { ImVec2(last.Max.x + 40.0f, last.GetCenter().y), world.PlaceOf("Rock10").Min })
+	{
+		chosen = 0u;
+		world.MoveTo(place);
+		bOpens = true;
+		world.Run(3u);
+		world.Click("Rename");
+		EXPECT_EQ(chosen, 1u) << place.x;
+		EXPECT_TRUE(ImGui::GetCurrentContext()->OpenPopupStack.empty()) << place.x;
+		EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" })) << place.x;
+		world.Wait();
+	}
+	world.Click(ImVec2(last.Max.x + 40.0f, last.GetCenter().y));
+	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "the menu is gone";
 }
 
 TEST(AssetTileWidgetTest, ADragTakesWhatIsSelectedOrTheOneAssetUnderIt)

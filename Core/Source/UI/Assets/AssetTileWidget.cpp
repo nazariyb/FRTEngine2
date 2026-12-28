@@ -701,12 +701,24 @@ void AssetSelectionScope_T::Apply (const ImGuiMultiSelectIO& Requests)
 
 void AssetSelectionScope_T::End ()
 {
-	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	ImGuiContext& context = *ImGui::GetCurrentContext();
 	Landing = !context.NavInitRequestFromMove && context.NavInitResult.FocusScopeId == context.CurrentFocusScopeId
 		? context.NavInitResult.ID
 		: 0u;
 	const ImGuiMultiSelectState* const state = context.CurrentMultiSelect->Storage;
+	// ImGui takes a menu that was opened from the pane for a part of it, and the menu is drawn later: a press on one of its lines
+	// that lies over the pane would be one beside the items, which gives the pane the keyboard and so closes the menu.
+	const bool bIsElsewhere = context.HoveredId == 0u
+		&& !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_NoPopupHierarchy);
+	if (bIsElsewhere)
+	{
+		context.HoveredId = context.CurrentWindow->ID;
+	}
 	Apply(*ImGui::EndMultiSelect());
+	if (bIsElsewhere)
+	{
+		context.HoveredId = 0u;
+	}
 	const int64 rangeStart = state->RangeSrcItem;
 	RangeStart = rangeStart >= 0 && rangeStart < static_cast<int64>(ItemCount)
 		? GetEntry(static_cast<uint32>(rangeStart))
