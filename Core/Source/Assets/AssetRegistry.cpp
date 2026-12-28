@@ -155,6 +155,9 @@ private:
 }
 
 
+// More folders of one mount than this that wait for a scan get one together (MergeWaitingScans).
+constexpr size_t kMaxWaitingScans = 16u;
+
 // The folder a scan of a changed path covers: its parent, or the mount root for the root itself.
 FString ScanRootOf (FStringView MountPath)
 {
@@ -2576,6 +2579,40 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return true;
 		});
 		requests.push_back(SScanRequest { FString(Root), bMerged, bInitial, bMergedUnclaimed });
+		MergeWaitingScans(requests);
+	}
+
+	/**
+	 * The scans of a mount run one after another, each a pass of several frames: a selection that was moved, or a checkout,
+	 * would have thousands wait. One of the folder that has all of theirs finds the same files and looks at the sizes and times
+	 * of the others there. Not those that evaluate every file again, nor the initial ones: the others there would be too.
+	 */
+	static void MergeWaitingScans (std::deque<SScanRequest>& Requests)
+	{
+		const auto isPlain = [] (const SScanRequest& Request) { return !Request.bReEvaluateAll && !Request.bInitial; };
+		if (static_cast<size_t>(std::count_if(Requests.begin(), Requests.end(), isPlain)) <= kMaxWaitingScans)
+		{
+			return;
+		}
+		SScanRequest all;
+		for (const SScanRequest& request : Requests)
+		{
+			if (!isPlain(request))
+			{
+				continue;
+			}
+			if (all.Root.IsEmpty())
+			{
+				all.Root = request.Root;
+			}
+			while (!IsMountPathAtOrBelow(request.Root.View(), all.Root.View()))
+			{
+				all.Root = ScanRootOf(all.Root.View());   // the mount's root at the last, which has them all
+			}
+			all.bUnclaimed = all.bUnclaimed || request.bUnclaimed;
+		}
+		std::erase_if(Requests, isPlain);
+		Requests.push_back(std::move(all));
 	}
 
 	// ---- passes ----

@@ -964,6 +964,45 @@ TEST(AssetRegistry, ATornSnapshotSectionOrJournalTailCostsARescanNeverAWrongRegi
 	EXPECT_EQ(stale.Counters.Analyzed, report->StaleRecords) << "exactly the records that lost their edges";
 }
 
+// A selection of many folders that was moved, or a checkout: a pass for each would take minutes.
+TEST(AssetRegistry, ManyFoldersThatWaitForAScanGetOneTogetherWhichFindsTheSame)
+{
+	const CServiceTree tree("Many Folders");
+	constexpr uint32 kFolders = 200u;
+	const auto fileOf = [] (const char* Root, uint32 I) { return FString::Format("{}/Набір {}/Колір.png", Root, I); };
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		tree.WriteProjectPng(fileOf("Скани", i));
+	}
+	jobs::CWorkerPool pool(MakePoolDesc(4u));
+	SOpen reader;
+	reader.bLoadSnapshots = false;
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), reader);
+
+	std::vector<FString> paths;
+	std::error_code ec;
+	std::filesystem::create_directories(tree.ProjectContent("Архів"), ec);
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		std::filesystem::rename(
+			tree.ProjectContent(FString::Format("Скани/Набір {}", i)),
+			tree.ProjectContent(FString::Format("Архів/Набір {}", i)), ec);
+		ASSERT_FALSE(ec) << i;
+		paths.push_back("/Project/" + fileOf("Скани", i));
+		paths.push_back("/Project/" + fileOf("Архів", i));
+	}
+	const uint64 before = registry->GetCounters().Passes;
+	ASSERT_TRUE(registry->ScanPathsSynchronous(paths, 60.0));
+	EXPECT_LE(registry->GetCounters().Passes - before, 20u);
+	for (const FString& path : paths)
+	{
+		EXPECT_EQ(registry->Live().FindByPath(path).has_value(), path.StartsWith("/Project/Архів/")) << path.CStr();
+	}
+	const FString dump = Close(registry).Dump;
+	jobs::CWorkerPool freshPool(MakePoolDesc(2u));
+	EXPECT_EQ(dump, FreshDump(freshPool, tree.Project()));
+}
+
 TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 {
 	const CServiceTree tree("Watcher Sequence");
