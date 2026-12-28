@@ -1378,6 +1378,9 @@ public:
 
 	virtual const CMountTable* GetMounts () override { return &Rig.Registry->GetMounts(); }
 
+	// As the editor's: what waits for the check-out of its file, or for a repair, waits there. Without one it is refused.
+	virtual jobs::CWorkerPool* GetWorkerPool () override { return &Rig.Pool; }
+
 	virtual SDocumentWriteAccess GetWriteAccess (FStringView) override
 	{
 		CAssetRepairs& repairs = *Rig.Registry->GetRepairs();
@@ -1411,6 +1414,11 @@ public:
 		{
 			if (GetLifecycleNowMs() > end)
 			{
+				// What was asked for and refused never comes, and the next run may not show it.
+				for (const ProblemFix_D& fix : Fixes.GetAll())
+				{
+					ADD_FAILURE() << fix.Label.CStr() << " of " << fix.Subject.CStr() << ": " << fix.Text.CStr();
+				}
 				return false;
 			}
 			Frame();
@@ -2016,8 +2024,8 @@ TEST(ProblemList, ARowsFieldIsThatOfTheRowThatRefersWhateverTheKeysOfOthers)
 // Two buttons pressed one right after the other: the second one finds the document as the first one is about to leave it.
 TEST(ProblemList, FixesOfOneDocumentAreEachSavedThoughTheyArePressedAtOnce)
 {
-	// The second one is pressed as soon as the first one is, or that many frames later: the first one's change stands in the
-	// document by then and is not saved yet.
+	// The second one is pressed as soon as the first one is, or once the first one's change stands in the document and is not saved
+	// yet: in the very frame, or in one of the next.
 	for (const uint32 later : { 0u, 1u, 2u, 3u })
 	{
 		SCOPED_TRACE(later);
@@ -2035,7 +2043,15 @@ TEST(ProblemList, FixesOfOneDocumentAreEachSavedThoughTheyArePressedAtOnce)
 		const SProblemEntry normal = TakeProblem(world.Entries, kRef001, path, "normal.texture");
 		ASSERT_TRUE(albedo.Id.IsValid() && normal.Id.IsValid()) << Describe(world.Entries).CStr();
 		world.Begin(albedo, world.FindFix(albedo, "Clear"));
-		for (uint32 frame = 0u; frame < later; ++frame)
+		if (later != 0u)
+		{
+			ASSERT_TRUE(world.Run([&]
+			{
+				const CDataDocument* const document = world.Documents.Find(albedo.Id);
+				return document != nullptr && document->IsDirty();
+			}));
+		}
+		for (uint32 frame = 1u; frame < later; ++frame)
 		{
 			world.Frame();
 		}
