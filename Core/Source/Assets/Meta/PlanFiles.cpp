@@ -829,6 +829,11 @@ public:
 		Item_D found;
 		if (Item.Asset.IsValid())
 		{
+			if (FString gone = ExplainGoneAsset(*Context.View, Item.Asset.Guid); !gone.IsEmpty())
+			{
+				Refuse({}, std::move(gone));
+				return std::nullopt;
+			}
 			const std::optional<SRecordId> record = Context.View->Find(Item.Asset);
 			SAssetData data;
 			if (!record.has_value() || !Context.View->GetRecord(Context.View->GetOwner(*record), data))

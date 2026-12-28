@@ -263,8 +263,26 @@ protected:
 		return GetData(View().GetOwner(Record));
 	}
 
+	// Whether Id's asset is there, and not only another one that took its place; else refused.
+	[[nodiscard]] bool CheckThere (const SAssetId& Id)
+	{
+		FString gone = ExplainGoneAsset(View(), Id.Guid);
+		const bool bThere = gone.IsEmpty();
+		if (!bThere)
+		{
+			Refuse({}, std::move(gone));
+		}
+		return bThere;
+	}
+
 	// An item's asset, which has to be a whole one; nullopt: refused.
 	[[nodiscard]] std::optional<SAssetData> FindWholeAsset (const SAssetId& Id)
+	{
+		return CheckThere(Id) ? FindWholeAssetNow(Id) : std::nullopt;
+	}
+
+	// The same of what is to take a place: the one that Id finds now, by an alias too.
+	[[nodiscard]] std::optional<SAssetData> FindWholeAssetNow (const SAssetId& Id)
 	{
 		std::optional<SAssetData> asset = FindAsset(Id);
 		if (!asset.has_value())
@@ -840,7 +858,7 @@ private:
 					FString::Format("choose what takes the place of '{}'", ToDisplayText(gone->MountPath)));
 				continue;
 			}
-			std::optional<SAssetData> taker = gone.has_value() ? FindWholeAsset(item.With) : std::nullopt;
+			std::optional<SAssetData> taker = gone.has_value() ? FindWholeAssetNow(item.With) : std::nullopt;
 			if (!taker.has_value())
 			{
 				continue;
@@ -1229,7 +1247,10 @@ private:
 				replacement.Id = item.Asset;
 				replacement.WithId = item.With;
 				replacement.Asset = FindAsset(item.Asset);
-				ReadWith(replacement);
+				if (!replacement.Asset.has_value() || CheckThere(item.Asset))
+				{
+					ReadWith(replacement);
+				}
 			}
 			else if (replacement.WithId != item.With)
 			{
@@ -2093,6 +2114,10 @@ private:
 
 	void AddItem (const AssetCommandItem_D& Item)
 	{
+		if (!CheckThere(Item.Asset))
+		{
+			return;
+		}
 		const std::optional<SAssetData> material = FindAsset(Item.Asset);
 		if (!material.has_value())
 		{

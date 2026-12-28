@@ -94,7 +94,12 @@ struct Target_D
 			OutExit = Context.Fail(ExitUsage, FString::Format("{}: no asset has the GUID {}", Verb, Argument));
 			return std::nullopt;
 		}
-		item.Asset = data.Id;   // of today, where Argument is a former one
+		if (const FString gone = assets::ExplainGoneAsset(Run.View(), *guid); !gone.IsEmpty())
+		{
+			OutExit = Context.Fail(ExitUsage, FString::Format("{}: {}", Verb, gone));
+			return std::nullopt;
+		}
+		item.Asset = data.Id;
 		item.From = std::move(data.MountPath);
 		return item;
 	}

@@ -460,6 +460,60 @@ TEST(ConsolidateTest, AFileThatSomebodySavesAfterThePlanIsNotTrashed)
 }
 
 
+// The GUID of an asset that went finds the other one, and what was meant for the first is still not meant for that: here a
+// command that waited behind the consolidation, or that somebody makes from an old list.
+TEST(ConsolidateTest, WhatWasMeantForTheAssetThatWentIsNotDoneToTheOneThatTookItsPlace)
+{
+	ReferenceWorld_T world("Пішла");
+	WritePictures(world);
+	world.WritePng("Арт/Третя.png", kGuidF, 50u);
+	world.Open();
+	const uint64 first = world.Commands->Submit(MakeConsolidate(kGuidB, kGuidA));
+	const uint64 second = world.Commands->Submit(MakeConsolidate(kGuidB, kGuidF));
+	(void)world.End(first);
+	const FString why =
+		"the asset b0000000000040008000000000000002 is not here any more: it was made into '/Project/Арт/Нова.png'";
+	EXPECT_EQ(DescribeProblems(world.End(second, AssetCommandState_E::Refused).Problems), why);
+	const Files_T before = world.Capture();
+	for (const SAssetCommand& command :
+		{ MakeConsolidate(kGuidB, kGuidF), MakePrune(kGuidB), MakeReplace(IdOf(kGuidB), IdOf(kGuidF), true) })
+	{
+		EXPECT_EQ(RefusalOf(world, command), why);
+	}
+	for (const AssetCommandKind_E kind :
+		{ AssetCommandKind_E::Delete, AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate })
+	{
+		const FStringView to = kind == AssetCommandKind_E::Delete ? "" : "/Project/Арт/Інша.png";
+		const SAssetCommand command = MakeCommand(kind, { MakeItem(IdOf(kGuidB), {}, {}, to) });
+		EXPECT_EQ(DescribeProblems(world.Run(command, AssetCommandState_E::Refused).Problems), why)
+			<< static_cast<uint32>(kind);
+	}
+	EXPECT_EQ(world.ChangesSince(before), "");
+
+	(void)world.Run(MakeConsolidate(kGuidF, kGuidB));
+	EXPECT_EQ(world.Where(IdOf(kGuidF)), "/Project/Арт/Нова.png")
+		<< "to take a place, whoever is found by the GUID will do";
+}
+
+TEST(ConsolidateTest, WhatWasMeantForAPartOfTheAssetThatWentIsNotDoneToTheOther)
+{
+	ReferenceWorld_T world("Частина");
+	world.WriteModel("Арт/Один.gltf", kGuidB, { "Дуб" });
+	world.WriteModel("Арт/Новий.gltf", kGuidA, { "Дуб" });
+	world.WriteCsv("Дані/Ціни.csv", kGuidC, "Name,Damage\nBow,3\n");
+	world.WriteCsv("Дані/Нові.csv", kGuidD, "Name,Damage\nBow,3\nRifle,4\n");
+	world.Open();
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	(void)world.Run(MakeConsolidate(kGuidC, kGuidD));
+	EXPECT_EQ(
+		RefusalOf(world, MakeCommand(AssetCommandKind_E::ExtractMaterials, { MakeItem(IdOf(kGuidB, "material:Дуб")) })),
+		"the asset b0000000000040008000000000000002 is not here any more: it was made into '/Project/Арт/Новий.gltf'");
+	EXPECT_EQ(
+		RefusalOf(world, MakeConfirm(kGuidC, "row:Crossbow", "row:Rifle")),
+		"the asset c0000000000040008000000000000003 is not here any more: it was made into '/Project/Дані/Нові.csv'");
+}
+
+
 // ---------------- Replace references ----------------
 
 TEST(ReplaceReferencesTest, EveryReferrerGetsTheNewOneAndTheOldOneStaysAsItIs)
@@ -1590,4 +1644,5 @@ TEST(ConfirmRenameTest, ASecondRenameOfAMaterialDoesTheSame)
 	EXPECT_TRUE(world.EdgesOf("Зброя/Меч.frt").StartsWith("Look: /Project/Арт/Щит.gltf#material:Сосна"))
 		<< world.EdgesOf("Зброя/Меч.frt").CStr();
 }
+
 #endif
