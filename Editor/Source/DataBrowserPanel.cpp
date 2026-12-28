@@ -9,6 +9,8 @@
 #include "EnginePaths.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Automation.h"
 #include "Engine/Engine.h"
 #include "Jobs/WorkerPool.h"
@@ -44,6 +46,14 @@ FString MakeHeader (const assets::SDataColumn& Column)
 		header += " [slow]";
 	}
 	return header;
+}
+
+// Runs the view where the registry, or what it shows of version control, is another one now.
+void UpdateView (assets::CDataView& View, CEngine& Engine, const assets::CAssetRegistry& Registry)
+{
+	const assets::VcsStatusTable_T* const status = Engine.GetAssetStage()->GetVcsStatusTable();
+	View.SetVcsStatus(status != nullptr ? status->GetSnapshot() : nullptr);
+	(void)View.Update(Registry.Live(), &Registry.GetMounts());
 }
 }
 
@@ -101,7 +111,7 @@ bool CDataBrowserPanel::RefreshNow (CEngine& Engine)
 	{
 		return false;
 	}
-	EnsureView(Engine).Update(registry->Live(), &registry->GetMounts());
+	UpdateView(EnsureView(Engine), Engine, *registry);
 	return true;
 }
 
@@ -199,7 +209,7 @@ void CDataBrowserPanel::Draw (const EditorContext_H& Context)
 		else
 		{
 			// Visible: the view follows the registry's revision and the pool's epoch (it decides when to run).
-			view.Update(registry->Live(), &registry->GetMounts());
+			UpdateView(view, engine, *registry);
 			if (!view.GetError().IsEmpty())
 			{
 				ImGui::PushStyleColor(ImGuiCol_Text, ErrorColor);

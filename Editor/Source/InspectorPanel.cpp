@@ -16,6 +16,8 @@
 #include "Assets/Registry/DataView.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Engine.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/DataTreeArchive.h"
@@ -216,6 +218,7 @@ CRegistryReferenceResolver::CRegistryReferenceResolver (const EditorContext_H& C
 	};
 	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	Host.bScanning = registry != nullptr && !registry->IsInitialScanComplete();
+	Host.VcsStatus = Context.VcsStatus;
 }
 
 bool CRegistryReferenceResolver::DrawCell (const ui::ReferenceCell_D& Cell, assets::SArchiveRef& Out) const
@@ -741,6 +744,8 @@ void CInspectorPanel::DrawCsvRow ()
 			CsvView->ShowColumn(column.Key.View(), true);
 		}
 	}
+	const assets::VcsStatusTable_T* const status = Engine.GetAssetStage()->GetVcsStatusTable();
+	CsvView->SetVcsStatus(status != nullptr ? status->GetSnapshot() : nullptr);
 	(void)CsvView->Update(view, &registry->GetMounts());
 	if (CsvView->GetFetchedCount() == 0u)
 	{

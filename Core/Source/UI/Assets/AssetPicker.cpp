@@ -9,6 +9,7 @@
 #include "Assets/Browsing/NameOrder.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "UI/Assets/AssetTileWidget.h"
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
@@ -243,7 +244,7 @@ void AssetPicker_T::MakeLines (const AssetPickerHost_H& Host)
 	const auto addSection = [&] (const char* Header, std::span<const assets::SAssetId> Assets)
 	{
 		const std::vector<assets::SRecordId> records =
-			assets::FindPickable(view, Setup.Request, Assets, typed.value_or(assets::SAssetQuery()));
+			assets::FindPickable(view, Setup.Request, Assets, typed.value_or(assets::SAssetQuery()), FoundStatus);
 		if (records.empty())
 		{
 			return;
@@ -284,10 +285,15 @@ void AssetPicker_T::Refresh (const AssetPickerHost_H& Host)
 	Found.RequireRows(Marked >= above ? Marked - above + PageLines : 0u);
 	const uint64 shown = Found.GetShownRevision();
 	const uint32 matched = Found.GetMatched();
+	std::shared_ptr<const assets::VcsSnapshot_D> status =
+		Host.VcsStatus != nullptr ? Host.VcsStatus->GetSnapshot() : nullptr;
+	Found.SetVcsStatus(status);
 	// A run that only fetched more rows changes no line above them.
 	if (Found.Update(*Host.View, nullptr, ImGui::GetTime()))
 	{
-		bLinesDirty = bLinesDirty || shown != Found.GetShownRevision() || matched != Found.GetMatched();
+		bLinesDirty =
+			bLinesDirty || shown != Found.GetShownRevision() || matched != Found.GetMatched() || FoundStatus != status;
+		FoundStatus = std::move(status);
 	}
 	if (bLinesDirty)
 	{

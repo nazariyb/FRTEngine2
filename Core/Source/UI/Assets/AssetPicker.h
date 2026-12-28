@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -23,8 +24,10 @@
 namespace frt::assets
 {
 class CRegistryView;
+class VcsStatusTable_T;
 struct EditorAssetState_D;
 struct SAssetData;
+struct VcsSnapshot_D;
 }
 
 
@@ -50,6 +53,7 @@ struct AssetPickerHost_H
 	std::function<ImTextureID(const assets::SAssetId& Asset)> FindPicture;   // ImTextureID_Invalid: not there yet
 	// The view does not know every asset yet: a list without a line is not called empty.
 	bool bScanning = false;
+	const assets::VcsStatusTable_T* VcsStatus = nullptr;   // what vcs: asks for; null: nothing is known
 };
 
 
@@ -126,6 +130,7 @@ private:
 	FString Title;
 	QueryBar_T Search;
 	assets::CDataView Found;
+	std::shared_ptr<const assets::VcsSnapshot_D> FoundStatus;   // that the lines are made of
 	std::vector<Line_D> Lines;
 	uint32 CandidateLines = 0u;   // how many of them are above everything else, with their title
 	std::vector<FString> RowColumns;

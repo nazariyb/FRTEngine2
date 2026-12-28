@@ -131,6 +131,7 @@ void EditorDialogs_T::Draw (const EditorContext_H& Context)
 	};
 	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	pickerHost.bScanning = registry != nullptr && !registry->IsInitialScanComplete();
+	pickerHost.VcsStatus = Context.VcsStatus;
 	Questions.Draw(bUnattended, pickerHost);
 	DrawAssetToOpen(Context, pickerHost, bUnattended);
 }

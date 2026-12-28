@@ -10,6 +10,7 @@
 
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
@@ -199,6 +200,7 @@ void AssetPane_T::Update (const AssetPaneHost_H& Host)
 	TakeSearch(Host);
 	ListFolders(Host);
 	Data.SetSort(Host.SortColumn.IsEmpty() ? kNameColumn.View() : Host.SortColumn, Host.bSortDescending);
+	Data.SetVcsStatus(Host.Sources.VcsStatus != nullptr ? Host.Sources.VcsStatus->GetSnapshot() : nullptr);
 	// The mounts have no assets of their own between them.
 	const bool bNoAssets = Shown.IsPlain() && Shown.Folder.IsEmpty();
 	if (bNoAssets)

@@ -400,6 +400,15 @@ void CDataView::SetFilter (RowFilter_T NewFilter)
 	bDirty = true;
 }
 
+void CDataView::SetVcsStatus (std::shared_ptr<const VcsSnapshot_D> Snapshot)
+{
+	if (Vcs != Snapshot)
+	{
+		Vcs = std::move(Snapshot);
+		bDirty = bDirty || bUsesVcs;
+	}
+}
+
 SDataViewSettings CDataView::GetSettings () const
 {
 	SDataViewSettings settings;
@@ -700,7 +709,7 @@ std::vector<SAssetId> CDataView::FindShown (std::span<const SAssetId> Assets)
 	query.LimitCount = 0u;
 	SCompiledQuery compiled;
 	std::vector<SRecordId> records;
-	if (Shown->Compile(query, compiled))
+	if (CompileQuery(*Shown, query, Vcs, compiled))
 	{
 		(void)Shown->Run(compiled, records);
 	}
@@ -826,7 +835,7 @@ void CDataView::Run (const CRegistryView& View)
 		// It knows neither that order nor the filter: which rows the user's limit leaves is seen behind them (Fetch).
 		const bool bCuts = limit != 0u && !bByName && !Filter;
 		made->LimitCount = bCuts ? (std::min)(limit, window) : window;
-		const bool bCompiled = View.Compile(*made, compiled, &OutError);
+		const bool bCompiled = CompileQuery(View, *made, Vcs, compiled, &OutError);
 		made->LimitCount = limit;
 		return bCompiled ? made : std::nullopt;
 	};
@@ -866,6 +875,7 @@ void CDataView::Run (const CRegistryView& View)
 		LastGood = std::move(asked);
 	}
 	Ran = query;
+	bUsesVcs = query.has_value() && UsesVcsStatus(compiled);
 	if (&View != Shown.get())
 	{
 		*Shown = View;
@@ -1317,7 +1327,7 @@ FString CDataView::FormatCell (const CRegistryView& View, uint32 Row, uint32 Col
 	{
 		case EDataColumnKind::System:
 		{
-			const FString text = FormatColumnValues(View, record, column.Key.View());
+			const FString text = FormatColumnValues(View, record, column.Key.View(), Vcs.get());
 			return column.Key.View().Equals("$Name") || column.Key.View().Equals("$Path")
 					|| column.Key.View().Equals("$Folder")
 				? unicode::ToDisplayText(text.View())

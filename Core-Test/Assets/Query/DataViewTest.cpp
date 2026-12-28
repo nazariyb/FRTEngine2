@@ -49,6 +49,7 @@
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "Jobs/WorkerPool.h"
@@ -587,6 +588,51 @@ TEST(DataViewTest, ANameIsFoundInEitherCase)
 		(void)list.Update(world.View());
 		EXPECT_EQ(NamesFrom(list, 0u), std::vector<FString> { "Дерево" }) << typed;
 	}
+}
+
+// Another status changes no revision: the list runs again when its query asks for one, and a shown state changes anyway.
+TEST(DataViewTest, AnotherStatusInVersionControlChangesWhatIsFoundAndShown)
+{
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	SRegistryDelta delta;
+	AddTexture(delta, "/Project/Textures/A.png", 1, 1);
+	AddTexture(delta, "/Project/Textures/B.png", 1, 1);
+	store.Commit(std::move(delta));
+	const auto status = [] (EVcsState OfA, EVcsState OfB)
+	{
+		VcsMountStatus_D project;
+		project.Files.insert_or_assign(FString("/Project/Textures/A.png"), VcsStatus_D { OfA, {} });
+		project.Files.insert_or_assign(FString("/Project/Textures/B.png"), VcsStatus_D { OfB, {} });
+		VcsSnapshot_D snapshot;
+		snapshot.Mounts.resize(ProjectMountId + 1u);
+		snapshot.Mounts[ProjectMountId] = std::make_shared<const VcsMountStatus_D>(std::move(project));
+		return std::make_shared<const VcsSnapshot_D>(std::move(snapshot));
+	};
+
+	CDataView view;
+	view.SetFixedColumns({ "$Name", "$Vcs" });
+	view.SetQuery("type:frt.Texture vcs:modified");
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_EQ(view.GetMatched(), 0u) << "nothing is known";
+	const std::shared_ptr<const VcsSnapshot_D> first = status(EVcsState::Modified, EVcsState::Clean);
+	view.SetVcsStatus(first);
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_EQ(view.GetMatched(), 1u);
+	EXPECT_EQ(CellOf(view, store.Live(), "A", "$Vcs"), "modified");
+	view.SetVcsStatus(first);
+	EXPECT_FALSE(view.Update(store.Live())) << "the same one";
+	view.SetVcsStatus(status(EVcsState::Clean, EVcsState::Modified));
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_EQ(view.GetMatched(), 1u);
+	EXPECT_EQ(CellOf(view, store.Live(), "B", "$Vcs"), "modified");
+
+	view.SetQuery("type:frt.Texture");
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_EQ(CellOf(view, store.Live(), "A", "$Vcs"), "clean");
+	view.SetVcsStatus(status(EVcsState::Conflicted, EVcsState::Clean));
+	EXPECT_FALSE(view.Update(store.Live())) << "the query does not ask for it";
+	EXPECT_EQ(CellOf(view, store.Live(), "A", "$Vcs"), "conflicted");
 }
 
 TEST(DataViewTest, CommitsThatStreamInRunTheQueryAFewTimesASecond)
