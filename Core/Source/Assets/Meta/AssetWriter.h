@@ -74,9 +74,9 @@
  *    with CopyFileNew, so a file that lands between the check and the write is kept too. No write creates a folder: one
  *    renamed or deleted since the plan is not brought back. Where a copy is left out, the meta that the op made for it
  *    goes to the trash if it still holds the op's bytes. RemoveEmptyFolder leaves a folder that holds anything without a
- *    word. A first run that left out a step so fails stale: at once, with nothing written, when anything but a WriteFile
- *    comes to it before a file has changed; else the rest of it is written and finished, and its caller plans
- *    again from what is there now, so nothing counts it as applied.
+ *    word. A first run that left out a step so fails stale: at once, with nothing written, when no file has changed
+ *    before it; else the rest of it is written and finished, and its caller plans again from what is there now, so nothing
+ *    counts it as applied.
  * 5. Add, one call per provider, of the files the op created and their pairs, leaving out what step 4 skipped. A refusal is
  *    no failure: the files are right and stay, and the report says who refused what (VCS003).
  * 6. The journal's End, which empties it.
@@ -253,7 +253,7 @@ private:
 		bool bWritten,
 		const std::filesystem::path& Target,
 		SAssetWriteReport& Report);
-	[[nodiscard]] SVcsResult ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
 	void AddCreated (const SPlan& Plan, SAssetWriteReport& Report);

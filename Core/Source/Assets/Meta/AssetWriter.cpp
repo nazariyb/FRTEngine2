@@ -1095,7 +1095,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				}
 				result = ExecuteMovesOrTrashes(Plan, index, end, bReplay, Report);
 				break;
-			case EAssetOpStep::WriteFile: result = ExecuteWrite(Plan, index, Report); break;
+			case EAssetOpStep::WriteFile: result = ExecuteWrite(Plan, index, bReplay, Report); break;
 			case EAssetOpStep::CopyFile: result = ExecuteCopy(Plan, index, bReplay, Report); break;
 			case EAssetOpStep::MakeFolder:
 			case EAssetOpStep::RemoveEmptyFolder: result = ExecuteFolder(Plan, index, bReplay, Report); break;
@@ -1330,7 +1330,7 @@ void CAssetWriter::SetRanIfThere (
 
 // The precondition is checked right before the write, on the first run and on a replay; a create cannot replace a file that
 // lands in between; no write makes a folder.
-SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report)
+SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report)
 {
 	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
 	const SPlan::SStep& planned = Plan.Steps[Index];
@@ -1390,7 +1390,7 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteRep
 			reason += FString::Format(", and '{}' takes its identity", ToDisplayText(*own));
 		}
 		Skip(Report, planned.Origin, Plan.Entry.Op.Verb, step.Path, reason);
-		return {};
+		return !bReplay && !Report.bChangedDisk ? FailStale(Report) : SVcsResult();
 	}
 	SetRanIfThere(Plan, Index, bWritten, planned.From, Report);
 	return bWritten

@@ -647,7 +647,7 @@ TEST(AssetWriterTest, AMetaThatLandsWhileTheOpRunsIsKeptAndTheOpFailsStale)
 	tree.Write("/Project/a.png", "png");
 	tree.Write("/Project/b.png", "png");
 	const FString delivered = MakeMetaText(SGuid::NewRandom());
-	tree.Vcs.SetDuringNextCheckOut([&] { tree.Write("/Project/a.png.meta", delivered); });
+	tree.Vcs.SetDuringNextCheckOut([&] { tree.Write("/Project/b.png.meta", delivered); });
 	SAssetWriteReport report;
 	const SVcsResult result = tree.Writer->Run(
 		MakeOp({
@@ -661,18 +661,46 @@ TEST(AssetWriterTest, AMetaThatLandsWhileTheOpRunsIsKeptAndTheOpFailsStale)
 	EXPECT_TRUE(report.bStale);
 	EXPECT_TRUE(report.bChangedDisk);
 	EXPECT_FALSE(report.bLeftUnfinished);
-	EXPECT_EQ(report.Changed, std::vector<FString> { "/Project/a.png.meta" });
-	EXPECT_EQ(tree.Read("/Project/a.png.meta"), delivered);
-	EXPECT_TRUE(tree.Exists("/Project/b.png.meta"));
+	EXPECT_EQ(report.Changed, std::vector<FString> { "/Project/b.png.meta" });
+	EXPECT_EQ(tree.Read("/Project/b.png.meta"), delivered);
+	EXPECT_TRUE(tree.Exists("/Project/a.png.meta"));
 	EXPECT_FALSE(tree.JournalExists()) << "the op is finished";
 	for (const CRecordingVcsProvider::SCall& call : tree.Vcs.GetWriteCalls())
 	{
 		EXPECT_FALSE(
 			call.Name == "Add"
-			&& std::count(call.Files.begin(), call.Files.end(), tree.VcsPath("/Project/a.png.meta")) != 0)
+			&& std::count(call.Files.begin(), call.Files.end(), tree.VcsPath("/Project/b.png.meta")) != 0)
 			<< "a meta this op did not write is not its to add";
 	}
 }
+
+// Before the first change it is as with every other step: nothing of the op is done, and all of it is given back.
+TEST(AssetWriterTest, AMetaThatLandsBeforeTheFirstWriteGivesTheWholeOpBack)
+{
+	CWriterTree tree("Перед першим записом");
+	tree.Write("/Project/a.png", "png");
+	tree.Write("/Project/b.png", "png");
+	const FString delivered = MakeMetaText(SGuid::NewRandom());
+	tree.Vcs.SetDuringNextCheckOut([&] { tree.Write("/Project/a.png.meta", delivered); });
+	SAssetWriteReport report;
+	const SVcsResult result = tree.Writer->Run(
+		MakeOp({
+			WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())),
+			WriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()))
+		}),
+		report);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_TRUE(result.Message.EndsWith("nothing was written")) << result.Message.CStr();
+	EXPECT_TRUE(report.bStale);
+	EXPECT_FALSE(report.bChangedDisk);
+	EXPECT_FALSE(report.bLeftUnfinished);
+	EXPECT_EQ(
+		report.Results, (std::vector<AssetStepResult_E> { AssetStepResult_E::Skipped, AssetStepResult_E::NotRun }));
+	EXPECT_EQ(tree.Read("/Project/a.png.meta"), delivered);
+	EXPECT_FALSE(tree.Exists("/Project/b.png.meta"));
+	EXPECT_FALSE(tree.JournalExists());
+}
+
 
 // A rewrite matched its prior bytes, which prove the meta is there: its source is never looked for. An orphan meta's
 // rewrite (resave --metas, a broken orphan's KeepAlias) is written, where only a create of one would pair with nothing.
