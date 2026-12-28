@@ -1,5 +1,7 @@
 #include "EditorLayout.h"
 
+#include <algorithm>
+
 #include "imgui_internal.h"
 
 #include "AssetProblemsPanel.h"
@@ -30,6 +32,14 @@ const char* const StatsPanel = "Stats";
 const char* const kBesideProblems[] = {
 	ContentBrowserPanel_T::kName, CDataBrowserPanel::Name, TableEditorPanel_T::kName, ReferenceViewerPanel_T::kName
 };
+
+// What a layout from before the Asset problems panel has at the bottom, the likeliest first: "Assets" was a panel then.
+const char* const kOlderAtBottom[] = { CDataBrowserPanel::Name, "Assets", StatsPanel };
+
+[[nodiscard]] bool IsKnownToLayout (const char* Name)
+{
+	return ImGui::FindWindowSettingsByID(ImHashStr(Name)) != nullptr || ImGui::FindWindowByName(Name) != nullptr;
+}
 }
 
 
@@ -58,15 +68,25 @@ bool CEditorLayout::Draw ()
 
 void CEditorLayout::AddNewPanels ()
 {
-	const ImGuiWindowSettings* const problems = ImGui::FindWindowSettingsByID(ImHashStr(CAssetProblemsPanel::Name));
-	const ImGuiID node = problems != nullptr ? problems->DockId : 0u;
-	if (node == 0u)
+	ImGuiID node = 0u;
+	const auto findNode = [&node] (const char* Name)
 	{
-		return;   // it floats, or was never open: so do they
+		const ImGuiWindowSettings* const settings = ImGui::FindWindowSettingsByID(ImHashStr(Name));
+		node = settings != nullptr ? settings->DockId : 0u;
+		return node != 0u;
+	};
+	const bool bOlder = !IsKnownToLayout(CAssetProblemsPanel::Name);
+	if (bOlder ? std::ranges::none_of(kOlderAtBottom, findNode) : !findNode(CAssetProblemsPanel::Name))
+	{
+		return;   // it floats, which somebody wanted: so do they
+	}
+	if (bOlder)
+	{
+		ImGui::DockBuilderDockWindow(CAssetProblemsPanel::Name, node);
 	}
 	for (const char* const name : kBesideProblems)
 	{
-		if (ImGui::FindWindowSettingsByID(ImHashStr(name)) == nullptr && ImGui::FindWindowByName(name) == nullptr)
+		if (!IsKnownToLayout(name))
 		{
 			ImGui::DockBuilderDockWindow(name, node);
 		}
