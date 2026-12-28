@@ -1330,6 +1330,40 @@ TEST(IdLedgerCommandsTest, ATableThatTheRegistryHasNotReadAgainYetIsNotReplaced)
 	EXPECT_TRUE(HasLine(world, IdOf(kGuidA, "row:Rifle"), IdOf(kGuidA, "row:Pistol")));
 }
 
+// The ledger has two answers for the old GUID, as after two consolidations of which one was undone. While a meta has the GUID
+// its asset is found; without it the ledger would lead to the other one, and so would what leads to the GUID.
+TEST(IdLedgerCommandsTest, AnAliasStaysWhereTheLedgerWouldLeadToAnotherAsset)
+{
+	ReferenceWorld_T world("Книга5");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WritePng("Арт/Інша.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kGuidE));
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Icon: {}\n", RefTo(kOlderGuid)));
+	test::rules::WriteFile(
+		world.GetLedger(),
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n"
+			"  - {{ Retired: {0}, Canonical: {2}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {0}, Canonical: {3}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {1}, Canonical: {0}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {4}, Canonical: {2}, Kind: Consolidation }}\n"
+			"  - {{ Retired: {4}, Canonical: {3}, Kind: Consolidation }}\n",
+			kOldGuid, kOlderGuid, kGuidA, kGuidB, kGuidE));
+	world.Open(true);
+	ASSERT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Icon: /Project/Арт/Нова.png (old)");
+	const AssetCommandPlan_D plan = world.Plan(MakePrune(kGuidA));
+	EXPECT_TRUE(plan.Op.Steps.empty());
+	EXPECT_EQ(
+		Join(plan.Notes),
+		"0a000000000040008000000000000007 stays in '/Project/Арт/Нова.png.meta': without it the id ledger leads to "
+		"'/Project/Арт/Інша.png'.");
+	EXPECT_EQ(
+		RefusalOf(world, MakePrune(kGuidA, kOldGuid)),
+		"0a000000000040008000000000000007 is still needed: without it the id ledger leads to '/Project/Арт/Інша.png'");
+	(void)world.Run(MakePrune(kGuidB, kGuidE));
+	world.Settle(60000u);
+	EXPECT_EQ(world.Where(IdOf(kGuidE)), "/Project/Арт/Інша.png") << "the ledger's last answer is that one";
+}
+
 // A name that the metas give to one asset and the ledger to another is that of the first, before and afterwards.
 TEST(IdLedgerCommandsTest, ANameGoesOnFindingTheAssetWhoseMetaHasIt)
 {

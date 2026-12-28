@@ -1854,7 +1854,22 @@ public:
 			{
 				if (const auto speaker = Speakers.find(alias); speaker == Speakers.end())
 				{
-					std::erase(asset.Meta.Meta.Aliases, alias);
+					const FString other = FindOtherOfLedger(asset, alias);
+					if (other.IsEmpty())
+					{
+						std::erase(asset.Meta.Meta.Aliases, alias);
+						continue;
+					}
+					const FString why = FString::Format("without it the id ledger leads to '{}'", ToDisplayText(other));
+					if (asset.bAll)
+					{
+						Note(FString::Format(
+							"{} stays in '{}': {}.", alias.ToString(), ToDisplayText(asset.Meta.Path), why));
+					}
+					else
+					{
+						Refuse(asset.Path, FString::Format("{} is still needed: {}", alias.ToString(), why));
+					}
 				}
 				else if (const FString who = ToDisplayText(speaker->second.Name); asset.bAll)
 				{
@@ -1978,6 +1993,62 @@ private:
 					FString::Format(
 						"'{}' is no alias and no former name of '{}'", ToDisplayText(item.From),
 						ToDisplayText(data->MountPath)));
+			}
+		}
+	}
+
+	/**
+	 * The asset that the id ledger would lead to from Alias once the meta does not have it: the ledger may say of one GUID that it
+	 * became this asset and another one, as after two consolidations of which one was undone, and only the meta says which it is
+	 * now. Of several lines the last one counts that leads to something, as in the registry (BindLedgerGroup). Empty: this asset,
+	 * whose own line is there by then (KeepRetiredIds).
+	 */
+	[[nodiscard]] FString FindOtherOfLedger (const Asset_D& Asset, const SGuid& Alias)
+	{
+		if (!HasLedger(Asset.Path))
+		{
+			return {};
+		}
+		if (!LedgerLines.has_value())
+		{
+			ReadLedgers();
+		}
+		const std::optional<SAssetData> own = GetData(Asset.Record);
+		SAssetId last = own.has_value() ? own->Id : SAssetId {};
+		FString other;
+		const auto [begin, end] = LedgerLines->equal_range(Alias);
+		for (auto line = begin; line != end; ++line)
+		{
+			const std::optional<SRecordId> record = View().Find(line->second);
+			const std::optional<SAssetData> owner = record.has_value() ? GetOwnerData(*record) : std::nullopt;
+			if (owner.has_value() && last < line->second)
+			{
+				last = line->second;
+				other = owner->Record == Asset.Record ? FString() : owner->MountPath;
+			}
+		}
+		return other;
+	}
+
+	// The lines about whole assets of every id ledger that the registry reads.
+	void ReadLedgers ()
+	{
+		LedgerLines.emplace();
+		std::set<std::filesystem::path> done;
+		for (const SMount& mount : Context.Mounts->GetMounts())
+		{
+			SIdLedger ledger;
+			if (!Context.Rules->GetSafety(mount.Name).bIdLedger || !done.insert(mount.OwnerRoot).second
+				|| !ReadIdLedger(mount.OwnerRoot, ledger))   // one that cannot be read stops the command (KeepRetiredIds)
+			{
+				continue;
+			}
+			for (const SIdLedgerEntry& entry : ledger.Entries)
+			{
+				if (entry.Kind != EIdLedgerKind::FormerName && entry.Retired.IsMainAsset())
+				{
+					LedgerLines->emplace(entry.Retired.Guid, entry.Canonical);
+				}
 			}
 		}
 	}
@@ -2110,7 +2181,6 @@ private:
 		return !IsAsRead(File);
 	}
 
-
 	[[nodiscard]] bool IsThere (FStringView MountPath) const
 	{
 		const std::optional<std::filesystem::path> path = Context.Mounts->FromMountPath(MountPath);
@@ -2134,6 +2204,7 @@ private:
 	std::map<uint32, Asset_D> Assets;   // by record
 	std::map<SGuid, Speaker_D> Speakers;
 	std::map<FString, Speaker_D> NameSpeakers;   // by GetNameText
+	std::optional<std::multimap<SGuid, SAssetId>> LedgerLines;
 };
 
 
