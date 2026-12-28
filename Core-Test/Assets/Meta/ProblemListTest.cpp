@@ -2562,19 +2562,18 @@ TEST(ProblemList, AFixIsRefusedWhenWhatWasGoneIsBackOrWhatWasOfferedIsGone)
 TEST(ProblemList, AFieldThatTheCodeKnowsByNowIsNotDropped)
 {
 	BrokenProject_T project;
-	const FString text = "$type: ProblemTest.Chest\nHeft: 3\n";
+	const FString text = "$type: ProblemTest.Chest\nPrice: 3\n";
 	project.WriteAsset("Data/Скриня.frt", text);
 	FixWorld_T world(project.Tree, project.Vcs);
 	ASSERT_TRUE(world.Rig.bOpened);
 	world.List();
-	const SProblemEntry entry = TakeProblem(world.Entries, Type003, P("Data/Скриня.frt"), "Heft");
+	const SProblemEntry entry = TakeProblem(world.Entries, Type003, P("Data/Скриня.frt"), "Price");
 	ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
 	const SProblemFixIt drop = world.FindFix(entry, "Drop the field");
 	ASSERT_EQ(drop.Label, "Drop the field");
 	project.Types.Release();
-	reflect::STypeDesc later = *test::TypeDescOf<problemtest::Axe_D>();   // it has a Heft
+	reflect::STypeDesc later = *test::TypeDescOf<problemtest::Item_D>();   // it has a Price
 	later.Name = "ProblemTest.Chest";
-	later.BaseName = {};
 	const test::CScopedTestTypes types { &later };
 	ASSERT_TRUE(types.IsRegistered());
 	world.Press(entry, drop);
@@ -2582,7 +2581,7 @@ TEST(ProblemList, AFieldThatTheCodeKnowsByNowIsNotDropped)
 	const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
 	ASSERT_NE(refused, nullptr);
 	EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
-	EXPECT_TRUE(refused->Text.Contains("'Heft'")) << refused->Text.CStr();
+	EXPECT_TRUE(refused->Text.Contains("'Price'")) << refused->Text.CStr();
 }
 
 // What the version control system does not take is written all the same, and has to be added by hand: whoever pressed the button
