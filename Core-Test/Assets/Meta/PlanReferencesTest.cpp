@@ -1915,6 +1915,29 @@ TEST(ConfirmRenameTest, ASecondRenameKeepsTheFirstIdAndWhoeverSaysTheNameBetween
 	EXPECT_EQ(world.ChangesSince(before), "");
 }
 
+// The dialog that asks for the new name offers to save what the answer writes, since the command would be refused otherwise.
+TEST(ConfirmRenameTest, APlanThatWaitsForTheNameSaysWhichReferrerIsNotSaved)
+{
+	ReferenceWorld_T world("Двічі без збереження");
+	world.WriteCsv(
+		"Дані/Ціни.csv", kGuidA, "Name,Damage\nArbalest,3\n",
+		"SubAssets:\n  Renamed:\n    \"row:Crossbow\": \"row:Bow\"\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Bow")));
+	world.WriteGun("Зброя/Меч.frt", kGuidD, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Crossbow")));
+	world.Open();
+	world.Edit("Зброя/Лук.frt", "Next", RefTo(kGuidD));
+	EXPECT_EQ(Join(world.Plan(MakeConfirm(kGuidA), false).DirtyDocuments), "") << "the answer does not write it";
+	world.Edit("Зброя/Меч.frt", "Next", RefTo(kGuidC));
+	EXPECT_EQ(Join(world.Plan(MakeConfirm(kGuidA), false).DirtyDocuments), "/Project/Зброя/Меч.frt");
+	SAssetCommand command = MakeConfirm(kGuidA, "row:Crossbow", "row:Arbalest");
+	EXPECT_EQ(Join(world.Plan(command).DirtyDocuments), "/Project/Зброя/Меч.frt");
+	(void)world.Run(command, AssetCommandState_E::Refused);
+	command.Options.bSaveDirty = true;
+	(void)world.Run(command);
+	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Ammo: /Project/Дані/Ціни.csv#Arbalest | Next: /Project/Зброя/Лук.frt");
+	EXPECT_TRUE(world.Documents->Find(IdOf(kGuidC))->IsDirty()) << "the other one is left alone";
+}
+
 
 TEST(ConfirmRenameTest, ASecondRenameOfAMaterialDoesTheSame)
 {

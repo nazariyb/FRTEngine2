@@ -224,6 +224,17 @@ protected:
 	// Ends a plan: True when nothing refuses it.
 	[[nodiscard]] bool End ()
 	{
+		if (Out.Refusals.empty())
+		{
+			// Said here, since the plan may still wait for an answer, and whoever gives it saves them first.
+			for (const SAssetOpStep& step : Out.Op.Steps)
+			{
+				if (std::ranges::find(Context.DirtyDocuments, step.Path) != Context.DirtyDocuments.end())
+				{
+					AddOnce(Out.DirtyDocuments, step.Path);
+				}
+			}
+		}
 		if (Out.Refusals.empty() && !Commented.empty())
 		{
 			// §3.7: what the engine writes holds no `#` comment.
@@ -1628,14 +1639,6 @@ private:
 					continue;
 				}
 				++writable;
-				for (const SAssetOpStep& step : line.Steps)
-				{
-					// Said here, since the plan may still wait for a word about the others.
-					if (std::ranges::find(Context.DirtyDocuments, step.Path) != Context.DirtyDocuments.end())
-					{
-						AddOnce(Out.DirtyDocuments, step.Path);
-					}
-				}
 				std::ranges::move(line.Steps, std::back_inserter(Out.Op.Steps));
 			}
 		}
