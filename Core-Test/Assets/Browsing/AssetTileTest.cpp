@@ -2,15 +2,26 @@
 // - every badge comes from what it stands for, alone, and all of them together stand in the order of their importance;
 // - a badge's tooltip has the message and what can be done about it, and problems are an error when one of them is;
 // - a sub-asset and a row have the signs of their file, a folder the number of assets below it;
-// - the letters of version control are those of the design, and a clean file has none.
+// - the letters of version control are those of the design, a clean file has none, and an asset whose meta alone was changed has
+//   one.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
+#include "TestProcess.h"
 
 #include "Assets/Browsing/BrowsingTestWorld.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Vcs/RecordingVcsProvider.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
 #include "Assets/Browsing/AssetTile.h"
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/Registry/QueryEngine.h"
+#include "Assets/Vcs/VcsStatusTable.h"
+#include "Jobs/WorkerPool.h"
 
 #if FRT_WITH_DEV_TOOLS
 using namespace frt;
@@ -188,6 +199,60 @@ TEST(AssetTileTest, PartsHaveTheirFilesFolderAndFoldersCountWhatIsBelow)
 	EXPECT_EQ(models.Entry, (SelectionEntry_D { {}, "/Project/Models" }));
 	EXPECT_EQ(MakeFolderTile(world.View(), "/Project").Name, "/Project") << "a mount shows its slash";
 	EXPECT_EQ(MakeFolderTile(world.View(), "/Project/Немає").Entry, SelectionEntry_D {});
+}
+
+// An import setting or a label is in the meta alone, and the tile says that the asset was changed, as $Vcs does.
+TEST(AssetTileTest, ItsLetterIsTheStateOfTheSourceAndTheMetaTogether)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::rules::CRulesTree tree("Літера плитки");
+	tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/**/*.bin\" ]\n");
+	SAssetMeta meta;
+	meta.Guid = MakeProvisionalGuid("the letter of a tile");
+	FString text;
+	ASSERT_TRUE(EmitMeta(meta, text));
+	tree.WriteProjectContent("Камінь.bin", "x");
+	tree.WriteProjectContent("Камінь.bin.meta", text);
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	test::CRecordingVcsProvider provider;
+	SLifecycleDesc lifecycle;
+	lifecycle.Providers = { { ProjectMountId, &provider } };
+	lifecycle.ProjectSalt = "the letter of a tile";
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bLoadSnapshots = false;
+	desc.bSnapshotAtShutDown = false;
+	desc.Lifecycle = &lifecycle;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	const auto status = [&] (FStringView Relative, EVcsState State, FStringView Owner)
+	{
+		provider.SetStatus(
+			FString::FromPath(tree.Tree.ProjectContent() / Relative.ToPath()), SVcsStatus { State, FString(Owner) });
+	};
+	status("Камінь.bin", EVcsState::Clean, {});
+	status("Камінь.bin.meta", EVcsState::LockedByOther, "Олена");
+	VcsStatusTable_T table(registry, pool, 0u);
+	uint64 now = 1000u;
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pool.PumpCompletions();
+		registry.Pump();
+		table.Pump(++now);
+		return table.GetRevision() != 0u;
+	}, std::chrono::seconds(30)));
+	const std::shared_ptr<const CRegistryView> view = registry.Acquire();
+	const std::optional<SRecordId> record = view->FindByPath("/Project/Камінь.bin");
+	ASSERT_TRUE(record.has_value());
+	AssetTileSources_H sources;
+	sources.VcsStatus = &table;
+	const AssetTile_D tile = MakeAssetTile(*view, *record, sources);
+	EXPECT_EQ(tile.Vcs, EVcsState::LockedByOther);
+	EXPECT_EQ(tile.VcsOwner, "Олена");
+	table.Quiesce();
+	registry.ShutDown();
 }
 
 TEST(AssetTileTest, TheLettersOfVersionControl)
