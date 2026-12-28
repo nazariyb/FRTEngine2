@@ -199,6 +199,62 @@ void ListRevisions (
 	}));
 }
 
+// Since Before each asset of Guids went from one path to another, and its id led to it at every revision: it was found at the
+// new one before it was gone from the old one, or in the same commit.
+void ExpectNoGap (const CAssetRegistry& Registry, uint64 Before, std::span<const FString> Guids)
+{
+	RevisionsByGuid_T removed;
+	RevisionsByGuid_T added;
+	ListRevisions(Registry, Before, removed, added);
+	for (const FString& text : Guids)
+	{
+		const SGuid guid = MakeGuid(text);
+		ASSERT_EQ(added[guid].size(), 1u) << text.CStr();
+		ASSERT_EQ(removed[guid].size(), 1u) << text.CStr();
+		EXPECT_LE(*added[guid].begin(), *removed[guid].begin())
+			<< text.CStr() << ": gone in one commit and back in a later one";
+	}
+}
+
+
+// A registry over Tree that a watcher tells of its files.
+struct WatchedRegistry_T
+{
+	explicit WatchedRegistry_T (const CMetaTree& Tree)
+		: Watcher(MakeSettings())
+		, Pool(MakePoolDesc())
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = Tree.Mounts();
+		desc.Pool = &Pool;
+		desc.bWriter = true;
+		desc.Watcher = &Watcher;
+		for (const SMount& mount : desc.Mounts->GetMounts())
+		{
+			Watcher.AddMount(mount.ContentDir);
+			Watcher.AddMount(mount.RulesFile.parent_path());
+		}
+		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
+		Registry->Start();
+		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
+	}
+
+	~WatchedRegistry_T () { Registry->ShutDown(); }
+
+	[[nodiscard]] static SFileWatcherSettings MakeSettings ()
+	{
+		SFileWatcherSettings settings;
+		settings.SettleMs = 50u;
+		settings.RemoveGraceMs = 100u;
+		return settings;
+	}
+
+	CFileWatcherService Watcher;
+	jobs::CWorkerPool Pool;
+	std::unique_ptr<CAssetRegistry> Registry;
+};
+
+
 /**
  * Runs Scan. Each asset of Guids must go from its old path in the commit that brings it to the new one, so that its id leads to
  * it at every revision, and listeners must hear of no removal. The number of moves that they hear of, other assets' included.
@@ -819,47 +875,104 @@ TEST(RegistryMeta, FoldersThatFilesCameToAreScannedBeforeThoseTheyLeft)
 		tree.WritePng(fileOf("А", i));
 		tree.WriteMeta(fileOf("А", i), MetaText(guids[i]));
 	}
-	SFileWatcherSettings settings;
-	settings.SettleMs = 50u;
-	settings.RemoveGraceMs = 100u;
-	CFileWatcherService watcher(settings);
-	const std::shared_ptr<const CMountTable> mounts = tree.Mounts();
-	for (const SMount& mount : mounts->GetMounts())
-	{
-		watcher.AddMount(mount.ContentDir);
-		watcher.AddMount(mount.RulesFile.parent_path());
-	}
-	jobs::CWorkerPool pool(MakePoolDesc());
-	SAssetRegistryDesc desc;
-	desc.Mounts = mounts;
-	desc.Pool = &pool;
-	desc.bWriter = true;
-	desc.Watcher = &watcher;
-	CAssetRegistry registry(std::move(desc));
-	registry.Start();
-	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-
+	WatchedRegistry_T watched(tree);
+	const uint64 before = watched.Registry->GetRevision();
 	tree.WritePng("А/Набір 0/Новий.png");
 	for (uint32 i = 0u; i < kFolders; ++i)
 	{
 		tree.Rename(fileOf("А", i), fileOf("Б", i));
 		tree.Rename(fileOf("А", i) + ".meta", fileOf("Б", i) + ".meta");
 	}
-	const uint64 before = registry.GetRevision();
-	ASSERT_TRUE(registry.Flush(30.0));
-	RevisionsByGuid_T removed;
-	RevisionsByGuid_T added;
-	ListRevisions(registry, before, removed, added);
+	ASSERT_TRUE(watched.Registry->Flush(30.0));
 	for (uint32 i = 0u; i < kFolders; ++i)
 	{
-		const SGuid guid = MakeGuid(guids[i]);
-		EXPECT_EQ(PathOf(registry.Live(), guids[i]), "/Project/" + fileOf("Б", i));
-		ASSERT_EQ(added[guid].size(), 1u) << i;
-		ASSERT_EQ(removed[guid].size(), 1u) << i;
-		EXPECT_LE(*added[guid].begin(), *removed[guid].begin()) << i << ": gone in one commit and back in a later one";
+		EXPECT_EQ(PathOf(watched.Registry->Live(), guids[i]), "/Project/" + fileOf("Б", i));
 	}
-	ExpectAsNew(registry, tree);
-	registry.ShutDown();
+	ExpectNoGap(*watched.Registry, before, guids);
+	ExpectAsNew(*watched.Registry, tree);
+}
+
+// As git does where a folder's only file goes elsewhere and another one comes: the folder is removed and made again, and the
+// watcher tells of the folder alone, not of the file that is gone.
+TEST(RegistryMeta, AFolderMadeAgainIsScannedAfterTheOneThatItsFileWentTo)
+{
+	CMetaTree tree("Знову");
+	tree.WritePng("Каміння/Колір.png");
+	tree.WriteMeta("Каміння/Колір.png", MetaText(GuidA));
+	WatchedRegistry_T watched(tree);
+	const uint64 before = watched.Registry->GetRevision();
+	for (const char* gone : { "Каміння/Колір.png", "Каміння/Колір.png.meta", "Каміння" })
+	{
+		tree.Remove(gone);
+	}
+	tree.WritePng("Каміння/Новий.png");
+	tree.WritePng("Скелі/Колір.png");
+	tree.WriteMeta("Скелі/Колір.png", MetaText(GuidA));
+	ASSERT_TRUE(watched.Registry->Flush(30.0));
+	EXPECT_EQ(PathOf(watched.Registry->Live(), GuidA), "/Project/Скелі/Колір.png");
+	const std::vector<FString> guids = { GuidA };
+	ExpectNoGap(*watched.Registry, before, guids);
+	ExpectAsNew(*watched.Registry, tree);
+}
+
+// Two files that change places between folders: no order of two scans is right for both, so one scan finds both.
+TEST(RegistryMeta, FilesThatCrossBetweenTwoFoldersAreFoundByOneScan)
+{
+	CMetaTree tree("Навхрест");
+	tree.WritePng("Каміння/Перше/А.png");
+	tree.WriteMeta("Каміння/Перше/А.png", MetaText(GuidA));
+	tree.WritePng("Скелі/Друге/Б.png");
+	tree.WriteMeta("Скелі/Друге/Б.png", MetaText(GuidB));
+	WatchedRegistry_T watched(tree);
+	const uint64 before = watched.Registry->GetRevision();
+	for (const char* suffix : { "", ".meta" })
+	{
+		tree.Rename(FString::Format("Каміння/Перше/А.png{}", suffix), FString::Format("Скелі/Друге/А.png{}", suffix));
+		tree.Rename(FString::Format("Скелі/Друге/Б.png{}", suffix), FString::Format("Каміння/Перше/Б.png{}", suffix));
+	}
+	ASSERT_TRUE(watched.Registry->Flush(30.0));
+	EXPECT_EQ(PathOf(watched.Registry->Live(), GuidA), "/Project/Скелі/Друге/А.png");
+	EXPECT_EQ(PathOf(watched.Registry->Live(), GuidB), "/Project/Каміння/Перше/Б.png");
+	RevisionsByGuid_T removed;
+	RevisionsByGuid_T added;
+	ListRevisions(*watched.Registry, before, removed, added);
+	for (const FStringLiteral& guid : { GuidA, GuidB })
+	{
+		EXPECT_EQ(removed[MakeGuid(guid)].size(), 1u);
+		EXPECT_EQ(removed[MakeGuid(guid)], added[MakeGuid(guid)]);
+	}
+	ExpectAsNew(*watched.Registry, tree);
+}
+
+// A folder that a file only left waits behind those that files came to, but not as long as files come.
+TEST(RegistryMeta, AFolderThatLostAFileIsScannedWhileFilesKeepComingElsewhere)
+{
+	constexpr uint32 kFolders = 8u;
+	CMetaTree tree("Черга");
+	tree.WritePng("Старе/Колір.png");
+	for (uint32 i = 0u; i < kFolders; ++i)
+	{
+		tree.WritePng(FString::Format("Нове/Набір {}/Колір.png", i));
+	}
+	WatchedRegistry_T watched(tree);
+	tree.Remove("Старе/Колір.png");
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	bool bFound = false;
+	for (uint32 i = 0u; !bFound && std::chrono::steady_clock::now() < deadline; ++i)
+	{
+		// Two more at least wait whenever a scan ends.
+		std::vector<FString> folders;
+		for (const uint32 next : { i, i + 1u, i + 2u })
+		{
+			folders.push_back(FString::Format("/Project/Нове/Набір {}", next % kFolders));
+		}
+		watched.Watcher.Pump();
+		(void)watched.Registry->ScanPathsSynchronous(folders, 0.0);
+		EXPECT_FALSE(watched.Registry->IsIdle()) << "the premise: something waits all the time";
+		bFound = !watched.Registry->Live().FindByPath("/Project/Старе/Колір.png").has_value();
+	}
+	EXPECT_TRUE(bFound);
+	EXPECT_TRUE(watched.Registry->Flush(30.0));
 }
 
 /**

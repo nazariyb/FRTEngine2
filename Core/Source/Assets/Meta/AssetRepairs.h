@@ -250,6 +250,16 @@ struct RunningOp_D
 };
 
 
+// Mount paths of files and folders that operations wrote, for the registry to read them again.
+struct TouchedFiles_D
+{
+	std::vector<FString> Came;   // there, or there before too: scanned first
+	std::vector<FString> Left;   // gone from there, to another folder or altogether
+
+	[[nodiscard]] bool IsEmpty () const noexcept { return Came.empty() && Left.empty(); }
+};
+
+
 /**
  * What CAssetRepairs needs of the registry that owns it (CAssetRegistry implements it in AssetRegistry.cpp). Owner thread,
  * every member.
@@ -265,10 +275,10 @@ public:
 	[[nodiscard]] virtual bool IsQuiet () const = 0;
 	// Commits Delta at once (only while quiet: nothing queued can be older than it).
 	virtual void CommitNow (SRegistryDelta&& Delta) = 0;
-	// Queues a scan of the folder of each path (a file's folder; a folder itself), as watcher events do.
-	virtual void RequestRescan (std::span<const FString> MountPaths) = 0;
+	// Queues a scan of the folder that each path is in, as watcher events do.
+	virtual void RequestRescan (const TouchedFiles_D& Files) = 0;
 	// Scans them and waits until they are committed (CAssetRegistry::ScanPathsSynchronous).
-	virtual bool ScanNow (std::span<const FString> MountPaths) = 0;
+	virtual bool ScanNow (const TouchedFiles_D& Files) = 0;
 	// The registry's own pump loop (completions, commits, retries) until Done; false on the timeout (negative: none).
 	virtual bool WaitUntil (TFunctionRef<bool()> Done, double TimeoutSeconds) = 0;
 	// SAssetRegistryCounters::RepairsApplied / RepairsRefused.

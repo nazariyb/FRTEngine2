@@ -108,7 +108,8 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   `OnAssetsChanged` as `Moved` (in one commit), also when the whole folder went: the old folder goes after the last of its
   files that moved. The scans of a mount run one after another; when more than 16 folders wait, those nearest to each other
   are scanned together. Folders that files came to are scanned before those that files left, so an asset that goes from one
-  to the other is an addition first, then a removal, and its id leads to it all the time;
+  to the other is an addition first, then a removal, and its id leads to it all the time. Folders that files both left
+  and came to are scanned together, from the folder that has them all, which can be the whole mount;
   within one broadcast, an id that left a path and holds another at its end is a `Moved`, while a record added and
   removed again or a path that went and came back stays a removal and an addition. A file without a meta has a
   path-derived id, so its move is a removal and an addition, and a record whose id changes in place (its meta appears, a

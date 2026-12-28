@@ -1906,6 +1906,15 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		bool bFilesCame = true;
 		uint32 Overtaken = 0u;   // the scans of the mount that began while it waited
 
+		[[nodiscard]] static SScanRequest OfFiles (FString&& InRoot, bool bCame, bool bLeft)
+		{
+			SScanRequest request;
+			request.Root = std::move(InRoot);
+			request.bFilesLeft = bLeft;
+			request.bFilesCame = bCame;
+			return request;
+		}
+
 		// One that waits with others may be joined and put behind them: it only looks for what changed.
 		[[nodiscard]] bool IsPlain () const noexcept { return !bReEvaluateAll && !bInitial; }
 
@@ -2089,26 +2098,26 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 
 	virtual void CommitNow (SRegistryDelta&& Delta) override { CommitDelta(std::move(Delta)); }
 
-	virtual void RequestRescan (std::span<const FString> MountPaths) override
+	virtual void RequestRescan (const TouchedFiles_D& Files) override
 	{
-		for (const FString& path : MountPaths)
+		for (const bool bLeft : { false, true })
 		{
-			FStringView mountName;
-			FStringView relative;
-			if (const SMount* mount = SplitMountPath(path, mountName, relative) ? Mounts->Find(mountName) : nullptr;
-				mount != nullptr)
+			for (const FString& path : bLeft ? Files.Left : Files.Came)
 			{
-				RequestScan(mount->Id, ScanRootOf(path), false);
+				FStringView mountName;
+				FStringView relative;
+				if (const SMount* mount = SplitMountPath(path, mountName, relative) ? Mounts->Find(mountName) : nullptr;
+					mount != nullptr)
+				{
+					RequestScan(mount->Id, SScanRequest::OfFiles(ScanRootOf(path), !bLeft, bLeft));
+				}
 			}
 		}
 	}
 
-	virtual bool ScanNow (std::span<const FString> MountPaths) override
+	virtual bool ScanNow (const TouchedFiles_D& Files) override
 	{
-		for (const FString& path : MountPaths)
-		{
-			RequestRescan(std::span<const FString>(&path, 1u));
-		}
+		RequestRescan(Files);
 		return WaitUntil([this] { return IsIdle(); }, -1.0);
 	}
 
@@ -2637,24 +2646,17 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		std::vector<SWatchEvent> events = std::move(WatchEvents);
 		WatchEvents.clear();
-		const auto requestLeft = [this] (uint32 Mount, FString&& Root)
-		{
-			SScanRequest request;
-			request.Root = std::move(Root);
-			request.bFilesLeft = true;
-			request.bFilesCame = false;
-			RequestScan(Mount, std::move(request));
-		};
 		for (const SWatchEvent& event : events)
 		{
+			// Nobody knows what went on in a folder that is to be read whole: files may have left it too.
 			const bool bWhole = event.bDirectory && event.Kind == EFileChange::Rescan;
-			FString root = bWhole ? event.Path : ScanRootOf(event.Path);
-			if (event.Kind == EFileChange::Removed)
+			const bool bRemoved = event.Kind == EFileChange::Removed;
+			const FString root = bWhole ? event.Path : ScanRootOf(event.Path);
+			RequestScan(event.Mount, SScanRequest::OfFiles(FString(root), !bRemoved, bRemoved || bWhole));
+			if (bRemoved)
 			{
-				requestLeft(event.Mount, std::move(root));
 				continue;
 			}
-			RequestScan(event.Mount, root, false);
 			FStringView mountName;
 			FStringView relative;
 			const SMount* const oldMount =
@@ -2664,7 +2666,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			// A rename inside a folder is one scan's, whatever the order.
 			if (oldMount != nullptr && ScanRootOf(*event.OldPath) != root)
 			{
-				requestLeft(oldMount->Id, ScanRootOf(*event.OldPath));
+				RequestScan(oldMount->Id, SScanRequest::OfFiles(ScanRootOf(*event.OldPath), false, true));
 			}
 		}
 	}
