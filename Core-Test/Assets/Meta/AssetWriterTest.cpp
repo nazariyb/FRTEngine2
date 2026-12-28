@@ -15,7 +15,9 @@
 // made for it (an orphan meta is still rewritten), a replay keeps a meta that arrived after the crash and never adds
 // it, a create keeps a meta that lands between plan and write (and the op that left it fails stale), a case-sensitive
 // mount pairs a meta by the fold and takes no folder for a file, and an op planned before Run finished an earlier one
-// is given back to be planned again.
+// is given back to be planned again. An asset whose GUID another meta was to take over stays when that meta was left as it
+// is, on the first run and on a replay; a write keeps what the program that held its file saved; a refused op whose journal
+// somebody holds never runs later.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -26,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -1370,6 +1373,57 @@ TEST(AssetWriterTest, AFileHeldOpenElsewhereRefusesTheOpBeforeItsFirstWrite)
 	EXPECT_EQ(tree.Writer->Run(ops[0]).Error, EVcsError::None);
 }
 
+// What the program that holds the file saves while the write waits for it is kept, also when it says what the op says. One that
+// lets go of it as it was does not stop the write.
+TEST(AssetWriterTest, AWriteKeepsWhatIsSavedWhileItWaitsForTheFile)
+{
+	for (const char* const saved : { "saved since", "new", "" })
+	{
+		SCOPED_TRACE(saved);
+		CWriterTree tree("Чекає на файл");
+		tree.Write("/Project/a.txt", "old");
+		HANDLE holder = INVALID_HANDLE_VALUE;
+		std::thread saves;
+		tree.Vcs.SetDuringNextCheckOut([&]
+		{
+			// Shares reading and writing, not deleting: a rename over the file waits until it is let go.
+			holder = CreateFileW(
+				tree.Abs("/Project/a.txt").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+				nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			saves = std::thread([&holder, saved]
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(300));
+				DWORD written = 0u;
+				if (*saved != '\0')
+				{
+					(void)WriteFile(holder, saved, static_cast<DWORD>(std::strlen(saved)), &written, nullptr);
+				}
+				CloseHandle(holder);
+			});
+		});
+		SAssetWriteReport report;
+		const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
+		if (saves.joinable())
+		{
+			saves.join();
+		}
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		const bool bTheirs = FStringView(saved) == "saved since";
+		EXPECT_EQ(tree.Read("/Project/a.txt"), bTheirs ? "saved since" : "new");
+		EXPECT_EQ(result.Error == EVcsError::None, !bTheirs) << result.Message.CStr();
+		EXPECT_EQ(report.bStale, bTheirs);
+		EXPECT_FALSE(report.bLeftUnfinished);
+		EXPECT_FALSE(tree.JournalExists());
+		EXPECT_EQ(
+			report.Results,
+			std::vector<AssetStepResult_E> {
+				bTheirs ? AssetStepResult_E::Skipped
+					: *saved != '\0' ? AssetStepResult_E::AlreadySo
+					: AssetStepResult_E::Ran
+			});
+	}
+}
+
 // An op that ended with nothing done never runs later. Whoever reads its journal just then, without sharing its deletion, is
 // waited for; if that takes too long, the op is unfinished, and says so, for somebody to end it.
 TEST(AssetWriterTest, ARefusedOpNeverRunsLaterThoughSomebodyHoldsItsJournal)
@@ -1426,11 +1480,19 @@ TEST(AssetWriterTest, ARefusedOpNeverRunsLaterThoughSomebodyHoldsItsJournal)
 
 // A write may be told as failed and its bytes be there all the same: a rename that could not be flushed, or, as here, a program
 // that held the file and saved the same. Then the disk has changed: the op is not given up but stays in the journal, and
-// what a replay finds there is done.
+// what a replay finds there is done. The log is an earlier engine's: a write that says what it found looks at the file again.
 TEST(AssetWriterTest, AWriteThatFailedButIsThereLeavesTheOpUnfinished)
 {
 	CWriterTree tree("Є, хоч і не вийшло");
 	tree.Write("/Project/a.txt", "old");
+	SOpJournalEntry entry;
+	entry.Op = MakeOp({ WriteStep("/Project/a.txt", "new") });
+	entry.Op.Steps[0].Prior = EAssetOpPrior::Unchecked;
+	{
+		COpJournal journal(tree.Writer->GetJournalPath());
+		FString error;
+		ASSERT_TRUE(journal.Begin(entry, &error)) << error.CStr();
+	}
 	HANDLE holder = INVALID_HANDLE_VALUE;
 	std::thread writes;
 	tree.Vcs.SetDuringNextCheckOut([&]
@@ -1447,12 +1509,12 @@ TEST(AssetWriterTest, AWriteThatFailedButIsThereLeavesTheOpUnfinished)
 		});
 	});
 	SAssetWriteReport report;
-	const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
+	const bool bFinished = tree.Writer->RollForward(report);
 	ASSERT_TRUE(writes.joinable());
 	writes.join();
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 	CloseHandle(holder);
-	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_FALSE(bFinished);
 	EXPECT_EQ(tree.Read("/Project/a.txt"), "new");
 	EXPECT_TRUE(report.bChangedDisk);
 	EXPECT_TRUE(report.bLeftUnfinished);

@@ -1952,6 +1952,67 @@ TEST_F(FileSystemTest, CopyFileNewLetsOthersSaveWhileItWaits)
 	EXPECT_EQ(platform::ReadFileText(to), "saved since");
 }
 
+// What was looked at before is written over, and nothing else: not what was saved since, nor the place of a file that went.
+TEST_F(FileSystemTest, WriteFileIfUnchangedReplacesOnlyTheFileThatWasLookedAt)
+{
+	const std::filesystem::path path = File("Спільне 共享.yml");
+	ASSERT_TRUE(platform::WriteFileBytes(path, AsBytes("old")));
+	const std::optional<platform::SFileStat> seen = platform::Stat(path);
+	ASSERT_TRUE(seen.has_value());
+	FString error;
+	bool bChanged = true;
+	EXPECT_TRUE(platform::WriteFileIfUnchanged(path, AsBytes("first"), *seen, &error, &bChanged)) << error.CStr();
+	EXPECT_FALSE(bChanged);
+	EXPECT_EQ(platform::ReadFileText(path), "first");
+
+	EXPECT_FALSE(platform::WriteFileIfUnchanged(path, AsBytes("second"), *seen, &error, &bChanged));
+	EXPECT_TRUE(bChanged) << "it is another file since the first write";
+	EXPECT_FALSE(error.IsEmpty());
+	EXPECT_EQ(platform::ReadFileText(path), "first");
+
+	const std::optional<platform::SFileStat> now = platform::Stat(path);
+	ASSERT_TRUE(now.has_value());
+	ASSERT_TRUE(platform::RemoveFile(path));
+	bChanged = false;
+	EXPECT_FALSE(platform::WriteFileIfUnchanged(path, AsBytes("third"), *now, &error, &bChanged));
+	EXPECT_TRUE(bChanged) << "it is gone";
+	EXPECT_EQ(CountEntries(Dir), 0u) << "no temporary file is left";
+}
+
+TEST_F(FileSystemTest, WriteFileIfUnchangedKeepsWhatWasSavedWhileItWaited)
+{
+	for (const bool bSaves : { true, false })
+	{
+		SCOPED_TRACE(bSaves ? "the holder saves" : "he only reads");
+		const std::filesystem::path path = File("Утримуване.yml");
+		ASSERT_TRUE(platform::WriteFileBytes(path, AsBytes("old")));
+		const std::optional<platform::SFileStat> seen = platform::Stat(path);
+		ASSERT_TRUE(seen.has_value());
+		const HANDLE holder = CreateFileW(
+			path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		std::thread saves([holder, bSaves]
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			DWORD written = 0u;
+			if (bSaves)
+			{
+				(void)WriteFile(holder, "saved since", 11u, &written, nullptr);
+			}
+			CloseHandle(holder);
+		});
+		FString error;
+		bool bChanged = !bSaves;
+		const bool bWritten = platform::WriteFileIfUnchanged(path, AsBytes("new"), *seen, &error, &bChanged);
+		saves.join();
+		EXPECT_EQ(bWritten, !bSaves) << error.CStr();
+		EXPECT_EQ(bChanged, bSaves);
+		EXPECT_EQ(platform::ReadFileText(path), bSaves ? "saved since" : "new");
+		EXPECT_EQ(CountEntries(Dir), 1u) << "no temporary file is left";
+	}
+}
+
 // A virus scanner may hold what an earlier try has just written.
 TEST_F(FileSystemTest, CopyFileNewWaitsForAHolderOfItsTemporaryFile)
 {

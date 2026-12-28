@@ -191,6 +191,9 @@ using FPathRoles = std::unordered_map<FString, PathRole_E>;   // by folded path
 	return bFound;
 }
 
+// Why a file that is to be written over stays as it is.
+constexpr FStringLiteral kSavedSince = "it changed, or is gone, since it was planned";
+
 // Whether the file at Path is what Step's planner saw there (OpJournal.h's Prior). Unchecked (a format-1 journal's step)
 // passes: a replay writes it as the build that logged it would have.
 [[nodiscard]] bool HoldsPrior (const std::filesystem::path& Path, const SAssetOpStep& Step, bool bCaseSensitive)
@@ -572,9 +575,7 @@ FString CAssetWriter::GetStaleReason (
 {
 	if (!HoldsPrior(Target, Step, IsCaseSensitive(Step.Path)))
 	{
-		return Step.Prior == EAssetOpPrior::Absent
-			? FString("another file is there now")
-			: FString("it changed, or is gone, since it was planned");
+		return Step.Prior == EAssetOpPrior::Absent ? FString("another file is there now") : FString(kSavedSince);
 	}
 	if (Step.Prior == EAssetOpPrior::Absent && Source.has_value() && !Exists(*Source))
 	{
@@ -1404,12 +1405,18 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, 
 		}
 	}
 	FString reason;
+	platform::SFileStat replaced;
 	if (const auto moved = Plan.MovedBy.find(step.Path);
 		step.Prior == EAssetOpPrior::Unchecked && moved != Plan.MovedBy.end() && Exists(planned.From)
 		&& Report.Results[Plan.Steps[moved->second].Origin] == AssetStepResult_E::Skipped)
 	{
 		// The log does not say what was to be written over, but the op does: the file that this Move did not bring.
 		reason = "another file is there now";
+	}
+	else if (step.Prior == EAssetOpPrior::Holds)
+	{
+		const FileContent_E prior = Plan.Hashes.Compare(planned.From, step.PriorHash, &replaced);
+		reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 	}
 	else
 	{
@@ -1426,6 +1433,19 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, 
 		bool bExists = false;
 		bWritten = platform::WriteFileNew(planned.From, step.Bytes, &error, &bExists);
 		reason = bExists ? FString("another file arrived there while it was written") : FString();
+	}
+	else if (reason.IsEmpty() && step.Prior == EAssetOpPrior::Holds)
+	{
+		// Whoever holds the file is waited for, and may be saving it.
+		bool bChanged = false;
+		bWritten = platform::WriteFileIfUnchanged(planned.From, step.Bytes, replaced, &error, &bChanged);
+		if (bChanged && HoldsBytes(planned.From, step.Bytes))
+		{
+			Report.Results[planned.Origin] = AssetStepResult_E::AlreadySo;
+			++Report.StepsSkipped;
+			return {};
+		}
+		reason = bChanged ? FString(kSavedSince) : FString();
 	}
 	else if (reason.IsEmpty())
 	{
@@ -1492,7 +1512,7 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 		{
 			return unreadable();
 		}
-		reason = prior == FileContent_E::Same ? FString() : FString("it changed, or is gone, since it was planned");
+		reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 	}
 	else if (ExistsInAnySpelling(planned.To, IsCaseSensitive(step.ToPath)))
 	{

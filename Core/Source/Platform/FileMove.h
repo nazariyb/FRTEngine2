@@ -60,6 +60,20 @@ FRT_CORE_API bool WriteFileNew (
 template <NarrowText T>
 bool WriteFileNew (const T&, std::span<const uint8>, FString* = nullptr, bool* = nullptr) = delete;
 
+// WriteFileAtomic over the very file that Replaced is the stat of: it still has that identity, size and write time right before
+// each try, since whoever holds it is waited for, and may have saved it. One who has it open for writing is waited for too,
+// whatever he shares. False with bOutChanged set: it was saved since, or is gone, and stays as it is. Never creates folders.
+FRT_CORE_API bool WriteFileIfUnchanged (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	const SFileStat& Replaced,
+	FString* OutError = nullptr,
+	bool* bOutChanged = nullptr);
+
+template <NarrowText T>
+bool WriteFileIfUnchanged (const T&, std::span<const uint8>, const SFileStat&, FString* = nullptr, bool* = nullptr) =
+	delete;
+
 
 // ---- copies ----
 
