@@ -330,14 +330,11 @@ std::vector<CodeUse_D> ResolveCodeUses (const CodeScan_D& Scan, const CRegistryV
 	return uses;
 }
 
-std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMountTable& Mounts, const CodeUse_D& Use)
-{
-	ReferenceCandidateLists_T lists;
-	ReferenceCandidateFinder_T finder(View, lists);
-	return CheckCodeUse(View, Mounts, Use, finder);
-}
 
-std::optional<SDiagnostic> CheckCodeUse (
+namespace
+{
+// CheckCodeUse, with the finder of all the uses that are checked together.
+std::optional<SDiagnostic> CheckUse (
 	const CRegistryView& View,
 	const CMountTable& Mounts,
 	const CodeUse_D& Use,
@@ -418,6 +415,29 @@ std::optional<SDiagnostic> CheckCodeUse (
 	}
 	problem.FieldPath = FString::Format("{}:{}:{}", problem.File, Use.Line, Use.Column);
 	return problem;
+}
+}
+
+
+std::optional<SDiagnostic> CheckCodeUse (const CRegistryView& View, const CMountTable& Mounts, const CodeUse_D& Use)
+{
+	return std::move(CheckCodeUses(View, Mounts, std::span<const CodeUse_D>(&Use, 1u)).front());
+}
+
+std::vector<std::optional<SDiagnostic>> CheckCodeUses (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	std::span<const CodeUse_D> Uses)
+{
+	ReferenceCandidateLists_T lists;
+	ReferenceCandidateFinder_T finder(View, lists);
+	std::vector<std::optional<SDiagnostic>> problems;
+	problems.reserve(Uses.size());
+	for (const CodeUse_D& use : Uses)
+	{
+		problems.push_back(CheckUse(View, Mounts, use, finder));
+	}
+	return problems;
 }
 
 CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_D> Pins, bool bDryRun)

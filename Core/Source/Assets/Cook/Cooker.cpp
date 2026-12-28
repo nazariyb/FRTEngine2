@@ -29,7 +29,6 @@
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Importers/LegacyInputReader.h"
-#include "Assets/Registry/ReferenceCandidates.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -782,11 +781,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 		problem.File = file;
 		problems.Add(std::move(problem));
 	}
-	ReferenceCandidateLists_T lists;
-	ReferenceCandidateFinder_T finder(view, lists);
-	for (const CodeUse_D& use : ResolveCodeUses(code, view))
+	const std::vector<CodeUse_D> uses = ResolveCodeUses(code, view);
+	for (std::optional<SDiagnostic>& problem : CheckCodeUses(view, Desc.Registry->GetMounts(), uses))
 	{
-		std::optional<SDiagnostic> problem = CheckCodeUse(view, Desc.Registry->GetMounts(), use, finder);
 		if (problem.has_value() && (problem->Code == kRef008 || (problem->Code == kRef010 && !bPathLookup)))
 		{
 			problem->Severity = ESeverity::Error;

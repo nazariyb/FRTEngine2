@@ -266,15 +266,20 @@ TEST_F(CodeUsesTest_T, AUseLeadsToItsAssetByEveryNameItHasOrHadAndIsToldWhatIsWr
 	StartRegistry();
 	const std::vector<CodeUse_D> uses = Find();
 	ASSERT_EQ(uses.size(), std::size(cases));
+	const std::vector<std::optional<SDiagnostic>> together =
+		CheckCodeUses(Registry->Live(), Registry->GetMounts(), uses);
+	ASSERT_EQ(together.size(), uses.size());
 	for (size_t i = 0u; i < uses.size(); ++i)
 	{
 		EXPECT_EQ(uses[i].Resolved.Guid, GuidOf(cases[i].Names)) << cases[i].Text.CStr();
 		const std::optional<SDiagnostic> problem = Check(uses[i]);
 		ASSERT_EQ(problem.has_value(), cases[i].Code != 0u) << cases[i].Text.CStr();
+		ASSERT_EQ(together[i].has_value(), problem.has_value()) << cases[i].Text.CStr();
 		if (!problem.has_value())
 		{
 			continue;
 		}
+		EXPECT_EQ(together[i]->Message, problem->Message);
 		EXPECT_EQ(problem->Code, cases[i].Code) << cases[i].Text.CStr();
 		EXPECT_EQ(problem->Severity, cases[i].Code == Ref006 ? ESeverity::Info : ESeverity::Warning);
 		EXPECT_TRUE(problem->Message.Contains(cases[i].Says)) << problem->Message.CStr();
