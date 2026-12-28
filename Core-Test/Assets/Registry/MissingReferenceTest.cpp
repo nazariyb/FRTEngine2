@@ -434,52 +434,89 @@ TEST(MissingReferenceTest, OneOfManyThatNoLongerFitsMakesTheOthersAHint)
 }
 
 // Above the number of files that are looked at a commit does not ask again, so the one that crosses it, either way, has to.
-TEST(MissingReferenceTest, ANameOfMoreFilesThanAreLookedAtIsNoHintUntilFewerHaveIt)
+TEST(MissingReferenceTest, ANameOrBytesOfMoreFilesThanAreLookedAtAreNoHintUntilFewerHaveThem)
 {
 	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	const hash::SContentHash bytes = hash::HashContent(FStringView("камінь").AsBytes());
+	for (const bool bBytes : { false, true })
+	{
+		SCOPED_TRACE(bBytes ? "bytes" : "name");
+		CRegistryStore store;
+		Open(store);
+		const auto pathOf = [bBytes] (uint32 I)
+		{
+			return bBytes ? FString::Format("/Project/M/Copy{}.png", I) : FString::Format("/Project/M{}/Rock.png", I);
+		};
+		const auto addFile = [&] (SRegistryDelta& Delta, uint32 I, reflect::TypeId Type)
+		{
+			Delta.FileUpserts.push_back(MakeFile(pathOf(I)));
+			if (bBytes)
+			{
+				Delta.FileUpserts.back().ContentHash = bytes;
+			}
+			Delta.RecordUpserts.push_back(MakeRecord(pathOf(I), Type));
+		};
+		SRegistryDelta delta;
+		SEdgeDecl rock = ByPath(kRockPath, "albedo");
+		rock.ExpectedType = types.Texture;
+		AddDocument(delta, { rock });
+		if (bBytes)
+		{
+			delta.Tombstones.push_back(STombstone { GuidOf(kRockPath), FString(kRockPath), bytes, {}, 1 });
+		}
+		addFile(delta, 0u, types.Texture);
+		for (uint32 i = 1u; i < kMaxAlikeFiles; ++i)
+		{
+			addFile(delta, i, types.Material);
+		}
+		store.Commit(std::move(delta));
+		const FString missing = "REF001 W albedo: reference '/Project/Art/Rock.png' resolves to nothing";
+		const Lines_T named { missing + ": did it become '" + pathOf(0u) + "'?" };
+		EXPECT_EQ(ProblemsOf(store.Live()), named);
+
+		for (const uint32 more : { 1u, 5u })
+		{
+			SCOPED_TRACE(more);
+			SRegistryDelta came;
+			SRegistryDelta went;
+			for (uint32 i = 0u; i < more; ++i)
+			{
+				addFile(came, 1000u + i, types.Material);
+				went.FileRemoves.push_back(pathOf(1000u + i));
+			}
+			store.Commit(std::move(came));
+			EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+			if (more == 5u)
+			{
+				SRegistryDelta another;
+				addFile(another, 2000u, types.Material);
+				store.Commit(std::move(another));
+				EXPECT_EQ(store.GetLastCommitStats().RecordsChecked, 1u) << "the record that came, and no reference";
+				EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+				went.FileRemoves.push_back(pathOf(2000u));
+			}
+			store.Commit(std::move(went));
+			EXPECT_EQ(ProblemsOf(store.Live()), named);
+		}
+	}
+}
+
+// While too many have its name, a reference still follows what is not found by the name.
+TEST(MissingReferenceTest, AReferenceWithTooManyFilesOfItsNameFollowsAFormerPathAndTheBytes)
+{
 	CRegistryStore store;
 	Open(store);
-	const auto addMaterial = [&] (SRegistryDelta& Delta, uint32 I)
-	{
-		const FString path = FString::Format("/Project/M{}/Rock.png", I);
-		Delta.FileUpserts.push_back(MakeFile(path));
-		Delta.RecordUpserts.push_back(MakeRecord(path, types.Material));
-	};
 	SRegistryDelta delta;
 	SEdgeDecl rock = ByPath(kRockPath, "albedo");
-	rock.ExpectedType = types.Texture;
+	rock.ExpectedType = reflect::core_types::Get().Texture;
 	AddDocument(delta, { rock });
-	AddTexture(delta, "/Project/New/Rock.png");
-	for (uint32 i = 1u; i < kMaxAlikeFiles; ++i)
+	for (uint32 i = 0u; i <= kMaxAlikeFiles; ++i)
 	{
-		addMaterial(delta, i);
+		AddTexture(delta, FString::Format("/Project/M{}/Rock.png", i));
 	}
 	store.Commit(std::move(delta));
 	const FString missing = "REF001 W albedo: reference '/Project/Art/Rock.png' resolves to nothing";
-	const Lines_T named { missing + ": did it become '/Project/New/Rock.png'?" };
-	EXPECT_EQ(ProblemsOf(store.Live()), named);
-
-	for (const uint32 more : { 1u, 5u })
-	{
-		SCOPED_TRACE(more);
-		SRegistryDelta came;
-		SRegistryDelta went;
-		for (uint32 i = 0u; i < more; ++i)
-		{
-			addMaterial(came, 1000u + i);
-			went.FileRemoves.push_back(FString::Format("/Project/M{}/Rock.png", 1000u + i));
-		}
-		store.Commit(std::move(came));
-		EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
-		store.Commit(std::move(went));
-		EXPECT_EQ(ProblemsOf(store.Live()), named);
-	}
-
-	// While there are too many, the reference still follows what is not found by the name.
-	SRegistryDelta many;
-	addMaterial(many, 1000u);
-	addMaterial(many, 1001u);
-	store.Commit(std::move(many));
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
 	SRegistryDelta former;
 	former.FileUpserts.push_back(MakeFile("/Project/Boulder.png"));
 	former.RecordUpserts.push_back(MakeRecord("/Project/Boulder.png"));
@@ -526,6 +563,15 @@ TEST(MissingReferenceTest, AModelsImageIsAHintWhileItsFileFits)
 		store.Commit(std::move(other));
 		EXPECT_EQ(ProblemsOf(store.Live()), type == types.Texture ? named : Lines_T { missing });
 	}
+	// Its type is one that this process learns later: it is bound without a commit that names the file.
+	SRegistryDelta waiting;
+	waiting.FileUpserts.push_back(MakeFile(kHullImagePath));
+	waiting.RecordUpserts.push_back(MakeRecord(kHullImagePath, reflect::InvalidTypeId));
+	waiting.RecordUpserts.back().Pending = SPendingType { "frt.Texture", ComputeTagSchemaHash(types.Texture) };
+	store.Commit(std::move(waiting));
+	EXPECT_EQ(ProblemsOf(store.Live()), Lines_T { missing });
+	EXPECT_EQ(store.RefreshAllTypeTables().Bound, 1u);
+	EXPECT_EQ(ProblemsOf(store.Live()), named);
 	SRegistryDelta gone;
 	gone.FileRemoves = { FString(kHullImagePath) };
 	store.Commit(std::move(gone));

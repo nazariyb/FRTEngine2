@@ -316,6 +316,7 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 			{
 				add(Row, Wanted, Reason);
 			}
+			return found.size() - before <= kMaxAlikeCandidates;
 		});
 		if (found.size() - before > kMaxAlikeCandidates)
 		{
@@ -390,6 +391,7 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 				{
 					gone.push_back(Row);
 				}
+				return true;
 			});
 			findFile(File, hash::SContentHash {}, wanted);
 			for (const uint32 row : gone)

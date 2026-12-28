@@ -111,6 +111,7 @@ private:
 		[[nodiscard]] size_t Count (uint64 Key) const;
 		void Clear () noexcept { Entries.clear(); }
 
+		// Visit says whether to go on.
 		template <typename TVisit>
 		void ForEach (uint64 Key, TVisit&& Visit) const
 		{
@@ -118,9 +119,9 @@ private:
 			{
 				for (const uint32 row : it->second.Rows)
 				{
-					if ((row & kGoneBit) == 0u)
+					if ((row & kGoneBit) == 0u && !Visit(row))
 					{
-						Visit(row);
+						return;
 					}
 				}
 			}

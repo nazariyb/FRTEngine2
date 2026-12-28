@@ -9505,6 +9505,7 @@ public:
 			// their targets' types, are checked again (FinishTypeNames).
 			MarkDirty(owner);
 			MarkReferrersDirty(owner);
+			NoteModelsOfImage(owner);
 			// Its tags are the pending entry's, as gathered: the text forms' reference tags, which the store derives and no
 			// gatherer writes, are written for its type now (FinishTypeNames' WriteReferenceTagsOfChanged).
 			ReferenceTagRecords.insert(owner);
