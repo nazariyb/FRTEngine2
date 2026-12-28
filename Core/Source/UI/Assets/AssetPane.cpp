@@ -8,6 +8,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // the window's inner rectangle
 
+#include "Assets/AssetTypes.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsStatusTable.h"
@@ -627,9 +628,13 @@ void AssetPane_T::DrawTiles (const AssetPaneHost_H& Host, AssetPaneInput_D& Inpu
 			const assets::SelectionEntry_D entry = GetEntry(place);
 			if (place < GetExtra())
 			{
-				// What it will be: a folder, or a file whose type has no picture yet.
+				// What it will be: a folder, or a file of its type.
 				assets::AssetTile_D tile;
-				tile.bFolder = Host.NameField.IsOpen() && Host.NameField.GetEdit()->bFolder;
+				if (const NameEdit_D* const edit = Host.NameField.GetEdit(); edit != nullptr)
+				{
+					tile.bFolder = edit->bFolder;
+					tile.Type = FString(assets::GetShortTypeName(edit->DocumentType));
+				}
 				ImGui::Dummy(size);
 				ImGui::SetCursorScreenPos(at);
 				DrawOverItem([&] { DrawAssetPicture(tile, ImTextureID_Invalid, Host.TileSize * em); });
