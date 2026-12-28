@@ -218,6 +218,9 @@ struct AssetOpRequest_D
 		SAssetOp& OutOp,
 		std::vector<SDiagnostic>& OutProblems)> Make;
 	SAssetOp Op;
+	// For Op, on the worker as Make: false, with the reasons, refuses it. What was right when Op was made need not be any more.
+	std::function<bool(const CAssetWriter& Writer, const CRegistryView& View, std::vector<SDiagnostic>& OutProblems)>
+		Check;
 	// Right before the op starts: false, with the reasons, refuses it (a document that was edited while the op waited).
 	std::function<bool(const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)> OnStart;
 	/**

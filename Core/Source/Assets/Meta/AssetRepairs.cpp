@@ -1708,6 +1708,10 @@ struct MadeOp_D
 					unicode::ToDisplayText(taken)),
 				taken));
 		}
+		else if (Request.Check)
+		{
+			out.bMade = Request.Check(Writer, View, out.Problems);
+		}
 	}
 	for (const SAssetOpStep& step : out.Op.Steps)
 	{

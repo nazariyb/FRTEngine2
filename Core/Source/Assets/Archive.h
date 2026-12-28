@@ -102,6 +102,14 @@ struct SArchiveRef
 		return ref;
 	}
 
+	// A sub-asset by its native id, for one whose label leads to another: the id of a label stays with the part that had it.
+	[[nodiscard]] static SArchiveRef MakeNative (const SAssetId& Id, FStringView Path = {})
+	{
+		SArchiveRef ref = MakeAsset(Id.Guid, Path);
+		ref.Id.SubId = Id.SubId;
+		return ref;
+	}
+
 	// A row by its key, or by its pin when the row's id is not the hash of its key (the row was renamed, §4.3). Key is not
 	// empty (§4.3); a writer refuses a row reference without one.
 	[[nodiscard]] static SArchiveRef MakeRow (

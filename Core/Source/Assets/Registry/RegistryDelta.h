@@ -90,11 +90,11 @@
  *	  upsert or sub-entry with Pending set keeps its tags, by key name, in the store's pending table (SPendingTypeTags)
  *	  instead, the entry frt.Unknown with Schemaless | StaleTags; a later upsert of the same record replaces them.
  *	- An edge with TargetName is a name target (ETargetKind::Name), one per distinct text. It resolves by the primary
- *	  directory (ResolvePrimaryName): a live name, else the one record that had the name before (FormerNames, the id
+ *	  directory (ResolvePrimaryName): a live name, else the one record that had the name before (FormerNames, else the id
  *	  ledger), which adds REF006 like an alias.
  *	- FormerNames are the meta's: names the record's primary id had. One equal to the current name under the portable fold
- *	  claims nothing; one that another record claims too, or that a live record has, resolves to nothing or to the live
- *	  record, and its claimants get NAME003.
+ *	  claims nothing; one that another record's meta claims too, or that a live record has, resolves to nothing or to the
+ *	  live record, and its claimants get NAME003.
  *	- Bundles name edges of the record by index (SetBundleDecls). They are kept apart from the edges (SBundleRow), are
  *	  dropped and written again with the record, and are read for primary records only.
  *	- RowType is a table's (AssetType frt.DataTable), stored whether it has rows or not; one a producer leaves out is the
@@ -410,7 +410,8 @@ struct SIdLedgerAlias
 
 
 // A former primary name the ledger keeps ("Alias:Name", its asset): a claim like one of the asset's own FormerNames, once
-// the meta lists it no more. It counts only while the asset still has that alias.
+// the meta lists it no more; of an asset that was made into another one, a claim of that one. It counts only while the asset
+// has that alias.
 struct SIdLedgerName
 {
 	FString Alias;

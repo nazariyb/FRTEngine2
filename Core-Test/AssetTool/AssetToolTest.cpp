@@ -30,11 +30,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fcntl.h>
 #include <filesystem>
 #include <initializer_list>
+#include <io.h>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
+#include <share.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -343,7 +348,7 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult json = Run({ "help", "--json" });
 	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(json.Output);
-	ASSERT_EQ(lines.size(), 28u) << json.Output.CStr();
+	ASSERT_EQ(lines.size(), 33u) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"verb\":\"help\",\"usage\":\"help [verb]: ")) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].EndsWith("\",\"writes\":false}")) << json.Output.CStr();
 	EXPECT_TRUE(lines[1].StartsWith("{\"verb\":\"newguid\",\"usage\":\"newguid [n]: ")) << json.Output.CStr();
@@ -384,9 +389,19 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	}
 
 	// The source scanner writes source files, which are no mount's: no writer lock either.
-	EXPECT_TRUE(lines[27].StartsWith("{\"verb\":\"scan-code\",\"usage\":\"scan-code [--fix] [--dry-run]: "))
+	EXPECT_TRUE(lines[32].StartsWith("{\"verb\":\"scan-code\",\"usage\":\"scan-code [--fix] [--dry-run]: "))
 		<< json.Output.CStr();
-	EXPECT_TRUE(lines[27].EndsWith("\"writes\":false}")) << json.Output.CStr();
+	EXPECT_TRUE(lines[32].EndsWith("\"writes\":false}")) << json.Output.CStr();
+	// The verbs that change what refers to what take the writer lock.
+	constexpr FStringLiteral referenceVerbs[] = {
+		"replace", "consolidate", "fix-hints", "fix-references", "prune-aliases"
+	};
+	for (uint32 i = 0u; i < std::size(referenceVerbs); ++i)
+	{
+		EXPECT_TRUE(lines[27u + i].StartsWith("{\"verb\":\"" + FString(referenceVerbs[i]) + "\","))
+			<< json.Output.CStr();
+		EXPECT_TRUE(lines[27u + i].EndsWith("\"writes\":true}")) << json.Output.CStr();
+	}
 
 	const test::SProcessResult one = Run({ "help", "NewGuid" });
 	ASSERT_EQ(one.ExitCode, 0) << one.Errors.CStr();
@@ -489,6 +504,13 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 		// size --ddc (M8) takes no --target or --top: the DDC half is the BuildState's, whatever target built it.
 		{ ProjectArgument(), "size", "--ddc", "--top=2" },
 		{ ProjectArgument(), "size", "--ddc", "--target=Win64-D3D12" },
+		// The verbs that change references: how many assets, whose options, and none in a run that writes nothing.
+		{ ProjectArgument(), "replace", "/Project/A.png" },
+		{ ProjectArgument(), "consolidate", "/Project/A.png", "/Project/B.png", "/Project/C.png" },
+		{ ProjectArgument(), "consolidate", "/Project/A.png", "/Project/B.png", "--skip-unwritable" },
+		{ ProjectArgument(), "fix-references", "/Project/Немає.frt" },
+		{ ProjectArgument(), "prune-aliases", "/Project/Немає.frt" },
+		{ ProjectArgument(), "-Assets:ReadOnly=1", "fix-hints", "--dry-run" },
 	};
 	for (const std::vector<FString>& arguments : badArguments)
 	{
@@ -1454,6 +1476,197 @@ TEST_F(AssetToolRegistryTest, RefsAndReferencersListEdgesWithTheirFieldPaths)
 	EXPECT_TRUE(ambiguous.Errors.Contains("names 2 records")) << ambiguous.Errors.CStr();
 	EXPECT_EQ(RunOnProject({ "refs", "/Project/Nothing.png" }).ExitCode, 2);
 	EXPECT_EQ(RunOnProject({ "refs" }).ExitCode, 2);
+}
+
+// What a source file that another program holds names nobody knows: the verbs that take a GUID, a path or a name away wait for it.
+TEST_F(AssetToolRegistryTest, NothingThatTheCodeMayNameGoesWhileASourceFileCannotBeRead)
+{
+	const std::filesystem::path source = ProjectDir / "Source" / FStringView("Гра.cpp").ToPath();
+	WriteText(source, "int a = 1;\n");
+	const std::vector<FString> consolidate = {
+		"consolidate", "/Project/Textures/Камінь.png", "/Project/Textures/Трава.png", "--dry-run"
+	};
+	{
+		int held = -1;
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			return _wsopen_s(&held, source.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, _S_IREAD) == 0;
+		})) << "somebody else has it open";
+		for (const std::vector<FString>& arguments :
+			{ consolidate, { "prune-aliases", "/Project/Textures/Трава.png" } })
+		{
+			const test::SProcessResult result = RunOnProject(arguments);
+			EXPECT_EQ(result.ExitCode, 1) << result.Output.CStr() << result.Errors.CStr();
+			EXPECT_TRUE(result.Errors.Contains("Source/Гра.cpp' cannot be read, and may name what would go"))
+				<< result.Errors.CStr();
+		}
+		EXPECT_FALSE(RunOnProject({ "fix-hints", "--dry-run" }).Errors.Contains("may name what would go"));
+		_close(held);
+	}
+	EXPECT_FALSE(RunOnProject(consolidate).Errors.Contains("may name what would go"));
+}
+
+// The verbs that change references, as a dry run: the plan is printed, and no file of the project is touched or made, not even
+// the meta that one of them lacks.
+TEST_F(AssetToolRegistryTest, TheReferenceVerbsPrintTheirPlansAndADryRunWritesNothing)
+{
+	constexpr FStringLiteral kFormer = "0a1b2c3d4e5f40718293a4b5c6d7e8f9";
+	constexpr FStringLiteral kWall = "8f3b4c5d6e7f4a8b9c0d1e2f3a4b5c6d";
+	const std::filesystem::path content = ProjectDir / "Content";
+	WriteText(
+		content / FStringView("Textures/Трава.png.meta").ToPath(),
+		FString::Format(
+			"FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\nFormerPaths:\n  - /Project/Textures/Мох.png\n",
+			Metas[1].Guid, kFormer));
+	WriteText(
+		content / FStringView("Materials/Стіна.frt").ToPath(),
+		FString::Format(
+			"$type: frt.Material\n$version: 4\nalbedo:\n  texture: {{ $asset: {}, path: /Project/Textures/Мох.png }}\n",
+			kFormer));
+	WriteText(
+		content / FStringView("Materials/Стіна.frt.meta").ToPath(),
+		FString::Format("FormatVersion: 1\nGuid: {}\n", kWall));
+	WriteText(content / FStringView("Materials/Без мети.frt").ToPath(), "$type: frt.Material\n$version: 4\n");
+	const auto capture = [&content]
+	{
+		std::map<FString, std::vector<uint8>> files;
+		for (const auto& entry : std::filesystem::recursive_directory_iterator(content))
+		{
+			if (entry.is_regular_file())
+			{
+				files[FString::FromPath(entry.path())] =
+					platform::ReadFileBytes(entry.path()).value_or(std::vector<uint8>());
+			}
+		}
+		return files;
+	};
+	const auto before = capture();
+	const auto run = [&] (std::vector<FString> Arguments, int32 ExitCode)
+	{
+		Arguments.emplace_back("--dry-run");
+		const test::SProcessResult result = RunOnProject(Arguments);
+		EXPECT_EQ(result.ExitCode, ExitCode) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_TRUE(capture() == before) << Arguments.front().CStr();
+		return result.Output;
+	};
+
+	for (const FStringView verb : { "fix-references", "fix-hints" })
+	{
+		const FString output = run({ FString(verb) }, 0);
+		EXPECT_TRUE(output.Contains("WriteFile    /Project/Materials/Стіна.frt")) << output.CStr();
+		EXPECT_TRUE(output.Contains(FString::Format("{}: 1 file(s) would change", verb))) << output.CStr();
+		EXPECT_TRUE(run({ FString(verb), "/Project/Notes" }, 0).Contains("nothing to change"));
+	}
+	const FString pruned = run({ "prune-aliases" }, 0);
+	EXPECT_TRUE(pruned.Contains(FString::Format(
+		"{} stays in '/Project/Textures/Трава.png.meta': '/Project/Materials/Стіна.frt' still has it.", kFormer)))
+		<< pruned.CStr();
+
+	const FString replaced = run({ "replace", "/Project/Textures/Трава.png", FString(Metas[0].Guid) }, 0);
+	EXPECT_TRUE(replaced.Contains("referrer     /Project/Materials/Стіна.frt")) << replaced.CStr();
+	const FString byPath = run({ "replace", "/Project/Textures/Камінь.png", "/Project/Textures/Трава.png" }, 1);
+	EXPECT_TRUE(byPath.Contains("stays        /Project/Materials/Камінь.frtmat.yml: ")) << byPath.CStr();
+	EXPECT_TRUE(byPath.Contains("Nothing of what refers to it can be changed here")) << byPath.CStr();
+	const FString unused =
+		run({ "replace", "/Project/Materials/Стіна.frt", "/Project/Materials/Камінь.frtmat.yml" }, 0);
+	EXPECT_TRUE(unused.Contains("nothing refers to it")) << unused.CStr();
+
+	const FString gone =
+		run({ "consolidate", "/Project/Textures/Камінь.png", "/Project/Textures/Трава.png", "--json" }, 0);
+	std::vector<FString> steps;
+	for (const reflect::CDataTree& line : ParseJsonLines(gone))
+	{
+		if (JsonText(line, "kind") == "step")
+		{
+			steps.push_back(JsonText(line, "step") + " " + JsonText(line, "path"));
+		}
+	}
+	EXPECT_EQ(
+		steps,
+		std::vector<FString>({
+			"WriteFile /Project/Textures/Трава.png.meta", "Trash /Project/Textures/Камінь.png",
+			"Trash /Project/Textures/Камінь.png.meta"
+		}));
+	const FString refused = run({ "consolidate", "/Project/Textures/Камінь.png", "/Project/Materials/Стіна.frt" }, 1);
+	EXPECT_TRUE(refused.Contains("only an asset of the same type can take its place")) << refused.CStr();
+
+	// By what the texture took over it is found where it is to take a place, but nothing is done to it: that was meant for
+	// another one.
+	(void)run({ "consolidate", "/Project/Textures/Камінь.png", "/Project/Textures/Мох.png" }, 0);
+	(void)run({ "consolidate", "/Project/Textures/Камінь.png", FString(kFormer) }, 0);
+	const auto refuse = [&] (std::vector<FString> Arguments, int32 ExitCode, FStringView Why)
+	{
+		Arguments.emplace_back("--dry-run");
+		const test::SProcessResult result = RunOnProject(Arguments);
+		EXPECT_EQ(result.ExitCode, ExitCode) << Arguments[0].CStr();
+		EXPECT_TRUE((result.Output + result.Errors).Contains(Why)) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_TRUE(capture() == before) << Arguments.front().CStr();
+	};
+	const FString rock = "/Project/Textures/Камінь.png";
+	const FString goneId = "is not here any more: it was made into '/Project/Textures/Трава.png'";
+	refuse({ "consolidate", FString(kFormer), rock }, 1, goneId);
+	refuse({ "replace", FString(kFormer), rock }, 1, goneId);
+	refuse({ "prune-aliases", FString(kFormer) }, 1, goneId);
+	refuse({ "delete", FString(kFormer) }, 2, goneId);
+	refuse({ "move", FString(kFormer), "/Project/Інше/" }, 2, goneId);
+	constexpr FStringLiteral kGonePath = "any more: what was there is /Project/Textures/Трава.png now";
+	refuse({ "consolidate", "/Project/Textures/Мох.png", rock }, 2, kGonePath);
+	refuse({ "replace", "/Project/Textures/Мох.png", rock }, 2, kGonePath);
+	refuse({ "prune-aliases", "/Project/Textures/Мох.png" }, 2, kGonePath);
+}
+
+// The same verbs for good, all but the one that sends a file to the system's trash.
+TEST_F(AssetToolRegistryTest, TheReferenceVerbsWriteWhatTheyPlannedAndTellEachThingOnce)
+{
+	constexpr FStringLiteral kFormer = "0a1b2c3d4e5f40718293a4b5c6d7e8f9";
+	const FString rock(Metas[0].Guid);
+	const FString grass(Metas[1].Guid);
+	const std::filesystem::path content = ProjectDir / "Content";
+	const std::filesystem::path wall = content / FStringView("Materials/Стіна.frt").ToPath();
+	const std::filesystem::path meta = content / FStringView("Textures/Трава.png.meta").ToPath();
+	const auto writeWall = [&wall] (FStringView Guid, FStringView Hint)
+	{
+		WriteText(
+			wall,
+			FString::Format(
+				"$type: frt.Material\n$version: 4\nalbedo:\n  texture: {{ $asset: {}, path: {} }}\n", Guid, Hint));
+	};
+	const auto run = [this] (std::vector<FString> Arguments)
+	{
+		const test::SProcessResult result = RunOnProject(Arguments);
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		return result.Output + result.Errors;
+	};
+	const auto read = [] (const std::filesystem::path& Path)
+	{
+		return platform::ReadFileText(Path).value_or(FString());
+	};
+	WriteText(meta, FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\n", grass, kFormer));
+	writeWall(kFormer, "/Project/Textures/Мох.png");
+	WriteText(
+		content / FStringView("Materials/Стіна.frt.meta").ToPath(),
+		"FormatVersion: 1\nGuid: 8f3b4c5d6e7f4a8b9c0d1e2f3a4b5c6d\n");
+
+	EXPECT_TRUE(run({ "fix-hints" }).Contains("fix-hints: 1 file(s) changed"));
+	EXPECT_TRUE(read(wall).Contains(FString::Format("{{ $asset: {}, path: /Project/Textures/Трава.png }}", kFormer)))
+		<< read(wall).CStr();
+	EXPECT_TRUE(run({ "prune-aliases" }).Contains("prune-aliases: nothing to change")) << "the wall has it still";
+	EXPECT_TRUE(run({ "fix-references" }).Contains("fix-references: 1 file(s) changed"));
+	EXPECT_TRUE(read(wall).Contains(FString::Format("{{ $asset: {}, path: /Project/Textures/Трава.png }}", grass)))
+		<< read(wall).CStr();
+	EXPECT_TRUE(run({ "fix-references" }).Contains("fix-references: nothing to change"));
+	EXPECT_TRUE(run({ "prune-aliases" }).Contains("prune-aliases: 1 file(s) changed"));
+	EXPECT_FALSE(read(meta).Contains(kFormer)) << read(meta).CStr();
+
+	writeWall(rock, "/Project/Textures/Камінь.png");
+	const FString replaced = run({ "replace", rock, grass, "--skip-unwritable" });
+	EXPECT_TRUE(read(wall).Contains(FString::Format("{{ $asset: {}, path: /Project/Textures/Трава.png }}", grass)))
+		<< read(wall).CStr();
+	constexpr FStringLiteral kNote =
+		"What cannot be changed still refers to it: '/Project/Materials/Камінь.frtmat.yml'.";
+	const uint32 first = replaced.Find(kNote);
+	ASSERT_NE(first, FStringView::NotFound) << replaced.CStr();
+	EXPECT_FALSE(replaced.View().RightChop(first + 1u).Contains(kNote)) << "said twice: " << replaced.CStr();
 }
 
 // explain: every effective value with the rule file and line that set it, for a mount path or a disk path.

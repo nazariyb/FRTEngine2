@@ -278,6 +278,12 @@ int32 RunDelete (CCommandletContext& Context);
 
 // ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
 
+int32 RunReplace (CCommandletContext& Context);
+int32 RunConsolidate (CCommandletContext& Context);
+int32 RunFixHints (CCommandletContext& Context);
+int32 RunFixReferences (CCommandletContext& Context);
+int32 RunPruneAliases (CCommandletContext& Context);
+
 // ---------------- References in the source code (CodeCommandlets.cpp) ----------------
 
 struct SRegistryRun;

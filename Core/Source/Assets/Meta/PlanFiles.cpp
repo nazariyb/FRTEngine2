@@ -829,6 +829,11 @@ public:
 		Item_D found;
 		if (Item.Asset.IsValid())
 		{
+			if (FString gone = ExplainGoneAsset(*Context.View, Item.Asset.Guid); !gone.IsEmpty())
+			{
+				Refuse({}, std::move(gone));
+				return std::nullopt;
+			}
 			const std::optional<SRecordId> record = Context.View->Find(Item.Asset);
 			SAssetData data;
 			if (!record.has_value() || !Context.View->GetRecord(Context.View->GetOwner(*record), data))
@@ -1132,48 +1137,14 @@ public:
 		}
 	}
 
-	/**
-	 * Whether a file or folder at To is short enough: as a path in its mount, for every platform, and in full with its meta's,
-	 * for the trash, which would not take it back otherwise. One that was too long already may be as long elsewhere.
-	 */
 	[[nodiscard]] bool CheckLength (FStringView To, bool bFolder, FStringView Subject, FStringView From = FStringView())
 	{
-		const auto getRelativeLength = [] (FStringView Path)
+		std::optional<SDiagnostic> problem = FindLengthProblem(*Context.Mounts, To, bFolder, From);
+		if (problem.has_value())
 		{
-			FStringView mount;
-			FStringView relative;
-			return SplitMountPath(Path, mount, relative) ? relative.Len() : 0u;
-		};
-		const auto getFullLength = [this] (FStringView Path)
-		{
-			const std::optional<std::filesystem::path> absolute = GetAbsolute(Path);
-			return absolute.has_value() ? absolute->native().size() : size_t { 0u };
-		};
-		const uint32 length = getRelativeLength(To);
-		if (length > PortablePathMaxBytes && (From.IsEmpty() || getRelativeLength(From) <= PortablePathMaxBytes))
-		{
-			Refuse(
-				Subject,
-				FString::Format(
-					"'{}' would be {} UTF-8 bytes long in its mount, over the portable limit of {}",
-					unicode::ToDisplayText(To), length, PortablePathMaxBytes),
-				Path003);
-			return false;
+			Refuse(Subject, std::move(problem->Message), problem->Code);
 		}
-		const size_t limit = platform::GetTrashPathLimit();
-		const FString longest = bFolder || IsMetaPath(To) ? FString(To) : GetMetaPath(To);
-		const size_t full = getFullLength(longest);
-		if (full > limit && (From.IsEmpty() || getFullLength(From) <= limit))
-		{
-			Refuse(
-				Subject,
-				FString::Format(
-					"the full path of '{}' would have {} characters, and one that can be deleted to the Recycle Bin has {} at "
-					"most",
-					unicode::ToDisplayText(longest), full, limit));
-			return false;
-		}
-		return true;
+		return !problem.has_value();
 	}
 
 	// A step for each folder at and above Folder that is not there yet.
@@ -3956,6 +3927,43 @@ private:
  * Items name assets; Command.Edit is the change of their metas. Two keys can be changed: `RebuildNonce` (Set with a GUID, or
  * with nothing for a new random one; Reset) and `Labels` (Set with a list, AddKey and RemoveKey of `Labels.<label>`, Reset).
  */
+std::optional<SDiagnostic> FindLengthProblem (const CMountTable& Mounts, FStringView To, bool bFolder, FStringView From)
+{
+	const auto getRelativeLength = [] (FStringView Path)
+	{
+		FStringView mount;
+		FStringView relative;
+		return SplitMountPath(Path, mount, relative) ? relative.Len() : 0u;
+	};
+	const auto getFullLength = [&Mounts] (FStringView Path)
+	{
+		const std::optional<std::filesystem::path> absolute = Mounts.FromMountPath(Path);
+		return absolute.has_value() ? absolute->native().size() : size_t { 0u };
+	};
+	SDiagnostic problem;
+	const uint32 length = getRelativeLength(To);
+	if (length > PortablePathMaxBytes && (From.IsEmpty() || getRelativeLength(From) <= PortablePathMaxBytes))
+	{
+		problem.Code = Path003;
+		problem.Message = FString::Format(
+			"'{}' would be {} UTF-8 bytes long in its mount, over the portable limit of {}", unicode::ToDisplayText(To),
+			length, PortablePathMaxBytes);
+		return problem;
+	}
+	const size_t limit = platform::GetTrashPathLimit();
+	const FString longest = bFolder || IsMetaPath(To) ? FString(To) : GetMetaPath(To);
+	const size_t full = getFullLength(longest);
+	if (full > limit && (From.IsEmpty() || getFullLength(From) <= limit))
+	{
+		problem.Message = FString::Format(
+			"the full path of '{}' would have {} characters, and one that can be deleted to the Recycle Bin has {} at "
+			"most",
+			unicode::ToDisplayText(longest), full, limit);
+		return problem;
+	}
+	return std::nullopt;
+}
+
 bool PlanSetMeta (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
 {
 	Out.Op = MakeOp("set-meta");

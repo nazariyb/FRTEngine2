@@ -37,6 +37,9 @@
  */
 namespace frt::assets
 {
+class CRegistryView;
+
+
 struct SAssetCommandResult
 {
 	SVcsResult Vcs;                      // None: done (also when there was nothing to do)
@@ -257,6 +260,12 @@ struct SAssetCommand
 // "Set Stats.Health", "Add FireModes.Burst", "Move Ammo.2 to 0": a command as a person reads it (the undo menu, the status
 // line, the log).
 [[nodiscard]] FRT_CORE_API FString DescribeAssetCommand (const SAssetCommand& Command);
+
+/**
+ * Why nothing is done to the asset of that GUID: none has it, or it was made into another one, which the GUID finds now. What
+ * somebody means to do to an asset is not to be done to the one that took its place. Empty: it is there.
+ */
+[[nodiscard]] FRT_CORE_API FString ExplainGoneAsset (const CRegistryView& View, const SGuid& Guid);
 
 /**
  * The value an edit gives a new value of Type that it names no value for (CDataDocument's AddKey with no value; the

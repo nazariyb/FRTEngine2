@@ -1,7 +1,6 @@
 #include "Commandlet.h"
 
 #include <algorithm>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -9,15 +8,14 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
-#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Enum.h"
-#include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Unicode/DisplayText.h"
 
+#include "CommandRun.h"
 #include "RegistryRun.h"
 
 
@@ -96,7 +94,12 @@ struct Target_D
 			OutExit = Context.Fail(ExitUsage, FString::Format("{}: no asset has the GUID {}", Verb, Argument));
 			return std::nullopt;
 		}
-		item.Asset = data.Id;   // of today, where Argument is a former one
+		if (const FString gone = assets::ExplainGoneAsset(Run.View(), *guid); !gone.IsEmpty())
+		{
+			OutExit = Context.Fail(ExitUsage, FString::Format("{}: {}", Verb, gone));
+			return std::nullopt;
+		}
+		item.Asset = data.Id;
 		item.From = std::move(data.MountPath);
 		return item;
 	}
@@ -265,53 +268,27 @@ int32 RunFileCommand (
 	const assets::SAssetCommand& Command)
 {
 	const bool bDryRun = Context.HasOption("dry-run");
-	jobs::CWorkerPool& pool = Context.GetWorkerPool();
-	assets::CodeUses_T codeUses(*Run.Registry, pool);
-	codeUses.Pump();   // first: a pool that has nothing to do ends the wait before it asks anybody
-	const bool bCodeRead = pool.PumpUntil([&codeUses]
+	CommandRun_T commands;
+	if (const int32 result = OpenCommands(Context, Verb, Run, commands); result != ExitSuccess)
 	{
-		codeUses.Pump();
-		return codeUses.GetSnapshot() != nullptr;
-	});
-	if (!bCodeRead)
-	{
-		return Context.Fail(ExitInternalError, FString::Format("{}: the source code could not be read", Verb));
+		return result;
 	}
-	assets::AssetCommandsDesc_D desc;
-	desc.Registry = Run.Registry.get();
-	desc.WorkerPool = &pool;
-	desc.Repairs = Run.Registry->GetRepairs();
-	desc.CodeUses = &codeUses;
-	assets::AssetCommands_T commands(desc);
-
-	const uint64 planned = commands.RequestPlan(Command);
-	assets::AssetCommandOutcome_D outcome = commands.WaitFor(planned);
+	assets::AssetCommandOutcome_D outcome;
 	size_t steps = 0u;
-	std::vector<FString> told;   // by the plan: the outcome says it again
-	if (const assets::AssetCommandPlan_D* const plan = commands.GetPlan(planned))
+	if (const assets::AssetCommandPlan_D* const plan = MakePlan(commands, Command, outcome))
 	{
 		PrintPlan(Context, *plan, bDryRun);
 		steps = plan->Op.Steps.size();
-		told = plan->Notes;
-		told.insert(told.end(), plan->LeftBehind.begin(), plan->LeftBehind.end());
 	}
 	const bool bPlanned = outcome.State == assets::AssetCommandState_E::Applied;
 	bool bDone = bPlanned;
 	if (bPlanned && !bDryRun)
 	{
-		outcome = commands.WaitFor(commands.Submit(Command));
+		outcome = commands.Commands->WaitFor(commands.Commands->Submit(Command));
 		bDone = outcome.State == assets::AssetCommandState_E::Applied;
 		PrintAssets(Context, Run, outcome);
 	}
-	for (const SDiagnostic& problem : outcome.Problems)
-	{
-		const bool bTold = problem.Severity == ESeverity::Warning
-			&& std::ranges::any_of(told, [&] (const FString& Told) { return problem.Message.Contains(Told); });
-		if (!bTold)
-		{
-			PrintProblem(Context, problem);
-		}
-	}
+	PrintProblems(Context, commands, outcome);
 	if (!bPlanned && MayMeanFolder(Command))
 	{
 		Context.Print(FString::Format(
@@ -322,13 +299,7 @@ int32 RunFileCommand (
 		: bDryRun ? FString::Format("{}: {} step(s), and nothing written (a dry run)", Verb, steps)
 		: outcome.Text;
 	Context.Print(text);
-	Context.PrintJson(CJsonObject()
-		.AddString("kind", "summary")
-		.AddString("verb", Verb)
-		.AddUInt("files", steps)
-		.AddBool("dryRun", bDryRun)
-		.AddBool("done", bDone)
-		.AddString("text", text));
+	PrintSummary(Context, Verb, steps, bDone, text);
 	return bDone ? ExitSuccess : ExitProblems;
 }
 
@@ -342,17 +313,7 @@ int32 Open (
 	SRegistryRun& OutRun,
 	std::vector<assets::AssetCommandItem_D>& OutItems)
 {
-	if (Context.bReadOnly)
-	{
-		return Context.Fail(
-			ExitUsage,
-			FString::Format(
-				"{} writes files that the mount's owner writes: a read-only run (--ci, -Assets:ReadOnly=1) cannot run it",
-				Verb));
-	}
-	int32 result = OpenRegistry(
-		Context, Verb,
-		{ .bWriter = true, .bProviders = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, OutRun);
+	int32 result = OpenRegistryToWrite(Context, Verb, OutRun);
 	for (size_t index = 0u; result == ExitSuccess && index < Count; ++index)
 	{
 		std::optional<assets::AssetCommandItem_D> item =
