@@ -524,7 +524,8 @@ TEST_F(PendingLabelsTest, ResolveNowWaitsForAnExportItAsksAgainAfterACancellatio
 
 /**
  * A tool file with a meta, so the same asset at its new place, renamed while its export is under way: before the export reads it
- * (the export fails), while the export runs, and after the export's end, before it is analyzed again. The labels are kept under
+ * (the export fails), while the export runs, after the export's end, before it is analyzed again, and between the scans of its two
+ * places. The labels are kept under
  * the file's place, so each is exported once more and gets its sub-entries there.
  */
 TEST_F(PendingLabelsTest, AFileThatMovedDuringItsExportIsExportedAgainAtItsNewPlace)
@@ -581,14 +582,45 @@ TEST_F(PendingLabelsTest, AFileThatMovedDuringItsExportIsExportedAgainAtItsNewPl
 	Rescan("/Project");
 	expectLabelsAt("/Project/Море/Корабель.rtool");
 
-	// The new place scanned first: the asset is added there, and removed here in a later change set.
-	Tree->WriteProjectContent("Море/Корабель.rtool", "label hull\nlabel mast\n\n\n\n");
-	Rescan("/Project/Море/Корабель.rtool");
-	move("Море", "Озеро");
-	Rescan("/Project/Озеро");
-	Rescan("/Project/Море");
-	EXPECT_EQ(Labels->GetWaitingCount(), 1u);
-	expectLabelsAt("/Project/Озеро/Корабель.rtool");
+	// The new place scanned first: the asset is added there, and removed here in a later change set. While it is at both, its id
+	// leads to the path that sorts first, the old one: an export asked for then finds no file, and says so before that change
+	// set or after it.
+	enum class Asked_E : uint8
+	{
+		Never,
+		AndFailed,
+		AndFailsLater
+	};
+
+
+	FString at = "Море";
+	FString text = "label hull\nlabel mast\n\n\n";
+	for (const auto& [next, asked] : {
+		std::pair("Озеро", Asked_E::Never), std::pair("Пристань", Asked_E::AndFailed),
+		std::pair("Рейд", Asked_E::AndFailsLater)
+	})
+	{
+		SCOPED_TRACE(next);
+		text += "\n";
+		Tree->WriteProjectContent(at + "/Корабель.rtool", text);
+		Rescan(FString::Format("/Project/{}/Корабель.rtool", at));
+		move(at, next);
+		Rescan(FString::Format("/Project/{}", next));
+		const uint64 failed = Labels->GetCounters().Failed;
+		if (asked != Asked_E::Never)
+		{
+			Labels->Tick();
+		}
+		if (asked == Asked_E::AndFailed)
+		{
+			ASSERT_TRUE(Service->PumpUntil([&] { return Labels->GetCounters().Failed == failed + 1u; }, 30.0));
+		}
+		Rescan(FString::Format("/Project/{}", at));
+		EXPECT_EQ(Labels->GetWaitingCount(), 1u);
+		expectLabelsAt(FString::Format("/Project/{}/Корабель.rtool", next));
+		EXPECT_EQ(Labels->GetCounters().Failed, failed + (asked != Asked_E::Never ? 1u : 0u)) << "the premise";
+		at = next;
+	}
 	EXPECT_EQ(Labels->GetCounters().LabelsNotFound, 0u);
 }
 #endif
