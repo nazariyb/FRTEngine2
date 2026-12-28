@@ -1130,6 +1130,7 @@ private:
 			SLifecycleAction reGuid = MakeAction(
 				ELifecycleAction::ReGuid, Facts.LiveGuids[loser.Member->Live].MetaPath, FStringView(),
 				Facts.Safety.bDerivedAutoGuids ? loser.NewGuid : SGuid {});
+			reGuid.Winner = winnerPath;
 			reGuid.Remap.emplace_back(loser.Group->Guid, loser.NewGuid);
 			// Only losers rewritten together (the repairs as one SAssetOp, or the fix-its applied as a set) map to each other: a
 			// loser that stays as it is keeps its old GUID, so a map to its new one would point at a GUID no meta holds. And

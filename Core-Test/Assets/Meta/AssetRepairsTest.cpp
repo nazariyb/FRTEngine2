@@ -2347,6 +2347,57 @@ const bool bDedupeKillRegistered = test::RegisterChildMode("repair-dedupe-kill",
 }
 
 
+// A duplicate gets a new GUID only while the meta that is to keep the old one holds it. While that one cannot be read, its
+// record's GUID may be an old one: of two assets that swapped their names, the other would lose the last copy of its GUID.
+TEST(AssetRepairs, ADuplicateKeepsItsGuidUntilTheOneThatKeepsItIsSeenToHaveIt)
+{
+	CRepairTree tree("Переможець");
+	WritePack(tree);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CopyPack(tree);
+	rig.Scan("/Project/Pack2");
+	const std::vector<SLifecycleAction> actions = PlanPackCopy(rig);
+	ASSERT_EQ(actions.size(), 2u);
+	const auto countSteps = [&] (std::vector<SDiagnostic>& OutProblems)
+	{
+		SAssetOp op;
+		(void)PlanRepairOp(*rig.Repairs().GetWriter(), rig.View(), actions, op, OutProblems);
+		if (op.Steps.size() == 1u && op.Steps.front().Path.Contains(FStringView("Rock")))
+		{
+			const std::vector<uint8>& bytes = op.Steps.front().Bytes;
+			EXPECT_TRUE(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size()))
+				.Contains(GuidB))
+				<< "it names the one that keeps its GUID, not one that no meta gets";
+		}
+		return op.Steps.size();
+	};
+	std::vector<SDiagnostic> problems;
+	EXPECT_EQ(countSteps(problems), 2u);
+	EXPECT_TRUE(problems.empty());
+
+	for (const SLifecycleAction& action : actions)
+	{
+		ASSERT_TRUE(action.Winner.StartsWith(FStringView("/Project/Pack/"))) << action.Winner.CStr();
+		const FString winner = action.Winner.RightChop(FStringView("/Project/").Len());
+		const FString text = tree.Read(winner);
+		const FString other =
+			text.Replace(action.Remap.front().first.ToString().View(), FStringView("0f1e2d3c4b5a69788796a5b4c3d2e1f0"));
+		ASSERT_NE(other, text);
+		tree.WriteProjectContent(winner, other);
+		problems.clear();
+		EXPECT_EQ(countSteps(problems), 1u) << "it has another GUID";
+		EXPECT_EQ(problems.size(), 1u);
+		std::error_code ec;
+		std::filesystem::remove(tree.Abs(winner), ec);
+		problems.clear();
+		EXPECT_EQ(countSteps(problems), 1u) << "it cannot be read";
+		EXPECT_EQ(problems.size(), 1u);
+		tree.WriteProjectContent(winner, text);
+	}
+}
+
 TEST(AssetRepairs, EveryCrashPointOfTheDedupeOpRollsForwardToBothLosersAndOneRealKillDoesToo)
 {
 	CRepairTree tree("Збій дедуплікації");

@@ -193,8 +193,34 @@ bool PlanReGuids (
 					ToDisplayText(action.Path), oldGuid.ToString())));
 			continue;
 		}
+		// The winner's GUID is the record's, which is an old one while its meta cannot be read: two assets that swapped their
+		// names look like duplicates then, and this one may be the only file left with the GUID.
+		if (!action.Winner.IsEmpty())
+		{
+			const std::optional<SMetaParseResult> winner = ReadMeta(Writer, action.Winner);
+			if (!winner.has_value() || (winner->State == EMetaParseState::Ok && winner->Meta.Guid != oldGuid))
+			{
+				OutProblems.push_back(MakeProblem(
+					Writer, GetAssetOf(action.Path),
+					FString::Format(
+						"'{}' keeps the GUID {}: '{}' {}", ToDisplayText(action.Path), oldGuid.ToString(),
+						ToDisplayText(action.Winner),
+						winner.has_value() ? FStringView("holds another one by now") : FStringView("cannot be read"))));
+				continue;
+			}
+		}
 		losers[i].Meta = std::move(parsed->Meta);
 		losers[i].bOk = true;
+	}
+
+	// The new GUIDs of the losers that stay as they are: no meta gets one, so no reference may be mapped to it.
+	std::set<SGuid> unused;
+	for (size_t i = 0u; i < losers.size(); ++i)
+	{
+		if (!losers[i].bOk && !Actions[i].Remap.empty())
+		{
+			unused.insert(Actions[i].Remap.front().second);
+		}
 	}
 
 	// Each loser's aliases, by the loser that carries them; one two losers carry is nobody's.
@@ -229,6 +255,10 @@ bool PlanReGuids (
 		std::vector<std::pair<SGuid, SGuid>> map;
 		for (const auto& [from, to] : std::span<const std::pair<SGuid, SGuid>>(action.Remap).subspan(1u))
 		{
+			if (unused.contains(to))
+			{
+				continue;
+			}
 			const auto standIn = standIns.find(to);
 			map.emplace_back(from, standIn != standIns.end() ? standIn->second : to);
 		}
