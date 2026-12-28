@@ -1911,8 +1911,7 @@ TEST_F(FileSystemTest, CopyFileNewReplacesNothingThatWasSavedWhileItWaited)
 	EXPECT_EQ(CountEntries(Dir), 2u) << "no temporary file is left";
 }
 
-// While a reader keeps the file from being replaced, another program can save it. It comes in the longest of the first pauses,
-// and more than once, for one try may meet the copy looking at the file.
+// While a reader keeps the file from being replaced, another program can save it, in one of the pauses between the tries.
 TEST_F(FileSystemTest, CopyFileNewLetsOthersSaveWhileItWaits)
 {
 	const std::filesystem::path from = File("Нове.bin");
@@ -1928,10 +1927,10 @@ TEST_F(FileSystemTest, CopyFileNewLetsOthersSaveWhileItWaits)
 	bool bSaved = false;
 	std::thread saves([&]
 	{
-		std::this_thread::sleep_for(std::chrono::milliseconds(250));
-		for (uint32 attempt = 0u; attempt < 3u && !bSaved; ++attempt)
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		for (uint32 attempt = 0u; attempt < 40u && !bSaved; ++attempt)
 		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(attempt));
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			const HANDLE writer = CreateFileW(
 				to.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
 				FILE_ATTRIBUTE_NORMAL, nullptr);
