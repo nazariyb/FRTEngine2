@@ -1195,7 +1195,7 @@ TEST(ReplaceReferencesTest, ATableAModelAndTheCodeAreNamedBeforeTheFirstWriteAnd
 	world.WritePng("Арт/Нова.png", kGuidA, 90u);
 	world.WriteCsv("Дані/Ціни.csv", kGuidC, "Name,Damage,Icon\nBow,3,/Project/Арт/Стара.png\n");
 	world.WriteModel("Арт/Щит.gltf", kGuidD, { "Дерево=%D0%A1%D1%82%D0%B0%D1%80%D0%B0.png" });
-	world.WriteGun("Зброя/Лук.frt", kGuidE, FString::Format("Icon: {}\n", RefTo(kGuidB)));
+	world.WriteGun("Зброя/Лук.frt", kGuidE, FString::Format("# мій лук\nIcon: {}\n", RefTo(kGuidB)));
 	world.WriteGun("Зброя/Меч.frt", kGuidF, "Icon: /Project/Арт/Стара.png\n");
 	world.Open();
 	world.CodeUses = std::make_shared<const std::vector<CodeUse_D>>(
@@ -1211,6 +1211,11 @@ TEST(ReplaceReferencesTest, ATableAModelAndTheCodeAreNamedBeforeTheFirstWriteAnd
 		"/Project/Зброя/Лук.frt | "
 		"/Project/Зброя/Меч.frt (it names it by its path, not by a reference: pick it there) | "
 		"P:/Game/Source/Гра.cpp:41 (the source code names it: change it there)");
+	EXPECT_EQ(
+		Join(plan.Notes),
+		"The # comments go in '/Project/Зброя/Лук.frt': a file that the engine writes keeps none, only what stands under "
+		"$note.")
+		<< "whoever is asked about the rest hears what else is lost";
 	(void)world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)), AssetOpState_E::Refused);
 	EXPECT_EQ(world.ChangesSince(before), "");
 
@@ -2156,17 +2161,22 @@ TEST(ConfirmRenameTest, ASecondRenameKeepsTheFirstIdAndWhoeverSaysTheNameBetween
 	ReferenceWorld_T world("Двічі");
 	world.WriteCsv(
 		"Дані/Ціни.csv", kGuidA, "Name,Damage\nArbalest,3\n",
-		"SubAssets:\n  Renamed:\n    \"row:Crossbow\": \"row:Bow\"\n");
-	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Bow")));
-	world.WriteGun("Зброя/Меч.frt", kGuidD, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Crossbow")));
+		"# ціни\nSubAssets:\n  Renamed:\n    \"row:Crossbow\": \"row:Bow\"\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("# лук\nAmmo: {}\n", RefTo(kGuidA, {}, ", row: Bow")));
+	world.WriteGun("Зброя/Меч.frt", kGuidD, FString::Format("# меч\nAmmo: {}\n", RefTo(kGuidA, {}, ", row: Crossbow")));
 	world.WriteGun("Зброя/Спис.frt", kGuidE, "Ammo: \"DataTable:Ціни#Crossbow\"\n");
 	world.Open();
 	const Files_T before = world.Capture();
-	EXPECT_EQ(DescribeChoices(world.Plan(MakeConfirm(kGuidA), false)), "row:Crossbow -> row:Arbalest [row:Arbalest]");
-	const AssetCommandPlan_D plan = world.Plan(MakeConfirm(kGuidA, "row:Crossbow", "row:Arbalest"));
+	const AssetCommandPlan_D open = world.Plan(MakeConfirm(kGuidA), false);
+	EXPECT_EQ(DescribeChoices(open), "row:Crossbow -> row:Arbalest [row:Arbalest]");
 	EXPECT_EQ(
-		Join(plan.Notes),
-		"These say a name that the part had in between, and have to be changed by hand: '/Project/Зброя/Спис.frt'.");
+		Join(open.Notes),
+		"These say a name that the part had in between, and have to be changed by hand: '/Project/Зброя/Спис.frt'. | "
+		"The # comments go in '/Project/Дані/Ціни.csv.meta', '/Project/Зброя/Меч.frt': a file that the engine writes keeps "
+		"none, only what stands under $note.")
+		<< "a dialog asks with this plan, and nobody sees the next one";
+	const AssetCommandPlan_D plan = world.Plan(MakeConfirm(kGuidA, "row:Crossbow", "row:Arbalest"));
+	EXPECT_EQ(Join(plan.Notes), Join(open.Notes));
 
 	const AssetOpOutcome_D done = world.Run(MakeConfirm(kGuidA, "row:Crossbow", "row:Arbalest"));
 	const FString meta = world.Read("Дані/Ціни.csv.meta");

@@ -223,9 +223,14 @@ protected:
 		if (Out.Refusals.empty() && !Commented.empty())
 		{
 			// §3.7: what the engine writes holds no `#` comment.
+			std::vector<FString> files;
+			for (const FString& path : Commented)
+			{
+				AddOnce(files, path);
+			}
 			Note(FString::Format(
 				"The # comments go in {}: a file that the engine writes keeps none, only what stands under $note.",
-				ListNames(Commented)));
+				ListNames(files)));
 		}
 		std::ranges::sort(Out.LeftBehind);
 		const auto left = std::ranges::unique(Out.LeftBehind);
@@ -1146,7 +1151,8 @@ public:
 			AddLines(replacement);
 		}
 		SortUses();
-		return FinishLines() && End();
+		const bool bDone = FinishLines();
+		return End() && bDone;   // also of a plan that waits it is said what goes with it
 	}
 
 private:
@@ -2254,6 +2260,7 @@ private:
 		std::vector<std::pair<FString, FString>> Answers;   // the command's: old, new
 		std::map<FString, Lost_D> Lost;                     // by the label that was last the sub-asset's
 		std::vector<FString> Candidates;                    // labels that nothing refers to yet
+		std::vector<FString> Waiting;                       // the lost labels that an answer can still be given for
 		bool bListed = false;                               // everything that is gone is asked for
 		bool bAnswered = false;
 	};
@@ -2518,7 +2525,7 @@ private:
 	}
 
 	// The lines of the file's labels that are gone; true: one of them waits for an answer.
-	[[nodiscard]] bool AddChoices (const File_D& File)
+	[[nodiscard]] bool AddChoices (File_D& File)
 	{
 		const size_t first = Out.Choices.size();
 		bool bWaits = false;
@@ -2552,6 +2559,10 @@ private:
 				choice.Refusal = "nothing of its kind is new in the file";
 			}
 			bWaits = bWaits || Answer.IsEmpty();
+			if (Answer.IsEmpty() && choice.Refusal.IsEmpty())
+			{
+				File.Waiting.push_back(Label);
+			}
 		};
 		for (const auto& [old, label] : File.Answers)
 		{
@@ -2644,12 +2655,21 @@ private:
 				FollowSecondRename(File, last, older, label, changes, rewritten, stillLost);
 			}
 		}
-		if (!bChanged || !Out.Refusals.empty())
+		// A line that waits changes nothing yet, but whoever answers it is told now what goes with the answer. The label that it
+		// will be makes no difference to that.
+		for (const FString& last : File.Waiting)
+		{
+			if (const FString first = GetFirstLabel(File, last); first != last)
+			{
+				FollowSecondRename(File, last, first, first, changes, rewritten, stillLost);
+			}
+		}
+		if ((!bChanged && File.Waiting.empty()) || !Out.Refusals.empty())
 		{
 			return;
 		}
 		FString why;
-		if (!edit.Finish(File.Meta.Meta.SubAssets) || !AddMeta(File.Meta, Out.Op.Steps, why))
+		if (bChanged && (!edit.Finish(File.Meta.Meta.SubAssets) || !AddMeta(File.Meta, Out.Op.Steps, why)))
 		{
 			Refuse(File.Asset.MountPath, why.IsEmpty() ? FString("its meta cannot be written") : std::move(why));
 			return;
