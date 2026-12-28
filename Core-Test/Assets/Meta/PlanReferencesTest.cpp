@@ -9,7 +9,7 @@
 // - an alias goes only while nothing says it; with Safety.IdLedger on, the ledger has it before the meta loses it, META010 stays
 //   silent, and no undo takes a line out of the ledger;
 // - an extracted material is what the model's own was, bit for bit, and a second extraction changes nothing;
-// - a confirmed rename heals REF005 and a key of a CSV table (REF006);
+// - a confirmed rename heals REF005 and a key of a CSV table (REF006), and what the meta says of the part goes along;
 // - every one of them ends whole after a stop at any of its steps, a file that somebody saved after the plan is not trashed, and
 //   an undo gives back every byte: of one, and of any row of them (Random, seeded; FRT_RANDOM_REFERENCES sets the rounds).
 #include <gtest/gtest.h>
@@ -1814,6 +1814,77 @@ TEST(ConfirmRenameTest, APartWithoutANameIsLikeAnyOther)
 	EXPECT_EQ(DescribeChoices(world.Plan(MakeConfirm(kGuidA), false)), "material:Дуб -> material:#0 [material:#0]");
 	(void)world.Run(MakeConfirm(kGuidA, "material:Дуб", "material:#0"));
 	EXPECT_TRUE(world.EdgesOf("Зброя/Лук.frt").Contains("Look: /Project/Арт/Щит.gltf#material:#0"));
+}
+
+// The meta names a part by the label that it has now: the file that is used for it, and its settings.
+TEST(ConfirmRenameTest, WhatTheMetaSaysOfThePartIsSaidOfItsNewName)
+{
+	for (const bool bSecond : { false, true })
+	{
+		SCOPED_TRACE(bSecond ? "renamed before" : "the first time");
+		const FStringView last = bSecond ? "material:Бук" : "material:Дерево";
+		ReferenceWorld_T world("Рядки мети");
+		world.Write(
+			"Арт/Файл.frt",
+			FString::Format(
+				"$type: frt.Material\n$version: 4\nbase: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Дерево\"")),
+			kGuidB);
+		world.WriteModel(
+			"Арт/Щит.gltf", kGuidA, { "Дуб", "Залізо" },
+			FString::Format(
+				"SubAssets:\n{}  Remap:\n    \"{}\": {}\n    \"material:Залізо\": {}\n  Overrides:\n    \"{}\": {{ MaxSize: 64 "
+				"}}\n",
+				bSecond ? "  Renamed:\n    \"material:Бук\": \"material:Дерево\"\n" : "", last, RefTo(kGuidB),
+				RefTo(kGuidB), last));
+		world.Open();
+		const Files_T before = world.Capture();
+		const AssetOpOutcome_D done = world.Run(MakeConfirm(kGuidA, last, "material:Дуб"));
+		const FString meta = world.Read("Арт/Щит.gltf.meta");
+		EXPECT_TRUE(meta.Contains(FString::Format("\"material:Дуб\": {}\n", RefTo(kGuidB)))) << meta.CStr();
+		EXPECT_TRUE(meta.Contains("  Overrides:\n    \"material:Дуб\":\n      MaxSize: 64\n")) << meta.CStr();
+		EXPECT_FALSE(meta.Contains("Бук")) << meta.CStr();
+		EXPECT_LT(meta.View().Find("Дуб\": { $asset"), meta.View().Find("Залізо\": { $asset")) << "it keeps its place";
+		EXPECT_TRUE(world.EdgesOf("Арт/Щит.gltf").Contains("SubAssets.Remap.material:Дуб: /Project/Арт/Файл.frt"))
+			<< world.EdgesOf("Арт/Щит.gltf").CStr();
+		EXPECT_EQ(world.Build("/Project/Арт/Щит.gltf"), "");
+		(void)world.Undo(done);
+		EXPECT_EQ(world.ChangesSince(before), "");
+	}
+}
+
+TEST(ConfirmRenameTest, ALineOfARowKeepsItsForm)
+{
+	ReferenceWorld_T world("Рядок рядка");
+	world.WriteCsv(
+		"Дані/Ціни.csv", kGuidA, "Name,Damage\nCrossbow,3\n", "SubAssets:\n  Overrides:\n    Bow: { Note: 1 }\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Bow")));
+	world.Open();
+	(void)world.Run(MakeConfirm(kGuidA, "row:Bow", "row:Crossbow"));
+	const FString meta = world.Read("Дані/Ціни.csv.meta");
+	EXPECT_TRUE(meta.Contains("  Overrides:\n    Crossbow:\n      Note: 1\n")) << meta.CStr();
+	EXPECT_TRUE(meta.Contains("\"row:Crossbow\": \"row:Bow\"")) << meta.CStr();
+}
+
+// Somebody has given the new name a line already: that one is the newer word, and the old one is told of.
+TEST(ConfirmRenameTest, ALineThatTheNewNameHasAlreadyStays)
+{
+	ReferenceWorld_T world("Два рядки");
+	world.Write("Арт/Файл.frt", "$type: frt.Material\n$version: 4\n", kGuidB);
+	world.Write("Арт/Другий.frt", "$type: frt.Material\n$version: 4\n", kGuidD);
+	world.WriteModel(
+		"Арт/Щит.gltf", kGuidA, { "Дуб" },
+		FString::Format(
+			"SubAssets:\n  Remap:\n    \"material:Дерево\": {}\n    \"material:Дуб\": {}\n", RefTo(kGuidB),
+			RefTo(kGuidD)));
+	world.WriteGun(
+		"Зброя/Лук.frt", kGuidC, FString::Format("Look: {}\n", RefTo(kGuidA, {}, ", sub: \"material:Дерево\"")));
+	world.Open();
+	EXPECT_EQ(
+		Join(world.Plan(MakeConfirm(kGuidA, "material:Дерево", "material:Дуб")).Notes),
+		"'SubAssets.Remap' in the meta has a line for 'material:Дуб' already: the one for 'material:Дерево' stays as it is, "
+		"and does nothing.");
+	(void)world.Run(MakeConfirm(kGuidA, "material:Дерево", "material:Дуб"));
+	EXPECT_TRUE(world.EdgesOf("Арт/Щит.gltf").Contains("SubAssets.Remap.material:Дуб: /Project/Арт/Другий.frt"));
 }
 
 TEST(ConfirmRenameTest, WhereTwoMayBeMeantAPersonSaysWhich)

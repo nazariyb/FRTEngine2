@@ -54,6 +54,7 @@ constexpr FStringLiteral kAssetKey = "$asset";
 constexpr FStringLiteral kNoteKey = "$note";
 constexpr FStringLiteral kRemapKey = "Remap";
 constexpr FStringLiteral kRenamedKey = "Renamed";
+constexpr FStringLiteral kOverridesKey = "Overrides";
 // Where the field path of a reference that stands in a meta begins (ApplySubAssetOverrides).
 constexpr FStringLiteral kMetaField = "SubAssets.";
 constexpr FStringLiteral kRemapField = "SubAssets.Remap.";
@@ -2500,6 +2501,11 @@ private:
 				(void)edit.Remove(map, last.View().RightChop(kRowKind.Len()));
 			}
 			(void)edit.SetScalar(map, label, older);
+			MoveLines(File, edit, last, label);
+			if (older != last && !IsLive(File, older))
+			{
+				MoveLines(File, edit, older, label);
+			}
 			bChanged = true;
 			if (older != last)
 			{
@@ -2537,6 +2543,38 @@ private:
 				ListNames(stillLost)));
 		}
 		Out.Op.PlannedGuids.push_back(File.Asset.Id.Guid);
+	}
+
+	// What else the meta says of a part, the file that is used for it and its settings, it says by the part's label of today.
+	void MoveLines (const File_D& File, CDataTreeEdit& Edit, const FString& Old, const FString& New)
+	{
+		// A row's line has its key, with "row:" or without.
+		const std::vector<uint32> prefixes = File.bTable ? std::vector { 0u, kRowKind.Len() } : std::vector { 0u };
+		for (const FStringView section : { kRemapKey.View(), kOverridesKey.View() })
+		{
+			const uint32 map = Edit.FindChild(Edit.GetRoot(), section);
+			const auto hasLine = [&] (const FString& Label, uint32 Prefix)
+			{
+				return Edit.IsValid(Edit.FindChild(map, Label.View().RightChop(Prefix)));
+			};
+			for (const uint32 prefix : prefixes)
+			{
+				if (!hasLine(Old, prefix))
+				{
+					continue;
+				}
+				if (std::ranges::any_of(prefixes, [&] (uint32 Prefix) { return hasLine(New, Prefix); }))
+				{
+					Note(FString::Format(
+						"'SubAssets.{}' in the meta has a line for '{}' already: the one for '{}' stays as it is, and does nothing.",
+						section, ToDisplayText(New), ToDisplayText(Old)));
+				}
+				else
+				{
+					(void)Edit.Rename(map, Old.View().RightChop(prefix), New.View().RightChop(prefix));
+				}
+			}
+		}
 	}
 
 	[[nodiscard]] bool CheckAnswer (
