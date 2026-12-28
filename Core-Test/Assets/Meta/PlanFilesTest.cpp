@@ -212,35 +212,46 @@ TEST_P(FileCommandTest, IsFinishedByTheNextStartWhereverAProcessDiesInIt)
 	EXPECT_GT(stops, 1u);
 }
 
-// A refusal of the provider before the first step: nothing is written, and the outcome names the reason in its words.
+// A refusal of the provider before the first step that writes: nothing is written, and the outcome names the reason in its
+// words. (Fails when a move or a deletion that is refused at its first file ends as one that is done in part.)
 TEST_P(FileCommandTest, WritesNothingThatTheProviderRefuses)
 {
-	for (const char* call : { "CheckOut", "Move", "Delete" })
+	const FStringView name = GetParam().Name;
+	std::set<FString> refused;
+	for (const auto& [call, kind] : {
+		std::pair { "CheckOut", EAssetOpStep::WriteFile }, std::pair { "Move", EAssetOpStep::Move },
+		std::pair { "Delete", EAssetOpStep::Trash }
+	})
 	{
+		SCOPED_TRACE(call);
 		FileWorld_T world("Відмова");
 		world.WriteProject();
 		const SAssetCommand command = GetParam().Make(world);
 		world.Open();
+		const std::vector<SAssetOpStep> steps = world.Plan(command).Op.Steps;
 		const Files_D before = world.Capture();
 		world.Tree.Vcs.ClearCalls();
 		world.Tree.Vcs.Refuse(call, EVcsError::LockedByOther, "locked by Олена");
 		const AssetCommandOutcome_D outcome = world.Run(command);
-		const std::vector<test::CRecordingVcsProvider::SCall> calls = world.Tree.Vcs.GetWriteCalls();
-		const bool bAsked =
-			std::ranges::any_of(calls, [call] (const auto& Call) { return Call.Name == FStringView(call); });
-		if (!bAsked || std::ranges::none_of(calls, [] (const auto& Call) { return Call.Name != "Add"; }))
+		const bool bAsked = std::ranges::any_of(
+			world.Tree.Vcs.GetWriteCalls(), [call] (const auto& Call) { return Call.Name == FStringView(call); });
+		const auto first = std::ranges::find_if(
+			steps, [] (const SAssetOpStep& Step) { return Step.Kind != EAssetOpStep::MakeFolder; });   // it is given back
+		const bool bFirst = FStringView(call) == "CheckOut" || (first != steps.end() && first->Kind == kind);
+		if (!bAsked || !bFirst)
 		{
-			continue;   // this command does not ask for it
+			continue;   // it does not ask for it, or has written files then: the writer's own tests are about that
 		}
-		if (calls.front().Name != FStringView(call))
-		{
-			continue;   // it was refused later, when files were written already: the writer's own tests are about that
-		}
-		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused) << call << world.Describe(outcome).CStr();
+		refused.insert(call);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused) << world.Describe(outcome).CStr();
 		EXPECT_TRUE(world.Describe(outcome).Contains("Олена")) << world.Describe(outcome).CStr();
-		EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << call;
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 		EXPECT_EQ(world.Commands->DescribeUndo(), "");
 	}
+	// That each of the three was refused to somebody.
+	EXPECT_TRUE(name != "SetMeta" || refused.contains("CheckOut"));
+	EXPECT_TRUE(name != "MoveModel" || refused.contains("Move"));
+	EXPECT_TRUE(name != "DeleteFolder" || refused.contains("Delete"));
 }
 
 // A file that somebody saved after the command was planned is what he left there: it is neither moved, trashed nor written
