@@ -96,6 +96,7 @@ enum class ProblemOrigin_E : uint8
 struct BrokenReference_D
 {
 	SAssetId Missing;         // the id that it names; invalid: it names a path or a name
+	FString Text;             // that path or name, as the document has it
 	FString Label;            // the sub-asset's label or the row's key, as the document has it; empty: it has none
 	FString File;             // REF002, REF005: the mount path of the file that is there, without what is looked for in it
 	bool bRequired = false;   // its field takes no null
@@ -244,6 +245,10 @@ struct SProblemFixIt
 	SAssetCommand Command;   // Apply, Ask
 	FString Tool;            // Locate
 	FString Disabled;        // Apply, Ask, Locate: why this process cannot run it (empty: it can)
+	// An edit: what its field held when the list was made, an id or a text (neither: no matter what). It is refused where the
+	// field holds something else by now.
+	SAssetId HeldId;
+	FString HeldText;
 };
 
 
@@ -409,6 +414,7 @@ public:
 	 * Submits Fix's command (EProblemFixKind::Apply) for the entries that it was offered for. An edit opens the document if it is
 	 * not open, and is saved at once unless the document has unsaved changes besides: those are the user's to save. It waits
 	 * until nothing else is asked of the document and the fix before it is saved, so that each knows which changes are its own.
+	 * It is refused where its field has another value by now than the list has: a person may have chosen that one.
 	 */
 	void Start (
 		const SProblemFixIt& Fix,

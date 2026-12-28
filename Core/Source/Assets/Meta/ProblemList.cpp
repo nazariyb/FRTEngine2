@@ -361,6 +361,7 @@ public:
 		}
 		const auto wanted = edge->TargetPath.SplitFirst('#');
 		reference.Missing = edge->bGuidTarget ? edge->TargetId : SAssetId {};
+		reference.Text = edge->bGuidTarget ? FString() : FString(edge->TargetPath);
 		reference.Label = FString(wanted.Right);
 		reference.bRequired = IsRequired(Entry, *edge);
 		if (code == kRef001)
@@ -780,6 +781,13 @@ private:
 			: std::nullopt;
 	}
 
+	// Fix is for the reference that the list has in the field, not for what may be there by the time it is pressed.
+	void SetHeld (SProblemFixIt& Fix) const
+	{
+		Fix.HeldId = Entry.Reference.Missing;
+		Fix.HeldText = Entry.Reference.Text;
+	}
+
 	void AddCandidates ()
 	{
 		constexpr size_t kMaxOffered = 3u;
@@ -816,7 +824,7 @@ private:
 				if (std::optional<SAssetCommand> edit = MakeFieldEdit(MakeReference(*Context.View, *record));
 					edit.has_value())
 				{
-					Add(EProblemFixKind::Apply, std::move(label), text, std::move(*edit));
+					SetHeld(Add(EProblemFixKind::Apply, std::move(label), text, std::move(*edit)));
 					++offered;
 				}
 			}
@@ -842,6 +850,7 @@ private:
 		}
 		SProblemFixIt& fix = Add(EProblemFixKind::Apply, "Clear",
 			FString::Format("{} names nothing then", unicode::ToDisplayText(Problem.FieldPath)), std::move(*edit));
+		SetHeld(fix);
 		if (fix.Disabled.IsEmpty() && Entry.Reference.bRequired)
 		{
 			fix.Disabled = "the field has to name something";
@@ -1030,6 +1039,28 @@ template <typename TProblem>   // SDiagnostic, ProblemFix_D
 [[nodiscard]] ProblemKey_T MakeProblemKey (const TProblem& Problem) noexcept
 {
 	return { Problem.Code, Problem.Subject, Problem.FieldPath, Problem.Message };
+}
+
+// Whether the field that Fix edits still holds what the list had there.
+[[nodiscard]] bool HoldsStill (const CDataDocument& Document, const SProblemFixIt& Fix)
+{
+	const reflect::HDataNode own = Document.GetOwnNode(Fix.Command.Target);
+	reflect::HDataNode value = own.IsValid() ? own.Find(Fix.Command.Edit.FieldPath) : reflect::HDataNode();
+	if (own.IsValid() && !value.IsValid() && Fix.Command.Target.SubId != 0u)
+	{
+		// What a row does not say itself it has from its table.
+		const reflect::HDataNode defaults = Document.GetTree().GetRoot().FindChild("Defaults");
+		value = defaults.IsValid() ? defaults.Find(Fix.Command.Edit.FieldPath) : defaults;
+	}
+	if (!value.IsValid())
+	{
+		return false;
+	}
+	if (SArchiveRef reference; Fix.HeldId.IsValid())
+	{
+		return reflect::ReadAssetRefNode(value, reference) && reference.Id == Fix.HeldId;
+	}
+	return Fix.HeldText.IsEmpty() || (value.IsScalar() && value.GetText() == Fix.HeldText);
 }
 
 // Why the command did not do what Fix asked for: what it says of that very file, else the first thing that went wrong.
@@ -1640,6 +1671,12 @@ void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Docum
 		{
 			fix.State = ProblemFixState_E::Refused;
 			fix.Text = problem.Message;
+			continue;
+		}
+		if (!HoldsStill(*open, *edit))
+		{
+			fix.State = ProblemFixState_E::Refused;
+			fix.Text = "nothing was changed: the field has another value by now";
 			continue;
 		}
 		fix.bLeftUnsaved = open->IsDirty();

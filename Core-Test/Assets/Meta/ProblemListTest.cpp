@@ -2032,6 +2032,80 @@ TEST(ProblemList, AnEditThatIsAskedForAroundAFixIsNotSavedWithIt)
 	}
 }
 
+// The list may be a second old, and the document may have changes that no list sees. A button that was made for the old value
+// takes nothing else away.
+TEST(ProblemList, AFixOfAFieldThatHasAnotherValueByNowIsRefused)
+{
+	for (const bool bApplied : { true, false })
+	{
+		SCOPED_TRACE(bApplied ? "in the document" : "asked for");
+		BrokenProject_T project;
+		CProblemTree& tree = project.Tree;
+		const FString lost = FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid);
+		project.WriteAsset("Materials/Іржавий.frt", MaterialText(lost));
+		project.WriteAsset("Materials/Шляхом.frt", MaterialText("/Project/Textures/Іржа.png"));
+		project.WriteAsset("Data/Скриня.frt", "$type: ProblemTest.Chest\nСтаре: 3\n");
+		FixWorld_T world(tree, project.Vcs);
+		ASSERT_TRUE(world.Rig.bOpened);
+		world.List();
+		const FString good = FString::Format("{{ $asset: {}, path: /Project/Textures/Камінь.png }}", GuidA);
+		for (const FStringView path : { FStringView("Materials/Іржавий.frt"), FStringView("Materials/Шляхом.frt") })
+		{
+			for (const FStringView label : { FStringView("Clear"), FStringView("Use Іржа.png") })
+			{
+				SCOPED_TRACE(FString::Format("{} {}", path, label).CStr());
+				const SProblemEntry entry = TakeProblem(world.Entries, kRef001, P(path), "albedo.texture");
+				ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+				const SProblemFixIt fix = world.FindFix(entry, label);
+				ASSERT_EQ(fix.Label, label) << DescribeFixes(GetProblemFixIts(entry, world.Context())).CStr();
+				SDiagnostic problem;
+				ASSERT_NE(world.Documents.Open(entry.Id, entry.Asset, &problem), nullptr) << problem.Message.CStr();
+				(void)world.Edit(entry.Id, "albedo.texture", good);
+				if (bApplied)
+				{
+					ASSERT_TRUE(world.Settle());
+				}
+				world.Press(entry, fix);
+				const FString value(
+					world.Documents.Find(entry.Id)->GetTree().GetRoot().Find("albedo.texture.$asset").GetText());
+				EXPECT_EQ(value, GuidA) << "somebody chose it";
+				const ProblemFix_D* const left = world.Fixes.Find(entry.Problem);
+				ASSERT_NE(left, nullptr);
+				EXPECT_EQ(left->State, ProblemFixState_E::Refused);
+				EXPECT_TRUE(left->Text.Contains("another value")) << left->Text.CStr();
+			}
+		}
+	}
+}
+
+// What a row does not say itself it has from its table's defaults: such a field is changed in the row.
+TEST(ProblemList, AFieldThatARowHasFromTheDefaultsIsClearedInTheRow)
+{
+	BrokenProject_T project;
+	project.WriteAsset("Data/Добра.frt", "$type: ProblemTest.Chest\n");
+	const FString lost = "06d1a2b3c4d5e6f708192a3b4c5d6e7f";
+	project.WriteAsset(
+		"Data/Скарби.frt",
+		FString::Format(
+			"$type: frt.DataTable\n$rowType: ProblemTest.Hoard\n"
+			"Defaults:\n  Icon: {{ $asset: {}, path: /Project/Data/Нема.frt }}\nRows:\n  A:\n    Stats: {{}}\n",
+			lost));
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const FString path = P("Data/Скарби.frt");
+	const SProblemEntry entry = TakeProblem(world.Entries, kRef001, path, "Rows.A.Icon");
+	ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+	world.Press(entry, world.FindFix(entry, "Clear"));
+	if (const ProblemFix_D* const fix = world.Fixes.Find(entry.Problem); fix != nullptr)
+	{
+		EXPECT_EQ(fix->State, ProblemFixState_E::Fixing) << fix->Text.CStr();
+	}
+	world.List();
+	EXPECT_FALSE(TakeProblem(world.Entries, kRef001, path, "Rows.A.Icon").Id.IsValid());
+	EXPECT_TRUE(project.Tree.Read("Data/Скарби.frt").Contains(lost)) << "the defaults are other rows' too";
+}
+
 // Only a list that was made after the command ended says what it did.
 TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNothing)
 {
