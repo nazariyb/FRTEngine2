@@ -15,6 +15,7 @@
 #include "Assets/Browsing/AssetTile.h"
 #include "Assets/Browsing/BrowserActions.h"
 #include "Assets/Browsing/BrowserList.h"
+#include "Assets/Browsing/FolderSteps.h"
 #include "Assets/Browsing/FolderTrails.h"
 #include "Assets/Browsing/FolderTree.h"
 #include "Assets/Browsing/NavigationHistory.h"
@@ -146,6 +147,7 @@ private:
 	{
 		uint64 Ticket = 0u;
 		std::shared_ptr<const assets::CRegistryView> ViewBefore;   // not null
+		bool bMovesTaken = false;                                  // into Moves
 		bool bEnded = false;
 		// ---- of one that ended ----
 		double Since = 0.0;
@@ -171,12 +173,13 @@ private:
 	};
 
 
-	// A folder that a command of the browser moved. What names it by its path follows, also through an undo.
+	// A folder that a command moves, or an undo, whoever gave it. What names it by its path here follows once, when the
+	// registry has it at its new place: after that another folder may get the old name.
 	struct FolderMove_D
 	{
-		FString From;
-		FString To;
-		bool bDone = false;
+		assets::FolderStep_D Step;
+		uint64 Ticket = 0u;
+		std::optional<double> Until;   // the end of the wait for the registry; nullopt: the command has not ended
 	};
 
 
@@ -206,8 +209,7 @@ private:
 	// Entries: what is selected; whether a path in it changed.
 	bool FollowMoves (const AssetBrowserHost_H& Host, std::vector<assets::SelectionEntry_D>& Entries);
 	bool FollowMove (
-		FStringView From,
-		FStringView To,
+		const assets::FolderStep_D& Step,
 		const AssetBrowserHost_H& Host,
 		std::vector<assets::SelectionEntry_D>& Entries);
 	// Every folder that is named by its path here, at the end of a frame.
@@ -294,7 +296,7 @@ private:
 	ImVec4 PaneRect;   // of what is beside the tree
 
 	// ---- what the commands do ----
-	std::vector<FolderMove_D> Moves;   // the newest last
+	std::vector<FolderMove_D> Moves;   // that nothing has followed yet, the newest last
 	assets::FolderTrails_T Trails;     // what others do to the folders
 	std::vector<FString> Trailed;
 	uint64 TrailedSelection = ~0ull;

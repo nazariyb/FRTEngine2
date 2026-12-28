@@ -10,8 +10,10 @@
 #include "UI/Assets/BrowserTestWorld.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <atomic>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <optional>
 
 #include "TestCommon.h"
@@ -19,6 +21,7 @@
 #include "Assets/Browsing/EditorAssetState.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommandRunner.h"
+#include "Jobs/WorkerPool.h"
 #include "UI/Assets/AssetBrowser.h"
 
 using namespace frt;
@@ -33,7 +36,8 @@ using test::Names_T;
 // The browser over the small project, and an editor behind it that carries out the commands on the registry at once.
 struct BrowserWorld_T : test::BrowserHands_A
 {
-	BrowserWorld_T ()
+	explicit BrowserWorld_T (jobs::CWorkerPool* Pool = nullptr)
+		: BrowserHands_A(Pool)
 	{
 		State.TileSize = 6.0f;
 		DrawContent = [this] { WithHost([this] (const ui::AssetBrowserHost_H& Host) { Browser.Draw(Host); }); };
@@ -80,8 +84,19 @@ struct BrowserWorld_T : test::BrowserHands_A
 	// ---- the editor ----
 	void Take (SAssetCommand Command)
 	{
+		if (bCancelDialogs)
+		{
+			return;
+		}
 		Commands.push_back(Command);
 		Outcomes.push_back({ .State = AssetCommandState_E::Queued, .Text = "Working." });
+		for (const AssetCommandItem_D& item : Command.Items)
+		{
+			if (Command.Kind == AssetCommandKind_E::Move && !item.Asset.IsValid())
+			{
+				Outcomes.back().Moved.push_back({ item.From, item.To });
+			}
+		}
 		Waiting.push_back(std::move(Command));
 		if (!bHoldCommands)
 		{
@@ -108,7 +123,9 @@ struct BrowserWorld_T : test::BrowserHands_A
 				Apply(command, item, delta);
 			}
 		}
-		Outcomes[Outcomes.size() - Waiting.size() - 1u] = Outcome;
+		AssetCommandOutcome_D& ended = Outcomes[Outcomes.size() - Waiting.size() - 1u];
+		Outcome.Moved = std::move(ended.Moved);
+		ended = Outcome;
 		Written.push_back(std::move(delta));
 		if (!bHoldFiles)
 		{
@@ -236,11 +253,34 @@ struct BrowserWorld_T : test::BrowserHands_A
 	Names_T Opened;
 	Names_T OpenedFiles;
 	FString PickedFor;
-	bool bHoldCommands = false;   // until Finish
-	bool bHoldFiles = false;      // what a command wrote, until ReadFiles
+	bool bHoldCommands = false;    // until Finish
+	bool bHoldFiles = false;       // what a command wrote, until ReadFiles
+	bool bCancelDialogs = false;   // no command comes out of the dialog that asked about it
 	bool bInspectable = true;
 	bool bScanning = false;
 	FString EngineHint;
+};
+
+
+// A pool with one worker, which does nothing while it is held.
+struct HeldPool_T
+{
+	~HeldPool_T () { Release(); }
+
+	void Hold ()
+	{
+		*bHeld = true;
+		Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [held = bHeld] { held->wait(true); });
+	}
+
+	void Release ()
+	{
+		*bHeld = false;
+		bHeld->notify_all();
+	}
+
+	std::shared_ptr<std::atomic<bool>> bHeld = std::make_shared<std::atomic<bool>>(false);
+	jobs::CWorkerPool Pool { { .ThreadCount = 1u } };
 };
 
 
@@ -1791,5 +1831,95 @@ TEST(AssetBrowserTest, TheWayToAFolderThatIsGoneEndsAtTheNearestOne)
 	world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.GoBack(Host); });
 	world.Run(3u);
 	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages) << "no place was made of the one that is gone";
+}
+
+TEST(AssetBrowserTest, AFolderWithAnOldNameIsAnotherFolder)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	world.ClickOn(world.TileAt("/Project/Models/Old"));
+	world.Do(BrowserAction_E::Rename);
+	world.Type("Kept");
+	world.Press(ImGuiKey_Enter);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Kept" }));
+	world.Do(BrowserAction_E::NewFolder);
+	world.Type("Old");
+	world.Press(ImGuiKey_Enter);
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Old" })) << "it is new, whatever had its name before";
+
+	// The first one goes, outside the editor: nothing says that the other one is it.
+	world.ClickOn(world.TileAt("/Project/Models/Kept"));
+	SRegistryDelta gone;
+	gone.FileRemoves.push_back("/Project/Models/Kept/M_Rust.frt");
+	gone.FolderRemoves.push_back("/Project/Models/Kept");
+	world.Store.Commit(std::move(gone));
+	world.Run(3u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "/Project/Models/Kept" })) << "it may come back at once";
+	world.Run(200u);
+	EXPECT_EQ(world.SelectedNames(), Names_T {});
+}
+
+TEST(AssetBrowserTest, AMoveThatWasCancelledOrRefusedLeadsNowhere)
+{
+	FRT_TEST_MEMORY_POOL();
+	for (const bool bRefused : { false, true })
+	{
+		BrowserWorld_T world;
+		world.GoTo(kModels);
+		world.bCancelDialogs = !bRefused;
+		world.bHoldCommands = true;
+		world.DragTo(world.TileAt("/Project/Models/Old"), world.RowAt("/Project/Data"));
+		if (bRefused)
+		{
+			ASSERT_EQ(world.Commands.size(), 1u);
+			world.Finish(true);
+			world.Run(3u);
+		}
+		world.bCancelDialogs = false;
+		world.bHoldCommands = false;
+		world.Wait();
+		ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+		world.DragTo(world.TileAt("/Project/Models/Old"), world.RowAt("/Project/Data"));
+		ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+		world.Run(30u);
+		ASSERT_TRUE(world.View().FindFolder("/Project/Data/Old"));
+		world.GoTo("/Project/Models/Old");
+		SRegistryDelta gone;
+		gone.FileRemoves.push_back("/Project/Models/Old/M_Rust.frt");
+		gone.FolderRemoves.push_back("/Project/Models/Old");
+		world.Store.Commit(std::move(gone));
+		world.Run(3u);
+		EXPECT_EQ(world.Browser.GetSearch().Folder, kModels) << "not into the copy: " << bRefused;
+	}
+}
+
+TEST(AssetBrowserTest, AFolderWithoutAnAssetIsFollowedWhoeverMovesIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Empty" });
+	world.Store.Commit(std::move(delta));
+	world.GoTo("/Project/Empty");
+	const auto move = [&] (const char* From, const char* To)
+	{
+		SAssetCommand command;
+		command.Kind = AssetCommandKind_E::Move;
+		command.Items.push_back({ .From = From, .To = To });
+		world.Take(std::move(command));
+	};
+	move("/Project/Empty", "/Project/Data/Empty");
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Data/Empty");
+	// While another tab is in front, too.
+	const std::function<void()> content = std::exchange(world.DrawContent, [] {});
+	move("/Project/Data/Empty", "/Project/Images/Empty");
+	world.Run(5u);
+	world.DrawContent = content;
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, "/Project/Images/Empty");
 }
 #endif

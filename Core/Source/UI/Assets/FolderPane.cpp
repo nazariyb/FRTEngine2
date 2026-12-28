@@ -8,6 +8,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // the row that the keyboard came to
 
+#include "Assets/Browsing/FolderSteps.h"
 #include "Assets/Registry/RegistryView.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
@@ -65,19 +66,18 @@ void FolderPane_T::DropGone (const assets::CRegistryView& View, std::vector<FStr
 	}
 }
 
-void FolderPane_T::Follow (FStringView From, FStringView To, std::vector<FString>& Expanded)
+void FolderPane_T::Follow (const assets::FolderStep_D& Step, std::vector<FString>& Expanded)
 {
 	ReadExpanded(Expanded);
 	std::vector<FString> moved;
 	std::erase_if(Open, [&] (const FString& Folder)
 	{
-		const FStringView path = Folder;
-		if (path != From && !(path.StartsWith(From) && path[From.Len()] == '/'))
+		std::optional<FString> path = assets::FollowStep(Folder, Step);
+		if (path)
 		{
-			return false;
+			moved.push_back(std::move(*path));
 		}
-		moved.push_back(FString(To) + path.RightChop(From.Len()));
-		return true;
+		return path.has_value();
 	});
 	if (!moved.empty())
 	{

@@ -3,6 +3,7 @@
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
 
 #include <algorithm>
+#include <ranges>
 #include <utility>
 
 #include "imgui.h"
@@ -23,9 +24,9 @@ namespace
 {
 constexpr double kNoticeSeconds = 8.0;    // as long as the line about a command that went well
 constexpr double kMadePatience = 2.0;     // for what a command made to come into the view
+constexpr double kMoveSeconds = 10.0;     // for the folders that a command moved, which may have many files
 constexpr double kTargetSeconds = 0.25;   // how old an answer about many assets may be
 constexpr size_t kFewTargets = 64u;       // so many are looked at in every frame
-constexpr size_t kMaxFolderMoves = 32u;
 
 [[nodiscard]] FString GetPathOf (const assets::CRegistryView& View, const assets::SelectionEntry_D& Entry)
 {
@@ -44,16 +45,6 @@ constexpr size_t kMaxFolderMoves = 32u;
 	assets::SFolderData folder;
 	const std::optional<uint32> row = View.FindFolder(Folder);
 	return row && View.GetFolder(*row, folder) && folder.RuleFile != assets::InvalidRow;
-}
-
-// Path with From at its beginning replaced by To; nullopt: it is not at or below From.
-[[nodiscard]] std::optional<FString> MovePath (FStringView Path, FStringView From, FStringView To)
-{
-	if (Path != From && !(Path.StartsWith(From) && Path.Len() > From.Len() && Path[From.Len()] == '/'))
-	{
-		return std::nullopt;
-	}
-	return FString(To) + Path.RightChop(From.Len());
 }
 }
 
@@ -296,35 +287,32 @@ void AssetBrowser_T::NoteFocused (const AssetBrowserHost_H& Host)
 
 bool AssetBrowser_T::FollowMoves (const AssetBrowserHost_H& Host, std::vector<assets::SelectionEntry_D>& Entries)
 {
+	const double now = ImGui::GetTime();
 	bool bMoved = false;
-	for (FolderMove_D& move : Moves)
+	std::erase_if(Moves, [&] (const FolderMove_D& Move)
 	{
-		const bool bAtFrom = Host.View->FindFolder(move.From).has_value();
-		const bool bAtTo = Host.View->FindFolder(move.To).has_value();
-		if (bAtFrom == bAtTo || bAtTo == move.bDone)
+		if (Move.Until && now > *Move.Until)
 		{
-			continue;
+			return true;
 		}
-		move.bDone = bAtTo;
-		// An undo goes the other way.
-		bMoved =
-			FollowMove(move.bDone ? move.From : move.To, move.bDone ? move.To : move.From, Host, Entries) || bMoved;
-	}
-	for (const assets::FolderStep_D& step : Trails.Follow(*Host.View, ImGui::GetTime()))
+		const bool bThere = !Host.View->FindFolder(Move.Step.From) && Host.View->FindFolder(Move.Step.To);
+		bMoved = (bThere && FollowMove(Move.Step, Host, Entries)) || bMoved;
+		return bThere;
+	});
+	for (const assets::FolderStep_D& step : Trails.Follow(*Host.View, now))
 	{
-		bMoved = FollowMove(step.From, step.To, Host, Entries) || bMoved;
+		bMoved = FollowMove(step, Host, Entries) || bMoved;
 	}
 	return bMoved;
 }
 
 bool AssetBrowser_T::FollowMove (
-	FStringView From,
-	FStringView To,
+	const assets::FolderStep_D& Step,
 	const AssetBrowserHost_H& Host,
 	std::vector<assets::SelectionEntry_D>& Entries)
 {
-	Tree.Follow(From, To, Host.State.ExpandedFolders);
-	if (const std::optional<FString> folder = MovePath(Search.Folder, From, To))
+	Tree.Follow(Step, Host.State.ExpandedFolders);
+	if (const std::optional<FString> folder = assets::FollowStep(Search.Folder, Step))
 	{
 		assets::BrowserSearch_D search = Search;
 		search.Folder = *folder;
@@ -332,21 +320,12 @@ bool AssetBrowser_T::FollowMove (
 	}
 	if (const NameEdit_D* const edit = NameField.GetEdit(); edit != nullptr && !edit->Entry.Asset.IsValid())
 	{
-		if (const std::optional<FString> path = MovePath(edit->IsNew() ? edit->Folder : edit->Path, From, To))
+		if (const std::optional<FString> path = assets::FollowStep(edit->IsNew() ? edit->Folder : edit->Path, Step))
 		{
 			NameField.MoveTo(*path);
 		}
 	}
-	bool bMoved = false;
-	for (assets::SelectionEntry_D& entry : Entries)
-	{
-		if (std::optional<FString> path = entry.Asset.IsValid() ? std::nullopt : MovePath(entry.Path, From, To))
-		{
-			entry.Path = std::move(*path);
-			bMoved = true;
-		}
-	}
-	return bMoved;
+	return assets::FollowStep(Entries, Step);
 }
 
 void AssetBrowser_T::RememberFolders (const AssetBrowserHost_H& Host)
@@ -471,22 +450,6 @@ void AssetBrowser_T::Run (assets::SAssetCommand Command, const AssetBrowserHost_
 	if (!Host.Run)
 	{
 		return;
-	}
-	if (Command.Kind == assets::AssetCommandKind_E::Move)
-	{
-		for (const assets::AssetCommandItem_D& item : Command.Items)
-		{
-			if (!item.Asset.IsValid() && Host.View->FindFolder(item.From))
-			{
-				std::erase_if(
-					Moves, [&] (const FolderMove_D& Move) { return Move.From == item.From && Move.To == item.To; });
-				Moves.push_back({ item.From, item.To });
-			}
-		}
-		if (Moves.size() > kMaxFolderMoves)
-		{
-			Moves.erase(Moves.begin(), Moves.end() - static_cast<std::ptrdiff_t>(kMaxFolderMoves));
-		}
 	}
 	Notice = {};
 	Host.Run(std::move(Command));
@@ -813,6 +776,13 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 			return false;
 		}
 		assets::AssetCommandOutcome_D outcome = Host.GetCommandOutcome(Watch.Ticket);
+		if (!std::exchange(Watch.bMovesTaken, true))
+		{
+			for (const assets::FolderStep_D& step : outcome.Moved)
+			{
+				Moves.push_back({ step, Watch.Ticket });
+			}
+		}
 		if (outcome.State == Queued || outcome.State == Running)
 		{
 			bAtWork = true;
@@ -821,6 +791,11 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 		// A plan that was made says nothing. Of a command that was at work when the browser refused something, only what
 		// went wrong is worth more than the reason of that.
 		bNews = bNews || (!outcome.Text.IsEmpty() && (Watch.Ticket > Notice.After || outcome.State != Applied));
+		const auto isItsOwn = [&Watch] (const FolderMove_D& Move) { return Move.Ticket == Watch.Ticket; };
+		for (FolderMove_D& move : Moves | std::views::filter(isItsOwn))
+		{
+			move.Until = outcome.State == Applied ? now + kMoveSeconds : -1.0;   // or it moved nothing
+		}
 		// What ended while nobody saw the browser is no news: something else may be selected and worked on by now.
 		if (outcome.State != Applied || bWasHidden)
 		{
@@ -830,18 +805,14 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 		Watch.bEnded = true;
 		Watch.Since = now;
 		Watch.Text = std::move(outcome.Text);
-		const bool bAssets = !outcome.Assets.empty();
+		// What was moved into a new folder is not new, and what is selected follows it by itself.
+		const bool bMoves = !outcome.Assets.empty() || !outcome.Moved.empty();
 		Watch.Made = std::move(outcome.Assets);
 		std::erase_if(
 			Watch.Made, [&] (const assets::SAssetId& Asset) { return Watch.ViewBefore->Find(Asset).has_value(); });
-		// What was moved into a new folder is not new, and what is selected follows it by itself.
-		const bool bMoved = bAssets && Watch.Made.empty();
-		std::erase_if(outcome.Folders, [&] (const FString& Folder)
+		std::erase_if(outcome.Folders, [&, bNothingNew = bMoves && Watch.Made.empty()] (const FString& Folder)
 		{
-			return bMoved || Watch.ViewBefore->FindFolder(Folder)
-				|| std::ranges::any_of(
-					Moves,
-					[&Folder] (const FolderMove_D& Move) { return Move.From == Folder || Move.To == Folder; });
+			return bNothingNew || Watch.ViewBefore->FindFolder(Folder);
 		});
 		Watch.Folders = std::move(outcome.Folders);
 		return Watch.Made.empty() && Watch.Folders.empty();
@@ -1107,8 +1078,8 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 {
 	NameField.BeginFrame();
 	Start(Host);
+	WatchCommands(Host);   // what moves is known before the registry has it elsewhere
 	FollowView(Host);
-	WatchCommands(Host);
 	ShowMade(Host);
 	(void)Folders.Update(Host.View);
 	if (GetDraggedAssets() == nullptr && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))

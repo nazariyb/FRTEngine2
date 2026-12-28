@@ -21,6 +21,12 @@
  * The folders of all mounts as a tree. Dev builds only; in Headless builds, which have no ImGui, nothing here is defined.
  */
 #if FRT_WITH_DEV_TOOLS
+namespace frt::assets
+{
+struct FolderStep_D;
+}
+
+
 namespace frt::ui
 {
 // What the tree shows. The functions are called while Draw runs and not after it.
@@ -63,8 +69,8 @@ public:
 	void ExpandAll (FStringView Folder) { ToExpand = FString(Folder); }
 	// What is open and not in View is forgotten, in Expanded too: once, when View has everything that is there.
 	void DropGone (const assets::CRegistryView& View, std::vector<FString>& Expanded);
-	// The folder at From is at To now: what was open there is open, in Expanded too, which is the host's.
-	void Follow (FStringView From, FStringView To, std::vector<FString>& Expanded);
+	// What was open in the folder of Step is open where it is now, in Expanded too, which is the host's.
+	void Follow (const assets::FolderStep_D& Step, std::vector<FString>& Expanded);
 	// Of the last frame: whether the tree had the keyboard.
 	[[nodiscard]] bool IsPaneFocused () const noexcept { return bPaneFocused; }
 	// Whose row was drawn at that point of the screen in the last frame; null: none.
