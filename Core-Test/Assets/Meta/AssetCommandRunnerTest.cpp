@@ -551,6 +551,27 @@ TEST(AssetCommandRunnerTest, WhatADocumentRefusesIsRefusedAsAWholeAndNamed)
 	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
 }
 
+// An edit of several assets of which one is read-only changes none of them. (Fails when only the edit of one asset is tried
+// before it is asked for: the first has it then, and the command says that it was refused.)
+TEST(AssetCommandRunnerTest, AnEditThatOneOfSeveralAssetsCannotTakeChangesNone)
+{
+	test::documents::OpenDocuments_T world("Кілька", { "Лук", "Меч" });
+	world.SetDamage(0u, "24");
+	world.ReadOnlyReason = "locked by Олена";
+	const AssetCommandOutcome_D locked =
+		world.Commands->WaitFor(world.Commands->Submit(world.MakeEdit(world.Ids[1], "Damage", "25")));
+	EXPECT_EQ(locked.State, AssetCommandState_E::Refused);
+	ASSERT_TRUE(world.Get(1u).IsReadOnly());
+
+	SAssetCommand both = world.MakeEdit({}, "Damage", "30");
+	both.Items = { { .Asset = world.Ids[0] }, { .Asset = world.Ids[1] } };
+	const AssetCommandOutcome_D outcome = world.Commands->WaitFor(world.Commands->Submit(both));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(outcome.Text.Contains("Меч.frt") && outcome.Text.Contains("Олена")) << outcome.Text.CStr();
+	EXPECT_EQ(world.GetDamage(0u), "24");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Лук.frt");
+}
+
 TEST(AssetCommandRunnerTest, ASaveThatOneFileRefusesWritesTheOthersAndSaysWhich)
 {
 	test::documents::OpenDocuments_T world("Чужі зміни", { "Лук", "Меч" });

@@ -1327,10 +1327,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		RequestEdits(Ticket, edits);
 	}
 
-	// Edits as requests to their documents: all of them or, where one refuses at once, none.
+	// Edits as requests to their documents. One that a document refuses at once keeps all of them from being made; one that
+	// can only be refused when its turn comes, behind others, is told of then, and those made by then stay.
 	void RequestEdits (Ticket_T& Ticket, const std::vector<std::pair<SAssetId, reflect::SReflectedEdit>>& Edits)
 	{
 		std::vector<SAssetCommand> commands;
+		std::set<SGuid> asked;
 		for (const auto& [target, edit] : Edits)
 		{
 			SAssetCommand& command = commands.emplace_back();
@@ -1349,7 +1351,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				AddProblem(Ticket, document->GetMountPath(), DescribeHolder(*holder));
 			}
 			// Behind a request that waits, and behind an earlier edit of this command, only the document can say it.
-			else if (!Desc.Documents->HasPending(target) && Edits.size() == 1u && !document->CanApply(command, &error))
+			else if (asked.insert(target.Guid).second && !Desc.Documents->HasPending(target)
+				&& !document->CanApply(command, &error))
 			{
 				AddProblem(Ticket, document->GetMountPath(), error);
 			}
