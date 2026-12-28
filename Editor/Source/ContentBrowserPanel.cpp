@@ -249,6 +249,12 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 	host.ShowInExplorer = [this, &Context] (FStringView MountPath) { ShowInExplorer(Context, MountPath); };
 	host.OpenFile = [this, &Context] (FStringView MountPath) { OpenFile(Context, MountPath); };
 	host.Explain = [this, &Context] (const assets::SelectionEntry_D& Entry) { Explain(Context, Entry); };
+	host.ShowReferences = [&Context] (const assets::SelectionEntry_D& Entry)
+	{
+		Context.Selection.Select({ Entry });   // which the viewer follows
+		Context.Panels.ReferenceViewer.bOpen = true;
+		ImGui::SetWindowFocus(ReferenceViewerPanel_T::kName);
+	};
 	host.ReadSaved = [this] { ReadSaved(); };
 	host.Save = [this, &Context] (const assets::SDataViewSettings& Search) { return Save(Context, Search); };
 	host.FindPicture = [&Context] (const assets::SAssetId& Asset) { return Context.Panels.Thumbnails.Find(Asset); };
