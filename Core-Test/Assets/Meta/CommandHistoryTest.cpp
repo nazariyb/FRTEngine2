@@ -455,6 +455,8 @@ TEST(CommandHistoryTest, ACommandThatStoppedHalfwayIsFinishedOrEndedByACommandTo
 			world.Commands->Submit(MakeFileCommand(AssetCommandKind_E::Move, kBow, "/Project/Нове/Лук.frt")));
 		repairs.GetWriter()->SetStopAfterStepForTest(~0u);
 		EXPECT_EQ(stopped.State, AssetCommandState_E::NotApplied);
+		EXPECT_TRUE(stopped.Text.Contains("\"Retry\" or \"Abandon\" in the Asset problems panel"))
+			<< stopped.Text.CStr();
 		const std::vector<UnfinishedOp_D> unfinished = repairs.GetUnfinishedOps();
 		ASSERT_EQ(unfinished.size(), 1u);
 		EXPECT_EQ(world.Commands->DescribeUndo(), "Move Лук.frt to Нове");

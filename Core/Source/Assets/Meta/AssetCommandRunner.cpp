@@ -52,6 +52,8 @@ namespace
 {
 constexpr FStringView kClosing = "the project is closing";
 constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or revert them";
+// How somebody goes on with an operation that cannot.
+constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
 // Of the newest 64 results that the build service keeps.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 
@@ -2016,6 +2018,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			problems.back().Message += FString::Format(" (planned again {} times)", Outcome.Replans);
 		}
+		if (Outcome.State == AssetOpState_E::Unfinished)
+		{
+			Ticket.Remark = FString::Format(". It stopped halfway: choose {}", kWayOut);
+		}
 	}
 
 	// What an operation that is done says beside it: a file that the version control system did not take, or one that was
@@ -2227,7 +2233,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (entry->bUnfinished)
 		{
-			AddProblem(Ticket, {}, "it stopped halfway: have it finished, or end it, first");
+			AddProblem(Ticket, {}, FString::Format("it stopped halfway: choose {} first", kWayOut));
 			End(Ticket);
 			return;
 		}
