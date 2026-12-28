@@ -150,6 +150,7 @@ struct DocumentPart_D
 	SAssetId Id;
 	FString Path;   // to name it when it is closed
 	std::vector<std::shared_ptr<const DocumentRequest_D>> Requests;
+	bool bDropped = false;   // its steps are gone: it was reverted or closed after them
 };
 
 
@@ -2346,7 +2347,21 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		return Selected;
 	}
 
-	virtual void OnStepsDropped (const SAssetId& Document) override { History.DropDocument(Document); }
+	virtual void OnStepsDropped (const SAssetId& Document) override
+	{
+		History.DropDocument(Document);
+		// The entry of a command that has not ended lists its steps only then. What it asked for and is not done yet comes
+		// after this, and stays.
+		for (Ticket_T& ticket : Tickets)
+		{
+			for (DocumentPart_D& part : ticket.Documents)
+			{
+				part.bDropped = part.bDropped
+					|| (part.Id.Guid == Document.Guid
+						&& std::ranges::all_of(part.Requests, &DocumentRequest_D::bEnded));
+			}
+		}
+	}
 
 	// ---- What is no operation ----
 
@@ -2547,7 +2562,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			{
 				AddProblem(Ticket, part.Path, request.Reason);
 			}
-			else
+			else if (!part.bDropped)
 			{
 				entry.Documents.push_back(part.Id);
 			}

@@ -175,6 +175,22 @@ TEST(CommandHistoryTest, AStaleEntryLeavesWithItsReasonAndALockedOneStays)
 	EXPECT_EQ(world.Commands->DescribeRedo(), "");
 }
 
+// A document that is reverted right behind an edit of it has no step of that edit: undo takes the command before. (Fails when
+// an edit that still waits for its end gets its entry whatever became of the document's steps.)
+TEST(CommandHistoryTest, AnEditThatWasRevertedInTheSameFrameIsNoStep)
+{
+	OpenDocuments_T world("Повернуто", { "Лук", "Меч" });
+	world.SetDamage(1u, "25");
+	const uint64 edit = world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "24"));
+	world.Documents.RequestRevert(world.Ids[0]);
+	EXPECT_EQ(world.Commands->WaitFor(edit).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "10");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Меч.frt");
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Undo()).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(1u), "10");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "");
+}
+
 // Somebody writes a file of a command while it runs, after others of its files were changed: what is done of it is told, the
 // documents and the history know it, and nothing of it is done twice. What somebody has written stays as he left it, and what
 // lies beside it with it: undo takes the rest back, and where there is no rest nothing is offered. (Fails when the operation is
