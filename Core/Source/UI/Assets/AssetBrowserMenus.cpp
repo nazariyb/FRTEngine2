@@ -294,6 +294,22 @@ void AssetBrowser_T::DrawCreateMenu (FStringView Folder, const AssetBrowserHost_
 	}
 }
 
+void AssetBrowser_T::DrawCreatePopup (const AssetBrowserHost_H& Host)
+{
+	if (!ImGui::BeginPopup(kCreateMenu))
+	{
+		return;
+	}
+	const FString folder(GetHere());
+	DrawCreateMenu(folder, Host);
+	ImGui::Separator();
+	if (ImGui::MenuItem(GetActionLabel(assets::BrowserAction_E::NewFolder).GetData()))
+	{
+		OpenNew(nullptr, {}, Host);
+	}
+	ImGui::EndPopup();
+}
+
 void AssetBrowser_T::DrawFolderMenu (FStringView Folder, const AssetBrowserHost_H& Host)
 {
 	using enum assets::BrowserAction_E;
@@ -623,17 +639,7 @@ void AssetBrowser_T::DrawButtons (const AssetBrowserHost_H& Host, bool bIcons)
 	{
 		ImGui::OpenPopup(kCreateMenu);
 	}
-	if (ImGui::BeginPopup(kCreateMenu))
-	{
-		const FString folder(GetHere());
-		DrawCreateMenu(folder, Host);
-		ImGui::Separator();
-		if (ImGui::MenuItem(GetActionLabel(assets::BrowserAction_E::NewFolder).GetData()))
-		{
-			OpenNew(nullptr, {}, Host);
-		}
-		ImGui::EndPopup();
-	}
+	DrawCreatePopup(Host);
 	ImGui::SameLine();
 	if (DrawButton(kImportButton, bIcons, refusal) && Host.PickFiles)
 	{
@@ -761,11 +767,7 @@ void AssetBrowser_T::DrawEmpty (const AssetBrowserHost_H& Host)
 		{
 			ImGui::OpenPopup(kCreateMenu);
 		}
-		if (ImGui::BeginPopup(kCreateMenu))
-		{
-			DrawCreateMenu(FString(GetHere()), Host);
-			ImGui::EndPopup();
-		}
+		DrawCreatePopup(Host);
 		ImGui::SameLine();
 		TextUnformatted("or");
 		SameLineFor("Import...");
@@ -773,6 +775,8 @@ void AssetBrowser_T::DrawEmpty (const AssetBrowserHost_H& Host)
 		{
 			Host.PickFiles(GetHere());
 		}
+		ImGui::SameLine(0.0f, 0.0f);
+		TextUnformatted(".");
 	}
 	ImGui::PopTextWrapPos();
 }

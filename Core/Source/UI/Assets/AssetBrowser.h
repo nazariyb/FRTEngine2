@@ -241,6 +241,8 @@ private:
 	void DrawAssetMenu (const AssetBrowserHost_H& Host);
 	void DrawFolderMenu (FStringView Folder, const AssetBrowserHost_H& Host);
 	void DrawCreateMenu (FStringView Folder, const AssetBrowserHost_H& Host);
+	// Behind the buttons that open it, each in a window of its own: files, and a folder.
+	void DrawCreatePopup (const AssetBrowserHost_H& Host);
 	void DrawTypeMenu (const assets::CreateKind_D& Kind, FStringView Folder, const AssetBrowserHost_H& Host);
 	void DrawSavedMenu (const AssetBrowserHost_H& Host);
 	void ApplySaved (const assets::SDataViewSettings& Saved, const AssetBrowserHost_H& Host);

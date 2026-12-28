@@ -1741,4 +1741,20 @@ TEST(AssetBrowserTest, WhereNothingCanBeWrittenItSaysWhatHelps)
 	world.Do(BrowserAction_E::Delete);
 	EXPECT_EQ(world.Browser.GetNotice(), "Delete: /Engine is read-only. File > Edit engine content allows it");
 }
+
+TEST(AssetBrowserTest, AnEmptyFolderOffersWhatAFullOneDoes)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	SRegistryDelta delta;
+	delta.FolderUpserts.push_back({ .MountPath = "/Project/Empty" });
+	world.Store.Commit(std::move(delta));
+	world.GoTo("/Project/Empty");
+	const FString text = world.Read();
+	EXPECT_TRUE(text.View().Contains("[ Import... ] .")) << text.CStr();
+	world.PressButton("Create", "##assets");
+	world.Choose("New folder");
+	EXPECT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_TRUE(world.Browser.GetNameField().GetEdit()->bFolder);
+}
 #endif
