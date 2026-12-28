@@ -464,21 +464,30 @@ assets::BrowserTargets_D AssetBrowser_T::MakeFolderTargets (FStringView Folder, 
 
 const assets::BrowserTargets_D& AssetBrowser_T::GetTargets (const AssetBrowserHost_H& Host)
 {
-	const bool bTree = Tree.IsPaneFocused();
-	const std::vector<assets::SelectionEntry_D> folder { { {}, FString(GetHere()) } };
-	const std::vector<assets::SelectionEntry_D>& entries = !bTree ? Pane.GetShownSelection(Host.Selection) : folder;
+	if (Tree.IsPaneFocused())
+	{
+		const std::vector<assets::SelectionEntry_D> folder { { {}, FString(GetHere()) } };
+		return GetTargetsOf(folder, nullptr, Host);
+	}
+	return GetTargetsOf(Pane.GetShownSelection(Host.Selection), Host.Selection.GetFocused(), Host);
+}
+
+const assets::BrowserTargets_D& AssetBrowser_T::GetTargetsOf (
+	const std::vector<assets::SelectionEntry_D>& Entries,
+	const assets::SelectionEntry_D* Focused,
+	const AssetBrowserHost_H& Host)
+{
 	const double now = ImGui::GetTime();
-	const bool bSame = bTree == bTargetsOfTree && TargetsRevision == Host.View->GetRevision()
-		&& TargetEntries == entries && entries.size() > kFewTargets && now - TargetsSince < kTargetSeconds;
+	const assets::SelectionEntry_D focused = Focused != nullptr ? *Focused : assets::SelectionEntry_D {};
+	const bool bSame = TargetsRevision == Host.View->GetRevision() && Entries.size() > kFewTargets
+		&& now - TargetsSince < kTargetSeconds && TargetFocused == focused && TargetEntries == Entries;
 	if (!bSame)
 	{
-		TargetEntries = entries;
-		Targets = bTree
-			? MakeFolderTargets(GetHere(), Host)
-			: assets::MakeBrowserTargets(Host.Facts, entries, Host.Selection.GetFocused());
+		TargetEntries = Entries;
+		TargetFocused = focused;
+		Targets = assets::MakeBrowserTargets(Host.Facts, Entries, Focused);
 		TargetsRevision = Host.View->GetRevision();
 		TargetsSince = now;
-		bTargetsOfTree = bTree;
 	}
 	return Targets;
 }
@@ -999,7 +1008,7 @@ void AssetBrowser_T::DrawAssetPane (const AssetBrowserHost_H& Host, float Height
 			.IsTouched = Host.Facts.IsTouched,
 			.FindPicture = Host.FindPicture,
 			.DrawMenu = [&] { DrawAssetMenu(Host); },
-			.DrawFolderMenu = [&] { DrawFolderMenu(GetHere(), Host); },
+			.DrawFolderMenu = [&] { DrawPlaceMenu(Host); },
 			.DrawEmpty = [&] { DrawEmpty(Host); },
 			.Drops = MakeDrops(Host),
 			.NameField = NameField,

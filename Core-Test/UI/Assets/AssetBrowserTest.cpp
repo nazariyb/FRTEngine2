@@ -1814,4 +1814,26 @@ TEST(AssetBrowserTest, AWalkThroughTheTreeIsOnePlaceToGoBackTo)
 	EXPECT_EQ(back(), "/Project") << "where the walk began";
 	EXPECT_EQ(back(), "/Project/Models/Old");
 }
+
+TEST(AssetBrowserTest, AnOpenMenuKeepsWhatItWasOpenedFor)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.ClickRightOn(world.TileAt(kRock2));
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
+	world.Selection.Select({ world.At(kRock10) });   // a command, an undo, another panel
+	world.Run(3u);
+	world.bHoldCommands = true;
+	world.Choose("Duplicate");
+	ASSERT_EQ(world.Commands.size(), 1u);
+	EXPECT_EQ(world.Commands[0].Items[0].Asset, world.IdOf(kRock2));
+	// What it was opened for is gone.
+	world.ClickRightOn(world.TileAt(kRock2));
+	SRegistryDelta delta;
+	delta.FileRemoves.push_back(kRock2);
+	world.Store.Commit(std::move(delta));
+	world.Run(3u);
+	EXPECT_TRUE(ImGui::GetCurrentContext()->OpenPopupStack.empty());
+}
 #endif

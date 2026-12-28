@@ -178,7 +178,14 @@ bool AssetBrowser_T::DrawAction (
 void AssetBrowser_T::DrawAssetMenu (const AssetBrowserHost_H& Host)
 {
 	using enum assets::BrowserAction_E;
-	const assets::BrowserTargets_D targets = GetTargets(Host);
+	// A command that ends, an undo or another panel may select something else while it is open.
+	if (ImGui::IsWindowAppearing())
+	{
+		const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
+		MenuEntries = Pane.GetShownSelection(Host.Selection);
+		MenuFocused = focused != nullptr ? *focused : assets::SelectionEntry_D {};
+	}
+	const assets::BrowserTargets_D targets = GetTargetsOf(MenuEntries, &MenuFocused, Host);
 	if (targets.Entries.empty())
 	{
 		ImGui::CloseCurrentPopup();
@@ -313,14 +320,39 @@ void AssetBrowser_T::DrawCreatePopup (const AssetBrowserHost_H& Host)
 	{
 		return;
 	}
-	const FString folder(GetHere());
-	DrawCreateMenu(folder, Host);
-	ImGui::Separator();
-	if (ImGui::MenuItem(GetActionLabel(assets::BrowserAction_E::NewFolder).GetData()))
+	if (KeepMenuFolder(Host))
 	{
-		OpenNew(nullptr, {}, Host);
+		const FString folder = MenuFolder;
+		DrawCreateMenu(folder, Host);
+		ImGui::Separator();
+		if (ImGui::MenuItem(GetActionLabel(assets::BrowserAction_E::NewFolder).GetData()))
+		{
+			DoFor(assets::BrowserAction_E::NewFolder, MakeFolderTargets(folder, Host), Host);
+		}
 	}
 	ImGui::EndPopup();
+}
+
+bool AssetBrowser_T::KeepMenuFolder (const AssetBrowserHost_H& Host)
+{
+	if (ImGui::IsWindowAppearing())
+	{
+		MenuFolder = FString(GetHere());
+	}
+	if (MenuFolder.IsEmpty() || Host.View->FindFolder(MenuFolder))
+	{
+		return true;
+	}
+	ImGui::CloseCurrentPopup();
+	return false;
+}
+
+void AssetBrowser_T::DrawPlaceMenu (const AssetBrowserHost_H& Host)
+{
+	if (KeepMenuFolder(Host))
+	{
+		DrawFolderMenu(FString(MenuFolder), Host);
+	}
 }
 
 void AssetBrowser_T::DrawFolderMenu (FStringView Folder, const AssetBrowserHost_H& Host)

@@ -224,6 +224,10 @@ private:
 	void Say (FString Text, bool bRefused);
 	[[nodiscard]] assets::BrowserTargets_D MakeFolderTargets (FStringView Folder, const AssetBrowserHost_H& Host) const;
 	const assets::BrowserTargets_D& GetTargets (const AssetBrowserHost_H& Host);
+	const assets::BrowserTargets_D& GetTargetsOf (
+		const std::vector<assets::SelectionEntry_D>& Entries,
+		const assets::SelectionEntry_D* Focused,
+		const AssetBrowserHost_H& Host);
 
 	// ---- how it looks (AssetBrowserMenus.cpp has the menus) ----
 	void DrawTop (const AssetBrowserHost_H& Host, bool bNarrow);
@@ -240,6 +244,10 @@ private:
 		const AssetBrowserHost_H& Host);
 	void DrawAssetMenu (const AssetBrowserHost_H& Host);
 	void DrawFolderMenu (FStringView Folder, const AssetBrowserHost_H& Host);
+	// Of the folder that is shown, beside everything in it.
+	void DrawPlaceMenu (const AssetBrowserHost_H& Host);
+	// Keeps the folder that the popup was opened in; false: it is gone, and so is the popup.
+	bool KeepMenuFolder (const AssetBrowserHost_H& Host);
 	void DrawCreateMenu (FStringView Folder, const AssetBrowserHost_H& Host);
 	// Behind the buttons that open it, each in a window of its own: files, and a folder.
 	void DrawCreatePopup (const AssetBrowserHost_H& Host);
@@ -287,9 +295,14 @@ private:
 	// ---- the targets of the menus and keys, as long as nothing changes ----
 	assets::BrowserTargets_D Targets;
 	std::vector<assets::SelectionEntry_D> TargetEntries;
+	assets::SelectionEntry_D TargetFocused;
 	uint64 TargetsRevision = ~0ull;
 	double TargetsSince = -1.0;
-	bool bTargetsOfTree = false;
+
+	// ---- what the open menu was opened for, whatever is selected or shown since ----
+	std::vector<assets::SelectionEntry_D> MenuEntries;
+	assets::SelectionEntry_D MenuFocused;
+	FString MenuFolder;   // of the menu of the empty place, and of the one that creates something
 
 	// ---- the drop under the mouse ----
 	assets::BrowserDrop_D Drop;
