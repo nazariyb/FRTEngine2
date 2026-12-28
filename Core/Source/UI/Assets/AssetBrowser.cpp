@@ -91,7 +91,7 @@ FString AssetBrowser_T::GetQuery () const
 void AssetBrowser_T::Say (FString Text, bool bRefused)
 {
 	Notice = { std::move(Text), bRefused, std::nullopt, ImGui::GetTime() };
-	Notice.After = LastTicket;
+	Notice.After = bRefused ? LastTicket : 0u;
 }
 
 
@@ -853,8 +853,8 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	{
 		awaited.Since = bAtWork || bAsked ? now : awaited.Since;
 	}
-	// What the browser itself refused leaves the line to the commands that came after it.
-	if (bNews && Notice.bRefused)
+	// What the browser itself said leaves the line to the commands that came after it.
+	if (bNews)
 	{
 		Notice = {};
 	}

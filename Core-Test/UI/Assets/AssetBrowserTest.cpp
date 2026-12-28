@@ -971,6 +971,22 @@ TEST(AssetBrowserTest, ARefusalOfTheBrowserGoesWithTheNextCommand)
 	EXPECT_EQ(world.Browser.GetNotice(), reason);
 }
 
+TEST(AssetBrowserTest, WhereAThingWentIsSaidUntilTheNextCommand)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	world.Take(MakeCreateCommand("/Project/Models/M_New.frt", "frt.Material"));
+	world.Run(30u);
+	EXPECT_EQ(world.Browser.GetNotice(), "Done. It is in /Project/Models.");
+	SAssetCommand gone;
+	gone.Kind = AssetCommandKind_E::Delete;
+	gone.Items.push_back({ .From = "/Project/Models" });
+	world.Take(std::move(gone));
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetNotice(), "") << "it is not there any more, and the line says what was done last";
+}
+
 TEST(AssetBrowserTest, ACopyOfAFolderIsOneThingWhereverItLies)
 {
 	FRT_TEST_MEMORY_POOL();
