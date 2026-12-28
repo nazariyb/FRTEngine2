@@ -249,6 +249,14 @@ void PrintAssets (const CCommandletContext& Context, SRegistryRun& Run, const as
 	}
 }
 
+// Whether the one file of Command would get a name that a folder has: "Textures" for "rock.png".
+[[nodiscard]] bool MayMeanFolder (const assets::SAssetCommand& Command)
+{
+	return Command.Items.size() == 1u && !Command.Items.front().To.IsEmpty()
+		&& assets::GetMountPathLeaf(Command.Items.front().From).Contains('.')
+		&& !assets::GetMountPathLeaf(Command.Items.front().To).Contains('.');
+}
+
 // Plans Command and says what somebody should know of it; unless this is a dry run, runs it.
 int32 RunFileCommand (
 	CCommandletContext& Context,
@@ -295,6 +303,12 @@ int32 RunFileCommand (
 	for (const SDiagnostic& problem : outcome.Problems)
 	{
 		PrintProblem(Context, problem);
+	}
+	if (!bPlanned && MayMeanFolder(Command))
+	{
+		Context.Print(FString::Format(
+			"  {} is the new name of the file here: end it with '/' for a new folder",
+			ToDisplayText(Command.Items.front().To)));
 	}
 	const FString text = !bPlanned ? FString::Format("{}: refused, and nothing written", Verb)
 		: bDryRun ? FString::Format("{}: {} step(s), and nothing written (a dry run)", Verb, steps)

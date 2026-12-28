@@ -603,6 +603,41 @@ TEST(PlanFilesTest, ANameThatCannotBeHadIsRefusedWithItsReason)
 	EXPECT_EQ(world.GuidAt("/Project/Дерево.png"), MakeId(1u));
 }
 
+// An asset that would be none at its new place is not moved or copied there by name; what comes along in a folder goes, and the
+// plan says what becomes of it. (Fails when nobody asks the rules about the new place.)
+TEST(PlanFilesTest, AnAssetIsNotMovedToWhereItWouldBeNone)
+{
+	FileWorld_T world("Не ресурс");
+	world.WriteProject();
+	world.Tree.Write("/Project/Чернетки/Assets.yml", "FormatVersion: 1\nScan:\n  Exclude: [ \"*.png\" ]\n");
+	world.Open();
+	const Files_D before = world.Capture();
+	for (const AssetCommandKind_E kind : { AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate })
+	{
+		for (const char* to : { "/Project/Тека", "/Project/Дерево.xyz", "/Project/Чернетки/Дерево.png" })
+		{
+			SCOPED_TRACE(to);
+			const AssetCommandPlan_D plan = world.Plan(MakeCommand(kind, { OfAsset(1u, to) }));
+			ASSERT_EQ(plan.Refusals.size(), 1u);
+			EXPECT_TRUE(plan.Refusals[0].Message.Contains("it would be no asset")) << world.Describe(plan).CStr();
+			EXPECT_TRUE(plan.Refusals[0].Message.Contains(FStringView(to))) << world.Describe(plan).CStr();
+		}
+		const AssetCommandPlan_D folder =
+			world.Plan(MakeCommand(kind, { OfPath("/Project/Модель", "/Project/Чернетки/Модель") }));
+		EXPECT_TRUE(folder.Refusals.empty()) << world.Describe(folder).CStr();
+		EXPECT_TRUE(std::ranges::any_of(folder.Notes, [] (const FString& Note)
+		{
+			return Note.Contains("/Project/Чернетки/Модель/Текстури/Кора.png") && Note.Contains("it will be no asset");
+		}));
+	}
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	// The rules that a folder brings hold for what comes with it, and what is no asset goes where it is told.
+	world.Tree.Write("/Project/Модель/Assets.yml", "FormatVersion: 1\nScan:\n  Exclude: [ \"Кора.png\" ]\n");
+	EXPECT_TRUE(
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Модель/читай.xyz", "/Project/читай") }))
+			.Refusals.empty());
+}
+
 // One Move of the provider for the file and its meta, the identity stays, and no list remembers a name that is the same.
 TEST(PlanFilesTest, ARenameInTheCaseOnlyIsOneMoveAndRemembersNothing)
 {

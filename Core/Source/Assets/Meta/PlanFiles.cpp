@@ -1488,18 +1488,85 @@ public:
 	}
 
 	// What the rules make of a file at MountPath; nullopt: they leave it out.
-	[[nodiscard]] std::optional<EFileClass> Classify (FStringView MountPath) const
+	[[nodiscard]] std::optional<EFileClass> Classify (FStringView MountPath)
 	{
 		if (Context.Rules == nullptr)
 		{
 			return EFileClass::Asset;
 		}
-		std::vector<SDiagnostic> problems;   // of the rule files, which the scan reports
-		const std::shared_ptr<const SScanScope> scope =
-			Context.Rules->OpenFolderScope(GetMountPathParent(MountPath), problems);
+		const FString folder(GetMountPathParent(MountPath));
+		const auto [found, bNew] = ScopesHere.try_emplace(folder);
+		if (bNew)
+		{
+			std::vector<SDiagnostic> problems;   // of the rule files, which the scan reports
+			found->second = Context.Rules->OpenFolderScope(folder, problems);
+		}
+		const std::shared_ptr<const SScanScope>& scope = found->second;
 		const std::optional<SFileVerdict> verdict =
 			scope != nullptr ? Context.Rules->Classify(*scope, MountPath) : std::nullopt;
 		return verdict.has_value() ? std::optional(verdict->Class) : std::nullopt;
+	}
+
+	// The file at From goes to To, and if it is a folder's rule file, its rules with it. Before anything is classified there.
+	void AddNewFile (const std::filesystem::path& From, FStringView To)
+	{
+		if (IsRuleFileName(GetMountPathLeaf(To)))
+		{
+			const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(From);
+			NewRules.emplace(
+				FString(GetMountPathParent(To)).FoldCase(), bytes.has_value() ? ToText(*bytes) : FString());
+		}
+	}
+
+	/**
+	 * What the rules make of a new file, those of the folders that come with it included. Such rule files are read by an
+	 * engine of the plan's own: the one of the project keeps what it knows of folders that are there.
+	 */
+	[[nodiscard]] std::optional<EFileClass> ClassifyNew (const FString& Path)
+	{
+		if (NewRules.empty() || Context.Rules == nullptr)
+		{
+			return Classify(Path);
+		}
+		if (OwnRules == nullptr)
+		{
+			OwnRules = std::make_unique<CRulesEngine>(*Context.Mounts, Context.Rules->GetOptions());
+			OwnRules->LoadMountRules();
+		}
+		const std::shared_ptr<const SScanScope> scope = GetScope(FString(GetMountPathParent(Path)));
+		const std::optional<SFileVerdict> verdict = scope != nullptr ? OwnRules->Classify(*scope, Path) : std::nullopt;
+		return verdict.has_value() ? std::optional(verdict->Class) : std::nullopt;
+	}
+
+	/**
+	 * An asset goes from From to To, and is found there again only if it is one there too. bNamed: the command names the file
+	 * itself, and is refused then; what comes along with a folder goes all the same, and a note says what becomes of it. False:
+	 * it is an asset, and would be none.
+	 */
+	[[nodiscard]] bool CheckNewPlace (const FString& From, const FString& To, bool bNamed)
+	{
+		if (!GetsMeta(GetClass(From)))
+		{
+			return true;
+		}
+		const std::optional<EFileClass> there = ClassifyNew(To);
+		if (there.has_value() && GetsMeta(*there))
+		{
+			return true;
+		}
+		const FString place = unicode::ToDisplayText(To);
+		const FString why = there.has_value() && *there == EFileClass::Unclaimed
+			? FString::Format("no importer takes a file called '{}'", place)
+			: FString::Format("the rules of its folder leave '{}' out", place);
+		if (bNamed)
+		{
+			Refuse(From, why + ": it would be no asset");
+		}
+		else
+		{
+			Note(why + ": it will be no asset");
+		}
+		return false;
 	}
 
 	// MountPath with each folder above it that is there in the disk's spelling.
@@ -1590,6 +1657,41 @@ private:
 		return true;
 	}
 
+	[[nodiscard]] std::shared_ptr<const SScanScope> GetScope (const FString& Folder)
+	{
+		const auto [found, bNew] = Scopes.try_emplace(Folder.FoldCase());
+		if (!bNew)
+		{
+			return found->second;
+		}
+		std::vector<SDiagnostic> problems;   // the scan's to report, once the files are there
+		uint64 hash = 0u;
+		const auto own = NewRules.find(Folder.FoldCase());
+		std::shared_ptr<const SScanScope> scope;
+		if (own != NewRules.end())
+		{
+			scope = OwnRules->EnterFolderFromText(GetOuterScope(Folder), Folder, own->second.View(), hash, problems);
+		}
+		else if (FindEntry(Folder) == nullptr && !IsMountRoot(Folder))
+		{
+			scope = OwnRules->EnterFolderFromText(GetOuterScope(Folder), Folder, std::nullopt, hash, problems);
+		}
+		else
+		{
+			scope = OwnRules->OpenFolderScope(Folder, problems);
+		}
+		Scopes[Folder.FoldCase()] = scope;
+		return scope;
+	}
+
+	[[nodiscard]] std::shared_ptr<const SScanScope> GetOuterScope (const FString& Folder)
+	{
+		std::vector<SDiagnostic> problems;
+		return IsMountRoot(Folder)
+			? OwnRules->OpenScope(Folder, problems)
+			: GetScope(FString(GetMountPathParent(Folder)));
+	}
+
 	[[nodiscard]] static FString GetNameKey (FStringView Alias, FStringView Name)
 	{
 		return FString::Format("{}:{}", Alias, Name).FoldCase();
@@ -1603,6 +1705,10 @@ private:
 	std::unordered_map<FString, std::vector<SRecordId>> CompanionUsers;
 	bool bNamesRead = false;
 	bool bCompanionsRead = false;
+	std::unordered_map<FString, std::shared_ptr<const SScanScope>> ScopesHere;   // by folder: as the rules are now
+	std::unordered_map<FString, FString> NewRules;                               // folded folder -> the rule file it gets
+	std::unique_ptr<CRulesEngine> OwnRules;                                      // with NewRules
+	std::unordered_map<FString, std::shared_ptr<const SScanScope>> Scopes;       // of OwnRules, by folded folder
 };
 
 
@@ -1629,6 +1735,10 @@ public:
 		for (const Root_D& root : Roots)
 		{
 			PlaceRoot(root);
+		}
+		if (Out.Refusals.empty())
+		{
+			CheckNewPlaces();
 		}
 		if (Out.Refusals.empty())
 		{
@@ -1747,6 +1857,29 @@ private:
 		if (moved.Record.has_value())
 		{
 			MovedRecords.insert(GetGuid(*moved.Record));
+		}
+	}
+
+	void CheckNewPlaces ()
+	{
+		std::unordered_set<FString> named;
+		for (const Root_D& root : Roots)
+		{
+			if (!root.Item.bFolder)
+			{
+				named.insert(root.Item.Path);
+			}
+		}
+		for (const Moved_D& moved : Files)
+		{
+			if (const std::optional<std::filesystem::path> file = GetAbsolute(moved.From))
+			{
+				AddNewFile(*file, moved.To);
+			}
+		}
+		for (const Moved_D& moved : Files)
+		{
+			(void)CheckNewPlace(moved.From, moved.To, named.contains(moved.From));
 		}
 	}
 
@@ -2545,6 +2678,10 @@ public:
 		}
 		if (Out.Refusals.empty())
 		{
+			CheckNewPlaces();
+		}
+		if (Out.Refusals.empty())
+		{
 			ReadMetas();
 		}
 		if (Out.Refusals.empty())
@@ -2565,6 +2702,7 @@ private:
 		std::optional<SAssetMeta> NewMeta;
 		FString Folder;   // the folder that is copied with it; empty: the file alone
 		FString NewFolder;
+		bool bAsset = true;   // false: an asset, and its copy is none
 	};
 
 
@@ -2689,10 +2827,29 @@ private:
 
 	// ---- Identities ----
 
+	void CheckNewPlaces ()
+	{
+		for (const Copy_D& copy : Copies)
+		{
+			if (const std::optional<std::filesystem::path> file = GetAbsolute(copy.From))
+			{
+				AddNewFile(*file, copy.To);
+			}
+		}
+		for (Copy_D& copy : Copies)
+		{
+			copy.bAsset = CheckNewPlace(copy.From, copy.To, copy.Folder.IsEmpty());
+		}
+	}
+
 	void ReadMetas ()
 	{
 		for (Copy_D& copy : Copies)
 		{
+			if (!copy.bAsset)
+			{
+				continue;   // nothing gets a meta that is no asset
+			}
 			SAssetMeta meta;
 			if (copy.Meta.has_value())
 			{
@@ -3574,6 +3731,10 @@ private:
 				}
 			}
 		};
+		for (const File_D& file : Files)
+		{
+			AddNewFile(file.From, file.To);
+		}
 		for (File_D& file : Files)
 		{
 			const std::optional<EFileClass> made = ClassifyNew(file.To);
@@ -3648,75 +3809,6 @@ private:
 				}
 			}
 		}
-	}
-
-	/**
-	 * What the rules make of a new file, those of the folders that come with it included. Such rule files are read by an
-	 * engine of the plan's own: the one of the project keeps what it knows of folders that are there.
-	 */
-	[[nodiscard]] std::optional<EFileClass> ClassifyNew (const FString& Path)
-	{
-		if (!bRulesRead)
-		{
-			bRulesRead = true;
-			for (const File_D& file : Files)
-			{
-				if (IsRuleFileName(GetMountPathLeaf(file.To)))
-				{
-					const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file.From);
-					NewRules.emplace(
-						FString(GetMountPathParent(file.To)).FoldCase(),
-						bytes.has_value() ? ToText(*bytes) : FString());
-				}
-			}
-			if (!NewRules.empty() && Context.Rules != nullptr)
-			{
-				OwnRules = std::make_unique<CRulesEngine>(*Context.Mounts, Context.Rules->GetOptions());
-				OwnRules->LoadMountRules();
-			}
-		}
-		if (OwnRules == nullptr)
-		{
-			return Classify(Path);
-		}
-		const std::shared_ptr<const SScanScope> scope = GetScope(FString(GetMountPathParent(Path)));
-		const std::optional<SFileVerdict> verdict = scope != nullptr ? OwnRules->Classify(*scope, Path) : std::nullopt;
-		return verdict.has_value() ? std::optional(verdict->Class) : std::nullopt;
-	}
-
-	[[nodiscard]] std::shared_ptr<const SScanScope> GetScope (const FString& Folder)
-	{
-		const auto [found, bNew] = Scopes.try_emplace(Folder.FoldCase());
-		if (!bNew)
-		{
-			return found->second;
-		}
-		std::vector<SDiagnostic> problems;   // the scan's to report, once the files are there
-		uint64 hash = 0u;
-		const auto own = NewRules.find(Folder.FoldCase());
-		std::shared_ptr<const SScanScope> scope;
-		if (own != NewRules.end())
-		{
-			scope = OwnRules->EnterFolderFromText(GetOuterScope(Folder), Folder, own->second.View(), hash, problems);
-		}
-		else if (FindEntry(Folder) == nullptr && !IsMountRoot(Folder))
-		{
-			scope = OwnRules->EnterFolderFromText(GetOuterScope(Folder), Folder, std::nullopt, hash, problems);
-		}
-		else
-		{
-			scope = OwnRules->OpenFolderScope(Folder, problems);
-		}
-		Scopes[Folder.FoldCase()] = scope;
-		return scope;
-	}
-
-	[[nodiscard]] std::shared_ptr<const SScanScope> GetOuterScope (const FString& Folder)
-	{
-		std::vector<SDiagnostic> problems;
-		return IsMountRoot(Folder)
-			? OwnRules->OpenScope(Folder, problems)
-			: GetScope(FString(GetMountPathParent(Folder)));
 	}
 
 	// ---- The names of primary assets ----
@@ -3833,10 +3925,6 @@ private:
 	std::unordered_map<FString, Document_T> Documents;
 	std::set<SGuid> Kept;   // the GUIDs that files of this import bring
 	std::vector<ReferenceChange_D> Changes;
-	bool bRulesRead = false;
-	std::unordered_map<FString, FString> NewRules;   // folded folder -> the text of the rule file that it gets
-	std::unique_ptr<CRulesEngine> OwnRules;
-	std::unordered_map<FString, std::shared_ptr<const SScanScope>> Scopes;
 };
 }
 

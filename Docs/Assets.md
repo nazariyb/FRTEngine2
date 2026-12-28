@@ -3422,12 +3422,13 @@ reference to the asset, a new target that no reference can say, or a hint that i
 <!-- M11, C1: the runner, the history, create, import, move, duplicate, delete, save. The rows of `move`, `delete` and `duplicate` go after `new-meta`'s in both tables -->
 The verbs about whole files make the command that the browser's menus make. An asset or folder is named by its mount path, its
 path on disk or, an asset, its GUID. Where something goes is a folder when it is one, ends in `/`, is a mount or is there for
-several things, and what comes keeps its name in it; else it is the new path. Each verb plans the command and names what a
-dialog would show: who uses a file that goes, what stays behind although one that moves names it by its path, the copies that
-get another name. That holds nothing up: `--dry-run`, which lists the steps too and writes nothing, is for whoever wants to
-see it first. It takes the writer lock like the verb itself, so neither runs beside an open editor or with `--ci`. There is no
-verb for the undo: do the reverse, or ask the version control system. Exit 0 done, 1 refused or not applied, with the reasons,
-2 for arguments that name no such command, 4 while another process owns the mount.
+several things, and what comes keeps its name in it; else it is the new path. An asset goes nowhere where it would be none,
+as under a name without its extension, which a folder that is not there yet has when the `/` is forgotten. Each verb plans the
+command and names what a dialog would show: who uses a file that goes, what stays behind although one that moves names it by
+its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists the steps too and writes nothing,
+is for whoever wants to see it first. It takes the writer lock like the verb itself, so neither runs beside an open editor or
+with `--ci`. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0 done, 1 refused or not
+applied, with the reasons, 2 for arguments that name no such command, 4 while another process owns the mount.
 
 | Verb | What it does |
 |---|---|

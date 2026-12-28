@@ -231,3 +231,27 @@ TEST_F(AssetCommandletsTest_T, WhatCannotBeDoneWritesNothingAndEndsWithItsReason
 	}
 	EXPECT_EQ(ReadContent(), before);
 }
+
+// A folder that is not there yet, without the "/": the file would get its name and be no asset. (Fails when it is renamed so.)
+TEST_F(AssetCommandletsTest_T, AFileDoesNotGetTheNameThatWasMeantForAFolder)
+{
+	const std::map<FString, FString> before = ReadContent();
+	for (const char* const verb : { "move", "duplicate" })
+	{
+		for (const bool bDry : { true, false })
+		{
+			std::vector<FString> arguments = { verb, "/Project/Дані/Камінь.bin" };
+			arguments.push_back(FStringView(verb) == "move" ? "/Project/НоваТека" : "--to=/Project/НоваТека");
+			if (bDry)
+			{
+				arguments.push_back("--dry-run");
+			}
+			const test::SProcessResult result = Run(arguments);
+			EXPECT_EQ(result.ExitCode, 1) << verb << result.Output.CStr() << result.Errors.CStr();
+			EXPECT_TRUE((result.Output + result.Errors).Contains("it would be no asset")) << result.Output.CStr();
+			EXPECT_TRUE((result.Output + result.Errors).Contains("end it with '/' for a new folder"))
+				<< result.Output.CStr() << result.Errors.CStr();
+		}
+	}
+	EXPECT_EQ(ReadContent(), before);
+}
