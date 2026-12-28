@@ -209,6 +209,9 @@ private:
 	bool bSafeCounted = false;
 	uint32 RowsDrawn = 0u;
 	int32 Current = -1;            // the entry or line that has the focus of the keys
+	int32 CurrentRow = -1;         // Current's place in Rows; -1: it is in none
+	int32 RowsMoved = 0;           // by how many rows CurrentRow moved when Rows were made anew, until they are drawn
+	ImVec2 RowsSeen;               // where the part of Rows that showed last began and ended, in pixels
 	double RefreshedAt = -1.0e9;   // when the last job started, in seconds
 	// FindLastCookTime's answer, which a worker puts here, and when it was last asked for, in seconds.
 	std::shared_ptr<std::atomic<int64>> CookSeen = std::make_shared<std::atomic<int64>>(0);

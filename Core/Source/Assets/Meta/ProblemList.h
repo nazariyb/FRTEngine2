@@ -200,13 +200,15 @@ struct SProblemGroup
 	FString Type;
 	FString Cause;   // empty: of an asset
 	ESeverity Worst = ESeverity::Info;
+	bool bOperation = false;       // one of the entries is an operation that did not end
 	std::vector<uint32> Entries;   // indices into the list, and on into the lines beside it
 	uint32 Files = 0u;             // that the entries are of
 };
 
 
-// The matching entries grouped by asset, the groups ordered by asset (portable fold, then bytes); then those by cause. More:
-// the lines that stand beside the list.
+// The matching entries grouped by asset or cause. First the groups with an operation that did not end, since nothing else is
+// written before it is settled; then those with an error, then a warning, then the rest. Among equals those of an asset, by
+// its path (portable fold, then bytes), before those of a cause. More: the lines that stand beside the list.
 [[nodiscard]] FRT_CORE_API std::vector<SProblemGroup> GroupProblems (
 	std::span<const SProblemEntry> Entries,
 	const SProblemFilter& Filter,

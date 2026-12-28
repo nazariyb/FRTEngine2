@@ -1335,6 +1335,7 @@ std::vector<SProblemGroup> GroupProblems (
 			group.Worst = entry.Problem.Severity;
 		}
 		group.Worst = std::max(group.Worst, entry.Problem.Severity);
+		group.bOperation = group.bOperation || entry.Origin == ProblemOrigin_E::Operation;
 		group.Entries.push_back(i);
 	}
 	std::vector<SProblemGroup> out;
@@ -1354,6 +1355,10 @@ std::vector<SProblemGroup> GroupProblems (
 			out.push_back(std::move(group));
 		}
 	}
+	std::stable_sort(out.begin(), out.end(), [] (const SProblemGroup& A, const SProblemGroup& B)
+	{
+		return A.bOperation != B.bOperation ? A.bOperation : A.Worst > B.Worst;
+	});
 	return out;
 }
 

@@ -470,7 +470,7 @@ TEST(ProblemList, TheListIsValidatesWithEachProblemsAssetAndTypeGroupedByAssetAn
 	EXPECT_TRUE(root->Type.IsEmpty());
 	EXPECT_NE(Find(entries, Mig001, "/Engine"), nullptr) << "every mount: validate and validate --engine together";
 
-	// Grouped by asset, in the registry's order (the portable fold, then bytes), the worst severity first in mind.
+	// Grouped by asset: errors before warnings, and among equals the registry's order (the portable fold, then bytes).
 	const std::vector<SProblemGroup> all = GroupProblems(entries, SProblemFilter {});
 	EXPECT_EQ(
 		AssetsOf(all),
@@ -2757,6 +2757,60 @@ TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
 	const SValidationCounts alone = CountProblems(entries, filter);
 	EXPECT_EQ(counts.Errors, alone.Errors + 1u) << "a severity that is not shown is counted all the same";
 	EXPECT_EQ(counts.Infos, alone.Infos + 1u);
+}
+
+// What to look at first stands first; a group's own lines keep the list's order.
+TEST(ProblemList, TheGroupsWithAnErrorComeFirstAndAnOperationThatDidNotEndBeforeThem)
+{
+	std::vector<SProblemEntry> entries;
+	const auto add = [&] (FStringView Asset, ESeverity Severity, FStringView Cause = {})
+	{
+		SProblemEntry& entry = entries.emplace_back();
+		entry.Asset = Asset;
+		entry.Cause = Cause;
+		entry.Problem.Severity = Severity;
+		entry.Problem.Subject = Asset;
+		entry.Problem.Message = FString::Format("рядок {}", entries.size());
+	};
+	add("/Engine", ESeverity::Info);
+	add(P("а.png"), ESeverity::Info);
+	add(P("б.png"), ESeverity::Warning);
+	add(P("в.png"), ESeverity::Info);
+	add(P("в.png"), ESeverity::Error);   // the worst of its lines counts
+	add(P("ґ.png"), ESeverity::Error);
+	add(P("д.png"), ESeverity::Warning);
+	add(P("е.png"), ESeverity::Warning, "one cause");
+	add(P("є.png"), ESeverity::Error, "another cause");
+	std::vector<SProblemEntry> lines(1u);
+	lines[0].Asset = "/Project";
+	lines[0].Origin = ProblemOrigin_E::Operation;
+	lines[0].Problem.Severity = ESeverity::Warning;
+	const auto namesOf = [&] (const SProblemFilter& Filter)
+	{
+		std::vector<FString> names;
+		for (const SProblemGroup& group : GroupProblems(entries, Filter, lines))
+		{
+			names.push_back(group.Cause.IsEmpty() ? group.Asset : group.Cause);
+		}
+		return names;
+	};
+	EXPECT_EQ(
+		namesOf({}),
+		(std::vector<FString> {
+			"/Project", P("в.png"), P("ґ.png"), "another cause", P("б.png"), P("д.png"), "one cause", "/Engine",
+			P("а.png")
+		}));
+	const std::vector<SProblemGroup> groups = GroupProblems(entries, {}, lines);
+	EXPECT_EQ(groups[1].Entries, (std::vector<uint32> { 3u, 4u }));
+
+	// What the filter hides does not lift its group.
+	SProblemFilter filter;
+	filter.bErrors = false;
+	EXPECT_EQ(
+		namesOf(filter),
+		(std::vector<FString> {
+			"/Project", P("б.png"), P("д.png"), "one cause", "/Engine", P("а.png"), P("в.png")
+		}));
 }
 
 // 137 files that wait for one program are one line to repair.

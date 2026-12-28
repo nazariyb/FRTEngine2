@@ -566,6 +566,7 @@ void CAssetProblemsPanel::RebuildRows ()
 {
 	bRowsDirty = false;
 	Rows.clear();
+	const int32 was = std::exchange(CurrentRow, -1);
 	for (uint32 g = 0u; g < Groups.size(); ++g)
 	{
 		const assets::SProblemGroup& group = Groups[g];
@@ -576,6 +577,10 @@ void CAssetProblemsPanel::RebuildRows ()
 		}
 		for (const uint32 index : group.Entries)
 		{
+			if (static_cast<int32>(index) == Current)
+			{
+				CurrentRow = static_cast<int32>(Rows.size());
+			}
 			Rows.push_back({ g, static_cast<int32>(index) });
 			const assets::ProblemFix_D* const fix = Fixes.Find(GetLine(index).Problem);
 			if (fix != nullptr && fix->State != assets::ProblemFixState_E::Fixing)
@@ -584,6 +589,7 @@ void CAssetProblemsPanel::RebuildRows ()
 			}
 		}
 	}
+	RowsMoved = was >= 0 && CurrentRow >= 0 ? CurrentRow - was : 0;
 }
 
 void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUrgent)
@@ -899,10 +905,26 @@ void CAssetProblemsPanel::DrawRows (const EditorContext_H& Context)
 		}
 		return;
 	}
+	const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
+	if (const int32 moved = std::exchange(RowsMoved, 0); moved != 0)
+	{
+		// The list goes along with the line that the user is at, if that showed: it may stand in another place altogether.
+		const float place = static_cast<float>(CurrentRow - moved) * rowHeight;
+		if (place > RowsSeen.x - rowHeight && place < RowsSeen.y)
+		{
+			ImGui::SetNextWindowScroll(
+				ImVec2(-1.0f, std::max(RowsSeen.x + static_cast<float>(moved) * rowHeight, 0.0f)));
+		}
+	}
 	if (ImGui::BeginChild("##problems"))
 	{
+		RowsSeen = ImVec2(ImGui::GetScrollY(), ImGui::GetScrollY() + ImGui::GetWindowHeight());
 		ImGuiListClipper clipper;
-		clipper.Begin(static_cast<int>(Rows.size()), ImGui::GetTextLineHeightWithSpacing());
+		clipper.Begin(static_cast<int>(Rows.size()), rowHeight);
+		if (CurrentRow >= 0)
+		{
+			clipper.IncludeItemByIndex(CurrentRow);   // what is not drawn loses the keyboard
+		}
 		while (clipper.Step())
 		{
 			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
@@ -924,6 +946,10 @@ void CAssetProblemsPanel::DrawRows (const EditorContext_H& Context)
 				else
 				{
 					DrawEntry(Context, static_cast<uint32>(row.Entry));
+					if (row.Entry == Current)
+					{
+						CurrentRow = i;
+					}
 				}
 			}
 		}
