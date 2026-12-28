@@ -1307,8 +1307,13 @@ private:
 		{
 			return FString::Format("it refers to a part of it, and '{}' is one part", withName);
 		}
-		const std::optional<SRecordId> target =
-			bWholeForWhole ? FindCounterpart(edge, with) : std::optional(with.Record);
+		// The id ledger may lead from the id that is said to a part with another one: then that one's counterpart is meant.
+		const std::optional<SAssetData> led =
+			bWholeForWhole && edge.bGuidTarget && edge.To.IsSubEntry() ? GetData(edge.To) : std::nullopt;
+		const bool bLed = led.has_value() && led->Id.SubId != edge.TargetId.SubId;
+		const std::optional<SRecordId> target = bLed ? View().Find(SAssetId { with.Id.Guid, led->Id.SubId })
+			: bWholeForWhole ? FindCounterpart(edge, with)
+			: std::optional(with.Record);
 		if (!target.has_value())
 		{
 			const std::optional<SAssetData> part = edge.To.IsSubEntry() ? GetData(edge.To) : std::nullopt;
@@ -1327,10 +1332,14 @@ private:
 				"it wants a {}, and '{}' is a {}", GetShortTypeName(GetTypeName(wanted)), withName,
 				GetShortTypeName(GetTypeName(found->Type)));
 		}
-		Line.Changes.push_back(
-			bWholeForWhole
-				? ReferenceChange_D::OfAsset(edge.TargetId.Guid, with.Id.Guid, with.MountPath)
-				: ReferenceChange_D::OfReference(edge.TargetId, MakeReference(View(), with.Record)));
+		if (bWholeForWhole && !bLed)
+		{
+			Line.Changes.push_back(ReferenceChange_D::OfAsset(edge.TargetId.Guid, with.Id.Guid, with.MountPath));
+		}
+		else
+		{
+			Line.Changes.push_back(ReferenceChange_D::OfReference(edge.TargetId, MakeReference(View(), *target)));
+		}
 		return {};
 	}
 
@@ -1571,8 +1580,11 @@ private:
 			return;
 		}
 		const std::optional<SAssetData> part = Edge.To.IsSubEntry() ? GetData(Edge.To) : std::nullopt;
-		// The key that a pinned row had is as good a reference as the one it has.
-		if (part.has_value() && IsRowType(part->Type) && part->Id.SubId != MakeRowId(part->Name))
+		// The key that a pinned row had is as good a reference as the one it has. And behind the GUID of today the id ledger
+		// does not lead on from an id of before: it would be another part, or none.
+		if (part.has_value()
+			&& (part->Id.SubId != Edge.TargetId.SubId
+				|| (IsRowType(part->Type) && part->Id.SubId != MakeRowId(part->Name))))
 		{
 			Changes.push_back(ReferenceChange_D::OfReference(Edge.TargetId, MakeReference(View(), Edge.To)));
 		}

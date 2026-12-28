@@ -1685,6 +1685,36 @@ TEST(IdLedgerCommandsTest, APrunedAliasIsInTheLedgerFirstAndWithoutItNothingIsPr
 }
 
 
+// The ledger says that the row Pistol of a table that is gone is the row Rifle here, where there is a Pistol as well: whoever
+// writes the reference anew writes Rifle.
+TEST(IdLedgerCommandsTest, ARowThatTheLedgerLeadsToAnotherOneIsWrittenAsThatOne)
+{
+	ReferenceWorld_T world("Книга4");
+	world.WriteTable("Дані/Набої.frt", kGuidA, "  Pistol: {}\n  Rifle: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidB, "  Pistol: {}\n  Rifle: {}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Ammo: {}\n", RefTo(kOldGuid, {}, ", row: Pistol")));
+	const auto idOf = [] (FStringView Guid, FStringView Row)
+	{
+		return FString::Format("{}#{:016x}", Guid, MakeRowId(Row));
+	};
+	test::rules::WriteFile(
+		world.GetLedger(),
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n  - {{ Retired: {}, Canonical: {}, Kind: Consolidation }}\n"
+			"  - {{ Retired: \"{}\", Canonical: \"{}\", Kind: Alias }}\n",
+			kOldGuid, kGuidA, idOf(kOldGuid, "Pistol"), idOf(kGuidA, "Rifle")));
+	world.Open(true);
+	ASSERT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Набої.frt#Rifle (old)");
+	const AssetOpOutcome_D refreshed = world.Run(MakeRefresh());
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Набої.frt#Rifle")
+		<< world.Read("Зброя/Лук.frt").CStr();
+	(void)world.Undo(refreshed);
+	(void)world.Run(MakeReplace(IdOf(kGuidA), IdOf(kGuidB)));
+	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Ammo: /Project/Дані/Інші.frt#Rifle")
+		<< world.Read("Зброя/Лук.frt").CStr();
+}
+
+
 // ---------------- Extract materials ----------------
 
 
