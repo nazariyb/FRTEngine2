@@ -136,6 +136,7 @@ void FolderPane_T::TakeArrows (const FolderPaneHost_H& Host, uint32 Place, Folde
 		if (bOpen)
 		{
 			Input.Chosen = nodes[node + 1u].Path;
+			Input.bStep = true;
 			ToScroll = Input.Chosen;
 		}
 		else if (!IsLeaf(*Host.Tree, node))
@@ -152,6 +153,7 @@ void FolderPane_T::TakeArrows (const FolderPaneHost_H& Host, uint32 Place, Folde
 		else if (folder.Parent != assets::kNoFolder)
 		{
 			Input.Chosen = nodes[folder.Parent].Path;
+			Input.bStep = true;
 			ToScroll = Input.Chosen;
 		}
 	}
@@ -189,6 +191,7 @@ void FolderPane_T::DrawRow (const FolderPaneHost_H& Host, uint32 Place, FolderPa
 	if (bPressed || (bMovedHere && bPaneFocused))
 	{
 		Input.Chosen = folder.Path;
+		Input.bStep = !bPressed;
 	}
 	bool bToggle = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !bLeaf;
 	if (ImGui::IsItemFocused() && bPaneFocused && !Host.NameField.IsOpen())

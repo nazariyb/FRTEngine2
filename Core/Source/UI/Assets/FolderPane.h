@@ -41,6 +41,7 @@ struct FolderPaneHost_H
 struct FolderPaneInput_D
 {
 	std::optional<FString> Chosen;     // the folder that shall be shown
+	bool bStep = false;                // with Chosen: an arrow key went there, on the way to somewhere maybe
 	std::optional<NameEdit_D> Named;   // what the field accepted
 };
 

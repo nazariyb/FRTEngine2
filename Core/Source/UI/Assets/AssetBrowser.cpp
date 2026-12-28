@@ -125,6 +125,7 @@ void AssetBrowser_T::SetSearch (
 		NameField.Close();
 	}
 	WayText.reset();
+	bWalking = false;
 	Search = std::move(NewSearch);
 	Host.State.Folder = Search.Folder;
 	Bar.SetText(Search.Text);
@@ -956,12 +957,23 @@ void AssetBrowser_T::DrawTreePane (const AssetBrowserHost_H& Host, float Height)
 		FolderPaneInput_D input = Tree.Draw(pane);
 		if (input.Chosen && (*input.Chosen != Search.Folder || !Search.IsPlain()))
 		{
-			GoTo(*input.Chosen, {}, Host);
+			// A walk with the arrow keys is one place to go back to: where it ends.
+			if (input.bStep && bWalking)
+			{
+				SetSearch(assets::MakeBrowserSearch(*Host.View, *input.Chosen, {}), Host, false);
+				History.Amend({ Search.Folder, {}, {} });
+			}
+			else
+			{
+				GoTo(*input.Chosen, {}, Host);
+			}
+			bWalking = input.bStep;
 		}
 		if (input.Named)
 		{
 			TakeName(*input.Named, Host);
 		}
+		bWalking = bWalking && Tree.IsPaneFocused();
 	}
 	ImGui::EndChild();
 }

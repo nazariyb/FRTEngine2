@@ -1793,4 +1793,25 @@ TEST(AssetBrowserTest, TheWayMayBeTypedWithoutItsFirstSlash)
 	EXPECT_EQ(world.Browser.GetSearch().Folder, kImages);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock2" }));
 }
+
+TEST(AssetBrowserTest, AWalkThroughTheTreeIsOnePlaceToGoBackTo)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo("/Project/Models/Old");
+	world.ClickOn(world.RowAt("/Project"));
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		world.Press(ImGuiKey_DownArrow);
+	}
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	const auto back = [&]
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.GoBack(Host); });
+		world.Run(3u);
+		return world.Browser.GetSearch().Folder;
+	};
+	EXPECT_EQ(back(), "/Project") << "where the walk began";
+	EXPECT_EQ(back(), "/Project/Models/Old");
+}
 #endif
