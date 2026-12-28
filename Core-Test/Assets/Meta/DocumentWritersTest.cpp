@@ -797,6 +797,49 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	EXPECT_FALSE(PlanRowPin(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), "Ghost", 7u, op, refused));
 }
 
+// The id ledger may miss several rows of one table, which `validate` tells as one problem. "Fix all safe" pins them all.
+TEST(DocumentWriters, FixAllSafePinsEveryRowThatTheLedgerMissesAsTheVerbDoes)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Кілька втрачених рядків", "FormatVersion: 1\nSafety:\n  IdLedger: true\n");
+	const auto table = [] (FStringView Rows)
+	{
+		return FString::Format("$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n{}", Rows);
+	};
+	const FString bow = FString::Format("  Bow2: {{ Gold: 3, $id: ${:016x} }}\n", MakeRowId("Bow"));
+	const FString rifle = FString::Format("  Rifle556: {{ Gold: 9, $id: ${:016x} }}\n", MakeRowId("Rifle"));
+	tree.WriteDocument("Data/Loot.frt", table(bow + rifle), GuidLoot);
+	{
+		CWriterRig rig(tree);
+		ASSERT_TRUE(rig.bOpened);
+		const SIdLedgerUpdate update = UpdateIdLedger(tree.Tree.ProjectDir(), rig.View(), ProjectMounts, &rig.Vcs);
+		ASSERT_TRUE(update.Error.IsEmpty()) << update.Error.CStr();
+	}
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	// The pins go by hand, one after the other.
+	const FString paths[] = { P("Data/Loot.frt") };
+	for (const FString& rows :
+		{ bow + "  Rifle556: { Gold: 9 }\n", FString("  Bow2: { Gold: 3 }\n  Rifle556: { Gold: 9 }\n") })
+	{
+		tree.WriteProjectContent("Data/Loot.frt", table(rows));
+		ASSERT_TRUE(rig.Registry->ScanPathsSynchronous(paths, 60.0));
+	}
+	SProblemFixContext context;
+	context.Mounts = rig.Desc.Mounts.get();
+	context.Repairs = &rig.Repairs();
+	context.View = &rig.View();
+	std::vector<SProblemEntry> entries;
+	for (SDiagnostic& problem : rig.Validate())
+	{
+		entries.emplace_back().Problem = std::move(problem);
+	}
+	const std::vector<SLifecycleAction> wanted = CollectRowPinFixIts(rig.View(), rig.Repairs(), std::nullopt);
+	EXPECT_EQ(wanted.size(), 2u);
+	EXPECT_EQ(GetSafeFixes(entries, context), wanted);
+}
+
 // A newer build's table is never rewritten by the pin, nor its document by the dedupe: each skips it with TYPE005.
 TEST(DocumentWriters, ANewerBuildsDocumentIsSkippedWithType005ByThePinAndTheDedupe)
 {

@@ -1578,6 +1578,35 @@ std::vector<SProblemFixIt> GetProblemFixIts (const SDiagnostic& Problem, const S
 	return GetProblemFixIts(entry, Context);
 }
 
+
+namespace
+{
+/**
+ * The lifecycle's fix-its of Problem. Those of a lost row are of all the rows that the same field lost: validate tells them as
+ * one problem (RunValidation), and `validate --fix` pins every one of them (CollectRowPinFixIts).
+ */
+[[nodiscard]] std::vector<SLifecycleAction> ListLifecycleFixes (
+	const SDiagnostic& Problem,
+	const SProblemFixContext& Context)
+{
+	std::vector<SLifecycleAction> actions = Context.Repairs->GetFixIts(Problem);
+	if (Problem.Code != Ref002 || Context.View == nullptr)
+	{
+		return actions;
+	}
+	Context.View->ForEachDiagnosticAt(Problem.Subject, [&] (EProblemSource Source, const SDiagnostic& Other)
+	{
+		if (Source == EProblemSource::Registry && Other.Code == Ref002 && Other.FieldPath == Problem.FieldPath
+			&& Other.Message != Problem.Message)
+		{
+			std::ranges::move(Context.Repairs->GetFixIts(Other), std::back_inserter(actions));
+		}
+	});
+	return actions;
+}
+}
+
+
 std::vector<SLifecycleAction> GetSafeFixes (
 	std::span<const SProblemEntry> Entries,
 	const SProblemFixContext& Context,
@@ -1596,7 +1625,7 @@ std::vector<SLifecycleAction> GetSafeFixes (
 			continue;
 		}
 		bool bRepaired = false;
-		for (SLifecycleAction& action : Context.Repairs->GetFixIts(entry.Problem))
+		for (SLifecycleAction& action : ListLifecycleFixes(entry.Problem, Context))
 		{
 			if (!IsSafeFix(action, Context)
 				|| !ExplainNotWritten(Context, FindMountOf(*Context.Mounts, action.Path)).IsEmpty())
