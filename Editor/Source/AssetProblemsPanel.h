@@ -67,8 +67,9 @@ public:
 	// A new list now, on a worker as always, waited for, and made again until it is of the registry's current revision (the
 	// smoke test: the pump may commit while it waits).
 	void RefreshNow (const EditorContext_H& Context);
-	// "Go to": the browser shows Entry's asset or folder (EditorPanels_T::ShowInBrowser), and the asset opens at the field where
-	// it is one that a panel can show. A file that is no asset, such as source code, opens with the program the system has for it.
+	// "Go to": the data asset, the row or the table that Entry is about opens at its field (EditorPanels_T::OpenAsset). What
+	// has no panel of its own, such as a texture or a folder, the browser shows. A file that is no asset, such as source code,
+	// opens with the program the system has for it.
 	void GoTo (const EditorContext_H& Context, const assets::SProblemEntry& Entry);
 	// What "Set location..." does with the program that was chosen (SetBlenderLocation); false: it was refused, and the panel
 	// says why.
@@ -173,6 +174,7 @@ private:
 	void ChooseTool (const EditorContext_H& Context, FStringView Tool);
 	void TakeChosenTool (const EditorContext_H& Context);
 	void OpenFile (const EditorContext_H& Context, const SDiagnostic& Problem);
+	static void ShowInBrowser (const EditorContext_H& Context, const assets::SProblemEntry& Entry);
 	void Copy (FStringView Text);
 	void CopyLine (const assets::SProblemEntry& Entry);
 	void Post (FString Text, bool bError);

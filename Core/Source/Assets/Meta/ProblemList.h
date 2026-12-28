@@ -222,7 +222,7 @@ struct SProblemGroup
 	std::span<const SProblemEntry> Entries,
 	std::span<const SProblemEntry> More = {});
 
-// "Go to": the Assets panel's query that lists Entry's asset alone (`$Path="<asset>"`), or for a folder or a mount root what
+// Entry's asset in the browser: the query that lists it alone (`$Path="<asset>"`), or for a folder or a mount root what
 // lies in it (`dir:"<folder>"`), or for a file without a record (an orphan meta) its folder (`dir="<folder>"`).
 [[nodiscard]] FRT_CORE_API FString MakeGoToQuery (const SProblemEntry& Entry);
 

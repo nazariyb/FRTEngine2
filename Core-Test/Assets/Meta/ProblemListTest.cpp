@@ -1,8 +1,8 @@
 // The editor's Asset problems panel as Core makes it (Assets/Meta/ProblemList.h, design §12.8, M4's H4; edits [14], [18],
 // [33]), through a real registry with a lifecycle of its own: the list is exactly what RunValidation (validate's function)
 // returns over every mount, each problem with its asset (a meta's source) and type, grouped by asset in the registry's
-// order and filtered by severity, code (a prefix, any case), type and folder (under the fold); "Go to" is a query the
-// Assets panel runs to list the asset, its folder or an orphan's folder, and "Open" names the file the problem names;
+// order and filtered by severity, code (a prefix, any case), type and folder (under the fold); the browser's
+// query lists the asset, its folder or an orphan's folder, and "Open" names the file the problem names;
 // the fix-its are the lifecycle's own actions (create, restore, relink, ...), disabled in a mount this process does not
 // write, a META001 on /Engine outside engine-owner mode offers the `assets fix --engine` command, a lost meta the
 // provider's restore command, an untracked half its add command (absent without a provider) and an LFS pointer a message;

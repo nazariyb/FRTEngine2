@@ -54,6 +54,27 @@ constexpr const char* kBlender = "Blender";
 		: ui::kInfoGlyph;
 }
 
+// What a panel of its own shows the problem in, and at which field: the value that the field is of, else the asset or the row.
+// Not valid: there is none for it, as for a texture, a folder or a file that is gone.
+[[nodiscard]] assets::SelectionEntry_D FindOpened (
+	const assets::CRegistryView& View,
+	const assets::SProblemEntry& Entry)
+{
+	const bool bField = Entry.Source.IsValid();
+	const FStringView subject = Entry.Problem.Subject.IsEmpty() ? Entry.Asset.View() : Entry.Problem.Subject.View();
+	const std::optional<assets::SRecordId> record = bField ? View.Find(Entry.Source) : View.FindByPath(subject);
+	assets::SelectionEntry_D opened;
+	assets::SAssetData data;
+	if (record.has_value() && View.GetRecord(*record, data) && View.Find(data.Id) == record
+		&& (MakeInspectorTarget(View, *record).has_value()
+			|| (!record->IsSubEntry() && data.AssetType == assets::EAssetTypeIndex::DataTable)))
+	{
+		opened.Asset = data.Id;
+		opened.Path = bField ? Entry.Field : FString();
+	}
+	return opened;
+}
+
 // What a problem is about, as a selection names it: its asset by the id. What has no record under exactly its path (a folder,
 // a file that is gone, one whose GUID another file has too) by that path.
 [[nodiscard]] assets::SelectionEntry_D MakeSelectionEntry (
@@ -301,18 +322,22 @@ void CAssetProblemsPanel::GoTo (const EditorContext_H& Context, const assets::SP
 	{
 		return;
 	}
-	Context.Panels.ShowInBrowser(MakeSelectionEntry(*Context.View, Entry));
-	if (Entry.Source.IsValid())
+	// The browser may be a tab beside this panel, and hides the list then: only for what nothing else shows.
+	if (const assets::SelectionEntry_D opened = FindOpened(*Context.View, Entry); opened.Asset.IsValid())
 	{
-		assets::SelectionEntry_D field;
-		field.Asset = Entry.Source;
-		field.Path = Entry.Field;
-		Context.Panels.OpenAsset(field);
+		Context.Panels.OpenAsset(opened);
 	}
 	else
 	{
-		// The inspector opens the subject when it is a data asset or a table row, at its next draw.
-		InspectPath(Entry.Problem.Subject.IsEmpty() ? Entry.Asset.View() : Entry.Problem.Subject.View());
+		ShowInBrowser(Context, Entry);
+	}
+}
+
+void CAssetProblemsPanel::ShowInBrowser (const EditorContext_H& Context, const assets::SProblemEntry& Entry)
+{
+	if (Context.View != nullptr)
+	{
+		Context.Panels.ShowInBrowser(MakeSelectionEntry(*Context.View, Entry));
 	}
 }
 
@@ -964,6 +989,10 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		{
 			GoTo(Context, entry);
 		}
+		if (ImGui::MenuItem("Show in the browser", nullptr, false, !IsOfTextFile(entry)))
+		{
+			ShowInBrowser(Context, entry);
+		}
 		if (ImGui::MenuItem("Copy", "Ctrl+C"))
 		{
 			CopyLine(entry);
@@ -1047,7 +1076,8 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 			Current = static_cast<int32>(Index);
 			GoTo(Context, entry);
 		}
-		Tooltip(IsOfTextFile(entry) ? "Opens the file" : "Shows the asset, and the field that it is about");
+		Tooltip(
+			IsOfTextFile(entry) ? "Opens the file" : "Shows the asset, at the field that it is about where it has one");
 	});
 	ImGui::PopID();
 }
