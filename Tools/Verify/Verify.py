@@ -74,7 +74,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      BLAS again and the world's transients drawn again (check_module_reload_figures) and the smoke test's own reading of it, the
      smoke test's geometry at the first idle (check_smoke_geometry), every published mesh read back from the GPU equal to
      MESH_GOLDEN (check_smoke_meshes, MESH_CONTENTS), the play world sharing the edit world's model handles with no slot more
-     but the data the game's BeginPlay loads (check_play_shares_handles) and the inspector's base: line over a material document with one (check_inspector_base); then,
+     but the data the game's BeginPlay loads (check_play_shares_handles) and the inspector's base: line over a material document with one (check_inspector_base);
+     last the Content Browser: a folder, a search and two pickers are drawn, an asset is picked and opened, and no file of
+     the project is new, gone or written (check_browser_look); then,
      in each configuration,
      TEXTURE_CONTENTS_TEMPLATE's texture contents read back from an empty and a warm DDC of their own (the smoke test's
      texture checks alone, -Editor:SmokeTestTextures=1: texture_contents), so both configurations see both; then its
@@ -95,12 +97,17 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      other mesh touched) and the budget step's entity, its model let go by id, keeps its mesh's buffers at zero use through
      600 undrawn Updates (its BLAS released, nothing else) and re-uses them on its return with no upload, then, destroyed
      again, has them released by the GpuGeometry pool's LRU under a budget one byte below the pool's charge and written
-     again on its return, read back equal to MESH_GOLDEN (M9b decision 14; SCRATCH_MODEL_CHECKS); then, with the
-     copy's .git deleted and nothing rebuilt, the same run once more through None; then, its BuildState.log deleted, the
+     again on its return, read back equal to MESH_GOLDEN (M9b decision 14; SCRATCH_MODEL_CHECKS); last the Content Browser's
+     steps (SCRATCH_BROWSER_CHECKS): files made, imported, renamed, moved, replaced, copied and undone by commands whose
+     dialogs get their answers beforehand, the problems it lists, a rename, a drag and an asset opened by posted keys and
+     mouse messages alone, and the closing of the editor, stopped by a save that is refused and then, as the end of the
+     run, over an unsaved document that is discarded; then, with the
+     copy's .git deleted and nothing rebuilt, the same run once more through None, which renames, moves, replaces and
+     copies; then, its BuildState.log deleted, the
      copy is started twice as its owner, each closed through its window once idle (-Editor:SmokeTestOwnerRestart=1): the
      first appends an entry for every step it serves, and the second builds nothing, decodes no image and finds every
      texture through the main thread's fast path (owner_restart, M8 decision 25), neither translating or importing a scene
-     (M9a);
+     (M9a); the Content Browser's steps alone in BROWSER_CONFIG, on a copy of their own (smoke_browser);
      then the same file edits on scratch copies of Templates/Blank (DATA_SMOKE_TEMPLATE, Gate.smoke_scratch_data;
      M6 verification V19, V20), through Git and then through None, each on a fresh copy, which also edit Blank's
      scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
@@ -312,6 +319,9 @@ CAPTURED_IN_PLACE = ('Demo',)
 SCRATCH_TEMPLATE = 'Demo'
 SCRATCH_NAME = 'Scratch'
 SCRATCH_CONFIG = 'Development'
+# The configuration whose editor takes the Content Browser's steps alone, on a scratch copy of its own (Gate.smoke_browser):
+# SCRATCH_CONFIG's takes them at the end of its whole smoke run.
+BROWSER_CONFIG = 'Debug'
 # The template whose data the editor's smoke test checks (Editor/Source/EditorSmokeTest.cpp, M6 piece L6: Blank's scene and
 # its shapes' table): in place, and with the inspector's edits on scratch copies of its own (verification V19, V20, V22).
 DATA_SMOKE_TEMPLATE = 'Blank'
@@ -2776,8 +2786,9 @@ class Gate:
         base = self.check_inspector_base(name, text, log)
         builds = self.check_read_only_builds(text, log)
         ddc = self.check_shared_ddc_builds(name, text, log, warmth)
+        look = self.check_browser_look(name, text, log)
         return (f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; {assets}; {textures}; {meshes}; '
-                f'{geometry}; {shares}' + (f'; {base}' if base else '') + f'; builds {builds[0]} run, 0 state appends, {ddc}; {tools}; '
+                f'{geometry}; {shares}' + (f'; {base}' if base else '') + f'; builds {builds[0]} run, 0 state appends, {ddc}; {tools}; {look}; '
                 + (f'{stage}; ' if stage else '') + f'output in {output}')
 
     def check_play_shares_handles(self, name, text, log):
@@ -3063,6 +3074,55 @@ class Gate:
                                            r'budget (\d+) bytes; released \+1, lru \+1, kept 0\.0 MiB after the release; .*?; cooked mesh uploads \+1, '
                                            r'cooked blas builds \+1, ', re.MULTILINE)),
     )
+    # The steps of the Content Browser, the dialogs and the closing of the editor (Editor/Source/SmokeBrowser.cpp), the last of a run,
+    # each part's line with what it found. In place, read-only: a folder, a search and two pickers are drawn, an asset is picked
+    # and opened, and no file of the project is new, gone or written.
+    SMOKE_BROWSER_LOOK_LINE = re.compile(r'^\[smoke\]\s+ok\s+browser look: (\d+) folder\(s\) and (\d+) material\(s\) of /Project are drawn, two '
+                                         r'pickers are drawn, (/Project/\S+) was picked and is open; none of its (\d+) files changed\s*$', re.MULTILINE)
+    # On a scratch copy: (what, whether a copy without a repository does it too, its line). Without a repository the parts whose
+    # files go another way there: a rename, a folder's move, a deletion that replaces, a copy.
+    SCRATCH_BROWSER_CHECKS = (
+        ('a material made, renamed and undone', False, re.compile(
+            r'^\[smoke\]\s+ok\s+browser create: (/Project/\S+) was made, renamed to \S+ with its GUID kept, and is gone after two undos\s*$', re.MULTILINE)),
+        ('an import with a taken name', False, re.compile(
+            r'^\[smoke\]\s+ok\s+browser import: of two files the one with a taken name stands beside the first as \S+_1\.png, ', re.MULTILINE)),
+        ('the rename of a texture that a model names by its path', True, re.compile(
+            r'^\[smoke\]\s+ok\s+browser rename: the plan for 8773302468495022225\.jpg warned that /Project/Models/Sponza/Sponza\.gltf names it by its '
+            r'path; renamed, the model was read [1-9]\d* time\(s\) more and is drawn, without BUILD001\s*$', re.MULTILINE)),
+        ('the move of a folder and its undo', True, re.compile(
+            r'^\[smoke\]\s+ok\s+browser move: (/Project/\S+) with its ([1-9]\d*) assets went to /Project/\S+ and back by undo, each with its GUID, '
+            r'while the file watcher was on\s*$', re.MULTILINE)),
+        ('a deletion with "Replace with"', True, re.compile(
+            r'^\[smoke\]\s+ok\s+browser replace: slot \d+ of /Project/\S+ showed a copy of \S+ that took its place, and the material again when the copy '
+            r'was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and nothing else is changed\s*$', re.MULTILINE)),
+        ('a copy of a folder', True, re.compile(
+            r'^\[smoke\]\s+ok\s+browser duplicate: /Project/Models/Duck and its ([1-9]\d*) assets were copied to /Project/\S+: [1-9]\d* references stay in '
+            r'the copy, \d+ go elsewhere and none to the original\s*$', re.MULTILINE)),
+        ('the lists of problems', False, re.compile(
+            r"^\[smoke\]\s+ok\s+browser problems: the panel lists the [1-9]\d* problem\(s\) that validate finds, REF001 of \S+ among them; the browser's "
+            r'is:problem lists the [1-9]\d* asset\(s\) of /Project that have one ', re.MULTILINE)),
+        ('the keys of a rename', False, re.compile(
+            r'^\[smoke\]\s+ok\s+browser keys: Ctrl\+F, a name, Down, F2, a name and Enter moved /Project/\S+ to \S+, and Ctrl\+Z moved it back\s*$',
+            re.MULTILINE)),
+        ('the drag onto a folder', False, re.compile(
+            r'^\[smoke\]\s+ok\s+browser drag: /Project/\S+ stayed where it was after Esc, and is /Project/\S+ after the drop\s*$', re.MULTILINE)),
+        ('Delete beside a dialog', False, re.compile(
+            r'^\[smoke\]\s+ok\s+browser dialog: Delete left /Project/\S+ alone while a dialog was open\s*$', re.MULTILINE)),
+        ('Ctrl+T and a picker', False, re.compile(
+            r'^\[smoke\]\s+ok\s+browser open: Ctrl\+T opened /Project/\S+, and a name and Enter in a picker \S+\s*$', re.MULTILINE)),
+        ('the closing that a refused save stops', False, re.compile(
+            r'^\[smoke\]\s+ok\s+browser closing: "Save and close" could not save /Project/\S+ \(.*changed on disk.*\), so the dialog came again; '
+            r'after "Cancel" the editor is open\s*$', re.MULTILINE)),
+        ('the clean-up', True, re.compile(
+            r"^\[smoke\]\s+ok\s+browser clean-up: /Project/\S+ is gone, and the \d+ files that the run deleted are in the project's Local folder\s*$",
+            re.MULTILINE)),
+    )
+    # The last line and the last step of a run with a repository: the step answers the closing dialog with "Discard all and
+    # close", after "[smoke] PASSED", and the editor ends with exit code 0.
+    SCRATCH_BROWSER_DISCARD_LINE = re.compile(r'^\[smoke\]\s+ok\s+browser discard: (/Project/\S+) is open with an edit that is not saved: '
+                                              r'"Discard all and close" is to end the run\s*$', re.MULTILINE)
+    SCRATCH_BROWSER_CLOSE_LINES = re.compile(r'^\[smoke\] PASSED\s*$(?:\n.*)*?\n\[smoke\] step: browser discard: the editor closes and saves nothing\s*$',
+                                             re.MULTILINE)
     # M9b decision 14 (b)'s readback of Sponza's mesh, written again after the LRU's release: the mesh contents step's hashes
     # ("[smoke] geometry budget contents: <model mount path> vb <h> ib <h> rt <h> sec <h> stats <h>"), equal to MESH_GOLDEN's line
     # for SCRATCH_GEOMETRY_MODEL; and the bytes its mesh is charged, derived from that line's vertex and index counts: each
@@ -3278,6 +3338,9 @@ class Gate:
             missing += [what for what, pattern in self.SCRATCH_TEXTURE_CHECKS + self.SCRATCH_MODEL_CHECKS if not pattern.search(text)]
         if missing:
             raise StepFailed(f'no check of {" or ".join(missing)} passed ({provider}; the copy is kept: {root})')
+        if template == SCRATCH_TEMPLATE:
+            self.check_browser_edits(text, provider == 'Git', project_dir, f'{provider}; the copy is kept: {root}')
+            text = self.split_browser_expected_load(text)
         if template in SCRATCH_BUDGET_EVICTED:
             # Decision 33 (b): the budget step evicted and reloaded exactly the textures only the destroyed entity claims.
             evicted = int(dict(self.SCRATCH_TEXTURE_CHECKS)['the texture budget pressure'].search(text).group(1))
@@ -3332,6 +3395,90 @@ class Gate:
                              f'(the copy is kept: {root})')
         return project_dir, project, shaders, retries
 
+    def check_browser_look(self, name, text, log):
+        """The Content Browser and the pickers in place, read-only (SMOKE_BROWSER_LOOK_LINE in the smoke run's output Text): they
+        drew folders and materials of Name, and the run left the project's files as they were, none new, gone or written.
+        Returns a detail text, or raises StepFailed."""
+        look = self.SMOKE_BROWSER_LOOK_LINE.search(text)
+        if not look:
+            raise StepFailed(f'no "[smoke] ok browser look:" line: the Content Browser and the pickers were not drawn in place, or a file of '
+                             f'{name} changed (log: {log})')
+        if '0' in look.group(1, 2, 4):
+            raise StepFailed(f'"{look.group(0).strip()}": it drew no folder or no material, or looked at no file (log: {log})')
+        return f'the browser and two pickers drawn, {look.group(4)} files unchanged'
+
+    # What the loader says of a loaded asset that is deleted: the material that the model shows until it is built again. The
+    # step that deletes it with "Replace with" gets it once, before its line.
+    BROWSER_REPLACED_LOAD = re.compile(r'(?<=\n)\[assets\] LOAD001 [0-9a-f]{16}: its asset changed into one this slot cannot hold \(removed, or now '
+                                       r'another type\); the old payload stays until it is released\r?\n')
+    BROWSER_REPLACED_STEP = re.compile(r'^\[smoke\] step: browser replace: the copy is deleted, and the material takes its place\s*?$.*?'
+                                       r'^\[smoke\]\s+ok\s+browser replace: the copy is deleted, and the material takes its place\s*?$',
+                                       re.MULTILINE | re.DOTALL)
+
+    @classmethod
+    def split_browser_expected_load(cls, text):
+        """Text, a run's output, without the one LOAD001 line that the browser's deletion of a loaded material logs
+        (BROWSER_REPLACED_LOAD within BROWSER_REPLACED_STEP). A second one, another one or one elsewhere stays in the text for the
+        run's own load checks."""
+        step = cls.BROWSER_REPLACED_STEP.search(text)
+        load = cls.BROWSER_REPLACED_LOAD.search(text, step.start(), step.end()) if step else None
+        return text[:load.start()] + text[load.end():] if load else text
+
+    def check_browser_edits(self, text, repository, project_dir, where):
+        """The steps of the Content Browser on a scratch copy (SCRATCH_BROWSER_CHECKS in the run's output Text; Repository: the
+        copy has one, so every part ran, and the run ended through the closing dialog), and what they left of the copy at
+        Project_Dir: their folder is gone, and the document that was open with an edit when the editor closed has its bytes of
+        the repository's index still. Where: what a failure ends with. Returns a detail text, or raises StepFailed."""
+        checks = [(what, pattern) for what, everywhere, pattern in self.SCRATCH_BROWSER_CHECKS if repository or everywhere]
+        missing = [what for what, pattern in checks if not pattern.search(text)]
+        if missing:
+            raise StepFailed(f'no check of {" or ".join(missing)} passed (Editor/Source/SmokeBrowser.cpp; {where})')
+        if (project_dir / 'Content' / 'SmokeBrowser').exists():
+            raise StepFailed(f'the Content Browser\'s steps left Content/SmokeBrowser in the copy ({where})')
+        if not repository:
+            return f'{len(checks)} parts of the browser\'s steps'
+        discard = self.SCRATCH_BROWSER_DISCARD_LINE.search(text)
+        if not discard or not self.SCRATCH_BROWSER_CLOSE_LINES.search(text):
+            raise StepFailed(f'the run did not end through "Discard all and close" over an unsaved document ({where})')
+        relative = 'Content/' + discard.group(1)[len('/Project/'):]
+        changed = output_of(['git', '-C', str(project_dir), 'diff', '--name-only', '--no-ext-diff', '--', relative])
+        if changed is None or changed.strip():
+            raise StepFailed(f'{relative} is not as it was, though its edit was discarded when the editor closed ({where})')
+        return f'{len(checks)} parts of the browser\'s steps, closed over an unsaved {Path(relative).name}, which is as it was'
+
+    def smoke_browser(self, log, config):
+        """The Content Browser's steps alone (-Editor:SmokeTestBrowser=1) in Config, on a scratch copy of SCRATCH_TEMPLATE with its
+        repository (scratch_copy), which the step deletes when it passes: SCRATCH_CONFIG's scratch run takes them after all its
+        other steps."""
+        env = self.env_for(log)
+        self.note_untracked_ddc_run(SCRATCH_TEMPLATE)
+        project_dir, project, shaders, retries = self.scratch_copy(log, env, config, SCRATCH_TEMPLATE)
+        detail = self.browser_smoke_run(log, env, config, project, project_dir, shaders, self.scratch_root)
+        remove_tree(self.scratch_root)
+        return detail + (f'; build {retries}' if retries else '')
+
+    def browser_smoke_run(self, log, env, config, project, project_dir, shaders, root):
+        """smoke_browser's one run of the editor. Returns a detail text, or raises StepFailed."""
+        output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}-Browser'
+        since = Path(log).stat().st_size if Path(log).exists() else 0
+        code, seconds = self.run_host([BINARIES / f'Editor-{config}-Default.exe', f'-Project={project}', '-Editor:SmokeTest=1',
+                                       f'-Editor:SmokeTestDir={output}', '-Editor:SmokeTestEdits=1', '-Editor:SmokeTestBrowser=1',
+                                       f'-Render:ShaderRoot={shaders}', *self.window_arguments],
+                                      log, cwd=project_dir, env=env, timeout=SMOKE_TIMEOUT, startupinfo=engine_startup())
+        self.timings.append((f'the browser\'s smoke steps, scratch copy of {SCRATCH_TEMPLATE} ({config})', f'{seconds:.1f} s'))
+        text = Path(log).read_bytes()[since:].decode('utf-8', errors='replace')
+        if code != 0:
+            failures = re.findall(r'^\[smoke\]\s+FAIL\s+(.*)$', text, re.MULTILINE)
+            raise StepFailed(ended(code, log, since) + (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else '')
+                             + f' (the copy is kept: {root})')
+        self.check_sync_loads(SCRATCH_TEMPLATE, launcher=False)
+        self.check_module(text, log, SCRATCH_NAME)
+        detail = self.check_browser_edits(text, True, project_dir, f'the copy is kept: {root}')
+        problem = next((line.strip() for line in self.split_browser_expected_load(text).splitlines() if self.LOAD_PROBLEM.search(line)), None)
+        if problem:
+            raise StepFailed(f'a load failed: {problem[:160]} (the copy is kept: {root})')
+        return f'{detail}; output in {output}'
+
     def check_untracked(self, project_dir, added):
         """The copy is a git repository (FRT.bat new: git init, everything staged, nothing committed), so the editor, its
         writer there (Engine/Automation.h), creates the added PNG's meta through Git, which stages nothing: both files
@@ -3378,7 +3525,8 @@ class Gate:
         appends a comment to one shader include, and checks through the file watcher (which a scripted run keeps off
         until those steps turn it on) that the material reloads and that exactly the programs including that file are
         rebuilt; it lists a table whose row type is not registered and adds a metaless PNG, whose meta the lifecycle
-        creates through Git, both files left untracked. Then the same copy without its .git, nothing generated or built
+        creates through Git, both files left untracked. Last come the Content Browser's steps, at whose end the closing dialog
+        is answered with "Discard all and close" (check_browser_edits). Then the same copy without its .git, nothing generated or built
         again, through None. The copy is deleted when the step passes, and kept for a look when it fails."""
         env = self.env_for(log)
         self.note_untracked_ddc_run(SCRATCH_TEMPLATE)   # the copy's runs build into the shared DDC
@@ -5562,6 +5710,8 @@ class Gate:
             self.step(self.DCC_DETERMINISM_STEP, self.dcc_determinism, needs=[('engine', SCRATCH_CONFIG), ('scratch', 'dcc')])
             if getattr(self, 'dcc_copy', None):
                 self.dcc_remove_copy(None)
+            self.step(f'the Content Browser on a scratch copy ({BROWSER_CONFIG})', self.smoke_browser, BROWSER_CONFIG,
+                      needs=[('engine', BROWSER_CONFIG)], runs=('',))
             # M6 verification V19 and V20: the smoke test's halves that edit Blank's data run only on a copy of Blank.
             self.step(f'smoke on scratch copies of {DATA_SMOKE_TEMPLATE} ({SCRATCH_CONFIG})', self.smoke_scratch_data, SCRATCH_CONFIG,
                       needs=[('engine', SCRATCH_CONFIG)], runs=('Git', 'None'))

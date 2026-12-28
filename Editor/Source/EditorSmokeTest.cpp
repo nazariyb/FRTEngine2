@@ -4547,6 +4547,7 @@ CEditorSmokeTest::CEditorSmokeTest (const config::CConfig& Config)
 	bEditFiles = Config.Get("Editor", "SmokeTestEdits", false);
 	bTexturesOnly = Config.Get("Editor", "SmokeTestTextures", false);
 	bOwnerRestart = Config.Get("Editor", "SmokeTestOwnerRestart", false);
+	bBrowserOnly = Config.Get("Editor", "SmokeTestBrowser", false);
 	// Asset-manager M9c (piece V): the DCC stage verify wrote below the scratch copy; empty: no DCC step.
 	const FString dccStage = Config.Get("Editor", "SmokeTestDcc", "");
 	DccStage = dccStage.IsEmpty() ? std::filesystem::path() : dccStage.TryToPath().value_or(std::filesystem::path());
@@ -6613,6 +6614,11 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		},
 	};
 
+	if (bBrowserOnly)
+	{
+		NextStep = static_cast<uint32>(std::size(steps));
+	}
+
 	// Hitches: the longest frame between two steps goes into the log with the next step.
 	LongestFrameMs = (std::max)(LongestFrameMs, Engine.GetClock().GetDeltaSeconds() * 1000.0f);
 	if (MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta)
@@ -6671,9 +6677,17 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	const double now = platform::TimestampToSeconds(platform::ReadTimestamp());
 	if (NextStep == std::size(steps) && !bAwaiting)
 	{
+		// What the browser's steps are depends on who may write the project and on its version control.
+		assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
+		const assets::CAssetRepairs* const repairs = registry != nullptr ? registry->GetRepairs() : nullptr;
+		if (!bBrowserAdded && (repairs == nullptr || repairs->AreProvidersSettled()))
+		{
+			bBrowserAdded = true;
+			AddBrowserSteps(Editor, Engine);
+		}
 		Sequence.Update(now, check, log);
 	}
-	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && Sequence.IsDone()
+	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && bBrowserAdded && Sequence.IsDone()
 		&& !Engine.GetRenderer()->HasPendingCaptures())
 	{
 		bFinished = true;
