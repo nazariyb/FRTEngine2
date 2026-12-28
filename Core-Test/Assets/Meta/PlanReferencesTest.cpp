@@ -1209,7 +1209,7 @@ TEST(ReplaceReferencesTest, ATableAModelAndTheCodeAreNamedBeforeTheFirstWriteAnd
 	EXPECT_EQ(
 		DescribeChoices(plan),
 		"/Project/Арт/Щит.gltf (the model names it by its path: change it in the tool that wrote the model) | "
-		"/Project/Дані/Ціни.csv (a cell of the table names it: change it there) | "
+		"/Project/Дані/Ціни.csv:2 (a cell of the table names it: change it there) | "
 		"/Project/Зброя/Лук.frt | "
 		"/Project/Зброя/Меч.frt (it names it by its path, not by a reference: pick it there) | "
 		"P:/Game/Source/Гра.cpp:41 (the source code names it: change it there)");
@@ -1243,6 +1243,35 @@ TEST(ReplaceReferencesTest, BeforeAnythingIsChosenTheLinesAreThereAndOnlyTheTick
 	(void)world.Run(one);
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук2.frt"), "Icon: /Project/Арт/Нова.png");
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Icon: /Project/Арт/Стара.png");
+}
+
+// A cell is changed by hand, so its line is said; a command may name the whole table or the one line.
+TEST(ReplaceReferencesTest, EachLineOfATableThatNamesItIsALineOfThePlan)
+{
+	ReferenceWorld_T world("Рядки таблиці");
+	world.WritePng("Арт/Стара.png", kGuidB, 10u);
+	world.WritePng("Арт/Нова.png", kGuidA, 90u);
+	world.WriteCsv(
+		"Дані/Ціни.csv", kGuidC,
+		"Damage;Icon;Key;Note\n1;/Project/Арт/Стара.png;Bow.One\n2;;Rifle\n3;/Project/Арт/Стара.png;Longbow;\"two\nlines\"\n"
+		"4;/Project/Арт/Стара.png;Spear\n5;;Axe\n6;;Pike\n7;;Mace\n8;/Project/Арт/Стара.png;Whip\n",
+		"  Delimiter: \";\"\n  KeyColumn: Key\n");
+	world.Open();
+	const AssetCommandPlan_D plan = world.Plan(MakeReplace(IdOf(kGuidB), {}), false);
+	std::vector<FString> subjects;
+	for (const PlanChoice_D& choice : plan.Choices)
+	{
+		subjects.push_back(choice.Subject);
+		EXPECT_EQ(choice.Uses, 1u) << choice.Subject.CStr();
+	}
+	EXPECT_EQ(
+		Join(subjects),
+		"/Project/Дані/Ціни.csv:2 | /Project/Дані/Ціни.csv:4 | /Project/Дані/Ціни.csv:6 | /Project/Дані/Ціни.csv:10");
+	SAssetCommand command = MakeReplace(IdOf(kGuidB), {});
+	command.Items.front().From = "/Project/Дані/Ціни.csv";
+	EXPECT_EQ(world.Plan(command, false).Choices.size(), 4u);
+	command.Items.front().From = "/Project/Дані/Ціни.csv:6";
+	EXPECT_EQ(world.Plan(command, false).Choices.size(), 1u);
 }
 
 // What is open and not saved would be lost under the write, also when some lines can only be left out.

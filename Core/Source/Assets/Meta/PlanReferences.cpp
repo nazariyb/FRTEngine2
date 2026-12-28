@@ -29,14 +29,17 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
+#include "Assets/Pipeline/RuleTypes.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/ReferenceCandidates.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/Csv.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/DataTreeEdit.h"
 #include "Reflect/DocumentIO.h"
@@ -1131,8 +1134,8 @@ private:
 
 /**
  * Every reference to one asset, sub-asset or row becomes a reference to another; the asset itself stays. A referrer is one line
- * of the plan. One that cannot be written, such as a cell of a CSV table, holds the command back until somebody says to go on
- * without it.
+ * of the plan; of a CSV table and of the source code, which only a person changes, it is each line that names the asset. One
+ * that cannot be written holds the command back until somebody says to go on without it.
  */
 class ReplacePlanner_T : public ReferencePlanner_T
 {
@@ -1179,9 +1182,30 @@ private:
 	};
 
 
-	struct LessPath_T
+	// Where the references of a line of the plan stand: a whole file, or one line of a file that only a person changes.
+	struct Place_D
 	{
-		bool operator() (const FString& A, const FString& B) const { return LessPortableThenBytes(A, B); }
+		FString File;
+		uint32 Line = 0u;
+
+		[[nodiscard]] FString ToString () const { return Line != 0u ? FString::Format("{}:{}", File, Line) : File; }
+	};
+
+
+	struct LessPlace_T
+	{
+		bool operator() (const Place_D& A, const Place_D& B) const
+		{
+			return A.File != B.File ? LessPortableThenBytes(A.File, B.File) : A.Line < B.Line;
+		}
+	};
+
+
+	// A CSV table as the importer reads it, for the lines of its cells.
+	struct CsvTable_D
+	{
+		reflect::SCsvReadResult Table;
+		std::unordered_map<FString, reflect::SDataChild> Rows;   // by key
 	};
 
 
@@ -1270,9 +1294,10 @@ private:
 
 	void AddLines (const Replacement_D& Replacement)
 	{
-		const auto isWanted = [&Replacement] (const FString& Subject)
+		const auto isWanted = [&Replacement] (const Place_D& Place)
 		{
-			return Replacement.bFromAll || Replacement.From.contains(Subject);
+			return Replacement.bFromAll || Replacement.From.contains(Place.File)
+				|| Replacement.From.contains(Place.ToString());
 		};
 		// A reference to a part that is gone leads to its file, so what leads to nothing is found by its id.
 		std::vector<Use_D> uses = Replacement.Asset.has_value()
@@ -1293,12 +1318,13 @@ private:
 		}
 		for (const Use_D& use : uses)
 		{
-			if (!isWanted(use.File))
+			const Place_D place { use.File, FindCsvLine(use) };
+			if (!isWanted(place))
 			{
 				continue;
 			}
 			AddUse(use);
-			Line_D& line = Lines[use.File];
+			Line_D& line = Lines[place];
 			++line.Uses;
 			line.bInMeta = line.bInMeta || StandsInMeta(use.Edge);
 			line.bInFile = line.bInFile || !StandsInMeta(use.Edge);
@@ -1316,6 +1342,68 @@ private:
 			}
 		}
 		AddCodeLines(Replacement, isWanted);
+	}
+
+	// The line of a CSV table that the use stands in; 0: the file is none, or the line cannot be told.
+	[[nodiscard]] uint32 FindCsvLine (const Use_D& Use)
+	{
+		if (!Use.File.EndsWith<ESearchCase::IgnoreCase>(".csv") || StandsInMeta(Use.Edge))
+		{
+			return 0u;
+		}
+		const auto [found, bNew] = CsvTables.try_emplace(Use.File);
+		CsvTable_D& csv = found->second;
+		if (bNew)
+		{
+			ReadCsvTable(Use.File, csv);
+		}
+		// "Rows.<key>.<column>", and a key may have a '.' as well.
+		constexpr FStringLiteral kRows = "Rows.";
+		const FStringView path =
+			Use.Edge.FieldPath.StartsWith(kRows.View()) ? Use.Edge.FieldPath.RightChop(kRows.Len()) : FStringView();
+		for (uint32 at = 0u; at < path.Len(); ++at)
+		{
+			const auto row = path[at] == '.' ? csv.Rows.find(FString(path.Left(at))) : csv.Rows.end();
+			if (row != csv.Rows.end())
+			{
+				const reflect::HDataNode cell = row->second.Value.FindChild(path.RightChop(at + 1u));
+				return cell.IsValid() ? cell.GetLine() : row->second.KeyLine;
+			}
+		}
+		return 0u;
+	}
+
+	void ReadCsvTable (const FString& Path, CsvTable_D& OutCsv) const
+	{
+		const std::optional<FString> text = ReadBytes(Path);
+		std::vector<SDiagnostic> problems;
+		const std::shared_ptr<const SScanScope> scope = text.has_value() && Context.Rules != nullptr
+			? Context.Rules->OpenFolderScope(GetMountPathParent(Path), problems)
+			: nullptr;
+		if (scope == nullptr)
+		{
+			return;
+		}
+		FString why;
+		const std::optional<Meta_D> meta = ReadMeta(Path, why);
+		SFileFacts facts;
+		facts.Type = reflect::core_types::Get().DataTable;
+		facts.Meta = meta.has_value() ? &meta->Meta : nullptr;
+		const SEffectiveFileSettings settings = Context.Rules->ResolveFile(*scope, Path, facts, false);
+		const FStringView delimiter = FindSettingValue(settings.Settings, "Delimiter");
+		const FStringView decimal = FindSettingValue(settings.Settings, "DecimalSeparator");
+		reflect::SCsvReadOptions options;
+		options.Delimiter = delimiter.Len() == 1u ? delimiter[0] : options.Delimiter;
+		options.DecimalSeparator = decimal.Len() == 1u ? decimal[0] : options.DecimalSeparator;
+		options.KeyColumn = FindSettingValue(settings.Settings, "KeyColumn");
+		if (!reflect::ReadCsv(*text, options, OutCsv.Table))
+		{
+			return;
+		}
+		for (const reflect::SDataChild& row : OutCsv.Table.Tree.GetRoot().FindChild("Rows").GetChildren())
+		{
+			OutCsv.Rows.emplace(FString(row.Key), row);
+		}
 	}
 
 	// The change that makes the use one of With; the reason, when it cannot be one.
@@ -1375,7 +1463,7 @@ private:
 		return {};
 	}
 
-	void AddCodeLines (const Replacement_D& Replacement, TFunctionRef<bool(const FString&)> IsWanted)
+	void AddCodeLines (const Replacement_D& Replacement, TFunctionRef<bool(const Place_D&)> IsWanted)
 	{
 		if (Context.CodeUses == nullptr)
 		{
@@ -1391,13 +1479,13 @@ private:
 				continue;
 			}
 			const uint64 sub = Replacement.Asset.has_value() ? Replacement.Asset->Id.SubId : Replacement.Id.SubId;
-			const FString subject = FString::Format("{}:{}", use.File, use.Line);
-			if ((sub != 0u && named.SubId != sub) || !IsWanted(subject))
+			const Place_D place { use.File, use.Line };
+			if ((sub != 0u && named.SubId != sub) || !IsWanted(place))
 			{
 				continue;
 			}
 			AddUse(use);
-			Line_D& line = CodeLines[subject];
+			Line_D& line = CodeLines[place];
 			++line.Uses;
 			line.Refusal = "the source code names it: change it there";
 		}
@@ -1409,12 +1497,13 @@ private:
 			Replacements, [] (const Replacement_D& Replacement) { return Replacement.With.has_value(); });
 		std::vector<FString> unwritable;
 		size_t writable = 0u;
-		for (std::map<FString, Line_D, LessPath_T>* const lines : { &Lines, &CodeLines })
+		for (std::map<Place_D, Line_D, LessPlace_T>* const lines : { &Lines, &CodeLines })
 		{
-			for (auto& [subject, line] : *lines)
+			for (auto& [place, line] : *lines)
 			{
+				const FString subject = place.ToString();
 				if (bChosen && line.Refusal.IsEmpty()
-					&& Rewrite(subject, line.Changes, line.bInMeta, line.bInFile, line.Steps, line.Refusal)
+					&& Rewrite(place.File, line.Changes, line.bInMeta, line.bInFile, line.Steps, line.Refusal)
 					&& line.Steps.empty())
 				{
 					line.Refusal = "it has changed since it was read: try again";
@@ -1462,8 +1551,9 @@ private:
 	}
 
 	std::vector<Replacement_D> Replacements;
-	std::map<FString, Line_D, LessPath_T> Lines;   // by the referrer
-	std::map<FString, Line_D, LessPath_T> CodeLines;
+	std::map<Place_D, Line_D, LessPlace_T> Lines;   // by the referrer
+	std::map<Place_D, Line_D, LessPlace_T> CodeLines;
+	std::map<FString, CsvTable_D> CsvTables;
 };
 
 
