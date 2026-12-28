@@ -142,6 +142,9 @@ public:
 	[[nodiscard]] std::shared_ptr<const std::vector<CodeUse_D>> GetSnapshot () const;
 	// Grows with every change of the snapshot; 0 while there is none.
 	[[nodiscard]] uint64 GetRevision () const;
+	// The files and folders that the last scan could not read (CodeScan_D::Unread): what they name nobody knows, so that nothing
+	// may be taken away meanwhile. They are read again by themselves.
+	[[nodiscard]] std::span<const FString> GetUnread () const;
 	// The content of File (CodeUse_D::File) that its uses were read from: a fix writes only while the file still has it.
 	[[nodiscard]] std::optional<hash::SContentHash> GetScannedHash (FStringView File) const;
 

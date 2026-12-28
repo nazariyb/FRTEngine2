@@ -694,6 +694,11 @@ uint64 CodeUses_T::GetRevision () const
 	return Impl->Revision;
 }
 
+std::span<const FString> CodeUses_T::GetUnread () const
+{
+	return Impl->Scan != nullptr ? std::span<const FString>(Impl->Scan->Unread) : std::span<const FString>();
+}
+
 std::optional<hash::SContentHash> CodeUses_T::GetScannedHash (FStringView File) const
 {
 	if (Impl->Snapshot == nullptr)
