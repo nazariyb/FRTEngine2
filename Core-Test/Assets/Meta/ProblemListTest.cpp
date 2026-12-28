@@ -2533,6 +2533,33 @@ TEST(ProblemList, AFixIsRefusedWhenWhatWasGoneIsBackOrWhatWasOfferedIsGone)
 	}
 }
 
+// The code may be built with the field while the list is still of before: its value is somebody's then.
+TEST(ProblemList, AFieldThatTheCodeKnowsByNowIsNotDropped)
+{
+	BrokenProject_T project;
+	const FString text = "$type: ProblemTest.Chest\nHeft: 3\n";
+	project.WriteAsset("Data/Скриня.frt", text);
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const SProblemEntry entry = TakeProblem(world.Entries, Type003, P("Data/Скриня.frt"), "Heft");
+	ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+	const SProblemFixIt drop = world.FindFix(entry, "Drop the field");
+	ASSERT_EQ(drop.Label, "Drop the field");
+	project.Types.Release();
+	reflect::STypeDesc later = *test::TypeDescOf<problemtest::Axe_D>();   // it has a Heft
+	later.Name = "ProblemTest.Chest";
+	later.BaseName = {};
+	const test::CScopedTestTypes types { &later };
+	ASSERT_TRUE(types.IsRegistered());
+	world.Press(entry, drop);
+	EXPECT_EQ(project.Tree.Read("Data/Скриня.frt"), text);
+	const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+	ASSERT_NE(refused, nullptr);
+	EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
+	EXPECT_TRUE(refused->Text.Contains("'Heft'")) << refused->Text.CStr();
+}
+
 // What a row does not say itself it has from its table's defaults: such a field is changed in the row.
 TEST(ProblemList, AFieldThatARowHasFromTheDefaultsIsClearedInTheRow)
 {

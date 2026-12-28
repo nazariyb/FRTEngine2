@@ -1192,6 +1192,12 @@ template <typename TProblem>   // SDiagnostic, ProblemFix_D
 	return Fix.HeldText.IsEmpty() || (value.IsScalar() && value.GetText() == Fix.HeldText);
 }
 
+[[nodiscard]] FStringView GetLastKey (FStringView FieldPath) noexcept
+{
+	const uint32 dot = FieldPath.FindLast('.');
+	return dot != FStringView::NotFound ? FieldPath.RightChop(dot + 1u) : FieldPath;
+}
+
 // Why the edit of FixIt is not to be made any more, in the project as View has it now; empty: nothing speaks against it.
 [[nodiscard]] FString ExplainOutdated (const CRegistryView& View, const ProblemFix_D& Fix, const SProblemFixIt& FixIt)
 {
@@ -1210,6 +1216,18 @@ template <typename TProblem>   // SDiagnostic, ProblemFix_D
 		&& !View.Find(SAssetId { reference.Id.Guid, 0u }).has_value())
 	{
 		return FString::Format("nothing was changed: {} is gone", unicode::ToDisplayText(reference.Path));
+	}
+	// Another build of the game may be loaded since, whose types have the field.
+	const std::optional<SRecordId> target = View.Find(FixIt.Command.Target);
+	SAssetData object;
+	FString path;
+	if (FixIt.Command.Edit.Op == reflect::EReflectedEditOp::Reset && target.has_value()
+		&& View.GetRecord(*target, object)
+		&& reflect::CanonicalReflectedPath(
+			reflect::CTypeRegistry::Get(), object.Type, FixIt.Command.Edit.FieldPath, path)
+		&& GetLastKey(path) == GetLastKey(FixIt.Command.Edit.FieldPath))
+	{
+		return FString::Format("nothing was changed: the code has a field '{}' by now", GetLastKey(path));
 	}
 	return {};
 }
