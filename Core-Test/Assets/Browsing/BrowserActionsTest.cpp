@@ -416,6 +416,11 @@ TEST(BrowserActionsTest, ANameIsRefusedWithItsReason)
 	EXPECT_EQ(refuseTable("Weapons.frt", {}, "InputMap"), "") << "of another kind";
 	EXPECT_EQ(refuseTable("Weapons.frt", "/Project/Data/Weapons.frt", alias), "") << "it is the one that has it";
 	EXPECT_EQ(FindFreeName(world.View(), "/Project/Models", "Weapons", ".frt", alias), "Weapons_1.frt");
+	// Its name ends at the first dot.
+	EXPECT_EQ(refuseTable("Weapons.v2.frt", {}, alias), "/Project/Data/Weapons.frt has that name already");
+	EXPECT_EQ(refuseTable("Old.Weapons.frt", {}, alias), "");
+	EXPECT_EQ(FindFreeName(world.View(), "/Project/Models", "Weapons.v2", ".frt", alias), "Weapons_1.v2.frt");
+	EXPECT_EQ(FindFreeName(world.View(), "/Project", "Models.old", ""), "Models.old");
 	SRegistryDelta delta;
 	world.AddTable(
 		delta, "/Project/Models/Shells.frt", test::CScopedTestTypes::Find<test::browsing::AmmoRow_D>(), { "Slug" });

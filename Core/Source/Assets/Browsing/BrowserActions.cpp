@@ -540,7 +540,7 @@ FString RefuseBrowserName (
 	{
 		return FString::Format("there is a {} already", name);
 	}
-	const FString other = FindNamesake(View, Alias, parts.Stem);
+	const FString other = FindNamesake(View, Alias, GetAssetStem(Name));   // "Rifle" of Rifle.v2.frt
 	return other.IsEmpty() || other == From
 		? FString()
 		: FString::Format("{} has that name already", unicode::ToDisplayText(other));
@@ -553,12 +553,16 @@ FString FindFreeName (
 	FStringView Extension,
 	FStringView Alias)
 {
-	FString name = FString::Format("{}{}", Stem, Extension);
-	for (uint32 i = 1u; !IsFree(View, MakeChildMountPath(Folder, name))
-		|| !FindNamesake(View, Alias, SplitBrowserName(name, false).Stem).IsEmpty();
+	const FString whole = FString::Format("{}{}", Stem, Extension);
+	// The number changes the name by which a file's asset is found, which ends at the first dot. A folder has none.
+	const FStringView stem = Extension.IsEmpty() ? whole.View() : GetAssetStem(whole);
+	const FStringView rest = whole.View().RightChop(stem.Len());
+	FString name = whole;
+	for (uint32 i = 1u;
+		!IsFree(View, MakeChildMountPath(Folder, name)) || !FindNamesake(View, Alias, GetAssetStem(name)).IsEmpty();
 		++i)
 	{
-		name = FString::Format("{}_{}{}", Stem, i, Extension);
+		name = FString::Format("{}_{}{}", stem, i, rest);
 	}
 	return name;
 }
