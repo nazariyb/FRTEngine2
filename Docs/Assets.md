@@ -3390,12 +3390,14 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   that entry is `REF005`, and the message names the image file: refer to the file, or, when it is missing or no importer
   takes it, there is nothing to refer to yet, which the message says. An image embedded in the model is an
   asset of the model's like any other.
-- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference may
-  have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes of the
-  file that is gone (its tombstone keeps their hash), then one with its file name; only assets of the type the field takes,
-  and for a sub-asset or a row the one of that id, label or key. The message of `REF001` names the first of them, and is made
-  again when an edit changes which one that is. For another asset at the very path it asks after the `.meta`: the file has
-  another id than the reference holds, as after a `.meta` that was not committed.
+- **Candidates.** `FindReferenceCandidates` (`Assets/Registry/ReferenceCandidates.h`, dev builds) says what a reference
+  may have meant: another asset at its very path, then one that was there once (`FormerPaths`), then one with the bytes
+  of the file that is gone (its tombstone keeps their hash), then one with its file name; only assets of the type the
+  field takes, and for a sub-asset or a row the one of that id, label or key. A name or bytes that more than eight such
+  assets have (an `albedo.png` in every folder), or more than a hundred files of any type, give no candidate. The
+  message of `REF001` names the first of them, and is made again when an edit changes which one that is. For another
+  asset at the very path it asks after the `.meta`: the file has another id than the reference holds, as after a `.meta`
+  that was not committed.
 - **An id of a sub-asset that the registry does not know waits.** A reference by id carries a hash, so the engine finds the
   file through the documents that name the id. While that file's labels are pending, a request for the sub-asset stays
   Loading and asks for the export, and so does an asset with a hard reference to it; a blocking load waits for all of it.

@@ -107,7 +107,6 @@ void ReferenceCandidateLists_T::Make (const SRegistryTables& Tables)
 			AddTombstone(Tables, row);
 		}
 	}
-	MaxEntries = 2u * GetSize() + 1024u;
 	bMade = true;
 }
 
@@ -119,11 +118,32 @@ void ReferenceCandidateLists_T::NoteRecord (const SRegistryTables& Tables, uint3
 	}
 }
 
+void ReferenceCandidateLists_T::ForgetRecord (const SRegistryTables& Tables, uint32 Row)
+{
+	if (bMade)
+	{
+		const uint32 file = Tables.Assets.File[Row];
+		ByFileName.Remove(HashPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file]))), Row);
+		if (const hash::SContentHash& content = Tables.Files.ContentHash[file]; content.IsValid())
+		{
+			ByContent.Remove(MakeContentKey(content), Row);
+		}
+	}
+}
+
 void ReferenceCandidateLists_T::NoteTombstone (const SRegistryTables& Tables, uint32 Row)
 {
 	if (bMade)
 	{
 		AddTombstone(Tables, Row);
+	}
+}
+
+void ReferenceCandidateLists_T::ForgetTombstone (const SRegistryTables& Tables, uint32 Row)
+{
+	if (bMade)
+	{
+		TombstonesByPath.Remove(HashPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[Row])), Row);
 	}
 }
 
@@ -138,48 +158,69 @@ void ReferenceCandidateLists_T::Clear () noexcept
 void ReferenceCandidateLists_T::AddRecord (const SRegistryTables& Tables, uint32 Row)
 {
 	const uint32 file = Tables.Assets.File[Row];
-	Add(ByFileName, HashPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file]))), Row);
+	ByFileName.Add(HashPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file]))), Row);
 	if (const hash::SContentHash& content = Tables.Files.ContentHash[file]; content.IsValid())
 	{
-		Add(ByContent, MakeContentKey(content), Row);
+		ByContent.Add(MakeContentKey(content), Row);
 	}
 }
 
 void ReferenceCandidateLists_T::AddTombstone (const SRegistryTables& Tables, uint32 Row)
 {
-	Add(TombstonesByPath, HashPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[Row])), Row);
+	TombstonesByPath.Add(HashPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[Row])), Row);
 }
 
-void ReferenceCandidateLists_T::Add (List_T& List, uint64 Key, uint32 Row)
+std::vector<uint32>::iterator ReferenceCandidateLists_T::List_T::Locate (Entry_D& Entry, uint32 Row)
 {
-	List.Add(Key, Row);
-	if (bMade && GetSize() > MaxEntries)
-	{
-		Clear();
-	}
+	return std::lower_bound(
+		Entry.Rows.begin(), Entry.Rows.end(), Row, [] (uint32 A, uint32 B) { return (A & ~kGoneBit) < B; });
 }
 
 void ReferenceCandidateLists_T::List_T::Add (uint64 Key, uint32 Row)
 {
-	std::vector<uint32>& rows = Rows[Key];
-	const auto at = std::lower_bound(rows.begin(), rows.end(), Row);
-	if (at == rows.end() || *at != Row)
+	Entry_D& entry = Entries[Key];
+	const auto at = Locate(entry, Row);
+	if (at == entry.Rows.end() || (*at & ~kGoneBit) != Row)
 	{
-		rows.insert(at, Row);
-		++Size;
+		entry.Rows.insert(at, Row);
+	}
+	else if (*at != Row)
+	{
+		*at = Row;
+		--entry.Gone;
 	}
 }
 
-std::span<const uint32> ReferenceCandidateLists_T::List_T::Find (uint64 Key) const
+void ReferenceCandidateLists_T::List_T::Remove (uint64 Key, uint32 Row)
 {
-	const auto found = Rows.find(Key);
-	return found != Rows.end() ? std::span<const uint32>(found->second) : std::span<const uint32>();
+	const auto found = Entries.find(Key);
+	if (found == Entries.end())
+	{
+		return;
+	}
+	Entry_D& entry = found->second;
+	const auto at = Locate(entry, Row);
+	if (at == entry.Rows.end() || *at != Row)
+	{
+		return;
+	}
+	*at |= kGoneBit;
+	if (++entry.Gone * 2u < entry.Rows.size())
+	{
+		return;
+	}
+	std::erase_if(entry.Rows, [] (uint32 Entry) { return (Entry & kGoneBit) != 0u; });
+	entry.Gone = 0u;
+	if (entry.Rows.empty())
+	{
+		Entries.erase(found);
+	}
 }
 
-void ReferenceCandidateLists_T::List_T::Clear () noexcept
+size_t ReferenceCandidateLists_T::List_T::Count (uint64 Key) const
 {
-	Rows.clear();
-	Size = 0u;
+	const auto it = Entries.find(Key);
+	return it != Entries.end() ? it->second.Rows.size() - it->second.Gone : 0u;
 }
 
 ReferenceCandidateFinder_T::ReferenceCandidateFinder_T (
@@ -256,6 +297,32 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		}
 	}
 
+	// The records that List has under Key, for a name or for bytes, whose files really are alike: none when there are too many.
+	const auto addAlike = [&] (
+		const auto& List,
+		uint64 Key,
+		const WantedEntry_D& Wanted,
+		ReferenceCandidateReason_E Reason,
+		const auto& IsAlike)
+	{
+		if (List.Count(Key) > kMaxAlikeFiles)
+		{
+			return;
+		}
+		const size_t before = found.size();
+		List.ForEach(Key, [&] (uint32 Row)
+		{
+			if (IsAlike(Tables.Assets.File[Row]))
+			{
+				add(Row, Wanted, Reason);
+			}
+		});
+		if (found.size() - before > kMaxAlikeCandidates)
+		{
+			found.resize(before);
+		}
+	};
+
 	const uint32 own = bById ? FindTombstoneRow(Tables, Reference.Id.Guid) : InvalidRow;
 	if (own == InvalidRow && Reference.Path.IsEmpty())
 	{
@@ -293,31 +360,15 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		});
 		if (Content.IsValid())
 		{
-			for (const uint32 row : Lists.ByContent.Find(MakeContentKey(Content)))
-			{
-				const uint32 file = Tables.Assets.File[row];
-				if (file != InvalidRow && Tables.Files.ContentHash[file] == Content)
-				{
-					add(row, Wanted, ReferenceCandidateReason_E::Content);
-				}
-			}
+			addAlike(
+				Lists.ByContent, MakeContentKey(Content), Wanted, ReferenceCandidateReason_E::Content,
+				[&] (uint32 File) { return Tables.Files.ContentHash[File] == Content; });
 		}
 		const FStringView name = GetMountPathLeaf(Path);
-		const size_t before = found.size();
-		for (const uint32 row : Lists.ByFileName.Find(HashPortable(name)))
+		addAlike(Lists.ByFileName, HashPortable(name), Wanted, ReferenceCandidateReason_E::FileName, [&] (uint32 File)
 		{
-			const uint32 file = Tables.Assets.File[row];
-			if (file == InvalidRow || !EqualPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file])), name))
-			{
-				continue;
-			}
-			add(row, Wanted, ReferenceCandidateReason_E::FileName);
-			if (found.size() - before > kMaxFileNameCandidates)
-			{
-				found.resize(before);
-				break;
-			}
-		}
+			return EqualPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[File])), name);
+		});
 	};
 
 	if (own != InvalidRow)
@@ -333,14 +384,13 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 			const WantedEntry_D wanted { Reference.Id.SubId, !ownLabel.IsEmpty() ? ownLabel : Label };
 			// The files that are gone from there, whichever ids they had; with none, the path alone says what to look for.
 			std::vector<uint32> gone;
-			for (const uint32 row : Lists.TombstonesByPath.Find(HashPortable(File)))
+			Lists.TombstonesByPath.ForEach(HashPortable(File), [&] (uint32 Row)
 			{
-				if (row != own && FindTombstoneRow(Tables, Tables.Tombstones.Guid[row]) == row
-					&& EqualPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[row]), File))
+				if (Row != own && EqualPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[Row]), File))
 				{
-					gone.push_back(row);
+					gone.push_back(Row);
 				}
-			}
+			});
 			findFile(File, hash::SContentHash {}, wanted);
 			for (const uint32 row : gone)
 			{
@@ -349,24 +399,25 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		});
 	}
 
-	// Each asset once, with its best reason.
-	std::sort(found.begin(), found.end(), [] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
+	// Each asset once, with its best reason; of two files with one GUID the one that the id leads to (IsPreferredGuidRow).
+	const auto isPathBefore = [] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
 	{
-		return A.Asset != B.Asset ? A.Asset < B.Asset : A.Reason < B.Reason;
+		const int32 exact = A.Path.View().Compare(B.Path.View());
+		const int32 folded = exact != 0 ? A.Path.FoldCase().View().Compare(B.Path.FoldCase().View()) : 0;
+		return folded != 0 ? folded < 0 : exact < 0;
+	};
+	std::sort(found.begin(), found.end(), [&] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
+	{
+		return A.Asset != B.Asset ? A.Asset < B.Asset : A.Reason != B.Reason ? A.Reason < B.Reason : isPathBefore(A, B);
 	});
 	const auto isSameAsset = [] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
 	{
 		return A.Asset == B.Asset;
 	};
 	found.erase(std::unique(found.begin(), found.end(), isSameAsset), found.end());
-	std::sort(found.begin(), found.end(), [] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
+	std::sort(found.begin(), found.end(), [&] (const ReferenceCandidate_D& A, const ReferenceCandidate_D& B)
 	{
-		if (A.Reason != B.Reason)
-		{
-			return A.Reason < B.Reason;
-		}
-		const int32 folded = A.Path.FoldCase().View().Compare(B.Path.FoldCase().View());
-		return folded != 0 ? folded < 0 : A.Path.View().Compare(B.Path.View()) < 0;
+		return A.Reason != B.Reason ? A.Reason < B.Reason : isPathBefore(A, B);
 	});
 	return found;
 }

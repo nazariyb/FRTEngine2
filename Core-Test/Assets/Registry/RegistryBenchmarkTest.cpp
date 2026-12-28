@@ -1424,79 +1424,132 @@ TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows
 		SBudget { -1.0, -1.0, 15.0, 30.0 }, true);
 }
 
-// What REF001 costs a commit (dev builds also look for what each reference may have meant), once where every texture has a name of
-// its own and once where all are called albedo.png, each in its folder, as many projects have it: as many documents come whose
-// texture is not there as there are textures elsewhere, then one more texture, then all that were missing at once (a checkout).
-// Whatever walks all files of a name, or all references that wait for one, for each of the others shows in the second.
+// What REF001 costs a commit (dev builds also look for what each reference may have meant), where every texture has a name and
+// bytes of its own, where all are called albedo.png, each in its folder, as many projects have it, and where all have the same
+// bytes (a placeholder): as many documents come whose texture is not there as there are textures elsewhere, then one more texture,
+// then all that were missing at once (a checkout); then those go and come in commits of the size that a scan makes. Whatever walks
+// all files that are alike, or all references that wait for one, for each of the others or in every commit shows in the latter two.
 TEST(RegistryBenchmarkTest, MissingReferencesCostAsMuchWhereEveryFileHasTheSameName)
 {
+	// What is alike: nothing, the names, the bytes.
+	constexpr uint32 kNone = 0u;
+	constexpr uint32 kName = 1u;
+	constexpr uint32 kBytes = 2u;
+	constexpr uint32 kKinds = 3u;
+	constexpr uint32 kSteps = 5u;
+	constexpr uint32 kFilesInACommit = 16u;
 	const uint32 count = FixtureSize(10000u);
-	const auto pathOf = [] (bool bOneName, const char* Root, uint32 I)
+	const hash::SContentHash white = hash::HashContent(FStringView("білий").AsBytes());
+	const auto pathOf = [] (uint32 Alike, const char* Root, uint32 I)
 	{
-		return bOneName
+		return Alike == kName
 			? FString::Format("/Project/{}/Set{}/M_{}/albedo.png", Root, I % 50u, I)
 			: FString::Format("/Project/{}/Set{}/M_{}/T_Rock_{}.png", Root, I % 50u, I, I);
 	};
-	constexpr uint32 kCommits = 3u;
-	double best[2][kCommits];   // names of their own, one name
+	const auto add = [&] (SRegistryDelta& Delta, uint32 Alike, const char* Root, uint32 I)
+	{
+		AddTexture(Delta, pathOf(Alike, Root, I));
+		if (Alike == kBytes)
+		{
+			Delta.FileUpserts.back().ContentHash = white;
+		}
+	};
+	const auto remember = [&] (SRegistryDelta& Delta, uint32 Alike, uint32 I)
+	{
+		if (Alike == kBytes)
+		{
+			const FString path = pathOf(Alike, "Gone", I);
+			Delta.Tombstones.push_back(STombstone { MakeProvisionalGuid(path), path, white, {}, 1 });
+		}
+	};
+	double best[kKinds][kSteps];
 	for (auto& row : best)
 	{
 		std::fill(std::begin(row), std::end(row), 1e30);
 	}
 	for (uint32 round = 0u; round < (FRT_BUILD_DEBUG ? 1u : 3u); ++round)
 	{
-		for (const bool bOneName : { false, true })
+		for (uint32 alike = kNone; alike < kKinds; ++alike)
 		{
 			CRegistryStore store;
 			SRegistryDelta there = MakeMountsDelta();
 			for (uint32 i = 0u; i < count; ++i)
 			{
-				AddTexture(there, pathOf(bOneName, "There", i));
+				add(there, alike, "There", i);
+				remember(there, alike, i);
 			}
 			store.Commit(std::move(there));
 			store.CompleteInitialScan();
 
-			SRegistryDelta commits[kCommits];
+			std::vector<SRegistryDelta> steps[kSteps];
+			steps[0].resize(1u);
+			steps[1].resize(1u);
+			steps[2].resize(1u);
+			steps[3].resize((count + kFilesInACommit - 1u) / kFilesInACommit);
+			steps[4].resize(steps[3].size());
 			for (uint32 i = 0u; i < count; ++i)
 			{
 				const FString path = FString::Format("/Project/Documents/Set{}/D_{}.frt", i % 50u, i);
-				commits[0].FileUpserts.push_back(MakeFile(path));
+				steps[0][0].FileUpserts.push_back(MakeFile(path));
 				SRecordUpsert document = MakeRecord(path, reflect::core_types::Get().Material, "Document");
-				document.Edges.push_back(MakePathEdge(pathOf(bOneName, "Gone", i), EDepFlags::Declared, "albedo"));
-				commits[0].RecordUpserts.push_back(std::move(document));
-				AddTexture(commits[2], pathOf(bOneName, "Gone", i));
+				document.Edges.push_back(MakePathEdge(pathOf(alike, "Gone", i), EDepFlags::Declared, "albedo"));
+				steps[0][0].RecordUpserts.push_back(std::move(document));
+				add(steps[2][0], alike, "Gone", i);
+				steps[3][i / kFilesInACommit].FileRemoves.push_back(pathOf(alike, "Gone", i));
+				remember(steps[3][i / kFilesInACommit], alike, i);
+				add(steps[4][i / kFilesInACommit], alike, "Gone", i);
 			}
-			AddTexture(commits[1], pathOf(bOneName, "Another", 0u));
-			for (uint32 i = 0u; i < kCommits; ++i)
+			add(steps[1][0], alike, "Another", 0u);
+			for (uint32 i = 0u; i < kSteps; ++i)
 			{
-				store.Commit(std::move(commits[i]));
-				best[bOneName][i] = (std::min)(best[bOneName][i], store.GetLastCommitStats().Milliseconds);
+				double milliseconds = 0.0;
+				for (SRegistryDelta& delta : steps[i])
+				{
+					store.Commit(std::move(delta));
+					milliseconds += store.GetLastCommitStats().Milliseconds;
+				}
+				best[alike][i] = (std::min)(best[alike][i], milliseconds);
 				uint32 missing = 0u;
 				store.Live().ForEachDiagnostic(
 					FindRecord(store.Live(), "/Project/Documents/Set7/D_7.frt"),
 					[&] (const SDiagnostic& Problem) { missing += Problem.Code == kRef001 ? 1u : 0u; });
-				ASSERT_EQ(missing, i < 2u ? 1u : 0u) << "commit " << i;
+				ASSERT_EQ(missing, i == 2u || i == 4u ? 0u : 1u) << "step " << i;
 			}
 		}
 	}
-	const char* const kNames[2][kCommits] = {
-		{ "MissingOwnNamesMs", "OneFileMoreOwnNamesMs", "AllBackOwnNamesMs" },
-		{ "MissingOneNameMs", "OneFileMoreOneNameMs", "AllBackOneNameMs" }
-	};
-	for (uint32 name = 0u; name < 2u; ++name)
-	{
-		for (uint32 i = 0u; i < kCommits; ++i)
+	const char* const kNames[kKinds][kSteps] = {
 		{
-			Check(kNames[name][i], best[name][i], SBudget {}, "ms");
+			"MissingOwnNamesMs", "OneFileMoreOwnNamesMs", "AllBackOwnNamesMs", "GoInCommitsOwnNamesMs",
+			"BackInCommitsOwnNamesMs"
+		},
+		{
+			"MissingOneNameMs", "OneFileMoreOneNameMs", "AllBackOneNameMs", "GoInCommitsOneNameMs",
+			"BackInCommitsOneNameMs"
+		},
+		{
+			"MissingSameBytesMs", "OneFileMoreSameBytesMs", "AllBackSameBytesMs", "GoInCommitsSameBytesMs",
+			"BackInCommitsSameBytesMs"
+		}
+	};
+	for (uint32 alike = kNone; alike < kKinds; ++alike)
+	{
+		for (uint32 i = 0u; i < kSteps; ++i)
+		{
+			Check(kNames[alike][i], best[alike][i], SBudget {}, "ms");
 		}
 	}
 	if (IsPerfJudged() && !FRT_BUILD_DEBUG)
 	{
-		// About as much; with a walk over the namesakes for each, 5 to 15 times as much at this size. The one file more has every
-		// reference of its name say its message again, which is as much work as when they came.
-		EXPECT_LT(best[1][0], best[0][0] * 3.0);
-		EXPECT_LT(best[1][1], best[0][0] * 3.0);
-		EXPECT_LT(best[1][2], best[0][2] * 3.0);
+		// About as much; with a walk over what is alike for each, 5 to 15 times as much at this size, and in commits hundreds of times.
+		for (const uint32 alike : { kName, kBytes })
+		{
+			SCOPED_TRACE(alike);
+			EXPECT_LT(best[alike][0], best[kNone][0] * 3.0);
+			EXPECT_LT(best[alike][1], best[kNone][0] * 0.3);
+			EXPECT_LT(best[alike][2], best[kNone][2] * 3.0);
+			EXPECT_LT(best[alike][3], best[kNone][3] * 3.0);
+			EXPECT_LT(best[alike][4], best[kNone][4] * 3.0);
+		}
 	}
 }
 

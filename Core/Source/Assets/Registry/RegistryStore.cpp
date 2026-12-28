@@ -348,9 +348,10 @@ struct CRegistryStore::SWriterState
 
 
 	std::map<std::pair<uint32, uint64>, SVanishedRow> VanishedRows;
-	// The GRAPH targets whose references report REF001, each with the keys of the assets that it may have meant (MakeFileNameKey,
-	// MakeContentKey), and by each key its targets: the message names the likeliest asset, so a commit that changes which one that
-	// is has those references say it again (MarkMissingReferencesDirty). A target that leads somewhere again goes when it is met.
+	// The GRAPH targets whose references report REF001, each with the keys of the assets that it may have meant (MakeFilePathKey,
+	// MakeFileNameKey, MakeContentKey), and by each key its targets: the message names the likeliest asset, so a commit that
+	// changes which one that is has those references say it again (MarkMissingReferencesDirty). A target that leads somewhere
+	// again goes when it is met.
 	std::unordered_map<uint32, std::vector<uint64>> MissingTargets;
 	std::set<std::pair<uint64, uint32>> MissingByKey;   // in order: thousands may have the same key (albedo.png)
 	// The GRAPH targets by a primary name that lead to nothing and are not reported yet, because the module whose types give such
@@ -421,18 +422,34 @@ SDiagnostic MakeRegistryDiagnostic (ESeverity Severity, uint32 Code, FStringView
 	return diagnostic;
 }
 
-// What a missing reference may have meant is looked for by file name and by bytes (FindReferenceCandidates): the keys of a file
-// under both, of which two files' may be the same by chance (a reference more is looked at then).
-uint64 MakeFileNameKey (FStringView MountPath) noexcept
+// What a missing reference may have meant is looked for by path, by file name and by bytes (FindReferenceCandidates): a file's
+// keys for each, of which two files' may be the same by chance (a reference more is looked at then). NameHash and ContentBits:
+// what the lists of candidates have the files by.
+uint64 MakeFilePathKey (FStringView MountPath) noexcept
 {
-	return MixRegistryKey(HashPortable(GetMountPathLeaf(MountPath)));
+	return MixRegistryKey(HashPortable(MountPath));
 }
 
-uint64 MakeContentKey (const hash::SContentHash& Content) noexcept
+uint64 HashFileName (FStringView MountPath) noexcept
+{
+	return HashPortable(GetMountPathLeaf(MountPath));
+}
+
+uint64 MakeFileNameKey (uint64 NameHash) noexcept
+{
+	return MixRegistryKey(NameHash);
+}
+
+uint64 GetContentBits (const hash::SContentHash& Content) noexcept
 {
 	uint64 bits = 0u;
 	std::memcpy(&bits, Content.Bytes, sizeof(bits));
-	return MixRegistryKey(~bits);
+	return bits;
+}
+
+uint64 MakeContentKey (uint64 ContentBits) noexcept
+{
+	return MixRegistryKey(~ContentBits);
 }
 
 bool HasRelativePart (FStringView MountPath) noexcept
@@ -1565,6 +1582,12 @@ private:
 		{
 			NoteCandidateContent(files.ContentHash[row]);
 			NoteCandidateContent(*Upsert.ContentHash);
+#if FRT_WITH_DEV_TOOLS
+			if (files.Record[row] != InvalidRow)
+			{
+				W.CandidateLists.ForgetRecord(T, files.Record[row]);
+			}
+#endif
 			files.ContentHash.Set(row, *Upsert.ContentHash, Epoch);
 #if FRT_WITH_DEV_TOOLS
 			if (files.Record[row] != InvalidRow)
@@ -2307,6 +2330,9 @@ private:
 		STouch& touch = Touched[Row];
 		touch.RemovedPath = T.Files.Path[file];
 		NoteCandidateContent(T.Files.ContentHash[file]);
+#if FRT_WITH_DEV_TOOLS
+		W.CandidateLists.ForgetRecord(T, Row);
+#endif
 		ReleaseRecordContents(Row, false, false);
 		DropEdges(Row);
 		DropRedirects(Row);
@@ -2416,6 +2442,7 @@ private:
 			if (bExisted && assets.Type[row] != type)
 			{
 				MarkReferrersDirty(row);   // REF003 and DATA005 compare their targets' types
+				NoteModelsOfImage(row);
 			}
 			assets.Type.Set(row, type, Epoch);
 			assets.TypeRow.Set(row, AddTypeRow(type, row), Epoch);
@@ -2802,6 +2829,30 @@ private:
 			if (T.Graph.Targets[Target].Resolved == Row)
 			{
 				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
+			}
+			return true;
+		});
+	}
+
+	// The models whose image entries stand for the file of the record Row (FindImageFileTarget), which takes another type: whether
+	// such an entry is a candidate for a missing reference goes by that.
+	void NoteModelsOfImage (uint32 Row)
+	{
+		if (W.MissingTargets.empty())
+		{
+			return;
+		}
+		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32 Target)
+		{
+			if (T.Graph.Targets[Target].Resolved == Row)
+			{
+				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry)
+				{
+					if (HasAllFlags(GetEdgeRow(T, Entry.Edge).Flags, EDepFlags::Build | EDepFlags::Path))
+					{
+						CandidateModels.insert(Entry.Source);
+					}
+				});
 			}
 			return true;
 		});
@@ -3723,6 +3774,9 @@ private:
 		}
 		else
 		{
+#if FRT_WITH_DEV_TOOLS
+			W.CandidateLists.ForgetTombstone(T, row);
+#endif
 			tombstones.LastPath.Set(row, path, Epoch);
 			tombstones.Hash.Set(row, Tombstone.Hash, Epoch);
 			tombstones.Identity.Set(row, Tombstone.Identity, Epoch);
@@ -3755,6 +3809,9 @@ private:
 		if (row != InvalidRow)
 		{
 			NoteCandidateTombstone(Guid, T.Paths.Get(T.Tombstones.LastPath[row]));
+#if FRT_WITH_DEV_TOOLS
+			W.CandidateLists.ForgetTombstone(T, row);
+#endif
 			T.Indices.TombstonesByGuid.Erase(HashGuid(Guid), row, Epoch);
 			T.Tombstones.Guid.Set(row, SGuid {}, Epoch);
 			--T.LiveTombstones;
@@ -7347,10 +7404,11 @@ private:
 		std::vector<uint64> keys;
 		for (const ReferenceCandidateFinder_T::Trace_D& trace : Traces)
 		{
-			keys.push_back(MakeFileNameKey(trace.Path));
+			keys.push_back(MakeFilePathKey(trace.Path));
+			keys.push_back(MakeFileNameKey(HashFileName(trace.Path)));
 			if (trace.Content.IsValid())
 			{
-				keys.push_back(MakeContentKey(trace.Content));
+				keys.push_back(MakeContentKey(GetContentBits(trace.Content)));
 			}
 		}
 		std::sort(keys.begin(), keys.end());
@@ -7447,27 +7505,60 @@ private:
 	}
 
 #if FRT_WITH_DEV_TOOLS
-	// MarkMissingReferencesDirty's targets whose candidates may be others now.
+	/**
+	 * MarkMissingReferencesDirty's targets whose candidates may be others now: the references to a path where a file came, went,
+	 * changed or was once, and those that look for the name or for the bytes of such a file. Not the latter where more files have
+	 * the name or the bytes than are looked at, before this commit as well as after it: none of them is a candidate then, and a
+	 * project that takes in thousands of albedo.png, a few in each commit, would judge every reference to one again each time.
+	 */
 	void CollectTargetsOfCandidates (std::vector<uint32>& OutTargets)
 	{
-		for (const FString& path : TouchedRecordPaths)
+		const auto noteFile = [&] (FStringView Path)
 		{
-			CandidateKeys.insert(MakeFileNameKey(path));
-		}
-		for (const auto& [row, touch] : Touched)
+			CandidateKeys.insert(MakeFilePathKey(Path));
+			++CandidateNames[HashFileName(Path)];
+		};
+		const auto noteRecord = [&] (uint32 Row)
 		{
-			const uint32 file = T.Assets.File[row];
+			const uint32 file = T.Assets.File[Row];
 			if (file == InvalidRow)
 			{
-				continue;
+				return;
 			}
-			CandidateKeys.insert(MakeFileNameKey(T.Paths.Get(T.Files.Path[file])));
+			noteFile(T.Paths.Get(T.Files.Path[file]));
 			NoteCandidateContent(T.Files.ContentHash[file]);
-			const uint32 redirect = T.Assets.Redirect[row];
+			const uint32 redirect = T.Assets.Redirect[Row];
 			const SPoolRange former = redirect != InvalidRow ? T.Redirects.FormerPaths[redirect] : SPoolRange {};
 			for (uint32 i = former.Begin; i < former.Begin + former.Count; ++i)
 			{
-				CandidateKeys.insert(MakeFileNameKey(T.Paths.Get(T.FormerPaths[i])));
+				CandidateKeys.insert(MakeFilePathKey(T.Paths.Get(T.FormerPaths[i])));
+			}
+		};
+		for (const FString& path : TouchedRecordPaths)
+		{
+			noteFile(path);
+		}
+		for (const auto& [row, touch] : Touched)
+		{
+			noteRecord(row);
+		}
+		for (const uint32 model : CandidateModels)
+		{
+			noteRecord(model);
+		}
+		// Each file that came or went was counted once at least, so there were no fewer before than now without those.
+		for (const auto& [name, changes] : CandidateNames)
+		{
+			if (W.CandidateLists.CountFilesOfName(name) <= size_t(kMaxAlikeFiles) + changes)
+			{
+				CandidateKeys.insert(MakeFileNameKey(name));
+			}
+		}
+		for (const auto& [content, changes] : CandidateContents)
+		{
+			if (W.CandidateLists.CountFilesOfContent(content) <= size_t(kMaxAlikeFiles) + changes)
+			{
+				CandidateKeys.insert(MakeContentKey(content));
 			}
 		}
 		for (const uint64 key : CandidateKeys)
@@ -7485,7 +7576,7 @@ private:
 	{
 		if (!W.MissingTargets.empty() && Content.IsValid())
 		{
-			CandidateKeys.insert(MakeContentKey(Content));
+			++CandidateContents[GetContentBits(Content)];
 		}
 	}
 
@@ -7494,7 +7585,7 @@ private:
 		CandidateGuids.insert(HashGuid(Guid));
 		if (!W.MissingTargets.empty())
 		{
-			CandidateKeys.insert(MakeFileNameKey(LastPath));   // a reference by that path finds its bytes through it
+			CandidateKeys.insert(MakeFilePathKey(LastPath));   // a reference by that path finds its bytes through it
 		}
 	}
 
@@ -9611,8 +9702,12 @@ private:
 	std::unordered_map<reflect::TypeId, std::vector<uint8>> ComputedKeyMasks;   // GetComputedKeys
 	std::vector<uint64> MultiItemScratch;                                       // WriteTags' MultiValue items
 	FStringSetIgnoreCase TouchedRecordPaths;
-	// REF001's candidates (MarkMissingReferencesDirty): the keys of the files and HashGuid of the tombstones that this commit changed.
+	// REF001's candidates (MarkMissingReferencesDirty): the keys of the files and HashGuid of the tombstones that this commit changed,
+	// how often it did so to a file of each name (HashFileName) and with each content (GetContentBits), and NoteModelsOfImage's.
 	std::unordered_set<uint64> CandidateKeys;
+	std::unordered_map<uint64, uint32> CandidateNames;
+	std::unordered_map<uint64, uint32> CandidateContents;
+	std::unordered_set<uint32> CandidateModels;
 	std::unordered_set<uint64> CandidateGuids;
 	TStringMap<std::vector<SDiagnostic>> PendingViolations;
 	std::vector<uint8> DirtyIntervals;

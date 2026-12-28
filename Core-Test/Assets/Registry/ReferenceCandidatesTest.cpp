@@ -168,7 +168,7 @@ TEST(ReferenceCandidatesTest, ANameThatManyFilesHaveNamesNone)
 	Remember(delta, kRockPath, "камінь");
 	Add(delta, "/Project/Copy of it.png", types.Texture, "камінь");
 	Lines_T all { "bytes: /Project/Copy of it.png" };
-	for (uint32 i = 0u; i < kMaxFileNameCandidates; ++i)
+	for (uint32 i = 0u; i < kMaxAlikeCandidates; ++i)
 	{
 		const FString path = FString::Format("/Project/M{}/Rock.png", i);
 		Add(delta, path, types.Texture);
@@ -188,6 +188,70 @@ TEST(ReferenceCandidatesTest, ANameThatManyFilesHaveNamesNone)
 	fewer.FileRemoves = { FString("/Project/Z/Rock.png") };
 	store.Commit(std::move(fewer));
 	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Texture), all);
+}
+
+TEST(ReferenceCandidatesTest, BytesThatManyFilesHaveNameNone)
+{
+	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	Remember(delta, kRockPath, "білий");
+	Add(delta, "/Project/New/Rock.png", types.Texture);
+	Lines_T all;
+	for (uint32 i = 0u; i < kMaxAlikeCandidates; ++i)
+	{
+		const FString path = FString::Format("/Project/White {}.png", i);
+		Add(delta, path, types.Texture, "білий");
+		all.push_back(FString::Format("bytes: {}", path));
+	}
+	all.push_back("name: /Project/New/Rock.png");
+	store.Commit(std::move(delta));
+	EXPECT_EQ(Find(store, ByPath(kRockPath)), all);
+
+	SRegistryDelta more;
+	Add(more, "/Project/White.png", types.Texture, "білий");
+	store.Commit(std::move(more));
+	EXPECT_EQ(Find(store, ByPath(kRockPath)), (Lines_T { all.back() }));
+}
+
+TEST(ReferenceCandidatesTest, ANameOfMoreFilesThanAreLookedAtNamesNoneThoughFewFit)
+{
+	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	for (uint32 i = 0u; i + 1u < kMaxAlikeFiles; ++i)
+	{
+		Add(delta, FString::Format("/Project/M{}/Rock.png", i), types.Material);
+	}
+	Add(delta, "/Project/New/Rock.png", types.Texture);
+	store.Commit(std::move(delta));
+	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Texture), (Lines_T { "name: /Project/New/Rock.png" }));
+
+	SRegistryDelta more;
+	Add(more, "/Project/Z/Rock.png", types.Material);
+	store.Commit(std::move(more));
+	EXPECT_EQ(Find(store, ByPath(kRockPath), types.Texture), Lines_T {});
+}
+
+// Two files may have one GUID until the lifecycle gives the copy its own; which came first says nothing.
+TEST(ReferenceCandidatesTest, OfTwoFilesWithOneGuidTheOneThatItLeadsTo)
+{
+	const reflect::TypeId texture = reflect::core_types::Get().Texture;
+	for (const bool bLaterFirst : { false, true })
+	{
+		CRegistryStore store;
+		store.Commit(MakeMountsDelta());
+		for (const FStringView path : {
+			bLaterFirst ? "/Project/b/Rock.png" : "/Project/A/Rock.png",
+			bLaterFirst ? "/Project/A/Rock.png" : "/Project/b/Rock.png"
+		})
+		{
+			SRegistryDelta delta;
+			Add(delta, path, texture).Guid = GuidOf("/Project/One");
+			store.Commit(std::move(delta));
+		}
+		EXPECT_EQ(Find(store, ByPath(kRockPath)), (Lines_T { "name: /Project/A/Rock.png" })) << bLaterFirst;
+	}
 }
 
 TEST(ReferenceCandidatesTest, ForASubAssetTheOneOfItsLabelOrId)

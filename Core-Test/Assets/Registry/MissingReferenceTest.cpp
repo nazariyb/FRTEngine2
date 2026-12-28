@@ -354,7 +354,7 @@ TEST(MissingReferenceTest, OneOfManyAssetsWithTheNameIsNoHint)
 	const FString missing = "REF001 W albedo: reference '/Project/Art/Rock.png' resolves to nothing";
 	SRegistryDelta delta;
 	AddDocument(delta, { ByPath(kRockPath, "albedo") });
-	for (uint32 i = 0u; i < kMaxFileNameCandidates; ++i)
+	for (uint32 i = 0u; i < kMaxAlikeCandidates; ++i)
 	{
 		AddTexture(delta, FString::Format("/Project/M{}/Rock.png", i));
 	}
@@ -372,6 +372,168 @@ TEST(MissingReferenceTest, OneOfManyAssetsWithTheNameIsNoHint)
 	fewer.FileRemoves = { FString("/Project/Z/Rock.png") };
 	store.Commit(std::move(fewer));
 	EXPECT_EQ(ProblemsOf(store.Live()), named) << "the message follows when one of them goes";
+
+	SRegistryDelta moved;
+	moved.FileRemoves = { FString("/Project/M0/Rock.png") };
+	AddTexture(moved, "/Project/Z/Rock.png");
+	store.Commit(std::move(moved));
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing + ": did it become '/Project/M1/Rock.png'?" }));
+	ExpectSameAfterAdoption(store);
+}
+
+// How many files of the name fit changes too when none comes or goes: one takes another type, or gets the wanted part.
+TEST(MissingReferenceTest, OneOfManyThatNoLongerFitsMakesTheOthersAHint)
+{
+	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	CRegistryStore store;
+	Open(store);
+	const auto shipOf = [] (uint32 I) { return FString::Format("/Project/S{}/Ship.gltf", I); };
+	const auto addShip = [&] (SRegistryDelta& Delta, uint32 I, bool bHull)
+	{
+		Delta.FileUpserts.push_back(MakeFile(shipOf(I)));
+		SRecordUpsert ship = MakeRecord(shipOf(I), types.Model, "Model.Gltf");
+		ship.SubEntries.push_back(MakePart(bHull ? "hull" : "sail", types.Material));
+		Delta.RecordUpserts.push_back(std::move(ship));
+	};
+	const auto addRock = [&] (SRegistryDelta& Delta, uint32 I, reflect::TypeId Type)
+	{
+		const FString path = FString::Format("/Project/M{}/Rock.png", I);
+		Delta.FileUpserts.push_back(MakeFile(path));
+		Delta.RecordUpserts.push_back(MakeRecord(path, Type));
+	};
+	SRegistryDelta delta;
+	SEdgeDecl rock = ByPath(kRockPath, "albedo");
+	rock.ExpectedType = types.Texture;
+	AddDocument(delta, { rock, ByPath("/Project/Art/Ship.gltf#hull", "base") });
+	for (uint32 i = 0u; i <= kMaxAlikeCandidates; ++i)
+	{
+		addRock(delta, i, types.Texture);
+		addShip(delta, i, true);
+	}
+	store.Commit(std::move(delta));
+	const FString rockMissing = "REF001 W albedo: reference '/Project/Art/Rock.png' resolves to nothing";
+	const FString hullMissing = "REF001 W base: reference '/Project/Art/Ship.gltf#hull' resolves to nothing";
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { rockMissing, hullMissing }));
+
+	SRegistryDelta fewer;
+	addRock(fewer, 0u, types.Material);
+	addShip(fewer, 0u, false);
+	store.Commit(std::move(fewer));
+	EXPECT_EQ(
+		ProblemsOf(store.Live()),
+		(Lines_T {
+			rockMissing + ": did it become '/Project/M1/Rock.png'?",
+			hullMissing + ": did it become '/Project/S1/Ship.gltf#hull'?"
+		}));
+
+	SRegistryDelta again;
+	addRock(again, 0u, types.Texture);
+	addShip(again, 0u, true);
+	store.Commit(std::move(again));
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { rockMissing, hullMissing }));
+}
+
+// Above the number of files that are looked at a commit does not ask again, so the one that crosses it, either way, has to.
+TEST(MissingReferenceTest, ANameOfMoreFilesThanAreLookedAtIsNoHintUntilFewerHaveIt)
+{
+	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	CRegistryStore store;
+	Open(store);
+	const auto addMaterial = [&] (SRegistryDelta& Delta, uint32 I)
+	{
+		const FString path = FString::Format("/Project/M{}/Rock.png", I);
+		Delta.FileUpserts.push_back(MakeFile(path));
+		Delta.RecordUpserts.push_back(MakeRecord(path, types.Material));
+	};
+	SRegistryDelta delta;
+	SEdgeDecl rock = ByPath(kRockPath, "albedo");
+	rock.ExpectedType = types.Texture;
+	AddDocument(delta, { rock });
+	AddTexture(delta, "/Project/New/Rock.png");
+	for (uint32 i = 1u; i < kMaxAlikeFiles; ++i)
+	{
+		addMaterial(delta, i);
+	}
+	store.Commit(std::move(delta));
+	const FString missing = "REF001 W albedo: reference '/Project/Art/Rock.png' resolves to nothing";
+	const Lines_T named { missing + ": did it become '/Project/New/Rock.png'?" };
+	EXPECT_EQ(ProblemsOf(store.Live()), named);
+
+	for (const uint32 more : { 1u, 5u })
+	{
+		SCOPED_TRACE(more);
+		SRegistryDelta came;
+		SRegistryDelta went;
+		for (uint32 i = 0u; i < more; ++i)
+		{
+			addMaterial(came, 1000u + i);
+			went.FileRemoves.push_back(FString::Format("/Project/M{}/Rock.png", 1000u + i));
+		}
+		store.Commit(std::move(came));
+		EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
+		store.Commit(std::move(went));
+		EXPECT_EQ(ProblemsOf(store.Live()), named);
+	}
+
+	// While there are too many, the reference still follows what is not found by the name.
+	SRegistryDelta many;
+	addMaterial(many, 1000u);
+	addMaterial(many, 1001u);
+	store.Commit(std::move(many));
+	SRegistryDelta former;
+	former.FileUpserts.push_back(MakeFile("/Project/Boulder.png"));
+	former.RecordUpserts.push_back(MakeRecord("/Project/Boulder.png"));
+	former.RecordUpserts.back().FormerPaths = { FString("/Project/art/ROCK.png") };
+	store.Commit(std::move(former));
+	EXPECT_EQ(
+		ProblemsOf(store.Live()),
+		(Lines_T {
+			"REF006 I albedo: reference '/Project/Art/Rock.png' resolves to '/Project/Boulder.png' through its former path "
+			"(FormerPaths)"
+		}));
+	SRegistryDelta bytes;
+	bytes.FileRemoves = { FString("/Project/Boulder.png") };
+	bytes.Tombstones.push_back(STombstone {
+		GuidOf(kRockPath), FString(kRockPath), hash::HashContent(FStringView("камінь").AsBytes()), {}, 1
+	});
+	AddTexture(bytes, "/Project/Copy.png");
+	bytes.FileUpserts.back().ContentHash = hash::HashContent(FStringView("камінь").AsBytes());
+	store.Commit(std::move(bytes));
+	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing + ": did it become '/Project/Copy.png'?" }));
+}
+
+// An image entry of a model stands for the file that the image lives in, and is as good as that one is.
+TEST(MissingReferenceTest, AModelsImageIsAHintWhileItsFileFits)
+{
+	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	CRegistryStore store;
+	Open(store);
+	SRegistryDelta delta;
+	SEdgeDecl hull = ByPath("/Project/Gone/Ship.gltf#image:hull", "albedo");
+	hull.ExpectedType = types.Texture;
+	AddDocument(delta, { hull });
+	AddShip(delta, MakeShip({}, kHullImagePath));
+	AddTexture(delta, kHullImagePath);
+	store.Commit(std::move(delta));
+	const FString missing = "REF001 W albedo: reference '/Project/Gone/Ship.gltf#image:hull' resolves to nothing";
+	const Lines_T named { missing + ": did it become '/Project/Art/hull.png'?" };
+	EXPECT_EQ(ProblemsOf(store.Live()), named);
+	for (const reflect::TypeId type : { types.Raw, types.Texture })
+	{
+		SRegistryDelta other;
+		other.FileUpserts.push_back(MakeFile(kHullImagePath));
+		other.RecordUpserts.push_back(MakeRecord(kHullImagePath, type));
+		store.Commit(std::move(other));
+		EXPECT_EQ(ProblemsOf(store.Live()), type == types.Texture ? named : Lines_T { missing });
+	}
+	SRegistryDelta gone;
+	gone.FileRemoves = { FString(kHullImagePath) };
+	store.Commit(std::move(gone));
+	EXPECT_EQ(ProblemsOf(store.Live()), Lines_T { missing });
+	SRegistryDelta back;
+	AddTexture(back, kHullImagePath);
+	store.Commit(std::move(back));
+	EXPECT_EQ(ProblemsOf(store.Live()), named);
 }
 
 // Finding what a reference may have meant takes a walk over the whole registry once, not at every commit that asks.
@@ -419,7 +581,7 @@ TEST(MissingReferenceTest, TheRegistryIsWalkedForCandidatesOnceAndOnlyWhenOneIsL
 	EXPECT_EQ(walksOf(std::move(gone)), 0u);
 	EXPECT_EQ(ProblemsOf(store.Live()), (Lines_T { missing }));
 
-	// What went leaves the lists in the end: they are made anew once most of what they hold is no more.
+	// What goes leaves the lists at once, so nothing makes them again but a compaction.
 	uint32 walks = 0u;
 	for (uint32 i = 0u; i < 2100u; ++i)
 	{
@@ -434,8 +596,7 @@ TEST(MissingReferenceTest, TheRegistryIsWalkedForCandidatesOnceAndOnlyWhenOneIsL
 		AddTexture(edit, "/Project/Other/Rock.png");
 		walks += walksOf(std::move(edit));
 	}
-	EXPECT_GE(walks, 1u);
-	EXPECT_LE(walks, 3u);
+	EXPECT_EQ(walks, 0u);
 	EXPECT_EQ(ProblemsOf(store.Live()), becameOf("/Project/Other/Rock.png"));
 	store.CompactTables();
 	SRegistryDelta last;
