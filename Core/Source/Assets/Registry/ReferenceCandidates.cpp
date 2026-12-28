@@ -130,9 +130,9 @@ void ReferenceCandidateLists_T::NoteTombstone (const SRegistryTables& Tables, ui
 void ReferenceCandidateLists_T::Clear () noexcept
 {
 	bMade = false;
-	ByFileName.clear();
-	ByContent.clear();
-	TombstonesByPath.clear();
+	ByFileName.Clear();
+	ByContent.Clear();
+	TombstonesByPath.Clear();
 }
 
 void ReferenceCandidateLists_T::AddRecord (const SRegistryTables& Tables, uint32 Row)
@@ -152,19 +152,34 @@ void ReferenceCandidateLists_T::AddTombstone (const SRegistryTables& Tables, uin
 
 void ReferenceCandidateLists_T::Add (List_T& List, uint64 Key, uint32 Row)
 {
-	if (bMade)   // while they are made, each row comes once
-	{
-		const auto [begin, end] = List.equal_range(Key);
-		if (std::any_of(begin, end, [Row] (const auto& Entry) { return Entry.second == Row; }))
-		{
-			return;
-		}
-	}
-	List.emplace(Key, Row);
+	List.Add(Key, Row);
 	if (bMade && GetSize() > MaxEntries)
 	{
 		Clear();
 	}
+}
+
+void ReferenceCandidateLists_T::List_T::Add (uint64 Key, uint32 Row)
+{
+	std::vector<uint32>& rows = Rows[Key];
+	const auto at = std::lower_bound(rows.begin(), rows.end(), Row);
+	if (at == rows.end() || *at != Row)
+	{
+		rows.insert(at, Row);
+		++Size;
+	}
+}
+
+std::span<const uint32> ReferenceCandidateLists_T::List_T::Find (uint64 Key) const
+{
+	const auto found = Rows.find(Key);
+	return found != Rows.end() ? std::span<const uint32>(found->second) : std::span<const uint32>();
+}
+
+void ReferenceCandidateLists_T::List_T::Clear () noexcept
+{
+	Rows.clear();
+	Size = 0u;
 }
 
 ReferenceCandidateFinder_T::ReferenceCandidateFinder_T (
@@ -278,27 +293,25 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 		});
 		if (Content.IsValid())
 		{
-			const auto [begin, end] = Lists.ByContent.equal_range(MakeContentKey(Content));
-			for (auto it = begin; it != end; ++it)
+			for (const uint32 row : Lists.ByContent.Find(MakeContentKey(Content)))
 			{
-				const uint32 file = Tables.Assets.File[it->second];
+				const uint32 file = Tables.Assets.File[row];
 				if (file != InvalidRow && Tables.Files.ContentHash[file] == Content)
 				{
-					add(it->second, Wanted, ReferenceCandidateReason_E::Content);
+					add(row, Wanted, ReferenceCandidateReason_E::Content);
 				}
 			}
 		}
 		const FStringView name = GetMountPathLeaf(Path);
-		const auto [begin, end] = Lists.ByFileName.equal_range(HashPortable(name));
 		const size_t before = found.size();
-		for (auto it = begin; it != end; ++it)
+		for (const uint32 row : Lists.ByFileName.Find(HashPortable(name)))
 		{
-			const uint32 file = Tables.Assets.File[it->second];
+			const uint32 file = Tables.Assets.File[row];
 			if (file == InvalidRow || !EqualPortable(GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[file])), name))
 			{
 				continue;
 			}
-			add(it->second, Wanted, ReferenceCandidateReason_E::FileName);
+			add(row, Wanted, ReferenceCandidateReason_E::FileName);
 			if (found.size() - before > kMaxFileNameCandidates)
 			{
 				found.resize(before);
@@ -320,13 +333,12 @@ std::vector<ReferenceCandidate_D> ReferenceCandidateFinder_T::Find (
 			const WantedEntry_D wanted { Reference.Id.SubId, !ownLabel.IsEmpty() ? ownLabel : Label };
 			// The files that are gone from there, whichever ids they had; with none, the path alone says what to look for.
 			std::vector<uint32> gone;
-			const auto [begin, end] = Lists.TombstonesByPath.equal_range(HashPortable(File));
-			for (auto it = begin; it != end; ++it)
+			for (const uint32 row : Lists.TombstonesByPath.Find(HashPortable(File)))
 			{
-				if (it->second != own && FindTombstoneRow(Tables, Tables.Tombstones.Guid[it->second]) == it->second
-					&& EqualPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[it->second]), File))
+				if (row != own && FindTombstoneRow(Tables, Tables.Tombstones.Guid[row]) == row
+					&& EqualPortable(Tables.Paths.Get(Tables.Tombstones.LastPath[row]), File))
 				{
-					gone.push_back(it->second);
+					gone.push_back(row);
 				}
 			}
 			findFile(File, hash::SContentHash {}, wanted);

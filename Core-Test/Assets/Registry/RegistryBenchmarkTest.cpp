@@ -27,6 +27,7 @@
 #include "../Query/QueryBenchmarkGenerator.h"
 #include "../Rules/RulesTestUtils.h"
 #include "AssetRegistryTestAccess.h"
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Jobs/WorkerPool.h"
 #include "Reflect/DataTreeYaml.h"
@@ -1421,6 +1422,82 @@ TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows
 	MeasureDeferredEdits(
 		100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 },
 		SBudget { -1.0, -1.0, 15.0, 30.0 }, true);
+}
+
+// What REF001 costs a commit (dev builds also look for what each reference may have meant), once where every texture has a name of
+// its own and once where all are called albedo.png, each in its folder, as many projects have it: as many documents come whose
+// texture is not there as there are textures elsewhere, then one more texture, then all that were missing at once (a checkout).
+// Whatever walks all files of a name, or all references that wait for one, for each of the others shows in the second.
+TEST(RegistryBenchmarkTest, MissingReferencesCostAsMuchWhereEveryFileHasTheSameName)
+{
+	const uint32 count = FixtureSize(10000u);
+	const auto pathOf = [] (bool bOneName, const char* Root, uint32 I)
+	{
+		return bOneName
+			? FString::Format("/Project/{}/Set{}/M_{}/albedo.png", Root, I % 50u, I)
+			: FString::Format("/Project/{}/Set{}/M_{}/T_Rock_{}.png", Root, I % 50u, I, I);
+	};
+	constexpr uint32 kCommits = 3u;
+	double best[2][kCommits];   // names of their own, one name
+	for (auto& row : best)
+	{
+		std::fill(std::begin(row), std::end(row), 1e30);
+	}
+	for (uint32 round = 0u; round < (FRT_BUILD_DEBUG ? 1u : 3u); ++round)
+	{
+		for (const bool bOneName : { false, true })
+		{
+			CRegistryStore store;
+			SRegistryDelta there = MakeMountsDelta();
+			for (uint32 i = 0u; i < count; ++i)
+			{
+				AddTexture(there, pathOf(bOneName, "There", i));
+			}
+			store.Commit(std::move(there));
+			store.CompleteInitialScan();
+
+			SRegistryDelta commits[kCommits];
+			for (uint32 i = 0u; i < count; ++i)
+			{
+				const FString path = FString::Format("/Project/Documents/Set{}/D_{}.frt", i % 50u, i);
+				commits[0].FileUpserts.push_back(MakeFile(path));
+				SRecordUpsert document = MakeRecord(path, reflect::core_types::Get().Material, "Document");
+				document.Edges.push_back(MakePathEdge(pathOf(bOneName, "Gone", i), EDepFlags::Declared, "albedo"));
+				commits[0].RecordUpserts.push_back(std::move(document));
+				AddTexture(commits[2], pathOf(bOneName, "Gone", i));
+			}
+			AddTexture(commits[1], pathOf(bOneName, "Another", 0u));
+			for (uint32 i = 0u; i < kCommits; ++i)
+			{
+				store.Commit(std::move(commits[i]));
+				best[bOneName][i] = (std::min)(best[bOneName][i], store.GetLastCommitStats().Milliseconds);
+				uint32 missing = 0u;
+				store.Live().ForEachDiagnostic(
+					FindRecord(store.Live(), "/Project/Documents/Set7/D_7.frt"),
+					[&] (const SDiagnostic& Problem) { missing += Problem.Code == kRef001 ? 1u : 0u; });
+				ASSERT_EQ(missing, i < 2u ? 1u : 0u) << "commit " << i;
+			}
+		}
+	}
+	const char* const kNames[2][kCommits] = {
+		{ "MissingOwnNamesMs", "OneFileMoreOwnNamesMs", "AllBackOwnNamesMs" },
+		{ "MissingOneNameMs", "OneFileMoreOneNameMs", "AllBackOneNameMs" }
+	};
+	for (uint32 name = 0u; name < 2u; ++name)
+	{
+		for (uint32 i = 0u; i < kCommits; ++i)
+		{
+			Check(kNames[name][i], best[name][i], SBudget {}, "ms");
+		}
+	}
+	if (IsPerfJudged() && !FRT_BUILD_DEBUG)
+	{
+		// About as much; with a walk over the namesakes for each, 5 to 15 times as much at this size. The one file more has every
+		// reference of its name say its message again, which is as much work as when they came.
+		EXPECT_LT(best[1][0], best[0][0] * 3.0);
+		EXPECT_LT(best[1][1], best[0][0] * 3.0);
+		EXPECT_LT(best[1][2], best[0][2] * 3.0);
+	}
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt1MAssetsAnd5MRows)

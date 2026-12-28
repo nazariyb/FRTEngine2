@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -90,7 +91,23 @@ public:
 
 private:
 	friend class ReferenceCandidateFinder_T;
-	using List_T = std::unordered_multimap<uint64, uint32>;
+
+
+	// The rows with a key, each once and ascending. Many may have the same key, so nothing here walks them all: a multimap's
+	// equal_range does.
+	class List_T
+	{
+	public:
+		void Add (uint64 Key, uint32 Row);
+		[[nodiscard]] std::span<const uint32> Find (uint64 Key) const;
+		[[nodiscard]] size_t GetSize () const noexcept { return Size; }
+		void Clear () noexcept;
+
+	private:
+		std::unordered_map<uint64, std::vector<uint32>> Rows;
+		size_t Size = 0u;
+	};
+
 
 	void AddRecord (const SRegistryTables& Tables, uint32 Row);
 	void AddTombstone (const SRegistryTables& Tables, uint32 Row);
@@ -98,7 +115,7 @@ private:
 
 	[[nodiscard]] size_t GetSize () const noexcept
 	{
-		return ByFileName.size() + ByContent.size() + TombstonesByPath.size();
+		return ByFileName.GetSize() + ByContent.GetSize() + TombstonesByPath.GetSize();
 	}
 
 	List_T ByFileName;         // HashPortable of a record's file name -> ASSETS row

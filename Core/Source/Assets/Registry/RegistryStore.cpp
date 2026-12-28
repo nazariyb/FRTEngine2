@@ -352,7 +352,7 @@ struct CRegistryStore::SWriterState
 	// MakeContentKey), and by each key its targets: the message names the likeliest asset, so a commit that changes which one that
 	// is has those references say it again (MarkMissingReferencesDirty). A target that leads somewhere again goes when it is met.
 	std::unordered_map<uint32, std::vector<uint64>> MissingTargets;
-	std::unordered_multimap<uint64, uint32> MissingByKey;
+	std::set<std::pair<uint64, uint32>> MissingByKey;   // in order: thousands may have the same key (albedo.png)
 	// The GRAPH targets by a primary name that lead to nothing and are not reported yet, because the module whose types give such
 	// names may be the one that is missing (AwaitsTypes). Those that lead somewhere again go with the next module that is loaded.
 	std::unordered_set<uint32> HeldNames;
@@ -7379,7 +7379,7 @@ private:
 		}
 		for (const uint64 key : known->second)
 		{
-			EraseIndexed(W.MissingByKey, key, Target);
+			W.MissingByKey.erase({ key, Target });
 		}
 		W.MissingTargets.erase(known);
 	}
@@ -7472,8 +7472,8 @@ private:
 		}
 		for (const uint64 key : CandidateKeys)
 		{
-			const auto [begin, end] = W.MissingByKey.equal_range(key);
-			for (auto it = begin; it != end; ++it)
+			for (auto it = W.MissingByKey.lower_bound({ key, 0u }); it != W.MissingByKey.end() && it->first == key;
+				++it)
 			{
 				OutTargets.push_back(it->second);
 			}
