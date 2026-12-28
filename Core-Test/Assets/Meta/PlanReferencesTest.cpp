@@ -858,9 +858,9 @@ TEST(ConsolidateTest, AChainHandsOnEveryIdOfTheFirstWithItsRowsAndPaths)
 TEST(ConsolidateTest, TheNameOfAPrimaryAssetFindsTheOneThatTookItsPlace)
 {
 	ReferenceWorld_T world("Назва");
-	world.WriteGun("Зброя/Лук.frt", kGuidB, "{}\n", "FormerNames:\n  - Дуга\n  - Спис\n");
-	world.WriteGun("Зброя/Арбалет.frt", kGuidA, "{}\n");
-	world.WriteGun("Зброя/Спис.frt", kGuidC, "{}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, {}, "FormerNames:\n  - Дуга\n  - Спис\n");
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
+	world.WriteGun("Зброя/Спис.frt", kGuidC, {});
 	world.WriteGun("Зброя/Меч.frt", kGuidD, "Next: \"PlanGun:Лук\"\n");
 	world.Open();
 	const auto named = [&world] (FStringView Name) { return world.Where(world.View().FindPrimary("PlanGun", Name)); };
@@ -1084,8 +1084,8 @@ TEST(ConsolidateTest, TwoMaterialsOfOneModelDoNotNeedEachOther)
 TEST(ConsolidateTest, TwoThatWouldNeedEachOtherAfterwardsAreRefused)
 {
 	ReferenceWorld_T world("Коло");
-	world.WriteGun("Зброя/Лук.frt", kGuidB, "{}\n");
-	world.WriteGun("Зброя/Меч.frt", kGuidC, "{}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, {});
+	world.WriteGun("Зброя/Меч.frt", kGuidC, {});
 	world.WriteGun("Зброя/Арбалет.frt", kGuidA, FString::Format("Needs: {}\n", RefTo(kGuidC)));
 	world.WriteGun("Зброя/Шабля.frt", kGuidD, FString::Format("Needs: {}\n", RefTo(kGuidB)));
 	world.Open();
@@ -1699,8 +1699,8 @@ TEST(PruneAliasesTest, AFileThatNobodyCanReadNowMaySayTheOldGuid)
 TEST(PruneAliasesTest, AFormerNameGoesUnlessSomebodyFindsTheAssetByIt)
 {
 	ReferenceWorld_T world("Колишня назва");
-	world.WriteGun("Зброя/Лук.frt", kGuidA, "{}\n", "FormerNames:\n  - Дуга\n  - Меч\n  - Самостріл\n");
-	world.WriteGun("Зброя/Спис.frt", kGuidB, "{}\n", "FormerNames:\n  - Дуга\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidA, {}, "FormerNames:\n  - Дуга\n  - Меч\n  - Самостріл\n");
+	world.WriteGun("Зброя/Спис.frt", kGuidB, {}, "FormerNames:\n  - Дуга\n");
 	world.WriteGun("Зброя/Меч.frt", kGuidC, "Next: \"PlanGun:Дуга\"\n");
 	world.WriteGun("Зброя/Сокира.frt", kGuidD, "Next: \"PlanGun:Самостріл\"\nNeeds: \"PlanGun:Меч\"\n");
 	world.Open();
@@ -1725,7 +1725,7 @@ TEST(PruneAliasesTest, WhatIsNotSavedIsToBeSavedFirst)
 {
 	ReferenceWorld_T world("Правка");
 	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
-	world.WriteGun("Зброя/Лук.frt", kGuidD, "{}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
 	world.Open();
 	world.DirtyDocuments = { "/Project/Зброя/Лук.frt" };
 	EXPECT_EQ(Join(world.Plan(MakePrune(kGuidA)).DirtyDocuments), "/Project/Зброя/Лук.frt");
@@ -1738,7 +1738,7 @@ TEST(PruneAliasesTest, WhatWasSavedAMomentAgoIsReadAgain)
 {
 	ReferenceWorld_T world("Збережене");
 	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
-	world.WriteGun("Зброя/Лук.frt", kGuidD, "{}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
 	world.Open();
 	EXPECT_EQ(world.Plan(MakePrune(kGuidA)).Op.Steps.size(), 1u) << "nobody says it";
 	world.WriteGun("Зброя/Лук.frt", kGuidD, FString::Format("Icon: {}\n", RefTo(kOldGuid)));
@@ -1845,8 +1845,8 @@ TEST(IdLedgerCommandsTest, APrunedAliasIsInTheLedgerFirstAndWithoutItNothingIsPr
 TEST(IdLedgerCommandsTest, AFormerNameThatOnlyTheLedgerKeepsIsHandedOn)
 {
 	ReferenceWorld_T world("Книга3");
-	world.WriteGun("Зброя/Лук.frt", kGuidB, "{}\n");
-	world.WriteGun("Зброя/Арбалет.frt", kGuidA, "{}\n");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, {});
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
 	test::rules::WriteFile(
 		world.GetLedger(),
 		FString::Format(
