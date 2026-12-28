@@ -434,18 +434,21 @@ public:
 	 * Submits Fix's command (EProblemFixKind::Apply) for the entries that it was offered for. An edit opens the document if it is
 	 * not open, and is saved at once unless the document has unsaved changes besides: those are the user's to save. It waits
 	 * until nothing else is asked of the document and the fix before it is saved, so that each knows which changes are its own.
-	 * It is refused where its field has another value by now than the list has: a person may have chosen that one. An edit that
+	 * It is refused where its field has another value by now than the list has: a person may have chosen that one. So it is where
+	 * View, the live one, has the problem no longer, or not the asset that the field was to name. An edit that
 	 * could not be saved is taken back, so that nothing of it goes with a later save, unless somebody edits the document too.
 	 */
 	void Start (
 		const SProblemFixIt& Fix,
 		std::span<const SProblemEntry* const> Entries,
 		AssetCommands_T& Commands,
-		CDocumentSet* Documents);
+		CDocumentSet* Documents,
+		const CRegistryView& View);
 	// Once a frame. More: the lines beside the list, as they were at MoreMs (GetLifecycleNowMs, as NowMs).
 	void Update (
 		AssetCommands_T& Commands,
 		CDocumentSet* Documents,
+		const CRegistryView& View,
 		std::span<const SProblemEntry> More,
 		uint64 MoreMs,
 		uint64 NowMs);
@@ -461,7 +464,7 @@ public:
 
 private:
 	// Submits the edits whose turn it is.
-	void SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Documents);
+	void SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Documents, const CRegistryView& View);
 	// The save of Fix's edit was refused, or taking the edit back was: Outcome says why.
 	static void EndUnsaved (
 		ProblemFix_D& Fix,

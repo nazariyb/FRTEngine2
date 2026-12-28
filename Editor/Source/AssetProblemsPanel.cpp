@@ -526,17 +526,18 @@ void CAssetProblemsPanel::UpdateLines (const EditorContext_H& Context)
 
 void CAssetProblemsPanel::UpdateFixes (const EditorContext_H& Context)
 {
-	if (Context.Commands != nullptr && !Fixes.GetAll().empty())
+	assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
+	if (Context.Commands != nullptr && registry != nullptr && !Fixes.GetAll().empty())
 	{
 		Fixes.Update(
-			*Context.Commands, &Context.Documents, Lines, BuildProblems.GetAskedMs(), assets::GetLifecycleNowMs());
+			*Context.Commands, &Context.Documents, registry->Live(), Lines, BuildProblems.GetAskedMs(),
+			assets::GetLifecycleNowMs());
 	}
 	if (Fixes.GetAll() != ShownFixes)
 	{
 		ShownFixes = Fixes.GetAll();
 		bRowsDirty = true;
 	}
-	assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	if (registry != nullptr && registry->GetRepairs() != nullptr)
 	{
 		// The lifecycle's fix-its and providers moved without a revision: what each entry offers is asked again.
@@ -1204,7 +1205,8 @@ void CAssetProblemsPanel::PressFixIt (const EditorContext_H& Context, uint32 Ind
 		case assets::EProblemFixKind::Apply:
 		{
 			const assets::SProblemEntry* const entry = &GetLine(Index);
-			Fixes.Start(Fix, { &entry, 1u }, *Context.Commands, &Context.Documents);
+			Fixes.Start(
+				Fix, { &entry, 1u }, *Context.Commands, &Context.Documents, Context.Engine.GetAssetRegistry()->Live());
 			break;
 		}
 		case assets::EProblemFixKind::Ask: Context.Dialogs.Open(Fix.Command); break;
@@ -1228,7 +1230,7 @@ void CAssetProblemsPanel::FixAllSafe (const EditorContext_H& Context)
 		return;
 	}
 	Status.Clear();
-	Fixes.Start(all, fixed, *Context.Commands, &Context.Documents);
+	Fixes.Start(all, fixed, *Context.Commands, &Context.Documents, *fixContext.View);
 }
 
 void CAssetProblemsPanel::ChooseTool (const EditorContext_H& Context, FStringView Tool)

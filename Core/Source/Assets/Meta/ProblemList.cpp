@@ -1192,6 +1192,28 @@ template <typename TProblem>   // SDiagnostic, ProblemFix_D
 	return Fix.HeldText.IsEmpty() || (value.IsScalar() && value.GetText() == Fix.HeldText);
 }
 
+// Why the edit of FixIt is not to be made any more, in the project as View has it now; empty: nothing speaks against it.
+[[nodiscard]] FString ExplainOutdated (const CRegistryView& View, const ProblemFix_D& Fix, const SProblemFixIt& FixIt)
+{
+	bool bThere = false;
+	View.ForEachDiagnosticAt(Fix.Subject, [&] (EProblemSource, const SDiagnostic& Problem)
+	{
+		bThere = bThere || (Problem.Code == Fix.Code && Problem.FieldPath == Fix.FieldPath);
+	});
+	if (!bThere)
+	{
+		return "nothing was changed: the project no longer has this problem";
+	}
+	SArchiveRef reference;
+	if (FixIt.Command.Edit.Op == reflect::EReflectedEditOp::Set
+		&& reflect::ReadAssetRefNode(FixIt.Command.Edit.Value.GetRoot(), reference) && !reference.IsNull()
+		&& !View.Find(SAssetId { reference.Id.Guid, 0u }).has_value())
+	{
+		return FString::Format("nothing was changed: {} is gone", unicode::ToDisplayText(reference.Path));
+	}
+	return {};
+}
+
 // Whether the document says already what Fix wants it to: a save of it may have been refused before.
 [[nodiscard]] bool HasAlready (const CDataDocument& Document, const SProblemFixIt& Fix)
 {
@@ -1795,7 +1817,8 @@ void ProblemFixes_T::Start (
 	const SProblemFixIt& Fix,
 	std::span<const SProblemEntry* const> Entries,
 	AssetCommands_T& Commands,
-	CDocumentSet* Documents)
+	CDocumentSet* Documents,
+	const CRegistryView& View)
 {
 	ProblemFix_D started;
 	started.Label = Fix.Label;
@@ -1834,11 +1857,11 @@ void ProblemFixes_T::Start (
 		[] (const ProblemFix_D& A, const ProblemFix_D& B) { return MakeProblemKey(A) < MakeProblemKey(B); });
 	if (bEdit)
 	{
-		SubmitEdits(Commands, *Documents);
+		SubmitEdits(Commands, *Documents, View);
 	}
 }
 
-void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Documents)
+void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Documents, const CRegistryView& View)
 {
 	for (ProblemFix_D& fix : Fixes)
 	{
@@ -1872,6 +1895,12 @@ void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Docum
 				"the open {} has it already, and it goes when that is saved", DisplayLeaf(fix.DocumentPath));
 			continue;
 		}
+		if (const FString why = ExplainOutdated(View, fix, *edit); !why.IsEmpty())
+		{
+			fix.State = ProblemFixState_E::Refused;
+			fix.Text = why;
+			continue;
+		}
 		if (!HoldsStill(*open, *edit))
 		{
 			fix.State = ProblemFixState_E::Refused;
@@ -1887,6 +1916,7 @@ void ProblemFixes_T::SubmitEdits (AssetCommands_T& Commands, CDocumentSet& Docum
 void ProblemFixes_T::Update (
 	AssetCommands_T& Commands,
 	CDocumentSet* Documents,
+	const CRegistryView& View,
 	std::span<const SProblemEntry> More,
 	uint64 MoreMs,
 	uint64 NowMs)
@@ -1957,7 +1987,7 @@ void ProblemFixes_T::Update (
 	}
 	if (Documents != nullptr)
 	{
-		SubmitEdits(Commands, *Documents);
+		SubmitEdits(Commands, *Documents, View);
 	}
 	CheckLines(More, MoreMs, false);
 }

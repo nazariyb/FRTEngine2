@@ -1422,7 +1422,7 @@ public:
 		(void)Documents.ApplyPending();
 		const uint64 nowMs = GetLifecycleNowMs();
 		Fixes.Update(
-			*Commands, &Documents, ListUnfinishedOperations(*Rig.Registry->GetRepairs()),
+			*Commands, &Documents, Rig.Registry->Live(), ListUnfinishedOperations(*Rig.Registry->GetRepairs()),
 			LinesMs != 0u ? LinesMs : nowMs, nowMs);
 	}
 
@@ -1499,7 +1499,7 @@ public:
 	void Press (const SProblemEntry& Entry, const SProblemFixIt& Fix)
 	{
 		const SProblemEntry* const entry = &Entry;
-		Fixes.Start(Fix, { &entry, 1u }, *Commands, &Documents);
+		Fixes.Start(Fix, { &entry, 1u }, *Commands, &Documents, Rig.Registry->Live());
 		ASSERT_TRUE(Run([this]
 		{
 			return std::none_of(Fixes.GetAll().begin(), Fixes.GetAll().end(), [] (const ProblemFix_D& Started)
@@ -1544,7 +1544,7 @@ public:
 	void Begin (const SProblemEntry& Entry, const SProblemFixIt& Fix)
 	{
 		const SProblemEntry* const entry = &Entry;
-		Fixes.Start(Fix, { &entry, 1u }, *Commands, &Documents);
+		Fixes.Start(Fix, { &entry, 1u }, *Commands, &Documents, Rig.Registry->Live());
 	}
 
 	// What the inspector sends for a field that was typed into.
@@ -2458,6 +2458,44 @@ TEST(ProblemList, AFixWhoseSaveIsRefusedStaysInADocumentThatIsBeingEdited)
 	}
 }
 
+// The list may be a second old, and the files other ones by now: what was missing is back, or what was offered in its place is gone.
+TEST(ProblemList, AFixIsRefusedWhenWhatWasGoneIsBackOrWhatWasOfferedIsGone)
+{
+	for (const bool bBack : { true, false })
+	{
+		SCOPED_TRACE(bBack ? "it is back" : "what was offered is gone");
+		BrokenProject_T project;
+		CProblemTree& tree = project.Tree;
+		const FString text =
+			MaterialText(FString::Format("{{ $asset: {}, path: /Project/Textures/Іржа.png }}", kUnknownGuid));
+		project.WriteAsset("Materials/Іржавий.frt", text);
+		FixWorld_T world(tree, project.Vcs);
+		ASSERT_TRUE(world.Rig.bOpened);
+		world.List();
+		const SProblemEntry entry = TakeProblem(world.Entries, kRef001, P("Materials/Іржавий.frt"), "albedo.texture");
+		ASSERT_TRUE(entry.Id.IsValid()) << Describe(world.Entries).CStr();
+		const SProblemFixIt fix = world.FindFix(entry, bBack ? "Clear" : "Use Іржа.png");
+		ASSERT_FALSE(fix.Label.IsEmpty());
+		if (bBack)
+		{
+			tree.WritePng("Textures/Іржа.png", 9u);
+			tree.WriteMeta("Textures/Іржа.png", MetaText(kUnknownGuid));
+		}
+		else
+		{
+			tree.Remove("Textures/Нове/Іржа.png");
+			tree.Remove("Textures/Нове/Іржа.png.meta");
+		}
+		world.Rig.Scan();
+		world.Press(entry, fix);
+		EXPECT_EQ(tree.Read("Materials/Іржавий.frt"), text) << tree.Read("Materials/Іржавий.frt").CStr();
+		const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+		ASSERT_NE(refused, nullptr);
+		EXPECT_EQ(refused->State, ProblemFixState_E::Refused);
+		EXPECT_TRUE(refused->Text.Contains(bBack ? "no longer" : "is gone")) << refused->Text.CStr();
+	}
+}
+
 // What a row does not say itself it has from its table's defaults: such a field is changed in the row.
 TEST(ProblemList, AFieldThatARowHasFromTheDefaultsIsClearedInTheRow)
 {
@@ -2602,7 +2640,8 @@ TEST(ProblemList, AFixIsAtWorkUntilAListMadeAfterItsCommandAndSaysSoWhenItDidNot
 	ASSERT_NE(found, nullptr) << Describe(world.Entries).CStr();
 	const SProblemEntry entry = *found;
 	const SProblemEntry* const pressed = &entry;
-	world.Fixes.Start(world.FindFix(entry, "Clear"), { &pressed, 1u }, *world.Commands, &world.Documents);
+	world.Fixes.Start(
+		world.FindFix(entry, "Clear"), { &pressed, 1u }, *world.Commands, &world.Documents, world.Rig.Registry->Live());
 	ASSERT_NE(world.Fixes.Find(entry.Problem), nullptr);
 	EXPECT_EQ(world.Fixes.Find(entry.Problem)->State, ProblemFixState_E::Fixing);
 	EXPECT_FALSE(world.Fixes.IsAwaitingList()) << "its command did not even begin";
@@ -2685,7 +2724,7 @@ TEST(ProblemList, AFixOfABuildIsAtWorkUntilTheLinesWereAskedForAfterItsCommand)
 	entry.Origin = ProblemOrigin_E::Build;   // a builder says it, not validate
 	const SProblemEntry* const pressed = &entry;
 	world.LinesMs = GetLifecycleNowMs() - 1u;
-	world.Fixes.Start(fix, { &pressed, 1u }, *world.Commands, &world.Documents);
+	world.Fixes.Start(fix, { &pressed, 1u }, *world.Commands, &world.Documents, world.Rig.Registry->Live());
 	EXPECT_FALSE(world.Fixes.IsAwaitingLines()) << "its command did not even begin";
 	ASSERT_TRUE(world.Run([&] { return world.Fixes.IsAwaitingLines(); }));
 	EXPECT_FALSE(world.Fixes.IsAwaitingList()) << "validate does not list it";
@@ -2872,14 +2911,14 @@ TEST(ProblemList, OneCommandForManyProblemsIsFollowedForEachOfThem)
 				&& fix->FieldPath == Entry->Problem.FieldPath;
 		});
 	};
-	world.Fixes.Start(all, pressed, *world.Commands, &world.Documents);
+	world.Fixes.Start(all, pressed, *world.Commands, &world.Documents, world.Rig.Registry->Live());
 	EXPECT_EQ(countAt(ProblemFixState_E::Fixing), std::ssize(pressed));
 	const size_t count = world.Fixes.GetAll().size();
 	const uint64 ticket = world.Fixes.GetAll().front().Ticket;
 	ASSERT_TRUE(world.Run([&] { return countAt(ProblemFixState_E::Refused) == std::ssize(pressed); }));
 
 	// Pressed again it is the new command's, and the old one's reason is gone.
-	world.Fixes.Start(all, pressed, *world.Commands, &world.Documents);
+	world.Fixes.Start(all, pressed, *world.Commands, &world.Documents, world.Rig.Registry->Live());
 	EXPECT_EQ(world.Fixes.GetAll().size(), count);
 	EXPECT_EQ(countAt(ProblemFixState_E::Fixing), std::ssize(pressed));
 	EXPECT_NE(world.Fixes.GetAll().front().Ticket, ticket);
