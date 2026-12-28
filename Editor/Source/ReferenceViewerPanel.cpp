@@ -3,6 +3,7 @@
 #if FRT_WITH_DEV_TOOLS
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 #include "imgui.h"
 
@@ -103,7 +104,7 @@ void ReferenceViewerPanel_T::Execute (EEditorCommand Command, const EditorContex
 
 void ReferenceViewerPanel_T::ShutDown () {}
 
-void ReferenceViewerPanel_T::Follow (const EditorContext_H& Context)
+void ReferenceViewerPanel_T::Follow (const EditorContext_H& Context, bool bFromColumns)
 {
 	const uint64 revision = Context.Selection.GetRevision();
 	if (revision == SelectionRevision && Middle.IsValid())
@@ -116,7 +117,7 @@ void ReferenceViewerPanel_T::Follow (const EditorContext_H& Context)
 	// they were drawn.
 	const assets::SelectionEntry_D* const focused = Context.Selection.GetFocused();
 	if (focused != nullptr && focused->Asset.IsValid()
-		&& (!Middle.IsValid() || (bChanged && !bPinned && !(bFocused && bColumnFocused))))
+		&& (!Middle.IsValid() || (bChanged && !bPinned && !(bFocused && bFromColumns))))
 	{
 		SetMiddle(focused->Asset);
 	}
@@ -175,6 +176,7 @@ void ReferenceViewerPanel_T::UpdateView (const EditorContext_H& Context)
 void ReferenceViewerPanel_T::Draw (const EditorContext_H& Context)
 {
 	bFocused = false;
+	const bool bFromColumns = std::exchange(bColumnFocused, false);
 	FocusedRow = nullptr;
 	if (!bOpen)
 	{
@@ -190,7 +192,7 @@ void ReferenceViewerPanel_T::Draw (const EditorContext_H& Context)
 		}
 		else
 		{
-			Follow(Context);
+			Follow(Context, bFromColumns);
 			if (!Middle.IsValid())
 			{
 				ImGui::TextDisabled("Select an asset to see what uses it and what it uses.");

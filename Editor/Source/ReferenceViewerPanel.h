@@ -56,7 +56,8 @@ private:
 	};
 
 
-	void Follow (const EditorContext_H& Context);
+	// bFromColumns: one of the columns had the keyboard in the last frame, so that the selection may be from there.
+	void Follow (const EditorContext_H& Context, bool bFromColumns);
 	// The asset becomes the middle, as a step of the history.
 	void SetMiddle (const assets::SAssetId& Asset);
 	void GoTo (const assets::NavigationPlace_D* Place);
