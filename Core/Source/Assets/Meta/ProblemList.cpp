@@ -988,9 +988,10 @@ private:
 		const uint32 dot = Entry.Field.View().FindLast('.');
 		const FStringView key =
 			dot != FStringView::NotFound ? Entry.Field.View().RightChop(dot + 1u) : Entry.Field.View();
-		// An edit would drop another field's value for a key with a dot in it, whose path is that other field's, and for a former
-		// name whose field stands beside it.
-		if (!IsEditable() || key.IsEmpty() || !Problem.Message.StartsWith(FString::Format("'{}' is no ", key)))
+		const bool bFormer = Problem.Message.StartsWith(FString::Format("'{}' is a former name of ", key));
+		// An edit would drop another field's value for a key with a dot in it, whose path is that other field's.
+		if (!IsEditable() || key.IsEmpty()
+			|| (!bFormer && !Problem.Message.StartsWith(FString::Format("'{}' is no ", key))))
 		{
 			return;
 		}
@@ -1002,7 +1003,12 @@ private:
 		Add(EProblemFixKind::Apply, "Drop the field",
 			FString::Format("takes {} and its value out of the file", unicode::ToDisplayText(Problem.FieldPath)),
 			std::move(command));
-		// The field that has the new name in code reads the old one with this among its attributes.
+		// The field that has the new name in code reads the old one with this among its attributes. One that stands beside its new
+		// name has that already.
+		if (bFormer)
+		{
+			return;
+		}
 		AddCopy("Copy the line for the code", FString::Format("meta::FormerNames(\"{}\")", key));
 	}
 

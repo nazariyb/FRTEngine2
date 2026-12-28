@@ -1726,8 +1726,7 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		world.Press(entry, fix);
 		world.List();
 		const ProblemFix_D* const left = world.Fixes.Find(entry.Problem);
-		// A field that is not in the type any more is no field of the document either, which refuses the reset of it.
-		if (IsBuilt(wanted.Kind) && wanted.Code != Type003)
+		if (IsBuilt(wanted.Kind))
 		{
 			EXPECT_EQ(Find(world.Entries, wanted.Code, wanted.Asset), nullptr) << Describe(world.Entries).CStr();
 			EXPECT_EQ(left, nullptr) << left->Text.CStr();
@@ -1736,8 +1735,7 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		EXPECT_NE(Find(world.Entries, wanted.Code, wanted.Asset), nullptr) << "it was not repaired";
 		ASSERT_NE(left, nullptr);
 		EXPECT_EQ(left->State, ProblemFixState_E::Refused);
-		EXPECT_TRUE(left->Text.Contains(wanted.Code == Type003 ? "names no field" : "not built yet"))
-			<< left->Text.CStr();
+		EXPECT_TRUE(left->Text.Contains("not built yet")) << left->Text.CStr();
 	}
 	EXPECT_TRUE(tree.Read("Materials/Іржавий.frt").Contains(GuidB)) << tree.Read("Materials/Іржавий.frt").CStr();
 	EXPECT_FALSE(tree.Read("Materials/Порожній.frt").Contains("$asset")) << tree.Read("Materials/Порожній.frt").CStr();
@@ -1864,12 +1862,22 @@ TEST(ProblemList, AFixItsCommandNamesWhatItsProblemIsAbout)
 		EXPECT_EQ(clear.Disabled.IsEmpty(), entry.Problem.FieldPath == "Next") << "Pair has to name something";
 	}
 
-	// A reset of a former name is one of the field that has the value now.
 	const SProblemEntry* const former = Find(world.Entries, Type003, P("Data/Скриня.frt"));
 	ASSERT_NE(former, nullptr) << Describe(world.Entries).CStr();
 	EXPECT_EQ(former->Field, "OldSize");
-	const std::vector<SProblemFixIt> ofFormer = GetProblemFixIts(*former, world.Context());
-	EXPECT_TRUE(ofFormer.empty()) << DescribeFixes(ofFormer).CStr();
+	const FString before = tree.Read("Data/Скриня.frt");
+	world.Press(SProblemEntry(*former), world.FindFix(*former, "Drop the field"));
+	const FString after = tree.Read("Data/Скриня.frt");
+	EXPECT_TRUE(before.Contains("OldSize: 3") && before.Contains("Size: 4")) << before.CStr();
+	EXPECT_FALSE(after.Contains("OldSize")) << after.CStr();
+	EXPECT_TRUE(after.Contains("Size: 4")) << "the field's own value stays: " << after.CStr();
+	CDataDocument* const document = world.Documents.Find(chest);
+	ASSERT_NE(document, nullptr);
+	FString error;
+	ASSERT_TRUE(document->Undo(&error)) << error.CStr();
+	EXPECT_TRUE(document->GetTree().GetRoot().FindChild("OldSize").IsValid());
+	ASSERT_TRUE(document->Redo(&error)) << error.CStr();
+	EXPECT_FALSE(document->GetTree().GetRoot().FindChild("OldSize").IsValid());
 
 	const SProblemEntry* const code = Find(world.Entries, kRef010, "/Project");
 	ASSERT_NE(code, nullptr) << Describe(world.Entries).CStr();
