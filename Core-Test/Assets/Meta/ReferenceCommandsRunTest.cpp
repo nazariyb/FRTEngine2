@@ -357,6 +357,30 @@ TEST(IdLedgerCommandsTest, TheOldNameOfARenamedPrimaryAssetIsInTheLedger)
 	EXPECT_EQ(world.CountProblems(Meta010), 0u);
 }
 
+// After an undo the ledger still has the name of the asset that had taken it over, and the meta says whose it is.
+TEST(IdLedgerCommandsTest, AfterAnUndoAFormerNameLeadsHomeAgainAndSoItDoesInTheNextRun)
+{
+	ReferenceWorld_T world("Назва вдома");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, {}, "FormerNames:\n  - Дуга\n");
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
+	world.Open(true);
+	world.Settle(60000u);
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	world.Settle(60000u);
+	const auto find = [&world] { return world.Where(world.View().FindPrimary("PlanGun", "Дуга")); };
+	EXPECT_EQ(find(), "/Project/Зброя/Арбалет.frt");
+	ASSERT_TRUE(HasLine(world, {}, IdOf(kGuidA), "PlanGun:Дуга"));
+	world.Undo();
+	world.Settle(60000u);
+	EXPECT_EQ(find(), "/Project/Зброя/Лук.frt");
+	EXPECT_EQ(world.CountProblems(Name003), 0u);
+	world.Close();
+	world.Open(true);
+	world.Settle(60000u);
+	EXPECT_EQ(find(), "/Project/Зброя/Лук.frt");
+	EXPECT_EQ(world.CountProblems(Name003), 0u);
+}
+
 
 // ---------------- Where the files are ----------------
 
