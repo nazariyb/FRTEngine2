@@ -69,6 +69,26 @@ SAssetCommand MakeMove (std::initializer_list<FStringView> Guids, FStringView Fo
 	return command;
 }
 
+SAssetCommand MakeDelete (std::initializer_list<FStringView> Guids)
+{
+	SAssetCommand command = MakeCommand(AssetCommandKind_E::Delete, {});
+	for (const FStringView guid : Guids)
+	{
+		command.Items.push_back(MakeItem(IdOf(guid)));
+	}
+	return command;
+}
+
+// The plan of Command as whoever shows it gets it from the runner.
+AssetCommandPlan_D ShowPlan (ReferenceWorld_T& World, const SAssetCommand& Command)
+{
+	const uint64 ticket = World.Commands->RequestPlan(Command);
+	(void)World.Commands->WaitFor(ticket);
+	const AssetCommandPlan_D* const plan = World.Commands->GetPlan(ticket);
+	EXPECT_NE(plan, nullptr);
+	return plan != nullptr ? *plan : AssetCommandPlan_D {};
+}
+
 // Files with each GUID that a meta of them has written as that meta's path: a new file's is another one in each run.
 Files_T NameIdentities (const Files_T& Files)
 {
@@ -523,6 +543,113 @@ TEST(IdLedgerCommandsTest, TheOldNameOfARenamedPrimaryAssetIsInTheLedger)
 	EXPECT_EQ(world.ChangesSince(before), "");
 	EXPECT_TRUE(HasLine(world, {}, IdOf(kGuidA), "PlanGun:Лук")) << "an undo takes nothing out of the ledger";
 	EXPECT_EQ(world.CountProblems(Meta010), 0u);
+}
+
+// "Лук.frt Icon -> Нова.png" of each use that finds something after the deletion.
+[[nodiscard]] FString DescribeLeads (const AssetCommandPlan_D& Plan)
+{
+	std::vector<FString> lines;
+	for (const AssetUse_D& use : Plan.Uses)
+	{
+		if (!use.LeadsTo.IsEmpty())
+		{
+			lines.push_back(FString::Format(
+				"{}{} -> {}", GetMountPathLeaf(use.UserPath),
+				use.Kind == AssetUseKind_E::Code ? FString() : FString::Format(" {}", use.Where),
+				GetMountPathLeaf(use.LeadsTo)));
+		}
+	}
+	return Join(lines);
+}
+
+// An undo takes nothing out of the ledger, which goes on leading what was consolidated to the asset that took it over. While
+// the asset is there again nobody follows that line, and once it is deleted everybody does who refers by its GUID or its name.
+TEST(IdLedgerCommandsTest, ADeletionSaysWhereTheLedgerLeadsWhoeverRefersToTheAsset)
+{
+	for (const bool bLedger : { true, false })
+	{
+		SCOPED_TRACE(bLedger ? "with an id ledger" : "without one");
+		ReferenceWorld_T world("Куди веде");
+		WritePictures(world);
+		world.WriteCode("Гра.cpp", FString::Format("FRT_ASSET(\"{}\", \"/Project/Арт/Стара.png\")", kGuidB));
+		world.Open(bLedger);
+		world.Settle(60000u);
+		(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+		world.Settle(60000u);
+		world.Undo();
+		world.Settle(60000u);
+		EXPECT_EQ(HasLine(world, IdOf(kGuidB), IdOf(kGuidA)), bLedger);
+		const AssetCommandPlan_D plan = ShowPlan(world, MakeDelete({ kGuidB }));
+		EXPECT_EQ(
+			Join(plan.Notes),
+			bLedger
+				? "3 references lead to '/Project/Арт/Нова.png' from then on: the id ledger says that it took the "
+					"place of what goes"
+				: "");
+		EXPECT_EQ(plan.Uses.size(), 5u) << DescribePlan(plan).CStr();
+		EXPECT_EQ(
+			DescribeLeads(plan),
+			bLedger ? "Лук.frt Icon -> Нова.png | Спис.frt Icon -> Нова.png | Гра.cpp -> Нова.png" : "");
+		EXPECT_EQ(Join(ShowPlan(world, MakeDelete({ kGuidA, kGuidB })).Notes), "") << "that one goes too";
+
+		(void)world.Run(MakeDelete({ kGuidB }));
+		world.Close();   // nothing watches the files here, so only the next run reads the ledger
+		world.Open(bLedger);
+		const FString icon = bLedger ? "Icon: /Project/Арт/Нова.png (old)" : "Icon: nothing";
+		EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), icon);
+		EXPECT_EQ(world.EdgesOf("Зброя/Спис.frt"), icon);
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Icon: nothing | More.0: nothing") << "a path is in no ledger";
+	}
+}
+
+// The same of a primary asset, whose name the ledger has too, and of a part, which the other asset may not have.
+TEST(IdLedgerCommandsTest, ADeletionSaysWhereANameAndAPartLead)
+{
+	ReferenceWorld_T world("Куди веде назва");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, {});
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
+	world.WriteGun("Зброя/Меч.frt", kGuidC, "Next: \"PlanGun:Лук\"\n");
+	world.WriteTable("Дані/Набої.frt", kGuidD, "  Pistol: {}\n  Rifle: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidE, "  Pistol: {}\n");
+	world.Open(true);
+	world.Settle(60000u);
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	(void)world.Run(MakeConsolidate(kGuidD, kGuidE));
+	world.Settle(60000u);
+	(void)world.End(world.Commands->Undo());
+	(void)world.End(world.Commands->Undo());
+	world.WriteGun(
+		"Зброя/Спис.frt", kGuidF,
+		FString::Format("Ammo: {}\nNext: {}\n", RefTo(kGuidD, {}, ", row: Pistol"), RefTo(kGuidB)));
+	world.WriteGun("Зброя/Сокира.frt", kOldGuid, FString::Format("Ammo: {}\n", RefTo(kGuidD, {}, ", row: Rifle")));
+	world.Scan();
+	world.Settle(60000u);
+	const AssetCommandPlan_D plan = ShowPlan(world, MakeDelete({ kGuidB, kGuidD }));
+	EXPECT_EQ(
+		Join(plan.Notes),
+		"1 reference leads to '/Project/Дані/Інші.frt' from then on: the id ledger says that it took the place of what "
+		"goes | 2 references lead to '/Project/Зброя/Арбалет.frt' from then on: the id ledger says that it took the place "
+		"of what goes");
+	EXPECT_EQ(plan.Uses.size(), 4u) << DescribePlan(plan).CStr();
+	EXPECT_EQ(
+		DescribeLeads(plan), "Меч.frt Next -> Арбалет.frt | Спис.frt Ammo -> Інші.frt | Спис.frt Next -> Арбалет.frt");
+	// A name that two assets took over, as after a merge of two ledgers, finds neither.
+	const FString ledger = platform::ReadFileText(world.GetLedger()).value_or(FString());
+	ASSERT_TRUE(platform::WriteFileText(
+		world.GetLedger(),
+		FString::Format("{}  - {{ Retired: \"PlanGun:Лук\", Canonical: {}, Kind: FormerName }}\n", ledger, kGuidC)));
+	EXPECT_EQ(
+		DescribeLeads(ShowPlan(world, MakeDelete({ kGuidB, kGuidD }))),
+		"Спис.frt Ammo -> Інші.frt | Спис.frt Next -> Арбалет.frt");
+	ASSERT_TRUE(platform::WriteFileText(world.GetLedger(), ledger));
+	(void)world.Run(MakeDelete({ kGuidB, kGuidD }));
+	world.Close();
+	world.Open(true);
+	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: /Project/Зброя/Арбалет.frt (old)");
+	EXPECT_EQ(
+		world.EdgesOf("Зброя/Спис.frt"),
+		"Ammo: /Project/Дані/Інші.frt#Pistol (old) | Next: /Project/Зброя/Арбалет.frt (old)");
+	EXPECT_FALSE(world.EdgesOf("Зброя/Сокира.frt").Contains("Інші.frt#")) << world.EdgesOf("Зброя/Сокира.frt").CStr();
 }
 
 // After an undo the ledger still has the name of the asset that had taken it over, and the meta says whose it is.

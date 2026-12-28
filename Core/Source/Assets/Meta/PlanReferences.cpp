@@ -2041,8 +2041,7 @@ private:
 	/**
 	 * The asset that the id ledger would lead to from Alias once the meta does not have it: the ledger may say of one GUID that it
 	 * became this asset and another one, as after two consolidations of which one was undone, and only the meta says which it is
-	 * now. Of several lines the last one counts that leads to something, as in the registry (BindLedgerGroup). Empty: this asset,
-	 * whose own line is there by then (KeepRetiredIds).
+	 * now. Empty: this asset, whose own line is there by then (KeepRetiredIds).
 	 */
 	[[nodiscard]] FString FindOtherOfLedger (const Asset_D& Asset, const SGuid& Alias)
 	{
@@ -2052,46 +2051,13 @@ private:
 		}
 		if (!LedgerLines.has_value())
 		{
-			ReadLedgers();
+			LedgerLines.emplace(Context);   // one that cannot be read stops the command (KeepRetiredIds)
 		}
 		const std::optional<SAssetData> own = GetData(Asset.Record);
-		SAssetId last = own.has_value() ? own->Id : SAssetId {};
-		FString other;
-		const auto [begin, end] = LedgerLines->equal_range(Alias);
-		for (auto line = begin; line != end; ++line)
-		{
-			const std::optional<SRecordId> record = View().Find(line->second);
-			const std::optional<SAssetData> owner = record.has_value() ? GetOwnerData(*record) : std::nullopt;
-			if (owner.has_value() && last < line->second)
-			{
-				last = line->second;
-				other = owner->Record == Asset.Record ? FString() : owner->MountPath;
-			}
-		}
-		return other;
-	}
-
-	// The lines about whole assets of every id ledger that the registry reads.
-	void ReadLedgers ()
-	{
-		LedgerLines.emplace();
-		std::set<std::filesystem::path> done;
-		for (const SMount& mount : Context.Mounts->GetMounts())
-		{
-			SIdLedger ledger;
-			if (!Context.Rules->GetSafety(mount.Name).bIdLedger || !done.insert(mount.OwnerRoot).second
-				|| !ReadIdLedger(mount.OwnerRoot, ledger))   // one that cannot be read stops the command (KeepRetiredIds)
-			{
-				continue;
-			}
-			for (const SIdLedgerEntry& entry : ledger.Entries)
-			{
-				if (entry.Kind != EIdLedgerKind::FormerName && entry.Retired.IsMainAsset())
-				{
-					LedgerLines->emplace(entry.Retired.Guid, entry.Canonical);
-				}
-			}
-		}
+		const std::optional<SRecordId> found =
+			LedgerLines->Find(SAssetId { Alias, 0u }, { Alias }, own.has_value() ? own->Id : SAssetId {});
+		const std::optional<SAssetData> owner = found.has_value() ? GetOwnerData(*found) : std::nullopt;
+		return owner.has_value() && owner->Record != Asset.Record ? owner->MountPath : FString();
 	}
 
 	// A file that says the name and finds the asset by it; empty: none does. Where several assets had the name, nobody does.
@@ -2245,7 +2211,7 @@ private:
 	std::map<uint32, Asset_D> Assets;   // by record
 	std::map<SGuid, Speaker_D> Speakers;
 	std::map<FString, Speaker_D> NameSpeakers;   // by GetNameText
-	std::optional<std::multimap<SGuid, SAssetId>> LedgerLines;
+	std::optional<IdLedgerLines_T> LedgerLines;
 };
 
 
@@ -3292,6 +3258,126 @@ bool KeepRetiredIds (const PlanContext_H& Context, const SAssetCommand& Command,
 		}
 	}
 	return bKept;
+}
+
+
+IdLedgerLines_T::IdLedgerLines_T (const PlanContext_H& InContext)
+	: View(InContext.View)
+{
+	std::set<std::filesystem::path> done;
+	const std::span<const SMount> mounts = InContext.Mounts != nullptr && InContext.Rules != nullptr
+		? InContext.Mounts->GetMounts()
+		: std::span<const SMount>();
+	for (const SMount& mount : mounts)
+	{
+		SIdLedger ledger;
+		if (!InContext.Rules->GetSafety(mount.Name).bIdLedger || !done.insert(mount.OwnerRoot).second
+			|| !ReadIdLedger(mount.OwnerRoot, ledger))
+		{
+			continue;
+		}
+		for (const SIdLedgerEntry& entry : ledger.Entries)
+		{
+			if (entry.Kind == EIdLedgerKind::FormerName)
+			{
+				Names[entry.RetiredName.FoldCase()].insert(entry.Canonical);
+			}
+			else
+			{
+				Lines[entry.Retired].insert(entry.Canonical);
+			}
+		}
+	}
+}
+
+std::optional<SRecordId> IdLedgerLines_T::Find (
+	const SAssetId& Id,
+	const std::set<SGuid>& Gone,
+	const SAssetId& Added) const
+{
+	Known_T known;
+	return Follow(Id, Gone, Added, known);
+}
+
+std::optional<SRecordId> IdLedgerLines_T::FindName (FStringView Text, const std::set<SGuid>& Gone) const
+{
+	FStringView alias;
+	FStringView name;
+	FStringView row;
+	if (!SplitPrimaryText(Text, alias, name, row))
+	{
+		return std::nullopt;
+	}
+	const auto lines = Names.find(FString::Format("{}:{}", alias, name).FoldCase());
+	std::optional<SRecordId> only;
+	for (const SAssetId& asset : lines != Names.end() ? lines->second : std::set<SAssetId>())
+	{
+		const std::optional<SRecordId> found = Find(asset, Gone);
+		if (found.has_value() && only.has_value() && *found != *only)
+		{
+			return std::nullopt;
+		}
+		only = found.has_value() ? found : only;
+	}
+	return only.has_value() && !row.IsEmpty() ? View->FindRowRedirected(*only, row) : only;
+}
+
+// What Id finds today, if that stays.
+std::optional<SRecordId> IdLedgerLines_T::FindStaying (const SAssetId& Id, const std::set<SGuid>& Gone) const
+{
+	const std::optional<SRecordId> record = Gone.contains(Id.Guid) ? std::nullopt : View->Find(Id);
+	SAssetData owner;
+	const bool bStays =
+		record.has_value() && View->GetRecord(View->GetOwner(*record), owner) && !Gone.contains(owner.Id.Guid);
+	return bStays ? record : std::nullopt;
+}
+
+std::optional<SRecordId> IdLedgerLines_T::Follow (
+	const SAssetId& Id,
+	const std::set<SGuid>& Gone,
+	const SAssetId& Added,
+	Known_T& Known) const
+{
+	const auto [known, bNew] = Known.try_emplace(Id);
+	if (!bNew)
+	{
+		return known->second;
+	}
+	const SAssetId whole { Id.Guid, 0u };
+	if (FindStaying(whole, Gone).has_value())
+	{
+		known->second = FindStaying(Id, Gone);
+		return known->second;
+	}
+	// The line that answers for an id, by where it leads.
+	const auto choose = [&] (const SAssetId& Retired)
+	{
+		const auto found = Lines.find(Retired);
+		std::set<SAssetId> lines = found != Lines.end() ? found->second : std::set<SAssetId>();
+		if (Added.IsValid() && Retired == Id)
+		{
+			lines.insert(Added);
+		}
+		std::pair<SAssetId, std::optional<SRecordId>> last;
+		for (const SAssetId& line : lines)
+		{
+			if (const std::optional<SRecordId> lead = Follow(line, Gone, SAssetId {}, Known); lead.has_value())
+			{
+				last = { line, lead };
+			}
+		}
+		return last;
+	};
+	std::optional<SRecordId> lead = choose(Id).second;
+	if (!lead.has_value() && Id.SubId != 0u)
+	{
+		if (const auto [asset, there] = choose(whole); there.has_value())
+		{
+			lead = Follow(SAssetId { asset.Guid, Id.SubId }, Gone, SAssetId {}, Known);
+		}
+	}
+	known->second = lead;
+	return lead;
 }
 }
 #endif

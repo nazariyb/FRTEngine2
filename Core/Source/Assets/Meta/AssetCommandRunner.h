@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -73,6 +74,7 @@ struct AssetUse_D
 	FString UserPath;   // the user's mount path (a row's with "#<key>"); of code, the file as CodeUse_D names it
 	FString Where;      // the field path; of code, "<line>:<column>"
 	AssetUseKind_E Kind = AssetUseKind_E::Reference;
+	FString LeadsTo;   // Delete: the mount path of the asset that it finds then, by the id ledger; empty: nothing
 
 	[[nodiscard]] bool operator== (const AssetUse_D&) const = default;
 };
@@ -129,6 +131,10 @@ struct AssetCommandPlan_D
 	// Open documents: the edits by target, one group and one entry of the history.
 	std::vector<std::pair<SAssetId, reflect::SReflectedEdit>> Edits;
 };
+
+
+// What the Notes of a deletion say of the uses that find another asset then (AssetUse_D::LeadsTo): a sentence for each asset.
+[[nodiscard]] FRT_CORE_API std::vector<FString> DescribeLedgerLeads (std::span<const AssetUse_D> Uses);
 
 
 enum class AssetCommandState_E : uint8
