@@ -1096,6 +1096,22 @@ TEST(PlanFilesTest, ATakenNameWaitsForAnAnswerAndEachAnswerDoesWhatItSays)
 	EXPECT_EQ(platform::ReadFileBytes(picture.ToPath())->size(), MakePngText(77u).Len()) << "the original stays there";
 }
 
+// (Fails when the first file of the import is named, whose place is free.)
+TEST(PlanFilesTest, AnImportThatNobodyDecidedNamesTheFileThatWaits)
+{
+	FileWorld_T world("Чекає");
+	world.WriteProject();
+	const FString fresh = world.WriteOutside("Клен.png", MakePngText(70u));
+	const FString taken = world.WriteOutside("Дерево.png", MakePngText(71u));
+	world.Open();
+	const AssetCommandOutcome_D outcome = world.Run(MakeCommand(
+		AssetCommandKind_E::Import, { OfPath(fresh, "/Project/Клен.png"), OfPath(taken, "/Project/Дерево.png") }));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(outcome.Text.Contains("nobody has said yet") && outcome.Text.Contains("Дерево.png"))
+		<< outcome.Text.CStr();
+	EXPECT_FALSE(outcome.Text.Contains("Клен.png")) << outcome.Text.CStr();
+}
+
 // One of the files is changed while the import runs, when another is there already: the import ends there. (Fails when it is
 // planned again: the first file would come a second time, under the next free name.)
 TEST(PlanFilesTest, AnImportThatIsInterruptedBringsNoFileTwice)

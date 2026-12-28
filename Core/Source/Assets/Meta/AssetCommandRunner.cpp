@@ -538,9 +538,20 @@ bool MakeFileOp (
 	if (!bPlanned)
 	{
 		OutProblems = Job.Plan.Refusals;
+		const auto waits = [&Job] (const PlanChoice_D& Choice)
+		{
+			// Of an import the files whose places are free wait for nobody.
+			return Choice.bSelected
+				&& (Job.Command.Kind != AssetCommandKind_E::Import || !Choice.Refusal.IsEmpty()
+					|| (!Choice.Candidates.empty()
+						&& std::ranges::any_of(Job.Command.Items, [&Choice] (const AssetCommandItem_D& Item)
+			{
+				return Item.From == Choice.Subject && Item.OnTaken == OnTaken_E::Ask;
+			})));
+		};
 		for (const PlanChoice_D& choice : Job.Plan.Choices)
 		{
-			if (OutProblems.empty() && choice.bSelected)
+			if (OutProblems.empty() && waits(choice))
 			{
 				OutProblems.push_back(MakeRefusal(
 					{},
