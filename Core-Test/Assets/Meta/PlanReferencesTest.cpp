@@ -747,6 +747,23 @@ void WritePictures (const ReferenceWorld_T& World)
 	World.WriteGun("Зброя/Спис.frt", kGuidD, FString::Format("Icon: {}\n", RefTo(kOldGuid)));
 	World.WriteGun("Зброя/Меч.frt", kGuidE, "Icon: /Project/Арт/Стара.png\nMore:\n  - /Project/Арт/Давня.png\n");
 }
+
+// A model that has two of its materials in files, each based on what it was, and a third file that is based on the second.
+void WriteExtracted (const ReferenceWorld_T& World)
+{
+	const auto write = [&World] (FStringView Relative, FStringView Guid, const FString& Base)
+	{
+		World.Write(Relative, FString::Format("$type: frt.Material\n$version: 4\nbase: {}\n", Base), Guid);
+	};
+	write("Арт/Дуб.frt", kGuidB, RefTo(kGuidD, "/Project/Арт/Щит.gltf", ", sub: \"material:Дерево\""));
+	write("Арт/Сосна.frt", kGuidC, RefTo(kGuidD, "/Project/Арт/Щит.gltf", ", sub: \"material:Залізо\""));
+	write("Арт/Ялина.frt", kGuidE, RefTo(kGuidC, "/Project/Арт/Сосна.frt"));
+	World.WriteModel(
+		"Арт/Щит.gltf", kGuidD, { "Дерево", "Залізо" },
+		FString::Format(
+			"SubAssets:\n  Remap:\n    \"material:Дерево\": {}\n    \"material:Залізо\": {}\n",
+			RefTo(kGuidB, "/Project/Арт/Дуб.frt"), RefTo(kGuidC, "/Project/Арт/Сосна.frt")));
+}
 }
 
 
@@ -1036,6 +1053,47 @@ TEST(ConsolidateTest, ARowOfThatNameWithAnotherIdIsNoCounterpart)
 	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Ammo: /Project/Дані/Треті.frt#Bow (old)");
 }
 
+// Each is based on a material of the model, whose meta has the model use both. The model is read for the base, and its meta is not.
+TEST(ConsolidateTest, TwoMaterialsOfOneModelDoNotNeedEachOther)
+{
+	ReferenceWorld_T world("Два матеріали");
+	WriteExtracted(world);
+	world.Open();
+	EXPECT_EQ(
+		RefusalOf(world, MakeConsolidate(kGuidC, kGuidE)),
+		"'/Project/Арт/Ялина.frt' needs '/Project/Арт/Сосна.frt' itself: it would refer to itself in its place")
+		<< "this one is based on the other";
+	const AssetOpOutcome_D done = world.Run(MakeConsolidate(kGuidB, kGuidC));
+	EXPECT_EQ(
+		world.EdgesOf("Арт/Щит.gltf"),
+		"SubAssets.Remap.material:Дерево: /Project/Арт/Сосна.frt (old) | SubAssets.Remap.material:Залізо: "
+		"/Project/Арт/Сосна.frt | materials: /Project/Арт/Щит.gltf#material:#default | meshes: /Project/Арт/Щит.gltf#mesh:#flat");
+	EXPECT_EQ(world.Build("/Project/Арт/Щит.gltf"), "");
+	EXPECT_EQ(world.Build("/Project/Арт/Сосна.frt"), "");
+	(void)world.Undo(done);
+}
+
+// One command, and only both of its replacements together make a circle.
+TEST(ConsolidateTest, TwoThatWouldNeedEachOtherAfterwardsAreRefused)
+{
+	ReferenceWorld_T world("Коло");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, "{}\n");
+	world.WriteGun("Зброя/Меч.frt", kGuidC, "{}\n");
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, FString::Format("Needs: {}\n", RefTo(kGuidC)));
+	world.WriteGun("Зброя/Шабля.frt", kGuidD, FString::Format("Needs: {}\n", RefTo(kGuidB)));
+	world.Open();
+	(void)world.Plan(MakeConsolidate(kGuidB, kGuidA));
+	(void)world.Plan(MakeConsolidate(kGuidC, kGuidD));
+	EXPECT_EQ(
+		RefusalOf(
+			world,
+			MakeCommand(
+				AssetCommandKind_E::Consolidate,
+				{ MakeItem(IdOf(kGuidB), IdOf(kGuidA)), MakeItem(IdOf(kGuidC), IdOf(kGuidD)) })),
+		"'/Project/Зброя/Арбалет.frt' needs '/Project/Зброя/Лук.frt' itself: it would refer to itself in its place | "
+		"'/Project/Зброя/Шабля.frt' needs '/Project/Зброя/Меч.frt' itself: it would refer to itself in its place");
+}
+
 TEST(ConsolidateTest, AFileThatSomebodySavesAfterThePlanIsNotTrashed)
 {
 	ReferenceWorld_T world("Збережено");
@@ -1143,6 +1201,21 @@ TEST(ReplaceReferencesTest, BeforeAnythingIsChosenTheLinesAreThereAndOnlyTheTick
 	(void)world.Run(one);
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук2.frt"), "Icon: /Project/Арт/Нова.png");
 	EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), "Icon: /Project/Арт/Стара.png");
+}
+
+TEST(ReplaceReferencesTest, OneMaterialOfAModelTakesThePlaceOfAnother)
+{
+	ReferenceWorld_T world("Заміна в моделі");
+	WriteExtracted(world);
+	world.Open();
+	EXPECT_EQ(
+		DescribeChoices(world.Plan(MakeReplace(IdOf(kGuidC), IdOf(kGuidE)), false)),
+		"/Project/Арт/Щит.gltf | /Project/Арт/Ялина.frt (it is what takes the place, and cannot refer to itself)");
+	(void)world.Run(MakeReplace(IdOf(kGuidB), IdOf(kGuidC)));
+	EXPECT_TRUE(world.Read("Арт/Щит.gltf.meta")
+		.Contains(FString::Format("\"material:Дерево\": {}\n", RefTo(kGuidC, "/Project/Арт/Сосна.frt"))))
+		<< world.Read("Арт/Щит.gltf.meta").CStr();
+	EXPECT_EQ(world.Build("/Project/Арт/Щит.gltf"), "");
 }
 
 TEST(ReplaceReferencesTest, AReferenceToNothingCanBeGivenSomethingAndIsToldWhatItMayHaveMeant)

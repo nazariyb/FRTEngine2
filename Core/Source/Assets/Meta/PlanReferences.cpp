@@ -56,6 +56,8 @@ constexpr FStringLiteral kRemapKey = "Remap";
 constexpr FStringLiteral kRenamedKey = "Renamed";
 // Where the field path of a reference that stands in a meta begins (ApplySubAssetOverrides).
 constexpr FStringLiteral kMetaField = "SubAssets.";
+constexpr FStringLiteral kRemapField = "SubAssets.Remap.";
+constexpr FStringLiteral kBaseField = "base";
 constexpr FStringLiteral kMaterialKind = "material:";
 constexpr FStringLiteral kRowKind = "row:";
 constexpr FStringLiteral kVariantKind = "variant:";
@@ -154,6 +156,9 @@ public:
 	{}
 
 protected:
+	using Needed_T = std::unordered_map<uint32, bool>;   // FindNeeded
+
+
 	// A meta as it is on disk, to be changed.
 	struct Meta_D
 	{
@@ -376,12 +381,52 @@ protected:
 			: std::nullopt;
 	}
 
-	// Whether Asset, by what it is made from or loaded with, leads to Target.
-	[[nodiscard]] bool Needs (SRecordId Asset, SRecordId Target) const
+	/**
+	 * What Asset is made from or loaded with, and what that needs in its turn, by record, Asset itself among it. A material that is
+	 * based on one of a model is made from the model's source: not from the files that the model's meta has it use for its
+	 * materials, among which the material itself is, once it was extracted. So a file is needed for its source alone (false), or
+	 * for all that it uses (true). Successors: the assets that go, and those that take their places.
+	 */
+	[[nodiscard]] Needed_T FindNeeded (SRecordId Asset, const std::map<uint32, SRecordId>& Successors = {}) const
 	{
-		std::vector<SRecordId> closure;
-		View().GetClosure(std::span(&Asset, 1u), kNeeds, closure);
-		return std::ranges::find(closure, Target) != closure.end();
+		Needed_T needed;
+		std::vector<std::pair<SRecordId, bool>> next;
+		const auto add = [&needed, &next] (SRecordId Record, bool bAll)
+		{
+			const auto [found, bNew] = needed.try_emplace(Record.Value, bAll);
+			if (bNew || (bAll && !found->second))
+			{
+				found->second = bAll;
+				next.emplace_back(Record, bAll);
+			}
+		};
+		add(Asset, true);
+		while (!next.empty())
+		{
+			const auto [record, bAll] = next.back();
+			next.pop_back();
+			if (const auto successor = Successors.find(record.Value); successor != Successors.end())
+			{
+				add(successor->second, bAll);
+				continue;
+			}
+			View().ForEachDependency(record, EDepFlags {}, EDepFlags::Unresolved, [&] (const SDependencyView& Edge)
+			{
+				// What a file has of its own says nothing of what it needs it for.
+				if (Edge.To.IsValid() && View().GetOwner(Edge.To) != record && IsNeededBy(Edge, bAll))
+				{
+					const bool bBase = HasAnyFlags(Edge.Flags, EDepFlags::Build) && Edge.FieldPath == kBaseField.View();
+					add(View().GetOwner(Edge.To), !bBase);
+				}
+			});
+		}
+		return needed;
+	}
+
+	// Whether the file that Edge stands in needs what it leads to; bAll: as FindNeeded has it of the file.
+	[[nodiscard]] static bool IsNeededBy (const SDependencyView& Edge, bool bAll)
+	{
+		return HasAnyFlags(Edge.Flags, kNeeds) && (bAll || !Edge.FieldPath.StartsWith(kRemapField.View()));
 	}
 
 	void AddUse (const Use_D& Use)
@@ -675,6 +720,10 @@ public:
 		ReadPairs();
 		for (const Pair_D& pair : Pairs)
 		{
+			Successors.emplace(pair.Gone.Record.Value, Takers.at(pair.Taker).Asset.Record);
+		}
+		for (const Pair_D& pair : Pairs)
+		{
 			CheckPair(pair);
 		}
 		for (const Pair_D& pair : Pairs)
@@ -806,7 +855,7 @@ private:
 					DescribeType(View(), gone), takerName, DescribeType(View(), taker)));
 			return;
 		}
-		if (Needs(taker.Record, gone.Record))
+		if (FindNeeded(taker.Record, Successors).contains(gone.Record.Value))
 		{
 			Refuse(
 				gone.MountPath,
@@ -1022,6 +1071,7 @@ private:
 	std::unordered_map<uint32, Taker_D> Takers;   // by record
 	std::vector<uint32> TakerOrder;
 	std::unordered_set<uint32> GoneRecords;
+	std::map<uint32, SRecordId> Successors;   // of each that goes
 };
 
 
@@ -1062,7 +1112,7 @@ private:
 		std::optional<SAssetData> With;   // none: nobody has chosen it yet
 		std::unordered_set<FString> From;
 		bool bFromAll = false;
-		std::unordered_set<uint32> NeededByWith;   // the records that With is made from or loaded with
+		Needed_T NeededByWith;
 	};
 
 
@@ -1137,13 +1187,7 @@ private:
 				FString::Format("'{}' cannot take its own place", ToDisplayText(Replacement.With->MountPath)));
 			return;
 		}
-		const SRecordId owner = View().GetOwner(Replacement.With->Record);
-		std::vector<SRecordId> closure;
-		View().GetClosure(std::span(&owner, 1u), kNeeds, closure);
-		for (const SRecordId record : closure)
-		{
-			Replacement.NeededByWith.insert(record.Value);
-		}
+		Replacement.NeededByWith = FindNeeded(View().GetOwner(Replacement.With->Record));
 	}
 
 	// What a reference that leads to nothing may have meant, for who has to choose: by the path beside it, too.
@@ -1228,7 +1272,8 @@ private:
 		{
 			return "it is what takes the place, and cannot refer to itself";
 		}
-		if (HasAnyFlags(edge.Flags, kNeeds) && Replacement.NeededByWith.contains(Use.Owner.Value))
+		if (const auto needed = Replacement.NeededByWith.find(Use.Owner.Value);
+			needed != Replacement.NeededByWith.end() && IsNeededBy(edge, needed->second))
 		{
 			return FString::Format("'{}' needs it: the two would need each other", withName);
 		}
