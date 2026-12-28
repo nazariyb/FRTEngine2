@@ -112,6 +112,7 @@ struct FileJob_T
 	CodeReading_D Code;
 	AssetCommandPlan_D Plan;
 	std::vector<SAssetId> Made;   // what it makes or moves
+	bool bNothing = false;        // everything was as it is to be: no file is written
 };
 
 
@@ -606,6 +607,7 @@ bool MakeFileOp (
 		return false;
 	}
 	OutOp = std::move(Job.Plan.Op);
+	Job.bNothing = OutOp.Steps.empty();
 	Job.Made = FindMade(OutOp, View, Job.Command.Kind == AssetCommandKind_E::Import);
 	return HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
 }
@@ -1908,10 +1910,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			TellWhatStayed(*ticket, Job.Plan.Choices);
 		}
-		else if (ticket->Command.Kind == AssetCommandKind_E::RefreshReferences && Outcome.Inverses.empty()
-			&& Outcome.WhyNoInverse.IsEmpty())
+		else if (const Words_D* const words = FindWords(ticket->Text); Job.bNothing && words != nullptr)
 		{
-			ticket->Text = "Refresh nothing";
+			ticket->Text = FString::Format("{} nothing", words->Do);   // "Refresh nothing"
 		}
 		TellNotes(*ticket, Job.Plan);
 		EndOp(*ticket);

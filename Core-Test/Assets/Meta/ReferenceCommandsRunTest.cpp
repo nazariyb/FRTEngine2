@@ -225,6 +225,7 @@ TEST(ReferenceCommandsTest, AnAliasStaysWhileAnUnsavedDocumentMaySayIt)
 	command.Options.bSaveDirty = true;
 	const AssetCommandOutcome_D saved = world.Run(command);
 	EXPECT_EQ(world.ChangesSince(before), "changed Зброя/Лук.frt") << "the alias is still there";
+	EXPECT_TRUE(saved.Text.StartsWith("Removed nothing. Note: ")) << saved.Text.CStr();
 	EXPECT_EQ(
 		DescribeProblems(saved.Problems),
 		"0a000000000040008000000000000007 stays in '/Project/Арт/Нова.png.meta': '/Project/Зброя/Лук.frt' still has it.");
@@ -367,6 +368,23 @@ TEST(ReferenceCommandsTest, TheOutcomeNamesWhatWasLeftOnceAndNothingWhereNothing
 	const AssetCommandOutcome_D done = world.Run(MakeConsolidate(kGuidB, kGuidA));
 	EXPECT_EQ(done.Text, "Consolidated Один.gltf. Note: '/Project/Арт/Од.bin' stays where it is.");
 	EXPECT_EQ(DescribeProblems(done.Problems), "'/Project/Арт/Од.bin' stays where it is");
+}
+
+// The registry knows the material as one of the model, and the meta has the model use a file for it already.
+TEST(ReferenceCommandsTest, ACommandThatHadNothingToDoSaysSo)
+{
+	ReferenceWorld_T world("Нічого");
+	WriteExtracted(world);
+	world.WritePng("Арт/Нова.png", kGuidF, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WriteGun("Зброя/Лук.frt", kOlderGuid, FString::Format("Icon: {}\n", RefTo(kOldGuid)));
+	world.Open();
+	const Files_T before = world.Capture();
+	const SAssetCommand extract =
+		MakeCommand(AssetCommandKind_E::ExtractMaterials, { MakeItem(IdOf(kGuidD, "material:Дерево")) });
+	EXPECT_EQ(world.Run(extract).Text, "Extracted nothing.");
+	EXPECT_TRUE(world.Run(MakePrune(kGuidF)).Text.StartsWith("Removed nothing. Note: "));
+	EXPECT_EQ(world.ChangesSince(before), "");
+	EXPECT_EQ(world.Commands->Undo(), 0u);
 }
 
 // Those that can be done wait for a word too, and stand before it.
