@@ -170,6 +170,8 @@ private:
 	void DrawEntry (const EditorContext_H& Context, uint32 Index);
 	void DrawOutcome (const assets::ProblemFix_D& Fix);
 	void DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix);
+	[[nodiscard]] bool IsEnabled (const EditorContext_H& Context, const assets::SProblemFixIt& Fix) const;
+	void PressFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix);
 	[[nodiscard]] const std::vector<assets::SProblemFixIt>& GetFixIts (const EditorContext_H& Context, uint32 Index);
 	void FixAllSafe (const EditorContext_H& Context);
 	void ChooseTool (const EditorContext_H& Context, FStringView Tool);

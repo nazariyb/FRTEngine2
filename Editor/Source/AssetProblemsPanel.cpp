@@ -237,6 +237,21 @@ void ContinueLine (float Width)
 	return Group.Cause.IsEmpty() || Group.Entries.size() <= kMaxOpenCauseFiles;
 }
 
+void DrawFixItTooltip (const assets::SProblemFixIt& Fix)
+{
+	if (!Fix.Disabled.IsEmpty())
+	{
+		Tooltip(FString::Format("{}\n(not here: {})", Fix.Text, Fix.Disabled));
+	}
+	else
+	{
+		Tooltip(
+			Fix.Kind == assets::EProblemFixKind::Copy
+				? FString::Format("{}\n(copied for you to run, never run here)", unicode::ToDisplayText(Fix.Text))
+				: Fix.Text);
+	}
+}
+
 // One name for a group from one list to the next.
 [[nodiscard]] const FString& GetGroupName (const assets::SProblemGroup& Group) noexcept
 {
@@ -967,6 +982,9 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 	const float em = ImGui::GetFontSize();
 	PushId(MakeLineId(entry));
 
+	const assets::ProblemFix_D* const fix = Fixes.Find(problem);
+	const bool bFixing = fix != nullptr && fix->State == assets::ProblemFixState_E::Fixing;
+	const std::vector<assets::SProblemFixIt>& fixIts = GetFixIts(Context, Index);
 	const ImVec2 start = ImGui::GetCursorScreenPos();
 	const float available = ImGui::GetContentRegionAvail().x;
 	if (ImGui::Selectable(
@@ -1000,6 +1018,26 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		{
 			CopyLine(entry);
 		}
+		// Its buttons too: a narrow panel has no room for them.
+		bool bFirst = true;
+		for (const assets::SProblemFixIt& offered : fixIts)
+		{
+			if (bFixing || offered.Kind == assets::EProblemFixKind::Note)
+			{
+				continue;
+			}
+			if (std::exchange(bFirst, false))
+			{
+				ImGui::Separator();
+			}
+			PushId(offered.Text);
+			if (ImGui::MenuItem(GetButtonText(offered).CStr(), nullptr, false, IsEnabled(Context, offered)))
+			{
+				PressFixIt(Context, Index, offered);
+			}
+			ImGui::PopID();
+			DrawFixItTooltip(offered);
+		}
 		const std::optional<std::filesystem::path> file =
 			assets::GetProblemFilePath(problem, Context.Engine.GetAssetRegistry()->GetMounts());
 		if (file.has_value() && !entry.bFolder)
@@ -1019,9 +1057,6 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		ImGui::EndPopup();
 	}
 
-	const assets::ProblemFix_D* const fix = Fixes.Find(problem);
-	const bool bFixing = fix != nullptr && fix->State == assets::ProblemFixState_E::Fixing;
-	const std::vector<assets::SProblemFixIt>& fixIts = GetFixIts(Context, Index);
 	// The header of a cause has the choice of the tool.
 	const auto isShown = [&] (const assets::SProblemFixIt& Fix)
 	{
@@ -1093,27 +1128,25 @@ void CAssetProblemsPanel::DrawFixIt (const EditorContext_H& Context, uint32 Inde
 		Tooltip(Fix.Text);
 		return;
 	}
-	const bool bCommand = Fix.Kind == assets::EProblemFixKind::Apply || Fix.Kind == assets::EProblemFixKind::Ask;
-	const bool bEnabled = Fix.Disabled.IsEmpty() && (!bCommand || Context.Commands != nullptr)
-		&& (Fix.Kind != assets::EProblemFixKind::Locate || ToolAnswer == nullptr);
-	ImGui::BeginDisabled(!bEnabled);
+	ImGui::BeginDisabled(!IsEnabled(Context, Fix));
 	const bool bPressed = ImGui::SmallButton(GetButtonText(Fix).CStr());
 	ImGui::EndDisabled();
-	if (!Fix.Disabled.IsEmpty())
+	DrawFixItTooltip(Fix);
+	if (bPressed)
 	{
-		Tooltip(FString::Format("{}\n(not here: {})", Fix.Text, Fix.Disabled));
+		PressFixIt(Context, Index, Fix);
 	}
-	else
-	{
-		Tooltip(
-			Fix.Kind == assets::EProblemFixKind::Copy
-				? FString::Format("{}\n(copied for you to run, never run here)", unicode::ToDisplayText(Fix.Text))
-				: Fix.Text);
-	}
-	if (!bPressed)
-	{
-		return;
-	}
+}
+
+bool CAssetProblemsPanel::IsEnabled (const EditorContext_H& Context, const assets::SProblemFixIt& Fix) const
+{
+	const bool bCommand = Fix.Kind == assets::EProblemFixKind::Apply || Fix.Kind == assets::EProblemFixKind::Ask;
+	return Fix.Disabled.IsEmpty() && (!bCommand || Context.Commands != nullptr)
+		&& (Fix.Kind != assets::EProblemFixKind::Locate || ToolAnswer == nullptr);
+}
+
+void CAssetProblemsPanel::PressFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix)
+{
 	Status.Clear();
 	switch (Fix.Kind)
 	{
