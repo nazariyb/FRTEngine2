@@ -27,9 +27,7 @@ constexpr const char* kFolderMenu = "##folderMenu";
 constexpr float kBusyAlpha = 0.45f;       // of a row that waits for a command, as of a tile
 constexpr float kHoverStrength = 0.45f;   // of the colour behind a tile under the mouse
 
-// The signs of a tile (its build, unsaved changes) change without a commit: how old they may be, and how many tiles are made
-// again in a frame for that reason alone.
-constexpr double kTileSeconds = 0.25;
+// How many tiles are made again in a frame for no other reason than their age.
 constexpr uint32 kTilesPerFrame = 8u;
 constexpr uint32 kMaxTiles = 4096u;
 

@@ -82,6 +82,10 @@ struct AssetPaneInput_D
 class FRT_CORE_API AssetPane_T
 {
 public:
+	// The signs of a tile (its build, unsaved changes) change without a commit: how old they may be, here and wherever else a
+	// tile is kept.
+	static constexpr double kTileSeconds = 0.25;
+
 	// Ddc and Pool: as CDataView's.
 	AssetPane_T (assets::CDerivedDataCache* Ddc, jobs::CWorkerPool* Pool);
 

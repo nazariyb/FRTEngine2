@@ -7,6 +7,7 @@
 
 #include "CoreTypes.h"
 #include "Assets/Browsing/AssetSelection.h"
+#include "Assets/Browsing/AssetTile.h"
 #include "Assets/Browsing/BrowserActions.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/DataView.h"
@@ -40,6 +41,9 @@ public:
 	[[nodiscard]] bool HasFocus () const noexcept { return bFocused; }
 	// Goes to the folder of Entry, or into it when it is a folder, selects it, and comes to the front.
 	void Show (const assets::SelectionEntry_D& Entry);
+	// The signs of a tile, for every panel that shows one, so that an asset has the same ones everywhere. Needs a registry,
+	// and lives no longer than Context.
+	[[nodiscard]] assets::AssetTileSources_H MakeTileSources (const EditorContext_H& Context);
 	// Before the registry, the build service and the pool go (CEditor::ShutDown): nothing of the panel runs on the pool after it.
 	void ShutDown ();
 

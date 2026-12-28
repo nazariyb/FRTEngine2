@@ -162,7 +162,16 @@ void ReferenceViewerPanel_T::GoTo (const assets::NavigationPlace_D* Place)
 void ReferenceViewerPanel_T::UpdateView (const EditorContext_H& Context)
 {
 	const uint64 codeRevision = Context.CodeUses != nullptr ? Context.CodeUses->GetRevision() : 0u;
-	if (bViewDirty || ViewRevision != Context.View->GetRevision() || CodeRevision != codeRevision)
+	const bool bNewView = bViewDirty || ViewRevision != Context.View->GetRevision() || CodeRevision != codeRevision;
+	if (const double now = ImGui::GetTime(); bNewView || now - TileSince > ui::AssetPane_T::kTileSeconds)
+	{
+		TileSince = now;
+		const std::optional<assets::SRecordId> record = Context.View->Find(Middle);
+		Tile = record.has_value()
+			? assets::MakeAssetTile(*Context.View, *record, Context.Panels.ContentBrowser.MakeTileSources(Context))
+			: assets::AssetTile_D {};
+	}
+	if (bNewView)
 	{
 		bViewDirty = false;
 		ViewRevision = Context.View->GetRevision();
@@ -170,8 +179,6 @@ void ReferenceViewerPanel_T::UpdateView (const EditorContext_H& Context)
 		const std::vector<assets::CodeUse_D> uses =
 			Context.CodeUses != nullptr ? Context.CodeUses->FindUsesOf(Middle) : std::vector<assets::CodeUse_D>();
 		Shown = assets::MakeReferenceView(*Context.View, Middle, uses);
-		const std::optional<assets::SRecordId> record = Context.View->Find(Middle);
-		Tile = record.has_value() ? assets::MakeAssetTile(*Context.View, *record) : assets::AssetTile_D {};
 		bLinesDirty = true;
 	}
 	if (bLinesDirty)
