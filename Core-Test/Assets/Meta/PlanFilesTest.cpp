@@ -1739,5 +1739,6 @@ TEST(PlanFilesTest, AnEditAndARepairNameTheMetasThatLoseTheirComments)
 	EXPECT_EQ(world.Plan(repair).Notes, std::vector<FString> {}) << "it has none any more";
 	world.Undo();
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "they are back";
+	ExpectNoted(world.Run(repair), lost);
 }
 #endif
