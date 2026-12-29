@@ -969,8 +969,10 @@ struct CBuildService::SImpl
 	struct RebuildRequest_D
 	{
 		SAssetId64 Id;
-		uint64 Request = 0u;        // the open one of its steps; 0 once it is done
-		bool bTranslated = false;   // its record's Translate step is done, or it has none
+		uint64 Request = 0u;                   // the open one of its steps; 0 once it is done, and while it waits for TranslateOf's
+		std::shared_ptr<SStepRun> Translate;   // while Request is of the Translate step: that step's run
+		uint64 TranslateOf = 0u;               // the ticket whose Translate step it waits for, instead of one of its own; 0: none
+		bool bTranslated = false;              // its record's Translate step is done, or it has none
 		uint32 RepairRetries = 0u;
 		double Milliseconds = 0.0;
 		RebuildResult_D Result;
@@ -984,7 +986,8 @@ struct CBuildService::SImpl
 	// Requests the next step of the Rebuild Ticket, beside whatever answers the step's own key. False when none can be, with
 	// why, which is empty when none is needed: the record's labels wait for the analysis after its export, which is done.
 	bool StartRebuildStep (uint64 Ticket, FString& OutWhy);
-	void CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome);
+	// bShared: Run is another ticket's, whose commit was before this one.
+	void CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome, bool bShared);
 	// Ends it: Why it failed, or nothing.
 	void FinishRebuild (uint64 Ticket, std::span<const FailurePart_D> Why);
 

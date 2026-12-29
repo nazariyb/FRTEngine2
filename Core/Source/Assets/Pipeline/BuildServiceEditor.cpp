@@ -236,6 +236,21 @@ bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
 		return false;
 	}
 	SStepPlan& p = plan.Run->Plan;
+	if (p.Translator != nullptr)
+	{
+		// A model is rebuilt with all of its parts at once: one import serves them, unless something has changed since it was
+		// planned.
+		for (const auto& [other, request] : Rebuilds)
+		{
+			if (request.Translate != nullptr && request.Translate->Plan.StepText == p.StepText
+				&& request.Translate->Plan.Stamp == p.Stamp && request.Translate->Plan.ToolSettings == p.ToolSettings)
+			{
+				rebuild.TranslateOf = other;
+				return true;
+			}
+		}
+		rebuild.Translate = plan.Run;
+	}
 	if (const auto state = Assets.find(rebuild.Id); p.Translator == nullptr && state != Assets.end())
 	{
 		p.bBypass = state->second.bBypass;
@@ -251,12 +266,29 @@ bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
 	const FString stepKey = p.Translator != nullptr ? MakeTranslateKey(p.RecordId) : MakeStoreKey(p.Id);
 	p.SchedulerKey = FString::Format("R:{}:{}", Ticket, stepKey);
 	rebuild.Request = RequestStep(
-		plan.Run, EBuildPriority::Visible,
-		[this, Ticket, run = plan.Run] (const SBuildOutcome& Outcome) { CommitRebuildStep(Ticket, *run, Outcome); });
+		plan.Run, EBuildPriority::Visible, [this, Ticket, run = plan.Run] (const SBuildOutcome& Outcome)
+	{
+		// Before a commit starts another run, which is none of those who wait for this one.
+		Rebuilds.at(Ticket).Translate.reset();
+		std::vector<uint64> sharing;
+		for (auto& [other, request] : Rebuilds)
+		{
+			if (request.TranslateOf == Ticket)
+			{
+				request.TranslateOf = 0u;
+				sharing.push_back(other);
+			}
+		}
+		CommitRebuildStep(Ticket, *run, Outcome, false);
+		for (const uint64 other : sharing)
+		{
+			CommitRebuildStep(other, *run, Outcome, true);
+		}
+	});
 	return true;
 }
 
-void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome)
+void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome, bool bShared)
 {
 	CommitUpstreamRuns();
 	RebuildRequest_D& rebuild = Rebuilds.at(Ticket);
@@ -273,7 +305,7 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 	{
 		SStepOutcome& out = Run.Outcome;
 		Counters.Builds += plan.Translator == nullptr ? out.BuildCount : 0u;
-		rebuild.Milliseconds += out.BuildMilliseconds;
+		rebuild.Milliseconds += bShared ? 0.0 : out.BuildMilliseconds;
 		if (Outcome.Outcome == EBuildOutcome::Failed)
 		{
 			// An upstream it could not read is rebuilt, and the step runs again for it, as an asset's own request does.
@@ -294,11 +326,12 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 		}
 		else
 		{
-			if (out.bIdentical)
+			// Of a shared run the first commit did it.
+			if (!bShared && out.bIdentical)
 			{
 				PlanAnew(plan.Translator != nullptr ? MakeTranslateKey(plan.RecordId) : MakeStoreKey(plan.Id), true);
 			}
-			else
+			else if (!bShared)
 			{
 				ReplaceOutput(plan);
 			}

@@ -88,6 +88,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Builders/BusyWorkers.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Log/LogCapture.h"
@@ -3272,6 +3273,172 @@ TEST_F(BuildServiceTranslateTest, ARebuildThatQuiesceFindsInItsTranslateStepIsCa
 	ASSERT_EQ(result.Problems.size(), 1u);
 	EXPECT_EQ(result.Problems[0].Message, FString("cancelled"));
 	EXPECT_EQ(GMainRuns.load(), mainRuns);
+}
+
+// A model is rebuilt with its parts at once: one import serves them all, as it does when they are loaded, and its time is told
+// once. A rebuild that is asked for when it is over runs it anew: whoever presses the button wants it made again.
+// Fails when: each ticket runs an import of its own, or each tells of its time; or a finished import answers a new ticket.
+TEST_F(BuildServiceTranslateTest, RebuildsOfOneRecordAtOnceShareItsTranslateStep)
+{
+	StartRegistry();
+	BuildCold();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	ASSERT_EQ(GTranslateRuns.load(), 0u);
+	constexpr uint32 delayMs = 300u;
+	GTranslateDelayMs.store(delayMs);
+	std::vector<uint64> tickets;
+	for (const SAssetId64 id : Steps())
+	{
+		tickets.push_back(service.Rebuild(id));
+	}
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	uint32 milliseconds = 0u;
+	for (const uint64 ticket : tickets)
+	{
+		const RebuildResult_D result = service.GetRebuildResult(ticket);
+		EXPECT_TRUE(result.bDone);
+		EXPECT_TRUE(result.bIdentical);
+		EXPECT_TRUE(result.Problems.empty());
+		milliseconds += result.Milliseconds;
+	}
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_GE(milliseconds, delayMs - 20u);
+	EXPECT_LT(milliseconds, 2u * delayMs);
+	EXPECT_EQ(GMainBuilds.load(), 1u);
+	EXPECT_EQ(GPartBuilds.load(), 2u);
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+
+	const uint64 later = service.Rebuild(Parts[0]);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(later).bDone; }, 30.0));
+	EXPECT_TRUE(service.GetRebuildResult(later).bIdentical);
+	EXPECT_EQ(GTranslateRuns.load(), 2u);
+}
+
+// ... with what came of it: other bytes, or the reason why there are none, is told to each of them.
+// Fails when: a ticket that shares the import takes it for one that gave the same bytes, or builds on after its failure.
+TEST_F(BuildServiceTranslateTest, WhatTheSharedTranslateStepEndedWithIsToldToEachRebuild)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}nondeterministic\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	std::vector<std::vector<uint8>> stored;
+	for (const SAssetId64 id : Steps())
+	{
+		stored.push_back(HeaderOf(id));
+	}
+	const auto rebuildAll = [&]
+	{
+		std::vector<RebuildResult_D> results;
+		std::vector<uint64> tickets;
+		for (const SAssetId64 id : Steps())
+		{
+			tickets.push_back(service.Rebuild(id));
+		}
+		EXPECT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+		for (const uint64 ticket : tickets)
+		{
+			results.push_back(service.GetRebuildResult(ticket));
+		}
+		return results;
+	};
+	for (const RebuildResult_D& result : rebuildAll())
+	{
+		EXPECT_TRUE(result.bDone);
+		EXPECT_FALSE(result.bIdentical);
+		ASSERT_EQ(result.Problems.size(), 1u);
+		EXPECT_EQ(result.Problems[0].Code, kBuild002);
+	}
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the first build's and the rebuilds'";
+	BuildAll(service);
+	for (size_t i = 0u; i < stored.size(); ++i)
+	{
+		EXPECT_NE(HeaderOf(Steps()[i]), stored[i]) << i;
+	}
+
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	Rescan({ ShipPath });
+	const uint32 built = GMainRuns.load() + GPartRuns.load();
+	for (const RebuildResult_D& result : rebuildAll())
+	{
+		EXPECT_TRUE(result.bDone);
+		EXPECT_FALSE(result.bIdentical);
+		ASSERT_EQ(result.Problems.size(), 1u);
+		EXPECT_EQ(result.Problems[0].Message, FString("Test.TranslatingImporter: the source asks to fail"));
+	}
+	EXPECT_EQ(GTranslateRuns.load(), 3u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), built);
+}
+
+// An import that began before the source was saved is none of the source that the next ticket is about.
+// Fails when: every ticket of the record joins the import that runs.
+TEST_F(BuildServiceTranslateTest, ARebuildOfASourceThatWasSavedMeanwhileRunsATranslateStepOfItsOwn)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	const uint64 before = service.Rebuild(Ship);
+	EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0));
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}# saved\n", ShipSource).View());
+	Rescan({ ShipPath });
+	const uint64 after = service.Rebuild(Ship);
+	EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 1u; }, 5.0))
+		<< "it runs beside the first, which is held for 10 s";
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil(
+		[&] { return service.GetRebuildResult(before).bDone && service.GetRebuildResult(after).bDone; }, 30.0));
+	EXPECT_TRUE(service.GetRebuildResult(after).Problems.empty());
+	BuildAll(service);
+}
+
+// Quiesce ends the tickets that wait for an import with the one whose import it is, whether that has begun or not.
+// Fails when: one that only waits is left open, or starts the asset's own step.
+TEST_F(BuildServiceTranslateTest, RebuildsThatShareATranslateStepAllEndWithQuiesce)
+{
+	StartRegistry();
+	for (const bool bBegun : { true, false })
+	{
+		CBuildService& service = MakeService();
+		BuildAll(service);
+		const uint32 runs = GMainRuns.load() + GPartRuns.load();
+		std::optional<test::CBusyWorkers> busy;
+		const SHoldTheTranslate hold;
+		service.SetReadSourceHookForTest(&HoldTheTranslate);
+		if (!bBegun)
+		{
+			ASSERT_TRUE(busy.emplace(*Pool).WaitUntilBusy());
+		}
+		std::vector<uint64> tickets;
+		for (const SAssetId64 id : Steps())
+		{
+			tickets.push_back(service.Rebuild(id));
+		}
+		if (bBegun)
+		{
+			EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0));
+		}
+		std::thread release([]
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			GTranslateRelease.store(true, std::memory_order_release);
+		});
+		service.Quiesce();
+		release.join();
+		busy.reset();
+		for (const uint64 ticket : tickets)
+		{
+			const RebuildResult_D result = service.GetRebuildResult(ticket);
+			EXPECT_TRUE(result.bDone) << bBegun;
+			EXPECT_FALSE(result.bIdentical);
+			ASSERT_EQ(result.Problems.size(), 1u);
+			EXPECT_EQ(result.Problems[0].Message, FString("cancelled"));
+		}
+		EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), runs);
+		EndServices();
+	}
 }
 
 // Decision 27: the failure of a record's Translate step is one problem of the record, not one more for each asset that the step
