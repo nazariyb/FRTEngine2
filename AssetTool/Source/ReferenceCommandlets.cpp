@@ -113,7 +113,7 @@ enum class ArgumentRole_E : uint8
 	return data.Id;
 }
 
-// The arguments as the files and folders of a command, one item each; without any, the run's own mounts.
+// The arguments as the files and folders of a command, one item each, all in the run's own mounts; without any, those.
 [[nodiscard]] std::optional<std::vector<assets::AssetCommandItem_D>> ReadScope (
 	const CCommandletContext& Context,
 	FStringView Verb,
@@ -139,6 +139,10 @@ enum class ArgumentRole_E : uint8
 		{
 			OutExit =
 				Context.Fail(ExitUsage, FString::Format("{}: no file or folder is at {}", Verb, ToDisplayText(*path)));
+			return std::nullopt;
+		}
+		if (!IsOwn(Context, Verb, Run, *path, OutExit))
+		{
 			return std::nullopt;
 		}
 		items.emplace_back().From = std::move(*path);
@@ -283,6 +287,13 @@ int32 RunWithTwo (CCommandletContext& Context, FStringView Verb, assets::SAssetC
 		? FindAssetArgument(Context, Verb, run, Context.Arguments[1u], ArgumentRole_E::Taker, result)
 		: std::nullopt;
 	if (!with.has_value())
+	{
+		return result;
+	}
+	// What takes over a GUID is written too.
+	if (assets::SAssetData taker;
+		Command.Kind == assets::AssetCommandKind_E::Consolidate && run.View().GetRecord(*run.View().Find(*with), taker)
+		&& !IsOwn(Context, Verb, run, taker.MountPath, result))
 	{
 		return result;
 	}

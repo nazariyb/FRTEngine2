@@ -1792,7 +1792,7 @@ TEST_F(AssetToolRegistryTest, EveryCommandVerbRefusesAnArgumentThatNamesNothingT
 		{
 			refuse(make(verb, kUnknown), FString::Format("no asset has the GUID {}", kUnknown));
 		}
-		if (verb != "replace" && verb != "duplicate")   // a copy may be of the engine's
+		if (verb != "replace")
 		{
 			refuse(make(verb, kEngines), FString::Format("{} is not in this run's mounts", kEngines));
 		}
@@ -1800,6 +1800,13 @@ TEST_F(AssetToolRegistryTest, EveryCommandVerbRefusesAnArgumentThatNamesNothingT
 	for (const FStringView verb : { "replace", "consolidate" })
 	{
 		refuse({ FString(verb), rock, FString(kUnknown) }, FString::Format("no asset has the GUID {}", kUnknown));
+	}
+	refuse({ "consolidate", rock, FString(kEngines) }, FString::Format("{} is not in this run's mounts", kEngines));
+	for (const FStringView verb : { "fix-hints", "fix-references" })
+	{
+		refuse({ FString(verb), "/Project/Нема" }, "no file or folder is at /Project/Нема");
+		refuse({ FString(verb), "/Engine/Fonts" }, "/Engine/Fonts is not in this run's mounts");
+		refuse({ FString(verb), "/Project/Textures", FString(kEngines) }, "is not in this run's mounts");
 	}
 
 	// What only the plan can tell is a refusal, and told once as well.
