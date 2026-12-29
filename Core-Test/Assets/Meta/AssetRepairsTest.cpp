@@ -1502,6 +1502,47 @@ TEST(AssetRepairs, APendingProviderDetectionHoldsEveryRepairUntilTheLastMountIsS
 	EXPECT_EQ(writes[1].Name, "Add");
 }
 
+TEST(AssetRepairs, AnotherProviderForAMountThatHasOneIsTheOneThatWritesFromThenOn)
+{
+	CRepairTree tree("Інший постачальник");
+	tree.WritePng("a.png");
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	rig.Settle(1600u);
+	ASSERT_TRUE(tree.Exists("a.png.meta"));
+	const size_t calls = rig.Vcs.GetWriteCalls().size();
+	ASSERT_NE(calls, 0u) << "the first one wrote the first meta";
+
+	CRecordingVcsProvider other;
+	rig.Repairs().SetProvider(ProjectMountId, &other);
+	EXPECT_TRUE(rig.Repairs().AreProvidersSettled());
+	EXPECT_EQ(rig.Repairs().GetProvider(ProjectMountId), &other);
+	tree.WritePng("b.png", 5u);
+	rig.Scan();
+	rig.Settle();
+	rig.Settle(1600u);
+	EXPECT_TRUE(tree.Exists("b.png.meta"));
+	EXPECT_EQ(rig.Vcs.GetWriteCalls().size(), calls) << "the first one has nothing more to do";
+	EXPECT_FALSE(other.GetWriteCalls().empty()) << "the second meta was written through the other one";
+
+	// While a run is under way: it ends with the one it began with, and the next goes through the new one.
+	const size_t otherCalls = other.GetWriteCalls().size();
+	tree.WritePng("c.png", 6u);
+	rig.Scan();
+	rig.Now += 100u;
+	rig.Repairs().Tick(rig.Now);
+	rig.Repairs().SetProvider(ProjectMountId, &rig.Vcs);
+	rig.Settle();
+	rig.Settle(1600u);
+	EXPECT_TRUE(tree.Exists("c.png.meta"));
+	EXPECT_EQ(other.GetWriteCalls().size() + rig.Vcs.GetWriteCalls().size(), otherCalls + calls + 2u)
+		<< "a check-out and an add, by one of the two";
+	EXPECT_TRUE(rig.Repairs().AreProvidersSettled());
+	rig.Repairs().SetProvider(ProjectMountId, &rig.Vcs);   // the same one: nothing changes
+	EXPECT_TRUE(rig.Repairs().AreProvidersSettled());
+}
+
 // ---------------- Who writes ----------------
 
 TEST(AssetRepairs, AReadOnlyRunAndAMountTheWriterDoesNotOwnReportMeta001AndWriteNothing)

@@ -3345,11 +3345,11 @@ void CAssetRepairs::SetProvider (MountId Mount, IVcsProvider* Provider)
 	{
 		return;
 	}
-	impl.Providers[Mount] = Provider;
+	const bool bOther = std::exchange(impl.Providers[Mount], Provider) != Provider;
 	impl.Settled[Mount] = 1u;
 	const bool bPending =
 		std::any_of(impl.Settled.begin(), impl.Settled.end(), [] (uint8 Value) { return Value == 0u; });
-	if (impl.bProvidersPending && !bPending)
+	if (!bPending && (impl.bProvidersPending || bOther))
 	{
 		impl.bProvidersPending = false;
 		impl.bRebuildWriter = true;

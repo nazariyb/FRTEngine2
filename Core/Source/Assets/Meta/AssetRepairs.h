@@ -352,7 +352,9 @@ public:
 	// has ended. Before the registry's own shut-down waits. No OnDone is called any more.
 	void ShutDown ();
 
-	// A live host's detection finishing (SLifecycleDesc::bProvidersPending); Provider is null for None.
+	// A live host's detection finishing (SLifecycleDesc::bProvidersPending); Provider is null for None. Or another one than the
+	// mount has: what is written from then on goes through it, and what is under way ends with the one it began with, which
+	// lives until then (AreProvidersSettled).
 	void SetProvider (MountId Mount, IVcsProvider* Provider);
 	// Live: after a pass has committed, never during one. Dirty: the mount paths it touched. bInitial (a pass of the initial
 	// scan): only the paths whose arrival time a run needs are kept, not every Paired file of the tree.
