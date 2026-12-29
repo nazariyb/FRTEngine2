@@ -2937,6 +2937,42 @@ TEST(ProblemList, AnAnswerOfTheStatusTableAloneMakesTheListOld)
 	EXPECT_EQ(Find(world.Entries, Vcs003, half), nullptr) << Describe(world.Entries).CStr();
 }
 
+// What the names in a source file lead to nobody knows while it cannot be read: a line of the list, as `validate` has it, and
+// the list is old when it comes and when it goes. A code editor that holds the file while it saves makes none.
+TEST(ProblemList, ASourceFileIsALineOnceASecondScanCouldNotReadItEither)
+{
+	BrokenProject_T project;
+	const std::filesystem::path code = project.Tree.Tree.ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath();
+	test::rules::WriteFile(code, "auto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
+	const HANDLE file =
+		::CreateFileW(code.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(file, INVALID_HANDLE_VALUE);
+	std::unique_ptr<void, decltype(&::CloseHandle)> busy(file, &::CloseHandle);
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	const auto countLines = [&world]
+	{
+		world.List();
+		return std::ranges::count_if(world.Entries, [] (const SProblemEntry& Entry)
+		{
+			return Entry.Problem.File == "Source/Гра.cpp" && Entry.Problem.Message.StartsWith("cannot be read");
+		});
+	};
+	ASSERT_TRUE(world.Run([&] { return world.Uses->GetSnapshot() != nullptr; }));
+	ASSERT_EQ(world.Uses->GetUnread().size(), 1u);
+	const uint64 first = world.GetInputs().Code;
+	EXPECT_EQ(countLines(), 0) << "the next scan may read it";
+
+	ASSERT_TRUE(world.Run([&] { return world.GetInputs().Code != first; })) << "the list stays as it was";
+	EXPECT_EQ(countLines(), 1) << Describe(world.Entries).CStr();
+	const uint64 known = world.GetInputs().Code;
+
+	busy.reset();
+	ASSERT_TRUE(world.Run([&] { return world.GetInputs().Code != known; })) << "the list stays as it was";
+	EXPECT_EQ(countLines(), 0) << Describe(world.Entries).CStr();
+	EXPECT_NE(Find(world.Entries, kRef010, "/Project"), nullptr) << Describe(world.Entries).CStr();
+}
+
 // Without a table the lifecycle says of a meta that it made that nobody added it. A table that comes later knows better.
 TEST(ProblemList, OfAMetaThatWasJustMadeTheStatusTableAloneSaysWhetherItIsAdded)
 {

@@ -140,6 +140,9 @@ struct SValidateOptions
 	// and REF006, whose Subject is the root of the mount of that repository and whose FieldPath is "<file>:<line>:<column>".
 	// Null: code is not checked.
 	std::shared_ptr<const std::vector<CodeUse_D>> CodeUses;
+	// Beside CodeUses, the files and folders that could not be read (CodeUses_T::GetStillUnread, or CodeScan_D::Unread): a
+	// warning for each (DescribeUnreadCode). Of a run limited to Paths the caller leaves out what is not its matter.
+	std::vector<FString> UnreadCode;
 	// A project run without its game module's types: why, as the info line says it ("the game module Demo is not built").
 	// Empty: the module's types are registered, or the run has none to miss (--engine).
 	FString MissingGameModule;

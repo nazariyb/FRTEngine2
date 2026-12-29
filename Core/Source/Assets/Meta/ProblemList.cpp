@@ -1308,6 +1308,8 @@ SValidateOptions MakeProblemListOptions (
 	if (CodeUses != nullptr)
 	{
 		options.CodeUses = CodeUses->GetSnapshot();
+		const std::span<const FString> unread = CodeUses->GetStillUnread();
+		options.UnreadCode.assign(unread.begin(), unread.end());
 	}
 	if (StatusTable != nullptr)
 	{

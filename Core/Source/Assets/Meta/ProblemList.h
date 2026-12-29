@@ -140,11 +140,11 @@ struct SProblemEntry
 [[nodiscard]] FRT_CORE_API FString GetProblemText (const SProblemEntry& Entry);
 
 /**
- * The panel's options: every mount of Registry, the rule files' Validation: severities, what the source code names and which
- * pairs are half tracked, as CodeUses and StatusTable know it now, and each mount's provider as the lifecycle uses it (none
- * without a lifecycle, so no VCS is asked), which is asked only where there is no table. Without CodeUses code is not
- * checked. The smoke test validates with the same options and compares. Owner thread; the options point into Registry,
- * which must outlive their use, and hold what they took of the two tables.
+ * The panel's options: every mount of Registry, the rule files' Validation: severities, what the source code names, which of
+ * its files stay unreadable and which pairs are half tracked, as CodeUses and StatusTable know it now, and each mount's
+ * provider as the lifecycle uses it (none without a lifecycle, so no VCS is asked), which is asked only where there is no
+ * table. Without CodeUses code is not checked. The smoke test validates with the same options and compares. Owner thread; the
+ * options point into Registry, which must outlive their use, and hold what they took of the two tables.
  */
 [[nodiscard]] FRT_CORE_API SValidateOptions MakeProblemListOptions (
 	CAssetRegistry& Registry,

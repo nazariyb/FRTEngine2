@@ -502,6 +502,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 				[&Unread] (const std::filesystem::path& Path) { return platform::IsAtOrBelow(Path, Unread.ToPath()); });
 		});
 	}
+	options.UnreadCode = std::move(code.Unread);
 	options.StagedRuleMounts = std::move(stagedRuleMounts);
 	options.StagedMigrationRoots = std::move(stagedMigrationRoots);
 	options.bQuick = bQuick;
@@ -515,7 +516,6 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	std::vector<SDiagnostic> problems;
 	assets::RunValidation(run.View(), options, problems);
 	CheckProjectLock(Context, bLimited, bStaged, stagedOutside, problems);
-	AddUnreadCode(Context, code, problems);
 	// A refusal of this run's plan (a file it does not write) is no registry problem, and neither is one of a row pin: shown
 	// once, with the rest.
 	for (const SDiagnostic& plan : report.Problems)

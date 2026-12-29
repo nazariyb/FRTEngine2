@@ -452,6 +452,23 @@ std::vector<std::optional<SDiagnostic>> CheckCodeUses (
 	return problems;
 }
 
+SDiagnostic DescribeUnreadCode (const CMountTable& Mounts, FStringView File)
+{
+	SDiagnostic problem;
+	problem.Severity = ESeverity::Warning;
+	problem.File = File;
+	const std::filesystem::path file = File.ToPath();
+	if (const SMount* const mount = FindMountOfRepository(Mounts, file); mount != nullptr)
+	{
+		problem.Subject = mount->GetRootMountPath();
+		problem.File = *platform::GetRelativePath(file, mount->OwnerRoot);
+	}
+	problem.FieldPath = problem.File;
+	problem.Message =
+		"cannot be read, so what its FRT_ASSET name was not checked (is it open in another program, or in UTF-16?)";
+	return problem;
+}
+
 CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_D> Pins, bool bDryRun)
 {
 	CodePinResult_D result;
@@ -502,10 +519,14 @@ CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_
 
 namespace
 {
+using Clock_T = std::chrono::steady_clock;
+
+
 // A scan on its way. The worker writes Scan and bRan; bFinished is set when its work is gone, run or dropped (a module
 // barrier's drain), by the guard that the work holds.
 struct CodeScanJob_T
 {
+	Clock_T::time_point Began = Clock_T::now();
 	std::vector<std::filesystem::path> Folders;
 	std::shared_ptr<const CodeScan_D> Before;
 	CodeScan_D Scan;
@@ -534,8 +555,6 @@ struct CodeScanGuard_T
 	std::shared_ptr<CodeScanJob_T> Job;
 };
 
-
-using Clock_T = std::chrono::steady_clock;
 
 // How long after a scan that could not read a file the next one begins: longer each time, until one could, as nothing tells
 // when a program lets go of a file.
@@ -574,17 +593,39 @@ struct CodeUses_T::Impl_T
 			bWanted = true;   // dropped by a drain
 			return false;
 		}
+		const Clock_T::time_point now = Clock_T::now();
 		if (job->Scan.Unread.empty())
 		{
 			RetryDelay = kFirstRetry;
 		}
 		else
 		{
-			RetryAt = Clock_T::now() + RetryDelay;
+			RetryAt = now + RetryDelay;
 			RetryDelay = std::min(2 * RetryDelay, kLastRetry);
 		}
+		NoteUnread(job->Scan.Unread, job->Began, now);
 		Scan = std::make_shared<const CodeScan_D>(std::move(job->Scan));
 		return true;
+	}
+
+	// Unread is of a scan that began at Began. One that began sooner after the first that could not read a file, because
+	// something else was saved, says nothing new of it.
+	void NoteUnread (std::span<const FString> Unread, Clock_T::time_point Began, Clock_T::time_point Now)
+	{
+		std::map<FString, Clock_T::time_point> since;
+		std::vector<FString> still;
+		for (const FString& file : Unread)
+		{
+			const auto known = UnreadSince.find(file);
+			since.emplace(file, known != UnreadSince.end() ? known->second : Now);
+			if (known != UnreadSince.end() && Began - known->second >= kFirstRetry)
+			{
+				still.push_back(file);
+			}
+		}
+		UnreadSince = std::move(since);
+		bUnreadMoved = bUnreadMoved || still != StillUnread;
+		StillUnread = std::move(still);
 	}
 
 	// Before the registry's first scan is over it cannot say that a use names nothing.
@@ -601,9 +642,13 @@ struct CodeUses_T::Impl_T
 		}
 		ResolvedContent = content;
 		std::vector<CodeUse_D> uses = ResolveCodeUses(*Scan, Registry.Live());
-		if (Snapshot == nullptr || uses != *Snapshot)
+		const bool bUsesMoved = Snapshot == nullptr || uses != *Snapshot;
+		if (bUsesMoved)
 		{
 			Snapshot = std::make_shared<const std::vector<CodeUse_D>>(std::move(uses));
+		}
+		if (std::exchange(bUnreadMoved, false) || bUsesMoved)
+		{
 			++Revision;
 		}
 	}
@@ -616,6 +661,9 @@ struct CodeUses_T::Impl_T
 	std::optional<Clock_T::time_point> RetryAt;
 	std::chrono::milliseconds RetryDelay = kFirstRetry;
 	std::shared_ptr<const CodeScan_D> Scan;
+	std::map<FString, Clock_T::time_point> UnreadSince;   // the end of the first scan that could not read it
+	std::vector<FString> StillUnread;
+	bool bUnreadMoved = false;   // Revision does not count what StillUnread is now
 	std::shared_ptr<const std::vector<CodeUse_D>> Snapshot;
 	uint64 Revision = 0u;
 	uint64 ResolvedContent = 0u;   // the registry's revision that Snapshot is of
@@ -714,6 +762,11 @@ uint64 CodeUses_T::GetRevision () const
 std::span<const FString> CodeUses_T::GetUnread () const
 {
 	return Impl->Scan != nullptr ? std::span<const FString>(Impl->Scan->Unread) : std::span<const FString>();
+}
+
+std::span<const FString> CodeUses_T::GetStillUnread () const
+{
+	return Impl->StillUnread;
 }
 
 std::optional<hash::SContentHash> CodeUses_T::GetScannedHash (FStringView File) const
