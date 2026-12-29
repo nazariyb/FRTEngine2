@@ -3347,12 +3347,12 @@ name.
 
 - **From the plan to the file.** A plan lists files and asks for their size and time; it never hashes or copies one. A
   command that has nothing to ask runs at once, else a dialog shows who uses what goes, what stays behind, which
-  documents are unsaved and which lines wait for an answer. `Submit` never trusts a plan that somebody was shown: it plans
-  again, and at most twice more when files change meanwhile, then it says "Not applied". What a plan had to say is told
+  documents are unsaved and which lines wait for an answer. `Submit` never trusts a plan that somebody was shown: it
+  plans again, and at most twice more when files change meanwhile, then it is refused. What a plan had to say is told
   with the outcome too, for whoever saw no dialog.
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
-  next command ends.
+  next command ends. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
   operation, so work goes on during an import; an edit of a document whose file is about to move, go or be rewritten is
   refused with the command's name. While git rewrites the tree, commands are refused, a check-out and "Edit source" too.
@@ -3365,10 +3365,11 @@ name.
   entry whose files somebody changed since leaves the list with its reason; one that a lock, the version control system
   or a busy tree refused stays. Reverting or closing a document takes its steps out of the history. The history ends
   with the editor.
-- **A command of which only a part was done**, because somebody changed a file meanwhile, says "Not applied" and that a
-  part is done; its undo takes that part back. One that stopped halfway (a full disk, a crash) has to be finished or ended
-  first, with "Retry" or "Abandon" in the Asset problems panel. The edits that were made to an open document since then
-  stay.
+- **A command of which only a part was done**, because somebody changed a file meanwhile, says so behind what it did not
+  do: "A part of it is done". Its undo takes back what nobody else has changed. Where nothing of that kind is left, the
+  line says that the part "cannot be undone" and why, and the history has no entry for it. One that stopped halfway (a
+  full disk, a crash) has to be finished or ended first, with "Retry" or "Abandon" in the Asset problems panel. The
+  edits that were made to an open document since then stay.
 - **During Play** the edits of assets are kept when you stop; the changes of the world are not. The editor says so once.
 - **Closing the editor** waits until no command waits or runs. "Close now" waits only for the operation that is writing
   at that moment. What had not begun is dropped, the other files of a "Save all" or a "Fix all safe" too: no journal has
