@@ -461,14 +461,19 @@ TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
 		MakeChoice("/Project/M_Floor.frt", {}), MakeChoice("/Project/M_Wall.frt", {}),
 		MakeChoice("/Project/Data/Prices.csv:14", {}), MakeChoice("Source/Game.cpp:41", {})
 	};
-	plan.Choices[2].Refusal = "a CSV table";
-	plan.Choices[3].Refusal = "code";
+	plan.Choices[2].Refusal = "a CSV table is changed in a spreadsheet or a text editor";
+	plan.Choices[3].Refusal = "change it in your code editor";
 	EditorDialog_D dialog = world.Show(command, plan);
 	ASSERT_TRUE(dialog.Pick);
 	EXPECT_EQ(dialog.Pick->Before, "Replace Цегла.png with");
 	EXPECT_TRUE(dialog.Pick->bAbove);
 	EXPECT_EQ(dialog.Text, "in 2 files:");
-	EXPECT_EQ(dialog.Notes, (Names_T { "Cannot be changed: Prices.csv:14, Game.cpp:41." }));
+	EXPECT_EQ(
+		dialog.Notes,
+		(Names_T {
+			"Cannot be changed: Prices.csv:14. A CSV table is changed in a spreadsheet or a text editor.",
+			"Cannot be changed: Game.cpp:41. Change it in your code editor."
+		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Replace the rest)", "Cancel" })) << "nothing is picked";
 	dialog.Pick->Picked = world.IdOf(kTree);
 	dialog.Lines[1].bSelected = false;
@@ -488,6 +493,14 @@ TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
 
 	plan.Choices.erase(plan.Choices.begin(), plan.Choices.begin() + 2);
 	EXPECT_EQ(world.Show(command, plan).Buttons[0].Refusal, "None of them can be changed");
+	plan.Choices[1] = MakeChoice("/Project/Data/Ціни.csv:3", {});
+	plan.Choices[1].Refusal = plan.Choices[0].Refusal;
+	EXPECT_EQ(
+		world.Show(command, plan).Notes,
+		(Names_T {
+			"Cannot be changed: Prices.csv:14, Ціни.csv:3. A CSV table is changed in a spreadsheet or a text editor."
+		}))
+		<< "one reason is said once";
 	EXPECT_EQ(world.Show(command, {}).Buttons[0].Refusal, "Nothing refers to it") << "whatever is picked";
 }
 

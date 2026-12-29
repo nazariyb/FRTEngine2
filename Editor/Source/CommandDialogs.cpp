@@ -10,6 +10,7 @@
 #include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Reflect/TypeRegistry.h"
+#include "Unicode/Ascii.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -624,27 +625,31 @@ void MakeReplaceDialog (
 		pick.PickedText = FString(with->Name);
 	}
 	Dialog.Pick = std::move(pick);
-	FString fixed;
+	std::vector<std::pair<FString, FString>> fixed;   // a reason, and the names of those that it holds for
 	for (const PlanChoice_D& choice : Plan.Choices)
 	{
 		if (choice.Refusal.IsEmpty())
 		{
 			Dialog.Lines.push_back(choice);
+			continue;
 		}
-		else
+		auto reason = std::ranges::find(fixed, choice.Refusal, &std::pair<FString, FString>::first);
+		if (reason == fixed.end())
 		{
-			fixed.Append(fixed.IsEmpty() ? "" : ", ").Append(GetLeaf(choice.Subject));
+			reason = fixed.insert(fixed.end(), { choice.Refusal, FString() });
 		}
+		reason->second.Append(reason->second.IsEmpty() ? "" : ", ").Append(GetLeaf(choice.Subject));
 	}
 	Dialog.Text = Plan.Choices.empty()
 		? FString(Plan.Refusals.empty() ? "Nothing refers to it." : "")
 		: FString::Format("in {}{}", Count(Dialog.Lines.size(), "file"), Dialog.Lines.empty() ? "." : ":");
 	Dialog.bTicks = true;
-	if (!fixed.IsEmpty())
+	for (const auto& [reason, names] : fixed)
 	{
-		Dialog.Notes.push_back(FString::Format("Cannot be changed: {}.", fixed));
+		Dialog.Notes.push_back(FString::Format(
+			"Cannot be changed: {}. {}{}.", names, ascii::ToUpper(reason[0]), reason.View().RightChop(1u)));
 	}
-	Dialog.Buttons = { { fixed.IsEmpty() ? kReplace : kReplaceTheRest }, { kCancel } };
+	Dialog.Buttons = { { fixed.empty() ? kReplace : kReplaceTheRest }, { kCancel } };
 }
 
 void MakeExtractDialog (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)

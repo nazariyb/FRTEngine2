@@ -77,7 +77,11 @@ TEST(ReferenceDialogsTest, TheTickedFilesReferToWhatWasPicked)
 	EXPECT_EQ(shown.Dialog.Title, "Replace references to Стара.png");
 	EXPECT_EQ(shown.Dialog.Text, "in 2 files:");
 	EXPECT_EQ(shown.DescribeLines(), "/Project/Зброя/Лук.frt | /Project/Зброя/Спис.frt");
-	EXPECT_EQ(Join(shown.Dialog.Notes), "Cannot be changed: Ціни.csv:2, Меч.frt, Гра.cpp:3.");
+	EXPECT_EQ(
+		Join(shown.Dialog.Notes),
+		"Cannot be changed: Ціни.csv:2. A CSV table is changed in a spreadsheet or a text editor. | "
+		"Cannot be changed: Меч.frt. It names it by its path, not by a reference: pick it there. | "
+		"Cannot be changed: Гра.cpp:3. Change it in your code editor.");
 	ASSERT_TRUE(shown.Dialog.Pick);
 	EXPECT_NE(shown.Dialog.Buttons.at(0u).Refusal, "") << "nothing is picked";
 	shown.Dialog.Pick->Picked = IdOf(kGuidA);
@@ -101,7 +105,9 @@ TEST(ReferenceDialogsTest, WhereNoFileCanBeChangedNothingCanBePressed)
 	Shown_D shown(world, MakeReplace(IdOf(kGuidB), {}));
 	EXPECT_EQ(shown.Dialog.Text, "in 0 files.");
 	EXPECT_EQ(shown.DescribeLines(), "");
-	EXPECT_EQ(Join(shown.Dialog.Notes), "Cannot be changed: Меч.frt.");
+	EXPECT_EQ(
+		Join(shown.Dialog.Notes),
+		"Cannot be changed: Меч.frt. It names it by its path, not by a reference: pick it there.");
 	EXPECT_EQ(shown.Dialog.Buttons.at(0u).Refusal, "None of them can be changed");
 }
 

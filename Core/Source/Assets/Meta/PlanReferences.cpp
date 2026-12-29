@@ -806,7 +806,7 @@ protected:
 		}
 		if (hasExtension(".csv"))
 		{
-			return "a cell of the table names it: change it there";
+			return "a CSV table is changed in a spreadsheet or a text editor";
 		}
 		if (hasExtension(".gltf") || hasExtension(".glb"))
 		{
@@ -1628,7 +1628,7 @@ private:
 			AddUse(use);
 			Line_D& line = CodeLines[place];
 			++line.Uses;
-			line.Refusal = "the source code names it: change it there";
+			line.Refusal = "change it in your code editor";
 		}
 	}
 

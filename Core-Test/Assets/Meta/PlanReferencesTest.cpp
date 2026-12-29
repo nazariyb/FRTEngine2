@@ -636,10 +636,10 @@ TEST(ReplaceReferencesTest, ATableAModelAndTheCodeAreNamedBeforeTheFirstWriteAnd
 	EXPECT_EQ(
 		world.Shorten(DescribeChoices(plan)),
 		"/Project/Арт/Щит.gltf (the model names it by its path: change it in the tool that wrote the model) | "
-		"/Project/Дані/Ціни.csv:2 (a cell of the table names it: change it there) | "
+		"/Project/Дані/Ціни.csv:2 (a CSV table is changed in a spreadsheet or a text editor) | "
 		"/Project/Зброя/Лук.frt | "
 		"/Project/Зброя/Меч.frt (it names it by its path, not by a reference: pick it there) | "
-		"Source/Гра.cpp:3 (the source code names it: change it there)");
+		"Source/Гра.cpp:3 (change it in your code editor)");
 	EXPECT_EQ(
 		Join(plan.Notes),
 		"The # comments go in '/Project/Зброя/Лук.frt': a file that the engine writes keeps none, only what stands under "
