@@ -868,7 +868,7 @@ inline std::vector<Case_D> MakeCases ()
 {
 	std::vector<Case_D> cases;
 	cases.push_back({
-		"consolidate", "Consolidate Стара.png", "Consolidated Стара.png.", &WritePictures,
+		"consolidate", "Replace and delete Стара.png", "Replaced and deleted Стара.png.", &WritePictures,
 		MakeConsolidate(kGuidB, kGuidA)
 	});
 	cases.push_back({

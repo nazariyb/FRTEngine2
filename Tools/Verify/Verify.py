@@ -781,6 +781,26 @@ SMOKE_TEXTURES = ('Demo',)
 # the pickers and the reference cells (AssetPickerTest, PickerQueryTest, ReferenceCellTest) and the dialogs with their queue and the
 # command line (CommandDialogsTest, DialogQueueTest, FileDialogsTest, CommandLineTest, BrowserCommandsTest); and what the browser
 # costs the main thread over 10,000 records, judged by its guards (AssetBrowserBenchmark.TheBrowserAt10kRecords).
+# What the browser rests on: the selection, what its panels remember, the columns of the reference viewer (AssetSelectionTest,
+# EditorAssetStateTest, ReferenceViewTest), and who gets a key (KeyScopesTest, EditorInputTest, EditorKeys_T).
+# The commands that change assets: the runner and the one undo history (AssetCommandRunnerTest, CommandHistoryTest); the bytes kept
+# for an undo (OpUndoTest, OpUndoLinkTest) and operations at random against a model in memory (AssetOpRandomTest); the plans about
+# files, each case as planned, in any order and as the build takes them (PlanFilesTest, PlanFiles/FileCommandTest, which has a
+# case for each command, PlanFilesRandomTest, PlanFilesBuildTest_T); the plans about references, by command (ConsolidateTest,
+# ReplaceReferencesTest, RefreshReferencesTest, PruneAliasesTest, ExtractMaterialsTest, ConfirmRenameTest), what they write into the
+# id ledger (IdLedgerCommandsTest), how they run and are undone (ReferenceCommandsTest), their dialogs (ReferenceDialogsTest)
+# and the rewriter of references (ReferenceRewriter); and the verbs of AssetTool that give them (AssetCommandletsTest_T,
+# CodeCommandletsTest_T). What the source code names: its scan, and where the uses lead (CodeUseScan, CodeUsesTest_T).
+# Version control: the table of states beside the registry, over a fake provider and over git (VcsStatusTableTest_T,
+# VcsStatusTableGitTest_T), its column in a query (VcsQueryTest_T), and a file that others write in the meantime (SharedFileTest).
+# Ids and references: ids that lead to a consolidated asset, in the store and in a query (AliasChainTest, ConsolidatedIdQueryTest_T),
+# where a query's terms stand (QueryTermsTest), references that lead nowhere and what they may have meant (MissingReferenceTest,
+# ReferenceCandidatesTest), names against the rules (ValidateNames_T), labels that are not known yet (LabelsPendingStoreTest,
+# UnlabelledReference_T, UnlabelledReferenceTest, Streaming/UnlabelledReferenceWait_T), and materials and pictures whose names moved in
+# their model's file (RenamedMaterialTest, SubAssetRenameOrderTest). While the editor runs: loads that wait for a scan which moves
+# assets (StreamableHeldChange) and new settings of the build service's tools (BuildServiceReconfigureTest). The end of the editor
+# and its scripted runs: the question before it closes (EditorClosingTest), the smoke test's waiting steps (SmokeSequence), what
+# a window is told, a request to close and dropped files (WindowEventsTest), and that a scripted run opens no file dialog (FileDialogTest).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -920,6 +940,18 @@ REGISTRY_GATE_TESTS = (
     'BrowserListTest.*', 'BrowserActionsTest.*', 'SettingsReportTest_T.*', 'AssetGridTest.*', 'AssetTileTest.*', 'AssetTileWidgetTest.*',
     'QueryBarTest.*', 'NameOrderTest.*', 'NavigationHistoryTest.*', 'AssetPickerTest.*', 'PickerQueryTest.*', 'ReferenceCellTest.*',
     'CommandDialogsTest.*', 'DialogQueueTest.*', 'FileDialogsTest.*', 'CommandLineTest.*', 'BrowserCommandsTest.*',
+    'AssetSelectionTest.*', 'EditorAssetStateTest.*', 'ReferenceViewTest.*', 'KeyScopesTest.*', 'EditorInputTest.*', 'EditorKeys_T.*',
+    'AssetCommandRunnerTest.*', 'CommandHistoryTest.*', 'OpUndoTest.*', 'OpUndoLinkTest.*', 'AssetOpRandomTest.*',
+    'PlanFilesTest.*', 'PlanFiles/FileCommandTest.*', 'PlanFilesRandomTest.*', 'PlanFilesBuildTest_T.*',
+    'ConsolidateTest.*', 'ReplaceReferencesTest.*', 'RefreshReferencesTest.*', 'PruneAliasesTest.*', 'ExtractMaterialsTest.*',
+    'ConfirmRenameTest.*', 'IdLedgerCommandsTest.*', 'ReferenceCommandsTest.*', 'ReferenceDialogsTest.*', 'ReferenceRewriter.*',
+    'AssetCommandletsTest_T.*', 'CodeCommandletsTest_T.*', 'CodeUseScan.*', 'CodeUsesTest_T.*',
+    'VcsStatusTableTest_T.*', 'VcsStatusTableGitTest_T.*', 'VcsQueryTest_T.*', 'SharedFileTest.*',
+    'AliasChainTest.*', 'ConsolidatedIdQueryTest_T.*', 'QueryTermsTest.*', 'MissingReferenceTest.*', 'ReferenceCandidatesTest.*',
+    'ValidateNames_T.*', 'LabelsPendingStoreTest.*', 'UnlabelledReference_T.*', 'UnlabelledReferenceTest.*',
+    'Streaming/UnlabelledReferenceWait_T.*', 'RenamedMaterialTest.*', 'SubAssetRenameOrderTest.*',
+    'StreamableHeldChange.*', 'BuildServiceReconfigureTest.*',
+    'EditorClosingTest.*', 'SmokeSequence.*', 'WindowEventsTest.*', 'FileDialogTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
@@ -3126,7 +3158,7 @@ class Gate:
             r'^\[smoke\]\s+ok\s+browser duplicate: /Project/Models/Duck and its ([1-9]\d*) assets were copied to /Project/\S+: [1-9]\d* references stay in '
             r'the copy, \d+ go elsewhere and none to the original\s*$', re.MULTILINE)),
         ('the lists of problems', False, re.compile(
-            r"^\[smoke\]\s+ok\s+browser problems: the panel lists the [1-9]\d* problem\(s\) that validate finds, REF001 of \S+ among them; the browser's "
+            r"^\[smoke\]\s+ok\s+browser problems: the panel lists by itself the [1-9]\d* problem\(s\) that validate finds, and draws REF001 of \S+; the browser's "
             r'is:problem lists the [1-9]\d* asset\(s\) of /Project that have one ', re.MULTILINE)),
         ('the keys of a rename', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser keys: Ctrl\+F, a name, Down, F2, a name and Enter moved /Project/\S+ to \S+, and Ctrl\+Z moved it back with its '
@@ -3134,7 +3166,8 @@ class Gate:
         ('the drag onto a folder', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser drag: /Project/\S+ stayed where it was after Esc, and is /Project/\S+ after the drop\s*$', re.MULTILINE)),
         ('Delete beside a dialog', False, re.compile(
-            r'^\[smoke\]\s+ok\s+browser dialog: Delete left /Project/\S+ alone while a dialog was open\s*$', re.MULTILINE)),
+            r'^\[smoke\]\s+ok\s+browser dialog: Delete left /Project/\S+ alone while a dialog was open; without one it asked, and '
+            r'"Cancel" kept the file\s*$', re.MULTILINE)),
         ('Ctrl+T and a picker', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser open: Ctrl\+T, a name and Enter in the editor\'s own picker opened /Project/\S+\s*$', re.MULTILINE)),
         ('the closing that a refused save stops', False, re.compile(

@@ -3369,6 +3369,8 @@ refused by its name.
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
   next command ends. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
+  A deletion with "Replace with" is called what its button says: "Replaced and deleted M_Slot.frt.", in the undo history
+  "Replace and delete M_Slot.frt", and "Not replaced: ..." when it is refused.
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
   operation, so work goes on during an import; an edit of a document whose file is about to move, go or be rewritten is
   refused with the command's name. While git rewrites the tree, commands are refused, a check-out and "Edit source" too.
@@ -4801,8 +4803,11 @@ is only read it draws a folder, a search and two pickers, opens an asset, and ch
 what the editor remembers of it (`Local/Editor`) or of the engine's content is new, gone or written. On a scratch copy
 with `-Editor:SmokeTestEdits=1` it creates, imports, renames, moves, replaces, duplicates, deletes and undoes by
 commands whose dialogs get their answers beforehand, and compares the bytes of every file of the project's content after
-each undo. It then renames, drags and opens by keys and mouse messages posted to the editor's own window, and closes the
-editor twice: a save that is refused keeps it open, and "Discard all and close" ends the run with exit code 0.
+each undo. With a broken material in the project it brings the problems panel to the front and waits until the panel, by its
+own refresh, lists what `validate` finds and draws the material's row. It then renames, drags and opens by keys and mouse
+messages posted to the editor's own window. Delete does nothing to the selected asset while a dialog is open, and without one
+it asks. The run closes the editor twice: a save that is refused keeps it open, and "Discard all and close" ends it with
+exit code 0.
 `-Editor:SmokeTestBrowser=1` runs these steps alone, and fails when the run may not write the copy or
 `Content/SmokeBrowser` is there already. What the commands delete goes to the copy's `Local/SmokeTest/Trash`, not to the
 Recycle Bin. A step that is not done in time says how things stand: the commands, the dialog, the mouse and the

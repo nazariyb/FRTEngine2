@@ -366,7 +366,8 @@ constexpr Words_D kWords[] = {
 	{ "Create", "Creating", "Created", "Not created" },
 	{ "Import", "Importing", "Imported", "Not imported" },
 	{ "Save", "Saving", "Saved", "Not saved" },
-	{ "Consolidate", "Consolidating", "Consolidated", "Not consolidated" },
+	// Before "Replace", which it begins with too.
+	{ "Replace and delete", "Replacing and deleting", "Replaced and deleted", "Not replaced" },
 	{ "Replace", "Replacing", "Replaced", "Not replaced" },
 	{ "Refresh", "Refreshing", "Refreshed", "Not refreshed" },
 	{ "Extract", "Extracting", "Extracted", "Not extracted" },

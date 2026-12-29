@@ -328,7 +328,7 @@ FString DescribeAssetCommand (const SAssetCommand& Command)
 		}
 		case AssetCommandKind_E::Duplicate: return FString::Format("Duplicate {}", things);
 		case AssetCommandKind_E::Delete: return FString::Format("Delete {}", things);
-		case AssetCommandKind_E::Consolidate: return FString::Format("Consolidate {}", things);
+		case AssetCommandKind_E::Consolidate: return FString::Format("Replace and delete {}", things);
 		case AssetCommandKind_E::ReplaceReferences:
 			return from.IsEmpty()
 				? FString("Replace the references")

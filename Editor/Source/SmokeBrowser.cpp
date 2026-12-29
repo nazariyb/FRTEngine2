@@ -392,6 +392,8 @@ private:
 	[[nodiscard]] const graphics::SRenderModel* FindModel (const SAssetId& Model) const;
 	// The model is on the screen as its files are now, and nothing is on its way any more.
 	[[nodiscard]] bool IsModelDrawn (const SAssetId& Model) const;
+	// Between what the problems panel lists and what `validate` finds now. Empty: they are the same.
+	[[nodiscard]] FString CompareProblems () const;
 	// Which of the model's slots shows Material; ~0u: none.
 	[[nodiscard]] uint32 FindSlot (const SAssetId& Model, const SAssetId& Material) const;
 	// Nothing is asked, planned, written or read any more.
@@ -445,7 +447,8 @@ private:
 	void Report (FStringLiteral Part, std::function<FString()> Facts);
 
 	// ---- in every frame of a step ----
-	// Drawn is what the editor writes in the frame that begins, its dialogs included.
+	// Drawn is what the editor writes in the frame that begins, its dialogs included, and also what has no room on the screen:
+	// while ImGui copies words it leaves nothing out.
 	void ReadFrame ();
 
 	// ---- the parts ----
@@ -469,7 +472,8 @@ private:
 	EditorContext_H Context;   // without what is of one frame alone
 	assets::AssetCommands_T& Commands;
 	std::vector<SmokeStep_D> Steps;
-	FString Wrong;   // what did not hold since the last part ended
+	FString Wrong;     // what did not hold since the last part ended
+	FString Missing;   // what the step that runs still waits for, where the rest of DescribeState does not say it
 
 	// ---- of the step that runs ----
 	uint64 TicketBefore = 0u;
@@ -613,6 +617,52 @@ uint32 BrowserSmoke_T::FindSlot (const SAssetId& Model, const SAssetId& Material
 	return ~0u;
 }
 
+FString BrowserSmoke_T::CompareProblems () const
+{
+	const CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
+	const FString who = FString::Format("the problems panel{}", panel.bOpen ? "" : ", which is closed,");
+	if (panel.GetShownRevision() == CAssetProblemsPanel::NeverRan)
+	{
+		return who + " has no list yet";
+	}
+	if (panel.IsRefreshing() || panel.GetShownRevision() != View().GetRevision())
+	{
+		return FString::Format(
+			"{} lists the registry's revision {}, not {}{}", who, panel.GetShownRevision(), View().GetRevision(),
+			panel.IsRefreshing() ? ", and makes a new list" : "");
+	}
+	std::vector<SDiagnostic> found;
+	assets::RunValidation(View(), assets::MakeProblemListOptions(Registry, Context.CodeUses, Context.VcsStatus), found);
+	const std::vector<assets::SProblemEntry>& entries = panel.GetEntries();
+	if (std::ranges::equal(entries, found, {}, &assets::SProblemEntry::Problem))
+	{
+		return {};
+	}
+	const auto name = [] (FStringView Who, const SDiagnostic& Problem)
+	{
+		return FString::Format(
+			"{} has {} of {} ({})", Who, FormatDiagnosticCode(Problem.Code), Problem.Subject, Problem.Message);
+	};
+	std::vector<FString> differ;
+	for (const SDiagnostic& problem : found)
+	{
+		if (std::ranges::find(entries, problem, &assets::SProblemEntry::Problem) == entries.end())
+		{
+			differ.push_back(name("only validate", problem));
+		}
+	}
+	for (const assets::SProblemEntry& entry : entries)
+	{
+		if (std::ranges::find(found, entry.Problem) == found.end())
+		{
+			differ.push_back(name("only the panel", entry.Problem));
+		}
+	}
+	return FString::Format(
+		"{} lists {} problems, and validate {}: {}", who, entries.size(), found.size(),
+		differ.empty() ? FString("the same ones in another order, or one of them twice") : NameSome(differ));
+}
+
 bool BrowserSmoke_T::IsQuiet () const
 {
 	const assets::CAssetRepairs* const repairs = Registry.GetRepairs();
@@ -680,6 +730,7 @@ FString BrowserSmoke_T::DescribeState () const
 	{
 		text.Append(" /").Append(FString::FromPath(it->path().lexically_relative(folder), EPathStyle::Generic));
 	}
+	text.Append(Missing.IsEmpty() ? "" : "; still missing: ").Append(Missing);
 	return text.Append(Wrong.IsEmpty() ? "" : "; before that: ").Append(Wrong);
 }
 
@@ -1479,6 +1530,58 @@ void BrowserSmoke_T::AddProblems ()
 				&& Registry.ScanPathsSynchronous(std::span(&folder, 1u), 30.0),
 			"the file could not be written and read");
 	}, [this, broken] { return IsQuiet() && IdAt(broken).IsValid() && IsOnDisk(FString::Format("{}.meta", broken)); });
+	// The panel refreshes its list by itself, but only while it is on the screen.
+	Do("browser problems: the panel is in front, and draws the row of the broken material", [this]
+	{
+		CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
+		panel.bOpen = true;
+		// Other rows would push it out of what the panel has room for.
+		panel.SetFilter({ .Folder = FString(kRunFolder) });
+		ImGui::SetWindowFocus(CAssetProblemsPanel::Name);
+		Stage = 0u;
+	}, [this, broken]
+	{
+		const CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
+		const bool bRead = std::exchange(Stage, 0u) != 0u;   // Drawn has the words of the last frame
+		Missing = CompareProblems();
+		if (!IsQuiet() || !Missing.IsEmpty())
+		{
+			return false;
+		}
+		if (bRead)
+		{
+			// The header of the file, and below it the line with the code.
+			const uint32 file = Drawn.Find(assets::GetMountPathLeaf(broken));
+			if (file != FStringView::NotFound && Drawn.View().Mid(file).Contains(FormatDiagnosticCode(assets::kRef001)))
+			{
+				return true;
+			}
+		}
+		else
+		{
+			// The last frame was an ordinary one: it drew only the rows that have room on the screen.
+			size_t rows = 0u;
+			for (const assets::SProblemGroup& group : panel.GetGroups())
+			{
+				rows += 1u + group.Entries.size();
+			}
+			if (panel.GetRowsDrawn() < rows)
+			{
+				Missing = FString::Format(
+					"room for the row of the broken material: the problems panel drew {} of {} rows",
+					panel.GetRowsDrawn(), rows);
+				return false;
+			}
+			Stage = 1u;
+			ReadFrame();
+		}
+		Missing = "the row of the broken material among the words that the editor draws";
+		return false;
+	}, [this]
+	{
+		Facts = { FString::Format("{}", Editor.GetProblemsPanel().GetEntries().size()) };
+		Editor.GetProblemsPanel().SetFilter({});
+	});
 	GoTo("browser problems: the browser lists what has one", "/Project", "is:problem", [this, broken]
 	{
 		return IsQuiet() && IsDrawn(IdAt(broken))
@@ -1486,42 +1589,9 @@ void BrowserSmoke_T::AddProblems ()
 	});
 	Report("browser problems", [this, broken]
 	{
-		CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
-		panel.RefreshNow(Editor.MakeContext());
 		const assets::CRegistryView& view = View();
-		std::vector<SDiagnostic> found;
-		assets::RunValidation(
-			view, assets::MakeProblemListOptions(Registry, Context.CodeUses, Context.VcsStatus), found);
-		const std::vector<assets::SProblemEntry>& entries = panel.GetEntries();
-		const auto name = [] (FStringView Who, const SDiagnostic& Problem)
-		{
-			return FString::Format(
-				"{} has {} of {} ({})", Who, FormatDiagnosticCode(Problem.Code), Problem.Subject, Problem.Message);
-		};
-		std::vector<FString> differ;
-		for (const SDiagnostic& problem : found)
-		{
-			if (std::ranges::find(entries, problem, &assets::SProblemEntry::Problem) == entries.end())
-			{
-				differ.push_back(name("only validate", problem));
-			}
-		}
-		for (const assets::SProblemEntry& entry : entries)
-		{
-			if (std::ranges::find(found, entry.Problem) == found.end())
-			{
-				differ.push_back(name("only the panel", entry.Problem));
-			}
-		}
-		Want(
-			panel.GetShownRevision() == view.GetRevision(),
-			FString::Format(
-				"the panel lists the registry's revision {}, not {}", panel.GetShownRevision(), view.GetRevision()));
-		Want(
-			std::ranges::equal(entries, found, {}, &assets::SProblemEntry::Problem),
-			FString::Format(
-				"the panel lists {} problems, and validate {}: {}", entries.size(), found.size(),
-				differ.empty() ? FString("the same ones in another order, or one of them twice") : NameSome(differ)));
+		const std::vector<assets::SProblemEntry> entries = assets::ListAssetProblems(
+			view, assets::MakeProblemListOptions(Registry, Context.CodeUses, Context.VcsStatus));
 		// The browser asks the registry, which does not know what only a whole validation finds (what version control says,
 		// and the code).
 		std::set<SAssetId> wanted;
@@ -1548,7 +1618,7 @@ void BrowserSmoke_T::AddProblems ()
 		{
 			listed.insert({ pane.GetEntry(i).Asset.Guid, 0u });
 		}
-		differ.clear();
+		std::vector<FString> differ;
 		for (const SAssetId& asset : wanted)
 		{
 			if (!listed.contains(asset))
@@ -1568,15 +1638,10 @@ void BrowserSmoke_T::AddProblems ()
 			FString::Format(
 				"the browser lists {} assets with a problem, and validate has {}: {}", listed.size(), wanted.size(),
 				NameSome(differ)));
-		const auto isBroken = [this, broken] (const assets::SProblemEntry& Entry)
-		{
-			return Entry.Asset == broken && Entry.Problem.Code == assets::kRef001;
-		};
-		Want(std::ranges::any_of(entries, isBroken), "REF001 of the broken material is not listed");
 		return FString::Format(
-			"the panel lists the {} problem(s) that validate finds, REF001 of {} among them; the browser's is:problem lists "
+			"the panel lists by itself the {} problem(s) that validate finds, and draws REF001 of {}; the browser's is:problem lists "
 			"the {} asset(s) of /Project that have one ({} problem(s) are of no such asset)",
-			entries.size(), assets::GetMountPathLeaf(broken), listed.size(), others);
+			Facts.front(), assets::GetMountPathLeaf(broken), listed.size(), others);
 	});
 }
 
@@ -1702,6 +1767,14 @@ void BrowserSmoke_T::AddDrag ()
 
 void BrowserSmoke_T::AddKeysBesideDialogs ()
 {
+	// Where Delete means something: a key that goes nowhere would leave the file alone too.
+	const auto canDelete = [this]
+	{
+		return IsDrawn(Other) && Editor.GetContentBrowser().HasFocus() && Context.Selection.IsSelected({ Other, {} });
+	};
+	GoTo(
+		"browser dialog: the browser is drawn and has the keyboard", FString(kRunFolder), "",
+		[this] { return IsDrawn(Other) && Editor.GetContentBrowser().HasFocus(); });
 	Do("browser dialog: one is open", [this]
 	{
 		// Busy: it waits for something, so that no answer closes it before the key comes.
@@ -1723,10 +1796,41 @@ void BrowserSmoke_T::AddKeysBesideDialogs ()
 				&& Commands.GetStatus().Ticket == TicketBefore,
 			"Delete gave a command beside the dialog");
 		Context.Dialogs.ShutDown();
-	}, [this] { return IsQuiet(); }, [this] { Want(IsOnDisk(PathOf(Other)), "the selected asset is gone"); });
-	Report(
-		"browser dialog",
-		[this] { return FString::Format("Delete left {} alone while a dialog was open", PathOf(Other)); });
+	}, [this, canDelete] { return IsQuiet() && canDelete(); }, [this]
+	{
+		Want(IsOnDisk(PathOf(Other)), "the selected asset is gone");
+		Context.Dialogs.SetAttended(true);   // the next dialog stays until it was read
+	});
+	Press(
+		"browser dialog: Delete is pressed once more, and asks", kDelete, false,
+		[this] { return Context.Dialogs.IsOpen(); });
+	Do("browser dialog: it asks about the selected asset", [this] { Drawn.Clear(); }, [this]
+	{
+		const FString title = FString::Format("Delete 1 asset: {}", assets::GetMountPathLeaf(PathOf(Other)));
+		const bool bAsked = Drawn.Contains(title);
+		Missing = bAsked ? FString() : FString::Format("a dialog '{}'", title);
+		if (!bAsked)
+		{
+			ReadFrame();
+		}
+		return bAsked;
+	}, [this]
+	{
+		Context.Dialogs.Answer({ .Button = "Cancel" });
+		Context.Dialogs.SetAttended(false);
+	});
+	Do("browser dialog: \"Cancel\" keeps it", {}, [this] { return IsQuiet() && !Context.Dialogs.HasAnswer(); }, [this]
+	{
+		Want(
+			Commands.GetStatus().Ticket == TicketBefore && IsOnDisk(PathOf(Other)),
+			"the asset was deleted after \"Cancel\"");
+	});
+	Report("browser dialog", [this]
+	{
+		return FString::Format(
+			"Delete left {} alone while a dialog was open; without one it asked, and \"Cancel\" kept the file",
+			PathOf(Other));
+	});
 
 	const auto isOpen = [this] (const SAssetId& Asset)
 	{
