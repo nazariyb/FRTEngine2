@@ -12,8 +12,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
 #include <initializer_list>
+#include <map>
 #include <optional>
+#include <random>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -80,6 +85,53 @@ std::vector<uint64> Apply (const std::vector<FString>& Labels, const Renames_D& 
 	}
 	return ids;
 }
+
+// The order that OrderSubAssetRenames gives, by a walk that looks each label up among all those before it.
+Renames_D OrderByLooking (const Renames_D& Renames)
+{
+	std::map<FString, FString> olderOf(Renames.begin(), Renames.end());
+	std::set<FString> olders;
+	for (const auto& [label, older] : Renames)
+	{
+		olders.insert(older);
+	}
+	if (olderOf.size() == Renames.size() && olders.size() == Renames.size()
+		&& std::none_of(olders.begin(), olders.end(), [&] (const FString& Older) { return olderOf.contains(Older); }))
+	{
+		return Renames;
+	}
+	Renames_D ordered;
+	std::set<FString> done;
+	for (const auto& [first, itsOlder] : olderOf)
+	{
+		std::vector<FString> chain;
+		std::optional<FString> aside;
+		for (FString label = first; olderOf.contains(label) && !done.contains(label); label = olderOf.at(label))
+		{
+			if (std::find(chain.begin(), chain.end(), label) != chain.end())
+			{
+				if (olderOf.at(label) != label)
+				{
+					aside = label;
+					ordered.emplace_back(label, "\x1F" + label);
+				}
+				break;
+			}
+			chain.push_back(label);
+		}
+		for (auto label = chain.rbegin(); label != chain.rend(); ++label)
+		{
+			FStringView key = *label;
+			if (aside == *label)
+			{
+				(void)key.RemoveFromStart("row:");
+			}
+			ordered.emplace_back(FString(key), olderOf.at(*label));
+			done.insert(*label);
+		}
+	}
+	return ordered;
+}
 }
 
 
@@ -142,6 +194,62 @@ TEST(SubAssetRenameOrderTest, OfTwoThatNameOneOlderLabelTheFirstInByteOrderHasIt
 		expected);
 	const Renames_D itself = MakeRenames({ { "m:C", "m:C" } });
 	EXPECT_EQ(OrderSubAssetRenames(itself), itself);
+}
+
+// The order is a key input of tables that exist, so it is the same to the last entry however the walk finds a circle: over
+// chains, circles, labels that name themselves, two that claim one, and entries for one label, all by chance.
+// (Fails when a circle is found one label too early or too late, or the label that steps aside is another one of it.)
+TEST(SubAssetRenameOrderTest, TheOrderOfRandomChainsAndCirclesIsThatOfTheSimpleWalk)
+{
+	std::mt19937 random(20261228u);
+	uint32 circles = 0u;
+	uint32 independent = 0u;
+	for (uint32 round = 0u; round < 4000u; ++round)
+	{
+		const uint32 labels = 1u + random() % 24u;
+		const uint32 entries = random() % (labels + 4u);
+		const auto pick = [&]
+		{
+			const uint32 label = random() % labels;
+			return FString::Format("{}{}", label % 3u == 0u ? "row:" : label % 3u == 1u ? "m:" : "", label);
+		};
+		Renames_D renames;
+		for (uint32 i = 0u; i < entries; ++i)
+		{
+			FString label = pick();
+			renames.emplace_back(std::move(label), pick());
+		}
+		const Renames_D expected = OrderByLooking(renames);
+		ASSERT_EQ(OrderSubAssetRenames(renames), expected) << "round " << round;
+		circles += std::any_of(
+			expected.begin(), expected.end(),
+			[] (const std::pair<FString, FString>& Entry) { return Entry.second.StartsWith("\x1F"); })
+			? 1u
+			: 0u;
+		independent += expected == renames ? 1u : 0u;
+	}
+	EXPECT_GT(circles, 400u);
+	EXPECT_GT(independent, 100u);
+}
+
+// A meta that somebody made, or that a tool did, may be one chain whose first label in byte order is the farthest from its
+// end: it is walked in one go. The time is far from what it takes, and far below that of a walk that looks each label up
+// among all those before it.
+TEST(SubAssetRenameOrderTest, ALongChainInOneMetaIsOrderedAtOnce)
+{
+	constexpr uint32 kEntries = 60000u;
+	Renames_D renames;
+	for (uint32 i = 0u; i < kEntries; ++i)
+	{
+		renames.emplace_back(FString::Format("material:{:06}", i), FString::Format("material:{:06}", i + 1u));
+	}
+	const auto began = std::chrono::steady_clock::now();
+	const Renames_D ordered = OrderSubAssetRenames(renames);
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+	std::printf("[ %u entries, %.3f s ]\n", kEntries, seconds);
+	EXPECT_LT(seconds, 2.0);
+	std::reverse(renames.begin(), renames.end());
+	EXPECT_TRUE(ordered == renames) << "the label that nobody else names comes last";
 }
 
 
