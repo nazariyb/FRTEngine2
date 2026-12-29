@@ -38,7 +38,6 @@ struct SLineScan
 	std::vector<SGuid> Guids;     // what the top-level `Guid:` lines say, distinct and in file order
 	uint32 GuidLineCount = 0u;    // those lines, readable or not
 	uint32 SecondGuidLine = 0u;   // from 1
-	uint32 ConflictLine = 0u;     // from 1, the first merge conflict marker; 0 for none
 };
 
 
@@ -126,10 +125,6 @@ struct SLineScan
 		rest = split.Right;
 		++lineNumber;
 		const FStringView line = split.Left.EndsWith('\r') ? split.Left.LeftChop(1u) : split.Left;
-		if (scan.ConflictLine == 0u && IsConflictMarker(line))
-		{
-			scan.ConflictLine = lineNumber;
-		}
 		const std::optional<FStringView> value = GetGuidLineValue(line);
 		if (!value)
 		{
@@ -663,6 +658,26 @@ void MarkBroken (SMetaParseResult& Out, uint32 Line, uint32 Column, FStringView 
 }
 
 
+uint32 FindConflictLine (FStringView Text) noexcept
+{
+	FStringView rest = Text.StartsWith(Bom) ? Text.RightChop(Bom.Len()) : Text;
+	for (uint32 line = 1u; !rest.IsEmpty(); ++line)
+	{
+		const SStringSplit split = rest.SplitFirst('\n');
+		if (IsConflictMarker(split.Left.EndsWith('\r') ? split.Left.LeftChop(1u) : split.Left))
+		{
+			return line;
+		}
+		rest = split.Right;
+	}
+	return 0u;
+}
+
+FString DescribeConflict (uint32 Line)
+{
+	return FString::Format("has merge conflicts (line {})", Line);
+}
+
 void ParseMeta (FStringView Bytes, SMetaParseResult& Out)
 {
 	Out = SMetaParseResult();
@@ -684,9 +699,9 @@ void ParseMeta (FStringView Bytes, SMetaParseResult& Out)
 		MarkBroken(Out, 0u, 0u, "the file is not valid UTF-8", scan);
 		return;
 	}
-	if (scan.ConflictLine != 0u)
+	if (const uint32 conflict = FindConflictLine(Bytes); conflict != 0u)
 	{
-		MarkBroken(Out, scan.ConflictLine, 1u, "the file holds merge conflict markers", scan);
+		MarkBroken(Out, conflict, 1u, DescribeConflict(conflict), scan);
 		return;
 	}
 	if (scan.GuidLineCount >= 2u)

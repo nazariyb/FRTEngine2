@@ -11,6 +11,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/LifecycleTypes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ReferenceRewriter.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
@@ -442,6 +443,15 @@ bool ParseDocumentBytes (
 	reflect::CDataTree tree;
 	if (!reflect::ParseYaml(bytes, tree, &error))
 	{
+		if (const uint32 conflict = FindConflictLine(bytes); conflict != 0u)
+		{
+			SDiagnostic problem = MakeProblem(
+				&Mounts, ESeverity::Error, 0u, MountPath,
+				FString::Format("{} {}", ToDisplayText(MountPath), DescribeConflict(conflict)));
+			problem.Line = conflict;
+			problem.Column = 1u;
+			return fail(std::move(problem));
+		}
 		return fail(MakeReadProblem(Mounts, MountPath, error, "cannot parse"));
 	}
 	if (!tree.GetRoot().IsMap())

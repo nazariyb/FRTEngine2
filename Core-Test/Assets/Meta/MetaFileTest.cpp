@@ -642,8 +642,9 @@ TEST(MetaFileTest, ConflictMarkersAreBrokenEvenWhereTheLinesWouldParseAndBothSid
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels:\n"
 		"<<<<<<< HEAD\n  - A\n||||||| base\n=======\n  - B\n>>>>>>> feature\n",
 		{ MakeGuid(GuidA) });
-	EXPECT_EQ(
-		FindCode(Parse("FormatVersion: 1\n<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"), Meta004)->Line, 2u);
+	const SMetaParseResult one = Parse("FormatVersion: 1\n<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n");
+	EXPECT_EQ(FindCode(one, Meta004)->Line, 2u);
+	EXPECT_EQ(FindCode(one, Meta004)->Message, "has merge conflicts (line 2)");
 }
 
 TEST(MetaFileTest, OneSideOfAConflictWithTheSameGuidOnBothSidesSalvagesItOnce)

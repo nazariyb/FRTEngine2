@@ -450,6 +450,11 @@ TEST(RulesParse, VersionsSyntaxAndShapeAreChecked)
 	ASSERT_EQ(yaml.size(), 1u);
 	EXPECT_TRUE(yaml[0].Message.StartsWith("not valid YAML")) << yaml[0].Message.CStr();
 	EXPECT_EQ(yaml[0].Line, 3u);
+	const std::vector<SDiagnostic> merged =
+		ParseErrors("FormatVersion: 1\n<<<<<<< HEAD\nScan: {}\n=======\nRules: []\n>>>>>>> гілка\n");
+	ASSERT_EQ(merged.size(), 1u);
+	EXPECT_EQ(merged[0].Message, "has merge conflicts (line 2)") << "what the parser says is about neither side";
+	EXPECT_EQ(merged[0].Line, 2u);
 }
 
 TEST(RulesParse, FolderFilesTakeNoMountSectionsAndNoMountPrefixes)

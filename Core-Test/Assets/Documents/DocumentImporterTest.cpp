@@ -235,6 +235,27 @@ TEST(DocumentImporterTest, RoutingReadsOnlyTheFirstKeySoATypesExcludedDocumentIs
 	EXPECT_EQ(nested.Type, reflect::core_types::Get().Unknown);
 }
 
+// Each of the two sides may be fine YAML, so what the parser says about the file helps nobody. A line that only looks like a
+// marker is the parser's matter. (Fails when the parser's words are passed on: "illegal map value".)
+TEST(DocumentImporterTest, ADocumentInTheMiddleOfAMergeSaysSoAndNotWhatTheParserMakesOfIt)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Злиття");
+	tree.Write(
+		"Weapons/Лук.frt", "$type: DocTest.Weapon\n<<<<<<< HEAD\nDamage: 3\n=======\nDamage: 4\n>>>>>>> гілка\n");
+	const SAnalyzeResult merged = AnalyzeDocument(tree, "Weapons/Лук.frt");
+	EXPECT_EQ(merged.Status, EImportStatus::AnalyzeFailed);
+	ASSERT_EQ(merged.Diagnostics.size(), 1u) << DescribeDiagnostics(merged).CStr();
+	EXPECT_EQ(merged.Diagnostics[0].Message, "has merge conflicts (line 2)");
+	EXPECT_EQ(merged.Diagnostics[0].Line, 2u);
+
+	tree.Write("Weapons/Меч.frt", "$type: DocTest.Weapon\nNote: \"\n  <<<<<<< HEAD\"\nDamage: [ 1, 2\n");
+	const SAnalyzeResult broken = AnalyzeDocument(tree, "Weapons/Меч.frt");
+	ASSERT_EQ(broken.Diagnostics.size(), 1u) << DescribeDiagnostics(broken).CStr();
+	EXPECT_TRUE(broken.Diagnostics[0].Message.StartsWith("not a YAML document: "))
+		<< broken.Diagnostics[0].Message.CStr();
+}
+
 TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFreeScan)
 {
 	const CDocumentTypes types;

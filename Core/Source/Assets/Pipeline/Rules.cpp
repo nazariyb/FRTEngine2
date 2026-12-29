@@ -9,6 +9,7 @@
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -639,6 +640,11 @@ public:
 		SDiagnostic parseError;
 		if (!reflect::ParseYaml(Text, tree, &parseError))
 		{
+			if (const uint32 conflict = FindConflictLine(Text); conflict != 0u)
+			{
+				Error(conflict, 1u, DescribeConflict(conflict));
+				return nullptr;
+			}
 			Error(parseError.Line, parseError.Column, FString::Format("not valid YAML: {}", parseError.Message));
 			return nullptr;
 		}

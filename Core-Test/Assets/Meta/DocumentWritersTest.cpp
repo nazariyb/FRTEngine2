@@ -378,6 +378,25 @@ TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCan
 		<< tree.Read("Data/Late.frt").CStr();
 }
 
+// Who opens a document to edit it, or has it written again, hears of the merge and not of the parser's trouble with it.
+TEST(DocumentWriters, ADocumentInTheMiddleOfAMergeIsNamedAsSuch)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Злиття документа");
+	tree.WriteDocument(
+		"Data/Скриня.frt",
+		"$type: WriterTest.Crate\n$version: 2\n<<<<<<< HEAD\nSlots: 3\n=======\nSlots: 4\n>>>>>>> гілка\n", GuidA);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	SDocumentRead read;
+	SDiagnostic problem;
+	ASSERT_FALSE(ReadDocumentForWrite(rig.Registry->GetMounts(), P("Data/Скриня.frt"), read, &problem));
+	EXPECT_EQ(problem.Message, "/Project/Data/Скриня.frt has merge conflicts (line 3)");
+	EXPECT_EQ(problem.Line, 3u);
+	EXPECT_EQ(problem.Subject, P("Data/Скриня.frt"));
+}
+
 TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknownRemovesOnlyUnknownKeys)
 {
 	const test::CScopedTestTypes types {

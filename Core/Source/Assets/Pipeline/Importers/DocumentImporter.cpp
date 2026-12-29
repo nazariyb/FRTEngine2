@@ -6,6 +6,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -205,10 +206,14 @@ public:
 			timings.Parse += Lap(clock);
 			if (!bParsed)
 			{
+				const uint32 conflict = FindConflictLine(*text);
 				SDiagnostic diagnostic = importers::MakeFileDiagnostic(
-					In, ESeverity::Error, FString::Format("not a YAML document: {}", error.Message));
-				diagnostic.Line = error.Line;
-				diagnostic.Column = error.Column;
+					In, ESeverity::Error,
+					conflict != 0u
+						? DescribeConflict(conflict)
+						: FString::Format("not a YAML document: {}", error.Message));
+				diagnostic.Line = conflict != 0u ? conflict : error.Line;
+				diagnostic.Column = conflict != 0u ? 1u : error.Column;
 				Out.Diagnostics.push_back(std::move(diagnostic));
 				return false;
 			}
