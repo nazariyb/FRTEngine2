@@ -445,7 +445,7 @@ mount path with an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a
 | `<root>/Local/Assets/Rules.cache` | the rule files as JSON lines | the root's writer |
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the operation in progress (checksummed frames, flushed before the first file is touched; emptied when it ends): files written, copied, moved and deleted, folders made and removed, each with what the file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs, the asset commands and AssetTool's verbs |
 | `<root>/Local/Assets/Undo/<operation>/` | the files that a command of the editor replaced or deleted, for its undo ("An operation of the journal"); emptied when the process that owns the root starts or ends | the editor |
-| `<project>/Local/Editor/AssetEditor.yml` | what the asset panels remember of the user: the folder, the size of the tiles, the order, the recent assets | the editor, never in a scripted run |
+| `<project>/Local/Editor/AssetEditor.yml` | what the asset panels remember of the user: the folder, the open folders, the size of the tiles, the order, the recent assets, which panels are open, the signs for CSV files | the editor, never in a scripted run |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
 held is rebuilt (design §5.3). `ASSETS` is at layout 7, `DEPS` at 6, `ALIASES` and `TYPETABLES` at 5 and every other section
@@ -3699,9 +3699,9 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   answer of version control, at most one in `VcsSettleMs`, so after a command, and longer after a row of them, it can be
   the one from before.
 - **Saved searches** are the Data Browser's views without columns, in the same `Local/Editor/DataViews.yml`.
-- **What is remembered** is in `Local/Editor/AssetEditor.yml` (`EditorAssetState_D`): the folder (`/` for "All"), the
-  tiles' size, the list's order, the open folders. Folders that are gone are forgotten at the end of the first scan.
-  Nothing of it is written in a scripted run.
+- **What is remembered** is in `Local/Editor/AssetEditor.yml` (`EditorAssetState_D`; the table in "Snapshots, journals
+  and the writer" lists it all). The folder `/` stands for "All". Folders that are gone are forgotten at the end of the
+  first scan. Nothing of it is written in a scripted run.
 - **"Explain settings"** shows where each import setting of a file comes from: the engine's default, a rule with its file
   and line, or the `.meta` (`Assets/Browsing/SettingsReport.h`; `FRT.bat assets explain` prints the same).
 - **"Copy C++ reference (with GUID)"** gives the `FRT_ASSET` for the source code. "Copy C++ reference (path only)" gives
