@@ -3801,8 +3801,9 @@ one that moves names it by its path, the copies that get another name. That hold
 the steps too and writes nothing, is for whoever wants to see it first. It takes the writer lock like the verb itself,
 so neither runs beside an open editor or with `--ci`, and an operation that an earlier run left unfinished is finished
 first, before a dry run too. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0
-done, 1 refused or not applied, with the reasons, 2 for arguments that name no such command, 4 while another process
-owns the mount.
+done, 1 refused or not applied, with the reasons, 2 for arguments that name no such command or nothing that it can use (a
+GUID that nothing has or that another asset took over, which is named then, a path where nothing is, a file of a mount
+that the run does not write), 4 while another process owns the mount.
 
 Where a verb is not like the editor:
 
@@ -3811,9 +3812,6 @@ Where a verb is not like the editor:
 - "N file(s) changed" counts the metas and what goes to the Recycle Bin; the editor counts the files that a person sees.
 - `duplicate --to` refuses a name that is taken, where a copy that is dropped in the browser gets the next free one.
 - `prune-aliases` without an asset looks at every asset with `Aliases`, not at those that have former names alone.
-- A GUID that another asset took over is an error of the arguments (exit 2) for `move`, `duplicate` and `delete`, and a
-  refusal (exit 1) for `replace`, `consolidate` and `prune-aliases`. Either way nothing is done, and the message names the
-  asset that took it over.
 - "Extract materials..." and "Confirm rename..." have no verb.
 
 ### Known limits

@@ -1604,9 +1604,9 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsPrintTheirPlansAndADryRunWritesNo
 	};
 	const FString rock = "/Project/Textures/Камінь.png";
 	const FString goneId = "is not here any more: it was made into '/Project/Textures/Трава.png'";
-	refuse({ "consolidate", FString(kFormer), rock }, 1, goneId);
-	refuse({ "replace", FString(kFormer), rock }, 1, goneId);
-	refuse({ "prune-aliases", FString(kFormer) }, 1, goneId);
+	refuse({ "consolidate", FString(kFormer), rock }, 2, goneId);
+	refuse({ "replace", FString(kFormer), rock }, 2, goneId);
+	refuse({ "prune-aliases", FString(kFormer) }, 2, goneId);
 	refuse({ "delete", FString(kFormer) }, 2, goneId);
 	refuse({ "move", FString(kFormer), "/Project/Інше/" }, 2, goneId);
 	constexpr FStringLiteral kGonePath = "any more: what was there is /Project/Textures/Трава.png now";
@@ -1667,6 +1667,90 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsWriteWhatTheyPlannedAndTellEachTh
 	const uint32 first = replaced.Find(kNote);
 	ASSERT_NE(first, FStringView::NotFound) << replaced.CStr();
 	EXPECT_FALSE(replaced.View().RightChop(first + 1u).Contains(kNote)) << "said twice: " << replaced.CStr();
+}
+
+// An argument that names nothing that a verb can use is an error of the arguments, for every verb that makes a command, and it
+// is told once: a GUID that another asset took over, one that nothing has, a path where nothing is, and an asset of another
+// mount than the run's. (Fails when a verb leaves one of them to the command, which refuses it with exit code 1.)
+TEST_F(AssetToolRegistryTest, EveryCommandVerbRefusesAnArgumentThatNamesNothingTheSameWay)
+{
+	constexpr FStringLiteral kFormer = "0a1b2c3d4e5f40718293a4b5c6d7e8f9";
+	constexpr FStringLiteral kUnknown = "1b1b2c3d4e5f40718293a4b5c6d7e8f9";
+	constexpr FStringLiteral kEngines = "/Engine/Fonts/Roboto-Medium.ttf";
+	const FString rock = "/Project/Textures/Камінь.png";
+	WriteText(
+		ProjectDir / "Content" / FStringView("Textures/Трава.png.meta").ToPath(),
+		FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\n", Metas[1].Guid, kFormer));
+	const auto count = [] (FStringView Text, FStringView Part)
+	{
+		uint32 found = 0u;
+		for (uint32 at = Text.Find(Part); at != FStringView::NotFound; at = Text.Find(Part))
+		{
+			Text = Text.RightChop(at + Part.Len());
+			++found;
+		}
+		return found;
+	};
+	const auto refuse = [&] (std::vector<FString> Arguments, FStringView Why)
+	{
+		const FString verb = Arguments[0];
+		SCOPED_TRACE((verb + ": " + Why).CStr());
+		Arguments.emplace_back("--dry-run");
+		const test::SProcessResult text = RunOnProject(Arguments);
+		EXPECT_EQ(text.ExitCode, 2) << text.Output.CStr() << text.Errors.CStr();
+		EXPECT_TRUE(text.Output.IsEmpty()) << text.Output.CStr();
+		EXPECT_EQ(count(text.Errors, Why), 1u) << text.Errors.CStr();
+		EXPECT_TRUE(text.Errors.Contains(verb + ": ")) << text.Errors.CStr();
+		Arguments.emplace_back("--json");
+		const test::SProcessResult json = RunOnProject(Arguments);
+		EXPECT_EQ(json.ExitCode, 2) << json.Output.CStr();
+		const std::vector<reflect::CDataTree> lines = ParseJsonLines(json.Output);
+		ASSERT_EQ(lines.size(), 1u) << json.Output.CStr();
+		EXPECT_EQ(JsonInt(lines[0], "exitCode"), 2);
+		EXPECT_TRUE(JsonText(lines[0], "error").Contains(Why)) << json.Output.CStr();
+	};
+	const auto make = [&] (FStringView Verb, FStringView Argument)
+	{
+		std::vector<FString> arguments = { FString(Verb), FString(Argument) };
+		if (Verb == "move")
+		{
+			arguments.emplace_back("/Project/Інше/");
+		}
+		else if (Verb == "replace" || Verb == "consolidate")
+		{
+			arguments.push_back(rock);
+		}
+		return arguments;
+	};
+	for (const FStringView verb : { "move", "duplicate", "delete", "replace", "consolidate", "prune-aliases" })
+	{
+		refuse(make(verb, kFormer), "is not here any more: it was made into '/Project/Textures/Трава.png'");
+		const bool bFiles = verb == "move" || verb == "duplicate" || verb == "delete";
+		refuse(
+			make(verb, "/Project/Textures/Нема.png"),
+			bFiles
+				? "no file or folder is at /Project/Textures/Нема.png"
+				: "no asset is at /Project/Textures/Нема.png");
+		if (verb != "replace")   // it takes a GUID that nothing has any more, and the engine's assets
+		{
+			refuse(make(verb, kUnknown), FString::Format("no asset has the GUID {}", kUnknown));
+		}
+		if (verb != "replace" && verb != "duplicate")   // a copy may be of the engine's
+		{
+			refuse(make(verb, kEngines), FString::Format("{} is not in this run's mounts", kEngines));
+		}
+	}
+	for (const FStringView verb : { "replace", "consolidate" })
+	{
+		refuse({ FString(verb), rock, FString(kUnknown) }, FString::Format("no asset has the GUID {}", kUnknown));
+	}
+
+	// What only the plan can tell is a refusal, and told once as well.
+	const FString material = "/Project/Materials/Камінь.frtmat.yml";
+	const test::SProcessResult refused = RunOnProject({ "consolidate", rock, material, "--dry-run" });
+	EXPECT_EQ(refused.ExitCode, 1);
+	EXPECT_EQ(count(refused.Output, "only an asset of the same type can take its place"), 1u) << refused.Output.CStr();
+	EXPECT_TRUE(refused.Output.Contains("consolidate: refused, nothing was written")) << refused.Output.CStr();
 }
 
 // A move writes the meta anew, and what somebody wrote beside its fields goes: the verb says so, and so does a dry run of it.

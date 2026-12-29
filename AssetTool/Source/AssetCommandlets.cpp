@@ -51,28 +51,6 @@ struct Target_D
 	return Path;
 }
 
-// MountPath lies in what this run writes. False, with the usage error reported.
-[[nodiscard]] bool IsOwn (
-	const CCommandletContext& Context,
-	FStringView Verb,
-	const SRegistryRun& Run,
-	FStringView MountPath,
-	int32& OutExit)
-{
-	const assets::SMount* const mount = Run.Mounts->Find(assets::GetMountNameOf(MountPath));
-	if (mount != nullptr && std::ranges::find(Run.OwnMounts, mount->Id) != Run.OwnMounts.end())
-	{
-		return true;
-	}
-	OutExit = Context.Fail(
-		ExitUsage,
-		FString::Format(
-			"{}: {} is not in this run's mounts ({}{})", Verb, ToDisplayText(MountPath),
-			Context.bEngineOwner ? "/Engine" : "/Project and its plugins",
-			Context.bEngineOwner ? "" : "; /Engine's need --engine"));
-	return false;
-}
-
 /**
  * An argument that names a file or a folder: the GUID of an asset, a mount path or a path on disk. From is its mount path in
  * either case. nullopt, with the error reported.
@@ -87,25 +65,25 @@ struct Target_D
 	assets::AssetCommandItem_D item;
 	if (const std::optional<assets::SGuid> guid = assets::SGuid::Parse(Argument))
 	{
-		assets::SAssetData data;
-		const std::optional<assets::SRecordId> record = Run.View().Find(assets::SAssetId { *guid, 0u });
-		if (!record.has_value() || !Run.View().GetRecord(*record, data))
+		std::optional<assets::SAssetData> asset = FindByGuid(Context, Verb, Run, *guid, OutExit);
+		if (!asset.has_value())
 		{
-			OutExit = Context.Fail(ExitUsage, FString::Format("{}: no asset has the GUID {}", Verb, Argument));
 			return std::nullopt;
 		}
-		if (const FString gone = assets::ExplainGoneAsset(Run.View(), *guid); !gone.IsEmpty())
-		{
-			OutExit = Context.Fail(ExitUsage, FString::Format("{}: {}", Verb, gone));
-			return std::nullopt;
-		}
-		item.Asset = data.Id;
-		item.From = std::move(data.MountPath);
+		item.Asset = asset->Id;
+		item.From = std::move(asset->MountPath);
 		return item;
 	}
 	std::optional<FString> path = ResolveFileArgument(Context, Verb, *Run.Mounts, TrimSlashes(Argument), OutExit);
 	if (!path.has_value())
 	{
+		return std::nullopt;
+	}
+	if (const std::optional<std::filesystem::path> onDisk = Run.Mounts->FromMountPath(*path);
+		!onDisk.has_value() || !platform::Stat(*onDisk).has_value())
+	{
+		OutExit =
+			Context.Fail(ExitUsage, FString::Format("{}: no file or folder is at {}", Verb, ToDisplayText(*path)));
 		return std::nullopt;
 	}
 	item.From = std::move(*path);

@@ -32,6 +32,16 @@ namespace
 {
 using unicode::ToDisplayText;
 
+
+// What a verb does with the asset that an argument names, which decides what may find it.
+enum class ArgumentRole_E : uint8
+{
+	Changed,    // its files: by what it has today, in the run's own mounts
+	Replaced,   // nothing, but whoever refers to it: also a GUID that nothing has any more
+	Taker,      // it takes a place: also by a GUID or a path that it had
+};
+
+
 // Whether Text is the asset's path of today, in any spelling that the engine takes for it, alone or with a "#label".
 [[nodiscard]] bool IsPathOf (FStringView Text, FStringView MountPath)
 {
@@ -41,21 +51,31 @@ using unicode::ToDisplayText;
 }
 
 /**
- * A GUID, a mount path (with "#label" for a sub-asset or a row) or a path on disk. A GUID may be one that nothing has. A path that
- * the asset has no more finds it only where bByFormerPath: else what is meant may be the asset that this one took the place of.
+ * A GUID, a mount path (with "#label" for a sub-asset or a row) or a path on disk. A GUID or a path that the asset has no more
+ * finds only a Taker: else what is meant may be the asset that this one took the place of. nullopt, with the usage error
+ * reported.
  */
 [[nodiscard]] std::optional<assets::SAssetId> FindAssetArgument (
 	const CCommandletContext& Context,
 	FStringView Verb,
 	const SRegistryRun& Run,
 	FStringView Text,
-	bool bByFormerPath,
+	ArgumentRole_E Role,
 	int32& OutExit)
 {
 	const assets::CRegistryView& view = Run.View();
 	if (const std::optional<assets::SGuid> guid = assets::SGuid::Parse(Text))
 	{
-		return assets::SAssetId { *guid, 0u };
+		const assets::SAssetId id { *guid, 0u };
+		const bool bFound = view.Find(id).has_value();
+		if (bFound ? Role == ArgumentRole_E::Taker : Role == ArgumentRole_E::Replaced)
+		{
+			return id;
+		}
+		const std::optional<assets::SAssetData> asset = FindByGuid(Context, Verb, Run, *guid, OutExit);
+		const bool bUsable = asset.has_value()
+			&& (Role != ArgumentRole_E::Changed || IsOwn(Context, Verb, Run, asset->MountPath, OutExit));
+		return bUsable ? std::optional(id) : std::nullopt;
 	}
 	FString said(Text);
 	std::optional<assets::SRecordId> record = view.FindByPath(said);
@@ -76,13 +96,18 @@ using unicode::ToDisplayText;
 		return std::nullopt;
 	}
 	if (assets::SAssetData owner;
-		!bByFormerPath && view.GetRecord(view.GetOwner(*record), owner) && !IsPathOf(said, owner.MountPath))
+		Role != ArgumentRole_E::Taker && view.GetRecord(view.GetOwner(*record), owner)
+		&& !IsPathOf(said, owner.MountPath))
 	{
 		OutExit = Context.Fail(
 			ExitUsage,
 			FString::Format(
 				"{}: no asset is at {} any more: what was there is {} now", Verb, ToDisplayText(Text),
 				ToDisplayText(owner.MountPath)));
+		return std::nullopt;
+	}
+	if (Role == ArgumentRole_E::Changed && !IsOwn(Context, Verb, Run, data.MountPath, OutExit))
+	{
 		return std::nullopt;
 	}
 	return data.Id;
@@ -202,7 +227,11 @@ int32 RunCommand (
 		PrintPlan(Context, *plan);
 		files = plan->Op.Steps.size();
 		outcome.Problems = plan->Refusals;
-		if (outcome.Problems.empty() && files == 0u && !plan->Choices.empty())
+		if (!outcome.Problems.empty())
+		{
+			outcome.Text = FString::Format("{}: refused, nothing was written", Verb);   // why, its problems say
+		}
+		else if (files == 0u && !plan->Choices.empty())
 		{
 			outcome.State = assets::AssetCommandState_E::Refused;
 			outcome.Text = std::ranges::any_of(
@@ -245,10 +274,14 @@ int32 RunWithTwo (CCommandletContext& Context, FStringView Verb, assets::SAssetC
 	{
 		return result;
 	}
+	const ArgumentRole_E role = Command.Kind == assets::AssetCommandKind_E::ReplaceReferences
+		? ArgumentRole_E::Replaced
+		: ArgumentRole_E::Changed;
 	const std::optional<assets::SAssetId> asset =
-		FindAssetArgument(Context, Verb, run, Context.Arguments[0u], false, result);
-	const std::optional<assets::SAssetId> with =
-		asset.has_value() ? FindAssetArgument(Context, Verb, run, Context.Arguments[1u], true, result) : std::nullopt;
+		FindAssetArgument(Context, Verb, run, Context.Arguments[0u], role, result);
+	const std::optional<assets::SAssetId> with = asset.has_value()
+		? FindAssetArgument(Context, Verb, run, Context.Arguments[1u], ArgumentRole_E::Taker, result)
+		: std::nullopt;
 	if (!with.has_value())
 	{
 		return result;
@@ -329,7 +362,8 @@ int32 RunPruneAliases (CCommandletContext& Context)
 	command.Kind = assets::AssetCommandKind_E::PruneAliases;
 	for (const FString& argument : Context.Arguments)
 	{
-		const std::optional<assets::SAssetId> asset = FindAssetArgument(Context, kVerb, run, argument, false, result);
+		const std::optional<assets::SAssetId> asset =
+			FindAssetArgument(Context, kVerb, run, argument, ArgumentRole_E::Changed, result);
 		if (!asset.has_value())
 		{
 			return result;
