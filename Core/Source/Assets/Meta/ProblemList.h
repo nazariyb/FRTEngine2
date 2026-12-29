@@ -164,17 +164,22 @@ struct ProblemListInputs_D
 	uint64 VersionControl = 0u;   // VcsStatusTable_T's
 	uint64 Tools = 0u;            // CExternalTools::GetGeneration
 	int64 LastCook = 0;           // FindLastCookTime
+	uint64 Migrations = 0u;       // FindMigrationsState
 
 	[[nodiscard]] bool operator== (const ProblemListInputs_D&) const = default;
 };
 
 
-// As they are now, of what MakeProblemListOptions gets; LastCook is for the caller to look at, for it reads folders. Owner
-// thread.
+// As they are now, of what MakeProblemListOptions gets; LastCook and Migrations are for the caller to look at, for they are
+// asked of the disk. Owner thread.
 [[nodiscard]] FRT_CORE_API ProblemListInputs_D GetProblemListInputs (
 	CAssetRegistry& Registry,
 	const CodeUses_T* CodeUses,
 	const VcsStatusTable_T* StatusTable);
+
+// Which records of the migrations there are (GetMigrationsPath) in the repositories of Mounts, as a number that is another one
+// once a record was written, replaced or taken away. RunValidation reads them, and no scan does. Asks the disk: on a worker.
+[[nodiscard]] FRT_CORE_API uint64 FindMigrationsState (const CMountTable& Mounts);
 
 // RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Reads files and asks
 // the providers: on a worker.

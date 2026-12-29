@@ -402,6 +402,7 @@ assets::ProblemListInputs_D CAssetProblemsPanel::GetInputs (const EditorContext_
 	assets::ProblemListInputs_D inputs =
 		assets::GetProblemListInputs(*Context.Engine.GetAssetRegistry(), Context.CodeUses, Context.VcsStatus);
 	inputs.LastCook = CookSeen->load(std::memory_order_relaxed);
+	inputs.Migrations = MigrationsSeen->load(std::memory_order_relaxed);
 	return inputs;
 }
 
@@ -475,6 +476,7 @@ bool CAssetProblemsPanel::TakeJob ()
 	CookLines = std::move(job->Cook.Entries);
 	LastCookTime = job->Cook.Time;
 	CookSeen->store(Inputs.LastCook, std::memory_order_relaxed);
+	MigrationsSeen->store(Inputs.Migrations, std::memory_order_relaxed);
 	LastCookTarget = std::move(job->Cook.Target);
 	FixIts.assign(Entries.size() + Lines.size(), std::nullopt);
 	bSafeCounted = false;
@@ -625,6 +627,7 @@ void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUr
 		[guard = SFinishGuard(Job), view = std::move(view), local = paths::GetLocalDir(),
 			options = assets::MakeProblemListOptions(registry, Context.CodeUses, Context.VcsStatus)] ()
 	{
+		guard.Job->Inputs.Migrations = assets::FindMigrationsState(*options.Mounts);   // before they are read
 		guard.Job->Entries = assets::ListAssetProblems(*view, options);
 		guard.Job->Inputs.LastCook = assets::FindLastCookTime(local);
 		guard.Job->Cook = assets::ReadLastCook(*view, local);
@@ -642,7 +645,7 @@ void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bVi
 	}
 	if (bVisible)
 	{
-		WatchCooks();
+		WatchCooks(*registry);
 	}
 	const bool bDue = GetSeconds() - RefreshedAt >= MinRefreshSeconds;
 	// A fix that was applied waits for a list made after it, shown or not, moved or not (its problem may simply stay).
@@ -653,15 +656,19 @@ void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bVi
 	}
 }
 
-void CAssetProblemsPanel::WatchCooks ()
+void CAssetProblemsPanel::WatchCooks (const assets::CAssetRegistry& Registry)
 {
 	// Before the first list there is nothing to compare with; one look at a time.
 	if (Pool != nullptr && CookSeen.use_count() == 1 && GetSeconds() - CooksWatchedAt >= kWatchCooksSeconds)
 	{
 		CooksWatchedAt = GetSeconds();
-		Pool->Submit(jobs::EWorkPriority::Low, CancelGroup, [seen = CookSeen, local = paths::GetLocalDir()] ()
+		Pool->Submit(
+			jobs::EWorkPriority::Low, CancelGroup,
+			[seen = CookSeen, migrations = MigrationsSeen, local = paths::GetLocalDir(),
+				mounts = Registry.GetMounts()] ()
 		{
 			seen->store(assets::FindLastCookTime(local), std::memory_order_relaxed);
+			migrations->store(assets::FindMigrationsState(mounts), std::memory_order_relaxed);
 		});
 	}
 }

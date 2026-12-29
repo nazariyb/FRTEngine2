@@ -1428,9 +1428,12 @@ public:
 		Fixes.TakeList(Entries, madeMs);
 	}
 
+	// With what a worker of the panel adds to them, but for the last cook.
 	[[nodiscard]] ProblemListInputs_D GetInputs () const
 	{
-		return GetProblemListInputs(*Rig.Registry, Uses.get(), Status.get());
+		ProblemListInputs_D inputs = GetProblemListInputs(*Rig.Registry, Uses.get(), Status.get());
+		inputs.Migrations = FindMigrationsState(Rig.Registry->GetMounts());
+		return inputs;
 	}
 
 	// Asks for the status of the files once, and waits for the answer that changed something.
@@ -2935,6 +2938,36 @@ TEST(ProblemList, AnAnswerOfTheStatusTableAloneMakesTheListOld)
 	EXPECT_EQ(now, shown) << "nothing else moved";
 	world.List();
 	EXPECT_EQ(Find(world.Entries, Vcs003, half), nullptr) << Describe(world.Entries).CStr();
+}
+
+// A root's record of its migrations says which files should not be there any more. No scan reads it, so that `assets migrate`,
+// or a pull that brings its line alone, says by nothing else that the list is old.
+TEST(ProblemList, TheRecordOfTheMigrationsAloneMakesTheListOld)
+{
+	BrokenProject_T project;
+	project.WriteAsset("Materials/Камінь.frtmat.yml", "version: 3\nname: Stone\n");
+	const FString old = P("Materials/Камінь.frtmat.yml");
+	const std::filesystem::path record = project.Tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml";
+	test::rules::WriteFile(record, "FormatVersion: 1\nApplied:\n  - metas\n");
+	FixWorld_T world(project.Tree, project.Vcs);
+	ASSERT_TRUE(world.Rig.bOpened);
+	world.List();
+	const uint64 before = world.GetInputs().Migrations;
+	EXPECT_EQ(world.GetInputs().Migrations, before);
+	EXPECT_EQ(Find(world.Entries, Mig002, old), nullptr) << Describe(world.Entries).CStr();
+
+	test::rules::WriteFile(record, "FormatVersion: 1\nApplied:\n  - documents.material\n  - metas\n");
+	const uint64 recorded = world.GetInputs().Migrations;
+	EXPECT_NE(recorded, before);
+	world.List();
+	EXPECT_NE(Find(world.Entries, Mig002, old), nullptr) << Describe(world.Entries).CStr();
+	EXPECT_EQ(world.GetInputs().Migrations, recorded);
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(record, ec)) << ec.message();
+	EXPECT_NE(world.GetInputs().Migrations, recorded);
+	world.List();
+	EXPECT_EQ(Find(world.Entries, Mig002, old), nullptr) << Describe(world.Entries).CStr();
 }
 
 // What the names in a source file lead to nobody knows while it cannot be read: a line of the list, as `validate` has it, and

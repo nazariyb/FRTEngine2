@@ -24,6 +24,7 @@
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/Migrations.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -35,6 +36,7 @@
 #include "Assets/Vcs/VcsProvider.h"
 #include "Assets/Vcs/VcsStatusTable.h"
 #include "Config/Config.h"
+#include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
@@ -1340,6 +1342,26 @@ ProblemListInputs_D GetProblemListInputs (
 	(void)StatusTable;
 #endif
 	return inputs;
+}
+
+uint64 FindMigrationsState (const CMountTable& Mounts)
+{
+	std::set<std::filesystem::path> roots;
+	for (const SMount& mount : Mounts.GetMounts())
+	{
+		roots.insert(mount.OwnerRoot);
+	}
+	FString text;
+	for (const std::filesystem::path& root : roots)
+	{
+		if (const std::optional<platform::SFileStat> stat = platform::Stat(GetMigrationsPath(root)); stat.has_value())
+		{
+			text.AppendFormat(
+				"{}|{}|{}|{}\n", FString::FromPath(root), stat->Size, stat->LastWriteTime,
+				hash::Xxh3_64(std::span<const uint8>(stat->Identity.Bytes)));
+		}
+	}
+	return hash::Xxh3_64(text);
 }
 
 std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const SValidateOptions& Options)
