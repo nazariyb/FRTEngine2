@@ -34,8 +34,8 @@ constexpr uint64 MaxHeaderReadBytes = 16u * 1024u * 1024u;
  * its header lies past it) and hands stb bytes only, never a file name; decodes and hashes nothing. Since M8 it also
  * declares one sub-asset `variant:<Space>` per name of Settings.Variants (decision 26), after checking them first, before
  * any read, and names the Texture builder (Pipeline/Builders/TextureBuilder.h) for the image and each variant (decision
- * 22). The mean colour is the cooked header's, published at residency; its registry tag (MeanColor) arrives with its
- * first reader, M11 (M8 decision 14). Since M9c, bytes starting with `8BPS` (a `.psd` pinned to this importer) are analyzed
+ * 22). The mean colour is the cooked header's, published at residency; its registry tag (MeanColor) waits for its
+ * first reader (M8 decision 14). Since M9c, bytes starting with `8BPS` (a `.psd` pinned to this importer) are analyzed
  * as Texture.Psd analyzes them, since stb's PSD path is compiled out and the build reads them with the PSD reader.
  */
 class CTextureImporter final : public IAssetImporter

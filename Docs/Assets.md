@@ -1,55 +1,56 @@
 # Assets
 
 FRTEngine2's asset system is being built in milestones (M0-M13). This file describes what exists, briefly and
-structurally; every milestone updates it. Today, after **M10 (the asset manager layer, input as data; game module
-ABI 11)**, shaders are compiled once and served from the derived-data cache, everything that reloads files in dev
-builds learns about changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed
-tags, dependencies - for queries from `FRT.bat assets` and the editor's Assets, Asset problems and Data Browser panels.
-Every included file of the engine and the templates has a committed `.meta` whose GUID is its identity; the editor that
-owns a project creates, restores and re-GUIDs metas through each mount's VCS provider, and the meta lifecycle writes
-only metas into `Content/`.
-Since M5 the engine knows the shape of data: Core and the game module declare reflected types, `.frt` data assets and
-data tables (and CSV tables) are gathered into per-type columns whose every field is searchable, rows have stable ids
-with pins and an opt-in id ledger, and a committed schema lock and one generated JSON Schema keep files and code honest
-("Types and reflection" and the sections after it). Since M6 data assets, tables and raw files (the UI's fonts) build
-into the derived-data cache and load at run time through one streamable manager, in the editor and the launcher from
-the cache, in a package from the cook's loose chunks, read through DirectStorage in every game and editor host; the
-editor edits data in an inspector, `FRT.bat package` cooks, and every exit and module reload runs the barrier with live
-payloads ("Loading at run time (M6)" and the sections after it). Since M7 materials are assets too: `frt.Material`
-`.frt` documents, built by the `Material` builder and loaded through the streamable manager into the one live
-`SMaterial` per material; `FRT.bat assets migrate` turned the
-engine's and the templates' legacy `.frtmat.yml` files into documents, nothing loads a `.frtmat.yml` any more, nothing at
-run time writes a material file, and packages ship materials cooked ("Materials (M7)"). Since M8 textures are assets as
-well: every image is a `frt.Texture`, built once by the `Texture` builder into RGBA8 mip chains in the D3D12 copy layout,
-loaded through the streamable manager and written by DirectStorage, from memory, into the renderer's `GpuTextures` pool,
-which replaced `CTextureManager`; a texture's colour space is its asset's (`FRT.bat assets migrate texture-colorspaces`
-wrote the templates' into their metas), no host decodes an image on a warm start, and packages ship textures cooked
-instead of their images ("Textures (M8)"). Since M9a models are assets too: a glTF is a `Model.Gltf` record whose
-Translate
-step runs Assimp once per source change into an intermediate in the cache, from which the `Mesh`, `Model` and `Material`
-builders make the model's cooked mesh, its import table and its materials; the streamable manager loads them like any
-asset, the renderer's `GpuGeometry` pool has DirectStorage write each drawn mesh into placed buffers, components and
-payloads hold asset handles (game module ABI 10, README's "ABI version 10"), no host imports a model at run time and no
-package ships a `.gltf` or `.bin` ("Models (M9a)"). Since M9b a mesh's GPU buffers stay when nothing draws it, until
-budget pressure releases them, least recently used first, by the one eviction order that the manager's walk uses too,
-or the mesh is unloaded or replaced; `CpuData` judges one figure, every slot's CPU bytes, and its walk takes meshes too;
-identical transients share one slot; the models that draw one mesh with equal opacity share one BLAS, built from one
-queue at most `[Assets] BlasBuildsPerFrame` an Update, and a model whose BLAS waits is drawn in raster meanwhile; portal
-quads are made at `BuildWorld`, and extraction only reads the world. No builder, golden, cook or package changed, and at
-the defaults no captured pixel moved ("Geometry behaviour (M9b)"). Since M9c the files artists save are assets too: a
+structurally; every milestone updates it. Today, after **M10 (the asset manager layer, input as data; game module ABI
+11)**, shaders are compiled once and served from the derived-data cache, everything that reloads files in dev builds
+learns about changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed tags,
+dependencies - for queries from `FRT.bat assets` and the editor's Content Browser, Asset problems, References and Data
+Browser panels. Every included file of the engine and the templates has a committed `.meta` whose GUID is its identity;
+the editor that owns a project creates, restores and re-GUIDs metas through each mount's VCS provider, and into a
+document of `Content/` this meta lifecycle writes by itself only the new GUIDs of assets that were copied together.
+Whatever a person changes there - a file moved, copied, deleted or imported, a reference replaced, a document saved - is
+an asset command, given in the editor or by a verb of AssetTool; "What each command writes" says which of them the
+editor can undo. Since M5 the engine knows the shape of data: Core and the game module declare reflected types, `.frt`
+data assets and data tables (and CSV tables) are gathered into per-type columns whose every field is searchable, rows
+have stable ids with pins and an opt-in id ledger, and a committed schema lock and one generated JSON Schema keep files
+and code honest ("Types and reflection" and the sections after it). Since M6 data assets, tables and raw files (the UI's
+fonts) build into the derived-data cache and load at run time through one streamable manager, in the editor and the
+launcher from the cache, in a package from the cook's loose chunks, read through DirectStorage in every game and editor
+host; the editor edits data in an inspector, `FRT.bat package` cooks, and every exit and module reload runs the barrier
+with live payloads ("Loading at run time (M6)" and the sections after it). Since M7 materials are assets too:
+`frt.Material` `.frt` documents, built by the `Material` builder and loaded through the streamable manager into the one
+live `SMaterial` per material; `FRT.bat assets migrate` turned the engine's and the templates' legacy `.frtmat.yml`
+files into documents, nothing loads a `.frtmat.yml` any more, nothing at run time writes a material file, and packages
+ship materials cooked ("Materials (M7)"). Since M8 textures are assets as well: every image is a `frt.Texture`, built
+once by the `Texture` builder into RGBA8 mip chains in the D3D12 copy layout, loaded through the streamable manager and
+written by DirectStorage, from memory, into the renderer's `GpuTextures` pool, which replaced `CTextureManager`; a
+texture's colour space is its asset's (`FRT.bat assets migrate texture-colorspaces` wrote the templates' into their
+metas), no host decodes an image on a warm start, and packages ship textures cooked instead of their images ("Textures
+(M8)"). Since M9a models are assets too: a glTF is a `Model.Gltf` record whose Translate step runs Assimp once per
+source change into an intermediate in the cache, from which the `Mesh`, `Model` and `Material` builders make the model's
+cooked mesh, its import table and its materials; the streamable manager loads them like any asset, the renderer's
+`GpuGeometry` pool has DirectStorage write each drawn mesh into placed buffers, components and payloads hold asset
+handles (game module ABI 10, README's "ABI version 10"), no host imports a model at run time and no package ships a
+`.gltf` or `.bin` ("Models (M9a)"). Since M9b a mesh's GPU buffers stay when nothing draws it, until budget pressure
+releases them, least recently used first, by the one eviction order that the manager's walk uses too, or the mesh is
+unloaded or replaced; `CpuData` judges one figure, every slot's CPU bytes, and its walk takes meshes too; identical
+transients share one slot; the models that draw one mesh with equal opacity share one BLAS, built from one queue at most
+`[Assets] BlasBuildsPerFrame` an Update, and a model whose BLAS waits is drawn in raster meanwhile; portal quads are
+made at `BuildWorld`, and extraction only reads the world. No builder, golden, cook or package changed, and at the
+defaults no captured pixel moved ("Geometry behaviour (M9b)"). Since M9c the files artists save are assets too: a
 Photoshop `.psd` and a Krita `.kra` or OpenRaster `.ora` are textures, read by the engine's own PSD and zip readers (no
 third-party library), and a Blender `.blend` is a model that Blender itself exports, headless, through one bridge per
 host, keyed by Blender's version, with its sub-assets looked up from the last export so Analyze never starts Blender; a
 `.blend` on a machine without Blender stays registered as `ImporterUnavailable` (`IMP010`), never built and never
 dropped, and embedded glTF images build as textures; no captured pixel, no cooked file of a template's package and no
 golden but six registry stamps moved ("DCC sources (M9c)"). Since M10 a game asks for assets by name, by bundle and by
-query: a primary asset has a name (`Weapon:Rifle`) that survives a rename, loads with the bundles the caller names, and a
-load set can hand over to the next one without holding both ("Primary assets and bundles at run time (M10)"); a query over
-what the package ships answers in Play as it does in the package ("Runtime queries (M10)"); a game registers assets it
-makes itself (`RegisterTransient`); input actions and maps are `.frt` documents that load like any data asset ("Input
+query: a primary asset has a name (`Weapon:Rifle`) that survives a rename, loads with the bundles the caller names, and
+a load set can hand over to the next one without holding both ("Primary assets and bundles at run time (M10)"); a query
+over what the package ships answers in Play as it does in the package ("Runtime queries (M10)"); a game registers assets
+it makes itself (`RegisterTransient`); input actions and maps are `.frt` documents that load like any data asset ("Input
 actions and maps (M10)"). The façades that loaded a model, a material or an input file by its path are gone with game
-module ABI 11 (README's "ABI version 11"), so everything a game loads is an asset. No runtime code and no package reads a
-meta.
+module ABI 11 (README's "ABI version 11"), so everything a game loads is an asset. No runtime code and no package reads
+a meta.
 
 ## Where it is going
 
@@ -67,7 +68,8 @@ meta.
 
 The registry is an in-memory catalog of every file in the mounts, kept current from the disk and persisted as a cache
 that may always be deleted (design §5). It reads `Content/`, the rule files, the metas and the snapshots, and writes its
-own files under `Local/`; into `Content/` only the meta lifecycle writes, and only metas (below).
+own files under `Local/`; into `Content/` write the meta lifecycle (metas, and in a document the GUIDs of copies and the
+pin of a row) and the asset commands, both below.
 
 ### Mounts, records and ids
 
@@ -149,11 +151,13 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
     edge at the file's own record until a sub-asset gets it.
   - **Former names** (M10): a primary asset's meta may list the names it had (`FormerNames: [Rifle]`). `Alias:Name`
     finds the asset that has the name now; when none has it, the one asset that lists it. One step, no chains: a former
-    name of an asset that is itself called by a former name finds nothing. Two assets that list one name both lose it, and
-    a listed name equal to the asset's current one is ignored; names compare without case. The rule looks at every record,
-    shipped or not, and is one function (`ResolvePrimaryName`, `Assets/Registry/RegistryTables.h`) for `FindPrimary`, name
-    references, the catalog and the cook. The `FormerName` entries of an id ledger count like the meta's while
-    `Safety.IdLedger` is on. What a primary asset is called is likewise decided in one place, `GetPrimaryName`
+    name of an asset that is itself called by a former name finds nothing. Two assets that list one name both lose it,
+    and a listed name equal to the asset's current one is ignored; names compare without case. The rule looks at every
+    record, shipped or not, and is one function (`ResolvePrimaryName`, `Assets/Registry/RegistryTables.h`) for
+    `FindPrimary`, name references, the catalog and the cook. The metas are asked first. The `FormerName` entries of an
+    id ledger count only for a name that no meta has, while `Safety.IdLedger` is on, and for the asset that the named
+    one was made into when it is gone: the ledger keeps every asset that ever had the name, and the metas say which has
+    it now. What a primary asset is called is likewise decided in one place, `GetPrimaryName`
     (`Assets/Registry/RegistryRecords.h`).
   - An edge resolved through an alias, a former path, a former name or a row's former key keeps its target, matches
     `is:redirected` and adds `REF006` (info) to its record; `FindByPath` and `FindPrimary` hand a `REF006` notice back. A
@@ -246,33 +250,33 @@ rules ever apply. Per field, the deepest file that sets it wins, and within a fi
   found, and its record is `ImporterUnavailable` with `IMP010` (M9c decision 36); `Type`/`Label` rules may not set the
   importer or an Analyze-relevant setting (since M8 every texture setting is one, and since M9a every glTF setting, so a
   `Type` or `Label` rule that sets a texture or `Model.Gltf` setting, inline or through a preset, is `RULE001`, as one
-  that sets a CSV setting); `Validation.Naming` and `Cook`'s keys but the two below are validated and listed, never acted
-  on; `Safety` is a mount's own (`CRulesEngine::GetSafety`, `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle.
-  Since M10 a package and its queries follow three of the mount-level keys. `Cook.CookedTags` lists, per type, keys that
-  runtime queries can name besides those the code marks: an engine type's keys, and `$Labels` for any type.
-  `Cook.PathLookup: false` keeps mount paths out of the package: a query names none then, in dev either (`COOK004`), and a
-  load by path finds nothing in the package, though dev still resolves it.
-  `PrimaryAssetTypes` is a list of `{ Type, Directories, Cook }`: `Cook` is the cook rule of the type's records, derived
-  types' too, where no rule and no meta gives one, and below its `Directories` only when it names any; `validate` warns with
-  `RULE003` about a primary asset outside its type's `Directories`. The mount's own file is asked first, then the engine's.
-  `Types` and `Type` selectors name reflected types (M5), derived types included through `BaseName`; a name no module
-  has registered yet is kept and matches nothing until a module registers it, and the semantics hash hashes the names,
-  never runtime TypeIds. Importer settings are reflected `ImporterSettings` types (`frt.TextureSettings`,
-  `frt.GltfSettings`, `frt.CsvTableSettings`; M5; since M9c `frt.BlenderSettings`, `Model.Blender`'s, derived from
-  `frt.GltfSettings` with its base's fields first, at the base's indices): rules, metas and `explain` read their fields,
-  defaults and enum values from the type registry, as rule-file text, so every hash stayed as it was. A field marked
-  `meta::AnalyzeRelevant` enters the `AnalyzeHash`: the four `frt.CsvTableSettings` fields, since M8 every
-  `frt.TextureSettings` field (`ColorSpace`, `Mips`, `Compression`, `MaxSize`, `Variants`; M8 decision 25) and since M9a
-  every `frt.GltfSettings` field (`Hierarchy`, `Tangents`, `ScaleFactor`; M9a decision 11), and since M9c every
-  `frt.BlenderSettings` field (the three and `Scene`, `Collection`, `ApplyModifiers`, `IncludeHidden`), so a CSV,
-  texture or glTF setting edit re-analyzes exactly the files it applies to (for a texture a `stbi_info` over its header
-  prefix, since M9c also over a `.kra`'s or `.ora`'s merged PNG, and the engine's own header read for a `.psd`, which
-  reaches the catalog's `InputsOf`, so a loaded texture reloads; for a glTF a cgltf parse of its JSON,
-  after which its warm steps take the main thread's fast path); an `Importer:` or `Scan.Raw` change does too. So does a
-  `Types` or `Validation:` edit that changes what they filter, for the files under it: a record keeps its sub-entries
-  and Analyze problems as they were filtered, so each record's `AnalyzeStamp` covers the effective type filter and
-  Validation overrides of its folder (`CRulesEngine::GetAnalyzeFilterHash`; nothing filtered leaves the stamp of the
-  settings alone).
+  that sets a CSV setting); `Cook`'s keys but the two below are validated and listed, never acted on
+  (`Validation.Naming` is acted on by `validate` and the Asset problems panel alone, `NAME002`); `Safety` is a mount's
+  own (`CRulesEngine::GetSafety`, `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle. Since M10 a package and its
+  queries follow three of the mount-level keys. `Cook.CookedTags` lists, per type, keys that runtime queries can name
+  besides those the code marks: an engine type's keys, and `$Labels` for any type. `Cook.PathLookup: false` keeps mount
+  paths out of the package: a query names none then, in dev either (`COOK004`), and a load by path finds nothing in the
+  package, though dev still resolves it. `PrimaryAssetTypes` is a list of `{ Type, Directories, Cook }`: `Cook` is the
+  cook rule of the type's records, derived types' too, where no rule and no meta gives one, and below its `Directories`
+  only when it names any; `validate` warns with `RULE003` about a primary asset outside its type's `Directories`. The
+  mount's own file is asked first, then the engine's. `Types` and `Type` selectors name reflected types (M5), derived
+  types included through `BaseName`; a name no module has registered yet is kept and matches nothing until a module
+  registers it, and the semantics hash hashes the names, never runtime TypeIds. Importer settings are reflected
+  `ImporterSettings` types (`frt.TextureSettings`, `frt.GltfSettings`, `frt.CsvTableSettings`; M5; since M9c
+  `frt.BlenderSettings`, `Model.Blender`'s, derived from `frt.GltfSettings` with its base's fields first, at the base's
+  indices): rules, metas and `explain` read their fields, defaults and enum values from the type registry, as rule-file
+  text, so every hash stayed as it was. A field marked `meta::AnalyzeRelevant` enters the `AnalyzeHash`: the four
+  `frt.CsvTableSettings` fields, since M8 every `frt.TextureSettings` field (`ColorSpace`, `Mips`, `Compression`,
+  `MaxSize`, `Variants`; M8 decision 25) and since M9a every `frt.GltfSettings` field (`Hierarchy`, `Tangents`,
+  `ScaleFactor`; M9a decision 11), and since M9c every `frt.BlenderSettings` field (the three and `Scene`, `Collection`,
+  `ApplyModifiers`, `IncludeHidden`), so a CSV, texture or glTF setting edit re-analyzes exactly the files it applies to
+  (for a texture a `stbi_info` over its header prefix, since M9c also over a `.kra`'s or `.ora`'s merged PNG, and the
+  engine's own header read for a `.psd`, which reaches the catalog's `InputsOf`, so a loaded texture reloads; for a glTF
+  a cgltf parse of its JSON, after which its warm steps take the main thread's fast path); an `Importer:` or `Scan.Raw`
+  change does too. So does a `Types` or `Validation:` edit that changes what they filter, for the files under it: a
+  record keeps its sub-entries and Analyze problems as they were filtered, so each record's `AnalyzeStamp` covers the
+  effective type filter and Validation overrides of its folder (`CRulesEngine::GetAnalyzeFilterHash`; nothing filtered
+  leaves the stamp of the settings alone).
 - **Hashes.** A rule file's `RulesHash` covers its normalised entries (comments and formatting change nothing; 0 = no
   file). The *semantics hash* covers what turns those texts into results - the importer table (with each importer's
   availability and asset type names, since M5, and since M9a each importer's `AnalyzeVersion`, so an importer upgrade
@@ -290,17 +294,19 @@ rules ever apply. Per field, the deepest file that sets it wins, and within a fi
 ### Problems
 
 Each problem has a `Subject` (the mount path of the file or folder, as spelled on disk), a `File` (the rule or source
-file relative to the mount's owner root: `Config/Assets.yml`, `Core/Config/Assets.yml`, `Content/Art/Assets.yml`),
-line and column; absolute paths appear only in messages. They are kept per subject and source: `Scan` (PATH001-003,
+file relative to the mount's owner root: `Config/Assets.yml`, `Core/Config/Assets.yml`, `Content/Art/Assets.yml`), line
+and column; absolute paths appear only in messages. They are kept per subject and source: `Scan` (PATH001-003,
 unlistable folders, skipped links), `Rules` (RULE001), `Analyze` (importer diagnostics, REF007, a failed Analyze with
 code 0; since M5 the documents' and CSV tables' TYPE, DATA and ROW problems, at a `FieldPath` such as
 `Rows.Rifle556.Damage`), `Unclaimed` (RULE002, recomputed once companions are known), `Registry` (REF006 and PATH001 of
-edges; since M5 also REF002-004, REF009, DATA005 and NAME001, since M10 NAME003, computed at each commit and again after a
-snapshot load, never stored in a snapshot), `Lifecycle` (what the meta lifecycle reports: META*, VCS00x, and the hosts'
-MIG001) and, since M11, `Build` (the build service's, for as long as a step fails: listed beside the registry's problems,
-never in the registry and never stored).
-A rule file's `Validation:` overrides the severity of every source but `Rules` (a file cannot silence its own RULE001)
-and `Registry`, whose severities are fixed.
+edges; since M5 also REF002-004, REF009, DATA005 and NAME001, since M10 NAME003, computed at each commit and again after
+a snapshot load, and REF001 and REF005, from the end of the initial scan on; none of them is stored in a snapshot),
+`Lifecycle` (what the meta lifecycle reports: META*, VCS00x, and the hosts' MIG001) and `Build` (the build service's,
+for as long as a step fails: listed beside the registry's problems, never in the registry and never stored). What the
+source code names (`REF006`, `REF008`, `REF010`) and which half of a pair is not tracked (`VCS003`) come from the source
+scanner and from the status table of version control; the registry holds neither. A rule file's `Validation:` overrides
+the severity of every source but `Rules` (a file cannot silence its own RULE001) and `Registry`, whose severities are
+fixed.
 
 | Code | Rule | Severity | Source |
 |---|---|---|---|
@@ -310,14 +316,14 @@ and `Registry`, whose severities are fixed.
 | `RULE001` | a rule file error: unknown key, wrong type, bad glob, unknown importer, setting, preset or target, a mount-level section in a folder file | error | Rules |
 | `RULE002` | an unclaimed file not in `Scan.Quiet`, once per folder and extension | warning | Unclaimed |
 | `RULE003` | a primary asset outside the `Directories` that `PrimaryAssetTypes` lists for its type; move the file, or add its folder (M10) | warning | `validate` |
-| `REF001` | a declared reference that resolves to nothing: the message says where the asset last was and names the first candidate; not for a build input or a companion, which their importers report, and not before the initial scan is complete (M11) | warning (a cook that meets one stops with `COOK001`) | Registry |
-| `REF005` | a reference to a sub-asset whose label its asset no longer has, or to a model's `image:` entry whose image lives in a file of its own (refer to the file); silent while the labels are pending or the importer is unavailable or failed (M11) | error | Registry |
-| `REF006` | a reference that resolved through an alias (a meta's `Aliases`, a renamed sub-asset's new label), a former path (`FormerPaths`), a primary asset's former name (`FormerNames` or the id ledger, M10), a row's former key, or a path, or a sub-asset's label, spelled differently from the file's | info | Registry |
+| `REF001` | a declared reference that resolves to nothing: the message says where the asset last was and names the first candidate; not for a build input or a companion, which their importers report, and not before the initial scan is complete | warning (a cook that meets one stops with `COOK001`) | Registry |
+| `REF005` | a reference to a sub-asset whose label its asset no longer has, or to a model's `image:` entry whose image lives in a file of its own (refer to the file); silent while the labels are pending or the importer is unavailable or failed | error | Registry |
+| `REF006` | a reference that resolved through an alias (a meta's `Aliases`, a renamed sub-asset's new label), a former path (`FormerPaths`), a primary asset's former name (`FormerNames` or the id ledger, M10), a row's former key, or a path, or a sub-asset's label, spelled differently from the file's; and an `FRT_ASSET` with a former GUID or with a path beside its GUID that is not the asset's | info | Registry; for the source code its scanner: `validate`, the editor |
 | `REF007` | a legacy path reference in data: a `.frtmat.yml` material's texture path that `migrate material-refs` has not converted (a project behind; the engine and the templates have none since M7) | info | Analyze (`Material.Legacy`) |
-| `REF008` | an `FRT_ASSET` in the source code that names no asset: its GUID is unknown, and its path is no current and no former one (M11) | warning; error at cook | the source scanner: `validate`, the cook |
+| `REF008` | an `FRT_ASSET` in the source code that names no asset: no asset has its GUID or took it over (whatever its path leads to), or it has a path alone, and that is no current and no former one | warning; error at cook, whatever `Validation:` says | the source scanner: `validate`, the editor, the cook |
 | `META001` | an included file without a `.meta` after the creation delay | error with `--ci`, guests or `Safety.AutoRepairMetas: false`, or when its content cannot be read to derive its GUID (in use, access denied: only that file waits); otherwise the owner creates the meta | Lifecycle |
 | `META002` | an orphan `.meta`: its source is gone | warning | Lifecycle |
-| `META003` | a duplicate GUID | error; with `Safety.AutoResolveDuplicates` the owner re-GUIDs the losers | Lifecycle |
+| `META003` | a duplicate GUID | error; with `Safety.AutoResolveDuplicates` the owner re-GUIDs the losers, once the file that keeps the GUID can be read and is seen to hold it | Lifecycle |
 | `META004` | a broken meta: a parse error, conflict markers, two `Guid:` lines | error | Lifecycle |
 | `META005` | a meta that parses and is not canonical (`resave --metas` rewrites it); never one a newer engine wrote, which this build reads and does not rewrite | warning | `validate` |
 | `META006` | a meta whose case differs from its source's | error | Lifecycle |
@@ -325,8 +331,8 @@ and `Registry`, whose severities are fixed.
 | `META008` | `MissingMeta`: a lost meta that no repair will restore (no verified copy, its GUID live in another meta, a read-only file or `Safety.AutoRepairMetas: false`), or a new file that an orphan meta matches and that is not paired automatically (ambiguous, read-only, or `Safety.OrphanPairing: false`) | error | Lifecycle |
 | `META009` | an orphan meta that matches a new file and is not paired with it automatically: by content outside the move window, or a match that `META008` reports (relink suggestion) | info | Lifecycle |
 | `VCS001` | CRLF in a hashed FRT text file; since M6 such a source builds Transient (in memory, never written to the DDC or `BuildState`; a `.csv`'s Translate step and its table both, M10) and still loads | error | Lifecycle (metas), `validate` (rule files; `.yml`, `.frt`, `.csv`, `.ini`, `.frtinputmap`, `.frtinputaction` sources), the build service (a source it builds) |
-| `VCS002` | the VCS refused a write (`CheckOut`, `Move` or `Delete` failed); the command wrote nothing | error | the command |
-| `VCS003` | an asset and its meta tracked differently ("generated locally: commit it") | warning | Lifecycle (a meta this process created), `validate` (every pair, one `StatusOf` per provider) |
+| `VCS002` | the VCS refused a write (`CheckOut`, `Move` or `Delete` failed); the command wrote nothing. The message names every file that could not be checked out, or the one that stood in the way of a move or a deletion | error | the command, the lifecycle's repair |
+| `VCS003` | an asset and its meta tracked differently ("generated locally: commit it"), or new files that the VCS did not add after a command, which is done all the same: the first by name, how many others, and the VCS's own message | warning | in the editor the status table of version control (every pair, "Version control status"); `validate` (every pair, one `StatusOf` per provider); Lifecycle in a tool host (a meta this process created); the command |
 | `VCS004` | a Git LFS pointer file where a source is expected; never imported or hashed into a GUID | error | Lifecycle |
 | `MIG001` | a repository behind the engine: its `Schemas/Migrations.yml` is missing, malformed or lacks a step this engine requires (since M7 also `material-refs` and `documents.material`, since M10 `documents.input`); or ahead of it, the file a newer engine's `FormatVersion` (open it with that engine) | error | `validate`; the hosts' gate (`scan`, `status`, a refused AssetTool run, `CEngine`) |
 | `MIG002` | a leftover legacy pattern: from M7 a `.frtmat.yml` asset in a repository root whose `Schemas/Migrations.yml` records `documents.material` (one merged from an old branch, say); since M9a, in a root whose file records `model-materials`, a `<stem>_mat<N>.frt` material document beside a `<stem>.gltf` or `.glb` whose meta has a `SubAssets.Remap` map and a label for N (Assimp's appended default included), when neither sibling's `Remap` names the document and its `base:` names no sub-asset of either sibling (a `_mat<N>` file beside a model with no `Remap` map is standalone by evidence and not reported); from M10 a `.frtinputmap` or `.frtinputaction` in a repository root whose file records `documents.input`; for a texture's colour space, in a root whose file records `texture-colorspaces`, a material document's texture field (albedo and emissive `Srgb`, metallic-roughness `Linear`, normal `Normal`; occlusion has no slot) whose reference names a texture built in another space than the slot's: the main asset's effective `ColorSpace` (rules plus meta), or the variant's space for `sub: "variant:<Space>"` (on the document, `FieldPath` the field); at run time the GPU scene logs the same code once per texture and slot space when a claim's texture is published in another space (a default-string use no document shows) | warning; the message is the fix-it: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents` (`documents` alone for a file at the legacy header's `version: 4`, the only one it takes; `--engine` on `/Engine`); for a colour space, run `FRT.bat assets migrate texture-colorspaces` (for a texture of another repository root, whose own step counts only that root's uses: list the slot's space in its meta's `Settings.Variants` and claim it with `sub: "variant:<Space>"`, or use a texture of this root); for a `_mat<N>` document, run `FRT.bat assets migrate model-materials --material-uses=<file>` (`--engine` on `/Engine`) to make it the model material's override, or rename it if it is standalone; for a version 1 input file, run `FRT.bat assets migrate documents` (`--engine` on `/Engine`), or delete it with its `.meta` where the input document it became is beside it | `validate` (not `--quick`, but for the paths asked for), the Asset problems panel; the GPU scene (run time) |
@@ -345,13 +351,13 @@ and `Registry`, whose severities are fixed.
 | `DATA008` | a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling | warning; error for a ragged row | Analyze (at the cell, or at `Settings.<field>`) |
 | `DATA009` | a value its field cannot hold: text in a number or bool field, a number past the field's width, a malformed reference map or a reference text of the wrong form (since M7 also a material's root `base:` that is no reference map to an asset), a struct, string map, keyed array or row that is not a map (a keyed array written as a list or a single value is reported when the document is read since M10, as the cook refuses it), an array that is not a sequence, a custom value its type cannot read; the field keeps its default, and the text is preserved | error | Analyze (at the value, with its field path; for a CSV table at the cell) |
 | `ROW001` | a row key's format, a case-only duplicate key, a RowId collision, a key whose id equals another row's pin | error | Analyze (the gatherer, the CSV codec and the schema-free scan) |
-| `REF002` | a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate: a key that appeared in the change that lost the row | warning; error at cook | Registry. The pin fix-it (`fix`, the problems panel's Apply) exists only where a candidate is named: in the process that committed that change, or from the id ledger for an id it holds (one once pinned). Once a hand rename is committed and the snapshot written, a later process still reports `REF002`, with no candidate and no fix-it: the ledger holds a row's id only once it was pinned, so write the `$id` pin by hand or update the references |
+| `REF002` | a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate: a key that appeared in the change that lost the row | warning; error at cook | Registry. The pin fix-it (`fix`, "Pin row" in the Asset problems panel) exists only where a candidate is named: in the process that committed that change, or from the id ledger for an id it holds (one once pinned). Once a hand rename is committed and the snapshot written, a later process still reports `REF002`, with no candidate and no pin to offer: the ledger holds a row's id only once it was pinned, so write the `$id` pin by hand, or clear or update the references |
 | `REF003` | a reference whose target's type is not the one its field expects | error | Registry |
 | `REF004` | a hard reference cycle | error | Registry (on every record of the cycle) |
 | `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry |
-| `REF010` | an `FRT_ASSET` with a path alone: a move made outside the editor breaks it, and a package without the path table (`Cook.PathLookup: false`) cannot find it (M11) | warning; error at cook with `Cook.PathLookup: false` | the source scanner: `validate`, the cook |
+| `REF010` | an `FRT_ASSET` with a path alone, also behind a GUID of zeros: a move made outside the editor breaks it, and a package without the path table (`Cook.PathLookup: false`) cannot find it | warning; error at cook with `Cook.PathLookup: false`, whatever `Validation:` says | the source scanner: `validate`, the editor, the cook |
 | `NAME001` | two primary assets with one `Alias:Name`; neither resolves by name. Where one is a version 1 input file beside the document that replaced it, the message says to carry over what a branch changed and delete the old file with its `.meta` (as `MIG002`) | error | Registry (at commit, on both assets) |
-| `NAME002` | a name that `Validation.Naming` does not allow for its type (M11) | warning | `validate` |
+| `NAME002` | a name that `Validation.Naming` does not allow for its type | warning | `validate`, the Asset problems panel |
 | `NAME003` | a primary asset's former name (its meta's `FormerNames:`) that resolves to nothing: two assets claim it, or a live asset has it as its current name; in `validate` also, as information, a former name no reference in data uses (M10) | warning; info for an unused one | Registry (at commit); `validate` |
 | `META010` | the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins, aliases and former names; `fix` appends the missing entries | warning | `validate` (`fix` appends the missing entries; the owner editor appends them when idle) |
 | `LOAD001` | a load failed and its placeholder was published: a failed build or decode, a DDC read that missed twice in one load, a type gone after a module reload (or no runtime loader for it), an asset gone or now of another type while its slot loads, an unknown id or name once the initial scan is complete (dev), a typed handle of the wrong type; the line says which, and for a transient, which has no file, it names the generator, the id and the code that registered it. Since M7 also a material: a failed build or reload, or a `.frtmat.yml` (which has no build). Since game module ABI 11 (M10) no game call takes a file's path: a mount path the catalog does not hold is an unknown name (`the path <path> names no asset the catalog holds`), its pointer empty, and no file is created for it. Since M8 also a texture whose GPU writes failed or were refused (dev builds answer it with the generated checker, and the GPU scene adds a line per claiming material and slot; a reload's failure keeps the texture published before) and a texture that finalizes where no GPU pool is installed ("frt.Texture has no GPU pool in this host"; a headless host never gets that far: its texture has no build, or is not cooked); a texture whose build, read or decode failed answers the dev checker too once a material claims it, with a line per claiming material and slot. Since M9a also a mesh whose GPU buffers could not be created or whose writes failed or were refused (`<mesh> (the mesh of <model>): its GPU buffers could not be created: <why>`; its model draws nothing until a replacement publishes), a model or mesh that does not decode or finalize, a `FromMesh` mesh no loader takes, and a failed reload of a model's companion (one line per listed slot of its loaded closure: "Models (M9a)") | error (logged once, with the instigator chain) | the streamable manager and the slot API at run time (M6) |
@@ -363,10 +369,10 @@ and `Registry`, whose severities are fixed.
 | `COOK002` | an `SAssetId64` or path-hash collision in the cook (two different texts with one hash), two different bundle names with one hash (of one type or of two), two live redirects that give one id to two assets, or a meta's `Aliases:` entry that is the id of another cooked asset; never the id ledger's entries, never sub-asset labels that differ only in case, and never a renamed sub-asset's label whose id another sub-asset of its file keeps | error | `cook` (M6) |
 | `COOK004` | a runtime query, or a tag read by a game, names something a package does not have: a field without `meta::CookTag` (the message names the type and the field), rows of a type without `meta::CookRowTags`, an editor scope such as `$Folder` or an unlisted label; the query does not compile, in dev exactly as in a package (M10) | error | where a query is compiled: `CAssetManager` at run time |
 | `BUILD001` | a build step failed or crashed; the builder or the scheduler says why (a material's `base:` that names nothing, is no material, names a sub-asset by a native id (`sub: $hex`; name a model material by its label), names a label its model no longer has (at `base`, since M9a), or whose output the build service cannot hand over (built in memory only, or gone from the DDC); since M9a a glTF's Translate step - Assimp's error, `Hierarchy: Preserve` (at `Settings.Hierarchy`), an unknown setting name or a non-positive `ScaleFactor` at its field, a missing `.bin` (naming its URI), Assimp's material count or a named material differing from the glTF's, a colliding label -, a `SubAssets.Remap` target that is no `frt.Material` (at `SubAssets.Remap.<label>`), and a Translate step that asks for an upstream (`GetUpstream`, `GetIntermediate`) or returns `NeedInputs`; since M8 a `base:` that names a texture, whose Header the Material builder refuses ("base: the output of <id> is no cooked Header: a reflected payload has bulk chunks"), an image that does not decode, and one whose sides pass 16384 once `MaxSize` is applied; a cycle; an input with no build step) | error | the build service and its builders (M6; material bases M7); `cook`: every failed build step of a cooked asset, the builder's or the scheduler's (`cycle: ...`, `its input '...' failed`, `needs '...', and there is no build step for it`), as `its build failed: <the step's failure text>`, a failed rebuild after a DDC value that could not be copied included, and an importer this build does not have (M7); `--keep-going` lists every one |
-| `BUILD002` | two builds of one step with one key gave different bytes: the builder is not deterministic (`build --determinism-check`, `-Ddc:Verify`, and since M11 Rebuild, which stores the new output) | error | the build service |
-| `IMP010` | an importer unavailable on this machine: the external tool it needs is missing, too old or cannot start (a `.blend` without Blender: "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`", or the precise reason); the file stays registered as `ImporterUnavailable`, keeps its meta and identity, is never built and never dropped, and it and the sub-assets the registry holds resolve to the Failed placeholder with the text (a sub-asset id the registry never held answers as an unknown id until M11) (M9c) | warning; error for an asset in a cook set or an `assets build` | Analyze; `cook`, `assets build` |
+| `BUILD002` | two builds of one step with one key gave different bytes: the builder is not deterministic (`build --determinism-check`, `-Ddc:Verify`, and the editor's Rebuild, which stores the new output) | error | the build service |
+| `IMP010` | an importer unavailable on this machine: the external tool it needs is missing, too old or cannot start (a `.blend` without Blender: "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`", or the precise reason); the file stays registered as `ImporterUnavailable`, keeps its meta and identity, is never built and never dropped, and it and the sub-assets the registry holds resolve to the Failed placeholder with the text; so does a sub-asset id that the registry never held, where a document in the project names it (M9c) | warning; error for an asset in a cook set or an `assets build` | Analyze; `cook`, `assets build` |
 | `IMP011` | a layered texture without a usable flattened image: a `.psd` saved without "Maximize Compatibility" or whose composite the reader cannot take, a `.kra` or `.ora` without its `mergedimage.png` (M9c) | error | Analyze; the build service |
-| `IMP012` | a DCC source uses an input outside every mount (a `.blend` that links `C:\Users\<name>\Desktop\wood.png`): pack it into the `.blend` (File > External Data > Pack Resources), or move the file into a mount (M9c) | error | the build service (the tool's Translate step) |
+| `IMP012` | a DCC source uses an input outside every mount (a `.blend` that links `C:\Users\<name>\Desktop\wood.png`): pack it into the `.blend` (File > External Data > Pack Resources), or move the file into a mount (M9c) | error, whatever `Validation:` says | the build service (the tool's Translate step) |
 | `DATA010` | a cross-asset validator (`IDataValidator`) reported a problem; the message starts with the validator's name. Since M10 also `Input.ActionKinds`: an input map's `KindOverride` that differs from the kind its action has, or repeats it (a warning, `validate` and the Asset problems panel only, not the cook) | the validator's; error by default (a folder's `Validation:` list applies) | `validate`, the Asset problems panel and `cook` (M6; never the editor's commit path) |
 
 The engine and the templates are clean of PATH001-003, RULE001-002 and errors, since M7 of `REF007` and `MIG002` too
@@ -378,12 +384,13 @@ module built and loaded.
 
 ### Queries (`Assets/Registry/AssetQuery.h`, `QueryEngine.h`)
 
-One text syntax serves `FRT.bat assets query`, the Assets panel and the Data Browser (design §5.8): `rifle "assault
-rifle"` (substring of name or path), `type:Texture` / `t:` / `type=frt.Texture`, `dir:/Project/Data` (recursive; `dir=`
-that folder), `label:Boss` / `-label:Debug`, `Width>=1024 Name:Rif` (`:` is a prefix for text, equality otherwise),
-`Key in (a,b)`, `ref:X` / `ref:~X` / `dep:X` (referencers, transitive referencers, dependencies; X is a mount path with
-an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `is:<predicate>`, `or`, `( )`,
-`order:Key [asc|desc]`, `limit:N`, `rows` / `table:X`. Errors carry the column of the term at fault.
+One text syntax serves `FRT.bat assets query`, the Content Browser, the asset pickers and the Data Browser (design
+§5.8): `rifle "assault rifle"` (substring of name or path), `type:Texture` / `t:` / `type=frt.Texture`,
+`dir:/Project/Data` (recursive; `dir=` that folder), `label:Boss` / `-label:Debug`, `vcs:modified` / `-vcs:clean` (the
+state in version control, which only the editor knows), `Width>=1024 Name:Rif` (`:` is a prefix for text, equality
+otherwise), `Key in (a,b)`, `ref:X` / `ref:~X` / `dep:X` (referencers, transitive referencers, dependencies; X is a
+mount path with an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `is:<predicate>`, `or`,
+`( )`, `order:Key [asc|desc]`, `limit:N`, `rows` / `table:X`. Errors carry the column of the term at fault.
 
 - **Types** (M5): `type:X` (`t:`, `$Type`) looks `X` up among the reflected types first (matching `$Type`, derived types
   included; `type=` exact), then among the asset types (`type:frt.DataAsset` lists every data asset). A short name
@@ -396,8 +403,8 @@ an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `
   byte, then in any case (M6), so a former name never shadows an entry's name.
 
 - **Former names** (M10). A reference literal `Alias:Name` finds an asset by a name it had before (its meta's
-  `FormerNames`, the id ledger), after the names assets have now; a name that two assets had finds neither (`NAME003`).
-  Its row, `Alias:Name#Row`, is found by the key it had before too.
+  `FormerNames`, else the id ledger), after the names assets have now; a name that two metas list finds neither
+  (`NAME003`). Its row, `Alias:Name#Row`, is found by the key it had before too.
 - `is:` with data: `broken-ref`, `unused`, `legacy-ref`, `excluded`, `problem`, `stale-tags`, `primary`, `redirected` (an
   edge of its own resolved through an alias, a former path, a former name or a row's former key) and `pending-meta` (its
   file gets a meta and has none yet; a type-excluded file never gets one); since M5 `redirected` also lists records loaded through
@@ -405,20 +412,19 @@ an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `
   rename, and `broken-ref` a row reference whose table lacks the row. `unsaved` parses and matches nothing until M11 (a
   note says so): M6 runs an open document's unsaved edits as transient builds, and the registry's overlay of them is
   M11's.
-- System columns, for predicates, `order:` and result columns: `$Type`, `$Name`, `$Path`, `$Folder`, `$Labels`,
-  `$Size`, `$ImportStatus`, `$Problems`, `$Referencers` (distinct referencing files), `$Dependencies`, `$CookRule`,
-  `$Chunk`, `$PrimaryName`; tag keys per type (`frt.Texture`: Width, Height, Channels, HasAlpha - its colour space,
-  mips and mean colour are its build's and its payload's, `graphics::STexture` since M8, not tags; `MeanColor` comes
-  with its first reader, M11; `frt.Model`:
-  MeshCount, MaterialCount, ImageCount, VertexCount, TriangleCount; `frt.Mesh`: VertexCount, TriangleCount, a glTF-native
-  `mesh:<name>` entry's facts - the built `mesh:#flat` (M9a) has no tag, its facts being its build's;
-  since M5 these come from Core's import-facts reflected
-  types, key for key as before, and a reflected data or row type adds a key per searchable field path, see "Types and
-  reflection"; since M7 `frt.Material` is such a data type, a key per field path - `roughness`, `alpha.mode`,
-  `albedo.texture` - so `type:frt.Material roughness>0.5` works and its texture fields are reference tags; since M10 the
-  input types are too: `frt.InputActionMap`: `Actions.Name`, `Actions.Action`, the latter of documents only, as a version
-  1 file names its actions by path; `frt.InputAction`: `Kind`, an enum, compared by its whole name and ordered by its
-  value).
+- System columns, for predicates, `order:` and result columns: `$Type`, `$Name`, `$Path`, `$Folder`, `$Labels`, `$Size`,
+  `$ImportStatus`, `$Problems`, `$Referencers` (distinct referencing files), `$Dependencies`, `$CookRule`, `$Chunk`,
+  `$PrimaryName`, `$Vcs` (the state in version control of the file and its meta, "Version control status"); tag keys per
+  type (`frt.Texture`: Width, Height, Channels, HasAlpha - its colour space, mips and mean colour are its build's and
+  its payload's, `graphics::STexture` since M8, not tags; `MeanColor` waits for a first reader; `frt.Model`: MeshCount,
+  MaterialCount, ImageCount, VertexCount, TriangleCount; `frt.Mesh`: VertexCount, TriangleCount, a glTF-native
+  `mesh:<name>` entry's facts - the built `mesh:#flat` (M9a) has no tag, its facts being its build's; since M5 these
+  come from Core's import-facts reflected types, key for key as before, and a reflected data or row type adds a key per
+  searchable field path, see "Types and reflection"; since M7 `frt.Material` is such a data type, a key per field path -
+  `roughness`, `alpha.mode`, `albedo.texture` - so `type:frt.Material roughness>0.5` works and its texture fields are
+  reference tags; since M10 the input types are too: `frt.InputActionMap`: `Actions.Name`, `Actions.Action`, the latter
+  of documents only, as a version 1 file names its actions by path; `frt.InputAction`: `Kind`, an enum, compared by its
+  whole name and ordered by its value).
 - Sub-assets: a query returns main records, plus the imported sub-assets of a type that exists only as a sub-asset
   when a `type:` term names it (`type:Mesh` finds a glTF's meshes, its `mesh:#flat` included since M9a; `type:Texture`
   lists texture files, not the images a glTF names).
@@ -437,7 +443,9 @@ an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `
 | `<project>/Local/Assets/AssetRegistry.snapshot` (+ `.journal`) | `/Project` and its plugins | the project's writer: the editor holding `Owner.lock`, `FRT.bat assets scan` |
 | `<root>/Local/Assets/ProjectId` | a random id, so a copied snapshot is never taken for this root's | the root's writer, once |
 | `<root>/Local/Assets/Rules.cache` | the rule files as JSON lines | the root's writer |
-| `<root>/Local/Assets/OpJournal.log` | the planned steps of the meta operation in progress (checksummed frames, flushed before the first file is touched; removed when it ends), each write with what its file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs and the meta verbs |
+| `<root>/Local/Assets/OpJournal.log` | the planned steps of the operation in progress (checksummed frames, flushed before the first file is touched; emptied when it ends): files written, copied, moved and deleted, folders made and removed, each with what the file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs, the asset commands and AssetTool's verbs |
+| `<root>/Local/Assets/Undo/<operation>/` | the files that a command of the editor replaced or deleted, for its undo ("An operation of the journal"); emptied when the process that owns the root starts or ends | the editor |
+| `<project>/Local/Editor/AssetEditor.yml` | what the asset panels remember of the user: the folder, the size of the tiles, the order, the recent assets | the editor, never in a scripted run |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
 held is rebuilt (design §5.3). `ASSETS` is at layout 7, `DEPS` at 6, `ALIASES` and `TYPETABLES` at 5 and every other section
@@ -466,27 +474,30 @@ Snapshots are written from a view on a worker after 1000 records, after 60 s idl
 
 `CAssetRegistry` keeps the registry store (`Assets/Registry/RegistryStore.h`) current from the disk. The asset stage
 (`CAssetStage`, M6; "Loading at run time (M6)") owns one in Debug and Development hosts with a project, headless too
-(Development-Headless opens the DDC and builds like Development since M6), and `CEngine::GetAssetRegistry()` forwards
-to it (null in Release, in tool hosts, in the project manager and with `[Assets] Registry=0`, where the stage runs a
-private, read-only registry of `/Engine` for the fonts); game code never reaches it. Start-up (design §5.4): `CEngine` resolves
-the mounts once (`CMountTable`: `/Engine`, `/Project`, `/Plugin.<Name>`), adds every mount's content and rule-file
-directory to the watcher and installs the table for `paths::ToMountPath`; the registry reads the mount rule files,
-subscribes to the watcher (changes are buffered until the initial scan is complete), loads the snapshots on a worker
-while every mount is stat-scanned, and turns each scan into deltas of at most 256 files on a worker. A file is analyzed when it is new or
-changed, has no record or a `StaleTags` one, or its `AnalyzeStamp` or importer changed; a file whose rule chain changed
-(its folder's or an ancestor's `Assets.yml`, its mount's `Config/Assets.yml`, the engine's for every other mount, or a
+(Development-Headless opens the DDC and builds like Development since M6), and `CEngine::GetAssetRegistry()` forwards to
+it (null in Release, in tool hosts, in the project manager and with `[Assets] Registry=0`, where the stage runs a
+private, read-only registry of `/Engine` for the fonts); game code never reaches it. Start-up (design §5.4): `CEngine`
+resolves the mounts once (`CMountTable`: `/Engine`, `/Project`, `/Plugin.<Name>`), adds every mount's content and
+rule-file directory to the watcher and installs the table for `paths::ToMountPath`; the registry reads the mount rule
+files, subscribes to the watcher (changes are buffered until the initial scan is complete), loads the snapshots on a
+worker while every mount is stat-scanned, and turns each scan into deltas of at most 256 files on a worker. A file is
+changed when its size, its time or its identity in the file system is not the one recorded, a source like a meta: a file
+that took another one's place can have its size and time. So a project that was copied together with its caches is
+scanned once as if it were new, though what was built stays in the cache. A file is analyzed when it is new or changed,
+has no record or a `StaleTags` one, or its `AnalyzeStamp` or importer changed; a file whose rule chain changed (its
+folder's or an ancestor's `Assets.yml`, its mount's `Config/Assets.yml`, the engine's for every other mount, or a
 snapshot whose `RulesBasis` differs) is re-evaluated in memory; anything else costs a stat. `RULE002` is computed per
 folder once companions are known; a record that starts or stops naming a companion in a folder its scan did not cover
 queues a scan of that folder, which recomputes its `RULE002`. The editor and the dev Launcher wait before their first
 `BuildWorld` for the initial scan (since M6 `CAssetStage::WaitBeforeBuildWorld`, the streamable manager's
-`PumpUntil(IsInitialScanComplete)`, so the scan wait and the asset loads share one wait) and since M10 for every record's
-computed tags ("Settled records" below), and log `[assets] initial scan: <files> files, <records> records, <ms> ms;
-BuildWorld waited <ms> ms (analyzed <a>, hashed <h>)`, the last time being both waits'. `Pump` (in `BeginFrame`; since M6 the registry catalog's
-tick in the stage's `Pump`) commits at most 2 ms of deltas per frame, and a wait commits whole deltas; panels poll
-`GetRevision()`, engine systems may subscribe to `OnAssetsChanged`. At exit `Quiesce()` (M6, decision 6) stops repairs
-and the watcher, finishes the deferred computed tags, commits what is queued, writes the exit snapshot while the game's
-types are bound and closes the journal; after it the registry writes nothing, its scan state never moves (a scan it cut
-short stays incomplete), and `ShutDown()` writes no second snapshot.
+`PumpUntil(IsInitialScanComplete)`, so the scan wait and the asset loads share one wait) and since M10 for every
+record's computed tags ("Settled records" below), and log `[assets] initial scan: <files> files, <records> records, <ms>
+ms; BuildWorld waited <ms> ms (analyzed <a>, hashed <h>)`, the last time being both waits'. `Pump` (in `BeginFrame`;
+since M6 the registry catalog's tick in the stage's `Pump`) commits at most 2 ms of deltas per frame, and a wait commits
+whole deltas; panels poll `GetRevision()`, engine systems may subscribe to `OnAssetsChanged`. At exit `Quiesce()` (M6,
+decision 6) stops repairs and the watcher, finishes the deferred computed tags, commits what is queued, writes the exit
+snapshot while the game's types are bound and closes the journal; after it the registry writes nothing, its scan state
+never moves (a scan it cut short stays incomplete), and `ShutDown()` writes no second snapshot.
 
 Writes are the lock holder's alone. The editor (`SEngineDesc::bAssetWriter`) takes `<project>/Local/Assets/Owner.lock`
 unless the run is read-only; holding it, the registry writes `Local/Assets/AssetRegistry.snapshot` (`/Project` and its
@@ -518,54 +529,24 @@ Both hosts hand the governing rule file's `Safety.BuilderSourceGuard` to the bui
 
 **Engine-owner mode (M4, §4.7).** `/Engine` is owner-writable when the opened project lies inside the engine checkout
 (`Templates/*`), with `FRT.bat assets <verb> --engine` (no project: that run owns `<engine>/Local/Registry`), or in the
-editor with `-Assets:EngineWritable=1`; it stays read-only for an engine that external projects use. The project's
-writer in that mode (its lifecycle repairs: `ClaimsEngineOwnership`) takes `<engine>/Local/Assets/Owner.lock`
-best-effort, after its project's, so while it is open a writing `--engine` run exits with 4: without it (another
-in-engine editor has it) `/Engine` is read-only for this process, one line says who holds it, and the project still opens; only the
-project's own lock makes a second writer exit. With it the editor passes `SAssetRegistryDesc::bEngineMetasWritable`,
-and the lifecycle repairs metas in `/Engine` through a second `CAssetWriter` on the engine root, with that root's own
-`OpJournal.log` (rolled forward at start-up), and nothing more: no `Engine.snapshot`, no journal of `/Engine`, no fences
-there, so `/Engine`'s `METAS` copies are as fresh as the last `--engine` run. AssetTool never owns both: `--engine` runs
-act on `/Engine` alone, other runs on `/Project` and its plugins.
+editor with `-Assets:EngineWritable=1`; it stays read-only for an engine that external projects use. In such a project
+File > Edit engine content writes `[Assets] EngineWritable` into the project's `Local/UserSettings.ini`, which counts
+from the next start on; take the line out to end it. The project's writer in that mode (its lifecycle repairs:
+`ClaimsEngineOwnership`) takes `<engine>/Local/Assets/Owner.lock` best-effort, after its project's, so while it is open
+a writing `--engine` run exits with 4: without it (another in-engine editor has it) `/Engine` is read-only for this
+process, one line says who holds it, and the project still opens; only the project's own lock makes a second writer
+exit. With it the editor passes `SAssetRegistryDesc::bEngineMetasWritable`, and the lifecycle repairs metas in
+`/Engine`, and the asset commands change its files, through a second `CAssetWriter` on the engine root, with that root's
+own `OpJournal.log` (rolled forward at start-up), and nothing more: no `Engine.snapshot`, no journal of the registry's
+of `/Engine`, no fences there, so `/Engine`'s `METAS` copies are as fresh as the last `--engine` run. AssetTool never
+owns both: `--engine` runs act on `/Engine` alone, other runs on `/Project` and its plugins.
 
-### The editor's Assets panel
+### The editor's panels
 
-`Editor/Source/AssetsPanel.h`: a search box in the query syntax, the positioned error when the text does not parse or
-compile, and a table of the matches (Name, Type, Path, Size, Problems) with a default limit of 500. It polls
-`GetRevision()` once per frame and runs its query again when the text changed, or when the revision moved while it is
-visible; its rows are copied text, never record ids. It only reads. The default layout docks it beside Stats; View >
-Assets toggles it. The smoke test checks it against the registry's own answer for `type:Texture`.
-
-### The editor's Asset problems panel (M4)
-
-`Editor/Source/AssetProblemsPanel.h` draws, and `Assets/Meta/ProblemList.h` (Core, so Core-Test checks it) makes, one list
-(design §12.8): `RunValidation`'s, the function `validate` prints, over every mount of the editor's registry (`validate` and
-`validate --engine` together), on a worker over a view the registry handed out - when the panel first draws, when the
-revision or the lifecycle's fix-its and providers (`SAssetRepairsStats::Changes`) moved while it shows (at most once a
-second), and while an applied fix waits for a list, shown or not. Its options are `validate`'s but for the providers: the
-lifecycle's, so no VCS is asked (no `VCS003`) in a process that writes nothing (a read-only editor, a guest: they detect
-no provider) or before detection settles. Each problem gets its asset
-(a meta's problem goes with its source, a sub-entry's with its file) and that asset's type; the list is grouped by asset
-in the registry's order and filtered by severity, code (its start, any case), type and folder (under the fold). Each
-entry has **Go to** (the Assets panel lists the asset by `$Path=`, a folder or mount root by `dir:`, a file without a record
-by its folder; since M6 a data asset or a `.frt` table row also opens in the inspector), **Open** (the file the problem names, relative to its mount's owner root,
-else the asset; disabled while it does not exist, and **Show** in Explorer instead for a file the shell would run) and **Copy line** when it has a line. Fix-its are not stored on diagnostics: `GetProblemFixIts` asks
-`CAssetRepairs::GetFixIts`, so a button applies the lifecycle's own action through `ApplyFix` - create a meta, restore the
-verified copy, relink an orphan, rename a meta to its source's case, re-GUID a copy (with its whole set), keep A alias B,
-retry what the VCS refused (VCS002), and for a lost meta "create it again" (its GUID) or, after a meta swap, "a new GUID".
-An action is disabled, with the reason, in a mount the process does not write (read-only, a guest, `/Engine` outside
-engine-owner mode). Shown and copied, never run: the provider's restore command for a lost meta (Git: `git checkout --
-<meta>`; never after a meta swap or for a new file an orphan matches, where it would duplicate a GUID or name a file the VCS
-never had), its add command for the untracked half of a `VCS003` (`File` names that half; absent under None, since FRT never
-stages), and `"<engine>\FRT.bat" assets fix --engine` for a `META001` on `/Engine` in a process that does not own it.
-`VCS004` is a message (`git lfs pull`). In the live editor `ApplyFix` only queues and returns a ticket: the lifecycle says
-when the fix ran and whether it was refused or not applied (`CAssetRepairs::GetFixResult`; a queued fix never times out),
-and once it ran the lists after it say fixed (the problem is gone) or no change (still there in a list made 30 s later).
-In a process that writes nothing (read-only, a guest) the panel lists and offers commands, and applies nothing. PATH
-renames, reference relinks, hints and aliases are M11's. The smoke test checks that the panel lists exactly what
-`RunValidation` returns with the same options (`[smoke] ok the Asset problems panel lists ...`, which `FRT.bat verify`
-requires), that a `META001` on `/Engine` offers the `assets fix --engine` command, that a read-only editor can apply none
-of its fix-its, that it draws its rows, the code filter, and Go to; it captures the panel.
+The Content Browser, Asset problems, References and the Data Browser show what the registry holds, and need no asset
+loaded. Each polls `GetRevision()` once a frame, asks again when the revision moved while it is visible, and keeps copies,
+never record ids that outlive a view. The first three have their chapters in "The editor's Content Browser and commands",
+the last one in "Data Browser".
 
 ## Types and reflection (M5, `Reflect/`)
 
@@ -774,15 +755,16 @@ Rows:
   reload keeps its records' tags as `StaleTags` until it returns.
 - **Writing.** Documents are edited only through `CDataTreeEdit` (`Reflect/DataTreeEdit.h`) and written only by
   `EmitDocument` (`Reflect/DocumentIO.h`): canonical numbers for fields with a descriptor (a scalar without one, an
-  unknown key or `$note`, keeps its source text), fields in declared order and then unknown keys as written, rows,
-  keyed arrays and string maps sorted, enums by name. Three writers use it in M5, each through the VCS and the op
-  journal: `assets resave --type|--redirected`, the dedupe's `$asset` rewrite of a re-GUIDed copy, and the `REF002` pin
-  fix-it; M6 adds the inspector's Save ("The inspector (M6)"), and M7 the two material migrations (`migrate
-  material-refs`, which writes the canonical body under a legacy header, and `migrate documents`, since M10 for input
-  files too; "The meta verbs") and the inspector's Save of a material document. None rewrites a `TYPE005` document, and
-  each leaves every other reference as read. The canonical emitter never re-texts a number in a meta either. Since M10
-  colours, vectors and transforms read each finite number as a float field does, straight from its decimal text, so a
-  float's shortest text always reads back bit for bit (through a double, a few read back one step off).
+  unknown key or `$note`, keeps its source text), fields in declared order and then unknown keys as written, rows, keyed
+  arrays and string maps sorted, enums by name. Three writers use it in M5, each through the VCS and the op journal:
+  `assets resave --type|--redirected`, the dedupe's `$asset` rewrite of a re-GUIDed copy, and the `REF002` pin fix-it;
+  M6 adds the inspector's Save ("The inspector (M6)"), and M7 the two material migrations (`migrate material-refs`,
+  which writes the canonical body under a legacy header, and `migrate documents`, since M10 for input files too; "The
+  meta verbs") and the inspector's Save of a material document. The asset commands that make a document or change a
+  reference in one write through it too. None rewrites a `TYPE005` document, and each leaves every other reference as
+  read. The canonical emitter never re-texts a number in a meta either. Since M10 colours, vectors and transforms read
+  each finite number as a float field does, straight from its decimal text, so a float's shortest text always reads back
+  bit for bit (through a double, a few read back one step off).
 
 ## Data tables, rows and the id ledger (M5)
 
@@ -835,15 +817,17 @@ Rows:
 - **A primary alias changed by a module reload** (M10) files the type's records under the new one in the refresh after the
   load, current and former names, though no schema hash changed and nothing is analyzed again.
 - **Reference checks** (Registry problems, at commit): `REF002`, a reference to a row its table lost, a warning that
-  names the key that appeared in the same change and offers the pin as a fix-it (`fix`, the problems panel's Apply; only
-  in the process that saw the row go, or from the ledger); `REF003`, a target that is not of the field's type or a
-  derived one; `DATA005` (tool builds), a target the field's `AllowedTypes` does not name; `REF004`, a cycle of hard
-  references (on each record in it); `REF009`, a hard reference in a row type or a hard row reference in a primary type,
-  with its hard closure size.
+  names the key that appeared in the same change and offers the pin as a fix-it (`fix`, "Pin row" in the Asset problems
+  panel; only in the process that saw the row go, or from the ledger); `REF003`, a target that is not of the field's
+  type or a derived one; `DATA005` (tool builds), a target the field's `AllowedTypes` does not name; `REF004`, a cycle
+  of hard references (on each record in it); `REF009`, a hard reference in a row type or a hard row reference in a
+  primary type, with its hard closure size.
 - **The id ledger** (`Assets/Meta/IdLedger.h`, opt-in with `Safety.IdLedger: true`): `Schemas/Ids.lock.yml` beside the
   project (the engine checkout for `/Engine`) records every alias, row pin, former name and consolidated GUID, `{ Retired, Canonical,
   Kind: Alias|Pin|FormerName|Consolidation }`, sorted, one line each, append-only. The owner editor appends missing
-  entries when idle and `assets fix` appends them; guests, `--ci`, read-only and scripted runs never do. A ledger behind
+  entries when idle and `assets fix` appends them; a command that takes an id or a name away ("Replace with", dropping a
+  former name, `consolidate`, `prune-aliases`) appends what is missing first and is refused when it cannot. Guests, `--ci`,
+  read-only and scripted runs never do. A ledger behind
   the live redirects is `META010`. The registry reads it at start and when it changes, so a retired id keeps resolving
   after its alias or pin is pruned, and a row id the ledger holds that no row has any more is `REF002` even with no
   referrer, on the table that answers for the id's GUID (a model's sub-asset that is gone is none). A live redirect (a meta's or a table's own) wins over the ledger's entries for the same retired id; without
@@ -1313,9 +1297,9 @@ less, because a package holds less.
 - **Anything else does not compile**, in dev exactly as in a package. What a package lacks is `COOK004`, and the message
   says what to add (``
   `Damage` is not cooked for `Arms.WeaponData`: add `meta::CookTag` ``); an EditorOnly key can't be added, and a folder, a
-  label that is not listed, free text, `ref:` and `is:` are the editor's. Of several types in the scope, one that lacks the
-  key drops out, as in the editor, and one that has it and does not cook it is an error. The scope is this executable's
-  types, so the same query compiles or fails alike in dev and in a package; a query without a type term is about the types
+  label that is not listed, free text, `ref:`, `is:` and `vcs:` are the editor's. Of several types in the scope, one that
+  lacks the key drops out, as in the editor, and one that has it and does not cook it is an error. The scope is this
+  executable's types, so the same query compiles or fails alike in dev and in a package; a query without a type term is about the types
   that assets can have, so a key that only a nested struct or an importer's settings have is unknown to it. A query that is
   wrong in itself (an unknown key, a value of another type, rows asked of `Query`) has no code. One that
   does not compile returns 0, empties the result, fills `OutError` and is logged once per message.
@@ -1324,16 +1308,17 @@ less, because a package holds less.
   table. Such a literal must name something that ships, and a path works only where the package keeps its paths
   (`Cook.PathLookup`). An id from code may be one the asset or row had before: under the GUID of a table that was
   consolidated into another, an entry of the id ledger or a redirect for the row itself decides, and without one it is the
-  row of that id in the table it became.
+  row of that id in the table it became, and so on when that table was consolidated in its turn.
 - **Order.** By the order key, then the asset's id, then the row's, since a package has no paths; the editor's queries go by
   path. An absent value sorts last, and so does NaN.
 - **`GetTag(id, &SWeaponData::Rarity, out)`** reads one cooked value without loading the asset, as the field's own type; a
   field that is not cooked is `COOK004`, said once.
 - **In dev** the view is made at the first query after a change, from the records the cook would ship for the target the
   host would package, and a commit remakes only the tables of the types it touched. Consolidated GUIDs and renamed ids are
-  resolved in it, on both sides of a comparison. The editor's own queries compare a reference as the data stores it: a
-  document that still names a GUID consolidated into another asset is not found by a Data Browser or `FRT.bat assets query`
-  term that names that other asset, while a runtime query finds it.
+  resolved in it, on both sides of a comparison. The editor's own queries keep a reference as the data stores it, and look
+  for the target under every id that leads to it: a document that still names a GUID consolidated into another asset, or a
+  row's id of before a rename, is found by a term that names that asset or row (`Upgrade=/Project/W/Carbine.frt`), as
+  `ref:` and `dep:` find it.
 - **From the command line:** `FRT.bat assets query --cooked[=<target>] "<text>"` runs a query as a package would,
   `--cooked-registry=<AssetRegistry.bin>` runs it over a package's own file, and `dump types --cooked` lists the types and
   keys that ship. `query`, `query --cooked` and `dump types --cooked` wait for every record's computed tags and fail with
@@ -2063,10 +2048,10 @@ blocks, into placed buffers. No host imports a model at run time, no package shi
 holds asset handles (module ABI 10, README's "ABI version 10"; design §14.3; M9a decisions 1-63). Every capture and
 template byte stayed as it was: the kernel reproduces the pre-M9a import bit for bit.
 
-- **Labels and Assimp's material order** (`Assets/Pipeline/Importers/GltfLabels.h`; decisions 9, 10). Under
-  `Hierarchy: Flatten` a model has exactly one built mesh, the sub-asset `mesh:#flat` (`frt.Mesh`), holding every
-  section in Assimp's `aiMesh` order; Assimp's glTF importer always appends a default material after the imported ones,
-  the sub-asset `material:#default`. Analyze declares both first, so a glTF mesh named `#flat` or a material named
+- **Labels and Assimp's material order** (`Assets/Pipeline/Importers/GltfLabels.h`; decisions 9, 10). Under `Hierarchy:
+  Flatten` a model has exactly one built mesh, the sub-asset `mesh:#flat` (`frt.Mesh`), holding every section in
+  Assimp's `aiMesh` order; Assimp's glTF importer always appends a default material after the imported ones, the
+  sub-asset `material:#default`. Analyze declares both first, so a glTF mesh named `#flat` or a material named
   `#default` collides (`CLabelMaker`'s error, no entry) and never takes a reserved label. A glTF material's label is its
   glTF name (`material:<name>`; `material:#<index>` unnamed; `#2`, `#3` for duplicates in document order), while its
   Assimp index is Assimp's retrieval order, not the document's: the default scene's nodes depth first, each node's
@@ -2077,16 +2062,16 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   build until `Hierarchy: Preserve` builds them under the same labels. An external `image:` entry has no build: its file
   has a texture record of its own (a file no importer claims is the model's companion instead), which the model's
   materials name and a reference must name (`COOK001` names the file through the entry's path edge, and gives a
-  companion's entry the text of an image with no build; aliasing such entries is M11's). Since M9c an embedded `image:`
-  entry that a built material uses through one of the five stored slots, and whose media type (its `data:` URI's or
-  `mimeType`) is PNG or JPEG, or that a Blender export wrote as a PNG or JPEG, is flagged `Embedded` and builds as a
-  texture from the Translate's `Image:<label>` value, in the colour space of its first use; an embedded image that is no
-  PNG or JPEG (KTX2, WebP) gives its slot no texture and one warning naming the type ("DCC sources (M9c)", embedded
-  images; until M9c every embedded image's slot got no texture and one `[assets]` warning). Analyze also declares what
-  the model imports as `Hard|Declared` edges from the record to `<file>#mesh:#flat`, each material Assimp imports in
-  its order and `<file>#material:#default` (a `Remap` replaces the remapped material's edge), so `refs <model>` and
-  `why` show a model's mesh and materials (fields `meshes` and `materials`), the closure walk pins them before the
-  model's `Finalize`, and the cook keeps them in `HARDDEPS`.
+  companion's entry the text of an image with no build; `REF005` reports the reference before a cook does). Since M9c an
+  embedded `image:` entry that a built material uses through one of the five stored slots, and whose media type (its
+  `data:` URI's or `mimeType`) is PNG or JPEG, or that a Blender export wrote as a PNG or JPEG, is flagged `Embedded`
+  and builds as a texture from the Translate's `Image:<label>` value, in the colour space of its first use; an embedded
+  image that is no PNG or JPEG (KTX2, WebP) gives its slot no texture and one warning naming the type ("DCC sources
+  (M9c)", embedded images; until M9c every embedded image's slot got no texture and one `[assets]` warning). Analyze
+  also declares what the model imports as `Hard|Declared` edges from the record to `<file>#mesh:#flat`, each material
+  Assimp imports in its order and `<file>#material:#default` (a `Remap` replaces the remapped material's edge), so `refs
+  <model>` and `why` show a model's mesh and materials (fields `meshes` and `materials`), the closure walk pins them
+  before the model's `Finalize`, and the cook keeps them in `HARDDEPS`.
 - **Settings** (`frt.GltfSettings`; decision 11): `Hierarchy` (`Flatten`; `Preserve` is `BUILD001` at
   `Settings.Hierarchy`, "Hierarchy: Preserve arrives with node hierarchies"), `Tangents` (`Generate`: Assimp's
   `CalcTangentSpace` fills a mesh without tangents; `Import`: such a mesh takes the kernel's default tangent frame) and
@@ -2193,16 +2178,16 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   (`GenerateCube((0.65,1.8,0.65),1)`), as the golden and the smoke's `mesh contents` lines do.
 - **Overriding a model's material** (decision 16). `SubAssets.Remap` is applied in one place, the `Model` builder's
   import table: for a remapped label the model imports the target material instead of its own `material:` sub-asset.
-  `base:`, `$asset` references and the alias index never follow `Remap`, so a document can be a model's override and
-  be based on the material it replaces. Until M11's "Extract materials" the recipe is by hand: a material document with
-  `base: { $asset: <the model's GUID>, sub: "material:<label>", path: <the model's mount path> }` and only the keys it
-  changes, and in the model's meta `SubAssets: { Remap: { "material:<label>": { $asset: <the document's GUID>, path:
-  <its mount path> } } }`. A `Remap` edit re-analyzes the record and rebuilds only the `Model` step. A `Remap` key that
-  names no label of the file keeps the importer's warning and changes nothing; a target that is no `frt.Material` (by
-  the asset type the registry holds for it) is `BUILD001` at `SubAssets.Remap.<label>`; a missing one leaves its
-  material handle null. A `<stem>_mat<N>.frt` name means nothing from M9a on: a model reads its materials from its
-  glTF, and only `Remap` overrides one (`migrate model-materials` turned Demo's 30 such documents into overrides: "The
-  meta verbs").
+  `base:`, `$asset` references and the alias index never follow `Remap`, so a document can be a model's override and be
+  based on the material it replaces. "Extract materials..." in the Content Browser makes both sides; by hand they are a
+  material document with `base: { $asset: <the model's GUID>, sub: "material:<label>", path: <the model's mount path> }`
+  and only the keys it changes, and in the model's meta `SubAssets: { Remap: { "material:<label>": { $asset: <the
+  document's GUID>, path: <its mount path> } } }`. A `Remap` edit re-analyzes the record and rebuilds only the `Model`
+  step. A `Remap` key that names no label of the file keeps the importer's warning and changes nothing; a target that is
+  no `frt.Material` (by the asset type the registry holds for it) is `BUILD001` at `SubAssets.Remap.<label>`; a missing
+  one leaves its material handle null. A `<stem>_mat<N>.frt` name means nothing from M9a on: a model reads its materials
+  from its glTF, and only `Remap` overrides one (`migrate model-materials` turned Demo's 30 such documents into
+  overrides: "The meta verbs").
 - **What game code sees** (decisions 1-7; README's "ABI version 10"). `Comp_RenderModel::Model` is a
   `TAssetPtr<SRenderModel>` (a copy is one AddRef, so a world clone shares handles and makes no slot); payloads are
   read-only, and a new mesh is `FromMesh(MakeMesh(...), material)`. A material made in code (v9's `NewShared<SMaterial>`
@@ -2242,7 +2227,7 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   writes (M9b decision 26); same-tick publication and its wait in interactive mode (asynchronous publication was
   declined, M9b decision 27); Release still links Assimp until M12's link check (registered in dev only, never called
   by a Release runtime path); and since M9b's read-only extraction a portal added after `BuildWorld` (by gameplay or an
-  editor edit) has no quad until the next `BuildWorld` (M11's add-portal command calls `BuildPortalMeshes`), an ECS
+  editor edit) has no quad until the next `BuildWorld` (nothing in the editor adds one yet), an ECS
   `Comp_Portal` has none (both affect only the debug visualization), and `STransform`'s mutable matrix scratch, which
   reads write, is outside the extraction digest (a limit for any later extraction off the main thread). M9b's other
   limits: "Geometry behaviour (M9b)".
@@ -2596,15 +2581,14 @@ configuration, as every importer does (M12's link check is to keep them out of R
   (Krita's) builds with the record's settings; one that names its space (an embedded image's) builds with the Texture
   defaults in that space. The step's label is the suffix of the sub-asset's mount path whose id is the sub-asset's. A
   file name and a label may both hold `#`: an unnamed glTF image is `image:#0`, and a name's second use is
-  `image:Albedo#2`, including the PNG Blender's exporter writes for a WebP. A sub-asset renamed with
-  `SubAssets.Renamed` keeps its old id; its label is then the first suffix that starts with `image:` (a mount path's
-  file holds no `:`), so it reads its current label's `Image:<label>`, even one holding `#image:` of its own, unless a
-  suffix of its label has that old id: a label ending in `#` and the old label (`image:Detail` renamed to
-  `image:Panel#image:Detail`) reads the old label's `Image:Detail`, which the export no longer writes, and its build
-  fails (a corner the cross-piece fix left). Another corner: a material asks for its image by the id of the slot's label, so
-  after two renames in a chain (`"image:X": "image:Old"` and `"image:Y": "image:X"`) the material that draws the new `X`
-  shows `Y`'s image, which kept the id `X` had, in dev and in a package alike. A renamed `material:` sub-asset does not
-  build at all: its step finds the material by the id of its label (`BUILD001`).
+  `image:Albedo#2`, including the PNG Blender's exporter writes for a WebP. A sub-asset renamed with `SubAssets.Renamed`
+  keeps its old id; its label is then the first suffix that starts with `image:` (a mount path's file holds no `:`), so
+  it reads its current label's `Image:<label>`, even one holding `#image:` of its own, unless a suffix of its label has
+  that old id: a label ending in `#` and the old label (`image:Detail` renamed to `image:Panel#image:Detail`) reads the
+  old label's `Image:Detail`, which the export no longer writes, and its build fails (a corner the cross-piece fix
+  left). A material asks for its image, and a model for its material, by the id that the registry gives the part with
+  that label now (`IBuildContext::GetSubAssetId`), so names may move on in a chain (`"image:X": "image:Old"` and
+  `"image:Y": "image:X"`) or change places.
 - **Builder rows.** `Texture` has a new GUID and four more globs (`PsdKernel.*`, `TranslatedImage.h` and
   `CookedContainer.*` with piece X, M8's carried rule, and `Assets/AssetId.cpp` with the cross-piece fix XF2, for the
   label's id), and the new row `Translate:Texture.Krita` globs `KritaTranslate.*`, `ZipRead.*`, `Hash/Crc32.*`,
@@ -2986,9 +2970,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   are Analyze-relevant, and the four of its own are sent to Blender by name, defaults included. The builders of a
   Blender record's `Mesh`, `Model` and `Material` steps read no glTF setting, as for a glTF.
 - **`IMP012`** (decision 32): an input outside every mount fails the export (above). The design's branch where a project
-  lowers the severity and gets the export keyed by the absolute path is not built: v1 has no way to lower a build
-  diagnostic's severity (rule files' `Validation:` applies to Analyze and scan diagnostics); it comes with M11's build
-  diagnostics.
+  lowers the severity and gets the export keyed by the absolute path is not built: a rule file's `Validation:` sets the
+  severity of the other build problems, never of this one, since a failed export has no output to go on with.
 - **Builds and labels** are the glTF ones (`GetGltfBuilds`, `DescribeGltfLabels`; "Models (M9a)"): the model, its
   `mesh:#flat`, each material Assimp imports, and each `Embedded` `image:` entry's texture.
 
@@ -3002,8 +2985,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `Pipeline/RecordBuildPlan.h`, the one function the build service and the cook ask) is no build, `IMP010`, for the
   model and every sub-asset the registry holds: each resolves to the Failed placeholder with that message (`LOAD001`
   once; `frt.Model` and `frt.Mesh` load empty until M11's cube). The editor shows the record's status and `IMP010` in
-  the Asset problems panel, the Failed placeholder's message, and the stage's `[assets] tools:` line; the Content
-  Browser badge, the "Set Blender location..." fix-it and the panel's tool line are M11's.
+  the Asset problems panel, where all such files are one group with one "Set Blender location...", as a badge on the tile
+  in the Content Browser, in the Failed placeholder's message, and in the stage's `[assets] tools:` line.
 - **`assets status`** (decision 41) prints, after its builds section, `Tools:` and one line per tool, ` Blender: <exe>
   <version>` (or `(its version is learnt at its first export)` when no export has run since the identity cache went
   cold), or ` Blender: unavailable (IMP010): <reason>`; then `Importer unavailable: none`, or one ` <path> <importer>:
@@ -3046,11 +3029,12 @@ configuration, as every importer does (M12's link check is to keep them out of R
   scan, and Analyze only when the reason changed. The rules' semantics hash keeps the rows' compile-time availability
   only, so installing Blender re-evaluates nothing else. A running host compares the tools' generation in its asset tick
   (one integer); on a change, each tool whose availability, or reason for being unavailable, differs from what the
-  resolver last saw has every record of its importers analyzed again: a `CExternalTools::Reconfigure` (M11's "Set
-  Blender location..." will call it) and a tool that cannot start twice change it while a host runs. A `.blend` whose
-  record commits with the other availability's status (analyzed while Blender was there, committed after it went, or the
-  reverse) is analyzed again by itself. A hand edit of `Local/UserSettings.ini`, and installing Blender, take effect at
-  the next start; AssetTool runs one command per process.
+  resolver last saw has every record of its importers analyzed again: a `CExternalTools::Reconfigure` (which "Set
+  Blender location..." in the Asset problems panel makes through `CBuildService::ReconfigureTool`) and a tool that
+  cannot start twice change it while a host runs. A `.blend` whose record commits with the other availability's status
+  (analyzed while Blender was there, committed after it went, or the reverse) is analyzed again by itself. A hand edit
+  of `Local/UserSettings.ini`, and installing Blender, take effect at the next start; AssetTool runs one command per
+  process.
 - **The `[Tools]` keys** (`Core/Config/Engine.ini`'s `[Tools]` section): every dev host reads `BlenderExe`
   (`Local/UserSettings.ini`, or `-Tools:BlenderExe=`, which wins), `ToolIdleExitSec` (300 s) and `ToolTimeoutSec` (600
   s), each 1 to 4294967 seconds ("The Blender bridge"); `BlenderProcesses` (1) is AssetTool's alone.
@@ -3088,8 +3072,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   external `image:` entry has no build: its file has a texture record of its own (a file no importer claims is the
   model's companion instead), which the model's materials name and a reference must name; a reference to the entry is
   `COOK001`, naming the file through the entry's path edge ("reference the image file <path> (its texture record)"), or
-  for a companion's entry with the text of an image with no build (the `COOK001` row); aliasing such entries is M11's
-  (decision 48).
+  for a companion's entry with the text of an image with no build (the `COOK001` row). `REF005` reports such a reference
+  before a cook does, and "Use the file" in the Asset problems panel makes it one to the file.
 - **FRMI v2** (decision 47). The model intermediate names each slot's texture by a mount path and a label: per slot,
   after the path, a `u32` LabelBytes and the UTF-8 label, zero-padded to a multiple of 4. An empty label means the
   file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. The
@@ -3190,9 +3174,9 @@ skip.
   (a `.glb`, or a Blender export of a packed `.ktx2`) gives that slot no texture, with a warning.
 - A hard cancel kills a busy process on the owner thread while its worker kills it too: one process stuck in the kernel
   holds both for the kill's 30 s and counts two kills.
-- A reference by a sub-asset id that the registry has never held (a fresh clone without Blender, or a first import still
-  `LabelsPending`) answers as an unknown id until M11; references by path, and sub-assets the registry holds, resolve as
-  above (decision 37).
+- A request by a sub-asset id that the registry has never held (a fresh clone without Blender, or a first import still
+  `LabelsPending`) waits for the labels or fails with `IMP010`'s text, where a document in the project names the
+  id; one that only code names (a constant with a GUID, a console command) is an unknown id until the file's first export.
 - `IMP012` has no lowered-severity branch (decision 32).
 - A linked library is cooked twice by default (inside the model and as its own model) unless a rule keeps it out
   (decision 42); and an uncooked file under the project's `Content/` (a library marked `EditorOnly`, say) is copied raw
@@ -3268,20 +3252,19 @@ skip.
   section 16-byte aligned with its own XXH3: `IDS`, `RECORDS`, `REMOVES`, `HARDDEPS`, `CLOSURE`, `ALIASES`, `PATHS`,
   `PRIMARY`, `BUNDLES`, `TYPES`, `TYPETABLES`, `ROWTABLES`, `NAMES`, `STRINGS`, `CHUNKS`. `CookId` is the BLAKE3-160 of
   `CHUNKS` alone, so two cooks are the same only when their `AssetRegistry.bin` are too. `REMOVES` is empty until M12;
-  `CLOSURE` stays empty: `HARDDEPS`, which lists cooked targets only, gives every closure (M10). `PATHS`: a path resolves
-  in a package as in dev - each record's own path
-  unless another file's path differs from it only in case, each `FormerPath` only where dev resolves it to that record,
-  and `path#key` through the table's path and its row key. `ALIASES`: every retired id that dev resolves, to what dev
-  resolves it to (since M10 both sides take the id ledger's entries): the live aliases and, with `Safety.IdLedger` on, the
-  ledger's entries ("Data tables, rows and the id ledger (M5)" says which wins); a consolidated GUID's also for each cooked
-  sub-asset and each row of a table, `{A, s}` → `{B, s}`, unless an alias names exactly that id; then each table's row-key
-  aliases (a pinned or renamed row's derived id → its id). An id that the project has an asset, a sub-asset or a row for is
-  no alias, whether that ships or not: of two rows that swapped their keys, each keeps its own id. An entry whose canonical
-  id is gone is left out, and so is one that leads to an asset or a sub-asset that does not ship. A known limit: redirects
-  are not followed through each other, so an id whose canonical asset is itself retired resolves to nothing, in dev and in a
-  package alike.
-  `PRIMARY` holds each primary asset's name and since M10 the names it had before, as further entries whose text is the name
-  it has now; a former name that dev resolves to nothing (`NAME003`) has no entry. Debug names are always written.
+  `CLOSURE` stays empty: `HARDDEPS`, which lists cooked targets only, gives every closure (M10). `PATHS`: a path
+  resolves in a package as in dev - each record's own path unless another file's path differs from it only in case, each
+  `FormerPath` only where dev resolves it to that record, and `path#key` through the table's path and its row key.
+  `ALIASES`: every retired id that dev resolves, to what dev resolves it to (since M10 both sides take the id ledger's
+  entries): the live aliases and, with `Safety.IdLedger` on, the ledger's entries ("Data tables, rows and the id ledger
+  (M5)" says which wins); a consolidated GUID's also for each cooked sub-asset and each row of a table, `{A, s}` → `{B,
+  s}`, unless an alias names exactly that id; then each table's row-key aliases (a pinned or renamed row's derived id →
+  its id). An id that the project has an asset, a sub-asset or a row for is no alias, whether that ships or not: of two
+  rows that swapped their keys, each keeps its own id. An entry whose canonical id is gone is left out, and so is one
+  that leads to an asset or a sub-asset that does not ship. Redirects are followed through each other, in dev and in a
+  package alike ("References that lead nowhere": an asset that was consolidated twice). `PRIMARY` holds each primary
+  asset's name and since M10 the names it had before, as further entries whose text is the name it has now; a former
+  name that dev resolves to nothing (`NAME003`) has no entry. Debug names are always written.
 - **What queries, bundles and names read in it** (M10). The cook writes the view that a game's runtime queries read in dev
   (`BuildCatalogView`, `Assets/Catalog/CatalogViewBuilder.h`), built when every record has its computed tags, and the mount
   makes the same `SCatalogView` of the file's bytes: one executor answers both, so a game's query gives in a package the
@@ -3355,26 +3338,157 @@ skip.
   under `Intermediate`, found by the step's builder). Verify's package step prints each package's size and texture
   bytes.
 
-## The editor's Content Browser and commands (M11)
+## The editor's Content Browser and commands
+
+Folders and assets are changed in the Content Browser: by the menu that a right click opens, by its buttons "+ Create"
+and "Import...", by a drag, and by the keys that the README's table "Asset panels" lists. "Undo" and "Redo" are in the
+Edit menu and name what they would take back or do again. A dialog comes only where there is something to ask, and the
+line at the foot of the browser says what was done, or what was refused and why. The table in "What each command writes"
+has every command.
 
 Whatever changes an asset is an **asset command**: one `SAssetCommand` (`Assets/Meta/AssetCommands.h`: a kind, the items
-it is about, its options), made alike by a menu, a key, a dialog, the smoke test and an AssetTool verb, and handed to one
-runner, `AssetCommands_T` (`Assets/Meta/AssetCommandRunner.h`, dev builds only). `RequestPlan` has it planned on a worker:
-who uses what it touches, what stays behind, what refuses it, which files it would write. A plan writes nothing; a dialog
-and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothing plans or runs is refused by its name
-("Move: not built yet").
+it is about, its options), made alike by a menu, a key, a dialog, the smoke test and an AssetTool verb, and handed to
+one runner, `AssetCommands_T` (`Assets/Meta/AssetCommandRunner.h`, dev builds only). `RequestPlan` has it planned on a
+worker: who uses what it touches, what stays behind, what refuses it, which files it would write. A plan writes nothing;
+a dialog and `--dry-run` show it. `Submit` plans it again and runs it. A kind that a build does not plan or run is
+refused by its name.
 
-<!-- M11, J: an operation of the journal: its steps, what is checked before the first write, undo, the undo folder, the Recycle Bin -->
-<!-- M11, J: end -->
+### The queue of commands and their undo
 
-<!-- M11, R: `REF001`, `REF005` and `REF006` for former row keys: when each is found and when it waits; candidates; the limits of the registry that stay -->
+- **From the plan to the file.** A plan lists files and asks for their size and time. It reads the metas and documents
+  that it would write, but it neither hashes nor copies what would be moved, copied or deleted: that is done when the
+  command runs. A command that has nothing to ask runs at once, else a dialog shows who uses what goes, what stays
+  behind, which documents are unsaved and which lines wait for an answer. `Submit` never trusts a plan that somebody was
+  shown: it plans again, and at most twice more when files change meanwhile, then it is refused. What a plan had to say
+  is told with the outcome too, for whoever saw no dialog.
+- **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
+  eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
+  next command ends. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
+- **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
+  operation, so work goes on during an import; an edit of a document whose file is about to move, go or be rewritten is
+  refused with the command's name. While git rewrites the tree, commands are refused, a check-out and "Edit source" too.
+  One command changes files of the project or of the engine, never of both; only "Save all" and "Fix all safe" go over
+  both, each file and each repair as an operation of its own.
+- **Open documents.** A command about the file of an unsaved document asks for a save first. An open document follows
+  its file and keeps its edits and its steps; the document of a deleted asset closes; one that a command rewrote is read
+  again, and its own steps start empty. A document that is edited while its save waits stays unsaved.
+- **Undo.** There is one history for the project and the session, of up to 1000 entries, whichever panel has the focus
+  (`Assets/Meta/CommandHistory.h`). The undo of a command that still runs waits for it and then undoes that one. An
+  entry whose files somebody changed since leaves the list with its reason; one that a lock, the version control system
+  or a busy tree refused stays. Reverting or closing a document takes its steps out of the history. The history ends
+  with the editor.
+- **A command of which only a part was done**, because somebody changed a file meanwhile, says so behind what it did not
+  do: "A part of it is done". Its undo takes back what nobody else has changed. Where nothing of that kind is left, the
+  line says that the part "cannot be undone" and why, and the history has no entry for it. One that stopped halfway (a
+  full disk, a crash) has to be finished or ended first, with "Retry" or "Abandon" in the Asset problems panel. The
+  edits that were made to an open document since then stay.
+- **During Play** the edits of assets are kept when you stop; the changes of the world are not. The editor says so once.
+- **Closing the editor** waits until no command waits or runs. "Close now" waits only for the operation that is writing
+  at that moment. What had not begun is dropped, the other files of a "Save all" or a "Fix all safe" too: no journal has
+  it, so the next start does not do it either. Unsaved documents are asked about all the same. Only an operation that
+  did not end, as after a crash, is finished at the next start ("An operation of the journal").
+
+### What each command writes
+
+Every file is written, moved or deleted together with its `.meta`, as one operation of the journal ("An operation of the
+journal"). "Undo" says whether the command is an entry of the history. A **part** of a file, in the menus, the messages
+("part of Sponza.gltf") and here, is a sub-asset of it: a mesh, a material or an image of a model.
+
+| Command | What it writes | What refuses it | Undo |
+|---|---|---|---|
+| **Create**: a material, a data asset, a data table, an input action, an input action map; "Open folder rules" in a folder that has none | the `.frt` document with its `.meta`; the folder's `Assets.yml` | a name that is taken there, in any case; one that not every platform takes, that is too long, or under which the file would be no asset | yes |
+| **New folder** | the folder | the same | yes |
+| **Import...**, and files dropped from the Explorer | copies of files and folders from outside the mounts, a glTF with the files that it names beside it, each asset with a `.meta`. A `.meta` that lies beside the file outside comes along; a GUID in it that is known here, or that the id ledger has retired, is replaced by a new one | a taken name, until somebody chooses "Keep both", "Replace its contents" or "Skip"; for its line alone a URI that leaves the glTF's folder, or a broken `.meta`. Nothing is replaced behind a link | yes |
+| **Rename**, **Move** | the files at their new place, with their metas, companions and rule files. A meta keeps the old path (`FormerPaths`), a primary asset's also the old name (`FormerNames`); a path or name that comes back leaves its list. No referrer by GUID is written | a taken name; a folder that would change in case alone; a move to another mount (duplicate it there); a place where the asset would be none | yes |
+| **Duplicate** | copies with GUIDs of their own, under the next free name (`Rifle_1`). What the copied files say of one another, by GUID, path or name, they say of the copies | a place that this process does not write | yes |
+| **Delete...** | nothing: the files go to the Recycle Bin with their metas. A file beside an asset, or in a folder below it, that is no asset and that nothing else uses goes too, as a glTF's `.bin` does, and the dialog names it. Assets stay, also those that only the deleted one used, as a model's textures. Who uses what goes is named and left as it is: a reference leads to nothing then (`REF001`), and so does a use in the source code (`REF008`); of an image that a glTF names, its importer reports it. Where the id ledger leads on from what goes, or another asset had its name or path before, a reference leads to the asset that the dialog names | a file that somebody holds open, or that the Recycle Bin does not take | yes |
+| **Delete...** with "Replace with" | the second asset's `.meta`, which takes over all by which the first was found: its GUID and `Aliases`, its path and `FormerPaths`, its primary name and `FormerNames`. The first goes to the Recycle Bin. No referrer is written | two types; a part or a row that somebody refers to and that the second asset lacks or has under another id; a source file that cannot be read, since it may name what goes | yes |
+| **Replace references...** | the referrers that are ticked, each reference to the first asset now to the second. The first stays | a CSV cell, the source code, a glTF's URI and a bare path or name, each listed with its line: change it there | yes |
+| **Refresh references** | the `path` beside each GUID, the GUID of an asset that took another one over, a row's former key: today's, in the asset and in what refers to it | an asset or a folder that is not there any more, or a selection in both engine and project. One file does not stop the others: one that cannot be read or written, that has changed since it was read, that a newer engine wrote, or that lies where this command does not write stays as it is and is named. A bare former path or name is listed, since only a person can say what it shall be | yes |
+| **Extract materials...** | for each ticked `material:` part of a model a `.frt` material that holds only its `base:`, and `SubAssets.Remap` in the model's meta. The model looks the same until somebody changes the file. A material without a name gets its number (`Sponza_3.frt`) | a part that has its file already, the material that the engine adds to a model without one, a model whose parts are not known yet | yes |
+| **Confirm rename...** | `SubAssets.Renamed` in the meta of a model or a CSV table: the old label leads to the new one, and the part's lines in `SubAssets.Remap` and `SubAssets.Overrides` go along. A part that has its first name again needs no line, and its line goes | a `.frt` table: its rows keep their id with a `$id` pin | yes |
+| **Rebuild every time** | a new `RebuildNonce` in the meta | a meta that a newer engine wrote | yes |
+| **`Drop <name>`**, the fix-it of `NAME003` | the asset's `.meta`, without that former name | a name by which a file still finds the asset, that a file or the source code still says, or that a file which cannot be read may say. The message names the file | yes |
+| An **edit** of a field, in the inspector or by a fix-it of the Asset problems panel ("Clear", "Drop the field") | nothing before the document is saved. A fix-it saves it at once, unless the document has other unsaved changes | a document that is read-only ("The inspector") | yes, in the open document: the file changes with the next save |
+| **Save**, **Save all** | the canonical bytes of the document | a file that changed on disk since it was read: "Revert" in the inspector takes that version | no |
+| A repair of the lifecycle in the Asset problems panel: those of `META001`-`META009` and `VCS002`, "Pin row"; "Fix all safe" | what the lifecycle writes ("The meta lifecycle's runtime") | what the version control system refuses | no |
+| A repair of a use in the source code | the GUID and the path in the `FRT_ASSET`, no other byte of the file | a file that changed since the scan, a read-only one, a use that no GUID can name | no |
+| **Rebuild**, **Retry build** | nothing under a content folder: the build's output in the derived-data cache | an asset that nothing builds here | no |
+| **Edit source**; a check-out | nothing: both ask the file's own version control system, and add the half of a pair that is not tracked. Edit source then opens the file with the program that the system has for it | the refusal of version control, in its words, and then nothing is opened; a program file, which would be started | no |
+
+More on some of them:
+
+- **A file that the engine writes keeps no `#` comment**, whether it is a `.frt` or a `.meta`, and whether a command, a
+  repair or a save writes it. So a rename or a move takes the comments out of an asset's `.meta`, where the old path is
+  noted. What shall stay in a document stands under `$note`. The commands on references, "Replace with", "Extract
+  materials...", "Confirm rename..." and `Drop <name>` name the files that lose comments, in their dialog or with what
+  came of them, and so do their verbs; the others do not. An undo brings back the file that was replaced, with its
+  comments; that of an edit does not.
+- **Moving what is used by its path.** Whatever names a moved file by its GUID goes on finding it, and so does a file
+  that names it by its path, as a glTF does its images: the old path leads to the asset, whose `.meta` keeps it
+  (`FormerPaths`). It is a glTF that moves without its images that loses them, since it looks for them from its new
+  place. The dialog of a move names both: the files that use by its path what moves, and those that would stay behind.
+  "Move together" takes all of them along, what those name in turn, and so on, and it says beforehand how many files
+  that is; "Move anyway" moves only what was chosen, and stands alone where nothing but the source code uses it. The
+  dialog of a rename names the users too, and has "Rename anyway" alone: they keep working through the old path.
+- **"Replace its contents"** on an import leaves the asset that is here who it is, and what comes with the file refers to
+  that one.
+- **Rebuild** builds an asset once more from the inputs of now, a model's import first, and compares every value with the
+  stored one: "identical", with the time in the builders, or `BUILD002` and the new output, which takes the place of the
+  stored one for everything that read it, or that there was nothing to compare with. A Rebuild that fails changes nothing,
+  and one that cannot start says why. Several parts of one file that are rebuilt together share one import.
+- **Rebuild every time** puts the nonce into the key of every step of the file; taking it out finds the earlier output.
+- **Two extracted materials of one model** can replace each other.
+- **Confirm rename** applies `SubAssets.Renamed: { <new>: <old> }` as one map: names may move on or change places, and the
+  order of the entries means nothing.
+- **A command that takes an id or a name away** ("Replace with", dropping a former name, `prune-aliases`) waits while a
+  source file cannot be read or while an open document is unsaved that may still say it. Its redo looks again who uses
+  what would go, and is refused while somebody does. With `Safety.IdLedger` on, a former name that only the ledger keeps
+  goes with its asset: it finds the one that took over, and after an undo the old one again. An undo takes nothing out of
+  the ledger, and the names lead home all the same, since the metas are asked first.
+- **An old GUID or path of an asset that another one took over** is good for references, not for commands: "Delete",
+  "Move" and the like say what it was made into and do nothing.
+
+### An operation of the journal
+
+Every change of files that belongs together is one operation (`Assets/Meta/OpJournal.h`): its steps are planned first,
+written to `Local/Assets/OpJournal.log` and flushed, and only then run. A step writes a file (its bytes are in the
+journal), copies one, moves one, sends one to the Recycle Bin, makes a folder, or removes a folder that is empty. After
+a crash the next start finishes the operation; each step can run twice without harm.
+
+- **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
+  deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
+  whole operation is planned again. At the very moment when a file is replaced it still has to be the one whose
+  bytes were compared, by its identity, size and time (`platform::WriteFileIfUnchanged`), and one that another program is
+  writing is waited for about a second.
+- **What is asked before the first write.** Whether each file that is moved, replaced or deleted can be opened for that
+  now; whether the volume of each deleted file has a Recycle Bin and the file fits into it; whether a new path is short
+  enough for the Recycle Bin (259 characters on Windows); whether the operation fits into the journal. One "no" refuses
+  the operation and names the file. A file whose path is past the limit already may be moved, and gets its meta.
+- **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
+  the first file and the number of the others, with the system's own message.
+- **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" runs the rest
+  of it. "Abandon" ends it where it stands: it writes nothing and lists the steps that were not done. While one waits,
+  nothing else is written in that root. A journal that a newer engine wrote is left alone, and nothing is written in
+  that root until that engine has finished it. A journal that is damaged in the middle (whole records behind one that
+  does not read) stops the writing too: look at the files, then abandon the operation. Nobody can list what it had not
+  done.
+- **Finished later.** A file that somebody saved or put there in the meantime stays as it is, and the outcome names it
+  with the reason. When the meta that was to take an identity over is one of them, the file whose identity it is stays
+  too, in a redo as well. An operation that was refused with nothing done is never run later.
+- **The files kept for an undo.** Before a command of the editor replaces or deletes a file, it keeps the file in
+  `Local/Assets/Undo/<operation>/`, as a second name of the same file where the file system can, which costs no space,
+  else as a copy. The undo is an operation like any other, so a crash in the middle of it is finished too. It never
+  takes later work away: a file that was saved since makes the undo refuse, by name, with nothing written. What is kept
+  goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A program that
+  writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses.
 
 ### References that lead nowhere
 
 - **The three codes.** `REF001` is a declared reference that resolves to nothing. `REF005` is one whose asset is there
-  without the sub-asset it names. `REF006` says, besides what it said before, that a path names a row by a key the row had
-  once. All three are the registry's, made at the commit that breaks the reference and taken back by the one that repairs
-  it. They stand on the record that refers, at the field that does.
+  without the sub-asset it names. `REF006` says that a reference still leads to its asset, but through a former id, path
+  or name, or through a key that a row had once. All three are the registry's, made at the commit that breaks the
+  reference and taken back by the one that repairs it. They stand on the record that refers, at the field that does.
 - **Not before the initial scan is over.** Until then a missing file may only be unread, so the registry holds the three
   back and computes them once, at the scan's end (`CRegistryStore::CompleteInitialScan`): one revision when there are any,
   none otherwise. A start from a snapshot does the same, since no snapshot stores a registry problem. A row that its table
@@ -3404,13 +3518,13 @@ and `--dry-run` show it. `Submit` plans it again and runs it. A kind that nothin
   message of `REF001` names the first of them, and is made again when an edit changes which one that is. For another
   asset at the very path it asks after the `.meta`: the file has another id than the reference holds, as after a `.meta`
   that was not committed.
-- **An id of a sub-asset that the registry does not know waits.** A reference by id carries a hash, so the engine finds the
-  file through the documents that name the id. While that file's labels are pending, a request for the sub-asset stays
-  Loading and asks for the export, and so does an asset with a hard reference to it; a blocking load waits for all of it.
-  When the importer is unavailable (`IMP010`) or the export fails, the load fails with that text. A bundle never fails for
-  one of its members: a request for primary assets leaves such a sub-asset out, says why in the log, asks for the export and
-  takes the sub-asset in when it comes. An id that no document in
-  the project names (a constant in the code, a console command) is an unknown id at once, as before.
+- **An id of a sub-asset that the registry does not know waits.** A reference by id carries a hash, so the engine finds
+  the file through the documents that name the id. While that file's labels are pending, a request for the sub-asset
+  stays Loading and asks for the export, and so does an asset with a hard reference to it; a blocking load waits for all
+  of it. When the importer is unavailable (`IMP010`) or the export fails, the load fails with that text. A bundle never
+  fails for one of its members: a request for primary assets leaves such a sub-asset out, says why in the log, asks for
+  the export and takes the sub-asset in when it comes. An id that no document in the project names (a constant in the
+  code, a console command) is an unknown id at once.
 - **An asset that was consolidated twice.** An id that leads to an asset which was itself consolidated away leads on to the
   one that is there, through metas and the id ledger alike, in the editor and in a package: at most 32 steps, and a circle
   leads to nothing. A sub-asset or row goes with its asset, from one to the next: it is the one with the same part of the id
@@ -3436,20 +3550,30 @@ Known limits of the registry:
 7. A validator's lookup by primary name returns 64 bits of an id, and one that finds nothing reads every alias.
 8. Two files whose paths differ only in case (`PATH001`) may resolve differently after another order of the same edits.
 
-<!-- M11, R: end -->
+### Build problems, and building once more
 
-<!-- M11, B: Rebuild, the nonce, Retry, a tool set anew, build problems, a renamed `material:` sub-asset -->
-<!-- M11, B: end -->
+- **Build problems** are listed for as long as the build fails, with the severity that the folder's `Validation:` gives
+  them, each at the asset that it is about: an asset that fails on an input says which, and the input says why. They end
+  when the source, an input or an input's output changes, and are never stored on their own; `validate` does not list
+  them. An unsaved edit that does not build is one too while the last good output is used; it is built again when
+  something else is mended. No rule changes the severity of `IMP012`.
+- **"Retry build"** builds what failed or crashed once more; a step that crashed is not tried again by itself.
+- **Another Blender.** "Set Blender location..." checks the program first (its name, a version that the bridge takes, the
+  glTF exporter), then saves it in `Local/UserSettings.ini`, and it is used without a restart. Exports that wait or have
+  failed run with the new one, or fail with `IMP010`. The one that runs ends under the old one, and if it fails, the new
+  one is asked.
+- **A renamed part of a model builds under its new label**, a `material:` part too, however its line in
+  `SubAssets.Renamed` chains with others.
 
-<!-- M11, N: the source scanner, `REF008`, `REF010`, the rewriter of references. The row of `scan-code` goes after `fix`'s in the verb table, and in the table of `--json`'s lines -->
-**What the source code names.** Game code names an asset with `FRT_ASSET` (`Assets/AssetRefConst.h`), and no registry
-edge says so: the source scanner (`Assets/Meta/CodeUseScan.h`, dev builds only) reads the C++ files of the project's
-`Source/`, or of the engine's `Core/Source/` for the engine (`--engine`; the editor's table has both when it may write the
-engine's metas). It reads tokens, not C++: a use in a comment, a string or a raw string is none, one in an `#if 0` is one,
-and an argument that is no string literal (a named array, a macro's parameter) is not found. **Neither is a path in a plain
-string literal**: whoever deletes or renames an asset is told so. No link is followed, and a file in UTF-16 that has the
-macro in it counts as one that cannot be read. `Assets/Meta/CodeUses.h` says which asset a use leads to and what is wrong
-with it:
+### What the source code names
+
+Game code names an asset with `FRT_ASSET` (`Assets/AssetRefConst.h`), and no registry edge says so: the source scanner
+(`Assets/Meta/CodeUseScan.h`, dev builds only) reads the C++ files of the project's `Source/`, or of the engine's
+`Core/Source/` for the engine (`--engine`; the editor's table has both when it may write the engine's metas). It reads
+tokens, not C++: a use in a comment, a string or a raw string is none, one in an `#if 0` is one, and an argument that is
+no string literal (a named array, a macro's parameter) is not found. **Neither is a path in a plain string literal**:
+whoever deletes or renames an asset is told so. No link is followed, and a file in UTF-16 that has the macro in it
+counts as one that cannot be read. `Assets/Meta/CodeUses.h` says which asset a use leads to and what is wrong with it:
 
 - `REF008`: nothing. No asset has the GUID, or took one over that had it (whatever the path beside it leads to: at run time
   a constant with a GUID resolves by it alone), or a path alone is no asset's and was none's;
@@ -3471,24 +3595,16 @@ into the macro and no other byte of the file, while the file still has the conte
 refused. It is no operation of the journal and has no undo here: undo it in your code editor. A use that no GUID can name
 (yet) stays as it is, and so does one of `REF008`: what that shall name only a person can say.
 
-| Verb | What it does |
-|---|---|
-| `scan-code [--fix] [--dry-run]` | every use of `FRT_ASSET` in the project's `Source/` (with `--engine`, in `Core/Source/`) with its place, its form and the asset it names, then the problems, with the severities that the rule files' `Validation:` gives them. `--fix` writes the right GUID and path into the uses of `REF010` and `REF006` and lists those it left, each with the reason; with `--dry-run` it only says so. It takes no writer lock, so it runs beside an open editor. Exit 1 for an error, a `REF008` unless the rules make it an info, a whole asset's use that could not be fixed and a file that could not be read; with `--ci` for any warning |
+### How a reference is rewritten
 
-| Verb | `--json` lines and fields |
-|---|---|
-| `scan-code` | with `--fix`, one `{"kind":"left"}` per use left (`file`, `line`, `column`, `why`) and one `{"kind":"fix"}` per use written (`file`, `line`, `column`: where it was; `guid`, `path`: what it says now; `dryRun`), then one `{"kind":"use"}` per use (`file`, `line`, `column`, `form`: `guid` or `path`, `guid`, `path`: as written; `asset`: the mount path of what it names, else ""; `code`), one `{"kind":"problem"}` per problem (as `validate`'s; `field` is the whole place), `{"kind":"summary"}` (`verb`, `files`, `uses`, `dead`, `pathOnly`, `stale`, `fixed`, `refused`, `unread`, `dryRun`, `clean`) |
-
-**The one rewriter of references** is `RewriteReferences` (`Assets/Meta/ReferenceRewriter.h`). Whatever changes a reference
+The one rewriter of references is `RewriteReferences` (`Assets/Meta/ReferenceRewriter.h`). Whatever changes a reference
 in a YAML asset or a meta uses it: the dedupe's new GUIDs (in a document's `$asset` and a meta's `SubAssets.Remap`), the
 hints that `migrate` refreshes, and every command on references. It works on the document's tree, without the types: a map
 with `$asset`, and its `sub`, `row`, `id` and `path`. A change is of one reference (this GUID with this sub-asset or row
 becomes that) or of every reference to an asset; a reference is changed once, so two assets can change places; a hint is
 refreshed where there is one and never added; a `$note` is not looked into. It names what it had to leave: a malformed
 reference to the asset, a new target that no reference can say, or a hint that is no text.
-<!-- M11, N: end -->
 
-<!-- M11, Y: the status table, `$Vcs` and `vcs:` -->
 ### Version control status (`Assets/Vcs/VcsStatusTable.h`)
 
 The editor knows the state in version control of every file of every mount whose provider is not None: `clean`,
@@ -3532,57 +3648,198 @@ keeps the snapshot, so whoever shows its result compiles again when `UsesVcsStat
 fills it with one `QueryTermRange_D` per term, option and group, in the text's order: its bytes, the group it lies in and
 which `or` alternative of it. `CutQueryTerms` gives the text without some of them, together with an `or` or a group that
 has nothing left, and the others as they were written.
-<!-- M11, Y: end -->
 
-<!-- M11, W: the tile, the query bar, the asset picker, the reference cell, the dialogs -->
-<!-- M11, W: end -->
+### The Content Browser
 
-<!-- M11, C1: the runner, the history, create, import, move, duplicate, delete, save. The rows of `move`, `delete` and `duplicate` go after `new-meta`'s in both tables -->
-The verbs about whole files make the command that the browser's menus make. An asset or folder is named by its mount path, its
-path on disk or, an asset, its GUID. Where something goes is a folder when it is one, ends in `/`, is a mount or is there for
-several things, and what comes keeps its name in it; else it is the new path. An asset goes nowhere where it would be none,
-as under a name without its extension, which a folder that is not there yet has when the `/` is forgotten. Each verb plans the
-command and names what a dialog would show: who uses a file that goes, what stays behind although one that moves names it by
-its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists the steps too and writes nothing,
-is for whoever wants to see it first. It takes the writer lock like the verb itself, so neither runs beside an open editor or
-with `--ci`. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0 done, 1 refused or not
-applied, with the reasons, 2 for arguments that name no such command, 4 while another process owns the mount.
+`Editor/Source/ContentBrowserPanel.h` puts it into the editor; what it draws is `UI/Assets/AssetBrowser.h`
+(`ui::AssetBrowser_T`), and what it decides without drawing is `Assets/Browsing/` (`FolderTree.h`, `BrowserList.h`,
+`BrowserActions.h`), so Core-Test checks both without an editor. Left is the tree of all mounts and folders, each with
+the number of assets below it; right are the folders and assets of the folder that the breadcrumb names, as tiles or, at
+the slider's left end, as a list. The README's table of the editor's keys has its keys.
 
-| Verb | What it does |
+- **The folder stands in the breadcrumb alone.** An empty search field asks for `dir=<folder>`: that folder, with its own
+  folders first. Any text searches it and everything below (`dir:<folder>`), and each match says where it lies. A `dir:`
+  that is typed as a term of its own moves into the breadcrumb with Enter, or when the field is left (an `or` may come
+  after any word, so not while it is typed); one inside `or` or in brackets stays, the breadcrumb says "several folders",
+  and nothing can be made there. "All" is above the mounts. While a search cannot be read, what the last one found stays
+  listed.
+- **What opens.** Enter or a double click goes into a folder, opens a data asset or a material in the inspector, and
+  lists the rows of a table in the Data Browser. A file without a panel of its own, such as a texture or a model, does
+  not open: "its settings are in its .meta file for now".
+- **The order** is the list's own, until a search names one: `order:` comes first, and a click on a column takes it out
+  of the text again. A saved search brings its order as such a term, so the list's own order is there again after it.
+- **Selection is shared** with the inspector and the Data Browser (`Assets/Browsing/AssetSelection.h`). The release of the
+  mouse selects, not the press, so an asset can be dragged into a field of the inspector while that shows something else.
+  Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 not shown)". A command for
+  several assets is judged by all of them, never by the one with the focus. Opening a folder selects nothing in it.
+- **Every change of files is an asset command**: Create, Import, Rename, Duplicate, Delete, Move and the rest go to the
+  command runner, which plans, asks where there is something to ask, runs them and can undo them. What cannot be done is
+  grey and says why, and a key that does nothing says why too. A name is checked with every letter by the rules that the
+  command applies later, and that of an asset which is found by its name (`Weapon:Rifle`) by all assets of its alias,
+  wherever they lie. What a command made is selected when it is there, a new or copied folder as one thing
+  (`AssetCommandOutcome_D::Assets` and `Folders`); a command that ended while the browser was hidden changes no selection.
+- **Folders are known by their path alone**, so the browser follows them: a move by a command, an undo and a redo through
+  what the command says it moves (`AssetCommandOutcome_D::Moved`, there from `Submit` on and true once it is `Applied`),
+  one that was made in the Explorer or by version control through an asset that was in the folder
+  (`Assets/Browsing/FolderTrails.h`; the folder tree names one for each folder). A folder that was there for more than a
+  minute is nobody's new name. The folder that is shown, the open ones, the selected ones, a name that is being typed and
+  the folder for which files are being picked go along (`FollowStep` in `Assets/Browsing/FolderSteps.h`).
+- **Drags** say what the release would do ("Move 3 assets to /Project/Props", with Ctrl "Duplicate ..."), or why it does
+  nothing. Nothing is moved between the project and the engine: such a drag is refused without Ctrl, and with Ctrl it
+  copies. Into a folder that is read-only neither works. A copy comes to where it was let go, under its own name or the
+  next free one. More than 20 assets, or a folder, go through the Move dialog; where files that the asset uses by path
+  would stay behind, it names them and says how many "Move together" takes along. Files from the Explorer are imported;
+  those that already lie in the project are moved.
+- **The letter on a tile** is the state of the source and its `.meta` together, as `$Vcs` says it. It comes with the next
+  answer of version control, at most one in `VcsSettleMs`, so after a command, and longer after a row of them, it can be
+  the one from before.
+- **Saved searches** are the Data Browser's views without columns, in the same `Local/Editor/DataViews.yml`.
+- **What is remembered** is in `Local/Editor/AssetEditor.yml` (`EditorAssetState_D`): the folder (`/` for "All"), the
+  tiles' size, the list's order, the open folders. Folders that are gone are forgotten at the end of the first scan.
+  Nothing of it is written in a scripted run.
+- **"Explain settings"** shows where each import setting of a file comes from: the engine's default, a rule with its file
+  and line, or the `.meta` (`Assets/Browsing/SettingsReport.h`; `FRT.bat assets explain` prints the same).
+- **"Copy C++ reference (with GUID)"** gives the `FRT_ASSET` for the source code. "Copy C++ reference (path only)" gives
+  the one with the path alone, which `REF010` then warns about.
+
+The folder tree and its counts are made on a worker, once for a revision (`FolderTreeFeed_T`); the panel draws the last
+one until the next is there. It polls `GetRevision()` once a frame, and its lines are copies, never record ids that
+outlive a view. Content Browser, Data Browser and References are tabs beside Asset problems, also in a layout that was
+saved before one of them existed. The smoke test checks what the browser finds with `type:Texture` against the
+registry's own answer (`[smoke] ok the Content Browser finds ...`).
+
+### Picking an asset, and references in the inspector
+
+- **Ctrl+T opens any asset**: type a part of its name, Enter opens it, Ctrl+Enter shows it in the Content Browser, and
+  so does Enter for one without a panel of its own. The picker (`UI/Assets/AssetPicker.h`) takes the same text as every
+  other search field and lists the assets that were picked last above all others.
+- **A reference is one line** in the inspector (`UI/Assets/ReferenceCell.h`): the picture, the name and the type of what
+  it leads to. A click opens the picker, with only what the field takes; the arrow goes to the asset, the cross clears
+  the field. An asset can be dropped on it, Ctrl+C and Ctrl+V copy and paste a reference, and Ctrl+click turns the line
+  into a field for a typed name: a mount path with an optional `#label`, `Alias:Name` or `DataTable:T#Row`; "None" or
+  nothing for no asset. What the field does not take changes nothing and says why.
+- **A reference to something that is gone** stands in red with the path it had, "Locate", which opens the picker at what
+  may have become of it, and "Clear".
+
+### The Asset problems panel
+
+`Editor/Source/AssetProblemsPanel.h` draws, and `Assets/Meta/ProblemList.h` (Core, so Core-Test checks it) makes, the
+list: what `validate` lists (`RunValidation`, over every mount of the editor's registry, `validate` and `validate
+--engine` together), and beside it what fails to build now, what the last cook left out, and operations that did not
+end. A cook in a terminal is noticed within some seconds.
+
+- **The list** is made on a worker when something that it depends on changed while the panel shows, at most once a second.
+  Failed builds are asked for at most four times a second, and only while the panel shows or a fix of one is under way.
+  `VCS003` comes from the status table of version control, so the panel asks no provider itself. "Run validators" makes
+  the whole list again, with what the project's own validators say; a file that changed does it by itself.
+- **It filters** by text (what a line says, its field, its code, the name or path of its asset or file), severity, type
+  and the browser's folder, and groups by asset, or by cause where one fix helps many files ("Blender is not available",
+  137 files). An operation that did not end stands first, then the groups with an error, with a warning, and the rest;
+  within each by path, those of a cause last. A group stays open or closed as the user left it, whatever the filter
+  leaves of it.
+- **"Go to"** (Enter, a double click) opens the asset or the row of the problem in the inspector, a table as a list of
+  its rows in the Data Browser, and a source or rule file in the program that the system has for it. The inspector does
+  not scroll to the field: the line of the problem names it. The Content Browser comes to the front only for what has no
+  panel of its own: a texture, a folder (that one is opened), a file that is gone (its folder). "Show in the browser"
+  and all buttons of the line are in its menu too.
+- **Each fix-it is a command** of the table in "What each command writes", so it can be undone where that says so:
+  "Clear" is an edit, `Rename to <name>` a move, "Pin row" a repair (`GetProblemFixIts`; nothing is stored on a
+  diagnostic). One that asks nothing is submitted at once; the line says "fixing..." until a newer list no longer has
+  the problem, or the reason stands under it. A fix in a document is saved at once, unless the document has other
+  unsaved changes. Several fixes of one document are made and saved one after another. A fix is refused where the field
+  has another value by now, where the project no longer has the problem, where the asset that it names is gone, and
+  while another file with the same id is open. When the document cannot be saved, the change is taken back, unless
+  somebody edits the document as well. A broken reference that a row has from the defaults of its table is changed in
+  the row. A grey button says why, and what to do about it: in a mount the process does not write (read-only, a guest,
+  `/Engine` outside engine-owner mode) every command is grey.
+- **"Fix all safe"** does what `validate --fix` does.
+
+| Code | What is offered |
 |---|---|
-| `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). What names a file by its path alone, as a glTF does its images, loses it when only one of the two moves: `--together` takes both |
-| `duplicate <asset\|folder>... [--to=<path>] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. The original may lie in a mount that the run only reads, as `/Engine` for a project's |
-| `delete <asset\|folder>... [--dry-run]` | to the system's trash, through the version control system, with the metas. Whoever refers to them is named and then has a reference to nothing (`REF001`), or, where the id ledger leads on from what goes (it was consolidated once, and that was undone) or another asset had the name or the path before, to the asset that a note names: `consolidate` puts another asset in the place of one that is still used |
+| `REF001` | `Use <name>` or "Use the asset at that path", up to three assets that the reference may have meant and that the field takes; "Clear" |
+| `REF005` | "Confirm rename...", or for a model's image that lives in a file of its own "Use the file". The rename of a part that the settings of the file make (`variant:`) cannot be confirmed |
+| `REF002` | "Pin row", or "Clear" where the row is gone for good; for a CSV table "Confirm rename..." |
+| `REF006`, `REF010` | "Refresh its references"; for a reference by a path without an id "Write its id and path"; in the source code "Write its GUID" |
+| `TYPE003` | "Drop the field", or "Copy the line for the code" (`meta::FormerNames`) |
+| `NAME003` | `Drop <name>`, the former name |
+| `PATH001`, `PATH002` | `Rename to <name>`, a free one that every platform takes |
+| `IMP010` | "Set Blender location...", once for all files that need it |
+| a failed build | "Retry build", also of a part of a model alone |
+| an operation that did not end | "Retry" or "Abandon" |
+| `META001`-`META009`, `VCS002` | the lifecycle's own repairs: create a meta, restore the verified copy, relink an orphan, rename a meta to its source's case, give a copy a new GUID (with its whole set), keep A alias B, try again what the VCS refused; for a lost meta "create it again" with its GUID or, after a meta swap, a new GUID |
+| `VCS003` | "Check out", which adds the half that is not tracked. Under Git nothing is staged from the editor: the command that adds it is offered to be copied |
 
-| Verb | `--json` lines and fields |
-|---|---|
-| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`) |
-<!-- M11, C1: end -->
+Shown and copied, never run: the provider's restore command for a lost meta (Git: `git checkout -- <meta>`; never after a
+meta swap or for a new file an orphan matches, where it would duplicate a GUID or name a file the VCS never had), its add
+command for the untracked half of a `VCS003`, and `"<engine>\FRT.bat" assets fix --engine` for a `META001` on `/Engine` in
+a process that does not own it. `VCS004` is a message (`git lfs pull`).
 
-<!-- M11, C2: consolidate, replace, refresh, prune, extract, confirm a rename. The rows of its verbs go after `resave`'s in both tables -->
-| Verb | What it does |
-|---|---|
-| `replace <asset> <with> [--skip-unwritable] [--dry-run]` | every reference to the first asset becomes one to the second, which has to have what is referred to, of the type that the referrer wants; the first asset stays as it is. An asset is a mount path (with `#label` for a sub-asset or a row), a path on disk or a GUID, also one that nothing has any more (`REF001`). A GUID or a path that another asset took over is refused, with the name of that one: what was meant for the one that went is not done to the other (as `<with>` and `<into>` it is taken). Refused before the first write, with a line for each, where a referrer cannot be rewritten: a cell of a CSV table and the source code (each with its line), a glTF's URI, a bare path or name; `--skip-unwritable` leaves those as they are and changes the rest. A file that has changed since the registry read it waits: nobody has looked at what it refers to now |
-| `consolidate <asset> <into> [--dry-run]` | the first asset goes to the trash, and the second takes over all by which it was found: its GUID and `Aliases`, its path and `FormerPaths`, its primary name and `FormerNames`. No referrer is written. Refused for two types, for a meta that is broken or a newer engine's, and where somebody refers to a sub-asset or row that the second does not have, or has under another id, or by an id that a row had before which does not lead to it there: replace those references first (the first five are named). Does not run while a source file cannot be read: it may name what goes |
-| `fix-hints [paths] [--dry-run]` | the `path` beside each GUID becomes the asset's of today, in the files and folders named (default: every mount of the run) and in what refers to them; a second run changes nothing |
-| `fix-references [paths] [--dry-run]` | `fix-hints`, and whoever refers by a GUID that another asset took over, or by a row's former key, refers by today's (`REF006`). A bare path or name that is a former one is listed: only a person can say what it shall be |
-| `prune-aliases [assets] [--dry-run]` | takes out of a meta's `Aliases` what no file of the mounts and no `FRT_ASSET` says any more (default: of every asset that has some), and says of each that stays who still has it, or cannot be read and may, or to which other asset the id ledger would lead without it. Does not run while a source file cannot be read. With `Safety.IdLedger` on the id ledger gets what it lacks first, and nothing is pruned when that fails |
+The smoke test checks that the panel lists exactly what `RunValidation` returns with the same options (`[smoke] ok the
+Asset problems panel lists ...`, which `FRT.bat verify` requires), that a `META001` on `/Engine` offers the `assets fix
+--engine` command, that a read-only editor can apply none of its fix-its, that it draws its rows, the code filter, and "Go
+to"; it captures the panel.
 
-All five take the writer lock, and with `--dry-run` print the plan and write nothing. Exit 1 when the command was refused.
+### References
 
-| Verb | `--json` lines and fields |
-|---|---|
-| `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases` | one `{"kind":"step"}` per file that changes (`step`: `WriteFile`, `Trash`; `path`), for `replace` one `{"kind":"referrer"}` per referrer (`path`, `uses`, `refusal`: why it stays), one `{"kind":"left"}` per file that the one which goes was read with (`path`), one `{"kind":"note"}` per remark (`text`), one `{"kind":"problem"}` per reason of a refusal, `{"kind":"summary"}` (`verb`, `files`, `dryRun`, `done`, `text`) |
-<!-- M11, C2: end -->
+View > References (`Editor/Source/ReferenceViewerPanel.h`; what it shows is `Assets/Browsing/ReferenceView.h`), or "Show
+in reference viewer" in the menu of an asset in the Content Browser, has an asset in the middle, what uses it on the
+left (assets and source code) and what it uses on the right, each with the field and the kind: hard, soft, row, build,
+editor only, code. Entries of one file are one group. It follows the selection unless it is pinned; a double click makes
+that asset the middle, and Enter opens the line that has the keyboard, a use in code in its file. Until the first scan
+is complete the counts are "...", and until the source code is read a grey line says so: no use shown is no proof of
+none then. "Find references" in the same menu lists the assets that use one in the Content Browser itself, as the search
+`ref:<path>`, without the source code.
 
-<!-- M11, U: the Content Browser -->
-<!-- M11, U: end -->
+### The commands as verbs
 
-<!-- M11, P: the Asset problems panel's fix-its, the reference viewer -->
-<!-- M11, P: end -->
+`FRT.bat assets move`, `duplicate`, `delete`, `replace`, `consolidate`, `fix-hints`, `fix-references` and
+`prune-aliases` make the commands that the browser's menus make ("AssetTool and `FRT.bat assets`" has their rows). An
+asset or folder is named by its mount path, its path on disk or, an asset, its GUID. Where something goes is a folder
+when it is one, ends in `/` or is a mount, and what comes keeps its name in it; else it is the new path, which only one
+thing can have: for several, a folder that is not there yet has to end in `/`, or the verb ends with exit code 2. An
+asset goes nowhere where it would be none, as under a name without its extension, which a folder that is not there yet
+has when the `/` is forgotten.
 
-<!-- M11, VA: what the smoke test shows of the browser and the commands -->
-<!-- M11, VA: end -->
+Each verb plans the command and names what a dialog would show: who uses a file that goes, what stays behind although
+one that moves names it by its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists
+the steps too and writes nothing, is for whoever wants to see it first. It takes the writer lock like the verb itself,
+so neither runs beside an open editor or with `--ci`, and an operation that an earlier run left unfinished is finished
+first, before a dry run too. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0
+done, 1 refused or not applied, with the reasons, 2 for arguments that name no such command, 4 while another process
+owns the mount.
+
+Where a verb is not like the editor:
+
+- `consolidate` is the Delete dialog's "Replace with", and `replace` is "Replace references...". `consolidate` does not
+  print who uses the asset that goes; `referencers` does.
+- "N file(s) changed" counts the metas and what goes to the Recycle Bin; the editor counts the files that a person sees.
+- `duplicate --to` refuses a name that is taken, where a copy that is dropped in the browser gets the next free one.
+- `prune-aliases` without an asset looks at every asset with `Aliases`, not at those that have former names alone.
+- A GUID that another asset took over is an error of the arguments (exit 2) for `move`, `duplicate` and `delete`, and a
+  refusal (exit 1) for `replace`, `consolidate` and `prune-aliases`. Either way nothing is done, and the message names the
+  asset that took it over.
+- "Extract materials..." and "Confirm rename..." have no verb.
+
+### Known limits
+
+- A path in a plain string of the source code is not found, neither by a command nor by `scan-code`.
+- A name written with decomposed letters (an `й` made of two characters) is not found by its composed spelling.
+- "Waiting for Git" stands in the line about the commands with every version control system.
+- The letters of version control may be some seconds old after a row of commands.
+- `new-meta` ends with 0 when version control did not take a meta it wrote; it prints a warning.
+- A document whose check-out was refused stays read-only until "Revert" in the inspector.
+- A `base:` does not take a part by its native id (`sub: $<id>`): name it by its label.
+- An asset that is asked for in the moment in which the registry takes in a move from outside the editor, and which is at
+  no place then (a folder renamed in case alone, a move between mounts), may end in `LOAD001`.
+- A `.blend` in a project that was copied together with its caches loses its parts on a machine without Blender, until a
+  machine with Blender has built it.
+- A lost reference has no candidate when more than eight fitting assets have the name or the bytes, or more than a hundred
+  files of any type ("References that lead nowhere", which has the registry's own limits too).
+- When build results are lost from the derived-data cache, an open document over a chain of lost values heals one level
+  per edit; a rebuild that could not be written, on a full disk for example, ends the repair; and a step that ran only
+  for another one goes on naming its last good output although that is lost.
+- The static code of a game module runs before its ABI is checked, so a module of another ABI can end the host where it
+  should be refused.
 
 <!-- M11, D: open documents: interactions, groups, snapshots, metas as documents -->
 <!-- M11, D: end -->
@@ -3614,19 +3871,22 @@ View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked be
 row (a data asset or a `.frt` table row) or the Asset problems panel's Go to opens it. It draws the value through
 `ui::DrawReflectedObject` (`UI/ReflectedObjectWidgets.h`) over a document accessor (`Assets/Editing/DataDocument.h`).
 
-- **Edits are commands** (`SAssetCommand { SAssetId Target; reflect::SReflectedEdit Edit; }`, `Assets/Meta/AssetCommands.h`:
-  Set, Reset, AddKey, RemoveKey, MoveItem) applied at the next frame's start, with Undo and Redo per document (Ctrl+Z,
-  Ctrl+Y). Save (Ctrl+S) writes the canonical bytes through the asset writer (check-out, atomic write, the operation
+- **Edits are commands** (`SAssetCommand { SAssetId Target; reflect::SReflectedEdit Edit; }`,
+  `Assets/Meta/AssetCommands.h`: Set, Reset, AddKey, RemoveKey, MoveItem) applied at the next frame's start. Undo
+  (Ctrl+Z) and Redo (Ctrl+Y) go over the one history of all asset commands ("The queue of commands and their undo").
+  Save (Ctrl+S) writes the canonical bytes as an operation of the same queue (check-out, atomic write, the operation
   journal) and never the meta; Revert reads the file again (also for a read-only document, so a refused check-out can be
   retried). A dot and a bold label mark a value the document holds; Reset deletes it so it inherits again; inherited
   values are greyed. An edit inside a whole value (a nested struct that is not `Instanceable`, a list, a keyed entry)
   writes that whole value, reduced to what differs from its C++ default.
 - **Check-out.** The first edit checks the file out (on a worker); a refused check-out makes the document read-only and
-  names who holds it. A save waits a frame while the meta lifecycle's writer is busy.
-- **Read-only**: `-Assets:ReadOnly=1` and scripted runs except a smoke scratch copy, guests, `/Engine` in a project
-  editor, a document a newer build wrote (`TYPE005`), a failed upgrade, a legacy material (below). CSV rows are
-  read-only until M11.
-- **On disk.** A clean open document whose file changes on disk is read again; a dirty one says so.
+  names who holds it. It stays so until Revert. A save waits for its turn behind the operations that were given before it,
+  and a document that is edited in the meantime stays unsaved.
+- **Read-only**: `-Assets:ReadOnly=1` and scripted runs except a smoke scratch copy, guests, `/Engine` outside
+  engine-owner mode, a document a newer build wrote (`TYPE005`), a failed upgrade, a legacy material (below). CSV rows
+  are read-only until M11.
+- **On disk.** A clean open document whose file changes on disk is read again; a dirty one says so. One whose file a
+  command moves follows it, and one whose asset is deleted closes.
 - **Unsaved edits run** (decision 25): every applied edit publishes the document's tree as a transient build, which the
   running editor loads in place of the file's; it never reaches the DDC or `BuildState`, survives a game-module reload
   (re-run for every dirty document), is undone with Undo (a clean document that was built before rebuilds when its
@@ -4012,28 +4272,40 @@ pinned to CCD0; launcher runs are read-only, so the figures are the DDC rebuild'
 So the first start after M10 costs somewhat more than a start from an empty DDC did (one run each: Demo 6 %, Blank 2 %; an
 earlier run of the same comparison gave 17 % and 4 %), and every later one about what it cost before.
 
+## First start with the asset commands
+
+Two builder rows moved with the asset commands, those of `Material` and `Model`: a part that was renamed in the DCC
+application now builds under its new label. So each material and each model is built once more when it is next used, by
+the first start those that it loads and the others later or by a cook, from the intermediates and textures that the
+cache has: no file is translated, imported or decoded again for it. The materials and models are what they were. The
+registry's snapshot and journal keep their formats. The time of that start was not measured.
+
 ## Version control (M4, `Assets/Vcs/`)
 
-FRT is not a version-control client: it never commits, syncs or reverts. `IVcsProvider` (`Assets/Vcs/VcsProvider.h`) is what
-it needs from one: writes the VCS accepts, an asset and its meta kept together in every move and delete, and knowing when
-the VCS is rewriting the tree. One instance per mount, from `MakeVcsProvider` (`[AssetsEditor] VcsProvider=Auto|None|Git`); `CVcsProviderSet`
-(`Assets/Vcs/VcsProviderSet.h`) detects and owns one per mount, at once in a tool host or on a worker in a live one, and
-the meta lifecycle's repairs (below) are their only writer. The editor that owns its project detects one per mount, `/Engine`
-included, on a worker at start-up (`CEngine`); AssetTool's `status` and meta verbs create them for their own run (below).
-A read-only editor, a guest, a scripted run (but the smoke test's scratch copy, its writer), the dev Launcher and every
-other verb create none and spawn no git: a mount without a provider is `None` to them. A host rolling an unfinished
-operation forward at start-up detects its providers on its own thread, and only once it holds that root's lock
-(`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a guest spawns no git for it.
+FRT is not a version-control client: it never commits, syncs or reverts. `IVcsProvider` (`Assets/Vcs/VcsProvider.h`) is
+what it needs from one: writes the VCS accepts, an asset and its meta kept together in every move and delete, and
+knowing when the VCS is rewriting the tree. One instance per mount, from `MakeVcsProvider` (`[AssetsEditor]
+VcsProvider=Auto|None|Git`); `CVcsProviderSet` (`Assets/Vcs/VcsProviderSet.h`) detects and owns one per mount, at once
+in a tool host or on a worker in a live one, and the queue of `CAssetRepairs` (below) is their only writer: the
+lifecycle's repairs and the operations of the asset commands go through it one after another. Others ask them and write
+no file: the status table ("Version control status"), a document at its first edit and the command runner, for a
+check-out, and `validate`. The editor that owns its project detects one per mount, `/Engine` included, on a worker at
+start-up (`CEngine`); AssetTool's `status`, its meta verbs and the verbs of the asset commands (`move`, `duplicate`,
+`delete`, `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases`; with `--dry-run` too) create them for
+their own run (below). A read-only editor, a guest, a scripted run (but the smoke test's scratch copy, its writer), the dev
+Launcher and every other verb create none and spawn no git: a mount without a provider is `None` to them. A host rolling
+an unfinished operation forward at start-up detects its providers on its own thread, and only once it holds that root's
+lock (`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a guest spawns no git for it.
 
 | Call | `CNoneVcsProvider` | `CGitVcsProvider` |
 |---|---|---|
 | `Detect` | always | `git rev-parse` from the mount root, so worktrees, submodules and `.git` files resolve to their own git dir; a `.git` without `git` on `PATH`, or one git refuses (dubious ownership), gives `None` and one warning quoting git (or saying it timed out); the look for a `.git` behind that warning stops at `GIT_CEILING_DIRECTORIES` as git's own discovery does (Core-Test sets it to the temporary folder, so no repository above that is found from a scratch folder). A mount root that does not exist (a project without `Content/`) is in the repository of the nearest folder above it, and git runs from there until the root appears |
 | `IsBusy` | never | stats only, what `git status` calls an operation in progress: `index.lock`, `HEAD.lock`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `sequencer/todo` in that git dir. Not `REBASE_HEAD` alone, which git can leave behind after a rebase ended |
 | `IsRewritingTree` | never | `index.lock` or `HEAD.lock` only, so an open merge holds repairs but never hot reload. Not an `index.lock` with a `COMMIT_EDITMSG` no older than it: `git commit -a` or `git commit <paths>` waiting for its message, which writes no working file (`IsBusy` still counts it, so repairs wait for the commit). A lock held 30 s without a break logs one warning naming the file (and saying when it is a commit waiting for its message); it is never deleted |
-| `CheckOut` | a read-only file fails with `ReadOnly`, naming it; the attribute is never cleared | the same |
+| `CheckOut` | a read-only file fails with `ReadOnly`, naming every read-only file of the call; the attribute is never cleared | the same |
 | `Add` | nothing | nothing: new files are left for the user to stage |
 | `Move` | `platform::MoveFileNoReplace`, and one warning on a case-only rename | the same, with `git mv` for a case-only rename of a tracked file, which `core.ignorecase=true` would hide (a file below a submodule's gitlink by that submodule's git); refused over `index.lock` it returns `Busy` |
-| `Delete` | `platform::MoveToTrash` | the same |
+| `Delete` | `platform::MoveToTrash`; asked first of every file are its path's length, its size and whether somebody holds it open, and one "no" moves none | the same |
 | `GetCommittedFacts` | all false | `git ls-tree -r -z --full-name HEAD`; an unborn HEAD (`FRT.bat new` commits nothing) means nothing is committed |
 | `StatusOf` | all `Untracked` | `git --no-optional-locks status --porcelain=v2 -z --no-renames --untracked-files=all --ignored --ignore-submodules=none -- .`; an ignored file is `Untracked`. A file below a gitlink of the index (a submodule, clean or not, whatever its `ignore` setting) is asked of that submodule's own git |
 | `GetStaged` | empty | `git diff --cached --name-only -z --no-renames --relative` |
@@ -4129,21 +4401,25 @@ it, means none at all. With one:
   made again. A `SLifecycleDesc::bLive` registry ticks from `Pump` with the wall clock; otherwise a caller ticks
   (`Tick`, `Settle` with its own clock: tests) or runs a command.
 - **Repairs.** A writer with `bRepairs` (only on the mounts it owns: `/Project` and its plugins, and `/Engine` too in
-  engine-owner mode through a writer of the engine root; or `/Engine` for an engine owner) plans each repair into one op, and every re-GUID of one result into a single op (`PlanRepairOp`: the
-  losers' `SubAssets` `$asset`s rewritten through the batch's map, their `Aliases`, `FormerPaths` and `FormerNames` left to
-  the winner, which keeps the GUID they redirect to; random GUIDs minted for the stand-ins
-  when `Safety.DerivedAutoGuids` is off; a restore writes the verified `METAS` bytes as they were; a relink and a case
-  fix are moves). The ops of one result run in one worker job through a `CAssetWriter` on the owner root, after
-  `IsBusy` is asked once more and their expected writes are registered with the watcher (`ExpectWrite`); the touched
-  folders are then rescanned. It is level-triggered: the rescan of a repair's own write proposes nothing. Each write
-  carries what its planner read (nothing, for a create; the bytes, for a rewrite), and the writer checks it right before
-  writing, on the first run and in a roll-forward alike: a meta that a sync delivered or a person edited after the plan
-  is never written over. A whole op whose file changed is then given back unwritten, a step that changed during a run
-  or before a roll-forward is skipped with a warning and never added to the VCS, and a create cannot replace a meta
-  that lands at the last moment. No write makes a folder, and a meta whose source is gone is not created (an orphan meta is still rewritten). An op left
-  half done, or planned before the writer finished an earlier one, is planned again by the next run rather than run
-  over what the roll-forward wrote; none of these is a refusal. A meta beside
-  a file the rules exclude is no asset's, so it takes part in no duplicate group.
+  engine-owner mode through a writer of the engine root; or `/Engine` for an engine owner) plans each repair into one
+  op, and every re-GUID of one result into a single op (`PlanRepairOp`: the losers' `SubAssets` `$asset`s rewritten
+  through the batch's map, their `Aliases`, `FormerPaths` and `FormerNames` left to the winner, which keeps the GUID
+  they redirect to; the plan names the winner's meta, and it has to be read and to hold the GUID, else what was copied
+  together waits together: `META003` stands with its fix-it, and the plan is made again after 1 s, then after twice as
+  long each time while the waiting is in vain, up to 16 min; random GUIDs minted for the stand-ins when
+  `Safety.DerivedAutoGuids` is off; a restore writes the verified `METAS` bytes as they were; a relink and a case fix
+  are moves). The ops of one result join the queue that all operations of the process go through, the asset commands'
+  too (`SubmitOp`), and run in one worker job through a `CAssetWriter` on the owner root, after `IsBusy` is asked once
+  more and their expected writes are registered with the watcher (`ExpectWrite`); the touched folders are then
+  rescanned. It is level-triggered: the rescan of a repair's own write proposes nothing. Each write carries what its
+  planner read (nothing, for a create; the bytes, for a rewrite), and the writer checks it right before writing, on the
+  first run and in a roll-forward alike: a meta that a sync delivered or a person edited after the plan is never written
+  over. A whole op whose file changed is then given back unwritten, a step that changed during a run or before a
+  roll-forward is skipped with a warning and never added to the VCS, and a create cannot replace a meta that lands at
+  the last moment. No write makes a folder (a command's `MakeFolder` step does), and a meta whose source is gone is not
+  created (an orphan meta is still rewritten). An op left half done, or planned before the writer finished an earlier
+  one, is planned again by the next run rather than run over what the roll-forward wrote; none of these is a refusal. A
+  meta beside a file the rules exclude is no asset's, so it takes part in no duplicate group.
   `SAssetRegistryCounters::RepairsApplied` and `RepairsRefused` count them.
 - **Holding for the VCS** (`[AssetsEditor] WaitForVcs`, default on): no automatic repair while the provider of a mount
   the process repairs `IsBusy`, and for `VcsSettleMs` after (another mount's VCS, a read-only `/Engine`'s checkout, holds
@@ -4153,21 +4429,23 @@ it, means none at all. With one:
   detects its providers on a worker sets `bProvidersPending` and holds everything until the last `SetProvider`. The
   watcher's own hold (`SetVcsBusyQuery`) is the narrower `IsRewritingTree` of every mount, so an open merge holds repairs
   but never hot reload; with `WaitForVcs=0` it is left unset.
-- **What it remembers.** A repair the VCS refused stays a proposal with `VCS002` and is not tried again until an event on
-  its path or an explicit fix, so a read-only file cannot spin. Every repair of a refused op shows its own `VCS002` (the
-  losers of a dedupe set alike), and they are retried together: an event on any one of them, or the fix-it of any one,
-  proposes the whole set again. A meta created beside a source `StatusOf` calls tracked,
-  when the meta itself is untracked, is `VCS003` ("generated locally: commit it", with the provider's add command), asked
-  in one `StatusOf` per provider for all the metas of a round; adding or committing it changes no file here, so the kept
-  pairs are asked again after 30 s, then twice as long each time (up to 16 min), until the VCS tracks them alike or the
-  source goes. A refusal ends with an event on its path or on a folder above it (a removal). A meta whose bytes hold CRLF is `VCS001`, checked once over every `METAS` copy and then
-  on each meta touched.
+- **What it remembers.** A repair the VCS refused stays a proposal with `VCS002` and is not tried again until an event
+  on its path or an explicit fix, so a read-only file cannot spin. Every repair of a refused op shows its own `VCS002`
+  (the losers of a dedupe set alike), and they are retried together: an event on any one of them, or the fix-it of any
+  one, proposes the whole set again. A meta created beside a source `StatusOf` calls tracked, when the meta itself is
+  untracked, is `VCS003` ("generated locally: commit it", with the provider's add command). In the editor the status
+  table of version control says it, of every pair and alone ("Version control status"); a tool host has no table, and
+  there the lifecycle asks once, in one `StatusOf` per provider, for the metas it made. A refusal ends with an event on
+  its path or on a folder above it (a removal). A meta whose bytes hold CRLF is `VCS001`, checked once over every
+  `METAS` copy and then on each meta touched.
 - **For verbs and the panel.** `RunNow(SRepairOptions)` runs without delays and blocks until it has applied (the
   options' `Kinds`, `Paths` and `bDryRun`; the run's mounts by default), rescanning after each round. A repair of a kind
-  the run leaves out is reported as one this process cannot make, with its fix-it, never dropped. `GetFixIts`
-  gives the fix-its of a problem (the last run's, and the refused repair of a `VCS002`), `ApplyFix` applies one (a re-GUID
-  together with the other losers of its batch), blocking in a tool host and queued in a live one. "Keep A, alias B" reads
-  the meta again first and rewrites it only while it is still the broken meta it was offered for.
+  the run leaves out is reported as one this process cannot make, with its fix-it, never dropped. `GetFixIts` gives the
+  fix-its of a problem (the last run's, and the refused repair of a `VCS002`). `GroupRepairs` puts those that belong
+  together into groups (a re-GUID with the other losers of its batch), and each group is one operation of the queue
+  (`SubmitOp`): the editor gives them with its Repair command, a tool host with `ApplyRepairs` (`MetaVerbs.h`), which
+  waits for them and lets the lifecycle look once more. `PlanRepairs` says which repairs an operation holds. "Keep A,
+  alias B" reads the meta again first and rewrites it only while it is still the broken meta it was offered for.
 - **Start-up.** The registry's `Start` rolls an operation the owner root's `OpJournal.log` holds unfinished forward
   before anything is scanned. `TakeOwnership(Root, Mounts, Providers)` is the hosts' form of it, which `CEngine` and
   AssetTool use through `ClaimAssetOwnership`: the `Owner.lock`, then the roll-forward, through providers detected then
@@ -4196,24 +4474,24 @@ meta.
   name the owner. The others, and `validate --fix`, exist to write: as a guest they exit with 4, and with `--ci` or
   `-Assets:ReadOnly=1` they are a usage error, as is `validate --fix --quick` (a meta's GUID needs its content's hash).
   `migrate --dry-run` is read-only by request itself: no lock, so it runs beside an owner.
-- **`RunValidation`** is the one list `validate` prints and the Asset problems panel shows: every problem the
-  registry holds in scope (Scan, Rules, Unclaimed, Analyze, Registry, and the Lifecycle's as the verb's report-only or
-  repairing run committed them), plus the rules only it runs: `META005`; `META007`; a meta's unknown keys, a newer
+- **`RunValidation`** is the one list `validate` prints and the Asset problems panel shows: every problem the registry
+  holds in scope (Scan, Rules, Unclaimed, Analyze, Registry, and the Lifecycle's as the verb's report-only or repairing
+  run committed them), plus the rules only it runs: `META005`; `META007`; a meta's unknown keys, a newer
   `FormatVersion`, settings its effective importer has no field for or no value of, and an `Importer:` pin this build
-  does not know (warnings with no code, which `ResolveFile` ignores: the rules' value stands); `VCS001` for rule files and
-  text sources (`--quick` reads none but the paths asked for); `VCS003` over every pair, one `StatusOf` per provider (its
-  `File` the half the VCS does not track);
-  since M10 `RULE003` for a primary asset outside its type's `Directories`, and, except in a `--quick` run, `NAME003` as
-  information for a former name that no reference in the data uses, and `DATA010` from `Input.ActionKinds`, a warning per
-  input map entry whose `KindOverride` it questions (for the paths asked for with `--quick` too);
-  `MIG001` per repository root, and since M7 `MIG002` per `.frtmat.yml` asset of a root whose file records
-  `documents.material`, since M8 per texture field of a material document whose texture is built in another space
-  than its slot's, in a root whose file records `texture-colorspaces`, since M9a per `_mat<N>` material document left
-  beside a remapped model in a root whose file records `model-materials`, and since M10 per `.frtinputmap` or
-  `.frtinputaction` asset of a root whose file records `documents.input` (the codes table's pattern). The rule
-  files' `Validation:` severities apply to these too. `--ci` is clean with no error and no
-  warning, so the code-0 warnings of a meta fail it as well; infos pass (`REF007`, which since M7 only a project behind
-  has, and an unused former name's `NAME003`).
+  does not know (warnings with no code, which `ResolveFile` ignores: the rules' value stands); `VCS001` for rule files
+  and text sources (`--quick` reads none but the paths asked for); `VCS003` over every pair, one `StatusOf` per provider
+  (its `File` the half the VCS does not track); `NAME002`; what the source code names, `REF006`, `REF008` and `REF010`,
+  and a warning for each source file that cannot be read; since M10 `RULE003` for a primary asset outside its type's
+  `Directories`, and, except in a `--quick` run, `NAME003` as information for a former name that no reference in the
+  data uses, and `DATA010` from `Input.ActionKinds`, a warning per input map entry whose `KindOverride` it questions
+  (for the paths asked for with `--quick` too); `MIG001` per repository root, and since M7 `MIG002` per `.frtmat.yml`
+  asset of a root whose file records `documents.material`, since M8 per texture field of a material document whose
+  texture is built in another space than its slot's, in a root whose file records `texture-colorspaces`, since M9a per
+  `_mat<N>` material document left beside a remapped model in a root whose file records `model-materials`, and since M10
+  per `.frtinputmap` or `.frtinputaction` asset of a root whose file records `documents.input` (the codes table's
+  pattern). The rule files' `Validation:` severities apply to these too. `--ci` is clean with no error and no warning,
+  so the code-0 warnings of a meta fail it as well; infos pass (`REF007`, which since M7 only a project behind has, and
+  an unused former name's `NAME003`).
 - **`--staged`** takes the paths from `IVcsProvider::GetStaged` (Git: what the pre-commit hook is committing, through
   the inherited `GIT_INDEX_FILE`); a problem is in when its subject is at or below one of them, or is its meta or source.
   `MIG001` is the root's: it is in when something staged lies in one of that root's mounts, so a commit of code alone is
@@ -4280,8 +4558,8 @@ meta.
 - **`migrate documents`** (part `documents.material`; decision 18). Each v4-header `.frtmat.yml` and its meta become
   `X.frt` and `X.frt.meta` in one journalled `Move`: the GUID stays and the old path joins `FormerPaths`. The canonical
   `.frt` is written where the `Move` puts it, after the two reads of each file compared as above. The path hints of
-  `$asset` references to a renamed material in the root's `.frt` documents are refreshed (other hints are M11's
-  `fix-hints`'); a referrer whose rewrite would pass the operation journal's 16 MiB step keeps its old hints, with a
+  `$asset` references to a renamed material in the root's `.frt` documents are refreshed (`fix-hints`
+  writes all others); a referrer whose rewrite would pass the operation journal's 16 MiB step keeps its old hints, with a
   warning (the GUIDs still resolve). It refuses a file below v4, one with comments, one a read fails on, one whose `.frt`
   exists (naming both paths), and a material whose `.frt` would pass the 16 MiB step; it lists a `name:` that is not the
   file's stem. A `Move` the VCS refuses is `VCS002` and writes nothing. Both material steps write through one operation
@@ -4291,23 +4569,24 @@ meta.
   materials this way (Blank 3, Demo 35), each step's content in a commit of its own before the commit that made the step
   available.
 - **`migrate documents`** (part `documents.input`, M10; `Assets/Meta/MigrateInput.h`, dev builds). Every
-  `.frtinputaction`, then every `.frtinputmap`, of the root becomes a `.frt` document ("Input actions and maps (M10)") in
-  one journalled operation: the GUID stays, the old path joins `FormerPaths`, and the path hints that documents of the
-  root have to a moved file are refreshed. Each document is read back and compared with what `Input.Legacy` read of the
-  old file before anything is written; a difference aborts the root, and so does a document past the journal's 16 MiB step.
-  An action's name is its file's stem, whatever the file says inside; a map's entry is keyed by the name the map writes and
-  references the action at the path that name gave it. The old code never opened that file, so a project may lack it: then
-  the run makes it, with the kind of the first map (by path) that names it and the GUID `migrate metas` would give it, in
-  the folder that is on the disk however the map spells it, and never where the rules or a link keep a scan out. The map's
-  kind is what counted, so an entry whose kind is not its action's gets a `KindOverride`.
-  It refuses, each with its line, the other files going on: a file without a meta (`migrate metas` first) or whose GUID
-  another asset has too (`FRT.bat assets newguid` prints one, a person writes it into the copy's `.meta`), one with a line
-  nobody can read, one whose `.frt` exists already, would be another legacy file's too or no document under the project's
-  rules, and a map with an empty or repeated action name or an action that cannot be settled. What a document does not keep
-  of its old file (comments, unknown keys, options that count for nothing, an action's own name, a map's order of actions)
+  `.frtinputaction`, then every `.frtinputmap`, of the root becomes a `.frt` document ("Input actions and maps (M10)")
+  in one journalled operation: the GUID stays, the old path joins `FormerPaths`, and the path hints that documents of
+  the root have to a moved file are refreshed. Each document is read back and compared with what `Input.Legacy` read of
+  the old file before anything is written; a difference aborts the root, and so does a document past the journal's 16
+  MiB step. An action's name is its file's stem, whatever the file says inside; a map's entry is keyed by the name the
+  map writes and references the action at the path that name gave it. The old code never opened that file, so a project
+  may lack it: then the run makes it, with the kind of the first map (by path) that names it and the GUID `migrate
+  metas` would give it, in the folder that is on the disk however the map spells it, and never where the rules or a link
+  keep a scan out. The map's kind is what counted, so an entry whose kind is not its action's gets a `KindOverride`. It
+  refuses, each with its line, the other files going on: a file without a meta (`migrate metas` first) or whose GUID
+  another asset has too (`FRT.bat assets newguid` prints one, a person writes it into the copy's `.meta`), one with a
+  line nobody can read, one whose new path would be too long for the Recycle Bin (the message has its length and the
+  limit), one whose `.frt` exists already, would be another legacy file's too or no document under the project's rules,
+  and a map with an empty or repeated action name or an action that cannot be settled. What a document does not keep of
+  its old file (comments, unknown keys, options that count for nothing, an action's own name, a map's order of actions)
   is listed before anything is written, what the run did to a file once it is done. M10's content commits ran it on Demo
-  (one map, four actions), then set the three movement actions to `Axis` in place of the overrides it wrote; the engine and
-  Blank, no file.
+  (one map, four actions), then set the three movement actions to `Axis` in place of the overrides it wrote; the engine
+  and Blank, no file.
 - **`migrate texture-colorspaces`** (M8 decision 27; `Assets/Meta/MigrateTextures.h`, dev builds). Each texture of the
   root takes the colour space its uses need, so the material slot no longer decides it at run time. A use is a texture at
   a slot's space, the GPU scene's table: albedo and emissive `Srgb`, metallic-roughness `Linear`, normal `Normal`;
@@ -4536,12 +4815,21 @@ run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names
 | `dump bundles <asset>` | the bundles of a primary asset: each name its type declares, the members a package holds of it, what a request for that bundle loads besides the asset (a member that is a primary asset brings its own members under the same name), and the members the package leaves out. An asset that is not primary is a usage error (exit 2) |
 | `dump types [--cooked[=<target>]]` | the types a record can have, by name: the asset type, the primary alias, the bundles, and every tag key with its value type, the cooked ones marked. `--cooked`: what ships of them for that target (without one: this build's): how many assets and sub-assets of each type and which keys a runtime query can name, then the rows of the shipped tables by row type, one without `meta::CookRowTags` saying that no runtime query reads its rows; exit 1, once it has printed, when a record that ships is not settled |
 | `dump asset <asset> [--target=<T>]`, `dump chunk <file>`, `dump cooked-registry <file>` | (M6) an asset built through the build service, each chunk read back from the DDC and checked against its raw hash, with its §11.3 container (versions, type id, imports, bulk values) and, for a data asset, its payload read back through the reflected cooked reader and written as its document (since M7 a material's as `present mask <hex>: <the decided leaves' key paths>` and then its stream read back with `ReadCookedTree` and written as its document, its texture references by GUID; since M8 a texture's header - format, size, colour space, mip count, mean colour as floats and bit patterns, tight and footprint bytes - and its mip table: each mip's size, row pitch, rows, its chunk or its bands' chunks with the rows a band holds, and its offset there; since M9a a mesh's header - counts, vertex and RT layouts, flags, bounds as floats and bits - each section and each stream's chunk (a target without an RHI: no RT stream), and a model's import table - its mesh import and each material import with the id it names; every container is read through `ReadCookedContainer`, which refuses one of another version with its reason, and a texture for a target without an RHI is one with no build); a loose cook's chunk file (`Content/Chunks/<aa>/<id>.chunk`), each chunk checked against the `CHUNKS` entry of the cooked registry beside it; a cooked registry's deterministic dump (header, sections with their hashes, types, records with their chunks and hard dependencies, aliases, paths, primary names - an earlier one as `(by a former name, <hash>)` -, bundles with their members, and the tables runtime queries read: rows, columns with their types and how many values each has, key ids) and whether this executable would mount it (`LOAD005` otherwise). Exit 1 when a chunk does not match its hash or the file is no cooked registry |
-| `validate [paths] [--staged] [--quick] [--fix] [--ci]` | design §13.4 over the run's own mounts (below): the registry's problems, the lifecycle's, and the rules only it runs. `--staged`: the files the VCS has staged (Git), a mount under `None` whole; `--quick`: the lifecycle hashes nothing (no new file is paired or given a meta by content) and no text source is read but the paths asked for; the scan still analyzes, and so hashes, new and changed files; `--fix`: `fix` first. Since M5 also the documents' and tables' problems (`TYPE001`-`005`, `DATA001`-`009`, `ROW001`, `REF002`-`004`, `REF009`, `NAME001`), `META010` (a root whose mounts have `Safety.IdLedger` on and whose `Schemas/Ids.lock.yml` lacks a live redirect), a table meta's `SubAssets.Renamed` written without `row:` (a warning), since M10 `RULE003` (a primary asset outside its type's `Directories`), `NAME003` (a former name that resolves to nothing, and, without `--quick`, as information one that no reference in the data uses) and `DATA010` from `Input.ActionKinds` (a `KindOverride` of an input map that differs from its action's kind or repeats it; with `--quick` only for the paths asked for), and the project's schema lock against the game module's types (`TYPE002`; in a whole-project run, or with `--staged` when the lock itself is staged). Without the game module (not built, or it does not load) a document or table whose type is not registered is not reported: one `TYPE001` info on `/Project` says how many were not checked and that the lock was not either, so a fresh clone passes `--ci`. Exit 1 on an error, with `--ci` also on a warning (infos pass) |
-| `fix [paths]` | `validate --fix` under another name: the safe repairs (create a missing meta, restore a verified copy, fix a meta's case, re-GUID duplicates while `Safety.AutoResolveDuplicates` is on; a `.frt` copy's `$asset` references to the other copies of its batch follow their new GUIDs, in the same op), then (M5) the row pin of each `REF002` that names the row which took the lost id's place (`$id` written into that row of the `.frt` table: the problems panel's Apply), and the id ledger of each root whose mounts have `Safety.IdLedger` on gets the redirects it lacks; then what remains. Never a relink, "keep A, alias B" or a canonical rewrite |
+| `validate [paths] [--staged] [--quick] [--fix] [--ci]` | design §13.4 over the run's own mounts (below): the registry's problems, the lifecycle's, and the rules only it runs. `--staged`: the files the VCS has staged (Git), a mount under `None` whole; `--quick`: the lifecycle hashes nothing (no new file is paired or given a meta by content) and no text source is read but the paths asked for; the scan still analyzes, and so hashes, new and changed files; `--fix`: `fix` first. Since M5 also the documents' and tables' problems (`TYPE001`-`005`, `DATA001`-`009`, `ROW001`, `REF002`-`004`, `REF009`, `NAME001`), `META010` (a root whose mounts have `Safety.IdLedger` on and whose `Schemas/Ids.lock.yml` lacks a live redirect), a table meta's `SubAssets.Renamed` written without `row:` (a warning), since M10 `RULE003` (a primary asset outside its type's `Directories`), `NAME003` (a former name that resolves to nothing, and, without `--quick`, as information one that no reference in the data uses) and `DATA010` from `Input.ActionKinds` (a `KindOverride` of an input map that differs from its action's kind or repeats it; with `--quick` only for the paths asked for), what the source code names (`REF006`, `REF008`, `REF010`, and a warning for each source file that cannot be read), `NAME002`, and the project's schema lock against the game module's types (`TYPE002`; in a whole-project run, or with `--staged` when the lock itself is staged). Without the game module (not built, or it does not load) a document or table whose type is not registered is not reported: one `TYPE001` info on `/Project` says how many were not checked and that the lock was not either, so a fresh clone passes `--ci`. Exit 1 on an error, with `--ci` also on a warning (infos pass) |
+| `fix [paths]` | `validate --fix` under another name: the safe repairs (create a missing meta, restore a verified copy, fix a meta's case, re-GUID duplicates while `Safety.AutoResolveDuplicates` is on; a `.frt` copy's `$asset` references to the other copies of its batch follow their new GUIDs, in the same op), then (M5) the row pin of each `REF002` that names the row which took the lost id's place (`$id` written into that row of the `.frt` table, as "Pin row" in the Asset problems panel does), and the id ledger of each root whose mounts have `Safety.IdLedger` on gets the redirects it lacks; then what remains. Never a relink, "keep A, alias B" or a canonical rewrite |
+| `scan-code [--fix] [--dry-run]` | every use of `FRT_ASSET` in the project's `Source/` (with `--engine`, in `Core/Source/`) with its place, its form and the asset it names, then the problems, with the severities that the rule files' `Validation:` gives them. `--fix` writes the right GUID and path into the uses of `REF010` and `REF006` and lists those it left, each with the reason; with `--dry-run` it only says so. It takes no writer lock, so it runs beside an open editor. Exit 1 for an error, a `REF008` unless the rules make it an info, a whole asset's use that could not be fixed and a file that could not be read; with `--ci` for any warning |
 | `new-meta <file...>` | a meta now for each file named, with the GUID automatic creation derives (not gated by `Safety.AutoRepairMetas`); a file that has a meta, or takes none, is an error, and then nothing is written. Exit 1 then |
+| `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). So does what names a moved file by its path, as a glTF does its images; a glTF that moves without its images loses them. `--together` takes along what uses a moved file by its path and what a moved file so uses, to another folder only: with it a rename, or a move within the folder, is refused |
+| `duplicate <asset\|folder>... [--to=<path>] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. The original may lie in a mount that the run only reads, as `/Engine` for a project's |
+| `delete <asset\|folder>... [--dry-run]` | to the Recycle Bin, through the version control system, with the metas and with each file beside or below an asset that is none itself and that nothing else uses (a glTF's `.bin`); the assets that it used stay. Whoever refers to them is named and then has a reference to nothing (`REF001`), or, where the id ledger leads on from what goes (it was consolidated once, and that was undone) or another asset had the name or the path before, to the asset that a note names: `consolidate` puts another asset in the place of one that is still used |
 | `migrate <step>\|--all [--dry-run] [--material-uses=<file>[,<file>...]]` | content migrations (design §14.8) through the step table (`Migrations.h`; M7 decisions 17-19): `metas`, `material-refs`, `documents`, `texture-colorspaces`, `model-materials`, in that order, each a function; a step this engine cannot run yet is refused naming the milestone that brings it (exit 2). A step records itself in the root's `Schemas/Migrations.yml` once it is complete (nothing refused, no error); `documents` records each of its available parts instead (`documents.material` from M7, `documents.input` from M10). A named step runs whatever the root records; `--all` runs every pending step (one whose names the file lacks) in order and names the ones it records already. `metas`: a meta for every included file that has none, with reproducible GUIDs; recorded once no file is left without one (exit 1 until then). `texture-colorspaces` (M8): each used texture's colour space written into its meta (`Settings.ColorSpace`, and `Settings.Variants` for a texture used in two or more spaces, whose documents' fields then claim `sub: "variant:<Space>"`), from the material documents' texture fields, since M9a the glTF models' material slots, and with `--material-uses` the recorded default-string uses; refused while the root does not record `material-refs` and while a `REF007` remains (until M9a also in a root with a glTF model but no `--material-uses`). `model-materials` (M9a): each `<stem>_mat<N>.frt` document a recorded model call used becomes the override of the model's imported material (its `base:`, and the model meta's `SubAssets.Remap`), compared per recorded call site through the real pipeline first; it needs `--material-uses` while such a document is not migrated and the root does not record the step ("The meta verbs"). `--material-uses` names the material-use recordings (§14.1; comma-separated, each relative to the working directory unless absolute) that the material steps compare over and from which `texture-colorspaces` takes the default-string uses; an empty list or a missing file is a usage error. `--dry-run` writes nothing, neither content nor the registry's own `Local/Assets` files: it is read-only by request, as `--ci` is, so it takes no lock and runs beside an open editor. Its preview is the run's: a file or meta with the read-only attribute, which the run leaves without a meta, is listed as refused. A dry run previews each step over the tree as it is, so once one step would write files the steps after it are not previewed (`not previewed`: each waits for that step, whose run they would build on, and counts neither way); run that step, then preview again. A step that would write no file but would record itself counts as recorded for the steps after it, so `texture-colorspaces` previews after a `material-refs` that has nothing to convert, as the run records `material-refs` first; `migrate texture-colorspaces --dry-run` alone still refuses a root that does not record it. A root whose `Schemas/Migrations.yml` cannot be read (malformed, or a newer engine's) runs no step (exit 1). Exit 0 when every step that ran is complete, 1 when one left a file for a person or failed (its problems alone decide neither its record nor the exit code), 2 for a usage error, 3 for an internal error |
 | `resave --metas` | every meta that parses and is not canonical (`META005`), rewritten as the emitter writes it, as its own commit; a broken meta is left alone, and so is one a newer engine wrote (a `FormatVersion` past this build's). There is no `--references`: `migrate material-refs` converts legacy material references (M7 decision 17) |
 | `resave --type=<T>\|--redirected [--drop-unknown=Type.Field]` | the `.frt` documents of a reflected type (a data asset of `T`, a table whose `$rowType` is `T`, every table for `frt.DataTable`; the name or a former name in any case, or a unique short name: decision 28), or those `is:redirected` lists, brought to their type's current version and names (upgraders, `FormerTypeNames`, `FormerNames`) and written through the one document writer (canonical bytes; references kept as read), only where those bytes differ, through the VCS and the op journal, as their own commit: a second run writes nothing. `--drop-unknown` (comma-separated) removes a key that is no field of `Type` any more from every object of that type; it never takes a `$`-key (`$id`, `$note`). Only assets are read: a `.frt` the rules exclude is never written. A document a newer build wrote (`TYPE005`) and one the importer reports as `TYPE001` (its type or row type not registered, e.g. without the game module; no `$type` or `$rowType`; a type that is no document type, such as a row type written as `$type`) are left as they are and listed; a rewrite past the op journal's 16 MiB per step is refused alone (exit 1) and the others are written; a CSV table `is:redirected` lists is a person's edit |
+| `replace <asset> <with> [--skip-unwritable] [--dry-run]` | every reference to the first asset becomes one to the second, which has to have what is referred to, of the type that the referrer wants; the first asset stays as it is. An asset is a mount path (with `#label` for a sub-asset or a row), a path on disk or a GUID, also one that nothing has any more (`REF001`). A GUID or a path that another asset took over is refused, with the name of that one: what was meant for the one that went is not done to the other (as `<with>` and `<into>` it is taken). Refused before the first write, with a line for each, where a referrer cannot be rewritten: a cell of a CSV table and the source code (each with its line), a glTF's URI, a bare path or name; `--skip-unwritable` leaves those as they are and changes the rest. A file that has changed since the registry read it waits: nobody has looked at what it refers to now |
+| `consolidate <asset> <into> [--dry-run]` | the first asset goes to the Recycle Bin, and the second takes over all by which it was found: its GUID and `Aliases`, its path and `FormerPaths`, its primary name and `FormerNames`. No referrer is written. Refused for two types, for a meta that is broken or a newer engine's, and where somebody refers to a sub-asset or row that the second does not have, or has under another id, or by an id that a row had before which does not lead to it there: replace those references first (the first five are named). Does not run while a source file cannot be read: it may name what goes |
+| `fix-hints [paths] [--dry-run]` | the `path` beside each GUID becomes the asset's of today, in the files and folders named (default: every mount of the run) and in what refers to them; a second run changes nothing |
+| `fix-references [paths] [--dry-run]` | `fix-hints`, and whoever refers by a GUID that another asset took over, or by a row's former key, refers by today's (`REF006`). A bare path or name that is a former one is listed: only a person can say what it shall be |
+| `prune-aliases [assets] [--dry-run]` | takes out of a meta's `Aliases` what no file of the mounts and no `FRT_ASSET` says any more (default: of every asset that has some), and says of each that stays who still has it, or cannot be read and may, or to which other asset the id ledger would lead without it. Does not run while a source file cannot be read. With `Safety.IdLedger` on the id ledger gets what it lacks first, and nothing is pruned when that fails |
 | `types [--markdown]` | every named reflected type (structs, enums, flag enums, custom value types: Core's, and the game module's when it loads) with its kind, role, version, module, base, former names, fields (type, flags, former names), enum entries and computed tags, then the asset types; `--markdown` writes the same as a Markdown reference. Without the module it lists Core's types and says so on stderr. No writer lock |
 | `schemas [--check]` | the one JSON Schema of `.frt` documents (design §6.8): with `--engine` Core's types into the committed `Schemas/frt.schema.json` (through the VCS provider: `CheckOut`, then an atomic write); for a project Core's and the game module's types into `Local/Schemas/frt.schema.json` (Core's only, with a warning, when the module is not built or does not load). Written only when its bytes change. `--check` writes nothing and exits 1 when the file is missing or differs from what the code gives (CRLF in the working copy is no difference); for a project without its module it says what it did not check and exits 0. Needs a build with editor data (not Release); no writer lock; with `--ci` (a read-only run) a write is a usage error (exit 2), `--check` is allowed |
 | `schema-lock [--update]` | the module's schema lock (design §6.6): with `--engine` `Schemas/Core.types.lock.yml`, for a project `Schemas/<Module>.types.lock.yml`. Without `--update` it checks the committed lock against the code and exits 1 on `TYPE002` (a missing lock of a module with types included); a lock that holds but does not list types or fields added since says so and passes. `--update` writes the code's lock through the VCS provider (and removes it, through the provider, for a module with no named types), noting each `TYPE002` it writes over; it refuses (exit 1), writing nothing, without the game module, when the type registry refused one of the module's types (at registration or at finalize), or while the code itself breaks a lock rule (a former type name that a live type has, or that two types share: `TYPE002`, which no lock fixes); with `--ci` (a read-only run) it is a usage error (exit 2). A project's check without its module says so and exits 0. No writer lock |
@@ -4551,10 +4839,10 @@ run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names
 | `size [--target=<T>] [--top=N]`, `size --ddc` | (M6) each cook's size from its `CookReport.json`: assets, raw, stored and chunk-file bytes, totals per asset type and per chunk (textures among them from M8: raw, their RGBA8 mip chains; stored, after zstd), the N largest assets (default 20), and the bytes of each section of the cooked registry (M10), which a package keeps in memory whole. `--ddc` (M8, design §11.7's DDC half) prints instead, per asset type, the derived-data-cache values the mount's `BuildState` points at - every step's latest record, a failed step's last good values included, whichever target built it - each value once by its raw hash (count, stored and raw bytes), then their total (since M9a a Translate step's values as `Intermediate`, found by the step's builder); it takes no `--target` or `--top` (exit 2), and with no `BuildState.log` yet it says so and exits 0 |
 
 The registry verbs need a project or `--engine`. Each builds its own registry (snapshots read, an incremental scan,
-deltas committed strictly in sequence order, the lifecycle run once, reporting, unless the verb runs its own) and
-writes nothing unless it is `scan` holding the lock, or a meta verb (below). A query that does
-not parse or compile, and an `<asset>` that names no record or several, exit with 2 and the positioned message. Their
-`--json` lines (stable fields):
+deltas committed strictly in sequence order, the lifecycle run once, reporting, unless the verb runs its own) and writes
+nothing unless it is `scan` holding the lock, a meta verb (below) or one of the verbs that make an asset command ("The
+commands as verbs"). A query that does not parse or compile, and an `<asset>` that names no record or several, exit with
+2 and the positioned message. Their `--json` lines (stable fields):
 
 | Verb | Lines and fields |
 |---|---|
@@ -4570,9 +4858,12 @@ not parse or compile, and an `<asset>` that names no record or several, exit wit
 | `refs`, `referencers` | one per edge: `from`, `target` (as written), `resolved` (the record reached, else ""), `flags` (array), `field`, `state` (`Resolved`, `Unresolved`, `Ambiguous`, `Companion`); `referencers --transitive`: one per record, `path`, `type` |
 | `explain` | one: `path`, `excluded`, `excludedBy`, `importer`, `class`, `quiet`, `cook`, `chunk`, each source as `{"file","line","rule"}` (`importerSource`, `cookSource`, `chunkSource`), `labels` (with `source` and `authored`) and `settings` (with `source`), `settingsTable`, `typeIncluded`, `chain`, `notes`, `record`, `recordType`, `meta` (`state`; with a meta also `file`, `path`, `guid`, `parses`), `aliases`, `formerPaths`, `formerNames` |
 | `validate`, `fix` | `fix`: one `{"kind":"repair"}` per planned repair (`action`, `path`, `to`, `outcome`: `applied`, `refused` (the VCS or the writer refused it: `VCS002`, nothing written) or `not-run`, `guid` of a meta it created, "" unless applied); the text line of one not applied says so; both: one `{"kind":"problem"}` per problem (`code`, `severity`, `subject`, `file`, `line`, `column`, `field`, `message`), then `{"kind":"summary"}` (`verb`, `errors`, `warnings`, `infos`, `clean`, `staged`, `quick`, `repaired`, `refused`; since M9c `translated` (0) and `tools`); `fix` also: `{"kind":"repair","action":"PinRow"}` per row pin (`path`, `row`, `pin`, `outcome`, `reason` of one not applied; the pins of one table go in as one op) and `{"kind":"ledger"}` per id ledger (`file`, `added`, `written`, `error`) |
+| `scan-code` | with `--fix`, one `{"kind":"left"}` per use left (`file`, `line`, `column`, `why`) and one `{"kind":"fix"}` per use written (`file`, `line`, `column`: where it was; `guid`, `path`: what it says now; `dryRun`), then one `{"kind":"use"}` per use (`file`, `line`, `column`, `form`: `guid` or `path`, `guid`, `path`: as written; `asset`: the mount path of what it names, else ""; `code`), one `{"kind":"problem"}` per problem (as `validate`'s; `field` is the whole place), `{"kind":"summary"}` (`verb`, `files`, `uses`, `dead`, `pathOnly`, `stale`, `fixed`, `refused`, `unread`, `dryRun`, `clean`) |
 | `new-meta` | one `{"kind":"meta"}` per meta created (`path` of the source, `meta`, `guid`), the problems, `{"kind":"summary"}` (`verb`, `created`, `refused`) |
+| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`) |
 | `migrate` | per step, its own lines (`metas`: one `{"kind":"meta"}` per meta created or, with `--dry-run`, to create: `path`, `meta`, `guid`: `random` with `Safety.DerivedAutoGuids: false`, `dryRun`; `material-refs`: one `{"kind":"material"}` per file converted or to convert: `step`, `path`, `guid`, `from` (its version), `compared` (the defaults the reads agreed over), `completedColours`, `blendEnabled`, `dryRun`; `documents.material`: one `{"kind":"material"}` per file renamed or to rename: `step`, `path`, `to`, `guid`, `compared`, `name`, `nameIsStem`, `dryRun`, and one `{"kind":"hints"}` per referrer whose hints it refreshed: `step`, `path`, `dryRun`; `documents.input` (M10): one `{"kind":"omits"}` per file of which something is left out: `step`, `path`, `lines` (`"3: ..."`), `dryRun`, one `{"kind":"action"}` per action renamed or made: `step`, `path`, `to`, `guid`, `inputKind`, `name`, `nameIsStem`, `created`, `dryRun`, one `{"kind":"map"}` per map: `step`, `path`, `to`, `guid`, `actions`, `overrides`, `reordered`, `dryRun`, and its `hints` lines; `texture-colorspaces` (M8): one `{"kind":"texture"}` per meta written or to write: `step`, `path`, `meta`, `from` (its effective space before), `colorSpace`, `variants`, `dryRun`, and one `{"kind":"document"}` per document rewritten or to rewrite: `step`, `path`, `fields`, `dryRun`), then one `{"kind":"refused"}` per file it left for a person (`step`, `path`; for `metas` a file still without a meta), its problems, and `{"kind":"summary"}` (`step`, `root`: `/Project` or `/Engine`, `changed`: files written or to write, `refused`, `complete`, `recorded`, `skipped`, `waitsFor`, `dryRun`, and since M10 `parts`: one `{part, changed, refused, complete, recorded, skipped}` per part of `documents`, `[]` for every other step); with `--all`, a step the root records already is one summary with `skipped` true; a step a dry run did not preview is one summary with `skipped` true, `complete` false and `waitsFor` the step that would write first (`""` on every other summary) |
 | `resave` | `--metas`: one `{"kind":"meta"}` per meta rewritten, left broken or left newer (`path`, `rewritten`, `broken`, `newer`), the problems, `{"kind":"summary"}` (`verb`, `rewritten`, `canonical`, `broken`, `newer`); `--type`/`--redirected`: one `{"kind":"document"}` per document rewritten or left newer (`path`, `rewritten`, `newer`), a `{"kind":"problem"}` per document left as it is, then `{"kind":"summary"}` (`verb`, `mode`, `rewritten`, `canonical`, `newer`, `skipped`, `dropped`) |
+| `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases` | one `{"kind":"step"}` per file that changes (`step`: `WriteFile`, `Trash`; `path`), for `replace` one `{"kind":"referrer"}` per referrer (`path`, `uses`, `refusal`: why it stays), one `{"kind":"left"}` per file that the one which goes was read with (`path`), one `{"kind":"note"}` per remark (`text`), one `{"kind":"problem"}` per reason of a refusal, `{"kind":"summary"}` (`verb`, `files`, `dryRun`, `done`, `text`) |
 | `list-rules` | Rules.cache's lines (see Rules above) |
 | `dump registry` | one per mount, rule file, folder, file, record and problem, `kind` first: `mount`; `rules` (`folder`, `level`, `hash`: the file named by folder and level as Rules.cache names it - a mount's `Config/Assets.yml` is the mount root with level `Mount` - since the registry knows no disk layout; `list-rules` gives its `file`); `folder` (`path`); `file` (`path`, `class`, `size`, and `meta` unless PendingMeta); `record` (`path`, `guid` when a meta gave it, `type`, `importer`, `status`, `stamp`, `cook`, `chunk`, `flags`, `primary`, `rowType` of a table, `labels`, `tags`, `subEntries`, `edges` - `redirected` when resolved through an alias, a former path, a former name or a row's former key; `bundles` of a primary asset's bundle member -, `companions`); `redirects` after a record that has any (`path`, `aliases`, `formerPaths`, `formerNames`); `problem` (`code`, `severity`, `source`, `subject`, `file`, `line`, `column`, `field`, `message`) |
 
@@ -4770,7 +5061,7 @@ D3D12 or DirectStorage header in asset code; DirectStorage names only in `Platfo
 |---|---|
 | `Stat`, `GetFileIdentity` | size, write time and an opaque file identity (NTFS FileId + volume serial) for move and atomic-save detection |
 | `EnumerateDirectory` | one listing call with name, size, times and identity per entry |
-| `WriteFileAtomic`, `ReplaceFileAtomic` | temp file in the same directory, flushed, then replaced: a crash never leaves a torn file; `WriteFileAtomicVia` writes through a temp file the caller names and, with `EWriteDurability::Fast` (M8 decision 2; the derived-data cache alone), skips both flushes and the write-through rename: still atomic for every reader and across a crash of the writing process, but a power loss can lose or zero the file |
+| `WriteFileAtomic`, `ReplaceFileAtomic` | temp file in the same directory, flushed, then replaced: a crash never leaves a torn file; `WriteFileAtomicVia` writes through a temp file the caller names and, with `EWriteDurability::Fast` (M8 decision 2; the derived-data cache alone), skips both flushes and the write-through rename: still atomic for every reader and across a crash of the writing process, but a power loss can lose or zero the file. The settings go through `WriteFileAtomic` too (`CIniFile::SaveToFile`: `Local/UserSettings.ini`, the project file, the lists of engines and projects), and one that cannot be written is named in the log |
 | `WriteFileBytes` | the one in-place writer (`WriteFileText` forwards to it) |
 | `ReadFileChunksStable` | streams a file and reports `Changed` if it changed while being read, so a hash is never recorded for bytes that are gone |
 | `CBlockingFileReader` | synchronous ranged reads, files over 2 GB included; the per-file reader of `BuildState`, `ReadFileChunksStable` and `ReadFileBytes` |
@@ -4779,6 +5070,9 @@ D3D12 or DirectStorage header in asset code; DirectStorage names only in `Platfo
 | `RemoveTree` | deletes a file, or a directory with everything below it, for good: links as links (never their targets), read-only files too, at any path length; for FRT's own output trees (the cook's `<Target>.tmp` and `<Target>.old`, `cook --verify`'s directory) |
 | `MoveFileNoReplace` (`Platform/FileMove.h`) | a durable rename that fails if its target exists, unless that is the same file in another case; `ReplaceFileAtomic` and `std::filesystem::rename` both overwrite |
 | `MoveFolderNoReplace` (`Platform/FileMove.h`) | the same for a folder, for the cook's moves into and out of place: Windows moves no folder while a file in it is open, as a virus scanner has each new one, so it waits up to about ten seconds for that |
+| `WriteFileNew`, `WriteFileIfUnchanged` (`Platform/FileMove.h`) | `WriteFileAtomic` that never destroys what it was not to replace: the first fails if anything is there, the second unless the file still has the identity, size and write time that the caller saw. Who holds the file is waited for about a second; neither creates a folder |
+| `CopyFileNew`, `LinkOrCopyFile`, `MakeFolder`, `RemoveEmptyFolder` (`Platform/FileMove.h`) | a copy hashed on its way, which arrives only with the bytes that the caller named and replaces only the file that he saw; a second name for a file, or a copy where the file system has none to give; a folder with those above it; a folder that is empty, never a link |
+| `CanOpenForDelete`, `GetTrashPathLimit`, `GetTrashCapacity` (`Platform/FileMove.h`) | what is asked before a file is moved, replaced or sent to the Recycle Bin: whether somebody holds it, the longest path the bin takes (259 characters on Windows), the largest file that the bin of that volume takes, or that it has none |
 | `RunToolProcess`, `FindOnPath` (`Platform/Process.h`) | a console tool run to its end with both streams captured and a timeout: no shell, no window, killed with its host (a job object); the executable found on `PATH` alone, never in the working directory; the descriptor's environment is this process's without `UnsetEnvironment`'s variables (a name in any case; an entry ending in `*` is a prefix), plus `SetEnvironment`'s, with `TempDir` as `TEMP` and `TMP`; the tool is created in its job when the OS gives one, and its timeout holds however busy its streams are |
 | `SpawnToolProcess`, `IToolProcess` (`Platform/Process.h`, M9c) | a long-lived console tool, created suspended inside a job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`) and then resumed. The job ends it and everything it started when its host goes (`KILL_ON_JOB_CLOSE`), and ends it at once on an unhandled exception, never at a crash dialog (`DIE_ON_UNHANDLED_EXCEPTION`). No window; stdin is the null device. One thread drains both streams, a buffer of each and a look at the exit per turn, into rings of the newest `OutputLines` lines. A line over 64 KiB comes as lines of 64 KiB at most, cut by its bytes alone and never inside a UTF-8 sequence. When the tool exits, its job ends, and `WaitExit` returns once its last lines are in (moments; about a second when a process outside the job holds its output). `Kill` ends the job. It shares `RunToolProcess`'s spawn routine and environment; without a job the spawn fails (`RunToolProcess` alone runs without one) |
 | `CreateToolPipe`, `IToolPipe` (M9c) | a local duplex byte pipe named by its whole `\\.\pipe\<name>` path. It has one instance and is made only if no pipe of that name exists; remote clients, the SMB loopback's included, are refused. `WaitForClient` takes only the expected process, a client that connected before the wait included. `ReadExact` waits with a deadline. `Close`, from any thread, ends a waiting call and gives the child what was written, then EOF; a `Close` during another returns once that one is done, so a reader whose wait a `Close` ended may destroy the pipe at once |
@@ -4838,61 +5132,60 @@ folders only. Invalid patterns are reported, never guessed at.
 - `FRT.bat verify` is the merge gate: builds (the frozen templates of the previous game module ABI among them),
   Core-Test, lints, the registry verbs with `--json`, the registry's golden dumps, a check that this file names every
   `FRT.bat assets` verb and every diagnostic code, the committed schema and Core lock (`schemas --check --engine`,
-  `schema-lock --engine`), `validate --ci` of the engine and both templates with their game modules (full mode), the editor's smoke tests (in place, read-only, with the registry, Assets panel
-  and Asset problems panel checks and the Data Browser's, and with file edits, a table of an unregistered row type and a
-  meta created on a scratch copy, through Git and then None; since M6 the same on scratch copies of Blank, whose data
-  the inspector edits), automation
-  captures against baselines (raster byte for byte, path tracing within a tolerance), the Release package's captures,
-  and a clean `git status` at the end; the summary lists each host's initial scan and BuildWorld wait. From M6 verify
-  also takes Demo's captures and Blank's raster capture from an empty DDC and again from that DDC warm (identical;
-  Demo's equal to its baselines); reloads Blank's game module in the launcher by automation (`[Automation]
-  ReloadGameModuleAtFrame`: as many assets resident after as before, no build); loads Blank's data in the
-  Development-Headless launcher (DirectStorage, no GPU device); checks every host's `[assets] stage:` line
-  (`backend=DirectStorage`; `source=ddc` in place, `loose` in a package) and `[assets] gpu device: attached` where a
-  renderer runs, and in every editor smoke the fonts and the template's data loaded, none failed, the resident counts
-  kept across each module reload and none leaked at exit (over Blank also its data's checks); runs each package with
-  automation (`source=loose`, no `LOAD` line, raw 4, Blank's data 2 released at exit, none leaked); checks each package
-  holds `OFL.txt` and `Roboto-LICENSE.txt`, and reports each template's cook time. M7 adds: `validate --ci` reports no
-  `MIG002` or `REF007`, and counts each template's `frt.Material` records, all `.frt` (Demo 35, Blank 3); every host run
-  that reads the idle line requires `material` equal to the template's materials (`TEMPLATE_MATERIALS`: Demo 34, Blank
-  3) and `sync loads 0`, and every material entries line `MATERIAL_ENTRIES` (Demo 34, Blank 3; since M9a Demo 35, with
-  its sphere's default material); every dev host's
-  `[assets] builds:` exit line appends no `BuildState` record in an in-place read-only run, an empty-DDC capture builds
-  at least the template's materials and data, a warm one nothing; until M10 each in-place Development capture run's
-  material-use recording was held against its golden ("material uses (Development)"); the scratch smoke's material reload is polled ("after
-  <n> frames") and the inspector's material steps run in place and on the scratch copies ("The inspector (M6)"); a
-  package's cook converts BASE's count plus the template's materials (Demo 4 + 35, Blank 6 + 3), no material source
-  ships, and the packaged smokes load the materials from the cook. The gate's own tests (`REGISTRY_GATE_TESTS`) include
-  M6's state-machine, GEA, publish-sequence, asset-stage and cook-reproducibility tests and its normal-suite runtime
-  benchmarks, and M7's material tests (the field-equal check and its goldens, the ABA check, the material asset type
-  (until M9a the bridge), the loads by reference and the reloads, the builder, `base:` and the
-  cooked-to-tree reader, the legacy reader and conversion, the migrations and
-  the step table, the cook's materials, the package mount table, the inspector's and the Loaded assets window's material
-  cases, and `MaterialBenchmarkTest`). M8 adds (decisions 31, 33, 40, 46): the `Core-Test GPU tests (Development)` step
-  of every full verify (the hardware `*GpuTest*` tests with `FRT_GPU_TESTS=1`, under the caller's GPU lock; a skip
-  fails it); `validate --ci` counts each template's `frt.Texture` records (Demo 79, Blank 0); every run that reads the
-  idle line requires `texture` equal to the textures the template's world claims (`TEMPLATE_TEXTURES`: Demo 73, Blank
-  0), every run with a renderer the textures line with that many claimed and published, failed 0 and issue-order
-  breaks 0 (claim-order breaks 0 too in every deterministic capture run), and no run a `MIG002` line; each editor smoke
-  checks the GPU scene's texture claims once the loads are idle (`[smoke] ok texture claims: <n> checked, 0 stale`) and
-  reads every published texture back from the GPU (`ReadBackTight`), each `[smoke] texture contents: <mount path>
-  <space> <BLAKE3-160>` line equal to its line of `TextureKernel-Demo.txt` (Demo 73 checked, 0 differ), as the step
-  "texture contents from an empty and a warm DDC" does again from a DDC of its own in Debug and Development; the
-  in-place runs build from the run's shared DDC as its state says (the first run of a template builds its textures and
-  decodes their images, every later one builds nothing and decodes none); the scratch copy's smoke reloads a texture a
-  drawn material uses, switches a material's albedo between two textures ten times with no handle or residency leaked,
-  evicts the textures only Sponza claims under a lowered budget and loads them again (`[smoke] ok texture budget:
-  evicted <e>, resident <r> MiB <= budget <b> MiB, reloaded <e>`), then restarts the copy twice as its owner, the
-  second start building nothing, decoding no image and finding every texture through the main thread's fast path
-  (`state hits` and `main thread` at least its textures); the empty/warm DDC captures require at least the template's
-  textures built and decoded from the empty DDC, none from the warm one, and after Demo's raster pair the largest texture
-  values of the pair's DDC are zero-filled and the warm capture taken again: the same image, those textures built again
-  (fix A end to end); each capture and editor run's time to idle goes into the timings; a package's cook converts M8's
-  BASE count plus the template's textures (Demo 39 + 79, Blank 9 + 0) and its size and texture bytes are printed; the
-  nightly's `-Ddc:Verify=100` captures check the textures too, its `cook --verify` reads every chunk back against the DDC
-  (a `Win64-Headless` cook converts no texture), and its determinism check runs again over each template's textures.
-  The gate's own tests gain M8's (`REGISTRY_GATE_TESTS`: the kernel, its golden and the builder, the cooked format and
-  the texture type, the pool, the importer's settings and variants, the migration, textures in the cook, fix A, the GPU
+  `schema-lock --engine`), `validate --ci` of the engine and both templates with their game modules (full mode), the
+  editor's smoke tests (in place, read-only, with the registry, Content Browser and Asset problems panel checks and the
+  Data Browser's, and with file edits, a table of an unregistered row type and a meta created on a scratch copy, through
+  Git and then None; since M6 the same on scratch copies of Blank, whose data the inspector edits), automation captures
+  against baselines (raster byte for byte, path tracing within a tolerance), the Release package's captures, and a clean
+  `git status` at the end; the summary lists each host's initial scan and BuildWorld wait. From M6 verify also takes
+  Demo's captures and Blank's raster capture from an empty DDC and again from that DDC warm (identical; Demo's equal to
+  its baselines); reloads Blank's game module in the launcher by automation (`[Automation] ReloadGameModuleAtFrame`: as
+  many assets resident after as before, no build); loads Blank's data in the Development-Headless launcher
+  (DirectStorage, no GPU device); checks every host's `[assets] stage:` line (`backend=DirectStorage`; `source=ddc` in
+  place, `loose` in a package) and `[assets] gpu device: attached` where a renderer runs, and in every editor smoke the
+  fonts and the template's data loaded, none failed, the resident counts kept across each module reload and none leaked
+  at exit (over Blank also its data's checks); runs each package with automation (`source=loose`, no `LOAD` line, raw 4,
+  Blank's data 2 released at exit, none leaked); checks each package holds `OFL.txt` and `Roboto-LICENSE.txt`, and
+  reports each template's cook time. M7 adds: `validate --ci` reports no `MIG002` or `REF007`, and counts each
+  template's `frt.Material` records, all `.frt` (Demo 35, Blank 3); every host run that reads the idle line requires
+  `material` equal to the template's materials (`TEMPLATE_MATERIALS`: Demo 34, Blank 3) and `sync loads 0`, and every
+  material entries line `MATERIAL_ENTRIES` (Demo 34, Blank 3; since M9a Demo 35, with its sphere's default material);
+  every dev host's `[assets] builds:` exit line appends no `BuildState` record in an in-place read-only run, an
+  empty-DDC capture builds at least the template's materials and data, a warm one nothing; until M10 each in-place
+  Development capture run's material-use recording was held against its golden ("material uses (Development)"); the
+  scratch smoke's material reload is polled ("after <n> frames") and the inspector's material steps run in place and on
+  the scratch copies ("The inspector (M6)"); a package's cook converts BASE's count plus the template's materials (Demo
+  4 + 35, Blank 6 + 3), no material source ships, and the packaged smokes load the materials from the cook. The gate's
+  own tests (`REGISTRY_GATE_TESTS`) include M6's state-machine, GEA, publish-sequence, asset-stage and
+  cook-reproducibility tests and its normal-suite runtime benchmarks, and M7's material tests (the field-equal check and
+  its goldens, the ABA check, the material asset type (until M9a the bridge), the loads by reference and the reloads,
+  the builder, `base:` and the cooked-to-tree reader, the legacy reader and conversion, the migrations and the step
+  table, the cook's materials, the package mount table, the inspector's and the Loaded assets window's material cases,
+  and `MaterialBenchmarkTest`). M8 adds (decisions 31, 33, 40, 46): the `Core-Test GPU tests (Development)` step of
+  every full verify (the hardware `*GpuTest*` tests with `FRT_GPU_TESTS=1`, under the caller's GPU lock; a skip fails
+  it); `validate --ci` counts each template's `frt.Texture` records (Demo 79, Blank 0); every run that reads the idle
+  line requires `texture` equal to the textures the template's world claims (`TEMPLATE_TEXTURES`: Demo 73, Blank 0),
+  every run with a renderer the textures line with that many claimed and published, failed 0 and issue-order breaks 0
+  (claim-order breaks 0 too in every deterministic capture run), and no run a `MIG002` line; each editor smoke checks
+  the GPU scene's texture claims once the loads are idle (`[smoke] ok texture claims: <n> checked, 0 stale`) and reads
+  every published texture back from the GPU (`ReadBackTight`), each `[smoke] texture contents: <mount path> <space>
+  <BLAKE3-160>` line equal to its line of `TextureKernel-Demo.txt` (Demo 73 checked, 0 differ), as the step "texture
+  contents from an empty and a warm DDC" does again from a DDC of its own in Debug and Development; the in-place runs
+  build from the run's shared DDC as its state says (the first run of a template builds its textures and decodes their
+  images, every later one builds nothing and decodes none); the scratch copy's smoke reloads a texture a drawn material
+  uses, switches a material's albedo between two textures ten times with no handle or residency leaked, evicts the
+  textures only Sponza claims under a lowered budget and loads them again (`[smoke] ok texture budget: evicted <e>,
+  resident <r> MiB <= budget <b> MiB, reloaded <e>`), then restarts the copy twice as its owner, the second start
+  building nothing, decoding no image and finding every texture through the main thread's fast path (`state hits` and
+  `main thread` at least its textures); the empty/warm DDC captures require at least the template's textures built and
+  decoded from the empty DDC, none from the warm one, and after Demo's raster pair the largest texture values of the
+  pair's DDC are zero-filled and the warm capture taken again: the same image, those textures built again (fix A end to
+  end); each capture and editor run's time to idle goes into the timings; a package's cook converts M8's BASE count plus
+  the template's textures (Demo 39 + 79, Blank 9 + 0) and its size and texture bytes are printed; the nightly's
+  `-Ddc:Verify=100` captures check the textures too, its `cook --verify` reads every chunk back against the DDC (a
+  `Win64-Headless` cook converts no texture), and its determinism check runs again over each template's textures. The
+  gate's own tests gain M8's (`REGISTRY_GATE_TESTS`: the kernel, its golden and the builder, the cooked format and the
+  texture type, the pool, the importer's settings and variants, the migration, textures in the cook, fix A, the GPU
   writes, refusals, eviction and admission for every pool, the reload contexts and the texture benchmarks), and the
   nightly's filter the pool's two Release-capable benchmarks and the kernel's exhaustive sRGB proof. M9a adds (decisions
   40, 44-47, 56; pieces S0a, R9b, V9): every host run that reads the idle line requires `model` and `mesh` equal to the
@@ -4903,117 +5196,116 @@ folders only. Invalid patterns are reported, never guessed at.
   for a world built N times (used = published = BLASes built = cooked meshes + drawn transient meshes × N, since M9b one
   mesh slot per distinct mesh and one BLAS record per mesh and opacity, drawn transients × N at M9a; cooked BLASes =
   cooked meshes, replaced 0; every Release capture's and packaged run's with `imports 0`) and no `MIG002` line; each
-  editor smoke's geometry at the first idle (3 buffers and one BLAS per drawn mesh: Demo
-  27 and 9 since M9b, 30 and 10 at M9a, Blank 12 and 4), its `mesh contents` (every published mesh read back from the
-  GPU against its `MeshKernel-Demo.txt` line, Demo 9 = 3 cooked + 6 transient since M9b, 10 = 3 + 7 at M9a, Blank 4, 0
-  differ; again from an empty and a warm DDC of its own in Debug and Development through the texture-contents step),
-  `play shares handles` (read once the play world has rendered, two GPU scene Updates after Play: the play world's models
-  are the edit world's handles, slots +0 against the edit world's first idle), each module reload line (`imports 0,
-  cooked mesh uploads 0, cooked blas builds 0`, the drawn transient meshes again, `frames` 4 or more, resident before =
-  after, no build but a scratch copy's reload with an unsaved edit; `RELOAD_TEMPLATES` is Blank and Demo, whose launcher
-  runs' exit lines show `published` exactly cooked + transient meshes × 2: Demo 15 since M9b, 17 at M9a, Blank 8) and
-  the inspector's `base:` line over `Duck_mat1.frt` (the smoke itself checks the line's absence over four in-memory
-  documents with no base); the scratch copy's smoke reloads
-  Duck through a `.bin` edit (`translated +1, imports +1, replaced +1, blas built +1, cooked mesh uploads +1`, the
-  other published meshes untouched, both its materials reloaded) and, with Sponza's entity gone, at M9a held its BLAS
-  and buffers through 600 Updates, released them and uploaded them again on respawn; since M9b it keeps the buffers at
-  zero use through 600 Updates (its BLAS released) and re-uses them on respawn with no upload, then, destroyed again,
-  has them released by the LRU under a budget one byte below the pool's charge and written again on respawn, read back
-  equal to the golden ("Geometry behaviour (M9b)": the smoke's two geometry lines), its model held by the World set and
-  its slot and content versions unchanged throughout; the owner restart's start 1 needs 0 run, 0 decoded, exactly as
-  many DDC hits as the steps it serves (Demo 117 = 34 materials + 73 textures + 3 models + 3 meshes + 4 fonts) and at least that
-  plus its upstream-only steps in appends (`TEMPLATE_UPSTREAM_STEPS`: Demo 33 = 30 `base:` materials + 3 Translate
-  steps), every state hit on the main thread (each a second serving of an entry it appended, "Builders and BuildState
-  (M6)"), and start 2 every step a main-thread state hit. A package's cook converts BASE's count, the template's
-  textures and, since M9a, its models and meshes (`COOK_MODELS`, `COOK_MESHES`: Demo 6 and 6, Blank 0; Demo 166 for
-  `Win64-D3D12`, 87 for `Win64-Headless`), each cooked model's and mesh's chunk (and texture's) at the loose path
-  `CLooseChunkSource` opens (`Content/Chunks/<aa>/<id>.chunk`), each mesh's `vb`, `ib` and `rt` the golden's (`assets
-  dump chunk`), and no `.gltf`, `.glb` or `.bin` ships but `Content/AssetRegistry.bin`; a headless load's warm run
-  builds nothing. The nightly adds each cook's `translated` and `imports` (Demo 6 and 6), the determinism check's mesh
-  and Translate steps counted apart, `-Ddc:Verify`'s Model and Mesh steps (at least 113 asset builds on Demo), Demo's
-  plain `Win64-Headless` cook read as a package (`check_headless_cook`: no texture chunk, each mesh's `vb` and `ib` the
-  golden's and no `RtVertices` chunk, no source image or model source in its raw `Content/`) and the mesh streaming
-  benchmarks in its filter. The gate's own tests gain M9a's (`REGISTRY_GATE_TESTS`: the formats and the kernel, the
-  labels, Translate and the build service's step, the builders and their goldens, placement, buffer writes, the
-  geometry pool, the mesh and model types and the revive rule, closures and zero-GUID imports, an importer's new
-  `AnalyzeVersion` reaching a warm registry, a `Remap` that replaces no edge, a former GUID handed to another record,
-  transients, loads by reference, the GPU scene's keys, companion reloads and the cutoff, world clones, game asset types, the
-  migration and models in the cook; the hardware placement and pool tests are the GPU step's). M9b adds (decisions 14,
-  17, 34, 43; pieces S0, PQ, DT, L, K1, K2, ND): verify reads the geometry line by named groups (S0), every run's
-  `deferred 0` at the default; the full verify's step `capture Demo raster at BlasBuildsPerFrame=1 (Development)`
-  (`BLAS_DEFERRED_CAPTURE`, decision 43 item 1): Demo's raster capture once more at
-  `-Assets:BlasBuildsPerFrame=1` over the run's warm DDC, equal byte for byte to that run's default capture at the same
-  frame (the spp count, which each landing resets, is reported, not compared), its geometry line exact with `deferred 8`
-  and `blas built` unchanged and the default capture's with `deferred 0` - the end state once every BLAS has landed, as
-  a capture waits for idle; decision 17's waiting frames are `GpuSceneKeyTest`'s; the scratch smoke's kept and LRU steps
-  above with their readback; and the gate's own tests gain M9b's (`REGISTRY_GATE_TESTS`: `WorldExtractionReadOnly`,
-  `TransientDedupeTest`, `EvictionOrder`, `GeometryBudgetPressureTest`, `CpuDataCrossPoolTest` and `BlasQueueTest`; its
-  hardware cases are `GpuGeometryPoolGpuTest`'s, which the GPU step runs by its filter); the nightly's filter is
-  unchanged (no new benchmark, decision 37). M9c adds (pieces V and ND, and the cross-piece fix XF1) the DCC steps of
-  "DCC sources (M9c)": the scratch copy's smoke runs its DCC step (`-Editor:SmokeTestDcc`, its lines checked by
-  `SCRATCH_DCC_CHECKS`), then `assets without Blender on the scratch copy`, `assets build --determinism-check of a
-  .blend` and `package a scratch copy of Blank with DCC sources (Release)`; every template's in-place smoke, launcher
-  module reload, the AssetTool summaries it reads (not `status`'s, which locates) and, since XF1, the templates' own
-  package cooks (the text line `tools: located <n> started <n> exports <n> retries <n> kills <n>` that `package Demo
-  (Release)` and `package Blank (Release)` read) must show `tools: located 0 started 0`; and the gate's own tests
-  gain M9c's (`REGISTRY_GATE_TESTS`: the zip, CRC and PSD readers, the two texture importers and `KritaSampleTest`, the
-  translated image, embedded images, the build plan, the statuses and labels, the tool steps (`BuildServiceToolTest`),
-  the bridge (`BlenderBridgeTest`, `ToolProtocolTest`, `ToolLocateTest`, `ToolIdentityCacheTest`, `ExternalToolsTest`,
-  `FakeExternalToolTest`) and `BlenderHeaderTest`, `BlenderImporterTest`, `BlenderSaveSequenceTest` and
-  `BlenderEndToEndTest`, and since the cross-piece fixes (log decision 46.1) M9c's nine other new suites: the platform's
-  `SpawnToolProcessTest`, `ToolProcessPipeTest`, `ListedSpellingTest` and `ToolLocateHelpersTest`, and
-  `ToolLocateVersionTest`, `ToolIdentityCacheBridgeTest`, `BlenderBridgeDeathTest`, `BlenderImporterLoadTest` and
-  `AssetToolToolRecordsTest`, and since XF3's request piece XF3-rq `AssetToolRealBlenderTest` (the cook's re-check of
-  tool records through AssetTool), so every new M9c suite is in the list but `PsdCorpusTest`, whose one case is
-  `DISABLED_` and reads personal files; `BlenderBridgeTest.Real*`, `BlenderEndToEndTest` and `AssetToolRealBlenderTest`
-  start the Blender the engine's search finds (never `[Tools] BlenderExe`'s; the last through AssetTool's status on a
-  scratch project) and `KritaSampleTest` reads Krita's install, each skipping without it, and the
-  stage gates fail on such a skip in Debug or Development on a machine that has them); the nightly's filter is unchanged
-  (`AnalyzeBenchmarkTest.*` holds the new K9-K11). M10 adds: every editor and game run gets
-  `-Assets:SyncLoadPolicy=Fail` and must itself leave one `sync loads` line with gameplay 0, `BuildWorld` among its phases
-  (`BeginPlay` too for Demo in the launcher and in a package) and no `LOAD002`; the step `captures with
-  SyncLoadPolicy=Fail` starts nothing and fails unless every run the steps had to make left such a line. Runs that play
-  load the data of the game's `BeginPlay` too (`TEMPLATE_PLAY_DATA`: Demo 5, its input map and four actions; `play shares
-  handles` says `game data +5`), and Demo's cooks convert those five (171 for `Win64-D3D12`, 92 for `Win64-Headless`). The
-  step `cooked types and queries of the package` asks each package, the nightly's headless one included, what it asks the
-  project: `dump types --cooked` and the cook report list exactly the types of `COOKED_TYPES`, `query --cooked` in the
-  project and `query --cooked-registry` over the package give equal output to a query of each type, to names, orders and
-  limits, and both refuse what a package cannot answer (`COOK004`). A package holds no `.frtmat.yml` and no `.frtinput*`
-  file, whatever follows the extension. The gate's own tests gain every suite M10 added (`REGISTRY_GATE_TESTS`: primary
-  names, bundles, requests, transitions, transients and their reload, runtime queries and the view under them, dev against
-  the cooked file, input documents and their migration, the CSV Translate step), the nightly's filter the runtime queries'
-  benchmark, which reports and is never judged. Since M9a's
-  S0a (decision 56) `FRT.bat verify --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option
-  again or commas for several; a comma in a step's name is matched by `*`; a pattern that names no step of the mode
-  fails the run, so `--steps` with `--quick` names quick steps), the docs step also fails on an unfilled placeholder in
-  this file (two opening square brackets), every Core-Test step checks `REGISTRY_GATE_TESTS` (every pattern must name an
-  enabled test) and `NIGHTLY_REGISTRY_FILTER` (every pattern must name a test, `DISABLED_` ones included) against one
-  listing of its executable whether or not the suite passed, and every mode runs `verify self-test`
-  (`Tools/Verify/VerifyTest.py`). `--quick`
-  runs the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
-  machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else (`--update-material-uses`, M7's, is
-  gone since M10); `--nightly` adds the
-  registry's benchmark suites (100k, 100k + 500k, 1M, the D7 YAML gate) in Release, **compared with a reference build
-  of main** (`Tools/Verify/RelativePerf.py`: the merge-base, or main's first parent on main; `--perf-ref` overrides),
-  each test a process of its own, interleaved with the reference's and pinned to one CPU set (`--perf-cpus`; by default
-  the cores of the largest L3, CCD0 on the reference PC), over several rounds: a figure fails only when the tip is
-  slower than the reference beyond a noise-aware threshold, confirmed by extra rounds. A branch that is knowingly slower
-  in a figure goes through with `--perf-accept=<pattern>[,...]` (fnmatch, case-sensitive, on the figure's name or
-  `Suite.Test.Figure`, the test with or without its `DISABLED_` prefix): that figure's SLOWER verdict becomes
-  `accepted`, which fails nothing and which the step's summary counts with its ratio, naming any pattern that matched no
-  confirmed SLOWER figure as unused (a `slower?` or reported figure does not count; an unused pattern fails nothing); a
-  tip test failure or a run not judged stays as it is. Patterns go comma-separated or with the option given again. The
-  accepted figures belong in the merge message. The reference is built once per commit in a reusable worktree, `Local/PerfRef`. Design §5.11's figures are design targets measured on the reference
+  editor smoke's geometry at the first idle (3 buffers and one BLAS per drawn mesh: Demo 27 and 9 since M9b, 30 and 10
+  at M9a, Blank 12 and 4), its `mesh contents` (every published mesh read back from the GPU against its
+  `MeshKernel-Demo.txt` line, Demo 9 = 3 cooked + 6 transient since M9b, 10 = 3 + 7 at M9a, Blank 4, 0 differ; again
+  from an empty and a warm DDC of its own in Debug and Development through the texture-contents step), `play shares
+  handles` (read once the play world has rendered, two GPU scene Updates after Play: the play world's models are the
+  edit world's handles, slots +0 against the edit world's first idle), each module reload line (`imports 0, cooked mesh
+  uploads 0, cooked blas builds 0`, the drawn transient meshes again, `frames` 4 or more, resident before = after, no
+  build but a scratch copy's reload with an unsaved edit; `RELOAD_TEMPLATES` is Blank and Demo, whose launcher runs'
+  exit lines show `published` exactly cooked + transient meshes × 2: Demo 15 since M9b, 17 at M9a, Blank 8) and the
+  inspector's `base:` line over `Duck_mat1.frt` (the smoke itself checks the line's absence over four in-memory
+  documents with no base); the scratch copy's smoke reloads Duck through a `.bin` edit (`translated +1, imports +1,
+  replaced +1, blas built +1, cooked mesh uploads +1`, the other published meshes untouched, both its materials
+  reloaded) and, with Sponza's entity gone, at M9a held its BLAS and buffers through 600 Updates, released them and
+  uploaded them again on respawn; since M9b it keeps the buffers at zero use through 600 Updates (its BLAS released) and
+  re-uses them on respawn with no upload, then, destroyed again, has them released by the LRU under a budget one byte
+  below the pool's charge and written again on respawn, read back equal to the golden ("Geometry behaviour (M9b)": the
+  smoke's two geometry lines), its model held by the World set and its slot and content versions unchanged throughout;
+  the owner restart's start 1 needs 0 run, 0 decoded, exactly as many DDC hits as the steps it serves (Demo 117 = 34
+  materials + 73 textures + 3 models + 3 meshes + 4 fonts) and at least that plus its upstream-only steps in appends
+  (`TEMPLATE_UPSTREAM_STEPS`: Demo 33 = 30 `base:` materials + 3 Translate steps), every state hit on the main thread
+  (each a second serving of an entry it appended, "Builders and BuildState (M6)"), and start 2 every step a main-thread
+  state hit. A package's cook converts BASE's count, the template's textures and, since M9a, its models and meshes
+  (`COOK_MODELS`, `COOK_MESHES`: Demo 6 and 6, Blank 0; Demo 166 for `Win64-D3D12`, 87 for `Win64-Headless`), each
+  cooked model's and mesh's chunk (and texture's) at the loose path `CLooseChunkSource` opens
+  (`Content/Chunks/<aa>/<id>.chunk`), each mesh's `vb`, `ib` and `rt` the golden's (`assets dump chunk`), and no
+  `.gltf`, `.glb` or `.bin` ships but `Content/AssetRegistry.bin`; a headless load's warm run builds nothing. The
+  nightly adds each cook's `translated` and `imports` (Demo 6 and 6), the determinism check's mesh and Translate steps
+  counted apart, `-Ddc:Verify`'s Model and Mesh steps (at least 113 asset builds on Demo), Demo's plain `Win64-Headless`
+  cook read as a package (`check_headless_cook`: no texture chunk, each mesh's `vb` and `ib` the golden's and no
+  `RtVertices` chunk, no source image or model source in its raw `Content/`) and the mesh streaming benchmarks in its
+  filter. The gate's own tests gain M9a's (`REGISTRY_GATE_TESTS`: the formats and the kernel, the labels, Translate and
+  the build service's step, the builders and their goldens, placement, buffer writes, the geometry pool, the mesh and
+  model types and the revive rule, closures and zero-GUID imports, an importer's new `AnalyzeVersion` reaching a warm
+  registry, a `Remap` that replaces no edge, a former GUID handed to another record, transients, loads by reference, the
+  GPU scene's keys, companion reloads and the cutoff, world clones, game asset types, the migration and models in the
+  cook; the hardware placement and pool tests are the GPU step's). M9b adds (decisions 14, 17, 34, 43; pieces S0, PQ,
+  DT, L, K1, K2, ND): verify reads the geometry line by named groups (S0), every run's `deferred 0` at the default; the
+  full verify's step `capture Demo raster at BlasBuildsPerFrame=1 (Development)` (`BLAS_DEFERRED_CAPTURE`, decision 43
+  item 1): Demo's raster capture once more at `-Assets:BlasBuildsPerFrame=1` over the run's warm DDC, equal byte for
+  byte to that run's default capture at the same frame (the spp count, which each landing resets, is reported, not
+  compared), its geometry line exact with `deferred 8` and `blas built` unchanged and the default capture's with
+  `deferred 0` - the end state once every BLAS has landed, as a capture waits for idle; decision 17's waiting frames are
+  `GpuSceneKeyTest`'s; the scratch smoke's kept and LRU steps above with their readback; and the gate's own tests gain
+  M9b's (`REGISTRY_GATE_TESTS`: `WorldExtractionReadOnly`, `TransientDedupeTest`, `EvictionOrder`,
+  `GeometryBudgetPressureTest`, `CpuDataCrossPoolTest` and `BlasQueueTest`; its hardware cases are
+  `GpuGeometryPoolGpuTest`'s, which the GPU step runs by its filter); the nightly's filter is unchanged (no new
+  benchmark, decision 37). M9c adds (pieces V and ND, and the cross-piece fix XF1) the DCC steps of "DCC sources (M9c)":
+  the scratch copy's smoke runs its DCC step (`-Editor:SmokeTestDcc`, its lines checked by `SCRATCH_DCC_CHECKS`), then
+  `assets without Blender on the scratch copy`, `assets build --determinism-check of a .blend` and `package a scratch
+  copy of Blank with DCC sources (Release)`; every template's in-place smoke, launcher module reload, the AssetTool
+  summaries it reads (not `status`'s, which locates) and, since XF1, the templates' own package cooks (the text line
+  `tools: located <n> started <n> exports <n> retries <n> kills <n>` that `package Demo (Release)` and `package Blank
+  (Release)` read) must show `tools: located 0 started 0`; and the gate's own tests gain M9c's (`REGISTRY_GATE_TESTS`:
+  the zip, CRC and PSD readers, the two texture importers and `KritaSampleTest`, the translated image, embedded images,
+  the build plan, the statuses and labels, the tool steps (`BuildServiceToolTest`), the bridge (`BlenderBridgeTest`,
+  `ToolProtocolTest`, `ToolLocateTest`, `ToolIdentityCacheTest`, `ExternalToolsTest`, `FakeExternalToolTest`) and
+  `BlenderHeaderTest`, `BlenderImporterTest`, `BlenderSaveSequenceTest` and `BlenderEndToEndTest`, and since the
+  cross-piece fixes (log decision 46.1) M9c's nine other new suites: the platform's `SpawnToolProcessTest`,
+  `ToolProcessPipeTest`, `ListedSpellingTest` and `ToolLocateHelpersTest`, and `ToolLocateVersionTest`,
+  `ToolIdentityCacheBridgeTest`, `BlenderBridgeDeathTest`, `BlenderImporterLoadTest` and `AssetToolToolRecordsTest`, and
+  since XF3's request piece XF3-rq `AssetToolRealBlenderTest` (the cook's re-check of tool records through AssetTool),
+  so every new M9c suite is in the list but `PsdCorpusTest`, whose one case is `DISABLED_` and reads personal files;
+  `BlenderBridgeTest.Real*`, `BlenderEndToEndTest` and `AssetToolRealBlenderTest` start the Blender the engine's search
+  finds (never `[Tools] BlenderExe`'s; the last through AssetTool's status on a scratch project) and `KritaSampleTest`
+  reads Krita's install, each skipping without it, and the stage gates fail on such a skip in Debug or Development on a
+  machine that has them); the nightly's filter is unchanged (`AnalyzeBenchmarkTest.*` holds the new K9-K11). M10 adds:
+  every editor and game run gets `-Assets:SyncLoadPolicy=Fail` and must itself leave one `sync loads` line with gameplay
+  0, `BuildWorld` among its phases (`BeginPlay` too for Demo in the launcher and in a package) and no `LOAD002`; the
+  step `captures with SyncLoadPolicy=Fail` starts nothing and fails unless every run the steps had to make left such a
+  line. Runs that play load the data of the game's `BeginPlay` too (`TEMPLATE_PLAY_DATA`: Demo 5, its input map and four
+  actions; `play shares handles` says `game data +5`), and Demo's cooks convert those five (171 for `Win64-D3D12`, 92
+  for `Win64-Headless`). The step `cooked types and queries of the package` asks each package, the nightly's headless
+  one included, what it asks the project: `dump types --cooked` and the cook report list exactly the types of
+  `COOKED_TYPES`, `query --cooked` in the project and `query --cooked-registry` over the package give equal output to a
+  query of each type, to names, orders and limits, and both refuse what a package cannot answer (`COOK004`). A package
+  holds no `.frtmat.yml` and no `.frtinput*` file, whatever follows the extension. The gate's own tests gain every suite
+  M10 added (`REGISTRY_GATE_TESTS`: primary names, bundles, requests, transitions, transients and their reload, runtime
+  queries and the view under them, dev against the cooked file, input documents and their migration, the CSV Translate
+  step), the nightly's filter the runtime queries' benchmark, which reports and is never judged. Since M9a's S0a
+  (decision 56) `FRT.bat verify --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option again
+  or commas for several; a comma in a step's name is matched by `*`; a pattern that names no step of the mode fails the
+  run, so `--steps` with `--quick` names quick steps), the docs step also fails on an unfilled placeholder in this file
+  (two opening square brackets), every Core-Test step checks `REGISTRY_GATE_TESTS` (every pattern must name an enabled
+  test) and `NIGHTLY_REGISTRY_FILTER` (every pattern must name a test, `DISABLED_` ones included) against one listing of
+  its executable whether or not the suite passed, and every mode runs `verify self-test` (`Tools/Verify/VerifyTest.py`).
+  `--quick` runs the pre-commit subset (it builds the templates' game modules too, for the golden dumps);
+  `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the machine that took them;
+  `--update-goldens` rewrites the golden dumps and runs nothing else (`--update-material-uses`, M7's, is gone since
+  M10); `--nightly` adds the registry's benchmark suites (100k, 100k + 500k, 1M, the D7 YAML gate) in Release,
+  **compared with a reference build of main** (`Tools/Verify/RelativePerf.py`: the merge-base, or main's first parent on
+  main; `--perf-ref` overrides), each test a process of its own, interleaved with the reference's and pinned to one CPU
+  set (`--perf-cpus`; by default the cores of the largest L3, CCD0 on the reference PC), over several rounds: a figure
+  fails only when the tip is slower than the reference beyond a noise-aware threshold, confirmed by extra rounds. A
+  branch that is knowingly slower in a figure goes through with `--perf-accept=<pattern>[,...]` (fnmatch,
+  case-sensitive, on the figure's name or `Suite.Test.Figure`, the test with or without its `DISABLED_` prefix): that
+  figure's SLOWER verdict becomes `accepted`, which fails nothing and which the step's summary counts with its ratio,
+  naming any pattern that matched no confirmed SLOWER figure as unused (a `slower?` or reported figure does not count;
+  an unused pattern fails nothing); a tip test failure or a run not judged stays as it is. Patterns go comma-separated
+  or with the option given again. The accepted figures belong in the merge message. The reference is built once per
+  commit in a reusable worktree, `Local/PerfRef`. Design §5.11's figures are design targets measured on the reference
   PC: every run prints them met / MISSED, the relative step's table reports them for both sides, and they fail nothing;
   `FRT_PERF_STRICT=1` holds them in a manual run of one Release test alone, pinned. Core-Test's own guards, about twice
   what a test takes alone, judge every Development Core-Test step (Debug prints only). `--nightly` also builds the
   frozen templates' Release executables, and since M6 adds `assets build --determinism-check` and `assets cook --verify
   --target=Win64` over both templates (materials included since M7), Demo's raster captures with `-Ddc:Verify=100` (no
   `BUILD002`; since M7 the `[assets] ddc verify:` line must have checked at least Demo's 34 materials, 0 differed), a
-  Release-Headless package of Blank (no Agility SDK, no DXC, no `Engine/Content/Shaders`) that runs, and the 10k design targets in Development's
-  Core-Test (the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage, and the
-  10k cooked-registry mount): printed against §8.6's and §5.10's figures and each load's peak / resident ratio against
-  §8.7's 1.1. A missed target fails nothing, since the figures that count are taken alone on CCD0; the step fails when
-  a test fails, is skipped (it measured nothing) or is no longer listed (renamed or removed). Its benchmark filter adds
-  `StreamableBenchmarkTest`'s benchmarks (the warm-DDC loads and the idle `Pump`, not the tool that lays the 10k set
-  out as a project) and the 10k mount.
+  Release-Headless package of Blank (no Agility SDK, no DXC, no `Engine/Content/Shaders`) that runs, and the 10k design
+  targets in Development's Core-Test (the warm-DDC load of 10k small data assets through the blocking backend and
+  through DirectStorage, and the 10k cooked-registry mount): printed against §8.6's and §5.10's figures and each load's
+  peak / resident ratio against §8.7's 1.1. A missed target fails nothing, since the figures that count are taken alone
+  on CCD0; the step fails when a test fails, is skipped (it measured nothing) or is no longer listed (renamed or
+  removed). Its benchmark filter adds `StreamableBenchmarkTest`'s benchmarks (the warm-DDC loads and the idle `Pump`,
+  not the tool that lays the 10k set out as a project) and the 10k mount.

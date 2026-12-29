@@ -3,8 +3,8 @@
 // - the focus starts on the first button that can be pressed, or on the last where the first one discards something; Enter
 //   presses it, Esc always the last;
 // - whoever asked hears of every tick, and of the list as it was before the first one;
-// - in a scripted run the dialog is drawn once and takes the answer that was given for it, as data: the ticks, then the
-//   button; without an answer, or with one that it does not know, its last button;
+// - in a scripted run the dialog is drawn for two frames and takes the answer that was given for it, as data: the ticks,
+//   then the button; without an answer, or with one that it does not know, its last button;
 // - a name, a menu and a tick are heard of as the ticks of the list are; Esc closes what is open over the dialog first;
 // - a dialog that is taken away answers nothing, and the next one begins as any other;
 // - whatever the names and lists in it, its fields and buttons stand inside the window.
@@ -186,7 +186,7 @@ TEST(DialogQueueTest, WhoeverAskedHearsOfEveryTick)
 	EXPECT_EQ(world.Last.Notes, (std::vector<FString> { "Меч" }));
 }
 
-TEST(DialogQueueTest, AScriptedRunGivesItsAnswerAsDataAndTheDialogIsDrawnOnce)
+TEST(DialogQueueTest, AScriptedRunGivesItsAnswerAsDataOnceTheDialogWasDrawn)
 {
 	DialogWorld_T world;
 	world.bUnattended = true;
