@@ -3005,8 +3005,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `"tools": {"located","started","exports","retries","kills"}`, so a step proves whether a Translate or a Blender start
   happened; `status` locates once per tool it lists.
 - **The run's DDC.** `build`, `cook` and `dump asset` need the run's DDC; `scan`, `status`, `validate` (and `--fix`), `new-meta`,
-  `migrate` and `resave` read it when it opens, its tree cache and a `.blend`'s label index, so a `.blend` analyzed
-  there gets the sub-entries the index holds, as in the editor; when it cannot open they run without it and print
+  `migrate`, `resave` and the verbs that make an asset command ("The commands as verbs") read it when it opens, its tree
+  cache and a `.blend`'s label index, so a `.blend` analyzed there gets the sub-entries the index holds, as in the
+  editor; when it cannot open they run without it and print
   `<verb>: no label index of a tool importer is read (<why>)`. The read verbs (`query`, `refs`, the other
   `dump`s, ...) read none; `dump asset` builds through it, and its registry reads no label index.
 - **`assets validate` and the pre-commit hook** (§13.3 item 6). `IMP010` is a warning, so `assets validate --ci` (and

@@ -17,11 +17,12 @@ namespace frt::assettool
 /**
  * What a registry verb opens (RegistryCommandlets.cpp): a writer only while the host holds the mount's writer lock;
  * providers only for the verbs that ask the VCS (status names them, the meta verbs write and validate through them: edit
- * [55]), so the read verbs spawn no git. Every registry runs the meta lifecycle (SLifecycleDesc, design §4.7), so a verb
- * sees what gathering reports (META001 and the rest): the meta verbs (validate, fix, new-meta, migrate, resave) run it
- * themselves (bLifecycle: CAssetRepairs::RunNow with their own options); for every other verb OpenRegistry runs it once
- * after the initial scan, reporting only over every mount, with no provider but the ones bProviders asked for. scan
- * never writes a meta (edit [66]): only the meta verbs' lifecycle repairs.
+ * [55], and the verbs that make an asset command (CommandRun.h) write through them), so the read verbs spawn no git. Every
+ * registry has the meta lifecycle (SLifecycleDesc, design §4.7), so a verb sees what gathering reports (META001 and the
+ * rest): the meta verbs (validate, fix, new-meta, migrate, resave) run it themselves (bLifecycle: CAssetRepairs::RunNow
+ * with their own options), and a verb that makes an asset command runs that alone (bLifecycle too); for every other verb
+ * OpenRegistry runs it once after the initial scan, reporting only over every mount, with no provider but the ones
+ * bProviders asked for. scan never writes a meta (edit [66]): only the meta verbs' lifecycle repairs.
  */
 struct SRegistryOpenOptions
 {
@@ -34,9 +35,10 @@ struct SRegistryOpenOptions
 	// before they plan (decision 30), see the labels the export found. Required: the verb fails when the DDC cannot open.
 	bool bDdc = false;
 	// The same when the DDC opens, and the registry without one otherwise (as before M9c, with a note): the verbs whose
-	// registry analyzes files and writes its snapshot or reports Analyze's results - scan, status and the meta verbs - so a
-	// .blend analyzed there has the label index's sub-entries (decision 37: an ImporterUnavailable record's, a re-save's)
-	// as in the editor, and a snapshot they write never drops them. The read verbs (query, refs, dump, ...) read none.
+	// registry analyzes files and writes its snapshot or reports Analyze's results - scan, status, the meta verbs and those
+	// that make an asset command - so a .blend analyzed there has the label index's sub-entries (decision 37: an
+	// ImporterUnavailable record's, a re-save's) as in the editor, and a snapshot they write never drops them. The read verbs
+	// (query, refs, dump, ...) read none.
 	bool bDdcIfOpens = false;
 };
 
