@@ -3748,9 +3748,9 @@ end. A cook in a terminal is noticed within some seconds.
   leaves of it.
 - **"Go to"** (Enter, a double click) opens the asset or the row of the problem in the inspector, a table as a list of
   its rows in the Data Browser, and a source or rule file in the program that the system has for it. The inspector does
-  not scroll to the field: the line of the problem names it. The Content Browser comes to the front only for what has no
-  panel of its own: a texture, a folder (that one is opened), a file that is gone (its folder). "Show in the browser"
-  and all buttons of the line are in its menu too.
+  not scroll to the field: the line of the problem names it. A Content Browser that is on the screen goes to the folder of
+  what is opened. It comes to the front only for what has no panel of its own: a texture, a folder (that one is opened), a
+  file that is gone (its folder). "Show in the browser" and all buttons of the line are in its menu too.
 - **Each fix-it is a command** of the table in "What each command writes", so it can be undone where that says so:
   "Clear" is an edit, `Rename to <name>` a move, "Pin row" a repair (`GetProblemFixIts`; nothing is stored on a
   diagnostic). One that asks nothing is submitted at once; the line says "fixing..." until a newer list no longer has

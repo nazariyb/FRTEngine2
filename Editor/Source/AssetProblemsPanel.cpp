@@ -342,6 +342,7 @@ void CAssetProblemsPanel::GoTo (const EditorContext_H& Context, const assets::SP
 	// The browser may be a tab beside this panel, and hides the list then: only for what nothing else shows.
 	if (const assets::SelectionEntry_D opened = FindOpened(*Context.View, Entry); opened.Asset.IsValid())
 	{
+		Context.Panels.ContentBrowser.Follow(opened);
 		Context.Panels.OpenAsset(opened);
 	}
 	else

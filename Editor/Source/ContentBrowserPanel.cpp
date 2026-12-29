@@ -306,7 +306,7 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 void ContentBrowserPanel_T::Draw (const EditorContext_H& Context)
 {
 	bFocused = false;
-	const bool bComes = Going.has_value();
+	const bool bComes = Going.has_value() && Going->bToFront;
 	bOpen = bOpen || bComes;
 	const bool bDrawn = bOpen;
 	bool bVisible = false;
@@ -350,6 +350,7 @@ void ContentBrowserPanel_T::Draw (const EditorContext_H& Context)
 	{
 		ImGui::End();
 	}
+	bOnScreen = bVisible;
 	DrawNotice();
 }
 
@@ -378,6 +379,14 @@ void ContentBrowserPanel_T::Execute (EEditorCommand Command, const EditorContext
 void ContentBrowserPanel_T::Show (const assets::SelectionEntry_D& Entry)
 {
 	Going = Going_D { .Entry = Entry, .bToEntry = true };
+}
+
+void ContentBrowserPanel_T::Follow (const assets::SelectionEntry_D& Entry)
+{
+	if (bOnScreen && !Going)
+	{
+		Going = Going_D { .Entry = Entry, .bToEntry = true, .bToFront = false };
+	}
 }
 
 void ContentBrowserPanel_T::GoTo (FStringView Folder, FStringView Text)

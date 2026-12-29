@@ -1592,6 +1592,24 @@ void BrowserSmoke_T::AddProblems ()
 		Facts = { FString::Format("{}", Editor.GetProblemsPanel().GetEntries().size()) };
 		Editor.GetProblemsPanel().SetFilter({});
 	});
+	GoTo(
+		"browser problems: the browser is on the screen, in another folder", "/Project", "",
+		[this] { return GetBrowser()->GetPane().GetCount() != 0u; });
+	Do("browser problems: it follows the panel to the material that opens", [this, broken]
+	{
+		CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
+		const std::vector<assets::SProblemEntry>& entries = panel.GetEntries();
+		const auto entry = std::ranges::find(entries, FString(broken), &assets::SProblemEntry::Asset);
+		if (entry != entries.end())
+		{
+			panel.GoTo(Editor.MakeContext(), *entry);
+		}
+	}, [this, broken]
+	{
+		Missing = "the folder of the broken material in the browser, and its fields in the inspector";
+		return IsQuiet() && GetBrowser()->GetSearch().Folder == kRunFolder && IsDrawn(IdAt(broken))
+			&& IsInspected(broken);
+	});
 	// Marks of a merge in the file, which somebody takes out in another program while the inspector says that it cannot read it.
 	const auto write = [this, mended] (FStringView Text)
 	{
