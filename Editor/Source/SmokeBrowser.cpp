@@ -1802,6 +1802,16 @@ void BrowserSmoke_T::AddKeys ()
 		"browser keys: Enter once more, in it", kEnter, false, [this] { return IsQuiet(); },
 		[this] { WantContentBefore("a second Enter in an inspector that was a tab behind"); });
 	closeInspector();
+	// As after a start with a saved layout, until the first click.
+	Do("browser keys: no panel has the keyboard, and the browser gets no keys", [this]
+	{
+		ImGui::SetWindowFocus(nullptr);
+		TicketBefore = Commands.GetStatus().Ticket;
+	}, [this] { return Context.Panels.GetFocusedScope() == input::CommandScopeFlags_E::None; });
+	Press("browser keys: Delete is nobody's", kDelete, false, [this] { return IsQuiet(); }, [this]
+	{
+		Want(Commands.GetStatus().Ticket == TicketBefore, "Delete was given to a panel without the keyboard");
+	});
 	Report("browser keys", [first, typed]
 	{
 		return FString::Format(

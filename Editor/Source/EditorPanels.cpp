@@ -87,10 +87,11 @@ void EditorPanels_T::UpdateFocus ()
 		Focused = focused;
 		return;
 	}
-	// The menu bar, the toolbar, a popup and a dialog cannot be docked, as every panel can.
+	// The menu bar, the toolbar, a popup and a dialog cannot be docked, as every panel can. After a start with a saved layout
+	// nothing has the focus (CEditorLayout::SettleFocus), and then the keys are no panel's either.
 	const ImGuiWindow* const window = ImGui::GetCurrentContext()->NavWindow;
 	const ImGuiWindow* const root = window != nullptr ? window->RootWindow : nullptr;
-	if (root != nullptr && (root->Flags & (ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_Popup)) == 0)
+	if (root == nullptr || (root->Flags & (ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_Popup)) == 0)
 	{
 		Focused = PanelFocus_E::Other;
 		bOtherFocused = true;

@@ -53,7 +53,7 @@ public:
 	 * A panel keeps its commands while a menu, the toolbar or a dialog has the focus, which act for it.
 	 */
 	[[nodiscard]] input::CommandScopeFlags_E GetFocusedScope () const noexcept;
-	// Whether a panel that is not one of these has the focus now: a viewport, a tool of the scene.
+	// Whether a panel that is not one of these has the focus now, a viewport or a tool of the scene, or nothing has it.
 	[[nodiscard]] bool IsOtherPanelFocused () const noexcept { return bOtherFocused; }
 	// Opens and closes each as the state says; one that it does not name is left as it is.
 	void Restore (const assets::EditorAssetState_D& State);
