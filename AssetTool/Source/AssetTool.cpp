@@ -338,8 +338,14 @@ int32 RunAssetTool ()
 		}
 		else if (ownership.Role == assets::EOwnerRole::Guest || ownership.Role == assets::EOwnerRole::Refused)
 		{
+			// A read-only run needs no lock, but not every verb has one.
+			const bool bReads = commandlet->bGuestRuns
+				&& (commandlet->WriteOption.IsEmpty() || !context.HasOption(commandlet->WriteOption));
 			return context.Fail(
-				ExitOwned, FString::Format("{} owns {}: close it, or run with --ci", owner, context.GetMountName()),
+				ExitOwned,
+				FString::Format(
+					"{} owns {}: close it, or {}", owner, context.GetMountName(),
+					bReads ? "run with --ci" : "give the command there"),
 				CJsonObject().AddString("owner", owner).AddString("mount", context.GetMountName()));
 		}
 		else if (ownership.Role == assets::EOwnerRole::Failed)

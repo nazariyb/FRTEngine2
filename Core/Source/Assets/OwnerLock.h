@@ -15,8 +15,9 @@
  * snapshots, journals and BuildState holds <project>/Local/Assets/Owner.lock, and the owner of
  * /Engine holds <engine>/Local/Assets/Owner.lock. The lock is always on (§4.8): a second process
  * that wants to write is refused and told who owns the mount, so it can say "Editor.exe, pid 1234,
- * owns /Project: close it, or run with --ci". Processes that are read-only by request (--ci,
- * -Assets:ReadOnly=1, the runtime) never take it.
+ * owns /Project: close it, or give the command there", or "or run with --ci" where a run that only
+ * reads is of use. Processes that are read-only by request (--ci, -Assets:ReadOnly=1, the runtime)
+ * never take it.
  *
  * AssetTool takes it for every commandlet that writes; the editor takes the same lock (CEngine,
  * SEngineDesc::bAssetWriter) for the registry's snapshot, journal, Rules.cache and ProjectId, and

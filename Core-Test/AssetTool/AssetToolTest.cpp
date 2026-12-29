@@ -675,7 +675,8 @@ TEST_F(AssetToolTest, TheEnginesOwnerTakesTheEnginesLock)
 	const test::SProcessResult refused =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock" }, ProjectDir);
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Engine: close it, or run with --ci")) << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Engine: close it, or give the command there"))
+		<< refused.Errors.CStr();
 
 	const test::SProcessResult refusedJson =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" });
@@ -699,7 +700,8 @@ TEST_F(AssetToolTest, AWritingRunExitsWithFourWhileAnotherProcessOwnsTheProject)
 
 	const test::SProcessResult refused = Run({ ProjectArgument(), "lock" });
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Project: close it, or run with --ci")) << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Project: close it, or give the command there"))
+		<< refused.Errors.CStr();
 	EXPECT_TRUE(refused.Output.IsEmpty()) << refused.Output.CStr();
 
 	const test::SProcessResult refusedJson = Run({ ProjectArgument(), "lock", "--json" });
@@ -1172,6 +1174,54 @@ TEST_F(AssetToolTest, TheReadmesAssetsRowNamesEveryVerbHelpLists)
 			EXPECT_TRUE(row.Contains("`" + head + "`")) << head.CStr() << " is not in the README's row: " << row.CStr();
 		}
 	}
+}
+
+// What a refused verb tells somebody to do can be done: it says --ci where a run with it is one, and to close the other program
+// or to give the command there where --ci is a usage error. (Fails when a verb that only writes says --ci.)
+TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
+{
+	std::vector<std::vector<FString>> commands = { { "validate", "--fix" } };
+	for (const reflect::CDataTree& line : ParseJsonLines(Run({ "help", "--json" }).Output))
+	{
+		const FString verb = JsonText(line, "verb");
+		if (!line.Find("writes").AsBool().value_or(false))
+		{
+			continue;
+		}
+		std::vector<FString>& command = commands.emplace_back(std::vector<FString> { verb });
+		if (verb == "resave")
+		{
+			command.emplace_back("--metas");
+		}
+		else if (verb == "migrate")
+		{
+			command.emplace_back("metas");
+		}
+		else if (verb != "lock" && verb != "scan" && verb != "validate" && verb != "fix" && verb != "build"
+			&& verb != "cook")
+		{
+			command.insert(command.end(), { "/Project/a.png", "/Project/b.png" });
+		}
+	}
+	ASSERT_GT(commands.size(), 16u);
+	FString error;
+	const std::optional<platform::CExclusiveFileLock> owned = assets::TryTakeOwnerLock(ProjectDir, nullptr, &error);
+	ASSERT_TRUE(owned.has_value()) << error.CStr();
+	const FString owns = assets::GetThisProcessAsOwner().Describe() + " owns /Project: close it, or ";
+	uint32 readers = 0u;
+	for (std::vector<FString>& command : commands)
+	{
+		SCOPED_TRACE((command[0] + " " + command.back()).CStr());
+		command.push_back(ProjectArgument());
+		const test::SProcessResult refused = Run(command);
+		EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
+		command.emplace_back("--ci");
+		const bool bReads = Run(command).ExitCode != 2;
+		readers += bReads ? 1u : 0u;
+		EXPECT_TRUE(refused.Errors.Contains(owns + (bReads ? "run with --ci" : "give the command there")))
+			<< refused.Errors.CStr();
+	}
+	EXPECT_EQ(readers, 4u) << "scan, validate, build and cook";
 }
 
 // scan under the lock writes the project's snapshot, ProjectId and Rules.cache, and a warm scan loads it; scan --ci
