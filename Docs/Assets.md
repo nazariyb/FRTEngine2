@@ -3383,7 +3383,8 @@ name.
 ### What each command writes
 
 Every file is written, moved or deleted together with its `.meta`, as one operation of the journal ("An operation of the
-journal"). "Undo" says whether the command is an entry of the history.
+journal"). "Undo" says whether the command is an entry of the history. A **part** of a file, in the menus, the messages
+("part of Sponza.gltf") and here, is a sub-asset of it: a mesh, a material or an image of a model.
 
 | Command | What it writes | What refuses it | Undo |
 |---|---|---|---|
@@ -3401,7 +3402,7 @@ journal"). "Undo" says whether the command is an entry of the history.
 | **Rebuild every time** | a new `RebuildNonce` in the meta | a meta that a newer engine wrote | yes |
 | **Drop <name>**, the fix-it of `NAME003` | the asset's `.meta`, without that former name | a name by which a file still finds the asset, that a file or the source code still says, or that a file which cannot be read may say. The message names the file | yes |
 | An **edit** of a field, in the inspector or by a fix-it of the Asset problems panel ("Clear", "Drop the field") | nothing before the document is saved. A fix-it saves it at once, unless the document has other unsaved changes | a document that is read-only ("The inspector") | yes, in the open document: the file changes with the next save |
-| **Save**, **Save all** | the canonical bytes of the document | a file that changed on disk since it was read: "Revert" takes that version | no |
+| **Save**, **Save all** | the canonical bytes of the document | a file that changed on disk since it was read: "Revert" in the inspector takes that version | no |
 | A repair of the lifecycle in the Asset problems panel: those of `META001`-`META009` and `VCS002`, "Pin row"; "Fix all safe" | what the lifecycle writes ("The meta lifecycle's runtime") | what the version control system refuses | no |
 | A repair of a use in the source code | the GUID and the path in the `FRT_ASSET`, no other byte of the file | a file that changed since the scan, a read-only one, a use that no GUID can name | no |
 | **Rebuild**, **Retry build** | nothing under a content folder: the build's output in the derived-data cache | an asset that nothing builds here | no |
@@ -3772,12 +3773,14 @@ to"; it captures the panel.
 
 ### References
 
-View > References (`Editor/Source/ReferenceViewerPanel.h`; what it shows is `Assets/Browsing/ReferenceView.h`) has an
-asset in the middle, what uses it on the left (assets and source code) and what it uses on the right, each with the
-field and the kind: hard, soft, row, build, editor only, code. Entries of one file are one group. It follows the
-selection unless it is pinned; a double click makes that asset the middle, and Enter opens the line that has the
-keyboard, a use in code in its file. Until the first scan is complete the counts are "...", and until the source code is
-read a grey line says so: no use shown is no proof of none then.
+View > References (`Editor/Source/ReferenceViewerPanel.h`; what it shows is `Assets/Browsing/ReferenceView.h`), or "Show
+in reference viewer" in the menu of an asset in the Content Browser, has an asset in the middle, what uses it on the
+left (assets and source code) and what it uses on the right, each with the field and the kind: hard, soft, row, build,
+editor only, code. Entries of one file are one group. It follows the selection unless it is pinned; a double click makes
+that asset the middle, and Enter opens the line that has the keyboard, a use in code in its file. Until the first scan
+is complete the counts are "...", and until the source code is read a grey line says so: no use shown is no proof of
+none then. "Find references" in the same menu lists the assets that use one in the Content Browser itself, as the search
+`ref:<path>`, without the source code.
 
 ### The commands as verbs
 
@@ -3816,7 +3819,7 @@ Where a verb is not like the editor:
 - "Waiting for Git" stands in the line about the commands with every version control system.
 - The letters of version control may be some seconds old after a row of commands.
 - `new-meta` ends with 0 when version control did not take a meta it wrote; it prints a warning.
-- A document whose check-out was refused stays read-only until "Revert".
+- A document whose check-out was refused stays read-only until "Revert" in the inspector.
 - A `base:` does not take a part by its native id (`sub: $<id>`): name it by its label.
 - An asset that is asked for in the moment in which the registry takes in a move from outside the editor, and which is at
   no place then (a folder renamed in case alone, a move between mounts), may end in `LOAD001`.
