@@ -119,6 +119,12 @@ std::vector<FStringView> SplitLines (FStringView Text)
 	return lines;
 }
 
+bool HasLineThatEndsWith (FStringView Text, FStringView End)
+{
+	const std::vector<FStringView> lines = SplitLines(Text);
+	return std::any_of(lines.begin(), lines.end(), [End] (FStringView Line) { return Line.EndsWith(End); });
+}
+
 bool IsLowerHex (FStringView Text)
 {
 	for (const char c : Text)
@@ -690,8 +696,7 @@ TEST_F(AssetToolTest, TheEnginesOwnerTakesTheEnginesLock)
 	const test::SProcessResult refused =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock" }, ProjectDir);
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Engine: close it, or give the command there"))
-		<< refused.Errors.CStr();
+	EXPECT_TRUE(HasLineThatEndsWith(refused.Errors, owner + " owns /Engine: close it")) << refused.Errors.CStr();
 
 	const test::SProcessResult refusedJson =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" });
@@ -715,8 +720,7 @@ TEST_F(AssetToolTest, AWritingRunExitsWithFourWhileAnotherProcessOwnsTheProject)
 
 	const test::SProcessResult refused = Run({ ProjectArgument(), "lock" });
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Project: close it, or give the command there"))
-		<< refused.Errors.CStr();
+	EXPECT_TRUE(HasLineThatEndsWith(refused.Errors, owner + " owns /Project: close it")) << refused.Errors.CStr();
 	EXPECT_TRUE(refused.Output.IsEmpty()) << refused.Output.CStr();
 
 	const test::SProcessResult refusedJson = Run({ ProjectArgument(), "lock", "--json" });
@@ -1191,8 +1195,9 @@ TEST_F(AssetToolTest, TheReadmesAssetsRowNamesEveryVerbHelpLists)
 	}
 }
 
-// What a refused verb tells somebody to do can be done: it says --ci where a run with it is one, and to close the other program
-// or to give the command there where --ci is a usage error. (Fails when a verb that only writes says --ci.)
+// What a refused verb tells somebody to do can be done: it says --ci where a run with it is one, and where --ci is a usage
+// error to give the command in the other program, if that is an editor's command too, and else to close that program alone.
+// A new verb has to be in one of the lists. (Fails when a verb that only writes says --ci.)
 TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
 {
 	std::vector<std::vector<FString>> commands = { { "validate", "--fix" } };
@@ -1219,10 +1224,16 @@ TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
 		}
 	}
 	ASSERT_GT(commands.size(), 16u);
+	// The browser's menus and dialogs, and the Problems panel, which makes a missing meta too.
+	const std::set<FString> editors = {
+		"validate", "fix", "new-meta", "move", "duplicate", "delete", "replace", "consolidate", "fix-hints",
+		"fix-references"
+	};
+	const std::set<FString> nowhereElse = { "lock", "migrate", "resave", "prune-aliases" };
 	FString error;
 	const std::optional<platform::CExclusiveFileLock> owned = assets::TryTakeOwnerLock(ProjectDir, nullptr, &error);
 	ASSERT_TRUE(owned.has_value()) << error.CStr();
-	const FString owns = assets::GetThisProcessAsOwner().Describe() + " owns /Project: close it, or ";
+	const FString owns = assets::GetThisProcessAsOwner().Describe() + " owns /Project: close it";
 	uint32 readers = 0u;
 	for (std::vector<FString>& command : commands)
 	{
@@ -1233,8 +1244,12 @@ TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
 		command.emplace_back("--ci");
 		const bool bReads = Run(command).ExitCode != 2;
 		readers += bReads ? 1u : 0u;
-		EXPECT_TRUE(refused.Errors.Contains(owns + (bReads ? "run with --ci" : "give the command there")))
-			<< refused.Errors.CStr();
+		EXPECT_TRUE(bReads || editors.contains(command[0]) != nowhereElse.contains(command[0]))
+			<< "does the editor have it?";
+		const FStringView orElse = bReads ? ", or run with --ci"
+			: editors.contains(command[0]) ? ", or give the command there"
+			: "";
+		EXPECT_TRUE(HasLineThatEndsWith(refused.Errors, owns + orElse)) << refused.Errors.CStr();
 	}
 	EXPECT_EQ(readers, 4u) << "scan, validate, build and cook";
 }

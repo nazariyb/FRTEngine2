@@ -152,20 +152,20 @@ constexpr SCommandlet Commandlets[] = {
 		"--staged only what the VCS has staged, --quick hashes nothing for the lifecycle and reads no text source but the paths asked for "
 		"(the scan still hashes new and changed files), --fix applies the safe repairs first (as fix); exit 1 on an error, "
 		"with --ci also on a warning",
-		true, ValidateOptions, false, true, {}, "fix"
+		true, ValidateOptions, false, true, {}, "fix", false, true
 	},
 	{
 		"fix", &RunFix,
 		"fix [paths]: validate --fix: creates missing metas, restores verified copies, fixes a meta's case, re-GUIDs "
 		"duplicates (with Safety.AutoResolveDuplicates; a .frt copy's references to the other copies follow), pins the row a REF002 names "
 		"and appends the id ledger (Safety.IdLedger), then prints what remains; never relinks, aliases or rewrites a meta by hand",
-		true, {}, false, false
+		true, {}, false, false, {}, {}, false, true
 	},
 	{
 		"new-meta", &RunNewMeta,
 		"new-meta <file...>: a meta now for each file named, with the derived GUID (not gated by "
 		"Safety.AutoRepairMetas); a file that has a meta is an error, and then nothing is written",
-		true, {}, false, false
+		true, {}, false, false, {}, {}, false, true
 	},
 	{
 		"migrate", &RunMigrate,
@@ -259,19 +259,19 @@ constexpr SCommandlet Commandlets[] = {
 		"an asset's GUID) with their metas, companions and rule files: into <to> where that is a folder or ends in '/', else to it "
 		"as the new path; whoever names them by GUID goes on finding them; --together takes along what names one of them by "
 		"its path, as a glTF does its images, and what they so name",
-		true, kMoveOptions, false, false
+		true, kMoveOptions, false, false, {}, {}, false, true
 	},
 	{
 		"duplicate", &RunDuplicate,
 		"duplicate <asset|folder>... [--to=<path>] [--dry-run]: copies with GUIDs of their own, beside each original under the next "
 		"free name or to <path>, read as move's <to>; what a copied folder's files say of one another they say of the copies",
-		true, kDuplicateOptions, false, false
+		true, kDuplicateOptions, false, false, {}, {}, false, true
 	},
 	{
 		"delete", &RunDelete,
 		"delete <asset|folder>... [--dry-run]: moves files and folders to the system's trash, through the version control system, "
 		"with their metas, and names whoever refers to them, which keeps nothing from being deleted",
-		true, kDeleteOptions, false, false
+		true, kDeleteOptions, false, false, {}, {}, false, true
 	},
 
 	// ---------------- Changing references (ReferenceCommandlets.cpp) ----------------
@@ -280,26 +280,26 @@ constexpr SCommandlet Commandlets[] = {
 		"replace <asset> <with> [--skip-unwritable] [--dry-run]: every reference to the first asset (a mount path, #label for a "
 		"sub-asset or a row, or a GUID, also one that nothing has any more) becomes one to the second; refused, naming them, "
 		"where a referrer cannot be rewritten (a CSV cell, a glTF, code), unless --skip-unwritable leaves those as they are",
-		true, kReplaceOptions, false, false
+		true, kReplaceOptions, false, false, {}, {}, false, true
 	},
 	{
 		"consolidate", &RunConsolidate,
 		"consolidate <asset> <into> [--dry-run]: the first asset goes to the trash, and the second takes over its GUID, path and "
 		"name, so whatever referred to the first finds the second and no other file is written; refused for assets of two types, "
 		"and where somebody refers to a part of the first that the second does not have",
-		true, kReferenceOptions, false, false
+		true, kReferenceOptions, false, false, {}, {}, false, true
 	},
 	{
 		"fix-hints", &RunFixHints,
 		"fix-hints [paths] [--dry-run]: writes today's path beside each GUID, in the files and folders named (default: all of "
 		"the run's mounts) and in whatever refers to them",
-		true, kReferenceOptions, false, false
+		true, kReferenceOptions, false, false, {}, {}, false, true
 	},
 	{
 		"fix-references", &RunFixReferences,
 		"fix-references [paths] [--dry-run]: as fix-hints, and whoever refers to an asset by a former GUID, or to a row by a "
 		"former key, refers to it by today's (REF006)",
-		true, kReferenceOptions, false, false
+		true, kReferenceOptions, false, false, {}, {}, false, true
 	},
 	{
 		"prune-aliases", &RunPruneAliases,
