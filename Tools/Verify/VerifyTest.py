@@ -1555,7 +1555,7 @@ class SmokeBrowserLines(unittest.TestCase):
                   'the model was read 1 time(s) more and is drawn, without BUILD001; undone, every file has its old bytes',
         'move': 'browser move: /Project/Models/Duck with its 5 assets went to /Project/SmokeBrowser/Duck and back by undo, each with its GUID and '
                 'its bytes, while the file watcher was on',
-        'replace': 'browser replace: slot 0 of /Project/Models/Duck/Duck.gltf showed a copy of Duck_mat0.frt that took its place, and the material '
+        'replace': 'browser replace: slot 0 of /Project/Models/Duck/Duck.gltf showed a copy of Duck_mat0.frt (75a86c00290311dc) that took its place, and the material '
                    'again when the copy was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and no other file is changed',
         'duplicate': 'browser duplicate: /Project/Models/Duck and its 5 assets were copied to /Project/SmokeBrowser/Copied: 6 references stay in the '
                      'copy, 0 go elsewhere and none to the original',
@@ -1650,12 +1650,19 @@ class SmokeBrowserLines(unittest.TestCase):
         load = ('[assets] LOAD001 75a86c00290311dc: its asset changed into one this slot cannot hold (removed, or now another type); the old '
                 'payload stays until it is released\n')
         light = '[lights] selection: sun 0.210\n'
-        split = self.gate.split_browser_expected_load
+        line = f'[smoke]   ok    {self.PARTS["replace"]}\n'
+        another = load.replace('75a86c00290311dc', '85a86c00290311dc')
+
+        def split(text):
+            return self.gate.split_browser_expected_load(text + line).removesuffix(line)
+
         self.assertEqual(split(begins + load + ends + light), begins + ends + light)
         self.assertEqual(split(begins + light + load.replace('\n', '\r\n') + ends), begins + light + ends)
         self.assertEqual(split(begins + load + load + ends), begins + load + ends, 'one of them alone')
+        self.assertEqual(split(begins + another + load + ends), begins + another + ends, 'not another asset\'s')
+        self.assertEqual(self.gate.split_browser_expected_load(begins + load + ends), begins + load + ends, 'whose it was is not said')
         for other in (begins + ends, load + begins + ends, begins + ends + load, begins + load, load, begins + load.replace('LOAD001', 'LOAD002') + ends,
-                      begins + load.replace('75a86c00290311dc', '/Project/Models/Duck/Duck.gltf') + ends,
+                      begins + another + ends, begins + load.replace('75a86c00290311dc', '/Project/Models/Duck/Duck.gltf') + ends,
                       begins + load.replace('its asset changed into one this slot cannot hold (removed, or now another type)', 'its reload failed') + ends):
             with self.subTest(other=other):
                 self.assertEqual(split(other), other)

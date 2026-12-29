@@ -3120,7 +3120,7 @@ class Gate:
             r'^\[smoke\]\s+ok\s+browser move: (/Project/\S+) with its ([1-9]\d*) assets went to /Project/\S+ and back by undo, each with its GUID and '
             r'its bytes, while the file watcher was on\s*$', re.MULTILINE)),
         ('a deletion with "Replace with"', True, re.compile(
-            r'^\[smoke\]\s+ok\s+browser replace: slot \d+ of /Project/\S+ showed a copy of \S+ that took its place, and the material again when the copy '
+            r'^\[smoke\]\s+ok\s+browser replace: slot \d+ of /Project/\S+ showed a copy of \S+ \([0-9a-f]{16}\) that took its place, and the material again when the copy '
             r'was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and no other file is changed\s*$', re.MULTILINE)),
         ('a copy of a folder', True, re.compile(
             r'^\[smoke\]\s+ok\s+browser duplicate: /Project/Models/Duck and its ([1-9]\d*) assets were copied to /Project/\S+: [1-9]\d* references stay in '
@@ -3444,8 +3444,9 @@ class Gate:
         return f'the browser and two pickers drawn, {look.group(4)} files unchanged'
 
     # What the loader says of a loaded asset that is deleted: the material that the model shows until it is built again. The
-    # step that deletes it with "Replace with" gets it once, before its line.
-    BROWSER_REPLACED_LOAD = re.compile(r'(?<=\n)\[assets\] LOAD001 [0-9a-f]{16}: its asset changed into one this slot cannot hold \(removed, or now '
+    # step that deletes it with "Replace with" gets it once, before its line, by the number that the part's line gives.
+    BROWSER_REPLACED_ID = re.compile(r'^\[smoke\]\s+ok\s+browser replace: slot \d+ of \S+ showed a copy of \S+ \(([0-9a-f]{16})\) ', re.MULTILINE)
+    BROWSER_REPLACED_LOAD = re.compile(r'(?<=\n)\[assets\] LOAD001 ([0-9a-f]{16}): its asset changed into one this slot cannot hold \(removed, or now '
                                        r'another type\); the old payload stays until it is released\r?\n')
     BROWSER_REPLACED_STEP = re.compile(r'^\[smoke\] step: browser replace: the copy is deleted, and the material takes its place\s*?$.*?'
                                        r'^\[smoke\]\s+ok\s+browser replace: the copy is deleted, and the material takes its place\s*?$',
@@ -3454,10 +3455,12 @@ class Gate:
     @classmethod
     def split_browser_expected_load(cls, text):
         """Text, a run's output, without the one LOAD001 line that the browser's deletion of a loaded material logs
-        (BROWSER_REPLACED_LOAD within BROWSER_REPLACED_STEP). A second one, another one or one elsewhere stays in the text for the
-        run's own load checks."""
+        (BROWSER_REPLACED_LOAD within BROWSER_REPLACED_STEP, of BROWSER_REPLACED_ID). A second one, another asset's or one elsewhere
+        stays in the text for the run's own load checks."""
         step = cls.BROWSER_REPLACED_STEP.search(text)
-        load = cls.BROWSER_REPLACED_LOAD.search(text, step.start(), step.end()) if step else None
+        copy = cls.BROWSER_REPLACED_ID.search(text)
+        loads = cls.BROWSER_REPLACED_LOAD.finditer(text, step.start(), step.end()) if step and copy else ()
+        load = next((load for load in loads if load.group(1) == copy.group(1)), None)
         return text[:load.start()] + text[load.end():] if load else text
 
     def check_browser_edits(self, text, repository, project_dir, where):

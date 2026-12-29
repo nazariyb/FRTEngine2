@@ -1341,6 +1341,9 @@ void BrowserSmoke_T::AddReplace ()
 		Context.Dialogs.Answer({ .Button = "Replace", .Picked = Other });
 		return forAsset(AssetCommandKind_E::ReplaceReferences, material);
 	}, [this, model] { return IsModelDrawn(model) && FindSlot(model, Other) == Slot; }, {}, kBuildSeconds);
+	// Once it is deleted, the loader knows it by this number alone, and says that what it had loaded is gone.
+	Do("browser replace: the copy's number",
+		[this] { Facts = { FString::Format("{:016x}", assets::MakeAssetId64(Other).Value) }; });
 	Give(
 		"browser replace: the copy is deleted, and the material takes its place",
 		[forAsset, this] { return forAsset(AssetCommandKind_E::Delete, Other); }, [this, model, material, copy]
@@ -1371,9 +1374,9 @@ void BrowserSmoke_T::AddReplace ()
 		Want(now == before, FString::Format("{} is not as it was, but for the path of the copy", meta));
 		WantContentBefore("the model's meta and all else", meta);
 		return FString::Format(
-			"slot {} of {} showed a copy of {} that took its place, and the material again when the copy was deleted with "
+			"slot {} of {} showed a copy of {} ({}) that took its place, and the material again when the copy was deleted with "
 			"\"Replace with\"; at the end the material's meta keeps the copy's path, and no other file is changed",
-			Slot, PathOf(model), assets::GetMountPathLeaf(PathOf(material)));
+			Slot, PathOf(model), assets::GetMountPathLeaf(PathOf(material)), Facts.front());
 	});
 }
 
