@@ -325,6 +325,13 @@ public:
 	void AddEditing (bool bAll);
 	// The project has the assets that AddEditing works on.
 	[[nodiscard]] bool HasAssets () const;
+
+	// The folder that AddEditing makes and deletes is there already, with whatever somebody has put into it.
+	[[nodiscard]] bool IsFolderTaken () const
+	{
+		return IsOnDisk(kRunFolder) || View().FindFolder(kRunFolder).has_value();
+	}
+
 	void Take (SmokeSequence_T& Sequence);
 
 private:
@@ -1839,6 +1846,15 @@ void CEditorSmokeTest::AddBrowserSteps (CEditor& Editor, CEngine& Engine)
 	else if (!browser->HasAssets())
 	{
 		skip("this project has not the models that the steps rename, move and copy");
+	}
+	else if (browser->IsFolderTaken())
+	{
+		Check(
+			false,
+			FString::Format(
+				"browser: {} is there already, of a run that did not end or somebody's own; the steps make it and delete "
+				"it with all that is in it, so they do not begin",
+				kRunFolder));
 	}
 	else
 	{
