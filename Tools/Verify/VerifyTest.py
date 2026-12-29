@@ -165,6 +165,7 @@ class StepsNameSteps(unittest.TestCase):
         **{f'smoke {name} in place ({config})': [''] for config in ('Debug', 'Development') for name in ('Demo', 'Blank')},
         **{f'texture contents from an empty and a warm DDC, Demo ({config})': ['empty DDC', 'warm DDC'] for config in ('Debug', 'Development')},
         'smoke on a scratch copy (Development)': ['Git', 'None', 'owner start 1', 'owner start 2'],
+        'the Content Browser on a scratch copy (Debug)': [''],
         'smoke on scratch copies of Blank (Development)': ['Git', 'None'],
         'capture Demo raster (Debug)': ['Demo Raster (Debug)'],
         'capture Demo path traced (Debug)': ['Demo PathTraced (Debug)'],
@@ -199,7 +200,7 @@ class StepsNameSteps(unittest.TestCase):
                 self.assertEqual((code, failed), (0, []))
                 self.assertEqual(self.declared, runs)
                 self.assertGreater(ran.index(step), max(ran.index(name) for name in runs))
-        self.assertEqual(sum(map(len, self.FULL_RUNS.values())), 43)
+        self.assertEqual(sum(map(len, self.FULL_RUNS.values())), 44)
         code, ran, _, failed = self.run_gate('--quick')
         self.assertEqual((code, failed, self.declared), (0, [], {}), 'the quick mode starts no editor and no game')
         self.assertNotIn(step, ran)
@@ -1539,6 +1540,159 @@ class SmokeRegistryLines(unittest.TestCase):
             self.check('Demo', text)
 
 
+class SmokeBrowserLines(unittest.TestCase):
+    """The lines of the Content Browser's steps (Editor/Source/SmokeBrowser.cpp) that the smoke steps ask for: in place
+    (check_browser_look), and on a scratch copy with and without a repository (check_browser_edits), as an editor wrote them."""
+    LOOK = ('[smoke]   ok    browser look: 6 folder(s) and 12 material(s) of /Project are drawn, two pickers are drawn, '
+            "/Project/Models/Duck/Duck_mat0.frt was picked and is open; none of the 129 files of the project and the engine's content changed\n")
+    # By part, the lines of a run with a repository, in its order; those of EVERYWHERE are a run's without one.
+    PARTS = {
+        'create': 'browser create: /Project/SmokeBrowser/M_Made.frt was made, renamed to M_Renamed.frt with its GUID kept, and is gone after two undos, '
+                  'each of which put every file back',
+        'import': 'browser import: of two files the one with a taken name stands beside the first as T_Taken_1.png, T_Taken.png kept its bytes, and '
+                  'both are gone after an undo, all else as it was',
+        'rename': 'browser rename: the plan for 8773302468495022225.jpg warned that /Project/Models/Sponza/Sponza.gltf names it by its path; renamed, '
+                  'the model was read 1 time(s) more and is drawn, without BUILD001; undone, every file has its old bytes',
+        'move': 'browser move: /Project/Models/Duck with its 5 assets went to /Project/SmokeBrowser/Duck and back by undo, each with its GUID and '
+                'its bytes, while the file watcher was on',
+        'replace': 'browser replace: slot 0 of /Project/Models/Duck/Duck.gltf showed a copy of Duck_mat0.frt (75a86c00290311dc) that took its place, and the material '
+                   'again when the copy was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and no other file is changed',
+        'duplicate': 'browser duplicate: /Project/Models/Duck and its 5 assets were copied to /Project/SmokeBrowser/Copied: 6 references stay in the '
+                     'copy, 0 go elsewhere and none to the original',
+        'problems': "browser problems: the panel lists the 3 problem(s) that validate finds, REF001 of M_Broken.frt among them; the browser's "
+                    'is:problem lists the 1 asset(s) of /Project that have one (2 problem(s) are of no such asset)',
+        'keys': 'browser keys: Ctrl+F, a name, Down, F2, a name and Enter moved /Project/SmokeBrowser/M_Keys.frt to M_Typed.frt, and Ctrl+Z moved it '
+                'back with its bytes',
+        'drag': 'browser drag: /Project/SmokeBrowser/M_Keys.frt stayed where it was after Esc, and is /Project/SmokeBrowser/Box/M_Keys.frt after the '
+                'drop',
+        'dialog': 'browser dialog: Delete left /Project/SmokeBrowser/M_Picked.frt alone while a dialog was open',
+        'open': 'browser open: Ctrl+T opened /Project/SmokeBrowser/Box/M_Keys.frt, the answer it was given, and a name and Enter in a picker of '
+                "the run's own M_Picked.frt",
+        'closing': 'browser closing: "Save and close" could not save /Project/SmokeBrowser/M_Picked.frt (it changed on disk since it was read), so the '
+                   'dialog came again; after "Cancel" the editor is open',
+        'clean-up': 'browser clean-up: /Project/SmokeBrowser is gone, every other file is as it was before the first step but '
+                    "/Project/Models/Duck/Duck_mat0.frt.meta, and the 9 files that its commands were to delete were taken to the project's "
+                    'Local folder beforehand',
+    }
+    EVERYWHERE = ('rename', 'move', 'replace', 'duplicate', 'clean-up')
+    DISCARD = ('[smoke]   ok    browser discard: /Project/Models/Duck/Duck_mat0.frt is open with an edit that is not saved: "Discard all and close" is '
+               'to end the run\n')
+    CLOSE = '[smoke] PASSED\n[smoke] step: browser discard: the editor closes and saves nothing\n'
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name)
+
+    def edits(self, parts, repository, end=DISCARD + CLOSE, diff=b''):
+        text = ''.join(f'[smoke]   ok    {self.PARTS[part]}\n' for part in parts) + end
+        with mock.patch.object(verify, 'output_of', lambda command: diff):
+            return self.gate.check_browser_edits(text, repository, self.project, 'the copy is kept')
+
+    def test_the_look_in_place(self):
+        self.assertEqual(self.gate.check_browser_look('Demo', self.LOOK, 'log'), 'the browser and two pickers drawn, 129 files unchanged')
+        for broken in ('', self.LOOK.replace('ok   ', 'FAIL '), self.LOOK.replace(' 6 folder', ' 0 folder'), self.LOOK.replace(' 12 mat', ' 0 mat'),
+                       self.LOOK.replace(' 129 files', ' 0 files'), self.LOOK.replace(' changed', ' changed; a file of the project is new'),
+                       self.LOOK.replace(" and the engine's content", '')):
+            with self.subTest(broken=broken), self.assertRaises(verify.StepFailed):
+                self.gate.check_browser_look('Demo', broken, 'log')
+
+    def test_a_run_leaves_what_the_editor_remembers_alone(self):
+        before = verify.editor_state_files(self.project)
+        self.assertEqual(before, {})
+        self.gate.check_editor_state('the run', self.project, before, 'log')
+        state = self.project / 'Local' / 'Editor' / 'AssetEditor.yml'
+        state.parent.mkdir(parents=True)
+        state.write_text('panels: {}\n', encoding='utf-8')
+        for what, change in (('new', lambda: None), ('written', lambda: state.write_text('panels: { Assets: true }\n', encoding='utf-8')),
+                             ('gone', state.unlink)):
+            with self.subTest(what=what):
+                before = verify.editor_state_files(self.project) if what != 'new' else {}
+                change()
+                with self.assertRaisesRegex(verify.StepFailed, r'^the run wrote what the editor remembers of the project, .*: AssetEditor\.yml '):
+                    self.gate.check_editor_state('the run', self.project, before, 'log')
+        (self.project / 'Local' / 'Launcher').mkdir()
+        (self.project / 'Local' / 'Launcher' / 'log.txt').write_text('x', encoding='utf-8')
+        self.assertEqual(verify.editor_state_files(self.project), {}, 'the rest of Local is the runs\' own')
+
+    def test_a_run_with_every_line_passes(self):
+        self.assertEqual(self.edits(self.PARTS, True), "13 parts of the browser's steps, closed over an unsaved Duck_mat0.frt, which is as it was")
+        self.assertEqual(self.edits(self.EVERYWHERE, False, end=''), "5 parts of the browser's steps")
+        self.assertEqual(len(self.PARTS), len(verify.Gate.SCRATCH_BROWSER_CHECKS))
+
+    def test_a_part_without_its_line_fails(self):
+        for repository, parts in ((True, tuple(self.PARTS)), (False, self.EVERYWHERE)):
+            for left_out in parts:
+                with self.subTest(repository=repository, left_out=left_out), self.assertRaisesRegex(verify.StepFailed, '^no check of '):
+                    self.edits([part for part in parts if part != left_out], repository)
+
+    def test_a_line_that_says_something_else_is_no_line_of_its_part(self):
+        for part, old, new in (
+                ('create', 'is gone after two undos', 'is there after two undos'), ('create', 'put every file back', 'left a file'),
+                ('import', '_1.png', '.png'), ('import', 'all else as it was', 'something else gone too'), ('rename', 'its old bytes', 'other bytes'),
+                ('rename', '8773302468495022225', 'Another'), ('rename', 'Sponza/Sponza.gltf', 'Duck/Duck.gltf'), ('rename', 'read 1 time', 'read 0 time'),
+                ('rename', 'without BUILD001', 'with BUILD001'), ('move', 'its 5 assets', 'its 0 assets'), ('move', 'and back by undo', 'and stayed'),
+                ('move', ' and its bytes', ''),
+                ('replace', 'no other file is changed', 'another file is changed'), ('duplicate', 'its 5 assets', 'its 0 assets'), ('duplicate', ' 6 references', ' 0 references'),
+                ('duplicate', 'none to the original', 'one to the original'), ('problems', 'the 3 problem', 'the 0 problem'),
+                ('problems', 'the 1 asset', 'the 0 asset'), ('problems', 'REF001', 'REF002'), ('keys', 'Ctrl+Z moved it back', 'Ctrl+Z did nothing'),
+                ('keys', ' with its bytes', ''),
+                ('drag', 'stayed where it was', 'moved'), ('dialog', 'alone', 'gone'), ('open', 'Ctrl+T opened', 'Ctrl+T found'),
+                ('closing', 'changed on disk', 'is read-only'), ('closing', 'the editor is open', 'the editor is closed'),
+                ('clean-up', 'is gone', 'is there'), ('clean-up', 'every other file is', 'not every other file is')):
+            with self.subTest(part=part, new=new):
+                self.assertIn(old, self.PARTS[part])
+                with mock.patch.dict(self.PARTS, {part: self.PARTS[part].replace(old, new)}), self.assertRaisesRegex(verify.StepFailed, '^no check of '):
+                    self.edits(self.PARTS, True)
+
+    def test_the_one_load_that_the_replaced_material_fails_leaves_the_text(self):
+        step = 'browser replace: the copy is deleted, and the material takes its place'
+        begins, ends = f'[smoke] step: {step}\n', f'[smoke]   ok    {step}\n'
+        load = ('[assets] LOAD001 75a86c00290311dc: its asset changed into one this slot cannot hold (removed, or now another type); the old '
+                'payload stays until it is released\n')
+        light = '[lights] selection: sun 0.210\n'
+        line = f'[smoke]   ok    {self.PARTS["replace"]}\n'
+        another = load.replace('75a86c00290311dc', '85a86c00290311dc')
+
+        def split(text):
+            return self.gate.split_browser_expected_load(text + line).removesuffix(line)
+
+        self.assertEqual(split(begins + load + ends + light), begins + ends + light)
+        self.assertEqual(split(begins + light + load.replace('\n', '\r\n') + ends), begins + light + ends)
+        self.assertEqual(split(begins + load + load + ends), begins + load + ends, 'one of them alone')
+        self.assertEqual(split(begins + another + load + ends), begins + another + ends, 'not another asset\'s')
+        self.assertEqual(self.gate.split_browser_expected_load(begins + load + ends), begins + load + ends, 'whose it was is not said')
+        for other in (begins + ends, load + begins + ends, begins + ends + load, begins + load, load, begins + load.replace('LOAD001', 'LOAD002') + ends,
+                      begins + another + ends, begins + load.replace('75a86c00290311dc', '/Project/Models/Duck/Duck.gltf') + ends,
+                      begins + load.replace('its asset changed into one this slot cannot hold (removed, or now another type)', 'its reload failed') + ends):
+            with self.subTest(other=other):
+                self.assertEqual(split(other), other)
+
+    def test_a_run_that_did_not_end_through_the_dialog_fails(self):
+        for what, end in (('no line', self.CLOSE), ('another end', self.DISCARD + '[smoke] PASSED\n'), ('the other way round', self.DISCARD + self.CLOSE.split('\n')[1] + '\n'
+                                                                                                  + self.CLOSE.split('\n')[0] + '\n'),
+                          ('a failed run', self.DISCARD + self.CLOSE.replace('PASSED', 'FAILED: 1 check(s)'))):
+            with self.subTest(what=what), self.assertRaisesRegex(verify.StepFailed, 'did not end through "Discard all and close"'):
+                self.edits(self.PARTS, True, end=end)
+
+    def test_what_the_steps_left_behind_fails(self):
+        for diff in (b'Content/Models/Duck/Duck_mat0.frt\n', None):
+            with self.subTest(diff=diff), self.assertRaisesRegex(verify.StepFailed, 'Content/Models/Duck/Duck_mat0.frt is not as it was'):
+                self.edits(self.PARTS, True, diff=diff)
+        folder = self.project / 'Content' / 'SmokeBrowser'
+        folder.mkdir(parents=True)
+        for repository in (True, False):
+            with self.subTest(repository=repository), self.assertRaisesRegex(verify.StepFailed, 'left Content/SmokeBrowser'):
+                self.edits(self.PARTS, repository)
+        folder.rmdir()
+        state = self.project / 'Local' / 'Editor' / 'AssetEditor.yml'
+        state.parent.mkdir(parents=True)
+        state.touch()
+        with self.assertRaisesRegex(verify.StepFailed, 'remembers for its user: AssetEditor.yml'):
+            self.edits(self.PARTS, True)
+
+
 class GeometryLines(unittest.TestCase):
     """The GpuGeometry pool's counts in place (M9a decisions 25, 44; M9b decisions 15, 22): check_geometry_line - a run that
     edits nothing has used = published = the world's cooked meshes once plus its drawn transient meshes once per build, replaced
@@ -2683,6 +2837,7 @@ class SyncLoads(unittest.TestCase):
             'the editor smoke': (lambda: gate.smoke(log, 'Demo', 'Development'), module('Demo')),
             'a scratch copy\'s smoke': (lambda: gate.scratch_smoke_run(log, {}, 'Development', project, project, root, root, 'Git', root),
                                        ''),
+            'the browser\'s steps': (lambda: gate.browser_smoke_run(log, {}, 'Debug', project, project, root, root), ''),
             'an owner start': (lambda: gate.owner_restart(log, {}, 'Development', project, project, root, root),
                                '[smoke]   ok    owner restart: idle at frame 22; closing through its window (WM_CLOSE)\n'
                                + module(verify.SCRATCH_NAME)),
@@ -2746,7 +2901,7 @@ class SyncLoads(unittest.TestCase):
         own = [node for node in calls if isinstance(node.func, ast.Name) and node.func.id == 'run']
         through = [node for node in calls if isinstance(node.func, ast.Attribute) and node.func.attr == 'run_host']
         self.assertEqual([node.lineno for node in own if host.search(ast.unparse(node))], [])
-        self.assertEqual(len(through), 8)
+        self.assertEqual(len(through), 9)
         self.assertTrue(all(host.search(ast.unparse(node)) for node in through))
 
     def test_a_capture_s_recipe_does_not_name_it(self):

@@ -64,6 +64,11 @@ class CEditor;
  * <Provider> provider ..."; such a run is the copy's writer, Engine/Automation.h). They refuse, and
  * fail, when the project or the shaders are in the engine checkout.
  *
+ * After all of these come the steps of the Content Browser, the dialogs and the closing of the editor (SmokeBrowser.cpp):
+ * they wait for what they ask for, not for a frame (SmokeSequence.h). In a project that is only read they look; on a scratch
+ * copy they make, import, rename, move, replace, duplicate and delete assets, by commands, by posted keys and with the mouse,
+ * and the last of them closes the editor. [Editor] SmokeTestBrowser=1 runs them alone.
+ *
  * It also checks the asset registry (read-only in place, the scratch copy's writer with the file edits;
  * its meta lifecycle runs either way, "[smoke] ok the read-only registry runs the meta lifecycle,
  * reporting only" in place): its initial scan was complete before the first world was built
@@ -240,6 +245,9 @@ private:
 	void UpdateMetaCreation (CEngine& Engine);
 	// [Editor] SmokeTestOwnerRestart: once idle, the run closes through its window (asset-manager M8 decision 25).
 	void UpdateOwnerRestart (CEngine& Engine);
+	// The Content Browser, the dialogs and the closing of the editor, into Sequence (SmokeBrowser.cpp): once the project's
+	// providers are known.
+	void AddBrowserSteps (CEditor& Editor, CEngine& Engine);
 	// The Which-th entity (of the first three) whose name is not ASCII, selected in the Editor
 	// panel after checking the UI font has a glyph for each of its characters; Which 0 finds them.
 	void SelectNamedEntity (CEditor& Editor, uint32 Which);
@@ -248,7 +256,7 @@ private:
 	std::filesystem::path OutputDir;
 	uint64 StartFrame = 0u;
 	uint32 NextStep = 0u;
-	SmokeSequence_T Sequence;   // after the steps at fixed frames; filled in the run's first Update
+	SmokeSequence_T Sequence;   // after the steps at fixed frames; filled when these are over
 	uint32 Failures = 0u;
 	float LongestFrameMs = 0.0f;
 	uint64 EditWorldHash = 0u;
@@ -266,6 +274,8 @@ private:
 	// ---- asset-manager M8's run modes ----
 	bool bTexturesOnly = false;   // [Editor] SmokeTestTextures: the texture checks alone
 	bool bOwnerRestart = false;   // [Editor] SmokeTestOwnerRestart: an owner start closed through its window
+	bool bBrowserOnly = false;    // [Editor] SmokeTestBrowser: no steps but those of the Content Browser
+	bool bBrowserAdded = false;   // AddBrowserSteps ran
 	// ---- asset-manager M9c's DCC step ----
 	std::filesystem::path DccStage;   // [Editor] SmokeTestDcc: the scratch copy's DCC stage; empty: no DCC step
 	uint32 OwnerIdleFrames = 0u;      // frames the asset manager has been idle in a row
