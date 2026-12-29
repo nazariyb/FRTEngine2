@@ -3460,10 +3460,11 @@ The messages have the GUID to write, or say why there is none yet: the asset has
 (`META003`), or it is a sub-asset or a row, which the macro cannot name by a GUID.
 
 In the editor `CodeUses_T` keeps the table (`CAssetStage::GetCodeUses`): the files are read on a worker, one again only
-when its size or time changed, one that is being written a little later, and nothing is cached on disk. `validate` and `fix`
-report the three codes; `validate --staged` those of the source files the commit holds and of the assets it changes. The
-cook stops on `REF008`, on `REF010` when `Cook.PathLookup` is false, and on a source file it cannot read, whatever
-`Validation:` says; everywhere else that list sets the severities.
+when its size or time changed or another file took its place, one that is being written a little later, and nothing is
+cached on disk. `validate` and `fix` report the three codes and warn of each source file that they cannot read, and so does
+the Asset problems panel, of a file that a second scan could not read either; `validate --staged` those of the source files
+the commit holds and of the assets it changes. The cook stops on `REF008`, on `REF010` when `Cook.PathLookup` is false, and
+on a source file it cannot read, whatever `Validation:` says; everywhere else that list sets the severities.
 
 The fix-it of `REF010` and `REF006` (`AssetCommandKind_E::PinCodeUse`, `scan-code --fix`) writes the right GUID and path
 into the macro and no other byte of the file, while the file still has the content that the scan read; a read-only file is
@@ -3551,7 +3552,7 @@ applied, with the reasons, 2 for arguments that name no such command, 4 while an
 |---|---|
 | `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). What names a file by its path alone, as a glTF does its images, loses it when only one of the two moves: `--together` takes both |
 | `duplicate <asset\|folder>... [--to=<path>] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. The original may lie in a mount that the run only reads, as `/Engine` for a project's |
-| `delete <asset\|folder>... [--dry-run]` | to the system's trash, through the version control system, with the metas. Whoever refers to them is named and then has a reference to nothing (`REF001`): `consolidate` puts another asset in the place of one that is still used |
+| `delete <asset\|folder>... [--dry-run]` | to the system's trash, through the version control system, with the metas. Whoever refers to them is named and then has a reference to nothing (`REF001`), or, where the id ledger leads on from what goes (it was consolidated once, and that was undone) or another asset had the name or the path before, to the asset that a note names: `consolidate` puts another asset in the place of one that is still used |
 
 | Verb | `--json` lines and fields |
 |---|---|
